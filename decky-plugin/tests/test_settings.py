@@ -5,10 +5,15 @@ import asyncio
 import json
 import os
 import re
+import shlex
+import subprocess
+import sys
 import tempfile
 import unittest
 
 from test_trophies import TMP, main
+
+REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 
 
 class Files(unittest.TestCase):
@@ -300,6 +305,10 @@ class Launch(unittest.TestCase):
         # (no HLX output sizes with startup render patches and no final composite in the profile)
         self.assertEqual((s["preset_supported"], s["presets"], s["outputs_hlx"], s["outputs_game"]),
                          (True, ["dlaa", "balanced"], [], []))
+        self.assertEqual((s["preset_own"], s["size_table"]), (0, False))
+        self.put("kyty/title-profiles/P-01.json", {"schema": "kyty-upscaler-profile", "game": {"title_id": "PPSA00001", "version": "01.002.001"},
+                                                   "runtime": {"taa": {"startup_render_presets": {"patch": "P-render-<preset>.json", "game_lines": 1296}}}})
+        self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["preset_own"], 1296)
         # With the profile's final composite (PPSA38500): HLX output sizes only with a wrapper that sizes them there.
         gp = {"schema": "kyty-upscaler-profile", "game": {"title_id": "PPSA00001", "version": "01.002.001"},
               "runtime": {"adapter": "taa_static_v1", "taa": {"startup_render_presets": {"patch": "P-render-<preset>.json"},
@@ -360,7 +369,9 @@ class Launch(unittest.TestCase):
         table = "PPSA26344-02.002.000-0c5377bb5fa7.json"
         with open(os.path.join(here, "..", "..", "beta", "title-profiles", table), encoding="utf-8") as f:
             self.put("kyty/title-profiles/" + table, f.read())
+        self.assertFalse(main._launch_settings("PPSA00001", "01.002.001")["size_table"])
         s = main._launch_settings("PPSA26344", "02.002.000")
+        self.assertTrue(s["size_table"])
         self.assertEqual((s["presets"][:2], len(s["presets"]), s["outputs_hlx"]), (["dynamic", "dlaa"], 7, ["1800", "1440"]))
         self.assertEqual((s["upscaler_supported"], s["upscaler_game_kind"]), (True, "FSR3"))
         s = main._launch_settings("PPSA26344", "02.003.000")
@@ -627,9 +638,13 @@ class Launch(unittest.TestCase):
         self.assertEqual(main._launch_settings("PPSA38500", "01.002.001")["rr_backend"], "")
         os.remove(os.path.join(self.root, "env/PPSA38500"))
         self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["rr_backend"], "")
-        # Ghost of Yotei 02.002.000: the "table" backend, every height, an upper limit; with the game's own upscaler its
-        # title-default preset does not run, so none is shown (gaps.md G14; YoteiDefaultTest).
+        # A profile that maps the game's table of sizes (PPSA26344 02.002.000's): the "table" backend, every height, an upper limit;
+        # with the game's own upscaler its title-default preset does not run, so none is shown (gaps.md G14; YoteiDefaultTest).
         self.put("kyty/title-defaults/PPSA26344.json", {"upscale_preset": "quality"})
+        self.assertEqual(main._launch_settings("PPSA26344", "02.002.000")["rr_backend"], "")  # (without the file)
+        table = "PPSA26344-02.002.000-0c5377bb5fa7.json"
+        with open(os.path.join(REPO, "beta", "title-profiles", table), encoding="utf-8") as f:
+            self.put("kyty/title-profiles/" + table, f.read())
         s = main._launch_settings("PPSA26344", "02.002.000")
         self.assertEqual((s["rr_backend"], s["rr_supported"], s["rr_heights"][0], s["rr_ps5"], s["rr_drs"], s["rr_default"]),
                          ("table", True, 2160, 0, True, ""))
@@ -1075,12 +1090,66 @@ class WrapperOwnTest(unittest.TestCase):
         self.assertEqual(main.FLAG_WRAPPER_OWN, ast.literal_eval(m.group(1)))
 
 
+class RunScriptPresetTest(unittest.TestCase):
+    """kytyps5-run.sh takes the title's own render height and the generator of its plans from the profile: the part of it that sets a start up,
+    run in an empty home for a game that nobody knows."""
+
+    def setUp(self):
+        self.root = tempfile.mkdtemp(dir=TMP)
+        os.makedirs(os.path.join(self.root, "game"))
+        profiles = os.path.join(self.root, "here", "title-profiles")
+        os.makedirs(profiles)
+        for name, content in {
+                "PPSA00009-01.000.000-x.json": {"schema": "kyty-upscaler-profile", "game": {"title_id": "PPSA00009", "version": "01.000.000"},
+                                                "runtime": {"taa": {"startup_render_presets": {
+                                                    "patch": "PPSA00009-render-<preset>.json", "game_lines": 1080, "generator": "plans.py"}}}},
+                "PPSA00009-render-performance.json": {"mods": []}, "PPSA00009-render-ultra_performance.json": {"mods": []},
+                "PPSA00009-render-quality.json": {"mods": []}}.items():
+            with open(os.path.join(profiles, name), "w") as f:
+                json.dump(content, f)
+        with open(os.path.join(profiles, "plans.py"), "w") as f:  # (writes a plan, prints its sizes: ultra_performance fits, the rest not)
+            f.write("import sys\nopen(sys.argv[3], 'w').write('{\"mods\": []}')\n"
+                    "print('960x540 0x0' if sys.argv[1] == 'ultra_performance' else '2560x1440 0x0', sys.argv[4])\n")
+        with open(os.path.join(self.root, "game", "eboot.bin"), "wb") as f:
+            f.write(b"game")
+
+    def start(self, **env):
+        with open(os.path.join(REPO, "tools", "kytyps5-native", "kytyps5-run.sh"), encoding="utf-8") as f:
+            text = f.read()
+        begin = text.index("<<'PY'\n", text.index("\nSETUP=$(")) + 7
+        at = lambda name: os.path.join(self.root, name)
+        r = subprocess.run([sys.executable, "-I", "-", '{"contentVersion": "01.000.000"}'], input=text[begin:text.index("\nPY\n", begin) + 1],
+                           env=dict({"PATH": os.environ["PATH"], "HOME": self.root, "HERE": at("here"), "CONFIG": at("config"), "SHARE": at("share"),
+                                     "TITLE": "PPSA00009", "GAME": at("game"), "EMU": "/bin/false", "PRESENT_SET": "0", "KYTY_UPSCALER": "fsr3"}, **env),
+                           capture_output=True, text=True, check=True)
+        out = {}
+        for line in r.stdout.splitlines():
+            if line.startswith("export "):
+                k, _, v = line[7:].partition("=")
+                out[k] = "".join(shlex.split(v))
+        return out
+
+    def test_a_share_of_the_games_own_height(self):
+        s = self.start(KYTY_RENDER_RESOLUTION="scale:100")
+        self.assertEqual((s["KYTY_UPSCALE_PRESET"], os.path.basename(s["KYTY_RENDER_PRESET_PATCH"])), ("performance", "PPSA00009-render-performance.json"))
+        self.assertEqual(self.start(KYTY_RENDER_RESOLUTION="scale:67")["KYTY_UPSCALE_PRESET"], "ultra_performance")
+
+    def test_a_plan_for_another_output(self):
+        s = self.start(KYTY_UPSCALE_PRESET="ultra_performance", KYTY_RENDER_PRESET_SCALED="1", KYTY_UPSCALE_OUTPUT="1440")
+        self.assertEqual(s["KYTY_RENDER_PRESET_PATCH"], os.path.join(self.root, "config", "render-presets", "PPSA00009-render-ultra_performance-1440p.json"))
+        s = self.start(KYTY_UPSCALE_PRESET="performance", KYTY_RENDER_PRESET_SCALED="1", KYTY_UPSCALE_OUTPUT="1800")  # larger than the game's own
+        self.assertEqual(os.path.dirname(s["KYTY_RENDER_PRESET_PATCH"]), os.path.join(self.root, "here", "title-profiles"))
+
+
 class YoteiDefaultTest(unittest.TestCase):
     """Ghost of Yotei's Render resolution default is the preset the start runs with (gaps.md G14)."""
 
+    def setUp(self):  # (its shipped profile, whatever Kyty is installed)
+        self.addCleanup(setattr, main, "_wrapper_dirs", main._wrapper_dirs)
+        main._wrapper_dirs = lambda name: [os.path.join(REPO, "beta", name)]
+
     def rr(self, menu, env=None):
-        tid, ver = main.RENDER_RES_TABLE
-        return main._render_resolution(tid, ver, {"upscale_preset": "quality"}, menu, env or {})["rr_default"]
+        return main._render_resolution("PPSA26344", "02.002.000", {"upscale_preset": "quality"}, menu, env or {})["rr_default"]
 
     def test_game_upscaler_no_line(self):
         self.assertEqual(self.rr({}), "")
@@ -1413,9 +1482,9 @@ class RegionTest(unittest.TestCase):
 
     def test_rows_of_a_regional_copy(self):
         self.assertEqual(main._render_resolution("PPSA01342", "01.007.000", {}, {}, {})["rr_backend"], "mode")
-        self.assertEqual(main._render_resolution("PPSA01342", "01.007.000", {}, {}, {})["title_key"], "PPSA01341")
+        self.assertTrue(main._render_resolution("PPSA01342", "01.007.000", {}, {}, {})["rr_second_mode"])
+        self.assertFalse(main._render_resolution("PPSA01317", "01.710.000", {}, {}, {})["rr_second_mode"])
         self.assertEqual(main._render_resolution("PPSA01547", "01.002.001", {"env": {"KYTY_LIVE_RENDER_SCALE": "menu"}}, {}, {})["rr_backend"], "live")
-        self.assertEqual(main._render_resolution("PPSA29660", "01.002.001", {}, {}, {})["title_key"], "PPSA38500")
         self.assertEqual(main._render_resolution("PPSA01342", "01.004.000", {}, {}, {})["rr_backend"], "")
         self.assertTrue(main._gfx_path("PPSA01547")[0].endswith("PPSA38500.graphics.json"))
 

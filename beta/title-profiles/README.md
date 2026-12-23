@@ -31,7 +31,8 @@ emulator, the run script and this folder go to a PC together.
 | 1, 2 | the rest |
 
 A new field raises it when a title shipped here would be worse without the field: in all files here, in `kProfileVersion`
-(`titles/profileReader.h`) and in the scanner (`SCHEMA_VERSION`).
+(`titles/profileReader.h`) and in the scanner (`SCHEMA_VERSION`). Not for a field that the scripts alone read: they read
+the file here, not a copy.
 
 **What has no effect is said.** At the start the log has a line `profile_fields` with every field of `runtime` that nobody knows, that does not hold what is
 meant to be there, or that this kind of profile does not use. In the files here there is none, and a test keeps it so (`tests/picture/shippedProfileTests.cpp`);
@@ -190,6 +191,8 @@ With a render size that is fixed at the start, Kyty's upscaler works here: the p
 | `taa.upscale_composite.hdr.shader_hash`, `taa.upscale_composite.hdr.scene_format` | the pass the game has instead where it shows HDR, with the same table. Also read by the run script | hash, format | Kyty's upscalers work in SDR only |
 | `taa.upscale_composite.hdr.display_referred`, `taa.upscale_composite.hdr.keep_taa_shader_hashes` | as above, for that pass | | false, none |
 | `taa.startup_render_presets.patch` | the plans that fix the render size at the start, with `<preset>` in their name; read by the run script and the plugin. Kyty looks whether the object is there | file name | the game keeps its render size |
+| `taa.startup_render_presets.game_lines` | the height the game itself renders at with its 4K output, where that is one size. A Scale of the Render resolution is a share of it, and a plan for another output is not larger, since the game plans its memory for it. Read by the run script and the plugin | lines | only a Fixed size becomes a preset |
+| `taa.startup_render_presets.generator` | a script in this folder that makes such a plan for an output of 1800 or 1440 lines (`KYTY_RENDER_PRESET_SCALED=1`): `<preset> <output lines> <file> --version=<game.version>`; it prints the render size. Read by the run script | file name | the plans here, which are for 4K |
 | `kind`, `presets`, `render_pair`, `setup` in `taa.startup_render_presets` | the same as numbers in the profile, of which `tools/upscaler-scan/kyty-render-preset` makes a plan; no file here has them | | |
 
 ### Frame generation

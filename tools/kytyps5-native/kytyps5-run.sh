@@ -1084,7 +1084,9 @@ if not hlx_run and 'KYTY_RENDER_RESOLUTION' in menu_set and 'KYTY_UPSCALE_PRESET
 # menu file or title-defaults gives way. A title whose own height is not known here takes fixed:<H> only.
 PRESET_HEIGHTS = {'dlaa': 2160, 'ultra_quality': 1656, 'quality': 1440, 'balanced': 1296, 'performance': 1080,
                   'ultra_performance': 720}  # (beta/image-options.json preset_heights; the Decky tests compare them)
-OWN_H = {'PPSA38500': 1440, 'PPSA01547': 1440, 'PPSA29660': 1440}  # the game's own render height at the 4K output
+# What the profile says of the title's presets (beta/title-profiles/README.md, taa.startup_render_presets).
+rp = (taa.get('startup_render_presets') or {}) if shipped else {}
+own_h = rp['game_lines'] if isinstance(rp.get('game_lines'), int) else 0  # the game's own render height at the 4K output (0: not known)
 
 
 def rr_preset(value, own_h, offered):
@@ -1101,17 +1103,15 @@ def rr_preset(value, own_h, offered):
 
 
 if shipped and hlx_run and not env_preset and not E.get('KYTY_RENDER_PRESET_PATCH') and E.get('KYTY_RENDER_RESOLUTION'):
-    rp = taa.get('startup_render_presets') or {}
     tpl = rp.get('patch') or ''
     offered = [p for p in fixed if tpl and os.path.isfile(os.path.join(os.path.dirname(shipped), tpl.replace('<preset>', p)))]
-    p = rr_preset(E['KYTY_RENDER_RESOLUTION'], OWN_H.get(title, 0), offered)
+    p = rr_preset(E['KYTY_RENDER_RESOLUTION'], own_h, offered)
     if p:
         print('kytyps5-run: render preset %s from the Render resolution choice %s (%s; %dp)' % (p, E['KYTY_RENDER_RESOLUTION'],
               E.get('KYTY_UPSCALER'), PRESET_HEIGHTS[p]), file=sys.stderr)
         export('KYTY_UPSCALE_PRESET', p, force=True)
         user_preset = p  # (the player's choice: KYTY_RENDER_PRESET_PLAYER below)
 if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset in fixed):
-    rp = taa.get('startup_render_presets') or {}
     preset = E.get('KYTY_UPSCALE_PRESET', '') if hlx_run else user_preset
     if preset == 'dynamic' and hlx_run:
         fallback('render', "the game's own size", '%dp' % PRESET_HEIGHTS['quality'],
@@ -1119,31 +1119,28 @@ if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset
     if preset not in fixed: preset = 'quality'
     patch = os.path.join(os.path.dirname(shipped), rp['patch'].replace('<preset>', preset)) if rp.get('patch') else ''
     # KYTY_RENDER_PRESET_SCALED=1 (env file; off by default): with HLX at an output below 4K (KYTY_UPSCALE_OUTPUT 1800 or
-    # 1440), PPSA38500's preset renders at its size for that output instead of for 4K (quality at 1440: 1664x936, not
-    # 2560x1440). The plan comes from title-profiles/ppsa38500-render-preset.py (dmorazasanchez's generator, his fork 7cd7f8f1e;
-    # at 2160 it writes the shipped plans' bytes) into $CONFIG/render-presets (one file per preset and height, rewritten);
-    # Kyty reads its render_preset_reference_height (PresetLevelFor, HLX's output). A render size above the 2560x1440
-    # the title's own render-memory budget holds (dlaa at 1800) keeps the shipped plan, as without the switch.
+    # 1440), the preset renders at its size for that output instead of for 4K (quality at 1440: 1664x936, not 2560x1440), where the
+    # profile names a generator for its plans (PPSA38500: dmorazasanchez's, his fork 7cd7f8f1e; at 2160 it writes the shipped
+    # plans' bytes). It writes into $CONFIG/render-presets (one file per preset and height, rewritten); Kyty reads its
+    # render_preset_reference_height (picture/titles/startPlan.h). A render size above the game's own, for which it plans its render
+    # memory (dlaa at 1800), keeps the shipped plan, as without the switch.
     out_req = E.get('KYTY_UPSCALE_OUTPUT', '').lower().removesuffix('p')
-    gen = os.path.join(os.path.dirname(shipped), 'ppsa38500-render-preset.py')
-    if E.get('KYTY_RENDER_PRESET_SCALED') == '1' and hlx_run and out_req in ('1800', '1440') and os.path.isfile(gen) \
-            and os.path.basename(shipped).startswith('PPSA38500-'):
-        # (one plan per executable version: the generator knows each version's addresses; 01.002.001 keeps its file name)
-        vtag = '' if version == '01.002.001' else version + '-'
-        dest = os.path.join(config, 'render-presets', 'PPSA38500-%srender-%s-%sp.json' % (vtag, preset, out_req))
+    gen = os.path.join(os.path.dirname(shipped), os.path.basename(str(rp.get('generator') or '')))
+    if E.get('KYTY_RENDER_PRESET_SCALED') == '1' and hlx_run and out_req in ('1800', '1440') and patch and own_h and os.path.isfile(gen):
+        dest = os.path.join(config, 'render-presets', os.path.basename(rp['patch']).replace('<preset>', '%s-%sp' % (preset, out_req)))
         try:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             sizes = subprocess.run([sys.executable, '-I', gen, preset, out_req, dest, '--version=' + version], capture_output=True, text=True,
                                    timeout=30, check=True).stdout.split()
             rw, rh = (int(v) for v in sizes[0].split('x'))
-            if rw * rh <= 2560 * 1440 and rh <= 1440:
+            if rh <= own_h:
                 patch = dest
                 export('KYTY_RENDER_PRESET_SCALED', '1', force=True)
                 print('kytyps5-run: render preset %s at %dx%d for HLX output %sp (KYTY_RENDER_PRESET_SCALED)' % (preset, rw, rh, out_req),
                       file=sys.stderr)
             else:
-                print('kytyps5-run: %s at output %sp renders %dx%d, above the title\'s 2560x1440 budget: the shipped plan stays'
-                      % (preset, out_req, rw, rh), file=sys.stderr)
+                print('kytyps5-run: %s at output %sp renders %dx%d, above the %dp the game plans its memory for: the shipped plan stays'
+                      % (preset, out_req, rw, rh, own_h), file=sys.stderr)
         except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
             fallback('render', '%s scaled for the %sp output' % (preset, out_req), '%s as shipped' % preset, 'the scaled plan was not generated (%s)' % e)
     plan = load(patch) if patch else None

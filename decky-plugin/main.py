@@ -82,13 +82,12 @@ PSSR_TONEMAP_BRIDGE_MARK = b"KYTY_PSSR_TONEMAP_BRIDGE"
 # The Render resolution rows (Game / Scale / Fixed), here and in the Home menu: KYTY_RENDER_RESOLUTION in the menu file,
 # "game", "scale:<percent>" or "fixed:<height>"; no line: the title default. A kyty_emulator that reads it logs the first
 # bytes; a wrapper that passes it on from the menu file names the second among the menu file's keys. Backends: PPSA38500
-# 01.002.001 with its live render scale on (the game's own TAA), Ghost of Yotei 02.002.000 (its mapped table),
-# Wolverine 01.001.005 (its own fixed path on its resolution table: a Kyty with that backend logs RENDER_RES_STEP_MARK).
+# 01.002.001 with its live render scale on (the game's own TAA), a title whose upscaler profile maps its table of sizes
+# (PPSA26344), PPSA03671 01.001.005 (its own fixed path on its resolution table: a Kyty with that backend logs RENDER_RES_STEP_MARK).
 RENDER_RES_MARK = b"render resolution: KYTY_RENDER_RESOLUTION="
 RENDER_RES_WRAPPER_MARK = "'KYTY_RENDER_RESOLUTION'"
 RENDER_RES_SCALES = (150, 115, 100, 90, 85, 80, 75, 67, 60, 50)
 RENDER_RES_HEIGHTS = (2160, 1800, 1656, 1440, 1296, 1080, 720)
-RENDER_RES_TABLE = ("PPSA26344", "02.002.000")
 # Wolverine's table heights (loader/renderResolution.h kStepHeights); its two graphics modes reach steps 0..8 (1872 ..
 # 936) and 3..8 (1440 .. 936). Without the game running the mode is not known: all of 1872 .. 936 are offered, each an
 # upper limit (the mode's nearest height not above it).
@@ -99,8 +98,9 @@ RENDER_RES_STEP_OFFERED = RENDER_RES_STEP_HEIGHTS[2:]
 # A render size written at start (loader/renderModeTable.h; a Kyty with it logs RENDER_RES_MODE_MARK), no dynamic
 # resolution: Demon's Souls 01.007.000's display-mode table (Scale of its Performance mode's 1440p, every step: 150 and
 # 115 too, its own Cinematic mode renders 4K) and Gran Turismo 7 01.710.000's render-size immediates (Scale of 2160p, up
-# to 100: above 2160 is its 8K path). Fixed every RENDER_RES_HEIGHTS. Value: (the game's own height, the largest Scale).
-RENDER_RES_MODE = {("PPSA01341", "01.007.000"): (1440, 150), ("PPSA01317", "01.710.000"): (2160, 100)}
+# to 100: above 2160 is its 8K path). Fixed every RENDER_RES_HEIGHTS. Value: (the game's own height, the largest Scale,
+# whether it has a Cinematic mode, which Scale leaves alone).
+RENDER_RES_MODE = {("PPSA01341", "01.007.000"): (1440, 150, True), ("PPSA01317", "01.710.000"): (2160, 100, False)}
 RENDER_RES_MODE_MARK = b"render mode table: %s, KYTY_RENDER_RESOLUTION="
 # Saros 01.005.002: Unreal Engine's dynamic-resolution bounds, live (loader/renderDrsBounds.h), the game's 900p..1296p:
 # Scale and Fixed set the upper bound (2160 .. 720). A Kyty with RENDER_RES_FLOOR_MARK also takes the lower bound, the
@@ -353,7 +353,7 @@ FLAG_TITLES = {
     "rr_tier": (RENDER_RES_TIER[0],),  # KYTY_RENDER_FIXED_TIER
     # KYTY_DMEM_WINMAP_RANGES: the range traced for each title (default-candidates.md, 2026-12-12)
     "dmem_range_1000000000": (RENDER_RES_BOUNDS[0],),
-    "dmem_range_8000000000": (RENDER_RES_TABLE[0],),
+    "dmem_range_8000000000": ("PPSA26344",),
 }
 FLAG_TITLES_GAME_ONLY = ("pad_glyphs",)  # per game only (applies at game start)
 GFX_SCHEMA = "kyty-graphics-settings-v1"
@@ -2177,11 +2177,10 @@ def _profile_path(tid, version):
     return None, None
 
 
-def _resolution_offer(tid, version, defaults, fixed, env):
-    """What a title offers for render and output resolution, by the wrapper's rules: (render presets, output
-    heights with HLX, output heights with the game's own upscaler)."""
-    res = defaults.get("resolution") if isinstance(defaults.get("resolution"), dict) else {}
-    presets = [p for p in (res.get("presets") or []) if p in fixed]
+def _size_facts(tid, version, env):
+    """What the upscaler profile of this start says of the title's render size, as the wrapper takes it: (the folder of its files, its TAA,
+    its render presets, whether it maps the game's table of sizes: Kyty then sets the size during play, with either upscaler).
+    ("", {}, {}, False) without a profile."""
     # A profile that the env file names runs instead of a shipped one. The wrapper takes the table of render sizes from
     # it, but no render preset, last pass or upsampling shader: those it asks of the shipped file alone.
     named = env.get("KYTY_UPSCALER_PROFILE", "")
@@ -2189,20 +2188,30 @@ def _resolution_offer(tid, version, defaults, fixed, env):
         path, prof = named, (_json_read(named) if _in_config(named) else None) or {}
     else:
         path, prof = _profile_path(tid, version)
-    runtime = prof.get("runtime") if path and isinstance(prof.get("runtime"), dict) else {}
-    taa = runtime.get("taa") if not named and isinstance(runtime.get("taa"), dict) else {}
-    srp = taa.get("startup_render_presets") if isinstance(taa.get("startup_render_presets"), dict) else {}
-    if not presets and path:
+    if not path:
+        return "", {}, {}, False
+    obj = lambda d, k: d.get(k) if isinstance(d.get(k), dict) else {}
+    runtime = obj(prof, "runtime")
+    taa = {} if named else obj(runtime, "taa")
+    presets = obj(taa, "startup_render_presets")
+    return os.path.dirname(path), taa, presets, obj(runtime, "resolution_controller").get("kind") == "level_table_override" and not presets
+
+
+def _resolution_offer(size_facts, defaults, fixed, env):
+    """What a title offers for render and output resolution, by the wrapper's rules: (render presets, output
+    heights with HLX, output heights with the game's own upscaler)."""
+    folder, taa, srp, mapped = size_facts
+    res = defaults.get("resolution") if isinstance(defaults.get("resolution"), dict) else {}
+    presets = [p for p in (res.get("presets") or []) if p in fixed]
+    if not presets and folder:
         tpl = srp.get("patch") if isinstance(srp.get("patch"), str) else ""
         if tpl:
-            presets = [p for p in fixed if os.path.isfile(os.path.join(os.path.dirname(path), tpl.replace("<preset>", p)))]
+            presets = [p for p in fixed if os.path.isfile(os.path.join(folder, tpl.replace("<preset>", p)))]
     # HLX output sizes where a mapped dynamic-resolution table sets the render size (the profile's
     # runtime.resolution_controller {"kind": "level_table_override"}), and, with a wrapper and Kyty that size HLX's
     # output on the composite route (RESOLUTION_COMPOSITE_MARK), where startup render patches set it and the profile
     # names its final composite (PPSA38500). Not with neither (PPSA03671: the game keeps its render size, HLX 4K). The
     # wrapper's KYTY_MENU_OUTPUT_HLX follows the same rule.
-    rc = runtime.get("resolution_controller") if isinstance(runtime.get("resolution_controller"), dict) else {}
-    mapped = rc.get("kind") == "level_table_override" and not srp
     if mapped:  # Kyty offers every preset, and the game's own scaling
         presets = ["dynamic"] + list(fixed)
     comp = taa.get("upscale_composite") if isinstance(taa.get("upscale_composite"), dict) else {}
@@ -2211,7 +2220,7 @@ def _resolution_offer(tid, version, defaults, fixed, env):
     # neither of that backend's switches off)
     engine = (bool(taa.get("upsampling_shader_hashes")) and _binary_has(_emulator(), RR_UPSCALE_TARGET_MARK)
               and "0" not in (str(env.get("KYTY_RENDER_DRS_UPSAMPLING", "")), str(env.get("KYTY_RENDER_DRS_BOUNDS", ""))))
-    hlx = ["1800", "1440"] if path and (mapped or composite or engine) else []
+    hlx = ["1800", "1440"] if folder and (mapped or composite or engine) else []
     game = [str(h) for h in (res.get("output_game") or []) if str(h) == "1080"]
     return presets, hlx, game
 
@@ -2425,16 +2434,20 @@ def _flags(tid):
 
 def _resolution_settings(tid, version, defaults, menu, env, preset_versions):
     """The render resolution row (presets: what the wrapper in use applies for this title; empty: no row) and the
-    output resolution row (output_supported, outputs_hlx, outputs_game, output: the menu file's line)."""
+    output resolution row (output_supported, outputs_hlx, outputs_game, output: the menu file's line). preset_own: the height the
+    game itself renders at, where the profile knows it (0: not); size_table: its presets hold with either upscaler."""
+    size_facts = _size_facts(tid, version, env)
+    own = size_facts[2].get("game_lines")
+    facts = {"preset_own": own if isinstance(own, int) else 0, "size_table": size_facts[3]}
     fixed = RENDER_PRESETS if _wrapper_has(RENDER_PRESETS_WRAPPER_MARK) else RENDER_PRESETS_BASE
     if _wrapper_has(RESOLUTION_WRAPPER_MARK):
-        presets, hlx, game = _resolution_offer(tid, version, defaults, fixed, env)
-        return {"presets": presets, "preset_supported": bool(presets), "output_supported": True,
+        presets, hlx, game = _resolution_offer(size_facts, defaults, fixed, env)
+        return {**facts, "presets": presets, "preset_supported": bool(presets), "output_supported": True,
                 "outputs_hlx": hlx, "outputs_game": game,
                 "output": menu.get("KYTY_UPSCALE_OUTPUT") if menu.get("KYTY_UPSCALE_OUTPUT") in UPSCALE_OUTPUTS else "default"}
     # An older wrapper: presets only where the version's profile has render presets, no output resolution.
     supported = version in preset_versions and _wrapper_has("'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET'")
-    return {"presets": list(fixed) if supported else [], "preset_supported": supported, "output_supported": False,
+    return {**facts, "presets": list(fixed) if supported else [], "preset_supported": supported, "output_supported": False,
             "outputs_hlx": [], "outputs_game": [], "output": "default"}
 
 
@@ -2465,24 +2478,24 @@ def _render_res_ok(value):
 
 def _render_resolution(tid, version, defaults, menu, env):
     """The Render resolution rows: which backend the title has ("live": PPSA38500 01.002.001 with KYTY_LIVE_RENDER_SCALE=menu
-    from its title defaults or env file; "table": Ghost of Yotei 02.002.000; "step": Wolverine 01.001.005; "mode":
+    from its title defaults or env file; "table": its profile maps the game's table of sizes; "step": Wolverine 01.001.005; "mode":
     Demon's Souls 01.007.000 and Gran Turismo 7 01.710.000 (at start only); "bounds": Saros 01.005.002; "tier": Astro
     Bot 01.019.000; "": none, no
     rows), whether the Kyty and
     wrapper in use take it, the menu file's choice ("default": none), the steps offered (PPSA38500: up to its PS5 size, what
-    its render memory plan takes at the 4K output; Ghost of Yotei: up to its mode's best), the game's own height where
+    its render memory plan takes at the 4K output; a table: up to its mode's best), the game's own height where
     known without the game running (PPSA38500 1440), whether the value is an upper limit (dynamic resolution), and the title
-    default's preset for Ghost of Yotei (its "upscale_preset")."""
+    default's preset for a table (its "upscale_preset")."""
     tdenv = defaults.get("env") if isinstance(defaults.get("env"), dict) else {}
     live = str(env.get("KYTY_LIVE_RENDER_SCALE", tdenv.get("KYTY_LIVE_RENDER_SCALE", "")))
     key = (_canon(tid), version)  # (a region's copy: the title's rows, G17)
     backend = ("live" if key[0] == GFX_TITLE and key[1] in GFX_VERSIONS and live.startswith("menu")
-               else "table" if key == RENDER_RES_TABLE
+               else "table" if _size_facts(tid, version, env)[3]
                else "step" if key == RENDER_RES_STEP and str(env.get("KYTY_RENDER_STEP_TABLE", "")) != "0"
                else "mode" if key in RENDER_RES_MODE and str(env.get("KYTY_RENDER_MODE_TABLE", "")) != "0"
                else "bounds" if key in RENDER_RES_BOUNDS_ALL and str(env.get("KYTY_RENDER_DRS_BOUNDS", "")) != "0"
                else "tier" if key == RENDER_RES_TIER and str(env.get("KYTY_RENDER_FIXED_TIER", "")) != "0" else "")
-    own_h, max_scale = RENDER_RES_MODE.get(key, (0, 0))
+    own_h, max_scale, second_mode = RENDER_RES_MODE.get(key, (0, 0, False))
     bounds_mark, bounds_h, bounds_floor = RENDER_RES_BOUNDS_ALL.get(key, (b"", 0, 0))
     value = menu.get("KYTY_RENDER_RESOLUTION", "")
     p38500 = backend == "live"
@@ -2516,7 +2529,7 @@ def _render_resolution(tid, version, defaults, menu, env):
         "rr_ps5": 1440 if p38500 else own_h if backend == "mode" else bounds_h if backend == "bounds" else 1368 if backend == "tier" else 0,
         "rr_drs": backend in ("table", "step", "bounds"),
         "rr_default": preset,
-        "title_key": _canon(tid),  # the ID the title's rows are keyed by (G17)
+        "rr_second_mode": second_mode,  # Scale leaves its Cinematic mode alone, Fixed changes both
     }
     steps = _plan_steps(tid, backend)  # (the steps Kyty offered at the title's last start, when its plan file has them)
     if steps:

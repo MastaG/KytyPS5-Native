@@ -44,15 +44,6 @@ import { PictureTab } from "./picture";
 import { openFlags } from "./routes";
 import { CONSOLE_LANGUAGES } from "./languages";
 
-// PPSA38500's render presets by size (quality is its PS5 size); other titles' by name.
-const PPSA38500_PRESETS: Record<string, string> = {
-  dlaa: "3840x2160 (native 4K, above PS5)",
-  ultra_quality: "2944x1656 (above PS5)",
-  quality: "2560x1440 (as on PS5)",
-  balanced: "2304x1296 (below PS5)",
-  performance: "1920x1080 (below PS5)",
-  ultra_performance: "1280x720 (below PS5)",
-};
 const PRESET_NAMES: Record<string, string> = {
   dynamic: "Dynamic (as on PS5)",
   dlaa: "DLAA (render at the output size)",
@@ -71,6 +62,9 @@ const TABLE_PRESET_HEIGHTS: Record<string, number> = {
   performance: 1080,
   ultra_performance: 720,
 };
+// A 16:9 size beside the height the game has on a PS5.
+const sizeName = (height: number, own: number) =>
+  `${Math.round((height * 16) / 9)}x${height} (${height === own ? "as on PS5" : height < own ? "below PS5" : height === 2160 ? "native 4K, above PS5" : "above PS5"})`;
 // The DLSS ratio a render height has at an upscaler's target height (output / render), for HLX's labels.
 const DLSS_RATIOS: [number, string][] = [
   [1.0, "DLAA"],
@@ -524,7 +518,6 @@ function SettingsTab(props: {
     // Demon's Souls 01.007.000 / GT7 01.710.000: a render size written at start; Scale of the game's own height
     // (Demon's Souls: its Performance mode's 1440p; GT7 2160p).
     const mode = game.rr_backend === "mode";
-    const gt7 = mode && game.title_key === "PPSA01317";
     // Saros 01.005.002: Unreal Engine's dynamic-resolution bounds (900p .. 1296p on a PS5), live.
     const bounds = game.rr_backend === "bounds";
     // Astro Bot 01.019.000: its own Fixed Resolution setting, its tiers (and tier 3 resized at start); no Scale.
@@ -598,7 +591,7 @@ function SettingsTab(props: {
           label="Render resolution"
           description={
             `Game: as on a PS5. ${game.rr_scales.length ? "Scale: a share of that. " : ""}Fixed: one height in every mode. ` +
-            (gt7
+            (mode && !game.rr_second_mode
               ? "Up to the PS5's size; the picture stays 4K."
               : mode
               ? "Scale changes the Performance mode; the Cinematic mode stays 4K. Fixed changes both."
@@ -652,32 +645,32 @@ function SettingsTab(props: {
       </>
     );
   };
-  // PPSA38500 (a profile with render presets): the size the game renders at. The game default (2560x1440, as on a base
-  // PS5) is the default and writes nothing; a lower one is the player's choice, never a default.
+  // A profile with render presets, or one that maps the game's table of sizes: the size the game renders at. The game's own size is the default and
+  // writes nothing; a lower one is the player's choice, never a default.
   const renderRow = () => {
     if (rrShown) return rrRows();
     if (game.preset_supported) {
       const hlx = upNext.startsWith("hlx_") || upNext === "fsr3"; // an upscaler of Kyty's: HLX's or FSR 3.1
       const value = game.env_sets.KYTY_UPSCALE_PRESET ?? game.preset;
       const start = game.preset === "default" ? game.env_starts?.KYTY_UPSCALE_PRESET : undefined; // (what no line gives then)
-      const p38500 = game.title_key === "PPSA38500";
-      const yotei = game.title_id === "PPSA26344";
-      const name = (p: string) => (p38500 && PPSA38500_PRESETS[p]) || PRESET_NAMES[p] || p;
-      // Without HLX a profile's quality is the game's own size, the default row itself: listed only when the menu
-      // file holds it. Ghost of Yotei's default is its title default (its table takes a preset with either upscaler).
+      const own = game.preset_own;
+      const table = game.size_table;
+      const name = (p: string) => (own && TABLE_PRESET_HEIGHTS[p] ? sizeName(TABLE_PRESET_HEIGHTS[p], own) : PRESET_NAMES[p] || p);
+      // Without HLX the preset of the game's own size is the default row itself: listed only when the menu file holds it. A game
+      // whose size is not known has it at quality. A table takes a preset with either upscaler, so its default is the title default's.
       // By size, small to large; "dynamic" (no fixed size) first.
       const presets = game.presets
-        .filter((p) => p !== "quality" || hlx || yotei || value === "quality")
+        .filter((p) => (own ? TABLE_PRESET_HEIGHTS[p] !== own : p !== "quality") || hlx || table || value === p)
         .sort((a, b) => (TABLE_PRESET_HEIGHTS[a] || 0) - (TABLE_PRESET_HEIGHTS[b] || 0));
       const fixedDefault = game.preset_default === "dynamic" || game.presets.includes(game.preset_default) ? game.preset_default : "quality";
       const options = [
         {
           data: "default",
           label:
-            start !== undefined || yotei || hlx
-              ? `Default: ${name(start ?? (yotei ? game.preset_default : fixedDefault))}`
-              : p38500
-                ? `Default: ${PPSA38500_PRESETS.quality}`
+            start !== undefined || table || hlx
+              ? `Default: ${name(start ?? (table ? game.preset_default : fixedDefault))}`
+              : own
+                ? `Default: ${sizeName(own, own)}`
                 : "Default: as on PS5",
         },
         ...presets.map((p) => ({ data: p, label: name(p) })),
