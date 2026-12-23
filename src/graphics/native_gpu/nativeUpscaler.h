@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "graphics/native_gpu/upscaler/hudlessCopy.h"
+#include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/gpu/touchedRegisters.h"
 
 namespace NativeUpscaler {
@@ -184,12 +185,9 @@ uint64_t RefDoneAddr(uint64_t id, bool compute);
 // The same for a boundary without a gate whose copies write the helper's images (Boundary::early_copies).
 uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute);
 
-// ---- Frame generation guides (FSR 3 frame interpolation in Kyty's presenter, window/frameGen.cpp) ----
-// At each verified FSR3 boundary, with any upscaler, the title's own depth and motion vectors are copied
-// (native GFX1013 compute through the title's T#s, as the upscaler inputs are) into one of kFgSets linear
-// sets of a Kyty-owned GTT buffer, exported as a DMA-BUF the presenter imports. Without HLX the boundary
-// has no gate: only its EOP, which marks the set complete. The presenter takes the newest complete set at
-// the flip that shows that frame.
+// ---- What frame generation reads (made by graphics/picture: framegen/roleImages.h, adapters/guideCopy.h, adapters/hud/) ----
+// Each upscaling of a title's own, with any upscaler, also leaves the frame's depth and motion vectors in a buffer of Kyty's, which the
+// presenter imports as a DMA-BUF. The presenter takes the set of the frame it shows and gives it back when it has read it.
 // Fsr3: one generated frame per real one, the title at half the refresh rate. Fsr3Dynamic: frames generated only for
 // the vblanks the title misses (60 real frames: none; 45: 15; 30: one per real frame; 20: two).
 // Mako: MAKO FG by Eugenio Segala in its own program (presentation/window/makoFrameGen.h), 2x as Fsr3, for any title
@@ -201,9 +199,6 @@ enum class FrameGenMode : int { Off = 0, Fsr3 = 1, Fsr3Dynamic = 2, Mako = 3, Ma
 constexpr bool IsMako(FrameGenMode m) {
 	return m == FrameGenMode::Mako || m == FrameGenMode::MakoDynamic;
 }
-// The title may run two frames ahead of the flip that shows one (with HLX's gate, further), and dynamic mode holds a
-// set from its flip until the generator has read it: 4 recycled a set still waiting for its flip every other frame.
-constexpr int kFgSets = 6;
 FrameGenMode FrameGen();
 // Frame generation can have a HUD-less frame: the title's profile names its UI composite (taa.hudless). Without one
 // the guide buffer has no HUD-less slots and FgTake never sets FgFrame::hudless_ok, so the presenter needs no HUD-less
@@ -222,27 +217,8 @@ bool         FrameGenActive();
 // Presenter, every 250 ms while the setting is on: pauses frame generation when free memory falls
 // too low (the presenter then frees its memory) and resumes it when enough is free again. Returns FrameGenActive().
 bool         FgMemoryTick();
-struct FgPlane {
-	uint64_t offset = 0;      // in the guide buffer
-	uint32_t width = 0, height = 0, pitch = 0; // this frame's extent; pitch in elements (4 bytes each)
-};
-struct FgFrame {
-	uint64_t seq = 0; // boundary invocation
-	int      set = -1;
-	// R32_FLOAT, R16G16_FLOAT at 1/factor of the render size (<= 720 lines: frame interpolation and its memory do
-	// not need more), nearest depth of each block; the vectors' scale and the jitter are for this size.
-	FgPlane  depth {}, motion {};
-	uint32_t capacity_w = 0, capacity_h = 0; // largest plane any frame can have (the interpolator's sizes)
-	uint32_t render_w = 0, render_h = 0, factor = 1;
-	uint32_t output_w = 0, output_h = 0;
-	float    jitter[2] {}, mv_scale[2] {}, near_plane = 0, far_plane = 0, fov_y = 0, frame_ms = 0;
-	bool     reset = false;
-	// The frame without its UI at output size, as the real frame holds it (R8G8B8A8 for an 8_8_8_8 display,
-	// A2B10G10R10 for a 2_10_10_2 one), when the title's profile names its UI composite (FgHudlessDraw saved it before
-	// that draw, or FgHudlessDisplayCopy after the title's own composite); else hudless_ok false.
-	FgPlane  hudless {};
-	bool     hudless_ok = false;
-};
+using FgPlane = Picture::FrameGen::GuidePlane;
+using FgFrame = Picture::FrameGen::GuideFrame;
 // The translator, before each draw into a display buffer: whether FgHudlessDraw wants to see it (frame generation on,
 // a HUD-less composite in the profile, its buffer allocated).
 bool FgHudlessWanted();

@@ -299,6 +299,8 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/hud/*.cpp"
 )
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
 target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
@@ -334,7 +336,8 @@ endif()
 # target alone. The modules are linked as they are, a new one without an edit here; systemMemory.cpp alone is not: the cases say what
 # memory there is.
 if(LINUX)
-	file(GLOB picture_golden_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp")
+	file(GLOB picture_golden_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/*/*/*.cpp")
 	list(FILTER picture_golden_src EXCLUDE REGEX "/memory/systemMemory\.cpp$")
 	add_executable(picture_golden_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/PictureGoldenTests.cpp"

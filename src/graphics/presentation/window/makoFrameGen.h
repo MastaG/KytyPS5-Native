@@ -20,8 +20,11 @@
 #include <cstdint>
 #include <memory>
 
+namespace Picture::FrameGen {
+struct GuideFrame;
+} // namespace Picture::FrameGen
 namespace NativeUpscaler {
-struct FgFrame;
+using FgFrame = Picture::FrameGen::GuideFrame;
 } // namespace NativeUpscaler
 
 namespace Libs::Graphics {

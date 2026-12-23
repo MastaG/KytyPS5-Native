@@ -249,13 +249,19 @@ inline const char* YesNo(bool v) { return v ? "yes" : "no"; }
 // is the place that follows; the golden files do not change.
 namespace Inside {
 
+using Picture::FrameGen::GuideSets;
+using Picture::FrameGen::RoleImages;
+using Picture::Gpu::LateBuffer;
+using Picture::Gpu::OwnedBuffer;
 using Picture::Gpu::ProgramId;
 using Picture::Memory::LentMemory;
 using Picture::Upscale::FitPolicy;
 
-// Two private counters that the golden files show: an explicit instantiation may name them.
-int GameMemoryState(const LentMemory&);
-int Misfits(const FitPolicy&);
+// Private members: two counters that the golden files show, and the buffers a case gives. An explicit instantiation may name them.
+int         GameMemoryState(const LentMemory&);
+int         Misfits(const FitPolicy&);
+LateBuffer& BufferOf(RoleImages&);
+void        MakeReady(LateBuffer&, uint64_t bytes);
 template <auto State>
 struct OpenLentMemory {
 	friend int GameMemoryState(const LentMemory& m) { return static_cast<int>((m.*State).load()); }
@@ -264,6 +270,19 @@ template <auto Misses>
 struct OpenFitPolicy {
 	friend int Misfits(const FitPolicy& f) { return (f.*Misses).load(); }
 };
+template <auto Buffer>
+struct OpenRoleImages {
+	friend LateBuffer& BufferOf(RoleImages& images) { return images.*Buffer; }
+};
+template <auto Buffer, auto Phase>
+struct OpenLateBuffer {
+	friend void MakeReady(LateBuffer& late, uint64_t bytes) {
+		if (!(late.*Buffer).Create(bytes, false)) Die("no address space");
+		(late.*Phase).store(LateBuffer::Phase::Ready);
+	}
+};
+template struct OpenRoleImages<&RoleImages::buffer_>;
+template struct OpenLateBuffer<&LateBuffer::buffer_, &LateBuffer::phase_>;
 template struct OpenLentMemory<&LentMemory::state_>;
 template struct OpenFitPolicy<&FitPolicy::misses_>;
 
@@ -282,12 +301,20 @@ inline uint64_t                          GateOffset(uint64_t gate) {
 	return gate - gates;
 }
 
-// The control page is opened as in play, on ordinary memory. Every other buffer is refused, as without a GPU.
+// The control page is opened as in play, on ordinary memory. Every other buffer is refused, as without a GPU, until the case gives it: then it
+// is address space (g_give_at) that nothing is written to.
+inline uint64_t g_give_at = 0;
+inline void     Give(LateBuffer& late, uint64_t bytes, uint64_t at) {
+	g_give_at = at;
+	MakeReady(late, bytes);
+	g_give_at = 0;
+}
 inline void OpenControlPage() {
 	Picture::Gpu::SetKfdOps({.create = [](uint64_t bytes, bool uncached, uint32_t*, int* fd, uint64_t* va, uint64_t*) {
-		if (!uncached || bytes != kControlBytes) return false;
-		*fd = ::memfd_create("control", 0);
-		*va = kControlVa;
+		const bool control = uncached && bytes == kControlBytes;
+		if (!control && g_give_at == 0) return false;
+		*fd = ::memfd_create("buffer", 0);
+		*va = control ? kControlVa : g_give_at;
 		return *fd >= 0 && ::ftruncate(*fd, static_cast<off_t>(bytes)) == 0;
 	}});
 	if (!NU::EnsureControl() || NU::CtlVa() != kControlVa) Die("no control page");
@@ -296,7 +323,7 @@ inline uint8_t* ControlPage() { return NU::CtlCpu(); }
 
 inline int  HelperState() { return NU::g_run.state.load(); } // 0 none, 1 starting, 2 running, -1 failed
 inline bool StopAsked() { return NU::g_hlx_retire.load(); }
-inline int  GuidesState() { return NU::g_fg.state.load(); }
+inline int  GuidesState() { return static_cast<int>(NU::g_fg.State()); } // (0 none, 1 being made, 2 there, 3 failed)
 inline int  UiCopyState() { return NU::g_hdr_ui.state.load(); }
 inline int  GameMemory() { return GameMemoryState(NU::g_pool); } // the game's own FSR 3: 0 there, 1 going, 2 out, 3 coming back
 inline double LastRelease() { return NU::g_hlx_last_release.load(); }
@@ -324,9 +351,7 @@ inline void HelperIsUp() {
 	NU::g_run.state.store(2);
 }
 inline void GuidesAreUp() {
-	NU::g_fg.buf.va   = kGuidesVa;
-	NU::g_fg.buf.size = NU::g_fg.hl_base + NU::g_fg.hl_bytes * NU::g_fg.hl_id.size();
-	NU::g_fg.state.store(2);
+	Give(BufferOf(NU::g_fg), NU::g_fg.Layout().total, kGuidesVa);
 }
 inline void UiCopyIsUp(uint64_t bytes) {
 	NU::g_hdr_ui.base  = kUiCopyVa;
@@ -341,11 +366,11 @@ inline void Regions() {
 			     static_cast<unsigned long long>(r.bytes), r.w, r.h, r.pitch, r.format, r.bpp);
 		}
 	}
-	if (NU::g_fg.buf.va != 0) {
+	if (NU::g_fg.Ready()) {
+		const auto& l = NU::g_fg.Layout();
 		Line("  guide buffer: 0x%llx bytes, planes %u of %ux%u, pitch %u, 0x%llx bytes each, pictures without UI at 0x%llx, 0x%llx bytes each",
-		     static_cast<unsigned long long>(NU::g_fg.buf.size), NU::g_fg.planes, NU::g_fg.cap_w, NU::g_fg.cap_h, NU::g_fg.pitch,
-		     static_cast<unsigned long long>(NU::g_fg.plane_bytes), static_cast<unsigned long long>(NU::g_fg.hl_base),
-		     static_cast<unsigned long long>(NU::g_fg.hl_bytes));
+		     static_cast<unsigned long long>(NU::g_fg.Buffer().Size()), l.planes, l.plane.w, l.plane.h, l.pitch,
+		     static_cast<unsigned long long>(l.plane_bytes), static_cast<unsigned long long>(l.hud_base), static_cast<unsigned long long>(l.hud_bytes));
 	}
 }
 
@@ -414,12 +439,13 @@ inline void Request(uint64_t id) {
 
 inline void GuideFrames() {
 	std::string sets;
-	for (int i = 0; i < NU::kFgSets; i++) sets += " " + std::to_string(NU::g_fg.set[i].load());
+	for (int i = 0; i < Picture::FrameGen::kSets; i++) sets += " " + std::to_string(static_cast<int>(NU::g_fg.sets.At(i).state));
 	Line("  guide sets (0 free, 1 queued, 2 complete):%s; newest frame with guides %llu, without UI %llu", sets.c_str(),
-	     static_cast<unsigned long long>(NU::g_fg_translated.load()), static_cast<unsigned long long>(NU::g_fg.hl_last.load()));
-	for (int i = 0; i < NU::kFgSets; i++) {
-		if (NU::g_fg.set[i].load() == 0) continue;
-		const auto& f = NU::g_fg.frame[i];
+	     static_cast<unsigned long long>(NU::g_fg.sets.Newest()), static_cast<unsigned long long>(NU::g_fg.pictures.Last()));
+	for (int i = 0; i < Picture::FrameGen::kSets; i++) {
+		const auto set = NU::g_fg.sets.At(i);
+		if (set.state == GuideSets::State::Free) continue;
+		const auto& f = set.frame;
 		Line("    set %d: frame %llu, depth at 0x%llx %ux%u, motion at 0x%llx, 1/%u of %ux%u, output %ux%u, jitter %.6g %.6g, motion scale %.6g %.6g, "
 		     "near %.6g, far %.6g, fov %.6g, %.6g ms, new history %d",
 		     i, static_cast<unsigned long long>(f.seq), static_cast<unsigned long long>(f.depth.offset), f.depth.width, f.depth.height,
@@ -462,7 +488,7 @@ inline void State() {
 		Line("  fitted sizes: inputs wanted 0x%x, output wanted 0x%x, misfits %d, grown %d", need.inputs.w << 16u | need.inputs.h,
 		     need.output.w << 16u | need.output.h, Misfits(NU::g_fit), NU::g_fit.Grows());
 	}
-	if (GuidesState() == 2) GuideFrames();
+	if (NU::g_fg.Ready()) GuideFrames();
 }
 
 } // namespace Inside
