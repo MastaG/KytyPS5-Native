@@ -18,6 +18,7 @@
 #include "graphics/native_gpu/upscaler/temporalInputs.h"
 #include "loader/systemContent.h"
 #include "graphics/native_gpu/upscaler/titleProfile.h"
+#include "graphics/picture/upscale/imageLayout.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/emit.h"
@@ -670,53 +671,16 @@ std::string HlxTierNote() { // from Status() and FallbackTick(), never per frame
 	return g_hlx_tier_note;
 }
 
-// KYTY_UPSCALER_FIT=1 (default off; upscaler memory diet, upscaler-memory-diet.md): the six shared textures, and with
-// them every server's context (all three size theirs from the layout), take the job's extents instead of
-// max(extent, output, 3840x2160): inputs the title's own render target (a dynamic-resolution title moves its viewport
-// inside it), the output its output target. Measured, no game (native_fsr3_bench, 2026-12-12): FSR 3.1.4 (Kyty)
-// 706 -> 334 MiB, HLX FSR 4 677 -> 477 MiB for Demon's Souls' 2560x1440 job.
-// A later frame larger than the layout keeps the title's own output (as without the switch) and is counted; after
-// kFitMisses consecutive ones the server is retired (TeardownHlx frees everything first) and the next invocation sets
-// it up again at max(old, needed), rounded up to the 128x72 grid. Grows only, never shrinks; after kFitMaxGrows grows the
-// next one takes the layout the switch replaces, so the worst case is today's memory.
-bool FitOn() {
-	static const bool on = HlxEnvOn("KYTY_UPSCALER_FIT");
-	return on;
-}
-constexpr int         kFitMisses = 8, kFitMaxGrows = 2;
-std::atomic<uint32_t> g_fit_need_in {0};   // (w << 16) | h: the input capacity a grow asks for (0: none)
-std::atomic<uint32_t> g_fit_need_out {0};  // the same for the output
-std::atomic<int>      g_fit_misses {0};    // consecutive invocations a too-small layout kept the title's output
-std::atomic<int>      g_fit_grows {0};     // grows requested this session
-std::atomic<bool>     g_fit_full {false};  // past kFitMaxGrows: the layout without the switch
-std::atomic<bool>     g_fit_out_extent {false}; // the output region took the output target's extent (no output setting)
-uint32_t FitRound(uint32_t v, uint32_t step) {
-	return std::min<uint32_t>(8192, (v + step - 1) / step * step);
-}
-void FitRaise(std::atomic<uint32_t>& need, uint32_t w, uint32_t h) {
-	uint32_t old = need.load();
-	for (;;) {
-		const uint32_t nw = std::max(old >> 16u, FitRound(w, 128)), nh = std::max(old & 0xffffu, FitRound(h, 72));
-		const uint32_t v  = (nw << 16u) | nh;
-		if (v == old || need.compare_exchange_weak(old, v)) return;
-	}
-}
-void FitFitted() {
-	if (FitOn()) g_fit_misses.store(0, std::memory_order_relaxed);
-}
+// KYTY_UPSCALER_FIT=1: the shared images, and with them every server's context, take the job's size instead of the largest a title of its kind
+// reaches. Measured without a game (native_fsr3_bench, 2026-12-12), a 2560x1440 job: FSR 3.1.4 (Kyty) 706 -> 334 MiB, HLX FSR 4 677 -> 477.
+Picture::Upscale::FitPolicy g_fit {HlxEnvOn("KYTY_UPSCALER_FIT")};
+std::atomic<bool>           g_fit_out_extent {false}; // the running layout's output has the size of the title's target (ImageLayout::output_as_target)
 // A frame the layout is too small for: `w`x`h` is what the region would need (`output`: the output region).
 void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t have_h) {
-	if (!FitOn() || g_fit_full.load() || g_hlx_retire.load()) return;
-	FitRaise(output ? g_fit_need_out : g_fit_need_in, w, h);
-	if (g_fit_misses.fetch_add(1) + 1 < kFitMisses) return;
-	g_fit_misses.store(0);
-	const int grows = g_fit_grows.fetch_add(1) + 1;
-	if (grows > kFitMaxGrows) g_fit_full.store(true);
-	LogJson("{\"event\":\"upscaler_fit_grow\",\"region\":\"%s\",\"need\":[%u,%u],\"had\":[%u,%u],\"grow\":%d,\"full_layout\":%d,"
-	        "\"available_mib\":%ld}",
-	        output ? "output" : "inputs", w, h, have_w, have_h, grows, g_fit_full.load() ? 1 : 0, Memory::AvailableMiB());
-	RequestHlxStop(); // TeardownHlx between frames; the next invocation runs InitDevice with the new needs
+	if (g_hlx_retire.load()) return;
+	if (g_fit.Missed(output, {w, h}, {have_w, have_h})) RequestHlxStop(); // (between frames; the next invocation sets it up with the new needs)
 }
+
 
 // One of the helper's shared images at `va`; its handle goes on the list that TeardownHlx frees.
 bool ImportTexture(int fd, uint64_t va, uint64_t size, uint32_t format, uint32_t w, uint32_t h, ShaderTextureResource* out) {
@@ -1038,170 +1002,83 @@ void PssrRegionSize(const Snapshot& s, uint32_t* w, uint32_t* h) {
 	}
 }
 
+Picture::Upscale::Role RoleOf(unsigned res) { // (kExposure has none: no image of it is made)
+	return static_cast<Picture::Upscale::Role>(res < kExposure ? res : res - 1u);
+}
+static_assert(kDepth == 1 && kMotion == 2 && kExposure == 3 && kReactive == 4 && kOutput == 6 && kDilatedDepth == 8);
+
+// What the layout of the shared images depends on, for the invocation that starts the upscaler.
+Picture::Upscale::LayoutFacts LayoutFactsOf(const Snapshot& s) {
+	Picture::Upscale::LayoutFacts f;
+	for (unsigned i = 0; i < kResCount; i++) {
+		if (i == kExposure) continue;
+		const auto& r  = s.res[i];
+		auto&       to = f.source[static_cast<size_t>(RoleOf(i))];
+		to.extent      = {r.t.Width5() + 1u, r.t.Height5() + 1u};
+		to.format      = static_cast<uint32_t>(r.t.Format());
+		to.present     = r.present;
+		// (a velocity that mv_ue4.s converts is read through its own T#: its format was checked at the capture)
+		to.usable      = r.present && (Prof().taa_mv_reconstruct && i == kMotion ? Plain2DShape(r.t) : Plain2D(r.t));
+	}
+	f.output       = {s.Field<uint32_t>(0x700), s.Field<uint32_t>(0x704)};
+	f.upscales     = GetMode() == Mode::Hlx;
+	f.output_lines = static_cast<uint32_t>(TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load()));
+	if (const auto level = LevelSize(g_level.load()); level.first != 0 && (f.output == Picture::Size {3840, 2160} || StartupSized())) {
+		f.fixed_render = {level.first, level.second};
+	}
+	const auto target = TargetSize();
+	f.target          = {target.first, target.second};
+	f.packet          = s.stage == kPssrStage;
+	if (f.packet) {
+		PssrRegionSize(s, &f.packet_render.w, &f.packet_render.h);
+		f.packet_keeps_output = PssrTonemapBridgeWanted();
+	}
+	f.taa              = Prof().taa;
+	f.own_reactive     = Ppsa38500TemporalWanted();
+	f.motion_two       = Prof().taa_raster;
+	f.motion_rebuilt   = Prof().taa_mv_reconstruct;
+	f.before_last_pass = CompositeRouteWanted();
+	return f;
+}
+void LogLayout(const Picture::Upscale::LayoutFacts& facts, const Picture::Upscale::Fit& fit, const Picture::Upscale::ImageLayout& layout) {
+	using Note         = Picture::Upscale::OutputNote;
+	const auto &colour = g_layout.region[kColor], &output = g_layout.region[kOutput];
+	if (facts.packet && layout.note == Note::Scaled) {
+		LogJson("{\"event\":\"pssr_upscale_to\",\"size\":[%u,%u],\"render_max\":[%u,%u]}", output.w, output.h, colour.w, colour.h);
+	} else if (facts.packet && layout.note != Note::None) {
+		LogJson("{\"event\":\"hlx_output_kept\",\"route\":\"pssr\",\"why\":\"%s\",\"render_max_h\":%u,\"output_h\":%u}",
+		        layout.note == Note::KeptForBridge ? "tonemap bridge" : "render above output", colour.h, facts.output_lines);
+	} else if (layout.note == Note::KeptForRender && !g_output_kept_told.exchange(true)) {
+		LogJson("{\"event\":\"hlx_output_kept\",\"why\":\"render above output\",\"render\":[%u,%u],\"output_h\":%u}", facts.fixed_render.w,
+		        facts.fixed_render.h, facts.output_lines);
+	}
+	if (fit.on) {
+		LogJson("{\"event\":\"upscaler_fit\",\"bytes\":%llu,\"bytes_without\":%llu,\"saved_mib\":%.1f,\"color\":[%u,%u],\"output\":[%u,%u],"
+		        "\"output_from_extent\":%d,\"grows\":%d}",
+		        static_cast<unsigned long long>(layout.bytes), static_cast<unsigned long long>(layout.bytes_unfitted),
+		        (static_cast<double>(layout.bytes_unfitted) - static_cast<double>(layout.bytes)) / 1048576.0, colour.w, colour.h, output.w, output.h,
+		        layout.output_as_target ? 1 : 0, g_fit.Grows());
+	}
+}
+
 bool InitDevice(const Snapshot& s) {
 	if (g_run.ok) {
 		return true;
 	}
-	g_fit_out_extent.store(false);
 	if (!EnsureControl()) {
 		return false;
 	}
-	// Staging capacity: formats from the first verified invocation's descriptors; extents at least the
-	// output size, because dynamic resolution resizes the render-size views (Codex saw 3328x1872..3840x2160).
-	const uint32_t out_w = s.Field<uint32_t>(0x700), out_h = s.Field<uint32_t>(0x704);
-	// A preset fixes the render size (4K output): render-size inputs need only that, ~110 MB less than 4K at
-	// Performance. RAM is this machine's tightest resource (Yotei leaves ~1 GB of 16 GB). The title's own
-	// dynamic resolution renders up to the output size.
-	const auto level = LevelSize(g_level.load());
-	const bool fixed = level.first != 0 && ((out_w == 3840 && out_h == 2160) || StartupSized());
-	// HLX's output at the chosen output resolution (a fixed preset only: the title's own dynamic resolution renders
-	// up to 4K): its network and its output texture at that size, scaled into the title's 4K output (scale4_a0).
-	const auto target = TargetSize();
-	uint64_t   at     = 0;
-	// KYTY_UPSCALER_FIT: job-sized extents (FitOn); at_full is what the layout without the switch would take (the log).
-	const bool     fit      = FitOn() && GetMode() == Mode::Hlx && !g_fit_full.load();
-	const uint32_t need_in  = g_fit_need_in.load(), need_out = g_fit_need_out.load();
-	uint64_t       at_full  = 0;
-	auto           fit_size = [](auto& r, uint32_t w, uint32_t h, uint32_t need) {
-		r.w = std::max<uint32_t>(w, need >> 16u);
-		r.h = std::max<uint32_t>(h, need & 0xffffu);
-	};
-	auto full_bytes = [&](uint32_t w, uint32_t h, uint32_t bpp) {
-		const uint32_t pitch = ((w * bpp + 255u) & ~255u) / bpp;
-		at_full              = (at_full + static_cast<uint64_t>(pitch) * h * bpp + 0xffffu) & ~0xffffull;
-	};
-	g_fit_out_extent.store(false); // (set below only when this layout's output took the target's extent)
-	for (unsigned i = 0; i < kResCount; i++) {
-		// A TAA title supplies no reactive / composition masks: HLX gets its own, cleared every frame (clear1.s).
-		// (KYTY_PPSA38500_TEMPORAL: the reactive region keeps this layout when the title's own mask is present; the TAA pass copies
-		// that mask into it, a frame without one gets the clear.)
-		// (the PSSR route: the packet has no masks either, also on a title without a TAA profile, PPSA07631; the helper
-		// takes no 0x0 region: run ip-sp-f4-195442 ended its layout there)
-		const bool mask = GetMode() == Mode::Hlx && (Prof().taa || s.stage == kPssrStage) && (i == kReactive || i == kComposition) &&
-		                  (!s.res[i].present || (i == kReactive && Ppsa38500TemporalWanted()));
-		// (KYTY_NATIVE_PSSR=hlx-hdr: a PSSR packet's images are copied through their own T#s, which convert any 2D view.)
-		const bool pssr = s.stage == kPssrStage;
-		const bool mv_src = Prof().taa_mv_reconstruct && i == kMotion; // (its format is the profile's, checked at capture)
-		if (i == kExposure || (!mask && (!s.res[i].present || (!pssr && !(mv_src ? Plain2DShape(s.res[i].t) : Plain2D(s.res[i].t))))) ||
-		    (GetMode() == Mode::Hlx && (i == kDilatedMotion || i == kDilatedDepth))) {
-			continue;
-		}
-		auto& r  = g_layout.region[i];
-		if (mask) {
-			r.w      = std::max<uint32_t>({s.res[kColor].t.Width5() + 1u, std::min<uint32_t>(out_w, 8192), 3840u});
-			r.h      = std::max<uint32_t>({s.res[kColor].t.Height5() + 1u, std::min<uint32_t>(out_h, 8192), 2160u});
-			if (fixed) {
-				r.w = level.first;
-				r.h = level.second;
-			}
-			if (pssr) PssrRegionSize(s, &r.w, &r.h); // the packet's render size (the clear runs over it)
-			full_bytes(r.w, r.h, 1);
-			if (fit && !fixed && !pssr) fit_size(r, s.res[kColor].t.Width5() + 1u, s.res[kColor].t.Height5() + 1u, need_in); // (the colour's extent)
-			r.format = 1; // 8_UNORM
-			r.bpp    = 1;
-			r.pitch  = ((r.w * r.bpp + 255u) & ~255u) / r.bpp;
-			r.offset = at;
-			r.bytes  = static_cast<uint64_t>(r.pitch) * r.h * r.bpp;
-			at       = (at + r.bytes + 0xffffu) & ~0xffffull;
-			continue;
-		}
-		r.w      = std::max<uint32_t>(s.res[i].t.Width5() + 1u, std::min<uint32_t>(out_w, 8192));
-		r.h      = std::max<uint32_t>(s.res[i].t.Height5() + 1u, std::min<uint32_t>(out_h, 8192));
-		if (Prof().taa) { // a TAA title changes its frame size (Demon's Souls: 2560x1440 in its intro, then 3840x2160)
-			r.w = std::max<uint32_t>(r.w, 3840);
-			r.h = std::max<uint32_t>(r.h, 2160);
-		}
-		const uint32_t base_w = r.w, base_h = r.h; // (before a preset or the output setting sizes it)
-		if (pssr) {
-			// The packet's render size for the inputs, its context's output size for the output; none of the presets, output
-			// settings or KYTY_UPSCALER_FIT below. The helper's fixed formats; the copies convert through the title's T#s.
-			PssrRegionSize(s, &r.w, &r.h);
-			if (i == kOutput) {
-				r.w = out_w;
-				r.h = out_h;
-				g_pssr_layout_out_w.store(out_w);
-				g_pssr_layout_out_h.store(out_h);
-				// Upscale to 1800p / 1440p (KYTY_UPSCALE_OUTPUT): HLX makes that size at the output's aspect, scale4_a0 takes
-				// it into the title's output image (the write-back's scaled path). Not below the largest render size (HLX
-				// does not downscale) and not with the tonemap bridge (its unpack writes at the output's size): 4K then,
-				// logged once.
-				const int  oh       = g_output_h.load();
-				const bool tm       = PssrTonemapBridgeWanted();
-				const auto in_h     = g_layout.region[kColor].h;
-				if ((oh == 1800 || oh == 1440) && static_cast<uint32_t>(oh) < out_h && out_h != 0) {
-					if (!tm && in_h <= static_cast<uint32_t>(oh)) {
-						r.w = static_cast<uint32_t>(static_cast<uint64_t>(out_w) * static_cast<uint32_t>(oh) / out_h);
-						r.h = static_cast<uint32_t>(oh);
-						LogJson("{\"event\":\"pssr_upscale_to\",\"size\":[%u,%u],\"render_max\":[%u,%u]}", r.w, r.h,
-						        g_layout.region[kColor].w, in_h);
-					} else {
-						LogJson("{\"event\":\"hlx_output_kept\",\"route\":\"pssr\",\"why\":\"%s\",\"render_max_h\":%u,\"output_h\":%d}",
-						        tm ? "tonemap bridge" : "render above output", in_h, oh);
-					}
-				}
-			}
-			r.format = i == kDepth ? 22u : i == kMotion ? 29u : 71u;
-			r.bpp    = BytesPerElement(r.format);
-			full_bytes(r.w, r.h, r.bpp);
-			r.pitch  = ((r.w * r.bpp + 255u) & ~255u) / r.bpp;
-			r.offset = at;
-			r.bytes  = static_cast<uint64_t>(r.pitch) * r.h * r.bpp;
-			at       = (at + r.bytes + 0xffffu) & ~0xffffull;
-			continue;
-		}
-		if (fixed && i != kOutput) {
-			r.w = level.first;
-			r.h = level.second;
-		}
-		if (fixed && i == kOutput && GetMode() == Mode::Hlx && target.first != 0 && target.first < out_w) {
-			r.w = target.first;
-			r.h = target.second;
-		}
-		// The composite route: the TAA's output is render-sized, so the target above never applies. HLX's output there is
-		// the composite's scene, whose bicubic stretch takes it to the display: KYTY_UPSCALE_OUTPUT 1440 / 1800 sizes it
-		// (HLX 1080p -> 1440p, the title's composite -> 4K), at the display's aspect ratio. An output equal to the render
-		// height (PPSA38500 quality 2560x1440 at output 1440) is HLX at 1:1 (anti-aliasing only); an output below the render
-		// height is not applied (HLX does not downscale): HLX keeps the 4K output then, and the log says so once.
-		if (fixed && i == kOutput && GetMode() == Mode::Hlx && CompositeRouteWanted()) {
-			const int h = TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load());
-			if (h < 2160 && static_cast<uint32_t>(h) >= level.second) {
-				r.w = out_h != 0 ? static_cast<uint32_t>(static_cast<uint64_t>(out_w) * static_cast<uint32_t>(h) / out_h)
-				                 : static_cast<uint32_t>(h) * 16u / 9u;
-				r.h = static_cast<uint32_t>(h);
-			} else if (h < 2160 && !g_output_kept_told.exchange(true)) {
-				LogJson("{\"event\":\"hlx_output_kept\",\"why\":\"render above output\",\"render\":[%u,%u],\"output_h\":%d}",
-				        level.first, level.second, h);
-			}
-		}
-		r.format = static_cast<uint32_t>(s.res[i].t.Format());
-		// Astro stores motion.xy in RGBA16F. The helper needs those two channels only; image_load/store converts
-		// through their real descriptors, avoiding a redundant 32 MiB at maximum resolution.
-		if (Prof().taa_raster && i == kMotion && r.format == 71u) r.format = 29u;
-		// (taa.motion_reconstruction) mv_ue4.s writes the motion field as two 16-bit floats, whatever the velocity's format.
-		if (Prof().taa_mv_reconstruct && i == kMotion) r.format = 29u;
-		r.bpp    = BytesPerElement(r.format);
-		full_bytes(r.w, r.h, r.bpp);
-		// KYTY_UPSCALER_FIT: the title's own target extent where neither a preset nor the output setting sized the region.
-		// The output keeps the output setting's size (a deliberate scale, scale4_a0); only an extent-sized output can grow.
-		// Not the composite route's output: the TAA's output target is render-sized there, and HLX's output is the
-		// composite's scene at the output setting's height or 4K (PPSA38500: fitted, HLX ran 1:1 at the render size).
-		const bool composite_out = i == kOutput && fixed && GetMode() == Mode::Hlx && CompositeRouteWanted();
-		if (fit && (r.w == base_w && r.h == base_h) && !(fixed && i != kOutput) && !composite_out) {
-			fit_size(r, s.res[i].t.Width5() + 1u, s.res[i].t.Height5() + 1u, i == kOutput ? need_out : need_in);
-			if (i == kOutput) g_fit_out_extent.store(true);
-		}
-		r.pitch  = ((r.w * r.bpp + 255u) & ~255u) / r.bpp;
-		r.offset = at;
-		r.bytes  = static_cast<uint64_t>(r.pitch) * r.h * r.bpp;
-		at       = (at + r.bytes + 0xffffu) & ~0xffffull;
+	const auto facts  = LayoutFactsOf(s);
+	const auto fit    = GetMode() == Mode::Hlx ? g_fit.Need() : Picture::Upscale::Fit {};
+	const auto layout = Picture::Upscale::Plan(facts, fit);
+	for (unsigned i = 0; i < kResCount; i++) g_layout.region[i] = i == kExposure ? Region {} : layout.At(RoleOf(i));
+	g_fit_out_extent.store(layout.output_as_target);
+	if (facts.packet) {
+		g_pssr_layout_out_w.store(facts.output.w);
+		g_pssr_layout_out_h.store(facts.output.h);
 	}
-	if (fit) {
-		LogJson("{\"event\":\"upscaler_fit\",\"bytes\":%llu,\"bytes_without\":%llu,\"saved_mib\":%.1f,\"color\":[%u,%u],\"output\":[%u,%u],"
-		        "\"output_from_extent\":%d,\"grows\":%d}",
-		        static_cast<unsigned long long>(at), static_cast<unsigned long long>(at_full),
-		        (static_cast<double>(at_full) - static_cast<double>(at)) / 1048576.0, g_layout.region[kColor].w, g_layout.region[kColor].h,
-		        g_layout.region[kOutput].w, g_layout.region[kOutput].h, g_fit_out_extent.load() ? 1 : 0, g_fit_grows.load());
-	}
+	LogLayout(facts, fit, layout);
+	uint64_t at = layout.bytes;
 	if (GetMode() == Mode::Off) {
 		at = 0; // frame generation alone: its guide buffer is its own (FgInit)
 	} else if (GetMode() == Mode::Hlx) {
@@ -3622,7 +3499,7 @@ long NeedMiB(UpscalerKind up, int render_h, int output_h) {
 	using IP = ImagePipeline::Upscaler;
 	constexpr IP kRow[] = {IP::Game, IP::Fsr4Lite, IP::Dlss, IP::Fsr31, IP::Fsr4Full}; // (UpscalerKind's order)
 	static_assert(std::size(kRow) == static_cast<size_t>(UpscalerKind::Count));
-	return ImagePipeline::UpscalerMiB(kRow[static_cast<size_t>(up)], render_h, output_h, FitOn());
+	return ImagePipeline::UpscalerMiB(kRow[static_cast<size_t>(up)], render_h, output_h, g_fit.On());
 }
 // KYTY_HLX_MEMORY_GUARD=0: an upscaler starts even where it does not fit (a helper is then what the kernel ends first; FSR 3.1 runs in
 // this process, and other programs go).
@@ -6579,7 +6456,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		};
 		// KYTY_UPSCALER_FIT: a region that fails on its extent alone asks for a grow (after a few such invocations).
 		auto extent_misfit = [&](unsigned i, bool output) {
-			if (!pssr && FitOn() && fits(i, true)) {
+			if (!pssr && g_fit.On() && fits(i, true)) {
 				const auto& t = s->res[i].t;
 				FitMisfit(output, std::max(s->dims[i][0], t.Width5() + 1u), std::max(s->dims[i][1], t.Height5() + 1u), g_layout.region[i].w,
 				          g_layout.region[i].h);
@@ -6600,7 +6477,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			extent_misfit(kOutput, true);
 			return guides_only();
 		}
-		FitFitted();
+		g_fit.Fitted();
 		// (the PSSR route: the title's output in any 2D view and colour format, PssrBridge::Assess; scale4_a0 stores through
 		// its own descriptor, PPSA07631's 11_11_10 among them)
 		if (scaled ? !(s->res[kOutput].present && (pssr || Plain2D(s->res[kOutput].t)) && out_r.bytes != 0 && out_r.format == 71 &&
