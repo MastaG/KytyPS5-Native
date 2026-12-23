@@ -15,6 +15,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace SF = Libs::Graphics::NativeGpu::SafeForms;
@@ -664,6 +665,49 @@ void TestWatch() {
 			s.Run(buf);
 			Check(at.size() == (one_by_one ? 2 * want : want), "watch: no draw into the display is missed among many elsewhere");
 		}
+	}
+	{ // The CP's own writes into the range, with their place: inside a stretch as well, by their whole length, and none that lies beside it.
+		const auto dma = [](uint32_t to, uint32_t bytes, uint32_t dst = 0) { return std::vector<uint32_t> {Pkt3(0x50, 6), (1u << 31u) | (dst << 20u), 0x100000u, 0, to, 0, bytes}; };
+		const auto wr  = [](uint32_t to, uint32_t dst = 5) { return std::vector<uint32_t> {Pkt3(0x37, 5), dst << 8u, to, 0, 1, 2}; };
+		struct Copied {
+			uint64_t lo, hi;
+			bool     operator==(const Copied&) const = default;
+		};
+		const auto buf = Cat({dma(0x100000u, 64), Draw(), dma(0x400000u, 0x2000000u), dma(0x4fff00u, 0x100u), dma(0x500000u, 64, 1), wr(0x7ffffcu), wr(0x800000u),
+		                      wr(0x500000u, 0), dma(0x600000u, 64, 3)});
+		for (const bool one_by_one: {false, true}) {
+			std::vector<Copied>   seen;
+			std::vector<uint64_t> at;
+			SF::TargetWatch       watch;
+			watch.display = [](const uint64_t(&)[8]) { return 0u; };
+			watch.draw    = [](uint64_t, uint32_t, const uint64_t(&)[8]) {};
+			watch.copy    = [&](uint64_t va, uint32_t, uint64_t lo, uint64_t hi) { seen.push_back({lo, hi}), at.push_back(va); };
+			watch.Begin(0x500000u, 0x800000u);
+			const std::bitset<1024> none;
+			Scan                    s(true);
+			s.opt.keep_ctx   = &none;
+			s.opt.watch      = &watch;
+			s.opt.one_by_one = one_by_one;
+			s.Run(buf);
+			Check(seen == std::vector<Copied> {{0x400000u, 0x2400000u}, {0x7ffffcu, 0x800004u}, {0x600000u, 0x600040u}}, "watch: the CP's writes into the display");
+			Check(at.size() == 3 && at[0] == kTop + 4ull * (7 + Draw().size()), "watch: where they are");
+		}
+	}
+	{ // The scan is given up in the middle of a buffer: the targets from before it are not taken for the ones after it.
+		uint32_t        draws = 0;
+		SF::TargetWatch watch;
+		watch.display = [](const uint64_t(&)[8]) { return 1u; };
+		watch.draw    = [&](uint64_t, uint32_t, const uint64_t(&)[8]) { draws++; };
+		watch.Begin(0x500000u, 0x800000u);
+		const auto run = [&](const std::vector<uint32_t>& buf) {
+			Scan s(true);
+			s.opt.watch = &watch;
+			s.Run(buf);
+			return std::exchange(draws, 0u);
+		};
+		Check(run(Cat({target(0x5000u), Draw(), state(1)})) == 1 && run(Draw()) == 1, "watch: a target lasts from buffer to buffer");
+		watch.Forget();
+		Check(run(Draw()) == 0 && run(Cat({state(2), Draw()})) == 0 && run(Cat({target(0x5000u), Draw()})) == 1, "watch: known again when it is set again");
 	}
 	{ // A buffer cut at a stop: what follows is the next job's, told when that is walked.
 		uint32_t        draws = 0;

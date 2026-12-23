@@ -1,7 +1,7 @@
 // The frame ledger: which frame a flip shows, for the ways a game draws and presents. And its comparison
-// beside the running code (frameLedgerShadow.h).
+// beside the running code (flipLedger.h).
 #include "graphics/picture/ledger/frameLedger.h"
-#include "graphics/picture/ledger/frameLedgerShadow.h"
+#include "graphics/picture/ledger/flipLedger.h"
 #include "picture/check.h"
 
 #include <cstdio>
@@ -33,7 +33,7 @@ struct Ledger: FrameLedger {
 // The shadow as the emulator's hooks drive it. A flip's packet knows only the low byte of its request.
 constexpr uint32_t Ctx(uint64_t request) { return 0x08000000u | static_cast<uint32_t>(request & 0xffu); }
 struct Beside {
-	std::unique_ptr<FrameLedgerShadow> s = std::make_unique<FrameLedgerShadow>();
+	std::unique_ptr<FlipLedger> s = std::make_unique<FlipLedger>();
 	char                               line[1536] = "";
 	Beside() { s->AddSurface(A, kBytes), s->AddSurface(B, kBytes), s->AddSurface(C, kBytes); }
 	void Draw(uint64_t target) {
@@ -53,7 +53,7 @@ struct Beside {
 	}
 	// The next line of the regular kind, after flips that nobody recorded and that say nothing: where the counts are read.
 	std::string Counts(uint64_t so_far) {
-		for (uint64_t i = so_far; i < FrameLedgerShadow::kEvery; i++) {
+		for (uint64_t i = so_far; i < FlipLedger::kEvery; i++) {
 			if (s->Compare(1000000 + i, 0, 0, line, sizeof(line))) return line;
 		}
 		return "";
@@ -62,10 +62,10 @@ struct Beside {
 };
 } // namespace
 
-PICTURE_TEST(LedgerShadowAgrees) { // Agreement is silent; every 600th flip tells the counts.
+PICTURE_TEST(LedgerCompareAgrees) { // Agreement is silent; every 600th flip tells the counts.
 	Beside b;
 	bool   told = false;
-	for (uint64_t i = 1; i < FrameLedgerShadow::kEvery; i++) {
+	for (uint64_t i = 1; i < FlipLedger::kEvery; i++) {
 		b.Frame(i, i % 2 != 0 ? A : B, 500 + i);
 		told = told || b.Show(i, A, 500 + i);
 	}
@@ -75,14 +75,14 @@ PICTURE_TEST(LedgerShadowAgrees) { // Agreement is silent; every 600th flip tell
 	Check(b.Has("\"refused\":0") && !b.Has("difference"), "also past the low byte of the request");
 }
 
-PICTURE_TEST(LedgerShadowDiffers) { // The numbers are of one kind: the ledger's frame is compared as the number today's code gave that call.
+PICTURE_TEST(LedgerCompareDiffers) { // The numbers are of one kind: the ledger's frame is compared as the number today's code gave that call.
 	Beside b;
 	b.Frame(1, A, 70), b.Frame(2, B, 71);
 	Check(b.Show(1, A, 71) && b.Has("\"difference\":{\"flip\":1,\"buffer\":\"0x1000000\",\"today\":71,\"ledger\":70,\"frame\":1,\"again\":0}"), "a difference is told");
 	Check(!b.Show(2, B, 71) && b.Counts(2).find("\"agree\":1,\"differ\":1,\"unnumbered\":0") != std::string::npos, "and counted");
 }
 
-PICTURE_TEST(LedgerShadowNumbers) { // A call today's code did not number (refused, or nothing is on), and one whose number came late (the composite's).
+PICTURE_TEST(LedgerCompareNumbers) { // A call today's code did not number (refused, or nothing is on), and one whose number came late (the composite's).
 	Beside b;
 	b.Frame(1, A, 0), b.Frame(2, B, 0);
 	Check(b.Show(1, A, 9) && b.Has("\"today\":9,\"ledger\":0"), "today's code answers with another call's number");
@@ -95,14 +95,14 @@ PICTURE_TEST(LedgerShadowNumbers) { // A call today's code did not number (refus
 	Check(c.find("\"agree\":1,\"differ\":0,\"unnumbered\":1,\"today_none\":1") != std::string::npos, "each in its count");
 }
 
-PICTURE_TEST(LedgerShadowTellsSix) { // Only the first six differences are told one by one.
+PICTURE_TEST(LedgerCompareTellsSix) { // Only the first six differences are told one by one.
 	Beside b;
 	int    told = 0;
 	for (uint64_t i = 1; i <= 20; i++) b.Frame(i, A, i), told += b.Show(i, A, i + 1) ? 1 : 0;
 	Check(told == 6, "six, then the counts alone");
 }
 
-PICTURE_TEST(LedgerShadowReasons) { // The ledger has no answer: before any call, from the CPU, unproved; each reason in its count. Neither has one: said apart.
+PICTURE_TEST(LedgerCompareReasons) { // The ledger has no answer: before any call, from the CPU, unproved; each reason in its count. Neither has one: said apart.
 	Beside b;
 	b.s->Reserve(Ctx(1), 1, A);
 	b.Draw(A), b.s->Flip(Ctx(1)), b.s->End(true);
@@ -112,7 +112,7 @@ PICTURE_TEST(LedgerShadowReasons) { // The ledger has no answer: before any call
 	b.s->Compare(5, B, 0, b.line, sizeof(b.line));
 	const std::string c = b.Counts(4);
 	Check(c.find("\"agree\":0,\"differ\":0,\"unnumbered\":0,\"today_none\":0") != std::string::npos, "none of them compared");
-	Check(c.find("\"ledger_none\":{\"no_call\":1,\"not_seen\":1,\"not_finished\":1}") != std::string::npos, "the reasons");
+	Check(c.find("\"ledger_none\":{\"no_call\":1,\"unseen_writer\":0,\"from_cpu\":1,\"from_compute\":0,\"lost\":0,\"not_finished\":1}") != std::string::npos, "the reasons");
 }
 
 PICTURE_TEST(LedgerAnswersEachFlip) { // Whose guides a flip has, or why none: every flip is counted once, whatever today's code says of it.
@@ -138,14 +138,58 @@ PICTURE_TEST(LedgerAnswersEachFlip) { // Whose guides a flip has, or why none: e
 	Check(f.shown.again && f.id == 70, "nothing drawn since: the same frame, which is not taken twice");
 	b.Frame(4, A, 0);
 	f = answer(4, A, 70);
-	Check(std::holds_alternative<FrameId>(f.shown.frame) && f.id == 0 && b.Has("\"none\":\"no guides\""), "a frame that got no boundary");
+	Check(std::holds_alternative<FrameId>(f.shown.frame) && f.id == 0 && b.Has("\"none\":\"no_guides\""), "a frame that got no boundary");
 	b.Frame(5, B, 72);
 	f = answer(5, B, 72, false);
-	Check(Is(f.shown, NoFrame::NotFinished) && f.id == 0 && b.Has("\"none\":\"not finished\""), "not proved");
-	Check(b.s->Compare(6, A, 72, b.line, sizeof(b.line), &f) && f.id == 0 && b.Has("\"none\":\"writer not seen\""), "from the CPU");
+	Check(Is(f.shown, NoFrame::NotFinished) && f.id == 0 && b.Has("\"none\":\"not_finished\""), "not proved");
+	Check(b.s->Compare(6, A, 72, b.line, sizeof(b.line), &f) && f.id == 0 && b.Has("\"none\":\"from_cpu\""), "from the CPU");
 	const std::string c = b.Counts(6);
-	const char* const get = "\"flips_get\":{\"guides\":1,\"again\":1,\"no_call\":1,\"not_seen\":595,\"not_finished\":1,\"no_guides\":1}";
+	const char* const get = "\"flips_get\":{\"guides\":1,\"again\":1,\"no_guides\":1,\"no_call\":1,\"unseen_writer\":0,\"from_cpu\":595,\"from_compute\":0,\"lost\":0,\"not_finished\":1}";
 	Check(c.find(get) != std::string::npos, c.c_str());
+}
+
+PICTURE_TEST(LedgerFlipOfAnotherQueue) { // Not recorded, for a reason of its own; and a flip whose interrupt says nothing about its packet is still the compute queue's.
+	Beside    b;
+	FlipFrame f;
+	for (const bool passed: {true, false}) {
+		const uint64_t request = passed ? 1 : 2;
+		b.s->Reserve(Ctx(request), request, A);
+		b.s->Take(Ctx(request), request, passed, FlipFrom::Compute);
+		(void)b.s->Compare(request, A, 0, b.line, sizeof(b.line), &f);
+		Check(Is(f.shown, NoFrame::FromCompute), "a compute queue's");
+	}
+	b.s->Reserve(Ctx(3), 3, A);
+	b.s->Take(Ctx(3), 3, true);
+	(void)b.s->Compare(3, A, 0, b.line, sizeof(b.line), &f);
+	Check(Is(f.shown, NoFrame::Lost), "the graphics ring's, which nobody recorded");
+}
+
+PICTURE_TEST(LedgerUnseenWriterAfterADraw) { // What a wrong answer looks like: the buffer is cleared by a draw, and what puts the frame into it is not seen. The ledger answers
+  // with the frame before; it cannot know better, and counts it.
+	Beside b;
+	b.Frame(1, B, 10), b.Show(1, B, 10);
+	b.s->Reserve(Ctx(2), 2, A);
+	b.Draw(A), b.s->Call(true), b.s->Named(11), b.s->Flip(Ctx(2)), b.s->End(true);
+	FlipFrame f;
+	b.s->Take(Ctx(2), 2, true), (void)b.s->Compare(2, A, 11, b.line, sizeof(b.line), &f);
+	Check(f.id == 10 && b.Has("\"before_call\":1,"), "the frame before the newest call");
+	b.Frame(3, B, 12), b.Show(3, B, 12);
+	Check(b.Counts(3).find("\"before_call\":1,") != std::string::npos, "not the flip of the newest frame");
+}
+
+PICTURE_TEST(LedgerScanCopies) { // What the CP copies in a stretch that runs as written: in its place between the calls, into every buffer it touches.
+	Beside b;
+	b.s->ScanBegins();
+	b.s->ScanCopy(0x104, 0, A - 0x10, A + 0x10), b.s->ScanCopy(0x204, 0, B, B + 4), b.s->ScanCopy(0x208, 0, 0x7000000, 0x7000100);
+	b.s->RunsAsWritten();
+	b.s->Reserve(Ctx(1), 1, A), b.s->Reserve(Ctx(2), 2, B);
+	b.s->Call(true), b.s->Named(1), b.s->Span(0x100, 0x100), b.s->Flip(Ctx(1));
+	b.s->Call(true), b.s->Named(2);
+	b.s->Cut(0x204), b.s->Draw(nullptr); // (the translator walks this one)
+	b.s->Flip(Ctx(2)), b.s->End(true);
+	Check(!b.Show(1, A, 1) && !b.Show(2, B, 2), "each to its call");
+	const std::string c = b.Counts(2);
+	Check(c.find("\"agree\":2") != std::string::npos && c.find("\"scan_unplaced\":0") != std::string::npos, "all placed");
 }
 
 PICTURE_TEST(LedgerPartTwice) { // A part that is refused and translated again: once. A command buffer submitted a second time: not another flip.
@@ -161,6 +205,27 @@ PICTURE_TEST(LedgerPartTwice) { // A part that is refused and translated again: 
 	Check(!b.Show(257, A, 13), "the same low byte 256 flips later is another flip");
 	const std::string c = b.Counts(3);
 	Check(c.find("\"agree\":3") != std::string::npos && c.find("\"opened\":3") != std::string::npos, "three flips, three calls");
+}
+
+PICTURE_TEST(LedgerFlipSubmittedAgain) { // A command buffer comes a second time after its flip was shown: its flip packet is no flip, and does not end the next one's picture.
+	Beside    b;
+	FlipFrame f;
+	b.Frame(1, A, 5), b.Show(1, A, 5);
+	b.s->Reserve(Ctx(2), 2, A);
+	b.s->Call(true), b.s->Named(6), b.Draw(A);
+	b.s->Flip(Ctx(1)), b.s->Flip(Ctx(2)), b.s->End(true);
+	b.s->Take(Ctx(2), 2, true), (void)b.s->Compare(2, A, 6, b.line, sizeof(b.line), &f);
+	Check(f.id == 6 && !f.shown.again, "the next flip has its own frame");
+}
+
+PICTURE_TEST(LedgerNumberOfAnotherFrame) { // The numbers are kept for the last 256 frames: one that got none has not that of the frame 256 before it.
+	Beside    b;
+	FlipFrame f;
+	for (uint64_t i = 1; i <= 257; i++) {
+		b.Frame(i, A, i == 1 ? 77 : 0);
+		b.s->Take(Ctx(i), i, true), (void)b.s->Compare(i, A, 0, b.line, sizeof(b.line), &f);
+		Check(f.id == (i == 1 ? 77u : 0u), "its own or none");
+	}
 }
 
 PICTURE_TEST(LedgerOtherOutput) { // A flip of another output, a flip that shows no buffer, a kernel context that is no flip, a call on another ring.
@@ -186,11 +251,11 @@ PICTURE_TEST(LedgerCallElsewhere) { // A game whose upscale call moves to anothe
 	b.s->Call(false);
 	b.s->Reserve(Ctx(2), 2, B);
 	b.s->Named(6), b.Draw(B), b.s->Flip(Ctx(2)), b.s->End(true);
-	Check(b.Show(2, B, 6) && b.Has("\"none\":\"writer not seen\""), "no answer, and why");
+	Check(b.Show(2, B, 6) && b.Has("\"none\":\"lost\""), "no answer, and why");
 	b.Frame(3, C, 7);
 	Check(!b.Show(3, C, 7), "back on this ring");
 	const std::string c = b.Counts(3);
-	Check(c.find("\"agree\":2,\"differ\":0") != std::string::npos && c.find("\"ledger_none\":{\"no_call\":0,\"not_seen\":1") != std::string::npos &&
+	Check(c.find("\"agree\":2,\"differ\":0") != std::string::npos && c.find("\"ledger_none\":{\"no_call\":0,\"unseen_writer\":0,\"from_cpu\":0,\"from_compute\":0,\"lost\":1") != std::string::npos &&
 	          c.find("\"lost\":1") != std::string::npos && c.find("\"renumbered\":0") != std::string::npos,
 	      "not known in between");
 }
@@ -224,8 +289,8 @@ PICTURE_TEST(LedgerRunByKyty) { // A buffer that Kyty's own command processor ru
 	b.s->Reserve(Ctx(3), 3, C);
 	b.Draw(C), b.s->Flip(Ctx(3)), b.s->End(true);
 	Check(!b.Show(1, A, 5), "the flip before it keeps its frame");
-	Check(b.Show(3, C, 6) && b.Has("\"ledger\":0,\"frame\":0,\"again\":0,\"none\":\"writer not seen\""), "what is drawn after it has none, which is told");
-	Check(b.Counts(2).find("\"not_seen\":1,\"not_finished\":0},") != std::string::npos, "not the frame before it");
+	Check(b.Show(3, C, 6) && b.Has("\"ledger\":0,\"frame\":0,\"again\":0,\"none\":\"lost\""), "what is drawn after it has none, which is told");
+	Check(b.Counts(2).find("\"lost\":1,\"not_finished\":0},") != std::string::npos, "not the frame before it");
 }
 
 PICTURE_TEST(LedgerNativePath) { // The native path: the scan has seen every draw of the buffer before the translator walks what lies between the stretches.
@@ -273,8 +338,8 @@ PICTURE_TEST(LedgerNotesBound) { // More draws than the table holds, and draws t
 	Beside         b;
 	const uint64_t to_a[8] = {A};
 	b.s->ScanBegins();
-	for (uint64_t i = 0; i < FrameLedgerShadow::kNotes + 5; i++) b.s->ScanDraw(0x1000 + 4 * i, 0, to_a);
-	b.s->RunsAsWritten(), b.s->Span(0x1000, 4 * (FrameLedgerShadow::kNotes - 3)), b.s->End(true);
+	for (uint64_t i = 0; i < FlipLedger::kNotes + 5; i++) b.s->ScanDraw(0x1000 + 4 * i, 0, to_a);
+	b.s->RunsAsWritten(), b.s->Span(0x1000, 4 * (FlipLedger::kNotes - 3)), b.s->End(true);
 	b.s->ScanBegins();
 	b.s->ScanDraw(0x100, 0, to_a), b.s->End(true);
 	Check(b.Counts(0).find("\"scan_missed\":5,\"scan_unplaced\":3") != std::string::npos, "missed and unplaced");
@@ -337,17 +402,48 @@ PICTURE_TEST(LedgerShownAgain) { // A buffer shown twice; a menu that draws with
 	l.Write(B), l.Flip(F(3), B), l.Commit();
 	Check(Is(l.Take(F(3), true), f1, true), "drawn anew without a new call: the same frame again");
 	l.Flip(F(4), A), l.Commit();
-	Check(Is(l.Take(F(4), true), NoFrame::WriterNotSeen), "an old buffer that nobody was seen to write");
+	Check(Is(l.Take(F(4), true), NoFrame::UnseenWriter), "an old buffer that nobody was seen to write");
+}
+
+PICTURE_TEST(LedgerOverlappingBuffers) { // A large buffer over a small one: a flip shows the one it names, a write counts for each it touches.
+	FrameLedger l;
+	l.AddSurface(A, 32 * kBytes), l.AddSurface(A + 16 * kBytes, kBytes);
+	const uint64_t small = A + 16 * kBytes;
+	const auto     f1    = l.Open();
+	l.Write(small), l.Flip(F(1), small);
+	const auto f2 = l.Open();
+	l.Write(A), l.Flip(F(2), small), l.Flip(F(3), A), l.Commit();
+	Check(Is(l.Take(F(1), true), f1) && Is(l.Take(F(2), true), f1, true), "the small one keeps its frame");
+	Check(Is(l.Take(F(3), true), f2), "the large one has the new");
+}
+
+PICTURE_TEST(LedgerBufferChanges) { // The newest size counts, a buffer registered again is a new one, and nobody has to record for the table to stay small.
+	FrameLedger l;
+	l.AddSurface(A, 4 * kBytes), l.AddSurface(A, kBytes), l.RemoveSurface(A);
+	Check(l.Covers(A) && !l.Covers(A + kBytes), "smaller");
+	l.AddSurface(A, 2 * kBytes), l.RemoveSurface(A);
+	const auto f = l.Open();
+	Check(l.Write(A + kBytes), "larger");
+	l.Commit();
+	for (int i = 0; i < 1000; i++) l.AddSurface(B, kBytes), l.RemoveSurface(B);
+	l.Flip(F(1), A), l.Commit();
+	Check(Is(l.Take(F(1), true), f), "another buffer's changes leave it its frame");
+	l.Write(A), l.Commit();
+	l.RemoveSurface(A), l.AddSurface(A, kBytes);
+	l.Flip(F(2), A), l.Commit();
+	Check(Is(l.Take(F(2), true), NoFrame::UnseenWriter), "the same base, and not the same buffer");
+	l.AddSurface(0, kBytes), l.AddSurface(B, 0), l.RemoveSurface(C);
+	Check(l.Count().refused == 3 && l.Surfaces().size() == 1, "calls that make no sense");
 }
 
 PICTURE_TEST(LedgerNoAnswer) { // Before the first call; a flip that did not come from the ring; no proof from the GPU.
 	Ledger l;
 	l.Write(A), l.Flip(F(1), A), l.Commit();
 	Check(Is(l.Take(F(1), true), NoFrame::NoCall), "a picture before any upscale call");
-	Check(Is(l.Take(F(9), true), NoFrame::WriterNotSeen), "a flip that was not recorded");
+	Check(Is(l.Take(F(9), true), NoFrame::Lost), "a flip that was not recorded");
 	l.Open(), l.Write(B), l.Flip(F(2), B), l.Commit();
 	Check(Is(l.Take(F(2), false), NoFrame::NotFinished), "no proof, no frame");
-	Check(std::string(Name(NoFrame::NoCall)) == "no upscale call", "a name");
+	Check(std::string(Name(NoFrame::NoCall)) == "no_call", "a name");
 }
 
 PICTURE_TEST(LedgerAbandon) { // A part that is thrown away and recorded anew leaves nothing behind but unused ids.
@@ -356,7 +452,7 @@ PICTURE_TEST(LedgerAbandon) { // A part that is thrown away and recorded anew le
 	l.Write(A), l.Commit();
 	l.Open(), l.Write(A), l.Flip(F(1), A), l.Abandon();
 	Check(l.Current() == f1, "as before the part");
-	Check(Is(l.Take(F(1), true), NoFrame::WriterNotSeen), "its flip was never recorded");
+	Check(Is(l.Take(F(1), true), NoFrame::Lost), "its flip was never recorded");
 	const FrameId f3 = l.Open();
 	Check(static_cast<uint64_t>(f3) == 3, "an id is not given twice");
 	l.Write(B), l.Flip(F(2), A), l.Flip(F(3), B), l.Commit();
@@ -375,20 +471,20 @@ PICTURE_TEST(LedgerLost) { // Commands that nobody recorded ran in between: noth
 	const FrameId f2 = l.Open();
 	l.Write(A), l.Flip(F(5), A), l.Flip(F(6), B), l.Commit();
 	Check(Is(l.Take(F(1), true), f1), "what was recorded before stays");
-	Check(Is(l.Take(F(2), true), NoFrame::WriterNotSeen) && Is(l.Take(F(3), true), NoFrame::WriterNotSeen), "written or shown before it");
-	Check(Is(l.Take(F(4), true), NoFrame::WriterNotSeen), "written after it: by which frame is not known");
-	Check(Is(l.Take(F(5), true), f2) && Is(l.Take(F(6), true), NoFrame::WriterNotSeen), "known again from the next call on");
+	Check(Is(l.Take(F(2), true), NoFrame::Lost) && Is(l.Take(F(3), true), NoFrame::Lost), "written or shown before it");
+	Check(Is(l.Take(F(4), true), NoFrame::Lost), "written after it: by which frame is not known");
+	Check(Is(l.Take(F(5), true), f2) && Is(l.Take(F(6), true), NoFrame::UnseenWriter), "known again from the next call on");
 	l.Open(), l.Write(B), l.Lost(), l.Abandon();
 	l.Write(B), l.Flip(F(7), B), l.Commit();
-	Check(Is(l.Take(F(7), true), NoFrame::WriterNotSeen) && l.Count().lost == 2, "not taken back with a part");
+	Check(Is(l.Take(F(7), true), NoFrame::Lost) && l.Count().lost == 2, "not taken back with a part");
 }
 
 PICTURE_TEST(LedgerFlipTable) { // Flips nobody took end with the next one taken; the table has a bound; a buffer submitted twice is one flip.
 	Ledger l;
 	for (uint64_t i = 1; i <= 40; i++) l.Open(), l.Write(A), l.Flip(F(i), A), l.Flip(F(i), A), l.Commit();
 	Check(l.Count().refused == 8, "the oldest go when nobody takes them");
-	Check(Is(l.Take(F(5), true), NoFrame::WriterNotSeen) && Is(l.Take(F(39), true), static_cast<FrameId>(39)), "the newer are there");
-	Check(Is(l.Take(F(38), true), NoFrame::WriterNotSeen) && Is(l.Take(F(40), true), static_cast<FrameId>(40)), "in their order");
+	Check(Is(l.Take(F(5), true), NoFrame::Lost) && Is(l.Take(F(39), true), static_cast<FrameId>(39)), "the newer are there");
+	Check(Is(l.Take(F(38), true), NoFrame::Lost) && Is(l.Take(F(40), true), static_cast<FrameId>(40)), "in their order");
 }
 
 PICTURE_TEST(LedgerRegistration) { // Registration: one base under two indices; removed; registered anew it shows nothing old. Not taken back by Abandon.
@@ -404,7 +500,7 @@ PICTURE_TEST(LedgerRegistration) { // Registration: one base under two indices; 
 	Check(!l.Write(A), "also after a part that was thrown away");
 	l.AddSurface(A, kBytes);
 	l.Flip(F(1), A), l.Commit();
-	Check(Is(l.Take(F(1), true), NoFrame::WriterNotSeen), "a new buffer shows nothing of the old");
+	Check(Is(l.Take(F(1), true), NoFrame::UnseenWriter), "a new buffer shows nothing of the old");
 	l.RemoveSurface(0x7000000), l.AddSurface(0, kBytes);
 	Check(l.Count().refused == 2, "a wrong call is counted and harms nothing");
 }

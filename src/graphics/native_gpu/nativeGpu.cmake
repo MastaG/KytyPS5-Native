@@ -173,6 +173,7 @@ add_executable(frame_ledger_hooks_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/FrameLedgerHooksTests.cpp"
 	"${KYTY_TESTS_DIR}/FrameLedgerStampTests.cpp"
 	"${KYTY_TESTS_DIR}/FrameLedgerCostTests.cpp"
+	"${KYTY_TESTS_DIR}/FrameLedgerTranslatorTests.cpp"
 	"${KYTY_TESTS_DIR}/FrameLedgerWritersTests.cpp"
 	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
 	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
@@ -189,7 +190,7 @@ add_executable(frame_ledger_hooks_tests EXCLUDE_FROM_ALL
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/stamp.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/frameLedger.cpp"
-	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/frameLedgerShadow.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/flipLedger.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/writerSearch.cpp"
 )
 target_include_directories(frame_ledger_hooks_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")

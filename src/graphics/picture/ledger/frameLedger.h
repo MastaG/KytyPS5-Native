@@ -22,14 +22,19 @@ enum class FrameId : uint64_t {}; // 0: none. Rising, with gaps (a part that was
 enum class FlipId : uint64_t {};  // VideoOut's full request id
 
 enum class NoFrame : uint8_t {
-	NoCall,        // the game has made no upscale call before it drew this picture
-	WriterNotSeen, // nothing seen writes this buffer since it was last shown, the flip did not come from the graphics ring, or commands ran unseen
-	NotFinished,   // no proof that the GPU has finished it
+	NoCall,       // the game has made no upscale call before it drew this picture
+	UnseenWriter, // the flip is known, and nothing seen has written its buffer since it was last shown
+	FromCpu,      // the flip came from the game's own thread, in no order with what the GPU draws
+	FromCompute,  // the flip is a compute queue's
+	Lost,         // commands ran that nobody recorded: the flip's own, or some before it
+	NotFinished,  // no proof that the GPU has finished it
 };
-const char* Name(NoFrame why);
+inline constexpr size_t kNoFrames = 6;
+const char*             Name(NoFrame why); // as in the log
+enum class FlipFrom : uint8_t { Graphics, Compute, Cpu };
 
 struct Shown {
-	std::variant<NoFrame, FrameId> frame = NoFrame::WriterNotSeen;
+	std::variant<NoFrame, FrameId> frame = NoFrame::Lost;
 	bool                           again = false; // the frame of the flip before, nothing new
 };
 
@@ -37,7 +42,8 @@ class FrameLedger {
 public:
 	static constexpr size_t kSurfaces = 16, kFlips = 32; // VideoOut's buffers, and twice its queue
 
-	// GAME: a display buffer of the main output is registered or removed. Two registrations may share a base: the buffer goes with the last.
+	// GAME: a display buffer of the main output is registered or removed. Two registrations may share a base: the buffer goes with the last, and
+	// has the size of the newest. Buffers may overlap; a flip shows the one that has its base.
 	void AddSurface(uint64_t base, uint64_t bytes);
 	void RemoveSurface(uint64_t base);
 	[[nodiscard]] std::vector<std::pair<uint64_t, uint64_t>> Surfaces() const; // base and size of those registered now. Any thread
@@ -71,10 +77,13 @@ public:
 	void                  Lost();
 
 	// MARK, once per flip, in their order. passed: the GPU has finished the flip's packet and all before it. Flips recorded before it end too.
-	Shown Take(FlipId flip, bool passed);
+	// from: whose flip it is, the reason to give when it was not recorded.
+	Shown Take(FlipId flip, bool passed, FlipFrom from = FlipFrom::Graphics);
 
 	struct Counts {
-		uint64_t opened = 0, flips = 0, shown = 0, again = 0, no_call = 0, not_seen = 0, not_finished = 0;
+		uint64_t opened = 0, flips = 0, shown = 0, again = 0;
+		uint64_t before_call = 0; // flips whose picture was last seen written before the newest call: right for a game that shows the frame before,
+		                          // and wrong when an unseen writer put the newest frame there. The two look the same from here
 		uint64_t skipped     = 0; // frames opened and never shown
 		uint64_t mixed       = 0; // a buffer written under two frames before it was shown: the last one counts
 		uint64_t lost        = 0; // Lost
@@ -84,7 +93,7 @@ public:
 
 private:
 	struct Surface {
-		uint64_t base = 0, bytes = 0;
+		uint64_t base = 0, bytes = 0, serial = 0;
 		FrameId  frame {};      // what it shows; 0 with written: drawn before any upscale call
 		bool     written = false; // since it was last flipped
 	};
@@ -99,12 +108,14 @@ private:
 	struct Entry {
 		FlipId flip {};
 		Shown  shown;
+		bool   before_call = false;
 	};
-	struct Change {
-		uint64_t base = 0, bytes = 0; // bytes 0: removed
+	struct Registered {
+		uint64_t base = 0, bytes = 0;
+		uint64_t serial = 0; // of its first registration: the same base, removed and registered again, is another buffer
+		uint32_t times  = 0; // registrations that share it
 	};
-	Surface* Find(State& s, uint64_t address);
-	void     TakeChanges();
+	void TakeChanges();
 
 	State              m_now, m_kept; // RECORD's own: with and without what is not committed
 	std::vector<Entry> m_new;         // RECORD's own: flips not committed
@@ -114,9 +125,9 @@ private:
 	mutable std::mutex                 m_mutex; // below
 	std::array<Entry, kFlips>          m_flips {};
 	size_t                             m_count = 0;
-	std::vector<std::pair<Change, int>> m_registered; // base and size, how often
-	std::vector<Change>                m_changes;
-	std::atomic<bool>                  m_changed {false};
+	std::vector<Registered>            m_registered; // at most kSurfaces
+	uint64_t                           m_serial = 0;
+	std::atomic<bool>                  m_changed {false}; // since RECORD looked
 	Counts                             m_counts;
 };
 

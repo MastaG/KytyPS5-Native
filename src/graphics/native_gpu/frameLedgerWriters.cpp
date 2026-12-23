@@ -3,6 +3,7 @@
 #include "graphics/native_gpu/shaderScan.h"
 #include "graphics/picture/gpu/guestRead.h"
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <utility>
@@ -57,6 +58,10 @@ bool ReadStores(uint64_t shader, ShaderStores* out) {
 	out->hash = Gpu::CodeHash64(shader);
 	return true;
 }
+WriterSearch::Place PlaceOf(uint64_t va) {
+	const auto place = g_ledger_place.load(std::memory_order_acquire);
+	return place != nullptr ? place(va) : WriterSearch::Place {.mapped = true, .backing = {}};
+}
 size_t ReadOnce(uint64_t va, void* dst, size_t n) {
 	const Gpu::SingleAttempt once;
 	return Gpu::TryRead(va, dst, n);
@@ -96,22 +101,24 @@ ShaderStores StoresOf(std::span<const uint32_t> code) {
 		}
 		if (kind == nullptr) continue;
 		++*kind;
-		if (const auto from = origins.Of(((w1 >> 16u) & 0x1fu) * 4u); from && out.through.size() < 16) out.through.push_back(*from);
+		const auto from = origins.Of(((w1 >> 16u) & 0x1fu) * 4u);
+		if (from && std::find(out.through.begin(), out.through.end(), *from) != out.through.end()) continue;
+		from && out.through.size() < 16 ? out.through.push_back(*from) : void(out.unknown++);
 	}
 	return out;
 }
 
 WriterSearch& LedgerWriters() {
-	static auto* const search = new WriterSearch({.read = ReadOnce, .stores = ReadStores}); // (never freed, as the ledger)
+	static auto* const search = new WriterSearch({.read = ReadOnce, .stores = ReadStores, .place = PlaceOf}); // (never freed, as the ledger)
 	return *search;
 }
 
 void LedgerWritersFlip(const FlipFrame& ledger) {
 	if (LedgerStampOn()) return;
 	const auto* const why = std::get_if<NoFrame>(&ledger.shown.frame);
-	if (!LedgerWriters().Flip(why == nullptr || *why != NoFrame::WriterNotSeen)) return;
+	if (!LedgerWriters().Flip(why == nullptr || *why != NoFrame::UnseenWriter)) return;
 	std::vector<WriterSearch::Surface> surfaces;
-	for (const auto& [base, bytes]: LedgerShadow().Surfaces()) surfaces.push_back({base, bytes});
+	for (const auto& [base, bytes]: TheFlipLedger().Surfaces()) surfaces.push_back({base, bytes});
 	LedgerWriters().Begin(std::move(surfaces));
 }
 

@@ -66,7 +66,7 @@ struct Oracle: LabelOracle {
 
 void LedgerCostTests() {
 	if (!Picture::LedgerOn() || Picture::LedgerStampOn()) return;
-	auto& ledger = Picture::LedgerShadow();
+	auto& ledger = Picture::TheFlipLedger();
 	ledger.AddSurface(kDisplay, kDisplayBytes), ledger.AddSurface(kDisplay + 2 * kDisplayBytes, kDisplayBytes);
 	Pm4Translator t;
 	Oracle        o;

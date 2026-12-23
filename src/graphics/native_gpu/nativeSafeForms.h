@@ -409,6 +409,8 @@ struct TargetWatch {
 	std::function<uint32_t(const uint64_t (&targets)[8])> display;
 	// A draw into one, in the ring's order; targets: those addresses, 0 for the other slots.
 	std::function<void(uint64_t va, uint32_t run, const uint64_t (&targets)[8])> draw;
+	// The CP itself writes [lo, hi) there (DMA_DATA, WRITE_DATA), some of it in [from, to).
+	std::function<void(uint64_t va, uint32_t run, uint64_t lo, uint64_t hi)> copy;
 
 	static constexpr uint32_t kMask = 0x08Eu, kBase = 0x318u, kStride = 0xFu, kInfo = 4u, kExt = 0x390u, kEnd = 0x398u;
 	static constexpr bool     HasMask(uint32_t reg, uint32_t count) { return reg <= kMask && kMask < reg + count; }
@@ -453,6 +455,19 @@ struct TargetWatch {
 		} else if (operation == 2u && pushed) {
 			now    = saved;
 			pushed = false;
+		}
+	}
+	// The ring goes on behind packets nobody walked: which targets are set is not known until the next that is. A draw before that is not told,
+	// rather than told of a target that may be long gone.
+	void Forget() {
+		now    = {};
+		pushed = false;
+		look   = 0xffu;
+		fresh  = true;
+	}
+	void Copy(uint64_t va, uint64_t lo, uint64_t bytes) {
+		if (copy && lo < to && from < lo + bytes) {
+			copy(va, run, lo, lo + bytes);
 		}
 	}
 	[[nodiscard]] bool Idle() const { return (look | slots) == 0u; } // no draw is of interest as long as no target changes

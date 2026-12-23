@@ -174,6 +174,10 @@ constexpr uint32_t kDbHtileBaseHi    = 0x01E;
 	                                 op == IT_DRAW_INDEX_AUTO || op == IT_DRAW_INDEX_OFFSET_2 || op == IT_DRAW_INDEX_INDIRECT_MULTI ||
 	                                 op == IT_DRAW_INDEX_MULTI_INST);
 }
+[[maybe_unused]] constexpr bool IsCopy(uint32_t header) { // the CP writes memory, more than a label
+	const uint32_t op = (header >> 8u) & 0xffu;
+	return (header >> 30u) == 3u && (op == IT_DMA_DATA || op == IT_WRITE_DATA);
+}
 constexpr bool IsRenderTargetRegister(uint32_t off) {
 	return (off >= kCbColor0Base && off < kCbColor0Base + 8 * kCbColorStride) ||
 	       (off >= kCbColor0BaseExt && off < kCbColor0Attrib2 + 8) || off == kDbDepthView ||
@@ -4150,8 +4154,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// KYTY_FRAME_LEDGER. Null when it does not listen: `ledger` to a part of the graphics ring, `ledger_calls` to any ring's upscale calls.
 	using Picture::LedgerCall;
 	using Picture::LedgerRecord;
-	Picture::FrameLedgerShadow* const ledger       = Picture::LedgerRecords() ? &Picture::LedgerShadow() : nullptr;
-	Picture::FrameLedgerShadow* const ledger_calls = Picture::LedgerSees() ? &Picture::LedgerShadow() : nullptr;
+	Picture::FlipLedger* const ledger       = Picture::LedgerRecords() ? &Picture::TheFlipLedger() : nullptr;
+	Picture::FlipLedger* const ledger_calls = Picture::LedgerSees() ? &Picture::TheFlipLedger() : nullptr;
 	const bool                        ledger_looks = ledger != nullptr && !ledger->FromScan(); // else the scan has seen the draws
 #else
 	[[maybe_unused]] constexpr bool ledger_looks = false;
@@ -7418,12 +7422,13 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			}
 		}
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-		if (ledger != nullptr && ledger->CutWaits() && IsDraw(dcb[dw])) { // (all of the scan's notes are draws)
+		if (ledger != nullptr && ledger->CutWaits() && (IsDraw(dcb[dw]) || IsCopy(dcb[dw]))) { // (the scan notes these alone)
 			uint32_t       left = 0;
 			const uint64_t va   = source_va(dw, &left);
 			if (ledger->CutAt(va)) {
 				LedgerRecord(LedgerCall::Scan)->Cut(va);
-				ledger_cut = ledger->CutTaken();
+				ledger_cut = ledger->CutTaken() && IsDraw(dcb[dw]);
+				if (IsCopy(dcb[dw])) LedgerRecord(LedgerCall::Write)->Draw(nullptr); // (a draw may still be left out: skip_draw tells it)
 			}
 		}
 #endif

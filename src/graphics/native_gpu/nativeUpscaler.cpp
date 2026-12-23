@@ -277,7 +277,7 @@ std::atomic<int>  g_layout_hdr {-1};     // the variant HLX's flags were sent fo
 // The PSSR context's output size the running helper was laid out for. Its own output image is smaller with Upscale to
 // 1800p / 1440p, so the packets are compared with this (Pssr::MadeFor), not with the helper's output region.
 std::atomic<uint32_t> g_pssr_layout_out_w {0}, g_pssr_layout_out_h {0};
-Pssr::PacketRoute             g_pssr {Picture::StampOutputWritten}; // the PSSR packets' way
+Pssr::PacketRoute             g_pssr {[](const auto& output) { Picture::LedgerOutputWritten(output), Picture::StampMade(output); }}; // the PSSR packets' way
 // The way to the game's last pass. g_handover and g_render_size: under g_mutex.
 Composite::RenderSizeFollower g_render_size;
 Composite::Handover           g_handover;
@@ -1520,9 +1520,9 @@ void FallbackTick() {
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
 	if (!Prof().taa_upsampling_hashes.empty()) Loader::RenderDrsBounds::WantUpsampling(up != UpscalerKind::Game);
 	if (up == UpscalerKind::Hlx) (void)HlxTierNote(); // (its log line comes also when no menu is opened)
-	// A frame refused for its jitter has no frame generation guides either, whichever upscaler runs.
-	const bool no_guides = JitterRefused() && FgGuidesWanted() && !Calibrating();
-	Report("framegen_inputs", no_guides ? std::optional<Control::Shortfall>({FrameGenName(FrameGen()), "paused", Control::kUnusable, true}) : std::nullopt);
+	const bool        takes = FgUsesGuides() && !Calibrating(); // (a frame refused for its jitter has no guides either, whichever upscaler runs)
+	const std::string shown = Control::WhyNoGuides(Picture::LedgerMissing(takes)), why = takes && JitterRefused() ? Control::kUnusable : shown;
+	Report("framegen_inputs", !why.empty() ? std::optional<Control::Shortfall>({FrameGenName(FrameGen()), "paused", why, true}) : std::nullopt);
 	const bool d3d12 = BackendFellBack();
 	if (d3d12) LogBackend();
 	Report("hlx_backend", d3d12 ? std::optional<Control::Shortfall>({"Vulkan", "D3D12", "it did not start on this PC"}) : std::nullopt);

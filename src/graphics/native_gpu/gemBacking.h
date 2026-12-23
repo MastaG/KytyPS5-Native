@@ -2505,6 +2505,13 @@ public:
 		return found;
 	}
 
+	// The same as the mapping index has it, without m_lock: false also for a view that is not published yet.
+	[[nodiscard]] bool PublishedBackingOf(uint64_t vaddr, uint64_t* offset) const {
+		const auto a = m_mapping_index.LookupDirect(vaddr);
+		*offset      = a.backing + (vaddr - a.begin);
+		return a.backed;
+	}
+
 	// True when `vaddr` is mapped into the GPU VM at all: a view of the backing or an external range.
 	[[nodiscard]] bool IsGpuMapped(uint64_t vaddr) const {
 		return m_mapping_index.Lookup(vaddr).mapped;

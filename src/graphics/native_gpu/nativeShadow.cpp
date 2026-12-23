@@ -2500,7 +2500,7 @@ public:
 				                               .shader   = q.shader,
 				                               .ud       = q.regs->sh.data() + (q.dispatch ? 0x240u : 0x00Cu),
 				                               .count    = q.dispatch ? 16u : 32u,
-				                               .target   = q.dispatch ? 0u : q.cb[0]});
+				                               .targets  = q.dispatch ? nullptr : q.cb});
 			}
 			return hook(q);
 		};
@@ -2635,14 +2635,25 @@ public:
 		if (Picture::LedgerOn() && !acb && !agr) {
 			watch = &m_ledger_watch;
 			if (!watch->draw) {
+				Picture::g_ledger_place.store(
+				    [](uint64_t va) {
+					    Picture::WriterSearch::Place place;
+					    uint64_t                     offset = 0;
+					    const auto* const            gem    = Instance().m_gem;
+					    place.mapped                        = gem != nullptr && gem->IsGpuMapped(va);
+					    if (gem != nullptr && gem->PublishedBackingOf(va, &offset)) place.backing = offset;
+					    return place;
+				    },
+				    std::memory_order_release);
 				using Picture::LedgerCall;
 				watch->display = [](const uint64_t(&targets)[8]) { return Picture::LedgerRecord(LedgerCall::Look)->Display(targets); };
 				watch->draw    = [](uint64_t va, uint32_t run, const uint64_t(&targets)[8]) {
 					Picture::LedgerRecord(LedgerCall::Scan)->ScanDraw(va, run, targets);
 				};
+				watch->copy = [](uint64_t va, uint32_t run, uint64_t lo, uint64_t hi) { Picture::LedgerRecord(LedgerCall::Scan)->ScanCopy(va, run, lo, hi); };
 			}
-			std::apply([&](uint64_t from, uint64_t to) { watch->Begin(from, to); }, Picture::LedgerShadow().Range());
-			Picture::LedgerShadow().ScanBegins();
+			std::apply([&](uint64_t from, uint64_t to) { watch->Begin(from, to); }, Picture::TheFlipLedger().Range());
+			Picture::TheFlipLedger().ScanBegins();
 		}
 		ScanShadow::ReadFn read = [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); };
 		const bool         rec  = !acb && !agr && RecordBegin(false, buf, 0);
@@ -2692,7 +2703,10 @@ public:
 	bool ScanShadowPartOpen() { return m_scan_shadow.PartOpen(); }
 	uint64_t ScanShadowTakeMark() { return m_scan_shadow.TakeMark(); }
 	void     ScanShadowFinished(uint64_t mark) { m_scan_shadow.Finished(mark); }
-	void ScanShadowPartAbandon() { m_scan_shadow.PartAbandon(); }
+	void ScanShadowPartAbandon() {
+		if (m_scan_shadow.PartOpen()) m_ledger_watch.Forget(); // (KYTY_FRAME_LEDGER: the rest of the buffer is not walked)
+		m_scan_shadow.PartAbandon();
+	}
 	// KYTY_NATIVE_GPU_PASSTHROUGH_PARTS=1 (G69, superkeka's streamed DCBs; default off): a graphics buffer the passthrough
 	// takes goes to the CP in parts while the scan reads on: whenever the CP has run out of the stream, the part planned so
 	// far is laid out, translated and handed over (Worker::PassthroughParts). Needs the chunk stream (CHUNK_STREAM not 0).
@@ -2942,7 +2956,7 @@ public:
 			tr.SetDirectSpans(std::move(m_pt_spans), std::move(m_pt_writes), std::move(m_pt_waits), std::move(m_pt_regs));
 			tr.SetDirectDmaUnsynced(m_pt_dma_unsynced);
 			if (Picture::LedgerOn()) {
-				Picture::LedgerShadow().RunsAsWritten();
+				Picture::TheFlipLedger().RunsAsWritten();
 			}
 		}
 		// KYTY_FRAME_LEDGER: what the hooks record in this translation counts when the part goes to the GPU (Accept, below); refused, or
@@ -11855,7 +11869,7 @@ private:
 				g_audit_to_kyty[compute ? 1 : job.queue == kGuestAgrQueue ? 2 : 0][submitted ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
 			}
 			if (Picture::LedgerOn() && job.buffer != nullptr && job.queue == 0) {
-				Picture::LedgerShadow().Lost(); // the buffer runs on this ring, in its place, and nothing records what it does
+				Picture::TheFlipLedger().Lost(); // the buffer runs on this ring, in its place, and nothing records what it does
 			}
 			done->whole = true;
 			queue.push_back(Piece {{}, {}, std::move(done)});
@@ -13323,6 +13337,7 @@ private:
 				Shadow::Instance().NoteIrq(2, IsGuestComputeQueue(e.queue) ? static_cast<int>(e.queue) : 0, p.ctx);
 				if (Picture::LedgerOn()) { // (a flip's: a drained tracker raises it too, and proves nothing)
 					Picture::t_ledger_passed = m_native && !m_drain && Shadow::Instance().Reached(e.seq, e.slot);
+					Picture::t_ledger_from   = IsGuestComputeQueue(e.queue) ? Picture::FlipFrom::Compute : Picture::FlipFrom::Graphics;
 				}
 				if (HostCallbacks().interrupt) {
 					HostCallbacks().interrupt(IsGuestComputeQueue(e.queue) ? static_cast<int>(e.queue) : 0, p.ctx);

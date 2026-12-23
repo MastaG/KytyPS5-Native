@@ -188,7 +188,7 @@ PICTURE_TEST(StampCheckNoAnswer) { // each reason in its count
 	c.Names(1, Of(1)), c.Reads(1, dim);
 	c.Names(2, Of(2)), c.Reads(2, blocks);
 	c.Names(3, Of(3)), c.Reads(3, dim);
-	c.Names(4, {NoFrame::WriterNotSeen, false}), c.Reads(4, dim);
+	c.Names(4, {NoFrame::UnseenWriter, false}), c.Reads(4, dim);
 	c.Names(5, {NoFrame::NoCall, false}), c.Reads(5, Number(9));
 	c.Reads(7, Number(1)); // (a flip that was cancelled: nobody asks)
 	c.Names(7 + 64, Of(1));
