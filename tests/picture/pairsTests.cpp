@@ -136,6 +136,45 @@ PICTURE_TEST(ShownIntervals) {
 	CHECK(line(125.0).starts_with("[frame generation] pacing: 1.0 ms between pictures (90 % within 1.0-1.0)"));
 }
 
+PICTURE_TEST(ShownRefreshes) {
+	ShownCounts c;
+	double      now = 100;
+	int64_t     at  = 0;
+	const auto  held = [&](std::initializer_list<int> row, bool real_first, int times) { // refreshes from each picture to the next, generated and real in turn
+		bool generated = !real_first;
+		for (int i = 0; i < times; i++) {
+			for (const int n: row) {
+				c.At(now += 0.008 * n);
+				c.Held(at, generated);
+				at += n;
+				generated = !generated;
+			}
+		}
+		const std::string text = c.Shown(true, now += 6);
+		const size_t      from = text.find("; refreshes held");
+		return from == std::string::npos ? std::string() : text.substr(from, text.find('\n', from) - from);
+	};
+	(void)c.Shown(true, now);
+	CHECK(held({2, 2}, false, 50) == "; refreshes held (generated/real): 2/2 100 %");
+	c.Break();
+	CHECK(held({1, 2, 1, 2, 1, 1}, false, 20) == "; refreshes held (generated/real): 1/2 68 %, 1/1 32 %");
+	c.Break();
+	for (int i = 0; i < 30; i++) { // the game's frames alone
+		c.At(now += 0.016);
+		c.Held(at += i % 3 == 0 ? 4 : 2, false);
+	}
+	const std::string alone = c.Shown(false, now += 6);
+	CHECK(alone.find("; refreshes held (generated/real): 2 69 %, 4 31 %\n") != std::string::npos);
+	c.Break();
+	c.At(now);
+	c.Held(at + 1, true);
+	c.Held(at + 2, true); // two generated ones between two frames
+	c.Held(at + 3, false);
+	c.Held(at + 40, false); // a pause
+	c.At(now + 0.01);
+	CHECK(c.Shown(false, now + 6).find("held (generated/real): 1 100 %") != std::string::npos);
+}
+
 PICTURE_TEST(PaceLogLines) {
 	const std::string path  = std::filesystem::temp_directory_path() / ("kyty-pace-" + std::to_string(::getpid()));
 	const auto        lines = [&path] {

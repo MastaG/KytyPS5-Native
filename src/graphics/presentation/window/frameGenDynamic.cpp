@@ -121,6 +121,7 @@ bool DynamicFrameGen::ShowLater() {
 	m_later.pop_front();
 	Show(*next.frame);
 	m_common.counts.At(Picture::MonoSec());
+	if (!m_follows) m_common.counts.Held(m_slots.Now(), next.generated);
 	m_common.CountShown(next.generated);
 	return true;
 }

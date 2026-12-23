@@ -47,6 +47,15 @@ bool FrameGenPresenter::Flip(std::span<const Presenter::Layer> layers) {
 	return true;
 }
 
+void FrameGenPresenter::ShownAsItIs() {
+	if (!m_common.log.Wanted()) return;
+	const double now = Picture::MonoSec();
+	m_common.log.Line('P', now);
+	m_common.counts.At(now);
+	if (!m_fixed.Follows()) m_common.counts.Held(m_fixed.Slots().Now(), false);
+	m_common.CountShown(false);
+}
+
 // (A game that does not flip still has its vblanks, at a fixed rate and with VRR: a pause for memory must not wait for its next frame.)
 bool FrameGenPresenter::Vblank() {
 	(void)TakeGrant();

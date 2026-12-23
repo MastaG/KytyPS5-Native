@@ -358,6 +358,7 @@ void EvennessIsTold() {
 		CHECK(on_time > 140 && early == 1 && late == 0);
 		CHECK(numbers(old)[1] < 1 && numbers(old)[2] > 32 && old.find("real frames") == std::string::npos);
 		CHECK(numbers(fixed)[1] > 15.9 && numbers(fixed)[2] < 17.5 && fixed.find("real frames") == std::string::npos); // they have no time there
+		CHECK(fixed.find("; refreshes held (generated/real): 1/1 100 %") != std::string::npos && line.find("held") == std::string::npos);
 	}
 	CHECK(!told({Maker::Fsr3, true}, {}, true).empty());
 	drawing = 0.0045; // the present thread needs longer than the lead may be, and draws at the frame's time

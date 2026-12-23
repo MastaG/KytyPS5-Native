@@ -2067,6 +2067,7 @@ void Presenter::Present(std::span<const Layer> layers) {
 		previous = layer;
 	}
 	m_impl->Present();
+	m_impl->framegen.ShownAsItIs();
 }
 
 void Presenter::SetFrameGuides(Frame& frame, uint64_t boundary) {

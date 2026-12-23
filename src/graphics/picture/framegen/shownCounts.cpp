@@ -4,6 +4,7 @@
 #include <cinttypes>
 #include <cstdio>
 #include <numeric>
+#include <string>
 
 namespace Picture::FrameGen {
 
@@ -25,6 +26,47 @@ void ShownCounts::At(double time) {
 	last_ = time;
 }
 
+void ShownCounts::Held(int64_t refresh, bool generated) {
+	const int64_t so_long = refresh - refresh_;
+	if (refresh_ >= 0 && so_long > 0 && so_long <= kLongest) {
+		const auto n = static_cast<size_t>(so_long);
+		if (!was_generated_) {
+			held_[static_cast<size_t>(before_)][n]++;
+		} else if (generated) {
+			held_[n][0]++;
+		}
+		before_ = was_generated_ ? static_cast<int>(so_long) : 0;
+	} else {
+		before_ = 0;
+	}
+	refresh_       = refresh;
+	was_generated_ = generated;
+}
+
+std::string ShownCounts::HeldText() {
+	struct Kind {
+		int    times = 0;
+		size_t generated = 0, real = 0;
+	};
+	std::vector<Kind> kinds;
+	int               all = 0;
+	for (size_t g = 0; g < held_.size(); g++) {
+		for (size_t r = 0; r < held_[g].size(); r++) {
+			if (held_[g][r] != 0) kinds.push_back({held_[g][r], g, r});
+			all += held_[g][r];
+		}
+	}
+	held_ = {};
+	std::ranges::stable_sort(kinds, [](const Kind& a, const Kind& b) { return a.times > b.times; });
+	std::string text;
+	for (size_t i = 0; i < kinds.size() && i < 3; i++) {
+		const auto& k    = kinds[i];
+		std::string held = k.generated != 0 && k.real != 0 ? std::to_string(k.generated) + "/" + std::to_string(k.real) : std::to_string(k.generated + k.real);
+		text += (i == 0 ? "; refreshes held (generated/real): " : ", ") + held + " " + std::to_string((100 * k.times + all / 2) / all) + " %";
+	}
+	return text;
+}
+
 std::string ShownCounts::EvenLine() {
 	std::string text;
 	char        part[256];
@@ -41,7 +83,7 @@ std::string ShownCounts::EvenLine() {
 		const double mean = std::accumulate(intervals_.begin(), intervals_.end(), 0.0) / static_cast<double>(n);
 		std::snprintf(part, sizeof(part), "%.1f ms between pictures (90 %% within %.1f-%.1f)", mean * 1e3, intervals_[n / 20] * 1e3,
 		              intervals_[n - 1 - n / 20] * 1e3);
-		text = part + text;
+		text = part + HeldText() + text;
 	} else if (!text.empty()) {
 		text = text.substr(2);
 	}

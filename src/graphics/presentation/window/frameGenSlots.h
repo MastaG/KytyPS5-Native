@@ -1,5 +1,6 @@
 // Pictures that wait for their refresh, at a fixed rate (Picture::FrameGen::SlotPace says for which): at most one goes to the display in a refresh.
 #pragma once
+#include "graphics/picture/base/base.h"
 #include "graphics/picture/framegen/slotPace.h"
 #include "graphics/presentation/window/frameGenCommon.h"
 
@@ -32,6 +33,7 @@ public:
 	// pictures go out for it, in seconds.
 	void                 Done(double latency) { m_pace.Done(latency); }
 	[[nodiscard]] double Late() const { return m_pace.Late() * m_pace.Period(); }
+	[[nodiscard]] int64_t Now() const { return m_pace.Slot(Picture::MonoSec()); } // the refresh that is on, for the counts
 	// The next pair follows no other.
 	void Break() { m_pace.Break(); }
 

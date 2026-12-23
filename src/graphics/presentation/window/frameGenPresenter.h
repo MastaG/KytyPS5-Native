@@ -25,6 +25,8 @@ public:
 		return m_dynamic.On() ? m_dynamic.In(true) : in;
 	}
 	bool   Vblank();
+	// The caller has shown a flip's frame as it is. For the pacing log only.
+	void   ShownAsItIs();
 	bool   Dynamic() const { return m_dynamic.On(); }
 
 	// Real frames wait here for their vblank, maybe after frame generation went off.

@@ -63,6 +63,7 @@ bool FrameGenSlots::ShowDue(bool any) {
 	m_common.CountShown(w.generated);
 	const double now = MonoSec();
 	m_common.counts.At(now);
+	m_common.counts.Held(slot, w.generated);
 	m_common.log.Line(w.generated ? 'G' : 'R', now);
 	return true;
 }
