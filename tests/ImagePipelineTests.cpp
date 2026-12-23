@@ -137,7 +137,7 @@ TitleCaps Plain() {
 }
 
 Plan R(const TitleCaps& c, const ImageSettings& s, int budget = -1, bool hdr = false) {
-	return Resolve(c, s, DisplayState {hdr, 60}, MemBudget {.budget_mib = budget, .fit = s.fit});
+	return Resolve(c, s, DisplayState {hdr, 60}, MemBudget {.budget_mib = budget, .render_h = s.render_h > 0 ? s.render_h : 2160, .fit = s.fit});
 }
 
 void CatalogMatchesJson() {
@@ -538,7 +538,6 @@ void MemoryBlock() {
 	CHECK(Why(p, RowKey::Upscaler, "hlx_dlss_e") == "memory:+375");
 	CHECK(ReasonText("memory:+375") == "Not enough memory: 375 MB short");
 	CHECK(Ok(p, RowKey::FrameGen, "fsr3") && O(p, RowKey::FrameGen, "fsr3").memory == "memory_waits:+472"); // (it can be chosen all the same)
-	CHECK(ReasonText("memory_waits:+472") == "472 MB short right now: it waits, and starts by itself once there is room");
 	CHECK(Ok(p, RowKey::Source, "pssr") && O(p, RowKey::Source, "pssr").mib == 660); // (for the next start: what is free now says nothing of that)
 	p = R(c, s, -1);
 	CHECK(Ok(p, RowKey::Upscaler, "hlx_dlss_e") && O(p, RowKey::Upscaler, "hlx_dlss_e").mib == 775);

@@ -953,8 +953,8 @@ PICTURE_TEST(RunLooksForRoomAside) {
 	g_pssr = false;
 }
 
-// The menu greys an upscaler that a start would refuse, and no other, and says of frame generation whether it would wait: whatever memory there is, with nothing running and
-// beside both of them. It reads no file for that; a thread does, as long as the menu asks.
+// The menu says of an upscaler what a start would say, and of frame generation whether it would wait: whatever memory there is, with nothing running and beside both of
+// them. It reads no file for that; a thread does, as long as the menu asks.
 PICTURE_TEST(RunMenuJudgesAsTheStart) {
 	const Env k1440 = {{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"},
 	                   {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALER_FIT", "1"}};
@@ -989,7 +989,8 @@ PICTURE_TEST(RunMenuJudgesAsTheStart) {
 			const bool fits = run.upscaler.RoomFor(up, 1440, run.choices.LinesWith({.upscaler = up}), back, where) == Memory::Room::Fits;
 			const auto& o   = plan.Row(Control::RowKey::Upscaler).options[static_cast<size_t>(u)];
 			CHECK(o.ok == (fits || (Upscale::IsUp(run.upscaler.Session().Now()) && up == run.choices.Now().upscaler)));
-			CHECK(o.ok || o.reason.starts_with("memory:+"));
+			CHECK(o.ok || o.reason.starts_with("memory:+")); // (this title has no size on offer)
+			CHECK(o.memory.empty() && o.when == Control::When::Apply);
 			off += o.ok ? 0 : 1;
 		}
 		return off;
@@ -1059,6 +1060,80 @@ PICTURE_TEST(RunFrameGenWaitsForRoom) {
 	MemoryIs(kPlenty);
 	CHECK(Soon(runs, 20000));
 	run.changes.SetFrameGen(FrameGenMode::Off);
+}
+
+// What the menu lets the player apply is not refused, and what it doesn't is: each upscaler with each render size that is applied beside it, size first as the menu does
+// (gameMenu.cpp, ApplyStaged), whatever memory there is. The title's table of sizes is mapped.
+PICTURE_TEST(RunMenuAppliesWhatFitsTogether) {
+	using Kind = RenderResolution::Kind;
+	auto& run  = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA26344-02.002.000-0c5377bb5fa7.json"},
+	                     {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALER_FIT", "1"}, {"KYTY_HLX_HOME", "/nonexistent"}}, "PPSA26344");
+	static auto& room = *new Run::MenuRoom(run.title, run.choices, run.guides, run.upscaler, {.every = 0.002, .asked = 0.5, .old = 1});
+	run.title.RunsCode(Run::Title::Code::Profiled); // (its FSR 3 has run)
+	Control::TitleCaps caps;
+	caps.backend = Control::Backend::Table;
+	caps.profile = caps.backend_live = true;
+	caps.render_heights = {2160, 1800, 1440, 1080};
+	int applied = 0, off = 0, with_a_size = 0;
+	for (const int available: {300, 350, 400, 450, 550, 600, 650, 700, 800, 1000}) {
+		MemoryIs({.available = available + Memory::kKeepMiB});
+		CHECK(Soon([&] { return room.Now().budget_mib == available; }));
+		for (const int height: {0, 2160, 1440, 1080}) {
+			for (const auto up: {UpscalerKind::Fsr3, UpscalerKind::Hlx, UpscalerKind::HlxDlss}) {
+				run.changes.Apply({.upscaler = UpscalerKind::Game});
+				run.changes.SetRenderSize({Kind::Game, 0}, true);
+				const auto               before = room.Now(); // (as the rows are drawn: nothing is applied yet)
+				Control::ImageSettings   want {.render = {height > 0 ? Kind::Fixed : Kind::Game, height}, .render_h = height, .upscaler = up, .fit = true};
+				const auto               o      = Control::Resolve(caps, want, {}, before).Row(Control::RowKey::Upscaler).options[static_cast<size_t>(up)];
+				if (height > 0) run.changes.SetRenderSize(want.render, true);
+				run.changes.Apply({.upscaler = up});
+				const bool taken = !run.changes.Refused() && run.choices.Now().upscaler == up;
+				CHECK(taken == (o.ok && o.when == Control::When::Apply));
+				applied += taken ? 1 : 0;
+				if (taken) continue;
+				off++;
+				CHECK(run.choices.Now().upscaler == UpscalerKind::Game && !o.ok);
+				with_a_size += o.reason.starts_with("memory_fits:") ? 1 : 0; // (the row works at once here: size first)
+			}
+		}
+	}
+	CHECK(applied > 40 && off > 40 && with_a_size > 10);
+}
+
+// What it marks for the next start, for the size chosen with it, starts then in the memory that there was; with the size as it is now it would not have.
+PICTURE_TEST(RunMenuMarksForTheNextStart) {
+	const Env  fit     = {{"KYTY_UPSCALER_FIT", "1"}};
+	const long enough  = 334 + 50; // FSR 3.1 from 1440 lines asks for 444 to 4K, for 334 to 1440
+	auto&      run     = NewRun(fit);
+	static auto& room  = *new Run::MenuRoom(run.title, run.choices, run.guides, run.upscaler, {.every = 0.02, .asked = 0.5, .old = 1});
+	CHECK(run.title.SizedAtStart() && Titles::LevelSize(run.choices.Now().level).h == 1440);
+	MemoryIs({.available = enough + Memory::kKeepMiB});
+	CHECK(Soon([&] { return room.Now().budget_mib == enough; }));
+	CHECK(room.Now().render_h == 1440 && room.Now().output_h == 2160);
+	Control::TitleCaps caps;
+	caps.backend = Control::Backend::Live;
+	caps.profile = caps.backend_live = true;
+	caps.outputs_kyty = {1800, 1440};
+	const auto says = [&](int output) {
+		const Control::ImageSettings want {.render_h = 1440, .upscaler = UpscalerKind::Fsr3, .output = output, .fit = true};
+		const auto                   o = Control::Resolve(caps, want, {}, room.Now()).Row(Control::RowKey::Upscaler).options[static_cast<size_t>(UpscalerKind::Fsr3)];
+		CHECK(o.ok && o.when == Control::When::NextStart);
+		return o.memory;
+	};
+	CHECK(says(0) == "memory_fits:+60@2160:output=1440" && says(1440) == "memory_next:1440");
+	run.changes.Apply({.upscaler = UpscalerKind::Fsr3});
+	CHECK(run.changes.Refused() && run.changes.Refused()->why == Control::kNoMemoryNow); // (which is why it is not for now)
+	for (const char* output: {"1440", "2160"}) {
+		Env next = fit;
+		next.insert(next.end(), {{"KYTY_UPSCALER", "fsr3"}, {"KYTY_UPSCALE_OUTPUT", output}});
+		auto& then = NewRun(next);
+		MemoryIs({.available = enough + Memory::kKeepMiB});
+		Starts(then);
+		CHECK(Soon([&] { return then.upscaler.Session().Running() || then.upscaler.Session().Now().no_room; }));
+		CHECK(then.upscaler.Session().Running() == (std::string(output) == "1440"));
+		then.upscaler.AskStop();
+		CHECK(Soon([&] { return !Upscale::IsUp(then.upscaler.Session().Now()); }));
+	}
 }
 
 // Whether the TAA is still being measured is a question that makes nothing: before the calibrator is there the answer is yes.

@@ -690,6 +690,7 @@ set(kyty_image_options_src
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/makoVariant.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/menuFile.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionCosts.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionRoom.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/planFile.cpp"

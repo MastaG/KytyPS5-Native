@@ -35,6 +35,7 @@ struct TitleCaps {
 	bool    backend_unavailable = false; // it was made for another version of the game
 	bool    preset_rows         = false; // without a backend: patches that set a render height at the next start
 	int     ps5_h               = 0;     // the render height as on a PS5, now (0: not known)
+	std::vector<int> render_heights;     // the heights that Fixed offers
 
 	bool        profile            = false;
 	bool        profile_untested   = false; // not checked on this title ID (another region's copy)
@@ -114,13 +115,15 @@ struct DisplayState {
 };
 
 // What the game leaves for Kyty's additions now. Not a number of the game: it changes with the scene, the settings and the system beside it, so it has
-// to be read (run/menuRoom.h). An upscaler that would start now and does not fit is off, by the rule the start itself goes by (Upscaler::RoomFor), so that it is
-// not refused only once it is chosen. Frame generation without room can be chosen: it waits, and starts by itself (framegen/stage). One for the next start is not
-// judged: what is free now says nothing of that.
+// to be read (run/menuRoom.h). An option that would start now is judged by the rule the start itself goes by (Upscaler::RoomFor, framegen/stage), so that it is
+// not refused only once it is chosen. Frame generation without room can be chosen: it waits, and starts by itself. An upscaler does not: it can be chosen for the
+// next start, where a size on offer makes room for it, and else it is off (optionRoom.h).
 struct MemBudget {
 	int  budget_mib = -1; // < 0: not known. For all of them together, with an upscaler of Kyty's: what they hold already is in it
 	int  own_mib    = 0;  // of that, what the game's own upscaler has: not there for the others when that one is chosen
-	bool fit        = false; // KYTY_UPSCALER_FIT, as this start has it (ImageSettings::fit: as the next one will)
+	// What an upscaler that is chosen now is counted at, as the check of that choice counts it (Changes): the rows may have other sizes for the next start.
+	int  render_h   = 2160, output_h = 2160;
+	bool fit        = false; // KYTY_UPSCALER_FIT
 	std::array<Memory::Took, static_cast<size_t>(UpscalerKind::Count)> took {}; // by each upscaler, when it last ran here
 	// What runs now fits, whatever is left beside it.
 	UpscalerKind upscaler = UpscalerKind::Game;

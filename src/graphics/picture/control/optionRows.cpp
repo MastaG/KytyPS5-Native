@@ -84,20 +84,40 @@ std::string LabelOf(RowKey k, const std::string& option) { // by the design's op
 	}
 	return label;
 }
+RowKey RowOf(const std::string& name) { // Count: none
+	int i = 0;
+	while (i < kRowCount && name != RowName(static_cast<RowKey>(i))) i++;
+	return static_cast<RowKey>(i);
+}
+// "output=1440": "Upscale to 1440p", as the rows call it.
+std::string WayText(const std::string& way) {
+	const auto        eq    = way.find('=');
+	const RowKey      row   = RowOf(way.substr(0, eq));
+	const std::string value = way.substr(eq + 1);
+	return std::string(RowLabel(row)) + (row == RowKey::Fit ? ": " + LabelOf(row, value) : " " + value + "p");
+}
+// The part behind the first colon of a memory code: "+340", "2160", "+340@2160:fit=1,output=1440".
+std::string MemoryText(const std::string& kind, const std::string& rest) {
+	const auto        at = rest.find('@'), colon = rest.find(':'), comma = rest.find(',');
+	const std::string first = rest.substr(0, at);
+	if (kind == "memory_next") return Fill(CatalogText(kind), "{height}", first);
+	if (kind != "memory_fits") return Fill(CatalogText(kind), "{mib}", first.starts_with('+') ? first.substr(1) : first);
+	std::string text = CatalogText(comma == std::string::npos ? "memory_fits" : "memory_fits_both");
+	text             = Fill(Fill(text, "{mib}", first.substr(1)), "{height}", rest.substr(at + 1, colon - at - 1));
+	text             = Fill(text, "{way}", WayText(rest.substr(colon + 1, comma == std::string::npos ? comma : comma - colon - 1)));
+	return comma == std::string::npos ? text : Fill(text, "{way2}", WayText(rest.substr(comma + 1)));
+}
 } // namespace
 
 std::string ReasonText(const std::string& code) {
 	const auto        colon = code.find(':');
 	const std::string kind = code.substr(0, colon), rest = code.substr(colon + 1); // (without a colon both are the whole code)
-	if (kind == "memory" || kind == "memory_waits") return Fill(CatalogText(kind), "{mib}", rest.starts_with('+') ? rest.substr(1) : rest);
+	if (kind.starts_with("memory")) return MemoryText(kind, rest);
 	if (kind != "needs" && kind != "not_with") return CatalogText(code);
 	const auto        eq  = rest.find('=');
-	const std::string row = rest.substr(0, eq), option = eq == std::string::npos ? "" : rest.substr(eq + 1);
-	for (int i = 0; i < kRowCount; i++) {
-		const auto k = static_cast<RowKey>(i);
-		if (row == RowName(k)) return Fill(Fill(CatalogText(kind), "{row}", RowLabel(k)), "{value}", LabelOf(k, option));
-	}
-	return code;
+	const std::string option = eq == std::string::npos ? "" : rest.substr(eq + 1);
+	const RowKey      row    = RowOf(rest.substr(0, eq));
+	return row == RowKey::Count ? code : Fill(Fill(CatalogText(kind), "{row}", RowLabel(row)), "{value}", LabelOf(row, option));
 }
 
 const char* WhenKey(When w) {
