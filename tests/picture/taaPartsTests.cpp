@@ -10,6 +10,7 @@
 #include "picture/fakeShaders.h"
 #include "picture/images.h"
 #include "picture/taaGame.h"
+#include "picture/takenLock.h"
 
 #include <chrono>
 #include <cmath>
@@ -239,6 +240,20 @@ PICTURE_TEST(ShaderClassesAskOnce) {
 	FakeShader(3, 33); // now it can be read
 	CHECK(classes.Of(unread, of) == 33 && classes.Of(never, of) == 0 && classes.Of(never, of) == 0 && asked == 4);
 	CHECK(classes.Of(a, of) == 11 && asked == 5); // the fourth address started the memory anew: every thread asks again
+}
+
+PICTURE_TEST(ShaderClassesWaitOnce) { // for a taken lock
+	Gpu::ShaderClasses<int> classes(2);
+	const auto              of = [](uint64_t, uint64_t hash) { return static_cast<int>(hash); };
+	const uint64_t          a = UnreadableShader(1), b = UnreadableShader(2), c = UnreadableShader(3);
+	const TakenLock         lock;
+	const auto              attempts = [&](uint64_t shader) {
+		const int before = lock.Attempts();
+		CHECK(!classes.Of(shader, of));
+		return lock.Attempts() - before;
+	};
+	CHECK(attempts(a) > 1 && attempts(a) == 1 && attempts(a) == 1);
+	CHECK(attempts(b) > 1 && attempts(a) == 1 && attempts(c) > 1 && attempts(a) > 1); // (it remembers no more of these either)
 }
 
 PICTURE_TEST(ShaderClassesForgetReplacedCode) {

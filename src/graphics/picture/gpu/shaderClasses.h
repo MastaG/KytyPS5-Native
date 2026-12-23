@@ -7,6 +7,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 
 #include "graphics/picture/gpu/codeCreated.h"
 #include "graphics/picture/gpu/guestRead.h"
@@ -22,7 +23,8 @@ public:
 	explicit ShaderClasses(size_t limit): limit_(limit), generation_(NextGeneration()) {}
 
 	// `classify(shader, hash)` is called the first time an address is seen, and again when the game has made another shader there, under this
-	// object's lock; hash 0: its code will never be known. Nothing: the code cannot be read now. It is asked for again the next time.
+	// object's lock; hash 0: its code will never be known. Nothing: the code cannot be read now. It is asked for again the next time,
+	// and then without waiting for a taken lock: such a shader may be drawn with a thousand times while the lock is held.
 	template <class Classify>
 	std::optional<Class> Of(uint64_t shader, Classify classify) {
 		struct Hit {
@@ -38,7 +40,7 @@ public:
 		ForgetReplaced();
 		auto            it = known_.find(shader);
 		if (it == known_.end()) {
-			const uint64_t hash = CodeHash64(shader);
+			const uint64_t hash = Hash(shader);
 			if (hash == 0 && !NeverHashed(shader)) return std::nullopt;
 			if (known_.size() >= limit_) {
 				known_.clear();
@@ -51,6 +53,19 @@ public:
 	}
 
 private:
+	uint64_t Hash(uint64_t shader) {
+		const bool                   again = unread_.count(shader) != 0;
+		std::optional<SingleAttempt> once;
+		if (again) once.emplace();
+		const uint64_t hash = CodeHash64(shader);
+		if (hash != 0) {
+			unread_.erase(shader);
+		} else if (!again) {
+			if (unread_.size() >= limit_) unread_.clear();
+			unread_.insert(shader);
+		}
+		return hash;
+	}
 	void ForgetReplaced() {
 		if (created_ == CodesCreated()) return;
 		if (const auto replaced = CodesSince(&created_)) {
@@ -69,6 +84,7 @@ private:
 	std::atomic<uint32_t>     generation_;
 	std::mutex                mutex_;
 	std::map<uint64_t, Class> known_;
+	std::set<uint64_t>        unread_; // those whose code could not be read when they were last asked for
 	uint32_t                  created_ = 0; // of the codes created, those that known_ has heard of
 };
 
