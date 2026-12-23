@@ -154,7 +154,7 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	}
 	LogJson("{\"event\":\"hlx_connected\",\"process\":\"%s\",\"flags\":\"0x%x\",\"runs\":\"%s\",\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"import_ms\":%.0f}",
 	        ProcessName(child_.pid).c_str(), flags, RunsName(answer.runs), Ms(a.began, connected), Ms(connected, replied), Ms(replied, MonoSec()));
-	if (!TryOut(plan.trial, a)) {
+	if (!TryOut(plan, a)) {
 		(void)parts_.images.Drop();
 		return std::nullopt;
 	}
@@ -164,8 +164,9 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 }
 
 // The server builds its network for the first frame it gets. That was one of the game's, which stood still meanwhile: 0.2 to 0.4 s, up to 3.9 s in a busy system.
-bool Session::TryOut(const FrameNumbers& numbers, Attempt& a) {
-	const FrameAnswer t = link_->Trial(numbers);
+bool Session::TryOut(const StartPlan& plan, Attempt& a) {
+	const auto&       numbers = plan.trial;
+	const FrameAnswer t       = link_->Trial(numbers, plan.trial_ms);
 	if (t.end == FrameEnd::Ok) {
 		LogJson("{\"event\":\"hlx_trial\",\"backend\":%d,\"ms\":%.0f,\"gpu_ms\":%.1f,\"render\":[%u,%u],\"output\":[%u,%u]}", static_cast<int>(BackendOf(a.network)),
 		        t.waited_ms, static_cast<double>(t.gpu_ms), numbers.render.w, numbers.render.h, numbers.output.w, numbers.output.h);

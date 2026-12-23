@@ -26,6 +26,7 @@ struct StartPlan {
 	bool                      pipelining = true; // the frames of this run may use what Pipelining turns on
 	// What HelperLink::Trial is told: the game's frame that asked for the start, in the sizes that its first one will have. HLX DLSS builds its network for these.
 	FrameNumbers              trial;
+	int                       trial_ms = HelperLink::kTrialMs; // (a test has less time)
 };
 
 // What the GPU may still do with the shared images once no further frame is let in.
@@ -113,7 +114,7 @@ public:
 private:
 	struct Attempt;
 	std::optional<SharedImages::Textures> TryConnect(const StartPlan& plan, Attempt& a);
-	bool                                  TryOut(const FrameNumbers& numbers, Attempt& a);
+	bool                                  TryOut(const StartPlan& plan, Attempt& a);
 	OwnedFd                               Reach(Attempt& a);
 	void                                  Abandon(const Attempt& a);
 	void                                  EndServer();

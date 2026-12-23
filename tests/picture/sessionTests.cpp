@@ -359,6 +359,10 @@ std::string LastWords(const std::string& socket) { // of the process a helper ha
 	if (answer.status == 0) {
 		(void)server.Take<Wire::WireFrame>(nullptr, 0);
 		if (does == "killed at the trial") kill(getpid(), SIGKILL);
+		if (does == "is late at the trial") {
+			usleep(1500000);
+			_exit(4);
+		}
 		server.Done(0);
 	}
 	char byte;
@@ -539,6 +543,16 @@ PICTURE_TEST(RunHelperEndsAtTheTrial) {
 	CHECK(!StartHelperThat(f, "killed at the trial") && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room);
 	CHECK(Notes::The().Take() == "hlx_spawn, hlx_connected, hlx_start_failed, unmap 6, hlx_ended, hlx_killed");
 	CHECK(g_line_of["hlx_start_failed"].find("\"why\":\"trial_closed\"") != std::string::npos);
+}
+
+// It is late with its network. It is not killed while it may still build that: HLX would leave the shader set out for good.
+PICTURE_TEST(RunHelperIsLateAtTheTrial) {
+	const HelperHome home;
+	FakeSession      f(home.paths);
+	f.trial_ms = 100;
+	CHECK(!StartHelperThat(f, "is late at the trial") && Is(f.session, Phase::Failed, FailedAt::Start) && !f.session.Now().no_room);
+	CHECK(g_line_of["hlx_start_failed"].find("\"why\":\"trial_timeout\"") != std::string::npos);
+	CHECK(g_last_line == "{\"event\":\"hlx_ended\",\"exit_code\":4,\"signal\":0}"); // by itself
 }
 
 // For lack of memory a helper is ended at once, whatever it is at: one that has to read its own memory back first would take long, and more memory.

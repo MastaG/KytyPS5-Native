@@ -131,7 +131,7 @@ public:
 		return session.Running();
 	}
 	bool Connect() {
-		const auto mapped = session.Connect({.layout = SomeLayout(), .create_flags = [] { return 0x49u; }, .pipelining = pipelining, .trial = {.render = {1280, 720}, .output = {2560, 1440}, .reset = 1}});
+		const auto mapped = session.Connect({.layout = SomeLayout(), .create_flags = [] { return 0x49u; }, .pipelining = pipelining, .trial = {.render = {1280, 720}, .output = {2560, 1440}, .reset = 1}, .trial_ms = trial_ms});
 		return mapped.has_value();
 	}
 
@@ -146,6 +146,7 @@ public:
 	int32_t                        trial_status = 0;
 	std::optional<int32_t>         trial_note; // a server that knows Pipelining
 	bool                           pipelining = true; // of the next start's plan
+	int                            trial_ms   = HelperLink::kTrialMs;
 };
 
 } // namespace PictureTests

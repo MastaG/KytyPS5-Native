@@ -51,7 +51,7 @@ struct Connected {
 	void TryOut() {
 		server.Note(0, 2);
 		server.Done(0);
-		CHECK(link.Trial({}).end == FrameEnd::Ok);
+		CHECK(link.Trial({}, 1000).end == FrameEnd::Ok);
 		(void)server.Take<Wire::WireFrame>();
 	}
 	[[nodiscard]] int LimitMs() const {
@@ -262,7 +262,7 @@ PICTURE_TEST(LinkTrial) {
 		c.server.Note(0, 2);
 		c.server.Done(0, 0, 7.0f);
 	});
-	const FrameAnswer t = c.link.Trial(SomeNumbers());
+	const FrameAnswer t = c.link.Trial(SomeNumbers(), HelperLink::kTrialMs);
 	server.join();
 	CHECK(t.end == FrameEnd::Ok && t.gpu_ms == 7.0f && t.limit_ms == 15000 && during > 10000 && c.link.TakesPrepared() && c.link.TakesFence());
 	c.server.Done(1, 1);
@@ -271,6 +271,26 @@ PICTURE_TEST(LinkTrial) {
 	CHECK(c.link.Render(2, {}, kNoNote).first);
 	c.server.Done(3);
 	CHECK(!c.link.Render(3, {}, kNoNote).first);
+}
+
+// The game's first frame comes in another size than the one that the trial was made with (a dynamic resolution): HLX DLSS builds its network again.
+PICTURE_TEST(LinkFirstFrameInAnotherSize) {
+	const auto limits = [](Network network, Size render, Size output) { // of the first frame, and of a later one in yet another size
+		Connected c(network);
+		c.server.Done(0);
+		CHECK(c.link.Trial(SomeNumbers(), 1000).end == FrameEnd::Ok);
+		FrameNumbers n = SomeNumbers();
+		n.render = render, n.output = output;
+		c.server.Done(1);
+		const int first = c.link.Render(1, n, kNoNote).limit_ms;
+		n.render = {640, 360};
+		c.server.Done(2);
+		CHECK(c.link.Render(2, n, kNoNote).limit_ms == HelperLink::kFrameMs);
+		return first;
+	};
+	constexpr Size kRender {1280, 720}, kOutput {2560, 1440}, kOther {1600, 900};
+	CHECK(limits(Network::Dlss, kOther, kOutput) == 15000 && limits(Network::Dlss, kRender, {3840, 2160}) == 15000);
+	CHECK(limits(Network::Dlss, kRender, kOutput) == 500 && limits(Network::Fsr4, kOther, kOutput) == 500 && limits(Network::Fsr31, kOther, kOutput) == 500);
 }
 
 PICTURE_TEST(LinkPrepared) {
