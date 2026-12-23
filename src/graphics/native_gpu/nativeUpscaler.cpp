@@ -1,166 +1,132 @@
-#include "graphics/native_gpu/nativeUpscaler.h"
-#include "graphics/native_gpu/frameLedgerStamp.h"
-#include "common/childLauncher.h"
-#include "graphics/native_gpu/imagePipeline.h"
-#include "graphics/presentation/postFx.h"
-#include "graphics/native_gpu/gemBacking.h"
-#include "graphics/picture/upscale/fsr31/host.h"
-#include "graphics/picture/upscale/fsr31/server.h"
-#include "graphics/native_gpu/nativeShaderPatches.h"
-#include "graphics/native_gpu/nativeShadow.h"
-#include "graphics/picture/upscale/frameWorker.h"
-#include "graphics/picture/upscale/helperProcess.h"
-#include "graphics/picture/upscale/session.h"
-#include "graphics/picture/upscale/sharedImages.h"
-#include "graphics/picture/upscale/wire.h"
-#include "graphics/picture/adapters/composite/handover.h"
-#include "graphics/picture/adapters/composite/lastPassDraw.h"
-#include "graphics/picture/adapters/composite/renderSize.h"
-#include "graphics/picture/adapters/frameCommands.h"
-#include "graphics/picture/adapters/frameFit.h"
-#include "graphics/picture/adapters/passFilter.h"
-#include "graphics/picture/adapters/pssr/outputSlots.h"
-#include "graphics/picture/adapters/pssr/packetRoute.h"
-#include "graphics/picture/adapters/pssr/scenePass.h"
-#include "graphics/picture/adapters/taa/keepTaa.h"
-#include "graphics/picture/adapters/testCopies.h"
-#include "graphics/picture/adapters/writerChoice.h"
-#include "graphics/picture/upscale/convention.h"
-#include "loader/systemContent.h"
-#include "graphics/picture/adapters/calibration/calibrator.h"
-#include "graphics/picture/adapters/calibration/luminance.h"
-#include "graphics/picture/adapters/capturedFrame.h"
-#include "graphics/picture/adapters/motionInput.h"
-#include "graphics/picture/adapters/taa/adapter.h"
-#include "graphics/picture/adapters/fsr3Description.h"
-#include "graphics/picture/adapters/fsr3Memory.h"
-#include "graphics/picture/adapters/liveCheck.h"
-#include "graphics/picture/control/automaticStart.h"
-#include "graphics/picture/control/settings.h"
-#include "graphics/picture/control/switches.h"
-#include "graphics/picture/control/turns.h"
-#include "graphics/picture/control/upscalerStatus.h"
-#include "graphics/picture/titles/drsWatch.h"
-#include "graphics/picture/titles/profileReader.h"
-#include "graphics/picture/titles/renderSize.h"
-#include "graphics/picture/titles/resolutionTable.h"
-#include "graphics/picture/titles/startPlan.h"
-#include "graphics/picture/titles/titleCheck.h"
-#include "graphics/picture/upscale/frame.h"
-#include "graphics/picture/upscale/imageLayout.h"
-#include "graphics/picture/base/base.h"
-#include "graphics/picture/gpu/codeCreated.h"
-#include "graphics/picture/gpu/controlPage.h"
-#include "graphics/picture/gpu/emit.h"
-#include "graphics/picture/gpu/image.h"
-#include "graphics/picture/gpu/kfd.h"
-#include "graphics/picture/memory/lentMemory.h"
-#include "graphics/picture/gpu/guestRead.h"
-#include "graphics/picture/framegen/guideLayout.h"
-#include "graphics/picture/framegen/roleImages.h"
-#include "graphics/picture/framegen/stage.h"
-#include "graphics/picture/control/frameGenStatus.h"
-#include "graphics/presentation/window/makoVariant.h"
-#include "graphics/picture/adapters/guideCopy.h"
-#include "graphics/picture/adapters/hud/displayTarget.h"
-#include "graphics/picture/adapters/hud/hdrHud.h"
-#include "graphics/picture/adapters/hud/hudless.h"
-#include "graphics/picture/adapters/hud/ways.h"
-#include "graphics/picture/memory/order.h"
-#include "graphics/picture/memory/room.h"
-#include "graphics/shader/shaderBindings.h"
-#include "graphics/picture/control/fsr31Settings.h"
-#include "graphics/picture/control/fsr3Settings.h"
-#include "graphics/picture/control/makoSwitches.h"
-#include "kernel/memory.h"
-#include "loader/renderDrsBounds.h"
-#include "loader/renderModeTable.h"
-#include "loader/renderResolution.h"
-#include "loader/pssrUnlock.h"
-
-#include <limits>
-#include <fcntl.h>
-#include <sys/ioctl.h>
-#include <sys/mman.h>
-#include <sys/uio.h>
-#include <unistd.h>
-
 #include <algorithm>
-#include <array>
 #include <atomic>
-#include <cctype>
 #include <chrono>
 #include <cmath>
-#include <condition_variable>
-#include <cstdarg>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <deque>
-#include <fstream>
-#include <iterator>
 #include <map>
-#include <set>
 #include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
 #include <thread>
 #include <tuple>
-#include <unordered_map>
+#include <utility>
+#include <vector>
+
 #include <nlohmann/json.hpp>
 
+#include "graphics/native_gpu/frameLedgerHooks.h"
+#include "graphics/native_gpu/frameLedgerStamp.h"
+#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/adapters/calibration/calibrator.h"
+#include "graphics/picture/adapters/calibration/findings.h"
+#include "graphics/picture/adapters/capturedFrame.h"
+#include "graphics/picture/adapters/composite/handover.h"
+#include "graphics/picture/adapters/composite/lastPassDraw.h"
+#include "graphics/picture/adapters/composite/renderSize.h"
+#include "graphics/picture/adapters/frameCommands.h"
+#include "graphics/picture/adapters/frameFit.h"
+#include "graphics/picture/adapters/fsr3Description.h"
+#include "graphics/picture/adapters/fsr3Memory.h"
+#include "graphics/picture/adapters/guideCopy.h"
+#include "graphics/picture/adapters/hud/displayTarget.h"
+#include "graphics/picture/adapters/hud/hdrHud.h"
+#include "graphics/picture/adapters/hud/hudless.h"
+#include "graphics/picture/adapters/hud/ways.h"
+#include "graphics/picture/adapters/liveCheck.h"
+#include "graphics/picture/adapters/passFilter.h"
+#include "graphics/picture/adapters/pssr/outputSlots.h"
+#include "graphics/picture/adapters/pssr/packetCheck.h"
+#include "graphics/picture/adapters/pssr/packetFrame.h"
+#include "graphics/picture/adapters/pssr/packetRoute.h"
+#include "graphics/picture/adapters/pssr/scenePass.h"
+#include "graphics/picture/adapters/taa/adapter.h"
+#include "graphics/picture/adapters/taa/diagnostics.h"
+#include "graphics/picture/adapters/taa/keepTaa.h"
+#include "graphics/picture/adapters/taa/rasterTaa.h"
+#include "graphics/picture/adapters/taa/run.h"
+#include "graphics/picture/adapters/testCopies.h"
+#include "graphics/picture/adapters/writerChoice.h"
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/base/ownedFd.h"
+#include "graphics/picture/control/automaticStart.h"
+#include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/frameGenStatus.h"
+#include "graphics/picture/control/fsr3Settings.h"
+#include "graphics/picture/control/makoSwitches.h"
+#include "graphics/picture/control/optionCosts.h"
+#include "graphics/picture/control/optionValues.h"
+#include "graphics/picture/control/settings.h"
+#include "graphics/picture/control/switches.h"
+#include "graphics/picture/control/turns.h"
+#include "graphics/picture/control/upscalerStatus.h"
+#include "graphics/picture/facts/titleProfile.h"
+#include "graphics/picture/framegen/generatorChoice.h"
+#include "graphics/picture/framegen/guideFrame.h"
+#include "graphics/picture/framegen/guideLayout.h"
+#include "graphics/picture/framegen/roleImages.h"
+#include "graphics/picture/framegen/stage.h"
+#include "graphics/picture/framegen/stageState.h"
+#include "graphics/picture/gpu/codeCreated.h"
+#include "graphics/picture/gpu/controlLayout.h"
+#include "graphics/picture/gpu/controlPage.h"
+#include "graphics/picture/gpu/emit.h"
+#include "graphics/picture/gpu/guestRead.h"
+#include "graphics/picture/gpu/image.h"
+#include "graphics/picture/gpu/lateBuffer.h"
+#include "graphics/picture/memory/lentMemory.h"
+#include "graphics/picture/memory/order.h"
+#include "graphics/picture/memory/room.h"
+#include "graphics/picture/memory/systemMemory.h"
+#include "graphics/picture/run/choices.h"
+#include "graphics/picture/run/dump.h"
+#include "graphics/picture/run/frames.h"
+#include "graphics/picture/run/guides.h"
+#include "graphics/picture/run/pssrRoute.h"
+#include "graphics/picture/run/state.h"
+#include "graphics/picture/run/status.h"
+#include "graphics/picture/run/taaRoute.h"
+#include "graphics/picture/run/title.h"
+#include "graphics/picture/run/upscaler.h"
+#include "graphics/picture/run/workerHooks.h"
+#include "graphics/picture/titles/drsWatch.h"
+#include "graphics/picture/titles/profileReader.h"
+#include "graphics/picture/titles/renderSize.h"
+#include "graphics/picture/titles/resolutionTable.h"
+#include "graphics/picture/titles/startPlan.h"
+#include "graphics/picture/titles/titleCheck.h"
+#include "graphics/picture/upscale/convention.h"
+#include "graphics/picture/upscale/frame.h"
+#include "graphics/picture/upscale/frameWorker.h"
+#include "graphics/picture/upscale/helperLink.h"
+#include "graphics/picture/upscale/helperProcess.h"
+#include "graphics/picture/upscale/imageLayout.h"
+#include "graphics/picture/upscale/session.h"
+#include "graphics/picture/upscale/sessionState.h"
+#include "graphics/picture/upscale/sharedImages.h"
+#include "graphics/picture/upscale/wire.h"
+#include "graphics/presentation/postFx.h"
+#include "graphics/presentation/window/makoVariant.h"
+#include "graphics/shader/shaderBindings.h"
+#include "loader/pssrUnlock.h"
+#include "loader/renderDrsBounds.h"
+#include "loader/renderModeTable.h"
+#include "loader/renderResolution.h"
+#include "loader/systemContent.h"
+
 namespace NativeUpscaler {
+
 namespace {
-using Libs::Graphics::ShaderTextureResource;
-using Picture::FirstFew;
 using Picture::HalfToFloat;
-using Picture::LogJson;
-using Picture::MonoSec;
+
 using Picture::Gpu::At;
 using Picture::Gpu::CodeHash64;
 using Picture::Gpu::Read;
-using Picture::Gpu::ResolvePath;
-namespace Prospero = Libs::Graphics::Prospero;
-namespace Memory   = Picture::Memory;
-namespace Calibration = Picture::Adapters::Calibration;
-namespace Control  = Picture::Control;
-namespace Titles   = Picture::Titles;
-using Control::Choices;
-using Control::Mode;
-bool CalibratedHlxFlags(uint32_t* flags); // (taa_static_v1 calibration; defined with it)
-bool CompositeRouteWanted();               // (the upscaler works at the game's last pass; defined with the TAA adapter)
-const Picture::Facts::ExactInputs* ExactInputsHere(); // (defined with the TAA adapter)
-bool PssrSession();                        // (the game's PSSR packets are its way to the upscaler; defined with PssrPacket)
-bool PssrMakoFg();                         // (KYTY_FRAMEGEN=mako on that route; defined with PssrSession)
-bool PssrFrameGen();                       // (PssrMakoFg or FSR 3 FG on that route; defined with PssrSession)
-void FrameGenWhenSlow(FrameGenMode fg, const std::atomic<int>& frames); // (KYTY_FRAMEGEN=auto; defined with the live check's events)
-bool UpscalerAhead(); // (its start is ahead or under way: frame generation waits; defined with the live check, as the next)
-bool InputUnusable(); // (no frame of this game's, or of this scene's, can be read)
-void Report(const char* row, const std::optional<Control::Shortfall>& s); // (defined with the menu's status)
-bool HudCopyRefused(); // (HdrHud's copy got no memory; defined with g_hdr_hud)
-bool JitterRefused(); // (the TAA adapter's: for so long that the player is told; defined with TheTaa)
-// The first of this file's statics: the others read them, and some log. Never freed: threads of this file run until the process has gone.
-const Control::Switches& g_switches = *new Control::Switches(Control::ReadSwitches("KYTY_PPSA38500_TEMPORAL"));
-[[maybe_unused]] const bool g_log_file_set = (Picture::LogSetFile(g_switches.log_file.c_str()), true);
-// What the guest reads (graphics/picture/gpu/guestRead.h) need from here. Set above every static that could read, and long before the
-// first packet.
-bool GuestCopy(uint64_t va, void* dst, size_t n) {
-	auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	return gem != nullptr && gem->ReadGuest(va, dst, n) == n;
-}
-Picture::Gpu::GuestBacking::Try GuestTryCopy(uint64_t va, void* dst, size_t n) {
-	using Try = Picture::Gpu::GuestBacking::Try;
-	auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	if (gem == nullptr) return Try::NoBacking;
-	bool busy = false;
-	if (gem->TryReadGuest(va, dst, n, &busy) == n) return Try::Copied;
-	return busy ? Try::NotNow : Try::NoBacking;
-}
-bool                        GuestProcMemWhenBusy(); // (KYTY_UPSCALER_PROCMEM; defined with the title profile)
-[[maybe_unused]] const bool g_guest_backing_set =
-    (Picture::Gpu::SetGuestBacking({GuestCopy, GuestTryCopy, Libs::Graphics::NativeGpu::NativePatchedShaderHash, GuestProcMemWhenBusy}), true);
 
 void Name(uint64_t va, char (&out)[65]) {
 	uint16_t s[64] {};
@@ -170,24 +136,8 @@ void Name(uint64_t va, char (&out)[65]) {
 	}
 	out[64] = 0;
 }
+} // namespace
 
-namespace Hud = Picture::Adapters::Hud;
-using namespace Picture::Adapters; // (the images by role: kColor ... kDilatedDepth)
-using Snapshot = CapturedFrame;
-namespace Taa  = Picture::Adapters::Taa;
-
-// The player's choices. MAKO FG chosen at the start needs no title profile, so it is here before LoadSettings, which may never run.
-Control::PlayerChoices g_choices {[] {
-	namespace MF = Picture::Control::Mako;
-	Choices c;
-	c.despeckle = g_switches.despeckle.value_or(c.despeckle);
-	if (MF::Selected()) c.framegen = MF::DynamicSelected() ? FrameGenMode::MakoDynamic : FrameGenMode::Mako;
-	return c;
-}()};
-Control::AutomaticStart g_automatic;
-std::atomic<bool> g_output_kept_told {false}; // hlx_output_kept logged (once a run)
-std::atomic<bool> g_full_missing {false};     // HLX FSR 4 Full asked for at start, its DLL missing: Lite runs (FallbackTick)
-std::atomic<bool> g_hlx_reset {true}; // the next HLX frame starts a new history (activation, resolution change)
 // What Kyty does at the game's upscaler: a diagnostic mode (KYTY_NATIVE_UPSCALER), else what the player's choice needs. FSR 3.1 in this process
 // is served as the helper's networks are: Mode::Hlx too.
 Mode GetMode() {
@@ -195,13 +145,8 @@ Mode GetMode() {
 	if (fixed != Mode::Off && fixed != Mode::Hlx) return fixed;
 	return g_choices.Now().upscaler == UpscalerKind::Game ? Mode::Off : Mode::Hlx;
 }
-// Last seen per frame, for the menu's status line.
-std::atomic<uint32_t> g_last_output {0}; // (w << 16) | h
-std::atomic<float>    g_last_hlx_ms {0.0f};
-Control::Refusal      g_refusal; // the upscaler ApplySettings did not take
 
 // ---- What is known of the title (graphics/picture/titles/profileReader.h) ----
-using Picture::Facts::TitleProfile;
 const TitleProfile& Prof() {
 	static const TitleProfile p = [] {
 		std::string id;
@@ -244,25 +189,6 @@ Titles::Sizing Sizing() {
 	return {.table = Prof().render_sizes.has_value(), .at_start = StartupSized(), .plan_lines = Plan().lines};
 }
 
-// The title's final composite pass: the SDR one (upscale_composite) or its HDR one (upscale_composite.hdr). Which one
-// runs is the title's choice (its own HDR setting), not only what videoOut told it: the pass that matched decides
-// (g_composite_seen); before any did, what videoOut told the title (NoteTitleHdr). The HDR scene is scene-referred: no
-// HUD-less frame is made from it (FidelityFX interpolates without one). HLX's colour flags follow the variant at its
-// start (g_layout_hdr); a pass of the other variant restarts the helper once with the right ones.
-std::atomic<bool> g_title_hdr {false};
-std::atomic<int>  g_composite_seen {-1}; // -1 none matched yet, 0 SDR, 1 HDR
-std::atomic<int>  g_layout_hdr {-1};     // the variant HLX's flags were sent for
-// The PSSR context's output size the running helper was laid out for. Its own output image is smaller with Upscale to
-// 1800p / 1440p, so the packets are compared with this (Pssr::MadeFor), not with the helper's output region.
-std::atomic<uint32_t> g_pssr_layout_out_w {0}, g_pssr_layout_out_h {0};
-Pssr::PacketRoute             g_pssr {[](const auto& output) { Picture::LedgerOutputWritten(output), Picture::StampMade(output); }}; // the PSSR packets' way
-// The way to the game's last pass. g_handover and g_render_size: under g_mutex.
-Composite::RenderSizeFollower g_render_size;
-Composite::Handover           g_handover;
-Composite::LastPassShaders    g_last_pass_shaders;
-Composite::LastPassReader     g_last_pass_reader;
-Misfits               g_misfits; // under g_mutex: the frames the running upscaler could not take
-std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (ExactInputsHere's camera convention)
 bool CompositeHdr() {
 	if (!Prof().LastPassHasHdr()) return false;
 	const int seen = g_composite_seen.load(std::memory_order_relaxed);
@@ -274,73 +200,17 @@ Picture::Facts::LastPassShader LastPassScene() {
 	return !pass ? Picture::Facts::LastPassShader {} : CompositeHdr() ? *pass->hdr : pass->sdr;
 }
 
-// ---- Kyty-owned GPU memory: code + descriptor tables (uncached) and linear staging (cached) ------
-namespace Gpu = Picture::Gpu;
-using Gpu::kSlots;
+namespace {
 using Gpu::kTablesPerSlot;
-using Gpu::Pkt3;
+
 using Gpu::Plain2D;
 using Gpu::Plain2DShape;
 using Gpu::ProgramId;
-using Gpu::SetId;
-using Region = Gpu::LinearPlane;
-// Set while this file is initialised, before a thread that makes a buffer exists; kfd.cpp's copy is constant-initialised, so the order in
-// which the files are initialised does not matter.
-[[maybe_unused]] const bool g_kfd_ops_set = [] {
-	using Libs::LibKernel::Memory::GetGemBacking;
-	Gpu::SetKfdOps({
-	    .create = [](uint64_t bytes, bool uncached, uint32_t* handle, int* fd, uint64_t* va, uint64_t* kfd) {
-		    auto* gem = GetGemBacking();
-		    return gem != nullptr && gem->CreateKfdBuffer(bytes, uncached, handle, fd, va, kfd);
-	    },
-	    .free = [](uint32_t handle, int fd, uint64_t kfd) { GetGemBacking()->FreeKfdBuffer(handle, fd, kfd); }, // (what `create` made)
-	    .drm_fd = [] { auto* gem = GetGemBacking(); return gem != nullptr ? gem->DrmFd() : -1; },
-	    .gpu_id = [] { auto* gem = GetGemBacking(); return gem != nullptr ? gem->KfdGpuId() : 0u; },
-	});
-	return true;
-}();
 
-// A buffer that stays until the process ends: nothing here knows when the GPU or the presenter has read it for the last time.
-struct KfdBuffer: Gpu::OwnedBuffer {
-	uint64_t va = 0, size = 0;
-	uint8_t* cpu = nullptr;
-	bool     Create(uint64_t bytes, bool uncached) {
-		Keep();
-		const bool ok = OwnedBuffer::Create(bytes, uncached);
-		va            = Va();
-		size          = Size();
-		cpu           = Cpu();
-		return ok;
-	}
-};
-
-constexpr uint64_t kStamps         = Gpu::Get(SetId::Stamps).at;
 constexpr uint32_t kPssrTableCount = Gpu::Get(SetId::Pssr).count;
-
-Gpu::ControlPage g_control; // opened by EnsureControl
-KfdBuffer        g_staging; // the diagnostic modes' linear images
-// The images the running upscaler was laid out for, by Res; kExposure unused.
-struct Layout {
-	std::array<Region, kResCount>                region {};
-	std::array<ShaderTextureResource, kResCount> hlx {}; // the server's shared textures
-	uint64_t                                     bytes = 0;
-} g_layout;
-
-std::mutex                            g_mutex;
-std::map<uint64_t, Snapshot>          g_building;
-std::deque<std::shared_ptr<Snapshot>> g_pending;
-Pssr::OutputSlots g_pssr_outputs; // under g_mutex
-uint64_t                              g_sequence = 0;
+} // namespace
 
 // ---- The running upscaler (graphics/picture/upscale) --------------------------------------------------------------
-namespace Upscale = Picture::Upscale;
-namespace Wire    = Picture::Upscale::Wire;
-constexpr unsigned kHlxOrder[6] = {kColor, kDepth, kMotion, kReactive, kComposition, kOutput}; // (Wire::Region order)
-static_assert(Wire::kRegions == 6);
-// dmorazasanchez's (picture/upscale/wire.h).
-const Upscale::Pipelining g_pipelining {.prerecord     = g_switches.helper.prerecord,
-                                        .early_start   = g_switches.helper.early_start, // (what it starts early is a prerecorded job)
-                                        .early_release = g_switches.helper.early_release};
 const Upscale::HelperPaths& HlxPaths() {
 	return g_switches.helper.paths;
 }
@@ -353,38 +223,6 @@ std::string HlxTierNote() { // from Status() and FallbackTick(), never per frame
 	return HlxTier().Note(MonoSec());
 }
 
-// One of each for the process, never freed: their threads run until it has gone.
-void         StartWorker();
-void         ImagesGone();
-void         BetweenFrames();
-Upscale::Way WayOfFrame();
-void         CompleteNumbers(Upscale::FrameNumbers& n);
-void         FrameInputsDone(const Upscale::OwedFrame& f, bool reached);
-void         FrameServed(const Upscale::OwedFrame& f, const Upscale::FrameAnswer& a);
-// KYTY_HLX_DEFER_FREE: a stopped helper's images stay until the GPU has passed their last reader (RefDoneAddr).
-Upscale::SharedImages& g_images  = *new Upscale::SharedImages(g_control, {Gpu::ImportImage, Gpu::FreeImported}, g_switches.helper.defer_free);
-Upscale::Fsr31::Host&  g_fsr31   = *new Upscale::Fsr31::Host(Upscale::Fsr31::Serve, Picture::Control::ReadFsr31Settings());
-Upscale::Session&      g_session = *new Upscale::Session({.paths       = HlxPaths(),
-                                                          .tier        = HlxTier(),
-                                                          .images      = g_images,
-                                                          .fsr31_start = [] { return g_fsr31.Start(); },
-                                                          .fsr31_join  = [](double seconds) { return g_fsr31.Join(seconds); },
-                                                          .images_gone = ImagesGone,
-                                                          .wake_worker = StartWorker},
-                                                         g_pipelining);
-// KYTY_HLX_RT: a real-time thread (the helper's Vulkan route reads the same variable).
-Upscale::FrameWorker& g_worker = *new Upscale::FrameWorker(g_session, g_control,
-                                                           {.between_frames     = BetweenFrames,
-                                                            .way                = WayOfFrame,
-                                                            .complete           = CompleteNumbers,
-                                                            .inputs_done        = FrameInputsDone,
-                                                            .served             = FrameServed,
-                                                            .wake_held          = Libs::Graphics::NativeGpu::ShadowWakeHeld,
-                                                            .writer_fence       = Gpu::WriterFence,
-                                                            .graphics_waits_for = Libs::Graphics::NativeGpu::ShadowSetGfxInFence},
-                                                           g_pipelining, g_switches.helper.realtime);
-const Upscale::FrameWorker::Gates& g_gates = g_worker.GateWords();
-
 void StartWorker() {
 	g_worker.Start();
 }
@@ -393,10 +231,6 @@ void RequestHlxStop() {
 	g_session.AskStop();
 }
 
-// KYTY_UPSCALER_FIT=1: the shared images, and with them every server's context, take the job's size instead of the largest a title of its kind
-// reaches. Measured without a game (native_fsr3_bench, 2026-12-12), a 2560x1440 job: FSR 3.1.4 (Kyty) 706 -> 334 MiB, HLX FSR 4 677 -> 477.
-Picture::Upscale::FitPolicy g_fit {g_switches.helper.fit_images};
-std::atomic<bool>           g_fit_out_extent {false}; // the running layout's output has the size of the title's target (ImageLayout::output_as_target)
 // A frame the layout is too small for: `w`x`h` is what the region would need (`output`: the output region).
 void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t have_h) {
 	if (Upscale::StopAhead(g_session.Now())) return;
@@ -408,6 +242,8 @@ bool HlxFullMissing() {
 	static const bool missing = Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Fsr4Full);
 	return missing;
 }
+
+namespace {
 Upscale::Network NetworkOf(UpscalerKind up) {
 	switch (up) {
 		case UpscalerKind::Hlx: return Upscale::Network::Fsr4;
@@ -417,11 +253,14 @@ Upscale::Network NetworkOf(UpscalerKind up) {
 		default: return Upscale::Network::None;
 	}
 }
+} // namespace
+
 // The network the present choice starts. None: the game's own upscaler, or a diagnostic mode.
 Upscale::Network ChosenNetwork() {
 	return GetMode() == Mode::Hlx ? NetworkOf(g_choices.Now().upscaler) : Upscale::Network::None;
 }
 
+namespace {
 // What the network is told of the frames it will get. `pssr_flags`: a PSSR packet's own conventions (Pssr::UpscalerFlags); 0 on the other routes.
 uint32_t CreateFlags(uint32_t pssr_flags) {
 	// HDR, depth inverted, infinite far, dynamic resolution. No auto exposure: the title's FSR3 reads its default exposure
@@ -445,12 +284,14 @@ uint32_t CreateFlags(uint32_t pssr_flags) {
 	g_layout_flags.store(flags, std::memory_order_release);
 	return flags;
 }
+} // namespace
 
 // The control buffer (shader code, descriptor tables, flags): once, for the upscaler and frame generation.
 bool EnsureControl() {
 	return g_control.Ready() || g_control.Open({.transparent_ui_alpha_one = Hud::WaysFor(Prof(), {}).replay});
 }
 
+namespace {
 // A PSSR packet's render-size regions: the packet's size; on a base-console entry whose title sets its own render size
 // frame by frame (loader/pssrUnlock.h DynamicInputs, PPSA07631), at least the largest size its dynamic resolution allows
 // now, so the size can change without a new layout (as the TAA route lays out for dynamic resolution).
@@ -523,6 +364,7 @@ void LogLayout(const Picture::Upscale::LayoutFacts& facts, const Picture::Upscal
 		        layout.output_as_target ? 1 : 0, g_fit.Grows());
 	}
 }
+} // namespace
 
 // On the start's own thread, once there is room: the shared images laid out for this frame's kind, and the server that makes them.
 bool InitDevice(const Snapshot& s) {
@@ -653,23 +495,6 @@ void Dump(const Snapshot& s, unsigned which) {
 	}).detach();
 }
 
-// ---- FSR3 working memory reclaim ----------------------------------------------------------------------
-// While Kyty's upscaler replaces the title's FSR3, FSR3's own histories (253 MiB on PPSA26344) are unused: they give their memory back before the
-// start, and take it again before FSR3 runs again; until then every FSR3 pass is skipped. Where they are is read from the four verified jobs' own
-// bindings; inputs, output and exposure are never touched. KYTY_NATIVE_UPSCALER_RECLAIM=0: off.
-// (Given back without a copy: the images are its history, which nobody writes while it does not run and which is out of date when it runs
-// again. A copy needed as much memory again before the first byte was free: PPSA26344, 2026-12-23, ran out there.)
-Memory::LentMemory g_pool {{[](uint64_t va, uint64_t bytes) {
-	                            auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	                            return gem != nullptr ? gem->DemoteGuestRange(va, bytes, true) : 0;
-                            },
-                            [](uint64_t va, uint64_t bytes) -> Memory::LentMemory::Ops::Taken {
-	                            auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	                            if (gem == nullptr) return {};
-	                            const uint32_t blocks = gem->PromoteGuestRange(va, bytes);
-	                            return {blocks, gem->GuestRangeResident(va, bytes)};
-                            }}};
-Fsr3Images g_fsr3_images; // under g_mutex: what is known of its memory, until g_pool is located
 // FSR3's memory comes back, unless a Kyty upscaler was chosen again meanwhile: it would come back beside the helper that starts now. (Decide
 // asks again should that start fail.)
 void PoolTakeSoon() {
@@ -682,21 +507,7 @@ void PoolTakeSoon() {
 	});
 }
 
-// ---- Frame generation (graphics/picture/framegen: stage.h owns what it does and its memory) ----------------------------
-namespace Guides = Picture::FrameGen;
-Guides::RoleImages g_fg;        // the images frame generation reads
-GuideCopy          g_guide_copy {g_control, g_fg};
-Guides::Stage::Facts FgFacts();
-Guides::Stage::Plan  FgPlan(const Guides::Choice& choice, Picture::Size seen);
-void                 FgTell();
-Guides::Stage& g_fg_stage = *new Guides::Stage({.facts         = FgFacts,
-                                                .plan          = FgPlan,
-                                                .memory        = [] { return Memory::ReadSystemMemory(true); },
-                                                .before_guides = EnsureControl,
-                                                .changed       = FgTell},
-                                               g_fg, g_switches.framegen.memory_guard);
-
-bool Calibrating(); // (taa_static_v1: the title's TAA is still being calibrated; defined with the calibration below)
+namespace {
 // With MAKO FG the switch KYTY_MAKO_FG_GUIDE_LINES takes the place of the 720 lines: it builds its flow at the size of the guides. A 1080p render
 // gets 960x540 at 720 and 1920x1080 at 1080 (guideLayout.h), which costs planes of 2.2 times the size and a flow tensor of 66 MB instead of 17.
 uint32_t GuideLines(bool mako) {
@@ -707,11 +518,15 @@ Guides::Choice FgChoiceOf(FrameGenMode m) {
 	if (IsMako(m)) return {Guides::Maker::Mako, m == FrameGenMode::MakoDynamic, Libs::Graphics::MakoVariant::Epoch().load(std::memory_order_relaxed)};
 	return {Guides::Maker::Fsr3, m == FrameGenMode::Fsr3Dynamic};
 }
+} // namespace
+
 Guides::Choice FgChoice() { return FgChoiceOf(g_choices.Now().framegen); }
 // The guide planes. MAKO FG's program reads none, Kyty's runtime for its model (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h) does.
 bool FgReadsGuides(const Guides::Choice& c) {
 	return c.maker == Guides::Maker::Fsr3 || (c.maker == Guides::Maker::Mako && Picture::Control::Mako::LocalSelected());
 }
+
+namespace {
 bool FgGuidesWanted() { // by the player's choice, whether it may run now or not
 	return FgReadsGuides(FgChoice()) || Calibrating();
 }
@@ -729,6 +544,8 @@ Picture::Size FgRenderSize(Picture::Size output) {
 	const auto level = Titles::LevelSize(g_choices.Now().level); // (presets apply to 4K output only: titles/resolutionTable.h)
 	return output == Titles::kFullOutput && level.w != 0 ? level : output;
 }
+} // namespace
+
 // The stage's hooks. `seen`: the output of the game's frames, 0 x 0 before the first.
 Guides::Stage::Plan FgPlan(const Guides::Choice& choice, Picture::Size seen) {
 	const bool    hud    = Hud::HasWay(Prof());
@@ -772,6 +589,8 @@ void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std:
 	                              .luminance      = Calibrating()};
 	g_guide_copy.Emit(s, needs, slot, table, compute_ring, ib);
 }
+
+namespace {
 // ---- A TAA found in the game's files but never studied (picture/adapters/calibration) --------------------------------
 // While it is measured the game's own TAA runs, and nothing is upscaled or made between.
 std::string CalibrationPath() { // beside the profile, unless KYTY_UPSCALER_CALIBRATION names it
@@ -781,6 +600,8 @@ std::string CalibrationPath() { // beside the profile, unless KYTY_UPSCALER_CALI
 	if (out.ends_with(".json")) out.resize(out.size() - 5);
 	return out + ".calibration.json";
 }
+} // namespace
+
 Calibration::Calibrator& TheCalibration() {
 	static auto& calibration = *[] { // (never freed: its thread runs until the process ends)
 		const TitleProfile&              P = Prof();
@@ -826,10 +647,13 @@ void FgComplete(int k, bool reached) {
 	}
 }
 
+namespace {
 // ---- The upscaler's frames ----------------------------------------------------------------------------------------
 struct FrontFrame: Upscale::OwedFrame {
 	std::shared_ptr<const Snapshot> captured;
 };
+} // namespace
+
 const Snapshot& CapturedOf(const Upscale::OwedFrame& f) {
 	return *static_cast<const FrontFrame&>(f).captured;
 }
@@ -872,6 +696,7 @@ void CompleteNumbers(Upscale::FrameNumbers& n) {
 	}
 }
 
+namespace {
 // For tools/verify_contract.py --log: decoded from the descriptors the named jobs were verified with.
 void LogResources(const Snapshot& s) {
 	std::string list;
@@ -913,6 +738,8 @@ void LogFrame(const Snapshot& s, uint8_t reset) {
 	        static_cast<unsigned long long>(s.id), Control::Name(GetMode()), s.n.render.w, s.n.render.h, s.n.output.w, s.n.output.h, s.n.jitter[0], s.n.jitter[1],
 	        s.n.motion_scale[0], s.n.motion_scale[1], s.n.pre_exposure, reset, s.n.frame_ms);
 }
+} // namespace
+
 void FrameInputsDone(const Upscale::OwedFrame& f, bool reached) {
 	const Snapshot& s     = CapturedOf(f);
 	const bool      noted = s.id <= 4 || s.id % 600 == 0;
@@ -930,6 +757,7 @@ void FrameInputsDone(const Upscale::OwedFrame& f, bool reached) {
 	if (noted) LogFrame(s, f.numbers.reset);
 }
 
+namespace {
 // KYTY_NATIVE_UPSCALER_STALL: from the GPU's two clock stamps, how long frames stood at their gates. The frame 8 back has long resumed.
 void MeasureStall(uint64_t now, float upscaler_ms) {
 	if (!g_switches.diagnostics.stall || now <= 8) return;
@@ -948,6 +776,8 @@ void MeasureStall(uint64_t now, float upscaler_ms) {
 	        static_cast<unsigned long long>(now), sum / 300, longest, static_cast<double>(upscaler_ms));
 	sum = longest = 0;
 }
+} // namespace
+
 void FrameServed(const Upscale::OwedFrame& f, const Upscale::FrameAnswer& a) {
 	const Snapshot& s = CapturedOf(f);
 	if (a.end == Upscale::FrameEnd::Ok) {
@@ -960,17 +790,15 @@ void FrameServed(const Upscale::OwedFrame& f, const Upscale::FrameAnswer& a) {
 	MeasureStall(s.id, a.gpu_ms);
 }
 
-} // namespace
-
 namespace {
 // ---- The render size (graphics/picture/titles) and the player's choices (graphics/picture/control) ----------------
 namespace RR = RenderResolution;
-Titles::ResolutionTable g_table; // the title's own resolution controller, where the profile maps it
-std::atomic<int>        g_title_state {0}; // 1 this build, -1 another executable, 0 not checked yet
 
 Control::ChangeFacts ChangeFacts() {
 	return {.sizing = Sizing(), .written_level = Written().Now(), .best_level = g_table.BestLevel()};
 }
+} // namespace
+
 Picture::Size LastOutput() { // {0, 0}: not seen yet
 	const uint32_t o = g_last_output.load(std::memory_order_relaxed);
 	return {o >> 16u, o & 0xffffu};
@@ -992,6 +820,7 @@ void ReportDynamicFrameGen() {
 	                              "this game supports only the dynamic mode");
 }
 
+namespace {
 // What the menu file and the environment ask for, as far as it goes here. Once a run, by whoever needs it first (EnsureSettings).
 void LoadSettings() {
 	const auto start = Control::StartWith(g_choices.Now(), g_switches.start,
@@ -1007,11 +836,13 @@ void LoadSettings() {
 	ApplySharpen(); // (before the line below: it has the sharpness in use)
 	Control::LogStart(start, g_choices.Now());
 }
+} // namespace
 
 void EnsureSettings() {
 	[[maybe_unused]] static const bool once = (LoadSettings(), true);
 }
 
+namespace {
 // The controller has shown the best its mode allows: a row that is a share of it takes its level now. The level in use from here on.
 int ModeBestFound(const Titles::ResolutionTable::Best& best) {
 	const auto now   = g_choices.Now();
@@ -1033,6 +864,8 @@ int ModeBestFound(const Titles::ResolutionTable::Best& best) {
 	        best.lines, best.entry, best.level, best.steady ? 1 : 0, RR::Key(now.Row()).c_str(), level, size.w, size.h, next ? 1 : 0);
 	return level;
 }
+} // namespace
+
 // Game thread, once a frame of the title's own FSR 3, before it picks its render size.
 void DrsHook() {
 	static Titles::DrsDiagnostics diagnostics(g_switches.drs);
@@ -1063,7 +896,6 @@ void RenderAt(int level) {
 		c.preset = Titles::PresetOfLevel(level, Control::TargetLines(c), Sizing());
 	});
 }
-} // namespace
 
 void ReadTitleFiles() { (void)Plan(); } // (which asks the profile)
 bool UpscalerAvailable(UpscalerKind u) {
@@ -1276,16 +1108,12 @@ void ClearRefusal() {
 }
 
 namespace {
-// ---- What waits for the proof that the title's input is what its profile says (graphics/picture/adapters/liveCheck.h) ----
-// Both events come on the frame's thread: what they start writes files, starts a helper or waits, so it gets one of its own.
-void InputProven();
-void InputNotReadable();
-Picture::Adapters::LiveCheck g_check({.passed = InputProven, .gave_up = InputNotReadable});
-
 void KeepCheckResult() {
 	const TitleProfile& P = Prof();
 	WriteCheckResult(g_switches.title.runtime_results.value_or(CheckResultPath(P.path)), {.sha256 = P.sha256, .title = P.title}, g_check.Result());
 }
+} // namespace
+
 // Frame generation `fg` once the title is slow. `frames` counts its frames (TAA route: those of the check; PSSR route: the packets handed to
 // the upscaler). On a thread of its own: it waits.
 void FrameGenWhenSlow(FrameGenMode fg, const std::atomic<int>& frames) {
@@ -1340,6 +1168,7 @@ void NoteInvocation(const Snapshot& s) {
 	g_check.Frame(s, {.taa = Prof().taa.has_value(), .motion_rebuilt = Prof().RebuildsMotion()});
 }
 
+namespace {
 // ---- What the menu is told (graphics/picture/control/upscalerStatus.h) ----
 Control::UpscalerFacts UpscalerFactsNow() {
 	const auto             up  = g_choices.Now().upscaler;
@@ -1377,6 +1206,8 @@ Control::UpscalerFacts UpscalerFactsNow() {
 	f.calibrating    = Calibrating;
 	return f;
 }
+} // namespace
+
 void Report(const char* row, const std::optional<Control::Shortfall>& s) {
 	if (s) {
 		ImagePipeline::ReportFallback(row, s->asked, s->running, s->why, s->waits);
@@ -1384,6 +1215,8 @@ void Report(const char* row, const std::optional<Control::Shortfall>& s) {
 		ImagePipeline::ClearFallback(row);
 	}
 }
+
+namespace {
 // HLX DLSS on Vulkan was asked for, and the helper says it serves on D3D12. A helper that does not say is not reported.
 bool BackendFellBack() {
 	return g_switches.helper.vulkan && g_choices.Now().upscaler == UpscalerKind::HlxDlss && Upscale::IsUp(g_session.Now()) &&
@@ -1637,13 +1470,10 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 	}
 }
 
+namespace {
 // ---- A game's own TAA (picture/adapters/taa) ---------------------------------------------------------------------
 // The adapter finds the pass and reads it; what it found is handed on from here: to the boundary at that very dispatch, to the later pass
 // that converts the TAA's result, or to the last pass of the frame. All under g_mutex.
-namespace {
-Taa::Adapter&             TheTaa();       // (defined below, with what it is made of)
-std::shared_ptr<Snapshot> g_consumer_taa; // the last TAA run, until its converter comes
-uint64_t                  g_deferred_taa_sequence = 0;
 
 // KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1: the game's TAA always runs, and the upscaler takes its result at the last pass, with no jitter.
 // KYTY_UPSCALER_KEEP_TAA_HASHES=1: only while a pass runs that the profile lists (keep_taa_shader_hashes). KYTY_UPSCALER_KEEP_TAA_LOG=1 logs
@@ -1660,6 +1490,8 @@ Taa::KeepTaa& KeepTaaHere() {
 	}();
 	return keep;
 }
+} // namespace
+
 // Asked once a frame, at its TAA; what follows in the frame asks g_handover.
 bool CompositeKeepsTaa() { return KeepTaaHere().NextFrame(); }
 bool CompositeRouteWanted() {
@@ -1671,7 +1503,6 @@ const Picture::Facts::ExactInputs* ExactInputsHere() {
 	const auto& taa = Prof().taa;
 	return g_switches.taa.exact_inputs && taa && taa->exact && !PssrSession() ? &*taa->exact : nullptr;
 }
-} // namespace
 
 bool TaaWanted() {
 	return Prof().taa && !PssrSession(); // (KYTY_NATIVE_PSSR=hlx-hdr: the PSSR packets are the route; no TAA work is armed)
@@ -1695,11 +1526,9 @@ uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room) {
 }
 
 // ---- frame generation's picture without HUD (graphics/picture/adapters/hud; its ways.h says which way a title has) ----
-namespace {
-Hud::Hudless g_hudless {g_control, g_fg};
-Hud::HdrHud  g_hdr_hud {g_control, g_fg};
-[[maybe_unused]] const bool g_hdr_hud_given_back = (g_fg_stage.AlsoGivesBack(g_hdr_hud.Copy()), true);
 bool HudCopyRefused() { return g_hdr_hud.CopyState() == Gpu::LateBuffer::Phase::Failed; } // (not after a stop: that closes it)
+
+namespace {
 // The ways there are now, none while frame generation does not want the picture. While it is there, so is the buffer the picture goes to.
 struct HudNow {
 	Gpu::LateBuffer::Use images;
@@ -1710,12 +1539,14 @@ struct HudNow {
 	}
 	HudNow(): HudNow(g_fg.Enter()) {}
 };
+} // namespace
+
 // TakeComposite: `picture` is the upscaler's of frame `id`, which the title's last pass draws. (The title's own orientation: the pass's explicit
 // U transform undoes the vertex shader's mirroring.)
 void EmitHudless(const ShaderTextureResource& picture, uint64_t id, std::vector<uint32_t>& ib, bool encoded) {
 	if (const HudNow now; now.ways.upscaled) g_hudless.CopyUpscaled(Prof(), picture, id, encoded, ib);
 }
-} // namespace
+
 bool FgHudlessWanted() {
 	return FgWanted() && g_fg.HasPictures();
 }
@@ -1760,8 +1591,9 @@ void NoteKeepTaaShader(uint64_t shader, bool dispatch) {
 	if (!keep.Watching()) return;
 	keep.Saw(shader, dispatch, {.hdr = CompositeHdr(), .hdr_from_pass = g_composite_seen.load(std::memory_order_relaxed) >= 0, .taa_runs = TheTaa().Runs()});
 }
-// ---- The TAA adapter's place in this file ----
+
 namespace {
+// ---- The TAA adapter's place in this file ----
 Taa::Diagnostics::Options TaaDiagnosticsWanted() {
 	const auto&               d = g_switches.diagnostics;
 	Taa::Diagnostics::Options o {.log_images = d.log_shaders, .images_of = d.table_of, .find_image = d.find_image, .find_size = d.find_size,
@@ -1769,6 +1601,8 @@ Taa::Diagnostics::Options TaaDiagnosticsWanted() {
 	if (d.find_size_in) std::tie(o.scan_from, o.scan_to) = *d.find_size_in;
 	return o;
 }
+} // namespace
+
 Taa::Adapter& TheTaa() {
 	static auto& taa = *new Taa::Adapter(Prof(), {.jitter_measured_at = g_switches.taa.jitter_measured_at,
 	                                              .log_shaders        = g_switches.diagnostics.log_shaders,
@@ -1780,6 +1614,7 @@ Taa::Adapter& TheTaa() {
 bool OutputsDecided() { return TheTaa().OutputKnown(); }
 void DepthDonorScan(uint64_t shader, const uint32_t* ud, uint32_t have) { TheTaa().Depth().Dispatched(shader, ud, have); }
 
+namespace {
 // Caller holds g_mutex.
 void QueueForBoundary(std::shared_ptr<Snapshot> s) {
 	if (g_pending.size() >= 32) g_pending.pop_front();
@@ -1833,8 +1668,9 @@ void NoteTaaRun(Picture::Size render) {
 	std::lock_guard lock(g_mutex);
 	g_handover.NextRun(render == Picture::Size {} || render == Titles::LevelSize(g_choices.Now().level));
 }
-bool JitterRefused() { return TheTaa().JitterRefused(); }
 } // namespace
+
+bool JitterRefused() { return TheTaa().JitterRefused(); }
 
 bool DepthTargetWanted() {
 	return Prof().taa && Prof().taa->images.depth_from_target;
@@ -1863,10 +1699,11 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 }
 
 // ---- From a frame that a pass or a packet asked for to the work that is put into the game's commands (picture/adapters) ----
-namespace {
 UpscalerImages RunsImages() {
 	return {g_layout.region, g_layout.hlx};
 }
+
+namespace {
 AdmissionFacts AdmissionNow() {
 	AdmissionFacts f;
 	f.chosen  = GetMode() == Mode::Hlx;
@@ -1876,6 +1713,8 @@ AdmissionFacts AdmissionNow() {
 	f.starts_later = Prof().LastPassHasHdr() && CompositeRouteWanted() && g_composite_seen.load() < 0;
 	return f;
 }
+} // namespace
+
 Admission AskRun(const Snapshot& s, const AdmissionFacts& f) {
 	const Admission answer = Admit(f);
 	// (on a thread of its own: an allocation on the translator could wait behind GPU work that waits for the commands it still owes)
@@ -1883,6 +1722,7 @@ Admission AskRun(const Snapshot& s, const AdmissionFacts& f) {
 	return answer;
 }
 
+namespace {
 FitRules RulesNow(const Snapshot& s) {
 	const TitleProfile& P = Prof();
 	return {.motion_rebuilt   = P.RebuildsMotion(),
@@ -2022,6 +1862,7 @@ void InsertTestMode(const std::shared_ptr<Snapshot>& s, Mode mode, FrameTables& 
 	}
 	OweFrame(s);
 }
+} // namespace
 
 // A frame gets its writer and its work. g_mutex is held from the question to OweFrame: a stop of the upscaler asks under the same lock
 // whether a frame is owed. `reader`: the pass that the work goes before is not the one that is replaced, it reads its result. False: nothing is inserted.
@@ -2062,8 +1903,8 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 	return true;
 }
 
+namespace {
 // ---- A TAA whose result a last pass shows (picture/adapters/composite): the scene is handed on, the upscaler works at the last pass ----
-
 // The game renders at another size than the upscaler was made for: it starts again at that one, and the game's TAA stays meanwhile.
 void FollowRenderSize(Picture::Size render, bool whole) {
 	const int          seen = Titles::LevelOfSize(render);
@@ -2228,13 +2069,14 @@ bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32
 }
 
 // ---- PSSR packets (picture/adapters/pssr) ----
-namespace {
 Pssr::Mode PssrMode() { return g_switches.pssr.mode; }
 // Whether the packets are this game's way to the upscaler; then its TAA is not, for the whole run. On the base console the loader decides,
 // by the executable; Pro mode (--trinity) is never turned on from here.
 bool PssrSession() {
 	return PssrMode() == Pssr::Mode::HlxHdr && (Loader::PssrUnlock::Enabled() || (Loader::SystemContentIsTrinityMode() && Prof().pssr.pro_packets));
 }
+
+namespace {
 Pssr::BaseSession PssrBaseSession() {
 	const auto* s = Loader::PssrUnlock::Active();
 	if (s == nullptr) return {};
@@ -2249,9 +2091,13 @@ bool PssrFsr3Fg() {
 	const auto m = g_choices.Now().framegen;
 	return (m == FrameGenMode::Fsr3 || m == FrameGenMode::Fsr3Dynamic) && PssrSession();
 }
+} // namespace
+
 bool PssrFrameGen() {
 	return PssrMakoFg() || PssrFsr3Fg();
 }
+
+namespace {
 // KYTY_PSSR_FG_LIVE_FOV (on unless it is set to something else than 1): FSR 3's frame generation gets the field of view of the scene, where
 // a pass of the game shows it (Pssr::SceneProjection), instead of the profile's stand-in.
 bool PssrLiveFovWanted() {
@@ -2265,8 +2111,6 @@ bool PssrLiveFovWanted() {
 	}();
 	return v && PssrFsr3Fg();
 }
-std::atomic<uint32_t>     g_pssr_flags {Upscale::kInverted}; // of the last packet meant for the upscaler (FgDepthFlags)
-std::atomic<bool>         g_pssr_ready {false};        // the control buffer is there
 
 // KYTY_FRAMEGEN=auto: with the first real frame the count begins that decides whether the game is slow enough for it.
 void WatchPssrFrameRate() {
@@ -2389,8 +2233,8 @@ void OutputComplete(uint64_t id, bool reached) {
 	g_worker.ReaderPassed(id, reached);
 }
 
-// ---- The game's last pass with the upscaler's picture (picture/adapters/composite) ----
 namespace {
+// ---- The game's last pass with the upscaler's picture (picture/adapters/composite) ----
 const char* LastPassName(Composite::LastPass pass) {
 	return pass == Composite::LastPass::Hdr ? "hdr" : "sdr";
 }
@@ -2528,29 +2372,17 @@ void FgFramesAre(Picture::Size size) { g_fg_stage.FramesAre(size); }
 int FgBufferFd(uint64_t* size, uint64_t* generation) {
 	return g_fg.File(size, generation);
 }
-namespace {
-std::atomic<uint64_t>                 g_last_boundary {0}; // the newest boundary the GPU has passed (tracker order)
-std::array<std::atomic<uint64_t>, 16> g_flip_boundary {};  // by display buffer index
-} // namespace
+
 void FgNoteFlip(int index) {
 	g_fg_stage.FlipPassed();
 	g_flip_boundary[static_cast<unsigned>(index) & 15u].store(g_last_boundary.load(std::memory_order_acquire), std::memory_order_release);
 }
+
 namespace {
 uint64_t FgFlipBoundary(int index) { // (0: none known)
 	return index >= 0 ? g_flip_boundary[static_cast<unsigned>(index) & 15u].load(std::memory_order_acquire) : 0;
 }
-// Per display buffer, the boundaries of the last frames drawn into it (translation order, newest last).
-struct FgDisplayRecord {
-	uint64_t addr = 0;
-	uint64_t ids[4] {};
-	unsigned n = 0;
-};
-std::mutex                       g_fg_display_mutex;
-std::array<FgDisplayRecord, 16> g_fg_display {};
-// The title's video-out buffers (registration order; written before `addr` is published).
-std::array<std::atomic<uint64_t>, 16> g_disp_addr {}, g_disp_size {};
-std::atomic<bool>                     g_disp_any {false};
+
 // The one `address` lies in; 0: none.
 uint64_t DisplayBufferAt(uint64_t address) {
 	for (unsigned i = 0; i < g_disp_addr.size() && address != 0; i++) {
@@ -2559,10 +2391,8 @@ uint64_t DisplayBufferAt(uint64_t address) {
 	}
 	return 0;
 }
-struct FgPairing {
-	uint64_t flips = 0, same = 0, earlier = 0, later = 0, no_image = 0, no_tag = 0, stale = 0;
-} g_fg_pairing; // (g_fg_display_mutex)
 } // namespace
+
 int RenderSizeRestart() {
 	if (!Prof().start_sizes) return 0;
 	return Titles::RestartForSize(Plan().applied, g_switches.title.player_preset, g_choices.Now().upscaler != UpscalerKind::Game);
@@ -2646,7 +2476,7 @@ bool PassthroughHookPacket(uint64_t packet) {
 		return s->packet == packet || s->job_packets[0] == packet || s->job_packets[1] == packet || s->job_packets[2] == packet;
 	});
 }
-thread_local bool t_fg_display_recorded = false; // FgDisplayRecorded
+
 bool FgDisplayRecorded() {
 	const bool r          = t_fg_display_recorded;
 	t_fg_display_recorded = false;
@@ -2781,4 +2611,3 @@ void BoundarySubmitted(uint64_t id, int fence_fd) {
 }
 
 } // namespace NativeUpscaler
-

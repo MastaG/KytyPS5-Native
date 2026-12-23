@@ -1,8 +1,8 @@
 #pragma once
-// What tests/PictureGoldenTests.cpp runs the upscaler (nativeUpscaler.cpp) in: a machine without a GPU, a game or a helper
+// What tests/PictureGoldenTests.cpp runs the upscaler (picture/run/) in: a machine without a GPU, a game or a helper
 // program, in which the same frame always gives the same words.
-//   - nativeUpscaler.cpp is compiled into this test, so its unnamed namespace can be reached; the modules it uses (graphics/picture)
-//     are linked as they are;
+//   - all of graphics/picture is linked as it is, but for what needs Vulkan or FidelityFX; the test reaches the run's variables through
+//     run/state.h;
 //   - time stands still until a case moves it (Advance), no thread runs (a case runs what it needs of the ones that were started:
 //     HelperStarts), and the helper program is an answer to the layout message. The C library's functions for these are replaced for
 //     the whole program, so that holds for every module and for the C++ library, wherever the code moves;
@@ -13,11 +13,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <cctype>
 #include <cerrno>
 #include <chrono>
-#include <cmath>
-#include <condition_variable>
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
@@ -25,12 +22,9 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
-#include <fstream>
 #include <functional>
 #include <iterator>
-#include <limits>
 #include <map>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -40,25 +34,58 @@
 #include <utility>
 #include <vector>
 
-#include <nlohmann/json.hpp>
-
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>
-#include <sched.h>
-#include <signal.h>
-#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/uio.h>
-#include <sys/un.h>
-#include <sys/wait.h>
+#include <sys/types.h>
 #include <unistd.h>
 
-#include "graphics/native_gpu/nativeUpscaler.cpp" // NOLINT(bugprone-suspicious-include)
+#include "common/childLauncher.h"
+#include "graphics/native_gpu/gemBacking.h"
+#include "graphics/native_gpu/nativeShaderPatches.h"
+#include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/adapters/capturedFrame.h"
+#include "graphics/picture/adapters/hud/hdrHud.h"
+#include "graphics/picture/adapters/pssr/packetCheck.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/base/ownedFd.h"
+#include "graphics/picture/facts/titleProfile.h"
+#include "graphics/picture/framegen/generatorChoice.h"
+#include "graphics/picture/framegen/roleImages.h"
+#include "graphics/picture/framegen/stage.h"
+#include "graphics/picture/gpu/controlLayout.h"
+#include "graphics/picture/gpu/guestRead.h"
+#include "graphics/picture/gpu/kfd.h"
+#include "graphics/picture/gpu/lateBuffer.h"
+#include "graphics/picture/memory/lentMemory.h"
+#include "graphics/picture/memory/systemMemory.h"
+#include "graphics/picture/run/choices.h"
+#include "graphics/picture/run/guides.h"
+#include "graphics/picture/run/pssrRoute.h"
+#include "graphics/picture/run/state.h"
+#include "graphics/picture/run/title.h"
+#include "graphics/picture/run/upscaler.h"
+#include "graphics/picture/run/workerHooks.h"
+#include "graphics/picture/upscale/frameWorker.h"
+#include "graphics/picture/upscale/fsr31/host.h"
+#include "graphics/picture/upscale/fsr31/server.h"
+#include "graphics/picture/upscale/fsr31/settings.h"
+#include "graphics/picture/upscale/helperLink.h"
+#include "graphics/picture/upscale/imageLayout.h"
+#include "graphics/picture/upscale/session.h"
+#include "graphics/picture/upscale/sessionState.h"
+#include "graphics/picture/upscale/sharedImages.h"
+#include "graphics/picture/upscale/wire.h"
+#include "graphics/presentation/postFx.h"
+#include "graphics/shader/shaderBindings.h"
+#include "kernel/memory.h"
+#include "loader/renderDrsBounds.h"
+#include "loader/renderModeTable.h"
+#include "loader/systemContent.h"
 
 namespace NU = NativeUpscaler;
 
@@ -357,7 +384,7 @@ constexpr uint64_t kCodeOfPlainScale = Picture::Gpu::Get(ProgramId::Scale4A0).at
 inline const Picture::Facts::TitleProfile& Profile() { return NU::Prof(); }
 inline void                              CalibrationIsRead() { NU::ReadCalibration(); } // (NU::PreparePssr, before the first frame)
 inline bool                              Verified() { return NU::RuntimeVerified(); }
-inline uint64_t                          ReadGuest(uint64_t at) { return NU::At<uint64_t>(at); }
+inline uint64_t                          ReadGuest(uint64_t at) { return Picture::Gpu::At<uint64_t>(at); }
 inline uint64_t                          GateOffset(uint64_t gate) {
 	const uint64_t gates = reinterpret_cast<uint64_t>(&NU::g_gates[0]);
 	if (gate < gates || gate >= gates + sizeof(NU::g_gates)) Die("the gate is not one of the upscaler's gate words");

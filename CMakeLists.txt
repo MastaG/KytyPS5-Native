@@ -262,6 +262,7 @@ file(GLOB kyty_emulator_src CONFIGURE_DEPENDS
 # nativeUpscaler.h has two sources: the upscaler, and nativeUpscalerOff.cpp for a build without it. This list is one without (the tests that link the
 # whole emulator use it as it is); kyty_emulator changes the one for the other, see KYTY_NATIVE_UPSCALER.
 list(REMOVE_ITEM kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp")
+list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/picture/run/[^/]*\\.cpp$")
 
 find_program(KYTY_GLSLANG_VALIDATOR NAMES glslangValidator glslang REQUIRED)
 set(gpu_tiler_shader_dir "${KYTY_SOURCE_DIR}/graphics/host_gpu/shaders")
@@ -1192,7 +1193,8 @@ option(KYTY_NATIVE_UPSCALER "Build the BC-250 native upscaler and FSR 3 frame ge
 set(kyty_executable_src ${kyty_emulator_src})
 if(KYTY_NATIVE_UPSCALER AND LINUX)
 	list(REMOVE_ITEM kyty_executable_src "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscalerOff.cpp")
-	list(APPEND kyty_executable_src "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp")
+	file(GLOB kyty_picture_run_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/run/*.cpp")
+	list(APPEND kyty_executable_src "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp" ${kyty_picture_run_src})
 endif()
 
 add_executable(kyty_emulator "${KYTY_SOURCE_DIR}/main.cpp" "${KYTY_SOURCE_DIR}/buildTime.cpp" ${kyty_executable_src})

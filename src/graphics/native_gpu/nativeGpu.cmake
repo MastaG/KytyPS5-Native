@@ -377,9 +377,8 @@ if(BUILD_TESTING)
 endif()
 
 # The upscaler's commands, tables and decisions for made-up frames of every route, compared word for word with
-# tests/picture-golden. nativeUpscaler.cpp is compiled into the test (no GPU, game or helper program), so its switch is on for this
-# target alone. The modules are linked as they are, a new one without an edit here; systemMemory.cpp is not (the cases say what memory
-# there is), nor are the backends, which need Vulkan or FidelityFX.
+# tests/picture-golden, without a GPU, a game or a helper program. The modules are linked as they are, a new one without an edit here;
+# systemMemory.cpp is not (the cases say what memory there is), nor are the backends, which need Vulkan or FidelityFX.
 if(LINUX)
 	file(GLOB picture_golden_src CONFIGURE_DEPENDS # (not framegen/'s folders: they need Vulkan, but for what is named below)
 		"${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
@@ -393,6 +392,7 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp"
 		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	)
 	target_include_directories(picture_golden_tests PRIVATE ${inc_headers})

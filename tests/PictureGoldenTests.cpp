@@ -9,8 +9,24 @@
 // Settings and the title's profile are read once a process, so each case runs in a process of its own with an environment of its own.
 #include "PictureGoldenHarness.h"
 
+#include <algorithm>
 #include <filesystem>
+#include <fstream>
+#include <limits>
 #include <sstream>
+#include <system_error>
+
+#include <nlohmann/json.hpp>
+
+#include <signal.h>
+#include <sys/wait.h>
+
+#include "graphics/guest_gpu/pssr.h"
+#include "graphics/picture/adapters/guideCopy.h"
+#include "graphics/picture/adapters/hud/displayTarget.h"
+#include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/optionValues.h"
+#include "loader/pssrUnlock.h"
 
 namespace {
 using namespace Golden;

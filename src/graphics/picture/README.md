@@ -13,6 +13,7 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 | `adapters/` | how a game asks for upscaling: PSSR, FSR 3, its own TAA; what frame generation takes from its frame: `guideCopy`, `hud/` | 4 |
 | `titles/` | reads those facts from their files (`profileReader`), checks the running executable, sets its render size | 5 |
 | `control/` | the player's settings, environment switches, status and reasons | 6 |
+| `run/` | one game's run: joins the modules, and answers the emulator (`native_gpu/nativeUpscaler.h`) | 7 |
 
 A generator that needs Vulkan or a vendor's SDK is a folder of its own under `framegen/`, as Kyty's own FSR 3.1 is under `upscale/` (`fsr31`), and
 `picture_tests` builds only those of its files that need neither. `picture_generator_tests` runs the frame generators whole, with the real SDK
@@ -24,7 +25,11 @@ carried out in `presentation/window/frameGen*`, on the presenter's queue and swa
 `framegen/mako` is MAKO FG by Eugenio Segala: its terms, and what Kyty takes from it, are in `generator.h` there.
 
 An include points to its own or a lower layer. The lower layers know no game, menu, file or setting: what they need arrives as an argument, or through one struct
-of function pointers that `nativeUpscaler.cpp` (the front, until its callers have moved) fills before the first packet.
+of function pointers that `run/state.cpp` fills before the first packet.
+
+`run/` is one file, `nativeUpscaler.cpp`, that is being taken apart. Its variables all stand in `run/state.cpp`, in the order they are made in, because some read
+others while they are made. Until they are members of the objects that `run/state.h` names, rule 5 does not hold there, and its files ask the emulator (guest
+memory, the translator, the loader) directly.
 
 The way of a frame through `adapters/`: a pass or a packet of the game's gives a `CapturedFrame`; `frameFit` says whether its images fit the upscaler's,
 `writerChoice` who writes the picture, and `frameCommands` puts the work into the game's commands. `pssr/` and `composite/` (the upscaler at the game's last
