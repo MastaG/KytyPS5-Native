@@ -25,6 +25,13 @@ struct StartPlan {
 	bool                      pipelining = true; // the frames of this run may use what Pipelining turns on
 };
 
+// What the GPU may still do with the shared images once no further frame is let in.
+enum class ImageUse : uint8_t {
+	Frames,  // a frame is owed, or its picture is still read
+	None,
+	Unknown, // nothing is waited for any more, but it is not known whether work that was given up gets to them after all
+};
+
 // One for the process. It is never destroyed: its threads run until the process has gone.
 class Session {
 public:
@@ -82,17 +89,17 @@ public:
 	[[nodiscard]] int         OutputFile() const { return parts_.images.OutputFile(); }
 	void                      FrameOk();
 	void                      FrameFailed(); // no frame is let in any more, and the server goes. During a stop: that goes on
-	// Between two frames: stops what is to be stopped, once `owes_nothing` says that no frame is owed and nobody reads the images, and the last
-	// use is a second ago. It is asked after admission has been closed; it takes the lock under which a frame is let in and registered, so
-	// that it sees every one. Takes seconds when the server does not end by itself.
-	void StopWhenDrained(const std::function<bool()>& owes_nothing);
+	// Between two frames: stops what is to be stopped, once `use` says that no frame uses the images, and the last use is a second ago. It is
+	// asked after admission has been closed; it takes the lock under which a frame is let in and registered, so that it sees every one. With
+	// Unknown the server goes all the same, and the images stay. Takes seconds when the server does not end by itself.
+	void StopWhenDrained(const std::function<ImageUse()>& use);
 
 private:
 	struct Attempt;
 	std::optional<SharedImages::Textures> TryConnect(const StartPlan& plan, Attempt& a);
 	OwnedFd                               Reach(Attempt& a);
 	void                                  Abandon(const Attempt& a);
-	void                                  Stop();
+	void                                  Stop(bool keep_images);
 	void                                  NoteEnd(const HelperEnd& end, bool failed);
 	Act                                   Tell(Event event, Network network = Network::None);
 

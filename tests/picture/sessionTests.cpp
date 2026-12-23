@@ -16,7 +16,7 @@
 using namespace PictureTests;
 
 namespace {
-constexpr auto kNothingOwed = [] { return true; };
+constexpr auto kNothingOwed = [] { return ImageUse::None; };
 
 bool Is(const Session& s, Phase phase, FailedAt failed = FailedAt::None) {
 	const Machine m = s.Now();
@@ -44,7 +44,7 @@ PICTURE_TEST(RunStartsAndStops) {
 	f.session.AskStop();
 	CHECK(Is(f.session, Phase::Draining) && f.session.Link() != nullptr && Notes::The().Take() == "wake");
 	g_now += 5;
-	f.session.StopWhenDrained([] { return false; }); // a frame is owed
+	f.session.StopWhenDrained([] { return ImageUse::Frames; }); // a frame is owed
 	f.session.NoteUse();
 	g_now += 0.99;
 	f.session.StopWhenDrained(kNothingOwed); // the last use was less than a second ago
@@ -52,7 +52,7 @@ PICTURE_TEST(RunStartsAndStops) {
 	g_now += 0.02;
 	f.session.StopWhenDrained([&] {
 		CHECK(!f.session.Running()); // asked with admission closed
-		return true;
+		return ImageUse::None;
 	});
 	CHECK(Is(f.session, Phase::Off) && f.session.Link() == nullptr);
 	CHECK(Notes::The().Take() == "unmap 6, images gone, join, hlx_stopped"); // the server's memory goes last, and is waited for

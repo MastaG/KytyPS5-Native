@@ -185,18 +185,23 @@ void Session::NoteEnd(const HelperEnd& end, bool failed) {
 
 // ---- Stop ----
 
-void Session::StopWhenDrained(const std::function<bool()>& owes_nothing) {
+void Session::StopWhenDrained(const std::function<ImageUse()>& use) {
 	parts_.images.Reap();
 	if (phase_.load(std::memory_order_acquire) != Phase::Draining) return;
-	if (!owes_nothing() || MonoSec() - LastUse() < kIdleSec) return;
+	const ImageUse now = use();
+	if (now == ImageUse::Frames || MonoSec() - LastUse() < kIdleSec) return;
 	(void)Tell(Event::Drained);
-	Stop();
+	Stop(now == ImageUse::Unknown);
 }
 
-void Session::Stop() {
+void Session::Stop(bool keep_images) {
 	const long before = Memory::AvailableMiB();
 	link_.reset(); // (the server ends on it)
-	parts_.images.Drop();
+	if (keep_images) {
+		parts_.images.Keep();
+	} else {
+		parts_.images.Drop();
+	}
 	parts_.images_gone();
 	// Until it has gone, so that the next server never has to share the memory with it.
 	const double began = MonoSec();

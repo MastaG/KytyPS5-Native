@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <cstring>
 #include <thread>
+#include <vector>
 
 #include <poll.h>
 #include <sched.h>
@@ -16,8 +17,9 @@
 namespace Picture::Upscale {
 namespace {
 constexpr std::chrono::milliseconds kLook {100}; // how often a stop is looked for when there are no frames
-constexpr int                       kNoteMs   = 20; // the note follows a submission within a fraction of a millisecond
-constexpr int                       kPriority = 15; // as the helper's own frame loop (KYTY_HLX_RT)
+constexpr double                    kGiveUpSec = 20; // more than the 12 s after which the tracker of the GPU's end marks gives up itself
+constexpr int                       kNoteMs    = 20; // the note follows a submission within a fraction of a millisecond
+constexpr int                       kPriority  = 15; // as the helper's own frame loop (KYTY_HLX_RT)
 
 uint32_t SlotOf(uint64_t id) {
 	return static_cast<uint32_t>(id % Gpu::kSlots);
@@ -62,7 +64,7 @@ void FrameWorker::Owe(std::shared_ptr<OwedFrame> frame) {
 	const bool     prerecord = pipelining_.prerecord && frame->pipelining && frame->gated && takes_prepared_.load(std::memory_order_relaxed);
 	{
 		std::lock_guard lock(owed_mutex_);
-		if (frame->late_reader) readers_[SlotOf(id)] = id;
+		if (frame->late_reader) readers_[SlotOf(id)] = {.id = id};
 		owed_[id] = {.frame = std::move(frame)};
 	}
 	if (prerecord) Queue({.id = id, .kind = Kind::Recorded, .fence = {}});
@@ -77,9 +79,15 @@ void FrameWorker::Submitted(uint64_t id, OwnedFd fence) {
 }
 
 void FrameWorker::ReaderPassed(uint64_t id, bool reached) {
+	const uint32_t  run = session_.Now().generation;
 	std::lock_guard lock(owed_mutex_);
-	uint64_t&       reader = readers_[SlotOf(id)];
-	if (reached && reader == id) reader = 0;
+	LateReader&     reader = readers_[SlotOf(id)];
+	if (reader.id != id) return;
+	if (reached) {
+		reader = {};
+	} else {
+		reader.given_up_in = run;
+	}
 }
 
 std::shared_ptr<const OwedFrame> FrameWorker::Find(uint64_t id) const {
@@ -90,18 +98,23 @@ std::shared_ptr<const OwedFrame> FrameWorker::Find(uint64_t id) const {
 
 bool FrameWorker::SlotRead(uint64_t id) const {
 	std::lock_guard lock(owed_mutex_);
-	return readers_[SlotOf(id)] != 0;
+	return readers_[SlotOf(id)].id != 0;
 }
 
 bool FrameWorker::Reads(uint64_t id) const {
 	std::lock_guard lock(owed_mutex_);
-	return readers_[SlotOf(id)] == id;
+	return readers_[SlotOf(id)].id == id;
 }
 
-bool FrameWorker::OwesNothing() const {
+ImageUse FrameWorker::ImagesUse() const {
+	const uint32_t  run = session_.Now().generation;
 	std::lock_guard lock(owed_mutex_);
-	return std::none_of(owed_.begin(), owed_.end(), [](const auto& o) { return o.second.frame->gated; }) &&
-	       std::all_of(readers_.begin(), readers_.end(), [](uint64_t reader) { return reader == 0; });
+	ImageUse        use = given_up_in_ == run ? ImageUse::Unknown : ImageUse::None;
+	for (const LateReader& r: readers_) {
+		if (r.id != 0 && r.given_up_in == 0) return ImageUse::Frames;
+		if (r.given_up_in == run) use = ImageUse::Unknown;
+	}
+	return std::any_of(owed_.begin(), owed_.end(), [](const auto& o) { return o.second.frame->gated; }) ? ImageUse::Frames : use;
 }
 
 // ---- What it does ----
@@ -116,6 +129,13 @@ std::optional<FrameWorker::Work> FrameWorker::Next(std::chrono::milliseconds wai
 
 void FrameWorker::Turn(std::chrono::milliseconds wait) {
 	auto work = Next(wait);
+	if (session_.Now().phase != Phase::Draining) {
+		stop_waits_since_.reset();
+	} else if (!stop_waits_since_) {
+		stop_waits_since_ = MonoSec();
+	} else if (MonoSec() - *stop_waits_since_ > kGiveUpSec) {
+		GiveUpWaiting();
+	}
 	hooks_.between_frames();
 	HelperLink* const link = session_.Link();
 	takes_prepared_.store(link != nullptr && link->TakesPrepared());
@@ -130,6 +150,26 @@ void FrameWorker::Turn(std::chrono::milliseconds wait) {
 			if (link != nullptr) StartEarly(*work, *link);
 			break;
 	}
+}
+
+// The end marks of what a stop still waits for are so late that they will not come. The frames keep the game's picture, should the GPU get to them
+// after all, and the stop goes on.
+void FrameWorker::GiveUpWaiting() {
+	const uint32_t        run = session_.Now().generation;
+	std::vector<uint64_t> frames, readers;
+	{
+		std::lock_guard lock(owed_mutex_);
+		for (const auto& [id, owed]: owed_) {
+			if (owed.frame->gated) frames.push_back(id);
+		}
+		for (LateReader& r: readers_) {
+			if (r.id == 0 || r.given_up_in != 0) continue;
+			r.given_up_in = run;
+			readers.push_back(r.id);
+		}
+	}
+	for (const uint64_t id: readers) LogJson("{\"event\":\"hlx_reader_given_up\",\"invocation\":%llu}", Printed(id));
+	for (const uint64_t id: frames) Finish(id, false, session_.Link());
 }
 
 // Has the server record the frame's commands while the GPU still renders up to its gate.
@@ -179,6 +219,11 @@ void FrameWorker::Finish(uint64_t id, bool reached, HelperLink* link) {
 	hooks_.inputs_done(*owed.frame, reached);
 	if (!owed.frame->gated) return;
 	if (!reached) {
+		const uint32_t run = session_.Now().generation;
+		{
+			std::lock_guard lock(owed_mutex_);
+			given_up_in_ = run; // (its copies into the images may still be ahead)
+		}
 		if (link != nullptr && link->Prepared(id)) link->DropPrepared();
 		LogJson("{\"event\":\"fallback\",\"invocation\":%llu,\"why\":\"boundary_not_reached\"}", Printed(id));
 		Open(owed, false);
@@ -244,6 +289,7 @@ void FrameWorker::Open(Owed& owed, bool picture) {
 	__builtin_ia32_sfence(); // the flags are written before the gate opens
 	std::atomic_ref<uint32_t>(gates_[slot]).store(static_cast<uint32_t>(id), std::memory_order_release);
 	owed.opened = true;
+	stop_waits_since_.reset();
 	hooks_.wake_held();
 }
 

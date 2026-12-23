@@ -15,11 +15,16 @@ bool Later(uint32_t a, uint32_t b) {
 } // namespace
 
 std::optional<SharedImages::Textures> SharedImages::Import(ImageFiles&& files, const ImageLayout& layout, bool keep_output) {
+	if (kept_ == kMostKept) {
+		LogJson("{\"event\":\"error\",\"what\":\"upscaler images\",\"why\":\"too many are kept for the GPU\",\"kept\":%u}", kept_);
+		return std::nullopt;
+	}
 	if (defer_) Reap(kImportWaitSec);
-	Textures out {};
+	const uint64_t first = kBase + uint64_t {kept_} * Wire::kRegions * Gpu::kImportRoom;
+	Textures       out {};
 	for (size_t i = 0; i < out.size(); i++) {
 		const Gpu::LinearPlane& p     = layout.plane[i];
-		const auto              image = ops_.import(files.file[i].Get(), kBase + i * Gpu::kImportRoom, files.bytes[i], p.format, p.w, p.h);
+		const auto              image = ops_.import(files.file[i].Get(), first + i * Gpu::kImportRoom, files.bytes[i], p.format, p.w, p.h);
 		if (!image) {
 			FreeNow();
 			return std::nullopt;
@@ -54,6 +59,13 @@ void SharedImages::Drop() {
 	LogJson("{\"event\":\"hlx_deferred\",\"handles\":%zu,%s}", set.handles.size(), MarksJson(set.last).c_str());
 	std::lock_guard lock(left_mutex_);
 	left_ = std::move(set);
+}
+
+void SharedImages::Keep() {
+	output_.Reset();
+	if (handles_.empty()) return;
+	handles_.clear();
+	LogJson("{\"event\":\"hlx_images_kept\",\"kept\":%u}", ++kept_);
 }
 
 // Frees what is left once the GPU is done with it, or it has waited too long. `wait_sec`: waits that long for the GPU, then frees it anyway.

@@ -168,6 +168,31 @@ PICTURE_TEST(ImagesAreFreedOnce) {
 	CHECK(Board::The().freed == UpTo(6) && Board::The().at.size() == 12);
 }
 
+// Images the GPU may still get to: they are never freed, and those of the next servers lie elsewhere, for a while.
+PICTURE_TEST(ImagesKept) {
+	for (const bool defer: {false, true}) {
+		Fixture   f(defer);
+		const int files = PictureTests::OpenFiles();
+		f.images.Keep(); // there are none
+		CHECK(g_log.empty());
+		constexpr uint64_t kSet = 6 * 0x10000000ull;
+		for (uint64_t set = 0; set < SharedImages::kMostKept; set++) {
+			const auto got = f.Import(true);
+			CHECK(got && (*got)[0].Base40() == 0x640000000000ull + set * kSet && (*got)[5].Base40() == 0x640000000000ull + set * kSet + 5 * 0x10000000ull);
+			f.images.Drop(); // (an ordinary stop: the addresses are used again)
+			CHECK(Board::The().freed.size() == 6 * (set + 1));
+			CHECK(f.Import(true).has_value() && Board::The().at.back() == 0x640000000000ull + set * kSet + 5 * 0x10000000ull);
+			f.images.Keep();
+			CHECK(f.images.OutputFile() == -1 && g_log.back() == "{\"event\":\"hlx_images_kept\",\"kept\":" + std::to_string(set + 1) + "}");
+			f.images.Drop();
+			f.images.Reap();
+			CHECK(Board::The().freed.size() == 6 * (set + 1) && PictureTests::OpenFiles() == files);
+		}
+		const size_t mapped = Board::The().at.size();
+		CHECK(!f.Import() && Board::The().at.size() == mapped && g_log.back().starts_with("{\"event\":\"error\",\"what\":\"upscaler images\""));
+	}
+}
+
 PICTURE_TEST(ImagesFrameIdsWrap) {
 	Fixture f;
 	CHECK(f.Import().has_value());

@@ -31,6 +31,7 @@ public:
 	};
 	// Where the first image is mapped; each has Gpu::kImportRoom.
 	static constexpr uint64_t kBase = 0x640000000000ull;
+	static constexpr uint32_t kMostKept = 2; // sets of images (133 MiB for 1440 to 2160 lines)
 	// `defer_free`: a stopped server's images wait until the GPU has passed their last reader (Mark), for 10 s at most. Work queued behind a
 	// held gate can still run after the server has gone.
 	SharedImages(const Gpu::ControlPage& page, const Ops& ops, bool defer_free): page_(page), ops_(ops), defer_(defer_free) {}
@@ -41,6 +42,9 @@ public:
 	// The output image, to ask the kernel for the fence of the job that writes it; -1: not kept.
 	[[nodiscard]] int OutputFile() const { return output_.Get(); }
 	void              Drop(); // of a server that stops: freed now, or once the GPU is done with them
+	// Instead of Drop, when nobody knows whether the GPU will still get to them: they stay mapped until Kyty ends, and the next ones get other
+	// addresses. Not for ever: after the second time there is no further Import.
+	void              Keep();
 	void              Reap() { Reap(0); } // frees what Drop left and the GPU is done with now
 
 	// Notes frame `id` as the latest of this kind that uses the images, and answers where the GPU writes the id at the end of that work. 0:
@@ -68,6 +72,7 @@ private:
 	const bool              defer_;
 	std::vector<uint64_t>   handles_;
 	OwnedFd                 output_;
+	uint32_t                kept_ = 0; // sets of images that stay
 
 	std::array<std::atomic<uint32_t>, static_cast<size_t>(Reader::Count)> last_ {};
 

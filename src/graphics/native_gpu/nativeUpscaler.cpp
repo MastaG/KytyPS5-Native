@@ -957,7 +957,7 @@ void OweFrame(const std::shared_ptr<Snapshot>& s) {
 void BetweenFrames() {
 	g_session.StopWhenDrained([] {
 		std::lock_guard lock(g_mutex); // (InsertFrame is under it from letting a frame in until OweFrame)
-		return g_worker.OwesNothing();
+		return g_worker.ImagesUse();
 	});
 }
 Upscale::Way WayOfFrame() {

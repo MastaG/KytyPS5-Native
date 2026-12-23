@@ -72,18 +72,22 @@ public:
 	[[nodiscard]] std::shared_ptr<const OwedFrame> Find(uint64_t id) const; // null: not owed
 	[[nodiscard]] bool                             SlotRead(uint64_t id) const; // a former frame still reads what the slot of `id` holds
 	[[nodiscard]] bool                             Reads(uint64_t id) const;    // that is `id` itself
-	[[nodiscard]] bool                             OwesNothing() const;         // no gate is waiting and no late reader is left
+	[[nodiscard]] ImageUse                         ImagesUse() const;           // by the frames let in so far
 
 	void InputsDone(uint64_t id, bool reached);
 	// The game's commands up to the gate are with the kernel, which signals `fence` at their end.
 	void Submitted(uint64_t id, OwnedFd fence);
-	// `reached` false: the reader was given up. What it reads may still be read then, so its slot stays taken for good.
+	// `reached` false: the reader was given up. What it reads may still be read then: its slot stays taken for good, and a stop leaves the images.
 	void ReaderPassed(uint64_t id, bool reached);
 
 private:
 	struct Owed {
 		std::shared_ptr<OwedFrame> frame;
 		bool                       opened = false;
+	};
+	struct LateReader {
+		uint64_t id          = 0; // 0: none
+		uint32_t given_up_in = 0; // the run (Machine::generation) in which it was; 0: it is waited for
 	};
 	enum class Kind : uint8_t { InputsDone, NotReached, Recorded /* its commands are written: the server may record its own */, Submitted };
 	struct Work {
@@ -117,6 +121,7 @@ private:
 		double   waited = 0, longest = 0, gpu_total = 0, gpu = 0; // ms, over the frames `since` the last line
 	};
 
+	void               GiveUpWaiting();
 	void               Queue(Work work);
 	std::optional<Work> Next(std::chrono::milliseconds wait);
 	Owed               Take(uint64_t id);
@@ -136,9 +141,10 @@ private:
 
 	alignas(64) Gates gates_ {};
 
-	mutable std::mutex                owed_mutex_;
-	std::map<uint64_t, Owed>          owed_;       // in the order in which the server gets them
-	std::array<uint64_t, Gpu::kSlots> readers_ {}; // by slot; 0: none
+	mutable std::mutex                  owed_mutex_;
+	std::map<uint64_t, Owed>            owed_;         // in the order in which the server gets them
+	std::array<LateReader, Gpu::kSlots> readers_ {};   // by slot
+	uint32_t                            given_up_in_ = 0; // the last run with a frame whose inputs were given up; 0: none
 
 	std::mutex              work_mutex_;
 	std::condition_variable work_added_;
@@ -148,9 +154,10 @@ private:
 	std::atomic<bool> takes_prepared_ {false}; // the server's word (HelperLink::TakesPrepared), for Owe
 
 	// The worker's own.
-	EarlyRelease early_;
-	RoundTrips   trips_;
-	uint64_t     early_starts_ = 0;
+	EarlyRelease          early_;
+	RoundTrips            trips_;
+	uint64_t              early_starts_ = 0;
+	std::optional<double> stop_waits_since_; // MonoSec(): a stop has waited, and no gate has opened, since then
 };
 
 // Whether early release is to be given up: of `checked` jobs, this many had no unsignalled fence on the output image right after their
