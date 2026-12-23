@@ -841,6 +841,25 @@ void CompositeTaaRefused() {
 	g.taa.readable = true;
 	g.Play(68, "itself again");
 }
+// The TAA's shader runs a second time in a frame, for another image: the last pass still gets the scene's depth and motion.
+void CompositeTaaTwice() {
+	CompositeGame g;
+	TaaPass       other(1280, 720, 1280, 720);
+	g.Start();
+	g.Play(61, "one run");
+	const auto twice = [&](uint64_t n, const char* what) {
+		NextFrame();
+		Step(FrameName(n, "TAA"), [&] { g.taa.Dispatch(n); });
+		Step(FrameName(n, "the same shader for a smaller image") + what, [&] { other.Dispatch(n); });
+		Step(FrameName(n, "composite"), [&] { g.draw.Draw(n); });
+	};
+	twice(62, "");
+	other.depth = Tex(1280, 720, kR16f, kDepthVa, kDepthTile);
+	twice(63, ", refused");
+	CompositeGame small(1280, 720);
+	small.Play(64, "the scene itself has another size for one frame");
+	g.Play(65, "as large as before: the upscaler has missed a frame");
+}
 // A title with two last passes: the start waits until one of them was drawn, since the helper is told of its colours.
 void CompositeNotDrawnYet() {
 	CompositeGame  g;
@@ -1465,6 +1484,7 @@ const std::vector<Case>& Cases() {
 		    {"composite_raw_scene", "no filter", table, With(planned, With(fsr3, {"KYTY_HLX_DESPECKLE=0"})), CompositeOneFrame},
 		    {"composite_refused", "scenes that are not what the profile says", table, With(planned, fsr3), CompositeRefused},
 		    {"composite_taa_refused", "a last pass that does not come, then a TAA that is not taken", table, With(planned, fsr3), CompositeTaaRefused},
+		    {"composite_taa_twice", "the TAA runs for another image as well", table, With(planned, fsr3), CompositeTaaTwice},
 		    {"composite_follows", "another render size while the game runs", table, With(planned, fsr3), CompositeFollows},
 		    {"composite_other_size", "a render size the route never takes", table, With(planned, fsr3), CompositeOtherSize},
 		    {"composite_old_profile", "a profile from an older Kyty: no mask, no camera, looser checks", table,

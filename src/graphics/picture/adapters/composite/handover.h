@@ -29,16 +29,15 @@ bool ExactCopies(const CapturedFrame& s, const Planes& have);
 // Not synchronised, TaaKept apart: the frames' lock is held.
 class Handover {
 public:
-	// The TAA's images were read.
-	void Captured(std::shared_ptr<const CapturedFrame> taa) { taa_ = std::move(taa); }
-
-	// That TAA is through, dropped or not (`kept`), and the last pass may take its images.
-	void Arm(uint64_t id, Copies copies, bool kept);
-	void Disarm() { armed_ = 0; }
+	// The TAA runs. That of the scene: what an earlier run has left is another frame's. Its shader can also run for another image, which changes
+	// nothing, unless no run for the scene comes in that frame: the scene has another size then.
+	void NextRun(bool of_scene);
+	// That run is through, dropped or not (`kept`), and the last pass may take its images.
+	void Arm(std::shared_ptr<const CapturedFrame> taa, Copies copies, bool kept);
 
 	// The game's TAA has already moved every pixel to where it would be without jitter.
 	[[nodiscard]] bool TaaKept() const { return taa_kept_.load(std::memory_order_relaxed); }
-	[[nodiscard]] bool Armed() const { return armed_ != 0; }
+	[[nodiscard]] bool Armed() const { return taa_ != nullptr; }
 
 	struct Pass { // the last pass
 		uint64_t     packet = 0, shader = 0;
@@ -54,12 +53,14 @@ public:
 	std::optional<CapturedFrame> Take(const Pass& pass, const UpscalerImages& upscaler, double now);
 	// The upscaler has got the frame of the last Take: the next one follows it.
 	void HandedOver() { last_ = next_; }
+	// The last pass is through, whatever it got: nothing is left for another.
+	void PassEnds();
 
 	struct Counts {
 		uint64_t frames = 0, resets = 0;
 	};
 	[[nodiscard]] Counts   Strict() const { return strict_; } // frames taken by the strict rules
-	[[nodiscard]] uint64_t ArmedId() const { return armed_; }
+	[[nodiscard]] uint64_t ArmedId() const { return taa_ != nullptr ? taa_->id : 0; }
 	[[nodiscard]] uint64_t GuidesOf() const { return copies_.guides ? copies_of_ : 0; }
 	[[nodiscard]] uint64_t MaskOf() const { return copies_.mask ? copies_of_ : 0; }
 
@@ -67,8 +68,9 @@ private:
 	bool UseCopies(CapturedFrame& s, const UpscalerImages& upscaler, bool strict) const;
 	void ApplyStrict(CapturedFrame& s, const Pass& pass, double now, double elapsed);
 
-	std::shared_ptr<const CapturedFrame> taa_;
-	uint64_t                             armed_ = 0; // the id of the TAA's frame that the last pass may take; 0: none
+	std::shared_ptr<const CapturedFrame> taa_;       // the run that the last pass may take
+	uint64_t                             frames_ = 0; // of the scene: a gap in those that were handed over is a frame that the upscaler has missed
+	bool                                 scene_ran_ = false, other_ran_ = false; // since the last pass before
 	Copies                               copies_;
 	uint64_t                             copies_of_ = 0; // the frame they were made in
 	std::atomic<bool>                    taa_kept_ {false};

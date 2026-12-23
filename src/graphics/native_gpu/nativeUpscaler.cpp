@@ -1791,9 +1791,7 @@ void HandOverTaa(const Taa::Run& run, Snapshot s) {
 	if (Calibrating()) TheCalibration().AtDispatch(s.id, run.ud.registers.data(), run.ud.have, s.n.render); // (the id its guide set gets)
 	NoteInvocation(s);
 	TheTaa().Taken(run, s);
-	auto        frame  = std::make_shared<Snapshot>(std::move(s));
-	const auto& output = frame->res[kOutput].t;
-	if (frame->for_last_pass && frame->n.render == Gpu::SizeOf(output)) g_handover.Captured(std::make_shared<Snapshot>(*frame));
+	auto frame = std::make_shared<Snapshot>(std::move(s));
 	if (Prof().taa && Prof().taa->converter) {
 		g_consumer_taa = std::move(frame);
 		return;
@@ -1809,12 +1807,11 @@ void HandOverConverted(const Taa::Pass& pass, const Resource& image) {
 	s->shader = pass.shader;
 	QueueForBoundary(std::move(s));
 }
-// The scene's TAA runs again: what it left for a last pass that never came is another frame's, whatever becomes of this run. Only HandOver gives
-// the last pass something new. The same shader can also run for another image, which has another size and ends nothing. A run whose size
-// cannot be read counts as the scene's: at worst one frame shows the scene as the game has it, where another frame's motion would smear it.
-void EndHandover(Picture::Size render) {
+// A run of the TAA, whatever becomes of it: only HandOver gives the last pass something new. A run whose size cannot be read counts as the
+// scene's: at worst one frame shows the scene as the game has it, where another frame's motion would smear it.
+void NoteTaaRun(Picture::Size render) {
 	std::lock_guard lock(g_mutex);
-	if (render == Picture::Size {} || render == Titles::LevelSize(g_choices.Now().level)) g_handover.Disarm();
+	g_handover.NextRun(render == Picture::Size {} || render == Titles::LevelSize(g_choices.Now().level));
 }
 bool JitterRefused() { return TheTaa().JitterRefused(); }
 } // namespace
@@ -1840,7 +1837,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 	if (!run) return;
 	FirstTaaRun();
 	auto captured = TheTaa().Capture(*run, TaaRoute());
-	EndHandover(captured.render);
+	NoteTaaRun(captured.render);
 	if (!captured.refused.empty()) NoteFailure(false, std::move(captured.refused));
 	if (captured.frame) HandOverTaa(*run, std::move(*captured.frame));
 }
@@ -2111,7 +2108,8 @@ Composite::Copies EarlyCopies(const Snapshot& s, const FrameTables& at, Boundary
 }
 // At the TAA. The game's later passes work at the render size, so nothing is upscaled here: the TAA's place is taken by a copy of the scene
 // with its exposure, or the TAA stays when a later pass needs what it writes. g_mutex is held.
-bool HandOver(const Snapshot& s, bool compute_ring, Boundary* out) {
+bool HandOver(const std::shared_ptr<const Snapshot>& taa, bool compute_ring, Boundary* out) {
+	const Snapshot& s = *taa;
 	// (the strict rules want exact copies, made in the order of the graphics ring, where the last pass is)
 	const bool  strict = ExactInputsHere() != nullptr;
 	WriterFacts f;
@@ -2122,7 +2120,7 @@ bool HandOver(const Snapshot& s, bool compute_ring, Boundary* out) {
 	const WriterChoice choice = ChooseWriter(f);
 	if (choice.writer != Writer::LaterPass) return false;
 	const FrameTables at {g_control, static_cast<uint32_t>(s.id % kSlots), compute_ring};
-	g_handover.Arm(s.id, EarlyCopies(s, at, out), !choice.drop_pass);
+	g_handover.Arm(taa, EarlyCopies(s, at, out), !choice.drop_pass);
 	const uint32_t rank = g_switches.taa.glint_rank; // (before the game's bloom spreads single bright pixels)
 	Gpu::Words     copy;
 	EmitSceneCopy(copy, at, s, rank); // (its table is written in any case: without the dispatch nothing reads it)
@@ -2150,7 +2148,7 @@ bool TakeFrame(uint64_t packet, uint64_t shader, bool compute_ring, bool reader,
 	const auto      s = Claim(packet, shader);
 	if (s == nullptr) return false;
 	Picture::StampMade(*s);
-	if (s->for_last_pass) return HandOver(*s, compute_ring, out);
+	if (s->for_last_pass) return HandOver(s, compute_ring, out);
 	return InsertFrame(s, compute_ring, reader, out);
 }
 } // namespace
@@ -2428,7 +2426,7 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 	struct EndsHere {
 		~EndsHere() {
 			std::lock_guard lock(g_mutex);
-			g_handover.Disarm();
+			g_handover.PassEnds();
 		}
 	} const ends_here;
 	// Only while the upscaler is up: after a failed frame its images may be gone, and a draw that samples them hangs the GPU.

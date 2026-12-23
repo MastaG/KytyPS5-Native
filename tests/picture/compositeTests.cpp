@@ -174,19 +174,20 @@ PICTURE_TEST(LastPassTables) {
 namespace {
 struct Way {
 	Handover       h;
+	std::shared_ptr<const CapturedFrame> taa;
 	Upscaler       upscaler {{2560, 1440}, {3840, 2160}};
 	Handover::Pass pass {.packet = 7, .shader = 8, .scene = Image(2560, 1440, 50, 0x7000000), .scene_at = 9, .level = 10, .strict = true};
 
-	void Taa(uint64_t id, uint64_t source = 0, bool camera = true) {
+	void Taa(uint64_t id, unsigned runs = 1, bool camera = true) { // (the last of `runs` is the one that is given on)
 		auto s        = std::make_shared<CapturedFrame>(Frame());
 		s->id         = id;
-		s->source_id  = source != 0 ? source : id;
 		s->n.jitter[0] = 0.25f;
 		s->n.near_plane = 1;
 		s->n.far_plane  = 2;
 		s->live_camera  = camera;
 		s->camera       = {.near_plane = 0.5f, .far_plane = 100, .fov_y = 0.75f, .infinite = false};
-		h.Captured(s);
+		taa             = s;
+		for (unsigned i = 0; i < runs; i++) h.NextRun(true);
 	}
 	std::optional<CapturedFrame> Take(double now) { return h.Take(pass, upscaler, now); }
 };
@@ -226,19 +227,20 @@ PICTURE_TEST(HandoverOnlyOfTheSameFrame) {
 	Way w;
 	CHECK(!w.Take(1));
 	w.Taa(1);
-	CHECK(!w.Take(1)); // its TAA ran as always
-	w.h.Arm(1, kAll, false);
-	CHECK(w.h.Armed() && w.Take(1) && !w.h.Armed());
+	CHECK(!w.h.Armed() && !w.Take(1)); // its TAA ran as always
+	w.h.Arm(w.taa, kAll, false);
+	CHECK(w.h.Armed() && w.h.ArmedId() == 1 && w.Take(1) && !w.h.Armed());
 	CHECK(!w.Take(1)); // once
-	w.h.Arm(1, kAll, false);
+	w.h.Arm(w.taa, kAll, false);
 	w.Taa(2); // a TAA since, not handed over
-	w.pass.strict = false;
-	CHECK(!w.Take(1));
-	w.pass.strict = true;
-	w.h.Arm(2, kAll, false);
-	w.h.Disarm();
-	CHECK(!w.Take(1));
-	w.h.Arm(2, kAll, false);
+	CHECK(!w.h.Armed() && !w.Take(1));
+	w.h.Arm(w.taa, kAll, false);
+	w.h.PassEnds(); // the last pass was another than expected
+	CHECK(w.h.ArmedId() == 0 && !w.Take(1));
+	w.h.Arm(w.taa, kAll, false);
+	w.h.NextRun(false); // the same shader for another image
+	CHECK(w.h.ArmedId() == 2 && w.Take(1));
+	w.h.Arm(w.taa, kAll, false);
 	w.pass.scene = Image(1920, 1080, 50, 0x7000000);
 	CHECK(!w.Take(1));
 }
@@ -246,51 +248,60 @@ PICTURE_TEST(HandoverOnlyOfTheSameFrame) {
 PICTURE_TEST(HandoverFrame) {
 	Way w;
 	w.Taa(1);
-	w.h.Arm(1, kAll, false);
+	w.h.Arm(w.taa, kAll, false);
 	auto s = w.Take(1);
 	CHECK(s && s->stage == kLastPassStage && s->packet == 7 && s->shader == 8 && s->res[kColor].t.Base40() == 0x7000000 && s->res[kColor].handle == 9);
 	CHECK(s->res[kOutput].t.Base40() == w.upscaler.image[kOutput].Base40() && s->n.output == (Size {3840, 2160}) && s->n.output_scale == 1);
 	for (const unsigned i: {kDepth, kMotion, kReactive}) CHECK(s->res[i].t.Base40() == w.upscaler.image[i].Base40());
 	CHECK(s->early_guides && s->n.jitter[0] == 0.25f && s->n.near_plane == 1); // (not a display scene: the camera stays)
 	w.Taa(2);
-	w.h.Arm(2, {.guides = true}, true); // no mask was copied; the game's TAA has run
+	w.h.Arm(w.taa, {.guides = true}, true); // no mask was copied; the game's TAA has run
 	s = w.Take(1.02);
 	CHECK(s && !s->res[kReactive].present && s->n.jitter[0] == 0 && w.h.TaaKept());
 	w.Taa(3);
-	w.h.Arm(3, {}, false);
+	w.h.Arm(w.taa, {}, false);
 	CHECK(!w.Take(1.04)); // the strict rules want copies
 	w.pass.strict = false;
-	w.h.Arm(3, {}, false);
+	w.h.Arm(w.taa, {}, false);
 	s = w.Take(1.04);
 	CHECK(s && !s->early_guides && s->res[kDepth].t.Base40() == Frame().res[kDepth].t.Base40() && s->res[kReactive].present);
 }
 
 PICTURE_TEST(HandoverHistory) {
 	Way        w;
-	const auto frame = [&](uint64_t id, uint64_t source, double now, bool handed = true) {
-		w.Taa(id, source);
-		w.h.Arm(id, kAll, false);
+	const auto frame = [&](uint64_t id, unsigned runs, double now, bool handed = true) {
+		w.Taa(id, runs);
+		w.h.Arm(w.taa, kAll, false);
 		const auto s = w.Take(now);
 		CHECK(s);
 		if (handed) w.h.HandedOver();
+		w.h.PassEnds();
 		return *s;
 	};
 	auto s = frame(1, 1, 1);
 	CHECK(s.n.reset == 1 && s.n.frame_ms == 16.6667f);
-	s = frame(2, 2, 1.03125);
+	s = frame(2, 1, 1.03125);
 	CHECK(s.n.reset == 0 && s.n.frame_ms == 31.25f);
-	CHECK(frame(3, 4, 1.05).n.reset == 1); // a TAA was missed
-	CHECK(frame(4, 5, 1.07, false).n.reset == 0);
-	CHECK(frame(5, 6, 1.09).n.reset == 1); // the one before was not handed over
+	CHECK(frame(3, 2, 1.05).n.reset == 1); // a TAA was missed
+	CHECK(frame(4, 1, 1.07, false).n.reset == 0);
+	CHECK(frame(5, 1, 1.09).n.reset == 1); // the one before was not handed over
 	w.pass.level = 11;
-	CHECK(frame(6, 7, 1.11).n.reset == 1);
-	CHECK(frame(7, 8, 1.13).n.reset == 0);
-	s = frame(8, 9, 1.3);
+	CHECK(frame(6, 1, 1.11).n.reset == 1);
+	CHECK(frame(7, 1, 1.13).n.reset == 0);
+	s = frame(8, 1, 1.3);
 	CHECK(s.n.reset == 1 && s.n.frame_ms == 16.6667f);
-	CHECK(w.h.Strict().frames == 8 && w.h.Strict().resets == 5);
+	CHECK(frame(8, 1, 1.32).n.reset == 0);
+	w.h.NextRun(false); // the shader runs for another image before the scene, too, or behind it, or the last pass comes twice: nothing is missed
+	CHECK(frame(8, 1, 1.34).n.reset == 0);
+	w.h.PassEnds();
+	CHECK(frame(8, 1, 1.36).n.reset == 0);
+	w.h.NextRun(false);
+	w.h.PassEnds(); // for the scene at another size: that frame was missed
+	CHECK(frame(8, 1, 1.38).n.reset == 1);
+	CHECK(w.h.Strict().frames == 12 && w.h.Strict().resets == 6);
 	// Without the strict rules only a pause ends the history.
 	w.pass.strict = false;
-	CHECK(frame(9, 20, 1.32).n.reset == 0 && frame(10, 21, 1.5).n.reset == 1);
+	CHECK(frame(9, 2, 1.4).n.reset == 0 && frame(10, 1, 1.6).n.reset == 1);
 }
 
 PICTURE_TEST(HandoverPause) { // (not the strict rules: theirs have a limit of their own)
@@ -299,7 +310,7 @@ PICTURE_TEST(HandoverPause) { // (not the strict rules: theirs have a limit of t
 		w.pass.strict = false;
 		for (const double now: {1.0, 1.0 + seconds}) {
 			w.Taa(1);
-			w.h.Arm(1, kAll, false);
+			w.h.Arm(w.taa, kAll, false);
 			const auto s = w.Take(now);
 			CHECK(s);
 			if (now != 1.0) return *s;
@@ -318,8 +329,8 @@ PICTURE_TEST(HandoverCamera) {
 	w.pass.display_scene  = true;
 	w.pass.upscaler_flags = Upscale::kInverted | Upscale::kInfinite;
 	const auto frame      = [&](uint64_t id, bool camera) {
-		w.Taa(id, 0, camera);
-		w.h.Arm(id, kAll, false);
+		w.Taa(id, 1, camera);
+		w.h.Arm(w.taa, kAll, false);
 		return *w.Take(1);
 	};
 	auto s = frame(1, true);

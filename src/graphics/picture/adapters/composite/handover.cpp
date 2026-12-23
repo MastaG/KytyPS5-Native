@@ -1,6 +1,7 @@
 #include "graphics/picture/adapters/composite/handover.h"
 
 #if defined(__linux__)
+#include <utility>
 
 namespace Picture::Adapters::Composite {
 namespace {
@@ -36,9 +37,22 @@ bool ExactCopies(const CapturedFrame& s, const Planes& have) {
 	return true;
 }
 
-void Handover::Arm(uint64_t id, Copies copies, bool kept) {
-	armed_ = copies_of_ = id;
-	copies_             = copies;
+void Handover::NextRun(bool of_scene) {
+	(of_scene ? scene_ran_ : other_ran_) = true;
+	if (!of_scene) return;
+	frames_++;
+	taa_ = nullptr;
+}
+void Handover::PassEnds() {
+	if (other_ran_ && !scene_ran_) frames_++;
+	scene_ran_ = other_ran_ = false;
+	taa_                    = nullptr;
+}
+
+void Handover::Arm(std::shared_ptr<const CapturedFrame> taa, Copies copies, bool kept) {
+	taa_       = std::move(taa);
+	copies_    = copies;
+	copies_of_ = taa_->id;
 	taa_kept_.store(kept, std::memory_order_relaxed);
 }
 
@@ -62,7 +76,7 @@ bool Handover::UseCopies(CapturedFrame& s, const UpscalerImages& upscaler, bool 
 }
 
 void Handover::ApplyStrict(CapturedFrame& s, const Pass& pass, double now, double elapsed) {
-	next_            = {s.source_id, static_cast<uint64_t>(pass.level + 1), s.n.render.w, s.n.render.h, now};
+	next_            = {frames_, static_cast<uint64_t>(pass.level + 1), s.n.render.w, s.n.render.h, now};
 	const bool reset = last_.Reset(next_, elapsed == 0 || elapsed > kPause);
 	s.n.reset        = reset ? 1 : 0;
 	if (pass.display_scene) ApplyCamera(s, pass.upscaler_flags);
@@ -71,9 +85,8 @@ void Handover::ApplyStrict(CapturedFrame& s, const Pass& pass, double now, doubl
 }
 
 std::optional<CapturedFrame> Handover::Take(const Pass& pass, const UpscalerImages& upscaler, double now) {
-	if (taa_ == nullptr || armed_ == 0 || taa_->id != armed_) return std::nullopt;
-	armed_          = 0;
-	CapturedFrame s = *taa_;
+	if (taa_ == nullptr) return std::nullopt;
+	CapturedFrame s = *std::exchange(taa_, nullptr);
 	if (!UseCopies(s, upscaler, pass.strict)) return std::nullopt;
 	if (s.n.render != Gpu::SizeOf(pass.scene)) return std::nullopt;
 	s.stage               = kLastPassStage;
