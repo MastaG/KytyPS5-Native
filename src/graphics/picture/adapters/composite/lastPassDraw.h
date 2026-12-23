@@ -17,7 +17,7 @@ namespace Picture::Adapters::Composite {
 using Facts::TitleProfile;
 
 // Which of a title's two last passes a full-screen draw is.
-enum class LastPass : int { None = -1, Sdr = 0, Hdr = 1 };
+enum class LastPass : int8_t { None = -1, Sdr = 0, Hdr = 1 };
 class LastPassShaders {
 public:
 	LastPass Of(uint64_t shader, const TitleProfile& profile); // None as well while the shader cannot be read

@@ -43,11 +43,11 @@ public:
 private:
 	enum class List : uint8_t { None, Both, Hdr };
 	struct Listing {
-		uint64_t hash = 0; // of a listed one
-		List     list = List::None;
+		List    list = List::None;
+		uint8_t at   = 0; // its place there
 	};
 	[[nodiscard]] Listing ListingOf(uint64_t hash) const;
-	void                  LogCandidate(uint64_t shader, uint64_t hash, List list, bool dispatch, const Now&, LogLater& say);
+	void                  LogCandidate(uint64_t shader, uint64_t hash, List list, bool dispatch, const Now&);
 
 	const Rules                 rules_;
 	Gpu::ShaderClasses<Listing> listings_ {4096};

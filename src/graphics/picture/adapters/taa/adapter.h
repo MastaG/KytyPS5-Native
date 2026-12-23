@@ -77,7 +77,7 @@ private:
 	[[nodiscard]] uint64_t Counted(Counter c) const { return counters_[static_cast<size_t>(c)].load(std::memory_order_relaxed); }
 	void                   LogCounters();
 
-	Role                                  Classify(uint64_t shader, uint64_t hash, LogLater& say) const;
+	Role                                  Classify(uint64_t shader, uint64_t hash) const;
 	std::optional<Run>                    RunOfDraw(const Pass& reader);
 	std::optional<Resource>               Converted(const Pass&);
 	[[nodiscard]] const Gpu::Path&        OutputPath() const;
@@ -98,7 +98,7 @@ private:
 	const Facts::Taa&                                                   taa_; // title_'s
 	const Options                                                       options_;
 	Calibration::Calibrator&                                            calibrator_;
-	Gpu::ShaderClasses<Role>                                            roles_ {65536};
+	Gpu::ShaderClasses<Role>                                            roles_ {16384};
 	DepthDonor                                                          depth_;
 	RasterTaa                                                           raster_;
 	OutputPick                                                          outputs_;
