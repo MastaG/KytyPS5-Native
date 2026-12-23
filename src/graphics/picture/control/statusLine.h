@@ -9,6 +9,9 @@ namespace Picture::Control {
 // "Renders 1350p (75 %) → HLX FSR 4.1.2 Lite → 2160p · FG off · cap 60 fps". `s` and `plan` are the running ones; plan.fallbacks replaces the
 // upscaler and the frame generation where another one runs.
 std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp);
+// The same for the menu, whose rows below it have the rest: one line of it, whatever is chosen (kHeaderChars). "... → 2160p · FG 2x".
+std::string HeaderLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s);
+constexpr int kHeaderChars = 78; // what fits beside the menu's margins in its small type
 // The height that is written now, for the running plan's output_h: what an upscaler of Kyty's has made last, else what there is to go by before that.
 struct OutputFacts {
 	bool screen_1080   = false; // the game was told of a 1080p screen at its start
@@ -18,7 +21,8 @@ struct OutputFacts {
 	bool unused        = false; // "Upscale to" changes nothing in this start
 };
 int OutputNow(const Plan& run, const ImageSettings& s, const OutputFacts& facts);
-// "Memory ███████░░░ upscaler +450 MiB · 310 MiB left", with the change of the staged choice (`staged`, may be null).
+// "Memory ███████░░░ Kyty 1106 MB · 310 MB left → 120 MB left": now, and with the staged choice (`staged`, may be null). What each part takes
+// is in its row's text.
 // "" when nobody knows what there is.
 std::string MemoryLine(const Plan& now, const Plan* staged);
 
