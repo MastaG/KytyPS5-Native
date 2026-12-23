@@ -1226,6 +1226,22 @@ Loader::PssrUnlock::Session& LetIn() {
 	Loader::PssrUnlock::g_active.store(&s);
 	return s;
 }
+// A game with FSR 3 of its own and a way to PSSR: the menu's first look needs the settings before the game's FSR 3 has shown whose profile it is.
+void SettingsLoadedOnce() {
+	static Loader::PssrUnlock::Session s {};
+	s.title = &Loader::PssrUnlock::kTitles[0];
+	Loader::PssrUnlock::g_active.store(&s);
+	Fsr3Game   g;
+	const auto framegen = [] { Line("  frame generation: %s", NU::FrameGenName(NU::FrameGen())); };
+	MenuLooks();
+	Step("the player turns frame generation off", [&] {
+		framegen();
+		NU::SetFrameGen(NU::FrameGenMode::Off);
+		framegen();
+	});
+	g.Play(1, "the game's FSR 3 shows that the profile is its");
+	Step("what is chosen now", framegen);
+}
 void PssrBase() {
 	LetIn();
 	PssrGame g;
@@ -1352,6 +1368,8 @@ const std::vector<Case>& Cases() {
 		    {"pssr_base_dynamic", "the base console's PSSR, the title's own dynamic resolution, no profile", engine,
 		     With({"KYTY_NATIVE_PSSR=hlx-hdr"}, fsr3), PssrBaseDynamic},
 
+		    {"settings_once", "what the player has changed is not taken back", own_fsr3, With(o, With(fsr3, With(guides, {"KYTY_NATIVE_PSSR=hlx-hdr"}))),
+		     SettingsLoadedOnce},
 		    {"fsr3", "the game's FSR 3 replaced", own_fsr3, With(o, chosen), Fsr3Accepted},
 		    {"fsr3_dynamic", "the same at the game's own dynamic resolution", own_fsr3, With(o, fsr3), Fsr3Accepted},
 		    {"fsr3_scale", "a Scale of the mode's best size, from the start", own_fsr3, With(o, With(fsr3, {"KYTY_RENDER_RESOLUTION=scale:75"})), Fsr3ScaleAtStart},

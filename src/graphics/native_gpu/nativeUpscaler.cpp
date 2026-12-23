@@ -1057,7 +1057,7 @@ void ReportDynamicFrameGen() {
 	                              "this game supports only the dynamic mode");
 }
 
-// Once the title is known: what the menu file and the environment ask for, as far as it goes here.
+// What the menu file and the environment ask for, as far as it goes here. Once a run, by whoever needs it first (EnsureSettings).
 void LoadSettings() {
 	const auto start = Control::StartWith(g_choices.Now(), g_switches.start,
 	                                      {.sizing                = Sizing(),
@@ -1072,6 +1072,10 @@ void LoadSettings() {
 	if (start.framegen_dynamic) ReportDynamicFrameGen();
 	ApplySharpen(); // (before the line below: it has the sharpness in use)
 	Control::LogStart(start, g_choices.Now());
+}
+
+void EnsureSettings() {
+	[[maybe_unused]] static const bool once = (LoadSettings(), true);
 }
 
 // The controller has shown the best its mode allows: a row that is a share of it takes its level now. The level in use from here on.
@@ -1113,7 +1117,7 @@ void DrsHook() {
 void CheckTitle() {
 	const bool ours = Titles::IsProfiledTitle(Prof());
 	if (ours) {
-		LoadSettings();
+		EnsureSettings();
 		if (const auto& at = g_switches.diagnostics.floats_at) Titles::ProbeFloats(*at);
 	}
 	g_title_state = ours ? 1 : -1;
@@ -1154,13 +1158,9 @@ std::pair<uint32_t, uint32_t> OutputSize() {
 // A TAA profile names the exact executable (by hash, chosen by the launcher) and its pass is only seen once the game
 // renders 3D: its menu entries and settings are there from the start; nothing is replaced before the pass is found
 // and the runtime self-check has passed.
-void EnsureTaaSettings() {
-	static std::once_flag once;
-	std::call_once(once, [] { LoadSettings(); });
-}
 bool TitleSupported() {
 	if (Prof().taa) {
-		EnsureTaaSettings();
+		EnsureSettings();
 		return true;
 	}
 	return g_title_state.load(std::memory_order_acquire) == 1;
@@ -1496,7 +1496,7 @@ void FallbackTick() {
 		if (missing.framegen) Report("framegen", missing.framegen);
 		return;
 	}
-	if (pssr) EnsureTaaSettings(); // (the upscaler the settings choose, before the first packet)
+	if (pssr) EnsureSettings(); // (the upscaler the settings choose, before the first packet)
 	const auto up = g_choices.Now().upscaler;
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
 	if (Prof().taa && !Prof().taa->upscaling_shaders.empty()) Loader::RenderDrsBounds::WantUpsampling(up != UpscalerKind::Game);
@@ -1821,7 +1821,7 @@ void FirstTaaRun() {
 	std::call_once(once, [] {
 		LogJson("{\"event\":\"fingerprint\",\"ok\":1,\"profile\":\"%s\",\"taa_shader\":\"0x%016llx\"}", Prof().title.c_str(),
 		        static_cast<unsigned long long>(Prof().taa->shader));
-		EnsureTaaSettings();
+		EnsureSettings();
 		g_title_state = 1;
 	});
 }
@@ -2374,7 +2374,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 		} else if (!PssrSession()) {
 			reason = Reason::Session;
 		} else {
-			EnsureTaaSettings(); // (the upscaler that the settings choose)
+			EnsureSettings(); // (the upscaler that the settings choose)
 			std::lock_guard lock(g_mutex);
 			if (const uint64_t id = g_sequence + 1; g_worker.SlotRead(id) || !g_pssr_outputs.Free(id)) {
 				reason = Reason::Busy;

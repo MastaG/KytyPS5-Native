@@ -1,0 +1,48 @@
+settings_once: what the player has changed is not taken back
+title PPSA26344 02.002.000
+  KYTY_UPSCALER_PROFILE=@profiles/PPSA26344-02.002.000-0c5377bb5fa7.json
+  KYTY_UPSCALER=fsr3
+  KYTY_FRAMEGEN=fsr3
+  KYTY_NATIVE_PSSR=hlx-hdr
+
+[the menu looks]
+  the menu's line: 
+  upscaler: FSR 3.1.4 (Kyty), runs no upscaler yet: it starts with the game's first 3D scene
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
+  frames waiting:; in flight:; gates open for:
+  PSSR: upscaled 0, plain 0, unwritten 0; plain since 0 ms, last reason -; unwritten for -1 ms; output still read by:, plain by:
+  log: {"event":"sharpen","step":-1,"to":"game","upscaler":"FSR 3.1.4 (Kyty)","cas":0}
+  log: {"event":"settings","upscaler":"FSR 3.1.4 (Kyty)","auto":0,"preset":"Dynamic (game)","level":-1,"output_h":0,"sharpness":-1,"framegen":"FSR 3.1.4 FG (2x)"}
+
+[the player turns frame generation off]
+  frame generation: FSR 3.1.4 FG (2x)
+  frame generation: Off
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
+  frames waiting:; in flight:; gates open for:
+  PSSR: upscaled 0, plain 0, unwritten 0; plain since 0 ms, last reason -; unwritten for -1 ms; output still read by:, plain by:
+  log: {"event":"framegen","mode":"Off","paused":0,"available_mib":6000,"swappable_mib":500,"stall":0.0,"gpu_mib":5000,"gpu_limit_mib":14000}
+
+[frame 1: the game's FSR 3 shows that the profile is its]
+  drops job 0: no
+  drops job 1: no
+  drops job 2: no
+  drops job 3: no
+  inserts work at the last job: no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 3840x2160
+  frames waiting:; in flight:; gates open for:
+  PSSR: upscaled 0, plain 0, unwritten 0; plain since 0 ms, last reason -; unwritten for -1 ms; output still read by:, plain by:
+  log: {"event":"fingerprint","ok":1,"profile":"PPSA26344 02.002.000","record":"0x901e84c40","checks":2}
+
+[what is chosen now]
+  frame generation: Off
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 3840x2160
+  frames waiting:; in flight:; gates open for:
+  PSSR: upscaled 0, plain 0, unwritten 0; plain since 0 ms, last reason -; unwritten for -1 ms; output still read by:, plain by:
