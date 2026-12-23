@@ -69,10 +69,15 @@ PICTURE_TEST(DrsDiagnosticsDump) {
 }
 
 PICTURE_TEST(DrsDiagnosticsByHand) {
-	const Fixture  f;
+	Fixture        f;
 	DrsDiagnostics d({.watch = {}, .dump = 0, .scale = std::pair {0.6f, 0.7f}, .render = Size {1280, 720}});
 	f.Frames(d, 1);
 	CHECK(f.region[44] == 1280 && f.region[45] == 720 && f.scale[0] == 0.6f && f.scale[1] == 0.7f);
 	f.Frames(d, 5);
 	CHECK(Lines("render_forced") == 1 && Lines("drs_region") == 1 && Lines("drs_table") == 0); // (written once: the game did not write again)
+	f.region[44] = 2560; // now it does, each of the two alone
+	f.Frames(d, 1);
+	f.region[45] = 1440;
+	f.Frames(d, 1);
+	CHECK(f.region[44] == 1280 && f.region[45] == 720);
 }

@@ -75,6 +75,7 @@ PICTURE_TEST(RenderSizeWritten) {
 	CHECK(why(LevelsWritten(false, false, Table(2560, 1440)), "no final composite"));
 	CHECK(why(LevelsWritten(true, true, Table(2560, 1440)), "preset plan"));
 	CHECK(why(LevelsWritten(true, false, Table(0, 0)), "wrote no render size"));
+	CHECK(why(LevelsWritten(true, false, Table(0, 1440)), "wrote no render size") && why(LevelsWritten(true, false, Table(2560, 0)), "wrote no render size"));
 	auto other = Table(2560, 1440);
 	other.status = -1;
 	CHECK(why(LevelsWritten(true, false, other), "wrote no render size"));
@@ -99,7 +100,9 @@ PICTURE_TEST(RenderSizeFollowsTheMode) {
 	WrittenSize none({});
 	CHECK(none.Now() == kNoLevel && !none.TwoModes() && !none.Follow(15) && none.Now() == kNoLevel);
 	WrittenSize one({.first = 15});
-	CHECK(one.Now() == 15 && !one.Follow(10) && one.Now() == 15);
+	CHECK(one.Now() == 15 && !one.TwoModes() && !one.Follow(10) && !one.Follow(kNoLevel) && one.Now() == 15);
+	WrittenSize cinematic({.second = 10});
+	CHECK(!cinematic.TwoModes() && !cinematic.Follow(kNoLevel) && cinematic.Now() == 10);
 	CHECK(WrittenSize({.second = 10}).Now() == 10 && !WrittenSize({.first = 10, .second = 10}).TwoModes());
 	WrittenSize two({.first = 15, .second = 10});
 	CHECK(two.TwoModes() && two.Now() == 15);

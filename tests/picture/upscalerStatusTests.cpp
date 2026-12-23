@@ -52,7 +52,7 @@ PICTURE_TEST(StatusAsAsked) {
 	f.start_failed = f.jitter_refused = f.frame_failed = true;
 	CHECK(UpscalerState(f).AsAsked()); // nothing of Kyty's was asked for
 	f                 = Runs();
-	f.title_supported = false;
+	f.title_supported = f.runs = false;
 	CHECK(UpscalerState(f).AsAsked());
 	f              = Runs();
 	f.full_missing = true; // it runs, as the smaller one
@@ -119,7 +119,11 @@ PICTURE_TEST(StatusOfPackets) {
 	CHECK(Is(f, "Off", "can't use this game's PSSR picture"));
 
 	CHECK(Is(Plain("starting", 0), plain, "", Lasts::Starts) && Is(Plain("starting", 60), plain, "", Lasts::Starts));
+	f               = Plain("starting", 0); // the first start: the picture is there, and plain scaling makes it
+	f.packets.taken = 0;
+	CHECK(Is(f, plain, "", Lasts::Starts));
 	CHECK(UpscalerState(Plain("busy", 4.9)).AsAsked());
+	CHECK(UpscalerState(Plain(nullptr, 60)).AsAsked() && UpscalerState(Plain("starting", -1)).AsAsked()); // plain scaling writes none
 	CHECK(Is(Plain("busy", 5), plain, "keep up", Lasts::Waits) && Is(Plain("pack", 5), plain, "keep up", Lasts::Waits));
 	CHECK(Is(Plain("memory", 5), plain, "needs the memory", Lasts::Waits) && Is(Plain("settings", 5), plain, "Frame generation"));
 	CHECK(Is(Plain("contract", 5), plain, "can't use this game's PSSR picture"));
@@ -144,6 +148,9 @@ PICTURE_TEST(StatusRefusal) {
 	refusal.Set(UpscalerKind::HlxDlss, kNoMemoryNow);
 	at = UpscalerRow(UpscalerState(f), refusal.Get(), f);
 	CHECK(at && at->asked == "HLX DLSS (Model E)" && at->running == "HLX FSR 4.1.2 Lite" && at->why == kNoMemoryNow && !at->waits);
+	f.pssr = true;
+	CHECK(UpscalerRow(UpscalerState(f), refusal.Get(), f)->running == "HLX FSR 4.1.2 Lite");
+	f.pssr     = false;
 	f.upscaler = UpscalerKind::Game;
 	CHECK(UpscalerRow(UpscalerState(f), refusal.Get(), f)->running == "Game's own");
 	f.pssr = true;

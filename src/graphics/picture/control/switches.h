@@ -61,7 +61,8 @@ struct TaaSwitches {
 	bool     keep_always   = false; // KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1: the game's TAA runs, the upscaler takes its result
 	bool     keep_by_pass  = false; // KYTY_UPSCALER_KEEP_TAA_HASHES=1: the same while one of the profile's passes runs
 	bool     follow_size   = true;  // KYTY_UPSCALER_LIVE_FOLLOW=0: another render size than the preset's is not followed
-	bool     exact_inputs  = true;  // (its name comes from the caller) =0: no mask, no live camera and looser checks on the route before the last pass
+	bool     exact_inputs  = true;  // =0: no mask, no live camera and looser checks on the route before the last pass. Its name holds a title's id
+	                                // and is given to ReadSwitches (g_switches in native_gpu/nativeUpscaler.cpp)
 	uint32_t glint_rank    = 0;     // KYTY_HLX_GLINT_RANK=1..4: the colour is capped at a pixel's n-th brightest neighbour; 0: not at all
 	Size     jitter_measured_at {1920, 1080}; // KYTY_HLX_JITTER_CAL_SIZE=<w>x<h>: the render size the image-measured jitter scale is for
 };
@@ -71,7 +72,8 @@ struct PssrSwitches {
 	NativeUpscaler::PssrBridge::Mode mode = NativeUpscaler::PssrBridge::Mode::Off;
 	bool                             repair_shadows = false; // KYTY_PSSR_CB_SIL=1: checkerboard shadows at depth edges
 	bool                             tonemap        = false; // KYTY_PSSR_TONEMAP_BRIDGE=1: HLX DLSS gets a compressed picture (upscaler/pssrBridge.h)
-	bool                             live_fov       = true;  // KYTY_PSSR_FG_LIVE_FOV, anything but 1: the field of view is the profile's
+	bool                             live_fov       = true;  // KYTY_PSSR_FG_LIVE_FOV, set to anything but 1: the profile's field of view is
+	                                                         // taken, not the scene's own
 };
 
 struct FrameGenSwitches {
@@ -115,7 +117,7 @@ struct Switches {
 	Diagnostics                diagnostics;
 };
 
-// `get`: null without the variable. `exact_inputs`: the name of TaaSwitches::exact_inputs, which holds a title's id.
+// `get`: null without the variable. `exact_inputs`: the name of the variable for TaaSwitches::exact_inputs.
 using GetVariable = const char* (*)(const char* name);
 Switches ReadSwitches(GetVariable get, const char* exact_inputs);
 // This process's, with a line on stderr about a mode nobody knows.

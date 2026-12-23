@@ -1,6 +1,7 @@
 #include "graphics/picture/titles/resolutionTable.h"
 #include "picture/check.h"
 
+#include <cstring>
 #include <vector>
 
 using namespace Picture;
@@ -72,10 +73,18 @@ PICTURE_TEST(ResolutionTableHoldsTheLevel) {
 PICTURE_TEST(ResolutionTableOnlyAt4K) {
 	Play p;
 	p.wanted = 10;
-	p.Frames(3, {1920, 1080});
-	CHECK(p.game.held == -1);
+	static int told = 0;
+	LogSetSink([](const char* line) { told += std::strstr(line, "skipped\":\"output 1920x1080: presets") != nullptr ? 1 : 0; });
 	p.Frames(3, {}); // no output seen yet
-	CHECK(p.game.held == -1);
+	CHECK(p.game.held == -1 && told == 0);
+	p.wanted = kNoLevel;
+	p.Frames(1, {1920, 1080});
+	CHECK(told == 0); // nothing is asked for that could be missed
+	p.wanted = 0;
+	p.Frames(3, {1920, 1080});
+	CHECK(p.game.held == -1 && told == 1);
+	LogSetSink(nullptr);
+	p.wanted = 10;
 	p.table.FindBest();
 	p.Frames(1, {1920, 1080});
 	CHECK(!p.table.Finding() && p.found.empty());
@@ -101,6 +110,20 @@ PICTURE_TEST(ResolutionTableFindsTheBest) {
 	CHECK(!p.table.Finding() && p.table.BestLevel() == 5 && p.game.held == 12); // the answer holds from this frame on
 }
 
+PICTURE_TEST(ResolutionTableNamesTheBest) {
+	const auto level = [](Size size) {
+		Play p;
+		p.game.Put(0, size); // what holding it at 4K comes to
+		p.table.FindBest();
+		p.Frames(6);
+		CHECK(p.found.size() == 1 && p.found[0].lines == size.h && p.table.BestLevel() == p.found[0].level);
+		return p.found.empty() ? -2 : p.found[0].level;
+	};
+	CHECK(level({3840, 2160}) == 0 && level({1920, 1080}) == 15);
+	CHECK(level({1792, 1008}) == kNoLevel && level({2560, 1500}) == kNoLevel); // below the table, and between its sizes
+	CHECK(level({3840, 2200}) == kNoLevel);
+}
+
 PICTURE_TEST(ResolutionTableGivesUpLooking) {
 	Play p;
 	p.table.FindBest();
@@ -122,9 +145,14 @@ PICTURE_TEST(ResolutionTableNoticesAClamp) {
 	p.Frames(30);
 	CHECK(p.found.empty());
 	p.Frames(1);
-	CHECK(p.found.size() == 1 && p.found[0].level == 10 && p.table.BestLevel() == 10);
+	CHECK(p.found.size() == 1 && p.found[0].level == 10 && p.found[0].steady && p.table.BestLevel() == 10);
 	p.Frames(100);
-	CHECK(p.found.size() == 1); // known: said once
+	CHECK(p.found.size() == 1); // said once
+	p.game.best = 0;
+	p.Frames(2);
+	p.game.best = 10;
+	p.Frames(100);
+	CHECK(p.found.size() == 1); // and not again when the player comes back to that mode: it is known
 	p.game.best = 0;
 	p.Frames(2);
 	p.game.best = 7;
@@ -134,6 +162,24 @@ PICTURE_TEST(ResolutionTableNoticesAClamp) {
 	p.game.best = 7;
 	p.Frames(29);
 	CHECK(p.found.size() == 1); // never 30 in a row
+}
+
+PICTURE_TEST(ResolutionTableKnowsWhatIsNoClamp) {
+	Play p;
+	p.wanted = 5;
+	p.Frames(2);
+	for (const uint32_t lines: {0u, 1008u, 1079u}) { // memory not written yet, and sizes of another table
+		for (int i = 0; i < 100; i++) {
+			p.game.now[1] = lines;
+			p.Frames(1);
+		}
+		CHECK(p.found.empty());
+	}
+	for (int i = 0; i < 30; i++) {
+		p.game.now[1] = 1080; // the table's lowest is one
+		p.Frames(1);
+	}
+	CHECK(p.found.size() == 1 && p.found[0].level == 15);
 }
 
 PICTURE_TEST(ResolutionTableWatchesTheGame) {
@@ -156,7 +202,17 @@ PICTURE_TEST(ResolutionTableWatchesTheGame) {
 	p.Frames(2);
 	seen = p.table.Seen();
 	CHECK(seen.now == 1440 && seen.lowest == 0 && seen.highest == 0); // held: nothing of it is the game's choice
-	p.game.now[1] = 0; // memory it has not written yet
-	p.table.Frame(p.game.Place(), kNoLevel, k4K, nullptr);
-	CHECK(p.table.Seen().now == 1440 && p.table.Seen().lowest == 0);
+	p.wanted = 0; // the largest level holds it too
+	p.Frames(3);
+	CHECK(p.table.Seen().now == 2160 && p.table.Seen().lowest == 0);
+	const auto show = [&p](uint32_t lines) {
+		p.game.now[1] = lines;
+		p.table.Frame(p.game.Place(), kNoLevel, k4K, nullptr);
+		return p.table.Seen();
+	};
+	for (const uint32_t lines: {0u, 359u, 2161u}) { // memory it has not written yet
+		seen = show(lines);
+		CHECK(seen.now == 2160 && seen.lowest == 0);
+	}
+	CHECK(show(360).now == 360 && show(2160).now == 2160 && p.table.Seen().lowest == 360);
 }

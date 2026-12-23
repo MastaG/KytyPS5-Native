@@ -6,17 +6,17 @@
 namespace Picture::Titles {
 
 namespace {
-constexpr int  kLastEntry = 15; // 1920x1080
-constexpr Size kTableOutput {3840, 2160};
+constexpr int      kLastEntry   = 15;
+constexpr uint32_t kLowestLines = LevelSize(kLastEntry).h; // 1080, the size of the last entry
 
-bool IsRenderHeight(uint32_t lines) { return lines >= 360 && lines <= 2160; } // (anything else is memory not written yet)
+bool IsRenderHeight(uint32_t lines) { return lines >= 360 && lines <= kFullLines; } // (anything else is memory not written yet)
 int  LevelOfLines(uint32_t lines) {
-	return lines >= 1080 && lines <= 2160 && (2160 - lines) % 72 == 0 ? LevelOfOutput(static_cast<int>(lines)) : kNoLevel;
+	return lines >= kLowestLines && lines <= kFullLines && (kFullLines - lines) % 72 == 0 ? LevelOfOutput(static_cast<int>(lines)) : kNoLevel;
 }
 } // namespace
 
 void ResolutionTable::Frame(const Place& place, int wanted, Size output, const OnBest& on_best) {
-	const bool at_4k = output == kTableOutput;
+	const bool at_4k = output == kFullOutput;
 	if (!at_4k) { // the game uses another table then, which nobody has looked up
 		if (output != Size {} && wanted >= 0 && !told_other_output_) {
 			told_other_output_ = true;
@@ -87,7 +87,8 @@ void ResolutionTable::Watch(uint32_t lines, int wanted) {
 void ResolutionTable::NoteClamp(const Place& place, int wanted, const OnBest& on_best) {
 	constexpr int  kFrames = 30;
 	const uint32_t lines   = place.now[1];
-	const bool     below   = !looking_ && wanted >= 0 && wanted <= kLastEntry && lines >= 1080 && lines < LevelSize(wanted).h;
+	// Fewer lines than the table's are no clamp: memory not written yet, or a table nobody has looked up. A best that is known is not news.
+	const bool below = !looking_ && lines >= kLowestLines && lines < LevelSize(wanted).h;
 	if (!below || LevelOfOutput(static_cast<int>(lines)) == BestLevel()) {
 		clamped_ = 0;
 	} else if (++clamped_ == kFrames) {

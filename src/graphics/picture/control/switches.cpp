@@ -28,7 +28,7 @@ public:
 	[[nodiscard]] const char* Raw(const char* name) const { return get_(name); }
 	[[nodiscard]] bool        IsSet(const char* name) const { return get_(name) != nullptr; }
 	[[nodiscard]] bool        Is(const char* name, const char* value) const { return IsSet(name) && std::strcmp(get_(name), value) == 0; }
-	// Off, and on, unless its first letter says otherwise.
+	// The two kinds of plain switch. On: off unless the value begins with 1. NotOff: on unless it begins with 0.
 	[[nodiscard]] bool On(const char* name) const { return IsSet(name) && get_(name)[0] == '1'; }
 	[[nodiscard]] bool NotOff(const char* name) const { return !IsSet(name) || get_(name)[0] != '0'; }
 
@@ -69,10 +69,7 @@ StartChoices ReadStart(const Variables& v, Mode mode) {
 		const auto then = UpscalerOfKey(v.TextOr("KYTY_UPSCALER_AUTO", ""));
 		if (then != UpscalerKind::Game) s.automatic_upscaler = then;
 	}
-	if (const auto lines = v.Text("KYTY_UPSCALE_OUTPUT")) {
-		const int h = std::atoi(lines->c_str());
-		s.output_h  = h == 1800 || h == 1440 ? h : 0;
-	}
+	if (const auto lines = v.Text("KYTY_UPSCALE_OUTPUT")) s.output_h = Titles::ReducedOutput(std::atoi(lines->c_str()));
 	if (const auto key = v.Text("KYTY_UPSCALE_PRESET")) s.preset = PresetOfKey(*key);
 	s.row = v.Text("KYTY_RENDER_RESOLUTION");
 	if (const auto key = v.Text("KYTY_FRAMEGEN")) {

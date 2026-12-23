@@ -50,6 +50,8 @@ PICTURE_TEST(SettingsTarget) {
 	CHECK((TargetSize(With(UpscalerKind::Hlx, Preset::Quality, 15, 1800), k4K) == Size {3200, 1800}));
 	CHECK(TargetSize(With(UpscalerKind::Hlx, Preset::Dynamic, kNoLevel, 1440), k4K) == k4K); // no fixed size: the game's output
 	CHECK(TargetSize(With(UpscalerKind::Game, Preset::Quality, 10, 1440), k4K) == k4K);
+	CHECK((TargetSize(With(UpscalerKind::Hlx, Preset::Dlaa, 0, 1440), k4K) == Size {2560, 1440}));
+	CHECK(TargetSize(With(UpscalerKind::Hlx, Preset::Quality, 15), k4K) == k4K);
 	CHECK((TargetSize(With(UpscalerKind::Hlx, Preset::Quality, 15, 1440), {1920, 1080}) == Size {1920, 1080}));
 }
 
@@ -132,6 +134,8 @@ PICTURE_TEST(StartSize) {
 	auto row = quality;
 	row.row  = "fixed:1080";
 	CHECK(size(row, Mapped()) == is(15, Preset::Performance)); // the row goes over the preset
+	row.row = "fixed:2160";
+	CHECK(size(row, Mapped()) == is(0, Preset::Dlaa));
 	row.row = "scale:75";
 	auto s  = StartWith({}, row, Mapped());
 	CHECK(s.find_best && s.choices.level == kNoLevel && s.choices.preset == Preset::Dynamic && s.choices.row == Kind::Scale && s.choices.row_value == 75);
@@ -157,6 +161,15 @@ PICTURE_TEST(StartWhereNobodySetsTheSize) {
 	const Quiet quiet;
 	const auto  c = StartWith({}, {.upscaler = UpscalerKind::Fsr3, .output_h = 1440, .preset = Preset::Quality, .level = 12}, {.full_missing = No}).choices;
 	CHECK(c.level == kNoLevel && c.preset == Preset::Dynamic && c.output_h == 0 && c.upscaler == UpscalerKind::Fsr3);
+
+	// The log says so when a size was asked for, and only then.
+	static int ignored = 0;
+	LogSetSink([](const char* line) { ignored += std::strstr(line, "preset_ignored") != nullptr ? 1 : 0; });
+	StartWith({}, {.upscaler = UpscalerKind::Fsr3}, {.full_missing = No});
+	CHECK(ignored == 0);
+	StartWith({}, {.preset = Preset::Dlaa}, {.full_missing = No});
+	StartWith({}, {.level = 0}, {.full_missing = No});
+	CHECK(ignored == 2);
 }
 
 PICTURE_TEST(StartFrameGen) {
@@ -226,6 +239,9 @@ PICTURE_TEST(ChangeKeepsTheRowsSize) {
 	now.row_value = 1080;
 	const auto to = ChangeTo(now, With(UpscalerKind::Hlx, Preset::Performance, 15, 1440), kTable);
 	CHECK(to.next.level == 15 && to.next.preset == Preset::UltraQuality); // 1080 lines still, and that ratio's name at 1440
+	CHECK(to.other_images && !to.other_upscaler);                         // the output alone is enough for other images
+	const auto quality = ChangeTo(now, With(UpscalerKind::Hlx, Preset::Quality, 15), kTable).next; // a preset asked for goes over the row
+	CHECK(quality.level == 10 && quality.preset == Preset::Quality);
 	CHECK(ChangeTo(now, With(UpscalerKind::Hlx, Preset::Performance, 14, 1440), kTable).next.level == 20); // the menu set a size itself
 	now.row       = Kind::Scale;
 	now.row_value = 75;
@@ -233,6 +249,16 @@ PICTURE_TEST(ChangeKeepsTheRowsSize) {
 	auto best       = kTable;
 	best.best_level = 10; // 1440 lines, and 75 % of it
 	CHECK(ChangeTo(now, With(UpscalerKind::Hlx, Preset::Performance, 15), best).next.level == 15);
+	CHECK(ChangeTo(now, With(UpscalerKind::Hlx, Preset::Performance, 15, 1440), best).next.level == 15); // 1080 lines still
+	auto uncapped       = now;
+	uncapped.level      = 8; // 75 % of 4K, on the table 1584 lines
+	uncapped.preset     = Preset::Custom;
+	auto best_is_4k     = kTable;
+	best_is_4k.best_level = 0;
+	CHECK(ChangeTo(uncapped, With(UpscalerKind::Hlx, Preset::Custom, 8, 1440), best_is_4k).next.level == 10); // nothing above the output
+	auto of_game = now;
+	of_game.row  = Kind::Game;
+	CHECK(ChangeTo(of_game, With(UpscalerKind::Hlx, Preset::Performance, 15, 1440), best).next.level == 20); // the row names no size
 	CHECK(ChangeTo(now, With(UpscalerKind::Hlx, Preset::Performance, 15), {.sizing = {.at_start = true}, .best_level = 0}).next.level == 15);
 }
 

@@ -64,8 +64,8 @@ int TargetLines(const Settings& s) {
 	return Titles::TargetLines(s.upscaler != UpscalerKind::Game, s.output_h);
 }
 Size TargetSize(const Settings& s, Size output) {
+	if (s.level < 0 || output != Titles::kFullOutput) return output;
 	const auto lines = static_cast<uint32_t>(TargetLines(s));
-	if (s.level < 0 || output != Titles::LevelSize(0) || lines >= output.h) return output;
 	return {lines * 16u / 9u, lines};
 }
 int RowLevel(const RR::Choice& row, int target_lines, int best_level) {
@@ -211,7 +211,7 @@ Changed ChangeTo(const Choices& now, const Settings& asked, const ChangeFacts& f
 	Changed  to {.next = now};
 	Choices& c   = to.next;
 	c.upscaler   = asked.upscaler;
-	c.output_h   = asked.output_h == 1800 || asked.output_h == 1440 ? asked.output_h : 0;
+	c.output_h   = Titles::ReducedOutput(asked.output_h);
 	const int target = TargetLines(c);
 	// The row names a size. It stays that size when something else changes; its preset is only the name of the ratio to the present target,
 	// and another size at the next (1080 lines are Performance at 4K; at 1440 lines Performance is 720).

@@ -7,8 +7,7 @@
 namespace Picture::Control {
 
 namespace {
-constexpr double  kLastsSeconds = 5.0; // a shorter time of plain scaling is not worth a word
-constexpr int64_t kLastsMs      = 5000;
+constexpr double kLastsSeconds = 5.0; // less than this without the upscaler is not worth a word
 
 enum class Lasts { Until, Waits, Starts }; // until another choice; it ends by itself; the same, and it is the first start
 // Fills the answer that was asked of it.
@@ -71,7 +70,7 @@ UpscalerAnswer WithPssr(const UpscalerFacts& f) {
 	}
 	if (const auto gone = answer.Gone()) return *gone;
 	if (p.unwritten_ms < 0) return answer.NotYet("it starts with the game's first 3D scene");
-	if (p.unwritten_ms >= kLastsMs) return answer.Nothing("it can't use this game's PSSR picture");
+	if (static_cast<double>(p.unwritten_ms) >= kLastsSeconds * 1000) return answer.Nothing("it can't use this game's PSSR picture");
 	if (!plain && p.taken == 0) return answer.NotYet("");
 	if (plain && std::strcmp(p.plain_reason, "starting") == 0) return answer.Instead("", Lasts::Starts);
 	return lasts ? PlainScaling(answer, p.plain_reason) : answer.AsStandIn();

@@ -40,7 +40,10 @@ PICTURE_TEST(TitleCheckFingerprint) {
 	CHECK(f.Ours() && f.Said("\"ok\":1") && f.Said("a title") && f.Said("0x34333231") && f.Said("\"checks\":2"));
 	f.magic = 8;
 	CHECK(!f.Ours() && f.Said("\"ok\":0") && f.Said("\"checks\":2")); // another build
-	f.magic                 = 7;
+	f.magic = 7;
+	f.record++; // one is enough, also when the next is right
+	CHECK(!f.Ours() && f.Said("\"ok\":0"));
+	f.record--;
 	f.title.fingerprint[0].va = 0x20000;
 	CHECK(!f.Ours() && f.Said("unreadable") && f.Said("0x20000"));
 	f.title.usable = false;
@@ -57,6 +60,9 @@ PICTURE_TEST(TitleCheckTable) {
 	f.sizes[15] = {1920, 1088};
 	CHECK(!f.Ours());
 	f.sizes[15] = LevelSize(15);
+	f.sizes[0].h++;
+	CHECK(!f.Ours());
+	f.sizes[0].h--;
 	f.sizes[14].w += 8;
 	CHECK(!f.Ours() && f.Said("\"checks\":2"));
 	f.title.drs = false; // not mapped: not looked at

@@ -9,7 +9,7 @@ namespace Picture::Titles {
 int LevelOfSize(Size size) {
 	if (size.h == 0 || size.h >= static_cast<uint32_t>(kFullLines)) return kNoLevel;
 	const int level = LevelOfOutput(static_cast<int>(size.h));
-	return level <= kLevelLowest && LevelSize(level) == size ? level : kNoLevel;
+	return LevelSize(level) == size ? level : kNoLevel;
 }
 
 const char* PresetName(Preset preset) {
@@ -28,7 +28,7 @@ const char* PresetName(Preset preset) {
 }
 
 int TargetLines(bool kyty_upscaler, int output_h) {
-	return kyty_upscaler && (output_h == 1800 || output_h == 1440) ? output_h : kFullLines;
+	return kyty_upscaler && ReducedOutput(output_h) != 0 ? output_h : kFullLines;
 }
 
 namespace {

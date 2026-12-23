@@ -23,6 +23,7 @@ constexpr Size LevelSize(int level) { // outside the levels: {0, 0}
 	if (level < 0 || level > kLevelLowest) return {};
 	return {3840u - 128u * static_cast<uint32_t>(level), 2160u - 72u * static_cast<uint32_t>(level)};
 }
+constexpr Size kFullOutput = LevelSize(0); // the only output the levels and presets are known for
 // The level below 4K with exactly this size, else kNoLevel.
 int LevelOfSize(Size size);
 // The level of an output of this height: the top one an upscaler with that output takes.
@@ -39,7 +40,9 @@ struct Sizing {
 	int  plan_lines = kFullLines; // at_start: the output height that size was chosen for
 	[[nodiscard]] bool Known() const { return table || at_start; }
 };
-// The output an upscaler of Kyty's fills: the player's Upscale to (1440 or 1800 lines), else 4K. The game's own always fills 4K.
+// The outputs below 4K an upscaler of Kyty's can fill, in lines (the player's Upscale to). 0: `lines` is none of them.
+constexpr int ReducedOutput(int lines) { return lines == 1800 || lines == 1440 ? lines : 0; }
+// The output an upscaler fills: one of those when it is Kyty's and the player asks for it, else 4K.
 int TargetLines(bool kyty_upscaler, int output_h);
 // The level a preset comes to at a target. kNoLevel for Dynamic and Custom, and for every preset where nobody can set the size.
 int LevelOfPreset(Preset preset, int target_lines, const Sizing& sizing);

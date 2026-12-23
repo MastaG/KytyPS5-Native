@@ -65,6 +65,8 @@ PICTURE_TEST(LiveCheckImages) {
 	f                 = Good();
 	f->res[kMotion].t = Image(2560, 1440, 0x120000000ull, 133);
 	CHECK(!Why(f).empty() && Why(f, {.motion_rebuilt = true}).empty());
+	f->res[kDepth].t = Image(2560, 1440, 0x110000000ull, 133);
+	CHECK(Why(f, {.motion_rebuilt = true}).find("r_input_depth is not") == 0); // the motion alone is
 }
 
 PICTURE_TEST(LiveCheckSizes) {
@@ -73,19 +75,21 @@ PICTURE_TEST(LiveCheckSizes) {
 	CHECK(Why(f).empty());
 	f->n.render.w++;
 	CHECK(Why(f) == "render size outside the colour input");
-	f->n.render = {1920, 0};
-	CHECK(Why(f) == "render size outside the colour input");
+	for (const Size render: {Size {1920, 0}, Size {0, 1080}, Size {1920, 1441}}) {
+		f->n.render = render;
+		CHECK(Why(f) == "render size outside the colour input");
+	}
 	f             = Good();
 	f->n.output.h = 2159;
 	CHECK(Why(f) == "output size differs from the output image");
-	f                 = Good();
-	f->res[kOutput].t = Image(1280, 720, 0x200000000ull);
-	f->n.output       = {1280, 720};
-	CHECK(Why(f) == "implausible output size");
-	f                 = Good();
-	f->res[kOutput].t = Image(8193, 4320, 0x200000000ull);
-	f->n.output       = {8193, 4320};
-	CHECK(Why(f) == "implausible output size");
+	const auto to = [](Size output) { // from 1920x1080
+		auto good            = Good();
+		good->res[kOutput].t = Image(output.w, output.h, 0x200000000ull);
+		good->n.output       = output;
+		return Why(good);
+	};
+	for (const Size fine: {Size {1920, 1080}, Size {8192, 8192}}) CHECK(to(fine).empty());
+	for (const Size bad: {Size {1919, 1080}, Size {1920, 1079}, Size {8193, 4320}, Size {3840, 8193}}) CHECK(to(bad) == "implausible output size");
 	f                 = Good();
 	f->res[kColor].t  = f->res[kOutput].t; // a pass in place: only a TAA can be one
 	CHECK(Why(f).empty() && Why(f, {.taa = true}).find("output is its colour input") == 0);
@@ -118,6 +122,7 @@ PICTURE_TEST(LiveCheckGivesUp) {
 	for (int i = 0; i < 599; i++) check.Failed(i % 2 != 0 ? Failure::Mismatch : Failure::Refused, "reason " + std::to_string(i));
 	CHECK(!check.GaveUp() && g_gave_up == 0);
 	check.Failed(Failure::Refused, "the last one");
+	CHECK(check.GaveUp() && g_gave_up == 1);
 	check.Failed(Failure::Refused, "one more");
 	CHECK(check.GaveUp() && g_gave_up == 1 && check.Result().reason == "one more");
 	CHECK(check.Result().refused == 302 && check.Result().mismatched == 299);
@@ -142,6 +147,7 @@ PICTURE_TEST(LiveCheckJitter) {
 
 PICTURE_TEST(LiveCheckResultFile) {
 	CHECK(CheckResultPath("") == "" && CheckResultPath("/p/a.json") == "/p/a.runtime.json" && CheckResultPath("/p/a") == "/p/a.runtime.json");
+	CHECK(CheckResultPath("/p/profile") == "/p/profile.runtime.json");
 	const std::string path = "/tmp/picture_live_check." + std::to_string(getpid()) + ".json";
 	const auto        read = [&path] {
 		std::ifstream in(path);
@@ -169,9 +175,21 @@ PICTURE_TEST(LiveCheckResultFile) {
 	j = read();
 	CHECK(j["runtime_bindings_verified"] == true && j["reason"] == "" && j["last_failure"] == "another scene"); // a pass stays
 
-	std::ofstream(path) << "not json";
+	std::ofstream(path) << R"({"runtime_bindings_verified":true,"at":"then"})";
 	WriteCheckResult(path, {"5a", "a title"}, r);
-	CHECK(read()["runtime_bindings_verified"] == false);
+	CHECK(read()["at"] == "then"); // with the time it was made
+	for (const char* no_time: {R"({"runtime_bindings_verified":true})", R"({"runtime_bindings_verified":true,"at":5})"}) {
+		std::ofstream(path) << no_time;
+		WriteCheckResult(path, {"5a", "a title"}, r);
+		j = read();
+		CHECK(j["runtime_bindings_verified"] == true && j["at"] == "");
+	}
+	for (const char* no_pass: {"not json", "[]", "{}", R"({"runtime_bindings_verified":"yes"})", R"({"runtime_bindings_verified":false})"}) {
+		std::ofstream(path) << no_pass;
+		WriteCheckResult(path, {"5a", "a title"}, r);
+		j = read();
+		CHECK(j["runtime_bindings_verified"] == false && j["reason"] == "another scene");
+	}
 	std::remove(path.c_str());
 	WriteCheckResult("", {}, r); // nowhere
 }

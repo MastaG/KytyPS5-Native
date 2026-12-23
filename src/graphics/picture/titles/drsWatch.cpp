@@ -50,7 +50,8 @@ void DrsDiagnostics::After(const TitleProfile& title) {
 	}
 }
 
-// The memory round the render size, as words and floats. The words are named from 0x40 on: the render size is 0f0.
+// The memory round the render size, as words and floats. A word's name is the end of its address in the title this was written for (the render
+// size at ..0f0), so that a dump can be read beside that title's; in another one only the distances hold.
 void DrsDiagnostics::DumpAround(const TitleProfile& title) const {
 	constexpr unsigned kWords = 48, kSizeAt = 0xb0 / 4; // (the render size is the 44th word)
 	const auto*        from   = reinterpret_cast<const volatile uint32_t*>(title.drs_render_size) - kSizeAt;

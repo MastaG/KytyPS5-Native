@@ -150,6 +150,8 @@ PICTURE_TEST(SwitchesDrs) {
 	const auto s = Read({{"KYTY_NATIVE_UPSCALER_DRS_WATCH", "1"}, {"KYTY_NATIVE_UPSCALER_DRS_DUMP", "3"}, {"KYTY_NATIVE_UPSCALER_DRS", "0.5,0.5"},
 	                     {"KYTY_NATIVE_UPSCALER_RENDER", "640x360"}}).drs;
 	CHECK(s.watch == 1 && s.dump == 3 && (s.scale == std::pair {0.5f, 0.5f}) && (s.render == Size {640, 360}));
+	CHECK((Read({{"KYTY_NATIVE_UPSCALER_DRS", "0.3,1"}}).drs.scale == std::pair {0.3f, 1.0f}));
+	CHECK((Read({{"KYTY_NATIVE_UPSCALER_RENDER", "3840x2160"}}).drs.render == Size {3840, 2160}));
 	for (const char* scale: {"0.2,0.5", "0.5,1.01", "0.6,0.5", "0.5"}) CHECK(!Read({{"KYTY_NATIVE_UPSCALER_DRS", scale}}).drs.scale);
 	for (const char* size: {"639x360", "640x359", "3841x2160", "3840x2161", "1920"}) CHECK(!Read({{"KYTY_NATIVE_UPSCALER_RENDER", size}}).drs.render);
 }
