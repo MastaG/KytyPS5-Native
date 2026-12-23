@@ -9,12 +9,13 @@
 
 namespace Picture::Adapters::Hud {
 namespace {
+using Gpu::kRgba16f;
 using Gpu::ProgramId;
 using Gpu::SetId;
+using Gpu::SizeOf;
 
-constexpr uint64_t kAlign   = 0x10000; // a 64 KiB block
-constexpr uint32_t kRgba16f = 71;
-constexpr uint32_t kSide    = 32; // the empty HUD: kSide x kSide pixels of 8 bytes
+constexpr uint64_t kAlign = 0x10000; // a 64 KiB block
+constexpr uint32_t kSide  = 32; // the empty HUD: kSide x kSide pixels of 8 bytes
 
 // Both passes read their descriptors from a table whose address is in registers 0 and 1. What they read of it, in bytes:
 constexpr uint32_t kTableBytes = 0x60;
@@ -48,9 +49,6 @@ void GiveTable(const Gpu::ControlPage& page, SetId set, uint32_t turn, const Tab
 Gpu::Texture InStoredOrder(Gpu::Texture t) {
 	t.fields[3] = (t.fields[3] & ~0xfffu) | Gpu::kSelectXyzw;
 	return t;
-}
-Size SizeOf(const Gpu::Texture& t) {
-	return {t.Width5() + 1u, t.Height5() + 1u};
 }
 bool Same(const Gpu::Texture& a, const Gpu::Texture& b) {
 	return std::memcmp(a.fields, b.fields, sizeof(a.fields)) == 0;

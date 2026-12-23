@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <optional>
 
+#include "graphics/picture/adapters/calibration/pictureSample.h"
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/facts/titleProfile.h"
@@ -38,6 +39,9 @@ public:
 	// the expected kind or size (said in the log a few times), or no set is free. The descriptors take two of the frame's own tables: `slot` is
 	// the frame's, `next_table` the first one free, moved on.
 	void Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, unsigned& next_table, bool compute_ring, Gpu::Words& out);
+
+	// The frame worker, once the GPU has made the copies of `set`: what a calibration takes from them. Nothing: they have no luminance.
+	[[nodiscard]] std::optional<Calibration::PictureSample> Sample(int set);
 
 private:
 	void                      LogUnreadable(const CapturedFrame& frame);

@@ -8,14 +8,11 @@
 
 namespace Picture::Adapters::Taa {
 namespace {
-constexpr uint32_t kR32Float = 22;
+using Gpu::SizeOf;
 
 bool IsDepthView(const Gpu::Texture& t) {
-	return !t.IsNull() && static_cast<uint32_t>(t.Format()) == kR32Float && t.Type() == Libs::Graphics::Prospero::ImageType::kColor2D &&
+	return !t.IsNull() && Gpu::FormatOf(t) == Gpu::kR32f && t.Type() == Libs::Graphics::Prospero::ImageType::kColor2D &&
 	       t.BaseLevel() == 0 && t.Depth() == 0 && t.BaseArray5() == 0;
-}
-Size SizeOf(const Gpu::Texture& t) {
-	return {t.Width5() + 1u, t.Height5() + 1u};
 }
 uint64_t NextId() {
 	static std::atomic<uint64_t> last {0};

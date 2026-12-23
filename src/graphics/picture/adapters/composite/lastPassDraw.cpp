@@ -81,7 +81,7 @@ std::optional<DrawInputs> LastPassReader::Read(const uint32_t* ud, uint32_t have
 	}
 	if (!Gpu::Plain2D(in.scene)) return std::nullopt;
 
-	const Size scene {in.scene.Width5() + 1u, in.scene.Height5() + 1u};
+	const Size scene = Gpu::SizeOf(in.scene);
 	const auto format = static_cast<uint32_t>(in.scene.Format());
 	const auto f      = [](uint32_t v) { return static_cast<float>(v); };
 	if (format != expected.format) return Refuse("scene format", f(format), f(expected.format), scene);

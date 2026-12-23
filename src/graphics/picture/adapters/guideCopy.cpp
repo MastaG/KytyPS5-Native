@@ -7,15 +7,17 @@
 
 namespace Picture::Adapters {
 namespace {
+using Gpu::kR32f;
+using Gpu::kRg16f;
+using Gpu::kRgba16f;
 using Gpu::ProgramId;
 using Gpu::SetId;
 
-constexpr uint32_t kR32f = 22, kRg16f = 29, kRgba16f = 71; // image formats, by the T#'s number
-constexpr uint32_t kOutputLines    = 720;                  // the output's luminance is reduced to at most this many, at any render size
+constexpr uint32_t kOutputLines = 720; // the output's luminance is reduced to at most this many, at any render size
 constexpr uint32_t kUpscaleInverted = 0x8, kUpscaleInfinite = 0x10; // FSR's upscaling flags of the depth
 
 uint32_t FormatOf(const Resource& r) {
-	return static_cast<uint32_t>(r.t.Format());
+	return Gpu::FormatOf(r.t);
 }
 Size SizeOf(const CapturedFrame& frame, Res which) {
 	return {frame.dims[which][0], frame.dims[which][1]};
@@ -148,6 +150,31 @@ FrameGen::LuminancePlanes GuideCopy::EmitLuminance(const CapturedFrame& frame, i
 	emit(0, input.t, planes.in_off, in, factor);
 	emit(1, output.t, planes.out_off, result, output_factor);
 	return planes;
+}
+
+std::optional<Calibration::PictureSample> GuideCopy::Sample(int set) {
+	const auto  copied = images_.sets.At(set);
+	const auto& frame  = copied.frame;
+	const auto& planes = copied.luminance;
+	if (!planes.valid || !images_.Ready()) return std::nullopt;
+	const auto&          buffer = images_.Buffer();
+	const uint8_t* const begin  = buffer.Cpu();
+	const auto           at     = [begin](uint64_t offset) { return reinterpret_cast<const float*>(begin + offset); };
+	buffer.Sync(true, true);
+	auto sample = Calibration::SampleOf({.frame       = frame.seq,
+	                                     .input       = at(planes.in_off),
+	                                     .output      = at(planes.out_off),
+	                                     .depth       = at(frame.depth.offset),
+	                                     .motion      = reinterpret_cast<const uint32_t*>(begin + frame.motion.offset),
+	                                     .input_size  = {planes.in_w, planes.in_h},
+	                                     .output_size = {planes.out_w, planes.out_h},
+	                                     .depth_size  = {frame.depth.width, frame.depth.height},
+	                                     .motion_size = {frame.motion.width, frame.motion.height},
+	                                     .pitch       = images_.Layout().pitch,
+	                                     .factor      = frame.factor,
+	                                     .render      = {frame.render_w, frame.render_h}});
+	buffer.Sync(false, true);
+	return sample;
 }
 
 void GuideCopy::LogUnreadable(const CapturedFrame& frame) {

@@ -15,11 +15,10 @@ constexpr unsigned kImages[4]   = {kColor, kDepth, kMotion, kOutput};
 constexpr double   kImagesLast  = 0.5;             // seconds the last run's images may stand in
 constexpr double   kLogEvery    = 5.0;             // seconds between two lines of the counters
 
+using Gpu::SizeOf;
+
 unsigned long long Llu(uint64_t v) {
 	return static_cast<unsigned long long>(v);
-}
-Size SizeOf(const Gpu::Texture& t) {
-	return {t.Width5() + 1u, t.Height5() + 1u};
 }
 } // namespace
 

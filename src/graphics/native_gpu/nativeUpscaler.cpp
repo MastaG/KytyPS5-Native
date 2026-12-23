@@ -26,7 +26,7 @@
 #include "graphics/picture/adapters/taa/keepTaa.h"
 #include "graphics/picture/adapters/testCopies.h"
 #include "graphics/picture/adapters/writerChoice.h"
-#include "graphics/native_gpu/upscaler/temporalInputs.h"
+#include "graphics/picture/upscale/convention.h"
 #include "loader/systemContent.h"
 #include "graphics/native_gpu/upscaler/titleProfile.h"
 #include "graphics/picture/adapters/calibration/calibrator.h"
@@ -123,13 +123,12 @@ namespace Titles   = Picture::Titles;
 using Control::Choices;
 using Control::Mode;
 bool CalibratedHlxFlags(uint32_t* flags); // (taa_static_v1 calibration; defined with it)
-bool CompositeRouteWanted();               // (the startup-preset composite route; defined with TakeComposite's helpers)
-bool Ppsa38500TemporalWanted();                  // (KYTY_PPSA38500_TEMPORAL; defined with TakeComposite's helpers)
+bool CompositeRouteWanted();               // (the upscaler works at the game's last pass; defined with the TAA adapter)
+const Picture::Adapters::Taa::TemporalInputs* TemporalInputsHere(); // (defined with the TAA adapter)
 bool PssrSession();                        // (KYTY_NATIVE_PSSR=hlx-hdr in Pro mode on PPSA38500; defined with PssrPacket)
 bool PssrMakoFg();                         // (KYTY_FRAMEGEN=mako on that route; defined with PssrSession)
 bool PssrFrameGen();                       // (PssrMakoFg or FSR 3 FG on that route; defined with PssrSession)
 void FrameGenWhenSlow(FrameGenMode fg, const std::atomic<int>& frames); // (KYTY_FRAMEGEN=auto; defined with the live check's events)
-bool PssrTonemapBridgeWanted();                   // (KYTY_PSSR_TONEMAP_BRIDGE; defined with the PSSR route)
 bool JitterRefused(); // (the TAA adapter's: for so long that the player is told; defined with TheTaa)
 // The first of this file's statics: the others read them, and some log. Never freed: threads of this file run until the process has gone.
 const Control::Switches& g_switches = *new Control::Switches(Control::ReadSwitches("KYTY_PPSA38500_TEMPORAL"));
@@ -172,15 +171,6 @@ Control::PlayerChoices g_choices {[] {
 	if (MF::Selected()) c.framegen = MF::DynamicSelected() ? FrameGenMode::MakoDynamic : FrameGenMode::Mako;
 	return c;
 }()};
-// One of them, for code that asks for no more than one.
-template <auto kMember>
-struct OneChoice {
-	int load(std::memory_order = std::memory_order_seq_cst) const { return static_cast<int>(g_choices.Now().*kMember); }
-};
-constexpr OneChoice<&Choices::upscaler> g_upscaler;
-constexpr OneChoice<&Choices::level>    g_level; // (titles/renderSize.h)
-constexpr OneChoice<&Choices::sharpness> g_sharpness;
-constexpr OneChoice<&Choices::framegen> g_framegen;
 Control::AutomaticStart g_automatic;
 std::atomic<bool> g_output_kept_told {false}; // hlx_output_kept logged (once a run)
 std::atomic<bool> g_full_missing {false};     // HLX FSR 4 Full asked for at start, its DLL missing: Lite runs (FallbackTick)
@@ -196,9 +186,6 @@ Mode GetMode() {
 std::atomic<uint32_t> g_last_output {0}; // (w << 16) | h
 std::atomic<float>    g_last_hlx_ms {0.0f};
 Control::Refusal      g_refusal; // the upscaler ApplySettings did not take
-const char* ModeName(Mode m) {
-	return Control::Name(m);
-}
 
 // ---- Title profile (upscaler/titleProfile.h) ------------------------------------------------------------------
 using Profiles::Json;
@@ -350,10 +337,6 @@ struct KfdBuffer: Gpu::OwnedBuffer {
 constexpr uint64_t kStamps         = Gpu::Get(SetId::Stamps).at;
 constexpr uint32_t kPssrTableCount = Gpu::Get(SetId::Pssr).count;
 
-bool StallWanted() {
-	return g_switches.diagnostics.stall;
-}
-
 Gpu::ControlPage g_control; // opened by EnsureControl
 KfdBuffer        g_staging; // the diagnostic modes' linear images
 // The images the running upscaler was laid out for, by Res; kExposure unused.
@@ -362,10 +345,6 @@ struct Layout {
 	std::array<ShaderTextureResource, kResCount> hlx {}; // the server's shared textures
 	uint64_t                                     bytes = 0;
 } g_layout;
-// The control buffer once it exists: tables are written through Cpu, the GPU reads them at Va.
-bool     CtlReady() { return g_control.Ready(); }
-uint8_t* CtlCpu() { return g_control.Cpu(); }
-uint64_t CtlVa() { return g_control.Va(); }
 
 std::mutex                            g_mutex;
 std::map<uint64_t, Snapshot>          g_building;
@@ -465,7 +444,7 @@ Upscale::Network NetworkOf(UpscalerKind up) {
 }
 // The network the present choice starts. None: the game's own upscaler, or a diagnostic mode.
 Upscale::Network ChosenNetwork() {
-	return GetMode() == Mode::Hlx ? NetworkOf(static_cast<UpscalerKind>(g_upscaler.load())) : Upscale::Network::None;
+	return GetMode() == Mode::Hlx ? NetworkOf(g_choices.Now().upscaler) : Upscale::Network::None;
 }
 
 // What the network is told of the frames it will get. `pssr_flags`: a PSSR packet's own conventions (Pssr::UpscalerFlags); 0 on the other routes.
@@ -477,12 +456,12 @@ uint32_t CreateFlags(uint32_t pssr_flags) {
 	if (Prof().taa && Prof().taa_hlx_flags != 0) flags = Prof().taa_hlx_flags; // (the TAA title's depth / HDR conventions)
 	CalibratedHlxFlags(&flags); // (a calibrated static TAA: its measured depth convention)
 	g_layout_hdr.store(CompositeHdr() ? 1 : 0);
-	if (Ppsa38500TemporalWanted() && CompositeLdr() && CompositeRouteWanted()) {
+	if (TemporalInputsHere() != nullptr && CompositeLdr() && CompositeRouteWanted()) {
 		// (KYTY_PPSA38500_TEMPORAL) The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
 		// and Full) gets the perceptual-colour flag: PPSA38500's calibrated 0x79 becomes 0x158. DLSS (its LDR mode expects
 		// encoded colour already) and FSR 3.1.4 (Kyty) get 0x58, as without the switch. (David's 68c0ce0f5.)
 		const auto network = g_session.Now().network;
-		flags              = Temporal::DisplayFlags(flags, network == Upscale::Network::Fsr4 || network == Upscale::Network::Fsr4Full);
+		flags              = Upscale::DisplayFlags(flags, network == Upscale::Network::Fsr4 || network == Upscale::Network::Fsr4Full);
 	} else if (CompositeLdr() && CompositeRouteWanted()) {
 		flags &= ~(0x1u | 0x20u); // (display-referred scene: no HDR, no auto exposure)
 	}
@@ -494,7 +473,7 @@ uint32_t CreateFlags(uint32_t pssr_flags) {
 
 // The control buffer (shader code, descriptor tables, flags): once, for the upscaler and frame generation.
 bool EnsureControl() {
-	return CtlReady() || g_control.Open({.transparent_ui_alpha_one = Prof().taa_hl_replay});
+	return g_control.Ready() || g_control.Open({.transparent_ui_alpha_one = Prof().taa_hl_replay});
 }
 
 // A PSSR packet's render-size regions: the packet's size; on a base-console entry whose title sets its own render size
@@ -523,7 +502,7 @@ Picture::Upscale::LayoutFacts LayoutFactsOf(const Snapshot& s) {
 		if (i == kExposure) continue;
 		const auto& r  = s.res[i];
 		auto&       to = f.source[static_cast<size_t>(RoleOf(i))];
-		to.extent      = {r.t.Width5() + 1u, r.t.Height5() + 1u};
+		to.extent      = Gpu::SizeOf(r.t);
 		to.format      = static_cast<uint32_t>(r.t.Format());
 		to.present     = r.present;
 		// (a velocity that mv_ue4.s converts is read through its own T#: its format was checked at the capture)
@@ -532,18 +511,18 @@ Picture::Upscale::LayoutFacts LayoutFactsOf(const Snapshot& s) {
 	f.output       = {s.n.output.w, s.n.output.h};
 	f.upscales     = GetMode() == Mode::Hlx;
 	f.output_lines = static_cast<uint32_t>(Control::TargetLines(g_choices.Now()));
-	if (const auto level = LevelSize(g_level.load()); level.first != 0 && (f.output == Picture::Size {3840, 2160} || StartupSized())) {
-		f.fixed_render = {level.first, level.second};
+	if (const auto level = Titles::LevelSize(g_choices.Now().level); level.w != 0 && (f.output == Titles::kFullOutput || StartupSized())) {
+		f.fixed_render = level;
 	}
 	const auto target = TargetSize();
 	f.target          = {target.first, target.second};
 	f.packet          = s.stage == kPssrStage;
 	if (f.packet) {
 		PssrRegionSize(s, &f.packet_render.w, &f.packet_render.h);
-		f.packet_keeps_output = PssrTonemapBridgeWanted();
+		f.packet_keeps_output = g_switches.pssr.tonemap;
 	}
 	f.taa              = Prof().taa;
-	f.own_reactive     = Ppsa38500TemporalWanted();
+	f.own_reactive     = TemporalInputsHere() != nullptr;
 	f.motion_two       = Prof().taa_raster;
 	f.motion_rebuilt   = Prof().taa_mv_reconstruct;
 	f.before_last_pass = CompositeRouteWanted();
@@ -609,7 +588,7 @@ bool InitDevice(const Snapshot& s) {
 	}
 	g_layout.bytes = at;
 	LogJson("{\"event\":\"device\",\"mode\":\"%s\",\"control_va\":\"0x%llx\",\"staging_va\":\"0x%llx\",\"staging_bytes\":%llu}",
-	        ModeName(GetMode()), static_cast<unsigned long long>(CtlVa()), static_cast<unsigned long long>(g_staging.va),
+	        Control::Name(GetMode()), static_cast<unsigned long long>(g_control.Va()), static_cast<unsigned long long>(g_staging.va),
 	        static_cast<unsigned long long>(at));
 	return true;
 }
@@ -715,9 +694,6 @@ Memory::LentMemory g_pool {{[](uint64_t va, uint64_t bytes) {
                             }}};
 std::map<std::string, std::pair<uint64_t, uint64_t>>         g_pool_res; // name -> (base, bytes), from the jobs' bindings
 
-bool ReclaimWanted() {
-	return g_switches.game_fsr3.lend_memory;
-}
 uint32_t FormatBytes(uint32_t f) {
 	switch (f) {
 		case 1: return 1;                  // 8_UNORM
@@ -735,14 +711,14 @@ bool PoolPersistent(const std::string& name) {
 }
 // From CaptureHost (game thread, g_mutex held): one binding of a verified FSR3 job.
 void PoolNote(const char* name, const ShaderTextureResource& t) {
-	if (g_pool.Located() || !ReclaimWanted()) return;
+	if (g_pool.Located() || !g_switches.game_fsr3.lend_memory) return;
 	const uint64_t base  = t.Base40();
 	const uint64_t bytes = static_cast<uint64_t>(t.Width5() + 1u) * (t.Height5() + 1u) * FormatBytes(static_cast<uint32_t>(t.Format()));
 	if (base != 0) g_pool_res[name] = {base, bytes};
 }
 // After a few dozen invocations: the pool's extent from the internal resources, minus every protected one.
 void PoolPlanNow() {
-	if (g_pool.Located() || !ReclaimWanted() || g_pool_res.empty()) return;
+	if (g_pool.Located() || !g_switches.game_fsr3.lend_memory || g_pool_res.empty()) return;
 	uint64_t lo = ~0ull, hi = 0, covered = 0;
 	std::vector<std::pair<uint64_t, uint64_t>> prot;
 	for (const auto& [name, r]: g_pool_res) {
@@ -813,7 +789,7 @@ void SetFgStatus(const std::string& s) {
 	// The presenter's FgMemoryTick can come here with a wait it read before the menu switched frame generation off. SetFrameGen
 	// stores the mode before its own call, so with the mode read under the lock no wait outlives the switch.
 	std::lock_guard lock(g_fg_status_mutex);
-	const auto      mode  = static_cast<FrameGenMode>(g_framegen.load());
+	const auto      mode  = g_choices.Now().framegen;
 	const bool      waits = !s.empty() && mode != FrameGenMode::Off;
 	g_fg_status           = waits ? s : std::string();
 	// A pause (memory, pressure, HLX starting: inventory C1) is a fallback while it lasts (G47). Each time: the same reason for
@@ -828,59 +804,46 @@ Guides::RoleImages g_fg;        // the images frame generation reads
 GuideCopy          g_guide_copy {g_control, g_fg};
 
 bool Calibrating(); // (taa_static_v1: the title's TAA is still being calibrated; defined with the calibration below)
-// KYTY_MAKO_FG_GUIDE_LINES=<360..2160> (off by default): with MAKO FG the guide planes hold at most this many lines instead
-// of 720 (the profile's guide_lines does not cap it). The factor stays a whole number, ceil(h / lines): a 1080p render
-// gets 960x540 guides at 720 and 1920x1080 at 1080. MAKO builds its flow at the guide size and warps the output-sized
+// With MAKO FG the switch KYTY_MAKO_FG_GUIDE_LINES takes the place of the 720 lines (the profile's guide_lines does not cap it). The factor stays a
+// whole number, ceil(h / lines): a 1080p render gets 960x540 guides at 720 and 1920x1080 at 1080. MAKO builds its flow at the guide size and warps the output-sized
 // frames with it, so the cap sets the flow's resolution. Costs: the guide buffer and MAKO's flow tensor grow with the
-// lines (1080p render, 1080 lines: planes 2.2x those at 540; the flow tensor 66 MB instead of 17 MB). Read once.
-uint32_t MakoGuideLinesEnv() {
-	return g_switches.framegen.mako_lines;
-}
+// lines (1080p render, 1080 lines: planes 2.2x those at 540; the flow tensor 66 MB instead of 17 MB).
 uint32_t GuideLines() {
-	const bool mako = IsMako(static_cast<FrameGenMode>(g_framegen.load(std::memory_order_relaxed)));
-	return Guides::GuideLines(Calibrating(), Prof().taa_guide_lines, mako ? MakoGuideLinesEnv() : 0u);
+	const bool mako = IsMako(g_choices.Now().framegen);
+	return Guides::GuideLines(Calibrating(), Prof().taa_guide_lines, mako ? g_switches.framegen.mako_lines : 0u);
 }
 // Frame generation for the presenter: on, not paused, and (a statically discovered TAA) calibrated.
 bool FgWanted() {
-	const int m = g_framegen.load(std::memory_order_relaxed);
-	return m != static_cast<int>(FrameGenMode::Off) && !g_fg_pause.Paused() &&
-	       (IsMako(static_cast<FrameGenMode>(m)) || !Calibrating());
+	const auto m = g_choices.Now().framegen;
+	return m != FrameGenMode::Off && !g_fg_pause.Paused() && (IsMako(m) || !Calibrating());
 }
 // The guide planes: for frame generation, or for the calibration (which reads them itself). MAKO FG's program reads
 // none; Kyty's MAKO FG runtime (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h) reads the depth and motion vectors.
 bool FgUsesGuides() {
-	return FgWanted() && (!IsMako(static_cast<FrameGenMode>(g_framegen.load(std::memory_order_relaxed))) ||
+	return FgWanted() && (!IsMako(g_choices.Now().framegen) ||
 	                      Picture::Control::Mako::LocalSelected());
 }
 bool FgGuidesWanted() {
 	return FgUsesGuides() || Calibrating();
 }
-// KYTY_FRAMEGEN_TRIM_CAL_PLANES=1 (dmorazasanchez, 4ef35f53): the calibration's two luminance planes per guide set only
-// when the guide buffer is made while the calibration still collects (Calibrating()), not for every profile with a
-// calibration block. A loaded or finished calibration never reads or writes them (the guide pack writes planes 2 and 3
-// only under Calibrating() && planes >= 4), and the calibration state never returns to collecting (0 -> 1 -> 2). Saves
-// 2 planes a set: about 45 MiB GTT at 720 guide lines and a 16:9 render. Unset: 4 planes for any profile with a
-// calibration block, as before. Read once.
-bool TrimCalPlanesWanted() {
-	return g_switches.framegen.trim_planes;
-}
-// The guide buffer for a title that renders at most `render` and shows `output`.
+// The guide buffer for a title that renders at most `render` and shows `output`. A profile with a calibration gets the two planes for its
+// luminance; with KYTY_FRAMEGEN_TRIM_CAL_PLANES=1 (dmorazasanchez, 4ef35f53) only while it still measures: a finished one never reads them, and
+// it never begins again. That saves about 45 MiB at 720 lines and a 16:9 render.
 Guides::GuideAsk FgGuideAsk(Picture::Size render, Picture::Size output) {
 	return {.render      = render,
 	        .lines       = GuideLines(),
 	        .sets        = Guides::kSets,
-	        .planes      = (TrimCalPlanesWanted() ? Calibrating() : Prof().taa_calibrate) ? 4u : 2u,
-	        .without_hud = Prof().taa_hl_hash != 0 ? output : Picture::Size {}};
+	        .planes      = (g_switches.framegen.trim_planes ? Calibrating() : Prof().taa_calibrate) ? 4u : 2u,
+	        .without_hud = Hud::HasWay(Prof()) ? output : Picture::Size {}};
 }
 // The most the title renders at: what the chosen preset fixes, else the output (its own dynamic resolution goes up to it).
 Picture::Size FgRenderSize(Picture::Size output) {
-	const auto level = LevelSize(g_level.load()); // (presets apply to 4K output only: titles/resolutionTable.h)
-	return output == Picture::Size {3840, 2160} && level.first != 0 ? Picture::Size {level.first, level.second} : output;
+	const auto level = Titles::LevelSize(g_choices.Now().level); // (presets apply to 4K output only: titles/resolutionTable.h)
+	return output == Titles::kFullOutput && level.w != 0 ? level : output;
 }
 // What frame generation holds here at 4K output, the most it can be.
 Guides::Cost FgCost() {
-	constexpr Picture::Size k4K {3840, 2160};
-	return Guides::CostOf(Guides::LayOutGuides(FgGuideAsk(FgRenderSize(k4K), k4K)));
+	return Guides::CostOf(Guides::LayOutGuides(FgGuideAsk(FgRenderSize(Titles::kFullOutput), Titles::kFullOutput)));
 }
 // What it takes when it starts or resumes.
 long FgNeedMiB() {
@@ -892,16 +855,16 @@ bool FgReady(const Snapshot& s) {
 	if (g_fg.State() == Phase::None && FgGuidesWanted()) {
 		// A picture without HUD is as large as the display, which can be larger than the output of this first frame.
 		Picture::Size output = s.n.output;
-		if (Prof().taa_hl_hash != 0) output = {std::max(3840u, output.w), std::max(2160u, output.h)};
+		if (Hud::HasWay(Prof())) output = {std::max(Titles::kFullOutput.w, output.w), std::max(Titles::kFullOutput.h, output.h)};
 		g_fg.MakeSoon(FgGuideAsk(FgRenderSize(output), output), EnsureControl);
 	}
 	// Failed: off for the session, said once for each choice of frame generation. Not while the calibration alone wants the guides.
 	if (g_fg.State() == Phase::Failed && FgUsesGuides()) {
 		static std::atomic<int> told {-1};
-		const int               m   = g_framegen.load();
-		const int               key = static_cast<int>(g_automatic.FrameGenChoices()) * 16 + m; // (with the mode: SetFrameGen counts before it stores it)
+		const auto              m   = g_choices.Now().framegen;
+		const int               key = static_cast<int>(g_automatic.FrameGenChoices()) * 16 + static_cast<int>(m); // (with the mode: SetFrameGen counts before it stores it)
 		if (told.exchange(key) != key) {
-			ImagePipeline::ReportFallback("framegen", FrameGenName(static_cast<FrameGenMode>(m)), "Off", "it could not start");
+			ImagePipeline::ReportFallback("framegen", FrameGenName(m), "Off", "it could not start");
 		}
 	}
 	return g_fg.Ready();
@@ -948,37 +911,12 @@ bool CalibratedHlxFlags(uint32_t* flags) {
 	if (found != nullptr) *flags = Calibration::CreationFlags(*found, Prof().taa_depth_linear);
 	return found != nullptr;
 }
-// The worker, as guide set `k` completes while calibrating.
-void CalFeed(int k) {
-	const auto  set = g_fg.sets.At(k);
-	const auto& f   = set.frame;
-	const auto& cp  = set.luminance;
-	if (!cp.valid || !g_fg.Ready()) return;
-	const uint8_t* base = g_fg.Buffer().Cpu();
-	const auto     at   = [base](uint64_t off) { return reinterpret_cast<const float*>(base + off); };
-	g_fg.Buffer().Sync(true, true);
-	auto sample = Calibration::SampleOf({.frame       = f.seq,
-	                                     .input       = at(cp.in_off),
-	                                     .output      = at(cp.out_off),
-	                                     .depth       = at(f.depth.offset),
-	                                     .motion      = reinterpret_cast<const uint32_t*>(at(f.motion.offset)),
-	                                     .input_size  = {cp.in_w, cp.in_h},
-	                                     .output_size = {cp.out_w, cp.out_h},
-	                                     .depth_size  = {f.depth.width, f.depth.height},
-	                                     .motion_size = {f.motion.width, f.motion.height},
-	                                     .pitch       = g_fg.Layout().pitch,
-	                                     .factor      = f.factor,
-	                                     .render      = {f.render_w, f.render_h}});
-	g_fg.Buffer().Sync(false, true);
-	TheCalibration().AddPicture(std::move(sample));
-}
-} // namespace
-
-namespace {
 // From the worker: the boundary's EOP passed (the copies are in memory) or the boundary was abandoned.
 void FgComplete(int k, bool reached) {
 	const bool calibrating = Calibrating(); // (frame generation waits for it: the set is free again when it has been read)
-	if (reached && calibrating) CalFeed(k);
+	if (reached && calibrating) {
+		if (auto sample = g_guide_copy.Sample(k)) TheCalibration().AddPicture(std::move(*sample));
+	}
 	if (reached && !calibrating) {
 		g_fg.sets.Complete(k);
 	} else {
@@ -1015,7 +953,7 @@ void OweFrame(const std::shared_ptr<Snapshot>& s) {
 // The frame worker's hooks (picture/upscale/frameWorker.h).
 void BetweenFrames() {
 	g_session.StopWhenDrained([] {
-		std::lock_guard lock(g_mutex); // (TakeBoundary holds it from letting a frame in until OweFrame)
+		std::lock_guard lock(g_mutex); // (InsertFrame is under it from letting a frame in until OweFrame)
 		return g_worker.OwesNothing();
 	});
 }
@@ -1026,7 +964,7 @@ Upscale::Way WayOfFrame() {
 void CompleteNumbers(Upscale::FrameNumbers& n) {
 	if (g_hlx_reset.exchange(false)) n.reset = 1u; // (it stays with the frame, should that be sent a second time)
 	// The Sharpening row's for this game; -1 (Game): what the title passes its own upscaler (a TAA title passes none).
-	if (const int sharp = g_sharpness.load(); sharp >= 0) {
+	if (const int sharp = g_choices.Now().sharpness; sharp >= 0) {
 		n.sharpen   = sharp > 0 ? 1u : 0u;
 		n.sharpness = static_cast<float>(sharp) / 10.0f;
 	}
@@ -1070,7 +1008,7 @@ void LogFrame(const Snapshot& s, uint8_t reset) {
 	        static_cast<unsigned long long>(s.id), s.n.near_plane, s.n.far_plane, s.n.fov_y, s.n.metres_per_unit, s.n.sharpen, s.n.sharpness);
 	LogJson("{\"event\":\"boundary\",\"invocation\":%llu,\"mode\":\"%s\",\"render\":[%u,%u],\"output\":[%u,%u],\"jitter\":[%.6g,%.6g],"
 	        "\"mv_scale\":[%.6g,%.6g],\"pre_exposure\":%.6g,\"reset\":%d,\"frame_ms\":%.4g}",
-	        static_cast<unsigned long long>(s.id), ModeName(GetMode()), s.n.render.w, s.n.render.h, s.n.output.w, s.n.output.h, s.n.jitter[0], s.n.jitter[1],
+	        static_cast<unsigned long long>(s.id), Control::Name(GetMode()), s.n.render.w, s.n.render.h, s.n.output.w, s.n.output.h, s.n.jitter[0], s.n.jitter[1],
 	        s.n.motion_scale[0], s.n.motion_scale[1], s.n.pre_exposure, reset, s.n.frame_ms);
 }
 void FrameInputsDone(const Upscale::OwedFrame& f, bool reached) {
@@ -1092,10 +1030,10 @@ void FrameInputsDone(const Upscale::OwedFrame& f, bool reached) {
 
 // KYTY_NATIVE_UPSCALER_STALL: from the GPU's two clock stamps, how long frames stood at their gates. The frame 8 back has long resumed.
 void MeasureStall(uint64_t now, float upscaler_ms) {
-	if (!StallWanted() || now <= 8) return;
+	if (!g_switches.diagnostics.stall || now <= 8) return;
 	static double   sum = 0, longest = 0;
 	static unsigned stalls = 0;
-	auto*           p      = reinterpret_cast<volatile uint64_t*>(CtlCpu() + kStamps + ((now - 8) % kSlots) * 16u);
+	auto*           p      = reinterpret_cast<volatile uint64_t*>(g_control.Cpu() + kStamps + ((now - 8) % kSlots) * 16u);
 	const uint64_t  from = p[0], to = p[1];
 	p[0] = 0;
 	p[1] = 0;
@@ -1245,7 +1183,7 @@ std::pair<uint32_t, uint32_t> TargetSize() {
 }
 std::pair<uint32_t, uint32_t> OutputSize() {
 	const auto out = LastOutput();
-	return out != Picture::Size {} ? std::pair {out.w, out.h} : std::pair {3840u, 2160u};
+	return out != Picture::Size {} ? std::pair {out.w, out.h} : std::pair {Titles::kFullOutput.w, Titles::kFullOutput.h};
 }
 
 // A TAA profile names the exact executable (by hash, chosen by the launcher) and its pass is only seen once the game
@@ -1347,16 +1285,11 @@ long NeedMiB(UpscalerKind up, int render_h, int output_h) {
 	static_assert(std::size(kRow) == static_cast<size_t>(UpscalerKind::Count));
 	return ImagePipeline::UpscalerMiB(kRow[static_cast<size_t>(up)], render_h, output_h, g_fit.On());
 }
-// Off: an upscaler starts even where it does not fit (a helper is then what the kernel ends first; FSR 3.1 runs in this process, and other
-// programs go).
-bool RoomGuardOn() {
-	return g_switches.helper.room_guard;
-}
 // Whether `up` fits beside the title. `given_back`: what goes back before it starts.
 Memory::Room RoomFor(UpscalerKind up, int render_h, int output_h, long given_back, const char* where) {
 	const auto ms   = Memory::ReadSystemMemory(true);
 	const long need = NeedMiB(up, render_h, output_h);
-	const auto room = RoomGuardOn() ? Memory::Judge(ms, need, given_back) : Memory::Room::Fits;
+	const auto room = g_switches.helper.room_guard ? Memory::Judge(ms, need, given_back) : Memory::Room::Fits;
 	LogJson("{\"event\":\"upscaler_room\",\"where\":\"%s\",\"upscaler\":\"%s\",\"render_h\":%d,\"output_h\":%d,\"answer\":\"%s\",\"need_mib\":%ld,"
 	        "\"given_back_mib\":%ld,\"available_mib\":%ld,\"swappable_mib\":%ld,\"gpu_mib\":%ld,\"gpu_limit_mib\":%ld}",
 	        where, UpscalerName(up), render_h, output_h, Memory::Name(room), need, given_back, ms.available, ms.swappable, ms.gpu, ms.gpu_limit);
@@ -1366,15 +1299,15 @@ Memory::Room RoomFor(UpscalerKind up, int render_h, int output_h, long given_bac
 // even then does not happen (the title's own upscaler goes on, untouched).
 bool MakeRoom(const Snapshot& s) {
 	if (GetMode() != Mode::Hlx) return true;
-	const auto up       = static_cast<UpscalerKind>(g_upscaler.load());
+	const auto up       = g_choices.Now().upscaler;
 	const bool own_fsr3 = !Prof().taa && s.stage != kPssrStage;
-	if (own_fsr3 && ReclaimWanted()) { // (its images are located some 60 frames after the check that lets a start happen)
+	if (own_fsr3 && g_switches.game_fsr3.lend_memory) { // (its images are located some 60 frames after the check that lets a start happen)
 		const double until = MonoSec() + 5.0;
 		while (!g_pool.Located() && MonoSec() < until) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
-	const auto level    = LevelSize(g_level.load());
-	const bool sized    = level.second != 0;
-	const int  render_h = s.stage == kPssrStage || !sized ? static_cast<int>(s.res[kColor].t.Height5() + 1u) : static_cast<int>(level.second);
+	const auto level    = Titles::LevelSize(g_choices.Now().level);
+	const bool sized    = level.h != 0;
+	const int  render_h = s.stage == kPssrStage || !sized ? static_cast<int>(s.res[kColor].t.Height5() + 1u) : static_cast<int>(level.h);
 	const int  output_h = s.stage == kPssrStage || sized ? Control::TargetLines(g_choices.Now()) : Titles::kFullLines;
 	if (RoomFor(up, render_h, output_h, g_pool.MiB(), "start") != Memory::Room::Fits) {
 		g_session.RefuseForMemory();
@@ -1567,7 +1500,7 @@ std::string Status() {
 	const bool runs = now.upscaler != UpscalerKind::Game && Control::UpscalerState(UpscalerFactsNow()).AsAsked();
 	return Control::StatusText({.as_asked       = runs,
 	                            .upscaler_ms    = static_cast<double>(g_last_hlx_ms.load()),
-	                            .size_no_effect = Prof().drs && now.level >= 0 && out != Picture::Size {} && out != Titles::LevelSize(0),
+	                            .size_no_effect = Prof().drs && now.level >= 0 && out != Picture::Size {} && out != Titles::kFullOutput,
 	                            .slower_shaders = runs && now.upscaler == UpscalerKind::Hlx && !HlxTierNote().empty()});
 }
 
@@ -1766,11 +1699,8 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 namespace {
 Taa::Adapter&             TheTaa();       // (defined below, with what it is made of)
 std::shared_ptr<Snapshot> g_consumer_taa; // the last TAA run, until its converter comes
-// KYTY_HLX_EARLY_GUIDES=0: the composite copies depth and motion itself, as before (the title has reused them by then).
-bool EarlyGuidesWanted() {
-	return g_switches.taa.early_guides;
-}
 uint64_t                  g_deferred_taa_sequence = 0;
+
 // KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1: the game's TAA always runs, and the upscaler takes its result at the last pass, with no jitter.
 // KYTY_UPSCALER_KEEP_TAA_HASHES=1: only while a pass runs that the profile lists (keep_taa_shader_hashes). KYTY_UPSCALER_KEEP_TAA_LOG=1 logs
 // the passes there are. All for a last pass that reads a table.
@@ -1787,24 +1717,8 @@ Taa::KeepTaa& KeepTaaHere() {
 }
 // Asked once a frame, at its TAA; what follows in the frame asks g_handover.
 bool CompositeKeepsTaa() { return KeepTaaHere().NextFrame(); }
-// Despeckle (NativeUpscaler::Despeckle; KYTY_HLX_DESPECKLE at start, the menu file's line or the env file's; the menu's
-// Despeckle row live). 0: the composite route copies the title's scene into the upscaler's colour input as it is (keeps
-// 1-pixel wires, foliage and highlights). 1 (default): the copy clamps each pixel to its 8 neighbours (despeckle4.s): the
-// route skips the title's TAA, which would have averaged away the scene's single-pixel noise (the open-world title's
-// stochastic water reflections: black specks the upscaler keeps as detail). 2: despeckle4g.s instead, which also caps
-// bright pairs at the second brightest neighbour (the stochastic specular glints: 1-2 pixel clumps the 8-neighbour clamp
-// leaves). Read per frame by the copy pass, so a change applies from the next frame.
-int DespeckleMode() {
-	return g_choices.Now().despeckle;
-}
-// KYTY_HLX_GLINT_RANK=1..4: the composite route's TAA stand-in clamps the jittered HDR colour, before the title's
-// bloom spreads its fireflies, between the darkest of each pixel's 8 neighbours and the RANK-th brightest
-// (despeckle4gs.s). Unset or 0: the plain copy.
-uint32_t GlintRank() {
-	return g_switches.taa.glint_rank;
-}
 bool CompositeRouteWanted() {
-	return StartupSized() && Prof().taa_composite_hash != 0 && g_level.load() > 0 && GetMode() == Mode::Hlx && !PssrSession();
+	return StartupSized() && Prof().taa_composite_hash != 0 && g_choices.Now().level > 0 && GetMode() == Mode::Hlx && !PssrSession();
 }
 // The versions of PPSA38500 the TAA and PSSR routes below are for (01.003.001 added 2026-12-22). The profile's TAA shader
 // hash is checked beside it, so a version that draws with other shaders still gets nothing.
@@ -1827,7 +1741,6 @@ const TemporalInputs* TemporalInputsHere() {
 	}();
 	return inputs && !PssrSession() ? &*inputs : nullptr;
 }
-bool Ppsa38500TemporalWanted() { return TemporalInputsHere() != nullptr; }
 } // namespace
 
 bool TaaWanted() {
@@ -1957,7 +1870,7 @@ void HandOverTaa(const Taa::Run& run, Snapshot s) {
 	TheTaa().Taken(run, s);
 	auto        frame  = std::make_shared<Snapshot>(std::move(s));
 	const auto& output = frame->res[kOutput].t;
-	if (composite && frame->n.render == Picture::Size {output.Width5() + 1u, output.Height5() + 1u}) g_handover.Captured(std::make_shared<Snapshot>(*frame));
+	if (composite && frame->n.render == Gpu::SizeOf(output)) g_handover.Captured(std::make_shared<Snapshot>(*frame));
 	if (Prof().taa_out_consumer_hash != 0) {
 		g_consumer_taa = std::move(frame);
 		return;
@@ -2074,9 +1987,9 @@ bool InsertStandIn(const std::shared_ptr<Snapshot>& s, const WriterChoice& choic
 	out->id            = s->id;
 	out->skip_dispatch = choice.drop_pass;
 	if (choice.guides) FgEmit(*s, at.slot, at.used, at.compute_ring, out->before);
-	if (CtlReady() && CanStretchScene(*s)) {
+	if (g_control.Ready() && CanStretchScene(*s)) {
 		const auto& output = s->res[kOutput].t;
-		const Picture::Size size {output.Width5() + 1u, output.Height5() + 1u};
+		const Picture::Size size = Gpu::SizeOf(output);
 		EmitPlainScale(out->before, at, at.Take(2), s->res[kColor].t, s->n.render, output, size);
 		static std::atomic<uint64_t> n {0};
 		if (n.fetch_add(1) % 300 == 0) {
@@ -2108,9 +2021,10 @@ bool InsertGuidesOnly(const std::shared_ptr<Snapshot>& s, Boundary* out) {
 }
 
 SceneFilter FilterOf(const Snapshot& s) {
-	// (the game's TAA would have averaged the scene's single bright pixels away)
+	// The game's TAA would have averaged the scene's single-pixel noise away, which the upscaler keeps as detail: black specks in water, and
+	// with 2 also the glints of one or two pixels. 0 keeps every pixel, thin wires and foliage among them.
 	if (s.stage != kLastPassStage || !Prof().taa_composite_table || g_handover.TaaKept()) return SceneFilter::None;
-	const int mode = DespeckleMode();
+	const int mode = g_choices.Now().despeckle;
 	return mode == 0 ? SceneFilter::None : mode == 2 ? SceneFilter::Glints : SceneFilter::Specks;
 }
 InputPlan InputsOf(const Snapshot& s) {
@@ -2165,7 +2079,7 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 	const bool packet = s->stage == kPssrStage;
 	WriterFacts f;
 	f.way                = packet ? Way::Packet : s->stage == kLastPassStage ? Way::LastPass : Way::InPlace;
-	f.guides             = (packet ? PssrFrameGen() : RuntimeVerified()) && FgGuidesWanted() && FgReady(*s) && CtlReady();
+	f.guides             = (packet ? PssrFrameGen() : RuntimeVerified()) && FgGuidesWanted() && FgReady(*s) && g_control.Ready();
 	f.takes              = Takes(*s, mode);
 	f.fits               = f.takes; // (looked at below: there are images to compare with only then)
 	f.pass_has_no_memory = g_pool.Away();
@@ -2223,10 +2137,10 @@ void FollowRenderSize(Picture::Size render, bool whole) {
 bool LastPassCanTake(const Snapshot& s) {
 	const auto&         output = s.res[kOutput].t;
 	const Picture::Size render = s.n.render;
-	const bool          whole  = render == Picture::Size {output.Width5() + 1u, output.Height5() + 1u}; // (the TAA scales nothing itself)
+	const bool          whole  = render == Gpu::SizeOf(output); // (the TAA scales nothing itself)
 	FollowRenderSize(render, whole);
-	const auto level = LevelSize(g_level.load());
-	const bool ours  = render == Picture::Size {level.first, level.second};
+	const auto level = Titles::LevelSize(g_choices.Now().level);
+	const bool ours  = render == level;
 	if (ours && whole && AskRun(s, AdmissionNow()) == Admission::Takes) {
 		g_render_size.EndRefusals();
 		return true;
@@ -2237,14 +2151,14 @@ bool LastPassCanTake(const Snapshot& s) {
 	}
 	if (static FirstFew tell {3}; tell()) {
 		LogJson("{\"event\":\"composite_route_waits\",\"why\":\"render size is not the preset's\",\"render\":[%u,%u],\"preset\":[%u,%u]}", render.w, render.h,
-		        level.first, level.second);
+		        level.w, level.h);
 	}
 	g_render_size.Refused(render);
 	return false;
 }
 // Depth, motion and the mask into the upscaler's images now.
 Composite::Copies EarlyCopies(const Snapshot& s, const FrameTables& at, Boundary* out) {
-	const auto copies = EarlyGuidesWanted() ? Composite::PossibleCopies(s, g_layout.region, Ppsa38500TemporalWanted()) : Composite::Copies {};
+	const auto copies = g_switches.taa.early_guides ? Composite::PossibleCopies(s, g_layout.region, TemporalInputsHere() != nullptr) : Composite::Copies {};
 	if (!copies.guides) return copies;
 	EmitEarlyGuides(out->before, at, s, RunsImages(), InputsOf(s));
 	if (copies.mask) EmitEarlyMask(out->before, at, s, RunsImages());
@@ -2260,17 +2174,17 @@ Composite::Copies EarlyCopies(const Snapshot& s, const FrameTables& at, Boundary
 // with its exposure, or the TAA stays when a later pass needs what it writes. g_mutex is held.
 bool HandOver(const Snapshot& s, bool compute_ring, Boundary* out) {
 	// (the strict rules want exact copies, made in the order of the graphics ring, where the last pass is)
-	const bool  strict = Ppsa38500TemporalWanted();
+	const bool  strict = TemporalInputsHere() != nullptr;
 	WriterFacts f;
 	f.way                     = Way::HandOver;
 	f.takes                   = LastPassCanTake(s);
-	f.fits                    = f.takes && (!strict || (!compute_ring && EarlyGuidesWanted() && Composite::ExactCopies(s, g_layout.region)));
+	f.fits                    = f.takes && (!strict || (!compute_ring && g_switches.taa.early_guides && Composite::ExactCopies(s, g_layout.region)));
 	f.game_resolves           = f.fits && (CompositeKeepsTaa() || s.keep_taa);
 	const WriterChoice choice = ChooseWriter(f);
 	if (choice.writer != Writer::LaterPass) return false;
 	const FrameTables at {g_control, static_cast<uint32_t>(s.id % kSlots), compute_ring};
 	g_handover.Arm(s.id, EarlyCopies(s, at, out), !choice.drop_pass);
-	const uint32_t rank = GlintRank();
+	const uint32_t rank = g_switches.taa.glint_rank; // (before the game's bloom spreads single bright pixels)
 	Gpu::Words     copy;
 	EmitSceneCopy(copy, at, s, rank); // (its table is written in any case: without the dispatch nothing reads it)
 	if (!choice.drop_pass) return !out->before.empty();
@@ -2309,8 +2223,8 @@ uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute) {
 	return g_images.Mark(compute ? Upscale::Reader::EarlyCompute : Upscale::Reader::EarlyGraphics, id);
 }
 uint64_t StallStampAddr(uint64_t id, unsigned which) {
-	if (!StallWanted() || !CtlReady()) return 0;
-	return CtlVa() + kStamps + (id % kSlots) * 16u + which * 8u;
+	if (!g_switches.diagnostics.stall || !g_control.Ready()) return 0;
+	return g_control.Va() + kStamps + (id % kSlots) * 16u + which * 8u;
 }
 
 bool SkipFsr3Dispatch(uint64_t packet) {
@@ -2395,23 +2309,14 @@ Pssr::BaseSession PssrBaseSession() {
 }
 // The generators that work with PSSR: MAKO's in Kyty's own runtime, and FSR 3. Both take the packet's depth and motion.
 bool PssrMakoFg() {
-	return IsMako(static_cast<FrameGenMode>(g_framegen.load(std::memory_order_relaxed))) && Picture::Control::Mako::LocalSelected() && PssrSession();
+	return IsMako(g_choices.Now().framegen) && Picture::Control::Mako::LocalSelected() && PssrSession();
 }
 bool PssrFsr3Fg() {
-	const int m = g_framegen.load(std::memory_order_relaxed);
-	return (m == static_cast<int>(FrameGenMode::Fsr3) || m == static_cast<int>(FrameGenMode::Fsr3Dynamic)) && PssrSession();
+	const auto m = g_choices.Now().framegen;
+	return (m == FrameGenMode::Fsr3 || m == FrameGenMode::Fsr3Dynamic) && PssrSession();
 }
 bool PssrFrameGen() {
 	return PssrMakoFg() || PssrFsr3Fg();
-}
-// KYTY_PSSR_CB_SIL=1 (off by default): repairs a game's checkerboard shadows at the edges of objects (Pssr::kPackCbSil).
-bool PssrCbSilWanted() {
-	return g_switches.pssr.repair_shadows;
-}
-// KYTY_PSSR_TONEMAP_BRIDGE=1 (off by default): DLSS gets compressed display colours instead of linear HDR ones (Pssr::kPackTonemap). Thin
-// bright edges, a wire against the sky, otherwise leave white specks.
-bool PssrTonemapBridgeWanted() {
-	return g_switches.pssr.tonemap;
 }
 // KYTY_PSSR_FG_LIVE_FOV (on unless it is set to something else than 1): FSR 3's frame generation gets the field of view of the scene, where
 // a pass of the game shows it (Pssr::SceneProjection), instead of the profile's stand-in.
@@ -2441,8 +2346,8 @@ void WatchPssrFrameRate() {
 Pssr::Reason PssrClosed(uint32_t render_h) {
 	const auto run = g_session.Now();
 	if (run.failed != Upscale::FailedAt::None || Upscale::StopAhead(run)) return Pssr::Reason::Unavailable;
-	if (!Upscale::MayStart(run) || !RoomGuardOn()) return Pssr::Reason::None; // (it starts only with room for it)
-	const auto up   = static_cast<UpscalerKind>(g_upscaler.load());
+	if (!Upscale::MayStart(run) || !g_switches.helper.room_guard) return Pssr::Reason::None; // (it starts only with room for it)
+	const auto up   = g_choices.Now().upscaler;
 	const long need = NeedMiB(up, static_cast<int>(render_h), Control::TargetLines(g_choices.Now()));
 	return Memory::Judge(Memory::ReadSystemMemory(true), need, 0) == Memory::Room::Fits ? Pssr::Reason::None : Pssr::Reason::Memory;
 }
@@ -2450,16 +2355,16 @@ Pssr::Reason PssrClosed(uint32_t render_h) {
 Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, Boundary* out) {
 	using Pssr::Reason;
 	if (GetMode() != Mode::Hlx) return Reason::Own;
-	if (g_framegen.load() != static_cast<int>(FrameGenMode::Off) && !PssrFrameGen()) return Reason::Settings;
+	if (g_choices.Now().framegen != FrameGenMode::Off && !PssrFrameGen()) return Reason::Settings;
 	g_pssr_reverse_depth.store((p.r.flags & Pssr::Packet::kReverseDepth) != 0, std::memory_order_relaxed);
 	if (const Reason closed = PssrClosed(p.r.height); closed != Reason::None) return closed;
 
-	const bool dlss     = g_upscaler.load() == static_cast<int>(UpscalerKind::HlxDlss);
-	const bool compress = PssrTonemapBridgeWanted() && dlss && Pssr::HasExposureImage(p.r);
+	const bool dlss     = g_choices.Now().upscaler == UpscalerKind::HlxDlss;
+	const bool compress = g_switches.pssr.tonemap && dlss && Pssr::HasExposureImage(p.r);
 	const auto s        = std::make_shared<Snapshot>(Pssr::FrameOf(p.r, p.e, {.id = id, .number = p.number, .packet = packet, .compress = compress,
-	                                                                          .shadow_repair = PssrCbSilWanted(), .near_plane = Prof().taa_near,
+	                                                                          .shadow_repair = g_switches.pssr.repair_shadows, .near_plane = Prof().taa_near,
 	                                                                          .far_plane = Prof().taa_far, .fov_y = Prof().taa_fov}));
-	g_pssr.NoteColourWay(p, *s, PssrTonemapBridgeWanted() && !compress ? (dlss ? "exposure" : "upscaler") : nullptr);
+	g_pssr.NoteColourWay(p, *s, g_switches.pssr.tonemap && !compress ? (dlss ? "exposure" : "upscaler") : nullptr);
 	const auto step = g_pssr.Follow(p, MonoSec());
 	s->n.reset      = step.reset ? 1 : 0;
 	s->n.frame_ms   = step.frame_ms;
@@ -2536,7 +2441,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 	if (plain) {
 		const auto        colour = Pssr::Tex(p.r.input), output = Pssr::Tex(p.r.output);
 		const FrameTables at {g_control, 0, compute_ring};
-		EmitPlainScale(out->before, at, *plain, colour, {p.r.width, p.r.height}, output, {output.Width5() + 1u, output.Height5() + 1u});
+		EmitPlainScale(out->before, at, *plain, colour, {p.r.width, p.r.height}, output, Gpu::SizeOf(output));
 	}
 	const Outcome outcome = reason == Reason::None ? Outcome::Upscaled : plain ? Outcome::Plain : Outcome::None;
 	g_pssr.Done(p, outcome, reason, mode, MonoSec());
@@ -2576,9 +2481,9 @@ bool LastPassArmed() {
 }
 // The frame whose TAA was handed on, now with its scene. Nothing: this draw shows the game's own.
 std::shared_ptr<Snapshot> TakeLastPass(uint64_t packet, uint64_t ps, const Composite::DrawInputs& draw, Boundary* out) {
-	const bool strict = Ppsa38500TemporalWanted();
+	const bool strict = TemporalInputsHere() != nullptr;
 	std::lock_guard lock(g_mutex);
-	const auto      frame = g_handover.Take({.packet = packet, .shader = ps, .scene = draw.scene, .scene_at = draw.scene_at, .level = g_level.load(), .strict = strict,
+	const auto      frame = g_handover.Take({.packet = packet, .shader = ps, .scene = draw.scene, .scene_at = draw.scene_at, .level = g_choices.Now().level, .strict = strict,
 	                                         .display_scene = CompositeLdr(), .upscaler_flags = g_layout_flags.load(std::memory_order_acquire)},
 	                                        RunsImages(), MonoSec());
 	if (!frame) return nullptr;
@@ -2605,8 +2510,8 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 	if (static FirstFew tell {2}; g_layout_hdr.load() >= 0 && g_layout_hdr.load() != static_cast<int>(pass) && tell()) {
 		LogJson("{\"event\":\"composite_variant_changed\",\"pass\":\"%s\"}", LastPassName(pass)); // (the upscaler was made for the other one's colours)
 	}
-	const auto level = LevelSize(g_level.load());
-	const auto draw  = g_last_pass_reader.Read(ud, ud_have, P, {CompositeSceneFormat(), {level.first, level.second}}, LastPassArmed(), MonoSec());
+	const auto level = Titles::LevelSize(g_choices.Now().level);
+	const auto draw  = g_last_pass_reader.Read(ud, ud_have, P, {CompositeSceneFormat(), level}, LastPassArmed(), MonoSec());
 	if (!draw) return false;
 	if (draw->reused) TheTaa().CompositeReused();
 	const auto s = TakeLastPass(packet, ps, *draw, out);
@@ -2644,10 +2549,10 @@ bool CompositeDrawCount(uint32_t count) {
 }
 
 FrameGenMode FrameGen() {
-	return static_cast<FrameGenMode>(g_framegen.load());
+	return g_choices.Now().framegen;
 }
 bool FgHasHudless() {
-	return Prof().taa_hl_hash != 0;
+	return Hud::HasWay(Prof());
 }
 uint32_t FgDepthFlags() {
 	uint32_t   flags      = 0;
