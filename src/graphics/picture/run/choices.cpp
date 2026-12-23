@@ -72,6 +72,9 @@ bool Choices::Offered() {
 bool Choices::FullFilesMissing() const {
 	return full_files_missing_.Get([this] { return Upscale::NetworkMissing(title_.Switches().helper.paths, Upscale::Network::Fsr4Full); });
 }
+bool Choices::DlssFilesMissing() const {
+	return dlss_files_missing_.Get([this] { return Upscale::NetworkMissing(title_.Switches().helper.paths, Upscale::Network::Dlss); });
+}
 
 void Choices::RenderAt(int level) {
 	Change([&](Control::Choices& c) {

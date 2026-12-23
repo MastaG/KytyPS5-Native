@@ -26,7 +26,6 @@
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/gameRun.h"
 #include "graphics/picture/titles/renderSize.h"
-#include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/sharedImages.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/window/makoVariant.h"
@@ -256,7 +255,7 @@ bool PssrRoute() { return g_run.title.PssrRoute(); }
 Settings CurrentSettings() { return g_run.choices.Now(); }
 void ApplySettings(const Settings& s) { g_run.changes.Apply(s); }
 bool UpscalerAvailable(UpscalerKind u) { return g_run.changes.Available(u); }
-bool HlxDlssBuilt() { return !Upscale::NetworkMissing(g_run.title.Switches().helper.paths, Upscale::Network::Dlss); }
+bool HlxDlssBuilt() { return !g_run.choices.DlssFilesMissing(); }
 bool FullAskedMissing() { return g_run.choices.FullMissing(); }
 int PresetLevel(Preset p) { return g_run.choices.LevelOf(p); }
 namespace {

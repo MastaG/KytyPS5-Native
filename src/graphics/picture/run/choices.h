@@ -38,7 +38,9 @@ public:
 	Control::AutomaticStart&  Automatic() { return automatic_; }
 	[[nodiscard]] bool        FullMissing() const { return full_missing_.load(); } // HLX FSR 4 Full was asked for at the start, its DLL is missing: Lite runs
 	void                      ForgetFullMissing() { full_missing_ = false; }
-	[[nodiscard]] bool        FullFilesMissing() const; // looked for once a run: the run script unpacks before the game
+	// The files of HLX FSR 4 Full and of HLX DLSS. Looked for once a run: the run script unpacks before the game.
+	[[nodiscard]] bool        FullFilesMissing() const;
+	[[nodiscard]] bool        DlssFilesMissing() const;
 
 	// ---- Changes ----
 	template <class F>
@@ -73,7 +75,7 @@ private:
 	std::atomic<bool>        full_missing_ {false};
 	std::atomic<uint32_t>    output_ {0}; // (w << 16) | h
 	Late<Control::Start>     start_;
-	mutable Late<const bool> full_files_missing_;
+	mutable Late<const bool> full_files_missing_, dlss_files_missing_;
 };
 
 } // namespace Picture::Run

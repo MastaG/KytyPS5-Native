@@ -43,7 +43,7 @@ Control::UpscalerFacts Notices::Facts() {
 	Control::UpscalerFacts f;
 	f.upscaler     = up;
 	f.full_missing = choices_.FullMissing();
-	f.not_built    = up == UpscalerKind::HlxDlss && Upscale::NetworkMissing(paths, Upscale::Network::Dlss);
+	f.not_built    = up == UpscalerKind::HlxDlss && choices_.DlssFilesMissing();
 	f.frame_failed = run.failed == Upscale::FailedAt::Frame;
 	f.start_failed = run.failed == Upscale::FailedAt::Start;
 	f.no_memory    = run.no_room;
