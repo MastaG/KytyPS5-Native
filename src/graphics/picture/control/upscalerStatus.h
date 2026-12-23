@@ -47,6 +47,7 @@ struct UpscalerFacts {
 	bool frame_failed   = false;
 	bool start_failed   = false;
 	bool no_memory      = false; // what failed did so for memory
+	bool waits_for_room = false; // and it starts again by itself when there is enough (Upscale::Phase::Waiting)
 	bool gpu_stuck      = false; // no upscaler can start any more before the game is started again (upscale/session.h, GpuStuckTwice)
 	bool files_missing  = false;
 	bool runs           = false;

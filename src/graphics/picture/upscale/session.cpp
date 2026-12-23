@@ -31,6 +31,9 @@ const char* RunsName(uint32_t runs) {
 double Ms(double from, double to) {
 	return (to - from) * 1e3;
 }
+long CameBack(const Memory::SystemMemory& before, const Memory::SystemMemory& after) { // MiB, with what had been swapped out
+	return after.available - before.available + std::max(0L, after.swap_free - before.swap_free);
+}
 } // namespace
 
 // ---- What it is doing ----
@@ -68,6 +71,10 @@ bool Session::GiveWay(uint32_t run) {
 	return true;
 }
 
+bool Session::RoomAgain(uint32_t run) {
+	return Tell(Event::RoomAgain, Kind::Game, run) != Act::Ignore;
+}
+
 void Session::NewAttempt() {
 	(void)Tell(Event::NewAttempt);
 }
@@ -81,8 +88,8 @@ void Session::FrameOk() {
 }
 
 void Session::FrameFailed(bool no_room) {
-	(void)Tell(Event::FrameFailed);
-	if (no_room) RefuseForMemory();
+	const bool ends_it = Tell(Event::FrameFailed) == Act::CloseAdmission; // (not one more of a run that is over)
+	if (no_room || (ends_it && ShortLately())) RefuseForMemory();
 	served_.store(0);
 }
 
@@ -111,6 +118,7 @@ struct Session::Attempt {
 	int64_t   helper_start = 0; // time() just before; 0: not started here
 	HelperEnd end;              // when the helper has ended before it took the connection
 	int       ends_ms = 0;      // what a server that took the connection gets to end by itself
+	bool      reached = false;  // there was a server, or a helper that has ended before
 
 	void Failed(const char* why, int err) const {
 		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"%s\",\"errno\":%d,\"exited\":%d,\"exit_code\":%d,\"signal\":%d,\"ms\":%.0f}", why, err,
@@ -129,6 +137,7 @@ std::optional<SharedImages::Textures> Session::Connect(const StartPlan& plan) {
 
 std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan, Attempt& a) {
 	OwnedFd socket = Reach(a);
+	a.reached      = socket || a.end.known;
 	if (!socket) return std::nullopt;
 	link_                 = std::make_unique<HelperLink>(std::move(socket), a.kind);
 	const uint32_t   flags = plan.create_flags();
@@ -208,6 +217,7 @@ OwnedFd Session::Reach(Attempt& a) {
 
 // Leaves nothing of a start that failed; of the images there is nothing (SharedImages::Import, or TryConnect).
 void Session::Abandon(const Attempt& a) {
+	if (a.reached && ShortLately()) RefuseForMemory(); // (what is missing or cannot be started has nothing to do with memory)
 	link_.reset();
 	built_for_.store(0);
 	if (Of(a.kind).server == Server::Here) (void)parts_.fsr31_join(kEndSec);
@@ -266,6 +276,7 @@ void Session::Build(const FrameNumbers& numbers) {
 	int        ends_ms = 0; // (a stop gives it as long as it can take)
 	const bool done    = TryOut(numbers, trial_ms_, "hlx_build_failed", &ends_ms);
 	if (done) parts_.network_new();
+	if (!done && ShortLately()) RefuseForMemory();
 	at_work_.store(false, std::memory_order_release); // (before the word that lets the worker, and the frames, go on)
 	(void)Tell(done ? Event::BuildDone : Event::BuildFailed);
 }
@@ -279,7 +290,7 @@ void Session::StopWhenDrained(const std::function<ImageUse()>& use) {
 	if (Now().no_room && !server_gone_) {
 		// A server that has not answered the last frame answers none of the others. Without the connection each of them fails at once, and its gate opens: the
 		// GPU's work does not stand behind gates while the server is made to end.
-		if (ServedInARow() == 0) link_.reset();
+		if (ServedInARow() == 0) CloseServer();
 		if (now != ImageUse::Frames && (link_ == nullptr || MonoSec() - LastUse() >= kHalfInSec)) EndServer();
 	}
 	if (now == ImageUse::Frames || now == ImageUse::Read || MonoSec() - LastUse() < (parts_.images.ProvesUse() ? kHalfInSec : kIdleSec)) return;
@@ -287,22 +298,29 @@ void Session::StopWhenDrained(const std::function<ImageUse()>& use) {
 	Stop(now == ImageUse::Unknown);
 }
 
+void Session::CloseServer() { // (Kyty's own ends on it, and a helper begins to)
+	if (!before_its_end_) before_its_end_ = Memory::ReadSystemMemory(false);
+	link_.reset();
+}
+
 // The largest part of an upscaler's memory is its server's own, and it is wanted now. To end in order a helper would first have to read back what the kernel has
 // taken from it, and every page of that is missing elsewhere; killed, it gives all back at once. Its network is built by now (TryOut says why that matters).
 void Session::EndServer() {
-	const long   before = Memory::AvailableMiB();
-	const double began  = MonoSec();
-	link_.reset(); // (Kyty's own server ends on it)
+	CloseServer();
+	const double began = MonoSec();
 	(void)parts_.fsr31_join(kEndSec);
 	NoteEnd(StopHelper(&child_, 0), true);
-	server_gone_ = true;
-	LogJson("{\"event\":\"hlx_server_gone\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before,
-	        Memory::AvailableMiB());
+	const auto after = Memory::ReadSystemMemory(false);
+	server_gone_     = true;
+	server_gave_     = CameBack(*before_its_end_, after);
+	LogJson("{\"event\":\"hlx_server_gone\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()),
+	        before_its_end_->available, after.available);
 }
 
 void Session::Stop(bool keep_images) {
 	const auto before = Memory::ReadSystemMemory(false);
-	bool       whole  = link_ != nullptr && ServedInARow() != 0; // (else its server has gone already, or was not whole)
+	const bool first  = std::exchange(server_gone_, false);
+	bool       whole  = first || (link_ != nullptr && ServedInARow() != 0); // (else its server has gone already, or was not whole)
 	link_.reset(); // (the server ends on it)
 	built_for_.store(0);
 	if (keep_images) {
@@ -318,9 +336,9 @@ void Session::Stop(bool keep_images) {
 	NoteEnd(StopHelper(&child_, static_cast<int>(kEndSec * 1e3)), Now().failed != FailedAt::None);
 	if (const std::string socket = std::exchange(child_socket_, {}); !socket.empty()) AwaitHelperGone(socket, began + kEndSec);
 	const auto after = Memory::ReadSystemMemory(false);
-	if (whole) parts_.memory_back(after.available - before.available + std::max(0L, after.swap_free - before.swap_free));
+	if (whole) parts_.memory_back(CameBack(before, after) + (first ? server_gave_ : 0), first);
 	parts_.tier.Stopped();
-	server_gone_ = false;
+	before_its_end_.reset();
 	served_.store(0);
 	(void)Tell(Event::StopDone);
 	LogJson("{\"event\":\"hlx_stopped\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before.available,

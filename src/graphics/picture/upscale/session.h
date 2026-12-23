@@ -10,6 +10,7 @@
 
 #include "common/childLauncher.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/helperProcess.h"
@@ -52,8 +53,9 @@ public:
 		std::function<void()> network_new;
 		// The shared images of the run are no longer there.
 		std::function<void()> images_gone;
-		// A run that has served frames has ended whole: this much came back by that, what of its server had been swapped out included.
-		std::function<void(long mib)> memory_back;
+		// A run has ended whole, one that has served frames or one that was ended for lack of memory: this much came back by that, what of its server had been
+		// swapped out included. `short_of_memory`: the latter; the game may have taken some of it in the same moment.
+		std::function<void(long mib, bool short_of_memory)> memory_back;
 		// There is something to stop: the frame worker, which does it, must run.
 		std::function<void()> wake_worker;
 	};
@@ -92,6 +94,11 @@ public:
 	// The system has too little memory left for `run` (Machine::generation): it is over, and its server goes at once, before the images. False: that run is over
 	// already, or has not begun.
 	bool GiveWay(uint32_t run);
+	// The system has less than the margin at this moment (Memory::Pressure::BelowMargin). What fails within a second of it fails for lack of memory: a server that
+	// has just died has given its memory back already, so what there is then says nothing.
+	void NoteShort() { short_at_.store(MonoSec()); }
+	// There is room again for what `run` has lost, or was refused: a frame may start the next one. False: that is over, by another choice.
+	bool RoomAgain(uint32_t run);
 	// The player has made another choice, and it is stored: a failure of the former one no longer counts.
 	void NewAttempt();
 	// GPU work of this moment uses the shared images. A stop waits for a while from the last such moment.
@@ -118,7 +125,7 @@ public:
 	[[nodiscard]] int         OutputFile() const { return parts_.images.OutputFile(); }
 	void                      FrameOk();
 	// No frame is let in any more, and the server goes. During a stop: that goes on. `no_room`: it was for lack of memory.
-	void                      FrameFailed(bool no_room = false);
+	void                      FrameFailed(bool no_room = false); // (or so NoteShort says)
 	// Between two frames: stops what is to be stopped, once `use` says that no frame uses the images, and the last use is a while ago: a second, or, where the
 	// images wait for proof themselves, long enough for a frame whose first passes were left out to come whole. `use` is asked after admission has been closed; it
 	// takes the lock under which a frame is let in and registered, so that it sees every one. With Unknown the server goes all the same, and the images stay.
@@ -135,10 +142,14 @@ private:
 	void                                  Build(const FrameNumbers& numbers);
 	OwnedFd                               Reach(Attempt& a);
 	void                                  Abandon(const Attempt& a);
+	void                                  CloseServer();
 	void                                  EndServer();
 	void                                  Stop(bool keep_images);
 	void                                  NoteEnd(const HelperEnd& end, bool failed);
+	[[nodiscard]] bool                    ShortLately() const { return MonoSec() - short_at_.load() <= kShortSec; }
 	Act                                   Tell(Event event, Kind kind = Kind::Game, std::optional<uint32_t> run = std::nullopt); // the present run
+
+	static constexpr double kShortSec = 1.0; // the longest wait for a frame, 0.5 s, and from one look at the memory to the next, 0.25 s
 
 	const Parts      parts_;
 	const Pipelining pipelining_;
@@ -156,10 +167,13 @@ private:
 
 	std::atomic<uint32_t> served_ {0};
 	std::atomic<double>   last_use_ {0.0};
+	std::atomic<double>   short_at_ {-1e9}; // MonoSec()
 
 	// The start's thread has these while Starting, the worker from then on, but for link_ while at_work_.
 	std::unique_ptr<HelperLink>  link_;
 	bool                         server_gone_ = false; // before the images, for lack of memory
+	std::optional<Memory::SystemMemory> before_its_end_; // what there was when the server was told to go so
+	long                         server_gave_ = 0;       // MiB, by its end
 	Common::ChildLauncher::Child child_; // the helper, when this Kyty started it
 	std::string                  child_socket_; // and where it listens; empty: none was started since the last stop
 };

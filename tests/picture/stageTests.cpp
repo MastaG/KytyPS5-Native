@@ -45,6 +45,24 @@ PICTURE_TEST(StageRefusedOnTheBoard) { // PPSA21564, 2026-12-23: 200 MiB were av
 	CHECK(w.Is(State::Running) && w.starts == 1 && w.told.empty() && w.notices == 1);
 }
 
+// The upscaler has lost its memory and is back within seconds: frame generation does not begin before it. One that runs goes on until the start is ahead.
+PICTURE_TEST(StageLetsTheUpscalerBackFirst) {
+	World w;
+	w.facts.upscaler_soon = true;
+	w.Choose(kFsr3);
+	w.Look(20 * kLooksASecond);
+	CHECK(w.Is(State::Waiting, Why::Upscaler) && w.starts == 0 && w.kfd.created == 0);
+	w.facts.upscaler_soon = false;
+	w.Look(6 * kLooksASecond);
+	CHECK(w.Is(State::Running) && w.starts == 1);
+	w.facts.upscaler_soon = true;
+	w.Look(20);
+	CHECK(w.Is(State::Running) && w.starts == 1);
+	w.facts.upscaler_ahead = true;
+	w.Look();
+	CHECK(w.Is(State::Paused, Why::Upscaler));
+}
+
 PICTURE_TEST(StageWaitsForAFrame) { // no memory is taken before a frame of the game's could use it
 	World w;
 	w.Choose(kFsr3);

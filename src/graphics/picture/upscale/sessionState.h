@@ -16,6 +16,7 @@ enum class Phase : uint8_t {
 	Draining, // a stop is wanted: no frame is let in any more, those let in are still served, well or not
 	Stopping, // nobody reads the shared images any more: the process goes, and the memory with it
 	Failed,   // the start or a frame failed: no new start before the player makes another choice
+	Waiting,  // the same for lack of memory: a new start when there is room again, or when the player makes another choice
 };
 enum class FailedAt : uint8_t { None, Start, Frame /* or in play without one: GiveWay */ };
 
@@ -33,6 +34,7 @@ enum class Event : uint8_t {
 	BuildFailed,
 	GiveWay, // the system has too little memory left for it
 	NoRoom,  // what fails, or has just failed, does so for lack of memory
+	RoomAgain, // there is room again for the run that has failed so (memory/returnRule.h)
 	Drained, // no frame is owed and nobody reads the shared images
 	StopDone,
 };
@@ -42,7 +44,7 @@ struct Machine {
 	uint32_t generation = 0; // counts the starts: what a former run still reports is told apart by it
 	Kind     kind       = Kind::Game; // what the run (the last one, when none runs) was started for
 	bool     stop_asked = false; // during Starting and Building only: they are not interrupted, their end is a stop
-	// Failed: what failed. Draining and Stopping: whether a failure was why they began, and so whether they end in Failed or in Off.
+	// Failed and Waiting: what failed. Draining and Stopping: whether a failure was why they began, and so whether they end in one of the two or in Off.
 	FailedAt    failed  = FailedAt::None;
 	bool        no_room = false; // for lack of memory. Only while CountsForTheChoice
 	friend bool operator==(const Machine&, const Machine&) = default;
@@ -65,7 +67,7 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 // What `e` does to `m`. `generation`: the run a working thread reports about. `asked`: with StartAsked, what to start.
 [[nodiscard]] inline Act Step(Machine& m, Event e, uint32_t generation = 0, Kind asked = Kind::Game) {
 	const auto end = [&m](FailedAt failed) {
-		m.phase      = failed == FailedAt::None ? Phase::Off : Phase::Failed;
+		m.phase      = failed == FailedAt::None ? Phase::Off : m.no_room ? Phase::Waiting : Phase::Failed;
 		m.failed     = failed;
 		m.stop_asked = false;
 		return Act::None;
@@ -95,7 +97,7 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 			if (m.failed == FailedAt::None) return Act::Ignore; // (a start that no stop was asked for is the new choice's own)
 			m.failed  = FailedAt::None;
 			m.no_room = false;
-			if (m.phase == Phase::Failed) m.phase = Phase::Off;
+			if (m.phase == Phase::Failed || m.phase == Phase::Waiting) m.phase = Phase::Off;
 			return Act::None;
 		case Event::BuildAsked:
 			if (m.phase != Phase::Running) return Act::Ignore;
@@ -131,6 +133,13 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 		case Event::NoRoom:
 			if (!CountsForTheChoice(m)) return Act::Ignore;
 			m.no_room = true;
+			if (m.phase == Phase::Failed) m.phase = Phase::Waiting;
+			return Act::None;
+		case Event::RoomAgain:
+			if (m.phase != Phase::Waiting) return Act::Ignore;
+			m.phase   = Phase::Off;
+			m.failed  = FailedAt::None;
+			m.no_room = false;
 			return Act::None;
 		case Event::Drained:
 			if (m.phase != Phase::Draining) return Act::Unexpected;
@@ -144,7 +153,6 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 }
 
 // `wanted`: the player has chosen an upscaler of Kyty's, not the game's own.
-
 constexpr bool MayStart(const Machine& m) {
 	return m.phase == Phase::Off;
 }
@@ -158,9 +166,10 @@ constexpr bool StopAhead(const Machine& m) {
 }
 // Whether a change of the choice, or of a size the images were laid out for, needs a stop: something runs, or is starting, for the old one.
 constexpr bool StopNeeded(const Machine& m, bool changed) {
-	return changed && m.phase != Phase::Off && m.phase != Phase::Failed;
+	return changed && m.phase != Phase::Off && m.phase != Phase::Failed && m.phase != Phase::Waiting;
 }
-// Whether a start (or a restart) is ahead or under way, so that frame generation leaves it its memory: until it runs, for then it has all it takes.
+// Whether a start (or a restart) is ahead or under way, so that frame generation leaves it its memory: until it runs, for then it has all it takes. Not of one
+// that waits for room (memory/order.h).
 constexpr bool Busy(const Machine& m, bool wanted) {
 	return wanted && m.failed == FailedAt::None && m.phase != Phase::Running && m.phase != Phase::Building;
 }

@@ -482,7 +482,7 @@ bool Frames::UpscalerAhead() {
 }
 
 FrameGen::Stage::Facts Frames::StageFacts() {
-	return {.upscaler_ahead = UpscalerAhead(), .measuring = title_.Calibrating(), .unusable = !title_.PssrSession() && InputUnusable()};
+	return {.upscaler_ahead = UpscalerAhead(), .upscaler_soon = upscaler_.ComesSoon(), .measuring = title_.Calibrating(), .unusable = !title_.PssrSession() && InputUnusable()};
 }
 
 } // namespace Picture::Run

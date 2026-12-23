@@ -77,6 +77,16 @@ PICTURE_TEST(RunIsMeasuredAtItsEnd) {
 	};
 	CHECK(ends(false, true, ImageUse::None) == 1);
 	CHECK(ends(false, false, ImageUse::None) == 0 && ends(true, true, ImageUse::None) == 0 && ends(false, true, ImageUse::Unknown) == 0);
+	for (const bool late: {false, true}) { // for lack of memory its server goes first: the two parts are counted together, and said to be of such an end
+		FakeSession f;
+		CHECK(f.Start());
+		g_short = 0;
+		if (!late) f.session.FrameOk(); // (one that is late has served none in a row)
+		CHECK(f.session.GiveWay(f.session.Now().generation));
+		g_now += 2;
+		f.session.StopWhenDrained(kNothingOwed);
+		CHECK(f.session.Now().phase == Phase::Waiting && std::exchange(g_measured, 0) == 1 && g_short == 1);
+	}
 }
 
 // Where the use of the images is proven a stop does not wait a second for it: only for a frame that is half in. It leaves the images to the GPU's last reader. They
@@ -128,12 +138,12 @@ PICTURE_TEST(RunFailsToStart) {
 	CHECK(!f.session.Now().no_room); // (a refusal alone says nothing of memory)
 	CHECK(!f.session.Start(Always(Kind::Fsr3), [] { return true; })); // the same choice is not tried again
 	f.session.RefuseForMemory();
-	CHECK(f.session.Now().no_room);
+	CHECK(f.session.Now().no_room && Is(f.session, Phase::Waiting, FailedAt::Start));
 	f.session.NewAttempt();
 	CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room);
 
 	refuses.status = Wire::kStatusNoRoom; // Kyty's own server: it had too little memory
-	CHECK(!f.Start(refuses) && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room && Why() == "layout_status");
+	CHECK(!f.Start(refuses) && Is(f.session, Phase::Waiting, FailedAt::Start) && f.session.Now().no_room && Why() == "layout_status");
 	f.session.NewAttempt();
 
 	f.RefusesImages() = true;
@@ -159,7 +169,7 @@ PICTURE_TEST(RunTriesFirst) {
 	for (const int32_t status: {int32_t {Wire::kStatusFailed}, int32_t {Wire::kStatusNoRoom}}) {
 		Notes::The().Take();
 		f.trial_status = status;
-		CHECK(!f.Start() && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Link() == nullptr);
+		CHECK(!f.Start() && Is(f.session, status == Wire::kStatusNoRoom ? Phase::Waiting : Phase::Failed, FailedAt::Start) && f.session.Link() == nullptr);
 		CHECK(Notes::The().Take() == "hlx_connected, hlx_start_failed, unmap 6, join" && Why() == "trial_status"); // nothing is left of it
 		CHECK(f.session.Now().no_room == (status == Wire::kStatusNoRoom));
 		f.session.NewAttempt();
@@ -265,7 +275,7 @@ PICTURE_TEST(RunFormerStartHasNoRoom) {
 	begin(true);
 	CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room);
 	begin(false);
-	CHECK(Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room);
+	CHECK(Is(f.session, Phase::Waiting, FailedAt::Start) && f.session.Now().no_room);
 	f.session.NewAttempt();
 	CHECK(!f.session.Now().no_room);
 }
@@ -284,7 +294,62 @@ PICTURE_TEST(RunNewStartHasNoRoom) {
 	f.session.NewAttempt();
 	go = true;
 	CHECK(Soon([&] { return f.session.Now().phase != Phase::Starting; }));
-	CHECK(Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room);
+	CHECK(Is(f.session, Phase::Waiting, FailedAt::Start) && f.session.Now().no_room);
+}
+
+// The system has less than the margin left when a frame fails: the run has failed for that, whatever its server says, and its server goes before the images. A
+// server that is gone by then has given its memory back, so a look of the last second counts. The next start waits for room.
+PICTURE_TEST(RunFailsWhileMemoryIsShort) {
+	struct Case {
+		double short_for;  // s since the last look that found too little; < 0: none did
+		bool   for_memory;
+	};
+	for (const Case& c: {Case {0, true}, {1.0, true}, {1.1, false}, {-1, false}}) {
+		FakeSession f;
+		CHECK(f.Start());
+		g_measured = g_short = 0;
+		f.session.FrameOk();
+		if (c.short_for >= 0) f.session.NoteShort();
+		g_now += std::max(0.0, c.short_for);
+		f.session.FrameFailed();
+		const uint32_t run = f.session.Now().generation;
+		CHECK(Is(f.session, Phase::Draining, FailedAt::Frame) && f.session.Now().no_room == c.for_memory && !f.session.RoomAgain(run));
+		Notes::The().Take();
+		f.session.StopWhenDrained(kNothingOwed);
+		CHECK((Notes::The().Count("hlx_server_gone") == 1) == c.for_memory);
+		g_now += 2;
+		f.session.StopWhenDrained(kNothingOwed);
+		CHECK(Is(f.session, c.for_memory ? Phase::Waiting : Phase::Failed, FailedAt::Frame));
+		CHECK(g_measured == (c.for_memory ? 1 : 0) && g_short == g_measured); // what it took is known for the next start
+		CHECK(!f.session.Start(Always(Kind::Fsr3), [] { return true; }) && !f.session.RoomAgain(run + 1));
+		CHECK(f.session.RoomAgain(run) == c.for_memory);
+		if (c.for_memory) CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room && f.Start());
+	}
+	FakeSession f; // one that had failed before memory ran short: a later frame of it changes nothing of that
+	CHECK(f.Start());
+	f.session.FrameFailed();
+	f.session.NoteShort();
+	f.session.FrameFailed();
+	CHECK(!f.session.Now().no_room);
+	g_now += 2;
+	f.session.StopWhenDrained(kNothingOwed);
+	CHECK(Is(f.session, Phase::Failed, FailedAt::Frame));
+}
+
+// The same for a start that a server has begun. What cannot be started at all has nothing to do with memory.
+PICTURE_TEST(RunStartFailsWhileMemoryIsShort) {
+	FakeSession f;
+	f.trial_status = Wire::kStatusFailed;
+	f.session.NoteShort();
+	CHECK(!f.Start() && Is(f.session, Phase::Waiting, FailedAt::Start));
+	f.session.NewAttempt();
+	auto refuses   = FakeServer::Accepts();
+	refuses.status = Wire::kStatusFailed;
+	CHECK(!f.Start(refuses) && Is(f.session, Phase::Waiting, FailedAt::Start));
+	f.session.NewAttempt();
+	g_kytys_end.Reset(); // no server at all
+	CHECK(f.session.Start(Always(Kind::Fsr3), [&] { return f.Connect(); }) && Soon([&] { return f.session.Now().phase == Phase::Failed; }));
+	CHECK(!f.session.Now().no_room);
 }
 
 // Another choice is stored just as the start of the former one begins. Whoever stored it saw nothing to stop: Start does.
@@ -522,6 +587,7 @@ PICTURE_TEST(RunHelperEndsAtAFrame) {
         f.session.FrameFailed();
         if (other_choice) f.session.NewAttempt();
         StopNow(f);
+        if (!other_choice) CHECK(f.session.Now().phase == (f.session.Now().no_room ? Phase::Waiting : Phase::Failed));
         const std::string notes = Notes::The().Take();
         no_room                 = f.session.Now().no_room;
         f.session.NewAttempt();
@@ -548,7 +614,7 @@ PICTURE_TEST(RunHelperEndsAtOnce) {
 PICTURE_TEST(RunHelperEndsAtTheLayout) {
 	const HelperHome home;
 	FakeSession      f(home.paths);
-	CHECK(!StartHelperThat(f, "killed at the layout") && Is(f.session, Phase::Failed, FailedAt::Start));
+	CHECK(!StartHelperThat(f, "killed at the layout") && Is(f.session, Phase::Waiting, FailedAt::Start));
 	CHECK(f.session.Now().no_room && Notes::The().Take() == "hlx_spawn, hlx_start_failed, hlx_ended, hlx_killed");
 	f.session.NewAttempt();
 	CHECK(!StartHelperThat(f, "exits at the layout") && !f.session.Now().no_room && Notes::The().Take() == "hlx_spawn, hlx_start_failed, hlx_ended");
@@ -561,7 +627,7 @@ PICTURE_TEST(RunHelperEndsAtTheLayout) {
 PICTURE_TEST(RunHelperEndsAtTheTrial) {
 	const HelperHome home;
 	FakeSession      f(home.paths);
-	CHECK(!StartHelperThat(f, "killed at the trial") && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room);
+	CHECK(!StartHelperThat(f, "killed at the trial") && Is(f.session, Phase::Waiting, FailedAt::Start) && f.session.Now().no_room);
 	CHECK(Notes::The().Take() == "hlx_spawn, hlx_connected, hlx_start_failed, unmap 6, hlx_ended, hlx_killed");
 	CHECK(g_line_of["hlx_start_failed"].find("\"why\":\"trial_closed\"") != std::string::npos);
 }
@@ -597,7 +663,7 @@ PICTURE_TEST(RunHelperGivesWay) {
 	CHECK(took >= 0 && took < 1 && Notes::The().Count("hlx_server_gone") == 1 && Notes::The().Count("unmap 6") == 0 && Is(f.session, Phase::Draining, FailedAt::Frame));
 	CHECK(Notes::The().Count("hlx_ended") == 0); // (killed by Kyty, not found dead)
 	StopNow(f);
-	CHECK(Is(f.session, Phase::Failed, FailedAt::Frame) && f.session.Now().no_room && Notes::The().Count("unmap 6") == 1);
+	CHECK(Is(f.session, Phase::Waiting, FailedAt::Frame) && f.session.Now().no_room && Notes::The().Count("unmap 6") == 1);
 	f.session.NewAttempt();
 	CHECK(gives_way("does not end", true) >= 0); // the next one as well
 	StopNow(f);
@@ -723,7 +789,16 @@ PICTURE_TEST(RunBuildEndsOtherwise) {
 		d.f.server->Done(0, Wire::kStatusNoRoom);
 		CHECK(Soon([&] { return Is(d.f.session, Phase::Draining, FailedAt::Frame); }) && Notes::The().Count("hlx_build_failed") == 1);
 		const auto m = ends(d);
-		CHECK(m.phase == Phase::Failed && m.no_room);
+		CHECK(m.phase == Phase::Waiting && m.no_room);
+	}
+	{
+		Dlss d; // (another reason, or none, while memory is short)
+		d.f.session.AskBuild(At(1600, 900));
+		d.Turn();
+		(void)d.f.server->Take<Wire::WireFrame>(nullptr, 0);
+		d.f.session.NoteShort();
+		d.f.server->Done(0, Wire::kStatusFailed);
+		CHECK(Soon([&] { return Is(d.f.session, Phase::Draining, FailedAt::Frame); }) && ends(d).phase == Phase::Waiting);
 	}
 	{
 		Dlss d;

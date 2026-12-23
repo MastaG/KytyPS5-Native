@@ -50,6 +50,7 @@ Control::UpscalerFacts Notices::Facts() {
 	f.frame_failed = run.failed == Upscale::FailedAt::Frame;
 	f.start_failed = run.failed == Upscale::FailedAt::Start;
 	f.no_memory    = run.no_room;
+	f.waits_for_room = run.phase == Upscale::Phase::Waiting && title_.Switches().helper.room_guard; // (without the guard nobody looks for room)
 	f.gpu_stuck    = upscaler_.Session().GpuStuckTwice();
 	f.files_missing = f.start_failed && Upscale::Of(up).server == Upscale::Server::Helper && !Upscale::HelperSetUp(paths);
 	f.runs         = Upscale::IsUp(run);

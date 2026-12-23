@@ -21,7 +21,9 @@ public:
 	// It is so now; the next answer needs a new row. Figures that are not known say nothing.
 	bool TooMuch(const SystemMemory& now);
 	void Reset() { short_ = gone_ = 0; }
-	static bool Short(const SystemMemory& now) { return now.available >= 0 && (now.available < kLowMiB || now.stall > kStall); }
+	static bool Short(const SystemMemory& now) { return BelowMargin(now.available) || (now.available >= 0 && now.stall > kStall); }
+	// Less is there than what a start leaves (memory/room.h): what fails now fails for that.
+	static constexpr bool BelowMargin(long available) { return available >= 0 && available < kLowMiB; }
 
 private:
 	int gone_checks_;
@@ -31,8 +33,11 @@ private:
 // The same for the upscaler, which goes second (memory/order.h): not while frame generation has memory, for that is asked the same question and goes. What is
 // left then is looked at anew. Should it stay for kForTheFirst all the same, with the system as short as before, the upscaler goes.
 //
-// It does not come back by itself, so it asks for more than one look at next to nothing, and a stall alone does not end it: that is an average of 10 s, which
-// stays high after a standstill when the memory is there again, and none above 3 was ever logged to set a mark by.
+// Its way back is a start of seconds, and the picture changes twice (memory/returnRule.h), so it asks for more than one look at next to nothing, and a stall alone
+// does not end it: that is an average of 10 s, which stays high after a standstill when the memory is there again, and none above 3 was ever logged to set a mark by.
+//
+// A frame that its server is late with ends it sooner, after 0.5 s (upscale/helperLink.h, kFrameMs). Whichever comes first, it is one end, for lack of memory
+// (upscale/session.h, NoteShort).
 class SecondPressure {
 public:
 	static constexpr int kForTheFirst = 20; // checks: 5 s

@@ -50,8 +50,10 @@ private:
 std::optional<UpscalerAnswer> Answer::Gone() const {
 	constexpr const char* kNoMemory = "there was not enough memory for it";
 	if (f_.not_built) return Instead("Kyty sets it up at the next game start (about 5 minutes, needs internet)", Lasts::Waits);
-	if (f_.frame_failed) return Instead(f_.no_memory ? kNoMemory : "it stopped by itself");
+	const bool waits = f_.waits_for_room && !(f_.start_failed && f_.files_missing); // (without them there is nothing to wait for)
 	if (f_.start_failed && f_.gpu_stuck) return Instead("an upscaler got stuck twice. Restart the game to use one again");
+	if ((f_.frame_failed || f_.start_failed) && waits) return Instead(kWaitsForMemory, Lasts::Waits);
+	if (f_.frame_failed) return Instead(f_.no_memory ? kNoMemory : "it stopped by itself");
 	if (f_.start_failed) return Instead(f_.files_missing ? "its files are missing" : f_.no_memory ? kNoMemory : "it could not start");
 	return std::nullopt;
 }

@@ -1605,6 +1605,24 @@ void PssrMemory() {
 	Inside::LooksForRoom();
 	g.Play(4, "Kyty's thread for it has looked");
 }
+void PssrGivesWay() { // for lack of memory: plain scaling, and the player reads that it waits
+	PssrGame g;
+	g.Start();
+	g.Play(2, "upscaled");
+	Inside::FrameDone(2, true);
+	NU::OutputComplete(2, true);
+	auto&          session = NU::g_run.upscaler.Session();
+	const uint32_t run     = session.Now().generation;
+	Step("the system runs short of memory", [&] { Line("  gives way: %s", YesNo(session.GiveWay(run))); });
+	g.Play(3, "it is on its way out");
+	Advance(2000);
+	Step("the worker looks", [] { Inside::WorkerLooksAtStop(); });
+	g.Play(4, "it waits for memory");
+	MenuLooks();
+	Step("there is room again", [&] { Line("  may start: %s", YesNo(session.RoomAgain(run))); });
+	g.Play(5, "the next one asks for the start");
+	MenuLooks();
+}
 void PssrOutside() {
 	PssrGame g;
 	NU::PreparePssr();
@@ -1948,6 +1966,7 @@ const std::vector<Case>& Cases() {
 		    {"pssr_network_size", "an upscaler whose network is for one size", table, With(packets, dlss), PssrNetworkSize, true},
 		    {"pssr_busy", "a slot whose output was never read", table, With(packets, fsr3), PssrBusy, true},
 		    {"pssr_memory", "no room for the upscaler", table, With(packets, fsr3), PssrMemory, true},
+		    {"pssr_gives_way", "the upscaler loses its memory in play", table, With(packets, fsr3), PssrGivesWay, true},
 		    {"pssr_settings", "a frame generation the route does not take", table, With(packets, With(fsr3, {"KYTY_FRAMEGEN=mako", "KYTY_MAKO_FG_VARIANT=program"})), PssrFrameGenChoice, true},
 		    {"pssr_outside", "the route asked for where it does not exist", table, With(packets, fsr3), PssrOutside},
 		    {"pssr_old_profile", "Pro mode with a profile from an older Kyty", table, With(old, With(fsr3, {"KYTY_NATIVE_PSSR=hlx-hdr"})), PssrUnknown, true},

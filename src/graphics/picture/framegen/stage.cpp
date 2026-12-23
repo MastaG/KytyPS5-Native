@@ -275,7 +275,7 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 	const Size output = UnpackSize(output_.load());
 	const Plan plan   = hooks_.plan(seen.choice, output);
 	if (plan.guides && facts.unusable) return hold(Why::Unusable);
-	if (!Memory::MayTake(Memory::Stage::FrameGen, {.upscaler_ahead = facts.upscaler_ahead})) return hold(Why::Upscaler);
+	if (!Memory::MayTake(Memory::Stage::FrameGen, {.upscaler_ahead = facts.upscaler_ahead, .upscaler_soon = facts.upscaler_soon})) return hold(Why::Upscaler);
 	// (A generator may read the motion that is being measured; and a buffer that is made for the calibration alone lacks what MAKO FG would miss)
 	const bool other_guides = plan.guides && IsThere(images_.State()) && !Suits(plan); // a buffer made for something else
 	if (facts.measuring && (Of(seen.choice.maker).own_motion || other_guides)) {
