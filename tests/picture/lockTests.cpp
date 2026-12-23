@@ -1,5 +1,6 @@
 // Nobody who wants an object waits for a line of its log, or for what it asks of others: while one is written, another thread uses the object, and
 // has to come back before the line is through.
+#include "graphics/picture/adapters/calibration/measurement.h"
 #include "graphics/picture/adapters/hud/passFinder.h"
 #include "graphics/picture/adapters/pssr/packetRoute.h"
 #include "graphics/picture/adapters/taa/adapter.h"
@@ -82,6 +83,14 @@ PICTURE_TEST(LockOfTheTaaIsFreeForTheLog) {
 	Taa::Adapter            taa(title, {}, calibrator);
 	Meanwhile               other([&] { (void)taa.RoleOf(0x2000); });
 	CHECK(taa.RoleOf(0x1000) == Taa::Adapter::Role::Taa && other.AtOnce(1));
+}
+
+// The thread that translates leaves a frame's constants there while the pictures are gone through, which takes long and writes lines.
+PICTURE_TEST(LockOfTheMeasurementIsFreeForTheConstants) {
+	Calibration::Measurement m({.blocks = {}, .jitter_from_image = true});
+	Meanwhile                other([&] { m.AddConstants(1, {1920, 1080}, std::nullopt); });
+	for (int picture = 0; picture < 120; picture++) (void)m.AddPicture({}); // (the fits after 60 and 120, and how far it is after 120)
+	CHECK(other.AtOnce(3));
 }
 
 PICTURE_TEST(LockOfTheDepthIsFreeForTheLog) {

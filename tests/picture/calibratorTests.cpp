@@ -2,6 +2,7 @@
 #include "graphics/picture/adapters/calibration/calibrator.h"
 
 #include "picture/check.h"
+#include "picture/fakeShaders.h"
 #include "picture/taaGame.h"
 #include "picture/takenLock.h"
 
@@ -209,9 +210,21 @@ PICTURE_TEST(CalibrationLeavesOutFastFrames) {
 PICTURE_TEST(CalibrationKeepsTheNewestFrames) {
 	Measurement m({Game::Blocks(), false});
 	for (uint64_t frame = 1; frame <= 96; frame++) m.AddConstants(frame, kPlane, Game {}.Values(frame));
-	CHECK(m.Seen().constants == 96);
+	CHECK(m.Seen().constants == 0); // (put down, and no more: a picture is what they are looked at with)
+	CHECK(!m.AddPicture({}) && m.Seen().constants == 96);
 	m.AddConstants(97, kPlane, Game {}.Values(97));
-	CHECK(m.Seen().constants == 96);
+	CHECK(!m.AddPicture({}) && m.Seen().constants == 96);
+}
+
+PICTURE_TEST(CalibrationConstantsWaitForAPicture) { // the newest 96 of them, and each is taken once
+	const LogLines log;
+	Measurement    m({Game::Blocks(), false});
+	Game           game;
+	for (uint64_t frame = 1; frame <= 97; frame++) m.AddConstants(frame, kPlane, game.Values(frame));
+	(void)m.AddPicture(game.Picture(96));
+	m.AddConstants(98, kPlane, std::nullopt);
+	for (int picture = 2; picture <= 120; picture++) (void)m.AddPicture({});
+	CHECK(log.Count() == 1 && log.Has(0, "\"how\":\"progress\",\"frames\":1,\"snapshots\":96,\"ratios\":1,\"snapshot_failures\":1,\"ratio_rejects\":119,"));
 }
 
 // ---- The calibrator: file, thread, state ----
