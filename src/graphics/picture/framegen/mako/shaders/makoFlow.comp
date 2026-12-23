@@ -1,6 +1,6 @@
 #version 450
 // Kyty's own MAKO FG runtime (motion.h, runtime.cpp): turns the title's motion vectors (the frame
-// generation guides, nativeUpscaler.h FgFrame) into the flow tensor MAKO FG's compositor reads. Kyty's code, GPL-2.
+// generation guides, guideFrame.h) into the flow tensor MAKO FG's compositor reads. Kyty's code, GPL-2.
 //
 // Input: the guide buffer (R16G16_FLOAT motion and R32_FLOAT depth planes at the guide size; previous position =
 // current + mv * mv_scale, in guide pixels).

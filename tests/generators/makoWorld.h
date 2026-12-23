@@ -2,6 +2,7 @@
 // files are stand-ins in the real files' formats, with nothing of MAKO FG in them; so is the program (standInProgram.h).
 #pragma once
 #include "generators/fakeVulkan.h"
+#include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/framegen/mako/generator.h"
 
 #include <cstdint>
@@ -31,6 +32,7 @@ struct Books {
 };
 Books&                            TheBooks();
 Libs::Graphics::CommandScheduler& Scheduler();
+Picture::FrameGen::GuideSource    Guides(); // of the world's game
 
 // One world at a time.
 struct MakoWorld {

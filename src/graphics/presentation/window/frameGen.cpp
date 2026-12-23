@@ -3,11 +3,25 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/control/makoSwitches.h"
+#include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/window/frameGenSetting.h"
 #include "graphics/presentation/window/presenterFrames.h"
 
 #include <cstdio>
+
+namespace Libs::Graphics::FrameGen {
+namespace {
+
+// The running game's, for every generator that reads them.
+constexpr Picture::FrameGen::GuideSource kGuides {.take        = NativeUpscaler::FgTake,
+                                                  .release     = NativeUpscaler::FgRelease,
+                                                  .buffer_fd   = NativeUpscaler::FgBufferFd,
+                                                  .depth_flags = NativeUpscaler::FgDepthFlags,
+                                                  .has_hudless = NativeUpscaler::FgHasHudless};
+
+} // namespace
+} // namespace Libs::Graphics::FrameGen
 
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 
@@ -32,16 +46,10 @@ Kept& TheKept() {
 	return kept;
 }
 
-// With this process's switches (KYTY_FRAMEGEN_*) and the running game's guides.
+// With this process's switches (KYTY_FRAMEGEN_*).
 std::unique_ptr<Picture::FrameGen::Fsr3::Generator> NewFsr3(GraphicContext& graphics) {
-	Kept&                                kept = TheKept();
-	const Picture::FrameGen::Fsr3::Front front {.take        = NativeUpscaler::FgTake,
-	                                            .release     = NativeUpscaler::FgRelease,
-	                                            .buffer_fd   = NativeUpscaler::FgBufferFd,
-	                                            .depth_flags = NativeUpscaler::FgDepthFlags,
-	                                            .has_hudless = NativeUpscaler::FgHasHudless,
-	                                            .running     = NativeUpscaler::FgWorks,
-	                                            .off         = NativeUpscaler::FgBroke};
+	Kept&                                kept  = TheKept();
+	const Picture::FrameGen::Fsr3::Front front {.guides = kGuides, .running = NativeUpscaler::FgWorks, .off = NativeUpscaler::FgBroke};
 	return std::make_unique<Picture::FrameGen::Fsr3::Generator>(graphics, Picture::FrameGen::Fsr3::Setup {kept.settings, front, g_started, &kept.frames_told});
 }
 
@@ -121,7 +129,7 @@ void Generators::KeepOnly(const Grant& grant) {
 
 void Generators::MakeMako(bool dynamic) {
 	if (MakoSwitches::LocalSelected()) {
-		m_mako = MakoFg::MakeRuntime(m_graphics, m_scheduler, MakoSwitches::ReadRuntimeSettings());
+		m_mako = MakoFg::MakeRuntime(m_graphics, m_scheduler, kGuides, MakoSwitches::ReadRuntimeSettings());
 	} else {
 		auto settings    = MakoSwitches::ReadProgramSettings();
 		settings.host    = MakoModel::HostPath();

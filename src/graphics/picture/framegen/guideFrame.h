@@ -27,4 +27,15 @@ struct GuideFrame {
 	bool       hudless_ok = false;
 };
 
+// The guides of the game's frames as a generator gets at them, filled by who makes it (presentation/window/frameGen.cpp). PRESENT.
+struct GuideSource {
+	// The newest complete set after frame `after`, or the one of `wanted` when that is not 0. Every set taken goes back once.
+	bool (*take)(uint64_t after, GuideFrame* out, uint64_t wanted) = nullptr;
+	void (*release)(int set)                                       = nullptr;
+	// The buffer they are in: a new file descriptor, the caller's, or -1 while there is none. `number`: which buffer it is.
+	int (*buffer_fd)(uint64_t* bytes, uint64_t* number) = nullptr;
+	uint32_t (*depth_flags)() = nullptr; // the game's depth: bit 0 inverted, bit 1 infinite far plane. Asked at every frame: it can become known late
+	bool (*has_hudless)()     = nullptr; // whether its frames can come without their HUD
+};
+
 } // namespace Picture::FrameGen

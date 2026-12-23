@@ -11,7 +11,6 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/framegen/mako/copyPass.h"
 #include "graphics/picture/framegen/mako/generator.h"
-#include "graphics/picture/framegen/mako/guides.h"
 #include "graphics/picture/framegen/mako/hostProcess.h"
 #include "graphics/picture/framegen/mako/latencyLog.h"
 #include "graphics/picture/framegen/mako/sharedImage.h"
@@ -47,13 +46,10 @@ public:
 		if (Failed()) FreeAll(); // (now, not only with the object: the presenter drops a failed one at its next flip or vblank. The submission may have used what it holds)
 	}
 
-	// The program makes the frame halfway only.
+	// The program makes the frame halfway only: the rest is not called.
 	[[nodiscard]] bool CanDynamic() const override { return false; }
 	[[nodiscard]] bool TakeGuides(GuideFrame* /*out*/, uint64_t /*boundary*/) override { return false; }
-	[[nodiscard]] bool RecordInputDynamic(vk::CommandBuffer /*command*/, const FrameRef& /*real*/, const GuideFrame* guides) override {
-		if (guides != nullptr) Guides::Drop(*guides);
-		return false;
-	}
+	[[nodiscard]] bool RecordInputDynamic(vk::CommandBuffer /*command*/, const FrameRef& /*real*/, const GuideFrame* /*guides*/) override { return false; }
 	void RecordOutputAt(vk::CommandBuffer /*command*/, const FrameRef& /*output*/, float /*t*/) override {}
 
 private:

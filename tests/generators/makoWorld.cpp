@@ -4,7 +4,6 @@
 #include "generators/standInProgram.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/render.h"
-#include "graphics/native_gpu/nativeUpscaler.h"
 #include "picture/check.h"
 
 #include <algorithm>
@@ -32,6 +31,29 @@ void WriteWords(const std::string& path, const std::vector<uint32_t>& words, con
 	std::fwrite(words.data(), 4, words.size(), f);
 	std::fclose(f);
 }
+bool Take(uint64_t after, Picture::FrameGen::GuideFrame* out, uint64_t /*wanted*/) {
+	if (!g_world->has_guides || g_books.frame <= after) return false;
+	const auto [w, h] = g_world->guides;
+	*out              = {};
+	out->seq          = g_books.frame;
+	out->set          = static_cast<int>(g_books.frame % 6);
+	out->depth        = {4096, w, h, w};
+	out->motion       = {8192, w, h, w};
+	out->mv_scale[0] = out->mv_scale[1] = 1.0f;
+	out->hudless                        = {1u << 20u, g_world->size.width, g_world->size.height, g_world->size.width};
+	out->hudless_ok                     = g_world->has_way && g_world->hud_free;
+	CHECK(g_books.held.insert(out->set).second);
+	return true;
+}
+void Release(int set) {
+	CHECK(g_books.held.erase(set) == 1);
+}
+int BufferFd(uint64_t* bytes, uint64_t* number) {
+	if (g_books.buffer == 0) return -1;
+	*bytes  = 64u << 20u;
+	*number = g_books.buffer;
+	return ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+}
 } // namespace
 
 namespace GeneratorTests {
@@ -44,6 +66,10 @@ Books& TheBooks() {
 Libs::Graphics::CommandScheduler& Scheduler() {
 	alignas(Libs::Graphics::CommandScheduler) static std::byte scheduler[sizeof(Libs::Graphics::CommandScheduler)];
 	return reinterpret_cast<Libs::Graphics::CommandScheduler&>(scheduler);
+}
+
+Picture::FrameGen::GuideSource Guides() {
+	return {.take = Take, .release = Release, .buffer_fd = BufferFd, .depth_flags = [] { return 1u; }, .has_hudless = [] { return g_world->has_way; }};
 }
 
 std::string MakoWorld::Folder() {
@@ -85,7 +111,7 @@ void MakoWorld::Begin(long fail_at) {
 MakoWorld::MakoWorld(Mako::RuntimeSettings settings, bool title_hudless, long fail_at): has_way(title_hudless) {
 	Begin(fail_at);
 	settings.model_dir = Folder();
-	m_generator        = Mako::MakeRuntime(m_graphics, Scheduler(), std::move(settings));
+	m_generator        = Mako::MakeRuntime(m_graphics, Scheduler(), Guides(), std::move(settings));
 }
 
 MakoWorld::MakoWorld(OwnProgram, long fail_at) {
@@ -175,35 +201,3 @@ void DbgExitIfHandler(char const*, char const*, int) {
 	std::abort();
 }
 } // namespace Common
-
-namespace NativeUpscaler {
-bool FgHasHudless() {
-	return g_world->has_way;
-}
-uint32_t FgDepthFlags() {
-	return 1;
-}
-int FgBufferFd(uint64_t* size, uint64_t* generation) {
-	if (g_books.buffer == 0) return -1;
-	*size       = 64u << 20u;
-	*generation = g_books.buffer;
-	return ::open("/dev/null", O_RDONLY | O_CLOEXEC);
-}
-bool FgTake(uint64_t after, FgFrame* out, uint64_t /*want*/) {
-	if (!g_world->has_guides || g_books.frame <= after) return false;
-	const auto [w, h] = g_world->guides;
-	*out              = {};
-	out->seq          = g_books.frame;
-	out->set          = static_cast<int>(g_books.frame % 6);
-	out->depth        = {4096, w, h, w};
-	out->motion       = {8192, w, h, w};
-	out->mv_scale[0] = out->mv_scale[1] = 1.0f;
-	out->hudless                        = {1u << 20u, g_world->size.width, g_world->size.height, g_world->size.width};
-	out->hudless_ok                     = g_world->has_way && g_world->hud_free;
-	CHECK(g_books.held.insert(out->set).second);
-	return true;
-}
-void FgRelease(int set) {
-	CHECK(g_books.held.erase(set) == 1);
-}
-} // namespace NativeUpscaler

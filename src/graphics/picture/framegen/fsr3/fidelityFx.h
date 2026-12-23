@@ -33,7 +33,7 @@ public:
 		vk::Extent2D frame, guides, flow; // the guides': the largest there will be
 		vk::Format   format = vk::Format::eUndefined;
 		bool         pq     = false;
-		uint32_t     depth  = 0; // Front::depth_flags
+		uint32_t     depth  = 0; // GuideSource::depth_flags
 	};
 	[[nodiscard]] bool Make(const Sizes& sizes); // false: nothing is left
 	void               Free();                   // once the GPU is idle

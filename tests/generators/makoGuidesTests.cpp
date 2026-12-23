@@ -27,7 +27,7 @@ struct Reader {
 
 	MakoWorld                       world; // (the device, and who asks for the guides)
 	const int                       others = FakeVulkan::Living("Buffer");
-	Picture::FrameGen::Mako::Guides guides {world.Graphics(), GeneratorTests::Scheduler()};
+	Picture::FrameGen::Mako::Guides guides {world.Graphics(), GeneratorTests::Scheduler(), GeneratorTests::Guides()};
 };
 } // namespace
 

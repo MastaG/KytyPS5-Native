@@ -2,7 +2,7 @@
 // Optical Flow 1.1.2, the Vulkan backend built from 3rdparty/fidelityfx, whose scatter passes Kyty pre-aggregates in LDS for the BC-250).
 //
 // The game's depth and motion vectors come from the native GPU path, copied at the game's upscaling into a buffer shared with the presenter
-// (Front::take); its camera from the same call. The colour is the real frame the presenter shows. Optical flow looks at a smaller picture.
+// (GuideSource::take); its camera from the same call. The colour is the real frame the presenter shows. Optical flow looks at a smaller picture.
 //
 // Fixed 2x: Begin and Record for each real frame; the presenter shows the generated one at the flip's vblank and the real one at the next.
 // Dynamic (frames only for the vblanks the game misses): TakeGuides as a real frame arrives, Advance for each pair, Generate for each frame
@@ -12,6 +12,7 @@
 // from the next Submitted on.
 #pragma once
 #include "graphics/picture/framegen/fsr3/front.h"
+#include "graphics/picture/framegen/fsr3/images.h"
 
 #include <cstdint>
 #include <functional>
@@ -40,7 +41,7 @@ public:
 	[[nodiscard]] bool Record(vk::CommandBuffer command, const Target& real, const Target& output);
 
 	// ---- Dynamic
-	// A real frame's guides, taken when it arrives. They are the caller's until Advance has them; a set not used goes back (Front::release).
+	// A real frame's guides, taken when it arrives. They are the caller's until Advance has them; a set not used goes back (GuideSource::release).
 	[[nodiscard]] bool TakeGuides(Guides* out, uint64_t boundary);
 	// Makes (prev, real) the pair frames are generated between: stores `prev` (SHADER_READ_ONLY_OPTIMAL) as FSR's previous frame, copies
 	// `real` (TRANSFER_SRC_OPTIMAL) for optical flow, prepares its guides and runs optical flow. `reset` (or no `prev`): the pair does not

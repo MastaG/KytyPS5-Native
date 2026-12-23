@@ -8,7 +8,6 @@
 // Bounds: two or three history images at the output size, one flow tensor at the largest guide size and one mask buffer at the output size
 // (1.25 bytes a pixel), all replaced on a size or format change and freed with the generator; descriptor sets for eight recordings.
 #include "graphics/host_gpu/renderer/commandScheduler.h"
-#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/framegen/mako/dump.h"
 #include "graphics/picture/framegen/mako/generator.h"
 #include "graphics/picture/framegen/mako/gpuBuffer.h"
@@ -42,7 +41,7 @@ struct ScreenSize { // as the shaders take it
 
 class Runtime final: public Generator {
 public:
-	Runtime(GraphicContext& graphics, CommandScheduler& scheduler, RuntimeSettings settings);
+	Runtime(GraphicContext& graphics, CommandScheduler& scheduler, const GuideSource& source, RuntimeSettings settings);
 	~Runtime() override;
 
 	[[nodiscard]] bool Failed() const override { return m_failed; }
@@ -83,7 +82,7 @@ private:
 	void PasteHud(vk::CommandBuffer command, const Passes::Sets& sets, const FrameRef& output);
 
 	// MAKO FG interpolates the title's pictures without HUD, and the newest real frame's HUD is put back.
-	bool           HudlessSource() const { return m_settings.hud.on && Guides::TitleHasHudless(); }
+	bool           HudlessSource() const { return m_settings.hud.on && m_guides.TitleHasHudless(); }
 	bool           Hdr() const { return m_format == kHdr10; }
 	ScreenSize     Screen() const { return {static_cast<int32_t>(m_extent.width), static_cast<int32_t>(m_extent.height)}; }
 	Passes::Groups ScreenGroups() const { return Passes::Tiles8(m_extent.width, m_extent.height); }
@@ -99,7 +98,7 @@ private:
 	bool       m_freed   = false; // FreeAll was here
 
 	Passes      m_passes {m_graphics, m_scheduler};
-	Guides      m_guides {m_graphics, m_scheduler};
+	Guides      m_guides;
 	OpticalFlow m_optical_flow {m_graphics, m_scheduler, m_settings.optical_flow_asked};
 	Dump        m_dump {m_graphics, m_scheduler, m_settings.dump, m_settings.hud.on};
 
@@ -128,8 +127,8 @@ bool Runtime::Fail(const std::string& why) {
 	return false;
 }
 
-Runtime::Runtime(GraphicContext& graphics, CommandScheduler& scheduler, RuntimeSettings settings)
-    : m_graphics(graphics), m_scheduler(scheduler), m_settings(std::move(settings)) {
+Runtime::Runtime(GraphicContext& graphics, CommandScheduler& scheduler, const GuideSource& source, RuntimeSettings settings)
+    : m_graphics(graphics), m_scheduler(scheduler), m_settings(std::move(settings)), m_guides(graphics, scheduler, source) {
 	if (!Start()) FreeAll();
 }
 
@@ -219,7 +218,7 @@ bool Runtime::Input(vk::CommandBuffer command, const FrameRef& real, bool dynami
 	m_can_retime = false;
 	m_guides.NextFrame(m_last_tick);
 	if (m_failed || !EnsureTargets(real)) {
-		if (given != nullptr) Guides::Drop(*given);
+		if (given != nullptr) m_guides.Drop(*given);
 		return false;
 	}
 	m_dump.Write(false);
@@ -338,7 +337,7 @@ bool Runtime::MakeFlow(vk::CommandBuffer command, const Passes::Sets& sets, cons
 	m_passes.BindFlow(sets, m_guides.Buffer(), m_flow.buffer);
 	m_flow_size = {f.motion.width, f.motion.height};
 	m_flow_made = TitleMotion({f.motion.offset, f.motion.pitch}, {f.depth.offset, f.depth.pitch}, m_flow_size, f.mv_scale,
-	                          sample == Dump::Sample::After ? 2 : 1, Guides::TitleDepthInverted());
+	                          sample == Dump::Sample::After ? 2 : 1, m_guides.TitleDepthInverted());
 	// Measured motion needs the picture MAKO FG interpolates, so its flow comes last. (Not for a held-out sample: that needs the title's
 	// motion over two frames.)
 	const bool measure = m_measure && !m_optical_flow.Failed() && sample == Dump::Sample::None;
@@ -449,8 +448,8 @@ void Runtime::PasteHud(vk::CommandBuffer command, const Passes::Sets& sets, cons
 
 } // namespace
 
-std::unique_ptr<Generator> MakeRuntime(GraphicContext& graphics, CommandScheduler& scheduler, RuntimeSettings settings) {
-	return std::make_unique<Runtime>(graphics, scheduler, std::move(settings));
+std::unique_ptr<Generator> MakeRuntime(GraphicContext& graphics, CommandScheduler& scheduler, const GuideSource& source, RuntimeSettings settings) {
+	return std::make_unique<Runtime>(graphics, scheduler, source, std::move(settings));
 }
 
 } // namespace Picture::FrameGen::Mako
