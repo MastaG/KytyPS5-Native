@@ -2,6 +2,7 @@
 
 #include "graphics/native_gpu/gemBacking.h"
 #include "graphics/native_gpu/nativeShaderPatches.h"
+#include "graphics/picture/facts/codeHash.h"
 #include "kernel/memory.h"
 
 #include <sys/stat.h>
@@ -15,6 +16,7 @@
 #include <cstring>
 #include <ctime>
 #include <deque>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -129,12 +131,8 @@ bool IsVsharp(const uint32_t* v) {
 uint64_t CodeHash(uint64_t shader) {
 	// A shader Kyty patched: the title's own code's hash (nativeShaderPatches.h), as the upscaler's profiles match it.
 	if (uint64_t h = 0; Libs::Graphics::NativeGpu::NativePatchedShaderHash(shader, &h)) return h;
-	uint32_t code[64] {};
-	const size_t n = ReadGuest(shader, code, 64);
-	if (n == 0) return 0;
-	uint64_t h = 0xcbf29ce484222325ull;
-	for (size_t i = 0; i < n; i++) h = (h ^ code[i]) * 0x100000001b3ull;
-	return h;
+	uint32_t code[Picture::Facts::kHashedWords] {};
+	return ReadGuest(shader, code, std::size(code)) == std::size(code) ? Picture::Facts::HashOfCode(code) : 0;
 }
 
 bool Wanted(uint64_t shader, uint64_t hash) {

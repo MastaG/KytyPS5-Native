@@ -1,6 +1,7 @@
 #include "graphics/picture/gpu/guestRead.h"
 
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/facts/codeHash.h"
 
 #include <atomic>
 #include <cerrno>
@@ -179,14 +180,10 @@ bool ReadPath(const uint32_t* ud, uint32_t have, const Path& path, void* dst, si
 
 // A patched copy is Kyty's memory, not the title's, and its code differs: the hash kept when it was made is the title's, so profiles still
 // match. Asked first, because a read of the copy fails only after its retries: at every dispatch of such a shader that came to 150 ms a frame.
-// nativePassCapture.cpp computes the same hash for the captures that profiles are made from: the two must agree.
 uint64_t CodeHash64(uint64_t code) {
 	if (uint64_t h = 0; g_backing.patched_hash != nullptr && g_backing.patched_hash(code, &h)) return h;
-	uint32_t dwords[64] {};
-	if (TryRead(code, dwords, sizeof(dwords)) != sizeof(dwords)) return 0;
-	uint64_t h = 0xcbf29ce484222325ull;
-	for (uint32_t x: dwords) h = (h ^ x) * 0x100000001b3ull;
-	return h;
+	uint32_t words[Facts::kHashedWords] {};
+	return TryRead(code, words, sizeof(words)) == sizeof(words) ? Facts::HashOfCode(words) : 0;
 }
 bool NeverHashed(uint64_t code) {
 	uint64_t h = 0;
