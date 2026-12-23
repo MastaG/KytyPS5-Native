@@ -498,11 +498,11 @@ PICTURE_TEST(RunNotesTheShaderSet) {
 	p.external_socket = SocketPath();
 	FakeSession f(p);
 	for (const auto& [kind, note]: {std::pair {Kind::HlxDlss, ""}, std::pair {Kind::HlxFull, ""}, std::pair {Kind::Hlx, "tier 1 (skip list)"}}) {
-		CHECK(f.Start(FakeServer::Accepts(), kind) && f.session.Now().kind == kind && f.tier.Note(g_now) == note);
+		CHECK(f.Start(FakeServer::Accepts(), kind) && f.session.Now().kind == kind && f.tier.Note() == note);
 		f.session.AskStop();
 		g_now += 2;
 		f.session.StopWhenDrained(kNothingOwed);
-		CHECK(Is(f.session, Phase::Off) && f.tier.Note(g_now).empty());
+		CHECK(Is(f.session, Phase::Off) && f.tier.Note().empty());
 	}
 }
 

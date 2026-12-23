@@ -261,7 +261,7 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 		}
 		for (size_t k = 0; k < std::size(kWireOrder); k++) layout_.image[kWireOrder[k]] = (*images)[k];
 		BeginHistory(); // (what the network has now is the trial's)
-		if (title_.Switches().helper.room_guard) std::thread([this, run = session_.Now().generation] { WatchMemory(run); }).detach();
+		std::thread([this, run = session_.Now().generation] { WatchRun(run); }).detach();
 	} else if (!SetUpStaging(bytes)) {
 		return false;
 	}
@@ -310,14 +310,36 @@ Memory::Room Upscaler::RoomFor(UpscalerKind upscaler, int render_h, int output_h
 void Upscaler::LookForRoom() {
 	most_that_fits_.store(Memory::MostThatFits(Memory::ReadSystemMemory(true)), std::memory_order_relaxed);
 }
-// While `run` lasts: whether the system has too little memory left for it. On a thread of its own, for the frame worker can be waiting for a server that is late for
-// just that reason. The game's own upscaler takes over, or plain scaling where that has no memory; the player reads why.
-void Upscaler::WatchMemory(uint32_t run) {
+// PRESENT and RECORD may not read files, and before the first packet there is no session whose thread could.
+void Upscaler::WatchRoom() {
+	LookForRoom();
+	if (!title_.Switches().helper.room_guard) return;
+	std::thread([this] {
+		for (;;) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(500));
+			if (!title_.PssrSession()) {
+				if (!emulator_.pssr_undecided()) return; // (the game sends its packets nowhere)
+			} else if (choices_.Upscales() && Upscale::MayStart(session_.Now())) {
+				LookForRoom();
+			}
+		}
+	}).detach();
+}
+// While `run` lasts, what it needs a file read for: which shader set it has taken, and whether the system has too little memory left for it. On a thread of its
+// own, for the frame worker can be waiting for a server that is late for just that reason. The game's own upscaler takes over, or plain scaling where that has no
+// memory; the player reads why.
+void Upscaler::WatchRun(uint32_t run) {
+	const bool             guards = title_.Switches().helper.room_guard;
 	Memory::SecondPressure rule;
 	for (;;) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(250)); // (memory/pressure.h)
 		const auto session = session_.Now();
 		if (session.generation != run || (session.phase != Upscale::Phase::Starting && session.phase != Upscale::Phase::Running)) return;
+		const bool reads_on = tier_.Look(MonoSec());
+		if (!guards) {
+			if (!reads_on) return;
+			continue;
+		}
 		const auto now    = Memory::ReadSystemMemory(true);
 		const bool frames = guides_.Stage().Holds();
 		if (!rule.TooMuch(now, frames) || !session_.GiveWay(run)) continue;

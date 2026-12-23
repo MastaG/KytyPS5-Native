@@ -152,14 +152,10 @@ void Notices::Tick() {
 	if (last_ >= 0 && time - last_ < 0.5) return;
 	last_ = time;
 	if (ToldWithoutWay()) return;
-	if (title_.PssrRoute()) {
-		choices_.Load(); // (the upscaler the settings choose, before the first packet)
-		if (choices_.Upscales()) upscaler_.LookForRoom(); // (for a start at the next packet)
-	}
+	if (title_.PssrRoute()) choices_.Load(); // (the upscaler the settings choose, before the first packet)
 	const auto up = choices_.Now().upscaler;
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
 	if (const auto& taa = title_.Profile().taa; taa && !taa->upscaling_shaders.empty()) emulator_.want_upsampling(up != UpscalerKind::Game);
-	if (Upscale::Of(up).notes_tier) (void)upscaler_.TierNote(); // (its log line comes also when no menu is opened)
 	TellGuides();
 	TellBackend();
 	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that)

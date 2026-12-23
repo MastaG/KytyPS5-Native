@@ -195,43 +195,57 @@ void AwaitHelperGone(const std::string& socket, double until) {
 TierNote::TierNote(const HelperPaths& paths): log_(paths.home ? *paths.home + kFsr4Log : std::string()) {}
 
 void TierNote::Started(int64_t process_start, double now) {
-	LogLater        say;
-	std::lock_guard lock(mutex_);
-	note_.clear();
-	process_start_ = process_start;
-	reads_left_    = log_.empty() ? 0 : kTierReads;
-	if (reads_left_ > 0) Read(now, say);
+	{
+		std::lock_guard lock(mutex_);
+		note_.clear();
+		start_++;
+		process_start_ = process_start;
+		reads_left_    = log_.empty() ? 0 : kTierReads;
+		next_read_     = now;
+	}
+	(void)Look(now);
 }
 
 void TierNote::Stopped() {
 	std::lock_guard lock(mutex_);
 	note_.clear();
+	start_++;
 	reads_left_ = 0;
 }
 
-std::string TierNote::Note(double now) {
-	LogLater        say;
+std::string TierNote::Note() const {
 	std::lock_guard lock(mutex_);
-	if (reads_left_ > 0 && now >= next_read_) Read(now, say);
 	return note_;
 }
 
-// Holds mutex_.
-void TierNote::Read(double now, LogLater& say) {
-	reads_left_--;
-	next_read_ = now + kTierReadEverySec;
-	struct stat file {};
-	if (stat(log_.c_str(), &file) != 0 || static_cast<int64_t>(file.st_mtime) < process_start_) return; // none yet, or a former helper's
-	const HlxSkip::LogFacts facts = HlxSkip::Parse(HlxSkip::ReadTail(log_.c_str()));
-	if (facts.active_tier < 0) return;
-	reads_left_ = 0;
-	note_       = HlxSkip::Note(facts);
+bool TierNote::Look(double now) {
+	uint32_t start         = 0;
+	int64_t  process_start = 0;
+	{
+		std::lock_guard lock(mutex_);
+		if (reads_left_ == 0) return false;
+		if (now < next_read_) return true;
+		reads_left_--;
+		next_read_    = now + kTierReadEverySec;
+		start         = start_;
+		process_start = process_start_;
+	}
+	struct stat       file {};
+	HlxSkip::LogFacts facts;
+	if (stat(log_.c_str(), &file) == 0 && static_cast<int64_t>(file.st_mtime) >= process_start) facts = HlxSkip::Parse(HlxSkip::ReadTail(log_.c_str())); // (else none yet, or a former helper's)
+	{
+		std::lock_guard lock(mutex_);
+		if (start != start_ || facts.active_tier < 0) return reads_left_ != 0;
+		reads_left_ = 0;
+		note_       = HlxSkip::Note(facts);
+	}
 	std::string set, skipped;
 	for (const char c: facts.active_set.substr(0, 64)) { // (somebody else's text, in a JSON string)
 		set += std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' || c == '_' || c == '.' ? c : '?';
 	}
 	for (const int tier: facts.skipped) skipped += (skipped.empty() ? "" : ",") + std::to_string(tier);
-	say("{\"event\":\"hlx_tier\",\"tier\":%d,\"set\":\"%s\",\"skip_list\":[%s]}", facts.active_tier, set.c_str(), skipped.c_str());
+	LogJson("{\"event\":\"hlx_tier\",\"tier\":%d,\"set\":\"%s\",\"skip_list\":[%s]}", facts.active_tier, set.c_str(), skipped.c_str());
+	return false;
 }
 
 } // namespace Picture::Upscale

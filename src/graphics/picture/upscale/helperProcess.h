@@ -64,27 +64,27 @@ void AwaitHelperGone(const std::string& socket, double until);
 std::string ProcessName(int pid);
 
 // Which shader set HLX FSR 4 took, when its skip list made it leave out one it tries first (hlxSkipNote.h): PPSA38500 needed 10.4 instead of
-// 5.0 ms a frame that way, and nothing else says so. From the log the DLL writes as it is loaded. One object for the process; any thread, but
-// it reads a file: never once a frame. `now`: MonoSec().
+// 5.0 ms a frame that way, and nothing else says so. From the log the DLL writes as it is loaded. One object for the process. Note is for any thread; Started
+// and Look read a file: for a thread that nobody waits for. `now`: MonoSec().
 class TierNote {
 public:
 	explicit TierNote(const HelperPaths& paths);
 	// A helper serves FSR 4 now. `process_start`: time() before its start, so that the log of a former one is not taken for its own (0: unknown).
 	void Started(int64_t process_start, double now);
 	void Stopped();
-	// "tier 1 (skip list)", or empty: the first set, no skip list, or not known. Looks again while the log says nothing yet: at most every
-	// 3 s, and 10 times a start.
-	std::string Note(double now);
+	// Looks again while the log says nothing yet: at most every 3 s, and 10 times a start. False: there is nothing to look for any more.
+	bool Look(double now);
+	// "tier 1 (skip list)", or empty: the first set, no skip list, or not known.
+	[[nodiscard]] std::string Note() const;
 
 private:
-	void Read(double now, LogLater& say);
-
-	std::mutex  mutex_;
-	std::string log_; // empty: there is none
-	std::string note_;
-	int64_t     process_start_ = 0;
-	int         reads_left_    = 0;
-	double      next_read_     = 0.0;
+	const std::string  log_;   // empty: there is none
+	mutable std::mutex mutex_; // for the rest. Not held while the file is read
+	std::string        note_;
+	uint32_t           start_         = 0; // counts them: what was read for a former one is not this one's
+	int64_t            process_start_ = 0;
+	int                reads_left_    = 0;
+	double             next_read_     = 0.0;
 };
 
 } // namespace Picture::Upscale

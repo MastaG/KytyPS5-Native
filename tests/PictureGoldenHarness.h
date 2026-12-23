@@ -476,6 +476,7 @@ inline int HelperState() { // 0 none, 1 starting, 2 running, -1 its start has fa
 	const auto m = NU::g_run.upscaler.Session().Now();
 	return m.phase == Upscale::Phase::Starting ? 1 : Upscale::IsUp(m) ? 2 : m.failed == Upscale::FailedAt::Start ? -1 : 0;
 }
+inline void LooksForRoom() { NU::g_run.upscaler.LookForRoom(); } // (a turn of Upscaler::WatchRoom's thread)
 inline bool StopAsked() { return Upscale::StopAhead(NU::g_run.upscaler.Session().Now()); }
 inline int  GuidesState() { return NU::g_run.guides.Images().Ready() ? 2 : OutputOf(NU::g_run.guides.Stage()) != Picture::Size {} ? 1 : 0; } // (0 none, 1 a frame could use them, 2 there)
 inline int  UiCopyState() { return static_cast<int>(HdrOf(NU::g_run.hud).CopyState()); }

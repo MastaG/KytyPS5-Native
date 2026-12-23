@@ -58,6 +58,7 @@ std::atomic<bool>     g_own_there {true};
 std::atomic<int>      g_sharpen {-1};
 std::atomic<const char*> g_title {"PPSA38500"};
 std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
+thread_local int      t_looks = 0;    // how often this thread has read what memory there is
 } // namespace
 
 // ---- What a run is linked with and this test plays ----
@@ -65,6 +66,7 @@ namespace Picture::Memory {
 SystemMemory ReadSystemMemory(bool) {
 	std::function<void()> meanwhile;
 	SystemMemory          now;
+	t_looks++;
 	{
 		std::lock_guard lock(g_memory_mutex);
 		meanwhile = std::exchange(g_meanwhile, nullptr);
@@ -538,6 +540,32 @@ PICTURE_TEST(RunStartsAgainWhereItRan) {
 	run.upscaler.GiveGameMemoryBack();
 	CHECK(Soon([&] { return !own.Away(); }) && !own.Short() && Memory::ReadSystemMemory(true).available == 80);
 	CHECK(RowOfUpscaler(run) == "Game's own: there was not enough memory for it");
+}
+
+// A packet may start an upscaler where there is room for it. RECORD goes by figures that a thread of Kyty's own reads as long as such a start may come; the
+// menu's tick, which can be PRESENT's, reads none.
+PICTURE_TEST(RunLooksForRoomAside) {
+	g_pssr       = true;
+	auto&      run  = NewRun({{"KYTY_NATIVE_PSSR", "hlx-hdr"}, {"KYTY_UPSCALER", "fsr3"}});
+	const auto room = [&run] { return run.upscaler.RoomSeen(UpscalerKind::Fsr3, 1440, 2160); };
+	MemoryIs(kNone);
+	run.frames.Prepare(); // (before the first command buffer: this thread reads them once)
+	CHECK(!room());
+	t_looks = 0;
+	MemoryIs(kPlenty);
+	for (int i = 0; i < 3; i++) {
+		run.notices.Tick();
+		std::this_thread::sleep_for(std::chrono::milliseconds(500)); // (a tick does something every half second)
+	}
+	CHECK(t_looks == 0 && Soon(room));
+	MemoryIs(kNone);
+	CHECK(Soon([&] { return !room(); }) && t_looks == 0);
+	run.changes.Apply({.upscaler = UpscalerKind::Game}); // no start may come: nobody looks
+	std::this_thread::sleep_for(std::chrono::milliseconds(600));
+	MemoryIs(kPlenty);
+	std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+	CHECK(!room());
+	g_pssr = false;
 }
 
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.

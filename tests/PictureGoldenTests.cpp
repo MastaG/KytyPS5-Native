@@ -1488,8 +1488,10 @@ void PssrMemory() {
 	g_memory = roomy;
 	g.Play(2, "there is room now, but nobody has looked");
 	NextFrame();
-	MenuLooks();
-	g.Play(3, "the menu's tick has looked");
+	MenuLooks(); // (which reads no file)
+	g.Play(3, "nor has the menu's tick");
+	Inside::LooksForRoom();
+	g.Play(4, "Kyty's thread for it has looked");
 }
 void PssrOutside() {
 	PssrGame g;

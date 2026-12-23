@@ -88,13 +88,14 @@ public:
 	[[nodiscard]] long NeedMiB(Control::UpscalerKind upscaler, int render_h, int output_h) const;
 	// Whether it fits beside the title. `given_back`: what goes back before it starts. Reads /proc.
 	Memory::Room       RoomFor(Control::UpscalerKind upscaler, int render_h, int output_h, long given_back, const char* where) const;
-	// The same for a start at a packet, nothing given back, by the last figures that LookForRoom has read: RECORD asks it, which reads no file. The start
-	// itself asks RoomFor once more.
+	// The same for a start at a packet, nothing given back, by the last figures that LookForRoom has read: RECORD asks it, which reads no file. At most half a
+	// second old while such a start may come (WatchRoom). The start itself asks RoomFor once more.
 	[[nodiscard]] bool RoomSeen(Control::UpscalerKind upscaler, int render_h, int output_h) const {
 		const long need = NeedMiB(upscaler, render_h, output_h);
 		return need < 0 || need <= most_that_fits_.load(std::memory_order_relaxed);
 	}
-	void LookForRoom(); // reads /proc: before the first packet, and at the menu's ticks
+	void LookForRoom(); // reads /proc
+	void WatchRoom();   // from before the first packet on: LookForRoom now, and then on a thread of its own as long as a packet may start an upscaler
 	Memory::LentMemory&                     GameMemory() { return game_memory_; }
 	[[nodiscard]] const Memory::LentMemory& GameMemory() const { return game_memory_; }
 	void                                    GiveGameMemoryBack(); // on a thread of its own, unless an upscaler of Kyty's is chosen again
@@ -106,7 +107,7 @@ public:
 
 	// ---- What the player is told ----
 	[[nodiscard]] float LastMs() const { return last_ms_.load(); } // of the last frame, on the GPU
-	std::string         TierNote() { return tier_.Note(MonoSec()); } // which shader set FSR 4 took (Upscale::TierNote). Reads a file: never once a frame
+	[[nodiscard]] std::string TierNote() const { return tier_.Note(); } // which shader set FSR 4 took (Upscale::TierNote)
 
 private:
 	[[nodiscard]] Upscale::Kind        Chosen() const;
@@ -115,7 +116,7 @@ private:
 	[[nodiscard]] Upscale::LayoutFacts FactsOf(const Adapters::CapturedFrame& s) const;
 	void                               LogLayout(const Upscale::LayoutFacts& facts, const Upscale::Fit& fit, const Upscale::ImageLayout& layout);
 	bool                               MakeRoom(const Adapters::CapturedFrame& s);
-	void                               WatchMemory(uint32_t run);
+	void                               WatchRun(uint32_t run);
 	void                               BroughtBack(long mib);
 	[[nodiscard]] bool                 GameMemoryFits() const;
 	bool                               SetUp(const Adapters::CapturedFrame& s);

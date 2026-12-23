@@ -102,7 +102,7 @@ void Frames::PacketDispatch(uint64_t shader, uint64_t table) {
 void Frames::Prepare() {
 	// (here and not on the translator: an allocation there can wait behind the GPU work it still owes)
 	if (const auto mode = title_.PssrMode(); mode == Pssr::Mode::Linear || mode == Pssr::Mode::HlxHdr) packets_ready_ = page_.Open();
-	if (packets_ready_) upscaler_.LookForRoom();
+	if (packets_ready_) upscaler_.WatchRoom();
 	if (emulator_.stamps()) emulator_.stamp_with(page_.Open() ? &page_.Page() : nullptr);
 	title_.ReadCalibration();
 }
