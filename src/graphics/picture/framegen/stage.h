@@ -94,7 +94,7 @@ private:
 	// Commands that were written before the buffer was closed are done when so many flips have passed since. A picture without HUD is made
 	// before its own frame's flip, and a game is two or three frames ahead of the GPU.
 	static constexpr uint64_t kFlips        = 16;
-	static constexpr double   kLeavingSec   = 3.0; // what goes at all is gone by then
+	static constexpr double   kLeavingSec   = 3.0; // what goes in order is gone by then
 	static constexpr double   kRefusedSec   = 10.0; // between the log lines of a refusal whose reason goes to and fro
 	static constexpr double   kNearlySec    = 10.0; // after something that was not memory: PauseRule's 5 s of calm, and some more
 	static constexpr int      kTroubleLooks = 8;
@@ -127,7 +127,13 @@ private:
 	[[nodiscard]] bool Suits(const Plan& plan) const;
 	[[nodiscard]] bool KeepsGuides(const Facts& facts) const;
 	void               GiveGuidesBack();
-	const char*        WhatHoldsTheGuides(); // closed, they cannot go for this; null: they can
+	struct Holder {
+		const char* name;
+		double      kept_after; // seconds from the Close until they are kept for it
+	};
+	std::optional<Holder> WhatHoldsTheGuides(); // closed, they cannot go for this; nothing: they can
+	void                  WaitForTheGuides(const Holder& by);
+	void                  UseGuidesAgain(const Plan& plan);
 	void               Revoke();     // under the lock, as the next two
 	void               StartAnew();  // for the same choice
 	[[nodiscard]] bool TooSmallNow() const; // the frames shown are larger than those that the last start asked for
@@ -160,6 +166,7 @@ private:
 	std::atomic<bool>     held_ {false};           // the presenter's generator
 	std::atomic<bool>     held_reads_ {false};     // it has the guide buffer imported
 	std::atomic<bool>     leaving_ {false};        // the buffers are closed and not gone
+	std::atomic<bool>     kept_ {false};           // ... and are not waited for any more (memory/keptForGpu.h)
 
 	// The thread's own.
 	Memory::PauseRule rule_;
@@ -170,6 +177,7 @@ private:
 	uint64_t          flips_from_   = 0;
 	double            closed_at_    = 0;
 	bool              told_stays_   = false;
+	uint32_t          aside_        = 0; // guide buffers that were kept and did not suit a later start
 	double            refused_at_   = 0; // the last log line of a refusal
 
 	std::once_flag          started_;

@@ -27,6 +27,7 @@ std::optional<SharedImages::Textures> SharedImages::Import(ImageFiles&& files, c
 			return std::nullopt;
 		}
 		handles_.push_back(image->handle);
+		bytes_ = (i == 0 ? 0 : bytes_) + files.bytes[i];
 		out[i] = image->texture;
 	}
 	output_ = keep_output ? std::move(files.file[Wire::kOutput]) : OwnedFd();
@@ -62,7 +63,7 @@ void SharedImages::Keep() {
 	output_.Reset();
 	if (handles_.empty()) return;
 	handles_.clear();
-	LogJson("{\"event\":\"hlx_images_kept\",\"kept\":%u}", ++kept_);
+	Memory::LogKept("the upscaler's images", "a lost end mark", bytes_, ++kept_);
 }
 
 // Frees what is left once the GPU is done with it, or it has waited too long. `wait_sec`: waits that long for the GPU, then frees it anyway.

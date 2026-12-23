@@ -176,14 +176,14 @@ PICTURE_TEST(ImagesKept) {
 		f.images.Keep(); // there are none
 		CHECK(g_log.empty());
 		constexpr uint64_t kSet = 6 * 0x10000000ull;
-		for (uint64_t set = 0; set < SharedImages::kMostKept; set++) {
+		for (uint64_t set = 0; set < Memory::kMostKept; set++) {
 			const auto got = f.Import(true);
 			CHECK(!f.images.Full() && got && (*got)[0].Base40() == 0x640000000000ull + set * kSet && (*got)[5].Base40() == 0x640000000000ull + set * kSet + 5 * 0x10000000ull);
 			f.images.Drop(); // (an ordinary stop: the addresses are used again)
 			CHECK(Board::The().freed.size() == 6 * (set + 1));
 			CHECK(f.Import(true).has_value() && Board::The().at.back() == 0x640000000000ull + set * kSet + 5 * 0x10000000ull);
 			f.images.Keep();
-			CHECK(f.images.OutputFile() == -1 && g_log.back() == "{\"event\":\"hlx_images_kept\",\"kept\":" + std::to_string(set + 1) + "}");
+			CHECK(f.images.OutputFile() == -1 && g_log.back() == "{\"event\":\"memory_kept\",\"what\":\"the upscaler's images\",\"why\":\"a lost end mark\",\"mib\":1,\"kept\":" + std::to_string(set + 1) + "}");
 			f.images.Drop();
 			f.images.Reap();
 			CHECK(Board::The().freed.size() == 6 * (set + 1) && PictureTests::OpenFiles() == files);

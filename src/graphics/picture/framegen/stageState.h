@@ -26,6 +26,7 @@ enum class Why : uint8_t {
 	Pressure,  // there is room, but the system is still busy making it
 	Settling,  // there is room, but not for long enough
 	LastRun,   // the guide buffer of the last run does not suit it, and something still uses that
+	Stuck,     // the same, and the GPU will not be done with it any more: too many have been kept already (memory/keptForGpu.h)
 	Frame,     // the game's first frame that could have guides
 	Unusable,  // Kyty cannot read the frames there are
 };
@@ -81,7 +82,7 @@ constexpr const char* Name(State s) { // for log lines, as the next
 	return kNames[static_cast<uint8_t>(s)];
 }
 constexpr const char* Name(Why w) {
-	constexpr const char* kNames[] = {"", "hlx_starting", "measuring", "memory", "gpu_limit", "memory_pressure", "stabilizing", "last_run", "frame", "unusable"};
+	constexpr const char* kNames[] = {"", "hlx_starting", "measuring", "memory", "gpu_limit", "memory_pressure", "stabilizing", "last_run", "stuck", "frame", "unusable"};
 	return kNames[static_cast<uint8_t>(w)];
 }
 

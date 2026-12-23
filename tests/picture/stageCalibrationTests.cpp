@@ -62,22 +62,6 @@ PICTURE_TEST(StageAfterACalibration) { // its buffer has no pictures without HUD
 	}
 }
 
-PICTURE_TEST(StageOfABufferThatStays) { // it does not suit the next choice and does not go: that one waits, and says for what
-	World w;
-	w.facts.measuring = true;
-	w.Look(2);
-	const int queued  = w.images.sets.Reserve(1); // on its way through the GPU, for long: the game loads
-	w.facts.measuring = false;
-	w.Choose(kFsr3);
-	w.Look(2 * kLooksASecond);
-	CHECK(w.Is(State::Waiting) && w.notices == 0);
-	w.Look(30 * kLooksASecond);
-	CHECK(w.Is(State::Waiting, Why::LastRun) && w.starts == 0 && w.kfd.created == 1 && w.notices == 1 && w.told == "waits: the images of its last run are still in use");
-	w.images.sets.Complete(queued);
-	w.Look(10 * kLooksASecond);
-	CHECK(w.Is(State::Running) && w.kfd.freed == 1 && w.images.HasPictures() && w.notices == 1);
-}
-
 PICTURE_TEST(StageOtherLines) { // MAKO FG with KYTY_MAKO_FG_GUIDE_LINES: FSR 3's buffer has too few for it
 	World w;
 	World::runtime_lines = 1080;

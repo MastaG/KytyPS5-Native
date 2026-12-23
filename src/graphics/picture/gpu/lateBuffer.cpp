@@ -53,6 +53,12 @@ void LateBuffer::Reopen() {
 	phase_.compare_exchange_strong(leaving, Phase::Ready);
 }
 
+// (Create keeps every buffer it makes: the next one takes the place of this one, which stays mapped.)
+void LateBuffer::SetAside() {
+	Phase leaving = Phase::Leaving;
+	phase_.compare_exchange_strong(leaving, Phase::None);
+}
+
 void LateBuffer::Free() {
 	if (State() != Phase::Leaving) return;
 	buffer_.Free();

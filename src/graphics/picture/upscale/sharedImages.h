@@ -13,6 +13,7 @@
 #include "graphics/picture/base/ownedFd.h"
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/kfd.h"
+#include "graphics/picture/memory/keptForGpu.h"
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/imageLayout.h"
 
@@ -31,21 +32,20 @@ public:
 	};
 	// Where the first image is mapped; each has Gpu::kImportRoom.
 	static constexpr uint64_t kBase = 0x640000000000ull;
-	static constexpr uint32_t kMostKept = 2; // sets of images (133 MiB for 1440 to 2160 lines)
 	// `defer_free`: a stopped server's images wait until the GPU has passed their last reader (Mark), for 10 s at most. Work queued behind a
 	// held gate can still run after the server has gone.
 	SharedImages(const Gpu::ControlPage& page, const Ops& ops, bool defer_free): page_(page), ops_(ops), defer_(defer_free) {}
 
 	// Too many sets have been kept: there is no further Import in this process. Any thread; ask before anything is given up for a start.
-	[[nodiscard]] bool Full() const { return kept_.load() >= kMostKept; }
+	[[nodiscard]] bool Full() const { return kept_.load() >= Memory::kMostKept; }
 	// Maps them. Nothing: one was refused, and none is kept. Waits up to 2 s for a former server's images, which lie at the same addresses.
 	// `keep_output`: OutputFile is wanted.
 	std::optional<Textures> Import(ImageFiles&& files, const ImageLayout& layout, bool keep_output);
 	// The output image, to ask the kernel for the fence of the job that writes it; -1: not kept.
 	[[nodiscard]] int OutputFile() const { return output_.Get(); }
 	void              Drop(); // of a server that stops: freed now, or once the GPU is done with them
-	// Instead of Drop, when nobody knows whether the GPU will still get to them: they stay mapped until Kyty ends, and the next ones get other
-	// addresses. Not for ever: Full.
+	// Instead of Drop, when nobody knows whether the GPU will still get to them (memory/keptForGpu.h): they stay mapped until Kyty ends, and the
+	// next ones get other addresses.
 	void              Keep();
 	void              Reap() { Reap(0); } // frees what Drop left and the GPU is done with now
 
@@ -73,6 +73,7 @@ private:
 	const Ops               ops_;
 	const bool              defer_;
 	std::vector<uint64_t>   handles_;
+	uint64_t                bytes_ = 0; // of them all
 	OwnedFd                 output_;
 	std::atomic<uint32_t>   kept_ {0}; // sets of images that stay
 

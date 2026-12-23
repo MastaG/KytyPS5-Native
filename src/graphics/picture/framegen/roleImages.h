@@ -31,7 +31,13 @@ struct LuminancePlanes {
 
 class GuideSets {
 public:
-	enum class State : uint8_t { Free, Queued, Complete, Held };
+	enum class State : uint8_t {
+		Free,
+		Queued,
+		Complete,
+		Held,
+		Aside, // queued for a buffer that has been set aside: nobody's until its mark comes, and no part of the present one
+	};
 	struct Set {
 		State           state = State::Free;
 		GuideFrame      frame {};
@@ -61,6 +67,7 @@ public:
 	bool               Idle();
 	[[nodiscard]] bool HasLost() const { return lost_.load(); }
 	void               Forget(); // the buffer has gone: no frame has guides, until the next one is recorded
+	void               SetAside(); // the same, though the GPU may still write it
 
 	[[nodiscard]] Set         At(int set) const;
 	[[nodiscard]] std::string Describe() const; // [state,frame] of each, for the log
@@ -129,6 +136,7 @@ public:
 	// Once it is closed: whether no set is on its way or taken either. Commands that are written already can still make a picture without HUD,
 	// which nobody reports: the caller waits for them.
 	[[nodiscard]] bool Unused() { return !Entered() && sets.Idle(); }
+	void               SetAside(); // it is closed, and stays there for good: the next Make makes another
 	void               Free(); // it is closed and Unused, and the GPU has passed all commands that were written before
 
 	GuideSets   sets;

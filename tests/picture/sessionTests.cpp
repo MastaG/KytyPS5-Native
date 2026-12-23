@@ -127,7 +127,7 @@ PICTURE_TEST(RunFailsToStart) {
 // Two runs have left their images to a GPU that may still get to them. No further start can end well, so none takes anything for it.
 PICTURE_TEST(RunGpuStuckTwice) {
 	FakeSession f;
-	for (uint32_t i = 0; i < SharedImages::kMostKept; i++) {
+	for (uint32_t i = 0; i < Picture::Memory::kMostKept; i++) {
 		CHECK(!f.session.GpuStuckTwice() && f.Start());
 		f.session.AskStop();
 		g_now += 2;

@@ -267,7 +267,7 @@ PICTURE_TEST(WorkerStopsWithoutTheEndMarks) {
 		d.Do();
 		g_now += 1.1; // (an opened gate counts as a use)
 		d.Do();
-		const std::string stopped = "hlx_images_kept, images gone, join, hlx_stopped";
+		const std::string stopped = "memory_kept, images gone, join, hlx_stopped";
 		const std::string before  = c.gated_only ? "no inputs 2, fallback, gate 2 none, " : c.given_up ? "" : "hlx_reader_given_up, ";
 		CHECK(d.f.session.Now().phase == Phase::Off && Notes::The().Take() == before + stopped);
 		CHECK(d.worker.SlotRead(2) == !c.gated_only); // (tables of the slot may still be read as well)

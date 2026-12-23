@@ -47,7 +47,11 @@ void GuideSets::Move(int set, State from, State to) {
 	if (set < 0 || set >= kSets) return;
 	std::lock_guard lock(mutex_);
 	State&          state = sets_[static_cast<size_t>(set)].state;
-	if (state == from) state = to;
+	if (state == from) {
+		state = to;
+	} else if (state == State::Aside && from == State::Queued) {
+		state = State::Free;
+	}
 }
 void GuideSets::Complete(int set) {
 	Move(set, State::Queued, State::Complete);
@@ -56,8 +60,11 @@ void GuideSets::Drop(int set) {
 	Move(set, State::Queued, State::Free);
 }
 void GuideSets::Lost(int set) {
-	lost_.store(true);
-	Drop(set);
+	if (set < 0 || set >= kSets) return;
+	std::lock_guard lock(mutex_);
+	State&          state = sets_[static_cast<size_t>(set)].state;
+	if (state == State::Queued) lost_.store(true); // (one that is aside says nothing of the present buffer)
+	if (state == State::Queued || state == State::Aside) state = State::Free;
 }
 void GuideSets::Release(int set) {
 	Move(set, State::Held, State::Free);
@@ -86,12 +93,23 @@ bool GuideSets::Idle() {
 	bool            all_free = true;
 	for (Set& s: sets_) {
 		if (s.state == State::Complete) s.state = State::Free;
-		all_free = all_free && s.state == State::Free;
+		all_free = all_free && (s.state == State::Free || s.state == State::Aside);
 	}
 	return all_free && !HasLost();
 }
 void GuideSets::Forget() {
 	newest_.store(0, std::memory_order_release);
+}
+
+void GuideSets::SetAside() {
+	{
+		std::lock_guard lock(mutex_);
+		for (Set& s: sets_) {
+			if (s.state == State::Queued) s.state = State::Aside;
+		}
+		lost_.store(false);
+	}
+	Forget();
 }
 
 GuideSets::Set GuideSets::At(int set) const {
@@ -151,6 +169,12 @@ bool RoleImages::Make(const GuideAsk& ask) {
 	        layout_.plane.w, layout_.plane.h, ask.lines, layout_.planes, static_cast<unsigned long long>(Buffer().Size()),
 	        static_cast<unsigned long long>(Buffer().Va()));
 	return true;
+}
+
+void RoleImages::SetAside() {
+	buffer_.SetAside();
+	sets.SetAside();
+	pictures.Forget();
 }
 
 void RoleImages::Free() {

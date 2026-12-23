@@ -369,6 +369,13 @@ PICTURE_TEST(StageLostGenerator) { // it has ended by itself: at once, and the p
 	w.Flip();
 	w.stage.Lost(w.made);
 	CHECK(w.told == "off: it stopped by itself");
+	w.works = false; // chosen again: that one has made none
+	w.Flip();
+	w.Choose(kProgram);
+	w.stage.Turn();
+	w.Flip();
+	w.stage.Lost(w.made);
+	CHECK(w.told == "off: it could not start");
 }
 
 PICTURE_TEST(StageTroubleThatPasses) { // one frame in a format it does not take is no failure
@@ -468,34 +475,6 @@ PICTURE_TEST(StageCountsTimeNotTurns) { // whatever wakes the thread, the five s
 	CHECK(w.Is(State::Refused, Why::Settling));
 	w.Look(4);
 	CHECK(w.stage.Runs());
-}
-
-PICTURE_TEST(StageBufferTheGpuMayStillWrite) { // commands were given up: nobody knows whether they run, so the buffer is never freed, but used again
-	World w;
-	w.Choose(kFsr3);
-	w.Look(2);
-	w.images.sets.Lost(w.images.sets.Reserve(3));
-	w.Choose({});
-	w.Look(100);
-	CHECK(w.kfd.freed == 0 && w.images.State() == Phase::Leaving);
-	CHECK(KeepLog::Count("\"given_back\":0,\"held_by\":\"a lost end mark\"") == 1 && KeepLog::Count("\"given_back\"") == 1); // said once
-	w.free = 5000;
-	w.Choose(kFsr3);
-	w.Look(2);
-	CHECK(w.Is(State::Running) && w.kfd.created == 1 && w.stage.GuidesFor(kOutput));
-}
-
-PICTURE_TEST(StageOfAGameThatFlipsItself) { // no flip comes from the GPU, so nothing proves that it is done: the buffer stays, and serves again
-	World w;
-	w.gpu_flips = false;
-	w.Choose(kFsr3);
-	w.Look(2);
-	w.Choose({});
-	w.Look(40);
-	CHECK(w.kfd.freed == 0 && w.stage.Holds() && KeepLog::Count("\"held_by\":\"flips\"") == 1);
-	w.Choose(kFsr3);
-	w.Look(2);
-	CHECK(w.Is(State::Running) && w.kfd.created == 1 && w.stage.GuidesFor(kOutput));
 }
 
 PICTURE_TEST(StageWithoutTheGuard) { // KYTY_FRAMEGEN_MEMORY_GUARD=0: it asks nobody and never gives way to the game; to the upscaler it does

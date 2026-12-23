@@ -2,9 +2,11 @@
 
 #if defined(__linux__)
 #include <algorithm>
+#include <limits>
 #include <thread>
 
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/memory/keptForGpu.h"
 #include "graphics/picture/memory/order.h"
 
 namespace Picture::FrameGen {
@@ -59,10 +61,10 @@ std::string Stage::Trouble() const {
 	return trouble_;
 }
 bool Stage::Holds() const {
-	return MayRun(Now().state) || held_.load() || leaving_.load() || IsThere(images_.State());
+	return MayRun(Now().state) || held_.load() || (!kept_.load() && (leaving_.load() || IsThere(images_.State())));
 }
 long Stage::HeldMiB() const {
-	return (held_.load() ? generator_mib_.load() : 0) + (IsThere(images_.State()) ? guides_mib_.load() : 0);
+	return (held_.load() ? generator_mib_.load() : 0) + (IsThere(images_.State()) && !kept_.load() ? guides_mib_.load() : 0);
 }
 
 void Stage::Revoke() {
@@ -182,7 +184,7 @@ void Stage::Run() {
 	for (;;) {
 		Turn();
 		const State state  = Now().state;
-		const bool  soon   = leaving_.load() || (Asks(state) && held_.load()); // (what it waits for takes a few flips)
+		const bool  soon   = (leaving_.load() && !kept_.load()) || (Asks(state) && held_.load()); // (what it waits for takes a few flips)
 		const bool  idle   = !MayRun(state) && !Asks(state) && !to_measure_ && !leaving_.load();
 		const auto  is_due = [this] { return woken_; };
 		std::unique_lock lock(wake_mutex_);
@@ -262,12 +264,13 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 		return; // (its own question comes first, in this look or with the game's first frame)
 	}
 	// What the last run held is not back yet. (A buffer that does not go is used again if it suits: a set of it was lost, or this game's flips do
-	// not come from the GPU, and nothing says when it is done.)
+	// not come from the GPU, and nothing says when it is done. If it does not suit, it has to go, or to be kept.)
 	if (held_.load() || (leaving_.load() && MonoSec() - closed_at_ < kLeavingSec)) return;
-	if (other_guides) { // (this look closes it: KeepsGuides)
+	if (other_guides && !kept_.load()) { // (this look closes it: KeepsGuides)
 		if (leaving_.load()) hold(Why::LastRun);
 		return;
 	}
+	if (other_guides && aside_ + 1 >= Memory::kMostKept) return hold(Why::Stuck); // (with this one)
 	if (plan.guides && output == Size {}) { // (no frame of the game could use them yet: what was told before is over)
 		if (seen.machine.why != Why::None) hold(Why::Frame);
 		return;
@@ -296,7 +299,7 @@ Stage::Need Stage::NeedOf(const Plan& plan) const {
 		generator.guides  = layout.plane;
 		guides            = MiB(layout.total);
 	}
-	return {.generator = MiB(GeneratorBytes(generator) + plan.more), .guides = IsThere(images_.State()) ? 0 : guides, .output = generator.output};
+	return {.generator = MiB(GeneratorBytes(generator) + plan.more), .guides = IsThere(images_.State()) && Suits(plan) ? 0 : guides, .output = generator.output};
 }
 
 Why Stage::WhyNot(const Seen& seen, const Memory::SystemMemory& now, long need) {
@@ -318,11 +321,7 @@ void Stage::Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory
 		(void)Tell(seen, Event::TakeBack, Why::Upscaler, nullptr, 0);
 		return;
 	}
-	if (plan.guides && images_.State() == Phase::Leaving) {
-		images_.Reopen();
-		for (auto* b: others_) b->Reopen();
-		leaving_.store(false);
-	}
+	if (plan.guides && images_.State() == Phase::Leaving) UseGuidesAgain(plan);
 	if (plan.guides && !(hooks_.before_guides() && images_.Make(*plan.guides))) {
 		{
 			std::lock_guard lock(mutex_);
@@ -408,16 +407,44 @@ bool Stage::KeepsGuides(const Facts& facts) const {
 	return seen.machine == Machine {State::Waiting} && images_.Ready() && Suits(hooks_.plan(seen.choice, UnpackSize(output_.load())));
 }
 
-const char* Stage::WhatHoldsTheGuides() {
-	const uint64_t flips = flips_.load(std::memory_order_relaxed);
+std::optional<Stage::Holder> Stage::WhatHoldsTheGuides() {
+	constexpr double kNever = std::numeric_limits<double>::infinity(); // (Kyty's own threads: they come to an end)
+	const uint64_t   flips  = flips_.load(std::memory_order_relaxed);
 	if (images_.Entered() || std::any_of(others_.begin(), others_.end(), [](const Gpu::LateBuffer* b) { return !b->Unused(); })) {
 		flips_from_ = flips;
-		return "commands are being written";
+		return Holder {"commands are being written", kNever};
 	}
-	if (held_reads_.load()) return "the generator"; // (its import would keep the memory)
-	if (!images_.Unused()) return images_.sets.HasLost() ? "a lost end mark" : "a set in use";
-	if (flips - flips_from_ < kFlips) return "flips"; // (they say that the GPU has passed what no set stands for)
-	return nullptr;
+	if (held_reads_.load()) return Holder {"the generator", kNever}; // (its import would keep the memory)
+	if (!images_.Unused()) return images_.sets.HasLost() ? Holder {"a lost end mark", kLeavingSec} : Holder {"a set in use", Memory::kMarkSec};
+	if (flips - flips_from_ < kFlips) return Holder {"flips", Memory::kMarkSec}; // (they say that the GPU has passed what no set stands for)
+	return std::nullopt;
+}
+
+void Stage::WaitForTheGuides(const Holder& by) {
+	const double since = MonoSec() - closed_at_;
+	if (!told_stays_ && since >= kLeavingSec) {
+		told_stays_ = true;
+		LogJson("{\"event\":\"framegen_guides\",\"given_back\":0,\"held_by\":\"%s\",\"sets\":[%s]}", by.name, images_.sets.Describe().c_str());
+	}
+	if (kept_.load() || since < by.kept_after) return;
+	uint64_t bytes = images_.Buffer().Size();
+	for (const auto* b: others_) bytes += b->State() == Phase::Leaving ? b->Buffer().Size() : 0;
+	Memory::LogKept("frame generation's guide buffer", by.name, bytes, aside_ + 1);
+	kept_.store(true);
+}
+
+// A start finds a buffer that has not gone. One that does not suit it has been kept, and stays where it is.
+void Stage::UseGuidesAgain(const Plan& plan) {
+	if (Suits(plan)) {
+		images_.Reopen();
+		for (auto* b: others_) b->Reopen();
+	} else {
+		aside_++;
+		images_.SetAside();
+		for (auto* b: others_) b->SetAside();
+	}
+	leaving_.store(false);
+	kept_.store(false);
 }
 
 void Stage::GiveGuidesBack() {
@@ -426,6 +453,7 @@ void Stage::GiveGuidesBack() {
 	for (auto* b: others_) b->Close();
 	if (!IsThere(images_.State()) && std::none_of(others_.begin(), others_.end(), there)) {
 		leaving_.store(false);
+		kept_.store(false);
 		return;
 	}
 	if (!leaving_.exchange(true)) {
@@ -433,15 +461,11 @@ void Stage::GiveGuidesBack() {
 		closed_at_  = MonoSec();
 		told_stays_ = false;
 	}
-	if (const char* by = WhatHoldsTheGuides(); by != nullptr) {
-		if (told_stays_ || MonoSec() - closed_at_ < kLeavingSec) return;
-		told_stays_ = true;
-		LogJson("{\"event\":\"framegen_guides\",\"given_back\":0,\"held_by\":\"%s\",\"sets\":[%s]}", by, images_.sets.Describe().c_str());
-		return;
-	}
+	if (const auto by = WhatHoldsTheGuides()) return WaitForTheGuides(*by);
 	const long before = Memory::AvailableMiB();
 	images_.Free();
 	for (auto* b: others_) b->Free();
+	kept_.store(false); // (its mark has come after all)
 	leaving_.store(std::any_of(others_.begin(), others_.end(), there)); // (one can still be in the making)
 	LogJson("{\"event\":\"framegen_guides\",\"given_back\":1,\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}",
 	        (MonoSec() - closed_at_) * 1e3, before, Memory::AvailableMiB());

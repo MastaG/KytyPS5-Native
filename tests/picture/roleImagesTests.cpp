@@ -222,6 +222,19 @@ PICTURE_TEST(RoleImagesNotGivenBackWhileUsed) {
 	const int lost = Recorded(sets, 3); // (reopened or not: the state of a set is its own)
 	sets.Lost(lost);
 	CHECK(!world.images.Unused() && sets.At(lost).state == State::Free && sets.HasLost()); // it may still be written, at any time
+
+	const int later = Recorded(sets, 4), later_lost = Recorded(sets, 5);
+	world.images.SetAside(); // the next one has nothing to do with that
+	CHECK(world.images.State() == Gpu::LateBuffer::Phase::None && world.images.Unused() && !sets.HasLost() && sets.Newest() == 0);
+	const int freed = PictureTests::FakeKfd::The().freed;
+	CHECK(world.images.Make(PictureTests::kAsk) && PictureTests::FakeKfd::The().freed == freed);
+	for (int i = 0; i < kSets; i++) { // the two that are under way are nobody's until their marks come
+		const int set = sets.Reserve(static_cast<uint64_t>(10 + i));
+		CHECK(set != later && set != later_lost && (set >= 0) == (i < kSets - 2));
+	}
+	sets.Complete(later);
+	sets.Lost(later_lost);
+	CHECK(!sets.HasLost() && sets.At(later).state == State::Free && sets.At(later_lost).state == State::Free);
 }
 
 PICTURE_TEST(RoleImagesTakenTogether) {

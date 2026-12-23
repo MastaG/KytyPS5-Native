@@ -15,6 +15,7 @@ const char* FrameGenWaitsFor(const Picture::FrameGen::Machine& now) {
 		case Why::GpuWindow: // (the same memory on this board)
 		case Why::Pressure:
 		case Why::Settling: return kWaitsForMemory;
+		case Why::Stuck: return "frame generation got stuck twice. Restart the game to use it again";
 		case Why::LastRun: return "the images of its last run are still in use";
 	}
 	return "";
