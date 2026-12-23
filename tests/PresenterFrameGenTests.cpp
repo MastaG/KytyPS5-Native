@@ -556,6 +556,33 @@ void GeneratorThatMakesNothing() {
 	}
 }
 
+// ---- At fixed 2x, a frame that cannot be read (a blank one, at a loading screen): no picture is made between those before and after it ----
+void NothingAcrossAGap() {
+	for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+		for (const bool blank: {true, false}) {
+			Begin("NothingAcrossAGap", blank ? 1 : 0, {maker});
+			Side       side;
+			const auto made = [&](bool readable) { // for this flip
+				const int before = g.shown_generated;
+				Frame&    f      = side.NewFrame();
+				if (!readable && blank) f.blank = true;
+				if (!readable && !blank) f.image.usage = {};
+				g.now += 1.0 / 30;
+				side.Flip(f);
+				for (int i = 0; i < 4; i++) { // (all that waits goes out)
+					g.now += 1.0 / 240;
+					if (!side.framegen.Tick(1, 0)) (void)side.framegen.ShowPending();
+				}
+				return g.shown_generated - before;
+			};
+			for (int i = 0; i < 10; i++) (void)made(true);
+			CHECK(made(true) == 1);
+			CHECK(made(false) == 0 && made(true) == 0 && made(true) == 1);
+			side.Clear();
+		}
+	}
+}
+
 // ---- A pair that is not taken keeps no guides ----
 void PairThatIsNotTaken() {
 	Begin("PairThatIsNotTaken", 0, {Maker::Mako, true});
@@ -766,6 +793,7 @@ int main() {
 	FixedRefreshUnpaced();
 	DisplayThatStopsFollowing();
 	GeneratorThatMakesNothing();
+	NothingAcrossAGap();
 	PairThatIsNotTaken();
 	GrantThatEnds();
 	GeneratorThatEnds();

@@ -357,6 +357,7 @@ struct Fake final: Generator {
 		CHECK(Ready());
 		again       = false; // (that is for fixed 2x: here it gets both frames of a pair at once)
 		g.pair_from = std::exchange(g.pair_to, static_cast<double>(real.guides));
+		CHECK(guides != nullptr || reset); // the first frame of a pair that does not follow the last: what the generator has from before is not to be used
 		if (guides != nullptr) {
 			Read(guides->set);
 			g.resets += std::exchange(reset, false) ? 1 : 0;
