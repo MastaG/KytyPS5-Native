@@ -16,7 +16,10 @@ struct UpscalerImages {
 	const std::array<Gpu::Texture, kResCount>& image;
 };
 
-// Where the tables of a frame go. A frame's slot is free again only when the GPU has passed the frame, so its tables may be written at once.
+// Where the tables of a frame go: the entries of its slot, id % Gpu::kSlots. They may be written at once because the GPU has long passed the frame
+// that had the slot before, kSlots ids ago; nobody asks whether it has, but for PSSR's packets (Pssr::OutputSlots, Upscale::FrameWorker::SlotRead).
+// At the TAA of a game whose last pass is upscaled (composite/handover.h) the ids are of a count apart, so a slot can be another frame's as well:
+// what is written there lies in sets that only this way uses then (Early, EarlyMv, EarlyMask, Passthrough).
 struct FrameTables {
 	const Gpu::ControlPage& page;
 	uint32_t                slot; // the frame's id % Gpu::kSlots

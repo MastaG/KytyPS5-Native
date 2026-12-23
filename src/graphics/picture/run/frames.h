@@ -207,7 +207,9 @@ private:
 	InFlight                     flight_;
 	Adapters::Fsr3Images         fsr3_images_;           // what is known of its memory, until Upscaler::GameMemory is located
 	FramePtr                     consumer_taa_;          // the last TAA run, until its converter comes
-	uint64_t                     deferred_sequence_ = 0; // of the TAA runs that a last pass will show
+	// Of the TAA runs that a last pass will show. A count apart, for frame generation begins anew when the number of a frame does not follow the last one's;
+	// their tables are in sets of their own (FrameTables).
+	uint64_t                     deferred_sequence_ = 0;
 	std::atomic<bool>            packets_ready_ {false}; // the control page is there
 	std::atomic<uint32_t>        calls_ {0};
 
