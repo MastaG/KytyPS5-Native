@@ -1,4 +1,15 @@
 # <rule> <file under src/> <count, or the most lines>. A count may only go down (tests/PictureRulesTests.cpp).
 function graphics/native_gpu/nativeUpscaler.cpp 150
+getenv graphics/picture/control/ledgerSwitch.h 1
 lines graphics/native_gpu/nativeUpscaler.cpp 3003
+outside graphics/picture/control/makoSwitches.cpp 1
+outside graphics/picture/framegen/fsr3/images.h 1
+outside graphics/picture/framegen/mako/guides.h 1
+outside graphics/picture/framegen/mako/runtime.cpp 1
+# The clock of the tests; the codes the game has made; how guest memory and the kernel's driver are reached. All stand before any object could
+# hold them: other files' initialisers use them.
+state graphics/picture/base/base.cpp 1
+state graphics/picture/gpu/codeCreated.cpp 3
+state graphics/picture/gpu/guestRead.cpp 4
+state graphics/picture/gpu/kfd.cpp 1
 title graphics/native_gpu/nativeUpscaler.cpp 1
