@@ -35,14 +35,7 @@ enum class Mode : int {
 	Linear, // that, and plain scaling
 	HlxHdr, // the chosen upscaler, and plain scaling for a packet it does not take
 };
-inline Mode ParseMode(const char* v) {
-	if (v == nullptr) return Mode::Off;
-	if (std::strcmp(v, "probe") == 0) return Mode::Probe;
-	if (std::strcmp(v, "linear") == 0) return Mode::Linear;
-	if (std::strcmp(v, "hlx-hdr") == 0) return Mode::HlxHdr;
-	return Mode::Off;
-}
-inline const char* ModeName(Mode m) {
+inline const char* ModeName(Mode m) { // in the log, and as the switch for it is written
 	switch (m) {
 		case Mode::Off: return "off";
 		case Mode::Probe: return "probe";
@@ -280,9 +273,6 @@ constexpr uint32_t kPackCbSil   = 1u; // repairs a game's shadows, drawn in a ch
 constexpr uint32_t kPackTonemap = 2u; // compresses exposed HDR colours into what a network for display colours wants
 inline uint32_t    PackMode(bool shadow_repair, bool compress) {
 	return (shadow_repair ? kPackCbSil : 0u) | (compress ? kPackTonemap : 0u);
-}
-inline bool SwitchOn(const char* v) { // of an environment switch that is off unless it is "1"
-	return v != nullptr && std::strcmp(v, "1") == 0;
 }
 
 // The flags the upscaler is made with. Compressed colours are display colours: no HDR, and the exposure is in them already.

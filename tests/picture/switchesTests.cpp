@@ -160,6 +160,12 @@ PICTURE_TEST(SwitchesWithNumbers) {
 	CHECK(lines("360") == 360 && lines("2160") == 2160 && lines("359") == 0 && lines("2161") == 0 && lines("-720") == 0);
 	const auto pssr = [](const char* mode, const char* base) { return Read({{"KYTY_NATIVE_PSSR", mode}, {"KYTY_PSSR_BASE", base}}).pssr.mode; };
 	CHECK(pssr("", "1") == PssrMode::HlxHdr && pssr("", "0") == PssrMode::Off && pssr("linear", "1") == PssrMode::Linear);
+	CHECK(pssr("probe", "") == PssrMode::Probe && pssr("hlx-hdr", "") == PssrMode::HlxHdr);
+	for (const char* unknown: {"0", "off", "hlx"}) CHECK(pssr(unknown, "") == PssrMode::Off);
+	for (const char* no: {"", "0", "10", "on", " 1"}) { // (these two are on with 1 alone)
+		const auto s = Read({{"KYTY_PSSR_CB_SIL", no}, {"KYTY_PSSR_TONEMAP_BRIDGE", no}}).pssr;
+		CHECK(!s.repair_shadows && !s.tonemap);
+	}
 	const auto d = Read({{"KYTY_NATIVE_UPSCALER_AB", "2.5"}, {"KYTY_NATIVE_UPSCALER_DUMP_COUNT", "20"}, {"KYTY_NATIVE_UPSCALER_DUMP_EVERY", "0"},
 	                     {"KYTY_NATIVE_UPSCALER_DUMP_DIR", "/d"}, {"KYTY_NATIVE_UPSCALER_FIND_IMAGE", "0x10"}, {"KYTY_NATIVE_UPSCALER_LOG_TABLE", "0x20"},
 	                     {"KYTY_UPSCALER_RES_SCAN", "10:ff"}, {"KYTY_NATIVE_UPSCALER_EXPOSURE_PROBE", "0x30"}}).diagnostics;

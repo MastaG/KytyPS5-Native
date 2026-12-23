@@ -25,7 +25,6 @@ class Variables {
 public:
 	explicit Variables(GetVariable get): get_(get) {}
 
-	[[nodiscard]] const char* Raw(const char* name) const { return get_(name); }
 	[[nodiscard]] bool        IsSet(const char* name) const { return get_(name) != nullptr; }
 	[[nodiscard]] bool        Is(const char* name, const char* value) const { return IsSet(name) && std::strcmp(get_(name), value) == 0; }
 	// The two kinds of plain switch. On: off unless the value begins with 1. NotOff: on unless it begins with 0.
@@ -140,12 +139,19 @@ TaaSwitches ReadTaa(const Variables& v, const char* exact_inputs) {
 	return s;
 }
 
+Pssr::Mode PssrModeOf(const std::string& text) { // anything unknown: Off
+	for (const auto mode: {Pssr::Mode::Probe, Pssr::Mode::Linear, Pssr::Mode::HlxHdr}) {
+		if (text == Pssr::ModeName(mode)) return mode;
+	}
+	return Pssr::Mode::Off;
+}
+
 PssrSwitches ReadPssr(const Variables& v) {
 	PssrSwitches      s;
 	const std::string mode = v.TextOr("KYTY_NATIVE_PSSR", "");
-	s.mode           = mode.empty() && v.Is("KYTY_PSSR_BASE", "1") ? Pssr::Mode::HlxHdr : Pssr::ParseMode(mode.c_str());
-	s.repair_shadows = Pssr::SwitchOn(v.Raw("KYTY_PSSR_CB_SIL"));
-	s.tonemap        = Pssr::SwitchOn(v.Raw("KYTY_PSSR_TONEMAP_BRIDGE"));
+	s.mode           = mode.empty() && v.Is("KYTY_PSSR_BASE", "1") ? Pssr::Mode::HlxHdr : PssrModeOf(mode);
+	s.repair_shadows = v.Is("KYTY_PSSR_CB_SIL", "1");
+	s.tonemap        = v.Is("KYTY_PSSR_TONEMAP_BRIDGE", "1");
 	s.live_fov       = v.TextOr("KYTY_PSSR_FG_LIVE_FOV", "").empty() || v.Is("KYTY_PSSR_FG_LIVE_FOV", "1");
 	return s;
 }
