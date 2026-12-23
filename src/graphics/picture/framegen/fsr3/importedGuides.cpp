@@ -42,6 +42,7 @@ bool ImportedGuides::Import(int fd, uint64_t size) {
 	const auto new_buffer = g.device.createBuffer(info);
 	if (new_buffer.result != vk::Result::eSuccess) {
 		::close(fd);
+		health.Fail("guide buffer: no buffer for the import");
 		return false;
 	}
 	const auto     needs      = g.device.getBufferMemoryRequirements(new_buffer.value);
@@ -64,11 +65,13 @@ bool ImportedGuides::Import(int fd, uint64_t size) {
 	if (new_memory.result != vk::Result::eSuccess) {
 		::close(fd);
 		g.device.destroyBuffer(new_buffer.value);
+		health.Fail("guide buffer: its memory could not be imported");
 		return false;
 	}
 	if (g.device.bindBufferMemory(new_buffer.value, new_memory.value, 0) != vk::Result::eSuccess) {
 		g.device.freeMemory(new_memory.value);
 		g.device.destroyBuffer(new_buffer.value);
+		health.Fail("guide buffer: its memory could not be bound");
 		return false;
 	}
 	buffer = new_buffer.value;

@@ -54,7 +54,7 @@ bool FidelityFx::MakeBackend() {
 	const size_t size               = (ffxGetScratchMemorySizeVK(device_context.vkPhysicalDevice, 3) + 63u) & ~size_t {63};
 	scratch.reset(static_cast<uint8_t*>(std::aligned_alloc(64, size)));
 	if (!scratch) {
-		health.FailSilently();
+		health.Fail("no memory for FidelityFX's own %zu KiB", size >> 10u);
 		return false;
 	}
 	std::memset(scratch.get(), 0, size);

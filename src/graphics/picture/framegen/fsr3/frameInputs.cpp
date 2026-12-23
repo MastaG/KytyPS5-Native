@@ -5,6 +5,7 @@
 
 #include <array>
 #include <span>
+#include <utility>
 
 namespace Picture::FrameGen::Fsr3 {
 namespace {
@@ -31,12 +32,10 @@ bool FrameInputs::MakeFlowCopy(vk::Format format) {
 void FrameInputs::MakeWithoutHud(vk::Format format, vk::Extent2D frame) {
 	if (format != vk::Format::eA2B10G10R10UnormPack32 && format != vk::Format::eR8G8B8A8Unorm) return; // (what the native path saves)
 	const auto usage = U::eTransferDst | U::eTransferSrc | U::eSampled;
-	if (!MakeImage(g, without_hud[turn], format, frame, usage)) {
-		Report("HUD-less image unavailable\n");
-		FreeImage(g, without_hud[turn]);
-		return;
-	}
-	if (!MakeImage(g, without_hud[turn ^ 1u], format, frame, usage)) FreeImage(g, without_hud[turn ^ 1u]);
+	if (MakeImage(g, without_hud[turn], format, frame, usage) && MakeImage(g, without_hud[turn ^ 1u], format, frame, usage)) return;
+	// (Both or none: with one of them every second frame would go without.)
+	Report("no memory for the frames without their HUD: it is interpolated with the scene\n");
+	for (auto& i: without_hud) FreeImage(g, i);
 }
 
 void FrameInputs::Free() {
@@ -89,7 +88,10 @@ bool FrameInputs::CopyWithoutHud(vk::CommandBuffer command, vk::Buffer buffer, v
 		Barrier(command, to.Get(), to.layout, L::eTransferDstOptimal, kAny, kCopyWrite);
 		CopyPlane(command, buffer, plane, to);
 	} else { // the frames are generated at a smaller size (Settings::working_height)
-		if (!FitImage(g, full, to.Format(), own)) return false;
+		if (!FitImage(g, full, to.Format(), own)) {
+			if (!std::exchange(told_no_full, true)) Report("no memory to scale the frames without their HUD: it is interpolated with the scene\n");
+			return false;
+		}
 		Barrier(command, full.Get(), full.layout, L::eTransferDstOptimal, kAny, kCopyWrite);
 		CopyPlane(command, buffer, plane, full);
 		Barrier(command, full.Get(), L::eTransferDstOptimal, L::eTransferSrcOptimal, kCopyWrite, kCopyRead);

@@ -43,6 +43,7 @@ private:
 	OwnedImage      full;           // the one of the guide buffer before it is scaled to the frame's size
 	unsigned        turn        = 0;
 	bool            has_current = false, has_previous = false;
+	bool            told_no_full = false;
 };
 
 } // namespace Picture::FrameGen::Fsr3

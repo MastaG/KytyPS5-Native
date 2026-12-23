@@ -28,7 +28,7 @@ bool Taken(const Target& real) {
 struct Generator::Impl {
 	Impl(GraphicContext& graphics, const Setup& how)
 	    : g(graphics), setup(how), health(how.front.off), ffx(graphics, health, Fallbacks(how.settings)), inputs(graphics, setup.settings),
-	      check(graphics, how.settings.check_from_flow_copy), working(graphics, how.settings.working_height), imported(graphics, setup.front, health),
+	      check(graphics, how.settings.check_from_flow_copy), working(graphics, how.settings.working_height, health), imported(graphics, setup.front, health),
 	      held(how.front.release), dump(graphics, how.settings.dump, how.started) {}
 	~Impl();
 
@@ -126,7 +126,10 @@ bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest) {
 // Everything there for this frame and its guides, and those usable.
 bool Generator::Impl::Ready(const Target& real, const Guides& f, bool flow_copy) {
 	const vk::Extent2D largest {std::max(f.capacity_w, f.depth.width), std::max(f.capacity_h, f.depth.height)};
-	return GuidesUsable(f) && imported.Ready() && MakeResources(real, largest) && (!flow_copy || inputs.MakeFlowCopy(real.format));
+	if (!GuidesUsable(f) || !imported.Ready() || !MakeResources(real, largest)) return false;
+	if (!flow_copy || inputs.MakeFlowCopy(real.format)) return true;
+	health.Fail("image allocation failed");
+	return false;
 }
 
 // Once for each format and size: such frames are shown without generated ones.
@@ -204,6 +207,7 @@ void Generator::Impl::TellFrame() const {
 }
 
 bool Generator::Impl::Advance(vk::CommandBuffer command, const Target* prev, const Target& real, const Guides& f, bool pair_reset) {
+	if (!Taken(real)) TellNotTaken(real);
 	if (health.Failed() || !Taken(real) || !Ready(real, f, true)) {
 		setup.front.release(f.set);
 		prime = true;

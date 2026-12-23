@@ -35,25 +35,48 @@ PICTURE_TEST(Fsr3RefusesGuidesOfNoSize) {
 	}
 }
 
-// Whatever fails at the start, when the generator goes nothing is left. (Up to its last image: FidelityFX does not check the views it makes at
-// each dispatch.)
-PICTURE_TEST(Fsr3FailedStartLeavesNothing) {
-	long calls = 0;
-	{
-		Fsr3World w;
-		CHECK(!w.Fixed() && w.Fixed());
-		calls = FakeVulkan::LastImage();
-	}
-	CHECK(calls > 1000);
-	for (long at = 1; at <= calls; at++) {
+// Whatever fails at the start: either pictures are generated all the same, or the player is told that they are not. When the generator goes
+// nothing is left. (Up to its last image: FidelityFX does not check the views it makes at each dispatch.)
+PICTURE_TEST(Fsr3FailedStart) {
+	const auto fail_each = [](bool dynamic, uint32_t working_height) {
+		Fsr3::Settings settings;
+		settings.working_height = working_height;
+		const auto play         = [&](Fsr3World& w) { return dynamic ? w.Dynamic() : w.Fixed(); };
+		long       calls        = 0;
 		{
-			Fsr3World w({}, at);
-			CHECK(!w.Fixed());
-			(void)w.Fixed();
+			Fsr3World w(settings);
+			CHECK(!play(w) && play(w));
+			calls = FakeVulkan::LastImage();
 		}
-		if (FakeVulkan::Living() != 0) std::fprintf(stderr, "failing call %ld of %ld leaves %s\n", at, calls, FakeVulkan::Inventory().c_str());
-		CHECK(FakeVulkan::Living() == 0);
-		CheckRules();
+		CHECK(calls > 1000);
+		for (long at = 1; at <= calls; at++) {
+			{
+				Fsr3World w(settings, at);
+				(void)play(w);
+				const bool pictures = play(w);
+				if (pictures == w.off) std::fprintf(stderr, "failing call %ld of %ld: pictures %d, told that it is off %d\n", at, calls, pictures, w.off);
+				CHECK(pictures != w.off);
+				CHECK(pictures || w.why == "it could not start");
+			}
+			if (FakeVulkan::Living() != 0) std::fprintf(stderr, "failing call %ld of %ld leaves %s\n", at, calls, FakeVulkan::Inventory().c_str());
+			CHECK(FakeVulkan::Living() == 0);
+			CheckRules();
+		}
+	};
+	fail_each(false, 0);
+	fail_each(true, 0);
+	fail_each(false, 1080);
+}
+
+// A picture format it cannot take is told at both cadences, once.
+PICTURE_TEST(Fsr3TellsOfAFormat) {
+	for (const bool dynamic: {false, true}) {
+		Fsr3World  w;
+		const auto next = [&] { return dynamic ? w.Dynamic() : w.Fixed(); };
+		CHECK(!next() && next());
+		w.format = vk::Format::eR16G16B16A16Sfloat;
+		w.Pause();
+		CHECK(!next() && !next() && w.off && w.why == "it can't use this game's picture format" && w.told_off == 1);
 	}
 }
 
