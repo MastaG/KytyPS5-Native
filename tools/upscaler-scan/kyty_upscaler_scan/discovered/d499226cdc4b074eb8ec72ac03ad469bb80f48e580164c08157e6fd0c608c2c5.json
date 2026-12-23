@@ -151,7 +151,10 @@
         0,
         0,
         64
-      ]
+      ],
+      "table_bytes": 16,
+      "constants_bytes": 96,
+      "inverse_size": true
     }
   },
   "provenance": {

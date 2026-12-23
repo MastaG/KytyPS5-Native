@@ -746,21 +746,17 @@ struct CompositeDraw {
 	CompositeDraw(const TaaPass& t, uint64_t hash, uint32_t scene_format, unsigned shader = 4)
 	    : ps(Shader(shader, hash)), scene(Tex(t.w, t.h, scene_format, kSceneVa)), source_w(static_cast<float>(t.w)), source_h(static_cast<float>(t.h)) {
 		const auto& p = Inside::Profile();
-		ud.Set(p.LastPassHasTable() ? p.last_pass->table->user_data : 0u, &table, 8);
+		ud.Set(p.last_pass->inputs.user_data, &table, 8);
 		for (uint32_t i = 0; i < 64; i++) Poke<uint32_t>(constants + i * 4u, 0x3f000000u + i);
 	}
 	void Put() {
 		const auto& p = Inside::Profile();
 		Poke(constants, source_w);
 		Poke(constants + 4, source_h);
-		if (p.LastPassHasTable()) {
-			Poke(table + p.last_pass->table->scene, scene);
-			Poke(table + p.last_pass->table->constants, constants);
-		} else {
-			Poke(table, constants);
-			Poke(table + 8, uint64_t {kUiVa});
-			Poke(constants + 64, scene);
-		}
+		const auto& layout = p.last_pass->inputs;
+		if (layout.scene_in_constants) Poke(table + 8, uint64_t {kUiVa});
+		Poke(table + layout.constants, constants);
+		Poke((layout.scene_in_constants ? constants : table) + layout.scene, scene);
 	}
 	bool Draw(uint64_t n) {
 		Put();

@@ -93,36 +93,29 @@ PICTURE_TEST(LastPassShadersKnown) {
 namespace {
 // Both kinds of draw, in this process's memory.
 struct Draw {
-	alignas(16) uint32_t table[16] {}, constants[64] {}, root[4] {};
+	alignas(16) uint32_t table[16] {}, constants[64] {};
 	uint32_t     ud[16] {};
 	TitleProfile p;
 	DrawExpected expected {50, {2560, 1440}};
 	Gpu::Texture scene = Image(2560, 1440, 50, 0x7000000);
 
-	explicit Draw(bool with_table) {
-		auto& pass            = p.last_pass.emplace();
+	explicit Draw(bool with_table): Draw(with_table ? Facts::LastPassInputs {.user_data = 2, .bytes = 64, .constants = 48, .constants_bytes = 256}
+	                                                 : Facts::LastPassInputs {.bytes = 16, .constants_bytes = 96, .inverse_size = true, .scene_in_constants = true, .scene = 64}) {}
+	explicit Draw(const Facts::LastPassInputs& layout) {
+		p.last_pass.emplace().inputs = layout;
 		const auto put        = [](uint32_t* at, const void* v) { std::memcpy(at, &v, 8); };
 		Dimensions(2560, 1440);
 		for (unsigned i = 2; i < 64; i++) constants[i] = 0x1000 + i;
-		if (with_table) {
-			pass.table = {.user_data = 2, .bytes = 64, .scene = 0, .constants = 48, .constants_bytes = 256};
-			pass.scene = {2, {0}};
-			put(table + 12, constants);
-			put(ud + 2, table);
-		} else {
-			pass.scene = {0, {0, 64}};
-			put(root, constants);
-			root[2] = 0x55;
-			root[3] = 0x66;
-			put(ud, root);
-		}
+		for (unsigned i = 0; i < 16; i++) table[i] = 0x50 + i; // (a pointer to the UI, for one)
+		put(table + layout.constants / 4, constants);
+		put(ud + layout.user_data, table);
 		Scene(scene);
 	}
 	void Dimensions(float w, float h) {
 		std::memcpy(constants, &w, 4);
 		std::memcpy(constants + 1, &h, 4);
 	}
-	void Scene(const Gpu::Texture& t) { std::memcpy(p.LastPassHasTable() ? table : constants + 16, t.fields, 32); }
+	void Scene(const Gpu::Texture& t) { std::memcpy((p.LastPassHasTable() ? table : constants) + p.last_pass->inputs.scene / 4, t.fields, 32); }
 	std::optional<DrawInputs> Read(LastPassReader& r, bool needed = false, double now = 1) const { return r.Read(ud, 0xffff, p, expected, needed, now); }
 };
 } // namespace
@@ -133,7 +126,8 @@ PICTURE_TEST(LastPassRead) {
 		Draw           d(with_table);
 		const auto     in = d.Read(r);
 		CHECK(in && !in->reused && in->scene.Base40() == 0x7000000 && in->constants[2] == 0x1002);
-		CHECK(with_table ? in->table[12] == d.table[12] : in->ui == 0x6600000055ull);
+		CHECK(in->table[12] == (with_table ? d.table[12] : 0) && in->table[2] == d.table[2]);
+		CHECK(in->scene_at == reinterpret_cast<uint64_t>(with_table ? d.table : d.constants + 16));
 		d.Dimensions(2560.05f, 1440);
 		CHECK(d.Read(r));
 		d.Dimensions(2560.2f, 1440);
@@ -220,9 +214,17 @@ PICTURE_TEST(LastPassTables) {
 
 	at        = write(Draw(false));
 	constants = pointer(at);
-	CHECK(at == Page::At({Gpu::SetId::Composite, 5}) && constants == at + 32 && p.Word(at + 8) == 0x55 && p.Word(at + 12) == 0x66);
+	CHECK(at == Page::At({Gpu::SetId::Composite, 5}) && constants == at + 32 && p.Word(at + 8) == 0x52 && p.Word(at + 12) == 0x53);
 	CHECK(p.Float(constants) == 3840 && p.Float(constants + 12) == 1.0f / 2160 && p.Word(constants + 16) == 0x1004);
 	CHECK(p.Address(constants + 64) == picture.Base40());
+
+	// The same kind laid out in another way: read and written where the profile says, and what is not Kyty's stays.
+	const Facts::LastPassInputs other {.user_data = 4, .bytes = 32, .constants = 24, .constants_bytes = 160, .scene_in_constants = true, .scene = 96};
+	at        = write(Draw(other));
+	constants = pointer(at + 24);
+	CHECK(at == Page::At({Gpu::SetId::CompositeWide, 5}) && constants == at + 64 && p.Word(at) == 0x50 && p.Word(at + 8) == 0x52 && p.Word(at + 20) == 0x55);
+	CHECK(p.Float(constants) == 3840 && p.Float(constants + 4) == 2160 && p.Word(constants + 8) == 0x1002 && p.Word(constants + 64) == 0x1010);
+	CHECK(p.Address(constants + 96) == picture.Base40() && p.Word(constants + 128) == 0x1020 && p.Word(constants + 156) == 0x1027);
 }
 
 // ---- From the TAA to the last pass ----

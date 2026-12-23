@@ -115,16 +115,19 @@ struct LastPassShader {
 	uint32_t scene_format    = 71;
 	bool     display_colours = false; // the scene is encoded for a display already
 };
-struct LastPassTable { // the pass reads its scene through a table; offsets in it, in bytes
-	uint32_t user_data = 0; // the pair of registers with its address
-	uint32_t bytes = 0, scene = 0;
-	uint32_t constants = 0, constants_bytes = 0; // a pointer to the constants, which begin with the scene's size as two floats
+struct LastPassInputs { // the pass reads a table, and constants that the table points to; offsets and sizes in bytes
+	static constexpr uint32_t kMostTable = 64, kMostConstants = 256;
+	uint32_t user_data = 0; // the pair of registers with the table's address
+	uint32_t bytes     = 0;
+	uint32_t constants = 0, constants_bytes = 0; // the pointer to them in the table; they begin with the scene's size as two floats
+	bool     inverse_size       = false; // and go on with 1 / width and 1 / height
+	bool     scene_in_constants = false; // the scene's descriptor is there, not in the table
+	uint32_t scene              = 0;     // where
 };
 struct LastPass {
 	LastPassShader                sdr;
 	std::optional<LastPassShader> hdr; // the game's other last pass, where it shows HDR
-	Path                          scene;
-	std::optional<LastPassTable>  table; // none: a root of two pointers (adapters/composite/lastPassDraw.h)
+	LastPassInputs                inputs;
 	std::vector<uint32_t>         vertex_counts {4};
 	// Passes that need the TAA's result: while one runs the game keeps its TAA (adapters/taa/keepTaa.h).
 	std::vector<uint64_t> keep_taa, keep_taa_hdr; // the second list: with `hdr` alone
@@ -199,7 +202,7 @@ struct TitleProfile {
 	[[nodiscard]] bool TaaIsDraw() const { return taa && taa->IsDraw(); }
 	[[nodiscard]] bool RebuildsMotion() const { return taa && taa->rebuilt_motion; }
 	[[nodiscard]] bool ViewDepth() const { return taa && taa->view_depth; }
-	[[nodiscard]] bool LastPassHasTable() const { return last_pass && last_pass->table; }
+	[[nodiscard]] bool LastPassHasTable() const { return last_pass && !last_pass->inputs.scene_in_constants; } // (the second kind of last pass, `table_bicubic_v1`)
 	[[nodiscard]] bool LastPassHasHdr() const { return last_pass && last_pass->hdr; }
 };
 

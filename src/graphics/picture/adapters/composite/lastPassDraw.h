@@ -28,16 +28,14 @@ private:
 	bool                         told_ = false; // that it was cleared; under the lock of passes_
 };
 
-// What the draw reads. There are two kinds. One gets a table that holds the scene's descriptor and a pointer to its constants (`table`). The
-// other gets a root of two pointers, to its constants, the scene's descriptor among them, and to its UI (`ui`). The constants begin with the
-// width and the height of the scene.
+// What the draw reads: a table, and the constants that it points to. The scene's descriptor is in the one or in the other, and what else they hold (a pointer to
+// the UI, for one) is the game's. Where is what is in the profile (Facts::LastPassInputs).
 struct DrawInputs {
-	Gpu::Texture             scene {};
-	uint64_t                 scene_at = 0; // where its descriptor is
-	std::array<uint32_t, 16> table {};
-	std::array<uint32_t, 64> constants {};
-	uint64_t                 ui     = 0;
-	bool                     reused = false; // the last frame's: this one's could not be read
+	Gpu::Texture scene {};
+	uint64_t     scene_at = 0; // where its descriptor is
+	std::array<uint32_t, Facts::LastPassInputs::kMostTable / 4>     table {};
+	std::array<uint32_t, Facts::LastPassInputs::kMostConstants / 4> constants {};
+	bool         reused = false; // the last frame's: this one's could not be read
 };
 struct DrawExpected {
 	uint32_t format = 0; // of the scene
@@ -49,11 +47,10 @@ public:
 
 	// Nothing: it cannot be read now, or it is not what the profile says; the first few times the log says why. `ud`, `have`: the user data registers, and a bit for
 	// each that is known. `needed`: the game's TAA was replaced in this frame, so without the upscaler the raw scene would show; then what the
-	// last frame's draw read stands in for a while, since only its constants change, and those hardly.
+	// last frame's draw read stands in for a while, since only its constants change, and those hardly. (For a pass with the scene in its table: PPSA38500 needs it.)
 	std::optional<DrawInputs> Read(const uint32_t* ud, uint32_t have, const TitleProfile& profile, const DrawExpected& expected, bool needed, double now);
 
 private:
-	bool           ReadTable(const uint32_t* ud, uint32_t have, const TitleProfile& profile, DrawInputs* in) const;
 	std::nullopt_t Refuse(const char* why, float a, float b, Size scene);
 	std::nullopt_t Unread(bool needed); // (not needed, nothing is lost: not logged)
 
@@ -67,7 +64,7 @@ private:
 // as large as the draw's output, which turns the pass's own scaling into a plain copy; everything else stays the game's.
 uint64_t WriteDrawInputs(const Gpu::ControlPage& page, uint32_t slot, const DrawInputs& in, const TitleProfile& profile, const Gpu::Texture& picture, Size size);
 inline uint32_t LastPassUserData(const TitleProfile& profile) {
-	return profile.LastPassHasTable() ? profile.last_pass->table->user_data : 0u;
+	return profile.last_pass ? profile.last_pass->inputs.user_data : 0u;
 }
 
 } // namespace Picture::Adapters::Composite

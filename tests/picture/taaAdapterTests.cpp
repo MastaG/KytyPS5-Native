@@ -79,7 +79,7 @@ TitleProfile MeasuredFacts() { // one that was measured, whose tables are read a
 	f.taa->numbers.jitter       = {};
 	f.taa->numbers.output_scale = {};
 	f.calibration.emplace();
-	f.last_pass.emplace().table.emplace();
+	f.last_pass.emplace(); // (with its scene in a table)
 	return f;
 }
 Findings InMatrix() { // the jitter in a projection matrix, in clip space, measured in the picture at 1920 x 1080
