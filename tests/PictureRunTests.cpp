@@ -235,6 +235,15 @@ PICTURE_TEST(RunPlayerBeforeTheAutomaticStart) {
 PICTURE_TEST(RunWithoutTheLibraries) {
 	auto& run = NewRun({{"KYTY_HLX_HOME", "/nonexistent"}, {"KYTY_HLX_PROTON", "/nonexistent"}, {"KYTY_UPSCALER", "hlx_fsr4_full"}});
 	CHECK(run.choices.Now().upscaler == UpscalerKind::Hlx && run.choices.StoodInFor() == UpscalerKind::HlxFull);
+	const auto asked = [](Run::GameRun& r) { // in the menu's row, as the player reads it: what he asked for, not what stands in
+		std::this_thread::sleep_for(std::chrono::milliseconds(600)); // (a tick does something every half second)
+		r.notices.Tick();
+		for (const auto& f: Control::RunningFallbacks().All()) {
+			if (f.row == "upscaler") return f.asked;
+		}
+		return std::string();
+	};
+	CHECK(asked(run) == Control::UpscalerName(UpscalerKind::HlxFull));
 	for (int u = 0; u < static_cast<int>(UpscalerKind::Count); u++) {
 		const auto kind = static_cast<UpscalerKind>(u);
 		CHECK(run.changes.Available(kind) == (Upscale::Of(kind).comes != Upscale::Library::InSomeReleases));
@@ -245,6 +254,7 @@ PICTURE_TEST(RunWithoutTheLibraries) {
 	CHECK(run.choices.Now().upscaler == UpscalerKind::Hlx && run.choices.StoodInFor() == UpscalerKind::HlxFull);
 	run.changes.Apply({.upscaler = UpscalerKind::HlxDlss});
 	CHECK(!run.changes.Refused() && run.choices.Now().upscaler == UpscalerKind::HlxDlss && run.choices.StoodInFor() == UpscalerKind::Game);
+	CHECK(asked(run) == Control::UpscalerName(UpscalerKind::HlxDlss));
 
 	auto& there = NewRun({{"KYTY_UPSCALER", "hlx_dlss_e"}}); // (it is started all the same: what is missing is told when the start fails)
 	CHECK(there.choices.Now().upscaler == UpscalerKind::HlxDlss && there.choices.StoodInFor() == UpscalerKind::Game);
