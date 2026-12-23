@@ -235,6 +235,26 @@ PICTURE_TEST(WorkerStopsWhenNothingIsOwed) {
 	CHECK(Notes::The().Take() == "inputs 2, gate 2 picture, served 2 ok, unmap 6, images gone, join, hlx_stopped");
 }
 
+// A reader whose end is not known holds its slot, and the images, only until the ring has passed a later one.
+PICTURE_TEST(WorkerReadersGivenUpComeBack) {
+	Desk d;
+	d.Play(1);
+	for (const uint64_t id: {2, 3, 4}) d.Owe(id, [](OwedFrame& o) { o.late_reader = true; });
+	for (const uint64_t id: {2, 3, 4}) {
+		d.f.server->Done(id);
+		d.worker.InputsDone(id, true);
+		d.Do();
+	}
+	d.worker.ReaderPassed(3, false);
+	d.worker.ReaderPassed(1, true);
+	CHECK(d.worker.SlotRead(2) && d.worker.SlotRead(3) && d.worker.SlotRead(4));
+	d.worker.ReaderPassed(5, true); // (one that is not the worker's own: a packet scaled plainly)
+	CHECK(d.worker.SlotRead(2) && !d.worker.SlotRead(3) && d.worker.SlotRead(4)); // the others are waited for: their own marks come
+	d.worker.ReaderPassed(2, true);
+	d.worker.ReaderPassed(4, true);
+	CHECK(d.worker.ImagesUse() == ImageUse::None);
+}
+
 // A stop comes to its end whatever becomes of the marks it waits for. Work whose end is not known may still get to the images: they stay.
 PICTURE_TEST(WorkerStopsWithoutTheEndMarks) {
 	struct Case {

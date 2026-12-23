@@ -81,12 +81,12 @@ void FrameWorker::Submitted(uint64_t id, OwnedFd fence) {
 void FrameWorker::ReaderPassed(uint64_t id, bool reached) {
 	const uint32_t  run = session_.Now().generation;
 	std::lock_guard lock(owed_mutex_);
-	LateReader&     reader = readers_[SlotOf(id)];
-	if (reader.id != id) return;
 	if (reached) {
-		reader = {};
-	} else if (reader.given_up_in == 0) { // (else GiveUpWaiting was first: it is that run's images which it may still read)
-		reader.given_up_in = run;
+		for (LateReader& r: readers_) {
+			if (r.id == id || (r.given_up_in != 0 && r.id < id)) r = {};
+		}
+	} else if (LateReader& r = readers_[SlotOf(id)]; r.id == id && r.given_up_in == 0) { // (else GiveUpWaiting was first: it may still read that run's images)
+		r.given_up_in = run;
 	}
 }
 

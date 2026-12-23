@@ -78,7 +78,8 @@ public:
 	void InputsDone(uint64_t id, bool reached);
 	// The game's commands up to the gate are with the kernel, which signals `fence` at their end.
 	void Submitted(uint64_t id, OwnedFd fence);
-	// `reached` false: the reader was given up. What it reads may still be read then: its slot stays taken for good, and a stop leaves the images.
+	// `reached` false: the reader was given up. What it reads may still be read then: its slot stays taken, and a stop leaves the images. Until a
+	// later one is passed: every late reader is on the graphics ring, which runs its commands in order.
 	void ReaderPassed(uint64_t id, bool reached);
 
 private:
