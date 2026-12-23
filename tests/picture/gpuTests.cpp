@@ -167,9 +167,12 @@ PICTURE_TEST(GpuImageMetadata) {
 	CHECK(!TextureFromMetadata({}, va, 71, 1920, 1080));
 }
 
-PICTURE_TEST(GpuImportWithoutBackend) {
+PICTURE_TEST(GpuImportRefused) {
+	const LogCapture log;
 	SetKfdOps({});
-	CHECK(!ImportImage(-1, 0x640000000000ull, 4096, 71, 64, 64));
+	CHECK(!ImportImage(-1, 0x640000000000ull, 256ull << 20u, 71, 64, 64) && g_log.empty());
+	CHECK(!ImportImage(-1, 0x640000000000ull, (256ull << 20u) + 1, 71, 8192, 4096) &&
+	      g_log == "{\"event\":\"error\",\"what\":\"image too large to import\",\"bytes\":268435457,\"size\":[8192,4096]}");
 	FreeImported({});
 }
 

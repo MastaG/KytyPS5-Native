@@ -1,8 +1,6 @@
 #include "graphics/picture/gpu/kfd.h"
 
 #if defined(__linux__)
-#include "graphics/picture/base/base.h"
-
 #include <drm/amdgpu_drm.h>
 #include <drm/drm.h>
 #include <fcntl.h>
@@ -114,6 +112,10 @@ std::optional<Texture> TextureFromMetadata(std::span<const uint32_t> metadata, u
 }
 
 std::optional<Imported> ImportImage(int fd, uint64_t va, uint64_t bytes, uint32_t format, uint32_t w, uint32_t h) {
+	if (bytes > kImportRoom) {
+		LogJson("{\"event\":\"error\",\"what\":\"image too large to import\",\"bytes\":%llu,\"size\":[%u,%u]}", static_cast<unsigned long long>(bytes), w, h);
+		return std::nullopt;
+	}
 	const int drm = g_ops.drm_fd != nullptr ? g_ops.drm_fd() : -1;
 	const int kfd = KfdFd();
 	if (drm < 0 || kfd < 0) return std::nullopt;

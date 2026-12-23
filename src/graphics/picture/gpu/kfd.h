@@ -5,6 +5,7 @@
 #include <optional>
 #include <span>
 
+#include "graphics/picture/base/base.h"
 #include "graphics/picture/gpu/image.h"
 
 namespace Picture::Gpu {
@@ -56,8 +57,10 @@ struct Imported {
 	uint64_t handle = 0; // for FreeImported
 	Texture  texture {};
 };
-// Maps an image of another process (`fd`, a DMA-BUF made by RADV) at `va`, an address of the caller's choice that nothing else uses.
-// Nothing when it is not the image asked for; the log says what it was.
+// The address space a caller leaves for each image it imports; a larger one is refused, it would lie over the next.
+inline constexpr uint64_t kImportRoom = 256 * kMiB;
+// Maps an image of another process (`fd`, a DMA-BUF made by RADV) at `va`, an address of the caller's choice with kImportRoom bytes that
+// nothing else uses. Nothing when it is not the image asked for; the log says what it was.
 std::optional<Imported> ImportImage(int fd, uint64_t va, uint64_t bytes, uint32_t format, uint32_t w, uint32_t h);
 // The caller knows that the GPU is done with them.
 void FreeImported(std::span<const uint64_t> handles);
