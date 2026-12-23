@@ -166,18 +166,6 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_hudless_display_tests)
 endif()
 
-# HLX FSR 4's running tier and skip list from HelixSR's log, for the menu's status line (upscaler/hlxSkipNote.h):
-# header-only and pure.
-add_executable(native_gpu_hlx_skip_note_tests EXCLUDE_FROM_ALL
-	"${KYTY_TESTS_DIR}/NativeGpuHlxSkipNoteTests.cpp"
-)
-target_include_directories(native_gpu_hlx_skip_note_tests PRIVATE ${inc_headers})
-
-if(BUILD_TESTING)
-	add_test(NAME native_gpu_hlx_skip_note COMMAND $<TARGET_FILE:native_gpu_hlx_skip_note_tests>)
-	add_dependencies(kyty_tests native_gpu_hlx_skip_note_tests)
-endif()
-
 # The rules of the upscaler helper's life (upscaler/helperPolicy.h): header-only and pure.
 add_executable(native_gpu_upscaler_helper_policy_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuUpscalerHelperPolicyTests.cpp"
@@ -304,11 +292,13 @@ endif()
 # The picture path (src/graphics/picture): one program with a file of tests a module. Only the folders that need no game, GPU or settings are in it.
 file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_TESTS_DIR}/picture/*.cpp"
+	"${KYTY_SOURCE_DIR}/common/childLauncher.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/base/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/memory/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*.cpp"
 )
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
 target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")

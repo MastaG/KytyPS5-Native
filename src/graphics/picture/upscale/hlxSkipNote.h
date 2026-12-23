@@ -1,5 +1,5 @@
 // HLX FSR 4's shader set ("tier") and its skip list, from HelixSR's HLX_FSR.log, for the Home menu's status line.
-// Header-only and free of Kyty dependencies, so it is tested on its own (tests/NativeGpuHlxSkipNoteTests.cpp).
+// (helperProcess.h's TierNote says when it is read.)
 //
 // HelixSR (3.4.1) tries its prebuilt shader sets in order (tier 0 first on a BC-250). When the game ends while one is
 // being built, the DLL writes "tier <n> d3d12core <bytes>" to HLX_FSR_skip.txt next to itself and leaves that tier out
@@ -16,7 +16,7 @@
 #include <string_view>
 #include <vector>
 
-namespace NativeUpscaler::HlxSkip {
+namespace Picture::Upscale::HlxSkip {
 
 struct LogFacts {
 	int              active_tier = -1; // the tier running ("own runtime active"), -1: not (yet) in the log
@@ -92,4 +92,4 @@ inline std::string ReadTail(const char* path) {
 	return out;
 }
 
-} // namespace NativeUpscaler::HlxSkip
+} // namespace Picture::Upscale::HlxSkip

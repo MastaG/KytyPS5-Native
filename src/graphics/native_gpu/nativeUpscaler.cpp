@@ -9,17 +9,27 @@
 #include "graphics/native_gpu/nativeFsr3.h"
 #include "graphics/native_gpu/nativeShaderPatches.h"
 #include "graphics/native_gpu/nativeShadow.h"
-#include "graphics/native_gpu/upscaler/frameGenGuard.h"
 #include "graphics/native_gpu/upscaler/helperPolicy.h"
-#include "graphics/native_gpu/upscaler/hlxSkipNote.h"
-#include "graphics/native_gpu/upscaler/hlxWire.h"
+#include "graphics/picture/upscale/helperProcess.h"
+#include "graphics/picture/upscale/wire.h"
 #include "graphics/native_gpu/upscaler/pssrBridge.h"
 #include "graphics/native_gpu/upscaler/taaCalibration.h"
 #include "graphics/native_gpu/upscaler/temporalInputs.h"
 #include "loader/systemContent.h"
 #include "graphics/native_gpu/upscaler/titleProfile.h"
-#include "graphics/native_gpu/upscaler/upscalerShaders.h"
+#include "graphics/picture/adapters/capturedFrame.h"
+#include "graphics/picture/adapters/fsr3Description.h"
+#include "graphics/picture/upscale/frame.h"
+#include "graphics/picture/upscale/imageLayout.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/gpu/controlPage.h"
+#include "graphics/picture/gpu/emit.h"
+#include "graphics/picture/gpu/image.h"
+#include "graphics/picture/gpu/kfd.h"
+#include "graphics/picture/memory/lentMemory.h"
+#include "graphics/picture/gpu/guestRead.h"
+#include "graphics/picture/framegen/guideLayout.h"
+#include "graphics/picture/memory/pauseRule.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/shader/shaderBindings.h"
 #include "graphics/presentation/window/makoFrameGen.h"
@@ -37,12 +47,10 @@
 #include <linux/perf_event.h>
 #include <sys/syscall.h>
 #include <linux/dma-buf.h>
-#include <linux/kfd_ioctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
-#include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <poll.h>
@@ -69,12 +77,11 @@
 #include <set>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <nlohmann/json.hpp>
-
-extern char** environ;
 
 namespace NativeUpscaler {
 namespace {
@@ -82,6 +89,14 @@ using Libs::Graphics::ShaderTextureResource;
 using Picture::HalfToFloat;
 using Picture::LogJson;
 using Picture::MonoSec;
+using Picture::Gpu::At;
+using Picture::Gpu::CodeHash64;
+using Picture::Gpu::Read;
+using Picture::Gpu::ReadPath;
+using Picture::Gpu::ResolvePath;
+using Picture::Gpu::TryRead;
+using ReadCacheScope = Picture::Gpu::Prefetch;
+using ReadBlock      = Picture::Gpu::Prefetch::Block;
 namespace Prospero = Libs::Graphics::Prospero;
 namespace Memory   = Picture::Memory;
 bool CalibratedHlxFlags(uint32_t* flags); // (taa_static_v1 calibration; defined with it)
@@ -97,26 +112,21 @@ int  TargetHeight(UpscalerKind u, int output_h); // (the composite route's HLX o
 bool PssrTonemapBridgeWanted();                   // (KYTY_PSSR_TONEMAP_BRIDGE; defined with the PSSR route)
 // (first of this file's statics: some of the others log while they are initialised)
 [[maybe_unused]] const bool g_log_file_set = (Picture::LogSetFile(std::getenv("KYTY_NATIVE_UPSCALER_LOG")), true);
-thread_local bool       t_blocking_reads = false; // a thread that may wait for GemBacking's lock (never the translator)
-thread_local bool       t_no_retry       = false; // one attempt only (the calibration snapshot's size-halving reads on the translator)
+// What the guest reads (graphics/picture/gpu/guestRead.h) need from here. Set above every static that could read, and long before the
+// first packet.
+bool GuestCopy(uint64_t va, void* dst, size_t n) {
+	auto* gem = Libs::LibKernel::Memory::GetGemBacking();
+	return gem != nullptr && gem->ReadGuest(va, dst, n) == n;
+}
+Picture::Gpu::GuestBacking::Try GuestTryCopy(uint64_t va, void* dst, size_t n) {
+	using Try = Picture::Gpu::GuestBacking::Try;
+	auto* gem = Libs::LibKernel::Memory::GetGemBacking();
+	return gem == nullptr ? Try::NoBacking : gem->TryReadGuest(va, dst, n) == n ? Try::Copied : Try::NotNow;
+}
+bool                        GuestProcMemWhenBusy(); // (KYTY_UPSCALER_PROCMEM; defined with the title profile)
+[[maybe_unused]] const bool g_guest_backing_set =
+    (Picture::Gpu::SetGuestBacking({GuestCopy, GuestTryCopy, Libs::Graphics::NativeGpu::NativePatchedShaderHash, GuestProcMemWhenBusy}), true);
 
-// ---- Guest reads (same bounded reader as the verified FSR3 host capture) ----------------------
-bool Read(uint64_t va, void* dst, size_t n) {
-	if (va < 0x10000 || va > 0x7fffffffffffULL || n > 0x10000) {
-		return false;
-	}
-	if (auto* gem = Libs::LibKernel::Memory::GetGemBacking(); gem != nullptr && gem->ReadGuest(va, dst, n) == n) {
-		return true;
-	}
-	iovec local {dst, n}, remote {reinterpret_cast<void*>(va), n};
-	return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
-}
-template <class T>
-T At(uint64_t va) {
-	T v {};
-	Read(va, &v, sizeof(v));
-	return v;
-}
 void Name(uint64_t va, char (&out)[65]) {
 	uint16_t s[64] {};
 	Read(va, s, sizeof(s));
@@ -126,55 +136,8 @@ void Name(uint64_t va, char (&out)[65]) {
 	out[64] = 0;
 }
 
-// ---- Named FSR3 host contract (verified offsets from the dispatch description at 0x900014fd0) ---
-// The first seven come from the dispatch description; the last two are FSR3's own prepare_inputs
-// outputs (named UAV bindings of that job), captured only as a cross-check of the input reads.
-enum Res : unsigned { kColor, kDepth, kMotion, kExposure, kReactive, kComposition, kOutput, kDilatedMotion, kDilatedDepth, kResCount };
-constexpr unsigned    kSourceCount        = 7;
-constexpr unsigned    kOffsets[kResCount] = {8, 0xb8, 0x168, 0x218, 0x2c8, 0x378, 0x638};
-constexpr const char* kNames[kResCount]   = {"r_input_color_jittered", "r_input_depth",
-                                             "r_input_motion_vectors", "r_input_exposure",
-                                             "r_reactive_mask",        "r_transparency_and_composition_mask",
-                                             "rw_upscaled_output", "rw_dilated_motion_vectors", "rw_dilated_depth"};
-
-struct Resource {
-	uint64_t              handle = 0;
-	ShaderTextureResource t {};
-	bool                  present = false;
-};
-// Snapshot::stage of a PSSR packet's boundary (KYTY_NATIVE_PSSR=hlx-hdr); 0..4 FSR3 jobs, 4 a TAA, 5 a final composite.
-constexpr uint32_t kPssrStage = 6;
-struct Snapshot {
-	uint64_t                   id = 0, params = 0, packet = 0, shader = 0;
-	uint32_t                   stage = 0;
-	Resource                   raster_history; // second MRT, kept current for native-TAA fallback
-	std::array<uint64_t, 4>    job_packets {}; // each verified job's DISPATCH_DIRECT in the guest command buffer
-	int                        use_hlx = -1;   // decided once, at the first translated job: 1 HLX replaces FSR3
-	int                        fg_set  = -1;   // frame generation guide set written at this boundary
-	bool                       gated   = true; // false: a guide copy only (no CPU-held gate, nothing to release)
-	bool                       keep_taa = false; // title constant flag requires keeping TAA this frame (e.g. auxiliary masks)
-	bool                       compute_ring   = false; // the boundary is on a compute ring (KYTY_HLX_EARLY_RELEASE: not released early)
-	bool                       released_early = false; // KYTY_HLX_EARLY_RELEASE: its rest went to the GPU at the helper's note
-	// KYTY_PPSA38500_TEMPORAL: the TAA invocation's index, whether the early copies hold its depth/motion, and the live camera
-	uint64_t                   source_id    = 0;
-	bool                       early_guides = false, live_camera = false;
-	Temporal::CameraPlanes     camera {};
-	float                      pssr_range[2] {}; // (stage kPssrStage) the packet's depth_range, for FSR 3 FG's camera planes
-	float                      pssr_fov = 0;     // (stage kPssrStage, KYTY_PSSR_FG_LIVE_FOV) the matched projection's vertical FOV
-	uint32_t                   pssr_flags = 0; // (KYTY_NATIVE_PSSR=hlx-hdr, stage kPssrStage) the helper's creation flags
-	uint32_t                   pssr_pack  = 0; // (stage kPssrStage) pssr_pack.s's mode bits for the colour copy (PssrBridge::PackMode); 0 copy4
-	ShaderTextureResource      pssr_exposure {}; // (KYTY_PSSR_TONEMAP_BRIDGE, mode bit kPackTonemap) the packet's 1x1 exposure image
-	std::array<Resource, kResCount> res {};
-	std::array<std::array<uint32_t, 2>, kResCount> dims {}; // this frame's packed extent per resource
-	std::array<uint32_t, 4>    mv_view {}; // (taa.motion_reconstruction) the view constant buffer's V#, read at the TAA's dispatch
-	std::array<uint8_t, 0x730> p {};
-	template <class T>
-	T Field(unsigned o) const {
-		T x {};
-		std::memcpy(&x, p.data() + o, sizeof(x));
-		return x;
-	}
-};
+using namespace Picture::Adapters; // (the images by role: kColor ... kDilatedDepth)
+using Snapshot = CapturedFrame;
 
 enum class Mode { Off, Probe, Roundtrip, Passthrough, Hlx };
 std::atomic<int> g_upscaler {0};   // UpscalerKind, set by the settings (menu, file, KYTY_NATIVE_UPSCALER=hlx)
@@ -301,6 +264,12 @@ const TitleProfile& Prof() {
 	}();
 	return p;
 }
+// KYTY_UPSCALER_PROCMEM (any value; a diagnostic, slow on the translator), on titles whose final composite reads a table. Asked at a
+// failed read, not before: the profile needs the title id.
+bool GuestProcMemWhenBusy() {
+	static const bool on = Prof().taa_composite_table && std::getenv("KYTY_UPSCALER_PROCMEM") != nullptr;
+	return on;
+}
 
 // KYTY_UPSCALER_RR_COMPOSITE=1 (the title's env file; off by default): a Render resolution choice that the start-only
 // backend wrote (renderModeTable.cpp, Demon's Souls 01.007.000: Fixed, every display mode) counts as a startup render
@@ -407,63 +376,92 @@ bool CompositeLdr() {
 }
 
 // ---- Kyty-owned GPU memory: code + descriptor tables (uncached) and linear staging (cached) ------
-struct KfdBuffer {
-	uint32_t handle = 0;
-	int      fd     = -1;
-	uint64_t va = 0, kfd = 0, size = 0;
+namespace Gpu = Picture::Gpu;
+using Gpu::BytesPerElement;
+using Gpu::kSlots;
+using Gpu::kTablesPerSlot;
+using Gpu::Pkt3;
+using Gpu::Plain2D;
+using Gpu::Plain2DShape;
+using Gpu::ProgramId;
+using Gpu::SetId;
+using Region = Gpu::LinearPlane;
+// Set while this file is initialised, before a thread that makes a buffer exists; kfd.cpp's copy is constant-initialised, so the order in
+// which the files are initialised does not matter.
+[[maybe_unused]] const bool g_kfd_ops_set = [] {
+	using Libs::LibKernel::Memory::GetGemBacking;
+	Gpu::SetKfdOps({
+	    .create = [](uint64_t bytes, bool uncached, uint32_t* handle, int* fd, uint64_t* va, uint64_t* kfd) {
+		    auto* gem = GetGemBacking();
+		    return gem != nullptr && gem->CreateKfdBuffer(bytes, uncached, handle, fd, va, kfd);
+	    },
+	    .free = [](uint32_t handle, int fd, uint64_t kfd) { GetGemBacking()->FreeKfdBuffer(handle, fd, kfd); }, // (what `create` made)
+	    .drm_fd = [] { auto* gem = GetGemBacking(); return gem != nullptr ? gem->DrmFd() : -1; },
+	    .gpu_id = [] { auto* gem = GetGemBacking(); return gem != nullptr ? gem->KfdGpuId() : 0u; },
+	});
+	return true;
+}();
+
+// A buffer that stays until the process ends: nothing here knows when the GPU or the presenter has read it for the last time.
+struct KfdBuffer: Gpu::OwnedBuffer {
+	uint64_t va = 0, size = 0;
 	uint8_t* cpu = nullptr;
 	bool     Create(uint64_t bytes, bool uncached) {
-		auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-		if (gem == nullptr || !gem->CreateKfdBuffer(bytes, uncached, &handle, &fd, &va, &kfd)) {
-			return false;
-		}
-		size = bytes;
-		void* p = mmap(nullptr, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-		if (p == MAP_FAILED) {
-			LogJson("{\"event\":\"error\",\"what\":\"mmap staging\",\"errno\":%d}", errno);
-			return false;
-		}
-		cpu = static_cast<uint8_t*>(p);
-		return true;
-	}
-	void Sync(bool start, bool read) const {
-		dma_buf_sync s {};
-		s.flags = (start ? DMA_BUF_SYNC_START : DMA_BUF_SYNC_END) | (read ? DMA_BUF_SYNC_READ : DMA_BUF_SYNC_RW);
-		ioctl(fd, DMA_BUF_IOCTL_SYNC, &s);
+		Keep();
+		const bool ok = OwnedBuffer::Create(bytes, uncached);
+		va            = Va();
+		size          = Size();
+		cpu           = Cpu();
+		return ok;
 	}
 };
 
-constexpr uint32_t kSlots        = 64; // in-flight boundaries (each holds its frame: one at a time in practice)
-constexpr uint32_t kTablesPerSlot = 10;
-constexpr uint64_t kCodePack     = 0x0000;
-constexpr uint64_t kCodeUnpack   = 0x0100;
-constexpr uint64_t kCodePackRg   = 0x0200; // two-channel 16-bit float (pack_rg16f.s)
-constexpr uint64_t kCodeUnpackA0 = 0x0300; // unpack writing alpha 0 (unpack_rgb0.s)
-constexpr uint64_t kCodeCopy4    = 0x0400; // image -> image (copy*.s): HLX mode, both sides through T#s
-constexpr uint64_t kCodeCopy2    = 0x0500;
-constexpr uint64_t kCodeCopy1    = 0x0600;
-constexpr uint64_t kCodeCopy4A0  = 0x0700;
-constexpr uint64_t kCodeFgGuides = 0x0800; // frame generation guides, reduced (fg_guides.s; up to 0x800 bytes)
-constexpr uint64_t kTables       = 0x1000; // kSlots * kTablesPerSlot * 64 bytes
-constexpr uint64_t kFlags        = 0x10000; // one dword per slot: 1 = run the unpack
-constexpr uint64_t kFailFlags    = kFlags + 0x100;
-constexpr uint64_t kStamps       = 0x10400; // KYTY_NATIVE_UPSCALER_STALL: two GPU clocks per slot (16 bytes)
-constexpr uint64_t kRefDone      = 0x10800; // KYTY_HLX_DEFER_FREE: per ring (graphics, compute) the last boundary id whose HLX reads ended,
-                                            // then per ring the last TAA invocation whose early copies ended (four dwords)
-constexpr uint64_t kCodeScale4A0 = 0x11000;
-constexpr uint64_t kCodeClear1   = 0x12000; // clear1.s: HLX's reactive / composition masks for titles without them (TAA)
-constexpr uint64_t kCodeCopy4Scale = 0x12100; // copy4_scale.s: HLX output x the TAA's exposure into the title's output
-constexpr uint64_t kCodeFgHudless = 0x12200;  // fg_hudless.s: frame generation's HUD-less frame at the UI composite
-constexpr uint64_t kHudlessTables = 0x12400;  // its tables: one 64-byte table per HUD-less slot
-constexpr uint64_t kCompositeTables = 0x12800; // kSlots private {root pointers, scene/UI composite globals}, 128 bytes each
-constexpr uint64_t kPassthroughTables = 0x14800; // render-sized TAA exposure copies, separate from the final composite
-constexpr uint64_t kCodeCopy4A1 = 0x17000;
-constexpr uint64_t kCodeCopy1Rz = 0x17100;      // copy1_rz.s: linear view depth -> reversed-Z (taa depth_linear)
-constexpr uint64_t kCodeDespeckle4 = 0x17200;   // despeckle4.s: the composite route's colour copy with a 3x3 neighbour clamp
-constexpr uint64_t kCodeGlintTaa = 0x17800;     // despeckle4gs.s: the route's TAA stand-in (copy4_scale) with KYTY_HLX_GLINT_RANK's clamp (up to 0x800 bytes)
-constexpr uint64_t kCodeDespeckle4G = 0x17400;  // despeckle4g.s: as despeckle4, capped at the second brightest neighbour (up to 0x400 bytes)
-constexpr uint64_t kCodeCalLuma = 0x16800;      // cal_luma.s: TAA calibration luminance planes (taa_static_v1)
-constexpr uint64_t kCalTables   = 0x16A00;      // its tables: two 64-byte tables per frame generation guide set
+// The control buffer's programs and tables under the names this file uses: a program by its number (EmitDispatch), a table by its first
+// byte's offset (TableAt). controlLayout.h says what each is.
+constexpr uint64_t Number(ProgramId id) {
+	return static_cast<uint64_t>(id);
+}
+constexpr uint64_t kCodePack            = Number(ProgramId::Pack);
+constexpr uint64_t kCodeUnpack          = Number(ProgramId::Unpack);
+constexpr uint64_t kCodePackRg          = Number(ProgramId::PackRg16f);
+constexpr uint64_t kCodeUnpackA0        = Number(ProgramId::UnpackRgb0);
+constexpr uint64_t kCodeCopy4           = Number(ProgramId::Copy4);
+constexpr uint64_t kCodeCopy1           = Number(ProgramId::Copy1);
+constexpr uint64_t kCodeCopy4A0         = Number(ProgramId::Copy4A0);
+constexpr uint64_t kCodeCopy4A1         = Number(ProgramId::Copy4A1);
+constexpr uint64_t kCodeCopy1Rz         = Number(ProgramId::Copy1Rz);
+constexpr uint64_t kCodeCopy4Scale      = Number(ProgramId::Copy4Scale);
+constexpr uint64_t kCodeScale4A0        = Number(ProgramId::Scale4A0);
+constexpr uint64_t kCodeClear1          = Number(ProgramId::Clear1);
+constexpr uint64_t kCodeDespeckle4      = Number(ProgramId::Despeckle4);
+constexpr uint64_t kCodeDespeckle4G     = Number(ProgramId::Despeckle4g);
+constexpr uint64_t kCodeGlintTaa        = Number(ProgramId::Despeckle4gs);
+constexpr uint64_t kCodePssrPack        = Number(ProgramId::PssrPack);
+constexpr uint64_t kCodePssrTmUnpackA0  = Number(ProgramId::PssrTmUnpackA0);
+constexpr uint64_t kCodeMvUe4           = Number(ProgramId::MvUe4);
+constexpr uint64_t kControlSize         = Gpu::kControlBytes;
+constexpr uint64_t kTables              = Gpu::Get(SetId::Slot).at;
+constexpr uint64_t kEarlyTables         = Gpu::Get(SetId::Early).at;
+constexpr uint64_t kEarlyMaskTables     = Gpu::Get(SetId::EarlyMask).at;
+constexpr uint64_t kFlags               = Gpu::Get(SetId::Flags).at;
+constexpr uint64_t kFailFlags           = Gpu::Get(SetId::FailFlags).at;
+constexpr uint64_t kStamps              = Gpu::Get(SetId::Stamps).at;
+constexpr uint64_t kRefDone             = Gpu::Get(SetId::RefDone).at;
+constexpr uint64_t kCompositeTables     = Gpu::Get(SetId::Composite).at;
+constexpr uint64_t kCompositeWideTables = Gpu::Get(SetId::CompositeWide).at;
+constexpr uint64_t kCompositeWideBytes  = Gpu::Get(SetId::CompositeWide).stride;
+constexpr uint64_t kPassthroughTables   = Gpu::Get(SetId::Passthrough).at;
+constexpr uint64_t kCalTables           = Gpu::Get(SetId::Cal).at;
+constexpr uint64_t kPssrTables          = Gpu::Get(SetId::Pssr).at;
+constexpr uint32_t kPssrTableCount      = Gpu::Get(SetId::Pssr).count;
+constexpr uint64_t kPssrPackTables      = Gpu::Get(SetId::PssrPack).at;
+constexpr uint64_t kPssrExposureSamples = Gpu::Get(SetId::PssrExposure).at;
+constexpr uint64_t kPssrTmTables        = Gpu::Get(SetId::PssrTm).at;
+constexpr uint64_t kPssrTmTableBytes    = Gpu::Get(SetId::PssrTm).stride;
+constexpr uint64_t kMvTables            = Gpu::Get(SetId::Mv).at;
+static_assert(Gpu::Get(SetId::Mv).stride == MotionReconstruct::kTableBytes && Gpu::Get(ProgramId::MvUe4).vgprs == MotionReconstruct::kVgprs);
+static_assert(Gpu::kGuideSets == kFgSets);
+
 bool StallWanted() {
 	static const bool v = [] {
 		const char* e = std::getenv("KYTY_NATIVE_UPSCALER_STALL");
@@ -471,48 +469,9 @@ bool StallWanted() {
 	}();
 	return v;
 }
- // HLX output -> the title's output at another size (scale4_a0.s; up to 0x1000 bytes)
-constexpr uint64_t kTransparentUi = 0x18000; // linear 32x32 RGBA16F; Astro UI alpha is transmittance
-// upscale_composite table_bicubic_v1 (the open-world title): kSlots private {table (64 bytes), constants (256 bytes)}, 320 bytes each
-constexpr uint64_t kCompositeWideTables = 0x1A000;
-constexpr uint64_t kCompositeWideBytes  = 320;
-// (KYTY_NATIVE_PSSR=linear) scale4_a0 tables for the spatial write: a ring of kPssrTableCount, 128 bytes each (the
-// translator runs at most a few frames ahead).
-constexpr uint64_t kPssrTables     = 0x20000;
-constexpr uint32_t kPssrTableCount = 32;
-// (KYTY_NATIVE_PSSR=hlx-hdr, KYTY_PSSR_CB_SIL) pssr_pack.s, the route's colour copy with its opt-in repairs, and its
-// tables: one 128-byte table per slot {colour T#, HLX colour T#, depth T#, exposure T#} (kept with the slot until its
-// retire point, as the slot's own tables).
-constexpr uint64_t kCodePssrPack   = 0x21000; // (up to 0x800 bytes)
-constexpr uint64_t kPssrPackTables = 0x21800;
-// (KYTY_PSSR_TONEMAP_BRIDGE) pssr_tm_unpack_a0.s, the inverse of pssr_pack.s's exposure compression into the title's
-// output; per slot the exposure the frame was compressed with (16 bytes, pack.s from the exposure image) and 192 bytes
-// of tables: the unpack's {HLX output T#, title output T#, exposure T#} at +0, that exposure copy's table at +128.
-constexpr uint64_t kCodePssrTmUnpackA0  = 0x23800; // (up to 0x200 bytes)
-constexpr uint64_t kPssrExposureSamples = 0x23A00;
-constexpr uint64_t kPssrTmTables        = 0x24000;
-constexpr uint64_t kPssrTmTableBytes    = 192;
-// taa.motion_vectors ue4_velocity_depth_v1: mv_ue4.s (up to 0x200 bytes) and its tables, one per slot (motionReconstruct.h)
-constexpr uint64_t kCodeMvUe4 = 0x27000;
-constexpr uint64_t kMvTables  = 0x27200;
-constexpr uint64_t kControlSize  = 0x2A000;
-static_assert(kPssrTables + kPssrTableCount * 128u <= kCodePssrPack && kPssrPackTables + kSlots * 128u <= kCodePssrTmUnpackA0 &&
-              kPssrExposureSamples + kSlots * 16u <= kPssrTmTables && kPssrTmTables + kSlots * kPssrTmTableBytes <= kCodeMvUe4);
-static_assert(kMvTables + kSlots * MotionReconstruct::kTableBytes <= kControlSize);
-// (KYTY_PPSA38500_TEMPORAL) The early reactive-mask copy: one 64-byte table per slot, after the composite tables.
-constexpr uint64_t kEarlyMaskTables = 0x1F000;
-static_assert(kCompositeWideTables + kSlots * kCompositeWideBytes <= kEarlyMaskTables && kEarlyMaskTables + kSlots * 64u <= kControlSize);
-// (2026-11-28) Early guides: the TAA pass's depth/motion copies into HLX's regions, two 64-byte tables per slot.
-constexpr uint64_t kEarlyTables  = 0xB000;
-static_assert(kTables + kSlots * kTablesPerSlot * 64u <= kEarlyTables && kEarlyTables + kSlots * 128u <= kFlags);
 
-struct Region {
-	uint64_t offset = 0, bytes = 0;
-	uint32_t w = 0, h = 0, bpp = 0, pitch = 0, format = 0; // capacity; pitch in elements, 256-byte rows
-};
-
-KfdBuffer g_control; // code and tables; made once, never freed (EnsureControl)
-KfdBuffer g_staging; // the diagnostic modes' linear images
+Gpu::ControlPage g_control; // opened by EnsureControl
+KfdBuffer        g_staging; // the diagnostic modes' linear images
 // The images the running upscaler was laid out for, by Res; kExposure unused.
 struct Layout {
 	std::array<Region, kResCount>                region {};
@@ -524,9 +483,9 @@ struct Run {
 	bool             ok = false;
 } g_run;
 // The control buffer once it exists: tables are written through Cpu, the GPU reads them at Va.
-bool     CtlReady() { return g_control.cpu != nullptr; }
-uint8_t* CtlCpu() { return g_control.cpu; }
-uint64_t CtlVa() { return g_control.va; }
+bool     CtlReady() { return g_control.Ready(); }
+uint8_t* CtlCpu() { return g_control.Cpu(); }
+uint64_t CtlVa() { return g_control.Va(); }
 
 alignas(64) uint32_t g_gates[kSlots] {};
 std::atomic<bool> g_hlx_healthy {true}; // cleared by the first failed HLX frame: FSR3 runs again from then on
@@ -546,29 +505,8 @@ float                    g_pssr_last_exposure = 0.0f;
 uint64_t                 g_pssr_exposure_resets = 0;
 uint64_t                              g_sequence = 0;
 
-uint32_t BytesPerElement(uint32_t format) {
-	switch (format) {
-		case 1: return 1;  // 8_UNORM
-		case 13: return 2; // 16_FLOAT (Marvel's Wolverine's TAA depth)
-		case 22: return 4; // 32_FLOAT
-		case 29: return 4; // 16_16_FLOAT
-		case 36: return 4; // 11_11_10_FLOAT (HLX: R11G11B10_FLOAT; Marvel's Wolverine's scene colour)
-		case 50: return 4; // 2_10_10_10_UNORM (the open-world title's display-referred composite scene; copy4 converts it into an RGBA16F region)
-		case 71: return 8; // 16_16_16_16_FLOAT
-		default: return 0; // deliberately narrow: each additional encoding needs its own check
-	}
-}
-// A 2D colour view of the whole first level, whatever its format: for an input a shader of ours loads through the
-// title's own T# and converts (taa.motion_reconstruction's velocity, mv_ue4.s), so no byte copy depends on the format.
-bool Plain2DShape(const ShaderTextureResource& t) {
-	return t.Type() == Prospero::ImageType::kColor2D && t.BaseLevel() == 0 && t.Depth() == 0 && t.BaseArray5() == 0 &&
-	       t.Width5() + 1u >= 32 && t.Height5() + 1u >= 18;
-}
-bool Plain2D(const ShaderTextureResource& t) {
-	return Plain2DShape(t) && BytesPerElement(static_cast<uint32_t>(t.Format())) != 0;
-}
-
 // ---- HLX server (helper/hlx_server.cpp) or the in-process FSR 3.1 server (nativeFsr3.cpp): upscaler/hlxWire.h ----
+namespace Wire = Picture::Upscale::Wire;
 using Wire::kDoneMagic;
 using Wire::kFrameMagic;
 using Wire::kLayoutMagic;
@@ -579,7 +517,7 @@ using Wire::WireLayoutReply;
 constexpr unsigned kHlxOrder[6] = {kColor, kDepth, kMotion, kReactive, kComposition, kOutput}; // (Wire::Region order)
 static_assert(Wire::kRegions == 6);
 int g_hlx = -1; // connected socket
-// ---- HLX pipelining (dmorazasanchez's; upscaler/hlxWire.h): each switch off unless set to 1 ----------------------
+// ---- HLX pipelining (dmorazasanchez's; picture/upscale/wire.h): each switch off unless set to 1 ----------------------
 // KYTY_HLX_PRERECORD: when the title's translator reaches a gated boundary, the helper records the frame's command list
 // (kPrepMagic) while the GPU still renders up to it; at the boundary a WireGo submits it. dmorazasanchez's default is on;
 // here off. Only once a note (WireSubmitted) showed the helper takes it (g_prep_ok; the request for notes goes with it).
@@ -610,6 +548,20 @@ std::atomic<bool> g_early_ok {true};        // cleared for the session when earl
 std::atomic<bool> g_prep_ok {false};        // the connected helper sent a WireSubmitted note (takes kPrepMagic, WireGo)
 std::atomic<bool> g_start_ok {false};       // and its notes say it takes kGoFenceMagic (status bit 1)
 uint64_t          g_early_released = 0, g_early_checked = 0, g_early_suspect = 0, g_early_failed = 0, g_early_started = 0;
+namespace Upscale = Picture::Upscale;
+// What the run script says about the helper; it does not change while Kyty runs. Read at the first use, and never freed: this file's
+// threads run until the process has gone.
+const Upscale::HelperPaths& HlxPaths() {
+	static const auto& paths = *[] {
+		const auto value = [](const char* name) {
+			const char* v = std::getenv(name);
+			return v != nullptr ? std::optional<std::string>(v) : std::nullopt;
+		};
+		return new Upscale::HelperPaths {
+		    .home = value("KYTY_HLX_HOME"), .proton = value("KYTY_HLX_PROTON"), .runtime_dir = value("XDG_RUNTIME_DIR"), .external_socket = value("KYTY_HLX_SOCKET")};
+	}();
+	return paths;
+}
 // The helper's lifecycle. A switch between HLX networks restarts it (freed memory is not given back inside it:
 // vkd3d pools and the networks keep it), a switch to the title's FSR3 or an HLX failure stops it: it never holds
 // two networks, and nothing when HLX is not in use.
@@ -618,9 +570,7 @@ Common::ChildLauncher::Child g_hlx_child; // the helper's process, when this Kyt
 // SIGKILL, and Kyty's own (ChildLauncher::Kill) takes the status with it. Until the player tries an upscaler again.
 std::atomic<bool>     g_hlx_no_room {false};
 void                  NoteHelperEnd(int wait_status) {
-	if (!WIFSIGNALED(wait_status) || WTERMSIG(wait_status) != SIGKILL) return;
-	g_hlx_no_room.store(true);
-	LogJson("{\"event\":\"hlx_killed\",\"available_mib\":%ld}", Memory::AvailableMiB());
+	if (Upscale::EndedForMemory(wait_status)) g_hlx_no_room.store(true);
 }
 std::atomic<int>      g_hlx_kind {0};             // the upscaler (UpscalerKind) the helper was started for; the choice may be another by now
 std::vector<uint64_t> g_hlx_imports;              // KFD handles of the imported shared textures
@@ -646,269 +596,71 @@ std::atomic<int>      g_hlx_spawned_full {-1};    // the running helper was give
 std::atomic<double>   g_hlx_last_release {0.0};   // when the last HLX boundary was released (its unpack follows)
 std::atomic<int64_t>  g_hlx_spawn_time {0};       // when SpawnHlxServer started the running helper (time(), 0: not by us)
 
-// HLX FSR 4's running shader set when HelixSR's skip list made it leave out one it tries first (HlxSkip::Note, e.g.
-// "tier 1 (skip list)": PPSA38500 10.4 instead of 5.0 ms a frame), for the menu's status line. Read from HLX_FSR.log next to
-// the DLL once per helper start, right after the layout reply (the context exists then, and the log's line with it);
-// a log not yet written for this start (older than the spawn) or without a running tier is looked at again by HlxTierNote
-// at most every 3 s, kHlxTierTries times in all. Cleared when the helper stops. Never on the frame path.
-constexpr int kHlxTierTries = 10;
-std::mutex    g_hlx_tier_mutex;
-std::string   g_hlx_tier_note;      // empty: tier 0, no skip list, or not known
-int           g_hlx_tier_tries = 0; // reads left for this helper start
-double        g_hlx_tier_next  = 0.0;
-// Caller holds g_hlx_tier_mutex.
-void HlxTierRead() {
-	g_hlx_tier_tries = std::max(g_hlx_tier_tries - 1, 0);
-	g_hlx_tier_next  = MonoSec() + 3.0;
-	const char* home = std::getenv("KYTY_HLX_HOME");
-	if (home == nullptr) {
-		g_hlx_tier_tries = 0;
-		return;
-	}
-	const std::string path = std::string(home) + "/dlls/hlx/HLX_FSR.log";
-	struct stat       st {};
-	if (stat(path.c_str(), &st) != 0 || static_cast<int64_t>(st.st_mtime) < g_hlx_spawn_time.load()) {
-		return; // none yet, or a previous load's
-	}
-	const HlxSkip::LogFacts f = HlxSkip::Parse(HlxSkip::ReadTail(path.c_str()));
-	if (f.active_tier < 0) {
-		return;
-	}
-	g_hlx_tier_tries = 0;
-	g_hlx_tier_note  = HlxSkip::Note(f);
-	std::string set, skipped;
-	for (char c: f.active_set.substr(0, 64)) set += (std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' || c == '_' || c == '.') ? c : '?';
-	for (int t: f.skipped) skipped += (skipped.empty() ? "" : ",") + std::to_string(t);
-	LogJson("{\"event\":\"hlx_tier\",\"tier\":%d,\"set\":\"%s\",\"skip_list\":[%s]}", f.active_tier, set.c_str(), skipped.c_str());
+// Which shader set FSR 4 took, for the menu's status line. (Never freed, as HlxPaths.)
+Upscale::TierNote& HlxTier() {
+	static auto& tier = *new Upscale::TierNote(HlxPaths());
+	return tier;
 }
 void HlxTierStart() { // a helper serving HLX FSR 4 is connected
-	std::lock_guard lock(g_hlx_tier_mutex);
-	g_hlx_tier_note.clear();
-	g_hlx_tier_tries = kHlxTierTries;
-	HlxTierRead();
+	HlxTier().Started(g_hlx_spawn_time.load(), MonoSec());
 }
 void HlxTierStop() {
-	std::lock_guard lock(g_hlx_tier_mutex);
-	g_hlx_tier_note.clear();
-	g_hlx_tier_tries = 0;
+	HlxTier().Stopped();
 }
 std::string HlxTierNote() { // from Status() and FallbackTick(), never per frame
-	std::lock_guard lock(g_hlx_tier_mutex);
-	if (g_hlx_tier_tries > 0 && MonoSec() >= g_hlx_tier_next) {
-		HlxTierRead();
-	}
-	return g_hlx_tier_note;
+	return HlxTier().Note(MonoSec());
 }
 
-// KYTY_UPSCALER_FIT=1 (default off; upscaler memory diet, upscaler-memory-diet.md): the six shared textures, and with
-// them every server's context (all three size theirs from the layout), take the job's extents instead of
-// max(extent, output, 3840x2160): inputs the title's own render target (a dynamic-resolution title moves its viewport
-// inside it), the output its output target. Measured, no game (native_fsr3_bench, 2026-12-12): FSR 3.1.4 (Kyty)
-// 706 -> 334 MiB, HLX FSR 4 677 -> 477 MiB for Demon's Souls' 2560x1440 job.
-// A later frame larger than the layout keeps the title's own output (as without the switch) and is counted; after
-// kFitMisses consecutive ones the server is retired (TeardownHlx frees everything first) and the next invocation sets
-// it up again at max(old, needed), rounded up to the 128x72 grid. Grows only, never shrinks; after kFitMaxGrows grows the
-// next one takes the layout the switch replaces, so the worst case is today's memory.
-bool FitOn() {
-	static const bool on = HlxEnvOn("KYTY_UPSCALER_FIT");
-	return on;
-}
-constexpr int         kFitMisses = 8, kFitMaxGrows = 2;
-std::atomic<uint32_t> g_fit_need_in {0};   // (w << 16) | h: the input capacity a grow asks for (0: none)
-std::atomic<uint32_t> g_fit_need_out {0};  // the same for the output
-std::atomic<int>      g_fit_misses {0};    // consecutive invocations a too-small layout kept the title's output
-std::atomic<int>      g_fit_grows {0};     // grows requested this session
-std::atomic<bool>     g_fit_full {false};  // past kFitMaxGrows: the layout without the switch
-std::atomic<bool>     g_fit_out_extent {false}; // the output region took the output target's extent (no output setting)
-uint32_t FitRound(uint32_t v, uint32_t step) {
-	return std::min<uint32_t>(8192, (v + step - 1) / step * step);
-}
-void FitRaise(std::atomic<uint32_t>& need, uint32_t w, uint32_t h) {
-	uint32_t old = need.load();
-	for (;;) {
-		const uint32_t nw = std::max(old >> 16u, FitRound(w, 128)), nh = std::max(old & 0xffffu, FitRound(h, 72));
-		const uint32_t v  = (nw << 16u) | nh;
-		if (v == old || need.compare_exchange_weak(old, v)) return;
-	}
-}
-void FitFitted() {
-	if (FitOn()) g_fit_misses.store(0, std::memory_order_relaxed);
-}
+// KYTY_UPSCALER_FIT=1: the shared images, and with them every server's context, take the job's size instead of the largest a title of its kind
+// reaches. Measured without a game (native_fsr3_bench, 2026-12-12), a 2560x1440 job: FSR 3.1.4 (Kyty) 706 -> 334 MiB, HLX FSR 4 677 -> 477.
+Picture::Upscale::FitPolicy g_fit {HlxEnvOn("KYTY_UPSCALER_FIT")};
+std::atomic<bool>           g_fit_out_extent {false}; // the running layout's output has the size of the title's target (ImageLayout::output_as_target)
 // A frame the layout is too small for: `w`x`h` is what the region would need (`output`: the output region).
 void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t have_h) {
-	if (!FitOn() || g_fit_full.load() || g_hlx_retire.load()) return;
-	FitRaise(output ? g_fit_need_out : g_fit_need_in, w, h);
-	if (g_fit_misses.fetch_add(1) + 1 < kFitMisses) return;
-	g_fit_misses.store(0);
-	const int grows = g_fit_grows.fetch_add(1) + 1;
-	if (grows > kFitMaxGrows) g_fit_full.store(true);
-	LogJson("{\"event\":\"upscaler_fit_grow\",\"region\":\"%s\",\"need\":[%u,%u],\"had\":[%u,%u],\"grow\":%d,\"full_layout\":%d,"
-	        "\"available_mib\":%ld}",
-	        output ? "output" : "inputs", w, h, have_w, have_h, grows, g_fit_full.load() ? 1 : 0, Memory::AvailableMiB());
-	RequestHlxStop(); // TeardownHlx between frames; the next invocation runs InitDevice with the new needs
+	if (g_hlx_retire.load()) return;
+	if (g_fit.Missed(output, {w, h}, {have_w, have_h})) RequestHlxStop(); // (between frames; the next invocation sets it up with the new needs)
 }
 
-// Maps one of the server's shared textures (a DMA-BUF of RADV's) into this process's GPU VM through
-// KFD, far above Kyty's own KFD allocations, and builds its T# from the image descriptor RADV keeps in
-// the BO's metadata (ac_surface_compute_umd_metadata: [0] version, [1] vendor/device, [2..9] the
-// descriptor with the base address cleared). Refuses anything compressed or not a plain 2D image.
-int KfdFd() {
-	static const int kfd = open("/dev/kfd", O_RDWR | O_CLOEXEC); // the same KFD process as GemBacking's fd
-	return kfd;
-}
+
+// One of the helper's shared images at `va`; its handle goes on the list that TeardownHlx frees.
 bool ImportTexture(int fd, uint64_t va, uint64_t size, uint32_t format, uint32_t w, uint32_t h, ShaderTextureResource* out) {
-	auto*     gem = Libs::LibKernel::Memory::GetGemBacking();
-	const int kfd = KfdFd();
-	if (gem == nullptr || kfd < 0) {
-		return false;
-	}
-	drm_prime_handle ph {};
-	ph.fd = fd;
-	if (ioctl(gem->DrmFd(), DRM_IOCTL_PRIME_FD_TO_HANDLE, &ph) != 0) {
-		LogJson("{\"event\":\"error\",\"what\":\"prime import\",\"errno\":%d}", errno);
-		return false;
-	}
-	drm_amdgpu_gem_metadata md {};
-	md.handle = ph.handle;
-	md.op     = AMDGPU_GEM_METADATA_OP_GET_METADATA;
-	const int mr = ioctl(gem->DrmFd(), DRM_IOCTL_AMDGPU_GEM_METADATA, &md);
-	drm_gem_close gc {};
-	gc.handle = ph.handle;
-	ioctl(gem->DrmFd(), DRM_IOCTL_GEM_CLOSE, &gc);
-	if (mr != 0 || md.data.data_size_bytes < 40 || (md.data.data[0] != 1 && md.data.data[0] != 2) || (md.data.data[1] & 0xffffu) != 0x13fe) {
-		LogJson("{\"event\":\"error\",\"what\":\"radv metadata\",\"bytes\":%u}", md.data.data_size_bytes);
-		return false;
-	}
-	ShaderTextureResource t {};
-	std::memcpy(t.fields, &md.data.data[2], 32);
-	if (static_cast<uint32_t>(t.Format()) != format || t.Width5() + 1u != w || t.Height5() + 1u != h ||
-	    t.Type() != Prospero::ImageType::kColor2D || t.MetaCompress() || t.LastLevel() != 0) {
-		LogJson("{\"event\":\"error\",\"what\":\"radv descriptor mismatch\",\"format\":%u,\"size\":[%u,%u],\"compress\":%d}",
-		        static_cast<unsigned>(t.Format()), t.Width5() + 1u, t.Height5() + 1u, t.MetaCompress() ? 1 : 0);
-		return false;
-	}
-	kfd_ioctl_import_dmabuf_args a {};
-	a.va_addr   = va;
-	a.gpu_id    = gem->KfdGpuId();
-	a.dmabuf_fd = static_cast<uint32_t>(fd);
-	if (ioctl(kfd, AMDKFD_IOC_IMPORT_DMABUF, &a) != 0) {
-		LogJson("{\"event\":\"error\",\"what\":\"kfd import dmabuf\",\"errno\":%d}", errno);
-		return false;
-	}
-	uint32_t                         gpu = gem->KfdGpuId();
-	kfd_ioctl_map_memory_to_gpu_args m {};
-	m.handle               = a.handle;
-	m.device_ids_array_ptr = reinterpret_cast<uintptr_t>(&gpu);
-	m.n_devices            = 1;
-	if (ioctl(kfd, AMDKFD_IOC_MAP_MEMORY_TO_GPU, &m) != 0) {
-		LogJson("{\"event\":\"error\",\"what\":\"kfd map imported\",\"errno\":%d}", errno);
-		kfd_ioctl_free_memory_of_gpu_args fr {};
-		fr.handle = a.handle;
-		ioctl(kfd, AMDKFD_IOC_FREE_MEMORY_OF_GPU, &fr);
-		return false;
-	}
-	g_hlx_imports.push_back(a.handle);
-	t.fields[0] = static_cast<uint32_t>(va >> 8u);
-	t.fields[1] = (t.fields[1] & ~0xffu) | static_cast<uint32_t>((va >> 40u) & 0xffu);
-	*out        = t;
-	LogJson("{\"event\":\"hlx_texture\",\"va\":\"0x%llx\",\"bytes\":%llu,\"format\":%u,\"size\":[%u,%u],\"tile\":%u,\"words\":[%u,%u,%u,%u,%u,%u,%u,%u]}",
-	        static_cast<unsigned long long>(va), static_cast<unsigned long long>(size), format, w, h, static_cast<unsigned>(t.TileMode()),
-	        t.fields[0], t.fields[1], t.fields[2], t.fields[3], t.fields[4], t.fields[5], t.fields[6], t.fields[7]);
+	const auto image = Gpu::ImportImage(fd, va, size, format, w, h);
+	if (!image) return false;
+	g_hlx_imports.push_back(image->handle);
+	*out = image->texture;
 	return true;
 }
-
-// Starts helper/hlx_server.exe.so under the validated Proton 11.0 runtime (the server checks its Wine version
-// itself). Paths: KYTY_HLX_HOME (the experiment directory: helper/, dlls/hlx/, wine-prefix/, cache/) and
-// KYTY_HLX_PROTON. The server exits when this process closes the socket.
-// HLX DLSS's network is built on each PC (kytyps5-setup-helix-dlss.sh, HelixSR's own setup from NVIDIA's DLL): until
-// then dlls/hlx-dlss/helixsr.dll is missing and the helper cannot load it.
-static bool HlxDlssMissing() {
-	const char* home = std::getenv("KYTY_HLX_HOME");
-	return home != nullptr && access((std::string(home) + "/dlls/hlx-dlss/helixsr.dll").c_str(), R_OK) != 0;
+void FreeImports(const std::vector<uint64_t>& handles) {
+	Gpu::FreeImported(handles);
 }
-// HLX FSR 4 Full: the DLL and its hlx_fsr4.ini (DeepReuse) that kytyps5-run.sh unpacks from the HelixSR release's
-// HelixSR Scaler folder into dlls/hlx-full/ (a release without it: no such DLL, the upscaler is not offered). The
-// DLL reads the ini and writes HLX_FSR.log next to itself. Checked once a run (the run script unpacks before the game).
-static bool HlxFullMissing() {
-	static const bool missing = [] {
-		const char* home = std::getenv("KYTY_HLX_HOME");
-		return home == nullptr || access((std::string(home) + "/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll").c_str(), R_OK) != 0;
-	}();
+
+bool HlxDlssMissing() {
+	return Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Dlss);
+}
+// Checked once a run (the run script unpacks before the game).
+bool HlxFullMissing() {
+	static const bool missing = Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Fsr4Full);
 	return missing;
 }
-
-// The run script sets the helper up and names both; without them there is no helper to start.
-static bool HlxNotSetUp() {
-	if (std::getenv("KYTY_HLX_SOCKET") != nullptr) return false; // (a helper somebody else has started)
-	return std::getenv("KYTY_HLX_HOME") == nullptr || std::getenv("KYTY_HLX_PROTON") == nullptr;
+bool HlxNotSetUp() {
+	return !Upscale::HelperSetUp(HlxPaths());
 }
+Upscale::Network NetworkOf(UpscalerKind up) {
+	switch (up) {
+		case UpscalerKind::Hlx: return Upscale::Network::Fsr4;
+		case UpscalerKind::HlxFull: return Upscale::Network::Fsr4Full;
+		case UpscalerKind::HlxDlss: return Upscale::Network::Dlss;
+		case UpscalerKind::Fsr3: return Upscale::Network::Fsr31;
+		default: return Upscale::Network::None;
+	}
+}
+// The helper's socket; empty: it did not start.
 std::string SpawnHlxServer(UpscalerKind up) {
-	const char* home   = std::getenv("KYTY_HLX_HOME");
-	const char* proton = std::getenv("KYTY_HLX_PROTON");
-	if (HlxNotSetUp()) {
-		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"not_set_up\",\"home\":%d,\"proton\":%d}", home != nullptr ? 1 : 0, proton != nullptr ? 1 : 0);
-		return {};
-	}
-	const std::string h = home;
-	const std::string w = std::string(proton) + "/bin/wine";
-	const char*       run  = std::getenv("XDG_RUNTIME_DIR");
-	const std::string sock = std::string(run != nullptr ? run : "/tmp") + "/kyty-hlx-" + std::to_string(getpid()) + ".sock";
-	// HLX FSR 4 Full: the same helper and FidelityFX calls, its own DLL (a switch between the two restarts the helper,
-	// as between any two networks: ApplySettings, Decide).
-	const bool        full = up == UpscalerKind::HlxFull;
-	std::string       dll  = "Z:" + h + (full ? "/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll" : "/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll");
-	for (char& c: dll) {
-		if (c == '/') c = '\\';
-	}
-	std::vector<std::string> env;
-	for (char** e = environ; *e != nullptr; e++) {
-		if (std::strncmp(*e, "WINE", 4) != 0 && std::strncmp(*e, "KYTY_HLX_SOCKET=", 16) != 0 && std::strncmp(*e, "KYTY_UPSCALER=", 14) != 0) {
-			env.emplace_back(*e);
-		}
-	}
-	// The upscaler this helper is started for: it picks its Vulkan or D3D12 route by it (hlx_vulkan.cpp). Kyty's own variable is
-	// the one the game started with.
-	env.push_back(std::string("KYTY_UPSCALER=") + HelperPolicy::HelperName(up));
-	env.push_back("WINEPREFIX=" + h + "/wine-prefix");
-	env.push_back("WINEDEBUG=-all");
-	// Off: Wine's services and touch keyboard the helper never uses (~40 MB, tools/helper_bench.py). explorer.exe stays:
-	// DXGI waits for its desktop.
-	env.push_back("WINEDLLOVERRIDES=d3d12,d3d12core,dxgi=n;mscoree,mshtml=;tabtip.exe,winedevice.exe,plugplay.exe,rpcss.exe,svchost.exe=d");
-	env.push_back("VKD3D_SHADER_CACHE_PATH=" + h + "/cache/hlx-game/vkd3d");
-	env.push_back("MESA_SHADER_CACHE_DIR=" + h + "/cache/hlx-game/mesa");
-	env.push_back("KYTY_HLX_SOCKET=" + sock);
-	const std::string exe = h + "/helper/hlx_server.exe.so";
-	std::string dlss = "Z:" + h + "/dlls/hlx-dlss/helixsr.dll", ngx = "Z:" + h + "/logs/ngx";
-	for (char& c: dlss) {
-		if (c == '/') c = '\\';
-	}
-	for (char& c: ngx) {
-		if (c == '/') c = '\\';
-	}
-	mkdir((h + "/logs/ngx").c_str(), 0755);
-	env.push_back("KYTY_HLX_NGX_DIR=" + ngx);
-	// Through /bin/sh, which marks itself (and so Wine, its server and the helper, which inherit it) as the kernel's
-	// first choice should memory run out: the helper goes, its ~0.5 GB with it, and the title's FSR3 takes over,
-	// instead of the kernel taking something else or evicting GPU buffers under the native rings. (Raising one's own
-	// oom_score_adj needs no privilege.)
-	// Not by this process: a child of it would wait in the GPU driver for the game's work to end (common/childLauncher.h).
-	Common::ChildLauncher::Request start;
-	start.program      = "/bin/sh";
-	start.args         = {"/bin/sh", "-c", "echo 1000 > /proc/self/oom_score_adj; exec \"$0\" \"$@\"", w, exe, dll, dlss};
-	start.env          = std::move(env);
-	start.log          = h + "/logs/hlx_server-" + std::to_string(getpid()) + ".log";
-	start.ends_with_us = true;
-	const std::string& log = start.log;
-	g_hlx_spawn_time.store(static_cast<int64_t>(std::time(nullptr))); // (HlxTierRead: HLX_FSR.log of this load only)
-	const int r   = Common::ChildLauncher::Spawn(start, &g_hlx_child);
-	const int pid = g_hlx_child.pid;
-	g_hlx_spawned_full.store(r == 0 ? (full ? 1 : 0) : -1);
-	LogJson("{\"event\":\"hlx_spawn\",\"status\":%d,\"pid\":%d,\"socket\":\"%s\",\"log\":\"%s\",\"fsr4_dll\":\"%s\"}", r, pid, sock.c_str(),
-	        log.c_str(), full ? "hlx-full" : "hlx");
-	return r == 0 ? sock : std::string();
+	g_hlx_spawn_time.store(static_cast<int64_t>(std::time(nullptr))); // (HlxTierStart: HLX_FSR.log of this load only)
+	std::string socket = Upscale::StartHelper(HlxPaths(), NetworkOf(up), Common::ChildLauncher::Environment(), &g_hlx_child);
+	g_hlx_spawned_full.store(socket.empty() ? -1 : up == UpscalerKind::HlxFull ? 1 : 0);
+	return socket;
 }
-
-void FreeImports(const std::vector<uint64_t>& handles);
 
 // The helper's answer to the layout: it makes its D3D12 or Vulkan device and the shared images first; the network itself is
 // built at the first frame (hlx_first_frame). dmorazasanchez waits 20 or 40 s; hlx_connected says what is normal here.
@@ -1110,71 +862,15 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 
 // The control buffer (shader code, descriptor tables, flags): once, for the upscaler and frame generation.
 bool EnsureControl() {
-	static std::mutex m;
-	std::lock_guard   lock(m);
-	if (CtlReady()) {
-		return true;
-	}
-	KfdBuffer control;
-	if (!control.Create(kControlSize, true)) {
-		LogJson("{\"event\":\"error\",\"what\":\"control buffer\"}");
-		return false;
-	}
-	std::memset(control.cpu, 0, kControlSize);
-	// Astro's composite is UI.rgb + scene.rgb * UI.a. A UI-free texel has alpha 1, not 0.
-	if (Prof().taa_hl_replay) {
-		auto* rgba = reinterpret_cast<uint16_t*>(control.cpu + kTransparentUi);
-		for (unsigned i = 0; i < 32u * 32u; ++i) rgba[4u * i + 3u] = 0x3c00; // FP16 1.0
-	}
-	std::memcpy(control.cpu + kCodePack, k_upscaler_pack, sizeof(k_upscaler_pack));
-	std::memcpy(control.cpu + kCodeUnpack, k_upscaler_unpack, sizeof(k_upscaler_unpack));
-	std::memcpy(control.cpu + kCodePackRg, k_upscaler_pack_rg16f, sizeof(k_upscaler_pack_rg16f));
-	std::memcpy(control.cpu + kCodeUnpackA0, k_upscaler_unpack_rgb0, sizeof(k_upscaler_unpack_rgb0));
-	std::memcpy(control.cpu + kCodeCopy4, k_upscaler_copy4, sizeof(k_upscaler_copy4));
-	std::memcpy(control.cpu + kCodeCopy2, k_upscaler_copy2, sizeof(k_upscaler_copy2));
-	std::memcpy(control.cpu + kCodeCopy1, k_upscaler_copy1, sizeof(k_upscaler_copy1));
-	std::memcpy(control.cpu + kCodeCopy4A0, k_upscaler_copy4_a0, sizeof(k_upscaler_copy4_a0));
-	static_assert(sizeof(k_upscaler_copy4_a1) <= 0x100);
-	std::memcpy(control.cpu + kCodeCopy4A1, k_upscaler_copy4_a1, sizeof(k_upscaler_copy4_a1));
-	static_assert(sizeof(k_upscaler_copy1_rz) <= 0x100 && kCodeCopy1Rz + 0x100 <= kTransparentUi);
-	std::memcpy(control.cpu + kCodeCopy1Rz, k_upscaler_copy1_rz, sizeof(k_upscaler_copy1_rz));
-	static_assert(sizeof(k_upscaler_despeckle4) <= 0x200 && kCodeDespeckle4 + 0x200 <= kTransparentUi);
-	std::memcpy(control.cpu + kCodeDespeckle4, k_upscaler_despeckle4, sizeof(k_upscaler_despeckle4));
-	static_assert(sizeof(k_upscaler_despeckle4g) <= 0x400 && kCodeDespeckle4G + 0x400 <= kTransparentUi);
-	std::memcpy(control.cpu + kCodeDespeckle4G, k_upscaler_despeckle4g, sizeof(k_upscaler_despeckle4g));
-	static_assert(sizeof(k_upscaler_despeckle4gs) <= 0x800 && kCodeGlintTaa + 0x800 <= kTransparentUi);
-	std::memcpy(control.cpu + kCodeGlintTaa, k_upscaler_despeckle4gs, sizeof(k_upscaler_despeckle4gs));
-	static_assert(sizeof(k_upscaler_fg_guides) <= 0x800);
-	std::memcpy(control.cpu + kCodeFgGuides, k_upscaler_fg_guides, sizeof(k_upscaler_fg_guides));
-	static_assert(sizeof(k_upscaler_scale4_a0) <= 0x1000 && kCodeScale4A0 + 0x1000 <= kControlSize);
-	std::memcpy(control.cpu + kCodeScale4A0, k_upscaler_scale4_a0, sizeof(k_upscaler_scale4_a0));
-	static_assert(sizeof(k_upscaler_clear1) <= 0x100 && kCodeClear1 + 0x100 <= kControlSize);
-	std::memcpy(control.cpu + kCodeClear1, k_upscaler_clear1, sizeof(k_upscaler_clear1));
-	static_assert(sizeof(k_upscaler_copy4_scale) <= 0x100 && kCodeCopy4Scale + 0x100 <= kControlSize);
-	std::memcpy(control.cpu + kCodeCopy4Scale, k_upscaler_copy4_scale, sizeof(k_upscaler_copy4_scale));
-	static_assert(sizeof(k_upscaler_fg_hudless) <= 0x200 && kCodeFgHudless + 0x200 <= kHudlessTables);
-	std::memcpy(control.cpu + kCodeFgHudless, k_upscaler_fg_hudless, sizeof(k_upscaler_fg_hudless));
-	static_assert(sizeof(k_upscaler_cal_luma) <= 0x200 && kCodeCalLuma + 0x200 <= kCalTables && kCalTables + 0x300 <= kControlSize);
-	std::memcpy(control.cpu + kCodeCalLuma, k_upscaler_cal_luma, sizeof(k_upscaler_cal_luma));
-	static_assert(sizeof(k_upscaler_pssr_pack) <= 0x800 && kCodePssrPack + 0x800 <= kPssrPackTables);
-	std::memcpy(control.cpu + kCodePssrPack, k_upscaler_pssr_pack, sizeof(k_upscaler_pssr_pack));
-	static_assert(sizeof(k_upscaler_pssr_tm_unpack_a0) <= 0x200 && kCodePssrTmUnpackA0 + 0x200 <= kPssrExposureSamples);
-	std::memcpy(control.cpu + kCodePssrTmUnpackA0, k_upscaler_pssr_tm_unpack_a0, sizeof(k_upscaler_pssr_tm_unpack_a0));
-	static_assert(sizeof(k_upscaler_mv_ue4) <= 0x200 && kCodeMvUe4 + 0x200 <= kMvTables);
-	std::memcpy(control.cpu + kCodeMvUe4, k_upscaler_mv_ue4, sizeof(k_upscaler_mv_ue4));
-	*reinterpret_cast<volatile uint32_t*>(control.cpu + kRefDone)      = 0;
-	*reinterpret_cast<volatile uint32_t*>(control.cpu + kRefDone + 4u) = 0;
-	__builtin_ia32_sfence();
-	g_control = control; // (readers test control.cpu, written last below)
-	return true;
+	return CtlReady() || g_control.Open({.transparent_ui_alpha_one = Prof().taa_hl_replay});
 }
 
 // A PSSR packet's render-size regions: the packet's size; on a base-console entry whose title sets its own render size
 // frame by frame (loader/pssrUnlock.h DynamicInputs, PPSA07631), at least the largest size its dynamic resolution allows
 // now, so the size can change without a new layout (as the TAA route lays out for dynamic resolution).
 void PssrRegionSize(const Snapshot& s, uint32_t* w, uint32_t* h) {
-	*w = s.Field<uint32_t>(0x6f8);
-	*h = s.Field<uint32_t>(0x6fc);
+	*w = s.n.render.w;
+	*h = s.n.render.h;
 	if (Loader::PssrUnlock::DynamicInputs()) {
 		uint32_t mw = 0, mh = 0;
 		Loader::PssrUnlock::MaxRender(&mw, &mh);
@@ -1183,170 +879,83 @@ void PssrRegionSize(const Snapshot& s, uint32_t* w, uint32_t* h) {
 	}
 }
 
+Picture::Upscale::Role RoleOf(unsigned res) { // (kExposure has none: no image of it is made)
+	return static_cast<Picture::Upscale::Role>(res < kExposure ? res : res - 1u);
+}
+static_assert(kDepth == 1 && kMotion == 2 && kExposure == 3 && kReactive == 4 && kOutput == 6 && kDilatedDepth == 8);
+
+// What the layout of the shared images depends on, for the invocation that starts the upscaler.
+Picture::Upscale::LayoutFacts LayoutFactsOf(const Snapshot& s) {
+	Picture::Upscale::LayoutFacts f;
+	for (unsigned i = 0; i < kResCount; i++) {
+		if (i == kExposure) continue;
+		const auto& r  = s.res[i];
+		auto&       to = f.source[static_cast<size_t>(RoleOf(i))];
+		to.extent      = {r.t.Width5() + 1u, r.t.Height5() + 1u};
+		to.format      = static_cast<uint32_t>(r.t.Format());
+		to.present     = r.present;
+		// (a velocity that mv_ue4.s converts is read through its own T#: its format was checked at the capture)
+		to.usable      = r.present && (Prof().taa_mv_reconstruct && i == kMotion ? Plain2DShape(r.t) : Plain2D(r.t));
+	}
+	f.output       = {s.n.output.w, s.n.output.h};
+	f.upscales     = GetMode() == Mode::Hlx;
+	f.output_lines = static_cast<uint32_t>(TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load()));
+	if (const auto level = LevelSize(g_level.load()); level.first != 0 && (f.output == Picture::Size {3840, 2160} || StartupSized())) {
+		f.fixed_render = {level.first, level.second};
+	}
+	const auto target = TargetSize();
+	f.target          = {target.first, target.second};
+	f.packet          = s.stage == kPssrStage;
+	if (f.packet) {
+		PssrRegionSize(s, &f.packet_render.w, &f.packet_render.h);
+		f.packet_keeps_output = PssrTonemapBridgeWanted();
+	}
+	f.taa              = Prof().taa;
+	f.own_reactive     = Ppsa38500TemporalWanted();
+	f.motion_two       = Prof().taa_raster;
+	f.motion_rebuilt   = Prof().taa_mv_reconstruct;
+	f.before_last_pass = CompositeRouteWanted();
+	return f;
+}
+void LogLayout(const Picture::Upscale::LayoutFacts& facts, const Picture::Upscale::Fit& fit, const Picture::Upscale::ImageLayout& layout) {
+	using Note         = Picture::Upscale::OutputNote;
+	const auto &colour = g_layout.region[kColor], &output = g_layout.region[kOutput];
+	if (facts.packet && layout.note == Note::Scaled) {
+		LogJson("{\"event\":\"pssr_upscale_to\",\"size\":[%u,%u],\"render_max\":[%u,%u]}", output.w, output.h, colour.w, colour.h);
+	} else if (facts.packet && layout.note != Note::None) {
+		LogJson("{\"event\":\"hlx_output_kept\",\"route\":\"pssr\",\"why\":\"%s\",\"render_max_h\":%u,\"output_h\":%u}",
+		        layout.note == Note::KeptForBridge ? "tonemap bridge" : "render above output", colour.h, facts.output_lines);
+	} else if (layout.note == Note::KeptForRender && !g_output_kept_told.exchange(true)) {
+		LogJson("{\"event\":\"hlx_output_kept\",\"why\":\"render above output\",\"render\":[%u,%u],\"output_h\":%u}", facts.fixed_render.w,
+		        facts.fixed_render.h, facts.output_lines);
+	}
+	if (fit.on) {
+		LogJson("{\"event\":\"upscaler_fit\",\"bytes\":%llu,\"bytes_without\":%llu,\"saved_mib\":%.1f,\"color\":[%u,%u],\"output\":[%u,%u],"
+		        "\"output_from_extent\":%d,\"grows\":%d}",
+		        static_cast<unsigned long long>(layout.bytes), static_cast<unsigned long long>(layout.bytes_unfitted),
+		        (static_cast<double>(layout.bytes_unfitted) - static_cast<double>(layout.bytes)) / 1048576.0, colour.w, colour.h, output.w, output.h,
+		        layout.output_as_target ? 1 : 0, g_fit.Grows());
+	}
+}
+
 bool InitDevice(const Snapshot& s) {
 	if (g_run.ok) {
 		return true;
 	}
-	g_fit_out_extent.store(false);
 	if (!EnsureControl()) {
 		return false;
 	}
-	// Staging capacity: formats from the first verified invocation's descriptors; extents at least the
-	// output size, because dynamic resolution resizes the render-size views (Codex saw 3328x1872..3840x2160).
-	const uint32_t out_w = s.Field<uint32_t>(0x700), out_h = s.Field<uint32_t>(0x704);
-	// A preset fixes the render size (4K output): render-size inputs need only that, ~110 MB less than 4K at
-	// Performance. RAM is this machine's tightest resource (Yotei leaves ~1 GB of 16 GB). The title's own
-	// dynamic resolution renders up to the output size.
-	const auto level = LevelSize(g_level.load());
-	const bool fixed = level.first != 0 && ((out_w == 3840 && out_h == 2160) || StartupSized());
-	// HLX's output at the chosen output resolution (a fixed preset only: the title's own dynamic resolution renders
-	// up to 4K): its network and its output texture at that size, scaled into the title's 4K output (scale4_a0).
-	const auto target = TargetSize();
-	uint64_t   at     = 0;
-	// KYTY_UPSCALER_FIT: job-sized extents (FitOn); at_full is what the layout without the switch would take (the log).
-	const bool     fit      = FitOn() && GetMode() == Mode::Hlx && !g_fit_full.load();
-	const uint32_t need_in  = g_fit_need_in.load(), need_out = g_fit_need_out.load();
-	uint64_t       at_full  = 0;
-	auto           fit_size = [](auto& r, uint32_t w, uint32_t h, uint32_t need) {
-		r.w = std::max<uint32_t>(w, need >> 16u);
-		r.h = std::max<uint32_t>(h, need & 0xffffu);
-	};
-	auto full_bytes = [&](uint32_t w, uint32_t h, uint32_t bpp) {
-		const uint32_t pitch = ((w * bpp + 255u) & ~255u) / bpp;
-		at_full              = (at_full + static_cast<uint64_t>(pitch) * h * bpp + 0xffffu) & ~0xffffull;
-	};
-	g_fit_out_extent.store(false); // (set below only when this layout's output took the target's extent)
-	for (unsigned i = 0; i < kResCount; i++) {
-		// A TAA title supplies no reactive / composition masks: HLX gets its own, cleared every frame (clear1.s).
-		// (KYTY_PPSA38500_TEMPORAL: the reactive region keeps this layout when the title's own mask is present; the TAA pass copies
-		// that mask into it, a frame without one gets the clear.)
-		// (the PSSR route: the packet has no masks either, also on a title without a TAA profile, PPSA07631; the helper
-		// takes no 0x0 region: run ip-sp-f4-195442 ended its layout there)
-		const bool mask = GetMode() == Mode::Hlx && (Prof().taa || s.stage == kPssrStage) && (i == kReactive || i == kComposition) &&
-		                  (!s.res[i].present || (i == kReactive && Ppsa38500TemporalWanted()));
-		// (KYTY_NATIVE_PSSR=hlx-hdr: a PSSR packet's images are copied through their own T#s, which convert any 2D view.)
-		const bool pssr = s.stage == kPssrStage;
-		const bool mv_src = Prof().taa_mv_reconstruct && i == kMotion; // (its format is the profile's, checked at capture)
-		if (i == kExposure || (!mask && (!s.res[i].present || (!pssr && !(mv_src ? Plain2DShape(s.res[i].t) : Plain2D(s.res[i].t))))) ||
-		    (GetMode() == Mode::Hlx && (i == kDilatedMotion || i == kDilatedDepth))) {
-			continue;
-		}
-		auto& r  = g_layout.region[i];
-		if (mask) {
-			r.w      = std::max<uint32_t>({s.res[kColor].t.Width5() + 1u, std::min<uint32_t>(out_w, 8192), 3840u});
-			r.h      = std::max<uint32_t>({s.res[kColor].t.Height5() + 1u, std::min<uint32_t>(out_h, 8192), 2160u});
-			if (fixed) {
-				r.w = level.first;
-				r.h = level.second;
-			}
-			if (pssr) PssrRegionSize(s, &r.w, &r.h); // the packet's render size (the clear runs over it)
-			full_bytes(r.w, r.h, 1);
-			if (fit && !fixed && !pssr) fit_size(r, s.res[kColor].t.Width5() + 1u, s.res[kColor].t.Height5() + 1u, need_in); // (the colour's extent)
-			r.format = 1; // 8_UNORM
-			r.bpp    = 1;
-			r.pitch  = ((r.w * r.bpp + 255u) & ~255u) / r.bpp;
-			r.offset = at;
-			r.bytes  = static_cast<uint64_t>(r.pitch) * r.h * r.bpp;
-			at       = (at + r.bytes + 0xffffu) & ~0xffffull;
-			continue;
-		}
-		r.w      = std::max<uint32_t>(s.res[i].t.Width5() + 1u, std::min<uint32_t>(out_w, 8192));
-		r.h      = std::max<uint32_t>(s.res[i].t.Height5() + 1u, std::min<uint32_t>(out_h, 8192));
-		if (Prof().taa) { // a TAA title changes its frame size (Demon's Souls: 2560x1440 in its intro, then 3840x2160)
-			r.w = std::max<uint32_t>(r.w, 3840);
-			r.h = std::max<uint32_t>(r.h, 2160);
-		}
-		const uint32_t base_w = r.w, base_h = r.h; // (before a preset or the output setting sizes it)
-		if (pssr) {
-			// The packet's render size for the inputs, its context's output size for the output; none of the presets, output
-			// settings or KYTY_UPSCALER_FIT below. The helper's fixed formats; the copies convert through the title's T#s.
-			PssrRegionSize(s, &r.w, &r.h);
-			if (i == kOutput) {
-				r.w = out_w;
-				r.h = out_h;
-				g_pssr_layout_out_w.store(out_w);
-				g_pssr_layout_out_h.store(out_h);
-				// Upscale to 1800p / 1440p (KYTY_UPSCALE_OUTPUT): HLX makes that size at the output's aspect, scale4_a0 takes
-				// it into the title's output image (the write-back's scaled path). Not below the largest render size (HLX
-				// does not downscale) and not with the tonemap bridge (its unpack writes at the output's size): 4K then,
-				// logged once.
-				const int  oh       = g_output_h.load();
-				const bool tm       = PssrTonemapBridgeWanted();
-				const auto in_h     = g_layout.region[kColor].h;
-				if ((oh == 1800 || oh == 1440) && static_cast<uint32_t>(oh) < out_h && out_h != 0) {
-					if (!tm && in_h <= static_cast<uint32_t>(oh)) {
-						r.w = static_cast<uint32_t>(static_cast<uint64_t>(out_w) * static_cast<uint32_t>(oh) / out_h);
-						r.h = static_cast<uint32_t>(oh);
-						LogJson("{\"event\":\"pssr_upscale_to\",\"size\":[%u,%u],\"render_max\":[%u,%u]}", r.w, r.h,
-						        g_layout.region[kColor].w, in_h);
-					} else {
-						LogJson("{\"event\":\"hlx_output_kept\",\"route\":\"pssr\",\"why\":\"%s\",\"render_max_h\":%u,\"output_h\":%d}",
-						        tm ? "tonemap bridge" : "render above output", in_h, oh);
-					}
-				}
-			}
-			r.format = i == kDepth ? 22u : i == kMotion ? 29u : 71u;
-			r.bpp    = BytesPerElement(r.format);
-			full_bytes(r.w, r.h, r.bpp);
-			r.pitch  = ((r.w * r.bpp + 255u) & ~255u) / r.bpp;
-			r.offset = at;
-			r.bytes  = static_cast<uint64_t>(r.pitch) * r.h * r.bpp;
-			at       = (at + r.bytes + 0xffffu) & ~0xffffull;
-			continue;
-		}
-		if (fixed && i != kOutput) {
-			r.w = level.first;
-			r.h = level.second;
-		}
-		if (fixed && i == kOutput && GetMode() == Mode::Hlx && target.first != 0 && target.first < out_w) {
-			r.w = target.first;
-			r.h = target.second;
-		}
-		// The composite route: the TAA's output is render-sized, so the target above never applies. HLX's output there is
-		// the composite's scene, whose bicubic stretch takes it to the display: KYTY_UPSCALE_OUTPUT 1440 / 1800 sizes it
-		// (HLX 1080p -> 1440p, the title's composite -> 4K), at the display's aspect ratio. An output equal to the render
-		// height (PPSA38500 quality 2560x1440 at output 1440) is HLX at 1:1 (anti-aliasing only); an output below the render
-		// height is not applied (HLX does not downscale): HLX keeps the 4K output then, and the log says so once.
-		if (fixed && i == kOutput && GetMode() == Mode::Hlx && CompositeRouteWanted()) {
-			const int h = TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load());
-			if (h < 2160 && static_cast<uint32_t>(h) >= level.second) {
-				r.w = out_h != 0 ? static_cast<uint32_t>(static_cast<uint64_t>(out_w) * static_cast<uint32_t>(h) / out_h)
-				                 : static_cast<uint32_t>(h) * 16u / 9u;
-				r.h = static_cast<uint32_t>(h);
-			} else if (h < 2160 && !g_output_kept_told.exchange(true)) {
-				LogJson("{\"event\":\"hlx_output_kept\",\"why\":\"render above output\",\"render\":[%u,%u],\"output_h\":%d}",
-				        level.first, level.second, h);
-			}
-		}
-		r.format = static_cast<uint32_t>(s.res[i].t.Format());
-		// Astro stores motion.xy in RGBA16F. The helper needs those two channels only; image_load/store converts
-		// through their real descriptors, avoiding a redundant 32 MiB at maximum resolution.
-		if (Prof().taa_raster && i == kMotion && r.format == 71u) r.format = 29u;
-		// (taa.motion_reconstruction) mv_ue4.s writes the motion field as two 16-bit floats, whatever the velocity's format.
-		if (Prof().taa_mv_reconstruct && i == kMotion) r.format = 29u;
-		r.bpp    = BytesPerElement(r.format);
-		full_bytes(r.w, r.h, r.bpp);
-		// KYTY_UPSCALER_FIT: the title's own target extent where neither a preset nor the output setting sized the region.
-		// The output keeps the output setting's size (a deliberate scale, scale4_a0); only an extent-sized output can grow.
-		// Not the composite route's output: the TAA's output target is render-sized there, and HLX's output is the
-		// composite's scene at the output setting's height or 4K (PPSA38500: fitted, HLX ran 1:1 at the render size).
-		const bool composite_out = i == kOutput && fixed && GetMode() == Mode::Hlx && CompositeRouteWanted();
-		if (fit && (r.w == base_w && r.h == base_h) && !(fixed && i != kOutput) && !composite_out) {
-			fit_size(r, s.res[i].t.Width5() + 1u, s.res[i].t.Height5() + 1u, i == kOutput ? need_out : need_in);
-			if (i == kOutput) g_fit_out_extent.store(true);
-		}
-		r.pitch  = ((r.w * r.bpp + 255u) & ~255u) / r.bpp;
-		r.offset = at;
-		r.bytes  = static_cast<uint64_t>(r.pitch) * r.h * r.bpp;
-		at       = (at + r.bytes + 0xffffu) & ~0xffffull;
+	const auto facts  = LayoutFactsOf(s);
+	const auto fit    = GetMode() == Mode::Hlx ? g_fit.Need() : Picture::Upscale::Fit {};
+	const auto layout = Picture::Upscale::Plan(facts, fit);
+	for (unsigned i = 0; i < kResCount; i++) g_layout.region[i] = i == kExposure ? Region {} : layout.At(RoleOf(i));
+	g_fit_out_extent.store(layout.output_as_target);
+	if (facts.packet) {
+		g_pssr_layout_out_w.store(facts.output.w);
+		g_pssr_layout_out_h.store(facts.output.h);
 	}
-	if (fit) {
-		LogJson("{\"event\":\"upscaler_fit\",\"bytes\":%llu,\"bytes_without\":%llu,\"saved_mib\":%.1f,\"color\":[%u,%u],\"output\":[%u,%u],"
-		        "\"output_from_extent\":%d,\"grows\":%d}",
-		        static_cast<unsigned long long>(at), static_cast<unsigned long long>(at_full),
-		        (static_cast<double>(at_full) - static_cast<double>(at)) / 1048576.0, g_layout.region[kColor].w, g_layout.region[kColor].h,
-		        g_layout.region[kOutput].w, g_layout.region[kOutput].h, g_fit_out_extent.load() ? 1 : 0, g_fit_grows.load());
-	}
+	LogLayout(facts, fit, layout);
+	uint64_t at = layout.bytes;
 	if (GetMode() == Mode::Off) {
 		at = 0; // frame generation alone: its guide buffer is its own (FgInit)
 	} else if (GetMode() == Mode::Hlx) {
@@ -1371,113 +980,39 @@ bool InitDevice(const Snapshot& s) {
 	return true;
 }
 
-uint32_t Pkt3(uint32_t op, uint32_t body_dw, bool compute) {
-	return (3u << 30u) | (((body_dw - 1u) & 0x3fffu) << 16u) | ((op & 0xffu) << 8u) | (compute ? 2u : 0u);
+// The dispatches and tables of this file: a program by its number, a table by its offset in the control buffer.
+volatile uint32_t* TableAt(uint64_t off) {
+	return reinterpret_cast<volatile uint32_t*>(CtlCpu() + off);
 }
-void SetSh(std::vector<uint32_t>& ib, uint32_t off, std::initializer_list<uint32_t> v) {
-	ib.push_back(Pkt3(0x76, 1u + static_cast<uint32_t>(v.size()), true));
-	ib.push_back(off);
-	ib.insert(ib.end(), v.begin(), v.end());
+// (The last argument is not used: the program's entry in controlLayout.h has its number of VGPRs.)
+void EmitDispatch(std::vector<uint32_t>& ib, uint64_t program, uint64_t table_off, const Region& r, uint32_t w, uint32_t h,
+                  bool compute_ring, uint32_t = 0) {
+	Gpu::Dispatch(ib, g_control, {.program = static_cast<ProgramId>(program), .table_va = CtlVa() + table_off, .w = w, .h = h, .s4 = r.pitch,
+	                              .compute_ring = compute_ring});
 }
-
-// One 8x8-tile dispatch of `code` over `r`, table at `table_off` in the control buffer.
-void EmitDispatch(std::vector<uint32_t>& ib, uint64_t code_off, uint64_t table_off, const Region& r, uint32_t w, uint32_t h,
-                  bool compute_ring, uint32_t vgprs = 8) {
-	const uint64_t code  = CtlVa() + code_off;
-	const uint64_t table = CtlVa() + table_off;
-	const uint32_t rsrc1 = ((vgprs / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u); // VGPRs (wave64), denorms, DX10_CLAMP, MEM_ORDERED
-	const uint32_t rsrc2 = (5u << 1u) | (1u << 7u) | (1u << 8u);                         // 5 user SGPRs, TGID_X, TGID_Y
-	SetSh(ib, 0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
-	SetSh(ib, 0x212u, {rsrc1, rsrc2});
-	SetSh(ib, 0x228u, {0u});
-	SetSh(ib, 0x204u, {0u, 0u, 0u, 64u, 1u, 1u}); // START_X/Y/Z, NUM_THREAD_X/Y/Z
-	SetSh(ib, 0x240u, {static_cast<uint32_t>(table), static_cast<uint32_t>(table >> 32u), w, h, r.pitch});
-	ib.push_back(Pkt3(0x15, 4, compute_ring)); // DISPATCH_DIRECT
-	ib.push_back((w + 7u) / 8u);
-	ib.push_back((h + 7u) / 8u);
-	ib.push_back(1u);
-	ib.push_back(1u | (1u << 2u) | (1u << 6u)); // COMPUTE_SHADER_EN | FORCE_START_AT_0 | ORDER_MODE (wave64)
+uint64_t CopyCode(uint32_t format) {
+	return Number(Gpu::CopyFor(format));
 }
-
-// Table: the game's T# (8 dwords, unchanged) and a typed V# over the staging region.
 void WriteTableAt(uint64_t table_off, const ShaderTextureResource& t, const Region& r, uint64_t base) {
-	uint32_t w[16] {};
-	std::memcpy(w, t.fields, 32);
-	w[8]  = static_cast<uint32_t>(base);
-	w[9]  = static_cast<uint32_t>(base >> 32u) & 0xffffu;
-	w[9] |= (r.bpp & 0x3fffu) << 16u;                       // STRIDE
-	w[10] = r.pitch * r.h;                                  // NUM_RECORDS (elements)
-	w[11] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) |     // DST_SEL XYZW
-	        ((r.format & 0x7fu) << 12u) | (1u << 24u);      // FORMAT, RESOURCE_LEVEL; OOB_SELECT 0 (structured)
-	auto* dst = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 16; i++) {
-		dst[i] = w[i];
-	}
+	Gpu::WriteImageAndPlane(TableAt(table_off), t, r, base);
 }
 void WriteTable(uint64_t table_off, const ShaderTextureResource& t, const Region& r) {
 	WriteTableAt(table_off, t, r, g_staging.va + r.offset);
 }
-
-// Table for the copy shaders: source T# at +0, destination T# at +32.
 void WriteCopyTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst) {
-	auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 8; i++) {
-		p[i]     = src.fields[i];
-		p[8 + i] = dst.fields[i];
-	}
+	Gpu::WriteImages(TableAt(table_off), {&src, &dst});
 }
-// Table for pssr_pack.s (128 bytes): source colour T# at +0, destination T# at +32, depth T# at +64 (read with mode
-// bit 0), exposure T# at +96 (read with mode bit 1). After David's c4afec49e (WritePssrPackTable).
 void WritePssrPackTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst,
                         const ShaderTextureResource& depth, const ShaderTextureResource& exposure) {
-	auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 8; i++) {
-		p[i]      = src.fields[i];
-		p[8 + i]  = dst.fields[i];
-		p[16 + i] = depth.fields[i];
-		p[24 + i] = exposure.fields[i];
-	}
+	Gpu::WriteImages(TableAt(table_off), {&src, &dst, &depth, &exposure});
 }
-// Table for pssr_tm_unpack_a0.s (96 bytes): source T# (HLX's output) at +0, destination T# at +32, exposure T# at +64.
 void WritePssrTmUnpackTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst,
                             const ShaderTextureResource& exposure) {
-	auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 8; i++) {
-		p[i]      = src.fields[i];
-		p[8 + i]  = dst.fields[i];
-		p[16 + i] = exposure.fields[i];
-	}
+	Gpu::WriteImages(TableAt(table_off), {&src, &dst, &exposure});
 }
-// Table for scale4_a0 (two 64-byte entries): source T#, destination T#, a bilinear clamp-to-edge S#, the scale.
-// The source region is the top-left sw x sh of the source image (its T# size, e.g. a render-size frame in a 4K
-// target); the destination is its top-left dw x dh.
 void WriteScaleTable(uint64_t table_off, const ShaderTextureResource& src, uint32_t sw, uint32_t sh, const ShaderTextureResource& dst,
                      uint32_t dw, uint32_t dh) {
-	const uint32_t tw = src.Width5() + 1u, th = src.Height5() + 1u;
-	auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 8; i++) {
-		p[i]     = src.fields[i];
-		p[8 + i] = dst.fields[i];
-	}
-	const auto clamp  = static_cast<uint32_t>(Prospero::SamplerClampMode::kClampLastTexel);
-	const auto linear = static_cast<uint32_t>(Prospero::SamplerFilter::kBilinear);
-	p[16] = clamp | (clamp << 3u) | (clamp << 6u); // CLAMP_X/Y/Z; normalized coordinates, no aniso
-	p[17] = 0u;                                    // MIN_LOD = MAX_LOD = 0
-	p[18] = (linear << 20u) | (linear << 22u);     // XY_MAG/MIN_FILTER bilinear, MIP_FILTER none
-	p[19] = 0u;
-	const float f[4] = {static_cast<float>(sw) / static_cast<float>(dw), static_cast<float>(sh) / static_cast<float>(dh),
-	                    1.0f / static_cast<float>(tw), 1.0f / static_cast<float>(th)};
-	for (unsigned i = 0; i < 4; i++) {
-		uint32_t u;
-		std::memcpy(&u, &f[i], 4);
-		p[20 + i] = u;
-	}
-	p[24] = sw - 1u;
-	p[25] = sh - 1u;
-}
-uint64_t CopyCode(uint32_t format) {
-	// (by channels: the texture unit converts each side's encoding; 11_11_10 holds three)
-	return format == 71 || format == 36 ? kCodeCopy4 : format == 29 ? kCodeCopy2 : kCodeCopy1;
+	Gpu::WriteScale(TableAt(table_off), src, {sw, sh}, dst, {dw, dh});
 }
 
 // The upscaler's motion input, written into HLX's motion region: a copy of the title's motion image through
@@ -1600,21 +1135,20 @@ std::condition_variable g_work_cv;
 std::deque<Work>        g_work;
 
 // ---- FSR3 working memory reclaim ----------------------------------------------------------------------
-// While HLX replaces the title's FSR3, FSR3's own working memory (Yotei: one ~508 MB pool of history, luma, lock,
-// dilated and accumulation images in its guest memory) is unused. After a few seconds of healthy HLX frames its
-// blocks give their RAM back (GemBacking::DemoteGuestRange: data paged out to swap, kept); before FSR3 runs again
-// (Game FSR3 selected, an HLX failure) they are promoted back with their data, and until then every FSR3 pass is
-// skipped (the last HLX frame stays on screen meanwhile). The pool is located from the four verified jobs' own
-// bindings; inputs, output and exposure are protected (their blocks are never released). KYTY_NATIVE_UPSCALER_RECLAIM=0: off.
-struct PoolPlan {
-	std::vector<std::pair<uint64_t, uint64_t>> ranges; // guest [start, end)
-	uint64_t                                   lo = 0, hi = 0, covered = 0;
-	bool                                       ready = false;
-};
-std::mutex                                                   g_pool_mutex;
-PoolPlan                                                     g_pool;
+// While Kyty's upscaler replaces the title's FSR3, FSR3's own histories (253 MiB on PPSA26344) are unused: they give their memory back before the
+// start, and take it again before FSR3 runs again; until then every FSR3 pass is skipped. Where they are is read from the four verified jobs' own
+// bindings; inputs, output and exposure are never touched. KYTY_NATIVE_UPSCALER_RECLAIM=0: off.
+// (Given back without a copy: the images are its history, which nobody writes while it does not run and which is out of date when it runs
+// again. A copy needed as much memory again before the first byte was free: PPSA26344, 2026-12-23, ran out there.)
+Memory::LentMemory g_pool {{[](uint64_t va, uint64_t bytes) {
+	                            auto* gem = Libs::LibKernel::Memory::GetGemBacking();
+	                            return gem != nullptr ? gem->DemoteGuestRange(va, bytes, true) : 0;
+                            },
+                            [](uint64_t va, uint64_t bytes) {
+	                            auto* gem = Libs::LibKernel::Memory::GetGemBacking();
+	                            return gem != nullptr ? gem->PromoteGuestRange(va, bytes) : 0;
+                            }}};
 std::map<std::string, std::pair<uint64_t, uint64_t>>         g_pool_res; // name -> (base, bytes), from the jobs' bindings
-std::atomic<int>                                             g_pool_state {0}; // 0 resident, 1 demoting, 2 demoted, 3 promoting
 std::atomic<uint32_t>                                        g_hlx_good {0};   // consecutive healthy HLX frames
 
 bool ReclaimWanted() {
@@ -1639,25 +1173,16 @@ uint32_t FormatBytes(uint32_t f) {
 bool PoolPersistent(const std::string& name) {
 	return name.find("internal_upscaled_color") != std::string::npos || name.find("luma_history") != std::string::npos;
 }
-bool PoolProtected(const std::string& name) {
-	if (name == "r_shading_change" || name.rfind("r_input", 0) == 0) {
-		return true;
-	}
-	for (unsigned i = 0; i < kSourceCount; i++) {
-		if (name == kNames[i]) return true;
-	}
-	return false;
-}
 // From CaptureHost (game thread, g_mutex held): one binding of a verified FSR3 job.
 void PoolNote(const char* name, const ShaderTextureResource& t) {
-	if (g_pool.ready || !ReclaimWanted()) return;
+	if (g_pool.Located() || !ReclaimWanted()) return;
 	const uint64_t base  = t.Base40();
 	const uint64_t bytes = static_cast<uint64_t>(t.Width5() + 1u) * (t.Height5() + 1u) * FormatBytes(static_cast<uint32_t>(t.Format()));
 	if (base != 0) g_pool_res[name] = {base, bytes};
 }
 // After a few dozen invocations: the pool's extent from the internal resources, minus every protected one.
 void PoolPlanNow() {
-	if (g_pool.ready || !ReclaimWanted() || g_pool_res.empty()) return;
+	if (g_pool.Located() || !ReclaimWanted() || g_pool_res.empty()) return;
 	uint64_t lo = ~0ull, hi = 0, covered = 0;
 	std::vector<std::pair<uint64_t, uint64_t>> prot;
 	for (const auto& [name, r]: g_pool_res) {
@@ -1675,10 +1200,9 @@ void PoolPlanNow() {
 		if (PoolPersistent(name) && r.second != 0) extent[r.first] = std::max(extent[r.first], r.second);
 	}
 	for (const auto& [b, n]: extent) covered += n;
-	PoolPlan plan;
-	plan.lo = lo, plan.hi = hi, plan.covered = covered;
+	std::vector<Memory::LentMemory::Range> ranges;
 	if (hi > lo && covered * 100 >= (hi - lo) * 98) { // the persistent images are one contiguous run (nothing else between)
-		std::vector<std::pair<uint64_t, uint64_t>> ranges {{lo, hi}};
+		ranges = {{lo, hi}};
 		for (const auto& p: prot) {
 			std::vector<std::pair<uint64_t, uint64_t>> next;
 			for (const auto& r: ranges) {
@@ -1691,15 +1215,9 @@ void PoolPlanNow() {
 			}
 			ranges = std::move(next);
 		}
-		plan.ranges = std::move(ranges);
-	}
-	plan.ready = true;
-	{
-		std::lock_guard lock(g_pool_mutex);
-		g_pool = plan;
 	}
 	std::string list;
-	for (const auto& r: plan.ranges) {
+	for (const auto& r: ranges) {
 		char b[64];
 		std::snprintf(b, sizeof(b), "%s[\"0x%llx\",\"0x%llx\"]", list.empty() ? "" : ",", static_cast<unsigned long long>(r.first),
 		              static_cast<unsigned long long>(r.second));
@@ -1707,61 +1225,18 @@ void PoolPlanNow() {
 	}
 	LogJson("{\"event\":\"fsr3_pool\",\"span\":[\"0x%llx\",\"0x%llx\"],\"span_mib\":%.1f,\"covered_mib\":%.1f,\"ranges\":[%s]}",
 	        static_cast<unsigned long long>(lo), static_cast<unsigned long long>(hi), (hi - lo) / 1048576.0, covered / 1048576.0, list.c_str());
+	g_pool.SetRanges(std::move(ranges));
 }
-bool PoolBlocksFsr3() {
-	return g_pool_state.load(std::memory_order_acquire) != 0;
-}
-void PoolPromoteAsync();
-// What giving FSR3's memory back frees, 0 when it is not located, not resident or not to be touched.
-long PoolMiB() {
-	if (!ReclaimWanted() || g_pool_state.load(std::memory_order_acquire) != 0) return 0;
-	std::lock_guard lock(g_pool_mutex);
-	uint64_t        bytes = 0;
-	for (const auto& r: g_pool.ranges) bytes += r.second - r.first;
-	return static_cast<long>(bytes >> 20u);
-}
-// Gives FSR3's memory back; it is skipped from here on. The images are dropped, not kept: they are its history, which nobody writes while it
-// does not run and which is out of date when it runs again. (Kept, their copy needed as much memory again before the first byte was free:
-// PPSA26344 with 43 MiB left, 2026-12-23, was where the kernel began to end programs.)
-void PoolDemote() {
-	int expect = 0;
-	if (PoolMiB() == 0 || !g_pool_state.compare_exchange_strong(expect, 1)) return;
-	auto*          gem      = Libs::LibKernel::Memory::GetGemBacking();
-	const auto     before   = Memory::AvailableMiB();
-	uint64_t       released = 0;
-	if (gem != nullptr) {
-		for (const auto& r: g_pool.ranges) released += gem->DemoteGuestRange(r.first, r.second - r.first, true);
-	}
-	g_pool_state.store(2, std::memory_order_release);
-	LogJson("{\"event\":\"fsr3_pool\",\"demoted_mib\":%.1f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}",
-	        released / 1048576.0, before, Memory::AvailableMiB());
-}
-void PoolDemoteAsync() {
-	if (PoolMiB() != 0) std::thread(PoolDemote).detach();
-}
-void PoolPromoteAsync() {
-	int expect = 2;
-	if (!g_pool_state.compare_exchange_strong(expect, 3)) return;
-	std::thread([] {
+// FSR3's memory comes back, unless a Kyty upscaler was chosen again meanwhile: it would come back beside the helper that starts now. (Decide
+// asks again should that start fail.)
+void PoolTakeSoon() {
+	g_pool.TakeSoon([] {
 		// A helper being stopped goes first (5 s at most): its ~0.5 GB is free before FSR3's memory comes back.
-		for (int i = 0; i < 100 && g_hlx_retire.load(); i++) {
-			std::this_thread::sleep_for(std::chrono::milliseconds(50));
-		}
-		if (GetMode() == Mode::Hlx && g_hlx_healthy.load() && g_run.state.load() != -1) {
-			// A Kyty upscaler was chosen again meanwhile: FSR3's memory stays out, or it would come back beside the helper that
-			// starts now. (Decide asks for it again should that start fail.)
-			g_pool_state.store(2, std::memory_order_release);
-			return;
-		}
-		auto*    gem      = Libs::LibKernel::Memory::GetGemBacking();
-		uint32_t promoted = 0;
-		if (gem != nullptr) {
-			for (const auto& r: g_pool.ranges) promoted += gem->PromoteGuestRange(r.first, r.second - r.first);
-		}
+		for (int i = 0; i < 100 && g_hlx_retire.load(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		if (GetMode() == Mode::Hlx && g_hlx_healthy.load() && g_run.state.load() != -1) return true;
 		g_hlx_good.store(0);
-		g_pool_state.store(0, std::memory_order_release);
-		LogJson("{\"event\":\"fsr3_pool\",\"promoted_blocks\":%u,\"available_mib\":%ld}", promoted, Memory::AvailableMiB());
-	}).detach();
+		return false;
+	});
 }
 
 // ---- Frame generation guides --------------------------------------------------------------------------
@@ -1771,31 +1246,14 @@ std::atomic<int> g_framegen {Libs::Graphics::MakoFrameGen::Selected()
                                  : 0}; // FrameGenMode
 // Memory guard. On the BC-250 the GPU's memory is the system's: Yotei holds ~12.7 GB of 15.2. Running out
 // makes the kernel evict GPU buffers under the native rings (GPU page fault, reset) and kill processes.
-// Frame generation needs about 260 MB (FidelityFX 145, guides 50, images 30, one more 4K frame 33).
-// It runs continuously: Linux makes room by moving other programs to swap (short stalls while it does are expected and
-// ignored). It pauses (frees its memory) only in an emergency: the headroom (free memory plus what Linux can still swap
-// out, Memory::SystemMemory) below kFgPauseMiB (the OOM killer next), thrashing (PSI above kFgStallPause % for
-// kFgStallChecks checks in a row); it resumes after kFgResumeChecks checks
-// in a row with kFgResumeMiB of headroom and calm memory. GPU usage is logged, but is not an FG requirement.
-// Checked every 250 ms: a title loading an area can take hundreds of MB within a second.
-// A last resort only: in Gaming Mode (nothing but the emulator) it never acts; it keeps a cluttered session from
-// the kernel's OOM killer. KYTY_FRAMEGEN_MEMORY_GUARD=0: off.
-constexpr long     kFgPauseMiB     = 64;
-constexpr long     kFgResumeMiB    = 320; // the pause level, its own ~200 MB (freed while paused) and a margin
-constexpr int      kFgResumeChecks = 20;  // 5 s
-constexpr double   kFgStallPause   = 40.0; // % of the last 10 s with every task waiting on memory: thrashing
-constexpr int      kFgStallChecks  = 8;    // 2 s of it
-constexpr double   kFgStallResume  = 1.0;
-constexpr long     kFgGpuMiB       = 260;  // its GPU buffers (FidelityFX, images, guides, a 4K frame)
-std::atomic<bool>  g_fg_paused {false};
+// Frame generation takes 250 to 550 MiB of it (FgCost) and pauses only in an emergency (Memory::PauseRule). A last resort: in Gaming
+// Mode (nothing but the emulator) it never acts; it keeps a cluttered session from the kernel's OOM killer.
+// KYTY_FRAMEGEN_MEMORY_GUARD=0: off.
+constinit Memory::PauseRule g_fg_pause;
+namespace Guides = Picture::FrameGen;
 std::mutex     g_fg_status_mutex;
 std::string    g_fg_status;
 std::atomic<int> g_fg_changes {0}; // SetFrameGen calls: a choice in the menu ends the automatic watch
-// Frame generation's GPU memory: kFgGpuMiB, and the HUD-less frames when the profile has them (three 4K slots in GTT
-// and the presenter's copy: ~135 MB).
-long FgGpuMiB() {
-	return kFgGpuMiB + (Prof().taa_hl_hash != 0 ? 135 : 0);
-}
 void SetFgStatus(const std::string& s) {
 	// The presenter's FgMemoryTick can come here with a wait it read before the menu switched frame generation off. SetFrameGen
 	// stores the mode before its own call, so with the mode read under the lock no wait outlives the switch.
@@ -1859,18 +1317,15 @@ inline uint32_t GuideLines() {
 	}
 	return std::min<uint32_t>(720u, Prof().taa_guide_lines);
 }
-// The whole-number reduction of a w x h render for the guide planes: ceil(h / GuideLines()), raised until it fits
-// the buffer made at FgInit (the lines can differ from then on: frame generation switched live between MAKO with
-// KYTY_MAKO_FG_GUIDE_LINES and another mode, or a calibration that finished).
+// The whole-number reduction of a w x h render for the guide planes. The lines can differ from those the buffer was made for: frame
+// generation switched live between MAKO with KYTY_MAKO_FG_GUIDE_LINES and another mode, or a calibration that finished.
 uint32_t GuideFactor(uint32_t w, uint32_t h) {
-	uint32_t f = std::max<uint32_t>(1, (h + GuideLines() - 1) / GuideLines());
-	while (f < 16 && g_fg.cap_h != 0 && ((w + f - 1) / f > g_fg.cap_w || (h + f - 1) / f > g_fg.cap_h)) f++;
-	return f;
+	return Guides::GuideFactor({w, h}, GuideLines(), {g_fg.cap_w, g_fg.cap_h});
 }
 // Frame generation for the presenter: on, not paused, and (a statically discovered TAA) calibrated.
 bool FgWanted() {
 	const int m = g_framegen.load(std::memory_order_relaxed);
-	return m != static_cast<int>(FrameGenMode::Off) && !g_fg_paused.load(std::memory_order_relaxed) &&
+	return m != static_cast<int>(FrameGenMode::Off) && !g_fg_pause.Paused() &&
 	       (IsMako(static_cast<FrameGenMode>(m)) || !Calibrating());
 }
 // The guide planes: for frame generation, or for the calibration (which reads them itself). MAKO FG's program reads
@@ -1895,40 +1350,57 @@ bool TrimCalPlanesWanted() {
 	}();
 	return v;
 }
-// Depth and motion planes of kFgSets sets, GTT, at the render size the chosen preset fixes (the output size
-// for the title's own dynamic resolution, which renders up to it). RAM is the BC-250's tightest resource:
-// Yotei leaves about 100 MB of the 16 GB free, so nothing here is sized for 4K unless it renders at 4K.
-bool FgInit(uint32_t render_w, uint32_t render_h, uint32_t out_w, uint32_t out_h) {
+// The guide buffer for a title that renders at most `render` and shows `output`.
+// GuideLines(): 720 as a rule, so never more than 720 lines and 720 lines at the largest render size's aspect.
+// Planes per set: depth and motion; with a calibration also the colour input's and the output's luminance.
+// (KYTY_FRAMEGEN_TRIM_CAL_PLANES=1: the luminance planes only while the calibration collects.)
+// The pictures without HUD: for titles whose profile names their UI composite, as large as the output.
+Guides::GuideAsk FgGuideAsk(Picture::Size render, Picture::Size output) {
+	return {.render      = render,
+	        .lines       = GuideLines(),
+	        .sets        = kFgSets,
+	        .planes      = (TrimCalPlanesWanted() ? Calibrating() : Prof().taa_calibrate) ? 4u : 2u,
+	        .without_hud = Prof().taa_hl_hash != 0 ? output : Picture::Size {}};
+}
+// The most the title renders at: what the chosen preset fixes, else the output (its own dynamic resolution goes up to it).
+Picture::Size FgRenderSize(Picture::Size output) {
+	const auto level = LevelSize(g_level.load()); // (presets apply to 4K output only: see ApplyLevel)
+	return output == Picture::Size {3840, 2160} && level.first != 0 ? Picture::Size {level.first, level.second} : output;
+}
+// What frame generation holds here at 4K output, the most it can be.
+Guides::Cost FgCost() {
+	constexpr Picture::Size k4K {3840, 2160};
+	return Guides::CostOf(Guides::LayOutGuides(FgGuideAsk(FgRenderSize(k4K), k4K)));
+}
+// What it takes when it starts or resumes: the guide buffer only the first time.
+long FgNeedMiB() {
+	const auto cost = FgCost();
+	return cost.given_back + (g_fg.state.load(std::memory_order_acquire) == 2 ? 0 : cost.kept);
+}
+// Makes the guide buffer, GTT. RAM is the BC-250's tightest resource: Yotei leaves about 100 MB of the 16 GB free, so nothing here is
+// sized for 4K unless it renders at 4K.
+bool FgInit(Picture::Size render, Picture::Size output) {
 	if (!EnsureControl()) {
 		return false;
 	}
-	// Planes are 1/factor of the render size with factor = ceil(height / 720): never more than 720 lines, and
-	// never wider than 720 lines at the largest render size's aspect (a margin for the rounding up). (GuideLines():
-	// the profile's lines while calibrating, KYTY_MAKO_FG_GUIDE_LINES with MAKO FG.)
-	const uint32_t rw = std::clamp<uint32_t>(render_w, 64, 8192), rh = std::clamp<uint32_t>(render_h, 64, 8192);
-	const uint32_t lines = GuideLines(); // (720; the open-world title 1080 while calibrating: full-resolution planes for the image-measured jitter)
-	g_fg.cap_h       = std::min<uint32_t>(rh, lines);
-	g_fg.cap_w       = std::min<uint32_t>(rw, static_cast<uint32_t>((static_cast<uint64_t>(lines) * rw + rh - 1) / rh) + 2);
-	g_fg.pitch       = ((g_fg.cap_w * 4u + 255u) & ~255u) / 4u;
-	g_fg.plane_bytes = (static_cast<uint64_t>(g_fg.pitch) * g_fg.cap_h * 4u + 0xffffu) & ~0xffffull;
-	// The HUD-less slots (titles whose profile names their UI composite): output-sized, 4 bytes a pixel, pitch = width.
-	// Planes per set: depth and motion; with a calibration also the colour input's and the output's luminance.
-	// (KYTY_FRAMEGEN_TRIM_CAL_PLANES=1: the luminance planes only while the calibration collects.)
-	g_fg.planes   = (TrimCalPlanesWanted() ? Calibrating() : Prof().taa_calibrate) ? 4u : 2u;
-	g_fg.hl_base  = g_fg.plane_bytes * g_fg.planes * kFgSets;
-	g_fg.hl_bytes = 0;
-	if (Prof().taa_hl_hash != 0) {
-		g_fg.hl_w     = out_w;
-		g_fg.hl_h     = out_h;
-		g_fg.hl_bytes = (static_cast<uint64_t>(out_w) * out_h * 4u + 0xffffu) & ~0xffffull;
-	}
-	if (!g_fg.buf.Create(g_fg.hl_base + g_fg.hl_bytes * g_fg.hl_id.size(), false)) {
+	const auto ask    = FgGuideAsk(render, output);
+	const auto layout = Guides::LayOutGuides(ask);
+	g_fg.cap_w       = layout.plane.w;
+	g_fg.cap_h       = layout.plane.h;
+	g_fg.pitch       = layout.pitch;
+	g_fg.plane_bytes = layout.plane_bytes;
+	g_fg.planes      = ask.planes;
+	g_fg.hl_w        = ask.without_hud.w;
+	g_fg.hl_h        = ask.without_hud.h;
+	g_fg.hl_base     = layout.hud_base;
+	g_fg.hl_bytes    = layout.hud_bytes;
+	if (!g_fg.buf.Create(layout.total, false)) {
 		LogJson("{\"event\":\"error\",\"what\":\"frame generation guide buffer\"}");
 		return false;
 	}
 	g_fg.generation.fetch_add(1);
 	LogJson("{\"event\":\"framegen_guides\",\"sets\":%d,\"capacity\":[%u,%u],\"lines\":%u,\"planes\":%u,\"bytes\":%llu,\"va\":\"0x%llx\"}",
-	        kFgSets, g_fg.cap_w, g_fg.cap_h, lines, g_fg.planes, static_cast<unsigned long long>(g_fg.buf.size),
+	        kFgSets, g_fg.cap_w, g_fg.cap_h, ask.lines, g_fg.planes, static_cast<unsigned long long>(g_fg.buf.size),
 	        static_cast<unsigned long long>(g_fg.buf.va));
 	return true;
 }
@@ -1937,16 +1409,10 @@ bool FgReady(const Snapshot& s) {
 	int st = g_fg.state.load(std::memory_order_acquire);
 	if (st == 0 && FgGuidesWanted()) {
 		g_fg.state.store(1, std::memory_order_release);
-		const uint32_t out_w = Prof().taa_hl_hash != 0 ? std::max(3840u, s.Field<uint32_t>(0x700)) : s.Field<uint32_t>(0x700);
-		const uint32_t out_h = Prof().taa_hl_hash != 0 ? std::max(2160u, s.Field<uint32_t>(0x704)) : s.Field<uint32_t>(0x704);
-		uint32_t       w = out_w, h = out_h;
-		const auto     level = LevelSize(g_level.load()); // (presets apply to 4K output only: see ApplyLevel)
-		if (w == 3840 && h == 2160 && level.first != 0) {
-			w = level.first;
-			h = level.second;
-		}
-		std::thread([w, h, out_w, out_h] {
-			g_fg.state.store(FgInit(w, h, out_w, out_h) ? 2 : -1, std::memory_order_release);
+		Picture::Size output = s.n.output;
+		if (Prof().taa_hl_hash != 0) output = {std::max(3840u, output.w), std::max(2160u, output.h)};
+		std::thread([render = FgRenderSize(output), output] {
+			g_fg.state.store(FgInit(render, output) ? 2 : -1, std::memory_order_release);
 		}).detach();
 	}
 	// Failed (FgInit logs why): off for the session, said once for each choice of frame generation. Not while the calibration
@@ -1980,19 +1446,8 @@ void EmitCalLuma(const ShaderTextureResource& t, uint64_t table_off, uint64_t of
 	p[9]  = (static_cast<uint32_t>(base >> 32u) & 0xffffu) | (4u << 16u); // STRIDE 4
 	p[10] = g_fg.pitch * g_fg.cap_h;                                        // NUM_RECORDS
 	p[11] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) | (22u << 12u) | (1u << 24u);
-	const uint64_t code = CtlVa() + kCodeCalLuma, tva = CtlVa() + table_off;
-	const uint32_t rsrc1 = ((16u / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u);
-	const uint32_t rsrc2 = (6u << 1u) | (1u << 7u) | (1u << 8u); // 6 user SGPRs, TGID_X, TGID_Y
-	SetSh(ib, 0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
-	SetSh(ib, 0x212u, {rsrc1, rsrc2});
-	SetSh(ib, 0x228u, {0u});
-	SetSh(ib, 0x204u, {0u, 0u, 0u, 64u, 1u, 1u});
-	SetSh(ib, 0x240u, {static_cast<uint32_t>(tva), static_cast<uint32_t>(tva >> 32u), w, h, g_fg.pitch, factor});
-	ib.push_back(Pkt3(0x15, 4, compute_ring)); // DISPATCH_DIRECT
-	ib.push_back((w + 7u) / 8u);
-	ib.push_back((h + 7u) / 8u);
-	ib.push_back(1u);
-	ib.push_back(1u | (1u << 2u) | (1u << 6u));
+	Gpu::Dispatch(ib, g_control, {.program = ProgramId::CalLuma, .table_va = CtlVa() + table_off, .w = w, .h = h, .s4 = g_fg.pitch, .s5 = factor,
+	                              .compute_ring = compute_ring});
 }
 void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std::vector<uint32_t>& ib) {
 	const auto& d = s.res[kDepth];
@@ -2102,19 +1557,8 @@ void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std:
 		p[26] = FgDepthFlags() & 1u;
 		p[27] = Prof().taa_depth_linear ? 1u : 0u; // fg_guides.s converts linear view depth
 	}
-	const uint64_t code = CtlVa() + kCodeFgGuides, tva = CtlVa() + t;
-	const uint32_t rsrc1 = ((16u / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u); // 16 VGPRs wave64, denorms, DX10_CLAMP, MEM_ORDERED
-	const uint32_t rsrc2 = (6u << 1u) | (1u << 7u) | (1u << 8u);                          // 6 user SGPRs, TGID_X, TGID_Y
-	SetSh(ib, 0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
-	SetSh(ib, 0x212u, {rsrc1, rsrc2});
-	SetSh(ib, 0x228u, {0u});
-	SetSh(ib, 0x204u, {0u, 0u, 0u, 64u, 1u, 1u});
-	SetSh(ib, 0x240u, {static_cast<uint32_t>(tva), static_cast<uint32_t>(tva >> 32u), ow, oh, g_fg.pitch, factor});
-	ib.push_back(Pkt3(0x15, 4, compute_ring)); // DISPATCH_DIRECT
-	ib.push_back((ow + 7u) / 8u);
-	ib.push_back((oh + 7u) / 8u);
-	ib.push_back(1u);
-	ib.push_back(1u | (1u << 2u) | (1u << 6u));
+	Gpu::Dispatch(ib, g_control, {.program = ProgramId::FgGuides, .table_va = CtlVa() + t, .w = ow, .h = oh, .s4 = g_fg.pitch, .s5 = factor,
+	                              .compute_ring = compute_ring});
 	// Calibration: the colour input's luminance at the guides' size, and the output's at its own (an upscaling TAA's
 	// output is larger); both after the title's TAA ran (this pack follows its dispatch).
 	CalPlanes cp {};
@@ -2139,24 +1583,24 @@ void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std:
 	f.render_w   = w;
 	f.render_h   = h;
 	f.factor     = factor;
-	f.output_w   = s.Field<uint32_t>(0x700);
-	f.output_h   = s.Field<uint32_t>(0x704);
+	f.output_w   = s.n.output.w;
+	f.output_h   = s.n.output.h;
 	// The title's vectors are in UV units, its scale and jitter in render pixels: both for the reduced size here.
-	f.jitter[0]  = s.Field<float>(0x6e8) * static_cast<float>(ow) / static_cast<float>(w);
-	f.jitter[1]  = s.Field<float>(0x6ec) * static_cast<float>(oh) / static_cast<float>(h);
-	f.mv_scale[0] = s.Field<float>(0x6f0) * static_cast<float>(ow) / static_cast<float>(w);
-	f.mv_scale[1] = s.Field<float>(0x6f4) * static_cast<float>(oh) / static_cast<float>(h);
+	f.jitter[0]  = s.n.jitter[0] * static_cast<float>(ow) / static_cast<float>(w);
+	f.jitter[1]  = s.n.jitter[1] * static_cast<float>(oh) / static_cast<float>(h);
+	f.mv_scale[0] = s.n.motion_scale[0] * static_cast<float>(ow) / static_cast<float>(w);
+	f.mv_scale[1] = s.n.motion_scale[1] * static_cast<float>(oh) / static_cast<float>(h);
 	if (Prof().taa_display_mirror_x && s.stage != 5) {
 		// The guides' samples were mirrored by fg_guides.s. Reflect X displacements and jitter too; their Y convention
 		// stays the title's. Keep the title's native convention for HLX, which operates before the final composite.
 		f.mv_scale[0] = -f.mv_scale[0];
 		f.jitter[0]   = -f.jitter[0];
 	}
-	f.frame_ms   = s.Field<float>(0x710);
-	f.reset      = s.Field<uint8_t>(0x718) != 0;
-	f.near_plane = s.Field<float>(0x71c);
-	f.far_plane  = s.Field<float>(0x720);
-	f.fov_y      = s.Field<float>(0x724);
+	f.frame_ms   = s.n.frame_ms;
+	f.reset      = s.n.reset != 0;
+	f.near_plane = s.n.near_plane;
+	f.far_plane  = s.n.far_plane;
+	f.fov_y      = s.n.fov_y;
 	if (s.stage == kPssrStage && s.pssr_range[0] > 0.0f && s.pssr_range[1] > s.pssr_range[0]) {
 		// (PSSR route) The packet's depth_range: PPSA38500's projection near and far planes (David's 1c53e545a matched them
 		// against the scene's projection matrix). The FOV stays the profile's: the packet carries none.
@@ -2179,10 +1623,8 @@ void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std:
 // (<profile>.calibration.json), so the next launch starts calibrated.
 namespace Cal = TaaCalibration;
 using Profiles::JFloat;
+using Profiles::JPath;
 using Profiles::JU64;
-size_t TryRead(uint64_t va, void* dst, size_t n);
-bool   ResolvePath(const uint32_t* ud, uint32_t have, const TitleProfile::Path& path, uint64_t* out);
-bool   ReadPath(const uint32_t* ud, uint32_t have, const TitleProfile::Path& path, void* dst, size_t n, uint64_t* where = nullptr);
 struct CalResult {
 	bool               jitter_buffer = false;
 	TitleProfile::Path jitter_path;
@@ -2380,12 +1822,8 @@ bool CalibratedHlxFlags(uint32_t* flags) {
 void CalSnapshot(uint64_t id, const uint32_t* ud, uint32_t have, uint32_t rw, uint32_t rh) {
 	const TitleProfile&             P = Prof();
 	// On the translator: one lock attempt per read, as before (its size-halving retries would each wait 1.5 ms: the open-world title
-	// 11-27 went to 51 ms per frame). The snapshot thread (t_blocking_reads) waits for the lock instead.
-	struct NoRetry {
-		bool prev = t_no_retry;
-		NoRetry() { t_no_retry = !t_blocking_reads; }
-		~NoRetry() { t_no_retry = prev; }
-	} no_retry;
+	// 11-27 went to 51 ms per frame). The snapshot thread (BlockingReads) waits for the lock instead.
+	const Picture::Gpu::SingleAttempt once;
 	std::vector<std::vector<float>> blocks;
 	// Fixed-size blocks; what cannot be read stays zero (a table ending before 1 KiB, a buffer smaller than 256 bytes):
 	// zeros never pass as jitter or exposure. A frame where nothing could be read is skipped.
@@ -2429,7 +1867,7 @@ void CalSnapshot(uint64_t id, const uint32_t* ud, uint32_t have, uint32_t rw, ui
 	g_cal_rh        = rh;
 	while (g_cal_snaps.size() > 96) g_cal_snaps.erase(g_cal_snaps.begin());
 }
-// The snapshot thread: CalSnapshot with reads that wait for GemBacking's lock (t_blocking_reads), so a busy lock does not
+// The snapshot thread: CalSnapshot with reads that wait for GemBacking's lock (BlockingReads), so a busy lock does not
 // lose the frame's constants (the open-world title 11-27: 40 % of the translator's snapshots failed). The user data are copied.
 void CalSnapshotAsync(uint64_t id, const uint32_t* ud, uint32_t have, uint32_t rw, uint32_t rh) {
 	struct Job {
@@ -2443,7 +1881,7 @@ void CalSnapshotAsync(uint64_t id, const uint32_t* ud, uint32_t have, uint32_t r
 	static std::once_flag          start;
 	std::call_once(start, [] {
 		std::thread([] {
-			t_blocking_reads = true;
+			const Picture::Gpu::BlockingReads waits;
 			for (;;) {
 				Job j;
 				{
@@ -2743,20 +2181,6 @@ bool DeferFreeOn() {
 	static const bool on = HlxEnvOn("KYTY_HLX_DEFER_FREE");
 	return on;
 }
-void FreeImports(const std::vector<uint64_t>& handles) {
-	auto*    gem = Libs::LibKernel::Memory::GetGemBacking();
-	uint32_t gpu = gem != nullptr ? gem->KfdGpuId() : 0;
-	for (const uint64_t h: handles) {
-		kfd_ioctl_unmap_memory_from_gpu_args um {};
-		um.handle               = h;
-		um.device_ids_array_ptr = reinterpret_cast<uintptr_t>(&gpu);
-		um.n_devices            = 1;
-		ioctl(KfdFd(), AMDKFD_IOC_UNMAP_MEMORY_FROM_GPU, &um);
-		kfd_ioctl_free_memory_of_gpu_args fr {};
-		fr.handle = h;
-		ioctl(KfdFd(), AMDKFD_IOC_FREE_MEMORY_OF_GPU, &fr);
-	}
-}
 // Has the GPU written (at end of pipe) every ring's last reader id of `d`?
 bool RefsPassed(const DeferredImports& d) {
 	if (!CtlReady()) return true;
@@ -2928,28 +2352,28 @@ void Worker() {
 		f.rh           = s.dims[kColor][1];
 		f.ow           = std::min(s.dims[kOutput][0], g_layout.region[kOutput].w); // (the output resolution setting)
 		f.oh           = std::min(s.dims[kOutput][1], g_layout.region[kOutput].h);
-		f.jitter[0]    = s.Field<float>(0x6e8);
-		f.jitter[1]    = s.Field<float>(0x6ec);
-		f.mv_scale[0]  = s.Field<float>(0x6f0);
-		f.mv_scale[1]  = s.Field<float>(0x6f4);
-		f.frame_ms     = s.Field<float>(0x710);
-		f.pre_exposure = s.Field<float>(0x714);
+		f.jitter[0]    = s.n.jitter[0];
+		f.jitter[1]    = s.n.jitter[1];
+		f.mv_scale[0]  = s.n.motion_scale[0];
+		f.mv_scale[1]  = s.n.motion_scale[1];
+		f.frame_ms     = s.n.frame_ms;
+		f.pre_exposure = s.n.pre_exposure;
 		// A history reset is taken by the first message of the frame (a recorded one keeps it in the snapshot, so the
 		// frame sent instead of a prepared one carries it too).
 		if (g_hlx_reset.exchange(false)) {
-			s.p[0x718] = 1u;
+			s.n.reset = 1u;
 		}
-		f.reset        = s.Field<uint8_t>(0x718);
+		f.reset        = s.n.reset;
 		const int up   = g_hlx_kind.load(); // (not the choice: a frame let in before a change still goes to the old helper)
 		f.backend      = up == static_cast<int>(UpscalerKind::HlxDlss) ? Wire::kBackendHlxDlss
 		                 : up == static_cast<int>(UpscalerKind::Fsr3)  ? Wire::kBackendFsr3
 		                                                               : Wire::kBackendHlxFsr4;
-		f.camera_near     = s.Field<float>(0x71c);
-		f.camera_far      = s.Field<float>(0x720);
-		f.fov_y           = s.Field<float>(0x724);
-		f.meters_per_unit = s.Field<float>(0x728);
-		f.sharpen         = s.Field<uint8_t>(0x708);
-		f.sharpness       = s.Field<float>(0x70c);
+		f.camera_near     = s.n.near_plane;
+		f.camera_far      = s.n.far_plane;
+		f.fov_y           = s.n.fov_y;
+		f.meters_per_unit = s.n.metres_per_unit;
+		f.sharpen         = s.n.sharpen;
+		f.sharpness       = s.n.sharpness;
 		// A Kyty upscaler (FSR 3.1's RCAS, the HLX helper's FSR 4 and DLSS sharpening, hlx_server.cpp): the Sharpening
 		// row's for this game, else (-1, Game) what the title passes its own upscaler (a TAA title passes none:
 		// TaaCapture fills its description with sharpening off).
@@ -3097,8 +2521,8 @@ void Worker() {
 				LogJson("{\"event\":\"framegen_boundary\",\"invocation\":%llu,\"reached\":%d,\"set\":%d,\"render\":[%u,%u],"
 				        "\"near\":%.6g,\"far\":%.6g,\"fov\":%.6g,\"frame_ms\":%.4g,\"mv_scale\":[%.6g,%.6g],\"jitter\":[%.4g,%.4g]}",
 				        static_cast<unsigned long long>(w.id), w.reached ? 1 : 0, s->fg_set, s->dims[kDepth][0], s->dims[kDepth][1],
-				        s->Field<float>(0x71c), s->Field<float>(0x720), s->Field<float>(0x724), s->Field<float>(0x710),
-				        s->Field<float>(0x6f0), s->Field<float>(0x6f4), s->Field<float>(0x6e8), s->Field<float>(0x6ec));
+				        s->n.near_plane, s->n.far_plane, s->n.fov_y, s->n.frame_ms,
+				        s->n.motion_scale[0], s->n.motion_scale[1], s->n.jitter[0], s->n.jitter[1]);
 			}
 			continue;
 		}
@@ -3137,14 +2561,14 @@ void Worker() {
 		}
 		if (w.id <= 4 || w.id % 600 == 0) {
 			LogJson("{\"event\":\"camera\",\"invocation\":%llu,\"near\":%.6g,\"far\":%.6g,\"fov\":%.6g,\"meters\":%.6g,\"sharpen\":%u,\"sharpness\":%.4g}",
-			        static_cast<unsigned long long>(w.id), s->Field<float>(0x71c), s->Field<float>(0x720), s->Field<float>(0x724),
-			        s->Field<float>(0x728), s->Field<uint8_t>(0x708), s->Field<float>(0x70c));
+			        static_cast<unsigned long long>(w.id), s->n.near_plane, s->n.far_plane, s->n.fov_y,
+			        s->n.metres_per_unit, s->n.sharpen, s->n.sharpness);
 			LogJson("{\"event\":\"boundary\",\"invocation\":%llu,\"mode\":\"%s\",\"render\":[%u,%u],\"output\":[%u,%u],\"jitter\":[%.6g,%.6g],"
 			        "\"mv_scale\":[%.6g,%.6g],\"pre_exposure\":%.6g,\"reset\":%d,\"frame_ms\":%.4g}",
-			        static_cast<unsigned long long>(w.id), ModeName(mode), s->Field<uint32_t>(0x6f8), s->Field<uint32_t>(0x6fc),
-			        s->Field<uint32_t>(0x700), s->Field<uint32_t>(0x704), s->Field<float>(0x6e8), s->Field<float>(0x6ec),
-			        s->Field<float>(0x6f0), s->Field<float>(0x6f4), s->Field<float>(0x714), s->Field<uint8_t>(0x718),
-			        s->Field<float>(0x710));
+			        static_cast<unsigned long long>(w.id), ModeName(mode), s->n.render.w, s->n.render.h,
+			        s->n.output.w, s->n.output.h, s->n.jitter[0], s->n.jitter[1],
+			        s->n.motion_scale[0], s->n.motion_scale[1], s->n.pre_exposure, s->n.reset,
+			        s->n.frame_ms);
 		}
 		if (mode == Mode::Hlx) {
 			static double   sum_rt = 0, sum_gpu = 0, sum_hlx = 0, max_rt = 0;
@@ -3261,7 +2685,7 @@ void Worker() {
 				g_hlx_good.store(0);
 				RequestHlxStop();  // and the helper's memory goes
 			} else if (g_hlx_good.fetch_add(1) + 1 >= 180 && s->stage != kPssrStage) {
-				PoolDemoteAsync(); // FSR3's working memory has been idle for ~3 s
+				g_pool.GiveSoon(); // FSR3's working memory has been idle for ~3 s
 			}
 			if (!ok && s->stage == kPssrStage) {
 				std::fprintf(stderr, "[native PSSR] helper failed for boundary %llu (packet %llu): spatial output\n",
@@ -3877,7 +3301,7 @@ long NeedMiB(UpscalerKind up, int render_h, int output_h) {
 	using IP = ImagePipeline::Upscaler;
 	constexpr IP kRow[] = {IP::Game, IP::Fsr4Lite, IP::Dlss, IP::Fsr31, IP::Fsr4Full}; // (UpscalerKind's order)
 	static_assert(std::size(kRow) == static_cast<size_t>(UpscalerKind::Count));
-	return ImagePipeline::UpscalerMiB(kRow[static_cast<size_t>(up)], render_h, output_h, FitOn());
+	return ImagePipeline::UpscalerMiB(kRow[static_cast<size_t>(up)], render_h, output_h, g_fit.On());
 }
 // KYTY_HLX_MEMORY_GUARD=0: an upscaler starts even where it does not fit (a helper is then what the kernel ends first; FSR 3.1 runs in
 // this process, and other programs go).
@@ -3906,21 +3330,17 @@ bool MakeRoom(const Snapshot& s) {
 	const bool own_fsr3 = !Prof().taa && s.stage != kPssrStage;
 	if (own_fsr3 && ReclaimWanted()) { // (its images are located some 60 frames after the check that lets a start happen)
 		const double until = MonoSec() + 5.0;
-		const auto   known = [] {
-			std::lock_guard lock(g_pool_mutex);
-			return g_pool.ready;
-		};
-		while (!known() && MonoSec() < until) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+		while (!g_pool.Located() && MonoSec() < until) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
 	const auto level    = LevelSize(g_level.load());
 	const bool sized    = level.second != 0;
 	const int  render_h = s.stage == kPssrStage || !sized ? static_cast<int>(s.res[kColor].t.Height5() + 1u) : static_cast<int>(level.second);
 	const int  output_h = s.stage == kPssrStage || sized ? TargetHeight(up, g_output_h.load()) : 2160;
-	if (RoomFor(up, render_h, output_h, PoolMiB(), "start") != Memory::Room::Fits) {
+	if (RoomFor(up, render_h, output_h, g_pool.MiB(), "start") != Memory::Room::Fits) {
 		g_hlx_no_room.store(true);
 		return false;
 	}
-	PoolDemote();
+	g_pool.Give();
 	return true;
 }
 
@@ -3934,10 +3354,11 @@ void ApplySettings(const Settings& in) {
 	}
 	if (in.upscaler != UpscalerKind::Game && static_cast<int>(in.upscaler) != g_upscaler.load() &&
 	    g_run.state.load(std::memory_order_acquire) != 2) {
-		// (Frame generation steps aside while it starts. Its start gives FSR3's memory back first, and looks again: MakeRoom.)
+		// (Frame generation steps aside while it starts, but keeps its guide buffer.
+		// Its start gives FSR3's memory back first, and looks again: MakeRoom.)
 		const auto level    = LevelSize(in.level);
 		const int  render_h = level.second != 0 ? static_cast<int>(level.second) : 2160;
-		const long back     = PoolMiB() + (FgWanted() ? FgGpuMiB() : 0);
+		const long back     = g_pool.MiB() + (FgWanted() ? FgCost().given_back : 0);
 		if (RoomFor(in.upscaler, render_h, TargetHeight(in.upscaler, in.output_h), back, "choice") != Memory::Room::Fits) {
 			RefuseUpscaler(in.upscaler, "there is not enough memory for it right now");
 			return;
@@ -4036,7 +3457,7 @@ std::string Implausible(const Snapshot& s) {
 			return b;
 		}
 	}
-	const uint32_t rw = s.Field<uint32_t>(0x6f8), rh = s.Field<uint32_t>(0x6fc), ow = s.Field<uint32_t>(0x700), oh = s.Field<uint32_t>(0x704);
+	const uint32_t rw = s.n.render.w, rh = s.n.render.h, ow = s.n.output.w, oh = s.n.output.h;
 	const auto&    c = s.res[kColor].t;
 	const auto&    o = s.res[kOutput].t;
 	if (Prof().taa && c.Base40() == o.Base40()) return "output is its colour input (a pass in place, not a temporal resolve)";
@@ -4180,8 +3601,8 @@ void NoteInvocation(const Snapshot& s) {
 	{
 		std::lock_guard lock(g_check_mutex);
 		for (unsigned i = 0; i < kSourceCount; i++) g_check_formats[i] = static_cast<uint32_t>(s.res[i].t.Format());
-		g_check_render = (s.Field<uint32_t>(0x6f8) << 16u) | (s.Field<uint32_t>(0x6fc) & 0xffffu);
-		g_check_output = (s.Field<uint32_t>(0x700) << 16u) | (s.Field<uint32_t>(0x704) & 0xffffu);
+		g_check_render = (s.n.render.w << 16u) | (s.n.render.h & 0xffffu);
+		g_check_output = (s.n.output.w << 16u) | (s.n.output.h & 0xffffu);
 	}
 	if (g_verified_n.fetch_add(1) + 1 == kVerifyNeeded && !RuntimeVerified()) {
 		g_runtime_verified.store(true, std::memory_order_release);
@@ -4593,12 +4014,14 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 		}
 		Snapshot s {};
 		s.params = params;
-		if (!Read(params, s.p.data(), s.p.size())) {
+		Picture::Fsr3Description::Bytes description;
+		if (!Read(params, description.data(), description.size())) {
 			return;
 		}
+		s.n = Picture::Fsr3Description::Numbers(description);
 		for (unsigned i = 0; i < kSourceCount; i++) {
 			auto& r   = s.res[i];
-			r.handle  = At<uint64_t>(params + kOffsets[i]);
+			r.handle  = At<uint64_t>(params + Picture::Fsr3Description::kImages[i]);
 			r.present = r.handle != 0 && Read(r.handle, r.t.fields, 32);
 		}
 		g_building[params] = s;
@@ -4630,13 +4053,13 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 			const auto record = job + (kind ? 0xcc : 0x23cc) + b * 0x8c;
 			char       name[65] {};
 			Name(record + 12, name);
-			if (!g_pool.ready && g_sequence >= 60 && g_sequence < 120) {
+			if (!g_pool.Located() && g_sequence >= 60 && g_sequence < 120) {
 				const int ph = At<int32_t>(job + (kind ? 0x9408 + b * 8 : 0x8f04 + b * 4));
 				ShaderTextureResource pt {};
 				if (ph >= 0 && ph < 65536 && Read(table + static_cast<uint64_t>(ph) * 0x54, pt.fields, 32)) {
 					PoolNote(name, pt);
 				}
-			} else if (!g_pool.ready && g_sequence >= 120) {
+			} else if (!g_pool.Located() && g_sequence >= 120) {
 				PoolPlanNow();
 			}
 			// KYTY_NATIVE_UPSCALER_FSR3_RESOURCES=1: every resource the title's FSR3 jobs bind, once per job (where FSR3's
@@ -4697,7 +4120,7 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 	s.job_packets[s.stage] = packet;
 	s.stage++;
 	if (s.stage == 4) {
-		g_last_output = (s.Field<uint32_t>(0x700) << 16u) | (s.Field<uint32_t>(0x704) & 0xffffu);
+		g_last_output = (s.n.output.w << 16u) | (s.n.output.h & 0xffffu);
 		s.id     = ++g_sequence;
 		s.packet = packet;
 		s.shader = At<uint64_t>(shader + 16);
@@ -4716,136 +4139,6 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 // and a Snapshot carrying the same fields as an FSR3 description goes to the same boundary, HLX and frame
 // generation code as Yotei's FSR3 (TakeBoundary picks it up at this very dispatch, which HLX then replaces).
 namespace {
-// Guest reads on the translator thread: never wait for GemBacking's lock (its holder may wait on GPU work the
-// translator still owes). Busy lock: this frame keeps the title's TAA.
-// A capture's prefetched guest blocks (TaaCapture / TakeComposite on the translator thread): every TryRead inside one
-// is served from it, so a capture takes GemBacking's lock once or twice instead of once per descriptor.
-struct ReadBlock {
-	uint64_t va = 0;
-	uint32_t n  = 0;
-	uint8_t  data[1024];
-};
-struct ReadCache {
-	ReadBlock b[3];
-	unsigned  count = 0;
-};
-thread_local ReadCache* t_read_cache = nullptr;
-size_t TryRead(uint64_t va, void* dst, size_t n);
-struct ReadCacheScope {
-	ReadCache c;
-	ReadCache* prev = nullptr;
-	ReadCacheScope() : prev(t_read_cache) { t_read_cache = &c; }
-	~ReadCacheScope() { t_read_cache = prev; }
-	ReadCacheScope(const ReadCacheScope&) = delete;
-	ReadCacheScope& operator=(const ReadCacheScope&) = delete;
-	bool Add(uint64_t va, uint32_t n) {
-		if (n == 0 || n > sizeof(c.b[0].data) || c.count >= 3) return false;
-		ReadBlock& b = c.b[c.count];
-		if (TryRead(va, b.data, n) != n) return false;
-		b.va = va;
-		b.n  = n;
-		c.count++;
-		return true;
-	}
-};
-size_t TryRead(uint64_t va, void* dst, size_t n) {
-	if (va < 0x10000 || va > 0x7fffffffffffULL || n > 0x10000) return 0;
-	if (const ReadCache* c = t_read_cache) {
-		for (unsigned i = 0; i < c->count; i++) {
-			const ReadBlock& b = c->b[i];
-			if (va >= b.va && va + n <= b.va + b.n) {
-				std::memcpy(dst, b.data + (va - b.va), n);
-				return n;
-			}
-		}
-	}
-	if (t_blocking_reads) {
-		// (the calibration's snapshot thread) /proc/self/mem first: TTM's vm access, no GemBacking lock; then the lock
-		static const int memfd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
-		if (memfd >= 0 && pread(memfd, dst, n, static_cast<off_t>(va)) == static_cast<ssize_t>(n)) return n;
-		return Read(va, dst, n) ? n : 0;
-	}
-	auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	if (gem != nullptr && gem->TryReadGuest(va, dst, n) == n) return n;
-	iovec local {dst, n}, remote {reinterpret_cast<void*>(va), n};
-	if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n)) return n;
-	// (table_bicubic_v1) GPU memory while GemBacking's lock is busy: /proc/self/mem reads through the mapping's own vm
-	// access (TTM: page by page, under the buffer's reservation only), without that lock; unmapped memory is an error.
-	if (Prof().taa_composite_table && std::getenv("KYTY_UPSCALER_PROCMEM") != nullptr) { // (diagnostic: slow on the translator)
-		static const int memfd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
-		static std::atomic<uint64_t> served {0}, failed {0};
-		if (memfd >= 0 && pread(memfd, dst, n, static_cast<off_t>(va)) == static_cast<ssize_t>(n)) {
-			const uint64_t s = served.fetch_add(1, std::memory_order_relaxed) + 1;
-			if (s == 1 || s % 50000 == 0) LogJson("{\"event\":\"guest_read_procmem\",\"served\":%llu,\"failed\":%llu}", static_cast<unsigned long long>(s),
-			                                      static_cast<unsigned long long>(failed.load()));
-			return n;
-		}
-		if (memfd >= 0 && failed.fetch_add(1, std::memory_order_relaxed) == 0) {
-			LogJson("{\"event\":\"guest_read_procmem\",\"first_failure_errno\":%d,\"va\":\"0x%llx\",\"bytes\":%zu}", errno, static_cast<unsigned long long>(va), n);
-		}
-	}
-	// GPU memory while GemBacking's lock is held (the open-world title's streaming holds it much of the time: 60 % of its TAA
-	// captures lost a read, and the frame then kept the title's TAA): retry for a bounded while. Bounded, never a
-	// wait: the holder may be waiting on GPU work this thread still owes.
-	if (gem != nullptr && !t_no_retry) {
-		static std::atomic<uint64_t> retried {0}, recovered {0};
-		retried.fetch_add(1, std::memory_order_relaxed);
-		const double deadline = MonoSec() + 1.5e-3;
-		do {
-			for (int i = 0; i < 64; ++i) __builtin_ia32_pause();
-			if (gem->TryReadGuest(va, dst, n) == n) {
-				const uint64_t r = recovered.fetch_add(1, std::memory_order_relaxed) + 1;
-				if (r == 1 || r % 20000 == 0) {
-					LogJson("{\"event\":\"guest_read_retry\",\"retried\":%llu,\"recovered\":%llu}",
-					        static_cast<unsigned long long>(retried.load()), static_cast<unsigned long long>(r));
-				}
-				return n;
-			}
-		} while (MonoSec() < deadline);
-	}
-	return 0;
-}
-// Address of the value at the end of `path`: ud pair -> pointer loads -> final offset (48-bit addresses).
-bool ResolvePath(const uint32_t* ud, uint32_t have, const TitleProfile::Path& path, uint64_t* out) {
-	if (!path.Valid() || path.inline_ud || path.ud + 1 >= 32 || (have >> path.ud & 3u) != 3u) return false;
-	uint64_t ptr = (static_cast<uint64_t>(ud[path.ud]) | (static_cast<uint64_t>(ud[path.ud + 1]) << 32u)) & 0xffffffffffffull;
-	for (size_t i = 0; i + 1 < path.offs.size(); i++) {
-		uint32_t two[2] {};
-		if (ptr < 0x10000 || TryRead(ptr + path.offs[i], two, 8) != 8) return false;
-		ptr = (static_cast<uint64_t>(two[0]) | (static_cast<uint64_t>(two[1]) << 32u)) & 0xffffffffffffull;
-	}
-	if (ptr < 0x10000) return false;
-	*out = ptr + path.offs.back();
-	return true;
-}
-// `n` bytes at the end of `path`: through its pointer loads, or (inline path) from the user data registers themselves.
-bool ReadPath(const uint32_t* ud, uint32_t have, const TitleProfile::Path& path, void* dst, size_t n, uint64_t* where) {
-	if (path.inline_ud) {
-		const uint32_t words = static_cast<uint32_t>((n + 3) / 4);
-		if (path.ud + words > 32 || words == 0) return false;
-		const uint32_t need = ((words >= 32 ? 0xffffffffu : ((1u << words) - 1u)) << path.ud);
-		if ((have & need) != need) return false;
-		std::memcpy(dst, ud + path.ud, n);
-		if (where != nullptr) *where = 0;
-		return true;
-	}
-	uint64_t at = 0;
-	if (!ResolvePath(ud, have, path, &at) || TryRead(at, dst, n) != n) return false;
-	if (where != nullptr) *where = at;
-	return true;
-}
-// The same hash as the pass capture (nativePassCapture.cpp CodeHash): FNV-1a 64 over the first 64 code dwords.
-// A shader Kyty patched runs from its copy, which is not the title's memory: its hash is the title's own code's, kept
-// when the copy was made, so a profile's hash still matches and no guest read is tried (one that fails retries for
-// 1.5 ms, and at every dispatch of a patched shader that cost the open-world title ~150 ms a frame).
-uint64_t CodeHash64(uint64_t code) {
-	if (uint64_t h = 0; Libs::Graphics::NativeGpu::NativePatchedShaderHash(code, &h)) return h;
-	uint32_t w[64] {};
-	if (TryRead(code, w, sizeof(w)) != sizeof(w)) return 0;
-	uint64_t h = 0xcbf29ce484222325ull;
-	for (uint32_t x: w) h = (h ^ x) * 0x100000001b3ull;
-	return h;
-}
 std::mutex                 g_taa_mutex;
 std::map<uint64_t, bool>   g_taa_shaders; // shader address -> is the profile's TAA pass
 double                     g_taa_last = 0;
@@ -4982,10 +4275,6 @@ bool Ppsa38500TemporalWanted() {
 		       Loader::SystemContentParamSfoGetString("APP_VER", &version) && Ppsa38500RouteVersion(version);
 	}();
 	return title && Prof().taa_composite_table && Prof().taa_hash == 0xbe611ec637b50b49ull && !PssrSession();
-}
-template <class T>
-void SetField(Snapshot& s, unsigned o, T v) {
-	std::memcpy(s.p.data() + o, &v, sizeof(v));
 }
 } // namespace
 
@@ -5310,12 +4599,7 @@ bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::ve
    (unsigned)ui.Type(),ui.Depth(),ui.Width5()+1u,ui.Height5()+1u,g_fg.hl_w,g_fg.hl_h); return false;
  }
 	// A valid private linear texture, with transparent texels. Preserve the title's sampler and scene constants.
-	const uint64_t zero = CtlVa() + kTransparentUi;
-	ui.fields[0] = static_cast<uint32_t>(zero >> 8u);
-	ui.fields[1] = static_cast<uint32_t>(zero >> 40u) | (71u << 20u) | (3u << 30u);
-	ui.fields[2] = (31u >> 2u) | (31u << 14u);
-	ui.fields[3] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) | (9u << 28u);
-	ui.fields[4] = ui.fields[5] = ui.fields[6] = ui.fields[7] = 0;
+	ui = Gpu::LinearTexture(g_control.TableVa(SetId::TransparentUi, 0), 32, 32, 71);
 	ib.push_back(Pkt3(0x76, 9, false)); // SPI_SHADER_USER_DATA_PS_8..15
 	ib.push_back(0x014u);
 	ib.insert(ib.end(), ui.fields, ui.fields + 8);
@@ -5368,15 +4652,12 @@ bool FgHudlessDisplayCopy(const HudlessDisplay::DisplayTarget& target, std::vect
 
 // ---- HDR HUD-less frame: the composite replayed over a snapshot taken before the UI blend (nativeUpscaler.h) ----
 namespace {
-constexpr uint64_t kHdrSnapTables       = 0xD000; // the snapshot's copy4 tables, one 64-byte table per guide set
-constexpr uint64_t kHdrReplayTables     = 0xD200; // the replayed composite's descriptor table copies, 256 bytes per guide set
-constexpr uint32_t kHdrReplayTableBytes = 0x60;   // what the HDR composite reads from its table: V# +0, T#s +0x10 and +0x30, pointers +0x50/+0x58
-constexpr uint64_t kHdrEmptyUi          = 0xD800; // linear 32x32 RGBA16F of zeros (8 KiB): the UI blend's empty UI
-constexpr uint64_t kHdrBlendTables      = 0xF800; // the UI blend's descriptor table copies, 128 bytes per guide set
-constexpr uint32_t kHdrBlendTableBytes  = 0x60;   // what the UI blend reads from its table: T#s +0 and +0x20, pointers +0x40/+0x48
-static_assert(kEarlyTables + kSlots * 2u * 64u <= kHdrSnapTables && kHdrSnapTables + kFgSets * 64u <= kHdrReplayTables &&
-              kHdrReplayTables + kFgSets * 256u <= kHdrEmptyUi && kHdrEmptyUi + 0x2000u <= kHdrBlendTables &&
-              kHdrBlendTables + kFgSets * 128u <= kFlags && kHdrReplayTableBytes <= 256u && kHdrBlendTableBytes <= 128u);
+constexpr uint64_t kHdrSnapTables       = Gpu::Get(SetId::HdrSnap).at;
+constexpr uint64_t kHdrReplayTables     = Gpu::Get(SetId::HdrReplay).at;
+constexpr uint32_t kHdrReplayTableBytes = 0x60; // what the HDR composite reads from its table: V# +0, T#s +0x10 and +0x30, pointers +0x50/+0x58
+constexpr uint64_t kHdrBlendTables      = Gpu::Get(SetId::HdrBlend).at;
+constexpr uint32_t kHdrBlendTableBytes  = 0x60; // what the UI blend reads from its table: T#s +0 and +0x20, pointers +0x40/+0x48
+static_assert(kHdrReplayTableBytes <= Gpu::Get(SetId::HdrReplay).stride && kHdrBlendTableBytes <= Gpu::Get(SetId::HdrBlend).stride);
 struct HdrUi {
 	std::mutex                  mutex;
 	std::map<uint64_t, uint8_t> shaders; // pixel shader address -> 1 a listed UI blend, 0 not (cleared at 4096 entries)
@@ -5390,7 +4671,7 @@ struct HdrUi {
 	uint64_t                    snap_id = 0; // the frame whose snapshot was emitted, and the T# it copied
 	ShaderTextureResource       snap_src {};
 	unsigned                    next_snap = 0, next_replay = 0, next_blend = 0, learned_count = 0;
-	bool                        empty_ui = false; // kHdrEmptyUi written
+	bool                        empty_ui = false; // SetId::HdrEmptyUi written
 } g_hdr_ui;
 bool HdrUiConfigured() {
 	return !Prof().taa_hl_hashes_hdr_ui.empty() && !Prof().taa_hl_hashes_hdr.empty();
@@ -5513,21 +4794,16 @@ bool FgHdrUiBlendReplay(const uint32_t* ud, uint32_t have, std::vector<uint32_t>
 		return false;
 	}
 	if (!g_hdr_ui.empty_ui) {
-		std::memset(CtlCpu() + kHdrEmptyUi, 0, 0x2000);
+		std::memset(CtlCpu() + Gpu::Get(SetId::HdrEmptyUi).at, 0, Gpu::Get(SetId::HdrEmptyUi).stride);
 		g_hdr_ui.empty_ui = true;
 	}
 	// The empty UI: a private linear 32x32 16_16_16_16_FLOAT texture of zeros (colour 0, alpha 0: nothing blended but the
 	// pass's own dither); the title's sampler, noise texture and constants stay.
-	const uint64_t zero = CtlVa() + kHdrEmptyUi;
-	uint32_t       t[8] {};
-	t[0] = static_cast<uint32_t>(zero >> 8u);
-	t[1] = static_cast<uint32_t>(zero >> 40u) | (71u << 20u) | (3u << 30u);
-	t[2] = (31u >> 2u) | (31u << 14u);
-	t[3] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) | (9u << 28u);
+	const auto     empty = Gpu::LinearTexture(g_control.TableVa(SetId::HdrEmptyUi, 0), 32, 32, 71);
 	const uint64_t tab = kHdrBlendTables + (g_hdr_ui.next_blend++ % kFgSets) * 128u;
 	auto*          p   = reinterpret_cast<volatile uint32_t*>(CtlCpu() + tab);
 	for (unsigned i = 0; i < kHdrBlendTableBytes / 4u; i++) p[i] = words[i];
-	for (unsigned i = 0; i < 8; i++) p[8 + i] = t[i];
+	for (unsigned i = 0; i < 8; i++) p[8 + i] = empty.fields[i];
 	const uint64_t va = CtlVa() + tab;
 	ib.push_back(Pkt3(0x76, 3, false)); // SET_SH_REG SPI_SHADER_USER_DATA_PS_0..1
 	ib.push_back(0x00Cu);
@@ -5608,9 +4884,8 @@ bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32
 	const unsigned k   = g_fg.hl_next.fetch_add(1) % g_fg.hl_id.size();
 	g_fg.hl_id[k].store(0, std::memory_order_release); // (being rewritten: no frame until the new id)
 	const uint64_t off = g_fg.hl_base + k * g_fg.hl_bytes;
-	const uint64_t tab = kHudlessTables + k * 64u;
 	{
-		auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + tab);
+		auto* p = g_control.Table(SetId::Hudless, k);
 		for (unsigned i = 0; i < 8; i++) p[i] = t.fields[i];
 		const uint64_t base = g_fg.buf.va + off;
 		p[8]  = static_cast<uint32_t>(base);
@@ -5621,19 +4896,8 @@ bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32
 		p[13] = encoded ? 1u : 0u;
 		p[14] = (rgba8 < 0 ? Prof().taa_hl_rgba8 : rgba8 != 0) ? 1u : 0u; // (fg_hudless.s: an 8_8_8_8 display, else 2_10_10_10)
 	}
-	const uint64_t code = CtlVa() + kCodeFgHudless, tva = CtlVa() + tab;
-	const uint32_t rsrc1 = ((16u / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u); // 16 VGPRs wave64, denorms, DX10_CLAMP, MEM_ORDERED
-	const uint32_t rsrc2 = (5u << 1u) | (1u << 7u) | (1u << 8u);                          // 5 user SGPRs, TGID_X, TGID_Y
-	SetSh(ib, 0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
-	SetSh(ib, 0x212u, {rsrc1, rsrc2});
-	SetSh(ib, 0x228u, {0u});
-	SetSh(ib, 0x204u, {0u, 0u, 0u, 64u, 1u, 1u});
-	SetSh(ib, 0x240u, {static_cast<uint32_t>(tva), static_cast<uint32_t>(tva >> 32u), w, h, w});
-	ib.push_back(Pkt3(0x15, 4, false)); // DISPATCH_DIRECT (graphics ring)
-	ib.push_back((w + 7u) / 8u);
-	ib.push_back((h + 7u) / 8u);
-	ib.push_back(1u);
-	ib.push_back(1u | (1u << 2u) | (1u << 6u));
+	// (always on the graphics ring)
+	Gpu::Dispatch(ib, g_control, {.program = ProgramId::FgHudless, .table_va = g_control.TableVa(SetId::Hudless, k), .w = w, .h = h, .s4 = w});
 	g_fg.hl_fw[k] = w;
 	g_fg.hl_fh[k] = h;
 	g_fg.hl_id[k].store(id, std::memory_order_release);
@@ -6282,30 +5546,30 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 			}
 		}
 	}
-	SetField<float>(s, 0x6e8, jx);
-	SetField<float>(s, 0x6ec, jy);
-	SetField<float>(s, 0x6f0, mvx);
-	SetField<float>(s, 0x6f4, mvy);
-	SetField<uint32_t>(s, 0x6f8, rw);
-	SetField<uint32_t>(s, 0x6fc, rh);
-	SetField<uint32_t>(s, 0x700, ow);
-	SetField<uint32_t>(s, 0x704, oh);
-	SetField<uint8_t>(s, 0x708, 0);    // sharpening off
-	SetField<float>(s, 0x70c, 0.0f);
-	SetField<float>(s, 0x710, dt > 0.001 && dt < 0.1 ? static_cast<float>(dt * 1e3) : 16.6667f);
-	SetField<float>(s, 0x714, 1.0f);   // pre-exposure
-	SetField<uint8_t>(s, 0x718, dt == 0 || dt > 0.5 ? 1 : 0); // a first frame or a pause: new history
+	s.n.jitter[0] = jx;
+	s.n.jitter[1] = jy;
+	s.n.motion_scale[0] = mvx;
+	s.n.motion_scale[1] = mvy;
+	s.n.render.w = rw;
+	s.n.render.h = rh;
+	s.n.output.w = ow;
+	s.n.output.h = oh;
+	s.n.sharpen = 0;    // sharpening off
+	s.n.sharpness = 0.0f;
+	s.n.frame_ms = dt > 0.001 && dt < 0.1 ? static_cast<float>(dt * 1e3) : 16.6667f;
+	s.n.pre_exposure = 1.0f;
+	s.n.reset = dt == 0 || dt > 0.5 ? 1 : 0; // a first frame or a pause: new history
 	float cam_near = P.taa_near, cam_far = P.taa_far, cam_fov = P.taa_fov;
 	if (s.live_camera) { // (KYTY_PPSA38500_TEMPORAL) in the convention of the flags the helper got (or will get: the calibrated ones)
 		uint32_t cam_flags = g_layout_flags.load(std::memory_order_acquire);
 		if (cam_flags == 0) CalibratedHlxFlags(&cam_flags);
 		Temporal::ApplyCameraPlanes(s.camera, cam_flags, &cam_near, &cam_far, &cam_fov);
 	}
-	SetField<float>(s, 0x71c, cam_near);
-	SetField<float>(s, 0x720, cam_far);
-	SetField<float>(s, 0x724, cam_fov);
-	SetField<float>(s, 0x728, 1.0f);
-	SetField<float>(s, 0x72c, scale);  // (HLX output -> the title's output; copy4_scale.s)
+	s.n.near_plane = cam_near;
+	s.n.far_plane = cam_far;
+	s.n.fov_y = cam_fov;
+	s.n.metres_per_unit = 1.0f;
+	s.n.output_scale = scale;  // (HLX output -> the title's output; copy4_scale.s)
 	std::lock_guard guard(g_mutex);
 	// This shader can also run for an intermediate TAA image. With HLX, report
 	// only the boundary actually accepted for replacement in TakeBoundary below.
@@ -6363,7 +5627,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 		        "\"color\":\"0x%llx\",\"depth\":\"0x%llx\",\"motion\":\"0x%llx\",\"output_va\":\"0x%llx\",\"busy\":%llu}",
 		        compute_ring ? "compute" : "graphics", static_cast<unsigned long long>(s.id), rw, rh, ow, oh, s.res[kColor].t.Width5() + 1u,
 		        s.res[kColor].t.Height5() + 1u,
-		        s.res[kOutput].t.Width5() + 1u, s.res[kOutput].t.Height5() + 1u, s.Field<float>(0x6e8), s.Field<float>(0x6ec), scale,
+		        s.res[kOutput].t.Width5() + 1u, s.res[kOutput].t.Height5() + 1u, s.n.jitter[0], s.n.jitter[1], scale,
 		        static_cast<unsigned long long>(s.res[kColor].t.Base40()), static_cast<unsigned long long>(s.res[kDepth].t.Base40()),
 		        static_cast<unsigned long long>(s.res[kMotion].t.Base40()), static_cast<unsigned long long>(s.res[kOutput].t.Base40()),
 		        static_cast<unsigned long long>(g_taa_busy.load()));
@@ -6455,7 +5719,7 @@ namespace {
 void StandIn(const Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std::vector<uint32_t>& ib) {
 	const auto&    c = s.res[kColor];
 	const auto&    o = s.res[kOutput];
-	const uint32_t rw = s.Field<uint32_t>(0x6f8), rh = s.Field<uint32_t>(0x6fc);
+	const uint32_t rw = s.n.render.w, rh = s.n.render.h;
 	if (!CtlReady() || table + 2 > kTablesPerSlot || !c.present || !o.present || !Plain2D(c.t) || !Plain2D(o.t) ||
 	    static_cast<uint32_t>(c.t.Format()) != 71 || static_cast<uint32_t>(o.t.Format()) != 71 || rw == 0 || rh == 0 ||
 	    rw > c.t.Width5() + 1u || rh > c.t.Height5() + 1u) {
@@ -6510,20 +5774,20 @@ bool Decide(Snapshot& s) {
 		} else {
 			const bool active = ActiveWindow(); // always evaluated, so the window log stays complete
 			// (A frame larger than the textures, e.g. before the preset's level applies, keeps the whole FSR3.)
-			const bool fits = s.Field<uint32_t>(0x6f8) <= g_layout.region[kColor].w && s.Field<uint32_t>(0x6fc) <= g_layout.region[kColor].h;
+			const bool fits = s.n.render.w <= g_layout.region[kColor].w && s.n.render.h <= g_layout.region[kColor].h;
 			s.use_hlx       = (g_run.state.load(std::memory_order_acquire) == 2 && active && fits) ? 1 : 0;
 			if (!fits && active && g_run.state.load(std::memory_order_acquire) == 2) { // (KYTY_UPSCALER_FIT: a grow, after a few)
 				// (the colour target's whole extent, so a dynamic resolution climbing inside it needs one grow, not several)
 				const auto& t  = s.res[kColor].t;
 				const bool  tx = s.res[kColor].present && Plain2D(t);
-				FitMisfit(false, std::max(s.Field<uint32_t>(0x6f8), tx ? t.Width5() + 1u : 0u), std::max(s.Field<uint32_t>(0x6fc), tx ? t.Height5() + 1u : 0u),
+				FitMisfit(false, std::max(s.n.render.w, tx ? t.Width5() + 1u : 0u), std::max(s.n.render.h, tx ? t.Height5() + 1u : 0u),
 				          g_layout.region[kColor].w, g_layout.region[kColor].h);
 			}
 		}
 		// FSR3's released memory comes back when FSR3 is really wanted (not while a helper restarts for the
 		// other network: the picture holds meanwhile).
-		if (s.use_hlx == 0 && PoolBlocksFsr3() && (GetMode() != Mode::Hlx || !g_hlx_healthy.load() || g_run.state.load() == -1)) { // (-1: its start failed)
-			PoolPromoteAsync();
+		if (s.use_hlx == 0 && g_pool.Away() && (GetMode() != Mode::Hlx || !g_hlx_healthy.load() || g_run.state.load() == -1)) { // (-1: its start failed)
+			PoolTakeSoon();
 		}
 	}
 	// (under g_mutex) The title's own passes are dropped from here on: a stop waits its second again, for this frame's boundary.
@@ -6553,7 +5817,7 @@ uint64_t StallStampAddr(uint64_t id, unsigned which) {
 }
 
 bool SkipFsr3Dispatch(uint64_t packet) {
-	if (!SkipWanted() && !PoolBlocksFsr3()) {
+	if (!SkipWanted() && !g_pool.Away()) {
 		return false;
 	}
 	std::lock_guard guard(g_mutex);
@@ -6566,7 +5830,7 @@ bool SkipFsr3Dispatch(uint64_t packet) {
 		for (unsigned j = 0; j < 3; j++) {
 			if (s->job_packets[j] == packet) {
 				const bool hlx = SkipWanted() && Decide(*s);
-				if (!hlx && PoolBlocksFsr3()) {
+				if (!hlx && g_pool.Away()) {
 					if (s->use_hlx < 0) Decide(*s); // (starts the promotion when FSR3 is wanted)
 					return true;                    // FSR3's memory is released or moving: no FSR3 pass may run
 				}
@@ -6598,7 +5862,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		// This avoids reconstructing 4K and then shrinking it through the game's TAA target.
 		const auto& c = s->res[kColor].t;
 		const auto& o = s->res[kOutput].t;
-		const uint32_t w = s->Field<uint32_t>(0x6f8), h = s->Field<uint32_t>(0x6fc);
+		const uint32_t w = s->n.render.w, h = s->n.render.h;
 		// (Only while HLX can take the frame at the composite: a stopped or failed helper gives the title its TAA back, and so
 		// does a render size other than the preset's, which the composite would refuse: a startup patch that did not apply.)
 		// Two written levels (Scale with the Cinematic switch): follow the one the title renders at now. A mode switch flips
@@ -6678,7 +5942,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		const uint64_t tab = kPassthroughTables + slot * 128u;
 		static_assert(kPassthroughTables + kSlots * 128u <= kControlSize);
 		WriteCopyTable(tab, c, o);
-		const float exposure = s->Field<float>(0x72c);
+		const float exposure = s->n.output_scale;
 		uint32_t bits = 0;
 		std::memcpy(&bits, &exposure, sizeof(bits));
 		*reinterpret_cast<volatile uint32_t*>(CtlCpu() + tab + 64) = bits;
@@ -6760,7 +6024,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 	                     : calibrating || !OutputsDecided() || mode == Mode::Off ? false
 	                     : mode == Mode::Hlx                                    ? Decide(*s)
 	                                                                            : (DeviceReady(*s) && ActiveWindow());
-	if (!upscale && !pssr && PoolBlocksFsr3()) {
+	if (!upscale && !pssr && g_pool.Away()) {
 		// FSR3's working memory is released (or moving back): its accumulate pass must not run. Nothing is inserted
 		// but the pass's removal (and the guide copies when frame generation wants them).
 		Decide(*s);
@@ -6789,7 +6053,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 	}
 	// Every resource the mode needs must match the staging layout chosen at init (sizes and formats).
 	// This frame's extent: the descriptor's own, clipped to the dispatch's render size for render-size inputs.
-	const uint32_t rw = s->Field<uint32_t>(0x6f8), rh = s->Field<uint32_t>(0x6fc);
+	const uint32_t rw = s->n.render.w, rh = s->n.render.h;
 	for (unsigned i = 0; i < kResCount; i++) {
 		const auto& t = s->res[i].t;
 		uint32_t    w = t.Width5() + 1u, h = t.Height5() + 1u;
@@ -6859,7 +6123,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		};
 		// KYTY_UPSCALER_FIT: a region that fails on its extent alone asks for a grow (after a few such invocations).
 		auto extent_misfit = [&](unsigned i, bool output) {
-			if (!pssr && FitOn() && fits(i, true)) {
+			if (!pssr && g_fit.On() && fits(i, true)) {
 				const auto& t = s->res[i].t;
 				FitMisfit(output, std::max(s->dims[i][0], t.Width5() + 1u), std::max(s->dims[i][1], t.Height5() + 1u), g_layout.region[i].w,
 				          g_layout.region[i].h);
@@ -6880,7 +6144,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 			extent_misfit(kOutput, true);
 			return guides_only();
 		}
-		FitFitted();
+		g_fit.Fitted();
 		// (the PSSR route: the title's output in any 2D view and colour format, PssrBridge::Assess; scale4_a0 stores through
 		// its own descriptor, PPSA07631's 11_11_10 among them)
 		if (scaled ? !(s->res[kOutput].present && (pssr || Plain2D(s->res[kOutput].t)) && out_r.bytes != 0 && out_r.format == 71 &&
@@ -6962,7 +6226,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		std::vector<uint32_t> d;
 		if (taa_scaled) { // HLX's output x the TAA's exposure (the colour HLX saw is before it), alpha 1
 			WriteCopyTable(t, g_layout.hlx[kOutput], s->res[kOutput].t);
-			const float f = s->Field<float>(0x72c);
+			const float f = s->n.output_scale;
 			uint32_t    u = 0;
 			std::memcpy(&u, &f, 4);
 			*reinterpret_cast<volatile uint32_t*>(CtlCpu() + t + 64) = u;
@@ -7223,25 +6487,25 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 	const Temporal::History next {seq, r.context, r.width, r.height, MonoSec()};
 	const bool reset = g_pssr.history.Reset(next, (r.flags & Libs::Graphics::Pssr::kReset) != 0 ||
 	                                                  e.context_generation != g_pssr.context_generation);
-	SetField<float>(*s, 0x6e8, r.jitter[0]);
-	SetField<float>(*s, 0x6ec, r.jitter[1]);
-	SetField<float>(*s, 0x6f0, r.motion_scale[0]);
-	SetField<float>(*s, 0x6f4, r.motion_scale[1]);
-	SetField<uint32_t>(*s, 0x6f8, r.width);
-	SetField<uint32_t>(*s, 0x6fc, r.height);
-	SetField<uint32_t>(*s, 0x700, e.context_width);
-	SetField<uint32_t>(*s, 0x704, e.context_height);
-	SetField<float>(*s, 0x710, g_pssr.history.FrameMs(next.time));
-	SetField<float>(*s, 0x714, r.pre_exposure);
-	SetField<uint8_t>(*s, 0x718, reset ? 1 : 0);
+	s->n.jitter[0] = r.jitter[0];
+	s->n.jitter[1] = r.jitter[1];
+	s->n.motion_scale[0] = r.motion_scale[0];
+	s->n.motion_scale[1] = r.motion_scale[1];
+	s->n.render.w = r.width;
+	s->n.render.h = r.height;
+	s->n.output.w = e.context_width;
+	s->n.output.h = e.context_height;
+	s->n.frame_ms = g_pssr.history.FrameMs(next.time);
+	s->n.pre_exposure = r.pre_exposure;
+	s->n.reset = reset ? 1 : 0;
 	// The Request carries no projection planes, and depth_range is not known to be metres: the profile's values, in the
 	// reversed order of the inverted-depth flag.
-	SetField<float>(*s, 0x71c, Prof().taa_far);
-	SetField<float>(*s, 0x720, Prof().taa_near);
+	s->n.near_plane = Prof().taa_far;
+	s->n.far_plane = Prof().taa_near;
 	if (PssrBridge::InfiniteFar(e) && (r.flags & Libs::Graphics::Pssr::kReverseDepth) != 0) {
 		// (FidelityFX's inverted infinite depth: camera near FLT_MAX, far the near plane; the title's own units)
-		SetField<float>(*s, 0x71c, std::numeric_limits<float>::max());
-		SetField<float>(*s, 0x720, e.depth_range[0]);
+		s->n.near_plane = std::numeric_limits<float>::max();
+		s->n.far_plane = e.depth_range[0];
 	}
 	if ((e.present & Libs::Graphics::Pssr::kHasDepthRange) != 0 && (r.flags & Libs::Graphics::Pssr::kReverseDepth) != 0 &&
 	    Libs::Graphics::Pssr::Finite2(e.depth_range)) {
@@ -7260,9 +6524,9 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 		}
 	}
 	g_pssr.projection_valid = false; // (one packet per scene pass)
-	SetField<float>(*s, 0x724, Prof().taa_fov);
-	SetField<float>(*s, 0x728, 1.0f);
-	SetField<float>(*s, 0x72c, 1.0f);
+	s->n.fov_y = Prof().taa_fov;
+	s->n.metres_per_unit = 1.0f;
+	s->n.output_scale = 1.0f;
 	if (!DeviceReady(*s)) return "starting";
 	// A helper laid out for another size or other flags goes; the next one is laid out for these packets.
 	// (DynamicInputs: the regions hold any size up to theirs; a larger one lays out again, at the new largest size)
@@ -7619,7 +6883,7 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 			}
 			if (!frame.early_guides) return false;
 		}
-		if (frame.Field<uint32_t>(0x6f8) != width || frame.Field<uint32_t>(0x6fc) != height) return false;
+		if (frame.n.render.w != width || frame.n.render.h != height) return false;
 		frame.id = ++g_sequence;
 		frame.stage = 5;
 		frame.packet = packet;
@@ -7628,46 +6892,46 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		frame.res[kColor].handle = scene_at;
 		frame.res[kOutput].t = g_layout.hlx[kOutput];
 		frame.res[kOutput].handle = 0;
-		SetField<uint32_t>(frame, 0x700, g_layout.region[kOutput].w);
-		SetField<uint32_t>(frame, 0x704, g_layout.region[kOutput].h);
-		SetField<float>(frame, 0x72c, 1.0f); // scene has already passed through exposure/post-processing
+		frame.n.output.w = g_layout.region[kOutput].w;
+		frame.n.output.h = g_layout.region[kOutput].h;
+		frame.n.output_scale = 1.0f; // scene has already passed through exposure/post-processing
 		// (the latch, not CompositeKeepsTaa(): with keep_taa_shader_hashes that can turn true after this frame's TAA ran)
 		if (CompositeKeepsTaaEveryFrame() || g_composite_kept_taa.load(std::memory_order_relaxed)) { // the title's TAA resolved the jitter already
-			SetField<float>(frame, 0x6e8, 0.0f);
-			SetField<float>(frame, 0x6ec, 0.0f);
+			frame.n.jitter[0] = 0.0f;
+			frame.n.jitter[1] = 0.0f;
 		}
 		const double now = MonoSec(), elapsed = g_composite_time == 0 ? 0 : now - g_composite_time;
-		SetField<float>(frame, 0x710, elapsed > 0.001 && elapsed < 0.1 ? static_cast<float>(elapsed * 1000) : 16.6667f);
-		SetField<uint8_t>(frame, 0x718, elapsed == 0 || elapsed > 0.1 ? 1 : 0);
+		frame.n.frame_ms = elapsed > 0.001 && elapsed < 0.1 ? static_cast<float>(elapsed * 1000) : 16.6667f;
+		frame.n.reset = elapsed == 0 || elapsed > 0.1 ? 1 : 0;
 		if (Ppsa38500TemporalWanted()) {
 			// (KYTY_PPSA38500_TEMPORAL, David's 68c0ce0f5) History also restarts when the TAA invocation is not the one after the last
 			// frame handed over, or the render level or size changed.
 			temporal_next = {frame.source_id, static_cast<uint64_t>(g_level.load() + 1), width, height, now};
 			const bool reset = g_temporal_history.Reset(temporal_next, elapsed == 0 || elapsed > 0.1);
-			SetField<uint8_t>(frame, 0x718, reset ? 1 : 0);
+			frame.n.reset = reset ? 1 : 0;
 			g_temporal_resets += reset ? 1 : 0;
 			if (CompositeLdr()) {
 				// The calibrated guides are reversed device Z. The live camera planes in the helper's flag convention, else
 				// the helper's reversed-infinite defaults instead of the profile's forward-Z placeholders. (a195117ee)
-				SetField<float>(frame, 0x714, 1.0f);
+				frame.n.pre_exposure = 1.0f;
 				const uint32_t flags = g_layout_flags.load(std::memory_order_acquire);
 				if (frame.live_camera) {
 					float cam_near = 0, cam_far = 0, cam_fov = 0;
 					Temporal::ApplyCameraPlanes(frame.camera, flags, &cam_near, &cam_far, &cam_fov);
-					SetField<float>(frame, 0x71c, cam_near);
-					SetField<float>(frame, 0x720, cam_far);
-					SetField<float>(frame, 0x724, cam_fov);
+					frame.n.near_plane = cam_near;
+					frame.n.far_plane = cam_far;
+					frame.n.fov_y = cam_fov;
 				} else if ((flags & 0x18u) == 0x18u) {
-					SetField<float>(frame, 0x71c, 1e30f);
-					SetField<float>(frame, 0x720, 0.1f);
+					frame.n.near_plane = 1e30f;
+					frame.n.far_plane = 0.1f;
 				}
 			}
 			if (++g_temporal_frames == 1 || g_temporal_frames % 1800 == 0) {
 				LogJson("{\"event\":\"ppsa38500_temporal\",\"frames\":%llu,\"resets\":%llu,\"mask\":%d,\"live_camera\":%d,\"near\":%.6g,\"far\":%.6g,"
 				        "\"fov\":%.6g,\"flags\":\"0x%x\"}",
 				        static_cast<unsigned long long>(g_temporal_frames), static_cast<unsigned long long>(g_temporal_resets),
-				        frame.res[kReactive].present ? 1 : 0, frame.live_camera ? 1 : 0, frame.Field<float>(0x71c), frame.Field<float>(0x720),
-				        frame.Field<float>(0x724), g_layout_flags.load());
+				        frame.res[kReactive].present ? 1 : 0, frame.live_camera ? 1 : 0, frame.n.near_plane, frame.n.far_plane,
+				        frame.n.fov_y, g_layout_flags.load());
 			}
 		}
 		g_composite_time = now;
@@ -7780,72 +7044,44 @@ void SetFrameGen(FrameGenMode m) {
 	}
 	g_auto_framegen.store(0); // (the menu's choice replaces a pending automatic start)
 	g_fg_changes.fetch_add(1);
-	const Memory::SystemMemory ms     = Memory::ReadSystemMemory(m != FrameGenMode::Off);
-	const bool     memory = ms.Headroom() >= 0 && ms.Headroom() < kFgResumeMiB;
-	const bool     paused = m != FrameGenMode::Off && memory;
+	const Memory::SystemMemory ms = Memory::ReadSystemMemory(m != FrameGenMode::Off);
 	ImagePipeline::ClearFallback("framegen"); // (a new choice gets its own try; the part that fails says so again)
-	g_fg_paused           = paused;
-	g_framegen            = static_cast<int>(m);
+	const bool paused = g_fg_pause.Chosen(m != FrameGenMode::Off, ms);
+	g_framegen        = static_cast<int>(m);
 	SetFgStatus(paused ? kWaitsMemory : "");
 	LogJson("{\"event\":\"framegen\",\"mode\":\"%s\",\"paused\":%d,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gpu_mib\":%ld,"
 	        "\"gpu_limit_mib\":%ld}",
 	        FrameGenName(m), paused ? 1 : 0, ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit);
 }
 bool FgMemoryTick() {
-	static int        low = 0, high = 0;
-	static FrameGenGuard::Wait last_wait = FrameGenGuard::Wait::None;
 	static const bool guard = [] {
 		const char* v = std::getenv("KYTY_FRAMEGEN_MEMORY_GUARD");
 		return v == nullptr || v[0] != '0';
 	}();
 	if (!guard || FrameGen() == FrameGenMode::Off) {
-		low = high = 0;
-		last_wait = FrameGenGuard::Wait::None;
+		g_fg_pause.NotChecked();
 		return FgWanted();
 	}
 	const Memory::SystemMemory ms = Memory::ReadSystemMemory(true);
-	if (ms.Headroom() < 0) return FgWanted();
 	// While HLX starts or changes network (a new helper), frame generation steps aside: its GPU buffers go to the
 	// helper, and it comes back once the helper runs and there is room (the user accepts a pause on a switch).
 	// (A start that failed, -1, is over: nothing to step aside for until another is chosen.)
 	const int  dev_state    = g_run.state.load();
 	const bool hlx_starting = HelperPolicy::Starting(GetMode() == Mode::Hlx, g_hlx_healthy.load(), dev_state, g_hlx_retire.load(), g_hlx_backend.load());
-	if (hlx_starting) g_fg_paused = true;
-	if (!g_fg_paused.load()) {
-		// (Running, its own GPU buffers are already in the total.)
-		static int stalled = 0;
-		stalled           = ms.stall > kFgStallPause ? stalled + 1 : 0;
-		const bool memory = ms.Headroom() < kFgPauseMiB || stalled >= kFgStallChecks;
-		if (memory) { // at once: its buffers stand between a load spike and the OOM killer
-			low = high = 0;
-			g_fg_paused = true;
-			SetFgStatus(kWaitsMemory);
-			LogJson("{\"event\":\"framegen\",\"paused\":1,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld}", ms.available,
-			        ms.swappable, ms.stall, ms.gpu);
+	using Rule              = Memory::PauseRule;
+	const auto answer       = g_fg_pause.Check(hlx_starting, ms);
+	if (answer.step == Rule::Step::Pauses || answer.step == Rule::Step::Resumes) {
+		const bool paused = answer.step == Rule::Step::Pauses;
+		SetFgStatus(paused ? kWaitsMemory : "");
+		LogJson("{\"event\":\"framegen\",\"paused\":%d,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld}", paused ? 1 : 0,
+		        ms.available, ms.swappable, ms.stall, ms.gpu);
+	} else if (answer.step == Rule::Step::Waits) {
+		SetFgStatus(answer.wait == Rule::Wait::Upscaler ? "the upscaler starts first" : kWaitsMemory); // (each time: the choice may be a new one)
+		if (answer.new_reason) {
+			LogJson("{\"event\":\"framegen\",\"paused\":1,\"why\":\"%s\",\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld,\"gpu_limit_mib\":%ld,\"need_mib\":%ld}",
+			        Memory::Name(answer.wait), ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit, FgNeedMiB());
 		}
-	} else {
-		const auto wait = FrameGenGuard::ResumeWait(hlx_starting, ms.Headroom(), ms.stall,
-		                                               kFgResumeMiB, kFgStallResume, kFgResumeChecks, high);
-		if (wait == FrameGenGuard::Wait::None) {
-			low = high = 0;
-			g_fg_paused = false;
-			SetFgStatus("");
-			LogJson("{\"event\":\"framegen\",\"paused\":0,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld}",
-			        ms.available, ms.swappable, ms.stall, ms.gpu);
-		} else {
-			const char* code = wait == FrameGenGuard::Wait::Upscaler   ? "hlx_starting"
-			                   : wait == FrameGenGuard::Wait::Memory   ? "memory"
-			                   : wait == FrameGenGuard::Wait::Pressure ? "memory_pressure"
-			                                                           : "stabilizing";
-			SetFgStatus(wait == FrameGenGuard::Wait::Upscaler ? "the upscaler starts first" : kWaitsMemory);
-			if (wait != last_wait) {
-				LogJson("{\"event\":\"framegen\",\"paused\":1,\"why\":\"%s\",\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld,\"gpu_limit_mib\":%ld,\"need_mib\":%ld}",
-				        code, ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit, FgGpuMiB());
-			}
-		}
-		last_wait = wait;
 	}
-	(void)low;
 	return FgWanted();
 }
 bool FrameGenActive() {
@@ -7871,7 +7107,7 @@ int FgBufferFd(uint64_t* size, uint64_t* generation) {
 	}
 	*size       = g_fg.buf.size;
 	*generation = g_fg.generation.load();
-	return ::fcntl(g_fg.buf.fd, F_DUPFD_CLOEXEC, 0);
+	return g_fg.buf.DupFd();
 }
 namespace {
 std::atomic<uint64_t>                 g_last_boundary {0}; // the newest boundary the GPU has passed (tracker order)

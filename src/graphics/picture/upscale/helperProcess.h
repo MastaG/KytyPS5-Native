@@ -1,0 +1,70 @@
+// The upscaler's helper program as a process: which files it needs, its start, what its end says, and which shader set FSR 4 took in it.
+//
+// HLX FSR 4 and HLX DLSS are Windows libraries. The helper (beta/hlx-helper) loads them under Wine and serves frames on a socket (wire.h); it
+// ends when Kyty closes that. One process serves one network, because memory is not given back inside it: another network, another process.
+#pragma once
+#include "common/childLauncher.h"
+#include "graphics/picture/upscale/sessionState.h"
+
+#include <cstdint>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace Picture::Upscale {
+
+// Where things are, from the run script. Empty is not unset: an unset one was never meant to be used.
+struct HelperPaths {
+	std::optional<std::string> home;            // KYTY_HLX_HOME: helper/, dlls/, wine-prefix/, cache/ and logs/
+	std::optional<std::string> proton;          // KYTY_HLX_PROTON: the Proton whose bin/wine runs the helper, which checks the version itself
+	std::optional<std::string> runtime_dir;     // XDG_RUNTIME_DIR, for the socket; unset: /tmp
+	std::optional<std::string> external_socket; // KYTY_HLX_SOCKET: a helper somebody else has started; none is started then
+};
+
+// Whether there is a helper to start, or one that runs already.
+bool HelperSetUp(const HelperPaths& paths);
+// Whether the files of this one network are missing. Without a home FSR 4 Full is, but not DLSS: that means "not built yet" to the player, and
+// HelperSetUp has the reason then.
+bool NetworkMissing(const HelperPaths& paths, Network network);
+
+// What is started for a network, and the socket it will listen on.
+struct HelperStart {
+	Common::ChildLauncher::Request request;
+	std::string                    socket;
+};
+// `paths` has a home and a Proton. `environment`: Kyty's own, NAME=value; the helper gets it with a few changes and reads its switches there.
+HelperStart PrepareHelper(const HelperPaths& paths, Network network, const std::vector<std::string>& environment, int own_pid);
+// Starts it, with a log line. The path of its socket, which is not there before the helper has come up; empty: not started. Waits for the
+// launcher, 5 s at most, and makes a directory: for the start's own thread.
+std::string StartHelper(const HelperPaths& paths, Network network, const std::vector<std::string>& environment, Common::ChildLauncher::Child* child);
+
+// Whether the kernel ended the helper for lack of memory, with a log line then. `wait_status`: what ChildLauncher::Exited said. A SIGKILL is
+// taken for that: the helper is what the kernel ends first (PrepareHelper), and the status of one Kyty has killed itself is never seen.
+bool EndedForMemory(int wait_status);
+
+// Which shader set HLX FSR 4 took, when its skip list made it leave out one it tries first (hlxSkipNote.h): PPSA38500 needed 10.4 instead of
+// 5.0 ms a frame that way, and nothing else says so. From the log the DLL writes as it is loaded. One object for the process; any thread, but
+// it reads a file: never once a frame. `now`: MonoSec().
+class TierNote {
+public:
+	explicit TierNote(const HelperPaths& paths);
+	// A helper serves FSR 4 now. `process_start`: time() before its start, so that the log of a former one is not taken for its own (0: unknown).
+	void Started(int64_t process_start, double now);
+	void Stopped();
+	// "tier 1 (skip list)", or empty: the first set, no skip list, or not known. Looks again while the log says nothing yet: at most every
+	// 3 s, and 10 times a start.
+	std::string Note(double now);
+
+private:
+	void Read(double now);
+
+	std::mutex  mutex_;
+	std::string log_; // empty: there is none
+	std::string note_;
+	int64_t     process_start_ = 0;
+	int         reads_left_    = 0;
+	double      next_read_     = 0.0;
+};
+
+} // namespace Picture::Upscale

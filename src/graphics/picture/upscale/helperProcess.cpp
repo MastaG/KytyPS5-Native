@@ -1,0 +1,146 @@
+#include "graphics/picture/upscale/helperProcess.h"
+
+#if defined(__linux__)
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/memory/systemMemory.h"
+#include "graphics/picture/upscale/hlxSkipNote.h"
+
+#include <algorithm>
+#include <cctype>
+#include <csignal>
+
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace Picture::Upscale {
+namespace {
+// Under the home.
+constexpr const char* kFsr4Dll     = "/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll";
+constexpr const char* kFsr4FullDll = "/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll"; // from the HelixSR releases that have it
+constexpr const char* kDlssDll     = "/dlls/hlx-dlss/helixsr.dll";                      // built on each PC, by HelixSR's own setup from NVIDIA's DLL
+constexpr const char* kFsr4Log     = "/dlls/hlx/HLX_FSR.log";                           // each DLL writes its log next to itself
+
+constexpr int    kTierReads        = 10;
+constexpr double kTierReadEverySec = 3.0;
+
+// KYTY_UPSCALER for the helper: it takes the Vulkan route for "hlx_dlss_e" only (hlx_vulkan.cpp).
+const char* HelperName(Network network) {
+	return network == Network::Dlss ? "hlx_dlss_e" : network == Network::Fsr4Full ? "hlx_fsr4_full" : "hlx_fsr4";
+}
+bool Readable(const std::string& path) {
+	return access(path.c_str(), R_OK) == 0;
+}
+// As Wine names a file of this system.
+std::string WinePath(const std::string& path) {
+	std::string out = "Z:" + path;
+	std::replace(out.begin(), out.end(), '/', '\\');
+	return out;
+}
+} // namespace
+
+bool HelperSetUp(const HelperPaths& paths) {
+	return paths.external_socket || (paths.home && paths.proton);
+}
+
+bool NetworkMissing(const HelperPaths& paths, Network network) {
+	if (network == Network::Dlss) return paths.home && !Readable(*paths.home + kDlssDll);
+	if (network == Network::Fsr4Full) return !paths.home || !Readable(*paths.home + kFsr4FullDll);
+	return false;
+}
+
+HelperStart PrepareHelper(const HelperPaths& paths, Network network, const std::vector<std::string>& environment, int own_pid) {
+	const std::string& home = *paths.home;
+	const std::string  pid  = std::to_string(own_pid);
+	HelperStart        start;
+	start.socket = paths.runtime_dir.value_or("/tmp") + "/kyty-hlx-" + pid + ".sock";
+
+	Common::ChildLauncher::Request& r = start.request;
+	// Through a shell, which marks itself, and so Wine and the helper after it, as what the kernel ends first should memory run out: the helper
+	// goes, its half GB with it, and the game's own upscaler takes over, instead of another program going or GPU buffers being moved under the
+	// native rings. (Raising one's own oom_score_adj needs no privilege.)
+	r.program = "/bin/sh";
+	r.args    = {"/bin/sh",
+	             "-c",
+	             "echo 1000 > /proc/self/oom_score_adj; exec \"$0\" \"$@\"",
+	             *paths.proton + "/bin/wine",
+	             home + "/helper/hlx_server.exe.so",
+	             WinePath(home + (network == Network::Fsr4Full ? kFsr4FullDll : kFsr4Dll)),
+	             WinePath(home + kDlssDll)};
+	for (const std::string& e: environment) {
+		if (!e.starts_with("WINE") && !e.starts_with("KYTY_HLX_SOCKET=") && !e.starts_with("KYTY_UPSCALER=")) r.env.push_back(e);
+	}
+	r.env.insert(r.env.end(),
+	             {std::string("KYTY_UPSCALER=") + HelperName(network), // (Kyty's own is what the game started with, not the present choice)
+	              "WINEPREFIX=" + home + "/wine-prefix", "WINEDEBUG=-all",
+	              // Off (=d): Wine's services and touch keyboard, about 40 MB the helper never uses. explorer.exe stays: DXGI waits for its desktop.
+	              "WINEDLLOVERRIDES=d3d12,d3d12core,dxgi=n;mscoree,mshtml=;tabtip.exe,winedevice.exe,plugplay.exe,rpcss.exe,svchost.exe=d",
+	              "VKD3D_SHADER_CACHE_PATH=" + home + "/cache/hlx-game/vkd3d", "MESA_SHADER_CACHE_DIR=" + home + "/cache/hlx-game/mesa",
+	              "KYTY_HLX_SOCKET=" + start.socket, "KYTY_HLX_NGX_DIR=" + WinePath(home + "/logs/ngx")});
+	r.log          = home + "/logs/hlx_server-" + pid + ".log";
+	r.ends_with_us = true;
+	return start;
+}
+
+std::string StartHelper(const HelperPaths& paths, Network network, const std::vector<std::string>& environment, Common::ChildLauncher::Child* child) {
+	if (!paths.home || !paths.proton) {
+		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"not_set_up\",\"home\":%d,\"proton\":%d}", paths.home ? 1 : 0, paths.proton ? 1 : 0);
+		return {};
+	}
+	const HelperStart start = PrepareHelper(paths, network, environment, getpid());
+	mkdir((*paths.home + "/logs/ngx").c_str(), 0755); // (KYTY_HLX_NGX_DIR; it is there from the second start on)
+	const int status = Common::ChildLauncher::Spawn(start.request, child);
+	LogJson("{\"event\":\"hlx_spawn\",\"status\":%d,\"pid\":%d,\"socket\":\"%s\",\"log\":\"%s\",\"fsr4_dll\":\"%s\"}", status, child->pid, start.socket.c_str(),
+	        start.request.log.c_str(), network == Network::Fsr4Full ? "hlx-full" : "hlx");
+	return status == 0 ? start.socket : std::string();
+}
+
+bool EndedForMemory(int wait_status) {
+	if (!WIFSIGNALED(wait_status) || WTERMSIG(wait_status) != SIGKILL) return false;
+	LogJson("{\"event\":\"hlx_killed\",\"available_mib\":%ld}", Memory::AvailableMiB());
+	return true;
+}
+
+TierNote::TierNote(const HelperPaths& paths): log_(paths.home ? *paths.home + kFsr4Log : std::string()) {}
+
+void TierNote::Started(int64_t process_start, double now) {
+	std::lock_guard lock(mutex_);
+	note_.clear();
+	process_start_ = process_start;
+	reads_left_    = log_.empty() ? 0 : kTierReads;
+	if (reads_left_ > 0) Read(now);
+}
+
+void TierNote::Stopped() {
+	std::lock_guard lock(mutex_);
+	note_.clear();
+	reads_left_ = 0;
+}
+
+std::string TierNote::Note(double now) {
+	std::lock_guard lock(mutex_);
+	if (reads_left_ > 0 && now >= next_read_) Read(now);
+	return note_;
+}
+
+// Holds mutex_.
+void TierNote::Read(double now) {
+	reads_left_--;
+	next_read_ = now + kTierReadEverySec;
+	struct stat file {};
+	if (stat(log_.c_str(), &file) != 0 || static_cast<int64_t>(file.st_mtime) < process_start_) return; // none yet, or a former helper's
+	const HlxSkip::LogFacts facts = HlxSkip::Parse(HlxSkip::ReadTail(log_.c_str()));
+	if (facts.active_tier < 0) return;
+	reads_left_ = 0;
+	note_       = HlxSkip::Note(facts);
+	std::string set, skipped;
+	for (const char c: facts.active_set.substr(0, 64)) { // (somebody else's text, in a JSON string)
+		set += std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' || c == '_' || c == '.' ? c : '?';
+	}
+	for (const int tier: facts.skipped) skipped += (skipped.empty() ? "" : ",") + std::to_string(tier);
+	LogJson("{\"event\":\"hlx_tier\",\"tier\":%d,\"set\":\"%s\",\"skip_list\":[%s]}", facts.active_tier, set.c_str(), skipped.c_str());
+}
+
+} // namespace Picture::Upscale
+
+#endif
