@@ -720,7 +720,7 @@ void CompositeGuidesBetween() {
 	g.Play(64, "upscaled again");
 	g.Play(65, "the next one");
 }
-// The comparison that takes turns with the game's own upscaler: its turn comes between the TAA and the last pass.
+// The comparison that takes turns with the game's own upscaler: a frame is of the turn that its TAA runs in.
 void CompositeTurns() {
 	CompositeGame g;
 	g.Start();
@@ -729,7 +729,10 @@ void CompositeTurns() {
 	NextFrame();
 	Step(FrameName(62, "TAA"), [&] { g.taa.Dispatch(62); });
 	Advance(5);
-	Step(FrameName(62, "composite, the game's turn: guides only, from the helper's images"), [&] { g.draw.Draw(62); });
+	Step(FrameName(62, "composite, the game's turn has begun: the frame is still the upscaler's"), [&] { g.draw.Draw(62); });
+	Advance(5);
+	Step(FrameName(63, "TAA, the game's turn: it runs as always"), [&] { g.taa.Dispatch(63); });
+	Step(FrameName(63, "composite, the game's scene"), [&] { g.draw.Draw(63); });
 }
 void CompositeHdrGuides() {
 	CompositeGame g(2560, 1440, true);

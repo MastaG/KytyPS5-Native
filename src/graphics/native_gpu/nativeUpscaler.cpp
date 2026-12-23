@@ -1964,7 +1964,7 @@ bool Decide(Snapshot& s) {
 	if (s.use_hlx < 0) {
 		AdmissionFacts f = AdmissionNow();
 		if (Admit(f) == Admission::Takes) {
-			f.in_window = ActiveWindow();
+			f.in_window = s.stage == kLastPassStage || ActiveWindow(); // (asked at its TAA: LastPassCanTake)
 			f.size_fits = s.n.render.w <= g_layout.region[kColor].w && s.n.render.h <= g_layout.region[kColor].h;
 		}
 		const Admission answer = AskRun(s, f);
@@ -2143,7 +2143,9 @@ bool LastPassCanTake(const Snapshot& s) {
 	FollowRenderSize(render, whole);
 	const auto level = Titles::LevelSize(g_choices.Now().level);
 	const bool ours  = render == level;
-	if (ours && whole && AskRun(s, AdmissionNow()) == Admission::Takes) {
+	auto       run   = AdmissionNow();
+	if (ours && whole && Admit(run) == Admission::Takes) run.in_window = ActiveWindow(); // (the frame keeps the answer: Decide)
+	if (ours && whole && AskRun(s, run) == Admission::Takes) {
 		g_render_size.EndRefusals();
 		return true;
 	}
