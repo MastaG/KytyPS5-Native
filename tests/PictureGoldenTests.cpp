@@ -760,10 +760,15 @@ void CompositeRefused() {
 	g.Play(63, "the constants say another size");
 	g.draw.source_w = 2560;
 	NextFrame();
-	Step(FrameName(64, "a composite with no TAA since: it takes the depth and motion of frame 63"), [&] { g.draw.Draw(64); });
+	Step(FrameName(64, "a composite with no TAA since: nothing of frame 63 is left for it"), [&] { g.draw.Draw(64); });
+	g.Play(65, "itself again");
 	NextFrame();
-	Step(FrameName(65, "another one: those are used up"), [&] { g.draw.Draw(65); });
-	g.Play(66, "itself again");
+	Step(FrameName(66, "TAA, its last pass does not come"), [&] { g.taa.Dispatch(66); });
+	NextFrame();
+	Inside::HelperMotionLines(1080);
+	Step(FrameName(67, "TAA, no exact copies can be made of its images: it runs as always"), [&] { g.taa.Dispatch(67); });
+	Inside::HelperMotionLines(1440);
+	Step(FrameName(67, "composite: it does not take frame 66's"), [&] { g.draw.Draw(67); });
 }
 // A title with two last passes: the start waits until one of them was drawn, since the helper is told of its colours.
 void CompositeNotDrawnYet() {
