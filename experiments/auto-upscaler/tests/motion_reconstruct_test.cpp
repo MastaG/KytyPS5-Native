@@ -251,7 +251,7 @@ static void VelocityCases() {
 }
 
 static void TableCases() {
-	uint8_t  table[MR::kTableBytes + 16];
+	alignas(4) uint8_t  table[MR::kTableBytes + 16];
 	for (auto& b: table) b = 0xee;
 	uint32_t vel[8], mot[8], dep[8], view[4];
 	for (uint32_t i = 0; i < 8; i++) {
@@ -261,7 +261,7 @@ static void TableCases() {
 	}
 	for (uint32_t i = 0; i < 4; i++) view[i] = 0x4000 + i;
 	const MR::Params p = Ue4Params();
-	MR::WriteTable(table, vel, mot, dep, view, p);
+	MR::WriteTable(reinterpret_cast<uint32_t*>(table), vel, mot, dep, view, p);
 	auto u32 = [&](uint32_t off) {
 		uint32_t v;
 		std::memcpy(&v, table + off, 4);

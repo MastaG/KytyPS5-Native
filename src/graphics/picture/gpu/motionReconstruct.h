@@ -31,8 +31,8 @@ struct Params {
 };
 
 // The program's table: the T# of the velocity image, of the image to write and of the depth, the V# of the view's constant buffer, Params.
-inline void WriteTable(uint8_t* table, const uint32_t velocity[8], const uint32_t motion[8], const uint32_t depth[8], const uint32_t view[4],
-                       const Params& p) {
+inline void WriteTable(volatile uint32_t* table, const uint32_t velocity[8], const uint32_t motion[8], const uint32_t depth[8],
+                       const uint32_t view[4], const Params& p) {
 	uint32_t words[kTableBytes / 4] {};
 	std::memcpy(words, velocity, 32);
 	std::memcpy(words + 8, motion, 32);
@@ -40,8 +40,7 @@ inline void WriteTable(uint8_t* table, const uint32_t velocity[8], const uint32_
 	std::memcpy(words + 24, view, 16);
 	std::memcpy(words + 28, &p, 12);
 	static_assert(sizeof(Params) == 12);
-	auto* out = reinterpret_cast<volatile uint32_t*>(table); // (write-combined memory: whole dwords)
-	for (const uint32_t word: words) *out++ = word;
+	for (const uint32_t word: words) *table++ = word;
 }
 
 // What mv_ue4.s computes for one pixel, for the tests.

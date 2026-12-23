@@ -24,11 +24,9 @@ PICTURE_TEST(MotionReconstructTable) {
 	uint32_t velocity[8], motion[8], depth[8], view[4];
 	for (uint32_t i = 0; i < 8; i++) velocity[i] = 0x100 + i, motion[i] = 0x200 + i, depth[i] = 0x300 + i;
 	for (uint32_t i = 0; i < 4; i++) view[i] = 0x400 + i;
-	alignas(4) uint8_t table[Motion::kTableBytes + 4];
-	std::memset(table, 0xc5, sizeof(table));
-	Motion::WriteTable(table, velocity, motion, depth, view, kUe4);
 	uint32_t w[Motion::kTableBytes / 4 + 1];
-	std::memcpy(w, table, sizeof(w));
+	std::memset(w, 0xc5, sizeof(w));
+	Motion::WriteTable(w, velocity, motion, depth, view, kUe4);
 	CHECK(w[0] == 0x100 && w[7] == 0x107 && w[8] == 0x200 && w[16] == 0x300 && w[24] == 0x400 && w[27] == 0x403);
 	CHECK(w[28] == 1952 && std::memcmp(&w[29], &kUe4.velocity_scale, 4) == 0 && std::memcmp(&w[30], &kUe4.velocity_bias, 4) == 0);
 	CHECK(w[31] == 0 && w[32] == 0xc5c5c5c5u);
