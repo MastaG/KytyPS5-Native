@@ -7,7 +7,8 @@
 namespace Picture::Upscale {
 
 struct FrameNumbers {
-	// In render pixels. The motion image's value times the scale points from a pixel to where it was in the previous frame.
+	// In render pixels, right and down. The camera's jitter moved the picture by `jitter`: what the texel at p shows lies at p - jitter without it, which is
+	// FidelityFX's convention too. The motion image's value times the scale points from a pixel to where it was in the previous frame.
 	float jitter[2] {}, motion_scale[2] {};
 	Size  render, output;
 

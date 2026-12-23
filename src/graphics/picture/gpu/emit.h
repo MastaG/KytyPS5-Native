@@ -42,7 +42,12 @@ ProgramId CopyFor(uint32_t format);
 void WriteImages(volatile uint32_t* table, std::initializer_list<const Texture*> images);
 // For Pack and Unpack: the image, then the plane at `plane_va`.
 void WriteImageAndPlane(volatile uint32_t* table, const Texture& image, const LinearPlane& plane, uint64_t plane_va);
-// For Scale4A0: the top left `from_used` of `from` onto the top left `to_used` of `to`.
-void WriteScale(volatile uint32_t* table, const Texture& from, Size from_used, const Texture& to, Size to_used);
+// How far a picture has been moved in its image, in the image's pixels, right and down: a frame by its camera's jitter (upscale/frame.h) until a temporal pass has
+// taken that out.
+struct Shift {
+	float x = 0, y = 0;
+};
+// For Scale4A0 and Scale4ExposedA1: the top left `from_used` of `from`, where the picture is moved by `shift`, onto the top left `to_used` of `to`, where it is not.
+void WriteScale(volatile uint32_t* table, const Texture& from, Size from_used, Shift shift, const Texture& to, Size to_used);
 
 } // namespace Picture::Gpu

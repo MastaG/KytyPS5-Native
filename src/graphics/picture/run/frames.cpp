@@ -140,7 +140,7 @@ bool Frames::InsertStandIn(const FramePtr& s, const WriterChoice& choice, FrameT
 	if (page_.Page().Ready() && CanStretchScene(*s)) {
 		const auto& output = s->res[kOutput].t;
 		const Size  size   = Gpu::SizeOf(output);
-		EmitPlainScale(out->before, at, at.Take(2), s->res[kColor].t, s->n.render, output, size);
+		EmitPlainScale(out->before, at, at.Take(2), s->res[kColor].t, s->n, output, size);
 		if (const uint64_t n = told_.stand_ins.fetch_add(1); n % 300 == 0) {
 			LogJson("{\"event\":\"stand_in\",\"invocation\":%llu,\"render\":[%u,%u],\"output\":[%u,%u],\"count\":%llu}",
 			        Ull(s->id), s->n.render.w, s->n.render.h, size.w, size.h, Ull(n + 1));

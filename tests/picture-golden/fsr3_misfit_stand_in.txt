@@ -53,7 +53,7 @@ title PPSA26344 02.002.000
   after the gate: 0 words
   control page:
     0a880: 02000000 c4700000 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 05000000 c4700000 021bc3bf 91b00fac 00000000 00000000 00000000 00000000
-    0a8c0: 00000092 00000000 00500000 00000000 3f2aaaab 3f2aaaab 39888889 39f2b9d6 000009ff 0000059f ........ ........ ........ ........ ........ ........
+    0a8c0: 00000092 00000000 00500000 00000000 3f2aaaab 3f2aaaab 39888889 39f2b9d6 000009ff 0000059f ........ ........ bec00000 3e800000 ........ ........
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 2, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight:; gates open for:

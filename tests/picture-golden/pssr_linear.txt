@@ -28,7 +28,7 @@ title PPSA38500 01.002.001, Pro mode
   after the gate: 0 words
   control page:
     20000: 02000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 05000000 c2400000 021bc3bf 90100fac 00000000 00000000 00000000 00000000
-    20040: 00000092 00000000 00500000 00000000 3f000000 3f000000 39cccccd 3a360b61 0000077f 00000437 ........ ........ ........ ........ ........ ........
+    20040: 00000092 00000000 00500000 00000000 3f000000 3f000000 39cccccd 3a360b61 0000077f 00000437 ........ ........ 3e000000 3ec00000 ........ ........
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
   frames waiting:; in flight:; gates open for:
@@ -50,7 +50,7 @@ title PPSA38500 01.002.001, Pro mode
   after the gate: 0 words
   control page:
     20080: 02000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 05000000 c2400000 021bc3bf 90100fac 00000000 00000000 00000000 00000000
-    200c0: 00000092 00000000 00500000 00000000 3f000000 3f000000 39cccccd 3a360b61 0000077f 00000437 ........ ........ ........ ........ ........ ........
+    200c0: 00000092 00000000 00500000 00000000 3f000000 3f000000 39cccccd 3a360b61 0000077f 00000437 ........ ........ be800000 bec00000 ........ ........
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
   frames waiting:; in flight:; gates open for:

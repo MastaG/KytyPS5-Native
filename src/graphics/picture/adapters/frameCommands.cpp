@@ -6,6 +6,7 @@
 
 #include "graphics/picture/adapters/motionInput.h"
 #include "graphics/picture/adapters/pssr/packetCheck.h"
+#include "graphics/picture/adapters/temporalChecks.h"
 
 namespace Picture::Adapters {
 namespace {
@@ -49,10 +50,24 @@ void EmitPackedColour(Gpu::Words& out, const FrameTables& at, const CapturedFram
 	Run(out, at, ProgramId::Pack, copy, pixel.pitch, {1, 1});
 }
 
-// As EmitPlainScale, times `factor` and with alpha 1.
-void ScaleExposed(Gpu::Words& out, const FrameTables& at, TableRef table, const Gpu::Texture& from, Size used, const Gpu::Texture& to, Size size, uint32_t s4,
-                  float factor) {
-	Gpu::WriteScale(at.page.Table(table), from, used, to, size);
+// What is stretched: the top left `used` of an image, and how far the picture is moved in it.
+struct Stretched {
+	const Gpu::Texture& image;
+	Size                used;
+	Gpu::Shift          shift;
+};
+// (a value that is no jitter would show another part of the scene: then as if there were none)
+Stretched SceneOf(const Gpu::Texture& scene, const Upscale::FrameNumbers& n) {
+	return {scene, n.render, JitterPlausible(n.jitter[0], n.jitter[1]) ? Gpu::Shift {n.jitter[0], n.jitter[1]} : Gpu::Shift {}};
+}
+// (`s4` only goes into the command, the program does not read it)
+void Scale(Gpu::Words& out, const FrameTables& at, TableRef table, const Stretched& from, const Gpu::Texture& to, Size size, uint32_t s4) {
+	Gpu::WriteScale(at.page.Table(table), from.image, from.used, from.shift, to, size);
+	Run(out, at, ProgramId::Scale4A0, table, s4, size);
+}
+// The same times `factor` and with alpha 1.
+void ScaleExposed(Gpu::Words& out, const FrameTables& at, TableRef table, const Stretched& from, const Gpu::Texture& to, Size size, uint32_t s4, float factor) {
+	Gpu::WriteScale(at.page.Table(table), from.image, from.used, from.shift, to, size);
 	at.page.Table(table)[26] = std::bit_cast<uint32_t>(factor);
 	Run(out, at, ProgramId::Scale4ExposedA1, table, s4, size);
 }
@@ -107,10 +122,9 @@ void EmitSceneCopy(Gpu::Words& out, const FrameTables& at, const CapturedFrame& 
 	Copy(out, at, glint_rank != 0 ? ProgramId::Despeckle4gs : ProgramId::Copy4Scale, table, s.res[kColor].t, s.res[kOutput].t, 0, s.n.render);
 }
 
-void EmitPlainScale(Gpu::Words& out, const FrameTables& at, TableRef table, const Gpu::Texture& from, Size used, const Gpu::Texture& output, Size size,
-                    uint32_t s4) {
-	Gpu::WriteScale(at.page.Table(table), from, used, output, size);
-	Run(out, at, ProgramId::Scale4A0, table, s4, size);
+void EmitPlainScale(Gpu::Words& out, const FrameTables& at, TableRef table, const Gpu::Texture& scene, const Upscale::FrameNumbers& n, const Gpu::Texture& output,
+                    Size size) {
+	Scale(out, at, table, SceneOf(scene, n), output, size, 0);
 }
 
 void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const UpscalerImages& from, OutputWay way, bool plain_if_failed) {
@@ -121,12 +135,13 @@ void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const 
 	const bool     stretch = way == OutputWay::Stretch || way == OutputWay::StretchTimesExposure;
 	const bool     exposed = way == OutputWay::TimesExposure || way == OutputWay::StretchTimesExposure;
 	const TableRef table   = at.Take(stretch || exposed ? 2 : 1);
+	const Stretched whole {picture, {plane.w, plane.h}, {}}; // (the upscaler has taken the jitter out)
 	Gpu::Words     work;
 	switch (way) {
 		case OutputWay::Copy: Copy(work, at, ProgramId::Copy4A0, table, picture, output, plane.pitch, size); break;
-		case OutputWay::Stretch: EmitPlainScale(work, at, table, picture, {plane.w, plane.h}, output, size, plane.pitch); break;
+		case OutputWay::Stretch: Scale(work, at, table, whole, output, size, plane.pitch); break;
 		case OutputWay::StretchTimesExposure:
-			ScaleExposed(work, at, table, picture, {plane.w, plane.h}, output, size, plane.pitch, s.n.output_scale);
+			ScaleExposed(work, at, table, whole, output, size, plane.pitch, s.n.output_scale);
 			break;
 		case OutputWay::TimesExposure:
 			at.page.Table(table)[16] = std::bit_cast<uint32_t>(s.n.output_scale);
@@ -141,7 +156,7 @@ void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const 
 	}
 	if (s.raster_history.present) { // (the game's TAA can take over at any frame. Its history is as large as its output, and not exposed)
 		if (stretch) {
-			ScaleExposed(work, at, at.Own(SetId::HistoryScale), picture, {plane.w, plane.h}, s.raster_history.t, size, plane.pitch, 1.0f);
+			ScaleExposed(work, at, at.Own(SetId::HistoryScale), whole, s.raster_history.t, size, plane.pitch, 1.0f);
 		} else {
 			Copy(work, at, ProgramId::Copy4A1, at.Take(), picture, s.raster_history.t, plane.pitch, size);
 		}
@@ -150,9 +165,9 @@ void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const 
 		Gpu::Words     plain;
 		const TableRef own = at.Own(SetId::Passthrough);
 		if (exposed) {
-			ScaleExposed(plain, at, own, s.res[kColor].t, s.n.render, output, size, plane.pitch, s.n.output_scale);
+			ScaleExposed(plain, at, own, SceneOf(s.res[kColor].t, s.n), output, size, plane.pitch, s.n.output_scale);
 		} else {
-			EmitPlainScale(plain, at, own, s.res[kColor].t, s.n.render, output, size, plane.pitch);
+			Scale(plain, at, own, SceneOf(s.res[kColor].t, s.n), output, size, plane.pitch);
 		}
 		*at.page.Table(at.Own(SetId::FailFlags)) = 1u;
 		Gpu::RunIf(out, at.page.TableVa(at.Own(SetId::FailFlags)), plain, at.compute_ring);

@@ -8,7 +8,8 @@
 // With EXPOSED defined (scale4_exposed_a1): times a factor and with alpha 1, which is what copy4_scale is for an image of the same size.
 // Table: +0x00 source T# (8 dw), +0x20 destination T#, +0x40 S# (bilinear, clamp to last texel),
 // +0x50 {sx, sy, 1/tw, 1/th} (f32: source texels per destination pixel, 1/the source image's own size),
-// +0x60 {ws - 1, hs - 1} (u32: the last texel of the source region), +0x68 the factor (f32, EXPOSED alone).
+// +0x60 {ws - 1, hs - 1} (u32: the last texel of the source region), +0x68 the factor (f32, EXPOSED alone),
+// +0x70 {jx, jy} (f32: how far the camera's jitter moved the picture in the source, texels, right and down; 0: a resolved one).
 // wave64, one 64-lane group per 8x8 destination tile, 1-D local id in v0.
 // user SGPRs: s[0:1] table, s2 destination width, s3 destination height, s4 unused; s5 TGID_X, s6 TGID_Y.
   s_load_dwordx8 s[8:15], s[0:1], 0x0
@@ -16,6 +17,7 @@
   s_load_dwordx4 s[24:27], s[0:1], 0x40
   s_load_dwordx4 s[28:31], s[0:1], 0x50
   s_load_dwordx2 s[32:33], s[0:1], 0x60
+  s_load_dwordx2 s[42:43], s[0:1], 0x70
 .ifdef EXPOSED
   s_load_dword s34, s[0:1], 0x68
 .endif
@@ -38,6 +40,8 @@
   v_add_f32 v4, 0.5, v4
   v_mul_f32 v3, s28, v3
   v_mul_f32 v4, s29, v4
+  v_add_f32 v3, s42, v3                   // where the jitter has moved it to
+  v_add_f32 v4, s43, v4
   v_add_f32 v5, -0.5, v3
   v_add_f32 v6, -0.5, v4
   v_floor_f32 v5, v5                      // i1x

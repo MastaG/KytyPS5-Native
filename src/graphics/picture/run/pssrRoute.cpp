@@ -149,7 +149,8 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 	if (plain) {
 		const auto        colour = Pssr::Tex(p.r.input), output = Pssr::Tex(p.r.output);
 		const FrameTables at {page_.Page(), 0, place.compute_ring};
-		EmitPlainScale(out->before, at, *plain, colour, {p.r.width, p.r.height}, output, Gpu::SizeOf(output));
+		const Size        size = Gpu::SizeOf(output);
+		EmitPlainScale(out->before, at, *plain, colour, {.jitter = {p.r.jitter[0], p.r.jitter[1]}, .render = {p.r.width, p.r.height}, .output = size}, output, size);
 	}
 	const Outcome outcome = reason == Reason::None ? Outcome::Upscaled : plain ? Outcome::Plain : Outcome::None;
 	packets_.Done(p, outcome, reason, mode, MonoSec());
