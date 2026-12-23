@@ -193,6 +193,8 @@ void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, cons
 	const bool packet = s->stage == kPssrStage;
 	// (after its guides were written: frame generation has missed nothing)
 	if (!packet && s->stage != kLastPassStage && missed_.Taken(s->n.render, s->n.output)) s->n.reset = 1;
+	std::erase(withdrawn_, s->id);
+	if (std::exchange(history_ends_, false)) s->n.reset = 1;
 	idle_.Taken();
 	choices_.OutputIs({s->dims[kOutput][0], s->dims[kOutput][1]});
 	const InputPlan plan = InputsOf(*s);
@@ -346,8 +348,9 @@ Composite::Copies Frames::EarlyCopies(const Frame& s, const FrameTables& at, Bou
 }
 // At the TAA. The game's later passes work at the render size, so nothing is upscaled here: the TAA's place is taken by a copy of the scene
 // with its exposure, or the TAA stays when a later pass needs what it writes.
-bool Frames::HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring, Boundary* out) {
-	const Frame& s = *taa;
+bool Frames::HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring, Boundary* out, WrittenNow written) {
+	const Frame&         s = *taa;
+	const LastPassChange change(*this, written);
 	// (the strict rules want exact copies, made in the order of the graphics ring, where the last pass is)
 	const bool  strict = title_.ExactInputs() != nullptr;
 	WriterFacts f;
@@ -372,21 +375,23 @@ bool Frames::HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring
 }
 
 // The frame that waits for this packet and shader.
-Frames::FramePtr Frames::Claim(uint64_t packet, uint64_t shader) {
+Frames::FramePtr Frames::Claim(uint64_t packet, uint64_t shader, WrittenNow written) {
 	const auto it = std::find_if(pending_.begin(), pending_.end(), [&](const auto& s) { return s->packet == packet && s->shader == shader; });
 	if (it == pending_.end()) return nullptr;
 	auto s = *it;
 	pending_.erase(it);
+	s->again = false;
+	if (written) written->frames.push_back({.id = s->for_last_pass ? 0 : s->id, .before = std::make_shared<Frame>(*s)});
 	if (s->job_packets[0] != 0) calls_.fetch_add(1, std::memory_order_release);
 	return s;
 }
-bool Frames::Take(uint64_t packet, uint64_t shader, bool compute_ring, bool reader, Boundary* out) {
+bool Frames::Take(uint64_t packet, uint64_t shader, bool compute_ring, bool reader, Boundary* out, WrittenNow written) {
 	if (!choices_.Offered()) return false;
 	const QuietLock lock(mutex_);
-	const auto      s = Claim(packet, shader);
+	const auto      s = Claim(packet, shader, written);
 	if (s == nullptr) return false;
 	emulator_.picture_made(*s);
-	if (s->for_last_pass) return HandOver(s, compute_ring, out);
+	if (s->for_last_pass) return HandOver(s, compute_ring, out, written);
 	return Insert(s, compute_ring, reader, out);
 }
 
@@ -395,7 +400,7 @@ uint64_t Frames::StallStampAt(uint64_t id, unsigned which) const {
 	return page_.Page().Va() + Gpu::Get(Gpu::SetId::Stamps).at + (id % kSlots) * 16u + which * 8u;
 }
 
-bool Frames::SkipDispatch(uint64_t packet) {
+bool Frames::SkipDispatch(uint64_t packet, WrittenNow written) {
 	if (!DropsPasses() && !upscaler_.GameMemory().Away()) return false;
 	const QuietLock lock(mutex_);
 	const auto drops = [](Frame& s) { return s.passes_dropped = true; };
@@ -410,15 +415,16 @@ bool Frames::SkipDispatch(uint64_t packet) {
 		if (!s->for_upscaler) Decide(*s); // (asks for the memory when the game's upscaler is wanted again)
 		return drops(*s);               // no pass of it may run without
 	}
-	return IsStray(packet) && upscaler_.GameMemory().Away();
+	return IsStray(packet, written) && upscaler_.GameMemory().Away();
 }
 
-bool Frames::TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out) {
-	return Take(packet, shader, compute_ring, title_.Profile().TaaIsDraw(), out);
+bool Frames::TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out, WrittenNow written) {
+	return Take(packet, shader, compute_ring, title_.Profile().TaaIsDraw(), out, written);
 }
 
 // A TAA that is a draw: replaced at the draw itself, once the pass that reads its result has shown how it reads it.
-bool Frames::TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, uint64_t output, uint64_t history, Size size, Boundary* out) {
+bool Frames::TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, uint64_t output, uint64_t history, Size size, Boundary* out,
+                                WrittenNow written) {
 	const auto run = upscaler_.Session().Now(); // (a stop is no reason to refuse: frame generation still gets this frame's guides)
 	if (!IsDrawnTaa(ps) || !choices_.Upscales() || !title_.Verified() || !Upscale::IsUp(run) || run.failed != Upscale::FailedAt::None || (have & 0xffffu) != 0xffffu) {
 		return false;
@@ -428,8 +434,8 @@ bool Frames::TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud
 	if (!shown) return false;
 	uint32_t reader_ud[16] {};
 	std::memcpy(reader_ud, shown->result.fields, sizeof(shown->result.fields));
-	TaaDispatch({.packet = packet, .shader = shown->reader, .ud = reader_ud, .have = 0xffu, .compute_ring = false});
-	if (!Take(packet, shown->reader, false, false, out)) return false;
+	TaaDispatch({.packet = packet, .shader = shown->reader, .ud = reader_ud, .have = 0xffu, .compute_ring = false}, written);
+	if (!Take(packet, shown->reader, false, false, out, written)) return false;
 	out->skip_dispatch = out->gate != 0; // (only the upscaler replaces a draw: without a gate the draw runs, over what was put before it)
 	if (out->skip_dispatch && told_.replaced_draws.fetch_add(1) % 600 == 0) {
 		LogJson("{\"event\":\"raster_taa_replaced\",\"invocation\":%llu}", Ull(out->id));

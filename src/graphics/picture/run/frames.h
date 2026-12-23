@@ -1,6 +1,7 @@
 // The game's frames into commands: a pass or a packet that asks for upscaling is found and read, it is decided who writes the picture, and the work is put
-// into the game's commands. One class in six files, one for each way a game asks: frames.cpp (claim, decide, insert), fsr3Capture.cpp, taaRoute.cpp,
-// pssrRoute.cpp, compositeRoute.cpp (the last pass), and scanHooks.cpp for command buffers that run as the game wrote them.
+// into the game's commands. One class in seven files, one for each way a game asks: frames.cpp (claim, decide, insert), fsr3Capture.cpp, taaRoute.cpp,
+// pssrRoute.cpp, compositeRoute.cpp (the last pass), scanHooks.cpp for command buffers that run as the game wrote them, and takeBack.cpp for translations that
+// are thrown away.
 //
 // The frames' lock, mutex_, guards the frames that wait, their numbers, and the adapters without a lock of their own (Handover, RenderSizeFollower,
 // OutputSlots, Fsr3Images, Misfits, GuideCopy, a frame's tables). RECORD has it for each boundary, from the question whether the upscaler takes the frame
@@ -59,6 +60,7 @@
 #include "graphics/picture/run/ownPage.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/run/upscaler.h"
+#include "graphics/picture/run/written.h"
 #include "graphics/picture/titles/drsWatch.h"
 #include "graphics/picture/titles/resolutionTable.h"
 
@@ -76,16 +78,20 @@ public:
 	void Prepare();
 
 	// ---- RECORD: work goes into the game's commands ----
-	// Each says true when `out` holds some. What the arguments are is said in record.h.
-	bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out);
-	bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, uint64_t output, uint64_t history, Size size, Boundary* out);
-	bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, Boundary* out, uint64_t* replacement_ud);
-	bool TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, const Adapters::Pssr::Place& place, Boundary* out);
-	bool SkipDispatch(uint64_t packet);
+	// Each says true when `out` holds some. What the arguments are is said in record.h. `written`: where it notes what it has done, for TakeBack.
+	bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out, WrittenNow written);
+	bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, uint64_t output, uint64_t history, Size size, Boundary* out,
+	                        WrittenNow written);
+	bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, Boundary* out, uint64_t* replacement_ud, WrittenNow written);
+	bool TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, const Adapters::Pssr::Place& place, Boundary* out, WrittenNow written);
+	bool SkipDispatch(uint64_t packet, WrittenNow written);
+	// takeBack.cpp: these commands never go to the GPU; and the buffer they were of is through.
+	void TakeBack(Written& written);
+	void BufferEnds();
 
 	// ---- RECORD: what is only looked at ----
 	[[nodiscard]] bool TaaWanted() const { return title_.Profile().taa && !title_.PssrSession(); } // (the PSSR packets are the route: no TAA work is armed)
-	void               TaaDispatch(const Adapters::Taa::Pass& pass);
+	void               TaaDispatch(const Adapters::Taa::Pass& pass, WrittenNow written);
 	void               TaaIndirect(uint64_t shader, bool compute_ring);
 	bool               IsDrawnTaa(uint64_t shader);  // a TAA that is a draw
 	bool               ReadsDrawnTaa(uint64_t shader); // the pass that reads its result
@@ -159,13 +165,13 @@ private:
 	void                               InsertTestMode(const FramePtr& s, Control::Mode mode, Adapters::FrameTables& at, Boundary* out);
 	bool                               Insert(const FramePtr& s, bool compute_ring, bool reader, Boundary* out);
 	void                               Queue(FramePtr s);
-	FramePtr                           Claim(uint64_t packet, uint64_t shader);
-	bool                               Take(uint64_t packet, uint64_t shader, bool compute_ring, bool reader, Boundary* out);
+	FramePtr                           Claim(uint64_t packet, uint64_t shader, WrittenNow written);
+	bool                               Take(uint64_t packet, uint64_t shader, bool compute_ring, bool reader, Boundary* out, WrittenNow written);
 	void                               FollowRenderSize(Size render, bool whole);
 	bool                               OtherLastPass();
 	bool                               LastPassCanTake(const Frame& s);
 	Adapters::Composite::Copies        EarlyCopies(const Frame& s, const Adapters::FrameTables& at, Boundary* out);
-	bool                               HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring, Boundary* out);
+	bool                               HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring, Boundary* out, WrittenNow written);
 	[[nodiscard]] bool                 InputUnusable(); // no frame of this game's, or of this scene's, can be read
 	[[nodiscard]] bool                 UpscalerAhead(); // its start is ahead or under way: frame generation waits
 	// fsr3Capture.cpp
@@ -180,15 +186,15 @@ private:
 	std::string Differs(const ReadJob& job, Frame& s) const;
 	void        TakeRefusedJob(const ReadJob& job, Frame& s);
 	void        NoteStray(uint64_t packet);
-	bool        IsStray(uint64_t packet); // it is, and is taken from the list
+	bool        IsStray(uint64_t packet, WrittenNow written); // it is, and is taken from the list
 	// taaRoute.cpp
 	Adapters::Taa::Adapter&      Taa();
 	Adapters::Taa::KeepTaa&      KeepTaa();
 	void                         FirstTaaRun();
 	Adapters::Taa::Adapter::Route TaaRoute() const;
-	void                         TakeRun(const Adapters::Taa::Run& run, Frame s);
+	void                         TakeRun(const Adapters::Taa::Run& run, Frame s, WrittenNow written);
 	void                         TakeConverted(const Adapters::Taa::Pass& pass, const Adapters::Resource& image);
-	void                         NoteRun(Size render, bool captured);
+	void                         NoteRun(Size render, bool captured, WrittenNow written);
 	// pssrRoute.cpp
 	bool                         LiveFovWanted();
 	Adapters::Pssr::Reason       PacketsClosed(uint32_t render_h) const;
@@ -196,7 +202,21 @@ private:
 	// compositeRoute.cpp
 	void     NoteLastPass(Adapters::Composite::LastPass pass);
 	void     NoteStrictFrame(const Frame& s) const;
-	bool     TakeLastPass(const Adapters::Taa::Pass& draw, Adapters::Composite::LastPass pass, Boundary* out, uint64_t* replacement_ud);
+	bool     TakeLastPass(const Adapters::Taa::Pass& draw, Adapters::Composite::LastPass pass, Boundary* out, uint64_t* replacement_ud, WrittenNow written);
+	// takeBack.cpp
+	class LastPassChange {
+	public:
+		LastPassChange(Frames& frames, WrittenNow written);
+		~LastPassChange();
+		LastPassChange(const LastPassChange&)            = delete;
+		LastPassChange& operator=(const LastPassChange&) = delete;
+
+	private:
+		Frames&          frames_;
+		const WrittenNow written_;
+	};
+	bool CapturedBefore(uint64_t packet, WrittenNow written);
+	void TakeBack(Written::Taken& taken);
 
 	Title&                      title_;
 	Choices&                    choices_;
@@ -216,13 +236,13 @@ private:
 	Adapters::Misfits                       misfits_; // the frames the running upscaler could not take
 	Adapters::MissedFrames                  missed_;  // those that it did not get, whoever wanted that
 	IdleTime                                idle_;
+	bool                                    history_ends_ = false; // frames that the upscaler was to get were thrown away for good
+	std::vector<uint64_t>                   withdrawn_;            // or may be: until the buffer is through
+	std::atomic<bool>                       taken_back_ {false};   // something waits for another translation of its buffer
 
 	std::mutex                   mutex_;
 	std::map<uint64_t, Frame>    building_; // a game's FSR 3 whose jobs come one by one, by its description
 	std::deque<FramePtr>         pending_;  // until the pass comes that their work goes before
-	struct Stray {
-		uint64_t packet = 0, frame = 0; // the last frame when it was seen
-	};
 	std::deque<Stray>            strays_;   // jobs of the game's FSR 3 that belong to no frame: they too must not run without its memory
 	Adapters::Pssr::OutputSlots  packet_outputs_;
 	uint64_t                     sequence_ = 0;          // the last frame's id
@@ -248,7 +268,7 @@ private:
 	uint32_t               logged_jobs_ = 0; // under mutex_: KYTY_NATIVE_UPSCALER_FSR3_RESOURCES, a bit a pass
 
 	struct Told { // log lines that could come with every frame
-		FirstFew              filter {1}, render_size {3}, early_copies {2}, glints {1}, variant {2}, last_pass {3}, no_stand_in {1};
+		FirstFew              filter {1}, render_size {3}, early_copies {2}, glints {1}, variant {2}, last_pass {3}, no_stand_in {1}, taken_back {8};
 		std::atomic<uint64_t> stand_ins {0};
 		std::atomic<unsigned> replaced_draws {0}, guides_alone {0};
 	};

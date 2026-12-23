@@ -54,6 +54,8 @@ public:
 	void Emit(Adapters::CapturedFrame& frame, uint32_t slot, unsigned& table, bool compute_ring, Gpu::Words& out);
 	void PacketFlags(uint32_t flags) { packet_flags_.store(flags, std::memory_order_relaxed); } // of the last packet meant for the upscaler
 
+	void Withdraw(int set, uint64_t frame); // those commands never went to the GPU
+
 	// ---- The frame worker ----
 	void Complete(int set, bool reached); // the copies are in memory; or they were given up
 

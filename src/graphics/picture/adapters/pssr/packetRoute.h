@@ -70,14 +70,27 @@ public:
 	Step Follow(const Arrival& packet, double now) const;
 	void HandedOver(const Step& step); // the upscaler has got it: the next one follows it
 
-	// What became of the packet: counted, told to the menu, and logged now and then.
-	void Done(const Arrival& packet, Outcome outcome, Reason reason, Mode mode, double now);
-
 	struct Status {
 		int64_t     plain_since_ms = 0; // plain scaling has written every frame since then; 0: the last was upscaled
 		const char* plain_reason   = nullptr;
 		int64_t     unwritten_ms   = -1; // for how long nothing has written the output; -1: no packet has come yet
 	};
+	// All of it that a packet changes: commands that are thrown away are written once more from where they began (run/written.h).
+	struct State {
+		uint64_t seen = 0, plain = 0, unwritten = 0;
+		int      upscaled = 0;
+		History  last;
+		uint32_t generation     = 0;
+		bool     projection_new = false;
+		Status   status;
+		int64_t  unwritten_since_ms = 0;
+	};
+	State All() const;
+	void  PutBack(const State& state);
+
+	// What became of the packet: counted, told to the menu, and logged now and then.
+	void Done(const Arrival& packet, Outcome outcome, Reason reason, Mode mode, double now);
+
 	Status Now() const;
 	// Packets handed to the upscaler: at the same time the count of the game's real frames.
 	const std::atomic<int>& Upscaled() const { return upscaled_; }

@@ -32,11 +32,13 @@
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/framegen/generators.h"
 #include "graphics/picture/framegen/stageState.h"
+#include "graphics/picture/gpu/controlLayout.h"
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/ledger/missingGuides.h"
 #include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/gameRun.h"
+#include "graphics/picture/run/written.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/upscalers.h"
@@ -471,6 +473,10 @@ void Owes(Run::GameRun& run, uint64_t id) {
 	Adapters::SetExtents(*s);
 	FlightOf(run.frames).Owe(s);
 }
+bool Opens(Run::GameRun& run, uint64_t id) { // its gate, looked at as the translator does
+	auto& word = const_cast<uint32_t&>(FlightOf(run.frames).Worker().GateWords()[id % Gpu::kSlots]);
+	return Soon([&] { return std::atomic_ref<uint32_t>(word).load(std::memory_order_acquire) == id; });
+}
 } // namespace
 
 // The GPU never gets to a frame that a pass in place asked for: the upscaler does not see it, so the next one begins a new history, and only that.
@@ -481,13 +487,41 @@ PICTURE_TEST(RunBeginsAHistoryBehindAFrameNeverReached) {
 	for (const auto& [id, reached, reset]: {std::tuple {1ull, true, 1}, {2ull, true, 0}, {3ull, false, 0}, {4ull, true, 1}, {5ull, true, 0}}) {
 		Owes(run, id);
 		run.frames.InputsPassed(id, reached);
-		CHECK(Soon([&] { return FlightOf(run.frames).Worker().GateWords()[id] == id; }));
+		CHECK(Opens(run, id));
 		const auto last = FakeBoard::g_server.Frames().back();
 		CHECK(reached ? last.id == id && static_cast<int>(last.reset) == reset : last.id == id - 1);
 	}
 	run.upscaler.AskStop();
 	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }) && FakeBoard::g_images == 6); // (frame 3 may still write them: they stay)
 	FakeBoard::g_images = 0;
+}
+
+// RECORD throws every third frame away while the worker has it recorded ahead, and owes it again under its number: each gate opens once, and a stop waits for nobody.
+PICTURE_TEST(RunTakesFramesBack) {
+	auto& run = NewRun({{"KYTY_HLX_PRERECORD", "1"}});
+	Starts(run);
+	CHECK(Soon([&] { return run.upscaler.Session().Running(); }));
+	for (uint64_t id = 1; id <= 60; id++) {
+		std::shared_ptr<Run::Written> written;
+		Owes(run, id);
+		if (id % 3 == 0) {
+			Run::WrittenNow(&written)->frames.push_back({.id = id, .before = nullptr});
+			if (id % 2 == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1)); // (now before the worker looks at it, now behind)
+			run.frames.TakeBack(*written);
+			CHECK(run.frames.StageFacts().upscaler_ahead == false && FlightOf(run.frames).Worker().Find(id) == nullptr);
+			Owes(run, id);
+		}
+		run.frames.BufferEnds();
+		run.frames.InputsPassed(id, true);
+		CHECK(Opens(run, id));
+		CHECK(FakeBoard::g_server.Frames().back().id == id);
+	}
+	Owes(run, 61);
+	std::shared_ptr<Run::Written> last;
+	Run::WrittenNow(&last)->frames.push_back({.id = 61, .before = nullptr});
+	run.frames.TakeBack(*last);
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }) && FakeBoard::g_images == 0); // (not the 30 s of a lost end mark)
 }
 
 // The upscaler's server is up and the game goes on without giving it a frame: the player does not read that it runs, nor what it costs.
@@ -622,6 +656,7 @@ PICTURE_TEST(RunAllThreads) {
 	auto&                    run  = NewRun({});
 	const auto               ends = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
 	std::vector<std::thread> threads;
+	const uint32_t           out_of_nowhere[16] {}; // (user data)
 	const auto               often = [&](const std::function<void(unsigned)>& f) {
         threads.emplace_back([&, f] {
             for (unsigned n = 1; std::chrono::steady_clock::now() < ends; n++) f(n);
@@ -641,9 +676,13 @@ PICTURE_TEST(RunAllThreads) {
 	}
 	often([&](unsigned n) { // RECORD
 		run.choices.RenderAt(static_cast<int>(10 + n % 3));
-		Run::Boundary out;
-		(void)run.frames.TakeBoundary(n, 0x1000, n % 2 == 0, &out);
-		(void)run.frames.SkipDispatch(n);
+		Run::Boundary                 out;
+		std::shared_ptr<Run::Written> written; // one translation, which is thrown away every other time
+		(void)run.frames.TakeBoundary(n, 0x1000, n % 2 == 0, &out, Run::WrittenNow(&written));
+		run.frames.TaaDispatch({.packet = n, .shader = 0x1000, .ud = out_of_nowhere, .have = 0xffff, .compute_ring = false}, Run::WrittenNow(&written));
+		if (written && n % 2 == 0) run.frames.TakeBack(*written);
+		run.frames.BufferEnds();
+		(void)run.frames.SkipDispatch(n, Run::WrittenNow(&written));
 		(void)run.frames.Hooks();
 		(void)run.frames.StageFacts();
 	});

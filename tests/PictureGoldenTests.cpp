@@ -1700,6 +1700,101 @@ void PssrOpensLater() {
 	g.Play(2, "the helper's picture is stretched to the game's output");
 }
 
+// ---- A buffer that is translated a second time, or not at all ----
+// The translator throws the first translation away: the second meets the game's frames as the first did, writes the same, and nothing of the first is owed.
+template <class F>
+void Thrown(uint64_t n, F translate) {
+	Step(FrameName(n, "translated, and the translation is refused"), [&] {
+		NU::Translation t;
+		Unrecorded(translate);
+	});
+}
+template <class F>
+void Accepted(uint64_t n, const char* what, F translate) {
+	Step(FrameName(n, what), [&] {
+		NU::Translation t;
+		translate();
+		t.Translated();
+		t.Accept();
+	});
+	Step("the buffer is through", [] { NU::BufferEnds(); });
+}
+template <class F>
+void Dropped(uint64_t n, F translate) {
+	Thrown(n, translate);
+	Step("the buffer is through: Kyty's command processor runs it", [] { NU::BufferEnds(); });
+}
+void AgainFsr3() {
+	Fsr3Game   g;
+	uint64_t   n     = 60;
+	const auto frame = [&] { g.Translate(n); };
+	const auto next  = [&] {
+		NextFrame();
+		g.Record(++n);
+	};
+	g.Start(508);
+	next(), Thrown(n, frame), Accepted(n, "once more", frame);
+	next(), Dropped(n, frame);
+	next(), Accepted(n, "the upscaler has missed one", frame);
+	next(), Accepted(n, "the next one", frame);
+	g.passes           = {0, 4, 5, 7, 8}; // sharpening, which is not in the profile, while the game's FSR 3 has no memory: its last pass is dropped both times
+	const auto refused = [&] { g.Translate(n), g.Skips(n, 4); };
+	next(), Thrown(n, refused), Accepted(n, "refused itself, once more", refused);
+}
+void AgainTaa() {
+	TaaPass    t(2560, 1440, 3840, 2160);
+	uint64_t   n     = 60;
+	const auto frame = [&] { t.Dispatch(n); };
+	const auto next  = [&] { NextFrame(), n++; };
+	t.Start();
+	next(), Accepted(n, "upscaled", frame);
+	next(), Thrown(n, frame);
+	Advance(2); // (the time of its first run counts, and its jitter)
+	Accepted(n, "once more", frame);
+	next(), Dropped(n, frame);
+	next(), Accepted(n, "the upscaler has missed one", frame);
+}
+void AgainComposite() {
+	CompositeGame g;
+	uint64_t      n     = 60;
+	const auto    taa   = [&] { g.taa.Dispatch(n); };
+	const auto    pass  = [&] {
+		g.draw.Draw(n);
+		(void)NU::RefDoneAddr(n, false); // (as the translator does behind the draw)
+	};
+	const auto waits = [] {
+		Step("whom a stop would wait for", [] { Line("  the last pass of frame %u", NU::g_run.upscaler.LatestUse(Picture::Upscale::Reader::Graphics)); });
+	};
+	const auto    both  = [&] { taa(), pass(); };
+	const auto    next  = [&] { NextFrame(), n++; };
+	g.Start();
+	Unrecorded([&] { next(), both(); });
+	Starts(); // (the guide buffer)
+	next(), Accepted(n, "upscaled", both);
+	next(), Thrown(n, both), waits();
+	Advance(2);
+	Accepted(n, "once more, TAA and last pass", both), waits();
+	next(), Accepted(n, "the TAA in a buffer of its own", taa);
+	Thrown(n, pass);
+	Accepted(n, "the last pass once more", pass);
+	next(), Accepted(n, "the TAA", taa);
+	Dropped(n, pass);
+	next(), Accepted(n, "the upscaler has missed one", both);
+}
+void AgainPssr() {
+	PssrGame   g;
+	uint64_t   n     = 1;
+	const auto frame = [&] { g.Send(n); };
+	const auto next  = [&] { NextFrame(), n++; };
+	g.Start();
+	next(), Accepted(n, "upscaled", frame);
+	next(), Thrown(n, frame), Accepted(n, "once more", frame);
+	next(), Dropped(n, frame);
+	next(), Accepted(n, "the upscaler has missed one", frame);
+	Choose("the game's own upscaler", UpscalerKind::Game);
+	next(), Thrown(n, frame), Accepted(n, "plain scaling, once more", frame);
+}
+
 // ---- A stop waits for the frames that use the helper's images ----
 void WorkerLooks(const char* when) {
 	Step(std::string("the worker looks: ") + when, [] {
@@ -1894,6 +1989,10 @@ const std::vector<Case>& Cases() {
 		    {"framegen_unusable", "frames that cannot be read", own_fsr3, With(o, With(chosen, guides)), FramegenUnusable},
 		    {"framegen_need", "what frame generation asks for", table, With(t, With(guides, {"KYTY_FRAMEGEN_WORKING_HEIGHT=1080"})), FramegenNeed},
 
+		    {"again_fsr3", "a refused translation with the game's FSR 3", own_fsr3, With(o, With(chosen, guides)), AgainFsr3},
+		    {"again_taa", "the same with a TAA in place", roots, With(r, fsr3), AgainTaa},
+		    {"again_composite", "the same with the upscaler at the last pass", table, With(planned, With(fsr3, With(guides, {"KYTY_HLX_DEFER_FREE=1"}))), AgainComposite},
+		    {"again_pssr", "the same with PSSR's packets", table, With(packets, fsr3), AgainPssr, true},
 		    {"stop_frame", "a stop waits for a frame in flight", own_fsr3, With(o, chosen), StopWaitsForFrame},
 		    {"stop_reader", "a stop waits until the output has been read", table, With(packets, fsr3), StopWaitsForReader, true},
 		    {"stop_early_copies", "a stop waits for copies without a gate", table, With(planned, fsr3), StopWaitsForEarlyCopies},

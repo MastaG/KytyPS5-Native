@@ -63,6 +63,7 @@ InFlight::InFlight(const Title& title, const Choices& choices, Upscaler& upscale
                .way                = [this] { return WayOfFrame(); },
                .complete           = [this](Upscale::FrameNumbers& n) { Complete(n); },
                .inputs_done        = [this](const Upscale::OwedFrame& f, bool reached) { InputsDone(f, reached); },
+               .withdrawn          = [this](const Upscale::OwedFrame& f) { Withdrawn(f); },
                .served             = [this](const Upscale::OwedFrame& f, const Upscale::FrameAnswer& a) { Served(f, a); },
                .wake_held          = emulator.wake_held,
                .writer_fence       = Gpu::WriterFence,
@@ -123,6 +124,10 @@ void InFlight::InputsDone(const Upscale::OwedFrame& f, bool reached) {
 	if (s.id <= 2) LogResources(s);
 	dumps_.Some(s);
 	if (noted) LogFrame(s, f.numbers.reset);
+}
+
+void InFlight::Withdrawn(const Upscale::OwedFrame& f) {
+	if (f.numbers.reset != 0 && Captured(f).n.reset == 0) upscaler_.BeginHistory(); // (Complete has given it the new history: the next one gets it)
 }
 
 // From the GPU's two clock stamps, how long frames stood at their gates. The frame 8 back has long resumed.

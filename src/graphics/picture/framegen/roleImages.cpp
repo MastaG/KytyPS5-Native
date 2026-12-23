@@ -143,6 +143,13 @@ void HudPictures::End(int index, uint64_t frame, Size size) {
 	places_[static_cast<size_t>(index)] = {frame, size};
 	last_                               = frame;
 }
+void HudPictures::Withdraw(uint64_t frame) {
+	std::lock_guard lock(mutex_);
+	for (Place& p: places_) {
+		if (p.frame == frame) p.frame = 0;
+	}
+	if (last_ == frame) last_ = 0;
+}
 void HudPictures::Forget() {
 	std::lock_guard lock(mutex_);
 	places_ = {};

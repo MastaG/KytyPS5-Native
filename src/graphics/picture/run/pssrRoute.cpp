@@ -107,11 +107,12 @@ void Frames::Prepare() {
 	title_.ReadCalibration();
 }
 
-bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, const Pssr::Place& place, Boundary* out) {
+bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, const Pssr::Place& place, Boundary* out, WrittenNow written) {
 	using Pssr::Outcome;
 	using Pssr::Reason;
 	const Pssr::Mode mode = title_.PssrMode();
 	Pssr::Arrival    p    = Pssr::Read(body, count, place, emulator_.pssr_session());
+	if (written && !written->packets) written->packets = packets_.All();
 	packets_.Count(p);
 	if (mode == Pssr::Mode::Off) {
 		if (p.number == 1) {
@@ -136,6 +137,7 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 				reason = Reason::Busy;
 			} else {
 				sequence_ = id;
+				if (written) written->frames.push_back({.id = id, .before = nullptr});
 				reason    = Pssr::UpscalerContract(p.r, p.e, p.verdict) ? UpscalePacket(p, packet, id, out) : Reason::Contract;
 				if (reason != Reason::None) {
 					*out           = Boundary {};

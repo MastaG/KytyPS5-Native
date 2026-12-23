@@ -226,11 +226,12 @@ void Frames::NoteStray(uint64_t packet) {
 	if (strays_.size() >= 32) strays_.pop_front();
 	strays_.push_back({packet, sequence_});
 }
-bool Frames::IsStray(uint64_t packet) {
+bool Frames::IsStray(uint64_t packet, WrittenNow written) {
 	// (the game writes its commands to the same places again: one that never came is not mistaken for another packet there)
 	std::erase_if(strays_, [this](const Stray& s) { return sequence_ - s.frame > 8; });
 	const auto it = std::find_if(strays_.begin(), strays_.end(), [&](const Stray& s) { return s.packet == packet; });
 	if (it == strays_.end()) return false;
+	if (written) written->strays.push_back(*it);
 	strays_.erase(it);
 	return true;
 }

@@ -105,6 +105,23 @@ void PacketRoute::HandedOver(const Step& step) {
 	generation_ = step.generation;
 }
 
+PacketRoute::State PacketRoute::All() const {
+	std::lock_guard lock(mutex_);
+	return {seen_.load(), plain_.load(), unwritten_.load(), upscaled_.load(), last_, generation_, projection_new_, status_, unwritten_since_ms_};
+}
+void PacketRoute::PutBack(const State& state) {
+	std::lock_guard lock(mutex_);
+	seen_               = state.seen;
+	plain_              = state.plain;
+	unwritten_          = state.unwritten;
+	upscaled_           = state.upscaled;
+	last_               = state.last;
+	generation_         = state.generation;
+	projection_new_     = projection_new_ || state.projection_new;
+	status_             = state.status;
+	unwritten_since_ms_ = state.unwritten_since_ms;
+}
+
 void PacketRoute::Done(const Arrival& packet, Outcome outcome, Reason reason, Mode mode, double now) {
 	if (outcome != Outcome::None && written_ != nullptr) written_(packet.r.output);
 	std::unique_lock lock(mutex_);

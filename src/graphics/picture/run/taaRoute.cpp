@@ -110,18 +110,20 @@ Taa::Adapter::Route Frames::TaaRoute() const {
 	return {.exact          = choices_.Upscales() && !title_.Calibrating() ? exact : nullptr,
 	        .creation_flags = upscaler_.Flags()};
 }
-void Frames::TakeRun(const Taa::Run& run, Frame s) {
+void Frames::TakeRun(const Taa::Run& run, Frame s, WrittenNow written) {
 	const QuietLock lock(mutex_);
 	// (with the upscaler only the frames it takes count: the shader can also run for another image)
 	if (!choices_.Upscales()) choices_.OutputIs(s.n.output);
 	// For the last pass a frame is counted there; its TAA run is no frame of its own to frame generation. While the TAA is measured it is one:
 	// frame generation's guides and every gate go by the ids of one count, which must never fall back.
 	s.for_last_pass = choices_.UpscalesAtLastPass() && !title_.Calibrating();
+	s.run_packet    = run.packet;
 	s.id            = s.for_last_pass ? ++deferred_sequence_ : ++sequence_;
 	if (title_.Calibrating()) title_.Calibration().AtDispatch(s.id, run.ud.registers.data(), run.ud.have, s.n.render); // (the id its guide set gets)
 	title_.Complete(s);
 	Taa().Taken(run, s);
 	auto frame = std::make_shared<Frame>(std::move(s));
+	if (written) written->runs.push_back(frame);
 	if (title_.Profile().taa && title_.Profile().taa->converter) {
 		consumer_taa_ = std::move(frame);
 		return;
@@ -139,11 +141,14 @@ void Frames::TakeConverted(const Taa::Pass& pass, const Resource& image) {
 }
 // A run of the TAA, whatever becomes of it: only HandOver gives the last pass something new. A run whose size cannot be read counts as the
 // scene's: at worst one frame shows the scene as the game has it, where another frame's motion would smear it.
-void Frames::NoteRun(Size render, bool captured) {
+void Frames::NoteRun(Size render, bool captured, WrittenNow written) {
 	const bool      of_scene = render == Size {} || render == Titles::LevelSize(choices_.Now().level);
 	const QuietLock lock(mutex_);
-	handover_.NextRun(of_scene);
-	if (of_scene) other_pass_.NextFrame();
+	{
+		const LastPassChange change(*this, written);
+		handover_.NextRun(of_scene);
+		if (of_scene) other_pass_.NextFrame();
+	}
 	if (!captured && !choices_.UpscalesAtLastPass()) NoteMissed(render, {}); // (else Insert sees what becomes of it)
 }
 
@@ -161,7 +166,7 @@ void Frames::TaaDraw(uint64_t shader, const uint32_t* ud, uint32_t have, uint64_
 	if (output != 0 && IsDrawnTaa(shader)) Taa().Raster().Drawn(ud, have, output);
 }
 
-void Frames::TaaDispatch(const Taa::Pass& pass) {
+void Frames::TaaDispatch(const Taa::Pass& pass, WrittenNow written) {
 	if (title_.PssrSession()) return;
 	const auto found = Taa().Recognise(pass);
 	if (found.converted) TakeConverted(pass, *found.converted);
@@ -169,10 +174,11 @@ void Frames::TaaDispatch(const Taa::Pass& pass) {
 	if (!run) return;
 	FirstTaaRun();
 	idle_.Asked();
+	if (CapturedBefore(run->packet, written)) return;
 	auto captured = Taa().Capture(*run, TaaRoute());
-	NoteRun(captured.render, captured.frame.has_value());
+	NoteRun(captured.render, captured.frame.has_value(), written);
 	if (!captured.refused.empty()) title_.Refused(std::move(captured.refused));
-	if (captured.frame) TakeRun(*run, std::move(*captured.frame));
+	if (captured.frame) TakeRun(*run, std::move(*captured.frame), written);
 }
 
 } // namespace Picture::Run

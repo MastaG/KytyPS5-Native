@@ -46,6 +46,8 @@ public:
 		std::function<void(FrameNumbers& numbers)> complete;
 		// The GPU has passed the frame's inputs, or never will. The gate, if there is one, is still closed, unless it was opened early.
 		std::function<void(const OwedFrame& frame, bool reached)> inputs_done;
+		// The frame's commands were thrown away (Withdraw). Its numbers are as `complete` has left them.
+		std::function<void(const OwedFrame& frame)> withdrawn;
 		// The server has answered, or failed. The gate is open.
 		std::function<void(const OwedFrame& frame, const FrameAnswer& answer)> served;
 		// The GPU path's: look at the gates again.
@@ -71,6 +73,9 @@ public:
 	// ---- The thread that translates; under the lock Session::StopWhenDrained's question takes ----
 	// With as many waited for as there are slots the oldest is given up, as if its inputs had not been reached: its slot is this frame's now.
 	void Owe(std::shared_ptr<OwedFrame> frame);
+	// The commands with this frame's work will never be given to the GPU: it is not owed any more, its gate and its slot are free, and its id can be owed again.
+	// Not once Submitted has been told of it. The frame; null: it was not owed.
+	std::shared_ptr<const OwedFrame> Withdraw(uint64_t id);
 
 	// ---- Any thread ----
 	[[nodiscard]] std::shared_ptr<const OwedFrame> Find(uint64_t id) const; // null: not owed
@@ -95,11 +100,12 @@ private:
 		uint64_t id          = 0; // 0: none
 		uint32_t given_up_in = 0; // the run (Machine::generation) in which it was; 0: it is waited for
 	};
-	enum class Kind : uint8_t { InputsDone, NotReached, Recorded /* its commands are written: the server may record its own */, Submitted };
+	enum class Kind : uint8_t { InputsDone, NotReached, Recorded /* its commands are written: the server may record its own */, Submitted, Withdrawn };
 	struct Work {
 		uint64_t id   = 0;
 		Kind     kind = Kind::InputsDone;
 		OwnedFd  fence;
+		std::shared_ptr<const OwedFrame> withdrawn {};
 	};
 
 	// Whether the work behind a gate can go to the GPU while the server's job still runs. Only the kernel knows when that ends: the output
