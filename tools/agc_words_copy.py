@@ -113,6 +113,7 @@ body = once(body, """	auto base = reinterpret_cast<uint64_t>(code);
 		return GRAPHICS5_ERROR_INVALID_SHADER_PROGRAM;
 	}
 	auto base = reinterpret_cast<uint64_t>(h->code);
+	NativeUpscaler::ShaderCreated(base);
 
 	ShaderMappedData map;
 	map.type                = static_cast<Prospero::ShaderBinaryType>(h->type);

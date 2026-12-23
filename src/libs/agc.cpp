@@ -770,6 +770,7 @@ int KYTY_SYSV_ABI AgcCreateShader(Shader** dst, void* header, const volatile voi
 		return GRAPHICS5_ERROR_INVALID_SHADER_PROGRAM;
 	}
 	auto base = reinterpret_cast<uint64_t>(h->code);
+	NativeUpscaler::ShaderCreated(base);
 
 	ShaderMappedData map;
 	map.type                = static_cast<Prospero::ShaderBinaryType>(h->type);

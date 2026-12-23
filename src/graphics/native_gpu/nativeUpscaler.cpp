@@ -50,6 +50,7 @@
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/imageLayout.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/gpu/codeCreated.h"
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/emit.h"
 #include "graphics/picture/gpu/image.h"
@@ -1730,6 +1731,7 @@ const Picture::Facts::ExactInputs* ExactInputsHere() {
 bool TaaWanted() {
 	return Prof().taa && !PssrSession(); // (KYTY_NATIVE_PSSR=hlx-hdr: the PSSR packets are the route; no TAA work is armed)
 }
+void ShaderCreated(uint64_t code) { Gpu::CodeCreated(code); }
 void TaaNoteIndirect(uint64_t shader, bool compute_ring) {
 	if (Prof().taa) TheTaa().Indirect(shader, compute_ring);
 }
@@ -2875,6 +2877,7 @@ bool TaaWanted() {
 	return false;
 }
 void TaaCapture(uint64_t, uint64_t, const uint32_t*, uint32_t, bool) {}
+void ShaderCreated(uint64_t) {}
 void TaaNoteIndirect(uint64_t, bool) {}
 UpscaleCalls UpscaleCallsBy() { return UpscaleCalls::None; }
 bool     StartsUpscaleCall(uint64_t) { return false; }

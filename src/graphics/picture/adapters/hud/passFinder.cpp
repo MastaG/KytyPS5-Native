@@ -3,8 +3,6 @@
 #include <algorithm>
 #include <vector>
 
-#include "graphics/picture/gpu/guestRead.h"
-
 namespace Picture::Adapters::Hud {
 namespace {
 bool Lists(const std::vector<uint64_t>& hashes, uint64_t hash) {
@@ -26,20 +24,12 @@ Pass HudBlendOf(const TitleProfile& title, uint64_t hash) {
 
 Pass PassFinder::Of(const TitleProfile& title, uint64_t shader) {
 	if (shader == 0) return Pass::Other;
-	{
-		std::lock_guard lock(mutex_);
-		if (const auto it = known_.find(shader); it != known_.end()) return it->second;
-	}
-	const uint64_t hash = Gpu::CodeHash64(shader);
-	if (hash == 0 && !Gpu::NeverHashed(shader)) return Pass::Other;
-	const Pass pass = classify_(title, hash);
-	{
-		std::lock_guard lock(mutex_);
-		if (known_.size() >= kMost) known_.clear();
-		if (!known_.emplace(shader, pass).second) return pass; // (another thread was faster, and logs it)
-	}
-	if (pass != Pass::Other) found_(title, shader, hash, pass);
-	return pass;
+	const auto pass = passes_.Of(shader, [&](uint64_t at, uint64_t hash) {
+		const Pass is = classify_(title, hash);
+		if (is != Pass::Other) found_(title, at, hash, is);
+		return is;
+	});
+	return pass.value_or(Pass::Other);
 }
 
 } // namespace Picture::Adapters::Hud

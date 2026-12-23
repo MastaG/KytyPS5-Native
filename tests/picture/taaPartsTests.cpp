@@ -240,3 +240,26 @@ PICTURE_TEST(ShaderClassesAskOnce) {
 	CHECK(classes.Of(unread, of) == 33 && classes.Of(never, of) == 0 && classes.Of(never, of) == 0 && asked == 4);
 	CHECK(classes.Of(a, of) == 11 && asked == 5); // the fourth address started the memory anew: every thread asks again
 }
+
+PICTURE_TEST(ShaderClassesForgetReplacedCode) {
+	Gpu::ShaderClasses<int> classes(100);
+	int                     asked = 0;
+	const auto              of    = [&asked](uint64_t, uint64_t hash) { return asked++, static_cast<int>(hash); };
+	const uint64_t          a = FakeShader(1, 11), b = FakeShader(2, 22);
+	CHECK(classes.Of(a, of) == 11 && classes.Of(b, of) == 22 && asked == 2);
+	FakeShader(1, 33); // the game puts another one there, and says so
+	Gpu::CodeCreated(a);
+	CHECK(classes.Of(a, of) == 33 && classes.Of(a, of) == 33 && classes.Of(b, of) == 22 && asked == 3); // the others are still known
+	FakeShader(1, 44);
+	int other = 0; // another thread, whose own answers are as old
+	std::thread([&] {
+		CHECK(classes.Of(a, of) == 33);
+		Gpu::CodeCreated(a);
+		other = *classes.Of(a, of);
+	}).join();
+	CHECK(other == 44 && classes.Of(a, of) == 44 && asked == 4);
+	FakeShader(1, 55);
+	Gpu::CodeCreated(a);
+	for (uint64_t i = 0; i < 1024; i++) Gpu::CodeCreated(0x10000 + i * 0x100); // more than are kept: all are looked at again
+	CHECK(classes.Of(a, of) == 55 && classes.Of(b, of) == 22 && asked == 6);
+}
