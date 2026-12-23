@@ -22,7 +22,7 @@ uint32_t PassthroughHookMask() {
 	uint32_t          m         = 0;
 	if (by_shader) m |= kPtHookShader;
 	if (FgWatchDisplay()) m |= kPtHookDisplay; // (not for FgPssrDisplayDraw, eight log lines)
-	if (Enabled()) m |= kPtHookPacket;
+	if (g_choices.Offered()) m |= kPtHookPacket;
 	if (DepthTargetWanted()) m |= kPtHookDepth;
 	return m;
 }

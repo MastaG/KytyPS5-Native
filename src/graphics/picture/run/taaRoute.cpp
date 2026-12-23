@@ -22,7 +22,6 @@
 #include "graphics/picture/facts/titleProfile.h"
 #include "graphics/picture/gpu/codeCreated.h"
 #include "graphics/picture/gpu/image.h"
-#include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/titles/renderSize.h"
@@ -64,7 +63,7 @@ void TaaNoteIndirect(uint64_t shader, bool compute_ring) {
 }
 UpscaleCalls UpscaleCallsBy() {
 	if (g_title.Profile().taa) return g_title.Profile().TaaIsDraw() || g_title.PssrSession() ? UpscaleCalls::None : UpscaleCalls::ByShader;
-	return Enabled() ? UpscaleCalls::ByPacket : UpscaleCalls::None;
+	return g_choices.Offered() ? UpscaleCalls::ByPacket : UpscaleCalls::None;
 }
 bool StartsUpscaleCall(uint64_t shader) { return UpscaleCallsBy() == UpscaleCalls::ByShader && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Taa; }
 uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room) {
@@ -116,22 +115,22 @@ void FirstTaaRun() {
 	std::call_once(once, [] {
 		LogJson("{\"event\":\"fingerprint\",\"ok\":1,\"profile\":\"%s\",\"taa_shader\":\"0x%016llx\"}", g_title.Profile().title.c_str(),
 		        static_cast<unsigned long long>(g_title.Profile().taa->shader));
-		EnsureSettings();
+		g_choices.Load();
 		g_title.RunsCode(Picture::Run::Title::Code::Profiled);
 	});
 }
 Taa::Adapter::Route TaaRoute() {
 	const auto* exact = g_title.ExactInputs();
-	return {.exact          = GetMode() == Mode::Hlx && !g_title.Calibrating() ? exact : nullptr,
+	return {.exact          = g_choices.Upscales() && !g_title.Calibrating() ? exact : nullptr,
 	        .creation_flags = g_layout_flags.load(std::memory_order_acquire)};
 }
 void HandOverTaa(const Taa::Run& run, Snapshot s) {
 	std::lock_guard guard(g_mutex);
 	// (with the upscaler only the frames it takes count: the shader can also run for another image)
-	if (GetMode() != Mode::Hlx) g_last_output = (s.n.output.w << 16u) | (s.n.output.h & 0xffffu);
+	if (!g_choices.Upscales()) g_choices.OutputIs(s.n.output);
 	// For the last pass a frame is counted there; its TAA run is no frame of its own to frame generation. While the TAA is measured it is one:
 	// frame generation's guides and every gate go by the ids of one count, which must never fall back.
-	s.for_last_pass = CompositeRouteWanted() && !g_title.Calibrating();
+	s.for_last_pass = g_choices.UpscalesAtLastPass() && !g_title.Calibrating();
 	s.id            = s.for_last_pass ? ++g_deferred_taa_sequence : ++g_sequence;
 	if (g_title.Calibrating()) g_title.Calibration().AtDispatch(s.id, run.ud.registers.data(), run.ud.have, s.n.render); // (the id its guide set gets)
 	g_title.Complete(s);

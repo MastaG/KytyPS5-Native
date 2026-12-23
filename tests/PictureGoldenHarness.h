@@ -429,7 +429,7 @@ inline double LastRelease() { return NU::g_session.LastUse(); }
 
 // What a start leaves when it has succeeded, after the start itself ran up to the images it cannot get here.
 inline void HelperIsUp() {
-	const bool images = NU::GetMode() == NU::Mode::Hlx;
+	const bool images = NU::g_choices.Mode() == NU::Mode::Hlx;
 	for (unsigned k = 0; images && k < std::size(NU::kHlxOrder); k++) {
 		const auto&    r  = NU::g_layout.region[NU::kHlxOrder[k]];
 		auto&          t  = NU::g_layout.hlx[NU::kHlxOrder[k]];
@@ -544,7 +544,7 @@ inline void HandedOver(const Upscale::OwedFrame& f, const NU::Snapshot& s) {
 	const auto wanted = Upscale::Encode(s.id, n, Upscale::Network::Fsr4, 0), got = Upscale::Encode(s.id, f.numbers, Upscale::Network::Fsr4, 0);
 	if (std::memcmp(&wanted, &got, sizeof(got)) != 0 || f.numbers.output_scale != n.output_scale) Die("frame %llu: other numbers than the captured frame's", id);
 	const auto way = [] {
-		switch (NU::GetMode()) {
+		switch (NU::g_choices.Mode()) {
 			case NU::Mode::Hlx: return Upscale::Way::Upscale;
 			case NU::Mode::Roundtrip:
 			case NU::Mode::Passthrough: return Upscale::Way::Copy;
@@ -613,7 +613,7 @@ inline void State() {
 		}
 	}
 	Line("  helper %d, stop asked %d, game's FSR 3 memory %d, new history next %d, level %d, output %ux%u", HelperState(), StopAsked() ? 1 : 0, GameMemory(),
-	     NU::g_hlx_reset.load() ? 1 : 0, NU::g_choices.Now().level, NU::g_last_output.load() >> 16u, NU::g_last_output.load() & 0xffffu);
+	     NU::g_hlx_reset.load() ? 1 : 0, NU::g_choices.Now().level, NU::g_choices.LastOutput().w, NU::g_choices.LastOutput().h);
 	Line("  frames waiting:%s; in flight:%s; gates open for:%s", waiting.c_str(), flying.c_str(), gates.c_str());
 	if (NU::g_title.Profile().last_pass && !NU::g_title.PssrSession()) {
 		Line("  composite: last pass %d, frame without its TAA %llu, early depth and motion of %llu, early mask of %llu, game's TAA kept %d, refused size %ux%u",

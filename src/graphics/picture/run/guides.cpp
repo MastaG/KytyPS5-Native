@@ -31,7 +31,6 @@
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/framegen/stageState.h"
 #include "graphics/picture/gpu/lateBuffer.h"
-#include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/status.h"
 #include "graphics/picture/run/taaRoute.h"
@@ -92,7 +91,7 @@ Guides::Stage::Plan FgPlan(const Guides::Choice& choice, Picture::Size seen) {
 	p.generator = {.choice = choice, .program = choice.maker == Guides::Maker::Mako && !Picture::Control::Mako::LocalSelected(), .output = output, .without_hud = hud};
 	if (choice.maker == Guides::Maker::Fsr3) p.generator.fsr3 = Control::ReadFsr3Settings(); // (as the presenter will for the generator)
 	if (choice.maker == Guides::Maker::Mako && !p.generator.program) p.generator.mako = Control::Mako::ReadRuntimeSettings();
-	if (hud && Hud::WaysFor(g_title.Profile(), {.upscaler_draws = CompositeRouteWanted(), .hdr = g_title.LastPassIsHdr(), .display_copies = true}).hdr) {
+	if (hud && Hud::WaysFor(g_title.Profile(), {.upscaler_draws = g_choices.UpscalesAtLastPass(), .hdr = g_title.LastPassIsHdr(), .display_copies = true}).hdr) {
 		p.more = Hud::BufferBytes(output); // (HdrHud's copy)
 	}
 	return p;
@@ -146,7 +145,7 @@ struct HudNow {
 	Hud::Ways            ways;
 	explicit HudNow(Gpu::LateBuffer::Use entered): images(std::move(entered)) {
 		if (!images || !FgHudlessWanted()) return;
-		ways = Hud::WaysFor(g_title.Profile(), {.upscaler_draws = CompositeRouteWanted(), .hdr = g_title.LastPassIsHdr(), .display_copies = g_switches.framegen.hudless_display});
+		ways = Hud::WaysFor(g_title.Profile(), {.upscaler_draws = g_choices.UpscalesAtLastPass(), .hdr = g_title.LastPassIsHdr(), .display_copies = g_switches.framegen.hudless_display});
 	}
 	HudNow(): HudNow(g_fg.Enter()) {}
 };

@@ -33,7 +33,6 @@
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/gpu/lateBuffer.h"
 #include "graphics/picture/memory/lentMemory.h"
-#include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/taaRoute.h"
@@ -67,11 +66,11 @@ UpscalerImages RunsImages() {
 namespace {
 AdmissionFacts AdmissionNow() {
 	AdmissionFacts f;
-	f.chosen  = GetMode() == Mode::Hlx;
+	f.chosen  = g_choices.Upscales();
 	f.checked = g_title.Verified();
 	f.run     = g_session.Now();
 	// (which of a title's two last passes it draws decides how the upscaler is told about colours)
-	f.starts_later = g_title.Profile().LastPassHasHdr() && CompositeRouteWanted() && !g_title.LastPassSeen();
+	f.starts_later = g_title.Profile().LastPassHasHdr() && g_choices.UpscalesAtLastPass() && !g_title.LastPassSeen();
 	return f;
 }
 } // namespace
@@ -109,7 +108,7 @@ bool FitsRunning(Snapshot& s) {
 
 // (without the switch the game's upscaler runs although its picture is replaced, to compare the two)
 bool SkipWanted() {
-	return g_switches.game_fsr3.skip && GetMode() == Mode::Hlx;
+	return g_switches.game_fsr3.skip && g_choices.Upscales();
 }
 // Whether the upscaler takes this frame: answered at the first of its passes, and kept so that the others agree. Its images are known by then,
 // and are looked at here: a pass that was left out does not come back when the last one finds that they do not fit. g_mutex is held.
@@ -194,7 +193,7 @@ OutputWay OutputOf(const Snapshot& s, const FrameFit& fit) {
 // The images to the upscaler, and its picture to the game.
 void InsertUpscaling(const std::shared_ptr<Snapshot>& s, const WriterChoice& choice, const FrameFit& fit, FrameTables& at, Boundary* out) {
 	const bool packet = s->stage == kPssrStage;
-	g_last_output     = (s->dims[kOutput][0] << 16u) | (s->dims[kOutput][1] & 0xffffu);
+	g_choices.OutputIs({s->dims[kOutput][0], s->dims[kOutput][1]});
 	const InputPlan plan = InputsOf(*s);
 	if (static FirstFew tell {1}; plan.filter != SceneFilter::None && Gpu::CopyFor(g_layout.region[kColor].format) == ProgramId::Copy4 && tell()) {
 		LogJson("{\"event\":\"despeckle\",\"size\":[%u,%u],\"mode\":\"%s\"}", s->dims[kColor][0], s->dims[kColor][1],
@@ -228,7 +227,7 @@ void InsertTestMode(const std::shared_ptr<Snapshot>& s, Mode mode, FrameTables& 
 // A frame gets its writer and its work. g_mutex is held from the question to OweFrame: a stop of the upscaler asks under the same lock
 // whether a frame is owed. `reader`: the pass that the work goes before is not the one that is replaced, it reads its result. False: nothing is inserted.
 bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool reader, Boundary* out) {
-	const Mode mode   = GetMode();
+	const Mode mode   = g_choices.Mode();
 	const bool packet = s->stage == kPssrStage;
 	WriterFacts f;
 	f.way                = packet ? Way::Packet : s->stage == kLastPassStage ? Way::LastPass : Way::InPlace;
@@ -282,7 +281,7 @@ void FollowRenderSize(Picture::Size render, bool whole) {
 		to             = g_render_size.Live(seen, from, Titles::LevelOfOutput(Control::TargetLines(now)), whole);
 	}
 	if (!to) return;
-	RenderAt(*to);
+	g_choices.RenderAt(*to);
 	if (g_session.Running()) RequestHlxStop();
 	LogJson("{\"event\":\"%s\",\"from\":%d,\"to\":%d,\"render\":[%u,%u]}", event, from, *to, render.w, render.h);
 }
@@ -362,7 +361,7 @@ std::shared_ptr<Snapshot> Claim(uint64_t packet, uint64_t shader) {
 	return s;
 }
 bool TakeFrame(uint64_t packet, uint64_t shader, bool compute_ring, bool reader, Boundary* out) {
-	if (!Enabled()) return false;
+	if (!g_choices.Offered()) return false;
 	std::lock_guard lock(g_mutex);
 	const auto      s = Claim(packet, shader);
 	if (s == nullptr) return false;
@@ -409,7 +408,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have,
                         uint64_t output, uint64_t history, uint32_t w, uint32_t h, Boundary* boundary) {
 	const auto run = g_session.Now(); // (a stop is no reason to refuse: frame generation still gets this frame's guides)
-	if (!TaaRasterShaderMatch(ps) || GetMode() != Mode::Hlx || !g_title.Verified() || !Upscale::IsUp(run) || run.failed != Upscale::FailedAt::None ||
+	if (!TaaRasterShaderMatch(ps) || !g_choices.Upscales() || !g_title.Verified() || !Upscale::IsUp(run) || run.failed != Upscale::FailedAt::None ||
 	    (have & 0xffffu) != 0xffffu) {
 		return false;
 	}
@@ -435,11 +434,11 @@ bool InputUnusable() { // (a check that gave up can still pass later)
 }
 bool UpscalerAhead() {
 	const auto run  = g_session.Now();
-	const bool busy = Upscale::Busy(run, GetMode() == Mode::Hlx); // (a start that failed is over)
+	const bool busy = Upscale::Busy(run, g_choices.Upscales()); // (a start that failed is over)
 	if (!busy || !Upscale::MayStart(run)) return busy;
 	// Still to be asked for. Not one that cannot come here, or not in this scene: frame generation would wait for it for ever.
 	if (g_title.PssrSession()) return FgChoice().maker == Guides::Maker::None || PssrFrameGen(); // (Pssr::Reason::Settings)
-	return !InputUnusable() && !(CompositeSdrOnly() && g_title.WasToldHdr()) && !(CompositeRouteWanted() && g_render_size.RefusedSize() != Picture::Size {});
+	return !InputUnusable() && !(g_title.OnlySdrIsKnown() && g_title.WasToldHdr()) && !(g_choices.UpscalesAtLastPass() && g_render_size.RefusedSize() != Picture::Size {});
 }
 } // namespace
 

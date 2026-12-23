@@ -13,7 +13,6 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/gpu/image.h"
-#include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/frames.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"
@@ -69,7 +68,7 @@ std::shared_ptr<Snapshot> TakeLastPass(uint64_t packet, uint64_t ps, const Compo
 
 bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud_have,
                    Boundary* out, uint64_t* replacement_ud) {
-	if (!CompositeRouteWanted()) return false;
+	if (!g_choices.UpscalesAtLastPass()) return false;
 	const TitleProfile& P    = g_title.Profile();
 	const auto          pass = g_last_pass_shaders.Of(ps, P);
 	if (pass == Composite::LastPass::None) return false;

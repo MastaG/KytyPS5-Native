@@ -20,9 +20,7 @@
 #include "graphics/picture/adapters/pssr/outputSlots.h"
 #include "graphics/picture/adapters/pssr/packetRoute.h"
 #include "graphics/picture/base/base.h"
-#include "graphics/picture/control/automaticStart.h"
 #include "graphics/picture/control/fsr31Settings.h"
-#include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/control/upscalerStatus.h"
@@ -53,21 +51,11 @@ namespace NativeUpscaler {
 Picture::Run::Title&     g_title    = *new Picture::Run::Title(kEmulator, InputProven);
 const Control::Switches& g_switches = g_title.Switches();
 
-// The player's choices. MAKO FG chosen at the start needs no title profile, so it is here before LoadSettings, which may never run.
-Control::PlayerChoices g_choices {[] {
-	namespace MF = Picture::Control::Mako;
-	Choices c;
-	c.despeckle = g_switches.despeckle.value_or(c.despeckle);
-	if (MF::Selected()) c.framegen = MF::DynamicSelected() ? FrameGenMode::MakoDynamic : FrameGenMode::Mako;
-	return c;
-}()};
-Control::AutomaticStart g_automatic;
+Picture::Run::Choices& g_choices = *new Picture::Run::Choices(g_title, kEmulator);
 std::atomic<bool> g_output_kept_told {false}; // hlx_output_kept logged (once a run)
-std::atomic<bool> g_full_missing {false};     // HLX FSR 4 Full asked for at start, its DLL missing: Lite runs (FallbackTick)
 std::atomic<bool> g_hlx_reset {true}; // the next HLX frame starts a new history (activation, resolution change)
 
 // Last seen per frame, for the menu's status line.
-std::atomic<uint32_t> g_last_output {0}; // (w << 16) | h
 std::atomic<float>    g_last_hlx_ms {0.0f};
 Control::Refusal      g_refusal; // the upscaler ApplySettings did not take
 

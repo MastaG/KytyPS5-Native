@@ -18,7 +18,6 @@
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/memory/room.h"
-#include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
@@ -35,8 +34,8 @@ namespace RR = RenderResolution;
 } // namespace
 
 void ApplySettings(const Settings& in) {
-	if (!TitleSupported()) return;
-	g_automatic.UpscalerChosen(); // (by the player, or by the automatic start itself)
+	if (!g_choices.Offered()) return;
+	g_choices.Automatic().UpscalerChosen(); // (by the player, or by the automatic start itself)
 	if (!UpscalerAvailable(in.upscaler)) { // (the menu does not offer it then)
 		g_refusal.Set(in.upscaler, Control::kNotInTheFiles);
 		LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"missing\"}", UpscalerName(in.upscaler));
@@ -54,9 +53,9 @@ void ApplySettings(const Settings& in) {
 			return;
 		}
 	}
-	const auto to = Control::ChangeTo(now, in, ChangeFacts());
+	const auto to = Control::ChangeTo(now, in, g_choices.Facts());
 	if (to.other_upscaler) { // (not at a render size's change: that comes here too)
-		g_full_missing = false; // (another choice: Full is no longer the one asked)
+		g_choices.ForgetFullMissing(); // (another choice: Full is no longer the one asked)
 		g_refusal.Forget();
 		g_render_size.EndRefusals();
 	}
@@ -84,32 +83,32 @@ void ApplySettings(const Settings& in) {
 	if (in.sharpness != g_choices.Now().sharpness) {
 		kEmulator.set_sharpen_step(in.sharpness >= 0 && in.sharpness <= 10 ? in.sharpness : -1, false);
 	}
-	ApplySharpen();
+	g_choices.PassSharpenOn();
 	LogJson("{\"event\":\"settings\",\"upscaler\":\"%s\",\"preset\":\"%s\",\"level\":%d,\"output_h\":%d,\"sharpness\":%d}",
 	        UpscalerName(in.upscaler), PresetName(in.preset), to.next.level, to.next.output_h, g_choices.Now().sharpness);
 }
 
 void ClearRefusal() {
 	g_refusal.Forget();
-	g_full_missing = false;
+	g_choices.ForgetFullMissing();
 }
 
 void SetFrameGen(FrameGenMode m) {
 	namespace MF = Picture::Control::Mako; // (Selected: the device has the semaphore its own program needs)
-	if (m != FrameGenMode::Off && (IsMako(m) ? !(MF::Selected() || (MF::LocalSelected() && TitleSupported())) : !TitleSupported())) return;
+	if (m != FrameGenMode::Off && (IsMako(m) ? !(MF::Selected() || (MF::LocalSelected() && g_choices.Offered())) : !g_choices.Offered())) return;
 	if (!(g_title.Profile().framegen.dynamic_only && m == FrameGenMode::Fsr3)) Control::ClearFallback("framegen_cadence"); // (runs as asked)
 	if (g_title.Profile().framegen.dynamic_only && m == FrameGenMode::Fsr3) {
 		m = FrameGenMode::Fsr3Dynamic;
-		ReportDynamicFrameGen();
+		g_choices.SayOnlyDynamic();
 	}
-	g_automatic.FrameGenChosen(); // (by the player, or by the automatic start itself)
+	g_choices.Automatic().FrameGenChosen(); // (by the player, or by the automatic start itself)
 	g_choices.Change([&](Choices& c) { c.framegen = m; });
 	LogJson("{\"event\":\"framegen\",\"mode\":\"%s\"}", FrameGenName(m));
 	g_fg_stage.Choose(FgChoice()); // (after the choice is stored; the rows are told from there)
 }
 
 void RenderResolutionSet(int kind, int value, bool now) {
-	if (!RenderTableMapped()) return;
+	if (!g_choices.TableMapped()) return;
 	const RR::Choice row {static_cast<RR::Kind>(kind), value};
 	const auto       key = RR::Key(row);
 	if (!now) {
@@ -125,17 +124,17 @@ void RenderResolutionSet(int kind, int value, bool now) {
 		LogJson("{\"event\":\"render_resolution\",\"choice\":\"%s\",\"applies\":\"now, after a probe\"}", key.c_str());
 		return;
 	}
-	const auto s = Control::WithRow(g_choices.Now(), row, ChangeFacts());
+	const auto s = Control::WithRow(g_choices.Now(), row, g_choices.Facts());
 	LogJson("{\"event\":\"render_resolution\",\"choice\":\"%s\",\"applies\":\"now\",\"level\":%d}", key.c_str(), s.level);
 	ApplySettings(s);
 }
 void RenderResolutionReprobe() {
-	if (RenderTableMapped() && g_choices.Now().row == RR::Kind::Scale) g_title.Table().FindBest();
+	if (g_choices.TableMapped() && g_choices.Now().row == RR::Kind::Scale) g_title.Table().FindBest();
 }
 
 void SetSharpen(int step) {
 	kEmulator.set_sharpen_step(step, false);
-	ApplySharpen(); // (to the upscaler in use; the game's own on a title without a profile)
+	g_choices.PassSharpenOn(); // (to the upscaler in use; the game's own on a title without a profile)
 }
 
 void SetDespeckle(int mode) {
@@ -147,21 +146,21 @@ void SetDespeckle(int mode) {
 // Frame generation `fg` once the title is slow. `frames` counts its frames (TAA route: those of the check; PSSR route: the packets handed to
 // the upscaler). On a thread of its own: it waits.
 void FrameGenWhenSlow(FrameGenMode fg, const std::atomic<int>& frames) {
-	const auto fps = g_automatic.WaitUntilSlow(frames, {.now = MonoSec, .sleep = [](int s) { std::this_thread::sleep_for(std::chrono::seconds(s)); }});
+	const auto fps = g_choices.Automatic().WaitUntilSlow(frames, {.now = MonoSec, .sleep = [](int s) { std::this_thread::sleep_for(std::chrono::seconds(s)); }});
 	if (!fps) return;
 	SetFrameGen(fg);
 	LogJson("{\"event\":\"auto\",\"framegen\":\"%s\",\"real_fps\":%.1f}", FrameGenName(fg), *fps);
 }
 void InputProven() {
-	const FrameGenMode fg = g_automatic.TakeFrameGen(); // (before the upscaler: a choice of the player's from here on stands)
-	if (const auto up = g_automatic.TakeUpscaler()) {
-		Settings s = CurrentSettings();
+	const FrameGenMode fg = g_choices.Automatic().TakeFrameGen(); // (before the upscaler: a choice of the player's from here on stands)
+	if (const auto up = g_choices.Automatic().TakeUpscaler()) {
+		Settings s = g_choices.Now();
 		s.upscaler = *up;
 		ApplySettings(s);
 		LogJson("{\"event\":\"auto\",\"upscaler\":\"%s\"}", UpscalerName(s.upscaler));
 	}
 	if (fg == FrameGenMode::Off) return;
-	if (g_automatic.FrameGenWhenSlow()) {
+	if (g_choices.Automatic().FrameGenWhenSlow()) {
 		FrameGenWhenSlow(fg, g_title.Check().GoodFrames());
 	} else {
 		SetFrameGen(fg);

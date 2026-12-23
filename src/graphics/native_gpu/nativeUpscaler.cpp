@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 
 #include "graphics/native_gpu/frameLedgerHooks.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
@@ -15,12 +16,15 @@
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
+#include "graphics/picture/titles/renderSize.h"
+#include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/window/makoVariant.h"
 #include "kernel/memory.h"
 #include "loader/pssrUnlock.h"
 #include "loader/renderDrsBounds.h"
 #include "loader/renderModeTable.h"
+#include "loader/renderResolution.h"
 #include "loader/systemContent.h"
 
 namespace NativeUpscaler {
@@ -121,5 +125,41 @@ constinit const Picture::Run::Emulator& kEmulator = kEmulatorHere;
 void ReadTitleFiles() { g_title.ReadFiles(); }
 void NoteTitleHdr(bool hdr) { g_title.ToldHdr(hdr); }
 bool PssrRoute() { return g_title.PssrRoute(); }
+
+// The menu's questions
+bool TitleSupported() { return g_choices.Offered(); }
+bool Enabled() { return g_choices.Offered(); }
+bool RenderTableMapped() { return g_choices.TableMapped(); }
+RenderResolutionInfo RenderResolutionState() {
+	const auto now  = g_choices.Now();
+	const auto seen = g_title.Table().Seen();
+	const int  best = g_title.Table().BestLevel();
+	return {.kind        = static_cast<int>(now.row),
+	        .value       = now.row_value,
+	        .mode_best_h = best >= 0 ? RenderResolution::LevelHeight(best) : 0,
+	        .game_lo_h   = seen.lowest,
+	        .game_hi_h   = seen.highest,
+	        .now_h       = seen.now,
+	        .probing     = g_title.Table().Finding()};
+}
+Settings CurrentSettings() { return g_choices.Now(); }
+int Sharpen() { return kEmulator.sharpen_step(); }
+int Despeckle() { return g_choices.Now().despeckle; }
+bool DespeckleApplies(UpscalerKind u) { return u != UpscalerKind::Game && g_title.Profile().LastPassHasTable(); }
+bool CompositeSdrOnly() { return g_title.OnlySdrIsKnown(); }
+bool GameStretches() { return g_title.Profile().last_pass.has_value(); }
+bool FullAskedMissing() { return g_choices.FullMissing(); }
+bool FgDynamicOnly() { return g_title.Profile().framegen.dynamic_only; }
+bool UpscalerAvailable(UpscalerKind u) { return u != UpscalerKind::HlxFull || !g_choices.FullFilesMissing(); }
+bool HlxDlssBuilt() { return !Picture::Upscale::NetworkMissing(g_title.Switches().helper.paths, Picture::Upscale::Network::Dlss); }
+int PresetLevel(Preset p) { return g_choices.LevelOf(p); }
+namespace {
+std::pair<uint32_t, uint32_t> Pair(Picture::Size size) { return {size.w, size.h}; }
+} // namespace
+std::pair<uint32_t, uint32_t> LevelSize(int level) { return Pair(Picture::Titles::LevelSize(level)); }
+std::pair<uint32_t, uint32_t> OutputSize() { return Pair(g_choices.Output()); }
+std::pair<uint32_t, uint32_t> TargetSize() { return Pair(g_choices.Target()); }
+bool OutputUnused() { return g_choices.OutputUnused(); }
+int RenderSizeRestart() { return g_choices.RestartForSize(); }
 
 } // namespace NativeUpscaler

@@ -21,7 +21,6 @@
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/memory/lentMemory.h"
-#include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/taaRoute.h"
@@ -40,7 +39,7 @@ namespace {
 Control::UpscalerFacts UpscalerFactsNow() {
 	const auto             up  = g_choices.Now().upscaler;
 	const auto             run = g_session.Now();
-	Control::UpscalerFacts f {.upscaler = up, .full_missing = g_full_missing.load()};
+	Control::UpscalerFacts f {.upscaler = up, .full_missing = g_choices.FullMissing()};
 	f.not_built    = up == UpscalerKind::HlxDlss && !HlxDlssBuilt();
 	f.frame_failed = run.failed == Upscale::FailedAt::Frame;
 	f.start_failed = run.failed == Upscale::FailedAt::Start;
@@ -58,15 +57,15 @@ Control::UpscalerFacts UpscalerFactsNow() {
 		f.packets.taken        = g_pssr.Upscaled().load();
 		return f;
 	}
-	f.title_supported  = TitleSupported();
+	f.title_supported  = g_choices.Offered();
 	f.own_lent         = g_pool.Away();
-	f.own_waits        = g_pool.Short() && Upscale::GameUpscales(run, GetMode() == Mode::Hlx);
+	f.own_waits        = g_pool.Short() && Upscale::GameUpscales(run, g_choices.Upscales());
 	f.packets_refused  = g_switches.pssr.mode == Pssr::Mode::HlxHdr && !g_title.PssrSession() && g_pssr.Now().unwritten_ms >= 0;
 	f.old_profile      = g_title.Profile().outdated;
 	f.input_proven     = g_title.Verified();
 	f.input_unreadable = g_title.Check().GaveUp();
-	f.hdr_refused      = CompositeSdrOnly() && g_title.WasToldHdr() && GetMode() == Mode::Hlx;
-	if (CompositeRouteWanted()) f.refused_size = g_render_size.RefusedSize();
+	f.hdr_refused      = g_title.OnlySdrIsKnown() && g_title.WasToldHdr() && g_choices.Upscales();
+	if (g_choices.UpscalesAtLastPass()) f.refused_size = g_render_size.RefusedSize();
 	f.jitter_refused = JitterRefused();
 	f.calibration_waits = g_fg_stage.MeasureWaits();
 	f.images_refused = g_misfits.Lasting();
@@ -102,7 +101,7 @@ void SharpenWith(bool title_stands_in) {
 	static bool before = false;
 	if (title_stands_in) kEmulator.set_sharpen_step(kEmulator.sharpen_step(), false); // (each time: the row may have changed)
 	if (title_stands_in == std::exchange(before, title_stands_in)) return;
-	if (!title_stands_in) ApplySharpen();
+	if (!title_stands_in) g_choices.PassSharpenOn();
 	LogJson("{\"event\":\"sharpen\",\"follows\":\"%s\"}", title_stands_in ? "the title's own upscaler (CAS)" : "Kyty's upscaler");
 }
 // Why Kyty has no way into this title. Null: it has one, or the title's own FSR 3 has yet to run and show whether the profile is its.
@@ -113,7 +112,7 @@ const char* NoProfile() {
 Control::WayIn WayInto() {
 	const bool deciding = kEmulator.pssr_undecided();
 	const auto pssr     = g_title.PssrRoute() ? Control::PssrWay::Open : deciding ? Control::PssrWay::NotKnownYet : Control::PssrWay::None;
-	return Control::WayInto(TitleSupported(), pssr);
+	return Control::WayInto(g_choices.Offered(), pssr);
 }
 } // namespace
 
@@ -123,11 +122,11 @@ std::string Status() {
 		return why != nullptr ? Control::WithoutProfile(g_switches.start, FrameGen(), why).status : "";
 	}
 	const auto now  = g_choices.Now();
-	const auto out  = LastOutput();
+	const auto out  = g_choices.LastOutput();
 	const bool ours = now.upscaler != UpscalerKind::Game, runs = ours && Control::UpscalerState(UpscalerFactsNow()).AsAsked();
 	return Control::StatusText({.as_asked       = runs,
 	                            .upscaler_ms    = static_cast<double>(g_last_hlx_ms.load()),
-	                            .output_unused  = ours && OutputUnused(),
+	                            .output_unused  = ours && g_choices.OutputUnused(),
 	                            .sized_in_play  = g_title.Profile().render_sizes.has_value(),
 	                            .size_no_effect = g_title.Profile().render_sizes && now.level >= 0 && out != Picture::Size {} && out != Titles::kFullOutput,
 	                            .slower_shaders = runs && now.upscaler == UpscalerKind::Hlx && !HlxTierNote().empty(),
@@ -150,7 +149,7 @@ void FallbackTick() {
 		if (missing.framegen) Report("framegen", missing.framegen);
 		return;
 	}
-	if (pssr) EnsureSettings(); // (the upscaler the settings choose, before the first packet)
+	if (pssr) g_choices.Load(); // (the upscaler the settings choose, before the first packet)
 	const auto up = g_choices.Now().upscaler;
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
 	if (g_title.Profile().taa && !g_title.Profile().taa->upscaling_shaders.empty()) kEmulator.want_upsampling(up != UpscalerKind::Game);
@@ -170,7 +169,5 @@ void FallbackTick() {
 	Report("upscaler", Control::UpscalerRow(state, g_refusal.Get(), facts));
 	SharpenWith(state.running == UpscalerName(UpscalerKind::Game) && !state.starting);
 }
-
-bool Enabled() { return TitleSupported(); }
 
 } // namespace NativeUpscaler

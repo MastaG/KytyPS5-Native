@@ -24,7 +24,6 @@
 #include "graphics/picture/adapters/pssr/packetRoute.h"
 #include "graphics/picture/adapters/taa/adapter.h"
 #include "graphics/picture/base/base.h"
-#include "graphics/picture/control/automaticStart.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/control/upscalerStatus.h"
@@ -36,6 +35,7 @@
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/memory/lentMemory.h"
+#include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/upscale/frameWorker.h"
@@ -114,12 +114,9 @@ extern Picture::Run::Title&     g_title;
 extern const Control::Switches& g_switches;
 
 // The player's choices.
-extern Control::PlayerChoices  g_choices;
-extern Control::AutomaticStart g_automatic;
+extern Picture::Run::Choices&  g_choices;
 extern std::atomic<bool>       g_output_kept_told;
-extern std::atomic<bool>       g_full_missing;
 extern Control::Refusal        g_refusal;
-extern std::atomic<uint32_t>   g_last_output;
 extern std::atomic<float>      g_last_hlx_ms;
 
 // The upscaler that runs.

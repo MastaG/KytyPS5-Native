@@ -19,7 +19,6 @@
 #include "graphics/picture/gpu/guestRead.h"
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/memory/lentMemory.h"
-#include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/titles/drsWatch.h"
@@ -52,7 +51,7 @@ void Name(uint64_t va, char (&out)[65]) {
 void CheckTitle() {
 	const bool ours = Titles::IsProfiledTitle(g_title.Profile());
 	if (ours) {
-		EnsureSettings();
+		g_choices.Load();
 		if (const auto& at = g_switches.diagnostics.floats_at) Titles::ProbeFloats(*at);
 	}
 	g_title.RunsCode(ours ? Picture::Run::Title::Code::Profiled : Picture::Run::Title::Code::Other);
@@ -63,7 +62,7 @@ namespace {
 int ModeBestFound(const Titles::ResolutionTable::Best& best) {
 	const auto now   = g_choices.Now();
 	const bool runs  = now.upscaler != UpscalerKind::Game && Upscale::IsUp(g_session.Now());
-	auto       facts = ChangeFacts();
+	auto       facts = g_choices.Facts();
 	facts.best_level = best.level;
 	const auto next  = Control::AtBestLevel(now, runs, facts);
 	const int  level = next ? next->level : now.level;
@@ -92,7 +91,7 @@ void DrsHook() {
 		               .held  = reinterpret_cast<volatile int32_t*>(at->held),
 		               .now   = reinterpret_cast<const volatile uint32_t*>(at->now),
 		               .entry = reinterpret_cast<const volatile int32_t*>(at->entry)},
-		              g_choices.Now().level, LastOutput(), ModeBestFound);
+		              g_choices.Now().level, g_choices.LastOutput(), ModeBestFound);
 	}
 	diagnostics.After(P);
 }
@@ -105,7 +104,7 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 		static std::once_flag once;
 		std::call_once(once, CheckTitle);
 	}
-	if (!Enabled()) {
+	if (!g_choices.Offered()) {
 		return;
 	}
 	const auto& P = *g_title.Profile().fsr3;
@@ -236,7 +235,7 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 	s.job_packets[s.stage] = packet;
 	s.stage++;
 	if (s.stage == 4) {
-		g_last_output = (s.n.output.w << 16u) | (s.n.output.h & 0xffffu);
+		g_choices.OutputIs(s.n.output);
 		s.id     = ++g_sequence;
 		s.packet = packet;
 		s.shader = At<uint64_t>(shader + 16);

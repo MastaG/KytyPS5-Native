@@ -24,7 +24,6 @@
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/picture/memory/systemMemory.h"
-#include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/desk.h"
 #include "graphics/picture/run/frames.h"
 #include "graphics/picture/run/guides.h"
@@ -61,8 +60,8 @@ bool PssrLiveFovWanted() {
 
 // KYTY_FRAMEGEN=auto: with the first real frame the count begins that decides whether the game is slow enough for it.
 void WatchPssrFrameRate() {
-	if (g_pssr.Upscaled().load() != 1 || !g_automatic.FrameGenWhenSlow()) return;
-	if (const auto fg = g_automatic.TakeFrameGen(); fg != FrameGenMode::Off) std::thread([fg] { FrameGenWhenSlow(fg, g_pssr.Upscaled()); }).detach();
+	if (g_pssr.Upscaled().load() != 1 || !g_choices.Automatic().FrameGenWhenSlow()) return;
+	if (const auto fg = g_choices.Automatic().TakeFrameGen(); fg != FrameGenMode::Off) std::thread([fg] { FrameGenWhenSlow(fg, g_pssr.Upscaled()); }).detach();
 }
 
 // What stands in the way of any packet now, whatever it holds.
@@ -77,7 +76,7 @@ Pssr::Reason PssrClosed(uint32_t render_h) {
 // A packet with a sound contract to the upscaler. None: its work is in `out`. g_mutex is held.
 Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, Boundary* out) {
 	using Pssr::Reason;
-	if (GetMode() != Mode::Hlx) return Reason::Own;
+	if (!g_choices.Upscales()) return Reason::Own;
 	if (g_choices.Now().framegen != FrameGenMode::Off && !PssrFrameGen()) return Reason::Settings;
 	if (const Reason closed = PssrClosed(p.r.height); closed != Reason::None) return closed;
 
@@ -102,7 +101,7 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, B
 		g_hlx_reset.store(true);
 		return Reason::Layout;
 	}
-	if ((Enabled() || kEmulator.pssr_session().on) && InsertFrame(s, p.compute_ring, false, out)) {
+	if ((g_choices.Offered() || kEmulator.pssr_session().on) && InsertFrame(s, p.compute_ring, false, out)) {
 		g_pssr.HandedOver(step);
 		return Reason::None;
 	}
@@ -147,7 +146,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 		} else if (!g_title.PssrSession()) {
 			reason = Reason::Session;
 		} else {
-			EnsureSettings(); // (the upscaler that the settings choose)
+			g_choices.Load(); // (the upscaler that the settings choose)
 			std::lock_guard lock(g_mutex);
 			if (const uint64_t id = g_sequence + 1; g_worker.SlotRead(id) || !g_pssr_outputs.Free(id)) {
 				reason = Reason::Busy;

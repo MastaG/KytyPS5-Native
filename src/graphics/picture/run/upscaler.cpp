@@ -24,7 +24,6 @@
 #include "graphics/picture/memory/order.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/picture/memory/systemMemory.h"
-#include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/taaRoute.h"
 #include "graphics/picture/run/title.h"
@@ -86,7 +85,7 @@ Upscale::Network NetworkOf(UpscalerKind up) {
 
 // The network the present choice starts. None: the game's own upscaler, or a diagnostic mode.
 Upscale::Network ChosenNetwork() {
-	return GetMode() == Mode::Hlx ? NetworkOf(g_choices.Now().upscaler) : Upscale::Network::None;
+	return g_choices.Upscales() ? NetworkOf(g_choices.Now().upscaler) : Upscale::Network::None;
 }
 
 namespace {
@@ -99,13 +98,13 @@ uint32_t CreateFlags(uint32_t pssr_flags) {
 	if (g_title.Profile().taa && g_title.Profile().taa->creation_flags != 0) flags = g_title.Profile().taa->creation_flags; // (the TAA title's depth / HDR conventions)
 	g_title.MeasuredFlags(&flags); // (a calibrated static TAA: its measured depth convention)
 	g_layout_hdr.store(g_title.LastPassIsHdr() ? 1 : 0);
-	if (g_title.ExactInputs() != nullptr && g_title.LastPassScene().display_colours && CompositeRouteWanted()) {
+	if (g_title.ExactInputs() != nullptr && g_title.LastPassScene().display_colours && g_choices.UpscalesAtLastPass()) {
 		// The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
 		// and Full) gets the perceptual-colour flag: PPSA38500's calibrated 0x79 becomes 0x158. DLSS (its LDR mode expects
 		// encoded colour already) and FSR 3.1.4 (Kyty) get 0x58, as without the switch. (David's 68c0ce0f5.)
 		const auto network = g_session.Now().network;
 		flags              = Upscale::DisplayFlags(flags, network == Upscale::Network::Fsr4 || network == Upscale::Network::Fsr4Full);
-	} else if (g_title.LastPassScene().display_colours && CompositeRouteWanted()) {
+	} else if (g_title.LastPassScene().display_colours && g_choices.UpscalesAtLastPass()) {
 		flags &= ~(0x1u | 0x20u); // (display-referred scene: no HDR, no auto exposure)
 	}
 	if (const auto& wanted = g_switches.helper.flags) flags = *wanted;
@@ -153,13 +152,12 @@ Picture::Upscale::LayoutFacts LayoutFactsOf(const Snapshot& s) {
 		to.usable      = r.present && (g_title.Profile().RebuildsMotion() && i == kMotion ? Plain2DShape(r.t) : Plain2D(r.t));
 	}
 	f.output       = {s.n.output.w, s.n.output.h};
-	f.upscales     = GetMode() == Mode::Hlx;
+	f.upscales     = g_choices.Upscales();
 	f.output_lines = static_cast<uint32_t>(Control::TargetLines(g_choices.Now()));
 	if (const auto level = Titles::LevelSize(g_choices.Now().level); level.w != 0 && (f.output == Titles::kFullOutput || g_title.SizedAtStart())) {
 		f.fixed_render = level;
 	}
-	const auto target = TargetSize();
-	f.target          = {target.first, target.second};
+	f.target = g_choices.Target();
 	f.packet          = s.stage == kPssrStage;
 	if (f.packet) {
 		PssrRegionSize(s, &f.packet_render.w, &f.packet_render.h);
@@ -169,7 +167,7 @@ Picture::Upscale::LayoutFacts LayoutFactsOf(const Snapshot& s) {
 	f.own_reactive     = g_title.ExactInputs() != nullptr;
 	f.motion_two       = g_title.Profile().TaaIsDraw();
 	f.motion_rebuilt   = g_title.Profile().RebuildsMotion();
-	f.before_last_pass = CompositeRouteWanted();
+	f.before_last_pass = g_choices.UpscalesAtLastPass();
 	return f;
 }
 void LogLayout(const Picture::Upscale::LayoutFacts& facts, const Picture::Upscale::Fit& fit, const Picture::Upscale::ImageLayout& layout) {
@@ -200,7 +198,7 @@ bool InitDevice(const Snapshot& s) {
 		return false;
 	}
 	const auto facts  = LayoutFactsOf(s);
-	const auto fit    = GetMode() == Mode::Hlx ? g_fit.Need() : Picture::Upscale::Fit {};
+	const auto fit    = g_choices.Upscales() ? g_fit.Need() : Picture::Upscale::Fit {};
 	const auto layout = Picture::Upscale::Plan(facts, fit);
 	for (unsigned i = 0; i < kResCount; i++) g_layout.region[i] = i == kExposure ? Region {} : layout.At(RoleOf(i));
 	g_fit_out_extent.store(layout.output_as_target);
@@ -210,9 +208,9 @@ bool InitDevice(const Snapshot& s) {
 	}
 	LogLayout(facts, fit, layout);
 	uint64_t at = layout.bytes;
-	if (GetMode() == Mode::Off) {
+	if (g_choices.Mode() == Mode::Off) {
 		at = 0; // (the choice went back to the title's own upscaler during the start: a stop follows)
-	} else if (GetMode() == Mode::Hlx) {
+	} else if (g_choices.Upscales()) {
 		const auto images = at == 0 ? std::nullopt
 		                            : g_session.Connect({.layout       = layout,
 		                                                 .create_flags = [flags = facts.packet ? s.pssr_flags : 0u] { return CreateFlags(flags); },
@@ -233,7 +231,7 @@ bool InitDevice(const Snapshot& s) {
 	}
 	g_layout.bytes = at;
 	LogJson("{\"event\":\"device\",\"mode\":\"%s\",\"control_va\":\"0x%llx\",\"staging_va\":\"0x%llx\",\"staging_bytes\":%llu}",
-	        Control::Name(GetMode()), static_cast<unsigned long long>(g_control.Va()), static_cast<unsigned long long>(g_staging.va),
+	        Control::Name(g_choices.Mode()), static_cast<unsigned long long>(g_control.Va()), static_cast<unsigned long long>(g_staging.va),
 	        static_cast<unsigned long long>(at));
 	return true;
 }
@@ -248,7 +246,7 @@ void PoolTakeSoon() {
 	g_pool.TakeSoon([] {
 		// A helper being stopped goes first (5 s at most): its ~0.5 GB is free before FSR3's memory comes back.
 		for (int i = 0; i < 100 && Upscale::StopAhead(g_session.Now()); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-		if (!Upscale::GameUpscales(g_session.Now(), GetMode() == Mode::Hlx)) return true;
+		if (!Upscale::GameUpscales(g_session.Now(), g_choices.Upscales())) return true;
 		g_session.ForgetServed();
 		return false;
 	});
@@ -271,7 +269,7 @@ Memory::Room RoomFor(UpscalerKind up, int render_h, int output_h, long given_bac
 // On the start's own thread, before anything is allocated: the title's own FSR3 gives its memory back first, and a start that would not fit
 // even then does not happen (the title's own upscaler goes on, untouched).
 bool MakeRoom(const Snapshot& s) {
-	if (GetMode() != Mode::Hlx) return true;
+	if (!g_choices.Upscales()) return true;
 	const auto up       = g_choices.Now().upscaler;
 	const bool own_fsr3 = !g_title.Profile().taa && s.stage != kPssrStage;
 	if (own_fsr3 && g_switches.game_fsr3.lend_memory) { // (its images are located some 60 frames after the check that lets a start happen)

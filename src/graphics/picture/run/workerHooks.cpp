@@ -15,7 +15,6 @@
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/memory/lentMemory.h"
-#include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/dump.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/state.h"
@@ -64,7 +63,7 @@ void BetweenFrames() {
 	});
 }
 Upscale::Way WayOfFrame() {
-	const Mode mode = GetMode();
+	const Mode mode = g_choices.Mode();
 	return mode == Mode::Hlx ? Upscale::Way::Upscale : mode == Mode::Roundtrip || mode == Mode::Passthrough ? Upscale::Way::Copy : Upscale::Way::None;
 }
 void CompleteNumbers(Upscale::FrameNumbers& n) {
@@ -115,7 +114,7 @@ void LogFrame(const Snapshot& s, uint8_t reset) {
 	        static_cast<unsigned long long>(s.id), s.n.near_plane, s.n.far_plane, s.n.fov_y, s.n.metres_per_unit, s.n.sharpen, s.n.sharpness);
 	LogJson("{\"event\":\"boundary\",\"invocation\":%llu,\"mode\":\"%s\",\"render\":[%u,%u],\"output\":[%u,%u],\"jitter\":[%.6g,%.6g],"
 	        "\"mv_scale\":[%.6g,%.6g],\"pre_exposure\":%.6g,\"reset\":%d,\"frame_ms\":%.4g}",
-	        static_cast<unsigned long long>(s.id), Control::Name(GetMode()), s.n.render.w, s.n.render.h, s.n.output.w, s.n.output.h, s.n.jitter[0], s.n.jitter[1],
+	        static_cast<unsigned long long>(s.id), Control::Name(g_choices.Mode()), s.n.render.w, s.n.render.h, s.n.output.w, s.n.output.h, s.n.jitter[0], s.n.jitter[1],
 	        s.n.motion_scale[0], s.n.motion_scale[1], s.n.pre_exposure, reset, s.n.frame_ms);
 }
 } // namespace

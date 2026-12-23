@@ -26,26 +26,14 @@
 #include "graphics/picture/framegen/generatorChoice.h"
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/gpu/touchedRegisters.h"
+#include "graphics/picture/run/answers.h"
 
 namespace Picture::Adapters::Hud {
 struct DisplayTarget;
 }
 
 namespace NativeUpscaler {
-
-// The work that is put into the game's commands at one of its passes: `before`, a gate, `after`.
-struct Boundary {
-	uint64_t              id       = 0;     // the frame; 0: work that nothing waits for
-	uint64_t              gate     = 0;     // host address of the word that the CPU opens when the upscaler has answered; 0: no gate
-	uint32_t              gate_ref = 0;     // open when *gate == gate_ref
-	std::vector<uint32_t> before;           // PM4: images copied, or the whole work without a gate
-	std::vector<uint32_t> after;            // PM4: the upscaler's picture copied back, if it has made one; may be empty
-	bool                  skip_dispatch = false; // the game's pass is dropped
-	bool                  reads_later   = false; // the draw that follows reads the upscaler's image itself (TakeComposite)
-	uint64_t              retire_id     = 0;     // not 0: OutputComplete(retire_id) is wanted once the GPU has passed `after`
-	bool                  reads_images  = false; // without a gate, but `before` reads the upscaler's images
-	uint64_t              early_copies  = 0;     // without a gate, but `before` writes them: the frame (EarlyCopiesDoneAddr)
-};
+using namespace Picture::Run;
 
 // What the translator restores from its own shadow of the title's state after the inserted work.
 using Picture::Gpu::kTouchedSh;
@@ -70,13 +58,6 @@ bool                          RenderTableMapped();
 // The level override applies at the 4K output only, once the title's FSR3 hook has run; the game clamps it to the
 // best level its current graphics mode allows. Scale needs that best level: a probe asks for level 0 for a few frames
 // and reads back the size the game takes (at start, at a Scale choice, and from RenderResolutionReprobe).
-struct RenderResolutionInfo {
-	int  kind = 0, value = 0;          // the choice in effect (RenderResolution::Kind, its value)
-	int  mode_best_h = 0;              // the current mode's best height as last seen (a probe, or its clamp); 0 unknown
-	int  game_lo_h = 0, game_hi_h = 0; // heights the game chose itself lately (no override); 0 unknown
-	int  now_h = 0;                    // the render height now; 0 unknown
-	bool probing = false;
-};
 RenderResolutionInfo          RenderResolutionState();
 // `now`: apply it now and make it the choice in effect (the game's own FSR3 at the 4K output: the level override alone
 // changes, no helper restarts); otherwise only logged (the menu file has it for the next start).
@@ -133,7 +114,6 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 // ByShader: a title's TAA pass; TaaCapture and TaaNoteIndirect tell the ledger when they meet it, StartsUpscaleCall answers where they are not
 // asked. ByPacket: the first jobs of the FSR 3 invocations not taken yet (UpscaleCallPackets writes at most `room` of them and says how many),
 // asked again only when g_upscale_calls changed. None: no dispatch (a raster TAA is a draw; on the PSSR route the PSSR packets are the calls).
-enum class UpscaleCalls : uint8_t { None, ByShader, ByPacket };
 UpscaleCalls UpscaleCallsBy();
 bool     StartsUpscaleCall(uint64_t shader);
 uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room);
@@ -281,13 +261,11 @@ void FgRelease(int set);
 // have to see (nativeScanShadow.h, picture/adapters/passFilter.h). PassthroughHookMask says what to look for now: shaders, display buffers,
 // packets that a frame waits for. kPtHookDepth takes nothing out: the scan notes the depth image of every draw that writes one and the user data
 // of every dispatch (PassthroughDepthNote), for a TAA that names no depth.
-enum : uint32_t { kPtHookShader = 1u, kPtHookDisplay = 2u, kPtHookPacket = 4u, kPtHookDepth = 8u };
 uint32_t PassthroughHookMask();
 // `ctx`: the context registers, for a draw; `shader`, `sh`: the compute shader and the SH registers, for a dispatch.
 void PassthroughDepthNote(bool dispatch, uint64_t shader, const uint32_t* ctx, const uint32_t* sh);
 // How often the passes with this shader are taken out (Picture::Adapters::Cut): never, every time, once a frame (two kinds, counted apart), once a
 // frame and once a display buffer.
-enum : uint32_t { kPtShaderNone = 0u, kPtShaderCut = 1u, kPtShaderOnce = 2u, kPtShaderOnceB = 3u, kPtShaderHl = 4u };
 uint32_t PassthroughHookShader(uint64_t addr);
 // Which of a draw's eight colour targets lie in a registered display buffer (bit i: cb[i]).
 uint32_t PassthroughHookDisplayBits(const uint64_t* cb);
