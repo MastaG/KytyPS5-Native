@@ -1,0 +1,87 @@
+// What runs in place of the picture the player asked for, and why, in the player's words. The causes in the program's words are in the log.
+//
+// Pure: the caller collects the facts, twice a second at most, and gives the answers to the menu.
+#pragma once
+#include "graphics/picture/control/settings.h"
+
+#include <cstdint>
+#include <mutex>
+#include <optional>
+#include <string>
+
+namespace Picture::Control {
+
+// Reasons more than one place gives. All texts are shown as "X isn't running. Using Y instead: <why>."
+inline constexpr const char* kPlainScaling   = "Plain scaling (softer)"; // with PSSR there is no upscaler of the game's to go back to
+inline constexpr const char* kNotInTheFiles  = "it is not part of the upscaler files on this PC";
+inline constexpr const char* kWaitsForMemory = "the game needs the memory. It starts by itself when there is enough";
+inline constexpr const char* kUnusable       = "it can't use the picture of this scene";
+inline constexpr const char* kNoMemoryNow    = "there is not enough memory for it right now";
+
+// One row of the menu that does not run as asked.
+struct Shortfall {
+	std::string asked, running, why;
+	bool        waits = false; // it ends by itself, or at the next start
+};
+
+// What the upscaler's state is made of.
+struct UpscalerFacts {
+	UpscalerKind upscaler     = UpscalerKind::Game;
+	bool         full_missing = false; // HlxFull was asked for at the start; Hlx stands in
+	// The run
+	bool not_built      = false; // HLX DLSS is made on this PC, before a start of the game: that has not happened
+	bool frame_failed   = false;
+	bool start_failed   = false;
+	bool no_memory      = false; // what failed did so for memory
+	bool files_missing  = false;
+	bool runs           = false;
+	// PSSR: the upscaler takes the game's own packets, and a plain scaling pass writes those it does not take.
+	struct Packets {
+		bool        upscaled      = false;   // (else a diagnostic mode: no upscaler is meant to run)
+		double      plain_seconds = -1;      // how long plain scaling has written every packet; < 0: it does not
+		const char* plain_reason  = nullptr; // the code of the last packet
+		int64_t     unwritten_ms  = -1;      // how long nothing has written them; < 0: none has come yet
+		int         taken         = 0;       // by the upscaler, so far
+	};
+	bool    pssr = false;
+	Packets packets;
+	// Without PSSR
+	bool title_supported = false;
+	bool input_proven    = false; // adapters/liveCheck.h
+	bool input_unreadable = false;
+	bool hdr_refused     = false; // the upscalers take only the SDR picture of this game, and it shows HDR
+	Size refused_size;            // a render size the route before the last pass has refused for a while
+	bool jitter_refused  = false;
+	bool (*calibrating)() = nullptr; // whether the game's TAA is still being measured. Asked last: the first question starts it
+};
+struct UpscalerAnswer: Shortfall {
+	bool               starting = false; // it has not run yet
+	[[nodiscard]] bool AsAsked() const { return running.empty(); }
+};
+UpscalerAnswer UpscalerState(const UpscalerFacts& facts);
+
+// The upscaler a change of the settings did not take. Held until another one is taken or the player has been told.
+class Refusal { // any thread
+public:
+	void                                   Set(UpscalerKind upscaler, const char* why);
+	void                                   Forget();
+	[[nodiscard]] std::optional<Shortfall> Get() const; // `running` is left to the caller
+
+private:
+	mutable std::mutex       mutex_;
+	std::optional<Shortfall> held_;
+};
+// The Upscaler row: a refused choice before what stands in for the present one. It then names the choice that stays, not what stands in for
+// that while it starts: the menu sets its row to it.
+std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::optional<Shortfall>& refused, const UpscalerFacts& facts);
+
+// The menu's lines under the settings: what no row says.
+struct StatusFacts {
+	bool   as_asked       = false; // a Kyty upscaler runs
+	double upscaler_ms    = 0;     // a frame
+	bool   size_no_effect = false; // a render size is chosen, and the game's output is not the one it is for
+	bool   slower_shaders = false; // HLX FSR 4 leaves its fast version out (upscale/helperProcess.h, TierNote)
+};
+std::string StatusText(const StatusFacts& facts);
+
+} // namespace Picture::Control

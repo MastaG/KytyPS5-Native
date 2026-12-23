@@ -1,0 +1,40 @@
+// What starts by itself: an upscaler once the game's input for it is proven (KYTY_UPSCALER=auto), frame generation with it, or once the game
+// misses its frame rate (KYTY_FRAMEGEN=auto). A choice the player makes in the menu before that takes its place.
+#pragma once
+#include "graphics/picture/control/settings.h"
+
+#include <atomic>
+#include <optional>
+
+namespace Picture::Control {
+
+class AutomaticStart { // any thread
+public:
+	void Wait(const Start& start, bool framegen_when_slow);
+
+	void UpscalerChosen() { upscaler_waits_.store(false); }
+	void FrameGenChosen();
+	[[nodiscard]] unsigned FrameGenChoices() const { return chosen_.load(); } // how often the player has chosen: another number, another choice
+
+	// Each is given once.
+	std::optional<UpscalerKind> TakeUpscaler();
+	FrameGenMode                TakeFrameGen(); // Off: none waits
+	[[nodiscard]] bool          FrameGenWhenSlow() const { return when_slow_.load(); }
+
+	// Waits on the calling thread for as long as it takes: the frame rate once it is low, nothing when the player has chosen meanwhile. `frames`:
+	// goes up by one with each frame of the game. A generator at the fixed cadence makes the game run at half the refresh rate, so one that
+	// keeps up by itself is left alone.
+	struct Time {
+		double (*now)()          = nullptr; // in seconds
+		void (*sleep)(int seconds) = nullptr;
+	};
+	std::optional<double> WaitUntilSlow(const std::atomic<int>& frames, const Time& time) const;
+
+private:
+	std::atomic<bool>         upscaler_waits_ {false}, when_slow_ {false};
+	std::atomic<UpscalerKind> upscaler_ {UpscalerKind::Hlx};
+	std::atomic<FrameGenMode> framegen_ {FrameGenMode::Off};
+	std::atomic<unsigned>     chosen_ {0};
+};
+
+} // namespace Picture::Control

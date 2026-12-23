@@ -289,7 +289,7 @@ if(BUILD_TESTING)
     add_dependencies(kyty_tests native_gpu_float_patcher_tests)
 endif()
 
-# The picture path (src/graphics/picture): one program with a file of tests a module. Only the folders that need no game, GPU or settings are in it.
+# The picture path (src/graphics/picture): one program with a file of tests a module. No game, no GPU, no settings: what a module needs is handed to it.
 file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_TESTS_DIR}/picture/*.cpp"
 	"${KYTY_SOURCE_DIR}/common/childLauncher.cpp"
@@ -299,9 +299,13 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/titles/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/*.cpp"
 )
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
 target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+target_link_libraries(picture_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt)
 
 if(BUILD_TESTING)
 	add_test(NAME picture COMMAND $<TARGET_FILE:picture_tests>)
