@@ -205,17 +205,17 @@ function SettingsTab({ view, state }: { view: PluginView; state: State }) {
           }
         />
         <DropdownItem
-          label="Refresh rate"
+          label="Screen refresh rate for games"
           description={
-            "The rate Kyty gives games, for every game (a game's page can set its own). Kyty paces the frames on it. " +
-            "Screen: 120 Hz on a screen running at 120 Hz, else 60. 120 Hz reaches a game only if the game supports " +
-            "the PS5's 120 Hz mode; otherwise it runs at 60. Applies from the next game start"
+            "What games believe your screen can do. At 120 Hz some games offer 40 or 120 fps modes; the others stay at 60. " +
+            "90 Hz is not a PS5 rate: every game gets it, and some may run too fast. " +
+            "Leave it on Screen unless a game misbehaves. Applies from the next game start."
           }
           rgOptions={VBLANK_RATES.map(([data, label]) => ({ data, label }))}
           selectedOption={state.vblank}
           disabled={!!busy}
           onChange={(option) =>
-            run("Refresh rate", async () => {
+            run("Screen refresh rate for games", async () => {
               const r = await setVblankDefault(option.data);
               if (!r.ok) toast(r.log || "failed");
             })
