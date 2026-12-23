@@ -88,6 +88,8 @@ PICTURE_TEST(OptionsWithoutGuidesFsr3IsOffInBothCadences) {
 	CHECK(Why(c, {}, RowKey::FrameGen, "fsr3") == "no_hook");
 	CHECK(Why(c, {}, RowKey::FrameGen, "fsr3_dynamic") == "no_hook");
 	CHECK(Why(c, {}, RowKey::FrameGen, "mako") == "ok");
+	c.fg_dynamic_only = true; // (another cadence would not help: the player reads what is in the way of both)
+	CHECK(Why(c, {}, RowKey::FrameGen, "fsr3") == "no_hook" && Why(c, {}, RowKey::FrameGen, "fsr3_dynamic") == "no_hook");
 }
 
 // Of a title ID that its profile was not checked on, the note goes with the fixed cadence of a generator that works with the profile.
