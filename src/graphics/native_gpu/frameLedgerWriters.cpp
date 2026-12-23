@@ -3,6 +3,7 @@
 #include "graphics/native_gpu/shaderScan.h"
 #include "graphics/picture/gpu/guestRead.h"
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <utility>
@@ -57,6 +58,10 @@ bool ReadStores(uint64_t shader, ShaderStores* out) {
 	out->hash = Gpu::CodeHash64(shader);
 	return true;
 }
+WriterSearch::Place PlaceOf(uint64_t va) {
+	const auto place = g_ledger_place.load(std::memory_order_acquire);
+	return place != nullptr ? place(va) : WriterSearch::Place {.mapped = true, .backing = {}};
+}
 size_t ReadOnce(uint64_t va, void* dst, size_t n) {
 	const Gpu::SingleAttempt once;
 	return Gpu::TryRead(va, dst, n);
@@ -96,13 +101,15 @@ ShaderStores StoresOf(std::span<const uint32_t> code) {
 		}
 		if (kind == nullptr) continue;
 		++*kind;
-		if (const auto from = origins.Of(((w1 >> 16u) & 0x1fu) * 4u); from && out.through.size() < 16) out.through.push_back(*from);
+		const auto from = origins.Of(((w1 >> 16u) & 0x1fu) * 4u);
+		if (from && std::find(out.through.begin(), out.through.end(), *from) != out.through.end()) continue;
+		from && out.through.size() < 16 ? out.through.push_back(*from) : void(out.unknown++);
 	}
 	return out;
 }
 
 WriterSearch& LedgerWriters() {
-	static auto* const search = new WriterSearch({.read = ReadOnce, .stores = ReadStores}); // (never freed, as the ledger)
+	static auto* const search = new WriterSearch({.read = ReadOnce, .stores = ReadStores, .place = PlaceOf}); // (never freed, as the ledger)
 	return *search;
 }
 

@@ -54,9 +54,11 @@ void LedgerWritersTests() {
 	s = Code().Image(0x08, 4).Buffer(0x1c, 8).Stores();
 	Check(s.images == 1 && s.buffers == 1 && s.through == Paths {{.ud = 4}, {.ud = 8}}, "descriptors in the registers");
 	s = Code().Load(3, 16, 12, 288).Word(0xbe900380u).Image(0x08, 16).Stores(); // s_mov_b32 s16, 0
-	Check(s.images == 1 && s.through.empty(), "a register written since is not the table's");
+	Check(s.images == 1 && s.unknown == 1 && s.through.empty(), "a register written since is not the table's");
 	s = Code().Load(3, 16, 12, 288, 0x05).Image(0x08, 16).Stores();
-	Check(s.images == 1 && s.through.empty(), "an offset in a register is not known");
+	Check(s.images == 1 && s.unknown == 1 && s.through.empty(), "an offset in a register is not known");
+	s = Code().Load(3, 16, 12, 288).Image(0x08, 16).Image(0x08, 16).Stores();
+	Check(s.images == 2 && s.unknown == 0 && s.through.size() == 1, "two stores through one descriptor");
 	s = Code().Load(3, 16, 12, 0).Image(0x00, 16).Buffer(0x0c, 8).Stores();
 	Check(!s.Any(), "loads store nothing");
 	s = Code().Word(0xdc708000u).Word(0x007d0000u).Stores(); // global_store_dword

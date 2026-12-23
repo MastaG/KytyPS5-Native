@@ -2500,7 +2500,7 @@ public:
 				                               .shader   = q.shader,
 				                               .ud       = q.regs->sh.data() + (q.dispatch ? 0x240u : 0x00Cu),
 				                               .count    = q.dispatch ? 16u : 32u,
-				                               .target   = q.dispatch ? 0u : q.cb[0]});
+				                               .targets  = q.dispatch ? nullptr : q.cb});
 			}
 			return hook(q);
 		};
@@ -2635,6 +2635,16 @@ public:
 		if (Picture::LedgerOn() && !acb && !agr) {
 			watch = &m_ledger_watch;
 			if (!watch->draw) {
+				Picture::g_ledger_place.store(
+				    [](uint64_t va) {
+					    Picture::WriterSearch::Place place;
+					    uint64_t                     offset = 0;
+					    const auto* const            gem    = Instance().m_gem;
+					    place.mapped                        = gem != nullptr && gem->IsGpuMapped(va);
+					    if (gem != nullptr && gem->PublishedBackingOf(va, &offset)) place.backing = offset;
+					    return place;
+				    },
+				    std::memory_order_release);
 				using Picture::LedgerCall;
 				watch->display = [](const uint64_t(&targets)[8]) { return Picture::LedgerRecord(LedgerCall::Look)->Display(targets); };
 				watch->draw    = [](uint64_t va, uint32_t run, const uint64_t(&targets)[8]) {
