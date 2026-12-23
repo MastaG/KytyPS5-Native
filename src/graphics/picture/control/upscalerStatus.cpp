@@ -80,6 +80,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	const Answer answer(f);
 	if (f.upscaler == UpscalerKind::Game || !f.title_supported) return answer.AsAsked();
 	if (!f.input_proven) {
+		if (f.packets_refused) return answer.Nothing(f.old_profile ? kOldProfile : kPacketsUnknown); // (PSSR is all the game has there)
 		return f.input_unreadable ? answer.Instead("Kyty's upscalers can't read this game's picture")
 		                          : answer.Instead("it starts with the game's first 3D scene", Lasts::Starts);
 	}
@@ -136,6 +137,9 @@ NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, cons
 std::string StatusText(const StatusFacts& facts) {
 	std::string text;
 	const auto  add = [&text](const char* sentence) { text += (text.empty() ? "" : " ") + std::string(sentence); };
+	if (facts.old_profile) {
+		add("This game's upscaler profile is from an older Kyty, so parts of the upscaler are missing. Update all of Kyty's files together.");
+	}
 	if (facts.as_asked && facts.upscaler_ms > 0) {
 		char line[64];
 		std::snprintf(line, sizeof(line), "The upscaler takes %.1f ms a frame.", facts.upscaler_ms);

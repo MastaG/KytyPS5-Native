@@ -362,6 +362,8 @@ TitleProfile ParseProfile(const std::string& text, std::vector<std::string>* wit
 	}
 	p.pssr           = ReadPssr(runtime);
 	p.framegen.depth = ReadDepthConvention(runtime);
+	uint64_t version = 0;
+	p.outdated       = !Facts::JU64(Facts::JGet(&file, "schema_version"), &version) || version < kProfileVersion;
 	p.usable         = true;
 	return p;
 }
@@ -392,6 +394,7 @@ TitleProfile ProfileOf(const std::string& file, const std::string& folder, const
 		std::string list;
 		for (const auto& field: without_effect) list += (list.empty() ? "" : ", ") + field;
 		if (!list.empty()) LogJson("{\"event\":\"profile_fields\",\"without_effect\":%s}", Json(list).dump().c_str());
+		if (p.outdated) LogJson("{\"event\":\"profile_outdated\",\"wanted_schema_version\":%llu}", static_cast<unsigned long long>(kProfileVersion));
 	}
 	LogJson("{\"event\":\"profile\",\"source\":\"%s\",\"title\":\"%s\",\"usable\":%d,\"returns\":%zu,\"drs\":%d,\"why\":\"%s\"}", p.path.c_str(), p.title.c_str(),
 	        p.usable ? 1 : 0, p.fsr3 ? p.fsr3->executor_returns.size() : 0, p.render_sizes ? 1 : 0, p.why.c_str());

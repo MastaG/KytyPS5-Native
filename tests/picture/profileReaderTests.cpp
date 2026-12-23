@@ -303,6 +303,17 @@ PICTURE_TEST(ProfileThatCannotBeUsed) {
 	CHECK(!gone.usable && gone.why == "profile unreadable" && gone.path == "/nonexistent/profile.json");
 }
 
+PICTURE_TEST(ProfileFromAnOlderKyty) {
+	const auto outdated = [](const Json& version) {
+		Json file = {{"runtime", Studied()}};
+		if (!version.is_null()) file["schema_version"] = version;
+		const auto p = ParseProfile(file.dump());
+		CHECK(p.usable); // with what it has
+		return p.outdated;
+	};
+	CHECK(outdated(nullptr) && outdated(kProfileVersion - 1) && outdated("3") && !outdated(kProfileVersion) && !outdated(kProfileVersion + 1));
+}
+
 PICTURE_TEST(ProfileOfTheRunningTitle) {
 	static Names lines;
 	LogSetSink([](const char* line) { lines.emplace_back(line); });
@@ -321,11 +332,15 @@ PICTURE_TEST(ProfileOfTheRunningTitle) {
 
 	auto runtime      = Fsr3();
 	runtime["colour"] = 1;
-	put("chosen.json", Json {{"runtime", runtime}}.dump());
+	put("chosen.json", Json {{"schema_version", kProfileVersion}, {"runtime", runtime}}.dump());
 	lines.clear();
 	const auto chosen = ProfileOf(folder + "/chosen.json", folder, "PPSA00000");
 	CHECK(chosen.usable && chosen.path == folder + "/chosen.json" && lines.size() == 2 && lines[0].find("\"without_effect\":\"colour\"") != std::string::npos);
 	CHECK(said("\"usable\":1,\"returns\":2,\"drs\":1"));
+	put("chosen.json", Json {{"schema_version", kProfileVersion - 1}, {"runtime", Fsr3()}}.dump());
+	lines.clear();
+	CHECK(ProfileOf(folder + "/chosen.json", folder, "PPSA00000").outdated && lines.size() == 2);
+	CHECK(lines[0] == "{\"event\":\"profile_outdated\",\"wanted_schema_version\":3}");
 	std::filesystem::remove_all(folder);
 	LogSetSink(nullptr);
 }

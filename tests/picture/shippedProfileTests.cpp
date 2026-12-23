@@ -50,7 +50,7 @@ PICTURE_TEST(ShippedProfilesAreRead) {
 		const auto               p = Titles::LoadProfile(path.string(), &without_effect);
 		if (!p.usable) std::fprintf(stderr, "%s: %s\n", path.c_str(), p.why.c_str());
 		for (const auto& field: without_effect) std::fprintf(stderr, "%s: %s has no effect\n", path.c_str(), field.c_str());
-		CHECK(p.usable && without_effect.empty());
+		CHECK(p.usable && !p.outdated && without_effect.empty());
 		// The run script and people find it by its name.
 		const Json game = Json::parse(TextOf(path))["game"];
 		CHECK(path.stem().string() == std::string(game["title_id"]) + "-" + std::string(game["version"]) + "-" + p.sha256.substr(0, 12) && p.sha256.size() == 64);

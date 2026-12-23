@@ -177,6 +177,7 @@ struct TitleProfile {
 	std::string path;           // its file
 	std::string title, sha256;  // the title id and version, and the hash of the executable it is for
 	std::string why;            // it is not usable
+	bool        outdated = false; // its file was written before Kyty knew all these facts: one that is missing may be known by now
 
 	uint64_t                         base = 0x900000000ull; // where Kyty maps the main executable
 	std::vector<Check>               fingerprint;           // compared before any address is used

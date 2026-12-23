@@ -111,6 +111,13 @@ PICTURE_TEST(StatusOfTheInput) {
 	CHECK(Is(f, "Game's own", "first 3D scene", Lasts::Starts));
 	f.input_unreadable = true;
 	CHECK(Is(f, "Game's own", "can't read this game's picture"));
+	f.packets_refused = true; // Pro mode: there is nothing of the game's to go back to
+	CHECK(Is(f, "Off", kPacketsUnknown));
+	f.old_profile = true;
+	CHECK(Is(f, "Off", kOldProfile));
+	f.input_proven = true; // (its TAA runs, and the upscaler with it)
+	f.start_failed = false;
+	CHECK(UpscalerState(f).AsAsked());
 
 	f = Runs();
 	f.runs = false;
@@ -185,6 +192,8 @@ PICTURE_TEST(StatusRefusal) {
 PICTURE_TEST(StatusTextLines) {
 	CHECK(StatusText({}).empty() && StatusText({.as_asked = false, .upscaler_ms = 5}).empty() && StatusText({.as_asked = true}).empty());
 	CHECK(StatusText({.as_asked = true, .upscaler_ms = 5.04}) == "The upscaler takes 5.0 ms a frame.");
+	CHECK(StatusText({.as_asked = true, .upscaler_ms = 5, .old_profile = true}).find("from an older Kyty, so parts of the upscaler are missing. Update all of "
+	                                                                                 "Kyty's files together. The upscaler takes") != std::string::npos);
 	const auto all = StatusText({.as_asked = true, .upscaler_ms = 5, .size_no_effect = true, .slower_shaders = true});
 	CHECK(all.find("a frame. Render resolution has no effect") != std::string::npos && all.find("not 4K. A slower version runs") != std::string::npos);
 }

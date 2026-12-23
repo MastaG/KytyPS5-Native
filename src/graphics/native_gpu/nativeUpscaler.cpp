@@ -1421,6 +1421,8 @@ Control::UpscalerFacts UpscalerFactsNow() {
 		return f;
 	}
 	f.title_supported  = TitleSupported();
+	f.packets_refused  = g_switches.pssr.mode == Pssr::Mode::HlxHdr && !PssrSession() && g_pssr.Now().unwritten_ms >= 0;
+	f.old_profile      = Prof().outdated;
 	f.input_proven     = g_check.Passed();
 	f.input_unreadable = g_check.GaveUp();
 	f.hdr_refused      = CompositeSdrOnly() && g_title_hdr.load() && GetMode() == Mode::Hlx;
@@ -1475,7 +1477,8 @@ std::string Status() {
 	return Control::StatusText({.as_asked       = runs,
 	                            .upscaler_ms    = static_cast<double>(g_last_hlx_ms.load()),
 	                            .size_no_effect = Prof().render_sizes && now.level >= 0 && out != Picture::Size {} && out != Titles::kFullOutput,
-	                            .slower_shaders = runs && now.upscaler == UpscalerKind::Hlx && !HlxTierNote().empty()});
+	                            .slower_shaders = runs && now.upscaler == UpscalerKind::Hlx && !HlxTierNote().empty(),
+	                            .old_profile    = Prof().outdated});
 }
 
 // The rows that do not run as asked, into ImagePipeline's store: the only place that reports or clears them. From the menu's tick (presents and

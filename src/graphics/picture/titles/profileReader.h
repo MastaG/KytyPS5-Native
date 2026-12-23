@@ -10,6 +10,10 @@
 
 namespace Picture::Titles {
 
+// The schema_version of the files this Kyty comes with (the README there has the list). A field that a shipped title would be worse without raises
+// it, in all of them: a file from before then runs with what it has, and the log and the menu say so.
+inline constexpr uint64_t kProfileVersion = 3;
+
 // `text`: what is in the file. A profile that cannot be used says why, and holds no facts beside whose it is. `without_effect` gets the fields of
 // its `runtime` block that change nothing: unknown ones, and those that do not hold what is meant to be there.
 Facts::TitleProfile ParseProfile(const std::string& text, std::vector<std::string>* without_effect = nullptr);

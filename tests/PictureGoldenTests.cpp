@@ -337,18 +337,27 @@ void TestMode() {
 	g.Play(4, "without a depth it can copy");
 }
 
-void NoProfile() { // the player is told, on the menu's page and once as a notice
-	for (int i = 0; i < 2; i++) {
-		Step("the menu looks", [] {
-			NU::FallbackTick();
-			Line("  the menu's line: %s", NU::Status().c_str());
-			for (const auto& f: Picture::Control::RunningFallbacks().All()) {
-				Line("  %s: %s, runs %s: %s", f.row.c_str(), f.asked.c_str(), f.running.c_str(), f.why.c_str());
-			}
-		});
-		Advance(1000);
-	}
+void MenuLooks() { // what the player is told, on the menu's page and as notices
+	Step("the menu looks", [] {
+		NU::FallbackTick();
+		Line("  the menu's line: %s", NU::Status().c_str());
+		for (const auto& f: Picture::Control::RunningFallbacks().All()) {
+			Line("  %s: %s, runs %s: %s", f.row.c_str(), f.asked.c_str(), f.running.c_str(), f.why.c_str());
+		}
+	});
+	Advance(1000);
+}
+void NoProfile() {
+	for (int i = 0; i < 2; i++) MenuLooks();
 	Line("  the profile: usable %s, \"%s\"", YesNo(Inside::Profile().usable), Inside::Profile().why.c_str());
+}
+// The executable is not the one the profile is for: the game's FSR 3 has run, and a value of the fingerprint is another.
+void ProfileOfOtherVersion() {
+	Fsr3Game g;
+	MenuLooks(); // it is not known yet
+	Poke<uint8_t>(Inside::Profile().fingerprint.back().va, 0);
+	g.Play(1, "the first frame");
+	MenuLooks();
 }
 
 // User data whose every pointer leads where nothing is mapped.
@@ -705,6 +714,10 @@ void CompositeOneFrame() {
 	CompositeGame g;
 	g.Start();
 	g.Play(61, "the first one with a helper");
+}
+void CompositeOldProfile() {
+	CompositeOneFrame();
+	MenuLooks();
 }
 void CompositeKeepFlag() {
 	CompositeGame g;
@@ -1136,6 +1149,12 @@ void PssrOutside() {
 	NU::PreparePssr();
 	g.Play(1, "no Pro mode and no base console session: nothing is written");
 }
+void PssrUnknown() {
+	PssrGame g;
+	NU::PreparePssr();
+	g.Play(1, "Pro mode, and packets that the profile does not call known: nothing is written");
+	MenuLooks();
+}
 void PssrFrameGenChoice() {
 	PssrGame g;
 	NU::PreparePssr();
@@ -1258,7 +1277,7 @@ void StopWaitsForEarlyCopies() {
 }
 
 // ---- The cases ----
-using Env = std::vector<std::string>; // (@profiles: beta/title-profiles)
+using Env = std::vector<std::string>; // (@profiles: beta/title-profiles; @old: the same, as an older Kyty had them)
 struct Title {
 	const char *id, *version;
 };
@@ -1289,6 +1308,8 @@ const std::vector<Case>& Cases() {
 		const Env d      = {"KYTY_UPSCALER_PROFILE=@profiles/PPSA21564-01.019.000-869427fee21b.json"};
 		const Env planned = With(t, {"KYTY_UPSCALE_PRESET=quality", "KYTY_RENDER_PRESET_PATCH=@profiles/PPSA38500-render-quality.json"});
 		const Env packets = With(t, {"KYTY_NATIVE_PSSR=hlx-hdr"});
+		const Env old     = {"KYTY_UPSCALER_PROFILE=@old/PPSA38500-01.002.001-4a8b2d1dc72d.json",
+		                     "KYTY_UPSCALER_CALIBRATION=@profiles/PPSA38500-01.002.001-4a8b2d1dc72d.calibration.json"};
 		const Env fsr3 = {"KYTY_UPSCALER=fsr3"}, guides = {"KYTY_FRAMEGEN=fsr3"}, at_1440 = {"KYTY_UPSCALE_OUTPUT=1440"};
 		const Env chosen = With(fsr3, {"KYTY_UPSCALE_PRESET=quality"});
 		// a helper that is there already
@@ -1306,6 +1327,7 @@ const std::vector<Case>& Cases() {
 		    {"pssr_memory", "no room for the upscaler", table, With(packets, fsr3), PssrMemory, true},
 		    {"pssr_settings", "a frame generation the route does not take", table, With(packets, With(fsr3, {"KYTY_FRAMEGEN=mako", "KYTY_MAKO_FG_VARIANT=program"})), PssrFrameGenChoice, true},
 		    {"pssr_outside", "the route asked for where it does not exist", table, With(packets, fsr3), PssrOutside},
+		    {"pssr_old_profile", "Pro mode with a profile from an older Kyty", table, With(old, With(fsr3, {"KYTY_NATIVE_PSSR=hlx-hdr"})), PssrUnknown, true},
 		    {"pssr_guides", "with frame generation", table, With(packets, With(fsr3, guides)), PssrGuides, true},
 		    {"pssr_bridges", "colour compression and shadow repair", table,
 		     With(packets, With(dlss, {"KYTY_PSSR_TONEMAP_BRIDGE=1", "KYTY_PSSR_CB_SIL=1"})), PssrBridges, true},
@@ -1365,6 +1387,8 @@ const std::vector<Case>& Cases() {
 		    {"composite_refused", "scenes that are not what the profile says", table, With(planned, fsr3), CompositeRefused},
 		    {"composite_follows", "another render size while the game runs", table, With(planned, fsr3), CompositeFollows},
 		    {"composite_other_size", "a render size the route never takes", table, With(planned, fsr3), CompositeOtherSize},
+		    {"composite_old_profile", "a profile from an older Kyty: no mask, no camera, looser checks", table,
+		     With(With(old, {planned[1], planned[2]}), fsr3), CompositeOldProfile},
 		    {"composite_roots", "a composite read through a root of pointers", roots, With(r, With(fsr3, {"KYTY_UPSCALER_RR_COMPOSITE=1"})), CompositeRoots},
 		    {"composite_two_sizes", "the render size follows the display mode", roots, With(r, With(fsr3, {"KYTY_UPSCALER_RR_COMPOSITE=1"})), CompositeTwoSizes},
 
@@ -1385,6 +1409,7 @@ const std::vector<Case>& Cases() {
 
 		    {"no_profile", "a title without a profile, with an upscaler and frame generation asked for", own_fsr3, With(fsr3, guides), NoProfile},
 		    {"no_profile_no_title", "the same for a game without a title id", {"", ""}, fsr3, NoProfile},
+		    {"profile_of_other", "an executable the profile is not for", own_fsr3, With(o, With(fsr3, guides)), ProfileOfOtherVersion},
 		    {"probe", "the inputs copied out", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=probe"}), TestMode},
 		    {"roundtrip", "the output copied out and back", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=roundtrip"}), TestMode},
 		    {"passthrough", "the colour written as the output", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=passthrough"}), TestMode},
@@ -1419,11 +1444,34 @@ std::string ReadAll(int fd) {
 	for (ssize_t n; (n = ::pread(fd, b, sizeof(b), static_cast<off_t>(text.size()))) > 0;) text.append(b, static_cast<size_t>(n));
 	return text;
 }
+// A profile of beta/title-profiles as it was before schema_version 3, in a file of its own.
+std::string OldProfile(const std::string& name) {
+	std::ifstream  in(std::string(KYTY_GOLDEN_PROFILES) + "/" + name);
+	nlohmann::json file = nlohmann::json::parse(in);
+	auto&          runtime = file["runtime"];
+	auto&          taa     = runtime["taa"];
+	file["schema_version"] = 2;
+	for (const char* newer: {"pssr", "framegen_depth"}) runtime.erase(newer);
+	taa.erase("exact_inputs");
+	if (taa.contains("hudless")) {
+		for (const char* newer: {"ui", "hdr_ui_table"}) taa["hudless"].erase(newer);
+	}
+	std::string path = "/tmp/picture-golden-XXXXXX";
+	const int   fd   = ::mkstemp(path.data());
+	if (fd >= 0) ::close(fd);
+	std::ofstream(path) << file.dump();
+	return path;
+}
 bool Spawn(const Case& c, std::string* text, std::string* said) {
 	const int         out = ::memfd_create("text", 0), err = ::memfd_create("said", 0);
 	const std::string number = std::to_string(out);
 	Env               env    = c.env;
+	std::string       old;
 	for (auto& e: env) {
+		if (const size_t at = e.find("@old/"); at != std::string::npos) {
+			old = OldProfile(e.substr(at + 5));
+			e.replace(at, std::string::npos, old);
+		}
 		if (const size_t at = e.find("@profiles"); at != std::string::npos) e.replace(at, 9, KYTY_GOLDEN_PROFILES);
 	}
 	if (const char* path = std::getenv("LD_LIBRARY_PATH")) env.push_back(std::string("LD_LIBRARY_PATH=") + path);
@@ -1443,6 +1491,7 @@ bool Spawn(const Case& c, std::string* text, std::string* said) {
 	}
 	int status = -1;
 	while (pid > 0 && ::waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+	if (!old.empty()) ::unlink(old.c_str());
 	*text = ReadAll(out);
 	*said = ReadAll(err);
 	::close(out);

@@ -15,11 +15,23 @@ addresses, shader hashes and offsets, and decides nothing. A title without one r
 
 **How one is chosen.** `kytyps5-run.sh` takes the profile whose `game.version` is the game's and whose `game.title_id` or `game.title_ids` has its title
 id; of several the one with the executable's hash. It copies the file into `~/.config/KytyPS5-Native/upscaler-profiles/tested` (again when the shipped
-one is newer) and names the copy in `KYTY_UPSCALER_PROFILE`; Kyty writes its findings beside it. A line in the game's env file wins. Kyty itself reads
+one is another; the copy it replaces is kept as `.old`) and names the copy in `KYTY_UPSCALER_PROFILE`; Kyty writes its findings beside it. A line in the game's env file wins. Kyty itself reads
 that one file and knows no title.
 
 **What Kyty checks.** Before anything is replaced: with FSR 3 the `fingerprint`, with a TAA that the pass with the hash runs; then 60 frames whose images
 are what the profile says.
+
+**A file from an older Kyty.** `schema_version` says which facts the writer of a file could know. Below 3, the version of this Kyty, a file is used
+with what it has; the log has a line `profile_outdated` and the menu's Upscaling page says so, since what is missing may be known by now. So the
+emulator, the run script and this folder go to a PC together.
+
+| Version | New in it |
+|---|---|
+| 3 | `pssr`, `framegen_depth`, `taa.exact_inputs`, `taa.hudless.ui`, `taa.hudless.hdr_ui_table`: until then Kyty knew these of single titles |
+| 1, 2 | the rest |
+
+A new field raises it when a title shipped here would be worse without the field: in all files here, in `kProfileVersion`
+(`titles/profileReader.h`) and in the scanner (`SCHEMA_VERSION`).
 
 **What has no effect is said.** At the start the log has a line `profile_fields` with every field of `runtime` that nobody knows, that does not hold what is
 meant to be there, or that this kind of profile does not use. In the files here there is none, and a test keeps it so (`tests/picture/shippedProfileTests.cpp`);
@@ -41,6 +53,7 @@ it also asks that each field has its line below.
 | Field | Meaning | Read by |
 |---|---|---|
 | `schema` | `kyty-upscaler-profile`; without it the file is not looked at | run script, plugin |
+| `schema_version` | see above | Kyty |
 | `game.title_id`, `game.version` | the title id and version of the executable | run script, plugin, Kyty (for the log) |
 | `game.title_ids` | all title ids with this executable, other regions among them | run script, plugin |
 | `game.untested_title_ids` | those it was not checked on; the menu marks its options | run script, plugin |
