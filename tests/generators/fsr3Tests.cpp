@@ -55,9 +55,11 @@ PICTURE_TEST(Fsr3FailedStart) {
 				Fsr3World w(settings, at);
 				(void)play(w);
 				const bool pictures = play(w);
-				if (pictures == w.off) std::fprintf(stderr, "failing call %ld of %ld: pictures %d, told that it is off %d\n", at, calls, pictures, w.off);
+				if (pictures == w.off || (w.off && FakeVulkan::Living() != 0)) {
+					std::fprintf(stderr, "failing call %ld of %ld: pictures %d, off %d (%s), %s\n", at, calls, pictures, w.off, w.why.c_str(), FakeVulkan::Inventory().c_str());
+				}
 				CHECK(pictures != w.off);
-				CHECK(pictures || w.why == "it could not start");
+				CHECK(pictures || (w.why == "it could not start" && FakeVulkan::Living() == 0)); // (and holds nothing while it is kept)
 			}
 			if (FakeVulkan::Living() != 0) std::fprintf(stderr, "failing call %ld of %ld leaves %s\n", at, calls, FakeVulkan::Inventory().c_str());
 			CHECK(FakeVulkan::Living() == 0);

@@ -8,7 +8,8 @@
 // Dynamic (frames only for the vblanks the game misses): TakeGuides as a real frame arrives, Advance for each pair, Generate for each frame
 // wanted between the two.
 //
-// All of it on the presenter's thread. What fails for good ends the generator (Health): it then only ever answers false.
+// All of it on the presenter's thread. What fails for good ends the generator (Health): it then only ever answers false, and holds no memory
+// from the next Submitted on.
 #pragma once
 #include "graphics/picture/framegen/fsr3/front.h"
 
@@ -50,7 +51,7 @@ public:
 	[[nodiscard]] bool Generate(vk::CommandBuffer command, const Target& real, const Target& output, float phase);
 
 	// ---- Both
-	// After the submission of such a command buffer: its tick, which retires the guides it read.
+	// After the submission of such a command buffer, whatever was recorded: its tick, which retires the guides it read.
 	void Submitted(uint64_t tick);
 	// Every present: returns the guide sets whose copies have finished (`done(tick)`: that tick has completed).
 	void Retire(const std::function<bool(uint64_t)>& done);

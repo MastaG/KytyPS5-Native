@@ -70,9 +70,10 @@ double FrameDump::SinceStart() const {
 void FrameDump::Free() {
 	if (buffer) g.device.destroyBuffer(buffer);
 	if (memory) g.device.freeMemory(memory);
-	buffer = nullptr;
-	memory = nullptr;
-	size   = 0;
+	buffer  = nullptr;
+	memory  = nullptr;
+	size    = 0;
+	pending = false;
 }
 
 bool FrameDump::MakeMemory(uint64_t bytes) {

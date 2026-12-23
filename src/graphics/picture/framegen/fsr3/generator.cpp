@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace Picture::FrameGen::Fsr3 {
 namespace {
@@ -43,6 +44,7 @@ struct Generator::Impl {
 	bool Ready(const Target& real, const Guides& f, bool flow_copy);
 	bool MakeResources(const Target& real, vk::Extent2D largest);
 	void FreeResources();
+	void FreeAll(); // waits for the GPU
 	void TellNotTaken(const Target& real);
 	void TellUnusable(int worth_telling, const char* why);
 	void TellFrame() const;
@@ -74,11 +76,16 @@ struct Generator::Impl {
 	bool     prime         = true; // dynamic: nothing to generate from yet, the next Generate only fills the history
 
 	Interruption              interruption;
+	bool                      freed = false; // after a failure
 	std::optional<vk::Format> told_format; // the last frame TellNotTaken spoke of
 	vk::Extent2D              told_size {};
 };
 
 Generator::Impl::~Impl() {
+	FreeAll();
+}
+
+void Generator::Impl::FreeAll() {
 	if (ffx.Made() || inputs.Made() || imported.Buffer() || working.Made()) WaitIdle(g);
 	FreeResources();
 	working.Free();
@@ -158,7 +165,6 @@ void Generator::Impl::TellNotTaken(const Target& real) {
 }
 
 bool Generator::Impl::Begin(vk::CommandBuffer command, const Target& real) {
-	if (health.Failed()) return false;
 	if (!Taken(real)) {
 		TellNotTaken(real);
 		return false;
@@ -191,7 +197,7 @@ bool Generator::Impl::Begin(vk::CommandBuffer command, const Target& real) {
 }
 
 bool Generator::Impl::Record(vk::CommandBuffer command, const Target& real, const Target& output) {
-	if (health.Failed() || !ffx.Made()) return false;
+	if (!ffx.Made()) return false;
 	FidelityFx::Frame frame;
 	frame.real = ReadResource(real, L"KytyFgColor");
 	if (inputs.WithoutHud() != nullptr) frame.without_hud = ReadResource(*inputs.WithoutHud(), L"KytyFgHudless", true);
@@ -224,7 +230,7 @@ void Generator::Impl::TellFrame() const {
 
 bool Generator::Impl::Advance(vk::CommandBuffer command, const Target* prev, const Target& real, const Guides& f, bool pair_reset) {
 	if (!Taken(real)) TellNotTaken(real);
-	if (health.Failed() || !Taken(real) || !Ready(real, f, true)) {
+	if (!Taken(real) || !Ready(real, f, true)) {
 		setup.front.release(f.set);
 		prime = true;
 		return false;
@@ -253,7 +259,7 @@ bool Generator::Impl::Advance(vk::CommandBuffer command, const Target* prev, con
 }
 
 bool Generator::Impl::Generate(vk::CommandBuffer command, const Target& real, const Target& output, float phase) {
-	if (health.Failed() || !ffx.Made()) return false;
+	if (!ffx.Made()) return false;
 	FidelityFx::Frame frame;
 	frame.real = ReadResource(real, L"KytyFgColor");
 	if (inputs.WithoutHud() != nullptr) frame.without_hud = ReadResource(*inputs.WithoutHud(), L"KytyFgHudless", false);
@@ -269,7 +275,7 @@ bool Generator::Impl::Generate(vk::CommandBuffer command, const Target& real, co
 	return shown;
 }
 
-// ---- What the presenter calls: the above, at the working size for the frames that are scaled.
+// ---- What the presenter calls: the above, at the working size for the frames that are scaled, and nothing after a failure.
 
 Generator::Generator(GraphicContext& graphics, const Setup& setup): m_impl(std::make_unique<Impl>(graphics, setup)) {}
 Generator::~Generator() = default;
@@ -280,6 +286,7 @@ void Generator::SetHdr(bool pq) {
 
 bool Generator::Begin(vk::CommandBuffer command, const Target& real) {
 	auto& i = *m_impl;
+	if (i.health.Failed()) return false;
 	if (!i.working.Takes(real)) return i.Begin(command, real);
 	Target small {};
 	return i.working.ShrinkCurrent(command, real, &small) && i.Begin(command, small);
@@ -287,6 +294,7 @@ bool Generator::Begin(vk::CommandBuffer command, const Target& real) {
 
 bool Generator::Record(vk::CommandBuffer command, const Target& real, const Target& output) {
 	auto& i = *m_impl;
+	if (i.health.Failed()) return false;
 	if (!i.working.Takes(real)) return i.Record(command, real, output);
 	Target small {}, generated {};
 	if (!i.working.Open(command, real, output, &small, &generated) || !i.Record(command, small, generated)) return false;
@@ -304,18 +312,21 @@ bool Generator::TakeGuides(Guides* out, uint64_t boundary) {
 }
 
 bool Generator::Advance(vk::CommandBuffer command, const Target* prev, const Target& real, const Guides& guides, bool reset) {
-	auto& i = *m_impl;
-	if (!i.working.Takes(real)) return i.Advance(command, prev, real, guides, reset);
-	Target small {}, small_prev {};
-	if (!i.working.ShrinkCurrent(command, real, &small) || (prev != nullptr && !i.working.ShrinkPrevious(command, *prev, &small_prev))) {
+	auto&      i      = *m_impl;
+	const auto refuse = [&] {
 		i.setup.front.release(guides.set);
 		return false;
-	}
+	};
+	if (i.health.Failed()) return refuse();
+	if (!i.working.Takes(real)) return i.Advance(command, prev, real, guides, reset);
+	Target small {}, small_prev {};
+	if (!i.working.ShrinkCurrent(command, real, &small) || (prev != nullptr && !i.working.ShrinkPrevious(command, *prev, &small_prev))) return refuse();
 	return i.Advance(command, prev != nullptr ? &small_prev : nullptr, small, guides, reset);
 }
 
 bool Generator::Generate(vk::CommandBuffer command, const Target& real, const Target& output, float phase) {
 	auto& i = *m_impl;
+	if (i.health.Failed()) return false;
 	if (!i.working.Takes(real)) return i.Generate(command, real, output, phase);
 	Target small {}, generated {};
 	if (!i.working.Open(command, real, output, &small, &generated) || !i.Generate(command, small, generated, phase)) return false;
@@ -324,7 +335,11 @@ bool Generator::Generate(vk::CommandBuffer command, const Target& real, const Ta
 }
 
 void Generator::Submitted(uint64_t tick) {
-	m_impl->held.Submitted(tick);
+	auto& i = *m_impl;
+	i.held.Submitted(tick);
+	// After a failure nothing is generated any more, and the presenter keeps the generator until the player changes the setting. What it held
+	// goes now: not earlier, for the submission may use it.
+	if (i.health.Failed() && !std::exchange(i.freed, true)) i.FreeAll();
 }
 void Generator::Retire(const std::function<bool(uint64_t)>& done) {
 	m_impl->held.Retire(done);

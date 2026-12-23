@@ -47,7 +47,6 @@ FfxResource WriteResource(const Target& frame, const wchar_t* name) {
 }
 
 bool FidelityFx::MakeBackend() {
-	if (scratch) return true;
 	device_context.vkDevice         = static_cast<VkDevice>(g.device);
 	device_context.vkPhysicalDevice = static_cast<VkPhysicalDevice>(g.physical_device);
 	device_context.vkDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
@@ -117,6 +116,7 @@ void FidelityFx::Free() {
 	if (has_interpolation) ffxFrameInterpolationContextDestroy(&interpolation);
 	if (has_flow) ffxOpticalflowContextDestroy(&optical_flow);
 	has_shared = has_interpolation = has_flow = created = false;
+	scratch.reset();
 }
 
 bool FidelityFx::StorePrevious(vk::CommandBuffer command, const FfxResource& pr) {
