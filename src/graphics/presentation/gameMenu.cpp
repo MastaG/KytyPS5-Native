@@ -5680,13 +5680,13 @@ void DrawGameMenu(vk::Extent2D extent) {
             if (const std::string fg_status = FrameGenStatus(); !fg_status.empty()) {
                 ImGui::TextWrapped("%s", fg_status.c_str());
             } else if (FrameGen() == FrameGenMode::Fsr3) {
-                ImGui::TextWrapped("Frame generation: one interpolated frame between real frames (FSR 3.1.4 FG); the game runs at half the refresh rate.");
+                ImGui::TextWrapped("Frame generation: one computed frame between two real ones (FSR 3.1.4 FG).");
             } else if (FrameGen() == FrameGenMode::Fsr3Dynamic) {
-                ImGui::TextWrapped("Frame generation: interpolated frames (FSR 3.1.4 FG) only for the refreshes the game misses; none at 60 FPS.");
+                ImGui::TextWrapped("Frame generation: computed frames (FSR 3.1.4 FG) only while the game is below 60 fps.");
             } else if (FrameGen() == FrameGenMode::MakoDynamic) {
-                ImGui::TextWrapped("Frame generation: interpolated frames (MAKO FG by Eugenio Segala) only for the refreshes the game misses; none at 60 FPS.");
+                ImGui::TextWrapped("Frame generation: computed frames (MAKO FG by Eugenio Segala) only while the game is below 60 fps.");
             } else if (FrameGen() == FrameGenMode::Mako) {
-                ImGui::TextWrapped("Frame generation: one interpolated frame between real frames (MAKO FG by Eugenio Segala, its own program); the game runs at half the refresh rate.");
+                ImGui::TextWrapped("Frame generation: one computed frame between two real ones (MAKO FG by Eugenio Segala, its own program).");
             }
             if (level > 15) {
                 ImGui::TextWrapped("Below 1920 x 1080 (the game's lowest built-in level) is experimental.");
