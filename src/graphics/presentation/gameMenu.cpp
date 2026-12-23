@@ -12,6 +12,7 @@
 #include "graphics/picture/control/optionCosts.h"
 #include "graphics/picture/control/planFile.h"
 #include "graphics/picture/control/statusLine.h"
+#include "graphics/picture/control/switches.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
@@ -773,14 +774,6 @@ std::string HlxBackendNext() { // "vulkan", or anything else (D3D12)
 	return !next.hlx_backend.empty() ? next.hlx_backend : v != nullptr ? v : "";
 }
 
-// The one this start asked for, as Picture::Control::ReadSwitches and the helper read it.
-bool HlxVulkanAtStart() {
-	for (const char* name: {"KYTYPS5_HLX_BACKEND", "KYTY_HLX_BACKEND"}) {
-		if (const char* v = std::getenv(name); v != nullptr && v[0] != '\0') return std::strcmp(v, "vulkan") == 0;
-	}
-	return false;
-}
-
 // The note under the Upscaling page's rows for the selected row ("" none).
 // ---- menu V2: the image options of this title (graphics/picture/control/imageOptions.h) ----
 // The Graphics tab's rows, their greyed options with reasons, the memory and status lines come from
@@ -980,7 +973,7 @@ V2Image V2ImageNow(bool staged = true) {
 	im.plan_run           = IP::Resolve(c, im.run, im.disp, IP::MemBudget {});
 	im.plan_now.fallbacks = im.plan.fallbacks = im.plan_run.fallbacks = FallbacksNow();
 	const auto& instead   = im.plan_run.fallbacks;
-	im.run.hlx_vulkan     = HlxVulkanAtStart() && std::none_of(instead.begin(), instead.end(), [](const auto& f) { return f.row == "hlx_backend"; });
+	im.run.hlx_vulkan     = IP::HlxVulkanAsked() && std::none_of(instead.begin(), instead.end(), [](const auto& f) { return f.row == "hlx_backend"; });
 	// The height that is written: the 1080p screen the run script told the game of; the game's own upscaler or the plain
 	// scaling in place of Kyty's, an output below the render size (nativeUpscaler.cpp hlx_output_kept), and one that no fixed render size goes
 	// with, keep 4K.

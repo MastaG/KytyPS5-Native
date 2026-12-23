@@ -125,5 +125,7 @@ using GetVariable = const char* (*)(const char* name);
 Switches ReadSwitches(GetVariable get, const char* former_exact_inputs);
 // This process's, with a line on stderr about a mode nobody knows, and one about that former name.
 Switches ReadSwitches(const char* former_exact_inputs);
+// HelperSwitches::vulkan alone, of this process: the backend this start asked for.
+bool HlxVulkanAsked();
 
 } // namespace Picture::Control

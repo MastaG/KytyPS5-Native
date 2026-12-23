@@ -1,6 +1,7 @@
 #include "graphics/picture/control/switches.h"
 #include "picture/check.h"
 
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <string>
@@ -140,6 +141,10 @@ PICTURE_TEST(SwitchesOfTheTitleAndHelper) {
 	                     {"KYTY_NATIVE_UPSCALER_HLX_FLAGS", "0x58"}}).helper;
 	CHECK(h.paths.home == "/hlx" && h.paths.proton == "" && h.paths.runtime_dir == "/run" && h.paths.external_socket == "/s" && h.flags == 0x58u);
 	CHECK(Read({{"KYTYPS5_HLX_BACKEND", "d3d12"}, {"KYTY_HLX_BACKEND", "vulkan"}}).helper.vulkan == false);
+	::setenv("KYTY_HLX_BACKEND", "vulkan", 1);
+	const bool asked = HlxVulkanAsked();
+	::unsetenv("KYTY_HLX_BACKEND");
+	CHECK(asked && !HlxVulkanAsked());
 }
 
 PICTURE_TEST(SwitchesWithNumbers) {

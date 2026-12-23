@@ -99,6 +99,10 @@ TitleSwitches ReadTitle(const Variables& v) {
 	return s;
 }
 
+bool OnVulkan(const Variables& v) { // (as the helper reads them: vk/hlx_vulkan.cpp)
+	return v.FirstOf("KYTYPS5_HLX_BACKEND", "KYTY_HLX_BACKEND") == "vulkan";
+}
+
 HelperSwitches ReadHelper(const Variables& v) {
 	HelperSwitches s;
 	s.paths = {.home            = v.Text("KYTY_HLX_HOME"),
@@ -111,7 +115,7 @@ HelperSwitches ReadHelper(const Variables& v) {
 	s.early_release = v.On("KYTY_HLX_EARLY_RELEASE");
 	s.defer_free    = v.On("KYTY_HLX_DEFER_FREE");
 	s.realtime      = v.On("KYTY_HLX_RT");
-	s.vulkan        = v.FirstOf("KYTYPS5_HLX_BACKEND", "KYTY_HLX_BACKEND") == "vulkan"; // (as the helper reads them: vk/hlx_vulkan.cpp)
+	s.vulkan        = OnVulkan(v);
 	s.fit_images    = v.On("KYTY_UPSCALER_FIT");
 	s.room_guard    = v.NotOff("KYTY_HLX_MEMORY_GUARD");
 	return s;
@@ -215,8 +219,14 @@ Switches ReadSwitches(GetVariable get, const char* former_exact_inputs) {
 	s.diagnostics           = ReadDiagnostics(v);
 	return s;
 }
+namespace {
+const char* OfThisProcess(const char* name) { return std::getenv(name); }
+} // namespace
+
+bool HlxVulkanAsked() { return OnVulkan(Variables(OfThisProcess)); }
+
 Switches ReadSwitches(const char* former_exact_inputs) {
-	Switches s = ReadSwitches([](const char* name) -> const char* { return std::getenv(name); }, former_exact_inputs);
+	Switches s = ReadSwitches(OfThisProcess, former_exact_inputs);
 	if (s.former_name) std::fprintf(stderr, "[native upscaler] %s is called %s now; its value is taken\n", former_exact_inputs, kExactInputs);
 	if (s.unknown_mode) std::fprintf(stderr, "[native upscaler] unknown KYTY_NATIVE_UPSCALER=%s: off\n", s.unknown_mode->c_str());
 	return s;
