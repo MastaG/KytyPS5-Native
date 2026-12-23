@@ -63,7 +63,8 @@ public:
 	[[nodiscard]] bool                 TableMapped() { return Offered() && title_.Profile().render_sizes; }
 	[[nodiscard]] int                  LevelOf(Titles::Preset preset) const; // kNoLevel: dynamic. Relative to the present upscaler's output
 	[[nodiscard]] int                  RestartForSize() const; // Titles::RestartForSize; 0 for a title without such presets
-	// "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size.
+	// "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size, which is another
+	// one. Only once a frame has shown that.
 	[[nodiscard]] bool                 OutputUnused() const;
 
 	// ---- The game's output, as its frames have it ----

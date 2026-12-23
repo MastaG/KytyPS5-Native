@@ -631,6 +631,7 @@ void OutputUnused() {
 	TaaPass t(2560, 1440, 3840, 2160);
 	t.Start();
 	t.Play(61, "the upscaler writes at the game's output");
+	MenuLooks(); // (known only now)
 }
 // A TAA that does not upscale, and whose result the last pass stretches: the upscaler makes what the TAA would have written.
 void TaaOwnSmallerOutput() {

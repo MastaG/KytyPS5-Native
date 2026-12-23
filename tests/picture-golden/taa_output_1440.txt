@@ -6,7 +6,7 @@ title PPSA01341 01.007.000
   KYTY_UPSCALER_FIT=1
 
 [the menu looks]
-  the menu's line: Upscale to has no effect in this start: the game must start with one of Kyty's upscalers and a fixed Render resolution.
+  the menu's line: 
   upscaler: FSR 3.1.4 (Kyty), runs Game's own: it starts with the game's first 3D scene
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
@@ -111,7 +111,7 @@ title PPSA01341 01.007.000
   fitted sizes: inputs wanted 0x0, output wanted 0x0, misfits 0, grown 0
 
 [the menu looks]
-  the menu's line: Upscale to has no effect in this start: the game must start with one of Kyty's upscalers and a fixed Render resolution.
+  the menu's line: 
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440

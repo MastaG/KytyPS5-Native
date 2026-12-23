@@ -1004,19 +1004,16 @@ V2Image V2ImageNow(bool staged = true) {
 	im.plan_now.fallbacks = im.plan.fallbacks = im.plan_run.fallbacks = FallbacksNow();
 	const auto& instead   = im.plan_run.fallbacks;
 	im.run.hlx_vulkan     = IP::HlxVulkanAsked() && std::none_of(instead.begin(), instead.end(), [](const auto& f) { return f.row == "hlx_backend"; });
-	// The height that is written: the 1080p screen the run script told the game of; the game's own upscaler or the plain
-	// scaling in place of Kyty's, an output below the render size (picture/run/upscaler.cpp hlx_output_kept), and one that no fixed render size goes
-	// with, keep 4K.
 	bool stands_in = false;
 	for (const auto& f: im.plan_run.fallbacks) {
 		stands_in = stands_in || (f.row == "upscaler" && (f.running == UpscalerName(UpscalerKind::Game) || f.running == "Plain scaling (softer)" || f.running == "Off"));
 	}
-	const char* told = std::getenv("KYTY_VIDEO_OUT_RESOLUTION");
-	if (im.run.upscaler == IP::UpscalerKind::Game && StartOutputHeight() == 1080 && told != nullptr && told[0] != '\0') {
-		im.plan_run.output_h = 1080;
-	} else if (!drs.target && im.run.output != 0 && (stands_in || im.run.output < im.run.render_h || OutputUnused())) {
-		im.plan_run.output_h = 2160;
-	}
+	const char* told     = std::getenv("KYTY_VIDEO_OUT_RESOLUTION"); // (by the run script)
+	im.plan_run.output_h = IP::OutputNow(im.plan_run, im.run, {.screen_1080   = StartOutputHeight() == 1080 && told != nullptr && told[0] != '\0',
+	                                                           .stands_in     = stands_in,
+	                                                           .made          = MadeLines(),
+	                                                           .engine_writes = drs.target,
+	                                                           .unused        = OutputUnused()});
 	// The render rows' steps as this backend offers them now, for the plan file: Decky's rows use them instead of its own
 	// lists (gaps.md G27). Value row: "scale:<N>" then "fixed:<H>", with the menu's text; Lowest: the floor heights.
 	if (v.backend != RrBackend::None && !v.unavailable) {

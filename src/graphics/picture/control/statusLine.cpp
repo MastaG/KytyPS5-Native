@@ -70,6 +70,14 @@ std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSetti
 	return "Renders " + RenderText(caps, s) + UpscalerText(plan, caps, s) + kDot + "FG " + FrameGenText(plan, s) + kDot + CapText(s, disp);
 }
 
+int OutputNow(const Plan& run, const ImageSettings& s, const OutputFacts& facts) {
+	if (s.upscaler == UpscalerKind::Game && facts.screen_1080) return 1080;
+	if (s.upscaler != UpscalerKind::Game && !facts.stands_in && facts.made > 0) return facts.made;
+	// Plain scaling and the game's own go to 4K, and so does an upscaler for which the size asked for is below the render size or of no use.
+	if (!facts.engine_writes && s.output != 0 && (facts.stands_in || s.output < s.render_h || facts.unused)) return 2160;
+	return run.output_h;
+}
+
 std::string MemoryLine(const Plan& now, const Plan* staged) {
 	if (now.budget_mib <= 0) return "";
 	std::string parts;

@@ -101,11 +101,12 @@ public:
 	[[nodiscard]] const Gpu::OwnedBuffer&   Staging() const { return staging_; } // the diagnostic modes' linear images
 
 	// ---- The frame worker ----
-	void Served(const Adapters::CapturedFrame& frame, float gpu_ms);
+	void Served(const Adapters::CapturedFrame& frame, Size picture, float gpu_ms); // `picture`: what it was told to make
 	void ImagesGone();
 
 	// ---- What the player is told ----
 	[[nodiscard]] float LastMs() const { return last_ms_.load(); } // of the last frame, on the GPU
+	[[nodiscard]] int   MadeLines() const { return made_lines_.load(); } // the height of the last picture it made; 0: this run has made none, or none runs
 	std::string         TierNote() { return tier_.Note(MonoSec()); } // which shader set FSR 4 took (Upscale::TierNote). Reads a file: never once a frame
 
 private:
@@ -131,6 +132,7 @@ private:
 	std::atomic<bool>  output_kept_told_ {false};
 	std::atomic<bool>  history_begins_ {true};
 	std::atomic<float> last_ms_ {0.0f};
+	std::atomic<int>   made_lines_ {0};
 
 	std::atomic<Adapters::Composite::LastPass> last_pass_ {Adapters::Composite::LastPass::None};
 	std::atomic<uint32_t>                      packet_output_w_ {0}, packet_output_h_ {0};

@@ -22,7 +22,7 @@ title PPSA10112 01.000.001
   log: {"event":"settings","upscaler":"FSR 3.1.4 (Kyty)","preset":"Dynamic (game)","level":-1,"output_h":1440,"sharpness":-1}
 
 [the menu looks]
-  the menu's line: Upscale to has no effect in this start: the game must start with one of Kyty's upscalers and a fixed Render resolution.
+  the menu's line: 
   upscaler: FSR 3.1.4 (Kyty), runs Game's own: it starts with the game's first 3D scene
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0

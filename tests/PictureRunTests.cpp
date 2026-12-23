@@ -539,6 +539,34 @@ PICTURE_TEST(RunCountsWhatItLaysOut) {
 	CHECK(last.choices.LinesWith(at_1440) == 2160);
 }
 
+// The same title: "Upscale to" 1440 is what the TAA's place gives anyway, so nothing is said against it; 1800 would come to nothing, which is said once a frame has
+// shown the TAA's height. What the upscaler makes is known from its first picture until it is gone.
+PICTURE_TEST(RunSaysWhatItMakes) {
+	const auto with = [](const char* output) -> Run::GameRun& {
+		return NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"},
+		               {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALER", "fsr3"}, {"KYTY_UPSCALE_OUTPUT", output}}, "PPSA01341");
+	};
+	const auto told = [](Run::GameRun& run) { return run.notices.Line().find("Upscale to has no effect") != std::string::npos; };
+	auto&      other = with("1800");
+	CHECK(!told(other));
+	other.choices.OutputIs(TaaFrame().n.output);
+	CHECK(told(other));
+	auto& run = with("1440");
+	CHECK(!told(run));
+	run.choices.OutputIs(TaaFrame().n.output);
+	CHECK(!told(run));
+
+	Proves(run);
+	Starts(run);
+	CHECK(Soon([&] { return run.upscaler.Session().Running(); }) && run.upscaler.MadeLines() == 0);
+	auto frame = TaaFrame();
+	Adapters::SetExtents(frame);
+	run.upscaler.Served(frame, run.upscaler.NumbersOf(frame).output, 2.0f);
+	CHECK(run.upscaler.MadeLines() == 1440);
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }) && run.upscaler.MadeLines() == 0);
+}
+
 // PPSA26344's margins (ip-s0-rmbk2-025733): with the upscaler 87 MiB are available, without it and with the game's own memory still lent 247, which is less than the
 // table counts for a start. It ran in that memory, so it starts there again: the player has chosen another size, or the game has.
 PICTURE_TEST(RunStartsAgainWhereItRan) {

@@ -284,6 +284,7 @@ bool Upscaler::SetUpStaging(uint64_t bytes) { // (a diagnostic mode, without a s
 void Upscaler::ImagesGone() {
 	layout_.image            = {};
 	layout_.output_as_target = false;
+	made_lines_              = 0;
 }
 
 // ---- Memory ----
@@ -344,8 +345,9 @@ void Upscaler::GiveGameMemoryBack() {
 	});
 }
 
-void Upscaler::Served(const CapturedFrame& frame, float gpu_ms) {
-	last_ms_ = gpu_ms;
+void Upscaler::Served(const CapturedFrame& frame, Size picture, float gpu_ms) {
+	last_ms_    = gpu_ms;
+	made_lines_ = static_cast<int>(picture.h);
 	if (session_.ServedInARow() >= 180 && frame.stage != kPssrStage) game_memory_.GiveSoon(); // FSR3's working memory has been idle for ~3 s
 }
 

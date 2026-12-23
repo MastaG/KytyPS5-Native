@@ -128,7 +128,9 @@ int Choices::RestartForSize() const {
 bool Choices::OutputUnused() const {
 	const auto now = Now();
 	// (each packet of PSSR brings its render size; an engine that takes the output itself writes at it)
-	return now.output_h != 0 && now.level < 0 && !title_.PssrSession() && !emulator_.writes_own_target();
+	if (now.output_h == 0 || now.level >= 0 || title_.PssrSession() || emulator_.writes_own_target()) return false;
+	const auto seen = LastOutput(); // (a game can write that height by itself, and before a frame has come nobody knows)
+	return seen != Size {} && static_cast<int>(seen.h) != now.output_h;
 }
 
 Size Choices::LastOutput() const {

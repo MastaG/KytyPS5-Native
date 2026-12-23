@@ -47,7 +47,10 @@ std::pair<uint32_t, uint32_t> OutputSize();          // the title's output (its 
 std::pair<uint32_t, uint32_t> TargetSize();
 // The height of the pass whose place Kyty's upscaler takes, where that is below 4K and "Upscale to" does not change it (Choices::PassLines). 0: not so.
 int                           PassLines();
-// "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size.
+// The height of the last picture Kyty's upscaler made; 0: it has made none yet, or none runs.
+int                           MadeLines();
+// "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size, which is another
+// one. Only once a frame has shown that.
 bool                          OutputUnused();
 // The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: titles/resolutionTable.h).
 bool                          RenderTableMapped();
