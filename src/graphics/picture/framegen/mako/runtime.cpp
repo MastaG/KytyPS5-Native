@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <utility>
 
 namespace Picture::FrameGen::Mako {
 namespace {
@@ -62,6 +63,7 @@ public:
 private:
 	bool Fail(const std::string& why); // answers false
 	bool Start();
+	void FreeAll(); // waits for the last submission
 	bool UploadWeights(const std::vector<float>& weights);
 
 	bool Input(vk::CommandBuffer command, const FrameRef& real, bool dynamic, const GuideFrame* given);
@@ -93,6 +95,7 @@ private:
 	// title's motion, unless the player asked for the other by name: then OpticalFlow says that it cannot.
 	const bool m_measure = m_settings.optical_flow && (OpticalFlow::Built() || m_settings.optical_flow_asked);
 	bool       m_failed  = false;
+	bool       m_freed   = false; // FreeAll was here
 
 	Passes      m_passes {m_graphics, m_scheduler};
 	Guides      m_guides {m_graphics, m_scheduler};
@@ -126,7 +129,7 @@ bool Runtime::Fail(const std::string& why) {
 
 Runtime::Runtime(GraphicContext& graphics, CommandScheduler& scheduler, RuntimeSettings settings)
     : m_graphics(graphics), m_scheduler(scheduler), m_settings(std::move(settings)) {
-	Start(); // (a failure is Failed())
+	if (!Start()) FreeAll();
 }
 
 bool Runtime::Start() {
@@ -161,6 +164,11 @@ bool Runtime::UploadWeights(const std::vector<float>& weights) {
 }
 
 Runtime::~Runtime() {
+	FreeAll();
+}
+
+void Runtime::FreeAll() {
+	if (std::exchange(m_freed, true)) return;
 	if (m_last_tick != 0) m_scheduler.Wait(m_last_tick);
 	m_dump.Destroy();
 	m_guides.GiveBackAll();
@@ -184,6 +192,7 @@ void Runtime::Submitted(uint64_t tick) {
 	m_dump.Submitted(tick);
 	m_passes.Submitted(tick);
 	m_guides.Submitted(tick);
+	if (m_failed) FreeAll(); // (the presenter keeps a failed one; the submission may have used what it holds)
 }
 
 bool Runtime::Schedule() {

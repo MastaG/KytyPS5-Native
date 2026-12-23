@@ -78,7 +78,7 @@ constexpr vk::ImageSubresourceLayers kWhole {vk::ImageAspectFlagBits::eColor, 0,
 
 struct OpticalFlow::Context {
 	VkDeviceContext                                device {};
-	std::unique_ptr<uint8_t, decltype(&std::free)> scratch {nullptr, &std::free}; // the backend's; kept over a new size
+	std::unique_ptr<uint8_t, decltype(&std::free)> scratch {nullptr, &std::free}; // the backend's own
 	FfxInterface                                   backend {};
 	alignas(64) FfxOpticalflowContext              flow {};
 	bool                                           created = false; // `flow`
@@ -120,11 +120,14 @@ bool OpticalFlow::Ensure(const Frame& frame, uint64_t last_tick) {
 	if (o.created && o.measured == measured && o.format == frame.format) return true;
 	if (last_tick != 0) m_scheduler.Wait(last_tick);
 	Destroy();
-	if (!o.scratch && !Start()) return false;
+	if (!Start()) return false;
 	FfxOpticalflowContextDescription description {};
 	description.backendInterface = o.backend;
 	description.resolution       = {measured.w, measured.h};
-	if (ffxOpticalflowContextCreate(&o.flow, &description) != FFX_OK) return Fail("the optical-flow context could not be created");
+	if (ffxOpticalflowContextCreate(&o.flow, &description) != FFX_OK) {
+		Destroy();
+		return Fail("the optical-flow context could not be created");
+	}
 	o.created             = true;
 	o.grid                = VectorGrid(measured);
 	constexpr auto kInput = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
@@ -153,6 +156,7 @@ void OpticalFlow::Destroy() {
 	for (auto* i: {&o.color, &o.vectors, &o.scene_change}) {
 		if (i->image.image) m_graphics.DeleteImage(i->image);
 	}
+	o.scratch.reset();
 }
 
 // The frame, scaled to the measured size.

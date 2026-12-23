@@ -64,6 +64,10 @@ PICTURE_TEST(MakoFailedStartLeavesNothing) {
 	for (long at = 1; at <= calls; at++) {
 		{
 			MakoWorld w({}, true, at);
+			const auto held = [&] { return w.Get().Failed() && FakeVulkan::Living() != 0; };
+			CHECK(!held()); // one that failed holds nothing while the presenter keeps it: when it is made, it gives it no frame ...
+			(void)w.Fixed();
+			CHECK(!held()); // ... and later none after this one
 			(void)w.Fixed();
 		}
 		if (FakeVulkan::Living() != 0) std::fprintf(stderr, "failing call %ld of %ld leaves %s\n", at, calls, FakeVulkan::Inventory().c_str());

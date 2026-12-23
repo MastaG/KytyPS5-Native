@@ -42,7 +42,10 @@ public:
 	[[nodiscard]] bool RecordInput(vk::CommandBuffer command, const FrameRef& real, SubmitInfo* submit) override;
 	[[nodiscard]] bool Schedule() override;
 	void               RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) override;
-	void               Submitted(uint64_t tick) override { m_last_tick = std::max(m_last_tick, tick); }
+	void               Submitted(uint64_t tick) override {
+		m_last_tick = std::max(m_last_tick, tick);
+		if (Failed()) FreeAll(); // (the presenter keeps a failed one; the submission may have used what it holds)
+	}
 
 	// The program makes the frame halfway only.
 	[[nodiscard]] bool CanDynamic() const override { return false; }
@@ -59,6 +62,7 @@ private:
 	bool Start();
 	bool OpenContext(vk::Extent2D extent, Encoding encoding);
 	void CloseContext();
+	void FreeAll(); // the context, and the program ends
 
 	GraphicContext&       m_graphics;
 	CommandScheduler&     m_scheduler;
@@ -178,11 +182,15 @@ void Program::CloseContext() {
 	m_extent = vk::Extent2D {};
 }
 
-Program::~Program() {
+void Program::FreeAll() {
 	m_latency.Stop();
 	if (m_vk.vkDestroyImage != nullptr) CloseContext();
 	m_host.Stop();
 	m_copy.Destroy();
+}
+
+Program::~Program() {
+	FreeAll();
 	std::fprintf(stderr, "[MAKO FG] stopped: %llu frames generated, %llu histories primed\n", static_cast<unsigned long long>(m_generated),
 	             static_cast<unsigned long long>(m_primed));
 }
@@ -215,6 +223,7 @@ bool Program::Schedule() {
 	std::string     why;
 	if (!m_context.Call(Protocol::Schedule(m_turns.Prime(), m_interval), &reply, &why)) {
 		Lose("schedule: " + why); // (the program may be hung; nothing of Kyty's waits for this batch yet)
+		FreeAll();
 		return false;
 	}
 	const uint64_t input  = m_turns.Signal();
