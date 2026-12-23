@@ -10,8 +10,7 @@ namespace {
 constexpr float kMostScale = 1e6f;
 
 bool ReadPair(const UserData& ud, const Gpu::Path& path, float (&to)[2]) {
-	uint64_t at = 0;
-	return ud.Find(path, &at) && Gpu::TryRead(at, to, sizeof(to)) == sizeof(to) && std::isfinite(to[0]) && std::isfinite(to[1]);
+	return ud.Read(path, to, sizeof(to)) && std::isfinite(to[0]) && std::isfinite(to[1]);
 }
 bool IsScale(float v) {
 	return std::isfinite(v) && v > 0.0f && v < kMostScale;
@@ -21,10 +20,8 @@ bool IsScale(float v) {
 Size ReadSize(const TaaNumbers& facts, const UserData& ud, const Gpu::Path& path, Size image) {
 	constexpr uint32_t kLeast = 64;
 	if (facts.whole_sizes) {
-		uint64_t at      = 0;
 		uint32_t size[2] = {};
-		const bool fits  = ud.Find(path, &at) && Gpu::TryRead(at, size, sizeof(size)) == sizeof(size) && size[0] >= kLeast && size[1] >= kLeast &&
-		                  size[0] <= image.w && size[1] <= image.h;
+		const bool fits = ud.Read(path, size, sizeof(size)) && size[0] >= kLeast && size[1] >= kLeast && size[0] <= image.w && size[1] <= image.h;
 		return fits ? Size {size[0], size[1]} : image;
 	}
 	float      size[2] = {};

@@ -234,6 +234,26 @@ PICTURE_TEST(TaaSizesOfTheConstants) {
 	CHECK(size(whole) == kRender);
 }
 
+PICTURE_TEST(TaaNumbersInTheRegisters) { // a path of one element: no table
+	TitleProfile f            = PathFacts();
+	f.taa->numbers.jitter      = {.ud = 8, .offs = {}, .inline_ud = true};
+	f.taa->numbers.render_size = {.ud = 10, .offs = {}, .inline_ud = true};
+	const auto frame = [&f](auto w, auto h) {
+		World       world(f);
+		auto        ud      = world.memory.Registers();
+		const float uv[2]   = {0.25f / 1920, -0.125f / 1080};
+		const decltype(w) size[2] = {w, h};
+		std::memcpy(&ud.registers[8], uv, 8);
+		std::memcpy(&ud.registers[10], size, 8);
+		ud.have |= 0xf00;
+		return *world.taa->Capture({.packet = 1, .shader = 2, .ud = ud, .number = 1}, {}).frame;
+	};
+	const auto s = frame(1920.0f, 1080.0f);
+	CHECK((s.n.render == Size {1920, 1080}) && Near(s.n.jitter[0], 0.25f) && Near(s.n.jitter[1], -0.125f));
+	f.taa->numbers.whole_sizes = true;
+	CHECK((frame(1920u, 1080u).n.render == Size {1920, 1080}));
+}
+
 PICTURE_TEST(TaaFrameRefused) {
 	World w(PathFacts());
 	w.memory.Constant(0, 1.0f, 0.0f); // a whole image to the side
@@ -446,7 +466,8 @@ PICTURE_TEST(TaaJitterMustBeKnown) {
 	}
 	TitleProfile none      = PathFacts();
 	none.taa->numbers.jitter = {};
-	CHECK(World(none).Frame().frame->n.jitter[0] == 0); // (a profile that names none)
+	const auto c = World(none).Frame();
+	CHECK(c.frame && c.frame->n.jitter[0] == 0); // (a profile that names none)
 }
 
 PICTURE_TEST(TaaUnreadFrames) {
