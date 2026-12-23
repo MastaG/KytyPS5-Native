@@ -368,6 +368,25 @@ PICTURE_TEST(CalibratorsThreadWaitsAndTakesTheNewest) {
 	CHECK((memory.Read(0) == std::vector {TableOf(1), TableOf(4), TableOf(5)}));
 }
 
+PICTURE_TEST(CalibratorsThreadHasEveryRegister) { // the TAA can be a draw, whose constants may be named by a register above the sixteenth
+	const auto high = [](bool own_thread) {
+		auto options                 = OneTable(own_thread);
+		options.rules.blocks[0].path = {.ud = 24, .offs = {0}};
+		return options;
+	};
+	static auto& later = *new Calibrator(high(true)); // (its thread outlives this test)
+	Calibrator   at_once(high(false));
+	HeldMemory   memory;
+	memory.LetGo();
+	uint32_t ud[32] {};
+	ud[24] = 0x30000;
+	for (Calibrator* c: {&at_once, &later}) {
+		c->ReadFile();
+		c->AtDispatch(1, ud, 3u << 24u, kPlane);
+	}
+	CHECK(memory.Read(1) == std::vector<uint64_t> {0x30000} && memory.Attempts() == 5); // (the one at the dispatch tries five sizes)
+}
+
 PICTURE_TEST(CalibratorKnowsWhatWasNotRead) {
 	Calibrator::Options o;
 	o.wanted = true;

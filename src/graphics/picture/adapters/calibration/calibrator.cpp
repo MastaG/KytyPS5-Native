@@ -40,8 +40,10 @@ void Calibrator::AtDispatch(uint64_t frame, const uint32_t* ud, uint32_t have, S
 		Read(frame, ud, have, render);
 		return;
 	}
-	Job job {.frame = frame, .have = have & 0xffffu, .render = render};
-	std::copy_n(ud, job.ud.size(), job.ud.begin());
+	Job job {.frame = frame, .have = have, .render = render};
+	for (uint32_t i = 0; i < job.ud.size(); i++) {
+		if ((have >> i & 1u) != 0) job.ud[i] = ud[i];
+	}
 	ReadLater(job);
 }
 

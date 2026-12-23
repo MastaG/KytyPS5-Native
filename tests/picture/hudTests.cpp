@@ -466,6 +466,29 @@ PICTURE_TEST(HudHdrOnlyTheFrameItself) {
 	CHECK(with_levels.LastLevel() == 1 && world.Save() && !world.Replace() && KeepLog::Count("no plain 2D T#") == 1);
 }
 
+PICTURE_TEST(HudHdrAfterAPause) { // frame generation has given all back, and starts again: the copy is another one, somewhere else
+	HdrFrames world;
+	auto&     kfd = PictureTests::FakeKfd::The();
+	world.Settle();
+	CHECK(world.Save() && world.Empty() != 0 && world.Replace());
+	const int freed = kfd.freed;
+	world.hdr.Copy().Close();
+	world.FrameWithGuides(64);
+	world.out.clear();
+	CHECK(!world.Save() && world.Empty() == 0 && !world.Replace() && world.out.empty() && kfd.freed == freed); // nobody gets it any more
+	world.hdr.Copy().Free();
+	CHECK(kfd.freed == freed + 1 && world.hdr.CopyState() == Gpu::LateBuffer::Phase::None);
+
+	kfd.va += 0x40000000;
+	world.FrameWithGuides(65);
+	CHECK(!world.Save() && Soon([&] { return world.hdr.CopyState() == Gpu::LateBuffer::Phase::Ready; }));
+	world.FrameWithGuides(66);
+	world.out.clear();
+	const uint64_t copy = (kfd.va + 0xffff) & ~0xffffull;
+	CHECK(world.Save() && (world.Empty() & ~0xffffull) == copy && world.Replace());
+	CHECK(world.Holds(SetId::HdrReplay, 1, 4, OntoCopy(world.scene, copy).fields, 8));
+}
+
 PICTURE_TEST(HudHdrWithoutMemory) {
 	HdrFrames world;
 	CHECK(!world.Save() && !world.Replace());
