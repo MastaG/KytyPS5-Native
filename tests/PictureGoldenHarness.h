@@ -143,7 +143,7 @@ ssize_t send(int s, const void* data, size_t bytes, int flags) {
 ssize_t recvmsg(int s, msghdr* m, int flags) {
 	static const auto real = Golden::TheRealOne("recvmsg", &recvmsg);
 	if (!Golden::g_made_up) return real(s, m, flags);
-	const uint32_t refused[2] = {0, 1}; // {magic, status}
+	const uint32_t refused[2] = {Picture::Upscale::Wire::kLayoutMagic, 1}; // {magic, status}
 	std::memset(m->msg_iov[0].iov_base, 0, m->msg_iov[0].iov_len);
 	std::memcpy(m->msg_iov[0].iov_base, refused, sizeof(refused));
 	m->msg_controllen = 0;

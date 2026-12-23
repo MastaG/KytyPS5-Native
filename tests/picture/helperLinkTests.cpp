@@ -119,6 +119,13 @@ PICTURE_TEST(LinkLayoutRefused) {
 	CHECK(a.end == LayoutEnd::BadReply && std::string(Name(a.end)) == "layout_reply");
 	a = answer([&](FakeServer& s) { s.Reply(accepts, sizeof(accepts) - 4); });
 	CHECK(a.end == LayoutEnd::BadReply);
+	a = answer([&](FakeServer& s) { s.Reply(refuses, 8); }); // (too short to say anything, a refusal too)
+	CHECK(a.end == LayoutEnd::BadReply);
+	for (auto other: {accepts, refuses}) { // another program's answer, or a message out of turn
+		other.magic = Wire::kDoneMagic;
+		a           = answer([&](FakeServer& s) { s.Reply(other); });
+		CHECK(a.end == LayoutEnd::BadReply && std::string(Name(a.end)) == "layout_reply");
+	}
 	a = answer([](FakeServer& s) { s.own.Reset(); });
 	CHECK(a.end == LayoutEnd::Send && a.err == EPIPE && std::string(Name(a.end)) == "layout_send");
 	a = answer([](FakeServer& s) { shutdown(s.own.Get(), SHUT_WR); });

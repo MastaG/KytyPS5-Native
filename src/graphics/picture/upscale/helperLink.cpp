@@ -145,6 +145,7 @@ LayoutAnswer HelperLink::Layout(const ImageLayout& layout, uint32_t create_flags
 	if (got == 0) return ends(LayoutEnd::Closed, 0);
 	a.status         = reply.status;
 	const bool files = TakeFiles(m.header, &a.images.file);
+	if (got < static_cast<ssize_t>(Wire::kLayoutReplyV1) || reply.magic != Wire::kLayoutMagic) return ends(LayoutEnd::BadReply, 0);
 	if (reply.status != 0) return ends(LayoutEnd::Refused, 0);
 	const bool whole = got == static_cast<ssize_t>(sizeof(reply));
 	if (!files || (!whole && got != static_cast<ssize_t>(Wire::kLayoutReplyV1))) return ends(LayoutEnd::BadReply, 0);
