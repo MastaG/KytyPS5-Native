@@ -64,8 +64,8 @@ const Cell kTable[] = {
     {kDrainingProven, Event::FrameOk, Act::None, kDrainingProven},
     {kDrainingBad, Event::FrameOk, Act::None, kDrainingProvenBad},
     {kDrainingProvenBad, Event::FrameOk, Act::None, kDrainingProvenBad},
-    {kDraining, Event::FrameFailed, Act::None, kDrainingBad},
-    {kDrainingProven, Event::FrameFailed, Act::None, kDrainingProvenBad},
+    {kDraining, Event::FrameFailed, Act::None, kDraining}, // it was let in for the former choice or size: the next start is a new try
+    {kDrainingProven, Event::FrameFailed, Act::None, kDrainingProven},
     {kDrainingBad, Event::FrameFailed, Act::None, kDrainingBad},
     {kDrainingProvenBad, Event::FrameFailed, Act::None, kDrainingProvenBad},
     {kDrainingBad, Event::NewAttempt, Act::None, kDraining},

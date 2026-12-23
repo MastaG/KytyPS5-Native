@@ -179,6 +179,29 @@ PICTURE_TEST(RunFrameFails) {
 	CHECK(f.session.ServedInARow() == 0);
 }
 
+// The player has chosen another upscaler, and a frame of the former one fails after that: the new one starts all the same.
+PICTURE_TEST(RunLateFailureOfTheFormerChoice) {
+	FakeSession f;
+	const auto  stops = [&f] {
+		g_now += 2;
+		f.session.StopWhenDrained(kNothingOwed);
+	};
+	CHECK(f.Start());
+	f.session.AskStop();
+	f.session.NewAttempt();
+	f.session.FrameFailed();
+	CHECK(Is(f.session, Phase::Draining));
+	stops();
+	CHECK(Is(f.session, Phase::Off) && f.Start());
+
+	f.session.FrameFailed(); // the present one's, before the player chooses another
+	f.session.NewAttempt();
+	f.session.FrameFailed(); // and one more of it
+	CHECK(Is(f.session, Phase::Draining));
+	stops();
+	CHECK(Is(f.session, Phase::Off) && f.Start());
+}
+
 // ---- With a program behind it: this test itself, in Wine's place ----
 namespace {
 std::string LastWords(const std::string& socket) { // of the process a helper has left behind

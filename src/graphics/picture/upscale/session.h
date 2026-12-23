@@ -81,7 +81,7 @@ public:
 	[[nodiscard]] HelperLink* Link(); // null: there is no server
 	[[nodiscard]] int         OutputFile() const { return parts_.images.OutputFile(); }
 	void                      FrameOk();
-	void                      FrameFailed(); // no frame is let in any more, and the server goes
+	void                      FrameFailed(); // no frame is let in any more, and the server goes. During a stop: that goes on
 	// Between two frames: stops what is to be stopped, once `owes_nothing` says that no frame is owed and nobody reads the images, and the last
 	// use is a second ago. It is asked after admission has been closed; it takes the lock under which a frame is let in and registered, so
 	// that it sees every one. Takes seconds when the server does not end by itself.

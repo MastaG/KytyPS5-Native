@@ -12,7 +12,7 @@ enum class Phase : uint8_t {
 	Off,      // nothing runs, a start is allowed
 	Starting, // on the start's own thread: memory, process, connection, shared images
 	Running,  // frames are let in, and in no other phase
-	Draining, // a stop is wanted: no frame is let in any more, those let in are still served
+	Draining, // a stop is wanted: no frame is let in any more, those let in are still served, well or not
 	Stopping, // nobody reads the shared images any more: the process goes, and the memory with it
 	Failed,   // the start or a frame failed: no new start before the player makes another choice
 };
@@ -38,7 +38,7 @@ struct Machine {
 	Network  network    = Network::None; // what the run (the last one, when none runs) was started for
 	bool     proven     = false; // a frame of this run has come back: before that it may still be building its network
 	bool     stop_asked = false; // during Starting only: the start is not interrupted, its end is a stop
-	// Failed: what failed. Draining and Stopping: what has failed so far, and so whether they end in Failed or in Off.
+	// Failed: what failed. Draining and Stopping: whether a failure was why they began, and so whether they end in Failed or in Off.
 	FailedAt    failed = FailedAt::None;
 	friend bool operator==(const Machine&, const Machine&) = default;
 };
@@ -91,10 +91,12 @@ enum class Act : uint8_t {
 			if (m.phase != Phase::Running && m.phase != Phase::Draining) return Act::Unexpected;
 			m.proven = true;
 			return Act::None;
-		case Event::FrameFailed: // (while Draining the frame may be the former choice's; its failure counts all the same)
-			if (m.phase != Phase::Running && m.phase != Phase::Draining) return Act::Unexpected;
+		case Event::FrameFailed:
+			if (m.phase == Phase::Draining) return Act::None; // (this run is given up already, and the present choice is not to blame for its last frames)
+			if (m.phase != Phase::Running) return Act::Unexpected;
 			m.failed = FailedAt::Frame;
-			return std::exchange(m.phase, Phase::Draining) == Phase::Running ? Act::CloseAdmission : Act::None;
+			m.phase  = Phase::Draining;
+			return Act::CloseAdmission;
 		case Event::Drained:
 			if (m.phase != Phase::Draining) return Act::Unexpected;
 			m.phase = Phase::Stopping;
