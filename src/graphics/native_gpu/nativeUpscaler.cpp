@@ -19,6 +19,16 @@
 #include "graphics/native_gpu/upscaler/titleProfile.h"
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/fsr3Description.h"
+#include "graphics/picture/adapters/liveCheck.h"
+#include "graphics/picture/control/automaticStart.h"
+#include "graphics/picture/control/settings.h"
+#include "graphics/picture/control/switches.h"
+#include "graphics/picture/control/turns.h"
+#include "graphics/picture/control/upscalerStatus.h"
+#include "graphics/picture/titles/drsWatch.h"
+#include "graphics/picture/titles/renderSize.h"
+#include "graphics/picture/titles/resolutionTable.h"
+#include "graphics/picture/titles/titleCheck.h"
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/imageLayout.h"
 #include "graphics/picture/base/base.h"
@@ -43,9 +53,6 @@
 #include <dirent.h>
 #include <limits>
 #include <fcntl.h>
-#include <linux/hw_breakpoint.h>
-#include <linux/perf_event.h>
-#include <sys/syscall.h>
 #include <linux/dma-buf.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -99,19 +106,22 @@ using ReadCacheScope = Picture::Gpu::Prefetch;
 using ReadBlock      = Picture::Gpu::Prefetch::Block;
 namespace Prospero = Libs::Graphics::Prospero;
 namespace Memory   = Picture::Memory;
+namespace Control  = Picture::Control;
+namespace Titles   = Picture::Titles;
+using Control::Choices;
+using Control::Mode;
 bool CalibratedHlxFlags(uint32_t* flags); // (taa_static_v1 calibration; defined with it)
 bool CompositeRouteWanted();               // (the startup-preset composite route; defined with TakeComposite's helpers)
 bool Ppsa38500TemporalWanted();                  // (KYTY_PPSA38500_TEMPORAL; defined with TakeComposite's helpers)
 bool PssrSession();                        // (KYTY_NATIVE_PSSR=hlx-hdr in Pro mode on PPSA38500; defined with PssrPacket)
 bool PssrMakoFg();                         // (KYTY_FRAMEGEN=mako on that route; defined with PssrSession)
 bool PssrFrameGen();                       // (PssrMakoFg or FSR 3 FG on that route; defined with PssrSession)
-void FgWhenSlow(int fg, const std::atomic<int>& frames); // (KYTY_FRAMEGEN=auto; defined before OnVerified)
-int  DespeckleMode();                      // (the composite route's colour copy; defined with TakeComposite's helpers)
-void DespeckleStore(int mode);
+void FrameGenWhenSlow(FrameGenMode fg, const std::atomic<int>& frames); // (KYTY_FRAMEGEN=auto; defined with the live check's events)
 int  TargetHeight(UpscalerKind u, int output_h); // (the composite route's HLX output)
 bool PssrTonemapBridgeWanted();                   // (KYTY_PSSR_TONEMAP_BRIDGE; defined with the PSSR route)
-// (first of this file's statics: some of the others log while they are initialised)
-[[maybe_unused]] const bool g_log_file_set = (Picture::LogSetFile(std::getenv("KYTY_NATIVE_UPSCALER_LOG")), true);
+// The first of this file's statics: the others read them, and some log. Never freed: threads of this file run until the process has gone.
+const Control::Switches& g_switches = *new Control::Switches(Control::ReadSwitches("KYTY_PPSA38500_TEMPORAL"));
+[[maybe_unused]] const bool g_log_file_set = (Picture::LogSetFile(g_switches.log_file.c_str()), true);
 // What the guest reads (graphics/picture/gpu/guestRead.h) need from here. Set above every static that could read, and long before the
 // first packet.
 bool GuestCopy(uint64_t va, void* dst, size_t n) {
@@ -139,76 +149,45 @@ void Name(uint64_t va, char (&out)[65]) {
 using namespace Picture::Adapters; // (the images by role: kColor ... kDilatedDepth)
 using Snapshot = CapturedFrame;
 
-enum class Mode { Off, Probe, Roundtrip, Passthrough, Hlx };
-std::atomic<int> g_upscaler {0};   // UpscalerKind, set by the settings (menu, file, KYTY_NATIVE_UPSCALER=hlx)
-std::atomic<int> g_level {-1};     // -1 dynamic, else a level of the 128x72 grid (LevelSize; 16+ below the title's table)
-std::atomic<int> g_preset {0};     // Preset
-std::atomic<int> g_output_h {0};   // HLX output height (1440, 1800); 0 the title's own output
+// The player's choices. MAKO FG chosen at the start needs no title profile, so it is here before LoadSettings, which may never run.
+Control::PlayerChoices g_choices {[] {
+	namespace MF = Libs::Graphics::MakoFrameGen;
+	Choices c;
+	c.despeckle = g_switches.despeckle.value_or(c.despeckle);
+	if (MF::Selected()) c.framegen = MF::DynamicSelected() ? FrameGenMode::MakoDynamic : FrameGenMode::Mako;
+	return c;
+}()};
+// One of them, for code that asks for no more than one.
+template <auto kMember>
+struct OneChoice {
+	int load(std::memory_order = std::memory_order_seq_cst) const { return static_cast<int>(g_choices.Now().*kMember); }
+};
+constexpr OneChoice<&Choices::upscaler> g_upscaler;
+constexpr OneChoice<&Choices::level>    g_level; // (titles/renderSize.h)
+constexpr OneChoice<&Choices::output_h> g_output_h;
+constexpr OneChoice<&Choices::sharpness> g_sharpness;
+constexpr OneChoice<&Choices::framegen> g_framegen;
+Control::AutomaticStart g_automatic;
 std::atomic<bool> g_output_kept_told {false}; // hlx_output_kept logged (once a run)
 std::atomic<bool> g_full_missing {false};     // HLX FSR 4 Full asked for at start, its DLL missing: Lite runs (FallbackTick)
 std::atomic<uint32_t> g_hlx_runs {0};         // the helper's backend from its layout reply (Wire::Runs; 0 unknown: G50)
 std::mutex            g_hlx_runs_mutex;
 std::string           g_hlx_runs_why;         // (g_hlx_runs_mutex) why not the backend asked for
-std::atomic<int> g_sharpness {-1}; // FSR 3.1.4 (Kyty) RCAS sharpness in tenths (0 off .. 10); -1 what the title passes
 std::atomic<bool> g_hlx_reset {true}; // the next HLX frame starts a new history (activation, resolution change)
-// KYTY_NATIVE_UPSCALER: test modes (probe/roundtrip/passthrough) fix the mode; "hlx" only sets the initial choice.
-Mode EnvMode() {
-	static const Mode m = [] {
-		const char* v = std::getenv("KYTY_NATIVE_UPSCALER");
-		if (v == nullptr) {
-			return Mode::Off;
-		}
-		if (!std::strcmp(v, "probe")) return Mode::Probe;
-		if (!std::strcmp(v, "roundtrip")) return Mode::Roundtrip;
-		if (!std::strcmp(v, "passthrough")) return Mode::Passthrough;
-		if (!std::strcmp(v, "hlx")) return Mode::Hlx;
-		std::fprintf(stderr, "[native upscaler] unknown KYTY_NATIVE_UPSCALER=%s: off\n", v);
-		return Mode::Off;
-	}();
-	return m;
-}
+// What Kyty does at the game's upscaler: a diagnostic mode (KYTY_NATIVE_UPSCALER), else what the player's choice needs. FSR 3.1 in this process
+// is served as the helper's networks are: Mode::Hlx too.
 Mode GetMode() {
-	const Mode env = EnvMode();
-	if (env == Mode::Probe || env == Mode::Roundtrip || env == Mode::Passthrough) {
-		return env;
-	}
-	const int u = g_upscaler.load(std::memory_order_relaxed);
-	// (FSR 3.1.4 (Kyty) is served through the same boundary as HLX: Mode::Hlx, an in-process server.)
-	return u == static_cast<int>(UpscalerKind::Hlx) || u == static_cast<int>(UpscalerKind::HlxDlss) || u == static_cast<int>(UpscalerKind::Fsr3) ||
-	               u == static_cast<int>(UpscalerKind::HlxFull)
-	           ? Mode::Hlx
-	           : Mode::Off;
+	const Mode fixed = g_switches.mode;
+	if (fixed != Mode::Off && fixed != Mode::Hlx) return fixed;
+	return g_choices.Now().upscaler == UpscalerKind::Game ? Mode::Off : Mode::Hlx;
 }
 // Last seen per frame, for the menu's status line.
 std::atomic<uint32_t> g_last_output {0}; // (w << 16) | h
 std::atomic<float>    g_last_hlx_ms {0.0f};
-// The upscaler ApplySettings did not take, and why: FallbackTick reports it until another one is taken or ClearRefusal.
-std::mutex            g_up_refused_mutex;
-std::string           g_up_refused, g_up_refused_why;
-void RefuseUpscaler(UpscalerKind u, const char* why) {
-	std::lock_guard lock(g_up_refused_mutex);
-	g_up_refused     = UpscalerName(u);
-	g_up_refused_why = why;
-}
-void ForgetRefusal() {
-	std::lock_guard lock(g_up_refused_mutex);
-	g_up_refused.clear();
-	g_up_refused_why.clear();
-}
-// Texts more than one place shows.
-constexpr const char* kPlainScaling = "Plain scaling (softer)"; // the PSSR route's spatial pass: the game has no upscaler there
-constexpr const char* kFullNotHere  = "it is not part of the upscaler files on this PC";
-constexpr const char* kWaitsMemory  = "the game needs the memory. It starts by itself when there is enough";
-constexpr const char* kUnusable     = "it can't use the picture of this scene";
+Control::Refusal      g_refusal; // the upscaler ApplySettings did not take
 std::atomic<int>      g_server_state {0}; // 0 not started, 1 starting, 2 connected, -1 failed
 const char* ModeName(Mode m) {
-	switch (m) {
-		case Mode::Probe: return "probe";
-		case Mode::Roundtrip: return "roundtrip";
-		case Mode::Passthrough: return "passthrough";
-		case Mode::Hlx: return "hlx";
-		default: return "off";
-	}
+	return Control::Name(m);
 }
 
 // ---- Title profile (upscaler/titleProfile.h) ------------------------------------------------------------------
@@ -223,11 +202,7 @@ using Profiles::TitleProfile;
 // selects one: a log line says when the running title has one there unselected. From David's 4ed7d8297 (ebowwa's PR #20).
 static void NoteUnselectedProfile(const std::string& title_id) {
 	if (title_id.empty()) return;
-	const char* env = std::getenv("KYTY_UPSCALER_PROFILE_DIR");
-	if (env == nullptr || env[0] == 0) env = std::getenv("KYTYPS5_UPSCALER_PROFILE_DIR");
-	const char*       home = std::getenv("HOME");
-	const std::string dir  = env != nullptr && env[0] != 0 ? std::string(env)
-	                                                       : std::string(home != nullptr ? home : "/tmp") + "/.config/KytyPS5-Native/upscaler-profiles";
+	const std::string& dir = g_switches.title.profile_folder;
 	DIR* d = opendir(dir.c_str());
 	if (d == nullptr) return;
 	while (const dirent* e = readdir(d)) {
@@ -243,8 +218,7 @@ static void NoteUnselectedProfile(const std::string& title_id) {
 	closedir(d);
 }
 TitleProfile LoadProfile() {
-	const char* path = std::getenv("KYTY_UPSCALER_PROFILE");
-	if (path != nullptr && path[0] != 0) return Profiles::LoadProfileFile(path);
+	if (const std::string& path = g_switches.title.profile; !path.empty()) return Profiles::LoadProfileFile(path.c_str());
 	std::string title_id;
 	Loader::SystemContentParamSfoGetString("TITLE_ID", &title_id);
 	NoteUnselectedProfile(title_id);
@@ -267,77 +241,33 @@ const TitleProfile& Prof() {
 // KYTY_UPSCALER_PROCMEM (any value; a diagnostic, slow on the translator), on titles whose final composite reads a table. Asked at a
 // failed read, not before: the profile needs the title id.
 bool GuestProcMemWhenBusy() {
-	static const bool on = Prof().taa_composite_table && std::getenv("KYTY_UPSCALER_PROCMEM") != nullptr;
+	static const bool on = Prof().taa_composite_table && g_switches.title.slow_reads;
 	return on;
 }
 
-// KYTY_UPSCALER_RR_COMPOSITE=1 (the title's env file; off by default): a Render resolution choice that the start-only
-// backend wrote (renderModeTable.cpp, Demon's Souls 01.007.000: Fixed, every display mode) counts as a startup render
-// preset for the profile's composite route. That title's TAA writes at its render size (render = output, 1920x1080 at
-// fixed:1080, measured 2026-12-12), so HLX / FSR 3.1.4 (Kyty) placed at the TAA would upscale nothing; on the composite
-// route they take the post-processed render-size scene at the final composite (upscale_composite) and write the
-// composite's scene at the output size, as PPSA38500's startup presets do. Before this, only a KYTY_RENDER_PRESET_PATCH
-// plan (taa_startup_presets) opened the route. The grid level of the written size (> 0), or -1; decided once, after the
-// executable was patched (LoadSettings), and logged with the reason when it does not apply.
-// The written sizes, decided once: the Performance mode's (or every mode's, Fixed) and, with Scale and
-// KYTY_RENDER_SCALE_CINEMATIC=1, the Cinematic mode's own. A size counts when it is a level below 4K. Scale writes the
-// Performance mode only without the Cinematic switch: before 2026-12-14 that kept the route off ("applies to one display
-// mode only"), and the upscaler sat at the TAA, where this title writes at its render size (DLAA at the render size,
-// then the game's own bicubic stretch to 4K). A frame of another size never takes the route: the TAA hand-off keeps the
-// title's TAA and TakeComposite refuses the scene ("scene size"), so a mode whose size was not written keeps the game's path.
-int LevelOfSize(int w, int h) {
-	if (h <= 0 || h >= 2160 || (2160 - h) % 72 != 0) return -1;
-	const int l = (2160 - h) / 72;
-	return LevelSize(l).first == static_cast<uint32_t>(w) ? l : -1;
-}
-struct RrLevels {
-	int first = -1, second = -1; // the Performance (every mode) level, the Cinematic level; -1 none
-};
-const RrLevels& RrCompositeLevels() {
-	static const RrLevels levels = [] {
-		RrLevels    r;
-		const char* v = std::getenv("KYTY_UPSCALER_RR_COMPOSITE");
-		if (v == nullptr || std::strcmp(v, "1") != 0) return r;
-		const TitleProfile& P = Prof();
-		const auto          i = Loader::RenderModeTable::State();
-		const char*         why = "";
-		if (!P.usable || !P.taa || P.taa_composite_hash == 0) {
-			why = "the profile has no final composite";
-		} else if (P.taa_startup_presets) {
-			why = "a startup render preset plan decides the render size";
-		} else if (i.status != 1 || i.height <= 0 || i.width <= 0) {
-			why = "the render mode table wrote no render size at this start";
-		} else {
-			r.first  = LevelOfSize(i.width, i.height);
-			r.second = i.cin_height > 0 ? LevelOfSize(i.cin_width, i.cin_height) : -1;
-			if (r.first < 0 && r.second < 0) why = "the written size is not a level below 4K";
-			else if (r.first < 0) why = "the Performance size is not a level below 4K (only the Cinematic one is used)";
-			else if (i.cin_height > 0 && r.second < 0) why = "the Cinematic size is not a level below 4K (that mode keeps the game's path)";
-			else if (!i.every_mode && i.cin_height <= 0) why = "Performance mode only (the Cinematic mode keeps the game's path)";
-		}
-		LogJson("{\"event\":\"rr_composite\",\"level\":%d,\"render\":[%d,%d],\"cinematic_level\":%d,\"cinematic\":[%d,%d],\"why\":\"%s\"}",
-		        r.first, i.width, i.height, r.second, i.cin_width, i.cin_height, why);
-		return r;
+// The sizes the render mode table wrote at this start, when the title's env file asks for them (KYTY_UPSCALER_RR_COMPOSITE=1): the composite
+// route then works at one of them. Decided at the first question, which comes after the loader has patched the executable.
+Titles::WrittenSize& Written() {
+	static auto& size = *[] {
+		if (!g_switches.title.written_size) return new Titles::WrittenSize({});
+		const TitleProfile& P       = Prof();
+		const auto          table   = Loader::RenderModeTable::State();
+		const auto          written = Titles::LevelsWritten(P.usable && P.taa && P.taa_composite_hash != 0, P.taa_startup_presets, table);
+		LogJson("{\"event\":\"rr_composite\",\"level\":%d,\"render\":[%d,%d],\"cinematic_level\":%d,\"cinematic\":[%d,%d],\"why\":\"%s\"}", written.first,
+		        table.width, table.height, written.second, table.cin_width, table.cin_height, written.why);
+		return new Titles::WrittenSize(written);
 	}();
-	return levels;
+	return size;
 }
-// The level the route works at now: the first written level that exists, then whichever written level the title's TAA
-// was last seen rendering at (RrFollowSize, at the TAA hand-off). -1: the route is off. Bounded: only the two written
-// levels, so a mode switch flips it once and restarts the helper at the new size.
-std::atomic<int> g_rr_level {-2}; // -2 not decided yet
-int RrCompositeLevel() {
-	int l = g_rr_level.load(std::memory_order_acquire);
-	if (l == -2) {
-		const auto& r = RrCompositeLevels();
-		l             = r.first > 0 ? r.first : r.second > 0 ? r.second : -1;
-		int expect    = -2;
-		if (!g_rr_level.compare_exchange_strong(expect, l)) l = expect;
-	}
-	return l;
-}
-// The render size is fixed for this start: a startup render preset plan, or the render mode table's (above).
+// The render size is fixed for this start: by a startup render preset plan, or by the render mode table.
 bool StartupSized() {
-	return Prof().taa_startup_presets || RrCompositeLevel() > 0;
+	return Prof().taa_startup_presets || Written().Now() > 0;
+}
+Titles::Sizing Sizing() {
+	return {.table = Prof().drs, .at_start = StartupSized(), .plan_lines = Prof().taa_preset_reference_height};
+}
+int LevelOfSize(int w, int h) {
+	return Titles::LevelOfSize({static_cast<uint32_t>(w), static_cast<uint32_t>(h)});
 }
 
 // The title's final composite pass: the SDR one (upscale_composite) or its HDR one (upscale_composite.hdr). Which one
@@ -356,7 +286,7 @@ std::atomic<uint32_t> g_pssr_layout_out_w {0}, g_pssr_layout_out_h {0};
 std::atomic<int64_t>     g_pssr_spatial_since_ms {0};
 std::atomic<const char*> g_pssr_spatial_reason {nullptr};
 // Packets of the PSSR route handed to the upscaler: UpscalerState, and with KYTY_FRAMEGEN=auto the real frames
-// FgWhenSlow counts there (the TAA self-check that starts it on the TAA route never runs on this route).
+// FrameGenWhenSlow counts there (the TAA self-check that starts it on the TAA route never runs on this route).
 std::atomic<int>         g_pssr_frames {0};
 // How long the packets have gone unwritten, neither by the upscaler nor by the spatial pass (UpscalerState): ms up to the
 // last packet, 0 the last one was written, -1 none has come yet.
@@ -1240,10 +1170,6 @@ void PoolTakeSoon() {
 }
 
 // ---- Frame generation guides --------------------------------------------------------------------------
-// (KYTY_FRAMEGEN=mako is set here: it needs no title profile, so LoadSettings may never run.)
-std::atomic<int> g_framegen {Libs::Graphics::MakoFrameGen::Selected()
-                                 ? static_cast<int>(Libs::Graphics::MakoFrameGen::DynamicSelected() ? FrameGenMode::MakoDynamic : FrameGenMode::Mako)
-                                 : 0}; // FrameGenMode
 // Memory guard. On the BC-250 the GPU's memory is the system's: Yotei holds ~12.7 GB of 15.2. Running out
 // makes the kernel evict GPU buffers under the native rings (GPU page fault, reset) and kill processes.
 // Frame generation takes 250 to 550 MiB of it (FgCost) and pauses only in an emergency (Memory::PauseRule). A last resort: in Gaming
@@ -1253,7 +1179,6 @@ constinit Memory::PauseRule g_fg_pause;
 namespace Guides = Picture::FrameGen;
 std::mutex     g_fg_status_mutex;
 std::string    g_fg_status;
-std::atomic<int> g_fg_changes {0}; // SetFrameGen calls: a choice in the menu ends the automatic watch
 void SetFgStatus(const std::string& s) {
 	// The presenter's FgMemoryTick can come here with a wait it read before the menu switched frame generation off. SetFrameGen
 	// stores the mode before its own call, so with the mode read under the lock no wait outlives the switch.
@@ -1364,7 +1289,7 @@ Guides::GuideAsk FgGuideAsk(Picture::Size render, Picture::Size output) {
 }
 // The most the title renders at: what the chosen preset fixes, else the output (its own dynamic resolution goes up to it).
 Picture::Size FgRenderSize(Picture::Size output) {
-	const auto level = LevelSize(g_level.load()); // (presets apply to 4K output only: see ApplyLevel)
+	const auto level = LevelSize(g_level.load()); // (presets apply to 4K output only: titles/resolutionTable.h)
 	return output == Picture::Size {3840, 2160} && level.first != 0 ? Picture::Size {level.first, level.second} : output;
 }
 // What frame generation holds here at 4K output, the most it can be.
@@ -1420,7 +1345,7 @@ bool FgReady(const Snapshot& s) {
 	if (st == -1 && FgUsesGuides()) {
 		static std::atomic<int> told {-1};
 		const int               m   = g_framegen.load();
-		const int               key = g_fg_changes.load() * 16 + m; // (with the mode: SetFrameGen counts before it stores it)
+		const int               key = static_cast<int>(g_automatic.FrameGenChoices()) * 16 + m; // (with the mode: SetFrameGen counts before it stores it)
 		if (told.exchange(key) != key) {
 			ImagePipeline::ReportFallback("framegen", FrameGenName(static_cast<FrameGenMode>(m)), "Off", "it could not start");
 		}
@@ -2750,458 +2675,134 @@ void PrerecordHint(uint64_t id) {
 } // namespace
 
 namespace {
-// The title's render-resolution controller (Yotei: 16 levels (w, h) in rodata and the renderer's fixed-level
-// override), from the profile. Without one nothing is written and presets stay the game's dynamic resolution.
-
-// Automatic mode (KYTY_UPSCALER=auto, the launcher's default for a game whose profile has a supported route): the
-// game's own upscaler runs until the runtime self-check has passed (RuntimeVerified), then HLX FSR 4 (or
-// KYTY_UPSCALER_AUTO=hlx_dlss_e) and the requested frame generation start by themselves.
-std::atomic<bool> g_auto {false};
-std::atomic<int>  g_auto_upscaler {static_cast<int>(UpscalerKind::Hlx)};
-std::atomic<int>  g_auto_framegen {0};
-// KYTY_FRAMEGEN=auto: FSR 3 2x paces the title at half the refresh rate, so it starts only for a title that stays
-// below kFgAutoBelowFps real frames a second with its upscaler running (a 60 FPS title keeps its own frames).
-std::atomic<bool> g_fg_when_slow {false};
-constexpr double  kFgAutoBelowFps = 50.0;
-
-// The per-game profile of the frontend (SharpEmu bridge) passes KYTY_UPSCALER=game|hlx_fsr4 and
-// KYTY_UPSCALE_PRESET=dynamic|dlaa|quality|balanced|performance|ultra_performance. KYTY_NATIVE_UPSCALER=hlx and
-// KYTY_NATIVE_UPSCALER_DRS_INDEX (experiment launcher) override. Nothing is written by Kyty.
-// The menu file's / launcher's upscaler keys (gameMenu.cpp SaveMenuChoice, decky-plugin UPSCALERS).
-UpscalerKind UpscalerFromKey(const char* k) {
-	return std::strcmp(k, "hlx_fsr4") == 0        ? UpscalerKind::Hlx
-	       : std::strcmp(k, "hlx_dlss_e") == 0    ? UpscalerKind::HlxDlss
-	       : std::strcmp(k, "fsr3") == 0          ? UpscalerKind::Fsr3
-	       : std::strcmp(k, "hlx_fsr4_full") == 0 ? UpscalerKind::HlxFull
-	                                              : UpscalerKind::Game;
-}
-// ---- The Home menu's Render resolution rows on a mapped table (loader/renderResolution.h) ----
-// The choice in effect (KYTY_RENDER_RESOLUTION at start, or the menu's), the current graphics mode's best level as a
-// probe saw it, and what ApplyLevel saw the game render (for the menu's status line).
+// ---- The render size (graphics/picture/titles) and the player's choices (graphics/picture/control) ----------------
 namespace RR = RenderResolution;
-std::atomic<int>  g_rr_kind {0}, g_rr_value {0}; // RR::Kind, its value
-std::atomic<int>  g_rr_best {-1};                // the mode's best level; -1 unknown
-std::atomic<bool> g_rr_probe {false};            // asked for: find the mode's best level at the next frames
-std::atomic<bool> g_rr_probing {false};
-std::atomic<int>  g_rr_lo {0}, g_rr_hi {0}, g_rr_now {0}; // heights: the game's own lately (no override), now
-RR::Choice RrChoice() {
-	return {static_cast<RR::Kind>(g_rr_kind.load()), g_rr_value.load()};
+Titles::ResolutionTable g_table; // the title's own resolution controller, where the profile maps it
+std::atomic<int>        g_title_state {0}; // 1 this build, -1 another executable, 0 not checked yet
+
+Control::ChangeFacts ChangeFacts() {
+	return {.sizing = Sizing(), .written_level = Written().Now(), .best_level = g_table.BestLevel()};
 }
-int  RrLevel(const RR::Choice& c); // (after TargetHeight)
-int  PresetOfLevel(int level);
-void RrResolve(uint32_t h, int32_t index, bool steady);
-// The Sharpening row to the upscaler in use: its own sharpening (g_sharpness, the frame message) and CAS off, or CAS.
-void ApplySharpen() {
-	const int  step = Libs::Graphics::PostFx::SharpenStep();
-	const bool kyty = g_upscaler.load() != static_cast<int>(UpscalerKind::Game);
-	g_sharpness     = kyty ? step : -1;
-	Libs::Graphics::PostFx::SetSharpenStep(step, kyty);
-	// Where the Sharpening row's step went (gaps.md G40): the upscaler's own (FSR 3.1's RCAS, HLX's), PostFX CAS (0..100),
-	// off, or none of ours (Game: what the game asks for). Logged at start and on each change of the row or the upscaler.
-	LogJson("{\"event\":\"sharpen\",\"step\":%d,\"to\":\"%s\",\"upscaler\":\"%s\",\"cas\":%d}", step,
-	        ImagePipeline::SharpenTarget(step, kyty), UpscalerName(static_cast<UpscalerKind>(g_upscaler.load())),
-	        !kyty && step > 0 ? step * 10 : 0);
+Picture::Size LastOutput() { // {0, 0}: not seen yet
+	const uint32_t o = g_last_output.load(std::memory_order_relaxed);
+	return {o >> 16u, o & 0xffffu};
 }
 
-void LoadSettings() {
-	if (const char* u = std::getenv("KYTY_UPSCALER")) {
-		g_upscaler = static_cast<int>(UpscalerFromKey(u));
-		if (std::strcmp(u, "auto") == 0) {
-			g_auto = true;
-			const char* a = std::getenv("KYTY_UPSCALER_AUTO");
-			const auto  k = a != nullptr ? UpscalerFromKey(a) : UpscalerKind::Game;
-			g_auto_upscaler = static_cast<int>(k == UpscalerKind::Game ? UpscalerKind::Hlx : k);
-		}
-		// HLX FSR 4 Full without its DLL (a HelixSR release without it): HLX FSR 4, which takes the same inputs.
-		for (auto* a: {&g_upscaler, &g_auto_upscaler}) {
-			if (a->load() == static_cast<int>(UpscalerKind::HlxFull) && HlxFullMissing()) {
-				a->store(static_cast<int>(UpscalerKind::Hlx));
-				g_full_missing = true;
-				LogJson("{\"event\":\"settings\",\"hlx_full_missing\":\"dlls/hlx-full\",\"upscaler\":\"HLX FSR 4\"}");
-			}
-		}
-	}
-	// The Sharpening row (KYTY_SHARPEN, else the former KYTY_UPSCALER_SHARPNESS: PostFx::SharpenStep) goes to the
-	// upscaler in use (ApplySharpen, at the end).
-	if (const char* o = std::getenv("KYTY_UPSCALE_OUTPUT")) { // 2160 (or native) | 1800 | 1440: HLX's output resolution
-		const int h = std::atoi(o);
-		g_output_h  = h == 1800 || h == 1440 ? h : 0;
-	}
-	if (EnvMode() == Mode::Hlx) g_upscaler = static_cast<int>(UpscalerKind::Hlx);
-	if (const char* p = std::getenv("KYTY_UPSCALE_PRESET")) {
-		static const char* const kKeys[] = {"dynamic", "dlaa", "ultra_quality", "quality", "balanced", "performance", "ultra_performance"};
-		static_assert(std::size(kKeys) == static_cast<size_t>(Preset::Custom));
-		for (int i = 0; i < static_cast<int>(std::size(kKeys)); i++) {
-			if (std::strcmp(p, kKeys[i]) == 0) {
-				g_preset = i;
-				g_level  = PresetLevel(static_cast<Preset>(i));
-			}
-		}
-	}
-	// KYTY_RENDER_RESOLUTION (the Render resolution rows' choice, the menu file; no line: as before, e.g. Ghost of
-	// Yotei's title-default preset): game = the game's own dynamic resolution; fixed:<H> = the level nearest not above
-	// H; scale:<N> = N percent of the current mode's best size, found by a probe at the first frames (ApplyLevel; the
-	// game's own until then). Mapped tables only; the PPSA38500 backend reads it itself (runtimeLinker.cpp).
-	if (Prof().drs) {
-		const char* rr = std::getenv("KYTY_RENDER_RESOLUTION");
-		const auto  c  = RR::Parse(rr);
-		if (c.kind != RR::Kind::Default) {
-			g_rr_kind  = static_cast<int>(c.kind);
-			g_rr_value = c.value;
-			const int level = c.kind == RR::Kind::Fixed ? RrLevel(c) : -1;
-			g_level         = level;
-			g_preset        = level >= 0 ? PresetOfLevel(level) : static_cast<int>(Preset::Dynamic);
-			if (c.kind == RR::Kind::Scale) g_rr_probe = true;
-			LogJson("{\"event\":\"settings\",\"render_resolution\":\"%s\",\"level\":%d,\"probe\":%d}", rr, level,
-			        c.kind == RR::Kind::Scale ? 1 : 0);
-			std::fprintf(stderr, "[native upscaler] render resolution: KYTY_RENDER_RESOLUTION=%s, level %d%s\n", rr, level,
-			             c.kind == RR::Kind::Scale ? " (the game's own until the mode's best level is found)" : "");
-		}
-	}
-	if (const char* f = std::getenv("KYTY_FRAMEGEN")) { // per-game profile: off | fsr3 | auto | fsr3_dynamic | mako | mako_dynamic
-		g_framegen = std::strcmp(f, "fsr3") == 0 || std::strcmp(f, "auto") == 0 ? static_cast<int>(FrameGenMode::Fsr3)
-		             : std::strcmp(f, "fsr3_dynamic") == 0                      ? static_cast<int>(FrameGenMode::Fsr3Dynamic)
-		             : std::strcmp(f, "mako") == 0                              ? static_cast<int>(FrameGenMode::Mako)
-		             : std::strcmp(f, "mako_dynamic") == 0                      ? static_cast<int>(FrameGenMode::MakoDynamic)
-		                                                                        : 0;
-		g_fg_when_slow = std::strcmp(f, "auto") == 0;
-	}
-	if (const char* v = std::getenv("KYTY_NATIVE_UPSCALER_DRS_INDEX")) {
-		const int l = std::atoi(v);
-		if (l >= 0 && l <= kLevelLowest) {
-			g_level  = l;
-			g_preset = static_cast<int>(Preset::Custom);
-			for (int p = 1; p < static_cast<int>(Preset::Custom); p++) {
-				if (PresetLevel(static_cast<Preset>(p)) == l) g_preset = p;
-			}
-		}
-	}
-	if (Prof().taa_dynamic_framegen_only && g_framegen.load() == static_cast<int>(FrameGenMode::Fsr3)) {
-		g_framegen = static_cast<int>(FrameGenMode::Fsr3Dynamic);
-		ImagePipeline::ReportFallback("framegen_cadence", FrameGenName(FrameGenMode::Fsr3), FrameGenName(FrameGenMode::Fsr3Dynamic),
-		                              "this game supports only the dynamic mode"); // (G47 C9)
-	}
-	if (const int l = RrCompositeLevel(); l > 0) { // the render mode table's size, whatever a preset line asked
-		g_level  = l;
-		g_preset = PresetOfLevel(l);
-	}
-	if (!Prof().drs && !StartupSized()) { // otherwise the title keeps its own dynamic resolution
-		if (g_level.load() >= 0 || g_preset.load() != static_cast<int>(Preset::Dynamic)) {
-			LogJson("{\"event\":\"settings\",\"preset_ignored\":\"%s\",\"why\":\"render-resolution controller not mapped for this executable\"}",
-			        PresetName(static_cast<Preset>(g_preset.load())));
-		}
-		g_level    = -1;
-		g_preset   = static_cast<int>(Preset::Dynamic);
-		g_output_h = 0;
-	}
-	if (g_auto.load()) g_upscaler = static_cast<int>(UpscalerKind::Game); // the game's upscaler until the self-check passes
-	if ((g_auto.load() || g_fg_when_slow.load()) && !IsMako(static_cast<FrameGenMode>(g_framegen.load()))) { // frame generation starts from OnVerified
-		g_auto_framegen = g_framegen.load();
-		g_framegen      = static_cast<int>(FrameGenMode::Off);
-	}
-	ApplySharpen(); // (before the settings line, so its "sharpness" is the step in effect: G40)
-	LogJson("{\"event\":\"settings\",\"upscaler\":\"%s\",\"auto\":%d,\"preset\":\"%s\",\"level\":%d,\"output_h\":%d,\"sharpness\":%d,\"framegen\":\"%s\"}",
-	        UpscalerName(static_cast<UpscalerKind>(g_upscaler.load())), g_auto.load() ? 1 : 0, PresetName(static_cast<Preset>(g_preset.load())),
-	        g_level.load(), g_output_h.load(), g_sharpness.load(),
-	        FrameGenName(static_cast<FrameGenMode>(g_auto.load() ? g_auto_framegen.load() : g_framegen.load())));
+// The Sharpening row to whoever sharpens: a Kyty upscaler does it itself (`sharpness`, in its frame message), else CAS after the game's.
+void ApplySharpen() {
+	namespace PostFx = Libs::Graphics::PostFx;
+	const int          step = PostFx::SharpenStep();
+	const UpscalerKind up   = g_choices.Now().upscaler;
+	const bool         kyty = up != UpscalerKind::Game;
+	g_choices.Change([&](Choices& c) { c.sharpness = kyty ? step : -1; });
+	PostFx::SetSharpenStep(step, kyty);
+	LogJson("{\"event\":\"sharpen\",\"step\":%d,\"to\":\"%s\",\"upscaler\":\"%s\",\"cas\":%d}", step, ImagePipeline::SharpenTarget(step, kyty),
+	        UpscalerName(up), !kyty && step > 0 ? step * 10 : 0);
 }
-// Writes the title's own fixed-level override every frame (game thread, at prepare_inputs). A level below the
-// title's table (16+: 1792x1008 .. 768x432, same 128x72 grid) replaces level 15's entry while selected, and
-// 1920x1080 is put back after. Only for an executable whose profile maps the controller.
-void ApplyLevel() {
-	if (!Prof().drs) return;
-	static int  patched = 15;
-	auto*       entry   = reinterpret_cast<volatile uint32_t*>(Prof().drs_table + 15 * 8);
-	auto*       over    = reinterpret_cast<volatile int32_t*>(Prof().drs_override);
-	const auto* rsize   = reinterpret_cast<const volatile uint32_t*>(Prof().drs_render_size);
-	const auto* index   = reinterpret_cast<const volatile int32_t*>(Prof().drs_index);
-	int         level   = g_level.load(std::memory_order_relaxed);
-	// The table is the 4K output's; another output (1080p through resolution detection) keeps the game's choice
-	// until its own table is mapped.
-	const uint32_t out = g_last_output.load(std::memory_order_relaxed);
-	const bool     uhd = out == ((3840u << 16u) | 2160u);
-	if (!uhd) {
-		static bool told = false;
-		if (out != 0 && level >= 0 && !told) {
-			told = true;
-			LogJson("{\"event\":\"drs_level\",\"skipped\":\"output %ux%u: presets are mapped for 3840x2160 output\"}", out >> 16u, out & 0xffffu);
-		}
-		level = -1;
+void ReportDynamicFrameGen() {
+	ImagePipeline::ReportFallback("framegen_cadence", FrameGenName(FrameGenMode::Fsr3), FrameGenName(FrameGenMode::Fsr3Dynamic),
+	                              "this game supports only the dynamic mode");
+}
+
+// Once the title is known: what the menu file and the environment ask for, as far as it goes here.
+void LoadSettings() {
+	const auto start = Control::StartWith(g_choices.Now(), g_switches.start,
+	                                      {.sizing                = Sizing(),
+	                                       .written_level         = Written().Now(),
+	                                       .dynamic_framegen_only = Prof().taa_dynamic_framegen_only,
+	                                       .full_missing          = HlxFullMissing});
+	g_choices.Change([&](Choices& c) { c = start.choices; });
+	g_automatic.Wait(start, g_switches.start.framegen_when_slow);
+	if (start.full_missing) g_full_missing = true;
+	if (start.find_best) g_table.FindBest();
+	if (start.framegen_dynamic) ReportDynamicFrameGen();
+	ApplySharpen(); // (before the line below: it has the sharpness in use)
+	const auto now = g_choices.Now();
+	LogJson("{\"event\":\"settings\",\"upscaler\":\"%s\",\"auto\":%d,\"preset\":\"%s\",\"level\":%d,\"output_h\":%d,\"sharpness\":%d,\"framegen\":\"%s\"}",
+	        UpscalerName(now.upscaler), start.automatic ? 1 : 0, PresetName(now.preset), now.level, now.output_h, now.sharpness,
+	        FrameGenName(start.automatic ? start.automatic_framegen : now.framegen));
+}
+
+// The controller has shown the best its mode allows: a row that is a share of it takes its level now. The level in use from here on.
+int ModeBestFound(const Titles::ResolutionTable::Best& best) {
+	const auto now   = g_choices.Now();
+	const bool runs  = now.upscaler != UpscalerKind::Game && g_run.state.load(std::memory_order_acquire) == 2;
+	auto       facts = ChangeFacts();
+	facts.best_level = best.level;
+	const auto next  = Control::AtBestLevel(now, runs, facts);
+	const int  level = next ? next->level : now.level;
+	if (next) {
+		g_choices.Change([&](Choices& c) {
+			c.level  = next->level;
+			c.preset = next->preset;
+		});
+		g_hlx_reset = true;
 	}
-	// Render resolution, Scale: the current graphics mode's best level. Override 0 asks for 3840x2160; the game clamps
-	// the override to the best level its mode allows and copies that level's size from its table, which is read back
-	// here once it has held for three frames (at most 40). Its frames meanwhile render at the mode's best size.
-	static int      probe      = -1;
-	static uint32_t probe_h    = 0;
-	static int      probe_same = 0;
-	if (g_rr_probe.exchange(false, std::memory_order_acq_rel)) {
-		if (uhd) {
-			probe = probe_same = 0;
-			probe_h            = 0;
-			g_rr_probing       = true;
-		} else {
-			LogJson("{\"event\":\"render_resolution\",\"probe_skipped\":\"output %ux%u: the table is mapped for 3840x2160 output\"}",
-			        out >> 16u, out & 0xffffu);
-		}
+	const auto size = Titles::LevelSize(level);
+	LogJson("{\"event\":\"render_resolution\",\"mode_best\":{\"height\":%u,\"index\":%d,\"level\":%d,\"steady\":%d},\"choice\":\"%s\","
+	        "\"level\":%d,\"size\":[%u,%u],\"applied\":%d}",
+	        best.lines, best.entry, best.level, best.steady ? 1 : 0, RR::Key(now.Row()).c_str(), level, size.w, size.h, next ? 1 : 0);
+	return level;
+}
+// Game thread, once a frame of the title's own FSR 3, before it picks its render size.
+void DrsHook() {
+	static Titles::DrsDiagnostics diagnostics(g_switches.drs);
+	const TitleProfile&           P = Prof();
+	diagnostics.Before(P);
+	if (P.drs) {
+		g_table.Frame({.sizes = reinterpret_cast<volatile uint32_t*>(P.drs_table),
+		               .held  = reinterpret_cast<volatile int32_t*>(P.drs_override),
+		               .now   = reinterpret_cast<const volatile uint32_t*>(P.drs_render_size),
+		               .entry = reinterpret_cast<const volatile int32_t*>(P.drs_index)},
+		              g_choices.Now().level, LastOutput(), ModeBestFound);
 	}
-	if (probe >= 0) {
-		if (!uhd) {
-			probe        = -1;
-			g_rr_probing = false;
-		} else {
-			level           = 0;
-			const uint32_t h = rsize[1];
-			probe_same       = ++probe > 3 && h == probe_h ? probe_same + 1 : 0;
-			probe_h          = h;
-			if (probe_same >= 3 || probe >= 40) {
-				RrResolve(h, *index, probe_same >= 3);
-				probe        = -1;
-				g_rr_probing = false;
-				level        = g_level.load(std::memory_order_relaxed);
-			}
-		}
+	diagnostics.After(P);
+}
+// On the game thread, at a dispatch from the profile's verified return address (CaptureHost).
+void CheckTitle() {
+	const bool ours = Titles::IsProfiledTitle(Prof());
+	if (ours) {
+		LoadSettings();
+		if (const auto& at = g_switches.diagnostics.floats_at) Titles::ProbeFloats(*at);
 	}
-	// What the game renders: now, and the heights it chose itself (no override) over the last two windows of 900
-	// frames. With an override on, a height below it for 30 frames is the game's mode clamping it: its best level now.
-	{
-		const uint32_t  h = rsize[1];
-		static int      win = 0, below = 0;
-		static uint32_t lo[2] {}, hi[2] {};
-		if (h >= 360 && h <= 2160) g_rr_now = static_cast<int>(h);
-		if (probe < 0 && level < 0 && h >= 360 && h <= 2160) {
-			lo[0] = lo[0] == 0 ? h : std::min(lo[0], h);
-			hi[0] = std::max(hi[0], h);
-			if (++win >= 900) {
-				lo[1] = lo[0];
-				hi[1] = hi[0];
-				lo[0] = hi[0] = 0;
-				win           = 0;
-			}
-			g_rr_lo = static_cast<int>(lo[1] == 0 ? lo[0] : lo[0] == 0 ? lo[1] : std::min(lo[0], lo[1]));
-			g_rr_hi = static_cast<int>(std::max(hi[0], hi[1]));
-		} else if (level >= 0) {
-			lo[0] = lo[1] = hi[0] = hi[1] = 0;
-			win                           = 0;
-			g_rr_lo = g_rr_hi = 0;
-		}
-		if (probe < 0 && level >= 0 && level <= 15 && h >= 1080 && h < LevelSize(level).second &&
-		    static_cast<int>((2160 - h) / 72) != g_rr_best.load(std::memory_order_relaxed)) {
-			if (++below == 30) RrResolve(h, *index, true);
-		} else {
-			below = 0;
-		}
-	}
-	const int entry15 = level > 15 ? level : 15;
-	if (entry15 != patched) {
-		const auto size = LevelSize(entry15);
-		entry[0]        = size.first;
-		entry[1]        = size.second;
-		patched         = entry15;
-	}
-	const int want = level < 0 ? -1 : std::min(level, 15);
-	if (*over != want) {
-		const auto size = LevelSize(level);
-		LogJson("{\"event\":\"drs_level\",\"was\":%d,\"now\":%d,\"level\":%d,\"size\":[%u,%u]}", *over, want, level, size.first,
-		        size.second);
-		*over = want;
-	}
+	g_title_state = ours ? 1 : -1;
+}
+// The title was seen rendering at `level`: the size Kyty counts on from now on, until the player asks for another.
+void RenderAt(int level) {
+	g_choices.Change([level](Choices& c) {
+		c.level  = level;
+		c.preset = Titles::PresetOfLevel(level, Control::TargetLines(c), Sizing());
+	});
+}
+// The output height an upscaler has to fill (the title's own: always 4K).
+int TargetHeight(UpscalerKind u, int output_h) {
+	return Titles::TargetLines(u != UpscalerKind::Game, output_h);
 }
 } // namespace
 
-const char* PresetName(Preset p) {
-	switch (p) {
-		case Preset::Dynamic: return "Dynamic (game)";
-		case Preset::Dlaa: return "DLAA (native)";
-		case Preset::UltraQuality: return "Ultra Quality";
-		case Preset::Quality: return "Quality";
-		case Preset::Balanced: return "Balanced";
-		case Preset::Performance: return "Performance";
-		case Preset::UltraPerformance: return "Ultra Performance";
-		case Preset::Custom: return "Custom";
-		default: return "?";
-	}
-}
-const char* UpscalerName(UpscalerKind u) {
-	// The catalog's labels (beta/image-options.json). Which upscaler the game has is in the log's fingerprint line.
-	if (u == UpscalerKind::Hlx) return "HLX FSR 4.1.2 Lite";
-	if (u == UpscalerKind::HlxDlss) return "HLX DLSS (Model E)";
-	if (u == UpscalerKind::Fsr3) return "FSR 3.1.4 (Kyty)";
-	if (u == UpscalerKind::HlxFull) return "HLX FSR 4.1.2 Full";
-	return "Game's own";
-}
 bool UpscalerAvailable(UpscalerKind u) {
 	return u != UpscalerKind::HlxFull || !HlxFullMissing();
 }
 bool HlxDlssBuilt() {
-	return !HlxDlssMissing(); // (checked at each call: the Decky plugin may build it before a game)
+	return !HlxDlssMissing(); // (looked for at each call: the Decky plugin may build it before a game)
 }
-namespace {
-// The output height presets are relative to: HLX's chosen output resolution, else the title's (4K) output.
-// The title's FSR3 always outputs at the title's resolution.
-int TargetHeight(UpscalerKind u, int output_h) {
-	return u != UpscalerKind::Game && (output_h == 1800 || output_h == 1440) ? output_h : 2160;
-}
-// The grid level (128x72 steps from 3840x2160: the title's own table, then the same steps below it) nearest to
-// each preset's ratio at `target_h` (nearest in log scale), never above the target. At 4K: DLAA 0 (3840x2160),
-// Ultra Quality 7 (2944x1656, 1.30x), Quality 10 (2560x1440, 1.5x), Balanced 12 (2304x1296, 1.67x), Performance
-// 15 (1920x1080, 2.0x), Ultra Performance 20 (1280x720, 3.0x). At 1440p: 10, 15, 17 (1664x936), 18, 20, 23.
-int PresetLevelFor(Preset p, int target_h) {
-	if (!Prof().drs && !StartupSized()) return -1;
-	// A startup render patch fixes the render size against the title's 4K output (the profile's levels: quality 10,
-	// balanced 12, performance 15), whatever HLX's output: measured from KYTY_UPSCALE_OUTPUT's height instead, the
-	// level is not the patched render size and the composite route never runs (performance at 1440 = 1280x720).
-	// KYTY_RENDER_PRESET_SCALED=1: a plan made for HLX's output height (ppsa38500-render-preset.py) says which output its render
-	// size is relative to (taa_preset_reference_height, StartupPresetReferenceHeight; 2160 for the shipped plans), and the
-	// level is measured against that: the same grid the generator picked the render size from (dmorazasanchez, 7cd7f8f1e).
-	if (StartupSized()) target_h = Prof().taa_preset_reference_height; // (2160 without a scaled plan)
-	double ratio = 0;
-	switch (p) {
-		case Preset::Dlaa: ratio = 1.0; break;
-		case Preset::UltraQuality: ratio = 1.3; break;
-		case Preset::Quality: ratio = 1.5; break;
-		case Preset::Balanced: ratio = 1.7; break;
-		case Preset::Performance: ratio = 2.0; break;
-		case Preset::UltraPerformance: ratio = 3.0; break;
-		case Preset::Custom: return g_level.load();
-		default: return -1;
-	}
-	const int top  = (2160 - target_h) / 72; // the target itself
-	int       best = top;
-	double    err  = 1e9;
-	for (int l = top; l <= kLevelLowest; l++) {
-		const double e = std::fabs(std::log(static_cast<double>(target_h) / LevelSize(l).second / ratio));
-		if (e < err - 1e-9) {
-			err  = e;
-			best = l;
-		}
-	}
-	return best;
-}
-} // namespace
 int PresetLevel(Preset p) {
-	return PresetLevelFor(p, TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load()));
+	const auto now = g_choices.Now();
+	return p == Preset::Custom && Sizing().Known() ? now.level : Titles::LevelOfPreset(p, Control::TargetLines(now), Sizing());
 }
 std::pair<uint32_t, uint32_t> LevelSize(int level) {
-	if (level < 0 || level > kLevelLowest) return {0, 0};
-	return {3840u - 128u * static_cast<uint32_t>(level), 2160u - 72u * static_cast<uint32_t>(level)};
+	const auto size = Titles::LevelSize(level);
+	return {size.w, size.h};
 }
 std::pair<uint32_t, uint32_t> TargetSize() {
-	const auto out = OutputSize();
-	const int  h   = TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load());
-	if (h >= 2160 || g_level.load() < 0 || out.first != 3840 || out.second != 2160) {
-		return out; // the title's output (a dynamic resolution, or another output, keeps it)
-	}
-	return {static_cast<uint32_t>(h) * 16u / 9u, static_cast<uint32_t>(h)};
+	const auto out  = OutputSize();
+	const auto size = Control::TargetSize(g_choices.Now(), {out.first, out.second});
+	return {size.w, size.h};
 }
 std::pair<uint32_t, uint32_t> OutputSize() {
-	const uint32_t o = g_last_output.load();
-	return o != 0 ? std::pair<uint32_t, uint32_t> {o >> 16u, o & 0xffffu} : std::pair<uint32_t, uint32_t> {3840, 2160};
+	const auto out = LastOutput();
+	return out != Picture::Size {} ? std::pair {out.w, out.h} : std::pair {3840u, 2160u};
 }
-
-namespace {
-// The level a Render resolution choice asks for now: on the mode's best level as the probe saw it, never above the
-// upscaler's target (HLX at a 1440 or 1800 output). -1 for Game and Default.
-int RrLevel(const RR::Choice& c) {
-	const int target = TargetHeight(static_cast<UpscalerKind>(g_upscaler.load()), g_output_h.load());
-	return RR::LevelFor(c, g_rr_best.load(), (2160 - target) / 72);
-}
-// The preset whose level this is at the current target (the Upscaling page's ratio line names it), else Custom.
-int PresetOfLevel(int level) {
-	for (int p = static_cast<int>(Preset::Dlaa); p < static_cast<int>(Preset::Custom); p++) {
-		if (PresetLevel(static_cast<Preset>(p)) == level) return p;
-	}
-	return static_cast<int>(Preset::Custom);
-}
-// Game thread (ApplyLevel): the render height `h` the game copied from its table with override 0 asked for (a probe,
-// `steady`: it held for three frames) or below the override (the mode clamped it). A height of the table's grid is the
-// mode's best level; Scale then takes its level from it, unless HLX's helper runs (sized for the render size: a change
-// would restart it; the choice applies at the next start then).
-void RrResolve(uint32_t h, int32_t index, bool steady) {
-	const int  best = h >= 1080 && h <= 2160 && (2160 - h) % 72 == 0 ? static_cast<int>((2160 - h) / 72) : -1;
-	const auto c    = RrChoice();
-	if (best >= 0) g_rr_best = best;
-	int  level   = g_level.load();
-	bool applied = false;
-	if (c.kind == RR::Kind::Scale && best >= 0) {
-		const int l      = RrLevel(c);
-		const bool hlx_on = g_upscaler.load() != static_cast<int>(UpscalerKind::Game) && g_run.state.load(std::memory_order_acquire) == 2;
-		if (l != level && !hlx_on) {
-			g_level   = l;
-			g_preset  = PresetOfLevel(l);
-			g_hlx_reset = true;
-			level     = l;
-			applied   = true;
-		}
-	}
-	const auto size = LevelSize(level);
-	LogJson("{\"event\":\"render_resolution\",\"mode_best\":{\"height\":%u,\"index\":%d,\"level\":%d,\"steady\":%d},\"choice\":\"%s\","
-	        "\"level\":%d,\"size\":[%u,%u],\"applied\":%d}",
-	        h, index, best, steady ? 1 : 0, RR::Key(c).c_str(), level, size.first, size.second, applied ? 1 : 0);
-}
-} // namespace
-
-namespace {
-std::atomic<int> g_title_state {0}; // 1 this build, -1 another executable, 0 not checked yet
-// On the game thread, at an AgcCbDispatch from the verified executor return address (CaptureHost): guest memory is
-// mapped through DRM, so process_vm_readv cannot read it (EFAULT) and the translator must not take GemBacking's
-// lock. Data only: PS5 code pages are execute-only. The first FSR3 shader record (relocated pointer to its header),
-// that header's magic, and the DRS table.
-void CheckTitle() {
-	const TitleProfile& P = Prof();
-	if (!P.usable) {
-		g_title_state = -1;
-		LogJson("{\"event\":\"fingerprint\",\"ok\":0,\"why\":\"%s\"}", P.why.c_str());
-		return;
-	}
-	bool     ok    = true;
-	uint64_t first = 0;
-	for (const auto& c: P.fingerprint) {
-		uint64_t v = 0;
-		if (!Read(c.va, &v, c.bytes)) {
-			g_title_state = -1;
-			LogJson("{\"event\":\"fingerprint\",\"ok\":0,\"why\":\"unreadable\",\"va\":\"0x%llx\"}", static_cast<unsigned long long>(c.va));
-			return;
-		}
-		ok    = ok && v == c.value;
-		first = first == 0 ? v : first;
-	}
-	if (P.drs) { // the resolution controller's table must be the 128x72 grid the presets are computed for
-		uint32_t table[32] {};
-		if (!Read(P.drs_table, table, sizeof(table))) {
-			g_title_state = -1;
-			LogJson("{\"event\":\"fingerprint\",\"ok\":0,\"why\":\"resolution table unreadable\"}");
-			return;
-		}
-		for (unsigned l = 0; l < 15 && ok; l++) {
-			ok = table[l * 2] == 3840u - 128u * l && table[l * 2 + 1] == 2160u - 72u * l;
-		}
-		bool grid15 = false;
-		for (int l = 15; l <= kLevelLowest; l++) {
-			grid15 = grid15 || (table[30] == LevelSize(l).first && table[31] == LevelSize(l).second);
-		}
-		ok = ok && grid15;
-	}
-	LogJson("{\"event\":\"fingerprint\",\"ok\":%d,\"profile\":\"%s\",\"record\":\"0x%llx\",\"checks\":%zu}", ok ? 1 : 0, P.title.c_str(),
-	        static_cast<unsigned long long>(first), P.fingerprint.size());
-	if (ok) {
-		LoadSettings();
-		// KYTY_NATIVE_UPSCALER_EXPOSURE_PROBE=<guest address> (diagnostic): the two floats there, once a second, from
-		// a thread of its own (the game thread must not take GemBacking's lock): which exposure the title's FSR3 reads.
-		if (const char* e = std::getenv("KYTY_NATIVE_UPSCALER_EXPOSURE_PROBE")) {
-			const uint64_t addr = std::strtoull(e, nullptr, 0);
-			std::thread([addr] {
-				for (int i = 0; i < 600; i++) {
-					float v[2] {};
-					const bool r = Read(addr, v, sizeof(v));
-					LogJson("{\"event\":\"exposure_probe\",\"t\":%d,\"read\":%d,\"value\":[%.6g,%.6g]}", i, r ? 1 : 0, v[0], v[1]);
-					std::this_thread::sleep_for(std::chrono::seconds(1));
-				}
-			}).detach();
-		}
-	}
-	g_title_state = ok ? 1 : -1;
-}
-} // namespace
 
 // A TAA profile names the exact executable (by hash, chosen by the launcher) and its pass is only seen once the game
 // renders 3D: its menu entries and settings are there from the start; nothing is replaced before the pass is found
@@ -3221,49 +2822,46 @@ bool RenderTableMapped() {
 	return TitleSupported() && Prof().drs;
 }
 RenderResolutionInfo RenderResolutionState() {
+	const auto           now = g_choices.Now();
+	const auto           seen = g_table.Seen();
+	const int            best = g_table.BestLevel();
 	RenderResolutionInfo i;
-	i.kind        = g_rr_kind.load();
-	i.value       = g_rr_value.load();
-	const int b   = g_rr_best.load();
-	i.mode_best_h = b >= 0 ? RR::LevelHeight(b) : 0;
-	i.game_lo_h   = g_rr_lo.load();
-	i.game_hi_h   = g_rr_hi.load();
-	i.now_h       = g_rr_now.load();
-	i.probing     = g_rr_probing.load() || g_rr_probe.load();
+	i.kind        = static_cast<int>(now.row);
+	i.value       = now.row_value;
+	i.mode_best_h = best >= 0 ? RR::LevelHeight(best) : 0;
+	i.game_lo_h   = seen.lowest;
+	i.game_hi_h   = seen.highest;
+	i.now_h       = seen.now;
+	i.probing     = g_table.Finding();
 	return i;
 }
 void RenderResolutionSet(int kind, int value, bool now) {
 	if (!RenderTableMapped()) return;
-	const RR::Choice c {static_cast<RR::Kind>(kind), value};
-	if (!now) { // the choice in effect stays the start's
-		LogJson("{\"event\":\"render_resolution\",\"choice\":\"%s\",\"applies\":\"next start\"}", RR::Key(c).c_str());
+	const RR::Choice row {static_cast<RR::Kind>(kind), value};
+	const auto       key = RR::Key(row);
+	if (!now) {
+		LogJson("{\"event\":\"render_resolution\",\"choice\":\"%s\",\"applies\":\"next start\"}", key.c_str());
 		return;
 	}
-	g_rr_kind  = kind;
-	g_rr_value = value;
-	if (c.kind == RR::Kind::Scale) { // the probe finds the mode's best level and applies it (ApplyLevel)
-		g_rr_probe = true;
-		LogJson("{\"event\":\"render_resolution\",\"choice\":\"%s\",\"applies\":\"now, after a probe\"}", RR::Key(c).c_str());
+	g_choices.Change([&](Choices& c) {
+		c.row       = row.kind;
+		c.row_value = row.value;
+	});
+	if (row.kind == RR::Kind::Scale) { // (ModeBestFound applies it)
+		g_table.FindBest();
+		LogJson("{\"event\":\"render_resolution\",\"choice\":\"%s\",\"applies\":\"now, after a probe\"}", key.c_str());
 		return;
 	}
-	auto s = CurrentSettings();
-	if (c.kind == RR::Kind::Fixed) {
-		s.level  = RrLevel(c);
-		s.preset = static_cast<Preset>(PresetOfLevel(s.level));
-	} else { // Game (the menu offers no way back to the title default: that is the menu file without the line)
-		s.level  = -1;
-		s.preset = Preset::Dynamic;
-	}
-	LogJson("{\"event\":\"render_resolution\",\"choice\":\"%s\",\"applies\":\"now\",\"level\":%d}", RR::Key(c).c_str(), s.level);
+	const auto s = Control::WithRow(g_choices.Now(), row, ChangeFacts());
+	LogJson("{\"event\":\"render_resolution\",\"choice\":\"%s\",\"applies\":\"now\",\"level\":%d}", key.c_str(), s.level);
 	ApplySettings(s);
 }
 void RenderResolutionReprobe() {
-	if (RenderTableMapped() && g_rr_kind.load() == static_cast<int>(RR::Kind::Scale)) g_rr_probe = true;
+	if (RenderTableMapped() && g_choices.Now().row == RR::Kind::Scale) g_table.FindBest();
 }
 
 Settings CurrentSettings() {
-	return {static_cast<UpscalerKind>(g_upscaler.load()), static_cast<Preset>(g_preset.load()), g_level.load(), g_output_h.load(),
-	        g_sharpness.load()};
+	return g_choices.Now();
 }
 int Sharpen() {
 	return Libs::Graphics::PostFx::SharpenStep();
@@ -3273,13 +2871,15 @@ void SetSharpen(int step) {
 	ApplySharpen(); // (to the upscaler in use; the game's own on a title without a profile)
 }
 int Despeckle() {
-	return DespeckleMode();
+	return g_choices.Now().despeckle;
 }
 void SetDespeckle(int mode) {
-	DespeckleStore(std::clamp(mode, 0, 2));
+	const int despeckle = std::clamp(mode, 0, 2);
+	g_choices.Change([&](Choices& c) { c.despeckle = despeckle; });
+	LogJson("{\"event\":\"settings\",\"despeckle\":%d}", despeckle);
 }
 // The composite route matches the profile's SDR composite only: in HDR the title runs its HDR pass, which the profile
-// does not have, and the route never takes it (TakeComposite: variant -1), so the game's own picture shows (G47 A2).
+// does not have, and the route never takes it (TakeComposite: variant -1), so the game's own picture shows.
 bool CompositeSdrOnly() {
 	return Prof().taa_composite_hash != 0 && Prof().taa_composite_hash_hdr == 0;
 }
@@ -3303,14 +2903,10 @@ long NeedMiB(UpscalerKind up, int render_h, int output_h) {
 	static_assert(std::size(kRow) == static_cast<size_t>(UpscalerKind::Count));
 	return ImagePipeline::UpscalerMiB(kRow[static_cast<size_t>(up)], render_h, output_h, g_fit.On());
 }
-// KYTY_HLX_MEMORY_GUARD=0: an upscaler starts even where it does not fit (a helper is then what the kernel ends first; FSR 3.1 runs in
-// this process, and other programs go).
+// Off: an upscaler starts even where it does not fit (a helper is then what the kernel ends first; FSR 3.1 runs in this process, and other
+// programs go).
 bool RoomGuardOn() {
-	static const bool on = [] {
-		const char* v = std::getenv("KYTY_HLX_MEMORY_GUARD");
-		return v == nullptr || v[0] != '0';
-	}();
-	return on;
+	return g_switches.helper.room_guard;
 }
 // Whether `up` fits beside the title. `given_back`: what goes back before it starts.
 Memory::Room RoomFor(UpscalerKind up, int render_h, int output_h, long given_back, const char* where) {
@@ -3346,55 +2942,46 @@ bool MakeRoom(const Snapshot& s) {
 
 void ApplySettings(const Settings& in) {
 	if (!TitleSupported()) return;
-	g_auto.store(false); // an explicit choice (the menu, or auto mode itself) replaces the automatic one
+	g_automatic.UpscalerChosen(); // (by the player, or by the automatic start itself)
 	if (!UpscalerAvailable(in.upscaler)) { // (the menu does not offer it then)
-		RefuseUpscaler(in.upscaler, kFullNotHere);
+		g_refusal.Set(in.upscaler, Control::kNotInTheFiles);
 		LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"missing\"}", UpscalerName(in.upscaler));
 		return;
 	}
-	if (in.upscaler != UpscalerKind::Game && static_cast<int>(in.upscaler) != g_upscaler.load() &&
-	    g_run.state.load(std::memory_order_acquire) != 2) {
+	const auto now = g_choices.Now();
+	if (in.upscaler != UpscalerKind::Game && in.upscaler != now.upscaler && g_run.state.load(std::memory_order_acquire) != 2) {
 		// (Frame generation steps aside while it starts, but keeps its guide buffer.
 		// Its start gives FSR3's memory back first, and looks again: MakeRoom.)
-		const auto level    = LevelSize(in.level);
-		const int  render_h = level.second != 0 ? static_cast<int>(level.second) : 2160;
+		const auto level    = Titles::LevelSize(in.level);
+		const int  render_h = level.h != 0 ? static_cast<int>(level.h) : Titles::kFullLines;
 		const long back     = g_pool.MiB() + (FgWanted() ? FgCost().given_back : 0);
-		if (RoomFor(in.upscaler, render_h, TargetHeight(in.upscaler, in.output_h), back, "choice") != Memory::Room::Fits) {
-			RefuseUpscaler(in.upscaler, "there is not enough memory for it right now");
+		if (RoomFor(in.upscaler, render_h, Control::TargetLines(in), back, "choice") != Memory::Room::Fits) {
+			g_refusal.Set(in.upscaler, Control::kNoMemoryNow);
 			return;
 		}
 	}
-	if (static_cast<int>(in.upscaler) != g_upscaler.load()) { // (not at a render size's change: that comes here too)
+	const auto to = Control::ChangeTo(now, in, ChangeFacts());
+	if (to.other_upscaler) { // (not at a render size's change: that comes here too)
 		g_full_missing = false; // (another choice: Full is no longer the one asked)
-		ForgetRefusal();
+		g_refusal.Forget();
 		g_composite_refused = 0;
 	}
-	const int output_h = in.output_h == 1800 || in.output_h == 1440 ? in.output_h : 0;
-	const int target_h = TargetHeight(in.upscaler, output_h);
-	int       level    = in.preset == Preset::Custom ? in.level : PresetLevelFor(in.preset, target_h);
-	// The Render resolution row names a size. It stays that size when this call changes something else: the preset is only the name of
-	// the ratio it has at the present target, another size at the next one (1080p is Performance at 4K; that is 720p at 1440p).
-	const auto rr       = RrChoice();
-	const bool row_size = Prof().drs && in.level == g_level.load() && static_cast<int>(in.preset) == g_preset.load() &&
-	                      (rr.kind == RR::Kind::Fixed || (rr.kind == RR::Kind::Scale && g_rr_best.load() >= 0));
-	if (row_size) level = RR::LevelFor(rr, g_rr_best.load(), (2160 - target_h) / 72);
-	if (const int l = RrCompositeLevel(); l > 0) level = l; // (the render mode table's size holds until the next start)
 	// A helper goes, running or still starting, when the choice is no longer the one it was started for: another network gets a
 	// fresh one, the title's FSR3 none, and its textures and network are sized for the render and output sizes. Asked for
 	// before the new choice is stored (no frame of it goes to the old helper) and after (a stop that ended in between has
 	// cleared the first request, and a start may have read the old choice). At worst one restart too many.
-	const bool other   = static_cast<int>(in.upscaler) != g_upscaler.load();
-	const bool changed = other || (in.upscaler != UpscalerKind::Game && (level != g_level.load() || output_h != g_output_h.load()));
 	const auto stop_old = [&] {
-		if (HelperPolicy::StopNeeded(changed, g_run.state.load(std::memory_order_acquire))) RequestHlxStop();
+		if (HelperPolicy::StopNeeded(to.other_images, g_run.state.load(std::memory_order_acquire))) RequestHlxStop();
 	};
 	stop_old();
-	if (level != g_level.load()) g_hlx_reset = true;
-	g_upscaler  = static_cast<int>(in.upscaler);
-	g_level     = level;
-	g_output_h  = output_h;
-	g_preset    = row_size ? PresetOfLevel(level) : static_cast<int>(in.preset);
-	if (in.upscaler != UpscalerKind::Game && other) { // (after the choice is stored: a start from here on is the new one's)
+	if (to.next.level != now.level) g_hlx_reset = true;
+	g_choices.Change([&](Choices& c) {
+		c.upscaler = to.next.upscaler;
+		c.level    = to.next.level;
+		c.output_h = to.next.output_h;
+		c.preset   = to.next.preset;
+	});
+	if (in.upscaler != UpscalerKind::Game && to.other_upscaler) { // (after the choice is stored: a start from here on is the new one's)
 		g_hlx_healthy.store(true); // a new attempt after a failure
 		g_hlx_no_room.store(false);
 		int failed = -1;
@@ -3403,384 +2990,176 @@ void ApplySettings(const Settings& in) {
 	}
 	stop_old();
 	// (live: the next frame's) A sharpness other than the one in use is the former menu's FSR 3.1 row (KYTY_MENU_LEGACY).
-	if (in.sharpness != g_sharpness.load()) Libs::Graphics::PostFx::SetSharpenStep(in.sharpness >= 0 && in.sharpness <= 10 ? in.sharpness : -1, false);
+	if (in.sharpness != g_choices.Now().sharpness) {
+		Libs::Graphics::PostFx::SetSharpenStep(in.sharpness >= 0 && in.sharpness <= 10 ? in.sharpness : -1, false);
+	}
 	ApplySharpen();
 	LogJson("{\"event\":\"settings\",\"upscaler\":\"%s\",\"preset\":\"%s\",\"level\":%d,\"output_h\":%d,\"sharpness\":%d}",
-	        UpscalerName(in.upscaler), PresetName(in.preset), level, output_h, g_sharpness.load());
+	        UpscalerName(in.upscaler), PresetName(in.preset), to.next.level, to.next.output_h, g_choices.Now().sharpness);
 }
 
 void ClearRefusal() {
-	ForgetRefusal();
+	g_refusal.Forget();
 	g_full_missing = false;
 }
 
 namespace {
-// ---- Runtime self-check: the live bindings agree with the profile before anything replaces the game's work ----
-// Every captured invocation has already matched its jobs' named bindings (r_input_color_jittered, ...) against the
-// dispatch description's descriptors (CaptureHost). On top, each is checked for what the HLX path needs: all inputs
-// and the output present as plain 2D images in formats the copy shaders handle, the render size inside the colour
-// input, the output size equal to the output image. After kVerifyNeeded such invocations (about two seconds) the
-// route counts as verified for this run: HLX and frame generation may start (automatically in auto mode), and the
-// result is written next to the profile (<profile>.runtime.json) for the launcher. A route that keeps failing is
-// recorded with the reason and the game's own upscaler stays.
-constexpr int         kVerifyNeeded = 60;
-constexpr int         kFailRecord   = 600;
-std::atomic<bool>     g_runtime_verified {false};
-std::atomic<int>      g_verified_n {0}, g_rejected_n {0}, g_mismatch_n {0};
-std::atomic<bool>     g_fail_written {false};
-std::mutex            g_check_mutex;
-std::string           g_check_reason; // the last rejection or mismatch
-std::array<uint32_t, kResCount> g_check_formats {};
-uint32_t              g_check_render = 0, g_check_output = 0;
-// (gaps.md G109, Temporal::JitterPlausible) TAA frames in a row refused for their jitter; kJitterRefusedShown of them are said on
-// screen. g_jitter_why, the reason the log gets, keeps the first value of a run of refusals.
-constexpr unsigned    kJitterRefusedShown = 120;
-std::atomic<unsigned> g_jitter_refused {0};
-std::string           g_jitter_why; // under g_check_mutex
-bool JitterRefused() {
-	return g_jitter_refused.load(std::memory_order_relaxed) >= kJitterRefusedShown;
-}
+// ---- What waits for the proof that the title's input is what its profile says (graphics/picture/adapters/liveCheck.h) ----
+// Both events come on the frame's thread: what they start writes files, starts a helper or waits, so it gets one of its own.
+void InputProven();
+void InputNotReadable();
+Picture::Adapters::LiveCheck g_check({.passed = InputProven, .gave_up = InputNotReadable});
 
-bool RuntimeVerified() {
-	return g_runtime_verified.load(std::memory_order_acquire);
-}
-
-std::string Implausible(const Snapshot& s) {
-	static constexpr unsigned kNeed[] = {kColor, kDepth, kMotion, kReactive, kComposition, kOutput};
-	for (unsigned i: kNeed) {
-		if (Prof().taa && (i == kReactive || i == kComposition)) continue; // (a TAA title has none: HLX gets cleared masks)
-		if (!s.res[i].present) return std::string(kNames[i]) + " not supplied";
-		if (!(Prof().taa_mv_reconstruct && i == kMotion ? Plain2DShape(s.res[i].t) : Plain2D(s.res[i].t))) {
-			char b[160];
-			std::snprintf(b, sizeof(b), "%s is not a plain 2D image in a handled format (format %u)", kNames[i],
-			              static_cast<unsigned>(s.res[i].t.Format()));
-			return b;
-		}
-	}
-	const uint32_t rw = s.n.render.w, rh = s.n.render.h, ow = s.n.output.w, oh = s.n.output.h;
-	const auto&    c = s.res[kColor].t;
-	const auto&    o = s.res[kOutput].t;
-	if (Prof().taa && c.Base40() == o.Base40()) return "output is its colour input (a pass in place, not a temporal resolve)";
-	if (rw == 0 || rh == 0 || rw > c.Width5() + 1u || rh > c.Height5() + 1u) return "render size outside the colour input";
-	if (ow != o.Width5() + 1u || oh != o.Height5() + 1u) return "output size differs from the output image";
-	if (ow < rw || oh < rh || ow > 8192 || oh > 8192) return "implausible output size";
-	return {};
-}
-
-void SetCheckReason(std::string why) {
-	std::lock_guard lock(g_check_mutex);
-	g_check_reason = std::move(why);
-}
-
-void WriteRuntimeResults(bool verified) {
+void KeepCheckResult() {
 	const TitleProfile& P = Prof();
-	std::string         out;
-	if (const char* e = std::getenv("KYTY_UPSCALER_RUNTIME_RESULTS")) {
-		out = e;
-	} else if (!P.path.empty()) {
-		out = P.path;
-		if (out.size() > 5 && out.compare(out.size() - 5, 5, ".json") == 0) out.resize(out.size() - 5);
-		out += ".runtime.json";
-	}
-	if (out.empty()) return;
-	nlohmann::json j;
-	{
-		std::lock_guard lock(g_check_mutex);
-		j["reason"] = verified ? "" : g_check_reason;
-		auto& f     = j["formats"];
-		for (unsigned i = 0; i < kSourceCount; i++) f[kNames[i]] = g_check_formats[i];
-		j["render_size"] = {g_check_render >> 16u, g_check_render & 0xffffu};
-		j["output_size"] = {g_check_output >> 16u, g_check_output & 0xffffu};
-	}
-	j["schema"]                    = "kyty-upscaler-runtime";
-	j["schema_version"]            = 1;
-	j["sha256"]                    = P.sha256;
-	j["title"]                     = P.title;
-	j["adapter"]                   = "ffx_agc_fsr3upscaler_v1";
-	j["runtime_bindings_verified"] = verified;
-	j["verified_invocations"]      = g_verified_n.load();
-	j["rejected_invocations"]      = g_rejected_n.load();
-	j["binding_mismatches"]        = g_mismatch_n.load();
-	char      when[32];
-	time_t    now = time(nullptr);
-	struct tm tm {};
-	gmtime_r(&now, &tm);
-	std::strftime(when, sizeof(when), "%Y-%m-%dT%H:%M:%SZ", &tm);
-	j["at"] = when;
-	// Keep an earlier success: a later run whose check failed (another scene, a changed setting) does not erase it.
-	if (std::ifstream old(out); old && !verified) {
-		const std::string text((std::istreambuf_iterator<char>(old)), std::istreambuf_iterator<char>());
-		const Json        prev = Json::parse(text, nullptr, false);
-		const Json*       was  = JGet(&prev, "runtime_bindings_verified");
-		if (was != nullptr && was->is_boolean() && was->get<bool>()) {
-			j["runtime_bindings_verified"] = true;
-			j["last_failure"]              = j["reason"];
-			j["reason"]                    = "";
-			j["at"]                        = JStr(JGet(&prev, "at"));
-		}
-	}
-	const std::string tmp = out + ".tmp" + std::to_string(getpid());
-	if (FILE* f = std::fopen(tmp.c_str(), "w")) {
-		const std::string text = j.dump(1, ' ', false, Json::error_handler_t::replace) + "\n";
-		std::fwrite(text.data(), 1, text.size(), f);
-		std::fclose(f);
-		std::rename(tmp.c_str(), out.c_str());
-	}
+	WriteCheckResult(g_switches.title.runtime_results.value_or(CheckResultPath(P.path)), {.sha256 = P.sha256, .title = P.title}, g_check.Result());
 }
-
-// KYTY_FRAMEGEN=auto: frame generation `fg` starts once the title runs slow. `frames` counts completed real frames
-// (TAA route: verified upscaler invocations; PSSR route: packets handed to the upscaler). Blocks: run on its own thread.
-void FgWhenSlow(int fg, const std::atomic<int>& frames) {
-	// Real frames a second = completed upscaler invocations a second (one per frame). Measured once the
-	// upscaler has settled (an HLX start takes ~10 s), then every 10 s until the title is slow or the menu
-	// changes frame generation; once on, it stays on.
-	const int changes = g_fg_changes.load();
-	std::this_thread::sleep_for(std::chrono::seconds(15));
-	for (int window = 0; g_fg_changes.load() == changes; window++) {
-		const int    n0 = frames.load();
-		const double t0 = MonoSec();
-		std::this_thread::sleep_for(std::chrono::seconds(10));
-		const double fps = (frames.load() - n0) / (MonoSec() - t0);
-		if (window < 3 || window % 30 == 0) LogJson("{\"event\":\"auto_framegen\",\"real_fps\":%.1f}", fps);
-		if (fps > 1.0 && fps < kFgAutoBelowFps && g_fg_changes.load() == changes) {
-			SetFrameGen(static_cast<FrameGenMode>(fg));
-			LogJson("{\"event\":\"auto\",\"framegen\":\"%s\",\"real_fps\":%.1f}", FrameGenName(static_cast<FrameGenMode>(fg)), fps);
-			break;
-		}
-	}
+// Frame generation `fg` once the title is slow. `frames` counts its frames (TAA route: those of the check; PSSR route: the packets handed to
+// the upscaler). On a thread of its own: it waits.
+void FrameGenWhenSlow(FrameGenMode fg, const std::atomic<int>& frames) {
+	const auto fps = g_automatic.WaitUntilSlow(frames, {.now = MonoSec, .sleep = [](int s) { std::this_thread::sleep_for(std::chrono::seconds(s)); }});
+	if (!fps) return;
+	SetFrameGen(fg);
+	LogJson("{\"event\":\"auto\",\"framegen\":\"%s\",\"real_fps\":%.1f}", FrameGenName(fg), *fps);
 }
-
-void OnVerified() {
-	LogJson("{\"event\":\"runtime_check\",\"verified\":1,\"invocations\":%d,\"rejected\":%d,\"mismatches\":%d}", g_verified_n.load(),
-	        g_rejected_n.load(), g_mismatch_n.load());
-	// Off the game thread: the settings change starts the helper, the result is a file write.
+void InputProven() {
 	std::thread([] {
-		WriteRuntimeResults(true);
-		// (A choice made in the menu meanwhile cancels the automatic one: ApplySettings / SetFrameGen clear it.)
-		const int fg = g_auto_framegen.exchange(0);
-		if (g_auto.exchange(false)) {
+		KeepCheckResult();
+		const FrameGenMode fg = g_automatic.TakeFrameGen(); // (before the upscaler: a choice of the player's from here on stands)
+		if (const auto up = g_automatic.TakeUpscaler()) {
 			Settings s = CurrentSettings();
-			s.upscaler = static_cast<UpscalerKind>(g_auto_upscaler.load());
+			s.upscaler = *up;
 			ApplySettings(s);
 			LogJson("{\"event\":\"auto\",\"upscaler\":\"%s\"}", UpscalerName(s.upscaler));
 		}
-		if (fg != 0 && !g_fg_when_slow.load()) {
-			SetFrameGen(static_cast<FrameGenMode>(fg));
-			LogJson("{\"event\":\"auto\",\"framegen\":\"%s\"}", FrameGenName(static_cast<FrameGenMode>(fg)));
-		} else if (fg != 0) {
-			FgWhenSlow(fg, g_verified_n);
+		if (fg == FrameGenMode::Off) return;
+		if (g_automatic.FrameGenWhenSlow()) {
+			FrameGenWhenSlow(fg, g_check.GoodFrames());
+		} else {
+			SetFrameGen(fg);
+			LogJson("{\"event\":\"auto\",\"framegen\":\"%s\"}", FrameGenName(fg));
 		}
 	}).detach();
 }
+void InputNotReadable() {
+	std::thread(KeepCheckResult).detach();
+}
 
+bool RuntimeVerified() {
+	return g_check.Passed();
+}
+bool JitterRefused() {
+	return g_check.JitterIsRefused();
+}
 void NoteFailure(bool mismatch, std::string why) {
-	(mismatch ? g_mismatch_n : g_rejected_n).fetch_add(1);
-	static std::atomic<int> logged {0};
-	if (logged.fetch_add(1) < 8) {
-		LogJson("{\"event\":\"runtime_check\",\"%s\":\"%s\"}", mismatch ? "mismatch" : "rejected", why.c_str());
-	}
-	SetCheckReason(std::move(why));
-	if (!RuntimeVerified() && g_rejected_n.load() + g_mismatch_n.load() >= kFailRecord && !g_fail_written.exchange(true)) {
-		std::string reason;
-		{
-			std::lock_guard lock(g_check_mutex);
-			reason = g_check_reason;
-		}
-		LogJson("{\"event\":\"runtime_check\",\"verified\":0,\"verified_invocations\":%d,\"reason\":\"%s\"}", g_verified_n.load(), reason.c_str());
-		std::thread([] { WriteRuntimeResults(false); }).detach();
-	}
+	using Failure = Picture::Adapters::LiveCheck::Failure;
+	g_check.Failed(mismatch ? Failure::Mismatch : Failure::Refused, std::move(why));
 }
-
-// Caller holds g_mutex. A complete invocation (all four jobs' bindings matched).
+// A complete frame: every image its passes bind is the one its description names.
 void NoteInvocation(const Snapshot& s) {
-	const std::string why = Implausible(s);
-	if (!why.empty()) {
-		NoteFailure(false, why);
-		return;
-	}
-	{
-		std::lock_guard lock(g_check_mutex);
-		for (unsigned i = 0; i < kSourceCount; i++) g_check_formats[i] = static_cast<uint32_t>(s.res[i].t.Format());
-		g_check_render = (s.n.render.w << 16u) | (s.n.render.h & 0xffffu);
-		g_check_output = (s.n.output.w << 16u) | (s.n.output.h & 0xffffu);
-	}
-	if (g_verified_n.fetch_add(1) + 1 == kVerifyNeeded && !RuntimeVerified()) {
-		g_runtime_verified.store(true, std::memory_order_release);
-		OnVerified();
-	}
+	g_check.Frame(s, {.taa = Prof().taa, .motion_rebuilt = Prof().taa_mv_reconstruct});
 }
 
-// What runs instead of the upscaler asked for (FallbackTick, Status). `running` "": it runs as asked; `waits`: ends by itself
-// or at the next start; `first`: the upscaler has not started yet. The texts are the player's: the causes are in the log
-// (runtime_check, pssr_packet, composite_route_waits, hlx_failed, hlx_start_failed).
-struct UpState {
-	std::string asked, running, why;
-	bool        waits = false, first = false;
-};
-UpState UpscalerState() {
-	const auto        up           = static_cast<UpscalerKind>(g_upscaler.load());
-	const bool        pssr         = Loader::PssrUnlock::Enabled();
-	const bool        full_missing = g_full_missing.load();
-	const std::string instead      = pssr ? kPlainScaling : UpscalerName(UpscalerKind::Game);
-	UpState           st;
-	st.asked = UpscalerName(full_missing ? UpscalerKind::HlxFull : up);
-	const auto runs = [&st](std::string running, std::string why, bool waits = false, bool first = false) {
-		st.running = std::move(running);
-		st.why     = std::move(why);
-		st.waits   = waits;
-		st.first   = first;
-		return st;
-	};
-	// Both routes: the upscaler's program is not there (nullptr: it is, or it starts)
-	bool        set_up_later = false;
-	const char* gone         = nullptr;
-	if (up == UpscalerKind::HlxDlss && HlxDlssMissing()) {
-		set_up_later = true;
-		gone         = "Kyty sets it up at the next game start (about 5 minutes, needs internet)";
-	} else if (!g_hlx_healthy.load()) {
-		gone = g_hlx_no_room.load() ? "there was not enough memory for it" : "it stopped by itself";
-	} else if (g_server_state.load() == -1 || g_run.state.load() == -1) {
-		gone = up != UpscalerKind::Fsr3 && HlxNotSetUp() ? "its files are missing" : g_hlx_no_room.load() ? "there was not enough memory for it" : "it could not start";
+// ---- What the menu is told (graphics/picture/control/upscalerStatus.h) ----
+Control::UpscalerFacts UpscalerFactsNow() {
+	const auto             up = g_choices.Now().upscaler;
+	Control::UpscalerFacts f;
+	f.upscaler     = up;
+	f.full_missing = g_full_missing.load();
+	f.not_built    = up == UpscalerKind::HlxDlss && HlxDlssMissing();
+	f.frame_failed = !g_hlx_healthy.load();
+	f.start_failed = g_server_state.load() == -1 || g_run.state.load() == -1;
+	f.no_memory    = g_hlx_no_room.load();
+	f.files_missing = f.start_failed && up != UpscalerKind::Fsr3 && HlxNotSetUp();
+	f.runs         = g_run.state.load() == 2;
+	f.pssr         = Loader::PssrUnlock::Enabled();
+	if (f.pssr) {
+		const int64_t since    = g_pssr_spatial_since_ms.load();
+		f.packets.upscaled     = PssrSession();
+		f.packets.plain_reason = g_pssr_spatial_reason.load();
+		if (since != 0) f.packets.plain_seconds = std::max(0.0, MonoSec() - static_cast<double>(since) / 1e3);
+		f.packets.unwritten_ms = g_pssr_unwritten_ms.load();
+		f.packets.taken        = g_pssr_frames.load();
+		return f;
 	}
-	if (pssr) {
-		if (!PssrSession()) return st; // (KYTY_NATIVE_PSSR=linear or probe, a diagnostic: no upscaler is meant to run)
-		// The spatial pass writes a frame the upscaler does not take: for more than 5 s it is said, a start at once.
-		const int64_t     since   = g_pssr_spatial_since_ms.load();
-		const char* const r       = g_pssr_spatial_reason.load();
-		const bool        spatial = since != 0 && r != nullptr;
-		const bool        lasts   = spatial && MonoSec() - static_cast<double>(since) / 1e3 >= 5.0;
-		const auto        is      = [r](const char* code) { return std::strcmp(r, code) == 0; };
-		if (up == UpscalerKind::Game) {
-			return lasts ? runs(instead, "with PSSR the game has no upscaler of its own. Choose another Upscaler") : st;
-		}
-		if (gone != nullptr) return runs(instead, gone, set_up_later);
-		const int64_t unwritten = g_pssr_unwritten_ms.load();
-		if (unwritten < 0) return runs("no upscaler yet", "it starts with the game's first 3D scene", true, true);
-		if (unwritten >= 5000) return runs("Off", "it can't use this game's PSSR picture"); // (nothing stands in: the pssr_packet line has why)
-		if (!spatial && g_pssr_frames.load() == 0) return runs("no upscaler yet", "", true, true); // (packets, none written so far)
-		if (spatial && is("starting")) return runs(instead, "", true, true);
-		if (lasts) {
-			if (is("memory")) return runs(instead, kWaitsMemory, true);
-			if (is("contract")) return runs(instead, "it can't use this game's PSSR picture");
-			if (is("settings")) return runs(instead, "the chosen Frame generation does not work with PSSR");
-			if (is("layout") || is("unavailable")) return runs(instead, "it is restarting", true);
-			return runs(instead, "it can't keep up with the game right now", true); // (busy, pack)
-		}
+	f.title_supported  = TitleSupported();
+	f.input_proven     = g_check.Passed();
+	f.input_unreadable = g_check.GaveUp();
+	f.hdr_refused      = CompositeSdrOnly() && g_title_hdr.load() && GetMode() == Mode::Hlx;
+	if (const uint32_t size = g_composite_refused.load(); size != 0 && CompositeRouteWanted()) f.refused_size = {size >> 16u, size & 0xffffu};
+	f.jitter_refused = JitterRefused();
+	f.calibrating    = Calibrating;
+	return f;
+}
+void Report(const char* row, const std::optional<Control::Shortfall>& s) {
+	if (s) {
+		ImagePipeline::ReportFallback(row, s->asked, s->running, s->why, s->waits);
 	} else {
-		if (up == UpscalerKind::Game || !TitleSupported()) return st;
-		if (!RuntimeVerified()) { // (a check that failed can still pass later: both are asked)
-			if (g_fail_written.load()) return runs(instead, "Kyty's upscalers can't read this game's picture");
-			return runs(instead, "it starts with the game's first 3D scene", true, true);
-		}
-		if (gone != nullptr) return runs(instead, gone, set_up_later);
-		// (before the start's state: the composite route asks for the device only with a size it takes)
-		if (CompositeSdrOnly() && g_title_hdr.load() && GetMode() == Mode::Hlx) {
-			return runs(instead, "Kyty's upscalers work only without HDR in this game");
-		}
-		if (const uint32_t size = g_composite_refused.load(); size != 0 && CompositeRouteWanted()) {
-			return runs(instead, "this scene is " + std::to_string(size >> 16u) + "x" + std::to_string(size & 0xffffu) + ", a size it can't take", true);
-		}
-		if (JitterRefused()) return runs(instead, kUnusable, true);
-		if (Calibrating()) return runs(instead, "Kyty is learning this game's picture, about a minute of play", true);
-		if (g_run.state.load() != 2) return runs(instead, "", true, true);
+		ImagePipeline::ClearFallback(row);
 	}
-	return full_missing ? runs(UpscalerName(UpscalerKind::Hlx), kFullNotHere) : st;
+}
+// HLX DLSS on Vulkan was asked for, and the helper says it serves on D3D12. A helper that does not say is not reported.
+bool BackendFellBack() {
+	return g_switches.helper.vulkan && g_choices.Now().upscaler == UpscalerKind::HlxDlss && g_hlx >= 0 && g_hlx_runs.load() == Wire::kRunsD3d12;
+}
+void LogBackend() {
+	std::string why;
+	{
+		std::lock_guard lock(g_hlx_runs_mutex);
+		why = g_hlx_runs_why;
+	}
+	if (why.empty()) why = "the helper did not take its Vulkan route";
+	static std::string logged; // (GameMenuTick: one thread at a time)
+	if (why == std::exchange(logged, why)) return;
+	LogJson("{\"event\":\"hlx_backend\",\"asked\":\"vulkan\",\"runs\":\"d3d12\",\"why\":%s}",
+	        nlohmann::json(why).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
+}
+// With the title's own upscaler in place of Kyty's, CAS takes the Sharpening row's step; back on Kyty's, its own sharpening.
+void SharpenWith(bool title_stands_in) {
+	static bool before = false;
+	if (title_stands_in) Libs::Graphics::PostFx::SetSharpenStep(Libs::Graphics::PostFx::SharpenStep(), false); // (each time: the row may have changed)
+	if (title_stands_in == std::exchange(before, title_stands_in)) return;
+	if (!title_stands_in) ApplySharpen();
+	LogJson("{\"event\":\"sharpen\",\"follows\":\"%s\"}", title_stands_in ? "the title's own upscaler (CAS)" : "Kyty's upscaler");
 }
 } // namespace
 
 std::string Status() {
 	if (!Loader::PssrUnlock::Enabled() && !TitleSupported()) return "";
-	const auto     up    = static_cast<UpscalerKind>(g_upscaler.load());
-	const bool     runs  = up != UpscalerKind::Game && UpscalerState().running.empty(); // (a Kyty upscaler, as asked)
-	const uint32_t o     = g_last_output.load();
-	std::string    out;
-	const auto     add = [&out](const std::string& text) { out += (out.empty() ? "" : " ") + text; };
-	if (const float ms = g_last_hlx_ms.load(); runs && ms > 0.0f) {
-		char line[64];
-		std::snprintf(line, sizeof(line), "The upscaler takes %.1f ms a frame.", static_cast<double>(ms));
-		add(line);
-	}
-	if (Prof().drs && g_level.load() >= 0 && o != 0 && o != ((3840u << 16u) | 2160u)) { // (as ApplyLevel)
-		add("Render resolution has no effect here: the game's output is not 4K.");
-	}
-	if (runs && up == UpscalerKind::Hlx && !HlxTierNote().empty()) { // (HelixSR's skip list; the hlx_tier line has the set)
-		add("A slower version runs: a game once ended while the fast one was being prepared. To try it again: Decky, Flags, Upscaler.");
-	}
-	return out;
+	const auto now  = g_choices.Now();
+	const auto out  = LastOutput();
+	const bool runs = now.upscaler != UpscalerKind::Game && Control::UpscalerState(UpscalerFactsNow()).AsAsked();
+	return Control::StatusText({.as_asked       = runs,
+	                            .upscaler_ms    = static_cast<double>(g_last_hlx_ms.load()),
+	                            .size_no_effect = Prof().drs && now.level >= 0 && out != Picture::Size {} && out != Titles::LevelSize(0),
+	                            .slower_shaders = runs && now.upscaler == UpscalerKind::Hlx && !HlxTierNote().empty()});
 }
 
-// The upscaler row's fallback (gaps.md G47): UpscalerState or a refusal of ApplySettings into ImagePipeline's store (the
-// menu's header, notice and plan file); cleared when it runs as asked. The only place that reports or clears the row. The
-// Sharpening row follows what runs (inventory F1): with the title's own upscaler running in place of Kyty's, PostFX CAS
-// takes the step; back on Kyty's, its own sharpening again. From the menu's tick (presents and direct flips), every half
-// second at most.
+// The rows that do not run as asked, into ImagePipeline's store: the only place that reports or clears them. From the menu's tick (presents and
+// direct flips), every half second at most.
 void FallbackTick() {
-	using Clock = std::chrono::steady_clock;
-	static Clock::time_point last {};
-	static bool              cas_stand_in = false;
-	const auto               now = Clock::now();
-	const bool pssr_route = Loader::PssrUnlock::Enabled(); // (a title with the route and no upscaler profile: its notice only)
-	if (now - last < std::chrono::milliseconds(500) || (!TitleSupported() && !pssr_route)) return;
-	last                 = now;
-	if (pssr_route) EnsureTaaSettings(); // (the upscaler the settings choose, before the first packet)
-	const auto  up       = static_cast<UpscalerKind>(g_upscaler.load());
-	// (taa.upsampling_shader_hashes) the engine's TAA upsampling follows the upscaler asked for: on with Kyty's, so it
-	// writes at the output size; the game's own value with the game's.
+	static double last = -1;
+	const double  time = MonoSec();
+	const bool    pssr = Loader::PssrUnlock::Enabled(); // (a title with the route and no upscaler profile: its notice only)
+	if ((last >= 0 && time - last < 0.5) || (!TitleSupported() && !pssr)) return;
+	last = time;
+	if (pssr) EnsureTaaSettings(); // (the upscaler the settings choose, before the first packet)
+	const auto up = g_choices.Now().upscaler;
+	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
 	if (!Prof().taa_upsampling_hashes.empty()) Loader::RenderDrsBounds::WantUpsampling(up != UpscalerKind::Game);
-	if (up == UpscalerKind::Hlx) (void)HlxTierNote(); // (its log line, hlx_tier, comes also when no menu is opened)
+	if (up == UpscalerKind::Hlx) (void)HlxTierNote(); // (its log line comes also when no menu is opened)
 	// A frame refused for its jitter has no frame generation guides either, whichever upscaler runs.
-	if (JitterRefused() && FgGuidesWanted() && !Calibrating()) {
-		ImagePipeline::ReportFallback("framegen_inputs", FrameGenName(FrameGen()), "paused", kUnusable, true);
-	} else {
-		ImagePipeline::ClearFallback("framegen_inputs");
-	}
-	// The HLX DLSS backend row (G50): Vulkan asked, the helper says it serves on D3D12 (an older helper says nothing:
-	// unknown, not reported). The helper reads KYTYPS5_HLX_BACKEND, else KYTY_HLX_BACKEND (hlx_vulkan.cpp).
-	{
-		const char* b = std::getenv("KYTYPS5_HLX_BACKEND");
-		if (b == nullptr || b[0] == '\0') b = std::getenv("KYTY_HLX_BACKEND");
-		const bool vulkan_asked = b != nullptr && std::strcmp(b, "vulkan") == 0;
-		if (vulkan_asked && up == UpscalerKind::HlxDlss && g_hlx >= 0 && g_hlx_runs.load() == Wire::kRunsD3d12) {
-			std::string w;
-			{
-				std::lock_guard lock(g_hlx_runs_mutex);
-				w = g_hlx_runs_why;
-			}
-			if (w.empty()) w = "the helper did not take its Vulkan route";
-			static std::string logged; // (GameMenuTick: one thread at a time)
-			if (w != logged) {
-				logged = w;
-				LogJson("{\"event\":\"hlx_backend\",\"asked\":\"vulkan\",\"runs\":\"d3d12\",\"why\":%s}",
-				        nlohmann::json(w).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
-			}
-			ImagePipeline::ReportFallback("hlx_backend", "Vulkan", "D3D12", "it did not start on this PC");
-		} else {
-			ImagePipeline::ClearFallback("hlx_backend");
-		}
-	}
+	const bool no_guides = JitterRefused() && FgGuidesWanted() && !Calibrating();
+	Report("framegen_inputs", no_guides ? std::optional<Control::Shortfall>({FrameGenName(FrameGen()), "paused", Control::kUnusable, true}) : std::nullopt);
+	const bool d3d12 = BackendFellBack();
+	if (d3d12) LogBackend();
+	Report("hlx_backend", d3d12 ? std::optional<Control::Shortfall>({"Vulkan", "D3D12", "it did not start on this PC"}) : std::nullopt);
 	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that)
 	if (!g_hlx_healthy.load() && g_hlx_retire.load()) return;
-	const UpState st = UpscalerState();
-	std::string   refused, refused_why;
-	{
-		std::lock_guard lock(g_up_refused_mutex);
-		refused     = g_up_refused;
-		refused_why = g_up_refused_why;
-	}
-	if (!refused.empty()) { // (names the choice that stays, not what stands in for it while it starts: the menu sets the row to it)
-		ImagePipeline::ReportFallback("upscaler", refused, up == UpscalerKind::Game && pssr_route ? kPlainScaling : UpscalerName(up), refused_why);
-	} else if (st.running.empty()) {
-		ImagePipeline::ClearFallback("upscaler");
-	} else {
-		ImagePipeline::ReportFallback("upscaler", st.asked, st.running, st.why, st.waits);
-	}
-	const bool stand_in = st.running == UpscalerName(UpscalerKind::Game) && !st.first;
-	if (stand_in) Libs::Graphics::PostFx::SetSharpenStep(Libs::Graphics::PostFx::SharpenStep(), false); // (CAS at step * 10; also after a row change)
-	if (stand_in != cas_stand_in) {
-		cas_stand_in = stand_in;
-		if (!stand_in) ApplySharpen();
-		LogJson("{\"event\":\"sharpen\",\"follows\":\"%s\"}", stand_in ? "the title's own upscaler (CAS)" : "Kyty's upscaler");
-	}
+	const auto facts = UpscalerFactsNow();
+	const auto state = Control::UpscalerState(facts);
+	Report("upscaler", Control::UpscalerRow(state, g_refusal.Get(), facts));
+	SharpenWith(state.running == UpscalerName(UpscalerKind::Game) && !state.starting);
 }
 
 bool Enabled() {
@@ -3788,196 +3167,9 @@ bool Enabled() {
 }
 
 namespace {
-// KYTY_NATIVE_UPSCALER_AB=<seconds>: alternate windows, inserted (even) vs the title's untouched FSR3
-// (odd), for same-scene comparisons in one run. Transitions are logged on CLOCK_MONOTONIC.
-bool ActiveWindow() {
-	static const double period = [] {
-		const char* v = std::getenv("KYTY_NATIVE_UPSCALER_AB");
-		return v != nullptr ? std::strtod(v, nullptr) : 0.0;
-	}();
-	if (period <= 0.0) {
-		return true;
-	}
-	static double  t0   = MonoSec();
-	static int64_t last = -1;
-	const double   now  = MonoSec();
-	const auto     w    = static_cast<int64_t>((now - t0) / period);
-	if (w != last) {
-		last = w;
-		LogJson("{\"event\":\"window\",\"t\":%.6f,\"index\":%lld,\"active\":%s}", now, static_cast<long long>(w),
-		        (w & 1) == 0 ? "true" : "false");
-	}
-	return (w & 1) == 0;
-}
-} // namespace
-
-namespace {
-// KYTY_NATIVE_UPSCALER_DRS_WATCH=1 (diagnostic): a hardware write breakpoint on the render-size global,
-// perf_event_open on this process's own threads (no ptrace). Logs each distinct writing IP with its user
-// call chain (frame pointers), to find the code that chooses the render resolution.
-void DrsWatch() {
-	static const uint64_t addr = [] {
-		const char* v = std::getenv("KYTY_NATIVE_UPSCALER_DRS_WATCH");
-		const auto  a = v != nullptr ? std::strtoull(v, nullptr, 0) : 0ull;
-		return a > 0x10000 ? a : Prof().drs_render_size;
-	}();
-	std::map<pid_t, std::pair<int, uint8_t*>> fds;
-	std::map<uint64_t, unsigned>             seen;
-	const size_t                             page = 4096, pages = 8;
-	for (int iter = 0; iter < 900; iter++) {
-		if (DIR* d = opendir("/proc/self/task")) {
-			while (dirent* e = readdir(d)) {
-				const pid_t tid = static_cast<pid_t>(std::atoi(e->d_name));
-				if (tid <= 0 || fds.count(tid) != 0) continue;
-				perf_event_attr a {};
-				a.type          = PERF_TYPE_BREAKPOINT;
-				a.size          = sizeof(a);
-				a.bp_type       = HW_BREAKPOINT_W;
-				a.bp_addr       = addr & ~3ull;
-				a.bp_len        = HW_BREAKPOINT_LEN_4;
-				a.sample_period = 1;
-				a.sample_type   = PERF_SAMPLE_IP | PERF_SAMPLE_TID | PERF_SAMPLE_CALLCHAIN;
-				a.exclude_kernel = 1;
-				a.exclude_hv     = 1;
-				a.exclude_callchain_kernel = 1;
-				a.wakeup_events  = 1;
-				const int fd     = static_cast<int>(syscall(SYS_perf_event_open, &a, tid, -1, -1, PERF_FLAG_FD_CLOEXEC));
-				void*     ring   = fd >= 0 ? mmap(nullptr, page * (1 + pages), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) : MAP_FAILED;
-				fds[tid]         = {fd, ring == MAP_FAILED ? nullptr : static_cast<uint8_t*>(ring)};
-				if (iter == 0 && fd < 0 && fds.size() == 1) LogJson("{\"event\":\"drs_watch_error\",\"errno\":%d}", errno);
-			}
-			closedir(d);
-		}
-		for (auto& [tid, fr]: fds) {
-			uint8_t* ring = fr.second;
-			if (ring == nullptr) continue;
-			auto*          meta = reinterpret_cast<perf_event_mmap_page*>(ring);
-			const uint64_t head = __atomic_load_n(&meta->data_head, __ATOMIC_ACQUIRE);
-			uint64_t       tail = meta->data_tail;
-			uint8_t*       data = ring + page;
-			const size_t   size = page * pages;
-			while (tail < head) {
-				uint8_t rec[2048];
-				perf_event_header h;
-				for (size_t i = 0; i < sizeof(h); i++) reinterpret_cast<uint8_t*>(&h)[i] = data[(tail + i) % size];
-				if (h.size < sizeof(h) || h.size > sizeof(rec)) break;
-				for (size_t i = 0; i < h.size; i++) rec[i] = data[(tail + i) % size];
-				tail += h.size;
-				if (h.type != PERF_RECORD_SAMPLE) continue;
-				uint64_t ip, nr;
-				uint32_t pidtid[2];
-				std::memcpy(&ip, rec + 8, 8);
-				std::memcpy(pidtid, rec + 16, 8);
-				std::memcpy(&nr, rec + 24, 8);
-				if (seen[ip]++ < 2 && seen.size() <= 24) {
-					std::string chain;
-					for (uint64_t k = 0; k < nr && k < 24 && 32 + k * 8 + 8 <= h.size; k++) {
-						uint64_t c;
-						std::memcpy(&c, rec + 32 + k * 8, 8);
-						char b[24];
-						std::snprintf(b, sizeof(b), "%s\"0x%llx\"", k ? "," : "", static_cast<unsigned long long>(c));
-						chain += b;
-					}
-					uint32_t rs[2] {};
-					Read(addr & ~3ull, rs, sizeof(rs));
-					LogJson("{\"event\":\"drs_write\",\"ip\":\"0x%llx\",\"tid\":%u,\"render_now\":[%u,%u],\"count\":%u,\"chain\":[%s]}",
-					        static_cast<unsigned long long>(ip), pidtid[1], rs[0], rs[1], seen[ip], chain.c_str());
-				}
-			}
-			__atomic_store_n(&meta->data_tail, tail, __ATOMIC_RELEASE);
-		}
-		std::this_thread::sleep_for(std::chrono::milliseconds(100));
-	}
-	std::string summary;
-	for (auto& [ip, c]: seen) {
-		char b[48];
-		std::snprintf(b, sizeof(b), "%s\"0x%llx\":%u", summary.empty() ? "" : ",", static_cast<unsigned long long>(ip), c);
-		summary += b;
-	}
-	LogJson("{\"event\":\"drs_watch_done\",\"threads\":%zu,\"writers\":{%s}}", fds.size(), summary.c_str());
-	for (auto& [tid, fr]: fds) {
-		if (fr.first >= 0) close(fr.first);
-	}
-}
-
-// Experimental dynamic-resolution pin for this build (PPSA26344 02.002.000 only; tools/verify_contract.py checks the
-// hash). The renderer's per-frame render size is the global at 0x9053c20f0 (read by the FSR3 integration at
-// 0x900bbd4b8 into the description's renderSize); its static initializer 0x900de6e94.. stores (0.5, 1.0) at
-// 0x9053c20b4, read here as the scaler's (min, max) scale. KYTY_NATIVE_UPSCALER_DRS="min,max" rewrites the pair
-// before each FSR3 invocation; KYTY_NATIVE_UPSCALER_DRS_DUMP=n logs the region for the first n invocations.
-// Runtime memory only, like the title patch file; the executable is not modified.
-void DrsHook() {
-	if (!Prof().drs) { // diagnostics and the level override exist only for a mapped resolution controller
-		if (std::getenv("KYTY_NATIVE_UPSCALER_DRS_WATCH") != nullptr) {
-			static std::once_flag watch;
-			std::call_once(watch, [] { std::thread(DrsWatch).detach(); });
-		}
-		return;
-	}
-	const TitleProfile& P = Prof();
-	static const char* spec = std::getenv("KYTY_NATIVE_UPSCALER_DRS");
-	static const unsigned dump = [] {
-		const char* v = std::getenv("KYTY_NATIVE_UPSCALER_DRS_DUMP");
-		return v != nullptr ? static_cast<unsigned>(std::strtoul(v, nullptr, 10)) : 0u;
-	}();
-	static float    lo = 0, hi = 0;
-	static bool     parsed = spec != nullptr && std::sscanf(spec, "%f,%f", &lo, &hi) == 2 && lo > 0.2f && hi <= 1.0f && lo <= hi;
-	static unsigned n      = 0;
-	auto* region = reinterpret_cast<volatile uint32_t*>(P.drs_render_size - 0xb0);
-	if (n < dump || (n % 600 == 0 && (dump || parsed))) {
-		std::string words;
-		for (unsigned i = 0; i < 48; i++) {
-			const uint32_t w = region[i];
-			float          f;
-			std::memcpy(&f, &w, 4);
-			char b[64];
-			std::snprintf(b, sizeof(b), "%s\"%03x:%08x/%.6g\"", i ? "," : "", 0x40 + i * 4, w, f);
-			words += b;
-		}
-		LogJson("{\"event\":\"drs_region\",\"n\":%u,\"render\":[%u,%u],\"words\":[%s]}", n, region[(0xf0 - 0x40) / 4],
-		        region[(0xf4 - 0x40) / 4], words.c_str());
-	}
-	// The render size is renderer(0x905093580)+0x32eb70 = table[index] (writer 0x900ddf5b0: table pointer at
-	// +0x32edc0, index at +0x32ee08), copied every frame. Log both for the dumped invocations.
-	if (n < dump || (n % 600 == 0 && dump)) {
-		const uint64_t table = *reinterpret_cast<volatile uint64_t*>(P.drs_table_ptr);
-		const int32_t  index = *reinterpret_cast<volatile int32_t*>(P.drs_index);
-		std::string    list;
-		for (unsigned i = 0; table >= 0x10000 && i < 40; i++) {
-			uint32_t wh[2] {};
-			if (!Read(table + i * 8, wh, 8)) break;
-			char b[32];
-			std::snprintf(b, sizeof(b), "%s[%u,%u]", i ? "," : "", wh[0], wh[1]);
-			list += b;
-		}
-		LogJson("{\"event\":\"drs_table\",\"n\":%u,\"table\":\"0x%llx\",\"index\":%d,\"entries\":[%s]}", n,
-		        static_cast<unsigned long long>(table), index, list.c_str());
-	}
-	if (n == 0 && std::getenv("KYTY_NATIVE_UPSCALER_DRS_WATCH") != nullptr) {
-		std::thread(DrsWatch).detach();
-	}
-	n++;
-	// The level: the title's fixed-level override (see ApplyLevel and NATIVE_UPSCALING_FINDINGS.md section 6).
-	ApplyLevel();
-	// KYTY_NATIVE_UPSCALER_RENDER=WxH (experiment): write the render size the renderer reads at 0x9053c20f0.
-	static uint32_t rw = 0, rh = 0;
-	static const bool render = [] {
-		const char* v = std::getenv("KYTY_NATIVE_UPSCALER_RENDER");
-		return v != nullptr && std::sscanf(v, "%ux%u", &rw, &rh) == 2 && rw >= 640 && rh >= 360 && rw <= 3840 && rh <= 2160;
-	}();
-	if (render) {
-		auto* r = reinterpret_cast<volatile uint32_t*>(P.drs_render_size);
-		if (r[0] != rw || r[1] != rh) {
-			if (n < 4 || n % 600 == 0) LogJson("{\"event\":\"render_forced\",\"n\":%u,\"was\":[%u,%u],\"now\":[%u,%u]}", n, r[0], r[1], rw, rh);
-			r[0] = rw;
-			r[1] = rh;
-		}
-	}
-	if (parsed) {
-		auto* f = reinterpret_cast<volatile float*>(P.drs_scale);
-		f[0]    = lo;
-		f[1]    = hi;
-	}
+bool ActiveWindow() { // (under g_mutex)
+	static Control::Turns turns(g_switches.diagnostics.ab_seconds);
+	return turns.Ours(MonoSec());
 }
 } // namespace
 
@@ -4218,21 +3410,8 @@ bool CompositeKeepsTaa() {
 // stochastic water reflections: black specks the upscaler keeps as detail). 2: despeckle4g.s instead, which also caps
 // bright pairs at the second brightest neighbour (the stochastic specular glints: 1-2 pixel clumps the 8-neighbour clamp
 // leaves). Read per frame by the copy pass, so a change applies from the next frame.
-std::atomic<int> g_despeckle {-1}; // -1: not read from the environment yet
 int DespeckleMode() {
-	int v = g_despeckle.load(std::memory_order_relaxed);
-	if (v < 0) {
-		const char* e = std::getenv("KYTY_HLX_DESPECKLE");
-		const int   d = e == nullptr ? 1 : e[0] == '0' ? 0 : e[0] == '2' ? 2 : 1;
-		int         expected = -1;
-		g_despeckle.compare_exchange_strong(expected, d, std::memory_order_relaxed);
-		v = g_despeckle.load(std::memory_order_relaxed);
-	}
-	return v;
-}
-void DespeckleStore(int mode) {
-	g_despeckle.store(mode, std::memory_order_relaxed);
-	LogJson("{\"event\":\"settings\",\"despeckle\":%d}", mode);
+	return g_choices.Now().despeckle;
 }
 // KYTY_HLX_GLINT_RANK=1..4: the composite route's TAA stand-in clamps the jittered HDR colour, before the title's
 // bloom spreads its fireflies, between the darkest of each pixel's 8 neighbours and the RANK-th brightest
@@ -4263,11 +3442,7 @@ bool Ppsa38500RouteVersion(const std::string& version) {
 // input checks (exact views, jitter and motion scale, same-frame guides, history restart on a gap). Off: the cleared
 // reactive mask and the fixed camera values as before.
 bool Ppsa38500TemporalWanted() {
-	static const bool env = [] {
-		const char* e = std::getenv("KYTY_PPSA38500_TEMPORAL");
-		return e == nullptr || std::strcmp(e, "0") != 0;
-	}();
-	if (!env) return false;
+	if (!g_switches.taa.exact_inputs) return false;
 	static const bool title = [] {
 		std::string id, version;
 		return Loader::SystemContentParamSfoGetString("TITLE_ID", &id) && // (its other regions' IDs too: G17)
@@ -5505,26 +4680,14 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 		}
 	}
 	if (!Temporal::JitterPlausible(jx, jy)) {
-		std::string why;
-		{
-			std::lock_guard lock(g_check_mutex);
-			if (g_jitter_refused.load(std::memory_order_relaxed) == 0) {
-				char b[128];
-				std::snprintf(b, sizeof(b), "the jitter read is %.4g, %.4g pixels, more than %.0f", static_cast<double>(jx), static_cast<double>(jy),
-				              static_cast<double>(Temporal::kJitterMaxPixels));
-				g_jitter_why = b;
-			}
-			why = g_jitter_why;
-			g_jitter_refused.fetch_add(1, std::memory_order_relaxed);
-		}
 		{
 			std::lock_guard lock(g_mutex);
 			g_composite_armed = 0; // (every pass of this frame reads this jitter: an earlier frame's arm must not lend it its inputs)
 		}
-		NoteFailure(false, std::move(why)); // (takes g_check_mutex itself)
-		return;                             // the title's own TAA runs this frame
+		g_check.JitterRefused(jx, jy, Temporal::kJitterMaxPixels);
+		return; // the title's own TAA runs this frame
 	}
-	g_jitter_refused.store(0, std::memory_order_relaxed);
+	g_check.JitterFine();
 	if (strict) {
 		// (KYTY_PPSA38500_TEMPORAL, David's 68c0ce0f5) Exactly the four images the route expects and a usable jitter / motion scale,
 		// or the title's TAA runs this frame.
@@ -5868,12 +5031,11 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 		// Two written levels (Scale with the Cinematic switch): follow the one the title renders at now. A mode switch flips
 		// the route once; the helper restarts at the new size (its textures and network are sized for it), meanwhile the
 		// title keeps its TAA.
-		if (const auto& rr = RrCompositeLevels(); rr.first > 0 && rr.second > 0 && rr.first != rr.second) {
+		if (auto& written = Written(); written.TwoModes()) {
 			const int seen = LevelOfSize(static_cast<int>(w), static_cast<int>(h));
-			int       cur  = g_rr_level.load(std::memory_order_acquire);
-			if ((seen == rr.first || seen == rr.second) && seen != cur && g_rr_level.compare_exchange_strong(cur, seen)) {
-				g_level  = seen;
-				g_preset = PresetOfLevel(seen);
+			const int cur  = written.Now();
+			if (written.Follow(seen)) {
+				RenderAt(seen);
 				if (g_run.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) RequestHlxStop();
 				LogJson("{\"event\":\"rr_composite_follow\",\"from\":%d,\"to\":%d,\"render\":[%u,%u]}", cur, seen, w, h);
 			}
@@ -5897,8 +5059,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 				held = seen == cand ? held + 1u : 1u;
 				cand = seen;
 				if (held >= 30u) {
-					g_level  = seen;
-					g_preset = PresetOfLevel(seen);
+					RenderAt(seen);
 					if (g_run.state.load(std::memory_order_acquire) == 2 && g_hlx >= 0) RequestHlxStop();
 					LogJson("{\"event\":\"composite_follow_live\",\"from\":%d,\"to\":%d,\"render\":[%u,%u]}", cur, seen, w, h);
 					cand = -1;
@@ -6630,9 +5791,9 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 					g_pssr.history            = next;
 					g_pssr.context_generation = e.context_generation;
 					g_pssr.hlx++;
-					if (g_pssr_frames.fetch_add(1) == 0 && g_fg_when_slow.load()) {
-						if (const int fg = g_auto_framegen.exchange(0); fg != 0) {
-							std::thread([fg] { FgWhenSlow(fg, g_pssr_frames); }).detach();
+					if (g_pssr_frames.fetch_add(1) == 0 && g_automatic.FrameGenWhenSlow()) {
+						if (const auto fg = g_automatic.TakeFrameGen(); fg != FrameGenMode::Off) {
+							std::thread([fg] { FrameGenWhenSlow(fg, g_pssr_frames); }).detach();
 						}
 					}
 				} else {
@@ -7039,16 +6200,14 @@ void SetFrameGen(FrameGenMode m) {
 	if (!(Prof().taa_dynamic_framegen_only && m == FrameGenMode::Fsr3)) ImagePipeline::ClearFallback("framegen_cadence"); // (runs as asked)
 	if (Prof().taa_dynamic_framegen_only && m == FrameGenMode::Fsr3) {
 		m = FrameGenMode::Fsr3Dynamic;
-		ImagePipeline::ReportFallback("framegen_cadence", FrameGenName(FrameGenMode::Fsr3), FrameGenName(FrameGenMode::Fsr3Dynamic),
-		                              "this game supports only the dynamic mode"); // (G47 C9)
+		ReportDynamicFrameGen();
 	}
-	g_auto_framegen.store(0); // (the menu's choice replaces a pending automatic start)
-	g_fg_changes.fetch_add(1);
+	g_automatic.FrameGenChosen(); // (by the player, or by the automatic start itself)
 	const Memory::SystemMemory ms = Memory::ReadSystemMemory(m != FrameGenMode::Off);
 	ImagePipeline::ClearFallback("framegen"); // (a new choice gets its own try; the part that fails says so again)
 	const bool paused = g_fg_pause.Chosen(m != FrameGenMode::Off, ms);
-	g_framegen        = static_cast<int>(m);
-	SetFgStatus(paused ? kWaitsMemory : "");
+	g_choices.Change([&](Choices& c) { c.framegen = m; });
+	SetFgStatus(paused ? Control::kWaitsForMemory : "");
 	LogJson("{\"event\":\"framegen\",\"mode\":\"%s\",\"paused\":%d,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gpu_mib\":%ld,"
 	        "\"gpu_limit_mib\":%ld}",
 	        FrameGenName(m), paused ? 1 : 0, ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit);
@@ -7072,11 +6231,11 @@ bool FgMemoryTick() {
 	const auto answer       = g_fg_pause.Check(hlx_starting, ms);
 	if (answer.step == Rule::Step::Pauses || answer.step == Rule::Step::Resumes) {
 		const bool paused = answer.step == Rule::Step::Pauses;
-		SetFgStatus(paused ? kWaitsMemory : "");
+		SetFgStatus(paused ? Control::kWaitsForMemory : "");
 		LogJson("{\"event\":\"framegen\",\"paused\":%d,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld}", paused ? 1 : 0,
 		        ms.available, ms.swappable, ms.stall, ms.gpu);
 	} else if (answer.step == Rule::Step::Waits) {
-		SetFgStatus(answer.wait == Rule::Wait::Upscaler ? "the upscaler starts first" : kWaitsMemory); // (each time: the choice may be a new one)
+		SetFgStatus(answer.wait == Rule::Wait::Upscaler ? "the upscaler starts first" : Control::kWaitsForMemory); // (each time: the choice may be a new one)
 		if (answer.new_reason) {
 			LogJson("{\"event\":\"framegen\",\"paused\":1,\"why\":\"%s\",\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld,\"gpu_limit_mib\":%ld,\"need_mib\":%ld}",
 			        Memory::Name(answer.wait), ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit, FgNeedMiB());
@@ -7090,16 +6249,6 @@ bool FrameGenActive() {
 std::string FrameGenStatus() {
 	std::lock_guard lock(g_fg_status_mutex);
 	return g_fg_status;
-}
-const char* FrameGenName(FrameGenMode m) {
-	switch (m) {
-		case FrameGenMode::Off: return "Off";
-		case FrameGenMode::Fsr3: return "FSR 3.1.4 FG (2x)";
-		case FrameGenMode::Fsr3Dynamic: return "FSR 3.1.4 FG (dynamic 60)";
-		case FrameGenMode::Mako: return "MAKO FG (2x)"; // (MAKO FG's terms: the setting names it)
-		case FrameGenMode::MakoDynamic: return "MAKO FG (dynamic 60)";
-		default: return "?";
-	}
 }
 int FgBufferFd(uint64_t* size, uint64_t* generation) {
 	if (g_fg.state.load(std::memory_order_acquire) != 2) {
@@ -7137,15 +6286,7 @@ struct FgPairing {
 } // namespace
 int RenderSizeRestart() {
 	if (!Prof().taa_has_startup_presets) return 0;
-	// The run script's KYTY_RENDER_PRESET_PLAYER=1: the patched render size is the player's preset, applied at every
-	// start whichever upscaler runs, so switching the upscaler leaves the render size as the next start makes it.
-	static const bool player_preset = [] {
-		const char* v = std::getenv("KYTY_RENDER_PRESET_PLAYER");
-		return v != nullptr && std::strcmp(v, "1") == 0;
-	}();
-	if (player_preset && Prof().taa_startup_presets) return 0;
-	const bool hlx = CurrentSettings().upscaler != UpscalerKind::Game;
-	return Prof().taa_startup_presets && !hlx ? 1 : !Prof().taa_startup_presets && hlx ? 2 : 0;
+	return Titles::RestartForSize(Prof().taa_startup_presets, g_switches.title.player_preset, g_choices.Now().upscaler != UpscalerKind::Game);
 }
 void NoteTitleHdr(bool hdr) {
 	g_title_hdr.store(hdr, std::memory_order_relaxed);
@@ -7616,12 +6757,6 @@ bool FullAskedMissing() {
 bool FgDynamicOnly() {
 	return false;
 }
-const char* PresetName(Preset) {
-	return "";
-}
-const char* UpscalerName(UpscalerKind) {
-	return "";
-}
 bool UpscalerAvailable(UpscalerKind u) {
 	return u != UpscalerKind::HlxFull; // (Game always is: the menu's cycle ends)
 }
@@ -7676,9 +6811,6 @@ bool FrameGenActive() {
 }
 std::string FrameGenStatus() {
 	return {};
-}
-const char* FrameGenName(FrameGenMode) {
-	return "Off";
 }
 int FgBufferFd(uint64_t*, uint64_t*) {
 	return -1;

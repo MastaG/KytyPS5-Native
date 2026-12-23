@@ -109,7 +109,7 @@ inline int StartupPresetReferenceHeight(const char* path) {
 	return 2160;
 }
 // KYTY_RENDER_PRESET_SCALED=1 (off by default; kytyps5-run.sh sets it with a plan it generated for HLX's output height):
-// the startup plan's own reference height counts (PresetLevelFor, the composite route's HLX output). Off: 2160, as before.
+// the startup plan's own reference height counts (LevelOfPreset, the composite route's HLX output). Off: 2160, as before.
 inline bool RenderPresetScaledOn() {
 	const char* v = std::getenv("KYTY_RENDER_PRESET_SCALED");
 	return v != nullptr && v[0] == '1';
