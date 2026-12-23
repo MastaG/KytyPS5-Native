@@ -129,7 +129,8 @@ void FixedFrameGen::ShowGenerated(Frame& generated, Frame& real) {
 	main = {&generated, 0, false};
 	m_common.host.present();
 	m_common.CountShown(true);
-	m_real = &real;
+	m_real  = &real;
+	m_timed = false;
 	m_cadence.Generated();
 }
 
@@ -154,7 +155,7 @@ void FixedFrameGen::ShowReal() {
 		const double now = MonoSec();
 		m_common.log.Line('Q', now);
 		on_time = m_pace.Taken(now, lead);
-		TellPace(on_time);
+		if (m_timed) TellPace(on_time);
 	}
 	main = {m_real, 0, false};
 	m_common.host.present();
@@ -181,6 +182,7 @@ double FixedFrameGen::PendingIn(double min_frame) {
 		             m_pace.ShortestWait() * 1000.0, min_frame * 1000.0);
 	}
 	if (!m_cadence.HoldsReal() || !m_pace.Paced()) return std::numeric_limits<double>::infinity();
+	m_timed          = true;
 	const double now = MonoSec();
 	if (!m_pace.IsDone()) {
 		if (!m_common.host.scheduler.IsFree(m_generated_tick)) return 0.0005; // (asked again then: the generated picture is still on the GPU)

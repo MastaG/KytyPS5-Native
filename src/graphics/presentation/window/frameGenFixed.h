@@ -40,7 +40,8 @@ private:
 	Frame*                           m_real           = nullptr; // while m_cadence.HoldsReal()
 	uint64_t                         m_generated_tick = 0;       // MAKO FG: the submission of the picture it waits behind
 	uint64_t                         m_flips          = 0;       // for FSR 3, for the log
-	uint64_t                         m_on_time = 0, m_early = 0; // paced real frames, for the log
+	bool                             m_timed          = false;   // somebody asked for the waiting frame's time (only a display with VRR does)
+	uint64_t                         m_on_time = 0, m_early = 0; // paced real frames that were asked for, for the log
 };
 
 } // namespace Libs::Graphics

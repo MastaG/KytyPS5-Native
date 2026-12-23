@@ -52,7 +52,7 @@ bool DynamicFrameGen::Vblank() {
 	m_vblank = Picture::MonoSec();
 	m_cadence.Vblank(m_vblank);
 	auto& counts = m_common.counts.dynamic;
-	counts.vblanks++;
+	if (m_on) counts.vblanks++;
 	if (m_queue.empty()) return false;
 	const FrameGen::Maker maker = FrameGen::MakerSet();
 	m_common.generators.Retire();
