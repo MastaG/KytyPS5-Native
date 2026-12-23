@@ -21,7 +21,11 @@ over a made-up Vulkan device and a stand-in for MAKO FG's program (`tests/genera
 Frame generation is one object, `framegen/stage`: it owns what it is doing (the table in `stageState.h`, from which the menu's rows, the overlay
 and whether frames are copied for it follow), asks for all its memory before any of it is taken, and gives all of it back when it pauses.
 What the presenter shows when is decided in `framegen/` too (`dynamicCadence`; at 2x `realFramePace` with VRR and `slotPace` at a fixed refresh rate; `doubleCadence`, `pairs`; counted and logged by `shownCounts` and `paceLog`); it is
-carried out in `presentation/window/frameGen*`, on the presenter's queue and swapchain. `dumpNumber` and `fidelityFxBytes` serve both generators.
+carried out in `presentation/window/frameGen*`, on the presenter's queue and swapchain. At 2x a real frame waits for its generated one
+for half the game's interval at most, and besides for one refresh of the display with VRR, but one *vblank of the title's* at a fixed refresh rate (16.7 ms at 60 vblanks a second, also on 120 Hz): a
+flip is taken at a vblank there, so a game that is not even has its frames up to one vblank from their place, and with a limit of one refresh the pictures would go out as uneven as they came. Both are longer by what the GPU needs for a
+generated picture that would miss its refresh.
+`dumpNumber` and `fidelityFxBytes` serve both generators.
 `framegen/mako` is MAKO FG by Eugenio Segala: its terms, and what Kyty takes from it, are in `generator.h` there.
 
 An include points to its own or a lower layer. The lower layers know no game, menu, file or setting: what they need arrives as an argument, or through one struct

@@ -3,7 +3,12 @@
 //   KYTY_FRAMEGEN_DYNAMIC_CLOCK=tick | smooth (default)   the dynamic cadence's clock: framegen/dynamicCadence.h
 // At fixed 2x, framegen/realFramePace.h, PaceSettings:
 //   KYTY_FRAMEGEN_PACE=0 | 1 | 2 (default)                when the real frame is shown: PaceMode with VRR; at a fixed refresh rate not 0 is
-//                                                         framegen/slotPace.h, 0 the next vblank, for which the game's next flip waits
+//                                                         framegen/slotPace.h, 0 the next vblank, for which the game's next flip waits.
+//                                                         The longest a real frame waits: half the game's interval, and one refresh of the display
+//                                                         with VRR, one vblank of the title's at a fixed rate. (There a flip comes at a vblank: with
+//                                                         an uneven game it is up to one early or late against its place in the game's time.)
+//                                                         Without frame generation, at a fixed rate with several refreshes a vblank: not 0 is
+//                                                         presentation/earlyFrame.h, 0 each frame at its vblank
 //   KYTY_FRAMEGEN_DRAW_AHEAD=0                            off (on by default since 2026-12-18)
 //   KYTY_FRAMEGEN_PACE_LEAD=0                             the same, with VRR only
 //   KYTY_FRAMEGEN_PACE_LOG=<file>                         framegen/paceLog.h (diagnostic)
