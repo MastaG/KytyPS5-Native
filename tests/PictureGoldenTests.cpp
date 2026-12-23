@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <limits>
 #include <sstream>
 #include <system_error>
@@ -266,6 +267,47 @@ void Fsr3GuidesOnly() {
 	g.Start();
 	g.Play(61, "the game's FSR 3, with guides");
 	g.Play(62, "the next one");
+}
+// Which frame a flip shows, by the draws into the display buffers and by the order of the end marks (the way before the frame ledger).
+void Flips() {
+	Fsr3Game       g;
+	const uint64_t buffers[3] = {kDisplayVa, kDisplayVa + 0x4000000, kDisplayVa + 0x8000000};
+	const auto     looks      = [&](uint64_t frame, const char* what, std::initializer_list<uint64_t> drawn, uint64_t passed, int flipped) {
+        Unrecorded([&] {
+            if (frame != 0) g.Play(frame, "");
+        });
+        Step(what, [&] {
+            for (const uint64_t target: drawn) {
+                const bool display = NU::FgNoteDisplayWrite(target);
+                Line("  a draw into 0x%llx: a display buffer %s, noted %s", static_cast<unsigned long long>(target), YesNo(display), YesNo(NU::FgDisplayRecorded()));
+            }
+            if (passed != 0) NU::GpuComplete(passed, true);
+            if (flipped < 0) return;
+            NU::FgNoteFlip(flipped);
+            Line("  buffer %d shows frame %llu", flipped, static_cast<unsigned long long>(NU::FgFlipGuides(buffers[flipped], flipped)));
+        });
+	};
+	const auto watches = [&](const char* when) {
+		const uint64_t cb[8] = {buffers[1] + 0x100, 0, kOutputVa, buffers[0], buffers[2] + 0x3000000, buffers[2], 0, buffers[0] - 1};
+		Step(when, [&] {
+			Line("  draws are watched: %s; targets in display buffers: 0x%x", YesNo(NU::FgWatchDisplay()), NU::PassthroughHookDisplayBits(cb));
+		});
+	};
+	watches("no buffer is registered");
+	for (const uint64_t at: buffers) NU::FgAddDisplayBuffer(at, 0x2000000);
+	NU::FgAddDisplayBuffer(buffers[0], 0x3000000);
+	NU::FgAddDisplayBuffer(0, 0x2000000);
+	watches("three buffers, no guides");
+	looks(0, "a draw before there are guides", {buffers[0]}, 0, 0);
+	g.Start();
+	watches("the guides are there");
+	looks(61, "frame 61, drawn into the first", {buffers[0], buffers[0] + 0x100, kOutputVa}, 61, 0);
+	looks(62, "frame 62, drawn into the second, its flip before its end mark", {buffers[1]}, 0, 1);
+	looks(63, "frame 63, drawn into the third; the second is shown again", {buffers[2]}, 62, 1);
+	looks(64, "frame 64, drawn into the first; the third is shown", {buffers[0]}, 63, 2);
+	looks(65, "frame 65 is not drawn into any; the first is shown", {}, 65, 0);
+	for (uint64_t n = 66; n < 80; n++) looks(n, "frames that no draw belongs to", {}, n, static_cast<int>(n % 3));
+	Step("a buffer that is not known", [&] { Line("  shows frame %llu", static_cast<unsigned long long>(NU::FgFlipGuides(kOutputVa, -1))); });
 }
 // Who takes its memory first, and what frame generation is told of that (graphics/picture/memory/order.h).
 void FramegenGivesWay() {
@@ -1664,6 +1706,7 @@ const std::vector<Case>& Cases() {
 		    {"fsr3_guides", "with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3Guides},
 		    {"fsr3_guides_only", "frame generation beside the game's FSR 3", own_fsr3, With(o, guides), Fsr3GuidesOnly},
 		    {"fsr3_guides_recycled", "more frames than guide sets", own_fsr3, With(o, guides), Fsr3GuidesRecycled},
+		    {"flips", "which frame a flip shows", own_fsr3, With(o, guides), Flips},
 		    {"fsr3_stand_in", "the game's FSR 3 has no memory", own_fsr3, With(o, chosen), Fsr3StandIn},
 		    {"fsr3_stand_in_guides", "the same with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3StandIn},
 		    {"fsr3_misfit", "an image that does not fit is seen at the first job", own_fsr3, With(o, chosen), Fsr3Misfit},
