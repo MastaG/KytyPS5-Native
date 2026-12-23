@@ -1,8 +1,11 @@
 // Kyty's runtime for MAKO FG with FidelityFX's optical flow, over a device that keeps books (fakeVulkan.h).
 #include "generators/makoWorld.h"
+#include "graphics/picture/framegen/mako/motion.h"
 #include "picture/check.h"
 
 #include <cstdio>
+#include <cstring>
+#include <optional>
 
 using GeneratorTests::MakoWorld;
 namespace Mako = Picture::FrameGen::Mako;
@@ -11,6 +14,17 @@ namespace {
 void CheckRules() {
 	for (const auto& b: FakeVulkan::Broken()) std::fprintf(stderr, "%s\n", b.c_str());
 	CHECK(FakeVulkan::Broken().empty());
+}
+// Whether the last flow made was from measured motion, or from the title's motion vectors. None: no flow was made.
+std::optional<bool> Measured() {
+	std::optional<bool> measured;
+	for (const auto& push: FakeVulkan::TakePushes()) {
+		Mako::FlowConstants flow;
+		if (push.constants.size() != sizeof(flow)) continue;
+		std::memcpy(&flow, push.constants.data(), sizeof(flow));
+		measured = flow.of_on != 0;
+	}
+	return measured;
 }
 } // namespace
 
@@ -31,4 +45,33 @@ PICTURE_TEST(MakoRuns) {
 			CHECK(FakeVulkan::Living() == 0);
 		}
 	}
+}
+
+// Motion is measured from the last frame optical flow has seen. MAKO FG moves pictures between two frames that follow each other, so after a
+// frame it did not see the title's own motion has to do for one pair.
+PICTURE_TEST(MakoMeasuresOneStep) {
+	for (const bool dynamic: {false, true}) {
+		MakoWorld  w;
+		const auto next = [&] { return dynamic ? w.Dynamic() : w.Fixed(); };
+		CHECK(!next() && Measured() == false); // the first frame: nothing before it
+		CHECK(next() && Measured() == true);
+		w.has_guides = false;
+		CHECK(!next() && !Measured());
+		w.has_guides = true;
+		CHECK(next() && Measured() == false); // the frame before was not looked at
+		CHECK(next() && Measured() == true);
+	}
+}
+
+// A held-out sample keeps two frames from it: the one kept out, and the one the estimate is made with.
+PICTURE_TEST(MakoMeasuresOneStepAfterASample) {
+	Mako::RuntimeSettings settings;
+	settings.dump = {.dir = MakoWorld::Folder(), .at = {0.0}, .frames = 1, .holdout = true};
+	MakoWorld w(settings);
+	w.size = {640, 360};
+	CHECK(!w.Fixed() && Measured() == false);
+	CHECK(!w.Fixed() && Measured() == false); // kept out
+	CHECK(w.Fixed() && Measured() == false);  // twice the title's motion
+	CHECK(w.Fixed() && Measured() == false);
+	CHECK(w.Fixed() && Measured() == true);
 }

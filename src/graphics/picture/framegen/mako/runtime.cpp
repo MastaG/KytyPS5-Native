@@ -246,6 +246,8 @@ bool Runtime::Input(vk::CommandBuffer command, const FrameRef& real, bool dynami
 	} else {
 		m_without_guides++;
 	}
+	// The next measurement would be over two frames, from the one before this to the one after it: twice the motion of that pair.
+	if (!frame.motion) m_optical_flow.Forget();
 	m_history.Add(frame);
 	if (m_history.HudIsStale()) m_stale_hud++;
 	if (sample == Dump::Sample::After && !frame.motion) m_dump.Drop();
@@ -342,6 +344,8 @@ bool Runtime::MakeFlow(vk::CommandBuffer command, const Passes::Sets& sets, cons
 		const OpticalFlow::Frame picture {m_images.Image(m_history.Older()), m_extent, m_format};
 		m_optical_flow.Record(command, picture, m_last_tick, m_flow.buffer, &m_flow_made); // (else the title's motion stays)
 		m_passes.RecordFlow(command, sets, m_flow_made);
+	} else {
+		m_optical_flow.Forget(); // (it did not see this frame)
 	}
 	return without_hud;
 }
