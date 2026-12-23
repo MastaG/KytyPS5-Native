@@ -204,6 +204,7 @@ void CmdPipelineBarrier2(VkCommandBuffer, const VkDependencyInfo* d) {
 void Use(const char* what, VkImage image, VkImageLayout layout, uint32_t w, uint32_t h) {
 	const Object* o = Find("Image", image);
 	if (o == nullptr) return;
+	if (w == 0 || h == 0) Break("%s of %ux%u", what, w, h);
 	if (o->layout != layout) Break("%s in layout %d, the image is in %d", what, layout, o->layout);
 	if (w > o->extent.width || h > o->extent.height) Break("%s of %ux%u, the image has %ux%u", what, w, h, o->extent.width, o->extent.height);
 }
@@ -223,7 +224,7 @@ void CmdBlitImage(VkCommandBuffer, VkImage from, VkImageLayout from_layout, VkIm
 	Use("scaling to an image", to, to_layout, side(r->dstOffsets[1].x), side(r->dstOffsets[1].y));
 }
 void CmdClearColorImage(VkCommandBuffer, VkImage image, VkImageLayout layout, const VkClearColorValue*, uint32_t, const VkImageSubresourceRange*) {
-	Use("clearing an image", image, layout, 0, 0);
+	Use("clearing an image", image, layout, 1, 1);
 }
 void CmdCopyBuffer(VkCommandBuffer, VkBuffer, VkBuffer, uint32_t, const VkBufferCopy*) {}
 void CmdFillBuffer(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, uint32_t) {

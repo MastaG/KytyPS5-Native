@@ -2,6 +2,7 @@
 #pragma once
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/framegen/fsr3/settings.h"
+#include "graphics/picture/framegen/guideFrame.h"
 
 #include <algorithm>
 #include <array>
@@ -33,9 +34,12 @@ constexpr bool LargeEnough(Size frame) {
 	return frame.w >= 64 && frame.h >= 64;
 }
 
-// A set of guides the interpolation can use: both planes of one size, and a camera and a frame time that say something.
-inline bool GuidesUsable(Size depth, Size motion, float fov_y, float frame_ms) {
-	return depth == motion && std::isfinite(fov_y) && fov_y > 0.0f && !(frame_ms <= 0.0f);
+// A set of guides the interpolation can use: both planes of one size, and numbers that are some. (A frame whose upscaling was not Kyty's can
+// come with planes of 0x0 and, divided by that, NaN for its jitter and motion scale.)
+inline bool GuidesUsable(const GuideFrame& f) {
+	const bool planes = f.depth.width != 0 && f.depth.height != 0 && f.depth.width == f.motion.width && f.depth.height == f.motion.height;
+	const bool motion = std::isfinite(f.jitter[0]) && std::isfinite(f.jitter[1]) && std::isfinite(f.mv_scale[0]) && std::isfinite(f.mv_scale[1]);
+	return planes && motion && std::isfinite(f.fov_y) && f.fov_y > 0.0f && std::isfinite(f.frame_ms) && f.frame_ms > 0.0f;
 }
 
 } // namespace Picture::FrameGen::Fsr3

@@ -26,8 +26,22 @@ PICTURE_TEST(Fsr3Sizes) {
 }
 
 PICTURE_TEST(Fsr3GuidesUsable) {
-	const Size g {1280, 720};
-	CHECK(GuidesUsable(g, g, 1.0f, 33.3f) && !GuidesUsable(g, {1280, 719}, 1.0f, 33.3f));
-	const float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
-	CHECK(!GuidesUsable(g, g, nan, 33.3f) && !GuidesUsable(g, g, inf, 33.3f) && !GuidesUsable(g, g, 0.0f, 33.3f) && !GuidesUsable(g, g, 1.0f, 0.0f));
+	const auto with = [](auto change) {
+		Picture::FrameGen::GuideFrame f;
+		f.depth = f.motion = {4096, 1280, 720, 1280};
+		f.fov_y            = 1.0f;
+		f.frame_ms         = 33.3f;
+		f.mv_scale[0] = f.mv_scale[1] = 1280.0f;
+		change(f);
+		return GuidesUsable(f);
+	};
+	CHECK(with([](auto&) {}));
+	CHECK(!with([](auto& f) { f.motion.height = 719; }) && !with([](auto& f) { f.motion.width = 1279; }));
+	CHECK(!with([](auto& f) { f.depth.width = f.motion.width = 0; }) && !with([](auto& f) { f.depth.height = f.motion.height = 0; }));
+	CHECK(!with([](auto& f) { f.fov_y = 0.0f; }) && !with([](auto& f) { f.frame_ms = 0.0f; }));
+	for (const float none: {std::numeric_limits<float>::quiet_NaN(), std::numeric_limits<float>::infinity()}) {
+		CHECK(!with([&](auto& f) { f.fov_y = none; }) && !with([&](auto& f) { f.frame_ms = none; }));
+		CHECK(!with([&](auto& f) { f.jitter[0] = none; }) && !with([&](auto& f) { f.jitter[1] = none; }));
+		CHECK(!with([&](auto& f) { f.mv_scale[0] = none; }) && !with([&](auto& f) { f.mv_scale[1] = none; }));
+	}
 }

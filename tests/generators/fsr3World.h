@@ -18,7 +18,7 @@ struct Fsr3World {
 	// ---- The game's next frame
 	vk::Extent2D size {3840, 2160}, guides {1280, 720}, hudless {3840, 2160};
 	vk::Format   format        = vk::Format::eA2B10G10R10UnormPack32;
-	float        fov_y         = 1.0f;
+	float        fov_y = 1.0f, mv_scale = 1.0f;
 	bool         has_guides    = true;
 	bool         hud_free      = true;
 	uint32_t     depth_flags   = 3;

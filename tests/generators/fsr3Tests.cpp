@@ -3,6 +3,7 @@
 #include "picture/check.h"
 
 #include <cstdio>
+#include <limits>
 
 using GeneratorTests::Fsr3World;
 namespace Fsr3 = Picture::FrameGen::Fsr3;
@@ -13,6 +14,26 @@ void CheckRules() {
 	CHECK(FakeVulkan::Broken().empty());
 }
 } // namespace
+
+// A frame whose upscaling was not Kyty's comes with planes of 0x0 and no numbers (tests/picture-golden/fsr3_stand_in_guides.txt). It is shown
+// without a picture before it, and the next one starts a new history.
+PICTURE_TEST(Fsr3RefusesGuidesOfNoSize) {
+	for (const bool dynamic: {false, true}) {
+		{
+			Fsr3World  w;
+			const auto next = [&] { return dynamic ? w.Dynamic() : w.Fixed(); };
+			CHECK(!next() && next());
+			w.guides = {0, 0};
+			CHECK(!next() && !next());
+			w.guides   = {1280, 720};
+			w.mv_scale = std::numeric_limits<float>::quiet_NaN();
+			CHECK(!next() && !next());
+			w.mv_scale = 1.0f;
+			CHECK(!next() && next() && !w.off);
+		}
+		CheckRules();
+	}
+}
 
 // The usual way, at both cadences: the first frame fills the history, each later one gives a picture, and nothing is left behind.
 PICTURE_TEST(Fsr3Runs) {

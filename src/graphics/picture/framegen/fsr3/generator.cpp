@@ -126,8 +126,7 @@ bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest) {
 // Everything there for this frame and its guides, and those usable.
 bool Generator::Impl::Ready(const Target& real, const Guides& f, bool flow_copy) {
 	const vk::Extent2D largest {std::max(f.capacity_w, f.depth.width), std::max(f.capacity_h, f.depth.height)};
-	return imported.Ready() && MakeResources(real, largest) && (!flow_copy || inputs.MakeFlowCopy(real.format)) &&
-	       GuidesUsable(SizeOf(f.depth), SizeOf(f.motion), f.fov_y, f.frame_ms);
+	return GuidesUsable(f) && imported.Ready() && MakeResources(real, largest) && (!flow_copy || inputs.MakeFlowCopy(real.format));
 }
 
 // Once for each format and size: such frames are shown without generated ones.

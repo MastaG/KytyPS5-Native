@@ -26,7 +26,7 @@ bool Take(uint64_t after, Fsr3::Guides* out, uint64_t /*wanted*/) {
 	f.capacity_w = 1280;
 	f.capacity_h = 720;
 	f.output_h   = w.output_h;
-	f.mv_scale[0] = f.mv_scale[1] = 1.0f;
+	f.mv_scale[0] = f.mv_scale[1] = w.mv_scale;
 	f.near_plane = 0.1f;
 	f.far_plane  = 1000.0f;
 	f.fov_y      = w.fov_y;
