@@ -20,6 +20,7 @@ struct CheatInfo {
     bool enabled = false;       // desired selection, also saved for next launch
     bool applied = false;       // currently active in the running game
     bool live = false;          // verified one-byte reversible patch
+    std::string refused;        // why it is not applied in this start though it was chosen, for the player; empty: it is, or was not chosen
 };
 struct CheatToggleResult {
     bool ok = false;

@@ -3360,11 +3360,13 @@ void V2PatchRows(V2Page& p) {
 		const auto& c = cheats[i];
 		V2Row       r;
 		r.label    = c.name;
-		r.value    = c.applied != c.enabled ? (c.enabled ? "On at next start" : "Off at next start")
+		const bool refused = c.enabled && !c.applied && !c.refused.empty();
+		r.value    = refused                  ? "Not applied"
+		             : c.applied != c.enabled ? (c.enabled ? "On at next start" : "Off at next start")
 		             : c.live               ? (c.enabled ? "On (live)" : "Off (live)")
 		                                    : (c.applied ? "On" : "Off");
-		r.next     = c.applied != c.enabled;
-		r.desc     = !message.empty() ? message : std::string("Patches marked live change at once. The others need a restart.");
+		r.next     = c.applied != c.enabled && !refused;
+		r.desc     = !message.empty() ? message : refused ? c.refused : std::string("Patches marked live change at once. The others need a restart.");
 		r.activate = [i] { SetCheatMessage(Loader::GamePatch::ToggleCheat(i).message); };
 		p.rows.push_back(std::move(r));
 	}
@@ -5816,7 +5818,9 @@ void DrawGameMenu(vk::Extent2D extent) {
             const auto& c = cheats[static_cast<size_t>(index)];
             // Applied is what is running; enabled is saved for the next launch.
             std::string value;
-            if (c.applied != c.enabled) {
+            if (c.enabled && !c.applied && !c.refused.empty()) {
+                value = "NOT APPLIED";
+            } else if (c.applied != c.enabled) {
                 value = c.enabled ? "ON (next)" : "OFF (next)";
             } else if (c.live) {
                 value = c.enabled ? "ON  LIVE" : "OFF LIVE";
