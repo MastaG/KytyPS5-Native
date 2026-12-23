@@ -1086,18 +1086,10 @@ std::string UpscalingNote(UpscalingItem item) {
 			       "between them resize one of the game's sizes when it starts: from the next start. The output stays 4K.";
 		}
 		if (v.backend == RrBackend::Bounds && v.unavailable) {
-			return "Not available for this version of the game: its resolution controls were found in 01.005.002.";
+			return "Not available for this version of the game: its resolution controls were found in another one.";
 		}
-		if (v.backend == RrBackend::Bounds && item == UpItemRenderFloor) {
-			return "Lowest: the smallest size the game's dynamic resolution may drop to when a scene is heavy (900p on a PS5). "
-			       "Lower keeps the frame rate up in heavy scenes with a softer picture; higher keeps the picture sharper and lets "
-			       "the frame rate drop. Never above the upper limit. Changes now; kept for the next start.";
-		}
-		if (v.backend == RrBackend::Bounds) {
-			return n + "Changes now. The game's resolution is dynamic (900p to 1296p on a PS5): Scale and Fixed set the upper "
-			           "limit, the Lowest row the lower one. Above 1296p the game allocates larger render buffers once. The output "
-			           "stays 4K; the game's own TSR scales up.";
-		}
+		if (v.backend == RrBackend::Bounds && item == UpItemRenderFloor) return RR::LowestNote(RrGameFloorHeight());
+		if (v.backend == RrBackend::Bounds) return n + RR::BoundsNote(RrGameFloorHeight(), v.ps5_h, 2160);
 		const bool gt7 = v.backend == RrBackend::Mode && Loader::RenderModeTable::State().game == Loader::RenderModeTable::Game::Gt7;
 		if (v.backend == RrBackend::Mode && v.unavailable) {
 			return std::string("Not available for this version of the game: its resolution controls were found in ") +

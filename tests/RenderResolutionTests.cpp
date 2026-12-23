@@ -4,6 +4,7 @@
 #include "loader/renderResolution.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -263,6 +264,26 @@ int main() {
 		CHECK(near(df.max, 60) && near(df.min, 60)); // (the lock)
 		const auto g = BoundsFor(static_cast<int>(Kind::Game), 0, false);
 		CHECK(g.max == 0 && g.min == 0);
+	}
+
+	// The help texts of these titles hold their own numbers and no other's (G156: PPSA10112 read of 900p, 1296p and TSR).
+	{
+		const auto heights = [](const std::string& text) { // every "<number>p" and version number in it
+			std::vector<int> out;
+			for (size_t i = 0; i < text.size(); i++) {
+				if (std::isdigit(static_cast<unsigned char>(text[i])) == 0) continue;
+				size_t end = i;
+				while (end < text.size() && std::isdigit(static_cast<unsigned char>(text[end])) != 0) end++;
+				out.push_back(std::atoi(text.substr(i, end - i).c_str()));
+				i = end;
+			}
+			return out;
+		};
+		CHECK((heights(BoundsNote(1296, 2160, 2160)) == std::vector<int> {1296, 2160, 5}));
+		CHECK((heights(BoundsNote(900, 1296, 2160)) == std::vector<int> {900, 1296, 5, 1296}));
+		CHECK((heights(LowestNote(1296)) == std::vector<int> {1296, 5}));
+		CHECK(BoundsNote(1296, 2160, 2160).find("larger render buffers") == std::string::npos); // (there is nothing above its own)
+		CHECK(BoundsNote(900, 1296, 2160).find("Above 1296p") != std::string::npos && BoundsNote(900, 1296, 2160).find("TSR") == std::string::npos);
 	}
 
 	// The floor in the menu file's value (",min:<H>").
