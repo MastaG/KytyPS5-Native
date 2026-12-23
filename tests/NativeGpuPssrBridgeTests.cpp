@@ -225,7 +225,7 @@ void TestHlxContract() {
 	Check(T::DisplayFlags(0x79, true) == 0x158 && T::DisplayFlags(0x179, false) == 0x58,
 	      "SDR drops HDR and auto exposure, perceptual for FSR only");
 	p = Ppsa38500At1080();
-	auto views = [&] { return T::Ppsa38500Views(Tex(p.r.input), Tex(p.r.depth), Tex(p.r.motion), Tex(p.r.output), 2560, 1440); };
+	auto views = [&] { return T::ExactViews({71, 22, 29, 71}, Tex(p.r.input), Tex(p.r.depth), Tex(p.r.motion), Tex(p.r.output), {2560, 1440}); };
 	Check(!views(), "TAA does not write R11");
 	SetTexture(p.r.output, 2560, 1440, kRgba16f, 0x100000000ull);
 	Check(views(), "native TAA views");

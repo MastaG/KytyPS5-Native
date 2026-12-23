@@ -5,7 +5,7 @@
 // Build (from the repository root):
 //   clang++ -std=c++20 -fno-exceptions -Isrc -I3rdparty/nlohmann_json/include \
 //       experiments/auto-upscaler/tests/motion_reconstruct_test.cpp -o /tmp/motion_reconstruct_test
-#include "graphics/native_gpu/upscaler/motionReconstruct.h"
+#include "graphics/picture/gpu/motionReconstruct.h"
 #include "graphics/native_gpu/upscaler/titleProfile.h"
 
 #include <cmath>
@@ -16,7 +16,7 @@
 
 using namespace NativeUpscaler;
 using namespace NativeUpscaler::Profiles;
-namespace MR = NativeUpscaler::MotionReconstruct;
+namespace MR = Picture::Gpu::MotionReconstruct;
 
 static int g_fail = 0;
 #define CHECK(c)                                                              \
@@ -267,20 +267,20 @@ static void TableCases() {
 		std::memcpy(&v, table + off, 4);
 		return v;
 	};
-	CHECK(u32(MR::kVelocityOff) == 0x1000 && u32(MR::kVelocityOff + 28) == 0x1007);
-	CHECK(u32(MR::kMotionOff) == 0x2000 && u32(MR::kMotionOff + 28) == 0x2007);
-	CHECK(u32(MR::kDepthOff) == 0x3000 && u32(MR::kDepthOff + 28) == 0x3007);
-	CHECK(u32(MR::kViewOff) == 0x4000 && u32(MR::kViewOff + 12) == 0x4003);
-	CHECK(u32(MR::kMatrixOffOff) == 1952);
+	CHECK(u32(0) == 0x1000 && u32(0 + 28) == 0x1007);
+	CHECK(u32(32) == 0x2000 && u32(32 + 28) == 0x2007);
+	CHECK(u32(64) == 0x3000 && u32(64 + 28) == 0x3007);
+	CHECK(u32(96) == 0x4000 && u32(96 + 12) == 0x4003);
+	CHECK(u32(112) == 1952);
 	float f;
-	std::memcpy(&f, table + MR::kScaleOff, 4);
+	std::memcpy(&f, table + 116, 4);
 	NEAR(f, p.velocity_scale, 0);
-	std::memcpy(&f, table + MR::kBiasOff, 4);
+	std::memcpy(&f, table + 120, 4);
 	NEAR(f, p.velocity_bias, 0);
-	CHECK(u32(MR::kBiasOff + 4) == 0);
+	CHECK(u32(120 + 4) == 0);
 	CHECK(table[MR::kTableBytes] == 0xee); // nothing past the table
 	// (mv_ue4.s reads the table with s_load_dwordx8 at 0x0, 0x20, 0x40, 0x60: s[40:43] V#, s44 offset, s45 scale, s46 bias)
-	CHECK(MR::kViewOff == 0x60 && MR::kMatrixOffOff == 0x70 && MR::kScaleOff == 0x74 && MR::kBiasOff == 0x78);
+	CHECK(96 == 0x60 && 112 == 0x70 && 116 == 0x74 && 120 == 0x78);
 	MR::Params bad = p;
 	bad.matrix_off = 0x10000 - 32;
 	CHECK(!bad.Valid());

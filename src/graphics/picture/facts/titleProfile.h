@@ -7,7 +7,7 @@
 #include <string>
 #include <vector>
 
-#include "graphics/native_gpu/upscaler/motionReconstruct.h"
+#include "graphics/picture/gpu/motionReconstruct.h"
 #include "graphics/picture/gpu/guestRead.h"
 
 namespace NativeUpscaler::Profiles {
@@ -126,7 +126,7 @@ struct TitleProfile {
 	// the upscaler's motion region instead of a copy (motionReconstruct.h). Off unless a profile names it.
 	bool                      taa_mv_reconstruct = false;
 	Path                      taa_mv_view;
-	MotionReconstruct::Params taa_mv_params;
+	Picture::Gpu::MotionReconstruct::Params taa_mv_params;
 	uint32_t taa_hlx_flags = 0;     // 0: Kyty's default
 	// Frame generation's HUD-less frame: the title's final composite (pixel shader hash) draws its UI over this scene
 	// (a T# path from the composite's user data); Kyty saves sRGB(scene) there (fg_hudless.s). 0: none.
