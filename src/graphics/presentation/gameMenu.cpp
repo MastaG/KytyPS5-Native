@@ -978,8 +978,9 @@ V2Image V2ImageNow(bool staged = true) {
 	} else if (!next.framegen.empty()) {
 		im.want.framegen = IP::FrameGenOfKey(next.framegen);
 	}
-	im.plan_now = IP::Resolve(c, n, im.disp, IP::MemBudget {});
-	im.plan     = IP::Resolve(c, im.want, im.disp, IP::MemBudget {});
+	const auto room = staged ? MenuBudget() : IP::MemBudget {}; // (the plan file is read when the game is gone, and its memory with it)
+	im.plan_now = IP::Resolve(c, n, im.disp, room);
+	im.plan     = IP::Resolve(c, im.want, im.disp, room);
 	// What runs: the source and the output size are this start's (an output the engine takes live: the one it writes at
 	// now), and so is the render size of a backend that sets it at start.
 	im.run        = n;
@@ -1001,7 +1002,7 @@ V2Image V2ImageNow(bool staged = true) {
 		im.run.render      = h > 0 ? RR::Choice {RR::Kind::Fixed, h} : RR::Choice {RR::Kind::Game, 0};
 		im.run.render_h    = h;
 	}
-	im.plan_run           = IP::Resolve(c, im.run, im.disp, IP::MemBudget {});
+	im.plan_run           = IP::Resolve(c, im.run, im.disp, room);
 	auto fallbacks        = FallbacksNow();
 	if (!staged) std::erase_if(fallbacks, IP::BetweenScenes); // (the plan file: what this run was like)
 	im.plan_now.fallbacks = im.plan.fallbacks = im.plan_run.fallbacks = std::move(fallbacks);
@@ -5372,7 +5373,7 @@ int TakeGameMenuPadSync() noexcept {
 uint64_t GameMenuRevision() noexcept {
 	return g_revision.load(std::memory_order_acquire) + Libs::Controller::PadRouterRevision() +
 	       Profiles::Revision() + Loader::GraphicsSettings::Revision() + DeckyBundle::Revision() +
-	       MakoModel::Revision();
+	       MakoModel::Revision() + NativeUpscaler::MenuBudgetChanges();
 }
 
 void DrawGameMenu(vk::Extent2D extent) {

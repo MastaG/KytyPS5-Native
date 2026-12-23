@@ -117,6 +117,8 @@ bool DespeckleApplies(UpscalerKind) { return false; }
 void SetFrameGen(FrameGenMode) {}
 std::string FrameGenStatus() { return {}; }
 int FrameGenCostMiB(FrameGenMode) { return -1; }
+Control::MemBudget MenuBudget() { return {}; }
+uint32_t MenuBudgetChanges() { return 0; }
 std::string Status() { return "Not available in this build."; }
 void FallbackTick() {}
 void ClearRefusal() {}

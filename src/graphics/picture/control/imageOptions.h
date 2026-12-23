@@ -11,6 +11,7 @@
 #include "graphics/picture/control/fallbacks.h"
 #include "graphics/picture/control/optionRows.h"
 #include "graphics/picture/control/optionValues.h"
+#include "graphics/picture/memory/room.h"
 #include "loader/renderResolution.h"
 
 #include <array>
@@ -112,11 +113,17 @@ struct DisplayState {
 	bool game_waits = false;
 };
 
-// What the game leaves for Kyty's additions. Not a number of the game: it changes with the scene, the settings and the system beside it, so it has
-// to be read. Nobody reads it for the menu yet, so there no option is off for memory; what does not fit is refused when it is chosen or started, with
-// the reason (the front's RoomFor).
+// What the game leaves for Kyty's additions now. Not a number of the game: it changes with the scene, the settings and the system beside it, so it has
+// to be read (run/menuRoom.h). An option that would start now and does not fit is off, by the rule the start itself goes by (Upscaler::RoomFor, framegen/stage),
+// so that it is not refused only once it is chosen. One for the next start is not judged: what is free now says nothing of that.
 struct MemBudget {
-	int budget_mib = -1; // < 0: not known
+	int  budget_mib = -1; // < 0: not known. For all of them together, with an upscaler of Kyty's: what they hold already is in it
+	int  own_mib    = 0;  // of that, what the game's own upscaler has: not there for the others when that one is chosen
+	bool fit        = false; // KYTY_UPSCALER_FIT, as this start has it (ImageSettings::fit: as the next one will)
+	std::array<Memory::Took, static_cast<size_t>(UpscalerKind::Count)> took {}; // by each upscaler, when it last ran here
+	// What runs now fits, whatever is left beside it.
+	UpscalerKind upscaler = UpscalerKind::Game;
+	FrameGenMode framegen = FrameGenMode::Off;
 };
 
 struct OptionState {

@@ -97,7 +97,7 @@ std::string MemoryLine(const Plan& now, const Plan* staged) {
 
 	const int   left = now.budget_mib - now.kyty_mib;
 	std::string line = "Memory " + bar + " " + parts + kDot;
-	line += left >= 0 ? std::to_string(left) + " MiB left in this game's budget" : std::to_string(-left) + " MiB over this game's budget";
+	line += left >= 0 ? std::to_string(left) + " MiB left" : std::to_string(-left) + " MiB more than there is";
 	if (staged != nullptr && staged->kyty_mib != now.kyty_mib) {
 		const int d = staged->kyty_mib - now.kyty_mib;
 		line += std::string(kDot) + "staged " + (d >= 0 ? "+" : "\xe2\x88\x92") + std::to_string(std::abs(d)) + " MiB";

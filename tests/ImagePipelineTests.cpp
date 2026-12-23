@@ -137,7 +137,7 @@ TitleCaps Plain() {
 }
 
 Plan R(const TitleCaps& c, const ImageSettings& s, int budget = -1, bool hdr = false) {
-	return Resolve(c, s, DisplayState {hdr, 60}, MemBudget {budget});
+	return Resolve(c, s, DisplayState {hdr, 60}, MemBudget {.budget_mib = budget, .fit = s.fit});
 }
 
 void CatalogMatchesJson() {
@@ -525,15 +525,16 @@ void MemoryBlock() {
 	CHECK(Why(p, RowKey::Upscaler, "hlx_dlss_e") == "memory:+375");
 	CHECK(ReasonText("memory:+375") == "Not enough memory: 375 MB short");
 	CHECK(Why(p, RowKey::FrameGen, "fsr3") == "memory:+472");
-	CHECK(Why(p, RowKey::Source, "pssr") == "memory:+260");
+	CHECK(Ok(p, RowKey::Source, "pssr") && O(p, RowKey::Source, "pssr").mib == 660); // (for the next start: what is free now says nothing of that)
 	p = R(c, s, -1);
 	CHECK(Ok(p, RowKey::Upscaler, "hlx_dlss_e") && O(p, RowKey::Upscaler, "hlx_dlss_e").mib == 775);
 	CHECK(MemoryLine(p, nullptr).empty() && MemoryLine(p, &p).empty()); // (no known budget: no line)
 	p = R(c, s, 1000);
 	CHECK(MemoryLine(p, nullptr).find("650 MiB left") != std::string::npos);
-	// An upscaler that is not measured: no figure for it nor for what is chosen beside it, and no refusal by a guess. The sum says it is partial.
+	// An upscaler that is not measured: no figure for it nor for what is chosen beside it. It is judged by the one that a start counts it as. The sum says it is partial.
 	p = R(c, s, 100);
-	CHECK(Ok(p, RowKey::Upscaler, "hlx_fsr4_full") && O(p, RowKey::Upscaler, "hlx_fsr4_full").mib == -1 && !p.mib_partial);
+	CHECK(Why(p, RowKey::Upscaler, "hlx_fsr4_full") == "memory:+471" && Why(p, RowKey::Upscaler, "hlx_fsr4") == "memory:+471");
+	CHECK(O(p, RowKey::Upscaler, "hlx_fsr4_full").mib == -1 && !p.mib_partial);
 	s.upscaler = UpscalerKind::HlxFull;
 	p          = R(c, s, 1000);
 	CHECK(p.mib_partial && p.upscaler_mib == 0 && O(p, RowKey::FrameGen, "fsr3").mib == -1 && O(p, RowKey::Upscaler, "fsr3").mib == 350);

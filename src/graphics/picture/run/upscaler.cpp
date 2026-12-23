@@ -204,6 +204,7 @@ bool Upscaler::MakeRoom(const CapturedFrame& s) {
 		session_.RefuseForMemory();
 		return false;
 	}
+	holds_mib_.store(std::max(0L, NeedMiB(up, render_h, output_h)));
 	counted_ = {up, Control::UpscalerNeedMiB(up, render_h, output_h, fit_.On())};
 	game_memory_.Give();
 	return true;

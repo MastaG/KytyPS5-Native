@@ -94,6 +94,8 @@ public:
 		const long need = NeedMiB(upscaler, render_h, output_h);
 		return need < 0 || need <= most_that_fits_.load(std::memory_order_relaxed);
 	}
+	[[nodiscard]] long         HoldsMiB() const { return Upscale::IsUp(session_.Now()) ? holds_mib_.load() : 0; } // the one that runs, as its start asked for it
+	[[nodiscard]] Memory::Took LastTook(Control::UpscalerKind upscaler) const { return took_[static_cast<size_t>(upscaler)].load(); }
 	void LookForRoom(); // reads /proc: before the first packet, and at the menu's ticks
 	Memory::LentMemory&                     GameMemory() { return game_memory_; }
 	[[nodiscard]] const Memory::LentMemory& GameMemory() const { return game_memory_; }
@@ -153,6 +155,7 @@ private:
 		long                  mib      = -1;
 	} counted_; // what the table says of the present run. Its start writes it, its end reads it
 	std::array<std::atomic<Memory::Took>, static_cast<size_t>(Control::UpscalerKind::Count)> took_ {}; // the last run of each
+	std::atomic<long>         holds_mib_ {0}; // of the last start that there was room for
 	std::atomic<long>         most_that_fits_ {std::numeric_limits<long>::max()}; // (Memory::MostThatFits; until it is read nothing is refused, as for unknown figures)
 };
 

@@ -44,8 +44,8 @@ of functions that `run/` or `native_gpu/nativeUpscaler.cpp` fills before the fir
 
 `run/` is one object of objects, `GameRun`, each made with references to those before it: `Title` (what is known of the executable), `Choices` (the player's), `OwnPage`
 (the control page), `Guides` and `HudPicture` (what frame generation takes), `Upscaler` (its run, its images, the memory it is lent), `Frames` (the game's passes
-into commands; it has the frames' lock) with `InFlight` (the frame worker's), `FlipPairing`, `Changes` (what a change of the choices sets off) and `Notices` (what
-the player is told). The rest of Kyty is reached through `emulator.h` alone, and asks through five headers of plain functions, one a kind of caller:
+into commands; it has the frames' lock) with `InFlight` (the frame worker's), `FlipPairing`, `Changes` (what a change of the choices sets off), `Notices` (what
+the player is told) and `MenuRoom` (what memory the menu's options are judged by). The rest of Kyty is reached through `emulator.h` alone, and asks through five headers of plain functions, one a kind of caller:
 `record.h` (the translator), `marks.h` (the end marks), `present.h` (VideoOut and the presenter), `desk.h` (the menu), `start.h` (the start and the game's threads).
 `native_gpu/nativeUpscaler.cpp` fills the one and answers the others with the one `GameRun` there is; `nativeUpscalerOff.cpp` answers in a build without the
 upscaler. `native_gpu/nativeUpscaler.h` is all five under their former name.
@@ -166,6 +166,7 @@ Rules, checked by `picture_rules_tests` (what still breaks them is listed in `te
 Threads. RECORD translates or scans the game's commands; MARK reports the GPU's end marks; PRESENT shows pictures; each stage has one thread of its own.
 A start of the upscaler has another, on which its server also builds its network, for a trial frame; and while it runs a third looks every 250 ms whether the
 system has too little memory left for it.
+While the Home menu's options are on the screen another reads once a second what memory there is for them (`run/menuRoom`).
 RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs; what a frame generator needs of that is an errand of its stage's
 thread (`framegen/errands.h`), and until it is over the game's frames are shown alone. PRESENT has four exceptions, all for frame generation:
 

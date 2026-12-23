@@ -18,8 +18,8 @@ struct OutputFacts {
 	bool unused        = false; // "Upscale to" changes nothing in this start
 };
 int OutputNow(const Plan& run, const ImageSettings& s, const OutputFacts& facts);
-// "Memory ███████░░░ upscaler +450 MiB · 310 MiB left in this game's budget", with the change of the staged choice (`staged`, may be null).
-// "" for a title without a known budget.
+// "Memory ███████░░░ upscaler +450 MiB · 310 MiB left", with the change of the staged choice (`staged`, may be null).
+// "" when nobody knows what there is.
 std::string MemoryLine(const Plan& now, const Plan* staged);
 
 } // namespace Picture::Control
