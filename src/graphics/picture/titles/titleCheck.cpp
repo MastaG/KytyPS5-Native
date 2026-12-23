@@ -9,7 +9,7 @@
 namespace Picture::Titles {
 
 namespace {
-using NativeUpscaler::Profiles::TitleProfile;
+using Facts::TitleProfile;
 
 constexpr int kEntries = 16;
 
@@ -41,9 +41,9 @@ bool IsProfiledTitle(const TitleProfile& title) {
 		same   = same && value == check.value;
 		record = record == 0 ? value : record;
 	}
-	if (title.drs) {
+	if (title.render_sizes) {
 		std::array<Size, kEntries> table {};
-		if (!Gpu::Read(title.drs_table, table.data(), sizeof(table))) return Refused("resolution table unreadable");
+		if (!Gpu::Read(title.render_sizes->sizes, table.data(), sizeof(table))) return Refused("resolution table unreadable");
 		same = same && IsLevelTable(table);
 	}
 	LogJson("{\"event\":\"fingerprint\",\"ok\":%d,\"profile\":\"%s\",\"record\":\"0x%llx\",\"checks\":%zu}", same ? 1 : 0, title.title.c_str(),

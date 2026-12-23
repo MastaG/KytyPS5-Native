@@ -80,6 +80,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	const Answer answer(f);
 	if (f.upscaler == UpscalerKind::Game || !f.title_supported) return answer.AsAsked();
 	if (!f.input_proven) {
+		if (f.packets_refused) return answer.Nothing(f.old_profile ? kOldProfile : kPacketsUnknown); // (PSSR is all the game has there)
 		return f.input_unreadable ? answer.Instead("Kyty's upscalers can't read this game's picture")
 		                          : answer.Instead("it starts with the game's first 3D scene", Lasts::Starts);
 	}
@@ -122,9 +123,23 @@ std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::opt
 	return state.AsAsked() ? std::nullopt : std::optional<Shortfall>(state);
 }
 
+NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, const char* why) {
+	NotOffered         n;
+	const UpscalerKind upscaler = asked.hlx_by_mode ? UpscalerKind::Hlx : asked.automatic ? asked.automatic_upscaler : asked.upscaler.value_or(UpscalerKind::Game);
+	if (upscaler != UpscalerKind::Game) n.upscaler = {UpscalerName(upscaler), UpscalerName(UpscalerKind::Game), why};
+	if (const auto wanted = asked.framegen.value_or(FrameGenMode::Off); wanted != FrameGenMode::Off && framegen == FrameGenMode::Off) {
+		n.framegen = {FrameGenName(wanted), "Off", why};
+	}
+	n.status = std::string("Kyty's upscalers don't work here: ") + why + ".";
+	return n;
+}
+
 std::string StatusText(const StatusFacts& facts) {
 	std::string text;
 	const auto  add = [&text](const char* sentence) { text += (text.empty() ? "" : " ") + std::string(sentence); };
+	if (facts.old_profile) {
+		add("This game's upscaler profile is from an older Kyty, so parts of the upscaler are missing. Update all of Kyty's files together.");
+	}
 	if (facts.as_asked && facts.upscaler_ms > 0) {
 		char line[64];
 		std::snprintf(line, sizeof(line), "The upscaler takes %.1f ms a frame.", facts.upscaler_ms);

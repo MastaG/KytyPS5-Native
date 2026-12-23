@@ -8,7 +8,7 @@
 
 using namespace Picture;
 using namespace Picture::Titles;
-using NativeUpscaler::Profiles::TitleProfile;
+using Picture::Facts::TitleProfile;
 
 namespace {
 std::string g_line;
@@ -25,8 +25,7 @@ struct Fixture {
 		title.usable      = true;
 		title.title       = "a title";
 		title.fingerprint = {{reinterpret_cast<uint64_t>(&record), record, 8}, {reinterpret_cast<uint64_t>(&magic), magic, 4}};
-		title.drs         = true;
-		title.drs_table   = reinterpret_cast<uint64_t>(sizes);
+		title.render_sizes.emplace().sizes = reinterpret_cast<uint64_t>(sizes);
 		LogSetSink([](const char* line) { g_line = line; });
 	}
 	~Fixture() { LogSetSink(nullptr); }
@@ -65,9 +64,8 @@ PICTURE_TEST(TitleCheckTable) {
 	f.sizes[0].h--;
 	f.sizes[14].w += 8;
 	CHECK(!f.Ours() && f.Said("\"checks\":2"));
-	f.title.drs = false; // not mapped: not looked at
+	f.title.render_sizes.reset(); // not mapped: not looked at
 	CHECK(f.Ours());
-	f.title.drs       = true;
-	f.title.drs_table = 0x20000;
+	f.title.render_sizes.emplace().sizes = 0x20000;
 	CHECK(!f.Ours() && f.Said("resolution table unreadable"));
 }

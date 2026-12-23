@@ -13,13 +13,15 @@ bool Lists(const std::vector<uint64_t>& hashes, uint64_t hash) {
 } // namespace
 
 Pass CompositeOf(const TitleProfile& title, uint64_t hash) {
-	if (hash == 0 || title.taa_hl_hash == 0) return Pass::Other;
-	if (hash == title.taa_hl_hash || Lists(title.taa_hl_hashes, hash)) return Pass::Composite;
-	return Lists(title.taa_hl_hashes_hdr, hash) ? Pass::HdrComposite : Pass::Other;
+	const auto& passes = title.framegen.without_hud;
+	if (hash == 0 || !passes) return Pass::Other;
+	if (hash == passes->composite || Lists(passes->other_composites, hash)) return Pass::Composite;
+	return Lists(passes->hdr_composites, hash) ? Pass::HdrComposite : Pass::Other;
 }
 
 Pass HudBlendOf(const TitleProfile& title, uint64_t hash) {
-	return hash != 0 && Lists(title.taa_hl_hashes_hdr_ui, hash) ? Pass::HudBlend : Pass::Other;
+	const auto& passes = title.framegen.without_hud;
+	return hash != 0 && passes && Lists(passes->hdr_hud_passes, hash) ? Pass::HudBlend : Pass::Other;
 }
 
 Pass PassFinder::Of(const TitleProfile& title, uint64_t shader) {

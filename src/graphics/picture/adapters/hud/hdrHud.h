@@ -43,9 +43,9 @@ public:
 	// is made, on a thread of its own, and there is none yet.
 	bool SaveScene(const TitleProfile& title, uint64_t shader, const Target& target, Gpu::Words& out);
 	// Right after a SaveScene that said true, with the registers of the same draw. The colour target for the added draw; 0: do not add it.
-	uint64_t EmptyHud(const uint32_t* ud, uint32_t have, Gpu::Words& out);
+	uint64_t EmptyHud(const TitleProfile& title, const uint32_t* ud, uint32_t have, Gpu::Words& out);
 	// Before a draw of the last pass (Hudless::IsComposite).
-	bool ReplaceScene(const uint32_t* ud, uint32_t have, Gpu::Words& out);
+	bool ReplaceScene(const TitleProfile& title, const uint32_t* ud, uint32_t have, Gpu::Words& out);
 
 	[[nodiscard]] Gpu::LateBuffer::Phase CopyState() const { return buffer_.State(); }
 

@@ -28,8 +28,8 @@ Size SizeOf(const CapturedFrame& frame, Res which) {
 bool Readable(const CapturedFrame& frame, const TitleProfile& title) {
 	const Resource &depth = frame.res[kDepth], &motion = frame.res[kMotion];
 	if (!depth.present || !motion.present || !Gpu::Plain2D(depth.t) || !Gpu::Plain2D(motion.t)) return false;
-	if (title.taa_calibrate) return true;
-	return FormatOf(depth) == kR32f && (FormatOf(motion) == kRg16f || (title.taa_raster && FormatOf(motion) == kRgba16f));
+	if (title.calibration) return true;
+	return FormatOf(depth) == kR32f && (FormatOf(motion) == kRg16f || (title.TaaIsDraw() && FormatOf(motion) == kRgba16f));
 }
 
 // A plane of the guide buffer as the programs write it.
@@ -44,9 +44,12 @@ void Write(volatile uint32_t* to, const std::array<uint32_t, 4>& words) {
 
 uint32_t DepthFlags(const TitleProfile& title, std::optional<uint32_t> calibrated, std::optional<bool> packet_inverted) {
 	if (packet_inverted) return *packet_inverted ? kDepthInverted : 0; // (a packet names both planes: a finite range)
-	if (title.taa && title.taa_depth_linear) return kDepthInverted | kDepthInfinite; // what fg_guides.s turns it into
-	const uint32_t flags = calibrated.value_or(title.taa ? title.taa_hlx_flags : 0);
-	if (!calibrated && flags == 0) return kDepthInverted;
+	if (title.ViewDepth()) return kDepthInverted | kDepthInfinite; // what fg_guides.s turns it into
+	const uint32_t flags = calibrated.value_or(title.taa ? title.taa->creation_flags : 0);
+	if (!calibrated && flags == 0) {
+		const auto depth = title.framegen.depth.value_or(Facts::DepthConvention {});
+		return (depth.inverted ? kDepthInverted : 0) | (depth.infinite_far ? kDepthInfinite : 0);
+	}
 	return ((flags & kUpscaleInverted) != 0 ? kDepthInverted : 0) | ((flags & kUpscaleInfinite) != 0 ? kDepthInfinite : 0);
 }
 
@@ -71,7 +74,7 @@ FrameGen::GuideFrame NumbersOf(const CapturedFrame& frame, const TitleProfile& t
 	f.jitter[1]   = frame.n.jitter[1] * to_y / y;
 	f.mv_scale[0] = frame.n.motion_scale[0] * to_x / x;
 	f.mv_scale[1] = frame.n.motion_scale[1] * to_y / y;
-	if (title.taa_display_mirror_x && frame.stage != kLastPassStage) { // the planes are mirrored too (Emit)
+	if (title.framegen.mirrored && frame.stage != kLastPassStage) { // the planes are mirrored too (Emit)
 		f.mv_scale[0] = -f.mv_scale[0];
 		f.jitter[0]   = -f.jitter[0];
 	}
@@ -113,11 +116,11 @@ void GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, un
 	Write(table + 16, PlaneWords(images_, layout.PlaneAt(set, 0), kR32f));
 	Write(table + 20, PlaneWords(images_, layout.PlaneAt(set, 1), kRg16f));
 	// Mirrored where the game's last pass mirrors the picture: frame generation works on what the display shows.
-	const bool mirrored = needs.title.taa_display_mirror_x && frame.stage != kLastPassStage && frame.stage != kPssrStage;
+	const bool mirrored = needs.title.framegen.mirrored && frame.stage != kLastPassStage && frame.stage != kPssrStage;
 	table[24]           = full.w - 1u;
 	table[25]           = mirrored ? 1u : 0u;
 	table[26]           = needs.depth_inverted ? 1u : 0u;
-	table[27]           = needs.title.taa_depth_linear ? 1u : 0u;
+	table[27]           = needs.title.ViewDepth() ? 1u : 0u;
 	Gpu::Dispatch(out, page_, {.program = ProgramId::FgGuides, .table_va = page_.TableVa(SetId::Slot, entry), .w = reduced.w, .h = reduced.h,
 	                           .s4 = layout.pitch, .s5 = factor, .compute_ring = compute_ring});
 

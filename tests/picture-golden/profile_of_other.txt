@@ -1,0 +1,33 @@
+profile_of_other: an executable the profile is not for
+title PPSA26344 02.002.000
+  KYTY_UPSCALER_PROFILE=@profiles/PPSA26344-02.002.000-0c5377bb5fa7.json
+  KYTY_UPSCALER=fsr3
+  KYTY_FRAMEGEN=fsr3
+
+[the menu looks]
+  the menu's line: 
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
+  frames waiting:; in flight:; gates open for:
+
+[frame 1: the first frame]
+  drops job 0: no
+  drops job 1: no
+  drops job 2: no
+  drops job 3: no
+  inserts work at the last job: no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
+  frames waiting:; in flight:; gates open for:
+  log: {"event":"fingerprint","ok":0,"profile":"PPSA26344 02.002.000","record":"0x901e84c40","checks":2}
+
+[the menu looks]
+  the menu's line: Kyty's upscalers don't work here: its upscaler profile is for another version of the game.
+  upscaler: FSR 3.1.4 (Kyty), runs Game's own: its upscaler profile is for another version of the game
+  framegen: FSR 3.1.4 FG (2x), runs Off: its upscaler profile is for another version of the game
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
+  frames waiting:; in flight:; gates open for:

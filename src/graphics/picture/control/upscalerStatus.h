@@ -18,6 +18,8 @@ inline constexpr const char* kNotInTheFiles  = "it is not part of the upscaler f
 inline constexpr const char* kWaitsForMemory = "the game needs the memory. It starts by itself when there is enough";
 inline constexpr const char* kUnusable       = "it can't use the picture of this scene";
 inline constexpr const char* kNoMemoryNow    = "there is not enough memory for it right now";
+inline constexpr const char* kPacketsUnknown = "Kyty hasn't learned this game's PSSR picture yet";
+inline constexpr const char* kOldProfile     = "its upscaler profile is from an older Kyty";
 
 // Why frame generation stands still when the shown pictures have no frame it knows; empty: they have one. A `why` for a Shortfall that waits.
 std::string WhyNoGuides(NoGuides why);
@@ -51,6 +53,8 @@ struct UpscalerFacts {
 	Packets packets;
 	// Without PSSR
 	bool title_supported = false;
+	bool packets_refused = false; // the game sends packets all the same (Pro mode), and its profile does not say that they are known
+	bool old_profile     = false; // TitleProfile::outdated
 	bool input_proven    = false; // adapters/liveCheck.h
 	bool input_unreadable = false;
 	bool hdr_refused     = false; // the upscalers take only the SDR picture of this game, and it shows HDR
@@ -79,12 +83,24 @@ private:
 // that while it starts: the menu sets its row to it.
 std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::optional<Shortfall>& refused, const UpscalerFacts& facts);
 
+// A title without a profile (facts/titleProfile.h) has none of the upscaler's rows, so nothing there can say what is missing. These do.
+inline constexpr const char* kNoProfile      = "there is no upscaler profile for this version of the game";
+inline constexpr const char* kProfileUnusable = "Kyty can't use its upscaler profile";
+inline constexpr const char* kProfileOfOther = "its upscaler profile is for another version of the game";
+struct NotOffered {
+	std::optional<Shortfall> upscaler, framegen; // what the start asked for all the same
+	std::string              status;             // the menu's line
+};
+// `why`: one of the three. `framegen`: what runs; MAKO FG's own program needs no profile.
+NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, const char* why);
+
 // The menu's lines under the settings: what no row says.
 struct StatusFacts {
 	bool   as_asked       = false; // a Kyty upscaler runs
 	double upscaler_ms    = 0;     // a frame
 	bool   size_no_effect = false; // a render size is chosen, and the game's output is not the one it is for
 	bool   slower_shaders = false; // HLX FSR 4 leaves its fast version out (upscale/helperProcess.h, TierNote)
+	bool   old_profile    = false; // TitleProfile::outdated
 };
 std::string StatusText(const StatusFacts& facts);
 

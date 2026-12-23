@@ -66,18 +66,22 @@ bool Taken(const CapturedFrame& frame, const TitleProfile& title, unsigned table
 PICTURE_TEST(DepthFlagsBySource) {
 	TitleProfile title;
 	CHECK(DepthFlags(title, {}, {}) == kDepthInverted);
-	title.taa_hlx_flags = 0x10;
-	CHECK(DepthFlags(title, {}, {}) == kDepthInverted); // the flags of a profile that is not a TAA's mean nothing
-	title.taa = true;
-	CHECK(DepthFlags(title, {}, {}) == kDepthInfinite);
-	title.taa_hlx_flags = 0x18 | 0x41;
+	title.framegen.depth = {.inverted = false, .infinite_far = true};
+	CHECK(DepthFlags(title, {}, {}) == kDepthInfinite && DepthFlags(title, 0u, {}) == 0 && DepthFlags(title, {}, true) == kDepthInverted);
+	title.framegen.depth->inverted = true;
 	CHECK(DepthFlags(title, {}, {}) == (kDepthInverted | kDepthInfinite));
-	title.taa_hlx_flags = 0x41;
+	title.framegen.depth.reset();
+	auto& taa          = title.taa.emplace();
+	taa.creation_flags = 0x10;
+	CHECK(DepthFlags(title, {}, {}) == kDepthInfinite);
+	taa.creation_flags = 0x18 | 0x41;
+	CHECK(DepthFlags(title, {}, {}) == (kDepthInverted | kDepthInfinite));
+	taa.creation_flags = 0x41;
 	CHECK(DepthFlags(title, {}, {}) == 0);
-	title.taa_hlx_flags = 0;
+	taa.creation_flags = 0;
 	CHECK(DepthFlags(title, {}, {}) == kDepthInverted);
 	CHECK(DepthFlags(title, 0u, {}) == 0 && DepthFlags(title, 0x8u, {}) == kDepthInverted); // measured: also when it says "none"
-	title.taa_depth_linear = true;
+	taa.view_depth = true;
 	CHECK(DepthFlags(title, 0u, {}) == (kDepthInverted | kDepthInfinite)); // the copy converts it, whatever it was
 	CHECK(DepthFlags(title, 0x18u, false) == 0 && DepthFlags(title, 0u, true) == kDepthInverted);
 }
@@ -96,8 +100,8 @@ PICTURE_TEST(GuideNumbersAreForTheReducedSize) {
 PICTURE_TEST(GuideNumbersMirrored) {
 	GuideWorld   world;
 	TitleProfile title;
-	title.taa_display_mirror_x = true;
-	auto       frame           = Frame();
+	title.framegen.mirrored = true;
+	auto       frame        = Frame();
 	const auto f               = NumbersOf(frame, title, world.images.Layout(), 0, 2);
 	CHECK(f.jitter[0] == 0.25f && f.jitter[1] == 0.125f && f.mv_scale[0] == -1280.0f && f.mv_scale[1] == -720.0f);
 	frame.stage = kLastPassStage; // upscaled before the pass that mirrors: the scene's own orientation
@@ -149,7 +153,7 @@ PICTURE_TEST(GuideCopyOfATitle) {
 	GuideWorld   world;
 	GuideCopy    copy(world.page, world.images);
 	TitleProfile title;
-	title.taa_display_mirror_x = title.taa_depth_linear = true;
+	title.framegen.mirrored = title.taa.emplace().view_depth = true;
 	auto       frame = Frame();
 	const auto ends  = [&](uint32_t mirrored, uint32_t inverted, uint32_t linear) {
 		Copy(world, copy, frame, {.title = title, .lines = 720, .depth_inverted = inverted != 0});
@@ -165,8 +169,8 @@ PICTURE_TEST(GuideCopyOfATitle) {
 
 PICTURE_TEST(GuideCopyTakesOnlyWhatItKnows) {
 	TitleProfile title, raster, calibrated;
-	raster.taa_raster        = true;
-	calibrated.taa_calibrate = true;
+	raster.taa.emplace().readers = {1};
+	calibrated.calibration.emplace();
 	CHECK(Taken(Frame(), title) && Taken(Frame(), raster) && Taken(Frame(), calibrated));
 	auto wide_motion                 = Frame();
 	wide_motion.res[kMotion].t       = Motion(kRgba16f);
@@ -224,7 +228,7 @@ PICTURE_TEST(LuminanceForACalibration) {
 	GuideWorld   world;
 	GuideCopy    copy(world.page, world.images);
 	TitleProfile title;
-	title.taa_calibrate = true;
+	title.calibration.emplace();
 	const GuideCopy::Needs needs {.title = title, .lines = 720, .luminance = true};
 	const auto             frame  = Frame();
 	const auto             c      = Copy(world, copy, frame, needs);
@@ -261,7 +265,7 @@ PICTURE_TEST(LuminanceReadBack) {
 	GuideWorld   world;
 	GuideCopy    copy(world.page, world.images);
 	TitleProfile title;
-	title.taa_calibrate = true;
+	title.calibration.emplace();
 	const auto frame    = Frame();
 	CHECK(!copy.Sample(0)); // nothing copied yet
 	const auto c = Copy(world, copy, frame, {.title = title, .lines = 720, .luminance = true});

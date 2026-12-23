@@ -54,10 +54,10 @@ PICTURE_TEST(RenderSizeRefusedIsToldLate) {
 PICTURE_TEST(LastPassShadersKnown) {
 	const Shaders shaders({{0x1000, 11}, {0x2000, 22}, {0x3000, 33}});
 	TitleProfile  p;
-	p.taa_composite_hash = 11;
+	p.last_pass.emplace().sdr.shader = 11;
 	LastPassShaders sdr_only;
 	CHECK(sdr_only.Of(0x1000, p) == LastPass::Sdr && sdr_only.Of(0x2000, p) == LastPass::None);
-	p.taa_composite_hash_hdr = 22;
+	p.last_pass->hdr.emplace().shader = 22;
 	LastPassShaders both;
 	CHECK(both.Of(0x2000, p) == LastPass::Hdr && both.Of(0x3000, p) == LastPass::None);
 	const int asked = Shaders::Asked();
@@ -69,6 +69,8 @@ PICTURE_TEST(LastPassShadersKnown) {
 	const Shaders   lost({{0x4000, 0}}); // hashed as 0 for good, which is what a profile without that pass has, too
 	LastPassShaders none;
 	CHECK(none.Of(0x4000, {}) == LastPass::None);
+	const Shaders some({{0x5000, 11}});
+	CHECK(none.Of(0x5000, {}) == LastPass::None);
 }
 
 namespace {
@@ -81,21 +83,17 @@ struct Draw {
 	Gpu::Texture scene = Image(2560, 1440, 50, 0x7000000);
 
 	explicit Draw(bool with_table) {
-		p.taa_composite_table = with_table;
+		auto& pass            = p.last_pass.emplace();
 		const auto put        = [](uint32_t* at, const void* v) { std::memcpy(at, &v, 8); };
 		Dimensions(2560, 1440);
 		for (unsigned i = 2; i < 64; i++) constants[i] = 0x1000 + i;
 		if (with_table) {
-			p.taa_composite_ud           = 2;
-			p.taa_composite_table_bytes  = 64;
-			p.taa_composite_consts_bytes = 256;
-			p.taa_composite_scene_off    = 0;
-			p.taa_composite_consts_ptr   = 48;
-			p.taa_composite_scene        = {2, {0}};
+			pass.table = {.user_data = 2, .bytes = 64, .scene = 0, .constants = 48, .constants_bytes = 256};
+			pass.scene = {2, {0}};
 			put(table + 12, constants);
 			put(ud + 2, table);
 		} else {
-			p.taa_composite_scene = {0, {0, 64}};
+			pass.scene = {0, {0, 64}};
 			put(root, constants);
 			root[2] = 0x55;
 			root[3] = 0x66;
@@ -107,7 +105,7 @@ struct Draw {
 		std::memcpy(constants, &w, 4);
 		std::memcpy(constants + 1, &h, 4);
 	}
-	void Scene(const Gpu::Texture& t) { std::memcpy(p.taa_composite_table ? table : constants + 16, t.fields, 32); }
+	void Scene(const Gpu::Texture& t) { std::memcpy(p.LastPassHasTable() ? table : constants + 16, t.fields, 32); }
 	std::optional<DrawInputs> Read(LastPassReader& r, bool needed = false, double now = 1) const { return r.Read(ud, 0xffff, p, expected, needed, now); }
 };
 } // namespace

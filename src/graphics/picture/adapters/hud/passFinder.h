@@ -7,7 +7,7 @@
 #include "graphics/picture/facts/titleProfile.h"
 
 namespace Picture::Adapters::Hud {
-using NativeUpscaler::Profiles::TitleProfile;
+using Facts::TitleProfile;
 
 enum class Pass : uint8_t {
 	Other,

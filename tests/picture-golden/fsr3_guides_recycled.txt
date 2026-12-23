@@ -1,5 +1,6 @@
 fsr3_guides_recycled: more frames than guide sets
 title PPSA26344 02.002.000
+  KYTY_UPSCALER_PROFILE=@profiles/PPSA26344-02.002.000-0c5377bb5fa7.json
   KYTY_FRAMEGEN=fsr3
 
 [frame 60: the check has passed]

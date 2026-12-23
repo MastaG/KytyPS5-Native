@@ -3,6 +3,7 @@
 #if defined(__linux__)
 #include <array>
 #include <cstring>
+#include <span>
 #include <utility>
 
 #include "graphics/picture/gpu/guestRead.h"
@@ -17,19 +18,18 @@ using Gpu::SizeOf;
 constexpr uint64_t kAlign = 0x10000; // a 64 KiB block
 constexpr uint32_t kSide  = 32; // the empty HUD: kSide x kSide pixels of 8 bytes
 
-// Both passes read their descriptors from a table whose address is in registers 0 and 1. What they read of it, in bytes:
-constexpr uint32_t kTableBytes = 0x60;
-constexpr uint32_t kHudAt      = 0x20; // the HUD pass: a T#, here the HUD's, then two pointers
-constexpr uint32_t kStep       = 0x10; // the last pass: a V#, two T#s, two pointers. The scene's T# is looked for at every multiple of this.
-using TableWords               = std::array<uint32_t, kTableBytes / 4>;
-static_assert(kTableBytes <= Gpu::Get(SetId::HdrReplay).stride && kTableBytes <= Gpu::Get(SetId::HdrBlend).stride);
+// Both passes read their descriptors from a table whose address is in registers 0 and 1 (Facts::HdrHudTable). Where the HUD's T# is in the table
+// of its pass the profile says; the scene's T# is looked for in the last pass's, at every multiple of the size of a V#.
+constexpr uint32_t kStep = 0x10;
+using TableWords         = std::array<uint32_t, Facts::HdrHudTable::kMostBytes / 4>;
+static_assert(sizeof(TableWords) <= Gpu::Get(SetId::HdrReplay).stride && sizeof(TableWords) <= Gpu::Get(SetId::HdrBlend).stride);
 static_assert(Gpu::Get(SetId::HdrEmptyUi).stride == kSide * kSide * 8);
 
 // The table a pass is given: its address, 0 when it cannot be read now.
-uint64_t ReadTable(const uint32_t* ud, uint32_t have, TableWords& words) {
+uint64_t ReadTable(const uint32_t* ud, uint32_t have, uint32_t bytes, TableWords& words) {
 	static const Gpu::Path kTable {.ud = 0, .offs = {0}};
 	uint64_t               at = 0;
-	return Gpu::ReadPath(ud, have, kTable, words.data(), sizeof(words), &at) ? at : 0;
+	return Gpu::ReadPath(ud, have, kTable, words.data(), bytes, &at) ? at : 0;
 }
 Gpu::Texture TextureAt(const TableWords& words, uint32_t at) {
 	Gpu::Texture t {};
@@ -37,7 +37,7 @@ Gpu::Texture TextureAt(const TableWords& words, uint32_t at) {
 	return t;
 }
 // Gives the pass a copy of its table instead, with another T# at `at`.
-void GiveTable(const Gpu::ControlPage& page, SetId set, uint32_t turn, const TableWords& words, uint32_t at, const Gpu::Texture& image, Gpu::Words& out) {
+void GiveTable(const Gpu::ControlPage& page, SetId set, uint32_t turn, std::span<const uint32_t> words, uint32_t at, const Gpu::Texture& image, Gpu::Words& out) {
 	const uint32_t           entry = turn % Gpu::Get(set).count;
 	volatile uint32_t* const table = page.Table(set, entry);
 	for (size_t i = 0; i < words.size(); i++) table[i] = words[i];
@@ -122,16 +122,17 @@ bool HdrHud::SaveScene(const TitleProfile& title, uint64_t shader, const Target&
 	return true;
 }
 
-uint64_t HdrHud::EmptyHud(const uint32_t* ud, uint32_t have, Gpu::Words& out) {
+uint64_t HdrHud::EmptyHud(const TitleProfile& title, const uint32_t* ud, uint32_t have, Gpu::Words& out) {
+	const auto     layout = title.framegen.without_hud->hdr_table;
 	const uint64_t frame = images_.sets.Newest();
 	TableWords     words {};
-	const uint64_t table = frame != 0 ? ReadTable(ud, have, words) : 0;
+	const uint64_t table = frame != 0 ? ReadTable(ud, have, layout.bytes, words) : 0;
 	if (table == 0) return 0;
 	std::lock_guard lock(mutex_);
 	if (saved_.frame != frame) return 0;
-	const Gpu::Texture hud = TextureAt(words, kHudAt);
+	const Gpu::Texture hud = TextureAt(words, layout.hud);
 	if (hud.IsNull()) {
-		if (no_hud_()) LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"UI blend has no UI texture at +0x20\"}");
+		if (no_hud_()) LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"UI blend has no UI texture at +0x%x\"}", layout.hud);
 		return 0;
 	}
 	if (!std::exchange(empty_written_, true)) {
@@ -140,7 +141,7 @@ uint64_t HdrHud::EmptyHud(const uint32_t* ud, uint32_t have, Gpu::Words& out) {
 	}
 	// Colour 0, alpha 0: nothing is blended. The game's sampler, noise image and constants stay, and so does its dither.
 	const auto empty = Gpu::LinearTexture(page_.TableVa(SetId::HdrEmptyUi, 0), kSide, kSide, kRgba16f);
-	GiveTable(page_, SetId::HdrBlend, empties_++, words, kHudAt, empty, out);
+	GiveTable(page_, SetId::HdrBlend, empties_++, std::span(words).first(layout.bytes / 4), layout.hud, empty, out);
 	const uint64_t target = OntoCopy(saved_.from, CopyVa()).Base40();
 	if (emptied_()) {
 		LogJson("{\"event\":\"hdr_ui_blend_replay\",\"boundary\":%llu,\"table\":\"0x%llx\",\"ui_format\":%u,\"target\":\"0x%llx\"}",
@@ -150,10 +151,11 @@ uint64_t HdrHud::EmptyHud(const uint32_t* ud, uint32_t have, Gpu::Words& out) {
 	return target;
 }
 
-bool HdrHud::ReplaceScene(const uint32_t* ud, uint32_t have, Gpu::Words& out) {
+bool HdrHud::ReplaceScene(const TitleProfile& title, const uint32_t* ud, uint32_t have, Gpu::Words& out) {
+	const uint32_t bytes = title.framegen.without_hud->hdr_table.bytes;
 	const uint64_t frame = images_.sets.Newest();
 	TableWords     words {};
-	const uint64_t table = frame != 0 && !images_.pictures.Has(frame) ? ReadTable(ud, have, words) : 0;
+	const uint64_t table = frame != 0 && !images_.pictures.Has(frame) ? ReadTable(ud, have, bytes, words) : 0;
 	if (table == 0) return false;
 	std::lock_guard lock(mutex_);
 	if (hud_target_.frame != frame) return false;
@@ -161,8 +163,8 @@ bool HdrHud::ReplaceScene(const uint32_t* ud, uint32_t have, Gpu::Words& out) {
 		return t.Base40() == hud_target_.base && Gpu::Plain2D(t) && t.LastLevel() == 0 && SizeOf(t) == hud_target_.size;
 	};
 	uint32_t at = 0;
-	while (at + sizeof(Gpu::Texture::fields) <= kTableBytes && !is_scene(TextureAt(words, at))) at += kStep;
-	if (at + sizeof(Gpu::Texture::fields) > kTableBytes) {
+	while (at + sizeof(Gpu::Texture::fields) <= bytes && !is_scene(TextureAt(words, at))) at += kStep;
+	if (at + sizeof(Gpu::Texture::fields) > bytes) {
 		if (not_read_()) {
 			LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"no plain 2D T# in the composite's table reads the UI blend's target\","
 			        "\"target\":\"0x%llx\",\"table\":\"0x%llx\"}",
@@ -179,7 +181,7 @@ bool HdrHud::ReplaceScene(const uint32_t* ud, uint32_t have, Gpu::Words& out) {
 		}
 	}
 	if (saved_.frame != frame || !Same(saved_.from, scene)) return false;
-	GiveTable(page_, SetId::HdrReplay, replaces_++, words, at, OntoCopy(scene, CopyVa()), out);
+	GiveTable(page_, SetId::HdrReplay, replaces_++, std::span(words).first(bytes / 4), at, OntoCopy(scene, CopyVa()), out);
 	if (replaced_()) {
 		LogJson("{\"event\":\"hdr_ui_replay\",\"boundary\":%llu,\"table\":\"0x%llx\",\"offset\":%u}", static_cast<unsigned long long>(frame),
 		        static_cast<unsigned long long>(table), at);

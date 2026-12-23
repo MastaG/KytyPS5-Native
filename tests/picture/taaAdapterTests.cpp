@@ -22,6 +22,7 @@ using namespace PictureTests;
 using Calibration::Calibrator;
 using Calibration::Findings;
 using Calibration::Units;
+using Facts::TitleProfile;
 using Role = Adapter::Role;
 
 namespace {
@@ -58,27 +59,27 @@ struct Memory {
 	}
 };
 
-Facts PathFacts() { // a studied TAA: jitter in UV, its size and its exposure named
-	Facts f;
-	f.taa           = true;
-	f.taa_hash      = kTaaHash;
-	f.taa_color     = {2, {0}};
-	f.taa_depth     = {2, {32}};
-	f.taa_motion    = {2, {64}};
-	f.taa_output    = {2, {96}};
-	f.taa_jitter    = {2, {256, 0}};
-	f.taa_scale     = {2, {264}};
-	f.taa_scale_off = 4;
-	f.taa_near      = 0.5f;
-	f.taa_far       = 500.0f;
+TitleProfile PathFacts() { // a studied TAA: jitter in UV, its size and its exposure named
+	TitleProfile f;
+	auto&        taa            = f.taa.emplace();
+	taa.shader                  = kTaaHash;
+	taa.images.color            = {2, {0}};
+	taa.images.depth            = {2, {32}};
+	taa.images.motion           = {2, {64}};
+	taa.images.output           = {2, {96}};
+	taa.numbers.jitter          = {2, {256, 0}};
+	taa.numbers.output_scale    = {2, {264}};
+	taa.numbers.output_scale_at = 4;
+	f.camera.near_plane         = 0.5f;
+	f.camera.far_plane          = 500.0f;
 	return f;
 }
-Facts MeasuredFacts() { // one that was measured, whose tables are read at one go
-	Facts f               = PathFacts();
-	f.taa_jitter          = {};
-	f.taa_scale           = {};
-	f.taa_calibrate       = true;
-	f.taa_composite_table = true;
+TitleProfile MeasuredFacts() { // one that was measured, whose tables are read at one go
+	TitleProfile f              = PathFacts();
+	f.taa->numbers.jitter       = {};
+	f.taa->numbers.output_scale = {};
+	f.calibration.emplace();
+	f.last_pass.emplace().table.emplace();
 	return f;
 }
 Findings InMatrix() { // the jitter in a projection matrix, in clip space, measured in the picture at 1920 x 1080
@@ -91,18 +92,18 @@ Findings InMatrix() { // the jitter in a projection matrix, in clip space, measu
 	f.motion    = {1, 1, Units::Pixels};
 	return f;
 }
-const TemporalInputs kExact {.mask = {2, {128}}, .color_format = kRgba16f, .depth_format = kR32f, .motion_format = kRg16f, .output_format = kRgba16f};
+const ExactInputs kExact {.mask = {2, {128}}, .color_format = kRgba16f, .depth_format = kR32f, .motion_format = kRg16f, .output_format = kRgba16f};
 
 struct World { // an adapter with its facts and its calibrator
-	Facts                     facts;
+	TitleProfile              facts;
 	Memory                    memory;
 	std::deque<Calibrator>    calibrator;
 	std::optional<Adapter>    taa;
 	uint64_t                  shader = FakeShader(1, kTaaHash);
 
-	explicit World(Facts f, const Findings* found = nullptr): facts(std::move(f)) {
+	explicit World(TitleProfile f, const Findings* found = nullptr): facts(std::move(f)) {
 		Calibrator::Options o;
-		o.wanted = facts.taa_calibrate;
+		o.wanted = facts.calibration.has_value();
 		if (found != nullptr) {
 			o.file = {.path = "/tmp/picture-taa-" + std::to_string(getpid()) + ".json", .sha256 = "", .shader = kTaaHash};
 			Save(o.file, *found);
@@ -119,13 +120,13 @@ struct World { // an adapter with its facts and its calibrator
 		const UserData ud = memory.Registers();
 		return taa->Recognise({.packet = 0x77, .shader = shader, .ud = ud.registers.data(), .have = ud.have, .compute_ring = ring}).run;
 	}
-	Adapter::Captured Frame(const TemporalInputs* exact = nullptr, uint32_t flags = 0) {
+	Adapter::Captured Frame(const ExactInputs* exact = nullptr, uint32_t flags = 0) {
 		const auto run = Recognise();
 		CHECK(run);
 		return taa->Capture(*run, {.exact = exact, .creation_flags = flags});
 	}
 	// Whatever comes next cannot be read: the table lies where nothing is mapped.
-	Adapter::Captured Unread(const TemporalInputs* exact = nullptr) {
+	Adapter::Captured Unread(const ExactInputs* exact = nullptr) {
 		const uint32_t r[32] = {0, 0, 0x1000, 0x3000};
 		const auto     run   = taa->Recognise({.packet = 0x77, .shader = shader, .ud = r, .have = 0xc}).run;
 		CHECK(run);
@@ -139,17 +140,16 @@ bool Near(float a, float b) {
 
 // ---- Which pass ----
 PICTURE_TEST(TaaRoles) {
-	Facts f                 = PathFacts();
-	f.taa_upsampling_hashes = {0x7ab};
-	f.taa_out_consumer_hash = kConverterHash;
-	f.taa_consumer_hash     = kReaderHash; // (not used: the TAA is no draw)
+	TitleProfile f           = PathFacts();
+	f.taa->upscaling_shaders = {0x7ab};
+	f.taa->converter.emplace().shader = kConverterHash;
 	World w(f);
 	CHECK(w.taa->RoleOf(FakeShader(1, kTaaHash)) == Role::Taa && w.taa->RoleOf(FakeShader(2, 0x7ab)) == Role::Taa);
 	CHECK(w.taa->RoleOf(FakeShader(3, kConverterHash)) == Role::Converter && w.taa->RoleOf(FakeShader(4, kReaderHash)) == Role::Other);
 	CHECK(w.taa->RoleOf(0) == Role::Other && w.taa->RoleOf(FakeShader(5, 0)) == Role::Other && w.taa->RoleOf(UnreadableShader(6)) == Role::Other);
-	f.taa_raster          = true;
-	f.taa_consumer_hashes = {0x4eae};
+	f.taa->readers = {kReaderHash, 0x4eae};
 	World draw(f);
+	CHECK(draw.taa->RoleOf(FakeShader(3, kConverterHash)) == Role::Other); // (what a draw writes is taken at its reader)
 	CHECK(draw.taa->RoleOf(FakeShader(7, kReaderHash)) == Role::Reader && draw.taa->RoleOf(FakeShader(8, 0x4eae)) == Role::Reader);
 }
 
@@ -165,13 +165,13 @@ namespace {
 std::vector<uint64_t> g_began;
 }
 PICTURE_TEST(TaaTellsThatItBegins) { // before anything is read, so whatever comes of the frame
-	Facts                   f = PathFacts();
-	f.taa_out_consumer_hash   = kConverterHash;
-	Calibrator              calibrator(Calibrator::Options {});
-	Adapter::Options        options;
+	TitleProfile f = PathFacts();
+	f.taa->converter.emplace().shader = kConverterHash;
+	Calibrator       calibrator(Calibrator::Options {});
+	Adapter::Options options;
 	options.began = [](uint64_t packet) { g_began.push_back(packet); };
-	Adapter                 taa(f, options, calibrator);
-	const uint64_t          shader = FakeShader(1, kTaaHash);
+	Adapter        taa(f, options, calibrator);
+	const uint64_t shader = FakeShader(1, kTaaHash);
 	g_began.clear();
 	(void)taa.Recognise({.packet = 5, .shader = shader});
 	(void)taa.Recognise({.packet = 6, .shader = FakeShader(2, kConverterHash)});
@@ -179,7 +179,7 @@ PICTURE_TEST(TaaTellsThatItBegins) { // before anything is read, so whatever com
 	taa.Indirect(shader, false);
 	taa.Indirect(FakeShader(3, 0x123), false);
 	CHECK((g_began == std::vector<uint64_t> {5, 0}));
-	f.taa_raster = true; // a draw: the translator sees it itself
+	f.taa->readers = {kReaderHash}; // a draw: the translator sees it itself
 	Adapter draw(f, options, calibrator);
 	draw.Indirect(shader, false);
 	(void)draw.Recognise({.packet = 8, .shader = shader});
@@ -206,9 +206,9 @@ PICTURE_TEST(TaaFrameByPaths) {
 }
 
 PICTURE_TEST(TaaSizesOfTheConstants) {
-	Facts f           = PathFacts();
-	f.taa_render_size = {2, {256, 16}};
-	f.taa_output_size = {2, {256, 24}};
+	TitleProfile f             = PathFacts();
+	f.taa->numbers.render_size = {2, {256, 16}};
+	f.taa->numbers.output_size = {2, {256, 24}};
 	const auto size   = [](World& w) { return w.Frame().frame->n.render; };
 	World      w(f);
 	CHECK(size(w) == kRender); // 0 x 0 is none
@@ -221,7 +221,7 @@ PICTURE_TEST(TaaSizesOfTheConstants) {
 	CHECK(size(w) == kRender);
 	w.memory.Constant(16, NAN, 1080.0f);
 	CHECK(size(w) == kRender);
-	f.taa_sizes_integer = true;
+	f.taa->numbers.whole_sizes = true;
 	World whole(f);
 	whole.memory.Constant(16, 1280u, 720u);
 	CHECK((size(whole) == Size {1280, 720}));
@@ -238,25 +238,24 @@ PICTURE_TEST(TaaFrameRefused) {
 	CHECK(!wild.frame && wild.bad_jitter && wild.refused == "the jitter read is 2560, 0 pixels, more than 2" && !w.taa->JitterRefused());
 	w.memory.Constant(0, 0.0f, 0.0f);
 
-	w.facts.taa_format[1] = 13;
+	w.facts.taa->images.formats[1] = 13;
 	const auto format     = w.Frame();
 	CHECK(!format.frame && !format.bad_jitter && format.refused == "TAA r_input_depth format 22, profile says 13");
-	w.facts.taa_format[1] = 22;
+	w.facts.taa->images.formats[1] = 22;
 	CHECK(w.Frame().frame);
 
 	const auto unread = w.Unread();
 	CHECK(!unread.frame && unread.refused.empty());
 
-	w.facts.taa_mv_reconstruct = true;
-	w.facts.taa_mv_view        = {4, {0}};
+	w.facts.taa->rebuilt_motion.emplace().view = {4, {0}};
 	CHECK(w.Frame().refused == "TAA motion reconstruction: the view constant buffer could not be read");
-	w.facts.taa_mv_view = {2, {264}};
+	w.facts.taa->rebuilt_motion->view = {2, {264}};
 	CHECK(w.Frame().frame->mv_view[0] == w.memory.table[66]);
 }
 
 PICTURE_TEST(TaaKeepFlagOfTheGame) {
-	Facts f         = PathFacts();
-	f.taa_keep_flag = {2, {256, 40}};
+	TitleProfile f    = PathFacts();
+	f.taa->keep_flag = {2, {256, 40}};
 	World w(f);
 	CHECK(!w.Frame().frame->keep_taa);
 	w.memory.Constant(40, 1u, 0u);
@@ -265,9 +264,8 @@ PICTURE_TEST(TaaKeepFlagOfTheGame) {
 
 // ---- What follows the TAA ----
 PICTURE_TEST(TaaConverter) {
-	Facts f                   = PathFacts();
-	f.taa_out_consumer_hash   = kConverterHash;
-	f.taa_out_consumer_output = {2, {96}};
+	TitleProfile f   = PathFacts();
+	f.taa->converter = {.shader = kConverterHash, .output = {2, {96}}};
 	World          w(f);
 	const uint64_t converter = FakeShader(2, kConverterHash);
 	const auto     ud        = w.memory.Registers();
@@ -285,12 +283,12 @@ PICTURE_TEST(TaaConverter) {
 
 // While the lock on guest memory is taken every look at a shader's code is 1.5 ms of the translating thread.
 PICTURE_TEST(TaaLooksOnceAtCodeItCannotRead) {
-	Facts plain                     = PathFacts();
-	Facts converted                 = plain;
-	converted.taa_out_consumer_hash = kConverterHash;
-	Facts draw                      = converted;
-	draw.taa_raster                 = true;
-	const auto looks                = [](const Facts& facts, bool compute_ring) {
+	const TitleProfile plain     = PathFacts();
+	TitleProfile       converted = plain;
+	converted.taa->converter.emplace().shader = kConverterHash;
+	TitleProfile draw  = converted;
+	draw.taa->readers  = {kReaderHash};
+	const auto   looks = [](const TitleProfile& facts, bool compute_ring) {
 		World w(facts);
 		w.shader = UnreadableShader(6);
 		const TakenLock           lock;
@@ -300,14 +298,14 @@ PICTURE_TEST(TaaLooksOnceAtCodeItCannotRead) {
 		CHECK(!w.Recognise(compute_ring) && lock.Attempts() == 2 * first); // not known: the next pass looks again
 		return first;
 	};
-	for (const Facts* facts: {&plain, &converted}) CHECK(looks(*facts, false) == 1 && looks(*facts, true) == 1);
+	CHECK(looks(plain, false) == 1 && looks(plain, true) == 1 && looks(converted, false) == 1 && looks(converted, true) == 1);
 	CHECK(looks(draw, false) == 1 && looks(draw, true) == 0); // no draw is read on the compute ring
 }
 
 PICTURE_TEST(TaaOfTwoOutputs) {
-	Facts f         = PathFacts();
-	f.taa_outputs   = {{2, {96}}, {2, {160}}};
-	f.taa_history   = {{2, {192}}};
+	TitleProfile f        = PathFacts();
+	f.taa->images.outputs = {{2, {96}}, {2, {160}}};
+	f.taa->images.history = {{2, {192}}};
 	World w(f);
 	Memory::Put(w.memory.table, 160, Image(kOutputSize.w, kOutputSize.h, kRgba16f, 0x8000000));
 	Memory::Put(w.memory.table, 192, Image(kOutputSize.w, kOutputSize.h, kRgba16f, 0x4000000)); // the first is read back
@@ -316,9 +314,8 @@ PICTURE_TEST(TaaOfTwoOutputs) {
 }
 
 PICTURE_TEST(TaaThatIsADraw) {
-	Facts f             = PathFacts();
-	f.taa_raster        = true;
-	f.taa_consumer_hash = kReaderHash;
+	TitleProfile f  = PathFacts();
+	f.taa->readers  = {kReaderHash};
 	World          w(f);
 	const uint64_t reader = FakeShader(2, kReaderHash);
 	Gpu::Texture   result = Image(kOutputSize.w, kOutputSize.h, kRgba16f, 0x6000000);
@@ -336,9 +333,9 @@ PICTURE_TEST(TaaThatIsADraw) {
 }
 
 PICTURE_TEST(TaaWithAnotherPassesDepth) {
-	Facts f            = PathFacts();
-	f.taa_depth        = {};
-	f.taa_depth_target = true;
+	TitleProfile f                  = PathFacts();
+	f.taa->images.depth             = {};
+	f.taa->images.depth_from_target = true;
 	World w(f);
 	CHECK(!w.Frame().frame);
 	const Gpu::Texture depth = Image(kRender.w, kRender.h, kR32f, 0xa000000);
@@ -441,34 +438,34 @@ PICTURE_TEST(TaaUnreadFrames) {
 }
 
 PICTURE_TEST(TaaReadsAhead) {
-	const Facts    f     = MeasuredFacts();
+	const auto     f     = MeasuredFacts();
 	const Findings found = InMatrix();
 	Memory         plain;
 	const UserData plain_ud = plain.Registers();
 	Gpu::Prefetch  images;
-	ReadAhead(&images, plain_ud, f, f.taa_output, nullptr, false);
+	ReadAhead(&images, plain_ud, f.taa->images, f.taa->images.output, nullptr, false);
 	std::memset(plain.table, 0, sizeof(plain.table));
 	Gpu::Texture t;
-	CHECK(plain_ud.Read(f.taa_output, t.fields, 32) && t.Base40() == 0x4000000 && !ReadJitter(found, plain_ud));
+	CHECK(plain_ud.Read(f.taa->images.output, t.fields, 32) && t.Base40() == 0x4000000 && !ReadJitter(found, plain_ud));
 }
 
 PICTURE_TEST(TaaReadsAheadTheJitter) {
-	const Facts f     = MeasuredFacts();
+	const auto  f     = MeasuredFacts();
 	Memory      m;
 	const auto  found = InMatrix();
 	PutMatrix(m, 0.5f, 0.25f);
 	const UserData ud = m.Registers();
 	Gpu::Prefetch  ahead;
-	ReadAhead(&ahead, ud, f, f.taa_output, &found, true);
+	ReadAhead(&ahead, ud, f.taa->images, f.taa->images.output, &found, true);
 	std::memset(m.table, 0, sizeof(m.table)); // what is read now comes from the blocks
 	std::memset(m.constants, 0, sizeof(m.constants));
 	Gpu::Texture t;
-	CHECK(ud.Read(f.taa_output, t.fields, 32) && t.Base40() == 0x4000000);
+	CHECK(ud.Read(f.taa->images.output, t.fields, 32) && t.Base40() == 0x4000000);
 	CHECK(ReadJitter(found, ud)->x == 0.5f && ReadCamera(found, ud, kRender));
 }
 
 PICTURE_TEST(TaaReadsAheadOnlyWhatItSaves) {
-	const Facts f     = MeasuredFacts();
+	const auto  f     = MeasuredFacts();
 	Memory      m;
 	Findings    found = InMatrix();
 	found.jitter.path = {4, {256, 0}}; // through another table: its pointer would be a read more, not one less
@@ -478,7 +475,7 @@ PICTURE_TEST(TaaReadsAheadOnlyWhatItSaves) {
 	Memory::Point(registers, 16, m.table);
 	const UserData ud(registers, 0x3c);
 	Gpu::Prefetch  ahead;
-	ReadAhead(&ahead, ud, f, f.taa_output, &found, true);
+	ReadAhead(&ahead, ud, f.taa->images, f.taa->images.output, &found, true);
 	std::memset(m.constants, 0, sizeof(m.constants));
 	CHECK(ReadJitter(found, ud)->x == 0);
 }

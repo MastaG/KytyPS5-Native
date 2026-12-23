@@ -155,7 +155,7 @@ DIR* opendir(const char* path) { // (the profile store and /proc are this machin
 namespace Golden {
 
 using Texture = Libs::Graphics::ShaderTextureResource;
-using Path    = NU::Profiles::TitleProfile::Path;
+using Path    = Picture::Gpu::Path;
 
 constexpr uint64_t kControlVa = 0x600000000000ull; // the upscaler's own GPU memory: none of it exists but the control page
 constexpr uint64_t kStagingVa = 0x610000000000ull;
@@ -317,9 +317,8 @@ using NU::kResCount;
 constexpr size_t   kControlBytes = Picture::Gpu::kControlBytes;
 constexpr uint64_t kCodeOfPlainScale = Picture::Gpu::Get(ProgramId::Scale4A0).at, kCodeOfExposedCopy = Picture::Gpu::Get(ProgramId::Copy4Scale).at,
                    kCodeOfGlintCopy = Picture::Gpu::Get(ProgramId::Despeckle4gs).at, kCodeOfGuides = Picture::Gpu::Get(ProgramId::FgGuides).at;
-constexpr uint64_t kPssrSceneHash = NU::kPssrScenePass.shader_hash;
 
-inline const NU::Profiles::TitleProfile& Profile() { return NU::Prof(); }
+inline const Picture::Facts::TitleProfile& Profile() { return NU::Prof(); }
 inline bool                              Verified() { return NU::RuntimeVerified(); }
 inline uint64_t                          ReadGuest(uint64_t at) { return NU::At<uint64_t>(at); }
 inline uint64_t                          GateOffset(uint64_t gate) {
@@ -515,7 +514,7 @@ inline void State() {
 	Line("  helper %d, stop asked %d, game's FSR 3 memory %d, new history next %d, level %d, output %ux%u", HelperState(), StopAsked() ? 1 : 0, GameMemory(),
 	     NU::g_hlx_reset.load() ? 1 : 0, NU::g_choices.Now().level, NU::g_last_output.load() >> 16u, NU::g_last_output.load() & 0xffffu);
 	Line("  frames waiting:%s; in flight:%s; gates open for:%s", waiting.c_str(), flying.c_str(), gates.c_str());
-	if (NU::Prof().taa_composite_hash != 0 && !NU::PssrSession()) {
+	if (NU::Prof().last_pass && !NU::PssrSession()) {
 		Line("  composite: last pass %d, frame without its TAA %llu, early depth and motion of %llu, early mask of %llu, game's TAA kept %d, refused size %ux%u",
 		     NU::g_composite_seen.load(), static_cast<unsigned long long>(NU::g_handover.ArmedId()), static_cast<unsigned long long>(NU::g_handover.GuidesOf()),
 		     static_cast<unsigned long long>(NU::g_handover.MaskOf()), NU::g_handover.TaaKept() ? 1 : 0, NU::g_render_size.RefusedSize().w,

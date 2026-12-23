@@ -45,6 +45,29 @@ bool Is(const UpscalerFacts& f, const std::string& running, const std::string& w
 }
 } // namespace
 
+PICTURE_TEST(StatusWithoutAProfile) {
+	StartChoices asked;
+	const auto   nothing = WithoutProfile(asked, FrameGenMode::Off, kNoProfile);
+	CHECK(!nothing.upscaler && !nothing.framegen);
+	CHECK(nothing.status == "Kyty's upscalers don't work here: there is no upscaler profile for this version of the game.");
+
+	asked.upscaler  = UpscalerKind::Fsr3;
+	asked.framegen  = FrameGenMode::Fsr3;
+	const auto both = WithoutProfile(asked, FrameGenMode::Off, kProfileOfOther);
+	CHECK(both.upscaler && both.upscaler->asked == UpscalerName(UpscalerKind::Fsr3) && both.upscaler->running == UpscalerName(UpscalerKind::Game));
+	CHECK(both.upscaler->why == kProfileOfOther && !both.upscaler->waits);
+	CHECK(both.framegen && both.framegen->asked == FrameGenName(FrameGenMode::Fsr3) && both.framegen->running == "Off");
+
+	asked.framegen = FrameGenMode::Mako; // its program runs without a profile
+	CHECK(!WithoutProfile(asked, FrameGenMode::Mako, kNoProfile).framegen);
+	asked.upscaler  = UpscalerKind::Game;
+	asked.automatic = true;
+	CHECK(WithoutProfile(asked, FrameGenMode::Mako, kNoProfile).upscaler->asked == UpscalerName(UpscalerKind::Hlx));
+	asked.automatic   = false;
+	asked.hlx_by_mode = true;
+	CHECK(WithoutProfile(asked, FrameGenMode::Mako, kNoProfile).upscaler->asked == UpscalerName(UpscalerKind::Hlx));
+}
+
 PICTURE_TEST(StatusAsAsked) {
 	CHECK(UpscalerState(Runs()).AsAsked() && UpscalerState(Runs()).asked == "HLX FSR 4.1.2 Lite" && UpscalerState(RunsWithPssr()).AsAsked());
 	auto f     = Runs();
@@ -88,6 +111,13 @@ PICTURE_TEST(StatusOfTheInput) {
 	CHECK(Is(f, "Game's own", "first 3D scene", Lasts::Starts));
 	f.input_unreadable = true;
 	CHECK(Is(f, "Game's own", "can't read this game's picture"));
+	f.packets_refused = true; // Pro mode: there is nothing of the game's to go back to
+	CHECK(Is(f, "Off", kPacketsUnknown));
+	f.old_profile = true;
+	CHECK(Is(f, "Off", kOldProfile));
+	f.input_proven = true; // (its TAA runs, and the upscaler with it)
+	f.start_failed = false;
+	CHECK(UpscalerState(f).AsAsked());
 
 	f = Runs();
 	f.runs = false;
@@ -162,6 +192,8 @@ PICTURE_TEST(StatusRefusal) {
 PICTURE_TEST(StatusTextLines) {
 	CHECK(StatusText({}).empty() && StatusText({.as_asked = false, .upscaler_ms = 5}).empty() && StatusText({.as_asked = true}).empty());
 	CHECK(StatusText({.as_asked = true, .upscaler_ms = 5.04}) == "The upscaler takes 5.0 ms a frame.");
+	CHECK(StatusText({.as_asked = true, .upscaler_ms = 5, .old_profile = true}).find("from an older Kyty, so parts of the upscaler are missing. Update all of "
+	                                                                                 "Kyty's files together. The upscaler takes") != std::string::npos);
 	const auto all = StatusText({.as_asked = true, .upscaler_ms = 5, .size_no_effect = true, .slower_shaders = true});
 	CHECK(all.find("a frame. Render resolution has no effect") != std::string::npos && all.find("not 4K. A slower version runs") != std::string::npos);
 }

@@ -24,7 +24,7 @@
 #include "graphics/picture/gpu/shaderClasses.h"
 
 namespace Picture::Adapters::Taa {
-using TemporalInputs = NativeUpscaler::Profiles::TemporalInputs;
+using Facts::ExactInputs;
 
 // One for the process. Its calls come from the threads that translate the game's commands: it never waits for guest memory.
 class Adapter {
@@ -35,8 +35,8 @@ public:
 		Diagnostics::Options diagnostics;
 		void (*began)(uint64_t packet) = nullptr; // told at each dispatch of the TAA, whatever comes of it (not for a TAA that is a draw: the translator sees that)
 	};
-	// `facts` and `calibrator` outlive this object.
-	Adapter(const Facts& facts, const Options& options, Calibration::Calibrator& calibrator);
+	// `title` and `calibrator` outlive this object. A title without a TAA: no pass is one.
+	Adapter(const Facts::TitleProfile& title, const Options& options, Calibration::Calibrator& calibrator);
 
 	enum class Role : uint8_t { Other, Taa, Converter, Reader };
 	Role RoleOf(uint64_t shader);
@@ -52,8 +52,8 @@ public:
 	// ---- a run of the TAA ----
 	// How the frame will be used, looked up once for the run.
 	struct Route {
-		const TemporalInputs* exact          = nullptr; // not null: only a frame that has all of this is taken
-		uint32_t              creation_flags = 0;       // of the upscaler that runs (upscale/convention.h); 0: none does yet
+		const ExactInputs* exact          = nullptr; // not null: only a frame that has all of this is taken
+		uint32_t           creation_flags = 0;       // of the upscaler that runs (upscale/convention.h); 0: none does yet
 	};
 	struct Captured {
 		std::optional<CapturedFrame> frame; // all but its id
@@ -64,7 +64,7 @@ public:
 	void     Taken(const Run&, const CapturedFrame&); // the frame has its id and goes on
 
 	// ---- what other parts ask ----
-	[[nodiscard]] bool     OutputKnown() const { return facts_.taa_outputs.size() != 2 || outputs_.Decided(); }
+	[[nodiscard]] bool     OutputKnown() const { return taa_.images.outputs.size() != 2 || outputs_.Decided(); }
 	[[nodiscard]] bool     JitterRefused() const { return jitter_guard_.Lasting(); } // for so long that the player is told
 	[[nodiscard]] uint64_t Runs() const;
 	void                   CompositeReused() { Count(Counter::CompositeReused); } // the last pass took the frame before's table
@@ -87,14 +87,15 @@ private:
 	bool                                  TakeLastImages(CapturedFrame*);
 	void                                  KeepImages(const CapturedFrame&);
 	bool                                  TakeConverted(CapturedFrame*);
-	void                                  ReadMask(const Run&, const TemporalInputs&, CapturedFrame*) const;
+	void                                  ReadMask(const Run&, const ExactInputs&, CapturedFrame*) const;
 	bool                                  ReadNumbers(const Run&, const Route&, const Calibration::Findings*, CapturedFrame*);
 	[[nodiscard]] std::optional<Jitter>   CalibratedJitter(const Run&, const Calibration::Findings&);
-	bool                                  IsExact(const Run&, const TemporalInputs&, const Calibration::Findings*, const CapturedFrame&);
+	bool                                  IsExact(const Run&, const ExactInputs&, const Calibration::Findings*, const CapturedFrame&);
 	void                                  FillTiming(CapturedFrame*);
 	void                                  FillCamera(const Run&, const Route&, const Calibration::Findings*, CapturedFrame*) const;
 
-	const Facts&                                                        facts_;
+	const Facts::TitleProfile&                                          title_;
+	const Facts::Taa&                                                   taa_; // title_'s
 	const Options                                                       options_;
 	Calibration::Calibrator&                                            calibrator_;
 	Gpu::ShaderClasses<Role>                                            roles_ {65536};

@@ -17,9 +17,9 @@ from pathlib import Path
 
 from . import ffx, game, knowledge, psml, selfelf, x86
 
-SCANNER_VERSION = '1.1.0'
+SCANNER_VERSION = '1.2.0'
 SCHEMA = 'kyty-upscaler-profile'
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 MODULE_BASE = 0x900000000      # Kyty maps the game's main executable here (RuntimeLinker: SYSTEM_RESERVED+0x100000000)
 TRINITY_ATTRIBUTE3_BIT = 1 << 22   # param.json attribute3: the title has a PS5 Pro (trinity) mode
 

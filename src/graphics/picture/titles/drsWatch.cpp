@@ -13,16 +13,16 @@
 namespace Picture::Titles {
 
 namespace {
-using NativeUpscaler::Profiles::TitleProfile;
+using Facts::TitleProfile;
 
 unsigned long long Hex(uint64_t v) { return static_cast<unsigned long long>(v); }
 } // namespace
 
 void DrsDiagnostics::Before(const TitleProfile& title) {
 	if (switches_.watch && frames_ == 0) {
-		std::thread(WatchWrites, *switches_.watch > 0x10000 ? *switches_.watch : title.drs_render_size).detach();
+		std::thread(WatchWrites, *switches_.watch > 0x10000 || !title.render_sizes ? *switches_.watch : title.render_sizes->now).detach();
 	}
-	if (title.drs) {
+	if (title.render_sizes) {
 		const bool first = frames_ < switches_.dump, sometimes = frames_ % 600 == 0;
 		if (first || (sometimes && (switches_.dump != 0 || switches_.scale))) DumpAround(title);
 		if (first || (sometimes && switches_.dump != 0)) DumpTable(title);
@@ -31,10 +31,10 @@ void DrsDiagnostics::Before(const TitleProfile& title) {
 }
 
 void DrsDiagnostics::After(const TitleProfile& title) {
-	if (!title.drs) return;
+	if (!title.render_sizes) return;
 	if (switches_.render) {
 		const auto wanted = *switches_.render;
-		auto*      now    = reinterpret_cast<volatile uint32_t*>(title.drs_render_size);
+		auto*      now    = reinterpret_cast<volatile uint32_t*>(title.render_sizes->now);
 		if (now[0] != wanted.w || now[1] != wanted.h) {
 			if (frames_ < 4 || frames_ % 600 == 0) {
 				LogJson("{\"event\":\"render_forced\",\"n\":%u,\"was\":[%u,%u],\"now\":[%u,%u]}", frames_, now[0], now[1], wanted.w, wanted.h);
@@ -44,7 +44,7 @@ void DrsDiagnostics::After(const TitleProfile& title) {
 		}
 	}
 	if (switches_.scale) {
-		auto* scale = reinterpret_cast<volatile float*>(title.drs_scale);
+		auto* scale = reinterpret_cast<volatile float*>(title.render_sizes->scale);
 		scale[0]    = switches_.scale->first;
 		scale[1]    = switches_.scale->second;
 	}
@@ -54,7 +54,7 @@ void DrsDiagnostics::After(const TitleProfile& title) {
 // size at ..0f0), so that a dump can be read beside that title's; in another one only the distances hold.
 void DrsDiagnostics::DumpAround(const TitleProfile& title) const {
 	constexpr unsigned kWords = 48, kSizeAt = 0xb0 / 4; // (the render size is the 44th word)
-	const auto*        from   = reinterpret_cast<const volatile uint32_t*>(title.drs_render_size) - kSizeAt;
+	const auto*        from   = reinterpret_cast<const volatile uint32_t*>(title.render_sizes->now) - kSizeAt;
 	std::string        words;
 	for (unsigned i = 0; i < kWords; i++) {
 		const uint32_t word = from[i];
@@ -68,7 +68,7 @@ void DrsDiagnostics::DumpAround(const TitleProfile& title) const {
 }
 
 void DrsDiagnostics::DumpTable(const TitleProfile& title) const {
-	const uint64_t table = *reinterpret_cast<const volatile uint64_t*>(title.drs_table_ptr);
+	const uint64_t table = *reinterpret_cast<const volatile uint64_t*>(title.render_sizes->sizes_at);
 	std::string    entries;
 	for (unsigned i = 0; table >= 0x10000 && i < 40; i++) {
 		uint32_t size[2] {};
@@ -78,7 +78,7 @@ void DrsDiagnostics::DumpTable(const TitleProfile& title) const {
 		entries += text;
 	}
 	LogJson("{\"event\":\"drs_table\",\"n\":%u,\"table\":\"0x%llx\",\"index\":%d,\"entries\":[%s]}", frames_, Hex(table),
-	        *reinterpret_cast<const volatile int32_t*>(title.drs_index), entries.c_str());
+	        *reinterpret_cast<const volatile int32_t*>(title.render_sizes->entry), entries.c_str());
 }
 
 void ProbeFloats(uint64_t address) {
