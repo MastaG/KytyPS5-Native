@@ -17,6 +17,8 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
+#include <vector>
 
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/composite/handover.h"
@@ -24,6 +26,7 @@
 #include "graphics/picture/adapters/composite/renderSize.h"
 #include "graphics/picture/adapters/frameCommands.h"
 #include "graphics/picture/adapters/frameFit.h"
+#include "graphics/picture/adapters/fsr3Job.h"
 #include "graphics/picture/adapters/fsr3Memory.h"
 #include "graphics/picture/adapters/passFilter.h"
 #include "graphics/picture/adapters/pssr/outputSlots.h"
@@ -157,6 +160,11 @@ private:
 	void CheckCode();
 	void FollowGameSize();
 	int  BestSizeFound(const Titles::ResolutionTable::Best& best);
+	Frame*      BuildingOf(const Adapters::Fsr3::Job& job);
+	[[nodiscard]] bool NotesWorkingMemory() const;
+	void        NoteWorkingMemory(const std::vector<Adapters::Fsr3::Bound>& images);
+	void        LogImagesOnce(uint32_t pass, const std::vector<Adapters::Fsr3::Bound>& images);
+	std::string Differs(const Adapters::Fsr3::Job& job, const std::optional<std::vector<Adapters::Fsr3::Bound>>& images, Frame& s) const;
 	// taaRoute.cpp
 	Adapters::Taa::Adapter&      Taa();
 	Adapters::Taa::KeepTaa&      KeepTaa();
