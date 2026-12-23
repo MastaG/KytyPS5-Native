@@ -14,11 +14,13 @@ class Late {
 public:
 	template <class Make>
 	T& Get(Make make) {
-		if (T* there = value_.load(std::memory_order_acquire); there != nullptr) return *there;
+		if (T* there = There(); there != nullptr) return *there;
 		const QuietLock lock(mutex_);
 		if (value_.load(std::memory_order_relaxed) == nullptr) value_.store(new T(make()), std::memory_order_release);
 		return *value_.load(std::memory_order_relaxed);
 	}
+
+	[[nodiscard]] T* There() const { return value_.load(std::memory_order_acquire); } // null: nobody has asked yet
 
 private:
 	std::atomic<T*> value_ {nullptr};

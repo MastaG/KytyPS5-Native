@@ -36,7 +36,10 @@ public:
 
 	// ---- Its files ----
 	void                                       ReadFiles() const { (void)Plan(); } // (which asks the profile)
-	[[nodiscard]] const Facts::TitleProfile&   Profile() const;
+	[[nodiscard]] const Facts::TitleProfile&   Profile() const { // (here, for RECORD asks it several times at each pass)
+		const auto* const there = profile_.There();
+		return there != nullptr ? *there : ReadProfile();
+	}
 	[[nodiscard]] const Titles::StartPlan&     Plan() const; // this start's render size comes from it
 	[[nodiscard]] bool                         SlowReads() const; // GuestBacking::proc_mem_when_busy
 
@@ -88,6 +91,7 @@ public:
 	void                                     Mismatched(std::string why);
 
 private:
+	const Facts::TitleProfile& ReadProfile() const;
 	[[nodiscard]] std::string CalibrationFile() const;
 	void                      KeepCheckResult() const;
 
