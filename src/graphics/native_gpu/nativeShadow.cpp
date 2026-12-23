@@ -13323,6 +13323,7 @@ private:
 				Shadow::Instance().NoteIrq(2, IsGuestComputeQueue(e.queue) ? static_cast<int>(e.queue) : 0, p.ctx);
 				if (Picture::LedgerOn()) { // (a flip's: a drained tracker raises it too, and proves nothing)
 					Picture::t_ledger_passed = m_native && !m_drain && Shadow::Instance().Reached(e.seq, e.slot);
+					Picture::t_ledger_from   = IsGuestComputeQueue(e.queue) ? Picture::FlipFrom::Compute : Picture::FlipFrom::Graphics;
 				}
 				if (HostCallbacks().interrupt) {
 					HostCallbacks().interrupt(IsGuestComputeQueue(e.queue) ? static_cast<int>(e.queue) : 0, p.ctx);

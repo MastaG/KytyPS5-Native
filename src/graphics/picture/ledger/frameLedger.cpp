@@ -7,9 +7,12 @@ namespace Picture {
 
 const char* Name(NoFrame why) {
 	switch (why) {
-		case NoFrame::NoCall: return "no upscale call";
-		case NoFrame::WriterNotSeen: return "writer not seen";
-		case NoFrame::NotFinished: return "not finished";
+		case NoFrame::NoCall: return "no_call";
+		case NoFrame::UnseenWriter: return "unseen_writer";
+		case NoFrame::FromCpu: return "from_cpu";
+		case NoFrame::FromCompute: return "from_compute";
+		case NoFrame::Lost: return "lost";
+		case NoFrame::NotFinished: return "not_finished";
 	}
 	return "?";
 }
@@ -116,7 +119,7 @@ bool FrameLedger::Write(uint64_t address, uint64_t bytes) {
 void FrameLedger::Flip(FlipId flip, uint64_t base) {
 	TakeChanges();
 	if (std::any_of(m_new.begin(), m_new.end(), [&](const Entry& e) { return e.flip == flip; })) return; // (a buffer submitted twice)
-	Entry    e {flip, {}};
+	Entry    e {flip, {m_now.lost ? NoFrame::Lost : NoFrame::UnseenWriter, false}, false};
 	Surface* s = Find(m_now, base);
 	if (s != nullptr && s->written) {
 		if (s->frame == FrameId {}) {
@@ -129,6 +132,7 @@ void FrameLedger::Flip(FlipId flip, uint64_t base) {
 	}
 	if (s != nullptr) s->written = false;
 	const auto* frame  = std::get_if<FrameId>(&e.shown.frame);
+	e.before_call      = frame != nullptr && *frame != m_now.current;
 	m_now.flipped      = frame != nullptr ? *frame : FrameId {};
 	m_now.flipped_base = s != nullptr ? s->base : 0;
 	m_new.push_back(e);
@@ -147,6 +151,7 @@ void FrameLedger::Commit() {
 				m_counts.refused++;
 			}
 			m_flips[m_count++] = e;
+			m_counts.before_call += e.before_call ? 1 : 0;
 		}
 	}
 	m_now.mixed  = 0;
@@ -176,24 +181,19 @@ void FrameLedger::Lost() {
 	m_counts.lost++;
 }
 
-Shown FrameLedger::Take(FlipId flip, bool passed) {
+Shown FrameLedger::Take(FlipId flip, bool passed, FlipFrom from) {
 	std::lock_guard lock(m_mutex);
 	m_counts.flips++;
 	const auto end = m_flips.begin() + static_cast<std::ptrdiff_t>(m_count);
 	const auto at  = std::find_if(m_flips.begin(), end, [&](const Entry& e) { return e.flip == flip; });
-	Shown      shown;
+	Shown      shown {from == FlipFrom::Cpu ? NoFrame::FromCpu : from == FlipFrom::Compute ? NoFrame::FromCompute : NoFrame::Lost, false};
 	if (at != end) {
 		shown = at->shown;
 		std::move(at + 1, end, m_flips.begin()); // (it and those before it)
 		m_count = static_cast<size_t>(end - at) - 1;
 		if (!passed) shown = {NoFrame::NotFinished, false};
 	}
-	if (const auto* frame = std::get_if<FrameId>(&shown.frame); frame != nullptr) {
-		(shown.again ? m_counts.again : m_counts.shown)++;
-	} else {
-		const auto why = std::get<NoFrame>(shown.frame);
-		(why == NoFrame::NoCall ? m_counts.no_call : why == NoFrame::NotFinished ? m_counts.not_finished : m_counts.not_seen)++;
-	}
+	if (std::holds_alternative<FrameId>(shown.frame)) (shown.again ? m_counts.again : m_counts.shown)++;
 	return shown;
 }
 FrameLedger::Counts FrameLedger::Count() const {

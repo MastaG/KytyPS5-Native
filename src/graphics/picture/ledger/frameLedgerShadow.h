@@ -68,8 +68,8 @@ public:
 	[[nodiscard]] bool FromScan() const { return m_from_scan; }
 	[[nodiscard]] bool CopySawAll() const { return !m_ran_as_written; } // the translator's copy has every register write so far
 
-	// MARK: the flip's interrupt. passed: the ring has really passed the flip's packet.
-	void Take(uint32_t ctx, uint64_t request, bool passed);
+	// MARK: the flip's interrupt. passed: the ring has really passed the flip's packet. A flip without one came from the CPU.
+	void Take(uint32_t ctx, uint64_t request, bool passed, FlipFrom from = FlipFrom::Graphics);
 
 	// GPU: the flip's picture is taken; `today`: the number the code before the ledger chose for it (0: none). True: `line` holds a line for the
 	// log. `answer`: the ledger's, on request.
@@ -106,16 +106,14 @@ private:
 		uint64_t flips = 0, agree = 0, differ = 0;
 		uint64_t unnumbered = 0;         // both answered, but today's code never numbered the ledger's frame
 		uint64_t today_none = 0, neither = 0;
-		uint64_t no_call = 0, not_seen = 0, not_finished = 0; // the ledger alone had no answer
 		// What the ledger says a flip gets, whatever today's code says: each flip is in one of them.
-		uint64_t gets_new = 0, gets_again = 0;                                        // its frame's guides, for the first time or not
-		uint64_t gets_no_call = 0, gets_not_seen = 0, gets_not_finished = 0, gets_unnumbered = 0; // none, and why
+		uint64_t                        gets_new = 0, gets_again = 0, gets_unnumbered = 0; // its frame's guides, for the first time or not; a frame without any
+		std::array<uint64_t, kNoFrames> gets_none {};                                      // no frame, by the reason
+		std::array<uint64_t, kNoFrames> alone {};                                          // of those, the ones today's code has an answer for
 	};
-	enum class Kind : uint8_t { Same, OtherFrame, Unnumbered, NoCall, NotSeen, NotFinished, Count }; // how the answers differ
-	Kind        Judge(const FlipFrame& ledger, uint64_t today);
-	static Kind Why(NoFrame why) {
-		return why == NoFrame::NoCall ? Kind::NoCall : why == NoFrame::NotFinished ? Kind::NotFinished : Kind::NotSeen;
-	}
+	// How the answers differ. From NoFrames on: the ledger has none, by its reason.
+	static constexpr size_t kSame = 0, kOtherFrame = 1, kUnnumbered = 2, kNone = 3, kKinds = kNone + kNoFrames;
+	size_t                  Judge(const FlipFrame& ledger, uint64_t today);
 
 	void Settle() { // before each event of the ring
 		if (m_off_ring.load(std::memory_order_relaxed) && m_off_ring.exchange(false, std::memory_order_acq_rel)) m_ledger.Lost(), m_epoch++;
@@ -142,7 +140,7 @@ private:
 	std::array<Number, 256> m_numbers {}; // by the frame
 	std::array<Answer, 64>  m_answers {}; // by the request
 	Tally                   m_tally;
-	std::array<uint64_t, static_cast<size_t>(Kind::Count)> m_told {};
+	std::array<uint64_t, kKinds> m_told {}; // differences, by kind
 };
 
 } // namespace Picture

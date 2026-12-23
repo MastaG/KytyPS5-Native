@@ -118,69 +118,79 @@ void FrameLedgerShadow::Cut(uint64_t va) {
 	while (m_note_at < m_notes && m_note[m_note_at].va == va && m_note[m_note_at].run == m_note[m_cut_at].run) m_note_at++;
 }
 
-void FrameLedgerShadow::Take(uint32_t ctx, uint64_t request, bool passed) {
+void FrameLedgerShadow::Take(uint32_t ctx, uint64_t request, bool passed, FlipFrom from) {
 	if (m_reserved[ctx & 0xffu].request.load(std::memory_order_acquire) != request) return; // another output's
-	const Shown     shown = m_ledger.Take(static_cast<FlipId>(request), passed);
+	const Shown     shown = m_ledger.Take(static_cast<FlipId>(request), passed, from);
 	std::lock_guard lock(m_mutex);
 	m_answers[request % m_answers.size()] = {request, shown};
 }
 
 // Counts the flip, and says how the two answers differ.
-FrameLedgerShadow::Kind FrameLedgerShadow::Judge(const FlipFrame& ledger, uint64_t today) {
+size_t FrameLedgerShadow::Judge(const FlipFrame& ledger, uint64_t today) {
 	Tally& t = m_tally;
 	t.flips++;
 	if (const auto* const why = std::get_if<NoFrame>(&ledger.shown.frame)) {
-		const Kind kind = Why(*why);
-		(kind == Kind::NoCall ? t.gets_no_call : kind == Kind::NotFinished ? t.gets_not_finished : t.gets_not_seen)++;
-		(today == 0 ? t.neither : kind == Kind::NoCall ? t.no_call : kind == Kind::NotFinished ? t.not_finished : t.not_seen)++;
-		return today == 0 ? Kind::Same : kind;
+		const auto reason = static_cast<size_t>(*why);
+		t.gets_none[reason]++;
+		(today == 0 ? t.neither : t.alone[reason])++;
+		return today == 0 ? kSame : kNone + reason;
 	}
 	(ledger.id == 0 ? t.gets_unnumbered : ledger.shown.again ? t.gets_again : t.gets_new)++;
 	if (today == 0) {
 		t.today_none++;
-		return Kind::Same; // (more is known than today: nothing is lost)
+		return kSame; // (more is known than today: nothing is lost)
 	}
 	(ledger.id == today ? t.agree : ledger.id == 0 ? t.unnumbered : t.differ)++;
-	return ledger.id == today ? Kind::Same : ledger.id == 0 ? Kind::Unnumbered : Kind::OtherFrame;
+	return ledger.id == today ? kSame : ledger.id == 0 ? kUnnumbered : kOtherFrame;
 }
 
+namespace {
+std::string Reasons(const std::array<uint64_t, kNoFrames>& n) {
+	std::string all;
+	for (size_t i = 0; i < n.size(); i++) all += (i != 0 ? ",\"" : "\"") + std::string(Name(static_cast<NoFrame>(i))) + "\":" + std::to_string(n[i]);
+	return all;
+}
+} // namespace
+
 bool FrameLedgerShadow::Compare(uint64_t request, uint64_t buffer, uint64_t today, char* line, size_t size, FlipFrame* answer) {
-	std::lock_guard lock(m_mutex);
-	Answer&         a = m_answers[request % m_answers.size()];
-	// (A flip without an interrupt of its own came from the CPU: nothing recorded it, and Take says so.)
-	FlipFrame ledger {.shown = a.request == request ? a.shown : m_ledger.Take(static_cast<FlipId>(request), false)};
-	a = {};
-	const auto* const id    = std::get_if<FrameId>(&ledger.shown.frame);
-	const uint64_t    frame = id != nullptr ? static_cast<uint64_t>(*id) : 0;
-	if (const Number& n = m_numbers[frame % m_numbers.size()]; frame != 0 && n.frame == frame) ledger.id = n.id;
+	FlipFrame ledger;
+	Tally     t;
+	uint64_t  frame = 0;
+	bool      tell  = false;
+	{ // (MARK and RECORD need this lock: what is said is put together after it)
+		std::lock_guard lock(m_mutex);
+		Answer&         a = m_answers[request % m_answers.size()];
+		// (A flip without an interrupt of its own came from the CPU: nothing recorded it.)
+		ledger.shown = a.request == request ? a.shown : m_ledger.Take(static_cast<FlipId>(request), false, FlipFrom::Cpu);
+		a            = {};
+		if (const auto* const id = std::get_if<FrameId>(&ledger.shown.frame)) frame = static_cast<uint64_t>(*id);
+		if (const Number& n = m_numbers[frame % m_numbers.size()]; frame != 0 && n.frame == frame) ledger.id = n.id;
+		const size_t kind = Judge(ledger, today);
+		tell              = kind != kSame && m_told[kind] < kTold;
+		m_told[kind] += tell ? 1 : 0;
+		if (tell || m_tally.flips % kEvery == 0) t = m_tally;
+	}
 	if (answer != nullptr) *answer = ledger;
-	const Kind   kind = Judge(ledger, today);
-	const Tally& t    = m_tally;
-	const bool   tell = kind != Kind::Same && m_told[static_cast<size_t>(kind)] < kTold;
-	if (!tell && t.flips % kEvery != 0) return false;
+	if (t.flips == 0) return false;
 	char one[320] = "";
 	if (tell) {
-		const std::string none = frame == 0 ? Name(std::get<NoFrame>(ledger.shown.frame)) : ledger.id == 0 ? "no guides" : "";
-		m_told[static_cast<size_t>(kind)]++;
+		const std::string none = frame == 0 ? Name(std::get<NoFrame>(ledger.shown.frame)) : ledger.id == 0 ? "no_guides" : "";
 		std::snprintf(one, sizeof(one),
 		              ",\"difference\":{\"flip\":%" PRIu64 ",\"buffer\":\"0x%" PRIx64 "\",\"today\":%" PRIu64 ",\"ledger\":%" PRIu64 ",\"frame\":%" PRIu64
 		              ",\"again\":%d%s}",
-		              request, buffer, today, ledger.id, frame, ledger.shown.again ? 1 : 0,
-		              none.empty() ? "" : (",\"none\":\"" + none + "\"").c_str());
+		              request, buffer, today, ledger.id, frame, ledger.shown.again ? 1 : 0, none.empty() ? "" : (",\"none\":\"" + none + "\"").c_str());
 	}
 	const FrameLedger::Counts c = m_ledger.Count();
 	std::snprintf(line, size,
 	              "{\"event\":\"frame_ledger\",\"flips\":%" PRIu64 ",\"agree\":%" PRIu64 ",\"differ\":%" PRIu64 ",\"unnumbered\":%" PRIu64
-	              ",\"today_none\":%" PRIu64 ",\"neither\":%" PRIu64 ",\"ledger_none\":{\"no_call\":%" PRIu64 ",\"not_seen\":%" PRIu64
-	              ",\"not_finished\":%" PRIu64 "},\"flips_get\":{\"guides\":%" PRIu64 ",\"again\":%" PRIu64 ",\"no_call\":%" PRIu64 ",\"not_seen\":%" PRIu64
-	              ",\"not_finished\":%" PRIu64 ",\"no_guides\":%" PRIu64 "},\"ledger\":{\"opened\":%" PRIu64 ",\"flips\":%" PRIu64 ",\"shown\":%" PRIu64
-	              ",\"again\":%" PRIu64 ",\"no_call\":%" PRIu64 ",\"not_seen\":%" PRIu64 ",\"not_finished\":%" PRIu64 ",\"skipped\":%" PRIu64
-	              ",\"mixed\":%" PRIu64 ",\"lost\":%" PRIu64 ",\"refused\":%" PRIu64 "},\"renumbered\":%" PRIu64 ",\"calls_off_ring\":%" PRIu64
-	              ",\"scan_missed\":%" PRIu64 ",\"scan_unplaced\":%" PRIu64 "%s}",
-	              t.flips, t.agree, t.differ, t.unnumbered, t.today_none, t.neither, t.no_call, t.not_seen, t.not_finished, t.gets_new, t.gets_again,
-	              t.gets_no_call, t.gets_not_seen, t.gets_not_finished, t.gets_unnumbered, c.opened, c.flips, c.shown, c.again, c.no_call, c.not_seen,
-	              c.not_finished, c.skipped, c.mixed, c.lost, c.refused, m_renumbered.load(std::memory_order_relaxed),
-	              m_elsewhere.load(std::memory_order_relaxed), m_missed.load(std::memory_order_relaxed), m_unplaced.load(std::memory_order_relaxed), one);
+	              ",\"today_none\":%" PRIu64 ",\"neither\":%" PRIu64 ",\"ledger_none\":{%s},\"flips_get\":{\"guides\":%" PRIu64 ",\"again\":%" PRIu64
+	              ",\"no_guides\":%" PRIu64 ",%s},\"ledger\":{\"opened\":%" PRIu64 ",\"flips\":%" PRIu64 ",\"shown\":%" PRIu64 ",\"again\":%" PRIu64
+	              ",\"before_call\":%" PRIu64 ",\"skipped\":%" PRIu64 ",\"mixed\":%" PRIu64 ",\"lost\":%" PRIu64 ",\"refused\":%" PRIu64 "},\"renumbered\":%" PRIu64
+	              ",\"calls_off_ring\":%" PRIu64 ",\"scan_missed\":%" PRIu64 ",\"scan_unplaced\":%" PRIu64 "%s}",
+	              t.flips, t.agree, t.differ, t.unnumbered, t.today_none, t.neither, Reasons(t.alone).c_str(), t.gets_new, t.gets_again, t.gets_unnumbered,
+	              Reasons(t.gets_none).c_str(), c.opened, c.flips, c.shown, c.again, c.before_call, c.skipped, c.mixed, c.lost, c.refused,
+	              m_renumbered.load(std::memory_order_relaxed), m_elsewhere.load(std::memory_order_relaxed), m_missed.load(std::memory_order_relaxed),
+	              m_unplaced.load(std::memory_order_relaxed), one);
 	return true;
 }
 

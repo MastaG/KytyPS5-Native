@@ -86,7 +86,7 @@ void LedgerCallBegan(uint64_t packet) {
 }
 void LedgerTake(uint32_t ctx, uint64_t request) {
 	const LedgerTime time(LedgerThread::Mark);
-	LedgerShadow().Take(ctx, request, t_ledger_passed);
+	LedgerShadow().Take(ctx, request, t_ledger_passed, t_ledger_from);
 }
 FlipFrame LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today) {
 	if (static FirstFew tell {1}; tell()) {

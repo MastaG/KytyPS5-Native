@@ -34,6 +34,7 @@ inline const LedgerMode g_ledger_mode = [] {
 enum class LedgerRing : uint8_t { None, Graphics, Other };
 inline thread_local LedgerRing t_ledger_ring   = LedgerRing::None; // whose commands this thread translates, to run them
 inline thread_local bool       t_ledger_passed = false;            // the interrupt this thread raises: its ring has passed it
+inline thread_local FlipFrom   t_ledger_from   = FlipFrom::Graphics; // and which kind of ring that is
 
 // What the ledger costs: the time of its own calls, the hook around them included, by the thread they are made on. On RECORD, where they are
 // many and short, one call of kLedgerEach is timed; the clock's own time is taken off. Every 600 flips a line, frame_ledger_cost. Not in it:
