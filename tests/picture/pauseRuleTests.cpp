@@ -8,34 +8,23 @@ using namespace Picture::Memory;
 using Wait = PauseRule::Wait;
 
 namespace {
-SystemMemory Has(long headroom, double stall = 0) {
-	SystemMemory m;
-	m.available = headroom < 0 ? -1 : headroom / 2; // (half free, half other programs': only the sum counts)
-	m.swappable = headroom < 0 ? 500 : headroom - headroom / 2;
-	m.stall     = stall;
-	return m;
+SystemMemory Has(long available, double stall = 0) {
+	return {.available = available, .stall = stall};
 }
-int ChecksUntilItMay(PauseRule& r, long headroom, long need) {
+int ChecksUntilItMay(PauseRule& r, long available, long need) {
 	int n = 1;
-	while (r.StillWaits(Has(headroom), need) != Wait::None) CHECK(++n < 10000);
+	while (r.StillWaits(Has(available), need) != Wait::None) CHECK(++n < 10000);
 	return n;
 }
 } // namespace
 
-PICTURE_TEST(PauseRuleMemoryShort) {
+PICTURE_TEST(PauseRulePauses) { // as memory/pressure.h says; a new run begins with a new row
 	PauseRule r;
-	CHECK(!r.MustPause(Has(64)) && r.MustPause(Has(63))); // the last MiB that is enough
-	CHECK(!r.MustPause(Has(-1))); // unknown says nothing
-}
-
-PICTURE_TEST(PauseRuleThrashing) {
-	PauseRule r;
-	for (int i = 0; i < 7; i++) CHECK(!r.MustPause(Has(900, 40.1)));
-	CHECK(!r.MustPause(Has(900, 40.0))); // not above it: a new row
-	for (int i = 0; i < 7; i++) CHECK(!r.MustPause(Has(900, 90)));
-	CHECK(r.MustPause(Has(900, 90)));
-	for (int i = 0; i < 7; i++) CHECK(!r.MustPause(Has(900, 90))); // after a pause the count starts again
-	CHECK(r.MustPause(Has(900, 90)));
+	CHECK(!r.MustPause(Has(-1)) && r.MustPause(Has(31)));
+	for (int i = 0; i < 11; i++) CHECK(!r.MustPause(Has(63)));
+	CHECK(ChecksUntilItMay(r, 5000, 500) > 0);
+	for (int i = 0; i < 11; i++) CHECK(!r.MustPause(Has(63)));
+	CHECK(r.MustPause(Has(63)));
 }
 
 PICTURE_TEST(PauseRuleRoomForAllAndMore) {

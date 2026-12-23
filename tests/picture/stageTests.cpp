@@ -152,7 +152,7 @@ PICTURE_TEST(StageDoesNotFlapAtTheEdge) { // what is free stays where it just pa
 		w.Look(4);
 		CHECK(w.starts == 1);
 		for (int i = 0; i < 600 * kLooksASecond; i++) {
-			w.free = need + Memory::kKeepMiB - 1 + (i == 0 ? 0 : above + i % 7);
+			w.free = need + (i == 0 ? Memory::Pressure::kGoneMiB - 1 : Memory::kKeepMiB - 1 + above + i % 7);
 			w.Look();
 		}
 		CHECK(w.starts == 1 && w.Is(State::Paused, Why::Memory) && w.HasNothing() && w.notices == 1);
