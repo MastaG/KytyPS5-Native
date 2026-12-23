@@ -143,7 +143,9 @@ host in `run/upscaler` and a choice between the two in `Session::Parts`.
 2. `framegen/generators.h`: a name in `Maker` with its entry in `kGenerators`, and for each cadence a name in `Mode` with its line in `kModes`.
 3. `framegen/memoryNeed.cpp`: its case. If it has settings: a field in `GeneratorAsk`, filled in `Guides::PlanFor` from a reader in `control/`.
 4. `presentation/window/frameGen<Name>.cpp`: a `Driver` (`frameGenDriver.h`), its `Make` function declared there and called in `frameGen.cpp`.
-5. `beta/image-options.json` as above, in the row `framegen`; the keys in `IMAGE_KEYS` of `decky-plugin/main.py` and in `SettingsKeysOfOldFiles`.
+5. `beta/image-options.json` as in step 2 above, in the row `framegen`; the keys in `IMAGE_KEYS` of `decky-plugin/main.py` and in `SettingsKeysOfOldFiles`.
+6. If it needs files that do not come with Kyty: `own_files` in its entry, `missing` in the catalog (neither compiles without the other), and in `V2ImageNow` of
+   `presentation/gameMenu.cpp` a line in `files_there` that looks for them. Without that line the menu greys it as missing.
 
 It gets depth, motion, camera and, where the title has one, the picture without the HUD (`guideFrame.h`), all from the title's profile. Pacing, pausing for memory and
 the errands' thread are not its business.

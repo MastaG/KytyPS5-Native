@@ -26,6 +26,9 @@ static_assert(SameKeys(kUpscalers, Upscale::kUpscalers), "beta/image-options.jso
 static_assert(std::equal(std::begin(kUpscalers), std::end(kUpscalers), std::begin(Upscale::kUpscalers),
                          [](const auto& o, const auto& d) { return (o.missing[0] != '\0') == (d.comes != Upscale::Library::WithTheHelper); }));
 static_assert(SameKeys(kFrameGens, FrameGen::kModes), "beta/image-options.json and framegen/generators.h");
+// And one that needs files of its own says so when they are not there.
+static_assert(std::equal(std::begin(kFrameGens), std::end(kFrameGens), std::begin(FrameGen::kModes),
+                         [](const auto& o, const auto& m) { return (o.missing[0] != '\0') == Of(m.maker).own_files; }));
 
 // The option of a kind; the row's first for a number that is none.
 template <class Kind, size_t N>

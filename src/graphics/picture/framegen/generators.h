@@ -18,13 +18,14 @@ struct Description {
 	// It works with what the title's profile knows: it starts by itself only once that is proven, and keeps to the cadence that the profile names. Not so
 	// MAKO FG, whose own program needs none.
 	bool needs_profile = true;
+	bool own_files     = false; // it needs files that do not come with Kyty: without them no choice of it can be made (`missing` in the catalog)
 	bool own_motion    = false; // it takes the motion that a calibration measures, and so waits until that is over
 	bool live_fov      = false; // it wants the field of view of the scene itself (KYTY_PSSR_FG_LIVE_FOV)
 };
 inline constexpr Description kGenerators[] = {
     {.maker = Maker::None},
     {.maker = Maker::Fsr3, .own_motion = true, .live_fov = true},
-    {.maker = Maker::Mako, .needs_profile = false},
+    {.maker = Maker::Mako, .needs_profile = false, .own_files = true},
 };
 
 // In the order of the menu's row. Files hold the keys, never these numbers.

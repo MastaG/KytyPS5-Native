@@ -42,6 +42,9 @@ bool Str(const char* a, const nlohmann::json& j) { // a nullable string against 
 	return j.is_null() ? a == nullptr : j.is_string() && Eq(a, j.get<std::string>());
 }
 
+bool& MakoPackage(TitleCaps& c) { // MAKO FG's program or model is on this PC
+	return c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)];
+}
 const OptionState& O(const Plan& p, RowKey k, const char* value) {
 	static const OptionState none {false, "absent"};
 	const int i = OptionIndex(k, value);
@@ -274,7 +277,7 @@ void Ppsa38500Block() {
 	// MAKO FG with Kyty's runtime goes with PSSR (pssrUnlockInstall.h); with the program it does not.
 	s.framegen     = FrameGenMode::Mako;
 	TitleCaps cm   = c;
-	cm.mako_package = true;
+	MakoPackage(cm) = true;
 	p               = R(cm, s);
 	CHECK(Ok(p, RowKey::FrameGen, "mako"));
 	CHECK(Shown(p, RowKey::MakoVariant) && Shown(p, RowKey::MakoHudMask) && Shown(p, RowKey::RealDrawAhead) && Shown(p, RowKey::RealPaceLead));
@@ -353,7 +356,7 @@ void Ppsa38500Block() {
 	// G67: FSR 3 always switches during play; MAKO FG when chosen at start or with Kyty's MAKO runtime and a profile,
 	// else from the next start (its own program needs a device semaphore asked for at start).
 	TitleCaps cs     = c;
-	cs.mako_package  = true;
+	MakoPackage(cs)  = true;
 	p                = R(cs, s);
 	CHECK(O(p, RowKey::FrameGen, "mako").when == When::NextStart && O(p, RowKey::FrameGen, "fsr3").when == When::Apply);
 	cs.mako_live = true;
@@ -400,7 +403,7 @@ void DesBlock() {
 	p          = R(c, s);
 	CHECK(Why(p, RowKey::Output, "1080") == "untested");
 	TitleCaps cm    = c;
-	cm.mako_package = true; // MAKO FG runs on any title with its program
+	MakoPackage(cm) = true; // MAKO FG runs on any title with its program
 	p               = R(cm, s);
 	CHECK(Shown(p, RowKey::FrameGen) && Why(p, RowKey::FrameGen, "fsr3") == "no_hook" && Ok(p, RowKey::FrameGen, "mako"));
 	s.framegen = FrameGenMode::Mako;
@@ -948,7 +951,7 @@ void PssrOnlyTitle() {
 	CHECK(Ok(p, RowKey::Output, "1440") && p.source_mib == Catalog::kPssrMiB);
 	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 PSSR") != std::string::npos);
 	// MAKO FG's own program is not on the route, and Kyty's variants need a profile: only the game's own upscaler lets it run.
-	c.mako_package = c.mako_program = true;
+	MakoPackage(c) = c.mako_program = true;
 	s.framegen                      = FrameGenMode::Mako;
 	s.mako_kyty                     = false;
 	p                               = Resolve(c, s, DisplayState {}, MemBudget {});
@@ -1054,7 +1057,7 @@ void MakoDynamicBlock() {
 	c.title_id     = "TEST00001";
 	c.profile      = true;
 	c.fg_guides    = true;
-	c.mako_package = true;
+	MakoPackage(c) = true;
 	ImageSettings s;
 	Plan p = Resolve(c, s, DisplayState {}, MemBudget {});
 	CHECK(!p.Row(RowKey::FrameGen).options[4].ok && p.Row(RowKey::FrameGen).options[4].reason == "missing:mako_dynamic");

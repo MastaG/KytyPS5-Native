@@ -13,10 +13,10 @@ TitleCaps WithProfile() {
 	TitleCaps c;
 	c.profile      = true;
 	c.fg_guides    = true;
-	c.mako_package = true;
 	c.mako_program = true;
 	c.mako_dynamic = true;
 	c.outputs_kyty = {1800, 1440};
+	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)] = true;
 	return c;
 }
 OptionState Option(const TitleCaps& c, const ImageSettings& s, RowKey k, const char* value) {
@@ -64,8 +64,22 @@ PICTURE_TEST(OptionsMissingFilesTurnOffWhatNeedsThem) {
 	c.hlx_missing = "missing:proton"; // the helper is what is missing first; one that does without it stays
 	CHECK(Why(c, {}, RowKey::Upscaler, "hlx_fsr4_full") == "missing:proton" && Why(c, {}, RowKey::Upscaler, "fsr3") == "ok");
 	CHECK(Why(c, {}, RowKey::FrameGen, "mako_dynamic") == "ok");
-	c.mako_package = false;
-	CHECK(Why(c, {}, RowKey::FrameGen, "mako_dynamic") == "missing:mako_package");
+	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)] = false;
+	CHECK(Why(c, {}, RowKey::FrameGen, "mako_dynamic") == "missing:mako_package" && Why(c, {}, RowKey::FrameGen, "mako") == "missing:mako_package");
+	CHECK(Why(c, {}, RowKey::FrameGen, "fsr3") == "ok" && Why(c, {}, RowKey::FrameGen, "off") == "ok");
+	c.mako_dynamic = false; // (no file helps against that)
+	CHECK(Why(c, {}, RowKey::FrameGen, "mako_dynamic") == "missing:mako_dynamic");
+}
+
+// Without a profile the row shows for a generator that needs none, once its files are there.
+PICTURE_TEST(OptionsShowWhatNeedsNoProfile) {
+	TitleCaps c;
+	CHECK(!Resolve(c, {}, {}, {}).Row(RowKey::FrameGen).visible);
+	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)] = true;
+	CHECK(Resolve(c, {}, {}, {}).Row(RowKey::FrameGen).visible);
+	c.files_there.fill(true);
+	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)] = false;
+	CHECK(!Resolve(c, {}, {}, {}).Row(RowKey::FrameGen).visible);
 }
 
 PICTURE_TEST(OptionsWithoutGuidesFsr3IsOffInBothCadences) {

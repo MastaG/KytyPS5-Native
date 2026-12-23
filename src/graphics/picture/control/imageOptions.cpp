@@ -176,22 +176,31 @@ void SourceRow(const Ask& a, Plan& p) {
 	SetMiB(a, o, AddedMiB(a, s.upscaler, s.output, s.framegen, Source::Pssr));
 }
 
-// A generator needs the profile's depth and motion; MAKO FG needs its package too, and runs its own program on any title.
+bool FilesThere(const TitleCaps& caps, const FrameGen::Description& d) {
+	return !d.own_files || caps.files_there[static_cast<size_t>(d.maker)];
+}
+// Whether there is a generator that this title can have without a profile.
+bool OneNeedsNoProfile(const TitleCaps& caps) {
+	return std::any_of(std::begin(FrameGen::kGenerators), std::end(FrameGen::kGenerators),
+	                   [&](const auto& d) { return d.maker != FrameGen::Maker::None && !d.needs_profile && FilesThere(caps, d); });
+}
+// A generator needs its files, and the profile's depth and motion; MAKO FG runs its own program on any title.
 void FrameGenRow(const Ask& a, Plan& p) {
 	const auto& caps   = a.caps;
 	const auto& s      = a.want;
 	const bool  guides = caps.profile && caps.fg_guides;
-	const bool  shown  = guides || caps.mako_package || s.framegen != FrameGenMode::Off;
+	const bool  shown  = guides || OneNeedsNoProfile(caps) || s.framegen != FrameGenMode::Off;
 	auto&       r      = SetRow(p, RowKey::FrameGen, shown, When::Apply, static_cast<int>(s.framegen));
 	auto&       mako   = Option(p, {RowKey::FrameGen, "mako"});
 	auto&       mako_d = Option(p, {RowKey::FrameGen, "mako_dynamic"});
 	// MAKO FG's own program shares a semaphore that the device asks for at start only.
 	mako.when = mako_d.when = caps.mako_at_start || caps.mako_live ? When::Apply : When::NextStart;
 
-	if (!caps.mako_package) Off(mako, OptionMissing(RowKey::FrameGen, static_cast<int>(FrameGenMode::Mako)));
-	if (a.on_pssr && !s.mako_kyty) Off(mako, a.pssr_only ? Needs(RowKey::Upscaler, "game") : "not_with_mako_program");
 	if (!caps.mako_dynamic) Off(mako_d, "missing:mako_dynamic");
-	if (!caps.mako_package) Off(mako_d, OptionMissing(RowKey::FrameGen, static_cast<int>(FrameGenMode::MakoDynamic)));
+	for (const auto& m: FrameGen::kModes) {
+		if (!FilesThere(caps, Of(m.maker))) Off(r.options[static_cast<size_t>(m.mode)], OptionMissing(RowKey::FrameGen, static_cast<int>(m.mode)));
+	}
+	if (a.on_pssr && !s.mako_kyty) Off(mako, a.pssr_only ? Needs(RowKey::Upscaler, "game") : "not_with_mako_program");
 	if (!guides) Off(mako_d, "no_hook");
 	if (!s.mako_kyty) Off(mako_d, "not_with_mako_program");
 	for (const auto& m: FrameGen::kModes) {

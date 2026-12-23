@@ -64,8 +64,9 @@ struct TitleCaps {
 		none[0] = 0; // (Off)
 		return none;
 	}();
-	bool mako_package    = false; // MAKO FG's program or model is on this PC
-	bool mako_program    = false; // its program is
+	// By generator: the files of its own (FrameGen::Description::own_files) are on this PC. One that nobody has looked for counts as missing.
+	std::array<bool, std::size(FrameGen::kGenerators)> files_there {};
+	bool mako_program    = false; // MAKO FG's own program is on this PC
 	bool mako_at_start   = false; // MAKO FG was chosen at start: its program can run only then
 	bool mako_live       = false; // Kyty's MAKO runtime can start during play
 	bool mako_dynamic    = false; // and runs at the dynamic cadence
