@@ -552,6 +552,8 @@ PICTURE_TEST(RunHelperGivesWay) {
 		} else {
 			f.session.AskStop();
 		}
+		f.session.FrameOk(); // (it is not late)
+		usleep(300000); // after the last use
 		const double began = Picture::MonoSec();
 		f.session.StopWhenDrained([] { return ImageUse::Read; });
 		return f.session.Link() == nullptr ? Picture::MonoSec() - began : -1;

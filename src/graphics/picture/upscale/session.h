@@ -107,7 +107,7 @@ public:
 	// Between two frames: stops what is to be stopped, once `use` says that no frame uses the images, and the last use is a second ago. It is
 	// asked after admission has been closed; it takes the lock under which a frame is let in and registered, so that it sees every one. With
 	// Unknown the server goes all the same, and the images stay. Takes seconds when the server does not end by itself; for lack of memory it gets no
-	// time for that, and goes as soon as no frame is owed to it.
+	// time for that, and goes as soon as no frame is owed to it, nor half in.
 	void StopWhenDrained(const std::function<ImageUse()>& use);
 
 private:
@@ -134,6 +134,7 @@ private:
 
 	// The start's thread has these while Starting, the worker from then on.
 	std::unique_ptr<HelperLink>  link_;
+	bool                         server_gone_ = false; // before the images, for lack of memory
 	Common::ChildLauncher::Child child_; // the helper, when this Kyty started it
 	std::string                  child_socket_; // and where it listens; empty: none was started since the last stop
 };

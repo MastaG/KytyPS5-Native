@@ -229,11 +229,20 @@ PICTURE_TEST(WorkerGivesWay) {
 		CHECK(d.f.session.Link() != nullptr);
 	}
 	CHECK(Notes::The().Take() == "wake, inputs 2, gate 2 picture, served 2 ok, inputs 3, gate 3 picture, served 3 ok");
+	d.f.session.NoteUse(); // the first passes of one more were left out before all this, and it comes to its last now
+	g_now += 0.2;
+	d.Do();
+	d.Play(4);
+	CHECK(Notes::The().Take() == "inputs 4, gate 4 picture, served 4 ok");
+	g_now += 0.24;
+	d.Do();
+	CHECK(d.f.session.Link() != nullptr);
+	g_now += 0.02;
 	d.Do();
 	CHECK(Notes::The().Take() == "join, hlx_server_gone" && d.f.session.Link() == nullptr && d.f.session.Now().phase == Phase::Draining);
 	for (const uint64_t id: {2, 3}) d.worker.ReaderPassed(id, true);
 	d.Do();
-	CHECK(Notes::The().Take().empty()); // the last use was just now
+	CHECK(Notes::The().Take().empty()); // the last use was less than a second ago
 	g_now += 2;
 	d.Do();
 	CHECK(Notes::The().Take() == "unmap 6, images gone, join, hlx_stopped");
@@ -242,7 +251,8 @@ PICTURE_TEST(WorkerGivesWay) {
 	CHECK(!d.f.session.Start(Always(Network::Fsr31), [] { return true; })); // it does not come back by itself
 }
 
-// The server is late already, as one is whose memory the kernel has taken. One frame waits for it, not each that is owed.
+// The server is late already, as one is whose memory the kernel has taken. One frame waits for it, not each that is owed; and all gates are open before it is made to
+// end, which can take seconds.
 PICTURE_TEST(WorkerGivesWayWithALateServer) {
 	Desk d;
 	d.Play(1);
@@ -251,8 +261,10 @@ PICTURE_TEST(WorkerGivesWayWithALateServer) {
 	Notes::The().Take();
 	for (uint64_t id = 2; id <= 9; id++) d.worker.InputsDone(id, true);
 	d.Do();
+	d.Do();
 	const std::string notes = Notes::The().Take();
-	CHECK(notes.starts_with("inputs 2, hlx, hlx_failed, gate 2 none, served 2 timeout, join, hlx_server_gone, inputs 3, hlx, hlx_failed, gate 3 none, served 3 send"));
+	CHECK(notes.starts_with("inputs 2, hlx, hlx_failed, gate 2 none, served 2 timeout, inputs 3, hlx, hlx_failed, gate 3 none, served 3 send, inputs 4"));
+	CHECK(notes.ends_with("gate 9 none, served 9 send, join, hlx_server_gone"));
 	CHECK(d.worker.ImagesUse() == ImageUse::None && d.worker.GateWords()[9] == 9);
 }
 

@@ -20,6 +20,9 @@ constexpr double kEndSec   = 5.0;
 constexpr int    kEndingMs = 1000;
 // The work behind a frame's gate reads the output image, and nothing says when it has: after a second it long has.
 constexpr double kIdleSec = 1.0;
+// A frame is owed from its last pass on, and its first ones may have been left out before the server had to go: then nothing but the server makes its picture.
+// Each such pass counts as a use (Frames::Decide), and the last one follows within a frame's time.
+constexpr double kHalfInSec = 0.25;
 
 const char* RunsName(uint32_t runs) {
 	return runs == Wire::kRunsVulkan ? "vulkan" : runs == Wire::kRunsD3d12 ? "d3d12" : "unknown";
@@ -219,7 +222,12 @@ void Session::StopWhenDrained(const std::function<ImageUse()>& use) {
 	parts_.images.Reap();
 	if (phase_.load(std::memory_order_acquire) != Phase::Draining) return;
 	const ImageUse now = use();
-	if (link_ != nullptr && Now().no_room && (now != ImageUse::Frames || ServedInARow() == 0)) EndServer(); // (0: it has not answered the last one either)
+	if (Now().no_room && !server_gone_) {
+		// A server that has not answered the last frame answers none of the others. Without the connection each of them fails at once, and its gate opens: the
+		// GPU's work does not stand behind gates while the server is made to end.
+		if (ServedInARow() == 0) link_.reset();
+		if (now != ImageUse::Frames && (link_ == nullptr || MonoSec() - LastUse() >= kHalfInSec)) EndServer();
+	}
 	if (now == ImageUse::Frames || now == ImageUse::Read || MonoSec() - LastUse() < kIdleSec) return;
 	(void)Tell(Event::Drained);
 	Stop(now == ImageUse::Unknown);
@@ -233,6 +241,7 @@ void Session::EndServer() {
 	link_.reset(); // (Kyty's own server ends on it)
 	(void)parts_.fsr31_join(kEndSec);
 	NoteEnd(StopHelper(&child_, 0), true);
+	server_gone_ = true;
 	LogJson("{\"event\":\"hlx_server_gone\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before,
 	        Memory::AvailableMiB());
 }
@@ -256,6 +265,7 @@ void Session::Stop(bool keep_images) {
 	const auto after = Memory::ReadSystemMemory(false);
 	if (whole) parts_.brought_back(after.available - before.available + std::max(0L, after.swap_free - before.swap_free));
 	parts_.tier.Stopped();
+	server_gone_ = false;
 	served_.store(0);
 	(void)Tell(Event::StopDone);
 	LogJson("{\"event\":\"hlx_stopped\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before.available,
