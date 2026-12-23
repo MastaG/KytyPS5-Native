@@ -38,7 +38,6 @@
 #include <deque>
 #include <vector>
 
-#if defined(__linux__)
 #include <poll.h>
 #include <signal.h>
 #include <sys/eventfd.h>
@@ -46,7 +45,6 @@
 #include <sys/time.h>
 #include <unistd.h>
 extern char** environ; // NOLINT
-#endif
 
 namespace Libs::Graphics::MakoFrameGen {
 
@@ -84,8 +82,6 @@ int PaceMode() {
 bool Paced() {
 	return PaceMode() != 0;
 }
-
-#if defined(__linux__)
 
 namespace {
 
@@ -935,26 +931,5 @@ bool Generator::RecordInputDynamic(vk::CommandBuffer command, const FrameRef& re
 void Generator::RecordOutputAt(vk::CommandBuffer command, const FrameRef& output, float t) {
 	if (m_local) LocalRecordOutputAt(*m_local, command, output, t);
 }
-
-#else // not Linux: MAKO FG's program is Linux-only
-
-struct Generator::Impl {};
-void LocalDeleter::operator()(Local* /*p*/) const {}
-Generator::Generator(GraphicContext& /*graphics*/, CommandScheduler& /*scheduler*/): m_impl(std::make_unique<Impl>()) {}
-Generator::~Generator() = default;
-bool Generator::Failed() const {
-	return true;
-}
-void Generator::Reset() {}
-bool Generator::RecordInput(vk::CommandBuffer /*command*/, const FrameRef& /*real*/, SubmitInfo* /*submit*/) {
-	return false;
-}
-bool Generator::Schedule() {
-	return false;
-}
-void Generator::RecordOutput(vk::CommandBuffer /*command*/, const FrameRef& /*output*/, SubmitInfo* /*submit*/) {}
-void Generator::Submitted(uint64_t /*tick*/) {}
-
-#endif
 
 } // namespace Libs::Graphics::MakoFrameGen
