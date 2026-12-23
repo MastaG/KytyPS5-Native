@@ -694,15 +694,24 @@ if os.path.isfile(lut): export('KYTY_POSTFX_LUT', lut)
 try: version = json.loads(sys.argv[1]).get('contentVersion', '')
 except ValueError: version = ''
 # Image source PSSR (the menu's and Decky's row, KYTY_IMAGE_SOURCE=pssr): the PSSR route for a title that has one
-# (loader/pssrUnlock.h: PPSA38500 01.002.001 and 01.003.001). Kyty checks the rest at start (pssrUnlockInstall.h) and logs why
+# (its file is there: loader/pssrUnlockFile.h). Kyty checks the rest at start (pssrUnlockInstall.h) and logs why
 # it refuses. An env file's KYTY_PSSR_BASE wins.
 # Another region's ID of a title Kyty's features are keyed by (beta/image-options.json "region_of"; the Decky tests check
 # this copy): gaps.md G17. Each feature checks the version and the executable's bytes itself.
 REGION_OF = {'PPSA01547': 'PPSA38500', 'PPSA29660': 'PPSA38500', 'PPSA01342': 'PPSA01341'}
-# The titles and versions with a route (pssrUnlock.h's table). True: no upscaler profile, so a Kyty upscaler runs only on
-# the route and implies it (picture/control/imageOptions.cpp: the Source row shows PSSR, Standard greyed).
-PSSR_ROUTES = {('PPSA38500', '01.002.001'): False, ('PPSA38500', '01.003.001'): False, ('PPSA07631', '01.005.002'): True}
-_route = PSSR_ROUTES.get((REGION_OF.get(title, title), version))
+profile_dirs = [os.path.join(here, 'title-profiles'), '/usr/share/kytyps5-native/title-profiles']
+# The route of this title and version, title-profiles/<title id>-<version>.pssr.json (Kyty and the plugin read the same file). None: there is
+# none. True: no upscaler profile, so a Kyty upscaler runs only on the route and implies it (picture/control/imageOptions.cpp: the Source
+# row shows PSSR, Standard greyed).
+def pssr_route():
+    name = '%s-%s.pssr.json' % (REGION_OF.get(title, title), version)
+    path = next((p for p in (os.path.join(d, name) for d in profile_dirs) if os.path.isfile(p)), None)
+    if not path: return None
+    route = load(path)
+    if isinstance(route, dict) and route.get('schema') == 'kyty-pssr-route': return route.get('without_profile') is True
+    print('kytyps5-run: %s cannot be read: no PSSR route' % path, file=sys.stderr)
+    return None
+_route = pssr_route()
 if _route is not None and (E.get('KYTY_IMAGE_SOURCE') == 'pssr' or (_route and kyty_upscaler(E.get('KYTY_UPSCALER', '')))):
     export('KYTY_PSSR_BASE', '1')
 elif E.get('KYTY_IMAGE_SOURCE') == 'pssr':
@@ -938,13 +947,43 @@ def hlx_skip_guard(home):
                                                  '; tier %s for another d3d12core.dll (KYTY_HLX_SKIP_GUARD=1 drops those)' % ', '.join(map(str, stale))
                                                  if stale else ''), file=sys.stderr)
 
-dirs = [os.path.join(here, 'title-profiles'), '/usr/share/kytyps5-native/title-profiles']
+# A shipped calibration (`cal`, need not exist) beside the copy of its profile. Kyty writes what it measures itself to the
+# same file, so <file>.shipped holds the SHA-256 of the shipped one that was put there: another shipped one takes its
+# place (the old file is kept as .old), one that Kyty has measured since stays. One without that note (an older run
+# script put it there, or Kyty measured it before one was shipped) gives way once.
+def follow_calibration(cal, dest):
+    def sha(path):
+        try:
+            with open(path, 'rb') as f: return hashlib.sha256(f.read()).hexdigest()
+        except FileNotFoundError: return ''
+    note = dest + '.shipped'
+    try:
+        with open(note, encoding='ascii', errors='replace') as f: put = f.read(100).strip()
+    except FileNotFoundError: put = ''
+    new, now = sha(cal), sha(dest)
+    if not new:
+        if put and now == put:  # (taken back: Kyty measures again)
+            os.replace(dest, dest + '.old')
+            print('kytyps5-run: %s is no longer shipped: Kyty measures for itself, the old one is %s.old' % (dest, os.path.basename(dest)), file=sys.stderr)
+        if put: os.remove(note)
+        return
+    if now and new == put: return
+    if now != new:
+        if now:
+            os.replace(dest, dest + '.old')
+            print('kytyps5-run: %s was not from the shipped calibration: renewed, the old one is %s.old' % (dest, os.path.basename(dest)), file=sys.stderr)
+        shutil.copy2(cal, dest + '.new')
+        os.replace(dest + '.new', dest)
+    with open(note + '.new', 'w') as f: f.write(new + '\n')
+    os.replace(note + '.new', note)
+
+
 shipped = None
 if not E.get('KYTY_UPSCALER_PROFILE'):
     found = []
-    for d in dirs:
+    for d in profile_dirs:
         for path in sorted(glob.glob(os.path.join(d, '*.json'))):
-            if path.endswith(('.calibration.json', '.runtime.json')): continue
+            if path.endswith(('.calibration.json', '.runtime.json', '.pssr.json')): continue
             prof = load(path)
             g = prof.get('game') if isinstance(prof, dict) and prof.get('schema') == 'kyty-upscaler-profile' else None
             if not isinstance(g, dict) or g.get('version') != version: continue
@@ -967,9 +1006,7 @@ if not E.get('KYTY_UPSCALER_PROFILE'):
                     os.replace(dest, dest + '.old')
                     print('kytyps5-run: %s was not the shipped profile: renewed, the old one is %s.old' % (dest, os.path.basename(dest)), file=sys.stderr)
                 shutil.copy2(path, dest)
-            cal = path[:-5] + '.calibration.json'
-            if os.path.isfile(cal) and not os.path.exists(os.path.join(store, os.path.basename(cal))):
-                shutil.copy2(cal, store)
+            follow_calibration(path[:-5] + '.calibration.json', dest[:-5] + '.calibration.json')
             export('KYTY_UPSCALER_PROFILE', dest, force=True)
             shipped = path
         except OSError as e:
@@ -1007,7 +1044,7 @@ if isinstance(defaults, dict):
     # streamed; e.g. fixed-size chunks for a title whose compute waits behind whole graphics buffers there.
     if stock_kernel:
         for k, v in (defaults.get('env_stock_kernel') or {}).items(): export(k, v)
-    # A title with a PSSR route (PSSR_ROUTES above) runs Kyty's upscalers on it without a profile: the helper is set up
+    # A title with a PSSR route (pssr_route above) runs Kyty's upscalers on it without a profile: the helper is set up
     # there too.
     if E.get('KYTY_UPSCALER_PROFILE') or _route is not None:
         up = defaults.get('upscaler', '')
@@ -1098,6 +1135,7 @@ PRESET_HEIGHTS = {'dlaa': 2160, 'ultra_quality': 1656, 'quality': 1440, 'balance
 # What the profile says of the title's presets (beta/title-profiles/README.md, taa.startup_render_presets).
 rp = (taa.get('startup_render_presets') or {}) if shipped else {}
 own_h = rp['game_lines'] if isinstance(rp.get('game_lines'), int) else 0  # the game's own render height at the 4K output (0: not known)
+export('KYTY_MENU_GAME_LINES', str(own_h) if own_h else '', force=True)
 
 
 def rr_preset(value, own_h, offered):

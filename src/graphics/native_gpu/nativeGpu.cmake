@@ -167,6 +167,8 @@ add_executable(native_gpu_pssr_bridge_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuPssrBridgeTests.cpp"
 )
 target_include_directories(native_gpu_pssr_bridge_tests PRIVATE ${inc_headers})
+target_link_libraries(native_gpu_pssr_bridge_tests nlohmann_json::nlohmann_json)
+target_compile_definitions(native_gpu_pssr_bridge_tests PRIVATE KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
 
 if(BUILD_TESTING)
 	add_test(NAME native_gpu_pssr_bridge COMMAND $<TARGET_FILE:native_gpu_pssr_bridge_tests>)

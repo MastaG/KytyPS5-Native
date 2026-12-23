@@ -1,13 +1,13 @@
 #pragma once
 
-// PSSR on the base console (KYTY_PSSR_BASE=1; off by default). For an executable listed in kTitles, the compares that
+// PSSR on the base console (KYTY_PSSR_BASE=1; off by default). For an executable that has a file (pssrUnlockFile.h), the compares that
 // send its renderer down the PS5 Pro's PSSR (mfsr2) path are changed, before guest entry, to take that path on the base
 // console. The title's cached SoC value, its guard and every other read of it stay as shipped, so the title keeps its
 // base-console graphics settings and Kyty stays in base mode (no Pro mode, no extra 1216 MiB). The PSSR packets then
 // reach the native upscaler (KYTY_NATIVE_PSSR, hlx-hdr unless set otherwise), which hands the title's own PSSR inputs to
 // HLX.
 //
-// The executables are data (kTitles); one installer (pssrUnlockInstall.h) checks and applies any of them, and refuses
+// The executables are data; one installer (pssrUnlockInstall.h) checks and applies any of them, and refuses
 // with a logged reason instead of stopping the launch. The PPSA38500 entry and the method are David's (dmorazasanchez):
 // beta d1deec7bd, 1c53e545a, e3c55e44e (his PSSR unlock headers): the 22 compare sites, the scale load that resumes
 // the title's own multiply, the renderer and memory checks. Changed here: the render size comes from the player's
@@ -38,6 +38,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <string>
+#include <vector>
 
 namespace Loader::PssrUnlock {
 
@@ -45,35 +47,33 @@ constexpr uint64_t kMiB   = 1ull << 20u;
 constexpr uint64_t kBlock = 2 * kMiB; // the PSSR library's memory block
 
 struct Title {
-	const char*     title_id;
-	const char*     app_ver;
-	uint64_t        text_filesz; // the executable's first PT_LOAD (code), as shipped
-	uint64_t        min_mapped;  // the mapped image covers every RVA below
-	uint32_t        soc;         // the title's cached SoC byte (1: Pro)
-	const uint32_t* sites;       // "cmp byte [soc], 1" that select the PSSR path: the immediate becomes 0
-	size_t          site_count;
-	const struct Span {
-		uint32_t rva, bytes;
-	}*     intact; // compared with the file before any write: another patch there is a conflict
-	size_t intact_count;
-	uint32_t        scale_site;   // the PSSR path's render-scale load (replaced, ScaleLoad)
-	uint32_t        scale_resume; // where the title's own multiply, truncate and stores continue
+	std::string           title_id, app_ver;
+	uint64_t              text_filesz = 0; // the executable's first PT_LOAD (code), as shipped
+	uint64_t              min_mapped  = 0; // the mapped image covers every RVA below
+	uint32_t              soc         = 0; // the title's cached SoC byte (1: Pro)
+	std::vector<uint32_t> sites;           // "cmp byte [soc], 1" that select the PSSR path: the immediate becomes 0
+	struct Span {
+		uint32_t rva = 0, bytes = 0;
+	};
+	std::vector<Span> intact;           // compared with the file before any write: another patch there is a conflict
+	uint32_t          scale_site   = 0; // the PSSR path's render-scale load (replaced, ScaleLoad)
+	uint32_t          scale_resume = 0; // where the title's own multiply, truncate and stores continue
 	// The PSSR library's memory as the title allocates it: blocks of kBlock, one allocation each.
-	uint32_t shared_blocks, context_blocks;
-	uint32_t output_w, output_h; // the PSSR context's output (the title's 4K)
+	uint32_t shared_blocks = 0, context_blocks = 0;
+	uint32_t output_w = 0, output_h = 0; // the PSSR context's output (the title's 4K)
 	// Renderer state read at each PSSR stage (RVAs of 32-bit values)
-	uint32_t support, mode, render_w, render_h, post_w, post_h, display_w, display_h, pool;
-	uint32_t support_bit, mode_value, pool_pages;
+	uint32_t support = 0, mode = 0, render_w = 0, render_h = 0, post_w = 0, post_h = 0, display_w = 0, display_h = 0, pool = 0;
+	uint32_t support_bit = 0, mode_value = 0, pool_pages = 0;
 	// The render sizes offered on this path (heights; the width follows the output's aspect)
-	uint32_t min_render_h, max_render_h, default_render_h;
+	uint32_t min_render_h = 0, max_render_h = 0, default_render_h = 0;
 	// Byte patches (the second kind of entry): each `from` is checked against the loaded code and the file, then
 	// replaced by `to` (same length, at most 8 bytes).
-	const struct Patch {
-		uint32_t rva;
-		uint8_t  len;
-		uint8_t  from[8], to[8];
-	}*     patches     = nullptr;
-	size_t patch_count = 0;
+	struct Patch {
+		uint32_t rva = 0;
+		uint8_t  len = 0;
+		uint8_t  from[8] {}, to[8] {};
+	};
+	std::vector<Patch> patches;
 	// The title's own dynamic resolution sets the render size, frame by frame (no scale load, no renderer state read; the
 	// inputs may be larger images than the frame's size).
 	bool title_render_size = false;
@@ -81,62 +81,6 @@ struct Title {
 	// checked block by block (Apart), and the kernel's record is queried per block.
 	bool blocks_apart = false;
 };
-
-// PPSA38500 01.002.001 (David's measurements, beta PSSR unlock header at 856cb568a).
-constexpr uint32_t kPpsa38500Sites[] = {
-    0x62e5ef3, 0x62e5f8b, 0x62e6768, 0x62e6c96, // support, init, release, dispatch
-    0x2993530, 0x2afc165, 0x64b09ca, 0x64b103e, // mode getter, sizes, reset, startup
-    0xf3445,   0xf3488,   0xf6e22,   0xf6e71,   0xf7012, 0xf7053, 0xfb9c7,
-    0x356283,  0x14960f0, 0x14997a4, 0x3858248, 0x385829c, 0x38583da, 0x642b77a};
-// The scale load and the code it resumes, the other mode-5 methods (18 bytes each, as David checks them), and a SoC
-// compare that stays (0x3e0fb69: its 7 bytes only; the ultra_quality render preset's budget patch starts at 0x3e0fb75).
-constexpr Title::Span kPpsa38500Intact[] = {{0x62e6bc5, 18}, {0x62e6c07, 18}, {0x62e6c18, 18}, {0x62e6c22, 18},
-                                      {0x62e6a16, 18}, {0x8530d97, 18}, {0x64b13a0, 18}, {0x3e0fb69, 7}};
-// PPSA38500 01.003.001 (eboot sha256 a8a89fac...): the same sites and spans, found from 01.002.001's by the surrounding
-// instructions (2026-12-22). The executable holds 25 "cmp byte [soc], 1" in each version; the same 22 are changed and
-// the same 3 stay. The spans are the same instructions (five byte-identical, three with another displacement); the
-// render-memory budget (pool_pages) and the methods' constants are unchanged.
-constexpr uint32_t kPpsa38500V01003Sites[] = {
-    0x61f4a13, 0x61f4aab, 0x61f5288, 0x61f57b6, // support, init, release, dispatch
-    0x287c980, 0x299af75, 0x63c6bea, 0x63c725e, // mode getter, sizes, reset, startup
-    0xf36f5,   0xf3738,   0xf70cc,   0xf711b,   0xf72bc, 0xf72fd, 0xfbc7a,
-    0x7f02cc,  0x7d147a,  0x7d4b91,  0x370f501, 0x370f555, 0x370f6b7, 0x633d30a};
-constexpr Title::Span kPpsa38500V01003Intact[] = {{0x61f56e5, 18}, {0x61f5727, 18}, {0x61f5738, 18}, {0x61f5742, 18},
-                                            {0x61f5536, 18}, {0x84a56d7, 18}, {0x63c75c0, 18}, {0x3c977b9, 7}};
-// PPSA07631 01.005.002 (eboot sha256 6d383b38..., the user's executable, analysed statically 2026-12-20: notes
-// BC250/saros-pssr-route.md). The PS5 platform module's startup (0xc68a30) asks the engine's cached Pro answer
-// (0xc69024: a function-static copy of sceKernelIsTrinityMode()) at 0xc68a53 and returns without PSSR when it is false;
-// after it come sceSysmoduleLoadModule(0x137), libScePsml_mfsr2 Initialize / GetSharedRequirements /
-// CreateSharedResources, the r.SIE.PSSR.PhysicalMemoryBlockPoolSize pool (33 blocks in the game's config) and the flag
-// 0x9425198 the view-family setup (0x69d0c00) needs, with r.SIE.PSSR.Enable (default 1; no config sets it), before it
-// gives the view family the PSSR upscaler. The patch: that one call becomes `mov al, 1` (two bytes) and a 3-byte nop.
-// The other nine callers of 0xc69024 (the `_Trinity` / `_Eco` device-profile name, the Turbo profile, the DRS mode,
-// ...) keep the base console's answer. The intact spans: the call's function head and the flag store (another patch
-// there is a conflict).
-constexpr Title::Patch kPpsa07631Patches[] = {
-    {0xc68a53, 5, {0xe8, 0xcc, 0x05, 0x00, 0x00}, {0xb0, 0x01, 0x0f, 0x1f, 0x00}}};
-constexpr Title::Span kPpsa07631Intact[] = {{0xc68a30, 0x23}, {0xc68a58, 0x8}, {0xc68b30, 7}, {0xc69024, 0x10}};
-constexpr Title    kTitles[]    = {
-    {"PPSA38500", "01.002.001", 0x8f692dc, 0xe7c54e8, 0xe0e7650, kPpsa38500Sites, std::size(kPpsa38500Sites), kPpsa38500Intact,
-     std::size(kPpsa38500Intact), 0x62e6bc5, 0x62e6c07, 123, 32, 3840, 2160, 0xb3d212c, 0xb3d2130, 0xd6fabb0, 0xd6fabb4,
-     0xd6ff360, 0xd6ff364, 0xc042d18, 0xcd74850, 0xe3d1f20, 0x10, 5, 0x2d80, 720, 1440, 1080},
-    {"PPSA38500", "01.003.001", 0x8ec92cc, 0xe6e1da8, 0xe003cd0, kPpsa38500V01003Sites, std::size(kPpsa38500V01003Sites),
-     kPpsa38500V01003Intact, std::size(kPpsa38500V01003Intact), 0x61f56e5, 0x61f5727, 123, 32, 3840, 2160, 0xb32ed0c, 0xb32ed10,
-     0xd6164f0, 0xd6164f4, 0xd61aca0, 0xd61aca4, 0xbf9fc78, 0xcc8fff0, 0xe2ee5a0, 0x10, 5, 0x2d80, 720, 1440, 1080},
-    // Render heights: whatever the dynamic resolution's bounds allow (360p to 2160p, the rows' range); 1296p (the device
-    // profile's 60 % of 2160, the largest size the engine preallocates on a base PS5) when the bounds are not read yet.
-    // Shared 123 blocks as libScePsml_mfsr2 asks; a 4K context 32.
-    {"PPSA07631", "01.005.002", 0x6f893ec, 0x9426000, 0, nullptr, 0, kPpsa07631Intact, std::size(kPpsa07631Intact), 0, 0,
-     123, 32, 3840, 2160, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 360, 2160, 1296, kPpsa07631Patches,
-     std::size(kPpsa07631Patches), true, true},
-};
-
-inline const Title* Find(const char* title_id, const char* app_ver) {
-	for (const auto& t: kTitles) {
-		if (std::strcmp(t.title_id, title_id) == 0 && std::strcmp(t.app_ver, app_ver) == 0) return &t;
-	}
-	return nullptr;
-}
 
 // "cmp byte [rip + disp32], 1" whose operand is the SoC byte.
 inline bool SiteMatches(const uint8_t* p, uint32_t rva, uint32_t soc) {

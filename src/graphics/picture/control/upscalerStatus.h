@@ -7,7 +7,6 @@
 #include "graphics/picture/ledger/missingGuides.h"
 
 #include <cstdint>
-#include <functional>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -78,7 +77,7 @@ struct UpscalerFacts {
 	double idle_seconds    = 0;      // for how long the game has shown pictures without one for the upscaler, which runs or may start (run/idleTime.h)
 	bool   idle_refused    = false;  // and it asks for upscaling all the same
 	bool calibration_waits = false;  // for memory
-	std::function<bool()> calibrating = [] { return false; }; // whether the game's TAA is still being measured; asked only when nothing else is left to say
+	bool calibrating       = false;  // the game's TAA is still being measured
 };
 struct UpscalerAnswer: Shortfall {
 	bool               starting = false; // it has not run yet

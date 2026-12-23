@@ -4,6 +4,7 @@
 import asyncio
 import base64
 import collections
+import contextlib
 import glob
 import hashlib
 import http.client
@@ -341,11 +342,8 @@ FLAG_TITLES = {
     "live_render_scale": (GFX_TITLE,),  # KYTY_LIVE_RENDER_SCALE (loader/liveRenderScale.h)
     "live_render_scale_sync": (GFX_TITLE,),
     "exact_inputs": (GFX_TITLE,),  # KYTY_UPSCALER_EXACT_INPUTS: titles whose upscaler profile has taa.exact_inputs
-    "pssr_base": (GFX_TITLE, RENDER_RES_BOUNDS[0]),  # KYTY_PSSR_BASE (loader/pssrUnlock.h kTitles)
     "pssr_hlx": (GFX_TITLE,),  # KYTY_NATIVE_PSSR=hlx-hdr: titles with a PSSR recipe
-    "pssr_live": (GFX_TITLE,),  # KYTY_PSSR_LIVE: acts only with KYTY_PSSR_BASE
     "pssr_live_fov": (GFX_TITLE,),  # KYTY_PSSR_FG_LIVE_FOV: acts only with KYTY_PSSR_BASE
-    "pssr_base_free": (GFX_TITLE, RENDER_RES_BOUNDS[0]),  # KYTY_PSSR_BASE_FREE: acts only with KYTY_PSSR_BASE
     "pssr_cb_sil": (GFX_TITLE,),  # KYTY_PSSR_CB_SIL: its PSSR route (pssr_pack.s)
     "pssr_tonemap_bridge": (GFX_TITLE,),  # KYTY_PSSR_TONEMAP_BRIDGE: its PSSR route
     "rr_mode": tuple(t for t, _ in RENDER_RES_MODE),  # KYTY_RENDER_MODE_TABLE (loader/renderModeTable.cpp)
@@ -359,6 +357,9 @@ FLAG_TITLES = {
     "dmem_range_1000000000": (RENDER_RES_BOUNDS[0],),
     "dmem_range_8000000000": ("PPSA26344",),
 }
+# Those of KYTY_PSSR_BASE come from the files of the Kyty in use instead (_flag_titles): its switches, and the one that acts only where Kyty
+# sets the render size there.
+FLAG_TITLES_PSSR, FLAG_TITLES_PSSR_SCALE = ("pssr_base", "pssr_base_free"), ("pssr_live",)
 FLAG_TITLES_GAME_ONLY = ("pad_glyphs",)  # per game only (applies at game start)
 GFX_SCHEMA = "kyty-graphics-settings-v1"
 GFX_DIR = os.path.join(CONFIG_DIR, "graphics")
@@ -430,15 +431,7 @@ def _json_read(path):
 
 def _json_write_user(path, doc):
     """Writes `doc` to a file in the user's config as the user, through a new file and a rename."""
-    _mkdir_user(os.path.dirname(path))
-    tmp = path + ".tmp"
-    if os.path.lexists(tmp):
-        os.remove(tmp)
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w",
-                   encoding="utf-8") as f:
-        f.write(json.dumps(doc, indent=2) + "\n")
-    os.replace(tmp, path)
-    os.lchown(path, *_ids())
+    _write_file(path, json.dumps(doc, indent=2) + "\n")
 
 
 def _gfx_path(tid):
@@ -774,15 +767,7 @@ def _keep_write(names):
         if os.path.lexists(KEEP_PLUGINS):
             os.remove(KEEP_PLUGINS)
         return
-    _mkdir_user(CONFIG_DIR)
-    tmp = KEEP_PLUGINS + ".tmp"
-    if os.path.lexists(tmp):
-        os.remove(tmp)
-    # Root writes in the user's folder: never through a link put there.
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w") as f:
-        f.write("".join(name + "\n" for name in sorted(names, key=str.lower)))
-    os.replace(tmp, KEEP_PLUGINS)
-    os.lchown(KEEP_PLUGINS, *_ids())
+    _write_file(KEEP_PLUGINS, "".join(name + "\n" for name in sorted(names, key=str.lower)))
 
 
 def _plugins_state():
@@ -790,20 +775,75 @@ def _plugins_state():
     return [{"name": n, "keep": "*" in keep or n in keep} for n in _plugin_names()]
 
 
+# The small files the plugin writes, and the settings among them. Its calls run on Decky's loop and on worker threads at
+# the same time, so each file is written whole through one new file beside it, one writer at a time.
+_files_lock = threading.RLock()
+
+
+def _write_file(path, text, user=True):
+    """Puts `text` in place of what the file holds: whoever reads it meanwhile has the old or the new one, whole.
+    user: the file belongs to the user (a folder of his that is missing is made), not to root."""
+    if user:
+        _mkdir_user(os.path.dirname(path))
+    else:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with _files_lock:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+        # Root writes in the user's folder: never through a link put there.
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w",
+                       encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+        if user:
+            os.lchown(path, *_ids())
+
+
+# The plugin's settings (SETTINGS) are changed in one way: with _settings() as s. _load is for reading alone.
+_settings_lock = threading.Lock()
+
+
 def _load():
+    """The settings to read; {} when there are none yet or they cannot be read (the log says so)."""
     try:
-        with open(SETTINGS) as f:
-            return json.load(f)
-    except (OSError, ValueError):
+        with open(SETTINGS, encoding="utf-8") as f:
+            s = json.load(f)
+        if isinstance(s, dict):
+            return s
+        why = "no JSON object"
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as e:
+        why = str(e)
+    decky.logger.error("settings %s not readable: %s", SETTINGS, why)
+    return {}
 
 
-def _save(s):
-    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
-    tmp = SETTINGS + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(s, f, indent=1)
-    os.replace(tmp, SETTINGS)
+@contextlib.contextmanager
+def _settings():
+    """The settings to change: read, handed out and saved under one lock, so that no change made at the same time is lost.
+    Not saved when the block raises, nor when it changed nothing. No await and no second _settings() inside.
+    A file that is there and is no JSON object is set aside as settings.json.unreadable, not saved over; one that cannot
+    be read at all (OSError) raises."""
+    with _settings_lock:
+        try:
+            with open(SETTINGS, encoding="utf-8") as f:
+                text = f.read()
+        except FileNotFoundError:
+            text = "{}"
+        try:
+            s = json.loads(text)
+        except ValueError:
+            s = None
+        if not isinstance(s, dict):
+            os.replace(SETTINGS, SETTINGS + ".unreadable")
+            decky.logger.error("settings %s held no JSON object: kept as %s.unreadable, started anew", SETTINGS, SETTINGS)
+            text, s = "{}", {}
+        before = json.dumps(json.loads(text))
+        yield s
+        if json.dumps(s) != before:
+            _write_file(SETTINGS, json.dumps(s, indent=1), user=False)
 
 
 def _run(*cmd):
@@ -946,10 +986,7 @@ def _hlx_dlss_start(popen=None):
         return {"ok": False, "log": "a game is running: close it first (the set-up takes the CPU and memory the game needs)"}
     uid, gid = _ids()
     _mkdir_user(os.path.dirname(HLX_DLSS_LOG))
-    with open(HLX_DLSS_STATUS + ".tmp", "w") as f:
-        f.write("title=HLX DLSS\nstate=running\npercent=-1\ntext=Starting...\nnote=\n")
-    os.replace(HLX_DLSS_STATUS + ".tmp", HLX_DLSS_STATUS)
-    os.lchown(HLX_DLSS_STATUS, uid, gid)
+    _write_file(HLX_DLSS_STATUS, "title=HLX DLSS\nstate=running\npercent=-1\ntext=Starting...\nnote=\n")
     env = {"HOME": HOME, "USER": USER, "LOGNAME": USER, "PATH": "/usr/local/bin:/usr/bin:/bin",
            "XDG_RUNTIME_DIR": "/run/user/%d" % uid, "LANG": os.environ.get("LANG", "C.UTF-8")}
     log = open(HLX_DLSS_LOG, "a")
@@ -980,11 +1017,7 @@ def _hlx_dlss_cancel(kill=None):
                 kill(p, signal.SIGKILL)
             except OSError:
                 pass
-        with open(HLX_DLSS_STATUS + ".tmp", "w") as f:
-            f.write("title=HLX DLSS\nstate=cancelled\npercent=-1\ntext=Cancelled: nothing was changed.\nnote=\n")
-        os.replace(HLX_DLSS_STATUS + ".tmp", HLX_DLSS_STATUS)
-        uid, gid = _ids()
-        os.lchown(HLX_DLSS_STATUS, uid, gid)
+        _write_file(HLX_DLSS_STATUS, "title=HLX DLSS\nstate=cancelled\npercent=-1\ntext=Cancelled: nothing was changed.\nnote=\n")
     threading.Thread(target=later, daemon=True).start()
     return {"ok": True, "log": ""}
 
@@ -1636,9 +1669,8 @@ def _limine_apply(st):
         out = "\n".join(x for x in [out[-400:], note or note2,
                                     code2 != 0 and "limine-update failed again with the previous drop-in: the boot entries may be stale"] if x)
         return {"ok": False, "log": out}
-    s = _load()
-    s.pop("reverted_boot", None)
-    _save(s)
+    with _settings() as s:
+        s.pop("reverted_boot", None)
     return {"ok": True, "log": "\n".join(x for x in log + [note] if x)}
 
 
@@ -1836,10 +1868,11 @@ def _scan(folder, extra=()):
                       "icon": _icon(path, tid), "outside": outside})
     zars = {p: m for p, m in zars.items() if os.path.exists(p)}
     if zars != zars_before:
-        # Read again: a shortcut saved meanwhile (set_game) stays.
-        s = _load()
-        s["zar_meta"] = zars
-        _save(s)
+        try:
+            with _settings() as s:
+                s["zar_meta"] = zars
+        except OSError as e:  # (what the archives held is only remembered: the games are found all the same)
+            decky.logger.error("settings not saved: %s", e)
     return games
 
 
@@ -1940,11 +1973,7 @@ def _addcont_write(tid, entry):
         if os.path.exists(path):
             os.remove(path)
         return
-    _mkdir_user(ADDCONT_DIR)
-    with open(path + ".tmp", "w") as f:
-        f.write(ADDCONT_HEAD + "".join(l + "\n" for l in lines))
-    os.replace(path + ".tmp", path)
-    os.lchown(path, *_ids())
+    _write_file(path, ADDCONT_HEAD + "".join(l + "\n" for l in lines))
 
 
 def _present_mode(tid):
@@ -1973,15 +2002,7 @@ def _vblank_write(path, rate):
         if os.path.lexists(path):
             os.remove(path)
         return
-    _mkdir_user(os.path.dirname(path))
-    tmp = path + ".tmp"
-    if os.path.lexists(tmp):
-        os.remove(tmp)
-    # Root writes in the user's folder: never through a link put there.
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w") as f:
-        f.write(rate + "\n")
-    os.replace(tmp, path)
-    os.lchown(path, *_ids())
+    _write_file(path, rate + "\n")
 
 
 def _audio_read(path):
@@ -2079,15 +2100,7 @@ def _audio_write(path, mode):
         if os.path.lexists(path):
             os.remove(path)
         return
-    _mkdir_user(os.path.dirname(path))
-    tmp = path + ".tmp"
-    if os.path.lexists(tmp):
-        os.remove(tmp)
-    # Root writes in the user's folder: never through a link put there.
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w") as f:
-        f.write(mode + "\n")
-    os.replace(tmp, path)
-    os.lchown(path, *_ids())
+    _write_file(path, mode + "\n")
 
 
 def _title_ok(tid):
@@ -2123,34 +2136,40 @@ def _keys_read(path):
 def _keys_write(path, key, value):
     """Sets key=value in one of the wrapper's NAME=VALUE files (value None: no line for it), keeping
     every other line, comments included, as it is. A file left with nothing in it is removed."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            text = f.read(1 << 20)
-    except FileNotFoundError:
-        text = ""
-    keep = [l for l in text.splitlines() if l.split("#", 1)[0].strip().partition("=")[0].strip() != key]
-    if value is not None:
-        keep.append("%s=%s" % (key, value))
-    if not any(l.strip() for l in keep):
-        if os.path.lexists(path):
-            os.remove(path)
-        return
-    _mkdir_user(os.path.dirname(path))
-    tmp = path + ".tmp"
-    if os.path.lexists(tmp):
-        os.remove(tmp)
-    # Root writes in the user's folder: never through a link put there.
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w",
-                   encoding="utf-8") as f:
-        f.write("".join(l + "\n" for l in keep))
-    os.replace(tmp, path)
-    os.lchown(path, *_ids())
+    with _files_lock:  # (from the reading on: a line set at the same time stays)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read(1 << 20)
+        except FileNotFoundError:
+            text = ""
+        keep = [l for l in text.splitlines() if l.split("#", 1)[0].strip().partition("=")[0].strip() != key]
+        if value is not None:
+            keep.append("%s=%s" % (key, value))
+        if not any(l.strip() for l in keep):
+            if os.path.lexists(path):
+                os.remove(path)
+            return
+        _write_file(path, "".join(l + "\n" for l in keep))
 
 
 def _wrapper_dirs(name):
     """The folders the launch wrapper of the Kyty in use reads `name` (title-profiles, title-defaults) from,
     in its order."""
     return [os.path.join(_kyty()["dir"], name), os.path.join(PACKAGE_SHARE, name)]
+
+
+def _flag_titles():
+    """The title gates: FLAG_TITLES, and those of the way to a game's own PSSR on the base console, a file an executable
+    (title-profiles/<title id>-<version>.pssr.json, which Kyty and the wrapper read too)."""
+    routes = {}
+    for d in _wrapper_dirs("title-profiles"):
+        for path in sorted(glob.glob(os.path.join(d, "*.pssr.json"))):
+            routes.setdefault(os.path.basename(path), _json_read(path) or {})
+        if routes:
+            break
+    titles = lambda take: tuple(sorted({n.split("-", 1)[0] for n, r in routes.items() if r.get("schema") == "kyty-pssr-route" and take(r)}))
+    return {**FLAG_TITLES, **{k: titles(lambda r: True) for k in FLAG_TITLES_PSSR},
+            **{k: titles(lambda r: r.get("render_size") == "scale_load") for k in FLAG_TITLES_PSSR_SCALE}}
 
 
 def _title_defaults(tid):
@@ -2172,7 +2191,7 @@ def _upscaler_versions(tid, render_presets=False):
     versions = set()
     for d in _wrapper_dirs("title-profiles"):
         for path in sorted(glob.glob(os.path.join(d, "*.json"))):
-            if path.endswith((".calibration.json", ".runtime.json")):
+            if path.endswith((".calibration.json", ".runtime.json", ".pssr.json")):
                 continue
             try:
                 if os.path.getsize(path) > 16 << 20:
@@ -2201,7 +2220,7 @@ def _profile_path(tid, version):
     title-profiles folder that has one (the wrapper prefers the one for this executable when there are more)."""
     for d in _wrapper_dirs("title-profiles"):
         for path in sorted(glob.glob(os.path.join(d, "*.json"))):
-            if path.endswith((".calibration.json", ".runtime.json")):
+            if path.endswith((".calibration.json", ".runtime.json", ".pssr.json")):
                 continue
             try:
                 prof = _json_read(path) if os.path.getsize(path) <= 16 << 20 else None
@@ -2451,12 +2470,13 @@ def _flags(tid):
         # HLX FSR 4's skip list (the Upscaler tab's row while there is one).
         "hlx_skip": _hlx_skip(),
     }
-    # Title gates (FLAG_TITLES): on a game's page only for their titles; on the page for every game with their titles.
-    for key, titles in FLAG_TITLES.items():
+    # Title gates: on a game's page only for their titles; on the page for every game with their titles.
+    gates = _flag_titles()
+    for key, titles in gates.items():
         here = _canon(tid) in titles if tid else key not in FLAG_TITLES_GAME_ONLY
         out["supports"][key] = out["supports"].get(key, True) and here
     if not tid:
-        out["flag_titles"] = {k: list(v) for k, v in FLAG_TITLES.items() if k not in FLAG_TITLES_GAME_ONLY}
+        out["flag_titles"] = {k: list(v) for k, v in gates.items() if k not in FLAG_TITLES_GAME_ONLY}
     if tid:
         out["game"] = _flag_values(_keys_read(os.path.join(ENV_DIR, tid)))
         env = _title_defaults(tid).get("env")
@@ -2650,15 +2670,7 @@ def _present_mode_write(tid, mode):
         if os.path.lexists(path):
             os.remove(path)
         return
-    _mkdir_user(PRESENT_DIR)
-    tmp = path + ".tmp"
-    if os.path.lexists(tmp):
-        os.remove(tmp)
-    # Root writes in the user's folder: never through a link put there.
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w") as f:
-        f.write(mode + "\n")
-    os.replace(tmp, path)
-    os.lchown(path, *_ids())
+    _write_file(path, mode + "\n")
 
 
 def _addons_scan(games, again=""):
@@ -2673,32 +2685,34 @@ def _addons_scan(games, again=""):
         found = _find_addons(g["path"])
         if found is None:
             continue
-        if not entry and _addcont_foreign(tid):
-            # A file the plugin did not write (by hand, or by another tool): what it lists stays what the
-            # game gets, and it is not rewritten. Found labels it leaves out start switched off.
-            listed = _addcont_lines(tid)
-            labels = {l.split("=", 1)[0] for l in listed}
-            entry = {"key": key, "found": found, "extra": sorted(l for l in listed if l.split("=", 1)[0] not in found),
-                     "off": [l for l in found if l not in labels]}
-            s = _load()
-            s.setdefault("addcont", {})[tid] = entry
-            _save(s)
-            decky.logger.info("add-ons of %s: %d found, the existing file kept (%d off)", tid, len(found),
-                              len(entry["off"]))
-            done += 1
-            continue
-        entry = dict(entry or {})
-        known = set(found) | set(entry.get("off", []))
-        extra = entry.get("extra", []) + [l for l in _addcont_lines(tid) if l.split("=", 1)[0] not in known]
-        entry.update({"key": key, "found": found, "extra": sorted(set(extra)),
-                      "off": [l for l in entry.get("off", []) if l in found or l in {e.split("=", 1)[0] for e in extra}]})
-        s = _load()
-        s.setdefault("addcont", {})[tid] = entry
-        _save(s)
-        _addcont_write(tid, entry)
-        decky.logger.info("add-ons of %s: %d found, %d by hand", tid, len(found), len(entry["extra"]))
+        with _settings() as s:
+            _addons_found(s.setdefault("addcont", {}), tid, key, found)
         done += 1
     return done
+
+
+def _addons_found(addcont, tid, key, found):
+    """What the look into a game's executable found goes to the settings' `addcont` and, but for a file that is not the
+    plugin's, to the file the wrapper reads."""
+    entry = addcont.get(tid)
+    if not entry and _addcont_foreign(tid):
+        # A file the plugin did not write (by hand, or by another tool): what it lists stays what the
+        # game gets, and it is not rewritten. Found labels it leaves out start switched off.
+        listed = _addcont_lines(tid)
+        labels = {l.split("=", 1)[0] for l in listed}
+        addcont[tid] = entry = {"key": key, "found": found,
+                                "extra": sorted(l for l in listed if l.split("=", 1)[0] not in found),
+                                "off": [l for l in found if l not in labels]}
+        decky.logger.info("add-ons of %s: %d found, the existing file kept (%d off)", tid, len(found), len(entry["off"]))
+        return
+    entry = dict(entry or {})
+    known = set(found) | set(entry.get("off", []))
+    extra = entry.get("extra", []) + [l for l in _addcont_lines(tid) if l.split("=", 1)[0] not in known]
+    entry.update({"key": key, "found": found, "extra": sorted(set(extra)),
+                  "off": [l for l in entry.get("off", []) if l in found or l in {e.split("=", 1)[0] for e in extra}]})
+    addcont[tid] = entry
+    _addcont_write(tid, entry)
+    decky.logger.info("add-ons of %s: %d found, %d by hand", tid, len(found), len(entry["extra"]))
 
 
 def _addons(tid, entry):
@@ -2755,10 +2769,7 @@ def _patch_files(again=False):
                 return json.load(f), str(e) or type(e).__name__
         except (OSError, ValueError):
             return None, str(e) or type(e).__name__
-    os.makedirs(PATCH_CACHE, exist_ok=True)
-    with open(index + ".tmp", "w") as f:
-        json.dump(files, f)
-    os.replace(index + ".tmp", index)
+    _write_file(index, json.dumps(files), user=False)
     _patch_catalog.update(time=now, files=files)
     return files, ""
 
@@ -2873,20 +2884,12 @@ def _patch_write(tid, doc, on):
             os.remove(path)
         return
     out = {**doc, "mods": [{**m, "enabled": m["name"] in on} for m in doc["mods"]]}
-    _mkdir_user(PATCHES_DIR)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(out, f, indent=1, ensure_ascii=False)
-    os.replace(path + ".tmp", path)
-    os.lchown(path, *_ids())
+    _write_file(path, json.dumps(out, indent=1, ensure_ascii=False))
 
 
-def _patch_entry(tid, entry):
-    s = _load()
-    if entry is None:
+def _patch_forget(tid):
+    with _settings() as s:
         s.get("patches", {}).pop(tid, None)
-    else:
-        s.setdefault("patches", {})[tid] = entry
-    _save(s)
 
 
 def _patch_read(tid, version, again=False):
@@ -2896,7 +2899,7 @@ def _patch_read(tid, version, again=False):
     if entry and entry.get("version") != version:
         # The game was replaced by another version: its old patches would stop it from starting.
         _patch_write(tid, None, [])
-        _patch_entry(tid, None)
+        _patch_forget(tid)
         entry = None
     cached = None
     if entry:
@@ -2924,18 +2927,17 @@ def _patch_read(tid, version, again=False):
             why = f"{f['name']}: {e}"
             decky.logger.info("patches of %s: %s", tid, why)
             continue
-        os.makedirs(PATCH_CACHE, exist_ok=True)
-        with open(_patch_cached(f["name"]) + ".tmp", "w", encoding="utf-8") as out:
-            json.dump(doc, out, ensure_ascii=False)
-        os.replace(_patch_cached(f["name"]) + ".tmp", _patch_cached(f["name"]))
+        _write_file(_patch_cached(f["name"]), json.dumps(doc, ensure_ascii=False), user=False)
         names = {m["name"] for m in doc["mods"]}
-        on = [n for n in (entry or {}).get("on", []) if n in names]
-        _patch_entry(tid, {"version": version, "file": f["name"], "count": len(doc["mods"]), "on": on})
-        _patch_write(tid, doc, on)
+        with _settings() as s:
+            kept = s.setdefault("patches", {})
+            on = [n for n in (kept.get(tid) or {}).get("on", []) if n in names]  # (as it is now: the download took its time)
+            kept[tid] = {"version": version, "file": f["name"], "count": len(doc["mods"]), "on": on}
+            _patch_write(tid, doc, on)
         return doc, {"state": "ready"}
     if entry:
         _patch_write(tid, None, [])
-        _patch_entry(tid, None)
+        _patch_forget(tid)
     return None, {"state": "none", "others": others, "error": why}
 
 
@@ -3375,9 +3377,8 @@ class Plugin:
     async def set_channel(self, channel):
         if channel not in CHANNELS:
             return {"tag": "", "channel": _channel(), "error": f"unknown channel {channel}"}
-        s = _load()
-        s["channel"] = channel
-        _save(s)
+        with _settings() as s:
+            s["channel"] = channel
         return await self.latest_release(channel)
 
     # --- KytyPS5-Native ---------------------------------------------------------------------------
@@ -3564,10 +3565,9 @@ class Plugin:
                     code, out = _run(ostree, "kargs", *[f"--append-if-missing={a}" for a in add])
                     if code != 0:
                         return {"ok": False, "log": out[-400:]}
-                s = _load()
-                s["ostree_kargs"] = sorted(set(s.get("ostree_kargs", [])) | set(add))
-                s.pop("reverted_boot", None)
-                _save(s)
+                with _settings() as s:
+                    s["ostree_kargs"] = sorted(set(s.get("ostree_kargs", [])) | set(add))
+                    s.pop("reverted_boot", None)
                 return {"ok": True, "log": "\n".join(log)}
             if st["method"] == "limine":
                 return _limine_apply(st)
@@ -3589,9 +3589,8 @@ class Plugin:
                     log.append(f"{it['key']}={it['configured']} is set in {it['file']}: left as it is")
                 elif it["configured"] != it["want"] or it.get("file") == MODPROBE_CONF:
                     mine[it["key"]] = it["want"]
-            s = _load()
-            s.pop("reverted_boot", None)
-            _save(s)
+            with _settings() as s:
+                s.pop("reverted_boot", None)
             if mine:
                 with open(MODPROBE_CONF, "w") as f:
                     f.write("# KytyPS5-Native (Decky plugin): KFD queues for PS5 games.\n"
@@ -3614,9 +3613,8 @@ class Plugin:
                     code, out = _run(ostree, "kargs", *[f"--delete-if-present={a}" for a in added])
                     if code != 0:
                         return {"ok": False, "log": out[-400:]}
-                s = _load()
-                s["ostree_kargs"] = []
-                _save(s)
+                with _settings() as s:
+                    s["ostree_kargs"] = []
             elif os.path.exists(LIMINE_CONF):
                 prev = _read(LIMINE_CONF)
                 os.remove(LIMINE_CONF)
@@ -3635,9 +3633,8 @@ class Plugin:
                 code, out = _update_boot()
                 if code != 0:
                     log.append(out[-300:])
-            s = _load()
-            s["reverted_boot"] = _read("/proc/sys/kernel/random/boot_id")
-            _save(s)
+            with _settings() as s:
+                s["reverted_boot"] = _read("/proc/sys/kernel/random/boot_id")
             return {"ok": True, "log": "\n".join(x for x in log if x)}
         return await asyncio.to_thread(work)
 
@@ -3697,11 +3694,10 @@ class Plugin:
                 ok = False
                 log.append(f"{checks[key]['label'] if key in checks else 'step'} failed: {str(e)[-200:]}")
                 decky.logger.exception("pc setup %s", key)
-        s = _load()
-        s["pc_changes"] = sorted(set(s.get("pc_changes", [])) | set(done))
-        if group:
-            s["pc_group_boot"] = _read("/proc/sys/kernel/random/boot_id")
-        _save(s)
+        with _settings() as s:
+            s["pc_changes"] = sorted(set(s.get("pc_changes", [])) | set(done))
+            if group:
+                s["pc_group_boot"] = _read("/proc/sys/kernel/random/boot_id")
         return {"ok": ok, "log": "\n".join(log) or "Nothing to set up"}
 
     async def pc_undo(self):
@@ -3737,11 +3733,10 @@ class Plugin:
         if (await asyncio.to_thread(_kernel_status))["ours"]:
             r = await self.kernel_revert()
             log.append("Kernel config removed (after a reboot)" if r.get("ok") else f"kernel config not reverted: {r.get('log')}")
-        s = _load()
-        s["pc_changes"] = left
-        if group:
-            s["pc_group_boot"] = _read("/proc/sys/kernel/random/boot_id")
-        _save(s)
+        with _settings() as s:
+            s["pc_changes"] = left
+            if group:
+                s["pc_group_boot"] = _read("/proc/sys/kernel/random/boot_id")
         return {"ok": not left, "log": "\n".join(log) or "Nothing to undo"}
 
     async def reboot(self):
@@ -3750,26 +3745,23 @@ class Plugin:
     # --- games ------------------------------------------------------------------------------------
 
     async def set_games_dir(self, path):
-        s = _load()
-        s["games_dir"] = path
-        _save(s)
+        with _settings() as s:
+            s["games_dir"] = path
 
     async def set_art_version(self, version):
-        s = _load()
-        s["art_version"] = version
-        _save(s)
+        with _settings() as s:
+            s["art_version"] = version
 
     async def set_game(self, title_id, appid, keep_steam, path="", own=True):
-        s = _load()
-        games = s.setdefault("games", {})
-        if appid:
-            # shortcut_path: the game the shortcut starts; a game packed to .zar (or unpacked) gets it again.
-            # own: False for a shortcut made elsewhere (the AppImage, by hand), which the plugin leaves alone.
-            games[title_id] = {"appid": appid, "keep_steam": bool(keep_steam), "shortcut_path": path,
-                               "own": bool(own)}
-        else:
-            games.pop(title_id, None)
-        _save(s)
+        with _settings() as s:
+            games = s.setdefault("games", {})
+            if appid:
+                # shortcut_path: the game the shortcut starts; a game packed to .zar (or unpacked) gets it again.
+                # own: False for a shortcut made elsewhere (the AppImage, by hand), which the plugin leaves alone.
+                games[title_id] = {"appid": appid, "keep_steam": bool(keep_steam), "shortcut_path": path,
+                                   "own": bool(own)}
+            else:
+                games.pop(title_id, None)
 
     # --- a game's menu --------------------------------------------------------------------------------
 
@@ -3809,14 +3801,15 @@ class Plugin:
         }
 
     async def set_addon(self, title_id, label, on):
-        s = _load()
-        entry = s.setdefault("addcont", {}).setdefault(title_id, {})
-        off = set(entry.get("off", []))
-        (off.discard if on else off.add)(label)
-        entry["off"] = sorted(off)
-        _save(s)
+        def work():
+            with _settings() as s:
+                entry = s.setdefault("addcont", {}).setdefault(title_id, {})
+                off = set(entry.get("off", []))
+                (off.discard if on else off.add)(label)
+                entry["off"] = sorted(off)
+                _addcont_write(title_id, entry)
         try:
-            await asyncio.to_thread(_addcont_write, title_id, entry)
+            await asyncio.to_thread(work)
         except OSError as e:
             decky.logger.exception("add-ons file")
             return {"ok": False, "log": str(e)}
@@ -4260,9 +4253,8 @@ class Plugin:
         return _trophies_on(_load())
 
     async def set_trophies_in_steam(self, on):
-        s = _load()
-        s["trophies_in_steam"] = bool(on)
-        _save(s)
+        with _settings() as s:
+            s["trophies_in_steam"] = bool(on)
         if not on:
             await asyncio.to_thread(shutil.rmtree, TROPHY_DIR, True)
         return {"ok": True}
@@ -4282,10 +4274,8 @@ class Plugin:
                     paths.add(p)
                     keep.append({"path": p, "appid": appid})
         keep = keep[:SHORTCUT_GAMES_MAX]
-        s = _load()
-        if s.get("shortcut_games") != keep:
+        with _settings() as s:
             s["shortcut_games"] = keep
-            _save(s)
         return {"ok": True}
 
     async def get_shortcuts(self):
@@ -4327,20 +4317,23 @@ class Plugin:
     async def set_patch(self, title_id, name, on):
         """Switches one patch; with no name and `on` false, all of them off."""
         version = await self._version(title_id)
+
+        def work():
+            doc, _ = _patch_read(title_id, version or "")
+            with _settings() as s:
+                entry = s.get("patches", {}).get(title_id)
+                if doc is None or entry is None:
+                    return {"ok": False, "log": "The patches of this game are not there any more"}
+                chosen = set(entry.get("on", [])) if name else set()
+                (chosen.add if on else chosen.discard)(name)
+                entry["on"] = [m["name"] for m in doc["mods"] if m["name"] in chosen]
+                _patch_write(title_id, doc, entry["on"])
+            return {"ok": True}
         try:
-            doc, _ = await asyncio.to_thread(_patch_read, title_id, version or "")
-            entry = _load().get("patches", {}).get(title_id)
-            if doc is None or entry is None:
-                return {"ok": False, "log": "The patches of this game are not there any more"}
-            chosen = set(entry.get("on", [])) if name else set()
-            (chosen.add if on else chosen.discard)(name)
-            entry["on"] = [m["name"] for m in doc["mods"] if m["name"] in chosen]
-            _patch_entry(title_id, entry)
-            await asyncio.to_thread(_patch_write, title_id, doc, entry["on"])
+            return await asyncio.to_thread(work)
         except OSError as e:
             decky.logger.exception("patches file")
             return {"ok": False, "log": str(e)}
-        return {"ok": True}
 
     # Artwork made once per game (the frontend composes it) and kept: a shortcut added again reuses it.
     # The composed artwork, by "<title id>-v<version>" (shortcuts.ts ART_VERSION): capsule, hero, wide, and a

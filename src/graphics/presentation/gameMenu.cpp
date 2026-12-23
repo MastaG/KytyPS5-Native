@@ -29,7 +29,7 @@
 #include "libs/audioHeadphones.h"
 #include "libs/hdrCalibrationStore.h"
 #include "loader/padGlyphs.h"
-#include "loader/pssrUnlock.h"
+#include "loader/pssrUnlockFile.h"
 #include "loader/liveRenderScale.h"
 #include "loader/renderResolution.h"
 #include "loader/renderDrsBounds.h"
@@ -480,7 +480,8 @@ bool TableAt4k() {
 }
 
 bool RrLive(RrBackend b) {
-	return b == RrBackend::Live || b == RrBackend::Step || b == RrBackend::Bounds || b == RrBackend::Tier ||
+	return (b == RrBackend::Live && Loader::LiveRenderScale::Changes()) || b == RrBackend::Step || b == RrBackend::Bounds ||
+	       (b == RrBackend::Tier && Loader::RenderFixedTier::State().plan_h == 0) ||
 	       (b == RrBackend::Table && NativeUpscaler::CurrentSettings().upscaler == NativeUpscaler::UpscalerKind::Game && TableAt4k());
 }
 
@@ -496,8 +497,9 @@ struct RrView {
 	bool             unavailable = false; // Wolverine / Demon's Souls of another version: the rows say so
 	bool             mode_known  = false; // Wolverine: the game's graphics mode was read
 	RR::StepMode     steps;               // Wolverine: the current mode's step range
-	int              now_h = 0;           // Wolverine: the render height now (0 unknown)
+	int              now_h = 0;           // the render height now (0 unknown)
 	int              patched_h = 0;       // Astro Bot: tier 3 resized to this height at this start (0: not)
+	int              plan_h    = 0;       // Tier: the size this start's plan fixes (0: no plan)
 };
 
 // PPSA38500's output height: the render height over the scale that made it (1440 / 0.6667 = 2160). Not
@@ -528,6 +530,7 @@ RrView RrViewNow() {
 		v.ps5_h    = RR::HeightOf(Live::Ps5Scale(), v.output_h);
 		v.scales   = RR::ScaleSteps(RR::MaxPercent(v.game, v.max));
 		v.heights  = RR::FixedHeights(RR::HeightOf(v.max, v.output_h));
+		v.now_h    = static_cast<int>(Live::RenderSize().second);
 	} else if (v.backend == RrBackend::Table) {
 		const auto s = NativeUpscaler::CurrentSettings();
 		v.drs        = true;
@@ -570,6 +573,11 @@ RrView RrViewNow() {
 		v.ps5_h       = 1368; // the PS5's gameplay cap (tier 2)
 		v.patched_h   = i.patched_h;
 		v.now_h       = RR::TierHeight(i.tier, i.patched_h);
+		if (v.plan_h = i.plan_h; v.plan_h > 0) { // the next start's choices: the sizes there are plans for
+			v.now_h = v.plan_h;
+			v.heights.clear();
+			for (const auto& p: Picture::Control::Catalog::kPresetHeights) v.heights.push_back(p.height);
+		}
 	}
 	return v;
 }
@@ -593,6 +601,12 @@ RrShown RrDefaultChoice(const RrView& v) {
 			s.c                = Picture::Control::PresetChoice(preset, v.ps5_h, v.scales);
 			s.title_default    = player == nullptr || std::strcmp(player, "1") != 0;
 		}
+		return s;
+	}
+	if (v.plan_h > 0) {
+		const char* player = std::getenv("KYTY_RENDER_PRESET_PLAYER");
+		s.c                = {RR::Kind::Fixed, v.plan_h};
+		s.title_default    = player == nullptr || std::strcmp(player, "1") != 0;
 		return s;
 	}
 	const std::string d = RenderDefault(); // Ghost of Yotei's title-default preset (KYTY_MENU_RENDER_DEFAULT)
@@ -675,7 +689,7 @@ std::string RrValueText(const RrView& v, const RrShown& s) {
 		t = RR::ValueLabel(s.c, h, v.drs, v.ps5_h, v.hlx ? RR::DlssName(h, v.target_h) : nullptr);
 	}
 	if (v.backend == RrBackend::Step && s.c.kind == RR::Kind::Scale && s.c.value > 100) t += " \xc2\xb7 the most this mode allows";
-	if (v.backend == RrBackend::Tier && s.c.kind == RR::Kind::Fixed && RR::TierNow(s.c.value, v.patched_h) < 0) t += " \xc2\xb7 next start";
+	if (v.backend == RrBackend::Tier && s.c.kind == RR::Kind::Fixed && (v.plan_h > 0 ? s.c.value != v.plan_h : RR::TierNow(s.c.value, v.patched_h) < 0)) t += " \xc2\xb7 next start";
 	if (s.title_default) t += " \xc2\xb7 this game's default";
 	return "< " + t + " >";
 }
@@ -922,9 +936,7 @@ V2Image V2ImageNow(bool staged = true) {
 	n.render              = RrShownChoice(v).c;
 	if (const char* e = env_row(IP::RowKey::Render, "KYTY_RENDER_RESOLUTION")) n.render = RR::Parse(e);
 	n.render_h            = v.backend != RrBackend::None ? RrHeight(v, n.render) : 0;
-	if (v.backend == RrBackend::Live) { // the size the title renders at now: with a Kyty upscaler, its startup preset's (G39)
-		if (const auto sz = Loader::LiveRenderScale::RenderSize(); sz.second > 0) n.render_h = static_cast<int>(sz.second);
-	}
+	if (v.backend == RrBackend::Live && v.live && v.now_h > 0) n.render_h = v.now_h; // the size the title renders at now: with a Kyty upscaler, its startup preset's (G39)
 	if (c.preset_rows) { // the next start's preset as Fixed at its height (none, or dynamic: the game's own)
 		const int h = PresetHeightOf(next.preset);
 		n.render    = h > 0 ? RR::Choice {RR::Kind::Fixed, h} : RR::Choice {RR::Kind::Game, 0};
@@ -986,7 +998,7 @@ V2Image V2ImageNow(bool staged = true) {
 	im.run        = n;
 	im.run.source = PssrRoute() ? IP::Source::Pssr : IP::Source::Standard;
 	im.run.output = drs.target ? (drs.output_h >= 2160 ? 0 : drs.output_h) : StartOutputHeight();
-	if (v.backend == RrBackend::Mode || v.backend == RrBackend::Tier) {
+	if (v.backend == RrBackend::Mode || v.backend == RrBackend::Tier || (v.backend == RrBackend::Live && !v.live)) {
 		im.run.render_h = v.now_h;
 	} else if (v.backend == RrBackend::Bounds) {
 		if (v.now_h > 0) im.run.render_h = v.now_h; // (the upper limit in place: never above the output chosen)
@@ -1080,6 +1092,10 @@ std::string UpscalingNote(UpscalingItem item) {
 		if (v.backend == RrBackend::Tier && v.unavailable) {
 			return "Not available for this version of the game: its resolution controls were found in 01.019.000.";
 		}
+		if (v.plan_h > 0) {
+			return "Game: what the game renders on a PS5. Fixed: one render size in every scene. From the next start: with a Kyty upscaler the "
+			       "game starts at the size chosen here and keeps it. The output stays 4K.";
+		}
 		if (v.backend == RrBackend::Tier) {
 			return "Game: dynamic resolution as on a PS5 (up to 1368p in a level, 1872p and more in menus). Fixed: one "
 			       "render size in every scene (the game's Fixed Resolution setting). Kept for the next start. 2160, 1872 and "
@@ -1109,7 +1125,7 @@ std::string UpscalingNote(UpscalingItem item) {
 			n += "Changes now. The game's resolution is dynamic within its graphics mode's range; Scale and Fixed hold one step of "
 			     "it (Fixed: the mode's nearest height not above the one chosen), and follow a change of mode.";
 		} else if (v.backend == RrBackend::Live) {
-			n += "Changes now, through the game's graphics reset (a short pause). Up to " + std::to_string(v.heights.empty() ? 0 : v.heights.front()) +
+			n += std::string(v.live ? "Changes now, through the game's graphics reset (a short pause)." : "From the next start.") + " Up to " + std::to_string(v.heights.empty() ? 0 : v.heights.front()) +
 			     "p: the game plans its render memory at start.";
 		} else if (v.backend == RrBackend::Table) {
 			n += "The game's resolution is dynamic: the value is an upper limit, and its graphics mode can allow less; Scale follows the "
@@ -3338,11 +3354,13 @@ void V2PatchRows(V2Page& p) {
 		const auto& c = cheats[i];
 		V2Row       r;
 		r.label    = c.name;
-		r.value    = c.applied != c.enabled ? (c.enabled ? "On at next start" : "Off at next start")
+		const bool refused = c.enabled && !c.applied && !c.refused.empty();
+		r.value    = refused                  ? "Not applied"
+		             : c.applied != c.enabled ? (c.enabled ? "On at next start" : "Off at next start")
 		             : c.live               ? (c.enabled ? "On (live)" : "Off (live)")
 		                                    : (c.applied ? "On" : "Off");
-		r.next     = c.applied != c.enabled;
-		r.desc     = !message.empty() ? message : std::string("Patches marked live change at once. The others need a restart.");
+		r.next     = c.applied != c.enabled && !refused;
+		r.desc     = !message.empty() ? message : refused ? c.refused : std::string("Patches marked live change at once. The others need a restart.");
 		r.activate = [i] { SetCheatMessage(Loader::GamePatch::ToggleCheat(i).message); };
 		p.rows.push_back(std::move(r));
 	}
@@ -5006,10 +5024,10 @@ void MigrateMenuFile() {
 		lines.emplace_back(l.substr(0, eq), l.substr(eq + 1));
 	}
 	std::fclose(f);
-	// A former render preset becomes a Scale step only where Kyty knows the PS5 render height: PPSA38500's 1440p at its
-	// 4K output (liveRenderScale.h Ps5Scale). Elsewhere it stays.
-	const int ps5_h = std::string(Picture::Control::Catalog::CanonicalTitle(RunningTitle().id.c_str())) == "PPSA38500" ? 1440 : 0;
-	if (!Picture::Control::MigrateMenu(&lines, ps5_h)) return;
+	// A former render preset becomes a Scale step only where the PS5 render height is known: from the title's profile (its
+	// startup_render_presets.game_lines), by the run script. Elsewhere it stays.
+	const char* own = std::getenv("KYTY_MENU_GAME_LINES");
+	if (!Picture::Control::MigrateMenu(&lines, own != nullptr ? std::atoi(own) : 0)) return;
 	const std::string bak = std::string(path) + ".bak-imagepipeline";
 	std::error_code   ec;
 	if (!std::filesystem::exists(bak, ec)) {
@@ -5794,7 +5812,9 @@ void DrawGameMenu(vk::Extent2D extent) {
             const auto& c = cheats[static_cast<size_t>(index)];
             // Applied is what is running; enabled is saved for the next launch.
             std::string value;
-            if (c.applied != c.enabled) {
+            if (c.enabled && !c.applied && !c.refused.empty()) {
+                value = "NOT APPLIED";
+            } else if (c.applied != c.enabled) {
                 value = c.enabled ? "ON (next)" : "OFF (next)";
             } else if (c.live) {
                 value = c.enabled ? "ON  LIVE" : "OFF LIVE";

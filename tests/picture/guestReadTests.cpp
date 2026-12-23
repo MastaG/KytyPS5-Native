@@ -1,4 +1,5 @@
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/facts/codeHash.h"
 #include "graphics/picture/gpu/guestRead.h"
 #include "picture/check.h"
 
@@ -287,6 +288,11 @@ PICTURE_TEST(GuestCodeHash) {
 	for (uint32_t i = 0; i < std::size(code); i++) code[i] = 0xbf800000u + i * 0x01010101u;
 	const uint64_t hash = CodeHash64(Va(code));
 	CHECK(hash == 0xdf7e1d4371dfbce5ull); // computed apart, as profiles hold it
+	uint32_t first[Picture::Facts::kHashedWords];
+	std::copy_n(code, std::size(first), first);
+	CHECK(Picture::Facts::HashOfCode(first) == hash); // (what the pass capture and the patched shaders use)
+	first[63] = 0;
+	CHECK(Picture::Facts::HashOfCode(first) != hash); // a shader that is read short has no hash, not the one of zeros
 	code[64] = 0;
 	CHECK(CodeHash64(Va(code)) == hash); // 64 dwords, no more
 	code[63]++;

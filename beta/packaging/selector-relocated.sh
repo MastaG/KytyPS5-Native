@@ -301,9 +301,15 @@ PY
     if [[ -n "$tested" ]]; then
         tested_copy="$(dirname -- "$up_profile")/$(basename -- "$tested" .json).tested.json"
         # The tested calibration (jitter, motion vectors) as the first cache: the first launch starts calibrated.
-        tested_cal="${tested%.json}.calibration.json"
-        if [[ -f "$tested_cal" && ! -f "${tested_copy%.json}.calibration.json" ]]; then
-            cp -f -- "$tested_cal" "${tested_copy%.json}.calibration.json" 2>/dev/null || true
+        # Kyty writes what it measures itself to the same file: <file>.shipped has the SHA-256 of the tested one put there,
+        # so another tested one takes its place (the old file kept as .old) and one measured since stays.
+        tested_cal="${tested%.json}.calibration.json" cal_copy="${tested_copy%.json}.calibration.json"
+        if [[ -f "$tested_cal" ]]; then
+            cal_sha="$(sha256sum < "$tested_cal")"
+            if [[ ! -f "$cal_copy" || "$(cat -- "$cal_copy.shipped" 2>/dev/null)" != "$cal_sha" ]]; then
+                [[ -f "$cal_copy" ]] && ! cmp -s -- "$tested_cal" "$cal_copy" && mv -f -- "$cal_copy" "$cal_copy.old"
+                cp -f -- "$tested_cal" "$cal_copy" 2>/dev/null && printf '%s\n' "$cal_sha" > "$cal_copy.shipped" || true
+            fi
         fi
         if cp -f -- "$tested" "$tested_copy" 2>/dev/null; then
             up_profile="$tested_copy" up_state=available up_fg_state=available up_adapter=taa_static_v1

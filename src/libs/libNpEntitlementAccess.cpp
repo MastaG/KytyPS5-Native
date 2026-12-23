@@ -10,7 +10,6 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
-#include <iterator>
 #include <limits>
 #include <map>
 #include <mutex>
@@ -161,20 +160,14 @@ static int np_entitlement_poll_request(int64_t request_id, EntitlementRequestKin
 	return 0;
 }
 
-static constexpr NpEntitlementAccessAddcontEntitlementInfo NP_ENTITLEMENT_ACCESS_ADDON_LIST[] = {
-    {{{"85y-je"}, {}}, 3, 4}, // PPSA04264 hash 0xf4315381
-    {{{"5d5c48"}, {}}, 3, 4}, // PPSA04264 hash 0x961c34b0
-    {{{"_mtqu6"}, {}}, 3, 4}, // PPSA04264 hash 0x9cd1bcad
-};
-
 static NpEntitlementAccessAddcontEntitlementInfo
 MakeAddcontInfo(const Loader::AddContentEntry& entry) {
 	NpEntitlementAccessAddcontEntitlementInfo info {};
 	std::memcpy(info.entitlement_label.data, entry.entitlement_label.data(),
 	            entry.entitlement_label.size());
 	const bool extra_data = !entry.mount_dir.empty();
-	info.package_type     = extra_data ? 2 : 3; // PSAC (with extra data) or PSAL (license only).
-	info.download_status  = extra_data ? 4 : 0; // INSTALLED or NO_EXTRA_DATA.
+	info.package_type     = entry.package_type.value_or(extra_data ? 2 : 3); // PSAC (with extra data) or PSAL (license only).
+	info.download_status  = entry.download_status.value_or(extra_data ? 4 : 0); // INSTALLED or NO_EXTRA_DATA.
 	return info;
 }
 
@@ -422,17 +415,15 @@ static int KYTY_SYSV_ABI NpEntitlementAccessGetAddcontEntitlementInfoList(
 		return NP_ENTITLEMENT_ACCESS_ERROR_PARAMETER;
 	}
 
-	constexpr auto legacy_count = std::size(NP_ENTITLEMENT_ACCESS_ADDON_LIST);
-	const auto&    entries      = Loader::AddContentGetAll();
-	*hit_num                    = static_cast<uint32_t>(legacy_count + entries.size());
+	const auto& entries = Loader::AddContentGetAll();
+	*hit_num            = static_cast<uint32_t>(entries.size());
 
 	if (list != nullptr && list_num != 0) {
 		memset(list, 0, sizeof(*list) * list_num);
 
 		const auto copy_num = std::min(list_num, *hit_num);
 		for (uint32_t i = 0; i < copy_num; i++) {
-			list[i] = i < legacy_count ? NP_ENTITLEMENT_ACCESS_ADDON_LIST[i]
-			                          : MakeAddcontInfo(entries[i - legacy_count]);
+			list[i] = MakeAddcontInfo(entries[i]);
 		}
 	}
 
@@ -454,14 +445,6 @@ static int KYTY_SYSV_ABI NpEntitlementAccessGetAddcontEntitlementInfo(
 	}
 
 	memset(info, 0, sizeof(*info));
-
-	for (const auto& entitlement: NP_ENTITLEMENT_ACCESS_ADDON_LIST) {
-		if (strncmp(entitlement_label->data, entitlement.entitlement_label.data,
-		            sizeof(entitlement_label->data)) == 0) {
-			*info = entitlement;
-			return 0;
-		}
-	}
 
 	if (const auto* entry =
 	        Loader::AddContentFind(entitlement_label->data, sizeof(entitlement_label->data))) {

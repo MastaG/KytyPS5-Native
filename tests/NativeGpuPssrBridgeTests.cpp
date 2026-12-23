@@ -3,7 +3,12 @@
 // PPSA38500 01.002.001's Pro console path would send at a 1080p render size (its static stores: output 4K, colour/depth/motion slots filled,
 // no particle mask, flags 1) with the image formats libPsml requires (11_11_10 float output, standard 256B).
 #include "graphics/picture/adapters/pssr/packetCheck.h"
-#include "loader/pssrUnlock.h"
+#include "loader/pssrUnlockFile.h"
+#include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <string>
+#include <unistd.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -269,16 +274,74 @@ void TestModeAndLogGate() {
 }
 
 
+// The files of those executables (loader/pssrUnlockFile.h): every shipped one can be used and is found by its name; with any one field missing or
+// of another kind none is, and the reason names the field.
+void TestPssrFiles() {
+	namespace U = Loader::PssrUnlock;
+	using Json  = nlohmann::json;
+	int seen    = 0;
+	for (const auto& e: std::filesystem::directory_iterator(KYTY_TITLE_PROFILES)) {
+		const std::string name = e.path().filename().string();
+		if (!name.ends_with(".pssr.json")) continue;
+		seen++;
+		const auto entry = U::ReadEntry(e.path());
+		if (entry.title == nullptr) std::fprintf(stderr, "%s: %s\n", name.c_str(), entry.problem.c_str());
+		Check(entry.title != nullptr && entry.problem.empty() && name == entry.title->title_id + "-" + entry.title->app_ver + ".pssr.json", "a shipped file");
+		Check(U::Find(entry.title->title_id.c_str(), entry.title->app_ver.c_str()) != nullptr, "is found");
+
+		const std::string path = std::filesystem::temp_directory_path() / ("kyty-pssr-" + std::to_string(getpid()) + ".json");
+		std::ifstream     in(e.path());
+		const Json        good = Json::parse(in, nullptr, false);
+		const auto        read = [&](const Json& doc) {
+            std::ofstream(path) << doc.dump();
+            return U::ReadEntry(path);
+		};
+		Check(read(good).title != nullptr, "the same, written again");
+		for (const auto& [key, value]: good.items()) {
+			if (key == "note") continue;
+			Json without = good, other = good;
+			without.erase(key);
+			other[key] = value.is_boolean() ? Json(1) : Json(true);
+			for (const auto& bad: {read(without), read(other)}) Check(bad.title == nullptr && !bad.problem.empty(), key.c_str());
+			if (!value.is_object()) continue;
+			for (const auto& [inner, _]: value.items()) {
+				Json less = good;
+				less[key].erase(inner);
+				const auto bad = read(less);
+				Check(bad.title == nullptr && bad.problem.find("\"" + inner + "\"") != std::string::npos, inner.c_str());
+			}
+		}
+		Json out           = good; // an address outside the code, a patch of another length
+		out["unchanged"][0]["at"] = good["code_bytes"];
+		Check(read(out).title == nullptr, "outside the code");
+		if (good.contains("patches")) {
+			out = good, out["patches"][0]["to"] = "90";
+			Check(read(out).title == nullptr, "a patch longer than what it replaces");
+		} else {
+			out = good, out["compares"][3] = "62e5ef3";
+			Check(read(out).title == nullptr, "an address without 0x");
+			out = good, out["scale_load"]["resume"] = "0x1000";
+			Check(read(out).title == nullptr, "a scale load that cannot reach its resume");
+		}
+		std::ofstream(path) << "{";
+		Check(U::ReadEntry(path).problem == "it is not a JSON object", "a file cut short");
+		std::filesystem::remove(path);
+	}
+	Check(seen >= 3, "the shipped files");
+	std::string problem = "x";
+	Check(U::Find("PPSA00000", "01.000.000", &problem) == nullptr && problem.empty(), "no file is no problem");
+}
+
 // loader/pssrUnlock.h (KYTY_PSSR_BASE): the pure parts of the base-console PSSR path's installer.
 void TestPssrUnlock() {
 	namespace U = Loader::PssrUnlock;
 	const U::Title* t = U::Find("PPSA38500", "01.002.001");
 	Check(t != nullptr && U::Find("PPSA38500", "01.002.000") == nullptr && U::Find("PPSA07631", "01.002.001") == nullptr,
 	      "PPSA38500 01.002.001 only (PPSA07631 01.005.002 has its own entry)");
-	Check(t->site_count == 22 && t->shared_blocks == 123 && t->context_blocks == 32, "David's 22 sites and block counts");
+	Check(t->sites.size() == 22 && t->shared_blocks == 123 && t->context_blocks == 32, "David's 22 sites and block counts");
 	// 01.003.001 is an entry of its own with the same shape; 01.002.001's values are as before.
 	const U::Title* t3 = U::Find("PPSA38500", "01.003.001");
-	Check(t3 != nullptr && t3 != t && t3->site_count == t->site_count && t3->intact_count == t->intact_count &&
+	Check(t3 != nullptr && t3 != t && t3->sites.size() == t->sites.size() && t3->intact.size() == t->intact.size() &&
 	          t3->scale_site == t3->intact[0].rva && t3->scale_resume == t3->intact[1].rva &&
 	          t3->scale_resume - t3->scale_site == t->scale_resume - t->scale_site && t3->pool_pages == t->pool_pages &&
 	          t3->support_bit == t->support_bit && t3->mode_value == t->mode_value && t3->render_h == t3->render_w + 4,
@@ -286,7 +349,7 @@ void TestPssrUnlock() {
 	Check(t->text_filesz == 0x8f692dc && t->soc == 0xe0e7650 && t->sites[0] == 0x62e5ef3 && t->sites[21] == 0x642b77a &&
 	          t->scale_site == 0x62e6bc5 && t->scale_resume == 0x62e6c07 && t->pool == 0xe3d1f20,
 	      "PPSA38500 01.002.001: the entry as before");
-	for (size_t i = 0; t3 != nullptr && i < t3->site_count; i++) {
+	for (size_t i = 0; t3 != nullptr && i < t3->sites.size(); i++) {
 		Check(t3->sites[i] + 7 < t3->text_filesz && t3->soc < t3->min_mapped, "01.003.001: a site inside the code, the SoC byte inside the image");
 	}
 	// cmp byte [rip+disp], 1 at an RVA whose operand is the SoC byte
@@ -355,7 +418,7 @@ void TestPssrUnlockSaros() {
 	namespace U = Loader::PssrUnlock;
 	const U::Title* t = U::Find("PPSA07631", "01.005.002");
 	Check(t != nullptr && U::Find("PPSA07631", "01.005.001") == nullptr, "PPSA07631 01.005.002 only");
-	Check(t->site_count == 0 && t->patch_count == 1 && t->title_render_size && t->blocks_apart && t->scale_site == 0,
+	Check(t->sites.empty() && t->patches.size() == 1 && t->title_render_size && t->blocks_apart && t->scale_site == 0,
 	      "patches, no compare sites or scale load");
 	Check(t->shared_blocks == 123 && t->context_blocks == 32 && t->output_w == 3840 && t->output_h == 2160, "blocks and output");
 	const auto& pt = t->patches[0];
@@ -605,11 +668,13 @@ void TestPerceptualBridge() {
 } // namespace
 
 int main() {
+	setenv("KYTY_TITLE_PROFILES_DIR", KYTY_TITLE_PROFILES, 1);
 	TestReference();
 	TestLinearRefusals();
 	TestTemporalReport();
 	TestUpscalerContract();
 	TestModeAndLogGate();
+	TestPssrFiles();
 	TestPssrUnlock();
 	TestPssrUnlockSaros();
 	TestBaseViews();

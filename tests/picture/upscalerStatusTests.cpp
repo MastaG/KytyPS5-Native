@@ -8,19 +8,12 @@ using namespace Picture;
 using namespace Picture::Control;
 
 namespace {
-int  g_asked = 0;
-bool Learning() { return true; }
-bool Learned() {
-	g_asked++;
-	return false;
-}
 // A title's own route with HLX FSR 4 running, and the PSSR route with the same.
 UpscalerFacts Runs() {
 	UpscalerFacts f;
 	f.upscaler        = UpscalerKind::Hlx;
 	f.runs            = true;
 	f.title_supported = f.input_proven = true;
-	f.calibrating                      = Learned;
 	return f;
 }
 UpscalerFacts RunsWithPssr() {
@@ -137,13 +130,11 @@ PICTURE_TEST(StatusOfTheInput) {
 	f = Runs();
 	f.runs = false;
 	CHECK(Is(f, "Game's own", "", Lasts::Starts));
-	// Each reason goes before the ones set so far; the TAA is asked about only when nothing else is left to say.
-	f.calibrating = Learning;
+	// Each reason goes before the ones set so far; that the TAA is still measured goes behind all others.
+	f.calibrating = true;
 	CHECK(Is(f, "Game's own", "learning", Lasts::Waits));
 	f.calibration_waits = true; // (a minute of play would change nothing)
 	CHECK(Is(f, "Game's own", kWaitsForMemory, Lasts::Waits));
-	f.calibrating    = Learned;
-	g_asked          = 0;
 	f.images_refused = true;
 	CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits));
 	f.images_refused = false;
@@ -152,7 +143,7 @@ PICTURE_TEST(StatusOfTheInput) {
 	f.refused_size = {1600, 900};
 	CHECK(Is(f, "Game's own", "1600x900", Lasts::Waits));
 	f.hdr_refused = true;
-	CHECK(Is(f, "Game's own", "without HDR") && g_asked == 0);
+	CHECK(Is(f, "Game's own", "without HDR"));
 }
 
 // The server is up, and no frame comes to it.
@@ -200,7 +191,7 @@ PICTURE_TEST(StatusWithoutAScene) {
 		CHECK(FallbackText({"upscaler", a.asked, a.running, a.why, "kyty", a.waits}) == "HLX FSR 4.1.2 Lite is waiting: it finds no 3D scene in the game's picture now.");
 		CHECK(BetweenScenes({"upscaler", a.asked, a.running, a.why, "kyty", a.waits}) && !BetweenScenes({"upscaler", a.asked, a.running, kFirstScene, "kyty", true}));
 		// Whatever keeps it from running is said before that, and that it learns the picture.
-		f.calibrating = Learning;
+		f.calibrating = true;
 		CHECK(Is(f, "Game's own", kLearnsPicture, Lasts::Waits) && !UpscalerState(f).between);
 		f.images_refused = true;
 		CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits) && !UpscalerState(f).between);
@@ -291,13 +282,14 @@ PICTURE_TEST(StatusTextLines) {
 	CHECK(all.find("a frame. Render resolution has no effect") != std::string::npos && all.find("not 4K. A slower version runs") != std::string::npos);
 }
 
+int g_lines = 0;
 PICTURE_TEST(TurnsAlternate) {
-	LogSetSink([](const char*) { g_asked++; });
-	g_asked = 0;
+	LogSetSink([](const char*) { g_lines++; });
+	g_lines = 0;
 	Turns always(0);
-	CHECK(always.Ours(1) && always.Ours(100) && g_asked == 0);
+	CHECK(always.Ours(1) && always.Ours(100) && g_lines == 0);
 	Turns turns(2);
 	CHECK(turns.Ours(10) && turns.Ours(11.9) && !turns.Ours(12) && !turns.Ours(13.9) && turns.Ours(14) && !turns.Ours(16.5));
-	CHECK(g_asked == 4);
+	CHECK(g_lines == 4);
 	LogSetSink(nullptr);
 }

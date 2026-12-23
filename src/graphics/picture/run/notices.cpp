@@ -80,7 +80,7 @@ Control::UpscalerFacts Notices::Facts() {
 	const auto idle  = frames_.Idle();
 	f.idle_seconds   = idle.seconds;
 	f.idle_refused   = idle.Refused();
-	f.calibrating    = [this] { return title_.Calibrating(); };
+	f.calibrating    = title_.Calibrating();
 	return f;
 }
 

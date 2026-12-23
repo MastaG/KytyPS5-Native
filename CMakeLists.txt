@@ -676,7 +676,9 @@ target_include_directories(pad_haptics_tests PRIVATE ${inc_headers})
 
 # The Home menu's and Decky's Render resolution choice (loader/renderResolution.h, header only).
 add_executable(render_resolution_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/RenderResolutionTests.cpp")
+target_link_libraries(render_resolution_tests nlohmann_json::nlohmann_json)
 target_include_directories(render_resolution_tests PRIVATE ${inc_headers})
+target_compile_definitions(render_resolution_tests PRIVATE KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
 # The image options (graphics/picture/control), without the emulator: one block a title, and a file of tests a module.
 set(kyty_image_options_src
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbackStore.cpp"
@@ -695,7 +697,8 @@ set(kyty_image_options_src
 add_executable(image_pipeline_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/ImagePipelineTests.cpp" ${kyty_image_options_src})
 target_link_libraries(image_pipeline_tests nlohmann_json::nlohmann_json)
 target_include_directories(image_pipeline_tests PRIVATE ${inc_headers})
-target_compile_definitions(image_pipeline_tests PRIVATE KYTY_IMAGE_OPTIONS_JSON="${CMAKE_CURRENT_SOURCE_DIR}/beta/image-options.json")
+target_compile_definitions(image_pipeline_tests PRIVATE KYTY_IMAGE_OPTIONS_JSON="${CMAKE_CURRENT_SOURCE_DIR}/beta/image-options.json"
+	KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
 file(GLOB picture_control_tests_src CONFIGURE_DEPENDS "${KYTY_TESTS_DIR}/picture/control/*.cpp")
 add_executable(picture_control_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/picture/main.cpp" ${picture_control_tests_src} ${kyty_image_options_src})
 target_include_directories(picture_control_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
@@ -817,6 +820,32 @@ add_executable(event_queue_lifetime_tests EXCLUDE_FROM_ALL
 )
 target_link_libraries(event_queue_lifetime_tests common fmt::fmt)
 target_include_directories(event_queue_lifetime_tests PRIVATE ${inc_headers})
+
+# When the pass capture has a window open.
+add_executable(pass_capture_clock_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PassCaptureClockTests.cpp")
+target_include_directories(pass_capture_clock_tests PRIVATE ${inc_headers})
+
+# Where a patch file's writes go, on a made-up executable.
+if(NOT WIN32)
+	add_executable(game_patch_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/GamePatchTests.cpp"
+		"${KYTY_SOURCE_DIR}/loader/elf.cpp"
+		"${KYTY_SOURCE_DIR}/loader/gamePatch.cpp"
+		"${KYTY_SOURCE_DIR}/loader/timer.cpp")
+	target_link_libraries(game_patch_tests common fmt::fmt nlohmann_json::nlohmann_json Zydis::Zydis)
+	target_include_directories(game_patch_tests PRIVATE ${inc_headers})
+endif()
+
+# What a game is told of its add-ons, and which titles' shipped data names some.
+add_executable(add_content_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/AddContentTests.cpp"
+	"${KYTY_SOURCE_DIR}/libs/libNpEntitlementAccess.cpp"
+	"${KYTY_SOURCE_DIR}/loader/additionalContent.cpp"
+	"${KYTY_SOURCE_DIR}/loader/symbolDatabase.cpp"
+	"${KYTY_SOURCE_DIR}/loader/timer.cpp")
+target_link_libraries(add_content_tests common fmt::fmt)
+target_include_directories(add_content_tests PRIVATE ${inc_headers})
+target_compile_definitions(add_content_tests PRIVATE KYTY_TITLE_DEFAULTS="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-defaults")
 
 add_kyty_full_emulator_test(kernel_file_system_tests
 	"${KYTY_TESTS_DIR}/KernelFileSystemTests.cpp")
@@ -973,6 +1002,11 @@ if(BUILD_TESTING)
 	add_test(NAME event_queue_lifetime COMMAND $<TARGET_FILE:event_queue_lifetime_tests>)
 	add_test(NAME event_queue_lifetime_wake_all COMMAND $<TARGET_FILE:event_queue_lifetime_tests>)
 	set_tests_properties(event_queue_lifetime_wake_all PROPERTIES ENVIRONMENT "KYTY_EQUEUE_WAKE_ALL=1")
+	if(TARGET game_patch_tests)
+		add_test(NAME game_patch COMMAND $<TARGET_FILE:game_patch_tests>)
+	endif()
+	add_test(NAME pass_capture_clock COMMAND $<TARGET_FILE:pass_capture_clock_tests>)
+	add_test(NAME add_content COMMAND $<TARGET_FILE:add_content_tests>)
 	add_test(NAME kernel_file_system COMMAND $<TARGET_FILE:kernel_file_system_tests>)
 	add_test(NAME kernel_file_system_mutex_fast COMMAND $<TARGET_FILE:kernel_file_system_tests>)
 	set_tests_properties(kernel_file_system_mutex_fast PROPERTIES ENVIRONMENT "KYTY_GUEST_MUTEX_FAST=1")
@@ -1128,6 +1162,8 @@ if(BUILD_TESTING)
 		resource_materialization_tests
 		resource_tracking_tests
 		event_queue_lifetime_tests
+		pass_capture_clock_tests
+		add_content_tests
 		kernel_file_system_tests
 		sync_on_address_tests
 		shader_recompiler_compute_tests
@@ -1166,6 +1202,9 @@ if(BUILD_TESTING)
 	)
 	if(TARGET save_data_transaction_tests)
 		add_dependencies(kyty_tests save_data_transaction_tests)
+	endif()
+	if(TARGET game_patch_tests)
+		add_dependencies(kyty_tests game_patch_tests)
 	endif()
 	if(TARGET guest_signal_dispatch_block_tests)
 		add_dependencies(kyty_tests guest_signal_dispatch_block_tests)

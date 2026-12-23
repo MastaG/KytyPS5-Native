@@ -15,6 +15,10 @@ presets the game's upscaler profile ships patches for (a mapped dynamic-resoluti
 `KYTY_VIDEO_OUT_RESOLUTION`); without it only the 4K a PS5 reports. With HLX the output is HLX's (1800, 1440), offered where a mapped table sets the render size (not with startup render patches yet). Nothing
 listed here is a default: the player picks it (`KYTY_UPSCALE_PRESET` / `KYTY_UPSCALE_OUTPUT` in the menu file).
 
+`addcont` names entitlements without extra data that the game asks for by labels of its own and is to be told it owns, read by the
+emulator itself: `"addcont": [{"label": "ABC-12", "package_type": 3, "download_status": 4}]` (`label` up to 16 characters;
+without the two numbers 3 and 0, a licence without extra data). They come before the add-ons found and those of the player's.
+
 | File | Game (version tested) | Defaults |
 |---|---|---|
 | PPSA26344.json | Ghost of Yōtei 02.002.000 | HLX FSR 4, Quality preset, 4K output, FSR 3 frame generation |

@@ -9,7 +9,7 @@
 #include "graphics/picture/control/optionCosts.h"
 #include "graphics/picture/control/planFile.h"
 #include "graphics/picture/control/statusLine.h"
-#include "loader/pssrUnlock.h"
+#include "loader/pssrUnlockFile.h"
 #include "loader/renderResolution.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/picture/control/makoVariant.h"
@@ -467,8 +467,21 @@ void AstroBlock() {
 	Plan            p = R(c, s);
 	CHECK(Why(p, RowKey::Render, "scale") == "no_hook"); // Tier: Fixed only
 	CHECK(Ok(p, RowKey::Render, "fixed") && Ok(p, RowKey::Render, "game"));
-	CHECK(p.Row(RowKey::Render).when == When::NextStart);
+	// (backend_live is false with a start plan, loader/renderFixedTier.h plan_h: the rows stay)
+	CHECK(p.Row(RowKey::Render).when == When::NextStart && p.Row(RowKey::Render).reason.empty());
 	CHECK(!Shown(p, RowKey::Output));
+}
+
+// The live scale where a change during play does not work (loader/liveRenderScale.h Changes): the rows stay, for the next start.
+void LiveScaleFromTheNextStart() {
+	TitleCaps     c = Ppsa38500();
+	ImageSettings s;
+	s.render = {RenderResolution::Kind::Fixed, 1080};
+	CHECK(R(c, s).Row(RowKey::Render).when == When::Apply);
+	c.backend_live = false;
+	const Plan p   = R(c, s);
+	CHECK(p.Row(RowKey::Render).when == When::NextStart && p.Row(RowKey::RenderValue).when == When::NextStart);
+	CHECK(p.Row(RowKey::Render).reason.empty() && Shown(p, RowKey::RenderValue));
 }
 
 void SarosBlock() {
@@ -1168,6 +1181,7 @@ void FallbackRevert() {
 }
 
 int main() {
+	setenv("KYTY_TITLE_PROFILES_DIR", KYTY_TITLE_PROFILES, 1); // (loader/pssrUnlockFile.h)
 	CatalogMatchesJson();
 	DynamicFgBlock();
 	MakoDynamicBlock();
@@ -1178,6 +1192,7 @@ int main() {
 	YoteiBlock();
 	WolverineBlock();
 	AstroBlock();
+	LiveScaleFromTheNextStart();
 	SarosBlock();
 	Gt7AndPlainBlock();
 	MemoryBlock();

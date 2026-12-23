@@ -20,7 +20,8 @@ public:
 		return *value_.load(std::memory_order_relaxed);
 	}
 
-	[[nodiscard]] T* There() const { return value_.load(std::memory_order_acquire); } // null: nobody has asked yet
+	// What has been made; null before the first question, and it stays unmade.
+	[[nodiscard]] T* There() const { return value_.load(std::memory_order_acquire); }
 
 private:
 	std::atomic<T*> value_ {nullptr};

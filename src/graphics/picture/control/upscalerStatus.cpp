@@ -100,7 +100,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 		                      Lasts::Waits);
 	}
 	if (f.jitter_refused || f.images_refused) return answer.Instead(kUnusable, Lasts::Waits);
-	if (f.calibrating()) return answer.Instead(f.calibration_waits ? kWaitsForMemory : kLearnsPicture, Lasts::Waits);
+	if (f.calibrating) return answer.Instead(f.calibration_waits ? kWaitsForMemory : kLearnsPicture, Lasts::Waits);
 	if (const auto other = answer.OtherSize()) return *other;
 	if (f.idle_seconds >= kLastsSeconds) return f.idle_refused ? answer.Instead(kUnusable, Lasts::Waits) : answer.Instead(kNoSceneNow, Lasts::Between);
 	return f.runs ? answer.AsStandIn() : answer.Instead("", Lasts::Starts);

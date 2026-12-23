@@ -1,5 +1,7 @@
 #include "libs/padProfiles.h"
 
+#include "common/shippedFile.h"
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -117,27 +119,6 @@ std::filesystem::path Directory() {
 	return std::filesystem::path(home != nullptr ? home : ".") / ".config" / "KytyPS5-Native" / "controllers";
 }
 
-// The game's title-defaults file, the first found (the run script's order). Empty when there is none.
-std::filesystem::path TitleDefaultsFile(const std::string& title) {
-	std::vector<std::filesystem::path> dirs;
-	if (const char* dir = std::getenv("KYTY_TITLE_DEFAULTS_DIR"); dir != nullptr && dir[0] != '\0') {
-		dirs.emplace_back(dir);
-	} else {
-		std::error_code ec;
-		if (const auto exe = std::filesystem::read_symlink("/proc/self/exe", ec); !ec) {
-			dirs.push_back(exe.parent_path() / "title-defaults");
-		}
-		dirs.emplace_back("/usr/share/kytyps5-native/title-defaults");
-	}
-	for (const auto& dir: dirs) {
-		std::error_code ec;
-		if (auto file = dir / (title + ".json"); std::filesystem::is_regular_file(file, ec)) {
-			return file;
-		}
-	}
-	return {};
-}
-
 // The "controllers" block of the game's title-defaults file for this kind; anything else in the file is skipped.
 std::map<std::string, std::string, std::less<>> LoadShipped(const std::string& kind) {
 	std::map<std::string, std::string, std::less<>> shipped;
@@ -145,7 +126,7 @@ std::map<std::string, std::string, std::less<>> LoadShipped(const std::string& k
 	if (title.empty()) {
 		return shipped;
 	}
-	const auto file = TitleDefaultsFile(title);
+	const auto file = Common::TitleDefaultsFile(title);
 	if (file.empty()) {
 		return shipped;
 	}

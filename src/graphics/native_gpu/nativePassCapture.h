@@ -5,8 +5,11 @@
 // user-data registers, render-target and depth registers, grid); a capture thread then follows the user-data
 // pointers into descriptor tables (two levels, bounded) and decodes the T#s it finds there. Nothing is written to
 // guest memory, the command stream or the GPU; the translator never takes GemBacking's lock.
+// Where buffers run as the title wrote them (KYTY_NATIVE_GPU_PASSTHROUGH) the translator sees only the passes that are cut
+// for it: while a window is open a buffer goes whole through the translator instead (nativeShadow.cpp). One that still
+// ran as written is counted, and the log says at the window's end that it is not complete.
 //
-// Windows: KYTY_PASS_CAPTURE_START seconds after the first pass (default 45), then every KYTY_PASS_CAPTURE_EVERY
+// Windows (passCaptureClock.h): KYTY_PASS_CAPTURE_START seconds after the first flip (default 45), then every KYTY_PASS_CAPTURE_EVERY
 // seconds (default 20), KYTY_PASS_CAPTURE_WINDOWS times (default 4); each window lasts KYTY_PASS_CAPTURE_FRAMES
 // flips (default 6, at most 4 s). Output: <directory>/window-<n>.jsonl, one pass per line.
 #pragma once
@@ -41,10 +44,11 @@ struct Pass {
 
 // Cheap: true while a capture window is open (the translator then fills a Pass and calls Submit).
 bool Active();
+// A buffer whose passes the translator did not see ran while a window was open.
+void NoteUnseen(bool compute);
 void Submit(const Pass& p);
 // A flip, from one of the flip paths (`source`: 1 sceVideoOutSubmitFlip, 2 SubmitFlipFromGpu, 3 SubmitEopFlip,
-// 4 the native shadow's flip). Frames are counted from the first source that reports one, so a flip seen by two
-// paths is counted once.
+// 4 the native shadow's flip): they open and close the windows.
 void NoteFlip(int source);
 
 } // namespace NativePassCapture

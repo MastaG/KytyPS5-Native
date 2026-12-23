@@ -18,12 +18,12 @@ std::string TextOf(const std::filesystem::path& path) {
 	std::ifstream in(path);
 	return {std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
 }
-// Without the calibrations and the plans that lie beside them.
+// Without the calibrations, the plans and the PSSR routes that lie beside them.
 std::vector<std::filesystem::path> Profiles() {
 	std::vector<std::filesystem::path> out;
 	for (const auto& e: std::filesystem::directory_iterator(KYTY_TITLE_PROFILES)) {
 		const std::string name = e.path().filename().string();
-		if (name.ends_with(".json") && !name.ends_with(".calibration.json") && name.find("-render-") == std::string::npos) out.push_back(e.path());
+		if (name.ends_with(".json") && !name.ends_with(".calibration.json") && !name.ends_with(".pssr.json") && name.find("-render-") == std::string::npos) out.push_back(e.path());
 	}
 	return out;
 }
@@ -66,6 +66,21 @@ PICTURE_TEST(ShippedProfilesHaveADescription) {
 			CHECK(described);
 		});
 	}
+}
+
+// A start plan is applied before the player sees anything, so it names one place: without source_base the loader looks for a base at which the
+// bytes fit, and those of a plan with one write can be in the executable twice.
+PICTURE_TEST(ShippedStartPlansNameTheirPlace) {
+	int seen = 0;
+	for (const auto& e: std::filesystem::directory_iterator(KYTY_TITLE_PROFILES)) {
+		const std::string name = e.path().filename().string();
+		if (!name.ends_with(".json") || name.find("-render-") == std::string::npos) continue;
+		const Json plan = Json::parse(TextOf(e.path()));
+		if (plan.value("source_base", "") != "0") std::fprintf(stderr, "%s: no source_base\n", name.c_str());
+		CHECK(plan.value("source_base", "") == "0" && name.starts_with(std::string(plan["id"])));
+		seen++;
+	}
+	CHECK(seen >= 24);
 }
 
 // The passes of PPSA38500 that need its own TAA. Not among them: ac7b3d2a9e05ab85 and 93d8e45d1163a218, which blur its pause and loading screens but

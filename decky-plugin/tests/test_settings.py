@@ -7,14 +7,27 @@ import json
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+import unittest.mock
 
 from test_trophies import TMP, main
 
 REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+
+
+def settings_file(test, content=None):
+    """The plugin's settings in a file of the test's own; the function it returns reads them."""
+    saved, main.SETTINGS = main.SETTINGS, os.path.join(tempfile.mkdtemp(dir=TMP), "settings.json")
+    test.addCleanup(setattr, main, "SETTINGS", saved)
+    if content is not None:
+        with open(main.SETTINGS, "w") as f:
+            f.write(content if isinstance(content, str) else json.dumps(content))
+    return main._load
 
 
 class Files(unittest.TestCase):
@@ -828,11 +841,18 @@ class Launch(unittest.TestCase):
         emu = os.path.join(self.root, "kyty", "kyty_emulator")
         saved, main._emulator = main._emulator, (lambda: emu)
         self.addCleanup(setattr, main, "_emulator", saved)
+        pssr = [n for n in os.listdir(os.path.join(REPO, "beta", "title-profiles")) if n.endswith(".pssr.json")]
+        self.assertEqual(main._flags("")["flag_titles"]["pssr_base"], [])  # (a Kyty without the files)
+        for name in pssr:
+            shutil.copy(os.path.join(REPO, "beta", "title-profiles", name), os.path.join(self.root, "kyty/title-profiles"))
         with open(emu, "wb") as f:  # a Kyty with every switch the page asks about
             f.write(b"\0".join(v for k, v in vars(main).items() if k.endswith("_MARK") and isinstance(v, bytes)))
         regions = lambda t: [t] + [r for r, c in main.TITLE_REGION_OF.items() if c == t]
         everyone = main._flags("")
-        for key, titles in main.FLAG_TITLES.items():
+        gates = main._flag_titles()
+        self.assertEqual(set(gates["pssr_base"]), {n.split("-")[0] for n in pssr})
+        self.assertEqual((gates["pssr_live"], gates["pssr_base_free"]), (("PPSA38500",), ("PPSA07631", "PPSA38500")))
+        for key, titles in gates.items():
             for t in titles:
                 for tid in regions(t):
                     self.assertTrue(main._flags(tid)["supports"][key], (key, tid))
@@ -1050,10 +1070,8 @@ class ShortcutGames(unittest.TestCase):
 
     def test_games(self):
         root = tempfile.mkdtemp(dir=TMP)
-        saved = main._load, main._save
         settings = {"games_dir": os.path.join(root, "Games"), "games": {}}
-        main._load, main._save = (lambda: settings), (lambda s: None)
-        try:
+        with unittest.mock.patch.object(main, "_load", lambda: settings):
             self.game(os.path.join(root, "Games", "A"), "PPSA00001")
             other = self.game(os.path.join(root, "drive", "B"), "PPSA00002")
             dup = self.game(os.path.join(root, "drive", "A2"), "PPSA00001")
@@ -1068,41 +1086,119 @@ class ShortcutGames(unittest.TestCase):
                              [("PPSA00001", os.path.join(root, "Games", "A"), False), ("PPSA00002", other, True)])
             settings["games_dir"] = os.path.join(root, "missing")
             self.assertEqual([g["title_id"] for g in main._games()], ["PPSA00002", "PPSA00001"])
-        finally:
-            main._load, main._save = saved
 
     def test_set_shortcut_games(self):
-        import asyncio
-        saved = main._load, main._save
-        settings = {}
-        main._load, main._save = (lambda: settings), (lambda s: settings.update(s))
-        try:
-            r = asyncio.run(main.Plugin().set_shortcut_games(
-                [{"path": "/a/b/", "appid": 1}, {"path": "/a//b", "appid": 2}, {"path": "rel", "appid": 3},
-                 {"path": "/x\0y", "appid": 4}, {"path": "/c", "appid": "5"}, "junk"]))
-            self.assertTrue(r["ok"])
-            self.assertEqual(settings["shortcut_games"], [{"path": "/a/b", "appid": 1}])
-            many = [{"path": "/g%d" % i, "appid": i} for i in range(300)]
-            asyncio.run(main.Plugin().set_shortcut_games(many))
-            self.assertEqual(len(settings["shortcut_games"]), main.SHORTCUT_GAMES_MAX)
-        finally:
-            main._load, main._save = saved
+        settings = settings_file(self)
+        r = asyncio.run(main.Plugin().set_shortcut_games(
+            [{"path": "/a/b/", "appid": 1}, {"path": "/a//b", "appid": 2}, {"path": "rel", "appid": 3},
+             {"path": "/x\0y", "appid": 4}, {"path": "/c", "appid": "5"}, "junk"]))
+        self.assertTrue(r["ok"])
+        self.assertEqual(settings()["shortcut_games"], [{"path": "/a/b", "appid": 1}])
+        many = [{"path": "/g%d" % i, "appid": i} for i in range(300)]
+        asyncio.run(main.Plugin().set_shortcut_games(many))
+        self.assertEqual(len(settings()["shortcut_games"]), main.SHORTCUT_GAMES_MAX)
+
+
+class SettingsAtOnce(unittest.TestCase):
+    """The settings and the small files, written by many calls at a time (Decky's loop and its worker threads)."""
+    def setUp(self):
+        self.root = tempfile.mkdtemp(dir=TMP)
+        self.settings = settings_file(self, {"games_dir": "/games"})
+        for name, value in (("_sce_sys", lambda path, name: json.dumps({"titleId": os.path.basename(path)[:9]}).encode()),
+                            ("_size", lambda path: 1), ("_icon", lambda path, tid: ""),
+                            ("_ids", lambda: (os.getuid(), os.getgid()))):
+            p = unittest.mock.patch.object(main, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+
+    def at_once(self, work, threads=8):
+        """work(n) on this many threads, all let go together; what they raised."""
+        failed, gate = [], threading.Barrier(threads)
+
+        def run(n):
+            gate.wait()
+            try:
+                work(n)
+            except Exception as e:
+                failed.append(repr(e))
+        ts = [threading.Thread(target=run, args=(n,)) for n in range(threads)]
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        return failed
+
+    def test_scans_and_changes(self):
+        folders = []
+        for n in range(8):
+            folders.append(os.path.join(self.root, str(n)))
+            os.makedirs(folders[n])
+            with open(os.path.join(folders[n], "PPSA0000%d.zar" % n), "w"):
+                pass
+        empty = []
+
+        def work(n):
+            for i in range(40):
+                if n % 2:
+                    main._scan(folders[(n + i) % 8])  # (another list of archives than the last scan's: it is saved)
+                else:
+                    asyncio.run(main.Plugin().set_game("PPSA%05d" % (n * 100 + i), 1 + i, False))
+                if main._load().get("games_dir") != "/games":
+                    empty.append((n, i))
+        self.assertEqual(self.at_once(work), [])
+        self.assertEqual(empty, [])  # never read half written
+        s = self.settings()
+        self.assertEqual(s["games_dir"], "/games")
+        self.assertEqual(len(s["games"]), 4 * 40)  # and no change is lost
+        self.assertEqual(len(s["zar_meta"]), 8)
+        self.assertEqual(sorted(os.listdir(os.path.dirname(main.SETTINGS))), ["settings.json"])
+
+    def test_lines_of_one_file(self):
+        path = os.path.join(self.root, "menu", "PPSA00001")
+        self.assertEqual(self.at_once(lambda n: [main._keys_write(path, "K%d_%d" % (n, i), "1") for i in range(20)]), [])
+        self.assertEqual(len(main._keys_read(path)), 160)
+
+    def test_unreadable_is_kept(self):
+        for bad in ("{\"games_dir\": ", "[1]", ""):
+            with open(main.SETTINGS, "w") as f:
+                f.write(bad)
+            self.assertEqual(main._load(), {})
+            asyncio.run(main.Plugin().set_games_dir("/new"))
+            self.assertEqual(self.settings(), {"games_dir": "/new"})
+            with open(main.SETTINGS + ".unreadable") as f:
+                self.assertEqual(f.read(), bad)
+
+    def test_a_failed_save_of_the_archive_list(self):
+        with open(os.path.join(self.root, "PPSA00001.zar"), "w"):
+            pass
+
+        def full(*a, **k):
+            raise OSError(28, "No space left on device")
+        with unittest.mock.patch.object(main, "_write_file", full):
+            self.assertEqual([g["title_id"] for g in main._scan(self.root)], ["PPSA00001"])
+            with self.assertRaises(OSError):  # a change of the player's is not lost in silence
+                asyncio.run(main.Plugin().set_games_dir("/new"))
+        self.assertEqual(self.settings()["games_dir"], "/games")
+
+    def test_a_block_that_raises_saves_nothing(self):
+        with self.assertRaises(KeyError):
+            with main._settings() as s:
+                s["games_dir"] = "/new"
+                s["none"]
+        self.assertEqual(self.settings(), {"games_dir": "/games"})
 
 
 class Addons(unittest.TestCase):
     """A first look at a game's add-ons keeps an add-on file the plugin did not write."""
     def setUp(self):
         self.dir = tempfile.mkdtemp(dir=TMP)
-        self.saved = main.ADDCONT_DIR, main._load, main._save, main._find_addons, main._addon_key, main._ids
-        self.settings = {}
+        self.saved = main.ADDCONT_DIR, main._find_addons, main._addon_key, main._ids
+        self.settings = settings_file(self)
         main.ADDCONT_DIR = self.dir
-        main._load, main._save = (lambda: self.settings), (lambda s: None)
         main._find_addons = lambda path: ["GHOST2APP0000000", "GHOST2BASE000000", "GHOST2DLC0000001"]
         main._addon_key = lambda path: "k1"
         main._ids = lambda: (os.getuid(), os.getgid())
 
     def tearDown(self):
-        main.ADDCONT_DIR, main._load, main._save, main._find_addons, main._addon_key, main._ids = self.saved
+        main.ADDCONT_DIR, main._find_addons, main._addon_key, main._ids = self.saved
 
     def test_hand_file_kept(self):
         path = os.path.join(self.dir, "PPSA26344")
@@ -1112,7 +1208,7 @@ class Addons(unittest.TestCase):
         self.assertEqual(main._addons_scan([{"title_id": "PPSA26344", "path": "/g"}]), 1)
         with open(path) as f:
             self.assertEqual(f.read(), text)
-        e = self.settings["addcont"]["PPSA26344"]
+        e = self.settings()["addcont"]["PPSA26344"]
         self.assertEqual((e["off"], e["extra"]), (["GHOST2DLC0000001"], ["MYLABEL000000001=/x"]))
         self.assertEqual(main._addons_scan([{"title_id": "PPSA26344", "path": "/g"}]), 0)  # same key: not again
 
@@ -1365,6 +1461,8 @@ class FlagTextTest(unittest.TestCase):
     def setUp(self):
         here = os.path.dirname(os.path.abspath(__file__))
         self.src = os.path.join(here, "..", "src")
+        with unittest.mock.patch.object(main, "_wrapper_dirs", lambda name: [os.path.join(REPO, "beta", name)]):
+            self.gates = main._flag_titles()
         self.flags = _ts_flags(os.path.join(self.src, "flagcatalog.ts"))
 
     def others(self, tid):
@@ -1376,7 +1474,7 @@ class FlagTextTest(unittest.TestCase):
 
     def page(self, tid):
         """The texts of the rows and values `tid`'s page offers (every switch Kyty has, as on an up-to-date Kyty)."""
-        on = lambda needs: needs not in main.FLAG_TITLES or main._canon(tid) in main.FLAG_TITLES[needs]
+        on = lambda needs: needs not in self.gates or main._canon(tid) in self.gates[needs]
         out = []
         for name, label, default, desc, opts, needs in self.flags:
             offered = [o for o in opts if on(o[2])]
@@ -1389,7 +1487,7 @@ class FlagTextTest(unittest.TestCase):
         self.assertGreater(len(names), 150)
         self.assertEqual(len(names), len(set(names)))
         used = {x[5] for x in self.flags} | {o[2] for x in self.flags for o in x[4]}
-        for key in main.FLAG_TITLES:  # every gate is used by a row or a value (no typo)
+        for key in self.gates:  # every gate is used by a row or a value (no typo)
             self.assertIn(key, used, key)
 
     def test_no_other_title_on_a_game_page(self):
@@ -1780,7 +1878,7 @@ class ThisPc(unittest.TestCase):
         self.root = tempfile.mkdtemp(dir=TMP)
         self.saved = {k: getattr(main, k) for k in (
             "SYSFS", "PROC", "SYSCTL_CONF", "ZSWAP_CONF", "_run", "_kernel_status", "_in_group", "_helper_files",
-            "_load", "_save", "_pc_helper", "_game_running", "_read")}
+            "_pc_helper", "_game_running", "_read")}
         sysfs, proc = os.path.join(self.root, "sys"), os.path.join(self.root, "proc")
         def put(p, v):
             os.makedirs(os.path.dirname(p), exist_ok=True)
@@ -1807,9 +1905,7 @@ class ThisPc(unittest.TestCase):
         self.member = False
         main._in_group = lambda user, group: self.member
         main._helper_files = lambda: ""
-        self.settings = {}
-        main._load = lambda: dict(self.settings)
-        main._save = lambda s: self.settings.update(s) or [self.settings.pop(k) for k in set(self.settings) - set(s)]
+        self.settings = settings_file(self)
         main._game_running = lambda: False
         read = self.saved["_read"]
         main._read = lambda p: "boot-1" if p == "/proc/sys/kernel/random/boot_id" else read(p)
@@ -1837,8 +1933,8 @@ class ThisPc(unittest.TestCase):
         p = main.Plugin()
         r = asyncio.run(p.pc_setup())
         self.assertTrue(r["ok"], r["log"])
-        self.assertEqual(self.settings["pc_changes"], ["max_map_count", "render", "zswap"])
-        self.assertEqual(self.settings["pc_group_boot"], "boot-1")
+        self.assertEqual(self.settings()["pc_changes"], ["max_map_count", "render", "zswap"])
+        self.assertEqual(self.settings()["pc_group_boot"], "boot-1")
         self.assertTrue(os.path.exists(main.SYSCTL_CONF) and os.path.exists(main.ZSWAP_CONF))
         self.assertIn(("usermod", "-aG", "render", main.USER), self.calls)
         self.assertTrue(asyncio.run(p.get_pc())["reboot"])  # the group applies to new logins
@@ -1846,13 +1942,13 @@ class ThisPc(unittest.TestCase):
         self.assertTrue(r["ok"], r["log"])
         self.assertFalse(os.path.exists(main.SYSCTL_CONF) or os.path.exists(main.ZSWAP_CONF))
         self.assertIn(("gpasswd", "-d", main.USER, "render"), self.calls)
-        self.assertEqual(self.settings["pc_changes"], [])
+        self.assertEqual(self.settings()["pc_changes"], [])
 
     def test_zswap_file_of_the_appimage_is_kept(self):
         self.put(main.ZSWAP_CONF, "w x - - - - N\n")
         self.member = True
         asyncio.run(main.Plugin().pc_setup())
-        self.assertNotIn("zswap", self.settings["pc_changes"])
+        self.assertNotIn("zswap", self.settings()["pc_changes"])
 
 
 class Controllers(unittest.TestCase):
