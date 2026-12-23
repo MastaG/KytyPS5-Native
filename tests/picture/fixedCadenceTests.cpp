@@ -170,6 +170,19 @@ PICTURE_TEST(RealFramePaceLead) {
 	CHECK(!p.Taken(now + 5, true)); // never seen done
 }
 
+PICTURE_TEST(RealFramePaceGivenUp) { // the next real frame is another generator's, which paces none: it must not have the old one's time
+	RealFramePace p;
+	const double  last = Settle(p, 0.03, 0.006, 5);
+	p.Flip(last + 0.03);
+	p.Generated(true);
+	p.Done(last + 0.036, true);
+	CHECK(p.Paced());
+	p.GivenUp();
+	CHECK(!p.Paced() && Near(p.Interval(), 0.03)); // what was measured stays
+	p.Generated(true);
+	CHECK(p.Paced() && !p.IsDone());
+}
+
 PICTURE_TEST(RealFramePaceAsBefore) { // against the old text, over any order of events
 	for (unsigned seed = 0; seed < 300; seed++) {
 		std::mt19937  random(seed);
