@@ -62,11 +62,14 @@ void FrameWorker::Queue(Work work) {
 void FrameWorker::Owe(std::shared_ptr<OwedFrame> frame) {
 	const uint64_t id        = frame->id;
 	const bool     prerecord = pipelining_.prerecord && frame->pipelining && frame->gated && takes_prepared_.load(std::memory_order_relaxed);
+	std::optional<uint64_t> overrun;
 	{
 		std::lock_guard lock(owed_mutex_);
+		if (owed_.size() >= Gpu::kSlots) overrun = owed_.begin()->first;
 		if (frame->late_reader) readers_[SlotOf(id)] = {.id = id};
 		owed_[id] = {.frame = std::move(frame)};
 	}
+	if (overrun) Queue({.id = *overrun, .kind = Kind::NotReached, .fence = {}});
 	if (prerecord) Queue({.id = id, .kind = Kind::Recorded, .fence = {}});
 }
 

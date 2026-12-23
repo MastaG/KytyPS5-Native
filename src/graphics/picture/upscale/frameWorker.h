@@ -67,6 +67,7 @@ public:
 	[[nodiscard]] const Gates& GateWords() const { return gates_; }
 
 	// ---- The thread that translates; under the lock Session::StopWhenDrained's question takes ----
+	// With as many owed as there are slots the oldest is given up, as if its inputs had not been reached: its slot is this frame's now.
 	void Owe(std::shared_ptr<OwedFrame> frame);
 
 	// ---- Any thread ----
@@ -145,7 +146,7 @@ private:
 	alignas(64) Gates gates_ {};
 
 	mutable std::mutex                  owed_mutex_;
-	std::map<uint64_t, Owed>            owed_;         // in the order in which the server gets them
+	std::map<uint64_t, Owed>            owed_;         // in the order in which the server gets them; kSlots of them, beyond that the oldest is given up
 	std::array<LateReader, Gpu::kSlots> readers_ {};   // by slot
 	uint32_t                            given_up_in_ = 0; // the last run with a frame whose inputs were given up; 0: none
 

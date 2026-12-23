@@ -235,6 +235,24 @@ PICTURE_TEST(WorkerStopsWhenNothingIsOwed) {
 	CHECK(Notes::The().Take() == "inputs 2, gate 2 picture, served 2 ok, unmap 6, images gone, join, hlx_stopped");
 }
 
+// Marks that never come: the frames that wait for them do not pile up, and each is told that its inputs were not reached.
+PICTURE_TEST(WorkerOwesAsManyFramesAsThereAreSlots) {
+	Desk           d;
+	const uint32_t most = Picture::Gpu::kSlots;
+	for (uint64_t id = 1; id <= most; id++) d.Owe(id, [](OwedFrame& o) { o.gated = false; });
+	d.Do();
+	CHECK(d.worker.Find(1) != nullptr && Notes::The().Take().empty());
+	for (uint64_t id = most + 1; id <= most + 3; id++) {
+		d.Owe(id, [](OwedFrame& o) { o.gated = false; });
+		d.Do();
+	}
+	CHECK(Notes::The().Take() == "no inputs 1, no inputs 2, no inputs 3");
+	CHECK(d.worker.Find(3) == nullptr && d.worker.Find(4) != nullptr && d.worker.Find(most + 3) != nullptr);
+	d.worker.InputsDone(1, true); // (its mark comes after all: nobody waits for it)
+	d.Do();
+	CHECK(Notes::The().Take().empty());
+}
+
 // A reader whose end is not known holds its slot, and the images, only until the ring has passed a later one.
 PICTURE_TEST(WorkerReadersGivenUpComeBack) {
 	Desk d;
