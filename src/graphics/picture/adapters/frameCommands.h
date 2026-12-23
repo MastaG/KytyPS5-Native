@@ -30,7 +30,7 @@ struct FrameTables {
 	}
 	[[nodiscard]] Gpu::TableRef Own(Gpu::SetId set) const { return {set, slot}; } // of a set with one entry a frame
 };
-// The most a frame takes: 2 for the guides, 5 inputs, 2 to stretch the output, 1 for the game's history.
+// The most a frame takes: 2 for the guides, 5 inputs, 2 for the output, 1 for the game's history when that is not stretched.
 static_assert(Gpu::kTablesPerSlot == 2 + 5 + 2 + 1);
 
 // ---- Into the upscaler ----

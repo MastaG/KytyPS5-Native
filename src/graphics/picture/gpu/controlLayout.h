@@ -11,7 +11,7 @@
 
 namespace Picture::Gpu {
 
-inline constexpr uint32_t kControlBytes  = 0x2A000;
+inline constexpr uint32_t kControlBytes  = 0x2C000;
 inline constexpr uint32_t kSlots         = 64; // frames in flight, by id % kSlots
 inline constexpr uint32_t kTablesPerSlot = 10; // of SetId::Slot
 inline constexpr uint32_t kGuideSets     = 6;  // frame generation's guide sets in flight
@@ -103,6 +103,7 @@ enum class SetId : uint8_t {
 	PssrTm,        // PssrTmUnpackA0, and at +128 the copy of that exposure
 	FrameStamp,    // Stamp: by the frame's number in the ledger, more than a ring is ever behind
 	Mv,            // MvUe4
+	HistoryScale,  // Scale4ExposedA1, into the history of the game's TAA
 	Count
 };
 struct Set {
@@ -133,6 +134,7 @@ inline constexpr Set kSets[] = {
     {SetId::PssrTm, 0x24000, 192, kSlots},
     {SetId::FrameStamp, 0x10A00, 64, 24},
     {SetId::Mv, 0x27200, 128, kSlots},
+    {SetId::HistoryScale, 0x29200, 128, kSlots},
 };
 
 constexpr const Program& Get(ProgramId id) {

@@ -139,8 +139,12 @@ void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const 
 			break;
 		}
 	}
-	if (s.raster_history.present) { // (the game's TAA can take over at any frame)
-		Copy(work, at, ProgramId::Copy4A1, at.Take(), picture, s.raster_history.t, plane.pitch, size);
+	if (s.raster_history.present) { // (the game's TAA can take over at any frame. Its history is as large as its output, and not exposed)
+		if (stretch) {
+			ScaleExposed(work, at, at.Own(SetId::HistoryScale), picture, {plane.w, plane.h}, s.raster_history.t, size, plane.pitch, 1.0f);
+		} else {
+			Copy(work, at, ProgramId::Copy4A1, at.Take(), picture, s.raster_history.t, plane.pitch, size);
+		}
 	}
 	if (plain_if_failed) {
 		Gpu::Words     plain;
