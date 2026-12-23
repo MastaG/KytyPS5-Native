@@ -37,7 +37,7 @@ bool FrameGenPresenter::Flip(std::span<const Presenter::Layer> layers) {
 	return false;
 }
 
-// (A game that does not flip still has its vblanks: a pause for memory must not wait for its next frame.)
+// (A game that does not flip still has its vblanks, at a fixed rate and with VRR: a pause for memory must not wait for its next frame.)
 bool FrameGenPresenter::Vblank() {
 	(void)TakeGrant();
 	return m_dynamic.Vblank();

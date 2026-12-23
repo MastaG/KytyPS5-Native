@@ -59,6 +59,7 @@ struct World {
 	std::vector<uint64_t> shown; // serials, in the order they reached the screen; a generated one is not in it
 	int                   shown_generated = 0;
 	std::set<uint64_t>    generated;
+	std::vector<float>    phases; // of the pictures generated at the dynamic cadence
 
 	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
 	void Allow(const Choice& c) { grant = {c, c.maker == Maker::None ? 0 : ++grants}; }
@@ -192,6 +193,7 @@ bool Generator::Advance(vk::CommandBuffer, const Target* previous, const Target&
 }
 bool Generator::Generate(vk::CommandBuffer, const Target&, const Target&, float phase) {
 	CHECK(phase > 0 && phase < 1);
+	g.phases.push_back(phase);
 	return true;
 }
 void Generator::Retire(const std::function<bool(uint64_t)>&) {}
@@ -393,6 +395,28 @@ void GrantThatEnds() {
 		side.Clear();
 	}
 }
+// ---- At fixed 2x with VRR the vblanks follow the game's flips: the dynamic cadence does not take them for its own ----
+void VblanksBeforeTheDynamicCadence() {
+	const auto phases = [](bool vblanks) {
+		Begin("VblanksBeforeTheDynamicCadence", 0, {Maker::Fsr3});
+		Side side;
+		for (int i = 0; i < 60; i++) {
+			g.now += i % 2 == 0 ? 1.0 / 24 : 1.0 / 40;
+			side.Flip(side.NewFrame());
+			if (vblanks) (void)side.framegen.Vblank();
+		}
+		g.Allow({Maker::Fsr3, true});
+		for (int i = 0; i < 120; i++) { // 30 frames a second on 120 Hz
+			g.now += 1.0 / 120;
+			if (i % 4 == 0) side.Flip(side.NewFrame());
+			(void)side.framegen.Vblank();
+		}
+		side.Clear();
+		return g.phases;
+	};
+	const auto without = phases(false);
+	CHECK(without.size() > 60 && phases(true) == without);
+}
 } // namespace
 
 int main() {
@@ -402,5 +426,6 @@ int main() {
 	GivenUpFrameTakesItsTime();
 	GeneratorThatMakesNothing();
 	GrantThatEnds();
+	VblanksBeforeTheDynamicCadence();
 	std::printf("PresenterFrameGenTests: ok\n");
 }

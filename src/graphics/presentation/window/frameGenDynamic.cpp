@@ -40,10 +40,11 @@ void DynamicFrameGen::Stop() {
 }
 
 bool DynamicFrameGen::Vblank() {
+	if (!m_on) return false; // (not counted either: with VRR the vblanks follow the flips then, and the period is not the one to come)
 	m_vblank = Picture::MonoSec();
 	m_cadence.Vblank(m_vblank);
 	auto& counts = m_common.counts.dynamic;
-	if (m_on) counts.vblanks++;
+	counts.vblanks++;
 	if (m_queue.empty()) return false;
 	const FrameGen::Maker maker = m_grant.choice.maker;
 	m_common.generators.Retire();

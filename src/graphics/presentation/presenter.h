@@ -53,8 +53,8 @@ public:
 	// min_frame: the display's shortest frame (Vrr::Timing::min_frame, 0 when not known); the real frame then stays at
 	// least that long behind the generated one.
 	[[nodiscard]] double         PendingFrameIn(double min_frame);
-	// VideoOut PresentThread, each tick after its flips: dynamic frame generation presents what this vblank shows (a
-	// queued real frame or one generated between two). True when it presented.
+	// VideoOut PresentThread, every vblank after its flips, whatever frame generation does: the generator goes here when it has to. The dynamic
+	// cadence presents what this vblank shows (a queued real frame or one generated between two). True when it presented.
 	[[nodiscard]] bool           FrameGenTick();
 	// FSR 3 dynamic frame generation holds the real frames for FrameGenTick (VideoOut's VRR path then gives it a
 	// vblank every period instead of one per flip).
