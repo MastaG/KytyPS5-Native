@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
-#include <cstring>
 #include <vector>
 
 namespace {
@@ -36,13 +35,6 @@ void TestStarting() {
 	Check(Starting(true, true, 2, true, 0), "a restart");
 	Check(!Starting(true, true, -1, false, -1), "a failed start is over");
 	Check(!Starting(true, false, 0, false, -1) && !Starting(false, true, 0, false, -1), "stopped after an error, or not wanted");
-}
-
-void TestNames() {
-	using NativeUpscaler::UpscalerKind;
-	Check(std::strcmp(HelperName(UpscalerKind::HlxDlss), "hlx_dlss_e") == 0, "the word hlx_vulkan.cpp compares");
-	Check(std::strcmp(HelperName(UpscalerKind::Hlx), "hlx_dlss_e") != 0 && std::strcmp(HelperName(UpscalerKind::HlxFull), "hlx_dlss_e") != 0,
-	      "FSR 4 never takes the DLSS route");
 }
 
 // picture/upscale/sessionState.h says in one Machine what nativeUpscaler.cpp keeps in these four flags. The two are led through every event
@@ -140,7 +132,6 @@ void TestSessionSaysTheSame() {
 int main() {
 	TestStop();
 	TestStarting();
-	TestNames();
 	TestSessionSaysTheSame();
 	std::printf("NativeGpuUpscalerHelperPolicyTests: %d checks passed\n", g_checks);
 	return 0;

@@ -1,7 +1,7 @@
-// HLX FSR 4's running tier and its skip list from HelixSR's HLX_FSR.log (upscaler/hlxSkipNote.h), for the Home menu's
+// HLX FSR 4's running tier and its skip list from HelixSR's HLX_FSR.log (picture/upscale/hlxSkipNote.h), for the Home menu's
 // status line. The log lines are HelixSR 3.4.1's, as the BC-250 wrote them on 2026-12-12 (12:52 with HLX_FSR_skip.txt
 // holding tiers 0, 8 and 2; 13:22 with the file moved aside). Pure text, so it runs everywhere.
-#include "graphics/native_gpu/upscaler/hlxSkipNote.h"
+#include "graphics/picture/upscale/hlxSkipNote.h"
 
 #include <cstdio>
 #include <cstdlib>
