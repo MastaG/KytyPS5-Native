@@ -55,15 +55,15 @@ PICTURE_TEST(HelperStartRequest) {
 	const std::vector<std::string> environment {"A=1", "WINEPREFIX=/x", "WINEFSYNC=1", "WINDOW=2", "KYTY_HLX_SOCKET=/old", "KYTY_HLX_SOCKET_X=3", "KYTY_UPSCALER=dlss",
 	                                            "KYTY_UPSCALER_FIT=1", "MESA_SHADER_CACHE_DIR=/m", "KYTY_HLX_BACKEND=vulkan"};
 	struct Case {
-		Network     network;
+		Kind        kind;
 		const char *dll, *name;
 	};
-	for (const Case& c: {Case {Network::Fsr4, "Z:\\h\\dlls\\hlx\\amd_fidelityfx_upscaler_dx12.dll", "KYTY_UPSCALER=hlx_fsr4"},
-	                     Case {Network::Fsr4Full, "Z:\\h\\dlls\\hlx-full\\amd_fidelityfx_upscaler_dx12.dll", "KYTY_UPSCALER=hlx_fsr4_full"},
-	                     Case {Network::Dlss, "Z:\\h\\dlls\\hlx\\amd_fidelityfx_upscaler_dx12.dll", "KYTY_UPSCALER=hlx_dlss_e"},
+	for (const Case& c: {Case {Kind::Hlx, "Z:\\h\\dlls\\hlx\\amd_fidelityfx_upscaler_dx12.dll", "KYTY_UPSCALER=hlx_fsr4"},
+	                     Case {Kind::HlxFull, "Z:\\h\\dlls\\hlx-full\\amd_fidelityfx_upscaler_dx12.dll", "KYTY_UPSCALER=hlx_fsr4_full"},
+	                     Case {Kind::HlxDlss, "Z:\\h\\dlls\\hlx\\amd_fidelityfx_upscaler_dx12.dll", "KYTY_UPSCALER=hlx_dlss_e"},
 	                     // The choice went back to the game's own while the start was on its way: FSR 4 comes up, and is stopped.
-	                     Case {Network::None, "Z:\\h\\dlls\\hlx\\amd_fidelityfx_upscaler_dx12.dll", "KYTY_UPSCALER=hlx_fsr4"}}) {
-		const HelperStart s = PrepareHelper(p, c.network, environment, 4242);
+	                     Case {Kind::Game, "Z:\\h\\dlls\\hlx\\amd_fidelityfx_upscaler_dx12.dll", "KYTY_UPSCALER=hlx_fsr4"}}) {
+		const HelperStart s = PrepareHelper(p, c.kind, environment, 4242);
 		CHECK(s.socket == "/run/user/1000/kyty-hlx-4242.sock");
 		CHECK(s.request.program == "/bin/sh" && s.request.log == "/h/logs/hlx_server-4242.log");
 		CHECK(s.request.fd == -1 && s.request.fd_as == -1 && s.request.ends_with_us);
@@ -78,24 +78,24 @@ PICTURE_TEST(HelperStartRequest) {
 		                           "KYTY_HLX_SOCKET=/run/user/1000/kyty-hlx-4242.sock", "KYTY_HLX_NGX_DIR=Z:\\h\\logs\\ngx"}));
 	}
 	p.runtime_dir.reset();
-	CHECK(PrepareHelper(p, Network::Fsr4, {}, 7).socket == "/tmp/kyty-hlx-7.sock");
+	CHECK(PrepareHelper(p, Kind::Hlx, {}, 7).socket == "/tmp/kyty-hlx-7.sock");
 	p.runtime_dir = "";
-	CHECK(PrepareHelper(p, Network::Fsr4, {}, 7).socket == "/kyty-hlx-7.sock"); // set to nothing is set
+	CHECK(PrepareHelper(p, Kind::Hlx, {}, 7).socket == "/kyty-hlx-7.sock"); // set to nothing is set
 }
 
 PICTURE_TEST(HelperFiles) {
 	const Home  home("files");
 	HelperPaths p;
-	CHECK(!HelperSetUp(p) && NetworkMissing(p, Network::Fsr4Full) && !NetworkMissing(p, Network::Dlss) && !NetworkMissing(p, Network::Fsr4));
+	CHECK(!HelperSetUp(p) && LibraryMissing(p, Kind::HlxFull) && !LibraryMissing(p, Kind::HlxDlss) && !LibraryMissing(p, Kind::Hlx));
 	p.home = home.dir.string();
 	CHECK(!HelperSetUp(p)); // both are needed
 	p.proton = "/p";
 	CHECK(HelperSetUp(p));
-	CHECK(NetworkMissing(p, Network::Fsr4Full) && NetworkMissing(p, Network::Dlss) && !NetworkMissing(p, Network::Fsr4) && !NetworkMissing(p, Network::Fsr31));
+	CHECK(LibraryMissing(p, Kind::HlxFull) && LibraryMissing(p, Kind::HlxDlss) && !LibraryMissing(p, Kind::Hlx) && !LibraryMissing(p, Kind::Fsr3));
 	home.Write("dlls/hlx-dlss/helixsr.dll", "x"); // (built while Kyty runs: seen at the next question)
-	CHECK(NetworkMissing(p, Network::Fsr4Full) && !NetworkMissing(p, Network::Dlss));
+	CHECK(LibraryMissing(p, Kind::HlxFull) && !LibraryMissing(p, Kind::HlxDlss));
 	home.Write("dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll", "x");
-	CHECK(!NetworkMissing(p, Network::Fsr4Full));
+	CHECK(!LibraryMissing(p, Kind::HlxFull));
 	HelperPaths external;
 	external.external_socket = "/s";
 	CHECK(HelperSetUp(external));
@@ -110,11 +110,11 @@ PICTURE_TEST(HelperStarts) {
 	HelperPaths p;
 	p.home = home.dir.string();
 	Common::ChildLauncher::Child child;
-	CHECK(StartHelper(p, Network::Dlss, {}, &child).empty() && child.pid == 0);
+	CHECK(StartHelper(p, Kind::HlxDlss, {}, &child).empty() && child.pid == 0);
 	CHECK(g_log.size() == 1 && g_log[0] == "{\"event\":\"hlx_start_failed\",\"why\":\"not_set_up\",\"home\":1,\"proton\":0}");
 
 	p.proton = (home.dir / "proton").string();
-	const std::string pid = std::to_string(getpid()), socket = StartHelper(p, Network::Dlss, {"KEPT=yes", "PATH=/usr/bin:/bin"}, &child);
+	const std::string pid = std::to_string(getpid()), socket = StartHelper(p, Kind::HlxDlss, {"KEPT=yes", "PATH=/usr/bin:/bin"}, &child);
 	CHECK(socket == "/tmp/kyty-hlx-" + pid + ".sock" && child.pid > 0);
 	CHECK(g_log.size() == 2 && g_log[1] == "{\"event\":\"hlx_spawn\",\"status\":0,\"pid\":" + std::to_string(child.pid) + ",\"socket\":\"" + socket + "\",\"log\":\"" + *p.home +
 	                                           "/logs/hlx_server-" + pid + ".log\",\"fsr4_dll\":\"hlx\"}");
@@ -126,7 +126,7 @@ PICTURE_TEST(HelperStarts) {
 	CHECK(home.Read("logs/hlx_server-" + pid + ".log") == "1000\nhlx_dlss_e|" + socket + "|yes|3|" + dlss + "\n");
 	CHECK(EndedForMemory(status));
 	// Not started, here for an environment longer than the launcher takes: no socket to wait for.
-	CHECK(StartHelper(p, Network::Dlss, {"LONG=" + std::string(300 * 1024, 'x')}, &child).empty() && child.pid == 0);
+	CHECK(StartHelper(p, Kind::HlxDlss, {"LONG=" + std::string(300 * 1024, 'x')}, &child).empty() && child.pid == 0);
 	CHECK(g_log.back().starts_with("{\"event\":\"hlx_spawn\",\"status\":" + std::to_string(E2BIG) + ","));
 }
 

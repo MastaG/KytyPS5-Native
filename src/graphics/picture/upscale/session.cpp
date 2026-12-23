@@ -41,11 +41,11 @@ Session::Runs Session::RunsOn() const {
 }
 
 // What the start's thread and the worker report is always about the present run: a stop waits for the end of the start, and for every frame owed.
-Act Session::Tell(Event event, Network network) {
+Act Session::Tell(Event event, Kind kind) {
 	Act act;
 	{
 		std::lock_guard lock(mutex_);
-		act = Step(machine_, event, machine_.generation, network);
+		act = Step(machine_, event, machine_.generation, kind);
 		phase_.store(machine_.phase, std::memory_order_release);
 	}
 	if (act == Act::Unexpected) LogJson("{\"event\":\"error\",\"what\":\"upscaler session\",\"unexpected\":%d}", static_cast<int>(event));
@@ -82,21 +82,21 @@ HelperLink* Session::Link() {
 
 // ---- Start ----
 
-bool Session::Start(const std::function<Network()>& chosen, std::function<bool()> work) {
-	const Network network = chosen();
-	if (Tell(Event::StartAsked, network) != Act::Start) return false;
-	if (network != Network::None && GpuStuckTwice()) { // (before `work`, which takes the game's memory first; it could only fail)
+bool Session::Start(const std::function<Kind()>& chosen, std::function<bool()> work) {
+	const Kind kind = chosen();
+	if (Tell(Event::StartAsked, kind) != Act::Start) return false;
+	if (kind != Kind::Game && GpuStuckTwice()) { // (before `work`, which takes the game's memory first; it could only fail)
 		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"images_kept\"}");
 		(void)Tell(Event::StartFailed);
 		return false;
 	}
 	std::thread([this, work = std::move(work)] { (void)Tell(work() ? Event::StartDone : Event::StartFailed); }).detach();
-	if (chosen() != network) AskStop();
+	if (chosen() != kind) AskStop();
 	return true;
 }
 
 struct Session::Attempt {
-	Network   network      = Network::None;
+	Kind      kind         = Kind::Game;
 	double    began        = 0;
 	int64_t   helper_start = 0; // time() just before; 0: not started here
 	HelperEnd end;              // when the helper has ended before it took the connection
@@ -110,7 +110,7 @@ struct Session::Attempt {
 
 std::optional<SharedImages::Textures> Session::Connect(const StartPlan& plan) {
 	Attempt a;
-	a.network   = Now().network;
+	a.kind      = Now().kind;
 	a.began     = MonoSec();
 	auto images = TryConnect(plan, a);
 	if (!images) Abandon(a);
@@ -120,9 +120,9 @@ std::optional<SharedImages::Textures> Session::Connect(const StartPlan& plan) {
 std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan, Attempt& a) {
 	OwnedFd socket = Reach(a);
 	if (!socket) return std::nullopt;
-	link_                 = std::make_unique<HelperLink>(std::move(socket), a.network);
+	link_                 = std::make_unique<HelperLink>(std::move(socket), a.kind);
 	const uint32_t   flags = plan.create_flags();
-	const Pipelining asks  = plan.pipelining && a.network != Network::Fsr31 ? pipelining_ : Pipelining {}; // (Kyty's own server knows none of it)
+	const Pipelining asks  = plan.pipelining && Of(a.kind).server != Server::Here ? pipelining_ : Pipelining {}; // (Kyty's own server knows none of it)
 
 	const double connected = MonoSec();
 	LayoutAnswer answer    = link_->Layout(plan.layout, flags, asks, kLayoutMs);
@@ -145,14 +145,14 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	}
 	LogJson("{\"event\":\"hlx_connected\",\"process\":\"%s\",\"flags\":\"0x%x\",\"runs\":\"%s\",\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"import_ms\":%.0f}",
 	        ProcessName(child_.pid).c_str(), flags, RunsName(answer.runs), Ms(a.began, connected), Ms(connected, replied), Ms(replied, MonoSec()));
-	if (a.network == Network::Fsr4) parts_.tier.Started(a.helper_start, MonoSec()); // (the others have one shader set each)
+	if (Of(a.kind).notes_tier) parts_.tier.Started(a.helper_start, MonoSec()); // (the others have one shader set each)
 	NoteUse(); // (copies into the images can be on the GPU before the first frame is owed)
 	return images;
 }
 
-// A connection to a server of this network, started here unless somebody else's is to be used. Empty: the log says why not.
+// A connection to a server of this kind, started here unless somebody else's is to be used. Empty: the log says why not.
 OwnedFd Session::Reach(Attempt& a) {
-	if (a.network == Network::Fsr31) {
+	if (Of(a.kind).server == Server::Here) {
 		OwnedFd socket(parts_.fsr31_start());
 		if (!socket) a.Failed("fsr3_start", errno);
 		return socket;
@@ -161,7 +161,7 @@ OwnedFd Session::Reach(Attempt& a) {
 	std::string at   = parts_.paths.external_socket.value_or("");
 	if (ours) {
 		a.helper_start = static_cast<int64_t>(std::time(nullptr));
-		at             = StartHelper(parts_.paths, a.network, Common::ChildLauncher::Environment(), &child_);
+		at             = StartHelper(parts_.paths, a.kind, Common::ChildLauncher::Environment(), &child_);
 		if (at.empty()) return {};
 		child_socket_ = at;
 	}
@@ -175,7 +175,7 @@ OwnedFd Session::Reach(Attempt& a) {
 // Leaves nothing of a start that failed; of the images there is nothing (SharedImages::Import).
 void Session::Abandon(const Attempt& a) {
 	link_.reset();
-	if (a.network == Network::Fsr31) (void)parts_.fsr31_join(kEndSec);
+	if (Of(a.kind).server == Server::Here) (void)parts_.fsr31_join(kEndSec);
 	NoteEnd(StopHelper(&child_, a.hung_up ? kEndingMs : 0), true);
 }
 

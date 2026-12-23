@@ -16,13 +16,14 @@
 #include "graphics/picture/titles/resolutionTable.h"
 #include "graphics/picture/titles/startPlan.h"
 #include "graphics/picture/upscale/helperProcess.h"
-#include "graphics/picture/upscale/sessionState.h"
+#include "graphics/picture/upscale/upscalers.h"
 
 namespace Picture::Run {
 
 namespace {
 using Control::FrameGenMode;
 using Control::UpscalerKind;
+using Control::UpscalerName;
 
 // MAKO FG chosen at the start needs no title profile, so it is here before Load, which may never be called.
 Control::Choices First(const Control::Switches& switches) {
@@ -70,10 +71,10 @@ bool Choices::Offered() {
 	return title_.Running() == Title::Code::Profiled;
 }
 bool Choices::FullFilesMissing() const {
-	return full_files_missing_.Get([this] { return Upscale::NetworkMissing(title_.Switches().helper.paths, Upscale::Network::Fsr4Full); });
+	return full_files_missing_.Get([this] { return Upscale::LibraryMissing(title_.Switches().helper.paths, Upscale::Kind::HlxFull); });
 }
 bool Choices::DlssFilesMissing() const {
-	return dlss_files_missing_.Get([this] { return Upscale::NetworkMissing(title_.Switches().helper.paths, Upscale::Network::Dlss); });
+	return dlss_files_missing_.Get([this] { return Upscale::LibraryMissing(title_.Switches().helper.paths, Upscale::Kind::HlxDlss); });
 }
 
 void Choices::RenderAt(int level) {

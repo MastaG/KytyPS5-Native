@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <iterator>
 #include <string_view>
 
 namespace Picture::Control {
@@ -18,8 +19,13 @@ template <class Kind, size_t N>
 constexpr bool Is(const Catalog::Option (&options)[N], Kind kind, std::string_view key) {
 	return N == static_cast<size_t>(Kind::Count) && options[static_cast<size_t>(kind)].value == key;
 }
-static_assert(Is(kUpscalers, UpscalerKind::Game, "game") && Is(kUpscalers, UpscalerKind::Fsr3, "fsr3") && Is(kUpscalers, UpscalerKind::Hlx, "hlx_fsr4") &&
-              Is(kUpscalers, UpscalerKind::HlxFull, "hlx_fsr4_full") && Is(kUpscalers, UpscalerKind::HlxDlss, "hlx_dlss_e"));
+// What the player sees of each, and how it runs: the same ones, in the same order.
+template <size_t N, class Description, size_t M>
+constexpr bool SameKeys(const Catalog::Option (&options)[N], const Description (&descriptions)[M]) {
+	return std::equal(std::begin(options), std::end(options), std::begin(descriptions), std::end(descriptions),
+	                  [](const auto& o, const auto& d) { return std::string_view(o.value) == d.key; });
+}
+static_assert(SameKeys(kUpscalers, Upscale::kUpscalers), "beta/image-options.json and upscale/upscalers.h");
 static_assert(Is(kFrameGens, FrameGenMode::Off, "off") && Is(kFrameGens, FrameGenMode::Fsr3, "fsr3") &&
               Is(kFrameGens, FrameGenMode::Fsr3Dynamic, "fsr3_dynamic") && Is(kFrameGens, FrameGenMode::Mako, "mako") &&
               Is(kFrameGens, FrameGenMode::MakoDynamic, "mako_dynamic"));

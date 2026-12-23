@@ -42,7 +42,7 @@ const std::function<void(uint64_t)> kNoNote = [](uint64_t) { CHECK(false); };
 
 // A link whose server has laid out; what it takes from Kyty until then is checked in its own test.
 struct Connected {
-	explicit Connected(Network network = Network::Fsr4, const Pipelining& asks = {}): fd(server.kyty.Get()), link(std::move(server.kyty), network) {
+	explicit Connected(Kind kind = Kind::Hlx, const Pipelining& asks = {}): fd(server.kyty.Get()), link(std::move(server.kyty), kind) {
 		server.Reply(FakeServer::Accepts());
 		CHECK(link.Layout(SomeLayout(), 0, asks, 1000).end == LayoutEnd::Ok);
 		(void)server.Take<Wire::WireLayout>();
@@ -67,12 +67,12 @@ struct Connected {
 } // namespace
 
 PICTURE_TEST(LinkFrameMessage) {
-	const auto f = Encode(7, SomeNumbers(), Network::Dlss, Wire::kPrepMagic);
+	const auto f = Encode(7, SomeNumbers(), Kind::HlxDlss, Wire::kPrepMagic);
 	CHECK(f.magic == Wire::kPrepMagic && f.reset == 1 && f.id == 7 && f.rw == 1280 && f.rh == 720 && f.ow == 2560 && f.oh == 1440);
 	CHECK(f.jitter[0] == 0.25f && f.jitter[1] == -0.5f && f.mv_scale[0] == 3 && f.mv_scale[1] == -4 && f.pre_exposure == 1.5f && f.frame_ms == 16.5f);
 	CHECK(f.camera_near == 0.1f && f.camera_far == 900 && f.fov_y == 1.25f && f.meters_per_unit == 0.01f && f.sharpen == 1 && f.sharpness == 0.75f);
 	CHECK(f.backend == Wire::kBackendHlxDlss && f.pad == 0);
-	CHECK(BackendOf(Network::Fsr4) == 0 && BackendOf(Network::Fsr4Full) == 0 && BackendOf(Network::Fsr31) == 2);
+	CHECK(Of(Kind::Hlx).backend == 0 && Of(Kind::HlxFull).backend == 0 && Of(Kind::Fsr3).backend == 2);
 }
 
 PICTURE_TEST(LinkLayout) {
@@ -82,7 +82,7 @@ PICTURE_TEST(LinkLayout) {
 	};
 	for (const Case& c: {Case {{}, 0}, Case {{.prerecord = true}, 1}, Case {{.early_release = true}, 1}, Case {{.early_start = true}, 3}}) {
 		FakeServer server;
-		HelperLink link(std::move(server.kyty), Network::Fsr4);
+		HelperLink link(std::move(server.kyty), Kind::Hlx);
 		server.Reply(FakeServer::Accepts(Wire::kRunsD3d12, "no device"));
 		const auto a = link.Layout(SomeLayout(), 0x59, c.asks, 1000);
 		CHECK(a.end == LayoutEnd::Ok && a.err == 0 && a.runs == Wire::kRunsD3d12 && a.runs_why == "no device");
@@ -99,7 +99,7 @@ PICTURE_TEST(LinkLayout) {
 PICTURE_TEST(LinkLayoutRefused) {
 	const auto answer = [](auto&& serve) {
 		FakeServer server;
-		HelperLink link(std::move(server.kyty), Network::Fsr4);
+		HelperLink link(std::move(server.kyty), Kind::Hlx);
 		serve(server);
 		return link.Layout(SomeLayout(), 0, {}, kSoonMs);
 	};
@@ -325,7 +325,7 @@ PICTURE_TEST(LinkSignals) {
 		Connected c;
 		c.Prove();
 		FakeServer quiet;
-		HelperLink waiting(std::move(quiet.kyty), Network::Fsr4);
+		HelperLink waiting(std::move(quiet.kyty), Kind::Hlx);
 		setitimer(ITIMER_REAL, &every, nullptr);
 		const double began = MonoSec();
 		const auto   a     = waiting.Layout(SomeLayout(), 0, {}, 150);

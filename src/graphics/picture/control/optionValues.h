@@ -1,5 +1,6 @@
 // What a value in the menu file means: the upscaler and frame generation by name, the one Sharpening scale, a former render preset as a size.
 #pragma once
+#include "graphics/picture/upscale/upscalers.h"
 #include "loader/renderResolution.h"
 
 #include <cstdint>
@@ -10,14 +11,7 @@ namespace Picture::Control {
 
 // The options of the Upscaler and Frame generation rows, in the catalog's order: a number is a place in the row. Files hold their keys, never
 // the numbers.
-enum class UpscalerKind : uint8_t {
-	Game,
-	Fsr3,    // FidelityFX FSR 3.1, in this process
-	Hlx,     // HLX FSR 4, in the helper (upscale/helperProcess.h)
-	HlxFull, // the same with its larger network
-	HlxDlss, // HLX DLSS, in the helper
-	Count
-};
+using UpscalerKind = Upscale::Kind;
 enum class FrameGenMode : uint8_t {
 	Off,
 	Fsr3,        // one generated frame for each real one, where the display has room for two

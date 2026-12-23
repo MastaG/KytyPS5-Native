@@ -54,7 +54,7 @@ PICTURE_TEST(Fsr31ConnectionServes) {
 	const int files = PictureTests::OpenFiles();
 	{
 		Both       both;
-		HelperLink link(std::move(both.kyty), Network::Fsr31);
+		HelperLink link(std::move(both.kyty), Kind::Fsr3);
 		std::thread server([&both] {
 			const auto l = both.server.TakeLayout();
 			CHECK(l && l->flags == 0x59 && l->r[Wire::kOutput].w == 105 && l->total == 0x123456);
@@ -84,7 +84,7 @@ PICTURE_TEST(Fsr31ConnectionServes) {
 
 PICTURE_TEST(Fsr31ConnectionRefuses) {
 	Both       both;
-	HelperLink link(std::move(both.kyty), Network::Fsr31);
+	HelperLink link(std::move(both.kyty), Kind::Fsr3);
 	ImageFiles some = SixImages(); // (made before one failed)
 	some.file[5].Reset();
 	std::thread server([&] { CHECK(both.server.TakeLayout() && both.server.AnswerLayout(Wire::kStatusFailed, some)); });

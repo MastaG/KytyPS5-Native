@@ -70,10 +70,7 @@ const char* Name(FrameEnd end) {
 	return "?";
 }
 
-Wire::Backend BackendOf(Network network) {
-	return network == Network::Dlss ? Wire::kBackendHlxDlss : network == Network::Fsr31 ? Wire::kBackendFsr3 : Wire::kBackendHlxFsr4;
-}
-Wire::WireFrame Encode(uint64_t id, const FrameNumbers& n, Network network, uint32_t magic) {
+Wire::WireFrame Encode(uint64_t id, const FrameNumbers& n, Kind kind, uint32_t magic) {
 	Wire::WireFrame f {};
 	f.magic           = magic;
 	f.reset           = n.reset;
@@ -88,7 +85,7 @@ Wire::WireFrame Encode(uint64_t id, const FrameNumbers& n, Network network, uint
 	f.mv_scale[1]     = n.motion_scale[1];
 	f.pre_exposure    = n.pre_exposure;
 	f.frame_ms        = n.frame_ms;
-	f.backend         = BackendOf(network);
+	f.backend         = Of(kind).backend;
 	f.camera_near     = n.near_plane;
 	f.camera_far      = n.far_plane;
 	f.fov_y           = n.fov_y;
@@ -158,7 +155,7 @@ LayoutAnswer HelperLink::Layout(const ImageLayout& layout, uint32_t create_flags
 }
 
 bool HelperLink::Prepare(uint64_t id, const FrameNumbers& numbers) {
-	const Wire::WireFrame f = Encode(id, numbers, network_, Wire::kPrepMagic);
+	const Wire::WireFrame f = Encode(id, numbers, kind_, Wire::kPrepMagic);
 	if (prepared_ != 0 || !Send(&f, sizeof(f))) return false;
 	prepared_ = id;
 	started_  = false;
@@ -211,7 +208,7 @@ bool HelperLink::Submit(uint64_t id, const FrameNumbers& numbers) {
 	started_  = false;
 	if (started) return true;
 	if (held) return SendGo(id, false);
-	const Wire::WireFrame f = Encode(id, numbers, network_, Wire::kFrameMagic);
+	const Wire::WireFrame f = Encode(id, numbers, kind_, Wire::kFrameMagic);
 	return Send(&f, sizeof(f));
 }
 

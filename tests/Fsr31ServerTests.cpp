@@ -296,7 +296,7 @@ struct Run {
 		VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceMemoryProperties = GetPhysicalDeviceMemoryProperties;
 		int ends[2];
 		CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) == 0);
-		link   = std::make_unique<HelperLink>(OwnedFd(ends[0]), Network::Fsr31);
+		link   = std::make_unique<HelperLink>(OwnedFd(ends[0]), Kind::Fsr3);
 		server = std::thread([this, end = ends[1]] { Fsr31::Serve(OwnedFd(end), settings); });
 	}
 	~Run() {

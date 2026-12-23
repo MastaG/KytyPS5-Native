@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <thread>
 
@@ -25,11 +26,7 @@
 
 namespace Picture::Upscale {
 namespace {
-// Under the home.
-constexpr const char* kFsr4Dll     = "/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll";
-constexpr const char* kFsr4FullDll = "/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll"; // from the HelixSR releases that have it
-constexpr const char* kDlssDll     = "/dlls/hlx-dlss/helixsr.dll";                      // built on each PC, by HelixSR's own setup from NVIDIA's DLL
-constexpr const char* kFsr4Log     = "/dlls/hlx/HLX_FSR.log";                           // each DLL writes its log next to itself
+constexpr const char* kFsr4Log = "/dlls/hlx/HLX_FSR.log"; // under the home: each library writes its log next to itself
 
 constexpr const char* kProgram = "hlx_server";       // how its process is called
 constexpr const char* kSocket  = "KYTY_HLX_SOCKET="; // tells it where to listen
@@ -39,9 +36,19 @@ constexpr int         kKillMs  = 2000;
 constexpr int    kTierReads        = 10;
 constexpr double kTierReadEverySec = 3.0;
 
-// KYTY_UPSCALER for the helper: it takes the Vulkan route for "hlx_dlss_e" only (hlx_vulkan.cpp).
-const char* HelperName(Network network) {
-	return network == Network::Dlss ? "hlx_dlss_e" : network == Network::Fsr4Full ? "hlx_fsr4_full" : "hlx_fsr4";
+// What comes up for a kind. For the game's own too: the choice went back while the start was on its way, and what has come up is stopped.
+const Description& StartedFor(Kind kind) {
+	return Of(kind == Kind::Game ? Kind::Hlx : kind);
+}
+// The libraries that the helper is started with, whichever of them it serves: HLX FSR 4's and HLX DLSS's, and at its place among them that of `d`.
+std::vector<const char*> LibrariesFor(const Description& d) {
+	std::vector<const char*> all {Of(Kind::Hlx).library, Of(Kind::HlxDlss).library};
+	all.resize(std::max(all.size(), d.argument + 1));
+	all[d.argument] = d.library;
+	return all;
+}
+std::string FolderOf(const std::string& path) {
+	return std::filesystem::path(path).parent_path().filename().string();
 }
 bool Readable(const std::string& path) {
 	return access(path.c_str(), R_OK) == 0;
@@ -66,15 +73,16 @@ bool HelperSetUp(const HelperPaths& paths) {
 	return paths.external_socket || (paths.home && paths.proton);
 }
 
-bool NetworkMissing(const HelperPaths& paths, Network network) {
-	if (network == Network::Dlss) return paths.home && !Readable(*paths.home + kDlssDll);
-	if (network == Network::Fsr4Full) return !paths.home || !Readable(*paths.home + kFsr4FullDll);
-	return false;
+bool LibraryMissing(const HelperPaths& paths, Kind kind) {
+	const auto& d = Of(kind);
+	if (d.comes == Library::WithTheHelper) return false;
+	return paths.home ? !Readable(*paths.home + d.library) : d.comes != Library::BuiltHere;
 }
 
-HelperStart PrepareHelper(const HelperPaths& paths, Network network, const std::vector<std::string>& environment, int own_pid) {
+HelperStart PrepareHelper(const HelperPaths& paths, Kind kind, const std::vector<std::string>& environment, int own_pid) {
 	const std::string& home = *paths.home;
 	const std::string  pid  = std::to_string(own_pid);
+	const Description& d    = StartedFor(kind);
 	HelperStart        start;
 	start.socket = paths.runtime_dir.value_or("/tmp") + "/kyty-hlx-" + pid + ".sock";
 
@@ -87,11 +95,10 @@ HelperStart PrepareHelper(const HelperPaths& paths, Network network, const std::
 	             "-c",
 	             "echo 1000 > /proc/self/oom_score_adj; exec \"$0\" \"$@\"",
 	             *paths.proton + "/bin/wine",
-	             home + "/helper/hlx_server.exe.so",
-	             WinePath(home + (network == Network::Fsr4Full ? kFsr4FullDll : kFsr4Dll)),
-	             WinePath(home + kDlssDll)};
+	             home + "/helper/hlx_server.exe.so"};
+	for (const char* library: LibrariesFor(d)) r.args.push_back(WinePath(home + library));
 	const std::vector<std::string> own {
-	    std::string("KYTY_UPSCALER=") + HelperName(network), // (Kyty's is what the game started with, not the present choice)
+	    std::string("KYTY_UPSCALER=") + d.key, // (Kyty's is what the game started with, not the present choice)
 	    "WINEPREFIX=" + home + "/wine-prefix", "WINEDEBUG=-all",
 	    // Off (=d): Wine's services and touch keyboard, about 40 MB the helper never uses. explorer.exe stays: DXGI waits for its desktop.
 	    "WINEDLLOVERRIDES=d3d12,d3d12core,dxgi=n;mscoree,mshtml=;tabtip.exe,winedevice.exe,plugplay.exe,rpcss.exe,svchost.exe=d",
@@ -107,18 +114,18 @@ HelperStart PrepareHelper(const HelperPaths& paths, Network network, const std::
 	return start;
 }
 
-std::string StartHelper(const HelperPaths& paths, Network network, const std::vector<std::string>& environment, Common::ChildLauncher::Child* child) {
+std::string StartHelper(const HelperPaths& paths, Kind kind, const std::vector<std::string>& environment, Common::ChildLauncher::Child* child) {
 	if (!paths.home || !paths.proton) {
 		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"not_set_up\",\"home\":%d,\"proton\":%d}", paths.home ? 1 : 0, paths.proton ? 1 : 0);
 		return {};
 	}
-	const HelperStart start = PrepareHelper(paths, network, environment, getpid());
+	const HelperStart start = PrepareHelper(paths, kind, environment, getpid());
 	const std::string logs = *paths.home + "/logs"; // (not in a home that has just been unpacked; a helper whose log cannot be opened is not started)
 	mkdir(logs.c_str(), 0755);
 	mkdir((logs + "/ngx").c_str(), 0755); // (KYTY_HLX_NGX_DIR)
 	const int status = Common::ChildLauncher::Spawn(start.request, child);
 	LogJson("{\"event\":\"hlx_spawn\",\"status\":%d,\"pid\":%d,\"socket\":\"%s\",\"log\":\"%s\",\"fsr4_dll\":\"%s\"}", status, child->pid, start.socket.c_str(),
-	        start.request.log.c_str(), network == Network::Fsr4Full ? "hlx-full" : "hlx");
+	        start.request.log.c_str(), FolderOf(LibrariesFor(StartedFor(kind)).front()).c_str());
 	return status == 0 ? start.socket : std::string();
 }
 

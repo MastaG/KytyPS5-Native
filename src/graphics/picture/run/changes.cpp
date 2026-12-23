@@ -28,6 +28,7 @@ namespace Picture::Run {
 namespace {
 using Control::FrameGenMode;
 using Control::UpscalerKind;
+using Control::UpscalerName;
 
 // What `in` asks for, as a change of `now`: what is in it as it was in `seen`, the choices it was made from, nobody has asked to change.
 Control::Settings AskedOf(const Control::Settings& in, const Control::Settings& seen, const Control::Settings& now) {

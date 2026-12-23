@@ -24,12 +24,14 @@
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
+#include "graphics/picture/upscale/upscalers.h"
 #include "graphics/picture/upscale/wire.h"
 
 namespace Picture::Run {
 
 namespace {
 using Control::UpscalerKind;
+using Control::UpscalerName;
 } // namespace
 
 Notices::Notices(const Title& title, Choices& choices, Guides& guides, const HudPicture& hud, Upscaler& upscaler, Frames& frames, const Changes& changes,
@@ -48,7 +50,7 @@ Control::UpscalerFacts Notices::Facts() {
 	f.start_failed = run.failed == Upscale::FailedAt::Start;
 	f.no_memory    = run.no_room;
 	f.gpu_stuck    = upscaler_.Session().GpuStuckTwice();
-	f.files_missing = f.start_failed && up != UpscalerKind::Fsr3 && !Upscale::HelperSetUp(paths);
+	f.files_missing = f.start_failed && Upscale::Of(up).server == Upscale::Server::Helper && !Upscale::HelperSetUp(paths);
 	f.runs         = Upscale::IsUp(run);
 	f.pssr         = title_.PssrRoute();
 	if (f.pssr) {
@@ -107,7 +109,7 @@ std::string Notices::Line() {
 	                            .output_unused  = ours && choices_.OutputUnused(),
 	                            .sized_in_play  = title_.Profile().render_sizes.has_value(),
 	                            .size_no_effect = title_.Profile().render_sizes && now.level >= 0 && out != Size {} && out != Titles::kFullOutput,
-	                            .slower_shaders = runs && now.upscaler == UpscalerKind::Hlx && !upscaler_.TierNote().empty(),
+	                            .slower_shaders = runs && Upscale::Of(now.upscaler).notes_tier && !upscaler_.TierNote().empty(),
 	                            .old_profile    = title_.Profile().outdated});
 }
 
@@ -128,9 +130,9 @@ void Notices::TellGuides() {
 	Report("framegen_inputs", !why.empty() ? std::optional<Control::Shortfall>({FrameGenName(choices_.Now().framegen), "paused", why, true}) : std::nullopt);
 	Report("framegen_hud", Control::HudWithTheScene(hud_.CopyRefused()));
 }
-// HLX DLSS on Vulkan was asked for, and the helper says it serves on D3D12. A helper that does not say is not reported.
+// Vulkan was asked for, for an upscaler that it can serve so, and the helper says it serves on D3D12. A helper that does not say is not reported.
 void Notices::TellBackend() {
-	const bool d3d12 = title_.Switches().helper.vulkan && choices_.Now().upscaler == UpscalerKind::HlxDlss && Upscale::IsUp(upscaler_.Session().Now()) &&
+	const bool d3d12 = title_.Switches().helper.vulkan && Upscale::Of(choices_.Now().upscaler).on_vulkan && Upscale::IsUp(upscaler_.Session().Now()) &&
 	                   upscaler_.Session().RunsOn().on == Upscale::Wire::kRunsD3d12;
 	if (d3d12) LogBackend();
 	Report("hlx_backend", d3d12 ? std::optional<Control::Shortfall>({"Vulkan", "D3D12", "it did not start on this PC"}) : std::nullopt);
@@ -157,7 +159,7 @@ void Notices::Tick() {
 	const auto up = choices_.Now().upscaler;
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
 	if (const auto& taa = title_.Profile().taa; taa && !taa->upscaling_shaders.empty()) emulator_.want_upsampling(up != UpscalerKind::Game);
-	if (up == UpscalerKind::Hlx) (void)upscaler_.TierNote(); // (its log line comes also when no menu is opened)
+	if (Upscale::Of(up).notes_tier) (void)upscaler_.TierNote(); // (its log line comes also when no menu is opened)
 	TellGuides();
 	TellBackend();
 	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that)

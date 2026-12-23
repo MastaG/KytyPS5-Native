@@ -40,8 +40,8 @@ struct Notes {
         return s;
 	}
 };
-inline std::function<Network()> Always(Network network) { // a choice that does not change
-	return [network] { return network; };
+inline std::function<Kind()> Always(Kind kind) { // a choice that does not change
+	return [kind] { return kind; };
 }
 inline double           g_now = 1000; // the time, which stands still
 inline std::string      g_last_line;  // of the log
@@ -101,16 +101,16 @@ public:
 	}
 
 	// A start whose server answers `reply`. True: it runs then, and `layout` is what the server was told. `network` is the external helper's.
-	bool Start(const Wire::WireLayoutReply& reply = FakeServer::Accepts(), Network network = Network::Fsr4) {
+	bool Start(const Wire::WireLayoutReply& reply = FakeServer::Accepts(), Kind kind = Kind::Hlx) {
 		if (paths.external_socket) {
 			const OwnedFd listens = Listen(*paths.external_socket);
-			CHECK(session.Start(Always(network), [this] { return Connect(); }));
+			CHECK(session.Start(Always(kind), [this] { return Connect(); }));
 			server.emplace(OwnedFd(accept(listens.Get(), nullptr, nullptr)));
 			unlink(paths.external_socket->c_str());
 		} else {
 			server.emplace();
 			g_kytys_end = std::move(server->kyty);
-			CHECK(session.Start(Always(Network::Fsr31), [this] { return Connect(); }));
+			CHECK(session.Start(Always(Kind::Fsr3), [this] { return Connect(); }));
 		}
 		server->Reply(reply);
 		CHECK(Soon([this] { return session.Now().phase != Phase::Starting; }));
