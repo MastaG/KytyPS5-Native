@@ -14,7 +14,8 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 | `titles/` | reads those facts from files, checks the running executable, sets its render size | 5 |
 | `control/` | the player's settings, environment switches, status and reasons | 6 |
 
-A generator that needs Vulkan or a vendor's SDK is a folder of its own under `framegen/`, and `picture_tests` builds only those of its files that need neither.
+A generator that needs Vulkan or a vendor's SDK is a folder of its own under `framegen/`, as Kyty's own FSR 3.1 is under `upscale/` (`fsr31`), and
+`picture_tests` builds only those of its files that need neither.
 `framegen/mako` is MAKO FG by Eugenio Segala: its terms, and what Kyty takes from it, are in `generator.h` there.
 
 An include points to its own or a lower layer. The lower layers know no game, menu, file or setting: what they need arrives as an argument, or through one struct
