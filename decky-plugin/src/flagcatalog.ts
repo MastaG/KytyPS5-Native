@@ -517,6 +517,36 @@ export const FLAG_TABS: FlagTab[] = [
         ],
       },
       {
+        title: "Frame generation: when frames are shown",
+        flags: [
+          {
+            ...f("KYTY_FRAMEGEN_PACE", "Pacing of 2x", "Midpoint", "Frame generation at 2x (FSR 3 and MAKO FG) with VRR: the real frame is shown midway between the generated frame and the next one's predicted time, so both stay about as long on screen. Half interval: half a real-frame interval after the generated frame is done. Off: the real frame waits for the next flip and stays on screen for one refresh only. Without VRR this does nothing. A title that streams its command buffers needs KYTY_NATIVE_GPU_STREAM_SLICE=1, or the generated frame arrives a frame late. Measured with MAKO FG only", [
+              ["0", "Off"],
+              ["1", "Half interval"],
+            ]),
+            needs: "fg_pace",
+          },
+          {
+            ...f("KYTY_FRAMEGEN_PACE_LEAD", "Real frame pacing lead", "On", "Pacing of 2x: the real frame is handed over early by how late it has been so far (up to 2 ms), so it reaches the screen at its time. With draw-ahead: even 9-12.5 ms refreshes 57.3 -> 61.7 %, total at 8.33 ms unchanged (n=3, one title, MAKO FG)", [
+              ["0", "Off"],
+            ]),
+            needs: "fg_pace",
+          },
+          {
+            ...f("KYTY_FRAMEGEN_DRAW_AHEAD", "Real frame drawn ahead", "On", "Pacing of 2x: the real frame's screen image is drawn right after the generated frame, so at its time it only has to be handed over. Without it the real frame can reach the screen late and get the shortest refresh. Refreshes at the shortest 8.33 ms 36.9 -> 28.4 %, fps 47.39 against 47.62 (n=3+3, one title, MAKO FG)", [
+              ["0", "Off"],
+            ]),
+            needs: "fg_pace",
+          },
+          {
+            ...f("KYTY_FRAMEGEN_DYNAMIC_CLOCK", "Dynamic cadence clock", "Smooth", "How the dynamic cadence of frame generation (FSR 3 and MAKO FG) decides what each refresh shows. Tick: a real frame counts from the whole refresh it arrived at; when the game runs a little under half the refresh rate, some frames arrive three refreshes apart and each of those repeats one refresh and later skips one. Smooth: a real frame counts from where inside the refresh it arrived, and each refresh shows the picture a fixed delay back, so motion advances evenly and the generated frame lands wherever between its two real frames that needs. Applies at the next start. Measured on one title, one run each: refreshes whose motion step was off by more than a quarter of a refresh went from 7.8% to 0.4%; Smooth generates about 41 frames a second instead of 28, the game's own frame rate was unchanged.", [
+              ["smooth", "Smooth"],
+              ["tick", "Tick"],
+            ]),
+          },
+        ],
+      },
+      {
         title: "Frame generation: FSR 3",
         flags: [
           {
@@ -540,13 +570,6 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "mako_fg",
           },
           {
-            ...f("KYTY_FRAMEGEN_PACE", "MAKO FG pacing", "Midpoint", "MAKO FG with VRR: the real frame is shown midway between the generated frame and the next one's predicted time, so both stay about as long on screen. Half interval: half a real-frame interval after the generated frame is done. Off: the real frame waits for the next flip, as FSR 3's 2x. Needs KYTY_NATIVE_GPU_STREAM_SLICE=1 in titles that stream their command buffers, or the generated frame arrives a frame late", [
-              ["0", "Off"],
-              ["1", "Half interval"],
-            ]),
-            needs: "mako_fg",
-          },
-          {
             ...f("KYTY_MAKO_FG_GUIDE_LINES", "MAKO FG motion detail", "720 lines", "MAKO FG builds its motion field from the game's depth and motion vectors, reduced by a whole number to at most this many lines (default 720: a 1080p render gives 960x540). More lines: finer motion edges, more memory and GPU time. Measured at 1080 against 720 lines (1080p render, held-out frames during camera pans, n=3 each, one title): generated frames 0.1-0.3 dB closer to the real ones, about 0.3 fps slower, about 100 MiB more for the guides and 74 MB more for the motion field", [
               ["1080", "1080 lines"],
               ["1440", "1440 lines"],
@@ -554,26 +577,8 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "mako_fg",
           },
           {
-            ...f("KYTY_FRAMEGEN_PACE_LEAD", "MAKO FG pacing lead", "On", "MAKO FG pacing: the real frame is handed over early by how late it has been so far (up to 2 ms), so it reaches the screen at its time. With draw-ahead: even 9-12.5 ms refreshes 57.3 -> 61.7 %, total at 8.33 ms unchanged (n=3, one title)", [
-              ["0", "Off"],
-            ]),
-            needs: "mako_fg",
-          },
-          {
-            ...f("KYTY_FRAMEGEN_DRAW_AHEAD", "MAKO FG real frame drawn ahead", "On", "MAKO FG pacing: the real frame's screen image is drawn right after the generated frame, so at its time it only has to be handed over. Without it the real frame can reach the screen late and get the shortest refresh. Refreshes at the shortest 8.33 ms 36.9 -> 28.4 %, fps 47.39 against 47.62 (n=3+3, one title)", [
-              ["0", "Off"],
-            ]),
-            needs: "mako_fg",
-          },
-          {
             ...f("KYTY_MAKO_FG_FLOW", "MAKO FG motion resolution (%)", "80, less above 1440 lines", "MAKO FG: the resolution its motion search runs at, as a share of the frame. Lower costs less GPU time and misses small motion. Not measured in Kyty", nums("50", "60", "70", "80", "100")),
             needs: "mako_fg",
-          },
-          {
-            ...f("KYTY_FRAMEGEN_DYNAMIC_CLOCK", "Dynamic cadence clock", "Smooth", "How the dynamic cadence of frame generation (FSR 3 and MAKO FG) decides what each refresh shows. Tick: a real frame counts from the whole refresh it arrived at; when the game runs a little under half the refresh rate, some frames arrive three refreshes apart and each of those repeats one refresh and later skips one. Smooth: a real frame counts from where inside the refresh it arrived, and each refresh shows the picture a fixed delay back, so motion advances evenly and the generated frame lands wherever between its two real frames that needs. Applies at the next start. Measured on one title, one run each: refreshes whose motion step was off by more than a quarter of a refresh went from 7.8% to 0.4%; Smooth generates about 41 frames a second instead of 28, the game's own frame rate was unchanged.", [
-              ["smooth", "Smooth"],
-              ["tick", "Tick"],
-            ]),
           },
           {
             ...f("KYTY_MAKO_FG_VARIANT", "MAKO FG variant", "Kyty + FSR 3 optical flow", "Which MAKO FG runs (MAKO FG by Eugenio Segala). Kyty + FSR 3 optical flow (default): Kyty runs MAKO FG's frame blend itself from the model files, along motion measured between the two frames (AMD FidelityFX optical flow, the pass FSR 3 frame generation runs), which also follows what moves only in the picture, such as a vehicle's shadow. Kyty + game motion vectors: the same with the title's own motion vectors (shadows and dust ghost). Original MAKO FG program: MAKO FG's own program (mako-fg-host; the Setup tab's MAKO FG files, or KYTY_MAKO_FG_HOST), started as a separate program, 327-356 MB more memory. The Kyty variants need a title with a frame generation profile. Applies at the next start. Without this line the older KYTY_MAKO_FG_RUNTIME (kyty, host) and KYTY_MAKO_FG_MOTION (flow, game) still decide. One title, standing, 120 s, n=1 per arm: 32.40 real fps with optical flow against 32.33 with the game's motion vectors (31.62 with FSR 3 frame generation); a vehicle's shadow and rear wheel ghost far less (by eye, one drive).", [

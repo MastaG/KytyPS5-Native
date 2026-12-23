@@ -2596,7 +2596,7 @@ void Presenter::Impl::DrawRealAhead(Frame& real) {
 	}
 	(ok ? drawn : skipped)++;
 	if ((drawn + skipped) % 3600 == 0) {
-		std::fprintf(stderr, "[MAKO FG] pacing: real frame's image drawn ahead %llu times, at its time %llu times\n",
+		std::fprintf(stderr, "[frame generation] pacing: real frame's image drawn ahead %llu times, at its time %llu times\n",
 		             static_cast<unsigned long long>(drawn), static_cast<unsigned long long>(skipped));
 	}
 }

@@ -6,6 +6,7 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/presentation/makoModel.h"
+#include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenPresenter.h"
 
 #include <algorithm>
@@ -14,6 +15,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <random>
@@ -28,6 +31,8 @@ using Frame = Presenter::Frame;
 using Picture::FrameGen::Choice;
 using Picture::FrameGen::Grant;
 using Picture::FrameGen::Maker;
+using Picture::FrameGen::PaceMode;
+using Picture::FrameGen::PaceSettings;
 
 namespace {
 const char* g_case = "";
@@ -66,6 +71,18 @@ struct World {
 	std::set<uint64_t>    generated;
 	std::vector<float>    phases; // of the pictures generated at the dynamic cadence
 
+	// What the display gets, when somebody looks at it (`screen`).
+	struct Handed {
+		uint64_t serial    = 0;
+		bool     generated = false, ahead = false; // ahead: its image was drawn before its time
+		double   at = 0, ready = 0, shown = 0;     // handed over; done on the GPU too; on a screen that shows all it gets, in order
+	};
+	double              screen  = 0;  // its shortest frame in seconds; 0: nobody looks
+	bool                newest  = false; // it shows the newest picture it has when it can (mailbox), and nobody waits for it
+	double              latency = -1; // from a submission to its end; below 0: any
+	std::vector<Handed> handed;
+	uint64_t            ahead   = 0; // the frame whose image is drawn already
+
 	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
 	void Allow(const Choice& c) { grant = {c, c.maker == Maker::None ? 0 : ++grants}; }
 };
@@ -73,7 +90,20 @@ World g;
 alignas(64) char g_scheduler[sizeof(CommandScheduler)], g_command[sizeof(CommandBuffer)], g_pool[sizeof(FramePool)]; // (named, never looked into)
 FramePool&       Pool() { return reinterpret_cast<FramePool&>(g_pool); }
 
+// A picture goes to the display: that takes the present thread a moment, more when its image is still to be drawn, and it waits for an image while
+// two are still to be shown.
+void HandOver(const Frame& f) {
+	World::Handed h {.serial = f.serial, .generated = g.generated.contains(f.serial), .ahead = std::exchange(g.ahead, 0) == f.serial};
+	if (!g.newest && g.handed.size() >= 2) g.now = std::max(g.now, g.handed[g.handed.size() - 2].shown);
+	const auto work = g.done.find(f.present_tick);
+	g.now += h.ahead ? 0.0001 : 0.0006;
+	h.at    = g.now;
+	h.ready = std::max(g.now + (h.ahead ? 0 : 0.0004), h.generated && work != g.done.end() ? work->second : 0);
+	h.shown = g.handed.empty() ? h.ready : std::max(h.ready, g.handed.back().shown + g.screen);
+	g.handed.push_back(h);
+}
 void Show() { // the layers reach the display
+	if (g.screen > 0) HandOver(*g.layers[0].frame);
 	for (auto& layer: g.layers) {
 		if (layer.frame == nullptr) continue;
 		CHECK(layer.frame->busy);
@@ -169,7 +199,7 @@ void Frame::EnsureView(GraphicContext&) {}
 CommandBuffer&    CommandScheduler::BeginCommand() { return reinterpret_cast<CommandBuffer&>(g_command); }
 vk::CommandBuffer CommandBuffer::Handle() const { return vk::CommandBuffer(reinterpret_cast<VkCommandBuffer>(0x77)); }
 uint64_t          CommandScheduler::Submit(SubmitInfo) {
-	g.done[++g.tick] = g.now + 0.001 + 1e-5 * (g.random() % 600);
+	g.done[++g.tick] = g.now + (g.latency >= 0 ? g.latency : 0.001 + 1e-5 * (g.random() % 600));
 	return g.tick;
 }
 void CommandScheduler::Wait(uint64_t t) { g.now = std::max(g.now, g.done[t]); }
@@ -244,13 +274,20 @@ namespace {
 // ---- The presenter round it, as in swapchain.cpp ----
 GraphicContext g_graphics;
 struct Side {
-	FrameGenPresenter framegen {{.graphics   = g_graphics,
+	explicit Side(const PaceSettings& settings = {}): pace(settings) {}
+
+	const PaceSettings pace;
+	FrameGenPresenter  framegen {{.graphics   = g_graphics,
 	                             .scheduler  = reinterpret_cast<CommandScheduler&>(g_scheduler),
 	                             .frames     = Pool(),
 	                             .main       = g.layers[0],
 	                             .present    = [] { Show(); },
-	                             .draw_ahead = [](Frame& real) { CHECK(real.busy); },
-	                             .pace       = {}}};
+	                             .draw_ahead =
+	                                 [](Frame& real) {
+		                                 CHECK(real.busy);
+		                                 g.ahead = real.serial;
+	                                 },
+	                             .pace = pace}};
 	uint64_t          boundary = 0;
 	vk::Extent2D      size {1280, 720};
 
@@ -341,10 +378,11 @@ void AnyDisplay(int seed) {
 	CHECK(g.free.size() == g.frames.size());
 }
 
-// ---- A real frame that is given up takes its time with it: the next one waits for a flip or a vblank, as FSR 3's does ----
+// ---- A real frame that is given up takes its time with it ----
 void GivenUpFrameTakesItsTime() {
 	Begin("GivenUpFrameTakesItsTime", 0, {Maker::Mako});
 	Side side;
+	g.latency = 0.006;
 	for (int i = 0; i < 6; i++) {
 		g.now += 0.03;
 		side.Flip(side.NewFrame());
@@ -352,11 +390,247 @@ void GivenUpFrameTakesItsTime() {
 	CHECK(side.framegen.HoldsReal() && side.framegen.PendingIn(0) < 1); // paced
 	side.Clear();
 	CHECK(!side.framegen.HoldsReal());
-	g.Allow({Maker::Fsr3});
-	g.now += 0.03;
+	CHECK(std::isinf(side.framegen.PendingIn(0)));
+	g.Allow({Maker::Fsr3}); // the next one is another generator's, and has a time of its own, once its picture is done
+	g.now += 0.4;           // (no interval is known after a pause: then it has none)
 	side.Flip(side.NewFrame());
 	CHECK(side.framegen.HoldsReal() && std::isinf(side.framegen.PendingIn(0)));
+	for (int i = 0; i < 6; i++) {
+		g.now += 0.03;
+		side.Flip(side.NewFrame());
+	}
+	CHECK(side.framegen.PendingIn(0) == 0.0005);
+	g.now += 0.007;
+	CHECK(std::abs(side.framegen.PendingIn(0) - 0.015) < 0.002);
 	side.Clear();
+}
+
+// ---- Videoout's present thread (videoOut.cpp) with a display that follows the flips, and a game: `interval` gives how long its frames take. At
+// most two flips wait, as with three buffers. ----
+constexpr double kNever = std::numeric_limits<double>::infinity();
+void             PlayVrr(Side& side, const std::function<double(int)>& interval, int frames, double display_hz = 120) {
+	const auto timing = Libs::VideoOut::Vrr::MakeTiming(60, static_cast<uint32_t>(display_hz));
+	std::deque<Frame*> flips;
+	g.screen       = timing.min_frame;
+	double vblank = g.now, flip = g.now - 1, finished = g.now + interval(0);
+	int    made = 0;
+	while (made < frames || !flips.empty()) {
+		for (; made < frames && flips.size() < 2 && g.now >= finished; made++) {
+			flips.push_back(&side.NewFrame());
+			finished = std::max(finished + interval(made + 1), g.now - 0.001); // (it did not wait long, or it goes on from now)
+		}
+		const bool   dynamic = side.framegen.Dynamic();
+		const double due     = flips.empty() || dynamic ? kNever : Libs::VideoOut::Vrr::FlipDue(flip, -1, timing);
+		const double next    = Libs::VideoOut::Vrr::NextVblank(vblank, due, !dynamic, timing);
+		if (g.now >= next) {
+			vblank = g.now;
+			if (!flips.empty() && (dynamic || g.now + 1e-4 >= due)) {
+				flip = g.now;
+				side.Flip(*flips.front());
+				flips.pop_front();
+			}
+			(void)side.framegen.Vblank();
+			continue;
+		}
+		const double in = side.framegen.PendingIn(timing.min_frame);
+		if (in <= 0) {
+			CHECK(side.framegen.ShowPending());
+			continue;
+		}
+		const double wakes = std::min({next, g.now + in, flips.size() < 2 && made < frames ? std::max(finished, g.now) : kNever});
+		g.now              = std::max(wakes, g.now) + 0.00005; // (a wait ends a little late)
+	}
+}
+// The fixed rate: a tick shows the waiting real frame, else takes a flip.
+void PlayFixed(Side& side, double interval, int frames, double hz) {
+	std::deque<Frame*> flips;
+	g.screen        = 1 / hz;
+	double finished = g.now, tick = g.now;
+	for (int made = 0; made < frames || !flips.empty();) {
+		tick += 1 / hz;
+		g.now = std::max(g.now, tick);
+		for (; made < frames && flips.size() < 2 && g.now >= finished; made++) {
+			flips.push_back(&side.NewFrame());
+			finished = std::max(finished + interval, g.now - interval);
+		}
+		if (!side.framegen.ShowPending() && !flips.empty()) {
+			side.Flip(*flips.front());
+			flips.pop_front();
+		}
+		(void)side.framegen.Vblank();
+	}
+}
+
+// How long the pictures of one kind stood on the screen, the first `skip` pictures left out.
+struct Stood {
+	double least = kNever, most = 0, sum = 0;
+	int    n     = 0;
+	void   Add(double s) {
+		least = std::min(least, s);
+		most  = std::max(most, s);
+		sum += s;
+		n++;
+	}
+	[[nodiscard]] double Mean() const { return sum / n; }
+};
+struct Seen { // (SEEN=1 in the environment prints them)
+	Stood  real, generated, lead; // lead: from a real frame's hand-over to the next generated one's
+	double rate = 0;              // real frames a second
+	double off  = 0;              // the mean of how far a picture's time is from the mean, for both kinds
+	int    ahead = 0;
+};
+Seen Look(size_t skip = 80) {
+	Seen  s;
+	const auto& h = g.handed;
+	CHECK(h.size() > skip + 100);
+	Stood all;
+	for (size_t i = skip; i + 1 < h.size(); i++) {
+		CHECK(h[i].generated != h[i + 1].generated); // in turn
+		const double stood = h[i + 1].shown - h[i].shown;
+		(h[i].generated ? s.generated : s.real).Add(stood);
+		if (!h[i].generated) s.lead.Add(h[i + 1].at - h[i].at);
+		s.ahead += h[i].ahead ? 1 : 0;
+		all.Add(stood);
+	}
+	for (size_t i = skip; i + 1 < h.size(); i++) s.off += std::abs(h[i + 1].shown - h[i].shown - all.Mean()) / all.n;
+	s.rate = 1 / (2 * all.Mean());
+	return s;
+}
+Seen SeenOnVrr(const char* name, Maker maker, const PaceSettings& pace, const std::function<double(int)>& interval, double latency = 0.005, double hz = 120) {
+	Begin(name, 0, {maker});
+	g.latency = latency;
+	Side side(pace);
+	PlayVrr(side, interval, 600, hz);
+	const Seen s = Look();
+	if (std::getenv("SEEN") != nullptr) {
+		std::printf("%-22s %s pace %d: game %5.1f fps; generated %5.2f (%5.2f-%5.2f), real %5.2f (%5.2f-%5.2f) ms, off %.2f; real before next %.2f; ahead %d\n", name,
+		            maker == Maker::Mako ? "mako" : "fsr3", static_cast<int>(pace.mode), s.rate, s.generated.Mean() * 1e3, s.generated.least * 1e3,
+		            s.generated.most * 1e3, s.real.Mean() * 1e3, s.real.least * 1e3, s.real.most * 1e3, s.off * 1e3, s.lead.Mean() * 1e3, s.ahead);
+	}
+	side.Clear();
+	return s;
+}
+
+constexpr PaceSettings kUnpaced {.mode = PaceMode::Off};
+// ---- With VRR the real frame stands as long as the generated one, whoever made that; not paced, it goes out right before the next one (I59) ----
+void RealFrameMidwayWithVrr() {
+	for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+		for (const double fps: {24.0, 30.0, 40.0, 50.0}) {
+			for (const double latency: {0.002, 0.005, 0.009}) {
+				const auto   interval = [fps](int) { return 1 / fps; };
+				const Seen   s        = SeenOnVrr("RealFrameMidwayWithVrr", maker, {}, interval, latency);
+				const double half     = 0.5 / fps;
+				CHECK(std::abs(s.rate - fps) < 0.02 * fps);
+				CHECK(s.real.least > half - 0.0012 && s.real.most < half + 0.0012 && s.generated.least > half - 0.0012 && s.generated.most < half + 0.0012);
+				CHECK(s.ahead > 500); // all of them
+				const Seen old = SeenOnVrr("RealFrameMidwayWithVrr", maker, kUnpaced, interval, latency);
+				CHECK(old.ahead == 0 && old.lead.most < 0.002 && old.off > 2 * s.off);
+			}
+		}
+	}
+}
+
+// ---- The same on a screen that shows the newest picture it has when it can: how many it shows a second, and how far on average a picture's
+// time on it is from where its content belongs ----
+struct SeenNewest {
+	double rate = 0, off = 0;
+};
+SeenNewest SeenOnMailbox(Maker maker, const PaceSettings& pace, double fps) {
+	Begin("SeenOnMailbox", 0, {maker});
+	g.latency = 0.005;
+	g.newest  = true;
+	Side side(pace);
+	PlayVrr(side, [fps](int) { return 1 / fps; }, 900);
+	side.Clear();
+	const auto&         h = g.handed;
+	std::vector<double> at, late; // of each picture shown
+	double              free = 0, sum = 0;
+	for (size_t i = 0; i < h.size();) {
+		const double t = std::max(free, h[i].ready);
+		while (i + 1 < h.size() && h[i + 1].ready <= t) i++;
+		if (i > 100) {
+			at.push_back(t);
+			late.push_back(t - static_cast<double>(i) * 0.5 / fps);
+			sum += late.back();
+		}
+		free = t + g.screen;
+		i++;
+	}
+	SeenNewest s {static_cast<double>(at.size() - 1) / (at.back() - at.front())};
+	for (const double l: late) s.off += std::abs(l - sum / static_cast<double>(late.size())) / static_cast<double>(late.size());
+	if (std::getenv("SEEN") != nullptr) {
+		std::printf("mailbox %s pace %d: game %5.1f fps: %5.1f pictures a second, off %.2f ms\n", maker == Maker::Mako ? "mako" : "fsr3", static_cast<int>(pace.mode), fps, s.rate, s.off * 1e3);
+	}
+	return s;
+}
+
+// ---- A game the display cannot show twice as often, and one whose frames take a fifth more or less: never worse than not paced ----
+void GameOfAnyRateWithVrr() {
+	for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+		for (const double fps: {30.0, 40.0, 60.0, 90.0, 120.0}) {
+			for (const bool varies: {false, true}) {
+				std::mt19937        random(3);
+				std::vector<double> takes(700);
+				for (double& t: takes) t = (varies ? 0.8 + 0.4 * (random() % 1001) / 1000 : 1.0) / fps;
+				const auto interval = [&takes](int i) { return takes[static_cast<size_t>(i)]; };
+				const Seen s   = SeenOnVrr(varies ? "varies by a fifth" : "steady", maker, {}, interval);
+				const Seen old = SeenOnVrr(varies ? "varies by a fifth" : "steady", maker, kUnpaced, interval);
+				CHECK(s.rate > 0.995 * old.rate && s.off < old.off + 0.0001 && s.real.least > 1.0 / 120 - 1e-6 && s.generated.least > 1.0 / 120 - 1e-6);
+			}
+			const SeenNewest s = SeenOnMailbox(maker, {}, fps), old = SeenOnMailbox(maker, kUnpaced, fps);
+			CHECK(s.rate > 0.995 * old.rate && s.off < old.off + 0.0001);
+		}
+	}
+}
+
+// ---- At a fixed refresh rate nothing depends on the pacing ----
+void FixedRefreshStays() {
+	const auto play = [](Maker maker, const PaceSettings& pace, double hz, double fps) {
+		Begin("FixedRefreshStays", 0, {maker});
+		g.latency          = 0.005;
+		const double start = g.now;
+		Side         side(pace);
+		PlayFixed(side, 1 / fps, 300, hz);
+		side.Clear();
+		std::vector<std::pair<uint64_t, long>> ticks; // which picture was handed over after which tick
+		for (const auto& h: g.handed) ticks.emplace_back(h.serial, std::lround(std::floor((h.at - start) * hz)));
+		return std::pair {ticks, g.handed};
+	};
+	for (const double hz: {60.0, 120.0}) {
+		for (const double fps: {24.0, 30.0, 40.0, 60.0, 120.0}) {
+			for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+				const auto [paced, all]     = play(maker, {}, hz, fps);
+				const auto [plain, all_too] = play(maker, kUnpaced, hz, fps);
+				CHECK(paced.size() > 500 && paced == plain);
+				for (size_t i = 0; i + 1 < all.size(); i++) { // the real frame at the tick after its generated one
+					CHECK(!all[i].generated || (!all[i + 1].generated && paced[i + 1].second == paced[i].second + 1));
+					if (maker == Maker::Fsr3) CHECK(!all[i].ahead && all[i].at == all_too[i].at);
+				}
+			}
+		}
+	}
+}
+
+// ---- VRR goes off during play: the pacing ends with it ----
+void DisplayThatStopsFollowing() {
+	for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+		Begin("DisplayThatStopsFollowing", 0, {maker});
+		g.latency = 0.005;
+		Side side;
+		PlayVrr(side, [](int) { return 1.0 / 30; }, 100);
+		CHECK(std::ranges::count_if(g.handed, [](const auto& h) { return h.ahead; }) > 90);
+		g.handed.clear();
+		PlayFixed(side, 1.0 / 30, 100, 60);
+		CHECK(g.handed.size() > 190);
+		for (size_t i = 6; i + 1 < g.handed.size(); i++) {
+			CHECK(g.handed[i].generated != g.handed[i + 1].generated && std::abs(g.handed[i + 1].shown - g.handed[i].shown - 1.0 / 60) < 0.006);
+			if (maker == Maker::Fsr3) CHECK(!g.handed[i].ahead);
+		}
+		g.handed.clear();
+		PlayVrr(side, [](int) { return 1.0 / 30; }, 100); // and on again
+		CHECK(std::ranges::count_if(g.handed, [](const auto& h) { return h.ahead; }) > 90);
+		side.Clear();
+	}
 }
 
 // ---- A generator that makes nothing does not keep the game at half the refresh rate ----
@@ -500,6 +774,10 @@ int main() {
 	std::freopen("/dev/null", "w", stderr); // (the presenter's own lines)
 	for (int seed = 0; seed < 600; seed++) AnyDisplay(seed);
 	GivenUpFrameTakesItsTime();
+	RealFrameMidwayWithVrr();
+	GameOfAnyRateWithVrr();
+	FixedRefreshStays();
+	DisplayThatStopsFollowing();
 	GeneratorThatMakesNothing();
 	GrantThatEnds();
 	GeneratorThatEnds();

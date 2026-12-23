@@ -142,6 +142,7 @@ PRESENT_TILED_IMPORT_MARK = b"presenter: KYTY_PRESENT_TILED_IMPORT: "
 PRESENT_IMPORT_GTT_MARK = b"presenter: KYTY_PRESENT_IMPORT_GTT=1: "
 # KYTY_FRAMEGEN=mako (makoSwitches.h): MAKO FG by Eugenio Segala in its own program; its rows need that Kyty.
 MAKO_FG_MARK = b"[MAKO FG] context "
+FG_PACE_MARK = b"KYTY_FRAMEGEN_PACE"  # (one that knows only the former names paces MAKO FG alone)
 # The DCC import row needs a Kyty whose carve waits for a driver that offers the modifier (8123a3af8): older
 # builds carve the DCC buffers on any driver.
 PRESENT_DCC_IMPORT_MARK = b"the presenter's driver does not offer the DCC import modifier"
@@ -2424,7 +2425,7 @@ def _flags(tid):
                      "pssr_cb_sil": _binary_has(_emulator(), PSSR_CB_SIL_MARK),
                      "pssr_tonemap_bridge": _binary_has(_emulator(), PSSR_TONEMAP_BRIDGE_MARK),
                      "trinity": _wrapper_has(TRINITY_WRAPPER_MARK),
-                     "mako_fg": _binary_has(_emulator(), MAKO_FG_MARK)},
+                     "mako_fg": _binary_has(_emulator(), MAKO_FG_MARK), "fg_pace": _binary_has(_emulator(), FG_PACE_MARK)},
         # HLX FSR 4's skip list (the Upscaler tab's row while there is one).
         "hlx_skip": _hlx_skip(),
     }

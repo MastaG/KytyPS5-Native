@@ -1,4 +1,4 @@
-// Fixed 2x on a display that follows the flips (VRR), MAKO FG's: when the real frame is shown that a generated one went ahead of, so that the
+// Fixed 2x on a display that follows the flips (VRR), whichever generator: when the real frame is shown that a generated one went ahead of, so that the
 // two reach the screen about half a frame's interval apart. All times in seconds.
 #pragma once
 #include <cstdint>
