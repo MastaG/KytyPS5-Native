@@ -146,9 +146,10 @@ PICTURE_TEST(SessionFormerRunIsIgnored) {
 PICTURE_TEST(SessionQuestions) {
 	for (const Machine& m: kStates) {
 		const bool runs = m.phase == Phase::Starting || m.phase == Phase::Running || m.phase == Phase::Draining || m.phase == Phase::Stopping;
-		CHECK(Admits(m) == (m == kRunning || m == kProven));
 		CHECK(MayStart(m) == (m == kOff));
 		CHECK(StopNeeded(m, true) == runs && !StopNeeded(m, false));
+		CHECK(IsUp(m) == (runs && m.phase != Phase::Starting));
+		CHECK(StopAhead(m) == (runs && m != kStarting && m != kRunning && m != kProven));
 		CHECK(!Busy(m, false) && GameUpscales(m, false)); // the game's own is chosen
 		// Frame generation comes back once a frame is back, or once there is nothing to wait for.
 		CHECK(Busy(m, true) == (m == kOff || m == kStarting || m == kStartingStop || m == kRunning || m == kDraining || m == kDrainingProven ||

@@ -1,9 +1,14 @@
-// The image pipeline's catalog and resolver (graphics/native_gpu/imagePipeline.h, beta/image-options.json): the
+// The image pipeline's catalog and resolver (graphics/picture/control/imageOptions.h, beta/image-options.json): the
 // generated header against the JSON, one block per title of image-pipeline-design.md section 8, agreement with the
 // engine's own predicates where they are callable here (loader/pssrUnlock.h, loader/renderResolution.h), the memory
 // table, the menu-file migration.
-#include "graphics/native_gpu/imageOptionsCatalog.h"
-#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/imageOptions.h"
+#include "graphics/picture/control/imageOptionsCatalog.h"
+#include "graphics/picture/control/menuFile.h"
+#include "graphics/picture/control/optionCosts.h"
+#include "graphics/picture/control/planFile.h"
+#include "graphics/picture/control/statusLine.h"
 #include "loader/pssrUnlock.h"
 #include "loader/renderResolution.h"
 #include "graphics/presentation/makoModel.h"
@@ -27,7 +32,7 @@ void Check(bool condition, const char* text, int line) {
 }
 #define CHECK(x) Check((x), #x, __LINE__)
 
-using namespace ImagePipeline;
+using namespace Picture::Control;
 namespace RR = RenderResolution;
 
 bool Eq(const char* a, const std::string& b) {
@@ -591,7 +596,7 @@ void MigrationBlock() {
 
 // A title whose render size comes only from preset patches (its backend off): Game / Fixed, next start (gaps.md G15).
 void PresetRowsBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	TitleCaps c;
 	c.title_id    = "PPSA21564";
 	c.profile     = true;
@@ -613,7 +618,7 @@ void PresetRowsBlock() {
 
 // Another region's ID gets the title's features and costs (gaps.md G17; catalog "region_of").
 void RegionBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	CHECK(std::string(Catalog::CanonicalTitle("PPSA01547")) == "PPSA38500");
 	CHECK(std::string(Catalog::CanonicalTitle("PPSA29660")) == "PPSA38500");
 	CHECK(std::string(Catalog::CanonicalTitle("PPSA01342")) == "PPSA01341");
@@ -627,7 +632,7 @@ void RegionBlock() {
 // An option's cost: this title's time at the planned output size, its memory (its own number, else the caller's), nothing
 // from other titles.
 void CostBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	CHECK(CostText(RowKey::Upscaler, "hlx_fsr4", "PPSA38500", 2160, 571) == "Costs about 5.0 ms a frame and 570 MB of memory.");
 	CHECK(CostText(RowKey::FrameGen, "mako", "PPSA38500", 2160, 100) == "Costs about 4.1 ms a frame and 360 MB of memory.");
 	// (measured at 1440p, planned at 4K, and the reverse: no time, the memory stays)
@@ -645,7 +650,7 @@ void CostBlock() {
 
 // The Sharpening step's target, as the log names it (G40), and the plan's HDR flag (G38: the menu fills it).
 void SharpenTargetAndHdrBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	CHECK(std::string(SharpenTarget(-1, true)) == "game");
 	CHECK(std::string(SharpenTarget(0, false)) == "off");
 	CHECK(std::string(SharpenTarget(5, true)) == "upscaler");
@@ -661,7 +666,7 @@ void SharpenTargetAndHdrBlock() {
 
 // The Sharpening step's target, as the log names it (G40).
 void SharpenTargetBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	CHECK(std::string(SharpenTarget(-1, true)) == "game");
 	CHECK(std::string(SharpenTarget(0, false)) == "off");
 	CHECK(std::string(SharpenTarget(5, true)) == "upscaler");
@@ -672,7 +677,7 @@ void SharpenTargetBlock() {
 
 // The plan's HDR flag comes from DisplayState (G38: the menu fills it from the presentation).
 void DisplayHdrBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	TitleCaps c;
 	c.title_id = "PPSA38500";
 	const Plan p = Resolve(c, ImageSettings {}, DisplayState {true, 60}, MemBudget {});
@@ -683,7 +688,7 @@ void DisplayHdrBlock() {
 // Demon's Souls with FSR 3.1 at title-defaults' upscale_output 2560x1440 (G41): the menu passes the start's output as
 // the choice and as an output the title takes; the plan, the Output row and the status line say 1440p.
 void StartOutputBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	TitleCaps c;
 	c.title_id     = "PPSA01341";
 	c.profile      = true;
@@ -704,7 +709,7 @@ void StartOutputBlock() {
 
 // The rows the env file sets (G21): the run script's KYTY_ENV_FILE_KEYS names, greyed "set_by_env".
 void EnvSetBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	CHECK(EnvSetRows(nullptr) == 0 && EnvSetRows("") == 0 && EnvSetRows("KYTY_UPSCALER_X") == 0);
 	// G62: an env-set row shows the env file's value; a row it does not set, or an empty value, keeps the menu file's
 	const unsigned src = EnvSetRows("KYTY_IMAGE_SOURCE");
@@ -727,7 +732,7 @@ void EnvSetBlock() {
 
 // The render rows' steps in the plan file (G27: the menu fills them, Decky reads them), bounded at 32.
 void PlanValuesBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	TitleCaps c;
 	c.title_id = "PPSA07631";
 	c.backend  = Backend::Bounds;
@@ -746,7 +751,7 @@ void PlanValuesBlock() {
 // Pro console mode (G28): every title, next start, greyed with its reason until Pro mode starts a game on the native path;
 // the env file's line shows as "set_by_env".
 void ProModeBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	TitleCaps c;
 	c.title_id = "PPSA38500";
 	ImageSettings s;
@@ -767,7 +772,7 @@ void ProModeBlock() {
 
 // Fallbacks (G47): the run script's list, Kyty's store (one per row, bounded), the status line and the plan file.
 void FallbackBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	auto s = ParseFallbacks("upscaler|HLX FSR 4.1.2 Lite|Game's own|no Proton 11.0;bad;render|a||x;hdr|HDR|SDR|gamescope is not HDR");
 	CHECK(s.size() == 2 && s[0].row == "upscaler" && s[0].running == "Game's own" && s[0].why == "no Proton 11.0" && s[0].source == "start");
 	CHECK(s[1].row == "hdr");
@@ -775,22 +780,22 @@ void FallbackBlock() {
 	std::string many;
 	for (int i = 0; i < 40; i++) many += "r" + std::to_string(i) + "|a|b|c;";
 	CHECK(ParseFallbacks(many.c_str()).size() == kMaxFallbacks);
-	const unsigned r0 = FallbackRevision();
+	const unsigned r0 = RunningFallbacks().Revision();
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Full", "HLX FSR 4.1.2 Lite", "not in this HelixSR release");
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Full", "HLX FSR 4.1.2 Lite", "not in this HelixSR release"); // (no news)
-	CHECK(FallbackRevision() == r0 + 1 && Fallbacks().size() == 1 && Fallbacks()[0].source == "kyty");
+	CHECK(RunningFallbacks().Revision() == r0 + 1 && RunningFallbacks().All().size() == 1 && RunningFallbacks().All()[0].source == "kyty");
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself"); // replaces the row's
-	CHECK(Fallbacks().size() == 1 && Fallbacks()[0].running == "Game's own" && !Fallbacks()[0].waits);
+	CHECK(RunningFallbacks().All().size() == 1 && RunningFallbacks().All()[0].running == "Game's own" && !RunningFallbacks().All()[0].waits);
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself", true); // (only `waits` differs: news)
-	CHECK(FallbackRevision() == r0 + 3 && Fallbacks().size() == 1 && Fallbacks()[0].waits && !FallbackLasting(Fallbacks()[0]));
+	CHECK(RunningFallbacks().Revision() == r0 + 3 && RunningFallbacks().All().size() == 1 && RunningFallbacks().All()[0].waits && !FallbackLasting(RunningFallbacks().All()[0]));
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself", true);
-	CHECK(FallbackRevision() == r0 + 3);
+	CHECK(RunningFallbacks().Revision() == r0 + 3);
 	for (int i = 0; i < 40; i++) ReportFallback("x" + std::to_string(i), "a", "b", "c");
-	CHECK(Fallbacks().size() == kMaxFallbacks);
+	CHECK(RunningFallbacks().All().size() == kMaxFallbacks);
 	for (int i = 0; i < 40; i++) ClearFallback("x" + std::to_string(i));
-	CHECK(Fallbacks().size() == 0); // (the upscaler one went as the oldest)
+	CHECK(RunningFallbacks().All().size() == 0); // (the upscaler one went as the oldest)
 	ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it stopped by itself");
-	const auto m = MergeFallbacks(s, Fallbacks());
+	const auto m = MergeFallbacks(s, RunningFallbacks().All());
 	CHECK(m.size() == 2 && m[0].row == "hdr" && m[1].row == "upscaler" && m[1].source == "kyty"); // (Kyty's wins for its row)
 	TitleCaps c;
 	c.title_id = "PPSA38500";
@@ -814,7 +819,7 @@ void FallbackBlock() {
 	const auto        jg    = nlohmann::json::parse(PlanJson(p, c, lite, DisplayState {}, 0, &given), nullptr, false);
 	CHECK(!jg.is_discarded() && jg["status"] == "what ran");
 	ClearFallback("upscaler");
-	p.fallbacks = MergeFallbacks(s, Fallbacks());
+	p.fallbacks = MergeFallbacks(s, RunningFallbacks().All());
 	p.fallbacks.push_back({"a", "1", "2", "", "kyty"});
 	lines = FallbackLines(p.fallbacks);
 	CHECK(lines.size() == 3 && lines[2] == "And 1 more." && FallbackLines({}).empty());
@@ -832,7 +837,7 @@ void FallbackBlock() {
 
 // What the player reads of a fallback, and what the status line makes of it.
 void FallbackTextBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	CHECK(FallbackText({"upscaler", "A", "B", "why", "kyty"}) == "A isn't running. Using B instead: why.");
 	CHECK(FallbackText({"upscaler", "A", "B", "", "kyty"}) == "A isn't running. Using B instead.");
 	CHECK(FallbackText({"framegen", "MAKO FG (2x)", "Off", "it could not start", "kyty"}) == "MAKO FG (2x) isn't running: it could not start.");
@@ -882,7 +887,7 @@ void FallbackTextBlock() {
 // route, so the Upscaler row shows, a Kyty upscaler means Image source PSSR (Standard greyed), the sizes of Upscale to
 // run on the route, all from the next start.
 void PssrOnlyTitle() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	TitleCaps c;
 	c.title_id     = "PPSA07631";
 	c.profile      = false;
@@ -915,7 +920,7 @@ void PssrOnlyTitle() {
 
 // G47 commit 3: what the start cannot run is greyed beforehand with its reason (A1, A2, B8, B9).
 void GreyBeforehandBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	TitleCaps c;
 	c.title_id     = "PPSA38500";
 	c.profile      = true;
@@ -966,7 +971,7 @@ void GreyBeforehandBlock() {
 
 // G37: dynamic 60 is its own option; a dynamic-only profile greys 2x; the PSSR route takes fixed 2x only (until G32).
 void DynamicFgBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	TitleCaps c;
 	c.title_id  = "TEST00001";
 	c.profile   = true;
@@ -1001,7 +1006,7 @@ void DynamicFgBlock() {
 // MAKO FG at the dynamic cadence (gaps.md G52): greyed until the build has it, then needs the package, the profile's
 // guides and Kyty's runtime; 2x's pacing rows are not shown with it.
 void MakoDynamicBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	CHECK(FrameGenOf("mako_dynamic") == FrameGen::MakoDynamic);
 	TitleCaps c;
 	c.title_id     = "TEST00001";
@@ -1033,7 +1038,7 @@ void MakoDynamicBlock() {
 
 // A profile shipped for a title ID it was not checked on (game.untested_title_ids: gaps.md G18, G29): usable, marked.
 void UntestedBlock() {
-	using namespace ImagePipeline;
+	using namespace Picture::Control;
 	TitleCaps c = Des();
 	c.fg_guides = true; // (the menu offers FSR 3 on every title with a profile)
 	ImageSettings s;

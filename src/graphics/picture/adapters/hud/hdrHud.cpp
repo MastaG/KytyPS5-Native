@@ -1,0 +1,193 @@
+#include "graphics/picture/adapters/hud/hdrHud.h"
+
+#if defined(__linux__)
+#include <array>
+#include <cstring>
+#include <utility>
+
+#include "graphics/picture/gpu/guestRead.h"
+
+namespace Picture::Adapters::Hud {
+namespace {
+using Gpu::ProgramId;
+using Gpu::SetId;
+
+constexpr uint64_t kAlign   = 0x10000; // a 64 KiB block
+constexpr uint32_t kRgba16f = 71;
+constexpr uint32_t kSide    = 32; // the empty HUD: kSide x kSide pixels of 8 bytes
+
+// Both passes read their descriptors from a table whose address is in registers 0 and 1. What they read of it, in bytes:
+constexpr uint32_t kTableBytes = 0x60;
+constexpr uint32_t kHudAt      = 0x20; // the HUD pass: a T#, here the HUD's, then two pointers
+constexpr uint32_t kStep       = 0x10; // the last pass: a V#, two T#s, two pointers. The scene's T# is looked for at every multiple of this.
+using TableWords               = std::array<uint32_t, kTableBytes / 4>;
+static_assert(kTableBytes <= Gpu::Get(SetId::HdrReplay).stride && kTableBytes <= Gpu::Get(SetId::HdrBlend).stride);
+static_assert(Gpu::Get(SetId::HdrEmptyUi).stride == kSide * kSide * 8);
+
+// The table a pass is given: its address, 0 when it cannot be read now.
+uint64_t ReadTable(const uint32_t* ud, uint32_t have, TableWords& words) {
+	static const Gpu::Path kTable {.ud = 0, .offs = {0}};
+	uint64_t               at = 0;
+	return Gpu::ReadPath(ud, have, kTable, words.data(), sizeof(words), &at) ? at : 0;
+}
+Gpu::Texture TextureAt(const TableWords& words, uint32_t at) {
+	Gpu::Texture t {};
+	std::memcpy(t.fields, words.data() + at / 4, sizeof(t.fields));
+	return t;
+}
+// Gives the pass a copy of its table instead, with another T# at `at`.
+void GiveTable(const Gpu::ControlPage& page, SetId set, uint32_t turn, const TableWords& words, uint32_t at, const Gpu::Texture& image, Gpu::Words& out) {
+	const uint32_t           entry = turn % Gpu::Get(set).count;
+	volatile uint32_t* const table = page.Table(set, entry);
+	for (size_t i = 0; i < words.size(); i++) table[i] = words[i];
+	Gpu::WriteImages(table + at / 4, {&image});
+	const uint64_t va = page.TableVa(set, entry);
+	Gpu::SetPixelUserData(out, 0, std::array {static_cast<uint32_t>(va), static_cast<uint32_t>(va >> 32u)});
+}
+// For a copy that moves the bits as they are, in whatever order the game reads the channels.
+Gpu::Texture InStoredOrder(Gpu::Texture t) {
+	t.fields[3] = (t.fields[3] & ~0xfffu) | Gpu::kSelectXyzw;
+	return t;
+}
+Size SizeOf(const Gpu::Texture& t) {
+	return {t.Width5() + 1u, t.Height5() + 1u};
+}
+bool Same(const Gpu::Texture& a, const Gpu::Texture& b) {
+	return std::memcmp(a.fields, b.fields, sizeof(a.fields)) == 0;
+}
+// CB_COLOR0_INFO.FORMAT 4 to 10 are the formats of 32 bits a pixel, which CopyBytes and the copy's program are for.
+bool Copyable(const HdrHud::Target& target) {
+	return !target.dcc && target.format >= 4u && target.format <= 10u;
+}
+
+void NoteHudPass(const TitleProfile& /*title*/, uint64_t shader, uint64_t hash, Pass /*pass*/) {
+	LogJson("{\"event\":\"hdr_ui_blend\",\"address\":\"0x%llx\",\"hash\":\"0x%016llx\"}", static_cast<unsigned long long>(shader),
+	        static_cast<unsigned long long>(hash));
+}
+} // namespace
+
+Gpu::Texture OntoCopy(const Gpu::Texture& scene, uint64_t copy) {
+	Gpu::Texture   t  = scene;
+	const uint64_t va = copy | (scene.Base40() & 0xff00u);
+	t.fields[0]       = static_cast<uint32_t>(va >> 8u);
+	t.fields[1]       = (scene.fields[1] & ~0xffu) | (static_cast<uint32_t>(va >> 40u) & 0xffu);
+	return t;
+}
+
+uint64_t CopyBytes(Size size) {
+	return ((static_cast<uint64_t>(size.w) + 255u) & ~255ull) * ((static_cast<uint64_t>(size.h) + 255u) & ~255ull) * 4u;
+}
+
+HdrHud::HdrHud(const Gpu::ControlPage& page, const FrameGen::RoleImages& images): page_(page), images_(images), hud_passes_(HudBlendOf, NoteHudPass) {}
+
+uint64_t HdrHud::CopyVa() const {
+	return (buffer_.Buffer().Va() + kAlign - 1) & ~(kAlign - 1);
+}
+
+bool HdrHud::BufferFor(uint64_t bytes) {
+	const uint64_t with_room = bytes + kAlign; // to begin at a block
+	if (CopyState() == Gpu::LateBuffer::Phase::None) {
+		buffer_.MakeSoon(with_room, nullptr, [with_room](bool made) {
+			LogJson("{\"event\":\"hdr_ui_snapshot_buffer\",\"bytes\":%llu,\"ok\":%u}", static_cast<unsigned long long>(with_room), made ? 1u : 0u);
+		});
+		return false;
+	}
+	return buffer_.Ready() && with_room <= buffer_.Buffer().Size();
+}
+
+bool HdrHud::SaveScene(const TitleProfile& title, uint64_t shader, const Target& target, Gpu::Words& out) {
+	const uint64_t frame = images_.sets.Newest();
+	if (target.base == 0 || frame == 0 || hud_passes_.Of(title, shader) != Pass::HudBlend) return false;
+	std::lock_guard lock(mutex_);
+	if (hud_target_.frame == frame) return false;
+	hud_target_ = {frame, target.base, target.size};
+	if (!Copyable(target)) {
+		if (target_refused_()) {
+			LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"UI blend target not a 32-bit target without DCC\",\"format\":%u,\"dcc\":%u}", target.format,
+			        target.dcc ? 1u : 0u);
+		}
+		return false;
+	}
+	if (!scene_ || scene_->Base40() != target.base || SizeOf(*scene_) != target.size || !BufferFor(CopyBytes(target.size))) return false;
+
+	const uint32_t     entry = saves_++ % Gpu::Get(SetId::HdrSnap).count;
+	const Gpu::Texture from = InStoredOrder(*scene_), to = InStoredOrder(OntoCopy(*scene_, CopyVa()));
+	Gpu::WriteImages(page_.Table(SetId::HdrSnap, entry), {&from, &to});
+	Gpu::Dispatch(out, page_, {.program = ProgramId::Copy4, .table_va = page_.TableVa(SetId::HdrSnap, entry), .w = target.size.w, .h = target.size.h,
+	                           .s4 = target.size.w});
+	saved_ = {frame, *scene_};
+	if (saved_log_()) {
+		LogJson("{\"event\":\"hdr_ui_snapshot\",\"boundary\":%llu,\"target\":\"0x%llx\",\"size\":[%u,%u],\"format\":%u,\"snapshot\":\"0x%llx\"}",
+		        static_cast<unsigned long long>(frame), static_cast<unsigned long long>(target.base), target.size.w, target.size.h, target.format,
+		        static_cast<unsigned long long>(CopyVa()));
+	}
+	return true;
+}
+
+uint64_t HdrHud::EmptyHud(const uint32_t* ud, uint32_t have, Gpu::Words& out) {
+	const uint64_t frame = images_.sets.Newest();
+	TableWords     words {};
+	const uint64_t table = frame != 0 ? ReadTable(ud, have, words) : 0;
+	if (table == 0) return 0;
+	std::lock_guard lock(mutex_);
+	if (saved_.frame != frame) return 0;
+	const Gpu::Texture hud = TextureAt(words, kHudAt);
+	if (hud.IsNull()) {
+		if (no_hud_()) LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"UI blend has no UI texture at +0x20\"}");
+		return 0;
+	}
+	if (!std::exchange(empty_written_, true)) {
+		volatile uint32_t* const pixels = page_.Table(SetId::HdrEmptyUi, 0);
+		for (uint32_t i = 0; i < Gpu::Get(SetId::HdrEmptyUi).stride / 4; i++) pixels[i] = 0;
+	}
+	// Colour 0, alpha 0: nothing is blended. The game's sampler, noise image and constants stay, and so does its dither.
+	const auto empty = Gpu::LinearTexture(page_.TableVa(SetId::HdrEmptyUi, 0), kSide, kSide, kRgba16f);
+	GiveTable(page_, SetId::HdrBlend, empties_++, words, kHudAt, empty, out);
+	const uint64_t target = OntoCopy(saved_.from, CopyVa()).Base40();
+	if (emptied_()) {
+		LogJson("{\"event\":\"hdr_ui_blend_replay\",\"boundary\":%llu,\"table\":\"0x%llx\",\"ui_format\":%u,\"target\":\"0x%llx\"}",
+		        static_cast<unsigned long long>(frame), static_cast<unsigned long long>(table), static_cast<unsigned>(hud.Format()),
+		        static_cast<unsigned long long>(target));
+	}
+	return target;
+}
+
+bool HdrHud::ReplaceScene(const uint32_t* ud, uint32_t have, Gpu::Words& out) {
+	const uint64_t frame = images_.sets.Newest();
+	TableWords     words {};
+	const uint64_t table = frame != 0 && !images_.pictures.Has(frame) ? ReadTable(ud, have, words) : 0;
+	if (table == 0) return false;
+	std::lock_guard lock(mutex_);
+	if (hud_target_.frame != frame) return false;
+	const auto is_scene = [this](const Gpu::Texture& t) {
+		return t.Base40() == hud_target_.base && Gpu::Plain2D(t) && t.LastLevel() == 0 && SizeOf(t) == hud_target_.size;
+	};
+	uint32_t at = 0;
+	while (at + sizeof(Gpu::Texture::fields) <= kTableBytes && !is_scene(TextureAt(words, at))) at += kStep;
+	if (at + sizeof(Gpu::Texture::fields) > kTableBytes) {
+		if (not_read_()) {
+			LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"no plain 2D T# in the composite's table reads the UI blend's target\","
+			        "\"target\":\"0x%llx\",\"table\":\"0x%llx\"}",
+			        static_cast<unsigned long long>(hud_target_.base), static_cast<unsigned long long>(table));
+		}
+		return false;
+	}
+	const Gpu::Texture scene = TextureAt(words, at);
+	if (!scene_ || !Same(*scene_, scene)) {
+		scene_ = scene;
+		if (learned_()) {
+			LogJson("{\"event\":\"hdr_ui_learned\",\"offset\":%u,\"base\":\"0x%llx\",\"format\":%u,\"size\":[%u,%u]}", at,
+			        static_cast<unsigned long long>(scene.Base40()), static_cast<unsigned>(scene.Format()), SizeOf(scene).w, SizeOf(scene).h);
+		}
+	}
+	if (saved_.frame != frame || !Same(saved_.from, scene)) return false;
+	GiveTable(page_, SetId::HdrReplay, replaces_++, words, at, OntoCopy(scene, CopyVa()), out);
+	if (replaced_()) {
+		LogJson("{\"event\":\"hdr_ui_replay\",\"boundary\":%llu,\"table\":\"0x%llx\",\"offset\":%u}", static_cast<unsigned long long>(frame),
+		        static_cast<unsigned long long>(table), at);
+	}
+	return true;
+}
+
+} // namespace Picture::Adapters::Hud
+#endif

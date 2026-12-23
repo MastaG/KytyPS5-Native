@@ -23,48 +23,45 @@
 #include <utility>
 #include <vector>
 
-#include "graphics/native_gpu/upscaler/hudlessCopy.h"
+#include "graphics/picture/control/settings.h"
+#include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/gpu/touchedRegisters.h"
+
+namespace Picture::Adapters::Hud {
+struct DisplayTarget;
+}
 
 namespace NativeUpscaler {
 
+// The work that is put into the game's commands at one of its passes: `before`, a gate, `after`.
 struct Boundary {
-	uint64_t              id       = 0;
-	uint64_t              gate     = 0; // host address of the CPU-held gate dword
-	uint32_t              gate_ref = 0; // released when *gate == gate_ref
-	std::vector<uint32_t> before;       // PM4 before the gate (pack dispatches)
-	std::vector<uint32_t> after;        // PM4 after the gate (COND_EXEC-guarded unpack); may be empty
-	bool                  skip_dispatch = false; // HLX replaces the title's FSR3: drop the accumulate dispatch itself
-	bool                  reads_later   = false; // (composite route) the title's draw after the boundary reads HLX's output
-	uint64_t              retire_id     = 0;     // (KYTY_NATIVE_PSSR=hlx-hdr) a tracker point after `after`: OutputComplete(id)
-	bool                  reads_images  = false; // no gate, but `before` reads the helper's images (guides from the early copies)
-	uint64_t              early_copies  = 0;     // (composite route) no gate, but `before` writes the helper's images: this TAA invocation's copies
+	uint64_t              id       = 0;     // the frame; 0: work that nothing waits for
+	uint64_t              gate     = 0;     // host address of the word that the CPU opens when the upscaler has answered; 0: no gate
+	uint32_t              gate_ref = 0;     // open when *gate == gate_ref
+	std::vector<uint32_t> before;           // PM4: images copied, or the whole work without a gate
+	std::vector<uint32_t> after;            // PM4: the upscaler's picture copied back, if it has made one; may be empty
+	bool                  skip_dispatch = false; // the game's pass is dropped
+	bool                  reads_later   = false; // the draw that follows reads the upscaler's image itself (TakeComposite)
+	uint64_t              retire_id     = 0;     // not 0: OutputComplete(retire_id) is wanted once the GPU has passed `after`
+	bool                  reads_images  = false; // without a gate, but `before` reads the upscaler's images
+	uint64_t              early_copies  = 0;     // without a gate, but `before` writes them: the frame (EarlyCopiesDoneAddr)
 };
 
 // What the translator restores from its own shadow of the title's state after the inserted work.
 using Picture::Gpu::kTouchedSh;
 
 // ---- User settings (in-game menu "Upscaling"), live and persisted per title in _Upscaling/<title>.json ----
-// Hlx = HLX FSR 4, HlxDlss = HLX DLSS Model E (the Wine helper); Fsr3 = FidelityFX FSR 3.1 in this process (nativeFsr3.h);
-// HlxFull = HLX FSR 4 Full (HelixSR's full FSR 4.1.2 network: the same helper and wire as Hlx, its own DLL from the
-// release's HelixSR Scaler folder, dlls/hlx-full/). Appended, so the values of the others stay.
-enum class UpscalerKind : int { Game = 0, Hlx = 1, HlxDlss = 2, Fsr3 = 3, HlxFull = 4, Count };
-enum class Preset : int { Dynamic = 0, Dlaa, UltraQuality, Quality, Balanced, Performance, UltraPerformance, Custom, Count };
-// Render levels: 128x72 steps from 3840x2160. 0..15 are the title's own table (down to 1920x1080); 16..24 continue
-// the same steps below it (1792x1008 .. 768x432) through level 15's entry.
-constexpr int kLevelLowest = 24;
-struct Settings {
-	UpscalerKind upscaler = UpscalerKind::Game;
-	Preset       preset   = Preset::Dynamic;
-	int          level    = -1; // -1: the title's own dynamic resolution
-	int          output_h = 0;  // HLX's output resolution: 1800 (3200x1800) or 1440 (2560x1440); 0 the title's (4K)
-	// FSR 3.1.4 (Kyty)'s RCAS sharpening in tenths: 0 off, 1..10 = 0.1..1.0; -1 what the title passes its own upscaler (a
-	// TAA title: none). Per game (the menu file), live.
-	int          sharpness = -1;
-};
+using Picture::Control::FrameGenMode;
+using Picture::Control::FrameGenName;
+using Picture::Control::IsMako;
+using Picture::Control::Settings;
+using Picture::Control::UpscalerKind;
+using Picture::Control::UpscalerName;
+using Picture::Titles::Preset;
+using Picture::Titles::PresetName;
 // True when the running executable is the one its title profile describes (checked in guest memory).
 bool                          TitleSupported();
-// The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: ApplyLevel).
+// The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: titles/resolutionTable.h).
 bool                          RenderTableMapped();
 // The Home menu's Render resolution rows on a mapped table (loader/renderResolution.h; KYTY_RENDER_RESOLUTION at start).
 // The level override applies at the 4K output only, once the title's FSR3 hook has run; the game clamps it to the
@@ -99,8 +96,6 @@ bool                          CompositeSdrOnly(); // the profile's composite rou
 bool                          GameStretches(); // the game's own TAA keeps the render size; its last pass stretches the picture to the output
 bool                          FullAskedMissing(); // HLX FSR 4.1.2 Full asked at start, its DLL missing: Lite runs (G47 A3)
 bool                          FgDynamicOnly();    // the profile takes FSR 3.1.4 FG in the dynamic mode only (G37)
-const char*                   PresetName(Preset p);
-const char*                   UpscalerName(UpscalerKind u);
 // Whether the upscaler's files are on this PC: false for HlxFull without dlls/hlx-full (a HelixSR release without it),
 // true for the others (their own checks: HLX DLSS's one-time setup, the status line).
 bool                          UpscalerAvailable(UpscalerKind u);
@@ -143,38 +138,36 @@ void TaaRasterCapture(uint64_t shader, const uint32_t* ud, uint32_t have, uint64
 bool TaaBoundaryBeforeDispatch();
 bool TaaRasterShaderMatch(uint64_t shader);
 bool TaaRasterConsumerMatch(uint64_t shader);
-// Replace a raster resolve before its draw, using a descriptor observed at its actual consumer. Until that
-// descriptor is available (or whenever its layout changes), the original draw and consumer route remain active.
+// Before the draw of a TAA that is a draw: replaces it. Only once the pass that reads its result has shown with which descriptor it does; until
+// then, and when that changes, the work goes before that pass instead (TakeBoundary), and the draw runs.
 bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have,
                         uint64_t output, uint64_t history, uint32_t w, uint32_t h, Boundary* boundary);
 // A TAA that reads no depth (taa.depth null): the translator reports each draw's depth target (DB_Z_WRITE_BASE,
 // DB_DEPTH_SIZE_XY, DB_Z_INFO) while depth writes are on; the TAA takes the latest one of its size.
 bool DepthTargetWanted();
 void NoteDepthTarget(uint64_t base, uint32_t w, uint32_t h, uint32_t z_info);
-// From the translator at a DISPATCH_DIRECT: true when it is a verified accumulate boundary.
+// At a dispatch, or a draw that reads a TAA's result: true when a frame waits for it (its passes were seen by CaptureHost or TaaCapture) and
+// `out` holds work for this place: the upscaler's, frame generation's, or a scene copied for the last pass.
 bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out);
-// The user data pair a profiled scene/UI composite reads its scene through (replaced by TakeComposite), and whether a
-// draw of `count` vertices can be that composite.
+// The game's last pass, a draw that shows the scene and its UI over it, on titles where the upscaler works there (picture/adapters/composite):
+// the first of the two user data registers that TakeComposite replaces, and whether a draw of `count` vertices can be that pass.
 uint32_t CompositeUserData();
 bool     CompositeDrawCount(uint32_t count);
-// Startup TAA presets: upscale the post-processed scene at its final UI composite.
-// Returns a boundary to execute before that draw and a private replacement for PS user data CompositeUserData():+1.
+// Before a full-screen draw: true when it is that pass and `out` holds work. `replacement_ud`: what the two registers must point to for this
+// draw, so that it reads the upscaler's picture; stays 0 when it shows the game's own scene.
 bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud_have,
                    Boundary* out, uint64_t* replacement_ud);
-// From the translator at every DISPATCH_DIRECT: true for the title's prepare_inputs, prepare_reactivity and
-// luma_instability dispatches of an invocation HLX replaces (KYTY_NATIVE_UPSCALER_SKIP_FSR3=1, hlx mode).
+// At every dispatch: true when it belongs to the game's own upscaling of a frame that the upscaler takes, or that must not run (the game's
+// upscaler has lent its memory). Not for its last pass: that one is TakeBoundary's.
 bool SkipFsr3Dispatch(uint64_t packet);
-// From the translator at libPsml's R_PSSR NOP (`body`: its `count` body dwords, the Request and, version 2, the
-// Extension; graphics/guest_gpu/pssr.h). KYTY_NATIVE_PSSR (upscaler/pssrBridge.h): unset, nothing but a first-packet
-// log line; probe, a bounded log line per packet kind; linear, also a boundary (no gate) that writes a spatial upscale of
-// the colour into the output through the title's T#s when the packet passes the linear checks; hlx-hdr, a gated HLX
-// boundary for packets that pass HlxContract (PPSA38500 in Pro mode), the spatial write otherwise. `barrier`: the translator
-// can emit its full barrier (fence). True when *out holds work to emit.
+// At a PSSR packet, a NOP that libPsml writes (`body`: its `count` words, graphics/guest_gpu/pssr.h). True when `out` holds work that writes its
+// output: the upscaler's or plain scaling's, by KYTY_NATIVE_PSSR (Pssr::Mode in picture/adapters/pssr/packetCheck.h). `cond_exec`: it lies in
+// a conditional range; `barrier`: the translator can emit its full barrier here.
 bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier,
                 Boundary* out);
-// (KYTY_NATIVE_PSSR=hlx-hdr, KYTY_FRAME_LEDGER=stamp) Before the first translated stream: the control buffer, never on the translation thread.
+// Before the first translated stream: makes the memory that the work at a packet needs, which the translator must not.
 void PreparePssr();
-// (KYTY_NATIVE_PSSR=hlx-hdr) From the label tracker at a boundary's retire_id point (`reached` false: abandoned).
+// From the label tracker at Boundary::retire_id's point; `reached` false: it was given up, and the GPU may never have got there.
 void OutputComplete(uint64_t id, bool reached);
 // From the label tracker once the boundary EOP has passed (`reached`) or was abandoned (drain/stop).
 void GpuComplete(uint64_t id, bool reached);
@@ -194,37 +187,18 @@ uint64_t RefDoneAddr(uint64_t id, bool compute);
 // The same for a boundary without a gate whose copies write the helper's images (Boundary::early_copies).
 uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute);
 
-// ---- Frame generation guides (FSR 3 frame interpolation in Kyty's presenter, window/frameGen.cpp) ----
-// At each verified FSR3 boundary, with any upscaler, the title's own depth and motion vectors are copied
-// (native GFX1013 compute through the title's T#s, as the upscaler inputs are) into one of kFgSets linear
-// sets of a Kyty-owned GTT buffer, exported as a DMA-BUF the presenter imports. Without HLX the boundary
-// has no gate: only its EOP, which marks the set complete. The presenter takes the newest complete set at
-// the flip that shows that frame.
-// Fsr3: one generated frame per real one, the title at half the refresh rate. Fsr3Dynamic: frames generated only for
-// the vblanks the title misses (60 real frames: none; 45: 15; 30: one per real frame; 20: two).
-// Mako: MAKO FG by Eugenio Segala in its own program (presentation/window/makoFrameGen.h), 2x as Fsr3, for any title
-// (no profile or guides needed); only with KYTY_FRAMEGEN=mako at start, and the menu then offers Off and it alone.
-enum class FrameGenMode : int { Off = 0, Fsr3 = 1, Fsr3Dynamic = 2, Mako = 3, MakoDynamic = 4, Count };
-// MAKO FG, fixed 2x (mako) or the dynamic cadence (mako_dynamic: the presenter's DynamicTick drives it, gaps.md G52).
+// ---- What frame generation reads (made by graphics/picture: framegen/roleImages.h, adapters/guideCopy.h, adapters/hud/) ----
+// Each upscaling of a title's own, with any upscaler, also leaves the frame's depth and motion vectors in a buffer of Kyty's, which the
+// presenter imports as a DMA-BUF. The presenter takes the set of the frame it shows and gives it back when it has read it.
+// MAKO FG needs no profile or guides; it runs only with KYTY_FRAMEGEN=mako at start, and the menu then offers Off and it alone.
 // (Defined with MakoDynamic: the menu offers mako_dynamic only in a build that runs it, gameMenu.cpp.)
 #define KYTY_MAKO_DYNAMIC 1
-constexpr bool IsMako(FrameGenMode m) {
-	return m == FrameGenMode::Mako || m == FrameGenMode::MakoDynamic;
-}
-// The title may run two frames ahead of the flip that shows one (with HLX's gate, further), and dynamic mode holds a
-// set from its flip until the generator has read it: 4 recycled a set still waiting for its flip every other frame.
-constexpr int kFgSets = 6;
 FrameGenMode FrameGen();
-// Frame generation can have a HUD-less frame: the title's profile names its UI composite (taa.hudless). Without one
-// the guide buffer has no HUD-less slots and FgTake never sets FgFrame::hudless_ok, so the presenter needs no HUD-less
-// images.
+// The title's profile names the pass that draws the scene into its display, so a frame can have a picture without HUD (FgFrame::hudless_ok).
 bool         FgHasHudless();
-// FidelityFX frame interpolation context flags for the title's depth: bit 0 inverted, bit 1 infinite far plane
-// (FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED / _INFINITE). Yotei: inverted, finite; a TAA profile: from its HLX
-// depth flags (Demon's Souls: inverted, infinite).
+// What the title's depth is like: Picture::Adapters::kDepthInverted, kDepthInfinite.
 uint32_t     FgDepthFlags();
 void         SetFrameGen(FrameGenMode m);
-const char*  FrameGenName(FrameGenMode m);
 // Why frame generation waits (memory, the upscaler starts first), as a fallback's `why`; else empty.
 std::string  FrameGenStatus();
 // The setting is on and not paused for memory: the presenter generates frames.
@@ -232,77 +206,34 @@ bool         FrameGenActive();
 // Presenter, every 250 ms while the setting is on: pauses frame generation when free memory falls
 // too low (the presenter then frees its memory) and resumes it when enough is free again. Returns FrameGenActive().
 bool         FgMemoryTick();
-struct FgPlane {
-	uint64_t offset = 0;      // in the guide buffer
-	uint32_t width = 0, height = 0, pitch = 0; // this frame's extent; pitch in elements (4 bytes each)
-};
-struct FgFrame {
-	uint64_t seq = 0; // boundary invocation
-	int      set = -1;
-	// R32_FLOAT, R16G16_FLOAT at 1/factor of the render size (<= 720 lines: frame interpolation and its memory do
-	// not need more), nearest depth of each block; the vectors' scale and the jitter are for this size.
-	FgPlane  depth {}, motion {};
-	uint32_t capacity_w = 0, capacity_h = 0; // largest plane any frame can have (the interpolator's sizes)
-	uint32_t render_w = 0, render_h = 0, factor = 1;
-	uint32_t output_w = 0, output_h = 0;
-	float    jitter[2] {}, mv_scale[2] {}, near_plane = 0, far_plane = 0, fov_y = 0, frame_ms = 0;
-	bool     reset = false;
-	// The frame without its UI at output size, as the real frame holds it (R8G8B8A8 for an 8_8_8_8 display,
-	// A2B10G10R10 for a 2_10_10_2 one), when the title's profile names its UI composite (FgHudlessDraw saved it before
-	// that draw, or FgHudlessDisplayCopy after the title's own composite); else hudless_ok false.
-	FgPlane  hudless {};
-	bool     hudless_ok = false;
-};
-// The translator, before each draw into a display buffer: whether FgHudlessDraw wants to see it (frame generation on,
-// a HUD-less composite in the profile, its buffer allocated).
-bool FgHudlessWanted();
-bool FgHudlessShaderMatch(uint64_t shader);
-// (diagnostic, MAKO FG on PPSA38500's PSSR route) logs the first full-screen draws into a video-out buffer: shader hash and CB format.
-void FgPssrDisplayDraw(uint64_t shader, uint64_t target, uint32_t format);
-// (KYTY_PSSR_FG_LIVE_FOV, PSSR route) A gfx-ring compute dispatch: its shader and descriptor table (user data 2-3).
-void PssrObserveDispatch(uint64_t shader, uint64_t table);
-// keep_taa_shader_hashes: the translator notes a full-screen draw's pixel shader or a dispatch's compute shader (TAA
-// titles only); a listed one keeps the title's TAA running for a short hold (CompositeKeepsTaa). `dispatch`: the shader
-// is a compute dispatch's, else a draw's (KYTY_UPSCALER_KEEP_TAA_LOG=1 names it).
-void NoteKeepTaaShader(uint64_t shader, bool dispatch);
-// The translator, at a draw into a display buffer on the graphics ring, with the pixel shader's address and user data:
-// when it is the profile's UI composite, the dispatch saving this frame's HUD-less scene into `ib` (it writes the
-// compute SH registers kTouchedSh; the caller puts the title's back, after a barrier that writes GL2 back). True when
-// emitted.
-bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t ud_have, std::vector<uint32_t>& ib);
-// Exact raster HUD-less frame: the original composite draws once with transparent UI, its display pixels are
-// copied on GPU, then the original draw runs with its UI restored. Translator supplies producer/consumer barriers.
+using FgPlane = Picture::FrameGen::GuidePlane;
+using FgFrame = Picture::FrameGen::GuideFrame;
+// The picture without HUD, made by the translator inside the frame. graphics/picture/adapters/hud/ways.h explains the ways to it and which a
+// title has; the functions that follow are their steps. Those with `ib` add commands to it and say true; the translator puts barriers round
+// them and the title's registers back (compute: kTouchedSh). `ps`, `ud`, `have`: the draw's pixel shader and its user data registers.
+bool FgHudlessWanted(); // now, for any way
+bool FgHudlessShaderMatch(uint64_t shader); // the title's pass that draws the scene into the display, of the output it has now
+// scene: before a draw into a display buffer.
+bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
+// replay: before the pass is drawn once with an empty HUD, and after it.
 bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
 bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib);
-// The title's own composite into an 8_8_8_8 display it blends its UI onto afterwards (taa.hudless
-// "rgba8_composite"), while HLX's composite route is not the one drawing that buffer: frame generation wants the
-// display target copied after that draw, before the UI (a display-wide copy per frame).
+// display: whether it holds, and the copy after the pass (hdr ends with it too).
 bool FgHudlessDisplayWanted();
-// The translator, after such a composite has run: the dispatch copying its colour target into this frame's HUD-less
-// slot, as the real frame holds the scene (the profile's 8_8_8_8 repack). Refused (with hudless_skipped logged once)
-// when the target is not what the copy can read. True when emitted.
-bool FgHudlessDisplayCopy(const HudlessDisplay::DisplayTarget& target, std::vector<uint32_t>& ib);
-// HDR with a UI blended into the scene before the composite (taa.hudless.hdr_ui_blend_shader_hashes; the open-world
-// title blends its UI into the scene-referred intermediate with b5196ef7, then 7012ebb0 encodes PQ into the display,
-// so a copy after the composite holds the UI). Frame generation on and the HDR pass in use, no switch of its own:
-// - FgHdrUiSnapshot, before a draw: when `ps` is a listed UI blend and the frame's first, the dispatch copying its
-//   colour target (the scene alone) into one Kyty buffer (writes kTouchedSh; the caller adds the barriers and puts
-//   the title's registers back). The buffer is made once, on its own thread, at the first HDR frame that wants it.
-// - FgHdrReplayDraw, before the HDR composite: user data 0-1 pointed at a copy of the composite's descriptor table
-//   whose T# of that target reads the snapshot. The translator draws the composite once with it, copies the display
-//   as the HUD-less frame (FgHudlessDisplayCopy), restores user data 0-1, and the title's own draw then covers the
-//   display again. The T# is learned at a composite and used from the next frame on.
-// Both run when FgHdrReplayWanted: frame generation's HUD-less frame wanted, the profile lists the UI blend and the HDR
-// composite, the HDR pass in use; on the title's own path and on HLX's composite route alike.
+bool FgHudlessDisplayCopy(const Picture::Adapters::Hud::DisplayTarget& target, std::vector<uint32_t>& ib);
+// hdr: whether it holds; before a draw that may be the HUD's, with its first colour target; before the HUD is drawn again, empty, into `cb_base`;
+// before the last pass is drawn once without HUD.
 bool FgHdrReplayWanted();
 bool FgHdrUiSnapshot(uint64_t ps, uint64_t target, uint32_t w, uint32_t h, uint32_t format, bool dcc, std::vector<uint32_t>& ib);
-bool FgHdrReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
-// Right after FgHdrUiSnapshot emitted this frame's copy: user data 0-1 pointed at a copy of the UI blend's descriptor
-// table whose UI texture (T# +0x20) is an empty one, and in `cb_base` the snapshot's address for CB_COLOR0. The
-// translator draws the blend once into the snapshot with them (and puts CB_COLOR0 and user data 0-1 back): the blend
-// adds its full-screen dither without any UI (PPSA38500's b5196ef7 dithers every pixel, so a snapshot without it differs
-// from the real frame by one float step in half the pixels, which frame generation takes for UI).
 bool FgHdrUiBlendReplay(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint64_t* cb_base);
+bool FgHdrReplayDraw(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
+// (diagnostic, MAKO FG on PPSA38500's PSSR route) logs the first full-screen draws into a video-out buffer: shader hash and CB format.
+void FgPssrDisplayDraw(uint64_t shader, uint64_t target, uint32_t format);
+// At a dispatch on the graphics ring, with its descriptor table: the pass of a PSSR title that has the scene's projection (Pssr::SceneProjection).
+void PssrObserveDispatch(uint64_t shader, uint64_t table);
+// At a full-screen draw (its pixel shader) or a dispatch of a TAA title: a pass that needs the game's TAA keeps it for a moment
+// (picture/adapters/taa/keepTaa.h).
+void NoteKeepTaaShader(uint64_t shader, bool dispatch);
 // Presenter thread: the guide buffer once allocated (a new DMA-BUF fd the caller owns), else -1.
 int  FgBufferFd(uint64_t* size, uint64_t* generation);
 // Presenter, at a flip: the set of boundary `want` (the boundary that flip follows, FgFlipBoundary), held until
@@ -330,21 +261,16 @@ bool FgNoteDisplayWrite(uint64_t target); // (true: `target` is in a display buf
 // else FgFlipBoundary(index).
 uint64_t FgFlipGuides(uint64_t buffer, int index);
 void FgRelease(int set);
-// KYTY_NATIVE_GPU_PASSTHROUGH (sk-native-poc): which draws and dispatches the translator's hooks act on, so the scan
-// cuts them (nativeScanShadow.h) and the translator walks them in the stream. A superset of what the hooks match:
-// a cut too many costs a stream item, one too few loses the hook. PassthroughHookMask: what to ask now (kPtHookNoCut:
-// a hook acts on draws no cut stands for, such as every depth-writing draw; the buffer goes whole to the translator).
-// kPtHookDepth: the depth-target route (a TAA that reads no depth): the scan notes every depth-writing draw's depth
-// target and every dispatch's user data (PassthroughDepthNote) instead of the translator, with no cut.
+// KYTY_NATIVE_GPU_PASSTHROUGH: a command buffer runs as the game wrote it and is only scanned, and the scan takes out what the functions above
+// have to see (nativeScanShadow.h, picture/adapters/passFilter.h). PassthroughHookMask says what to look for now: shaders, display buffers,
+// packets that a frame waits for. kPtHookDepth takes nothing out: the scan notes the depth image of every draw that writes one and the user data
+// of every dispatch (PassthroughDepthNote), for a TAA that names no depth. (kPtHookNoCut is never set.)
 enum : uint32_t { kPtHookShader = 1u, kPtHookDisplay = 2u, kPtHookPacket = 4u, kPtHookNoCut = 8u, kPtHookDepth = 16u };
 uint32_t PassthroughHookMask();
-// The scan, at a draw (`dispatch` false: the context registers `ctx`, 1024) or a dispatch (`shader` its CS, `sh` the
-// SH registers, 1024) of a buffer that runs as written: what NoteDepthTarget and TaaCapture's depth donor take there.
+// `ctx`: the context registers, for a draw; `shader`, `sh`: the compute shader and the SH registers, for a dispatch.
 void PassthroughDepthNote(bool dispatch, uint64_t shader, const uint32_t* ctx, const uint32_t* sh);
-// A shader (PS or CS address) whose code hash the title profile names anywhere, or the PSSR route's scene pass:
-// kPtShaderCut, or kPtShaderOnce where the hooks act on its first draw per boundary only (the HDR UI blend, keep-TAA).
-// (kPtShaderOnce: the HDR UI blend; kPtShaderOnceB: keep-TAA; each its own first draw.)
-// (kPtShaderHl: the HUD-less composite, whose hooks act at its first draw per boundary and its first into a display.)
+// How often the passes with this shader are taken out (Picture::Adapters::Cut): never, every time, once a frame (two kinds, counted apart), once a
+// frame and once a display buffer.
 enum : uint32_t { kPtShaderNone = 0u, kPtShaderCut = 1u, kPtShaderOnce = 2u, kPtShaderOnceB = 3u, kPtShaderHl = 4u };
 uint32_t PassthroughHookShader(uint64_t addr);
 // A colour target in a registered display buffer.
@@ -353,7 +279,7 @@ bool PassthroughHookDisplay(uint64_t base);
 uint32_t PassthroughHookDisplayBits(const uint64_t* cb);
 // Whether FgNoteDisplayWrite recorded a frame for a display buffer on this thread since the last call (clears it).
 bool FgDisplayRecorded();
-// A dispatch packet a boundary waits for (host-captured FSR3, TakeBoundary / SkipFsr3Dispatch by packet).
+// A dispatch that a frame waits for (TakeBoundary, SkipFsr3Dispatch).
 bool PassthroughHookPacket(uint64_t packet);
 
 } // namespace NativeUpscaler

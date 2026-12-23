@@ -213,7 +213,11 @@ file(GLOB kyty_emulator_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/*/*.h"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/*.h"
+	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/renderer/*.cpp"
@@ -667,11 +671,25 @@ target_include_directories(pad_haptics_tests PRIVATE ${inc_headers})
 # The Home menu's and Decky's Render resolution choice (loader/renderResolution.h, header only).
 add_executable(render_resolution_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/RenderResolutionTests.cpp")
 target_include_directories(render_resolution_tests PRIVATE ${inc_headers})
-add_executable(image_pipeline_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/ImagePipelineTests.cpp"
-	"${KYTY_SOURCE_DIR}/graphics/native_gpu/imagePipeline.cpp")
+# The image options (graphics/picture/control), without the emulator: one block a title, and a file of tests a module.
+set(kyty_image_options_src
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbackStore.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/imageOptions.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/menuFile.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionCosts.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/planFile.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/statusLine.cpp"
+)
+add_executable(image_pipeline_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/ImagePipelineTests.cpp" ${kyty_image_options_src})
 target_link_libraries(image_pipeline_tests nlohmann_json::nlohmann_json)
 target_include_directories(image_pipeline_tests PRIVATE ${inc_headers})
 target_compile_definitions(image_pipeline_tests PRIVATE KYTY_IMAGE_OPTIONS_JSON="${CMAKE_CURRENT_SOURCE_DIR}/beta/image-options.json")
+file(GLOB picture_control_tests_src CONFIGURE_DEPENDS "${KYTY_TESTS_DIR}/picture/control/*.cpp")
+add_executable(picture_control_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/picture/main.cpp" ${picture_control_tests_src} ${kyty_image_options_src})
+target_include_directories(picture_control_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
 
 add_executable(controller_settings_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ControllerSettingsTests.cpp"
@@ -963,6 +981,7 @@ if(BUILD_TESTING)
 	add_test(NAME controller_settings COMMAND $<TARGET_FILE:controller_settings_tests>)
 	add_test(NAME render_resolution COMMAND $<TARGET_FILE:render_resolution_tests>)
 	add_test(NAME image_pipeline COMMAND $<TARGET_FILE:image_pipeline_tests>)
+	add_test(NAME picture_control COMMAND $<TARGET_FILE:picture_control_tests>)
 	add_test(NAME pad_follow COMMAND $<TARGET_FILE:pad_follow_tests>)
 	add_test(NAME menu_user_name COMMAND $<TARGET_FILE:menu_user_name_tests>)
 	add_test(NAME menu_language COMMAND $<TARGET_FILE:menu_language_tests>)
@@ -1114,6 +1133,7 @@ if(BUILD_TESTING)
 		controller_settings_tests
 		render_resolution_tests
 		image_pipeline_tests
+		picture_control_tests
 		pad_follow_tests
 		menu_user_name_tests
 		menu_language_tests
@@ -1167,12 +1187,17 @@ add_dependencies(kyty_emulator KytyBuildTime)
 configure_macos_guest_address_space(kyty_emulator)
 
 # BC-250 fork: the native HLX upscaler and FSR 3 frame generation (graphics/native_gpu/nativeUpscaler.cpp,
-# graphics/presentation/window/frameGen.cpp, AMD FidelityFX SDK in 3rdparty/fidelityfx). OFF: the plain emulator.
+# graphics/picture/framegen/fsr3, AMD FidelityFX SDK in 3rdparty/fidelityfx). OFF: the plain emulator.
 option(KYTY_NATIVE_UPSCALER "Build the BC-250 native upscaler and FSR 3 frame generation" OFF)
 if(KYTY_NATIVE_UPSCALER AND LINUX)
 	add_subdirectory("${KYTY_THIRD_PARTY_DIR}/fidelityfx" "${CMAKE_CURRENT_BINARY_DIR}/3rdparty/fidelityfx")
 	target_compile_definitions(kyty_emulator PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
 	target_link_libraries(kyty_emulator kyty_fidelityfx)
+	file(GLOB kyty_fsr3_generator_src CONFIGURE_DEPENDS
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/*.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/*.h"
+	)
+	target_sources(kyty_emulator PRIVATE ${kyty_fsr3_generator_src})
 	# The in-process FSR 3.1 upscaler on synthetic frames: GPU time per dispatch, no game (tests/NativeFsr3Bench.cpp).
 	# Runs on the BC-250 only; not part of kyty_tests.
 	find_package(Threads REQUIRED)

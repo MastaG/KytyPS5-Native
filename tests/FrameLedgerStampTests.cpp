@@ -184,10 +184,8 @@ uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room) {
 	while (n < room && n < g_first_jobs.size()) packets[n] = g_first_jobs[n], n++;
 	return n;
 }
-void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t*, uint32_t, bool) { // (as nativeUpscaler.cpp)
-	if (!g_by_packet && shader == kTaa && Picture::LedgerSees()) {
-		Picture::LedgerRecord(Picture::LedgerCall::Dispatch)->Call(Picture::LedgerRecords(), packet);
-	}
+void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t*, uint32_t, bool) { // (as Taa::Adapter)
+	if (!g_by_packet && shader == kTaa) Picture::LedgerCallBegan(packet);
 }
 UpscaleCalls UpscaleCallsBy() { return g_by_packet ? UpscaleCalls::ByPacket : UpscaleCalls::ByShader; }
 bool TakeBoundary(uint64_t, uint64_t shader, bool, Boundary* out) {
@@ -197,7 +195,9 @@ bool TakeBoundary(uint64_t, uint64_t shader, bool, Boundary* out) {
 	return g_up.hit;
 }
 bool PssrPacket(uint64_t, const uint32_t*, uint32_t, bool, bool, bool, Boundary* out) {
-	if (g_up.hit) Picture::StampMade(g_up.picture.data());
+	uint32_t output[8];
+	std::copy(g_up.picture.begin(), g_up.picture.end(), output);
+	if (g_up.hit) Picture::StampOutputWritten(output); // (as Pssr::PacketRoute)
 	*out = g_up.boundary;
 	return g_up.hit;
 }
@@ -229,11 +229,11 @@ bool     FgHudlessDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t
 bool     FgHudlessReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 bool     FgHudlessReplayCopy(uint64_t, uint32_t, uint32_t, uint32_t, std::vector<uint32_t>&) { return false; }
 bool     FgHudlessDisplayWanted() { return false; }
-bool     FgHudlessDisplayCopy(const HudlessDisplay::DisplayTarget&, std::vector<uint32_t>&) { return false; }
+bool     FgHudlessDisplayCopy(const Picture::Adapters::Hud::DisplayTarget&, std::vector<uint32_t>&) { return false; }
 bool     FgHdrReplayWanted() { return false; }
 bool     FgHdrUiSnapshot(uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, bool, std::vector<uint32_t>&) { return false; }
 bool     FgHdrUiBlendReplay(const uint32_t*, uint32_t, std::vector<uint32_t>&, uint64_t*) { return false; }
-bool     FgHdrReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
+bool     FgHdrReplayDraw(const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
 } // namespace NativeUpscaler
 
 void StampTests() {

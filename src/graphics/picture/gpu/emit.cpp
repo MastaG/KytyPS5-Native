@@ -5,9 +5,10 @@
 
 namespace Picture::Gpu {
 namespace {
-// Packets, and compute shader registers by their dword offset from 0x2c00.
-constexpr uint32_t kSetShReg = 0x76, kDispatchDirect = 0x15;
+// Packets, and shader registers by their dword offset from 0x2c00.
+constexpr uint32_t kSetShReg = 0x76, kDispatchDirect = 0x15, kCondExec = 0x22;
 constexpr uint32_t kStart = 0x204, kPgmLo = 0x20C, kPgmRsrc1 = 0x212, kPgmRsrc3 = 0x228, kUserData0 = 0x240;
+constexpr uint32_t kPixelUserData0 = 0x00C;
 
 constexpr uint32_t Lo(uint64_t v) {
 	return static_cast<uint32_t>(v);
@@ -42,6 +43,17 @@ void Dispatch(Words& out, const ControlPage& page, const Job& job) {
 	out.push_back((job.h + 7u) / 8u);
 	out.push_back(1u);
 	out.push_back(1u | (1u << 2u) | (1u << 6u)); // COMPUTE_SHADER_EN, FORCE_START_AT_000, ORDER_MODE
+}
+
+void SetPixelUserData(Words& out, uint32_t first, std::span<const uint32_t> values) {
+	out.push_back(Pkt3(kSetShReg, 1u + static_cast<uint32_t>(values.size()), false));
+	out.push_back(kPixelUserData0 + first);
+	out.insert(out.end(), values.begin(), values.end());
+}
+
+void RunIf(Words& out, uint64_t flag_va, const Words& work, bool compute_ring) {
+	out.insert(out.end(), {Pkt3(kCondExec, 4, compute_ring), Lo(flag_va), Hi(flag_va), 0u, static_cast<uint32_t>(work.size())});
+	out.insert(out.end(), work.begin(), work.end());
 }
 
 ProgramId CopyFor(uint32_t format) {

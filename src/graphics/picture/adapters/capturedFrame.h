@@ -5,9 +5,9 @@
 #include <cstdint>
 #include <iterator>
 
-#include "graphics/native_gpu/upscaler/temporalInputs.h"
 #include "graphics/picture/adapters/fsr3Description.h"
 #include "graphics/picture/gpu/image.h"
+#include "graphics/picture/upscale/convention.h"
 #include "graphics/picture/upscale/frame.h"
 
 namespace Picture::Adapters {
@@ -24,11 +24,12 @@ inline constexpr const char* kNames[kResCount]   = {"r_input_color_jittered", "r
 
 struct Resource {
 	uint64_t              handle = 0;
-	Gpu::Texture t {};
+	Gpu::Texture          t {};
 	bool                  present = false;
 };
-// CapturedFrame::stage of a PSSR packet's boundary (KYTY_NATIVE_PSSR=hlx-hdr); 0..4 FSR3 jobs, 4 a TAA, 5 a final composite.
-inline constexpr uint32_t kPssrStage = 6;
+// CapturedFrame::stage: up to 4 the jobs of a game's FSR 3 seen so far (4: all, or a TAA, which is one pass), then these.
+inline constexpr uint32_t kLastPassStage = 5; // the game's last pass, which shows the upscaler's picture
+inline constexpr uint32_t kPssrStage     = 6; // a PSSR packet
 struct CapturedFrame {
 	uint64_t                   id = 0, params = 0, packet = 0, shader = 0;
 	uint32_t                   stage = 0;
@@ -43,12 +44,12 @@ struct CapturedFrame {
 	// KYTY_PPSA38500_TEMPORAL: the TAA invocation's index, whether the early copies hold its depth/motion, and the live camera
 	uint64_t                   source_id    = 0;
 	bool                       early_guides = false, live_camera = false;
-	NativeUpscaler::Temporal::CameraPlanes     camera {};
+	Upscale::CameraPlanes      camera {};
 	float                      pssr_range[2] {}; // (stage kPssrStage) the packet's depth_range, for FSR 3 FG's camera planes
 	float                      pssr_fov = 0;     // (stage kPssrStage, KYTY_PSSR_FG_LIVE_FOV) the matched projection's vertical FOV
 	uint32_t                   pssr_flags = 0; // (KYTY_NATIVE_PSSR=hlx-hdr, stage kPssrStage) the helper's creation flags
-	uint32_t                   pssr_pack  = 0; // (stage kPssrStage) pssr_pack.s's mode bits for the colour copy (PssrBridge::PackMode); 0 copy4
-	Gpu::Texture      pssr_exposure {}; // (KYTY_PSSR_TONEMAP_BRIDGE, mode bit kPackTonemap) the packet's 1x1 exposure image
+	uint32_t                   pssr_pack  = 0; // (stage kPssrStage) pssr_pack.s's mode bits for the colour copy (Pssr::PackMode); 0 copy4
+	Gpu::Texture               pssr_exposure {}; // (KYTY_PSSR_TONEMAP_BRIDGE, mode bit kPackTonemap) the packet's 1x1 exposure image
 	std::array<Resource, kResCount> res {};
 	std::array<std::array<uint32_t, 2>, kResCount> dims {}; // this frame's packed extent per resource
 	std::array<uint32_t, 4>    mv_view {}; // (taa.motion_reconstruction) the view constant buffer's V#, read at the TAA's dispatch

@@ -231,8 +231,8 @@ struct Vk {
 };
 
 // One shared texture: an optimal-tiled image with its own exportable allocation. RADV writes its image descriptor
-// into the BO's metadata (dedicated, exportable, one plane, colour, single sample), which ImportTexture builds the
-// native T# from; an exported (shareable) image gets no DCC, which ImportTexture also checks.
+// into the BO's metadata (dedicated, exportable, one plane, colour, single sample), which Picture::Gpu::ImportImage builds the
+// native T# from; an exported (shareable) image gets no DCC, which ImportImage also checks.
 struct Texture {
 	VkImage           image  = VK_NULL_HANDLE;
 	VkDeviceMemory    memory = VK_NULL_HANDLE;

@@ -7,9 +7,18 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
+#include <chrono>
 #include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <thread>
 
+#include <dirent.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -20,6 +29,10 @@ constexpr const char* kFsr4Dll     = "/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll
 constexpr const char* kFsr4FullDll = "/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll"; // from the HelixSR releases that have it
 constexpr const char* kDlssDll     = "/dlls/hlx-dlss/helixsr.dll";                      // built on each PC, by HelixSR's own setup from NVIDIA's DLL
 constexpr const char* kFsr4Log     = "/dlls/hlx/HLX_FSR.log";                           // each DLL writes its log next to itself
+
+constexpr const char* kProgram   = "hlx_server"; // how its process is called
+constexpr int         kPollMs    = 50;
+constexpr int         kKillMs    = 2000;
 
 constexpr int    kTierReads        = 10;
 constexpr double kTierReadEverySec = 3.0;
@@ -99,6 +112,60 @@ bool EndedForMemory(int wait_status) {
 	if (!WIFSIGNALED(wait_status) || WTERMSIG(wait_status) != SIGKILL) return false;
 	LogJson("{\"event\":\"hlx_killed\",\"available_mib\":%ld}", Memory::AvailableMiB());
 	return true;
+}
+
+int HelperEnd::ExitCode() const {
+	return known && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+int HelperEnd::Signal() const {
+	return known && WIFSIGNALED(status) ? WTERMSIG(status) : 0;
+}
+
+OwnedFd ConnectToHelper(const std::string& socket, Common::ChildLauncher::Child* child, double limit_sec, int* err, HelperEnd* end) {
+	OwnedFd     s(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+	sockaddr_un at {};
+	at.sun_family = AF_UNIX;
+	std::strncpy(at.sun_path, socket.c_str(), sizeof(at.sun_path) - 1);
+	const double until = MonoSec() + limit_sec;
+	while (!end->known && MonoSec() < until) {
+		if (connect(s.Get(), reinterpret_cast<const sockaddr*>(&at), sizeof(at)) == 0) return s;
+		*err = errno;
+		if (child != nullptr) {
+			end->known = Common::ChildLauncher::Exited(*child, kPollMs, &end->status);
+		} else {
+			std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
+		}
+	}
+	return {};
+}
+
+HelperEnd StopHelper(Common::ChildLauncher::Child* child, int wait_ms) {
+	HelperEnd end;
+	if (child->pid <= 0) return end;
+	end.known = Common::ChildLauncher::Exited(*child, wait_ms, &end.status);
+	if (!end.known && !Common::ChildLauncher::Kill(*child, kKillMs)) LogJson("{\"event\":\"error\",\"what\":\"the helper does not end after SIGKILL\"}");
+	return end;
+}
+
+std::string ProcessName(int pid) {
+	char  name[32] = "";
+	FILE* f        = pid > 0 ? std::fopen(("/proc/" + std::to_string(pid) + "/comm").c_str(), "r") : nullptr;
+	if (f == nullptr) return {};
+	if (std::fgets(name, sizeof(name), f) != nullptr) name[std::strcspn(name, "\n\"\\")] = 0;
+	std::fclose(f);
+	return name;
+}
+
+void AwaitHelpersGone(double until) {
+	const auto any = [] {
+		bool found = false;
+		if (DIR* d = opendir("/proc")) {
+			while (const dirent* e = readdir(d)) found = found || ProcessName(std::atoi(e->d_name)).starts_with(kProgram);
+			closedir(d);
+		}
+		return found;
+	};
+	while (any() && MonoSec() < until) std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
 }
 
 TierNote::TierNote(const HelperPaths& paths): log_(paths.home ? *paths.home + kFsr4Log : std::string()) {}

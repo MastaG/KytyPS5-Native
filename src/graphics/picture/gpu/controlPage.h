@@ -10,6 +10,12 @@
 
 namespace Picture::Gpu {
 
+// Where a table lies: in entry `i` of a set, or `offset` bytes further when an entry holds several.
+struct TableRef {
+	SetId    set;
+	uint32_t i = 0, offset = 0;
+};
+
 // One for the process. Once open it stays: the GPU reads it until the process ends.
 class ControlPage {
 public:
@@ -30,6 +36,8 @@ public:
 	[[nodiscard]] uint64_t           Code(ProgramId id) const { return Va() + Get(id).at; }
 	[[nodiscard]] uint64_t           TableVa(SetId set, uint32_t i) const { return Va() + Place(set, i); }
 	[[nodiscard]] volatile uint32_t* Table(SetId set, uint32_t i) const { return reinterpret_cast<volatile uint32_t*>(Cpu() + Place(set, i)); }
+	[[nodiscard]] uint64_t           TableVa(TableRef at) const { return TableVa(at.set, at.i) + at.offset; }
+	[[nodiscard]] volatile uint32_t* Table(TableRef at) const { return Table(at.set, at.i) + at.offset / 4u; }
 
 private:
 	static uint32_t Place(SetId set, uint32_t i);

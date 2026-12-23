@@ -1,0 +1,112 @@
+#include "graphics/picture/framegen/fsr3/frameInputs.h"
+
+#include "graphics/picture/framegen/fsr3/generatorRules.h"
+#include "graphics/picture/framegen/fsr3/report.h"
+
+#include <array>
+#include <span>
+
+namespace Picture::FrameGen::Fsr3 {
+namespace {
+
+using L = vk::ImageLayout;
+using U = vk::ImageUsageFlagBits;
+
+} // namespace
+
+bool FrameInputs::Make(vk::Format format, vk::Extent2D frame, vk::Extent2D largest) {
+	flow_extent = ExtentOf(FlowSize(SizeOf(frame), settings.flow_divisor));
+	return MakeImage(g, depth, vk::Format::eR32Sfloat, largest, U::eSampled | U::eTransferDst) &&
+	       MakeImage(g, motion, vk::Format::eR16G16Sfloat, largest, U::eSampled | U::eTransferDst | U::eStorage) &&
+	       (settings.flow_from_frame || MakeFlowCopy(format));
+}
+
+bool FrameInputs::MakeFlowCopy(vk::Format format) {
+	if (flow_copy) return true;
+	const auto usage = U::eSampled | U::eTransferDst;
+	return MakeImage(g, flow_copy, format, flow_extent, settings.check_from_flow_copy ? usage | U::eTransferSrc : usage);
+}
+
+// Two pictures of the frame's size: about 63 MiB at 4K, 16 MiB at 1080p.
+void FrameInputs::MakeWithoutHud(vk::Format format, vk::Extent2D frame) {
+	if (format != vk::Format::eA2B10G10R10UnormPack32 && format != vk::Format::eR8G8B8A8Unorm) return; // (what the native path saves)
+	const auto usage = U::eTransferDst | U::eTransferSrc | U::eSampled;
+	if (!MakeImage(g, without_hud[turn], format, frame, usage)) {
+		Report("HUD-less image unavailable\n");
+		FreeImage(g, without_hud[turn]);
+		return;
+	}
+	if (!MakeImage(g, without_hud[turn ^ 1u], format, frame, usage)) FreeImage(g, without_hud[turn ^ 1u]);
+}
+
+void FrameInputs::Free() {
+	for (auto* i: {&without_hud[turn], &without_hud[turn ^ 1u], &full, &depth, &motion, &flow_copy}) FreeImage(g, *i);
+	has_current = has_previous = false;
+	flow_extent                = {};
+}
+
+void FrameInputs::NextFrame() {
+	has_previous = has_current;
+	has_current  = false;
+	turn ^= 1u;
+}
+
+Target FrameInputs::Source(const Target& real) const {
+	Target source = real;
+	if (has_current) source.image = without_hud[turn].Get();
+	return source;
+}
+
+vk::Image FrameInputs::WithoutHudToDump() const {
+	if (!has_current) return nullptr;
+	return full ? full.Get() : without_hud[turn].Get();
+}
+
+void FrameInputs::Copy(vk::CommandBuffer command, vk::Buffer buffer, const Target& real, const Guides& guides, bool with_flow_copy) {
+	const std::array<OwnedImage*, 3> all {&depth, &motion, &flow_copy};
+	const auto                       images = std::span(all).first(with_flow_copy ? 3 : 2);
+	Barrier(command, buffer, kAnyWrite, kCopyRead); // the native GPU wrote it through its own mappings, and had finished before this flip
+	for (auto* i: images) {
+		Barrier(command, i->Get(), L::eUndefined, L::eTransferDstOptimal, {vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eShaderRead},
+		        kCopyWrite);
+	}
+	CopyPlane(command, buffer, guides.depth, depth);
+	CopyPlane(command, buffer, guides.motion, motion);
+	// (A frame that comes without this picture never takes the one before it: other pixels, another layout.)
+	has_current = guides.hudless_ok && CopyWithoutHud(command, buffer, real.extent, guides.hudless);
+	if (with_flow_copy) Blit(command, Source(real).image, real.extent, flow_copy.Get(), flow_copy.Extent()); // at exactly half a 2x2 box
+	for (auto* i: images) {
+		Barrier(command, i->Get(), L::eTransferDstOptimal, L::eShaderReadOnlyOptimal, kCopyWrite, kShaderRead);
+		i->layout = L::eShaderReadOnlyOptimal;
+	}
+}
+
+bool FrameInputs::CopyWithoutHud(vk::CommandBuffer command, vk::Buffer buffer, vk::Extent2D size, const NativeUpscaler::FgPlane& plane) {
+	OwnedImage& to = without_hud[turn];
+	if (plane.width == 0 || plane.height == 0 || plane.pitch < plane.width || !to) return false;
+	const vk::Extent2D own {plane.width, plane.height};
+	if (own == size) {
+		Barrier(command, to.Get(), to.layout, L::eTransferDstOptimal, kAny, kCopyWrite);
+		CopyPlane(command, buffer, plane, to);
+	} else { // the frames are generated at a smaller size (Settings::working_height)
+		if (!FitImage(g, full, to.Format(), own)) return false;
+		Barrier(command, full.Get(), full.layout, L::eTransferDstOptimal, kAny, kCopyWrite);
+		CopyPlane(command, buffer, plane, full);
+		Barrier(command, full.Get(), L::eTransferDstOptimal, L::eTransferSrcOptimal, kCopyWrite, kCopyRead);
+		Barrier(command, to.Get(), to.layout, L::eTransferDstOptimal, kAny, kCopyWrite);
+		Blit(command, full.Get(), own, to.Get(), size);
+		Barrier(command, full.Get(), L::eTransferSrcOptimal, L::eShaderReadOnlyOptimal, kCopyRead, kAnyRead);
+		full.layout = L::eShaderReadOnlyOptimal;
+	}
+	Barrier(command, to.Get(), L::eTransferDstOptimal, L::eTransferSrcOptimal, kCopyWrite, kCopyRead);
+	to.layout = L::eTransferSrcOptimal;
+	return true;
+}
+
+void FrameInputs::ReleaseWithoutHud(vk::CommandBuffer command, Use after) {
+	if (!has_current) return;
+	Barrier(command, without_hud[turn].Get(), L::eTransferSrcOptimal, L::eShaderReadOnlyOptimal, kCopyRead, after);
+	without_hud[turn].layout = L::eShaderReadOnlyOptimal;
+}
+
+} // namespace Picture::FrameGen::Fsr3

@@ -10,18 +10,25 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 | `facts/` | what is known of one executable, as plain data | 1 |
 | `ledger/` | which frame a flip shows, and two checks of it: beside today's code, and by a number in the picture | 2 |
 | `upscale/`, `framegen/` | the two stages; neither knows the other | 3 |
-| `adapters/` | how a game asks for upscaling: PSSR, FSR 3, its own TAA | 4 |
+| `adapters/` | how a game asks for upscaling: PSSR, FSR 3, its own TAA; what frame generation takes from its frame: `guideCopy`, `hud/` | 4 |
 | `titles/` | reads those facts from files, checks the running executable, sets its render size | 5 |
 | `control/` | the player's settings, environment switches, status and reasons | 6 |
 
+A generator that needs Vulkan or a vendor's SDK is a folder of its own under `framegen/`, and `picture_tests` builds only those of its files that need neither.
+`framegen/mako` is MAKO FG by Eugenio Segala: its terms, and what Kyty takes from it, are in `generator.h` there.
+
 An include points to its own or a lower layer. The lower layers know no game, menu, file or setting: what they need arrives as an argument, or through one struct
 of function pointers that `nativeUpscaler.cpp` (the front, until its callers have moved) fills before the first packet.
+
+The way of a frame through `adapters/`: a pass or a packet of the game's gives a `CapturedFrame`; `frameFit` says whether its images fit the upscaler's,
+`writerChoice` who writes the picture, and `frameCommands` puts the work into the game's commands. `pssr/` and `composite/` (the upscaler at the game's last
+pass) hold what only those two ways need. `passFilter` tells the scanner which passes have to be seen at all.
 
 Rules, checked by `picture_rules_tests` (what still breaks them is listed in `tests/picture-rules-known.txt`, and that list only shrinks):
 
 1. An include points to its own or a lower layer.
 2. `getenv` only in `control/`.
-3. No title id in code. What a title needs is data; what several titles need is a feature.
+3. No title id in code (`control/imageOptionsCatalog.h` is generated from data and may hold them). What a title needs is data; what several titles need is a feature.
 4. At most 800 lines a file, 120 a function.
 5. State lives in an object with an owner, not in globals. (Not checked: read for it.)
 6. A decision has a test that needs no GPU, no game and no helper program.

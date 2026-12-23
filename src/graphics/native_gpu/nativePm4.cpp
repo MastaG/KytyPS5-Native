@@ -7,6 +7,7 @@
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/nativeTimestampLog.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/adapters/hud/displayTarget.h"
 
 #include <ctime>
 #include <algorithm>
@@ -7918,7 +7919,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					reg_write = true;
 				} else if (marker == R_PSSR) {
 					// A PSSR dispatch (PS5 Pro titles, --trinity): the GPU's CP skips the NOP, so nothing writes its output unless
-					// the native upscaler does (KYTY_NATIVE_PSSR, upscaler/pssrBridge.h). Never silently: noted once.
+					// the native upscaler does (KYTY_NATIVE_PSSR, picture/adapters/pssr/packetCheck.h). Never silently: noted once.
 					NoteOnce(50, "a PSSR packet (R_PSSR): its output image is written only with KYTY_NATIVE_PSSR=linear or hlx-hdr "
 					             "(KYTY_NATIVE_PSSR=probe logs each kind)");
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
@@ -9181,7 +9182,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				}
 #endif
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-				// Exact HUD-less copy using the title's own tone mapping, dithering and orientation.
+				// `replay` in graphics/picture/adapters/hud/ways.h.
 				// Replay only this profiled full-screen composite, with transparent UI, then draw its real UI below.
 				if (!skipped && labels && !cond.active && body_count >= 1 && (bptr[0] == 3 || bptr[0] == 4) && NativeUpscaler::FgHudlessShaderMatch(raster_ps)) {
 					const uint32_t info = reg(cx, kCbColor0Info), a2 = reg(cx, kCbColor0Attrib2), a3 = reg(cx, kCbColor0Attrib3);
@@ -9221,10 +9222,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				}
 #endif
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-				// HDR HUD-less frame where the UI is blended into the scene before the composite (nativeUpscaler.h,
-				// FgHdrUiSnapshot): the UI blend's target copied before the blend; at the HDR composite, the composite drawn
-				// once over that copy and the display copied as the HUD-less frame, then the title's composite (full screen,
-				// no blending) draws over the display again.
+				// `hdr` in graphics/picture/adapters/hud/ways.h: the title's last pass is full screen and does not blend, so its own draw covers
+				// the added one.
 				if (!skipped && !m_compute_ring && labels && !cond.active && body_count >= 1 && bptr[0] == 3 &&
 				    (NativeUpscaler::FgHudlessDisplayWanted() || NativeUpscaler::FgHdrReplayWanted())) {
 					const uint32_t info = reg(cx, kCbColor0Info), a2 = reg(cx, kCbColor0Attrib2), a3 = reg(cx, kCbColor0Attrib3);
@@ -9267,7 +9266,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 							for (uint32_t i = 0; i < 2; ++i) EmitSet(body, IT_SET_SH_REG, 0x00Cu + i, PatchSh(0x00Cu + i, ud[i]), false);
 						}
 					} else if (NativeUpscaler::FgHudlessShaderMatch(raster_ps)) {
-						NativeUpscaler::HudlessDisplay::DisplayTarget target {};
+						Picture::Adapters::Hud::DisplayTarget target {};
 						target.base    = cb0;
 						target.width   = cw;
 						target.height  = ch;
@@ -9286,7 +9285,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 							if (static std::atomic<unsigned> told {0}; told.fetch_add(1) < 2) {
 								std::fprintf(stderr, "[native upscaler] {\"event\":\"hdr_ui_skipped\",\"why\":\"HDR composite blends\"}\n");
 							}
-						} else if (NativeUpscaler::FgNoteDisplayWrite(target.base) && NativeUpscaler::FgHdrReplayDraw(raster_ps, ud, have, hdr_ins)) {
+						} else if (NativeUpscaler::FgNoteDisplayWrite(target.base) && NativeUpscaler::FgHdrReplayDraw(ud, have, hdr_ins)) {
 							ScanShadowFeature(kScanFeatFgHdr);
 							emit_barrier_raw(true); // the snapshot's colour writes (the blend replay) visible to the composite's reads
 							body.insert(body.end(), hdr_ins.begin(), hdr_ins.end());
@@ -9321,7 +9320,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				if (!skipped && !m_compute_ring && labels && !cond.active && body_count >= 1 && bptr[0] == 3 &&
 				    NativeUpscaler::FgHudlessDisplayWanted() && NativeUpscaler::FgHudlessShaderMatch(raster_ps)) {
 					const uint32_t info = reg(cx, kCbColor0Info), a2 = reg(cx, kCbColor0Attrib2), a3 = reg(cx, kCbColor0Attrib3);
-					NativeUpscaler::HudlessDisplay::DisplayTarget target {};
+					Picture::Adapters::Hud::DisplayTarget target {};
 					target.base    = (static_cast<uint64_t>(reg(cx, kCbColor0Base)) << 8u) |
 					              (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt) & 0xffu) << 40u);
 					target.width   = ((a2 >> 14u) & 0x3fffu) + 1u;

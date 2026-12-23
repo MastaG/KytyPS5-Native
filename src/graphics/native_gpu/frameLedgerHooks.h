@@ -103,6 +103,8 @@ private:
 	bool       m_accepted = false;
 };
 
+// RECORD: the title's own TAA has come (Taa::Adapter::Options::began).
+void  LedgerCallBegan(uint64_t packet);
 void  LedgerTake(uint32_t ctx, uint64_t request);                       // Take, from the thread that raises the flip's interrupt
 Shown LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today); // Compare, and its line to the log; the ledger's answer
 

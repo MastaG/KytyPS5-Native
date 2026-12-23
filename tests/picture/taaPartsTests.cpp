@@ -1,0 +1,225 @@
+// The parts of the TAA adapter that need no pass: the jitter over the frames, the choice of two outputs, the depth of another pass, a TAA that is
+// a draw, the passes that keep the game's TAA, and the classes of shaders.
+#include "graphics/picture/adapters/taa/depthDonor.h"
+#include "graphics/picture/adapters/taa/jitter.h"
+#include "graphics/picture/adapters/taa/keepTaa.h"
+#include "graphics/picture/adapters/taa/outputPick.h"
+#include "graphics/picture/adapters/taa/rasterTaa.h"
+
+#include "picture/check.h"
+#include "picture/fakeShaders.h"
+#include "picture/images.h"
+#include "picture/taaGame.h"
+
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <thread>
+
+using namespace Picture;
+using namespace Picture::Adapters::Taa;
+using namespace PictureTests;
+
+namespace {
+Jitter Round(uint64_t call, uint64_t period) { // a sequence that repeats after `period` calls, no value twice in it
+	const auto k = static_cast<float>(call % period);
+	return {k / 64.0f, -k / 32.0f};
+}
+bool Same(const std::optional<Jitter>& a, Jitter b) {
+	return a && a->x == b.x && a->y == b.y;
+}
+} // namespace
+
+// ---- The jitter ----
+PICTURE_TEST(TaaJitterOfARepeatingSequence) {
+	for (const uint64_t period: {2, 8, 16, 32}) {
+		JitterSequence s;
+		const uint64_t first = 100;
+		for (uint64_t c = first; c < first + 2 * period - 1; c++) s.Add(c, Round(c, period));
+		CHECK(!s.Predict(first + 2 * period - 1)); // two rounds are not complete
+	}
+	for (const uint64_t period: {2, 8, 16, 32}) {
+		JitterSequence s;
+		const uint64_t gap = 100 + 2 * period;
+		for (uint64_t c = 100; c < gap; c++) s.Add(c, Round(c, period));
+		CHECK(Same(s.Predict(gap), Round(gap, period)));
+		CHECK(Same(s.Predict(gap + 1), Round(gap + 1, period))); // the predicted one counts as seen
+	}
+	JitterSequence longer;
+	for (uint64_t c = 0; c < 128; c++) longer.Add(c, Round(c, 33));
+	CHECK(!longer.Predict(128));
+}
+
+PICTURE_TEST(TaaJitterAfterAGap) {
+	JitterSequence s;
+	for (uint64_t c = 0; c < 40; c++) {
+		if (c != 30) s.Add(c, Round(c, 8));
+	}
+	CHECK(!s.Predict(40)); // one of the last sixteen is not known
+	for (uint64_t c = 40; c < 47; c++) s.Add(c, Round(c, 8));
+	CHECK(Same(s.Predict(47), Round(47, 8)));
+	s.Add(48, {0.5f, 0.5f}); // the sequence changes
+	CHECK(!s.Predict(49) && !JitterSequence().Predict(3));
+}
+
+PICTURE_TEST(TaaJitterGuard) {
+	JitterGuard g;
+	CHECK(!g.Refuses({2.0f, -2.0f}) && !g.Lasting());
+	const auto why = g.Refuses({1914.0f, 0.5f});
+	CHECK(why == "the jitter read is 1914, 0.5 pixels, more than 2");
+	for (int i = 0; i < 118; i++) CHECK(g.Refuses({3.0f, 3.0f}) == why); // the first one's reason, so that the log says it once
+	CHECK(!g.Lasting() && g.Refuses({NAN, 0}) && g.Lasting());
+	CHECK(!g.Refuses({0, 0}) && !g.Lasting());
+	CHECK(g.Refuses({3.0f, 3.0f}) != why);
+}
+
+// ---- The output that is shown ----
+PICTURE_TEST(TaaOutputPick) {
+	for (const size_t history: {0u, 1u}) {
+		OutputPick p;
+		uint64_t   last[2] = {};
+		for (uint64_t run = 0; run < 9; run++) {
+			CHECK(!p.Decided() && p.Shown() == 0);
+			const uint64_t now[2] = {0x1000 + run % 2, 0x2000 + run % 2}; // both take turns between two images
+			p.Observe({now[0], now[1]}, last[history]);
+			last[0] = now[0], last[1] = now[1];
+		}
+		CHECK(p.Decided() && p.Shown() == 1 - history);
+	}
+	OutputPick unclear;
+	for (int run = 0; run < 40; run++) unclear.Observe({1, 2}, run % 5 == 0 ? 2 : 1);
+	CHECK(!unclear.Decided());
+	OutputPick unrelated;
+	for (int run = 0; run < 40; run++) unrelated.Observe({1, 2}, 3);
+	CHECK(!unrelated.Decided());
+}
+
+// ---- The depth of another pass ----
+namespace {
+struct Registers { // user data with an image from register `at` on
+	uint32_t r[16] {}, have = 0;
+	Registers(const Gpu::Texture& t, uint32_t at): have(0xffu << at) { std::memcpy(r + at, t.fields, 32); }
+};
+constexpr Size kSize {2560, 1440};
+Gpu::Texture   Depth(uint64_t base, Size size = kSize) { return Image(size.w, size.h, kR32f, base); }
+void           Samples(DepthDonor& d, const Gpu::Texture& t, uint32_t at = 0) {
+    const Registers r(t, at);
+    d.Dispatched(FakeShader(1), r.r, r.have);
+}
+} // namespace
+
+PICTURE_TEST(TaaDepthDonor) {
+	DepthDonor d;
+	Samples(d, Depth(0x100000)); // nothing has written that yet
+	d.Wrote(0x100000, kSize, 3);
+	CHECK(!d.For(kSize)); // no descriptor
+	Samples(d, Depth(0x100000), 5);
+	CHECK(d.For(kSize) && d.For(kSize)->Base40() == 0x100000 && !d.For({1920, 1080}));
+	d.Wrote(0x200000, kSize, 3);
+	CHECK(!d.For(kSize)); // the newest one, and that has none
+	Samples(d, Depth(0x200000), 8);
+	CHECK(d.For(kSize)->Base40() == 0x200000);
+	d.Wrote(0x100000, kSize, 3);
+	CHECK(d.For(kSize)->Base40() == 0x100000);
+	d.Wrote(0x300000, {1920, 1080}, 3); // another size does not count
+	CHECK(d.For(kSize)->Base40() == 0x100000);
+}
+
+PICTURE_TEST(TaaDepthDonorRefusesOtherViews) {
+	DepthDonor d;
+	d.Wrote(0x100000, kSize, 3);
+	Samples(d, Depth(0x100000, {2560, 1439}));
+	Samples(d, Image(kSize.w, kSize.h, kR8, 0x100000));
+	Gpu::Texture mip = Depth(0x100000);
+	mip.fields[3] |= 1u << 12u; // begins at its second level
+	Samples(d, mip);
+	Registers half(Depth(0x100000), 0);
+	half.have = 0x7f;
+	d.Dispatched(FakeShader(1), half.r, half.have);
+	CHECK(!d.For(kSize));
+}
+
+PICTURE_TEST(TaaDepthDonorForgetsTheOldest) {
+	DepthDonor d;
+	d.Wrote(0x100000, kSize, 3);
+	Samples(d, Depth(0x100000));
+	for (uint64_t i = 1; i < 16; i++) d.Wrote(0x100000 * (i + 1), {64, 64}, 3);
+	CHECK(d.For(kSize));
+	d.Wrote(0x100000 * 17, {64, 64}, 3); // the 17th
+	CHECK(!d.For(kSize));
+}
+
+// ---- A TAA that is a draw ----
+PICTURE_TEST(TaaRasterDrawAndReader) {
+	RasterTaa          r;
+	const Gpu::Texture result = Image(2560, 1440, kRgba16f, 0x100000), history = Image(2560, 1440, kRgba16f, 0x200000);
+	uint32_t           ud[32] = {7, 8};
+	CHECK(!r.AtReader(0x50, result) && !r.CanReplace(0x100000, kSize, history)); // no draw yet
+	r.Drawn(ud, 3, 0x100000);
+	const auto can = r.CanReplace(0x100000, kSize, history);
+	CHECK(can && can->reader == 0x50 && can->result.Base40() == 0x100000);
+	CHECK(!r.CanReplace(0x100000, {1920, 1080}, history) && !r.CanReplace(0x900000, kSize, history));
+	const auto draw = r.AtReader(0x51, result);
+	CHECK(draw && draw->ud[1] == 8 && draw->have == 3 && draw->history.Base40() == 0x200000);
+	CHECK(!r.AtReader(0x51, result) && !r.CanReplace(0x100000, kSize, history)); // once
+	r.Drawn(ud, 3, 0x100000);
+	CHECK(r.CanReplace(0x100000, kSize, {})->reader == 0x51);
+	CHECK(!r.AtReader(0x51, history)); // it reads another image: the draw is used up all the same
+	CHECK(!r.AtReader(0x51, result));
+	r.Drawn(ud, 3, 0x100000);
+	CHECK(!r.AtReader(0x51, Image(2560, 1440, 10, 0x100000))); // a format Kyty's programs do not take
+}
+
+// ---- The passes that keep the game's TAA ----
+PICTURE_TEST(TaaKeepRules) {
+	const uint64_t both = FakeShader(1, 0xaa), hdr = FakeShader(2, 0xbb), other = FakeShader(3, 0xcc);
+	CHECK(KeepTaa({.always = true}).NextFrame() && KeepTaa({.always = true}).Always() && !KeepTaa({.always = true}).Watching());
+	CHECK(!KeepTaa({.passes = {0xaa}}).Watching() && !KeepTaa({.by_pass = true}).Watching()); // not wanted; nothing listed
+	KeepTaa k({.by_pass = true, .passes = {0xaa}, .hdr_passes = {0xbb}});
+	CHECK(k.Watching() && !k.NextFrame() && !k.Always());
+	k.Saw(other, true, {.hdr = true});
+	k.Saw(hdr, true, {.hdr = false});
+	k.Saw(0, true, {});
+	CHECK(!k.NextFrame());
+	const auto keeps = [&k](uint64_t shader, bool dispatch, const KeepTaa::Now& now) { // (a loaded build host can stop the thread for 0.12 s)
+		for (int i = 0; i < 20; i++) {
+			k.Saw(shader, dispatch, now);
+			if (k.NextFrame()) return true;
+		}
+		return false;
+	};
+	CHECK(keeps(hdr, true, {.hdr = true}));
+	std::this_thread::sleep_for(std::chrono::milliseconds(130));
+	CHECK(!k.NextFrame());
+	CHECK(keeps(both, false, {}));
+}
+
+PICTURE_TEST(TaaKeepLogsEachPassOnce) {
+	LogLines log;
+	KeepTaa  k({.passes = {0xaa}, .log = true});
+	k.Saw(FakeShader(1, 0xaa), true, {.hdr = true, .hdr_from_pass = true, .taa_runs = 12});
+	k.Saw(FakeShader(2, 0xaa), true, {}); // the same code at another address
+	k.Saw(FakeShader(3, 0xcc), false, {});
+	k.Saw(FakeShader(3, 0xcc), false, {});
+	CHECK(!k.NextFrame() && log.Count() == 2);
+	CHECK(log.Has(0, "\"hash\":\"00000000000000aa\"") && log.Has(0, "\"kind\":\"dispatch\",\"hdr\":1,\"hdr_by\":\"final_pass\",\"listed\":\"both\",\"taa_frame\":12"));
+	CHECK(log.Has(1, "\"kind\":\"draw\",\"hdr\":0,\"hdr_by\":\"video_out\",\"listed\":\"no\""));
+	for (unsigned i = 0; i < 1100; i++) k.Saw(FakeShader(10 + i, 0x1000 + i), false, {});
+	CHECK(log.Count() == 1024 + 1 && log.Has(1024, "keep_taa_candidate_log_full"));
+}
+
+// ---- Classes of shaders ----
+PICTURE_TEST(ShaderClassesAskOnce) {
+	Gpu::ShaderClasses<int> classes(3), others(3);
+	int                     asked = 0;
+	const auto              of    = [&asked](uint64_t, uint64_t hash) { return asked++, static_cast<int>(hash); };
+	const uint64_t          a = FakeShader(1, 11), b = FakeShader(2, 22);
+	CHECK(classes.Of(a, of) == 11 && classes.Of(a, of) == 11 && classes.Of(b, of) == 22 && asked == 2);
+	CHECK(others.Of(a, [](uint64_t, uint64_t) { return 5; }) == 5 && classes.Of(a, of) == 11 && asked == 2); // no mix-up between two objects
+
+	const uint64_t unread = UnreadableShader(3), never = FakeShader(4, 0);
+	CHECK(!classes.Of(unread, of) && asked == 2);
+	FakeShader(3, 33); // now it can be read
+	CHECK(classes.Of(unread, of) == 33 && classes.Of(never, of) == 0 && classes.Of(never, of) == 0 && asked == 4);
+	CHECK(classes.Of(a, of) == 11 && asked == 5); // the fourth address started the memory anew: every thread asks again
+}

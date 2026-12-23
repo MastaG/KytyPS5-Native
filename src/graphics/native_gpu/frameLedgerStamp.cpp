@@ -64,6 +64,13 @@ void StampMadeOf(const uint32_t* texture, uint32_t w, uint32_t h) {
 		        static_cast<unsigned>(t.Format()), texture[0], texture[1], texture[2], texture[3], texture[4], texture[5], texture[6], texture[7]);
 	}
 }
+void StampOutputWritten(const uint32_t (&output)[8]) {
+	if (!LedgerRecords()) return;
+	Texture t;
+	std::memcpy(t.fields, output, sizeof(t.fields));
+	LedgerRecord(LedgerCall::Write)->Write(t.Base40(), t.Base40() + 1);
+	StampMade(output);
+}
 void StampForget() { Now().waits = false; }
 bool StampWaits() { return Now().waits; }
 

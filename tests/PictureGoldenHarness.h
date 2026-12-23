@@ -161,7 +161,7 @@ constexpr uint64_t kControlVa = 0x600000000000ull; // the upscaler's own GPU mem
 constexpr uint64_t kStagingVa = 0x610000000000ull;
 constexpr uint64_t kGuidesVa  = 0x620000000000ull;
 constexpr uint64_t kUiCopyVa  = 0x630000000000ull;
-constexpr uint64_t kHelperVa  = 0x640000000000ull;   // (as ConnectHlx maps the helper's images)
+constexpr uint64_t kHelperVa  = Picture::Upscale::SharedImages::kBase;
 constexpr uint32_t kUntouched = 0xc5c5c5c5u;         // what the control page holds before each step
 
 // ---- What a case sets of the machine ----
@@ -187,11 +187,6 @@ bool NativePatchedShaderHash(uint64_t address, uint64_t* hash) { // every shader
 	return true;
 }
 } // namespace Libs::Graphics::NativeGpu
-namespace Libs::Graphics::MakoFrameGen {
-bool Selected() { return false; }
-bool DynamicSelected() { return false; }
-bool LocalSelected() { return false; }
-} // namespace Libs::Graphics::MakoFrameGen
 namespace Libs::Graphics::PostFx {
 int  SharpenStep() { return -1; }
 void SetSharpenStep(int, bool) {}
@@ -249,13 +244,25 @@ inline const char* YesNo(bool v) { return v ? "yes" : "no"; }
 // is the place that follows; the golden files do not change.
 namespace Inside {
 
+using Picture::Adapters::Hud::HdrHud;
+using Picture::FrameGen::GuideSets;
+using Picture::FrameGen::RoleImages;
+using Picture::Gpu::LateBuffer;
+using Picture::Gpu::OwnedBuffer;
 using Picture::Gpu::ProgramId;
 using Picture::Memory::LentMemory;
 using Picture::Upscale::FitPolicy;
+namespace Upscale = Picture::Upscale;
 
-// Two private counters that the golden files show: an explicit instantiation may name them.
-int GameMemoryState(const LentMemory&);
-int Misfits(const FitPolicy&);
+// Private members: two counters that the golden files show, the buffers a case gives, and what this test does in the place of the session's
+// threads. An explicit instantiation may name them.
+int         GameMemoryState(const LentMemory&);
+int         Misfits(const FitPolicy&);
+LateBuffer& BufferOf(RoleImages&);
+LateBuffer& BufferOf(HdrHud&);
+void        MakeReady(LateBuffer&, uint64_t bytes);
+void        MakeRunning(Upscale::Session&);
+bool        TakeAndOpen(Upscale::FrameWorker&, uint64_t id, bool picture, void (*taken)(const Upscale::OwedFrame&));
 template <auto State>
 struct OpenLentMemory {
 	friend int GameMemoryState(const LentMemory& m) { return static_cast<int>((m.*State).load()); }
@@ -264,14 +271,52 @@ template <auto Misses>
 struct OpenFitPolicy {
 	friend int Misfits(const FitPolicy& f) { return (f.*Misses).load(); }
 };
+template <auto Buffer>
+struct OpenRoleImages {
+	friend LateBuffer& BufferOf(RoleImages& images) { return images.*Buffer; }
+};
+template <auto Buffer>
+struct OpenHdrHud {
+	friend LateBuffer& BufferOf(HdrHud& hud) { return hud.*Buffer; }
+};
+template <auto Buffer, auto Phase>
+struct OpenLateBuffer {
+	friend void MakeReady(LateBuffer& late, uint64_t bytes) {
+		if (!(late.*Buffer).Create(bytes, false)) Die("no address space");
+		(late.*Phase).store(LateBuffer::Phase::Ready);
+	}
+};
+template struct OpenRoleImages<&RoleImages::buffer_>;
+template struct OpenHdrHud<&HdrHud::buffer_>;
+template struct OpenLateBuffer<&LateBuffer::buffer_, &LateBuffer::phase_>;
+template <auto Of, auto Phase>
+struct OpenSession {
+	friend void MakeRunning(Upscale::Session& s) {
+		(s.*Of).phase  = Upscale::Phase::Running;
+		(s.*Of).failed = Upscale::FailedAt::None;
+		(s.*Phase).store(Upscale::Phase::Running);
+	}
+};
+template <auto Take, auto Open>
+struct OpenFrameWorker {
+	friend bool TakeAndOpen(Upscale::FrameWorker& w, uint64_t id, bool picture, void (*taken)(const Upscale::OwedFrame&)) {
+		auto owed = (w.*Take)(id);
+		if (owed.frame == nullptr) return false;
+		taken(*owed.frame);
+		if (owed.frame->gated) (w.*Open)(owed, picture);
+		return true;
+	}
+};
 template struct OpenLentMemory<&LentMemory::state_>;
+template struct OpenSession<&Upscale::Session::machine_, &Upscale::Session::phase_>;
+template struct OpenFrameWorker<&Upscale::FrameWorker::Take, &Upscale::FrameWorker::Open>;
 template struct OpenFitPolicy<&FitPolicy::misses_>;
 
 using NU::kResCount;
 constexpr size_t   kControlBytes = Picture::Gpu::kControlBytes;
 constexpr uint64_t kCodeOfPlainScale = Picture::Gpu::Get(ProgramId::Scale4A0).at, kCodeOfExposedCopy = Picture::Gpu::Get(ProgramId::Copy4Scale).at,
                    kCodeOfGlintCopy = Picture::Gpu::Get(ProgramId::Despeckle4gs).at, kCodeOfGuides = Picture::Gpu::Get(ProgramId::FgGuides).at;
-constexpr uint64_t kPssrSceneHash = NU::kPssrSceneCsHash;
+constexpr uint64_t kPssrSceneHash = NU::kPssrScenePass.shader_hash;
 
 inline const NU::Profiles::TitleProfile& Profile() { return NU::Prof(); }
 inline bool                              Verified() { return NU::RuntimeVerified(); }
@@ -282,24 +327,35 @@ inline uint64_t                          GateOffset(uint64_t gate) {
 	return gate - gates;
 }
 
-// The control page is opened as in play, on ordinary memory. Every other buffer is refused, as without a GPU.
+// The control page is opened as in play, on ordinary memory. Every other buffer is refused, as without a GPU, until the case gives it: then it
+// is address space (g_give_at) that nothing is written to.
+inline uint64_t g_give_at = 0;
+inline void     Give(LateBuffer& late, uint64_t bytes, uint64_t at) {
+	g_give_at = at;
+	MakeReady(late, bytes);
+	g_give_at = 0;
+}
 inline void OpenControlPage() {
 	Picture::Gpu::SetKfdOps({.create = [](uint64_t bytes, bool uncached, uint32_t*, int* fd, uint64_t* va, uint64_t*) {
-		if (!uncached || bytes != kControlBytes) return false;
-		*fd = ::memfd_create("control", 0);
-		*va = kControlVa;
+		const bool control = uncached && bytes == kControlBytes;
+		if (!control && g_give_at == 0) return false;
+		*fd = ::memfd_create("buffer", 0);
+		*va = control ? kControlVa : g_give_at;
 		return *fd >= 0 && ::ftruncate(*fd, static_cast<off_t>(bytes)) == 0;
 	}});
 	if (!NU::EnsureControl() || NU::CtlVa() != kControlVa) Die("no control page");
 }
 inline uint8_t* ControlPage() { return NU::CtlCpu(); }
 
-inline int  HelperState() { return NU::g_run.state.load(); } // 0 none, 1 starting, 2 running, -1 failed
-inline bool StopAsked() { return NU::g_hlx_retire.load(); }
-inline int  GuidesState() { return NU::g_fg.state.load(); }
-inline int  UiCopyState() { return NU::g_hdr_ui.state.load(); }
+inline int HelperState() { // 0 none, 1 starting, 2 running, -1 its start has failed
+	const auto m = NU::g_session.Now();
+	return m.phase == Upscale::Phase::Starting ? 1 : Upscale::IsUp(m) ? 2 : m.failed == Upscale::FailedAt::Start ? -1 : 0;
+}
+inline bool StopAsked() { return Upscale::StopAhead(NU::g_session.Now()); }
+inline int  GuidesState() { return static_cast<int>(NU::g_fg.State()); } // (0 none, 1 being made, 2 there, 3 failed)
+inline int  UiCopyState() { return static_cast<int>(NU::g_hdr_hud.CopyState()); }
 inline int  GameMemory() { return GameMemoryState(NU::g_pool); } // the game's own FSR 3: 0 there, 1 going, 2 out, 3 coming back
-inline double LastRelease() { return NU::g_hlx_last_release.load(); }
+inline double LastRelease() { return NU::g_session.LastUse(); }
 
 // What a start leaves when it has succeeded, after the start itself ran up to the images it cannot get here.
 inline void HelperIsUp() {
@@ -307,31 +363,21 @@ inline void HelperIsUp() {
 	for (unsigned k = 0; images && k < std::size(NU::kHlxOrder); k++) {
 		const auto&    r  = NU::g_layout.region[NU::kHlxOrder[k]];
 		auto&          t  = NU::g_layout.hlx[NU::kHlxOrder[k]];
-		const uint64_t va = kHelperVa + k * 0x10000000ull;
+		const uint64_t va = kHelperVa + k * Picture::Gpu::kImportRoom;
 		t                 = {};
 		t.fields[0]       = static_cast<uint32_t>(va >> 8u);
 		t.fields[1]       = static_cast<uint32_t>(va >> 40u) | (r.format << 20u) | (((r.w - 1u) & 3u) << 30u);
 		t.fields[2]       = ((r.w - 1u) >> 2u) | ((r.h - 1u) << 14u);
 		t.fields[3]       = 0xfacu | (27u << 20u) | (9u << 28u);
 	}
-	if (images) {
-		NU::g_hlx = ::open("/dev/null", O_RDWR | O_CLOEXEC);
-	} else {
-		NU::g_staging.va = kStagingVa;
-	}
-	NU::g_server_state.store(2);
-	NU::g_run.ok = true;
-	NU::g_run.state.store(2);
+	if (!images) NU::g_staging.va = kStagingVa;
+	MakeRunning(NU::g_session);
 }
 inline void GuidesAreUp() {
-	NU::g_fg.buf.va   = kGuidesVa;
-	NU::g_fg.buf.size = NU::g_fg.hl_base + NU::g_fg.hl_bytes * NU::g_fg.hl_id.size();
-	NU::g_fg.state.store(2);
+	Give(BufferOf(NU::g_fg), NU::g_fg.Layout().total, kGuidesVa);
 }
 inline void UiCopyIsUp(uint64_t bytes) {
-	NU::g_hdr_ui.base  = kUiCopyVa;
-	NU::g_hdr_ui.bytes = bytes;
-	NU::g_hdr_ui.state.store(2);
+	Give(BufferOf(NU::g_hdr_hud), bytes + 0x10000u, kUiCopyVa); // (and room to begin at a multiple of 64 KiB)
 }
 inline void Regions() {
 	for (unsigned i = 0; i < kResCount; i++) {
@@ -341,11 +387,11 @@ inline void Regions() {
 			     static_cast<unsigned long long>(r.bytes), r.w, r.h, r.pitch, r.format, r.bpp);
 		}
 	}
-	if (NU::g_fg.buf.va != 0) {
+	if (NU::g_fg.Ready()) {
+		const auto& l = NU::g_fg.Layout();
 		Line("  guide buffer: 0x%llx bytes, planes %u of %ux%u, pitch %u, 0x%llx bytes each, pictures without UI at 0x%llx, 0x%llx bytes each",
-		     static_cast<unsigned long long>(NU::g_fg.buf.size), NU::g_fg.planes, NU::g_fg.cap_w, NU::g_fg.cap_h, NU::g_fg.pitch,
-		     static_cast<unsigned long long>(NU::g_fg.plane_bytes), static_cast<unsigned long long>(NU::g_fg.hl_base),
-		     static_cast<unsigned long long>(NU::g_fg.hl_bytes));
+		     static_cast<unsigned long long>(NU::g_fg.Buffer().Size()), l.planes, l.plane.w, l.plane.h, l.pitch,
+		     static_cast<unsigned long long>(l.plane_bytes), static_cast<unsigned long long>(l.hud_base), static_cast<unsigned long long>(l.hud_bytes));
 	}
 }
 
@@ -369,29 +415,50 @@ inline void HelperMotionLines(uint32_t h) { NU::g_layout.region[NU::kMotion].h =
 // The worker's end of a frame the helper has answered (`ok`) or failed, a millisecond later.
 inline void FrameDone(uint64_t id, bool ok) {
 	Advance(1);
-	std::shared_ptr<NU::Snapshot> s;
-	{
-		std::lock_guard lock(NU::g_mutex);
-		const auto      it = NU::g_inflight.find(id);
-		if (it == NU::g_inflight.end()) Die("frame %llu is not in flight", static_cast<unsigned long long>(id));
-		s = it->second;
-		NU::g_inflight.erase(it);
-	}
-	if (s->fg_set >= 0) NU::FgComplete(s->fg_set, true);
-	if (s->gated) NU::Release(*s, ok);
+	const bool owed = TakeAndOpen(NU::g_worker, id, ok, [](const Upscale::OwedFrame& f) {
+		if (const int set = NU::CapturedOf(f).fg_set; set >= 0) NU::FgComplete(set, true);
+	});
+	if (!owed) Die("frame %llu is not in flight", static_cast<unsigned long long>(id));
 }
 // The worker's look, between two frames, at whether a stop asked for can happen now.
-inline void WorkerLooksAtStop() { NU::MaybeRetireHlx(); }
+inline void WorkerLooksAtStop() { NU::BetweenFrames(); }
+inline void HistoryBegun() { NU::g_hlx_reset.store(false); } // (the worker has told the helper)
 inline void ExposureOfFrameIs(uint64_t id, float exposure) { // (the GPU wrote it: pack.s)
-	std::memcpy(ControlPage() + NU::kPssrExposureSamples + id % NU::kSlots * 16u, &exposure, 4);
+	const auto& set = Picture::Gpu::Get(Picture::Gpu::SetId::PssrExposure);
+	std::memcpy(ControlPage() + set.at + id % set.count * set.stride, &exposure, 4);
+}
+
+// What the frame worker was handed is what was captured of the frame, which is what a case writes down.
+inline void HandedOver(const Upscale::OwedFrame& f, const NU::Snapshot& s) {
+	const auto id     = static_cast<unsigned long long>(s.id);
+	const bool packet = s.stage == NU::kPssrStage;
+	if (f.id != s.id || f.gated != s.gated || f.compute_ring != s.compute_ring) Die("frame %llu: another gate than the captured frame's", id);
+	if (f.pipelining == packet || f.late_reader != packet) Die("frame %llu: a PSSR packet's frame has a late reader and no pipelining, no other has", id);
+	auto n = s.n;
+	if (s.gated) { // (the sizes the server gets: the output is at most the image that was laid out for it)
+		const auto& out = NU::g_layout.region[NU::kOutput];
+		n.render        = {s.dims[NU::kColor][0], s.dims[NU::kColor][1]};
+		n.output        = {std::min(s.dims[NU::kOutput][0], out.w), std::min(s.dims[NU::kOutput][1], out.h)};
+	}
+	const auto wanted = Upscale::Encode(s.id, n, Upscale::Network::Fsr4, 0), got = Upscale::Encode(s.id, f.numbers, Upscale::Network::Fsr4, 0);
+	if (std::memcmp(&wanted, &got, sizeof(got)) != 0 || f.numbers.output_scale != n.output_scale) Die("frame %llu: other numbers than the captured frame's", id);
+	const auto way = [] {
+		switch (NU::GetMode()) {
+			case NU::Mode::Hlx: return Upscale::Way::Upscale;
+			case NU::Mode::Roundtrip:
+			case NU::Mode::Passthrough: return Upscale::Way::Copy;
+			default: return Upscale::Way::None;
+		}
+	}();
+	if (NU::WayOfFrame() != way) Die("frame %llu: not what the mode wants behind its gate", id);
 }
 
 // The frame as the helper will be told of it.
 inline void Request(uint64_t id) {
-	std::lock_guard lock(NU::g_mutex);
-	const auto      it = NU::g_inflight.find(id);
-	if (it == NU::g_inflight.end()) return;
-	const NU::Snapshot& s = *it->second;
+	const auto owed = NU::g_worker.Find(id);
+	if (owed == nullptr) return;
+	const NU::Snapshot& s = NU::CapturedOf(*owed);
+	HandedOver(*owed, s);
 	const auto&         n = s.n;
 	auto                f = [](float v) { return static_cast<double>(v); };
 	const bool          own_fsr3 = !NU::Prof().taa && s.stage != NU::kPssrStage; // (it has no such number; nobody reads what stands there)
@@ -414,12 +481,13 @@ inline void Request(uint64_t id) {
 
 inline void GuideFrames() {
 	std::string sets;
-	for (int i = 0; i < NU::kFgSets; i++) sets += " " + std::to_string(NU::g_fg.set[i].load());
+	for (int i = 0; i < Picture::FrameGen::kSets; i++) sets += " " + std::to_string(static_cast<int>(NU::g_fg.sets.At(i).state));
 	Line("  guide sets (0 free, 1 queued, 2 complete):%s; newest frame with guides %llu, without UI %llu", sets.c_str(),
-	     static_cast<unsigned long long>(NU::g_fg_translated.load()), static_cast<unsigned long long>(NU::g_fg.hl_last.load()));
-	for (int i = 0; i < NU::kFgSets; i++) {
-		if (NU::g_fg.set[i].load() == 0) continue;
-		const auto& f = NU::g_fg.frame[i];
+	     static_cast<unsigned long long>(NU::g_fg.sets.Newest()), static_cast<unsigned long long>(NU::g_fg.pictures.Last()));
+	for (int i = 0; i < Picture::FrameGen::kSets; i++) {
+		const auto set = NU::g_fg.sets.At(i);
+		if (set.state == GuideSets::State::Free) continue;
+		const auto& f = set.frame;
 		Line("    set %d: frame %llu, depth at 0x%llx %ux%u, motion at 0x%llx, 1/%u of %ux%u, output %ux%u, jitter %.6g %.6g, motion scale %.6g %.6g, "
 		     "near %.6g, far %.6g, fov %.6g, %.6g ms, new history %d",
 		     i, static_cast<unsigned long long>(f.seq), static_cast<unsigned long long>(f.depth.offset), f.depth.width, f.depth.height,
@@ -436,33 +504,35 @@ inline void State() {
 	{
 		std::lock_guard lock(NU::g_mutex);
 		for (const auto& s: NU::g_pending) add(waiting, s->id);
-		for (const auto& [id, s]: NU::g_inflight) add(flying, id);
-		for (uint64_t v: NU::g_pssr_readers) if (v != 0) add(readers, v);
-		for (uint64_t v: NU::g_pssr_spatial) if (v != 0) add(plain, v);
+		for (uint64_t id = 1; id < 1000; id++) if (NU::g_worker.Find(id) != nullptr) add(flying, id); // (a case has some hundred frames)
+		for (uint64_t v: NU::g_pssr_outputs.ScaledIds()) if (v != 0) add(plain, v);
 		for (uint32_t v: NU::g_gates) if (v != 0) add(gates, v);
+		for (uint64_t slot = 0; slot < NU::kSlots; slot++) { // (in the order of the slots)
+			for (uint64_t id = slot; id < 1000; id += NU::kSlots) if (id != 0 && NU::g_worker.Reads(id)) add(readers, id);
+		}
 	}
 	Line("  helper %d, stop asked %d, game's FSR 3 memory %d, new history next %d, level %d, output %ux%u", HelperState(), StopAsked() ? 1 : 0, GameMemory(),
 	     NU::g_hlx_reset.load() ? 1 : 0, NU::g_level.load(), NU::g_last_output.load() >> 16u, NU::g_last_output.load() & 0xffffu);
 	Line("  frames waiting:%s; in flight:%s; gates open for:%s", waiting.c_str(), flying.c_str(), gates.c_str());
 	if (NU::Prof().taa_composite_hash != 0 && !NU::PssrSession()) {
 		Line("  composite: last pass %d, frame without its TAA %llu, early depth and motion of %llu, early mask of %llu, game's TAA kept %d, refused size %ux%u",
-		     NU::g_composite_seen.load(), static_cast<unsigned long long>(NU::g_composite_armed), static_cast<unsigned long long>(NU::g_early_guides),
-		     static_cast<unsigned long long>(NU::g_early_mask), NU::g_composite_kept_taa.load() ? 1 : 0, NU::g_composite_refused.load() >> 16u,
-		     NU::g_composite_refused.load() & 0xffffu);
+		     NU::g_composite_seen.load(), static_cast<unsigned long long>(NU::g_handover.ArmedId()), static_cast<unsigned long long>(NU::g_handover.GuidesOf()),
+		     static_cast<unsigned long long>(NU::g_handover.MaskOf()), NU::g_handover.TaaKept() ? 1 : 0, NU::g_render_size.RefusedSize().w,
+		     NU::g_render_size.RefusedSize().h);
 	}
-	if (NU::PssrMode() != NU::PssrBridge::Mode::Off) {
-		const char* why = NU::g_pssr_spatial_reason.load();
+	if (NU::PssrMode() != Picture::Adapters::Pssr::Mode::Off) {
+		const auto now = NU::g_pssr.Now();
 		Line("  PSSR: upscaled %llu, plain %llu, unwritten %llu; plain since %lld ms, last reason %s; unwritten for %lld ms; output still read by:%s, plain by:%s",
-		     static_cast<unsigned long long>(NU::g_pssr.hlx), static_cast<unsigned long long>(NU::g_pssr.linear),
-		     static_cast<unsigned long long>(NU::g_pssr.refused), static_cast<long long>(NU::g_pssr_spatial_since_ms.load()), why != nullptr ? why : "-",
-		     static_cast<long long>(NU::g_pssr_unwritten_ms.load()), readers.c_str(), plain.c_str());
+		     static_cast<unsigned long long>(NU::g_pssr.Upscaled().load()), static_cast<unsigned long long>(NU::g_pssr.Plain()),
+		     static_cast<unsigned long long>(NU::g_pssr.Unwritten()), static_cast<long long>(now.plain_since_ms),
+		     now.plain_reason != nullptr ? now.plain_reason : "-", static_cast<long long>(now.unwritten_ms), readers.c_str(), plain.c_str());
 	}
 	if (NU::g_fit.On()) {
 		const auto need = NU::g_fit.Need();
 		Line("  fitted sizes: inputs wanted 0x%x, output wanted 0x%x, misfits %d, grown %d", need.inputs.w << 16u | need.inputs.h,
 		     need.output.w << 16u | need.output.h, Misfits(NU::g_fit), NU::g_fit.Grows());
 	}
-	if (GuidesState() == 2) GuideFrames();
+	if (NU::g_fg.Ready()) GuideFrames();
 }
 
 } // namespace Inside

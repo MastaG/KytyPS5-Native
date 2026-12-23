@@ -6,6 +6,7 @@
 // StampDrop; VideoOut has the squares of the display buffer's copy read (Presenter::ReadSquares) and hands them on, StampRead.
 #pragma once
 #include "graphics/native_gpu/frameLedgerHooks.h"
+#include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/ledger/stamp.h"
 
@@ -33,6 +34,12 @@ bool StampWords(std::vector<uint32_t>& ib);
 inline void StampMade(const uint32_t* texture, uint32_t w = 0, uint32_t h = 0) {
 	if (LedgerStamps()) StampMadeOf(texture, w, h);
 }
+inline void StampMade(const Adapters::CapturedFrame& frame) { // into its output
+	const auto& output = frame.res[Adapters::kOutput];
+	if (output.present) StampMade(output.t.fields, frame.n.output.w, frame.n.output.h);
+}
+// Something writes the output image of a PSSR packet (Pssr::PacketRoute): it may be a display buffer itself, and it is a picture for a stamp.
+void StampOutputWritten(const uint32_t (&output)[8]);
 inline void StampDrop() {
 	if (LedgerStamps()) StampForget();
 }

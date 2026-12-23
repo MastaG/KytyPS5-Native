@@ -4,6 +4,7 @@
 // ends when Kyty closes that. One process serves one network, because memory is not given back inside it: another network, another process.
 #pragma once
 #include "common/childLauncher.h"
+#include "graphics/picture/base/ownedFd.h"
 #include "graphics/picture/upscale/sessionState.h"
 
 #include <cstdint>
@@ -42,6 +43,22 @@ std::string StartHelper(const HelperPaths& paths, Network network, const std::ve
 // Whether the kernel ended the helper for lack of memory, with a log line then. `wait_status`: what ChildLauncher::Exited said. A SIGKILL is
 // taken for that: the helper is what the kernel ends first (PrepareHelper), and the status of one Kyty has killed itself is never seen.
 bool EndedForMemory(int wait_status);
+
+struct HelperEnd {
+	bool              known  = false; // there was one, it has ended by itself, and `status` is waitpid's
+	int               status = 0;
+	[[nodiscard]] int ExitCode() const; // -1: not known, or by a signal
+	[[nodiscard]] int Signal() const;   // 0: none
+};
+// Connects to the socket of a helper that is still coming up: again and again, for `limit_sec` at most, or until `child` (null: somebody else's)
+// has ended, because then nobody will answer. Empty: `err` is the last try's errno, `end` the helper's when that was it.
+OwnedFd ConnectToHelper(const std::string& socket, Common::ChildLauncher::Child* child, double limit_sec, int* err, HelperEnd* end);
+// After its connection was closed, on which it ends: gives it `wait_ms`, then kills it. `child` is empty from then on.
+HelperEnd StopHelper(Common::ChildLauncher::Child* child, int wait_ms);
+// Waits until no process with the helper's name is left, or MonoSec() is `until`: what the launcher has started can have started the helper proper.
+void AwaitHelpersGone(double until);
+// What a process calls itself, for the log. Empty: there is none.
+std::string ProcessName(int pid);
 
 // Which shader set HLX FSR 4 took, when its skip list made it leave out one it tries first (hlxSkipNote.h): PPSA38500 needed 10.4 instead of
 // 5.0 ms a frame that way, and nothing else says so. From the log the DLL writes as it is loaded. One object for the process; any thread, but

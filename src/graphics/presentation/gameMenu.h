@@ -47,7 +47,7 @@ struct RunningTitleInfo {
 // are still to be released by the backend).
 [[nodiscard]] bool     GameMenuWantsFrame() noexcept;
 // Present thread, every overlay frame (also when nothing draws): the menu file's move to the image pipeline's keys
-// once at start (ImagePipeline::MigrateMenu); the plan file for the Decky plugin (every 5 s when it changed).
+// once at start (Picture::Control::MigrateMenu); the plan file for the Decky plugin (every 5 s when it changed).
 void                   GameMenuTick() noexcept;
 // On unless KYTY_FALLBACK_TICK=0: GameMenuTick also from a present with no overlay and from a direct flip, four
 // times a second at most, so a fallback's notice, the upscaler row's fallback (NativeUpscaler::FallbackTick) and the

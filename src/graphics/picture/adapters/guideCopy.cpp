@@ -1,0 +1,189 @@
+#include "graphics/picture/adapters/guideCopy.h"
+
+#include "graphics/picture/adapters/calibration/luminance.h"
+
+#if defined(__linux__)
+#include <algorithm>
+
+namespace Picture::Adapters {
+namespace {
+using Gpu::ProgramId;
+using Gpu::SetId;
+
+constexpr uint32_t kR32f = 22, kRg16f = 29, kRgba16f = 71; // image formats, by the T#'s number
+constexpr uint32_t kOutputLines    = 720;                  // the output's luminance is reduced to at most this many, at any render size
+constexpr uint32_t kUpscaleInverted = 0x8, kUpscaleInfinite = 0x10; // FSR's upscaling flags of the depth
+
+uint32_t FormatOf(const Resource& r) {
+	return static_cast<uint32_t>(r.t.Format());
+}
+Size SizeOf(const CapturedFrame& frame, Res which) {
+	return {frame.dims[which][0], frame.dims[which][1]};
+}
+
+// The programs load any plain image, but only the formats seen in the verified titles are known to hold what they are taken for. A calibration
+// measures that itself.
+bool Readable(const CapturedFrame& frame, const TitleProfile& title) {
+	const Resource &depth = frame.res[kDepth], &motion = frame.res[kMotion];
+	if (!depth.present || !motion.present || !Gpu::Plain2D(depth.t) || !Gpu::Plain2D(motion.t)) return false;
+	if (title.taa_calibrate) return true;
+	return FormatOf(depth) == kR32f && (FormatOf(motion) == kRg16f || (title.taa_raster && FormatOf(motion) == kRgba16f));
+}
+
+// A plane of the guide buffer as the programs write it.
+std::array<uint32_t, 4> PlaneWords(const FrameGen::RoleImages& images, uint64_t offset, uint32_t format) {
+	const auto& layout = images.Layout();
+	return Gpu::BufferWords(images.Buffer().Va() + offset, {.w = layout.plane.w, .h = layout.plane.h, .bpp = 4, .pitch = layout.pitch, .format = format});
+}
+void Write(volatile uint32_t* to, const std::array<uint32_t, 4>& words) {
+	for (const uint32_t word: words) *to++ = word;
+}
+} // namespace
+
+uint32_t DepthFlags(const TitleProfile& title, std::optional<uint32_t> calibrated, std::optional<bool> packet_inverted) {
+	if (packet_inverted) return *packet_inverted ? kDepthInverted : 0; // (a packet names both planes: a finite range)
+	if (title.taa && title.taa_depth_linear) return kDepthInverted | kDepthInfinite; // what fg_guides.s turns it into
+	const uint32_t flags = calibrated.value_or(title.taa ? title.taa_hlx_flags : 0);
+	if (!calibrated && flags == 0) return kDepthInverted;
+	return ((flags & kUpscaleInverted) != 0 ? kDepthInverted : 0) | ((flags & kUpscaleInfinite) != 0 ? kDepthInfinite : 0);
+}
+
+FrameGen::GuideFrame NumbersOf(const CapturedFrame& frame, const TitleProfile& title, const FrameGen::GuideLayout& layout, int set, uint32_t factor) {
+	const Size  full = SizeOf(frame, kDepth), reduced = FrameGen::Reduced(full, factor);
+	const float x = static_cast<float>(full.w), y = static_cast<float>(full.h), to_x = static_cast<float>(reduced.w), to_y = static_cast<float>(reduced.h);
+
+	FrameGen::GuideFrame f;
+	f.seq        = frame.id;
+	f.set        = set;
+	f.depth      = {layout.PlaneAt(set, 0), reduced.w, reduced.h, layout.pitch};
+	f.motion     = {layout.PlaneAt(set, 1), reduced.w, reduced.h, layout.pitch};
+	f.capacity_w = layout.plane.w;
+	f.capacity_h = layout.plane.h;
+	f.render_w   = full.w;
+	f.render_h   = full.h;
+	f.factor     = factor;
+	f.output_w   = frame.n.output.w;
+	f.output_h   = frame.n.output.h;
+
+	f.jitter[0]   = frame.n.jitter[0] * to_x / x;
+	f.jitter[1]   = frame.n.jitter[1] * to_y / y;
+	f.mv_scale[0] = frame.n.motion_scale[0] * to_x / x;
+	f.mv_scale[1] = frame.n.motion_scale[1] * to_y / y;
+	if (title.taa_display_mirror_x && frame.stage != kLastPassStage) { // the planes are mirrored too (Emit)
+		f.mv_scale[0] = -f.mv_scale[0];
+		f.jitter[0]   = -f.jitter[0];
+	}
+	f.frame_ms   = frame.n.frame_ms;
+	f.reset      = frame.n.reset != 0;
+	f.near_plane = frame.n.near_plane;
+	f.far_plane  = frame.n.far_plane;
+	f.fov_y      = frame.n.fov_y;
+	if (frame.stage == kPssrStage) { // the packet's own range, and the field of view of the scene's projection when it was found
+		if (frame.pssr_range[0] > 0.0f && frame.pssr_range[1] > frame.pssr_range[0]) {
+			f.near_plane = frame.pssr_range[0];
+			f.far_plane  = frame.pssr_range[1];
+		}
+		if (frame.pssr_fov > 0.0f) f.fov_y = frame.pssr_fov;
+	}
+	return f;
+}
+
+void GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, unsigned& next_table, bool compute_ring, Gpu::Words& out) {
+	if (!Readable(frame, needs.title)) {
+		LogUnreadable(frame);
+		return;
+	}
+	const auto&    layout  = images_.Layout();
+	const Size     full    = SizeOf(frame, kDepth);
+	const uint32_t factor  = FrameGen::GuideFactor(full, needs.lines, layout.plane);
+	const Size     reduced = FrameGen::Reduced(full, factor);
+	if (reduced.w > layout.plane.w || reduced.h > layout.plane.h || SizeOf(frame, kMotion) != full || next_table + 2 > Gpu::kTablesPerSlot) {
+		LogSizes(frame);
+		return;
+	}
+	const int set = images_.sets.Reserve(frame.id);
+	if (set < 0) return;
+
+	const uint32_t entry = slot * Gpu::kTablesPerSlot + next_table;
+	next_table += 2;
+	volatile uint32_t* const table = page_.Table(SetId::Slot, entry);
+	Gpu::WriteImages(table, {&frame.res[kDepth].t, &frame.res[kMotion].t});
+	Write(table + 16, PlaneWords(images_, layout.PlaneAt(set, 0), kR32f));
+	Write(table + 20, PlaneWords(images_, layout.PlaneAt(set, 1), kRg16f));
+	// Mirrored where the game's last pass mirrors the picture: frame generation works on what the display shows.
+	const bool mirrored = needs.title.taa_display_mirror_x && frame.stage != kLastPassStage && frame.stage != kPssrStage;
+	table[24]           = full.w - 1u;
+	table[25]           = mirrored ? 1u : 0u;
+	table[26]           = needs.depth_inverted ? 1u : 0u;
+	table[27]           = needs.title.taa_depth_linear ? 1u : 0u;
+	Gpu::Dispatch(out, page_, {.program = ProgramId::FgGuides, .table_va = page_.TableVa(SetId::Slot, entry), .w = reduced.w, .h = reduced.h,
+	                           .s4 = layout.pitch, .s5 = factor, .compute_ring = compute_ring});
+
+	const FrameGen::LuminancePlanes luminance = needs.luminance ? EmitLuminance(frame, set, factor, compute_ring, out) : FrameGen::LuminancePlanes {};
+	images_.sets.Record(NumbersOf(frame, needs.title, layout, set, factor), luminance);
+	frame.fg_set = set;
+}
+
+// The colour input's luminance at the size of the guides, the output's at its own reduction: a TAA that upscales has a larger output.
+FrameGen::LuminancePlanes GuideCopy::EmitLuminance(const CapturedFrame& frame, int set, uint32_t factor, bool compute_ring, Gpu::Words& out) {
+	const auto&     layout = images_.Layout();
+	const Resource &input = frame.res[kColor], &output = frame.res[kOutput];
+	if (layout.planes < 4 || !input.present || !output.present || !Gpu::Plain2D(input.t) || !Gpu::Plain2D(output.t)) return {};
+	const Size     full          = SizeOf(frame, kDepth), output_full = SizeOf(frame, kOutput);
+	const uint32_t output_factor = std::max(1u, (output_full.h + kOutputLines - 1u) / kOutputLines);
+	const Size     in = FrameGen::Reduced(full, factor), result = FrameGen::Reduced(output_full, output_factor);
+	if (SizeOf(frame, kColor) != full || result.w > layout.plane.w || result.h > layout.plane.h) return {};
+
+	const auto emit = [&](uint32_t which, const Gpu::Texture& from, uint64_t to, Size size, uint32_t by) {
+		const Gpu::LinearPlane plane {.w = layout.plane.w, .h = layout.plane.h, .bpp = 4, .pitch = layout.pitch, .format = kR32f};
+		Calibration::EmitLuminance(out, page_, static_cast<uint32_t>(set) * 2u + which, from, plane, images_.Buffer().Va() + to, size, by, compute_ring);
+	};
+	const FrameGen::LuminancePlanes planes {.in_off  = layout.PlaneAt(set, 2),
+	                                        .out_off = layout.PlaneAt(set, 3),
+	                                        .in_w    = in.w,
+	                                        .in_h    = in.h,
+	                                        .out_w   = result.w,
+	                                        .out_h   = result.h,
+	                                        .valid   = true};
+	emit(0, input.t, planes.in_off, in, factor);
+	emit(1, output.t, planes.out_off, result, output_factor);
+	return planes;
+}
+
+void GuideCopy::LogUnreadable(const CapturedFrame& frame) {
+	const Resource &d = frame.res[kDepth], &m = frame.res[kMotion];
+	if (unreadable_()) {
+		LogJson("{\"event\":\"framegen_guides\",\"skipped\":\"inputs\",\"depth_present\":%d,\"motion_present\":%d,\"depth_plain\":%d,"
+		        "\"motion_plain\":%d,\"depth_format\":%u,\"motion_format\":%u,\"depth_type\":%u,\"motion_type\":%u}",
+		        d.present ? 1 : 0, m.present ? 1 : 0, Gpu::Plain2D(d.t) ? 1 : 0, Gpu::Plain2D(m.t) ? 1 : 0, FormatOf(d), FormatOf(m),
+		        static_cast<unsigned>(d.t.Type()), static_cast<unsigned>(m.t.Type()));
+	}
+	if (!m.present || !motion_()) return;
+	// What the game has bound as its motion image instead, and whether the start of it holds anything.
+	constexpr uint32_t             kDwords = 65536;
+	const uint64_t                 base    = m.t.Base40();
+	const volatile uint32_t* const p       = reinterpret_cast<const volatile uint32_t*>(base);
+	uint32_t                       nonzero = 0, first = 0;
+	for (uint32_t i = 0; base != 0 && i < kDwords; i++) {
+		const uint32_t v = p[i];
+		if (v != 0 && nonzero++ == 0) first = v;
+	}
+	const auto& t = m.t.fields;
+	LogJson("{\"event\":\"motion_input\",\"invocation\":%llu,\"base\":\"0x%llx\",\"size\":[%u,%u],\"depth_size\":[%u,%u],"
+	        "\"format\":%u,\"tile\":%u,\"dims\":[%u,%u],\"nonzero_of_65536\":%u,\"first_nonzero\":\"0x%08x\","
+	        "\"fields\":[\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\",\"0x%08x\"]}",
+	        static_cast<unsigned long long>(frame.id), static_cast<unsigned long long>(base), m.t.Width5() + 1u, m.t.Height5() + 1u, d.t.Width5() + 1u,
+	        d.t.Height5() + 1u, FormatOf(m), (t[3] >> 20u) & 31u, frame.dims[kMotion][0], frame.dims[kMotion][1], nonzero, first, t[0], t[1], t[2], t[3],
+	        t[4], t[5], t[6], t[7]);
+}
+
+void GuideCopy::LogSizes(const CapturedFrame& frame) {
+	if (!sizes_()) return;
+	const Size depth = SizeOf(frame, kDepth), motion = SizeOf(frame, kMotion), color = SizeOf(frame, kColor), plane = images_.Layout().plane;
+	LogJson("{\"event\":\"framegen_guides\",\"skipped\":\"sizes\",\"depth\":[%u,%u],\"motion\":[%u,%u],\"color\":[%u,%u],"
+	        "\"capacity\":[%u,%u],\"depth_format\":%u,\"motion_format\":%u}",
+	        depth.w, depth.h, motion.w, motion.h, color.w, color.h, plane.w, plane.h, FormatOf(frame.res[kDepth]), FormatOf(frame.res[kMotion]));
+}
+
+} // namespace Picture::Adapters
+#endif

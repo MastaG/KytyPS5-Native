@@ -81,6 +81,9 @@ FrameLedgerShadow& LedgerShadow() {
 	static auto* const shadow = new FrameLedgerShadow; // (never freed: the detached threads that call it run until the process ends)
 	return *shadow;
 }
+void LedgerCallBegan(uint64_t packet) {
+	if (LedgerSees()) LedgerRecord(LedgerCall::Dispatch)->Call(LedgerRecords(), packet);
+}
 void LedgerTake(uint32_t ctx, uint64_t request) {
 	const LedgerTime time(LedgerThread::Mark);
 	LedgerShadow().Take(ctx, request, t_ledger_passed);
