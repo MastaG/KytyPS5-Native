@@ -315,6 +315,56 @@ PICTURE_TEST(ProfileFieldsWithoutEffect) {
 	CHECK(Read(r).taa->readers == (std::vector<uint64_t> {0xb1, 0xb2}));
 }
 
+// Numbers that would lead somewhere else than into the executable, and registers that a pass does not have.
+PICTURE_TEST(ProfileNumbersOutOfRange) {
+	const auto reads = [](Json r) { // with every place there is
+		const auto p = Read(r);
+		return p.usable && p.render_sizes.has_value() && p.fingerprint.size() == 2;
+	};
+	CHECK(reads(Fsr3()));
+	constexpr uint64_t kTooFar = 0x100000000, kFarthest = ~uint64_t {0};
+	for (const char* place: {"table_rva", "renderer_rva", "override_offset", "index_offset", "table_pointer_offset", "render_size_rva", "scale_pair_rva"}) {
+		for (const uint64_t far: {kTooFar, kFarthest}) {
+			auto r                             = Fsr3();
+			r["resolution_controller"][place] = far;
+			CHECK(!Read(r).render_sizes && (WithoutEffect(r).size() >= 1));
+		}
+		auto r                             = Fsr3();
+		r["resolution_controller"][place] = kTooFar - 1;
+		CHECK(reads(r));
+	}
+	for (const char* place: {"rva", "u64_module_rva"}) {
+		auto r                       = Fsr3();
+		r["fingerprint"][0][place] = kTooFar;
+		CHECK(Read(r).fingerprint.size() == 1);
+	}
+	auto high           = Fsr3();
+	high["module_base"] = kFarthest; // (then it is where every executable is)
+	CHECK(Read(high).base == 0x900000000);
+	high["module_base"]          = 0x900000000;
+	high["executor_return_rvas"] = {16, kTooFar};
+	CHECK(Read(high).fsr3->executor_returns == std::vector<uint64_t> {0x900000010});
+
+	auto  hud     = Studied();
+	auto& without = hud["taa"]["hudless"] = Parse(R"({"encoding": "replay_a2b10g10r10", "scene": [24], "ui": [24], "composite_shader_hash": "e1"})");
+	CHECK(Read(hud).framegen.without_hud); // the last register that has seven behind it
+	without["scene"] = Parse("[25]");
+	CHECK(!Read(hud).framegen.without_hud);
+}
+
+PICTURE_TEST(ProfileListsHaveAnEnd) {
+	auto r = Studied();
+	auto list = Json::array();
+	for (int i = 1; i <= 70; i++) list.push_back(std::to_string(i));
+	r["taa"]["consumer_shader_hash"]   = "b1";
+	r["taa"]["consumer_shader_hashes"] = list;
+	CHECK(Read(r).taa->readers.size() == 65 && (WithoutEffect(r) == Names {"taa.consumer_shader_hashes"}));
+	auto many  = Fsr3();
+	auto check = many["fingerprint"][1];
+	for (int i = 0; i < 70; i++) many["fingerprint"].push_back(check);
+	CHECK(Read(many).fingerprint.size() == 64 && (WithoutEffect(many) == Names {"fingerprint"}));
+}
+
 PICTURE_TEST(ProfileThatCannotBeUsed) {
 	const auto why = [](const char* text) {
 		const auto p = ParseProfile(text);
