@@ -21,7 +21,9 @@ check() { # <name> <shell condition>
 }
 envv() { sed -n "s/^$1=//p" "$T/emu-env" 2> /dev/null; } # <name>: its value at the emulator's start ("" when unset)
 
-# setup <title-defaults upscaler> <hdr 0|1> [env lines...]   (ID: the test title, TEST00001 unless set)
+# setup <title-defaults upscaler> <hdr 0|1> [env lines...]   (ID: the test title, TEST00001 unless set; LINES_OF_GAME: the
+# height it renders at by itself, as its profile says; empty: not known)
+LINES_OF_GAME=
 setup() {
 	T=$(mktemp -d /tmp/kyty-upscaler-test.XXXXXX)
 	C=$T/config/KytyPS5-Native
@@ -30,9 +32,10 @@ setup() {
 	printf '{"titleId": "%s", "contentVersion": "01.000.000"}\n' "$ID" > "$T/game/sce_sys/param.json"
 	printf 'EBOOT' > "$T/game/eboot.bin"
 	printf '{"upscaler": "%s", "upscale_preset": "performance", "upscale_output": "2560x1440"}\n' "$1" > "$T/bin/title-defaults/$ID.json"
+	local own=${LINES_OF_GAME:+"\"game_lines\": $LINES_OF_GAME, "}
 	cat > "$T/bin/title-profiles/$ID-01.000.000.json" << EOF
 {"schema": "kyty-upscaler-profile", "game": {"title_id": "$ID", "version": "01.000.000"},
- "runtime": {"taa": {"startup_render_presets": {"patch": "$ID-render-<preset>.json"},
+ "runtime": {"taa": {"startup_render_presets": {$own"patch": "$ID-render-<preset>.json"},
                      "upscale_composite": {"shader_hash": "0123456789abcdef"}}}}
 EOF
 	for p in dlaa ultra_quality quality balanced performance ultra_performance; do
@@ -288,7 +291,7 @@ rm -rf "$T"
 ID=TEST00001
 
 echo "== PPSA38500 test copy, FSR 3.1: the Render resolution line picks the preset (G39)"
-ID=PPSA38500
+ID=PPSA38500 LINES_OF_GAME=1440
 rr_case() { # <name> <expected preset> <env lines...>: title-defaults fsr3 (preset performance)
 	local name=$1 want=$2
 	shift 2
@@ -316,7 +319,7 @@ run
 check "player's preset flag" '[ "$(envv KYTY_RENDER_PRESET_PLAYER)" = 1 ]'
 check "logged" 'grep -q "render preset quality from the Render resolution choice game" "$T/out" "$T/share/KytyPS5-Native/logs/$ID.log" 2> /dev/null'
 rm -rf "$T"
-ID=TEST00001
+ID=TEST00001 LINES_OF_GAME=
 
 echo "== PPSA38500's PSSR route: title-defaults' output for the route (upscale_output_pssr); the player's line wins"
 ID=PPSA38500
