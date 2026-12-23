@@ -204,6 +204,18 @@ void Presenter::Frame::Configure(GraphicContext& graphics, vk::Extent2D extent, 
 	}
 }
 
+void Presenter::Frame::EnsureView(GraphicContext& graphics) {
+	if (view != nullptr) {
+		return;
+	}
+	vk::ImageViewCreateInfo create {};
+	create.image            = image.image;
+	create.viewType         = vk::ImageViewType::e2D;
+	create.format           = image.format;
+	create.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+	RequireVulkanSuccess(graphics.device.createImageView(&create, nullptr, &view), "create frame image view");
+}
+
 void Presenter::Frame::Transit(vk::CommandBuffer command, vk::ImageLayout layout,
                                vk::AccessFlags2 access) {
 	const auto     stage  = access == vk::AccessFlagBits2::eTransferRead ||

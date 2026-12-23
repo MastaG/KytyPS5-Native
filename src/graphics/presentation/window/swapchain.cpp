@@ -230,8 +230,9 @@ struct Presenter::Impl {
 		return a.main == nullptr || !a.main->busy || a.main->serial != a.main_serial;
 	}
 	void RenderAhead(Frame& frame);
-	// MAKO FG's paced 2x with KYTY_MAKO_FG_DRAW_AHEAD=1: the real frame's swapchain image, drawn right after the
-	// generated frame was presented (see TryMakoFrameGen).
+	// Frame generation at fixed 2x (Picture::Control::Mako::DrawAhead): the real frame's swapchain image, drawn right
+	// after the generated frame was presented. It uses the images of RenderAhead. Left out when none can be had without
+	// waiting, for an animating overlay, a direct flip, an HDR or size change: Present then draws it at its time.
 	void DrawRealAhead(Frame& real);
 	// A frame whose swapchain image is still to be drawn ahead.
 	struct Wanted {
@@ -258,7 +259,12 @@ struct Presenter::Impl {
 	// Direct flips completed as FLIP since the last Vulkan present.
 	std::atomic<uint32_t> direct_streak {0};
 	std::atomic_bool      hdr_ever {false};
-	FrameGenPresenter     framegen {{window.graphic_ctx, present_scheduler, frames, layers, [this] { Present(); }, [this](Frame& real) { DrawRealAhead(real); }}};
+	FrameGenPresenter     framegen {{.graphics   = window.graphic_ctx,
+	                                 .scheduler  = present_scheduler,
+	                                 .frames     = frames,
+	                                 .main       = layers[0],
+	                                 .present    = [this] { Present(); },
+	                                 .draw_ahead = [this](Frame& real) { DrawRealAhead(real); }}};
 	// Last, so it is destroyed first: its event thread stops before anything else goes.
 	std::unique_ptr<DirectPresenter> direct;
 };
@@ -2002,7 +2008,7 @@ bool Presenter::PresentLastFrame() {
 	// Overlay refreshes only present what is on screen. Flushing here would break dynamic frame
 	// generation's pair chain on nearly every vblank. The upstream window loop no longer exposes
 	// a guest-paused state, so there is no pause-specific flush in this path.
-	if (m_impl->framegen.PresentPendingReal()) {
+	if (m_impl->framegen.ShowPending()) {
 		return true;
 	}
 	if (m_impl->layers[0].frame == nullptr && m_impl->layers[1].frame == nullptr) {
@@ -2033,22 +2039,7 @@ void Presenter::Present(Frame& frame) {
 
 void Presenter::Present(std::span<const Layer> layers) {
 	Common::LockGuard lock(m_impl->present_mutex);
-	auto&             impl = *m_impl;
-	static uint64_t fg_present_inputs = 0;
-	if (FrameGen::Enabled() && (++fg_present_inputs <= 3 || fg_present_inputs % 600 == 0)) {
-		std::fprintf(stderr, "[frame generation] present layers=%zu first_bus=%d active=%d\n", layers.size(),
-		             layers.empty() ? -1 : layers[0].bus, FrameGen::Active() ? 1 : 0);
-	}
-	if (impl.framegen.fg != nullptr) {
-		impl.framegen.fg->Retire([&](uint64_t tick) { return impl.present_scheduler.IsFree(tick); });
-	}
-	// A real frame still waiting for its tick goes first (a flip came before it), then this one.
-	(void)impl.framegen.PresentPendingReal();
-	if (layers.size() == 1 && layers[0].bus == 0 && layers[0].frame != nullptr && impl.framegen.EnqueueDynamic(*layers[0].frame)) {
-		return; // shown by DynamicTick, on this vblank or a later one
-	}
-	impl.framegen.FlushDynamic();
-	if (layers.size() == 1 && layers[0].bus == 0 && layers[0].frame != nullptr && impl.framegen.TryFrameGen(*layers[0].frame)) {
+	if (m_impl->framegen.Flip(layers)) {
 		return;
 	}
 	for (const auto& layer: layers) {
@@ -2072,8 +2063,7 @@ void Presenter::ClearLayer(int bus) {
 	}
 	Common::LockGuard lock(m_impl->present_mutex);
 	if (bus == 0) {
-		m_impl->framegen.DropPendingReal();
-		m_impl->framegen.FlushDynamic();
+		m_impl->framegen.Leave(nullptr);
 	}
 	auto& layer = m_impl->layers[bus];
 	if (layer.frame != nullptr) {
@@ -2406,7 +2396,7 @@ void Presenter::Impl::RenderAhead(Frame& frame) {
 	// way through Present: which frame a vblank shows (a generated one, the real one a vblank later, Dynamic's ticks)
 	// is decided there, and images held ahead next to the ones frame generation acquires could exhaust the swapchain.
 	// The copy ahead (FlipQueue::PrepareAhead) still serves frame generation: it is the real frame it works from.
-	if (FrameGen::Enabled() || framegen.fg_real != nullptr || !framegen.fg_reals.empty()) {
+	if (FrameGen::Enabled() || framegen.HoldsReal()) {
 		return;
 	}
 	wanted.push_back({&frame, frame.serial});
@@ -2415,7 +2405,7 @@ void Presenter::Impl::RenderAhead(Frame& frame) {
 
 void Presenter::Impl::DrawWanted() {
 	while (!wanted.empty()) {
-		if (FrameGen::Enabled() || framegen.fg_real != nullptr || !framegen.fg_reals.empty()) {
+		if (FrameGen::Enabled() || framegen.HoldsReal()) {
 			wanted.clear(); // (bc250) frame generation came on meanwhile (see RenderAhead)
 			return;
 		}
@@ -2478,17 +2468,17 @@ void Presenter::Discard(Frame& frame) {
 
 bool Presenter::PresentPendingFrame() {
 	Common::LockGuard lock(m_impl->present_mutex);
-	return m_impl->framegen.PresentPendingReal();
+	return m_impl->framegen.ShowPending();
 }
 
 bool Presenter::FrameGenTick() {
 	Common::LockGuard lock(m_impl->present_mutex);
-	return m_impl->framegen.DynamicTick();
+	return m_impl->framegen.Vblank();
 }
 
 bool Presenter::FrameGenDynamic() {
 	Common::LockGuard lock(m_impl->present_mutex);
-	return m_impl->framegen.fg_was_dynamic;
+	return m_impl->framegen.Dynamic();
 }
 
 void Presenter::Impl::DrawRealAhead(Frame& real) {
@@ -2526,7 +2516,7 @@ void Presenter::Impl::DrawRealAhead(Frame& real) {
 
 double Presenter::PendingFrameIn(double min_frame) {
 	Common::LockGuard lock(m_impl->present_mutex);
-	return m_impl->framegen.PendingFrameIn(min_frame);
+	return m_impl->framegen.PendingIn(min_frame);
 }
 
 DirectPresenter* Presenter::Direct() const noexcept {
@@ -2567,12 +2557,7 @@ void Presenter::MaintainDirect() {
 
 void Presenter::SetMainLayer(Frame& frame) {
 	Common::LockGuard lock(m_impl->present_mutex);
-	if (m_impl->framegen.fg_real != &frame) {
-		m_impl->framegen.DropPendingReal();
-	} else {
-		m_impl->framegen.fg_real = nullptr;
-	}
-	m_impl->framegen.FlushDynamic();
+	m_impl->framegen.Leave(&frame);
 	auto& main = m_impl->layers[0];
 	if (main.frame != nullptr && main.frame != &frame) {
 		m_impl->frames.Release(main.frame);

@@ -3,7 +3,7 @@
 //   2. Schedule: one request {0.5} (or {} to prime the history) over the context's socket; the program waits for v on
 //      the GPU and signals v + 1 when the generated frame is in the shared output;
 //   3. a second submission waits for v + 1 and copies the output into a presenter frame, shown at the flip's vblank;
-//      the real frame follows at the next one (as FSR 3's 2x, swapchain.cpp TryFrameGen).
+//      the real frame follows at the next one (as FSR 3's 2x, presentation/window/frameGenFixed.cpp).
 // If the program ends or stops answering, the timeline is signalled from here so no presenter submission waits for it, and frame
 // generation stays off.
 #include "graphics/host_gpu/renderer/commandScheduler.h"
