@@ -1,0 +1,195 @@
+#include "graphics/picture/upscale/session.h"
+
+#if defined(__linux__)
+#include <cerrno>
+#include <ctime>
+#include <thread>
+
+#include "graphics/picture/memory/systemMemory.h"
+
+namespace Picture::Upscale {
+namespace {
+// Usual is 0.4 s from the helper's start until it takes the connection. It answers the layout once its device and the images are made; the
+// network itself is built at the first frame.
+constexpr double kConnectSec = 40.0;
+constexpr int    kLayoutMs   = 40000;
+// What a server gets to end by itself.
+constexpr double kEndSec = 5.0;
+// The work behind a frame's gate reads the output image, and nothing says when it has: after a second it long has.
+constexpr double kIdleSec = 1.0;
+
+const char* RunsName(uint32_t runs) {
+	return runs == Wire::kRunsVulkan ? "vulkan" : runs == Wire::kRunsD3d12 ? "d3d12" : "unknown";
+}
+double Ms(double from, double to) {
+	return (to - from) * 1e3;
+}
+} // namespace
+
+// ---- What it is doing ----
+
+Machine Session::Now() const {
+	std::lock_guard lock(mutex_);
+	return machine_;
+}
+
+Session::Runs Session::RunsOn() const {
+	std::lock_guard lock(mutex_);
+	return runs_;
+}
+
+// What the start's thread and the worker report is always about the present run: a stop waits for the end of the start, and for every frame owed.
+Act Session::Tell(Event event, Network network) {
+	Act act;
+	{
+		std::lock_guard lock(mutex_);
+		act = Step(machine_, event, machine_.generation, network);
+		phase_.store(machine_.phase, std::memory_order_release);
+	}
+	if (act == Act::Unexpected) LogJson("{\"event\":\"error\",\"what\":\"upscaler session\",\"unexpected\":%d}", static_cast<int>(event));
+	return act;
+}
+
+void Session::AskStop() {
+	(void)Tell(Event::StopAsked);
+	parts_.wake_worker();
+}
+
+void Session::NewAttempt() {
+	no_room_.store(false);
+	(void)Tell(Event::NewAttempt);
+}
+
+void Session::FrameOk() {
+	(void)Tell(Event::FrameOk);
+	served_.fetch_add(1);
+}
+
+void Session::FrameFailed() {
+	(void)Tell(Event::FrameFailed);
+	served_.store(0);
+}
+
+HelperLink* Session::Link() {
+	const Phase phase = phase_.load(std::memory_order_acquire);
+	return phase == Phase::Running || phase == Phase::Draining ? link_.get() : nullptr;
+}
+
+// ---- Start ----
+
+bool Session::Start(Network network, std::function<bool()> work) {
+	if (Tell(Event::StartAsked, network) != Act::Start) return false;
+	std::thread([this, work = std::move(work)] { (void)Tell(work() ? Event::StartDone : Event::StartFailed); }).detach();
+	return true;
+}
+
+struct Session::Attempt {
+	Network   network      = Network::None;
+	double    began        = 0;
+	int64_t   helper_start = 0; // time() just before; 0: not started here
+	HelperEnd end;              // when the helper has ended before it took the connection
+
+	void Failed(const char* why, int err) const {
+		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"%s\",\"errno\":%d,\"exited\":%d,\"exit_code\":%d,\"signal\":%d,\"ms\":%.0f}", why, err,
+		        end.known ? 1 : 0, end.ExitCode(), end.Signal(), Ms(began, MonoSec()));
+	}
+};
+
+std::optional<SharedImages::Textures> Session::Connect(const StartPlan& plan) {
+	Attempt a;
+	a.network   = Now().network;
+	a.began     = MonoSec();
+	auto images = TryConnect(plan, a);
+	if (!images) Abandon(a);
+	return images;
+}
+
+std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan, Attempt& a) {
+	OwnedFd socket = Reach(a);
+	if (!socket) return std::nullopt;
+	link_                 = std::make_unique<HelperLink>(std::move(socket), a.network);
+	const uint32_t   flags = plan.create_flags();
+	const Pipelining asks  = plan.pipelining && a.network != Network::Fsr31 ? pipelining_ : Pipelining {}; // (Kyty's own server knows none of it)
+
+	const double connected = MonoSec();
+	LayoutAnswer answer    = link_->Layout(plan.layout, flags, asks, kLayoutMs);
+	const double replied   = MonoSec();
+	if (answer.end == LayoutEnd::Send) {
+		a.Failed(Name(answer.end), answer.err);
+		return std::nullopt;
+	}
+	if (answer.end == LayoutEnd::Ok) {
+		std::lock_guard lock(mutex_);
+		runs_ = {answer.runs, answer.runs_why};
+	}
+	const auto images = answer.end == LayoutEnd::Ok ? parts_.images.Import(std::move(answer.images), plan.layout, asks.early_release) : std::nullopt;
+	if (!images) {
+		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"%s\",\"errno\":%d,\"status\":%d,\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"limit_ms\":%d}",
+		        answer.end == LayoutEnd::Ok ? "import" : Name(answer.end), answer.err, answer.status, Ms(a.began, connected), Ms(connected, replied), kLayoutMs);
+		return std::nullopt;
+	}
+	LogJson("{\"event\":\"hlx_connected\",\"process\":\"%s\",\"flags\":\"0x%x\",\"runs\":\"%s\",\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"import_ms\":%.0f}",
+	        ProcessName(child_.pid).c_str(), flags, RunsName(answer.runs), Ms(a.began, connected), Ms(connected, replied), Ms(replied, MonoSec()));
+	if (a.network == Network::Fsr4) parts_.tier.Started(a.helper_start, MonoSec()); // (the others have one shader set each)
+	NoteUse(); // (copies into the images can be on the GPU before the first frame is owed)
+	return images;
+}
+
+// A connection to a server of this network, started here unless somebody else's is to be used. Empty: the log says why not.
+OwnedFd Session::Reach(Attempt& a) {
+	if (a.network == Network::Fsr31) {
+		OwnedFd socket(parts_.fsr31_start());
+		if (!socket) a.Failed("fsr3_start", errno);
+		return socket;
+	}
+	const bool  ours = !parts_.paths.external_socket;
+	std::string at   = parts_.paths.external_socket.value_or("");
+	if (ours) {
+		a.helper_start = static_cast<int64_t>(std::time(nullptr));
+		at             = StartHelper(parts_.paths, a.network, Common::ChildLauncher::Environment(), &child_);
+		if (at.empty()) return {};
+	}
+	int     err    = 0;
+	OwnedFd socket = ConnectToHelper(at, ours ? &child_ : nullptr, kConnectSec, &err, &a.end);
+	if (a.end.known && EndedForMemory(a.end.status)) no_room_.store(true);
+	if (!socket) a.Failed(a.end.known ? "exited" : "connect_timeout", err);
+	return socket;
+}
+
+// Leaves nothing of a start that failed. No frame was let in: the GPU has not seen the images.
+void Session::Abandon(Attempt& a) {
+	link_.reset();
+	parts_.images.Discard();
+	if (a.network == Network::Fsr31) (void)parts_.fsr31_join(kEndSec);
+	(void)StopHelper(&child_, 0);
+}
+
+// ---- Stop ----
+
+void Session::StopWhenDrained(const std::function<bool()>& owes_nothing) {
+	parts_.images.Reap();
+	if (phase_.load(std::memory_order_acquire) != Phase::Draining) return;
+	if (!owes_nothing() || MonoSec() - LastUse() < kIdleSec) return;
+	(void)Tell(Event::Drained);
+	Stop();
+}
+
+void Session::Stop() {
+	const long before = Memory::AvailableMiB();
+	link_.reset(); // (the server ends on it)
+	parts_.images.Drop();
+	parts_.images_gone();
+	// Until it has gone, so that the next server never has to share the memory with it.
+	const double began = MonoSec();
+	(void)parts_.fsr31_join(kEndSec);
+	if (const HelperEnd end = StopHelper(&child_, static_cast<int>(kEndSec * 1e3)); end.known && EndedForMemory(end.status)) no_room_.store(true);
+	AwaitHelpersGone(began + kEndSec);
+	parts_.tier.Stopped();
+	(void)Tell(Event::StopDone);
+	LogJson("{\"event\":\"hlx_stopped\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before,
+	        Memory::AvailableMiB());
+}
+
+} // namespace Picture::Upscale
+
+#endif

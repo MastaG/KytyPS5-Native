@@ -130,7 +130,7 @@ PICTURE_TEST(HelperStarts) {
 	CHECK(g_log.back().starts_with("{\"event\":\"hlx_spawn\",\"status\":" + std::to_string(E2BIG) + ","));
 }
 
-PICTURE_TEST(HelperEnd) {
+PICTURE_TEST(HelperEndedForMemory) {
 	const Home home("end");
 	// waitpid's words: exit 0, exit 3, exit 137 (a shell that tells of a killed child), SIGTERM, SIGSEGV with a core, and the launcher's "not known"
 	for (const int status: {0, 3 << 8, 137 << 8, 15, 11 | 0x80, -1}) CHECK(!EndedForMemory(status));

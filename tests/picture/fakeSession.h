@@ -1,0 +1,128 @@
+// A session whose upscaler is a FakeServer. No program is started: it stands for the FSR 3.1 server in this process, or, with
+// HelperPaths::external_socket, for a helper somebody else has started.
+#pragma once
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/upscale/session.h"
+#include "picture/fakeKfd.h"
+#include "picture/fakeServer.h"
+
+#include <algorithm>
+#include <chrono>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include <sys/un.h>
+
+namespace PictureTests {
+using namespace Picture::Upscale;
+
+template <class Done>
+bool Soon(Done done) { // (what another thread does)
+	for (int i = 0; i < 5000 && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	return done();
+}
+
+// What happens round the session, in its order: "map 1", "images gone", "join", log lines by their event.
+struct Notes {
+	std::vector<std::string> all;
+	static Notes&            The() {
+        static Notes one;
+        return one;
+	}
+	static void        Add(std::string what) { The().all.push_back(std::move(what)); }
+	[[nodiscard]] long Count(const std::string& what) const { return std::count(all.begin(), all.end(), what); }
+	std::string        Take() { // all of them since the last time
+        std::string s;
+        for (const auto& n: std::exchange(all, {})) s += (s.empty() ? "" : ", ") + n;
+        return s;
+	}
+};
+inline double           g_now = 1000; // the time, which stands still
+inline std::string      g_last_line;  // of the log
+inline Picture::OwnedFd g_kytys_end;  // what the next start gets for a socket
+
+inline std::string SocketPath() {
+	return "/tmp/kyty-picture-tests-" + std::to_string(getpid()) + ".sock";
+}
+// A server's own socket at `path`.
+inline OwnedFd Listen(const std::string& path) {
+	OwnedFd     s(socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
+	sockaddr_un at {};
+	at.sun_family = AF_UNIX;
+	std::strncpy(at.sun_path, path.c_str(), sizeof(at.sun_path) - 1);
+	unlink(path.c_str());
+	CHECK(bind(s.Get(), reinterpret_cast<sockaddr*>(&at), sizeof(at)) == 0 && listen(s.Get(), 1) == 0);
+	return s;
+}
+
+class FakeSession {
+public:
+	explicit FakeSession(HelperPaths with = {}, const Pipelining& pipelining = {})
+	    : paths(std::move(with)), tier(paths), images(page,
+	                                                  {[](int, uint64_t va, uint64_t, uint32_t format, uint32_t w, uint32_t h) -> std::optional<Picture::Gpu::Imported> {
+		                                                   if (std::exchange(RefusesImages(), false)) return std::nullopt;
+		                                                   return Picture::Gpu::Imported {1, Picture::Gpu::LinearTexture(va, w, h, format)};
+	                                                   },
+	                                                   [](std::span<const uint64_t> handles) { Notes::Add("unmap " + std::to_string(handles.size())); }},
+	                                                  false),
+	      session({.paths       = paths,
+	               .tier        = tier,
+	               .images      = images,
+	               .fsr31_start = [] { const int end = dup(g_kytys_end.Get()); g_kytys_end.Reset(); return end; },
+	               .fsr31_join  = [](double) { Notes::Add("join"); return true; },
+	               .images_gone = [] { Notes::Add("images gone"); },
+	               .wake_worker = [] { Notes::Add("wake"); }},
+	              pipelining) {
+		FakeKfd::Install();
+		CHECK(page.Open({}));
+		g_now = 1000;
+		Notes::The().all.clear();
+		Picture::MonoSetSource([] { return g_now; });
+		Picture::LogSetSink([](const char* line) {
+			g_last_line = line;
+			const std::string s(line), key = "\"event\":\"";
+			const size_t      at = s.find(key) + key.size();
+			Notes::Add(s.substr(at, s.find('"', at) - at));
+		});
+	}
+	~FakeSession() {
+		Picture::MonoSetSource(nullptr);
+		Picture::LogSetSink(nullptr);
+	}
+	static bool& RefusesImages() { // the next one
+		static bool refuses = false;
+		return refuses;
+	}
+
+	// A start whose server answers `reply`. True: it runs then.
+	bool Start(const Wire::WireLayoutReply& reply = FakeServer::Accepts()) {
+		if (paths.external_socket) {
+			const OwnedFd listens = Listen(*paths.external_socket);
+			CHECK(session.Start(Network::Fsr4, [this] { return Connect(); }));
+			server.emplace(OwnedFd(accept(listens.Get(), nullptr, nullptr)));
+		} else {
+			server.emplace();
+			g_kytys_end = std::move(server->kyty);
+			CHECK(session.Start(Network::Fsr31, [this] { return Connect(); }));
+		}
+		server->Reply(reply);
+		CHECK(Soon([this] { return session.Now().phase != Phase::Starting; }));
+		if (session.Running()) (void)server->Take<Wire::WireLayout>();
+		return session.Running();
+	}
+	bool Connect() {
+		const auto mapped = session.Connect({.layout = SomeLayout(), .create_flags = [] { return 0x49u; }, .pipelining = true});
+		return mapped.has_value();
+	}
+
+	HelperPaths                    paths;
+	TierNote                       tier;
+	Picture::Gpu::ControlPage      page;
+	SharedImages                   images;
+	Session                        session;
+	std::optional<FakeServer>      server;
+};
+
+} // namespace PictureTests

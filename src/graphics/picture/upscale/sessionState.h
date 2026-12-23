@@ -115,6 +115,14 @@ constexpr bool Admits(const Machine& m) {
 constexpr bool MayStart(const Machine& m) {
 	return m.phase == Phase::Off;
 }
+// Whether its server is there, with the memory that takes: from the end of the start until that of the stop.
+constexpr bool IsUp(const Machine& m) {
+	return m.phase == Phase::Running || m.phase == Phase::Draining || m.phase == Phase::Stopping;
+}
+// Whether a stop has been asked for and has not ended.
+constexpr bool StopAhead(const Machine& m) {
+	return m.stop_asked || m.phase == Phase::Draining || m.phase == Phase::Stopping;
+}
 // Whether a change of the choice, or of a size the images were laid out for, needs a stop: something runs, or is starting, for the old one.
 constexpr bool StopNeeded(const Machine& m, bool changed) {
 	return changed && m.phase != Phase::Off && m.phase != Phase::Failed;
