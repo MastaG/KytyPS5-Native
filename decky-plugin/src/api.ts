@@ -344,7 +344,8 @@ export type PlanRow = { key: string; visible: boolean; when: string; selected: s
 // "kyty" from the emulator; text is Kyty's own sentence for it; waits: it ended by itself (missing in an older plan file).
 export type PlanFallback = { row: string; asked: string; running: string; why: string; source: string; text: string; waits?: boolean };
 export type ImagePlan = { schema: string; title: string; status: string; memory: { line: string; budget_mib?: number | null }; rows: PlanRow[]; fallbacks?: PlanFallback[] };
-export type ImagePlanInfo = { plan: ImagePlan | null; values: Record<string, string>; env_sets: Record<string, string>; env_starts?: Record<string, string>; defaults: Record<string, string>; stale?: boolean };
+// title_rates: the refresh rates the game can get (Hz): one, or 60 and 120 where it may have a 120 Hz mode.
+export type ImagePlanInfo = { plan: ImagePlan | null; values: Record<string, string>; env_sets: Record<string, string>; env_starts?: Record<string, string>; defaults: Record<string, string>; stale?: boolean; title_rates: number[] };
 export const getImagePlan = callable<[titleId: string], ImagePlanInfo>("get_image_plan");
 export const setImageOption = callable<[titleId: string, key: string, value: string], Result>("set_image_option");
 export const setUpscalePreset = callable<[titleId: string, preset: string], Result>("set_upscale_preset");

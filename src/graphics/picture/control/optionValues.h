@@ -27,6 +27,8 @@ enum class FrameGenMode : uint8_t {
 	Count
 };
 constexpr bool IsMako(FrameGenMode mode) { return mode == FrameGenMode::Mako || mode == FrameGenMode::MakoDynamic; }
+// One computed frame after each of the game's, whatever its rate.
+constexpr bool IsDouble(FrameGenMode mode) { return mode == FrameGenMode::Fsr3 || mode == FrameGenMode::Mako; }
 enum class Source : uint8_t { Standard, Pssr };
 
 // The labels the player reads.

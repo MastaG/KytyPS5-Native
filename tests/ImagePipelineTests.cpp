@@ -367,7 +367,7 @@ void Ppsa38500Block() {
 	s.fps_cap  = 0;
 	p          = R(c, s);
 	CHECK(StatusLine(p, c, s, DisplayState {false, 60}) ==
-	      "Renders 1080p (75 %) \xe2\x86\x92 HLX FSR 4.1.2 Lite \xe2\x86\x92 2160p \xc2\xb7 FG off \xc2\xb7 cap 60");
+	      "Renders 1080p (75 %) \xe2\x86\x92 HLX FSR 4.1.2 Lite \xe2\x86\x92 2160p \xc2\xb7 FG off \xc2\xb7 cap 60 fps");
 	// The plan file is one JSON object with every row.
 	const auto j = nlohmann::json::parse(PlanJson(p, c, s, DisplayState {}, 1), nullptr, false);
 	CHECK(!j.is_discarded() && j["rows"].size() == static_cast<size_t>(kRowCount) && j["title"] == "PPSA38500");
@@ -480,13 +480,13 @@ void Gt7AndPlainBlock() {
 	CHECK(!Shown(p, RowKey::Render) && !Shown(p, RowKey::Upscaler) && !Shown(p, RowKey::FrameGen) && !Shown(p, RowKey::Output));
 	CHECK(Shown(p, RowKey::Sharpen) && Shown(p, RowKey::FpsCap));
 	s.fps_cap = 1;
-	CHECK(StatusLine(p, Plain(), s, DisplayState {}).find("cap: Every 2nd refresh") != std::string::npos);
-	// The menu passes the title's vblank rate (G22): every 2nd refresh at 60 Hz is 30, in a 120 Hz mode 60.
-	CHECK(StatusLine(p, Plain(), s, DisplayState {false, 60}).find("cap 30") != std::string::npos);
-	CHECK(StatusLine(p, Plain(), s, DisplayState {false, 120}).find("cap 60") != std::string::npos);
+	CHECK(StatusLine(p, Plain(), s, DisplayState {}).find("cap: 30 fps (60 in 120 Hz mode)") != std::string::npos);
+	// The menu passes the title's rate (G22).
+	CHECK(StatusLine(p, Plain(), s, DisplayState {false, 60}).find("cap 30 fps") != std::string::npos);
+	CHECK(StatusLine(p, Plain(), s, DisplayState {false, 120}).find("cap 60 fps") != std::string::npos);
 	s.fps_cap = -1;
 	CHECK(StatusLine(p, Plain(), s, DisplayState {false, 60}) ==
-	      "Renders the game's size \xe2\x86\x92 Game's own \xe2\x86\x92 2160p \xc2\xb7 FG off \xc2\xb7 cap: game");
+	      "Renders the game's size \xe2\x86\x92 Game's own \xe2\x86\x92 2160p \xc2\xb7 FG off \xc2\xb7 cap: Game's own");
 }
 
 void MemoryBlock() {
@@ -834,7 +834,7 @@ void FallbackBlock() {
 	ImageSettings lite;
 	lite.upscaler          = UpscalerKind::Hlx;
 	const std::string line = StatusLine(p, c, lite, DisplayState {});
-	CHECK(line == "Renders the game's size \xe2\x86\x92 Game's own \xe2\x86\x92 2160p \xc2\xb7 FG off \xc2\xb7 cap: game");
+	CHECK(line == "Renders the game's size \xe2\x86\x92 Game's own \xe2\x86\x92 2160p \xc2\xb7 FG off \xc2\xb7 cap: Game's own");
 	auto lines = FallbackLines(p.fallbacks);
 	CHECK(lines.size() == 2 && lines[0] == "HDR isn't running. Using SDR instead: gamescope is not HDR." &&
 	      lines[1] == "HLX FSR 4.1.2 Lite isn't running. Using Game's own instead: it stopped by itself.");

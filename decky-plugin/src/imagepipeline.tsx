@@ -35,6 +35,11 @@ const optionOf = (row: CatRow, value: string) =>
 const optionLabel = (row: CatRow, value: string) => optionOf(row, value)?.label ?? value;
 // The same for the "Default: ..." entry, where a label's own "(default)" would say it twice.
 const defaultLabel = (row: CatRow, value: string) => optionLabel(row, value).replace(" (default)", "").replace("(default, ", "(");
+// The Frame rate cap (its values are refreshes a frame stays on screen, less one) in fps, where the game can get one rate only. Where it can get
+// two, the catalog's labels name both.
+const inFps = (row: CatRow, rates: number[]): CatRow =>
+  row.key !== "fps_cap" || rates.length !== 1 ? row
+    : ({ ...row, options: row.options.map((o) => (o.value === "title" ? o : { ...o, label: `${Math.round(rates[0] / (Number(o.value) + 1))} fps` })) } as CatRow);
 // What the plan's fallbacks call a row that is not in the catalog.
 const FALLBACK_NAMES: Record<string, string> = { hdr: "HDR", present_mode: "Present mode" };
 const fallbackName = (row: string) =>
@@ -106,6 +111,11 @@ export function ImagePipelineSection(props: {
     }
     await write(row, value);
   };
+  // Frame generation at 2x: at a fixed refresh rate every second frame on screen is a computed one.
+  const double = () => {
+    const fg = info.env_sets.KYTY_FRAMEGEN ?? info.values.KYTY_FRAMEGEN ?? info.defaults.KYTY_FRAMEGEN;
+    return (fg === "fsr3" || fg === "mako") && shown("framegen") && planRow("framegen")?.options.find((o) => o.value === fg)?.ok !== false;
+  };
   const write = async (row: CatRow, value: string) => {
     const before = info;
     setInfo({ ...info, values: { ...info.values, [row.menu_key]: value } });
@@ -150,6 +160,8 @@ export function ImagePipelineSection(props: {
       po?.note ? `${po.note_text || reasonText(po.note)}.` : "",
       row.description,
       selected?.description,
+      row.key === "fps_cap" && (raw === "default" ? def : value) === "0" && double()
+        ? "With frame generation at 2x the game itself draws at most half of that, except on a VRR screen." : "",
       env !== undefined ? `Fixed for this game in its settings file: ${optionLabel(row, env)}.`
         : start !== undefined ? `Until you choose here, the game starts with ${optionLabel(row, start)}.` : "",
     ].filter(Boolean).join(" ");
@@ -169,7 +181,7 @@ export function ImagePipelineSection(props: {
     catalog.rows
       // (Pro console mode is not listed here: it is a switch on the Flags page)
       .filter((r) => r.group === group && r.options.length > 0 && r.menu_key !== "KYTY_RENDER_RESOLUTION" && r.menu_key !== "KYTYPS5_TRINITY" && shown(r.key))
-      .map(item);
+      .map((r) => item(inFps(r, info.title_rates)));
   const advanced = rows("advanced");
   return (
     <>
