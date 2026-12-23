@@ -31,7 +31,7 @@ function appliesTo(flag: Flag, flags: Flags): string {
 
 function inherited(flag: Flag, flags: Flags, game: boolean): string {
   const td = flags.title_defaults?.[flag.name];
-  if (game && td !== undefined) return `Title default: ${labelOf(flag, td)}`;
+  if (game && td !== undefined) return `This game's default: ${labelOf(flag, td)}`;
   const all = flags.global[flag.name];
   if (game && all !== undefined) return `Every game: ${labelOf(flag, all)}`;
   return `Default: ${flag.def}`;
@@ -40,26 +40,21 @@ function inherited(flag: Flag, flags: Flags, game: boolean): string {
 // HLX FSR 4's skip list (HelixSR's HLX_FSR_skip.txt, one for every game): shown in the Upscaler tab while there is one,
 // with a wrapper that knows it. Clearing moves the file aside; the plugin refuses it while a game runs.
 function HlxSkipRows(props: { skip: NonNullable<Flags["hlx_skip"]>; reload: () => void }) {
-  const { skip } = props;
-  const list = (t: number[]) => t.join(", ");
   const clear = async () => {
     const r = await hlxSkipClear();
-    toast(r.log || (r.ok ? "Skip list cleared" : "failed"));
+    toast(r.ok ? "The next game start tries it again" : r.log || "failed");
     props.reload();
   };
   return (
     <DialogControlsSection>
-      <DialogControlsSectionHeader>HLX FSR 4 skip list</DialogControlsSectionHeader>
+      <DialogControlsSectionHeader>HLX FSR 4</DialogControlsSectionHeader>
+      {/* (tier 0 is the fast shader set; the tiers themselves are in the game's log) */}
       <Field
-        label={skip.tiers.length ? `Shader sets left out: tier ${list(skip.tiers)}` : "Skip list without tier lines"}
-        description={
-          "HLX FSR 4 leaves a shader set out once a game ended while it was being built, and runs a slower one (measured: tier 1 " +
-          "takes 10.4 ms a frame, tier 0 5.0). For every game" +
-          (skip.stale.length ? `. Tier ${list(skip.stale)} written under another vkd3d-proton than the one in use` : "")
-        }
+        label={`HLX FSR 4 ${props.skip.tiers.includes(0) ? "leaves" : "may leave"} out its fast version`}
+        description="A game ended while that version was being prepared, so a slower one runs. For every game"
       />
-      <ButtonItem layout="below" description="HelixSR tries every shader set again at the next start (the file is kept as a backup). Not while a game runs" onClick={clear}>
-        Clear skip list
+      <ButtonItem layout="below" description="At the next game start" onClick={clear}>
+        Try the fast version again
       </ButtonItem>
     </DialogControlsSection>
   );
@@ -148,8 +143,9 @@ export function FlagsPage() {
                     label={game ? `Flags of ${name || titleId}` : "Flags for every game"}
                     description={
                       (game
-                        ? "Set here, a flag wins over everything else for this game; the first entry is what it gets otherwise. "
-                        : "A game's own flags and its title defaults win over these. ") +
+                        ? "A flag set here is used instead of the game's default and the one for every game. If the Graphics tab or the " +
+                          "Home menu has the same setting, the choice made there is used. The first entry is what the game gets otherwise. "
+                        : "A game's own flags and its defaults are used instead of these. ") +
                       (t.note ? `${t.note} ` : "") +
                       "Applies from the next game start"
                     }

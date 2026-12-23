@@ -49,8 +49,10 @@ export function GraphicsTab({ game }: { game: GameInfo }) {
           label="Graphics settings"
           description={
             !g.on
-              ? "Off: the game's env file sets KYTY_GRAPHICS_SETTINGS=0"
-              : `${g.path}${g.outside ? " (outside ~/.config/KytyPS5-Native: change it there)" : ""}. Each setting is the game's own value unless set here. Restart settings apply at the next start; the in-game Home menu changes the live ones at once (David Mora Sanchez's engine)`
+              ? "Switched off in this game's settings file"
+              : g.outside
+                ? `Kept in another file: ${g.path}. Change them there`
+                : "Each setting is the game's own unless you change it here. Changes take effect the next time you start the game. By David Mora Sanchez"
           }
           focusable
         />
@@ -68,7 +70,6 @@ export function GraphicsTab({ game }: { game: GameInfo }) {
                 const value = g.values[d.id];
                 const own = st?.original ? `Game's own (${st.original})` : "Game's own";
                 const notes = [d.desc];
-                if (d.restart) notes.push("applies at the next start");
                 if (st?.effective && value !== undefined) notes.push(`last run: ${st.effective}`);
                 if (st?.overwritten_by_game) notes.push("the game set its own value again in the last run");
                 const opts = options(d);

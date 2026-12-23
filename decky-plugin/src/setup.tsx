@@ -245,7 +245,7 @@ function HlxDlssRow() {
         "on each PC and are not part of KytyPS5-Native. HelixSR's setup downloads NVIDIA's DLSS DLL (nvngx_dlss.dll) from " +
         "NVIDIA's DLSS repository on GitHub, under NVIDIA's licence, and builds the network from it: setting up means you " +
         "accept that licence. About 5 minutes on a BC-250; start no game meanwhile. " +
-        "Saved in ~/.local/share/KytyPS5-Native/hlx/dlls/hlx-dlss. Without this, the next game start with HLX sets it up.",
+        "Saved in ~/.local/share/KytyPS5-Native/hlx/dlls/hlx-dlss. If you don't, Kyty does it at the next game start.",
       "Accept and set up",
       async () => {
         const r = await startHlxDlssSetup();
@@ -289,7 +289,7 @@ function HlxDlssRow() {
           ? `Cannot be set up from here: ${d.why}`
           : d.game_running
             ? "Not built on this PC yet: close the game first (building takes the CPU and memory it needs)"
-            : `Not built on this PC yet (HelixSR, from NVIDIA's DLSS DLL)${last ? `. ${last}` : ""}`
+            : `Not set up yet. Kyty also does it by itself at the next game start: about 5 minutes, needs internet${last ? `. ${last}` : ""}`
       }
       button="Set up..."
       disabled={!d.available || d.game_running}

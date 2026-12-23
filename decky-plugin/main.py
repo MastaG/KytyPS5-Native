@@ -572,7 +572,8 @@ def _plan_steps(tid, backend):
 
 def _image_plan(tid):
     """The game page's image pipeline rows: Kyty's plan file for the game (None before its first start with a Kyty that
-    writes one), the menu file's values of the rows' keys and the ones its env file sets (which win)."""
+    writes one), the menu file's values of the rows' keys, the ones its env file pins (which win) or starts with, and what
+    a start without a line uses ("defaults")."""
     plan = None
     try:
         with open(os.path.join(PLAN_DIR, tid + ".json"), encoding="utf-8") as f:
@@ -584,7 +585,8 @@ def _image_plan(tid):
     menu = _keys_read(os.path.join(MENU_DIR, tid))
     env = _keys_read(os.path.join(ENV_DIR, tid))
     values = {k: menu[k] for k in IMAGE_KEYS if k in menu}
-    values["KYTY_SHARPEN"] = _sharpen_start(menu)
+    if any(k in menu for k in ("KYTY_SHARPEN", "KYTY_UPSCALER_SHARPNESS", "KYTY_POSTFX_SHARPEN")):
+        values["KYTY_SHARPEN"] = _sharpen_start(menu)
     # Stale (G47 G5): the menu or env file changed after Kyty last wrote the plan, so its greyed options and its
     # status (with what ran in place of what was asked) are from before the change.
     stale = False
@@ -597,7 +599,51 @@ def _image_plan(tid):
         stale = max(mtime(os.path.join(MENU_DIR, tid)), mtime(os.path.join(ENV_DIR, tid))) > mtime(os.path.join(PLAN_DIR, tid + ".json"))
     return {"plan": plan, "values": values, "env_sets": {k: env[k] for k in IMAGE_KEYS if k in env and _env_pinned(env, k)},
             "env_starts": {k: env[k] for k in IMAGE_KEYS if k in env and not _env_pinned(env, k) and k not in menu},
-            "stale": stale}
+            "defaults": _image_defaults(menu, env, _title_defaults(tid), plan), "stale": stale}
+
+
+# What Kyty starts a row with when nothing sets its key.
+IMAGE_KYTY_DEFAULTS = {
+    "KYTY_UPSCALER": "game", "KYTY_IMAGE_SOURCE": "standard", "KYTY_SHARPEN": "game", "KYTY_HLX_DESPECKLE": "1", "KYTY_FRAMEGEN": "off",
+    "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12", "KYTY_UPSCALER_FIT": "0",
+    "KYTY_MAKO_FG_VARIANT": "flow", "KYTY_MAKO_FG_DRAW_AHEAD": "1", "KYTY_MAKO_FG_HUD_MASK": "1", "KYTY_MAKO_FG_PACE_LEAD": "1",
+}
+
+
+def _image_defaults(menu, env, defaults, plan):
+    """What a start without a line in the menu file uses for each image row, taken in the launch wrapper's order (as its
+    export(): the first value of a name stays): the env file's unpinned lines, the title defaults, env-default, Kyty's own.
+    The title's output size counts only with one of Kyty's upscalers, its PSSR one only with the PSSR image source: so it
+    depends on what those two rows start with (menu file, else their default)."""
+    out = {}
+
+    def take(key, value):
+        if key in IMAGE_KYTY_DEFAULTS and value not in (None, ""):
+            out.setdefault(key, str(value))
+
+    for k, v in env.items():
+        if not _env_pinned(env, k):
+            take(k, v)
+    for k, v in (defaults.get("env") if isinstance(defaults.get("env"), dict) else {}).items():
+        take(k, v)
+    take("KYTY_UPSCALER", _upscaler_default(defaults, plan))
+    take("KYTY_FRAMEGEN", defaults.get("framegen"))
+    starts = lambda k: (env.get(k) if _env_pinned(env, k) else "") or menu.get(k) or env.get(k) or ""
+    upscaler = starts("KYTY_UPSCALER") or out["KYTY_UPSCALER"]
+    if upscaler == "fsr3" or upscaler.startswith("hlx_"):
+        size = lambda name: str(defaults.get(name) or "").split("x")[-1]
+        if (env.get("KYTY_PSSR_BASE") or ("1" if starts("KYTY_IMAGE_SOURCE") == "pssr" else "")) == "1":
+            take("KYTY_UPSCALE_OUTPUT", size("upscale_output_pssr"))
+        take("KYTY_UPSCALE_OUTPUT", size("upscale_output"))
+    for k, v in _keys_read(ENV_DEFAULT).items():
+        if k not in FLAG_WRAPPER_OWN:
+            take(k, v)
+    out = {**IMAGE_KYTY_DEFAULTS, **out}
+    if out["KYTY_UPSCALE_OUTPUT"] == "2160":
+        out["KYTY_UPSCALE_OUTPUT"] = ""  # (4K, the option's value)
+    return out
+
+
 # ~/.config/KytyPS5-Native/env/<title id>: the game's own variables (NAME=VALUE lines, # comments), read
 # last by the launch wrapper, so they win over everything above.
 ENV_DIR = os.path.join(CONFIG_DIR, "env")
@@ -2518,11 +2564,12 @@ def _launch_settings(tid, version):
         "preset_versions": preset_versions,
         **_resolution_settings(tid, version, defaults, menu, env, preset_versions),
         **_render_resolution(tid, version, defaults, menu, env),
-        # Post-processing (Picture tab): the menu file's KYTY_POSTFX_* lines, the env file's (which win), and
-        # whether the game has a LUT file.
+        # Post-processing (Picture tab): the menu file's KYTY_POSTFX_* lines, the env file's pinned ones (which win), its
+        # unpinned ones without a menu line (what the game starts with), and whether the game has a LUT file.
         "postfx_supported": _wrapper_has(POSTFX_MARKER),
         "postfx": {k: v for k, v in menu.items() if k in POSTFX},
-        "postfx_env": {k: v for k, v in env.items() if k.startswith("KYTY_POSTFX_")},
+        "postfx_env": {k: v for k, v in env.items() if k.startswith("KYTY_POSTFX_") and _env_pinned(env, k)},
+        "postfx_starts": {k: v for k, v in env.items() if k.startswith("KYTY_POSTFX_") and not _env_pinned(env, k) and k not in menu},
         "postfx_lut": os.path.isfile(os.path.join(LUT_DIR, tid + ".cube")),
         # PPSA38500 graphics settings: offered for that title with a Kyty that has the engine.
         "graphics_supported": _canon(tid) == GFX_TITLE and _binary_has(_emulator(), GFX_SCHEMA.encode()),
@@ -3787,9 +3834,11 @@ class Plugin:
         def work():
             path, on = _gfx_path(title_id)
             if not on:
-                return "the graphics settings are off for this game (KYTY_GRAPHICS_SETTINGS=0 in its env file)"
+                decky.logger.info("graphics settings of %s: KYTY_GRAPHICS_SETTINGS=0 in its env file", title_id)
+                return "Switched off in this game's settings file"
             if not _in_config(path):
-                return "the env file names a settings file outside ~/.config/KytyPS5-Native: change it there"
+                decky.logger.info("graphics settings of %s: its env file names %s, outside %s", title_id, path, CONFIG_DIR)
+                return "These settings are kept in another file. Change them there"
             doc = _json_read(path)
             if doc is None:
                 if os.path.exists(path):
@@ -3815,8 +3864,9 @@ class Plugin:
     async def set_postfx(self, title_id, key, value):
         """One post-processing value of a game in its menu file (KYTY_POSTFX_*, an integer in its range); None or
         the neutral value removes the line (the stage is off), except the LUT mix, kept whenever the game has a LUT
-        file. key None: every KYTY_POSTFX_ line goes (Reset). Refused while a game runs: the game's Home menu
-        rewrites the file, and the wrapper reads it at the start."""
+        file, and a neutral value over the env file's unpinned one, which would apply without a line. key None: every
+        KYTY_POSTFX_ line goes (Reset). Refused while a game runs: the game's Home menu rewrites the file, and the
+        wrapper reads it at the start."""
         if not _title_ok(title_id) or (key is not None and key not in POSTFX):
             return {"ok": False, "log": "not a post-processing setting of a game"}
         if key is not None and value is not None:
@@ -3833,8 +3883,9 @@ class Plugin:
                 for k in [k for k in _keys_read(path) if k.startswith("KYTY_POSTFX_")]:
                     _keys_write(path, k, None)
                 return
-            neutral = POSTFX[key][3]
-            off = value is None or (value == neutral and key != "KYTY_POSTFX_LUT_MIX")
+            env = _keys_read(os.path.join(ENV_DIR, title_id))
+            line = key == "KYTY_POSTFX_LUT_MIX" or (bool(env.get(key)) and not _env_pinned(env, key))
+            off = value is None or (value == POSTFX[key][3] and not line)
             _keys_write(path, key, None if off else str(value))
         try:
             await asyncio.to_thread(work)
@@ -3845,7 +3896,7 @@ class Plugin:
 
     async def get_image_plan(self, title_id):
         if not _title_ok(title_id):
-            return {"plan": None, "values": {}, "env_sets": {}, "stale": False}
+            return {"plan": None, "values": {}, "env_sets": {}, "defaults": {}, "stale": False}
         return await asyncio.to_thread(_image_plan, title_id)
 
     async def set_image_option(self, title_id, key, value):
@@ -3856,9 +3907,9 @@ class Plugin:
             return {"ok": False, "log": "not an image setting of a game"}
         # (the checks of the former set_upscaler: an upscaler the Kyty or HelixSR in use has)
         if key == "KYTY_UPSCALER" and value == "fsr3" and not await asyncio.to_thread(_binary_has, _emulator(), FSR3_MARK):
-            return {"ok": False, "log": "the Kyty in use has no FSR 3.1.4 (Kyty)"}
+            return {"ok": False, "log": "This Kyty has no FSR 3.1.4: update it in Setup"}
         if key == "KYTY_UPSCALER" and value == "hlx_fsr4_full" and not await asyncio.to_thread(_hlx_full_supported):
-            return {"ok": False, "log": "HLX FSR 4 Full is not in the Kyty or HelixSR release in use"}
+            return {"ok": False, "log": "HLX FSR 4.1.2 Full is not part of the upscaler files on this PC"}
         if key == "KYTY_UPSCALE_OUTPUT" and value == "":
             value = "2160"  # 4K as a line: a title default's output (Demon's Souls 1440) would apply without one (G41)
         try:
@@ -4074,7 +4125,7 @@ class Plugin:
         if not await asyncio.to_thread(_wrapper_has, HLX_SKIP_WRAPPER_MARK):
             return {"ok": False, "log": "the Kyty in use does not know HLX FSR 4's skip list"}
         if await asyncio.to_thread(_game_running):
-            return {"ok": False, "log": "a game is running: HLX reads its skip list when it starts; clear it after the game"}
+            return {"ok": False, "log": "a game is running: do this after the game"}
         try:
             bak = await asyncio.to_thread(_hlx_skip_clear)
         except OSError as e:

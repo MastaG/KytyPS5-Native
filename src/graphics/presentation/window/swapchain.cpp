@@ -592,6 +592,17 @@ struct Presenter::Impl {
 	// here for the next VideoOut tick (PresentPendingReal), one vblank later.
 	bool TryFrameGen(Frame& real);
 	bool TryMakoFrameGen(Frame& real);
+	void NewMako() { // a new generator gets its own try
+		mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler);
+		if (mako_fail_told) ImagePipeline::ClearFallback("framegen");
+		mako_fail_told = false;
+	}
+	// (inventory C6/C7: MAKO FG is off until the variant or the setting changes; makoRuntime / makoFrameGen log the cause)
+	void MakoFailed() {
+		if (mako_fail_told) return;
+		mako_fail_told = true;
+		ImagePipeline::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off", "it could not start");
+	}
 	void EnsureView(Frame& frame);
 	bool PresentPendingReal();
 	// Dynamic frame generation (FrameGen::Dynamic): real frames are queued as they arrive, on vblank ticks; each tick
@@ -734,13 +745,21 @@ vk::SurfaceFormatKHR Swapchain::SelectFormat() {
 	m_hdr_supported        = Config::HdrEnabled() && hdr_format != formats.end();
 	m_hdr_active           = m_hdr_requested && IsHdrSupported();
 	if (m_hdr_active) {
+		ImagePipeline::ClearFallback("hdr"); // (an earlier swapchain may have had none)
 		return *hdr_format;
 	}
 	if (Config::HdrEnabled() && !IsHdrSupported()) {
 		LOGF("HDR10 surface unavailable; using SDR output\n");
 	}
 	if (m_hdr_requested && !m_hdr_active) { // (G47 E2: the status line, a notice, the plan file)
-		ImagePipeline::ReportFallback("hdr", "HDR", "SDR", "the display surface offers no HDR10 format");
+		// The run script asks for HDR only on a screen that is in HDR: then the surface is what is missing. Without its --hdr
+		// Kyty can't tell a player's switch from an SDR screen; a reason the script gave at the start knows more and stays.
+		const auto start = ImagePipeline::ParseFallbacks(std::getenv("KYTY_FALLBACKS"));
+		if (Config::HdrEnabled()) {
+			ImagePipeline::ReportFallback("hdr", "HDR", "SDR", "Kyty could not reach Steam's HDR output");
+		} else if (std::none_of(start.begin(), start.end(), [](const auto& f) { return f.row == "hdr"; })) {
+			ImagePipeline::ReportFallback("hdr", "HDR", "SDR", "HDR was off when the game started");
+		}
 	}
 	if (formats.size() == 1 && formats.front().format == vk::Format::eUndefined) {
 		return {vk::Format::eR8G8B8A8Unorm, vk::ColorSpaceKHR::eSrgbNonlinear};
@@ -836,8 +855,8 @@ void Swapchain::Create() {
 	if (std::find(surface.present_modes.begin(), surface.present_modes.end(),
 	              create_info.presentMode) == surface.present_modes.end()) {
 		LOGF("warning: requested present mode is unavailable; falling back to Fifo\n");
-		ImagePipeline::ReportFallback("present_mode", vk::to_string(create_info.presentMode), "Fifo",
-		                              "the display does not offer it"); // (G47 E4)
+		const std::string asked = create_info.presentMode == vk::PresentModeKHR::eMailbox ? "Mailbox" : "Immediate"; // (the Present mode row's names)
+		ImagePipeline::ReportFallback("present_mode", asked, "FIFO", "the screen does not support " + asked);            // (G47 E4)
 		create_info.presentMode = vk::PresentModeKHR::eFifo;
 	}
 	create_info.clipped = VK_TRUE;
@@ -3158,17 +3177,16 @@ bool Presenter::Impl::EnqueueDynamic(Frame& real) {
 				std::fprintf(stderr, "[MAKO FG] variant changed to %s during play: a new generator\n", MakoVariant::Value(MakoVariant::Current()));
 				mako.reset();
 			}
-			if (mako_fail_told) ImagePipeline::ClearFallback("framegen"); // (the new one gets its own try)
-			mako_fail_told = false;
-			mako_epoch     = e;
+			mako_epoch = e;
 		}
 		if (mako == nullptr) {
-			mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler);
+			NewMako();
 			if (!mako->CanDynamic()) {
 				std::fprintf(stderr, "[MAKO FG] the dynamic cadence (KYTY_FRAMEGEN=mako_dynamic) needs Kyty's runtime "
 				                     "(MAKO FG variant: a Kyty one): MAKO FG's program generates nothing at it\n");
 			}
 		}
+		if (mako->Failed()) MakoFailed();
 	} else {
 		mako.reset();
 		if (fg == nullptr) {
@@ -3687,19 +3705,11 @@ bool Presenter::Impl::TryMakoFrameGen(Frame& real) {
 			std::fprintf(stderr, "[MAKO FG] variant changed to %s during play: a new generator\n", MakoVariant::Value(MakoVariant::Current()));
 			mako.reset();
 		}
-		if (mako_fail_told) ImagePipeline::ClearFallback("framegen"); // (the new one gets its own try)
-		mako_fail_told = false;
-		mako_epoch     = e;
+		mako_epoch = e;
 	}
-	if (mako == nullptr) {
-		mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler);
-	}
+	if (mako == nullptr) NewMako();
 	if (mako->Failed()) {
-		// (inventory C6/C7: MAKO off until the variant or the setting changes; its reason is in the log above)
-		if (!mako_fail_told) {
-			mako_fail_told = true;
-			ImagePipeline::ReportFallback("framegen", "MAKO FG (2x)", "Off", "MAKO FG did not start (its program or model: see the log)");
-		}
+		MakoFailed();
 		return false;
 	}
 	if (real.blank || !(real.image.usage & vk::ImageUsageFlagBits::eSampled)) {

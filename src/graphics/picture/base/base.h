@@ -1,0 +1,23 @@
+// What every part of the picture path stands on: the log line, the clock, sizes. No part of it knows a game, a file or a setting.
+#pragma once
+#include <cstdint>
+
+namespace Picture {
+
+struct Size {
+	uint32_t    w = 0, h = 0;
+	friend bool operator==(const Size&, const Size&) = default;
+};
+inline constexpr uint64_t kMiB = 1ull << 20;
+
+// One line: "[native upscaler] <text>" on stderr, the text alone in the log file when one is set. At most 8191 characters. Any thread.
+void LogJson(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
+// Before the first line; null or empty: stderr only. (Appended to, and flushed at each line: a run that ends badly keeps its last one.)
+void LogSetFile(const char* path);
+using LogSink = void (*)(const char* line);
+void LogSetSink(LogSink sink); // tests: every line goes there alone; null: stderr and file again
+
+double MonoSec();             // CLOCK_MONOTONIC, in seconds
+float  HalfToFloat(uint16_t); // IEEE half; every NaN becomes a quiet one
+
+} // namespace Picture

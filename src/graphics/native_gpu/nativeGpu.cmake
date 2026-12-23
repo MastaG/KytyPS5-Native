@@ -317,3 +317,30 @@ if(BUILD_TESTING)
     add_test(NAME native_gpu_float_patcher COMMAND $<TARGET_FILE:native_gpu_float_patcher_tests>)
     add_dependencies(kyty_tests native_gpu_float_patcher_tests)
 endif()
+
+# The picture path (src/graphics/picture): one program with a file of tests a module. Only the folders that need no game, GPU or settings are in it.
+file(GLOB picture_tests_src CONFIGURE_DEPENDS
+	"${KYTY_TESTS_DIR}/picture/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/base/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/memory/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/*.cpp"
+)
+add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
+target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+
+if(BUILD_TESTING)
+	add_test(NAME picture COMMAND $<TARGET_FILE:picture_tests>)
+	add_dependencies(kyty_tests picture_tests)
+endif()
+
+# The rules of the picture path's source (src/graphics/picture/README.md), checked on the files themselves.
+add_executable(picture_rules_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PictureRulesTests.cpp")
+target_compile_definitions(picture_rules_tests PRIVATE
+	KYTY_RULES_SOURCE_DIR="${KYTY_SOURCE_DIR}" KYTY_RULES_KNOWN="${KYTY_TESTS_DIR}/picture-rules-known.txt")
+
+if(BUILD_TESTING)
+	add_test(NAME picture_rules COMMAND $<TARGET_FILE:picture_rules_tests>)
+	add_dependencies(kyty_tests picture_rules_tests)
+endif()
