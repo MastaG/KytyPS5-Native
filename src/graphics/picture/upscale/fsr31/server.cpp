@@ -69,12 +69,12 @@ Fault Server::Render(const Wire::WireFrame& f, Wire::WireDone* done) {
 	if (!context_.Made() && !context_.Make(layout_)) return Fault::Context;
 	const double          began   = MonoSec();
 	const VkCommandBuffer command = job_.Begin();
+	if (command == VK_NULL_HANDLE) return Fault::Record;
 	images_.EnterGeneral(command);
 	job_.StartClock();
 	const bool recorded = context_.Record(command, f);
 	job_.StopClock();
-	job_.End();
-	if (!recorded) return Fault::Record;
+	if (!job_.End() || !recorded) return Fault::Record;
 	if (!job_.Submit()) return Fault::Submit;
 	if (!job_.Wait(f.id)) return Fault::Wait;
 	done->gpu_ms_total = done->gpu_ms_hlx = job_.GpuMs();

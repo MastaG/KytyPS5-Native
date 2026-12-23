@@ -15,15 +15,26 @@ namespace Picture::Upscale::Fsr31 {
 	X(vkCmdWriteTimestamp) X(vkCmdResetQueryPool) X(vkCreateQueryPool) X(vkDestroyQueryPool) X(vkGetQueryPoolResults) X(vkQueueSubmit) \
 	X(vkCreateFence) X(vkDestroyFence) X(vkResetFences) X(vkWaitForFences)
 #define KYTY_FSR31_MEMBER(n) PFN_##n n = nullptr;
-#define KYTY_FSR31_LOAD(n)   n = reinterpret_cast<PFN_##n>(get(from, #n));
+#define KYTY_FSR31_LOAD(n)                                                                                                             \
+	n = reinterpret_cast<PFN_##n>(get(from, #n));                                                                                      \
+	if (n == nullptr) missing = #n;
 
+// Load answers the name of one that is not there; null: all are.
 struct InstanceFunctions {
 	KYTY_FSR31_INSTANCE(KYTY_FSR31_MEMBER)
-	void Load(PFN_vkGetInstanceProcAddr get, VkInstance from) { KYTY_FSR31_INSTANCE(KYTY_FSR31_LOAD) }
+	const char* Load(PFN_vkGetInstanceProcAddr get, VkInstance from) {
+		const char* missing = nullptr;
+		KYTY_FSR31_INSTANCE(KYTY_FSR31_LOAD)
+		return missing;
+	}
 };
 struct DeviceFunctions {
 	KYTY_FSR31_DEVICE(KYTY_FSR31_MEMBER)
-	void Load(PFN_vkGetDeviceProcAddr get, VkDevice from) { KYTY_FSR31_DEVICE(KYTY_FSR31_LOAD) }
+	const char* Load(PFN_vkGetDeviceProcAddr get, VkDevice from) {
+		const char* missing = nullptr;
+		KYTY_FSR31_DEVICE(KYTY_FSR31_LOAD)
+		return missing;
+	}
 };
 
 #undef KYTY_FSR31_LOAD

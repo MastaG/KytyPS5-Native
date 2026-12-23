@@ -7,6 +7,10 @@ namespace {
 bool Over(VkResult wait) { // the job is: its fence says so, or the device is lost and with it all work
 	return wait == VK_SUCCESS || wait == VK_ERROR_DEVICE_LOST;
 }
+bool Did(VkResult r, const char* what) {
+	if (r != VK_SUCCESS) LogJson("{\"event\":\"fsr3_error\",\"what\":\"%s\",\"result\":%d}", what, static_cast<int>(r));
+	return r == VK_SUCCESS;
+}
 } // namespace
 
 GpuJob::~GpuJob() {
@@ -42,11 +46,11 @@ bool GpuJob::Make() {
 }
 
 VkCommandBuffer GpuJob::Begin() {
-	device_.Vk().vkResetCommandPool(device_.Get(), pool_, 0);
 	VkCommandBufferBeginInfo info {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
-	info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-	device_.Vk().vkBeginCommandBuffer(command_, &info);
-	return command_;
+	info.flags    = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	const bool ok = Did(device_.Vk().vkResetCommandPool(device_.Get(), pool_, 0), "vkResetCommandPool") &&
+	                Did(device_.Vk().vkBeginCommandBuffer(command_, &info), "vkBeginCommandBuffer");
+	return ok ? command_ : VK_NULL_HANDLE;
 }
 
 void GpuJob::StartClock() {
@@ -59,16 +63,16 @@ void GpuJob::StopClock() {
 	if (clock_ != VK_NULL_HANDLE) device_.Vk().vkCmdWriteTimestamp(command_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, clock_, 1);
 }
 
-void GpuJob::End() {
-	device_.Vk().vkEndCommandBuffer(command_);
+bool GpuJob::End() {
+	return Did(device_.Vk().vkEndCommandBuffer(command_), "vkEndCommandBuffer");
 }
 
 bool GpuJob::Submit() {
 	VkSubmitInfo info {VK_STRUCTURE_TYPE_SUBMIT_INFO};
 	info.commandBufferCount = 1;
 	info.pCommandBuffers    = &command_;
-	device_.Vk().vkResetFences(device_.Get(), 1, &fence_);
-	runs_ = device_.Vk().vkQueueSubmit(device_.Queue(), 1, &info, fence_) == VK_SUCCESS;
+	runs_ = Did(device_.Vk().vkResetFences(device_.Get(), 1, &fence_), "vkResetFences") &&
+	        Did(device_.Vk().vkQueueSubmit(device_.Queue(), 1, &info, fence_), "vkQueueSubmit");
 	return runs_;
 }
 

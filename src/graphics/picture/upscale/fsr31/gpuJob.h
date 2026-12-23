@@ -13,11 +13,11 @@ public:
 
 	bool Make(); // false: the log has it
 
-	// The steps of a job, in this order.
+	// The steps of a job, in this order. One that Vulkan refuses (null, false; the log has it) is its last.
 	VkCommandBuffer Begin();
 	void            StartClock();
 	void            StopClock();
-	void            End();
+	bool            End();
 	bool            Submit();
 	bool            Wait(uint64_t id); // id: the frame, for the log. False: it was not done in kWaitNs
 	float           GpuMs();           // of what was recorded between the two clock calls; 0: this queue has no timestamps

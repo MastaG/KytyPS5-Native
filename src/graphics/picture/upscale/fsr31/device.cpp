@@ -7,10 +7,16 @@
 #include "graphics/picture/upscale/fsr31/deviceRules.h"
 
 namespace Picture::Upscale::Fsr31 {
+namespace {
+bool AllThere(const char* missing) { // of the functions
+	if (missing != nullptr) LogJson("{\"event\":\"fsr3_error\",\"what\":\"missing %s\"}", missing);
+	return missing == nullptr;
+}
+} // namespace
 
 Device::~Device() {
-	if (device_ != VK_NULL_HANDLE) vk_.vkDestroyDevice(device_, nullptr);
-	if (instance_ != VK_NULL_HANDLE) instance_vk_.vkDestroyInstance(instance_, nullptr);
+	if (device_ != VK_NULL_HANDLE && vk_.vkDestroyDevice != nullptr) vk_.vkDestroyDevice(device_, nullptr);
+	if (instance_ != VK_NULL_HANDLE && instance_vk_.vkDestroyInstance != nullptr) instance_vk_.vkDestroyInstance(instance_, nullptr);
 }
 
 uint32_t Device::LocalMemoryType(uint32_t allowed) const {
@@ -48,15 +54,15 @@ bool Device::MakeInstance() {
 		LogJson("{\"event\":\"fsr3_error\",\"what\":\"vkCreateInstance\"}");
 		return false;
 	}
-	instance_vk_.Load(get, instance_);
-	return true;
+	return AllThere(instance_vk_.Load(get, instance_));
 }
 
 bool Device::FindGpu() {
 	uint32_t n = 0;
 	instance_vk_.vkEnumeratePhysicalDevices(instance_, &n, nullptr);
 	std::vector<VkPhysicalDevice> all(n);
-	instance_vk_.vkEnumeratePhysicalDevices(instance_, &n, all.data());
+	if (instance_vk_.vkEnumeratePhysicalDevices(instance_, &n, all.data()) < VK_SUCCESS) n = 0;
+	all.resize(n);
 	std::vector<GpuId> ids;
 	for (VkPhysicalDevice gpu: all) {
 		VkPhysicalDeviceProperties p {};
@@ -146,7 +152,7 @@ bool Device::MakeDevice(const std::vector<const char*>& extensions) {
 		device_ = VK_NULL_HANDLE;
 		return false;
 	}
-	vk_.Load(instance_vk_.vkGetDeviceProcAddr, device_);
+	if (!AllThere(vk_.Load(instance_vk_.vkGetDeviceProcAddr, device_))) return false;
 	vk_.vkGetDeviceQueue(device_, family_, 0, &queue_);
 	return true;
 }

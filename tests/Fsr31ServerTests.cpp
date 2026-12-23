@@ -30,6 +30,7 @@ using namespace Picture::Upscale;
 struct Board {
 	std::map<std::string, VkResult> fails; // a function that answers this, every time
 	int                             late = 0; // so many waits for a fence run out before the GPU is done; -1: it never is
+	std::string                     missing;  // a function that this driver does not have
 
 	std::map<std::string, int> alive; // made and not destroyed, by kind
 	int                        submitted = 0, dispatched = 0;
@@ -73,11 +74,14 @@ void DestroyInstance(VkInstance, const VkAllocationCallbacks*) {
 	g_board->Destroys("instance");
 }
 VkResult EnumeratePhysicalDevices(VkInstance, uint32_t* n, VkPhysicalDevice* all) {
-	if (all != nullptr) all[0] = reinterpret_cast<VkPhysicalDevice>(uintptr_t {0x10});
 	*n = 1;
+	if (all == nullptr) return VK_SUCCESS;
+	if (const VkResult r = g_board->Answer("vkEnumeratePhysicalDevices"); r != VK_SUCCESS) return r;
+	all[0] = reinterpret_cast<VkPhysicalDevice>(uintptr_t {0x10});
 	return VK_SUCCESS;
 }
-void GetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties* p) {
+void GetPhysicalDeviceProperties(VkPhysicalDevice gpu, VkPhysicalDeviceProperties* p) {
+	CHECK(gpu != VK_NULL_HANDLE);
 	*p                        = {};
 	p->apiVersion             = VK_API_VERSION_1_3;
 	p->vendorID               = 0x1002;
@@ -208,7 +212,7 @@ PFN_vkVoidFunction Find(const char* name) {
 #undef FAKE
 	};
 	const auto it = all.find(name);
-	return it == all.end() ? nullptr : it->second;
+	return it == all.end() || g_board->missing == name ? nullptr : it->second;
 }
 PFN_vkVoidFunction OfDevice(VkDevice, const char* name) {
 	return Find(name);
@@ -352,4 +356,31 @@ PICTURE_TEST(Fsr31ServerFrameNeverEnds) {
 	CHECK(Logged("the GPU is not done with the last frame"));
 	const FrameEnd next = run.Frame(2).end;
 	CHECK(next == FrameEnd::Send || next == FrameEnd::Closed); // Kyty is told by the end of the connection, as always
+}
+
+// Vulkan refuses a step of the frame: nothing half recorded goes to the GPU, and the log names the step.
+PICTURE_TEST(Fsr31ServerVulkanRefuses) {
+	for (const char* step: {"vkResetCommandPool", "vkBeginCommandBuffer", "vkEndCommandBuffer", "vkResetFences", "vkQueueSubmit"}) {
+		Run run({.fails = {{step, VK_ERROR_OUT_OF_HOST_MEMORY}}});
+		CHECK(run.LaidOut() == LayoutEnd::Ok && run.Frame(1).end == FrameEnd::Refused);
+		run.End();
+		const bool begun = std::string(step) != "vkResetCommandPool" && std::string(step) != "vkBeginCommandBuffer";
+		CHECK(run.board.submitted == 0 && run.board.dispatched == (begun ? 1 : 0) && run.board.Alive() == 0);
+		CHECK(Logged((std::string("\"what\":\"") + step + "\",\"result\":-1}").c_str()));
+	}
+}
+
+// A driver without one of the functions, or without a list of its GPUs: the layout is refused before anything is called.
+PICTURE_TEST(Fsr31ServerDriverLacks) {
+	for (const char* function: {"vkGetPhysicalDeviceFeatures2", "vkGetMemoryFdKHR", "vkQueueSubmit", "vkDestroyDevice", "vkDestroyInstance"}) {
+		Run run({.fails = {}, .missing = function});
+		CHECK(run.LaidOut() == LayoutEnd::Refused);
+		run.End();
+		CHECK(Logged((std::string("\"what\":\"missing ") + function + "\"").c_str()) && run.board.alive["image"] == 0);
+		CHECK(run.board.Alive() == (std::string(function).starts_with("vkDestroy") ? 1 : 0));
+	}
+	Run run({.fails = {{"vkEnumeratePhysicalDevices", VK_ERROR_INITIALIZATION_FAILED}}});
+	CHECK(run.LaidOut() == LayoutEnd::Refused);
+	run.End();
+	CHECK(Logged("no AMD GPU") && run.board.Alive() == 0);
 }
