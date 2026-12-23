@@ -131,6 +131,12 @@
   "taa": {
    "shader_hash": "f56605bfb40b392e",
    "consumer_shader_hash": "d337c34aa8db8ce1",
+   "draw_history": {
+    "view": [
+     8
+    ],
+    "format": 71
+   },
    "color": [
     0
    ],

@@ -15,6 +15,7 @@ using Facts::Json;
 using Facts::TitleProfile;
 
 constexpr uint64_t kAny = ~0ull, kAny32 = ~0u;
+constexpr uint32_t kLastRegister = 24; // of 32, for a descriptor in the registers themselves: it takes eight
 
 // ---- adapter ffx_agc_fsr3upscaler_v1: the game has FSR 3 of its own ----
 
@@ -147,6 +148,13 @@ void ReadPassesAfter(Fields& taa, Facts::Taa* t) {
 	for (const uint64_t hash: taa.Hashes("consumer_shader_hashes")) {
 		if (hash != reader) t->readers.push_back(hash);
 	}
+	Fields    history = taa.In("draw_history");
+	Gpu::Path view;
+	if (history.Path("view", &view)) {
+		if (view.inline_ud && view.ud <= kLastRegister) t->draw_history.first_register = view.ud;
+		else history.Note("view");
+	}
+	history.Number("format", 1, 127, &t->draw_history.format);
 }
 
 std::optional<Facts::ExactInputs> ReadExactInputs(Fields& taa, const uint32_t (&formats)[4]) {
@@ -245,7 +253,6 @@ std::optional<Facts::DepthConvention> ReadDepthConvention(Fields& runtime) {
 
 // Where the HUD is, for the way that draws the pass once more with an empty one: registers, as the scene.
 bool ReadHudRegister(Fields& hudless, Facts::WithoutHud* w) {
-	constexpr uint32_t kLastRegister = 24; // (a descriptor takes eight of the 32)
 	Gpu::Path          hud {.ud = w->hud_register, .offs = {}, .inline_ud = true};
 	hudless.Path("ui", &hud);
 	w->hud_register = hud.ud;

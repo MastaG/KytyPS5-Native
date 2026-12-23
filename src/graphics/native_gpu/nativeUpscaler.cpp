@@ -2214,16 +2214,8 @@ bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32
 	    (have & 0xffffu) != 0xffffu) {
 		return false;
 	}
-	ShaderTextureResource history_view {};
-	std::memcpy(history_view.fields, ud + 8, 32);
-	if (!Plain2D(history_view) || static_cast<uint32_t>(history_view.Format()) != 71u || history_view.MetaCompress() || history_view.WriteCompress() ||
-	    history == 0 || history_view.Width5() + 1u != w || history_view.Height5() + 1u != h) {
-		return false;
-	}
-	// (the draw writes one of two history images in turn and reads the other: the same view, at the address of the written one)
-	history_view.fields[0] = static_cast<uint32_t>(history >> 8u);
-	history_view.fields[1] = (history_view.fields[1] & ~0xffu) | static_cast<uint32_t>((history >> 40u) & 0xffu);
-	const auto shown       = TheTaa().Raster().CanReplace(output, {w, h}, history_view);
+	const auto kept  = Taa::WrittenHistory(ud, have, Prof().taa->draw_history, history, {w, h});
+	const auto shown = kept ? TheTaa().Raster().CanReplace(output, {w, h}, *kept) : std::nullopt;
 	if (!shown) return false;
 	const uint64_t consumer = shown->reader;
 	uint32_t       consumer_ud[16] {};

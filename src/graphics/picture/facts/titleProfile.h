@@ -75,10 +75,15 @@ struct Converter { // a later pass that turns the TAA's result into the picture 
 	uint64_t shader = 0;
 	Path     output;
 };
+struct DrawHistory { // of a TAA that is a draw: it writes its result and a copy, and reads the copy of the frame before
+	uint32_t first_register = 8; // where the descriptor of what it reads begins
+	uint32_t format         = 71;
+};
 struct Taa {
 	uint64_t              shader = 0;
 	std::vector<uint64_t> upscaling_shaders; // the same pass where the engine's own TAA upscaling is on: the output alone is larger
 	std::vector<uint64_t> readers;           // the passes that read the result of a TAA that is a draw; none: it is a dispatch
+	DrawHistory           draw_history;
 	TaaImages             images;
 	TaaNumbers            numbers;
 	std::optional<RebuiltMotion> rebuilt_motion;

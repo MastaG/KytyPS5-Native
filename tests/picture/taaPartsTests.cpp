@@ -150,6 +150,23 @@ PICTURE_TEST(TaaDepthDonorForgetsTheOldest) {
 }
 
 // ---- A TAA that is a draw ----
+PICTURE_TEST(TaaRasterHistory) {
+	const Facts::DrawHistory known {.first_register = 5, .format = kRgba16f};
+	const Size               size {3840, 2160};
+	uint32_t                 ud[32] {};
+	const uint32_t           have = 0xffu << 5u;
+	const auto               read = [&](const Gpu::Texture& t) { std::memcpy(ud + 5, t.fields, 32); };
+	const auto               last = Image(3840, 2160, kRgba16f, 0x7000000);
+	read(last);
+	const auto written = WrittenHistory(ud, have, known, 0x120008000000ull, size);
+	CHECK(written && written->Base40() == 0x120008000000ull && Gpu::SizeOf(*written) == size && written->fields[1] >> 8u == last.fields[1] >> 8u);
+	CHECK(std::memcmp(written->fields + 2, last.fields + 2, 24) == 0); // but for the address the view it reads
+	CHECK(!WrittenHistory(ud, have, known, 0, size) && !WrittenHistory(ud, have & ~(1u << 12u), known, 0x8000000, size));
+	CHECK(!WrittenHistory(ud, have, known, 0x8000000, {2560, 1440}) && !WrittenHistory(ud, ~0u, {}, 0x8000000, size));
+	read(Image(3840, 2160, kR32f, 0x7000000));
+	CHECK(!WrittenHistory(ud, have, known, 0x8000000, size));
+}
+
 PICTURE_TEST(TaaRasterDrawAndReader) {
 	RasterTaa          r;
 	const Gpu::Texture result = Image(2560, 1440, kRgba16f, 0x100000), history = Image(2560, 1440, kRgba16f, 0x200000);

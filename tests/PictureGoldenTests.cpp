@@ -852,7 +852,7 @@ struct RasterTaa {
 		const float    uv[2]   = {kJitter[n % 4][0] / static_cast<float>(w), kJitter[n % 4][1] / static_cast<float>(h)};
 		const uint32_t size[2] = {w, h};
 		ud.Put(p.taa->images.color, color);
-		ud.Set(8, last.fields, 32);
+		ud.Set(p.taa->draw_history.first_register, last.fields, 32);
 		ud.Put(p.taa->images.motion, motion);
 		ud.Put(p.taa->numbers.jitter, uv, 8);
 		ud.Put(p.taa->numbers.render_size, size, 8);
@@ -1452,7 +1452,7 @@ std::string OldProfile(const std::string& name) {
 	auto&          taa     = runtime["taa"];
 	file["schema_version"] = 2;
 	for (const char* newer: {"pssr", "framegen_depth"}) runtime.erase(newer);
-	taa.erase("exact_inputs");
+	for (const char* newer: {"exact_inputs", "draw_history"}) taa.erase(newer);
 	if (taa.contains("hudless")) {
 		for (const char* newer: {"ui", "hdr_ui_table"}) taa["hudless"].erase(newer);
 	}

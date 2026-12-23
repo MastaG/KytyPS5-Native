@@ -27,7 +27,7 @@ emulator, the run script and this folder go to a PC together.
 
 | Version | New in it |
 |---|---|
-| 3 | `pssr`, `framegen_depth`, `taa.exact_inputs`, `taa.hudless.ui`, `taa.hudless.hdr_ui_table`: until then Kyty knew these of single titles |
+| 3 | `pssr`, `framegen_depth`, `taa.exact_inputs`, `taa.draw_history`, `taa.hudless.ui`, `taa.hudless.hdr_ui_table`: until then Kyty knew these of single titles |
 | 1, 2 | the rest |
 
 A new field raises it when a title shipped here would be worse without the field: in all files here, in `kProfileVersion`
@@ -121,6 +121,8 @@ Without a field marked *needed* the profile is not usable.
 | `taa.history` | with `outputs`: where it reads its history, which shows which of the two that is | paths, the first counts | nothing is replaced |
 | `taa.consumer_shader_hash` | the TAA is a draw, and this pass reads its result | hash | it is a dispatch |
 | `taa.consumer_shader_hashes` | other passes that read it; only beside the one above | hashes | none |
+| `taa.draw_history.view` | where such a draw has the descriptor of its own last picture; it writes the new one as its second target | `[register]`, up to 24 | `[8]` |
+| `taa.draw_history.format` | the format of that image; the draw is replaced only when it is this | format | 71 |
 | `taa.output_consumer.shader_hash`, `taa.output_consumer.output` | a later dispatch turns the result into the picture the game goes on with, written there: the upscaler takes that pass's place | hash, path | the TAA's place |
 | `taa.keep_taa_flag` | a dword that is not 0 while the game needs its own TAA | path | never |
 | `taa.exact_inputs.reactive_mask` | the descriptor of an R8 mask the TAA reads, for the upscaler's own. With it an upscaler at the last pass takes only frames whose images have exactly the `formats` (all four needed) and whose jitter was read | path | no mask, looser checks |

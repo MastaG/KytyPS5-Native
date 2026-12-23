@@ -121,6 +121,14 @@ PICTURE_TEST(ProfileOfAStudiedTaa) {
 	CHECK(t.images.formats[0] == 71 && t.images.formats[1] == 0 && t.images.formats[2] == 0 && t.images.formats[3] == 36);
 	CHECK(p.camera.near_plane == 2.0f && p.camera.far_plane == 3.0f && p.camera.fov_y == 0.5f && p.framegen.mirrored && p.framegen.dynamic_only && p.start_sizes);
 
+	CHECK(t.draw_history.first_register == 8 && t.draw_history.format == 71); // a file that does not say: as the first title's
+	taa["draw_history"] = Parse(R"({"view": [16], "format": 36})");
+	CHECK(Read(r).taa->draw_history.first_register == 16 && Read(r).taa->draw_history.format == 36 && WithoutEffect(r).empty());
+	for (const char* nowhere: {"[25]", "[8, 0]"}) {
+		taa["draw_history"]["view"] = Parse(nowhere);
+		CHECK(Read(r).taa->draw_history.first_register == 8 && (WithoutEffect(r) == Names {"taa.draw_history.view"}));
+	}
+	taa.erase("draw_history");
 	taa["depth_linear"] = true; // the programs convert a distance with this near plane
 	CHECK(Read(r).ViewDepth() && Read(r).camera.near_plane == 0.1f && Read(r).camera.far_plane == 3.0f);
 }
