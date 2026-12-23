@@ -382,6 +382,7 @@ inline void FrameDone(uint64_t id, bool ok) {
 }
 // The worker's look, between two frames, at whether a stop asked for can happen now.
 inline void WorkerLooksAtStop() { NU::MaybeRetireHlx(); }
+inline void HistoryBegun() { NU::g_hlx_reset.store(false); } // (the worker has told the helper)
 inline void ExposureOfFrameIs(uint64_t id, float exposure) { // (the GPU wrote it: pack.s)
 	const auto& set = Picture::Gpu::Get(Picture::Gpu::SetId::PssrExposure);
 	std::memcpy(ControlPage() + set.at + id % set.count * set.stride, &exposure, 4);

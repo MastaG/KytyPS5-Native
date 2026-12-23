@@ -5469,6 +5469,7 @@ bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32
 	std::memcpy(consumer_ud, view.fields, 32);
 	TaaCapture(packet, consumer, consumer_ud, 0xffu, false);
 	if (!TakeFrame(packet, consumer, false, false, boundary)) return false;
+	boundary->skip_dispatch = boundary->gate != 0; // (only the upscaler replaces a draw: without a gate the draw runs, over what was put before it)
 	static std::atomic<unsigned> replacements {0};
 	if (boundary->skip_dispatch && replacements.fetch_add(1) % 600 == 0) {
 		LogJson("{\"event\":\"raster_taa_replaced\",\"invocation\":%llu}", static_cast<unsigned long long>(boundary->id));

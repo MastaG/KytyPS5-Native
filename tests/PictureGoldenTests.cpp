@@ -301,6 +301,27 @@ void Fsr3Fitted() {
 	}
 	g.Play(69, "the eighth misfit in a row: the images grow");
 }
+// A frame that fits ends the row of misfits.
+void Fsr3FitBetween() {
+	Fsr3Game g;
+	g.Inputs(2560, 1440);
+	g.Start();
+	const auto output = g.images[6], larger = Tex(4096, 2160, kRgba16f, kOutputVa);
+	auto       frames = [&](uint64_t from, uint64_t to, const Texture& image) {
+		g.images[6] = image;
+		for (uint64_t n = from; n < to; n++) {
+			NextFrame();
+			g.Record(n);
+			Unrecorded([&] { g.Translate(n); });
+		}
+	};
+	frames(61, 67, larger);
+	g.Play(67, "the seventh misfit in a row");
+	g.images[6] = output;
+	g.Play(68, "one that fits");
+	frames(69, 75, larger);
+	g.Play(75, "the seventh in a row again: the images stay as they are");
+}
 // Probe, round trip and pass-through: inputs into a buffer of Kyty's, and (not probe) something back.
 void TestMode() {
 	Fsr3Game g;
@@ -632,6 +653,33 @@ void CompositeGuides() {
 	Inside::HelperMotionLines(1080);
 	Step(FrameName(63, "composite, the motion does not fit: guides only, the draw keeps the game's scene"), [&] { g.draw.Draw(63); });
 }
+// The TAA was replaced for a frame that then gives only its guides: the upscaler has missed it.
+void CompositeGuidesBetween() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "the guide buffer is asked for");
+	Starts();
+	g.Play(62, "guides");
+	NextFrame();
+	Step(FrameName(63, "TAA"), [&] { g.taa.Dispatch(63); });
+	Inside::HelperMotionLines(1080);
+	Advance(5);
+	Step(FrameName(63, "composite, 5 ms later: guides only, from the helper's images"), [&] { g.draw.Draw(63); });
+	Inside::HelperMotionLines(1440);
+	g.Play(64, "upscaled again");
+	g.Play(65, "the next one");
+}
+// The comparison that takes turns with the game's own upscaler: its turn comes between the TAA and the last pass.
+void CompositeTurns() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "the upscaler's turn, 20 ms long");
+	Starts();
+	NextFrame();
+	Step(FrameName(62, "TAA"), [&] { g.taa.Dispatch(62); });
+	Advance(5);
+	Step(FrameName(62, "composite, the game's turn: guides only, from the helper's images"), [&] { g.draw.Draw(62); });
+}
 void CompositeHdrGuides() {
 	CompositeGame g(2560, 1440, true);
 	g.Start();
@@ -664,6 +712,14 @@ void CompositeKeepPass() {
 	Advance(200);
 	g.Play(63, "the pass has not run for a while");
 }
+void CompositeKeepHeld() {
+	CompositeGame g;
+	g.Start();
+	NU::NoteKeepTaaShader(Shader(5, Inside::Profile().taa_keep_taa_hashes.at(0)), false);
+	Advance(100);
+	g.Play(61, "116 ms after the pass: the game's TAA stays");
+	g.Play(62, "131 ms after it: replaced");
+}
 void CompositeRefused() {
 	CompositeGame g;
 	g.Start();
@@ -681,6 +737,25 @@ void CompositeRefused() {
 	NextFrame();
 	Step(FrameName(65, "another one: those are used up"), [&] { g.draw.Draw(65); });
 	g.Play(66, "itself again");
+}
+// A title with two last passes: the start waits until one of them was drawn, since the helper is told of its colours.
+void CompositeNotDrawnYet() {
+	CompositeGame  g;
+	const uint64_t n = WarmUp([&](uint64_t f) { return g.taa.Dispatch(f); });
+	Step(FrameName(n, "TAA, the check has passed"), [&] { g.taa.Dispatch(n); });
+	NextFrame();
+	Step(FrameName(61, "TAA, still no last pass"), [&] { g.taa.Dispatch(61); });
+	g.Play(62, "the first last pass");
+	g.Play(63, "the helper is asked for");
+}
+void CompositeComputeRing() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "upscaled");
+	NextFrame();
+	Step(FrameName(62, "TAA, on a compute ring"), [&] { g.taa.Dispatch(62, true); });
+	Step(FrameName(62, "composite"), [&] { g.draw.Draw(62); });
+	g.Play(63, "on the graphics ring again");
 }
 // The render size changes while the game runs: the route follows after 30 frames, the helper restarts.
 void CompositeFollows() {
@@ -797,6 +872,15 @@ void RasterOneFrame() {
 	RasterTaa g;
 	g.Start();
 	g.Play(61, "replaced at the draw");
+}
+
+void RasterStandIn() {
+	RasterTaa g;
+	Inside::GameMemoryLocated(508);
+	g.Start();
+	g.Play(61, "replaced at the draw");
+	Choose("another output size", UpscalerKind::Fsr3, 1440);
+	g.Play(62, "the helper restarts, and memory was lent: the draw runs all the same");
 }
 
 // ---- The picture without its UI, for frame generation ----
@@ -996,6 +1080,14 @@ void PssrRefused() {
 	g.Play(5, "other flags than the helper was laid out for");
 	g.Play(6, "the helper is on its way out");
 }
+void PssrLayout() {
+	PssrGame g;
+	g.Start();
+	g.Play(2, "upscaled");
+	Step("the helper has begun its history", [] { Inside::HistoryBegun(); });
+	g.r.flags = g.e.title_flags = Libs::Graphics::Pssr::kReverseDepth | Libs::Graphics::Pssr::kAutoExposure;
+	g.Play(3, "other flags than the helper was laid out for: it starts again, with a new history");
+}
 void PssrBusy() {
 	PssrGame g;
 	g.Start();
@@ -1191,6 +1283,7 @@ const std::vector<Case>& Cases() {
 		    {"pssr_plain", "the game's own upscaler chosen", table, packets, PssrOwn, true},
 		    {"pssr_linear", "plain scaling as a mode of its own", table, With(t, With(fsr3, {"KYTY_NATIVE_PSSR=linear"})), PssrLinear, true},
 		    {"pssr_refused", "outside the contract, unsafe places, another layout", table, With(packets, fsr3), PssrRefused, true},
+		    {"pssr_layout", "another layout begins a new history", table, With(packets, fsr3), PssrLayout, true},
 		    {"pssr_busy", "a slot whose output was never read", table, With(packets, fsr3), PssrBusy, true},
 		    {"pssr_memory", "no room for the upscaler", table, With(packets, fsr3), PssrMemory, true},
 		    {"pssr_settings", "a frame generation the route does not take", table, With(packets, With(fsr3, {"KYTY_FRAMEGEN=mako"})), PssrFrameGenChoice, true},
@@ -1213,6 +1306,7 @@ const std::vector<Case>& Cases() {
 		    {"fsr3_misfit_guides", "refused at the last job, with frame generation", own_fsr3, With(chosen, guides), Fsr3MisfitGuides},
 		    {"fsr3_output_1440", "an output of 1440 lines, stretched", own_fsr3, With(chosen, at_1440), Fsr3Scaled},
 		    {"fsr3_fitted", "images that fit, and grow", own_fsr3, With(fsr3, {"KYTY_UPSCALER_FIT=1"}), Fsr3Fitted},
+		    {"fsr3_fit_between", "a frame that fits among those that do not", own_fsr3, With(fsr3, {"KYTY_UPSCALER_FIT=1"}), Fsr3FitBetween},
 
 		    {"taa_same_size", "no scaling, motion rebuilt", velocity, With(v, fsr3), TaaSameSize},
 		    {"taa_scaled_output", "stretched to the output", velocity, With(v, fsr3), TaaScaledOutput},
@@ -1229,6 +1323,11 @@ const std::vector<Case>& Cases() {
 		    {"composite_variant", "SDR, then HDR", table, With(planned, fsr3), CompositeVariant},
 		    {"composite_unread", "guest memory that cannot be read for a while", table, With(planned, fsr3), CompositeUnread},
 		    {"composite_guides", "with frame generation", table, With(planned, With(fsr3, guides)), CompositeGuides},
+		    {"composite_guides_between", "a frame with guides alone among upscaled ones", table, With(planned, With(fsr3, guides)), CompositeGuidesBetween},
+		    {"composite_turns", "turns with the game's own upscaler", table, With(planned, With(fsr3, With(guides, {"KYTY_NATIVE_UPSCALER_AB=0.02"}))),
+		     CompositeTurns},
+		    {"composite_not_drawn_yet", "the start waits for the first last pass", table, With(planned, fsr3), CompositeNotDrawnYet},
+		    {"composite_compute_ring", "a TAA on a compute ring", table, With(planned, fsr3), CompositeComputeRing},
 		    {"composite_hdr_guides", "HDR with frame generation", table, With(planned, With(fsr3, guides)), CompositeHdrGuides},
 		    {"composite_output_1440", "the helper's picture at 1440 lines", table, With(planned, With(fsr3, at_1440)), CompositeOneFrame},
 		    {"composite_no_early_guides", "depth and motion not copied at the TAA: refused", table, With(planned, With(fsr3, {"KYTY_HLX_EARLY_GUIDES=0"})),
@@ -1240,6 +1339,8 @@ const std::vector<Case>& Cases() {
 		    {"composite_keep_taa_flag", "the game's own flag keeps its TAA", table, With(planned, fsr3), CompositeKeepFlag},
 		    {"composite_keep_taa_pass", "a pass that needs the game's TAA", table, With(planned, With(fsr3, {"KYTY_UPSCALER_KEEP_TAA_HASHES=1"})),
 		     CompositeKeepPass},
+		    {"composite_keep_taa_held", "how long one run of that pass counts", table, With(planned, With(fsr3, {"KYTY_UPSCALER_KEEP_TAA_HASHES=1"})),
+		     CompositeKeepHeld},
 		    {"composite_glints", "both filters against bright points", table, With(planned, With(fsr3, {"KYTY_HLX_GLINT_RANK=2", "KYTY_HLX_DESPECKLE=2"})),
 		     CompositeOneFrame},
 		    {"composite_raw_scene", "no filter", table, With(planned, With(fsr3, {"KYTY_HLX_DESPECKLE=0"})), CompositeOneFrame},
@@ -1253,6 +1354,7 @@ const std::vector<Case>& Cases() {
 		    {"raster_output_1440", "an output of 1440 lines, stretched", draw,
 		     With(d, With(With(chosen, at_1440), {"KYTY_RENDER_PRESET_PATCH=@profiles/PPSA21564-render-quality.json"})), RasterOneFrame},
 		    {"raster_guides", "with frame generation", draw, With(d, With(fsr3, guides)), RasterOneFrame},
+		    {"raster_stand_in", "while memory of the game's is lent", draw, With(d, fsr3), RasterStandIn},
 
 		    {"ui_free_scene", "a picture without UI from the composite's scene", roots, With(r, guides), UiFreeScene},
 		    {"ui_free_display", "from the display", table, With(t, guides), UiFreeDisplay},
