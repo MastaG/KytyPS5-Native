@@ -1,7 +1,9 @@
 // MAKO FG's environment switches (graphics/picture/control/makoSwitches.h): what each value means.
 #include "graphics/picture/control/makoSwitches.h"
+#include "graphics/picture/control/makoVariant.h"
 #include "picture/check.h"
 
+#include <cstdlib>
 #include <map>
 #include <set>
 #include <string>
@@ -20,6 +22,23 @@ std::string Folder() {
 	return Switches::ModelFolder(Env, [](const std::string& path) { return g_files.contains(path); });
 }
 } // namespace
+
+PICTURE_TEST(MakoRuntimeSettings) { // the switches are read once; the variant is asked each time
+	namespace MV = Picture::Control::MakoVariant;
+	setenv("KYTY_MAKO_FG_DUMP_FRAMES", "7", 1);
+	CHECK(Switches::ReadRuntimeSettings().dump.frames == 7);
+	setenv("KYTY_MAKO_FG_DUMP_FRAMES", "5", 1);
+	CHECK(Switches::ReadRuntimeSettings().dump.frames == 7);
+	unsetenv("KYTY_MAKO_FG_DUMP_FRAMES");
+	const auto now = MV::Current();
+	MV::SetCurrent(MV::Kind::Game);
+	CHECK(!Switches::ReadRuntimeSettings().optical_flow && Switches::LocalSelected());
+	MV::SetCurrent(MV::Kind::Flow);
+	CHECK(Switches::ReadRuntimeSettings().optical_flow && Switches::ReadRuntimeSettings().optical_flow_asked);
+	MV::SetCurrent(MV::Kind::Program);
+	CHECK(!Switches::LocalSelected());
+	MV::SetCurrent(now);
+}
 
 PICTURE_TEST(MakoProgramSwitches) {
 	g_env  = {};

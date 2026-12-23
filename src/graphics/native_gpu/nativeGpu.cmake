@@ -422,6 +422,7 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/fsr3Settings.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/makoSwitches.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/makoVariant.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/dynamicCadence.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/paceLog.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/realFramePace.cpp"

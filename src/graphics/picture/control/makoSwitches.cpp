@@ -1,6 +1,7 @@
 #include "graphics/picture/control/makoSwitches.h"
 
 #include "graphics/picture/control/makoVariant.h"
+#include "graphics/picture/control/optionValues.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -34,16 +35,22 @@ bool Readable(const std::string& path) {
 	return ::access(path.c_str(), R_OK) == 0;
 }
 
+FrameGenMode FrameGenAsked() {
+	static const FrameGenMode asked = [] {
+		const char* key = Set(Process, "KYTY_FRAMEGEN");
+		return FrameGenOfKey(key != nullptr ? key : "");
+	}();
+	return asked;
+}
+
 } // namespace
 
 bool Selected() {
-	static const bool selected = Is(Process, "KYTY_FRAMEGEN", "mako") || Is(Process, "KYTY_FRAMEGEN", "mako_dynamic");
-	return selected;
+	return IsMako(FrameGenAsked());
 }
 
 bool DynamicSelected() {
-	static const bool dynamic = Is(Process, "KYTY_FRAMEGEN", "mako_dynamic");
-	return dynamic;
+	return FrameGenAsked() == FrameGenMode::MakoDynamic;
 }
 
 bool LocalSelected() {
@@ -182,13 +189,14 @@ Picture::FrameGen::Mako::ProgramSettings ReadProgramSettings() {
 }
 
 Picture::FrameGen::Mako::RuntimeSettings ReadRuntimeSettings() {
-	Picture::FrameGen::Mako::RuntimeSettings s;
-	s.model_dir    = ModelFolder(Process, Readable);
-	s.optical_flow = MakoVariant::Current() == MakoVariant::Kind::Flow;
+	using Picture::FrameGen::Mako::RuntimeSettings;
+	// (never freed: threads that run on while the process ends still ask)
+	static const auto& kSwitches = *new RuntimeSettings {.model_dir = {}, .hud = HudSettingsFrom(Process), .dump = DumpSettingsFrom(Process)};
+	RuntimeSettings    s         = kSwitches;
+	s.model_dir                  = ModelFolder(Process, Readable);
+	s.optical_flow               = MakoVariant::Current() == MakoVariant::Kind::Flow;
 	// By name in the environment, or on the variant row during play.
 	s.optical_flow_asked = MakoVariant::FlowNamed() || MakoVariant::Epoch().load(std::memory_order_relaxed) != 0;
-	s.hud                = HudSettingsFrom(Process);
-	s.dump               = DumpSettingsFrom(Process);
 	return s;
 }
 
