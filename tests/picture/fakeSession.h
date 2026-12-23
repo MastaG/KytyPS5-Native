@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <chrono>
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
 #include <thread>
@@ -44,7 +45,9 @@ inline std::function<Network()> Always(Network network) { // a choice that does 
 	return [network] { return network; };
 }
 inline double           g_now = 1000; // the time, which stands still
+inline int              g_measured = 0; // ends whose memory was measured
 inline std::string      g_last_line;  // of the log
+inline std::map<std::string, std::string> g_line_of; // the last one of each event
 inline Picture::OwnedFd g_kytys_end;  // what the next start gets for a socket
 
 inline std::string SocketPath() {
@@ -77,6 +80,7 @@ public:
 	               .fsr31_start = [] { const int end = dup(g_kytys_end.Get()); g_kytys_end.Reset(); return end; },
 	               .fsr31_join  = [](double) { Notes::Add("join"); return true; },
 	               .images_gone = [] { Notes::Add("images gone"); },
+	               .memory_back = [](long) { g_measured++; },
 	               .wake_worker = [] { Notes::Add("wake"); }},
 	              pipelining) {
 		FakeKfd::Install();
@@ -88,7 +92,9 @@ public:
 			g_last_line = line;
 			const std::string s(line), key = "\"event\":\"";
 			const size_t      at = s.find(key) + key.size();
-			Notes::Add(s.substr(at, s.find('"', at) - at));
+			const std::string event = s.substr(at, s.find('"', at) - at);
+			g_line_of[event]          = s;
+			Notes::Add(event);
 		});
 	}
 	~FakeSession() {
@@ -100,7 +106,8 @@ public:
 		return refuses;
 	}
 
-	// A start whose server answers `reply`. True: it runs then, and `layout` is what the server was told. `network` is the external helper's.
+	// A start whose server answers `reply`, and the trial with `trial_status`. True: it runs then, and `layout` and `trial` are what the server was told.
+	// `network` is the external helper's.
 	bool Start(const Wire::WireLayoutReply& reply = FakeServer::Accepts(), Network network = Network::Fsr4) {
 		if (paths.external_socket) {
 			const OwnedFd listens = Listen(*paths.external_socket);
@@ -112,13 +119,19 @@ public:
 			g_kytys_end = std::move(server->kyty);
 			CHECK(session.Start(Always(Network::Fsr31), [this] { return Connect(); }));
 		}
+		const bool tries = reply.status == 0 && !RefusesImages(); // (else the connection may be closed by now)
 		server->Reply(reply);
+		if (tries && trial_note) server->Note(0, *trial_note);
+		if (tries) server->Done(0, trial_status);
 		CHECK(Soon([this] { return session.Now().phase != Phase::Starting; }));
-		if (session.Running()) layout = server->Take<Wire::WireLayout>();
+		if (session.Running()) {
+			layout = server->Take<Wire::WireLayout>();
+			trial  = server->Take<Wire::WireFrame>();
+		}
 		return session.Running();
 	}
 	bool Connect() {
-		const auto mapped = session.Connect({.layout = SomeLayout(), .create_flags = [] { return 0x49u; }, .pipelining = pipelining});
+		const auto mapped = session.Connect({.layout = SomeLayout(), .create_flags = [] { return 0x49u; }, .pipelining = pipelining, .trial = {.render = {1280, 720}, .output = {2560, 1440}, .reset = 1}, .trial_ms = trial_ms});
 		return mapped.has_value();
 	}
 
@@ -129,7 +142,11 @@ public:
 	Session                        session;
 	std::optional<FakeServer>      server;
 	Wire::WireLayout               layout {};
+	Wire::WireFrame                trial {};
+	int32_t                        trial_status = 0;
+	std::optional<int32_t>         trial_note; // a server that knows Pipelining
 	bool                           pipelining = true; // of the next start's plan
+	int                            trial_ms   = HelperLink::kTrialMs;
 };
 
 } // namespace PictureTests

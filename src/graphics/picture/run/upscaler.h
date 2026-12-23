@@ -7,6 +7,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -28,6 +29,7 @@
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/ownPage.h"
 #include "graphics/picture/run/title.h"
+#include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/fsr31/host.h"
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/helperProcess.h"
@@ -69,6 +71,9 @@ public:
 	[[nodiscard]] Adapters::Composite::LastPass LastPass() const { return last_pass_.load(); } // the colours are this one's; None: none ran yet
 	// The output of the game's PSSR context. Its own output image is smaller with "Upscale to" 1800p or 1440p, so packets are compared with this.
 	[[nodiscard]] Size                      PacketOutput() const { return {packet_output_w_.load(), packet_output_h_.load()}; }
+	// The numbers a server gets for this frame, whose extents are set (Adapters::SetExtents): in the sizes that are in the images.
+	[[nodiscard]] Upscale::FrameNumbers NumbersOf(const Adapters::CapturedFrame& s) const;
+	void     Sharpen(Upscale::FrameNumbers& n) const; // as the Sharpening row says for this game; "Game": as the game tells its own
 	uint64_t MarkUse(Upscale::Reader reader, uint64_t frame) { return images_.Mark(reader, frame); }
 
 	// KYTY_UPSCALER_FIT=1: the shared images, and with them every server's context, take the job's size instead of the largest a title of its kind
@@ -78,7 +83,7 @@ public:
 	void               TooSmallFor(const Adapters::FrameFit::TooSmall& frame); // for a frame; it may start again with larger images
 
 	// ---- Memory ----
-	// What an upscaler takes at these heights (image-options.json, "memory"). -1: not known.
+	// What an upscaler takes at these heights: by image-options.json, "memory", or by what it took when it last ran here. -1: not known.
 	[[nodiscard]] long NeedMiB(Control::UpscalerKind upscaler, int render_h, int output_h) const;
 	// Whether it fits beside the title. `given_back`: what goes back before it starts. Reads /proc.
 	Memory::Room       RoomFor(Control::UpscalerKind upscaler, int render_h, int output_h, long given_back, const char* where) const;
@@ -109,7 +114,11 @@ private:
 	[[nodiscard]] Upscale::LayoutFacts FactsOf(const Adapters::CapturedFrame& s) const;
 	void                               LogLayout(const Upscale::LayoutFacts& facts, const Upscale::Fit& fit, const Upscale::ImageLayout& layout);
 	bool                               MakeRoom(const Adapters::CapturedFrame& s);
+	void                               WatchMemory(uint32_t run);
+	void                               BroughtBack(long mib);
+	[[nodiscard]] bool                 GameMemoryFits() const;
 	bool                               SetUp(const Adapters::CapturedFrame& s);
+	[[nodiscard]] Upscale::FrameNumbers TrialOf(Adapters::CapturedFrame s, const Upscale::LayoutFacts& facts) const;
 	bool                               SetUpStaging(uint64_t bytes);
 
 	Title&          title_;
@@ -136,6 +145,11 @@ private:
 	Upscale::Session          session_;
 	Upscale::FitPolicy        fit_;
 	Memory::LentMemory        game_memory_;
+	struct {
+		Control::UpscalerKind upscaler = Control::UpscalerKind::Game;
+		long                  mib      = -1;
+	} counted_; // what the table says of the present run. Its start writes it, its end reads it
+	std::array<std::atomic<Memory::Took>, static_cast<size_t>(Control::UpscalerKind::Count)> took_ {}; // the last run of each
 	std::atomic<long>         most_that_fits_ {std::numeric_limits<long>::max()}; // (Memory::MostThatFits; until it is read nothing is refused, as for unknown figures)
 };
 

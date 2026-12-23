@@ -43,7 +43,7 @@ public:
 	std::optional<Textures> Import(ImageFiles&& files, const ImageLayout& layout, bool keep_output);
 	// The output image, to ask the kernel for the fence of the job that writes it; -1: not kept.
 	[[nodiscard]] int OutputFile() const { return output_.Get(); }
-	void              Drop(); // of a server that stops: freed now, or once the GPU is done with them
+	bool              Drop(); // of a server that stops: freed now (true), or once the GPU is done with them
 	// Instead of Drop, when nobody knows whether the GPU will still get to them (memory/keptForGpu.h): they stay mapped until Kyty ends, and the
 	// next ones get other addresses.
 	void              Keep();

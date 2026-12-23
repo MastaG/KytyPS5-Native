@@ -1,31 +1,35 @@
 // One game's run (src/graphics/picture/run/) with threads: what happens when the menu, the automatic start, the game and the frame worker want something at
 // the same time. The run is the real one, made for each test over an emulator of the test's own (run/emulator.h); there is no GPU, no game and no helper
-// program, and no upscaler starts. What it does for a frame, word for word, is in picture_golden_tests.
+// program; the upscaler that starts is a made-up server (fakeBoard.h). What the run does for a frame, word for word, is in picture_golden_tests.
 #include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <functional>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <utility>
 #include <vector>
 
+#include "fakeBoard.h"
 #include "graphics/picture/adapters/capturedFrame.h"
+#include "graphics/picture/adapters/frameFit.h"
+#include "graphics/picture/adapters/liveCheck.h"
 #include "graphics/picture/adapters/writerChoice.h"
 #include "graphics/picture/base/base.h"
-#include "graphics/picture/base/ownedFd.h"
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/settings.h"
+#include "graphics/picture/control/upscalerStatus.h"
+#include "graphics/picture/framegen/stageState.h"
+#include "graphics/picture/gpu/image.h"
 #include "graphics/picture/ledger/missingGuides.h"
 #include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/gameRun.h"
 #include "graphics/picture/titles/renderSize.h"
-#include "graphics/picture/upscale/fsr31/host.h"
-#include "graphics/picture/upscale/fsr31/server.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "picture/check.h"
 #include "picture/fakeKfd.h"
@@ -37,11 +41,14 @@ using Control::UpscalerKind;
 using Titles::Preset;
 
 namespace {
-constexpr Memory::SystemMemory kPlenty {6000, 500, 0.0, 5000, 14000}, kNone {100, 0, 0.0, 5000, 14000};
+constexpr Memory::SystemMemory kPlenty {6000, 500, 0.0, 5000, 14000, 30000}, kNone {100, 0, 0.0, 5000, 14000, 30000};
 Memory::SystemMemory  g_memory = kPlenty;
 std::function<void()> g_meanwhile; // once, as the memory is next read: that is in the middle of a change
 std::mutex            g_memory_mutex; // for both
+std::atomic<long>     g_own_takes {0}; // MiB, of the game's own upscaler, while its memory is there
+std::atomic<bool>     g_own_there {true};
 std::atomic<int>      g_sharpen {-1};
+std::atomic<const char*> g_title {"PPSA38500"};
 } // namespace
 
 // ---- What a run is linked with and this test plays ----
@@ -55,21 +62,18 @@ SystemMemory ReadSystemMemory(bool) {
 		now       = g_memory;
 	}
 	if (meanwhile) meanwhile();
+	const long held = FakeBoard::g_server.holds, swapped = held != 0 ? FakeBoard::g_server.swapped.load() : 0;
+	now.available -= held - swapped + (g_own_there ? g_own_takes.load() : 0);
+	now.swap_free -= swapped;
 	return now;
 }
 long AvailableMiB() { return 0; }
 } // namespace Picture::Memory
-namespace Picture::Upscale::Fsr31 {
-int  Host::Start() { return -1; } // (no server: every start fails)
-bool Host::Join(double) { return true; }
-void Serve(OwnedFd, const Settings&) {}
-} // namespace Picture::Upscale::Fsr31
-
 namespace {
 using Env = std::vector<std::pair<const char*, std::string>>;
 
 constexpr Run::Emulator kEmulator {
-    .title_id            = [] { return std::string("PPSA38500"); },
+    .title_id            = [] { return std::string(g_title); },
     .pro_mode            = [] { return false; },
     .mode_sizes          = [](bool, bool) { return Run::Emulator::ModeSizes {}; },
     .pssr_session        = [] { return Adapters::Pssr::BaseSession {}; },
@@ -82,7 +86,8 @@ constexpr Run::Emulator kEmulator {
     .mako_variant        = [] { return 0u; },
     .wake_held           = [] {},
     .graphics_waits_for  = [](int) { return false; },
-    .lend                = {.give = [](uint64_t, uint64_t) -> uint64_t { return 0; }, .take = [](uint64_t, uint64_t) { return Memory::LentMemory::Ops::Taken {}; }},
+    .lend                = {.give = [](uint64_t, uint64_t) { g_own_there = false; return uint64_t {224} << 20u; }, // (14 of its blocks: PPSA26344's 253 MiB)
+                            .take = [](uint64_t, uint64_t) { g_own_there = true; return Memory::LentMemory::Ops::Taken {1, true}; }},
     .call_began          = [](uint64_t) {},
     .output_written      = [](const uint32_t (&)[8]) {},
     .picture_made        = [](const Adapters::CapturedFrame&) {},
@@ -97,7 +102,8 @@ void MemoryIs(const Memory::SystemMemory& now) {
 }
 
 // A title that renders at 1440 lines from its start on, with a TAA and a last pass that its profile knows. Never freed, as the one of the emulator.
-Run::GameRun& NewRun(const Env& more) {
+Run::GameRun& NewRun(const Env& more, const char* title = "PPSA38500") {
+	g_title = title;
 	static std::vector<std::string> set;
 	for (const auto& name: set) unsetenv(name.c_str());
 	set.clear();
@@ -108,7 +114,12 @@ Run::GameRun& NewRun(const Env& more) {
 	           {"KYTY_UPSCALER_RUNTIME_RESULTS", ""}};
 	env.insert(env.end(), more.begin(), more.end());
 	for (const auto& [name, value]: env) setenv(name, value.c_str(), 1), set.emplace_back(name);
-	PictureTests::FakeKfd::Install();
+	PictureTests::FakeKfd::Install(FakeBoard::kDrm);
+	FakeBoard::g_server.there = false;
+	FakeBoard::g_server.takes = FakeBoard::g_server.swapped = 0;
+	g_own_takes = 0;
+	g_own_there = true;
+	Control::ClearFallback("upscaler");
 	g_sharpen = -1;
 	MemoryIs(kPlenty);
 	static auto& runs = *new std::vector<Run::GameRun*>; // (held, so that a leak checker finds nothing lost)
@@ -266,6 +277,172 @@ PICTURE_TEST(RunFlipsAreFreeForTheLog) {
 	PictureTests::Meanwhile other([&] { (void)flips.FrameOf(0x1000, 0); });
 	(void)flips.FrameOf(0x1000, 0);
 	CHECK(other.AtOnce(1));
+}
+
+// ---- With an upscaler ----
+namespace {
+template <class Done>
+bool Soon(Done done, int ms = 8000) {
+	for (int i = 0; i < ms && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	return done();
+}
+// A frame as its TAA shows it, all of it at the size the title renders at.
+Adapters::CapturedFrame TaaFrame() {
+	Adapters::CapturedFrame s;
+	constexpr Size          kRender {2560, 1440};
+	const auto              image = [&](unsigned role, uint32_t format) {
+        s.res[role] = {.t = Gpu::LinearTexture(0x4000000000ull + role * 0x10000000ull, kRender.w, kRender.h, format), .present = true};
+	};
+	image(Adapters::kColor, Gpu::kRgba16f);
+	image(Adapters::kDepth, Gpu::kR32f);
+	image(Adapters::kMotion, Gpu::kRg16f);
+	image(Adapters::kOutput, Gpu::kRgba16f);
+	s.stage      = 4;
+	s.n.render   = kRender;
+	s.n.output   = kRender;
+	s.n.frame_ms = 25;
+	s.n.jitter[0] = std::numeric_limits<float>::quiet_NaN(); // (no server gets such a number)
+	return s;
+}
+// The player chooses Kyty's FSR 3.1, and a frame asks for its start.
+void Starts(Run::GameRun& run) {
+	FakeBoard::g_server.there = true;
+	FakeBoard::g_server.frames.clear();
+	run.changes.Apply({.upscaler = UpscalerKind::Fsr3});
+	run.frames.StartWorker();
+	CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = run.upscaler.Session().Now()}) == Adapters::Admission::Starts);
+}
+void Proves(Run::GameRun& run) { // the check of its first frames passes
+	for (int i = 0; i < Adapters::LiveCheck::kPasses; i++) run.title.Complete(TaaFrame());
+	CHECK(run.title.Verified());
+}
+std::string RowOfUpscaler(Run::GameRun& run) { // as the player reads it: what runs instead, and why; empty: it runs as asked, or nothing is said yet
+	std::this_thread::sleep_for(std::chrono::milliseconds(600)); // (a tick does something every half second)
+	run.notices.Tick();
+	for (const auto& f: Control::RunningFallbacks().All()) {
+		if (f.row == "upscaler") return f.running + ": " + f.why;
+	}
+	return {};
+}
+} // namespace
+
+// The server's first frame is a trial on the start's thread, in the sizes that the game's first one will have: it is upscaled at the last pass, though this title's
+// TAA writes at the render size. Meanwhile nothing runs. Then the game's first frame begins a history of its own.
+PICTURE_TEST(RunTriesTheUpscalerFirst) {
+	auto& run                       = NewRun({});
+	auto& session                   = run.upscaler.Session();
+	FakeBoard::g_server.holds_trial = true;
+	g_sharpen = 7;
+	Starts(run);
+	CHECK(Soon([] { return FakeBoard::g_server.Frames().size() == 1; }));
+	(void)run.upscaler.TakeHistoryBegins(); // (the choice has asked for one too)
+	CHECK(session.Now().phase == Upscale::Phase::Starting && run.upscaler.Images().region[Adapters::kColor].w == 0 && run.frames.StageFacts().upscaler_ahead);
+	FakeBoard::g_server.holds_trial = false;
+	CHECK(Soon([&] { return session.Running(); }) && !run.frames.StageFacts().upscaler_ahead && FakeBoard::g_images == 6);
+	CHECK(run.upscaler.TakeHistoryBegins());
+	const auto trial = FakeBoard::g_server.Frames().front();
+	CHECK(trial.id == 0 && trial.reset == 1 && trial.rw == 2560 && trial.rh == 1440 && trial.ow == 3840 && trial.oh == 2160);
+	CHECK(trial.frame_ms == 25 && trial.jitter[0] == 0 && trial.sharpen == 1 && trial.sharpness == 0.7f);
+	auto later = TaaFrame(); // a last pass's frame has the upscaler's own image for its output
+	later.res[Adapters::kOutput].t = Gpu::LinearTexture(0x5000000000ull, 3840, 2160, Gpu::kRgba16f);
+	Adapters::SetExtents(later);
+	const auto n = run.upscaler.NumbersOf(later);
+	CHECK(n.render == Size(2560, 1440) && n.output == Size(3840, 2160));
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }) && FakeBoard::g_images == 0);
+
+	FakeBoard::g_server.trial_status = Upscale::Wire::kStatusNoRoom; // the network does not fit after all
+	Starts(run);
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && session.Now().no_room && FakeBoard::g_images == 0);
+	CHECK(FakeBoard::g_server.ended == FakeBoard::g_server.started);
+	FakeBoard::g_server.trial_status = 0;
+}
+
+// The system runs short in play: frame generation gives its memory back first, then the upscaler. The player reads it once, and nothing starts by itself again.
+PICTURE_TEST(RunGivesWay) {
+	const Env kNoCalibration = {{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}};
+	auto&     run        = NewRun(kNoCalibration, "PPSA01341");
+	auto&     session    = run.upscaler.Session();
+	auto&     stage      = run.guides.Stage();
+	run.upscaler.GameMemory().SetRanges({{0x7000000000ull, 0x7000000000ull + (253ull << 20u)}});
+	Proves(run);
+	Starts(run);
+	CHECK(Soon([&] { return session.Running(); }) && run.upscaler.GameMemory().Away()); // (lent meanwhile)
+	run.changes.SetFrameGen(FrameGenMode::Fsr3);
+	CHECK(Soon([&] { (void)stage.GuidesFor({3840, 2160}); return stage.Runs(); }));
+
+	MemoryIs({.available = 20, .swappable = 110}); // (at the first look; what lasts for 3 s is tested in picture_tests)
+	CHECK(Soon([&] { return !stage.Runs(); }) && stage.Now().state == FrameGen::State::Paused);
+	std::this_thread::sleep_for(std::chrono::milliseconds(600));
+	CHECK(stage.Holds() && session.Running()); // the GPU may still use the guides, and the upscaler waits for the memory that they are
+	CHECK(Soon([&] { stage.FlipPassed(); return !stage.Holds(); }));
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }));
+	CHECK(session.Now().no_room && FakeBoard::g_images == 0 && FakeBoard::g_server.ended == FakeBoard::g_server.started);
+	CHECK(RowOfUpscaler(run).empty()); // it is not known yet what runs instead
+
+	auto& own = run.upscaler.GameMemory();
+	MemoryIs({.available = 224 + 63});
+	run.upscaler.GiveGameMemoryBack(); // (a frame of the game's asks for it)
+	CHECK(Soon([&] { return own.Short(); }) && own.Away()); // it would bring the lack back
+	CHECK(RowOfUpscaler(run) == std::string(Control::kPlainScaling) + ": there was not enough memory for it");
+	MemoryIs({.available = 224 + 64});
+	CHECK(Soon([&] { run.upscaler.GiveGameMemoryBack(); return !own.Away(); }));
+	CHECK(RowOfUpscaler(run) == "Game's own: there was not enough memory for it");
+	const int starts = FakeBoard::g_server.started;
+	for (int i = 0; i < 50; i++) {
+		CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()}) != Adapters::Admission::Starts);
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	}
+	CHECK(FakeBoard::g_server.started == starts);
+	run.changes.SetFrameGen(FrameGenMode::Off);
+
+	auto& unguarded = NewRun({{"KYTY_HLX_MEMORY_GUARD", "0"}});
+	MemoryIs({.available = 20});
+	Starts(unguarded);
+	CHECK(Soon([&] { return unguarded.upscaler.Session().Running(); }));
+	std::this_thread::sleep_for(std::chrono::milliseconds(1000));
+	CHECK(unguarded.upscaler.Session().Running());
+	unguarded.upscaler.AskStop();
+	CHECK(Soon([&] { return unguarded.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
+}
+
+// PPSA26344's margins (ip-s0-rmbk2-025733): with the upscaler 87 MiB are available, without it and with the game's own memory still lent 247, which is less than the
+// table counts for a start. It ran in that memory, so it starts there again: the player has chosen another size, or the game has.
+PICTURE_TEST(RunStartsAgainWhereItRan) {
+	const Env kNoCalibration = {{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}};
+	auto&      run     = NewRun(kNoCalibration, "PPSA01341");
+	auto&      session = run.upscaler.Session();
+	const long counted = run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1440, 2160);
+	run.upscaler.GameMemory().SetRanges({{0x7000000000ull, 0x7000000000ull + (253ull << 20u)}});
+	Proves(run);
+	FakeBoard::g_server.takes   = counted - 80;
+	FakeBoard::g_server.swapped = 20; // (the next one takes that too at first)
+	g_own_takes               = 167;
+	MemoryIs({.available = counted - 80 + 87, .swappable = 62, .swap_free = 30000});
+	Starts(run);
+	CHECK(Soon([&] { return session.Running(); }) && Memory::ReadSystemMemory(true).available == 87 + 20);
+	session.FrameOk();
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }) && run.upscaler.GameMemory().Away());
+	CHECK(Memory::Judge(Memory::ReadSystemMemory(true), counted, 0) == Memory::Room::NoMemory);
+	CHECK(run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1440, 2160) == counted - 80 && run.upscaler.NeedMiB(UpscalerKind::Hlx, 1440, 2160) == 677);
+	run.upscaler.LookForRoom(); // (what RECORD goes by before a packet)
+	CHECK(run.upscaler.RoomSeen(UpscalerKind::Fsr3, 1440, 2160) && !run.upscaler.RoomSeen(UpscalerKind::HlxDlss, 1440, 2160));
+	Starts(run);
+	CHECK(Soon([&] { return session.Now().phase != Upscale::Phase::Starting; }) && session.Running() && !session.Now().no_room);
+	session.FrameOk();
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }));
+
+	// The game has grown meanwhile, and this one is refused. Its own upscaler has its memory again, as before all this, though little is left beside it.
+	auto& own = run.upscaler.GameMemory();
+	MemoryIs({.available = 247, .swappable = 62});
+	Starts(run);
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && session.Now().no_room && own.Away());
+	CHECK(RowOfUpscaler(run).empty()); // (plain scaling, for a moment)
+	run.upscaler.GiveGameMemoryBack();
+	CHECK(Soon([&] { return !own.Away(); }) && !own.Short() && Memory::ReadSystemMemory(true).available == 80);
+	CHECK(RowOfUpscaler(run) == "Game's own: there was not enough memory for it");
 }
 
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.

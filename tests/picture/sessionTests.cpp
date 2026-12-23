@@ -33,7 +33,7 @@ PICTURE_TEST(RunStartsAndStops) {
 	FakeSession f;
 	CHECK(Is(f.session, Phase::Off) && f.session.Link() == nullptr);
 	CHECK(f.Start(FakeServer::Accepts(Wire::kRunsD3d12, "no device")) && f.session.Now().network == Network::Fsr31);
-	CHECK(Notes::The().Take() == "hlx_connected" && g_last_line.find("\"flags\":\"0x49\",\"runs\":\"d3d12\"") != std::string::npos);
+	CHECK(Notes::The().Take() == "hlx_connected, hlx_trial" && g_line_of["hlx_connected"].find("\"flags\":\"0x49\",\"runs\":\"d3d12\"") != std::string::npos);
 	CHECK(f.session.RunsOn().on == Wire::kRunsD3d12 && f.session.RunsOn().why == "no device" && f.session.Link() != nullptr);
 	CHECK(f.session.LastUse() == g_now); // copies into the images may be under way before the first frame
 
@@ -59,6 +59,24 @@ PICTURE_TEST(RunStartsAndStops) {
 	char byte;
 	CHECK(recv(f.server->own.Get(), &byte, 1, 0) == 0); // it is told by the end of the connection
 	CHECK(f.Start()); // and again
+}
+
+// What a run took is what its end brings back: of one that has served a frame, and whose server and images go in one.
+PICTURE_TEST(RunIsMeasuredAtItsEnd) {
+	g_measured      = 0;
+	const auto ends = [](bool defer, bool serves, ImageUse use) {
+		FakeSession f({}, {}, defer);
+		CHECK(f.Start());
+		if (serves) f.session.FrameOk();
+		if (defer) f.images.Mark(Reader::Graphics, 5);
+		f.session.AskStop();
+		g_now += 2;
+		f.session.StopWhenDrained([use] { return use; });
+		CHECK(Is(f.session, Phase::Off));
+		return std::exchange(g_measured, 0);
+	};
+	CHECK(ends(false, true, ImageUse::None) == 1);
+	CHECK(ends(false, false, ImageUse::None) == 0 && ends(true, true, ImageUse::None) == 0 && ends(false, true, ImageUse::Unknown) == 0);
 }
 
 // With deferral a stop leaves the images to the GPU's last reader. They go as soon as that has passed, not only when the next server needs their
@@ -122,6 +140,57 @@ PICTURE_TEST(RunFailsToStart) {
 	g_kytys_end.Reset(); // no server at all
 	CHECK(f.session.Start(Always(Network::Fsr31), [&] { return f.Connect(); }) && Soon([&] { return f.session.Now().phase == Phase::Failed; }));
 	CHECK(Why() == "fsr3_start" && Notes::The().Take() == "hlx_start_failed, join");
+}
+
+// The server builds its network for a trial, before any frame of the game's can wait for it: one that fails there has never run.
+PICTURE_TEST(RunTriesFirst) {
+	FakeSession f;
+	CHECK(f.Start() && f.trial.magic == Wire::kFrameMagic && f.trial.id == 0 && f.trial.reset == 1 && f.trial.rw == 1280 && f.trial.oh == 1440);
+	CHECK(f.trial.backend == Wire::kBackendFsr3 && f.server->Nothing());
+	CHECK(g_last_line == "{\"event\":\"hlx_trial\",\"backend\":2,\"ms\":0,\"gpu_ms\":2.0,\"render\":[1280,720],\"output\":[2560,1440]}");
+	f.session.AskStop();
+	g_now += 2;
+	f.session.StopWhenDrained(kNothingOwed);
+
+	for (const int32_t status: {int32_t {Wire::kStatusFailed}, int32_t {Wire::kStatusNoRoom}}) {
+		Notes::The().Take();
+		f.trial_status = status;
+		CHECK(!f.Start() && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Link() == nullptr);
+		CHECK(Notes::The().Take() == "hlx_connected, hlx_start_failed, unmap 6, join" && Why() == "trial_status"); // nothing is left of it
+		CHECK(f.session.Now().no_room == (status == Wire::kStatusNoRoom));
+		f.session.NewAttempt();
+	}
+}
+
+// The choice has changed while the server came up: it does not build a network for nobody.
+PICTURE_TEST(RunTriesNothingForAStop) {
+	FakeSession f;
+	f.server.emplace();
+	g_kytys_end = std::move(f.server->kyty);
+	CHECK(f.session.Start(Always(Network::Fsr31), [&f] {
+		return f.session.Connect({.layout = SomeLayout(), .create_flags = [&f] { return f.session.AskStop(), 0u; }, .trial = {}}).has_value();
+	}));
+	f.server->Reply(FakeServer::Accepts());
+	CHECK(Soon([&] { return Is(f.session, Phase::Draining); }));
+	(void)f.server->Take<Wire::WireLayout>();
+	CHECK(f.server->Nothing());
+	g_now += 2;
+	f.session.StopWhenDrained(kNothingOwed);
+	CHECK(Is(f.session, Phase::Off));
+}
+
+// Until its answer is there the session only starts: no frame is let in, and the images are nobody's.
+PICTURE_TEST(RunStartsUntilTheTrialIsOver) {
+	FakeSession f;
+	f.server.emplace();
+	g_kytys_end = std::move(f.server->kyty);
+	CHECK(f.session.Start(Always(Network::Fsr31), [&] { return f.Connect(); }));
+	f.server->Reply(FakeServer::Accepts());
+	(void)f.server->Take<Wire::WireLayout>(nullptr, 0);
+	CHECK(f.server->Take<Wire::WireFrame>(nullptr, 0).id == 0); // (it is under way)
+	CHECK(Is(f.session, Phase::Starting) && !f.session.ImagesThere() && f.session.Link() == nullptr && Busy(f.session.Now(), true));
+	f.server->Done(0);
+	CHECK(Soon([&] { return Is(f.session, Phase::Running); }) && f.session.ImagesThere() && !Busy(f.session.Now(), true));
 }
 
 // Two runs have left their images to a GPU that may still get to them. No further start can end well, so none takes anything for it.
@@ -232,7 +301,7 @@ PICTURE_TEST(RunFrameFails) {
 	CHECK(f.Start());
 	f.session.FrameOk();
 	f.session.FrameOk();
-	CHECK(f.session.ServedInARow() == 2 && f.session.Now().proven);
+	CHECK(f.session.ServedInARow() == 2);
 	f.session.FrameFailed();
 	CHECK(f.session.ServedInARow() == 0 && Is(f.session, Phase::Draining, FailedAt::Frame));
 	g_now += 2;
@@ -304,9 +373,18 @@ std::string LastWords(const std::string& socket) { // of the process a helper ha
 	auto answer   = FakeServer::Accepts();
 	answer.status = does == "refuses the layout" ? 1 : 0;
 	server.Reply(answer);
+	if (answer.status == 0) {
+		(void)server.Take<Wire::WireFrame>(nullptr, 0);
+		if (does == "killed at the trial") kill(getpid(), SIGKILL);
+		if (does == "is late at the trial") {
+			usleep(1500000);
+			_exit(4);
+		}
+		server.Done(0);
+	}
 	char byte;
-	(void)recv(server.own.Get(), &byte, 1, 0); // until the first frame, or until Kyty closes it
-	if (does == "refuses the layout") pause(); // (until Kyty ends it)
+	(void)recv(server.own.Get(), &byte, 1, 0); // until the game's first frame, or until Kyty closes it
+	if (does == "refuses the layout" || does == "does not end") pause(); // (until Kyty ends it)
 	if (does == "leaves one behind") prctl(PR_SET_NAME, "hlx_server_test"); // (before the fork: the one left behind has the name from its first moment)
 	if (does == "leaves one behind" && fork() == 0) { // what Wine has started ends a little later than Wine
 		usleep(200000);
@@ -354,8 +432,9 @@ void StopNow(FakeSession& f) {
 PICTURE_TEST(RunHelperServes) {
 	const HelperHome home;
 	FakeSession      f(home.paths);
-	CHECK(StartHelperThat(f, "serve") && Notes::The().Take() == "hlx_spawn, hlx_connected");
-	CHECK(g_last_line.starts_with("{\"event\":\"hlx_connected\",\"process\":\"") && !g_last_line.starts_with("{\"event\":\"hlx_connected\",\"process\":\"\""));
+	CHECK(StartHelperThat(f, "serve") && Notes::The().Take() == "hlx_spawn, hlx_connected, hlx_trial");
+	const std::string& line = g_line_of["hlx_connected"];
+	CHECK(line.starts_with("{\"event\":\"hlx_connected\",\"process\":\"") && !line.starts_with("{\"event\":\"hlx_connected\",\"process\":\"\""));
 	f.session.AskStop();
 	StopNow(f);
 	CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room && Notes::The().Take() == "wake, unmap 6, images gone, join, hlx_stopped");
@@ -474,13 +553,62 @@ PICTURE_TEST(RunHelperEndsAtTheLayout) {
 	CHECK(!StartHelperThat(f, "refuses the layout") && Notes::The().Take() == "hlx_spawn, hlx_start_failed"); // (Kyty ends that one)
 }
 
+// The kernel ends it while it builds its network, which is when it takes most of its memory.
+PICTURE_TEST(RunHelperEndsAtTheTrial) {
+	const HelperHome home;
+	FakeSession      f(home.paths);
+	CHECK(!StartHelperThat(f, "killed at the trial") && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room);
+	CHECK(Notes::The().Take() == "hlx_spawn, hlx_connected, hlx_start_failed, unmap 6, hlx_ended, hlx_killed");
+	CHECK(g_line_of["hlx_start_failed"].find("\"why\":\"trial_closed\"") != std::string::npos);
+}
+
+// It is late with its network. It is not killed while it may still build that: HLX would leave the shader set out for good.
+PICTURE_TEST(RunHelperIsLateAtTheTrial) {
+	const HelperHome home;
+	FakeSession      f(home.paths);
+	f.trial_ms = 100;
+	CHECK(!StartHelperThat(f, "is late at the trial") && Is(f.session, Phase::Failed, FailedAt::Start) && !f.session.Now().no_room);
+	CHECK(g_line_of["hlx_start_failed"].find("\"why\":\"trial_timeout\"") != std::string::npos);
+	CHECK(g_last_line == "{\"event\":\"hlx_ended\",\"exit_code\":4,\"signal\":0}"); // by itself
+}
+
+// For lack of memory a helper is ended at once, whatever it is at: one that has to read its own memory back first would take long, and more memory.
+PICTURE_TEST(RunHelperGivesWay) {
+	const HelperHome home;
+	FakeSession      f(home.paths);
+	const auto       gives_way = [&](const char* does, bool for_memory) { // seconds until its server has gone; its pictures are still read
+		CHECK(StartHelperThat(f, does));
+		if (for_memory) {
+			CHECK(f.session.GiveWay(f.session.Now().generation));
+		} else {
+			f.session.AskStop();
+		}
+		f.session.FrameOk(); // (it is not late)
+		usleep(300000); // after the last use
+		const double began = Picture::MonoSec();
+		f.session.StopWhenDrained([] { return ImageUse::Read; });
+		return f.session.Link() == nullptr ? Picture::MonoSec() - began : -1;
+	};
+	const double took = gives_way("does not end", true);
+	CHECK(took >= 0 && took < 1 && Notes::The().Count("hlx_server_gone") == 1 && Notes::The().Count("unmap 6") == 0 && Is(f.session, Phase::Draining, FailedAt::Frame));
+	CHECK(Notes::The().Count("hlx_ended") == 0); // (killed by Kyty, not found dead)
+	StopNow(f);
+	CHECK(Is(f.session, Phase::Failed, FailedAt::Frame) && f.session.Now().no_room && Notes::The().Count("unmap 6") == 1);
+	f.session.NewAttempt();
+	CHECK(gives_way("does not end", true) >= 0); // the next one as well
+	StopNow(f);
+	f.session.NewAttempt();
+	CHECK(gives_way("serve", false) == -1); // any other stop waits for the readers first
+	StopNow(f);
+}
+
 // Somebody else's helper: none is started, none is waited for.
 PICTURE_TEST(RunExternalHelper) {
 	HelperPaths p;
 	p.external_socket = SocketPath();
 	FakeSession f(p);
-	CHECK(f.Start() && f.session.Now().network == Network::Fsr4 && Notes::The().Take() == "hlx_connected");
-	CHECK(g_last_line.starts_with("{\"event\":\"hlx_connected\",\"process\":\"\","));
+	CHECK(f.Start() && f.session.Now().network == Network::Fsr4 && Notes::The().Take() == "hlx_connected, hlx_trial");
+	CHECK(g_line_of["hlx_connected"].starts_with("{\"event\":\"hlx_connected\",\"process\":\"\","));
 	f.session.AskStop();
 	g_now += 2;
 	f.session.StopWhenDrained(kNothingOwed);

@@ -1,6 +1,7 @@
 #include "graphics/picture/upscale/session.h"
 
 #if defined(__linux__)
+#include <algorithm>
 #include <cerrno>
 #include <ctime>
 #include <thread>
@@ -11,7 +12,7 @@
 namespace Picture::Upscale {
 namespace {
 // Usual is 0.4 s from the helper's start until it takes the connection. It answers the layout once its device and the images are made; the
-// network itself is built at the first frame.
+// network itself is built for the trial.
 constexpr double kConnectSec = 40.0;
 constexpr int    kLayoutMs   = 40000;
 // What a server gets to end by itself; and one that has closed the connection first, so is ending already, until its end is known.
@@ -19,6 +20,9 @@ constexpr double kEndSec   = 5.0;
 constexpr int    kEndingMs = 1000;
 // The work behind a frame's gate reads the output image, and nothing says when it has: after a second it long has.
 constexpr double kIdleSec = 1.0;
+// A frame is owed from its last pass on, and its first ones may have been left out before the server had to go: then nothing but the server makes its picture.
+// Each such pass counts as a use (Frames::Decide), and the last one follows within a frame's time.
+constexpr double kHalfInSec = 0.25;
 
 const char* RunsName(uint32_t runs) {
 	return runs == Wire::kRunsVulkan ? "vulkan" : runs == Wire::kRunsD3d12 ? "d3d12" : "unknown";
@@ -41,11 +45,11 @@ Session::Runs Session::RunsOn() const {
 }
 
 // What the start's thread and the worker report is always about the present run: a stop waits for the end of the start, and for every frame owed.
-Act Session::Tell(Event event, Network network) {
+Act Session::Tell(Event event, Network network, std::optional<uint32_t> run) {
 	Act act;
 	{
 		std::lock_guard lock(mutex_);
-		act = Step(machine_, event, machine_.generation, network);
+		act = Step(machine_, event, run.value_or(machine_.generation), network);
 		phase_.store(machine_.phase, std::memory_order_release);
 	}
 	if (act == Act::Unexpected) LogJson("{\"event\":\"error\",\"what\":\"upscaler session\",\"unexpected\":%d}", static_cast<int>(event));
@@ -57,6 +61,12 @@ void Session::AskStop() {
 	parts_.wake_worker();
 }
 
+bool Session::GiveWay(uint32_t run) {
+	if (Tell(Event::GiveWay, Network::None, run) != Act::CloseAdmission) return false;
+	parts_.wake_worker();
+	return true;
+}
+
 void Session::NewAttempt() {
 	(void)Tell(Event::NewAttempt);
 }
@@ -66,7 +76,6 @@ void Session::RefuseForMemory() {
 }
 
 void Session::FrameOk() {
-	(void)Tell(Event::FrameOk);
 	served_.fetch_add(1);
 }
 
@@ -100,7 +109,7 @@ struct Session::Attempt {
 	double    began        = 0;
 	int64_t   helper_start = 0; // time() just before; 0: not started here
 	HelperEnd end;              // when the helper has ended before it took the connection
-	bool      hung_up = false;  // it took the connection and closed it before all was there
+	int       ends_ms = 0;      // what a server that took the connection gets to end by itself
 
 	void Failed(const char* why, int err) const {
 		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"%s\",\"errno\":%d,\"exited\":%d,\"exit_code\":%d,\"signal\":%d,\"ms\":%.0f}", why, err,
@@ -127,7 +136,7 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	const double connected = MonoSec();
 	LayoutAnswer answer    = link_->Layout(plan.layout, flags, asks, kLayoutMs);
 	const double replied   = MonoSec();
-	a.hung_up              = answer.end == LayoutEnd::Send || answer.end == LayoutEnd::Receive || answer.end == LayoutEnd::Closed;
+	if (answer.end == LayoutEnd::Send || answer.end == LayoutEnd::Receive || answer.end == LayoutEnd::Closed) a.ends_ms = kEndingMs;
 	if (answer.NoRoom()) RefuseForMemory();
 	if (answer.end == LayoutEnd::Send) {
 		a.Failed(Name(answer.end), answer.err);
@@ -145,9 +154,30 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	}
 	LogJson("{\"event\":\"hlx_connected\",\"process\":\"%s\",\"flags\":\"0x%x\",\"runs\":\"%s\",\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"import_ms\":%.0f}",
 	        ProcessName(child_.pid).c_str(), flags, RunsName(answer.runs), Ms(a.began, connected), Ms(connected, replied), Ms(replied, MonoSec()));
+	if (!Now().stop_asked && !TryOut(plan, a)) { // (no frame comes to one that is to be stopped)
+		(void)parts_.images.Drop();
+		return std::nullopt;
+	}
 	if (a.network == Network::Fsr4) parts_.tier.Started(a.helper_start, MonoSec()); // (the others have one shader set each)
 	NoteUse(); // (copies into the images can be on the GPU before the first frame is owed)
 	return images;
+}
+
+// The server builds its network for the first frame it gets. That was one of the game's, which stood still meanwhile: 0.2 to 0.4 s, up to 3.9 s in a busy system.
+bool Session::TryOut(const StartPlan& plan, Attempt& a) {
+	const auto&       numbers = plan.trial;
+	const FrameAnswer t       = link_->Trial(numbers, plan.trial_ms);
+	if (t.end == FrameEnd::Ok) {
+		LogJson("{\"event\":\"hlx_trial\",\"backend\":%d,\"ms\":%.0f,\"gpu_ms\":%.1f,\"render\":[%u,%u],\"output\":[%u,%u]}", static_cast<int>(BackendOf(a.network)),
+		        t.waited_ms, static_cast<double>(t.gpu_ms), numbers.render.w, numbers.render.h, numbers.output.w, numbers.output.h);
+		return true;
+	}
+	LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"trial_%s\",\"errno\":%d,\"status\":%d,\"ms\":%.0f,\"limit_ms\":%d}", Name(t.end), t.err, t.status, t.waited_ms,
+	        t.limit_ms);
+	if (t.NoRoom()) RefuseForMemory();
+	// One that is late gets the time to finish what it builds: HLX FSR 4 leaves out for good the shader set at which it was once killed (hlxSkipNote.h).
+	a.ends_ms = t.end == FrameEnd::Timeout ? static_cast<int>(kEndSec * 1e3) : kEndingMs;
+	return false;
 }
 
 // A connection to a server of this network, started here unless somebody else's is to be used. Empty: the log says why not.
@@ -172,11 +202,11 @@ OwnedFd Session::Reach(Attempt& a) {
 	return socket;
 }
 
-// Leaves nothing of a start that failed; of the images there is nothing (SharedImages::Import).
+// Leaves nothing of a start that failed; of the images there is nothing (SharedImages::Import, or TryConnect).
 void Session::Abandon(const Attempt& a) {
 	link_.reset();
 	if (a.network == Network::Fsr31) (void)parts_.fsr31_join(kEndSec);
-	NoteEnd(StopHelper(&child_, a.hung_up ? kEndingMs : 0), true);
+	NoteEnd(StopHelper(&child_, a.ends_ms), true);
 }
 
 // Keeps how the helper has ended: always when something had failed, else only when it did not end in order (exit code 0). When it was the kernel,
@@ -193,18 +223,39 @@ void Session::StopWhenDrained(const std::function<ImageUse()>& use) {
 	parts_.images.Reap();
 	if (phase_.load(std::memory_order_acquire) != Phase::Draining) return;
 	const ImageUse now = use();
-	if (now == ImageUse::Frames || MonoSec() - LastUse() < kIdleSec) return;
+	if (Now().no_room && !server_gone_) {
+		// A server that has not answered the last frame answers none of the others. Without the connection each of them fails at once, and its gate opens: the
+		// GPU's work does not stand behind gates while the server is made to end.
+		if (ServedInARow() == 0) link_.reset();
+		if (now != ImageUse::Frames && (link_ == nullptr || MonoSec() - LastUse() >= kHalfInSec)) EndServer();
+	}
+	if (now == ImageUse::Frames || now == ImageUse::Read || MonoSec() - LastUse() < kIdleSec) return;
 	(void)Tell(Event::Drained);
 	Stop(now == ImageUse::Unknown);
 }
 
+// The largest part of an upscaler's memory is its server's own, and it is wanted now. To end in order a helper would first have to read back what the kernel has
+// taken from it, and every page of that is missing elsewhere; killed, it gives all back at once. Its network is built by now (TryOut says why that matters).
+void Session::EndServer() {
+	const long   before = Memory::AvailableMiB();
+	const double began  = MonoSec();
+	link_.reset(); // (Kyty's own server ends on it)
+	(void)parts_.fsr31_join(kEndSec);
+	NoteEnd(StopHelper(&child_, 0), true);
+	server_gone_ = true;
+	LogJson("{\"event\":\"hlx_server_gone\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before,
+	        Memory::AvailableMiB());
+}
+
 void Session::Stop(bool keep_images) {
-	const long before = Memory::AvailableMiB();
+	const auto before = Memory::ReadSystemMemory(false);
+	bool       whole  = link_ != nullptr && ServedInARow() != 0; // (else its server has gone already, or was not whole)
 	link_.reset(); // (the server ends on it)
 	if (keep_images) {
 		parts_.images.Keep();
+		whole = false;
 	} else {
-		parts_.images.Drop();
+		whole = parts_.images.Drop() && whole;
 	}
 	parts_.images_gone();
 	// Until it has gone, so that the next server never has to share the memory with it.
@@ -212,11 +263,14 @@ void Session::Stop(bool keep_images) {
 	(void)parts_.fsr31_join(kEndSec);
 	NoteEnd(StopHelper(&child_, static_cast<int>(kEndSec * 1e3)), Now().failed != FailedAt::None);
 	if (const std::string socket = std::exchange(child_socket_, {}); !socket.empty()) AwaitHelperGone(socket, began + kEndSec);
+	const auto after = Memory::ReadSystemMemory(false);
+	if (whole) parts_.memory_back(after.available - before.available + std::max(0L, after.swap_free - before.swap_free));
 	parts_.tier.Stopped();
+	server_gone_ = false;
 	served_.store(0);
 	(void)Tell(Event::StopDone);
-	LogJson("{\"event\":\"hlx_stopped\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before,
-	        Memory::AvailableMiB());
+	LogJson("{\"event\":\"hlx_stopped\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before.available,
+	        after.available);
 }
 
 } // namespace Picture::Upscale

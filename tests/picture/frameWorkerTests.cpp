@@ -18,6 +18,7 @@ constexpr std::chrono::milliseconds kNow {0};
 struct Desk {
 	Desk(const Pipelining& pipelining = {}): f(External(), pipelining), worker(f.session, f.page, Hooks(), pipelining, false) {
 		One() = this;
+		if (pipelining.prerecord || pipelining.early_start || pipelining.early_release) f.trial_note = pipelining.early_start ? 2 : 0;
 		CHECK(f.Start());
 		Notes::The().Take();
 	}
@@ -112,9 +113,9 @@ PICTURE_TEST(WorkerServes) {
 	                     "\"gpu_ms_total_mean\":3.500,\"gpu_ms_hlx_mean\":2.500,\"render\":[1280,720],\"output\":[0,0]}");
 	const auto sent = d.f.server->Take<Wire::WireFrame>();
 	CHECK(sent.id == 1 && sent.rw == 1280 && sent.sharpness == 0.5f && sent.backend == Wire::kBackendHlxFsr4);
-	CHECK(d.worker.ImagesUse() == ImageUse::None && d.f.session.Now().proven && d.f.session.LastUse() == g_now);
+	CHECK(d.worker.ImagesUse() == ImageUse::None && d.f.session.LastUse() == g_now);
 	d.Play(65); // the same slot, one round later
-	CHECK(Notes::The().Take() == "inputs 65, hlx_pipelining_ready, gate 65 picture, served 65 ok" && d.worker.GateWords()[1] == 65);
+	CHECK(Notes::The().Take() == "inputs 65, gate 65 picture, served 65 ok, hlx_pipelining_ready" && d.worker.GateWords()[1] == 65);
 }
 
 // However a frame ends, its gate opens, once, and says whether there is a picture.
@@ -211,6 +212,62 @@ PICTURE_TEST(WorkerServerHasNoRoom) {
 	}
 }
 
+// The system runs short of memory. The frames that are owed get their pictures while the server answers; then that goes at once, and the images follow when
+// nobody reads them any more.
+PICTURE_TEST(WorkerGivesWay) {
+	Desk d;
+	d.Play(1);
+	for (const uint64_t id: {2, 3}) d.Owe(id, [](OwedFrame& o) { o.late_reader = true; });
+	CHECK(!d.f.session.GiveWay(d.f.session.Now().generation + 1) && d.f.session.Running()); // said of another run
+	Notes::The().Take();
+	CHECK(d.f.session.GiveWay(d.f.session.Now().generation) && !d.f.session.Running());
+	CHECK(!d.f.session.GiveWay(d.f.session.Now().generation)); // once
+	for (const uint64_t id: {2, 3}) {
+		d.f.server->Done(id);
+		d.worker.InputsDone(id, true);
+		d.worker.Turn(kNow);
+		CHECK(d.f.session.Link() != nullptr);
+	}
+	CHECK(Notes::The().Take() == "wake, inputs 2, gate 2 picture, served 2 ok, inputs 3, gate 3 picture, served 3 ok");
+	d.f.session.NoteUse(); // the first passes of one more were left out before all this, and it comes to its last now
+	g_now += 0.2;
+	d.Do();
+	d.Play(4);
+	CHECK(Notes::The().Take() == "inputs 4, gate 4 picture, served 4 ok");
+	g_now += 0.24;
+	d.Do();
+	CHECK(d.f.session.Link() != nullptr);
+	g_now += 0.02;
+	d.Do();
+	CHECK(Notes::The().Take() == "join, hlx_server_gone" && d.f.session.Link() == nullptr && d.f.session.Now().phase == Phase::Draining);
+	for (const uint64_t id: {2, 3}) d.worker.ReaderPassed(id, true);
+	d.Do();
+	CHECK(Notes::The().Take().empty()); // the last use was less than a second ago
+	g_now += 2;
+	d.Do();
+	CHECK(Notes::The().Take() == "unmap 6, images gone, join, hlx_stopped");
+	const Machine m = d.f.session.Now();
+	CHECK(m.phase == Phase::Failed && m.failed == FailedAt::Frame && m.no_room);
+	CHECK(!d.f.session.Start(Always(Network::Fsr31), [] { return true; })); // it does not come back by itself
+}
+
+// The server is late already, as one is whose memory the kernel has taken. One frame waits for it, not each that is owed; and all gates are open before it is made to
+// end, which can take seconds.
+PICTURE_TEST(WorkerGivesWayWithALateServer) {
+	Desk d;
+	d.Play(1);
+	for (uint64_t id = 2; id <= 9; id++) d.Owe(id);
+	CHECK(d.f.session.GiveWay(d.f.session.Now().generation));
+	Notes::The().Take();
+	for (uint64_t id = 2; id <= 9; id++) d.worker.InputsDone(id, true);
+	d.Do();
+	d.Do();
+	const std::string notes = Notes::The().Take();
+	CHECK(notes.starts_with("inputs 2, hlx, hlx_failed, gate 2 none, served 2 timeout, inputs 3, hlx, hlx_failed, gate 3 none, served 3 send, inputs 4"));
+	CHECK(notes.ends_with("gate 9 none, served 9 send, join, hlx_server_gone"));
+	CHECK(d.worker.ImagesUse() == ImageUse::None && d.worker.GateWords()[9] == 9);
+}
+
 PICTURE_TEST(WorkerStopsWhenNothingIsOwed) {
 	Desk d;
 	d.Play(1);
@@ -226,7 +283,7 @@ PICTURE_TEST(WorkerStopsWhenNothingIsOwed) {
 	d.Do();
 	g_now += 10;
 	d.Do();
-	CHECK(d.f.session.Now().phase == Phase::Draining && d.worker.ImagesUse() == ImageUse::Frames); // its output is still read
+	CHECK(d.f.session.Now().phase == Phase::Draining && d.worker.ImagesUse() == ImageUse::Read); // its output is
 	d.worker.ReaderPassed(66, true); // another's
 	d.worker.ReaderPassed(2, false); // given up: it may still be read
 	CHECK(d.worker.SlotRead(2) && d.worker.ImagesUse() == ImageUse::Unknown);
@@ -507,7 +564,7 @@ PICTURE_TEST(WorkerReleasesEarly) {
 	d.f.server->Done(1);
 	d.worker.InputsDone(1, true);
 	d.Do();
-	CHECK(Notes::The().Take() == "inputs 1, hlx_pipelining_ready, ring waits, gate 1 picture, hlx_early_release, hlx_first_frame, hlx, served 1 ok");
+	CHECK(Notes::The().Take() == "hlx_pipelining_ready, inputs 1, ring waits, gate 1 picture, hlx_early_release, hlx_first_frame, hlx, served 1 ok");
 	(void)d.f.server->Take<Wire::WireFrame>();
 
 	// At the start of its job already, when the game's commands are submitted.
@@ -569,7 +626,7 @@ PICTURE_TEST(WorkerEarlyReleaseNotPossible) {
 	{
 		Desk d({.early_release = true});
 		first(d); // the kernel does not say what is to be waited for
-		CHECK(Notes::The().Take() == "inputs 1, hlx_pipelining_ready, hlx_early_release_off, hlx_first_frame, hlx, gate 1 picture, served 1 ok");
+		CHECK(Notes::The().Take() == "hlx_pipelining_ready, inputs 1, hlx_early_release_off, hlx_first_frame, hlx, gate 1 picture, served 1 ok");
 		d.fence = job.ends[0];
 		d.Play(2); // off for good
 		CHECK(Notes::The().Take() == "inputs 2, gate 2 picture, served 2 ok");
@@ -579,7 +636,7 @@ PICTURE_TEST(WorkerEarlyReleaseNotPossible) {
 		d.fence      = job.ends[0];
 		d.ring_waits = false;
 		first(d);
-		CHECK(Notes::The().Take() == "inputs 1, hlx_pipelining_ready, ring waits, hlx_early_release_off, hlx_first_frame, hlx, gate 1 picture, served 1 ok");
+		CHECK(Notes::The().Take() == "hlx_pipelining_ready, inputs 1, ring waits, hlx_early_release_off, hlx_first_frame, hlx, gate 1 picture, served 1 ok");
 	}
 	{
 		Desk d({.early_release = true});

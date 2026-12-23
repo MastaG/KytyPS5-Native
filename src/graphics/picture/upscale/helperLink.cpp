@@ -205,7 +205,7 @@ bool HelperLink::TakeNote(uint64_t id, int limit_ms) {
 
 // Puts the frame into the server's hands; what it answers comes the same way for all three. False: errno says why not.
 bool HelperLink::Submit(uint64_t id, const FrameNumbers& numbers) {
-	const bool held = proven_ && Prepared(id), started = held && started_;
+	const bool held = Prepared(id), started = held && started_;
 	if (!held) DropPrepared();
 	prepared_ = 0;
 	started_  = false;
@@ -215,11 +215,10 @@ bool HelperLink::Submit(uint64_t id, const FrameNumbers& numbers) {
 	return Send(&f, sizeof(f));
 }
 
-FrameAnswer HelperLink::Render(uint64_t id, const FrameNumbers& numbers, const std::function<void(uint64_t)>& on_note) {
+FrameAnswer HelperLink::Ask(uint64_t id, const FrameNumbers& numbers, int limit_ms, const std::function<void(uint64_t)>& on_note) {
 	const double asked = MonoSec();
 	FrameAnswer  a;
-	a.first    = !proven_;
-	a.limit_ms = a.first ? kFirstFrameMs : kFrameMs;
+	a.limit_ms = limit_ms;
 	if (!Submit(id, numbers)) {
 		a.end = FrameEnd::Send;
 		a.err = errno;
@@ -227,7 +226,20 @@ FrameAnswer HelperLink::Render(uint64_t id, const FrameNumbers& numbers, const s
 		Receive(id, asked + a.limit_ms / 1e3, on_note, &a);
 	}
 	a.waited_ms = (MonoSec() - asked) * 1e3;
-	proven_     = proven_ || a.end == FrameEnd::Ok;
+	return a;
+}
+
+FrameAnswer HelperLink::Trial(const FrameNumbers& numbers, int limit_ms) {
+	tried_render_ = numbers.render;
+	tried_output_ = numbers.output;
+	return Ask(kTrialId, numbers, limit_ms, [](uint64_t) {});
+}
+
+FrameAnswer HelperLink::Render(uint64_t id, const FrameNumbers& numbers, const std::function<void(uint64_t)>& on_note) {
+	const bool  builds = network_ == Network::Dlss && !served_ && (numbers.render != tried_render_ || numbers.output != tried_output_);
+	FrameAnswer a      = Ask(id, numbers, builds ? kTrialMs : kFrameMs, on_note);
+	a.first       = !served_;
+	served_       = served_ || a.end == FrameEnd::Ok;
 	return a;
 }
 

@@ -76,12 +76,7 @@ const CapturedFrame& InFlight::Captured(const Upscale::OwedFrame& f) {
 void InFlight::Owe(const std::shared_ptr<const CapturedFrame>& s) {
 	auto f     = std::make_shared<Upscale::OwedFrame>();
 	f->id      = s->id;
-	f->numbers = s->n;
-	if (s->gated) { // (only then has the start ended, whose thread writes what the images are; and only then does anybody ask for these sizes)
-		const auto& out   = upscaler_.Images().region[kOutput];
-		f->numbers.render = {s->dims[kColor][0], s->dims[kColor][1]};
-		f->numbers.output = {std::min(s->dims[kOutput][0], out.w), std::min(s->dims[kOutput][1], out.h)}; // (the output resolution setting)
-	}
+	f->numbers = s->gated ? upscaler_.NumbersOf(*s) : s->n; // (only with a gate has the start ended, whose thread writes what the images are)
 	f->gated        = s->gated;
 	f->compute_ring = s->compute_ring;
 	f->pipelining   = s->stage != kPssrStage;
@@ -102,11 +97,7 @@ Upscale::Way InFlight::WayOfFrame() const {
 }
 void InFlight::Complete(Upscale::FrameNumbers& n) {
 	if (upscaler_.TakeHistoryBegins()) n.reset = 1u; // (it stays with the frame, should that be sent a second time)
-	// The Sharpening row's for this game; -1 (Game): what the title passes its own upscaler (a TAA title passes none).
-	if (const int sharp = choices_.Now().sharpness; sharp >= 0) {
-		n.sharpen   = sharp > 0 ? 1u : 0u;
-		n.sharpness = static_cast<float>(sharp) / 10.0f;
-	}
+	upscaler_.Sharpen(n);
 }
 
 void InFlight::LogFrame(const CapturedFrame& s, uint8_t reset) const {

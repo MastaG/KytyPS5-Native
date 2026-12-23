@@ -7,6 +7,7 @@
 #include <thread>
 
 using Picture::Memory::LentMemory;
+using Wish = LentMemory::Wish;
 
 namespace {
 constexpr uint64_t kA = 0x10000000, kB = 0x20000000, k16 = 16ull << 20;
@@ -43,16 +44,25 @@ PICTURE_TEST(LentThereAndBack) {
 	m.SetRanges({{kA, kA + k16}, {kB, kB + 2 * k16}});
 	m.SetRanges({{kA, kA + 1}}); // the first answer stands
 	CHECK(m.MiB() == 48);
-	m.TakeSoon([] { return false; }); // nothing is away
+	m.TakeSoon([] { return Wish::Back; }); // nothing is away
 	m.Give();
-	CHECK(m.Away() && m.MiB() == 0 && g_gives == 2 && g_given == 3 * k16);
+	CHECK(m.Away() && m.MiB() == 0 && m.WholeMiB() == 48 && g_gives == 2 && g_given == 3 * k16);
 	m.Give();
 	CHECK(g_gives == 2);
-	m.TakeSoon([] { return true; }); // wanted elsewhere again meanwhile
-	CHECK(Soon([&] { m.TakeSoon([] { return false; }); return !m.Away(); }));
+	m.TakeSoon([] { return Wish::Unused; }); // wanted elsewhere again meanwhile
+	CHECK(Soon([&] { m.TakeSoon([] { return Wish::Back; }); return !m.Away(); }));
 	CHECK(g_takes == 2 && m.MiB() == 48);
 	m.GiveSoon();
 	CHECK(Soon([] { return g_gives == 4; }) && m.Away());
+}
+
+PICTURE_TEST(LentInWholeBlocks) { // 253 MiB of the game's, of which 14 blocks of 16 can go (PPSA26344): that is what comes, and what it needs again
+	LentMemory m({.give = [](uint64_t, uint64_t) { return 14 * k16; }, .take = [](uint64_t, uint64_t) { return LentMemory::Ops::Taken {14, true}; }});
+	m.SetRanges({{kA, kA + (253ull << 20)}});
+	CHECK(m.MiB() == 253);
+	m.Give();
+	CHECK(m.MiB() == 0 && m.WholeMiB() == 224);
+	CHECK(Soon([&] { m.TakeSoon([] { return Wish::Back; }); return !m.Away(); }) && m.MiB() == 224);
 }
 
 PICTURE_TEST(LentOneMoveAtATime) {
@@ -64,7 +74,7 @@ PICTURE_TEST(LentOneMoveAtATime) {
 	const auto wait = [&] {
 		asked++;
 		while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-		return false;
+		return Wish::Back;
 	};
 	for (int i = 0; i < 5; i++) m.TakeSoon(wait);
 	CHECK(Soon([&] { return asked == 1; }) && m.Away() && g_takes == 0); // away until it is really back
@@ -90,22 +100,40 @@ struct OwnClock {
 	~OwnClock() { Picture::MonoSetSource(nullptr); }
 };
 } // namespace
+// Whoever wants it back has found no room for it: nothing is tried, and he is asked again later, not at every frame.
+PICTURE_TEST(LentWithoutRoom) {
+	const OwnClock   clock;
+	LentMemory       m(Counting());
+	std::atomic<int> asked {0};
+	m.SetRanges({{kA, kA + k16}});
+	CHECK(m.WholeMiB() == 16);
+	m.Give();
+	const int  failures = g_failures;
+	const auto none     = [&] { asked++; return Wish::NoRoom; };
+	m.TakeSoon(none);
+	CHECK(Soon([&] { return m.Short() && g_failures == failures + 1; }) && m.Away() && g_takes == 0);
+	for (int i = 0; i < 50; i++) m.TakeSoon(none);
+	CHECK(!Soon([&] { return asked > 1; }, 50));
+	g_now = g_now + LentMemory::kRetrySeconds + 0.1;
+	CHECK(Soon([&] { m.TakeSoon([] { return Wish::Back; }); return !m.Away(); }) && !m.Short() && g_takes == 1);
+}
 PICTURE_TEST(LentAllOfItOrNothing) {
 	const OwnClock clock;
 	LentMemory     m(Counting());
 	const auto     tries = [&](int ms = 6000) { // (asked at every frame)
 		const int before = g_takes;
-		return Soon([&] { m.TakeSoon([] { return false; }); return g_takes >= before + 2; }, ms);
+		return Soon([&] { m.TakeSoon([] { return Wish::Back; }); return g_takes >= before + 2; }, ms);
 	};
 	m.SetRanges({{kA, kA + k16}, {kB, kB + 2 * k16}});
 	m.Give();
 	CHECK(!m.Short());
+	const int  before   = g_failures;
 	int        failures = 0;
 	const auto fails    = [&](double pause) { // and is tried again after this time, not before
 		g_short = true;
 		CHECK(tries());
 		failures++;
-		CHECK(Soon([&] { return g_failures == failures; }) && Soon([&] { return m.Short(); }) && m.Away() && m.MiB() == 0);
+		CHECK(Soon([&] { return g_failures == before + failures; }) && Soon([&] { return m.Short(); }) && m.Away() && m.MiB() == 0);
 		g_now = g_now + pause - 0.1;
 		CHECK(!tries(50));
 		g_now = g_now + 0.2;

@@ -25,7 +25,9 @@ struct FakeKfd {
 		return one;
 	}
 	// A clean one, asked by the module from now on.
-	static FakeKfd& Install() {
+	static FakeKfd& Install(int drm = -1) { // `drm`: the graphics device's file
+		static int drm_fd;
+		drm_fd = drm;
 		The() = FakeKfd {};
 		Picture::Gpu::SetKfdOps({
 		    .create = [](uint64_t bytes, bool uncached, uint32_t* handle, int* fd, uint64_t* va, uint64_t* kfd) {
@@ -58,7 +60,7 @@ struct FakeKfd {
 			    f.freed_handle = kfd == 100u + handle ? handle : 0;
 			    close(fd);
 		    },
-		    .drm_fd = [] { return -1; },
+		    .drm_fd = [] { return drm_fd; },
 		    .gpu_id = [] { return 0u; },
 		});
 		return The();

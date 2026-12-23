@@ -40,10 +40,10 @@ void SharedImages::FreeNow() {
 	handles_.clear();
 }
 
-void SharedImages::Drop() {
+bool SharedImages::Drop() {
 	if (!defer_ || handles_.empty()) {
 		FreeNow();
-		return;
+		return true;
 	}
 	Left set {.handles = std::move(handles_), .since = MonoSec()};
 	handles_.clear();
@@ -52,11 +52,12 @@ void SharedImages::Drop() {
 	if (Passed(set.last)) {
 		ops_.free(set.handles);
 		LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":0,\"evicted\":0,%s}", MarksJson(set.last).c_str());
-		return;
+		return true;
 	}
 	LogJson("{\"event\":\"hlx_deferred\",\"handles\":%zu,%s}", set.handles.size(), MarksJson(set.last).c_str());
 	std::lock_guard lock(left_mutex_);
 	left_ = std::move(set);
+	return false;
 }
 
 void SharedImages::Keep() {

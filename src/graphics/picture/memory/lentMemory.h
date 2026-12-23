@@ -30,6 +30,7 @@ public:
 	[[nodiscard]] bool Located() const;
 	// What a Give would bring; 0 while it is away or not located.
 	[[nodiscard]] long MiB() const;
+	[[nodiscard]] long WholeMiB() const; // what a Take needs, wherever it is now: what the last Give brought; before one, all of the ranges. 0: not located
 	// It is away, or on its way there or back: nothing of the game may use it.
 	[[nodiscard]] bool Away() const { return state_.load(std::memory_order_acquire) != State::Here; }
 
@@ -37,22 +38,29 @@ public:
 	// there is nothing to move, or a move is under way.
 	void Give();
 	void GiveSoon(); // on a thread of its own
-	// Takes it back on a thread of its own, unless `still_unused` (asked there first; it may wait) says true. All of it or nothing: when the
-	// system has too little, what came is given back, and for kRetrySeconds the calls do nothing: twice as long after each failure in a row,
-	// at most kLongestRetry, since a try takes a large part of the little there is. (No look at what is free first: swapping can make room.)
+	enum class Wish : uint8_t {
+		Unused, // still, or again
+		Back,
+		NoRoom, // it is wanted, and there is too little memory for it: as a try that has failed
+	};
+	// Takes it back on a thread of its own, if `wish` (asked there first; it may wait) says so. All of it or nothing: when the system has too
+	// little, what came is given back, and for kRetrySeconds the calls do nothing: twice as long after each failure in a row, at most
+	// kLongestRetry, since a try takes a large part of the little there is.
 	static constexpr double kRetrySeconds = 2.0, kLongestRetry = 16.0;
-	void                    TakeSoon(std::function<bool()> still_unused);
+	void                    TakeSoon(std::function<Wish()> wish);
 	// The last try to take it back has failed so.
 	[[nodiscard]] bool Short() const { return retry_at_.load(std::memory_order_acquire) != 0; }
 
 private:
 	enum class State : int { Here, Leaving, Gone, Returning };
 	void Take();
+	void Ends(bool whole);
 
 	Ops                 ops_;
 	mutable std::mutex  mutex_;
 	std::vector<Range>  ranges_; // under mutex_ until located_, constant after
 	std::atomic<bool>   located_ {false};
+	std::atomic<long>   given_ {0}; // MiB: memory goes in blocks, and one that the ranges only touch stays
 	std::atomic<State>  state_ {State::Here};
 	std::atomic<double> retry_at_ {0}; // 0: the last try did not fail
 	double              pause_ = kRetrySeconds; // after the next failure; whoever moves the memory has it

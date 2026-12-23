@@ -6,7 +6,7 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 |---|---|---|
 | `base/` | the log line, the clock, sizes | 0 |
 | `gpu/` | guest reads, own buffers, the control page with Kyty's programs, command words | 1 |
-| `memory/` | what is free, whether something fits, which stage takes its memory first, memory lent back to the system | 1 |
+| `memory/` | what is free, whether something fits, when the system runs short, which stage takes its memory first and which gives it back first, memory lent back to the system | 1 |
 | `facts/` | what is known of one executable, as plain data | 1 |
 | `ledger/` | which frame a flip shows, so whose guides it has, and two checks of it: beside the code before it, and by a number in the picture | 2 |
 | `upscale/`, `framegen/` | the two stages; neither knows the other | 3 |
@@ -120,6 +120,8 @@ Rules, checked by `picture_rules_tests` (what still breaks them is listed in `te
 6. A decision has a test that needs no GPU, no game and no helper program.
 
 Threads. RECORD translates or scans the game's commands; MARK reports the GPU's end marks; PRESENT shows pictures; each stage has one thread of its own.
+A start of the upscaler has another, on which its server also builds its network, for a trial frame; and while it runs a third looks every 250 ms whether the
+system has too little memory left for it.
 RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs; what a frame generator needs of that is an errand of its stage's
 thread (`framegen/errands.h`), and until it is over the game's frames are shown alone. PRESENT has four exceptions, all for frame generation:
 

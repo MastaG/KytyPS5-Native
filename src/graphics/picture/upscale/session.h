@@ -10,6 +10,7 @@
 
 #include "common/childLauncher.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/imageLayout.h"
@@ -23,11 +24,15 @@ struct StartPlan {
 	// The creation flags of the network (WireLayout::flags). Asked once the server is there: the game may have shown more of its picture by then.
 	std::function<uint32_t()> create_flags;
 	bool                      pipelining = true; // the frames of this run may use what Pipelining turns on
+	// What HelperLink::Trial is told: the game's frame that asked for the start, in the sizes that its first one will have. HLX DLSS builds its network for these.
+	FrameNumbers              trial;
+	int                       trial_ms = HelperLink::kTrialMs; // (a test has less time)
 };
 
 // What the GPU may still do with the shared images once no further frame is let in.
 enum class ImageUse : uint8_t {
-	Frames,  // a frame is owed, or its picture is still read
+	Frames,  // a frame is owed
+	Read,    // none is, but a picture is still read
 	None,
 	Unknown, // nothing is waited for any more, but it is not known whether work that was given up gets to them after all
 };
@@ -44,6 +49,8 @@ public:
 		std::function<bool(double seconds)> fsr31_join;
 		// The shared images of the run are no longer there.
 		std::function<void()> images_gone;
+		// A run that has served frames has ended whole: this much came back by that, what of its server had been swapped out included.
+		std::function<void(long mib)> memory_back;
 		// There is something to stop: the frame worker, which does it, must run.
 		std::function<void()> wake_worker;
 	};
@@ -71,6 +78,9 @@ public:
 
 	// The choice, or a size the images were laid out for, has changed.
 	void AskStop();
+	// The system has too little memory left for `run` (Machine::generation): it is over, and its server goes at once, before the images. False: that run is over
+	// already, or has not begun.
+	bool GiveWay(uint32_t run);
 	// The player has made another choice, and it is stored: a failure of the former one no longer counts.
 	void NewAttempt();
 	// GPU work of this moment uses the shared images. A stop waits a second from the last such moment.
@@ -84,7 +94,8 @@ public:
 	bool Start(const std::function<Network()>& chosen, std::function<bool()> work);
 
 	// ---- Within that work ----
-	// Starts the server, sends it the layout and maps its images. Nothing: that failed; the log says why, and nothing is left of it.
+	// Starts the server, sends it the layout, maps its images and lets it make a trial over them. Nothing: that failed; the log says why, and nothing is
+	// left of it.
 	std::optional<SharedImages::Textures> Connect(const StartPlan& plan);
 	void                                  RefuseForMemory(); // there is too little memory for it
 
@@ -96,17 +107,20 @@ public:
 	void                      FrameFailed(bool no_room = false);
 	// Between two frames: stops what is to be stopped, once `use` says that no frame uses the images, and the last use is a second ago. It is
 	// asked after admission has been closed; it takes the lock under which a frame is let in and registered, so that it sees every one. With
-	// Unknown the server goes all the same, and the images stay. Takes seconds when the server does not end by itself.
+	// Unknown the server goes all the same, and the images stay. Takes seconds when the server does not end by itself; for lack of memory it gets no
+	// time for that, and goes as soon as no frame is owed to it, nor half in.
 	void StopWhenDrained(const std::function<ImageUse()>& use);
 
 private:
 	struct Attempt;
 	std::optional<SharedImages::Textures> TryConnect(const StartPlan& plan, Attempt& a);
+	bool                                  TryOut(const StartPlan& plan, Attempt& a);
 	OwnedFd                               Reach(Attempt& a);
 	void                                  Abandon(const Attempt& a);
+	void                                  EndServer();
 	void                                  Stop(bool keep_images);
 	void                                  NoteEnd(const HelperEnd& end, bool failed);
-	Act                                   Tell(Event event, Network network = Network::None);
+	Act                                   Tell(Event event, Network network = Network::None, std::optional<uint32_t> run = std::nullopt); // the present run
 
 	const Parts      parts_;
 	const Pipelining pipelining_;
@@ -121,6 +135,7 @@ private:
 
 	// The start's thread has these while Starting, the worker from then on.
 	std::unique_ptr<HelperLink>  link_;
+	bool                         server_gone_ = false; // before the images, for lack of memory
 	Common::ChildLauncher::Child child_; // the helper, when this Kyty started it
 	std::string                  child_socket_; // and where it listens; empty: none was started since the last stop
 };

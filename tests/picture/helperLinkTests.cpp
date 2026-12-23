@@ -47,11 +47,11 @@ struct Connected {
 		CHECK(link.Layout(SomeLayout(), 0, asks, 1000).end == LayoutEnd::Ok);
 		(void)server.Take<Wire::WireLayout>();
 	}
-	// A first frame has come back, with a note (of a server that takes fences).
-	void Prove(uint64_t id = 1) {
-		server.Note(id, 2);
-		server.Done(id);
-		CHECK(link.Render(id, {}, [](uint64_t) {}).end == FrameEnd::Ok);
+	// The trial has come back, with a note (of a server that takes fences).
+	void TryOut() {
+		server.Note(0, 2);
+		server.Done(0);
+		CHECK(link.Trial({}, 1000).end == FrameEnd::Ok);
 		(void)server.Take<Wire::WireFrame>();
 	}
 	[[nodiscard]] int LimitMs() const {
@@ -148,8 +148,8 @@ PICTURE_TEST(LinkFrameLimits) {
 			during = c.LimitMs();
 		});
 		CHECK(a.end == FrameEnd::Ok && a.gpu_ms == 3.0f && a.gpu_ms_total == 4.0f && a.reply_id == id && a.status == 0 && a.err == 0);
-		CHECK(a.first == (id == 1) && a.limit_ms == (id == 1 ? 15000 : 500) && during <= a.limit_ms && during > a.limit_ms - 400); // (the first builds the network)
-		CHECK(c.link.Proven() && c.link.TakesPrepared() && !c.link.TakesFence());
+		CHECK(a.first == (id == 1) && a.limit_ms == 500 && during <= 500 && during > 100);
+		CHECK(c.link.TakesPrepared() && !c.link.TakesFence());
 		CHECK(c.server.Take<Wire::WireFrame>().magic == Wire::kFrameMagic);
 	}
 }
@@ -157,10 +157,10 @@ PICTURE_TEST(LinkFrameLimits) {
 PICTURE_TEST(LinkFrameFails) {
 	const auto answer = [](auto&& serve) {
 		Connected c;
-		c.Prove();
+		c.TryOut();
 		serve(c.server);
 		const FrameAnswer a = c.link.Render(5, {}, [](uint64_t) {});
-		CHECK(!a.first && a.limit_ms == 500);
+		CHECK(a.limit_ms == 500);
 		return a;
 	};
 	const auto is = [](const FrameAnswer& a, FrameEnd end, const char* name) { return a.end == end && std::string(Name(a.end)) == name; };
@@ -192,7 +192,7 @@ PICTURE_TEST(LinkFrameLimitIsTheFrames) {
 	act.sa_handler = [](int) {};
 	CHECK(sigaction(SIGUSR1, &act, &before) == 0);
 	Connected c;
-	c.Prove();
+	c.TryOut();
 	std::thread server([&c, waits = pthread_self()] {
 		for (int i = 0; i < 8; i++) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -214,7 +214,7 @@ PICTURE_TEST(LinkFrameLimitIsTheFrames) {
 PICTURE_TEST(LinkFrameLimitPassesAtANote) {
 	static double now = 0;
 	Connected     c;
-	c.Prove();
+	c.TryOut();
 	now = 100;
 	MonoSetSource([] { return now; });
 	std::atomic<bool> answered {false};
@@ -236,7 +236,7 @@ PICTURE_TEST(LinkFrameSignals) {
 	act.sa_handler = [](int) {};
 	CHECK(sigaction(SIGUSR1, &act, &before) == 0);
 	Connected c;
-	c.Prove();
+	c.TryOut();
 	std::thread server([&c, waits = pthread_self()] {
 		for (int i = 0; i < 5; i++) {
 			std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -251,18 +251,51 @@ PICTURE_TEST(LinkFrameSignals) {
 	CHECK(a.end == FrameEnd::Ok && a.reply_id == 5);
 }
 
-// A first frame that has failed proves nothing: the next one is a first one too.
-PICTURE_TEST(LinkFirstFrameFails) {
-	Connected c;
+// The trial is a frame as any other to the server, but has the time that building the network takes. The game's first is still to come after it.
+PICTURE_TEST(LinkTrial) {
+	Connected   c;
+	int         during = 0;
+	std::thread server([&] {
+		const auto f = c.server.Take<Wire::WireFrame>(nullptr, 0);
+		CHECK(f.magic == Wire::kFrameMagic && f.id == 0 && f.rw == 1280 && f.oh == 1440 && f.reset == 1);
+		during = c.LimitMs();
+		c.server.Note(0, 2);
+		c.server.Done(0, 0, 7.0f);
+	});
+	const FrameAnswer t = c.link.Trial(SomeNumbers(), HelperLink::kTrialMs);
+	server.join();
+	CHECK(t.end == FrameEnd::Ok && t.gpu_ms == 7.0f && t.limit_ms == 15000 && during > 10000 && c.link.TakesPrepared() && c.link.TakesFence());
 	c.server.Done(1, 1);
-	CHECK(c.link.Render(1, {}, kNoNote).first && !c.link.Proven());
+	CHECK(c.link.Render(1, {}, kNoNote).first); // (it has failed: the next one is a first one too)
 	c.server.Done(2);
-	CHECK(c.link.Render(2, {}, kNoNote).first && c.link.Proven());
+	CHECK(c.link.Render(2, {}, kNoNote).first);
+	c.server.Done(3);
+	CHECK(!c.link.Render(3, {}, kNoNote).first);
+}
+
+// The game's first frame comes in another size than the one that the trial was made with (a dynamic resolution): HLX DLSS builds its network again.
+PICTURE_TEST(LinkFirstFrameInAnotherSize) {
+	const auto limits = [](Network network, Size render, Size output) { // of the first frame, and of a later one in yet another size
+		Connected c(network);
+		c.server.Done(0);
+		CHECK(c.link.Trial(SomeNumbers(), 1000).end == FrameEnd::Ok);
+		FrameNumbers n = SomeNumbers();
+		n.render = render, n.output = output;
+		c.server.Done(1);
+		const int first = c.link.Render(1, n, kNoNote).limit_ms;
+		n.render = {640, 360};
+		c.server.Done(2);
+		CHECK(c.link.Render(2, n, kNoNote).limit_ms == HelperLink::kFrameMs);
+		return first;
+	};
+	constexpr Size kRender {1280, 720}, kOutput {2560, 1440}, kOther {1600, 900};
+	CHECK(limits(Network::Dlss, kOther, kOutput) == 15000 && limits(Network::Dlss, kRender, {3840, 2160}) == 15000);
+	CHECK(limits(Network::Dlss, kRender, kOutput) == 500 && limits(Network::Fsr4, kOther, kOutput) == 500 && limits(Network::Fsr31, kOther, kOutput) == 500);
 }
 
 PICTURE_TEST(LinkPrepared) {
 	Connected c;
-	c.Prove();
+	c.TryOut();
 	CHECK(!c.link.HasPrepared() && !c.link.Prepared(0));
 	CHECK(c.link.Prepare(2, SomeNumbers()) && c.link.HasPrepared() && c.link.Prepared(2) && !c.link.Prepared(3));
 	CHECK(!c.link.Prepare(3, {})); // one at a time
@@ -290,7 +323,7 @@ PICTURE_TEST(LinkPrepared) {
 
 PICTURE_TEST(LinkStartsOnFence) {
 	Connected c;
-	c.Prove();
+	c.TryOut();
 	int ends[2];
 	CHECK(pipe(ends) == 0);
 	const OwnedFd fence(ends[0]), other(ends[1]);
@@ -323,7 +356,7 @@ PICTURE_TEST(LinkSignals) {
 	const itimerval every {{0, 7000}, {0, 7000}}, off {};
 	{
 		Connected c;
-		c.Prove();
+		c.TryOut();
 		FakeServer quiet;
 		HelperLink waiting(std::move(quiet.kyty), Network::Fsr4);
 		setitimer(ITIMER_REAL, &every, nullptr);

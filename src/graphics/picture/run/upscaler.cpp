@@ -24,6 +24,7 @@
 #include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/memory/order.h"
+#include "graphics/picture/memory/pressure.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/titles/renderSize.h"
@@ -34,6 +35,7 @@
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/sharedImages.h"
+#include "graphics/picture/upscale/usableNumbers.h"
 #include "graphics/picture/upscale/wire.h"
 
 namespace Picture::Run {
@@ -78,6 +80,7 @@ Upscaler::Upscaler(Title& title, Choices& choices, Guides& guides, OwnPage& page
                 .fsr31_start = [this] { return fsr31_.Start(); },
                 .fsr31_join  = [this](double seconds) { return fsr31_.Join(seconds); },
                 .images_gone = [this] { ImagesGone(); },
+                .memory_back = [this](long mib) { BroughtBack(mib); },
                 .wake_worker = std::move(wake_worker)},
                pipelining_),
       fit_(title.Switches().helper.fit_images), game_memory_(emulator.lend) {
@@ -210,8 +213,32 @@ bool Upscaler::MakeRoom(const CapturedFrame& s) {
 		session_.RefuseForMemory();
 		return false;
 	}
+	counted_ = {up, Control::UpscalerNeedMiB(up, render_h, output_h, fit_.On())};
 	game_memory_.Give();
 	return true;
+}
+Upscale::FrameNumbers Upscaler::NumbersOf(const CapturedFrame& s) const {
+	const auto&           out = layout_.region[kOutput];
+	Upscale::FrameNumbers n   = s.n;
+	n.render                  = {s.dims[kColor][0], s.dims[kColor][1]};
+	n.output                  = {std::min(s.dims[kOutput][0], out.w), std::min(s.dims[kOutput][1], out.h)}; // (the output resolution setting)
+	return n;
+}
+void Upscaler::Sharpen(Upscale::FrameNumbers& n) const {
+	const int sharp = choices_.Now().sharpness;
+	if (sharp < 0) return; // (a TAA title passes none)
+	n.sharpen   = sharp > 0 ? 1u : 0u;
+	n.sharpness = static_cast<float>(sharp) / 10.0f;
+}
+// The start's trial: this frame's numbers, as the server will get the first real one's.
+Upscale::FrameNumbers Upscaler::TrialOf(CapturedFrame s, const Upscale::LayoutFacts& facts) const {
+	SetExtents(s);
+	Upscale::FrameNumbers n = NumbersOf(s);
+	if (facts.before_last_pass) n.output = {layout_.region[kOutput].w, layout_.region[kOutput].h}; // (its TAA's output is as small as the scene)
+	n.reset = 1u;
+	Sharpen(n);
+	(void)Upscale::UsableNumbers().Mend(n);
+	return n;
 }
 // Once there is room: the shared images laid out for this frame's kind, and the server that makes them.
 bool Upscaler::SetUp(const CapturedFrame& s) {
@@ -234,12 +261,15 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 		const auto images = bytes == 0 ? std::nullopt
 		                               : session_.Connect({.layout       = layout,
 		                                                   .create_flags = [this, flags = facts.packet ? s.pssr_flags : 0u] { return CreateFlags(flags); },
-		                                                   .pipelining   = !facts.packet});
+		                                                   .pipelining   = !facts.packet,
+			                                                   .trial        = TrialOf(s, facts)});
 		if (!images) {
 			LogJson("{\"event\":\"error\",\"what\":\"hlx server\",\"bytes\":%llu}", static_cast<unsigned long long>(bytes));
 			return false;
 		}
 		for (size_t k = 0; k < std::size(kWireOrder); k++) layout_.image[kWireOrder[k]] = (*images)[k];
+		BeginHistory(); // (what the network has now is the trial's)
+		if (title_.Switches().helper.room_guard) std::thread([this, run = session_.Now().generation] { WatchMemory(run); }).detach();
 	} else if (!SetUpStaging(bytes)) {
 		return false;
 	}
@@ -267,7 +297,14 @@ void Upscaler::ImagesGone() {
 
 // ---- Memory ----
 long Upscaler::NeedMiB(UpscalerKind upscaler, int render_h, int output_h) const {
-	return Control::UpscalerNeedMiB(upscaler, render_h, output_h, fit_.On());
+	const long counted = Control::UpscalerNeedMiB(upscaler, render_h, output_h, fit_.On());
+	return counted < 0 ? counted : Memory::CountedAgain(counted, took_[static_cast<size_t>(upscaler)].load());
+}
+void Upscaler::BroughtBack(long mib) {
+	const auto took = Memory::Measured(counted_.mib, mib);
+	if (took.measured == 0) return;
+	took_[static_cast<size_t>(counted_.upscaler)].store(took);
+	LogJson("{\"event\":\"upscaler_took\",\"upscaler\":\"%s\",\"counted_mib\":%d,\"mib\":%d}", UpscalerName(counted_.upscaler), took.counted, took.measured);
 }
 Memory::Room Upscaler::RoomFor(UpscalerKind upscaler, int render_h, int output_h, long given_back, const char* where) const {
 	const auto ms   = Memory::ReadSystemMemory(true);
@@ -281,15 +318,38 @@ Memory::Room Upscaler::RoomFor(UpscalerKind upscaler, int render_h, int output_h
 void Upscaler::LookForRoom() {
 	most_that_fits_.store(Memory::MostThatFits(Memory::ReadSystemMemory(true)), std::memory_order_relaxed);
 }
+// While `run` lasts: whether the system has too little memory left for it. On a thread of its own, for the frame worker can be waiting for a server that is late for
+// just that reason. The game's own upscaler takes over, or plain scaling where that has no memory; the player reads why.
+void Upscaler::WatchMemory(uint32_t run) {
+	Memory::SecondPressure rule;
+	for (;;) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(250)); // (memory/pressure.h)
+		const auto session = session_.Now();
+		if (session.generation != run || (session.phase != Upscale::Phase::Starting && session.phase != Upscale::Phase::Running)) return;
+		const auto now    = Memory::ReadSystemMemory(true);
+		const bool frames = guides_.Stage().Holds();
+		if (!rule.TooMuch(now, frames) || !session_.GiveWay(run)) continue;
+		LogJson("{\"event\":\"upscaler_gives_way\",\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gpu_mib\":%ld,\"framegen_holds\":%d}", now.available,
+		        now.swappable, now.stall, now.gpu, frames ? 1 : 0);
+		return;
+	}
+}
+// After an upscaler has given way in play the game's own does not get back what is lent where that would bring the lack back: plain scaling needs none.
+// After a start that was refused, or failed, it does: the game had that memory before, and the system ran with it.
+bool Upscaler::GameMemoryFits() const {
+	const auto run = session_.Now();
+	if (!title_.Switches().helper.room_guard || !run.no_room || run.failed != Upscale::FailedAt::Frame) return true;
+	return Memory::Judge(Memory::ReadSystemMemory(true), game_memory_.WholeMiB(), 0) == Memory::Room::Fits;
+}
 // (An upscaler of Kyty's chosen again meanwhile: the memory would come back beside the helper that starts now. Frames::Decide asks again should that start
 // fail.)
 void Upscaler::GiveGameMemoryBack() {
 	game_memory_.TakeSoon([this] {
 		// A helper being stopped goes first (5 s at most): its ~0.5 GB is free before FSR3's memory comes back.
 		for (int i = 0; i < 100 && Upscale::StopAhead(session_.Now()); i++) std::this_thread::sleep_for(std::chrono::milliseconds(50));
-		if (!Upscale::GameUpscales(session_.Now(), choices_.Upscales())) return true;
+		if (!Upscale::GameUpscales(session_.Now(), choices_.Upscales())) return Memory::LentMemory::Wish::Unused;
 		session_.ForgetServed();
-		return false;
+		return GameMemoryFits() ? Memory::LentMemory::Wish::Back : Memory::LentMemory::Wish::NoRoom;
 	});
 }
 

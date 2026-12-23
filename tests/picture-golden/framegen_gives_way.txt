@@ -48,7 +48,7 @@ title PPSA26344 02.002.000
 
 [the upscaler has started]
   its start waited for the guide buffer: 3 looks
-  frame generation is told: the upscaler is ahead yes, a calibration runs no, frames cannot be used no
+  frame generation is told: the upscaler is ahead no, a calibration runs no, frames cannot be used no
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160

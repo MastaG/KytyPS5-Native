@@ -9,33 +9,27 @@ using namespace Picture::Upscale;
 
 namespace {
 
-// (NoRoom, which only adds a word to a failure, has a test of its own.)
+// (NoRoom, which only adds a word to a failure, and GiveWay, which is a failure with that word, have tests of their own.)
 constexpr Event kEvents[] = {Event::StartAsked,  Event::StopAsked, Event::NewAttempt, Event::StartDone, Event::StartFailed,
-                             Event::FrameOk, Event::FrameFailed, Event::Drained, Event::StopDone};
+                             Event::FrameFailed, Event::Drained, Event::StopDone};
 
 // Every state a run can be in: generation 5, for FSR 4.
-Machine In(Phase phase, FailedAt failed = FailedAt::None, bool proven = false, bool stop_asked = false) {
-	return {.phase = phase, .generation = 5, .network = Network::Fsr4, .proven = proven, .stop_asked = stop_asked, .failed = failed};
+Machine In(Phase phase, FailedAt failed = FailedAt::None, bool stop_asked = false) {
+	return {.phase = phase, .generation = 5, .network = Network::Fsr4, .stop_asked = stop_asked, .failed = failed};
 }
-const Machine kOff               = In(Phase::Off);
-const Machine kStarting          = In(Phase::Starting);
-const Machine kStartingStop      = In(Phase::Starting, FailedAt::None, false, true);
-const Machine kRunning           = In(Phase::Running);
-const Machine kProven            = In(Phase::Running, FailedAt::None, true);
-const Machine kDraining          = In(Phase::Draining);
-const Machine kDrainingProven    = In(Phase::Draining, FailedAt::None, true);
-const Machine kDrainingBad       = In(Phase::Draining, FailedAt::Frame);
-const Machine kDrainingProvenBad = In(Phase::Draining, FailedAt::Frame, true);
-const Machine kStopping          = In(Phase::Stopping);
-const Machine kStoppingProven    = In(Phase::Stopping, FailedAt::None, true);
-const Machine kStoppingBad       = In(Phase::Stopping, FailedAt::Frame);
-const Machine kStoppingProvenBad = In(Phase::Stopping, FailedAt::Frame, true);
-const Machine kNoStart           = In(Phase::Failed, FailedAt::Start);
-const Machine kNoFrame           = In(Phase::Failed, FailedAt::Frame);
-const Machine kStarted           = {.phase = Phase::Starting, .generation = 6, .network = Network::Dlss}; // (the tests ask for DLSS)
+const Machine kOff         = In(Phase::Off);
+const Machine kStarting    = In(Phase::Starting);
+const Machine kStartingStop= In(Phase::Starting, FailedAt::None, true);
+const Machine kRunning     = In(Phase::Running);
+const Machine kDraining    = In(Phase::Draining);
+const Machine kDrainingBad = In(Phase::Draining, FailedAt::Frame);
+const Machine kStopping    = In(Phase::Stopping);
+const Machine kStoppingBad = In(Phase::Stopping, FailedAt::Frame);
+const Machine kNoStart     = In(Phase::Failed, FailedAt::Start);
+const Machine kNoFrame     = In(Phase::Failed, FailedAt::Frame);
+const Machine kStarted     = {.phase = Phase::Starting, .generation = 6, .network = Network::Dlss}; // (the tests ask for DLSS)
 
-const Machine kStates[] = {kOff, kStarting, kStartingStop, kRunning, kProven, kDraining, kDrainingProven, kDrainingBad,
-                           kDrainingProvenBad, kStopping, kStoppingProven, kStoppingBad, kStoppingProvenBad, kNoStart, kNoFrame};
+const Machine kStates[] = {kOff, kStarting, kStartingStop, kRunning, kDraining, kDrainingBad, kStopping, kStoppingBad, kNoStart, kNoFrame};
 
 // What does something. Everything else changes nothing: Ignore for what comes from anywhere, Unexpected for what a run's own thread says.
 struct Cell {
@@ -54,34 +48,18 @@ const Cell kTable[] = {
     {kStartingStop, Event::StartDone, Act::CloseAdmission, kDraining},
     {kStartingStop, Event::StartFailed, Act::None, kOff}, // the new choice has not been tried
 
-    {kRunning, Event::FrameOk, Act::None, kProven},
-    {kProven, Event::FrameOk, Act::None, kProven},
     {kRunning, Event::StopAsked, Act::CloseAdmission, kDraining},
-    {kProven, Event::StopAsked, Act::CloseAdmission, kDrainingProven},
     {kRunning, Event::FrameFailed, Act::CloseAdmission, kDrainingBad},
-    {kProven, Event::FrameFailed, Act::CloseAdmission, kDrainingProvenBad},
 
-    {kDraining, Event::FrameOk, Act::None, kDrainingProven}, // the frames let in before the stop are served
-    {kDrainingProven, Event::FrameOk, Act::None, kDrainingProven},
-    {kDrainingBad, Event::FrameOk, Act::None, kDrainingProvenBad},
-    {kDrainingProvenBad, Event::FrameOk, Act::None, kDrainingProvenBad},
     {kDraining, Event::FrameFailed, Act::None, kDraining}, // it was let in for the former choice or size: the next start is a new try
-    {kDrainingProven, Event::FrameFailed, Act::None, kDrainingProven},
     {kDrainingBad, Event::FrameFailed, Act::None, kDrainingBad},
-    {kDrainingProvenBad, Event::FrameFailed, Act::None, kDrainingProvenBad},
     {kDrainingBad, Event::NewAttempt, Act::None, kDraining},
-    {kDrainingProvenBad, Event::NewAttempt, Act::None, kDrainingProven},
     {kDraining, Event::Drained, Act::Stop, kStopping},
-    {kDrainingProven, Event::Drained, Act::Stop, kStoppingProven},
     {kDrainingBad, Event::Drained, Act::Stop, kStoppingBad},
-    {kDrainingProvenBad, Event::Drained, Act::Stop, kStoppingProvenBad},
 
     {kStoppingBad, Event::NewAttempt, Act::None, kStopping},
-    {kStoppingProvenBad, Event::NewAttempt, Act::None, kStoppingProven},
     {kStopping, Event::StopDone, Act::None, kOff},
-    {kStoppingProven, Event::StopDone, Act::None, kOff},
     {kStoppingBad, Event::StopDone, Act::None, kNoFrame},
-    {kStoppingProvenBad, Event::StopDone, Act::None, kNoFrame},
 
     {kNoStart, Event::NewAttempt, Act::None, kOff},
     {kNoFrame, Event::NewAttempt, Act::None, kOff},
@@ -162,20 +140,35 @@ PICTURE_TEST(SessionNoRoomIsTheChoices) {
 	}
 }
 
+// Too little memory for a run that is there: it ends as one that has failed for that. Any other state has nothing to give back, or does so already.
+PICTURE_TEST(SessionGivesWay) {
+	for (const Machine& from: kStates) {
+		Machine   m   = from;
+		const Act act = Step(m, Event::GiveWay, 5);
+		if (from == kRunning) {
+			Machine then = kDrainingBad;
+			then.no_room = true;
+			CHECK(act == Act::CloseAdmission && m == then);
+		} else {
+			CHECK(act == Act::Ignore && m == from);
+		}
+		m = from;
+		CHECK(Step(m, Event::GiveWay, 4) == Act::Ignore && m == from);
+	}
+}
+
 PICTURE_TEST(SessionQuestions) {
 	for (const Machine& m: kStates) {
 		const bool runs = m.phase == Phase::Starting || m.phase == Phase::Running || m.phase == Phase::Draining || m.phase == Phase::Stopping;
 		CHECK(MayStart(m) == (m == kOff));
 		CHECK(StopNeeded(m, true) == runs && !StopNeeded(m, false));
 		CHECK(IsUp(m) == (runs && m.phase != Phase::Starting));
-		CHECK(StopAhead(m) == (runs && m != kStarting && m != kRunning && m != kProven));
+		CHECK(StopAhead(m) == (runs && m != kStarting && m != kRunning));
 		CHECK(!Busy(m, false) && GameUpscales(m, false)); // the game's own is chosen
-		// Frame generation comes back once a frame is back, or once there is nothing to wait for.
-		CHECK(Busy(m, true) == (m == kOff || m == kStarting || m == kStartingStop || m == kRunning || m == kDraining || m == kDrainingProven ||
-		                        m == kStopping || m == kStoppingProven));
+		// Frame generation comes back once the upscaler runs, or once there is nothing to wait for.
+		CHECK(Busy(m, true) == (m == kOff || m == kStarting || m == kStartingStop || m == kDraining || m == kStopping));
 		CHECK(CountsForTheChoice(m) == (m == kStarting || m.failed != FailedAt::None));
 		// Between two of Kyty's upscalers the game's own does not get its memory back; after a failure it does, without waiting for the stop.
-		CHECK(GameUpscales(m, true) == (m == kNoStart || m == kNoFrame || m == kDrainingBad || m == kDrainingProvenBad || m == kStoppingBad ||
-		                                m == kStoppingProvenBad));
+		CHECK(GameUpscales(m, true) == (m == kNoStart || m == kNoFrame || m == kDrainingBad || m == kStoppingBad));
 	}
 }

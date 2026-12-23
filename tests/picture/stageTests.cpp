@@ -152,10 +152,37 @@ PICTURE_TEST(StageDoesNotFlapAtTheEdge) { // what is free stays where it just pa
 		w.Look(4);
 		CHECK(w.starts == 1);
 		for (int i = 0; i < 600 * kLooksASecond; i++) {
-			w.free = need + Memory::kKeepMiB - 1 + (i == 0 ? 0 : above + i % 7);
+			w.free = need + (i == 0 ? Memory::Pressure::kGoneMiB - 1 : Memory::kKeepMiB - 1 + above + i % 7);
 			w.Look();
 		}
 		CHECK(w.starts == 1 && w.Is(State::Paused, Why::Memory) && w.HasNothing() && w.notices == 1);
+	}
+}
+
+// An hour of a game that grows and shrinks, with an upscaler beside frame generation. Where what frame generation gives back is enough, the upscaler never goes;
+// where it is not, it goes once and stays away. What is available is short for a few seconds at a time at most, while there is something to give.
+PICTURE_TEST(StageAndUpscalerForAnHour) {
+	constexpr long kUpscaler = 677;
+	for (const bool deep: {false, true}) {
+		for (const int period: {2, 5, 23, 90, 200, 1000}) { // looks
+			World                  w;
+			Memory::SecondPressure rule;
+			bool                   up = true;
+			int                    short_for = 0, longest = 0, went = 0;
+			w.Choose(kFsr3);
+			for (int i = 0; i < 3600 * kLooksASecond; i++) {
+				w.free = (i / period % 2 == 0 ? 2000 : deep ? 500 : 900) - (up ? kUpscaler : 0);
+				w.Look();
+				const auto now = w.Reads();
+				if (up && rule.TooMuch(now, w.stage.Holds())) up = false, went++;
+				const bool gives = up || w.stage.Holds();
+				short_for        = now.available < Memory::Pressure::kLowMiB && gives ? short_for + 1 : 0;
+				longest          = std::max(longest, short_for);
+			}
+			CHECK(went == (deep ? 1 : 0) && up == !deep);
+			CHECK(w.starts <= (period < 500 ? 5 : 8));
+			CHECK(longest <= 4 * kLooksASecond);
+		}
 	}
 }
 

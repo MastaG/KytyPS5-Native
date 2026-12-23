@@ -136,7 +136,6 @@ private:
 	void               StartEarly(Work& work, HelperLink& link);
 	void               Finish(uint64_t id, bool reached, HelperLink* link);
 	void               Serve(Owed& owed, HelperLink* link);
-	void               OnNote(Owed& owed, uint64_t noted, const HelperLink& link);
 	void               ReleaseEarly(Owed& owed);
 	void               Open(Owed& owed, bool picture);
 

@@ -60,9 +60,9 @@ SystemMemory ParseSystemMemory(std::string_view meminfo, std::string_view self_s
 	SystemMemory m;
 	m.available         = MiBOfKiB(meminfo, "MemAvailable:", -1);
 	const long anon     = MiBOfKiB(meminfo, "AnonPages:", 0);
-	const long swap     = MiBOfKiB(meminfo, "SwapFree:", 0);
 	const long own_anon = MiBOfKiB(self_status, "RssAnon:", 0);
-	m.swappable         = std::max(0L, std::min(swap, anon - own_anon));
+	m.swap_free         = MiBOfKiB(meminfo, "SwapFree:", -1);
+	m.swappable         = std::max(0L, std::min(m.swap_free, anon - own_anon));
 	Find(pressure, "full avg10=", &m.stall);
 	return m;
 }
