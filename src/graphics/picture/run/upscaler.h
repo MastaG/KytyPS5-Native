@@ -7,6 +7,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <limits>
@@ -82,7 +83,7 @@ public:
 	void               TooSmallFor(const Adapters::FrameFit::TooSmall& frame); // for a frame; it may start again with larger images
 
 	// ---- Memory ----
-	// What an upscaler takes at these heights (image-options.json, "memory"). -1: not known.
+	// What an upscaler takes at these heights: by image-options.json, "memory", or by what it took when it last ran here. -1: not known.
 	[[nodiscard]] long NeedMiB(Control::UpscalerKind upscaler, int render_h, int output_h) const;
 	// Whether it fits beside the title. `given_back`: what goes back before it starts. Reads /proc.
 	Memory::Room       RoomFor(Control::UpscalerKind upscaler, int render_h, int output_h, long given_back, const char* where) const;
@@ -114,6 +115,7 @@ private:
 	void                               LogLayout(const Upscale::LayoutFacts& facts, const Upscale::Fit& fit, const Upscale::ImageLayout& layout);
 	bool                               MakeRoom(const Adapters::CapturedFrame& s);
 	void                               WatchMemory(uint32_t run);
+	void                               BroughtBack(long mib);
 	[[nodiscard]] bool                 GameMemoryFits() const;
 	bool                               SetUp(const Adapters::CapturedFrame& s);
 	[[nodiscard]] Upscale::FrameNumbers TrialOf(Adapters::CapturedFrame s, const Upscale::LayoutFacts& facts) const;
@@ -143,6 +145,11 @@ private:
 	Upscale::Session          session_;
 	Upscale::FitPolicy        fit_;
 	Memory::LentMemory        game_memory_;
+	struct {
+		Control::UpscalerKind upscaler = Control::UpscalerKind::Game;
+		long                  mib      = -1;
+	} counted_; // what the table says of the present run. Its start writes it, its end reads it
+	std::array<std::atomic<Memory::Took>, static_cast<size_t>(Control::UpscalerKind::Count)> took_ {}; // the last run of each
 	std::atomic<long>         most_that_fits_ {std::numeric_limits<long>::max()}; // (Memory::MostThatFits; until it is read nothing is refused, as for unknown figures)
 };
 

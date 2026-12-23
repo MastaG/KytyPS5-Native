@@ -38,10 +38,12 @@ using Control::UpscalerKind;
 using Titles::Preset;
 
 namespace {
-constexpr Memory::SystemMemory kPlenty {6000, 500, 0.0, 5000, 14000}, kNone {100, 0, 0.0, 5000, 14000};
+constexpr Memory::SystemMemory kPlenty {6000, 500, 0.0, 5000, 14000, 30000}, kNone {100, 0, 0.0, 5000, 14000, 30000};
 Memory::SystemMemory  g_memory = kPlenty;
 std::function<void()> g_meanwhile; // once, as the memory is next read: that is in the middle of a change
 std::mutex            g_memory_mutex; // for both
+std::atomic<long>     g_own_takes {0}; // MiB, of the game's own upscaler, while its memory is there
+std::atomic<bool>     g_own_there {true};
 std::atomic<int>      g_sharpen {-1};
 std::atomic<const char*> g_title {"PPSA38500"};
 } // namespace
@@ -57,6 +59,7 @@ SystemMemory ReadSystemMemory(bool) {
 		now       = g_memory;
 	}
 	if (meanwhile) meanwhile();
+	now.available -= FakeBoard::g_server.holds + (g_own_there ? g_own_takes.load() : 0);
 	return now;
 }
 long AvailableMiB() { return 0; }
@@ -78,7 +81,8 @@ constexpr Run::Emulator kEmulator {
     .mako_variant        = [] { return 0u; },
     .wake_held           = [] {},
     .graphics_waits_for  = [](int) { return false; },
-    .lend                = {.give = [](uint64_t, uint64_t bytes) { return bytes; }, .take = [](uint64_t, uint64_t) { return Memory::LentMemory::Ops::Taken {1, true}; }},
+    .lend                = {.give = [](uint64_t, uint64_t bytes) { g_own_there = false; return bytes; },
+                            .take = [](uint64_t, uint64_t) { g_own_there = true; return Memory::LentMemory::Ops::Taken {1, true}; }},
     .call_began          = [](uint64_t) {},
     .output_written      = [](const uint32_t (&)[8]) {},
     .picture_made        = [](const Adapters::CapturedFrame&) {},
@@ -107,6 +111,9 @@ Run::GameRun& NewRun(const Env& more, const char* title = "PPSA38500") {
 	for (const auto& [name, value]: env) setenv(name, value.c_str(), 1), set.emplace_back(name);
 	PictureTests::FakeKfd::Install(FakeBoard::kDrm);
 	FakeBoard::g_server.there = false;
+	FakeBoard::g_server.takes = 0;
+	g_own_takes = 0;
+	g_own_there = true;
 	g_sharpen = -1;
 	MemoryIs(kPlenty);
 	static auto& runs = *new std::vector<Run::GameRun*>; // (held, so that a leak checker finds nothing lost)
@@ -341,6 +348,32 @@ PICTURE_TEST(RunGivesWay) {
 	CHECK(unguarded.upscaler.Session().Running());
 	unguarded.upscaler.AskStop();
 	CHECK(Soon([&] { return unguarded.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
+}
+
+// PPSA26344's margins (ip-s0-rmbk2-025733): with the upscaler 87 MiB are available, without it and with the game's own memory still lent 247, which is less than the
+// table counts for a start. It ran in that memory, so it starts there again: the player has chosen another size, or the game has.
+PICTURE_TEST(RunStartsAgainWhereItRan) {
+	const Env kNoCalibration = {{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}};
+	auto&      run     = NewRun(kNoCalibration, "PPSA01341");
+	auto&      session = run.upscaler.Session();
+	const long counted = run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1440, 2160);
+	run.upscaler.GameMemory().SetRanges({{0x7000000000ull, 0x7000000000ull + (253ull << 20u)}});
+	FakeBoard::g_server.takes = counted - 80;
+	g_own_takes               = 167;
+	MemoryIs({.available = counted - 80 + 87, .swappable = 62, .swap_free = 30000});
+	Starts(run);
+	CHECK(Soon([&] { return session.Running(); }) && Memory::ReadSystemMemory(true).available == 87);
+	session.FrameOk();
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }) && run.upscaler.GameMemory().Away());
+	CHECK(Memory::Judge(Memory::ReadSystemMemory(true), counted, 0) == Memory::Room::NoMemory);
+	CHECK(run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1440, 2160) == counted - 80 && run.upscaler.NeedMiB(UpscalerKind::Hlx, 1440, 2160) == 677);
+	run.upscaler.LookForRoom(); // (what RECORD goes by before a packet)
+	CHECK(run.upscaler.RoomSeen(UpscalerKind::Fsr3, 1440, 2160) && !run.upscaler.RoomSeen(UpscalerKind::HlxDlss, 1440, 2160));
+	Starts(run);
+	CHECK(Soon([&] { return session.Now().phase != Upscale::Phase::Starting; }) && session.Running() && !session.Now().no_room);
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }));
 }
 
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.

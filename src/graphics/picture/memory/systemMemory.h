@@ -15,6 +15,7 @@ struct SystemMemory {
 	long   available = -1, swappable = 0;
 	double stall     = 0;
 	long   gpu = -1, gpu_limit = -1;
+	long   swap_free = -1; // to see what a program that ends had in swap
 };
 
 SystemMemory ReadSystemMemory(bool with_gpu);

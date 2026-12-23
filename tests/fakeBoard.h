@@ -37,6 +37,7 @@ struct Server {
 	std::atomic<bool>            there {false};      // false: no server comes up
 	std::atomic<int32_t>         trial_status {0};
 	std::atomic<bool>            holds_trial {false}; // it works on the trial until this is false
+	std::atomic<long>            takes {0}, holds {0}; // MiB: from the layout to its end, and now
 	std::atomic<int>             started {0}, ended {0};
 	std::mutex                   mutex; // for the next
 	std::vector<Wire::WireFrame> frames;
@@ -76,6 +77,7 @@ inline void Serve(Picture::OwnedFd socket) {
 		c->cmsg_type     = SCM_RIGHTS;
 		c->cmsg_len      = CMSG_LEN(sizeof(files));
 		std::memcpy(CMSG_DATA(c), files, sizeof(files));
+		g_server.holds = g_server.takes.load();
 		(void)sendmsg(socket.Get(), &m, MSG_NOSIGNAL);
 		for (const int f: files) close(f);
 		for (Wire::WireFrame f {}; recv(socket.Get(), &f, sizeof(f), 0) == static_cast<ssize_t>(sizeof(f));) {
@@ -89,6 +91,7 @@ inline void Serve(Picture::OwnedFd socket) {
 		}
 	}
 	socket.Reset();
+	g_server.holds = 0;
 	g_server.ended++;
 }
 

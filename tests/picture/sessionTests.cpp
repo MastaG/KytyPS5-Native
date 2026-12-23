@@ -61,6 +61,24 @@ PICTURE_TEST(RunStartsAndStops) {
 	CHECK(f.Start()); // and again
 }
 
+// What a run took is what its end brings back: of one that has served a frame, and whose server and images go in one.
+PICTURE_TEST(RunIsMeasuredAtItsEnd) {
+	g_measured      = 0;
+	const auto ends = [](bool defer, bool serves, ImageUse use) {
+		FakeSession f({}, {}, defer);
+		CHECK(f.Start());
+		if (serves) f.session.FrameOk();
+		if (defer) f.images.Mark(Reader::Graphics, 5);
+		f.session.AskStop();
+		g_now += 2;
+		f.session.StopWhenDrained([use] { return use; });
+		CHECK(Is(f.session, Phase::Off));
+		return std::exchange(g_measured, 0);
+	};
+	CHECK(ends(false, true, ImageUse::None) == 1);
+	CHECK(ends(false, false, ImageUse::None) == 0 && ends(true, true, ImageUse::None) == 0 && ends(false, true, ImageUse::Unknown) == 0);
+}
+
 // With deferral a stop leaves the images to the GPU's last reader. They go as soon as that has passed, not only when the next server needs their
 // addresses.
 PICTURE_TEST(RunFreesTheImagesLeft) {

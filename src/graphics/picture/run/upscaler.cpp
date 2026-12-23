@@ -80,6 +80,7 @@ Upscaler::Upscaler(Title& title, Choices& choices, Guides& guides, OwnPage& page
                 .fsr31_start = [this] { return fsr31_.Start(); },
                 .fsr31_join  = [this](double seconds) { return fsr31_.Join(seconds); },
                 .images_gone = [this] { ImagesGone(); },
+                .brought_back = [this](long mib) { BroughtBack(mib); },
                 .wake_worker = std::move(wake_worker)},
                pipelining_),
       fit_(title.Switches().helper.fit_images), game_memory_(emulator.lend) {
@@ -212,6 +213,7 @@ bool Upscaler::MakeRoom(const CapturedFrame& s) {
 		session_.RefuseForMemory();
 		return false;
 	}
+	counted_ = {up, Control::UpscalerNeedMiB(up, render_h, output_h, fit_.On())};
 	game_memory_.Give();
 	return true;
 }
@@ -295,7 +297,14 @@ void Upscaler::ImagesGone() {
 
 // ---- Memory ----
 long Upscaler::NeedMiB(UpscalerKind upscaler, int render_h, int output_h) const {
-	return Control::UpscalerNeedMiB(upscaler, render_h, output_h, fit_.On());
+	const long counted = Control::UpscalerNeedMiB(upscaler, render_h, output_h, fit_.On());
+	return counted < 0 ? counted : Memory::CountedAgain(counted, took_[static_cast<size_t>(upscaler)].load());
+}
+void Upscaler::BroughtBack(long mib) {
+	const auto took = Memory::Measured(counted_.mib, mib);
+	if (took.measured == 0) return;
+	took_[static_cast<size_t>(counted_.upscaler)].store(took);
+	LogJson("{\"event\":\"upscaler_took\",\"upscaler\":\"%s\",\"counted_mib\":%d,\"mib\":%d}", UpscalerName(counted_.upscaler), took.counted, took.measured);
 }
 Memory::Room Upscaler::RoomFor(UpscalerKind upscaler, int render_h, int output_h, long given_back, const char* where) const {
 	const auto ms   = Memory::ReadSystemMemory(true);

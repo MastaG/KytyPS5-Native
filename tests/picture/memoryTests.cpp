@@ -16,10 +16,11 @@ PICTURE_TEST(MemoryParse) {
 	CHECK(m.available == 186 && m.swappable == 1024 - 440); // the figures of a running game
 	CHECK(m.stall > 4.75 && m.stall < 4.77); // the "full" line, not "some"
 	CHECK(m.gpu == -1 && m.gpu_limit == -1); // the GPU's figures are read apart
+	CHECK(m.swap_free == 30720);
 	const auto tight = ParseSystemMemory("MemAvailable: 90112 kB\nAnonPages: 460800 kB\nSwapFree: 102400 kB\n", kStatus, "");
 	CHECK(tight.swappable == 10 && tight.stall == 0); // only what other programs hold can be swapped out
 	const auto none = ParseSystemMemory("", "", "");
-	CHECK(none.available == -1 && none.swappable == 0); // nothing readable: unknown, not zero
+	CHECK(none.available == -1 && none.swappable == 0 && none.swap_free == -1); // nothing readable: unknown, not zero
 	CHECK(ParseSystemMemory("MemAvailable: 90112 kB\nAnonPages: 1048576 kB\nSwapFree: 0 kB\n", "", "").swappable == 0); // no swap, nothing to swap out
 }
 
@@ -59,6 +60,20 @@ PICTURE_TEST(MemoryRoomOnTheBoard) {
 	    {"PPSA26344, frame generation's start", 223, 0, 174, 66, Room::NoMemory},
 	};
 	for (const Start& s: kStarts) CHECK(Judge({.available = s.available, .swappable = s.swappable}, s.need, s.given_back) == s.room);
+}
+
+// PPSA26344 with FSR 3.1 from 1080 to 1440 (ip-s0-rmbk2-025733): 87 available beside it, and its end left 247 with the game's own memory still lent. It may start
+// again there.
+PICTURE_TEST(MemoryRestart) {
+	const SystemMemory now {.available = 247, .swappable = 62};
+	const Took         took = Measured(240, 247 - 87);
+	CHECK(took.counted == 240 && took.measured == 160 && Judge(now, 240, 0) == Room::NoMemory);
+	CHECK(CountedAgain(240, took) == 160 && Judge(now, CountedAgain(240, took), 0) == Room::Fits);
+	CHECK(CountedAgain(200, took) == 160 && CountedAgain(120, took) == 120); // a smaller one takes no more than that
+	CHECK(CountedAgain(334, took) == 254 && Judge(now, 254, 0) == Room::NoMemory); // a larger one takes the difference on top, and did not fit
+	CHECK(CountedAgain(240, {}) == 240 && CountedAgain(-1, took) == -1);
+	CHECK(CountedAgain(449, Measured(449, 460)) == 449); // never more than the bench's
+	CHECK(Measured(240, 120).measured == 120 && Measured(240, 119).measured == 0 && Measured(-1, 100).measured == 0 && Measured(240, -30).measured == 0);
 }
 
 // The one number for those who may not read the figures says the same as the figures.

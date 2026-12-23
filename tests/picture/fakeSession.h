@@ -45,6 +45,7 @@ inline std::function<Network()> Always(Network network) { // a choice that does 
 	return [network] { return network; };
 }
 inline double           g_now = 1000; // the time, which stands still
+inline int              g_measured = 0; // ends whose memory was measured
 inline std::string      g_last_line;  // of the log
 inline std::map<std::string, std::string> g_line_of; // the last one of each event
 inline Picture::OwnedFd g_kytys_end;  // what the next start gets for a socket
@@ -79,6 +80,7 @@ public:
 	               .fsr31_start = [] { const int end = dup(g_kytys_end.Get()); g_kytys_end.Reset(); return end; },
 	               .fsr31_join  = [](double) { Notes::Add("join"); return true; },
 	               .images_gone = [] { Notes::Add("images gone"); },
+	               .brought_back = [](long) { g_measured++; },
 	               .wake_worker = [] { Notes::Add("wake"); }},
 	              pipelining) {
 		FakeKfd::Install();

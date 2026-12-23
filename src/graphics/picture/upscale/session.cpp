@@ -1,6 +1,7 @@
 #include "graphics/picture/upscale/session.h"
 
 #if defined(__linux__)
+#include <algorithm>
 #include <cerrno>
 #include <ctime>
 #include <thread>
@@ -151,7 +152,7 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	LogJson("{\"event\":\"hlx_connected\",\"process\":\"%s\",\"flags\":\"0x%x\",\"runs\":\"%s\",\"connect_ms\":%.0f,\"layout_ms\":%.0f,\"import_ms\":%.0f}",
 	        ProcessName(child_.pid).c_str(), flags, RunsName(answer.runs), Ms(a.began, connected), Ms(connected, replied), Ms(replied, MonoSec()));
 	if (!TryOut(plan.trial, a)) {
-		parts_.images.Drop();
+		(void)parts_.images.Drop();
 		return std::nullopt;
 	}
 	if (a.network == Network::Fsr4) parts_.tier.Started(a.helper_start, MonoSec()); // (the others have one shader set each)
@@ -237,12 +238,14 @@ void Session::EndServer() {
 }
 
 void Session::Stop(bool keep_images) {
-	const long before = Memory::AvailableMiB();
+	const auto before = Memory::ReadSystemMemory(false);
+	bool       whole  = link_ != nullptr && ServedInARow() != 0; // (else its server has gone already, or was not whole)
 	link_.reset(); // (the server ends on it)
 	if (keep_images) {
 		parts_.images.Keep();
+		whole = false;
 	} else {
-		parts_.images.Drop();
+		whole = parts_.images.Drop() && whole;
 	}
 	parts_.images_gone();
 	// Until it has gone, so that the next server never has to share the memory with it.
@@ -250,11 +253,13 @@ void Session::Stop(bool keep_images) {
 	(void)parts_.fsr31_join(kEndSec);
 	NoteEnd(StopHelper(&child_, static_cast<int>(kEndSec * 1e3)), Now().failed != FailedAt::None);
 	if (const std::string socket = std::exchange(child_socket_, {}); !socket.empty()) AwaitHelperGone(socket, began + kEndSec);
+	const auto after = Memory::ReadSystemMemory(false);
+	if (whole) parts_.brought_back(after.available - before.available + std::max(0L, after.swap_free - before.swap_free));
 	parts_.tier.Stopped();
 	served_.store(0);
 	(void)Tell(Event::StopDone);
-	LogJson("{\"event\":\"hlx_stopped\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before,
-	        Memory::AvailableMiB());
+	LogJson("{\"event\":\"hlx_stopped\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before.available,
+	        after.available);
 }
 
 } // namespace Picture::Upscale
