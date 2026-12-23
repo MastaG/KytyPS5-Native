@@ -59,7 +59,7 @@ Frames::Frames(Title& title, Choices& choices, OwnPage& page, Guides& guides, Hu
                std::function<void()> first_packet)
     : title_(title), choices_(choices), page_(page), guides_(guides), hud_(hud), upscaler_(upscaler), emulator_(emulator), first_packet_(std::move(first_packet)),
       packets_(emulator.output_written), flight_(title, choices, upscaler, guides, page, emulator, [this] { return Locked([this] { return flight_.Worker().ImagesUse(); }); }),
-      turns_(title.Switches().diagnostics.ab_seconds), drs_(title.Switches().drs) {}
+      turns_(title.Switches().diagnostics.ab_seconds), dumps_(title.Switches().diagnostics), drs_(title.Switches().drs) {}
 
 bool Frames::OurTurn() {
 	return turns_.Ours(MonoSec());
@@ -192,6 +192,10 @@ void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, cons
 		        plan.filter == SceneFilter::Glints ? "glint" : "speck");
 	}
 	EmitInputs(out->before, at, *s, upscaler_.ImagesForCommands(), plan);
+	s->dump = dumps_.Take(s->id);
+	if (s->dump >= 0 && upscaler_.Staging().Cpu() != nullptr) {
+		EmitDumpCopies(out->before, at.page, at.compute_ring, *s, upscaler_.ImagesForCommands(), upscaler_.Staging().Va(), static_cast<unsigned>(s->dump));
+	}
 	if (s->stage != kLastPassStage) { // (the last pass reads the upscaler's own image)
 		const OutputWay way = OutputOf(*s, fit);
 		EmitOutput(out->after, at, *s, upscaler_.ImagesForCommands(), way, packet || s->raster_history.present);
@@ -206,6 +210,7 @@ void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, cons
 }
 void Frames::InsertTestMode(const FramePtr& s, Mode mode, FrameTables& at, Boundary* out) {
 	const TestMode test = mode == Mode::Probe ? TestMode::Probe : mode == Mode::Roundtrip ? TestMode::Roundtrip : TestMode::Passthrough;
+	s->dump = dumps_.Take(s->id);
 	const uint32_t left_out = EmitTestCopies(out->before, out->after, at, *s, upscaler_.Images().region, RulesFor(*s), upscaler_.Staging().Va(), test);
 	for (unsigned i = 0; i < kResCount && s->id <= 4; i++) {
 		if ((left_out >> i & 1u) != 0) {

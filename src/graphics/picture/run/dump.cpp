@@ -91,21 +91,19 @@ void WriteFile(const Picked& p, const std::string& folder) { // half resolution,
 }
 } // namespace
 
-void Dumps::Some(const Adapters::CapturedFrame& s) {
-	if (dumped_ >= wanted_.dump_count || (s.id != 1 && s.id % wanted_.dump_every != 0)) return;
-	dumped_++;
+void Dumps::Of(const Adapters::CapturedFrame& s) {
 	for (unsigned i = 0; i < Adapters::kResCount; i++) {
 		if (i != Adapters::kExposure) Image(s, i);
 	}
 }
 void Dumps::Image(const Adapters::CapturedFrame& s, unsigned which) {
 	Picked p {.frame = s.id, .name = Adapters::kNames[which], .plane = upscaler_.Images().region[which], .bytes = {}};
-	p.plane.w = s.dims[which][0];
-	p.plane.h = s.dims[which][1];
-	if (p.plane.bytes == 0 || p.plane.w == 0 || p.plane.h == 0) return;
+	p.plane.w = std::min(p.plane.w, s.dims[which][0]); // (the game's output can be larger than the upscaler's)
+	p.plane.h = std::min(p.plane.h, s.dims[which][1]);
+	if (p.plane.bytes == 0 || p.plane.w == 0 || p.plane.h == 0 || !s.res[which].present) return;
 	const auto& staging = upscaler_.Staging();
-	if (staging.Cpu() == nullptr) { // (a Kyty upscaler: the inputs go into images shared with the helper, no staging buffer)
-		if (told_no_buffer_()) LogJson("{\"event\":\"dump_refused\",\"why\":\"no staging buffer with this upscaler\"}");
+	if (staging.Cpu() == nullptr) {
+		if (told_no_buffer_()) LogJson("{\"event\":\"dump_refused\",\"why\":\"no memory for the staging buffer\"}");
 		return;
 	}
 	// Copied out first (tens of ms), then analysed on a thread of its own: the GPU waits on this boundary's gate

@@ -236,6 +236,13 @@ void Fsr3Accepted() {
 	Step("frame 62: the helper has failed", [] { Inside::FrameDone(62, false); });
 	g.Play(63, "on the compute ring", true);
 }
+void Fsr3Dump() {
+	Fsr3Game g;
+	g.Start();
+	g.Play(61, "the upscaler replaces the game's FSR 3");
+	g.Play(62, "the next one is copied for the dump");
+	g.Play(63, "no more than one was asked for");
+}
 // A share of the best size the game's graphics mode allows (here 1800 lines): the game is held at 4K until that size shows.
 void Fsr3ScaleAtStart() {
 	Fsr3Game    g;
@@ -1743,6 +1750,7 @@ const std::vector<Case>& Cases() {
 		    {"settings_once", "what the player has changed is not taken back", own_fsr3, With(o, With(fsr3, With(guides, {"KYTY_NATIVE_PSSR=hlx-hdr"}))),
 		     SettingsLoadedOnce},
 		    {"fsr3", "the game's FSR 3 replaced", own_fsr3, With(o, chosen), Fsr3Accepted},
+		    {"fsr3_dump", "the same, and a dump", own_fsr3, With(o, With(chosen, {"KYTY_NATIVE_UPSCALER_DUMP_COUNT=1", "KYTY_NATIVE_UPSCALER_DUMP_EVERY=2"})), Fsr3Dump},
 		    {"fsr3_dynamic", "the same at the game's own dynamic resolution", own_fsr3, With(o, fsr3), Fsr3Accepted},
 		    {"fsr3_scale", "a Scale of the mode's best size, from the start", own_fsr3, With(o, With(fsr3, {"KYTY_RENDER_RESOLUTION=scale:75"})), Fsr3ScaleAtStart},
 		    {"fsr3_guides", "with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3Guides},

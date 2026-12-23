@@ -105,6 +105,7 @@ enum class SetId : uint8_t {
 	Mv,            // MvUe4
 	HistoryScale,  // Scale4ExposedA1, into the history of the game's TAA
 	EarlyMv,       // MvUe4 at the TAA of a frame whose last pass is upscaled: such a TAA run has a number of another count than the frames
+	Dump,          // the copies of a dump (KYTY_NATIVE_UPSCALER_DUMP_COUNT) beside an upscaler, a table an image; by the dump's number
 	Count
 };
 struct Set {
@@ -137,6 +138,7 @@ inline constexpr Set kSets[] = {
     {SetId::Mv, 0x27200, 128, kSlots},
     {SetId::HistoryScale, 0x29200, 128, kSlots},
     {SetId::EarlyMv, 0x2B200, 128, kSlots},
+    {SetId::Dump, 0x2D200, 384, 8},
 };
 
 constexpr const Program& Get(ProgramId id) {

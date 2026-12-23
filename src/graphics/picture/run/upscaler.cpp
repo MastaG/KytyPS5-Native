@@ -261,6 +261,7 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 		}
 		for (size_t k = 0; k < std::size(kWireOrder); k++) layout_.image[kWireOrder[k]] = (*images)[k];
 		BeginHistory(); // (what the network has now is the trial's)
+		if (title_.Switches().diagnostics.dump_count != 0) (void)SetUpStaging(bytes); // (without it the dump says so)
 		std::thread([this, run = session_.Now().generation] { WatchRun(run); }).detach();
 	} else if (!SetUpStaging(bytes)) {
 		return false;
@@ -270,8 +271,8 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 	        static_cast<unsigned long long>(bytes));
 	return true;
 }
-bool Upscaler::SetUpStaging(uint64_t bytes) { // (a diagnostic mode, without a server)
-	if (bytes == 0 || !staging_.Create(bytes, false)) {
+bool Upscaler::SetUpStaging(uint64_t bytes) { // (a diagnostic mode, or dumps. One that is there is used again: it is never freed, so a restart must not add one)
+	if (bytes == 0 || (staging_.Size() < bytes && !staging_.Create(bytes, false))) {
 		LogJson("{\"event\":\"error\",\"what\":\"staging buffer\",\"bytes\":%llu}", static_cast<unsigned long long>(bytes));
 		return false;
 	}

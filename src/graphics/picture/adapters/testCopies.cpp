@@ -1,6 +1,7 @@
 #include "graphics/picture/adapters/testCopies.h"
 
 #if defined(__linux__)
+#include <algorithm>
 
 namespace Picture::Adapters {
 namespace {
@@ -8,6 +9,9 @@ bool CopiedOut(unsigned role, TestMode mode) {
 	if (role == kExposure) return false;
 	if (role == kOutput) return mode != TestMode::Passthrough;
 	return role < kDilatedMotion || mode == TestMode::Probe;
+}
+Gpu::ProgramId PackFor(const Gpu::LinearPlane& plane) {
+	return plane.format == Gpu::kRg16f ? Gpu::ProgramId::PackRg16f : Gpu::ProgramId::Pack;
 }
 } // namespace
 
@@ -24,7 +28,7 @@ uint32_t EmitTestCopies(Gpu::Words& before, Gpu::Words& after, FrameTables& at, 
 	for (unsigned i = 0; i < kResCount; i++) {
 		if (!CopiedOut(i, mode)) continue;
 		if (Fits(s, i, planes, rules)) {
-			copy(before, planes[i].format == Gpu::kRg16f ? Gpu::ProgramId::PackRg16f : Gpu::ProgramId::Pack, i, i);
+			copy(before, PackFor(planes[i]), i, i);
 		} else {
 			left_out |= 1u << i;
 		}
@@ -41,6 +45,18 @@ uint32_t EmitTestCopies(Gpu::Words& before, Gpu::Words& after, FrameTables& at, 
 	*at.page.Table(flag)     = 0u;
 	Gpu::RunIf(after, at.page.TableVa(flag), work, at.compute_ring);
 	return left_out;
+}
+
+void EmitDumpCopies(Gpu::Words& out, const Gpu::ControlPage& page, bool compute_ring, const CapturedFrame& s, const UpscalerImages& of, uint64_t buffer_va, unsigned dump) {
+	uint32_t entry = 0;
+	for (const unsigned i: {kColor, kDepth, kMotion, kReactive, kComposition, kOutput}) {
+		const Gpu::TableRef table {Gpu::SetId::Dump, dump, entry++ * 64u};
+		const auto&         p = of.plane[i];
+		if (!s.res[i].present || p.bytes == 0) continue;
+		Gpu::WriteImageAndPlane(page.Table(table), i == kOutput ? of.image[i] : s.res[i].t, p, buffer_va + p.offset);
+		Gpu::Dispatch(out, page, {.program = PackFor(p), .table_va = page.TableVa(table), .w = std::min(s.dims[i][0], p.w), .h = std::min(s.dims[i][1], p.h), .s4 = p.pitch,
+		                          .compute_ring = compute_ring});
+	}
 }
 
 } // namespace Picture::Adapters

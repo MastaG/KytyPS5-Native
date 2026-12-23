@@ -496,7 +496,7 @@ inline void HelperIsUp() {
 		t.fields[2]       = ((r.w - 1u) >> 2u) | ((r.h - 1u) << 14u);
 		t.fields[3]       = 0xfacu | (27u << 20u) | (9u << 28u);
 	}
-	if (!images) {
+	if (!images || NU::g_run.title.Switches().diagnostics.dump_count != 0) {
 		g_give_at = kStagingVa;
 		if (!StagingOf(NU::g_run.upscaler).Create(1, false)) Die("no address space");
 		g_give_at = 0;

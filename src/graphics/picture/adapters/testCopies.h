@@ -1,5 +1,5 @@
-// The test modes: the images of a frame copied into a buffer of Kyty's own, in rows without tiling, and something of it written back. They
-// check the copies through a game's descriptors without an upscaler.
+// The images of a frame copied into a buffer of Kyty's own, in rows without tiling. For the test modes, which write something of it back and so check the
+// copies through a game's descriptors without an upscaler; and for a dump beside an upscaler (run/dump.h).
 #pragma once
 #include "graphics/picture/adapters/frameCommands.h"
 
@@ -14,5 +14,9 @@ enum class TestMode : uint8_t {
 // images that were left out because they do not fit, a bit for each role.
 uint32_t EmitTestCopies(Gpu::Words& before, Gpu::Words& after, FrameTables& at, const CapturedFrame& s, const Planes& planes, const FitRules& rules,
                         uint64_t buffer_va, TestMode mode);
+
+// A frame that an upscaler takes (CheckFit): the images it is given, as the game has them, and its own output image, which holds its answer to an earlier frame
+// then: the next one is made behind the gate. `dump`: which one of SetId::Dump's.
+void EmitDumpCopies(Gpu::Words& out, const Gpu::ControlPage& page, bool compute_ring, const CapturedFrame& s, const UpscalerImages& of, uint64_t buffer_va, unsigned dump);
 
 } // namespace Picture::Adapters

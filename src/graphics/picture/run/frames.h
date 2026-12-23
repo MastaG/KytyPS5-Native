@@ -48,6 +48,7 @@
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/run/answers.h"
 #include "graphics/picture/run/choices.h"
+#include "graphics/picture/run/dump.h"
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/hudPicture.h"
@@ -227,6 +228,7 @@ private:
 
 	std::once_flag         code_checked_, taa_seen_;
 	Control::Turns         turns_; // under mutex_
+	DumpTurns              dumps_; // likewise
 	Titles::DrsDiagnostics drs_;   // the game's thread alone
 	uint32_t               logged_jobs_ = 0; // under mutex_: KYTY_NATIVE_UPSCALER_FSR3_RESOURCES, a bit a pass
 

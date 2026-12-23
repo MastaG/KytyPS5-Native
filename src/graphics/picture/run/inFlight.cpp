@@ -121,7 +121,7 @@ void InFlight::InputsDone(const Upscale::OwedFrame& f, bool reached) {
 		return;
 	}
 	if (s.id <= 2) LogResources(s);
-	dumps_.Some(s);
+	if (s.dump >= 0) dumps_.Of(s);
 	if (noted) LogFrame(s, f.numbers.reset);
 }
 

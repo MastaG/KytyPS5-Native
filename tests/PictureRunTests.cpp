@@ -6,12 +6,14 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <limits>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -33,6 +35,7 @@
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/ledger/missingGuides.h"
 #include "graphics/picture/memory/systemMemory.h"
+#include "graphics/picture/run/dump.h"
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/gameRun.h"
 #include "graphics/picture/titles/renderSize.h"
@@ -453,6 +456,56 @@ PICTURE_TEST(RunTriesTheUpscalerFirst) {
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && session.Now().no_room && FakeBoard::g_images == 0);
 	CHECK(FakeBoard::g_server.ended == FakeBoard::g_server.started);
 	FakeBoard::g_server.trial_status = 0;
+}
+
+// Dumps beside an upscaler: its start makes the buffer for them, and a frame that was copied there becomes files. Without the buffer the log says why there are none.
+PICTURE_TEST(RunDumpsBesideAnUpscaler) {
+	const auto folder = std::filesystem::temp_directory_path() / ("kyty-run-dumps-" + std::to_string(getpid()));
+	std::filesystem::create_directory(folder);
+	static std::atomic<int> refused;
+	refused = 0;
+	LogSetSink([](const char* line) { refused += std::string_view(line).find("dump_refused") != std::string_view::npos ? 1 : 0; });
+	const Env dumps = {{"KYTY_NATIVE_UPSCALER_DUMP_COUNT", "2"}, {"KYTY_NATIVE_UPSCALER_DUMP_EVERY", "7"}, {"KYTY_NATIVE_UPSCALER_DUMP_DIR", folder.string()}};
+	for (const bool memory: {false, true}) {
+		auto& run     = NewRun(dumps);
+		auto& session = run.upscaler.Session();
+		if (!memory) CHECK(run.page.Open()), PictureTests::FakeKfd::The().refuse = true;
+		Starts(run);
+		CHECK(Soon([&] { return session.Running(); }) && (run.upscaler.Staging().Cpu() != nullptr) == memory);
+		const auto& planes = run.upscaler.Images().region;
+		auto        frame  = TaaFrame();
+		Adapters::SetExtents(frame);
+		for (auto& d: frame.dims) d = {std::min(d[0], 64u), std::min(d[1], 32u)};
+		if (memory) { // (the GPU has copied the depth)
+			auto* depth = reinterpret_cast<float*>(run.upscaler.Staging().Cpu() + planes[Adapters::kDepth].offset);
+			std::fill_n(depth, planes[Adapters::kDepth].pitch * 32, 0.5f);
+		}
+		Run::DumpTurns turns(run.title.Switches().diagnostics);
+		Run::Dumps     writes(run.title.Switches().diagnostics, run.upscaler);
+		int            taken = 0;
+		for (uint64_t id = 1; id <= 30; id++) {
+			frame.id   = id;
+			frame.dump = turns.Take(id);
+			CHECK((frame.dump >= 0) == (id == 1 || id == 7) && (frame.dump < 0 || frame.dump == taken++));
+			if (frame.dump >= 0) writes.Of(frame);
+		}
+		const auto file = folder / "inv0007_r_input_depth.pfm";
+		CHECK(refused == 1 && Soon([&] { return std::filesystem::exists(file) && std::filesystem::file_size(file) == 14 + 32 * 16 * 12; }, memory ? 8000 : 100) == memory);
+		const auto files = [&] { return std::distance(std::filesystem::directory_iterator(folder), std::filesystem::directory_iterator()); };
+		if (memory) {
+			CHECK(Soon([&] { return files() == 8; })); // colour, depth, motion and output of two frames
+			std::ifstream     in(file, std::ios::binary);
+			std::vector<char> all(14 + 12);
+			float             first = 0;
+			in.read(all.data(), static_cast<std::streamsize>(all.size()));
+			std::memcpy(&first, &all[14], sizeof(first));
+			CHECK(first == 0.5f);
+		}
+		run.upscaler.AskStop();
+		CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }));
+	}
+	LogSetSink(nullptr);
+	std::filesystem::remove_all(folder);
 }
 
 // The system runs short in play: frame generation gives its memory back first, then the upscaler. The player reads it once, and nothing starts by itself again.

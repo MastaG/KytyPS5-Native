@@ -99,7 +99,7 @@ public:
 	Memory::LentMemory&                     GameMemory() { return game_memory_; }
 	[[nodiscard]] const Memory::LentMemory& GameMemory() const { return game_memory_; }
 	void                                    GiveGameMemoryBack(); // on a thread of its own, unless an upscaler of Kyty's is chosen again
-	[[nodiscard]] const Gpu::OwnedBuffer&   Staging() const { return staging_; } // the diagnostic modes' linear images
+	[[nodiscard]] const Gpu::OwnedBuffer&   Staging() const { return staging_; } // linear images of the diagnostic modes', and of dumps
 
 	// ---- The frame worker ----
 	void Served(const Adapters::CapturedFrame& frame, float gpu_ms);
