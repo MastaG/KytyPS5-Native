@@ -202,6 +202,7 @@ void Session::Stop() {
 	NoteEnd(StopHelper(&child_, static_cast<int>(kEndSec * 1e3)), Now().failed != FailedAt::None);
 	AwaitHelpersGone(began + kEndSec);
 	parts_.tier.Stopped();
+	served_.store(0);
 	(void)Tell(Event::StopDone);
 	LogJson("{\"event\":\"hlx_stopped\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", Ms(began, MonoSec()), before,
 	        Memory::AvailableMiB());

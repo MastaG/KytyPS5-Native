@@ -200,7 +200,9 @@ PICTURE_TEST(RunFrameFails) {
 	f.session.AskStop();
 	g_now += 2;
 	f.session.StopWhenDrained(kNothingOwed);
-	CHECK(f.session.ServedInARow() == 1); // a stop is no failure
+	CHECK(f.session.ServedInARow() == 0); // the next network begins at nothing
+	CHECK(f.Start());
+	f.session.FrameOk();
 	f.session.ForgetServed();
 	CHECK(f.session.ServedInARow() == 0);
 }

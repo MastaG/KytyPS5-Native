@@ -54,7 +54,7 @@ public:
 		std::string why;                     // when that is not what was asked for
 	};
 	[[nodiscard]] Runs RunsOn() const;
-	// Frames in a row that came back: from the last failure or ForgetServed on, whichever network served them.
+	// Frames in a row that this run has served, from its last failure or ForgetServed on.
 	[[nodiscard]] uint32_t ServedInARow() const { return served_.load(); }
 	void                   ForgetServed() { served_.store(0); }
 
