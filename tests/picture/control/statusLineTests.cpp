@@ -1,6 +1,8 @@
 #include "graphics/picture/control/statusLine.h"
 #include "picture/check.h"
 
+#include <algorithm>
+#include <cstdio>
 #include <string>
 
 using namespace Picture::Control;
@@ -44,6 +46,56 @@ PICTURE_TEST(StatusLineMemoryOfNothing) {
 	const TitleCaps c;
 	CHECK(MemoryLine(Resolve(c, {}, {}, {500}), nullptr).find("Kyty adds nothing") != std::string::npos);
 	CHECK(MemoryLine(Resolve(c, {}, {}, {}), nullptr).empty()); // (no known budget)
+}
+
+// Each of the two lines above the menu's rows is one line, whatever is chosen: a second one moves all rows down (G241).
+PICTURE_TEST(StatusLineHeaderIsOneLine) {
+	const auto width = [](const std::string& s) { return std::count_if(s.begin(), s.end(), [](char c) { return (static_cast<unsigned char>(c) & 0xc0u) != 0x80u; }); };
+	TitleCaps  c;
+	c.profile = c.pssr_path = true;
+	c.ps5_h                 = 2160;
+	c.outputs_kyty          = {1800, 1440};
+	c.backend               = Backend::Step; // "up to"
+	std::string longest;
+	for (int u = 0; u < static_cast<int>(UpscalerKind::Count); u++) {
+		for (const FrameGenMode fg: {FrameGenMode::Off, FrameGenMode::Fsr3, FrameGenMode::Fsr3Dynamic, FrameGenMode::Mako, FrameGenMode::MakoDynamic}) {
+			for (const Source from: {Source::Standard, Source::Pssr}) {
+				ImageSettings s;
+				s.upscaler = static_cast<UpscalerKind>(u);
+				s.framegen = fg;
+				s.source   = from;
+				s.render_h = 1440;
+				Plan now   = Resolve(c, s, {}, {});
+				if (const std::string line = HeaderLine(now, c, s); width(line) > width(longest)) longest = line;
+				CHECK(HeaderLine(now, c, s).find("cap") == std::string::npos);
+				// Four figures each, a part that is not measured, and a staged choice.
+				now.budget_mib = 9999, now.kyty_mib = 1111, now.mib_partial = true;
+				Plan staged     = now;
+				staged.kyty_mib = 1234;
+				CHECK(width(MemoryLine(now, &staged)) <= kHeaderChars);
+				staged.kyty_mib = 19999;
+				CHECK(width(MemoryLine(now, &staged)) <= kHeaderChars);
+			}
+		}
+	}
+	if (width(longest) > kHeaderChars) std::printf("%s: %d\n", longest.c_str(), static_cast<int>(width(longest)));
+	CHECK(width(longest) <= kHeaderChars && longest.find("dynamic") != std::string::npos);
+	ImageSettings s;
+	s.framegen = FrameGenMode::Fsr3;
+	CHECK(HeaderLine(Resolve(c, s, {}, {}), c, s).ends_with("FG 2x"));
+	s.framegen = FrameGenMode::Off;
+	CHECK(HeaderLine(Resolve(c, s, {}, {}), c, s).ends_with("FG off"));
+}
+
+PICTURE_TEST(StatusLineMemorySaysNowAndThen) {
+	Plan now;
+	now.budget_mib = 2799, now.kyty_mib = 1106;
+	Plan staged     = now;
+	staged.kyty_mib = 1559;
+	CHECK(MemoryLine(now, nullptr).ends_with("Kyty 1106 MB \xc2\xb7 1693 MB left") && MemoryLine(now, &now) == MemoryLine(now, nullptr));
+	CHECK(MemoryLine(now, &staged).ends_with("1693 MB left \xe2\x86\x92 1240 MB left"));
+	staged.kyty_mib = 3000;
+	CHECK(MemoryLine(now, &staged).ends_with("\xe2\x86\x92 201 MB too much"));
 }
 
 PICTURE_TEST(OptionRowsEveryWhenHasItsOwnWords) {

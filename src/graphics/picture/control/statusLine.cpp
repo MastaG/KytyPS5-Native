@@ -60,6 +60,12 @@ std::string FrameGenText(const Plan& plan, const ImageSettings& s) {
 	if (Find(plan, "framegen_pause") != nullptr || Find(plan, "framegen_inputs") != nullptr) return "waiting";
 	return s.framegen == FrameGenMode::Off ? "off" : OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen));
 }
+// The same without the generator's name: its row has it.
+std::string FrameGenBrief(const Plan& plan, const ImageSettings& s) {
+	const std::string text = FrameGenText(plan, s);
+	const auto        from = text.find('('), to = text.find_first_of(" )", from);
+	return from == std::string::npos || to == std::string::npos ? text : text.substr(from + 1, to - from - 1); // "FSR 3.1.4 FG (dynamic 60)": "dynamic"
+}
 
 std::string CapText(const ImageSettings& s, const DisplayState& disp) {
 	return (s.fps_cap >= 0 && disp.refresh_hz > 0 ? "cap " : "cap: ") + CapLabel(s.fps_cap, disp);
@@ -68,6 +74,10 @@ std::string CapText(const ImageSettings& s, const DisplayState& disp) {
 
 std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp) {
 	return "Renders " + RenderText(caps, s) + UpscalerText(plan, caps, s) + kDot + "FG " + FrameGenText(plan, s) + kDot + CapText(s, disp);
+}
+
+std::string HeaderLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s) {
+	return "Renders " + RenderText(caps, s) + UpscalerText(plan, caps, s) + kDot + "FG " + FrameGenBrief(plan, s);
 }
 
 int OutputNow(const Plan& run, const ImageSettings& s, const OutputFacts& facts) {
@@ -80,28 +90,18 @@ int OutputNow(const Plan& run, const ImageSettings& s, const OutputFacts& facts)
 
 std::string MemoryLine(const Plan& now, const Plan* staged) {
 	if (now.budget_mib <= 0) return "";
-	std::string parts;
-	const auto  part = [&parts](const char* what, int mib) {
-		if (mib > 0) parts += (parts.empty() ? "" : kDot) + std::string(what) + " +" + std::to_string(mib) + " MiB";
-	};
-	part("upscaler", now.upscaler_mib);
-	part("FG", now.framegen_mib);
-	part("PSSR", now.source_mib);
-	if (parts.empty()) parts = "Kyty adds nothing";
-	if (now.mib_partial) parts += " (a part not measured)";
-
-	constexpr int kCells = 16;
+	constexpr int kCells = 10;
 	const int     used   = std::clamp(static_cast<int>(std::lround(static_cast<double>(now.kyty_mib) * kCells / now.budget_mib)), 0, kCells);
 	std::string   bar;
 	for (int i = 0; i < kCells; i++) bar += i < used ? "\xe2\x96\x88" : "\xe2\x96\x91"; // full / light shade
 
-	const int   left = now.budget_mib - now.kyty_mib;
-	std::string line = "Memory " + bar + " " + parts + kDot;
-	line += left >= 0 ? std::to_string(left) + " MiB left" : std::to_string(-left) + " MiB more than there is";
-	if (staged != nullptr && staged->kyty_mib != now.kyty_mib) {
-		const int d = staged->kyty_mib - now.kyty_mib;
-		line += std::string(kDot) + "staged " + (d >= 0 ? "+" : "\xe2\x88\x92") + std::to_string(std::abs(d)) + " MiB";
-	}
+	const std::string kyty = now.kyty_mib <= 0 && !now.mib_partial ? "Kyty adds nothing" : "Kyty " + std::string(now.mib_partial ? "over " : "") + std::to_string(now.kyty_mib) + " MB";
+	const auto        rest = [&now](int kyty_mib) {
+		const int left = now.budget_mib - kyty_mib;
+		return left >= 0 ? std::to_string(left) + " MB left" : std::to_string(-left) + " MB too much";
+	};
+	std::string line = "Memory " + bar + " " + kyty + kDot + rest(now.kyty_mib);
+	if (staged != nullptr && staged->kyty_mib != now.kyty_mib) line += kArrow + rest(staged->kyty_mib);
 	return line;
 }
 

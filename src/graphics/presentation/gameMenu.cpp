@@ -2770,7 +2770,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	const V2Image   im    = V2ImageNow();
 	const auto      shown = [&im](RowKey k) { return im.plan.Row(k).visible; };
 	if (const std::string mem = IP::MemoryLine(im.plan_now, &im.plan); !mem.empty()) p.header.push_back(mem);
-	p.header.push_back(IP::StatusLine(im.plan_run, im.caps, im.run, im.disp));
+	p.header.push_back(IP::HeaderLine(im.plan_run, im.caps, im.run));
 	for (auto& l: IP::FallbackLines(im.plan_run.fallbacks)) p.header.push_back(std::move(l));
 	// Kyty's memory for an option; -1: none, or not measured.
 	const auto cost_mib = [&im](RowKey k, int sel) {

@@ -543,7 +543,7 @@ void MemoryBlock() {
 	CHECK(Ok(p, RowKey::Upscaler, "hlx_dlss_e") && O(p, RowKey::Upscaler, "hlx_dlss_e").mib == 775);
 	CHECK(MemoryLine(p, nullptr).empty() && MemoryLine(p, &p).empty()); // (no known budget: no line)
 	p = R(c, s, 1000);
-	CHECK(MemoryLine(p, nullptr).find("650 MiB left") != std::string::npos);
+	CHECK(MemoryLine(p, nullptr).find("650 MB left") != std::string::npos);
 	// An upscaler that is not measured: no figure for it nor for what is chosen beside it. It is judged by the one that a start counts it as. The sum says it is partial.
 	p = R(c, s, 100);
 	CHECK(Why(p, RowKey::Upscaler, "hlx_fsr4_full") == "memory:+471" && Why(p, RowKey::Upscaler, "hlx_fsr4") == "memory:+471");
