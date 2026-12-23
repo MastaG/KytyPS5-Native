@@ -39,7 +39,7 @@ needs for a generated picture that would miss its refresh.
 
 Where the display's rate is no multiple of the title's vblanks (60 on 90 or 144 Hz) the flips still come at those, but `slotPace` counts the display's own refreshes, if
 Kyty can read when they are (`presentation/displayVblank.h`); if not, there is a picture for each of the title's vblanks at most. Steam's frame limit counts as the
-display's rate wherever pictures are paced (`presentation/vrr.h`, `PictureHz`).
+display's rate wherever pictures are paced (`presentation/vrr.h`, `PictureHz`). `KYTY_DISPLAY_PACE=0` turns both off (there, `ByDisplay`).
 
 `framegen/mako` is MAKO FG by Eugenio Segala: its terms, and what Kyty takes from it, are in `generator.h` there.
 

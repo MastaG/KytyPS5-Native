@@ -1467,16 +1467,10 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 
 		VblankBegin();
 		const uint32_t shown_hz = Vrr::DisplayHz();
-		FixedVblank    vblank {.refreshes = static_cast<double>(refreshes), .shortest = Vrr::MakeTiming(hz, Vrr::PictureHz()).min_frame};
-		if (DisplayVblank::Reading display; Graphics::FrameGen::Enabled() && !Vrr::InUseOnDisplay() && DisplayVblank::Read(&display)) {
-			const double tick = std::chrono::duration<double>(frame_begin.time_since_epoch()).count(), length = std::chrono::duration<double>(period).count();
-			vblank.lead       = DisplayVblank::Before(tick, length, display);
-			if (const auto beside = DisplayVblank::BesideOf(tick, length, display, Vrr::PictureHz()); beside.refreshes > 0) {
-				vblank.refreshes = beside.refreshes;
-				vblank.lead      = beside.lead;
-				vblank.refresh   = display.period;
-			}
-		}
+		DisplayVblank::Reading display;
+		const bool             known  = Graphics::FrameGen::Enabled() && !Vrr::InUseOnDisplay() && DisplayVblank::Read(&display);
+		const FixedVblank      vblank = VblankAt(std::chrono::duration<double>(frame_begin.time_since_epoch()).count(), std::chrono::duration<double>(period).count(), refreshes,
+		                                         Vrr::PictureHz(), known ? &display : nullptr, Vrr::ByDisplay());
 		bool presented = AtFixedVblank(m_presenter, vblank, [this] { return m_flip_queue.Flip(); });
 		if (!presented && m_presenter.NeedsSystemOverlayRefresh() && OverlayFrameReady()) {
 			if (!m_presenter.PresentLastFrame()) {

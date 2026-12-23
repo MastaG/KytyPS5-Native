@@ -140,6 +140,7 @@ CINEMATIC_SCALE_MARK = b"would scale it too"
 PRESENT_DIRECT_DETILE_MARK = b"presenter: KYTY_PRESENT_DIRECT_DETILE: "
 VRR_ANCHOR_MARK = b"counted from their due time (KYTY_VRR_ANCHOR="
 VBLANK_FOLLOW_MARK = b"KYTY_VBLANK_FOLLOW"
+DISPLAY_PACE_MARK = b"KYTY_DISPLAY_PACE"
 PRESENT_TILED_IMPORT_MARK = b"presenter: KYTY_PRESENT_TILED_IMPORT: "
 PRESENT_IMPORT_GTT_MARK = b"presenter: KYTY_PRESENT_IMPORT_GTT=1: "
 # KYTY_FRAMEGEN=mako (makoSwitches.h): MAKO FG by Eugenio Segala in its own program; its rows need that Kyty.
@@ -2448,6 +2449,7 @@ def _flags(tid):
                      "cinematic_scale": _binary_has(_emulator(), CINEMATIC_SCALE_MARK),
                      "present_direct_detile": _binary_has(_emulator(), PRESENT_DIRECT_DETILE_MARK),
                      "vrr_anchor": _binary_has(_emulator(), VRR_ANCHOR_MARK), "vblank_follow": _binary_has(_emulator(), VBLANK_FOLLOW_MARK),
+                     "display_pace": _binary_has(_emulator(), DISPLAY_PACE_MARK),
                      "present_tiled_import": _binary_has(_emulator(), PRESENT_TILED_IMPORT_MARK),
                      "present_dcc_import": _binary_has(_emulator(), PRESENT_DCC_IMPORT_MARK),
                      "present_import_gtt": _binary_has(_emulator(), PRESENT_IMPORT_GTT_MARK),

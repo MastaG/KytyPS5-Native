@@ -4,6 +4,7 @@
 //
 // `Pictures` is Graphics::Presenter, or whatever has its functions for the pictures of frame generation.
 #pragma once
+#include "graphics/presentation/displayVblank.h"
 #include "graphics/presentation/fixedVblank.h"
 #include "graphics/presentation/vrr.h"
 
@@ -33,6 +34,22 @@ void WaitForFixedVblank(Pictures& pictures, const Left& left, std::chrono::nanos
 		const std::chrono::duration<double> until(std::min(in, 1.0));
 		if (!sleep(std::min(early ? l - refresh : l, std::chrono::duration_cast<nanoseconds>(until)))) return;
 	}
+}
+
+// What the pictures are to know of the vblank at `now`, one every `period` seconds, on a display that takes `pictures_hz` pictures a second (Vrr::PictureHz).
+// `refreshes`: Vrr::RefreshesPerVblank. `display`: its own vblanks, null where nobody needs them or can read them. `by_display`: Vrr::ByDisplay.
+inline FixedVblank VblankAt(double now, double period, int refreshes, double pictures_hz, const DisplayVblank::Reading* display, bool by_display) {
+	FixedVblank at {.refreshes = static_cast<double>(refreshes)};
+	if (display != nullptr) at.lead = DisplayVblank::Before(now, period, *display);
+	if (!by_display) return at;
+	at.shortest = pictures_hz > 0 ? 1 / pictures_hz : 0;
+	if (display == nullptr) return at;
+	if (const auto beside = DisplayVblank::BesideOf(now, period, *display, pictures_hz); beside.refreshes > 0) {
+		at.refreshes = beside.refreshes;
+		at.lead      = beside.lead;
+		at.refresh   = display->period;
+	}
+	return at;
 }
 
 // ... and at it. `flip` takes the flip that is due and says whether there was one. True: a picture went out.

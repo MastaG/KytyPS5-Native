@@ -206,6 +206,12 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "vblank_follow",
           },
           f("KYTY_VBLANK_LEAD_MS", "Vblank lead (ms)", "6", "Fewer frames reach the screen a moment late, so motion is more even. Without VRR, the game's vblank comes this many ms ahead of the screen's own; 0: at no fixed distance, as with Vblank follows the screen off", nums("0", "2", "4", "9", "12")),
+          {
+            ...f("KYTY_DISPLAY_PACE", "Pictures timed by the screen", "On", "Frames don't wait in line behind Steam's frame limit, and with frame generation at 2x a 90 or 144 Hz screen without VRR gets its pictures at its own refreshes, up to 120 a second. Off: Steam's limit is not looked at, and those screens get 60 a second at most", [
+              ["0", "Off"],
+            ]),
+            needs: "display_pace",
+          },
           f("KYTY_VBLANK_HIGH_RATE", "120 Hz for every game", "Only games that ask", "Games without a 120 Hz mode can reach 120 fps too, but some then run at twice their speed. Only with Screen refresh rate set to 120 Hz by hand, not on Screen; by default only a game that asks for the PS5's 120 Hz mode gets 120, the rest 60", [
             ["always", "Every game"],
           ]),
