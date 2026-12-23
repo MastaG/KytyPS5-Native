@@ -8,10 +8,13 @@
 
 #include <algorithm>
 #include <array>
+#include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
 #include <string>
+#include <sys/wait.h>
 #include <thread>
+#include <unistd.h>
 #include <vector>
 
 using namespace Picture;
@@ -91,6 +94,10 @@ PICTURE_TEST(GpuBufferLives) {
 		CHECK(b.Create(4096, false));
 	}
 	CHECK(kfd.freed == 2 && kept[0] == 7);
+}
+
+PICTURE_TEST(GpuBufferSyncFlags) { // the kernel's numbers: read 1, write 2, end 4
+	CHECK(SyncFlags(true, true) == 1 && SyncFlags(true, false) == 3 && SyncFlags(false, true) == 5 && SyncFlags(false, false) == 7);
 }
 
 PICTURE_TEST(GpuFormats) {
@@ -179,19 +186,35 @@ PICTURE_TEST(GpuImportRefused) {
 // The map as it was when every place was a constant of its own. A change here moves addresses in the command stream.
 PICTURE_TEST(GpuControlMap) {
 	struct OldProgram {
-		ProgramId id;
-		uint32_t  at, room;
+		ProgramId       id;
+		const uint32_t* words;
+		uint32_t        at, room;
 	};
 	for (const OldProgram& o: std::initializer_list<OldProgram> {
-	         {ProgramId::Pack, 0x0000, 0x100},        {ProgramId::Unpack, 0x0100, 0x100},       {ProgramId::PackRg16f, 0x0200, 0x100},
-	         {ProgramId::UnpackRgb0, 0x0300, 0x100},  {ProgramId::Copy4, 0x0400, 0x100},        {ProgramId::Copy2, 0x0500, 0x100},
-	         {ProgramId::Copy1, 0x0600, 0x100},       {ProgramId::Copy4A0, 0x0700, 0x100},      {ProgramId::FgGuides, 0x0800, 0x800},
-	         {ProgramId::Scale4A0, 0x11000, 0x1000},  {ProgramId::Clear1, 0x12000, 0x100},      {ProgramId::Copy4Scale, 0x12100, 0x100},
-	         {ProgramId::FgHudless, 0x12200, 0x200},  {ProgramId::CalLuma, 0x16800, 0x200},     {ProgramId::Copy4A1, 0x17000, 0x100},
-	         {ProgramId::Copy1Rz, 0x17100, 0x100},    {ProgramId::Despeckle4, 0x17200, 0x200},  {ProgramId::Despeckle4g, 0x17400, 0x400},
-	         {ProgramId::Despeckle4gs, 0x17800, 0x800}, {ProgramId::PssrPack, 0x21000, 0x800}, {ProgramId::PssrTmUnpackA0, 0x23800, 0x200},
-	         {ProgramId::MvUe4, 0x27000, 0x200}}) {
-		CHECK(Get(o.id).at == o.at && Get(o.id).room == o.room);
+	         {ProgramId::Pack, k_upscaler_pack, 0x0000, 0x100},
+	         {ProgramId::Unpack, k_upscaler_unpack, 0x0100, 0x100},
+	         {ProgramId::PackRg16f, k_upscaler_pack_rg16f, 0x0200, 0x100},
+	         {ProgramId::UnpackRgb0, k_upscaler_unpack_rgb0, 0x0300, 0x100},
+	         {ProgramId::Copy4, k_upscaler_copy4, 0x0400, 0x100},
+	         {ProgramId::Copy2, k_upscaler_copy2, 0x0500, 0x100},
+	         {ProgramId::Copy1, k_upscaler_copy1, 0x0600, 0x100},
+	         {ProgramId::Copy4A0, k_upscaler_copy4_a0, 0x0700, 0x100},
+	         {ProgramId::FgGuides, k_upscaler_fg_guides, 0x0800, 0x800},
+	         {ProgramId::Scale4A0, k_upscaler_scale4_a0, 0x11000, 0x1000},
+	         {ProgramId::Clear1, k_upscaler_clear1, 0x12000, 0x100},
+	         {ProgramId::Copy4Scale, k_upscaler_copy4_scale, 0x12100, 0x100},
+	         {ProgramId::FgHudless, k_upscaler_fg_hudless, 0x12200, 0x200},
+	         {ProgramId::CalLuma, k_upscaler_cal_luma, 0x16800, 0x200},
+	         {ProgramId::Copy4A1, k_upscaler_copy4_a1, 0x17000, 0x100},
+	         {ProgramId::Copy1Rz, k_upscaler_copy1_rz, 0x17100, 0x100},
+	         {ProgramId::Despeckle4, k_upscaler_despeckle4, 0x17200, 0x200},
+	         {ProgramId::Despeckle4g, k_upscaler_despeckle4g, 0x17400, 0x400},
+	         {ProgramId::Despeckle4gs, k_upscaler_despeckle4gs, 0x17800, 0x800},
+	         {ProgramId::PssrPack, k_upscaler_pssr_pack, 0x21000, 0x800},
+	         {ProgramId::PssrTmUnpackA0, k_upscaler_pssr_tm_unpack_a0, 0x23800, 0x200},
+	         {ProgramId::MvUe4, k_upscaler_mv_ue4, 0x27000, 0x200},
+	     }) {
+		CHECK(Get(o.id).words.data() == o.words && Get(o.id).at == o.at && Get(o.id).room == o.room);
 	}
 	struct OldSet {
 		SetId    id;
@@ -264,6 +287,33 @@ PICTURE_TEST(GpuControlPageContents) {
 		CHECK(page.Cpu()[0x10014] == 1);
 	}
 	CHECK(FakeKfd::The().freed == 0); // the GPU may read it until the process ends
+}
+
+// The guest's exit() runs static destructors while other threads still translate: what they write must stay an address the GPU can read.
+PICTURE_TEST(GpuKeptBuffersOutliveExit) {
+	FakeKfd::Install();
+	const pid_t child = fork();
+	if (child == 0) {
+		static const ControlPage* page_there   = nullptr;
+		static const OwnedBuffer* buffer_there = nullptr;
+		std::atexit([] { // (registered before the two objects exist, so it runs after their destructors)
+			const ControlPage& page   = *page_there;
+			const OwnedBuffer& buffer = *buffer_there;
+			const bool page_stays     = page.Ready() && page.Va() == FakeKfd::kVa && page.Cpu()[Get(ProgramId::Pack).at] == (k_upscaler_pack[0] & 0xffu);
+			const bool buffer_stays   = buffer.Va() == FakeKfd::kVa && buffer.Size() == 4096 && buffer.Cpu()[0] == 7 && buffer.DupFd() >= 0;
+			_exit(page_stays && buffer_stays && FakeKfd::The().freed == 0 ? 0 : 1);
+		});
+		static ControlPage page;
+		static OwnedBuffer buffer;
+		page_there   = &page;
+		buffer_there = &buffer;
+		buffer.Keep();
+		if (!page.Open({}) || !buffer.Create(4096, false)) _exit(2);
+		buffer.Cpu()[0] = 7;
+		std::exit(3);
+	}
+	int status = 0;
+	CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
 PICTURE_TEST(GpuControlPageOpensOnce) { // several threads open it, others look: whoever sees it, sees all of it

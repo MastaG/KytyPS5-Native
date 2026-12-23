@@ -19,7 +19,8 @@ using PictureTests::FakeKfd;
 namespace Old {
 uint8_t* g_cpu = nullptr;
 uint8_t* CtlCpu() { return g_cpu; }
-uint64_t CtlVa() { return FakeKfd::kVa; }
+uint64_t g_va = 0;
+uint64_t CtlVa() { return g_va; }
 
 struct Region {
 	uint64_t offset = 0, bytes = 0;
@@ -150,11 +151,15 @@ void WriteScaleTable(uint64_t table_off, const Texture& src, uint32_t sw, uint32
 namespace {
 constexpr Size kSizes[] = {{1, 1}, {8, 8}, {9, 7}, {32, 18}, {1919, 1081}, {3840, 2160}};
 
-ControlPage& Page() { // (an open one; as in the emulator it is never given back)
-	static ControlPage page;
-	FakeKfd::Install();
-	CHECK(page.Open({}));
-	return page;
+// Where the control buffer can be: addresses that differ in the low and the high half, so that neither half can be a constant.
+constexpr uint64_t kPlaces[] = {FakeKfd::kVa, 0x7f0987654000ull};
+// The open page at kPlaces[place], which is from now on the previous text's page too. As in the emulator it is never given back.
+const ControlPage& Page(size_t place) {
+	static ControlPage pages[std::size(kPlaces)];
+	FakeKfd::Install().va = kPlaces[place];
+	CHECK(pages[place].Open({}) && pages[place].Va() == kPlaces[place]);
+	Old::g_va = kPlaces[place];
+	return pages[place];
 }
 Texture Numbered(uint32_t first) { // a T# with eight different words
 	Texture t = LinearTexture(0x612300000000ull + (static_cast<uint64_t>(first) << 16u), 1920 + first, 1080 + first, 71);
@@ -188,17 +193,20 @@ PICTURE_TEST(EmitDispatchWords) {
 	                {ProgramId::Copy1Rz, 0x17100, 8},      {ProgramId::Despeckle4, 0x17200, 40}, {ProgramId::Despeckle4g, 0x17400, 44},
 	                {ProgramId::Despeckle4gs, 0x17800, 52}, {ProgramId::PssrPack, 0x21000, 28},  {ProgramId::PssrTmUnpackA0, 0x23800, 16},
 	                {ProgramId::MvUe4, 0x27000, 16}};
-	const ControlPage& page = Page();
-	for (const auto& p: programs) {
-		for (const bool compute: {false, true}) {
-			for (const Size size: kSizes) {
-				Words          is {0xdeadbeef}, was {0xdeadbeef}; // (appended to what is there)
-				const uint64_t table = 0x14800 + 128 * size.w % 64;
-				Old::Region    r {};
-				r.pitch = size.w + 3;
-				Old::EmitDispatch(was, p.at, table, r, size.w, size.h, compute, p.vgprs);
-				Dispatch(is, page, {.program = p.id, .table_va = page.Va() + table, .w = size.w, .h = size.h, .s4 = r.pitch, .compute_ring = compute});
-				CHECK(is == was);
+	for (size_t place = 0; place < std::size(kPlaces); place++) {
+		const ControlPage& page = Page(place);
+		for (const auto& p: programs) {
+			for (const bool compute: {false, true}) {
+				for (const Size size: kSizes) {
+					Words          is {0xdeadbeef}, was {0xdeadbeef}; // (appended to what is there)
+					const uint32_t i = size.w % kSlots;
+					Old::Region    r {};
+					r.pitch = size.w + 3;
+					Old::EmitDispatch(was, p.at, 0x14800 + 128 * i, r, size.w, size.h, compute, p.vgprs);
+					Dispatch(is, page, {.program = p.id, .table_va = page.TableVa(SetId::Passthrough, i), .w = size.w, .h = size.h, .s4 = r.pitch,
+					                    .compute_ring = compute});
+					CHECK(is == was);
+				}
 			}
 		}
 	}
@@ -206,33 +214,39 @@ PICTURE_TEST(EmitDispatchWords) {
 }
 
 PICTURE_TEST(EmitDispatchWithFactor) {
-	const ControlPage& page = Page();
-	for (const auto& [id, at]: {std::pair {ProgramId::FgGuides, 0x0800u}, std::pair {ProgramId::CalLuma, 0x16800u}}) {
-		for (const bool compute: {false, true}) {
-			for (const Size size: kSizes) {
-				Words is, was;
-				Old::EmitWithFactor(was, at, 0x16A40, size.w, size.h, 1344, 3, compute);
-				Dispatch(is, page, {.program = id, .table_va = page.TableVa(SetId::Cal, 1), .w = size.w, .h = size.h, .s4 = 1344, .s5 = 3,
-				                    .compute_ring = compute});
-				CHECK(is == was);
+	for (size_t place = 0; place < std::size(kPlaces); place++) {
+		const ControlPage& page = Page(place);
+		for (const auto& [id, at]: {std::pair {ProgramId::FgGuides, 0x0800u}, std::pair {ProgramId::CalLuma, 0x16800u}}) {
+			for (const bool compute: {false, true}) {
+				for (const Size size: kSizes) {
+					Words          is, was;
+					const uint32_t i = size.w % 12;
+					Old::EmitWithFactor(was, at, 0x16A00 + 64 * i, size.w, size.h, 1344, 3, compute);
+					Dispatch(is, page, {.program = id, .table_va = page.TableVa(SetId::Cal, i), .w = size.w, .h = size.h, .s4 = 1344, .s5 = 3,
+					                    .compute_ring = compute});
+					CHECK(is == was);
+				}
 			}
 		}
 	}
 }
 
 PICTURE_TEST(EmitDispatchHudless) {
-	const ControlPage& page = Page();
-	for (const Size size: kSizes) {
-		Words is, was;
-		Old::EmitHudless(was, 0x12400 + 5 * 64, size.w, size.h);
-		Dispatch(is, page, {.program = ProgramId::FgHudless, .table_va = page.TableVa(SetId::Hudless, 5), .w = size.w, .h = size.h, .s4 = size.w});
-		CHECK(is == was);
+	for (size_t place = 0; place < std::size(kPlaces); place++) {
+		const ControlPage& page = Page(place);
+		for (const Size size: kSizes) {
+			Words          is, was;
+			const uint32_t i = size.w % 6;
+			Old::EmitHudless(was, 0x12400 + 64 * i, size.w, size.h);
+			Dispatch(is, page, {.program = ProgramId::FgHudless, .table_va = page.TableVa(SetId::Hudless, i), .w = size.w, .h = size.h, .s4 = size.w});
+			CHECK(is == was);
+		}
 	}
 }
 
 // The translator restores kTouchedSh after a dispatch and nothing else: the list must be what all the programs' dispatches write.
 PICTURE_TEST(EmitWritesTheTouchedRegisters) {
-	const ControlPage& page = Page();
+	const ControlPage& page = Page(0);
 	std::set<uint32_t> written;
 	for (const Program& p: kPrograms) {
 		Words w;
