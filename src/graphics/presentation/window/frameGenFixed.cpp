@@ -14,18 +14,17 @@ namespace Libs::Graphics {
 namespace MakoSwitches = Picture::Control::Mako;
 using Picture::MonoSec;
 
-bool FixedFrameGen::Flip(Frame& real, FrameGen::Maker maker) {
-	m_common.generators.KeepOnly(maker);
-	switch (maker) {
+bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
+	switch (grant.choice.maker) {
 		case FrameGen::Maker::None: break;
-		case FrameGen::Maker::Fsr3: return FlipFsr3(real);
-		case FrameGen::Maker::Mako: return FlipMako(real);
+		case FrameGen::Maker::Fsr3: return FlipFsr3(real, grant);
+		case FrameGen::Maker::Mako: return FlipMako(real, grant);
 	}
 	return false;
 }
 
-bool FixedFrameGen::FlipFsr3(Frame& real) {
-	(void)m_common.generators.Ready({FrameGen::Maker::Fsr3});
+bool FixedFrameGen::FlipFsr3(Frame& real, const FrameGen::Grant& grant) {
+	if (!m_common.generators.Ready(grant)) return false;
 	auto& fsr3 = *m_common.generators.Fsr3();
 	if (++m_flips <= 3 || m_flips % 600 == 0) {
 		std::fprintf(stderr, "[frame generation] input %llu: format=%u hdr=%u blank=%u usage=0x%x guides=%lld\n",
@@ -79,11 +78,11 @@ bool FixedFrameGen::FlipFsr3(Frame& real) {
 
 // Two submissions: the real frame into the generator's history (MAKO FG's program is told by a semaphore), then, once it was asked for the
 // picture between that frame and the one before, its output into a frame of the pool (waiting for the program on the GPU).
-bool FixedFrameGen::FlipMako(Frame& real) {
+bool FixedFrameGen::FlipMako(Frame& real, const FrameGen::Grant& grant) {
 	const double now = MonoSec();
 	m_pace.Flip(now);
 	m_common.log.Line('F', now);
-	if (!m_common.generators.Ready({FrameGen::Maker::Mako})) return false;
+	if (!m_common.generators.Ready(grant)) return false;
 	auto& mako = *m_common.generators.Mako();
 	if (!FrameGen::CanBeInput(real)) {
 		mako.Reset();
@@ -129,7 +128,8 @@ void FixedFrameGen::ShowGenerated(Frame& generated, Frame& real) {
 	main = {&generated, 0, false};
 	m_common.host.present();
 	m_common.CountShown(true);
-	m_real = &real;
+	m_real  = &real;
+	m_timed = false;
 	m_cadence.Generated();
 }
 
@@ -154,7 +154,7 @@ void FixedFrameGen::ShowReal() {
 		const double now = MonoSec();
 		m_common.log.Line('Q', now);
 		on_time = m_pace.Taken(now, lead);
-		TellPace(on_time);
+		if (m_timed) TellPace(on_time);
 	}
 	main = {m_real, 0, false};
 	m_common.host.present();
@@ -181,6 +181,7 @@ double FixedFrameGen::PendingIn(double min_frame) {
 		             m_pace.ShortestWait() * 1000.0, min_frame * 1000.0);
 	}
 	if (!m_cadence.HoldsReal() || !m_pace.Paced()) return std::numeric_limits<double>::infinity();
+	m_timed          = true;
 	const double now = MonoSec();
 	if (!m_pace.IsDone()) {
 		if (!m_common.host.scheduler.IsFree(m_generated_tick)) return 0.0005; // (asked again then: the generated picture is still on the GPU)
@@ -194,6 +195,7 @@ double FixedFrameGen::PendingIn(double min_frame) {
 void FixedFrameGen::GiveUp(const Frame* kept) {
 	if (m_cadence.HoldsReal() && m_real != kept) m_common.host.frames.Release(m_real);
 	m_cadence.RealGone();
+	m_pace.GivenUp();
 }
 
 } // namespace Libs::Graphics

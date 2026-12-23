@@ -3,7 +3,7 @@
 #include "common/assert.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/vulkanCommon.h"
-#include "graphics/presentation/window/frameGen.h"
+#include "graphics/presentation/window/frameGenSetting.h"
 #include "graphics/presentation/window/windowInternal.h"
 
 #include <algorithm>
@@ -131,14 +131,37 @@ Presenter::Frame* FramePool::Acquire(vk::Extent2D extent, vk::Format format) {
 	for (auto* f: stale) {
 		std::fprintf(stderr, "presenter: idle %ux%u frame (format %d) freed\n", f->image.extent.width, f->image.extent.height,
 		             static_cast<int>(f->image.format));
-		m_window.graphic_ctx.device.destroyImageView(f->view, nullptr);
-		f->view = nullptr;
-		m_window.graphic_ctx.DeleteImage(f->image); // (image.image null: the next Configure recreates it)
+		FreeImage(*f);
+	}
+	for (auto* f: m_free) { // (idle for some frames: one that was thrown away unshown can still be the target of a copy of the game's queue)
+		if (f->image.image == nullptr || m_acquisitions - f->last_acquire <= 16 || !m_scheduler.IsFree(f->present_tick)) continue;
+		if (!m_spare.OneGoes(Images())) break;
+		FreeImage(*f);
 	}
 	m_mutex.Unlock();
 
 	m_scheduler.Wait(frame->present_tick);
 	return frame;
+}
+
+size_t FramePool::Images() const {
+	return static_cast<size_t>(std::ranges::count_if(m_frames, [](const auto& f) { return f->image.image != nullptr; }));
+}
+
+void FramePool::FreeImage(Presenter::Frame& frame) {
+	m_window.graphic_ctx.device.destroyImageView(frame.view, nullptr);
+	frame.view = nullptr;
+	m_window.graphic_ctx.DeleteImage(frame.image); // (image.image null: the next Configure recreates it)
+	frame.image.extent = vk::Extent3D {};          // (and Acquire takes one that has an image before this one)
+}
+
+void FramePool::FrameGenBegan() {
+	Common::LockGuard lock(m_mutex);
+	m_spare.Began(Images());
+}
+void FramePool::FrameGenEnded() {
+	Common::LockGuard lock(m_mutex);
+	m_spare.Ended();
 }
 
 void FramePool::Release(Presenter::Frame* frame) {

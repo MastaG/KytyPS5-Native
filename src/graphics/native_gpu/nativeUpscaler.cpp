@@ -58,12 +58,15 @@
 #include "graphics/picture/gpu/guestRead.h"
 #include "graphics/picture/framegen/guideLayout.h"
 #include "graphics/picture/framegen/roleImages.h"
+#include "graphics/picture/framegen/stage.h"
+#include "graphics/picture/control/frameGenStatus.h"
+#include "graphics/presentation/window/makoVariant.h"
 #include "graphics/picture/adapters/guideCopy.h"
 #include "graphics/picture/adapters/hud/displayTarget.h"
 #include "graphics/picture/adapters/hud/hdrHud.h"
 #include "graphics/picture/adapters/hud/hudless.h"
 #include "graphics/picture/adapters/hud/ways.h"
-#include "graphics/picture/memory/pauseRule.h"
+#include "graphics/picture/memory/order.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/shader/shaderBindings.h"
 #include "graphics/picture/control/fsr31Settings.h"
@@ -131,6 +134,9 @@ bool PssrSession();                        // (the game's PSSR packets are its w
 bool PssrMakoFg();                         // (KYTY_FRAMEGEN=mako on that route; defined with PssrSession)
 bool PssrFrameGen();                       // (PssrMakoFg or FSR 3 FG on that route; defined with PssrSession)
 void FrameGenWhenSlow(FrameGenMode fg, const std::atomic<int>& frames); // (KYTY_FRAMEGEN=auto; defined with the live check's events)
+bool UpscalerAhead(); // (its start is ahead or under way: frame generation waits; defined with the live check, as the next)
+bool InputUnusable(); // (no frame of this game's, or of this scene's, can be read)
+void Report(const char* row, const std::optional<Control::Shortfall>& s); // (defined with the menu's status)
 bool JitterRefused(); // (the TAA adapter's: for so long that the player is told; defined with TheTaa)
 // The first of this file's statics: the others read them, and some log. Never freed: threads of this file run until the process has gone.
 const Control::Switches& g_switches = *new Control::Switches(Control::ReadSwitches("KYTY_PPSA38500_TEMPORAL"));
@@ -743,60 +749,42 @@ void PoolTakeSoon() {
 	});
 }
 
-// ---- Frame generation guides --------------------------------------------------------------------------
-// Memory guard. On the BC-250 the GPU's memory is the system's: PPSA26344 holds ~12.7 GB of 15.2. Running out
-// makes the kernel evict GPU buffers under the native rings (GPU page fault, reset) and kill processes.
-// Frame generation takes 250 to 550 MiB of it (FgCost) and pauses only in an emergency (Memory::PauseRule). A last resort: in Gaming
-// Mode (nothing but the emulator) it never acts; it keeps a cluttered session from the kernel's OOM killer.
-// KYTY_FRAMEGEN_MEMORY_GUARD=0: off.
-constinit Memory::PauseRule g_fg_pause;
+// ---- Frame generation (graphics/picture/framegen: stage.h owns what it does and its memory) ----------------------------
 namespace Guides = Picture::FrameGen;
-std::mutex     g_fg_status_mutex;
-std::string    g_fg_status;
-void SetFgStatus(const std::string& s) {
-	// The presenter's FgMemoryTick can come here with a wait it read before the menu switched frame generation off. SetFrameGen
-	// stores the mode before its own call, so with the mode read under the lock no wait outlives the switch.
-	std::lock_guard lock(g_fg_status_mutex);
-	const auto      mode  = g_choices.Now().framegen;
-	const bool      waits = !s.empty() && mode != FrameGenMode::Off;
-	g_fg_status           = waits ? s : std::string();
-	// A pause (memory, pressure, HLX starting: inventory C1) is a fallback while it lasts (G47). Each time: the same reason for
-	// another frame generation is news (ReportFallback drops the rest). A failure has a row of its own, "framegen".
-	if (!waits) {
-		ImagePipeline::ClearFallback("framegen_pause");
-	} else {
-		ImagePipeline::ReportFallback("framegen_pause", FrameGenName(mode), "paused", s, true);
-	}
-}
 Guides::RoleImages g_fg;        // the images frame generation reads
 GuideCopy          g_guide_copy {g_control, g_fg};
+Guides::Stage::Facts FgFacts();
+Guides::Stage::Plan  FgPlan(const Guides::Choice& choice, Picture::Size seen);
+void                 FgTell();
+Guides::Stage& g_fg_stage = *new Guides::Stage({.facts         = FgFacts,
+                                                .plan          = FgPlan,
+                                                .memory        = [] { return Memory::ReadSystemMemory(true); },
+                                                .before_guides = EnsureControl,
+                                                .changed       = FgTell},
+                                               g_fg, g_switches.framegen.memory_guard);
 
 bool Calibrating(); // (taa_static_v1: the title's TAA is still being calibrated; defined with the calibration below)
-// With MAKO FG the switch KYTY_MAKO_FG_GUIDE_LINES takes the place of the 720 lines (the profile's guide_lines does not cap it). The factor stays a
-// whole number, ceil(h / lines): a 1080p render gets 960x540 guides at 720 and 1920x1080 at 1080. MAKO builds its flow at the guide size and warps the output-sized
-// frames with it, so the cap sets the flow's resolution. Costs: the guide buffer and MAKO's flow tensor grow with the
-// lines (1080p render, 1080 lines: planes 2.2x those at 540; the flow tensor 66 MB instead of 17 MB).
+// With MAKO FG the switch KYTY_MAKO_FG_GUIDE_LINES takes the place of the 720 lines: it builds its flow at the size of the guides. A 1080p render
+// gets 960x540 at 720 and 1920x1080 at 1080 (guideLayout.h), which costs planes of 2.2 times the size and a flow tensor of 66 MB instead of 17.
 uint32_t GuideLines() {
 	const bool mako = IsMako(g_choices.Now().framegen);
 	return Guides::GuideLines(Calibrating(), Prof().framegen.guide_lines, mako ? g_switches.framegen.mako_lines : 0u);
 }
-// Frame generation for the presenter: on, not paused, and (a statically discovered TAA) calibrated.
-bool FgWanted() {
+Guides::Choice FgChoice() {
 	const auto m = g_choices.Now().framegen;
-	return m != FrameGenMode::Off && !g_fg_pause.Paused() && (IsMako(m) || !Calibrating());
+	if (m == FrameGenMode::Off) return {};
+	if (IsMako(m)) return {Guides::Maker::Mako, m == FrameGenMode::MakoDynamic, Libs::Graphics::MakoVariant::Epoch().load(std::memory_order_relaxed)};
+	return {Guides::Maker::Fsr3, m == FrameGenMode::Fsr3Dynamic};
 }
-// The guide planes: for frame generation, or for the calibration (which reads them itself). MAKO FG's program reads
-// none; Kyty's MAKO FG runtime (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h) reads the depth and motion vectors.
-bool FgUsesGuides() {
-	return FgWanted() && (!IsMako(g_choices.Now().framegen) ||
-	                      Picture::Control::Mako::LocalSelected());
+// The guide planes. MAKO FG's program reads none, Kyty's runtime for its model (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h) does.
+bool FgReadsGuides(const Guides::Choice& c) {
+	return c.maker == Guides::Maker::Fsr3 || (c.maker == Guides::Maker::Mako && Picture::Control::Mako::LocalSelected());
 }
-bool FgGuidesWanted() {
-	return FgUsesGuides() || Calibrating();
+bool FgGuidesWanted() { // by the player's choice, whether it may run now or not
+	return FgReadsGuides(FgChoice()) || Calibrating();
 }
-// The guide buffer for a title that renders at most `render` and shows `output`. A profile with a calibration gets the two planes for its
-// luminance; with KYTY_FRAMEGEN_TRIM_CAL_PLANES=1 (dmorazasanchez, 4ef35f53) only while it still measures: a finished one never reads them, and
-// it never begins again. That saves about 45 MiB at 720 lines and a 16:9 render.
+// The guide buffer for a title that renders at most `render` and shows `output`. A profile with a calibration gets two more planes, for its
+// luminance; with KYTY_FRAMEGEN_TRIM_CAL_PLANES=1 (dmorazasanchez, 4ef35f53: 45 MiB at 720 lines) only while it still measures.
 Guides::GuideAsk FgGuideAsk(Picture::Size render, Picture::Size output) {
 	return {.render      = render,
 	        .lines       = GuideLines(),
@@ -809,33 +797,38 @@ Picture::Size FgRenderSize(Picture::Size output) {
 	const auto level = Titles::LevelSize(g_choices.Now().level); // (presets apply to 4K output only: titles/resolutionTable.h)
 	return output == Titles::kFullOutput && level.w != 0 ? level : output;
 }
-// What frame generation holds here at 4K output, the most it can be.
-Guides::Cost FgCost() {
-	return Guides::CostOf(Guides::LayOutGuides(FgGuideAsk(FgRenderSize(Titles::kFullOutput), Titles::kFullOutput)));
-}
-// What it takes when it starts or resumes.
-long FgNeedMiB() {
-	return FgCost().ToStart(g_fg.Ready());
-}
-// Whether the guide buffer is there for this frame. The first frame that asks starts to make it.
-bool FgReady(const Snapshot& s) {
-	using Phase = Gpu::LateBuffer::Phase;
-	if (g_fg.State() == Phase::None && FgGuidesWanted()) {
-		// A picture without HUD is as large as the display, which can be larger than the output of this first frame.
-		Picture::Size output = s.n.output;
-		if (Hud::HasWay(Prof())) output = {std::max(Titles::kFullOutput.w, output.w), std::max(Titles::kFullOutput.h, output.h)};
-		g_fg.MakeSoon(FgGuideAsk(FgRenderSize(output), output), EnsureControl);
+// The stage's hooks. `seen`: the output of the game's frames, 0 x 0 before the first.
+Guides::Stage::Plan FgPlan(const Guides::Choice& choice, Picture::Size seen) {
+	const bool    hud    = Hud::HasWay(Prof());
+	Picture::Size output = seen != Picture::Size {} ? seen : Titles::kFullOutput;
+	// (a picture without HUD is as large as the display, which can be larger than the output of the first frame)
+	if (hud) output = {std::max(Titles::kFullOutput.w, output.w), std::max(Titles::kFullOutput.h, output.h)};
+	Guides::Stage::Plan p;
+	if (choice.maker == Guides::Maker::None || FgReadsGuides(choice)) p.guides = FgGuideAsk(FgRenderSize(output), output);
+	if (choice.maker == Guides::Maker::None) p.guides->without_hud = {}; // (a calibration looks at the planes alone)
+	p.generator = {.choice = choice, .program = choice.maker == Guides::Maker::Mako && !Picture::Control::Mako::LocalSelected(), .output = output, .without_hud = hud};
+	if (hud && Hud::WaysFor(Prof(), {.upscaler_draws = CompositeRouteWanted(), .hdr = CompositeHdr(), .display_copies = true}).hdr) {
+		p.more_mib = static_cast<long>(Hud::CopyBytes(output) >> 20u) + 1; // (HdrHud's copy)
 	}
-	// Failed: off for the session, said once for each choice of frame generation. Not while the calibration alone wants the guides.
-	if (g_fg.State() == Phase::Failed && FgUsesGuides()) {
-		static std::atomic<int> told {-1};
-		const auto              m   = g_choices.Now().framegen;
-		const int               key = static_cast<int>(g_automatic.FrameGenChoices()) * 16 + static_cast<int>(m); // (with the mode: SetFrameGen counts before it stores it)
-		if (told.exchange(key) != key) {
-			ImagePipeline::ReportFallback("framegen", FrameGenName(m), "Off", "it could not start");
-		}
-	}
-	return g_fg.Ready();
+	return p;
+}
+Guides::Stage::Facts FgFacts() {
+	return {.upscaler_ahead = UpscalerAhead(), .measuring = Calibrating(), .unusable = !PssrSession() && InputUnusable()};
+}
+// The player's rows follow the stage's state.
+void FgTell() {
+	static std::mutex told;
+	std::lock_guard   lock(told); // (before the state is read: of two threads with two changes the later one tells the later state)
+	const auto        rows = Control::FrameGenShortfalls(g_fg_stage.Now(), FrameGenName(g_choices.Now().framegen), g_fg_stage.Trouble());
+	Report("framegen", rows.failed);
+	Report("framegen_pause", rows.waits);
+}
+bool FgWanted() { // it has leave to run: frames are copied for it
+	return g_fg_stage.Runs();
+}
+// The guide buffer for the copies of this frame, for as long as they are written.
+Gpu::LateBuffer::Use FgImagesFor(const Snapshot& s) {
+	return FgGuidesWanted() ? g_fg_stage.GuidesFor(s.n.output) : Gpu::LateBuffer::Use {};
 }
 // This frame's depth and motion vectors for frame generation, and for a calibration. Caller holds g_mutex.
 void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std::vector<uint32_t>& ib) {
@@ -887,10 +880,12 @@ void FgComplete(int k, bool reached) {
 	if (reached && calibrating) {
 		if (auto sample = g_guide_copy.Sample(k)) TheCalibration().AddPicture(std::move(*sample));
 	}
-	if (reached && !calibrating) {
-		g_fg.sets.Complete(k);
-	} else {
+	if (!reached) {
+		g_fg.sets.Lost(k);
+	} else if (calibrating) {
 		g_fg.sets.Drop(k);
+	} else {
+		g_fg.sets.Complete(k);
 	}
 }
 
@@ -1275,6 +1270,11 @@ bool MakeRoom(const Snapshot& s) {
 		const double until = MonoSec() + 5.0;
 		while (!g_pool.Located() && MonoSec() < until) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
+	// Frame generation gives way (memory/order.h). It takes the presenter's next flip and those until the GPU is done with the guides; a game that
+	// does not flip meanwhile is not waited for longer than that.
+	for (int i = 0; i < 150 && !Memory::MayTake(Memory::Stage::Upscaler, {.framegen_holds = g_fg_stage.Holds()}); i++) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(20));
+	}
 	const auto level    = Titles::LevelSize(g_choices.Now().level);
 	const bool sized    = level.h != 0;
 	const int  render_h = s.stage == kPssrStage || !sized ? static_cast<int>(s.res[kColor].t.Height5() + 1u) : static_cast<int>(level.h);
@@ -1297,11 +1297,10 @@ void ApplySettings(const Settings& in) {
 	}
 	const auto now = g_choices.Now();
 	if (in.upscaler != UpscalerKind::Game && in.upscaler != now.upscaler && !Upscale::IsUp(g_session.Now())) {
-		// (Frame generation steps aside while it starts, but keeps its guide buffer.
-		// Its start gives FSR3's memory back first, and looks again: MakeRoom.)
+		// (Frame generation gives all it has back for the start, and FSR3's memory goes first; then the start looks again: MakeRoom.)
 		const auto level    = Titles::LevelSize(in.level);
 		const int  render_h = level.h != 0 ? static_cast<int>(level.h) : Titles::kFullLines;
-		const long back     = g_pool.MiB() + (FgWanted() ? FgCost().given_back : 0);
+		const long back     = g_pool.MiB() + g_fg_stage.HeldMiB();
 		if (RoomFor(in.upscaler, render_h, Control::TargetLines(in), back, "choice") != Memory::Room::Fits) {
 			g_refusal.Set(in.upscaler, Control::kNoMemoryNow);
 			return;
@@ -1392,6 +1391,17 @@ void InputNotReadable() {
 bool RuntimeVerified() {
 	return g_check.Passed();
 }
+bool UpscalerAhead() {
+	const auto run  = g_session.Now();
+	const bool busy = Upscale::Busy(run, GetMode() == Mode::Hlx); // (a start that failed is over)
+	if (!busy || !Upscale::MayStart(run)) return busy;
+	// Still to be asked for. Not one that cannot come here, or not in this scene: frame generation would wait for it for ever.
+	if (PssrSession()) return FgChoice().maker == Guides::Maker::None || PssrFrameGen(); // (Pssr::Reason::Settings)
+	return !InputUnusable() && !(CompositeSdrOnly() && g_title_hdr.load()) && !(CompositeRouteWanted() && g_render_size.RefusedSize() != Picture::Size {});
+}
+bool InputUnusable() { // (a check that gave up can still pass later)
+	return (g_check.GaveUp() && !g_check.Passed()) || (JitterRefused() && !Calibrating());
+}
 void NoteFailure(bool mismatch, std::string why) {
 	using Failure = Picture::Adapters::LiveCheck::Failure;
 	g_check.Failed(mismatch ? Failure::Mismatch : Failure::Refused, std::move(why));
@@ -1431,6 +1441,7 @@ Control::UpscalerFacts UpscalerFactsNow() {
 	f.hdr_refused      = CompositeSdrOnly() && g_title_hdr.load() && GetMode() == Mode::Hlx;
 	if (CompositeRouteWanted()) f.refused_size = g_render_size.RefusedSize();
 	f.jitter_refused = JitterRefused();
+	f.calibration_waits = g_fg_stage.MeasureWaits();
 	f.calibrating    = Calibrating;
 	return f;
 }
@@ -1505,7 +1516,8 @@ void FallbackTick() {
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
 	if (Prof().taa && !Prof().taa->upscaling_shaders.empty()) Loader::RenderDrsBounds::WantUpsampling(up != UpscalerKind::Game);
 	if (up == UpscalerKind::Hlx) (void)HlxTierNote(); // (its log line comes also when no menu is opened)
-	const bool        takes = FgUsesGuides() && !Calibrating(); // (a frame refused for its jitter has no guides either, whichever upscaler runs)
+	// Without a grant the stage says why (FgFacts). With one: a frame refused for its jitter has no guides either, whichever upscaler runs.
+	const bool        takes = FgWanted() && FgReadsGuides(FgChoice()) && !Calibrating();
 	const std::string shown = Control::WhyNoGuides(Picture::LedgerMissing(takes)), why = takes && JitterRefused() ? Control::kUnusable : shown;
 	Report("framegen_inputs", !why.empty() ? std::optional<Control::Shortfall>({FrameGenName(FrameGen()), "paused", why, true}) : std::nullopt);
 	const bool d3d12 = BackendFellBack();
@@ -1741,53 +1753,64 @@ uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room) {
 namespace {
 Hud::Hudless g_hudless {g_control, g_fg};
 Hud::HdrHud  g_hdr_hud {g_control, g_fg};
-// The ways there are now: none while frame generation does not want the picture.
-Hud::Ways HudWays() {
-	if (!FgHudlessWanted()) return {};
-	return Hud::WaysFor(Prof(), {.upscaler_draws = CompositeRouteWanted(), .hdr = CompositeHdr(), .display_copies = g_switches.framegen.hudless_display});
-}
+[[maybe_unused]] const bool g_hdr_hud_given_back = (g_fg_stage.AlsoGivesBack(g_hdr_hud.Copy()), true);
+// The ways there are now, none while frame generation does not want the picture. While it is there, so is the buffer the picture goes to.
+struct HudNow {
+	Gpu::LateBuffer::Use images;
+	Hud::Ways            ways;
+	explicit HudNow(Gpu::LateBuffer::Use entered): images(std::move(entered)) {
+		if (!images || !FgHudlessWanted()) return;
+		ways = Hud::WaysFor(Prof(), {.upscaler_draws = CompositeRouteWanted(), .hdr = CompositeHdr(), .display_copies = g_switches.framegen.hudless_display});
+	}
+	HudNow(): HudNow(g_fg.Enter()) {}
+};
 // TakeComposite: `picture` is the upscaler's of frame `id`, which the title's last pass draws. (The title's own orientation: the pass's explicit
 // U transform undoes the vertex shader's mirroring.)
 void EmitHudless(const ShaderTextureResource& picture, uint64_t id, std::vector<uint32_t>& ib, bool encoded) {
-	if (HudWays().upscaled) g_hudless.CopyUpscaled(Prof(), picture, id, encoded, ib);
+	if (const HudNow now; now.ways.upscaled) g_hudless.CopyUpscaled(Prof(), picture, id, encoded, ib);
 }
 } // namespace
 bool FgHudlessWanted() {
-	return g_fg.HasPictures() && FgWanted();
+	return FgWanted() && g_fg.HasPictures();
 }
 bool FgHudlessShaderMatch(uint64_t ps) {
 	return FgHudlessWanted() && g_hudless.IsComposite(Prof(), ps, CompositeHdr());
 }
 bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) {
-	return HudWays().scene && g_hudless.CopyScene(Prof(), ps, ud, have, ib);
+	const HudNow now;
+	return now.ways.scene && g_hudless.CopyScene(Prof(), ps, ud, have, ib);
 }
 bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint32_t* first_register) {
-	if (!HudWays().replay || !FgHudlessShaderMatch(ps) || !g_hudless.EmptyHud(Prof(), ud, have, ib)) return false;
+	const HudNow now;
+	if (!now.ways.replay || !FgHudlessShaderMatch(ps) || !g_hudless.EmptyHud(Prof(), ud, have, ib)) return false;
 	*first_register = Prof().framegen.without_hud->hud_register;
 	return true;
 }
 bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib) {
-	return HudWays().replay && g_hudless.CopyReplay(display, {w, h}, tile, ib);
+	const HudNow now;
+	return now.ways.replay && g_hudless.CopyReplay(display, {w, h}, tile, ib);
 }
 bool FgHudlessDisplayWanted() {
-	return HudWays().display;
+	return HudNow().ways.display;
 }
 bool FgHudlessDisplayCopy(const Hud::DisplayTarget& target, std::vector<uint32_t>& ib) {
-	const Hud::Ways ways = HudWays();
-	return (ways.display || ways.hdr) && g_hudless.CopyDisplay(Prof(), target, ib);
+	const HudNow now;
+	return (now.ways.display || now.ways.hdr) && g_hudless.CopyDisplay(Prof(), target, ib);
 }
 bool FgHdrReplayWanted() {
-	return HudWays().hdr;
+	return HudNow().ways.hdr;
 }
 bool FgHdrUiSnapshot(uint64_t ps, uint64_t target, uint32_t w, uint32_t h, uint32_t format, bool dcc, std::vector<uint32_t>& ib) {
-	return HudWays().hdr && g_hdr_hud.SaveScene(Prof(), ps, {.base = target, .size = {w, h}, .format = format, .dcc = dcc}, ib);
+	const HudNow now;
+	return now.ways.hdr && g_hdr_hud.SaveScene(Prof(), ps, {.base = target, .size = {w, h}, .format = format, .dcc = dcc}, ib);
 }
 bool FgHdrUiBlendReplay(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint64_t* cb_base) {
 	*cb_base = FgHasHudless() ? g_hdr_hud.EmptyHud(Prof(), ud, have, ib) : 0;
 	return *cb_base != 0;
 }
 bool FgHdrReplayDraw(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) {
-	return HudWays().hdr && g_hdr_hud.ReplaceScene(Prof(), ud, have, ib);
+	const HudNow now;
+	return now.ways.hdr && g_hdr_hud.ReplaceScene(Prof(), ud, have, ib);
 }
 void NoteKeepTaaShader(uint64_t shader, bool dispatch) {
 	auto& keep = KeepTaaHere();
@@ -2055,7 +2078,8 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 	const bool packet = s->stage == kPssrStage;
 	WriterFacts f;
 	f.way                = packet ? Way::Packet : s->stage == kLastPassStage ? Way::LastPass : Way::InPlace;
-	f.guides             = (packet ? PssrFrameGen() : RuntimeVerified()) && FgGuidesWanted() && FgReady(*s) && g_control.Ready();
+	const auto images    = (packet ? PssrFrameGen() : RuntimeVerified()) ? FgImagesFor(*s) : Gpu::LateBuffer::Use {}; // (until the copies are written)
+	f.guides             = images && g_control.Ready();
 	f.takes              = Takes(*s, mode);
 	f.fits               = f.takes; // (looked at below: there are images to compare with only then)
 	f.pass_has_no_memory = g_pool.Away();
@@ -2517,10 +2541,7 @@ uint32_t FgDepthFlags() {
 	                  PssrFrameGen() ? std::optional(g_pssr_reverse_depth.load(std::memory_order_relaxed)) : std::nullopt);
 }
 void SetFrameGen(FrameGenMode m) {
-	// FSR 3 needs the title's profile. MAKO FG: chosen at start (its own program then has its device semaphore; no
-	// profile needed), or Kyty's MAKO runtime with the title's profile, which reads its depth and motion (gaps.md G67:
-	// FSR 3 <-> MAKO during play; the presenter frees one before it builds the other).
-	namespace MF = Picture::Control::Mako;
+	namespace MF = Picture::Control::Mako; // (Selected: the device has the semaphore its own program needs)
 	if (m != FrameGenMode::Off && (IsMako(m) ? !(MF::Selected() || (MF::LocalSelected() && TitleSupported())) : !TitleSupported())) return;
 	if (!(Prof().framegen.dynamic_only && m == FrameGenMode::Fsr3)) ImagePipeline::ClearFallback("framegen_cadence"); // (runs as asked)
 	if (Prof().framegen.dynamic_only && m == FrameGenMode::Fsr3) {
@@ -2528,59 +2549,28 @@ void SetFrameGen(FrameGenMode m) {
 		ReportDynamicFrameGen();
 	}
 	g_automatic.FrameGenChosen(); // (by the player, or by the automatic start itself)
-	const Memory::SystemMemory ms = Memory::ReadSystemMemory(m != FrameGenMode::Off);
-	ImagePipeline::ClearFallback("framegen"); // (a new choice gets its own try; the part that fails says so again)
-	const bool paused = g_fg_pause.Chosen(m != FrameGenMode::Off, ms);
 	g_choices.Change([&](Choices& c) { c.framegen = m; });
-	SetFgStatus(paused ? Control::kWaitsForMemory : "");
-	LogJson("{\"event\":\"framegen\",\"mode\":\"%s\",\"paused\":%d,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gpu_mib\":%ld,"
-	        "\"gpu_limit_mib\":%ld}",
-	        FrameGenName(m), paused ? 1 : 0, ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit);
+	LogJson("{\"event\":\"framegen\",\"mode\":\"%s\"}", FrameGenName(m));
+	g_fg_stage.Choose(FgChoice()); // (after the choice is stored; the rows are told from there)
 }
-bool FgMemoryTick() {
-	if (!g_switches.framegen.memory_guard || FrameGen() == FrameGenMode::Off) {
-		g_fg_pause.NotChecked();
-		return FgWanted();
-	}
-	const Memory::SystemMemory ms = Memory::ReadSystemMemory(true);
-	// While HLX starts or changes network (a new helper), frame generation steps aside: its GPU buffers go to the
-	// helper, and it comes back once the helper runs and there is room (the user accepts a pause on a switch).
-	// (A start that failed is over: nothing to step aside for until another is chosen.)
-	const bool hlx_starting = Upscale::Busy(g_session.Now(), GetMode() == Mode::Hlx);
-	using Rule              = Memory::PauseRule;
-	const auto answer       = g_fg_pause.Check(hlx_starting, ms);
-	if (answer.step == Rule::Step::Pauses || answer.step == Rule::Step::Resumes) {
-		const bool paused = answer.step == Rule::Step::Pauses;
-		SetFgStatus(paused ? Control::kWaitsForMemory : "");
-		LogJson("{\"event\":\"framegen\",\"paused\":%d,\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld}", paused ? 1 : 0,
-		        ms.available, ms.swappable, ms.stall, ms.gpu);
-	} else if (answer.step == Rule::Step::Waits) {
-		SetFgStatus(answer.wait == Rule::Wait::Upscaler ? "the upscaler starts first" : Control::kWaitsForMemory); // (each time: the choice may be a new one)
-		if (answer.new_reason) {
-			LogJson("{\"event\":\"framegen\",\"paused\":1,\"why\":\"%s\",\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld,\"gpu_limit_mib\":%ld,\"need_mib\":%ld}",
-			        Memory::Name(answer.wait), ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit, FgNeedMiB());
-		}
-	}
-	return FgWanted();
-}
-bool FrameGenActive() {
-	return (TitleSupported() || IsMako(FrameGen())) && FgWanted();
-}
-std::string FrameGenStatus() {
-	std::lock_guard lock(g_fg_status_mutex);
-	return g_fg_status;
-}
+bool FrameGenRuns() { return g_fg_stage.Now().state == Guides::State::Running; }
+std::string FrameGenStatus() { return Control::FrameGenWaitsFor(g_fg_stage.Now()); }
+Guides::Grant FgAllowed() { return g_fg_stage.Allowed(FgChoice()); }
+bool FgHold(const Guides::Grant& grant) { return g_fg_stage.Hold(grant); }
+void FgLetGo() { g_fg_stage.LetGo(); }
+void FgWorked() { g_fg_stage.Worked(); }
+void FgWorks() { g_fg_stage.Works(); }
+void FgBroke(const char* why) { g_fg_stage.Broke(why); }
+void FgFramesAre(Picture::Size size) { g_fg_stage.FramesAre(size); }
 int FgBufferFd(uint64_t* size, uint64_t* generation) {
-	if (!g_fg.Ready()) return -1;
-	*size       = g_fg.Buffer().Size();
-	*generation = 1; // (there is only ever one)
-	return g_fg.Buffer().DupFd();
+	return g_fg.File(size, generation);
 }
 namespace {
 std::atomic<uint64_t>                 g_last_boundary {0}; // the newest boundary the GPU has passed (tracker order)
 std::array<std::atomic<uint64_t>, 16> g_flip_boundary {};  // by display buffer index
 } // namespace
 void FgNoteFlip(int index) {
+	g_fg_stage.FlipPassed();
 	g_flip_boundary[static_cast<unsigned>(index) & 15u].store(g_last_boundary.load(std::memory_order_acquire), std::memory_order_release);
 }
 uint64_t FgFlipBoundary(int index) {
@@ -2962,12 +2952,14 @@ uint32_t FgDepthFlags() {
 	return 1u;
 }
 void        SetFrameGen(FrameGenMode) {}
-bool        FgMemoryTick() {
-	return false;
-}
-bool FrameGenActive() {
-	return false;
-}
+bool FrameGenRuns() { return false; }
+Picture::FrameGen::Grant FgAllowed() { return {}; }
+bool FgHold(const Picture::FrameGen::Grant&) { return false; }
+void FgLetGo() {}
+void FgWorked() {}
+void FgWorks() {}
+void FgBroke(const char*) {}
+void FgFramesAre(Picture::Size) {}
 std::string FrameGenStatus() {
 	return {};
 }

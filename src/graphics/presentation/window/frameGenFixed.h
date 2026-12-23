@@ -15,8 +15,8 @@ public:
 	explicit FixedFrameGen(FrameGenCommon& common): m_common(common) {}
 
 	// A flip's real frame, with none waiting (ShowPending). True: the generated picture is on screen, and `real` is kept for its time. False:
-	// the caller shows `real`. `maker`'s generator is made for it, any other freed.
-	bool Flip(Frame& real, FrameGen::Maker maker);
+	// the caller shows `real`. The grant's generator is made for it.
+	bool Flip(Frame& real, const FrameGen::Grant& grant);
 	// Shows what is due after the last flip. False: nothing.
 	bool ShowPending();
 	// Seconds until the real frame is due, infinite if none waits or it has no time of its own. min_frame: the display's shortest frame (0: not
@@ -28,8 +28,8 @@ public:
 	void GiveUp(const Frame* kept);
 
 private:
-	bool FlipFsr3(Frame& real);
-	bool FlipMako(Frame& real);
+	bool FlipFsr3(Frame& real, const FrameGen::Grant& grant);
+	bool FlipMako(Frame& real, const FrameGen::Grant& grant);
 	void ShowGenerated(Frame& generated, Frame& real);
 	void ShowReal();
 	void TellPace(bool on_time);
@@ -40,7 +40,8 @@ private:
 	Frame*                           m_real           = nullptr; // while m_cadence.HoldsReal()
 	uint64_t                         m_generated_tick = 0;       // MAKO FG: the submission of the picture it waits behind
 	uint64_t                         m_flips          = 0;       // for FSR 3, for the log
-	uint64_t                         m_on_time = 0, m_early = 0; // paced real frames, for the log
+	bool                             m_timed          = false;   // somebody asked for the waiting frame's time (only a display with VRR does)
+	uint64_t                         m_on_time = 0, m_early = 0; // paced real frames that were asked for, for the log
 };
 
 } // namespace Libs::Graphics

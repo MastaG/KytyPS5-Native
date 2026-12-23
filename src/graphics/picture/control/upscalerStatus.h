@@ -17,6 +17,8 @@ inline constexpr const char* kPlainScaling   = "Plain scaling (softer)"; // with
 inline constexpr const char* kNotInTheFiles  = "it is not part of the upscaler files on this PC";
 inline constexpr const char* kWaitsForMemory = "the game needs the memory. It starts by itself when there is enough";
 inline constexpr const char* kUnusable       = "it can't use the picture of this scene";
+inline constexpr const char* kFirstScene     = "it starts with the game's first 3D scene";
+inline constexpr const char* kLearnsPicture  = "Kyty is learning this game's picture, about a minute of play";
 inline constexpr const char* kNoMemoryNow    = "there is not enough memory for it right now";
 inline constexpr const char* kPacketsUnknown = "Kyty hasn't learned this game's PSSR picture yet";
 inline constexpr const char* kOldProfile     = "its upscaler profile is from an older Kyty";
@@ -61,6 +63,7 @@ struct UpscalerFacts {
 	bool hdr_refused     = false; // the upscalers take only the SDR picture of this game, and it shows HDR
 	Size refused_size;            // a render size the route before the last pass has refused for a while
 	bool jitter_refused  = false;
+	bool calibration_waits = false;  // for memory
 	bool (*calibrating)() = nullptr; // whether the game's TAA is still being measured. Asked last: the first question starts it
 };
 struct UpscalerAnswer: Shortfall {

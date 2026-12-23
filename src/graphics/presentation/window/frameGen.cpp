@@ -2,10 +2,10 @@
 
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
-#include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/presentation/makoModel.h"
-#include "graphics/presentation/window/makoVariant.h"
+#include "graphics/presentation/window/frameGenSetting.h"
+#include "graphics/presentation/window/presenterFrames.h"
 
 #include <cstdio>
 
@@ -26,19 +26,10 @@ const Clock::time_point g_started = Clock::now(); // set as the emulator is load
 struct Kept {
 	const Picture::FrameGen::Fsr3::Settings settings = Picture::Control::ReadFsr3Settings();
 	unsigned                                frames_told = 0; // Setup::frames_told
-	Clock::time_point                       memory_checked {};
 };
 Kept& TheKept() {
 	static Kept kept;
 	return kept;
-}
-
-// The row "framegen" of the image options: status line, notice and plan file.
-void TellOff(const char* why) {
-	Picture::Control::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off", why);
-}
-void TellRunning() {
-	Picture::Control::ClearFallback("framegen");
 }
 
 // With this process's switches (KYTY_FRAMEGEN_*) and the running game's guides.
@@ -49,8 +40,8 @@ std::unique_ptr<Picture::FrameGen::Fsr3::Generator> NewFsr3(GraphicContext& grap
 	                                            .buffer_fd   = NativeUpscaler::FgBufferFd,
 	                                            .depth_flags = NativeUpscaler::FgDepthFlags,
 	                                            .has_hudless = NativeUpscaler::FgHasHudless,
-	                                            .running     = TellRunning,
-	                                            .off         = TellOff};
+	                                            .running     = NativeUpscaler::FgWorks,
+	                                            .off         = NativeUpscaler::FgBroke};
 	return std::make_unique<Picture::FrameGen::Fsr3::Generator>(graphics, Picture::FrameGen::Fsr3::Setup {kept.settings, front, g_started, &kept.frames_told});
 }
 
@@ -59,32 +50,8 @@ std::unique_ptr<Picture::FrameGen::Fsr3::Generator> NewFsr3(GraphicContext& grap
 bool Enabled() {
 	return NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off;
 }
-
-Choice Chosen() {
-	return Picture::FrameGen::Choose(Active(), MakerSet(), DynamicSet());
-}
-
-Maker MakerSet() {
-	return NativeUpscaler::IsMako(NativeUpscaler::FrameGen()) ? Maker::Mako : Maker::Fsr3;
-}
-
-bool DynamicSet() {
-	const auto mode = NativeUpscaler::FrameGen();
-	return mode == NativeUpscaler::FrameGenMode::Fsr3Dynamic || mode == NativeUpscaler::FrameGenMode::MakoDynamic;
-}
-
-bool Active() {
-	if (!Enabled()) {
-		return false;
-	}
-	// Every 250 ms: free RAM, which is the GPU's too on this machine.
-	auto&      checked = TheKept().memory_checked;
-	const auto now     = Clock::now();
-	if (now - checked >= std::chrono::milliseconds(250)) {
-		checked = now;
-		return NativeUpscaler::FgMemoryTick();
-	}
-	return NativeUpscaler::FrameGenActive();
+bool Runs() {
+	return NativeUpscaler::FrameGenRuns();
 }
 
 } // namespace Libs::Graphics::FrameGen
@@ -95,16 +62,7 @@ namespace Libs::Graphics::FrameGen {
 bool Enabled() {
 	return false;
 }
-bool Active() {
-	return false;
-}
-Choice Chosen() {
-	return {};
-}
-Maker MakerSet() {
-	return Maker::None;
-}
-bool DynamicSet() {
+bool Runs() {
 	return false;
 }
 static std::unique_ptr<Picture::FrameGen::Fsr3::Generator> NewFsr3(GraphicContext&) {
@@ -148,17 +106,16 @@ namespace Libs::Graphics::FrameGen {
 namespace MakoFg       = Picture::FrameGen::Mako;
 namespace MakoSwitches = Picture::Control::Mako;
 
-void Generators::KeepOnly(Maker maker) {
-	if (maker != Maker::Fsr3) m_fsr3.reset();
-	if (maker != Maker::Mako) m_mako.reset();
-}
-
-void Generators::CadenceChanges() {
+void Generators::KeepOnly(const Grant& grant) {
+	if (m_grant.choice.maker == Maker::None || m_grant == grant) return;
 	m_fsr3.reset();
-	if (m_mako != nullptr) m_mako->Reset();
+	m_mako.reset();
+	m_grant = {};
+	m_frames.FrameGenEnded();
+	NativeUpscaler::FgLetGo();
 }
 
-void Generators::MakeMako() {
+void Generators::MakeMako(bool dynamic) {
 	if (MakoSwitches::LocalSelected()) {
 		m_mako = MakoFg::MakeRuntime(m_graphics, m_scheduler, MakoSwitches::ReadRuntimeSettings());
 	} else {
@@ -167,43 +124,32 @@ void Generators::MakeMako() {
 		settings.package = MakoModel::HostPackage();
 		m_mako           = MakoFg::MakeProgram(m_graphics, m_scheduler, std::move(settings));
 	}
-	if (m_mako_told) Picture::Control::ClearFallback("framegen"); // a new one gets its own try
-	m_mako_told = false;
+	if (dynamic && !m_mako->CanDynamic()) {
+		std::fprintf(stderr, "[MAKO FG] the dynamic cadence (KYTY_FRAMEGEN=mako_dynamic) needs Kyty's runtime "
+		                     "(MAKO FG variant: a Kyty one): MAKO FG's program generates nothing at it\n");
+	}
 }
 
-void Generators::TellMakoFailed() { // (the generator logs the cause)
-	if (m_mako_told) return;
-	m_mako_told = true;
-	Picture::Control::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off", "it could not start");
-}
-
-bool Generators::Ready(const Choice& choice) {
-	using Picture::FrameGen::Change;
-	if (choice.maker == Maker::Fsr3) {
-		if (m_fsr3 == nullptr) m_fsr3 = NewFsr3(m_graphics);
-		return true;
-	}
-	const uint32_t variant = MakoVariant::Epoch().load(std::memory_order_relaxed);
-	const Change   change  = Picture::FrameGen::ChangeFor(m_mako != nullptr, m_mako_variant, variant);
-	m_mako_variant         = variant;
-	if (change == Change::Renew) {
-		std::fprintf(stderr, "[MAKO FG] variant changed to %s during play: a new generator\n", MakoVariant::Value(MakoVariant::Current()));
-		m_mako.reset();
-	}
-	if (change != Change::Keep) {
-		MakeMako();
-		if (choice.dynamic && !m_mako->CanDynamic()) {
-			std::fprintf(stderr, "[MAKO FG] the dynamic cadence (KYTY_FRAMEGEN=mako_dynamic) needs Kyty's runtime "
-			                     "(MAKO FG variant: a Kyty one): MAKO FG's program generates nothing at it\n");
+bool Generators::Ready(const Grant& grant) {
+	if (m_grant != grant) {
+		if (!NativeUpscaler::FgHold(grant)) return false;
+		m_grant = grant;
+		m_frames.FrameGenBegan();
+		if (grant.choice.maker == Maker::Fsr3) {
+			m_fsr3 = NewFsr3(m_graphics);
+		} else {
+			MakeMako(grant.choice.dynamic);
 		}
 	}
-	if (m_mako->Failed()) TellMakoFailed();
-	return !m_mako->Failed();
+	if (m_mako != nullptr && m_mako->Failed()) { // (it logs the cause itself)
+		NativeUpscaler::FgBroke("it could not start");
+		return false;
+	}
+	return true;
 }
 
-bool Generators::WorksDynamic(Maker maker) const {
-	if (maker == Maker::Mako) return m_mako != nullptr && !m_mako->Failed() && m_mako->CanDynamic();
-	return m_fsr3 != nullptr;
+bool Generators::WorksDynamic() const {
+	return m_mako != nullptr ? !m_mako->Failed() && m_mako->CanDynamic() : m_fsr3 != nullptr;
 }
 
 void Generators::Retire() {

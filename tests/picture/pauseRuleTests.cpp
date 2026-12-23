@@ -1,10 +1,10 @@
+#include "graphics/picture/memory/order.h"
 #include "graphics/picture/memory/pauseRule.h"
 #include "picture/check.h"
 
-#include <cstring>
+#include <initializer_list>
 
 using namespace Picture::Memory;
-using Step = PauseRule::Step;
 using Wait = PauseRule::Wait;
 
 namespace {
@@ -15,67 +15,63 @@ SystemMemory Has(long headroom, double stall = 0) {
 	m.stall     = stall;
 	return m;
 }
-bool Is(const PauseRule::Answer& a, Step step, Wait wait = Wait::None, bool new_reason = false) {
-	return a.step == step && a.wait == wait && a.new_reason == new_reason;
+int ChecksUntilItMay(PauseRule& r, long headroom, long need) {
+	int n = 1;
+	while (r.StillWaits(Has(headroom), need) != Wait::None) CHECK(++n < 10000);
+	return n;
 }
 } // namespace
 
 PICTURE_TEST(PauseRuleMemoryShort) {
 	PauseRule r;
-	CHECK(!r.Paused());
-	CHECK(Is(r.Check(false, Has(64)), Step::Same) && !r.Paused()); // the last MiB that is enough
-	CHECK(Is(r.Check(false, Has(63)), Step::Pauses) && r.Paused());
-	CHECK(Is(r.Check(false, Has(319)), Step::Waits, Wait::Memory, true)); // its own memory back is not enough to resume
-	CHECK(Is(r.Check(false, Has(319)), Step::Waits, Wait::Memory, false)); // said once
-	for (int i = 0; i < 19; i++) CHECK(Is(r.Check(false, Has(320, 0.99)), Step::Waits, Wait::Settling, i == 0));
-	CHECK(r.Paused());
-	CHECK(Is(r.Check(false, Has(320, 0.99)), Step::Resumes) && !r.Paused()); // the 20th
-}
-
-PICTURE_TEST(PauseRuleCalmInARow) {
-	PauseRule r;
-	CHECK(r.Chosen(true, Has(100)));
-	for (int i = 0; i < 19; i++) r.Check(false, Has(400));
-	CHECK(Is(r.Check(false, Has(400, 1.0)), Step::Waits, Wait::Pressure, true)); // still thrashing: the count starts again
-	for (int i = 0; i < 19; i++) CHECK(r.Check(false, Has(400)).step == Step::Waits);
-	CHECK(r.Check(false, Has(-1)).step == Step::Same && r.Paused()); // unknown: neither counts nor clears
-	CHECK(r.Check(false, Has(400)).step == Step::Resumes);
-	CHECK(r.Chosen(true, Has(100)));
-	for (int i = 0; i < 19; i++) r.Check(false, Has(400));
-	r.NotChecked(); // off meanwhile
-	CHECK(Is(r.Check(false, Has(400)), Step::Waits, Wait::Settling, true));
+	CHECK(!r.MustPause(Has(64)) && r.MustPause(Has(63))); // the last MiB that is enough
+	CHECK(!r.MustPause(Has(-1))); // unknown says nothing
 }
 
 PICTURE_TEST(PauseRuleThrashing) {
 	PauseRule r;
-	for (int i = 0; i < 7; i++) CHECK(r.Check(false, Has(900, 40.1)).step == Step::Same);
-	CHECK(r.Check(false, Has(900, 40.0)).step == Step::Same); // not above it: a new row
-	for (int i = 0; i < 7; i++) CHECK(r.Check(false, Has(900, 90)).step == Step::Same);
-	CHECK(r.Check(false, Has(900, 90)).step == Step::Pauses);
-	for (int i = 0; i < 20; i++) r.Check(false, Has(900));
-	CHECK(!r.Paused());
-	CHECK(r.Check(false, Has(900, 90)).step == Step::Pauses); // again: at once
+	for (int i = 0; i < 7; i++) CHECK(!r.MustPause(Has(900, 40.1)));
+	CHECK(!r.MustPause(Has(900, 40.0))); // not above it: a new row
+	for (int i = 0; i < 7; i++) CHECK(!r.MustPause(Has(900, 90)));
+	CHECK(r.MustPause(Has(900, 90)));
+	for (int i = 0; i < 7; i++) CHECK(!r.MustPause(Has(900, 90))); // after a pause the count starts again
+	CHECK(r.MustPause(Has(900, 90)));
 }
 
-PICTURE_TEST(PauseRuleUpscalerStarts) {
+PICTURE_TEST(PauseRuleRoomForAllAndMore) {
+	constexpr long kNeed = 500, kEnough = kNeed + 128 + 64;
+	PauseRule      r;
+	CHECK(r.StillWaits(Has(kEnough - 1), kNeed) == Wait::Memory);
+	for (int i = 0; i < 19; i++) CHECK(r.StillWaits(Has(kEnough, 0.99), kNeed) == Wait::Settling);
+	CHECK(r.StillWaits(Has(kEnough, 1.0), kNeed) == Wait::Pressure); // still busy: the count starts again
+	CHECK(ChecksUntilItMay(r, kEnough, kNeed) == PauseRule::kCalmChecks);
+	for (int i = 0; i < 10; i++) CHECK(r.StillWaits(Has(kEnough), kNeed) == Wait::Settling);
+	r.NotYet(); // something else came first
+	CHECK(ChecksUntilItMay(r, kEnough, kNeed) == PauseRule::kCalmChecks);
+	SystemMemory full = Has(5000);
+	full.gpu          = 14336 - 256 - 128 - kNeed + 1;
+	full.gpu_limit    = 14336;
+	CHECK(r.StillWaits(full, kNeed) == Wait::GpuWindow);
+	full.gpu--;
+	CHECK(r.StillWaits(full, kNeed) == Wait::Settling);
+}
+
+PICTURE_TEST(PauseRuleWaitsLongerEachTime) {
 	PauseRule r;
-	CHECK(Is(r.Check(true, Has(5000)), Step::Waits, Wait::Upscaler, true) && r.Paused()); // whatever is free
-	CHECK(Is(r.Check(true, Has(10, 90)), Step::Waits, Wait::Upscaler, false));
-	CHECK(Is(r.Check(false, Has(200)), Step::Waits, Wait::Memory, true)); // it runs now, and has taken the room
-	CHECK(Is(r.Check(false, Has(400)), Step::Waits, Wait::Settling, true));
-	PauseRule unknown;
-	CHECK(unknown.Check(true, Has(-1)).step == Step::Same && !unknown.Paused());
+	const auto runs = [&r](int checks) {
+		for (int i = 0; i < checks; i++) CHECK(!r.MustPause(Has(900)));
+		CHECK(r.MustPause(Has(10)));
+	};
+	for (const int calm: {40, 80, 160, 320, 320}) { // a pause soon after the start, again and again: 10 s to 80 s
+		runs(3);
+		CHECK(ChecksUntilItMay(r, 5000, 500) == calm);
+	}
+	runs(PauseRule::kLongRun); // it ran for more than a minute: as at first
+	CHECK(ChecksUntilItMay(r, 5000, 500) == PauseRule::kCalmChecks);
 }
 
-PICTURE_TEST(PauseRuleChoice) {
-	PauseRule r;
-	CHECK(r.Chosen(true, Has(319)) && r.Paused());
-	CHECK(!r.Chosen(true, Has(320)) && !r.Paused());
-	CHECK(r.Chosen(true, Has(0)) && !r.Chosen(true, Has(-1))); // nothing known refuses nothing
-	CHECK(r.Chosen(true, Has(0)) && !r.Chosen(false, Has(0)) && !r.Paused()); // off is not paused
-}
-
-PICTURE_TEST(PauseRuleNames) {
-	CHECK(std::strcmp(Name(Wait::Upscaler), "hlx_starting") == 0 && std::strcmp(Name(Wait::Memory), "memory") == 0);
-	CHECK(std::strcmp(Name(Wait::Pressure), "memory_pressure") == 0 && std::strcmp(Name(Wait::Settling), "stabilizing") == 0);
+PICTURE_TEST(MemoryOrderUpscalerFirst) { // both want to start: one of them may, and it is the upscaler
+	CHECK(MayTake(Stage::Upscaler, {.upscaler_ahead = true}) && !MayTake(Stage::FrameGen, {.upscaler_ahead = true}));
+	CHECK(!MayTake(Stage::Upscaler, {.upscaler_ahead = true, .framegen_holds = true})); // it waits until that has given way
+	CHECK(MayTake(Stage::FrameGen, {.framegen_holds = true}) && MayTake(Stage::FrameGen, {}));
 }

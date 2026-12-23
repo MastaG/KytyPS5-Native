@@ -1399,8 +1399,9 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 			// A direct flip held back until it is due goes to the display at its vblank.
 			bool presented = m_flip_queue.PumpDirect();
 			presented |= m_flip_queue.Flip(true, at);
-			// FSR 3 dynamic frame generation: this vblank's image (as on the fixed-rate path below).
-			if (m_presenter.FrameGenDynamic()) presented = m_presenter.FrameGenTick() || presented;
+			// Frame generation, as on the fixed-rate path below: at the dynamic cadence this vblank's image; at 2x nothing is shown here, but
+			// what has to go for lack of memory goes, though the game does not flip.
+			presented = m_presenter.FrameGenTick() || presented;
 			// KYTY_VRR_TRACE=<file> (diagnostic, read once): one CSV row per VRR vblank: when the thread woke, when the
 			// vblank was scheduled, the time it counts from, whether it came for a flip and showed one, and for a shown
 			// flip when the title submitted it and when its frame was done. Buffered, closed at exit; ~60 rows a second.

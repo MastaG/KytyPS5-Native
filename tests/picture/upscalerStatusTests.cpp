@@ -127,6 +127,8 @@ PICTURE_TEST(StatusOfTheInput) {
 	// Each reason goes before the ones set so far; the TAA is asked about only when nothing else is left to say.
 	f.calibrating = Learning;
 	CHECK(Is(f, "Game's own", "learning", Lasts::Waits));
+	f.calibration_waits = true; // (a minute of play would change nothing)
+	CHECK(Is(f, "Game's own", kWaitsForMemory, Lasts::Waits));
 	f.calibrating    = Learned;
 	g_asked          = 0;
 	f.jitter_refused = true;

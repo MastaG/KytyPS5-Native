@@ -82,15 +82,10 @@ uint64_t HdrHud::CopyVa() const {
 	return (buffer_.Buffer().Va() + kAlign - 1) & ~(kAlign - 1);
 }
 
-bool HdrHud::BufferFor(uint64_t bytes) {
-	const uint64_t with_room = bytes + kAlign; // to begin at a block
-	if (CopyState() == Gpu::LateBuffer::Phase::None) {
-		buffer_.MakeSoon(with_room, nullptr, [with_room](bool made) {
-			LogJson("{\"event\":\"hdr_ui_snapshot_buffer\",\"bytes\":%llu,\"ok\":%u}", static_cast<unsigned long long>(with_room), made ? 1u : 0u);
-		});
-		return false;
-	}
-	return buffer_.Ready() && with_room <= buffer_.Buffer().Size();
+void HdrHud::MakeCopy(uint64_t bytes) {
+	buffer_.MakeSoon(bytes, [bytes](bool made) {
+		LogJson("{\"event\":\"hdr_ui_snapshot_buffer\",\"bytes\":%llu,\"ok\":%u}", static_cast<unsigned long long>(bytes), made ? 1u : 0u);
+	});
 }
 
 bool HdrHud::SaveScene(const TitleProfile& title, uint64_t shader, const Target& target, Gpu::Words& out) {
@@ -106,7 +101,11 @@ bool HdrHud::SaveScene(const TitleProfile& title, uint64_t shader, const Target&
 		}
 		return false;
 	}
-	if (!scene_ || scene_->Base40() != target.base || SizeOf(*scene_) != target.size || !BufferFor(CopyBytes(target.size))) return false;
+	if (!scene_ || scene_->Base40() != target.base || SizeOf(*scene_) != target.size) return false;
+	const uint64_t bytes = CopyBytes(target.size) + kAlign; // (room to begin at a block)
+	const auto     copy  = buffer_.Enter();
+	if (!copy) MakeCopy(bytes);
+	if (!copy || bytes > buffer_.Buffer().Size()) return false;
 
 	const uint32_t     entry = saves_++ % Gpu::Get(SetId::HdrSnap).count;
 	const Gpu::Texture from = InStoredOrder(*scene_), to = InStoredOrder(OntoCopy(*scene_, CopyVa()));
@@ -129,7 +128,8 @@ uint64_t HdrHud::EmptyHud(const TitleProfile& title, const uint32_t* ud, uint32_
 	const uint64_t table = frame != 0 ? ReadTable(ud, have, layout.bytes, words) : 0;
 	if (table == 0) return 0;
 	std::lock_guard lock(mutex_);
-	if (saved_.frame != frame) return 0;
+	const auto copy = buffer_.Enter();
+	if (!copy || saved_.frame != frame) return 0;
 	const Gpu::Texture hud = TextureAt(words, layout.hud);
 	if (hud.IsNull()) {
 		if (no_hud_()) LogJson("{\"event\":\"hdr_ui_skipped\",\"why\":\"UI blend has no UI texture at +0x%x\"}", layout.hud);
@@ -180,7 +180,8 @@ bool HdrHud::ReplaceScene(const TitleProfile& title, const uint32_t* ud, uint32_
 			        static_cast<unsigned long long>(scene.Base40()), static_cast<unsigned>(scene.Format()), SizeOf(scene).w, SizeOf(scene).h);
 		}
 	}
-	if (saved_.frame != frame || !Same(saved_.from, scene)) return false;
+	const auto copy = buffer_.Enter();
+	if (!copy || saved_.frame != frame || !Same(saved_.from, scene)) return false;
 	GiveTable(page_, SetId::HdrReplay, replaces_++, std::span(words).first(bytes / 4), at, OntoCopy(scene, CopyVa()), out);
 	if (replaced_()) {
 		LogJson("{\"event\":\"hdr_ui_replay\",\"boundary\":%llu,\"table\":\"0x%llx\",\"offset\":%u}", static_cast<unsigned long long>(frame),

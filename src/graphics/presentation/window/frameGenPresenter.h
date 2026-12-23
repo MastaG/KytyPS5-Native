@@ -19,7 +19,7 @@ public:
 	// The next four: Presenter::PresentPendingFrame, PendingFrameIn, FrameGenTick and FrameGenDynamic.
 	bool   ShowPending() { return m_fixed.ShowPending(); }
 	double PendingIn(double min_frame) { return m_fixed.PendingIn(min_frame); }
-	bool   Vblank() { return m_dynamic.Vblank(); }
+	bool   Vblank();
 	bool   Dynamic() const { return m_dynamic.On(); }
 
 	// Real frames wait here for their vblank, maybe after frame generation went off.
@@ -28,10 +28,15 @@ public:
 	void Leave(const Presenter::Frame* next);
 
 private:
+	// What may run now, by the stage: once a flip, so that maker and cadence are of one choice of the player's. What was made under another grant
+	// goes, and with it the frames that waited for it.
+	FrameGen::Grant TakeGrant();
+
 	FrameGenCommon  m_common;
 	FixedFrameGen   m_fixed;
 	DynamicFrameGen m_dynamic;
-	uint64_t        m_flips = 0; // for the log
+	Picture::FrameGen::Look m_look; // the last real frame's
+	uint64_t                m_flips = 0; // for the log
 };
 
 } // namespace Libs::Graphics

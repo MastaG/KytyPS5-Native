@@ -6,7 +6,7 @@
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/vrr.h"
-#include "graphics/presentation/window/frameGen.h"
+#include "graphics/presentation/window/frameGenSetting.h"
 #include "imgui.h"
 #include "kernel/memory.h"
 #include "loader/systemContent.h"
@@ -830,7 +830,7 @@ void FpsText(const Snapshot& shown) {
 		ImGui::TextColored(Color(FrameTimeColor(shown.frame_ms)), "%.1f FPS", shown.fps);
 		ImGui::SameLine();
 		ImGui::TextColored(Color(NEUTRAL), "%.1f ms", shown.frame_ms);
-		if (FrameGen::Enabled() && shown.output_fps > 0.0) {
+		if (FrameGen::Runs() && shown.output_fps > 0.0) {
 			ImGui::SameLine();
 			ImGui::TextColored(Color(NEUTRAL), " %.1f shown (FG)", shown.output_fps);
 		}

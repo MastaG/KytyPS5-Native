@@ -2,6 +2,7 @@
 // counted and logged.
 #pragma once
 #include "graphics/picture/framegen/paceLog.h"
+#include "graphics/picture/framegen/pairs.h"
 #include "graphics/picture/framegen/shownCounts.h"
 #include "graphics/presentation/window/frameGen.h"
 #include "graphics/presentation/window/presenterFrames.h"
@@ -41,6 +42,9 @@ namespace FrameGen {
 }
 [[nodiscard]] inline bool CanBeOutput(const Presenter::Frame& f) {
 	return static_cast<bool>(f.image.usage & vk::ImageUsageFlagBits::eStorage);
+}
+[[nodiscard]] inline Picture::FrameGen::Look LookOf(const Presenter::Frame& f) {
+	return {{f.image.extent.width, f.image.extent.height}, static_cast<uint32_t>(f.image.format), f.source_flags};
 }
 [[nodiscard]] inline vk::Extent2D ExtentOf(const Presenter::Frame& f) {
 	return {f.image.extent.width, f.image.extent.height};

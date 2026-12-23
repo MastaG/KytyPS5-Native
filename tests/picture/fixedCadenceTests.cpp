@@ -95,6 +95,21 @@ PICTURE_TEST(DoubleCadenceOrder) {
 	CHECK(c.Take(true) == Next::Again);
 }
 
+PICTURE_TEST(DoubleCadenceGivesTheRateBack) { // a generator that makes nothing does not keep the game at half the refresh rate
+	DoubleCadence c;
+	const auto    held = [&c] { // of the next 100 flips
+		int n = 0;
+		for (int i = 0; i < 100; i++) {
+			c.Unpaired();
+			n += c.Take(true) == Next::Again ? 1 : 0;
+		}
+		return n;
+	};
+	CHECK(held() == DoubleCadence::kHeldBack && held() == 0);
+	c.Generated(); // it works again
+	CHECK(c.Take(true) == Next::Real && held() == DoubleCadence::kHeldBack);
+}
+
 PICTURE_TEST(RealFramePaceHalfway) {
 	RealFramePace p;
 	p.Flip(kStart);
@@ -170,6 +185,19 @@ PICTURE_TEST(RealFramePaceLead) {
 	CHECK(!p.Taken(now + 5, true)); // never seen done
 }
 
+PICTURE_TEST(RealFramePaceGivenUp) { // the next real frame is another generator's, which paces none: it must not have the old one's time
+	RealFramePace p;
+	const double  last = Settle(p, 0.03, 0.006, 5);
+	p.Flip(last + 0.03);
+	p.Generated(true);
+	p.Done(last + 0.036, true);
+	CHECK(p.Paced());
+	p.GivenUp();
+	CHECK(!p.Paced() && Near(p.Interval(), 0.03)); // what was measured stays
+	p.Generated(true);
+	CHECK(p.Paced() && !p.IsDone());
+}
+
 PICTURE_TEST(RealFramePaceAsBefore) { // against the old text, over any order of events
 	for (unsigned seed = 0; seed < 300; seed++) {
 		std::mt19937  random(seed);
@@ -224,6 +252,7 @@ PICTURE_TEST(DoubleCadenceAsBefore) { // the old two variables, in every order t
 	std::mt19937  random(7);
 	DoubleCadence c;
 	bool          fg_real = false, fg_repeat = false;
+	int           in_a_row = 0; // (the old ones never gave up)
 	for (int i = 0; i < 20000; i++) {
 		const bool on_screen = random() % 3 != 0;
 		if (random() % 5 == 0) { // the main layer is cleared or replaced
@@ -242,11 +271,12 @@ PICTURE_TEST(DoubleCadenceAsBefore) { // the old two variables, in every order t
 		switch (random() % 3) {
 			case 0:
 				c.Generated();
-				fg_real = true;
+				fg_real  = true;
+				in_a_row = 0;
 				break;
 			case 1:
 				c.Unpaired();
-				fg_repeat = true;
+				fg_repeat = in_a_row++ < DoubleCadence::kHeldBack;
 				break;
 			default: break;
 		}

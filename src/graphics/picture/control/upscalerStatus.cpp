@@ -70,7 +70,7 @@ UpscalerAnswer WithPssr(const UpscalerFacts& f) {
 		return lasts ? answer.Instead("with PSSR the game has no upscaler of its own. Choose another Upscaler") : answer.AsAsked();
 	}
 	if (const auto gone = answer.Gone()) return *gone;
-	if (p.unwritten_ms < 0) return answer.NotYet("it starts with the game's first 3D scene");
+	if (p.unwritten_ms < 0) return answer.NotYet(kFirstScene);
 	if (static_cast<double>(p.unwritten_ms) >= kLastsSeconds * 1000) return answer.Nothing("it can't use this game's PSSR picture");
 	if (!plain && p.taken == 0) return answer.NotYet("");
 	if (plain && std::strcmp(p.plain_reason, "starting") == 0) return answer.Instead("", Lasts::Starts);
@@ -83,7 +83,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	if (!f.input_proven) {
 		if (f.packets_refused) return answer.Nothing(f.old_profile ? kOldProfile : kPacketsUnknown); // (PSSR is all the game has there)
 		return f.input_unreadable ? answer.Instead("Kyty's upscalers can't read this game's picture")
-		                          : answer.Instead("it starts with the game's first 3D scene", Lasts::Starts);
+		                          : answer.Instead(kFirstScene, Lasts::Starts);
 	}
 	if (const auto gone = answer.Gone()) return *gone;
 	// Before the state of the run: with these the upscaler is not even asked to start.
@@ -93,7 +93,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 		                      Lasts::Waits);
 	}
 	if (f.jitter_refused) return answer.Instead(kUnusable, Lasts::Waits);
-	if (f.calibrating()) return answer.Instead("Kyty is learning this game's picture, about a minute of play", Lasts::Waits);
+	if (f.calibrating()) return answer.Instead(f.calibration_waits ? kWaitsForMemory : kLearnsPicture, Lasts::Waits);
 	return f.runs ? answer.AsStandIn() : answer.Instead("", Lasts::Starts);
 }
 } // namespace

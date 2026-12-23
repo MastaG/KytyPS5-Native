@@ -48,6 +48,8 @@ public:
 	bool ReplaceScene(const TitleProfile& title, const uint32_t* ud, uint32_t have, Gpu::Words& out);
 
 	[[nodiscard]] Gpu::LateBuffer::Phase CopyState() const { return buffer_.State(); }
+	// Whoever gives the guide buffer back does the same with this one, first: no frame has guides then, so nothing here refers to the copy.
+	[[nodiscard]] Gpu::LateBuffer& Copy() { return buffer_; }
 
 private:
 	struct HudTarget {
@@ -59,7 +61,7 @@ private:
 		Gpu::Texture from {};
 	};
 	[[nodiscard]] uint64_t CopyVa() const;            // where the copy begins
-	bool                   BufferFor(uint64_t bytes); // false: not there yet, or too small
+	void                   MakeCopy(uint64_t bytes); // soon, on a thread of its own; once
 
 	const Gpu::ControlPage&     page_;
 	const FrameGen::RoleImages& images_;

@@ -1,0 +1,434 @@
+#include "graphics/picture/framegen/stage.h"
+
+#if defined(__linux__)
+#include <algorithm>
+#include <thread>
+
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/memory/order.h"
+
+namespace Picture::FrameGen {
+namespace {
+using Phase = Gpu::LateBuffer::Phase;
+
+// Never 0 for a maker: that is "none".
+uint64_t Pack(const Grant& g) {
+	return static_cast<uint64_t>(g.number) << 32u | static_cast<uint64_t>(g.choice.variant & 0x1fffffffu) << 3u | (g.choice.dynamic ? 4u : 0u) |
+	       static_cast<uint64_t>(g.choice.maker);
+}
+Grant Unpack(uint64_t v) {
+	return {{static_cast<Maker>(v & 3u), (v & 4u) != 0, static_cast<uint32_t>(v >> 3u) & 0x1fffffffu}, static_cast<uint32_t>(v >> 32u)};
+}
+uint64_t PackSize(Size s) {
+	return static_cast<uint64_t>(s.w) << 32u | s.h;
+}
+Size UnpackSize(uint64_t v) {
+	return {static_cast<uint32_t>(v >> 32u), static_cast<uint32_t>(v)};
+}
+bool IsThere(Phase p) {
+	return p != Phase::None && p != Phase::Failed;
+}
+long MiB(uint64_t bytes) {
+	return static_cast<long>((bytes + kMiB - 1) / kMiB);
+}
+Why ReasonOf(Memory::Room room) {
+	return room == Memory::Room::Fits ? Why::None : room == Memory::Room::GpuFull ? Why::GpuWindow : Why::Memory;
+}
+Why ReasonOf(Memory::PauseRule::Wait wait) {
+	switch (wait) {
+		case Memory::PauseRule::Wait::None: break;
+		case Memory::PauseRule::Wait::Memory: return Why::Memory;
+		case Memory::PauseRule::Wait::GpuWindow: return Why::GpuWindow;
+		case Memory::PauseRule::Wait::Pressure: return Why::Pressure;
+		case Memory::PauseRule::Wait::Settling: return Why::Settling;
+	}
+	return Why::None;
+}
+} // namespace
+
+// ---- Any thread ----
+
+Machine Stage::Now() const {
+	std::lock_guard lock(mutex_);
+	return machine_;
+}
+std::string Stage::Trouble() const {
+	std::lock_guard lock(mutex_);
+	return trouble_;
+}
+bool Stage::Holds() const {
+	return MayRun(Now().state) || held_.load() || leaving_.load() || IsThere(images_.State());
+}
+long Stage::HeldMiB() const {
+	return (held_.load() ? generator_mib_.load() : 0) + (IsThere(images_.State()) ? guides_mib_.load() : 0);
+}
+
+void Stage::Revoke() {
+	grant_.store(0, std::memory_order_release);
+	guides_wanted_.store(measuring_.load());
+	trouble_looks_ = 0;
+}
+
+void Stage::StartAnew() {
+	asked_++;
+	machine_ = Step(machine_, Event::Chosen);
+	trouble_.clear();
+	Revoke();
+}
+bool Stage::TooSmallNow() const {
+	const Size shown = UnpackSize(shown_.load());
+	return shown.w > asked_for_.w || shown.h > asked_for_.h;
+}
+
+void Stage::Choose(const Choice& choice) {
+	const bool on = choice.maker != Maker::None;
+	{
+		std::lock_guard lock(mutex_);
+		if (choice == choice_ && (MayRun(machine_.state) || !on)) return;
+		choice_ = choice;
+		asked_++;
+		machine_ = Step(machine_, on ? Event::Chosen : Event::Off);
+		trouble_.clear();
+		Revoke();
+	}
+	hooks_.changed();
+	Wake();
+}
+
+// ---- PRESENT ----
+
+Grant Stage::Allowed(const Choice& chosen) {
+	// (chosen at the start, before anybody called Choose, or a MAKO FG variant that was changed)
+	bool other = false;
+	{
+		std::lock_guard lock(mutex_);
+		other = chosen != choice_;
+	}
+	if (other) Choose(chosen);
+	return Unpack(grant_.load(std::memory_order_acquire));
+}
+
+bool Stage::Hold(const Grant& grant) {
+	std::lock_guard lock(mutex_); // (a TakeBack is before this, or sees that it is held)
+	if (grant.choice.maker == Maker::None || grant_.load() != Pack(grant)) return false;
+	held_reads_.store(uses_guides_);
+	held_.store(true);
+	return true;
+}
+void Stage::LetGo() {
+	held_reads_.store(false);
+	if (held_.exchange(false)) Wake();
+}
+
+void Stage::Works() {
+	std::lock_guard lock(mutex_);
+	if (MayRun(machine_.state)) trouble_.clear();
+}
+void Stage::Broke(const char* why) {
+	std::lock_guard lock(mutex_);
+	if (!MayRun(machine_.state) || trouble_ == why) return; // (some say it at every frame)
+	trouble_       = why;
+	trouble_looks_ = 0;
+	worked_.store(false);
+}
+void Stage::FramesAre(Size size) {
+	shown_.store(PackSize(size));
+	{
+		std::lock_guard lock(mutex_);
+		if (machine_.state != State::Failed && !(MayRun(machine_.state) && TooSmallNow())) return;
+		StartAnew();
+	}
+	hooks_.changed();
+	Wake();
+}
+
+// ---- RECORD ----
+
+Gpu::LateBuffer::Use Stage::GuidesFor(Size output) {
+	const uint64_t packed = PackSize(output);
+	if (output_.load(std::memory_order_relaxed) != packed && output_.exchange(packed) == 0) Wake();
+	return guides_wanted_.load(std::memory_order_acquire) ? images_.Enter() : Gpu::LateBuffer::Use {};
+}
+
+// ---- The stage's thread ----
+
+void Stage::Wake() {
+	if (!hooks_.own_thread) return;
+	std::call_once(started_, [this] { std::thread([this] { Run(); }).detach(); });
+	{
+		std::lock_guard lock(wake_mutex_);
+		woken_ = true;
+	}
+	wake_added_.notify_one();
+}
+
+void Stage::Run() {
+	for (;;) {
+		Turn();
+		const State state  = Now().state;
+		const bool  soon   = leaving_.load() || (Asks(state) && held_.load()); // (what it waits for takes a few flips)
+		const bool  idle   = !MayRun(state) && !Asks(state) && !to_measure_ && !leaving_.load();
+		const auto  is_due = [this] { return woken_; };
+		std::unique_lock lock(wake_mutex_);
+		if (idle) {
+			wake_added_.wait(lock, is_due);
+		} else {
+			wake_added_.wait_for(lock, std::chrono::milliseconds(soon ? 20 : 250), is_due);
+		}
+		woken_ = false;
+	}
+}
+
+void Stage::Turn() {
+	const Facts facts = hooks_.facts();
+	const Seen  seen  = Look();
+	if (MayRun(seen.machine.state)) {
+		Watch(facts, seen);
+	} else if (Asks(seen.machine.state)) {
+		Ask(facts, seen);
+	}
+	Measure(facts);
+	if (!KeepsGuides(facts)) GiveGuidesBack();
+}
+
+Stage::Seen Stage::Look() const {
+	std::lock_guard lock(mutex_);
+	return {machine_, choice_, asked_, uses_guides_};
+}
+bool Stage::RuleIsDue() {
+	const double now = MonoSec();
+	if (looked_ >= 0 && now - looked_ < kLookSec) return false;
+	looked_ = now;
+	return true;
+}
+
+// `seen` is what the answer is about: after another choice it is about nothing. True: said.
+bool Stage::Tell(const Seen& seen, Event event, Why why, const Memory::SystemMemory* now, long need) {
+	Machine after;
+	bool    again = false; // refused as before, for another lack
+	{
+		std::lock_guard lock(mutex_);
+		if (asked_ != seen.asked) return false;
+		after = Step(machine_, event, why);
+		if (after == machine_) return true;
+		again    = event == Event::Refuse && after.state == machine_.state && OfMemory(machine_.why);
+		machine_ = after;
+		if (event == Event::Grant) trouble_.clear(); // (the last run's)
+		if (!MayRun(after.state)) Revoke();
+	}
+	if (!again || MonoSec() - refused_at_ >= kRefusedSec) {
+		if (event == Event::Refuse) refused_at_ = MonoSec();
+		const Memory::SystemMemory m = now != nullptr ? *now : Memory::SystemMemory {};
+		LogJson("{\"event\":\"framegen\",\"state\":\"%s\",\"paused\":%d,\"why\":\"%s\",\"need_mib\":%ld,\"available_mib\":%ld,\"swappable_mib\":%ld,"
+		        "\"stall\":%.1f,\"gtt_mib\":%ld,\"gpu_limit_mib\":%ld}",
+		        Name(after.state), MayRun(after.state) ? 0 : 1, Name(after.why), need, m.available, m.swappable, m.stall, m.gpu, m.gpu_limit);
+	}
+	hooks_.changed();
+	return true;
+}
+
+// It wants to run. No memory is taken before the last line.
+void Stage::Ask(const Facts& facts, const Seen& seen) {
+	const auto hold = [&](Why why) {
+		rule_.NotYet();
+		other_until_ = MonoSec();
+		(void)Tell(seen, Event::Hold, why, nullptr, 0);
+	};
+	const Size output = UnpackSize(output_.load());
+	const Plan plan   = hooks_.plan(seen.choice, output);
+	if (plan.guides && facts.unusable) return hold(Why::Unusable);
+	if (!Memory::MayTake(Memory::Stage::FrameGen, {.upscaler_ahead = facts.upscaler_ahead})) return hold(Why::Upscaler);
+	// (FSR 3 reads the motion that is being measured; and a buffer that is made for the calibration alone lacks what MAKO FG would miss)
+	const bool other_guides = plan.guides && IsThere(images_.State()) && !Suits(plan); // a buffer made for something else
+	if (facts.measuring && (seen.choice.maker == Maker::Fsr3 || other_guides)) {
+		if (measure_waits_.load()) return hold(Why::Memory);
+		if (measuring_.load()) return hold(Why::Measuring);
+		return; // (its own question comes first, in this look or with the game's first frame)
+	}
+	// What the last run held is not back yet. (A buffer that does not go is used again if it suits: a set of it was lost, or this game's flips do
+	// not come from the GPU, and nothing says when it is done.)
+	if (held_.load() || (leaving_.load() && MonoSec() - closed_at_ < kLeavingSec)) return;
+	if (other_guides) { // (this look closes it: KeepsGuides)
+		if (leaving_.load()) hold(Why::LastRun);
+		return;
+	}
+	if (plan.guides && output == Size {}) { // (no frame of the game could use them yet: what was told before is over)
+		if (seen.machine.why != Why::None) hold(Why::Frame);
+		return;
+	}
+
+	const bool first = seen.machine == Machine {State::Waiting};
+	if (guard_ && !first && !RuleIsDue()) return;
+	const Need need = NeedOf(plan);
+	const auto now  = hooks_.memory();
+	if (const Why why = WhyNot(seen, now, need.All()); why != Why::None) {
+		// (what it waited for is over but for the last seconds: no other reason for the player to read)
+		const bool nearly = (why == Why::Settling || why == Why::Pressure) && MonoSec() - other_until_ < kNearlySec;
+		if (nearly && !OfMemory(seen.machine.why)) return;
+		(void)Tell(seen, Event::Refuse, why, &now, need.All());
+		return;
+	}
+	Start(seen, plan, now, need);
+}
+
+Stage::Need Stage::NeedOf(const Plan& plan) const {
+	GeneratorAsk generator = plan.generator;
+	long         guides    = 0;
+	if (const Size shown = UnpackSize(shown_.load()); shown != Size {}) generator.output = shown;
+	if (plan.guides) {
+		const auto layout = LayOutGuides(*plan.guides);
+		generator.guides  = layout.plane;
+		guides            = MiB(layout.total);
+	}
+	return {.generator = GeneratorMiB(generator) + plan.more_mib, .guides = IsThere(images_.State()) ? 0 : guides, .output = generator.output};
+}
+
+Why Stage::WhyNot(const Seen& seen, const Memory::SystemMemory& now, long need) {
+	if (!guard_) return Why::None;
+	if (seen.machine == Machine {State::Waiting}) return ReasonOf(Memory::Judge(now, need, 0)); // the first question
+	return ReasonOf(rule_.StillWaits(now, need));
+}
+
+void Stage::Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory& now, const Need& need) {
+	generator_mib_.store(need.generator);
+	if (need.guides != 0) guides_mib_.store(need.guides);
+	{
+		std::lock_guard lock(mutex_);
+		asked_for_ = need.output;
+	}
+	if (!Tell(seen, Event::Grant, Why::None, &now, need.All())) return;
+	// From here on it Holds, and an upscaler that starts waits for it. One that asked just before has not seen that, and takes the same memory.
+	if (!Memory::MayTake(Memory::Stage::FrameGen, {.upscaler_ahead = hooks_.facts().upscaler_ahead})) {
+		(void)Tell(seen, Event::TakeBack, Why::Upscaler, nullptr, 0);
+		return;
+	}
+	if (plan.guides && images_.State() == Phase::Leaving) {
+		images_.Reopen();
+		for (auto* b: others_) b->Reopen();
+		leaving_.store(false);
+	}
+	if (plan.guides && !(hooks_.before_guides() && images_.Make(*plan.guides))) {
+		{
+			std::lock_guard lock(mutex_);
+			if (asked_ == seen.asked) trouble_ = "it could not start";
+		}
+		(void)Tell(seen, Event::Broke, Why::None, nullptr, 0);
+		return;
+	}
+	std::lock_guard lock(mutex_);
+	if (asked_ != seen.asked) return; // (another choice meanwhile: KeepsGuides looks at the buffer)
+	if (TooSmallNow()) return StartAnew(); // (they grew while it was asked)
+	worked_.store(false); // (the last generator is gone, but its last picture came after the Revoke)
+	uses_guides_ = plan.guides.has_value();
+	guides_wanted_.store(uses_guides_ || measuring_.load(), std::memory_order_release);
+	grant_.store(Pack({choice_, ++grants_}), std::memory_order_release);
+}
+
+void Stage::Watch(const Facts& facts, const Seen& seen) {
+	if (!Memory::MayTake(Memory::Stage::FrameGen, {.upscaler_ahead = facts.upscaler_ahead})) {
+		(void)Tell(seen, Event::TakeBack, Why::Upscaler, nullptr, 0);
+		return;
+	}
+	if (!RuleIsDue()) return;
+	if (guard_) {
+		const auto now = hooks_.memory();
+		if (rule_.MustPause(now)) {
+			(void)Tell(seen, Event::TakeBack, Why::Memory, &now, 0);
+			return;
+		}
+	}
+	Event event = Event::Worked;
+	{
+		std::lock_guard lock(mutex_);
+		if (worked_.exchange(false)) {
+			trouble_.clear();
+		} else if (!trouble_.empty() && ++trouble_looks_ >= kTroubleLooks) {
+			event = Event::Broke;
+		} else {
+			return;
+		}
+	}
+	(void)Tell(seen, event, Why::None, nullptr, 0);
+}
+
+// The guides of a calibration, which reads them itself: without them it never ends, and no upscaler starts before it has.
+void Stage::Measure(const Facts& facts) {
+	to_measure_ = facts.measuring;
+	if (!facts.measuring || IsThere(images_.State())) {
+		measure_waits_.store(false);
+	} else if (const Size output = UnpackSize(output_.load()); output != Size {} && MonoSec() >= measure_next_) {
+		MakeToMeasure(output);
+	}
+	const bool      has = facts.measuring && IsThere(images_.State());
+	std::lock_guard lock(mutex_);
+	measuring_.store(has);
+	guides_wanted_.store(has || (MayRun(machine_.state) && uses_guides_), std::memory_order_release);
+}
+
+// The same question as frame generation's, for the buffer alone, and asked until there is one.
+void Stage::MakeToMeasure(Size output) {
+	const Plan plan = hooks_.plan({}, output);
+	const long need = MiB(LayOutGuides(*plan.guides).total);
+	guides_mib_.store(need);
+	const auto now  = hooks_.memory();
+	const auto room = guard_ ? Memory::Judge(now, need, 0) : Memory::Room::Fits;
+	const bool fits = room == Memory::Room::Fits, made = fits && hooks_.before_guides() && images_.Make(*plan.guides);
+	measure_next_   = MonoSec() + (fits ? kAgainSec : kLookSec);
+	if (measure_waits_.exchange(!made) || made) return; // (said once)
+	LogJson("{\"event\":\"taa_calibration\",\"waits\":\"%s\",\"need_mib\":%ld,\"available_mib\":%ld,\"swappable_mib\":%ld}",
+	        fits ? "allocation" : Memory::Name(room), need, now.available, now.swappable);
+}
+
+// Whether the buffer that is there is the one this plan would make.
+bool Stage::Suits(const Plan& plan) const {
+	return plan.guides && LayOutGuides(*plan.guides) == images_.Layout();
+}
+// Another choice keeps a buffer that suits it too: its question then leaves that out, and the game's next frames have guides at once.
+bool Stage::KeepsGuides(const Facts& facts) const {
+	if (facts.measuring) return true;
+	const Seen seen = Look();
+	if (MayRun(seen.machine.state)) return seen.uses_guides;
+	return seen.machine == Machine {State::Waiting} && images_.Ready() && Suits(hooks_.plan(seen.choice, UnpackSize(output_.load())));
+}
+
+const char* Stage::WhatHoldsTheGuides() {
+	const uint64_t flips = flips_.load(std::memory_order_relaxed);
+	if (images_.Entered() || std::any_of(others_.begin(), others_.end(), [](const Gpu::LateBuffer* b) { return !b->Unused(); })) {
+		flips_from_ = flips;
+		return "commands are being written";
+	}
+	if (held_reads_.load()) return "the generator"; // (its import would keep the memory)
+	if (!images_.Unused()) return images_.sets.HasLost() ? "a lost end mark" : "a set in use";
+	if (flips - flips_from_ < kFlips) return "flips"; // (they say that the GPU has passed what no set stands for)
+	return nullptr;
+}
+
+void Stage::GiveGuidesBack() {
+	const auto there = [](const Gpu::LateBuffer* b) { return IsThere(b->State()); };
+	images_.Close(); // (one that failed may be tried again)
+	for (auto* b: others_) b->Close();
+	if (!IsThere(images_.State()) && std::none_of(others_.begin(), others_.end(), there)) {
+		leaving_.store(false);
+		return;
+	}
+	if (!leaving_.exchange(true)) {
+		flips_from_ = flips_.load(std::memory_order_relaxed);
+		closed_at_  = MonoSec();
+		told_stays_ = false;
+	}
+	if (const char* by = WhatHoldsTheGuides(); by != nullptr) {
+		if (told_stays_ || MonoSec() - closed_at_ < kLeavingSec) return;
+		told_stays_ = true;
+		LogJson("{\"event\":\"framegen_guides\",\"given_back\":0,\"held_by\":\"%s\",\"sets\":[%s]}", by, images_.sets.Describe().c_str());
+		return;
+	}
+	const long before = Memory::AvailableMiB();
+	images_.Free();
+	for (auto* b: others_) b->Free();
+	leaving_.store(std::any_of(others_.begin(), others_.end(), there)); // (one can still be in the making)
+	LogJson("{\"event\":\"framegen_guides\",\"given_back\":1,\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}",
+	        (MonoSec() - closed_at_) * 1e3, before, Memory::AvailableMiB());
+}
+
+} // namespace Picture::FrameGen
+#endif

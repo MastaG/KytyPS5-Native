@@ -1,4 +1,4 @@
-// Which generator makes the pictures between the game's, at which cadence, and what becomes of the one there is.
+// Which generator makes the pictures between the game's, and at which cadence.
 #pragma once
 #include <cstdint>
 
@@ -6,24 +6,19 @@ namespace Picture::FrameGen {
 
 enum class Maker : uint8_t { None, Fsr3, Mako };
 
+// What the player has chosen. Two that differ are two starts: another generator, with another need of memory.
 struct Choice {
-	Maker maker   = Maker::None;
-	bool  dynamic = false; // pictures only for the vblanks the game misses (DynamicCadence); else one between every two (DoubleCadence)
+	Maker    maker   = Maker::None;
+	bool     dynamic = false; // pictures only for the vblanks the game misses (DynamicCadence); else one between every two (DoubleCadence)
+	uint32_t variant = 0;     // MAKO FG: counts the player's changes of the variant row
 	friend bool operator==(const Choice&, const Choice&) = default;
 };
 
-// `runs`: switched on, and not paused for lack of memory. Without it there is no generator at all: they hold hundreds of MiB.
-constexpr Choice Choose(bool runs, Maker set, bool dynamic) {
-	if (!runs) return {};
-	return {set, dynamic};
-}
-
-// What happens to MAKO FG's generator before it gets a frame. `made_for` and `variant` count the player's changes of the variant row: another
-// variant is another generator, and the old one goes first (both at once would not fit).
-enum class Change : uint8_t { Keep, Make, Renew };
-constexpr Change ChangeFor(bool there_is_one, uint32_t made_for, uint32_t variant) {
-	if (!there_is_one) return Change::Make;
-	return made_for == variant ? Change::Keep : Change::Renew;
-}
+// Leave to run `choice`. Another number is another start: what was made under the last one goes first (both at once would not fit).
+struct Grant {
+	Choice   choice; // maker None: nothing may run
+	uint32_t number = 0;
+	friend bool operator==(const Grant&, const Grant&) = default;
+};
 
 } // namespace Picture::FrameGen

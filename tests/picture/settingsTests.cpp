@@ -312,10 +312,9 @@ PICTURE_TEST(AutomaticStartIsOnce) {
 	CHECK(a.FrameGenWhenSlow() && a.TakeUpscaler() == UpscalerKind::HlxDlss && !a.TakeUpscaler());
 	CHECK(a.TakeFrameGen() == FrameGenMode::Fsr3 && a.TakeFrameGen() == FrameGenMode::Off);
 	a.Wait(s, false);
-	const unsigned before = a.FrameGenChoices();
 	a.UpscalerChosen();
 	a.FrameGenChosen();
-	CHECK(!a.TakeUpscaler() && a.TakeFrameGen() == FrameGenMode::Off && a.FrameGenChoices() == before + 1);
+	CHECK(!a.TakeUpscaler() && a.TakeFrameGen() == FrameGenMode::Off);
 }
 
 PICTURE_TEST(AutomaticStartWhenSlow) {
