@@ -14,7 +14,7 @@
 
 namespace Picture::Adapters::Composite {
 
-using NativeUpscaler::Profiles::TitleProfile;
+using Facts::TitleProfile;
 
 // Which of a title's two last passes a full-screen draw is.
 enum class LastPass : int { None = -1, Sdr = 0, Hdr = 1 };
@@ -66,7 +66,7 @@ private:
 // as large as the draw's output, which turns the pass's own scaling into a plain copy; everything else stays the game's.
 uint64_t WriteDrawInputs(const Gpu::ControlPage& page, uint32_t slot, const DrawInputs& in, const TitleProfile& profile, const Gpu::Texture& picture, Size size);
 inline uint32_t LastPassUserData(const TitleProfile& profile) {
-	return profile.taa_composite_table ? profile.taa_composite_ud : 0u;
+	return profile.LastPassHasTable() ? profile.last_pass->table->user_data : 0u;
 }
 
 } // namespace Picture::Adapters::Composite

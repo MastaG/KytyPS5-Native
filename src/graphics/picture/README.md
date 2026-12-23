@@ -11,7 +11,7 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 | `ledger/` | which frame a flip shows, so whose guides it has, and two checks of it: beside the code before it, and by a number in the picture | 2 |
 | `upscale/`, `framegen/` | the two stages; neither knows the other | 3 |
 | `adapters/` | how a game asks for upscaling: PSSR, FSR 3, its own TAA; what frame generation takes from its frame: `guideCopy`, `hud/` | 4 |
-| `titles/` | reads those facts from files, checks the running executable, sets its render size | 5 |
+| `titles/` | reads those facts from their files (`profileReader`), checks the running executable, sets its render size | 5 |
 | `control/` | the player's settings, environment switches, status and reasons | 6 |
 
 A generator that needs Vulkan or a vendor's SDK is a folder of its own under `framegen/`, as Kyty's own FSR 3.1 is under `upscale/` (`fsr31`), and
@@ -31,7 +31,7 @@ Rules, checked by `picture_rules_tests` (what still breaks them is listed in `te
 
 1. An include points to its own or a lower layer.
 2. `getenv` only in `control/`.
-3. No title id in code (`control/imageOptionsCatalog.h` is generated from data and may hold them). What a title needs is data; what several titles need is a feature.
+3. No title id in code (`control/imageOptionsCatalog.h` is generated from data and may hold them). What a title needs is data (`beta/title-profiles/README.md` names every field); what several titles need is a feature.
 4. At most 800 lines a file, 120 a function.
 5. State lives in an object with an owner, not in globals. (Not checked: read for it.)
 6. A decision has a test that needs no GPU, no game and no helper program.

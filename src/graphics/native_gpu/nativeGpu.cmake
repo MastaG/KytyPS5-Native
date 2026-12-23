@@ -26,9 +26,10 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_shader_scan_tests)
 endif()
 
-# KYTY_RENDER_PRESET_SCALED's plan reader (upscaler/titleProfile.h StartupPresetReferenceHeight): header-only, CPU only.
+# The render size plan of a start (picture/titles/startPlan.h): for which output it was made. CPU only.
 add_executable(native_upscaler_render_preset_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/RenderPresetReferenceTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/titles/startPlan.cpp"
 )
 target_include_directories(native_upscaler_render_preset_tests PRIVATE ${inc_headers})
 target_link_libraries(native_upscaler_render_preset_tests nlohmann_json::nlohmann_json)
@@ -327,6 +328,15 @@ if(BUILD_TESTING)
 	add_test(NAME picture COMMAND $<TARGET_FILE:picture_tests>)
 	add_dependencies(kyty_tests picture_tests)
 endif()
+
+# By hand, with a scan of one's own copy of a game: tests/ScannedProfileTest.cpp says how.
+add_executable(scanned_profile_test EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/ScannedProfileTest.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/titles/profileReader.cpp"
+)
+target_include_directories(scanned_profile_test PRIVATE ${inc_headers})
+target_link_libraries(scanned_profile_test PRIVATE nlohmann_json::nlohmann_json)
 
 # The rules of the picture path's source (src/graphics/picture/README.md), checked on the files themselves.
 add_executable(picture_rules_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PictureRulesTests.cpp")

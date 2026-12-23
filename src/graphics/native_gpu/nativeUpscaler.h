@@ -1,7 +1,6 @@
 // Experimental native upscaler boundary for games with FidelityFX FSR 3.1 on the PS5 AGC backend, BC-250 only.
 // Where the boundary is in a given executable comes from its title profile (KYTY_UPSCALER_PROFILE, written by
-// tools/upscaler-scan when the game is added; built in: Ghost of Yotei PPSA26344 02.002.000, where it was first
-// verified). Nothing replaces the game's work before the runtime self-check has matched the live bindings.
+// tools/upscaler-scan when the game is added). Nothing replaces the game's work before the runtime self-check has matched the live bindings.
 //
 // At the game's own FSR3 dispatch boundary (the four named host jobs verified at AgcCbDispatch, the
 // same contract as experiments/fsr3-fg YOTEI_FSR3_HOST_INTERFACE_FINDINGS.md), the translator inserts:
@@ -216,7 +215,7 @@ bool FgHudlessShaderMatch(uint64_t shader); // the title's pass that draws the s
 // scene: before a draw into a display buffer.
 bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
 // replay: before the pass is drawn once with an empty HUD, and after it.
-bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
+bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint32_t* first_register); // of the eight it sets
 bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib);
 // display: whether it holds, and the copy after the pass (hdr ends with it too).
 bool FgHudlessDisplayWanted();

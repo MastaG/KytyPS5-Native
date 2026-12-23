@@ -25,8 +25,7 @@ enum class Cut : uint8_t { // how often a shader's passes are taken out
 // The shaders that a title's profile names, with what each is for. A shader named twice counts as what stands first.
 class PassRoles {
 public:
-	// `scene_pass`: a compute shader beside the profile (adapters/pssr/scenePass.h); 0: none.
-	PassRoles(const NativeUpscaler::Profiles::TitleProfile& profile, uint64_t scene_pass);
+	explicit PassRoles(const Facts::TitleProfile& profile);
 	struct Role {
 		uint64_t    hash = 0;
 		Cut         cut  = Cut::No;

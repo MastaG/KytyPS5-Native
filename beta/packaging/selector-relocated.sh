@@ -327,7 +327,7 @@ PY
                 set -- "${window_args[@]}" --screen-width "$window_width" --screen-height "$up_output"
             fi
             up_output=
-            # Render presets (wolverine-render-preset.py): each graphics mode renders at its own target / the preset's
+            # Render presets (ppsa03671-render-preset.py): each graphics mode renders at its own target / the preset's
             # ratio (Fidelity and the menus upscale to 3840x2160, Performance to 2560x1440, whatever the window size;
             # the output choice only scales the window), always below the target (Native AA one step below).
             # Dynamic keeps the game's own resolution range.
@@ -339,7 +339,7 @@ PY
             case "$up_preset" in
                 dlaa|ultra_quality|quality|balanced|performance|ultra_performance)
                     wolverine_drs="$(dirname -- "$up_profile")/PPSA03671-render-${up_preset}${wolverine_fg:+-fg}.json"
-                    if ! wolverine_sizes="$(python3 -I "$title_profiles/wolverine-render-preset.py" "$up_preset" "$wolverine_drs" $wolverine_fg)"; then
+                    if ! wolverine_sizes="$(python3 -I "$title_profiles/ppsa03671-render-preset.py" "$up_preset" "$wolverine_drs" $wolverine_fg)"; then
                         echo "[Kyty launcher] Marvel's Wolverine: the $up_preset render preset could not be prepared; the game keeps its own resolution." >&2
                         wolverine_drs=
                     else

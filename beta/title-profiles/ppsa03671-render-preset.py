@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Marvel's Wolverine (PPSA03671 01.001.005): a render preset's plan, as a game-patch JSON.
+"""PPSA03671 01.001.005: a render preset's plan, as a game-patch JSON.
 
-usage: wolverine-render-preset.py PRESET OUT_FILE [--framegen]
+usage: ppsa03671-render-preset.py PRESET OUT_FILE [--framegen]
        PRESET: dlaa | ultra_quality | quality | balanced | performance | ultra_performance
        --framegen: frame generation is on (Fidelity then renders at most FRAMEGEN_FIDELITY_MAX, see below)
 

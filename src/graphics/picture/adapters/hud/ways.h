@@ -25,7 +25,7 @@
 #include "graphics/picture/facts/titleProfile.h"
 
 namespace Picture::Adapters::Hud {
-using NativeUpscaler::Profiles::TitleProfile;
+using Facts::TitleProfile;
 
 struct Ways {
 	bool        scene = false, replay = false, display = false, upscaled = false, hdr = false;
@@ -40,15 +40,17 @@ struct Moment {
 
 // Whether there is such a picture at all.
 inline bool HasWay(const TitleProfile& title) {
-	return title.taa_hl_hash != 0;
+	return title.framegen.without_hud.has_value();
 }
 inline Ways WaysFor(const TitleProfile& title, const Moment& now) {
 	if (!HasWay(title)) return {};
-	const bool copies    = title.taa_hl_rgba8 && now.display_copies;
-	const bool hud_first = !title.taa_hl_hashes_hdr_ui.empty() && !title.taa_hl_hashes_hdr.empty();
+	using Way            = Facts::WithoutHud::Way;
+	const auto& facts    = *title.framegen.without_hud;
+	const bool copies    = facts.way == Way::Display && now.display_copies;
+	const bool hud_first = !facts.hdr_hud_passes.empty() && !facts.hdr_composites.empty();
 	return {
-	    .scene    = !title.taa_hl_replay && !title.taa_hl_rgba8,
-	    .replay   = title.taa_hl_replay,
+	    .scene    = facts.way == Way::Scene,
+	    .replay   = facts.way == Way::Replay,
 	    .display  = copies && !now.upscaler_draws,
 	    .upscaled = now.upscaler_draws && !now.hdr, // (in HDR that picture is not encoded for a display yet)
 	    .hdr      = copies && now.hdr && hud_first,

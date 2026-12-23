@@ -30,6 +30,7 @@ struct Switch {
 };
 const Switch kSwitches[] = {
     {"KYTY_UPSCALER_RR_COMPOSITE", "1", "yes", [](const Switches& s) { return s.title.written_size; }, false},
+    {"KYTY_RENDER_PRESET_SCALED", "1", "0", [](const Switches& s) { return s.title.start_plan_scaled; }, false},
     {"KYTY_RENDER_PRESET_PLAYER", "1", "0", [](const Switches& s) { return s.title.player_preset; }, false},
     {"KYTY_HLX_PRERECORD", "1", "0", [](const Switches& s) { return s.helper.prerecord; }, false},
     {"KYTY_HLX_EARLY_START", "1", "0", [](const Switches& s) { return s.helper.early_start; }, false},
@@ -119,6 +120,7 @@ PICTURE_TEST(SwitchesStart) {
 
 PICTURE_TEST(SwitchesOfTheTitleAndHelper) {
 	const auto t = Read({{"HOME", "/h"}, {"KYTY_UPSCALER_PROFILE", "/p.json"}, {"KYTY_UPSCALER_CALIBRATION", ""}, {"KYTY_UPSCALER_RUNTIME_RESULTS", "/r"}}).title;
+	CHECK(t.start_plan.empty() && Read({{"KYTY_RENDER_PRESET_PATCH", "/q.json"}}).title.start_plan == "/q.json");
 	CHECK(t.profile == "/p.json" && t.profile_folder == "/h/.config/KytyPS5-Native/upscaler-profiles");
 	CHECK(t.calibration == "" && t.runtime_results == "/r"); // an empty name is one: no file
 	CHECK(Read({{"KYTY_UPSCALER_PROFILE_DIR", ""}, {"KYTYPS5_UPSCALER_PROFILE_DIR", "/b"}}).title.profile_folder == "/b");

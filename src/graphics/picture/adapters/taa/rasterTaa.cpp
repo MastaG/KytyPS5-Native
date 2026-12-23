@@ -1,9 +1,23 @@
 #include "graphics/picture/adapters/taa/rasterTaa.h"
 
 #include <algorithm>
+#include <cstring>
 #include <utility>
 
 namespace Picture::Adapters::Taa {
+
+std::optional<Gpu::Texture> WrittenHistory(const uint32_t* ud, uint32_t have, const Facts::DrawHistory& known, uint64_t written, Size size) {
+	const uint32_t registers = 0xffu << known.first_register;
+	if (written == 0 || (have & registers) != registers) return std::nullopt;
+	Gpu::Texture view {};
+	std::memcpy(view.fields, ud + known.first_register, sizeof(view.fields));
+	if (!Gpu::Plain2D(view) || Gpu::FormatOf(view) != known.format || view.MetaCompress() || view.WriteCompress() || Gpu::SizeOf(view) != size) {
+		return std::nullopt;
+	}
+	view.fields[0] = static_cast<uint32_t>(written >> 8u);
+	view.fields[1] = (view.fields[1] & ~0xffu) | static_cast<uint32_t>((written >> 40u) & 0xffu);
+	return view;
+}
 
 void RasterTaa::Drawn(const uint32_t* ud, uint32_t have, uint64_t output) {
 	Draw draw {.have = have, .output = output};

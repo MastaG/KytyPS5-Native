@@ -1,6 +1,6 @@
 {
   "schema": "kyty-upscaler-profile",
-  "schema_version": 2,
+  "schema_version": 3,
   "scanner_version": "1.1.0",
   "scanned_at": "2026-11-28T10:15:54+00:00",
   "game_executed": false,
@@ -8,7 +8,7 @@
   "game": {
     "title_id": "PPSA01341",
     "version": "01.007.000",
-    "name": "Demon's Souls",
+    "name": "",
     "sha256": "d499226cdc4b074eb8ec72ac03ad469bb80f48e580164c08157e6fd0c608c2c5",
     "executable_bytes": "0x2b9a033",
     "location": {
@@ -107,7 +107,7 @@
     {
       "family": "psml",
       "abi": "psml_legacy_r2",
-      "abi_source": "Demon's Souls 1.007 historical dispatch capture (pssrInputContract.h) + Codex static check",
+      "abi_source": "01.007 historical dispatch capture (pssrInputContract.h) + Codex static check",
       "entry": {
         "kind": "import",
         "nid": "94iBp3KvIuI",
@@ -577,11 +577,6 @@
           0,
           64
         ],
-        "ui": [
-          0,
-          0,
-          32
-        ],
         "encoding": "srgb_a2b10g10r10"
       },
       "display_mirror_x": true,
@@ -595,7 +590,6 @@
         ]
       },
       "upscale_composite_note": "shader_hash 2d23dad5f93f9b1c: the final 4K draw on dev ef8939d62 at fixed:1080 (pass capture 2026-12-12 13:41); discovery had 7246df104788f9d0"
-    },
-    "sha256": "d499226cdc4b074eb8ec72ac03ad469bb80f48e580164c08157e6fd0c608c2c5"
+    }
   }
 }

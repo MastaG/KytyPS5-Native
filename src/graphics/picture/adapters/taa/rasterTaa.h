@@ -8,9 +8,14 @@
 #include <optional>
 
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/facts/titleProfile.h"
 #include "graphics/picture/gpu/image.h"
 
 namespace Picture::Adapters::Taa {
+
+// The copy of its result that a draw writes at `written`, for its next run: as the one it reads now, whose descriptor is in `ud`. Nothing: that one
+// is not as the profile says, or of another size.
+std::optional<Gpu::Texture> WrittenHistory(const uint32_t* ud, uint32_t have, const Facts::DrawHistory& known, uint64_t written, Size size);
 
 class RasterTaa {
 public:

@@ -22,17 +22,16 @@ struct Fixture {
 	uint64_t                               table_at = reinterpret_cast<uint64_t>(table);
 	int32_t                                entry    = 3;
 	float                                  scale[2] {0.5f, 1.0f};
-	NativeUpscaler::Profiles::TitleProfile title;
+	Facts::TitleProfile                    title;
 
 	Fixture() {
 		region[44] = 2560;
 		region[45] = 1440;
 		for (uint32_t i = 0; i < 16; i++) table[i] = {i, i};
-		title.drs             = true;
-		title.drs_render_size = reinterpret_cast<uint64_t>(&region[44]);
-		title.drs_table_ptr   = reinterpret_cast<uint64_t>(&table_at);
-		title.drs_index       = reinterpret_cast<uint64_t>(&entry);
-		title.drs_scale       = reinterpret_cast<uint64_t>(scale);
+		title.render_sizes = {.entry    = reinterpret_cast<uint64_t>(&entry),
+		                      .sizes_at = reinterpret_cast<uint64_t>(&table_at),
+		                      .now      = reinterpret_cast<uint64_t>(&region[44]),
+		                      .scale    = reinterpret_cast<uint64_t>(scale)};
 		g_lines.clear();
 		LogSetSink([](const char* line) { g_lines.emplace_back(line); });
 	}
@@ -62,7 +61,7 @@ PICTURE_TEST(DrsDiagnosticsDump) {
 	CHECK(g_lines[1].find("\"index\":3,\"entries\":[[0,0],[1,1],") != std::string::npos);
 	f.Frames(d, 1);
 	CHECK(Lines("drs_region") == 3 && Lines("drs_table") == 3);
-	f.title.drs = false; // not mapped: there is nothing to read
+	f.title.render_sizes.reset(); // not mapped: there is nothing to read
 	DrsDiagnostics other({.watch = {}, .dump = 2, .scale = {}, .render = {}});
 	f.Frames(other, 2);
 	CHECK(Lines("drs_region") == 3);

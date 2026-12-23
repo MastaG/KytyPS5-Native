@@ -272,8 +272,8 @@ class Launch(unittest.TestCase):
                                                                "runtime": {"adapter": "ffx_agc_fsr3upscaler_v1"}})
         k = main._upscaler_kind
         self.assertEqual((k("PPSA00001", "01.000.000"), k("PPSA00001", "01.001.000"), k("PPSA00002", "01.000.000"),
-                          k("PPSA00003", "01.000.000"), k("PPSA00004", "01.000.000"), k("PPSA26344", "x"),
-                          k("PPSA09999", "01.000.000")), ("TAA", "", "FSR3", "", "", "FSR3", ""))
+                          k("PPSA00003", "01.000.000"), k("PPSA00004", "01.000.000"),
+                          k("PPSA09999", "01.000.000")), ("TAA", "", "FSR3", "", "", ""))
         self.assertEqual(main._launch_settings("PPSA00002", "01.000.000")["upscaler_game_kind"], "FSR3")
         # The env file's profile in the config wins; one outside it is not read.
         os.makedirs(os.path.join(self.root, "upscaler-profiles"))
@@ -319,6 +319,18 @@ class Launch(unittest.TestCase):
         q["runtime"]["resolution_controller"] = {"kind": "level_table_override"}
         self.put("kyty/title-profiles/Q-01.json", q)
         self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], ["1800", "1440"])
+        # The same profile named by the env file, and none shipped: the wrapper reads its table there, too. Of a named one
+        # with a last pass and render patches it takes neither.
+        os.remove(os.path.join(self.root, "kyty/title-profiles/Q-01.json"))
+        saved = main.CONFIG_DIR
+        main.CONFIG_DIR = self.root
+        self.addCleanup(setattr, main, "CONFIG_DIR", saved)
+        self.put("env/Q-own.json", q)
+        self.put("env/PPSA00003", "KYTY_UPSCALER_PROFILE=%s\n" % os.path.join(main.ENV_DIR, "Q-own.json"))
+        self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], ["1800", "1440"])
+        self.put("env/Q-own.json", dict(gp, game=q["game"]))
+        self.assertEqual(main._launch_settings("PPSA00003", "01.000.000")["outputs_hlx"], [])
+        os.remove(os.path.join(main.ENV_DIR, "PPSA00003"))
         # A profile that names the engine's upsampling shaders: with a Kyty that sets the engine's upscale target, and only
         # while that backend's switches are on.
         del q["runtime"]["resolution_controller"]
@@ -342,9 +354,17 @@ class Launch(unittest.TestCase):
         s = main._launch_settings("PPSA00002", "01.000.000")
         self.assertEqual((s["preset_supported"], s["presets"], s["output_supported"], s["outputs_hlx"], s["outputs_game"]),
                          (False, [], True, [], []))
-        # Ghost of Yotei: its own scaling and every preset, HLX outputs without a profile file.
-        s = main._launch_settings("PPSA26344", "01.000.000")
+        # A profile that maps the game's table of render sizes: its own scaling, every preset and the HLX outputs. The
+        # shipped PPSA26344 file is one; without it, or for another version, the title is as any other without a profile.
+        here = os.path.dirname(os.path.abspath(__file__))
+        table = "PPSA26344-02.002.000-0c5377bb5fa7.json"
+        with open(os.path.join(here, "..", "..", "beta", "title-profiles", table), encoding="utf-8") as f:
+            self.put("kyty/title-profiles/" + table, f.read())
+        s = main._launch_settings("PPSA26344", "02.002.000")
         self.assertEqual((s["presets"][:2], len(s["presets"]), s["outputs_hlx"]), (["dynamic", "dlaa"], 7, ["1800", "1440"]))
+        self.assertEqual((s["upscaler_supported"], s["upscaler_game_kind"]), (True, "FSR3"))
+        s = main._launch_settings("PPSA26344", "02.003.000")
+        self.assertEqual((s["upscaler_supported"], s["upscaler_game_kind"], s["presets"], s["outputs_hlx"]), (False, "", [], []))
         ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())
         self.addCleanup(setattr, main, "_ids", ids)
         p = main.Plugin()
@@ -353,7 +373,7 @@ class Launch(unittest.TestCase):
         self.assertFalse(asyncio.run(p.set_image_option("PPSA00001", "KYTY_UPSCALE_OUTPUT", "2160"))["ok"])
         self.assertFalse(asyncio.run(p.set_image_option("PPSA00001", "KYTY_UPSCALE_OUTPUT", "720"))["ok"])
         self.assertEqual(main._launch_settings("PPSA00001", "01.002.001")["output"], "1440")
-        self.assertEqual(main._launch_settings("PPSA26344", "01.000.000")["preset"], "dynamic")
+        self.assertEqual(main._launch_settings("PPSA26344", "02.002.000")["preset"], "dynamic")
         self.assertTrue(asyncio.run(p.set_image_option("PPSA00001", "KYTY_UPSCALE_OUTPUT", "default"))["ok"])
         self.assertFalse(os.path.exists(os.path.join(main.MENU_DIR, "PPSA00001")))
 
@@ -747,10 +767,6 @@ class Launch(unittest.TestCase):
         self.assertEqual((s["hdr"], s["hdr_all"], s["hdr_per_game"]), ("on", False, True))
         self.put("hdr/PPSA00001", "maybe\n")
         self.assertEqual(main._launch_settings("PPSA00001", "")["hdr"], "global")
-
-    def test_ghost_built_in(self):
-        self.assertTrue(main._launch_settings("PPSA26344", "02.002.000")["upscaler_supported"])
-
 
     def test_pad_glyphs_row_only_with_a_recipe(self):
         emu = os.path.join(self.root, "kyty", "kyty_emulator")

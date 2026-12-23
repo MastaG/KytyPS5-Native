@@ -27,15 +27,17 @@ enum class Mode {
 const char* Name(Mode mode); // for log lines
 
 struct TitleSwitches {
-	std::string profile;         // KYTY_UPSCALER_PROFILE: this title's profile; else the built-in one, for its own title only
+	std::string profile;         // KYTY_UPSCALER_PROFILE: this title's profile; without it there is none, and no upscaler
 	std::string profile_folder;  // KYTY_UPSCALER_PROFILE_DIR, KYTYPS5_UPSCALER_PROFILE_DIR: where tools/upscaler-scan leaves them;
 	                             // else ~/.config/KytyPS5-Native/upscaler-profiles
 	// Files; without these they are beside the profile. An empty name: none.
 	std::optional<std::string> calibration;     // KYTY_UPSCALER_CALIBRATION: the measurement of the game's TAA
 	std::optional<std::string> runtime_results; // KYTY_UPSCALER_RUNTIME_RESULTS: what the input check found
-	bool        written_size    = false; // KYTY_UPSCALER_RR_COMPOSITE=1: the render mode table's size counts as a start preset (WrittenSize)
-	bool        player_preset   = false; // KYTY_RENDER_PRESET_PLAYER=1: the start preset is applied whichever upscaler is chosen
-	bool        slow_reads      = false; // KYTY_UPSCALER_PROCMEM: guest reads may fall back to /proc/self/mem (GuestBacking)
+	std::string start_plan;                // KYTY_RENDER_PRESET_PATCH: the render size plan of this start (titles/startPlan.h)
+	bool        start_plan_scaled = false; // KYTY_RENDER_PRESET_SCALED=1: that plan was made for the output of this start, not for 4K
+	bool        written_size      = false; // KYTY_UPSCALER_RR_COMPOSITE=1: the render mode table's size counts as a start preset (WrittenSize)
+	bool        player_preset     = false; // KYTY_RENDER_PRESET_PLAYER=1: the start preset is applied whichever upscaler is chosen
+	bool        slow_reads        = false; // KYTY_UPSCALER_PROCMEM: guest reads may fall back to /proc/self/mem (GuestBacking)
 };
 
 struct HelperSwitches {

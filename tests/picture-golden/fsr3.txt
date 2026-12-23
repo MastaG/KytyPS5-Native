@@ -1,5 +1,6 @@
 fsr3: the game's FSR 3 replaced
 title PPSA26344 02.002.000
+  KYTY_UPSCALER_PROFILE=@profiles/PPSA26344-02.002.000-0c5377bb5fa7.json
   KYTY_UPSCALER=fsr3
   KYTY_UPSCALE_PRESET=quality
 
