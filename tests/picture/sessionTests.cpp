@@ -595,6 +595,9 @@ PICTURE_TEST(RunHelperGivesWay) {
 	StopNow(f);
 	CHECK(Is(f.session, Phase::Failed, FailedAt::Frame) && f.session.Now().no_room && Notes::The().Count("unmap 6") == 1);
 	f.session.NewAttempt();
+	CHECK(gives_way("does not end", true) >= 0); // the next one as well
+	StopNow(f);
+	f.session.NewAttempt();
 	CHECK(gives_way("serve", false) == -1); // any other stop waits for the readers first
 	StopNow(f);
 }
