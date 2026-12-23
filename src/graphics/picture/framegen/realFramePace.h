@@ -48,7 +48,7 @@ public:
 
 	// The real frame goes to the display now. False: before its time, because the next flip came first.
 	bool Taken(double now, bool lead);
-	// ... and it is there, on time: the lead moves by a tenth of what is left.
+	// ... and it is there, on time: the lead moves by a tenth of what is left. A swapchain that was made anew or a stall says nothing about it.
 	void Shown(double now);
 	// ... so long after its time.
 	[[nodiscard]] double Late(double now) const { return now - due_; }
@@ -61,6 +61,12 @@ public:
 	void Alone(double now) {
 		done_ = now;
 		wait_ = std::max(free_ - now, 1e-6);
+	}
+
+	// The frames have another look from here on (HDR, a size): what was learned of the time they take is not theirs.
+	void Another() {
+		latency_ = lead_ = 0;
+		first_           = true;
 	}
 
 	// The display's shortest frame: the real one stays at least that long (and 0.1 ms) behind, or the generated one would be cut short. True when
@@ -84,6 +90,7 @@ private:
 	double due_      = 0; // the time the frame taken last was to be shown at
 	double lead_     = 0; // 0 to 2 ms
 	static constexpr double kBeside = 0.0001; // of the shortest wait beside the display's shortest frame
+	bool   first_    = false; // the next one shown tells the lead at once
 	double free_     = 0; // when the display can show another picture
 	double shortest_ = 0.0084;
 };

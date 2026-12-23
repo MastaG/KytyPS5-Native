@@ -65,7 +65,7 @@ struct Old {
 		return on_time;
 	}
 	void Shown(double done, bool lead, bool on_time) {
-		if (lead && on_time && pace_due != 0) mako_lead = std::clamp(mako_lead + 0.1 * (done - pace_due), 0.0, 0.002);
+		if (lead && on_time && pace_due != 0 && done - pace_due <= 0.01) mako_lead = std::clamp(mako_lead + 0.1 * (done - pace_due), 0.0, 0.002);
 	}
 	bool Shortest(double min_frame) {
 		const double w       = std::clamp(min_frame + 0.0001, 0.004, 0.025);
@@ -175,9 +175,13 @@ PICTURE_TEST(RealFramePaceLead) {
 	CHECK(one(0.001, 0) && Near(p.Lead(), 0.0001));
 	CHECK(one(0.001, 0.0005) && Near(p.Lead(), 0.0002)); // half a millisecond early counts as on time
 	CHECK(!one(0.001, 0.0008) && Near(p.Lead(), 0.0002)); // the next flip came first: nothing learned
-	for (int i = 0; i < 100; i++) one(0.02, 0);
+	const double before = p.Lead();
+	CHECK(one(0.02, 0) && p.Lead() == before); // a new swapchain, a stall
+	for (int i = 0; i < 100; i++) one(0.009, 0);
 	CHECK(p.Lead() == 0.002);
 	CHECK(one(0, 0.0024) && !one(0, 0.0026)); // the lead counts for being on time
+	p.Another(); // other frames: the first one tells it at once
+	CHECK(p.Lead() == 0 && one(0.0015, 0) && Near(p.Lead(), 0.0015) && one(0.0005, 0) && Near(p.Lead(), 0.0015 + 0.1 * (0.0005 - 0)));
 	for (int i = 0; i < 100; i++) one(-0.001, 0);
 	CHECK(p.Lead() == 0);
 	p.Flip(now + 0.03);

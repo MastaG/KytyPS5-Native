@@ -83,6 +83,7 @@ struct World {
 	// What the display gets, when somebody looks at it (`screen`).
 	struct Handed {
 		uint64_t serial    = 0;
+		bool     hdr = false;
 		bool     generated = false, ahead = false; // ahead: its image was drawn before its time
 		double   at = 0, ready = 0, shown = 0;     // handed over; done on the GPU too; on a screen that shows all it gets, in order
 	};
@@ -104,10 +105,19 @@ struct World {
 	double              latency = -1, swing = 0; // from a submission to its end (below 0: any), and so much more for every second one
 	double              drawing = 0.0006;        // seconds that the present thread needs for a picture whose image is not drawn yet
 	uint64_t            submissions = 0;
+	double              drawing_hdr = 0.0006;    // ... that is HDR
+	double              another     = 0.15;      // and that needs the swapchain made anew, which a change between the two does
+	bool                hdr         = false;     // the swapchain is
 	std::vector<Handed> handed;
 	std::map<uint64_t, double> content; // of each picture by its number: which of the game's frames it shows, in between for a generated one
+	std::map<uint64_t, uint32_t> kinds;     // the flags of each of the game's frames, by its number among them
+	bool                       fresh = false; // FSR 3 was told to start over
+	int                        mixed = 0; // pictures made between two of different kinds
 	double                     pair_from = 0, pair_to = 0; // the two that the generator has
-	void                       Made(double phase) { content[serial] = pair_from + phase * (pair_to - pair_from); } // (the pool's last one)
+	void                       Made(double phase) { // (the pool's last one)
+		content[serial] = pair_from + phase * (pair_to - pair_from);
+		mixed += kinds[static_cast<uint64_t>(pair_from)] != kinds[static_cast<uint64_t>(pair_to)] ? 1 : 0;
+	}
 	uint64_t            ahead   = 0; // the frame whose image is drawn already
 
 	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
@@ -120,10 +130,15 @@ FramePool&       Pool() { return reinterpret_cast<FramePool&>(g_pool); }
 // A picture goes to the display: that takes the present thread a moment, more when its image is still to be drawn, and it waits for an image while
 // two are still to be shown.
 void HandOver(const Frame& f) {
-	World::Handed h {.serial = f.serial, .generated = g.generated.contains(f.serial), .ahead = std::exchange(g.ahead, 0) == f.serial};
+	World::Handed h {.serial = f.serial, .hdr = f.IsHdr(), .generated = g.generated.contains(f.serial), .ahead = std::exchange(g.ahead, 0) == f.serial};
 	if (!g.screen.newest && g.handed.size() >= 2) g.now = std::max(g.now, g.handed[g.handed.size() - 2].shown);
 	const auto work = g.done.find(f.present_tick);
-	g.now += h.ahead ? 0.0001 : g.drawing;
+	if (f.IsHdr() != g.hdr) {
+		g.hdr = f.IsHdr();
+		g.now += g.another;
+		h.ahead = false; // (what was drawn ahead went with the old one)
+	}
+	g.now += h.ahead ? 0.0001 : f.IsHdr() ? g.drawing_hdr : g.drawing;
 	h.at    = g.now;
 	h.ready = std::max(g.now + (h.ahead ? 0 : 0.0004), h.generated && work != g.done.end() ? work->second : 0);
 	h.shown = g.handed.empty() ? g.screen.Shows(h.ready, 0) : g.screen.Shows(h.ready, g.handed.back().shown);
@@ -262,6 +277,7 @@ bool Generator::Begin(vk::CommandBuffer, const Target& real) {
 	return !g.Chance(g.refuse);
 }
 bool Generator::Record(vk::CommandBuffer, const Target&, const Target&) {
+	if (std::exchange(g.fresh, false)) return false; // (the first of a history only fills it)
 	g.Made(0.5);
 	return true;
 }
@@ -283,7 +299,7 @@ bool Generator::Generate(vk::CommandBuffer, const Target&, const Target&, float 
 	return true;
 }
 void Generator::Retire(const std::function<bool(uint64_t)>&) {}
-void Generator::Reset() {}
+void Generator::Reset() { g.fresh = true; }
 bool Generator::DumpRecord(vk::CommandBuffer, const Target&, const Target&) { return false; }
 void Generator::DumpWrite() {}
 } // namespace Picture::FrameGen::Fsr3
@@ -292,18 +308,20 @@ struct Fake final: Generator {
 	Counted counted;
 	bool    reset = true;
 	[[nodiscard]] bool Failed() const override { return g.ended; }
-	void               Reset() override { reset = true; }
+	bool               again = false;
+	void               Reset() override { reset = again = true; }
 	bool               RecordInput(vk::CommandBuffer, const FrameRef& real, SubmitInfo*) override {
 		g.pair_to   = static_cast<double>(real.guides);
 		g.pair_from = g.pair_to - 1;
 		return true;
 	}
-	bool               Schedule() override { return !g.ended && !g.Chance(g.refuse); }
+	bool               Schedule() override { return !std::exchange(again, false) && !g.ended && !g.Chance(g.refuse); }
 	void               RecordOutput(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override { g.Made(0.5); }
 	void               Submitted(uint64_t) override {}
 	[[nodiscard]] bool CanDynamic() const override { return true; }
 	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override { return GuidesOf(out, boundary); }
 	bool               RecordInputDynamic(vk::CommandBuffer, const FrameRef& real, const GuideFrame* guides) override {
+		again       = false; // (that is for fixed 2x: here it gets both frames of a pair at once)
 		g.pair_from = std::exchange(g.pair_to, static_cast<double>(real.guides));
 		if (guides != nullptr) {
 			Read(guides->set);
@@ -332,7 +350,7 @@ struct Side {
 	                             .draw_ahead =
 	                                 [](Frame& real) {
 		                                 CHECK(real.busy);
-		                                 g.ahead = real.serial;
+		                                 if (real.IsHdr() == g.hdr) g.ahead = real.serial; // (as DrawRealAhead)
 	                                 },
 	                             .pace = pace,
 	                             .room =
@@ -342,14 +360,18 @@ struct Side {
 	                                 }}};
 	uint64_t          boundary = 0;
 	vk::Extent2D      size {1280, 720};
+	uint32_t          flags = 0; // of the game's frames: 4 is HDR (PQ)
 
 	Frame& NewFrame() { // the game's
 		Frame& f = *Pool().Acquire(size, vk::Format::eA2B10G10R10UnormPack32);
 		f.Configure(g_graphics, size, vk::Format::eA2B10G10R10UnormPack32);
 		f.blank       = false;
+		f.source_flags = flags;
 		f.fg_boundary = ++boundary;
 		g.generated.erase(f.serial);
 		g.content[f.serial] = static_cast<double>(boundary);
+		g.kinds[boundary]   = flags;
+		if (boundary == 1) g.kinds[0] = flags;
 		return f;
 	}
 	void Flip(Frame& f) {

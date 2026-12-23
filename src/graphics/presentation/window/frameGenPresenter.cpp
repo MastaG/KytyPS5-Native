@@ -22,6 +22,7 @@ bool FrameGenPresenter::Flip(std::span<const Presenter::Layer> layers) {
 	if (real != nullptr && !real->blank && FrameGen::LookOf(*real) != m_look) {
 		m_look = FrameGen::LookOf(*real);
 		NativeUpscaler::FgFramesAre(m_look.size);
+		m_fixed.Another(); // (the dynamic cadence looks at every pair itself)
 	}
 	const FrameGen::Grant grant = TakeGrant();
 	if (FrameGen::Enabled() && (++m_flips <= 3 || m_flips % 600 == 0)) {

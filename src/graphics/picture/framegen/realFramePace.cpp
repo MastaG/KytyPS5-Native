@@ -1,6 +1,7 @@
 #include "graphics/picture/framegen/realFramePace.h"
 
 #include <algorithm>
+#include <utility>
 
 namespace Picture::FrameGen {
 
@@ -35,7 +36,8 @@ bool RealFramePace::Taken(double now, bool lead) {
 }
 
 void RealFramePace::Shown(double now) {
-	lead_ = std::clamp(lead_ + 0.1 * (now - due_), 0.0, 0.002);
+	if (now - due_ > 0.01) return;
+	lead_ = std::clamp(lead_ + (std::exchange(first_, false) ? 1.0 : 0.1) * (now - due_), 0.0, 0.002);
 }
 
 bool RealFramePace::SetShortestFrame(double seconds) {

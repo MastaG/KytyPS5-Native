@@ -198,6 +198,77 @@ void Drifts() {
 		}
 	}
 }
+
+// ---- HDR beside SDR: the same rows, though drawing an HDR frame takes the present thread a millisecond more ----
+void HdrIsAsEven() {
+	for (const Row& row: kRows) {
+		for (const Way& way: kWays) {
+			for (const bool vrr: {true, false}) {
+				const auto play = [&](uint32_t flags) {
+					Begin(row.what, static_cast<int>(row.fps), way.choice);
+					g.latency        = 0.0055;
+					g.screen.newest  = true;
+					g.drawing_hdr    = 0.0016;
+					g.hdr            = flags != 0;
+					Side side;
+					side.flags = flags;
+					std::mt19937 random(5);
+					Game game {.interval = [&](int) { return (1 + row.varies * (static_cast<double>(random() % 2001) / 1000 - 1)) / row.fps; }, .frames = 500, .rate = row.rate};
+					if (vrr) {
+						PlayVrr(side, game, row.vblank_hz, row.display_hz);
+					} else {
+						PlayFixed(side, game, {.vblank_hz = row.vblank_hz, .display_hz = row.display_hz});
+					}
+					side.Clear();
+					return Look(game.began);
+				};
+				const Seen sdr = play(0), hdr = play(4);
+				CHECK(std::abs(hdr.low - sdr.low) < 0.0011 && std::abs(hdr.high - sdr.high) < 0.0016 && std::abs(hdr.frames - sdr.frames) < 0.5 && std::abs(hdr.off - sdr.off) < 0.0005);
+			}
+		}
+	}
+}
+
+// ---- The game goes from SDR to HDR and back while it is played: the swapchain is made anew, 0.15 s. No frame of either kind goes into a picture with
+// one of the other, every frame is shown or given back, and the pacing is what it was within a few frames ----
+void HdrChangesInPlay() {
+	for (const Way& way: kWays) {
+		for (const bool vrr: {true, false}) {
+			for (const bool ahead: {true, false}) {
+				Begin("HdrChangesInPlay", 0, way.choice);
+				g.latency       = 0.0055;
+				g.screen.newest = true;
+				g.drawing_hdr   = 0.0016;
+				Side side({.draw_ahead = ahead});
+				Game game {.interval = [&](int i) {
+					           side.flags = i / 200 % 2 == 1 ? 4 : 0;
+					           return 0.025;
+				           },
+				           .frames = 800, .rate = 1};
+				if (vrr) {
+					PlayVrr(side, game, 60, 120);
+				} else {
+					PlayFixed(side, game, {.vblank_hz = 60, .display_hz = 120});
+				}
+				side.Clear();
+				CHECK(g.free.size() == g.frames.size() && g.mixed == 0);
+				// Of the pictures from half a second after each change on, how long each stood.
+				const double nominal = way.choice.maker == Maker::None ? 1.0 / 30 : 1.0 / 60;
+				double       since = 0, before = 0, last = 0;
+				bool         kind = false;
+				int          odd = 0;
+				for (const auto& h: g.handed) {
+					const double t = g.screen.Shows(h.ready, before);
+					if (h.hdr != kind) since = t;
+					kind = h.hdr;
+					if (since > 0 && t > since + 0.5 && std::abs(t - last - nominal) > 0.0015) odd++;
+					last = before = t;
+				}
+				CHECK(since > 0 && odd <= 3); // (a refresh that the pacing gives back after the disturbance, once)
+			}
+		}
+	}
+}
 } // namespace
 
 int main() {
@@ -205,5 +276,7 @@ int main() {
 	std::freopen("/dev/null", "w", stderr);
 	Parity();
 	Drifts();
+	HdrIsAsEven();
+	HdrChangesInPlay();
 	std::printf("PresenterPaceTests: ok\n");
 }

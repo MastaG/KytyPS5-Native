@@ -63,9 +63,19 @@ bool FixedFrameGen::Room() {
 	const bool   room     = !m_common.host.pace.On() || m_room.Flip(m_pace.Interval(), shortest, m_follows);
 	if (room == before) return room;
 	m_common.host.room(room);
-	if (auto* fsr3 = m_common.generators.Fsr3(); fsr3 != nullptr) fsr3->Reset(); // (what it has is of a frame long ago when it goes on)
-	if (auto* mako = m_common.generators.Mako(); mako != nullptr) mako->Reset();
+	ResetGenerators(); // (what they have is of a frame long ago when they go on)
 	return room;
+}
+
+void FixedFrameGen::Another() {
+	m_pace.Another();
+	m_slots.Break();
+	ResetGenerators();
+}
+
+void FixedFrameGen::ResetGenerators() {
+	if (auto* fsr3 = m_common.generators.Fsr3(); fsr3 != nullptr) fsr3->Reset();
+	if (auto* mako = m_common.generators.Mako(); mako != nullptr) mako->Reset();
 }
 
 void FixedFrameGen::Rest() {

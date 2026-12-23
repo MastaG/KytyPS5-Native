@@ -31,6 +31,8 @@ public:
 	double PendingIn(double min_frame);
 
 	[[nodiscard]] bool HoldsReal() const { return m_cadence.HoldsReal() || !m_slots.Empty(); }
+	// The game's frames have another look (their encoding, HDR or not, or their size): no picture is made between two of different ones.
+	void Another();
 	// Frame generation at 2x is not what runs, from here on.
 	void Rest();
 	// The waiting real frame is not shown any more. It goes back to the pool, unless it is `kept`, which the caller has.
@@ -45,6 +47,7 @@ private:
 	[[nodiscard]] bool GameWaits() const { return !m_follows && !m_common.host.pace.On(); }
 	void ShowGenerated(Frame& generated, Frame& real);
 	[[nodiscard]] bool Room();
+	void               ResetGenerators();
 	void ShowReal();
 	void CountPace(bool on_time, double late);
 
