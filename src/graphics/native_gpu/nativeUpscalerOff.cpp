@@ -106,6 +106,8 @@ int PresetLevel(Preset) { return -1; }
 std::pair<uint32_t, uint32_t> LevelSize(int) { return {0, 0}; }
 std::pair<uint32_t, uint32_t> OutputSize() { return {0, 0}; }
 std::pair<uint32_t, uint32_t> TargetSize() { return {0, 0}; }
+int PassLines() { return 0; }
+int MadeLines() { return 0; }
 bool OutputUnused() { return false; }
 bool RenderTableMapped() { return false; }
 RenderResolutionInfo RenderResolutionState() { return {}; }
@@ -120,6 +122,8 @@ bool DespeckleApplies(UpscalerKind) { return false; }
 void SetFrameGen(FrameGenMode) {}
 std::string FrameGenStatus() { return {}; }
 int FrameGenCostMiB(FrameGenMode) { return -1; }
+Control::MemBudget MenuBudget() { return {}; }
+uint32_t MenuBudgetChanges() { return 0; }
 std::string Status() { return "Not available in this build."; }
 void FallbackTick() {}
 void ClearRefusal() {}

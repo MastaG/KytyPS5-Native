@@ -32,6 +32,7 @@
 #include "graphics/picture/adapters/writerChoice.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/imageOptions.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/framegen/generators.h"
@@ -44,6 +45,7 @@
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/gameRun.h"
 #include "graphics/picture/run/written.h"
+#include "graphics/picture/run/menuRoom.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/upscalers.h"
@@ -66,9 +68,11 @@ std::mutex            g_memory_mutex; // for both
 std::atomic<long>     g_own_takes {0}; // MiB, of the game's own upscaler, while its memory is there
 std::atomic<bool>     g_own_there {true};
 std::atomic<int>      g_sharpen {-1};
+std::atomic<bool>     g_filter_sharpens {false}; // the filter after the picture, and not the upscaler
 std::atomic<const char*> g_title {"PPSA38500"};
 std::atomic<bool>     g_pssr {false}; // the loader has opened the game's PSSR
 thread_local int      t_looks = 0;    // how often this thread has read what memory there is
+std::atomic<int>      g_looks {0};    // how often anybody has read what memory there is
 } // namespace
 
 // ---- What a run is linked with and this test plays ----
@@ -76,7 +80,7 @@ namespace Picture::Memory {
 SystemMemory ReadSystemMemory(bool) {
 	std::function<void()> meanwhile;
 	SystemMemory          now;
-	t_looks++;
+	t_looks++, g_looks++;
 	{
 		std::lock_guard lock(g_memory_mutex);
 		meanwhile = std::exchange(g_meanwhile, nullptr);
@@ -103,7 +107,7 @@ constexpr Run::Emulator kEmulator {
     .want_upsampling     = [](bool) {},
     .writes_own_target   = [] { return false; },
     .sharpen_step        = [] { return g_sharpen.load(); },
-    .set_sharpen_step    = [](int step, bool) { g_sharpen = step; },
+    .set_sharpen_step    = [](int step, bool upscaler) { g_sharpen = step, g_filter_sharpens = !upscaler; },
     .mako_variant        = [] { return 0u; },
     .wake_held           = [] {},
     .graphics_waits_for  = [](int) { return false; },
@@ -582,9 +586,9 @@ PICTURE_TEST(RunTellsThatNoFrameComes) {
 	later = 100; // (the game stands still, under Kyty's menu)
 	CHECK(RowOfUpscaler(run).empty() && run.notices.Line().find("ms a frame") != std::string::npos);
 	flips(run, 100, false);
-	CHECK(RowOfUpscaler(run) == scene && run.notices.Line().find("ms a frame") == std::string::npos);
+	CHECK(RowOfUpscaler(run) == scene && run.notices.Line().find("ms a frame") == std::string::npos && !g_filter_sharpens); // (the next scene's picture is Kyty's)
 	flips(run, 1000, true); // its TAA runs, and is none that can be taken
-	CHECK(RowOfUpscaler(run) == unusable);
+	CHECK(RowOfUpscaler(run) == unusable && g_filter_sharpens);
 	run.upscaler.AskStop();
 	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
 	flips(run, 1, false);
@@ -594,6 +598,13 @@ PICTURE_TEST(RunTellsThatNoFrameComes) {
 	CHECK(RowOfUpscaler(run).empty()); // the time before its start does not count
 	run.upscaler.AskStop();
 	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
+	flips(run, 60, false); // none runs, and no frame comes to start one
+	later = 200;
+	flips(run, 1, false);
+	CHECK(RowOfUpscaler(run) == scene);
+	run.changes.Apply({.upscaler = UpscalerKind::Game});
+	flips(run, 100, false);
+	CHECK(RowOfUpscaler(run).empty() && run.frames.Idle().seconds == 0);
 	MonoSetSource(nullptr);
 }
 
@@ -811,6 +822,72 @@ PICTURE_TEST(RunTellsOfAnUnknownHud) {
 	}
 }
 
+// PPSA01341 at its default: the TAA writes 1440 lines, which the game's last pass stretches, and the upscaler takes that TAA's place. What is asked for is what the
+// images for 1440 lines take (G236: 444 were asked for and 237 came back), at the choice and at the start; so is what the menu counts.
+PICTURE_TEST(RunCountsWhatItLaysOut) {
+	const Env  k1440   = {{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"},
+	                      {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALE_OUTPUT", "1440"}, {"KYTY_UPSCALER_FIT", "1"}};
+	auto&      run     = NewRun(k1440, "PPSA01341");
+	auto&      session = run.upscaler.Session();
+	const long takes   = run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1440, 1440), at_4k = run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1440, 2160);
+	CHECK(takes == 334 && at_4k == 444);
+	const auto asked = [&](UpscalerKind up) { return run.choices.LinesWith({.upscaler = up, .output_h = 1800}); };
+	CHECK(asked(UpscalerKind::Fsr3) == 2160 && run.choices.PassLines() == 0); // (no frame has come)
+	Proves(run);
+	run.choices.OutputIs(TaaFrame().n.output); // (what a frame of the TAA says)
+	CHECK(asked(UpscalerKind::Fsr3) == 1440 && asked(UpscalerKind::Game) == 1440 && run.choices.PassLines() == 1440);
+	MemoryIs({.available = takes + 64});
+	Starts(run);
+	CHECK(run.choices.Now().upscaler == UpscalerKind::Fsr3 && !run.changes.Refused());
+	CHECK(Soon([&] { return session.Now().phase != Upscale::Phase::Starting; }) && session.Running() && !session.Now().no_room);
+	CHECK(run.upscaler.Images().region[Adapters::kOutput].h == 1440 && run.upscaler.Images().region[Adapters::kColor].h == 1440);
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }));
+
+	MemoryIs({.available = takes + 63}); // and not a MiB less
+	Starts(run);
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && session.Now().no_room);
+
+	// Where it works at the last pass (PPSA38500 at a preset) its picture is 4K, or what the player asks for; the TAA's own output is the render size there.
+	auto& last = NewRun({});
+	last.choices.OutputIs({2560, 1440});
+	auto at_1440     = static_cast<Control::Settings>(last.choices.Now());
+	at_1440.upscaler = UpscalerKind::Fsr3;
+	CHECK(last.choices.LinesWith(at_1440) == 2160 && last.choices.PassLines() == 0);
+	at_1440.output_h = 1440;
+	CHECK(last.choices.LinesWith(at_1440) == 1440);
+	at_1440.level = Titles::LevelOfSize({2944, 1656}); // (an upscaler makes no picture smaller)
+	CHECK(last.choices.LinesWith(at_1440) == 2160);
+}
+
+// The same title: "Upscale to" 1440 is what the TAA's place gives anyway, so nothing is said against it; 1800 would come to nothing, which is said once a frame has
+// shown the TAA's height. What the upscaler makes is known from its first picture until it is gone.
+PICTURE_TEST(RunSaysWhatItMakes) {
+	const auto with = [](const char* output) -> Run::GameRun& {
+		return NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"},
+		               {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALER", "fsr3"}, {"KYTY_UPSCALE_OUTPUT", output}}, "PPSA01341");
+	};
+	const auto told = [](Run::GameRun& run) { return run.notices.Line().find("Upscale to has no effect") != std::string::npos; };
+	auto&      other = with("1800");
+	CHECK(!told(other));
+	other.choices.OutputIs(TaaFrame().n.output);
+	CHECK(told(other));
+	auto& run = with("1440");
+	CHECK(!told(run));
+	run.choices.OutputIs(TaaFrame().n.output);
+	CHECK(!told(run));
+
+	Proves(run);
+	Starts(run);
+	CHECK(Soon([&] { return run.upscaler.Session().Running(); }) && run.upscaler.MadeLines() == 0);
+	auto frame = TaaFrame();
+	Adapters::SetExtents(frame);
+	run.upscaler.Served(frame, run.upscaler.NumbersOf(frame).output, 2.0f);
+	CHECK(run.upscaler.MadeLines() == 1440);
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }) && run.upscaler.MadeLines() == 0);
+}
+
 // PPSA26344's margins (ip-s0-rmbk2-025733): with the upscaler 87 MiB are available, without it and with the game's own memory still lent 247, which is less than the
 // table counts for a start. It ran in that memory, so it starts there again: the player has chosen another size, or the game has.
 PICTURE_TEST(RunStartsAgainWhereItRan) {
@@ -876,6 +953,93 @@ PICTURE_TEST(RunLooksForRoomAside) {
 	g_pssr = false;
 }
 
+// The menu greys what a start would refuse, and nothing else: whatever memory there is, with nothing running and beside an upscaler and frame generation. It reads
+// no file for that; a thread does, as long as the menu asks.
+PICTURE_TEST(RunMenuJudgesAsTheStart) {
+	const Env k1440 = {{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"},
+	                   {"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALER_FIT", "1"}};
+	auto&     run   = NewRun(k1440, "PPSA01341");
+	static auto& room = *new Run::MenuRoom(run.title, run.choices, run.guides, run.upscaler, {.every = 0.02, .asked = 0.3, .old = 1}); // (never freed, as the run: its thread)
+	CHECK(room.Now().budget_mib < 0); // (nobody has read it yet)
+	CHECK(Soon([&] { return room.Now().budget_mib == static_cast<int>(kPlenty.available - Memory::kKeepMiB); }));
+	run.choices.OutputIs(TaaFrame().n.output);
+	run.upscaler.GameMemory().SetRanges({{0x7000000000ull, 0x7000000000ull + (253ull << 20u)}});
+
+	Control::TitleCaps caps;
+	caps.profile = caps.fg_guides = true;
+	const auto options = [&](const Control::ImageSettings& want) { // as the menu asks for them, by the figures that are there once it has looked again
+		caps.pass_output_h = run.choices.PassLines();
+		for (int m = 0; m < static_cast<int>(FrameGenMode::Count); m++) {
+			caps.framegen_mib[static_cast<size_t>(m)] = static_cast<int>(run.guides.Stage().CostMiB(run.guides.ChoiceOf(static_cast<FrameGenMode>(m))));
+		}
+		const auto before = std::chrono::steady_clock::now();
+		while (std::chrono::steady_clock::now() - before < std::chrono::milliseconds(100)) {
+			(void)room.Now();
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
+		}
+		return Control::Resolve(caps, want, {}, room.Now());
+	};
+	const auto same = [&](long available, const Control::ImageSettings& want, const char* where) {
+		MemoryIs({.available = available});
+		const auto plan = options(want);
+		int        off  = 0;
+		for (int u = 1; u < static_cast<int>(UpscalerKind::Count); u++) {
+			const auto up   = static_cast<UpscalerKind>(u);
+			const long back = run.upscaler.GameMemory().MiB() + run.guides.Stage().HeldMiB() + run.upscaler.HoldsMiB();
+			const bool fits = run.upscaler.RoomFor(up, 1440, run.choices.LinesWith({.upscaler = up}), back, where) == Memory::Room::Fits;
+			const auto& o   = plan.Row(Control::RowKey::Upscaler).options[static_cast<size_t>(u)];
+			CHECK(o.ok == (fits || (Upscale::IsUp(run.upscaler.Session().Now()) && up == run.choices.Now().upscaler)));
+			CHECK(o.ok || o.reason.starts_with("memory:+"));
+			off += o.ok ? 0 : 1;
+		}
+		return off;
+	};
+	Control::ImageSettings want;
+	want.render_h = 1440;
+	// 224 MiB of the game's own upscaler go to one of Kyty's. FSR 3.1 asks for 334, HLX FSR 4 (Lite, and Full as Lite) for 477, HLX DLSS for 545.
+	CHECK(same(6000, want, "menu") == 0);
+	const long own = run.upscaler.GameMemory().MiB();
+	CHECK(own > 0 && same(545 - own + 64, want, "menu") == 0 && same(545 - own + 63, want, "menu") == 1);
+	CHECK(same(477 - own + 63, want, "menu") == 3 && same(334 - own + 63, want, "menu") == 4);
+
+	// Beside one that runs, whose memory comes back for the next: that one stays.
+	MemoryIs(kPlenty);
+	Proves(run);
+	Starts(run);
+	CHECK(Soon([&] { return run.upscaler.Session().Running(); }) && run.upscaler.GameMemory().Away());
+	want.upscaler = UpscalerKind::Fsr3;
+	const long holds = run.upscaler.HoldsMiB();
+	CHECK(holds == 334 && same(64 + 545 - holds, want, "menu") == 0 && same(64 + 477 - holds, want, "menu") == 1 && same(64 + 476 - holds, want, "menu") == 3);
+	// Frame generation has to find room beside it, and what it has itself counts for its other mode. With the game's own upscaler that takes its memory back.
+	const auto dynamic = [&](long available, UpscalerKind up) {
+		MemoryIs({.available = available});
+		auto with     = want;
+		with.upscaler = up;
+		return options(with).Row(Control::RowKey::FrameGen).options[static_cast<size_t>(FrameGenMode::Fsr3Dynamic)].ok;
+	};
+	(void)run.guides.Stage().GuidesFor({2560, 1440}); // (a frame says how large they are)
+	const long need = run.guides.Stage().CostMiB(run.guides.ChoiceOf(FrameGenMode::Fsr3Dynamic));
+	CHECK(need > 0 && dynamic(64 + need, UpscalerKind::Fsr3) && !dynamic(63 + need, UpscalerKind::Fsr3));
+	const long lent = run.upscaler.GameMemory().WholeMiB();
+	CHECK(lent == 224 && dynamic(64 + need + lent - holds, UpscalerKind::Game) && !dynamic(63 + need + lent - holds, UpscalerKind::Game));
+
+	// Nobody asks: nobody reads. (g_looks counts every reader's: the watch over the running upscaler is one, so that goes first.)
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }));
+	std::this_thread::sleep_for(std::chrono::milliseconds(600));
+	const int looks = g_looks;
+	std::this_thread::sleep_for(std::chrono::milliseconds(300));
+	CHECK(g_looks == looks);
+	const uint32_t changes = room.Changes();
+	std::this_thread::sleep_for(std::chrono::milliseconds(1000)); // (the figures are old now)
+	CHECK(room.Now().budget_mib < 0 && Soon([&] { return room.Changes() != changes; }) && room.Now().budget_mib >= 0);
+
+	auto& unguarded = NewRun({{"KYTY_HLX_MEMORY_GUARD", "0"}}); // (a start is refused nothing then)
+	(void)unguarded.menu_room.Now();
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	CHECK(unguarded.menu_room.Now().budget_mib < 0);
+}
+
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.
 PICTURE_TEST(RunAllThreads) {
 	auto&                    run  = NewRun({});
@@ -897,6 +1061,7 @@ PICTURE_TEST(RunAllThreads) {
 		often([&](unsigned) {
 			run.notices.Tick();
 			(void)run.notices.Line();
+			(void)run.menu_room.Now();
 		});
 	}
 	often([&](unsigned n) { // RECORD

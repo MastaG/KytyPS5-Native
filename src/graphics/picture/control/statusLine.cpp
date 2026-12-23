@@ -70,6 +70,14 @@ std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSetti
 	return "Renders " + RenderText(caps, s) + UpscalerText(plan, caps, s) + kDot + "FG " + FrameGenText(plan, s) + kDot + CapText(s, disp);
 }
 
+int OutputNow(const Plan& run, const ImageSettings& s, const OutputFacts& facts) {
+	if (s.upscaler == UpscalerKind::Game && facts.screen_1080) return 1080;
+	if (s.upscaler != UpscalerKind::Game && !facts.stands_in && facts.made > 0) return facts.made;
+	// Plain scaling and the game's own go to 4K, and so does an upscaler for which the size asked for is below the render size or of no use.
+	if (!facts.engine_writes && s.output != 0 && (facts.stands_in || s.output < s.render_h || facts.unused)) return 2160;
+	return run.output_h;
+}
+
 std::string MemoryLine(const Plan& now, const Plan* staged) {
 	if (now.budget_mib <= 0) return "";
 	std::string parts;
@@ -89,7 +97,7 @@ std::string MemoryLine(const Plan& now, const Plan* staged) {
 
 	const int   left = now.budget_mib - now.kyty_mib;
 	std::string line = "Memory " + bar + " " + parts + kDot;
-	line += left >= 0 ? std::to_string(left) + " MiB left in this game's budget" : std::to_string(-left) + " MiB over this game's budget";
+	line += left >= 0 ? std::to_string(left) + " MiB left" : std::to_string(-left) + " MiB more than there is";
 	if (staged != nullptr && staged->kyty_mib != now.kyty_mib) {
 		const int d = staged->kyty_mib - now.kyty_mib;
 		line += std::string(kDot) + "staged " + (d >= 0 ? "+" : "\xe2\x88\x92") + std::to_string(std::abs(d)) + " MiB";

@@ -6,6 +6,7 @@
 #include <string>
 #include <utility>
 
+#include "graphics/picture/control/imageOptions.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/run/answers.h"
 
@@ -45,7 +46,12 @@ std::pair<uint32_t, uint32_t> OutputSize();          // the title's output (its 
 // The upscaler's own output: HLX's output resolution setting with a fixed preset at 4K output (then scaled into
 // the title's output), else OutputSize().
 std::pair<uint32_t, uint32_t> TargetSize();
-// "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size.
+// The height of the pass whose place Kyty's upscaler takes, where that is below 4K and "Upscale to" does not change it (Choices::PassLines). 0: not so.
+int                           PassLines();
+// The height of the last picture Kyty's upscaler made; 0: it has made none yet, or none runs.
+int                           MadeLines();
+// "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size, which is another
+// one. Only once a frame has shown that.
 bool                          OutputUnused();
 // The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: titles/resolutionTable.h).
 bool                          RenderTableMapped();
@@ -83,6 +89,11 @@ void        SetFrameGen(FrameGenMode m);
 // Why frame generation waits (memory, the upscaler starts first), as a fallback's `why`; else empty.
 std::string FrameGenStatus();
 int         FrameGenCostMiB(FrameGenMode m); // the memory a start asks for, all of it, for frames as they are now; -1: not known. Any thread
+
+// ---- Memory ----
+// What there is for the options that would start now. While the menu is open it asks for each of its pictures: that keeps the figures fresh (menuRoom.h).
+Control::MemBudget MenuBudget();
+uint32_t           MenuBudgetChanges(); // another one than before: worth another picture
 
 // ---- What the player is told ----
 // For the menu's header: what the status line and the fallbacks do not say (the upscaler's time, a setting without effect

@@ -1,0 +1,63 @@
+#include "graphics/picture/run/menuRoom.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <limits>
+#include <thread>
+
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/control/imageOptions.h"
+#include "graphics/picture/framegen/stage.h"
+#include "graphics/picture/memory/lentMemory.h"
+#include "graphics/picture/memory/room.h"
+#include "graphics/picture/memory/systemMemory.h"
+#include "graphics/picture/upscale/session.h"
+#include "graphics/picture/upscale/sessionState.h"
+
+namespace Picture::Run {
+
+Control::MemBudget MenuRoom::Now() {
+	Control::MemBudget m {.fit = upscaler_.Fits()};
+	if (!title_.Switches().helper.room_guard) return m; // (no start is refused for memory then)
+	const auto now = choices_.Now();
+	if (const double read = read_.load(); read != 0 && MonoSec() - read < pace_.old) {
+		m.budget_mib = static_cast<int>(budget_.load());
+		m.own_mib    = static_cast<int>(own_.load());
+	} else {
+		waited_for_.store(true);
+	}
+	for (size_t i = 0; i < m.took.size(); i++) m.took[i] = upscaler_.LastTook(static_cast<Control::UpscalerKind>(i));
+	if (Upscale::IsUp(upscaler_.Session().Now())) m.upscaler = now.upscaler;
+	if (guides_.Stage().Runs()) m.framegen = now.framegen;
+	asked_.store(MonoSec());
+	if (!runs_.exchange(true)) std::thread([this] { Run(); }).detach(); // (last: what it finds is for the next picture)
+	return m;
+}
+
+void MenuRoom::Run() {
+	do {
+		while (MonoSec() - asked_.load() < pace_.asked) {
+			Look();
+			std::this_thread::sleep_for(std::chrono::duration<double>(pace_.every));
+		}
+		runs_.store(false);
+	} while (MonoSec() - asked_.load() < pace_.asked && !runs_.exchange(true)); // (asked just now, by one who took this for running)
+}
+
+// What Memory::Judge would find for a start now, when all that Kyty holds had been given back: a start gives back what it replaces.
+void MenuRoom::Look() {
+	const long most = Memory::MostThatFits(Memory::ReadSystemMemory(true));
+	if (most == std::numeric_limits<long>::max()) return; // (a board that says nothing of its memory)
+	const auto& own = upscaler_.GameMemory();
+	const long  all = most + upscaler_.HoldsMiB() + guides_.Stage().HeldMiB() + own.MiB(); // (MiB: nothing while it is lent, for then it is among what is free)
+	const long budget = std::max(0L, all);
+	budget_.store(budget);
+	own_.store(own.Away() ? own.WholeMiB() : own.MiB());
+	read_.store(MonoSec());
+	if (!waited_for_.exchange(false) && std::labs(budget - told_) < kWorthMiB) return;
+	told_ = budget;
+	changes_.fetch_add(1, std::memory_order_acq_rel);
+}
+
+} // namespace Picture::Run

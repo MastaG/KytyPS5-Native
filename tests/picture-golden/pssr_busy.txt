@@ -18,7 +18,7 @@ title PPSA38500 01.002.001, Pro mode
   after the gate: 0 words
   control page:
     01280: 02000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 05000000 c2400000 021bc3bf 90100fac 00000000 00000000 00000000 00000000
-    012c0: 00000092 00000000 00500000 00000000 3f000000 3f000000 39cccccd 3a360b61 0000077f 00000437 ........ ........ ........ ........ ........ ........
+    012c0: 00000092 00000000 00500000 00000000 3f000000 3f000000 39cccccd 3a360b61 0000077f 00000437 ........ ........ bec00000 3e800000 ........ ........
   asked for: start yes, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 1
   helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
   frames waiting:; in flight:; gates open for:
@@ -42,7 +42,7 @@ title PPSA38500 01.002.001, Pro mode
   r_reactive_mask                      at 0x1fc0000, 0x21c000 bytes, 1920x1080, pitch 2048, format 1, 1 bytes a pixel
   r_transparency_and_composition_mask  at 0x21e0000, 0x21c000 bytes, 1920x1080, pitch 2048, format 1, 1 bytes a pixel
   rw_upscaled_output                   at 0x2400000, 0x3f48000 bytes, 3840x2160, pitch 3840, format 71, 8 bytes a pixel
-  log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.4 (Kyty)","render_h":1440,"output_h":2160,"answer":"fits","need_mib":706,"given_back_mib":0,"available_mib":6000,"swappable_mib":500,"gpu_mib":5000,"gpu_limit_mib":14000}
+  log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.4 (Kyty)","render_h":1080,"output_h":2160,"answer":"fits","need_mib":706,"given_back_mib":0,"available_mib":6000,"swappable_mib":500,"gpu_mib":5000,"gpu_limit_mib":14000}
   log: {"event":"hlx_start_failed","why":"layout_status","errno":0,"status":1,"connect_ms":0,"layout_ms":0,"limit_ms":40000}
   log: {"event":"error","what":"hlx server","bytes":104136704}
 
@@ -111,7 +111,7 @@ title PPSA38500 01.002.001, Pro mode
     10000: ........ ........ 00000000 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
     10100: ........ ........ 00000001 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
     14900: 02000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 05000000 c2400000 021bc3bf 90100fac 00000000 00000000 00000000 00000000
-    14940: 00000092 00000000 00500000 00000000 3f000000 3f000000 39cccccd 3a360b61 0000077f 00000437 ........ ........ ........ ........ ........ ........
+    14940: 00000092 00000000 00500000 00000000 3f000000 3f000000 39cccccd 3a360b61 0000077f 00000437 ........ ........ 3e000000 3ec00000 ........ ........
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 1
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 3840x2160
   frames waiting:; in flight: 2; gates open for:
@@ -199,7 +199,7 @@ title PPSA38500 01.002.001, Pro mode
     10000: ........ ........ 00000000 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
     10100: ........ ........ 00000001 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
     14900: 02000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 05000000 c2400000 021bc3bf 90100fac 00000000 00000000 00000000 00000000
-    14940: 00000092 00000000 00500000 00000000 3f000000 3f000000 39cccccd 3a360b61 0000077f 00000437 ........ ........ ........ ........ ........ ........
+    14940: 00000092 00000000 00500000 00000000 3f000000 3f000000 39cccccd 3a360b61 0000077f 00000437 ........ ........ be800000 bec00000 ........ ........
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 3840x2160
   frames waiting:; in flight: 2 66; gates open for: 64 65 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63

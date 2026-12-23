@@ -195,14 +195,32 @@ void ReadCamera(Fields& taa, TitleProfile* p) {
 
 // ---- The last pass (runtime.taa.upscale_composite) ----
 
+constexpr uint32_t kDescriptorBytes = 32, kPointerBytes = 8, kSizeBytes = 8; // (kSizeBytes: width and height; their inverses are as many more)
+
 bool ReadTable(Fields& f, Facts::LastPass* pass) {
-	Facts::LastPassTable t;
-	const bool           read = f.Number("table_ud", 0, 14, &t.user_data) && f.Number("table_bytes", 40, 64, &t.bytes, 4) &&
+	Facts::LastPassInputs t;
+	const bool            read = f.Number("table_ud", 0, 14, &t.user_data) && f.Number("table_bytes", 40, t.kMostTable, &t.bytes, 4) &&
 	                  f.Number("scene_offset", 0, 32, &t.scene, 4) && f.Number("constants_pointer", 0, 56, &t.constants, 8) &&
-	                  f.Number("constants_bytes", 32, 256, &t.constants_bytes, 4);
-	if (!read || t.scene + 32u > t.bytes || t.constants + 8u > t.bytes) return false;
-	pass->table = t;
-	pass->scene = {.ud = t.user_data, .offs = {t.scene}};
+	                  f.Number("constants_bytes", 32, t.kMostConstants, &t.constants_bytes, 4);
+	if (!read || t.scene + kDescriptorBytes > t.bytes || t.constants + kPointerBytes > t.bytes) return false;
+	pass->inputs = t;
+	return true;
+}
+// The kind whose constants have the scene: the path to it says where the constants are, too.
+bool ReadRoot(Fields& f, Facts::LastPass* pass) {
+	Facts::LastPassInputs t {.scene_in_constants = true};
+	Gpu::Path             scene;
+	const bool            read = f.Path("scene", &scene) && f.Number("table_bytes", kPointerBytes, t.kMostTable, &t.bytes, 4) &&
+	                  f.Number("constants_bytes", kSizeBytes + kDescriptorBytes, t.kMostConstants, &t.constants_bytes, 4);
+	f.Flag("inverse_size", &t.inverse_size);
+	if (!read || scene.offs.size() != 2 || scene.ud > 14) return false;
+	t.user_data = scene.ud;
+	t.constants = scene.offs[0];
+	t.scene     = scene.offs[1];
+	const uint32_t before = t.inverse_size ? 2 * kSizeBytes : kSizeBytes; // (what Kyty writes there)
+	if (t.constants % kPointerBytes != 0 || t.constants > t.bytes - kPointerBytes) return false;
+	if (t.scene % 4 != 0 || t.scene < before || t.scene > t.constants_bytes - kDescriptorBytes) return false;
+	pass->inputs = t;
 	return true;
 }
 
@@ -220,7 +238,7 @@ std::optional<Facts::LastPass> ReadLastPass(Fields& taa) {
 	const int       kind  = f.Word("kind", {"scene_ui_bicubic_v1", "table_bicubic_v1"});
 	Facts::LastPass pass;
 	if (kind < 0 || !f.Hash("shader_hash", &pass.sdr.shader)) return std::nullopt;
-	if (kind == 0) return f.Path("scene", &pass.scene) ? std::optional(pass) : std::nullopt;
+	if (kind == 0) return ReadRoot(f, &pass) ? std::optional(pass) : std::nullopt;
 	if (!ReadTable(f, &pass)) return std::nullopt;
 	f.Number("scene_format", 1, 127, &pass.sdr.scene_format);
 	f.Flag("display_referred", &pass.sdr.display_colours);

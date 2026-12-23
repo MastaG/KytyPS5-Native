@@ -81,7 +81,7 @@ void WriteImageAndPlane(volatile uint32_t* table, const Texture& image, const Li
 	for (unsigned i = 12; i < 16; i++) table[i] = 0; // (the entry's unused end)
 }
 
-void WriteScale(volatile uint32_t* table, const Texture& from, Size from_used, const Texture& to, Size to_used) {
+void WriteScale(volatile uint32_t* table, const Texture& from, Size from_used, Shift shift, const Texture& to, Size to_used) {
 	namespace Prospero = Libs::Graphics::Prospero;
 	WriteImages(table, {&from, &to});
 	// The sampler: bilinear, clamped to the edge, level 0 only.
@@ -98,6 +98,8 @@ void WriteScale(volatile uint32_t* table, const Texture& from, Size from_used, c
 	table[23] = std::bit_cast<uint32_t>(1.0f / static_cast<float>(from.Height5() + 1u));
 	table[24] = from_used.w - 1u;
 	table[25] = from_used.h - 1u;
+	table[28] = std::bit_cast<uint32_t>(shift.x); // (26: the factor of Scale4ExposedA1)
+	table[29] = std::bit_cast<uint32_t>(shift.y);
 }
 
 } // namespace Picture::Gpu

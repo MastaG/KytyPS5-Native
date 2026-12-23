@@ -150,7 +150,7 @@ void InFlight::MeasureStall(uint64_t now, float upscaler_ms) {
 void InFlight::Served(const Upscale::OwedFrame& f, const Upscale::FrameAnswer& a) {
 	const CapturedFrame& s = Captured(f);
 	if (a.end == Upscale::FrameEnd::Ok) {
-		upscaler_.Served(s, a.gpu_ms);
+		upscaler_.Served(s, f.numbers.output, a.gpu_ms);
 	} else if (s.stage == kPssrStage) {
 		std::fprintf(stderr, "[native PSSR] helper failed for boundary %llu (packet %llu): spatial output\n", Ull(s.id), Ull(s.source_id));
 	}

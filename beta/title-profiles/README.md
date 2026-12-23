@@ -177,9 +177,11 @@ With a render size that is fixed at the start, Kyty's upscaler works here: the p
 
 | Field | Meaning | Unit, values | Without it |
 |---|---|---|---|
-| `taa.upscale_composite.kind` | `scene_ui_bicubic_v1`: registers 0 and 1 lead to two pointers, to the constants (the scene's size, then its descriptor at 64) and to the UI. `table_bicubic_v1`: a table with the scene's descriptor and a pointer to the constants | | no last pass is known |
+| `taa.upscale_composite.kind` | both read a table and the constants it points to, which begin with the scene's width and height as floats. `scene_ui_bicubic_v1`: the scene's descriptor is in the constants. `table_bicubic_v1`: it is in the table | | no last pass is known |
 | `taa.upscale_composite.shader_hash` | the pass, a full-screen draw. Also read by the run script and the plugin: it offers outputs of 1800 and 1440 lines | hash | no last pass is known |
-| `taa.upscale_composite.scene` | the scene's descriptor, for the first kind | path | no last pass is known |
+| `taa.upscale_composite.scene` | for the first kind, as the next two lines: the scene's descriptor, by way of the constants. So it also says which registers have the table's address and where the pointer to the constants is in it | path of three numbers | no last pass is known |
+| `taa.upscale_composite.table_bytes`, `taa.upscale_composite.constants_bytes` | the sizes of the two | bytes, 8 to 64 and 40 to 256 | the same |
+| `taa.upscale_composite.inverse_size` | the constants go on with 1 / width and 1 / height | true, false | false |
 | `taa.upscale_composite.table_ud` | the pair of registers with the table's address, and this and the next four for the second kind | 0 to 14 | no last pass is known |
 | `taa.upscale_composite.table_bytes` | its size | bytes, 40 to 64 | the same |
 | `taa.upscale_composite.scene_offset` | the scene's descriptor in it | bytes | the same |

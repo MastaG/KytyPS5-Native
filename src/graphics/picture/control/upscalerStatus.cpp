@@ -7,7 +7,7 @@
 namespace Picture::Control {
 
 namespace {
-enum class Lasts { Until, Waits, Starts }; // until another choice; it ends by itself; the same, and nothing of the game's upscales meanwhile
+enum class Lasts { Until, Waits, Starts, Between }; // until another choice; it ends by itself; the same, and it is the first start; the same, with the next scene
 // Fills the answer that was asked of it.
 class Answer {
 public:
@@ -38,6 +38,7 @@ private:
 		a.why            = std::move(why);
 		a.waits          = lasts != Lasts::Until;
 		a.starting       = lasts == Lasts::Starts;
+		a.between        = lasts == Lasts::Between;
 		return a;
 	}
 
@@ -101,9 +102,8 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	if (f.jitter_refused || f.images_refused) return answer.Instead(kUnusable, Lasts::Waits);
 	if (f.calibrating()) return answer.Instead(f.calibration_waits ? kWaitsForMemory : kLearnsPicture, Lasts::Waits);
 	if (const auto other = answer.OtherSize()) return *other;
-	if (!f.runs) return answer.Instead("", Lasts::Starts);
-	if (f.idle_seconds >= kLastsSeconds) return f.idle_refused ? answer.Instead(kUnusable, Lasts::Waits) : answer.Instead(kNoSceneNow, Lasts::Starts);
-	return answer.AsStandIn();
+	if (f.idle_seconds >= kLastsSeconds) return f.idle_refused ? answer.Instead(kUnusable, Lasts::Waits) : answer.Instead(kNoSceneNow, Lasts::Between);
+	return f.runs ? answer.AsStandIn() : answer.Instead("", Lasts::Starts);
 }
 } // namespace
 

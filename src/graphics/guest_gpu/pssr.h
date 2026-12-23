@@ -19,7 +19,8 @@ enum Flags : uint32_t {
 
 // Zeroed depth, motion and exposure descriptors are absent inputs. Motion vectors times
 // motion_scale are render-resolution pixels to the previous frame, y down, without jitter;
-// jitter is the sample offset from the pixel center in pixels, y down.
+// jitter is how far the camera moved the picture in pixels, y down: the scene at p is drawn at p + jitter (the third column of the
+// title's own projection says so: Picture::Adapters::Pssr::MatchProjection).
 struct Request {
 	uint32_t output[8];
 	uint32_t input[8];

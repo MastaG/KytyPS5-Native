@@ -78,9 +78,9 @@ void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const 
 // ready to be read by what follows. Otherwise the draw would show the last frame's.
 void EmitLastPassStandIn(Gpu::Words& out, FrameTables& at, const CapturedFrame& s);
 
-// The top left `used` of an image stretched onto the top left `size` of `output`; alone, the way without an upscaler. (`s4` only goes into the
-// command, the program does not read it.)
-void EmitPlainScale(Gpu::Words& out, const FrameTables& at, Gpu::TableRef table, const Gpu::Texture& from, Size used, const Gpu::Texture& output, Size size,
-                    uint32_t s4 = 0);
+// A frame's scene stretched onto the top left `size` of `output`, with its jitter taken out: the way without an upscaler. Edges still flicker, for each frame shows other
+// samples; only a temporal pass can change that.
+void EmitPlainScale(Gpu::Words& out, const FrameTables& at, Gpu::TableRef table, const Gpu::Texture& scene, const Upscale::FrameNumbers& n, const Gpu::Texture& output,
+                    Size size);
 
 } // namespace Picture::Adapters

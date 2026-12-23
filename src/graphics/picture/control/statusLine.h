@@ -9,8 +9,17 @@ namespace Picture::Control {
 // "Renders 1350p (75 %) → HLX FSR 4.1.2 Lite → 2160p · FG off · cap 60 fps". `s` and `plan` are the running ones; plan.fallbacks replaces the
 // upscaler and the frame generation where another one runs.
 std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp);
-// "Memory ███████░░░ upscaler +450 MiB · 310 MiB left in this game's budget", with the change of the staged choice (`staged`, may be null).
-// "" for a title without a known budget.
+// The height that is written now, for the running plan's output_h: what an upscaler of Kyty's has made last, else what there is to go by before that.
+struct OutputFacts {
+	bool screen_1080   = false; // the game was told of a 1080p screen at its start
+	bool stands_in     = false; // the game's own upscaler or plain scaling runs in place of Kyty's
+	int  made          = 0;     // the last picture of Kyty's upscaler; 0: none yet
+	bool engine_writes = false; // the engine takes the height of "Upscale to" itself
+	bool unused        = false; // "Upscale to" changes nothing in this start
+};
+int OutputNow(const Plan& run, const ImageSettings& s, const OutputFacts& facts);
+// "Memory ███████░░░ upscaler +450 MiB · 310 MiB left", with the change of the staged choice (`staged`, may be null).
+// "" when nobody knows what there is.
 std::string MemoryLine(const Plan& now, const Plan* staged);
 
 } // namespace Picture::Control

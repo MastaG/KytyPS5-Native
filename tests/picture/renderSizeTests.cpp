@@ -65,9 +65,10 @@ PICTURE_TEST(RenderSizePresetOfLevel) {
 }
 
 PICTURE_TEST(RenderSizeTarget) {
-	CHECK(TargetLines(true, 1440) == 1440 && TargetLines(true, 1800) == 1800);
-	CHECK(TargetLines(true, 0) == 2160 && TargetLines(true, 1080) == 2160); // not an output an upscaler has
-	CHECK(TargetLines(false, 1440) == 2160);
+	CHECK(TargetLines(true, 1440, 2160) == 1440 && TargetLines(true, 1800, 2160) == 1800);
+	CHECK(TargetLines(true, 0, 2160) == 2160 && TargetLines(true, 1080, 2160) == 2160); // not an output an upscaler has
+	CHECK(TargetLines(false, 1440, 2160) == 2160);
+	CHECK(TargetLines(true, 0, 1440) == 1440 && TargetLines(false, 1800, 1080) == 1080); // the game's own is not always 4K
 }
 
 PICTURE_TEST(RenderSizeWritten) {

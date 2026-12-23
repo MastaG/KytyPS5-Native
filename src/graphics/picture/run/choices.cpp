@@ -83,7 +83,7 @@ bool Choices::LibraryMissing(UpscalerKind upscaler) const {
 void Choices::RenderAt(int level) {
 	Change([&](Control::Choices& c) {
 		c.level  = level;
-		c.preset = Titles::PresetOfLevel(level, Control::TargetLines(c), title_.Sizing());
+		c.preset = Titles::PresetOfLevel(level, Control::LevelTarget(c), title_.Sizing());
 	});
 }
 void Choices::PassSharpenOn() {
@@ -106,12 +106,26 @@ void Choices::SayOnlyDynamic(FrameGenMode asked) {
 Control::ChangeFacts Choices::Facts() const {
 	return {.sizing = title_.Sizing(), .written_level = title_.Written().Now(), .best_level = title_.Table().BestLevel()};
 }
+bool Choices::AtLastPassWith(const Control::Settings& s) const {
+	return title_.SizedAtStart() && title_.Profile().last_pass && s.level > 0 && !title_.PssrSession();
+}
 bool Choices::UpscalesAtLastPass() const {
-	return title_.SizedAtStart() && title_.Profile().last_pass && Now().level > 0 && Upscales() && !title_.PssrSession();
+	return AtLastPassWith(Now()) && Upscales();
+}
+int Choices::LinesWith(const Control::Settings& s) const {
+	if (title_.PssrSession()) return Control::TargetLines(s, Titles::kFullLines); // (a packet's output is 4K: Pssr::UpscalerContract)
+	if (!AtLastPassWith(s)) return static_cast<int>(Control::TargetSize(s, Output()).h);
+	const int lines = Control::TargetLines(s, Titles::kFullLines);
+	return lines < static_cast<int>(Titles::LevelSize(s.level).h) ? Titles::kFullLines : lines; // (Upscale::OutputNote::KeptForRender)
+}
+int Choices::PassLines() const {
+	const auto seen = LastOutput();
+	if (seen == Size {} || seen == Titles::kFullOutput || title_.PssrSession() || AtLastPassWith(Now()) || emulator_.writes_own_target()) return 0;
+	return static_cast<int>(seen.h);
 }
 int Choices::LevelOf(Titles::Preset preset) const {
 	const auto now = Now();
-	return preset == Titles::Preset::Custom && title_.Sizing().Known() ? now.level : Titles::LevelOfPreset(preset, Control::TargetLines(now), title_.Sizing());
+	return preset == Titles::Preset::Custom && title_.Sizing().Known() ? now.level : Titles::LevelOfPreset(preset, Control::LevelTarget(now), title_.Sizing());
 }
 int Choices::RestartForSize() const {
 	if (!title_.Profile().start_sizes) return 0;
@@ -120,7 +134,9 @@ int Choices::RestartForSize() const {
 bool Choices::OutputUnused() const {
 	const auto now = Now();
 	// (each packet of PSSR brings its render size; an engine that takes the output itself writes at it)
-	return now.output_h != 0 && now.level < 0 && !title_.PssrSession() && !emulator_.writes_own_target();
+	if (now.output_h == 0 || now.level >= 0 || title_.PssrSession() || emulator_.writes_own_target()) return false;
+	const auto seen = LastOutput(); // (a game can write that height by itself, and before a frame has come nobody knows)
+	return seen != Size {} && static_cast<int>(seen.h) != now.output_h;
 }
 
 Size Choices::LastOutput() const {

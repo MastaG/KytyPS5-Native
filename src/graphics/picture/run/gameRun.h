@@ -14,6 +14,7 @@
 #include "graphics/picture/run/frames.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/hudPicture.h"
+#include "graphics/picture/run/menuRoom.h"
 #include "graphics/picture/run/notices.h"
 #include "graphics/picture/run/ownPage.h"
 #include "graphics/picture/run/title.h"
@@ -35,6 +36,7 @@ struct GameRun {
 	FlipPairing flips;
 	Changes     changes;
 	Notices     notices;
+	MenuRoom    menu_room;
 };
 
 } // namespace Picture::Run

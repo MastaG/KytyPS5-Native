@@ -148,7 +148,7 @@ bool Frames::InsertStandIn(const FramePtr& s, const WriterChoice& choice, FrameT
 	if (page_.Page().Ready() && CanStretchScene(*s)) {
 		const auto& output = s->res[kOutput].t;
 		const Size  size   = Gpu::SizeOf(output);
-		EmitPlainScale(out->before, at, at.Take(2), s->res[kColor].t, s->n.render, output, size);
+		EmitPlainScale(out->before, at, at.Take(2), s->res[kColor].t, s->n, output, size);
 		if (const uint64_t n = told_.stand_ins.fetch_add(1); n % 300 == 0) {
 			LogJson("{\"event\":\"stand_in\",\"invocation\":%llu,\"render\":[%u,%u],\"output\":[%u,%u],\"count\":%llu}",
 			        Ull(s->id), s->n.render.w, s->n.render.h, size.w, size.h, Ull(n + 1));
@@ -299,7 +299,7 @@ void Frames::FollowRenderSize(Size render, bool whole) {
 		const auto now = choices_.Now();
 		event          = "composite_follow_live";
 		from           = now.level;
-		to             = render_size_.Live(seen, from, Titles::LevelOfOutput(Control::TargetLines(now)), whole);
+		to             = render_size_.Live(seen, from, Titles::LevelOfOutput(Control::LevelTarget(now)), whole);
 	}
 	if (!to) return;
 	choices_.RenderAt(*to);
@@ -457,8 +457,9 @@ bool Frames::TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud
 
 // ---- Whether the upscaler has anything to do ----
 void Frames::FlipPassed() {
-	if (upscaler_.Session().Running()) {
-		idle_.Flip(MonoSec());
+	const bool runs = upscaler_.Session().Running();
+	if (runs || (choices_.Upscales() && title_.Verified() && upscaler_.Session().Off())) {
+		idle_.Flip(MonoSec(), runs);
 	} else {
 		idle_.Taken();
 	}

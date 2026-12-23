@@ -1,5 +1,5 @@
-// Whether the upscaler that runs gets frames of the game's at all. Its server is up and answers when it is asked: that no frame comes any more only the
-// game's flips can show, which go on without it.
+// Whether the upscaler gets frames of the game's at all, once it runs or a frame could start it. Its server is up and answers when it is asked: that no frame
+// comes any more only the game's flips can show, which go on without it.
 #pragma once
 #include <atomic>
 #include <cstdint>
@@ -16,7 +16,8 @@ public:
 	}
 	// The game has run a pass that asks for upscaling. With Taken behind it, it was the frame's.
 	void Asked() { asked_.fetch_add(1, std::memory_order_relaxed); }
-	void Flip(double now) {
+	void Flip(double now, bool runs) {
+		if (runs != runs_.exchange(runs, std::memory_order_relaxed)) Taken(); // (what went before a start does not count for the run)
 		if (flips_.fetch_add(1, std::memory_order_relaxed) == 0) since_.store(now, std::memory_order_relaxed);
 	}
 
@@ -37,6 +38,7 @@ private:
 
 	std::atomic<uint32_t> flips_ {0}, asked_ {0}; // since the last frame that was taken
 	std::atomic<double>   since_ {0};             // the first of these flips
+	std::atomic<bool>     runs_ {false};          // at the last flip
 };
 
 } // namespace Picture::Run

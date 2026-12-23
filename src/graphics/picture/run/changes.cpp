@@ -63,8 +63,7 @@ void Changes::ApplyNow(const Control::Change& asked) {
 		const auto level    = Titles::LevelSize(in.level);
 		const int  render_h = level.h != 0 ? static_cast<int>(level.h) : Titles::kFullLines;
 		const long back     = upscaler_.GameMemory().MiB() + guides_.Stage().HeldMiB();
-		const int  output_h = level.h != 0 || title_.PssrSession() ? Control::TargetLines(in) : Titles::kFullLines; // (as MakeRoom counts it)
-		if (upscaler_.RoomFor(in.upscaler, render_h, output_h, back, "choice") != Memory::Room::Fits) {
+		if (upscaler_.RoomFor(in.upscaler, render_h, choices_.LinesWith(in), back, "choice") != Memory::Room::Fits) {
 			refusal_.Set(in.upscaler, Control::kNoMemoryNow);
 			return;
 		}

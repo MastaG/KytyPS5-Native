@@ -191,17 +191,34 @@ PICTURE_TEST(ProfileOfRebuiltMotion) {
 PICTURE_TEST(ProfileOfTheLastPass) {
 	auto  r    = Studied();
 	auto& pass = r["taa"]["upscale_composite"];
-	pass       = Parse(R"({"kind": "scene_ui_bicubic_v1", "shader_hash": "c1", "scene": [0, 0, 64]})");
-	const auto root = Read(r);
-	CHECK(root.last_pass && !root.last_pass->table && !root.last_pass->hdr && root.last_pass->sdr.shader == 0xc1 && Is(root.last_pass->scene, 0, {0, 64}));
+	const auto root_kind = [] { return Parse(R"({"kind": "scene_ui_bicubic_v1", "shader_hash": "c1", "scene": [4, 8, 96], "table_bytes": 24, "constants_bytes": 160})"); };
+	pass                 = root_kind();
+	Names      fields;
+	const auto root = Read(r, &fields);
+	CHECK(fields.empty() && root.last_pass && !root.LastPassHasTable() && !root.last_pass->hdr && root.last_pass->sdr.shader == 0xc1);
+	const auto& in = root.last_pass->inputs; // (all of it from the file: the path to the scene goes by way of the constants)
+	CHECK(in.user_data == 4 && in.bytes == 24 && in.constants == 8 && in.constants_bytes == 160 && in.scene_in_constants && in.scene == 96 && !in.inverse_size);
+	pass["inverse_size"] = true;
+	CHECK(Read(r).last_pass->inputs.inverse_size);
+	for (const auto& [key, value]: std::vector<std::pair<const char*, Json>> {{"table_bytes", 12}, {"table_bytes", 68}, {"constants_bytes", 124}, {"constants_bytes", 260}, {"scene", {15, 8, 96}},
+	                                                                          {"scene", {4, 4, 96}}, {"scene", {4, 24, 96}}, {"scene", {4, 8, 4}}, {"scene", {4, 8, 98}}, {"scene", {4, 96}}}) {
+		pass      = root_kind();
+		pass[key] = value;
+		CHECK(Read(r).usable && !Read(r).last_pass);
+	}
+	pass                 = root_kind();
+	pass["scene"]        = {4, 8, 8};
+	CHECK(Read(r).last_pass);
+	pass["inverse_size"] = true; // (it would lie where the inverses go)
+	CHECK(!Read(r).last_pass);
 	CHECK(root.last_pass->sdr.scene_format == 71 && !root.last_pass->sdr.display_colours && root.last_pass->vertex_counts == std::vector<uint32_t> {4});
 
 	pass         = TableAtLastPass();
 	Names      none;
 	const auto p = Read(r, &none);
-	CHECK(none.empty() && p.LastPassHasTable() && p.LastPassHasHdr() && Is(p.last_pass->scene, 2, {0}));
-	const auto& t = *p.last_pass->table;
-	CHECK(t.user_data == 2 && t.bytes == 40 && t.scene == 0 && t.constants == 32 && t.constants_bytes == 208);
+	CHECK(none.empty() && p.LastPassHasTable() && p.LastPassHasHdr());
+	const auto& t = p.last_pass->inputs;
+	CHECK(t.user_data == 2 && t.bytes == 40 && t.scene == 0 && t.constants == 32 && t.constants_bytes == 208 && !t.scene_in_constants && !t.inverse_size);
 	CHECK(p.last_pass->sdr.scene_format == 50 && p.last_pass->sdr.display_colours && p.last_pass->hdr->shader == 0xc2 && p.last_pass->hdr->scene_format == 36);
 	CHECK(!p.last_pass->hdr->display_colours && p.last_pass->vertex_counts == std::vector<uint32_t> {3});
 	CHECK(p.last_pass->keep_taa == std::vector<uint64_t> {0xd1} && p.last_pass->keep_taa_hdr == std::vector<uint64_t> {0xd2});
@@ -222,8 +239,8 @@ PICTURE_TEST(ProfileOfTheLastPass) {
 	pass["keep_taa_shader_hashes_hdr"] = {"d3"};
 	pass["hdr"].erase("shader_hash");
 	CHECK(Read(r).last_pass->keep_taa == std::vector<uint64_t> {0xd1} && !Read(r).last_pass->hdr && Read(r).last_pass->keep_taa_hdr.empty());
-	pass["kind"]  = "scene_ui_bicubic_v1";
-	pass["scene"] = Parse("[0, 0, 64]");
+	pass["kind"]        = "scene_ui_bicubic_v1";
+	pass["scene"]       = Parse("[0, 0, 64]");
 	CHECK(Read(r).last_pass && Read(r).last_pass->keep_taa.empty());
 }
 

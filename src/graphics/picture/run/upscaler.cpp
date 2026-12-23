@@ -156,7 +156,7 @@ Upscale::LayoutFacts Upscaler::FactsOf(const CapturedFrame& s) const {
 	}
 	f.output       = s.n.output;
 	f.upscales     = choices_.Upscales();
-	f.output_lines = static_cast<uint32_t>(Control::TargetLines(choices_.Now()));
+	f.output_lines = static_cast<uint32_t>(Control::TargetLines(choices_.Now(), Titles::kFullLines)); // (2160: all of the output, whatever that is)
 	if (const auto level = Titles::LevelSize(choices_.Now().level); level.w != 0 && (f.output == Titles::kFullOutput || title_.SizedAtStart())) {
 		f.fixed_render = level;
 	}
@@ -210,14 +210,14 @@ bool Upscaler::MakeRoom(const CapturedFrame& s) {
 	for (int i = 0; i < 150 && !Memory::MayTake(Memory::Stage::Upscaler, {.framegen_holds = guides_.Stage().Holds()}); i++) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	}
-	const auto level    = Titles::LevelSize(choices_.Now().level);
-	const bool sized    = level.h != 0;
-	const int  render_h = packet || !sized ? static_cast<int>(s.res[kColor].t.Height5() + 1u) : static_cast<int>(level.h);
-	const int  output_h = packet || sized ? Control::TargetLines(choices_.Now()) : Titles::kFullLines;
+	// What is counted is what will be laid out (SetUp), for this frame's images and output.
+	const auto layout   = Upscale::Plan(FactsOf(s), fit_.Need());
+	const int  render_h = static_cast<int>(layout.At(Upscale::Role::Colour).h), output_h = static_cast<int>(layout.At(Upscale::Role::Output).h);
 	if (RoomFor(up, render_h, output_h, game_memory_.MiB(), "start") != Memory::Room::Fits) {
 		session_.RefuseForMemory();
 		return false;
 	}
+	holds_mib_.store(std::max(0L, NeedMiB(up, render_h, output_h)));
 	counted_ = {up, Control::UpscalerNeedMiB(up, render_h, output_h, fit_.On())};
 	game_memory_.Give();
 	return true;
@@ -299,6 +299,7 @@ bool Upscaler::SetUpStaging(uint64_t bytes) { // (a diagnostic mode, or dumps. O
 void Upscaler::ImagesGone() {
 	layout_.image            = {};
 	layout_.output_as_target = false;
+	made_lines_              = 0;
 }
 
 // ---- Memory ----
@@ -382,8 +383,9 @@ void Upscaler::GiveGameMemoryBack() {
 	});
 }
 
-void Upscaler::Served(const CapturedFrame& frame, float gpu_ms) {
-	last_ms_ = gpu_ms;
+void Upscaler::Served(const CapturedFrame& frame, Size picture, float gpu_ms) {
+	last_ms_    = gpu_ms;
+	made_lines_ = static_cast<int>(picture.h);
 	if (session_.ServedInARow() >= 180 && frame.stage != kPssrStage) game_memory_.GiveSoon(); // FSR3's working memory has been idle for ~3 s
 }
 

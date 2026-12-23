@@ -150,7 +150,7 @@ void Notices::LogBackend() {
 	        nlohmann::json(why).dump(-1, ' ', false, nlohmann::json::error_handler_t::replace).c_str());
 }
 
-// The upscaler runs and gets no frame: whether the game does not ask, or asks for something it does not get (the adapter's counters: taa_dispatches).
+// The upscaler gets no frame: whether the game does not ask, or asks for something it does not get (the adapter's counters: taa_dispatches).
 void Notices::LogIdle(bool idle) {
 	if (idle == std::exchange(idle_told_, idle)) return;
 	const auto now = frames_.Idle();
@@ -178,8 +178,8 @@ void Notices::Tick() {
 	const auto facts = Facts();
 	const auto state = Control::UpscalerState(facts);
 	Report("upscaler", Control::UpscalerRow(state, changes_.Refused(), facts));
-	LogIdle(facts.runs && !facts.pssr && facts.idle_seconds >= Control::kLastsSeconds);
-	SharpenWith(state.running == UpscalerName(UpscalerKind::Game) && !state.starting);
+	LogIdle(!facts.pssr && facts.idle_seconds >= Control::kLastsSeconds);
+	SharpenWith(state.running == UpscalerName(UpscalerKind::Game) && !state.starting && !state.between); // (between: the next scene's picture is Kyty's at once)
 }
 
 } // namespace Picture::Run

@@ -72,10 +72,11 @@ void Off(OptionState& o, std::string reason) {
 }
 
 // ---- size and memory ----
-// The height of the upscaled picture, by the rule of the run (Titles::TargetLines). A size the title does not take changes nothing: the title's stays,
-// or the one the engine writes at now where the row works during play. (The run, Control::TargetLines, counts with 2160 for the title's.)
+// The height of the upscaled picture, by the rule of the run (Choices::LinesWith). A size the title does not take changes nothing: the title's stays,
+// or the one the engine writes at now where the row works during play.
 int OutputHeight(const Ask& a, UpscalerKind u, int output) {
 	const bool kyty = u != UpscalerKind::Game;
+	if (kyty && a.caps.pass_output_h > 0) return a.caps.pass_output_h;
 	const int  now  = kyty && output == 1080 && a.caps.output_live && a.caps.output_now > 0 ? a.caps.output_now : a.caps.output_h;
 	return Titles::TargetLines(kyty, output, now);
 }
@@ -98,16 +99,29 @@ Added AddedMiB(const Ask& a, UpscalerKind u, int output, FrameGenMode fg, Source
 	m.source   = (src == Source::Pssr || a.pssr_only) && a.caps.pssr_path && u != UpscalerKind::Game ? Catalog::kPssrMiB : 0;
 	return m;
 }
-// Shows what the option adds, and turns it off where that exceeds a known budget. Neither where a part is not measured.
-void SetMiB(const Ask& a, OptionState& o, const Added& m) {
-	if (m.partial) return;
-	o.mib = m.Total();
-	if (a.mem.budget_mib >= 0 && o.mib > a.mem.budget_mib) Off(o, "memory:+" + std::to_string(o.mib - a.mem.budget_mib));
+// Shows what the option adds. Nothing where a part is not measured.
+void SetMiB(OptionState& o, const Added& m) {
+	if (!m.partial) o.mib = m.Total();
+}
+// What a start of the upscaler asks for (Upscaler::NeedMiB): a figure for one that is not measured too, and no more than it took when it last ran. -1: not known.
+int NeedMiB(const Ask& a, UpscalerKind u, int output) {
+	if (u == UpscalerKind::Game || !(a.caps.profile || a.pssr_only)) return 0;
+	const int counted = UpscalerNeedMiB(u, a.want.render_h, OutputHeight(a, u, output), a.mem.fit);
+	return counted < 0 ? -1 : static_cast<int>(Memory::CountedAgain(counted, a.mem.took[static_cast<size_t>(u)]));
+}
+// How much more there would have to be for `need` MiB beside `u`; 0: it fits, or it is not known.
+int ShortBy(const Ask& a, UpscalerKind u, int need) {
+	return a.mem.budget_mib < 0 || need < 0 ? 0 : std::max(0, need - (a.mem.budget_mib - (u == UpscalerKind::Game ? a.mem.own_mib : 0)));
+}
+void Judge(OptionState& o, int short_by) {
+	if (short_by > 0 && o.when != When::NextStart) Off(o, "memory:+" + std::to_string(short_by));
 }
 void Totals(const Ask& a, Plan& p) {
-	const Added now = AddedMiB(a, a.want.upscaler, a.want.output, a.want.framegen, a.want.source);
-	p.output_h      = OutputHeight(a, a.want.upscaler, a.want.output);
-	p.budget_mib    = a.mem.budget_mib;
+	const Added now  = AddedMiB(a, a.want.upscaler, a.want.output, a.want.framegen, a.want.source);
+	const int   need = NeedMiB(a, a.want.upscaler, a.want.output);
+	p.output_h       = OutputHeight(a, a.want.upscaler, a.want.output);
+	// (the line shows what is left: that is by the figures that a start goes by, which can be others than the ones shown)
+	if (a.mem.budget_mib >= 0) p.budget_mib = now.Total() + a.mem.budget_mib - (a.want.upscaler == UpscalerKind::Game ? a.mem.own_mib : 0) - std::max(need, 0) - now.framegen;
 	p.upscaler_mib  = now.upscaler;
 	p.framegen_mib  = now.framegen;
 	p.source_mib    = now.source;
@@ -150,7 +164,8 @@ void UpscalerOption(const Ask& a, UpscalerKind u, OptionState& o) {
 	// the box to 65 MB of free memory for 25 minutes.
 	if (caps.library_missing[static_cast<size_t>(u)]) Off(o, OptionMissing(RowKey::Upscaler, static_cast<int>(u)));
 	if (a.disp.hdr && caps.sdr_composite_only) Off(o, "sdr_only");
-	SetMiB(a, o, AddedMiB(a, u, a.want.output, a.want.framegen, a.want.source));
+	SetMiB(o, AddedMiB(a, u, a.want.output, a.want.framegen, a.want.source));
+	if (u != a.mem.upscaler) Judge(o, ShortBy(a, u, NeedMiB(a, u, a.want.output))); // (by itself: frame generation gives way to it, memory/order.h)
 	if (caps.profile && caps.profile_untested && o.ok) o.note = "untested";
 }
 void UpscalerRow(const Ask& a, Plan& p) {
@@ -173,7 +188,7 @@ void SourceRow(const Ask& a, Plan& p) {
 	if (s.output == 1080) Off(o, Needs(RowKey::Output, "game"));
 	if (!a.caps.pssr_path) Off(o, "no_hook");
 	if (!a.kyty) Off(o, NotWith(RowKey::Upscaler, "game"));
-	SetMiB(a, o, AddedMiB(a, s.upscaler, s.output, s.framegen, Source::Pssr));
+	SetMiB(o, AddedMiB(a, s.upscaler, s.output, s.framegen, Source::Pssr));
 }
 
 bool FilesThere(const TitleCaps& caps, const FrameGen::Description& d) {
@@ -209,7 +224,9 @@ void FrameGenRow(const Ask& a, Plan& p) {
 		const bool needs = Of(m.maker).needs_profile;
 		if (needs && !guides) Off(o, "no_hook");
 		if (AtTitleCadence(m.mode, caps.fg_dynamic_only) != m.mode) Off(o, "dynamic_only"); // (Changes::SetFrameGen runs it as dynamic)
-		SetMiB(a, o, AddedMiB(a, s.upscaler, s.output, m.mode, s.source));
+		SetMiB(o, AddedMiB(a, s.upscaler, s.output, m.mode, s.source));
+		const int upscaler = NeedMiB(a, s.upscaler, s.output), own = caps.framegen_mib[static_cast<size_t>(m.mode)];
+		if (m.mode != a.mem.framegen) Judge(o, ShortBy(a, s.upscaler, upscaler < 0 || own < 0 ? -1 : upscaler + own));
 		if (needs && !m.dynamic && caps.profile_untested && o.ok) o.note = "untested"; // (its guides are the profile's)
 	}
 }
@@ -229,7 +246,9 @@ void OutputRow(const Ask& a, Plan& p) {
 		// An upscaler keeps the game's output where the one asked for is below the render size (upscale/imageLayout.cpp, OutputNote::KeptForRender).
 		if (a.kyty && s.render_h > h && !caps.output_caps_render) Off(o, "below_render");
 		if (!a.kyty) Off(o, NotWith(RowKey::Upscaler, "game"));
-		if (a.kyty) SetMiB(a, o, AddedMiB(a, s.upscaler, h, s.framegen, s.source));
+		if (!a.kyty) continue;
+		SetMiB(o, AddedMiB(a, s.upscaler, h, s.framegen, s.source));
+		if (h != s.output) Judge(o, ShortBy(a, s.upscaler, NeedMiB(a, s.upscaler, h)));
 	}
 	auto& o1080 = Option(p, {RowKey::Output, "1080"});
 	if (a.kyty) Off(o1080, Needs(RowKey::Upscaler, "game"));

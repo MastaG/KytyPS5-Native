@@ -134,7 +134,7 @@ public:
 	[[nodiscard]] Size                          RefusedSize() const { return render_size_.RefusedSize(); } // Composite::RenderSizeFollower
 	void                                        EndRefusals() { render_size_.EndRefusals(); }
 	[[nodiscard]] bool                          Misfit() const { return misfits_.Lasting(); }
-	[[nodiscard]] IdleTime::Answer              Idle() const; // of an upscaler that runs. Not on the way of the packets, which tell themselves (Packets)
+	[[nodiscard]] IdleTime::Answer              Idle() const; // of the upscaler. Not on the way of the packets, which tell themselves (Packets)
 	[[nodiscard]] bool                          JitterRefused() { return Taa().JitterRefused(); } // for so long that the player is told
 
 private:
@@ -202,7 +202,7 @@ private:
 	void                         NoteRun(Size render, bool captured, WrittenNow written);
 	// pssrRoute.cpp
 	bool                         LiveFovWanted();
-	Adapters::Pssr::Reason       PacketsClosed(uint32_t render_h) const;
+	Adapters::Pssr::Reason       PacketsClosed(uint32_t render_h, uint32_t output_h) const;
 	Adapters::Pssr::Reason       UpscalePacket(const Adapters::Pssr::Arrival& p, uint64_t packet, uint64_t id, Boundary* out);
 	// compositeRoute.cpp
 	void     NoteLastPass(Adapters::Composite::LastPass pass);

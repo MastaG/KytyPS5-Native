@@ -48,8 +48,8 @@ of functions that `run/` or `native_gpu/nativeUpscaler.cpp` fills before the fir
 
 `run/` is one object of objects, `GameRun`, each made with references to those before it: `Title` (what is known of the executable), `Choices` (the player's), `OwnPage`
 (the control page), `Guides` and `HudPicture` (what frame generation takes), `Upscaler` (its run, its images, the memory it is lent), `Frames` (the game's passes
-into commands; it has the frames' lock) with `InFlight` (the frame worker's), `FlipPairing`, `Changes` (what a change of the choices sets off) and `Notices` (what
-the player is told). The rest of Kyty is reached through `emulator.h` alone, and asks through five headers of plain functions, one a kind of caller:
+into commands; it has the frames' lock) with `InFlight` (the frame worker's), `FlipPairing`, `Changes` (what a change of the choices sets off), `Notices` (what
+the player is told) and `MenuRoom` (what memory the menu's options are judged by). The rest of Kyty is reached through `emulator.h` alone, and asks through five headers of plain functions, one a kind of caller:
 `record.h` (the translator), `marks.h` (the end marks), `present.h` (VideoOut and the presenter), `desk.h` (the menu), `start.h` (the start and the game's threads).
 `native_gpu/nativeUpscaler.cpp` fills the one and answers the others with the one `GameRun` there is; `nativeUpscalerOff.cpp` answers in a build without the
 upscaler. `native_gpu/nativeUpscaler.h` is all five under their former name.
@@ -147,7 +147,8 @@ host in `run/upscaler` and a choice between the two in `Session::Parts`.
 1. A folder under `framegen/`: the generator, its `settings.h`, and `memoryNeed` with what it will allocate (held against what it does allocate by
    `picture_generator_tests`). Its sources go into the lists of `CMakeLists.txt` and `native_gpu/nativeGpu.cmake`, `memoryNeed.cpp` into those of the tests too.
 2. `framegen/generators.h`: a name in `Maker` with its entry in `kGenerators`, and for each cadence a name in `Mode` with its line in `kModes`.
-3. `framegen/memoryNeed.cpp`: its case. If it has settings: a field in `GeneratorAsk`, filled in `Guides::PlanFor` from a reader in `control/`.
+3. `framegen/memoryNeed.cpp`: its case. If it has settings: a field in `GeneratorAsk`, filled in `Guides::PlanFor` from a reader in `control/`. The log's line `framegen_took`, at the
+   end of each run of a generator (`framegen/broughtBack.h`), says what it was counted at and what came back.
 4. `presentation/window/frameGen<Name>.cpp`: a `Driver` (`frameGenDriver.h`), its `Make` function declared there and called in `frameGen.cpp`.
 5. `beta/image-options.json` as in step 2 above, in the row `framegen`; the keys in `IMAGE_KEYS` of `decky-plugin/main.py` and in `SettingsKeysOfOldFiles`.
 6. If it needs files that do not come with Kyty: `own_files` in its entry, `missing` in the catalog (neither compiles without the other), and in `V2ImageNow` of
@@ -177,6 +178,7 @@ system has too little memory left for it, and until it is known which shader set
 second whether there is room for a start, as long as one may come.
 What RECORD asks at every pass (`run/record.h`) takes no lock and reads nothing of the game's for a pass that nobody wants, and nearly all of a frame's
 thousands are such: `picture_cost_tests` counts it, for each way there is.
+While the Home menu's options are on the screen another reads once a second what memory there is for them (`run/menuRoom`).
 RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs; what a frame generator needs of that is an errand of its stage's
 thread (`framegen/errands.h`), and until it is over the game's frames are shown alone. PRESENT has four exceptions, all for frame generation:
 

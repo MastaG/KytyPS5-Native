@@ -163,10 +163,6 @@ PICTURE_TEST(StatusOfAnIdleUpscaler) {
 	CHECK(UpscalerState(f).AsAsked());
 	f.idle_seconds = 5;
 	CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits));
-	f.idle_refused = false; // a menu, as a rule: nothing of the game's upscales either, and no dialog comes of it
-	CHECK(Is(f, "Game's own", kNoSceneNow, Lasts::Starts) && UpscalerState(f).waits);
-	f.runs = false; // (a start is ahead: it says that)
-	CHECK(Is(f, "Game's own", "", Lasts::Starts));
 	f                = Runs();
 	f.idle_seconds   = 60;
 	f.images_refused = true; // what is known more closely goes first
@@ -190,6 +186,26 @@ PICTURE_TEST(StatusOfTheNetworksSize) {
 		CHECK(Is(f, runs, kSizeMoves, Lasts::Waits));
 		f.frame_failed = true;
 		CHECK(Is(f, runs, "it stopped by itself"));
+	}
+}
+
+// The upscaler runs or could, and the game shows nothing for it: a menu, or a scene drawn by a pass the profile does not name. Waiting, not failed.
+PICTURE_TEST(StatusWithoutAScene) {
+	for (const bool runs: {true, false}) { // (it can also be that no frame has come to start it)
+		auto f     = Runs();
+		f.runs     = runs;
+		f.idle_seconds = 5;
+		CHECK(Is(f, "Game's own", kNoSceneNow, Lasts::Waits) && UpscalerState(f).between);
+		const auto a = UpscalerState(f);
+		CHECK(FallbackText({"upscaler", a.asked, a.running, a.why, "kyty", a.waits}) == "HLX FSR 4.1.2 Lite is waiting: it finds no 3D scene in the game's picture now.");
+		CHECK(BetweenScenes({"upscaler", a.asked, a.running, a.why, "kyty", a.waits}) && !BetweenScenes({"upscaler", a.asked, a.running, kFirstScene, "kyty", true}));
+		// Whatever keeps it from running is said before that, and that it learns the picture.
+		f.calibrating = Learning;
+		CHECK(Is(f, "Game's own", kLearnsPicture, Lasts::Waits) && !UpscalerState(f).between);
+		f.images_refused = true;
+		CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits) && !UpscalerState(f).between);
+		f.frame_failed = true;
+		CHECK(Is(f, "Game's own", "stopped by itself"));
 	}
 }
 

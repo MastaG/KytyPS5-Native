@@ -54,10 +54,17 @@ public:
 	// ---- With what the title is ----
 	[[nodiscard]] Control::ChangeFacts Facts() const; // for Control::ChangeTo and the like
 	[[nodiscard]] bool                 UpscalesAtLastPass() const; // the upscaler works there, not at the TAA
+	// The height of the picture that Kyty's upscaler would make with these settings, as far as the game's frames have shown their output; 4K where none has come.
+	// What a start lays its images out for is the word on it (Upscaler::MakeRoom): this is for the time before a frame.
+	[[nodiscard]] int                  LinesWith(const Control::Settings& s) const;
+	// The height that the game's own upscaling pass writes, where Kyty's takes that pass's place and "Upscale to" therefore changes nothing: the pass writes less than 4K.
+	// 0: another way, or no frame has shown it yet.
+	[[nodiscard]] int                  PassLines() const;
 	[[nodiscard]] bool                 TableMapped() { return Offered() && title_.Profile().render_sizes; }
 	[[nodiscard]] int                  LevelOf(Titles::Preset preset) const; // kNoLevel: dynamic. Relative to the present upscaler's output
 	[[nodiscard]] int                  RestartForSize() const; // Titles::RestartForSize; 0 for a title without such presets
-	// "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size.
+	// "Upscale to" below 4K is chosen, and nothing fixes a render size that would leave room for it: the picture is written at the game's size, which is another
+	// one. Only once a frame has shown that.
 	[[nodiscard]] bool                 OutputUnused() const;
 
 	// ---- The game's output, as its frames have it ----
@@ -68,6 +75,7 @@ public:
 
 private:
 	[[nodiscard]] Control::Start LoadNow();
+	[[nodiscard]] bool           AtLastPassWith(const Control::Settings& s) const;
 
 	Title&                   title_;
 	const Emulator&          emulator_;

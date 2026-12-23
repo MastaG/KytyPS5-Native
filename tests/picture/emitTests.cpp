@@ -145,6 +145,8 @@ void WriteScaleTable(uint64_t table_off, const Texture& src, uint32_t sw, uint32
 	}
 	p[24] = sw - 1u;
 	p[25] = sh - 1u;
+	p[28] = 0u; // (this text had no jitter: gpu/emit writes 0 for an image without one)
+	p[29] = 0u;
 }
 } // namespace Old
 
@@ -282,7 +284,7 @@ PICTURE_TEST(EmitTables) {
 	}
 	for (const Size from: kSizes) {
 		for (const Size to: kSizes) {
-			CheckSamePage([&](uint8_t* p) { WriteScale(At(p, 0x20000), a, from, b, to); },
+			CheckSamePage([&](uint8_t* p) { WriteScale(At(p, 0x20000), a, from, {}, b, to); },
 			              [&] { Old::WriteScaleTable(0x20000, a, from.w, from.h, b, to.w, to.h); });
 		}
 	}

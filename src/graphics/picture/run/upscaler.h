@@ -101,6 +101,8 @@ public:
 		const long need = NeedMiB(upscaler, render_h, output_h);
 		return need < 0 || need <= most_that_fits_.load(std::memory_order_relaxed);
 	}
+	[[nodiscard]] long         HoldsMiB() const { return Upscale::IsUp(session_.Now()) ? holds_mib_.load() : 0; } // the one that runs, as its start asked for it
+	[[nodiscard]] Memory::Took LastTook(Control::UpscalerKind upscaler) const { return took_[static_cast<size_t>(upscaler)].load(); }
 	void LookForRoom(); // reads /proc
 	void WatchRoom();   // from before the first packet on: LookForRoom now, and then on a thread of its own as long as a packet may start an upscaler
 	Memory::LentMemory&                     GameMemory() { return game_memory_; }
@@ -109,11 +111,12 @@ public:
 	[[nodiscard]] const Gpu::OwnedBuffer&   Staging() const { return staging_; } // linear images of the diagnostic modes', and of dumps
 
 	// ---- The frame worker ----
-	void Served(const Adapters::CapturedFrame& frame, float gpu_ms);
+	void Served(const Adapters::CapturedFrame& frame, Size picture, float gpu_ms); // `picture`: what it was told to make
 	void ImagesGone();
 
 	// ---- What the player is told ----
 	[[nodiscard]] float LastMs() const { return last_ms_.load(); } // of the last frame, on the GPU
+	[[nodiscard]] int   MadeLines() const { return made_lines_.load(); } // the height of the last picture it made; 0: this run has made none, or none runs
 	[[nodiscard]] bool  SizeMoves() const { return sizes_.InVain() && Upscale::Of(session_.Now().kind).per_size; } // too fast for a network that is for one size
 	[[nodiscard]] std::string TierNote() const { return tier_.Note(); } // which shader set FSR 4 took (Upscale::TierNote)
 
@@ -140,6 +143,7 @@ private:
 	std::atomic<bool>  output_kept_told_ {false};
 	std::atomic<bool>  history_begins_ {true};
 	std::atomic<float> last_ms_ {0.0f};
+	std::atomic<int>   made_lines_ {0};
 
 	std::atomic<Adapters::Composite::LastPass> last_pass_ {Adapters::Composite::LastPass::None};
 	std::atomic<uint32_t>                      packet_output_w_ {0}, packet_output_h_ {0};
@@ -161,6 +165,7 @@ private:
 		long                  mib      = -1;
 	} counted_; // what the table says of the present run. Its start writes it, its end reads it
 	std::array<std::atomic<Memory::Took>, static_cast<size_t>(Control::UpscalerKind::Count)> took_ {}; // the last run of each
+	std::atomic<long>         holds_mib_ {0}; // of the last start that there was room for
 	std::atomic<long>         most_that_fits_ {std::numeric_limits<long>::max()}; // (Memory::MostThatFits; until it is read nothing is refused, as for unknown figures)
 };
 

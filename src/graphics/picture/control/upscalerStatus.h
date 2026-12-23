@@ -2,6 +2,7 @@
 //
 // Pure: the caller collects the facts, twice a second at most, and gives the answers to the menu.
 #pragma once
+#include "graphics/picture/control/fallbacks.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/ledger/missingGuides.h"
 
@@ -74,16 +75,20 @@ struct UpscalerFacts {
 	Size refused_size;            // a render size the route before the last pass has refused for a while
 	bool jitter_refused  = false;
 	bool images_refused  = false; // for a while no frame's images have fitted the upscaler's
-	double idle_seconds    = 0;      // for how long the game has shown pictures of which the running upscaler got none (run/idleTime.h)
+	double idle_seconds    = 0;      // for how long the game has shown pictures without one for the upscaler, which runs or may start (run/idleTime.h)
 	bool   idle_refused    = false;  // and it asks for upscaling all the same
 	bool calibration_waits = false;  // for memory
 	std::function<bool()> calibrating = [] { return false; }; // whether the game's TAA is still being measured; asked only when nothing else is left to say
 };
 struct UpscalerAnswer: Shortfall {
-	bool               starting = false; // it has not run yet, or there is no scene for it now: nothing of the game's upscales in its place
+	bool               starting = false; // it has not run yet
+	bool               between  = false; // it can run, and there is nothing for it at the moment
 	[[nodiscard]] bool AsAsked() const { return running.empty(); }
 };
 UpscalerAnswer UpscalerState(const UpscalerFacts& facts);
+
+// The row's report for `between`. It says what goes on now, and nothing about the run as a whole: the plan file, which is read after the game, leaves it out.
+inline bool BetweenScenes(const Fallback& f) { return f.waits && f.row == "upscaler" && f.why == kNoSceneNow; }
 
 // The upscaler a change of the settings did not take. Held until another one is taken or the player has been told.
 class Refusal { // any thread

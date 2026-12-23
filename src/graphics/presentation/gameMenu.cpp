@@ -15,6 +15,7 @@
 #include "graphics/picture/control/planFile.h"
 #include "graphics/picture/control/statusLine.h"
 #include "graphics/picture/control/switches.h"
+#include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/upscale/upscalers.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
@@ -912,6 +913,7 @@ V2Image V2ImageNow(bool staged = true) {
 	c.preset_rows         = v.backend == RrBackend::None && RenderChoices().size() > 1; // (the preset patches: G15)
 	c.ps5_h               = v.ps5_h;
 	c.output_h            = v.output_h > 0 ? v.output_h : 2160;
+	c.pass_output_h       = PassLines();
 	im.disp               = DisplayNow();
 	auto& n               = im.now;
 	n.env_set             = IP::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")); // (greyed: pinned in the env file, KYTYPS5_PIN; G21)
@@ -976,8 +978,9 @@ V2Image V2ImageNow(bool staged = true) {
 	} else if (!next.framegen.empty()) {
 		im.want.framegen = IP::FrameGenOfKey(next.framegen);
 	}
-	im.plan_now = IP::Resolve(c, n, im.disp, IP::MemBudget {});
-	im.plan     = IP::Resolve(c, im.want, im.disp, IP::MemBudget {});
+	const auto room = staged ? MenuBudget() : IP::MemBudget {}; // (the plan file is read when the game is gone, and its memory with it)
+	im.plan_now = IP::Resolve(c, n, im.disp, room);
+	im.plan     = IP::Resolve(c, im.want, im.disp, room);
 	// What runs: the source and the output size are this start's (an output the engine takes live: the one it writes at
 	// now), and so is the render size of a backend that sets it at start.
 	im.run        = n;
@@ -999,23 +1002,22 @@ V2Image V2ImageNow(bool staged = true) {
 		im.run.render      = h > 0 ? RR::Choice {RR::Kind::Fixed, h} : RR::Choice {RR::Kind::Game, 0};
 		im.run.render_h    = h;
 	}
-	im.plan_run           = IP::Resolve(c, im.run, im.disp, IP::MemBudget {});
-	im.plan_now.fallbacks = im.plan.fallbacks = im.plan_run.fallbacks = FallbacksNow();
+	im.plan_run           = IP::Resolve(c, im.run, im.disp, room);
+	auto fallbacks        = FallbacksNow();
+	if (!staged) std::erase_if(fallbacks, IP::BetweenScenes); // (the plan file: what this run was like)
+	im.plan_now.fallbacks = im.plan.fallbacks = im.plan_run.fallbacks = std::move(fallbacks);
 	const auto& instead   = im.plan_run.fallbacks;
 	im.run.hlx_vulkan     = IP::HlxVulkanAsked() && std::none_of(instead.begin(), instead.end(), [](const auto& f) { return f.row == "hlx_backend"; });
-	// The height that is written: the 1080p screen the run script told the game of; the game's own upscaler or the plain
-	// scaling in place of Kyty's, an output below the render size (picture/run/upscaler.cpp hlx_output_kept), and one that no fixed render size goes
-	// with, keep 4K.
 	bool stands_in = false;
 	for (const auto& f: im.plan_run.fallbacks) {
 		stands_in = stands_in || (f.row == "upscaler" && (f.running == UpscalerName(UpscalerKind::Game) || f.running == "Plain scaling (softer)" || f.running == "Off"));
 	}
-	const char* told = std::getenv("KYTY_VIDEO_OUT_RESOLUTION");
-	if (im.run.upscaler == IP::UpscalerKind::Game && StartOutputHeight() == 1080 && told != nullptr && told[0] != '\0') {
-		im.plan_run.output_h = 1080;
-	} else if (!drs.target && im.run.output != 0 && (stands_in || im.run.output < im.run.render_h || OutputUnused())) {
-		im.plan_run.output_h = 2160;
-	}
+	const char* told     = std::getenv("KYTY_VIDEO_OUT_RESOLUTION"); // (by the run script)
+	im.plan_run.output_h = IP::OutputNow(im.plan_run, im.run, {.screen_1080   = StartOutputHeight() == 1080 && told != nullptr && told[0] != '\0',
+	                                                           .stands_in     = stands_in,
+	                                                           .made          = MadeLines(),
+	                                                           .engine_writes = drs.target,
+	                                                           .unused        = OutputUnused()});
 	// The render rows' steps as this backend offers them now, for the plan file: Decky's rows use them instead of its own
 	// lists (gaps.md G27). Value row: "scale:<N>" then "fixed:<H>", with the menu's text; Lowest: the floor heights.
 	if (v.backend != RrBackend::None && !v.unavailable) {
@@ -1085,18 +1087,10 @@ std::string UpscalingNote(UpscalingItem item) {
 			       "between them resize one of the game's sizes when it starts: from the next start. The output stays 4K.";
 		}
 		if (v.backend == RrBackend::Bounds && v.unavailable) {
-			return "Not available for this version of the game: its resolution controls were found in 01.005.002.";
+			return "Not available for this version of the game: its resolution controls were found in another one.";
 		}
-		if (v.backend == RrBackend::Bounds && item == UpItemRenderFloor) {
-			return "Lowest: the smallest size the game's dynamic resolution may drop to when a scene is heavy (900p on a PS5). "
-			       "Lower keeps the frame rate up in heavy scenes with a softer picture; higher keeps the picture sharper and lets "
-			       "the frame rate drop. Never above the upper limit. Changes now; kept for the next start.";
-		}
-		if (v.backend == RrBackend::Bounds) {
-			return n + "Changes now. The game's resolution is dynamic (900p to 1296p on a PS5): Scale and Fixed set the upper "
-			           "limit, the Lowest row the lower one. Above 1296p the game allocates larger render buffers once. The output "
-			           "stays 4K; the game's own TSR scales up.";
-		}
+		if (v.backend == RrBackend::Bounds && item == UpItemRenderFloor) return RR::LowestNote(RrGameFloorHeight());
+		if (v.backend == RrBackend::Bounds) return n + RR::BoundsNote(RrGameFloorHeight(), v.ps5_h, 2160);
 		const bool gt7 = v.backend == RrBackend::Mode && Loader::RenderModeTable::State().game == Loader::RenderModeTable::Game::Gt7;
 		if (v.backend == RrBackend::Mode && v.unavailable) {
 			return std::string("Not available for this version of the game: its resolution controls were found in ") +
@@ -5379,7 +5373,7 @@ int TakeGameMenuPadSync() noexcept {
 uint64_t GameMenuRevision() noexcept {
 	return g_revision.load(std::memory_order_acquire) + Libs::Controller::PadRouterRevision() +
 	       Profiles::Revision() + Loader::GraphicsSettings::Revision() + DeckyBundle::Revision() +
-	       MakoModel::Revision();
+	       MakoModel::Revision() + NativeUpscaler::MenuBudgetChanges();
 }
 
 void DrawGameMenu(vk::Extent2D extent) {
