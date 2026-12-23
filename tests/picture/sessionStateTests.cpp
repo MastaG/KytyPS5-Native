@@ -9,6 +9,7 @@ using namespace Picture::Upscale;
 
 namespace {
 
+// (NoRoom, which only adds a word to a failure, has a test of its own.)
 constexpr Event kEvents[] = {Event::StartAsked,  Event::StopAsked, Event::NewAttempt, Event::StartDone, Event::StartFailed,
                              Event::FrameOk, Event::FrameFailed, Event::Drained, Event::StopDone};
 
@@ -140,6 +141,24 @@ PICTURE_TEST(SessionFormerRunIsIgnored) {
 				if (OfARun(e)) CHECK(Step(m, e, other) == Act::Ignore && m == from);
 			}
 		}
+	}
+}
+
+// "Not enough memory" is said of the present choice or not at all: it comes and goes with what counts for that, and changes nothing else.
+PICTURE_TEST(SessionNoRoomIsTheChoices) {
+	for (const Machine& from: kStates) {
+		Machine told = from;
+		CHECK(Step(told, Event::NoRoom, 5) == (CountsForTheChoice(from) ? Act::None : Act::Ignore));
+		CHECK(told.no_room == CountsForTheChoice(from));
+		for (const Event e: kEvents) {
+			Machine   then = from, after = told;
+			const Act act  = Step(then, e, 5, Network::Dlss);
+			CHECK(Step(after, e, 5, Network::Dlss) == act);
+			then.no_room = told.no_room && CountsForTheChoice(then);
+			CHECK(after == then);
+		}
+		Machine former = from;
+		CHECK(Step(former, Event::NoRoom, 4) == Act::Ignore && former == from);
 	}
 }
 

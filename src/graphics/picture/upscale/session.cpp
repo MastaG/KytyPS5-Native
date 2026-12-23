@@ -59,12 +59,10 @@ void Session::AskStop() {
 
 void Session::NewAttempt() {
 	(void)Tell(Event::NewAttempt);
-	no_room_.store(false); // (last: from the event on nothing of the former run sets it again)
 }
 
 void Session::RefuseForMemory() {
-	std::lock_guard lock(mutex_);
-	if (CountsForTheChoice(machine_)) no_room_.store(true);
+	(void)Tell(Event::NoRoom);
 }
 
 void Session::FrameOk() {

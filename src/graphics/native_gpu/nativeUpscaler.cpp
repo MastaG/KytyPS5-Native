@@ -1444,7 +1444,7 @@ Control::UpscalerFacts UpscalerFactsNow() {
 	f.not_built    = up == UpscalerKind::HlxDlss && HlxDlssMissing();
 	f.frame_failed = run.failed == Upscale::FailedAt::Frame;
 	f.start_failed = run.failed == Upscale::FailedAt::Start;
-	f.no_memory    = g_session.NoRoom();
+	f.no_memory    = run.no_room;
 	f.files_missing = f.start_failed && up != UpscalerKind::Fsr3 && HlxNotSetUp();
 	f.runs         = Upscale::IsUp(run);
 	f.pssr         = Loader::PssrUnlock::Enabled();

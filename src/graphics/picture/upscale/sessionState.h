@@ -28,6 +28,7 @@ enum class Event : uint8_t {
 	StartFailed,
 	FrameOk, // a frame has come back
 	FrameFailed,
+	NoRoom,  // what fails, or has just failed, does so for lack of memory
 	Drained, // no frame is owed and nobody reads the shared images
 	StopDone,
 };
@@ -39,7 +40,8 @@ struct Machine {
 	bool     proven     = false; // a frame of this run has come back: before that it may still be building its network
 	bool     stop_asked = false; // during Starting only: the start is not interrupted, its end is a stop
 	// Failed: what failed. Draining and Stopping: whether a failure was why they began, and so whether they end in Failed or in Off.
-	FailedAt    failed = FailedAt::None;
+	FailedAt    failed  = FailedAt::None;
+	bool        no_room = false; // for lack of memory. Only while CountsForTheChoice
 	friend bool operator==(const Machine&, const Machine&) = default;
 };
 
@@ -51,6 +53,11 @@ enum class Act : uint8_t {
 	Ignore,         // nothing to do with the present run
 	Unexpected,     // cannot happen: a mistake in the caller, worth a log line
 };
+
+// Whether a bad end of this run now would be told of the present choice: not when the run is only being cleared away for another start.
+constexpr bool CountsForTheChoice(const Machine& m) {
+	return m.phase == Phase::Starting ? !m.stop_asked : m.failed != FailedAt::None;
+}
 
 // What `e` does to `m`. `generation`: the run a working thread reports about. `asked`: with StartAsked, what to start.
 [[nodiscard]] inline Act Step(Machine& m, Event e, uint32_t generation = 0, Network asked = Network::None) {
@@ -70,19 +77,22 @@ enum class Act : uint8_t {
 		case Event::StopAsked:
 			if (m.phase == Phase::Starting) {
 				m.stop_asked = true;
+				m.no_room    = false;
 				return Act::None;
 			}
 			if (m.phase != Phase::Running) return Act::Ignore;
 			m.phase = Phase::Draining;
 			return Act::CloseAdmission;
 		case Event::NewAttempt:
-			if (m.failed == FailedAt::None) return Act::Ignore;
-			m.failed = FailedAt::None;
+			if (m.failed == FailedAt::None) return Act::Ignore; // (a start that no stop was asked for is the new choice's own)
+			m.failed  = FailedAt::None;
+			m.no_room = false;
 			if (m.phase == Phase::Failed) m.phase = Phase::Off;
 			return Act::None;
 		case Event::StartDone:
 			if (m.phase != Phase::Starting) return Act::Unexpected;
-			m.phase = m.stop_asked ? Phase::Draining : Phase::Running;
+			m.phase   = m.stop_asked ? Phase::Draining : Phase::Running;
+			m.no_room = false;
 			return std::exchange(m.stop_asked, false) ? Act::CloseAdmission : Act::None;
 		case Event::StartFailed: // (after a stop was asked for, it was the start of a choice that no longer holds: the new one has not been tried)
 			if (m.phase != Phase::Starting) return Act::Unexpected;
@@ -97,6 +107,10 @@ enum class Act : uint8_t {
 			m.failed = FailedAt::Frame;
 			m.phase  = Phase::Draining;
 			return Act::CloseAdmission;
+		case Event::NoRoom:
+			if (!CountsForTheChoice(m)) return Act::Ignore;
+			m.no_room = true;
+			return Act::None;
 		case Event::Drained:
 			if (m.phase != Phase::Draining) return Act::Unexpected;
 			m.phase = Phase::Stopping;
@@ -128,10 +142,6 @@ constexpr bool StopNeeded(const Machine& m, bool changed) {
 // Whether a start (or a restart) is ahead or under way, so that frame generation leaves it its memory: until the first frame is back.
 constexpr bool Busy(const Machine& m, bool wanted) {
 	return wanted && m.failed == FailedAt::None && !(m.phase == Phase::Running && m.proven);
-}
-// Whether a bad end of this run now would be told of the present choice: not when the run is only being cleared away for another start.
-constexpr bool CountsForTheChoice(const Machine& m) {
-	return m.phase == Phase::Starting ? !m.stop_asked : m.failed != FailedAt::None;
 }
 // Whether the game's own upscaler does the work, and needs its memory back: not while another one of Kyty's is only on its way.
 constexpr bool GameUpscales(const Machine& m, bool wanted) {

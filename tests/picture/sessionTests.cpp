@@ -106,9 +106,9 @@ PICTURE_TEST(RunFailsToStart) {
 	CHECK(g_last_line == "{\"event\":\"hlx_start_failed\",\"why\":\"layout_status\",\"errno\":0,\"status\":1,\"connect_ms\":0,\"layout_ms\":0,\"limit_ms\":40000}");
 	CHECK(!f.session.Start(Always(Network::Fsr31), [] { return true; })); // the same choice is not tried again
 	f.session.RefuseForMemory();
-	CHECK(f.session.NoRoom());
+	CHECK(f.session.Now().no_room);
 	f.session.NewAttempt();
-	CHECK(Is(f.session, Phase::Off) && !f.session.NoRoom());
+	CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room);
 
 	f.RefusesImages() = true;
 	CHECK(!f.Start() && Why() == "import");
@@ -165,11 +165,28 @@ PICTURE_TEST(RunFormerStartHasNoRoom) {
 		CHECK(Soon([&] { return f.session.Now().phase != Phase::Starting; }));
 	};
 	begin(true);
-	CHECK(Is(f.session, Phase::Off) && !f.session.NoRoom());
+	CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room);
 	begin(false);
-	CHECK(Is(f.session, Phase::Failed, FailedAt::Start) && f.session.NoRoom());
+	CHECK(Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room);
 	f.session.NewAttempt();
-	CHECK(!f.session.NoRoom());
+	CHECK(!f.session.Now().no_room);
+}
+
+// The new choice is stored, and its start is refused before the session is told of the attempt: that word is the new one's, and stays.
+PICTURE_TEST(RunNewStartHasNoRoom) {
+	FakeSession       f;
+	std::atomic<bool> refused {false}, go {false};
+	CHECK(f.session.Start(Always(Network::Fsr4), [&] {
+		f.session.RefuseForMemory();
+		refused = true;
+		while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+		return false;
+	}));
+	CHECK(Soon([&] { return refused.load(); }));
+	f.session.NewAttempt();
+	go = true;
+	CHECK(Soon([&] { return f.session.Now().phase != Phase::Starting; }));
+	CHECK(Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Now().no_room);
 }
 
 // Another choice is stored just as the start of the former one begins. Whoever stored it saw nothing to stop: Start does.
@@ -316,12 +333,12 @@ PICTURE_TEST(RunHelperServes) {
 	CHECK(g_last_line.starts_with("{\"event\":\"hlx_connected\",\"process\":\"") && !g_last_line.starts_with("{\"event\":\"hlx_connected\",\"process\":\"\""));
 	f.session.AskStop();
 	StopNow(f);
-	CHECK(Is(f.session, Phase::Off) && !f.session.NoRoom() && Notes::The().Take() == "wake, unmap 6, images gone, join, hlx_stopped");
+	CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room && Notes::The().Take() == "wake, unmap 6, images gone, join, hlx_stopped");
 	CHECK(StartHelperThat(f, "killed at the end"));
 	f.session.AskStop();
 	StopNow(f);
 	// The kernel took it for its memory. Nothing of the player's has failed by that: the log has it, he is not told.
-	CHECK(Is(f.session, Phase::Off) && !f.session.NoRoom() && Notes::The().Count("hlx_ended") == 1 && Notes::The().Count("hlx_killed") == 1);
+	CHECK(Is(f.session, Phase::Off) && !f.session.Now().no_room && Notes::The().Count("hlx_ended") == 1 && Notes::The().Count("hlx_killed") == 1);
 }
 
 // The next server never shares the memory with this one: a stop ends when everything the helper has started is gone too.
@@ -398,7 +415,7 @@ PICTURE_TEST(RunHelperEndsAtAFrame) {
         if (other_choice) f.session.NewAttempt();
         StopNow(f);
         const std::string notes = Notes::The().Take();
-        no_room                 = f.session.NoRoom();
+        no_room                 = f.session.Now().no_room;
         f.session.NewAttempt();
         return notes;
 	};
@@ -412,10 +429,10 @@ PICTURE_TEST(RunHelperEndsAtAFrame) {
 PICTURE_TEST(RunHelperEndsAtOnce) {
 	const HelperHome home;
 	FakeSession      f(home.paths);
-	CHECK(!StartHelperThat(f, "exit") && Is(f.session, Phase::Failed, FailedAt::Start) && Why() == "exited" && !f.session.NoRoom());
+	CHECK(!StartHelperThat(f, "exit") && Is(f.session, Phase::Failed, FailedAt::Start) && Why() == "exited" && !f.session.Now().no_room);
 	CHECK(g_last_line.find("\"exited\":1,\"exit_code\":3,\"signal\":0,") != std::string::npos);
 	f.session.NewAttempt();
-	CHECK(!StartHelperThat(f, "killed") && f.session.NoRoom() && Notes::The().Take() == "hlx_spawn, hlx_killed, hlx_start_failed");
+	CHECK(!StartHelperThat(f, "killed") && f.session.Now().no_room && Notes::The().Take() == "hlx_spawn, hlx_killed, hlx_start_failed");
 	CHECK(g_last_line.find("\"exited\":1,\"exit_code\":-1,\"signal\":9,") != std::string::npos);
 }
 
@@ -424,9 +441,9 @@ PICTURE_TEST(RunHelperEndsAtTheLayout) {
 	const HelperHome home;
 	FakeSession      f(home.paths);
 	CHECK(!StartHelperThat(f, "killed at the layout") && Is(f.session, Phase::Failed, FailedAt::Start));
-	CHECK(f.session.NoRoom() && Notes::The().Take() == "hlx_spawn, hlx_start_failed, hlx_ended, hlx_killed");
+	CHECK(f.session.Now().no_room && Notes::The().Take() == "hlx_spawn, hlx_start_failed, hlx_ended, hlx_killed");
 	f.session.NewAttempt();
-	CHECK(!StartHelperThat(f, "exits at the layout") && !f.session.NoRoom() && Notes::The().Take() == "hlx_spawn, hlx_start_failed, hlx_ended");
+	CHECK(!StartHelperThat(f, "exits at the layout") && !f.session.Now().no_room && Notes::The().Take() == "hlx_spawn, hlx_start_failed, hlx_ended");
 	CHECK(g_last_line == "{\"event\":\"hlx_ended\",\"exit_code\":3,\"signal\":0}");
 	f.session.NewAttempt();
 	CHECK(!StartHelperThat(f, "refuses the layout") && Notes::The().Take() == "hlx_spawn, hlx_start_failed"); // (Kyty ends that one)
