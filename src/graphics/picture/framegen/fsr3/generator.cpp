@@ -23,6 +23,8 @@ bool Taken(const Target& real) {
 	return FormatTaken(real.format) && LargeEnough(SizeOf(real.extent));
 }
 
+constexpr int kManyFrames = 120; // some seconds: guides that cannot be used are usual at a loading screen
+
 } // namespace
 
 struct Generator::Impl {
@@ -42,6 +44,7 @@ struct Generator::Impl {
 	bool MakeResources(const Target& real, vk::Extent2D largest);
 	void FreeResources();
 	void TellNotTaken(const Target& real);
+	void TellUnusable(int worth_telling, const char* why);
 	void TellFrame() const;
 
 	Encoding Colors() const { return {pq, linear}; }
@@ -70,6 +73,7 @@ struct Generator::Impl {
 	bool     reset         = true; // the next frame (dynamic: the next pair) does not follow the last one
 	bool     prime         = true; // dynamic: nothing to generate from yet, the next Generate only fills the history
 
+	Interruption              interruption;
 	std::optional<vk::Format> told_format; // the last frame TellNotTaken spoke of
 	vk::Extent2D              told_size {};
 };
@@ -113,6 +117,7 @@ bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest) {
 		check.Free();
 	}
 	setup.front.running(); // (after a picture format it did not take, or an earlier failure)
+	interruption.Running();
 	size           = real.extent;
 	format         = real.format;
 	pq             = pq_wanted;
@@ -126,19 +131,30 @@ bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest) {
 // Everything there for this frame and its guides, and those usable.
 bool Generator::Impl::Ready(const Target& real, const Guides& f, bool flow_copy) {
 	const vk::Extent2D largest {std::max(f.capacity_w, f.depth.width), std::max(f.capacity_h, f.depth.height)};
-	if (!GuidesUsable(f) || !imported.Ready() || !MakeResources(real, largest)) return false;
-	if (!flow_copy || inputs.MakeFlowCopy(real.format)) return true;
-	health.Fail("image allocation failed");
-	return false;
+	if (!GuidesUsable(f)) {
+		TellUnusable(kManyFrames, "this game's depth and motion can't be used");
+		return false;
+	}
+	if (!imported.Ready() || !MakeResources(real, largest)) return false;
+	if (flow_copy && !inputs.MakeFlowCopy(real.format)) {
+		health.Fail("image allocation failed");
+		return false;
+	}
+	if (interruption.Usable() == Interruption::Tell::Running) setup.front.running();
+	return true;
 }
 
-// Once for each format and size: such frames are shown without generated ones.
+void Generator::Impl::TellUnusable(int worth_telling, const char* why) {
+	if (interruption.Unusable(worth_telling) == Interruption::Tell::Off) setup.front.off(why);
+}
+
+// In the log once for each format and size: such frames are shown without generated ones.
 void Generator::Impl::TellNotTaken(const Target& real) {
+	TellUnusable(1, "it can't use this game's picture format");
 	if (real.format == told_format && real.extent == told_size) return;
 	told_format = real.format;
 	told_size   = real.extent;
 	Report("frames not taken: format %s, %ux%u\n", vk::to_string(real.format).c_str(), real.extent.width, real.extent.height);
-	setup.front.off("it can't use this game's picture format");
 }
 
 bool Generator::Impl::Begin(vk::CommandBuffer command, const Target& real) {

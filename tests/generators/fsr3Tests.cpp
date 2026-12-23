@@ -1,5 +1,6 @@
 // The FSR 3 generator with FidelityFX's own code, over a device that keeps books (fakeVulkan.h).
 #include "generators/fsr3World.h"
+#include "graphics/picture/framegen/fsr3/generatorRules.h"
 #include "picture/check.h"
 
 #include <cstdio>
@@ -68,16 +69,36 @@ PICTURE_TEST(Fsr3FailedStart) {
 	fail_each(false, 1080);
 }
 
-// A picture format it cannot take is told at both cadences, once.
+// A picture format it cannot take is told at both cadences, once, and the player hears it when pictures are generated again.
 PICTURE_TEST(Fsr3TellsOfAFormat) {
+	constexpr auto kUsual = vk::Format::eA2B10G10R10UnormPack32, kOdd = vk::Format::eR16G16B16A16Sfloat;
 	for (const bool dynamic: {false, true}) {
 		Fsr3World  w;
-		const auto next = [&] { return dynamic ? w.Dynamic() : w.Fixed(); };
-		CHECK(!next() && next());
-		w.format = vk::Format::eR16G16B16A16Sfloat;
-		w.Pause();
-		CHECK(!next() && !next() && w.off && w.why == "it can't use this game's picture format" && w.told_off == 1);
+		const auto next = [&](vk::Format format) {
+			if (format != w.format) w.Pause(); // (the presenter pairs only frames that are alike)
+			w.format = format;
+			return dynamic ? w.Dynamic() : w.Fixed();
+		};
+		CHECK(!next(kUsual) && next(kUsual) && w.told_running == 1);
+		CHECK(!next(kOdd) && !next(kOdd) && w.off && w.why == "it can't use this game's picture format" && w.told_off == 1);
+		for (int i = 1; i < Fsr3::Interruption::kOver; i++) (void)next(kUsual);
+		CHECK(w.off && !next(kOdd) && w.told_off == 1); // one odd frame among the usual ones: no news
+		for (int i = 1; i < Fsr3::Interruption::kOver; i++) (void)next(kUsual);
+		CHECK(w.off && next(kUsual) && !w.off && w.told_running == 2);
+		CHECK(!next(kOdd) && w.off && w.told_off == 2);
 	}
+}
+
+// Guides that cannot be used: told when it lasts.
+PICTURE_TEST(Fsr3TellsOfUnusableGuides) {
+	Fsr3World w;
+	CHECK(!w.Fixed() && w.Fixed());
+	w.fov_y = 0;
+	for (int i = 0; i < 119; i++) CHECK(!w.Fixed() && !w.off);
+	CHECK(!w.Fixed() && w.off && w.why == "this game's depth and motion can't be used");
+	w.fov_y = 1;
+	for (int i = 0; i < Fsr3::Interruption::kOver; i++) (void)w.Fixed();
+	CHECK(!w.off);
 }
 
 // The usual way, at both cadences: the first frame fills the history, each later one gives a picture, and nothing is left behind.
