@@ -10,8 +10,8 @@
 #include "graphics/native_gpu/nativeShaderPatches.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/upscaler/helperPolicy.h"
-#include "graphics/native_gpu/upscaler/hlxSkipNote.h"
-#include "graphics/native_gpu/upscaler/hlxWire.h"
+#include "graphics/picture/upscale/helperProcess.h"
+#include "graphics/picture/upscale/wire.h"
 #include "graphics/native_gpu/upscaler/pssrBridge.h"
 #include "graphics/native_gpu/upscaler/taaCalibration.h"
 #include "graphics/native_gpu/upscaler/temporalInputs.h"
@@ -50,7 +50,6 @@
 #include <sys/un.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
-#include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <poll.h>
@@ -77,12 +76,11 @@
 #include <set>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
 #include <nlohmann/json.hpp>
-
-extern char** environ;
 
 namespace NativeUpscaler {
 namespace {
@@ -548,6 +546,7 @@ uint64_t                 g_pssr_exposure_resets = 0;
 uint64_t                              g_sequence = 0;
 
 // ---- HLX server (helper/hlx_server.cpp) or the in-process FSR 3.1 server (nativeFsr3.cpp): upscaler/hlxWire.h ----
+namespace Wire = Picture::Upscale::Wire;
 using Wire::kDoneMagic;
 using Wire::kFrameMagic;
 using Wire::kLayoutMagic;
@@ -558,7 +557,7 @@ using Wire::WireLayoutReply;
 constexpr unsigned kHlxOrder[6] = {kColor, kDepth, kMotion, kReactive, kComposition, kOutput}; // (Wire::Region order)
 static_assert(Wire::kRegions == 6);
 int g_hlx = -1; // connected socket
-// ---- HLX pipelining (dmorazasanchez's; upscaler/hlxWire.h): each switch off unless set to 1 ----------------------
+// ---- HLX pipelining (dmorazasanchez's; picture/upscale/wire.h): each switch off unless set to 1 ----------------------
 // KYTY_HLX_PRERECORD: when the title's translator reaches a gated boundary, the helper records the frame's command list
 // (kPrepMagic) while the GPU still renders up to it; at the boundary a WireGo submits it. dmorazasanchez's default is on;
 // here off. Only once a note (WireSubmitted) showed the helper takes it (g_prep_ok; the request for notes goes with it).
@@ -589,6 +588,20 @@ std::atomic<bool> g_early_ok {true};        // cleared for the session when earl
 std::atomic<bool> g_prep_ok {false};        // the connected helper sent a WireSubmitted note (takes kPrepMagic, WireGo)
 std::atomic<bool> g_start_ok {false};       // and its notes say it takes kGoFenceMagic (status bit 1)
 uint64_t          g_early_released = 0, g_early_checked = 0, g_early_suspect = 0, g_early_failed = 0, g_early_started = 0;
+namespace Upscale = Picture::Upscale;
+// What the run script says about the helper; it does not change while Kyty runs. Read at the first use, and never freed: this file's
+// threads run until the process has gone.
+const Upscale::HelperPaths& HlxPaths() {
+	static const auto& paths = *[] {
+		const auto value = [](const char* name) {
+			const char* v = std::getenv(name);
+			return v != nullptr ? std::optional<std::string>(v) : std::nullopt;
+		};
+		return new Upscale::HelperPaths {
+		    .home = value("KYTY_HLX_HOME"), .proton = value("KYTY_HLX_PROTON"), .runtime_dir = value("XDG_RUNTIME_DIR"), .external_socket = value("KYTY_HLX_SOCKET")};
+	}();
+	return paths;
+}
 // The helper's lifecycle. A switch between HLX networks restarts it (freed memory is not given back inside it:
 // vkd3d pools and the networks keep it), a switch to the title's FSR3 or an HLX failure stops it: it never holds
 // two networks, and nothing when HLX is not in use.
@@ -597,9 +610,7 @@ Common::ChildLauncher::Child g_hlx_child; // the helper's process, when this Kyt
 // SIGKILL, and Kyty's own (ChildLauncher::Kill) takes the status with it. Until the player tries an upscaler again.
 std::atomic<bool>     g_hlx_no_room {false};
 void                  NoteHelperEnd(int wait_status) {
-	if (!WIFSIGNALED(wait_status) || WTERMSIG(wait_status) != SIGKILL) return;
-	g_hlx_no_room.store(true);
-	LogJson("{\"event\":\"hlx_killed\",\"available_mib\":%ld}", Memory::AvailableMiB());
+	if (Upscale::EndedForMemory(wait_status)) g_hlx_no_room.store(true);
 }
 std::atomic<int>      g_hlx_kind {0};             // the upscaler (UpscalerKind) the helper was started for; the choice may be another by now
 std::vector<uint64_t> g_hlx_imports;              // KFD handles of the imported shared textures
@@ -625,58 +636,19 @@ std::atomic<int>      g_hlx_spawned_full {-1};    // the running helper was give
 std::atomic<double>   g_hlx_last_release {0.0};   // when the last HLX boundary was released (its unpack follows)
 std::atomic<int64_t>  g_hlx_spawn_time {0};       // when SpawnHlxServer started the running helper (time(), 0: not by us)
 
-// HLX FSR 4's running shader set when HelixSR's skip list made it leave out one it tries first (HlxSkip::Note, e.g.
-// "tier 1 (skip list)": PPSA38500 10.4 instead of 5.0 ms a frame), for the menu's status line. Read from HLX_FSR.log next to
-// the DLL once per helper start, right after the layout reply (the context exists then, and the log's line with it);
-// a log not yet written for this start (older than the spawn) or without a running tier is looked at again by HlxTierNote
-// at most every 3 s, kHlxTierTries times in all. Cleared when the helper stops. Never on the frame path.
-constexpr int kHlxTierTries = 10;
-std::mutex    g_hlx_tier_mutex;
-std::string   g_hlx_tier_note;      // empty: tier 0, no skip list, or not known
-int           g_hlx_tier_tries = 0; // reads left for this helper start
-double        g_hlx_tier_next  = 0.0;
-// Caller holds g_hlx_tier_mutex.
-void HlxTierRead() {
-	g_hlx_tier_tries = std::max(g_hlx_tier_tries - 1, 0);
-	g_hlx_tier_next  = MonoSec() + 3.0;
-	const char* home = std::getenv("KYTY_HLX_HOME");
-	if (home == nullptr) {
-		g_hlx_tier_tries = 0;
-		return;
-	}
-	const std::string path = std::string(home) + "/dlls/hlx/HLX_FSR.log";
-	struct stat       st {};
-	if (stat(path.c_str(), &st) != 0 || static_cast<int64_t>(st.st_mtime) < g_hlx_spawn_time.load()) {
-		return; // none yet, or a previous load's
-	}
-	const HlxSkip::LogFacts f = HlxSkip::Parse(HlxSkip::ReadTail(path.c_str()));
-	if (f.active_tier < 0) {
-		return;
-	}
-	g_hlx_tier_tries = 0;
-	g_hlx_tier_note  = HlxSkip::Note(f);
-	std::string set, skipped;
-	for (char c: f.active_set.substr(0, 64)) set += (std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' || c == '_' || c == '.') ? c : '?';
-	for (int t: f.skipped) skipped += (skipped.empty() ? "" : ",") + std::to_string(t);
-	LogJson("{\"event\":\"hlx_tier\",\"tier\":%d,\"set\":\"%s\",\"skip_list\":[%s]}", f.active_tier, set.c_str(), skipped.c_str());
+// Which shader set FSR 4 took, for the menu's status line. (Never freed, as HlxPaths.)
+Upscale::TierNote& HlxTier() {
+	static auto& tier = *new Upscale::TierNote(HlxPaths());
+	return tier;
 }
 void HlxTierStart() { // a helper serving HLX FSR 4 is connected
-	std::lock_guard lock(g_hlx_tier_mutex);
-	g_hlx_tier_note.clear();
-	g_hlx_tier_tries = kHlxTierTries;
-	HlxTierRead();
+	HlxTier().Started(g_hlx_spawn_time.load(), MonoSec());
 }
 void HlxTierStop() {
-	std::lock_guard lock(g_hlx_tier_mutex);
-	g_hlx_tier_note.clear();
-	g_hlx_tier_tries = 0;
+	HlxTier().Stopped();
 }
 std::string HlxTierNote() { // from Status() and FallbackTick(), never per frame
-	std::lock_guard lock(g_hlx_tier_mutex);
-	if (g_hlx_tier_tries > 0 && MonoSec() >= g_hlx_tier_next) {
-		HlxTierRead();
-	}
-	return g_hlx_tier_note;
+	return HlxTier().Note(MonoSec());
 }
 
 // KYTY_UPSCALER_FIT=1: the shared images, and with them every server's context, take the job's size instead of the largest a title of its kind
@@ -702,95 +674,32 @@ void FreeImports(const std::vector<uint64_t>& handles) {
 	Gpu::FreeImported(handles);
 }
 
-// Starts helper/hlx_server.exe.so under the validated Proton 11.0 runtime (the server checks its Wine version
-// itself). Paths: KYTY_HLX_HOME (the experiment directory: helper/, dlls/hlx/, wine-prefix/, cache/) and
-// KYTY_HLX_PROTON. The server exits when this process closes the socket.
-// HLX DLSS's network is built on each PC (kytyps5-setup-helix-dlss.sh, HelixSR's own setup from NVIDIA's DLL): until
-// then dlls/hlx-dlss/helixsr.dll is missing and the helper cannot load it.
-static bool HlxDlssMissing() {
-	const char* home = std::getenv("KYTY_HLX_HOME");
-	return home != nullptr && access((std::string(home) + "/dlls/hlx-dlss/helixsr.dll").c_str(), R_OK) != 0;
+bool HlxDlssMissing() {
+	return Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Dlss);
 }
-// HLX FSR 4 Full: the DLL and its hlx_fsr4.ini (DeepReuse) that kytyps5-run.sh unpacks from the HelixSR release's
-// HelixSR Scaler folder into dlls/hlx-full/ (a release without it: no such DLL, the upscaler is not offered). The
-// DLL reads the ini and writes HLX_FSR.log next to itself. Checked once a run (the run script unpacks before the game).
-static bool HlxFullMissing() {
-	static const bool missing = [] {
-		const char* home = std::getenv("KYTY_HLX_HOME");
-		return home == nullptr || access((std::string(home) + "/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll").c_str(), R_OK) != 0;
-	}();
+// Checked once a run (the run script unpacks before the game).
+bool HlxFullMissing() {
+	static const bool missing = Upscale::NetworkMissing(HlxPaths(), Upscale::Network::Fsr4Full);
 	return missing;
 }
-
-// The run script sets the helper up and names both; without them there is no helper to start.
-static bool HlxNotSetUp() {
-	if (std::getenv("KYTY_HLX_SOCKET") != nullptr) return false; // (a helper somebody else has started)
-	return std::getenv("KYTY_HLX_HOME") == nullptr || std::getenv("KYTY_HLX_PROTON") == nullptr;
+bool HlxNotSetUp() {
+	return !Upscale::HelperSetUp(HlxPaths());
 }
+Upscale::Network NetworkOf(UpscalerKind up) {
+	switch (up) {
+		case UpscalerKind::Hlx: return Upscale::Network::Fsr4;
+		case UpscalerKind::HlxFull: return Upscale::Network::Fsr4Full;
+		case UpscalerKind::HlxDlss: return Upscale::Network::Dlss;
+		case UpscalerKind::Fsr3: return Upscale::Network::Fsr31;
+		default: return Upscale::Network::None;
+	}
+}
+// The helper's socket; empty: it did not start.
 std::string SpawnHlxServer(UpscalerKind up) {
-	const char* home   = std::getenv("KYTY_HLX_HOME");
-	const char* proton = std::getenv("KYTY_HLX_PROTON");
-	if (HlxNotSetUp()) {
-		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"not_set_up\",\"home\":%d,\"proton\":%d}", home != nullptr ? 1 : 0, proton != nullptr ? 1 : 0);
-		return {};
-	}
-	const std::string h = home;
-	const std::string w = std::string(proton) + "/bin/wine";
-	const char*       run  = std::getenv("XDG_RUNTIME_DIR");
-	const std::string sock = std::string(run != nullptr ? run : "/tmp") + "/kyty-hlx-" + std::to_string(getpid()) + ".sock";
-	// HLX FSR 4 Full: the same helper and FidelityFX calls, its own DLL (a switch between the two restarts the helper,
-	// as between any two networks: ApplySettings, Decide).
-	const bool        full = up == UpscalerKind::HlxFull;
-	std::string       dll  = "Z:" + h + (full ? "/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll" : "/dlls/hlx/amd_fidelityfx_upscaler_dx12.dll");
-	for (char& c: dll) {
-		if (c == '/') c = '\\';
-	}
-	std::vector<std::string> env;
-	for (char** e = environ; *e != nullptr; e++) {
-		if (std::strncmp(*e, "WINE", 4) != 0 && std::strncmp(*e, "KYTY_HLX_SOCKET=", 16) != 0 && std::strncmp(*e, "KYTY_UPSCALER=", 14) != 0) {
-			env.emplace_back(*e);
-		}
-	}
-	// The upscaler this helper is started for: it picks its Vulkan or D3D12 route by it (hlx_vulkan.cpp). Kyty's own variable is
-	// the one the game started with.
-	env.push_back(std::string("KYTY_UPSCALER=") + HelperPolicy::HelperName(up));
-	env.push_back("WINEPREFIX=" + h + "/wine-prefix");
-	env.push_back("WINEDEBUG=-all");
-	// Off: Wine's services and touch keyboard the helper never uses (~40 MB, tools/helper_bench.py). explorer.exe stays:
-	// DXGI waits for its desktop.
-	env.push_back("WINEDLLOVERRIDES=d3d12,d3d12core,dxgi=n;mscoree,mshtml=;tabtip.exe,winedevice.exe,plugplay.exe,rpcss.exe,svchost.exe=d");
-	env.push_back("VKD3D_SHADER_CACHE_PATH=" + h + "/cache/hlx-game/vkd3d");
-	env.push_back("MESA_SHADER_CACHE_DIR=" + h + "/cache/hlx-game/mesa");
-	env.push_back("KYTY_HLX_SOCKET=" + sock);
-	const std::string exe = h + "/helper/hlx_server.exe.so";
-	std::string dlss = "Z:" + h + "/dlls/hlx-dlss/helixsr.dll", ngx = "Z:" + h + "/logs/ngx";
-	for (char& c: dlss) {
-		if (c == '/') c = '\\';
-	}
-	for (char& c: ngx) {
-		if (c == '/') c = '\\';
-	}
-	mkdir((h + "/logs/ngx").c_str(), 0755);
-	env.push_back("KYTY_HLX_NGX_DIR=" + ngx);
-	// Through /bin/sh, which marks itself (and so Wine, its server and the helper, which inherit it) as the kernel's
-	// first choice should memory run out: the helper goes, its ~0.5 GB with it, and the title's FSR3 takes over,
-	// instead of the kernel taking something else or evicting GPU buffers under the native rings. (Raising one's own
-	// oom_score_adj needs no privilege.)
-	// Not by this process: a child of it would wait in the GPU driver for the game's work to end (common/childLauncher.h).
-	Common::ChildLauncher::Request start;
-	start.program      = "/bin/sh";
-	start.args         = {"/bin/sh", "-c", "echo 1000 > /proc/self/oom_score_adj; exec \"$0\" \"$@\"", w, exe, dll, dlss};
-	start.env          = std::move(env);
-	start.log          = h + "/logs/hlx_server-" + std::to_string(getpid()) + ".log";
-	start.ends_with_us = true;
-	const std::string& log = start.log;
-	g_hlx_spawn_time.store(static_cast<int64_t>(std::time(nullptr))); // (HlxTierRead: HLX_FSR.log of this load only)
-	const int r   = Common::ChildLauncher::Spawn(start, &g_hlx_child);
-	const int pid = g_hlx_child.pid;
-	g_hlx_spawned_full.store(r == 0 ? (full ? 1 : 0) : -1);
-	LogJson("{\"event\":\"hlx_spawn\",\"status\":%d,\"pid\":%d,\"socket\":\"%s\",\"log\":\"%s\",\"fsr4_dll\":\"%s\"}", r, pid, sock.c_str(),
-	        log.c_str(), full ? "hlx-full" : "hlx");
-	return r == 0 ? sock : std::string();
+	g_hlx_spawn_time.store(static_cast<int64_t>(std::time(nullptr))); // (HlxTierStart: HLX_FSR.log of this load only)
+	std::string socket = Upscale::StartHelper(HlxPaths(), NetworkOf(up), Common::ChildLauncher::Environment(), &g_hlx_child);
+	g_hlx_spawned_full.store(socket.empty() ? -1 : up == UpscalerKind::HlxFull ? 1 : 0);
+	return socket;
 }
 
 // The helper's answer to the layout: it makes its D3D12 or Vulkan device and the shared images first; the network itself is
