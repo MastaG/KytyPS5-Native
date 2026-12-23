@@ -46,6 +46,7 @@ private:
 	uint64_t                         m_flips          = 0;       // for FSR 3, for the log
 	// The display follows the flips: PendingIn is asked, which nobody does at a fixed refresh rate. Asked: since the last ShowAtVblank.
 	bool                             m_follows = false, m_asked = false;
+	bool                             m_tell_shortest = false; // the shortest wait has changed
 };
 
 } // namespace Libs::Graphics

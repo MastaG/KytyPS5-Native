@@ -186,7 +186,9 @@ void FixedFrameGen::CountPace(bool on_time, double late) {
 
 double FixedFrameGen::PendingIn(double min_frame) {
 	m_asked = m_follows = true;
-	if (min_frame > 0 && m_pace.SetShortestFrame(min_frame)) {
+	m_tell_shortest |= min_frame > 0 && m_pace.SetShortestFrame(min_frame);
+	if (m_tell_shortest && m_cadence.HoldsReal()) {
+		m_tell_shortest = false;
 		std::fprintf(stderr, "[frame generation] pacing: shortest wait %.2f ms (the display's shortest frame %.2f ms + 0.1)\n",
 		             m_pace.ShortestWait() * 1000.0, min_frame * 1000.0);
 	}
