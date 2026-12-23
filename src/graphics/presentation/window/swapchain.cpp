@@ -2249,7 +2249,8 @@ static bool MakeHostBuffer(GraphicContext& ctx, uint64_t bytes, HostBuffer& s) {
 // CLOCK_MONOTONIC when the frame was handed to the display (vkQueuePresentKHR had returned; until 2026-12-23: when it
 // was drawn, which for a frame drawn ahead is long before). A generated frame may still be on the GPU then:
 // KYTY_FRAMEGEN_PACE_LOG has the time it was done. A frame that was drawn and never shown has no line.
-// Bounded: 8 host buffers of 8 rows, reused; a frame whose buffer is still being read is left out (counted).
+// Every frame shown has a line, so the count n has no holes. Bounded: 24 host buffers of 8 rows, reused; a frame that
+// finds none free has its line without the sums (six columns), and stderr says once that there are such.
 class PresentSig {
 public:
 	static PresentSig& Get() {
@@ -2266,7 +2267,8 @@ public:
 		const uint64_t bytes = static_cast<uint64_t>(kRows) * w * bpp;
 		Slot&          s     = m_slots[m_next++ % m_slots.size()];
 		if (w < kBins || h < kRows || s.busy.load(std::memory_order_acquire)) {
-			m_left_out++;
+			if (m_left_out++ == 0) std::fprintf(stderr, "presenter: KYTY_PRESENT_SIG: no buffer free for a frame's sums: its line has six columns\n");
+			m_shown.Drawn(f->serial, Rows {nullptr, w, h, bpp, f->image.format});
 			return;
 		}
 		if (s.bytes < bytes) {
@@ -2312,8 +2314,17 @@ public:
 		if (m_file == nullptr || f == nullptr) return;
 		m_shown.Handed(f->serial, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
 		m_shown.Collect([&](uint64_t tick) { return scheduler.IsFree(tick); },
-		                [&](const Rows& r, uint64_t serial, double t) { Write(ctx.device, *r.slot, ++m_n, t, serial, r.w, r.h, r.bpp, r.format); },
-		                [](const Rows& r) { r.slot->busy.store(false, std::memory_order_release); });
+		                [&](const Rows& r, uint64_t serial, double t) {
+			                if (++m_n; r.slot != nullptr) {
+				                Write(ctx.device, *r.slot, m_n, t, serial, r.w, r.h, r.bpp, r.format);
+			                } else {
+				                std::fprintf(m_file, "%llu,%.6f,%llu,%u,%u,%d\n", static_cast<unsigned long long>(m_n), t, static_cast<unsigned long long>(serial), r.w,
+				                             r.h, static_cast<int>(r.format));
+			                }
+		                },
+		                [](const Rows& r) {
+			                if (r.slot != nullptr) r.slot->busy.store(false, std::memory_order_release);
+		                });
 	}
 
 private:
@@ -2321,7 +2332,7 @@ private:
 	struct Slot: HostBuffer {
 		std::atomic<bool> busy {false};
 	};
-	struct Rows { // of one frame, in its slot
+	struct Rows { // of one frame, in its slot (null: none was free)
 		Slot*      slot;
 		uint32_t   w, h, bpp;
 		vk::Format format;
@@ -2371,7 +2382,7 @@ private:
 		s.busy.store(false, std::memory_order_release);
 	}
 	std::FILE*          m_file = nullptr;
-	std::array<Slot, 8> m_slots {};
+	std::array<Slot, 24> m_slots {};
 	uint64_t            m_next = 0, m_n = 0, m_left_out = 0;
 };
 
