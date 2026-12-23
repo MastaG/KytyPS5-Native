@@ -2,7 +2,9 @@
 
     python3 -m unittest discover -s decky-plugin/tests"""
 import asyncio
+import contextlib
 import importlib.util
+import io
 import json
 import os
 import re
@@ -929,13 +931,13 @@ class Launch(unittest.TestCase):
             self.assertFalse(f["global_supported"])  # no wrapper script in the test's Kyty folder
             self.assertEqual(f["game"], {"KYTY_SYNC_FASTPATH": "1"})
             self.assertEqual(f["title_defaults"], {"KYTY_AMM_APR_ORDER": "0"})
-            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "upscaler_fit": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "vblank_follow": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": False, "rr_mode": False, "rr_step": False, "rr_bounds": False, "rr_upsampling": False, "rr_tier": False, "dmem_range_1000000000": False, "dmem_range_8000000000": False})  # no helper or Kyty in the test's folder
+            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "upscaler_fit": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": False, "rr_mode": False, "rr_step": False, "rr_bounds": False, "rr_upsampling": False, "rr_tier": False, "dmem_range_1000000000": False, "dmem_range_8000000000": False})  # no helper or Kyty in the test's folder
             helper = os.path.join(self.root, "hlx-helper.so")
             with open(helper, "wb") as fh:
                 fh.write(b"\0" * 100 + main.HLX_VULKAN_MARK + b" (HelixSR)\0")
             saved_helper, main.HLX_HELPER = main.HLX_HELPER, helper
             try:
-                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "upscaler_fit": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "vblank_follow": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": True, "rr_mode": True, "rr_step": True, "rr_bounds": True, "rr_upsampling": True, "rr_tier": True, "dmem_range_1000000000": True, "dmem_range_8000000000": True})
+                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "upscaler_fit": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": True, "rr_mode": True, "rr_step": True, "rr_bounds": True, "rr_upsampling": True, "rr_tier": True, "dmem_range_1000000000": True, "dmem_range_8000000000": True})
             finally:
                 main.HLX_HELPER = saved_helper
             emu = os.path.join(self.root, "kyty_emulator")
@@ -1157,13 +1159,13 @@ class SettingsAtOnce(unittest.TestCase):
         self.assertEqual(len(main._keys_read(path)), 160)
 
     def test_unreadable_is_kept(self):
-        for bad in ("{\"games_dir\": ", "[1]", ""):
-            with open(main.SETTINGS, "w") as f:
+        for bad in (b'{"games_dir": ', b"[1]", b"", b'{"games_dir": "/g\xe4mes"}', '{"games_dir": "/games"}'.encode("utf-16"), b"\x00\xff" * 64):
+            with open(main.SETTINGS, "wb") as f:
                 f.write(bad)
             self.assertEqual(main._load(), {})
             asyncio.run(main.Plugin().set_games_dir("/new"))
             self.assertEqual(self.settings(), {"games_dir": "/new"})
-            with open(main.SETTINGS + ".unreadable") as f:
+            with open(main.SETTINGS + ".unreadable", "rb") as f:
                 self.assertEqual(f.read(), bad)
 
     def test_a_failed_save_of_the_archive_list(self):
@@ -1720,12 +1722,57 @@ class ImagePipelineTest(unittest.TestCase):
         with open(os.path.join(here, "..", "..", "beta", "image-options.json"), encoding="utf-8") as f:
             return json.load(f)
 
-    def test_nothing_left_out(self):
-        """The generator refuses a catalog whose new option lacks a text, a reason or a figure."""
+    def generator(self):
         here = os.path.dirname(os.path.abspath(__file__))
         spec = importlib.util.spec_from_file_location("gen_image_options", os.path.join(here, "..", "..", "tools", "image-options", "gen_image_options.py"))
         gen = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(gen)
+        return gen
+
+    def test_written_from_the_catalog(self):
+        """What the run script and the plugin know of the options is what gen_image_options.py writes from the catalog."""
+        gen, said = self.generator(), io.StringIO()
+        repository = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
+        files = (gen.SOURCE, gen.HEADER, gen.DECKY, gen.RUN_SCRIPT, gen.PLUGIN)
+        with contextlib.redirect_stdout(said):
+            self.assertEqual(gen.main(["--check", repository]), 0, said.getvalue())
+            root = tempfile.mkdtemp(dir=TMP)
+            for name in files:
+                os.makedirs(os.path.dirname(os.path.join(root, name)), exist_ok=True)
+                shutil.copy(os.path.join(repository, name), os.path.join(root, name))
+
+            def change(name, old, new):
+                with open(os.path.join(root, name), encoding="utf-8") as f:
+                    text = f.read()
+                self.assertIn(old, text)
+                with open(os.path.join(root, name), "w", encoding="utf-8") as f:
+                    f.write(text.replace(old, new, 1))
+            # One written by hand is found, and written anew.
+            for name, old, new in ((gen.RUN_SCRIPT, "'FSR 3.1.4 (Kyty)'", "'FSR 3'"), (gen.PLUGIN, '"mako_dynamic"', '"mako_60"'), (gen.HEADER, "FSR 3.1.4 FG (2x)", "FSR")):
+                change(name, old, new)
+                self.assertEqual(gen.main(["--check", root]), 1, name)
+                self.assertEqual((gen.main([root]), gen.main(["--check", root])), (0, 0), name)
+            # A new upscaler is one entry in the catalog.
+            cat = self.catalog()
+            next(r for r in cat["rows"] if r["key"] == "upscaler")["options"].append({"key": "new", "value": "new", "label": "It's new", "description": "A new one."})
+            cat["memory"]["upscaler_as"].append({"option": "new", "as": "fsr3"})
+            with open(os.path.join(root, gen.SOURCE), "w", encoding="utf-8") as f:
+                json.dump(cat, f)
+            self.assertEqual((gen.main(["--check", root]), gen.main([root]), gen.main(["--check", root])), (1, 0, 0))
+            known = {}
+            for name in (gen.RUN_SCRIPT, gen.PLUGIN):
+                with open(os.path.join(root, name), encoding="utf-8") as f:
+                    text = f.read()
+                exec(text[text.index(gen.BEGIN):text.index(gen.END)], known)
+            self.assertEqual(known["UPSCALER_LABEL"]["new"], "It's new")
+            self.assertEqual(known["IMAGE_ROWS"]["KYTY_UPSCALER"], (*main.UPSCALERS, "new"))
+            # Without its marks a file is not touched.
+            change(gen.PLUGIN, gen.END, "")
+            self.assertEqual((gen.main([root]), gen.main(["--check", root])), (1, 1))
+
+    def test_nothing_left_out(self):
+        """The generator refuses a catalog whose new option lacks a text, a reason or a figure."""
+        gen = self.generator()
         self.assertEqual(gen.faults(self.catalog()), [])
 
         def after(change):

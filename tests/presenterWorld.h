@@ -471,6 +471,7 @@ struct Game {
 	}
 };
 bool             g_told_of_limits = true; // Kyty knows gamescope's
+bool             g_by_display     = true; // Vrr::ByDisplay
 constexpr double kWakes = 0.00005; // (a wait ends a little late)
 
 // The presenter's functions for the present loop (presentLoop.h).
@@ -487,7 +488,7 @@ struct Pictures {
 
 // A display that follows the flips. The title gets `vblank_hz` vblanks a second at most, and gamescope shows `limit` pictures (0: all).
 void PlayVrr(Side& side, Game& game, uint32_t vblank_hz, uint32_t display_hz, uint32_t limit = 0) {
-	const auto timing = Libs::VideoOut::Vrr::MakeTiming(vblank_hz, Libs::VideoOut::Vrr::PictureHz(display_hz, g_told_of_limits ? limit : 0, true));
+	const auto timing = Libs::VideoOut::Vrr::MakeTiming(vblank_hz, Libs::VideoOut::Vrr::PictureHz(display_hz, g_told_of_limits && g_by_display ? limit : 0, true));
 	g.screen          = {.shortest = 1.0 / (limit != 0 ? limit : display_hz), .newest = g.screen.newest};
 	Pictures pictures {side.framegen};
 	double   vblank = g.now, flip = g.now - 1;
@@ -526,7 +527,7 @@ void PlayFixed(Side& side, Game& game, const FixedRate& rate) {
 	if (g.screen.refresh == 0) g.screen = {.refresh = refresh, .phase = g.now + 0.75 * refresh, .newest = g.screen.newest};
 	const Libs::VideoOut::DisplayVblank::Reading display {g.screen.phase, g.screen.refresh}; // (its own vblanks, whatever is shown at them)
 	if (rate.limit != 0) g.screen.refresh = refresh * (rate.display_hz / rate.limit);
-	const double pictures_hz = Libs::VideoOut::Vrr::PictureHz(rate.display_hz, g_told_of_limits ? rate.limit : 0, false);
+	const double pictures_hz = Libs::VideoOut::Vrr::PictureHz(rate.display_hz, g_told_of_limits && g_by_display ? rate.limit : 0, false);
 	const int    refreshes   = Libs::VideoOut::Vrr::RefreshesPerVblank(rate.vblank_hz, pictures_hz);
 	// A plain frame may go out a refresh before its vblank (earlyFrame.h, FlipQueue::ShowEarly).
 	Libs::VideoOut::EarlyFrame early;
@@ -559,15 +560,7 @@ void PlayFixed(Side& side, Game& game, const FixedRate& rate) {
 		tick = std::max(tick + period, g.now - 4 * period);
 		Libs::VideoOut::WaitForFixedVblank(pictures, [&] { return ns(tick - g.now); }, ns(period / refreshes), may_be_early, show_early, sleep);
 		game.Work(side);
-		Libs::VideoOut::FixedVblank at {.refreshes = static_cast<double>(refreshes), .shortest = 1 / pictures_hz}; // (as PresentThread)
-		if (rate.lead_known) {
-			at.lead = Libs::VideoOut::DisplayVblank::Before(g.now, period, display);
-			if (const auto beside = Libs::VideoOut::DisplayVblank::BesideOf(g.now, period, display, pictures_hz); beside.refreshes > 0) {
-				at.refreshes = beside.refreshes;
-				at.lead      = beside.lead;
-				at.refresh   = display.period;
-			}
-		}
+		const auto at = Libs::VideoOut::VblankAt(g.now, period, refreshes, pictures_hz, rate.lead_known ? &display : nullptr, g_by_display);
 		(void)Libs::VideoOut::AtFixedVblank(pictures, at, flip);
 		vblanks++;
 	}

@@ -318,16 +318,16 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/titles/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/*.cpp"
 )
-# Of MAKO FG and FSR 3 (framegen/'s folders, backends) only what needs neither Vulkan nor FidelityFX.
-list(APPEND picture_tests_src
+# What memory each frame generator needs (framegen/'s folders): framegen/memoryNeed.cpp asks them all, so every test with that file has them.
+file(GLOB framegen_need_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/framegen/*/memoryNeed.cpp")
+# Of MAKO FG and FSR 3 besides only what needs neither Vulkan nor FidelityFX.
+list(APPEND picture_tests_src ${framegen_need_src}
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/channel.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/history.cpp"
-	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/memoryNeed.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/model.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/protocol.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/dumpFormat.cpp"
-	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/connection.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/frameTimes.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/host.cpp"
@@ -393,12 +393,10 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.cpp")
 	list(FILTER picture_golden_src EXCLUDE REGEX "/memory/systemMemory\.cpp$")
+	list(APPEND picture_golden_src ${framegen_need_src} "${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp")
 	add_executable(picture_golden_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/PictureGoldenTests.cpp"
 		${picture_golden_src}
-		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/memoryNeed.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"
@@ -419,9 +417,6 @@ if(LINUX)
 	add_executable(picture_cost_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/PictureCostTests.cpp"
 		${picture_golden_src}
-		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/memoryNeed.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
@@ -443,9 +438,6 @@ if(LINUX)
 		"${KYTY_TESTS_DIR}/PictureRunTests.cpp"
 		"${KYTY_TESTS_DIR}/picture/main.cpp"
 		${picture_golden_src}
-		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/memoryNeed.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
 		"${KYTY_SOURCE_DIR}/common/childLauncher.cpp"
 	)
 	target_include_directories(picture_run_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
@@ -475,7 +467,7 @@ if(LINUX)
 
 	# The frame rate that the performance overlay shows: the real performanceOverlay.cpp, linked in the same way.
 	add_executable(performance_overlay_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PerformanceOverlayTests.cpp")
-	target_include_directories(performance_overlay_tests PRIVATE ${inc_headers})
+	target_include_directories(performance_overlay_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui") # (its headers: the test catches the text itself)
 	target_compile_options(performance_overlay_tests PRIVATE -fno-pie)
 	target_link_options(performance_overlay_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)
 	target_link_libraries(performance_overlay_tests PRIVATE fmt::fmt Vulkan::Headers Threads::Threads)

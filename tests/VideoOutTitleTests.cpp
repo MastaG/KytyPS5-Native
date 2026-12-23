@@ -37,6 +37,7 @@ struct World {
 	bool     vrr = false, framegen = false;
 	bool     follows = false; // from its start the vblanks follow the frames (Vrr::Active); it may change (g_follows)
 	uint32_t limit = 0;     // gamescope's, pictures a second
+	bool     by_display = true; // KYTY_DISPLAY_PACE
 	int      cap = -1; // the player's flip rate, chosen before the port is opened (KYTY_FLIP_RATE); -1: the title's own
 	// The game: how long each frame takes (ms), its flip rate (-1: it never asks for one), how many of its flips may wait; what it does besides.
 	std::function<double(int)>       cost;
@@ -223,7 +224,8 @@ void     Start() {}
 bool     Active() { return g_follows; }
 bool     InUseOnDisplay() { return g->vrr || g_follows; }
 uint32_t DisplayHz() { return g->display_hz; }
-double   PictureHz() { return PictureHz(g->display_hz, g->limit, InUseOnDisplay()); }
+bool     ByDisplay() { return g->by_display; }
+double   PictureHz() { return PictureHz(g->display_hz, ByDisplay() ? g->limit : 0, InUseOnDisplay()); } // (vrr.cpp: VideoOutGamescopeTests)
 void     SetPegged(bool) {}
 } // namespace Vrr
 namespace DisplayVblank {
@@ -487,6 +489,30 @@ void VrrFollowsTheFrames() {
 		return rate;
 	});
 }
+// Steam's frame limit, without frame generation. Without one, or with KYTY_DISPLAY_PACE=0, a game is shown and told to the nanosecond what it was before Kyty
+// knew of it: by the display's highest rate alone. With one no picture is on the screen for a shorter time than the limit says.
+void VrrAndTheLimit() {
+	for (const auto& [name, cost]: {std::pair {"VRR and a limit: 52 a second", Even(1000 / 52.0)}, {"VRR and a limit: 45 to 61", Between(16.4, 22.2, 1)}, {"VRR and a limit: fast", Even(5)},
+	                                {"VRR and a limit: 25 to 125", Between(8, 40, 3)}}) {
+		for (const uint32_t display_hz: {60u, 90u, 120u, 144u}) {
+			const World plain = Follow(name, {.display_hz = display_hz, .by_display = false, .cost = cost});
+			ShownOnce(plain);
+			ShownWhenReady(plain, [](size_t) { return 0; });
+			for (const uint32_t limit: {0u, 30u, 60u, 120u, 4000000000u}) {
+				for (const bool by_display: {true, false}) {
+					const World w = Follow(name, {.display_hz = display_hz, .limit = limit, .by_display = by_display, .cost = cost});
+					ShownOnce(w);
+					if (!by_display || limit == 0 || limit >= 60) { // (60 is what the title's vblanks allow anyway)
+						SameTold(name, w, plain);
+						for (size_t i = 0; i < w.shown.size(); i++) CHECK(w.shown[i].at == plain.shown[i].at);
+						continue;
+					}
+					for (size_t i = 1; i < w.shown.size(); i++) CHECK(w.shown[i].at - w.shown[i - 1].at >= 1000000000 / limit - 101000);
+				}
+			}
+		}
+	}
+}
 // VRR comes and goes while the title runs, at any point of a vblank: every frame is shown once, in order, no vblank is left out, and without VRR they come a
 // period apart again, whatever the frames do.
 void VrrComesAndGoes() {
@@ -623,6 +649,7 @@ int main() {
 	}
 	CHECK(on_screen > 5);
 	VrrFollowsTheFrames();
+	VrrAndTheLimit();
 	VrrComesAndGoes();
 	VrrAndAClosedPort();
 	std::puts("VideoOutTitleTests: ok");

@@ -2,9 +2,11 @@
 
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/picture/control/optionCosts.h"
+#include "graphics/picture/control/optionRoom.h"
 #include "graphics/picture/titles/renderSize.h"
 
 #include <algorithm>
+#include <cstdlib>
 #include <string_view>
 #include <utility>
 
@@ -103,22 +105,21 @@ Added AddedMiB(const Ask& a, UpscalerKind u, int output, FrameGenMode fg, Source
 void SetMiB(OptionState& o, const Added& m) {
 	if (!m.partial) o.mib = m.Total();
 }
-// What a start of the upscaler asks for (Upscaler::NeedMiB): a figure for one that is not measured too, and no more than it took when it last ran. -1: not known.
-int NeedMiB(const Ask& a, UpscalerKind u, int output) {
-	if (u == UpscalerKind::Game || !(a.caps.profile || a.pssr_only)) return 0;
-	const int counted = UpscalerNeedMiB(u, a.want.render_h, OutputHeight(a, u, output), a.mem.fit);
-	return counted < 0 ? -1 : static_cast<int>(Memory::CountedAgain(counted, a.mem.took[static_cast<size_t>(u)]));
+// An upscaler, by itself: frame generation gives way to it (memory/order.h). One that has no room now can be chosen for the next start where a size makes room for
+// it, chosen already or not; the player reads which. Where that size works at once it is off until he has chosen it: then it fits now.
+void JudgeUpscaler(OptionState& o, const OptionRoom::Answer& room) {
+	using From = OptionRoom::From;
+	if (!o.ok || o.when == When::NextStart || room.from == From::Now) return;
+	const std::string short_by = "+" + std::to_string(room.short_by), lines = std::to_string(room.at.output_h);
+	if (room.from == From::Never) return Off(o, "memory:" + short_by);
+	const std::string why = room.from == From::NextStart ? "memory_next:" + lines : "memory_fits:" + short_by + "@" + lines + ":" + room.way;
+	if (room.way_now) return Off(o, why);
+	o.when   = When::NextStart;
+	o.memory = why;
 }
-// How much more there would have to be for `need` MiB beside `u`; 0: it fits, or it is not known.
-int ShortBy(const Ask& a, UpscalerKind u, int need) {
-	return a.mem.budget_mib < 0 || need < 0 ? 0 : std::max(0, need - (a.mem.budget_mib - (u == UpscalerKind::Game ? a.mem.own_mib : 0)));
-}
-void Judge(OptionState& o, int short_by) {
-	if (short_by > 0 && o.when != When::NextStart) Off(o, "memory:+" + std::to_string(short_by));
-}
-void Totals(const Ask& a, Plan& p) {
+void Totals(const Ask& a, const OptionRoom& room, Plan& p) {
 	const Added now  = AddedMiB(a, a.want.upscaler, a.want.output, a.want.framegen, a.want.source);
-	const int   need = NeedMiB(a, a.want.upscaler, a.want.output);
+	const int   need = room.NeedMiB(a.want.upscaler, room.For(a.want.upscaler).at);
 	p.output_h       = OutputHeight(a, a.want.upscaler, a.want.output);
 	// (the line shows what is left: that is by the figures that a start goes by, which can be others than the ones shown)
 	if (a.mem.budget_mib >= 0) p.budget_mib = now.Total() + a.mem.budget_mib - (a.want.upscaler == UpscalerKind::Game ? a.mem.own_mib : 0) - std::max(need, 0) - now.framegen;
@@ -152,7 +153,7 @@ void RenderRows(const Ask& a, Plan& p) {
 	SetRow(p, RowKey::Lowest, shown && !caps.backend_unavailable && caps.backend == Backend::Bounds, when);
 }
 
-void UpscalerOption(const Ask& a, UpscalerKind u, OptionState& o) {
+void UpscalerOption(const Ask& a, const OptionRoom& room, UpscalerKind u, OptionState& o) {
 	const auto& caps = a.caps;
 	if (u == UpscalerKind::Game) {
 		// PSSR feeds Kyty's upscalers only (pssrUnlockInstall.h). With pssr_only the next start simply leaves it off.
@@ -165,13 +166,13 @@ void UpscalerOption(const Ask& a, UpscalerKind u, OptionState& o) {
 	if (caps.library_missing[static_cast<size_t>(u)]) Off(o, OptionMissing(RowKey::Upscaler, static_cast<int>(u)));
 	if (a.disp.hdr && caps.sdr_composite_only) Off(o, "sdr_only");
 	SetMiB(o, AddedMiB(a, u, a.want.output, a.want.framegen, a.want.source));
-	if (u != a.mem.upscaler) Judge(o, ShortBy(a, u, NeedMiB(a, u, a.want.output))); // (by itself: frame generation gives way to it, memory/order.h)
+	JudgeUpscaler(o, room.For(u));
 	if (caps.profile && caps.profile_untested && o.ok) o.note = "untested";
 }
-void UpscalerRow(const Ask& a, Plan& p) {
+void UpscalerRow(const Ask& a, const OptionRoom& room, Plan& p) {
 	const When when = a.pssr_only ? When::NextStart : When::Apply; // (the PSSR path is opened at start)
 	auto&      r    = SetRow(p, RowKey::Upscaler, a.caps.profile || a.pssr_only, when, static_cast<int>(a.want.upscaler));
-	for (size_t i = 0; i < r.options.size(); i++) UpscalerOption(a, static_cast<UpscalerKind>(i), r.options[i]);
+	for (size_t i = 0; i < r.options.size(); i++) UpscalerOption(a, room, static_cast<UpscalerKind>(i), r.options[i]);
 }
 
 // With the game's own upscaler the row stays, on Standard, and PSSR says why it is greyed.
@@ -200,7 +201,7 @@ bool OneNeedsNoProfile(const TitleCaps& caps) {
 	                   [&](const auto& d) { return d.maker != FrameGen::Maker::None && !d.needs_profile && FilesThere(caps, d); });
 }
 // A generator needs its files, and the profile's depth and motion; MAKO FG runs its own program on any title.
-void FrameGenRow(const Ask& a, Plan& p) {
+void FrameGenRow(const Ask& a, const OptionRoom& room, Plan& p) {
 	const auto& caps   = a.caps;
 	const auto& s      = a.want;
 	const bool  guides = caps.profile && caps.fg_guides;
@@ -218,6 +219,9 @@ void FrameGenRow(const Ask& a, Plan& p) {
 	if (a.on_pssr && !s.mako_kyty) Off(mako, a.pssr_only ? Needs(RowKey::Upscaler, "game") : "not_with_mako_program");
 	if (!guides) Off(mako_d, "no_hook");
 	if (!s.mako_kyty) Off(mako_d, "not_with_mako_program");
+	// It runs beside the upscaler chosen, or beside the one that runs until the next start.
+	const auto beside   = room.For(s.upscaler).from == OptionRoom::From::Now ? s.upscaler : a.mem.upscaler;
+	const int  upscaler = room.NeedMiB(beside, room.Now());
 	for (const auto& m: FrameGen::kModes) {
 		if (m.mode == FrameGenMode::Off) continue;
 		auto&      o     = r.options[static_cast<size_t>(m.mode)];
@@ -225,14 +229,16 @@ void FrameGenRow(const Ask& a, Plan& p) {
 		if (needs && !guides) Off(o, "no_hook");
 		if (AtTitleCadence(m.mode, caps.fg_dynamic_only) != m.mode) Off(o, "dynamic_only"); // (Changes::SetFrameGen runs it as dynamic)
 		SetMiB(o, AddedMiB(a, s.upscaler, s.output, m.mode, s.source));
-		const int upscaler = NeedMiB(a, s.upscaler, s.output), own = caps.framegen_mib[static_cast<size_t>(m.mode)];
-		if (m.mode != a.mem.framegen) Judge(o, ShortBy(a, s.upscaler, upscaler < 0 || own < 0 ? -1 : upscaler + own));
+		const int own      = caps.framegen_mib[static_cast<size_t>(m.mode)];
+		const int short_by = room.ShortBy(beside, upscaler < 0 || own < 0 ? -1 : upscaler + own);
+		const bool runs    = m.mode == a.mem.framegen && beside == a.mem.upscaler; // (what runs has its memory)
+		if (o.ok && short_by > 0 && !runs && o.when != When::NextStart) o.memory = "memory_waits:+" + std::to_string(short_by);
 		if (needs && !m.dynamic && caps.profile_untested && o.ok) o.note = "untested"; // (its guides are the profile's)
 	}
 }
 
 // 1800 and 1440 with a Kyty upscaler where the title takes them, 1080 with the game's own where that was checked.
-void OutputRow(const Ask& a, Plan& p) {
+void OutputRow(const Ask& a, const OptionRoom& room, Plan& p) {
 	const auto& caps     = a.caps;
 	const auto& s        = a.want;
 	const auto  has      = [](const std::vector<int>& list, int h) { return std::find(list.begin(), list.end(), h) != list.end(); };
@@ -243,12 +249,19 @@ void OutputRow(const Ask& a, Plan& p) {
 	for (const auto& [h, name]: {std::pair {1800, Named {RowKey::Output, "1800"}}, std::pair {1440, Named {RowKey::Output, "1440"}}}) {
 		auto& o = Option(p, name);
 		if (!has(caps.outputs_kyty, h)) Off(o, "no_hook");
-		// An upscaler keeps the game's output where the one asked for is below the render size (upscale/imageLayout.cpp, OutputNote::KeptForRender).
-		if (a.kyty && s.render_h > h && !caps.output_caps_render) Off(o, "below_render");
+		if (a.kyty && !TakesOutput(caps, h, s.render_h)) Off(o, "below_render");
 		if (!a.kyty) Off(o, NotWith(RowKey::Upscaler, "game"));
 		if (!a.kyty) continue;
 		SetMiB(o, AddedMiB(a, s.upscaler, h, s.framegen, s.source));
-		if (h != s.output) Judge(o, ShortBy(a, s.upscaler, NeedMiB(a, s.upscaler, h)));
+	}
+	// Where the size changes at once the upscaler that runs starts again for it, at 4K too.
+	if (r.when == When::Live && s.upscaler == a.mem.upscaler && a.kyty) {
+		for (const char* size: {"", "1800", "1440"}) {
+			const int h = std::atoi(size);
+			if (h == s.output) continue;
+			const int short_by = room.ShortBy(s.upscaler, room.NeedMiB(s.upscaler, {a.mem.render_h, h > 0 ? h : caps.output_h, a.mem.fit}));
+			if (short_by > 0) Off(r.options[static_cast<size_t>(OptionIndex(RowKey::Output, size))], "memory:+" + std::to_string(short_by));
+		}
 	}
 	auto& o1080 = Option(p, {RowKey::Output, "1080"});
 	if (a.kyty) Off(o1080, Needs(RowKey::Upscaler, "game"));
@@ -326,12 +339,13 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& want, const DisplayStat
 	const Ask a = AskOf(caps, want, disp, mem);
 	Plan      p;
 	for (int k = 0; k < kRowCount; k++) p.rows[static_cast<size_t>(k)].options.resize(static_cast<size_t>(OptionCount(static_cast<RowKey>(k))));
-	Totals(a, p);
 	RenderRows(a, p);
-	UpscalerRow(a, p);
+	const OptionRoom room(caps, want, mem, a.pssr && caps.pssr_path, p.Row(RowKey::Render));
+	Totals(a, room, p);
+	UpscalerRow(a, room, p);
 	SourceRow(a, p);
-	FrameGenRow(a, p);
-	OutputRow(a, p);
+	FrameGenRow(a, room, p);
+	OutputRow(a, room, p);
 	OpenRows(a, p);
 	MakoVariantRow(a, p);
 	MakoHudMaskRow(a, p);

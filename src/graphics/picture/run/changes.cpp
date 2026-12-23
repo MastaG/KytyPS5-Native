@@ -60,10 +60,8 @@ void Changes::ApplyNow(const Control::Change& asked) {
 	}
 	if (in.upscaler != UpscalerKind::Game && in.upscaler != seen.upscaler && !Upscale::IsUp(upscaler_.Session().Now())) {
 		// (Frame generation gives all it has back for the start, and FSR3's memory goes first; then the start looks again: Upscaler::MakeRoom.)
-		const auto level    = Titles::LevelSize(in.level);
-		const int  render_h = level.h != 0 ? static_cast<int>(level.h) : Titles::kFullLines;
-		const long back     = upscaler_.GameMemory().MiB() + guides_.Stage().HeldMiB();
-		if (upscaler_.RoomFor(in.upscaler, render_h, choices_.LinesWith(in), back, "choice") != Memory::Room::Fits) {
+		const long back = upscaler_.GameMemory().MiB() + guides_.Stage().HeldMiB();
+		if (upscaler_.RoomFor(in.upscaler, Choices::RenderLinesWith(in), choices_.LinesWith(in), back, "choice") != Memory::Room::Fits) {
 			refusal_.Set(in.upscaler, Control::kNoMemoryNow);
 			return;
 		}

@@ -18,9 +18,11 @@
 namespace Picture::Run {
 
 Control::MemBudget MenuRoom::Now() {
-	Control::MemBudget m {.fit = upscaler_.Fits()};
+	const auto now  = choices_.Now();
+	auto       with = now; // one of Kyty's, whichever: the check of a choice has the same sizes for all of them (Changes)
+	if (with.upscaler == Control::UpscalerKind::Game) with.upscaler = Control::UpscalerKind::Fsr3;
+	Control::MemBudget m {.render_h = Choices::RenderLinesWith(with), .output_h = choices_.LinesWith(with), .fit = upscaler_.Fits()};
 	if (!title_.Switches().helper.room_guard) return m; // (no start is refused for memory then)
-	const auto now = choices_.Now();
 	if (const double read = read_.load(); read != 0 && MonoSec() - read < pace_.old) {
 		m.budget_mib = static_cast<int>(budget_.load());
 		m.own_mib    = static_cast<int>(own_.load());

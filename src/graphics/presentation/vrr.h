@@ -109,6 +109,11 @@ inline double NextVblank(double last_vblank, double flip_due, bool flip_pending,
 // The pictures a second that reach it: DisplayHz, or less with a frame limit of Steam's (GAMESCOPE_FPS_LIMIT on the same root window). What is handed over
 // beyond that waits in line. For when pictures are shown; the title is told the display's own rate.
 [[nodiscard]] double   PictureHz();
+// A switch, read once: whether pictures are timed by what the display takes. KYTY_DISPLAY_PACE=0: as before that was known. Steam's frame limit counts for
+// nothing then, and at a fixed rate that is no multiple of the title's vblanks (60 on 90 or 144 Hz) the pictures of 2x go out at those vblanks and not at the
+// display's refreshes. A game without frame generation is timed the same either way, but for one that VRR shows faster than the limit.
+[[nodiscard]] bool     ByDisplay();
+[[nodiscard]] bool     ByDisplayFrom(const char* value); // the variable's; null: not set
 void                   NoteWindowDisplayHz(float hz); // any thread; 0: not known
 constexpr uint32_t     KnownHz(uint32_t gamescope_hz, float window_hz) {
 	return gamescope_hz != 0 ? gamescope_hz : window_hz > 0 ? static_cast<uint32_t>(window_hz + 0.5f) : 0; // (59.94: 60)

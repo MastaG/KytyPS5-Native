@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Writes src/graphics/picture/control/imageOptionsCatalog.h and the Decky plugin's copy (decky-plugin/src/imageOptions.json)
-from beta/image-options.json (the image pipeline's catalog:
-rows, options, labels, texts, measured costs; image-pipeline-design.md section 5, "One catalog").
+"""Writes everything that is made from beta/image-options.json (the image pipeline's catalog: rows, options, labels, texts,
+measured costs; image-pipeline-design.md section 5, "One catalog"):
+  src/graphics/picture/control/imageOptionsCatalog.h   compiled into Kyty
+  decky-plugin/src/imageOptions.json                   the Decky plugin's copy
+  tools/kytyps5-native/kytyps5-run.sh                  the upscalers' keys and labels, between two marks (BEGIN, END)
+  decky-plugin/main.py                                 the rows' keys and their values, likewise
 
 Usage: gen_image_options.py [repository root]      (default: two levels above this script)
-       gen_image_options.py --check [root]          (exit 1 when the checked-in header differs)
+       gen_image_options.py --check [root]          (exit 1 when one of them differs)
 
-The header is checked in; image_pipeline_tests also compares it with the JSON, so a JSON change without a new header
-fails the tests. A catalog that leaves something out is not written (faults)."""
+They are checked in, so the script and the plugin need no catalog beside them where they run. image_pipeline_tests compares
+the header with the JSON, the plugin's tests run --check. A catalog that leaves something out is not written (faults)."""
 import json
 import os
 import sys
@@ -15,6 +18,10 @@ import sys
 HEADER = "src/graphics/picture/control/imageOptionsCatalog.h"
 SOURCE = "beta/image-options.json"
 DECKY = "decky-plugin/src/imageOptions.json"  # the Decky plugin's copy (rollup bundles files under its src only)
+RUN_SCRIPT = "tools/kytyps5-native/kytyps5-run.sh"
+PLUGIN = "decky-plugin/main.py"
+BEGIN = "# BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json\n"
+END = "# END image-options\n"
 
 
 def cstr(s):
@@ -210,6 +217,29 @@ def generate(cat):
     return "\n".join(L) + "\n"
 
 
+def run_script_lines(cat):
+    """The part of the run script: Python, in single quotes (the script is a heredoc of the shell's, with quotes of its own)."""
+    row = next(r for r in cat["rows"] if r["key"] == "upscaler")
+    return "UPSCALER_LABEL = {\n%s}\n" % "".join("    %r: %r,\n" % (o["value"], o["label"]) for o in row["options"])
+
+
+def plugin_lines(cat):
+    """The part of main.py: every row that a menu file has a line for, with its options' values ("": no line)."""
+    values = {}
+    for r in cat["rows"]:  # (several rows of steps can share a key with the one that has the options)
+        values.setdefault(r["menu_key"], [])
+        values[r["menu_key"]] += [o["value"] for o in r["options"]]
+    lines = ["    %s: (%s),\n" % (json.dumps(k), ", ".join(json.dumps(v) for v in vs) + ("," if len(vs) == 1 else "")) for k, vs in values.items()]
+    return "IMAGE_ROWS = {\n%s}\n" % "".join(lines)
+
+
+def with_lines(text, lines):
+    """The file `text` with these lines between its marks; None without the marks, or with more than one pair."""
+    if text.count(BEGIN) != 1 or text.count(END) != 1 or text.index(BEGIN) > text.index(END):
+        return None
+    return text[:text.index(BEGIN) + len(BEGIN)] + lines + text[text.index(END):]
+
+
 def main(argv):
     check = "--check" in argv
     args = [a for a in argv if a != "--check"]
@@ -221,11 +251,17 @@ def main(argv):
         print("\n".join(SOURCE + ": " + x for x in faults(cat)))
         return 1
     outputs = {HEADER: generate(cat), DECKY: source}
+    for name, lines in ((RUN_SCRIPT, run_script_lines(cat)), (PLUGIN, plugin_lines(cat))):
+        with open(os.path.join(root, name), encoding="utf-8", newline="") as f:
+            outputs[name] = with_lines(f.read(), lines)
+        if outputs[name] is None:
+            print("%s: not one pair of the lines %r and %r" % (name, BEGIN.strip(), END.strip()))
+            return 1
     if check:
         bad = 0
         for name, text in outputs.items():
             try:
-                with open(os.path.join(root, name), encoding="utf-8") as f:
+                with open(os.path.join(root, name), encoding="utf-8", newline="") as f:
                     same = f.read() == text
             except OSError:
                 same = False
@@ -233,7 +269,7 @@ def main(argv):
             print("%s: %s" % (name, "matches" if same else "differs from %s: run %s" % (SOURCE, os.path.basename(__file__))))
         return 1 if bad else 0
     for name, text in outputs.items():
-        with open(os.path.join(root, name), "w", encoding="utf-8", newline="\n") as f:
+        with open(os.path.join(root, name), "w", encoding="utf-8", newline="") as f:
             f.write(text)
         print("wrote " + name)
     return 0

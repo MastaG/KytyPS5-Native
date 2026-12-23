@@ -215,9 +215,8 @@ file(GLOB kyty_emulator_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/*/*.h"
-	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/*.cpp"
-	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/*.h"
-	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/*.h"
@@ -262,6 +261,9 @@ file(GLOB kyty_emulator_src CONFIGURE_DEPENDS
 # What nativeUpscaler.h offers is in graphics/picture/run/ and nativeUpscaler.cpp with the upscaler, in nativeUpscalerOff.cpp for a build without it. This list is one without
 # (the tests that link the whole emulator use it as it is); kyty_emulator changes the one for the other, see KYTY_NATIVE_UPSCALER.
 list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/picture/run/[^/]*\\.cpp$")
+# So it is with the frame generator that is built with the FidelityFX SDK, but for the memory it needs, which framegen/memoryNeed.cpp asks of each.
+list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/picture/framegen/fsr3/[^/]*\\.(cpp|h)$")
+list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp")
 list(REMOVE_ITEM kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp")
 
 find_program(KYTY_GLSLANG_VALIDATOR NAMES glslangValidator glslang REQUIRED)
@@ -688,6 +690,7 @@ set(kyty_image_options_src
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/makoVariant.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/menuFile.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionCosts.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionRoom.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/planFile.cpp"
@@ -1270,13 +1273,12 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 	target_compile_definitions(native_fsr3_bench PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
 	target_link_libraries(native_fsr3_bench PRIVATE kyty_fidelityfx fmt::fmt Threads::Threads ${CMAKE_DL_LIBS})
 
-	# The two frame generators (graphics/picture/framegen/fsr3 and mako) with the real FidelityFX, over a Vulkan device that only keeps books:
+	# The frame generators (the folders of graphics/picture/framegen) with the real FidelityFX, over a Vulkan device that only keeps books:
 	# what is left behind, what memory is held, layouts and sizes, what is said to the player. No GPU. MAKO FG's program is a stand-in there,
 	# started by tests/generators/standInProgram.cpp in place of common/childLauncher.cpp.
 	file(GLOB picture_generator_tests_src CONFIGURE_DEPENDS
 		"${KYTY_TESTS_DIR}/generators/*.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/*.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/*.cpp")
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*/*.cpp")
 	add_executable(picture_generator_tests EXCLUDE_FROM_ALL
 		${picture_generator_tests_src}
 		"${KYTY_TESTS_DIR}/picture/main.cpp"
@@ -1373,6 +1375,15 @@ if(LINUX)
 		target_compile_definitions(kyty_emulator PRIVATE KYTY_DIRECT_PRESENT=1)
 		target_link_libraries(kyty_emulator PkgConfig::KYTY_XCB)
 		message(STATUS "Direct present: built with xcb, xcb-dri3 and xcb-present")
+
+		# What gamescope says on its root window: the real vrr.cpp with xcb's headers, and in place of its library an X server of the test's own.
+		add_executable(video_out_gamescope_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/VideoOutGamescopeTests.cpp")
+		target_include_directories(video_out_gamescope_tests PRIVATE ${inc_headers} $<TARGET_PROPERTY:PkgConfig::KYTY_XCB,INTERFACE_INCLUDE_DIRECTORIES>)
+		target_link_libraries(video_out_gamescope_tests PRIVATE Threads::Threads)
+		if(BUILD_TESTING)
+			add_test(NAME video_out_gamescope COMMAND $<TARGET_FILE:video_out_gamescope_tests>)
+			add_dependencies(kyty_tests video_out_gamescope_tests)
+		endif()
 	else()
 		message(STATUS "Direct present: xcb-dri3 or xcb-present not found, flips go through Vulkan only")
 	endif()

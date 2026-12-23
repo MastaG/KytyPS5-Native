@@ -57,6 +57,8 @@ public:
 	// The height of the picture that Kyty's upscaler would make with these settings, as far as the game's frames have shown their output; 4K where none has come.
 	// What a start lays its images out for is the word on it (Upscaler::MakeRoom): this is for the time before a frame.
 	[[nodiscard]] int                  LinesWith(const Control::Settings& s) const;
+	// ... and the one it would be laid out to take: a size that is fixed, else the largest there is, for the game may go to it.
+	[[nodiscard]] static int           RenderLinesWith(const Control::Settings& s);
 	// The height that the game's own upscaling pass writes, where Kyty's takes that pass's place and "Upscale to" therefore changes nothing: the pass writes less than 4K.
 	// 0: another way, or no frame has shown it yet.
 	[[nodiscard]] int                  PassLines() const;

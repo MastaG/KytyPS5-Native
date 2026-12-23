@@ -140,6 +140,7 @@ CINEMATIC_SCALE_MARK = b"would scale it too"
 PRESENT_DIRECT_DETILE_MARK = b"presenter: KYTY_PRESENT_DIRECT_DETILE: "
 VRR_ANCHOR_MARK = b"counted from their due time (KYTY_VRR_ANCHOR="
 VBLANK_FOLLOW_MARK = b"KYTY_VBLANK_FOLLOW"
+DISPLAY_PACE_MARK = b"KYTY_DISPLAY_PACE"
 PRESENT_TILED_IMPORT_MARK = b"presenter: KYTY_PRESENT_TILED_IMPORT: "
 PRESENT_IMPORT_GTT_MARK = b"presenter: KYTY_PRESENT_IMPORT_GTT=1: "
 # KYTY_FRAMEGEN=mako (makoSwitches.h): MAKO FG by Eugenio Segala in its own program; its rows need that Kyty.
@@ -453,9 +454,28 @@ def _in_config(path):
 
 # The wrapper reads KYTY_POSTFX_* from the menu file since the postfx change; an older one ignores them there.
 POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
-# The values of KYTY_UPSCALER, as the catalog has them (IMAGE_KEYS). Those that begin with hlx_ run in the HLX helper and need its files; fsr3 is
-# FidelityFX FSR 3.1 in Kyty itself.
-UPSCALERS = ("game", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e")
+# The image pipeline's rows (beta/image-options.json, bundled into the game page): the menu-file key of each and its values, "" for one that has no line.
+# BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json
+IMAGE_ROWS = {
+    "KYTY_RENDER_RESOLUTION": ("game", "scale", "fixed"),
+    "KYTY_UPSCALER": ("game", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e"),
+    "KYTY_IMAGE_SOURCE": ("standard", "pssr"),
+    "KYTY_SHARPEN": ("game", "off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"),
+    "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
+    "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "mako", "mako_dynamic"),
+    "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
+    "KYTY_FLIP_RATE": ("title", "0", "1", "2"),
+    "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
+    "KYTY_UPSCALER_FIT": ("0", "1"),
+    "KYTY_MAKO_FG_VARIANT": ("flow", "game", "program"),
+    "KYTY_FRAMEGEN_DRAW_AHEAD": ("1", "0"),
+    "KYTY_MAKO_FG_HUD_MASK": ("1", "0"),
+    "KYTY_FRAMEGEN_PACE_LEAD": ("1", "0"),
+    "KYTYPS5_TRINITY": ("0", "1"),
+}
+# END image-options
+# Of the upscalers those that begin with hlx_ run in the HLX helper and need its files; fsr3 is FidelityFX FSR 3.1 in Kyty itself.
+UPSCALERS = IMAGE_ROWS["KYTY_UPSCALER"]
 
 
 def _kyty_upscaler(v):
@@ -512,25 +532,12 @@ RESOLUTION_WRAPPER_MARK = "KYTY_MENU_OUTPUT_HLX"
 # composite route at or above the render height).
 RESOLUTION_COMPOSITE_MARK = "hlx_comp = bool("
 UPSCALE_OUTPUTS = ("1080", "1440", "1800")
-# The image pipeline (beta/image-options.json, bundled into the game page; image-pipeline-design.md): the menu-file keys
-# its rows write and their values (an option's "" value is no line). tests/test_settings.py checks them against the
-# catalog. Kyty writes what its resolver decided for a game to PLAN_DIR/<title id>.json (graphics/presentation/gameMenu.cpp
+# What the game page's rows write to the menu file (image-pipeline-design.md): IMAGE_ROWS, but None for the two that are set another way.
+# Kyty writes what its resolver decided for a game to PLAN_DIR/<title id>.json (graphics/presentation/gameMenu.cpp
 # PlanFileTick); the page greys options from it and, without it, asks to start the game once.
 IMAGE_KEYS = {
+    **IMAGE_ROWS,
     "KYTY_RENDER_RESOLUTION": None,  # (its own setter, set_render_resolution)
-    "KYTY_UPSCALER": UPSCALERS,
-    "KYTY_IMAGE_SOURCE": ("standard", "pssr"),
-    "KYTY_SHARPEN": ("game", "off") + tuple(str(i) for i in range(1, 11)),
-    "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
-    "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "mako", "mako_dynamic"),
-    "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
-    "KYTY_FLIP_RATE": ("title", "0", "1", "2"),
-    "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
-    "KYTY_UPSCALER_FIT": ("0", "1"),
-    "KYTY_MAKO_FG_VARIANT": ("flow", "game", "program"),
-    "KYTY_FRAMEGEN_DRAW_AHEAD": ("1", "0"),
-    "KYTY_MAKO_FG_HUD_MASK": ("1", "0"),
-    "KYTY_FRAMEGEN_PACE_LEAD": ("1", "0"),
     "KYTYPS5_TRINITY": None,  # (Pro console mode: the game page's PS5 Pro mode row writes the env file; G28)
 }
 PLAN_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"), "KytyPS5-Native", "plan")
@@ -824,23 +831,23 @@ def _load():
 def _settings():
     """The settings to change: read, handed out and saved under one lock, so that no change made at the same time is lost.
     Not saved when the block raises, nor when it changed nothing. No await and no second _settings() inside.
-    A file that is there and is no JSON object is set aside as settings.json.unreadable, not saved over; one that cannot
-    be read at all (OSError) raises."""
+    A file that is there and is no JSON object in UTF-8 is set aside as settings.json.unreadable, not saved over; one that
+    cannot be read at all (OSError) raises."""
     with _settings_lock:
         try:
-            with open(SETTINGS, encoding="utf-8") as f:
-                text = f.read()
+            with open(SETTINGS, "rb") as f:
+                data = f.read()
         except FileNotFoundError:
-            text = "{}"
+            data = b"{}"
         try:
-            s = json.loads(text)
-        except ValueError:
+            s = json.loads(data.decode("utf-8"))
+        except ValueError:  # (UnicodeDecodeError is one)
             s = None
         if not isinstance(s, dict):
             os.replace(SETTINGS, SETTINGS + ".unreadable")
             decky.logger.error("settings %s held no JSON object: kept as %s.unreadable, started anew", SETTINGS, SETTINGS)
-            text, s = "{}", {}
-        before = json.dumps(json.loads(text))
+            s = {}
+        before = json.dumps(s)
         yield s
         if json.dumps(s) != before:
             _write_file(SETTINGS, json.dumps(s, indent=1), user=False)
@@ -2448,6 +2455,7 @@ def _flags(tid):
                      "cinematic_scale": _binary_has(_emulator(), CINEMATIC_SCALE_MARK),
                      "present_direct_detile": _binary_has(_emulator(), PRESENT_DIRECT_DETILE_MARK),
                      "vrr_anchor": _binary_has(_emulator(), VRR_ANCHOR_MARK), "vblank_follow": _binary_has(_emulator(), VBLANK_FOLLOW_MARK),
+                     "display_pace": _binary_has(_emulator(), DISPLAY_PACE_MARK),
                      "present_tiled_import": _binary_has(_emulator(), PRESENT_TILED_IMPORT_MARK),
                      "present_dcc_import": _binary_has(_emulator(), PRESENT_DCC_IMPORT_MARK),
                      "present_import_gtt": _binary_has(_emulator(), PRESENT_IMPORT_GTT_MARK),

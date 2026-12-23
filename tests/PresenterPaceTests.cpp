@@ -350,6 +350,41 @@ void FrameLimit() {
 	}
 }
 
+// ---- KYTY_DISPLAY_PACE=0: every picture goes out when it did before Kyty knew of the limit, and of a display's refreshes beside the title's vblanks ----
+void NotByTheDisplay() {
+	for (const Way& way: kWays) {
+		for (const bool vrr: {true, false}) {
+			for (const uint32_t display_hz: {60u, 90u, 120u, 144u}) {
+				for (const uint32_t limit: {0u, 30u, 60u}) {
+					const auto play = [&](bool by_display, bool knows) {
+						Begin("NotByTheDisplay", static_cast<int>(display_hz), way.choice);
+						g.latency        = 0.0055;
+						g_by_display     = by_display;
+						g_told_of_limits = knows;
+						Side side;
+						Game game {.interval = [](int i) { return i % 3 == 0 ? 0.017 : 0.0215; }, .frames = 400};
+						if (vrr) {
+							PlayVrr(side, game, 60, display_hz, limit);
+						} else {
+							PlayFixed(side, game, {.vblank_hz = 60, .display_hz = display_hz, .lead_known = knows || display_hz % 60 == 0, .limit = limit});
+						}
+						side.Clear();
+						g_by_display = g_told_of_limits = true;
+						std::vector<double> at;
+						for (const auto& h: g.handed) at.push_back(h.ready);
+						return at;
+					};
+					const auto former = play(true, false), off = play(false, true), on = play(true, true);
+					CHECK(off == former && off.size() > 300);
+					// With it a game is timed the same where there is nothing to know.
+					if (limit == 0 && (vrr || display_hz % 60 == 0)) CHECK(on == former);
+					if (vrr && limit == 30) CHECK(on != former);
+				}
+			}
+		}
+	}
+}
+
 // ---- HDR beside SDR: the same rows, though drawing an HDR frame takes the present thread a millisecond more ----
 void HdrIsAsEven() {
 	for (const Row& row: kRows) {
@@ -432,6 +467,7 @@ int main() {
 	RefusedAndResting();
 	BesideTheVblanks();
 	FrameLimit();
+	NotByTheDisplay();
 	HdrIsAsEven();
 	HdrChangesInPlay();
 	std::printf("PresenterPaceTests: ok\n");

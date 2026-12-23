@@ -507,6 +507,22 @@
       "text": "Not enough memory: {mib} MB short"
     },
     {
+      "code": "memory_fits",
+      "text": "{mib} MB short at {height}p. Fits with {way}"
+    },
+    {
+      "code": "memory_fits_both",
+      "text": "{mib} MB short at {height}p. Fits with {way} and {way2}"
+    },
+    {
+      "code": "memory_next",
+      "text": "Not enough memory right now. Starts with the next game start, at {height}p"
+    },
+    {
+      "code": "memory_waits",
+      "text": "{mib} MB short right now: it waits, and starts by itself once there is room"
+    },
+    {
       "code": "needs",
       "text": "Works only with {row}: {value}"
     },

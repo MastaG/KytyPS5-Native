@@ -623,10 +623,17 @@ for k in FORMER_NAMES:
     if E.get(k): export(name_now(k), E[k])
 # No silent fallbacks (gaps.md G47, design decision 9): a choice that does not run as asked is logged, shown as a notice
 # once the game is up, and passed to Kyty as KYTY_FALLBACKS ("row|asked|running|why;...", picture/control/fallbacks.h
-# ParseFallbacks), whose menu status line and plan file (Decky) say it. Labels as the catalog's (a Decky test compares).
+# ParseFallbacks), whose menu status line and plan file (Decky) say it. Labels as the catalog's.
 # why: for the player, without a final full stop. detail: the technical cause, for the log only.
-UPSCALER_LABEL = {'game': "Game's own", 'fsr3': 'FSR 3.1.4 (Kyty)', 'hlx_fsr4': 'HLX FSR 4.1.2 Lite',
-                  'hlx_fsr4_full': 'HLX FSR 4.1.2 Full', 'hlx_dlss_e': 'HLX DLSS (Model E)'}
+# BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json
+UPSCALER_LABEL = {
+    'game': "Game's own",
+    'fsr3': 'FSR 3.1.4 (Kyty)',
+    'hlx_fsr4': 'HLX FSR 4.1.2 Lite',
+    'hlx_fsr4_full': 'HLX FSR 4.1.2 Full',
+    'hlx_dlss_e': 'HLX DLSS (Model E)',
+}
+# END image-options
 FALLBACKS = []
 def fallback(row, asked, running, why, detail=''):
     print('kytyps5-run: %s: asked %s, running %s: %s%s' % (row, asked, running, why, ' (%s)' % detail if detail else ''), file=sys.stderr)
