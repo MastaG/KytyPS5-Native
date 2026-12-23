@@ -3980,7 +3980,14 @@ void ApplySettings(const Settings& in) {
 		g_composite_refused = 0;
 	}
 	const int output_h = in.output_h == 1800 || in.output_h == 1440 ? in.output_h : 0;
-	int       level    = in.preset == Preset::Custom ? in.level : PresetLevelFor(in.preset, TargetHeight(in.upscaler, output_h));
+	const int target_h = TargetHeight(in.upscaler, output_h);
+	int       level    = in.preset == Preset::Custom ? in.level : PresetLevelFor(in.preset, target_h);
+	// The Render resolution row names a size. It stays that size when this call changes something else: the preset is only the name of
+	// the ratio it has at the present target, another size at the next one (1080p is Performance at 4K; that is 720p at 1440p).
+	const auto rr       = RrChoice();
+	const bool row_size = Prof().drs && in.level == g_level.load() && static_cast<int>(in.preset) == g_preset.load() &&
+	                      (rr.kind == RR::Kind::Fixed || (rr.kind == RR::Kind::Scale && g_rr_best.load() >= 0));
+	if (row_size) level = RR::LevelFor(rr, g_rr_best.load(), (2160 - target_h) / 72);
 	if (const int l = RrCompositeLevel(); l > 0) level = l; // (the render mode table's size holds until the next start)
 	// A helper goes, running or still starting, when the choice is no longer the one it was started for: another network gets a
 	// fresh one, the title's FSR3 none, and its textures and network are sized for the render and output sizes. Asked for
@@ -3994,9 +4001,9 @@ void ApplySettings(const Settings& in) {
 	stop_old();
 	if (level != g_level.load()) g_hlx_reset = true;
 	g_upscaler  = static_cast<int>(in.upscaler);
-	g_preset    = static_cast<int>(in.preset);
 	g_level     = level;
 	g_output_h  = output_h;
+	g_preset    = row_size ? PresetOfLevel(level) : static_cast<int>(in.preset);
 	if (in.upscaler != UpscalerKind::Game && other) { // (after the choice is stored: a start from here on is the new one's)
 		g_hlx_healthy.store(true); // a new attempt after a failure
 		g_hlx_no_room.store(false);
