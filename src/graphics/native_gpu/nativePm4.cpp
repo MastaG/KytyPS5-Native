@@ -7772,7 +7772,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					if (NativeUpscaler::PssrPacket(source_va(static_cast<uint32_t>(dw), &left), bptr, body_count, m_compute_ring,
 					                               cond.active, labels && m_fence_va != 0, &pssr)) {
 						ScanShadowFeature(kScanFeatPssr);
-						static_assert(std::size(NativeUpscaler::kTouchedSh) == kScanFeatShCount);
+						static_assert(std::ranges::equal(NativeUpscaler::kTouchedSh, kScanFeatSh));
 						ScanShadowFeatureSite(source_va(static_cast<uint32_t>(dw), &left), m_compute_ring, [&](uint32_t off) { return sh.Find(off); });
 						// The colour may come from draws: their colour/depth metadata leaves the CB/DB caches before the
 						// texture unit reads it (as for a display copy), then the boundary's full barriers.
