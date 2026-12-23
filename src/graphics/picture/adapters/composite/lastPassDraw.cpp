@@ -25,7 +25,7 @@ bool ReadWords(uint64_t at, std::array<uint32_t, N>& to, uint32_t bytes) {
 	return Gpu::TryRead(at, to.data(), bytes) == bytes;
 }
 bool ReadScene(const uint32_t* ud, uint32_t have, const TitleProfile& profile, DrawInputs* in) {
-	return Gpu::ResolvePath(ud, have, profile.taa_composite_scene, &in->scene_at) && Gpu::TryRead(in->scene_at, in->scene.fields, 32) == 32;
+	return profile.last_pass && Gpu::ResolvePath(ud, have, profile.last_pass->scene, &in->scene_at) && Gpu::TryRead(in->scene_at, in->scene.fields, 32) == 32;
 }
 bool ReadRoot(const uint32_t* ud, const TitleProfile& profile, DrawInputs* in) {
 	std::array<uint32_t, 4> pointers {};
@@ -38,23 +38,22 @@ bool ReadRoot(const uint32_t* ud, const TitleProfile& profile, DrawInputs* in) {
 LastPass LastPassShaders::Of(uint64_t shader, const TitleProfile& profile) {
 	const auto pass = passes_.Of(shader, [&](uint64_t, uint64_t hash) {
 		if (++met_ == kMaxShaders + 1) LogJson("{\"event\":\"composite_shader_cache_cleared\",\"entries\":%zu,\"cap\":%zu}", kMaxShaders, kMaxShaders);
-		if (hash == 0) return LastPass::None; // (a profile without an HDR pass has a 0 there)
-		return hash == profile.taa_composite_hash ? LastPass::Sdr : hash == profile.taa_composite_hash_hdr ? LastPass::Hdr : LastPass::None;
+		if (hash == 0 || !profile.last_pass) return LastPass::None;
+		const auto& pass = *profile.last_pass;
+		return hash == pass.sdr.shader ? LastPass::Sdr : pass.hdr && hash == pass.hdr->shader ? LastPass::Hdr : LastPass::None;
 	});
 	return pass.value_or(LastPass::None);
 }
 
 bool LastPassReader::ReadTable(const uint32_t* ud, uint32_t have, const TitleProfile& profile, DrawInputs* in) const {
 	// (the scene's descriptor is in the table: one read serves both)
-	const uint64_t root = Root(ud, profile);
+	const auto&    layout = *profile.last_pass->table;
+	const uint64_t root   = Root(ud, profile);
 	Gpu::Prefetch  table;
-	if (!table.Add(root, profile.taa_composite_table_bytes) || !ReadScene(ud, have, profile, in) ||
-	    !ReadWords(root, in->table, profile.taa_composite_table_bytes)) {
-		return false;
-	}
-	const uint32_t at        = profile.taa_composite_consts_ptr / 4u;
+	if (!table.Add(root, layout.bytes) || !ReadScene(ud, have, profile, in) || !ReadWords(root, in->table, layout.bytes)) return false;
+	const uint32_t at        = layout.constants / 4u;
 	const uint64_t constants = Pointer(in->table[at], in->table[at + 1u]);
-	return constants >= 0x10000 && ReadWords(constants, in->constants, profile.taa_composite_consts_bytes);
+	return constants >= 0x10000 && ReadWords(constants, in->constants, layout.constants_bytes);
 }
 
 std::nullopt_t LastPassReader::Refuse(const char* why, float a, float b, Size scene) {
@@ -65,7 +64,7 @@ std::nullopt_t LastPassReader::Refuse(const char* why, float a, float b, Size sc
 std::optional<DrawInputs> LastPassReader::Read(const uint32_t* ud, uint32_t have, const TitleProfile& profile, const DrawExpected& expected, bool needed,
                                                double now) {
 	DrawInputs in;
-	if (profile.taa_composite_table) {
+	if (profile.LastPassHasTable()) {
 		const bool      read = ReadTable(ud, have, profile, &in);
 		std::lock_guard lock(mutex_);
 		if (read) {
@@ -86,8 +85,8 @@ std::optional<DrawInputs> LastPassReader::Read(const uint32_t* ud, uint32_t have
 	const auto f      = [](uint32_t v) { return static_cast<float>(v); };
 	if (format != expected.format) return Refuse("scene format", f(format), f(expected.format), scene);
 	if (scene != expected.render) return Refuse("scene size", f(expected.render.w), f(expected.render.h), scene);
-	if (profile.taa_composite_table) { // the descriptor that the table is changed at must be the one the draw samples
-		const uint32_t* in_table = in.table.data() + profile.taa_composite_scene_off / 4u;
+	if (profile.LastPassHasTable()) { // the descriptor that the table is changed at must be the one the draw samples
+		const uint32_t* in_table = in.table.data() + profile.last_pass->table->scene / 4u;
 		if (std::memcmp(in_table, in.scene.fields, 32) != 0) return Refuse("scene T# moved", 0, 0, scene);
 	} else if (!ReadRoot(ud, profile, &in)) {
 		return std::nullopt;
@@ -100,16 +99,17 @@ std::optional<DrawInputs> LastPassReader::Read(const uint32_t* ud, uint32_t have
 uint64_t WriteDrawInputs(const Gpu::ControlPage& page, uint32_t slot, const DrawInputs& in, const TitleProfile& profile, const Gpu::Texture& picture,
                          Size size) {
 	const float w = static_cast<float>(size.w), h = static_cast<float>(size.h);
-	if (profile.taa_composite_table) {
+	if (profile.LastPassHasTable()) {
+		const auto&         layout = *profile.last_pass->table;
 		const Gpu::TableRef at {Gpu::SetId::CompositeWide, slot}, constants_at {Gpu::SetId::CompositeWide, slot, 64};
 		auto* const         table     = page.Table(at);
 		auto* const         constants = page.Table(constants_at);
-		const uint32_t      pointer   = profile.taa_composite_consts_ptr / 4u;
-		std::copy_n(in.constants.begin(), profile.taa_composite_consts_bytes / 4u, constants);
+		const uint32_t      pointer   = layout.constants / 4u;
+		std::copy_n(in.constants.begin(), layout.constants_bytes / 4u, constants);
 		constants[0] = std::bit_cast<uint32_t>(w);
 		constants[1] = std::bit_cast<uint32_t>(h);
-		std::copy_n(in.table.begin(), profile.taa_composite_table_bytes / 4u, table);
-		std::copy_n(picture.fields, 8, table + profile.taa_composite_scene_off / 4u);
+		std::copy_n(in.table.begin(), layout.bytes / 4u, table);
+		std::copy_n(picture.fields, 8, table + layout.scene / 4u);
 		table[pointer]      = static_cast<uint32_t>(page.TableVa(constants_at));
 		table[pointer + 1u] = static_cast<uint32_t>(page.TableVa(constants_at) >> 32u);
 		return page.TableVa(at);

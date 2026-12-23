@@ -77,10 +77,10 @@ struct Fsr3Game {
 		MapFixed(p.base, 0x5500000);
 		for (const auto& c: p.fingerprint) std::memcpy(reinterpret_cast<void*>(c.va), &c.value, c.bytes);
 		for (uint32_t l = 0; l < 16; l++) {
-			Poke<uint32_t>(p.drs_table + l * 8u, 3840 - 128 * l);
-			Poke<uint32_t>(p.drs_table + l * 8u + 4u, 2160 - 72 * l);
+			Poke<uint32_t>(p.render_sizes->sizes + l * 8u, 3840 - 128 * l);
+			Poke<uint32_t>(p.render_sizes->sizes + l * 8u + 4u, 2160 - 72 * l);
 		}
-		Poke<int32_t>(p.drs_override, -1);
+		Poke<int32_t>(p.render_sizes->held, -1);
 		Inputs(3840, 2160);
 		images[3] = Tex(1, 1, kRg32f, kExposureVa, 1);
 		images[6] = Tex(3840, 2160, kRgba16f, kOutputVa);
@@ -98,17 +98,17 @@ struct Fsr3Game {
 		code                      = Shader(1, 0x1111111111111111ull);
 		Poke(host, frame);
 		Poke(frame, dispatcher);
-		Poke(frame + 8, p.disp_ret);
-		Poke(frame + p.job_slot, job);
-		Poke(frame + p.backend_slot, backend);
+		Poke(frame + 8, p.fsr3->dispatcher_return);
+		Poke(frame + p.fsr3->job_slot, job);
+		Poke(frame + p.fsr3->backend_slot, backend);
 		Poke(backend + 0x30, table);
-		Poke(dispatcher + p.desc_slot, params);
+		Poke(dispatcher + p.fsr3->description_slot, params);
 		Poke<uint32_t>(job, 2);
 		Poke(job + 0xa0, pipeline);
 		Poke<uint32_t>(pipeline, 17);
 		Poke(pipeline + 8, pipeline + 0x40);
-		Poke(pipeline + 0x48, p.shader_lo);
-		Poke(p.shader_lo + 16, code);
+		Poke(pipeline + 0x48, p.fsr3->header_first);
+		Poke(p.fsr3->header_first + 16, code);
 		for (const uint32_t at: kHandles) Poke(params + at, Block(0x100));
 	}
 	void Inputs(uint32_t w, uint32_t h) {
@@ -136,8 +136,8 @@ struct Fsr3Game {
 			if (i < 7) Poke(Peek<uint64_t>(params + kHandles[i]), images[i]);
 			Poke(table + (i + 1) * 0x54u, images[i]);
 		}
-		Poke(p.drs_render_size, render_w);
-		Poke(p.drs_render_size + 4, render_h);
+		Poke(p.render_sizes->now, render_w);
+		Poke(p.render_sizes->now + 4, render_h);
 		Set(0x6e8, kJitter[n % 4][0]);
 		Set(0x6ec, kJitter[n % 4][1]);
 		Set(0x6f0, -static_cast<float>(render_w));
@@ -165,7 +165,7 @@ struct Fsr3Game {
 			Bind(false, 1, 2);
 			Bind(true, 0, j == 0 ? 7 : 6);
 			Bind(true, 1, 8);
-			NU::CaptureHost(p.returns[0], host, Packet(n, j));
+			NU::CaptureHost(p.fsr3->executor_returns[0], host, Packet(n, j));
 		}
 	}
 	bool Skips(uint64_t n, unsigned j) { return Answer(("drops job " + std::to_string(j)).c_str(), NU::SkipFsr3Dispatch(Packet(n, j))); }
@@ -364,7 +364,7 @@ const UserData& Nowhere() {
 
 // ---- A game's TAA pass, its images and constants where the profile's paths say ----
 struct TaaPass {
-	uint64_t shader = Shader(2, Inside::Profile().taa_hash);
+	uint64_t shader = Shader(2, Inside::Profile().taa->shader);
 	UserData ud;
 	uint32_t w, h, out_w, out_h;
 	float    exposure = 1.0f;
@@ -373,33 +373,33 @@ struct TaaPass {
 
 	TaaPass(uint32_t rw, uint32_t rh, uint32_t ow, uint32_t oh): w(rw), h(rh), out_w(ow), out_h(oh) {
 		const auto& p      = Inside::Profile();
-		auto        format = [&](int i, uint32_t otherwise) { return p.taa_format[i] != 0 ? p.taa_format[i] : otherwise; };
+		auto        format = [&](int i, uint32_t otherwise) { return p.taa->images.formats[i] != 0 ? p.taa->images.formats[i] : otherwise; };
 		color              = Tex(w, h, format(0, kR11g11b10f), kColorVa);
 		depth              = Tex(w, h, format(1, kR16f), kDepthVa, kDepthTile);
 		motion             = Tex(w, h, format(2, kRg16f), kMotionVa);
 		output             = Tex(out_w, out_h, format(3, kR11g11b10f), kOutputVa);
 		mask               = Tex(w, h, kR8, kReactiveVa);
-		if (p.taa_mv_reconstruct) ud.PutBuffer(p.taa_mv_view);
+		if (p.taa->rebuilt_motion) ud.PutBuffer(p.taa->rebuilt_motion->view);
 	}
 	void Put(uint64_t n) {
 		const auto& p = Inside::Profile();
-		ud.Put(p.taa_color, color);
-		ud.Put(p.taa_depth, depth);
-		ud.Put(p.taa_motion, motion);
-		if (p.taa_out_consumer_hash == 0) ud.Put(p.taa_output, output);
+		ud.Put(p.taa->images.color, color);
+		ud.Put(p.taa->images.depth, depth);
+		ud.Put(p.taa->images.motion, motion);
+		if (!p.taa->converter) ud.Put(p.taa->images.output, output);
 		const float render[2] = {static_cast<float>(w), static_cast<float>(h)}, out[2] = {static_cast<float>(out_w), static_cast<float>(out_h)};
-		if (p.taa_render_size.Valid()) ud.Put(p.taa_render_size, render, 8);
-		if (p.taa_output_size.Valid()) ud.Put(p.taa_output_size, out, 8);
-		if (p.taa_scale.Valid()) {
-			if (scale == 0) scale = ud.PutBuffer(p.taa_scale);
-			Poke(scale + p.taa_scale_off, exposure);
+		if (p.taa->numbers.render_size.Valid()) ud.Put(p.taa->numbers.render_size, render, 8);
+		if (p.taa->numbers.output_size.Valid()) ud.Put(p.taa->numbers.output_size, out, 8);
+		if (p.taa->numbers.output_scale.Valid()) {
+			if (scale == 0) scale = ud.PutBuffer(p.taa->numbers.output_scale);
+			Poke(scale + p.taa->numbers.output_scale_at, exposure);
 		}
 		if (has_mask) ud.Put(Path {2, {336}}, mask); // (read at a fixed place, no path of the profile)
 		const float* px = kJitter[n % 4];
-		if (p.taa_jitter.Valid()) {
-			const float uv[2] = {px[0] / static_cast<float>(w) / p.taa_jitter_sign[0], px[1] / static_cast<float>(h) / p.taa_jitter_sign[1]};
-			ud.Put(p.taa_jitter, uv, 8);
-		} else if (p.taa_composite_table) { // part of the projection matrix: reversed Z, near 0.125, far 1024
+		if (p.taa->numbers.jitter.Valid()) {
+			const float uv[2] = {px[0] / static_cast<float>(w) / p.taa->numbers.jitter_sign[0], px[1] / static_cast<float>(h) / p.taa->numbers.jitter_sign[1]};
+			ud.Put(p.taa->numbers.jitter, uv, 8);
+		} else if (p.LastPassHasTable()) { // part of the projection matrix: reversed Z, near 0.125, far 1024
 			float m[16] {};
 			m[0]  = 0.84375f;
 			m[5]  = 1.5f;
@@ -501,7 +501,7 @@ void TaaRefused() {
 	Step(FrameName(63, "a jitter of many pixels"), [&] {
 		t.Put(63);
 		const float far[2] = {1.0f, 0.0f};
-		t.ud.Put(Inside::Profile().taa_jitter, far, 8);
+		t.ud.Put(Inside::Profile().taa->numbers.jitter, far, 8);
 		NU::TaaCapture(Packet(63), t.shader, t.ud.r, t.ud.have, false);
 		NU::Boundary b;
 		Answer("inserts work at the TAA", NU::TakeBoundary(Packet(63), t.shader, false, &b));
@@ -515,9 +515,9 @@ void TaaRefused() {
 // The TAA's result goes through a later pass: the upscaler takes that one's place. The depth is view depth.
 void TaaLaterPass() {
 	TaaPass        t(2560, 1440, 3840, 2160);
-	const uint64_t later = Shader(3, Inside::Profile().taa_out_consumer_hash);
+	const uint64_t later = Shader(3, Inside::Profile().taa->converter->shader);
 	UserData       ud;
-	ud.Put(Inside::Profile().taa_out_consumer_output, t.output);
+	ud.Put(Inside::Profile().taa->converter->output, t.output);
 	auto frame = [&](uint64_t n) {
 		const bool early = t.Dispatch(n);
 		NU::TaaCapture(Packet(n, 1), later, ud.r, ud.have, false);
@@ -552,16 +552,16 @@ struct CompositeDraw {
 	CompositeDraw(const TaaPass& t, uint64_t hash, uint32_t scene_format, unsigned shader = 4)
 	    : ps(Shader(shader, hash)), scene(Tex(t.w, t.h, scene_format, kSceneVa)), source_w(static_cast<float>(t.w)), source_h(static_cast<float>(t.h)) {
 		const auto& p = Inside::Profile();
-		ud.Set(p.taa_composite_table ? p.taa_composite_ud : 0u, &table, 8);
+		ud.Set(p.LastPassHasTable() ? p.last_pass->table->user_data : 0u, &table, 8);
 		for (uint32_t i = 0; i < 64; i++) Poke<uint32_t>(constants + i * 4u, 0x3f000000u + i);
 	}
 	void Put() {
 		const auto& p = Inside::Profile();
 		Poke(constants, source_w);
 		Poke(constants + 4, source_h);
-		if (p.taa_composite_table) {
-			Poke(table + p.taa_composite_scene_off, scene);
-			Poke(table + p.taa_composite_consts_ptr, constants);
+		if (p.LastPassHasTable()) {
+			Poke(table + p.last_pass->table->scene, scene);
+			Poke(table + p.last_pass->table->constants, constants);
 		} else {
 			Poke(table, constants);
 			Poke(table + 8, uint64_t {kUiVa});
@@ -590,10 +590,10 @@ struct CompositeGame {
 	CompositeDraw draw;
 
 	explicit CompositeGame(uint32_t w = 2560, uint32_t h = 1440, bool hdr = false)
-	    : taa(w, h, w, h), draw(taa, hdr ? Inside::Profile().taa_composite_hash_hdr : Inside::Profile().taa_composite_hash,
-	                            hdr ? Inside::Profile().taa_composite_scene_format_hdr : Inside::Profile().taa_composite_scene_format) {
+	    : taa(w, h, w, h), draw(taa, hdr ? Inside::Profile().last_pass->hdr->shader : Inside::Profile().last_pass->sdr.shader,
+	                            hdr ? Inside::Profile().last_pass->hdr->scene_format : Inside::Profile().last_pass->sdr.scene_format) {
 		NU::NoteTitleHdr(hdr);
-		taa.has_mask = Inside::Profile().taa_composite_table;
+		taa.has_mask = Inside::Profile().LastPassHasTable();
 	}
 	void Play(uint64_t n, const char* what) {
 		NextFrame();
@@ -646,7 +646,7 @@ void CompositeVariant() {
 	NextFrame();
 	Step(FrameName(62, "TAA"), [&] { g.taa.Dispatch(62); });
 	const auto&   p = Inside::Profile();
-	CompositeDraw hdr(g.taa, p.taa_composite_hash_hdr, p.taa_composite_scene_format_hdr, 8);
+	CompositeDraw hdr(g.taa, p.last_pass->hdr->shader, p.last_pass->hdr->scene_format, 8);
 	Step(FrameName(62, "the HDR composite"), [&] { hdr.Draw(62); });
 }
 void CompositeHdr() {
@@ -711,12 +711,12 @@ void CompositeKeepFlag() {
 	g.Start();
 	g.Play(61, "the game's TAA is replaced");
 	const uint32_t flag = 1;
-	g.taa.ud.Put(Inside::Profile().taa_keep_flag, &flag, 4);
+	g.taa.ud.Put(Inside::Profile().taa->keep_flag, &flag, 4);
 	g.Play(62, "the game asks for its TAA");
 }
 void CompositeKeepPass() {
 	CompositeGame  g;
-	const uint64_t post = Shader(5, Inside::Profile().taa_keep_taa_hashes.at(0));
+	const uint64_t post = Shader(5, Inside::Profile().last_pass->keep_taa.at(0));
 	g.Start();
 	NextFrame();
 	Step(FrameName(61, "TAA"), [&] { g.taa.Dispatch(61); });
@@ -729,7 +729,7 @@ void CompositeKeepPass() {
 void CompositeKeepHeld() {
 	CompositeGame g;
 	g.Start();
-	NU::NoteKeepTaaShader(Shader(5, Inside::Profile().taa_keep_taa_hashes.at(0)), false);
+	NU::NoteKeepTaaShader(Shader(5, Inside::Profile().last_pass->keep_taa.at(0)), false);
 	Advance(100);
 	g.Play(61, "116 ms after the pass: the game's TAA stays");
 	g.Play(62, "131 ms after it: replaced");
@@ -838,11 +838,11 @@ struct RasterTaa {
 		const Texture  depth   = Tex(3840, 2160, kR32f, kDepthVa, kDepthTile);
 		const float    uv[2]   = {kJitter[n % 4][0] / static_cast<float>(w), kJitter[n % 4][1] / static_cast<float>(h)};
 		const uint32_t size[2] = {w, h};
-		ud.Put(p.taa_color, color);
+		ud.Put(p.taa->images.color, color);
 		ud.Set(8, last.fields, 32);
-		ud.Put(p.taa_motion, motion);
-		ud.Put(p.taa_jitter, uv, 8);
-		ud.Put(p.taa_render_size, size, 8);
+		ud.Put(p.taa->images.motion, motion);
+		ud.Put(p.taa->numbers.jitter, uv, 8);
+		ud.Put(p.taa->numbers.render_size, size, 8);
 		// a draw that writes depth, a pass that samples it, the TAA, and the pass that reads its result
 		NU::NoteDepthTarget(kDepthVa, 3840, 2160, 3);
 		UserData samples, reads;
@@ -869,8 +869,8 @@ struct RasterTaa {
 	}
 
 private:
-	uint64_t ps     = Shader(2, Inside::Profile().taa_hash);
-	uint64_t reader = Shader(3, Inside::Profile().taa_consumer_hash);
+	uint64_t ps     = Shader(2, Inside::Profile().taa->shader);
+	uint64_t reader = Shader(3, Inside::Profile().taa->readers.at(0));
 	uint64_t other  = Shader(6, 0x2222222222222222ull);
 	UserData ud;
 };
@@ -903,7 +903,7 @@ void ShowCopy(const char* call, bool made, const std::vector<uint32_t>& ib) {
 }
 void UiFreeScene() { // the composite's scene, mirrored as the display shows it
 	TaaPass       t(2560, 1440, 3840, 2160);
-	CompositeDraw d(t, Inside::Profile().taa_hl_hash, kRgba16f);
+	CompositeDraw d(t, Inside::Profile().framegen.without_hud->composite, kRgba16f);
 	t.Start();
 	t.Play(61, "the game's own upscaler, with guides");
 	Step("the composite of frame 61", [&] {
@@ -943,7 +943,7 @@ void UiFreeDisplay() { // the display, copied between the game's composite and i
 }
 void UiFreeReplay() { // the composite drawn once with an empty UI, then the display copied
 	RasterTaa      g;
-	const uint64_t ps = Shader(4, Inside::Profile().taa_hl_hash);
+	const uint64_t ps = Shader(4, Inside::Profile().framegen.without_hud->composite);
 	g.Start();
 	g.Play(61, "the game's own upscaler, with guides");
 	Step("the composite of frame 61", [&] {
@@ -959,7 +959,7 @@ void UiFreeReplay() { // the composite drawn once with an empty UI, then the dis
 }
 void UiFreeHdr() { // the UI is blended into the scene before the last pass: a copy from before it, and the last pass drawn over that
 	TaaPass        t(2560, 1440, 2560, 1440);
-	const uint64_t blend = Shader(4, Inside::Profile().taa_hl_hashes_hdr_ui.at(0));
+	const uint64_t blend = Shader(4, Inside::Profile().framegen.without_hud->hdr_hud_passes.at(0));
 	const Texture  target = Tex(3840, 2160, kR11g11b10f, kSceneVa | 0x300u), ui = Tex(3840, 2160, kRgba16f, kUiVa);
 	NU::NoteTitleHdr(true);
 	UserData       blend_ud, last_ud;

@@ -15,6 +15,8 @@ constexpr unsigned kImages[4]   = {kColor, kDepth, kMotion, kOutput};
 constexpr double   kImagesLast  = 0.5;             // seconds the last run's images may stand in
 constexpr double   kLogEvery    = 5.0;             // seconds between two lines of the counters
 
+const Facts::Taa   kNoTaa;
+
 using Gpu::SizeOf;
 
 unsigned long long Llu(uint64_t v) {
@@ -22,8 +24,8 @@ unsigned long long Llu(uint64_t v) {
 }
 } // namespace
 
-Adapter::Adapter(const Facts& facts, const Options& options, Calibration::Calibrator& calibrator)
-    : facts_(facts), options_(options), calibrator_(calibrator), diagnostics_(options.diagnostics) {}
+Adapter::Adapter(const Facts::TitleProfile& title, const Options& options, Calibration::Calibrator& calibrator)
+    : title_(title), taa_(title.taa ? *title.taa : kNoTaa), options_(options), calibrator_(calibrator), diagnostics_(options.diagnostics) {}
 
 // ---- Which pass is it ----
 Adapter::Role Adapter::Classify(uint64_t shader, uint64_t hash) const {
@@ -32,13 +34,13 @@ Adapter::Role Adapter::Classify(uint64_t shader, uint64_t hash) const {
 	};
 	if (options_.log_shaders) log("taa_candidate");
 	if (hash == 0) return Role::Other;
-	if (facts_.IsTaa(hash)) {
+	if (taa_.Is(hash)) {
 		log("taa_shader");
 		return Role::Taa;
 	}
-	const auto& readers = facts_.taa_consumer_hashes;
-	if (facts_.taa_raster && (hash == facts_.taa_consumer_hash || std::find(readers.begin(), readers.end(), hash) != readers.end())) return Role::Reader;
-	if (!facts_.taa_raster && hash == facts_.taa_out_consumer_hash) {
+	const auto& readers = taa_.readers;
+	if (std::find(readers.begin(), readers.end(), hash) != readers.end()) return Role::Reader;
+	if (!taa_.IsDraw() && taa_.converter && hash == taa_.converter->shader) {
 		LogJson("{\"event\":\"taa_output_consumer\",\"address\":\"0x%llx\"}", Llu(shader));
 		return Role::Converter;
 	}
@@ -51,11 +53,11 @@ Adapter::Role Adapter::RoleOf(uint64_t shader) {
 
 // The role is looked up once: a look at code that cannot be read now can cost the thread 1.5 ms.
 Adapter::Found Adapter::Recognise(const Pass& pass) {
-	if (facts_.taa_depth_target) depth_.Dispatched(pass.shader, pass.ud, pass.have);
-	if (facts_.taa_raster && pass.compute_ring) return {}; // (no draw is read there)
+	if (taa_.images.depth_from_target) depth_.Dispatched(pass.shader, pass.ud, pass.have);
+	if (taa_.IsDraw() && pass.compute_ring) return {}; // (no draw is read there)
 	Found      found;
 	const Role role = RoleOf(pass.shader);
-	if (facts_.taa_raster) {
+	if (taa_.IsDraw()) {
 		if (role == Role::Reader) found.run = RunOfDraw(pass);
 	} else if (role == Role::Taa) {
 		found.run = Run {.packet = pass.packet, .shader = pass.shader, .ud = UserData(pass.ud, pass.have), .compute_ring = pass.compute_ring};
@@ -83,7 +85,7 @@ std::optional<Run> Adapter::RunOfDraw(const Pass& reader) {
 std::optional<Resource> Adapter::Converted(const Pass& pass) {
 	Resource       out;
 	const UserData ud(pass.ud, pass.have);
-	if (!ud.Read(facts_.taa_out_consumer_output, out.t.fields, sizeof(out.t.fields), &out.handle) || !Gpu::Plain2D(out.t)) return std::nullopt;
+	if (!ud.Read(taa_.converter->output, out.t.fields, sizeof(out.t.fields), &out.handle) || !Gpu::Plain2D(out.t)) return std::nullopt;
 	out.present = true;
 	std::lock_guard lock(mutex_);
 	converted_ = out;
@@ -113,14 +115,14 @@ void Adapter::LogCounters() {
 
 // ---- Its images ----
 const Gpu::Path& Adapter::OutputPath() const {
-	return facts_.taa_outputs.size() == 2 ? facts_.taa_outputs[outputs_.Shown()] : facts_.taa_output;
+	return taa_.images.outputs.size() == 2 ? taa_.images.outputs[outputs_.Shown()] : taa_.images.output;
 }
 
 void Adapter::ObserveOutputs(const UserData& ud) {
-	if (OutputKnown() || facts_.taa_history.empty()) return;
+	if (OutputKnown() || taa_.images.history.empty()) return;
 	Gpu::Texture outputs[2], history;
 	const auto   read = [&ud](const Gpu::Path& path, Gpu::Texture* t) { return ud.Read(path, t->fields, sizeof(t->fields)); };
-	if (!read(facts_.taa_outputs[0], &outputs[0]) || !read(facts_.taa_outputs[1], &outputs[1]) || !read(facts_.taa_history[0], &history)) return;
+	if (!read(taa_.images.outputs[0], &outputs[0]) || !read(taa_.images.outputs[1], &outputs[1]) || !read(taa_.images.history[0], &history)) return;
 	outputs_.Observe({outputs[0].Base40(), outputs[1].Base40()}, history.Base40());
 }
 
@@ -128,12 +130,12 @@ bool Adapter::ReadImage(const Run& run, unsigned which, CapturedFrame* s) {
 	Resource image;
 	if (which == kOutput && run.result) {
 		image.t = *run.result;
-	} else if (which == kDepth && facts_.taa_depth_target) {
+	} else if (which == kDepth && taa_.images.depth_from_target) {
 		const auto depth = depth_.For(SizeOf(s->res[kColor].t));
 		if (!depth) return false;
 		image.t = *depth;
 	} else {
-		const Gpu::Path& path = which == kColor ? facts_.taa_color : which == kDepth ? facts_.taa_depth : which == kMotion ? facts_.taa_motion : OutputPath();
+		const Gpu::Path& path = which == kColor ? taa_.images.color : which == kDepth ? taa_.images.depth : which == kMotion ? taa_.images.motion : OutputPath();
 		if (!run.ud.Read(path, image.t.fields, sizeof(image.t.fields), &image.handle)) return false;
 	}
 	image.present = true;
@@ -145,13 +147,13 @@ bool Adapter::ReadImages(const Run& run, const Route& route, CapturedFrame* s, s
 	bool reused = false;
 	for (unsigned i = 0; i < 4 && !reused; i++) {
 		if (!ReadImage(run, kImages[i], s)) {
-			reused = facts_.taa_composite_table && TakeLastImages(s);
+			reused = title_.LastPassHasTable() && TakeLastImages(s);
 			Count(reused ? Counter::InputsReused : Counter::Unread);
 			if (!reused) return false;
 			continue;
 		}
 		const auto     format = static_cast<uint32_t>(s->res[kImages[i]].t.Format());
-		const uint32_t wanted = facts_.taa_format[i];
+		const uint32_t wanted = taa_.images.formats[i];
 		if (wanted != 0 && format != wanted) {
 			char why[128];
 			std::snprintf(why, sizeof(why), "TAA %s format %u, profile says %u", kNames[kImages[i]], format, wanted);
@@ -160,7 +162,7 @@ bool Adapter::ReadImages(const Run& run, const Route& route, CapturedFrame* s, s
 		}
 	}
 	// (an exact route renews the time only by a real read, so that a row of failed ones ends)
-	if (facts_.taa_composite_table && (route.exact == nullptr || !reused)) KeepImages(*s);
+	if (title_.LastPassHasTable() && (route.exact == nullptr || !reused)) KeepImages(*s);
 	return true;
 }
 
@@ -197,7 +199,7 @@ void Adapter::ReadMask(const Run& run, const TemporalInputs& exact, CapturedFram
 // ---- Its numbers ----
 std::optional<Jitter> Adapter::CalibratedJitter(const Run& run, const Calibration::Findings& found) {
 	const auto read = ReadJitter(found, run.ud);
-	if (!facts_.taa_composite_table) return read;
+	if (!title_.LastPassHasTable()) return read;
 	if (read) {
 		jitter_.Add(run.number, *read);
 		return read;
@@ -212,11 +214,11 @@ bool Adapter::ReadNumbers(const Run& run, const Route& route, const Calibration:
 	const Size color = SizeOf(s->res[kColor].t);
 	diagnostics_.Sizes(run, color);
 	auto& n  = s->n;
-	n.render = ReadSize(facts_, run.ud, facts_.taa_render_size, color);
-	n.output = ReadSize(facts_, run.ud, facts_.taa_output_size, SizeOf(s->res[kOutput].t));
+	n.render = ReadSize(taa_.numbers, run.ud, taa_.numbers.render_size, color);
+	n.output = ReadSize(taa_.numbers, run.ud, taa_.numbers.output_size, SizeOf(s->res[kOutput].t));
 	FillTiming(s);
-	n.motion_scale[0] = facts_.taa_mv_sign * static_cast<float>(n.render.w);
-	n.motion_scale[1] = facts_.taa_mv_sign * static_cast<float>(n.render.h);
+	n.motion_scale[0] = taa_.numbers.motion_sign * static_cast<float>(n.render.w);
+	n.motion_scale[1] = taa_.numbers.motion_sign * static_cast<float>(n.render.h);
 	Jitter jitter;
 	if (found != nullptr) {
 		const auto read = CalibratedJitter(run, *found);
@@ -225,9 +227,9 @@ bool Adapter::ReadNumbers(const Run& run, const Route& route, const Calibration:
 		n.motion_scale[0] = static_cast<float>(found->motion.ScaleX(n.render.w));
 		n.motion_scale[1] = static_cast<float>(found->motion.ScaleY(n.render.h));
 		n.output_scale    = ReadOutputScale(*found, run.ud);
-	} else if (!facts_.taa_calibrate) {
-		jitter         = InPixels(facts_, ReadJitter(facts_, run.ud), n.render);
-		n.output_scale = ReadOutputScale(facts_, run.ud);
+	} else if (!title_.calibration) {
+		jitter         = InPixels(taa_.numbers, ReadJitter(taa_.numbers, run.ud), n.render);
+		n.output_scale = ReadOutputScale(taa_.numbers, run.ud);
 	} // (else it is still being measured: neither is known, and nothing is replaced)
 	n.jitter[0] = jitter.x;
 	n.jitter[1] = jitter.y;
@@ -247,16 +249,16 @@ void Adapter::FillTiming(CapturedFrame* s) {
 }
 
 void Adapter::FillCamera(const Run& run, const Route& route, const Calibration::Findings* found, CapturedFrame* s) const {
-	s->n.near_plane      = facts_.taa_near;
-	s->n.far_plane       = facts_.taa_far;
-	s->n.fov_y           = facts_.taa_fov;
+	s->n.near_plane      = title_.camera.near_plane;
+	s->n.far_plane       = title_.camera.far_plane;
+	s->n.fov_y           = title_.camera.fov_y;
 	s->n.metres_per_unit = 1.0f;
 	if (route.exact == nullptr || found == nullptr) return;
 	const auto camera = ReadCamera(*found, run.ud, s->n.render);
 	if (!camera) return;
 	s->camera      = *camera;
 	s->live_camera = true;
-	const uint32_t flags = route.creation_flags != 0 ? route.creation_flags : Calibration::CreationFlags(*found, facts_.taa_depth_linear);
+	const uint32_t flags = route.creation_flags != 0 ? route.creation_flags : Calibration::CreationFlags(*found, taa_.view_depth);
 	Upscale::ApplyCameraPlanes(*camera, flags, &s->n.near_plane, &s->n.far_plane, &s->n.fov_y);
 }
 
@@ -274,7 +276,7 @@ bool Adapter::IsExact(const Run& run, const TemporalInputs& exact, const Calibra
 Adapter::Captured Adapter::Capture(const Run& run, const Route& route) {
 	const Calibration::Findings* const found = calibrator_.Found(); // (once: it can appear at any moment)
 	Gpu::Prefetch                      ahead;
-	if (facts_.taa_composite_table) ReadAhead(&ahead, run.ud, facts_, OutputPath(), found, route.exact != nullptr);
+	if (title_.LastPassHasTable()) ReadAhead(&ahead, run.ud, taa_.images, OutputPath(), found, route.exact != nullptr);
 	diagnostics_.TaaRun(run);
 	ObserveOutputs(run.ud);
 
@@ -285,13 +287,13 @@ Adapter::Captured Adapter::Capture(const Run& run, const Route& route) {
 	s.shader    = run.shader;
 	s.source_id = run.number;
 	uint32_t keep = 0;
-	s.keep_taa    = run.ud.Read(facts_.taa_keep_flag, &keep, sizeof(keep)) && keep != 0;
+	s.keep_taa    = run.ud.Read(taa_.keep_flag, &keep, sizeof(keep)) && keep != 0;
 	if (!run.history.IsNull()) s.raster_history = {.t = run.history, .present = true};
 
 	if (!ReadImages(run, route, &s, &out.refused)) return out;
-	if (facts_.taa_out_consumer_hash != 0 && !TakeConverted(&s)) return out;
+	if (taa_.converter && !TakeConverted(&s)) return out;
 	if (route.exact != nullptr) ReadMask(run, *route.exact, &s);
-	if (facts_.taa_mv_reconstruct && !run.ud.Read(facts_.taa_mv_view, s.mv_view.data(), sizeof(s.mv_view))) {
+	if (taa_.rebuilt_motion && !run.ud.Read(taa_.rebuilt_motion->view, s.mv_view.data(), sizeof(s.mv_view))) {
 		out.refused = "TAA motion reconstruction: the view constant buffer could not be read";
 		return out;
 	}
@@ -310,7 +312,7 @@ Adapter::Captured Adapter::Capture(const Run& run, const Route& route) {
 
 void Adapter::Taken(const Run& run, const CapturedFrame& s) {
 	Count(Counter::Captured);
-	diagnostics_.Taken(s, run.compute_ring, Counted(Counter::Unread), facts_.base);
+	diagnostics_.Taken(s, run.compute_ring, Counted(Counter::Unread), title_.base);
 }
 
 } // namespace Picture::Adapters::Taa

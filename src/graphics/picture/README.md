@@ -11,7 +11,7 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 | `ledger/` | which frame a flip shows | 2 |
 | `upscale/`, `framegen/` | the two stages; neither knows the other | 3 |
 | `adapters/` | how a game asks for upscaling: PSSR, FSR 3, its own TAA; what frame generation takes from its frame: `guideCopy`, `hud/` | 4 |
-| `titles/` | reads those facts from files, checks the running executable, sets its render size | 5 |
+| `titles/` | reads those facts from their files (`profileReader`), checks the running executable, sets its render size | 5 |
 | `control/` | the player's settings, environment switches, status and reasons | 6 |
 
 A generator that needs Vulkan or a vendor's SDK is a folder of its own under `framegen/`, and `picture_tests` builds only those of its files that need neither.

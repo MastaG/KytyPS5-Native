@@ -6,7 +6,7 @@
 //   clang++ -std=c++20 -fno-exceptions -Isrc -I3rdparty/nlohmann_json/include \
 //       experiments/auto-upscaler/tests/motion_reconstruct_test.cpp -o /tmp/motion_reconstruct_test
 #include "graphics/picture/gpu/motionReconstruct.h"
-#include "graphics/native_gpu/upscaler/titleProfile.h"
+#include "graphics/picture/titles/profileReader.h"
 
 #include <cmath>
 #include <cstdio>
@@ -14,8 +14,8 @@
 #include <iterator>
 #include <string>
 
-using namespace NativeUpscaler;
-using namespace NativeUpscaler::Profiles;
+using Picture::Facts::TitleProfile;
+using Picture::Titles::LoadProfile;
 namespace MR = Picture::Gpu::MotionReconstruct;
 
 static int g_fail = 0;
@@ -296,7 +296,7 @@ static std::string Read(const char* path) {
 static TitleProfile FromText(const std::string& dir, const char* name, const std::string& text) {
 	const std::string path = dir + "/" + name;
 	std::ofstream(path) << text;
-	return LoadProfileFile(path.c_str());
+	return LoadProfile(path);
 }
 static std::string Replace(std::string s, const std::string& a, const std::string& b) {
 	const size_t at = s.find(a);
@@ -306,43 +306,45 @@ static std::string Replace(std::string s, const std::string& a, const std::strin
 }
 
 static void ProfileCases(const char* profile, const std::string& dir) {
-	const TitleProfile sh = LoadProfileFile(profile);
-	CHECK(sh.usable && sh.taa && sh.why.empty());
-	CHECK(sh.taa_mv_reconstruct);
-	CHECK(sh.taa_upsampling_hashes.size() == 2 && sh.IsTaa(0xf74efc6cdb3979f4ull) && sh.IsTaaUpsampling(0x013d8d05498e5a89ull) && sh.IsTaa(sh.taa_hash) &&
-	      !sh.IsTaaUpsampling(sh.taa_hash) && !sh.IsTaa(0) && !sh.IsTaa(1));
-	CHECK(sh.taa_mv_view.ud == 12 && sh.taa_mv_view.offs.size() == 1 && sh.taa_mv_view.offs[0] == 240 && !sh.taa_mv_view.inline_ud);
-	CHECK(sh.taa_mv_params.matrix_off == 1952);
-	NEAR(sh.taa_mv_params.velocity_scale, 4.008016, 1e-6);
-	NEAR(sh.taa_mv_params.velocity_bias, -2.003975, 1e-6);
-	CHECK(sh.taa_mv_sign == -1.0f); // the reconstructed field is UV current minus previous
-	CHECK(sh.taa_motion.ud == 12 && sh.taa_motion.offs.size() == 1 && sh.taa_motion.offs[0] == 64);
-	NEAR(sh.taa_jitter_sign[0], 0.5, 0);
-	NEAR(sh.taa_jitter_sign[1], -0.5, 0);
-	CHECK(sh.taa_jitter_uv);
+	const TitleProfile sh = LoadProfile(profile);
+	CHECK(sh.usable && sh.taa && sh.why.empty() && sh.RebuildsMotion());
+	if (!sh.RebuildsMotion()) return;
+	const auto& taa = *sh.taa;
+	CHECK(taa.upscaling_shaders.size() == 2 && taa.Is(0xf74efc6cdb3979f4ull) && taa.IsUpscaling(0x013d8d05498e5a89ull) && taa.Is(taa.shader) &&
+	      !taa.IsUpscaling(taa.shader) && !taa.Is(0) && !taa.Is(1));
+	const auto& motion = *taa.rebuilt_motion;
+	CHECK(motion.view.ud == 12 && motion.view.offs == std::vector<uint32_t> {240} && !motion.view.inline_ud);
+	CHECK(motion.encoding.matrix_off == 1952);
+	NEAR(motion.encoding.velocity_scale, 4.008016, 1e-6);
+	NEAR(motion.encoding.velocity_bias, -2.003975, 1e-6);
+	CHECK(taa.numbers.motion_sign == -1.0f); // the reconstructed field is UV current minus previous
+	CHECK(taa.images.motion.ud == 12 && taa.images.motion.offs == std::vector<uint32_t> {64});
+	NEAR(taa.numbers.jitter_sign[0], 0.5, 0);
+	NEAR(taa.numbers.jitter_sign[1], -0.5, 0);
+	CHECK(taa.numbers.jitter_in_uv);
 	const std::string text = Read(profile);
 	// Without the block, or with an unusable one, the profile is refused (the title's TAA runs), not used with raw velocity.
 	const std::string block = "\"motion_reconstruction\"";
 	{
 		const TitleProfile p = FromText(dir, "no-block.json", Replace(text, block, "\"motion_reconstruction_off\""));
-		CHECK(!p.usable && !p.taa && !p.taa_mv_reconstruct);
+		CHECK(!p.usable && !p.taa);
 	}
 	{
 		const TitleProfile p = FromText(dir, "zero-scale.json", Replace(text, "\"velocity_scale\": 4.008016", "\"velocity_scale\": 0"));
-		CHECK(!p.usable && !p.taa_mv_reconstruct);
+		CHECK(!p.usable && !p.taa);
 	}
 	{
 		const TitleProfile p = FromText(dir, "bad-view.json", Replace(text, "\"view\": [\n     12,\n     240\n    ]", "\"view\": \"12/240\""));
-		CHECK(!p.usable && !p.taa_mv_reconstruct);
+		CHECK(!p.usable && !p.taa);
 	}
 	{
 		const TitleProfile p = FromText(dir, "far-matrix.json", Replace(text, "\"clip_to_prev_clip\": 1952", "\"clip_to_prev_clip\": 70000"));
-		CHECK(!p.usable && !p.taa_mv_reconstruct);
+		CHECK(!p.usable && !p.taa);
 	}
 	// Other motion encodings are unchanged: no reconstruction.
 	{
 		const TitleProfile p = FromText(dir, "uv.json", Replace(text, "\"ue4_velocity_depth_v1\"", "\"uv_current_minus_previous\""));
-		CHECK(p.usable && !p.taa_mv_reconstruct);
+		CHECK(p.usable && !p.RebuildsMotion());
 	}
 }
 

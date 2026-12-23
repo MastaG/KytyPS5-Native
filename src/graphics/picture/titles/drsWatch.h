@@ -22,12 +22,12 @@ class DrsDiagnostics {
 public:
 	explicit DrsDiagnostics(const DrsSwitches& switches): switches_(switches) {}
 
-	void Before(const NativeUpscaler::Profiles::TitleProfile& title); // before the player's level is written
-	void After(const NativeUpscaler::Profiles::TitleProfile& title);  // after it: what is held by hand goes over it
+	void Before(const Facts::TitleProfile& title); // before the player's level is written
+	void After(const Facts::TitleProfile& title);  // after it: what is held by hand goes over it
 
 private:
-	void DumpAround(const NativeUpscaler::Profiles::TitleProfile& title) const;
-	void DumpTable(const NativeUpscaler::Profiles::TitleProfile& title) const;
+	void DumpAround(const Facts::TitleProfile& title) const;
+	void DumpTable(const Facts::TitleProfile& title) const;
 
 	const DrsSwitches switches_;
 	unsigned          frames_ = 0;

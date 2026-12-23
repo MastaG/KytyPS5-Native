@@ -1,0 +1,281 @@
+// titles/profileReader: a title's facts from the text of its file, why a file cannot be used, and which of its fields have no effect.
+#include "graphics/picture/titles/profileReader.h"
+
+#include "graphics/picture/base/base.h"
+#include "picture/check.h"
+
+#include <algorithm>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <nlohmann/json.hpp>
+#include <unistd.h>
+
+using namespace Picture;
+using namespace Picture::Titles;
+using Json = nlohmann::json;
+using Names = std::vector<std::string>;
+
+namespace {
+Json Parse(const char* text) {
+	return Json::parse(text, nullptr, false);
+}
+Facts::TitleProfile Read(const Json& runtime, Names* without_effect = nullptr) {
+	const Json file = {{"game", {{"title_id", "PPSA00000"}, {"version", "01.000"}, {"sha256", "ab"}}}, {"runtime", runtime}};
+	return ParseProfile(file.dump(), without_effect);
+}
+Names WithoutEffect(const Json& runtime) {
+	Names names;
+	(void)Read(runtime, &names);
+	std::sort(names.begin(), names.end());
+	return names;
+}
+bool Is(const Gpu::Path& path, uint32_t ud, const std::vector<uint32_t>& offsets) {
+	return path.ud == ud && path.offs == offsets && path.inline_ud == offsets.empty();
+}
+
+Json Fsr3() {
+	return Parse(R"({"adapter": "ffx_agc_fsr3upscaler_v1", "module_base": 4096, "executor_return_rvas": [16, 32], "executor_job_slot": -176,
+	  "executor_backend_slot": -184, "dispatcher_description_slot": -39728, "dispatcher_range": [64, 128], "dispatcher_return_rva": 80,
+	  "shader_header_range": [256, 512], "header_magic": 7, "fingerprint": [{"rva": 1, "u64_module_rva": 2}, {"rva": 3, "u32": 4}],
+	  "resolution_controller": {"kind": "level_table_override", "levels": 16, "table_rva": 1, "renderer_rva": 1000, "override_offset": 2,
+	    "index_offset": 3, "table_pointer_offset": 4, "render_size_rva": 5, "scale_pair_rva": 6}})");
+}
+Json Studied() { // the least a TAA whose facts are all known has to say
+	return Parse(R"({"adapter": "taa_paths_v1", "taa": {"shader_hash": "a1", "color": [0, 8], "depth": [0, 16], "motion": [0, 24], "output": [0, 32],
+	  "jitter": {"path": [0, 40]}, "motion_vectors": "uv_current_minus_previous"}})");
+}
+Json Found() { // and one the scanner has found
+	return Parse(R"({"adapter": "taa_static_v1", "taa": {"shader_hash": "a1", "color": [0], "motion": [2, 24], "output": [2, 32]}})");
+}
+Json TableAtLastPass() {
+	return Parse(R"({"kind": "table_bicubic_v1", "shader_hash": "c1", "table_ud": 2, "table_bytes": 40, "scene_offset": 0, "constants_pointer": 32,
+	  "constants_bytes": 208, "scene_format": 50, "display_referred": true, "draw_counts": [3], "keep_taa_shader_hashes": ["d1"],
+	  "hdr": {"shader_hash": "c2", "scene_format": 36, "keep_taa_shader_hashes": ["d2"]}})");
+}
+} // namespace
+
+PICTURE_TEST(ProfileOfFsr3) {
+	const auto p = Read(Fsr3());
+	CHECK(p.usable && p.why.empty() && p.title == "PPSA00000 01.000" && p.sha256 == "ab" && !p.taa && !p.last_pass && !p.calibration);
+	const auto& f = *p.fsr3;
+	CHECK(p.base == 4096 && f.IsExecutorReturn(4096 + 16) && f.IsExecutorReturn(4096 + 32) && !f.IsExecutorReturn(4096));
+	CHECK(f.job_slot == -176 && f.backend_slot == -184 && f.description_slot == -39728 && f.header_magic == 7);
+	CHECK(f.IsDispatcherReturn(4096 + 80) && !f.IsDispatcherReturn(4096 + 81) && f.header_first == 4096 + 256 && f.header_last == 4096 + 512);
+	CHECK(p.fingerprint.size() == 2 && p.fingerprint[0].va == 4097 && p.fingerprint[0].value == 4098 && p.fingerprint[0].bytes == 8);
+	CHECK(p.fingerprint[1].va == 4099 && p.fingerprint[1].value == 4 && p.fingerprint[1].bytes == 4);
+	const auto& s = *p.render_sizes;
+	CHECK(s.sizes == 4097 && s.held == 4096 + 1002 && s.entry == 4096 + 1003 && s.sizes_at == 4096 + 1004 && s.now == 4096 + 5 && s.scale == 4096 + 6);
+
+	auto anywhere = Fsr3();
+	anywhere.erase("dispatcher_return_rva");
+	const auto calls = *Read(anywhere).fsr3;
+	CHECK(calls.IsDispatcherReturn(4096 + 64) && calls.IsDispatcherReturn(4096 + 127) && !calls.IsDispatcherReturn(4096 + 128));
+	auto other_table                       = Fsr3();
+	other_table["resolution_controller"]["levels"] = 12;
+	CHECK(Read(other_table).usable && !Read(other_table).render_sizes); // the game keeps its own sizes
+}
+
+PICTURE_TEST(ProfileWithoutWhatFsr3Needs) {
+	for (const char* key: {"executor_return_rvas", "executor_job_slot", "executor_backend_slot", "dispatcher_description_slot", "dispatcher_range",
+	                       "shader_header_range", "fingerprint"}) {
+		auto r = Fsr3();
+		r.erase(key);
+		const auto p = Read(r);
+		CHECK(!p.usable && !p.fsr3 && !p.render_sizes && p.why == "profile runtime block incomplete" && p.title == "PPSA00000 01.000");
+	}
+	auto above                 = Fsr3();
+	above["executor_job_slot"] = 176; // above the frame pointer is nothing of the function's own
+	CHECK(!Read(above).usable);
+}
+
+PICTURE_TEST(ProfileOfAStudiedTaa) {
+	auto        r   = Studied();
+	auto&       taa = r["taa"];
+	const auto  bare = Read(r);
+	CHECK(bare.usable && !bare.calibration && !bare.fsr3 && !bare.TaaIsDraw() && !bare.taa->converter && !bare.framegen.without_hud && !bare.last_pass);
+	CHECK(bare.taa->shader == 0xa1 && Is(bare.taa->images.color, 0, {8}) && Is(bare.taa->images.depth, 0, {16}) && Is(bare.taa->images.motion, 0, {24}));
+	CHECK(Is(bare.taa->images.output, 0, {32}) && Is(bare.taa->numbers.jitter, 0, {40}) && bare.taa->numbers.jitter_in_uv && bare.taa->numbers.motion_sign == -1.0f);
+	CHECK(bare.camera.near_plane == 0.1f && bare.camera.far_plane == 10000.0f && bare.camera.fov_y == 1.0f && bare.framegen.guide_lines == 720);
+
+	taa.update(Parse(R"({"upsampling_shader_hashes": ["a2"], "consumer_shader_hash": "b1", "consumer_shader_hashes": ["b2", "b1"], "depth": null,
+	  "depth_source": "depth_target", "size_units": "uint32", "render_size": [28, 16], "output_size": [28, 24], "motion_vectors": "uv_previous_minus_current",
+	  "jitter": {"path": [28, 0], "units": "pixels", "sign": [1, -0.5]}, "output_scale": {"path": [0, 48], "buffer_offset": 4},
+	  "formats": {"color": 71, "output": 36}, "camera": {"near": 2, "far": 3, "fov": 0.5}, "hlx_flags": 65, "keep_taa_flag": [2, 664, 72],
+	  "display_mirror_x": true, "framegen_cadence": "dynamic_only", "startup_render_presets": {"patch": "x-<preset>.json"}})"));
+	Names       none;
+	const auto  p = Read(r, &none);
+	const auto &t = *p.taa;
+	CHECK(p.usable && none.empty() && t.Is(0xa2) && t.IsUpscaling(0xa2) && !t.IsUpscaling(0xa1) && !t.Is(0));
+	CHECK(p.TaaIsDraw() && t.readers == (std::vector<uint64_t> {0xb1, 0xb2}) && t.images.depth_from_target);
+	CHECK(t.numbers.whole_sizes && Is(t.numbers.render_size, 28, {16}) && Is(t.numbers.output_size, 28, {24}) && t.numbers.motion_sign == 1.0f);
+	CHECK(!t.numbers.jitter_in_uv && t.numbers.jitter_sign[0] == 1.0f && t.numbers.jitter_sign[1] == -0.5f);
+	CHECK(Is(t.numbers.output_scale, 0, {48}) && t.numbers.output_scale_at == 4 && Is(t.keep_flag, 2, {664, 72}) && t.creation_flags == 65);
+	CHECK(t.images.formats[0] == 71 && t.images.formats[1] == 0 && t.images.formats[2] == 0 && t.images.formats[3] == 36);
+	CHECK(p.camera.near_plane == 2.0f && p.camera.far_plane == 3.0f && p.camera.fov_y == 0.5f && p.framegen.mirrored && p.framegen.dynamic_only && p.start_sizes);
+
+	taa["depth_linear"] = true; // the programs convert a distance with this near plane
+	CHECK(Read(r).ViewDepth() && Read(r).camera.near_plane == 0.1f && Read(r).camera.far_plane == 3.0f);
+}
+
+PICTURE_TEST(ProfileWithoutWhatATaaNeeds) {
+	for (const char* key: {"shader_hash", "color", "depth", "motion", "output", "jitter", "motion_vectors"}) {
+		auto r = Studied();
+		r["taa"].erase(key);
+		CHECK(!Read(r).usable && !Read(r).taa && Read(r).why == "profile taa block incomplete");
+	}
+	for (const char* key: {"shader_hash", "color", "motion", "output"}) {
+		auto r = Found();
+		r["taa"].erase(key);
+		CHECK(!Read(r).usable);
+	}
+	auto draw_only               = Studied(); // another draw of the title may show its depth, but only when the file says so
+	draw_only["taa"]["depth"]    = nullptr;
+	CHECK(!Read(draw_only).usable);
+}
+
+PICTURE_TEST(ProfileOfAFoundTaa) {
+	auto r = Found();
+	r["taa"].update(Parse(R"({"outputs": [[2, 32], [2, 64]], "history": [[2, 96]], "constants": {"buffers": [[0, 64], [8]], "tables": [[2, 664], [12]],
+	  "buffer_bytes": 8192}, "jitter_from_image": true, "guide_lines": 1080})"));
+	Names      none;
+	const auto p = Read(r, &none);
+	CHECK(p.usable && p.taa->images.depth_from_target && p.taa->images.outputs.size() == 2 && Is(p.taa->images.outputs[1], 2, {64}));
+	CHECK(p.taa->images.color.inline_ud && Is(p.taa->images.history.at(0), 2, {96}) && p.framegen.guide_lines == 1080);
+	const auto& c = *p.calibration;
+	CHECK(c.buffer_bytes == 8192 && c.jitter_from_image && c.buffers.size() == 1 && Is(c.buffers[0], 0, {64}));
+	CHECK(c.tables.size() == 2 && Is(c.tables[0], 2, {664, 0}) && Is(c.tables[1], 12, {0}));
+	CHECK(none == Names {"taa.constants.buffers"}); // registers hold no descriptor of a constant buffer here
+
+	r["taa"]["outputs"]                   = Parse("[[2, 32]]");
+	r["taa"]["constants"]["buffer_bytes"] = 100;
+	r["taa"]["guide_lines"]               = 100;
+	CHECK(Read(r).taa->images.outputs.empty() && Read(r).calibration->buffer_bytes == 2048 && Read(r).framegen.guide_lines == 720);
+	auto studied                  = Studied(); // what only the measured kind uses
+	studied["taa"]["guide_lines"] = 1080;
+	CHECK(Read(studied).framegen.guide_lines == 720 && (WithoutEffect(studied) == Names {"taa.guide_lines"}));
+}
+
+PICTURE_TEST(ProfileOfRebuiltMotion) {
+	auto  r   = Studied();
+	auto& taa = r["taa"];
+	taa["motion_vectors"]        = "ue4_velocity_depth_v1";
+	CHECK(!Read(r).usable);
+	taa["motion_reconstruction"] = Parse(R"({"view": [12, 240], "clip_to_prev_clip": 1952, "velocity_scale": 4.0, "velocity_bias": -2.0})");
+	const auto p                 = Read(r);
+	CHECK(p.usable && p.RebuildsMotion() && Is(p.taa->rebuilt_motion->view, 12, {240}) && p.taa->rebuilt_motion->encoding.matrix_off == 1952);
+	CHECK(p.taa->rebuilt_motion->encoding.velocity_scale == 4.0f && p.taa->rebuilt_motion->encoding.velocity_bias == -2.0f && p.taa->numbers.motion_sign == -1.0f);
+	taa["motion_reconstruction"]["clip_to_prev_clip"] = 70000;
+	CHECK(!Read(r).usable);
+}
+
+PICTURE_TEST(ProfileOfTheLastPass) {
+	auto  r    = Studied();
+	auto& pass = r["taa"]["upscale_composite"];
+	pass       = Parse(R"({"kind": "scene_ui_bicubic_v1", "shader_hash": "c1", "scene": [0, 0, 64]})");
+	const auto root = Read(r);
+	CHECK(root.last_pass && !root.last_pass->table && !root.last_pass->hdr && root.last_pass->sdr.shader == 0xc1 && Is(root.last_pass->scene, 0, {0, 64}));
+	CHECK(root.last_pass->sdr.scene_format == 71 && !root.last_pass->sdr.display_colours && root.last_pass->vertex_counts == std::vector<uint32_t> {4});
+
+	pass         = TableAtLastPass();
+	Names      none;
+	const auto p = Read(r, &none);
+	CHECK(none.empty() && p.LastPassHasTable() && p.LastPassHasHdr() && Is(p.last_pass->scene, 2, {0}));
+	const auto& t = *p.last_pass->table;
+	CHECK(t.user_data == 2 && t.bytes == 40 && t.scene == 0 && t.constants == 32 && t.constants_bytes == 208);
+	CHECK(p.last_pass->sdr.scene_format == 50 && p.last_pass->sdr.display_colours && p.last_pass->hdr->shader == 0xc2 && p.last_pass->hdr->scene_format == 36);
+	CHECK(!p.last_pass->hdr->display_colours && p.last_pass->vertex_counts == std::vector<uint32_t> {3});
+	CHECK(p.last_pass->keep_taa == std::vector<uint64_t> {0xd1} && p.last_pass->keep_taa_hdr == std::vector<uint64_t> {0xd2});
+
+	// Kyty copies the table and the constants into places of a fixed size: what would not fit, or not lie in the table, is no last pass.
+	for (const auto& [key, value]: std::vector<std::pair<const char*, int>> {{"table_ud", 15}, {"table_bytes", 68}, {"table_bytes", 42}, {"scene_offset", 12},
+	                                                                         {"constants_pointer", 36}, {"constants_pointer", 40}, {"constants_bytes", 260}}) {
+		pass      = TableAtLastPass();
+		pass[key] = value;
+		CHECK(Read(r).usable && !Read(r).last_pass);
+	}
+	pass = TableAtLastPass();
+	pass["hdr"].erase("scene_format");
+	CHECK(Read(r).last_pass && !Read(r).last_pass->hdr && Read(r).last_pass->keep_taa_hdr.empty());
+	pass["kind"] = "another";
+	CHECK(!Read(r).last_pass);
+}
+
+PICTURE_TEST(ProfileOfThePictureWithoutHud) {
+	using Way = Facts::WithoutHud::Way;
+	auto  r   = Studied();
+	auto& hud = r["taa"]["hudless"];
+	hud       = Parse(R"({"encoding": "rgba8_composite", "composite_shader_hash": "e1", "scene": [2, 0], "composite_shader_hashes": ["e2"],
+	  "hdr_composite_shader_hashes": ["e3"], "hdr_ui_blend_shader_hashes": ["e4"]})");
+	const auto w = *Read(r).framegen.without_hud;
+	CHECK(w.way == Way::Display && w.composite == 0xe1 && Is(w.scene, 2, {0}) && w.other_composites == std::vector<uint64_t> {0xe2});
+	CHECK(w.hdr_composites == std::vector<uint64_t> {0xe3} && w.hdr_hud_passes == std::vector<uint64_t> {0xe4});
+	hud.erase("hdr_composite_shader_hashes");
+	CHECK(Read(r).framegen.without_hud->hdr_hud_passes.empty());
+	hud["encoding"] = "replay_a2b10g10r10";
+	CHECK(Read(r).framegen.without_hud->way == Way::Replay && Read(r).framegen.without_hud->other_composites.empty());
+	hud["encoding"] = "srgb_a2b10g10r10";
+	CHECK(Read(r).framegen.without_hud->way == Way::Scene);
+	hud["encoding"] = "another";
+	CHECK(!Read(r).framegen.without_hud);
+}
+
+PICTURE_TEST(ProfileFieldsWithoutEffect) {
+	CHECK(WithoutEffect(Fsr3()).empty() && WithoutEffect(Studied()).empty() && WithoutEffect(Found()).empty());
+	auto  r   = Studied();
+	auto& taa = r["taa"];
+	r["note"] = taa["evidence"] = taa["upscale_composite_note"] = taa["jitter"]["meaning"] = "for people";
+	CHECK(WithoutEffect(r).empty());
+	taa["framegen_cadence"] = "fixed_2x";          // a word nobody knows
+	taa["colour"]           = Parse("[0, 8]");     // a name nobody knows
+	taa["jitter"]["sign"]   = "down";              // another kind of value
+	taa["formats"]          = Parse(R"({"depth": -1})");
+	taa["consumer_shader_hashes"] = Parse(R"(["b2"])"); // only beside consumer_shader_hash
+	taa["render_size"]      = nullptr;             // the same as no field
+	CHECK((WithoutEffect(r) == Names {"taa.colour", "taa.consumer_shader_hashes", "taa.formats.depth", "taa.framegen_cadence", "taa.jitter.sign"}));
+	CHECK(Read(r).usable && !Read(r).framegen.dynamic_only && Read(r).taa->numbers.jitter_sign[1] == 1.0f);
+	taa["consumer_shader_hash"]   = "b1";
+	taa["consumer_shader_hashes"] = Parse(R"(["b2", "", "0x", 5, "12zz"])"); // the mistyped ones are left out
+	CHECK(Read(r).taa->readers == (std::vector<uint64_t> {0xb1, 0xb2}));
+}
+
+PICTURE_TEST(ProfileThatCannotBeUsed) {
+	const auto why = [](const char* text) {
+		const auto p = ParseProfile(text);
+		return p.usable || p.taa || p.fsr3 ? std::string("usable") : p.why;
+	};
+	CHECK(why("{\"runtime\": [1, 2") == "profile is not valid JSON" && why("[]") == "profile is not valid JSON");
+	CHECK(why("{}") == "no supported upscaler interface" && why(R"({"runtime": null})") == "no supported upscaler interface");
+	CHECK(why(R"({"runtime": null, "capabilities": {"upscaler": {"reason": "PSSR only"}}})") == "PSSR only");
+	CHECK(why(R"({"runtime": {"adapter": "taa_paths_v1"}})") == "profile taa block missing");
+	CHECK(why(R"({"runtime": {"adapter": "psml_legacy_r2"}})") == "profile adapter psml_legacy_r2 is not implemented in this build");
+	const auto gone = LoadProfile("/nonexistent/profile.json");
+	CHECK(!gone.usable && gone.why == "profile unreadable" && gone.path == "/nonexistent/profile.json");
+}
+
+PICTURE_TEST(ProfileOfTheRunningTitle) {
+	static Names lines;
+	LogSetSink([](const char* line) { lines.emplace_back(line); });
+	const std::string folder = "/tmp/picture-profiles-" + std::to_string(getpid());
+	std::filesystem::create_directories(folder);
+	const auto put  = [&](const char* name, const std::string& text) { std::ofstream(folder + "/" + name) << text; };
+	const auto said = [](const char* part) { return !lines.empty() && lines.back().find(part) != std::string::npos; };
+
+	for (const char* name: {"PPSA00001-01.json", "PPSA0000-01.json", "PPSA00000.json", "PPSA00000-01.runtime.json", "PPSA00000-01.calibration.json"}) put(name, "{}");
+	const auto none = ProfileOf("", folder, "PPSA00000");
+	CHECK(!none.usable && none.path.empty() && none.title == "PPSA00000 (no profile)" && none.why == "no upscaler profile for this title");
+	CHECK(lines.size() == 1 && said("\"why\":\"no upscaler profile for this title\""));
+	put("PPSA00000-01.json", "{}"); // the scanner's, not chosen
+	CHECK(!ProfileOf("", folder, "PPSA00000").usable && lines.size() == 3 && lines[1].find(folder + "/PPSA00000-01.json") != std::string::npos);
+	CHECK(!ProfileOf("", folder, "").usable && !ProfileOf("", folder + "/none", "PPSA00000").usable && lines.size() == 5);
+
+	auto runtime      = Fsr3();
+	runtime["colour"] = 1;
+	put("chosen.json", Json {{"runtime", runtime}}.dump());
+	lines.clear();
+	const auto chosen = ProfileOf(folder + "/chosen.json", folder, "PPSA00000");
+	CHECK(chosen.usable && chosen.path == folder + "/chosen.json" && lines.size() == 2 && lines[0].find("\"without_effect\":\"colour\"") != std::string::npos);
+	CHECK(said("\"usable\":1,\"returns\":2,\"drs\":1"));
+	std::filesystem::remove_all(folder);
+	LogSetSink(nullptr);
+}

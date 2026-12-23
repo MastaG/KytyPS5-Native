@@ -26,7 +26,7 @@ enum class Cut : uint8_t { // how often a shader's passes are taken out
 class PassRoles {
 public:
 	// `scene_pass`: a compute shader beside the profile (adapters/pssr/scenePass.h); 0: none.
-	PassRoles(const NativeUpscaler::Profiles::TitleProfile& profile, uint64_t scene_pass);
+	PassRoles(const Facts::TitleProfile& profile, uint64_t scene_pass);
 	struct Role {
 		uint64_t    hash = 0;
 		Cut         cut  = Cut::No;

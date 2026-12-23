@@ -91,6 +91,8 @@ TitleSwitches ReadTitle(const Variables& v) {
 	if (s.profile_folder.empty()) s.profile_folder = v.TextOr("HOME", "/tmp") + "/.config/KytyPS5-Native/upscaler-profiles";
 	s.calibration     = v.Text("KYTY_UPSCALER_CALIBRATION");
 	s.runtime_results = v.Text("KYTY_UPSCALER_RUNTIME_RESULTS");
+	s.start_plan        = v.TextOr("KYTY_RENDER_PRESET_PATCH", "");
+	s.start_plan_scaled = v.On("KYTY_RENDER_PRESET_SCALED");
 	s.written_size    = v.Is("KYTY_UPSCALER_RR_COMPOSITE", "1");
 	s.player_preset   = v.Is("KYTY_RENDER_PRESET_PLAYER", "1");
 	s.slow_reads      = v.IsSet("KYTY_UPSCALER_PROCMEM");

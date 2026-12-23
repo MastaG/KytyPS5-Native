@@ -17,24 +17,31 @@ void PassRoles::Add(const std::vector<uint64_t>& hashes, Cut cut, const char* na
 	for (const uint64_t hash: hashes) Add(hash, cut, name);
 }
 
-PassRoles::PassRoles(const NativeUpscaler::Profiles::TitleProfile& p, uint64_t scene_pass) {
+PassRoles::PassRoles(const Facts::TitleProfile& p, uint64_t scene_pass) {
 	// The passes whose images or whose picture change hands: each one of them.
-	Add(p.taa_hash, Cut::Every, "taa_hash");
-	Add(p.taa_upsampling_hashes, Cut::Every, "taa_upsampling_hashes");
-	Add(p.taa_consumer_hash, Cut::Every, "taa_consumer_hash");
-	Add(p.taa_out_consumer_hash, Cut::Every, "taa_out_consumer_hash");
-	Add(p.taa_composite_hash, Cut::Every, "taa_composite_hash");
-	Add(p.taa_composite_hash_hdr, Cut::Every, "taa_composite_hash_hdr");
-	Add(scene_pass, Cut::Every, "pssr_scene_cs");
-	Add(p.taa_consumer_hashes, Cut::Every, "taa_consumer_hashes");
+	if (p.taa) {
+		Add(p.taa->shader, Cut::Every, "taa");
+		Add(p.taa->upscaling_shaders, Cut::Every, "taa, upscaling");
+		Add(p.taa->readers, Cut::Every, "taa, reader");
+		if (p.taa->converter) Add(p.taa->converter->shader, Cut::Every, "taa, converter");
+	}
+	if (p.last_pass) {
+		Add(p.last_pass->sdr.shader, Cut::Every, "last pass");
+		if (p.last_pass->hdr) Add(p.last_pass->hdr->shader, Cut::Every, "last pass, HDR");
+	}
+	Add(scene_pass, Cut::Every, "pssr scene");
 	// The passes that draw the scene before its UI: frame generation copies one picture a frame.
-	Add(p.taa_hl_hash, Cut::OnceEach, "taa_hl_hash");
-	Add(p.taa_hl_hashes, Cut::OnceEach, "taa_hl_hashes");
-	Add(p.taa_hl_hashes_hdr, Cut::OnceEach, "taa_hl_hashes_hdr");
-	Add(p.taa_hl_hashes_hdr_ui, Cut::OnceA, "taa_hl_hashes_hdr_ui");
+	if (const auto& hud = p.framegen.without_hud) {
+		Add(hud->composite, Cut::OnceEach, "without hud");
+		Add(hud->other_composites, Cut::OnceEach, "without hud, other size");
+		Add(hud->hdr_composites, Cut::OnceEach, "without hud, HDR");
+		Add(hud->hdr_hud_passes, Cut::OnceA, "hud pass, HDR");
+	}
 	// The passes that only have to be seen to run (taa/keepTaa.h).
-	Add(p.taa_keep_taa_hashes, Cut::OnceB, "keep_taa");
-	Add(p.taa_keep_taa_hashes_hdr, Cut::OnceB, "keep_taa");
+	if (p.last_pass) {
+		Add(p.last_pass->keep_taa, Cut::OnceB, "keep_taa");
+		Add(p.last_pass->keep_taa_hdr, Cut::OnceB, "keep_taa");
+	}
 }
 
 PassRoles::Role PassRoles::Of(uint64_t hash) const {

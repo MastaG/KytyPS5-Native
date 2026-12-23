@@ -24,7 +24,7 @@
 #include "graphics/picture/gpu/shaderClasses.h"
 
 namespace Picture::Adapters::Taa {
-using TemporalInputs = NativeUpscaler::Profiles::TemporalInputs;
+using Facts::TemporalInputs;
 
 // One for the process. Its calls come from the threads that translate the game's commands: it never waits for guest memory.
 class Adapter {
@@ -34,8 +34,8 @@ public:
 		bool                 log_shaders = false;             // the hash of every shader that is not known yet
 		Diagnostics::Options diagnostics;
 	};
-	// `facts` and `calibrator` outlive this object.
-	Adapter(const Facts& facts, const Options& options, Calibration::Calibrator& calibrator);
+	// `title` and `calibrator` outlive this object. A title without a TAA: no pass is one.
+	Adapter(const Facts::TitleProfile& title, const Options& options, Calibration::Calibrator& calibrator);
 
 	enum class Role : uint8_t { Other, Taa, Converter, Reader };
 	Role RoleOf(uint64_t shader);
@@ -63,7 +63,7 @@ public:
 	void     Taken(const Run&, const CapturedFrame&); // the frame has its id and goes on
 
 	// ---- what other parts ask ----
-	[[nodiscard]] bool     OutputKnown() const { return facts_.taa_outputs.size() != 2 || outputs_.Decided(); }
+	[[nodiscard]] bool     OutputKnown() const { return taa_.images.outputs.size() != 2 || outputs_.Decided(); }
 	[[nodiscard]] bool     JitterRefused() const { return jitter_guard_.Lasting(); } // for so long that the player is told
 	[[nodiscard]] uint64_t Runs() const;
 	void                   CompositeReused() { Count(Counter::CompositeReused); } // the last pass took the frame before's table
@@ -93,7 +93,8 @@ private:
 	void                                  FillTiming(CapturedFrame*);
 	void                                  FillCamera(const Run&, const Route&, const Calibration::Findings*, CapturedFrame*) const;
 
-	const Facts&                                                        facts_;
+	const Facts::TitleProfile&                                          title_;
+	const Facts::Taa&                                                   taa_; // title_'s
 	const Options                                                       options_;
 	Calibration::Calibrator&                                            calibrator_;
 	Gpu::ShaderClasses<Role>                                            roles_ {65536};

@@ -14,7 +14,7 @@
 #include "graphics/picture/gpu/emit.h"
 
 namespace Picture::Adapters {
-using NativeUpscaler::Profiles::TitleProfile;
+using Facts::TitleProfile;
 
 // What the generators are told of the depth image: FidelityFX's flags of its frame interpolation, shifted to bits 0 and 1.
 inline constexpr uint32_t kDepthInverted = 1, kDepthInfinite = 2;

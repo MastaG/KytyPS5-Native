@@ -6,6 +6,7 @@
 #include <cstring>
 #include <optional>
 
+using namespace Picture;
 using namespace Picture::Adapters;
 using namespace PictureTests;
 
@@ -16,38 +17,40 @@ struct Row { // what is expected of a shader
 	const char* name;
 };
 // Every entry of a profile that names a pass, each with shaders of its own.
-constexpr Row kRows[] = {{1, Cut::Every, "taa_hash"},
-                         {2, Cut::Every, "taa_upsampling_hashes"},
-                         {3, Cut::Every, "taa_upsampling_hashes"},
-                         {4, Cut::Every, "taa_consumer_hash"},
-                         {5, Cut::Every, "taa_out_consumer_hash"},
-                         {6, Cut::Every, "taa_composite_hash"},
-                         {7, Cut::Every, "taa_composite_hash_hdr"},
-                         {8, Cut::Every, "taa_consumer_hashes"},
-                         {9, Cut::OnceEach, "taa_hl_hash"},
-                         {10, Cut::OnceEach, "taa_hl_hashes"},
-                         {11, Cut::OnceEach, "taa_hl_hashes_hdr"},
-                         {12, Cut::OnceA, "taa_hl_hashes_hdr_ui"},
+constexpr Row kRows[] = {{1, Cut::Every, "taa"},
+                         {2, Cut::Every, "taa, upscaling"},
+                         {3, Cut::Every, "taa, upscaling"},
+                         {4, Cut::Every, "taa, reader"},
+                         {5, Cut::Every, "taa, converter"},
+                         {6, Cut::Every, "last pass"},
+                         {7, Cut::Every, "last pass, HDR"},
+                         {8, Cut::Every, "taa, reader"},
+                         {9, Cut::OnceEach, "without hud"},
+                         {10, Cut::OnceEach, "without hud, other size"},
+                         {11, Cut::OnceEach, "without hud, HDR"},
+                         {12, Cut::OnceA, "hud pass, HDR"},
                          {13, Cut::OnceB, "keep_taa"},
                          {14, Cut::OnceB, "keep_taa"},
-                         {15, Cut::Every, "pssr_scene_cs"}};
+                         {15, Cut::Every, "pssr scene"}};
 constexpr uint64_t kScenePass = 15;
 
-NativeUpscaler::Profiles::TitleProfile Profile() {
-	NativeUpscaler::Profiles::TitleProfile p;
-	p.taa_hash                = 1;
-	p.taa_upsampling_hashes   = {2, 3};
-	p.taa_consumer_hash       = 4;
-	p.taa_out_consumer_hash   = 5;
-	p.taa_composite_hash      = 6;
-	p.taa_composite_hash_hdr  = 7;
-	p.taa_consumer_hashes     = {8};
-	p.taa_hl_hash             = 9;
-	p.taa_hl_hashes           = {10};
-	p.taa_hl_hashes_hdr       = {11};
-	p.taa_hl_hashes_hdr_ui    = {12};
-	p.taa_keep_taa_hashes     = {13};
-	p.taa_keep_taa_hashes_hdr = {14};
+Facts::TitleProfile Profile() {
+	Facts::TitleProfile p;
+	auto&               taa       = p.taa.emplace();
+	taa.shader            = 1;
+	taa.upscaling_shaders = {2, 3};
+	taa.readers           = {4, 8};
+	taa.converter.emplace().shader = 5;
+	auto& pass        = p.last_pass.emplace();
+	pass.sdr.shader   = 6;
+	pass.hdr.emplace().shader = 7;
+	pass.keep_taa     = {13};
+	pass.keep_taa_hdr = {14};
+	auto& hud            = p.framegen.without_hud.emplace();
+	hud.composite        = 9;
+	hud.other_composites = {10};
+	hud.hdr_composites   = {11};
+	hud.hdr_hud_passes   = {12};
 	return p;
 }
 } // namespace
@@ -63,14 +66,16 @@ PICTURE_TEST(PassRolesOfAProfile) {
 }
 
 PICTURE_TEST(PassRolesOfAShaderNamedTwice) { // what needs every pass goes before what needs the first one of a frame
-	NativeUpscaler::Profiles::TitleProfile p;
-	p.taa_composite_hash  = 1; // the last pass is the one before the UI, too
-	p.taa_hl_hash         = 1;
-	p.taa_hl_hashes       = {2};
-	p.taa_keep_taa_hashes = {2};
+	Facts::TitleProfile p;
+	auto&               pass = p.last_pass.emplace();
+	auto&               hud  = p.framegen.without_hud.emplace();
+	pass.sdr.shader          = 1; // the last pass is the one before the UI, too
+	hud.composite            = 1;
+	hud.other_composites     = {2};
+	pass.keep_taa            = {2};
 	const PassRoles roles(p, 0);
-	CHECK(roles.Of(1).cut == Cut::Every && std::strcmp(roles.Of(1).name, "taa_composite_hash") == 0);
-	CHECK(roles.Of(2).cut == Cut::OnceEach && std::strcmp(roles.Of(2).name, "taa_hl_hashes") == 0);
+	CHECK(roles.Of(1).cut == Cut::Every && std::strcmp(roles.Of(1).name, "last pass") == 0);
+	CHECK(roles.Of(2).cut == Cut::OnceEach && std::strcmp(roles.Of(2).name, "without hud, other size") == 0);
 }
 
 PICTURE_TEST(PassFilterAsksOnce) {

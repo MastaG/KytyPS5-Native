@@ -1,161 +1,175 @@
-// What is known of one executable of one game: where it asks for its upscaling and how its passes read their images. Found by
-// tools/upscaler-scan and written to a file a title; read by upscaler/titleProfile.h. Nothing here is a setting, and nothing decides.
+// What is known of one executable of one game: how it asks for its upscaling, and how its passes read their images. One file an executable
+// (beta/title-profiles; its README there names every field), read by titles/profileReader.h. Nothing here is a setting, and nothing decides.
 #pragma once
 #include <algorithm>
-#include <array>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
-#include "graphics/picture/gpu/motionReconstruct.h"
 #include "graphics/picture/gpu/guestRead.h"
+#include "graphics/picture/gpu/motionReconstruct.h"
 
-namespace NativeUpscaler::Profiles {
+namespace Picture::Facts {
+using Gpu::Path;
 
+// ---- The game has FSR 3 of its own ----
+// Where the code sits that hands FSR 3's jobs to the GPU, and what is on its stack then. All addresses are the running game's.
+struct Fsr3Calls {
+	std::vector<uint64_t> executor_returns; // where the job executor's calls of the dispatch function return to
+	int64_t               job_slot = 0, backend_slot = 0;  // in the executor's frame
+	int64_t               description_slot = 0;            // in the frame of its caller, FSR 3's dispatcher
+	uint64_t              dispatcher_return = 0;           // where the executor returns to in the dispatcher; 0: anywhere in it
+	uint64_t              dispatcher_first = 0, dispatcher_end = 0;
+	uint64_t              header_first = 0, header_last = 0; // the headers of FSR 3's shaders
+	uint32_t              header_magic = 0;                  // what each of them begins with
+
+	[[nodiscard]] bool IsExecutorReturn(uint64_t pc) const {
+		return std::find(executor_returns.begin(), executor_returns.end(), pc) != executor_returns.end();
+	}
+	[[nodiscard]] bool IsDispatcherReturn(uint64_t pc) const {
+		return dispatcher_return != 0 ? pc == dispatcher_return : pc >= dispatcher_first && pc < dispatcher_end;
+	}
+};
+// The sizes that game can render at, and where it keeps the one it has chosen: Kyty can fix one of them while the game runs.
+struct RenderSizeTable {
+	uint64_t sizes    = 0; // 16 pairs of width and height
+	uint64_t held     = 0; // int32: the entry that is fixed; -1: the game chooses
+	uint64_t entry    = 0; // int32: the one in use
+	uint64_t sizes_at = 0; // the game's pointer to its table
+	uint64_t now      = 0; // the width and height it renders at
+	uint64_t scale    = 0; // two floats: its bounds
+};
+
+// ---- The game has a TAA of its own ----
+// A pass is known by the hash of its shader's code, and each thing it reads by the way its own instructions go to it from the user data.
+struct TaaImages {
+	Path color, depth, motion, output;
+	// Its depth is not among what it reads: the depth image drawn last is taken, through the descriptor another pass samples it with.
+	bool     depth_from_target = false;
+	uint32_t formats[4] {}; // expected, in the order above; 0: any
+	// A TAA that writes two: the picture and its history, which change places. Which is which shows at the first runs, by what `history` reads.
+	std::vector<Path> outputs, history; // `outputs`: two or none
+};
+struct TaaNumbers {
+	Path     jitter; // two floats
+	bool     jitter_in_uv = true; // else in render pixels
+	float    jitter_sign[2] {1.0f, 1.0f};
+	float    motion_sign = -1.0f; // of FSR's motion scale: -1 when the vectors are current minus previous
+	Path     render_size, output_size; // two numbers each
+	bool     whole_sizes = false;      // uint32, else floats
+	Path     output_scale;             // the descriptor of a buffer: the float at output_scale_at in it scales what the TAA writes (exposure)
+	uint32_t output_scale_at = 0;
+};
+struct RebuiltMotion { // the motion image holds moving objects only (gpu/motionReconstruct.h)
+	Path                           view; // the descriptor of the view's constants
+	Gpu::MotionReconstruct::Params encoding;
+};
 // What the table of a TAA holds for the upscaler beside the four images, where both have been checked on a game. With it, the frames of the
 // composite route have to be exact: these image formats, a jitter read and within half a pixel.
 struct TemporalInputs {
-	Picture::Gpu::Path mask; // the T# of an R8 reactive mask: what moves without motion vectors, as particles and leaves do
-	uint32_t           color_format = 0, depth_format = 0, motion_format = 0, output_format = 0;
+	Path     mask; // the T# of an R8 reactive mask: what moves without motion vectors, as particles and leaves do
+	uint32_t color_format = 0, depth_format = 0, motion_format = 0, output_format = 0;
+};
+struct Converter { // a later pass that turns the TAA's result into the picture the game goes on with; the upscaler takes its place
+	uint64_t shader = 0;
+	Path     output;
+};
+struct Taa {
+	uint64_t              shader = 0;
+	std::vector<uint64_t> upscaling_shaders; // the same pass where the engine's own TAA upscaling is on: the output alone is larger
+	std::vector<uint64_t> readers;           // the passes that read the result of a TAA that is a draw; none: it is a dispatch
+	TaaImages             images;
+	TaaNumbers            numbers;
+	std::optional<RebuiltMotion> rebuilt_motion;
+	std::optional<Converter>     converter;
+	Path                         keep_flag;          // a word that is not 0 where the game needs its own TAA
+	bool                         view_depth = false; // its depth is a distance; Kyty makes reversed Z of it, with the camera's near plane
+	uint32_t                     creation_flags = 0; // FidelityFX's, for an upscaler fed by this pass; 0: not known
+
+	[[nodiscard]] bool IsDraw() const { return !readers.empty(); }
+	[[nodiscard]] bool IsUpscaling(uint64_t hash) const {
+		return hash != 0 && std::find(upscaling_shaders.begin(), upscaling_shaders.end(), hash) != upscaling_shaders.end();
+	}
+	[[nodiscard]] bool Is(uint64_t hash) const { return hash != 0 && (hash == shader || IsUpscaling(hash)); }
+};
+// A TAA that was only found in the files, not studied: these constants are watched while the game runs, until jitter, motion and exposure
+// have been found among them (adapters/calibration).
+struct CalibrationInputs {
+	std::vector<Path> buffers;                    // descriptors of constant buffers
+	std::vector<Path> tables;                     // addresses of tables
+	uint32_t          buffer_bytes      = 2048;   // how much of each is watched
+	bool              jitter_from_image = false;  // the TAA does not read its jitter: the picture shows which constants it is
 };
 
-// Every address comes from the executable itself (the FidelityFX job executor's return addresses and stack slots, the FSR 3 dispatcher, the
-// shader headers). The running executable is checked against `fingerprint` before any of it is used, and nothing is written to the game's
-// memory unless the profile maps its resolution controller.
+// ---- The game's last pass: a draw that shows its picture, scaled to the output ----
+// Kyty's upscaler can work here: the pass gets the upscaler's picture in place of the scene.
+struct LastPassShader {
+	uint64_t shader          = 0;
+	uint32_t scene_format    = 71;
+	bool     display_colours = false; // the scene is encoded for a display already
+};
+struct LastPassTable { // the pass reads its scene through a table; offsets in it, in bytes
+	uint32_t user_data = 0; // the pair of registers with its address
+	uint32_t bytes = 0, scene = 0;
+	uint32_t constants = 0, constants_bytes = 0; // a pointer to the constants, which begin with the scene's size as two floats
+};
+struct LastPass {
+	LastPassShader                sdr;
+	std::optional<LastPassShader> hdr; // the game's other last pass, where it shows HDR
+	Path                          scene;
+	std::optional<LastPassTable>  table; // none: a root of two pointers (adapters/composite/lastPassDraw.h)
+	std::vector<uint32_t>         vertex_counts {4};
+	// Passes that need the TAA's result: while one runs the game keeps its TAA (adapters/taa/keepTaa.h).
+	std::vector<uint64_t> keep_taa, keep_taa_hdr; // the second list: with `hdr` alone
+};
+
+// ---- Frame generation ----
+struct WithoutHud { // how a frame's picture without its HUD is made: adapters/hud/ways.h
+	enum class Way : uint8_t { Scene, Replay, Display };
+	Way                   way       = Way::Scene;
+	uint64_t              composite = 0;       // the pass that draws the scene into the display
+	Path                  scene;               // where that pass has the scene
+	std::vector<uint64_t> other_composites;    // the same pass at other output sizes
+	std::vector<uint64_t> hdr_composites;      // and in HDR
+	std::vector<uint64_t> hdr_hud_passes;      // the passes that blend the HUD into the scene before those
+};
+struct FrameGeneration {
+	bool                      mirrored     = false; // the last pass shows the picture mirrored, left to right
+	bool                      dynamic_only = false; // it works only with the dynamic cadence
+	uint32_t                  guide_lines  = 720;   // the most lines of the copies of depth and motion
+	std::optional<WithoutHud> without_hud;
+};
+
+struct Camera {
+	float near_plane = 0.1f, far_plane = 10000.0f, fov_y = 1.0f; // the angle in radians
+};
+struct Check { // a value in the executable
+	uint64_t va = 0, value = 0;
+	unsigned bytes = 0;
+};
 struct TitleProfile {
-	bool                    usable = false; // a runtime block for the adapter this build implements
-	std::string             path, why, sha256, title;
-	uint64_t                base = 0x900000000ull; // Kyty maps the main executable here
-	std::array<uint64_t, 8> returns {};
-	unsigned                return_count = 0;
-	int64_t                 job_slot = 0, backend_slot = 0, desc_slot = 0;
-	uint64_t                disp_ret = 0, disp_lo = 0, disp_hi = 0;
-	uint64_t                shader_lo = 0, shader_hi = 0;
-	uint32_t                magic     = 0;
-	struct Check {
-		uint64_t va = 0, value = 0;
-		unsigned bytes = 0;
-	};
-	std::vector<Check> fingerprint;
-	// The title's own render-resolution controller (fixed presets), when known for this executable.
-	bool     drs = false;
-	uint64_t drs_table = 0, drs_override = 0, drs_index = 0, drs_table_ptr = 0, drs_render_size = 0, drs_scale = 0;
-	bool     IsExecutorReturn(uint64_t pc) const {
-        for (unsigned i = 0; i < return_count; i++) {
-            if (returns[i] == pc) return true;
-        }
-        return false;
-	}
-	bool DispatcherReturn(uint64_t r) const { return disp_ret != 0 ? r == disp_ret : (r >= disp_lo && r < disp_hi); }
+	bool        usable = false; // nothing below `why` holds anything else
+	std::string path;           // its file
+	std::string title, sha256;  // the title id and version, and the hash of the executable it is for
+	std::string why;            // it is not usable
 
-	// ---- adapter taa_paths_v1: a title's own TAA pass, found by tools/upscaler-scan (taa_detect, isa_paths) ----
-	// The pass is the compute shader whose code hash is taa_hash. Each input is reached from its user data the way the
-	// shader's own instructions reach it: ud pair -> 64-bit pointer loads at offs[0..n-2] -> descriptor at offs[n-1].
-	using Path = Picture::Gpu::Path;
-	// Manual raster TAA route: collect the pixel shader's inputs, then replace its output immediately before
-	// a verified compute or raster consumer. When replaced, both TAA MRTs are updated for fallback.
-	bool     taa_raster = false, taa_sizes_integer = false;
-	bool     taa_dynamic_framegen_only = false;
-	uint64_t taa_consumer_hash = 0;
-	// taa.output_consumer {"shader_hash", "output": path}: a compute TAA whose result a later pass converts into the scene
-	// image (Marvel's Wolverine: the resolve stores an encoded 10:10:10:2 image, a copy pass decodes it into the 11:11:10
-	// scene that transparents and the composite then use). HLX takes the TAA's inputs at its dispatch, which still runs,
-	// and replaces that later pass, writing the scene image (its `output`) itself.
-	uint64_t taa_out_consumer_hash = 0;
-	std::vector<uint64_t> taa_consumer_hashes; // explicitly verified alternative consumers
-	bool     taa      = false;
-	uint64_t taa_hash = 0;
-	// taa.upsampling_shader_hashes: the same pass's shaders while the engine's TAA upsampling is on (Unreal Engine 4's
-	// r.TemporalAA.Upsampling: other permutations, other code hashes; the engine picks one by the render size's share of
-	// the output: below 50 %, 50 to 71 %, 71 to 100 %). Their descriptors are on the same paths; only the output image
-	// is larger than the inputs. A profile that names them lets Kyty turn the upsampling on with a Kyty upscaler
-	// (loader/renderDrsBounds WantUpsampling), so the upscaler writes at the output size. At most 8 are read.
-	std::vector<uint64_t> taa_upsampling_hashes;
-	[[nodiscard]] bool IsTaaUpsampling(uint64_t h) const {
-		return h != 0 && std::find(taa_upsampling_hashes.begin(), taa_upsampling_hashes.end(), h) != taa_upsampling_hashes.end();
-	}
-	[[nodiscard]] bool IsTaa(uint64_t h) const { return h != 0 && (h == taa_hash || IsTaaUpsampling(h)); }
-	Path     taa_color, taa_depth, taa_motion, taa_output, taa_keep_flag, taa_jitter; // taa_jitter: last offset = two floats
-	// A resolve that writes two images (static routes: taa.outputs): the displayed one and the next frame's history,
-	// told apart at run time (which one the next invocation reads back); taa.history: the history read's path(s).
-	std::vector<Path> taa_outputs, taa_history;
-	Path              taa_out_consumer_output;
-	Path     taa_render_size, taa_output_size; // two floats each (the TAA's own constants), optional
-	Path     taa_scale;                        // a V#: the float at its base + taa_scale_off scales the output (exposure)
-	uint32_t taa_scale_off = 0;
-	uint32_t taa_format[4] {};      // expected formats: color, depth, motion, output (0: any)
-	bool     taa_jitter_uv = true;  // jitter values in UV units (pixels = value * render size)
-	float    taa_jitter_sign[2] {1.0f, 1.0f};
-	float    taa_mv_sign = -1.0f;   // motion vectors in UV units, current minus previous: FSR's scale is -render size
-	bool     taa_display_mirror_x = false; // final composite reverses X; FG's colour, guides and jitter use display coordinates
-	bool     taa_startup_presets = false; // the launcher applied the profile's render constants before title initialization
-	bool     taa_has_startup_presets = false; // the profile has render presets (applied at start when HLX runs)
-	// KYTY_RENDER_PRESET_SCALED=1: the output height the startup plan's render size was chosen for (its
-	// render_preset_reference_height, StartupPresetReferenceHeight). 2160 otherwise: the shipped plans' 4K output.
-	int      taa_preset_reference_height = 2160;
-	uint64_t taa_composite_hash = 0; // optional lower-resolution scene/UI composite to replace with HLX's output
-	Path     taa_composite_scene;
-	// upscale_composite kind "table_bicubic_v1" (the open-world title): the composite reads its scene T# from a table
-	// at user data pair taa_composite_ud, and its sizes through a pointer in that table (source w, h as floats at +0, +4).
-	// Kyty replaces the user data pair with a private copy of the table: HLX's output as the scene, a copy of the
-	// constants with the source size set to the output size (the bicubic lookup becomes 1:1).
-	bool     taa_composite_table = false;
-	uint32_t taa_composite_ud = 0;           // user data pair replaced (DeS: 0, the globals root)
-	uint32_t taa_composite_table_bytes = 0;  // copied table size
-	uint32_t taa_composite_scene_off = 0;    // scene T# in the table
-	uint32_t taa_composite_consts_ptr = 0;   // pointer to the constants in the table
-	uint32_t taa_composite_consts_bytes = 0; // copied constants size
-	uint32_t taa_composite_scene_format = 71; // the scene's texture format (the open-world title: 50, 2_10_10_10 UNORM)
-	bool     taa_composite_ldr = false;      // the scene is display-referred (after tone mapping): no HDR, no auto exposure
-	std::vector<uint32_t> taa_composite_counts {4}; // the composite draw's vertex count(s) (DeS 4, the open-world title 3)
-	// upscale_composite "keep_taa_shader_hashes": code hashes of post passes (full-screen draws or compute dispatches) that
-	// only run in a title state whose post chain cannot work on the unresolved jittered scene the composite route leaves
-	// (the open-world title's focus view runs a depth-of-field chain on it, its pause and loading screens a blur pyramid).
-	// While one of them runs, the title's TAA keeps running and the composite upscales its resolved result (as
-	// KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1 does for every frame; adapters/taa/keepTaa.h).
-	std::vector<uint64_t> taa_keep_taa_hashes;
-	// upscale_composite "hdr": the title's final pass when it outputs HDR, a shader of its own over another scene
-	// (the open-world title: 72d4117c259f8461 over an 11_11_10 FLOAT scene, scene-referred). Same table layout as the SDR one.
-	uint64_t taa_composite_hash_hdr         = 0;
-	uint32_t taa_composite_scene_format_hdr = 0;
-	bool     taa_composite_ldr_hdr          = false;
-	// upscale_composite.hdr "keep_taa_shader_hashes": post passes as in taa_keep_taa_hashes that the title runs only with
-	// its HDR output (permutations of their own, another code hash). Matched in addition to taa_keep_taa_hashes, and only
-	// while the HDR final pass is the one in use (CompositeHdr). Read only with a valid "hdr" object (shader_hash and
-	// scene_format), as the other HDR fields.
-	std::vector<uint64_t> taa_keep_taa_hashes_hdr;
-	float    taa_near = 0.1f, taa_far = 10000.0f, taa_fov = 1.0f;
-	bool     taa_depth_linear = false; // "depth_linear": the depth input is view depth (converted to reversed Z at near 0.1)
-	// "motion_vectors": "ue4_velocity_depth_v1" with "motion_reconstruction": {"view": [ud, off...] (the path to the view
-	// constant buffer's V#), "clip_to_prev_clip": its matrix's byte offset there, "velocity_scale", "velocity_bias"}: the
-	// motion input is a UE4 velocity image (moving objects only, encoded); mv_ue4.s writes the full UV motion field into
-	// the upscaler's motion region instead of a copy (gpu/motionReconstruct.h). Off unless a profile names it.
-	bool                      taa_mv_reconstruct = false;
-	Path                      taa_mv_view;
-	Picture::Gpu::MotionReconstruct::Params taa_mv_params;
-	uint32_t taa_hlx_flags = 0;     // 0: Kyty's default
-	// taa.hudless, for frame generation's picture without HUD (adapters/hud/ways.h). "encoding":
-	bool     taa_hl_replay = false; // "replay_a2b10g10r10"
-	bool     taa_hl_rgba8  = false; // "rgba8_composite"; neither: "srgb_a2b10g10r10"
-	uint64_t taa_hl_hash = 0;       // "composite_shader_hash": the pass that draws the scene into the display. 0: no picture without HUD.
-	// The rest is read with "rgba8_composite" only.
-	std::vector<uint64_t> taa_hl_hashes;        // "composite_shader_hashes": the same pass at other output sizes
-	std::vector<uint64_t> taa_hl_hashes_hdr;    // "hdr_composite_shader_hashes": and in HDR, into a 2_10_10_10 display
-	std::vector<uint64_t> taa_hl_hashes_hdr_ui; // "hdr_ui_blend_shader_hashes": the passes that blend the HUD into the scene's image before that
-	// "scene": where the first pass has the T# of the scene.
-	Path     taa_hl_scene;
-	// adapter taa_static_v1 (tools/upscaler-scan static discovery, no launch): the paths come from the shaders; what only
-	// data can tell (jitter, vector convention, exposure, depth convention) is calibrated at run time (adapters/calibration)
-	// from the constants the TAA reads: its buffers (V# paths) and tables (their base addresses).
-	bool              taa_calibrate = false;
-	// taa.depth null (a static route whose resolve reads no depth): the frame's depth target (DB registers), read
-	// through a descriptor the title itself builds for it (another pass samples it)
-	bool              taa_depth_target = false;
-	std::vector<Path> taa_cal_buffers, taa_cal_tables;
-	uint32_t          taa_cal_buffer_bytes = 2048; // how much of each constant buffer the calibration reads (constants.buffer_bytes)
-	bool              taa_jitter_from_image = false; // the jitter is the constant pair whose change the image shows (the open-world title: its TAA reads none)
-	uint32_t          taa_guide_lines = 720;         // guide / calibration planes are at most this many lines (factor = ceil(h / lines))
-	float             taa_mv_scale_x = 0.0f, taa_mv_scale_y = 0.0f; // calibrated: FSR scale per render pixel axis (0: unset)
+	uint64_t                         base = 0x900000000ull; // where Kyty maps the main executable
+	std::vector<Check>               fingerprint;           // compared before any address is used
+	std::optional<Fsr3Calls>         fsr3;                  // this or `taa`
+	std::optional<RenderSizeTable>   render_sizes;
+	std::optional<Taa>               taa;
+	std::optional<CalibrationInputs> calibration;
+	std::optional<LastPass>          last_pass;
+	FrameGeneration                  framegen;
+	Camera                           camera;
+	bool                             start_sizes = false; // there are plans that fix its render size at the start (titles/startPlan.h)
+
+	[[nodiscard]] bool TaaIsDraw() const { return taa && taa->IsDraw(); }
+	[[nodiscard]] bool RebuildsMotion() const { return taa && taa->rebuilt_motion; }
+	[[nodiscard]] bool ViewDepth() const { return taa && taa->view_depth; }
+	[[nodiscard]] bool LastPassHasTable() const { return last_pass && last_pass->table; }
+	[[nodiscard]] bool LastPassHasHdr() const { return last_pass && last_pass->hdr; }
 };
 
-} // namespace NativeUpscaler::Profiles
+} // namespace Picture::Facts

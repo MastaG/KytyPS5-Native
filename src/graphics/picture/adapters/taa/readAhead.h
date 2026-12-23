@@ -9,7 +9,7 @@ namespace Picture::Adapters::Taa {
 
 // The table that holds the TAA's colour (the other descriptors in the same one too), and the calibrated jitter with its block; `matrix`: the
 // whole projection matrix around it. What cannot be read now is left to the reads themselves. `output`: the path of the image in use.
-void ReadAhead(Gpu::Prefetch* ahead, const UserData&, const NativeUpscaler::Profiles::TitleProfile&, const Gpu::Path& output,
+void ReadAhead(Gpu::Prefetch* ahead, const UserData&, const Facts::TaaImages&, const Gpu::Path& output,
                const Calibration::Findings* found, bool matrix);
 
 } // namespace Picture::Adapters::Taa

@@ -27,7 +27,6 @@
 #include "graphics/picture/adapters/writerChoice.h"
 #include "graphics/picture/upscale/convention.h"
 #include "loader/systemContent.h"
-#include "graphics/native_gpu/upscaler/titleProfile.h"
 #include "graphics/picture/adapters/calibration/calibrator.h"
 #include "graphics/picture/adapters/calibration/luminance.h"
 #include "graphics/picture/adapters/capturedFrame.h"
@@ -41,8 +40,10 @@
 #include "graphics/picture/control/turns.h"
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/titles/drsWatch.h"
+#include "graphics/picture/titles/profileReader.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/titles/resolutionTable.h"
+#include "graphics/picture/titles/startPlan.h"
 #include "graphics/picture/titles/titleCheck.h"
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/imageLayout.h"
@@ -70,7 +71,6 @@
 #include "loader/renderResolution.h"
 #include "loader/pssrUnlock.h"
 
-#include <dirent.h>
 #include <limits>
 #include <fcntl.h>
 #include <sys/ioctl.h>
@@ -186,56 +186,25 @@ std::atomic<uint32_t> g_last_output {0}; // (w << 16) | h
 std::atomic<float>    g_last_hlx_ms {0.0f};
 Control::Refusal      g_refusal; // the upscaler ApplySettings did not take
 
-// ---- Title profile (upscaler/titleProfile.h) ------------------------------------------------------------------
-using Profiles::Json;
-using Profiles::JGet;
-using Profiles::JStr;
-using Profiles::TitleProfile;
-// Without KYTY_UPSCALER_PROFILE a title has no profile, and no upscaler.
-// The upscaler scanner's store (KYTY_UPSCALER_PROFILE_DIR or KYTYPS5_UPSCALER_PROFILE_DIR, else
-// ~/.config/KytyPS5-Native/upscaler-profiles) holds "<title>-<version>-<sha>.json" profiles, but only KYTY_UPSCALER_PROFILE
-// selects one: a log line says when the running title has one there unselected. From David's 4ed7d8297 (ebowwa's PR #20).
-static void NoteUnselectedProfile(const std::string& title_id) {
-	if (title_id.empty()) return;
-	const std::string& dir = g_switches.title.profile_folder;
-	DIR* d = opendir(dir.c_str());
-	if (d == nullptr) return;
-	while (const dirent* e = readdir(d)) {
-		const std::string name = e->d_name;
-		if (name.size() <= title_id.size() || name.compare(0, title_id.size(), title_id) != 0 || name[title_id.size()] != '-' ||
-		    !name.ends_with(".json") || name.ends_with(".runtime.json") || name.ends_with(".calibration.json")) {
-			continue;
-		}
-		LogJson("{\"event\":\"profile_available\",\"title\":\"%s\",\"path\":\"%s\",\"set\":\"KYTY_UPSCALER_PROFILE\"}", title_id.c_str(),
-		        (dir + "/" + name).c_str());
-		break;
-	}
-	closedir(d);
-}
-TitleProfile LoadProfile() {
-	if (const std::string& path = g_switches.title.profile; !path.empty()) return Profiles::LoadProfileFile(path.c_str());
-	std::string title_id;
-	Loader::SystemContentParamSfoGetString("TITLE_ID", &title_id);
-	NoteUnselectedProfile(title_id);
-	TitleProfile none;
-	none.title = title_id + " (no profile)";
-	none.why   = "no upscaler profile for this title";
-	return none;
-}
-
+// ---- What is known of the title (graphics/picture/titles/profileReader.h) ----
+using Picture::Facts::TitleProfile;
 const TitleProfile& Prof() {
 	static const TitleProfile p = [] {
-		TitleProfile q = LoadProfile();
-		LogJson("{\"event\":\"profile\",\"source\":\"%s\",\"title\":\"%s\",\"usable\":%d,\"returns\":%u,\"drs\":%d,\"why\":\"%s\"}",
-		        q.path.c_str(), q.title.c_str(), q.usable ? 1 : 0, q.return_count, q.drs ? 1 : 0, q.why.c_str());
-		return q;
+		std::string id;
+		Loader::SystemContentParamSfoGetString("TITLE_ID", &id);
+		return Titles::ProfileOf(g_switches.title.profile, g_switches.title.profile_folder, id);
 	}();
 	return p;
+}
+// The plan this start's render size comes from.
+const Titles::StartPlan& Plan() {
+	static const auto plan = Titles::ReadStartPlan(g_switches.title.start_plan, Prof().start_sizes, g_switches.title.start_plan_scaled);
+	return plan;
 }
 // KYTY_UPSCALER_PROCMEM (any value; a diagnostic, slow on the translator), on titles whose final composite reads a table. Asked at a
 // failed read, not before: the profile needs the title id.
 bool GuestProcMemWhenBusy() {
-	static const bool on = Prof().taa_composite_table && g_switches.title.slow_reads;
+	static const bool on = Prof().LastPassHasTable() && g_switches.title.slow_reads;
 	return on;
 }
 
@@ -246,7 +215,7 @@ Titles::WrittenSize& Written() {
 		if (!g_switches.title.written_size) return new Titles::WrittenSize({});
 		const TitleProfile& P       = Prof();
 		const auto          table   = Loader::RenderModeTable::State();
-		const auto          written = Titles::LevelsWritten(P.usable && P.taa && P.taa_composite_hash != 0, P.taa_startup_presets, table);
+		const auto          written = Titles::LevelsWritten(P.taa && P.last_pass, Plan().applied, table);
 		LogJson("{\"event\":\"rr_composite\",\"level\":%d,\"render\":[%d,%d],\"cinematic_level\":%d,\"cinematic\":[%d,%d],\"why\":\"%s\"}", written.first,
 		        table.width, table.height, written.second, table.cin_width, table.cin_height, written.why);
 		return new Titles::WrittenSize(written);
@@ -255,10 +224,10 @@ Titles::WrittenSize& Written() {
 }
 // The render size is fixed for this start: by a startup render preset plan, or by the render mode table.
 bool StartupSized() {
-	return Prof().taa_startup_presets || Written().Now() > 0;
+	return Plan().applied || Written().Now() > 0;
 }
 Titles::Sizing Sizing() {
-	return {.table = Prof().drs, .at_start = StartupSized(), .plan_lines = Prof().taa_preset_reference_height};
+	return {.table = Prof().render_sizes.has_value(), .at_start = StartupSized(), .plan_lines = Plan().lines};
 }
 
 // The title's final composite pass: the SDR one (upscale_composite) or its HDR one (upscale_composite.hdr). Which one
@@ -280,15 +249,14 @@ Composite::LastPassShaders    g_last_pass_shaders;
 Composite::LastPassReader     g_last_pass_reader;
 std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (KYTY_PPSA38500_TEMPORAL's camera convention)
 bool CompositeHdr() {
-	if (Prof().taa_composite_hash_hdr == 0) return false;
+	if (!Prof().LastPassHasHdr()) return false;
 	const int seen = g_composite_seen.load(std::memory_order_relaxed);
 	return seen >= 0 ? seen == 1 : g_title_hdr.load(std::memory_order_relaxed);
 }
-uint32_t CompositeSceneFormat() {
-	return CompositeHdr() ? Prof().taa_composite_scene_format_hdr : Prof().taa_composite_scene_format;
-}
-bool CompositeLdr() {
-	return CompositeHdr() ? Prof().taa_composite_ldr_hdr : Prof().taa_composite_ldr;
+// How the scene is that the last pass in use shows. A title without a known last pass: the defaults.
+Picture::Facts::LastPassShader LastPassScene() {
+	const auto& pass = Prof().last_pass;
+	return !pass ? Picture::Facts::LastPassShader {} : CompositeHdr() ? *pass->hdr : pass->sdr;
 }
 
 // ---- Kyty-owned GPU memory: code + descriptor tables (uncached) and linear staging (cached) ------
@@ -450,16 +418,16 @@ uint32_t CreateFlags(uint32_t pssr_flags) {
 	// (FidelityFX's 1x1 R32G32 "DefaultExposure", 0 = exposure 1) with the title's own pre-exposure.
 	// (HDR, inverted and infinite depth are not verified from the title's context flags.)
 	uint32_t flags = 0x1u | 0x8u | 0x10u | 0x40u;
-	if (Prof().taa && Prof().taa_hlx_flags != 0) flags = Prof().taa_hlx_flags; // (the TAA title's depth / HDR conventions)
+	if (Prof().taa && Prof().taa->creation_flags != 0) flags = Prof().taa->creation_flags; // (the TAA title's depth / HDR conventions)
 	CalibratedHlxFlags(&flags); // (a calibrated static TAA: its measured depth convention)
 	g_layout_hdr.store(CompositeHdr() ? 1 : 0);
-	if (TemporalInputsHere() != nullptr && CompositeLdr() && CompositeRouteWanted()) {
+	if (TemporalInputsHere() != nullptr && LastPassScene().display_colours && CompositeRouteWanted()) {
 		// (KYTY_PPSA38500_TEMPORAL) The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
 		// and Full) gets the perceptual-colour flag: PPSA38500's calibrated 0x79 becomes 0x158. DLSS (its LDR mode expects
 		// encoded colour already) and FSR 3.1.4 (Kyty) get 0x58, as without the switch. (David's 68c0ce0f5.)
 		const auto network = g_session.Now().network;
 		flags              = Upscale::DisplayFlags(flags, network == Upscale::Network::Fsr4 || network == Upscale::Network::Fsr4Full);
-	} else if (CompositeLdr() && CompositeRouteWanted()) {
+	} else if (LastPassScene().display_colours && CompositeRouteWanted()) {
 		flags &= ~(0x1u | 0x20u); // (display-referred scene: no HDR, no auto exposure)
 	}
 	if (const auto& wanted = g_switches.helper.flags) flags = *wanted;
@@ -470,7 +438,7 @@ uint32_t CreateFlags(uint32_t pssr_flags) {
 
 // The control buffer (shader code, descriptor tables, flags): once, for the upscaler and frame generation.
 bool EnsureControl() {
-	return g_control.Ready() || g_control.Open({.transparent_ui_alpha_one = Prof().taa_hl_replay});
+	return g_control.Ready() || g_control.Open({.transparent_ui_alpha_one = Hud::WaysFor(Prof(), {}).replay});
 }
 
 // A PSSR packet's render-size regions: the packet's size; on a base-console entry whose title sets its own render size
@@ -503,7 +471,7 @@ Picture::Upscale::LayoutFacts LayoutFactsOf(const Snapshot& s) {
 		to.format      = static_cast<uint32_t>(r.t.Format());
 		to.present     = r.present;
 		// (a velocity that mv_ue4.s converts is read through its own T#: its format was checked at the capture)
-		to.usable      = r.present && (Prof().taa_mv_reconstruct && i == kMotion ? Plain2DShape(r.t) : Plain2D(r.t));
+		to.usable      = r.present && (Prof().RebuildsMotion() && i == kMotion ? Plain2DShape(r.t) : Plain2D(r.t));
 	}
 	f.output       = {s.n.output.w, s.n.output.h};
 	f.upscales     = GetMode() == Mode::Hlx;
@@ -518,10 +486,10 @@ Picture::Upscale::LayoutFacts LayoutFactsOf(const Snapshot& s) {
 		PssrRegionSize(s, &f.packet_render.w, &f.packet_render.h);
 		f.packet_keeps_output = g_switches.pssr.tonemap;
 	}
-	f.taa              = Prof().taa;
+	f.taa              = Prof().taa.has_value();
 	f.own_reactive     = TemporalInputsHere() != nullptr;
-	f.motion_two       = Prof().taa_raster;
-	f.motion_rebuilt   = Prof().taa_mv_reconstruct;
+	f.motion_two       = Prof().TaaIsDraw();
+	f.motion_rebuilt   = Prof().RebuildsMotion();
 	f.before_last_pass = CompositeRouteWanted();
 	return f;
 }
@@ -807,7 +775,7 @@ bool Calibrating(); // (taa_static_v1: the title's TAA is still being calibrated
 // lines (1080p render, 1080 lines: planes 2.2x those at 540; the flow tensor 66 MB instead of 17 MB).
 uint32_t GuideLines() {
 	const bool mako = IsMako(g_choices.Now().framegen);
-	return Guides::GuideLines(Calibrating(), Prof().taa_guide_lines, mako ? g_switches.framegen.mako_lines : 0u);
+	return Guides::GuideLines(Calibrating(), Prof().framegen.guide_lines, mako ? g_switches.framegen.mako_lines : 0u);
 }
 // Frame generation for the presenter: on, not paused, and (a statically discovered TAA) calibrated.
 bool FgWanted() {
@@ -830,7 +798,7 @@ Guides::GuideAsk FgGuideAsk(Picture::Size render, Picture::Size output) {
 	return {.render      = render,
 	        .lines       = GuideLines(),
 	        .sets        = Guides::kSets,
-	        .planes      = (g_switches.framegen.trim_planes ? Calibrating() : Prof().taa_calibrate) ? 4u : 2u,
+	        .planes      = (g_switches.framegen.trim_planes ? Calibrating() : Prof().calibration.has_value()) ? 4u : 2u,
 	        .without_hud = Hud::HasWay(Prof()) ? output : Picture::Size {}};
 }
 // The most the title renders at: what the chosen preset fixes, else the output (its own dynamic resolution goes up to it).
@@ -887,25 +855,27 @@ Calibration::Calibrator& TheCalibration() {
 	static auto& calibration = *[] { // (never freed: its thread runs until the process ends)
 		const TitleProfile&              P = Prof();
 		Calibration::Calibrator::Options o;
-		o.wanted = P.taa_calibrate;
-		for (const auto& path: P.taa_cal_buffers) o.rules.blocks.push_back({true, path});
-		for (const auto& path: P.taa_cal_tables) o.rules.blocks.push_back({false, path});
-		o.rules.jitter_from_image = P.taa_jitter_from_image;
-		o.buffer_bytes            = P.taa_cal_buffer_bytes;
-		o.file                    = {CalibrationPath(), P.sha256, P.taa_hash};
-		o.own_thread              = P.taa_composite_table;
+		if (P.calibration) {
+			o.wanted = true;
+			for (const auto& path: P.calibration->buffers) o.rules.blocks.push_back({true, path});
+			for (const auto& path: P.calibration->tables) o.rules.blocks.push_back({false, path});
+			o.rules.jitter_from_image = P.calibration->jitter_from_image;
+			o.buffer_bytes            = P.calibration->buffer_bytes;
+			o.file                    = {CalibrationPath(), P.sha256, P.taa->shader};
+		}
+		o.own_thread = P.LastPassHasTable();
 		return new Calibration::Calibrator(std::move(o));
 	}();
 	return calibration;
 }
-bool Calibrating() { return Prof().taa_calibrate && TheCalibration().Measuring(); }
+bool Calibrating() { return Prof().calibration && TheCalibration().Measuring(); }
 bool CalibratedExposure() { // the TAA writes colour x exposure, so the upscaler's output is scaled likewise
 	const auto* found = TheCalibration().Found();
 	return found != nullptr && found->exposure.has_value();
 }
 bool CalibratedHlxFlags(uint32_t* flags) {
 	const auto* found = TheCalibration().Found();
-	if (found != nullptr) *flags = Calibration::CreationFlags(*found, Prof().taa_depth_linear);
+	if (found != nullptr) *flags = Calibration::CreationFlags(*found, Prof().ViewDepth());
 	return found != nullptr;
 }
 // From the worker: the boundary's EOP passed (the copies are in memory) or the boundary was abandoned.
@@ -1092,7 +1062,7 @@ void LoadSettings() {
 	const auto start = Control::StartWith(g_choices.Now(), g_switches.start,
 	                                      {.sizing                = Sizing(),
 	                                       .written_level         = Written().Now(),
-	                                       .dynamic_framegen_only = Prof().taa_dynamic_framegen_only,
+	                                       .dynamic_framegen_only = Prof().framegen.dynamic_only,
 	                                       .full_missing          = HlxFullMissing});
 	g_choices.Change([&](Choices& c) { Control::TakeStart(start, &c); });
 	g_automatic.Wait(start, g_switches.start.framegen_when_slow);
@@ -1132,11 +1102,11 @@ void DrsHook() {
 	static Titles::DrsDiagnostics diagnostics(g_switches.drs);
 	const TitleProfile&           P = Prof();
 	diagnostics.Before(P);
-	if (P.drs) {
-		g_table.Frame({.sizes = reinterpret_cast<volatile uint32_t*>(P.drs_table),
-		               .held  = reinterpret_cast<volatile int32_t*>(P.drs_override),
-		               .now   = reinterpret_cast<const volatile uint32_t*>(P.drs_render_size),
-		               .entry = reinterpret_cast<const volatile int32_t*>(P.drs_index)},
+	if (const auto& at = P.render_sizes) {
+		g_table.Frame({.sizes = reinterpret_cast<volatile uint32_t*>(at->sizes),
+		               .held  = reinterpret_cast<volatile int32_t*>(at->held),
+		               .now   = reinterpret_cast<const volatile uint32_t*>(at->now),
+		               .entry = reinterpret_cast<const volatile int32_t*>(at->entry)},
 		              g_choices.Now().level, LastOutput(), ModeBestFound);
 	}
 	diagnostics.After(P);
@@ -1198,7 +1168,7 @@ bool TitleSupported() {
 	return g_title_state.load(std::memory_order_acquire) == 1;
 }
 bool RenderTableMapped() {
-	return TitleSupported() && Prof().drs;
+	return TitleSupported() && Prof().render_sizes;
 }
 RenderResolutionInfo RenderResolutionState() {
 	const auto           now = g_choices.Now();
@@ -1260,19 +1230,19 @@ void SetDespeckle(int mode) {
 // The composite route matches the profile's SDR composite only: in HDR the title runs its HDR pass, which the profile
 // does not have, and the route never takes it (TakeComposite: variant -1), so the game's own picture shows.
 bool CompositeSdrOnly() {
-	return Prof().taa_composite_hash != 0 && Prof().taa_composite_hash_hdr == 0;
+	return Prof().last_pass && !Prof().last_pass->hdr;
 }
 bool GameStretches() {
-	return Prof().taa_composite_hash != 0;
+	return Prof().last_pass.has_value();
 }
 bool FullAskedMissing() {
 	return g_full_missing.load();
 }
 bool FgDynamicOnly() {
-	return Prof().taa_dynamic_framegen_only;
+	return Prof().framegen.dynamic_only;
 }
 bool DespeckleApplies(UpscalerKind u) {
-	return u != UpscalerKind::Game && Prof().taa_composite_table; // (every upscaler but the title's own, on the composite route)
+	return u != UpscalerKind::Game && Prof().LastPassHasTable(); // (every upscaler but the title's own, on the composite route)
 }
 
 // What an upscaler takes at these heights: the measured figure the menu shows (image-options.json, "memory"). -1: not measured.
@@ -1425,7 +1395,7 @@ void NoteFailure(bool mismatch, std::string why) {
 }
 // A complete frame: every image its passes bind is the one its description names.
 void NoteInvocation(const Snapshot& s) {
-	g_check.Frame(s, {.taa = Prof().taa, .motion_rebuilt = Prof().taa_mv_reconstruct});
+	g_check.Frame(s, {.taa = Prof().taa.has_value(), .motion_rebuilt = Prof().RebuildsMotion()});
 }
 
 // ---- What the menu is told (graphics/picture/control/upscalerStatus.h) ----
@@ -1505,7 +1475,7 @@ std::string Status() {
 	const bool runs = now.upscaler != UpscalerKind::Game && Control::UpscalerState(UpscalerFactsNow()).AsAsked();
 	return Control::StatusText({.as_asked       = runs,
 	                            .upscaler_ms    = static_cast<double>(g_last_hlx_ms.load()),
-	                            .size_no_effect = Prof().drs && now.level >= 0 && out != Picture::Size {} && out != Titles::kFullOutput,
+	                            .size_no_effect = Prof().render_sizes && now.level >= 0 && out != Picture::Size {} && out != Titles::kFullOutput,
 	                            .slower_shaders = runs && now.upscaler == UpscalerKind::Hlx && !HlxTierNote().empty()});
 }
 
@@ -1528,7 +1498,7 @@ void FallbackTick() {
 	if (pssr) EnsureTaaSettings(); // (the upscaler the settings choose, before the first packet)
 	const auto up = g_choices.Now().upscaler;
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
-	if (!Prof().taa_upsampling_hashes.empty()) Loader::RenderDrsBounds::WantUpsampling(up != UpscalerKind::Game);
+	if (Prof().taa && !Prof().taa->upscaling_shaders.empty()) Loader::RenderDrsBounds::WantUpsampling(up != UpscalerKind::Game);
 	if (up == UpscalerKind::Hlx) (void)HlxTierNote(); // (its log line comes also when no menu is opened)
 	// A frame refused for its jitter has no frame generation guides either, whichever upscaler runs.
 	const bool no_guides = JitterRefused() && FgGuidesWanted() && !Calibrating();
@@ -1556,7 +1526,7 @@ bool ActiveWindow() { // (under g_mutex)
 } // namespace
 
 void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
-	if (!Prof().IsExecutorReturn(pc)) {
+	if (!Prof().fsr3 || !Prof().fsr3->IsExecutorReturn(pc)) {
 		return;
 	}
 	if (g_title_state.load(std::memory_order_acquire) == 0) {
@@ -1566,20 +1536,20 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 	if (!Enabled()) {
 		return;
 	}
-	const TitleProfile& P = Prof();
+	const auto& P = *Prof().fsr3;
 	// The executor's frame (its RBP): the job and backend in its stack slots, the FSR3 dispatcher's frame above it.
 	const auto frame = At<uint64_t>(host_frame), job = At<uint64_t>(frame + P.job_slot), pipeline = At<uint64_t>(job + 0xa0);
 	if (At<uint32_t>(job) == 2 && At<uint32_t>(pipeline) == 17 && At<uint32_t>(pipeline + 4) == 0) {
 		DrsHook(); // once per invocation: the prepare_inputs job
 	}
-	if (At<uint32_t>(job) != 2 || At<uint32_t>(pipeline) != 17 || !P.DispatcherReturn(At<uint64_t>(frame + 8))) {
+	if (At<uint32_t>(job) != 2 || At<uint32_t>(pipeline) != 17 || !P.IsDispatcherReturn(At<uint64_t>(frame + 8))) {
 		return;
 	}
 	const auto cache = At<uint64_t>(pipeline + 8), shader = At<uint64_t>(cache + 8);
-	if (shader < P.shader_lo || shader > P.shader_hi || At<uint32_t>(shader) != P.magic) {
+	if (shader < P.header_first || shader > P.header_last || At<uint32_t>(shader) != P.header_magic) {
 		return;
 	}
-	const auto      params = At<uint64_t>(At<uint64_t>(frame) + P.desc_slot);
+	const auto      params = At<uint64_t>(At<uint64_t>(frame) + P.description_slot);
 	const auto      pass   = At<uint32_t>(pipeline + 4);
 	std::lock_guard guard(g_mutex);
 	if (pass == 0) {
@@ -1720,11 +1690,12 @@ uint64_t                  g_deferred_taa_sequence = 0;
 // the passes there are. All for a last pass that reads a table.
 Taa::KeepTaa& KeepTaaHere() {
 	static auto& keep = *[] {
-		const bool table = Prof().taa_composite_table;
+		const bool table = Prof().LastPassHasTable();
+		const auto pass  = Prof().last_pass.value_or(Picture::Facts::LastPass {});
 		return new Taa::KeepTaa({.always     = table && g_switches.taa.keep_always,
 		                         .by_pass    = table && g_switches.taa.keep_by_pass,
-		                         .passes     = Prof().taa_keep_taa_hashes,
-		                         .hdr_passes = Prof().taa_keep_taa_hashes_hdr,
+		                         .passes     = pass.keep_taa,
+		                         .hdr_passes = pass.keep_taa_hdr,
 		                         .log        = table && g_switches.diagnostics.log_keep_taa});
 	}();
 	return keep;
@@ -1732,7 +1703,7 @@ Taa::KeepTaa& KeepTaaHere() {
 // Asked once a frame, at its TAA; what follows in the frame asks g_handover.
 bool CompositeKeepsTaa() { return KeepTaaHere().NextFrame(); }
 bool CompositeRouteWanted() {
-	return StartupSized() && Prof().taa_composite_hash != 0 && g_choices.Now().level > 0 && GetMode() == Mode::Hlx && !PssrSession();
+	return StartupSized() && Prof().last_pass && g_choices.Now().level > 0 && GetMode() == Mode::Hlx && !PssrSession();
 }
 // The versions of PPSA38500 the TAA and PSSR routes below are for (01.003.001 added 2026-12-22). The profile's TAA shader
 // hash is checked beside it, so a version that draws with other shaders still gets nothing.
@@ -1745,7 +1716,7 @@ bool Ppsa38500RouteVersion(const std::string& version) {
 const TemporalInputs* TemporalInputsHere() {
 	static const std::optional<TemporalInputs> inputs = []() -> std::optional<TemporalInputs> {
 		std::string id, version;
-		if (!g_switches.taa.exact_inputs || !Prof().taa_composite_table || Prof().taa_hash != 0xbe611ec637b50b49ull ||
+		if (!g_switches.taa.exact_inputs || !Prof().LastPassHasTable() || !Prof().taa || Prof().taa->shader != 0xbe611ec637b50b49ull ||
 		    !Loader::SystemContentParamSfoGetString("TITLE_ID", &id) || // (its other regions' IDs too)
 		    std::strcmp(ImagePipeline::Catalog::CanonicalTitle(id.c_str()), "PPSA38500") != 0 ||
 		    !Loader::SystemContentParamSfoGetString("APP_VER", &version) || !Ppsa38500RouteVersion(version)) {
@@ -1848,7 +1819,7 @@ void FirstTaaRun() {
 	static std::once_flag once;
 	std::call_once(once, [] {
 		LogJson("{\"event\":\"fingerprint\",\"ok\":1,\"profile\":\"%s\",\"taa_shader\":\"0x%016llx\"}", Prof().title.c_str(),
-		        static_cast<unsigned long long>(Prof().taa_hash));
+		        static_cast<unsigned long long>(Prof().taa->shader));
 		EnsureTaaSettings();
 		g_title_state = 1;
 	});
@@ -1871,7 +1842,7 @@ void HandOverTaa(const Taa::Run& run, Snapshot s) {
 	auto        frame  = std::make_shared<Snapshot>(std::move(s));
 	const auto& output = frame->res[kOutput].t;
 	if (composite && frame->n.render == Gpu::SizeOf(output)) g_handover.Captured(std::make_shared<Snapshot>(*frame));
-	if (Prof().taa_out_consumer_hash != 0) {
+	if (Prof().taa && Prof().taa->converter) {
 		g_consumer_taa = std::move(frame);
 		return;
 	}
@@ -1890,13 +1861,13 @@ bool JitterRefused() { return TheTaa().JitterRefused(); }
 } // namespace
 
 bool DepthTargetWanted() {
-	return Prof().taa && Prof().taa_depth_target;
+	return Prof().taa && Prof().taa->images.depth_from_target;
 }
 void NoteDepthTarget(uint64_t base, uint32_t w, uint32_t h, uint32_t zinfo) { TheTaa().Depth().Wrote(base, {w, h}, zinfo); }
 
-bool TaaBoundaryBeforeDispatch() { return Prof().taa_raster; }
-bool TaaRasterShaderMatch(uint64_t shader) { return Prof().taa_raster && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Taa; }
-bool TaaRasterConsumerMatch(uint64_t shader) { return Prof().taa_raster && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Reader; }
+bool TaaBoundaryBeforeDispatch() { return Prof().TaaIsDraw(); }
+bool TaaRasterShaderMatch(uint64_t shader) { return Prof().TaaIsDraw() && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Taa; }
+bool TaaRasterConsumerMatch(uint64_t shader) { return Prof().TaaIsDraw() && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Reader; }
 void TaaRasterCapture(uint64_t shader, const uint32_t* ud, uint32_t have, uint64_t output) {
 	if (output != 0 && TaaRasterShaderMatch(shader)) TheTaa().Raster().Drawn(ud, have, output);
 }
@@ -1929,7 +1900,7 @@ AdmissionFacts AdmissionNow() {
 	f.checked = RuntimeVerified();
 	f.run     = g_session.Now();
 	// (which of a title's two last passes it draws decides how the upscaler is told about colours)
-	f.starts_later = Prof().taa_composite_hash_hdr != 0 && CompositeRouteWanted() && g_composite_seen.load() < 0;
+	f.starts_later = Prof().LastPassHasHdr() && CompositeRouteWanted() && g_composite_seen.load() < 0;
 	return f;
 }
 Admission AskRun(const Snapshot& s, const AdmissionFacts& f) {
@@ -1941,9 +1912,9 @@ Admission AskRun(const Snapshot& s, const AdmissionFacts& f) {
 
 FitRules RulesNow(const Snapshot& s) {
 	const TitleProfile& P = Prof();
-	return {.motion_rebuilt   = P.taa_mv_reconstruct,
-	        .motion_in_rgba   = P.taa_raster,
-	        .scene_format     = P.taa_composite_table ? CompositeSceneFormat() : 0u,
+	return {.motion_rebuilt   = P.RebuildsMotion(),
+	        .motion_in_rgba   = P.TaaIsDraw(),
+	        .scene_format     = P.LastPassHasTable() ? LastPassScene().scene_format : 0u,
 	        .masks_optional   = P.taa || s.stage == kPssrStage,
 	        .output_as_target = g_fit_out_extent.load()};
 }
@@ -2023,20 +1994,20 @@ bool InsertGuidesOnly(const std::shared_ptr<Snapshot>& s, Boundary* out) {
 SceneFilter FilterOf(const Snapshot& s) {
 	// The game's TAA would have averaged the scene's single-pixel noise away, which the upscaler keeps as detail: black specks in water, and
 	// with 2 also the glints of one or two pixels. 0 keeps every pixel, thin wires and foliage among them.
-	if (s.stage != kLastPassStage || !Prof().taa_composite_table || g_handover.TaaKept()) return SceneFilter::None;
+	if (s.stage != kLastPassStage || !Prof().LastPassHasTable() || g_handover.TaaKept()) return SceneFilter::None;
 	const int mode = g_choices.Now().despeckle;
 	return mode == 0 ? SceneFilter::None : mode == 2 ? SceneFilter::Glints : SceneFilter::Specks;
 }
 InputPlan InputsOf(const Snapshot& s) {
 	const TitleProfile& P = Prof();
 	if (s.stage == kPssrStage) return {};
-	return {.view_depth = P.taa_depth_linear, .rebuilt = P.taa_mv_reconstruct ? &P.taa_mv_params : nullptr, .filter = FilterOf(s)};
+	return {.view_depth = P.ViewDepth(), .rebuilt = P.RebuildsMotion() ? &P.taa->rebuilt_motion->encoding : nullptr, .filter = FilterOf(s)};
 }
 OutputWay OutputOf(const Snapshot& s, const FrameFit& fit) {
 	if (fit.stretched) return OutputWay::Stretch;
 	if (s.stage == kPssrStage) return (s.pssr_pack & Pssr::kPackTonemap) != 0 ? OutputWay::Expand : OutputWay::Copy;
 	const TitleProfile& P       = Prof();
-	const bool          exposed = P.taa && (P.taa_raster || P.taa_scale.Valid() || CalibratedExposure()); // (its TAA applies the exposure)
+	const bool          exposed = P.taa && (P.taa->IsDraw() || P.taa->numbers.output_scale.Valid() || CalibratedExposure()); // (its TAA applies the exposure)
 	return exposed ? OutputWay::TimesExposure : OutputWay::Copy;
 }
 // The images to the upscaler, and its picture to the game.
@@ -2083,7 +2054,7 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 	f.takes              = Takes(*s, mode);
 	f.fits               = f.takes; // (looked at below: there are images to compare with only then)
 	f.pass_has_no_memory = g_pool.Away();
-	f.pass_must_run      = reader || !(Prof().taa_raster || SkipWanted()); // (the comparison is not offered for a TAA that is a draw)
+	f.pass_must_run      = reader || !(Prof().TaaIsDraw() || SkipWanted()); // (the comparison is not offered for a TAA that is a draw)
 	WriterChoice choice  = ChooseWriter(f);
 	FrameTables  at {g_control, static_cast<uint32_t>(s->id % kSlots), compute_ring};
 	if (!packet && choice.writer == Writer::PlainScale) return InsertStandIn(s, choice, at, out);
@@ -2122,7 +2093,7 @@ void FollowRenderSize(Picture::Size render, bool whole) {
 	if (auto& written = Written(); written.TwoModes()) {
 		from = written.Now();
 		if (written.Follow(seen)) to = seen;
-	} else if (g_switches.taa.follow_size && Prof().taa_startup_presets && RuntimeVerified()) {
+	} else if (g_switches.taa.follow_size && Plan().applied && RuntimeVerified()) {
 		const auto now = g_choices.Now();
 		event          = "composite_follow_live";
 		from           = now.level;
@@ -2229,7 +2200,7 @@ bool SkipFsr3Dispatch(uint64_t packet) {
 	if (!SkipWanted() && !g_pool.Away()) return false;
 	std::lock_guard guard(g_mutex);
 	// A TAA whose result a later pass converts: the upscaler takes that pass's place, and then nobody reads what the TAA itself writes.
-	if (Prof().taa_out_consumer_hash != 0 && g_consumer_taa != nullptr && g_consumer_taa->packet == packet) {
+	if (Prof().taa && Prof().taa->converter && g_consumer_taa != nullptr && g_consumer_taa->packet == packet) {
 		return SkipWanted() && !Calibrating() && Decide(*g_consumer_taa);
 	}
 	for (auto& s: g_pending) {
@@ -2243,7 +2214,7 @@ bool SkipFsr3Dispatch(uint64_t packet) {
 }
 
 bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out) {
-	return TakeFrame(packet, shader, compute_ring, Prof().taa_raster, out);
+	return TakeFrame(packet, shader, compute_ring, Prof().TaaIsDraw(), out);
 }
 
 // A TAA that is a draw: replaced at the draw itself, once the pass that reads its result has shown how it reads it.
@@ -2287,7 +2258,7 @@ Pssr::Mode PssrMode() {
 bool PssrTitle() {
 	static const bool matches = [] {
 		std::string id, version;
-		return Prof().taa_composite_table && Prof().taa_hash == 0xbe611ec637b50b49ull &&
+		return Prof().LastPassHasTable() && Prof().taa && Prof().taa->shader == 0xbe611ec637b50b49ull &&
 		       Loader::SystemContentParamSfoGetString("TITLE_ID", &id) && // (its other regions' IDs too)
 		       std::strcmp(ImagePipeline::Catalog::CanonicalTitle(id.c_str()), "PPSA38500") == 0 &&
 		       Loader::SystemContentParamSfoGetString("APP_VER", &version) && Ppsa38500RouteVersion(version);
@@ -2360,8 +2331,8 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, B
 	const bool dlss     = g_choices.Now().upscaler == UpscalerKind::HlxDlss;
 	const bool compress = g_switches.pssr.tonemap && dlss && Pssr::HasExposureImage(p.r);
 	const auto s        = std::make_shared<Snapshot>(Pssr::FrameOf(p.r, p.e, {.id = id, .number = p.number, .packet = packet, .compress = compress,
-	                                                                          .shadow_repair = g_switches.pssr.repair_shadows, .near_plane = Prof().taa_near,
-	                                                                          .far_plane = Prof().taa_far, .fov_y = Prof().taa_fov}));
+	                                                                          .shadow_repair = g_switches.pssr.repair_shadows, .near_plane = Prof().camera.near_plane,
+	                                                                          .far_plane = Prof().camera.far_plane, .fov_y = Prof().camera.fov_y}));
 	g_pssr.NoteColourWay(p, *s, g_switches.pssr.tonemap && !compress ? (dlss ? "exposure" : "upscaler") : nullptr);
 	const auto step = g_pssr.Follow(p, MonoSec());
 	s->n.reset      = step.reset ? 1 : 0;
@@ -2460,7 +2431,7 @@ const char* LastPassName(Composite::LastPass pass) {
 void NoteLastPass(Composite::LastPass pass) {
 	const int variant = static_cast<int>(pass);
 	if (g_composite_seen.exchange(variant) != variant) {
-		LogJson("{\"event\":\"composite_variant\",\"pass\":\"%s\",\"scene_format\":%u,\"hlx_flags_for\":%d}", LastPassName(pass), CompositeSceneFormat(),
+		LogJson("{\"event\":\"composite_variant\",\"pass\":\"%s\",\"scene_format\":%u,\"hlx_flags_for\":%d}", LastPassName(pass), LastPassScene().scene_format,
 		        g_layout_hdr.load());
 	}
 }
@@ -2481,7 +2452,7 @@ std::shared_ptr<Snapshot> TakeLastPass(uint64_t packet, uint64_t ps, const Compo
 	const bool strict = TemporalInputsHere() != nullptr;
 	std::lock_guard lock(g_mutex);
 	const auto      frame = g_handover.Take({.packet = packet, .shader = ps, .scene = draw.scene, .scene_at = draw.scene_at, .level = g_choices.Now().level, .strict = strict,
-	                                         .display_scene = CompositeLdr(), .upscaler_flags = g_layout_flags.load(std::memory_order_acquire)},
+	                                         .display_scene = LastPassScene().display_colours, .upscaler_flags = g_layout_flags.load(std::memory_order_acquire)},
 	                                        RunsImages(), MonoSec());
 	if (!frame) return nullptr;
 	const auto s = std::make_shared<Snapshot>(*frame);
@@ -2507,7 +2478,7 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		LogJson("{\"event\":\"composite_variant_changed\",\"pass\":\"%s\"}", LastPassName(pass)); // (the upscaler was made for the other one's colours)
 	}
 	const auto level = Titles::LevelSize(g_choices.Now().level);
-	const auto draw  = g_last_pass_reader.Read(ud, ud_have, P, {CompositeSceneFormat(), level}, LastPassArmed(), MonoSec());
+	const auto draw  = g_last_pass_reader.Read(ud, ud_have, P, {LastPassScene().scene_format, level}, LastPassArmed(), MonoSec());
 	if (!draw) return false;
 	if (draw->reused) TheTaa().CompositeReused();
 	const auto s = TakeLastPass(packet, ps, *draw, out);
@@ -2527,7 +2498,7 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 	const Picture::Size size {g_layout.region[kOutput].w, g_layout.region[kOutput].h};
 	*replacement_ud             = Composite::WriteDrawInputs(g_control, static_cast<uint32_t>(s->id % kSlots), *draw, P, picture, size);
 	// Frame generation's picture without UI is the upscaler's. (Not in HDR, where the scene is not encoded yet: FgHdrReplayWanted.)
-	EmitHudless(picture, s->id, out->after, CompositeLdr());
+	EmitHudless(picture, s->id, out->after, LastPassScene().display_colours);
 	static FirstFew tell {3};
 	if (tell() || s->id % 600 == 0) {
 		LogJson("{\"event\":\"hlx_composite\",\"invocation\":%llu,\"render\":[%u,%u],\"output\":[%u,%u],\"scene_va\":\"0x%llx\",\"sampled_va\":\"0x%llx\",\"user_data\":%u}",
@@ -2540,8 +2511,8 @@ uint32_t CompositeUserData() {
 	return Composite::LastPassUserData(Prof());
 }
 bool CompositeDrawCount(uint32_t count) {
-	const auto& c = Prof().taa_composite_counts;
-	return std::find(c.begin(), c.end(), count) != c.end();
+	const auto& pass = Prof().last_pass;
+	return pass && std::find(pass->vertex_counts.begin(), pass->vertex_counts.end(), count) != pass->vertex_counts.end();
 }
 
 FrameGenMode FrameGen() {
@@ -2562,8 +2533,8 @@ void SetFrameGen(FrameGenMode m) {
 	// FSR 3 <-> MAKO during play; the presenter frees one before it builds the other).
 	namespace MF = Picture::Control::Mako;
 	if (m != FrameGenMode::Off && (IsMako(m) ? !(MF::Selected() || (MF::LocalSelected() && TitleSupported())) : !TitleSupported())) return;
-	if (!(Prof().taa_dynamic_framegen_only && m == FrameGenMode::Fsr3)) ImagePipeline::ClearFallback("framegen_cadence"); // (runs as asked)
-	if (Prof().taa_dynamic_framegen_only && m == FrameGenMode::Fsr3) {
+	if (!(Prof().framegen.dynamic_only && m == FrameGenMode::Fsr3)) ImagePipeline::ClearFallback("framegen_cadence"); // (runs as asked)
+	if (Prof().framegen.dynamic_only && m == FrameGenMode::Fsr3) {
 		m = FrameGenMode::Fsr3Dynamic;
 		ReportDynamicFrameGen();
 	}
@@ -2643,8 +2614,8 @@ struct FgPairing {
 } g_fg_pairing; // (g_fg_display_mutex)
 } // namespace
 int RenderSizeRestart() {
-	if (!Prof().taa_has_startup_presets) return 0;
-	return Titles::RestartForSize(Prof().taa_startup_presets, g_switches.title.player_preset, g_choices.Now().upscaler != UpscalerKind::Game);
+	if (!Prof().start_sizes) return 0;
+	return Titles::RestartForSize(Plan().applied, g_switches.title.player_preset, g_choices.Now().upscaler != UpscalerKind::Game);
 }
 void NoteTitleHdr(bool hdr) {
 	g_title_hdr.store(hdr, std::memory_order_relaxed);

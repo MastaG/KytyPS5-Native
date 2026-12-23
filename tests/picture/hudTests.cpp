@@ -41,27 +41,32 @@ constexpr uint64_t Shader(uint64_t hash) {
 }
 constexpr uint64_t kMain = 1, kOtherSize = 2, kHdr = 3, kHudPass = 4, kSomething = 9;
 
+using Way = Facts::WithoutHud::Way;
 // PPSA38500: everything a profile can say of its HUD.
 TitleProfile DisplayTitle() {
 	TitleProfile t;
-	t.taa_hl_rgba8         = true;
-	t.taa_hl_hash          = kMain;
-	t.taa_hl_hashes        = {kOtherSize};
-	t.taa_hl_hashes_hdr    = {kHdr};
-	t.taa_hl_hashes_hdr_ui = {kHudPass};
+	auto&        hud     = t.framegen.without_hud.emplace();
+	hud.way              = Way::Display;
+	hud.composite        = kMain;
+	hud.other_composites = {kOtherSize};
+	hud.hdr_composites   = {kHdr};
+	hud.hdr_hud_passes   = {kHudPass};
 	return t;
 }
 TitleProfile ReplayTitle() { // PPSA21564
 	TitleProfile t;
-	t.taa_hl_replay = true;
-	t.taa_hl_hash   = kMain;
+	auto&        hud = t.framegen.without_hud.emplace();
+	hud.way          = Way::Replay;
+	hud.composite    = kMain;
 	return t;
 }
 TitleProfile SceneTitle() { // PPSA01341
 	TitleProfile t;
-	t.taa_hl_hash          = kMain;
-	t.taa_hl_scene         = {.ud = 0, .offs = {0x40}};
-	t.taa_display_mirror_x = true;
+	auto&        hud    = t.framegen.without_hud.emplace();
+	hud.way             = Way::Scene;
+	hud.composite       = kMain;
+	hud.scene           = {.ud = 0, .offs = {0x40}};
+	t.framegen.mirrored = true;
 	return t;
 }
 DisplayTarget Display(uint32_t format = kChannelLayout8888) {
@@ -104,10 +109,10 @@ PICTURE_TEST(HudWaysOfATitle) {
 	CHECK((WaysFor(display, hdr) == Ways {.display = true, .hdr = true}) && (WaysFor(display, both) == Ways {.hdr = true}));
 
 	TitleProfile hud_after = display; // in HDR too, its HUD goes over the display
-	hud_after.taa_hl_hashes_hdr_ui.clear();
+	hud_after.framegen.without_hud->hdr_hud_passes.clear();
 	CHECK((WaysFor(hud_after, hdr) == Ways {.display = true}) && (WaysFor(hud_after, both) == Ways {}));
 	TitleProfile no_hdr_pass = display;
-	no_hdr_pass.taa_hl_hashes_hdr.clear();
+	no_hdr_pass.framegen.without_hud->hdr_composites.clear();
 	CHECK((WaysFor(no_hdr_pass, hdr) == Ways {.display = true}));
 
 	const Moment off {.hdr = true, .display_copies = false}, off_upscaled {.upscaler_draws = true, .display_copies = false};
@@ -121,7 +126,7 @@ PICTURE_TEST(HudPassesByHash) {
 	CHECK(CompositeOf(title, kHudPass) == Pass::Other && CompositeOf(title, 0) == Pass::Other);
 	CHECK(HudBlendOf(title, kHudPass) == Pass::HudBlend && HudBlendOf(title, kMain) == Pass::Other && HudBlendOf(title, 0) == Pass::Other);
 	TitleProfile no_main = title;
-	no_main.taa_hl_hash  = 0;
+	no_main.framegen.without_hud.reset();
 	CHECK(CompositeOf(no_main, kOtherSize) == Pass::Other); // then the title has no way at all
 }
 
@@ -243,7 +248,7 @@ PICTURE_TEST(HudDisplay) {
 	CHECK(world.Word(SetId::Hudless, 1, 8) == static_cast<uint32_t>(world.images.Buffer().Va() + world.images.Layout().PictureAt(1)));
 	world.FrameWithGuides(63);
 	TitleProfile sdr_only = title;
-	sdr_only.taa_hl_hashes_hdr.clear();
+	sdr_only.framegen.without_hud->hdr_composites.clear();
 	for (int i = 0; i < 5; i++) CHECK(!world.hudless.CopyDisplay(sdr_only, Display(kChannelLayout2101010), world.out));
 	CHECK(KeepLog::Count("\"why\":\"display is 2_10_10_10") == 3 && !world.images.pictures.Has(63));
 }

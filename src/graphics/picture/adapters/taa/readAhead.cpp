@@ -33,13 +33,13 @@ void ReadJitterAhead(Gpu::Prefetch* ahead, const UserData& ud, uint32_t table, c
 }
 } // namespace
 
-void ReadAhead(Gpu::Prefetch* ahead, const UserData& ud, const NativeUpscaler::Profiles::TitleProfile& facts, const Gpu::Path& output,
+void ReadAhead(Gpu::Prefetch* ahead, const UserData& ud, const Facts::TaaImages& images, const Gpu::Path& output,
                const Calibration::Findings* found, bool matrix) {
 	uint64_t       table = 0;
-	const uint32_t from  = facts.taa_color.ud;
-	if (facts.taa_color.inline_ud || !ud.Find(Gpu::Path {.ud = from, .offs = {0}}, &table)) return;
+	const uint32_t from  = images.color.ud;
+	if (images.color.inline_ud || !ud.Find(Gpu::Path {.ud = from, .offs = {0}}, &table)) return;
 	uint32_t end = 0;
-	for (const Gpu::Path* path: {&facts.taa_color, &facts.taa_depth, &facts.taa_motion, &output}) end = std::max(end, EndIn(from, *path, kDescriptor));
+	for (const Gpu::Path* path: {&images.color, &images.depth, &images.motion, &output}) end = std::max(end, EndIn(from, *path, kDescriptor));
 	if (found != nullptr && !found->jitter.buffer) end = std::max(end, EndIn(from, found->jitter.path, kPointer));
 	if (!ahead->Add(table, (end + 15u) & ~15u) || found == nullptr) return;
 	ReadJitterAhead(ahead, ud, from, *found, matrix);
