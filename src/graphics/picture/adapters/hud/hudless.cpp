@@ -72,10 +72,13 @@ bool Hudless::EmptyHud(const TitleProfile& title, const DisplayTarget& target, c
 	Gpu::Texture scene {}, hud {}; // the pass has both T#s in its registers
 	std::memcpy(scene.fields, ud + scene_at, sizeof(scene.fields));
 	std::memcpy(hud.fields, ud + hud_at, sizeof(hud.fields));
-	if (inputs_()) {
-		LogJson("{\"event\":\"hudless_replay_inputs\",\"have\":%u,\"scene_format\":%u,\"ui_format\":%u}", have, FormatOf(scene), FormatOf(hud));
+	const uint32_t both  = 0xffu << scene_at | 0xffu << hud_at;
+	const bool     known = (have & both) == both;
+	if (inputs_()) { // (0: a register whose value nobody knows)
+		LogJson("{\"event\":\"hudless_replay_inputs\",\"have\":%u,\"scene_format\":%u,\"ui_format\":%u}", have, known ? FormatOf(scene) : 0,
+		        known ? FormatOf(hud) : 0);
 	}
-	if (const uint32_t both = 0xffu << scene_at | 0xffu << hud_at; (have & both) != both) return false;
+	if (!known) return false;
 	const uint64_t frame = images_.sets.Newest();
 	if (!Wants(frame)) {
 		if (waits_()) {

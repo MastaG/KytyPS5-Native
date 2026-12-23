@@ -241,7 +241,9 @@ PICTURE_TEST(HudReplay) {
 	const auto scene = Tiled(3840, 2160, kRgba16f, 0x730000000), hud = Tiled(1, 1, kRgba16f, 0x740000000);
 	Registers  registers;
 	registers.Set(0, scene.fields, 32);
+	std::memcpy(registers.ud + 8, hud.fields, 32); // left over from another draw
 	CHECK(!world.hudless.EmptyHud(title, ReplayDisplay(), registers.ud, registers.have, world.out)); // half of what the pass reads
+	CHECK(KeepLog::Count("\"have\":255,\"scene_format\":0,\"ui_format\":0}") == 1);
 	registers.Set(8, hud.fields, 32);
 	CHECK(world.hudless.EmptyHud(title, ReplayDisplay(), registers.ud, registers.have, world.out));
 	const auto empty = Gpu::LinearTexture(world.page.TableVa(SetId::TransparentUi, 0), 32, 32, kRgba16f);
