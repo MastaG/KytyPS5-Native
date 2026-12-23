@@ -392,7 +392,6 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp"
 		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	)
 	target_include_directories(picture_golden_tests PRIVATE ${inc_headers})

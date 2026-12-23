@@ -1,4 +1,3 @@
 # <rule> <file under src/> <count, or the most lines>. A count may only go down (tests/PictureRulesTests.cpp).
-function graphics/native_gpu/nativeUpscaler.cpp 150
-lines graphics/native_gpu/nativeUpscaler.cpp 2613
+function graphics/picture/run/fsr3Capture.cpp 150
 title graphics/picture/run/state.cpp 1

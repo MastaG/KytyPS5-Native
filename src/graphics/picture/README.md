@@ -27,7 +27,7 @@ carried out in `presentation/window/frameGen*`, on the presenter's queue and swa
 An include points to its own or a lower layer. The lower layers know no game, menu, file or setting: what they need arrives as an argument, or through one struct
 of function pointers that `run/state.cpp` fills before the first packet.
 
-`run/` is one file, `nativeUpscaler.cpp`, that is being taken apart. Its variables all stand in `run/state.cpp`, in the order they are made in, because some read
+`run/` was one file, `nativeUpscaler.cpp`, and is still being taken apart. Its variables all stand in `run/state.cpp`, in the order they are made in, because some read
 others while they are made. Until they are members of the objects that `run/state.h` names, rule 5 does not hold there, and its files ask the emulator (guest
 memory, the translator, the loader) directly.
 
