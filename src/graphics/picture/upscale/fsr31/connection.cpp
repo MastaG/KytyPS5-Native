@@ -58,7 +58,11 @@ bool Connection::AnswerLayout(bool made, const ImageFiles& images) {
 		c->cmsg_len      = CMSG_LEN(sizeof(fds));
 		std::memcpy(CMSG_DATA(c), fds, sizeof(fds));
 	}
-	return sendmsg(socket_.Get(), &m, MSG_NOSIGNAL) == static_cast<ssize_t>(sizeof(reply));
+	ssize_t sent;
+	do {
+		sent = sendmsg(socket_.Get(), &m, MSG_NOSIGNAL);
+	} while (sent < 0 && errno == EINTR);
+	return sent == static_cast<ssize_t>(sizeof(reply));
 }
 
 bool Connection::Answer(const Wire::WireDone& done) {

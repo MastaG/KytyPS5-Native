@@ -148,5 +148,25 @@ PICTURE_TEST(Fsr31ConnectionSignals) {
 	});
 	CHECK(b.server.TakeFrame().has_value());
 	kyty.join();
+
+	// Nor in the middle of the layout's answer, for which there is no room yet.
+	int ends[2];
+	CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) == 0);
+	OwnedFd    reads(ends[0]);
+	int        messages = 0;
+	const char full[512] {};
+	while (send(ends[1], full, sizeof(full), MSG_DONTWAIT | MSG_NOSIGNAL) > 0) messages++;
+	Connection  answers {OwnedFd(ends[1])};
+	std::thread later([&, waits = pthread_self()] {
+		for (int i = 0; i < 5; i++) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(8));
+			CHECK(pthread_kill(waits, SIGUSR1) == 0);
+		}
+		for (char message[512]; messages > 0; messages--) CHECK(recv(reads.Get(), message, sizeof(message), 0) == sizeof(message));
+	});
+	CHECK(messages > 0 && answers.AnswerLayout(true, SixImages()));
+	later.join();
+	Wire::WireLayoutReply reply {};
+	CHECK(recv(reads.Get(), &reply, sizeof(reply), 0) == static_cast<ssize_t>(sizeof(reply)) && reply.magic == Wire::kLayoutMagic);
 	sigaction(SIGUSR1, &before, nullptr);
 }
