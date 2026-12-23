@@ -22,7 +22,7 @@ title PPSA03671 01.001.005
   asked for: start yes, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 2
   helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
   frames waiting:; in flight:; gates open for:
-  log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":0,"mismatches":0}
+  log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":1,"mismatches":0}
 
 [the helper starts]
   layout: magic 314c484b, 6 images, 0x7ed0000 bytes, flags 0x79, pad 0x0

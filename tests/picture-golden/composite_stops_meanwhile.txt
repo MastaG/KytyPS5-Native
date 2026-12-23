@@ -112,7 +112,7 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight:; gates open for: 1
-  composite: last pass 1, frame without its TAA 62, early depth and motion of 62, early mask of 62, game's TAA kept 0, refused size 0x0
+  composite: last pass 1, frame without its TAA 0, early depth and motion of 62, early mask of 62, game's TAA kept 0, refused size 0x0
   guide sets (0 free, 1 queued, 2 complete): 0 0 0 0 0 0; newest frame with guides 0, without UI 0
   log: {"event":"composite_variant","pass":"hdr","scene_format":36,"hlx_flags_for":0}
   log: {"event":"composite_variant_changed","pass":"hdr"}

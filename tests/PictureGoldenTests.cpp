@@ -63,6 +63,17 @@ void Choose(const char* what, UpscalerKind upscaler, int output_h = 0) {
 	});
 }
 
+void MenuLooks() { // what the player is told, on the menu's page and as notices
+	Step("the menu looks", [] {
+		NU::FallbackTick();
+		Line("  the menu's line: %s", NU::Status().c_str());
+		for (const auto& f: Picture::Control::RunningFallbacks().All()) {
+			Line("  %s: %s, runs %s: %s", f.row.c_str(), f.asked.c_str(), f.running.c_str(), f.why.c_str());
+		}
+	});
+	Advance(1000);
+}
+
 // ---- A game's own FSR 3: its four jobs, as its executor hands them over ----
 struct Fsr3Game {
 	uint32_t render_w = 2560, render_h = 1440;
@@ -277,12 +288,20 @@ void Fsr3StandIn() {
 	Choose("the game's own upscaler", UpscalerKind::Game);
 	g.Play(63, "the game's FSR 3 is wanted again");
 	g.Play(64, "its memory is on the way");
+	NextFrame();
+	g.Record(65);
+	Step(FrameName(65, "the first three jobs"), [&] {
+		for (unsigned j = 0; j < 3; j++) g.Skips(65, j);
+	});
+	Inside::GameMemoryIsBack();
+	Step(FrameName(65, "the memory is there now, but the last job does not run without the first"), [&] { g.LastJob(65); });
+	g.Play(66, "the game's FSR 3 again, all four jobs");
 }
 void Fsr3Misfit() {
 	Fsr3Game g;
 	g.Start();
 	g.images[1] = Tex(3840, 2160, kR16f, kDepthVa);
-	g.Play(61, "the depth image has another format: the first three jobs are gone, the last one runs");
+	g.Play(61, "the depth image has another format: all four jobs run");
 	g.Inputs(3840, 2160);
 	g.render_w = 3840;
 	g.render_h = 2160;
@@ -295,13 +314,51 @@ void Fsr3Misfit() {
 		for (unsigned j = 0; j < 3; j++) g.Skips(63, j);
 	});
 	Choose("the game's own upscaler, in the middle of the frame", UpscalerKind::Game);
-	Step(FrameName(63, "the last job"), [&] { g.LastJob(63); });
+	Step(FrameName(63, "the last job does not run without them: the scene is stretched"), [&] { g.LastJob(63); });
+	g.Play(64, "the game's FSR 3 again, all four jobs");
 }
 void Fsr3MisfitGuides() {
 	Fsr3Game g;
 	g.Start();
 	Inside::HelperMotionLines(1080);
 	g.Play(61, "the motion does not fit: guides only");
+}
+void Fsr3MisfitStandIn() {
+	Fsr3Game g;
+	g.Start(508);
+	g.images[1] = Tex(3840, 2160, kR16f, kDepthVa);
+	g.Play(61, "the depth image has another format, and the game's FSR 3 has no memory: the scene is stretched");
+	for (uint64_t n = 62; n < 181; n++) {
+		NextFrame();
+		g.Record(n);
+		Unrecorded([&] { g.Translate(n); });
+	}
+	MenuLooks(); // it lasts: what runs is not the game's upscaler either
+	g.Inputs(3840, 2160);
+	g.Play(181, "one that fits");
+}
+void Fsr3MisfitLasts() {
+	Fsr3Game g;
+	g.Start();
+	g.images[1] = Tex(3840, 2160, kR16f, kDepthVa);
+	const auto misfits = [&](uint64_t from, uint64_t to) {
+		for (uint64_t n = from; n < to; n++) {
+			NextFrame();
+			g.Record(n);
+			Unrecorded([&] { g.Translate(n); });
+		}
+	};
+	misfits(61, 180);
+	MenuLooks(); // 119 frames: not yet
+	misfits(180, 181);
+	MenuLooks();
+	g.Inputs(3840, 2160);
+	g.Play(181, "one that fits");
+	MenuLooks();
+	g.render_w = 3840;
+	g.render_h = 2160;
+	misfits(182, 302);
+	MenuLooks(); // the same for frames larger than the upscaler's images
 }
 void Fsr3Scaled() {
 	Fsr3Game g;
@@ -367,16 +424,6 @@ void TestMode() {
 	g.Play(4, "without a depth it can copy");
 }
 
-void MenuLooks() { // what the player is told, on the menu's page and as notices
-	Step("the menu looks", [] {
-		NU::FallbackTick();
-		Line("  the menu's line: %s", NU::Status().c_str());
-		for (const auto& f: Picture::Control::RunningFallbacks().All()) {
-			Line("  %s: %s, runs %s: %s", f.row.c_str(), f.asked.c_str(), f.running.c_str(), f.why.c_str());
-		}
-	});
-	Advance(1000);
-}
 void NoProfile() {
 	for (int i = 0; i < 2; i++) MenuLooks();
 	Line("  the profile: usable %s, \"%s\"", YesNo(Inside::Profile().usable), Inside::Profile().why.c_str());
@@ -512,7 +559,7 @@ void TaaExposureScaledOutput() {
 	t.exposure = 2.5f;
 	t.Start();
 	SmallerHelperOutput();
-	t.Play(61, "stretched: the exposure is not applied");
+	t.Play(61, "stretched, times the exposure");
 }
 void TaaGuides() {
 	TaaPass t(2560, 1440, 3840, 2160);
@@ -746,7 +793,7 @@ void CompositeGuidesBetween() {
 	g.Play(64, "upscaled again");
 	g.Play(65, "the next one");
 }
-// The comparison that takes turns with the game's own upscaler: its turn comes between the TAA and the last pass.
+// The comparison that takes turns with the game's own upscaler: a frame is of the turn that its TAA runs in.
 void CompositeTurns() {
 	CompositeGame g;
 	g.Start();
@@ -755,7 +802,10 @@ void CompositeTurns() {
 	NextFrame();
 	Step(FrameName(62, "TAA"), [&] { g.taa.Dispatch(62); });
 	Advance(5);
-	Step(FrameName(62, "composite, the game's turn: guides only, from the helper's images"), [&] { g.draw.Draw(62); });
+	Step(FrameName(62, "composite, the game's turn has begun: the frame is still the upscaler's"), [&] { g.draw.Draw(62); });
+	Advance(5);
+	Step(FrameName(63, "TAA, the game's turn: it runs as always"), [&] { g.taa.Dispatch(63); });
+	Step(FrameName(63, "composite, the game's scene"), [&] { g.draw.Draw(63); });
 }
 void CompositeHdrGuides() {
 	CompositeGame g(2560, 1440, true);
@@ -763,6 +813,15 @@ void CompositeHdrGuides() {
 	g.Play(61, "the guide buffer is asked for");
 	Starts();
 	g.Play(62, "guides, no picture without UI");
+}
+void CompositeCalibrating() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "the game's TAA is still being measured");
+	Step("what it is has been found", [] { Inside::CalibrationIsRead(); });
+	g.Play(62, "the first frame after that asks for the upscaler");
+	HelperStarts();
+	g.Play(63, "upscaled: its number follows those of the measured frames");
 }
 void CompositeOneFrame() {
 	CompositeGame g;
@@ -814,10 +873,59 @@ void CompositeRefused() {
 	g.Play(63, "the constants say another size");
 	g.draw.source_w = 2560;
 	NextFrame();
-	Step(FrameName(64, "a composite with no TAA since: it takes the depth and motion of frame 63"), [&] { g.draw.Draw(64); });
+	Step(FrameName(64, "a composite with no TAA since: nothing of frame 63 is left for it"), [&] { g.draw.Draw(64); });
+	g.Play(65, "itself again");
 	NextFrame();
-	Step(FrameName(65, "another one: those are used up"), [&] { g.draw.Draw(65); });
-	g.Play(66, "itself again");
+	Step(FrameName(66, "TAA, its last pass does not come"), [&] { g.taa.Dispatch(66); });
+	NextFrame();
+	Inside::HelperMotionLines(1080);
+	Step(FrameName(67, "TAA, no exact copies can be made of its images: it runs as always"), [&] { g.taa.Dispatch(67); });
+	Inside::HelperMotionLines(1440);
+	Step(FrameName(67, "composite: it does not take frame 66's"), [&] { g.draw.Draw(67); });
+}
+// A frame whose last pass does not come, and the next one's TAA is not read, or is not what the profile says: it runs as always.
+void CompositeTaaRefused() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "upscaled");
+	const auto alone = [&](uint64_t n) {
+		NextFrame();
+		Step(FrameName(n, "TAA, its last pass does not come"), [&] { g.taa.Dispatch(n); });
+	};
+	const auto depth = g.taa.depth, output = g.taa.output;
+	alone(62);
+	g.taa.depth = Tex(2560, 1440, kR16f, kDepthVa, kDepthTile);
+	g.Play(63, "a depth image the profile does not know: nothing of frame 62 is left");
+	g.taa.depth = depth;
+	alone(64);
+	g.taa.output = Tex(3840, 2160, static_cast<uint32_t>(output.Format()), kOutputVa);
+	g.Play(65, "an output the exact inputs do not allow: nothing of frame 64 is left");
+	g.taa.output = output;
+	alone(66);
+	Advance(600);
+	g.taa.readable = false;
+	g.Play(67, "tables that cannot be read, and no recent ones: nothing of frame 66 is left");
+	g.taa.readable = true;
+	g.Play(68, "itself again");
+}
+// The TAA's shader runs a second time in a frame, for another image: the last pass still gets the scene's depth and motion.
+void CompositeTaaTwice() {
+	CompositeGame g;
+	TaaPass       other(1280, 720, 1280, 720);
+	g.Start();
+	g.Play(61, "one run");
+	const auto twice = [&](uint64_t n, const char* what) {
+		NextFrame();
+		Step(FrameName(n, "TAA"), [&] { g.taa.Dispatch(n); });
+		Step(FrameName(n, "the same shader for a smaller image") + what, [&] { other.Dispatch(n); });
+		Step(FrameName(n, "composite"), [&] { g.draw.Draw(n); });
+	};
+	twice(62, "");
+	other.depth = Tex(1280, 720, kR16f, kDepthVa, kDepthTile);
+	twice(63, ", refused");
+	CompositeGame small(1280, 720);
+	small.Play(64, "the scene itself has another size for one frame");
+	g.Play(65, "as large as before: the upscaler has missed a frame");
 }
 // A title with two last passes: the start waits until one of them was drawn, since the helper is told of its colours.
 void CompositeNotDrawnYet() {
@@ -1388,7 +1496,7 @@ struct Case {
 	Title       title;
 	Env         env;
 	void (*run)();
-	bool pro_mode = false;
+	bool pro_mode = false, calibration_later = false;
 };
 Env With(Env a, const Env& b) {
 	a.insert(a.end(), b.begin(), b.end());
@@ -1445,8 +1553,10 @@ const std::vector<Case>& Cases() {
 		    {"fsr3_guides_recycled", "more frames than guide sets", own_fsr3, With(o, guides), Fsr3GuidesRecycled},
 		    {"fsr3_stand_in", "the game's FSR 3 has no memory", own_fsr3, With(o, chosen), Fsr3StandIn},
 		    {"fsr3_stand_in_guides", "the same with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3StandIn},
-		    {"fsr3_misfit", "decided at the first job, refused at the last", own_fsr3, With(o, chosen), Fsr3Misfit},
-		    {"fsr3_misfit_guides", "refused at the last job, with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3MisfitGuides},
+		    {"fsr3_misfit", "an image that does not fit is seen at the first job", own_fsr3, With(o, chosen), Fsr3Misfit},
+		    {"fsr3_misfit_guides", "the same with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3MisfitGuides},
+		    {"fsr3_misfit_stand_in", "an image does not fit, and the game's FSR 3 has no memory", own_fsr3, With(o, chosen), Fsr3MisfitStandIn},
+		    {"fsr3_misfit_lasts", "no frame fits: the player is told", own_fsr3, With(o, chosen), Fsr3MisfitLasts},
 		    {"fsr3_output_1440", "an output of 1440 lines, stretched", own_fsr3, With(o, With(chosen, at_1440)), Fsr3Scaled},
 		    {"fsr3_fitted", "images that fit, and grow", own_fsr3, With(o, With(fsr3, {"KYTY_UPSCALER_FIT=1"})), Fsr3Fitted},
 		    {"fsr3_fit_between", "a frame that fits among those that do not", own_fsr3, With(o, With(fsr3, {"KYTY_UPSCALER_FIT=1"})), Fsr3FitBetween},
@@ -1471,6 +1581,7 @@ const std::vector<Case>& Cases() {
 		    {"composite_turns", "turns with the game's own upscaler", table, With(planned, With(fsr3, With(guides, {"KYTY_NATIVE_UPSCALER_AB=0.02"}))),
 		     CompositeTurns},
 		    {"composite_not_drawn_yet", "the start waits for the first last pass", table, With(planned, fsr3), CompositeNotDrawnYet},
+		    {"composite_calibrating", "a TAA whose measurement ends while the game runs", table, With(planned, With(fsr3, guides)), CompositeCalibrating, false, true},
 		    {"composite_compute_ring", "a TAA on a compute ring", table, With(planned, fsr3), CompositeComputeRing},
 		    {"composite_hdr_guides", "HDR with frame generation", table, With(planned, With(fsr3, guides)), CompositeHdrGuides},
 		    {"composite_output_1440", "the helper's picture at 1440 lines", table, With(planned, With(fsr3, at_1440)), CompositeOneFrame},
@@ -1489,6 +1600,8 @@ const std::vector<Case>& Cases() {
 		     CompositeOneFrame},
 		    {"composite_raw_scene", "no filter", table, With(planned, With(fsr3, {"KYTY_HLX_DESPECKLE=0"})), CompositeOneFrame},
 		    {"composite_refused", "scenes that are not what the profile says", table, With(planned, fsr3), CompositeRefused},
+		    {"composite_taa_refused", "a last pass that does not come, then a TAA that is not taken", table, With(planned, fsr3), CompositeTaaRefused},
+		    {"composite_taa_twice", "the TAA runs for another image as well", table, With(planned, fsr3), CompositeTaaTwice},
 		    {"composite_follows", "another render size while the game runs", table, With(planned, fsr3), CompositeFollows},
 		    {"composite_other_size", "a render size the route never takes", table, With(planned, fsr3), CompositeOtherSize},
 		    {"composite_old_profile", "a profile from an older Kyty: no mask, no camera, looser checks", table,
@@ -1534,6 +1647,7 @@ const std::vector<Case>& Cases() {
 	g_title_id = c.title.id;
 	g_app_ver  = c.title.version;
 	g_pro_mode = c.pro_mode;
+	g_calibration_later = c.calibration_later;
 	Line("%s: %s", c.name, c.what);
 	Line("title %s %s%s", c.title.id, c.title.version, g_pro_mode ? ", Pro mode" : "");
 	for (const auto& e: c.env) Line("  %s", e.c_str());

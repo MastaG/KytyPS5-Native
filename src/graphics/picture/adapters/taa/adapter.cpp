@@ -145,13 +145,16 @@ bool Adapter::ReadImage(const Run& run, unsigned which, CapturedFrame* s) {
 	return true;
 }
 
-bool Adapter::ReadImages(const Run& run, const Route& route, CapturedFrame* s, std::string* refused) {
+bool Adapter::ReadImages(const Run& run, CapturedFrame* s, std::string* refused) {
 	bool reused = false;
 	for (unsigned i = 0; i < 4 && !reused; i++) {
 		if (!ReadImage(run, kImages[i], s)) {
 			reused = title_.LastPassHasTable() && TakeLastImages(s);
 			Count(reused ? Counter::InputsReused : Counter::Unread);
-			if (!reused) return false;
+			if (!reused) {
+				*refused = std::string("TAA ") + kNames[kImages[i]] + " could not be read";
+				return false;
+			}
 			continue;
 		}
 		const auto     format = static_cast<uint32_t>(s->res[kImages[i]].t.Format());
@@ -163,8 +166,7 @@ bool Adapter::ReadImages(const Run& run, const Route& route, CapturedFrame* s, s
 			return false;
 		}
 	}
-	// (an exact route renews the time only by a real read, so that a row of failed ones ends)
-	if (title_.LastPassHasTable() && (route.exact == nullptr || !reused)) KeepImages(*s);
+	if (title_.LastPassHasTable() && !reused) KeepImages(*s); // (only a real read renews their time, so that a row of failed ones ends)
 	return true;
 }
 
@@ -199,9 +201,8 @@ void Adapter::ReadMask(const Run& run, const ExactInputs& exact, CapturedFrame* 
 }
 
 // ---- Its numbers ----
-std::optional<Jitter> Adapter::CalibratedJitter(const Run& run, const Calibration::Findings& found) {
-	const auto read = ReadJitter(found, run.ud);
-	if (!title_.LastPassHasTable()) return read;
+// `read`: as the constants hold it. When it could not be read, the game's sequence may tell.
+std::optional<Jitter> Adapter::KnownJitter(const Run& run, std::optional<Jitter> read) {
 	if (read) {
 		jitter_.Add(run.number, *read);
 		return read;
@@ -211,26 +212,27 @@ std::optional<Jitter> Adapter::CalibratedJitter(const Run& run, const Calibratio
 	return predicted;
 }
 
-// False: a jitter is needed and there is none.
-bool Adapter::ReadNumbers(const Run& run, const Route& route, const Calibration::Findings* found, CapturedFrame* s) {
+// False: the jitter is not known. The upscaler would put this frame's samples in the wrong places.
+bool Adapter::ReadNumbers(const Run& run, const Calibration::Findings* found, CapturedFrame* s) {
 	const Size color = SizeOf(s->res[kColor].t);
 	diagnostics_.Sizes(run, color);
 	auto& n  = s->n;
-	n.render = ReadSize(taa_.numbers, run.ud, taa_.numbers.render_size, color);
 	n.output = ReadSize(taa_.numbers, run.ud, taa_.numbers.output_size, SizeOf(s->res[kOutput].t));
 	FillTiming(s);
 	n.motion_scale[0] = taa_.numbers.motion_sign * static_cast<float>(n.render.w);
 	n.motion_scale[1] = taa_.numbers.motion_sign * static_cast<float>(n.render.h);
 	Jitter jitter;
 	if (found != nullptr) {
-		const auto read = CalibratedJitter(run, *found);
-		if (!read && route.exact != nullptr) return false;
-		if (read) jitter = InPixels(*found, *read, n.render, options_.jitter_measured_at);
+		const auto known = KnownJitter(run, ReadJitter(*found, run.ud));
+		if (!known) return false;
+		jitter            = InPixels(*found, *known, n.render, options_.jitter_measured_at);
 		n.motion_scale[0] = static_cast<float>(found->motion.ScaleX(n.render.w));
 		n.motion_scale[1] = static_cast<float>(found->motion.ScaleY(n.render.h));
 		n.output_scale    = ReadOutputScale(*found, run.ud);
 	} else if (!title_.calibration) {
-		jitter         = InPixels(taa_.numbers, ReadJitter(taa_.numbers, run.ud), n.render);
+		const auto known = KnownJitter(run, ReadJitter(taa_.numbers, run.ud));
+		if (!known) return false;
+		jitter         = InPixels(taa_.numbers, *known, n.render);
 		n.output_scale = ReadOutputScale(taa_.numbers, run.ud);
 	} // (else it is still being measured: neither is known, and nothing is replaced)
 	n.jitter[0] = jitter.x;
@@ -292,20 +294,31 @@ Adapter::Captured Adapter::Capture(const Run& run, const Route& route) {
 	s.keep_taa    = run.ud.Read(taa_.keep_flag, &keep, sizeof(keep)) && keep != 0;
 	if (!run.history.IsNull()) s.raster_history = {.t = run.history, .present = true};
 
-	if (!ReadImages(run, route, &s, &out.refused)) return out;
-	if (taa_.converter && !TakeConverted(&s)) return out;
+	const bool  read  = ReadImages(run, &s, &out.refused);
+	const auto& color = s.res[kColor];
+	if (color.present) out.render = s.n.render = ReadSize(taa_.numbers, run.ud, taa_.numbers.render_size, SizeOf(color.t));
+	if (!read) return out;
+	if (taa_.converter && !TakeConverted(&s)) {
+		out.refused = "the pass that converts the TAA's result has not run yet";
+		return out;
+	}
 	if (route.exact != nullptr) ReadMask(run, *route.exact, &s);
 	if (taa_.rebuilt_motion && !run.ud.Read(taa_.rebuilt_motion->view, s.mv_view.data(), sizeof(s.mv_view))) {
 		out.refused = "TAA motion reconstruction: the view constant buffer could not be read";
 		return out;
 	}
-	if (!ReadNumbers(run, route, found, &s)) return out;
-	if (auto why = jitter_guard_.Refuses({s.n.jitter[0], s.n.jitter[1]})) {
-		out.refused    = std::move(*why);
-		out.bad_jitter = true;
+	if (!ReadNumbers(run, found, &s)) {
+		out.refused = "the TAA's jitter could not be read";
 		return out;
 	}
-	if (route.exact != nullptr && !IsExact(run, *route.exact, found, s)) return out;
+	if (auto why = jitter_guard_.Refuses({s.n.jitter[0], s.n.jitter[1]})) {
+		out.refused = std::move(*why);
+		return out;
+	}
+	if (route.exact != nullptr && !IsExact(run, *route.exact, found, s)) {
+		out.refused = "the TAA's images or its jitter are not what the profile's exact inputs say";
+		return out;
+	}
 	FillCamera(run, route, found, &s);
 	s.n.pre_exposure = 1.0f;
 	out.frame        = std::move(s);

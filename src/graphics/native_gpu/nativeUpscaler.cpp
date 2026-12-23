@@ -35,6 +35,7 @@
 #include "graphics/picture/adapters/motionInput.h"
 #include "graphics/picture/adapters/taa/adapter.h"
 #include "graphics/picture/adapters/fsr3Description.h"
+#include "graphics/picture/adapters/fsr3Memory.h"
 #include "graphics/picture/adapters/liveCheck.h"
 #include "graphics/picture/control/automaticStart.h"
 #include "graphics/picture/control/settings.h"
@@ -50,6 +51,7 @@
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/imageLayout.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/gpu/codeCreated.h"
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/emit.h"
 #include "graphics/picture/gpu/image.h"
@@ -153,7 +155,10 @@ bool GuestCopy(uint64_t va, void* dst, size_t n) {
 Picture::Gpu::GuestBacking::Try GuestTryCopy(uint64_t va, void* dst, size_t n) {
 	using Try = Picture::Gpu::GuestBacking::Try;
 	auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	return gem == nullptr ? Try::NoBacking : gem->TryReadGuest(va, dst, n) == n ? Try::Copied : Try::NotNow;
+	if (gem == nullptr) return Try::NoBacking;
+	bool busy = false;
+	if (gem->TryReadGuest(va, dst, n, &busy) == n) return Try::Copied;
+	return busy ? Try::NotNow : Try::NoBacking;
 }
 bool                        GuestProcMemWhenBusy(); // (KYTY_UPSCALER_PROCMEM; defined with the title profile)
 [[maybe_unused]] const bool g_guest_backing_set =
@@ -258,6 +263,7 @@ Composite::RenderSizeFollower g_render_size;
 Composite::Handover           g_handover;
 Composite::LastPassShaders    g_last_pass_shaders;
 Composite::LastPassReader     g_last_pass_reader;
+Misfits               g_misfits; // under g_mutex: the frames the running upscaler could not take
 std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (KYTY_PPSA38500_TEMPORAL's camera convention)
 bool CompositeHdr() {
 	if (!Prof().LastPassHasHdr()) return false;
@@ -665,81 +671,13 @@ Memory::LentMemory g_pool {{[](uint64_t va, uint64_t bytes) {
 	                            auto* gem = Libs::LibKernel::Memory::GetGemBacking();
 	                            return gem != nullptr ? gem->DemoteGuestRange(va, bytes, true) : 0;
                             },
-                            [](uint64_t va, uint64_t bytes) {
+                            [](uint64_t va, uint64_t bytes) -> Memory::LentMemory::Ops::Taken {
 	                            auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	                            return gem != nullptr ? gem->PromoteGuestRange(va, bytes) : 0;
+	                            if (gem == nullptr) return {};
+	                            const uint32_t blocks = gem->PromoteGuestRange(va, bytes);
+	                            return {blocks, gem->GuestRangeResident(va, bytes)};
                             }}};
-std::map<std::string, std::pair<uint64_t, uint64_t>>         g_pool_res; // name -> (base, bytes), from the jobs' bindings
-
-uint32_t FormatBytes(uint32_t f) {
-	switch (f) {
-		case 1: return 1;                  // 8_UNORM
-		case 13: return 2;                 // 16_FLOAT
-		case 20: case 22: case 29: case 56: return 4; // 32_UINT, 32_FLOAT, 16_16_FLOAT, 8_8_8_8_UNORM
-		case 64: case 71: return 8;        // 32_32_FLOAT, 16_16_16_16_FLOAT
-		default: return 0;                 // unknown: not counted (the plan stays inside known extents)
-	}
-}
-// Only FSR3's persistent images may go: its history (internal upscaled colour, two) and luma history (two), which
-// FidelityFX never declares aliasable. Its aliasable ones (dilated, reactive, luma instability, locks...) are scratch
-// the title can share with its own transient render targets: PPSA26344 does (releasing them corrupted its particles).
-bool PoolPersistent(const std::string& name) {
-	return name.find("internal_upscaled_color") != std::string::npos || name.find("luma_history") != std::string::npos;
-}
-// From CaptureHost (game thread, g_mutex held): one binding of a verified FSR3 job.
-void PoolNote(const char* name, const ShaderTextureResource& t) {
-	if (g_pool.Located() || !g_switches.game_fsr3.lend_memory) return;
-	const uint64_t base  = t.Base40();
-	const uint64_t bytes = static_cast<uint64_t>(t.Width5() + 1u) * (t.Height5() + 1u) * FormatBytes(static_cast<uint32_t>(t.Format()));
-	if (base != 0) g_pool_res[name] = {base, bytes};
-}
-// After a few dozen invocations: the pool's extent from the internal resources, minus every protected one.
-void PoolPlanNow() {
-	if (g_pool.Located() || !g_switches.game_fsr3.lend_memory || g_pool_res.empty()) return;
-	uint64_t lo = ~0ull, hi = 0, covered = 0;
-	std::vector<std::pair<uint64_t, uint64_t>> prot;
-	for (const auto& [name, r]: g_pool_res) {
-		if (!PoolPersistent(name)) {
-			// Everything else the jobs bind, FSR3's scratch included, is protected: its blocks stay.
-			prot.emplace_back(r.first, r.first + std::max<uint64_t>(r.second, 1));
-		} else if (r.second != 0) {
-			lo = std::min(lo, r.first);
-			hi = std::max(hi, r.first + r.second);
-		}
-	}
-	// Coverage of the span by distinct internal images (aliases share an address: counted once).
-	std::map<uint64_t, uint64_t> extent;
-	for (const auto& [name, r]: g_pool_res) {
-		if (PoolPersistent(name) && r.second != 0) extent[r.first] = std::max(extent[r.first], r.second);
-	}
-	for (const auto& [b, n]: extent) covered += n;
-	std::vector<Memory::LentMemory::Range> ranges;
-	if (hi > lo && covered * 100 >= (hi - lo) * 98) { // the persistent images are one contiguous run (nothing else between)
-		ranges = {{lo, hi}};
-		for (const auto& p: prot) {
-			std::vector<std::pair<uint64_t, uint64_t>> next;
-			for (const auto& r: ranges) {
-				if (p.second <= r.first || p.first >= r.second) {
-					next.push_back(r);
-					continue;
-				}
-				if (p.first > r.first) next.emplace_back(r.first, p.first);
-				if (p.second < r.second) next.emplace_back(p.second, r.second);
-			}
-			ranges = std::move(next);
-		}
-	}
-	std::string list;
-	for (const auto& r: ranges) {
-		char b[64];
-		std::snprintf(b, sizeof(b), "%s[\"0x%llx\",\"0x%llx\"]", list.empty() ? "" : ",", static_cast<unsigned long long>(r.first),
-		              static_cast<unsigned long long>(r.second));
-		list += b;
-	}
-	LogJson("{\"event\":\"fsr3_pool\",\"span\":[\"0x%llx\",\"0x%llx\"],\"span_mib\":%.1f,\"covered_mib\":%.1f,\"ranges\":[%s]}",
-	        static_cast<unsigned long long>(lo), static_cast<unsigned long long>(hi), (hi - lo) / 1048576.0, covered / 1048576.0, list.c_str());
-	g_pool.SetRanges(std::move(ranges));
-}
+Fsr3Images g_fsr3_images; // under g_mutex: what is known of its memory, until g_pool is located
 // FSR3's memory comes back, unless a Kyty upscaler was chosen again meanwhile: it would come back beside the helper that starts now. (Decide
 // asks again should that start fail.)
 void PoolTakeSoon() {
@@ -868,6 +806,9 @@ Calibration::Calibrator& TheCalibration() {
 		return new Calibration::Calibrator(std::move(o));
 	}();
 	return calibration;
+}
+void ReadCalibration() {
+	if (Prof().calibration) TheCalibration().ReadFile();
 }
 bool Calibrating() { return Prof().calibration && TheCalibration().Measuring(); }
 bool CalibratedExposure() { // the TAA writes colour x exposure, so the upscaler's output is scaled likewise
@@ -1439,6 +1380,8 @@ Control::UpscalerFacts UpscalerFactsNow() {
 		return f;
 	}
 	f.title_supported  = TitleSupported();
+	f.own_lent         = g_pool.Away();
+	f.own_waits        = g_pool.Short() && Upscale::GameUpscales(run, GetMode() == Mode::Hlx);
 	f.packets_refused  = g_switches.pssr.mode == Pssr::Mode::HlxHdr && !PssrSession() && g_pssr.Now().unwritten_ms >= 0;
 	f.old_profile      = Prof().outdated;
 	f.input_proven     = g_check.Passed();
@@ -1447,6 +1390,7 @@ Control::UpscalerFacts UpscalerFactsNow() {
 	if (CompositeRouteWanted()) f.refused_size = g_render_size.RefusedSize();
 	f.jitter_refused = JitterRefused();
 	f.calibration_waits = g_fg_stage.MeasureWaits();
+	f.images_refused = g_misfits.Lasting();
 	f.calibrating    = Calibrating;
 	return f;
 }
@@ -1625,14 +1569,14 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 			const auto record = job + (kind ? 0xcc : 0x23cc) + b * 0x8c;
 			char       name[65] {};
 			Name(record + 12, name);
-			if (!g_pool.Located() && g_sequence >= 60 && g_sequence < 120) {
+			if (!g_pool.Located() && g_switches.game_fsr3.lend_memory && g_sequence >= 60 && g_sequence < 120) {
 				const int ph = At<int32_t>(job + (kind ? 0x9408 + b * 8 : 0x8f04 + b * 4));
 				ShaderTextureResource pt {};
 				if (ph >= 0 && ph < 65536 && Read(table + static_cast<uint64_t>(ph) * 0x54, pt.fields, 32)) {
-					PoolNote(name, pt);
+					g_fsr3_images.Bound(name, pt);
 				}
-			} else if (!g_pool.Located() && g_sequence >= 120) {
-				PoolPlanNow();
+			} else if (!g_pool.Located() && g_sequence >= 120 && !g_fsr3_images.Empty()) {
+				g_pool.SetRanges(g_fsr3_images.Lendable());
 			}
 			// KYTY_NATIVE_UPSCALER_FSR3_RESOURCES=1: every resource the title's FSR3 jobs bind, once per job (where FSR3's
 			// working memory lives in guest memory, and how large it is).
@@ -1743,6 +1687,7 @@ const Picture::Facts::ExactInputs* ExactInputsHere() {
 bool TaaWanted() {
 	return Prof().taa && !PssrSession(); // (KYTY_NATIVE_PSSR=hlx-hdr: the PSSR packets are the route; no TAA work is armed)
 }
+void ShaderCreated(uint64_t code) { Gpu::CodeCreated(code); }
 void TaaNoteIndirect(uint64_t shader, bool compute_ring) {
 	if (Prof().taa) TheTaa().Indirect(shader, compute_ring);
 }
@@ -1867,18 +1812,17 @@ Taa::Adapter::Route TaaRoute() {
 	        .creation_flags = g_layout_flags.load(std::memory_order_acquire)};
 }
 void HandOverTaa(const Taa::Run& run, Snapshot s) {
-	const bool      composite = CompositeRouteWanted();
 	std::lock_guard guard(g_mutex);
 	// (with the upscaler only the frames it takes count: the shader can also run for another image)
 	if (GetMode() != Mode::Hlx) g_last_output = (s.n.output.w << 16u) | (s.n.output.h & 0xffffu);
-	// For the last pass a frame is counted there; its TAA run is no frame of its own to frame generation.
-	s.id = composite ? ++g_deferred_taa_sequence : ++g_sequence;
+	// For the last pass a frame is counted there; its TAA run is no frame of its own to frame generation. While the TAA is measured it is one:
+	// frame generation's guides and every gate go by the ids of one count, which must never fall back.
+	s.for_last_pass = CompositeRouteWanted() && !Calibrating();
+	s.id            = s.for_last_pass ? ++g_deferred_taa_sequence : ++g_sequence;
 	if (Calibrating()) TheCalibration().AtDispatch(s.id, run.ud.registers.data(), run.ud.have, s.n.render); // (the id its guide set gets)
 	NoteInvocation(s);
 	TheTaa().Taken(run, s);
-	auto        frame  = std::make_shared<Snapshot>(std::move(s));
-	const auto& output = frame->res[kOutput].t;
-	if (composite && frame->n.render == Gpu::SizeOf(output)) g_handover.Captured(std::make_shared<Snapshot>(*frame));
+	auto frame = std::make_shared<Snapshot>(std::move(s));
 	if (Prof().taa && Prof().taa->converter) {
 		g_consumer_taa = std::move(frame);
 		return;
@@ -1893,6 +1837,12 @@ void HandOverConverted(const Taa::Pass& pass, const Resource& image) {
 	s->packet = pass.packet;
 	s->shader = pass.shader;
 	QueueForBoundary(std::move(s));
+}
+// A run of the TAA, whatever becomes of it: only HandOver gives the last pass something new. A run whose size cannot be read counts as the
+// scene's: at worst one frame shows the scene as the game has it, where another frame's motion would smear it.
+void NoteTaaRun(Picture::Size render) {
+	std::lock_guard lock(g_mutex);
+	g_handover.NextRun(render == Picture::Size {} || render == Titles::LevelSize(g_choices.Now().level));
 }
 bool JitterRefused() { return TheTaa().JitterRefused(); }
 } // namespace
@@ -1918,10 +1868,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 	if (!run) return;
 	FirstTaaRun();
 	auto captured = TheTaa().Capture(*run, TaaRoute());
-	if (captured.bad_jitter) {
-		std::lock_guard lock(g_mutex);
-		g_handover.Disarm(); // (every pass of this frame reads this jitter: an earlier frame must not lend it its inputs)
-	}
+	NoteTaaRun(captured.render);
 	if (!captured.refused.empty()) NoteFailure(false, std::move(captured.refused));
 	if (captured.frame) HandOverTaa(*run, std::move(*captured.frame));
 }
@@ -1958,22 +1905,35 @@ FitRules RulesNow(const Snapshot& s) {
 void NoteMisfit(const FrameFit::TooSmall& t) {
 	FitMisfit(t.output, t.need.w, t.need.h, t.have.w, t.have.h);
 }
+FrameFit FitNow(Snapshot& s) {
+	SetExtents(s);
+	return CheckFit(s, g_layout.region, RulesNow(s));
+}
+// Asked once a frame, of a running upscaler. What does not fit is noted: the images may have to grow, or the player to be told.
+bool FitsRunning(Snapshot& s) {
+	const FrameFit fit = FitNow(s);
+	if (fit.too_small && g_fit.On()) NoteMisfit(*fit.too_small);
+	if (fit.inputs_ok) g_fit.Fitted();
+	return fit.ok;
+}
 
 // (without the switch the game's upscaler runs although its picture is replaced, to compare the two)
 bool SkipWanted() {
 	return g_switches.game_fsr3.skip && GetMode() == Mode::Hlx;
 }
-// Whether the upscaler takes this frame: answered at the first of its passes, and kept so that the others agree. g_mutex is held.
+// Whether the upscaler takes this frame: answered at the first of its passes, and kept so that the others agree. Its images are known by then,
+// and are looked at here: a pass that was left out does not come back when the last one finds that they do not fit. g_mutex is held.
 bool Decide(Snapshot& s) {
 	if (s.use_hlx < 0) {
 		AdmissionFacts f = AdmissionNow();
 		if (Admit(f) == Admission::Takes) {
-			f.in_window = ActiveWindow();
+			f.in_window = s.stage == kLastPassStage || ActiveWindow(); // (asked at its TAA: LastPassCanTake)
 			f.size_fits = s.n.render.w <= g_layout.region[kColor].w && s.n.render.h <= g_layout.region[kColor].h;
 		}
 		const Admission answer = AskRun(s, f);
 		if (answer == Admission::TooLarge) NoteMisfit(WholeColour(s, g_layout.region));
-		s.use_hlx = answer == Admission::Takes ? 1 : 0;
+		s.use_hlx = answer == Admission::Takes && FitsRunning(s) ? 1 : 0;
+		g_misfits.Note(s.use_hlx == 1 || (answer != Admission::Takes && answer != Admission::TooLarge));
 		// The game's upscaler gets its memory back when it is really wanted, not while a helper restarts for another network.
 		if (s.use_hlx == 0 && g_pool.Away() && Upscale::GameUpscales(g_session.Now(), f.chosen)) PoolTakeSoon();
 	}
@@ -2036,11 +1996,10 @@ InputPlan InputsOf(const Snapshot& s) {
 	return {.view_depth = P.ViewDepth(), .rebuilt = P.RebuildsMotion() ? &P.taa->rebuilt_motion->encoding : nullptr, .filter = FilterOf(s)};
 }
 OutputWay OutputOf(const Snapshot& s, const FrameFit& fit) {
-	if (fit.stretched) return OutputWay::Stretch;
-	if (s.stage == kPssrStage) return (s.pssr_pack & Pssr::kPackTonemap) != 0 ? OutputWay::Expand : OutputWay::Copy;
+	if (s.stage == kPssrStage) return fit.stretched ? OutputWay::Stretch : (s.pssr_pack & Pssr::kPackTonemap) != 0 ? OutputWay::Expand : OutputWay::Copy;
 	const TitleProfile& P       = Prof();
 	const bool          exposed = P.taa && (P.taa->IsDraw() || P.taa->numbers.output_scale.Valid() || CalibratedExposure()); // (its TAA applies the exposure)
-	return exposed ? OutputWay::TimesExposure : OutputWay::Copy;
+	return fit.stretched ? (exposed ? OutputWay::StretchTimesExposure : OutputWay::Stretch) : exposed ? OutputWay::TimesExposure : OutputWay::Copy;
 }
 // The images to the upscaler, and its picture to the game.
 void InsertUpscaling(const std::shared_ptr<Snapshot>& s, const WriterChoice& choice, const FrameFit& fit, FrameTables& at, Boundary* out) {
@@ -2087,6 +2046,7 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 	f.takes              = Takes(*s, mode);
 	f.fits               = f.takes; // (looked at below: there are images to compare with only then)
 	f.pass_has_no_memory = g_pool.Away();
+	f.passes_dropped     = s->passes_dropped;
 	f.pass_must_run      = reader || !(Prof().TaaIsDraw() || SkipWanted()); // (the comparison is not offered for a TAA that is a draw)
 	WriterChoice choice  = ChooseWriter(f);
 	FrameTables  at {g_control, static_cast<uint32_t>(s->id % kSlots), compute_ring};
@@ -2096,16 +2056,14 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 
 	FrameFit fit;
 	if (f.takes && mode == Mode::Hlx) {
-		fit    = CheckFit(*s, g_layout.region, RulesNow(*s));
-		f.fits = fit.ok;
+		fit    = FitNow(*s);
+		f.fits = fit.ok; // (Decide has asked the same for a frame of passes; for a packet nobody has)
 		choice = ChooseWriter(f);
 	}
 	out->id       = s->id;
 	out->gate     = reinterpret_cast<uint64_t>(&g_gates[at.slot]);
 	out->gate_ref = static_cast<uint32_t>(s->id);
 	if (choice.guides) FgEmit(*s, at.slot, at.used, compute_ring, out->before);
-	if (fit.too_small && g_fit.On()) NoteMisfit(*fit.too_small);
-	if (fit.inputs_ok) g_fit.Fitted();
 	if (choice.writer != Writer::Upscaler) return InsertGuidesOnly(s, out);
 	if (mode == Mode::Hlx) {
 		InsertUpscaling(s, choice, fit, at, out);
@@ -2145,7 +2103,9 @@ bool LastPassCanTake(const Snapshot& s) {
 	FollowRenderSize(render, whole);
 	const auto level = Titles::LevelSize(g_choices.Now().level);
 	const bool ours  = render == level;
-	if (ours && whole && AskRun(s, AdmissionNow()) == Admission::Takes) {
+	auto       run   = AdmissionNow();
+	if (ours && whole && Admit(run) == Admission::Takes) run.in_window = ActiveWindow(); // (the frame keeps the answer: Decide)
+	if (ours && whole && AskRun(s, run) == Admission::Takes) {
 		g_render_size.EndRefusals();
 		return true;
 	}
@@ -2176,7 +2136,8 @@ Composite::Copies EarlyCopies(const Snapshot& s, const FrameTables& at, Boundary
 }
 // At the TAA. The game's later passes work at the render size, so nothing is upscaled here: the TAA's place is taken by a copy of the scene
 // with its exposure, or the TAA stays when a later pass needs what it writes. g_mutex is held.
-bool HandOver(const Snapshot& s, bool compute_ring, Boundary* out) {
+bool HandOver(const std::shared_ptr<const Snapshot>& taa, bool compute_ring, Boundary* out) {
+	const Snapshot& s = *taa;
 	// (the strict rules want exact copies, made in the order of the graphics ring, where the last pass is)
 	const bool  strict = ExactInputsHere() != nullptr;
 	WriterFacts f;
@@ -2187,7 +2148,7 @@ bool HandOver(const Snapshot& s, bool compute_ring, Boundary* out) {
 	const WriterChoice choice = ChooseWriter(f);
 	if (choice.writer != Writer::LaterPass) return false;
 	const FrameTables at {g_control, static_cast<uint32_t>(s.id % kSlots), compute_ring};
-	g_handover.Arm(s.id, EarlyCopies(s, at, out), !choice.drop_pass);
+	g_handover.Arm(taa, EarlyCopies(s, at, out), !choice.drop_pass);
 	const uint32_t rank = g_switches.taa.glint_rank; // (before the game's bloom spreads single bright pixels)
 	Gpu::Words     copy;
 	EmitSceneCopy(copy, at, s, rank); // (its table is written in any case: without the dispatch nothing reads it)
@@ -2215,7 +2176,7 @@ bool TakeFrame(uint64_t packet, uint64_t shader, bool compute_ring, bool reader,
 	const auto      s = Claim(packet, shader);
 	if (s == nullptr) return false;
 	Picture::StampMade(*s);
-	if (CompositeRouteWanted() && !Calibrating()) return HandOver(*s, compute_ring, out);
+	if (s->for_last_pass) return HandOver(s, compute_ring, out);
 	return InsertFrame(s, compute_ring, reader, out);
 }
 } // namespace
@@ -2234,16 +2195,17 @@ uint64_t StallStampAddr(uint64_t id, unsigned which) {
 bool SkipFsr3Dispatch(uint64_t packet) {
 	if (!SkipWanted() && !g_pool.Away()) return false;
 	std::lock_guard guard(g_mutex);
+	const auto drops = [](Snapshot& s) { return s.passes_dropped = true; };
 	// A TAA whose result a later pass converts: the upscaler takes that pass's place, and then nobody reads what the TAA itself writes.
 	if (Prof().taa && Prof().taa->converter && g_consumer_taa != nullptr && g_consumer_taa->packet == packet) {
-		return SkipWanted() && !Calibrating() && Decide(*g_consumer_taa);
+		return SkipWanted() && !Calibrating() && Decide(*g_consumer_taa) && drops(*g_consumer_taa);
 	}
 	for (auto& s: g_pending) {
 		if (std::find(s->job_packets.begin(), s->job_packets.begin() + 3, packet) == s->job_packets.begin() + 3) continue; // (the last one: TakeBoundary)
-		const bool upscaled = SkipWanted() && Decide(*s);
-		if (upscaled || !g_pool.Away()) return upscaled;
+		if (SkipWanted() && Decide(*s)) return drops(*s);
+		if (!g_pool.Away()) return false;
 		if (s->use_hlx < 0) Decide(*s); // (asks for the memory when the game's upscaler is wanted again)
-		return true;                    // no pass of it may run without
+		return drops(*s);               // no pass of it may run without
 	}
 	return false;
 }
@@ -2380,6 +2342,7 @@ void PreparePssr() {
 	// (here and not on the translator: an allocation there can wait behind the GPU work it still owes)
 	if (const auto mode = PssrMode(); mode == Pssr::Mode::Linear || mode == Pssr::Mode::HlxHdr) g_pssr_ready = EnsureControl();
 	if (Picture::LedgerStampOn()) Picture::StampInstall(EnsureControl() ? &g_control : nullptr);
+	ReadCalibration();
 }
 
 bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier,
@@ -2489,6 +2452,13 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 	const auto          pass = g_last_pass_shaders.Of(ps, P);
 	if (pass == Composite::LastPass::None) return false;
 	NoteLastPass(pass); // (also without an upscaler: its start waits for the first one)
+	// What this frame's TAA has handed over ends with this pass, taken or not: the next frame may have no TAA of its own.
+	struct EndsHere {
+		~EndsHere() {
+			std::lock_guard lock(g_mutex);
+			g_handover.PassEnds();
+		}
+	} const ends_here;
 	const uint32_t at = Composite::LastPassUserData(P);
 	if (!RuntimeVerified() || Calibrating() || !g_session.Running() || at + 1u >= 16u || ((ud_have >> at) & 3u) != 3u) return false;
 	if (static FirstFew tell {2}; g_layout_hdr.load() >= 0 && g_layout_hdr.load() != static_cast<int>(pass) && tell()) {
@@ -2837,6 +2807,7 @@ bool TaaWanted() {
 	return false;
 }
 void TaaCapture(uint64_t, uint64_t, const uint32_t*, uint32_t, bool) {}
+void ShaderCreated(uint64_t) {}
 void TaaNoteIndirect(uint64_t, bool) {}
 UpscaleCalls UpscaleCallsBy() { return UpscaleCalls::None; }
 bool     StartsUpscaleCall(uint64_t) { return false; }

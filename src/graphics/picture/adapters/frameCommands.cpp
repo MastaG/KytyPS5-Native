@@ -49,6 +49,14 @@ void EmitPackedColour(Gpu::Words& out, const FrameTables& at, const CapturedFram
 	Run(out, at, ProgramId::Pack, copy, pixel.pitch, {1, 1});
 }
 
+// As EmitPlainScale, times `factor` and with alpha 1.
+void ScaleExposed(Gpu::Words& out, const FrameTables& at, TableRef table, const Gpu::Texture& from, Size used, const Gpu::Texture& to, Size size, uint32_t s4,
+                  float factor) {
+	Gpu::WriteScale(at.page.Table(table), from, used, to, size);
+	at.page.Table(table)[26] = std::bit_cast<uint32_t>(factor);
+	Run(out, at, ProgramId::Scale4ExposedA1, table, s4, size);
+}
+
 ProgramId ColourProgram(SceneFilter filter, ProgramId copy) {
 	if (copy != ProgramId::Copy4) return copy; // (the filters write four channels)
 	return filter == SceneFilter::Specks ? ProgramId::Despeckle4 : filter == SceneFilter::Glints ? ProgramId::Despeckle4g : copy;
@@ -110,11 +118,16 @@ void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const 
 	const auto&    picture = from.image[kOutput];
 	const auto&    output  = s.res[kOutput].t;
 	const Size     size    = Extent(s, kOutput);
-	const TableRef table   = at.Take(way == OutputWay::Stretch || way == OutputWay::TimesExposure ? 2 : 1);
+	const bool     stretch = way == OutputWay::Stretch || way == OutputWay::StretchTimesExposure;
+	const bool     exposed = way == OutputWay::TimesExposure || way == OutputWay::StretchTimesExposure;
+	const TableRef table   = at.Take(stretch || exposed ? 2 : 1);
 	Gpu::Words     work;
 	switch (way) {
 		case OutputWay::Copy: Copy(work, at, ProgramId::Copy4A0, table, picture, output, plane.pitch, size); break;
 		case OutputWay::Stretch: EmitPlainScale(work, at, table, picture, {plane.w, plane.h}, output, size, plane.pitch); break;
+		case OutputWay::StretchTimesExposure:
+			ScaleExposed(work, at, table, picture, {plane.w, plane.h}, output, size, plane.pitch, s.n.output_scale);
+			break;
 		case OutputWay::TimesExposure:
 			at.page.Table(table)[16] = std::bit_cast<uint32_t>(s.n.output_scale);
 			Copy(work, at, ProgramId::Copy4Scale, table, picture, output, plane.pitch, size);
@@ -126,12 +139,21 @@ void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const 
 			break;
 		}
 	}
-	if (s.raster_history.present) { // (the game's TAA can take over at any frame)
-		Copy(work, at, ProgramId::Copy4A1, at.Take(), picture, s.raster_history.t, plane.pitch, size);
+	if (s.raster_history.present) { // (the game's TAA can take over at any frame. Its history is as large as its output, and not exposed)
+		if (stretch) {
+			ScaleExposed(work, at, at.Own(SetId::HistoryScale), picture, {plane.w, plane.h}, s.raster_history.t, size, plane.pitch, 1.0f);
+		} else {
+			Copy(work, at, ProgramId::Copy4A1, at.Take(), picture, s.raster_history.t, plane.pitch, size);
+		}
 	}
 	if (plain_if_failed) {
-		Gpu::Words plain;
-		EmitPlainScale(plain, at, at.Own(SetId::Passthrough), s.res[kColor].t, s.n.render, output, size, plane.pitch);
+		Gpu::Words     plain;
+		const TableRef own = at.Own(SetId::Passthrough);
+		if (exposed) {
+			ScaleExposed(plain, at, own, s.res[kColor].t, s.n.render, output, size, plane.pitch, s.n.output_scale);
+		} else {
+			EmitPlainScale(plain, at, own, s.res[kColor].t, s.n.render, output, size, plane.pitch);
+		}
 		*at.page.Table(at.Own(SetId::FailFlags)) = 1u;
 		Gpu::RunIf(out, at.page.TableVa(at.Own(SetId::FailFlags)), plain, at.compute_ring);
 	}

@@ -263,7 +263,7 @@ PICTURE_TEST(GpuControlMap) {
 	         {ProgramId::Copy1, k_upscaler_copy1, 0x0600, 0x100},
 	         {ProgramId::Copy4A0, k_upscaler_copy4_a0, 0x0700, 0x100},
 	         {ProgramId::FgGuides, k_upscaler_fg_guides, 0x0800, 0x800},
-	         {ProgramId::Scale4A0, k_upscaler_scale4_a0, 0x11000, 0x1000},
+	         {ProgramId::Scale4A0, k_upscaler_scale4_a0, 0x11000, 0x800},
 	         {ProgramId::Clear1, k_upscaler_clear1, 0x12000, 0x100},
 	         {ProgramId::Copy4Scale, k_upscaler_copy4_scale, 0x12100, 0x100},
 	         {ProgramId::FgHudless, k_upscaler_fg_hudless, 0x12200, 0x200},
@@ -276,6 +276,7 @@ PICTURE_TEST(GpuControlMap) {
 	         {ProgramId::PssrPack, k_upscaler_pssr_pack, 0x21000, 0x800},
 	         {ProgramId::PssrTmUnpackA0, k_upscaler_pssr_tm_unpack_a0, 0x23800, 0x200},
 	         {ProgramId::MvUe4, k_upscaler_mv_ue4, 0x27000, 0x200},
+	         {ProgramId::Scale4ExposedA1, k_upscaler_scale4_exposed_a1, 0x11800, 0x800},
 	     }) {
 		CHECK(Get(o.id).words.data() == o.words && Get(o.id).at == o.at && Get(o.id).room == o.room);
 	}
@@ -291,10 +292,10 @@ PICTURE_TEST(GpuControlMap) {
 	         {SetId::Passthrough, 0x14800, 128, 64}, {SetId::Cal, 0x16A00, 64, 12},           {SetId::TransparentUi, 0x18000, 0x2000, 1},
 	         {SetId::CompositeWide, 0x1A000, 320, 64}, {SetId::EarlyMask, 0x1F000, 64, 64},   {SetId::Pssr, 0x20000, 128, 32},
 	         {SetId::PssrPack, 0x21800, 128, 64},   {SetId::PssrExposure, 0x23A00, 16, 64},   {SetId::PssrTm, 0x24000, 192, 64},
-	         {SetId::Mv, 0x27200, 128, 64}}) {
+	         {SetId::Mv, 0x27200, 128, 64},         {SetId::HistoryScale, 0x29200, 128, 64}}) {
 		CHECK(Get(o.id).at == o.at && Get(o.id).stride == o.stride && Get(o.id).count == o.count);
 	}
-	CHECK(kControlBytes == 0x2A000 && kSlots == 64 && kTablesPerSlot == 10);
+	CHECK(kControlBytes == 0x2C000 && kSlots == 64 && kTablesPerSlot == 10);
 }
 
 PICTURE_TEST(GpuControlMapCheck) { // what the static_assert would catch

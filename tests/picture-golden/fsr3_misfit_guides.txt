@@ -1,4 +1,4 @@
-fsr3_misfit_guides: refused at the last job, with frame generation
+fsr3_misfit_guides: the same with frame generation
 title PPSA26344 02.002.000
   KYTY_UPSCALER_PROFILE=@profiles/PPSA26344-02.002.000-0c5377bb5fa7.json
   KYTY_UPSCALER=fsr3
@@ -41,9 +41,9 @@ title PPSA26344 02.002.000
   log: {"event":"error","what":"hlx server","bytes":132841472}
 
 [frame 61: the motion does not fit: guides only]
-  drops job 0: yes
-  drops job 1: yes
-  drops job 2: yes
+  drops job 0: no
+  drops job 1: no
+  drops job 2: no
   drops job 3: no
   inserts work at the last job: yes
   the picture comes from: the game's pass; the game's pass is dropped: no; guides for frame generation: yes
@@ -63,7 +63,7 @@ title PPSA26344 02.002.000
   control page:
     0a880: 03000000 c1600000 021bc3bf 91800fac 00000000 00000000 00000000 00000000 04000000 c1d00000 021bc3bf 91b00fac 00000000 00000000 00000000 00000000
     0a8c0: 00000000 00046200 000ec400 01016fac 003c0000 00046200 000ec400 0101dfac 000009ff 00000000 00000001 00000000 ........ ........ ........ ........
-  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 1
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 1
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight: 61; gates open for:
   guide sets (0 free, 1 queued, 2 complete): 1 0 0 0 0 0; newest frame with guides 61, without UI 0

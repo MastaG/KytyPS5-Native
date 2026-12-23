@@ -4,7 +4,7 @@
 // own mapping (GemBacking) shows both, but behind a lock whose holder may be waiting for GPU work that RECORD still owes: RECORD must never
 // wait for it. So there are two reads: Read may wait, TryRead gives up.
 // Every read is bounded: an address in [0x10000, 0x7fffffffffff], at most 64 KiB. An unmapped address is a failed read, not a fault; a
-// failed read may have written a part of `dst`.
+// failed read may have written a part of `dst`, so nothing in it counts.
 #pragma once
 #include <cstddef>
 #include <cstdint>
@@ -16,8 +16,8 @@ namespace Picture::Gpu {
 struct GuestBacking {
 	enum class Try {
 		Copied,    // all n bytes
-		NotNow,    // the lock is taken, or no mapping holds the whole range: worth another attempt
-		NoBacking, // Kyty has no mapping of its own: another attempt cannot help
+		NotNow,    // the lock is taken, and nothing is known of the address: worth another attempt
+		NoBacking, // no mapping of Kyty's holds the whole range: another attempt cannot help
 	};
 	bool (*copy)(uint64_t va, void* dst, size_t n)    = nullptr; // all n bytes or false; may wait for the lock
 	Try (*try_copy)(uint64_t va, void* dst, size_t n) = nullptr; // never waits
@@ -31,10 +31,9 @@ void SetGuestBacking(const GuestBacking& backing); // before the first read; not
 // May wait for the lock: the game's threads and threads of our own, never RECORD.
 bool Read(uint64_t va, void* dst, size_t n);
 template <class T>
-T At(uint64_t va) { // (what cannot be read stays zero)
+T At(uint64_t va) { // zero when not all of it can be read: half a pointer would be an address
 	T v {};
-	Read(va, &v, sizeof(v));
-	return v;
+	return Read(va, &v, sizeof(v)) ? v : T {};
 }
 
 // RECORD's read: n, or 0 when the bytes cannot be had now. Spends at most about 1.5 ms on a taken lock. The scopes below change it for

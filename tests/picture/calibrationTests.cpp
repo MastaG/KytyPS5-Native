@@ -94,10 +94,21 @@ PICTURE_TEST(CalibrationExposure) {
 		return FindExposure(r, frames);
 	};
 	CHECK(of(32, 1.03, 0)->none && !of(32, 1.1, 0));
-	CHECK(of(28, 1, 1.5)->none && !of(27, 1, 1.5)->none);
-	CHECK(!of(16, 1.06, 0.98)); // one on average: every constant 1 would follow it
+	CHECK(of(28, 1, 1.5)->none && !of(27, 1, 1.5)); // (the constants that are 1 are no exposure)
+	CHECK(!of(16, 1.06, 0.98));                     // one on average
+	for (const double r: {0.945, 0.955, 1.045, 1.05, 1.06}) CHECK(!of(32, r, 0)); // a little brighter or darker: no constant says so
 	for (auto& f: frames) f[1][2] = 2;
 	CHECK(of(27, 2, 3) && !of(26, 2, 3));
+	for (auto& f: frames) f[1][2] = 1.05f; // as near to 1 as that, but it is one
+	const auto close = of(16, 1.045, 1.06);
+	CHECK(close && !close->none && close->block == 1 && close->dword == 2);
+	for (auto& f: frames) f[1][2] = 1.025f;
+	CHECK(!of(32, 1.06, 0)); // nearer than 1 is, but not twice as near
+	for (auto& f: frames) f[1][2] = 1.1f;
+	CHECK(of(28, 1.1, 0.7) && !of(27, 1.1, 0.7)); // four frames of 32 may be far off
+	for (auto& f: frames) f[1][2] = 1.05f;
+	frames[3][1][2] = 0; // (of no use in one frame)
+	CHECK(of(32, 1.05, 0));
 }
 
 PICTURE_TEST(CalibrationMotionVotes) {
@@ -372,14 +383,21 @@ PICTURE_TEST(CalibrationReadsConstants) {
 	for (size_t i = 0; i < 256; i++) table[i] = 1000.0f + static_cast<float>(i);
 	const Pointer to_buffer(buffer), to_descriptors(descriptors), to_table(table);
 	descriptors[4] = to_buffer.lo;
-	descriptors[5] = to_buffer.hi | (16u << 16u); // the bits above the address
-	descriptors[6] = 128;                         // its size
+	descriptors[5] = to_buffer.hi | (16u << 16u) | (3u << 30u); // 16 bytes a record, and the bits above that
+	descriptors[6] = 8;                                         // records
 	const uint32_t           ud[32] = {to_descriptors.lo, to_descriptors.hi, to_table.lo, to_table.hi};
 	const std::vector<Block> blocks = {{true, {0, {16}}}, {false, {2, {0}}}, {true, {6, {0}}}};
 	const auto               read   = ReadConstants(ud, 0xf, blocks, 2048, -1.0f);
 	CHECK(read && read->size() == 3 && (*read)[0].size() == 512 && (*read)[1].size() == 256 && (*read)[2].size() == 512);
 	CHECK((*read)[0][31] == 31 && (*read)[0][32] == -1 && (*read)[1][255] == 1255 && (*read)[2][0] == -1);
 	CHECK(!ReadConstants(ud, 0, blocks, 2048, 0));
+	const auto floats_read = [&](uint32_t stride, uint32_t records) {
+		descriptors[5] = to_buffer.hi | (stride << 16u);
+		descriptors[6] = records;
+		const auto all = ReadConstants(ud, 0xf, blocks, 2048, -1.0f);
+		return std::count_if(all->front().begin(), all->front().end(), [](float v) { return v != -1.0f; });
+	};
+	CHECK(floats_read(0, 128) == 32 && floats_read(4, 32) == 32 && floats_read(16, 128) == 512 && floats_read(16, 0x40000000) == 512);
 
 	float v = 0;
 	CHECK(ReadConstant(ud, 0xf, blocks[0], 700, &v) && v == 700 && ReadConstant(ud, 0xf, blocks[1], 3, &v) && v == 1003);

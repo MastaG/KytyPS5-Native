@@ -203,8 +203,8 @@ Switches ReadSwitches(GetVariable get, const char* exact_inputs) {
 	if (const auto text = v.Text("KYTY_HLX_DESPECKLE")) s.despeckle = text->starts_with('0') ? 0 : text->starts_with('2') ? 2 : 1;
 	s.title                 = ReadTitle(v);
 	s.helper                = ReadHelper(v);
-	s.game_fsr3.lend_memory = v.NotOff("KYTY_NATIVE_UPSCALER_RECLAIM");
 	s.game_fsr3.skip        = v.NotOff("KYTY_NATIVE_UPSCALER_SKIP_FSR3");
+	s.game_fsr3.lend_memory = v.NotOff("KYTY_NATIVE_UPSCALER_RECLAIM") && s.game_fsr3.skip; // (it cannot run without)
 	s.taa                   = ReadTaa(v, exact_inputs);
 	s.pssr                  = ReadPssr(v);
 	s.framegen              = ReadFrameGen(v);

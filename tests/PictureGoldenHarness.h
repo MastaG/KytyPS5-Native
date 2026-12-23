@@ -177,6 +177,7 @@ constexpr uint32_t kUntouched = 0xc5c5c5c5u;         // what the control page ho
 // ---- What a case sets of the machine ----
 inline std::string                  g_title_id, g_app_ver;
 inline bool                         g_pro_mode = false;
+inline bool                         g_calibration_later = false; // the case has the calibration's file read itself
 inline Picture::Memory::SystemMemory g_memory {6000, 500, 0.0, 5000, 14000};
 inline Loader::RenderModeTable::Info g_mode_table;
 inline std::map<uint64_t, uint64_t> g_shader_hash; // shader address -> code hash
@@ -269,6 +270,7 @@ namespace Upscale = Picture::Upscale;
 // Private members: two counters that the golden files show, the buffers a case gives, and what this test does in the place of the session's
 // threads. An explicit instantiation may name them.
 int         GameMemoryState(const LentMemory&);
+void        BringBack(LentMemory&);
 int         Misfits(const FitPolicy&);
 LateBuffer& BufferOf(RoleImages&);
 LateBuffer& BufferOf(HdrHud&);
@@ -280,7 +282,8 @@ void        MakeRunning(Stage&, bool framegen);
 bool        TakeAndOpen(Upscale::FrameWorker&, uint64_t id, bool picture, void (*taken)(const Upscale::OwedFrame&));
 template <auto State>
 struct OpenLentMemory {
-	friend int GameMemoryState(const LentMemory& m) { return static_cast<int>((m.*State).load()); }
+	friend int  GameMemoryState(const LentMemory& m) { return static_cast<int>((m.*State).load()); }
+	friend void BringBack(LentMemory& m) { (m.*State).store({}); }
 };
 template <auto Misses>
 struct OpenFitPolicy {
@@ -350,6 +353,7 @@ constexpr uint64_t kCodeOfPlainScale = Picture::Gpu::Get(ProgramId::Scale4A0).at
                    kCodeOfGlintCopy = Picture::Gpu::Get(ProgramId::Despeckle4gs).at, kCodeOfGuides = Picture::Gpu::Get(ProgramId::FgGuides).at;
 
 inline const Picture::Facts::TitleProfile& Profile() { return NU::Prof(); }
+inline void                              CalibrationIsRead() { NU::ReadCalibration(); } // (NU::PreparePssr, before the first frame)
 inline bool                              Verified() { return NU::RuntimeVerified(); }
 inline uint64_t                          ReadGuest(uint64_t at) { return NU::At<uint64_t>(at); }
 inline uint64_t                          GateOffset(uint64_t gate) {
@@ -461,6 +465,8 @@ inline void GameMemoryLocated(uint64_t mib) {
 	if (mib != 0) ranges.emplace_back(0x100000000ull, 0x100000000ull + (mib << 20u));
 	NU::g_pool.SetRanges(std::move(ranges));
 }
+// (what its thread does at the end)
+inline void GameMemoryIsBack() { BringBack(NU::g_pool); }
 // (a layout no player's choice gives on this route: see the case)
 inline void HelperOutputIs(uint32_t w, uint32_t h) {
 	auto& r = NU::g_layout.region[NU::kOutput];
@@ -847,6 +853,7 @@ inline void MakeWorld() {
 	Block(0x100); // (address 0 of the block stays free: a path's 0 means "no table yet")
 	Inside::OpenControlPage();
 	(void)Inside::Profile();
+	if (!g_calibration_later) Inside::CalibrationIsRead();
 	Said(false);
 }
 

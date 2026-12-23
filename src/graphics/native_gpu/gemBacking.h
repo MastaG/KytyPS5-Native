@@ -2322,6 +2322,20 @@ public:
 		return promoted;
 	}
 
+	// Whether every block behind guest addresses [vaddr, vaddr + size) is resident now (one with code never is, and is no miss): what
+	// PromoteGuestRange's count does not say, since a block may have been resident before and a promotion can fail for lack of memory.
+	[[nodiscard]] bool GuestRangeResident(uint64_t vaddr, uint64_t size) const {
+		GemLockSite gem_lock_site(__func__);
+		std::lock_guard<TimedMutex> lock(m_lock);
+		bool resident = true;
+		ForEachViewOverlap(vaddr, size, [&](uint64_t, uint64_t, uint64_t backing, uint64_t len) {
+			for (uint64_t index = backing / BlockSize(); index <= (backing + len - 1) / BlockSize(); index++) {
+				resident = resident && (m_blocks[index].resident || m_blocks[index].code);
+			}
+		});
+		return resident;
+	}
+
 	// Kyty (native upscaler): gives the RAM of the resident blocks wholly inside guest addresses [vaddr, vaddr + size)
 	// back to the system while keeping their data, for guest memory the title will not use for a while (the
 	// title's FSR3 working memory while HLX replaces FSR3). The data moves to the memfd, which the kernel pages
@@ -2578,8 +2592,12 @@ public:
 	}
 
 	// ReadGuest without waiting: 0 when the lock is held elsewhere. For the PM4 translator, which must never wait on
-	// this lock (its holder may be waiting on GPU work the translator still owes). Returns the bytes copied.
-	uint64_t TryReadGuest(uint64_t vaddr, void* dst, uint64_t size) const {
+	// this lock (its holder may be waiting on GPU work the translator still owes). Returns the bytes copied. *busy: it was held, so that
+	// nothing is known of the address; false after a short read means that no view holds all of it, now or in a moment.
+	uint64_t TryReadGuest(uint64_t vaddr, void* dst, uint64_t size, bool* busy = nullptr) const {
+		if (busy != nullptr) {
+			*busy = false;
+		}
 		if (uint64_t lo = 0, hi = 0; LockfreeRead()) {
 			if (const uint8_t* p = LockfreeView(vaddr, &lo, &hi); p != nullptr) {
 				const uint64_t n = std::min(size, hi - vaddr);
@@ -2590,6 +2608,9 @@ public:
 		GemLockSite gem_lock_site(__func__);
 		std::unique_lock<TimedMutex> lock(m_lock, std::try_to_lock);
 		if (!lock.owns_lock()) {
+			if (busy != nullptr) {
+				*busy = true;
+			}
 			return 0;
 		}
 		auto it = FindViewUnlocked(vaddr);

@@ -57,8 +57,8 @@ public:
 	};
 	struct Captured {
 		std::optional<CapturedFrame> frame; // all but its id
-		std::string                  refused; // why there is none, when that says something about the profile
-		bool                         bad_jitter = false;
+		std::string                  refused; // why there is none
+		Size                         render;  // what the run works at, taken or not; 0 x 0: its colour image could not be read
 	};
 	Captured Capture(const Run&, const Route&);
 	void     Taken(const Run&, const CapturedFrame&); // the frame has its id and goes on
@@ -83,13 +83,13 @@ private:
 	[[nodiscard]] const Gpu::Path&        OutputPath() const;
 	void                                  ObserveOutputs(const UserData&);
 	bool                                  ReadImage(const Run&, unsigned which, CapturedFrame*);
-	bool                                  ReadImages(const Run&, const Route&, CapturedFrame*, std::string* refused);
+	bool                                  ReadImages(const Run&, CapturedFrame*, std::string* refused);
 	bool                                  TakeLastImages(CapturedFrame*);
 	void                                  KeepImages(const CapturedFrame&);
 	bool                                  TakeConverted(CapturedFrame*);
 	void                                  ReadMask(const Run&, const ExactInputs&, CapturedFrame*) const;
-	bool                                  ReadNumbers(const Run&, const Route&, const Calibration::Findings*, CapturedFrame*);
-	[[nodiscard]] std::optional<Jitter>   CalibratedJitter(const Run&, const Calibration::Findings&);
+	bool                                  ReadNumbers(const Run&, const Calibration::Findings*, CapturedFrame*);
+	[[nodiscard]] std::optional<Jitter>   KnownJitter(const Run&, std::optional<Jitter> read);
 	bool                                  IsExact(const Run&, const ExactInputs&, const Calibration::Findings*, const CapturedFrame&);
 	void                                  FillTiming(CapturedFrame*);
 	void                                  FillCamera(const Run&, const Route&, const Calibration::Findings*, CapturedFrame*) const;

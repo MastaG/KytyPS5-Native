@@ -10,7 +10,8 @@ namespace {
 namespace Upscale = Picture::Upscale;
 constexpr Upscale::Machine kRunning {.phase = Upscale::Phase::Running};
 
-// The rules as the five places decided them that ChooseWriter took over: the reference for every combination of facts.
+// The rules as the five places decided them that ChooseWriter took over: the reference for every combination of facts. One is new: the game's
+// pass in place never runs without its memory (they forgot it for a frame that is taken).
 WriterChoice Reference(const WriterFacts& f) {
 	WriterChoice c;
 	if (f.way == Way::HandOver) {
@@ -19,13 +20,14 @@ WriterChoice Reference(const WriterFacts& f) {
 		return c;
 	}
 	const bool packet = f.way == Way::Packet;
-	if (!f.takes && !packet && f.pass_has_no_memory) return {Writer::PlainScale, true, f.guides};
+	const bool no_memory = f.way == Way::InPlace && (f.pass_has_no_memory || f.passes_dropped);
+	if (no_memory && !(f.takes && f.fits)) return {Writer::PlainScale, true, f.guides};
 	c.guides = f.guides;
 	if (!f.takes || !f.fits) {
 		return packet ? WriterChoice {Writer::PlainScale} : c;
 	}
 	c.writer    = Writer::Upscaler;
-	c.drop_pass = f.way == Way::LastPass || (!packet && !f.pass_must_run);
+	c.drop_pass = f.way == Way::LastPass || (!packet && !f.pass_must_run) || no_memory;
 	return c;
 }
 } // namespace
@@ -43,6 +45,11 @@ PICTURE_TEST(WriterTable) {
 	    {"an image does not fit", {.way = Way::InPlace, .takes = true, .guides = true}, {Writer::Game, false, true}},
 	    {"the game's upscaler has no memory", {.way = Way::InPlace, .pass_has_no_memory = true}, {Writer::PlainScale, true}},
 	    {"it has none, and the upscaler is there", {.way = Way::InPlace, .takes = true, .fits = true, .pass_has_no_memory = true}, {Writer::Upscaler, true}},
+	    {"the same, taken, but an image does not fit", {.way = Way::InPlace, .takes = true, .pass_has_no_memory = true}, {Writer::PlainScale, true}},
+	    {"its earlier passes did not run, and the upscaler is gone", {.way = Way::InPlace, .guides = true, .passes_dropped = true}, {Writer::PlainScale, true, true}},
+	    {"both were to run, and it cannot", {.way = Way::InPlace, .takes = true, .fits = true, .pass_has_no_memory = true, .pass_must_run = true},
+	     {Writer::Upscaler, true}},
+	    {"the last pass is never lost", {.way = Way::LastPass, .pass_has_no_memory = true}, {Writer::Game, false}},
 	    {"a TAA before a last pass", {.way = Way::HandOver, .takes = true, .fits = true}, {Writer::LaterPass, true}},
 	    {"it has to stay", {.way = Way::HandOver, .takes = true, .fits = true, .game_resolves = true}, {Writer::LaterPass, false}},
 	    {"the last pass could not take it", {.way = Way::HandOver, .takes = true, .guides = true}, {Writer::Game}},
@@ -60,13 +67,14 @@ PICTURE_TEST(WriterTable) {
 
 PICTURE_TEST(WriterEveryCombination) {
 	for (unsigned way = 0; way < 4; way++) {
-		for (unsigned bits = 0; bits < 64; bits++) {
+		for (unsigned bits = 0; bits < 128; bits++) {
 			const auto  bit = [bits](unsigned i) { return (bits >> i & 1u) != 0; };
-			WriterFacts f {static_cast<Way>(way), bit(0), bit(1), bit(2), bit(3), bit(4), bit(5)};
+			WriterFacts f {static_cast<Way>(way), bit(0), bit(1), bit(2), bit(3), bit(4), bit(5), bit(6)};
 			CHECK(ChooseWriter(f) == Reference(f));
 			// Whatever the facts: a pass is dropped only when something else writes, now or at the last pass.
 			const auto c = ChooseWriter(f);
 			CHECK(!c.drop_pass || c.writer != Writer::Game);
+			CHECK(f.way != Way::InPlace || !(f.pass_has_no_memory || f.passes_dropped) || c.drop_pass);
 			CHECK(f.way != Way::Packet || c.writer != Writer::Game);
 		}
 	}

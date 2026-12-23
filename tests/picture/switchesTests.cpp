@@ -4,6 +4,7 @@
 #include <functional>
 #include <map>
 #include <string>
+#include <string_view>
 
 using namespace Picture;
 using namespace Picture::Control;
@@ -70,7 +71,10 @@ PICTURE_TEST(SwitchesOnAndOff) {
 	for (const auto& s: kSwitches) {
 		CHECK(s.value(none) == s.unset);
 		const Switches with = Read({{s.name, s.with}});
-		for (const auto& other: kSwitches) CHECK(other.value(with) == (&other == &s ? !other.unset : other.unset));
+		for (const auto& other: kSwitches) {
+			const bool lent = std::string_view(s.name) == "KYTY_NATIVE_UPSCALER_SKIP_FSR3" && std::string_view(other.name) == "KYTY_NATIVE_UPSCALER_RECLAIM";
+			CHECK(other.value(with) == (&other == &s || lent ? !other.unset : other.unset)); // (an FSR 3 that runs keeps its memory)
+		}
 		if (s.without != nullptr) CHECK(s.value(Read({{s.name, s.without}})) == s.unset);
 	}
 }

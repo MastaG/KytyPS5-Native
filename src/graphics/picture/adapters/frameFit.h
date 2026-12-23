@@ -1,6 +1,7 @@
 // Whether the images of a frame fit into the upscaler's own, which were laid out when it started.
 #pragma once
 #include <array>
+#include <atomic>
 #include <optional>
 
 #include "graphics/picture/adapters/capturedFrame.h"
@@ -35,6 +36,18 @@ struct FrameFit {
 	std::optional<TooSmall> too_small; // it was only the size: larger images would do
 };
 FrameFit CheckFit(const CapturedFrame& s, const Planes& have, const FitRules& rules);
+
+// Frames in a row whose images did not fit, for the player: he chose an upscaler that takes none of them.
+class Misfits { // Lasting: any thread
+public:
+	void               Note(bool fits) { in_a_row_.store(fits ? 0 : in_a_row_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed); }
+	[[nodiscard]] bool Lasting() const { return in_a_row_.load(std::memory_order_relaxed) >= kLasting; }
+
+private:
+	static constexpr unsigned kLasting = 120;
+
+	std::atomic<unsigned> in_a_row_ {0};
+};
 
 // For a frame whose render size is above the upscaler's: what its colour image would need.
 FrameFit::TooSmall WholeColour(const CapturedFrame& s, const Planes& have);

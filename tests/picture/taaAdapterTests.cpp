@@ -109,7 +109,7 @@ struct World { // an adapter with its facts and its calibrator
 			Save(o.file, *found);
 		}
 		calibrator.emplace_back(o);
-		(void)calibrator[0].Measuring();
+		calibrator[0].ReadFile();
 		if (found != nullptr) {
 			CHECK(calibrator[0].Found() != nullptr);
 			unlink(o.file.path.c_str());
@@ -193,7 +193,7 @@ PICTURE_TEST(TaaFrameByPaths) {
 	const float exposure = 2.5f;
 	std::memcpy(&w.memory.more[1], &exposure, 4);
 	const auto c = w.Frame();
-	CHECK(c.frame && c.refused.empty() && !c.bad_jitter);
+	CHECK(c.frame && c.refused.empty() && c.render == kRender);
 	const auto& s = *c.frame;
 	CHECK(s.stage == 4 && s.packet == 0x77 && s.shader == w.shader && s.source_id == 1 && !s.keep_taa && !s.live_camera);
 	CHECK(s.res[kColor].t.Base40() == 0x1000000 && s.res[kDepth].t.Base40() == 0x2000000 && s.res[kMotion].t.Base40() == 0x3000000 &&
@@ -214,6 +214,9 @@ PICTURE_TEST(TaaSizesOfTheConstants) {
 	CHECK(size(w) == kRender); // 0 x 0 is none
 	w.memory.Constant(16, 1920.0f, 1079.6f);
 	w.memory.Constant(24, 3200.0f, 1800.0f);
+	w.facts.taa->images.formats[2] = 13; // (told of a frame that is refused, too)
+	CHECK(!w.Frame().frame && w.Frame().render == (Size {1920, 1080}));
+	w.facts.taa->images.formats[2] = 0;
 	CHECK((size(w) == Size {1920, 1080}) && (w.Frame().frame->n.output == Size {3200, 1800}) && w.Frame().frame->n.motion_scale[0] == -1920.0f);
 	w.memory.Constant(16, 2561.0f, 1080.0f); // larger than the image
 	CHECK(size(w) == kRender);
@@ -231,21 +234,41 @@ PICTURE_TEST(TaaSizesOfTheConstants) {
 	CHECK(size(whole) == kRender);
 }
 
+PICTURE_TEST(TaaNumbersInTheRegisters) { // a path of one element: no table
+	TitleProfile f            = PathFacts();
+	f.taa->numbers.jitter      = {.ud = 8, .offs = {}, .inline_ud = true};
+	f.taa->numbers.render_size = {.ud = 10, .offs = {}, .inline_ud = true};
+	const auto frame = [&f](auto w, auto h) {
+		World       world(f);
+		auto        ud      = world.memory.Registers();
+		const float uv[2]   = {0.25f / 1920, -0.125f / 1080};
+		const decltype(w) size[2] = {w, h};
+		std::memcpy(&ud.registers[8], uv, 8);
+		std::memcpy(&ud.registers[10], size, 8);
+		ud.have |= 0xf00;
+		return *world.taa->Capture({.packet = 1, .shader = 2, .ud = ud, .number = 1}, {}).frame;
+	};
+	const auto s = frame(1920.0f, 1080.0f);
+	CHECK((s.n.render == Size {1920, 1080}) && Near(s.n.jitter[0], 0.25f) && Near(s.n.jitter[1], -0.125f));
+	f.taa->numbers.whole_sizes = true;
+	CHECK((frame(1920u, 1080u).n.render == Size {1920, 1080}));
+}
+
 PICTURE_TEST(TaaFrameRefused) {
 	World w(PathFacts());
 	w.memory.Constant(0, 1.0f, 0.0f); // a whole image to the side
 	const auto wild = w.Frame();
-	CHECK(!wild.frame && wild.bad_jitter && wild.refused == "the jitter read is 2560, 0 pixels, more than 2" && !w.taa->JitterRefused());
+	CHECK(!wild.frame && wild.render == kRender && wild.refused == "the jitter read is 2560, 0 pixels, more than 2" && !w.taa->JitterRefused());
 	w.memory.Constant(0, 0.0f, 0.0f);
 
 	w.facts.taa->images.formats[1] = 13;
 	const auto format     = w.Frame();
-	CHECK(!format.frame && !format.bad_jitter && format.refused == "TAA r_input_depth format 22, profile says 13");
+	CHECK(!format.frame && format.render == kRender && format.refused == "TAA r_input_depth format 22, profile says 13");
 	w.facts.taa->images.formats[1] = 22;
 	CHECK(w.Frame().frame);
 
 	const auto unread = w.Unread();
-	CHECK(!unread.frame && unread.refused.empty());
+	CHECK(!unread.frame && unread.refused == "TAA r_input_color_jittered could not be read" && unread.render == Size {});
 
 	w.facts.taa->rebuilt_motion.emplace().view = {4, {0}};
 	CHECK(w.Frame().refused == "TAA motion reconstruction: the view constant buffer could not be read");
@@ -269,11 +292,11 @@ PICTURE_TEST(TaaConverter) {
 	World          w(f);
 	const uint64_t converter = FakeShader(2, kConverterHash);
 	const auto     ud        = w.memory.Registers();
-	CHECK(!w.Frame().frame); // where the result goes is not known yet
+	CHECK(!w.Frame().frame && w.Frame().refused == "the pass that converts the TAA's result has not run yet"); // where the result goes is not known
 	Memory::Put(w.memory.table, 96, Image(1920, 1080, kRgba16f, 0x9000000));
 	const Pass pass {.packet = 1, .shader = converter, .ud = ud.registers.data(), .have = ud.have};
 	const auto found = w.taa->Recognise(pass);
-	CHECK(found.converted && found.converted->t.Base40() == 0x9000000 && !found.run && w.taa->Runs() == 1);
+	CHECK(found.converted && found.converted->t.Base40() == 0x9000000 && !found.run && w.taa->Runs() == 2);
 	Memory::Put(w.memory.table, 96, Image(kOutputSize.w, kOutputSize.h, kRgba16f, 0x4000000));
 	const auto c = w.Frame();
 	CHECK(c.frame->res[kOutput].t.Base40() == 0x9000000 && (c.frame->n.output == Size {1920, 1080}));
@@ -414,19 +437,49 @@ PICTURE_TEST(TaaExactRefuses) {
 	CHECK(!w.Frame(&kExact).frame && w.Frame().frame);
 	PutMatrix(w.memory, 0, 0);
 	Memory::Put(w.memory.table, 96, Image(kOutputSize.w, kOutputSize.h, kRgba16f, 0x4000000)); // the output is not at the render size
-	CHECK(!w.Frame(&kExact).frame && w.Frame(&kExact).refused.empty() && w.Frame().frame);
+	CHECK(!w.Frame(&kExact).frame && w.Frame(&kExact).refused.find("exact inputs") != std::string::npos && w.Frame().frame);
 	Exact lost(InMatrix());
 	Memory::Point(lost.memory.table, 256, reinterpret_cast<const uint32_t*>(0x300000001000ull)); // the jitter's block alone cannot be read
-	CHECK(!lost.Frame(&kExact).frame && lost.Frame().frame && lost.Frame().frame->n.jitter[0] == 0);
+	CHECK(!lost.Frame(&kExact).frame && lost.Frame(&kExact).refused == "the TAA's jitter could not be read" && !lost.Frame().frame);
+}
+
+// On every route, by a profile's path or a calibration: without its jitter a frame is not taken, unless the sequence tells which it is.
+PICTURE_TEST(TaaJitterMustBeKnown) {
+	Exact      measured(InMatrix());
+	World      studied(PathFacts());
+	const auto set  = [](World& w, bool known, float x) {
+		w.memory.Constant(0, x / kRender.w, 0.0f);
+		PutMatrix(w.memory, -x / 960, 0.0f);
+		Memory::Point(w.memory.table, 256, known ? w.memory.constants : reinterpret_cast<const uint32_t*>(0x300000001000ull));
+	};
+	for (World* w: {static_cast<World*>(&measured), &studied}) {
+		set(*w, false, 0);
+		const auto unknown = w->Frame();
+		CHECK(!unknown.frame && unknown.refused == "the TAA's jitter could not be read" && unknown.render == kRender);
+		float known[2] {};
+		for (int i = 0; i < 6; i++) {
+			set(*w, true, i % 2 == 0 ? 0.25f : -0.125f);
+			known[i % 2] = w->Frame().frame->n.jitter[0];
+		}
+		set(*w, false, 0);
+		CHECK(w->Frame().frame->n.jitter[0] == known[0] && w->Frame().frame->n.jitter[0] == known[1] && known[0] != known[1]);
+	}
+	TitleProfile none      = PathFacts();
+	none.taa->numbers.jitter = {};
+	const auto c = World(none).Frame();
+	CHECK(c.frame && c.frame->n.jitter[0] == 0); // (a profile that names none)
 }
 
 PICTURE_TEST(TaaUnreadFrames) {
 	Exact w(InMatrix());
 	CHECK(!w.Unread().frame); // nothing before it
-	for (int i = 0; i < 8; i++) {
-		PutMatrix(w.memory, i % 2 == 0 ? -0.25f / 960 : 0.125f / 960, 0.0f);
-		CHECK(w.Frame(&kExact).frame);
-	}
+	const auto two_rounds = [&w](const ExactInputs* exact) {
+		for (int i = 0; i < 8; i++) {
+			PutMatrix(w.memory, i % 2 == 0 ? -0.25f / 960 : 0.125f / 960, 0.0f);
+			CHECK(w.Frame(exact).frame);
+		}
+	};
+	two_rounds(&kExact);
 	const auto a = w.Unread(&kExact), b = w.Unread(&kExact);
 	CHECK(a.frame && a.frame->res[kColor].t.Base40() == 0x1000000 && a.frame->res[kOutput].t.Base40() == 0x4000000);
 	CHECK(Near(a.frame->n.jitter[0], 0.25f * 4 / 3) && Near(b.frame->n.jitter[0], -0.125f * 4 / 3)); // the sequence goes on
@@ -435,6 +488,11 @@ PICTURE_TEST(TaaUnreadFrames) {
 	CHECK(w.Unread(&kExact).frame);
 	usleep(230000);
 	CHECK(!w.Unread(&kExact).frame); // too long since one was read
+	two_rounds(nullptr); // the same where a frame need not be exact: one that stood in does not renew the time
+	usleep(300000);
+	CHECK(w.Unread().frame);
+	usleep(230000);
+	CHECK(!w.Unread().frame);
 }
 
 PICTURE_TEST(TaaReadsAhead) {

@@ -1,5 +1,6 @@
 #include "graphics/picture/memory/lentMemory.h"
 
+#include <algorithm>
 #include <thread>
 
 #include "graphics/picture/base/base.h"
@@ -43,17 +44,38 @@ void LentMemory::GiveSoon() {
 
 void LentMemory::TakeSoon(std::function<bool()> still_unused) {
 	State gone = State::Gone;
+	if (MonoSec() < retry_at_.load(std::memory_order_acquire)) return;
 	if (!state_.compare_exchange_strong(gone, State::Returning)) return;
 	std::thread([this, still_unused = std::move(still_unused)] {
 		if (still_unused()) {
 			state_.store(State::Gone, std::memory_order_release);
 			return;
 		}
-		uint32_t blocks = 0;
-		for (const auto& r: ranges_) blocks += ops_.take(r.first, r.second - r.first);
-		state_.store(State::Here, std::memory_order_release);
-		LogJson("{\"event\":\"fsr3_pool\",\"promoted_blocks\":%u,\"available_mib\":%ld}", blocks, AvailableMiB());
+		Take();
 	}).detach();
+}
+
+// A part of it is no use: the game's passes would write their pictures into nothing where the rest should be. And that part would be missing
+// where the memory is short.
+void LentMemory::Take() {
+	uint32_t blocks = 0;
+	bool     whole  = true;
+	for (const auto& r: ranges_) {
+		const auto taken = ops_.take(r.first, r.second - r.first);
+		blocks += taken.blocks;
+		whole = whole && taken.whole;
+	}
+	const long available = AvailableMiB();
+	if (!whole) {
+		for (const auto& r: ranges_) ops_.give(r.first, r.second - r.first);
+	}
+	retry_at_.store(whole ? 0 : MonoSec() + pause_, std::memory_order_release);
+	pause_ = whole ? kRetrySeconds : std::min(pause_ * 2, kLongestRetry);
+	state_.store(whole ? State::Here : State::Gone, std::memory_order_release);
+	static FirstFew tell {20};
+	if (whole || tell()) {
+		LogJson("{\"event\":\"fsr3_pool\",\"promoted_blocks\":%u,\"whole\":%d,\"available_mib\":%ld}", blocks, whole ? 1 : 0, available);
+	}
 }
 
 } // namespace Picture::Memory

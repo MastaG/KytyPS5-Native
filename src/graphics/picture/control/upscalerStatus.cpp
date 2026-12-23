@@ -13,7 +13,7 @@ enum class Lasts { Until, Waits, Starts }; // until another choice; it ends by i
 // Fills the answer that was asked of it.
 class Answer {
 public:
-	explicit Answer(const UpscalerFacts& f): f_(f), instead_(f.pssr ? kPlainScaling : UpscalerName(UpscalerKind::Game)) {
+	explicit Answer(const UpscalerFacts& f): f_(f), instead_(f.pssr || f.own_lent ? kPlainScaling : UpscalerName(UpscalerKind::Game)) {
 		a_.asked = UpscalerName(f.full_missing ? UpscalerKind::HlxFull : f.upscaler);
 	}
 	UpscalerAnswer AsAsked() const { return a_; }
@@ -79,6 +79,7 @@ UpscalerAnswer WithPssr(const UpscalerFacts& f) {
 
 UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	const Answer answer(f);
+	if (f.upscaler == UpscalerKind::Game && f.title_supported && f.own_waits) return answer.Instead(kWaitsForMemory, Lasts::Waits);
 	if (f.upscaler == UpscalerKind::Game || !f.title_supported) return answer.AsAsked();
 	if (!f.input_proven) {
 		if (f.packets_refused) return answer.Nothing(f.old_profile ? kOldProfile : kPacketsUnknown); // (PSSR is all the game has there)
@@ -92,7 +93,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 		return answer.Instead("this scene is " + std::to_string(f.refused_size.w) + "x" + std::to_string(f.refused_size.h) + ", a size it can't take",
 		                      Lasts::Waits);
 	}
-	if (f.jitter_refused) return answer.Instead(kUnusable, Lasts::Waits);
+	if (f.jitter_refused || f.images_refused) return answer.Instead(kUnusable, Lasts::Waits);
 	if (f.calibrating()) return answer.Instead(f.calibration_waits ? kWaitsForMemory : kLearnsPicture, Lasts::Waits);
 	return f.runs ? answer.AsStandIn() : answer.Instead("", Lasts::Starts);
 }

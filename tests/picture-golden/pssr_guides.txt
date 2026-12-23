@@ -127,7 +127,6 @@ title PPSA38500 01.002.001, Pro mode
   r_transparency_and_composition_mask  at 0x21e0000, 0x21c000 bytes, 1920x1080, pitch 2048, format 1, 1 bytes a pixel
   rw_upscaled_output                   at 0x2400000, 0x3f48000 bytes, 3840x2160, pitch 3840, format 71, 8 bytes a pixel
   guide buffer: 0x11820000 bytes, planes 4 of 1282x720, pitch 1344, 0x3c0000 bytes each, pictures without UI at 0x5a00000, 0x1fb0000 bytes each
-  log: {"event":"taa_calibration","how":"loaded","jitter":{"block":"table","path":"[2,656,0]","dword":24,"dword_y":25,"units":"pixels","scale":[-960,540]},"exposure":null,"motion_vectors":{"sx":1,"sy":1,"units":"pixels"},"depth_inverted":1,"frames":0,"shifts":0}
   log: {"event":"error","what":"frame generation guide buffer"}
 
 [packet 3: with guides, the camera from the scene's projection]

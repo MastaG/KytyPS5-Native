@@ -80,6 +80,13 @@ PICTURE_TEST(StatusAsAsked) {
 	f.upscaler = UpscalerKind::Game;
 	f.start_failed = f.jitter_refused = f.frame_failed = true;
 	CHECK(UpscalerState(f).AsAsked()); // nothing of Kyty's was asked for
+	f.own_lent = true; // it is on its way back
+	CHECK(UpscalerState(f).AsAsked());
+	f.own_waits = true;
+	CHECK(Is(f, "Plain scaling (softer)", kWaitsForMemory, Lasts::Waits) && UpscalerState(f).asked == "Game's own");
+	f          = Runs();
+	f.own_lent = f.start_failed = true; // what runs instead is not the game's either
+	CHECK(Is(f, "Plain scaling (softer)", "could not start"));
 	f                 = Runs();
 	f.title_supported = f.runs = false;
 	CHECK(UpscalerState(f).AsAsked());
@@ -137,6 +144,9 @@ PICTURE_TEST(StatusOfTheInput) {
 	CHECK(Is(f, "Game's own", kWaitsForMemory, Lasts::Waits));
 	f.calibrating    = Learned;
 	g_asked          = 0;
+	f.images_refused = true;
+	CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits));
+	f.images_refused = false;
 	f.jitter_refused = true;
 	CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits));
 	f.refused_size = {1600, 900};

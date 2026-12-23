@@ -19,8 +19,8 @@ Size ReadSize(const TaaNumbers&, const UserData&, const Gpu::Path&, Size image);
 float ReadOutputScale(const TaaNumbers&, const UserData&);
 float ReadOutputScale(const Calibration::Findings&, const UserData&);
 
-// The jitter as the constants hold it. By the profile, 0 when it cannot be read; by a calibration, nothing.
-Jitter                ReadJitter(const TaaNumbers&, const UserData&);
+// The jitter as the constants hold it. Nothing: it cannot be read. 0 for a profile that names none.
+std::optional<Jitter> ReadJitter(const TaaNumbers&, const UserData&);
 std::optional<Jitter> ReadJitter(const Calibration::Findings&, const UserData&);
 
 // ... and in render pixels. `measured_at`: the render size at which a jitter measured in the picture had its scale; the constant is in clip

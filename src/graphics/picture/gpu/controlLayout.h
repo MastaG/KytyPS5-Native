@@ -11,7 +11,7 @@
 
 namespace Picture::Gpu {
 
-inline constexpr uint32_t kControlBytes  = 0x2A000;
+inline constexpr uint32_t kControlBytes  = 0x2C000;
 inline constexpr uint32_t kSlots         = 64; // frames in flight, by id % kSlots
 inline constexpr uint32_t kTablesPerSlot = 10; // of SetId::Slot
 inline constexpr uint32_t kGuideSets     = 6;  // frame generation's guide sets in flight
@@ -41,6 +41,7 @@ enum class ProgramId : uint8_t {
 	PssrTmUnpackA0, // its inverse for the output, alpha 0
 	MvUe4,         // a full motion field from velocity, depth and the camera
 	Stamp,         // KYTY_FRAME_LEDGER=stamp: a frame's number as blocks in its picture
+	Scale4ExposedA1, // Scale4A0 times an exposure, alpha 1
 	Count
 };
 struct Program {
@@ -60,7 +61,7 @@ inline constexpr Program kPrograms[] = {
     {ProgramId::Copy1, k_upscaler_copy1, 0x0600, 0x100, 8},
     {ProgramId::Copy4A0, k_upscaler_copy4_a0, 0x0700, 0x100, 8},
     {ProgramId::FgGuides, k_upscaler_fg_guides, 0x0800, 0x800, 16, 6},
-    {ProgramId::Scale4A0, k_upscaler_scale4_a0, 0x11000, 0x1000, 64},
+    {ProgramId::Scale4A0, k_upscaler_scale4_a0, 0x11000, 0x800, 64},
     {ProgramId::Clear1, k_upscaler_clear1, 0x12000, 0x100, 8},
     {ProgramId::Copy4Scale, k_upscaler_copy4_scale, 0x12100, 0x100, 8},
     {ProgramId::FgHudless, k_upscaler_fg_hudless, 0x12200, 0x200, 16},
@@ -74,6 +75,7 @@ inline constexpr Program kPrograms[] = {
     {ProgramId::PssrTmUnpackA0, k_upscaler_pssr_tm_unpack_a0, 0x23800, 0x200, 16},
     {ProgramId::MvUe4, k_upscaler_mv_ue4, 0x27000, 0x200, 16},
     {ProgramId::Stamp, k_upscaler_stamp, 0x10900, 0x100, 8},
+    {ProgramId::Scale4ExposedA1, k_upscaler_scale4_exposed_a1, 0x11800, 0x800, 64},
 };
 
 enum class SetId : uint8_t {
@@ -101,6 +103,7 @@ enum class SetId : uint8_t {
 	PssrTm,        // PssrTmUnpackA0, and at +128 the copy of that exposure
 	FrameStamp,    // Stamp: by the frame's number in the ledger, more than a ring is ever behind
 	Mv,            // MvUe4
+	HistoryScale,  // Scale4ExposedA1, into the history of the game's TAA
 	Count
 };
 struct Set {
@@ -131,6 +134,7 @@ inline constexpr Set kSets[] = {
     {SetId::PssrTm, 0x24000, 192, kSlots},
     {SetId::FrameStamp, 0x10A00, 64, 24},
     {SetId::Mv, 0x27200, 128, kSlots},
+    {SetId::HistoryScale, 0x29200, 128, kSlots},
 };
 
 constexpr const Program& Get(ProgramId id) {
