@@ -21,7 +21,7 @@ void AnyDisplay(int seed, double latency = -1) {
 	Begin("AnyDisplay", seed, kChoices[seed % 5]);
 	g.latency = latency;
 	Side         side({.mode = seed % 7 == 0 ? PaceMode::Off : PaceMode::Midway});
-	const bool   vrr       = g.Chance(50);
+	bool         vrr       = g.Chance(50);
 	const int    refreshes = 1 + seed % 3 % 2; // of the display, a vblank
 	const double refresh  = 1.0 / std::array {60, 90, 120}[g.random() % 3];
 	const double interval = 1.0 / std::array {60, 47, 30, 29, 24, 12}[g.random() % 6];
@@ -39,6 +39,7 @@ void AnyDisplay(int seed, double latency = -1) {
 		if (g.Chance(rare)) g.now += 0.3; // a stall
 		if (g.Chance(rare)) g.ready = !g.ready;
 		if (g.Chance(rare)) side.Clear();
+		if (g.Chance(rare)) vrr = !vrr; // the display begins to follow the pictures, or stops
 		for (; g.now >= next_frame; next_frame = std::max(next_frame + interval, g.now - interval)) {
 			if (flips.size() < 2) flips.push_back(&side.NewFrame());
 		}
@@ -104,6 +105,34 @@ void HeldBackUntilDone() {
 			CHECK(all > 50 && done > 0.95 * all);
 		}
 	}
+}
+
+// ---- VRR comes on while pictures wait for refreshes, and a flip is there at once: they are older than its own ----
+void VrrComesOnWhileSomeWait() {
+	int waited = 0;
+	for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+		for (const double fps: {31.0, 26.0, 40.0, 47.0}) {
+			for (int step = 0; step < 24; step++) {
+				Begin("VrrComesOnWhileSomeWait", step, {maker});
+				g.latency = 0.005 + 0.001 * step;
+				Side side;
+				Game game {.interval = [fps](int) { return 1 / fps; }, .frames = 40 + step};
+				PlayFixed(side, game, {.vblank_hz = 60, .display_hz = 120});
+				waited += side.framegen.HoldsReal() ? 1 : 0;
+				(void)side.framegen.PendingIn(1.0 / 120);
+				for (int i = 0; i < 4; i++) {
+					side.Flip(side.NewFrame());
+					while (side.framegen.PendingIn(1.0 / 120) <= 0) (void)side.framegen.ShowPending();
+					g.now += 0.012;
+					while (side.framegen.PendingIn(1.0 / 120) <= 0) (void)side.framegen.ShowPending();
+				}
+				CHECK(g.back == 0);
+				side.Clear();
+				CHECK(g.free.size() == g.frames.size());
+			}
+		}
+	}
+	CHECK(waited > 20);
 }
 
 // ---- A real frame that is given up takes its time with it ----
@@ -670,6 +699,7 @@ int main() {
 	for (int seed = 0; seed < 600; seed++) AnyDisplay(seed);
 	for (int seed = 0; seed < 600; seed++) AnyDisplay(seed, std::array {0.02, 0.035, 0.06}[seed % 3]); // (a loaded GPU: pictures wait for vblanks)
 	HeldBackUntilDone();
+	VrrComesOnWhileSomeWait();
 	GivenUpFrameTakesItsTime();
 	RealFrameMidwayWithVrr();
 	ShortestRefreshOfAnyDisplay();

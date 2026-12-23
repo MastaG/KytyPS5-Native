@@ -34,6 +34,7 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 		m_slots.Pair(*generated, real);
 		return true;
 	}
+	m_slots.Clear(nullptr); // (VRR has come on: what still waits for a refresh is older than these two)
 	if (m_follows && m_common.host.pace.On() && (m_pace.Crowded(now) || m_pace.LateFlip())) {
 		m_common.host.frames.Release(generated); // (once the GPU is done with it)
 		m_pace.Alone(now);
