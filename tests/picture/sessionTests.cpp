@@ -8,7 +8,9 @@
 #include <fstream>
 #include <utility>
 
+#include <spawn.h>
 #include <sys/prctl.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 using namespace PictureTests;
@@ -240,6 +242,11 @@ std::string LastWords(const std::string& socket) { // of the process a helper ha
 	const char *what = std::getenv("KYTY_PICTURE_TEST_HELPER"), *socket_path = std::getenv("KYTY_HLX_SOCKET");
 	if (what == nullptr || socket_path == nullptr) return false;
 	const std::string does(what);
+	if (does == "another Kyty's") { // a helper that this test's session has not started, until it is killed
+		prctl(PR_SET_NAME, "hlx_server_test");
+		std::ofstream(LastWords(socket_path)) << "up";
+		pause();
+	}
 	if (does == "exit") _exit(3);
 	if (does == "killed") kill(getpid(), SIGKILL);
 	const OwnedFd listens = Listen(socket_path);
@@ -325,6 +332,38 @@ PICTURE_TEST(RunWaitsForAllOfTheHelper) {
 	f.session.AskStop();
 	StopNow(f);
 	CHECK(Is(f.session, Phase::Off) && std::filesystem::exists(LastWords(home.dir.string() + "/kyty-hlx-" + std::to_string(getpid()) + ".sock")));
+}
+
+// Another Kyty's helper runs, or one started by hand: a stop does not wait for its end, neither with a helper of its own nor without.
+PICTURE_TEST(RunDoesNotWaitForOtherHelpers) {
+	const HelperHome  home;
+	const std::string other = home.dir.string() + "/other.sock", what = "KYTY_PICTURE_TEST_HELPER=another Kyty's", socket = "KYTY_HLX_SOCKET=" + other;
+	const std::string self  = std::filesystem::read_symlink("/proc/self/exe").string();
+	char* const       argv[] {const_cast<char*>(self.c_str()), nullptr};
+	char* const       envp[] {const_cast<char*>(what.c_str()), const_cast<char*>(socket.c_str()), nullptr};
+	pid_t             pid = 0;
+	CHECK(posix_spawn(&pid, self.c_str(), nullptr, nullptr, argv, envp) == 0);
+	CHECK(Soon([&] { return std::filesystem::exists(LastWords(other)); }));
+	const auto stops_at_once = [](FakeSession& f) {
+		using Clock             = std::chrono::steady_clock;
+		static const auto began = Clock::now();
+		static const auto now   = [] { return 1e9 + std::chrono::duration<double>(Clock::now() - began).count(); };
+		Picture::MonoSetSource([] { return now(); }); // (long after the last use, and it goes on, so that a wait has its end)
+		f.session.AskStop();
+		const double before = now();
+		f.session.StopWhenDrained(kNothingOwed);
+		return Is(f.session, Phase::Off) && now() - before < 2;
+	};
+	{
+		FakeSession f(home.paths);
+		CHECK(StartHelperThat(f, "serve") && stops_at_once(f));
+	}
+	{
+		FakeSession f;
+		CHECK(f.Start() && stops_at_once(f));
+	}
+	kill(pid, SIGKILL);
+	waitpid(pid, nullptr, 0);
 }
 
 // Which shader set FSR 4 took is asked of FSR 4 only, while it runs: the others leave its log alone, which may be of a former start.

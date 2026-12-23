@@ -111,6 +111,7 @@ private:
 	// The start's thread has these while Starting, the worker from then on.
 	std::unique_ptr<HelperLink>  link_;
 	Common::ChildLauncher::Child child_; // the helper, when this Kyty started it
+	std::string                  child_socket_; // and where it listens; empty: none was started since the last stop
 };
 
 } // namespace Picture::Upscale

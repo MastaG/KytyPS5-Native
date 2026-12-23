@@ -4,6 +4,7 @@
 #include <cerrno>
 #include <ctime>
 #include <thread>
+#include <utility>
 
 #include "graphics/picture/memory/systemMemory.h"
 
@@ -158,6 +159,7 @@ OwnedFd Session::Reach(Attempt& a) {
 		a.helper_start = static_cast<int64_t>(std::time(nullptr));
 		at             = StartHelper(parts_.paths, a.network, Common::ChildLauncher::Environment(), &child_);
 		if (at.empty()) return {};
+		child_socket_ = at;
 	}
 	int     err    = 0;
 	OwnedFd socket = ConnectToHelper(at, ours ? &child_ : nullptr, kConnectSec, &err, &a.end);
@@ -200,7 +202,7 @@ void Session::Stop() {
 	const double began = MonoSec();
 	(void)parts_.fsr31_join(kEndSec);
 	NoteEnd(StopHelper(&child_, static_cast<int>(kEndSec * 1e3)), Now().failed != FailedAt::None);
-	AwaitHelpersGone(began + kEndSec);
+	if (const std::string socket = std::exchange(child_socket_, {}); !socket.empty()) AwaitHelperGone(socket, began + kEndSec);
 	parts_.tier.Stopped();
 	served_.store(0);
 	(void)Tell(Event::StopDone);

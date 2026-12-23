@@ -55,8 +55,10 @@ struct HelperEnd {
 OwnedFd ConnectToHelper(const std::string& socket, Common::ChildLauncher::Child* child, double limit_sec, int* err, HelperEnd* end);
 // After its connection was closed, on which it ends: gives it `wait_ms`, then kills it. `child` is empty from then on.
 HelperEnd StopHelper(Common::ChildLauncher::Child* child, int wait_ms);
-// Waits until no process with the helper's name is left, or MonoSec() is `until`: what the launcher has started can have started the helper proper.
-void AwaitHelpersGone(double until);
+// Waits until no helper that was started for this socket is left, or MonoSec() is `until`: what the launcher has started can have started the
+// helper proper. The name alone does not tell whose it is (another Kyty's, or one started by hand), nor does the process group, which Wine's
+// processes leave; the socket in its environment does, with this Kyty's own number in it.
+void AwaitHelperGone(const std::string& socket, double until);
 // What a process calls itself, for the log. Empty: there is none.
 std::string ProcessName(int pid);
 
