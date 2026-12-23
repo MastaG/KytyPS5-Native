@@ -283,7 +283,7 @@ bool             Presenter::IsHdrSupported() const noexcept { return false; }
 bool             Presenter::NeedsSystemOverlayRefresh() const noexcept { return false; }
 RenderContext&   Presenter::Renderer() const noexcept { return *reinterpret_cast<RenderContext*>(g_nothing); }
 bool             Presenter::PresentPendingFrame() { return false; }
-bool             Presenter::FixedRefresh(int, double, double) { return false; }
+bool             Presenter::FixedRefresh(const VideoOut::FixedVblank&) { return false; }
 double           Presenter::PendingSlotIn() { return std::numeric_limits<double>::infinity(); }
 double           Presenter::PendingFrameIn(double) { return std::numeric_limits<double>::infinity(); }
 bool             Presenter::FrameGenDynamic() { return false; }

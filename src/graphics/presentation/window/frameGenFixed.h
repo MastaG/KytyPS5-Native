@@ -4,6 +4,7 @@
 #pragma once
 #include "graphics/picture/framegen/doubleCadence.h"
 #include "graphics/picture/framegen/realFramePace.h"
+#include "graphics/presentation/fixedVblank.h"
 #include "graphics/presentation/window/frameGenCommon.h"
 #include "graphics/presentation/window/frameGenSlots.h"
 
@@ -22,7 +23,7 @@ public:
 	// Shows what is due after the last flip, before the next one. False: nothing.
 	bool ShowPending();
 	// At a fixed refresh rate: every vblank, before its flip. True: the flip has to wait for the next one, a real frame was shown (not paced).
-	bool Tick(int slots, double lead, double shortest);
+	bool Tick(const VideoOut::FixedVblank& at);
 	// The pictures of 2x wait for a refresh of their own there; not with VRR, and not without pacing.
 	[[nodiscard]] bool InSlots() const { return !m_follows && m_common.host.pace.On(); }
 	FrameGenSlots&     Slots() { return m_slots; }

@@ -6,6 +6,10 @@
 #include <memory>
 #include <span>
 
+namespace Libs::VideoOut {
+struct FixedVblank; // fixedVblank.h
+} // namespace Libs::VideoOut
+
 namespace Libs::Graphics {
 
 class CommandBuffer;
@@ -47,9 +51,8 @@ public:
 	// VideoOut PresentThread: shows the picture of frame generation at 2x that is due now, a generated one or a real one (with VRR when PendingFrameIn
 	// says so). True when one was presented.
 	[[nodiscard]] bool           PresentPendingFrame();
-	// The same at a fixed refresh rate, at every tick before its flip. `refreshes`: of the display until the next tick; `lead`: how long the tick comes
-	// before one of its vblanks (0: not known); `shortest`: Vrr::Timing::min_frame. True: a real frame was presented and the flip waits for the next tick (KYTY_FRAMEGEN_PACE=0).
-	[[nodiscard]] bool           FixedRefresh(int refreshes, double lead, double shortest);
+	// The same at a fixed refresh rate, at every tick before its flip. True: a real frame was presented and the flip waits for the next tick (KYTY_FRAMEGEN_PACE=0).
+	[[nodiscard]] bool           FixedRefresh(const VideoOut::FixedVblank& at);
 	// ... and between ticks: seconds until the display has a refresh for a waiting picture, +inf when none waits.
 	[[nodiscard]] double         PendingSlotIn();
 	// VideoOut PresentThread, VRR path (it has no ticks between flips): seconds until the real frame a generated frame

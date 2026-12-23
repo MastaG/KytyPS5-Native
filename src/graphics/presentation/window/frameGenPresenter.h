@@ -18,7 +18,7 @@ public:
 	bool Flip(std::span<const Presenter::Layer> layers);
 	// The next six: Presenter::PresentPendingFrame, FixedRefresh, PendingSlotIn, PendingFrameIn, FrameGenTick and FrameGenDynamic.
 	bool   ShowPending() { return m_dynamic.On() ? m_dynamic.ShowLater() : m_fixed.Slots().Empty() ? m_fixed.ShowPending() : m_fixed.Slots().ShowDue(!m_fixed.InSlots()); }
-	bool   Tick(int slots, double lead, double shortest) { return m_fixed.Tick(slots, lead, shortest); }
+	bool   Tick(const VideoOut::FixedVblank& at) { return m_fixed.Tick(at); }
 	double SlotIn() { return m_dynamic.On() ? m_dynamic.In(false) : m_fixed.Slots().In(); }
 	double PendingIn(double min_frame) {
 		const double in = m_fixed.PendingIn(min_frame); // (it hears of the display in any case)

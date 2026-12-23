@@ -96,10 +96,10 @@ void FixedFrameGen::ShowGenerated(Frame& generated, Frame& real) {
 	m_cadence.Generated();
 }
 
-bool FixedFrameGen::Tick(int slots, double lead, double shortest) {
+bool FixedFrameGen::Tick(const VideoOut::FixedVblank& at) {
 	m_follows  = false;
-	m_shortest = shortest;
-	m_slots.Tick(slots, lead);
+	m_shortest = at.shortest;
+	m_slots.Tick(at);
 	return !InSlots() && ShowPending();
 }
 

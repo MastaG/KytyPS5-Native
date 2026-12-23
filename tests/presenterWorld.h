@@ -478,7 +478,7 @@ struct Pictures {
 	FrameGenPresenter& framegen;
 
 	bool   PresentPendingFrame() { return framegen.ShowPending(); }
-	bool   FixedRefresh(int refreshes, double lead, double shortest) { return framegen.Tick(refreshes, lead, shortest); }
+	bool   FixedRefresh(const Libs::VideoOut::FixedVblank& at) { return framegen.Tick(at); }
 	double PendingSlotIn() { return framegen.SlotIn(); }
 	double PendingFrameIn(double min_frame) { return framegen.PendingIn(min_frame); }
 	bool   FrameGenTick() { return framegen.Vblank(); }
@@ -559,8 +559,16 @@ void PlayFixed(Side& side, Game& game, const FixedRate& rate) {
 		tick = std::max(tick + period, g.now - 4 * period);
 		Libs::VideoOut::WaitForFixedVblank(pictures, [&] { return ns(tick - g.now); }, ns(period / refreshes), may_be_early, show_early, sleep);
 		game.Work(side);
-		const double lead = rate.lead_known ? Libs::VideoOut::DisplayVblank::Before(g.now, period, display) : 0;
-		(void)Libs::VideoOut::AtFixedVblank(pictures, {.refreshes = refreshes, .lead = lead, .shortest = 1 / pictures_hz}, flip);
+		Libs::VideoOut::FixedVblank at {.refreshes = static_cast<double>(refreshes), .shortest = 1 / pictures_hz}; // (as PresentThread)
+		if (rate.lead_known) {
+			at.lead = Libs::VideoOut::DisplayVblank::Before(g.now, period, display);
+			if (const auto beside = Libs::VideoOut::DisplayVblank::BesideOf(g.now, period, display, pictures_hz); beside.refreshes > 0) {
+				at.refreshes = beside.refreshes;
+				at.lead      = beside.lead;
+				at.refresh   = display.period;
+			}
+		}
+		(void)Libs::VideoOut::AtFixedVblank(pictures, at, flip);
 		vblanks++;
 	}
 }

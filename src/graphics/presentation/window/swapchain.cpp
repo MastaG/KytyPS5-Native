@@ -2578,9 +2578,9 @@ bool Presenter::PresentPendingFrame() {
 	return m_impl->framegen.ShowPending();
 }
 
-bool Presenter::FixedRefresh(int refreshes, double lead, double shortest) {
+bool Presenter::FixedRefresh(const VideoOut::FixedVblank& at) {
 	Common::LockGuard lock(m_impl->present_mutex);
-	return m_impl->framegen.Tick(refreshes, lead, shortest);
+	return m_impl->framegen.Tick(at);
 }
 
 double Presenter::PendingSlotIn() {

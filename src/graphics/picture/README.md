@@ -37,6 +37,10 @@ the title's* at a fixed refresh rate (16.7 ms at 60 vblanks a second, also on 12
 frames up to one vblank from their place, and with a limit of one refresh the pictures would go out as uneven as they came. Both are longer by what the GPU
 needs for a generated picture that would miss its refresh.
 
+Where the display's rate is no multiple of the title's vblanks (60 on 90 or 144 Hz) the flips still come at those, but `slotPace` counts the display's own refreshes, if
+Kyty can read when they are (`presentation/displayVblank.h`); if not, there is a picture for each of the title's vblanks at most. Steam's frame limit counts as the
+display's rate wherever pictures are paced (`presentation/vrr.h`, `PictureHz`).
+
 `framegen/mako` is MAKO FG by Eugenio Segala: its terms, and what Kyty takes from it, are in `generator.h` there.
 
 An include points to its own or a lower layer. The lower layers know no game, menu, file or setting: what they need arrives as an argument, or through one struct

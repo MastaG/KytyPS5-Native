@@ -58,7 +58,7 @@ void AnyDisplay(int seed, double latency = -1) {
 		} else {
 			g.now       = std::max(g.now, next_vblank);
 			next_vblank = std::max(next_vblank + refresh, g.now);
-			if (!side.framegen.Tick(refreshes, 0, 0)) {
+			if (!side.framegen.Tick({.refreshes = static_cast<double>(refreshes)})) {
 				const bool flips_now = !flips.empty();
 				flip();
 				if (!side.framegen.Vblank() && !flips_now) (void)side.framegen.ShowPending();
@@ -79,7 +79,7 @@ void AnyDisplay(int seed, double latency = -1) {
 	side.Flip(side.NewFrame());
 	for (int i = 0; i < 12 && !vrr; i++) { // (behind those that still wait for their refresh)
 		g.now += refresh;
-		if (!side.framegen.Tick(refreshes, 0, 0)) (void)side.framegen.ShowPending();
+		if (!side.framegen.Tick({.refreshes = static_cast<double>(refreshes)})) (void)side.framegen.ShowPending();
 	}
 	CHECK(g.generators == 0 && !g.held && !side.framegen.HoldsReal());
 	side.Clear();
@@ -352,7 +352,7 @@ void OnePictureARefresh() {
 	int  shown = 0;
 	const auto tick = [&] {
 		g.now += 1.0 / 60;
-		CHECK(!side.framegen.Tick(1, 0, 0));
+		CHECK(!side.framegen.Tick({}));
 	};
 	for (int i = 0; i < 40; i++) {
 		tick();
@@ -571,7 +571,7 @@ void NothingAcrossAGap() {
 				side.Flip(f);
 				for (int i = 0; i < 4; i++) { // (all that waits goes out)
 					g.now += 1.0 / 240;
-					if (!side.framegen.Tick(1, 0, 0)) (void)side.framegen.ShowPending();
+					if (!side.framegen.Tick({})) (void)side.framegen.ShowPending();
 				}
 				return g.shown_generated - before;
 			};

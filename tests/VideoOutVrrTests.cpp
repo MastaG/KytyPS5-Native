@@ -95,6 +95,12 @@ void TestRefreshes() {
 	Check(Near(Display::Before(10.0, 1.0 / 60, {9.999, p}), p - 0.001), "the next one");
 	Check(Display::Before(10.0, 1.0 / 60, {10.002, 1.0 / 90}) == 0 && Display::Before(10.0, 1.0 / 60, {10.002, 0.0158}) == 0, "another rate, or one that varies: not known");
 	Check(Display::Before(10.0, 1.0 / 60, {10.002, 1.001 / 60}) > 0, "59.94 is near enough");
+	// A display that the title's vblanks do not follow.
+	const auto beside = Display::BesideOf(10.0, 1.0 / 60, {9.999, 1.0 / 144}, 144);
+	Check(Near(beside.refreshes, 2.4) && Near(beside.lead, 1.0 / 144 - 0.001), "its refreshes, and the next one");
+	const auto none = [](double period, double hz) { return Display::BesideOf(10.0, 1.0 / 60, {10.002, period}, hz).refreshes == 0; };
+	Check(none(1.0 / 120, 120) && none(1.0 / 60, 60) && none(1.001 / 60, 60) && none(1.0 / 50, 50), "one that they follow, and a slower one");
+	Check(none(1.0 / 144, 72) && none(1.0 / 144, 0) && none(0, 144), "a frame limit, or another rate than the display is said to have");
 }
 
 void TestFlipDue() {

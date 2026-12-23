@@ -112,6 +112,7 @@ constexpr Row kRows[] = {
     // (rates set by hand, where the title's vblank is the game's own rate; and a screen whose rate is no multiple of the vblank's)
     {60, 30, 40, 0, 0.1, "60 Hz, vblank at 30"},         {120, 40, 50, 0, 0.1, "120 Hz, vblank at 40"},
     {90, 60, 40, 1, 0.1, "90 Hz, 30 fps mode"},          {90, 60, 70, 0, 0.1, "90 Hz, 60 fps mode"},
+    {144, 60, 40, 1, 0.1, "144 Hz, 30 fps mode"},        {144, 60, 70, 0, 0.1, "144 Hz, 60 fps mode"},
 };
 struct Way {
 	const char* name;
@@ -258,6 +259,36 @@ void RefusedAndResting() {
 	}
 }
 
+// ---- A display whose refreshes lie beside the title's vblanks: at 2x the pictures go out at the display's own refreshes. Without knowing when those are there is
+// one picture for each of the title's vblanks at most, 60 a second. (The display's rate is never quite the round one, so the two slide past each other.) ----
+void BesideTheVblanks() {
+	for (const double hz: {90.0, 89.91, 144.0, 143.86, 165.0}) {
+		for (const double fps: {36.0, 40.0, 45.0, 52.0, 60.0}) {
+			for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+				for (const bool newest: {true, false}) {
+					const auto play = [&](bool known) {
+						Begin("BesideTheVblanks", static_cast<int>(fps), {maker});
+						g.latency = 0.0055;
+						g.screen  = {.refresh = 1 / hz, .phase = g.now + 0.0031, .newest = newest};
+						Side side;
+						Game game {.interval = [&](int) { return 1 / fps; }, .frames = 700};
+						PlayFixed(side, game, {.vblank_hz = 60, .display_hz = static_cast<uint32_t>(std::lround(hz)), .lead_known = known});
+						side.Clear();
+						return Look(game.began);
+					};
+					const Seen seen = play(true), before = play(false);
+					if (std::getenv("TABLE") != nullptr) {
+						std::printf("%.2f Hz, %.0f fps, %s: %5.1f pictures, %4.1f-%4.1f ms, off %.1f; without the display's vblanks %5.1f, %4.1f-%4.1f ms, off %.1f\n", hz, fps,
+						            newest ? "mailbox" : "FIFO", seen.pictures, seen.low * 1e3, seen.high * 1e3, seen.off * 1e3, before.pictures, before.low * 1e3, before.high * 1e3, before.off * 1e3);
+					}
+					CHECK(seen.pictures > 0.96 * std::min(2 * fps, hz) && before.pictures < 61 && seen.frames > 0.96 * fps);
+					CHECK(seen.high - seen.low < 1 / hz + 1e-4 && seen.off < before.off + 0.0002);
+				}
+			}
+		}
+	}
+}
+
 // ---- Steam's frame limit: gamescope shows fewer pictures than the display could. What is made beyond that waits in line, and the game's frames with it: a
 // generated picture is made only where there is a place for it ----
 void FrameLimit() {
@@ -399,6 +430,7 @@ int main() {
 	NothingWaitsForNothing();
 	SlowGenerator();
 	RefusedAndResting();
+	BesideTheVblanks();
 	FrameLimit();
 	HdrIsAsEven();
 	HdrChangesInPlay();

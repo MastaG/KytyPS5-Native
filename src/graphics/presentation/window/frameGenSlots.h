@@ -2,6 +2,7 @@
 #pragma once
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/framegen/slotPace.h"
+#include "graphics/presentation/fixedVblank.h"
 #include "graphics/presentation/window/frameGenCommon.h"
 
 #include <cstdint>
@@ -15,7 +16,7 @@ public:
 	explicit FrameGenSlots(FrameGenCommon& common): m_common(common) {}
 
 	// Every vblank, before its flip: SlotPace::Tick.
-	void Tick(int slots, double lead);
+	void Tick(const VideoOut::FixedVblank& at);
 	// A real frame and the generated picture before it, whose submission is its present_tick, at the vblank of their flip.
 	void Pair(Frame& generated, Frame& real);
 	// A real frame alone, for the next free refresh. `interval`: between the game's frames, in seconds; 0: not known.
