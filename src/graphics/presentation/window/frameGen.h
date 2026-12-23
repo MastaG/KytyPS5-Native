@@ -9,7 +9,8 @@
 
 namespace Libs::Graphics {
 class CommandScheduler;
-}
+class FramePool;
+} // namespace Libs::Graphics
 
 namespace Libs::Graphics::FrameGen {
 
@@ -19,7 +20,8 @@ using Picture::FrameGen::Maker;
 // The running generator. There is one at a time: they hold hundreds of MiB, and memory is scarce here. Present thread only.
 class Generators final {
 public:
-	Generators(GraphicContext& graphics, CommandScheduler& scheduler): m_graphics(graphics), m_scheduler(scheduler) {}
+	Generators(GraphicContext& graphics, CommandScheduler& scheduler, FramePool& frames)
+	    : m_graphics(graphics), m_scheduler(scheduler), m_frames(frames) {}
 
 	// Null: not the one that runs.
 	[[nodiscard]] Picture::FrameGen::Fsr3::Generator* Fsr3() const { return m_fsr3.get(); }
@@ -40,6 +42,7 @@ private:
 
 	GraphicContext&                                     m_graphics;
 	CommandScheduler&                                   m_scheduler;
+	FramePool&                                          m_frames;
 	std::unique_ptr<Picture::FrameGen::Fsr3::Generator> m_fsr3;
 	std::unique_ptr<Picture::FrameGen::Mako::Generator> m_mako;
 	Grant                                               m_grant; // it was made under; maker None: there is none

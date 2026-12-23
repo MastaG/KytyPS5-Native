@@ -5,6 +5,7 @@
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/window/frameGenSetting.h"
+#include "graphics/presentation/window/presenterFrames.h"
 
 #include <cstdio>
 
@@ -110,6 +111,7 @@ void Generators::KeepOnly(const Grant& grant) {
 	m_fsr3.reset();
 	m_mako.reset();
 	m_grant = {};
+	m_frames.FrameGenEnded();
 	NativeUpscaler::FgLetGo();
 }
 
@@ -132,6 +134,7 @@ bool Generators::Ready(const Grant& grant) {
 	if (m_grant != grant) {
 		if (!NativeUpscaler::FgHold(grant)) return false;
 		m_grant = grant;
+		m_frames.FrameGenBegan();
 		if (grant.choice.maker == Maker::Fsr3) {
 			m_fsr3 = NewFsr3(m_graphics);
 		} else {

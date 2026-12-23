@@ -10,7 +10,7 @@
 namespace Libs::Graphics {
 
 FrameGenCommon::FrameGenCommon(FrameGenHost presenter)
-    : host(std::move(presenter)), generators(host.graphics, host.scheduler), log(Picture::Control::Mako::PaceLogFile()) {}
+    : host(std::move(presenter)), generators(host.graphics, host.scheduler, host.frames), log(Picture::Control::Mako::PaceLogFile()) {}
 
 Presenter::Frame& FrameGenCommon::NewGenerated(const Presenter::Frame& real) {
 	const vk::Extent2D extent = FrameGen::ExtentOf(real);

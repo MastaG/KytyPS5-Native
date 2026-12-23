@@ -4,6 +4,7 @@
 #include "common/threads.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/cache/textureCache.h"
+#include "graphics/picture/framegen/spareFrames.h"
 #include "graphics/presentation/presenter.h"
 
 #include <cstdint>
@@ -54,7 +55,14 @@ public:
 	Presenter::Frame* Acquire(vk::Extent2D extent, vk::Format format);
 	void              Release(Presenter::Frame* frame);
 
+	// Frame generation has made its generator, or freed it: what the pool has more by then goes back, a frame at a time as they are free.
+	void FrameGenBegan();
+	void FrameGenEnded();
+
 private:
+	size_t Images() const; // frames that have one; m_mutex is held
+	void   FreeImage(Presenter::Frame& frame);
+
 	// With KYTY_FRAMEPOOL_GROW, the pool grows past a free frame still being presented only up to this many frames;
 	// beyond it Acquire waits for that presentation, as it always does with the setting off.
 	static constexpr size_t kGrowCap = 5;
@@ -67,6 +75,7 @@ private:
 	vk::Format                                     m_format = vk::Format::eUndefined;
 	uint64_t                                       m_acquisitions = 0;
 	uint64_t                                       m_serial       = 0;
+	Picture::FrameGen::SpareFrames                 m_spare;
 };
 
 } // namespace Libs::Graphics
