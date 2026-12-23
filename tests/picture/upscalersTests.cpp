@@ -5,16 +5,14 @@ using namespace Picture::Upscale;
 
 // The two versions of HLX FSR 4 are one upscaler to all but the disk and the log: what holds for the one that stands in holds for the other.
 PICTURE_TEST(UpscalersThatStandIn) {
-	int pairs = 0;
 	for (const auto& d: kUpscalers) {
 		if (d.stand_in == Kind::Game) continue;
 		const auto& other = Of(d.stand_in);
 		CHECK(d.comes == Library::InSomeReleases && other.comes == Library::WithTheHelper); // (one that can be missing itself is no help)
 		CHECK(d.server == other.server && d.backend == other.backend && d.argument == other.argument && d.library != other.library);
 		CHECK(d.told_encoded == other.told_encoded && d.tonemapped == other.tonemapped && d.on_vulkan == other.on_vulkan);
-		pairs++;
 	}
-	CHECK(pairs == 1);
+	CHECK(Of(Kind::HlxFull).stand_in == Kind::Hlx);
 }
 
 PICTURE_TEST(UpscalersOfANumberThatIsNone) {

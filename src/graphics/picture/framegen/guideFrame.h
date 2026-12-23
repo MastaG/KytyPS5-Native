@@ -27,7 +27,7 @@ struct GuideFrame {
 	bool       hudless_ok = false;
 };
 
-// The guides of the game's frames as a generator gets at them, filled by who makes it (presentation/window/frameGen.cpp). PRESENT.
+// The guides of the game's frames as a generator gets at them, filled in presentation/window/frameGenGuides.h. PRESENT.
 struct GuideSource {
 	// The newest complete set after frame `after`, or the one of `wanted` when that is not 0. Every set taken goes back once.
 	bool (*take)(uint64_t after, GuideFrame* out, uint64_t wanted) = nullptr;

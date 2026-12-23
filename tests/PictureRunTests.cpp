@@ -28,6 +28,7 @@
 #include "graphics/picture/upscale/fsr31/host.h"
 #include "graphics/picture/upscale/fsr31/server.h"
 #include "graphics/picture/upscale/sessionState.h"
+#include "graphics/picture/upscale/upscalers.h"
 #include "picture/check.h"
 #include "picture/fakeKfd.h"
 
@@ -192,8 +193,10 @@ PICTURE_TEST(RunWithoutTheLibraries) {
 	auto& run = NewRun({{"KYTY_HLX_HOME", "/nonexistent"}, {"KYTY_HLX_PROTON", "/nonexistent"}, {"KYTY_UPSCALER", "hlx_fsr4_full"}});
 	CHECK(run.choices.Now().upscaler == UpscalerKind::Hlx && run.choices.StoodInFor() == UpscalerKind::HlxFull);
 	for (int u = 0; u < static_cast<int>(UpscalerKind::Count); u++) {
-		CHECK(run.changes.Available(static_cast<UpscalerKind>(u)) == (static_cast<UpscalerKind>(u) != UpscalerKind::HlxFull));
+		const auto kind = static_cast<UpscalerKind>(u);
+		CHECK(run.changes.Available(kind) == (Upscale::Of(kind).comes != Upscale::Library::InSomeReleases));
 	}
+	CHECK(!run.changes.Available(UpscalerKind::HlxFull) && run.changes.Available(UpscalerKind::HlxDlss));
 	run.changes.Apply(Chosen(run, UpscalerKind::HlxFull));
 	CHECK(run.changes.Refused() && run.changes.Refused()->why == Control::kNotInTheFiles);
 	CHECK(run.choices.Now().upscaler == UpscalerKind::Hlx && run.choices.StoodInFor() == UpscalerKind::HlxFull);

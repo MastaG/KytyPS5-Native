@@ -1,4 +1,4 @@
-// What the generator needs from outside, set by its maker (presentation/window/frameGen.cpp): the guides of the game's frames, and whom to
+// What the generator needs from outside, set by its maker (presentation/window/frameGenFsr3.cpp): the guides of the game's frames, and whom to
 // tell how it goes.
 #pragma once
 #include "graphics/picture/framegen/guideFrame.h"

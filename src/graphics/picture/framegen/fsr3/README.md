@@ -2,7 +2,7 @@
 
 A backend of frame generation: it makes frames between two of the game's with AMD FidelityFX, on the presenter's Vulkan queue. Unlike the rest of
 `picture/` it needs Vulkan and FidelityFX, so CMake compiles it only into the emulator with `KYTY_NATIVE_UPSCALER`.
-The presenter makes it in `FrameGen::Generators::Ready` (`presentation/window/frameGen.cpp`), which also fills in what it needs from outside (`front.h`).
+The presenter makes it and drives it in `presentation/window/frameGenFsr3.cpp`, which also fills in what it needs from outside (`front.h`).
 
 | File | Holds |
 |---|---|
