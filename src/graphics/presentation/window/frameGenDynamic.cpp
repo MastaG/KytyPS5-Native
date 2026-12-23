@@ -99,12 +99,17 @@ bool DynamicFrameGen::ShowDue(const Picture::FrameGen::DynamicCadence::Shows& du
 	m_content = generated != nullptr ? due.generated_time : due.real_time;
 	LogShown(generated != nullptr ? 1 : 0);
 	m_real_alone = generated != nullptr ? 0 : m_real_alone + 1;
-	if (generated != nullptr) {
+	if (generated != nullptr && m_asked == 0) { // (one at a time: with a picture a vblank, one that takes longer than that would never be seen done)
 		m_tick  = generated->present_tick;
 		m_asked = m_vblank;
 	}
 	const double after = Delay();
-	(void)ShowLater(); // (never more than one waits longer than a vblank)
+	(void)ShowLater();
+	if (m_later.size() >= kMost) { // (vblanks that come faster than they did)
+		Frame* const oldest = m_later.front().frame;
+		m_later.pop_front();
+		GiveBack(oldest);
+	}
 	m_later.push_back({frame, generated != nullptr, m_vblank + after});
 	if (after > 0 && m_common.host.pace.draw_ahead) m_common.host.draw_ahead(*frame);
 	return ShowLater();
@@ -112,7 +117,7 @@ bool DynamicFrameGen::ShowDue(const Picture::FrameGen::DynamicCadence::Shows& du
 
 double DynamicFrameGen::Delay() const {
 	if (!m_common.host.pace.On() || m_real_alone > kRealAlone) return 0; // (a game that needs no pictures between its own waits for none)
-	return m_follows ? m_latency.Usual() : m_slots.Late();
+	return m_follows ? std::min(m_latency.Usual(), kLongest * m_cadence.Period()) : m_slots.Late();
 }
 
 bool DynamicFrameGen::ShowLater() {

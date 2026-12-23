@@ -44,6 +44,7 @@ public:
 	Shows Now(bool smooth);
 	// The queue was emptied: the next frame starts over. The clock runs on.
 	void Clear();
+	[[nodiscard]] double Period() const { return period_; } // of a vblank, in seconds; 0: not known
 
 private:
 	struct Real {

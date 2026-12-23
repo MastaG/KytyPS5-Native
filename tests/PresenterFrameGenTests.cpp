@@ -16,8 +16,10 @@ void PlayFixed(Side& side, double interval, int frames, uint32_t hz) {
 	PlayFixed(side, game, {.vblank_hz = hz, .display_hz = hz});
 }
 // ---- Whatever happens: every frame of the game is shown once, in order, or was given up; nothing is lost, kept or freed twice ----
-void AnyDisplay(int seed) {
+// `latency`: of each submission, in seconds; below 0: any, up to a few milliseconds.
+void AnyDisplay(int seed, double latency = -1) {
 	Begin("AnyDisplay", seed, kChoices[seed % 5]);
+	g.latency = latency;
 	Side         side({.mode = seed % 7 == 0 ? PaceMode::Off : PaceMode::Midway});
 	const bool   vrr       = g.Chance(50);
 	const int    refreshes = 1 + seed % 3 % 2; // of the display, a vblank
@@ -80,6 +82,28 @@ void AnyDisplay(int seed) {
 	CHECK(g.generators == 0 && !g.held && !side.framegen.HoldsReal());
 	side.Clear();
 	CHECK(g.free.size() == g.frames.size());
+}
+
+// ---- A loaded GPU at the dynamic cadence, with a picture every vblank: each takes longer than one, and they are held back until they are done ----
+void HeldBackUntilDone() {
+	for (const bool vrr: {true, false}) {
+		for (int step = 0; step < 16; step++) { // (where between two vblanks the game's frames come: with some every single picture is a generated one)
+			Begin("HeldBackUntilDone", step, {Maker::Fsr3, true});
+			g.latency = vrr ? 0.025 : 0.04;
+			Side side;
+			Game game {.interval = [step](int i) { return i == 0 ? 0.001 * step : 1 / 30.0; }, .frames = 120};
+			vrr ? PlayVrr(side, game, 60, 60) : PlayFixed(side, game, {.vblank_hz = 60, .display_hz = 60});
+			side.Clear();
+			int all = 0, done = 0;
+			for (const World::Handed& h: g.handed) {
+				if (!h.generated || h.at < g.handed.front().at + 2) continue;
+				all++;
+				done += h.ready < h.at + (vrr ? 0.0006 : 0.0125) ? 1 : 0; // (at a fixed rate: by the next vblank of the display, 12.5 ms later)
+			}
+			if (std::getenv("TABLE") != nullptr) std::printf("held back, %s %2d: %d of %d done\n", vrr ? "VRR" : "fixed", step, done, all);
+			CHECK(all > 50 && done > 0.95 * all);
+		}
+	}
 }
 
 // ---- A real frame that is given up takes its time with it ----
@@ -644,6 +668,8 @@ int main() {
 	Picture::MonoSetSource([] { return g.now; });
 	std::freopen("/dev/null", "w", stderr); // (the presenter's own lines)
 	for (int seed = 0; seed < 600; seed++) AnyDisplay(seed);
+	for (int seed = 0; seed < 600; seed++) AnyDisplay(seed, std::array {0.02, 0.035, 0.06}[seed % 3]); // (a loaded GPU: pictures wait for vblanks)
+	HeldBackUntilDone();
 	GivenUpFrameTakesItsTime();
 	RealFrameMidwayWithVrr();
 	ShortestRefreshOfAnyDisplay();

@@ -37,7 +37,9 @@ public:
 	[[nodiscard]] bool HoldsReal() const { return !m_queue.empty() || !m_later.empty(); }
 
 private:
-	static constexpr int kRealAlone = 60;
+	static constexpr int    kRealAlone = 60;
+	static constexpr double kLongest   = 2; // vblanks that the pictures are held back at most; SlotPace has the same limit, in refreshes
+	static constexpr size_t kMost      = 4; // so many wait at most: each keeps 32 MiB at 4K
 	struct Waiting {
 		Frame*                        frame      = nullptr;
 		bool                          has_guides = false; // `guides` is ours to give back (FgRelease) or to a generator

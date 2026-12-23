@@ -127,6 +127,10 @@ struct World {
 		mixed += kinds[static_cast<uint64_t>(pair_from)] != kinds[static_cast<uint64_t>(pair_to)] ? 1 : 0;
 	}
 	std::map<uint64_t, double> taken; // when the flip of each of the game's frames was, by its number among them
+	uint64_t            pictures  = 0;     // handed over
+	double              on_screen = 0;     // which of the game's frames the last one shows, in between for a generated one
+	int                 back      = 0;     // how often that went back
+	bool                no_output = false; // FSR 3 makes none
 	uint64_t            ahead   = 0; // the frame whose image is drawn already
 
 	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
@@ -155,6 +159,7 @@ void HandOver(const Frame& f) {
 	g.handed.push_back(h);
 }
 void Show() { // the layers reach the display
+	g.pictures++;
 	if (g.screen.On()) HandOver(*g.layers[0].frame);
 	for (auto& layer: g.layers) {
 		if (layer.frame == nullptr) continue;
@@ -163,6 +168,10 @@ void Show() { // the layers reach the display
 		g.done[g.tick]            = g.now + 0.001;
 	}
 	const uint64_t serial = g.layers[0].frame->serial;
+	if (const auto c = g.content.find(serial); c != g.content.end()) {
+		if (c->second < g.on_screen - 1e-6) g.back++; // an older moment of the game than the one before
+		g.on_screen = c->second;
+	}
 	if (g.generated.contains(serial)) {
 		g.shown_generated++;
 	} else if (g.shown.empty() || g.shown.back() != serial) {
@@ -304,6 +313,7 @@ bool Generator::Advance(vk::CommandBuffer, const Target* previous, const Target&
 }
 bool Generator::Generate(vk::CommandBuffer, const Target&, const Target&, float phase) {
 	CHECK(phase > 0 && phase < 1);
+	if (g.no_output) return false;
 	g.phases.push_back(phase);
 	g.Made(static_cast<double>(phase));
 	return true;
