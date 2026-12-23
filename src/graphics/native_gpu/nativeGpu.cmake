@@ -322,3 +322,34 @@ if(BUILD_TESTING)
 	add_test(NAME picture_rules COMMAND $<TARGET_FILE:picture_rules_tests>)
 	add_dependencies(kyty_tests picture_rules_tests)
 endif()
+
+# What the measurement of a title's own TAA makes of made-up frames (upscaler/taaCalibration.h): header-only and pure.
+add_executable(native_gpu_taa_calibration_tests EXCLUDE_FROM_ALL
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/upscaler/taaCalibrationTest.cpp"
+)
+target_include_directories(native_gpu_taa_calibration_tests PRIVATE ${inc_headers})
+
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_taa_calibration COMMAND $<TARGET_FILE:native_gpu_taa_calibration_tests>)
+	add_dependencies(kyty_tests native_gpu_taa_calibration_tests)
+endif()
+
+# The upscaler's commands, tables and decisions for made-up frames of every route, compared word for word with
+# tests/picture-golden. nativeUpscaler.cpp is compiled into the test (no GPU, game or helper program), so its switch is on for this
+# target alone.
+if(LINUX)
+	add_executable(picture_golden_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/PictureGoldenTests.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/imagePipeline.cpp"
+		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
+	)
+	target_include_directories(picture_golden_tests PRIVATE ${inc_headers})
+	target_compile_definitions(picture_golden_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1
+		KYTY_GOLDEN_DIR="${KYTY_TESTS_DIR}/picture-golden" KYTY_GOLDEN_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
+	target_link_libraries(picture_golden_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt Vulkan::Headers Threads::Threads)
+
+	if(BUILD_TESTING)
+		add_test(NAME picture_golden COMMAND $<TARGET_FILE:picture_golden_tests>)
+		add_dependencies(kyty_tests picture_golden_tests)
+	endif()
+endif()
