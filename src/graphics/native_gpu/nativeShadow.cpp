@@ -2297,13 +2297,6 @@ public:
 			NoteWholeLocked(later ? "a later part of a graphics buffer" : "graphics buffer", m_pt_take_why);
 			return false;
 		}
-		m_pt_take_why = "a hook acts on draws no cut stands for";
-		// (ours) A hook acts on draws no cut stands for (a TAA's depth target): the buffer goes whole.
-		if ((NativeUpscaler::PassthroughHookMask() & NativeUpscaler::kPtHookNoCut) != 0) {
-			m_pt_win.hook_whole++;
-			NoteWholeLocked(later ? "a later part of a graphics buffer" : "graphics buffer", m_pt_take_why);
-			return false;
-		}
 		if (!m_scan_shadow.TakeLayout(reinterpret_cast<uint64_t>(guest.data()), reinterpret_cast<uint64_t>(stop), stream, &m_pt_spans,
 		                              &m_pt_waits, &m_pt_regs, &m_pt_writes, &m_pt_sources)) {
 			m_pt_win.not_laid++;
@@ -2390,7 +2383,7 @@ public:
 		}
 		std::fprintf(stderr,
 		             "native shadow: passthrough %.1fs: buffers=%llu stream_kdw=%.1f span_kdw=%.1f ib2=%llu waits=%llu inline=%llu gates=%llu "
-		             "gate_spans=%llu wakes=%llu parts=%llu parts_dropped=%llu (jobs=%llu asks=%llu queued=%llu dry=%llu kept=%llu kept_same_ring=%llu) | whole: not_laid=%llu no_spans=%llu after_wait=%llu hook_no_cut=%llu "
+		             "gate_spans=%llu wakes=%llu parts=%llu parts_dropped=%llu (jobs=%llu asks=%llu queued=%llu dry=%llu kept=%llu kept_same_ring=%llu) | whole: not_laid=%llu no_spans=%llu after_wait=%llu "
 		             "refused=%llu%s | gate checks=%llu changed=%llu\n",
 		             now - m_pt_win_start, static_cast<unsigned long long>(w.buffers), static_cast<double>(w.stream_dw) / 1e3,
 		             static_cast<double>(w.span_dw) / 1e3, static_cast<unsigned long long>(w.ib2), static_cast<unsigned long long>(w.waits),
@@ -2404,8 +2397,7 @@ public:
 		             static_cast<unsigned long long>(g_pt_parts_kept.exchange(0, std::memory_order_relaxed)),
 		             static_cast<unsigned long long>(g_pt_parts_kept_same_ring.exchange(0, std::memory_order_relaxed)),
 		             static_cast<unsigned long long>(w.not_laid), static_cast<unsigned long long>(w.no_spans),
-		             static_cast<unsigned long long>(w.after_waits), static_cast<unsigned long long>(w.hook_whole),
-		             static_cast<unsigned long long>(w.refused_n), why.c_str(),
+		             static_cast<unsigned long long>(w.after_waits), static_cast<unsigned long long>(w.refused_n), why.c_str(),
 		             static_cast<unsigned long long>(m_pt_gate_checked.load(std::memory_order_relaxed)),
 		             static_cast<unsigned long long>(m_pt_gate_changed.load(std::memory_order_relaxed)));
 		m_pt_win       = {};
@@ -2413,7 +2405,7 @@ public:
 	}
 	struct PassthroughWindow {
 		uint64_t buffers = 0, stream_dw = 0, span_dw = 0, ib2 = 0, waits = 0, inline_waits = 0, gates = 0, gate_spans = 0, wakes = 0;
-		uint64_t not_laid = 0, no_spans = 0, after_waits = 0, refused_n = 0, hook_whole = 0;
+		uint64_t not_laid = 0, no_spans = 0, after_waits = 0, refused_n = 0;
 		uint64_t parts = 0, parts_dropped = 0; // KYTY_NATIVE_GPU_PASSTHROUGH_PARTS: parts after a buffer's first; buffers cut short
 		std::array<uint64_t, 16> refused {};
 	};

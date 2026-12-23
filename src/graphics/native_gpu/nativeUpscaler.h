@@ -263,8 +263,8 @@ void FgRelease(int set);
 // KYTY_NATIVE_GPU_PASSTHROUGH: a command buffer runs as the game wrote it and is only scanned, and the scan takes out what the functions above
 // have to see (nativeScanShadow.h, picture/adapters/passFilter.h). PassthroughHookMask says what to look for now: shaders, display buffers,
 // packets that a frame waits for. kPtHookDepth takes nothing out: the scan notes the depth image of every draw that writes one and the user data
-// of every dispatch (PassthroughDepthNote), for a TAA that names no depth. (kPtHookNoCut is never set.)
-enum : uint32_t { kPtHookShader = 1u, kPtHookDisplay = 2u, kPtHookPacket = 4u, kPtHookNoCut = 8u, kPtHookDepth = 16u };
+// of every dispatch (PassthroughDepthNote), for a TAA that names no depth.
+enum : uint32_t { kPtHookShader = 1u, kPtHookDisplay = 2u, kPtHookPacket = 4u, kPtHookDepth = 8u };
 uint32_t PassthroughHookMask();
 // `ctx`: the context registers, for a draw; `shader`, `sh`: the compute shader and the SH registers, for a dispatch.
 void PassthroughDepthNote(bool dispatch, uint64_t shader, const uint32_t* ctx, const uint32_t* sh);
