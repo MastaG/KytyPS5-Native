@@ -362,4 +362,27 @@ if(LINUX)
 		add_test(NAME picture_golden COMMAND $<TARGET_FILE:picture_golden_tests>)
 		add_dependencies(kyty_tests picture_golden_tests)
 	endif()
+
+	# Frame generation's side of the presenter against a scripted display. Its files are linked as they are; the pool, the scheduler, the
+	# generators and the stage are the test's own.
+	file(GLOB presenter_framegen_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/presentation/window/frameGen*.cpp")
+	add_executable(presenter_framegen_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/PresenterFrameGenTests.cpp"
+		${presenter_framegen_src}
+		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/cadenceSwitches.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/fsr3Settings.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/makoSwitches.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/dynamicCadence.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/paceLog.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/realFramePace.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/shownCounts.cpp")
+	target_include_directories(presenter_framegen_tests PRIVATE ${inc_headers})
+	target_compile_definitions(presenter_framegen_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
+	target_link_libraries(presenter_framegen_tests PRIVATE fmt::fmt Vulkan::Headers Threads::Threads)
+
+	if(BUILD_TESTING)
+		add_test(NAME presenter_framegen COMMAND $<TARGET_FILE:presenter_framegen_tests>)
+		add_dependencies(kyty_tests presenter_framegen_tests)
+	endif()
 endif()
