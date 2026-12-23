@@ -28,6 +28,8 @@ Size UnpackSize(uint64_t v) {
 bool IsThere(Phase p) {
 	return p != Phase::None && p != Phase::Failed;
 }
+constexpr const char* kNoStart = "it could not start"; // the player's words, as the FSR 3 generator's own (fsr3/report.cpp)
+
 long MiB(uint64_t bytes) {
 	return static_cast<long>((bytes + kMiB - 1) / kMiB);
 }
@@ -120,6 +122,10 @@ void Stage::LetGo() {
 	if (held_.exchange(false)) Wake();
 }
 
+void Stage::Worked() {
+	made_.store(true, std::memory_order_relaxed);
+	worked_.store(true, std::memory_order_relaxed);
+}
 void Stage::Works() {
 	std::lock_guard lock(mutex_);
 	if (MayRun(machine_.state)) trouble_.clear();
@@ -130,6 +136,16 @@ void Stage::Broke(const char* why) {
 	trouble_       = why;
 	trouble_looks_ = 0;
 	worked_.store(false);
+}
+void Stage::Lost(const Grant& grant) {
+	Seen seen;
+	{
+		std::lock_guard lock(mutex_);
+		if (grant_.load() != Pack(grant)) return; // (that one is over already, by another choice or a pause)
+		seen.asked = asked_;
+		trouble_   = made_.load() ? "it stopped by itself" : kNoStart;
+	}
+	(void)Tell(seen, Event::Broke, Why::None, nullptr, 0);
 }
 void Stage::FramesAre(Size size) {
 	shown_.store(PackSize(size));
@@ -310,7 +326,7 @@ void Stage::Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory
 	if (plan.guides && !(hooks_.before_guides() && images_.Make(*plan.guides))) {
 		{
 			std::lock_guard lock(mutex_);
-			if (asked_ == seen.asked) trouble_ = "it could not start";
+			if (asked_ == seen.asked) trouble_ = kNoStart;
 		}
 		(void)Tell(seen, Event::Broke, Why::None, nullptr, 0);
 		return;
@@ -319,6 +335,7 @@ void Stage::Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory
 	if (asked_ != seen.asked) return; // (another choice meanwhile: KeepsGuides looks at the buffer)
 	if (TooSmallNow()) return StartAnew(); // (they grew while it was asked)
 	worked_.store(false); // (the last generator is gone, but its last picture came after the Revoke)
+	made_.store(false);
 	uses_guides_ = plan.guides.has_value();
 	guides_wanted_.store(uses_guides_ || measuring_.load(), std::memory_order_release);
 	grant_.store(Pack({choice_, ++grants_}), std::memory_order_release);

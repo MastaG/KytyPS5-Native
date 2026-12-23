@@ -2556,6 +2556,7 @@ void FgLetGo() { g_fg_stage.LetGo(); }
 void FgWorked() { g_fg_stage.Worked(); }
 void FgWorks() { g_fg_stage.Works(); }
 void FgBroke(const char* why) { g_fg_stage.Broke(why); }
+void FgLost(const Guides::Grant& grant) { g_fg_stage.Lost(grant); }
 void FgFramesAre(Picture::Size size) { g_fg_stage.FramesAre(size); }
 int FgBufferFd(uint64_t* size, uint64_t* generation) {
 	return g_fg.File(size, generation);
@@ -2954,6 +2955,7 @@ void FgLetGo() {}
 void FgWorked() {}
 void FgWorks() {}
 void FgBroke(const char*) {}
+void FgLost(const Picture::FrameGen::Grant&) {}
 void FgFramesAre(Picture::Size) {}
 std::string FrameGenStatus() {
 	return {};

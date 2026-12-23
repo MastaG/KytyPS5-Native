@@ -211,6 +211,7 @@ void                     FgLetGo();
 void                     FgWorked();
 void                     FgWorks();
 void                     FgBroke(const char* why);
+void                     FgLost(const Picture::FrameGen::Grant& grant); // ... and its generator has ended for good
 void                     FgFramesAre(Picture::Size size);
 using FgPlane = Picture::FrameGen::GuidePlane;
 using FgFrame = Picture::FrameGen::GuideFrame;

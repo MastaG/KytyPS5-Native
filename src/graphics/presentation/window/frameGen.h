@@ -27,10 +27,12 @@ public:
 	[[nodiscard]] Picture::FrameGen::Fsr3::Generator* Fsr3() const { return m_fsr3.get(); }
 	[[nodiscard]] Picture::FrameGen::Mako::Generator* Mako() const { return m_mako.get(); }
 
+	// Before the grant is read: tells the stage of a generator that has ended by itself. That ends its grant, and KeepOnly frees it, what it still
+	// has on the GPU too: of MAKO FG's program only the thread that watches it knows between two flips, and that cannot.
+	void TellLost() const;
 	// Frees the one that was made under another grant, and tells the stage once nothing of it is left.
 	void KeepOnly(const Grant& grant);
-	// Before a frame goes to `grant`'s generator, after KeepOnly: makes it if there is none. False: the grant is over, or it could not start or was
-	// lost, which the stage is told.
+	// Before a frame goes to `grant`'s generator, after KeepOnly: makes it if there is none. False: the grant is over, or the generator has failed.
 	bool Ready(const Grant& grant);
 	// The dynamic cadence can have pictures from the one there is.
 	[[nodiscard]] bool WorksDynamic() const;

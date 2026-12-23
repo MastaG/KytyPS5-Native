@@ -106,6 +106,10 @@ namespace Libs::Graphics::FrameGen {
 namespace MakoFg       = Picture::FrameGen::Mako;
 namespace MakoSwitches = Picture::Control::Mako;
 
+void Generators::TellLost() const {
+	if (m_mako != nullptr && m_mako->Failed()) NativeUpscaler::FgLost(m_grant); // (it logs the cause itself)
+}
+
 void Generators::KeepOnly(const Grant& grant) {
 	if (m_grant.choice.maker == Maker::None || m_grant == grant) return;
 	m_fsr3.reset();
@@ -141,11 +145,7 @@ bool Generators::Ready(const Grant& grant) {
 			MakeMako(grant.choice.dynamic);
 		}
 	}
-	if (m_mako != nullptr && m_mako->Failed()) { // (it logs the cause itself)
-		NativeUpscaler::FgBroke("it could not start");
-		return false;
-	}
-	return true;
+	return m_mako == nullptr || !m_mako->Failed();
 }
 
 bool Generators::WorksDynamic() const {

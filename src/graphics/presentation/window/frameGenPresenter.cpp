@@ -8,6 +8,7 @@
 namespace Libs::Graphics {
 
 FrameGen::Grant FrameGenPresenter::TakeGrant() {
+	m_common.generators.TellLost();
 	const FrameGen::Grant grant = NativeUpscaler::FgAllowed();
 	if (!grant.choice.dynamic) m_dynamic.Stop();
 	m_common.generators.KeepOnly(grant);

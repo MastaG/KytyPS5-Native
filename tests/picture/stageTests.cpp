@@ -340,6 +340,37 @@ PICTURE_TEST(StageThatFails) {
 	CHECK(w.Is(State::Running) && w.starts == 2);
 }
 
+PICTURE_TEST(StageLostGenerator) { // it has ended by itself: at once, and the player reads whether it had run
+	World w;
+	w.works = false;
+	w.Choose(kProgram);
+	w.stage.Turn();
+	w.Flip();
+	const Grant first = w.made;
+	CHECK(first.choice == kProgram && w.Is(State::Starting));
+	w.stage.Lost(first);
+	CHECK(w.Is(State::Failed) && w.told == "off: it could not start" && !w.stage.Runs() && KeepLog::Count("\"state\":\"failed\"") == 1);
+	w.Look(400);
+	CHECK(w.HasNothing() && w.Is(State::Failed) && w.starts == 1); // not made again by itself
+
+	w.works = true;
+	w.Choose(kFsr3);
+	w.Look(2);
+	CHECK(w.Is(State::Running) && w.told.empty());
+	w.stage.Lost(first); // the presenter speaks of the one before
+	CHECK(w.Is(State::Running) && w.told.empty());
+	w.stage.Lost(w.made);
+	CHECK(w.Is(State::Failed) && w.told == "off: it stopped by itself" && w.notices == 2);
+	w.Look(3);
+	CHECK(w.HasNothing());
+
+	w.Choose(kProgram); // it has made a picture, and ends before the stage's next look
+	w.stage.Turn();
+	w.Flip();
+	w.stage.Lost(w.made);
+	CHECK(w.told == "off: it stopped by itself");
+}
+
 PICTURE_TEST(StageTroubleThatPasses) { // one frame in a format it does not take is no failure
 	World w;
 	w.Choose(kFsr3);

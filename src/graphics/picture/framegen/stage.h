@@ -68,10 +68,13 @@ public:
 	// Before a generator is made under a grant. False: that is over. After it: LetGo, once nothing of the generator is left.
 	bool Hold(const Grant& grant);
 	void LetGo();
-	void Worked() { worked_.store(true, std::memory_order_relaxed); } // a picture was made
+	void Worked(); // a picture was made
 	void Works();                                                     // the generator is ready: what was in its way is over
 	// The generator makes nothing. When no picture comes for 2 s, it has failed, and gives everything back.
 	void Broke(const char* why);
+	// This grant's generator has ended and makes no picture any more: it has failed now. The player reads whether it stopped or never started, the
+	// grant is over, and with it goes the generator, at the next Allowed; nobody makes it again before the player chooses.
+	void Lost(const Grant& grant);
 	// The game's frames have another look, and this size: a generator's images are as large, so for larger ones it asks again, and what failed
 	// with the last ones may work with these.
 	void FramesAre(Size size);
@@ -151,6 +154,7 @@ private:
 	std::atomic<uint64_t> flips_ {0};
 	std::atomic<long>     generator_mib_ {0}, guides_mib_ {0}; // what the last ones were asked for
 	std::atomic<bool>     guides_wanted_ {false}, worked_ {false};
+	std::atomic<bool>     made_ {false};           // a picture, under the present grant
 	std::atomic<bool>     measuring_ {false};      // a calibration has the guide buffer
 	std::atomic<bool>     measure_waits_ {false};  // it wants one, and there was no room
 	std::atomic<bool>     held_ {false};           // the presenter's generator

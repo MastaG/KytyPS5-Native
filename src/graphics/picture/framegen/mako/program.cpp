@@ -44,7 +44,7 @@ public:
 	void               RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) override;
 	void               Submitted(uint64_t tick) override {
 		m_last_tick = std::max(m_last_tick, tick);
-		if (Failed()) FreeAll(); // (the presenter keeps a failed one; the submission may have used what it holds)
+		if (Failed()) FreeAll(); // (now, not only with the object: the presenter drops a failed one at its next flip or vblank. The submission may have used what it holds)
 	}
 
 	// The program makes the frame halfway only.

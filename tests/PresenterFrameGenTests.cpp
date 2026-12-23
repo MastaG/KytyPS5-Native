@@ -52,6 +52,8 @@ struct World {
 	uint32_t grants     = 0;
 	int      generators = 0, made = 0, refuse = 0 /* percent of the frames a generator refuses */;
 	bool     held = false, revoked = false; // revoked: the grant ends between being read and a generator being made
+	bool     ended = false;                 // MAKO FG's program, by itself
+	int      losses = 0;                    // how often the stage was told
 	int      spare_frames = 0;              // how often the pool was told that frame generation has begun, and not that it has ended
 	std::vector<Picture::Size> sizes;       // of the shown frames, as the stage is told
 	Picture::Size              largest;     // that it has room for; 0 x 0: any
@@ -114,6 +116,12 @@ void FgLetGo() {
 void     FgWorked() {}
 void     FgWorks() {}
 void     FgBroke(const char*) {}
+void     FgLost(const Grant& grant) {
+	CHECK(g.generators == 1);
+	if (grant != g.grant) return;
+	g.losses++;
+	g.grant = {};
+}
 void     FgFramesAre(Picture::Size size) {
 	g.sizes.push_back(size);
 	if (g.largest != Picture::Size {} && size.w > g.largest.w) g.grant = {};
@@ -211,10 +219,10 @@ namespace Picture::FrameGen::Mako {
 struct Fake final: Generator {
 	Counted counted;
 	bool    reset = true;
-	[[nodiscard]] bool Failed() const override { return false; }
+	[[nodiscard]] bool Failed() const override { return g.ended; }
 	void               Reset() override { reset = true; }
 	bool               RecordInput(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override { return true; }
-	bool               Schedule() override { return !g.Chance(g.refuse); }
+	bool               Schedule() override { return !g.ended && !g.Chance(g.refuse); }
 	void               RecordOutput(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override {}
 	void               Submitted(uint64_t) override {}
 	[[nodiscard]] bool CanDynamic() const override { return true; }
@@ -402,6 +410,41 @@ void GrantThatEnds() {
 		side.Clear();
 	}
 }
+// ---- A generator that ends by itself, between two flips or at its start: the stage hears of it once, everything goes, and none is made again ----
+void GeneratorThatEnds() {
+	for (const Choice& choice: {Choice {Maker::Mako}, Choice {Maker::Mako, true}}) {
+		for (const bool flips: {true, false}) {
+			for (const bool at_start: {true, false}) {
+				Begin("GeneratorThatEnds", 0, choice);
+				Side       side;
+				const auto step = [&](bool flip) {
+					g.now += 1.0 / 30;
+					if (flip) side.Flip(side.NewFrame());
+					(void)side.framegen.Vblank();
+				};
+				if (!at_start) {
+					for (int i = 0; i < 8; i++) step(true);
+					CHECK(g.generators == 1 && g.made == 1);
+				}
+				g.ended = true;
+				step(flips || at_start);
+				CHECK(g.losses == 1 && g.generators == 0 && !g.held && g.spare_frames == 0 && g.sets.empty());
+				for (int i = 0; i < 8; i++) step(true);
+				CHECK(g.losses == 1 && g.made == 1);
+				g.ended = false;
+				g.Allow(choice); // chosen again
+				for (int i = 0; i < 8; i++) step(true);
+				CHECK(g.made == 2 && g.generators == 1);
+				g.ended = true; // and another choice at the same moment: that one's grant stays
+				g.Allow({Maker::Fsr3});
+				step(true);
+				CHECK(g.losses == 1 && g.made == 3 && g.generators == 1 && g.grant.choice.maker == Maker::Fsr3);
+				g.Allow({});
+				side.Clear();
+			}
+		}
+	}
+}
 // ---- The stage hears of another size before a generator gets a frame of it, and once ----
 void FramesOfAnotherSize() {
 	for (const Choice& choice: kChoices) {
@@ -458,6 +501,7 @@ int main() {
 	GivenUpFrameTakesItsTime();
 	GeneratorThatMakesNothing();
 	GrantThatEnds();
+	GeneratorThatEnds();
 	FramesOfAnotherSize();
 	VblanksBeforeTheDynamicCadence();
 	std::printf("PresenterFrameGenTests: ok\n");

@@ -193,7 +193,7 @@ void Runtime::Submitted(uint64_t tick) {
 	m_dump.Submitted(tick);
 	m_passes.Submitted(tick);
 	m_guides.Submitted(tick);
-	if (m_failed) FreeAll(); // (the presenter keeps a failed one; the submission may have used what it holds)
+	if (m_failed) FreeAll(); // (now, not only with the object: the presenter drops a failed one at its next flip or vblank. The submission may have used what it holds)
 }
 
 bool Runtime::Schedule() {
