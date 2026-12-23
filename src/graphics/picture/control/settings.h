@@ -87,7 +87,7 @@ struct StartFacts {
 	Titles::Sizing sizing {};
 	int            written_level         = Titles::kNoLevel; // the size this start was made with (titles/renderSize.h, WrittenSize)
 	bool           dynamic_framegen_only = false;
-	bool (*full_missing)()               = nullptr; // the files of HlxFull are not here
+	bool (*full_missing)()               = [] { return false; }; // the files of HlxFull are not here; asked only of who wants it: it looks for them
 };
 struct Start {
 	Choices      choices;

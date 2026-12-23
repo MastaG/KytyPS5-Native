@@ -35,6 +35,12 @@ Choices With(UpscalerKind up, Preset preset, int level, int output_h = 0) {
 constexpr ChangeFacts kTable {.sizing = {.table = true}};
 } // namespace
 
+PICTURE_TEST(StartFactsNobodyFilledIn) {
+	const Quiet quiet;
+	const auto  s = StartWith({}, {.upscaler = UpscalerKind::HlxFull}, {});
+	CHECK(s.choices.upscaler == UpscalerKind::HlxFull && !s.full_missing);
+}
+
 PICTURE_TEST(SettingsKeys) {
 	CHECK(UpscalerOfKey("hlx_fsr4") == UpscalerKind::Hlx && UpscalerOfKey("hlx_dlss_e") == UpscalerKind::HlxDlss);
 	CHECK(UpscalerOfKey("fsr3") == UpscalerKind::Fsr3 && UpscalerOfKey("hlx_fsr4_full") == UpscalerKind::HlxFull);
