@@ -51,6 +51,16 @@ PICTURE_TEST(MakoProgramRuns) {
 	CheckRules();
 }
 
+// Without memory for a context the program refuses it, the usual case on a full board. The presenter does not stand still for it, however long
+// the program takes to clear up.
+PICTURE_TEST(MakoProgramRefusesAContext) {
+	StandInProgram::Prepare({.refuse_open = "no memory", .slow_to_close = true});
+	MakoWorld w(MakoWorld::OwnProgram {});
+	CHECK(!w.Fixed());
+	CheckOff(w);
+	CHECK(!StandInProgram::Waited());
+}
+
 PICTURE_TEST(MakoProgramRefusesAFrame) {
 	for (const int at: {1, 2, 3}) {
 		StandInProgram::Prepare({.refuse_at = at});

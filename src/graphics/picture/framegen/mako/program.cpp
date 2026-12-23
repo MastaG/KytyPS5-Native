@@ -158,7 +158,10 @@ bool Program::OpenContext(vk::Extent2D extent, Encoding encoding) {
 		Lose("mako-fg-host stopped responding (open)");
 		return false;
 	}
-	if (reply.failed != 0) return Off("open: " + Protocol::TextOf(reply));
+	if (reply.failed != 0) {
+		m_context.Close(); // (no context, so no GPU work of it to wait for: FreeAll would, on the presenter's thread)
+		return Off("open: " + Protocol::TextOf(reply));
+	}
 	m_context.SetReplyTimeout(kReplySeconds);
 	std::fprintf(stderr, "[MAKO FG] context %ux%u %s, motion period %d, flow %.3f, analysis %ux%u, %.0f MB shared\n", extent.width, extent.height,
 	             encoding == Encoding::Hdr10Pq ? "HDR10 PQ" : "SDR 8-bit", open.period, static_cast<double>(open.flow), reply.first, reply.second,
