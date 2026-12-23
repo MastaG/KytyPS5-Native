@@ -253,7 +253,7 @@ bool GameStretches() { return g_run.title.Profile().last_pass.has_value(); }
 bool FgDynamicOnly() { return g_run.title.Profile().framegen.dynamic_only; }
 bool PssrRoute() { return g_run.title.PssrRoute(); }
 Settings CurrentSettings() { return g_run.choices.Now(); }
-void ApplySettings(const Settings& s) { g_run.changes.Apply(s); }
+void ApplySettings(const Control::Change& asked) { g_run.changes.Apply(asked); }
 bool UpscalerAvailable(UpscalerKind u) { return g_run.changes.Available(u); }
 bool HlxDlssBuilt() { return !g_run.choices.DlssFilesMissing(); }
 bool FullAskedMissing() { return g_run.choices.FullMissing(); }

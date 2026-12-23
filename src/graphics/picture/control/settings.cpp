@@ -176,6 +176,17 @@ void LogStart(const Start& start, const Choices& now) {
 }
 
 // ---- A change during play ----
+Settings Change::Of(Settings now) const {
+	now.upscaler  = upscaler.value_or(now.upscaler);
+	now.output_h  = output_h.value_or(now.output_h);
+	now.sharpness = sharpness.value_or(now.sharpness);
+	if (render) {
+		now.preset = render->preset;
+		now.level  = render->level;
+	}
+	return now;
+}
+
 Changed ChangeTo(const Choices& now, const Settings& asked, const ChangeFacts& facts) {
 	Changed  to {.next = now};
 	Choices& c   = to.next;

@@ -28,18 +28,6 @@ namespace Picture::Run {
 namespace {
 using Control::FrameGenMode;
 using Control::UpscalerKind;
-
-// What `in` asks for, as a change of `now`: what is in it as it was in `seen`, the choices it was made from, nobody has asked to change.
-Control::Settings AskedOf(const Control::Settings& in, const Control::Settings& seen, const Control::Settings& now) {
-	Control::Settings s = now;
-	if (in.upscaler != seen.upscaler) s.upscaler = in.upscaler;
-	if (in.output_h != seen.output_h) s.output_h = in.output_h;
-	if (in.level != seen.level || in.preset != seen.preset) {
-		s.level  = in.level;
-		s.preset = in.preset;
-	}
-	return s;
-}
 } // namespace
 
 Changes::Changes(Title& title, Choices& choices, Guides& guides, Upscaler& upscaler, Frames& frames, const Emulator& emulator)
@@ -49,21 +37,22 @@ bool Changes::Available(UpscalerKind upscaler) const {
 	return upscaler != UpscalerKind::HlxFull || !choices_.FullFilesMissing();
 }
 
-void Changes::Apply(const Control::Settings& in) {
+void Changes::Apply(const Control::Change& asked) {
 	std::lock_guard lock(mutex_);
-	ApplyNow(in);
+	ApplyNow(asked);
 }
 // The game's own changes (Choices::RenderAt, Frames::BestSizeFound) do not wait for this: what is asked for is decided on the choices as they are when it is
 // stored, and what nobody asked for stays as it is then.
-void Changes::ApplyNow(const Control::Settings& in) {
+void Changes::ApplyNow(const Control::Change& asked) {
 	if (!choices_.Offered()) return;
 	choices_.Automatic().UpscalerChosen(); // (by the player, or by the automatic start itself)
+	const auto seen = choices_.Now();
+	const auto in   = asked.Of(seen);
 	if (!Available(in.upscaler)) { // (the menu does not offer it then)
 		refusal_.Set(in.upscaler, Control::kNotInTheFiles);
 		LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"missing\"}", UpscalerName(in.upscaler));
 		return;
 	}
-	const auto seen = choices_.Now();
 	if (in.upscaler != UpscalerKind::Game && in.upscaler != seen.upscaler && !Upscale::IsUp(upscaler_.Session().Now())) {
 		// (Frame generation gives all it has back for the start, and FSR3's memory goes first; then the start looks again: Upscaler::MakeRoom.)
 		const auto level    = Titles::LevelSize(in.level);
@@ -76,7 +65,7 @@ void Changes::ApplyNow(const Control::Settings& in) {
 		}
 	}
 	const auto facts  = choices_.Facts();
-	const auto decide = [&](const Control::Choices& now) { return Control::ChangeTo(now, AskedOf(in, seen, now), facts); };
+	const auto decide = [&](const Control::Choices& now) { return Control::ChangeTo(now, asked.Of(now), facts); };
 	auto       to     = decide(choices_.Now());
 	if (to.other_upscaler) { // (not at a render size's change: that comes here too)
 		choices_.ForgetFullMissing(); // (another choice: Full is no longer the one asked)
@@ -105,7 +94,7 @@ void Changes::ApplyNow(const Control::Settings& in) {
 	}
 	stop_old();
 	// (live: the next frame's) A sharpness other than the one in use is the former menu's FSR 3.1 row (KYTY_MENU_LEGACY).
-	if (in.sharpness != seen.sharpness) {
+	if (asked.sharpness) {
 		emulator_.set_sharpen_step(in.sharpness >= 0 && in.sharpness <= 10 ? in.sharpness : -1, false);
 	}
 	choices_.PassSharpenOn();
@@ -163,7 +152,7 @@ void Changes::SetRenderSize(const RenderResolution::Choice& row, bool now) {
 	}
 	const auto s = Control::WithRow(choices_.Now(), row, choices_.Facts());
 	LogJson("{\"event\":\"render_resolution\",\"choice\":\"%s\",\"applies\":\"now\",\"level\":%d}", key.c_str(), s.level);
-	ApplyNow(s);
+	ApplyNow({.render = {{.preset = s.preset, .level = s.level}}});
 }
 void Changes::FindBestAgain() {
 	if (choices_.TableMapped() && choices_.Now().row == RenderResolution::Kind::Scale) title_.Table().FindBest();
@@ -202,10 +191,8 @@ void Changes::InputProven() {
 	{
 		std::lock_guard lock(mutex_);
 		if (const auto up = choices_.Automatic().TakeUpscaler()) { // (nothing when the player has chosen one)
-			Control::Settings s = choices_.Now();
-			s.upscaler          = *up;
-			ApplyNow(s);
-			LogJson("{\"event\":\"auto\",\"upscaler\":\"%s\"}", UpscalerName(s.upscaler));
+			ApplyNow({.upscaler = *up});
+			LogJson("{\"event\":\"auto\",\"upscaler\":\"%s\"}", UpscalerName(*up));
 		}
 	}
 	if (fg == FrameGenMode::Off) return;

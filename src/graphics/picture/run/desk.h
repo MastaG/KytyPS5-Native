@@ -31,7 +31,7 @@ bool PssrRoute();
 
 // ---- The upscaler ----
 Settings CurrentSettings();
-void     ApplySettings(const Settings& s);
+void     ApplySettings(const Control::Change& asked); // what is not set in it stays as it is
 // Whether the upscaler's files are on this PC: false for HlxFull without dlls/hlx-full (a HelixSR release without it),
 // true for the others (their own checks: HLX DLSS's one-time setup, the status line).
 bool     UpscalerAvailable(UpscalerKind u);

@@ -73,10 +73,7 @@ void Starts() {
 
 void Choose(const char* what, UpscalerKind upscaler, int output_h = 0) {
 	Step(std::string("the player chooses: ") + what, [&] {
-		NU::Settings s = NU::CurrentSettings();
-		s.upscaler     = upscaler;
-		s.output_h     = output_h;
-		NU::ApplySettings(s);
+		NU::ApplySettings({.upscaler = upscaler, .output_h = output_h});
 	});
 }
 
@@ -505,11 +502,7 @@ void NoProfile() {
 void MenuLooksOnce() { MenuLooks(); }
 void KytyUpscalerInPlay() {
 	MenuLooks();
-	Step("the player takes FSR 3.1.4 (Kyty)", [] {
-		auto s     = NU::CurrentSettings();
-		s.upscaler = NU::UpscalerKind::Fsr3;
-		NU::ApplySettings(s);
-	});
+	Step("the player takes FSR 3.1.4 (Kyty)", [] { NU::ApplySettings({.upscaler = NU::UpscalerKind::Fsr3}); });
 	MenuLooks();
 }
 void EngineTakesOutput() { // (loader/renderDrsBounds.h: an engine with an upscale target)
