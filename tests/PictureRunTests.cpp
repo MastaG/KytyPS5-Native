@@ -17,10 +17,12 @@
 #include "fakeBoard.h"
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/frameFit.h"
+#include "graphics/picture/adapters/liveCheck.h"
 #include "graphics/picture/adapters/writerChoice.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/settings.h"
+#include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/framegen/stageState.h"
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/ledger/missingGuides.h"
@@ -114,6 +116,7 @@ Run::GameRun& NewRun(const Env& more, const char* title = "PPSA38500") {
 	FakeBoard::g_server.takes = 0;
 	g_own_takes = 0;
 	g_own_there = true;
+	Control::ClearFallback("upscaler");
 	g_sharpen = -1;
 	MemoryIs(kPlenty);
 	static auto& runs = *new std::vector<Run::GameRun*>; // (held, so that a leak checker finds nothing lost)
@@ -273,6 +276,18 @@ void Starts(Run::GameRun& run) {
 	run.frames.StartWorker();
 	CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = run.upscaler.Session().Now()}) == Adapters::Admission::Starts);
 }
+void Proves(Run::GameRun& run) { // the check of its first frames passes
+	for (int i = 0; i < Adapters::LiveCheck::kPasses; i++) run.title.Complete(TaaFrame());
+	CHECK(run.title.Verified());
+}
+std::string RowOfUpscaler(Run::GameRun& run) { // as the player reads it: what runs instead, and why; empty: it runs as asked, or nothing is said yet
+	std::this_thread::sleep_for(std::chrono::milliseconds(600)); // (a tick does something every half second)
+	run.notices.Tick();
+	for (const auto& f: Control::RunningFallbacks().All()) {
+		if (f.row == "upscaler") return f.running + ": " + f.why;
+	}
+	return {};
+}
 } // namespace
 
 // The server's first frame is a trial on the start's thread, in the sizes that the game's first one will have: it is upscaled at the last pass, though this title's
@@ -314,6 +329,7 @@ PICTURE_TEST(RunGivesWay) {
 	auto&     session    = run.upscaler.Session();
 	auto&     stage      = run.guides.Stage();
 	run.upscaler.GameMemory().SetRanges({{0x7000000000ull, 0x7000000000ull + (253ull << 20u)}});
+	Proves(run);
 	Starts(run);
 	CHECK(Soon([&] { return session.Running(); }) && run.upscaler.GameMemory().Away()); // (lent meanwhile)
 	run.changes.SetFrameGen(FrameGenMode::Fsr3);
@@ -326,13 +342,16 @@ PICTURE_TEST(RunGivesWay) {
 	CHECK(Soon([&] { stage.FlipPassed(); return !stage.Holds(); }));
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }));
 	CHECK(session.Now().no_room && FakeBoard::g_images == 0 && FakeBoard::g_server.ended == FakeBoard::g_server.started);
+	CHECK(RowOfUpscaler(run).empty()); // it is not known yet what runs instead
 
 	auto& own = run.upscaler.GameMemory();
 	MemoryIs({.available = 224 + 63});
 	run.upscaler.GiveGameMemoryBack(); // (a frame of the game's asks for it)
 	CHECK(Soon([&] { return own.Short(); }) && own.Away()); // it would bring the lack back
+	CHECK(RowOfUpscaler(run) == std::string(Control::kPlainScaling) + ": there was not enough memory for it");
 	MemoryIs({.available = 224 + 64});
 	CHECK(Soon([&] { run.upscaler.GiveGameMemoryBack(); return !own.Away(); }));
+	CHECK(RowOfUpscaler(run) == "Game's own: there was not enough memory for it");
 	const int starts = FakeBoard::g_server.started;
 	for (int i = 0; i < 50; i++) {
 		CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()}) != Adapters::Admission::Starts);
@@ -359,6 +378,7 @@ PICTURE_TEST(RunStartsAgainWhereItRan) {
 	auto&      session = run.upscaler.Session();
 	const long counted = run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1440, 2160);
 	run.upscaler.GameMemory().SetRanges({{0x7000000000ull, 0x7000000000ull + (253ull << 20u)}});
+	Proves(run);
 	FakeBoard::g_server.takes = counted - 80;
 	g_own_takes               = 167;
 	MemoryIs({.available = counted - 80 + 87, .swappable = 62, .swap_free = 30000});
@@ -382,8 +402,10 @@ PICTURE_TEST(RunStartsAgainWhereItRan) {
 	MemoryIs({.available = 247, .swappable = 62});
 	Starts(run);
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && session.Now().no_room && own.Away());
+	CHECK(RowOfUpscaler(run).empty()); // (plain scaling, for a moment)
 	run.upscaler.GiveGameMemoryBack();
 	CHECK(Soon([&] { return !own.Away(); }) && !own.Short() && Memory::ReadSystemMemory(true).available == 80);
+	CHECK(RowOfUpscaler(run) == "Game's own: there was not enough memory for it");
 }
 
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.

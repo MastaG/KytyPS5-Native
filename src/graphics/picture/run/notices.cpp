@@ -161,7 +161,7 @@ void Notices::Tick() {
 	TellGuides();
 	TellBackend();
 	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that)
-	if (const auto run = upscaler_.Session().Now(); run.failed == Upscale::FailedAt::Frame) {
+	if (const auto run = upscaler_.Session().Now(); run.failed != Upscale::FailedAt::None) {
 		// (nor is what runs instead, until the game's own upscaler has its memory back or there was none for it)
 		if (Upscale::StopAhead(run) || (upscaler_.GameMemory().Away() && !upscaler_.GameMemory().Short())) return;
 	}
