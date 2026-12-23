@@ -80,16 +80,18 @@ HelperStart PrepareHelper(const HelperPaths& paths, Network network, const std::
 	             home + "/helper/hlx_server.exe.so",
 	             WinePath(home + (network == Network::Fsr4Full ? kFsr4FullDll : kFsr4Dll)),
 	             WinePath(home + kDlssDll)};
-	for (const std::string& e: environment) {
-		if (!e.starts_with("WINE") && !e.starts_with("KYTY_HLX_SOCKET=") && !e.starts_with("KYTY_UPSCALER=")) r.env.push_back(e);
+	const std::vector<std::string> own {
+	    std::string("KYTY_UPSCALER=") + HelperName(network), // (Kyty's is what the game started with, not the present choice)
+	    "WINEPREFIX=" + home + "/wine-prefix", "WINEDEBUG=-all",
+	    // Off (=d): Wine's services and touch keyboard, about 40 MB the helper never uses. explorer.exe stays: DXGI waits for its desktop.
+	    "WINEDLLOVERRIDES=d3d12,d3d12core,dxgi=n;mscoree,mshtml=;tabtip.exe,winedevice.exe,plugplay.exe,rpcss.exe,svchost.exe=d",
+	    "VKD3D_SHADER_CACHE_PATH=" + home + "/cache/hlx-game/vkd3d", "MESA_SHADER_CACHE_DIR=" + home + "/cache/hlx-game/mesa",
+	    "KYTY_HLX_SOCKET=" + start.socket, "KYTY_HLX_NGX_DIR=" + WinePath(home + "/logs/ngx")};
+	for (const std::string& e: environment) { // no name twice, and none of Wine's
+		const std::string name = e.substr(0, e.find('=')) + "=";
+		if (!e.starts_with("WINE") && std::none_of(own.begin(), own.end(), [&](const std::string& o) { return o.starts_with(name); })) r.env.push_back(e);
 	}
-	r.env.insert(r.env.end(),
-	             {std::string("KYTY_UPSCALER=") + HelperName(network), // (Kyty's own is what the game started with, not the present choice)
-	              "WINEPREFIX=" + home + "/wine-prefix", "WINEDEBUG=-all",
-	              // Off (=d): Wine's services and touch keyboard, about 40 MB the helper never uses. explorer.exe stays: DXGI waits for its desktop.
-	              "WINEDLLOVERRIDES=d3d12,d3d12core,dxgi=n;mscoree,mshtml=;tabtip.exe,winedevice.exe,plugplay.exe,rpcss.exe,svchost.exe=d",
-	              "VKD3D_SHADER_CACHE_PATH=" + home + "/cache/hlx-game/vkd3d", "MESA_SHADER_CACHE_DIR=" + home + "/cache/hlx-game/mesa",
-	              "KYTY_HLX_SOCKET=" + start.socket, "KYTY_HLX_NGX_DIR=" + WinePath(home + "/logs/ngx")});
+	r.env.insert(r.env.end(), own.begin(), own.end());
 	r.log          = home + "/logs/hlx_server-" + pid + ".log";
 	r.ends_with_us = true;
 	return start;

@@ -45,7 +45,7 @@ struct Home {
 
 } // namespace
 
-// The whole request, as nativeUpscaler.cpp's own function made it before this one took over (recorded from it).
+// The whole request.
 PICTURE_TEST(HelperStartRequest) {
 	HelperPaths p;
 	p.home = "/h";
@@ -68,9 +68,9 @@ PICTURE_TEST(HelperStartRequest) {
 		CHECK(s.request.fd == -1 && s.request.fd_as == -1 && s.request.ends_with_us);
 		CHECK(s.request.args == (std::vector<std::string> {"/bin/sh", "-c", "echo 1000 > /proc/self/oom_score_adj; exec \"$0\" \"$@\"", "/p/files/bin/wine",
 		                                                   "/h/helper/hlx_server.exe.so", c.dll, "Z:\\h\\dlls\\hlx-dlss\\helixsr.dll"}));
-		// (a name that comes twice: the shell passes the last one on)
+		// (of Kyty's own what the helper gets another value for is left out: no name comes twice)
 		CHECK(s.request.env == (std::vector<std::string> {
-		                           "A=1", "WINDOW=2", "KYTY_HLX_SOCKET_X=3", "KYTY_UPSCALER_FIT=1", "MESA_SHADER_CACHE_DIR=/m", "KYTY_HLX_BACKEND=vulkan", c.name,
+		                           "A=1", "WINDOW=2", "KYTY_HLX_SOCKET_X=3", "KYTY_UPSCALER_FIT=1", "KYTY_HLX_BACKEND=vulkan", c.name,
 		                           "WINEPREFIX=/h/wine-prefix", "WINEDEBUG=-all",
 		                           "WINEDLLOVERRIDES=d3d12,d3d12core,dxgi=n;mscoree,mshtml=;tabtip.exe,winedevice.exe,plugplay.exe,rpcss.exe,svchost.exe=d",
 		                           "VKD3D_SHADER_CACHE_PATH=/h/cache/hlx-game/vkd3d", "MESA_SHADER_CACHE_DIR=/h/cache/hlx-game/mesa",
