@@ -82,7 +82,9 @@ struct World {
 	};
 	double              screen  = 0;  // its shortest frame in seconds; 0: nobody looks
 	bool                newest  = false; // it shows the newest picture it has when it can (mailbox), and nobody waits for it
-	double              latency = -1; // from a submission to its end; below 0: any
+	double              latency = -1, swing = 0; // from a submission to its end (below 0: any), and so much more for every second one
+	double              drawing = 0.0006;        // seconds that the present thread needs for a picture whose image is not drawn yet
+	uint64_t            submissions = 0;
 	std::vector<Handed> handed;
 	uint64_t            ahead   = 0; // the frame whose image is drawn already
 
@@ -99,7 +101,7 @@ void HandOver(const Frame& f) {
 	World::Handed h {.serial = f.serial, .generated = g.generated.contains(f.serial), .ahead = std::exchange(g.ahead, 0) == f.serial};
 	if (!g.newest && g.handed.size() >= 2) g.now = std::max(g.now, g.handed[g.handed.size() - 2].shown);
 	const auto work = g.done.find(f.present_tick);
-	g.now += h.ahead ? 0.0001 : 0.0006;
+	g.now += h.ahead ? 0.0001 : g.drawing;
 	h.at    = g.now;
 	h.ready = std::max(g.now + (h.ahead ? 0 : 0.0004), h.generated && work != g.done.end() ? work->second : 0);
 	h.shown = g.handed.empty() ? h.ready : std::max(h.ready, g.handed.back().shown + g.screen);
@@ -202,7 +204,7 @@ void Frame::EnsureView(GraphicContext&) {}
 CommandBuffer&    CommandScheduler::BeginCommand() { return reinterpret_cast<CommandBuffer&>(g_command); }
 vk::CommandBuffer CommandBuffer::Handle() const { return vk::CommandBuffer(reinterpret_cast<VkCommandBuffer>(0x77)); }
 uint64_t          CommandScheduler::Submit(SubmitInfo) {
-	g.done[++g.tick] = g.now + (g.latency >= 0 ? g.latency : 0.001 + 1e-5 * (g.random() % 600));
+	g.done[++g.tick] = g.now + (g.latency >= 0 ? g.latency + (++g.submissions % 2 == 0 ? g.swing : 0) : 0.001 + 1e-5 * (g.random() % 600));
 	return g.tick;
 }
 void CommandScheduler::Wait(uint64_t t) { g.now = std::max(g.now, g.done[t]); }
@@ -567,16 +569,46 @@ SeenNewest SeenOnMailbox(Maker maker, const PaceSettings& pace, double fps) {
 	return s;
 }
 
+// ---- Each of the pacing's settings does what it says ----
+void EachPaceSettingHolds() {
+	const auto   interval = [](int) { return 1.0 / 30; };
+	const double half     = 0.5 / 30;
+	for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+		const Seen drawn_then = SeenOnVrr("EachPaceSettingHolds", maker, {.draw_ahead = false}, interval);
+		CHECK(drawn_then.ahead == 0 && std::abs(drawn_then.real.Mean() - half) < 0.001);
+		// What drawing and handing over take is made up for by the lead: half a millisecond of it here.
+		const Seen without = SeenOnVrr("EachPaceSettingHolds", maker, {.lead = false, .draw_ahead = false}, interval);
+		CHECK(without.generated.Mean() > drawn_then.generated.Mean() + 0.0004 && without.generated.Mean() < drawn_then.generated.Mean() + 0.0008);
+	}
+	// Generated pictures that take 4 ms and 8 ms in turn: half an interval after each, or the middle between them.
+	const auto swings = [&](PaceMode mode) {
+		Begin("EachPaceSettingHolds", 0, {Maker::Fsr3});
+		g.latency = 0.004;
+		g.swing   = 0.004;
+		Side side({.mode = mode});
+		PlayVrr(side, interval, 400);
+		side.Clear();
+		return Look();
+	};
+	const Seen halfway = swings(PaceMode::Halfway), midway = swings(PaceMode::Midway);
+	CHECK(halfway.generated.most - halfway.generated.least < 0.001 && halfway.real.most - halfway.real.least > 0.007);
+	CHECK(std::abs(midway.generated.most - midway.generated.least - 0.002) < 0.0005 && std::abs(midway.real.most - midway.real.least - 0.006) < 0.0005); // (what cannot be known is what the next one takes)
+}
+
 // ---- The lines of every 5 seconds tell the one from the other ----
 void EvennessIsTold() {
 	const std::string path = std::filesystem::temp_directory_path() / ("kyty-told-" + std::to_string(::getpid()));
-	const auto        told = [&path](const Choice& choice, const PaceSettings& pace, bool vrr) { // the last line of the pacing
+	double            drawing = 0.0006;
+	int               refuse  = 0;
+	const auto        told = [&](const Choice& choice, const PaceSettings& pace, bool vrr) { // the last line of the pacing
 		Begin("EvennessIsTold", 0, choice);
 		g.latency = 0.005;
+		g.drawing = drawing;
+		g.refuse  = refuse;
 		CHECK(std::freopen(path.c_str(), "w", stderr) != nullptr);
 		Side side(pace);
 		if (vrr) {
-			PlayVrr(side, [](int i) { return i == 330 ? 0.012 : 1.0 / 30; }, 480); // (one frame comes long before its time)
+			PlayVrr(side, [&](int i) { return i == 330 && drawing < 0.001 ? 0.012 : 1.0 / 30; }, 480); // (one frame comes long before its time)
 		} else {
 			PlayFixed(side, 1.0 / 30, 480, 60);
 		}
@@ -605,6 +637,12 @@ void EvennessIsTold() {
 		CHECK(numbers(fixed)[1] > 16.1 && numbers(fixed)[2] < 17.3 && fixed.find("real frames") == std::string::npos); // they have no time there
 	}
 	CHECK(!told({Maker::Fsr3, true}, {}, true).empty());
+	drawing = 0.0045; // the present thread needs longer than the lead may be, and draws at the frame's time
+	const std::string late = told({Maker::Fsr3}, {.draw_ahead = false}, true);
+	CHECK(late.find(" 0 at their time, 0 early (the next flip came first), 1") != std::string::npos); // (over a hundred)
+	drawing = 0.0006;
+	refuse  = 20; // frames that the generator refuses are shown by themselves: the time to them and from them is not frame generation's
+	CHECK(numbers(told({Maker::Fsr3}, {}, true))[2] < 25);
 	std::filesystem::remove(path);
 }
 
@@ -819,6 +857,7 @@ int main() {
 	for (int seed = 0; seed < 600; seed++) AnyDisplay(seed);
 	GivenUpFrameTakesItsTime();
 	RealFrameMidwayWithVrr();
+	EachPaceSettingHolds();
 	EvennessIsTold();
 	GameOfAnyRateWithVrr();
 	FixedRefreshStays();
