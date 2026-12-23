@@ -15,12 +15,9 @@ bool Later(uint32_t a, uint32_t b) {
 } // namespace
 
 std::optional<SharedImages::Textures> SharedImages::Import(ImageFiles&& files, const ImageLayout& layout, bool keep_output) {
-	if (kept_ == kMostKept) {
-		LogJson("{\"event\":\"error\",\"what\":\"upscaler images\",\"why\":\"too many are kept for the GPU\",\"kept\":%u}", kept_);
-		return std::nullopt;
-	}
+	if (Full()) return std::nullopt;
 	if (defer_) Reap(kImportWaitSec);
-	const uint64_t first = kBase + uint64_t {kept_} * Wire::kRegions * Gpu::kImportRoom;
+	const uint64_t first = kBase + uint64_t {kept_.load()} * Wire::kRegions * Gpu::kImportRoom;
 	Textures       out {};
 	for (size_t i = 0; i < out.size(); i++) {
 		const Gpu::LinearPlane& p     = layout.plane[i];

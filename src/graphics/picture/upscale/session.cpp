@@ -85,6 +85,11 @@ HelperLink* Session::Link() {
 bool Session::Start(const std::function<Network()>& chosen, std::function<bool()> work) {
 	const Network network = chosen();
 	if (Tell(Event::StartAsked, network) != Act::Start) return false;
+	if (network != Network::None && GpuStuckTwice()) { // (before `work`, which takes the game's memory first; it could only fail)
+		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"images_kept\"}");
+		(void)Tell(Event::StartFailed);
+		return false;
+	}
 	std::thread([this, work = std::move(work)] { (void)Tell(work() ? Event::StartDone : Event::StartFailed); }).detach();
 	if (chosen() != network) AskStop();
 	return true;

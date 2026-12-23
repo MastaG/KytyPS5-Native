@@ -33,6 +33,7 @@ struct UpscalerFacts {
 	bool frame_failed   = false;
 	bool start_failed   = false;
 	bool no_memory      = false; // what failed did so for memory
+	bool gpu_stuck      = false; // no upscaler can start any more before the game is started again (upscale/session.h, GpuStuckTwice)
 	bool files_missing  = false;
 	bool runs           = false;
 	// PSSR: the upscaler takes the game's own packets, and a plain scaling pass writes those it does not take.

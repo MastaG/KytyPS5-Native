@@ -178,7 +178,7 @@ PICTURE_TEST(ImagesKept) {
 		constexpr uint64_t kSet = 6 * 0x10000000ull;
 		for (uint64_t set = 0; set < SharedImages::kMostKept; set++) {
 			const auto got = f.Import(true);
-			CHECK(got && (*got)[0].Base40() == 0x640000000000ull + set * kSet && (*got)[5].Base40() == 0x640000000000ull + set * kSet + 5 * 0x10000000ull);
+			CHECK(!f.images.Full() && got && (*got)[0].Base40() == 0x640000000000ull + set * kSet && (*got)[5].Base40() == 0x640000000000ull + set * kSet + 5 * 0x10000000ull);
 			f.images.Drop(); // (an ordinary stop: the addresses are used again)
 			CHECK(Board::The().freed.size() == 6 * (set + 1));
 			CHECK(f.Import(true).has_value() && Board::The().at.back() == 0x640000000000ull + set * kSet + 5 * 0x10000000ull);
@@ -189,7 +189,7 @@ PICTURE_TEST(ImagesKept) {
 			CHECK(Board::The().freed.size() == 6 * (set + 1) && PictureTests::OpenFiles() == files);
 		}
 		const size_t mapped = Board::The().at.size();
-		CHECK(!f.Import() && Board::The().at.size() == mapped && g_log.back().starts_with("{\"event\":\"error\",\"what\":\"upscaler images\""));
+		CHECK(f.images.Full() && !f.Import() && Board::The().at.size() == mapped);
 	}
 }
 

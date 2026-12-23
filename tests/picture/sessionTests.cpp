@@ -120,6 +120,27 @@ PICTURE_TEST(RunFailsToStart) {
 	CHECK(Why() == "fsr3_start" && Notes::The().Take() == "hlx_start_failed, join");
 }
 
+// Two runs have left their images to a GPU that may still get to them. No further start can end well, so none takes anything for it.
+PICTURE_TEST(RunGpuStuckTwice) {
+	FakeSession f;
+	for (uint32_t i = 0; i < SharedImages::kMostKept; i++) {
+		CHECK(!f.session.GpuStuckTwice() && f.Start());
+		f.session.AskStop();
+		g_now += 2;
+		f.session.StopWhenDrained([] { return ImageUse::Unknown; });
+		CHECK(Is(f.session, Phase::Off));
+	}
+	Notes::The().Take();
+	bool worked = false;
+	for (const Network next: {Network::Fsr4, Network::Fsr31}) { // the restart, and then another choice
+		CHECK(!f.session.Start(Always(next), [&] { return worked = true; }) && f.session.GpuStuckTwice());
+		CHECK(Is(f.session, Phase::Failed, FailedAt::Start) && Notes::The().Take() == "hlx_start_failed" && Why() == "images_kept" && !worked);
+		f.session.NewAttempt();
+	}
+	CHECK(f.session.Start(Always(Network::None), [] { return true; })); // (a diagnostic mode has no such images)
+	CHECK(Soon([&] { return Is(f.session, Phase::Running); }));
+}
+
 // The choice changes while the start is on its way: that is not interrupted, no frame gets in, and what has started is stopped.
 PICTURE_TEST(RunStopAskedDuringStart) {
 	FakeSession       f;

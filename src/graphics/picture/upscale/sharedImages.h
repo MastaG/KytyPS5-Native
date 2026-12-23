@@ -36,6 +36,8 @@ public:
 	// held gate can still run after the server has gone.
 	SharedImages(const Gpu::ControlPage& page, const Ops& ops, bool defer_free): page_(page), ops_(ops), defer_(defer_free) {}
 
+	// Too many sets have been kept: there is no further Import in this process. Any thread; ask before anything is given up for a start.
+	[[nodiscard]] bool Full() const { return kept_.load() >= kMostKept; }
 	// Maps them. Nothing: one was refused, and none is kept. Waits up to 2 s for a former server's images, which lie at the same addresses.
 	// `keep_output`: OutputFile is wanted.
 	std::optional<Textures> Import(ImageFiles&& files, const ImageLayout& layout, bool keep_output);
@@ -43,7 +45,7 @@ public:
 	[[nodiscard]] int OutputFile() const { return output_.Get(); }
 	void              Drop(); // of a server that stops: freed now, or once the GPU is done with them
 	// Instead of Drop, when nobody knows whether the GPU will still get to them: they stay mapped until Kyty ends, and the next ones get other
-	// addresses. Not for ever: after the second time there is no further Import.
+	// addresses. Not for ever: Full.
 	void              Keep();
 	void              Reap() { Reap(0); } // frees what Drop left and the GPU is done with now
 
@@ -72,7 +74,7 @@ private:
 	const bool              defer_;
 	std::vector<uint64_t>   handles_;
 	OwnedFd                 output_;
-	uint32_t                kept_ = 0; // sets of images that stay
+	std::atomic<uint32_t>   kept_ {0}; // sets of images that stay
 
 	std::array<std::atomic<uint32_t>, static_cast<size_t>(Reader::Count)> last_ {};
 
