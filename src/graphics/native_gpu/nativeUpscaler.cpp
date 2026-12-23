@@ -4999,8 +4999,7 @@ bool DeviceReady(const Snapshot& s) {
 	// A profile with an SDR and an HDR final pass: HLX starts once the title has drawn one (its colour flags follow it).
 	if (Prof().taa_composite_hash_hdr != 0 && CompositeRouteWanted() && g_composite_seen.load() < 0) return false;
 	if (!Upscale::MayStart(g_session.Now())) return false;
-	const auto network = ChosenNetwork();
-	if (g_session.Start(network, [copy = s] { return MakeRoom(copy) && InitDevice(copy); }) && ChosenNetwork() != network) RequestHlxStop();
+	(void)g_session.Start(ChosenNetwork, [copy = s] { return MakeRoom(copy) && InitDevice(copy); });
 	return false;
 }
 // Whether HLX handles this invocation; once per invocation, so the four jobs agree. Caller holds g_mutex.

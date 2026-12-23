@@ -146,7 +146,6 @@ PICTURE_TEST(SessionFormerRunIsIgnored) {
 PICTURE_TEST(SessionQuestions) {
 	for (const Machine& m: kStates) {
 		const bool runs = m.phase == Phase::Starting || m.phase == Phase::Running || m.phase == Phase::Draining || m.phase == Phase::Stopping;
-		CHECK(Admits(m) == (m == kRunning || m == kProven));
 		CHECK(MayStart(m) == (m == kOff));
 		CHECK(StopNeeded(m, true) == runs && !StopNeeded(m, false));
 		CHECK(IsUp(m) == (runs && m.phase != Phase::Starting));

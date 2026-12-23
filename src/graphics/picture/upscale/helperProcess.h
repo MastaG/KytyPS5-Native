@@ -45,7 +45,7 @@ std::string StartHelper(const HelperPaths& paths, Network network, const std::ve
 bool EndedForMemory(int wait_status);
 
 struct HelperEnd {
-	bool              known  = false; // it has ended by itself, and `status` is waitpid's
+	bool              known  = false; // there was one, it has ended by itself, and `status` is waitpid's
 	int               status = 0;
 	[[nodiscard]] int ExitCode() const; // -1: not known, or by a signal
 	[[nodiscard]] int Signal() const;   // 0: none

@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <functional>
 #include <optional>
 #include <string>
 #include <thread>
@@ -39,6 +40,9 @@ struct Notes {
         return s;
 	}
 };
+inline std::function<Network()> Always(Network network) { // a choice that does not change
+	return [network] { return network; };
+}
 inline double           g_now = 1000; // the time, which stands still
 inline std::string      g_last_line;  // of the log
 inline Picture::OwnedFd g_kytys_end;  // what the next start gets for a socket
@@ -100,12 +104,13 @@ public:
 	bool Start(const Wire::WireLayoutReply& reply = FakeServer::Accepts()) {
 		if (paths.external_socket) {
 			const OwnedFd listens = Listen(*paths.external_socket);
-			CHECK(session.Start(Network::Fsr4, [this] { return Connect(); }));
+			CHECK(session.Start(Always(Network::Fsr4), [this] { return Connect(); }));
 			server.emplace(OwnedFd(accept(listens.Get(), nullptr, nullptr)));
+			unlink(paths.external_socket->c_str());
 		} else {
 			server.emplace();
 			g_kytys_end = std::move(server->kyty);
-			CHECK(session.Start(Network::Fsr31, [this] { return Connect(); }));
+			CHECK(session.Start(Always(Network::Fsr31), [this] { return Connect(); }));
 		}
 		server->Reply(reply);
 		CHECK(Soon([this] { return session.Now().phase != Phase::Starting; }));

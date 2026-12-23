@@ -78,9 +78,11 @@ HelperLink* Session::Link() {
 
 // ---- Start ----
 
-bool Session::Start(Network network, std::function<bool()> work) {
+bool Session::Start(const std::function<Network()>& chosen, std::function<bool()> work) {
+	const Network network = chosen();
 	if (Tell(Event::StartAsked, network) != Act::Start) return false;
 	std::thread([this, work = std::move(work)] { (void)Tell(work() ? Event::StartDone : Event::StartFailed); }).detach();
+	if (chosen() != network) AskStop();
 	return true;
 }
 
@@ -159,15 +161,13 @@ OwnedFd Session::Reach(Attempt& a) {
 	return socket;
 }
 
-// Leaves nothing of a start that failed. No frame was let in: the GPU has not seen the images. A helper that has ended by itself says how: when it
-// was the kernel, for memory, the player is told so.
+// Leaves nothing of a start that failed; of the images there is nothing (SharedImages::Import). A helper that has ended by itself says how: when
+// it was the kernel, for memory, the player is told so.
 void Session::Abandon(const Attempt& a) {
 	link_.reset();
-	parts_.images.Discard();
 	if (a.network == Network::Fsr31) (void)parts_.fsr31_join(kEndSec);
-	const bool      ours = child_.pid > 0;
-	const HelperEnd end  = StopHelper(&child_, a.hung_up ? kEndingMs : 0);
-	if (!ours || !a.hung_up || !end.known) return;
+	const HelperEnd end = StopHelper(&child_, a.hung_up ? kEndingMs : 0);
+	if (!a.hung_up || !end.known) return;
 	LogJson("{\"event\":\"hlx_ended\",\"exit_code\":%d,\"signal\":%d}", end.ExitCode(), end.Signal());
 	if (EndedForMemory(end.status)) no_room_.store(true);
 }

@@ -67,9 +67,10 @@ public:
 	[[nodiscard]] double LastUse() const { return last_use_.load(); }
 
 	// ---- The thread that translates ----
-	// Starts the upscaler: `work` runs on a thread of its own and answers whether all went well. Never waits. False: something runs already, or
-	// the last try has failed. The caller looks at the choice again after this: one stored just before found nothing to stop.
-	bool Start(Network network, std::function<bool()> work);
+	// Starts the upscaler that `chosen` names: `work` runs on a thread of its own and answers whether all went well. Never waits. False:
+	// something runs already, or the last try has failed. `chosen` is asked again once the start is on its way: another choice, stored just
+	// before that, found nothing to stop, so the stop is asked for here.
+	bool Start(const std::function<Network()>& chosen, std::function<bool()> work);
 
 	// ---- Within that work ----
 	// Starts the server, sends it the layout and maps its images. Nothing: that failed; the log says why, and nothing is left of it.

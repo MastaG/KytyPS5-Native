@@ -136,6 +136,8 @@ PICTURE_TEST(HelperEndedForMemory) {
 	for (const int status: {0, 3 << 8, 137 << 8, 15, 11 | 0x80, -1}) CHECK(!EndedForMemory(status));
 	CHECK(g_log.empty());
 	CHECK(EndedForMemory(9));
+	Common::ChildLauncher::Child none;
+	CHECK(!StopHelper(&none, 0).known); // no helper of Kyty's: nothing is known of an end
 	CHECK(g_log.size() == 1 && g_log[0].starts_with("{\"event\":\"hlx_killed\",\"available_mib\":"));
 }
 

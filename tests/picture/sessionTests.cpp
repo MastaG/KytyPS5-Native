@@ -64,7 +64,7 @@ PICTURE_TEST(RunFailsToStart) {
 	CHECK(!f.Start(refuses) && Is(f.session, Phase::Failed, FailedAt::Start) && f.session.Link() == nullptr);
 	CHECK(Notes::The().Take() == "hlx_start_failed, join" && Why() == "layout_status");
 	CHECK(g_last_line == "{\"event\":\"hlx_start_failed\",\"why\":\"layout_status\",\"errno\":0,\"status\":1,\"connect_ms\":0,\"layout_ms\":0,\"limit_ms\":40000}");
-	CHECK(!f.session.Start(Network::Fsr31, [] { return true; })); // the same choice is not tried again
+	CHECK(!f.session.Start(Always(Network::Fsr31), [] { return true; })); // the same choice is not tried again
 	f.session.RefuseForMemory();
 	CHECK(f.session.NoRoom());
 	f.session.NewAttempt();
@@ -76,7 +76,7 @@ PICTURE_TEST(RunFailsToStart) {
 	f.session.NewAttempt();
 	Notes::The().Take();
 	g_kytys_end.Reset(); // no server at all
-	CHECK(f.session.Start(Network::Fsr31, [&] { return f.Connect(); }) && Soon([&] { return f.session.Now().phase == Phase::Failed; }));
+	CHECK(f.session.Start(Always(Network::Fsr31), [&] { return f.Connect(); }) && Soon([&] { return f.session.Now().phase == Phase::Failed; }));
 	CHECK(Why() == "fsr3_start" && Notes::The().Take() == "hlx_start_failed, join");
 }
 
@@ -86,11 +86,11 @@ PICTURE_TEST(RunStopAskedDuringStart) {
 	std::atomic<bool> go {false};
 	const auto        begin = [&](bool ok) {
         go = false;
-        CHECK(f.session.Start(Network::Fsr4, [&go, ok] {
+        CHECK(f.session.Start(Always(Network::Fsr4), [&go, ok] {
             while (!go) std::this_thread::sleep_for(std::chrono::milliseconds(1));
             return ok;
         }));
-        CHECK(Is(f.session, Phase::Starting) && !f.session.Start(Network::Dlss, [] { return true; }) && f.session.Now().network == Network::Fsr4);
+        CHECK(Is(f.session, Phase::Starting) && !f.session.Start(Always(Network::Dlss), [] { return true; }) && f.session.Now().network == Network::Fsr4);
         f.session.AskStop();
         g_now += 10;
         f.session.StopWhenDrained(kNothingOwed);
@@ -106,6 +106,19 @@ PICTURE_TEST(RunStopAskedDuringStart) {
 	CHECK(Is(f.session, Phase::Off)); // it was the former choice that failed
 }
 
+// Another choice is stored just as the start of the former one begins. Whoever stored it saw nothing to stop: Start does.
+PICTURE_TEST(RunChoiceChangesAsItStarts) {
+	FakeSession f;
+	int         asked = 0;
+	CHECK(f.session.Start([&asked] { return asked++ == 0 ? Network::Fsr4 : Network::Dlss; }, [] { return true; }));
+	CHECK(asked == 2 && f.session.Now().network == Network::Fsr4 && Notes::The().Take() == "wake");
+	CHECK(Soon([&] { return Is(f.session, Phase::Draining); }));
+	g_now += 2;
+	f.session.StopWhenDrained(kNothingOwed);
+	CHECK(f.session.Start(Always(Network::Dlss), [] { return true; }));
+	CHECK(Soon([&] { return Is(f.session, Phase::Running); }));
+}
+
 PICTURE_TEST(RunFrameFails) {
 	FakeSession f;
 	CHECK(f.Start());
@@ -116,7 +129,7 @@ PICTURE_TEST(RunFrameFails) {
 	CHECK(f.session.ServedInARow() == 0 && Is(f.session, Phase::Draining, FailedAt::Frame));
 	g_now += 2;
 	f.session.StopWhenDrained(kNothingOwed);
-	CHECK(Is(f.session, Phase::Failed, FailedAt::Frame) && !f.session.Start(Network::Fsr31, [] { return true; }));
+	CHECK(Is(f.session, Phase::Failed, FailedAt::Frame) && !f.session.Start(Always(Network::Fsr31), [] { return true; }));
 	f.session.NewAttempt();
 	CHECK(f.Start() && f.session.ServedInARow() == 0);
 	f.session.FrameOk();
@@ -174,7 +187,7 @@ bool StartHelperThat(FakeSession& f, const char* does) {
 	setenv("KYTY_PICTURE_TEST_HELPER", does, 1);
 	Picture::MonoSetSource(nullptr); // (its start takes time)
 	Notes::The().Take();
-	CHECK(f.session.Start(Network::Fsr4, [&f] { return f.Connect(); }));
+	CHECK(f.session.Start(Always(Network::Fsr4), [&f] { return f.Connect(); }));
 	CHECK(Soon([&] { return f.session.Now().phase != Phase::Starting; }));
 	return f.session.Running();
 }

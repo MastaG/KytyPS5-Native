@@ -141,6 +141,7 @@ OwnedFd ConnectToHelper(const std::string& socket, Common::ChildLauncher::Child*
 
 HelperEnd StopHelper(Common::ChildLauncher::Child* child, int wait_ms) {
 	HelperEnd end;
+	if (child->pid <= 0) return end;
 	end.known = Common::ChildLauncher::Exited(*child, wait_ms, &end.status);
 	if (!end.known && !Common::ChildLauncher::Kill(*child, kKillMs)) LogJson("{\"event\":\"error\",\"what\":\"the helper does not end after SIGKILL\"}");
 	return end;
