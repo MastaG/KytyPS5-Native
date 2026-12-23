@@ -258,6 +258,14 @@ void Fsr3StandIn() {
 	Choose("the game's own upscaler", UpscalerKind::Game);
 	g.Play(63, "the game's FSR 3 is wanted again");
 	g.Play(64, "its memory is on the way");
+	NextFrame();
+	g.Record(65);
+	Step(FrameName(65, "the first three jobs"), [&] {
+		for (unsigned j = 0; j < 3; j++) g.Skips(65, j);
+	});
+	Inside::GameMemoryIsBack();
+	Step(FrameName(65, "the memory is there now, but the last job does not run without the first"), [&] { g.LastJob(65); });
+	g.Play(66, "the game's FSR 3 again, all four jobs");
 }
 void Fsr3Misfit() {
 	Fsr3Game g;
@@ -276,7 +284,8 @@ void Fsr3Misfit() {
 		for (unsigned j = 0; j < 3; j++) g.Skips(63, j);
 	});
 	Choose("the game's own upscaler, in the middle of the frame", UpscalerKind::Game);
-	Step(FrameName(63, "the last job"), [&] { g.LastJob(63); });
+	Step(FrameName(63, "the last job does not run without them: the scene is stretched"), [&] { g.LastJob(63); });
+	g.Play(64, "the game's FSR 3 again, all four jobs");
 }
 void Fsr3MisfitGuides() {
 	Fsr3Game g;

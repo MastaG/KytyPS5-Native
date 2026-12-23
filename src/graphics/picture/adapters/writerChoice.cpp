@@ -14,7 +14,7 @@ WriterChoice ChooseWriter(const WriterFacts& f) {
 		if (!f.takes || !f.fits) return {};
 		return {.writer = Writer::LaterPass, .drop_pass = !f.game_resolves};
 	}
-	const bool must_not_run = f.way == Way::InPlace && f.pass_has_no_memory;
+	const bool must_not_run = f.way == Way::InPlace && (f.pass_has_no_memory || f.passes_dropped);
 	if (f.takes && f.fits) {
 		const bool replaces = f.way == Way::LastPass || (f.way == Way::InPlace && !f.pass_must_run) || must_not_run;
 		return {.writer = Writer::Upscaler, .drop_pass = replaces, .guides = f.guides};

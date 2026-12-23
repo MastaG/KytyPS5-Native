@@ -259,6 +259,7 @@ namespace Upscale = Picture::Upscale;
 // Private members: two counters that the golden files show, the buffers a case gives, and what this test does in the place of the session's
 // threads. An explicit instantiation may name them.
 int         GameMemoryState(const LentMemory&);
+void        BringBack(LentMemory&);
 int         Misfits(const FitPolicy&);
 LateBuffer& BufferOf(RoleImages&);
 LateBuffer& BufferOf(HdrHud&);
@@ -267,7 +268,8 @@ void        MakeRunning(Upscale::Session&);
 bool        TakeAndOpen(Upscale::FrameWorker&, uint64_t id, bool picture, void (*taken)(const Upscale::OwedFrame&));
 template <auto State>
 struct OpenLentMemory {
-	friend int GameMemoryState(const LentMemory& m) { return static_cast<int>((m.*State).load()); }
+	friend int  GameMemoryState(const LentMemory& m) { return static_cast<int>((m.*State).load()); }
+	friend void BringBack(LentMemory& m) { (m.*State).store({}); }
 };
 template <auto Misses>
 struct OpenFitPolicy {
@@ -403,6 +405,8 @@ inline void GameMemoryLocated(uint64_t mib) {
 	if (mib != 0) ranges.emplace_back(0x100000000ull, 0x100000000ull + (mib << 20u));
 	NU::g_pool.SetRanges(std::move(ranges));
 }
+// (what its thread does at the end)
+inline void GameMemoryIsBack() { BringBack(NU::g_pool); }
 // (a layout no player's choice gives on this route: see the case)
 inline void HelperOutputIs(uint32_t w, uint32_t h) {
 	auto& r = NU::g_layout.region[NU::kOutput];

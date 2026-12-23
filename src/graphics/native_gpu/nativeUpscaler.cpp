@@ -2019,6 +2019,7 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 	f.takes              = Takes(*s, mode);
 	f.fits               = f.takes; // (looked at below: there are images to compare with only then)
 	f.pass_has_no_memory = g_pool.Away();
+	f.passes_dropped     = s->passes_dropped;
 	f.pass_must_run      = reader || !(Prof().TaaIsDraw() || SkipWanted()); // (the comparison is not offered for a TAA that is a draw)
 	WriterChoice choice  = ChooseWriter(f);
 	FrameTables  at {g_control, static_cast<uint32_t>(s->id % kSlots), compute_ring};
@@ -2167,16 +2168,17 @@ uint64_t StallStampAddr(uint64_t id, unsigned which) {
 bool SkipFsr3Dispatch(uint64_t packet) {
 	if (!SkipWanted() && !g_pool.Away()) return false;
 	std::lock_guard guard(g_mutex);
+	const auto drops = [](Snapshot& s) { return s.passes_dropped = true; };
 	// A TAA whose result a later pass converts: the upscaler takes that pass's place, and then nobody reads what the TAA itself writes.
 	if (Prof().taa && Prof().taa->converter && g_consumer_taa != nullptr && g_consumer_taa->packet == packet) {
-		return SkipWanted() && !Calibrating() && Decide(*g_consumer_taa);
+		return SkipWanted() && !Calibrating() && Decide(*g_consumer_taa) && drops(*g_consumer_taa);
 	}
 	for (auto& s: g_pending) {
 		if (std::find(s->job_packets.begin(), s->job_packets.begin() + 3, packet) == s->job_packets.begin() + 3) continue; // (the last one: TakeBoundary)
-		const bool upscaled = SkipWanted() && Decide(*s);
-		if (upscaled || !g_pool.Away()) return upscaled;
+		if (SkipWanted() && Decide(*s)) return drops(*s);
+		if (!g_pool.Away()) return false;
 		if (s->use_hlx < 0) Decide(*s); // (asks for the memory when the game's upscaler is wanted again)
-		return true;                    // no pass of it may run without
+		return drops(*s);               // no pass of it may run without
 	}
 	return false;
 }

@@ -40,6 +40,7 @@ struct WriterFacts {
 	bool guides = false; // frame generation wants this frame's depth and motion
 	// InPlace
 	bool pass_has_no_memory = false; // the game's upscaler has lent its memory to the system: it must not run, whatever else is wanted
+	bool passes_dropped     = false; // earlier passes of this frame did not run: the last one would work on what is left of older frames
 	bool pass_must_run      = false; // the pass only reads what is replaced, or the player wants both to run
 	// HandOver
 	bool game_resolves = false; // the game's TAA stays for this frame, and the upscaler gets what it wrote

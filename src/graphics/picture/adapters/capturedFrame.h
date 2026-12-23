@@ -36,6 +36,7 @@ struct CapturedFrame {
 	Resource                   raster_history; // second MRT, kept current for native-TAA fallback
 	std::array<uint64_t, 4>    job_packets {}; // each verified job's DISPATCH_DIRECT in the guest command buffer
 	int                        use_hlx = -1;   // decided once, at the first translated job: 1 HLX replaces FSR3
+	bool                       passes_dropped = false; // its first passes were left out; the choice can change, or the memory come back, before the last one
 	int                        fg_set  = -1;   // frame generation guide set written at this boundary
 	bool                       gated   = true; // false: a guide copy only (no CPU-held gate, nothing to release)
 	bool                       for_last_pass = false; // a TAA whose picture the last pass will show (composite/handover.h): its id is of a count apart
