@@ -39,6 +39,7 @@ private:
 
 	const Device&                      device_;
 	Images&                            images_;
+	VkDeviceContext                    ffx_device_ {}; // the backend keeps its address
 	std::unique_ptr<void, AlignedFree> scratch_; // the backend's own memory
 	FfxInterface                       backend_ {};
 	alignas(64) FfxFsr3UpscalerContext context_ {};

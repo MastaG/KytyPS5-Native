@@ -46,6 +46,7 @@ struct CapturedFrame {
 	bool                       for_last_pass = false; // a TAA whose picture the last pass will show (composite/handover.h): its id is of a count apart
 	bool                       keep_taa = false; // the game says that it needs its own TAA in this frame (Facts::Taa::keep_flag)
 	bool                       compute_ring   = false; // the work is on a compute ring
+	int                        dump = -1; // it is copied for a dump (run/dump.h): the number of that
 	uint64_t                   source_id    = 0; // the number of the TAA's run, or of the packet
 	bool                       early_guides = false; // its depth and motion are in the upscaler's images already
 	bool                       live_camera  = false; // `camera` is the game's own of this frame, not the profile's

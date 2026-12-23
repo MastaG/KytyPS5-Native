@@ -239,6 +239,25 @@ void Fsr3Accepted() {
 	Step("frame 62: the helper has failed", [] { Inside::FrameDone(62, false); });
 	g.Play(63, "on the compute ring", true);
 }
+// An upscaler whose network is for one size: a frame in another goes the game's own way, and so do those after it until the network has been built again.
+void Fsr3NetworkSize() {
+	Fsr3Game g;
+	g.Start();
+	Step("the start's trial", [] { Inside::NetworkIsFor({2560, 1440}, {3840, 2160}); });
+	g.Play(61, "in the network's size");
+	g.render_w = 1920, g.render_h = 1080;
+	g.Play(62, "in another");
+	g.Play(63, "while it is built");
+	Step("built", [] { Inside::NetworkIsFor({1920, 1080}, {3840, 2160}); });
+	g.Play(64, "in the network's size");
+}
+void Fsr3Dump() {
+	Fsr3Game g;
+	g.Start();
+	g.Play(61, "the upscaler replaces the game's FSR 3");
+	g.Play(62, "the next one is copied for the dump");
+	g.Play(63, "no more than one was asked for");
+}
 // A share of the best size the game's graphics mode allows (here 1800 lines): the game is held at 4K until that size shows.
 void Fsr3ScaleAtStart() {
 	Fsr3Game    g;
@@ -869,6 +888,14 @@ void Composite() {
 	g.Play(63, "without a mask");
 	g.taa.has_camera = false;
 	g.Play(64, "without a projection");
+}
+void CompositeNetworkSize() { // (Fsr3NetworkSize)
+	CompositeGame g;
+	g.Start();
+	Step("the start's trial", [] { Inside::NetworkIsFor({2560, 1440}, {2560, 1440}); });
+	g.Play(61, "the last pass is larger than the network's output: the TAA stays");
+	Step("built", [] { Inside::NetworkIsFor({2560, 1440}, {3840, 2160}); });
+	g.Play(62, "upscaled");
 }
 // The guest's memory cannot be read for a while: the last frame's tables and the jitter's known order stand in.
 void CompositeUnread() {
@@ -1531,6 +1558,17 @@ void PssrLayout() {
 	g.r.flags = g.e.title_flags = Libs::Graphics::Pssr::kReverseDepth | Libs::Graphics::Pssr::kAutoExposure;
 	g.Play(3, "other flags than the helper was laid out for: it starts again, with a new history");
 }
+void PssrNetworkSize() { // (Fsr3NetworkSize: there is no way of the game's own here)
+	PssrGame g;
+	g.Start();
+	Step("the start's trial", [] { Inside::NetworkIsFor({1920, 1080}, {3840, 2160}); });
+	g.Play(2, "in the network's size");
+	Step("built for another", [] { Inside::NetworkIsFor({1600, 900}, {3840, 2160}); });
+	g.Play(3, "in another: plain scaling");
+	g.Play(4, "while it is built");
+	Step("built", [] { Inside::NetworkIsFor({1920, 1080}, {3840, 2160}); });
+	g.Play(5, "in the network's size");
+}
 void PssrBusy() {
 	PssrGame g;
 	g.Start();
@@ -1557,8 +1595,10 @@ void PssrMemory() {
 	g_memory = roomy;
 	g.Play(2, "there is room now, but nobody has looked");
 	NextFrame();
-	MenuLooks();
-	g.Play(3, "the menu's tick has looked");
+	MenuLooks(); // (which reads no file)
+	g.Play(3, "nor has the menu's tick");
+	Inside::LooksForRoom();
+	g.Play(4, "Kyty's thread for it has looked");
 }
 void PssrOutside() {
 	PssrGame g;
@@ -1758,12 +1798,12 @@ void AgainComposite() {
 	CompositeGame g;
 	uint64_t      n     = 60;
 	const auto    taa   = [&] { g.taa.Dispatch(n); };
-	const auto    pass  = [&] {
-		g.draw.Draw(n);
-		(void)NU::RefDoneAddr(n, false); // (as the translator does behind the draw)
-	};
-	const auto waits = [] {
-		Step("whom a stop would wait for", [] { Line("  the last pass of frame %u", NU::g_run.upscaler.LatestUse(Picture::Upscale::Reader::Graphics)); });
+	const auto    pass  = [&] { g.draw.Draw(n); };
+	const auto    waits = [] {
+		Step("whom a stop would wait for", [] {
+			const auto last = [](Picture::Upscale::ImageWork work) { return static_cast<unsigned long long>(Inside::LastNoted(work)); };
+			Line("  the last pass of frame %llu, the early copies of TAA run %llu", last(Picture::Upscale::ImageWork::Frame), last(Picture::Upscale::ImageWork::EarlyCopies));
+		});
 	};
 	const auto    both  = [&] { taa(), pass(); };
 	const auto    next  = [&] { NextFrame(), n++; };
@@ -1886,6 +1926,7 @@ const std::vector<Case>& Cases() {
 		    {"pssr_linear", "plain scaling as a mode of its own", table, With(t, With(fsr3, {"KYTY_NATIVE_PSSR=linear"})), PssrLinear, true},
 		    {"pssr_refused", "outside the contract, unsafe places, another layout", table, With(packets, fsr3), PssrRefused, true},
 		    {"pssr_layout", "another layout begins a new history", table, With(packets, fsr3), PssrLayout, true},
+		    {"pssr_network_size", "an upscaler whose network is for one size", table, With(packets, dlss), PssrNetworkSize, true},
 		    {"pssr_busy", "a slot whose output was never read", table, With(packets, fsr3), PssrBusy, true},
 		    {"pssr_memory", "no room for the upscaler", table, With(packets, fsr3), PssrMemory, true},
 		    {"pssr_settings", "a frame generation the route does not take", table, With(packets, With(fsr3, {"KYTY_FRAMEGEN=mako", "KYTY_MAKO_FG_VARIANT=program"})), PssrFrameGenChoice, true},
@@ -1905,6 +1946,8 @@ const std::vector<Case>& Cases() {
 		    {"settings_once", "what the player has changed is not taken back", own_fsr3, With(o, With(fsr3, With(guides, {"KYTY_NATIVE_PSSR=hlx-hdr"}))),
 		     SettingsLoadedOnce},
 		    {"fsr3", "the game's FSR 3 replaced", own_fsr3, With(o, chosen), Fsr3Accepted},
+		    {"fsr3_network_size", "an upscaler whose network is for one size", own_fsr3, With(o, With(chosen, dlss)), Fsr3NetworkSize},
+		    {"fsr3_dump", "the same, and a dump", own_fsr3, With(o, With(chosen, {"KYTY_NATIVE_UPSCALER_DUMP_COUNT=1", "KYTY_NATIVE_UPSCALER_DUMP_EVERY=2"})), Fsr3Dump},
 		    {"fsr3_dynamic", "the same at the game's own dynamic resolution", own_fsr3, With(o, fsr3), Fsr3Accepted},
 		    {"fsr3_scale", "a Scale of the mode's best size, from the start", own_fsr3, With(o, With(fsr3, {"KYTY_RENDER_RESOLUTION=scale:75"})), Fsr3ScaleAtStart},
 		    {"fsr3_guides", "with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3Guides},
@@ -1934,6 +1977,7 @@ const std::vector<Case>& Cases() {
 		    {"taa_calibrating", "a TAA still being measured", table, With(t, With(fsr3, {"KYTY_UPSCALER_CALIBRATION=/nowhere/none.json"})), TaaCalibrating},
 
 		    {"composite", "the TAA replaced by a copy, the upscaler at the composite", table, With(planned, fsr4), Composite},
+		    {"composite_network_size", "an upscaler whose network is for one size", table, With(planned, dlss), CompositeNetworkSize},
 		    {"composite_hdr", "the same in HDR", table, With(planned, fsr3), CompositeHdr},
 		    {"composite_variant", "SDR, then HDR", table, With(planned, fsr3), CompositeVariant},
 		    {"composite_stops_meanwhile", "the upscaler is stopped under the last pass", table, With(planned, With(fsr3, guides)), CompositeStopsMeanwhile},

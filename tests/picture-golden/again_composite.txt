@@ -194,7 +194,7 @@ title PPSA38500 01.002.001
   log: {"event":"translation_taken_back","frames":2,"runs":1,"first":0}
 
 [whom a stop would wait for]
-  the last pass of frame 62
+  the last pass of frame 2, the early copies of TAA run 62
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
@@ -315,7 +315,7 @@ title PPSA38500 01.002.001
     set 1: frame 3, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
 
 [whom a stop would wait for]
-  the last pass of frame 63
+  the last pass of frame 3, the early copies of TAA run 63
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160

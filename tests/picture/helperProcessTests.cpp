@@ -159,28 +159,30 @@ PICTURE_TEST(HelperTierNote) {
 	HelperPaths p;
 	p.home = home.dir.string();
 	TierNote tier(p);
-	CHECK(tier.Note(0).empty()); // nothing has been started
+	const auto look = [&tier](double now) { return (void)tier.Look(now), tier.Note(); };
+	CHECK(!tier.Look(0) && tier.Note().empty()); // nothing has been started
 	WriteLog(home, std::string(kLoaded) + kTier1, 999);
 	tier.Started(1000, 0.0);
-	CHECK(tier.Note(2.0).empty()); // the log of a former helper
+	CHECK(look(2.0).empty()); // the log of a former helper
 	WriteLog(home, std::string(kLoaded) + kTier1, 1000);
-	CHECK(tier.Note(2.9).empty()); // not looked at again before its time
-	CHECK(tier.Note(3.0) == "tier 1 (skip list)");
+	CHECK(look(2.9).empty()); // not looked at again before its time
+	CHECK(tier.Note().empty()); // (nor by one who only asks, whenever that is)
+	CHECK(look(3.0) == "tier 1 (skip list)");
 	CHECK(g_log.size() == 1 && g_log[0] == "{\"event\":\"hlx_tier\",\"tier\":1,\"set\":\"pascal-m?std?k03\",\"skip_list\":[0]}");
-	CHECK(tier.Note(100.0) == "tier 1 (skip list)" && g_log.size() == 1); // known: not read again
+	CHECK(!tier.Look(100.0) && tier.Note() == "tier 1 (skip list)" && g_log.size() == 1); // known: not read again
 	tier.Stopped();
-	CHECK(tier.Note(200.0).empty());
+	CHECK(look(200.0).empty());
 	WriteLog(home, kLoaded, 1000);
 	tier.Started(1000, 200.0);
 	tier.Stopped(); // before the log said anything: what it says now is no longer asked
 	WriteLog(home, std::string(kLoaded) + kTier1, 1000);
-	CHECK(tier.Note(300.0).empty() && g_log.size() == 1);
+	CHECK(look(300.0).empty() && g_log.size() == 1);
 
 	tier.Started(0, 300.0); // (somebody else's helper: any log is its own) read at once
-	CHECK(tier.Note(300.0) == "tier 1 (skip list)");
+	CHECK(look(300.0) == "tier 1 (skip list)");
 	WriteLog(home, std::string(kLoaded) + "[..] own runtime active: fast-m-std-k03 (tier 0), output\n", 2000);
 	tier.Started(1500, 400.0);
-	CHECK(tier.Note(400.0).empty()); // the first set: nothing to say, but the log line is written
+	CHECK(look(400.0).empty()); // the first set: nothing to say, but the log line is written
 	CHECK(g_log.size() == 3 && g_log[2] == "{\"event\":\"hlx_tier\",\"tier\":0,\"set\":\"fast-m-std-k03\",\"skip_list\":[]}");
 }
 
@@ -190,12 +192,12 @@ PICTURE_TEST(HelperTierNoteLockIsFreeForTheLog) { // (lockTests.cpp)
 	p.home = home.dir.string();
 	WriteLog(home, std::string(kLoaded) + kTier1, 1000);
 	TierNote                      at_start(p), later(p);
-	const PictureTests::Meanwhile other([&] { (void)at_start.Note(0), (void)later.Note(0); });
+	const PictureTests::Meanwhile other([&] { (void)at_start.Note(), (void)later.Look(0); });
 	at_start.Started(1000, 0);
 	CHECK(other.AtOnce(1));
 	later.Started(2000, 0); // (what is there is a former helper's)
 	WriteLog(home, std::string(kLoaded) + kTier1, 2000);
-	CHECK(!later.Note(3.0).empty() && other.AtOnce(2));
+	CHECK(!later.Look(3.0) && !later.Note().empty() && other.AtOnce(2));
 }
 
 // A log that never says it is not read for ever: 10 times, the first at the start.
@@ -207,11 +209,11 @@ PICTURE_TEST(HelperTierNoteGivesUp) {
 		TierNote tier(p);
 		WriteLog(home, kLoaded, 1000);
 		tier.Started(1000, 0.0);
-		for (int i = 1; i < looks; i++) CHECK(tier.Note(i * 3.0).empty());
+		for (int i = 1; i < looks; i++) CHECK(tier.Look(i * 3.0) == (i < 9) && tier.Note().empty());
 		WriteLog(home, std::string(kLoaded) + kTier1, 1000);
-		CHECK(tier.Note(looks * 3.0) == (looks < 10 ? "tier 1 (skip list)" : ""));
+		CHECK(!tier.Look(looks * 3.0) && tier.Note() == (looks < 10 ? "tier 1 (skip list)" : ""));
 	}
 	TierNote none((HelperPaths()));
 	none.Started(0, 0.0);
-	CHECK(none.Note(3.0).empty());
+	CHECK(!none.Look(3.0) && none.Note().empty());
 }

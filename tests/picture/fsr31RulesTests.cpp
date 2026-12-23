@@ -46,7 +46,8 @@ PICTURE_TEST(Fsr31Queue) {
 	CHECK(is({kCopies, kBoth, kAlone, kBoth, kAlone}, false, 2, true));
 	CHECK(is({kCopies, kBoth, kAlone, kBoth, kAlone}, true, 1, false));
 	CHECK(is({kCopies, kDraws, kBoth}, false, 2, false)); // no family with compute alone
-	CHECK(is({kAlone}, true, -1, false));                 // asked for one that is not there: none
+	CHECK(is({kCopies, kAlone}, true, 1, true));          // asked for one that is not there: the other does
+	CHECK(is({kDraws, kCopies}, true, -1, false));
 	CHECK(is({kDraws, kCopies}, false, -1, false) && is({}, false, -1, false));
 }
 

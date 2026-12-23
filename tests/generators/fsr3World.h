@@ -3,6 +3,7 @@
 #include "generators/fakeVulkan.h"
 #include "graphics/picture/framegen/fsr3/generator.h"
 
+#include <atomic>
 #include <memory>
 #include <string>
 
@@ -36,6 +37,14 @@ struct Fsr3World {
 	int                      dumps    = 0;
 
 	void Remake(); // the presenter makes a new generator
+	void Leave() { m_generator.reset(); } // it is given up
+
+	// ---- The stage's thread
+	bool                  aside = false;  // its errands wait for Turn; else they are done as they are added
+	std::atomic<uint64_t> passed {~0ull}; // the GPU is through the submissions up to this one, for an errand that asks
+	void                  Turn() { m_errands.Turn(); }
+	bool                  Settled() const { return m_errands.Empty(); }
+	uint64_t              Submitted() const { return m_tick; }
 	Fsr3::Generator& Get() { return *m_generator; }
 
 private:
@@ -43,6 +52,7 @@ private:
 
 	Libs::Graphics::GraphicContext   m_graphics;
 	Fsr3::Setup                      m_setup;
+	Picture::FrameGen::Errands       m_errands {[this] { if (!aside) m_errands.Turn(); }};
 	unsigned                         m_frames_told = 0;
 	std::unique_ptr<Fsr3::Generator> m_generator;
 	uint64_t                         m_tick = 0;

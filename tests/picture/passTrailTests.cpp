@@ -1,4 +1,5 @@
 // Looking back from a flip for the dispatch that stored into its buffer: PassTrail alone, and the flip ledger with it.
+#include "graphics/picture/gpu/codeCreated.h"
 #include "graphics/picture/ledger/flipLedger.h"
 #include "graphics/picture/ledger/passTrail.h"
 #include "picture/check.h"
@@ -133,6 +134,24 @@ PICTURE_TEST(PassTrailIsBounded) {
 		t.Add(w.Pass(0x100000 + i, kElsewhere), F(3));
 	}
 	CHECK(!t.Writer(A, kBytes, since, F(0)) && t.Count().cut == 2 && t.Writer(A, kBytes, since, F(0)) == F(3));
+}
+
+// The game loads another shader to an address that is known: what the old one stored through says nothing about it.
+PICTURE_TEST(PassTrailForgetsReplacedCode) {
+	World     w;
+	PassTrail t;
+	t.ReadsWith(World::Outside());
+	t.Add(w.Pass(kCompose, A), F(1)), t.Add(w.Pass(kSkin, A), F(1));
+	CHECK(t.Writer(A, kBytes, 0, F(0)) == F(1) && w.game.decodes == 2);
+	std::swap(w.game.shaders[kCompose], w.game.shaders[kSkin]);
+	Gpu::CodeCreated(kCompose), Gpu::CodeCreated(kSkin);
+	const uint64_t since = t.Head();
+	t.Add(w.Pass(kSkin, A), F(2)), t.Add(w.Pass(kCompose, A), F(3));
+	CHECK(t.Writer(A, kBytes, since, F(0)) == F(2) && t.Writer(A, kBytes, since, F(0)) == F(2) && w.game.decodes == 4);
+	t.Add(w.Pass(kBlur, A), F(4));
+	CHECK(t.Writer(A, kBytes, since, F(0)) == F(4) && w.game.decodes == 5);
+	for (uint64_t i = 0; i < 1025; i++) Gpu::CodeCreated(0x1000000 + i * 0x100); // more than are kept: all are looked at again
+	CHECK(t.Writer(A, kBytes, since, F(0)) == F(4) && w.game.decodes == 6);
 }
 
 namespace {

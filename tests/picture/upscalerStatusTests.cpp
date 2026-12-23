@@ -176,6 +176,23 @@ PICTURE_TEST(StatusOfAnIdleUpscaler) {
 	CHECK(UpscalerState(f).AsAsked());
 }
 
+// A network that is for one render size: a build of a moment is not worth a word, a long one is, and so is a game that never leaves it one size for long.
+PICTURE_TEST(StatusOfTheNetworksSize) {
+	for (const bool pssr: {false, true}) {
+		auto        f    = pssr ? Plain("layout", 0.2) : Runs();
+		const char* runs = pssr ? kPlainScaling : "Game's own";
+		f.build_seconds  = 0.4;
+		CHECK(UpscalerState(f).AsAsked());
+		f.build_seconds = 5;
+		CHECK(Is(f, runs, kNewSize, Lasts::Waits));
+		f.build_seconds = 0;
+		f.size_moves    = true;
+		CHECK(Is(f, runs, kSizeMoves, Lasts::Waits));
+		f.frame_failed = true;
+		CHECK(Is(f, runs, "it stopped by itself"));
+	}
+}
+
 PICTURE_TEST(StatusOfFactsNobodyFilledIn) { // plain data: every one of them has an answer by itself
 	CHECK(UpscalerState({}).AsAsked());
 	UpscalerFacts f;

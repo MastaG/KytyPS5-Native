@@ -1,129 +1,192 @@
 #include "graphics/picture/upscale/sharedImages.h"
 
 #if defined(__linux__)
+#include <algorithm>
 #include <chrono>
 #include <thread>
+#include <utility>
 
 #include "graphics/picture/base/base.h"
 
 namespace Picture::Upscale {
 namespace {
 // Frame ids as the GPU writes them have 32 bits, and wrap.
-bool Later(uint32_t a, uint32_t b) {
-	return static_cast<int32_t>(a - b) > 0;
+bool Reached(uint32_t written, uint64_t id) {
+	return static_cast<int32_t>(written - static_cast<uint32_t>(id)) >= 0;
+}
+uint32_t WordOf(ImageWork work, uint64_t id) {
+	return static_cast<uint32_t>(work) * Gpu::kSlots + static_cast<uint32_t>(id % Gpu::kSlots);
 }
 } // namespace
 
-std::optional<SharedImages::Textures> SharedImages::Import(ImageFiles&& files, const ImageLayout& layout, bool keep_output) {
-	if (Full()) return std::nullopt;
-	if (defer_) Reap(kImportWaitSec);
-	const uint64_t first = kBase + uint64_t {kept_.load()} * Wire::kRegions * Gpu::kImportRoom;
-	Textures       out {};
+// The place for the next set. Nothing: every one is kept.
+std::optional<size_t> SharedImages::TakePlace() {
+	const double began = MonoSec();
+	for (;;) {
+		Reap();
+		{
+			std::lock_guard lock(sets_mutex_);
+			const auto is     = [this](State state) { return std::find_if(sets_.begin(), sets_.end(), [state](const Set& s) { return s.state == state; }); };
+			const bool leaves = is(State::Left) != sets_.end() || is(State::Freeing) != sets_.end();
+			if (Full()) return std::nullopt;
+			if (const auto free = is(State::Free); free != sets_.end() && (!leaves || MonoSec() - began >= kImportWaitSec)) {
+				free->state = State::Mapped;
+				return mapped_ = static_cast<size_t>(free - sets_.begin());
+			}
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(5)); // (each one that is left is freed, or counts as kept, after a while)
+	}
+}
+
+std::optional<SharedImages::Textures> SharedImages::Import(ImageFiles&& files, const ImageLayout& layout, bool keep_output, bool marks) {
+	const auto place = TakePlace();
+	if (!place) return std::nullopt;
+	if (marks) marks_.store(true);
+	const uint64_t        first = kBase + uint64_t {*place} * Wire::kRegions * Gpu::kImportRoom;
+	Textures              out {};
+	std::vector<uint64_t> handles;
+	uint64_t              bytes = 0;
 	for (size_t i = 0; i < out.size(); i++) {
 		const Gpu::LinearPlane& p     = layout.plane[i];
 		const auto              image = ops_.import(files.file[i].Get(), first + i * Gpu::kImportRoom, files.bytes[i], p.format, p.w, p.h);
-		if (!image) {
-			FreeNow();
-			return std::nullopt;
-		}
-		handles_.push_back(image->handle);
-		bytes_ = (i == 0 ? 0 : bytes_) + files.bytes[i];
+		if (!image) break;
+		handles.push_back(image->handle);
+		bytes += files.bytes[i];
 		out[i] = image->texture;
 	}
-	output_ = keep_output ? std::move(files.file[Wire::kOutput]) : OwnedFd();
+	const bool all = handles.size() == out.size();
+	if (!all && !handles.empty()) ops_.free(handles);
+	for (auto* frames: {&noted_, &former_}) {
+		for (auto& work: *frames) {
+			for (auto& id: work) id.store(0); // (no frame has seen these images)
+		}
+	}
+	std::lock_guard lock(sets_mutex_);
+	Set&            set = sets_[*place];
+	if (!all) {
+		set.state = State::Free;
+		return std::nullopt;
+	}
+	set.handles = std::move(handles);
+	set.bytes   = bytes;
+	output_     = keep_output ? std::move(files.file[Wire::kOutput]) : OwnedFd();
 	return out; // (the other files are closed: the mapping holds the memory)
 }
 
-void SharedImages::FreeNow() {
-	output_.Reset();
-	if (!handles_.empty()) ops_.free(handles_);
-	handles_.clear();
+// Its handles are this thread's while its state is Freeing.
+void SharedImages::Free(Set& set) {
+	ops_.free(set.handles);
+	std::lock_guard lock(sets_mutex_);
+	set = {};
 }
 
 bool SharedImages::Drop() {
-	if (!defer_ || handles_.empty()) {
-		FreeNow();
-		return true;
-	}
-	Left set {.handles = std::move(handles_), .since = MonoSec()};
-	handles_.clear();
 	output_.Reset();
-	for (size_t i = 0; i < last_.size(); i++) set.last[i] = last_[i].load();
-	if (Passed(set.last)) {
-		ops_.free(set.handles);
-		LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":0,\"evicted\":0,%s}", MarksJson(set.last).c_str());
-		return true;
+	Set&   set     = sets_[mapped_];
+	size_t pending = 0;
+	{
+		std::lock_guard lock(sets_mutex_);
+		if (set.state != State::Mapped) return true; // there are none
+		set.frames = Noted(); // (under the lock: a frame that is taken back now is found here or there)
+		pending    = prove_ ? Pending(set.frames) : 0;
+		set.state  = pending == 0 ? State::Freeing : State::Left;
+		set.since  = MonoSec();
 	}
-	LogJson("{\"event\":\"hlx_deferred\",\"handles\":%zu,%s}", set.handles.size(), MarksJson(set.last).c_str());
-	std::lock_guard lock(left_mutex_);
-	left_ = std::move(set);
-	return false;
+	if (pending != 0) {
+		LogJson("{\"event\":\"hlx_deferred\",\"handles\":%zu,\"frames\":%zu}", size_t {Wire::kRegions}, pending);
+		return false;
+	}
+	Free(set);
+	if (prove_) LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":0}");
+	return true;
 }
 
 void SharedImages::Keep() {
 	output_.Reset();
-	if (handles_.empty()) return;
-	handles_.clear();
-	Memory::LogKept("the upscaler's images", "a lost end mark", bytes_, ++kept_);
-}
-
-// Frees what is left once the GPU is done with it, or it has waited too long. `wait_sec`: waits that long for the GPU, then frees it anyway.
-void SharedImages::Reap(double wait_sec) {
-	if (!defer_) return;
-	const double began = MonoSec();
-	while (!FreeLeft(wait_sec > 0 && MonoSec() - began >= wait_sec) && wait_sec > 0) std::this_thread::sleep_for(std::chrono::milliseconds(5));
-}
-
-// Frees what is left when nobody reads it, or it has waited too long, or anyway. True: nothing is left, and the addresses are free.
-bool SharedImages::FreeLeft(bool even_if_read) {
-	Left   set;
-	double waited = 0;
-	bool   passed = false;
+	uint64_t bytes = 0;
 	{
-		std::lock_guard lock(left_mutex_);
-		if (!left_) return true;
-		if (left_->handles.empty()) return false; // the other thread is at it
-		waited = MonoSec() - left_->since;
-		passed = Passed(left_->last);
-		if (!passed && !even_if_read && waited <= kLongestSec) return false;
-		set.last = left_->last;
-		set.handles.swap(left_->handles);
+		std::lock_guard lock(sets_mutex_);
+		Set&            set = sets_[mapped_];
+		if (set.state != State::Mapped) return;
+		set.state = State::Kept;
+		bytes     = set.bytes;
 	}
-	ops_.free(set.handles);
-	LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":%.0f,\"evicted\":%d,%s}", waited * 1e3, passed ? 0 : 1, MarksJson(set.last).c_str());
-	std::lock_guard lock(left_mutex_);
-	left_.reset();
-	return true;
+	Memory::LogKept("the upscaler's images", "a lost end mark", bytes, ++kept_);
 }
 
-uint64_t SharedImages::Mark(Reader reader, uint64_t id) {
-	if (!defer_ || id == 0 || !page_.Ready()) return 0;
-	const auto     i    = static_cast<uint32_t>(reader);
-	const auto     now  = static_cast<uint32_t>(id);
-	uint32_t       last = last_[i].load();
-	while (Later(now, last) && !last_[i].compare_exchange_weak(last, now)) {}
-	return page_.TableVa(Gpu::SetId::RefDone, i);
-}
-
-uint32_t SharedImages::Done(size_t reader) const {
-	return page_.Ready() ? *page_.Table(Gpu::SetId::RefDone, static_cast<uint32_t>(reader)) : 0u;
-}
-
-bool SharedImages::Passed(const Marks& last) const {
-	if (!page_.Ready()) return true;
-	for (size_t i = 0; i < last.size(); i++) {
-		if (last[i] != 0 && Later(last[i], Done(i))) return false;
+void SharedImages::Reap() {
+	if (!prove_) return;
+	for (Set& set: sets_) {
+		State    was   = State::Free;
+		double   ms    = 0;
+		bool     late  = false;
+		uint64_t bytes = 0;
+		{
+			std::lock_guard lock(sets_mutex_);
+			if (set.state != State::Left && set.state != State::Late) continue;
+			was   = set.state;
+			ms    = (MonoSec() - set.since) * 1e3;
+			bytes = set.bytes;
+			if (Pending(set.frames) == 0) {
+				set.state = State::Freeing;
+			} else if (was == State::Left && ms > Memory::kMarkSec * 1e3) {
+				set.state = State::Late;
+				late      = true;
+			} else {
+				continue;
+			}
+		}
+		if (late) {
+			Memory::LogKept("the upscaler's images", "a lost end mark", bytes, ++kept_);
+			continue;
+		}
+		Free(set);
+		if (was == State::Late) kept_--;
+		LogJson("{\"event\":\"hlx_deferred_free\",\"ms\":%.0f}", ms);
 	}
-	return true;
 }
 
-std::string SharedImages::MarksJson(const Marks& last) const { // wanted, and reached
-	std::string ref, done;
-	for (size_t i = 0; i < last.size(); i++) {
-		ref += (i != 0 ? "," : "") + std::to_string(last[i]);
-		done += (i != 0 ? "," : "") + std::to_string(Done(i));
+void SharedImages::Note(ImageWork work, uint64_t id) {
+	if (!marks_.load()) return;
+	auto& noted = noted_[static_cast<size_t>(work)][id % Gpu::kSlots];
+	if (const uint64_t before = noted.exchange(id); before != id) former_[static_cast<size_t>(work)][id % Gpu::kSlots].store(before);
+}
+void SharedImages::TakeBack(ImageWork work, uint64_t id) {
+	const size_t   w = static_cast<size_t>(work), slot = id % Gpu::kSlots;
+	const uint64_t former = former_[w][slot].load();
+	uint64_t       noted  = id;
+	if (id == 0 || !noted_[w][slot].compare_exchange_strong(noted, former)) return;
+	std::lock_guard lock(sets_mutex_);
+	for (Set& set: sets_) {
+		if ((set.state == State::Left || set.state == State::Late) && set.frames[w][slot] == id) set.frames[w][slot] = former;
 	}
-	return "\"ref\":[" + ref + "],\"done\":[" + done + "]";
+}
+
+uint64_t SharedImages::DoneAt(ImageWork work, uint64_t id) const {
+	return marks_.load() && id != 0 && page_.Ready() ? page_.TableVa(Gpu::SetId::ImagesDone, WordOf(work, id)) : 0;
+}
+
+bool SharedImages::Idle() const {
+	return Pending(Noted()) == 0;
+}
+
+SharedImages::Frames SharedImages::Noted() const {
+	Frames now {};
+	for (size_t w = 0; w < kWorks; w++) {
+		for (size_t i = 0; i < Gpu::kSlots; i++) now[w][i] = noted_[w][i].load();
+	}
+	return now;
+}
+
+size_t SharedImages::Pending(const Frames& frames) const {
+	if (!page_.Ready()) return 0; // (without the page nothing has gone into the game's commands)
+	size_t n = 0;
+	for (size_t w = 0; w < kWorks; w++) {
+		for (const uint64_t id: frames[w]) {
+			if (id != 0 && !Reached(*page_.Table(Gpu::SetId::ImagesDone, WordOf(static_cast<ImageWork>(w), id)), id)) n++;
+		}
+	}
+	return n;
 }
 
 } // namespace Picture::Upscale

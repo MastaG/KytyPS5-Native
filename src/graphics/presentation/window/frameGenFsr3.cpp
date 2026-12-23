@@ -33,9 +33,9 @@ Kept& TheKept() {
 	static Kept kept;
 	return kept;
 }
-Fsr3::Setup NewSetup() {
+Fsr3::Setup NewSetup(const DriverParts& parts) {
 	const Fsr3::Front front {.guides = kGuides, .running = NativeUpscaler::FgWorks, .off = NativeUpscaler::FgBroke};
-	return {TheKept().settings, front, g_started, &TheKept().frames_told};
+	return {TheKept().settings, front, g_started, &TheKept().frames_told, &parts.errands, [&scheduler = parts.scheduler](uint64_t tick) { return scheduler.IsFree(tick); }};
 }
 
 Fsr3::Target Real(const Presenter::Frame& f) {
@@ -47,7 +47,7 @@ Fsr3::Target Output(const Presenter::Frame& f) {
 
 class Fsr3Driver final: public Driver {
 public:
-	explicit Fsr3Driver(const DriverParts& parts): parts_(parts), generator_(parts.graphics, NewSetup()) {}
+	explicit Fsr3Driver(const DriverParts& parts): parts_(parts), generator_(parts.graphics, NewSetup(parts)) {}
 
 	void Reset() override { generator_.Reset(); }
 	void Retire() override {

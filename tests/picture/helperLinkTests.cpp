@@ -273,24 +273,21 @@ PICTURE_TEST(LinkTrial) {
 	CHECK(!c.link.Render(3, {}, kNoNote).first);
 }
 
-// The game's first frame comes in another size than the one that the trial was made with (a dynamic resolution): HLX DLSS builds its network again.
+// No frame of the game's has more than half a second, whatever its size: what builds a network is a trial (Session::AskBuild).
 PICTURE_TEST(LinkFirstFrameInAnotherSize) {
-	const auto limits = [](Kind kind, Size render, Size output) { // of the first frame, and of a later one in yet another size
+	for (const Kind kind: {Kind::HlxDlss, Kind::Hlx, Kind::Fsr3}) {
 		Connected c(kind);
 		c.server.Done(0);
 		CHECK(c.link.Trial(SomeNumbers(), 1000).end == FrameEnd::Ok);
 		FrameNumbers n = SomeNumbers();
-		n.render = render, n.output = output;
+		n.render       = {1600, 900};
 		c.server.Done(1);
-		const int first = c.link.Render(1, n, kNoNote).limit_ms;
-		n.render = {640, 360};
+		CHECK(c.link.Render(1, n, kNoNote).limit_ms == HelperLink::kFrameMs);
+		c.server.Done(0);
+		CHECK(c.link.Trial(n, 1000).end == FrameEnd::Ok); // between two frames, as at the start
 		c.server.Done(2);
 		CHECK(c.link.Render(2, n, kNoNote).limit_ms == HelperLink::kFrameMs);
-		return first;
-	};
-	constexpr Size kRender {1280, 720}, kOutput {2560, 1440}, kOther {1600, 900};
-	CHECK(limits(Kind::HlxDlss, kOther, kOutput) == 15000 && limits(Kind::HlxDlss, kRender, {3840, 2160}) == 15000);
-	CHECK(limits(Kind::HlxDlss, kRender, kOutput) == 500 && limits(Kind::Hlx, kOther, kOutput) == 500 && limits(Kind::Fsr3, kOther, kOutput) == 500);
+	}
 }
 
 PICTURE_TEST(LinkPrepared) {

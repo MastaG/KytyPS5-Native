@@ -1,8 +1,11 @@
 #include "graphics/picture/framegen/mako/opticalFlow.h"
 
 #include "graphics/host_gpu/renderer/commandScheduler.h"
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/framegen/madeAside.h"
 
 #include <array>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -77,6 +80,19 @@ constexpr vk::ImageSubresourceLayers kWhole {vk::ImageAspectFlagBits::eColor, 0,
 } // namespace
 
 struct OpticalFlow::Context {
+	struct Wanted {
+		Size       measured;
+		vk::Format format = vk::Format::eUndefined;
+	};
+	explicit Context(Libs::Graphics::GraphicContext& g): graphics(g) {}
+	~Context();
+	Context(const Context&)            = delete;
+	Context& operator=(const Context&) = delete;
+
+	[[nodiscard]] const char* Make(const Wanted& wanted); // null: made; else what could not be
+	[[nodiscard]] bool        Serves(const Wanted& w) const { return w.measured == measured && w.format == format; }
+
+	Libs::Graphics::GraphicContext&                graphics;
 	VkDeviceContext                                device {};
 	std::unique_ptr<uint8_t, decltype(&std::free)> scratch {nullptr, &std::free}; // the backend's own
 	FfxInterface                                   backend {};
@@ -88,82 +104,89 @@ struct OpticalFlow::Context {
 	OwnImage                                       color, vectors, scene_change; // the frame at half size; the result
 };
 
+OpticalFlow::Context::~Context() {
+	if (created) ffxOpticalflowContextDestroy(&flow);
+	for (auto* i: {&color, &vectors, &scene_change}) {
+		if (i->image.image) graphics.DeleteImage(i->image);
+	}
+}
+
+const char* OpticalFlow::Context::Make(const Wanted& wanted) {
+	const double began      = MonoSec();
+	device.vkDevice         = static_cast<VkDevice>(graphics.device);
+	device.vkPhysicalDevice = static_cast<VkPhysicalDevice>(graphics.physical_device);
+	device.vkDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
+	const size_t size       = (ffxGetScratchMemorySizeVK(device.vkPhysicalDevice, 1) + 63u) & ~size_t {63};
+	scratch.reset(static_cast<uint8_t*>(std::aligned_alloc(64, size)));
+	if (!scratch) return "no memory for the FidelityFX backend";
+	std::memset(scratch.get(), 0, size);
+	if (ffxGetInterfaceVK(&backend, ffxGetDeviceVK(&device), scratch.get(), size, 1) != FFX_OK) return "the FidelityFX Vulkan backend did not start";
+	FfxOpticalflowContextDescription description {};
+	description.backendInterface = backend;
+	description.resolution       = {wanted.measured.w, wanted.measured.h};
+	if (ffxOpticalflowContextCreate(&flow, &description) != FFX_OK) return "the optical-flow context could not be created";
+	created               = true;
+	measured              = wanted.measured;
+	format                = wanted.format;
+	grid                  = VectorGrid(measured);
+	constexpr auto kInput = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+	constexpr auto kOutput =
+	    vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
+	if (!color.Create(graphics, format, measured, kInput) || !vectors.Create(graphics, vk::Format::eR16G16Sint, grid, kOutput) ||
+	    !scene_change.Create(graphics, vk::Format::eR32Uint, {3, 1}, kOutput)) {
+		return "its images could not be created";
+	}
+	std::fprintf(stderr,
+	             "[MAKO FG] motion: FSR 3 optical flow (KYTY_MAKO_FG_VARIANT=flow, the default; FidelityFX optical flow, AMD, MIT) at %ux%u, %ux%u vectors, "
+	             "on the frame MAKO FG interpolates; the title's depth orders surfaces; made in %.0f ms\n",
+	             measured.w, measured.h, grid.w, grid.h, (MonoSec() - began) * 1e3);
+	return nullptr;
+}
+
+struct OpticalFlow::Making {
+	Making(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, Errands& errands)
+	    : context(errands, [&scheduler](uint64_t tick) { return scheduler.IsFree(tick); }, [&graphics, why = why](const Context::Wanted& wanted) {
+		      auto        made   = std::make_unique<Context>(graphics);
+		      const char* failed = made->Make(wanted);
+		      why->store(failed);
+		      return failed == nullptr ? std::move(made) : nullptr;
+	      }) {}
+
+	const std::shared_ptr<std::atomic<const char*>> why = std::make_shared<std::atomic<const char*>>(nullptr); // the last one could not be made
+	MadeAside<Context>                              context;
+};
+
 bool OpticalFlow::Built() {
 	return true;
 }
 
-OpticalFlow::OpticalFlow(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, bool asked)
-    : m_graphics(graphics), m_scheduler(scheduler), m_asked(asked), m_context(std::make_unique<Context>()) {}
+OpticalFlow::OpticalFlow(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, Errands& errands, bool asked)
+    : m_asked(asked), m_making(std::make_unique<Making>(graphics, scheduler, errands)) {}
 
 OpticalFlow::~OpticalFlow() = default;
 
-bool OpticalFlow::Start() {
-	auto& o                   = *m_context;
-	o.device.vkDevice         = static_cast<VkDevice>(m_graphics.device);
-	o.device.vkPhysicalDevice = static_cast<VkPhysicalDevice>(m_graphics.physical_device);
-	o.device.vkDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
-	const size_t size         = (ffxGetScratchMemorySizeVK(o.device.vkPhysicalDevice, 1) + 63u) & ~size_t {63};
-	o.scratch.reset(static_cast<uint8_t*>(std::aligned_alloc(64, size)));
-	if (!o.scratch) return Fail("no memory for the FidelityFX backend");
-	std::memset(o.scratch.get(), 0, size);
-	if (ffxGetInterfaceVK(&o.backend, ffxGetDeviceVK(&o.device), o.scratch.get(), size, 1) != FFX_OK) {
-		o.scratch.reset();
-		return Fail("the FidelityFX Vulkan backend did not start");
-	}
-	return true;
+OpticalFlow::Context& OpticalFlow::Now() {
+	return *m_making->context.Now();
 }
 
 bool OpticalFlow::Ensure(const Frame& frame, uint64_t last_tick) {
 	if (m_failed) return false;
-	auto&      o        = *m_context;
-	const Size measured = MeasuredSize({frame.extent.width, frame.extent.height});
-	if (o.created && o.measured == measured && o.format == frame.format) return true;
-	if (last_tick != 0) m_scheduler.Wait(last_tick);
-	Destroy();
-	if (!Start()) return false;
-	FfxOpticalflowContextDescription description {};
-	description.backendInterface = o.backend;
-	description.resolution       = {measured.w, measured.h};
-	if (ffxOpticalflowContextCreate(&o.flow, &description) != FFX_OK) {
-		Destroy();
-		return Fail("the optical-flow context could not be created");
-	}
-	o.created             = true;
-	o.grid                = VectorGrid(measured);
-	constexpr auto kInput = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
-	constexpr auto kOutput =
-	    vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
-	if (!o.color.Create(m_graphics, frame.format, measured, kInput) || !o.vectors.Create(m_graphics, vk::Format::eR16G16Sint, o.grid, kOutput) ||
-	    !o.scene_change.Create(m_graphics, vk::Format::eR32Uint, {3, 1}, kOutput)) {
-		Destroy();
-		return Fail("its images could not be created");
-	}
-	o.measured  = measured;
-	o.format    = frame.format;
-	o.fresh     = true;
-	m_has_frame = false;
-	std::fprintf(stderr,
-	             "[MAKO FG] motion: FSR 3 optical flow (KYTY_MAKO_FG_VARIANT=flow, the default; FidelityFX optical flow, AMD, MIT) at %ux%u, %ux%u vectors, "
-	             "on the frame MAKO FG interpolates; the title's depth orders surfaces\n",
-	             measured.w, measured.h, o.grid.w, o.grid.h);
-	return true;
+	using Is     = MadeAside<Context>::Is;
+	const Is now = m_making->context.For({MeasuredSize({frame.extent.width, frame.extent.height}), frame.format}, last_tick);
+	if (now != Is::There) m_has_frame = false;
+	if (now == Is::Failed) return Fail(m_making->why->load());
+	return now != Is::Coming;
 }
 
 void OpticalFlow::Destroy() {
-	auto& o = *m_context;
-	if (o.created) ffxOpticalflowContextDestroy(&o.flow);
-	o.created = false;
-	for (auto* i: {&o.color, &o.vectors, &o.scene_change}) {
-		if (i->image.image) m_graphics.DeleteImage(i->image);
-	}
-	o.scratch.reset();
+	m_making->context.Free();
 }
 
 // The frame, scaled to the measured size.
 void OpticalFlow::TakeFrame(vk::CommandBuffer command, const Frame& frame) {
 	constexpr auto kAll  = vk::PipelineStageFlagBits::eAllCommands;
 	constexpr auto kNone = vk::ImageLayout::eUndefined, kRead = vk::ImageLayout::eShaderReadOnlyOptimal, kCopied = vk::ImageLayout::eTransferDstOptimal;
-	auto&          o = *m_context;
+	auto&          o = Now();
 	const std::array<vk::ImageMemoryBarrier, 3> before {Move(o.color, o.fresh ? kNone : kRead, kCopied), Move(o.vectors, kNone, vk::ImageLayout::eGeneral),
 	                                                    Move(o.scene_change, kNone, vk::ImageLayout::eGeneral)};
 	command.pipelineBarrier(kAll, kAll, {}, {}, {}, vk::ArrayProxy<const vk::ImageMemoryBarrier>(o.fresh ? 3 : 1, before.data()));
@@ -178,7 +201,7 @@ void OpticalFlow::TakeFrame(vk::CommandBuffer command, const Frame& frame) {
 }
 
 bool OpticalFlow::Measure(vk::CommandBuffer command, bool hdr) {
-	auto&                             o = *m_context;
+	auto&                             o = Now();
 	FfxOpticalflowDispatchDescription d {};
 	d.commandList                = ffxGetCommandListVK(static_cast<VkCommandBuffer>(command));
 	d.color                      = o.color.Resource(L"KytyMakoOfColor", false);
@@ -198,7 +221,7 @@ bool OpticalFlow::Record(vk::CommandBuffer command, const Frame& frame, uint64_t
 	const bool first = !m_has_frame;
 	m_has_frame      = true;
 	if (first) return false; // no previous frame yet: this pair keeps the title's motion
-	const auto& o = *m_context;
+	const auto& o = Now();
 	UseMeasuredMotion(flow, o.measured, o.grid);
 	FullBarrier(command);
 	vk::BufferImageCopy vectors {};
@@ -213,12 +236,12 @@ bool OpticalFlow::Record(vk::CommandBuffer command, const Frame& frame, uint64_t
 #else
 
 struct OpticalFlow::Context {};
+struct OpticalFlow::Making {};
 
 bool OpticalFlow::Built() {
 	return false;
 }
-OpticalFlow::OpticalFlow(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, bool asked)
-    : m_graphics(graphics), m_scheduler(scheduler), m_asked(asked) {}
+OpticalFlow::OpticalFlow(Libs::Graphics::GraphicContext& /*graphics*/, Libs::Graphics::CommandScheduler& /*scheduler*/, Errands& /*errands*/, bool asked): m_asked(asked) {}
 OpticalFlow::~OpticalFlow() = default;
 bool OpticalFlow::Record(vk::CommandBuffer /*command*/, const Frame& /*frame*/, uint64_t /*last_tick*/, vk::Buffer /*tensor*/, FlowConstants* /*flow*/) {
 	return Fail("this build has no FidelityFX SDK (KYTY_NATIVE_UPSCALER off)");

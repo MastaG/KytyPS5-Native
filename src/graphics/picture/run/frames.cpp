@@ -59,7 +59,7 @@ Frames::Frames(Title& title, Choices& choices, OwnPage& page, Guides& guides, Hu
                std::function<void()> first_packet)
     : title_(title), choices_(choices), page_(page), guides_(guides), hud_(hud), upscaler_(upscaler), emulator_(emulator), first_packet_(std::move(first_packet)),
       packets_(emulator.output_written), flight_(title, choices, upscaler, guides, page, emulator, [this] { return Locked([this] { return flight_.Worker().ImagesUse(); }); }),
-      turns_(title.Switches().diagnostics.ab_seconds), drs_(title.Switches().drs) {}
+      turns_(title.Switches().diagnostics.ab_seconds), dumps_(title.Switches().diagnostics), drs_(title.Switches().drs) {}
 
 bool Frames::OurTurn() {
 	return turns_.Ours(MonoSec());
@@ -111,6 +111,7 @@ bool Frames::DropsPasses() const {
 // Whether the upscaler takes this frame: answered at the first of its passes, and kept so that the others agree. Its images are known by then,
 // and are looked at here: a pass that was left out does not come back when the last one finds that they do not fit.
 bool Frames::Decide(Frame& s) {
+	if (s.for_upscaler.value_or(false) && upscaler_.Session().Builds()) s.for_upscaler = false; // (a frame of another size came between its passes)
 	if (!s.for_upscaler) {
 		AdmissionFacts f = AdmissionNow();
 		if (s.refused) f.checked = false; // (it is not what was checked)
@@ -120,8 +121,9 @@ bool Frames::Decide(Frame& s) {
 		}
 		const Admission answer = upscaler_.Ask(s, f);
 		if (answer == Admission::TooLarge) upscaler_.TooSmallFor(WholeColour(s, upscaler_.Images().region));
-		s.for_upscaler = answer == Admission::Takes && FitsRunning(s);
-		misfits_.Note(*s.for_upscaler || (answer != Admission::Takes && answer != Admission::TooLarge && !s.refused));
+		const bool fits = answer == Admission::Takes && FitsRunning(s);
+		misfits_.Note(fits || (answer != Admission::Takes && answer != Admission::TooLarge && !s.refused));
+		s.for_upscaler = fits && upscaler_.ReadyFor(s);
 		// The game's upscaler gets its memory back when it is really wanted, not while a helper restarts for another network.
 		if (!*s.for_upscaler && upscaler_.GameMemory().Away() && Upscale::GameUpscales(upscaler_.Session().Now(), f.chosen)) upscaler_.GiveGameMemoryBack();
 	}
@@ -165,7 +167,10 @@ bool Frames::InsertGuidesOnly(const FramePtr& s, Boundary* out) {
 	out->gate     = 0;
 	out->gate_ref = 0;
 	s->gated      = false;
-	if (s->early_guides) upscaler_.Session().NoteUse(); // (they are copied from there)
+	if (s->early_guides) { // (they are copied from there)
+		upscaler_.UsesImages(Upscale::ImageWork::Frame, s->id);
+		upscaler_.Session().NoteUse();
+	}
 	flight_.Owe(s);
 	return true;
 }
@@ -203,6 +208,10 @@ void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, cons
 		        plan.filter == SceneFilter::Glints ? "glint" : "speck");
 	}
 	EmitInputs(out->before, at, *s, upscaler_.ImagesForCommands(), plan);
+	s->dump = dumps_.Take(s->id);
+	if (s->dump >= 0 && upscaler_.Staging().Cpu() != nullptr) {
+		EmitDumpCopies(out->before, at.page, at.compute_ring, *s, upscaler_.ImagesForCommands(), upscaler_.Staging().Va(), static_cast<unsigned>(s->dump));
+	}
 	// Where no pass of the game's writes the output and no picture comes, the frame would show the last one: the scene is scaled instead. That is so for each
 	// frame that waits when the player goes back to the game's own upscaler, and for one that the upscaler fails.
 	const bool alone = packet || choice.drop_pass, plain = alone && (packet || CanStretchScene(*s)); // (a packet's check has looked at its images)
@@ -221,10 +230,12 @@ void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, cons
 	}
 	out->skip_dispatch = choice.drop_pass;
 	s->compute_ring    = at.compute_ring;
+	upscaler_.UsesImages(Upscale::ImageWork::Frame, s->id);
 	flight_.Owe(s);
 }
 void Frames::InsertTestMode(const FramePtr& s, Mode mode, FrameTables& at, Boundary* out) {
 	const TestMode test = mode == Mode::Probe ? TestMode::Probe : mode == Mode::Roundtrip ? TestMode::Roundtrip : TestMode::Passthrough;
+	s->dump = dumps_.Take(s->id);
 	const uint32_t left_out = EmitTestCopies(out->before, out->after, at, *s, upscaler_.Images().region, RulesFor(*s), upscaler_.Staging().Va(), test);
 	for (unsigned i = 0; i < kResCount && s->id <= 4; i++) {
 		if ((left_out >> i & 1u) != 0) {
@@ -319,7 +330,7 @@ bool Frames::LastPassCanTake(const Frame& s) {
 	if (ours && whole && Admit(run) == Admission::Takes) run.in_window = OurTurn(); // (the frame keeps the answer: Decide)
 	if (ours && whole && upscaler_.Ask(s, run) == Admission::Takes) {
 		render_size_.EndRefusals();
-		return true;
+		return upscaler_.ReadyFor(s);
 	}
 	if (ours || !title_.Verified()) {
 		render_size_.EndRefusals();
@@ -338,8 +349,8 @@ Composite::Copies Frames::EarlyCopies(const Frame& s, const FrameTables& at, Bou
 	if (!copies.guides) return copies;
 	EmitEarlyGuides(out->before, at, s, upscaler_.ImagesForCommands(), InputsOf(s));
 	if (copies.mask) EmitEarlyMask(out->before, at, s, upscaler_.ImagesForCommands());
-	// No gate shows that these copies are under way: with KYTY_HLX_DEFER_FREE the translator marks their end.
-	out->early_copies = s.id;
+	out->early_copies = s.id; // (no gate shows that these copies are under way)
+	upscaler_.UsesImages(Upscale::ImageWork::EarlyCopies, s.id);
 	upscaler_.Session().NoteUse();
 	if (told_.early_copies()) {
 		LogJson("{\"event\":\"early_guides\",\"invocation\":%llu,\"render\":[%u,%u]}", Ull(s.id), s.n.render.w, s.n.render.h);

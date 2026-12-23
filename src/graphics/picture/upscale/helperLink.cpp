@@ -227,14 +227,11 @@ FrameAnswer HelperLink::Ask(uint64_t id, const FrameNumbers& numbers, int limit_
 }
 
 FrameAnswer HelperLink::Trial(const FrameNumbers& numbers, int limit_ms) {
-	tried_render_ = numbers.render;
-	tried_output_ = numbers.output;
 	return Ask(kTrialId, numbers, limit_ms, [](uint64_t) {});
 }
 
 FrameAnswer HelperLink::Render(uint64_t id, const FrameNumbers& numbers, const std::function<void(uint64_t)>& on_note) {
-	const bool  builds = Of(kind_).per_size && !served_ && (numbers.render != tried_render_ || numbers.output != tried_output_);
-	FrameAnswer a      = Ask(id, numbers, builds ? kTrialMs : kFrameMs, on_note);
+	FrameAnswer a = Ask(id, numbers, kFrameMs, on_note);
 	a.first       = !served_;
 	served_       = served_ || a.end == FrameEnd::Ok;
 	return a;

@@ -28,7 +28,7 @@ struct QueuePick {
 	bool     compute_only = false;
 };
 // The first family with compute alone: a compute ring, not the graphics ring the game's work is on, where the server's would wait behind it. The
-// first one with both when that is asked for, or there is no other.
+// first one with both when that is asked for. Where there is none of the kind, the other kind does: the work is compute alone.
 inline std::optional<QueuePick> PickQueue(std::span<const QueueKind> families, bool with_graphics) {
 	const auto first = [&](bool graphics) -> std::optional<QueuePick> {
 		for (size_t i = 0; i < families.size(); i++) {
@@ -36,8 +36,8 @@ inline std::optional<QueuePick> PickQueue(std::span<const QueueKind> families, b
 		}
 		return std::nullopt;
 	};
-	const auto alone = with_graphics ? std::nullopt : first(false);
-	return alone ? alone : first(true);
+	const auto wanted = first(with_graphics);
+	return wanted ? wanted : first(!with_graphics);
 }
 
 } // namespace Picture::Upscale::Fsr31

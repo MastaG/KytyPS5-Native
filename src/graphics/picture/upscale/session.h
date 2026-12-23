@@ -14,6 +14,7 @@
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/imageLayout.h"
+#include "graphics/picture/upscale/networkSize.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/sharedImages.h"
 
@@ -47,6 +48,8 @@ public:
 		// The FSR 3.1 server in this process: Kyty's end of its socket, or -1; and, once that is closed, the wait for its end.
 		std::function<int()>               fsr31_start;
 		std::function<bool(double seconds)> fsr31_join;
+		// The network knows nothing of the game's frames any more: it was built again.
+		std::function<void()> network_new;
 		// The shared images of the run are no longer there.
 		std::function<void()> images_gone;
 		// A run that has served frames has ended whole: this much came back by that, what of its server had been swapped out included.
@@ -61,8 +64,15 @@ public:
 	[[nodiscard]] bool Running() const { return phase_.load(std::memory_order_acquire) == Phase::Running; }
 	[[nodiscard]] bool ImagesThere() const { // the start has laid them out, and no stop has begun to free them
 		const Phase phase = phase_.load(std::memory_order_acquire);
-		return phase == Phase::Running || phase == Phase::Draining;
+		return phase == Phase::Running || phase == Phase::Building || phase == Phase::Draining;
 	}
+	// What its network is for, which has to be built again for a frame of any other size (AskBuild). Nothing: it takes every size.
+	[[nodiscard]] std::optional<NetworkSize> BuiltFor() const {
+		const uint64_t built = built_for_.load(std::memory_order_acquire);
+		return built != 0 ? std::optional(NetworkSize::Of(built)) : std::nullopt;
+	}
+	[[nodiscard]] bool   Builds() const { return phase_.load(std::memory_order_acquire) == Phase::Building; }
+	[[nodiscard]] double BuildsForSec() const { return Builds() ? MonoSec() - build_asked_.load() : 0; }
 	// For the other questions of sessionState.h.
 	[[nodiscard]] Machine Now() const;
 	// Twice the GPU has not let go of a stopped run's images: no upscaler starts any more until Kyty does.
@@ -83,7 +93,7 @@ public:
 	bool GiveWay(uint32_t run);
 	// The player has made another choice, and it is stored: a failure of the former one no longer counts.
 	void NewAttempt();
-	// GPU work of this moment uses the shared images. A stop waits a second from the last such moment.
+	// GPU work of this moment uses the shared images. A stop waits for a while from the last such moment.
 	void                 NoteUse() { last_use_.store(MonoSec()); }
 	[[nodiscard]] double LastUse() const { return last_use_.load(); }
 
@@ -92,6 +102,9 @@ public:
 	// something runs already, the last try has failed, or this one does at once (GpuStuckTwice). `chosen` is asked again once the start is on
 	// its way: another choice, stored just before that, found nothing to stop, so the stop is asked for here.
 	bool Start(const std::function<Kind()>& chosen, std::function<bool()> work);
+	// No frame is let in any more until the network has been built for the size of `numbers`, those of a frame that came in it; under the lock under which frames are
+	// let in. Never waits. Nothing when it does not run.
+	void AskBuild(const FrameNumbers& numbers);
 
 	// ---- Within that work ----
 	// Starts the server, sends it the layout, maps its images and lets it make a trial over them. Nothing: that failed; the log says why, and nothing is
@@ -105,16 +118,20 @@ public:
 	void                      FrameOk();
 	// No frame is let in any more, and the server goes. During a stop: that goes on. `no_room`: it was for lack of memory.
 	void                      FrameFailed(bool no_room = false);
-	// Between two frames: stops what is to be stopped, once `use` says that no frame uses the images, and the last use is a second ago. It is
-	// asked after admission has been closed; it takes the lock under which a frame is let in and registered, so that it sees every one. With
-	// Unknown the server goes all the same, and the images stay. Takes seconds when the server does not end by itself; for lack of memory it gets no
-	// time for that, and goes as soon as no frame is owed to it, nor half in.
+	// Between two frames: stops what is to be stopped, once `use` says that no frame uses the images, and the last use is a while ago: a second, or, where the
+	// images wait for proof themselves, long enough for a frame whose first passes were left out to come whole. `use` is asked after admission has been closed; it
+	// takes the lock under which a frame is let in and registered, so that it sees every one. With Unknown the server goes all the same, and the images stay.
+	// Takes seconds when the server does not end by itself; for lack of memory it gets no time for that, and goes as soon as no frame is owed to it, nor half in.
 	void StopWhenDrained(const std::function<ImageUse()>& use);
+	// Likewise: builds what AskBuild has asked for, on a thread of its own, once no frame is owed and the GPU is through the images of the last one, into which the
+	// server draws then. Should that not come about for so long that an end mark must be lost, the run is over.
+	void BuildWhenServed(const std::function<ImageUse()>& use);
 
 private:
 	struct Attempt;
 	std::optional<SharedImages::Textures> TryConnect(const StartPlan& plan, Attempt& a);
-	bool                                  TryOut(const StartPlan& plan, Attempt& a);
+	bool                                  TryOut(const FrameNumbers& numbers, int limit_ms, const char* what, int* ends_ms);
+	void                                  Build(const FrameNumbers& numbers);
 	OwnedFd                               Reach(Attempt& a);
 	void                                  Abandon(const Attempt& a);
 	void                                  EndServer();
@@ -130,10 +147,16 @@ private:
 	Runs               runs_;
 	std::atomic<Phase> phase_ {Phase::Off}; // machine_'s, for those who ask at each command. What a phase promises is there before it is set.
 
+	std::optional<FrameNumbers> to_build_;     // under mutex_: asked for, and not begun
+	std::atomic<bool>           at_work_ {false}; // a thread builds, and link_ is its own
+	std::atomic<uint64_t>       built_for_ {0};   // NetworkSize::Packed; 0: every size
+	std::atomic<double>         build_asked_ {0.0};
+	int                         trial_ms_ = HelperLink::kTrialMs; // the start's
+
 	std::atomic<uint32_t> served_ {0};
 	std::atomic<double>   last_use_ {0.0};
 
-	// The start's thread has these while Starting, the worker from then on.
+	// The start's thread has these while Starting, the worker from then on, but for link_ while at_work_.
 	std::unique_ptr<HelperLink>  link_;
 	bool                         server_gone_ = false; // before the images, for lack of memory
 	Common::ChildLauncher::Child child_; // the helper, when this Kyty started it

@@ -93,7 +93,8 @@ private:
 	uint32_t          m_unseen = 0, m_look = 0, m_left = 0;
 
 	std::vector<Display>             m_displays;
-	std::map<uint64_t, ShaderStores> m_shaders; // kept from look to look
+	std::map<uint64_t, ShaderStores> m_shaders; // by address, kept from look to look
+	uint32_t                         m_created = 0; // of the shaders the game has made, those that m_shaders has heard of (gpu/codeCreated.h)
 	// Of one look.
 	std::map<uint64_t, uint32_t>             m_seen; // passes looked at, by shader
 	std::map<uint64_t, std::optional<uint64_t>> m_places;

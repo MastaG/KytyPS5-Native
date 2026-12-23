@@ -11,7 +11,7 @@ namespace {
 
 // (NoRoom, which only adds a word to a failure, and GiveWay, which is a failure with that word, have tests of their own.)
 constexpr Event kEvents[] = {Event::StartAsked,  Event::StopAsked, Event::NewAttempt, Event::StartDone, Event::StartFailed,
-                             Event::FrameFailed, Event::Drained, Event::StopDone};
+                             Event::FrameFailed, Event::Drained, Event::StopDone, Event::BuildAsked, Event::BuildDone, Event::BuildFailed};
 
 // Every state a run can be in: generation 5, for FSR 4.
 Machine In(Phase phase, FailedAt failed = FailedAt::None, bool stop_asked = false) {
@@ -21,6 +21,8 @@ const Machine kOff         = In(Phase::Off);
 const Machine kStarting    = In(Phase::Starting);
 const Machine kStartingStop= In(Phase::Starting, FailedAt::None, true);
 const Machine kRunning     = In(Phase::Running);
+const Machine kBuilding    = In(Phase::Building);
+const Machine kBuildingStop= In(Phase::Building, FailedAt::None, true);
 const Machine kDraining    = In(Phase::Draining);
 const Machine kDrainingBad = In(Phase::Draining, FailedAt::Frame);
 const Machine kStopping    = In(Phase::Stopping);
@@ -29,7 +31,7 @@ const Machine kNoStart     = In(Phase::Failed, FailedAt::Start);
 const Machine kNoFrame     = In(Phase::Failed, FailedAt::Frame);
 const Machine kStarted     = {.phase = Phase::Starting, .generation = 6, .kind = Kind::HlxDlss}; // (the tests ask for DLSS)
 
-const Machine kStates[] = {kOff, kStarting, kStartingStop, kRunning, kDraining, kDrainingBad, kStopping, kStoppingBad, kNoStart, kNoFrame};
+const Machine kStates[] = {kOff, kStarting, kStartingStop, kRunning, kBuilding, kBuildingStop, kDraining, kDrainingBad, kStopping, kStoppingBad, kNoStart, kNoFrame};
 
 // What does something. Everything else changes nothing: Ignore for what comes from anywhere, Unexpected for what a run's own thread says.
 struct Cell {
@@ -51,6 +53,16 @@ const Cell kTable[] = {
     {kRunning, Event::StopAsked, Act::CloseAdmission, kDraining},
     {kRunning, Event::FrameFailed, Act::CloseAdmission, kDrainingBad},
 
+    {kRunning, Event::BuildAsked, Act::CloseAdmission, kBuilding},
+    {kBuilding, Event::BuildDone, Act::None, kRunning},
+    {kBuilding, Event::BuildFailed, Act::CloseAdmission, kDrainingBad},
+    {kBuilding, Event::FrameFailed, Act::CloseAdmission, kDrainingBad}, // (one that was let in before)
+    {kBuilding, Event::StopAsked, Act::None, kBuildingStop},            // it is not interrupted
+    {kBuildingStop, Event::StopAsked, Act::None, kBuildingStop},
+    {kBuildingStop, Event::BuildDone, Act::CloseAdmission, kDraining},
+    {kBuildingStop, Event::BuildFailed, Act::CloseAdmission, kDraining}, // the new choice has not been tried
+    {kBuildingStop, Event::FrameFailed, Act::CloseAdmission, kDraining},
+
     {kDraining, Event::FrameFailed, Act::None, kDraining}, // it was let in for the former choice or size: the next start is a new try
     {kDrainingBad, Event::FrameFailed, Act::None, kDrainingBad},
     {kDrainingBad, Event::NewAttempt, Act::None, kDraining},
@@ -66,7 +78,7 @@ const Cell kTable[] = {
 };
 
 bool OfARun(Event e) {
-	return e != Event::StartAsked && e != Event::StopAsked && e != Event::NewAttempt;
+	return e != Event::StartAsked && e != Event::StopAsked && e != Event::NewAttempt && e != Event::BuildAsked;
 }
 // The same state, of whichever run.
 bool Alike(Machine a, const Machine& b) {
@@ -159,15 +171,15 @@ PICTURE_TEST(SessionGivesWay) {
 
 PICTURE_TEST(SessionQuestions) {
 	for (const Machine& m: kStates) {
-		const bool runs = m.phase == Phase::Starting || m.phase == Phase::Running || m.phase == Phase::Draining || m.phase == Phase::Stopping;
+		const bool runs = m.phase != Phase::Off && m.phase != Phase::Failed;
 		CHECK(MayStart(m) == (m == kOff));
 		CHECK(StopNeeded(m, true) == runs && !StopNeeded(m, false));
 		CHECK(IsUp(m) == (runs && m.phase != Phase::Starting));
-		CHECK(StopAhead(m) == (runs && m != kStarting && m != kRunning));
+		CHECK(StopAhead(m) == (runs && m != kStarting && m != kRunning && m != kBuilding));
 		CHECK(!Busy(m, false) && GameUpscales(m, false)); // the game's own is chosen
 		// Frame generation comes back once the upscaler runs, or once there is nothing to wait for.
 		CHECK(Busy(m, true) == (m == kOff || m == kStarting || m == kStartingStop || m == kDraining || m == kStopping));
-		CHECK(CountsForTheChoice(m) == (m == kStarting || m.failed != FailedAt::None));
+		CHECK(CountsForTheChoice(m) == (m == kStarting || m == kBuilding || m.failed != FailedAt::None));
 		// Between two of Kyty's upscalers the game's own does not get its memory back; after a failure it does, without waiting for the stop.
 		CHECK(GameUpscales(m, true) == (m == kNoStart || m == kNoFrame || m == kDrainingBad || m == kStoppingBad));
 	}

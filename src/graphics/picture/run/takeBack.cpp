@@ -54,10 +54,16 @@ void Frames::TakeBack(Written::Taken& taken) {
 	if (owed != nullptr) {
 		const Frame& s = InFlight::Captured(*owed);
 		guides_.Withdraw(s.fg_set, taken.id);
+		dumps_.TakeBack(s.dump);
 		if (s.gated) withdrawn_.push_back(taken.id);
 		if (taken.before != nullptr) taken.before->n.reset |= s.n.reset; // (MissedFrames says it once)
 	}
 	packet_outputs_.Withdraw(taken.id);
+	if (taken.id != 0) {
+		upscaler_.TakeUseBack(Upscale::ImageWork::Frame, taken.id);
+	} else {
+		upscaler_.TakeUseBack(Upscale::ImageWork::EarlyCopies, taken.before->id);
+	}
 	if (taken.before == nullptr) {
 		if (sequence_ == taken.id) sequence_--; // (it gets the same number again: a gap would be a missed frame to frame generation)
 		return;
@@ -79,9 +85,6 @@ void Frames::TakeBack(Written& written) {
 		other_pass_ = last_pass->other;
 	}
 	if (written.packets) packets_.PutBack(*written.packets);
-	for (size_t i = 0; i < written.marks.size(); i++) {
-		if (const auto& mark = written.marks[i]) upscaler_.TakeUseBack(static_cast<Upscale::Reader>(i), mark->after, mark->before);
-	}
 	taken_back_ = true;
 	if (told_.taken_back()) {
 		LogJson("{\"event\":\"translation_taken_back\",\"frames\":%zu,\"runs\":%zu,\"first\":%llu}", written.frames.size(), written.runs.size(),

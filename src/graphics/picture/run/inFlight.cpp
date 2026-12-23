@@ -89,6 +89,7 @@ void InFlight::Owe(const std::shared_ptr<const CapturedFrame>& s) {
 
 void InFlight::BetweenFrames() {
 	upscaler_.Session().StopWhenDrained(images_use_);
+	upscaler_.Session().BuildWhenServed(images_use_);
 }
 Upscale::Way InFlight::WayOfFrame() const {
 	const auto mode = choices_.Mode();
@@ -122,7 +123,7 @@ void InFlight::InputsDone(const Upscale::OwedFrame& f, bool reached) {
 		return;
 	}
 	if (s.id <= 2) LogResources(s);
-	dumps_.Some(s);
+	if (s.dump >= 0) dumps_.Of(s);
 	if (noted) LogFrame(s, f.numbers.reset);
 }
 

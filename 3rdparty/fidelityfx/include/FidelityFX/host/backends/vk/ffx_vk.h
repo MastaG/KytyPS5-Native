@@ -94,7 +94,8 @@ typedef struct VkDeviceContext {
 
 /// Create a <c><i>FfxDevice</i></c> from a <c><i>VkDevice</i></c>.
 ///
-/// @param [in] vkDeviceContext             A pointer to a VKDeviceContext that holds all needed information
+/// @param [in] vkDeviceContext             A pointer to a VKDeviceContext that holds all needed information.
+///                                         kyty: no copy is made; it must stay where it is as long as an interface made from it is used
 ///
 /// @returns
 /// An abstract FidelityFX device.

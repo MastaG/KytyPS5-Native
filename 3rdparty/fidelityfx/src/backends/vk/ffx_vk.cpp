@@ -62,8 +62,6 @@ void                   BreadcrumbsPrintDeviceInfoVK(FfxInterface* backendInterfa
 void                   RegisterConstantBufferAllocatorVK(FfxInterface* backendInterface, FfxConstantBufferAllocator fpConstantAllocator);
 
 
-static VkDeviceContext sVkDeviceContext = { VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE };
-
 #define MAX_PIPELINE_USAGE_PER_FRAME      (10)
 // kyty: GPU jobs one ExecuteGpuJobs call can hold. Frame interpolation schedules about 75, optical flow about 40; the SDK
 // allocated FFX_MAX_GPU_JOBS (256) per effect context (~74 KB each, 57 MB for three) while only ever indexing 256.
@@ -307,10 +305,10 @@ FFX_API size_t ffxGetScratchMemorySizeVK(VkPhysicalDevice physicalDevice, size_t
 }
 
 // Create a FfxDevice from a VkDevice
+// kyty: it is the caller's own. The SDK copied it into one variable of the process, which the next effect context was made from: with two devices, the other's.
 FfxDevice ffxGetDeviceVK(VkDeviceContext* vkDeviceContext)
 {
-    sVkDeviceContext = *vkDeviceContext;
-    return reinterpret_cast<FfxDevice>(&sVkDeviceContext);
+    return reinterpret_cast<FfxDevice>(vkDeviceContext);
 }
 
 FfxErrorCode ffxGetInterfaceVK(

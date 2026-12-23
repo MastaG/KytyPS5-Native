@@ -6,6 +6,7 @@
 #include <cstring>
 #include <utility>
 
+#include "graphics/picture/gpu/codeCreated.h"
 #include "graphics/picture/gpu/image.h"
 
 namespace Picture {
@@ -205,6 +206,7 @@ void WriterSearch::Look(const Pass& pass) {
 		}
 	}
 	if (pass.shader == 0) return;
+	Gpu::ForgetReplaced(m_shaders, &m_created);
 	auto it = m_shaders.find(pass.shader);
 	if (it == m_shaders.end()) {
 		ShaderStores stores;

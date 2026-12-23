@@ -7,6 +7,7 @@
 #include "picture/fakeServer.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <map>
@@ -44,7 +45,7 @@ struct Notes {
 inline std::function<Kind()> Always(Kind kind) { // a choice that does not change
 	return [kind] { return kind; };
 }
-inline double           g_now = 1000; // the time, which stands still
+inline std::atomic<double> g_now {1000}; // the time, which stands still (a session's threads read it too)
 inline int              g_measured = 0; // ends whose memory was measured
 inline std::string      g_last_line;  // of the log
 inline std::map<std::string, std::string> g_line_of; // the last one of each event
@@ -79,6 +80,7 @@ public:
 	               .images      = images,
 	               .fsr31_start = [] { const int end = dup(g_kytys_end.Get()); g_kytys_end.Reset(); return end; },
 	               .fsr31_join  = [](double) { Notes::Add("join"); return true; },
+	               .network_new = [] { Notes::Add("network new"); },
 	               .images_gone = [] { Notes::Add("images gone"); },
 	               .memory_back = [](long) { g_measured++; },
 	               .wake_worker = [] { Notes::Add("wake"); }},
@@ -87,7 +89,7 @@ public:
 		CHECK(page.Open({}));
 		g_now = 1000;
 		Notes::The().all.clear();
-		Picture::MonoSetSource([] { return g_now; });
+		Picture::MonoSetSource([] { return g_now.load(); });
 		Picture::LogSetSink([](const char* line) {
 			g_last_line = line;
 			const std::string s(line), key = "\"event\":\"";

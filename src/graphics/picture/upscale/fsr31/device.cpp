@@ -30,9 +30,9 @@ bool Device::Make(bool graphics_queue) {
 	std::vector<const char*> extensions;
 	if (!MakeInstance() || !FindGpu() || !FindQueue(graphics_queue) || !FindExtensions(&extensions) || !MakeDevice(extensions)) return false;
 	const uint32_t driver = properties_.driverVersion;
-	LogJson("{\"event\":\"fsr3_device\",\"gpu\":\"%s\",\"driver\":\"%u.%u.%u\",\"queue_family\":%u,\"queue\":\"%s\",\"timestamps\":%d}",
+	LogJson("{\"event\":\"fsr3_device\",\"gpu\":\"%s\",\"driver\":\"%u.%u.%u\",\"queue_family\":%u,\"queue\":\"%s\",\"asked\":\"%s\",\"timestamps\":%d}",
 	        properties_.deviceName, VK_API_VERSION_MAJOR(driver), VK_API_VERSION_MINOR(driver), VK_API_VERSION_PATCH(driver), family_,
-	        compute_only_ ? "compute" : "graphics", timestamps_ ? 1 : 0);
+	        compute_only_ ? "compute" : "graphics", graphics_queue ? "graphics" : "compute", timestamps_ ? 1 : 0);
 	return true;
 }
 

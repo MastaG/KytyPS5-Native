@@ -34,6 +34,7 @@
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/imageLayout.h"
+#include "graphics/picture/upscale/networkSize.h"
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/sharedImages.h"
@@ -54,6 +55,9 @@ public:
 	[[nodiscard]] const Upscale::Pipelining& Pipelining() const { return pipelining_; }
 	// RECORD: whether the upscaler takes a frame, and where none runs and one may, its start.
 	Adapters::Admission Ask(const Adapters::CapturedFrame& frame, const Adapters::AdmissionFacts& facts);
+	// RECORD, the frames' lock held, of a frame that it takes and that fits: whether its network is for the frame's size. False: it is built for it first
+	// (upscale/networkSize.h), and this frame goes without.
+	bool                ReadyFor(const Adapters::CapturedFrame& frame);
 	void                AskStop() { session_.AskStop(); } // it goes once no frame of it is owed, and with it its memory
 	void                BeginHistory() { history_begins_.store(true); } // the next frame builds on none before it
 	bool                TakeHistoryBegins() { return history_begins_.exchange(false); }
@@ -75,9 +79,10 @@ public:
 	// The numbers a server gets for this frame, whose extents are set (Adapters::SetExtents): in the sizes that are in the images.
 	[[nodiscard]] Upscale::FrameNumbers NumbersOf(const Adapters::CapturedFrame& s) const;
 	void     Sharpen(Upscale::FrameNumbers& n) const; // as the Sharpening row says for this game; "Game": as the game tells its own
-	uint64_t MarkUse(Upscale::Reader reader, uint64_t frame) { return images_.Mark(reader, frame); }
-	void     TakeUseBack(Upscale::Reader reader, uint32_t marked, uint32_t before) { images_.Unmark(reader, marked, before); }
-	[[nodiscard]] uint32_t LatestUse(Upscale::Reader reader) const { return images_.Latest(reader); }
+	// RECORD, before a frame's work with the shared images goes into the game's commands, the frames' lock held; and where the GPU writes that it is through it.
+	void                   UsesImages(Upscale::ImageWork work, uint64_t frame) { images_.Note(work, frame); }
+	void                   TakeUseBack(Upscale::ImageWork work, uint64_t frame) { images_.TakeBack(work, frame); } // these commands were thrown away
+	[[nodiscard]] uint64_t ImagesDoneAt(Upscale::ImageWork work, uint64_t frame) const { return images_.DoneAt(work, frame); }
 
 	// KYTY_UPSCALER_FIT=1: the shared images, and with them every server's context, take the job's size instead of the largest a title of its kind
 	// reaches. Measured without a game (native_fsr3_bench, 2026-12-12), a 2560x1440 job: FSR 3.1.4 (Kyty) 706 -> 334 MiB, HLX FSR 4 677 -> 477.
@@ -90,17 +95,18 @@ public:
 	[[nodiscard]] long NeedMiB(Control::UpscalerKind upscaler, int render_h, int output_h) const;
 	// Whether it fits beside the title. `given_back`: what goes back before it starts. Reads /proc.
 	Memory::Room       RoomFor(Control::UpscalerKind upscaler, int render_h, int output_h, long given_back, const char* where) const;
-	// The same for a start at a packet, nothing given back, by the last figures that LookForRoom has read: RECORD asks it, which reads no file. The start
-	// itself asks RoomFor once more.
+	// The same for a start at a packet, nothing given back, by the last figures that LookForRoom has read: RECORD asks it, which reads no file. At most half a
+	// second old while such a start may come (WatchRoom). The start itself asks RoomFor once more.
 	[[nodiscard]] bool RoomSeen(Control::UpscalerKind upscaler, int render_h, int output_h) const {
 		const long need = NeedMiB(upscaler, render_h, output_h);
 		return need < 0 || need <= most_that_fits_.load(std::memory_order_relaxed);
 	}
-	void LookForRoom(); // reads /proc: before the first packet, and at the menu's ticks
+	void LookForRoom(); // reads /proc
+	void WatchRoom();   // from before the first packet on: LookForRoom now, and then on a thread of its own as long as a packet may start an upscaler
 	Memory::LentMemory&                     GameMemory() { return game_memory_; }
 	[[nodiscard]] const Memory::LentMemory& GameMemory() const { return game_memory_; }
 	void                                    GiveGameMemoryBack(); // on a thread of its own, unless an upscaler of Kyty's is chosen again
-	[[nodiscard]] const Gpu::OwnedBuffer&   Staging() const { return staging_; } // the diagnostic modes' linear images
+	[[nodiscard]] const Gpu::OwnedBuffer&   Staging() const { return staging_; } // linear images of the diagnostic modes', and of dumps
 
 	// ---- The frame worker ----
 	void Served(const Adapters::CapturedFrame& frame, float gpu_ms);
@@ -108,7 +114,8 @@ public:
 
 	// ---- What the player is told ----
 	[[nodiscard]] float LastMs() const { return last_ms_.load(); } // of the last frame, on the GPU
-	std::string         TierNote() { return tier_.Note(MonoSec()); } // which shader set FSR 4 took (Upscale::TierNote). Reads a file: never once a frame
+	[[nodiscard]] bool  SizeMoves() const { return sizes_.InVain() && Upscale::Of(session_.Now().kind).per_size; } // too fast for a network that is for one size
+	[[nodiscard]] std::string TierNote() const { return tier_.Note(); } // which shader set FSR 4 took (Upscale::TierNote)
 
 private:
 	[[nodiscard]] Upscale::Kind        Chosen() const;
@@ -117,11 +124,11 @@ private:
 	[[nodiscard]] Upscale::LayoutFacts FactsOf(const Adapters::CapturedFrame& s) const;
 	void                               LogLayout(const Upscale::LayoutFacts& facts, const Upscale::Fit& fit, const Upscale::ImageLayout& layout);
 	bool                               MakeRoom(const Adapters::CapturedFrame& s);
-	void                               WatchMemory(uint32_t run);
+	void                               WatchRun(uint32_t run);
 	void                               BroughtBack(long mib);
 	[[nodiscard]] bool                 GameMemoryFits() const;
 	bool                               SetUp(const Adapters::CapturedFrame& s);
-	[[nodiscard]] Upscale::FrameNumbers TrialOf(Adapters::CapturedFrame s, const Upscale::LayoutFacts& facts) const;
+	[[nodiscard]] Upscale::FrameNumbers TrialOf(Adapters::CapturedFrame s) const;
 	bool                               SetUpStaging(uint64_t bytes);
 
 	Title&          title_;
@@ -147,6 +154,7 @@ private:
 	Upscale::TierNote         tier_;
 	Upscale::Session          session_;
 	Upscale::FitPolicy        fit_;
+	Upscale::SizeChanges      sizes_; // RECORD's
 	Memory::LentMemory        game_memory_;
 	struct {
 		Control::UpscalerKind upscaler = Control::UpscalerKind::Game;

@@ -1,4 +1,5 @@
 // The search for a display buffer's writer on made-up passes: what it names, what it says when it finds nothing, and that it stays within its bounds.
+#include "graphics/picture/gpu/codeCreated.h"
 #include "graphics/picture/ledger/writerSearch.h"
 #include "picture/check.h"
 #include "picture/guideWorld.h"
@@ -115,6 +116,23 @@ PICTURE_TEST(WriterSearchNamesTheStore) {
 	CHECK(Has(s, "\"pass\":\"dispatch\",\"ring\":\"graphics\",\"hash\":\"0xabc\",\"at\":[12,288],\"is\":\"image\",\"base\":\"0x1125f00100\",\"size\":[2560,1440],\"format\":50,"
 	             "\"display\":\"0x1125f00000\",\"second_mapping\":0,\"times\":2"));
 	CHECK(!Has(s, "0x80000000") && Has(World::Lines("frame_ledger_writers"), "\"found\":1,\"dropped\":0,\"passes\":3,\"storing\":3,\"unknown\":0,"));
+}
+
+PICTURE_TEST(WriterSearchForgetsReplacedCode) { // the game loads another shader to an address that is known, between two looks or in one
+	World w;
+	w.Put(kTable, 160, Image(2560, 1440, 50, kDisplay));
+	w.UntilItLooks();
+	w.Pass();
+	CHECK(w.game.reads != 0);
+	w.UntilItEnds();
+	CHECK(World::Lines("frame_ledger_writer").empty());
+	w.UntilItLooks();
+	w.Pass(); // (known from the look before)
+	w.game.shaders[kShader] = Stores(0xdef, {{.ud = 12, .depth = 1, .off = {160, 0}}});
+	Gpu::CodeCreated(kShader);
+	w.Pass();
+	w.UntilItEnds();
+	CHECK(Has(World::Lines("frame_ledger_writer"), "\"hash\":\"0xdef\",\"at\":[12,160]"));
 }
 
 PICTURE_TEST(WriterSearchSecondMapping) { // the same memory under another address: a store, a draw's target, a large copy

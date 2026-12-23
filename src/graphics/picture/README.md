@@ -166,17 +166,19 @@ Rules, checked by `picture_rules_tests` (what still breaks them is listed in `te
 6. A decision has a test that needs no GPU, no game and no helper program.
 
 Threads. RECORD translates or scans the game's commands; MARK reports the GPU's end marks; PRESENT shows pictures; each stage has one thread of its own.
-A start of the upscaler has another, on which its server also builds its network, for a trial frame; and while it runs a third looks every 250 ms whether the
-system has too little memory left for it.
+A start of the upscaler has another, on which its server also builds its network, for a trial frame, and so has a network that is built again because it is for one
+size (`upscale/networkSize.h`): no frame of the game's is let in meanwhile, so none stands at its gate for it; and while it runs a third looks every 250 ms whether the
+system has too little memory left for it, and until it is known which shader set HLX FSR 4 has taken. Where packets of PSSR lead to it, a fourth reads twice a
+second whether there is room for a start, as long as one may come.
 What RECORD asks at every pass (`run/record.h`) takes no lock and reads nothing of the game's for a pass that nobody wants, and nearly all of a frame's
 thousands are such: `picture_cost_tests` counts it, for each way there is.
 RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs; what a frame generator needs of that is an errand of its stage's
 thread (`framegen/errands.h`), and until it is over the game's frames are shown alone. PRESENT has four exceptions, all for frame generation:
 
-- A generator's images, FidelityFX's contexts for them, for which its SDK compiles its shaders (probably the longest thing left here; not measured), and the
-  import of the guide buffer. It makes them at the generator's first frame and once for each change of the frames' size, format or encoding, of the guides'
-  largest size, or of that buffer, and frees them then and at the generator's end. Before it frees any it waits for its last submission (FSR 3: for its
-  whole queue), for only that says when they are free. (It also waits for a GPU that is more than three frames behind it.)
+- MAKO FG's images and FSR 3's for a smaller working size, and the import of the guide buffer. It makes them at the generator's first frame and once for each change
+  of the frames' size or format, or of that buffer, and frees them then; what a generator has it frees at its end. Before that it waits for its last
+  submission (FSR 3: for its whole queue), for only that says when they are free. (It also waits for a GPU that is more than three frames behind it.)
+  FidelityFX's contexts, whose making compiles all their shaders, and what goes with them are an errand (`framegen/madeAside.h`).
 - The answer of MAKO FG's program to each frame: 100 ms at most. After three late ones with no generated frame answered in time between them it asks no
   more (`mako/program.cpp`); a program that is late only now and then costs that each time. A frame that the program has promised and never makes holds
   PRESENT's queue for 3.5 s (`mako/programLink.cpp`), and PRESENT with it, for it waits for a GPU that is more than three frames behind.

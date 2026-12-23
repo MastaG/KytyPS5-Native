@@ -72,6 +72,7 @@ Upscaler::Upscaler(Title& title, Choices& choices, Guides& guides, OwnPage& page
                 .images      = images_,
                 .fsr31_start = [this] { return fsr31_.Start(); },
                 .fsr31_join  = [this](double seconds) { return fsr31_.Join(seconds); },
+                .network_new = [this] { BeginHistory(); },
                 .images_gone = [this] { ImagesGone(); },
                 .memory_back = [this](long mib) { BroughtBack(mib); },
                 .wake_worker = std::move(wake_worker)},
@@ -89,6 +90,18 @@ Admission Upscaler::Ask(const CapturedFrame& frame, const AdmissionFacts& facts)
 	// (on a thread of its own: an allocation on the translator could wait behind GPU work that waits for the commands it still owes)
 	if (answer == Admission::Starts) (void)session_.Start([this] { return Chosen(); }, [this, copy = frame] { return MakeRoom(copy) && SetUp(copy); });
 	return answer;
+}
+bool Upscaler::ReadyFor(const CapturedFrame& frame) {
+	const auto built = session_.BuiltFor();
+	if (!built) return true;
+	const Upscale::FrameNumbers n = TrialOf(frame);
+	const Upscale::NetworkSize  size {n.render, n.output};
+	if (size == *built) {
+		sizes_.Taken();
+		return true;
+	}
+	if (sizes_.Due(size, MonoSec())) session_.AskBuild(n);
+	return false;
 }
 void Upscaler::TooSmallFor(const FrameFit::TooSmall& frame) {
 	if (Upscale::StopAhead(session_.Now())) return;
@@ -222,11 +235,11 @@ void Upscaler::Sharpen(Upscale::FrameNumbers& n) const {
 	n.sharpen   = sharp > 0 ? 1u : 0u;
 	n.sharpness = static_cast<float>(sharp) / 10.0f;
 }
-// The start's trial: this frame's numbers, as the server will get the first real one's.
-Upscale::FrameNumbers Upscaler::TrialOf(CapturedFrame s, const Upscale::LayoutFacts& facts) const {
+// For a trial: this frame's numbers, as the server will get the first real one's.
+Upscale::FrameNumbers Upscaler::TrialOf(CapturedFrame s) const {
 	SetExtents(s);
 	Upscale::FrameNumbers n = NumbersOf(s);
-	if (facts.before_last_pass) n.output = {layout_.region[kOutput].w, layout_.region[kOutput].h}; // (its TAA's output is as small as the scene)
+	if (choices_.UpscalesAtLastPass()) n.output = {layout_.region[kOutput].w, layout_.region[kOutput].h}; // (its TAA's output is as small as the scene)
 	n.reset = 1u;
 	Sharpen(n);
 	(void)Upscale::UsableNumbers().Mend(n);
@@ -254,14 +267,15 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 		                               : session_.Connect({.layout       = layout,
 		                                                   .create_flags = [this, flags = facts.packet ? s.pssr_flags : 0u] { return CreateFlags(flags); },
 		                                                   .pipelining   = !facts.packet,
-			                                                   .trial        = TrialOf(s, facts)});
+			                                                   .trial        = TrialOf(s)});
 		if (!images) {
 			LogJson("{\"event\":\"error\",\"what\":\"hlx server\",\"bytes\":%llu}", static_cast<unsigned long long>(bytes));
 			return false;
 		}
 		for (size_t k = 0; k < std::size(kWireOrder); k++) layout_.image[kWireOrder[k]] = (*images)[k];
 		BeginHistory(); // (what the network has now is the trial's)
-		if (title_.Switches().helper.room_guard) std::thread([this, run = session_.Now().generation] { WatchMemory(run); }).detach();
+		if (title_.Switches().diagnostics.dump_count != 0) (void)SetUpStaging(bytes); // (without it the dump says so)
+		std::thread([this, run = session_.Now().generation] { WatchRun(run); }).detach();
 	} else if (!SetUpStaging(bytes)) {
 		return false;
 	}
@@ -270,8 +284,8 @@ bool Upscaler::SetUp(const CapturedFrame& s) {
 	        static_cast<unsigned long long>(bytes));
 	return true;
 }
-bool Upscaler::SetUpStaging(uint64_t bytes) { // (a diagnostic mode, without a server)
-	if (bytes == 0 || !staging_.Create(bytes, false)) {
+bool Upscaler::SetUpStaging(uint64_t bytes) { // (a diagnostic mode, or dumps. One that is there is used again: it is never freed, so a restart must not add one)
+	if (bytes == 0 || (staging_.Size() < bytes && !staging_.Create(bytes, false))) {
 		LogJson("{\"event\":\"error\",\"what\":\"staging buffer\",\"bytes\":%llu}", static_cast<unsigned long long>(bytes));
 		return false;
 	}
@@ -310,14 +324,37 @@ Memory::Room Upscaler::RoomFor(UpscalerKind upscaler, int render_h, int output_h
 void Upscaler::LookForRoom() {
 	most_that_fits_.store(Memory::MostThatFits(Memory::ReadSystemMemory(true)), std::memory_order_relaxed);
 }
-// While `run` lasts: whether the system has too little memory left for it. On a thread of its own, for the frame worker can be waiting for a server that is late for
-// just that reason. The game's own upscaler takes over, or plain scaling where that has no memory; the player reads why.
-void Upscaler::WatchMemory(uint32_t run) {
+// PRESENT and RECORD may not read files, and before the first packet there is no session whose thread could.
+void Upscaler::WatchRoom() {
+	LookForRoom();
+	if (!title_.Switches().helper.room_guard) return;
+	std::thread([this] {
+		for (;;) {
+			std::this_thread::sleep_for(std::chrono::milliseconds(500));
+			if (!title_.PssrSession()) {
+				if (!emulator_.pssr_undecided()) return; // (the game sends its packets nowhere)
+			} else if (choices_.Upscales() && Upscale::MayStart(session_.Now())) {
+				LookForRoom();
+			}
+		}
+	}).detach();
+}
+// While `run` lasts, what it needs a file read for: which shader set it has taken, and whether the system has too little memory left for it. On a thread of its
+// own, for the frame worker can be waiting for a server that is late for just that reason. The game's own upscaler takes over, or plain scaling where that has no
+// memory; the player reads why.
+void Upscaler::WatchRun(uint32_t run) {
+	const bool             guards = title_.Switches().helper.room_guard;
 	Memory::SecondPressure rule;
 	for (;;) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(250)); // (memory/pressure.h)
 		const auto session = session_.Now();
-		if (session.generation != run || (session.phase != Upscale::Phase::Starting && session.phase != Upscale::Phase::Running)) return;
+		if (session.generation != run) return;
+		if (session.phase != Upscale::Phase::Starting && session.phase != Upscale::Phase::Running && session.phase != Upscale::Phase::Building) return;
+		const bool reads_on = tier_.Look(MonoSec());
+		if (!guards) {
+			if (!reads_on) return;
+			continue;
+		}
 		const auto now    = Memory::ReadSystemMemory(true);
 		const bool frames = guides_.Stage().Holds();
 		if (!rule.TooMuch(now, frames) || !session_.GiveWay(run)) continue;

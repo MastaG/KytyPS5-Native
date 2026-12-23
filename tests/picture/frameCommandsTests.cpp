@@ -199,3 +199,24 @@ PICTURE_TEST(TestModeCopies) {
 	CHECK(emit(TestMode::Passthrough, &left_out).second.empty()); // (the colour is smaller than the output)
 	CHECK(emit(TestMode::Passthrough, &left_out).first.size() == 5);
 }
+
+// A dump beside an upscaler: the images it is given as the game has them, and its own output, each into its place in the buffer. The tables are the dump's own:
+// the frame has none left.
+PICTURE_TEST(DumpCopies) {
+	Page               p;
+	auto               s = Frame();
+	const Upscaler     to({3840, 2160}, {2560, 1440}); // (the output is stretched to the game's)
+	constexpr uint64_t kBuffer = 0x610000000000ull;
+	Gpu::Words         out;
+	s.res[kComposition].present = false;
+	EmitDumpCopies(out, p.page, false, s, to, kBuffer, 3);
+	const auto did = Read(out);
+	const unsigned roles[] = {kColor, kDepth, kMotion, kReactive, kOutput};
+	CHECK(did.size() == 5 && did[2].program == ProgramId::PackRg16f && did[0].program == ProgramId::Pack);
+	for (unsigned i = 0; i < 5; i++) {
+		const bool output = roles[i] == kOutput;
+		CHECK(did[i].table == Page::At({SetId::Dump, 3, (output ? 5 : i) * 64}) && did[i].only_if == 0 && did[i].s4 == to.plane[roles[i]].pitch);
+		CHECK(p.Address(did[i].table) == (output ? to.image[kOutput] : s.res[roles[i]].t).Base40());
+		CHECK(did[i].size == (output ? Size {2560, 1440} : Size {s.dims[roles[i]][0], s.dims[roles[i]][1]}));
+	}
+}

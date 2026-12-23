@@ -100,7 +100,7 @@ private:
 	Guides                            m_guides;
 	const std::shared_ptr<ModelOnGpu> m_model;  // shared with the errand that makes it
 	Passes&                           m_passes; // the model's
-	OpticalFlow                       m_optical_flow {m_graphics, m_scheduler, m_settings.optical_flow_asked};
+	OpticalFlow                       m_optical_flow;
 	Dump                              m_dump {m_graphics, m_scheduler, m_settings.dump, m_settings.hud.on};
 
 	History       m_history;
@@ -129,7 +129,8 @@ bool Runtime::Fail(const std::string& why) {
 
 Runtime::Runtime(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& source, RuntimeSettings settings)
     : m_graphics(graphics), m_scheduler(scheduler), m_settings(std::move(settings)), m_guides(graphics, scheduler, source),
-      m_model(std::make_shared<ModelOnGpu>(graphics, scheduler, m_settings.model_dir, Use())), m_passes(m_model->passes) {
+      m_model(std::make_shared<ModelOnGpu>(graphics, scheduler, m_settings.model_dir, Use())), m_passes(m_model->passes),
+      m_optical_flow(graphics, scheduler, errands, m_settings.optical_flow_asked) {
 	errands.Add([model = m_model] {
 		model->Make();
 		return true;

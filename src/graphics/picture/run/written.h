@@ -4,8 +4,6 @@
 // (counters of the log, the size that the game renders at).
 #pragma once
 
-#include <array>
-#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -15,7 +13,6 @@
 #include "graphics/picture/adapters/composite/handover.h"
 #include "graphics/picture/adapters/composite/otherPass.h"
 #include "graphics/picture/adapters/pssr/packetRoute.h"
-#include "graphics/picture/upscale/sharedImages.h"
 
 namespace Picture::Run {
 
@@ -41,11 +38,6 @@ struct Written {
 	};
 	std::optional<LastPass>                           last_pass;
 	std::optional<Adapters::Pssr::PacketRoute::State> packets;
-
-	struct Mark {
-		uint32_t before = 0, after = 0;
-	};
-	std::array<std::optional<Mark>, static_cast<size_t>(Upscale::Reader::Count)> marks;
 };
 
 // The translation under way on this thread, or none. It is made when there is something to write down: most buffers have nothing.

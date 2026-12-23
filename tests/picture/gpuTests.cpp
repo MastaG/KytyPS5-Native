@@ -288,12 +288,12 @@ PICTURE_TEST(GpuControlMap) {
 	         {SetId::Slot, 0x1000, 64, 640},        {SetId::Early, 0xB000, 128, 64},          {SetId::HdrSnap, 0xD000, 64, 6},
 	         {SetId::HdrReplay, 0xD200, 256, 6},    {SetId::HdrEmptyUi, 0xD800, 0x2000, 1},   {SetId::HdrBlend, 0xF800, 128, 6},
 	         {SetId::Flags, 0x10000, 4, 64},        {SetId::FailFlags, 0x10100, 4, 64},       {SetId::Stamps, 0x10400, 16, 64},
-	         {SetId::RefDone, 0x10800, 4, 4},       {SetId::Hudless, 0x12400, 64, 6},         {SetId::Composite, 0x12800, 128, 64},
+	         {SetId::ImagesDone, 0x2FE00, 4, 128},  {SetId::Hudless, 0x12400, 64, 6},         {SetId::Composite, 0x12800, 128, 64},
 	         {SetId::Passthrough, 0x14800, 128, 64}, {SetId::Cal, 0x16A00, 64, 12},           {SetId::TransparentUi, 0x18000, 0x2000, 1},
 	         {SetId::CompositeWide, 0x1A000, 320, 64}, {SetId::EarlyMask, 0x1F000, 64, 64},   {SetId::Pssr, 0x20000, 128, 32},
 	         {SetId::PssrPack, 0x21800, 128, 64},   {SetId::PssrExposure, 0x23A00, 16, 64},   {SetId::PssrTm, 0x24000, 192, 64},
 	         {SetId::Mv, 0x27200, 128, 64},         {SetId::HistoryScale, 0x29200, 128, 64},
-	         {SetId::EarlyMv, 0x2B200, 128, 64},     {SetId::HistoryPlain, 0x2D200, 128, 64}}) {
+	         {SetId::EarlyMv, 0x2B200, 128, 64},    {SetId::HistoryPlain, 0x2D200, 128, 64}, {SetId::Dump, 0x2F200, 384, 8}}) {
 		CHECK(Get(o.id).at == o.at && Get(o.id).stride == o.stride && Get(o.id).count == o.count);
 	}
 	CHECK(kControlBytes == 0x30000 && kSlots == 64 && kTablesPerSlot == 10);
@@ -321,8 +321,9 @@ PICTURE_TEST(GpuControlMapCheck) { // what the static_assert would catch
 	CHECK(!sound([](auto&, auto& s) { s[0].count++; }));        // Slot into Early
 	CHECK(!sound([](auto& p, auto&) { p[8].room = 0x801; }));   // FgGuides into Slot
 	CHECK(!sound([](auto&, auto& s) { s.back().at += 4; }));    // not at a multiple of 256
-	CHECK(sound([](auto&, auto& s) { s.back().count = (kControlBytes - s.back().at) / 128; }));
-	CHECK(!sound([](auto&, auto& s) { s.back().count = (kControlBytes - s.back().at) / 128 + 1; })); // past the end
+	const auto last = static_cast<size_t>(SetId::ImagesDone); // (it ends the buffer)
+	CHECK(sound([&](auto&, auto& s) { s[last].count = (kControlBytes - s[last].at) / s[last].stride; }));
+	CHECK(!sound([&](auto&, auto& s) { s[last].count = (kControlBytes - s[last].at) / s[last].stride + 1; })); // past the end
 }
 
 PICTURE_TEST(GpuControlPageContents) {
