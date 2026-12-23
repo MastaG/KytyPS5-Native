@@ -49,7 +49,7 @@ public:
 	void RenderAt(int level); // the title was seen rendering at this level: the size Kyty counts on, until the player asks for another
 	// The Sharpening row to whoever sharpens: a Kyty upscaler does it itself (`sharpness`, in its frame message), else CAS after the game's.
 	void        PassSharpenOn();
-	static void SayOnlyDynamic(); // that frame generation runs at the dynamic cadence although the fixed one was asked for
+	static void SayOnlyDynamic(Control::FrameGenMode asked); // that it runs at the dynamic cadence, which is not the one of `asked`
 
 	// ---- With what the title is ----
 	[[nodiscard]] Control::ChangeFacts Facts() const; // for Control::ChangeTo and the like

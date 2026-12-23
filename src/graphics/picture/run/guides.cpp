@@ -34,6 +34,8 @@ namespace Picture::Run {
 
 namespace {
 using Control::FrameGenMode;
+using Control::FrameGenName;
+using Control::IsMako;
 using FrameGen::Maker;
 namespace Hud = Adapters::Hud;
 } // namespace
@@ -48,20 +50,12 @@ Guides::Guides(Title& title, Choices& choices, OwnPage& page, const Emulator& em
              images_, title.Switches().framegen.memory_guard) {}
 
 FrameGen::Choice Guides::ChoiceOf(FrameGenMode mode) const {
-	if (mode == FrameGenMode::Off) return {};
-	if (IsMako(mode)) return {Maker::Mako, mode == FrameGenMode::MakoDynamic, emulator_.mako_variant()};
-	return {Maker::Fsr3, mode == FrameGenMode::Fsr3Dynamic};
+	const auto& m = Of(mode);
+	return {m.maker, m.dynamic, IsMako(mode) ? emulator_.mako_variant() : 0u};
 }
 // (Kyty's runtime for MAKO FG's model, KYTY_MAKO_FG_VARIANT=flow or game, does.)
 bool Guides::ReadsGuides(const FrameGen::Choice& choice) {
-	return choice.maker == Maker::Fsr3 || (choice.maker == Maker::Mako && Control::Mako::LocalSelected());
-}
-bool Guides::MakoForPackets() const {
-	return IsMako(choices_.Now().framegen) && Control::Mako::LocalSelected() && title_.PssrSession();
-}
-bool Guides::Fsr3ForPackets() const {
-	const auto mode = choices_.Now().framegen;
-	return (mode == FrameGenMode::Fsr3 || mode == FrameGenMode::Fsr3Dynamic) && title_.PssrSession();
+	return choice.maker != Maker::None && (choice.maker != Maker::Mako || Control::Mako::LocalSelected());
 }
 
 // ---- What the stage asks for ----

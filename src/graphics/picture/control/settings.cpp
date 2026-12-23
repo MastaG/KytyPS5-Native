@@ -139,12 +139,8 @@ void ChooseSize(const StartChoices& asked, const StartFacts& facts, Start* s) {
 void ChooseFrameGen(const StartChoices& asked, const StartFacts& facts, Start* s) {
 	auto& c = s->choices;
 	if (asked.framegen) c.framegen = *asked.framegen;
-	if (facts.dynamic_framegen_only && c.framegen == FrameGenMode::Fsr3) {
-		c.framegen          = FrameGenMode::Fsr3Dynamic;
-		s->framegen_dynamic = true;
-	}
-	// MAKO FG needs none of what the others wait for.
-	s->framegen_waits = (asked.automatic || asked.framegen_when_slow) && !IsMako(c.framegen);
+	if (const auto taken = AtTitleCadence(c.framegen, facts.dynamic_framegen_only); taken != c.framegen) s->refused_framegen = std::exchange(c.framegen, taken);
+	s->framegen_waits = (asked.automatic || asked.framegen_when_slow) && Of(Of(c.framegen).maker).needs_profile;
 	if (s->framegen_waits) s->automatic_framegen = std::exchange(c.framegen, FrameGenMode::Off);
 }
 } // namespace

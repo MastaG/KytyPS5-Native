@@ -39,9 +39,9 @@ public:
 	[[nodiscard]] FrameGen::Choice ChoiceOf(Control::FrameGenMode mode) const;
 	[[nodiscard]] FrameGen::Choice Chosen() const { return ChoiceOf(choices_.Now().framegen); }
 	[[nodiscard]] static bool      ReadsGuides(const FrameGen::Choice& choice); // MAKO FG's own program reads none
-	// It works with PSSR's packets: MAKO's in Kyty's own runtime does, and FSR 3. Both take the packet's depth and motion.
-	[[nodiscard]] bool ForPackets() const { return MakoForPackets() || Fsr3ForPackets(); }
-	[[nodiscard]] bool Fsr3ForPackets() const;
+	// It works with PSSR's packets, whose depth and motion it takes: every one that reads guides does.
+	[[nodiscard]] bool ForPackets() const { return title_.PssrSession() && ReadsGuides(Chosen()); }
+	[[nodiscard]] bool WantsLiveFov() const { return ForPackets() && Of(Chosen().maker).live_fov; }
 
 	FrameGen::Stage&                     Stage() { return stage_; }
 	[[nodiscard]] const FrameGen::Stage& Stage() const { return stage_; }
@@ -68,7 +68,6 @@ public:
 	[[nodiscard]] const FrameGen::RoleImages& Images() const { return images_; }
 
 private:
-	[[nodiscard]] bool               MakoForPackets() const;
 	[[nodiscard]] uint32_t           Lines(bool mako) const;
 	[[nodiscard]] FrameGen::GuideAsk AskFor(bool mako, Size output) const;
 	void                             Tell();

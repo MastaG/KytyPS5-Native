@@ -218,11 +218,11 @@ PICTURE_TEST(StartWhereNobodySetsTheSize) {
 PICTURE_TEST(StartFrameGen) {
 	const Quiet quiet;
 	auto        s = StartWith({}, {.framegen = FrameGenMode::Fsr3}, Mapped());
-	CHECK(s.choices.framegen == FrameGenMode::Fsr3 && !s.framegen_waits && !s.framegen_dynamic);
+	CHECK(s.choices.framegen == FrameGenMode::Fsr3 && !s.framegen_waits && s.refused_framegen == FrameGenMode::Off);
 	auto dynamic                  = Mapped();
 	dynamic.dynamic_framegen_only = true;
 	s                             = StartWith({}, {.framegen = FrameGenMode::Fsr3}, dynamic);
-	CHECK(s.choices.framegen == FrameGenMode::Fsr3Dynamic && s.framegen_dynamic);
+	CHECK(s.choices.framegen == FrameGenMode::Fsr3Dynamic && s.refused_framegen == FrameGenMode::Fsr3);
 	CHECK(StartWith({}, {.framegen = FrameGenMode::Mako}, dynamic).choices.framegen == FrameGenMode::Mako);
 	for (const StartChoices& asked: {StartChoices {.framegen = FrameGenMode::Fsr3, .framegen_when_slow = true},
 	                                 StartChoices {.automatic = true, .framegen = FrameGenMode::Fsr3}}) {

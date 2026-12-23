@@ -30,6 +30,7 @@
 namespace Picture::Run {
 
 namespace {
+using Control::FrameGenName;
 using Control::UpscalerKind;
 using Control::UpscalerName;
 } // namespace

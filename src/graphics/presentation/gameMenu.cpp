@@ -2974,7 +2974,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			const auto now = MakoVariant::Current();
 			const int  fg  = static_cast<int>(im.now.framegen);
 			// (a variant runs only while MAKO FG does)
-			const bool runs = (im.now.framegen == IP::FrameGenMode::Mako || im.now.framegen == IP::FrameGenMode::MakoDynamic) &&
+			const bool runs = IP::IsMako(im.now.framegen) &&
 			                  running(RowKey::FrameGen, fg) == IP::OptionLabel(RowKey::FrameGen, fg);
 			r.staged        = true;
 			r.desc          = staged_text(k, runs ? IP::OptionLabel(k, now == MakoVariant::Kind::Program ? 2 : now == MakoVariant::Kind::Game ? 1 : 0) : "", sel) + r.desc;
@@ -5087,8 +5087,7 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	} else if (const auto v = IP::FallbackRunningValue(f); v.first) {
 		NextStartChoice(); // (loaded before a change)
 		if (k == IP::RowKey::FrameGen) {
-			const FrameGenMode m = v.second == "off" ? FrameGenMode::Off : FrameGenMode::Fsr3Dynamic;
-			SetFrameGen(m);
+			SetFrameGen(IP::FrameGenOfKey(v.second));
 			{
 				std::scoped_lock lock(g_next_mutex);
 				g_next.framegen.clear();

@@ -1155,7 +1155,8 @@ void FallbackRevert() {
 	CHECK(FallbackRunningValue(fb("output", "4K")) == V(true, ""));
 	CHECK(FallbackRunningValue(fb("hlx_backend", "D3D12")) == V(true, "d3d12"));
 	CHECK(FallbackRunningValue(fb("framegen", "Off")) == V(true, "off"));
-	CHECK(FallbackRunningValue(fb("framegen_cadence", "FSR 3.1.4 FG (dynamic)")) == V(true, "fsr3_dynamic"));
+	for (const auto mode: {FrameGenMode::Fsr3Dynamic, FrameGenMode::MakoDynamic}) CHECK(FallbackRunningValue(fb("framegen_cadence", FrameGenName(mode))) == V(true, FrameGenKey(mode)));
+	CHECK(!FallbackRunningValue(fb("framegen", FrameGenName(FrameGenMode::Fsr3))).first && !FallbackRunningValue(fb("framegen_cadence", "")).first);
 	CHECK(FallbackRunningValue(fb("render", "the game's own size")) == V(true, "game"));
 	CHECK(FallbackRunningValue(fb("render", "720p")) == V(true, "fixed:720"));
 	CHECK(!FallbackRunningValue(fb("render", "Quality")).first && !FallbackRunningValue(fb("render", "the upscaler's own size")).first);

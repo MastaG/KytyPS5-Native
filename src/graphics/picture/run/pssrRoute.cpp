@@ -46,7 +46,7 @@ bool Frames::LiveFovWanted() {
 		        "profile's field of view\"}");
 		return false;
 	});
-	return on && guides_.Fsr3ForPackets();
+	return on && guides_.WantsLiveFov();
 }
 
 // What stands in the way of any packet now, whatever it holds.

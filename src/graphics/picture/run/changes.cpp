@@ -5,6 +5,7 @@
 #include <chrono>
 #include <mutex>
 #include <thread>
+#include <utility>
 
 #include "graphics/picture/adapters/liveCheck.h"
 #include "graphics/picture/base/base.h"
@@ -28,6 +29,8 @@ namespace Picture::Run {
 
 namespace {
 using Control::FrameGenMode;
+using Control::FrameGenName;
+using Control::IsMako;
 using Control::UpscalerKind;
 using Control::UpscalerName;
 
@@ -134,9 +137,8 @@ bool Changes::StartFrameGen(FrameGenMode mode, unsigned choices) {
 void Changes::SetFrameGenNow(FrameGenMode mode) {
 	namespace MF = Control::Mako; // (Selected: the device has the semaphore its own program needs)
 	if (mode != FrameGenMode::Off && !(IsMako(mode) ? MF::Selected() || (MF::LocalSelected() && choices_.Offered()) : choices_.Offered())) return;
-	if (title_.Profile().framegen.dynamic_only && mode == FrameGenMode::Fsr3) {
-		mode = FrameGenMode::Fsr3Dynamic;
-		Choices::SayOnlyDynamic();
+	if (const auto taken = Control::AtTitleCadence(mode, title_.Profile().framegen.dynamic_only); taken != mode) {
+		Choices::SayOnlyDynamic(std::exchange(mode, taken));
 	} else {
 		Control::ClearFallback("framegen_cadence"); // (runs as asked)
 	}

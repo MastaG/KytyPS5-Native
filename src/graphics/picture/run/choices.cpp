@@ -21,6 +21,7 @@ namespace Picture::Run {
 
 namespace {
 using Control::FrameGenMode;
+using Control::FrameGenName;
 using Control::UpscalerKind;
 using Control::UpscalerName;
 
@@ -52,7 +53,7 @@ Control::Start Choices::LoadNow() {
 	automatic_.Wait(start, title_.Switches().start.framegen_when_slow);
 	if (start.stood_in_for != UpscalerKind::Game) stood_in_for_ = start.stood_in_for;
 	if (start.find_best) title_.Table().FindBest();
-	if (start.framegen_dynamic) SayOnlyDynamic();
+	if (start.refused_framegen != FrameGenMode::Off) SayOnlyDynamic(start.refused_framegen);
 	PassSharpenOn(); // (before the line below: it has the sharpness in use)
 	Control::LogStart(start, Now());
 	return start;
@@ -91,8 +92,8 @@ void Choices::PassSharpenOn() {
 	LogJson("{\"event\":\"sharpen\",\"step\":%d,\"to\":\"%s\",\"upscaler\":\"%s\",\"cas\":%d}", step, Control::SharpenTarget(step, kyty),
 	        UpscalerName(up), !kyty && step > 0 ? step * 10 : 0);
 }
-void Choices::SayOnlyDynamic() {
-	Control::ReportFallback("framegen_cadence", FrameGenName(FrameGenMode::Fsr3), FrameGenName(FrameGenMode::Fsr3Dynamic),
+void Choices::SayOnlyDynamic(FrameGenMode asked) {
+	Control::ReportFallback("framegen_cadence", FrameGenName(asked), FrameGenName(ModeOf(Of(asked).maker, true)),
 	                        "this game supports only the dynamic mode");
 }
 

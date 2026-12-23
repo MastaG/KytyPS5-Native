@@ -93,7 +93,7 @@ struct StartFacts {
 struct Start {
 	Choices      choices;
 	UpscalerKind stood_in_for       = UpscalerKind::Game; // was asked for, its library is missing, and its stand-in takes its place; Game: none
-	bool         framegen_dynamic   = false; // the fixed cadence was asked for and is not possible here
+	FrameGenMode refused_framegen   = FrameGenMode::Off; // was asked for, and runs at the dynamic cadence: this title takes no other (AtTitleCadence)
 	bool         find_best          = false; // the row is a share of the mode's best size, which has to be found first
 	bool         automatic          = false; // the upscaler waits: choices.upscaler is the game's own, and this will start
 	UpscalerKind automatic_upscaler = UpscalerKind::Hlx;
