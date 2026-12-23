@@ -1102,22 +1102,28 @@ def rr_preset(value, own_h, offered):
     return max(below, key=PRESET_HEIGHTS.get) if below else min(offered, key=PRESET_HEIGHTS.get)
 
 
+offered = [p for p in fixed if rp.get('patch') and os.path.isfile(os.path.join(os.path.dirname(shipped), rp['patch'].replace('<preset>', p)))]
+not_fixed = ''  # what was asked for that is no fixed size here: with one of Kyty's upscalers the start renders at a preset all the same
 if shipped and hlx_run and not env_preset and not E.get('KYTY_RENDER_PRESET_PATCH') and E.get('KYTY_RENDER_RESOLUTION'):
-    tpl = rp.get('patch') or ''
-    offered = [p for p in fixed if tpl and os.path.isfile(os.path.join(os.path.dirname(shipped), tpl.replace('<preset>', p)))]
     p = rr_preset(E['KYTY_RENDER_RESOLUTION'], own_h, offered)
     if p:
         print('kytyps5-run: render preset %s from the Render resolution choice %s (%s; %dp)' % (p, E['KYTY_RENDER_RESOLUTION'],
               E.get('KYTY_UPSCALER'), PRESET_HEIGHTS[p]), file=sys.stderr)
         export('KYTY_UPSCALE_PRESET', p, force=True)
         user_preset = p  # (the player's choice: KYTY_RENDER_PRESET_PLAYER below)
-if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset in fixed):
+    else:
+        kind, _, n = E['KYTY_RENDER_RESOLUTION'].split(',')[0].strip().lower().partition(':')
+        not_fixed = "the game's own size" if kind == 'game' else 'Scale %s %%' % n if kind == 'scale' and n.isdigit() else ''
+if shipped and rp.get('patch') and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset in fixed):
     preset = E.get('KYTY_UPSCALE_PRESET', '') if hlx_run else user_preset
     if preset == 'dynamic' and hlx_run:
-        fallback('render', "the game's own size", '%dp' % PRESET_HEIGHTS['quality'],
-                 '%s needs one fixed size' % UPSCALER_LABEL.get(E.get('KYTY_UPSCALER'), "Kyty's upscaler"))
+        preset = rr_preset('game', own_h, offered)
+        if not preset: not_fixed = not_fixed or "the game's own size"
     if preset not in fixed: preset = 'quality'
-    patch = os.path.join(os.path.dirname(shipped), rp['patch'].replace('<preset>', preset)) if rp.get('patch') else ''
+    if not_fixed:
+        fallback('render', not_fixed, '%dp' % PRESET_HEIGHTS[preset],
+                 '%s needs one fixed size' % UPSCALER_LABEL.get(E.get('KYTY_UPSCALER'), "Kyty's upscaler"))
+    patch = os.path.join(os.path.dirname(shipped), rp['patch'].replace('<preset>', preset))
     # KYTY_RENDER_PRESET_SCALED=1 (env file; off by default): with HLX at an output below 4K (KYTY_UPSCALE_OUTPUT 1800 or
     # 1440), the preset renders at its size for that output instead of for 4K (quality at 1440: 1664x936, not 2560x1440), where the
     # profile names a generator for its plans (PPSA38500: dmorazasanchez's, his fork 7cd7f8f1e; at 2160 it writes the shipped
@@ -1163,10 +1169,7 @@ if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset
 # its own for a title whose dynamic-resolution table is mapped), output 1800 / 1440 with HLX, and with the game's own
 # upscaler only the 4K the PS5 reports.
 res = (defaults.get('resolution') if isinstance(defaults, dict) else None) or {}
-presets = [p for p in res.get('presets', []) if p in fixed]
-if not presets and shipped and (taa.get('startup_render_presets') or {}).get('patch'):
-    tpl = taa['startup_render_presets']['patch']
-    presets = [p for p in fixed if os.path.isfile(os.path.join(os.path.dirname(shipped), tpl.replace('<preset>', p)))]
+presets = [p for p in res.get('presets', []) if p in fixed] or offered
 out_game = [str(h) for h in res.get('output_game', []) if str(h) in ('2160', '1080')]
 export('KYTY_MENU_RENDER_PRESETS', ','.join(presets), force=True)
 # A profile maps the game's table of render sizes with runtime.resolution_controller {"kind": "level_table_override"}

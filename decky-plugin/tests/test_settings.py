@@ -1134,6 +1134,28 @@ class RunScriptPresetTest(unittest.TestCase):
         self.assertEqual((s["KYTY_UPSCALE_PRESET"], os.path.basename(s["KYTY_RENDER_PRESET_PATCH"])), ("performance", "PPSA00009-render-performance.json"))
         self.assertEqual(self.start(KYTY_RENDER_RESOLUTION="scale:67")["KYTY_UPSCALE_PRESET"], "ultra_performance")
 
+    def test_a_size_that_is_not_fixed_is_told(self):
+        told = lambda **env: self.start(**env)["KYTY_FALLBACKS"].split("|")[:3]
+        path = os.path.join(self.root, "here", "title-profiles", "PPSA00009-01.000.000-x.json")
+        with open(path) as f:
+            prof = json.load(f)
+        for own in ({"KYTY_RENDER_RESOLUTION": "game"}, {"KYTY_UPSCALE_PRESET": "dynamic"}):  # (its own height is known: that preset)
+            self.assertEqual((told(**own), self.start(**own)["KYTY_UPSCALE_PRESET"]), ([""], "performance"))
+        presets = prof["runtime"]["taa"]["startup_render_presets"]
+        del presets["game_lines"]
+        with open(path, "w") as f:
+            json.dump(prof, f)
+        self.assertEqual(told(KYTY_RENDER_RESOLUTION="game"), ["render", "the game's own size", "1440p"])
+        self.assertEqual(told(KYTY_RENDER_RESOLUTION="scale:75"), ["render", "Scale 75 %", "1440p"])
+        self.assertEqual(told(KYTY_UPSCALE_PRESET="dynamic"), ["render", "the game's own size", "1440p"])
+        self.assertEqual(told(KYTY_RENDER_RESOLUTION="fixed:1080"), [""])
+        self.assertEqual(told(KYTY_RENDER_RESOLUTION="game", KYTY_UPSCALER="game"), [""])  # its own upscaler takes any size
+        # Without presets the game keeps its own size, which is what was asked for.
+        del prof["runtime"]["taa"]["startup_render_presets"]
+        with open(path, "w") as f:
+            json.dump(prof, f)
+        self.assertEqual(told(KYTY_UPSCALE_PRESET="dynamic"), [""])
+
     def test_a_plan_for_another_output(self):
         s = self.start(KYTY_UPSCALE_PRESET="ultra_performance", KYTY_RENDER_PRESET_SCALED="1", KYTY_UPSCALE_OUTPUT="1440")
         self.assertEqual(s["KYTY_RENDER_PRESET_PATCH"], os.path.join(self.root, "config", "render-presets", "PPSA00009-render-ultra_performance-1440p.json"))
