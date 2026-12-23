@@ -308,6 +308,7 @@ void        MakeFailed(LateBuffer&);
 void        MakeRunning(Upscale::Session&);
 Picture::Size OutputOf(const Stage&);
 void        MakeRunning(Stage&, bool framegen);
+Picture::Adapters::Composite::LastPass SeenLastPass(const Picture::Run::Title&);
 bool        TakeAndOpen(Upscale::FrameWorker&, uint64_t id, bool picture, void (*taken)(const Upscale::OwedFrame&));
 template <auto State>
 struct OpenLentMemory {
@@ -371,6 +372,11 @@ struct OpenFrameWorker {
 		return true;
 	}
 };
+template <auto Pass>
+struct OpenTitle {
+	friend Picture::Adapters::Composite::LastPass SeenLastPass(const Picture::Run::Title& t) { return (t.*Pass).load(); }
+};
+template struct OpenTitle<&Picture::Run::Title::last_pass_>;
 template struct OpenLentMemory<&LentMemory::state_>;
 template struct OpenSession<&Upscale::Session::machine_, &Upscale::Session::phase_>;
 template struct OpenFrameWorker<&Upscale::FrameWorker::Take, &Upscale::FrameWorker::Open>;
@@ -381,9 +387,9 @@ constexpr size_t   kControlBytes = Picture::Gpu::kControlBytes;
 constexpr uint64_t kCodeOfPlainScale = Picture::Gpu::Get(ProgramId::Scale4A0).at, kCodeOfExposedCopy = Picture::Gpu::Get(ProgramId::Copy4Scale).at,
                    kCodeOfGlintCopy = Picture::Gpu::Get(ProgramId::Despeckle4gs).at, kCodeOfGuides = Picture::Gpu::Get(ProgramId::FgGuides).at;
 
-inline const Picture::Facts::TitleProfile& Profile() { return NU::Prof(); }
-inline void                              CalibrationIsRead() { NU::ReadCalibration(); } // (NU::PreparePssr, before the first frame)
-inline bool                              Verified() { return NU::RuntimeVerified(); }
+inline const Picture::Facts::TitleProfile& Profile() { return NU::g_title.Profile(); }
+inline void                              CalibrationIsRead() { NU::g_title.ReadCalibration(); } // (NU::PreparePssr, before the first frame)
+inline bool                              Verified() { return NU::g_title.Verified(); }
 inline uint64_t                          ReadGuest(uint64_t at) { return Picture::Gpu::At<uint64_t>(at); }
 inline uint64_t                          GateOffset(uint64_t gate) {
 	const uint64_t gates = reinterpret_cast<uint64_t>(&NU::g_gates[0]);
@@ -458,7 +464,7 @@ inline void FramegenNeed() {
 	     YesNo(p.guides->without_hud != Picture::Size {}), mib(p.more), p.generator.fsr3.working_height);
 }
 inline void InputIsRefused(int times) {
-	for (int i = 0; i < times; i++) NU::NoteFailure(false, "refused by the case");
+	for (int i = 0; i < times; i++) NU::g_title.Refused("refused by the case");
 }
 inline void GuidesGo() {
 	NU::g_fg.Close();
@@ -556,7 +562,7 @@ inline void Request(uint64_t id) {
 	HandedOver(*owed, s);
 	const auto&         n = s.n;
 	auto                f = [](float v) { return static_cast<double>(v); };
-	const bool          own_fsr3 = !NU::Prof().taa && s.stage != NU::kPssrStage; // (it has no such number; nobody reads what stands there)
+	const bool          own_fsr3 = !NU::g_title.Profile().taa && s.stage != NU::kPssrStage; // (it has no such number; nobody reads what stands there)
 	Line("  frame %llu: route %u, waits at the gate: %s, compute ring: %s, guide set %d, source %llu", static_cast<unsigned long long>(id), s.stage,
 	     YesNo(s.gated), YesNo(s.compute_ring), s.fg_set, static_cast<unsigned long long>(s.source_id));
 	Line("    render %ux%u, output %ux%u, jitter %.6g %.6g, motion scale %.6g %.6g, %.6g ms, pre-exposure %.6g, new history %u", n.render.w, n.render.h,
@@ -609,13 +615,13 @@ inline void State() {
 	Line("  helper %d, stop asked %d, game's FSR 3 memory %d, new history next %d, level %d, output %ux%u", HelperState(), StopAsked() ? 1 : 0, GameMemory(),
 	     NU::g_hlx_reset.load() ? 1 : 0, NU::g_choices.Now().level, NU::g_last_output.load() >> 16u, NU::g_last_output.load() & 0xffffu);
 	Line("  frames waiting:%s; in flight:%s; gates open for:%s", waiting.c_str(), flying.c_str(), gates.c_str());
-	if (NU::Prof().last_pass && !NU::PssrSession()) {
+	if (NU::g_title.Profile().last_pass && !NU::g_title.PssrSession()) {
 		Line("  composite: last pass %d, frame without its TAA %llu, early depth and motion of %llu, early mask of %llu, game's TAA kept %d, refused size %ux%u",
-		     NU::g_composite_seen.load(), static_cast<unsigned long long>(NU::g_handover.ArmedId()), static_cast<unsigned long long>(NU::g_handover.GuidesOf()),
+		     static_cast<int>(SeenLastPass(NU::g_title)), static_cast<unsigned long long>(NU::g_handover.ArmedId()), static_cast<unsigned long long>(NU::g_handover.GuidesOf()),
 		     static_cast<unsigned long long>(NU::g_handover.MaskOf()), NU::g_handover.TaaKept() ? 1 : 0, NU::g_render_size.RefusedSize().w,
 		     NU::g_render_size.RefusedSize().h);
 	}
-	if (NU::PssrMode() != Picture::Adapters::Pssr::Mode::Off) {
+	if (NU::g_title.PssrMode() != Picture::Adapters::Pssr::Mode::Off) {
 		const auto now = NU::g_pssr.Now();
 		Line("  PSSR: upscaled %llu, plain %llu, unwritten %llu; plain since %lld ms, last reason %s; unwritten for %lld ms; output still read by:%s, plain by:%s",
 		     static_cast<unsigned long long>(NU::g_pssr.Upscaled().load()), static_cast<unsigned long long>(NU::g_pssr.Plain()),

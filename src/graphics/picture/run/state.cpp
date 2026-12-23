@@ -17,7 +17,6 @@
 #include "graphics/picture/adapters/guideCopy.h"
 #include "graphics/picture/adapters/hud/hdrHud.h"
 #include "graphics/picture/adapters/hud/hudless.h"
-#include "graphics/picture/adapters/liveCheck.h"
 #include "graphics/picture/adapters/pssr/outputSlots.h"
 #include "graphics/picture/adapters/pssr/packetRoute.h"
 #include "graphics/picture/base/base.h"
@@ -39,7 +38,6 @@
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/run/upscaler.h"
 #include "graphics/picture/run/workerHooks.h"
-#include "graphics/picture/titles/resolutionTable.h"
 #include "graphics/picture/upscale/convention.h"
 #include "graphics/picture/upscale/frameWorker.h"
 #include "graphics/picture/upscale/fsr31/host.h"
@@ -52,8 +50,8 @@
 namespace NativeUpscaler {
 
 // The first: the others read them while they are made, and some log. Never freed: the run's threads go on until the process has gone.
-const Control::Switches& g_switches = *new Control::Switches(Control::ReadSwitches("KYTY_PPSA38500_TEMPORAL"));
-[[maybe_unused]] const bool g_log_file_set = (Picture::LogSetFile(g_switches.log_file.c_str()), true);
+Picture::Run::Title&     g_title    = *new Picture::Run::Title(kEmulator, InputProven);
+const Control::Switches& g_switches = g_title.Switches();
 
 // The player's choices. MAKO FG chosen at the start needs no title profile, so it is here before LoadSettings, which may never run.
 Control::PlayerChoices g_choices {[] {
@@ -73,13 +71,6 @@ std::atomic<uint32_t> g_last_output {0}; // (w << 16) | h
 std::atomic<float>    g_last_hlx_ms {0.0f};
 Control::Refusal      g_refusal; // the upscaler ApplySettings did not take
 
-// The title's final composite pass: the SDR one (upscale_composite) or its HDR one (upscale_composite.hdr). Which one
-// runs is the title's choice (its own HDR setting), not only what videoOut told it: the pass that matched decides
-// (g_composite_seen); before any did, what videoOut told the title (NoteTitleHdr). The HDR scene is scene-referred: no
-// HUD-less frame is made from it (FidelityFX interpolates without one). HLX's colour flags follow the variant at its
-// start (g_layout_hdr); a pass of the other variant restarts the helper once with the right ones.
-std::atomic<bool> g_title_hdr {false};
-std::atomic<int>  g_composite_seen {-1}; // -1 none matched yet, 0 SDR, 1 HDR
 std::atomic<int>  g_layout_hdr {-1};     // the variant HLX's flags were sent for
 // The PSSR context's output size the running helper was laid out for. Its own output image is smaller with Upscale to
 // 1800p / 1440p, so the packets are compared with this (Pssr::MadeFor), not with the helper's output region.
@@ -162,13 +153,6 @@ Guides::Stage& g_fg_stage = *new Guides::Stage({.facts         = FgFacts,
                                                 .before_guides = EnsureControl,
                                                 .changed       = FgTell},
                                                g_fg, g_switches.framegen.memory_guard);
-
-Titles::ResolutionTable g_table; // the title's own resolution controller, where the profile maps it
-std::atomic<int>        g_title_state {0}; // 1 this build, -1 another executable, 0 not checked yet
-
-// ---- What waits for the proof that the title's input is what its profile says (graphics/picture/adapters/liveCheck.h) ----
-// Both events come on the frame's thread: what they start writes files, starts a helper or waits, so it gets one of its own.
-Picture::Adapters::LiveCheck g_check({.passed = InputProven, .gave_up = InputNotReadable});
 
 std::shared_ptr<Snapshot> g_consumer_taa; // the last TAA run, until its converter comes
 uint64_t                  g_deferred_taa_sequence = 0;

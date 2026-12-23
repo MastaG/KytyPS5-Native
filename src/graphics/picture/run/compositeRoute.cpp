@@ -31,9 +31,8 @@ const char* LastPassName(Composite::LastPass pass) {
 	return pass == Composite::LastPass::Hdr ? "hdr" : "sdr";
 }
 void NoteLastPass(Composite::LastPass pass) {
-	const int variant = static_cast<int>(pass);
-	if (g_composite_seen.exchange(variant) != variant) {
-		LogJson("{\"event\":\"composite_variant\",\"pass\":\"%s\",\"scene_format\":%u,\"hlx_flags_for\":%d}", LastPassName(pass), LastPassScene().scene_format,
+	if (g_title.DrewLastPass(pass)) {
+		LogJson("{\"event\":\"composite_variant\",\"pass\":\"%s\",\"scene_format\":%u,\"hlx_flags_for\":%d}", LastPassName(pass), g_title.LastPassScene().scene_format,
 		        g_layout_hdr.load());
 	}
 }
@@ -51,11 +50,11 @@ bool LastPassArmed() {
 }
 // The frame whose TAA was handed on, now with its scene. Nothing: this draw shows the game's own.
 std::shared_ptr<Snapshot> TakeLastPass(uint64_t packet, uint64_t ps, const Composite::DrawInputs& draw, Boundary* out) {
-	const bool strict = ExactInputsHere() != nullptr;
+	const bool strict = g_title.ExactInputs() != nullptr;
 	std::lock_guard lock(g_mutex);
 	if (!g_session.Running()) return nullptr; // (asked again: a stop looks under this lock too, and then frees the images. Reading them hangs the GPU)
 	const auto      frame = g_handover.Take({.packet = packet, .shader = ps, .scene = draw.scene, .scene_at = draw.scene_at, .level = g_choices.Now().level, .strict = strict,
-	                                         .display_scene = LastPassScene().display_colours, .upscaler_flags = g_layout_flags.load(std::memory_order_acquire)},
+	                                         .display_scene = g_title.LastPassScene().display_colours, .upscaler_flags = g_layout_flags.load(std::memory_order_acquire)},
 	                                        RunsImages(), MonoSec());
 	if (!frame) return nullptr;
 	const auto s = std::make_shared<Snapshot>(*frame);
@@ -71,7 +70,7 @@ std::shared_ptr<Snapshot> TakeLastPass(uint64_t packet, uint64_t ps, const Compo
 bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud_have,
                    Boundary* out, uint64_t* replacement_ud) {
 	if (!CompositeRouteWanted()) return false;
-	const TitleProfile& P    = Prof();
+	const TitleProfile& P    = g_title.Profile();
 	const auto          pass = g_last_pass_shaders.Of(ps, P);
 	if (pass == Composite::LastPass::None) return false;
 	NoteLastPass(pass); // (also without an upscaler: its start waits for the first one)
@@ -83,12 +82,12 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		}
 	} const ends_here;
 	const uint32_t at = Composite::LastPassUserData(P);
-	if (!RuntimeVerified() || Calibrating() || !g_session.Running() || at + 1u >= 16u || ((ud_have >> at) & 3u) != 3u) return false;
+	if (!g_title.Verified() || g_title.Calibrating() || !g_session.Running() || at + 1u >= 16u || ((ud_have >> at) & 3u) != 3u) return false;
 	if (static FirstFew tell {2}; g_layout_hdr.load() >= 0 && g_layout_hdr.load() != static_cast<int>(pass) && tell()) {
 		LogJson("{\"event\":\"composite_variant_changed\",\"pass\":\"%s\"}", LastPassName(pass)); // (the upscaler was made for the other one's colours)
 	}
 	const auto level = Titles::LevelSize(g_choices.Now().level);
-	const auto draw  = g_last_pass_reader.Read(ud, ud_have, P, {LastPassScene().scene_format, level}, LastPassArmed(), MonoSec());
+	const auto draw  = g_last_pass_reader.Read(ud, ud_have, P, {g_title.LastPassScene().scene_format, level}, LastPassArmed(), MonoSec());
 	if (!draw) return false;
 	if (draw->reused) TheTaa().CompositeReused();
 	const auto s = TakeLastPass(packet, ps, *draw, out);
@@ -108,7 +107,7 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 	const Picture::Size size    = s->n.output;
 	*replacement_ud             = Composite::WriteDrawInputs(g_control, static_cast<uint32_t>(s->id % kSlots), *draw, P, picture, size);
 	// Frame generation's picture without UI is the upscaler's. (Not in HDR, where the scene is not encoded yet: FgHdrReplayWanted.)
-	EmitHudless(picture, s->id, out->after, LastPassScene().display_colours);
+	EmitHudless(picture, s->id, out->after, g_title.LastPassScene().display_colours);
 	static FirstFew tell {3};
 	if (tell() || s->id % 600 == 0) {
 		LogJson("{\"event\":\"hlx_composite\",\"invocation\":%llu,\"render\":[%u,%u],\"output\":[%u,%u],\"scene_va\":\"0x%llx\",\"sampled_va\":\"0x%llx\",\"user_data\":%u}",
@@ -118,10 +117,10 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 	return true;
 }
 uint32_t CompositeUserData() {
-	return Composite::LastPassUserData(Prof());
+	return Composite::LastPassUserData(g_title.Profile());
 }
 bool CompositeDrawCount(uint32_t count) {
-	const auto& pass = Prof().last_pass;
+	const auto& pass = g_title.Profile().last_pass;
 	return pass && std::find(pass->vertex_counts.begin(), pass->vertex_counts.end(), count) != pass->vertex_counts.end();
 }
 

@@ -20,7 +20,6 @@
 #include "graphics/picture/adapters/guideCopy.h"
 #include "graphics/picture/adapters/hud/hdrHud.h"
 #include "graphics/picture/adapters/hud/hudless.h"
-#include "graphics/picture/adapters/liveCheck.h"
 #include "graphics/picture/adapters/pssr/outputSlots.h"
 #include "graphics/picture/adapters/pssr/packetRoute.h"
 #include "graphics/picture/adapters/taa/adapter.h"
@@ -38,7 +37,7 @@
 #include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/run/emulator.h"
-#include "graphics/picture/titles/resolutionTable.h"
+#include "graphics/picture/run/title.h"
 #include "graphics/picture/upscale/frameWorker.h"
 #include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/imageLayout.h"
@@ -111,11 +110,8 @@ struct FgPairing {
 extern const Picture::Run::Emulator& kEmulator;
 
 // What is known of the title.
-extern const Control::Switches&     g_switches;
-extern Titles::ResolutionTable      g_table;
-extern std::atomic<int>             g_title_state;
-extern Picture::Adapters::LiveCheck g_check;
-extern std::atomic<bool>            g_title_hdr;
+extern Picture::Run::Title&     g_title;
+extern const Control::Switches& g_switches;
 
 // The player's choices.
 extern Control::PlayerChoices  g_choices;
@@ -161,7 +157,6 @@ extern Misfits                               g_misfits;
 extern Fsr3Images                            g_fsr3_images;
 extern Composite::LastPassShaders            g_last_pass_shaders;
 extern Composite::LastPassReader             g_last_pass_reader;
-extern std::atomic<int>                      g_composite_seen;
 
 // What frame generation takes.
 extern Guides::RoleImages g_fg;

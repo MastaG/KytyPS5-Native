@@ -50,12 +50,12 @@ void Name(uint64_t va, char (&out)[65]) {
 
 // On the game thread, at a dispatch from the profile's verified return address (CaptureHost).
 void CheckTitle() {
-	const bool ours = Titles::IsProfiledTitle(Prof());
+	const bool ours = Titles::IsProfiledTitle(g_title.Profile());
 	if (ours) {
 		EnsureSettings();
 		if (const auto& at = g_switches.diagnostics.floats_at) Titles::ProbeFloats(*at);
 	}
-	g_title_state = ours ? 1 : -1;
+	g_title.RunsCode(ours ? Picture::Run::Title::Code::Profiled : Picture::Run::Title::Code::Other);
 }
 
 namespace {
@@ -85,10 +85,10 @@ int ModeBestFound(const Titles::ResolutionTable::Best& best) {
 // Game thread, once a frame of the title's own FSR 3, before it picks its render size.
 void DrsHook() {
 	static Titles::DrsDiagnostics diagnostics(g_switches.drs);
-	const TitleProfile&           P = Prof();
+	const TitleProfile&           P = g_title.Profile();
 	diagnostics.Before(P);
 	if (const auto& at = P.render_sizes) {
-		g_table.Frame({.sizes = reinterpret_cast<volatile uint32_t*>(at->sizes),
+		g_title.Table().Frame({.sizes = reinterpret_cast<volatile uint32_t*>(at->sizes),
 		               .held  = reinterpret_cast<volatile int32_t*>(at->held),
 		               .now   = reinterpret_cast<const volatile uint32_t*>(at->now),
 		               .entry = reinterpret_cast<const volatile int32_t*>(at->entry)},
@@ -98,17 +98,17 @@ void DrsHook() {
 }
 
 void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
-	if (!Prof().fsr3 || !Prof().fsr3->IsExecutorReturn(pc)) {
+	if (!g_title.Profile().fsr3 || !g_title.Profile().fsr3->IsExecutorReturn(pc)) {
 		return;
 	}
-	if (g_title_state.load(std::memory_order_acquire) == 0) {
+	if (g_title.Running() == Picture::Run::Title::Code::NotChecked) {
 		static std::once_flag once;
 		std::call_once(once, CheckTitle);
 	}
 	if (!Enabled()) {
 		return;
 	}
-	const auto& P = *Prof().fsr3;
+	const auto& P = *g_title.Profile().fsr3;
 	// The executor's frame (its RBP): the job and backend in its stack slots, the FSR3 dispatcher's frame above it.
 	const auto frame = At<uint64_t>(host_frame), job = At<uint64_t>(frame + P.job_slot), pipeline = At<uint64_t>(job + 0xa0);
 	if (At<uint32_t>(job) == 2 && At<uint32_t>(pipeline) == 17 && At<uint32_t>(pipeline + 4) == 0) {
@@ -153,7 +153,7 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 		std::snprintf(why, sizeof(why), "FSR3 pass %u where pass %u was expected (another FSR3 pass sequence)", pass,
 		              s.stage < 4 ? kExpected[s.stage] : 99u);
 		g_building.erase(it);
-		NoteFailure(true, why);
+		g_title.Mismatched(why);
 		return;
 	}
 	// Recheck the job's named bindings against the dispatch description's descriptors.
@@ -162,7 +162,7 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 		const auto n = At<uint32_t>(job + (kind ? 0xa8 : 0xac));
 		if (n > 64) {
 			g_building.erase(it);
-			NoteFailure(true, "binding count out of range");
+			g_title.Mismatched("binding count out of range");
 			return;
 		}
 		for (unsigned b = 0; b < n; b++) {
@@ -227,7 +227,7 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 				if (h < 0 || h >= 65536 || !Read(table + static_cast<uint64_t>(h) * 0x54, words, 32) ||
 				    std::memcmp(words, s.res[i].t.fields, 32) != 0) {
 					g_building.erase(it);
-					NoteFailure(true, std::string("binding ") + name + " differs from the dispatch description");
+					g_title.Mismatched(std::string("binding ") + name + " differs from the dispatch description");
 					return;
 				}
 			}
@@ -240,7 +240,7 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 		s.id     = ++g_sequence;
 		s.packet = packet;
 		s.shader = At<uint64_t>(shader + 16);
-		NoteInvocation(s);
+		g_title.Complete(s);
 		if (g_pending.size() >= 32) g_pending.pop_front();
 		g_pending.push_back(std::make_shared<Snapshot>(s));
 		g_upscale_calls.fetch_add(1, std::memory_order_release);

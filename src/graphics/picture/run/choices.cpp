@@ -38,7 +38,7 @@ namespace RR = RenderResolution;
 } // namespace
 
 Control::ChangeFacts ChangeFacts() {
-	return {.sizing = Sizing(), .written_level = Written().Now(), .best_level = g_table.BestLevel()};
+	return {.sizing = g_title.Sizing(), .written_level = g_title.Written().Now(), .best_level = g_title.Table().BestLevel()};
 }
 
 Picture::Size LastOutput() { // {0, 0}: not seen yet
@@ -65,14 +65,14 @@ namespace {
 // What the menu file and the environment ask for, as far as it goes here. Once a run, by whoever needs it first (EnsureSettings).
 void LoadSettings() {
 	const auto start = Control::StartWith(g_choices.Now(), g_switches.start,
-	                                      {.sizing                = Sizing(),
-	                                       .written_level         = Written().Now(),
-	                                       .dynamic_framegen_only = Prof().framegen.dynamic_only,
+	                                      {.sizing                = g_title.Sizing(),
+	                                       .written_level         = g_title.Written().Now(),
+	                                       .dynamic_framegen_only = g_title.Profile().framegen.dynamic_only,
 	                                       .full_missing          = HlxFullMissing});
 	g_choices.Change([&](Choices& c) { Control::TakeStart(start, &c); });
 	g_automatic.Wait(start, g_switches.start.framegen_when_slow);
 	if (start.full_missing) g_full_missing = true;
-	if (start.find_best) g_table.FindBest();
+	if (start.find_best) g_title.Table().FindBest();
 	if (start.framegen_dynamic) ReportDynamicFrameGen();
 	ApplySharpen(); // (before the line below: it has the sharpness in use)
 	Control::LogStart(start, g_choices.Now());
@@ -87,7 +87,7 @@ void EnsureSettings() {
 void RenderAt(int level) {
 	g_choices.Change([level](Choices& c) {
 		c.level  = level;
-		c.preset = Titles::PresetOfLevel(level, Control::TargetLines(c), Sizing());
+		c.preset = Titles::PresetOfLevel(level, Control::TargetLines(c), g_title.Sizing());
 	});
 }
 
@@ -99,7 +99,7 @@ bool HlxDlssBuilt() {
 }
 int PresetLevel(Preset p) {
 	const auto now = g_choices.Now();
-	return p == Preset::Custom && Sizing().Known() ? now.level : Titles::LevelOfPreset(p, Control::TargetLines(now), Sizing());
+	return p == Preset::Custom && g_title.Sizing().Known() ? now.level : Titles::LevelOfPreset(p, Control::TargetLines(now), g_title.Sizing());
 }
 std::pair<uint32_t, uint32_t> LevelSize(int level) {
 	const auto size = Titles::LevelSize(level);
@@ -115,11 +115,11 @@ std::pair<uint32_t, uint32_t> OutputSize() {
 	return out != Picture::Size {} ? std::pair {out.w, out.h} : std::pair {Titles::kFullOutput.w, Titles::kFullOutput.h};
 }
 
-bool RenderTableMapped() { return TitleSupported() && Prof().render_sizes; }
+bool RenderTableMapped() { return TitleSupported() && g_title.Profile().render_sizes; }
 RenderResolutionInfo RenderResolutionState() {
 	const auto           now = g_choices.Now();
-	const auto           seen = g_table.Seen();
-	const int            best = g_table.BestLevel();
+	const auto           seen = g_title.Table().Seen();
+	const int            best = g_title.Table().BestLevel();
 	RenderResolutionInfo i;
 	i.kind        = static_cast<int>(now.row);
 	i.value       = now.row_value;
@@ -127,7 +127,7 @@ RenderResolutionInfo RenderResolutionState() {
 	i.game_lo_h   = seen.lowest;
 	i.game_hi_h   = seen.highest;
 	i.now_h       = seen.now;
-	i.probing     = g_table.Finding();
+	i.probing     = g_title.Table().Finding();
 	return i;
 }
 
@@ -142,38 +142,38 @@ int Despeckle() {
 }
 // Where the game shows HDR, the route before the last pass never takes a frame: the profile knows only the SDR pass.
 bool CompositeSdrOnly() {
-	return Prof().last_pass && !Prof().last_pass->hdr;
+	return g_title.Profile().last_pass && !g_title.Profile().last_pass->hdr;
 }
 bool GameStretches() {
-	return Prof().last_pass.has_value();
+	return g_title.Profile().last_pass.has_value();
 }
 bool FullAskedMissing() {
 	return g_full_missing.load();
 }
 bool FgDynamicOnly() {
-	return Prof().framegen.dynamic_only;
+	return g_title.Profile().framegen.dynamic_only;
 }
 bool DespeckleApplies(UpscalerKind u) {
-	return u != UpscalerKind::Game && Prof().LastPassHasTable(); // (every upscaler but the title's own, on the composite route)
+	return u != UpscalerKind::Game && g_title.Profile().LastPassHasTable(); // (every upscaler but the title's own, on the composite route)
 }
 
 int RenderSizeRestart() {
-	if (!Prof().start_sizes) return 0;
-	return Titles::RestartForSize(Plan().applied, g_switches.title.player_preset, g_choices.Now().upscaler != UpscalerKind::Game);
+	if (!g_title.Profile().start_sizes) return 0;
+	return Titles::RestartForSize(g_title.Plan().applied, g_switches.title.player_preset, g_choices.Now().upscaler != UpscalerKind::Game);
 }
 
 bool CompositeRouteWanted() {
-	return StartupSized() && Prof().last_pass && g_choices.Now().level > 0 && GetMode() == Mode::Hlx && !PssrSession();
+	return g_title.SizedAtStart() && g_title.Profile().last_pass && g_choices.Now().level > 0 && GetMode() == Mode::Hlx && !g_title.PssrSession();
 }
 
 // A TAA is seen only once the game draws in 3D. Its profile is for this title and version (the run script chose it), so the settings are there from
 // the start; nothing is replaced before the pass has been found and checked.
 bool TitleSupported() {
-	if (Prof().taa) {
+	if (g_title.Profile().taa) {
 		EnsureSettings();
 		return true;
 	}
-	return g_title_state.load(std::memory_order_acquire) == 1;
+	return g_title.Running() == Picture::Run::Title::Code::Profiled;
 }
 
 // Checked once a run (the run script unpacks before the game).
@@ -185,7 +185,7 @@ bool HlxFullMissing() {
 bool OutputUnused() {
 	const auto now = g_choices.Now();
 	// (each packet of PSSR brings its render size; an engine that takes the output itself writes at it: loader/renderDrsBounds.h)
-	return now.output_h != 0 && now.level < 0 && !PssrSession() && !kEmulator.writes_own_target();
+	return now.output_h != 0 && now.level < 0 && !g_title.PssrSession() && !kEmulator.writes_own_target();
 }
 
 } // namespace NativeUpscaler

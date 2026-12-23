@@ -48,7 +48,7 @@ void ApplySettings(const Settings& in) {
 		const auto level    = Titles::LevelSize(in.level);
 		const int  render_h = level.h != 0 ? static_cast<int>(level.h) : Titles::kFullLines;
 		const long back     = g_pool.MiB() + g_fg_stage.HeldMiB();
-		const int  output_h = level.h != 0 || PssrSession() ? Control::TargetLines(in) : Titles::kFullLines; // (as MakeRoom counts it)
+		const int  output_h = level.h != 0 || g_title.PssrSession() ? Control::TargetLines(in) : Titles::kFullLines; // (as MakeRoom counts it)
 		if (RoomFor(in.upscaler, render_h, output_h, back, "choice") != Memory::Room::Fits) {
 			g_refusal.Set(in.upscaler, Control::kNoMemoryNow);
 			return;
@@ -97,8 +97,8 @@ void ClearRefusal() {
 void SetFrameGen(FrameGenMode m) {
 	namespace MF = Picture::Control::Mako; // (Selected: the device has the semaphore its own program needs)
 	if (m != FrameGenMode::Off && (IsMako(m) ? !(MF::Selected() || (MF::LocalSelected() && TitleSupported())) : !TitleSupported())) return;
-	if (!(Prof().framegen.dynamic_only && m == FrameGenMode::Fsr3)) Control::ClearFallback("framegen_cadence"); // (runs as asked)
-	if (Prof().framegen.dynamic_only && m == FrameGenMode::Fsr3) {
+	if (!(g_title.Profile().framegen.dynamic_only && m == FrameGenMode::Fsr3)) Control::ClearFallback("framegen_cadence"); // (runs as asked)
+	if (g_title.Profile().framegen.dynamic_only && m == FrameGenMode::Fsr3) {
 		m = FrameGenMode::Fsr3Dynamic;
 		ReportDynamicFrameGen();
 	}
@@ -121,7 +121,7 @@ void RenderResolutionSet(int kind, int value, bool now) {
 		c.row_value = row.value;
 	});
 	if (row.kind == RR::Kind::Scale) { // (ModeBestFound applies it)
-		g_table.FindBest();
+		g_title.Table().FindBest();
 		LogJson("{\"event\":\"render_resolution\",\"choice\":\"%s\",\"applies\":\"now, after a probe\"}", key.c_str());
 		return;
 	}
@@ -130,7 +130,7 @@ void RenderResolutionSet(int kind, int value, bool now) {
 	ApplySettings(s);
 }
 void RenderResolutionReprobe() {
-	if (RenderTableMapped() && g_choices.Now().row == RR::Kind::Scale) g_table.FindBest();
+	if (RenderTableMapped() && g_choices.Now().row == RR::Kind::Scale) g_title.Table().FindBest();
 }
 
 void SetSharpen(int step) {
@@ -153,23 +153,20 @@ void FrameGenWhenSlow(FrameGenMode fg, const std::atomic<int>& frames) {
 	LogJson("{\"event\":\"auto\",\"framegen\":\"%s\",\"real_fps\":%.1f}", FrameGenName(fg), *fps);
 }
 void InputProven() {
-	std::thread([] {
-		KeepCheckResult();
-		const FrameGenMode fg = g_automatic.TakeFrameGen(); // (before the upscaler: a choice of the player's from here on stands)
-		if (const auto up = g_automatic.TakeUpscaler()) {
-			Settings s = CurrentSettings();
-			s.upscaler = *up;
-			ApplySettings(s);
-			LogJson("{\"event\":\"auto\",\"upscaler\":\"%s\"}", UpscalerName(s.upscaler));
-		}
-		if (fg == FrameGenMode::Off) return;
-		if (g_automatic.FrameGenWhenSlow()) {
-			FrameGenWhenSlow(fg, g_check.GoodFrames());
-		} else {
-			SetFrameGen(fg);
-			LogJson("{\"event\":\"auto\",\"framegen\":\"%s\"}", FrameGenName(fg));
-		}
-	}).detach();
+	const FrameGenMode fg = g_automatic.TakeFrameGen(); // (before the upscaler: a choice of the player's from here on stands)
+	if (const auto up = g_automatic.TakeUpscaler()) {
+		Settings s = CurrentSettings();
+		s.upscaler = *up;
+		ApplySettings(s);
+		LogJson("{\"event\":\"auto\",\"upscaler\":\"%s\"}", UpscalerName(s.upscaler));
+	}
+	if (fg == FrameGenMode::Off) return;
+	if (g_automatic.FrameGenWhenSlow()) {
+		FrameGenWhenSlow(fg, g_title.Check().GoodFrames());
+	} else {
+		SetFrameGen(fg);
+		LogJson("{\"event\":\"auto\",\"framegen\":\"%s\"}", FrameGenName(fg));
+	}
 }
 
 } // namespace NativeUpscaler

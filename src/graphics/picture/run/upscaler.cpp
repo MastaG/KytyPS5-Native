@@ -96,16 +96,16 @@ uint32_t CreateFlags(uint32_t pssr_flags) {
 	// (FidelityFX's 1x1 R32G32 "DefaultExposure", 0 = exposure 1) with the title's own pre-exposure.
 	// (HDR, inverted and infinite depth are not verified from the title's context flags.)
 	uint32_t flags = 0x1u | 0x8u | 0x10u | 0x40u;
-	if (Prof().taa && Prof().taa->creation_flags != 0) flags = Prof().taa->creation_flags; // (the TAA title's depth / HDR conventions)
-	CalibratedHlxFlags(&flags); // (a calibrated static TAA: its measured depth convention)
-	g_layout_hdr.store(CompositeHdr() ? 1 : 0);
-	if (ExactInputsHere() != nullptr && LastPassScene().display_colours && CompositeRouteWanted()) {
+	if (g_title.Profile().taa && g_title.Profile().taa->creation_flags != 0) flags = g_title.Profile().taa->creation_flags; // (the TAA title's depth / HDR conventions)
+	g_title.MeasuredFlags(&flags); // (a calibrated static TAA: its measured depth convention)
+	g_layout_hdr.store(g_title.LastPassIsHdr() ? 1 : 0);
+	if (g_title.ExactInputs() != nullptr && g_title.LastPassScene().display_colours && CompositeRouteWanted()) {
 		// The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
 		// and Full) gets the perceptual-colour flag: PPSA38500's calibrated 0x79 becomes 0x158. DLSS (its LDR mode expects
 		// encoded colour already) and FSR 3.1.4 (Kyty) get 0x58, as without the switch. (David's 68c0ce0f5.)
 		const auto network = g_session.Now().network;
 		flags              = Upscale::DisplayFlags(flags, network == Upscale::Network::Fsr4 || network == Upscale::Network::Fsr4Full);
-	} else if (LastPassScene().display_colours && CompositeRouteWanted()) {
+	} else if (g_title.LastPassScene().display_colours && CompositeRouteWanted()) {
 		flags &= ~(0x1u | 0x20u); // (display-referred scene: no HDR, no auto exposure)
 	}
 	if (const auto& wanted = g_switches.helper.flags) flags = *wanted;
@@ -117,7 +117,7 @@ uint32_t CreateFlags(uint32_t pssr_flags) {
 
 // The control buffer (shader code, descriptor tables, flags): once, for the upscaler and frame generation.
 bool EnsureControl() {
-	return g_control.Ready() || g_control.Open({.transparent_ui_alpha_one = Hud::WaysFor(Prof(), {}).replay});
+	return g_control.Ready() || g_control.Open({.transparent_ui_alpha_one = Hud::WaysFor(g_title.Profile(), {}).replay});
 }
 
 namespace {
@@ -150,12 +150,12 @@ Picture::Upscale::LayoutFacts LayoutFactsOf(const Snapshot& s) {
 		to.format      = static_cast<uint32_t>(r.t.Format());
 		to.present     = r.present;
 		// (a velocity that mv_ue4.s converts is read through its own T#: its format was checked at the capture)
-		to.usable      = r.present && (Prof().RebuildsMotion() && i == kMotion ? Plain2DShape(r.t) : Plain2D(r.t));
+		to.usable      = r.present && (g_title.Profile().RebuildsMotion() && i == kMotion ? Plain2DShape(r.t) : Plain2D(r.t));
 	}
 	f.output       = {s.n.output.w, s.n.output.h};
 	f.upscales     = GetMode() == Mode::Hlx;
 	f.output_lines = static_cast<uint32_t>(Control::TargetLines(g_choices.Now()));
-	if (const auto level = Titles::LevelSize(g_choices.Now().level); level.w != 0 && (f.output == Titles::kFullOutput || StartupSized())) {
+	if (const auto level = Titles::LevelSize(g_choices.Now().level); level.w != 0 && (f.output == Titles::kFullOutput || g_title.SizedAtStart())) {
 		f.fixed_render = level;
 	}
 	const auto target = TargetSize();
@@ -165,10 +165,10 @@ Picture::Upscale::LayoutFacts LayoutFactsOf(const Snapshot& s) {
 		PssrRegionSize(s, &f.packet_render.w, &f.packet_render.h);
 		f.packet_keeps_output = g_switches.pssr.tonemap;
 	}
-	f.taa              = Prof().taa.has_value();
-	f.own_reactive     = ExactInputsHere() != nullptr;
-	f.motion_two       = Prof().TaaIsDraw();
-	f.motion_rebuilt   = Prof().RebuildsMotion();
+	f.taa              = g_title.Profile().taa.has_value();
+	f.own_reactive     = g_title.ExactInputs() != nullptr;
+	f.motion_two       = g_title.Profile().TaaIsDraw();
+	f.motion_rebuilt   = g_title.Profile().RebuildsMotion();
 	f.before_last_pass = CompositeRouteWanted();
 	return f;
 }
@@ -273,7 +273,7 @@ Memory::Room RoomFor(UpscalerKind up, int render_h, int output_h, long given_bac
 bool MakeRoom(const Snapshot& s) {
 	if (GetMode() != Mode::Hlx) return true;
 	const auto up       = g_choices.Now().upscaler;
-	const bool own_fsr3 = !Prof().taa && s.stage != kPssrStage;
+	const bool own_fsr3 = !g_title.Profile().taa && s.stage != kPssrStage;
 	if (own_fsr3 && g_switches.game_fsr3.lend_memory) { // (its images are located some 60 frames after the check that lets a start happen)
 		const double until = MonoSec() + 5.0;
 		while (!g_pool.Located() && MonoSec() < until) std::this_thread::sleep_for(std::chrono::milliseconds(50));

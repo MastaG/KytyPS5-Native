@@ -45,7 +45,7 @@ namespace {
 // With MAKO FG the switch KYTY_MAKO_FG_GUIDE_LINES takes the place of the 720 lines: it builds its flow at the size of the guides. A 1080p render
 // gets 960x540 at 720 and 1920x1080 at 1080 (guideLayout.h), which costs planes of 2.2 times the size and a flow tensor of 66 MB instead of 17.
 uint32_t GuideLines(bool mako) {
-	return Guides::GuideLines(Calibrating(), Prof().framegen.guide_lines, mako ? g_switches.framegen.mako_lines : 0u);
+	return Guides::GuideLines(g_title.Calibrating(), g_title.Profile().framegen.guide_lines, mako ? g_switches.framegen.mako_lines : 0u);
 }
 Guides::Choice FgChoiceOf(FrameGenMode m) {
 	if (m == FrameGenMode::Off) return {};
@@ -62,7 +62,7 @@ bool FgReadsGuides(const Guides::Choice& c) {
 
 namespace {
 bool FgGuidesWanted() { // by the player's choice, whether it may run now or not
-	return FgReadsGuides(FgChoice()) || Calibrating();
+	return FgReadsGuides(FgChoice()) || g_title.Calibrating();
 }
 // The guide buffer for a title that renders at most `render` and shows `output`. A profile with a calibration gets two more planes, for its
 // luminance; with KYTY_FRAMEGEN_TRIM_CAL_PLANES=1 (dmorazasanchez, 4ef35f53: 45 MiB at 720 lines) only while it still measures.
@@ -70,8 +70,8 @@ Guides::GuideAsk FgGuideAsk(bool mako, Picture::Size render, Picture::Size outpu
 	return {.render      = render,
 	        .lines       = GuideLines(mako),
 	        .sets        = Guides::kSets,
-	        .planes      = (g_switches.framegen.trim_planes ? Calibrating() : Prof().calibration.has_value()) ? 4u : 2u,
-	        .without_hud = Hud::HasWay(Prof()) ? output : Picture::Size {}};
+	        .planes      = (g_switches.framegen.trim_planes ? g_title.Calibrating() : g_title.Profile().calibration.has_value()) ? 4u : 2u,
+	        .without_hud = Hud::HasWay(g_title.Profile()) ? output : Picture::Size {}};
 }
 // The most the title renders at: what the chosen preset fixes, else the output (its own dynamic resolution goes up to it).
 Picture::Size FgRenderSize(Picture::Size output) {
@@ -82,7 +82,7 @@ Picture::Size FgRenderSize(Picture::Size output) {
 
 // The stage's hooks. `seen`: the output of the game's frames, 0 x 0 before the first.
 Guides::Stage::Plan FgPlan(const Guides::Choice& choice, Picture::Size seen) {
-	const bool    hud    = Hud::HasWay(Prof());
+	const bool    hud    = Hud::HasWay(g_title.Profile());
 	Picture::Size output = seen != Picture::Size {} ? seen : Titles::kFullOutput;
 	// (a picture without HUD is as large as the display, which can be larger than the output of the first frame)
 	if (hud) output = {std::max(Titles::kFullOutput.w, output.w), std::max(Titles::kFullOutput.h, output.h)};
@@ -92,7 +92,7 @@ Guides::Stage::Plan FgPlan(const Guides::Choice& choice, Picture::Size seen) {
 	p.generator = {.choice = choice, .program = choice.maker == Guides::Maker::Mako && !Picture::Control::Mako::LocalSelected(), .output = output, .without_hud = hud};
 	if (choice.maker == Guides::Maker::Fsr3) p.generator.fsr3 = Control::ReadFsr3Settings(); // (as the presenter will for the generator)
 	if (choice.maker == Guides::Maker::Mako && !p.generator.program) p.generator.mako = Control::Mako::ReadRuntimeSettings();
-	if (hud && Hud::WaysFor(Prof(), {.upscaler_draws = CompositeRouteWanted(), .hdr = CompositeHdr(), .display_copies = true}).hdr) {
+	if (hud && Hud::WaysFor(g_title.Profile(), {.upscaler_draws = CompositeRouteWanted(), .hdr = g_title.LastPassIsHdr(), .display_copies = true}).hdr) {
 		p.more = Hud::BufferBytes(output); // (HdrHud's copy)
 	}
 	return p;
@@ -114,18 +114,18 @@ Gpu::LateBuffer::Use FgImagesFor(const Snapshot& s) {
 }
 // This frame's depth and motion vectors for frame generation, and for a calibration. Caller holds g_mutex.
 void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std::vector<uint32_t>& ib) {
-	const GuideCopy::Needs needs {.title          = Prof(),
+	const GuideCopy::Needs needs {.title          = g_title.Profile(),
 	                              .lines          = GuideLines(IsMako(g_choices.Now().framegen)),
 	                              .depth_inverted = (FgDepthFlags() & kDepthInverted) != 0,
-	                              .luminance      = Calibrating()};
+	                              .luminance      = g_title.Calibrating()};
 	g_guide_copy.Emit(s, needs, slot, table, compute_ring, ib);
 }
 
 // From the worker: the boundary's EOP passed (the copies are in memory) or the boundary was abandoned.
 void FgComplete(int k, bool reached) {
-	const bool calibrating = Calibrating(); // (frame generation waits for it: the set is free again when it has been read)
+	const bool calibrating = g_title.Calibrating(); // (frame generation waits for it: the set is free again when it has been read)
 	if (reached && calibrating) {
-		if (auto sample = g_guide_copy.Sample(k)) TheCalibration().AddPicture(std::move(*sample));
+		if (auto sample = g_guide_copy.Sample(k)) g_title.Calibration().AddPicture(std::move(*sample));
 	}
 	if (!reached) {
 		g_fg.sets.Lost(k);
@@ -146,7 +146,7 @@ struct HudNow {
 	Hud::Ways            ways;
 	explicit HudNow(Gpu::LateBuffer::Use entered): images(std::move(entered)) {
 		if (!images || !FgHudlessWanted()) return;
-		ways = Hud::WaysFor(Prof(), {.upscaler_draws = CompositeRouteWanted(), .hdr = CompositeHdr(), .display_copies = g_switches.framegen.hudless_display});
+		ways = Hud::WaysFor(g_title.Profile(), {.upscaler_draws = CompositeRouteWanted(), .hdr = g_title.LastPassIsHdr(), .display_copies = g_switches.framegen.hudless_display});
 	}
 	HudNow(): HudNow(g_fg.Enter()) {}
 };
@@ -155,59 +155,59 @@ struct HudNow {
 // TakeComposite: `picture` is the upscaler's of frame `id`, which the title's last pass draws. (The title's own orientation: the pass's explicit
 // U transform undoes the vertex shader's mirroring.)
 void EmitHudless(const Gpu::Texture& picture, uint64_t id, std::vector<uint32_t>& ib, bool encoded) {
-	if (const HudNow now; now.ways.upscaled) g_hudless.CopyUpscaled(Prof(), picture, id, encoded, ib);
+	if (const HudNow now; now.ways.upscaled) g_hudless.CopyUpscaled(g_title.Profile(), picture, id, encoded, ib);
 }
 
 bool FgHudlessWanted() {
 	return FgWanted() && g_fg.HasPictures();
 }
 bool FgHudlessShaderMatch(uint64_t ps) {
-	return FgHudlessWanted() && g_hudless.IsComposite(Prof(), ps, CompositeHdr());
+	return FgHudlessWanted() && g_hudless.IsComposite(g_title.Profile(), ps, g_title.LastPassIsHdr());
 }
 bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) {
 	const HudNow now;
-	return now.ways.scene && g_hudless.CopyScene(Prof(), ps, ud, have, ib);
+	return now.ways.scene && g_hudless.CopyScene(g_title.Profile(), ps, ud, have, ib);
 }
 bool FgHudlessReplayDraw(uint64_t ps, const Hud::DisplayTarget& target, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint32_t* first_register) {
 	const HudNow now;
-	if (!now.ways.replay || !FgHudlessShaderMatch(ps) || !g_hudless.EmptyHud(Prof(), target, ud, have, ib)) return false;
-	*first_register = Prof().framegen.without_hud->hud_register;
+	if (!now.ways.replay || !FgHudlessShaderMatch(ps) || !g_hudless.EmptyHud(g_title.Profile(), target, ud, have, ib)) return false;
+	*first_register = g_title.Profile().framegen.without_hud->hud_register;
 	return true;
 }
 bool FgHudlessDisplayWanted(uint64_t ps) {
 	const HudNow now;
-	return now.ways.display && FgHudlessShaderMatch(ps) && g_hudless.ComesBeforeHud(Prof(), ps);
+	return now.ways.display && FgHudlessShaderMatch(ps) && g_hudless.ComesBeforeHud(g_title.Profile(), ps);
 }
 bool FgHudlessDisplayCopy(const Hud::DisplayTarget& target, std::vector<uint32_t>& ib) {
 	const HudNow now;
-	return (now.ways.replay || now.ways.display || now.ways.hdr) && g_hudless.CopyDisplay(Prof(), target, ib);
+	return (now.ways.replay || now.ways.display || now.ways.hdr) && g_hudless.CopyDisplay(g_title.Profile(), target, ib);
 }
 bool FgHdrReplayWanted() {
 	return HudNow().ways.hdr;
 }
 bool FgHdrUiSnapshot(uint64_t ps, uint64_t target, uint32_t w, uint32_t h, uint32_t format, bool dcc, std::vector<uint32_t>& ib) {
 	const HudNow now;
-	return now.ways.hdr && g_hdr_hud.SaveScene(Prof(), ps, {.base = target, .size = {w, h}, .format = format, .dcc = dcc}, ib);
+	return now.ways.hdr && g_hdr_hud.SaveScene(g_title.Profile(), ps, {.base = target, .size = {w, h}, .format = format, .dcc = dcc}, ib);
 }
 bool FgHdrUiBlendReplay(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint64_t* cb_base) {
-	*cb_base = FgHasHudless() ? g_hdr_hud.EmptyHud(Prof(), ud, have, ib) : 0;
+	*cb_base = FgHasHudless() ? g_hdr_hud.EmptyHud(g_title.Profile(), ud, have, ib) : 0;
 	return *cb_base != 0;
 }
 bool FgHdrReplayDraw(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) {
 	const HudNow now;
-	return now.ways.hdr && g_hdr_hud.ReplaceScene(Prof(), ud, have, ib);
+	return now.ways.hdr && g_hdr_hud.ReplaceScene(g_title.Profile(), ud, have, ib);
 }
 
 FrameGenMode FrameGen() {
 	return g_choices.Now().framegen;
 }
 bool FgHasHudless() {
-	return Hud::HasWay(Prof());
+	return Hud::HasWay(g_title.Profile());
 }
 uint32_t FgDepthFlags() {
 	uint32_t   flags      = 0;
-	const bool calibrated = CalibratedHlxFlags(&flags);
-	return DepthFlags(Prof(), calibrated ? std::optional(flags) : std::nullopt,
+	const bool calibrated = g_title.MeasuredFlags(&flags);
+	return DepthFlags(g_title.Profile(), calibrated ? std::optional(flags) : std::nullopt,
 	                  PssrFrameGen() ? std::optional(g_pssr_flags.load(std::memory_order_relaxed)) : std::nullopt);
 }
 bool FrameGenRuns() { return g_fg_stage.Now().state == Guides::State::Running; }
@@ -242,13 +242,13 @@ void FgRelease(int set) {
 namespace {
 // The generators that work with PSSR: MAKO's in Kyty's own runtime, and FSR 3. Both take the packet's depth and motion.
 bool PssrMakoFg() {
-	return IsMako(g_choices.Now().framegen) && Picture::Control::Mako::LocalSelected() && PssrSession();
+	return IsMako(g_choices.Now().framegen) && Picture::Control::Mako::LocalSelected() && g_title.PssrSession();
 }
 } // namespace
 
 bool PssrFsr3Fg() {
 	const auto m = g_choices.Now().framegen;
-	return (m == FrameGenMode::Fsr3 || m == FrameGenMode::Fsr3Dynamic) && PssrSession();
+	return (m == FrameGenMode::Fsr3 || m == FrameGenMode::Fsr3Dynamic) && g_title.PssrSession();
 }
 
 bool PssrFrameGen() {

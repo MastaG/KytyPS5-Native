@@ -40,8 +40,8 @@ namespace {
 // the passes there are. All for a last pass that reads a table.
 Taa::KeepTaa& KeepTaaHere() {
 	static auto& keep = *[] {
-		const bool table = Prof().LastPassHasTable();
-		const auto pass  = Prof().last_pass.value_or(Picture::Facts::LastPass {});
+		const bool table = g_title.Profile().LastPassHasTable();
+		const auto pass  = g_title.Profile().last_pass.value_or(Picture::Facts::LastPass {});
 		return new Taa::KeepTaa({.always     = table && g_switches.taa.keep_always,
 		                         .by_pass    = table && g_switches.taa.keep_by_pass,
 		                         .passes     = pass.keep_taa,
@@ -56,14 +56,14 @@ Taa::KeepTaa& KeepTaaHere() {
 bool CompositeKeepsTaa() { return KeepTaaHere().NextFrame(); }
 
 bool TaaWanted() {
-	return Prof().taa && !PssrSession(); // (KYTY_NATIVE_PSSR=hlx-hdr: the PSSR packets are the route; no TAA work is armed)
+	return g_title.Profile().taa && !g_title.PssrSession(); // (KYTY_NATIVE_PSSR=hlx-hdr: the PSSR packets are the route; no TAA work is armed)
 }
 void ShaderCreated(uint64_t code) { Gpu::CodeCreated(code); }
 void TaaNoteIndirect(uint64_t shader, bool compute_ring) {
-	if (Prof().taa) TheTaa().Indirect(shader, compute_ring);
+	if (g_title.Profile().taa) TheTaa().Indirect(shader, compute_ring);
 }
 UpscaleCalls UpscaleCallsBy() {
-	if (Prof().taa) return Prof().TaaIsDraw() || PssrSession() ? UpscaleCalls::None : UpscaleCalls::ByShader;
+	if (g_title.Profile().taa) return g_title.Profile().TaaIsDraw() || g_title.PssrSession() ? UpscaleCalls::None : UpscaleCalls::ByShader;
 	return Enabled() ? UpscaleCalls::ByPacket : UpscaleCalls::None;
 }
 bool StartsUpscaleCall(uint64_t shader) { return UpscaleCallsBy() == UpscaleCalls::ByShader && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Taa; }
@@ -79,7 +79,7 @@ uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room) {
 void NoteKeepTaaShader(uint64_t shader, bool dispatch) {
 	auto& keep = KeepTaaHere();
 	if (!keep.Watching()) return;
-	keep.Saw(shader, dispatch, {.hdr = CompositeHdr(), .hdr_from_pass = g_composite_seen.load(std::memory_order_relaxed) >= 0, .taa_runs = TheTaa().Runs()});
+	keep.Saw(shader, dispatch, {.hdr = g_title.LastPassIsHdr(), .hdr_from_pass = g_title.LastPassSeen(), .taa_runs = TheTaa().Runs()});
 }
 
 namespace {
@@ -94,11 +94,11 @@ Taa::Diagnostics::Options TaaDiagnosticsWanted() {
 } // namespace
 
 Taa::Adapter& TheTaa() {
-	static auto& taa = *new Taa::Adapter(Prof(), {.jitter_measured_at = g_switches.taa.jitter_measured_at,
+	static auto& taa = *new Taa::Adapter(g_title.Profile(), {.jitter_measured_at = g_switches.taa.jitter_measured_at,
 	                                              .log_shaders        = g_switches.diagnostics.log_shaders,
 	                                              .diagnostics        = TaaDiagnosticsWanted(),
 	                                              .began              = kEmulator.call_began},
-	                                     TheCalibration());
+	                                     g_title.Calibration());
 	return taa;
 }
 bool OutputsDecided() { return TheTaa().OutputKnown(); }
@@ -114,15 +114,15 @@ void QueueForBoundary(std::shared_ptr<Snapshot> s) {
 void FirstTaaRun() {
 	static std::once_flag once;
 	std::call_once(once, [] {
-		LogJson("{\"event\":\"fingerprint\",\"ok\":1,\"profile\":\"%s\",\"taa_shader\":\"0x%016llx\"}", Prof().title.c_str(),
-		        static_cast<unsigned long long>(Prof().taa->shader));
+		LogJson("{\"event\":\"fingerprint\",\"ok\":1,\"profile\":\"%s\",\"taa_shader\":\"0x%016llx\"}", g_title.Profile().title.c_str(),
+		        static_cast<unsigned long long>(g_title.Profile().taa->shader));
 		EnsureSettings();
-		g_title_state = 1;
+		g_title.RunsCode(Picture::Run::Title::Code::Profiled);
 	});
 }
 Taa::Adapter::Route TaaRoute() {
-	const auto* exact = ExactInputsHere();
-	return {.exact          = GetMode() == Mode::Hlx && !Calibrating() ? exact : nullptr,
+	const auto* exact = g_title.ExactInputs();
+	return {.exact          = GetMode() == Mode::Hlx && !g_title.Calibrating() ? exact : nullptr,
 	        .creation_flags = g_layout_flags.load(std::memory_order_acquire)};
 }
 void HandOverTaa(const Taa::Run& run, Snapshot s) {
@@ -131,13 +131,13 @@ void HandOverTaa(const Taa::Run& run, Snapshot s) {
 	if (GetMode() != Mode::Hlx) g_last_output = (s.n.output.w << 16u) | (s.n.output.h & 0xffffu);
 	// For the last pass a frame is counted there; its TAA run is no frame of its own to frame generation. While the TAA is measured it is one:
 	// frame generation's guides and every gate go by the ids of one count, which must never fall back.
-	s.for_last_pass = CompositeRouteWanted() && !Calibrating();
+	s.for_last_pass = CompositeRouteWanted() && !g_title.Calibrating();
 	s.id            = s.for_last_pass ? ++g_deferred_taa_sequence : ++g_sequence;
-	if (Calibrating()) TheCalibration().AtDispatch(s.id, run.ud.registers.data(), run.ud.have, s.n.render); // (the id its guide set gets)
-	NoteInvocation(s);
+	if (g_title.Calibrating()) g_title.Calibration().AtDispatch(s.id, run.ud.registers.data(), run.ud.have, s.n.render); // (the id its guide set gets)
+	g_title.Complete(s);
 	TheTaa().Taken(run, s);
 	auto frame = std::make_shared<Snapshot>(std::move(s));
-	if (Prof().taa && Prof().taa->converter) {
+	if (g_title.Profile().taa && g_title.Profile().taa->converter) {
 		g_consumer_taa = std::move(frame);
 		return;
 	}
@@ -163,19 +163,19 @@ void NoteTaaRun(Picture::Size render) {
 bool JitterRefused() { return TheTaa().JitterRefused(); }
 
 bool DepthTargetWanted() {
-	return Prof().taa && Prof().taa->images.depth_from_target;
+	return g_title.Profile().taa && g_title.Profile().taa->images.depth_from_target;
 }
 void NoteDepthTarget(uint64_t base, uint32_t w, uint32_t h, uint32_t zinfo) { TheTaa().Depth().Wrote(base, {w, h}, zinfo); }
 
-bool TaaBoundaryBeforeDispatch() { return Prof().TaaIsDraw(); }
-bool TaaRasterShaderMatch(uint64_t shader) { return Prof().TaaIsDraw() && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Taa; }
-bool TaaRasterConsumerMatch(uint64_t shader) { return Prof().TaaIsDraw() && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Reader; }
+bool TaaBoundaryBeforeDispatch() { return g_title.Profile().TaaIsDraw(); }
+bool TaaRasterShaderMatch(uint64_t shader) { return g_title.Profile().TaaIsDraw() && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Taa; }
+bool TaaRasterConsumerMatch(uint64_t shader) { return g_title.Profile().TaaIsDraw() && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Reader; }
 void TaaRasterCapture(uint64_t shader, const uint32_t* ud, uint32_t have, uint64_t output) {
 	if (output != 0 && TaaRasterShaderMatch(shader)) TheTaa().Raster().Drawn(ud, have, output);
 }
 
 void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t ud_have, bool compute_ring) {
-	if (PssrSession()) return;
+	if (g_title.PssrSession()) return;
 	const Taa::Pass pass {.packet = packet, .shader = shader, .ud = ud, .have = ud_have, .compute_ring = compute_ring};
 	const auto      found = TheTaa().Recognise(pass);
 	if (found.converted) HandOverConverted(pass, *found.converted);
@@ -184,7 +184,7 @@ void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t u
 	FirstTaaRun();
 	auto captured = TheTaa().Capture(*run, TaaRoute());
 	NoteTaaRun(captured.render);
-	if (!captured.refused.empty()) NoteFailure(false, std::move(captured.refused));
+	if (!captured.refused.empty()) g_title.Refused(std::move(captured.refused));
 	if (captured.frame) HandOverTaa(*run, std::move(*captured.frame));
 }
 

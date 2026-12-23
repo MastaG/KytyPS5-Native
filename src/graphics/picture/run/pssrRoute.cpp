@@ -84,8 +84,8 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, B
 	const bool dlss     = g_choices.Now().upscaler == UpscalerKind::HlxDlss;
 	const bool compress = g_switches.pssr.tonemap && dlss && Pssr::HasExposureImage(p.r);
 	const auto s        = std::make_shared<Snapshot>(Pssr::FrameOf(p.r, p.e, {.id = id, .number = p.number, .packet = packet, .compress = compress,
-	                                                                          .shadow_repair = g_switches.pssr.repair_shadows, .near_plane = Prof().camera.near_plane,
-	                                                                          .far_plane = Prof().camera.far_plane, .fov_y = Prof().camera.fov_y}));
+	                                                                          .shadow_repair = g_switches.pssr.repair_shadows, .near_plane = g_title.Profile().camera.near_plane,
+	                                                                          .far_plane = g_title.Profile().camera.far_plane, .fov_y = g_title.Profile().camera.fov_y}));
 	g_pssr_flags.store(s->pssr_flags, std::memory_order_relaxed);
 	g_pssr.NoteColourWay(p, *s, g_switches.pssr.tonemap && !compress ? (dlss ? "exposure" : "upscaler") : nullptr);
 	const auto step = g_pssr.Follow(p, MonoSec());
@@ -112,22 +112,22 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, B
 
 void PssrObserveDispatch(uint64_t shader, uint64_t table) {
 	float projection[16] {};
-	static Pssr::SceneProjection scene(Prof().pssr.scene_pass);
+	static Pssr::SceneProjection scene(g_title.Profile().pssr.scene_pass);
 	if (PssrLiveFovWanted() && scene.Read(shader, table, projection)) g_pssr.ProjectionSeen(projection);
 }
 
 void PreparePssr() {
 	// (here and not on the translator: an allocation there can wait behind the GPU work it still owes)
-	if (const auto mode = PssrMode(); mode == Pssr::Mode::Linear || mode == Pssr::Mode::HlxHdr) g_pssr_ready = EnsureControl();
+	if (const auto mode = g_title.PssrMode(); mode == Pssr::Mode::Linear || mode == Pssr::Mode::HlxHdr) g_pssr_ready = EnsureControl();
 	if (kEmulator.stamps()) kEmulator.stamp_with(EnsureControl() ? &g_control : nullptr);
-	ReadCalibration();
+	g_title.ReadCalibration();
 }
 
 bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier,
                 Boundary* out) {
 	using Pssr::Outcome;
 	using Pssr::Reason;
-	const Pssr::Mode mode = PssrMode();
+	const Pssr::Mode mode = g_title.PssrMode();
 	Pssr::Arrival    p    = Pssr::Read(body, count, {compute_ring, cond_exec, barrier}, kEmulator.pssr_session());
 	g_pssr.Count(p);
 	if (mode == Pssr::Mode::Off) {
@@ -144,7 +144,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 		} else if (mode == Pssr::Mode::Linear) {
 			reason = Reason::Requested;
 			plain  = {SetId::Pssr, static_cast<uint32_t>(g_pssr.Plain() % kPssrTableCount)}; // (no frame of its own: a ring of tables)
-		} else if (!PssrSession()) {
+		} else if (!g_title.PssrSession()) {
 			reason = Reason::Session;
 		} else {
 			EnsureSettings(); // (the upscaler that the settings choose)

@@ -13,6 +13,7 @@
 #include "graphics/picture/gpu/guestRead.h"
 #include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/run/emulator.h"
+#include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/window/makoVariant.h"
@@ -44,7 +45,7 @@ Picture::Gpu::GuestBacking::Try GuestTryCopy(uint64_t va, void* dst, size_t n) {
 // Both while this file is initialised: long before the first packet, and before a thread that makes a buffer exists. The modules' own copies are
 // constant-initialised, so the order in which the files are initialised does not matter.
 [[maybe_unused]] const bool g_memory_given = [] {
-	Picture::Gpu::SetGuestBacking({GuestCopy, GuestTryCopy, Libs::Graphics::NativeGpu::NativePatchedShaderHash, GuestProcMemWhenBusy});
+	Picture::Gpu::SetGuestBacking({GuestCopy, GuestTryCopy, Libs::Graphics::NativeGpu::NativePatchedShaderHash, [] { return g_title.SlowReads(); }});
 	Picture::Gpu::SetKfdOps({
 	    .create = [](uint64_t bytes, bool uncached, uint32_t* handle, int* fd, uint64_t* va, uint64_t* kfd) {
 		    auto* gem = GetGemBacking();
@@ -116,5 +117,9 @@ constexpr Picture::Run::Emulator kEmulatorHere {
     .stamp_with     = Picture::StampInstall,
 };
 constinit const Picture::Run::Emulator& kEmulator = kEmulatorHere;
+
+void ReadTitleFiles() { g_title.ReadFiles(); }
+void NoteTitleHdr(bool hdr) { g_title.ToldHdr(hdr); }
+bool PssrRoute() { return g_title.PssrRoute(); }
 
 } // namespace NativeUpscaler

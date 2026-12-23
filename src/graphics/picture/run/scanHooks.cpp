@@ -18,7 +18,7 @@ namespace NativeUpscaler {
 
 // ---- KYTY_NATIVE_GPU_PASSTHROUGH: which draws and dispatches the functions of nativeUpscaler.h act on (picture/adapters/passFilter.h) ----
 uint32_t PassthroughHookMask() {
-	static const bool by_shader = !PassRoles(Prof()).Empty();
+	static const bool by_shader = !PassRoles(g_title.Profile()).Empty();
 	uint32_t          m         = 0;
 	if (by_shader) m |= kPtHookShader;
 	if (FgWatchDisplay()) m |= kPtHookDisplay; // (not for FgPssrDisplayDraw, eight log lines)
@@ -29,13 +29,13 @@ uint32_t PassthroughHookMask() {
 void PassthroughDepthNote(bool dispatch, uint64_t shader, const uint32_t* ctx, const uint32_t* sh) {
 	if (!DepthTargetWanted()) return;
 	if (dispatch) { // (its user data registers, all taken as set: one of them may name a depth image)
-		if (sh != nullptr && !PssrSession()) DepthDonorScan(shader, sh + 0x240u, 0xffffu);
+		if (sh != nullptr && !g_title.PssrSession()) DepthDonorScan(shader, sh + 0x240u, 0xffffu);
 	} else if (ctx != nullptr) {
 		if (const DepthWrite t = DepthWriteOf(ctx); t.base != 0) NoteDepthTarget(t.base, t.w, t.h, t.z_info);
 	}
 }
 uint32_t PassthroughHookShader(uint64_t addr) {
-	static PassFilter filter {PassRoles(Prof())};
+	static PassFilter filter {PassRoles(g_title.Profile())};
 	switch (filter.Of(addr)) {
 		case Cut::No: return kPtShaderNone;
 		case Cut::Every: return kPtShaderCut;
@@ -66,7 +66,7 @@ void GpuComplete(uint64_t id, bool reached) {
 }
 
 bool EarlyStartWanted() {
-	return g_pipelining.early_start && g_pipelining.prerecord && !PssrSession();
+	return g_pipelining.early_start && g_pipelining.prerecord && !g_title.PssrSession();
 }
 
 bool BoundaryGated(uint64_t id) {

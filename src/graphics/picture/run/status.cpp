@@ -48,10 +48,10 @@ Control::UpscalerFacts UpscalerFactsNow() {
 	f.gpu_stuck    = g_session.GpuStuckTwice();
 	f.files_missing = f.start_failed && up != UpscalerKind::Fsr3 && !Upscale::HelperSetUp(HlxPaths());
 	f.runs         = Upscale::IsUp(run);
-	f.pssr         = PssrRoute();
+	f.pssr         = g_title.PssrRoute();
 	if (f.pssr) {
 		const auto now         = g_pssr.Now();
-		f.packets.upscaled     = PssrSession();
+		f.packets.upscaled     = g_title.PssrSession();
 		f.packets.plain_reason = now.plain_reason;
 		if (now.plain_since_ms != 0) f.packets.plain_seconds = std::max(0.0, MonoSec() - static_cast<double>(now.plain_since_ms) / 1e3);
 		f.packets.unwritten_ms = now.unwritten_ms;
@@ -61,16 +61,16 @@ Control::UpscalerFacts UpscalerFactsNow() {
 	f.title_supported  = TitleSupported();
 	f.own_lent         = g_pool.Away();
 	f.own_waits        = g_pool.Short() && Upscale::GameUpscales(run, GetMode() == Mode::Hlx);
-	f.packets_refused  = g_switches.pssr.mode == Pssr::Mode::HlxHdr && !PssrSession() && g_pssr.Now().unwritten_ms >= 0;
-	f.old_profile      = Prof().outdated;
-	f.input_proven     = g_check.Passed();
-	f.input_unreadable = g_check.GaveUp();
-	f.hdr_refused      = CompositeSdrOnly() && g_title_hdr.load() && GetMode() == Mode::Hlx;
+	f.packets_refused  = g_switches.pssr.mode == Pssr::Mode::HlxHdr && !g_title.PssrSession() && g_pssr.Now().unwritten_ms >= 0;
+	f.old_profile      = g_title.Profile().outdated;
+	f.input_proven     = g_title.Verified();
+	f.input_unreadable = g_title.Check().GaveUp();
+	f.hdr_refused      = CompositeSdrOnly() && g_title.WasToldHdr() && GetMode() == Mode::Hlx;
 	if (CompositeRouteWanted()) f.refused_size = g_render_size.RefusedSize();
 	f.jitter_refused = JitterRefused();
 	f.calibration_waits = g_fg_stage.MeasureWaits();
 	f.images_refused = g_misfits.Lasting();
-	f.calibrating    = Calibrating;
+	f.calibrating    = [] { return g_title.Calibrating(); };
 	return f;
 }
 } // namespace
@@ -107,12 +107,12 @@ void SharpenWith(bool title_stands_in) {
 }
 // Why Kyty has no way into this title. Null: it has one, or the title's own FSR 3 has yet to run and show whether the profile is its.
 const char* NoProfile() {
-	if (!Prof().usable) return Prof().path.empty() ? Control::kNoProfile : Control::kProfileUnusable;
-	return g_title_state.load(std::memory_order_acquire) < 0 ? Control::kProfileOfOther : nullptr;
+	if (!g_title.Profile().usable) return g_title.Profile().path.empty() ? Control::kNoProfile : Control::kProfileUnusable;
+	return g_title.Running() == Picture::Run::Title::Code::Other ? Control::kProfileOfOther : nullptr;
 }
 Control::WayIn WayInto() {
 	const bool deciding = kEmulator.pssr_undecided();
-	const auto pssr     = PssrRoute() ? Control::PssrWay::Open : deciding ? Control::PssrWay::NotKnownYet : Control::PssrWay::None;
+	const auto pssr     = g_title.PssrRoute() ? Control::PssrWay::Open : deciding ? Control::PssrWay::NotKnownYet : Control::PssrWay::None;
 	return Control::WayInto(TitleSupported(), pssr);
 }
 } // namespace
@@ -128,10 +128,10 @@ std::string Status() {
 	return Control::StatusText({.as_asked       = runs,
 	                            .upscaler_ms    = static_cast<double>(g_last_hlx_ms.load()),
 	                            .output_unused  = ours && OutputUnused(),
-	                            .sized_in_play  = Prof().render_sizes.has_value(),
-	                            .size_no_effect = Prof().render_sizes && now.level >= 0 && out != Picture::Size {} && out != Titles::kFullOutput,
+	                            .sized_in_play  = g_title.Profile().render_sizes.has_value(),
+	                            .size_no_effect = g_title.Profile().render_sizes && now.level >= 0 && out != Picture::Size {} && out != Titles::kFullOutput,
 	                            .slower_shaders = runs && now.upscaler == UpscalerKind::Hlx && !HlxTierNote().empty(),
-	                            .old_profile    = Prof().outdated});
+	                            .old_profile    = g_title.Profile().outdated});
 }
 
 // The rows that do not run as asked, into Control's store: the only place that reports or clears them. From the menu's tick (presents and
@@ -139,7 +139,7 @@ std::string Status() {
 void FallbackTick() {
 	static double last = -1;
 	const double  time = MonoSec();
-	const bool    pssr = PssrRoute(); // (a title with the route and no upscaler profile: its notice only)
+	const bool    pssr = g_title.PssrRoute(); // (a title with the route and no upscaler profile: its notice only)
 	if (last >= 0 && time - last < 0.5) return;
 	last = time;
 	if (const auto way = WayInto(); way != Control::WayIn::There) {
@@ -153,10 +153,10 @@ void FallbackTick() {
 	if (pssr) EnsureSettings(); // (the upscaler the settings choose, before the first packet)
 	const auto up = g_choices.Now().upscaler;
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
-	if (Prof().taa && !Prof().taa->upscaling_shaders.empty()) kEmulator.want_upsampling(up != UpscalerKind::Game);
+	if (g_title.Profile().taa && !g_title.Profile().taa->upscaling_shaders.empty()) kEmulator.want_upsampling(up != UpscalerKind::Game);
 	if (up == UpscalerKind::Hlx) (void)HlxTierNote(); // (its log line comes also when no menu is opened)
 	// Without a grant the stage says why (FgFacts). With one: a frame refused for its jitter has no guides either, whichever upscaler runs.
-	const bool        takes = FgWanted() && FgReadsGuides(FgChoice()) && !Calibrating();
+	const bool        takes = FgWanted() && FgReadsGuides(FgChoice()) && !g_title.Calibrating();
 	const std::string shown = Control::WhyNoGuides(kEmulator.guides_missing(takes)), why = takes && JitterRefused() ? Control::kUnusable : shown;
 	Report("framegen_inputs", !why.empty() ? std::optional<Control::Shortfall>({FrameGenName(FrameGen()), "paused", why, true}) : std::nullopt);
 	Report("framegen_hud", Control::HudWithTheScene(HudCopyRefused()));

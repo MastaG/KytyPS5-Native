@@ -68,10 +68,10 @@ namespace {
 AdmissionFacts AdmissionNow() {
 	AdmissionFacts f;
 	f.chosen  = GetMode() == Mode::Hlx;
-	f.checked = RuntimeVerified();
+	f.checked = g_title.Verified();
 	f.run     = g_session.Now();
 	// (which of a title's two last passes it draws decides how the upscaler is told about colours)
-	f.starts_later = Prof().LastPassHasHdr() && CompositeRouteWanted() && g_composite_seen.load() < 0;
+	f.starts_later = g_title.Profile().LastPassHasHdr() && CompositeRouteWanted() && !g_title.LastPassSeen();
 	return f;
 }
 } // namespace
@@ -85,10 +85,10 @@ Admission AskRun(const Snapshot& s, const AdmissionFacts& f) {
 
 namespace {
 FitRules RulesNow(const Snapshot& s) {
-	const TitleProfile& P = Prof();
+	const TitleProfile& P = g_title.Profile();
 	return {.motion_rebuilt   = P.RebuildsMotion(),
 	        .motion_in_rgba   = P.TaaIsDraw(),
-	        .scene_format     = P.LastPassHasTable() ? LastPassScene().scene_format : 0u,
+	        .scene_format     = P.LastPassHasTable() ? g_title.LastPassScene().scene_format : 0u,
 	        .masks_optional   = P.taa || s.stage == kPssrStage,
 	        .output_as_target = g_fit_out_extent.load()};
 }
@@ -132,7 +132,7 @@ bool Decide(Snapshot& s) {
 }
 bool Takes(Snapshot& s, Mode mode) {
 	if (s.stage == kPssrStage) return mode == Mode::Hlx && g_session.Running();
-	if (mode == Mode::Off || Calibrating() || !OutputsDecided()) return false;
+	if (mode == Mode::Off || g_title.Calibrating() || !OutputsDecided()) return false;
 	if (mode == Mode::Hlx) return Decide(s);
 	// (a test mode: its buffer is there for good)
 	return AskRun(s, {.chosen = true, .checked = true, .run = g_session.Now()}) == Admission::Takes && ActiveWindow();
@@ -176,19 +176,19 @@ bool InsertGuidesOnly(const std::shared_ptr<Snapshot>& s, Boundary* out) {
 SceneFilter FilterOf(const Snapshot& s) {
 	// The game's TAA would have averaged the scene's single-pixel noise away, which the upscaler keeps as detail: black specks in water, and
 	// with 2 also the glints of one or two pixels. 0 keeps every pixel, thin wires and foliage among them.
-	if (s.stage != kLastPassStage || !Prof().LastPassHasTable() || g_handover.TaaKept()) return SceneFilter::None;
+	if (s.stage != kLastPassStage || !g_title.Profile().LastPassHasTable() || g_handover.TaaKept()) return SceneFilter::None;
 	const int mode = g_choices.Now().despeckle;
 	return mode == 0 ? SceneFilter::None : mode == 2 ? SceneFilter::Glints : SceneFilter::Specks;
 }
 InputPlan InputsOf(const Snapshot& s) {
-	const TitleProfile& P = Prof();
+	const TitleProfile& P = g_title.Profile();
 	if (s.stage == kPssrStage) return {};
 	return {.view_depth = P.ViewDepth(), .rebuilt = P.RebuildsMotion() ? &P.taa->rebuilt_motion->encoding : nullptr, .filter = FilterOf(s)};
 }
 OutputWay OutputOf(const Snapshot& s, const FrameFit& fit) {
 	if (s.stage == kPssrStage) return fit.stretched ? OutputWay::Stretch : (s.pssr_pack & Pssr::kPackTonemap) != 0 ? OutputWay::Expand : OutputWay::Copy;
-	const TitleProfile& P       = Prof();
-	const bool          exposed = P.taa && (P.taa->IsDraw() || P.taa->numbers.output_scale.Valid() || CalibratedExposure()); // (its TAA applies the exposure)
+	const TitleProfile& P       = g_title.Profile();
+	const bool          exposed = P.taa && (P.taa->IsDraw() || P.taa->numbers.output_scale.Valid() || g_title.AppliesExposure()); // (its TAA applies the exposure)
 	return fit.stretched ? (exposed ? OutputWay::StretchTimesExposure : OutputWay::Stretch) : exposed ? OutputWay::TimesExposure : OutputWay::Copy;
 }
 // The images to the upscaler, and its picture to the game.
@@ -232,13 +232,13 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 	const bool packet = s->stage == kPssrStage;
 	WriterFacts f;
 	f.way                = packet ? Way::Packet : s->stage == kLastPassStage ? Way::LastPass : Way::InPlace;
-	const auto images    = (packet ? PssrFrameGen() : RuntimeVerified()) ? FgImagesFor(*s) : Gpu::LateBuffer::Use {}; // (until the copies are written)
+	const auto images    = (packet ? PssrFrameGen() : g_title.Verified()) ? FgImagesFor(*s) : Gpu::LateBuffer::Use {}; // (until the copies are written)
 	f.guides             = images && g_control.Ready();
 	f.takes              = Takes(*s, mode);
 	f.fits               = f.takes; // (looked at below: there are images to compare with only then)
 	f.pass_has_no_memory = g_pool.Away();
 	f.passes_dropped     = s->passes_dropped;
-	f.pass_must_run      = reader || !(Prof().TaaIsDraw() || SkipWanted()); // (the comparison is not offered for a TAA that is a draw)
+	f.pass_must_run      = reader || !(g_title.Profile().TaaIsDraw() || SkipWanted()); // (the comparison is not offered for a TAA that is a draw)
 	WriterChoice choice  = ChooseWriter(f);
 	FrameTables  at {g_control, static_cast<uint32_t>(s->id % kSlots), compute_ring};
 	SetExtents(*s); // (before anything is copied from the frame, for whoever writes it)
@@ -272,10 +272,10 @@ void FollowRenderSize(Picture::Size render, bool whole) {
 	std::optional<int> to;
 	const char*        event = "rr_composite_follow";
 	int                from  = 0;
-	if (auto& written = Written(); written.TwoModes()) {
+	if (auto& written = g_title.Written(); written.TwoModes()) {
 		from = written.Now();
 		if (written.Follow(seen)) to = seen;
-	} else if (g_switches.taa.follow_size && Plan().applied && RuntimeVerified()) {
+	} else if (g_switches.taa.follow_size && g_title.Plan().applied && g_title.Verified()) {
 		const auto now = g_choices.Now();
 		event          = "composite_follow_live";
 		from           = now.level;
@@ -300,7 +300,7 @@ bool LastPassCanTake(const Snapshot& s) {
 		g_render_size.EndRefusals();
 		return true;
 	}
-	if (ours || !RuntimeVerified()) {
+	if (ours || !g_title.Verified()) {
 		g_render_size.EndRefusals();
 		return false;
 	}
@@ -313,7 +313,7 @@ bool LastPassCanTake(const Snapshot& s) {
 }
 // Depth, motion and the mask into the upscaler's images now.
 Composite::Copies EarlyCopies(const Snapshot& s, const FrameTables& at, Boundary* out) {
-	const auto copies = g_switches.taa.early_guides ? Composite::PossibleCopies(s, g_layout.region, ExactInputsHere() != nullptr) : Composite::Copies {};
+	const auto copies = g_switches.taa.early_guides ? Composite::PossibleCopies(s, g_layout.region, g_title.ExactInputs() != nullptr) : Composite::Copies {};
 	if (!copies.guides) return copies;
 	EmitEarlyGuides(out->before, at, s, RunsImages(), InputsOf(s));
 	if (copies.mask) EmitEarlyMask(out->before, at, s, RunsImages());
@@ -330,7 +330,7 @@ Composite::Copies EarlyCopies(const Snapshot& s, const FrameTables& at, Boundary
 bool HandOver(const std::shared_ptr<const Snapshot>& taa, bool compute_ring, Boundary* out) {
 	const Snapshot& s = *taa;
 	// (the strict rules want exact copies, made in the order of the graphics ring, where the last pass is)
-	const bool  strict = ExactInputsHere() != nullptr;
+	const bool  strict = g_title.ExactInputs() != nullptr;
 	WriterFacts f;
 	f.way                     = Way::HandOver;
 	f.takes                   = LastPassCanTake(s);
@@ -388,8 +388,8 @@ bool SkipFsr3Dispatch(uint64_t packet) {
 	std::lock_guard guard(g_mutex);
 	const auto drops = [](Snapshot& s) { return s.passes_dropped = true; };
 	// A TAA whose result a later pass converts: the upscaler takes that pass's place, and then nobody reads what the TAA itself writes.
-	if (Prof().taa && Prof().taa->converter && g_consumer_taa != nullptr && g_consumer_taa->packet == packet) {
-		return SkipWanted() && !Calibrating() && Decide(*g_consumer_taa) && drops(*g_consumer_taa);
+	if (g_title.Profile().taa && g_title.Profile().taa->converter && g_consumer_taa != nullptr && g_consumer_taa->packet == packet) {
+		return SkipWanted() && !g_title.Calibrating() && Decide(*g_consumer_taa) && drops(*g_consumer_taa);
 	}
 	for (auto& s: g_pending) {
 		if (std::find(s->job_packets.begin(), s->job_packets.begin() + 3, packet) == s->job_packets.begin() + 3) continue; // (the last one: TakeBoundary)
@@ -402,18 +402,18 @@ bool SkipFsr3Dispatch(uint64_t packet) {
 }
 
 bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out) {
-	return TakeFrame(packet, shader, compute_ring, Prof().TaaIsDraw(), out);
+	return TakeFrame(packet, shader, compute_ring, g_title.Profile().TaaIsDraw(), out);
 }
 
 // A TAA that is a draw: replaced at the draw itself, once the pass that reads its result has shown how it reads it.
 bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have,
                         uint64_t output, uint64_t history, uint32_t w, uint32_t h, Boundary* boundary) {
 	const auto run = g_session.Now(); // (a stop is no reason to refuse: frame generation still gets this frame's guides)
-	if (!TaaRasterShaderMatch(ps) || GetMode() != Mode::Hlx || !RuntimeVerified() || !Upscale::IsUp(run) || run.failed != Upscale::FailedAt::None ||
+	if (!TaaRasterShaderMatch(ps) || GetMode() != Mode::Hlx || !g_title.Verified() || !Upscale::IsUp(run) || run.failed != Upscale::FailedAt::None ||
 	    (have & 0xffffu) != 0xffffu) {
 		return false;
 	}
-	const auto kept  = Taa::WrittenHistory(ud, have, Prof().taa->draw_history, history, {w, h});
+	const auto kept  = Taa::WrittenHistory(ud, have, g_title.Profile().taa->draw_history, history, {w, h});
 	const auto shown = kept ? TheTaa().Raster().CanReplace(output, {w, h}, *kept) : std::nullopt;
 	if (!shown) return false;
 	const uint64_t consumer = shown->reader;
@@ -431,20 +431,20 @@ bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32
 
 namespace {
 bool InputUnusable() { // (a check that gave up can still pass later)
-	return (g_check.GaveUp() && !g_check.Passed()) || (JitterRefused() && !Calibrating());
+	return (g_title.Check().GaveUp() && !g_title.Verified()) || (JitterRefused() && !g_title.Calibrating());
 }
 bool UpscalerAhead() {
 	const auto run  = g_session.Now();
 	const bool busy = Upscale::Busy(run, GetMode() == Mode::Hlx); // (a start that failed is over)
 	if (!busy || !Upscale::MayStart(run)) return busy;
 	// Still to be asked for. Not one that cannot come here, or not in this scene: frame generation would wait for it for ever.
-	if (PssrSession()) return FgChoice().maker == Guides::Maker::None || PssrFrameGen(); // (Pssr::Reason::Settings)
-	return !InputUnusable() && !(CompositeSdrOnly() && g_title_hdr.load()) && !(CompositeRouteWanted() && g_render_size.RefusedSize() != Picture::Size {});
+	if (g_title.PssrSession()) return FgChoice().maker == Guides::Maker::None || PssrFrameGen(); // (Pssr::Reason::Settings)
+	return !InputUnusable() && !(CompositeSdrOnly() && g_title.WasToldHdr()) && !(CompositeRouteWanted() && g_render_size.RefusedSize() != Picture::Size {});
 }
 } // namespace
 
 Guides::Stage::Facts FgFacts() {
-	return {.upscaler_ahead = UpscalerAhead(), .measuring = Calibrating(), .unusable = !PssrSession() && InputUnusable()};
+	return {.upscaler_ahead = UpscalerAhead(), .measuring = g_title.Calibrating(), .unusable = !g_title.PssrSession() && InputUnusable()};
 }
 
 } // namespace NativeUpscaler
