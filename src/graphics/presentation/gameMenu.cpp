@@ -13,6 +13,7 @@
 #include "graphics/picture/control/menuFile.h"
 #include "graphics/picture/control/optionCosts.h"
 #include "graphics/picture/control/planFile.h"
+#include "graphics/picture/control/stagedRows.h"
 #include "graphics/picture/control/statusLine.h"
 #include "graphics/picture/control/switches.h"
 #include "graphics/picture/control/upscalerStatus.h"
@@ -419,25 +420,12 @@ void SaveMenuChoice();
 // nothing in the running game. Apply (Square / Space, or Apply on the leave prompt) applies them together, one upscaler
 // restart instead of one per press, then asks to keep them: Keep, or Revert, which also comes after 15 s without an
 // answer (a broken picture fixes itself). Written by the window thread, read by the draw: g_stage_mutex.
-struct Staged {
-	bool                         up = false, fg = false, rr = false;
-	NativeUpscaler::UpscalerKind upscaler {};
-	NativeUpscaler::FrameGenMode framegen {};
-	RR::Choice                   render {};
-	bool                         mv = false; // the MAKO FG variant row (V2SetVariant)
-	MakoVariant::Kind            variant {};
-	[[nodiscard]] int Count() const { return static_cast<int>(up) + static_cast<int>(fg) + static_cast<int>(rr) + static_cast<int>(mv); }
-};
+using Staged = Picture::Control::StagedRows;
 struct KeepState { // what Revert puts back
 	bool                         active = false;
-	bool                         up = false, fg = false, rr = false;
-	NativeUpscaler::UpscalerKind upscaler {};
-	NativeUpscaler::FrameGenMode framegen {};
-	bool                         mv = false;
-	MakoVariant::Kind            variant {};   // the variant that ran before the Apply
-	std::string                  variant_line; // g_next.framegen_rows[0] before it
-	std::string                  render_line; // g_next.render before the Apply
-	RR::Choice                   render {};   // the choice the rows showed before it
+	Staged                       before;       // the rows that were applied, as they were
+	std::string                  variant_line; // g_next.framegen_rows[0] before the Apply
+	std::string                  render_line;  // g_next.render before it
 	unsigned                     user_set = 0; // g_user_set before it
 	unsigned                     fb_over  = 0; // g_fb_over before it
 	uint64_t                     deadline_ns = 0;
@@ -2239,8 +2227,7 @@ void KeepTimerStop() {
 	}
 }
 
-// Applies the staged rows together and opens the keep / revert dialog; `after`: where Keep or Revert goes. The render size goes first: an upscaler is held against
-// the memory there is by the size that is in use then, and the row has judged the two together (picture/control/optionRoom.h).
+// Applies the staged rows together and opens the keep / revert dialog; `after`: where Keep or Revert goes.
 void ApplyStaged(MenuState after) {
 	using namespace NativeUpscaler;
 	if (MenuV2() && V2WaitForNextStart()) { // (since the menu's last picture)
@@ -2253,30 +2240,10 @@ void ApplyStaged(MenuState after) {
 		st       = g_staged;
 		g_staged = {};
 	}
-	if (MenuV2() && (st.up || st.fg)) { // (the image pipeline's greyed options: not applied)
-		const IP::UpscalerKind u  = st.upscaler;
-		const IP::FrameGenMode f  = st.framegen;
-		// (said on screen, not only in the log: G47 G3)
-		const auto left_out = [](IP::RowKey k, int i, const std::string& reason) {
-			std::fprintf(stderr, "game menu: %s %s left out: %s\n", IP::RowName(k), IP::OptionValue(k, i), reason.c_str());
-			NotifySystemMessage("Not applied", std::string(IP::RowLabel(k)) + " " + IP::OptionLabel(k, i) + ": " + IP::ReasonText(reason));
-		};
-		if (st.up && !V2Opt(im.plan, IP::RowKey::Upscaler, static_cast<int>(u)).ok) {
-			left_out(IP::RowKey::Upscaler, static_cast<int>(u), V2Opt(im.plan, IP::RowKey::Upscaler, static_cast<int>(u)).reason);
-			st.up = false;
-		}
-		if (st.fg && !V2Opt(im.plan, IP::RowKey::FrameGen, static_cast<int>(f)).ok) {
-			left_out(IP::RowKey::FrameGen, static_cast<int>(f), V2Opt(im.plan, IP::RowKey::FrameGen, static_cast<int>(f)).reason);
-			st.fg = false;
-		}
-	}
-	if (MenuV2() && st.mv) { // (a greyed variant: not applied, and said on screen)
-		const int i = st.variant == MakoVariant::Kind::Program ? 2 : st.variant == MakoVariant::Kind::Game ? 1 : 0;
-		if (const auto& o = V2Opt(im.plan, IP::RowKey::MakoVariant, i); !o.ok) {
-			std::fprintf(stderr, "game menu: %s %s left out: %s\n", IP::RowName(IP::RowKey::MakoVariant), IP::OptionValue(IP::RowKey::MakoVariant, i), o.reason.c_str());
-			NotifySystemMessage("Not applied", std::string(IP::RowLabel(IP::RowKey::MakoVariant)) + " " + IP::OptionLabel(IP::RowKey::MakoVariant, i) + ": " +
-			                                       IP::ReasonText(o.reason));
-			st.mv = false;
+	if (MenuV2()) {
+		for (const auto& o: IP::LeaveOut(im.plan, &st)) { // (greyed; said on screen, not only in the log: G47 G3)
+			std::fprintf(stderr, "game menu: %s %s left out: %s\n", IP::RowName(o.row), IP::OptionValue(o.row, o.option), o.reason.c_str());
+			NotifySystemMessage("Not applied", std::string(IP::RowLabel(o.row)) + " " + IP::OptionLabel(o.row, o.option) + ": " + IP::ReasonText(o.reason));
 		}
 	}
 	if (st.Count() == 0) {
@@ -2288,58 +2255,57 @@ void ApplyStaged(MenuState after) {
 	k.after    = after;
 	k.user_set = g_user_set.load();
 	k.fb_over  = g_fb_over.load();
+	k.before   = st;
+	NextStartChoice(); // (loaded before a change)
 	std::vector<std::string> again; // (FallbackNoticeTick's keys: row|asked|running)
-	if (st.rr) {
-		const RrView v = RrViewNow();
-		k.rr           = true;
-		k.render       = RrShownChoice(v).c;
-		{
-			NextStartChoice(); // loaded before the change
-			std::scoped_lock lock(g_next_mutex);
-			k.render_line = g_next.render;
-			g_next.render = RR::Key(st.render);
-		}
-		g_fb_over.fetch_or(FallbackBit(IP::RowKey::Render));
-		IP::ClearFallback("render");
-		RrApply(v, st.render);
-	}
-	if (st.up) {
-		k.upscaler = CurrentSettings().upscaler;
-		ApplySettings({.upscaler = st.upscaler});
-		// Refused (missing, GPU limit, memory: ApplySettings reported why, G47): nothing to keep or revert for the upscaler
-		k.up = CurrentSettings().upscaler == st.upscaler;
-		if (k.up) {
-			g_user_set.fetch_or(kUserUpscaler);
-			g_fb_over.fetch_or(FallbackBit(IP::RowKey::Upscaler));
-		}
-		again.push_back(std::string("upscaler|") + UpscalerName(st.upscaler) + "|");
-	}
-	if (st.fg) {
-		k.fg       = true;
-		k.framegen = FrameGen();
-		SetFrameGen(st.framegen);
-		g_user_set.fetch_or(kUserFrameGen);
-		g_fb_over.fetch_or(FallbackBit(IP::RowKey::FrameGen));
-		again.push_back(std::string("framegen|") + FrameGenName(st.framegen) + "|");
-	}
-	if (st.mv) { // the presenter frees the running generator and makes the new one at its next frame (makoVariant.h)
-		k.mv      = true;
-		k.variant = MakoVariant::Current();
-		{
-			NextStartChoice(); // loaded before the change
-			std::scoped_lock lock(g_next_mutex);
-			k.variant_line = g_next.framegen_rows[0];
-			g_next.framegen_rows[0] = MakoVariant::Value(st.variant);
-		}
-		MakoVariant::SetCurrent(st.variant);
-		std::fprintf(stderr, "game menu: MAKO FG variant %s applied\n", MakoVariant::Value(st.variant));
-	}
+	IP::Apply(st, {
+	    .render = [&k](const RR::Choice& to) {
+		    const RrView v  = RrViewNow();
+		    k.before.render = RrShownChoice(v).c;
+		    {
+			    std::scoped_lock lock(g_next_mutex);
+			    k.render_line = g_next.render;
+			    g_next.render = RR::Key(to);
+		    }
+		    g_fb_over.fetch_or(FallbackBit(IP::RowKey::Render));
+		    IP::ClearFallback("render");
+		    RrApply(v, to);
+	    },
+	    .upscaler = [&k, &again](UpscalerKind to) {
+		    k.before.upscaler = CurrentSettings().upscaler;
+		    ApplySettings({.upscaler = to});
+		    // Refused (missing, memory: ApplySettings reported why, G47): nothing to keep or revert for the upscaler
+		    k.before.up = CurrentSettings().upscaler == to;
+		    if (k.before.up) {
+			    g_user_set.fetch_or(kUserUpscaler);
+			    g_fb_over.fetch_or(FallbackBit(IP::RowKey::Upscaler));
+		    }
+		    again.push_back(std::string("upscaler|") + UpscalerName(to) + "|");
+	    },
+	    .framegen = [&k, &again](FrameGenMode to) {
+		    k.before.framegen = FrameGen();
+		    SetFrameGen(to);
+		    g_user_set.fetch_or(kUserFrameGen);
+		    g_fb_over.fetch_or(FallbackBit(IP::RowKey::FrameGen));
+		    again.push_back(std::string("framegen|") + FrameGenName(to) + "|");
+	    },
+	    .variant = [&k](MakoVariant::Kind to) { // the presenter frees the running generator and makes the new one at its next frame (makoVariant.h)
+		    k.before.variant = MakoVariant::Current();
+		    {
+			    std::scoped_lock lock(g_next_mutex);
+			    k.variant_line          = g_next.framegen_rows[0];
+			    g_next.framegen_rows[0] = MakoVariant::Value(to);
+		    }
+		    MakoVariant::SetCurrent(to);
+		    std::fprintf(stderr, "game menu: MAKO FG variant %s applied\n", MakoVariant::Value(to));
+	    },
+	});
 	if (!again.empty()) {
 		std::scoped_lock lock(g_stage_mutex);
 		g_fallback_again = std::move(again);
 	}
 	SaveMenuChoice(); // (written when the menu closes, the revert's values if it reverts)
-	if (!k.up && !k.fg && !k.mv && !k.rr) { // (a refused upscaler alone: FallbackNoticeTick's dialog says why)
+	if (k.before.Count() == 0) { // (a refused upscaler alone: FallbackNoticeTick's dialog says why)
 		g_plan_dirty.store(true);
 		std::fprintf(stderr, "game menu: nothing applied, nothing to keep\n");
 		SetState(after);
@@ -2358,7 +2324,7 @@ void ApplyStaged(MenuState after) {
 		g_keep_timer = SDL_AddTimer(1000, KeepTick, nullptr);
 	}
 	g_plan_dirty.store(true); // (the plan file: at the next overlay frame)
-	std::fprintf(stderr, "game menu: applied%s%s%s%s; keep or revert within %llu s\n", k.up ? " upscaler" : "", st.fg ? " frame-generation" : "",
+	std::fprintf(stderr, "game menu: applied%s%s%s%s; keep or revert within %llu s\n", k.before.up ? " upscaler" : "", st.fg ? " frame-generation" : "",
 	             st.rr ? " render-resolution" : "", st.mv ? " mako-variant" : "", static_cast<unsigned long long>(kKeepSeconds));
 	SetState({Page::ConfirmKeep, KeepKeep});
 }
@@ -2377,26 +2343,24 @@ void KeepResolve(bool keep) {
 		return;
 	}
 	if (!keep) {
-		if (k.up) {
-			ApplySettings({.upscaler = k.upscaler});
-		}
-		if (k.fg) {
-			SetFrameGen(k.framegen);
-		}
-		if (k.mv) {
-			{
-				std::scoped_lock lock(g_next_mutex);
-				g_next.framegen_rows[0] = k.variant_line;
-			}
-			MakoVariant::SetCurrent(k.variant);
-		}
-		if (k.rr) {
-			{
-				std::scoped_lock lock(g_next_mutex);
-				g_next.render = k.render_line;
-			}
-			RrApply(RrViewNow(), k.render);
-		}
+		IP::Revert(k.before, {
+		    .render = [&k](const RR::Choice& to) {
+			    {
+				    std::scoped_lock lock(g_next_mutex);
+				    g_next.render = k.render_line;
+			    }
+			    RrApply(RrViewNow(), to);
+		    },
+		    .upscaler = [](UpscalerKind to) { ApplySettings({.upscaler = to}); },
+		    .framegen = [](FrameGenMode to) { SetFrameGen(to); },
+		    .variant = [&k](MakoVariant::Kind to) {
+			    {
+				    std::scoped_lock lock(g_next_mutex);
+				    g_next.framegen_rows[0] = k.variant_line;
+			    }
+			    MakoVariant::SetCurrent(to);
+		    },
+		});
 		g_user_set.store(k.user_set);
 		g_fb_over.store(k.fb_over);
 		SaveMenuChoice();

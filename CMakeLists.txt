@@ -694,6 +694,7 @@ set(kyty_image_options_src
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/planFile.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/stagedRows.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/statusLine.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/titles/renderSize.cpp"
 )
