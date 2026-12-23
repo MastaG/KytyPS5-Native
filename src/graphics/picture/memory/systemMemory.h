@@ -5,8 +5,8 @@
 namespace Picture::Memory {
 
 // - available: MemAvailable (free memory and reclaimable cache).
-// - swappable: other programs' anonymous memory, which the kernel moves to swap as a new allocation needs it (the background goes to
-//   sleep, as in any Linux session), at most the free swap. This process's own is not counted.
+// - swappable: other programs' anonymous memory, which the kernel can move to swap, at most the free swap. This process's own is not counted. For the
+//   log alone: it is no room (memory/room.h).
 // - stall: the share of the last 10 s in which every task waited on memory (PSI "full" avg10): reclaim falling behind.
 // - gpu / gpu_limit (when asked for): amdgpu's GTT use and size. amdgpu has no buffer shrinker here (kallsyms, 7.3.3): memory pressure
 //   never swaps GPU buffers, but a full GTT evicts them, and an evicted buffer under the native rings is a GPU page fault and a board
@@ -15,9 +15,6 @@ struct SystemMemory {
 	long   available = -1, swappable = 0;
 	double stall     = 0;
 	long   gpu = -1, gpu_limit = -1;
-
-	// What a new allocation can get: free memory, and what other programs can still give.
-	constexpr long Headroom() const { return available < 0 ? -1 : available + swappable; }
 };
 
 SystemMemory ReadSystemMemory(bool with_gpu);

@@ -13,13 +13,13 @@ constexpr const char* kPressure = "some avg10=4.89 avg60=16.44 avg300=7.04 total
 
 PICTURE_TEST(MemoryParse) {
 	const auto m = ParseSystemMemory(kMeminfo, kStatus, kPressure);
-	CHECK(m.available == 186 && m.swappable == 1024 - 440 && m.Headroom() == 186 + 584); // the figures of a running game
+	CHECK(m.available == 186 && m.swappable == 1024 - 440); // the figures of a running game
 	CHECK(m.stall > 4.75 && m.stall < 4.77); // the "full" line, not "some"
 	CHECK(m.gpu == -1 && m.gpu_limit == -1); // the GPU's figures are read apart
 	const auto tight = ParseSystemMemory("MemAvailable: 90112 kB\nAnonPages: 460800 kB\nSwapFree: 102400 kB\n", kStatus, "");
 	CHECK(tight.swappable == 10 && tight.stall == 0); // only what other programs hold can be swapped out
 	const auto none = ParseSystemMemory("", "", "");
-	CHECK(none.available == -1 && none.Headroom() == -1 && none.swappable == 0); // nothing readable: unknown, not zero
+	CHECK(none.available == -1 && none.swappable == 0); // nothing readable: unknown, not zero
 	CHECK(ParseSystemMemory("MemAvailable: 90112 kB\nAnonPages: 1048576 kB\nSwapFree: 0 kB\n", "", "").swappable == 0); // no swap, nothing to swap out
 }
 
@@ -38,22 +38,38 @@ PICTURE_TEST(MemoryRoom) {
 	m.available = 4000;
 	CHECK(Judge(m, 14336 - kKeepGpuMiB - 13000, 0) == Room::Fits && Judge(m, 14336 - kKeepGpuMiB - 13000 + 1, 0) == Room::GpuFull); // the GPU window ends the choice with memory to spare
 	CHECK(Judge(m, 100, 224) == Room::Fits); // less than before always fits here
-	m.available = 20;
-	m.swappable = 300;
-	CHECK(Judge(m, 200, 0) == Room::Fits); // what other programs can still give counts
+}
+
+// Starts of 2026-12-23, as the log has them, and how they went. What other programs could still give is no room.
+PICTURE_TEST(MemoryRoomOnTheBoard) {
+	struct Start {
+		const char* title;
+		long        need, given_back, available, swappable;
+		Room        room;
+	};
+	constexpr Start kStarts[] = {
+	    {"PPSA10112, HLX FSR 4 at 4K: 34 left, stalls of up to 109 s, the helper killed", 677, 0, 659, 111, Room::NoMemory},
+	    {"PPSA10112, FSR 3.1 at 4K: 44 left", 706, 0, 638, 153, Room::NoMemory},
+	    {"PPSA21564, FSR 3.1 at 1440: 48 left, 3.9 s for the first frame", 334, 0, 339, 106, Room::NoMemory},
+	    {"PPSA26344, FSR 3.1 at 1440, the least that was left at a good start: 102 in play", 240, 253, 114, 88, Room::Fits},
+	    {"the same from the start: 79 in play", 240, 253, 131, 62, Room::Fits},
+	    {"PPSA10112, FSR 3.1 from 1440: 160 in play", 444, 0, 684, 103, Room::Fits},
+	    {"PPSA07631, HLX FSR 4 at 4K: 198 in play", 600, 0, 1216, 125, Room::Fits},
+	    {"PPSA03671 with an upscaler, frame generation's start: 86 in play", 213, 0, 320, 106, Room::Fits},
+	    {"PPSA26344, frame generation's start", 223, 0, 174, 66, Room::NoMemory},
+	};
+	for (const Start& s: kStarts) CHECK(Judge({.available = s.available, .swappable = s.swappable}, s.need, s.given_back) == s.room);
 }
 
 // The one number for those who may not read the figures says the same as the figures.
 PICTURE_TEST(MemoryMostThatFits) {
 	for (const long available: {-1L, 0L, 43L, 700L, 6000L}) {
-		for (const long swappable: {0L, 500L}) {
-			for (const long gpu: {-1L, 5000L, 13500L, 15000L}) {
-				for (const long limit: {-1L, 14336L}) {
-					const SystemMemory now {available, swappable, 0.0, gpu, limit};
-					const long         most = MostThatFits(now);
-					for (const long need: {0L, 100L, 706L, 1143L, 9000L, most - 1, most, most < 1000000 ? most + 1 : most}) {
-						if (need >= 0) CHECK((need <= most) == (Judge(now, need, 0) == Room::Fits));
-					}
+		for (const long gpu: {-1L, 5000L, 13500L, 15000L}) {
+			for (const long limit: {-1L, 14336L}) {
+				const SystemMemory now {.available = available, .swappable = 500, .gpu = gpu, .gpu_limit = limit};
+				const long         most = MostThatFits(now);
+				for (const long need: {0L, 100L, 706L, 1143L, 9000L, most - 1, most, most < 1000000 ? most + 1 : most}) {
+					if (need >= 0) CHECK((need <= most) == (Judge(now, need, 0) == Room::Fits));
 				}
 			}
 		}
