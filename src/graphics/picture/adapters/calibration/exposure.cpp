@@ -10,7 +10,7 @@ constexpr size_t kLeastFrames = 8;
 constexpr double kAsBright = 0.04, kFollows = 0.06; // how far a ratio is from 1, and a constant from the ratio
 
 // Whether the constant is the ratio in nearly all frames; not when one lacks it. Close to 1 the two limits overlap: there any constant that
-// is 1 would do, a weight or a switch. So it has to explain the ratios at least twice as well as no exposure does.
+// is 1 would do, a weight or a switch. So it has to explain the ratios it follows at least twice as well as no exposure does.
 bool Follows(const std::vector<double>& ratios, const std::vector<Constants>& frames, size_t block, size_t dword) {
 	size_t hits = 0;
 	double off = 0, off_without = 0;
@@ -19,9 +19,10 @@ bool Follows(const std::vector<double>& ratios, const std::vector<Constants>& fr
 		const double c = frames[f][block][dword];
 		if (!std::isfinite(c) || c <= 0) continue;
 		const double by = std::fabs(c / ratios[f] - 1.0);
+		if (by >= kFollows) continue; // (a cut or a flash: a few such frames are allowed, and say nothing about the others)
+		hits++;
 		off += by;
 		off_without += std::fabs(1.0 / ratios[f] - 1.0);
-		if (by < kFollows) hits++;
 	}
 	return hits >= frames.size() * 85 / 100 && off * 2 < off_without;
 }

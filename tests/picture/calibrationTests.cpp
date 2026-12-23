@@ -102,6 +102,11 @@ PICTURE_TEST(CalibrationExposure) {
 	for (auto& f: frames) f[1][2] = 1.05f; // as near to 1 as that, but it is one
 	const auto close = of(16, 1.045, 1.06);
 	CHECK(close && !close->none && close->block == 1 && close->dword == 2);
+	for (auto& f: frames) f[1][2] = 1.025f;
+	CHECK(!of(32, 1.06, 0)); // nearer than 1 is, but not twice as near
+	for (auto& f: frames) f[1][2] = 1.1f;
+	CHECK(of(28, 1.1, 0.7) && !of(27, 1.1, 0.7)); // four frames of 32 may be far off
+	for (auto& f: frames) f[1][2] = 1.05f;
 	frames[3][1][2] = 0; // (of no use in one frame)
 	CHECK(of(32, 1.05, 0));
 }
