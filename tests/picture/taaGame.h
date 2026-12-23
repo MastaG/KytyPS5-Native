@@ -55,4 +55,19 @@ struct ConstantsOf {
 	}
 };
 
+// Motion vectors that say `v` everywhere.
+inline std::vector<float> Motion(Offset v) {
+	std::vector<float> out;
+	for (size_t i = 0; i < static_cast<size_t>(kPlane.w) * kPlane.h; i++) {
+		out.push_back(static_cast<float>(v.x));
+		out.push_back(static_cast<float>(v.y));
+	}
+	return out;
+}
+
+struct Pointer { // a guest address in two registers
+	uint32_t lo, hi;
+	explicit Pointer(const void* p): lo(static_cast<uint32_t>(reinterpret_cast<uint64_t>(p))), hi(static_cast<uint32_t>(reinterpret_cast<uint64_t>(p) >> 32u)) {}
+};
+
 } // namespace PictureTests

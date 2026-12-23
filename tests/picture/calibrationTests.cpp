@@ -2,15 +2,15 @@
 
 #include "picture/check.h"
 #include "picture/taaGame.h"
+#include "picture/takenLock.h"
 
-#include <chrono>
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iterator>
 #include <string>
-#include <thread>
 #include <unistd.h>
 
 using namespace Picture;
@@ -25,26 +25,12 @@ std::vector<Constants> Frames(int n, const ConstantsOf& of) {
 	for (int f = 0; f < n; f++) out.push_back(of(f));
 	return out;
 }
-// Motion vectors that say `per_pixel` everywhere.
-std::vector<float> Motion(Offset v) {
-	std::vector<float> out;
-	for (size_t i = 0; i < static_cast<size_t>(kPlane.w) * kPlane.h; i++) {
-		out.push_back(static_cast<float>(v.x));
-		out.push_back(static_cast<float>(v.y));
-	}
-	return out;
-}
 FramePair Pair(const std::vector<float>& before, const std::vector<float>& after, const std::vector<float>& motion, uint32_t factor = 1) {
 	return {before.data(), after.data(), motion.data(), kPlane, kPlane.w, factor};
 }
 bool Near(double a, double b, double by) {
 	return std::fabs(a - b) < by;
 }
-
-struct Pointer { // a guest address in two registers
-	uint32_t lo, hi;
-	explicit Pointer(const void* p): lo(static_cast<uint32_t>(reinterpret_cast<uint64_t>(p))), hi(static_cast<uint32_t>(reinterpret_cast<uint64_t>(p) >> 32u)) {}
-};
 } // namespace
 
 PICTURE_TEST(CalibrationJitterByConstants) {
@@ -67,6 +53,26 @@ PICTURE_TEST(CalibrationJitterByConstants) {
 	CHECK(!FindJitter(frames, kRender));
 }
 
+PICTURE_TEST(CalibrationJitterIsASequence) {
+	const auto found = [](int period, int hold) { // each of `period` values for `hold` frames
+		std::vector<Constants> frames;
+		for (int f = 0; f < 32; f++) {
+			const int i = (f / hold) % period + 1;
+			frames.push_back(ConstantsOf {}(f));
+			frames.back()[0][112] = static_cast<float>(Halton(i, 2) - 0.5);
+			frames.back()[0][113] = static_cast<float>(Halton(i, 3) - 0.5);
+		}
+		return FindJitter(frames, kRender).has_value();
+	};
+	CHECK(found(8, 1) && !found(8, 2));
+	CHECK(found(4, 1) && !found(3, 1));
+	CHECK(found(25, 1) && !found(26, 1)); // of 32: too many different ones are noise
+
+	auto frames = Frames(32, {});
+	for (auto& f: frames) f[0][60] = f[0][112] - 0.05f, f[0][61] = f[0][113] - 0.05f;
+	CHECK(FindJitter(frames, kRender)->dword == 112); // the better centred of two
+}
+
 PICTURE_TEST(CalibrationExposure) {
 	std::vector<Constants> frames;
 	std::vector<double>    ratios, ones(32, 1.0);
@@ -81,6 +87,17 @@ PICTURE_TEST(CalibrationExposure) {
 	CHECK(none && none->none);
 	for (double& r: ratios) r *= 1.2; // nothing follows that
 	CHECK(!FindExposure(ratios, frames) && !FindExposure({2, 2}, {frames[0], frames[1]}));
+
+	const auto of = [&frames](size_t n, double first, double rest) { // the ratios: `first` in n frames, then `rest`
+		std::vector<double> r(n, first);
+		r.resize(frames.size(), rest);
+		return FindExposure(r, frames);
+	};
+	CHECK(of(32, 1.03, 0)->none && !of(32, 1.1, 0));
+	CHECK(of(28, 1, 1.5)->none && !of(27, 1, 1.5)->none);
+	CHECK(!of(16, 1.06, 0.98)); // one on average: every constant 1 would follow it
+	for (auto& f: frames) f[1][2] = 2;
+	CHECK(of(27, 2, 3) && !of(26, 2, 3));
 }
 
 PICTURE_TEST(CalibrationMotionVotes) {
@@ -97,6 +114,19 @@ PICTURE_TEST(CalibrationMotionVotes) {
 		CHECK(found && found->sx == truth.sx && found->sy == truth.sy && found->units == truth.units);
 	}
 	CHECK(MotionErrors(Pair(before, before, Motion({0, 0}), 3), render).empty()); // nothing moves
+
+	// Moving is what goes an element or more, in at least one convention, and has detail; 2000 such pixels are needed, of every second one.
+	const auto counted = [&](const std::vector<float>& picture, double elements, uint32_t columns) {
+		auto motion = Motion({elements / kPlane.w, 0});
+		for (size_t i = 0; i < picture.size(); i++) {
+			if (i % kPlane.w >= columns) motion[i * 2] = NAN;
+		}
+		return !MotionErrors(Pair(picture, picture, motion), kPlane).empty();
+	};
+	auto faint = before;
+	for (float& v: faint) v = 0.5f + 0.001f * v;
+	CHECK(counted(before, 1.1, kPlane.w) && !counted(before, 0.9, kPlane.w) && !counted(faint, 1.1, kPlane.w));
+	CHECK(counted(before, 1.1, 46) && !counted(before, 1.1, 40));
 
 	std::vector<double> clear(Conventions().size() + 1, 1.0), other = clear, close = clear;
 	clear[2] = other[5] = 0.5;
@@ -122,6 +152,13 @@ PICTURE_TEST(CalibrationDepth) {
 	CHECK(DepthInverted(reversed.data(), reversed.size()) == true && DepthInverted(forward.data(), forward.size()) == false);
 	CHECK(!DepthInverted(reversed.data(), 1000) && !DepthInverted(nullptr, 0)); // too few
 	const std::vector<float> middle(10000, 0.11f), other(10000, 0.89f), view(10000, 120.0f);
+	for (const size_t tenths: {3, 4}) { // a third has to lie there
+		std::vector<float> far0(10000, 0.5f), far1 = far0;
+		for (size_t i = 0; i < far0.size(); i++) {
+			if (i % 10 < tenths) far0[i] = 0.05f, far1[i] = 0.95f;
+		}
+		CHECK(DepthInverted(far0.data(), far0.size()).has_value() == (tenths == 4) && DepthInverted(far1.data(), far1.size()).has_value() == (tenths == 4));
+	}
 	CHECK(!DepthInverted(middle.data(), middle.size()) && !DepthInverted(other.data(), other.size()) && !DepthInverted(view.data(), view.size()));
 }
 
@@ -144,6 +181,80 @@ PICTURE_TEST(CalibrationShift) {
 	const auto rest   = ShiftAfterMotion(Pair(before, moved, motion), 1, 1, 12);
 	CHECK(rest && Near(rest->dx, change.x, 0.03) && Near(rest->dy, change.y, 0.03));
 	CHECK(!ShiftAfterMotion(Pair(before, moved, motion), 1, 1, 3.9)); // faster than allowed
+}
+
+PICTURE_TEST(CalibrationShiftNeedsPixels) {
+	const auto before = Seen({0, 0}), after = Seen({0.2, 0.2});
+	const auto found  = [&](uint32_t still_columns) {
+		auto motion = Motion({1, 1});
+		for (size_t i = 0; i < before.size(); i++) {
+			if (i % kPlane.w < still_columns) motion[i * 2] = motion[i * 2 + 1] = 0;
+		}
+		return ShiftWhereStill(Pair(before, after, motion), 0.01f);
+	};
+	uint32_t columns = 1;
+	while (columns < kPlane.w && !found(columns)) columns++;
+	CHECK(columns < kPlane.w && found(columns)->n >= 4000 && found(columns)->n < 4000 + kPlane.h);
+
+	auto half = before; // without detail in its lower half
+	std::fill(half.begin() + static_cast<ptrdiff_t>(half.size() / 2), half.end(), 0.5f);
+	CHECK(ShiftWhereStill(Pair(half, half, Motion({0, 0})), 0.01f)->n <= half.size() / 2 + kPlane.w);
+}
+
+namespace {
+// Darker by `by` from row `from` on, counted as the measurement sees brightness: v / (v + 0.18).
+std::vector<float> Darker(std::vector<float> picture, double by, uint32_t from) {
+	for (size_t i = static_cast<size_t>(from) * kPlane.w; i < picture.size(); i++) {
+		const double p = picture[i] / (picture[i] + 0.18) - by;
+		picture[i]     = static_cast<float>(0.18 * p / (1 - p));
+	}
+	return picture;
+}
+// Diagonal stripes, with `across` times as strong ones across them.
+std::vector<float> Stripes(double across, Offset camera) {
+	std::vector<float> out;
+	for (uint32_t y = 0; y < kPlane.h; y++) {
+		for (uint32_t x = 0; x < kPlane.w; x++) {
+			const double u = x + camera.x, v = y + camera.y;
+			out.push_back(static_cast<float>(0.5 + 0.05 * (std::sin((u + v) * 0.3) + across * std::sin((u - v) * 0.3))));
+		}
+	}
+	return out;
+}
+} // namespace
+
+PICTURE_TEST(CalibrationShiftAndBrightness) {
+	const Offset change {0.3, -0.2};
+	const auto   still = Motion({0, 0});
+	const auto   before = Seen({0, 0}), after = Seen({-change.x, -change.y});
+	const auto   shift  = [&](const std::vector<float>& to) { return ShiftWhereStill(Pair(before, to, still), 0.01f); };
+	const auto   right  = [&](const std::optional<Shift>& s, double by) { return s && Near(s->dx, change.x, by) && Near(s->dy, change.y, by); };
+	CHECK(right(shift(Darker(after, 0.1, 0)), 0.02)); // the whole picture: an exposure
+	// A part of it: up to 0.15 it is taken for a change of the picture, above it something else happened there.
+	const uint32_t all = shift(before)->n;
+	CHECK(shift(Darker(before, 0.14, kPlane.h / 2))->n > all - 2 * kPlane.w && shift(Darker(before, 0.16, kPlane.h / 2))->n < all / 2 + kPlane.w);
+	CHECK(right(shift(Darker(after, 0.2, kPlane.h / 2)), 0.04)); // (the border between the two is an edge of its own)
+}
+
+PICTURE_TEST(CalibrationShiftNeedsDetailBothWays) {
+	const auto shift = [still = Motion({0, 0})](double across) {
+		const auto before = Stripes(across, {0, 0}), after = Stripes(across, {-0.3, 0.2});
+		return ShiftWhereStill(Pair(before, after, still), 0.01f);
+	};
+	CHECK(!shift(0) && !shift(0.1));
+	CHECK(shift(0.13) && Near(shift(0.13)->dx, 0.3, 0.03) && Near(shift(0.13)->dy, -0.2, 0.03));
+}
+
+PICTURE_TEST(CalibrationShiftLeavesOutEdges) {
+	const auto before = Seen({0, 0}), after = Seen({4, 0});
+	for (const size_t axis: {0, 1}) {
+		const auto shift = [&](float apart) { // the vectors of neighbouring columns, by that many elements
+			auto motion = Motion({4, 0});
+			for (size_t i = 0; i < before.size(); i += 2) motion[i * 2 + axis] += apart;
+			return ShiftAfterMotion(Pair(before, after, motion), 1, 1, 12);
+		};
+		CHECK(shift(0.04f) && !shift(0.06f));
+	}
 }
 
 PICTURE_TEST(CalibrationJitterByPicture) {
@@ -177,6 +288,83 @@ PICTURE_TEST(CalibrationJitterByPicture) {
 	CHECK(FitJitter(before, after, shifts, {1920, 1080}).empty());
 }
 
+namespace {
+// Frame pairs whose picture moves by `follows` times what the jitter does; the constants are the jitter times `by`.
+struct Pairs {
+	std::vector<Constants> before, after;
+	std::vector<Shift>     shifts;
+	Pairs(int n, Offset follows, Offset by = {1, 1}) {
+		for (int f = 1; f <= n; f++) {
+			before.push_back(ConstantsOf {.by = by}(f - 1));
+			after.push_back(ConstantsOf {.by = by}(f));
+			const auto a = JitterOf(f - 1), b = JitterOf(f);
+			shifts.push_back({.dx = (b.x - a.x) * follows.x, .dy = (b.y - a.y) * follows.y, .n = 5000});
+		}
+	}
+	[[nodiscard]] std::vector<JitterFit> Fits() const { return FitJitter(before, after, shifts, {1920, 1080}); }
+	[[nodiscard]] bool                   Found() const { return !Fits().empty() && Fits()[0].x == 112 && Fits()[0].Score() > 0.9; }
+};
+} // namespace
+
+PICTURE_TEST(CalibrationJitterInAUnit) {
+	CHECK(Pairs(16, {0.4, 0.4}).Found());
+	for (const Offset wrong: {Offset {0.04, 0.4}, Offset {0.4, 0.04}, Offset {1.7, 0.4}, Offset {0.4, 1.7}}) CHECK(!Pairs(16, wrong).Found()); // the picture moves too little or too much for these constants
+	CHECK(!Pairs(16, {0.4, 0.4}, {0.5, 0.5}).Found() && !Pairs(16, {0.4, 0.4}, {2, 2}).Found()); // too small or too large in pixels, too large in all else
+}
+
+PICTURE_TEST(CalibrationPairsThatCount) {
+	for (const int still: {4, 5}) { // of 16, in which neither the constants nor the picture changed
+		Pairs p(16, {1, 1});
+		for (int i = 0; i < still; i++) {
+			const auto k = static_cast<size_t>(i);
+			p.before[k]  = p.after[k];
+			p.shifts[k]  = {.n = 5000};
+		}
+		CHECK(p.Found() == (still == 4));
+	}
+	Pairs unread(16, {1, 1}); // the block could not be read in two of the frames
+	for (const size_t k: {3, 9}) std::fill(unread.after[k][0].begin(), unread.after[k][0].end(), NAN);
+	CHECK(unread.Found() && unread.Fits()[0].pairs == 14);
+	Pairs noise(20, {1, 1});
+	for (int f = 1; f <= 20; f++) {
+		const auto k = static_cast<size_t>(f - 1);
+		for (const size_t at: {40, 41}) {
+			const int base      = at == 40 ? 5 : 7;
+			noise.before[k][0][at] = static_cast<float>(Halton(f, base) - 0.5);
+			noise.after[k][0][at]  = static_cast<float>(Halton(f + 1, base) - 0.5);
+		}
+	}
+	CHECK(noise.Fits().size() == 1); // what follows the picture by chance is no candidate
+}
+
+PICTURE_TEST(CalibrationFilterWeightIsNoJitter) {
+	const auto fits = [](Offset mean) { // the mean of the two constants, by their spread
+		std::vector<Constants> before, after;
+		std::vector<Shift>     shifts;
+		Offset                 sum, squares;
+		for (int f = 0; f < 8; f++) {
+			const auto j = JitterOf(f);
+			sum.x += j.x / 8, sum.y += j.y / 8, squares.x += j.x * j.x / 8, squares.y += j.y * j.y / 8;
+		}
+		const Offset add {mean.x * std::sqrt(squares.x - sum.x * sum.x) - sum.x, mean.y * std::sqrt(squares.y - sum.y * sum.y) - sum.y};
+		const auto   of = [&add](int f) {
+			auto c = ConstantsOf {}(f);
+			c[0][112] += static_cast<float>(add.x);
+			c[0][113] += static_cast<float>(add.y);
+			return c;
+		};
+		for (int f = 1; f <= 16; f++) {
+			before.push_back(of(f - 1));
+			after.push_back(of(f));
+			const auto a = JitterOf(f - 1), b = JitterOf(f);
+			shifts.push_back({.dx = b.x - a.x, .dy = b.y - a.y, .n = 5000});
+		}
+		return FitJitter(before, after, shifts, {1920, 1080});
+	};
+	CHECK(fits({0.55, 0.55}).size() == 1 && fits({0.55, 0.55})[0].kx == 1 && fits({-0.55, -0.55}).size() == 1);
+	CHECK(fits({0.65, 0}).empty() && fits({0, 0.65}).empty() && fits({2, 2}).empty());
+}
+
 PICTURE_TEST(CalibrationReadsConstants) {
 	static float    buffer[1024], table[256];
 	static uint32_t descriptors[8] {};
@@ -200,11 +388,28 @@ PICTURE_TEST(CalibrationReadsConstants) {
 	CHECK(!ReadConstant(ud, 0xf, blocks[1], 3, &v));
 }
 
+// The translating thread reads them, so each size is tried once: a second attempt on a taken lock costs 1.5 ms.
+PICTURE_TEST(CalibrationNeverWaitsForConstants) {
+	static const uint32_t descriptor[4] = {0x20000, 0, 0, 0}; // (nothing is mapped there)
+	const Pointer         to_descriptor(descriptor);
+	const uint32_t        ud[32] = {0x30000, 0, to_descriptor.lo, to_descriptor.hi};
+	const Block           table {false, {0, {0}}}, buffer {true, {2, {0}}};
+	{
+		const TakenLock lock;
+		CHECK(!ReadConstants(ud, 0xf, {table}, 2048, 0) && lock.Attempts() == 5); // 1024 bytes, 512 ... 64
+	}
+	{
+		const TakenLock lock;
+		CHECK(!ReadConstants(ud, 0xf, {buffer}, 2048, 0) && lock.Attempts() == 1 + 8); // its descriptor; 2048 bytes ... 16
+	}
+}
+
 PICTURE_TEST(CalibrationSample) {
 	const uint32_t        pitch = 8;
 	std::vector<float>    in(pitch * 4, 1.0f), out(pitch * 4, 3.0f), depth(pitch * 4, 0.5f);
 	std::vector<uint32_t> motion(pitch * 4, 0x3c00u | (0xc000u << 16u)); // 1, -2
 	in[2]          = INFINITY;                                          // left out
+	in[0]          = 65504;                                             // (as is a half that ran over)
 	in[4]          = 1000;                                              // beside the plane
 	const auto s   = SampleOf({.frame = 9, .input = in.data(), .output = out.data(), .depth = depth.data(), .motion = motion.data(), .input_size = {4, 4},
 	                           .output_size = {4, 2}, .depth_size = {4, 4}, .motion_size = {4, 4}, .pitch = pitch, .factor = 2, .render = {8, 8}});
@@ -266,114 +471,4 @@ PICTURE_TEST(CalibrationFlags) {
 	CHECK(CreationFlags(f, false) == 0x79);
 	f.depth_inverted = false;
 	CHECK(CreationFlags(f, false) == 0x61 && CreationFlags(f, true) == 0x79);
-}
-
-// ---- The whole measurement ----
-namespace {
-struct Game {
-	bool   by_picture = false;
-	double brightness = 1.0; // of the TAA's output
-	Offset by {1, 1};
-	Offset camera {};
-
-	// (the camera goes 3 elements right and 2 down a frame; the vectors are UV, previous minus current)
-	PictureSample Picture(uint64_t frame) {
-		camera.x += 3;
-		camera.y += 2;
-		const auto    jitter = JitterOf(static_cast<int>(frame));
-		PictureSample s;
-		s.frame          = frame;
-		s.input          = Seen({camera.x - jitter.x, camera.y - jitter.y});
-		s.input_mean     = 1;
-		s.output_mean    = brightness;
-		s.motion         = Motion({3.0 / kPlane.w, 2.0 / kPlane.h});
-		s.size           = kPlane;
-		s.pitch          = kPlane.w;
-		s.render         = kPlane;
-		s.depth_inverted = true;
-		return s;
-	}
-	Constants Values(uint64_t frame) const { return ConstantsOf {.by = by, .exposure = brightness}(static_cast<int>(frame)); }
-	static std::vector<Block> Blocks() { return {{true, {12, {0}}}, {false, {8, {0}}}}; }
-};
-} // namespace
-
-PICTURE_TEST(CalibrationMeasuresByConstants) {
-	Measurement             m({Game::Blocks(), false});
-	Game                    game {.brightness = 2.0};
-	std::optional<Findings> found;
-	uint64_t                frame = 0;
-	while (!found && ++frame < 100) {
-		m.AddConstants(frame, kPlane, game.Values(frame));
-		found = m.AddPicture(game.Picture(frame));
-	}
-	CHECK(found && frame == 32);
-	CHECK(found->jitter.buffer && found->jitter_x == 112 && found->jitter_y == 113 && found->jitter_units == Units::Pixels && found->jitter_kx == 0);
-	CHECK(found->exposure && !found->exposure->block.buffer && found->exposure->dword == 2);
-	CHECK(found->motion.sx == 1 && found->motion.sy == 1 && found->motion.units == Units::Uv && found->depth_inverted);
-}
-
-PICTURE_TEST(CalibrationMeasuresByPicture) {
-	Measurement             m({Game::Blocks(), true});
-	Game                    game {.by = {2.0 / kPlane.w, -2.0 / kPlane.h}};
-	std::optional<Findings> found;
-	uint64_t                frame = 0, pictures = 0;
-	while (!found && ++frame < 200) {
-		if (frame % 10 != 0) m.AddConstants(frame, kPlane, game.Values(frame)); // some cannot be read
-		else m.AddConstants(frame, kPlane, std::nullopt);
-		found = m.AddPicture(game.Picture(frame));
-		pictures++;
-	}
-	CHECK(found && pictures % 15 == 0 && pictures >= 60); // three looks that agree, after enough pairs for one
-	CHECK(found->jitter_x == 112 && found->jitter_y == 113 && found->jitter_kx == kPlane.w / 2.0 && found->jitter_ky == -(kPlane.h / 2.0));
-	CHECK(!found->exposure && m.Seen().shifts > 16);
-}
-
-// ---- The calibrator: file, thread, state ----
-PICTURE_TEST(CalibratorNotWanted) {
-	Calibrator c(Calibrator::Options {});
-	CHECK(!c.Measuring() && c.Found() == nullptr);
-	c.AddPicture({});
-	CHECK(c.Found() == nullptr);
-}
-
-PICTURE_TEST(CalibratorKeepsWhatItFound) {
-	const std::string path = "/tmp/picture-calibration-" + std::to_string(getpid()) + ".json";
-	unlink(path.c_str());
-	static float  buffer[512], table[256];
-	const Pointer to_buffer(buffer), to_table(table);
-	uint32_t      descriptor[4] = {to_buffer.lo, to_buffer.hi, 0, 0};
-	const Pointer to_descriptor(descriptor);
-	uint32_t      ud[32] {};
-	ud[12] = to_descriptor.lo, ud[13] = to_descriptor.hi, ud[8] = to_table.lo, ud[9] = to_table.hi;
-
-	const auto options = [&path] {
-		Calibrator::Options o;
-		o.wanted       = true;
-		o.rules.blocks = Game::Blocks();
-		o.file         = {.path = path, .sha256 = "abc", .shader = 5};
-		o.own_thread   = true;
-		return o;
-	};
-	static auto& first = *new Calibrator(options()); // (its thread outlives this test)
-	CHECK(first.Found() == nullptr && first.Measuring());
-	const auto soon = [](auto done) {
-		for (int i = 0; i < 2000 && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
-		return done();
-	};
-	Game game;
-	for (uint64_t frame = 1; frame <= 120 && first.Found() == nullptr; frame++) {
-		const auto values = game.Values(frame);
-		std::memcpy(buffer, values[0].data(), values[0].size() * 4);
-		std::memcpy(table, values[1].data(), values[1].size() * 4);
-		first.AtDispatch(frame, ud, 0x3300, kPlane);
-		std::this_thread::sleep_for(std::chrono::milliseconds(2)); // (the constants are read by another thread)
-		first.AddPicture(game.Picture(frame));
-	}
-	CHECK(first.Found() != nullptr && !first.Measuring() && first.Found()->jitter_x == 112);
-	CHECK(soon([&path] { return access(path.c_str(), F_OK) == 0; }));
-	Calibrator second(options());
-	CHECK(second.Found() == nullptr); // not asked yet
-	CHECK(!second.Measuring() && second.Found() != nullptr && second.Found()->jitter_x == 112 && second.Found()->motion.sx == 1);
-	unlink(path.c_str());
 }
