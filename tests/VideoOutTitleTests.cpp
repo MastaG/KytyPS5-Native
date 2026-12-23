@@ -34,7 +34,8 @@ struct World {
 	PaceMode mode       = PaceMode::Midway;
 	uint32_t display_hz = 120;
 	bool     vrr = false, framegen = false;
-	// The game: how long each frame takes (ms), its flip rate, how many of its flips may wait; what it does besides.
+	int      cap = -1; // the player's flip rate, chosen before the port is opened (KYTY_FLIP_RATE); -1: the title's own
+	// The game: how long each frame takes (ms), its flip rate (-1: it never asks for one), how many of its flips may wait; what it does besides.
 	std::function<double(int)>       cost;
 	int                              frames = 300, rate = 0, waiting = 2;
 	int                              slow   = 0; // of the frames that go out between two vblanks, one in so many takes 22 ms to hand over
@@ -274,7 +275,7 @@ void Open() {
 	listen(cfg.events->flip, 11, VideoOutEventKind::Flip);
 	listen(cfg.events->vblank, 12, VideoOutEventKind::Vblank);
 	listen(cfg.events->pre_vblank, 13, VideoOutEventKind::PreVblankStart);
-	cfg.flip_rate = g->rate;
+	if (g->rate >= 0) CHECK(VideoOutSetFlipRate(1, g->rate) == 0);
 }
 World Play(World w, PaceMode mode) {
 	w.mode = mode;
@@ -289,6 +290,7 @@ World Play(World w, PaceMode mode) {
 		g_driver           = g_video_out_driver.get();
 		const timespec ms {0, 2000000};
 		while (!g_waits) syscall(SYS_nanosleep, &ms, nullptr);
+		VideoOutSetFlipRateOverride(w.cap);
 		Open();
 		g_go = true;
 		while (!g_end) syscall(SYS_nanosleep, &ms, nullptr);
@@ -360,6 +362,32 @@ int main() {
 	World changes {.cost = Between(14, 24, 5), .waiting = 2};
 	for (int i = 10; i < 300; i += 13) changes.then[i] = [i] { CHECK(VideoOutSetFlipRate(1, i % 3) == 0); };
 	(void)Compare("the flip rate changes", changes);
+	// The player's cap holds in a title that never sets a flip rate, from its first frame and after it has closed its port and opened it again; one that
+	// asks for every vblank is capped too, and both are told what a title is that asks for that rate itself.
+	{
+		World asks {.cost = Even(9), .rate = 1};
+		asks.at[1500] = [] {
+			(void)g_driver->State().Close(1);
+			Open();
+			g_game.done = -1; // (what it was at is lost)
+			g_game.Begin();
+		};
+		World never = asks, wants_all = asks;
+		never.cap = wants_all.cap = 1;
+		never.rate                = -1;
+		wants_all.rate            = 0;
+		for (const PaceMode mode: {PaceMode::Midway, PaceMode::Off}) {
+			g_case                = "capped at the start";
+			const World own       = Play(asks, mode);
+			for (const World& w: {Play(never, mode), Play(wants_all, mode)}) {
+				SameTold("capped at the start", w, own);
+				CHECK(w.shown.size() == own.shown.size() && w.shown.size() > 200);
+				int closer = 0; // (the port's first frame is due at once)
+				for (size_t i = 1; i < w.shown.size(); i++) closer += w.shown[i].at - w.shown[i - 1].at < 2 * 16600000ll ? 1 : 0;
+				CHECK(closer <= 1);
+			}
+		}
+	}
 	// Even ones stay as they are.
 	CHECK(Compare("60, ready in good time", {.cost = Even(9), .waiting = 1}) == 0);
 	CHECK(Compare("30 by its flip rate", {.cost = Between(18, 26, 6), .rate = 1, .waiting = 1}) == 0);
