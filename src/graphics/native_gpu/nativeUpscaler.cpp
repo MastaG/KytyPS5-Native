@@ -19,6 +19,7 @@
 #include "loader/systemContent.h"
 #include "graphics/native_gpu/upscaler/titleProfile.h"
 #include "graphics/native_gpu/upscaler/upscalerShaders.h"
+#include "graphics/picture/memory/room.h"
 #include "graphics/shader/shaderBindings.h"
 #include "graphics/presentation/window/makoFrameGen.h"
 #include "graphics/presentation/window/makoRuntime.h"
@@ -78,6 +79,7 @@ namespace NativeUpscaler {
 namespace {
 using Libs::Graphics::ShaderTextureResource;
 namespace Prospero = Libs::Graphics::Prospero;
+namespace Memory   = Picture::Memory;
 bool CalibratedHlxFlags(uint32_t* flags); // (taa_static_v1 calibration; defined with it)
 bool CompositeRouteWanted();               // (the startup-preset composite route; defined with TakeComposite's helpers)
 bool Ppsa38500TemporalWanted();                  // (KYTY_PPSA38500_TEMPORAL; defined with TakeComposite's helpers)
@@ -627,11 +629,10 @@ Common::ChildLauncher::Child g_hlx_child; // the helper's process, when this Kyt
 // The kernel ended the helper for lack of memory (it is the first to go: oom_score_adj 1000 in the run script). Told by its status: a
 // SIGKILL, and Kyty's own (ChildLauncher::Kill) takes the status with it. Until the player tries an upscaler again.
 std::atomic<bool>     g_hlx_no_room {false};
-long                  MemAvailableMiB(); // (below)
 void                  NoteHelperEnd(int wait_status) {
 	if (!WIFSIGNALED(wait_status) || WTERMSIG(wait_status) != SIGKILL) return;
 	g_hlx_no_room.store(true);
-	LogJson("{\"event\":\"hlx_killed\",\"available_mib\":%ld}", MemAvailableMiB());
+	LogJson("{\"event\":\"hlx_killed\",\"available_mib\":%ld}", Memory::AvailableMiB());
 }
 std::atomic<int>      g_hlx_kind {0};             // the upscaler (UpscalerKind) the helper was started for; the choice may be another by now
 std::vector<uint64_t> g_hlx_imports;              // KFD handles of the imported shared textures
@@ -755,7 +756,7 @@ void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t ha
 	if (grows > kFitMaxGrows) g_fit_full.store(true);
 	LogJson("{\"event\":\"upscaler_fit_grow\",\"region\":\"%s\",\"need\":[%u,%u],\"had\":[%u,%u],\"grow\":%d,\"full_layout\":%d,"
 	        "\"available_mib\":%ld}",
-	        output ? "output" : "inputs", w, h, have_w, have_h, grows, g_fit_full.load() ? 1 : 0, MemAvailableMiB());
+	        output ? "output" : "inputs", w, h, have_w, have_h, grows, g_fit_full.load() ? 1 : 0, Memory::AvailableMiB());
 	RequestHlxStop(); // TeardownHlx between frames; the next invocation runs InitDevice with the new needs
 }
 
@@ -1639,7 +1640,6 @@ std::map<std::string, std::pair<uint64_t, uint64_t>>         g_pool_res; // name
 std::atomic<int>                                             g_pool_state {0}; // 0 resident, 1 demoting, 2 demoted, 3 promoting
 std::atomic<uint32_t>                                        g_hlx_good {0};   // consecutive healthy HLX frames
 
-long MemAvailableMiB(); // (frame generation's memory guard, below)
 bool ReclaimWanted() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_NATIVE_UPSCALER_RECLAIM");
@@ -1735,20 +1735,32 @@ bool PoolBlocksFsr3() {
 	return g_pool_state.load(std::memory_order_acquire) != 0;
 }
 void PoolPromoteAsync();
-void PoolDemoteAsync() {
+// What giving FSR3's memory back frees, 0 when it is not located, not resident or not to be touched.
+long PoolMiB() {
+	if (!ReclaimWanted() || g_pool_state.load(std::memory_order_acquire) != 0) return 0;
+	std::lock_guard lock(g_pool_mutex);
+	uint64_t        bytes = 0;
+	for (const auto& r: g_pool.ranges) bytes += r.second - r.first;
+	return static_cast<long>(bytes >> 20u);
+}
+// Gives FSR3's memory back; it is skipped from here on. The images are dropped, not kept: they are its history, which nobody writes while it
+// does not run and which is out of date when it runs again. (Kept, their copy needed as much memory again before the first byte was free:
+// PPSA26344 with 43 MiB left, 2026-12-23, was where the kernel began to end programs.)
+void PoolDemote() {
 	int expect = 0;
-	if (!ReclaimWanted() || !g_pool.ready || g_pool.ranges.empty() || !g_pool_state.compare_exchange_strong(expect, 1)) return;
-	std::thread([] {
-		auto*          gem      = Libs::LibKernel::Memory::GetGemBacking();
-		const auto     before   = MemAvailableMiB();
-		uint64_t       released = 0;
-		if (gem != nullptr) {
-			for (const auto& r: g_pool.ranges) released += gem->DemoteGuestRange(r.first, r.second - r.first);
-		}
-		g_pool_state.store(2, std::memory_order_release);
-		LogJson("{\"event\":\"fsr3_pool\",\"demoted_mib\":%.1f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}",
-		        released / 1048576.0, before, MemAvailableMiB());
-	}).detach();
+	if (PoolMiB() == 0 || !g_pool_state.compare_exchange_strong(expect, 1)) return;
+	auto*          gem      = Libs::LibKernel::Memory::GetGemBacking();
+	const auto     before   = Memory::AvailableMiB();
+	uint64_t       released = 0;
+	if (gem != nullptr) {
+		for (const auto& r: g_pool.ranges) released += gem->DemoteGuestRange(r.first, r.second - r.first, true);
+	}
+	g_pool_state.store(2, std::memory_order_release);
+	LogJson("{\"event\":\"fsr3_pool\",\"demoted_mib\":%.1f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}",
+	        released / 1048576.0, before, Memory::AvailableMiB());
+}
+void PoolDemoteAsync() {
+	if (PoolMiB() != 0) std::thread(PoolDemote).detach();
 }
 void PoolPromoteAsync() {
 	int expect = 2;
@@ -1771,7 +1783,7 @@ void PoolPromoteAsync() {
 		}
 		g_hlx_good.store(0);
 		g_pool_state.store(0, std::memory_order_release);
-		LogJson("{\"event\":\"fsr3_pool\",\"promoted_blocks\":%u,\"available_mib\":%ld}", promoted, MemAvailableMiB());
+		LogJson("{\"event\":\"fsr3_pool\",\"promoted_blocks\":%u,\"available_mib\":%ld}", promoted, Memory::AvailableMiB());
 	}).detach();
 }
 
@@ -1785,7 +1797,7 @@ std::atomic<int> g_framegen {Libs::Graphics::MakoFrameGen::Selected()
 // Frame generation needs about 260 MB (FidelityFX 145, guides 50, images 30, one more 4K frame 33).
 // It runs continuously: Linux makes room by moving other programs to swap (short stalls while it does are expected and
 // ignored). It pauses (frees its memory) only in an emergency: the headroom (free memory plus what Linux can still swap
-// out, ReadMemState) below kFgPauseMiB (the OOM killer next), thrashing (PSI above kFgStallPause % for
+// out, Memory::SystemMemory) below kFgPauseMiB (the OOM killer next), thrashing (PSI above kFgStallPause % for
 // kFgStallChecks checks in a row); it resumes after kFgResumeChecks checks
 // in a row with kFgResumeMiB of headroom and calm memory. GPU usage is logged, but is not an FG requirement.
 // Checked every 250 ms: a title loading an area can take hundreds of MB within a second.
@@ -1802,101 +1814,10 @@ std::atomic<bool>  g_fg_paused {false};
 std::mutex     g_fg_status_mutex;
 std::string    g_fg_status;
 std::atomic<int> g_fg_changes {0}; // SetFrameGen calls: a choice in the menu ends the automatic watch
-long MemAvailableMiB() {
-	FILE* f = std::fopen("/proc/meminfo", "r");
-	if (f == nullptr) return -1;
-	char line[128];
-	long kb = -1;
-	while (std::fgets(line, sizeof(line), f) != nullptr) {
-		if (std::sscanf(line, "MemAvailable: %ld kB", &kb) == 1) break;
-	}
-	std::fclose(f);
-	return kb < 0 ? -1 : kb / 1024;
-}
-// What Linux can give a new allocation, and how close the GPU buffers are to the kernel's GPU-buffer ceiling.
-// - available: MemAvailable (free memory and reclaimable cache).
-// - swappable: other programs' anonymous memory, which the kernel moves to swap as a new allocation needs it (the
-//   background goes to sleep, as in any Linux session), at most the free swap. This process's own is not counted.
-// - stall: the share of the last 10 s in which every task waited on memory (PSI "full" avg10): reclaim falling behind.
-// - gpu / gpu_limit (MiB, when asked): amdgpu's GTT use and size. amdgpu has no buffer shrinker here (kallsyms,
-//   7.3.3): memory pressure never swaps GPU buffers, but a full GTT evicts them, and an evicted buffer under the
-//   native rings is a GPU page fault.
-struct MemState {
-	long   available = -1, swappable = 0, headroom = -1;
-	double stall     = 0;
-	long   gpu = -1, gpu_limit = -1;
-};
-MemState ReadMemState(bool gpu) {
-	MemState m;
-	long     anon = 0, swap_free = 0, own_anon = 0;
-	if (FILE* f = std::fopen("/proc/meminfo", "r")) {
-		char line[128];
-		long kb = 0;
-		while (std::fgets(line, sizeof(line), f) != nullptr) {
-			if (std::sscanf(line, "MemAvailable: %ld kB", &kb) == 1) m.available = kb / 1024;
-			if (std::sscanf(line, "AnonPages: %ld kB", &kb) == 1) anon = kb / 1024;
-			if (std::sscanf(line, "SwapFree: %ld kB", &kb) == 1) swap_free = kb / 1024;
-		}
-		std::fclose(f);
-	}
-	if (FILE* f = std::fopen("/proc/self/status", "r")) {
-		char line[128];
-		long kb = 0;
-		while (std::fgets(line, sizeof(line), f) != nullptr) {
-			if (std::sscanf(line, "RssAnon: %ld kB", &kb) == 1) own_anon = kb / 1024;
-		}
-		std::fclose(f);
-	}
-	m.swappable = std::max(0L, std::min(swap_free, anon - own_anon));
-	m.headroom  = m.available < 0 ? -1 : m.available + m.swappable;
-	if (FILE* f = std::fopen("/proc/pressure/memory", "r")) {
-		char line[160];
-		while (std::fgets(line, sizeof(line), f) != nullptr) {
-			double v = 0;
-			if (std::sscanf(line, "full avg10=%lf", &v) == 1) m.stall = v;
-		}
-		std::fclose(f);
-	}
-	if (gpu) {
-		// amdgpu's GTT manager: every buffer in the GPU's system-memory window, the kernel's own included (page tables,
-		// queue state), against its size (gttsize; ttm.pages_limit is the same 14 GiB here). Past it, amdgpu evicts
-		// buffers out of the window: one under Kyty's native rings is a GPU page fault and a board reset (11:15 on
-		// 2026-11-09: an HLX FSR 4 -> DLSS switch with frame generation on, at 13.4-13.7 of 14 GiB).
-		static const std::string dir = [] {
-			for (int i = 0; i < 8; i++) {
-				const std::string d = "/sys/class/drm/card" + std::to_string(i) + "/device/";
-				unsigned          dev = 0;
-				if (FILE* f = std::fopen((d + "device").c_str(), "r")) {
-					if (std::fscanf(f, "%x", &dev) != 1) dev = 0;
-					std::fclose(f);
-				}
-				if (dev == 0x13fe) return d;
-			}
-			return std::string();
-		}();
-		auto read_mib = [](const std::string& path) -> long {
-			unsigned long long v = 0;
-			FILE*              f = std::fopen(path.c_str(), "r");
-			if (f == nullptr) return -1;
-			const bool ok = std::fscanf(f, "%llu", &v) == 1;
-			std::fclose(f);
-			return ok ? static_cast<long>(v >> 20u) : -1;
-		};
-		if (!dir.empty()) {
-			m.gpu       = read_mib(dir + "mem_info_gtt_used");
-			m.gpu_limit = read_mib(dir + "mem_info_gtt_total");
-		}
-	}
-	return m;
-}
-// A GPU-buffer allocation of `need_mib` would stay below the ceiling with a margin (unknown: assumed fine).
 // Frame generation's GPU memory: kFgGpuMiB, and the HUD-less frames when the profile has them (three 4K slots in GTT
 // and the presenter's copy: ~135 MB).
 long FgGpuMiB() {
 	return kFgGpuMiB + (Prof().taa_hl_hash != 0 ? 135 : 0);
-}
-bool GpuRoomFor(const MemState& m, long need_mib) {
-	return m.gpu < 0 || m.gpu_limit <= 0 || m.gpu + need_mib <= m.gpu_limit - 256;
 }
 void SetFgStatus(const std::string& s) {
 	// The presenter's FgMemoryTick can come here with a wait it read before the menu switched frame generation off. SetFrameGen
@@ -2915,7 +2836,7 @@ void TeardownHlx() {
 	}
 	g_prep_ok.store(false);
 	g_start_ok.store(false);
-	const long before = MemAvailableMiB();
+	const long before = Memory::AvailableMiB();
 	if (g_hlx >= 0) {
 		close(g_hlx);
 		g_hlx = -1;
@@ -2982,7 +2903,7 @@ void TeardownHlx() {
 	g_dev.state.store(0, std::memory_order_release); // set up again (a new helper) when HLX is wanted next
 	g_hlx_retire.store(false);
 	LogJson("{\"event\":\"hlx_stopped\",\"ms\":%.0f,\"available_mib_before\":%ld,\"available_mib_after\":%ld}", (MonoSec() - t0) * 1e3,
-	        before, MemAvailableMiB());
+	        before, Memory::AvailableMiB());
 }
 // From the worker, between frames: a requested stop happens once no HLX boundary is in flight and the last one's
 // unpack (it reads the shared output right after its release) has long run.
@@ -3356,7 +3277,7 @@ void Worker() {
 				}
 			}
 			if (!ok) {
-				const long  avail = MemAvailableMiB();
+				const long  avail = Memory::AvailableMiB();
 				const char* why   = !send_ok        ? "send"
 				                    : last_got < 0  ? (io_errno == EAGAIN || io_errno == EWOULDBLOCK ? "timeout" : "recv_error")
 				                    : last_got == 0 ? "closed"
@@ -3982,23 +3903,61 @@ bool DespeckleApplies(UpscalerKind u) {
 	return u != UpscalerKind::Game && Prof().taa_composite_table; // (every upscaler but the title's own, on the composite route)
 }
 
-// Starting HLX (a Wine/vkd3d helper with the network loaded) takes RAM, which on this machine is the GPU's too.
-// Measured helper footprints: HLX FSR 4 ~520 MB and HLX DLSS ~585 MB at 4K output, HLX FSR 4 ~460 MB at 1440p.
-// FSR3's histories (~224 MB, released anyway once HLX runs) go first at every switch to HLX (the stand-in output
-// covers the start: a few seconds, as some PC games pause to change upscaler), and the start goes ahead: the kernel swaps other programs out for the rest, and should memory really
-// run out it stops the helper first (SpawnHlxServer), and the title's FSR3 takes over.
-// KYTY_HLX_MEMORY_GUARD=1: refuse instead when even FSR3's histories would not make enough room.
-long HlxNeedMiB(int output_h) {
-	return output_h == 1440 ? 500 : 620;
+// What an upscaler takes at these heights: the measured figure the menu shows (image-options.json, "memory"). -1: not measured.
+long NeedMiB(UpscalerKind up, int render_h, int output_h) {
+	using IP = ImagePipeline::Upscaler;
+	constexpr IP kRow[] = {IP::Game, IP::Fsr4Lite, IP::Dlss, IP::Fsr31, IP::Fsr4Full}; // (UpscalerKind's order)
+	static_assert(std::size(kRow) == static_cast<size_t>(UpscalerKind::Count));
+	return ImagePipeline::UpscalerMiB(kRow[static_cast<size_t>(up)], render_h, output_h, FitOn());
+}
+// KYTY_HLX_MEMORY_GUARD=0: an upscaler starts even where it does not fit (a helper is then what the kernel ends first; FSR 3.1 runs in
+// this process, and other programs go).
+bool RoomGuardOn() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_HLX_MEMORY_GUARD");
+		return v == nullptr || v[0] != '0';
+	}();
+	return on;
+}
+// Whether `up` fits beside the title. `given_back`: what goes back before it starts.
+Memory::Room RoomFor(UpscalerKind up, int render_h, int output_h, long given_back, const char* where) {
+	const auto ms   = Memory::ReadSystemMemory(true);
+	const long need = NeedMiB(up, render_h, output_h);
+	const auto room = RoomGuardOn() ? Memory::Judge(ms, need, given_back) : Memory::Room::Fits;
+	LogJson("{\"event\":\"upscaler_room\",\"where\":\"%s\",\"upscaler\":\"%s\",\"render_h\":%d,\"output_h\":%d,\"answer\":\"%s\",\"need_mib\":%ld,"
+	        "\"given_back_mib\":%ld,\"available_mib\":%ld,\"swappable_mib\":%ld,\"gpu_mib\":%ld,\"gpu_limit_mib\":%ld}",
+	        where, UpscalerName(up), render_h, output_h, Memory::Name(room), need, given_back, ms.available, ms.swappable, ms.gpu, ms.gpu_limit);
+	return room;
+}
+// On the start's own thread, before anything is allocated: the title's own FSR3 gives its memory back first, and a start that would not fit
+// even then does not happen (the title's own upscaler goes on, untouched).
+bool MakeRoom(const Snapshot& s) {
+	if (GetMode() != Mode::Hlx) return true;
+	const auto up       = static_cast<UpscalerKind>(g_upscaler.load());
+	const bool own_fsr3 = !Prof().taa && s.stage != kPssrStage;
+	if (own_fsr3 && ReclaimWanted()) { // (its images are located some 60 frames after the check that lets a start happen)
+		const double until = MonoSec() + 5.0;
+		const auto   known = [] {
+			std::lock_guard lock(g_pool_mutex);
+			return g_pool.ready;
+		};
+		while (!known() && MonoSec() < until) std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	}
+	const auto level    = LevelSize(g_level.load());
+	const bool sized    = level.second != 0;
+	const int  render_h = s.stage == kPssrStage || !sized ? static_cast<int>(s.res[kColor].t.Height5() + 1u) : static_cast<int>(level.second);
+	const int  output_h = s.stage == kPssrStage || sized ? TargetHeight(up, g_output_h.load()) : 2160;
+	if (RoomFor(up, render_h, output_h, PoolMiB(), "start") != Memory::Room::Fits) {
+		g_hlx_no_room.store(true);
+		return false;
+	}
+	PoolDemote();
+	return true;
 }
 
 void ApplySettings(const Settings& in) {
 	if (!TitleSupported()) return;
 	g_auto.store(false); // an explicit choice (the menu, or auto mode itself) replaces the automatic one
-	static const bool refuse = [] { // KYTY_HLX_MEMORY_GUARD=1: refuse a start that would not fit
-		const char* v = std::getenv("KYTY_HLX_MEMORY_GUARD");
-		return v != nullptr && v[0] == '1';
-	}();
 	if (!UpscalerAvailable(in.upscaler)) { // (the menu does not offer it then)
 		RefuseUpscaler(in.upscaler, kFullNotHere);
 		LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"missing\"}", UpscalerName(in.upscaler));
@@ -4006,32 +3965,13 @@ void ApplySettings(const Settings& in) {
 	}
 	if (in.upscaler != UpscalerKind::Game && static_cast<int>(in.upscaler) != g_upscaler.load() &&
 	    g_dev.state.load(std::memory_order_acquire) != 2) {
-		const MemState ms       = ReadMemState(true);
-		const long     free_mib = ms.headroom; // (free, plus what Linux can swap out of other programs)
-		const long     need     = HlxNeedMiB(in.output_h);
-		const long fg_gtt = FgWanted() ? FgGpuMiB() : 0; // (it steps aside while the helper starts)
-		if (!GpuRoomFor(ms, need - (PoolBlocksFsr3() ? 0 : 224) - fg_gtt)) { // (FSR3's histories go first: 224 MB)
+		// (Frame generation steps aside while it starts. Its start gives FSR3's memory back first, and looks again: MakeRoom.)
+		const auto level    = LevelSize(in.level);
+		const int  render_h = level.second != 0 ? static_cast<int>(level.second) : 2160;
+		const long back     = PoolMiB() + (FgWanted() ? FgGpuMiB() : 0);
+		if (RoomFor(in.upscaler, render_h, TargetHeight(in.upscaler, in.output_h), back, "choice") != Memory::Room::Fits) {
 			RefuseUpscaler(in.upscaler, "there is not enough memory for it right now");
-			LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"gpu_limit\",\"gpu_mib\":%ld,\"gpu_limit_mib\":%ld}", UpscalerName(in.upscaler),
-			        ms.gpu, ms.gpu_limit);
 			return;
-		}
-		if (free_mib >= 0) { // (every start: a few seconds of the stand-in output are fine, the lower peak is not optional)
-			long reclaim = 0; // FSR3's histories, when still resident
-			if (ReclaimWanted() && g_pool_state.load() == 0) {
-				std::lock_guard lock(g_pool_mutex);
-				for (const auto& r: g_pool.ranges) reclaim += static_cast<long>((r.second - r.first) >> 20u);
-			}
-			if (refuse && free_mib + reclaim < need) {
-				RefuseUpscaler(in.upscaler, "there is not enough memory for it right now");
-				LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"memory\",\"available_mib\":%ld,\"reclaimable_mib\":%ld}",
-				        UpscalerName(in.upscaler), free_mib, reclaim);
-				return;
-			}
-			PoolDemoteAsync(); // room first (FSR3 is skipped from now on; it comes back if HLX fails or is switched off)
-			// (still short: the kernel swaps other programs out, or stops the helper)
-			LogJson("{\"event\":\"settings\",\"make_room\":\"%s\",\"available_mib\":%ld,\"reclaimable_mib\":%ld,\"need_mib\":%ld}",
-			        UpscalerName(in.upscaler), free_mib, reclaim, need);
 		}
 	}
 	if (static_cast<int>(in.upscaler) != g_upscaler.load()) { // (not at a render size's change: that comes here too)
@@ -6573,7 +6513,7 @@ bool DeviceReady(const Snapshot& s) {
 	if (st == 0 && Prof().taa_composite_hash_hdr != 0 && CompositeRouteWanted() && g_composite_seen.load() < 0) return false;
 	if (st == 0) {
 		g_dev.state.store(1, std::memory_order_release);
-		std::thread([copy = s] { g_dev.state.store(InitDevice(copy) ? 2 : -1, std::memory_order_release); }).detach();
+		std::thread([copy = s] { g_dev.state.store(MakeRoom(copy) && InitDevice(copy) ? 2 : -1, std::memory_order_release); }).detach();
 	}
 	return st == 2;
 }
@@ -7273,9 +7213,9 @@ const char* QueuePssrHlx(uint64_t seq, uint64_t packet, uint64_t id, const Libs:
 	g_pssr_reverse_depth.store((r.flags & Libs::Graphics::Pssr::kReverseDepth) != 0, std::memory_order_relaxed);
 	if (!g_hlx_healthy.load() || g_hlx_retire.load() || g_dev.state.load() < 0) return "unavailable";
 	if (g_dev.state.load() == 0) { // (the helper starts only with room for it)
-		const auto mem  = ReadMemState(true);
-		const long need = HlxNeedMiB(0) + 256;
-		if (mem.gpu < 0 || mem.gpu_limit <= 0 || mem.available < need || !GpuRoomFor(mem, need)) return "memory";
+		const auto up = static_cast<UpscalerKind>(g_upscaler.load());
+		if (RoomGuardOn() && Memory::Judge(Memory::ReadSystemMemory(true), NeedMiB(up, static_cast<int>(r.height), TargetHeight(up, g_output_h.load())), 0) !=
+		                         Memory::Room::Fits) return "memory";
 	}
 	auto s        = std::make_shared<Snapshot>();
 	s->id         = id;
@@ -7864,8 +7804,8 @@ void SetFrameGen(FrameGenMode m) {
 	}
 	g_auto_framegen.store(0); // (the menu's choice replaces a pending automatic start)
 	g_fg_changes.fetch_add(1);
-	const MemState ms     = ReadMemState(m != FrameGenMode::Off);
-	const bool     memory = ms.headroom >= 0 && ms.headroom < kFgResumeMiB;
+	const Memory::SystemMemory ms     = Memory::ReadSystemMemory(m != FrameGenMode::Off);
+	const bool     memory = ms.Headroom() >= 0 && ms.Headroom() < kFgResumeMiB;
 	const bool     paused = m != FrameGenMode::Off && memory;
 	ImagePipeline::ClearFallback("framegen"); // (a new choice gets its own try; the part that fails says so again)
 	g_fg_paused           = paused;
@@ -7887,8 +7827,8 @@ bool FgMemoryTick() {
 		last_wait = FrameGenGuard::Wait::None;
 		return FgWanted();
 	}
-	const MemState ms = ReadMemState(true);
-	if (ms.headroom < 0) return FgWanted();
+	const Memory::SystemMemory ms = Memory::ReadSystemMemory(true);
+	if (ms.Headroom() < 0) return FgWanted();
 	// While HLX starts or changes network (a new helper), frame generation steps aside: its GPU buffers go to the
 	// helper, and it comes back once the helper runs and there is room (the user accepts a pause on a switch).
 	// (A start that failed, -1, is over: nothing to step aside for until another is chosen.)
@@ -7899,7 +7839,7 @@ bool FgMemoryTick() {
 		// (Running, its own GPU buffers are already in the total.)
 		static int stalled = 0;
 		stalled           = ms.stall > kFgStallPause ? stalled + 1 : 0;
-		const bool memory = ms.headroom < kFgPauseMiB || stalled >= kFgStallChecks;
+		const bool memory = ms.Headroom() < kFgPauseMiB || stalled >= kFgStallChecks;
 		if (memory) { // at once: its buffers stand between a load spike and the OOM killer
 			low = high = 0;
 			g_fg_paused = true;
@@ -7908,7 +7848,7 @@ bool FgMemoryTick() {
 			        ms.swappable, ms.stall, ms.gpu);
 		}
 	} else {
-		const auto wait = FrameGenGuard::ResumeWait(hlx_starting, ms.headroom, ms.stall,
+		const auto wait = FrameGenGuard::ResumeWait(hlx_starting, ms.Headroom(), ms.stall,
 		                                               kFgResumeMiB, kFgStallResume, kFgResumeChecks, high);
 		if (wait == FrameGenGuard::Wait::None) {
 			low = high = 0;

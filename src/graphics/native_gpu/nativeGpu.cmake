@@ -300,3 +300,15 @@ if(BUILD_TESTING)
     add_test(NAME native_gpu_float_patcher COMMAND $<TARGET_FILE:native_gpu_float_patcher_tests>)
     add_dependencies(kyty_tests native_gpu_float_patcher_tests)
 endif()
+
+# The picture path's memory rule (graphics/picture/memory): CPU only, its files' text as input.
+add_executable(picture_memory_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/PictureMemoryTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/memory/systemMemory.cpp"
+)
+target_include_directories(picture_memory_tests PRIVATE ${inc_headers})
+
+if(BUILD_TESTING)
+	add_test(NAME picture_memory COMMAND $<TARGET_FILE:picture_memory_tests>)
+	add_dependencies(kyty_tests picture_memory_tests)
+endif()
