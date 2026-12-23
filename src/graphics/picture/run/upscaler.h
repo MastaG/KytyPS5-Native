@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <string>
 
 #include "graphics/picture/adapters/capturedFrame.h"
@@ -81,6 +82,13 @@ public:
 	[[nodiscard]] long NeedMiB(Control::UpscalerKind upscaler, int render_h, int output_h) const;
 	// Whether it fits beside the title. `given_back`: what goes back before it starts. Reads /proc.
 	Memory::Room       RoomFor(Control::UpscalerKind upscaler, int render_h, int output_h, long given_back, const char* where) const;
+	// The same for a start at a packet, nothing given back, by the last figures that LookForRoom has read: RECORD asks it, which reads no file. The start
+	// itself asks RoomFor once more.
+	[[nodiscard]] bool RoomSeen(Control::UpscalerKind upscaler, int render_h, int output_h) const {
+		const long need = NeedMiB(upscaler, render_h, output_h);
+		return need < 0 || need <= most_that_fits_.load(std::memory_order_relaxed);
+	}
+	void LookForRoom(); // reads /proc: before the first packet, and at the menu's ticks
 	Memory::LentMemory&                     GameMemory() { return game_memory_; }
 	[[nodiscard]] const Memory::LentMemory& GameMemory() const { return game_memory_; }
 	void                                    GiveGameMemoryBack(); // on a thread of its own, unless an upscaler of Kyty's is chosen again
@@ -128,6 +136,7 @@ private:
 	Upscale::Session          session_;
 	Upscale::FitPolicy        fit_;
 	Memory::LentMemory        game_memory_;
+	std::atomic<long>         most_that_fits_ {std::numeric_limits<long>::max()}; // (Memory::MostThatFits; until it is read nothing is refused, as for unknown figures)
 };
 
 } // namespace Picture::Run

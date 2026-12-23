@@ -278,6 +278,9 @@ Memory::Room Upscaler::RoomFor(UpscalerKind upscaler, int render_h, int output_h
 	        where, UpscalerName(upscaler), render_h, output_h, Memory::Name(room), need, given_back, ms.available, ms.swappable, ms.gpu, ms.gpu_limit);
 	return room;
 }
+void Upscaler::LookForRoom() {
+	most_that_fits_.store(Memory::MostThatFits(Memory::ReadSystemMemory(true)), std::memory_order_relaxed);
+}
 // (An upscaler of Kyty's chosen again meanwhile: the memory would come back beside the helper that starts now. Frames::Decide asks again should that start
 // fail.)
 void Upscaler::GiveGameMemoryBack() {

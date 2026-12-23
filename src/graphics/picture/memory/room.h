@@ -1,5 +1,8 @@
 // Whether something fits into memory: one rule and one margin for everyone who asks (a start, a live switch, frame generation).
 #pragma once
+#include <algorithm>
+#include <limits>
+
 #include "graphics/picture/memory/systemMemory.h"
 
 namespace Picture::Memory {
@@ -19,6 +22,14 @@ constexpr Room Judge(const SystemMemory& now, long need, long given_back) {
 	if (now.gpu >= 0 && now.gpu_limit > 0 && now.gpu + more > now.gpu_limit - kKeepGpuMiB) return Room::GpuFull;
 	if (now.available >= 0 && now.Headroom() - more < kKeepMiB) return Room::NoMemory;
 	return Room::Fits;
+}
+
+// What Judge(now, need, 0) finds room for: every known `need` up to this. For those who may not read the figures themselves and get this one number instead.
+constexpr long MostThatFits(const SystemMemory& now) {
+	long most = std::numeric_limits<long>::max();
+	if (now.gpu >= 0 && now.gpu_limit > 0) most = std::min(most, now.gpu_limit - kKeepGpuMiB - now.gpu);
+	if (now.available >= 0) most = std::min(most, now.Headroom() - kKeepMiB);
+	return most;
 }
 
 constexpr const char* Name(Room r) {

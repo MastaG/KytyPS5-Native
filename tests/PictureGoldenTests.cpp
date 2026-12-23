@@ -1447,7 +1447,10 @@ void PssrMemory() {
 	NU::PreparePssr();
 	g.Play(1, "no room for the upscaler: plain scaling");
 	g_memory = roomy;
-	g.Play(2, "there is room now");
+	g.Play(2, "there is room now, but nobody has looked");
+	NextFrame();
+	MenuLooks();
+	g.Play(3, "the menu's tick has looked");
 }
 void PssrOutside() {
 	PssrGame g;
