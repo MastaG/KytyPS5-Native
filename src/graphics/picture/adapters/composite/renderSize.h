@@ -22,15 +22,13 @@ public:
 	// with a frame of the right size, taken or not, and while the game's passes are not checked yet.
 	static constexpr unsigned kFramesToSay = 120;
 	void                      Refused(Size render);
-	void                      EndRefusals();
-	Size                      RefusedSize() const;                 // any thread; 0 x 0: nothing to tell
-	void                      ForgetRefused() { told_.store(0); } // any thread: the player has chosen anew
+	void                      EndRefusals() { row_.store(0); } // any thread: also when the player has chosen another upscaler, a new row then
+	Size                      RefusedSize() const;             // any thread; 0 x 0: nothing to tell
 
 private:
 	int                   candidate_ = -1;
 	unsigned              seen_      = 0; // frames of it in a row
-	unsigned              refused_   = 0; // frames in a row
-	std::atomic<uint32_t> told_ {0};      // width << 16 | height
+	std::atomic<uint64_t> row_ {0};       // of refused frames: how many << 32, the last one's width << 16 | height
 };
 
 } // namespace Picture::Adapters::Composite

@@ -817,7 +817,7 @@ void CompositeFollows() {
 	}
 	small.Play(91, "the 30th in a row: the route takes that size");
 }
-void CompositeOtherSize() {
+void CompositeOtherSize(void (*then)(CompositeGame&)) {
 	CompositeGame g;
 	g.Start();
 	CompositeGame off(2500, 1400);
@@ -827,6 +827,14 @@ void CompositeOtherSize() {
 		Unrecorded([&] { off.taa.Dispatch(n); });
 	}
 	off.Play(180, "the 120th in a row: it is said");
+	if (then != nullptr) then(off);
+}
+void CompositeOtherSizeKept() { CompositeOtherSize(nullptr); }
+void CompositeOtherSizeChosen() {
+	CompositeOtherSize([](CompositeGame& off) {
+		Choose("another upscaler", UpscalerKind::Hlx);
+		off.Play(181, "refused as before, but not said again at the first frame");
+	});
 }
 // A composite whose globals and UI hang on one root, at a render size the mode table wrote before the start.
 void CompositeRoots() {
@@ -1422,7 +1430,8 @@ const std::vector<Case>& Cases() {
 		    {"composite_raw_scene", "no filter", table, With(planned, With(fsr3, {"KYTY_HLX_DESPECKLE=0"})), CompositeOneFrame},
 		    {"composite_refused", "scenes that are not what the profile says", table, With(planned, fsr3), CompositeRefused},
 		    {"composite_follows", "another render size while the game runs", table, With(planned, fsr3), CompositeFollows},
-		    {"composite_other_size", "a render size the route never takes", table, With(planned, fsr3), CompositeOtherSize},
+		    {"composite_other_size", "a render size the route never takes", table, With(planned, fsr3), CompositeOtherSizeKept},
+		    {"composite_other_size_chosen", "the same, and the player takes another upscaler", table, With(planned, fsr3), CompositeOtherSizeChosen},
 		    {"composite_old_profile", "a profile from an older Kyty: no mask, no camera, looser checks", table,
 		     With(With(old, {planned[1], planned[2]}), fsr3), CompositeOldProfile},
 		    {"composite_roots", "a composite read through a root of pointers", roots, With(r, With(fsr3, {"KYTY_UPSCALER_RR_COMPOSITE=1"})), CompositeRoots},

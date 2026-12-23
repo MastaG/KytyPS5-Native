@@ -1303,7 +1303,7 @@ void ApplySettings(const Settings& in) {
 	if (to.other_upscaler) { // (not at a render size's change: that comes here too)
 		g_full_missing = false; // (another choice: Full is no longer the one asked)
 		g_refusal.Forget();
-		g_render_size.ForgetRefused();
+		g_render_size.EndRefusals();
 	}
 	// A helper goes, running or still starting, when the choice is no longer the one it was started for: another network gets a
 	// fresh one, the title's FSR3 none, and its textures and network are sized for the render and output sizes. Asked for
