@@ -292,7 +292,12 @@ void Stage::Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory
 		std::lock_guard lock(mutex_);
 		asked_for_ = need.output;
 	}
-	if (!Tell(seen, Event::Grant, Why::None, &now, need.more)) return; // (from here on it Holds: an upscaler that starts now waits)
+	if (!Tell(seen, Event::Grant, Why::None, &now, need.more)) return;
+	// From here on it Holds, and an upscaler that starts waits for it. One that asked just before has not seen that, and takes the same memory.
+	if (!Memory::MayTake(Memory::Stage::FrameGen, {.upscaler_ahead = hooks_.facts().upscaler_ahead})) {
+		(void)Tell(seen, Event::TakeBack, Why::Upscaler, nullptr, 0);
+		return;
+	}
 	if (plan.guides && images_.State() == Phase::Leaving) {
 		images_.Reopen();
 		for (auto* b: others_) b->Reopen();

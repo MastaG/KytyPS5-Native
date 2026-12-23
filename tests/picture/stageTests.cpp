@@ -286,6 +286,17 @@ PICTURE_TEST(StageUpscalerFirst) { // both on at the start: frame generation ask
 	CHECK(w.Is(State::Paused, Why::Memory) && w.notices == 3);
 }
 
+PICTURE_TEST(StageUpscalerAtTheSameMoment) { // its start began while frame generation read the memory: one of the two must see the other
+	World w;
+	w.meanwhile = [](World& o) {
+		o.facts.upscaler_ahead = true;
+		CHECK(Memory::MayTake(Memory::Stage::Upscaler, {.framegen_holds = o.stage.Holds()})); // so it takes what is free
+	};
+	w.Choose(kFsr3);
+	w.Look();
+	CHECK(w.Is(State::Paused, Why::Upscaler) && w.HasNothing() && w.kfd.created == 0);
+}
+
 PICTURE_TEST(StageOfFramesItCannotUse) { // the choice stands, and what the player reads is why nothing runs, not what it waited for before
 	const auto run = [](World& w, int looks) { // no frame gets as far as to have guides
 		for (int i = 0; i < looks; i++) {
