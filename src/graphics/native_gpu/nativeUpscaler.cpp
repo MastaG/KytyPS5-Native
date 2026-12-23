@@ -5089,7 +5089,7 @@ UpscalerImages RunsImages() {
 void Register(const std::shared_ptr<Snapshot>& s) {
 	g_inflight[s->id] = s;
 	StartWorker();
-	if (s->gated && s->stage != kPssrStage) PrerecordHint(s->id);
+	if (s->gated && s->use_hlx == 1) PrerecordHint(s->id); // (use_hlx: not a packet's, nor a test mode's)
 }
 
 AdmissionFacts AdmissionNow() {
@@ -5321,11 +5321,11 @@ bool LastPassCanTake(const Snapshot& s) {
 	const auto level = LevelSize(g_level.load());
 	const bool ours  = render == Picture::Size {level.first, level.second};
 	if (ours && whole && AskRun(s, AdmissionNow()) == Admission::Takes) {
-		g_render_size.Taken();
+		g_render_size.EndRefusals();
 		return true;
 	}
 	if (ours || !RuntimeVerified()) {
-		g_render_size.Taken();
+		g_render_size.EndRefusals();
 		return false;
 	}
 	if (static FirstFew tell {3}; tell()) {
@@ -5564,7 +5564,7 @@ Pssr::Reason PssrClosed(uint32_t render_h) {
 	return Memory::Judge(Memory::ReadSystemMemory(true), need, 0) == Memory::Room::Fits ? Pssr::Reason::None : Pssr::Reason::Memory;
 }
 // A packet with a sound contract to the upscaler. None: its work is in `out`. g_mutex is held.
-Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, Pssr::PacketRoute::Step* step, Boundary* out) {
+Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, Boundary* out) {
 	using Pssr::Reason;
 	if (GetMode() != Mode::Hlx) return Reason::Own;
 	if (g_framegen.load() != static_cast<int>(FrameGenMode::Off) && !PssrFrameGen()) return Reason::Settings;
@@ -5577,10 +5577,10 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, P
 	                                                                          .shadow_repair = PssrCbSilWanted(), .near_plane = Prof().taa_near,
 	                                                                          .far_plane = Prof().taa_far, .fov_y = Prof().taa_fov}));
 	g_pssr.NoteColourWay(p, *s, PssrTonemapBridgeWanted() && !compress ? (dlss ? "exposure" : "upscaler") : nullptr);
-	*step         = g_pssr.Follow(p, MonoSec());
-	s->n.reset    = step->reset ? 1 : 0;
-	s->n.frame_ms = step->frame_ms;
-	s->pssr_fov   = g_pssr.FieldOfView(p, PssrLiveFovWanted());
+	const auto step = g_pssr.Follow(p, MonoSec());
+	s->n.reset      = step.reset ? 1 : 0;
+	s->n.frame_ms   = step.frame_ms;
+	s->pssr_fov     = g_pssr.FieldOfView(p, PssrLiveFovWanted());
 	if (AskRun(*s, {.chosen = true, .checked = true, .run = RunNow()}) != Admission::Takes) return Reason::Starting;
 
 	const auto&         input = g_layout.region[kColor];
@@ -5591,7 +5591,10 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, P
 		g_hlx_reset.store(true);
 		return Reason::Layout;
 	}
-	if ((Enabled() || Loader::PssrUnlock::Enabled()) && InsertFrame(s, p.compute_ring, false, out)) return Reason::None;
+	if ((Enabled() || Loader::PssrUnlock::Enabled()) && InsertFrame(s, p.compute_ring, false, out)) {
+		g_pssr.HandedOver(step);
+		return Reason::None;
+	}
 	return RunNow().Open() ? Reason::Pack : Reason::Unavailable;
 }
 } // namespace
@@ -5620,7 +5623,6 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 		return false;
 	}
 	Reason                       reason = p.verdict.LinearReady() ? Reason::Probe : Reason::Unsafe;
-	Pssr::PacketRoute::Step      step;
 	std::optional<Gpu::TableRef> plain; // plain scaling writes the output, with this table
 	if (p.verdict.LinearReady() && mode != Pssr::Mode::Probe) {
 		if (!g_pssr_ready) {
@@ -5637,7 +5639,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 				reason = Reason::Busy;
 			} else {
 				g_sequence = id;
-				reason     = Pssr::UpscalerContract(p.r, p.e, p.verdict) ? PssrUpscale(p, packet, id, &step, out) : Reason::Contract;
+				reason     = Pssr::UpscalerContract(p.r, p.e, p.verdict) ? PssrUpscale(p, packet, id, out) : Reason::Contract;
 				if (reason != Reason::None) {
 					*out           = Boundary {};
 					out->retire_id = id; // (the table is read until then)
@@ -5653,7 +5655,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 		EmitPlainScale(out->before, at, *plain, colour, {p.r.width, p.r.height}, output, {output.Width5() + 1u, output.Height5() + 1u});
 	}
 	const Outcome outcome = reason == Reason::None ? Outcome::Upscaled : plain ? Outcome::Plain : Outcome::None;
-	g_pssr.Done(p, outcome, reason, step, mode, MonoSec());
+	g_pssr.Done(p, outcome, reason, mode, MonoSec());
 	if (outcome == Outcome::Upscaled) WatchPssrFrameRate();
 	return outcome != Outcome::None;
 }

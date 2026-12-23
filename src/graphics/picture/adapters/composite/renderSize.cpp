@@ -24,7 +24,7 @@ std::optional<int> RenderSizeFollower::Live(int seen, int current, int highest, 
 void RenderSizeFollower::Refused(Size render) {
 	if (++refused_ >= kFramesToSay) told_.store((render.w << 16u) | (render.h & 0xffffu));
 }
-void RenderSizeFollower::Taken() {
+void RenderSizeFollower::EndRefusals() {
 	refused_ = 0;
 	ForgetRefused();
 }

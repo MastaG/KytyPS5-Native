@@ -42,7 +42,8 @@ Arrival Read(const uint32_t* body, uint32_t dwords, const Place& place, const Ba
 
 enum class Outcome : uint8_t { None, Plain, Upscaled }; // who writes the output
 
-// One for the process. Any thread; no call waits for another part of Kyty.
+// One for the process. Any thread; no call waits for another part of Kyty. From Follow to HandedOver the caller holds a lock of its own, so
+// that no other packet comes in between.
 class PacketRoute {
 public:
 	// Gives the packet its number.
@@ -58,20 +59,21 @@ public:
 
 	// How the packet follows the last one that was handed over.
 	struct Step {
-		History to;
-		uint32_t          generation = 0; // of the game's PSSR context
-		bool              reset      = false;
-		float             frame_ms   = 0;
+		History  to;
+		uint32_t generation = 0; // of the game's PSSR context
+		bool     reset      = false;
+		float    frame_ms   = 0;
 	};
 	Step Follow(const Arrival& packet, double now) const;
+	void HandedOver(const Step& step); // the upscaler has got it: the next one follows it
 
-	// What became of the packet: counted, told to the menu, and logged now and then. `step`: of an upscaled one.
-	void Done(const Arrival& packet, Outcome outcome, Reason reason, const Step& step, Mode mode, double now);
+	// What became of the packet: counted, told to the menu, and logged now and then.
+	void Done(const Arrival& packet, Outcome outcome, Reason reason, Mode mode, double now);
 
 	struct Status {
-		int64_t     plain_since_ms = 0;       // plain scaling has written every frame since then; 0: the last was upscaled
+		int64_t     plain_since_ms = 0; // plain scaling has written every frame since then; 0: the last was upscaled
 		const char* plain_reason   = nullptr;
-		int64_t     unwritten_ms   = -1;      // for how long nothing has written the output; -1: no packet has come yet
+		int64_t     unwritten_ms   = -1; // for how long nothing has written the output; -1: no packet has come yet
 	};
 	Status Now() const;
 	// Packets handed to the upscaler: at the same time the count of the game's real frames.
@@ -88,7 +90,7 @@ private:
 
 	mutable std::mutex mutex_; // over all below
 	LogGate            gate_;
-	History  last_; // the last packet handed over
+	History            last_; // the last packet handed over
 	uint32_t           generation_ = 0;
 	float              projection_[16] {};
 	bool               projection_new_ = false;

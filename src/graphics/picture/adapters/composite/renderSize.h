@@ -10,8 +10,7 @@
 namespace Picture::Adapters::Composite {
 
 // Sizes are levels of the grid that the render presets use; a size that is none is below 0. The upscaler has to start again for another
-// size, so it follows only what lasts. Not synchronised but for what the player is told: the
-// frames' lock is held.
+// size, so it follows only what lasts. The frames' lock is held, except where it says any thread.
 class RenderSizeFollower {
 public:
 	// The start has written two sizes, one for each of the game's display modes: `seen` shows which mode is on. The level to go to, if it is
@@ -23,13 +22,13 @@ public:
 	static constexpr unsigned kFramesToFollow = 30;
 	std::optional<int>        Live(int seen, int current, int highest, bool whole);
 
-	// A frame of a size the upscaler was not made for goes without it. After kFramesToSay of them in a row the player is told.
+	// A frame of a size the upscaler was not made for goes without it. After kFramesToSay of them in a row the player is told. The row ends
+	// with a frame of the right size, taken or not, and while the game's passes are not checked yet.
 	static constexpr unsigned kFramesToSay = 120;
 	void                      Refused(Size render);
-	void                      Taken();
-	// Any thread:
-	Size RefusedSize() const; // 0 x 0: nothing to tell
-	void ForgetRefused() { told_.store(0); } // (the player has chosen anew)
+	void                      EndRefusals();
+	Size                      RefusedSize() const;                 // any thread; 0 x 0: nothing to tell
+	void                      ForgetRefused() { told_.store(0); } // any thread: the player has chosen anew
 
 private:
 	int                   candidate_ = -1;

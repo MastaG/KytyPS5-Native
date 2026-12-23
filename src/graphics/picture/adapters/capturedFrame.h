@@ -24,7 +24,7 @@ inline constexpr const char* kNames[kResCount]   = {"r_input_color_jittered", "r
 
 struct Resource {
 	uint64_t              handle = 0;
-	Gpu::Texture t {};
+	Gpu::Texture          t {};
 	bool                  present = false;
 };
 // CapturedFrame::stage: up to 4 the jobs of a game's FSR 3 seen so far (4: all, or a TAA, which is one pass), then these.
@@ -49,7 +49,7 @@ struct CapturedFrame {
 	float                      pssr_fov = 0;     // (stage kPssrStage, KYTY_PSSR_FG_LIVE_FOV) the matched projection's vertical FOV
 	uint32_t                   pssr_flags = 0; // (KYTY_NATIVE_PSSR=hlx-hdr, stage kPssrStage) the helper's creation flags
 	uint32_t                   pssr_pack  = 0; // (stage kPssrStage) pssr_pack.s's mode bits for the colour copy (Pssr::PackMode); 0 copy4
-	Gpu::Texture      pssr_exposure {}; // (KYTY_PSSR_TONEMAP_BRIDGE, mode bit kPackTonemap) the packet's 1x1 exposure image
+	Gpu::Texture               pssr_exposure {}; // (KYTY_PSSR_TONEMAP_BRIDGE, mode bit kPackTonemap) the packet's 1x1 exposure image
 	std::array<Resource, kResCount> res {};
 	std::array<std::array<uint32_t, 2>, kResCount> dims {}; // this frame's packed extent per resource
 	std::array<uint32_t, 4>    mv_view {}; // (taa.motion_reconstruction) the view constant buffer's V#, read at the TAA's dispatch

@@ -81,7 +81,7 @@ PICTURE_TEST(PssrStatus) {
 	PacketRoute r;
 	CHECK(r.Now().unwritten_ms == -1 && r.Now().plain_since_ms == 0);
 	Arrival    p;
-	const auto done = [&](Outcome o, Reason why, double now) { r.Done(p, o, why, {}, Mode::HlxHdr, now); };
+	const auto done = [&](Outcome o, Reason why, double now) { r.Done(p, o, why, Mode::HlxHdr, now); };
 	r.Count(p);
 	CHECK(p.number == 1);
 	done(Outcome::None, Reason::Busy, 10);
@@ -108,7 +108,7 @@ PICTURE_TEST(PssrFollows) {
 	PacketRoute r;
 	const auto  next = [&r](const Arrival& p, double now, bool handed = true) {
 		const auto step = r.Follow(p, now);
-		if (handed) r.Done(p, Outcome::Upscaled, Reason::None, step, Mode::HlxHdr, now);
+		if (handed) r.HandedOver(step);
 		return step;
 	};
 	auto s = next(Sent(1), 1);

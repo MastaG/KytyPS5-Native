@@ -5,6 +5,7 @@
 #include "picture/frames.h"
 #include "picture/shaders.h"
 
+#include <cmath>
 #include <cstring>
 
 using namespace Picture;
@@ -49,7 +50,7 @@ PICTURE_TEST(RenderSizeRefusedIsToldLate) {
 	CHECK(f.RefusedSize() == none);
 	f.Refused(odd);
 	CHECK(f.RefusedSize() == odd);
-	f.Taken();
+	f.EndRefusals();
 	CHECK(f.RefusedSize() == none);
 	f.Refused(odd);
 	CHECK(f.RefusedSize() == none);
@@ -299,6 +300,26 @@ PICTURE_TEST(HandoverHistory) {
 	// Without the strict rules only a pause ends the history.
 	w.pass.strict = false;
 	CHECK(frame(9, 20, 1.32).n.reset == 0 && frame(10, 21, 1.5).n.reset == 1);
+}
+
+PICTURE_TEST(HandoverPause) { // (not the strict rules: theirs have a limit of their own)
+	const auto after = [](double seconds) {
+		Way w;
+		w.pass.strict = false;
+		for (const double now: {1.0, 1.0 + seconds}) {
+			w.Taa(1);
+			w.h.Arm(1, kAll, false);
+			const auto s = w.Take(now);
+			CHECK(s);
+			if (now != 1.0) return *s;
+			CHECK(s->n.reset == 1 && s->n.frame_ms == 16.6667f); // the first one
+		}
+		return CapturedFrame {};
+	};
+	CHECK(after(0.099).n.reset == 0 && std::fabs(after(0.099).n.frame_ms - 99) < 0.01f);
+	CHECK(after(0.101).n.reset == 1 && after(0.101).n.frame_ms == 16.6667f);
+	CHECK(after(0.0011).n.reset == 0 && std::fabs(after(0.0011).n.frame_ms - 1.1f) < 0.01f);
+	CHECK(after(0.0009).n.reset == 0 && after(0.0009).n.frame_ms == 16.6667f); // (too short to be a frame's time; the history holds)
 }
 
 PICTURE_TEST(HandoverCamera) {

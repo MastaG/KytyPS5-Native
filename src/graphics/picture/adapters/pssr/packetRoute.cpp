@@ -67,8 +67,8 @@ float PacketRoute::FieldOfView(const Arrival& packet, bool wanted) {
 	std::lock_guard lock(mutex_);
 	if (!std::exchange(projection_new_, false) || !wanted) return 0;
 	Upscale::CameraPlanes camera;
-	const bool             matched = MatchProjection(packet.r, packet.e, projection_, &camera);
-	const uint64_t         n       = matched ? ++matched_ : ++missed_;
+	const bool            matched = MatchProjection(packet.r, packet.e, projection_, &camera);
+	const uint64_t        n       = matched ? ++matched_ : ++missed_;
 	if (n <= 2 || (matched_ + missed_) % 1800 == 0) {
 		LogJson("{\"event\":\"pssr_live_fov\",\"matched\":%d,\"fov\":%.6g,\"near\":%.6g,\"far\":%.6g,\"matches\":%llu,\"misses\":%llu}", matched ? 1 : 0,
 		        camera.fov_y, camera.near_plane, camera.far_plane, Ull(matched_), Ull(missed_));
@@ -96,11 +96,15 @@ PacketRoute::Step PacketRoute::Follow(const Arrival& packet, double now) const {
 	return step;
 }
 
-void PacketRoute::Done(const Arrival& packet, Outcome outcome, Reason reason, const Step& step, Mode mode, double now) {
+void PacketRoute::HandedOver(const Step& step) {
+	std::lock_guard lock(mutex_);
+	last_       = step.to;
+	generation_ = step.generation;
+}
+
+void PacketRoute::Done(const Arrival& packet, Outcome outcome, Reason reason, Mode mode, double now) {
 	std::lock_guard lock(mutex_);
 	if (outcome == Outcome::Upscaled) {
-		last_       = step.to;
-		generation_ = step.generation;
 		upscaled_.fetch_add(1);
 		status_.plain_since_ms = 0;
 	} else if (outcome == Outcome::Plain) {
