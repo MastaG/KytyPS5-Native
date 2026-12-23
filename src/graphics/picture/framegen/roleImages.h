@@ -50,7 +50,8 @@ public:
 	void Drop(int set);     // they will not be made, or nobody will show them: the set is free again
 
 	// PRESENT: the set of frame `want`, or with 0 (not known) the newest one; in both cases only one after `after`. Complete sets of older
-	// frames are freed, they will never be shown. Give it back with Release.
+	// frames are freed, they will never be shown. Give it back with Release. kNoGuides: none, and none is freed (it says nothing about which
+	// frame is shown, and the next flip may want one that waits).
 	bool Take(uint64_t after, uint64_t want, GuideFrame* out);
 	void Release(int set);
 

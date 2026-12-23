@@ -103,6 +103,7 @@ void PacketRoute::HandedOver(const Step& step) {
 }
 
 void PacketRoute::Done(const Arrival& packet, Outcome outcome, Reason reason, Mode mode, double now) {
+	if (outcome != Outcome::None && written_ != nullptr) written_(packet.r.output);
 	std::lock_guard lock(mutex_);
 	if (outcome == Outcome::Upscaled) {
 		upscaled_.fetch_add(1);

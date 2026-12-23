@@ -8,7 +8,7 @@ From the game's frame to the one on screen: which frame it is, its upscaling, th
 | `gpu/` | guest reads, own buffers, the control page with Kyty's programs, command words | 1 |
 | `memory/` | what is free, what each part needs, memory lent back to the system | 1 |
 | `facts/` | what is known of one executable, as plain data | 1 |
-| `ledger/` | which frame a flip shows | 2 |
+| `ledger/` | which frame a flip shows, so whose guides it has, and two checks of it: beside the code before it, and by a number in the picture | 2 |
 | `upscale/`, `framegen/` | the two stages; neither knows the other | 3 |
 | `adapters/` | how a game asks for upscaling: PSSR, FSR 3, its own TAA; what frame generation takes from its frame: `guideCopy`, `hud/` | 4 |
 | `titles/` | reads those facts from files, checks the running executable, sets its render size | 5 |

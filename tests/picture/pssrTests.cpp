@@ -7,6 +7,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <vector>
 #include <limits>
 
 using namespace Picture;
@@ -95,6 +96,20 @@ PICTURE_TEST(PssrStatus) {
 	CHECK(r.Now().plain_since_ms == 0 && r.Upscaled() == 1 && r.Plain() == 2);
 	done(Outcome::Plain, Reason::Requested, 16); // (asked for: nothing to tell)
 	CHECK(r.Now().plain_since_ms == 0);
+}
+
+namespace {
+std::vector<uint32_t> g_written; // the first word of each output image told of
+}
+PICTURE_TEST(PssrTellsWhatIsWritten) {
+	PacketRoute r([](const uint32_t (&output)[8]) { g_written.push_back(output[0]); });
+	g_written.clear();
+	Arrival p;
+	for (const auto outcome: {Outcome::None, Outcome::Plain, Outcome::Upscaled}) {
+		p.r.output[0]++;
+		r.Done(p, outcome, Reason::None, Mode::HlxHdr, 1);
+	}
+	CHECK((g_written == std::vector<uint32_t> {2, 3})); // (nothing wrote the first)
 }
 
 PICTURE_TEST(PssrReasonsHaveNames) { // the menu's status asks for some by name

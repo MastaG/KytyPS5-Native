@@ -37,7 +37,7 @@ struct FrameRef {
 	bool          hdr    = false; // BT.2100 PQ in A2B10G10R10
 	bool          linear = false; // linear SDR values
 	vk::Format    format = vk::Format::eUndefined;
-	uint64_t      guides = 0;       // the boundary of the frame's guides (depth, motion, picture without HUD); 0: not known
+	uint64_t      guides = 0;       // the boundary of the frame's guides (depth, motion, picture without HUD); 0: not known, kNoGuides: it has none
 	vk::Image     image  = nullptr; // the view's image: a dump copies the generated frame from it
 };
 

@@ -60,9 +60,13 @@ public:
 	// vblank every period instead of one per flip).
 	[[nodiscard]] bool           FrameGenDynamic();
 	void                         ClearLayer(int bus);
-	// Frame generation: the native upscaler boundary whose guides belong to `frame` (NativeUpscaler::FgFlipBoundary).
+	// Frame generation: the native upscaler boundary whose guides belong to `frame` (0: not known; kNoGuides: it has none).
 	void                         SetFrameGuides(Frame& frame, uint64_t boundary);
 	void                         Discard(Frame& frame);
+	// KYTY_FRAME_LEDGER=stamp, GPU thread: small squares of `frame`'s picture (graphics/picture/ledger/stamp.h, the ways `ways`), copied by
+	// `command` behind the frame's own copy. Those of earlier flips that the GPU has finished are handed to StampRead first. Nobody waits;
+	// what became of this flip's goes to StampCopied.
+	void                         ReadStamp(CommandBuffer& command, Frame& frame, uint64_t request, uint32_t ways);
 
 	// Direct scan-out flips (window/directPresent.h). Null when unavailable: KYTY_DIRECT_PRESENT not 1,
 	// not an X11 window, or the X server cannot take the display buffers.

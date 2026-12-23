@@ -17,6 +17,7 @@
 // KYTY_NATIVE_UPSCALER=probe|roundtrip|passthrough selects the mode; unset: off. No game file, guest
 // shader or guest memory outside the named FSR3 output is written; probe writes only Kyty's staging.
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -121,6 +122,15 @@ bool TaaWanted();
 // compute program, `ud` COMPUTE_USER_DATA_0..15 (bit i of `ud_have`: register i was written). When the shader is the
 // profile's TAA pass, its inputs are read through the profile's paths and queued for TakeBoundary.
 void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t ud_have, bool compute_ring = false);
+// KYTY_FRAME_LEDGER, the translator: which dispatch is the first packet of an upscale call the title data names, whatever upscaler is on.
+// ByShader: a title's TAA pass; TaaCapture and TaaNoteIndirect tell the ledger when they meet it, StartsUpscaleCall answers where they are not
+// asked. ByPacket: the first jobs of the FSR 3 invocations not taken yet (UpscaleCallPackets writes at most `room` of them and says how many),
+// asked again only when g_upscale_calls changed. None: no dispatch (a raster TAA is a draw; on the PSSR route the PSSR packets are the calls).
+enum class UpscaleCalls : uint8_t { None, ByShader, ByPacket };
+UpscaleCalls UpscaleCallsBy();
+bool     StartsUpscaleCall(uint64_t shader);
+uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room);
+inline std::atomic<uint32_t> g_upscale_calls {0};
 // The translator, at a DISPATCH_INDIRECT while a TAA profile is loaded: counted for the diagnostic (not captured).
 void TaaNoteIndirect(uint64_t shader, bool compute_ring);
 // Raster TAA input capture. The matching consumer's boundary executes before its dispatch.
@@ -227,7 +237,7 @@ void NoteKeepTaaShader(uint64_t shader, bool dispatch);
 // Presenter thread: the guide buffer once allocated (a new DMA-BUF fd the caller owns), else -1.
 int  FgBufferFd(uint64_t* size, uint64_t* generation);
 // Presenter, at a flip: the set of boundary `want` (the boundary that flip follows, FgFlipBoundary), held until
-// FgRelease; older ones are dropped. `want` 0 (unknown): the newest complete set newer than `after`.
+// FgRelease; older ones are dropped. `want` 0 (unknown): the newest complete set newer than `after`; kNoGuides: none.
 bool FgTake(uint64_t after, FgFrame* out, uint64_t want = 0);
 // The label tracker, at a flip of display buffer `index`, in GPU order: the last boundary before it is that flip's
 // frame's (the title may already be a frame further on the GPU when the presenter shows the flip).
@@ -248,7 +258,7 @@ bool FgWatchDisplay();
 // emitted guides drew that buffer.
 bool FgNoteDisplayWrite(uint64_t target); // (true: `target` is in a display buffer)
 // VideoOut, at a flip of the buffer at `buffer` (index `index`): the guides of the frame whose image it holds,
-// else FgFlipBoundary(index).
+// else FgFlipBoundary(index). (KYTY_FRAME_LEDGER=2: this and FgFlipBoundary only go to the log, the ledger decides.)
 uint64_t FgFlipGuides(uint64_t buffer, int index);
 void FgRelease(int set);
 // KYTY_NATIVE_GPU_PASSTHROUGH: a command buffer runs as the game wrote it and is only scanned, and the scan takes out what the functions above

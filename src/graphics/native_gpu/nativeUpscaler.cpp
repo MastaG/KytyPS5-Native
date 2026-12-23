@@ -1,4 +1,5 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/native_gpu/frameLedgerStamp.h"
 #include "common/childLauncher.h"
 #include "graphics/native_gpu/imagePipeline.h"
 #include "graphics/presentation/postFx.h" // (the Sharpening row in both branches)
@@ -274,7 +275,7 @@ std::atomic<int>  g_layout_hdr {-1};     // the variant HLX's flags were sent fo
 // The PSSR context's output size the running helper was laid out for. Its own output image is smaller with Upscale to
 // 1800p / 1440p, so the packets are compared with this (Pssr::MadeFor), not with the helper's output region.
 std::atomic<uint32_t> g_pssr_layout_out_w {0}, g_pssr_layout_out_h {0};
-Pssr::PacketRoute             g_pssr; // the PSSR packets' way
+Pssr::PacketRoute             g_pssr {Picture::StampOutputWritten}; // the PSSR packets' way
 // The way to the game's last pass. g_handover and g_render_size: under g_mutex.
 Composite::RenderSizeFollower g_render_size;
 Composite::Handover           g_handover;
@@ -1685,10 +1686,9 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 		s.packet = packet;
 		s.shader = At<uint64_t>(shader + 16);
 		NoteInvocation(s);
-		if (g_pending.size() >= 32) {
-			g_pending.pop_front();
-		}
+		if (g_pending.size() >= 32) g_pending.pop_front();
 		g_pending.push_back(std::make_shared<Snapshot>(s));
+		g_upscale_calls.fetch_add(1, std::memory_order_release);
 		g_building.erase(it);
 	}
 }
@@ -1748,6 +1748,19 @@ bool TaaWanted() {
 }
 void TaaNoteIndirect(uint64_t shader, bool compute_ring) {
 	if (Prof().taa) TheTaa().Indirect(shader, compute_ring);
+}
+UpscaleCalls UpscaleCallsBy() {
+	if (Prof().taa) return Prof().taa_raster || PssrSession() ? UpscaleCalls::None : UpscaleCalls::ByShader;
+	return Enabled() ? UpscaleCalls::ByPacket : UpscaleCalls::None;
+}
+bool StartsUpscaleCall(uint64_t shader) { return UpscaleCallsBy() == UpscaleCalls::ByShader && TheTaa().RoleOf(shader) == Taa::Adapter::Role::Taa; }
+uint32_t UpscaleCallPackets(uint64_t* packets, uint32_t room) {
+	std::lock_guard guard(g_mutex);
+	uint32_t        n = 0;
+	for (const auto& s: g_pending) {
+		if (n < room && s->job_packets[0] != 0) packets[n++] = s->job_packets[0];
+	}
+	return n;
 }
 
 // ---- frame generation's picture without HUD (graphics/picture/adapters/hud; its ways.h says which way a title has) ----
@@ -1817,7 +1830,8 @@ Taa::Diagnostics::Options TaaDiagnosticsWanted() {
 Taa::Adapter& TheTaa() {
 	static auto& taa = *new Taa::Adapter(Prof(), {.jitter_measured_at = g_switches.taa.jitter_measured_at,
 	                                              .log_shaders        = g_switches.diagnostics.log_shaders,
-	                                              .diagnostics        = TaaDiagnosticsWanted()},
+	                                              .diagnostics        = TaaDiagnosticsWanted(),
+	                                              .began              = Picture::LedgerCallBegan},
 	                                     TheCalibration());
 	return taa;
 }
@@ -2188,6 +2202,7 @@ std::shared_ptr<Snapshot> Claim(uint64_t packet, uint64_t shader) {
 	if (it == g_pending.end()) return nullptr;
 	auto s = *it;
 	g_pending.erase(it);
+	if (s->job_packets[0] != 0) g_upscale_calls.fetch_add(1, std::memory_order_release);
 	return s;
 }
 bool TakeFrame(uint64_t packet, uint64_t shader, bool compute_ring, bool reader, Boundary* out) {
@@ -2195,6 +2210,7 @@ bool TakeFrame(uint64_t packet, uint64_t shader, bool compute_ring, bool reader,
 	std::lock_guard lock(g_mutex);
 	const auto      s = Claim(packet, shader);
 	if (s == nullptr) return false;
+	Picture::StampMade(*s);
 	if (CompositeRouteWanted() && !Calibrating()) return HandOver(*s, compute_ring, out);
 	return InsertFrame(s, compute_ring, reader, out);
 }
@@ -2379,6 +2395,7 @@ void PssrObserveDispatch(uint64_t shader, uint64_t table) {
 void PreparePssr() {
 	// (here and not on the translator: an allocation there can wait behind the GPU work it still owes)
 	if (const auto mode = PssrMode(); mode == Pssr::Mode::Linear || mode == Pssr::Mode::HlxHdr) g_pssr_ready = EnsureControl();
+	if (Picture::LedgerStampOn()) Picture::StampInstall(EnsureControl() ? &g_control : nullptr);
 }
 
 bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier,
@@ -2473,6 +2490,7 @@ std::shared_ptr<Snapshot> TakeLastPass(uint64_t packet, uint64_t ps, const Compo
 	const auto s = std::make_shared<Snapshot>(*frame);
 	s->id        = ++g_sequence;
 	if (strict) NoteStrictFrame(*s);
+	Picture::StampMade(*s);
 	if (!InsertFrame(s, false, false, out)) return nullptr;
 	if (strict && out->gate != 0) g_handover.HandedOver();
 	return s;
@@ -2624,6 +2642,14 @@ std::array<FgDisplayRecord, 16> g_fg_display {};
 // The title's video-out buffers (registration order; written before `addr` is published).
 std::array<std::atomic<uint64_t>, 16> g_disp_addr {}, g_disp_size {};
 std::atomic<bool>                     g_disp_any {false};
+// The one `address` lies in; 0: none.
+uint64_t DisplayBufferAt(uint64_t address) {
+	for (unsigned i = 0; i < g_disp_addr.size() && address != 0; i++) {
+		const uint64_t a = g_disp_addr[i].load(std::memory_order_acquire);
+		if (a != 0 && address >= a && address < a + g_disp_size[i].load(std::memory_order_acquire)) return a;
+	}
+	return 0;
+}
 struct FgPairing {
 	uint64_t flips = 0, same = 0, earlier = 0, later = 0, no_image = 0, no_tag = 0, stale = 0;
 } g_fg_pairing; // (g_fg_display_mutex)
@@ -2639,19 +2665,13 @@ void FgAddDisplayBuffer(uint64_t addr, uint64_t size) {
 	if (addr == 0 || size == 0) {
 		return;
 	}
-	for (unsigned i = 0; i < g_disp_addr.size(); i++) {
-		if (g_disp_addr[i].load(std::memory_order_acquire) == addr) {
-			g_disp_size[i].store(size, std::memory_order_release);
-			return;
-		}
-	}
-	for (unsigned i = 0; i < g_disp_addr.size(); i++) {
-		if (g_disp_addr[i].load(std::memory_order_acquire) == 0) {
-			g_disp_size[i].store(size, std::memory_order_release);
-			g_disp_addr[i].store(addr, std::memory_order_release);
-			g_disp_any.store(true, std::memory_order_release);
-			return;
-		}
+	for (unsigned i = 0; i < g_disp_addr.size(); i++) { // (filled in order, never emptied: its entry, or the first free one)
+		const uint64_t a = g_disp_addr[i].load(std::memory_order_acquire);
+		if (a != 0 && a != addr) continue;
+		g_disp_size[i].store(size, std::memory_order_release);
+		g_disp_addr[i].store(addr, std::memory_order_release);
+		g_disp_any.store(true, std::memory_order_release);
+		return;
 	}
 }
 bool FgWatchDisplay() {
@@ -2687,16 +2707,7 @@ uint32_t PassthroughHookShader(uint64_t addr) {
 	return kPtShaderNone;
 }
 bool PassthroughHookDisplay(uint64_t base) {
-	if (base == 0) {
-		return false;
-	}
-	for (unsigned i = 0; i < g_disp_addr.size(); i++) {
-		const uint64_t a = g_disp_addr[i].load(std::memory_order_acquire);
-		if (a != 0 && base >= a && base < a + g_disp_size[i].load(std::memory_order_acquire)) {
-			return true;
-		}
-	}
-	return false;
+	return DisplayBufferAt(base) != 0;
 }
 uint32_t PassthroughHookDisplayBits(const uint64_t* cb) {
 	uint64_t lo[16], hi[16];
@@ -2740,13 +2751,7 @@ bool FgNoteDisplayWrite(uint64_t target) {
 	if (target == 0 || !g_fg.Ready()) {
 		return false;
 	}
-	uint64_t buffer = 0;
-	for (unsigned i = 0; i < g_disp_addr.size() && buffer == 0; i++) {
-		const uint64_t a = g_disp_addr[i].load(std::memory_order_acquire);
-		if (a != 0 && target >= a && target < a + g_disp_size[i].load(std::memory_order_acquire)) {
-			buffer = a;
-		}
-	}
+	const uint64_t buffer = DisplayBufferAt(target);
 	if (buffer == 0) {
 		return false;
 	}
@@ -2754,24 +2759,11 @@ bool FgNoteDisplayWrite(uint64_t target) {
 		return true;
 	}
 	std::lock_guard  lock(g_fg_display_mutex);
-	FgDisplayRecord* r     = nullptr;
-	FgDisplayRecord* empty = nullptr;
-	for (auto& e: g_fg_display) {
-		if (e.addr == buffer) {
-			r = &e;
-			break;
-		}
-		if (e.addr == 0 && empty == nullptr) {
-			empty = &e;
-		}
+	const auto r = std::find_if(g_fg_display.begin(), g_fg_display.end(), [&](const auto& e) { return e.addr == buffer || e.addr == 0; });
+	if (r == g_fg_display.end()) {
+		return true;
 	}
-	if (r == nullptr) {
-		if (empty == nullptr) {
-			return true;
-		}
-		r       = empty;
-		r->addr = buffer;
-	}
+	r->addr = buffer; // (filled in order, never emptied)
 	if (r->n > 0 && r->ids[(r->n - 1) % 4] == id) {
 		return true; // the same frame's further draws (its UI)
 	}
@@ -2787,9 +2779,7 @@ bool FgNoteDisplayWrite(uint64_t target) {
 void FgPssrDisplayDraw(uint64_t ps, uint64_t target, uint32_t format) {
 	static std::atomic<bool> done {false};
 	if (done.load(std::memory_order_relaxed) || ps == 0 || target == 0 || !PssrFrameGen()) return;
-	bool registered = false;
-	for (unsigned i = 0; i < g_disp_addr.size() && !registered; i++) registered = g_disp_addr[i].load(std::memory_order_acquire) == target;
-	if (!registered) return;
+	if (DisplayBufferAt(target) != target) return;
 	static std::mutex          m;
 	static std::vector<uint64_t> seen;
 	std::lock_guard            lock(m);
@@ -2851,6 +2841,7 @@ uint64_t FgFlipGuides(uint64_t buffer, int index) {
 }
 bool FgTake(uint64_t after, FgFrame* out, uint64_t want) {
 	if (g_fg.Take(after, want, out)) return true;
+	if (want == Picture::FrameGen::kNoGuides) return false; // (no miss: the flip has none)
 	static Picture::FirstFew misses {12};
 	if (misses()) {
 		LogJson("{\"event\":\"framegen_miss\",\"want\":%llu,\"after\":%llu,\"last_boundary\":%llu,\"sets\":[%s]}", static_cast<unsigned long long>(want),
@@ -2897,6 +2888,9 @@ bool TaaWanted() {
 }
 void TaaCapture(uint64_t, uint64_t, const uint32_t*, uint32_t, bool) {}
 void TaaNoteIndirect(uint64_t, bool) {}
+UpscaleCalls UpscaleCallsBy() { return UpscaleCalls::None; }
+bool     StartsUpscaleCall(uint64_t) { return false; }
+uint32_t UpscaleCallPackets(uint64_t*, uint32_t) { return 0; }
 bool TaaRasterConsumerMatch(uint64_t) { return false; }
 void TaaRasterCapture(uint64_t, const uint32_t*, uint32_t, uint64_t) {}
 bool TaaBoundaryBeforeDispatch() { return false; }

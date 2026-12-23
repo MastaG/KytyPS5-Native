@@ -14,6 +14,7 @@
 #include <cstring>
 #include <functional>
 #include <map>
+#include <memory>
 #include <vector>
 
 namespace SF = Libs::Graphics::NativeGpu::SafeForms;
@@ -569,6 +570,115 @@ void TestHookHl() {
 	(void)at;
 }
 
+// (ours) Options::watch (KYTY_FRAME_LEDGER): every draw into a display buffer is told once, with the targets the CP has there: a push, pop and
+// clear of the context followed, slots without a format or masked off left out, two runs of one IB told apart. Of the draws that run as written
+// one behind the other the first is told alone. Draws elsewhere are not told, and where they go is asked only when a target changed. The plan is
+// the same as without it.
+void TestWatch() {
+	constexpr uint32_t kFormat = 9u << 2u; // CB_COLOR0_INFO.FORMAT
+	const auto state  = [](uint32_t command) { return std::vector<uint32_t> {Pkt3(0x12, 1), command}; };
+	const auto target = [&](uint32_t base) { return Cat({SetCtx(0x318u, {base}), SetCtx(0x31Cu, {kFormat})}); };
+	const auto two    = std::vector<uint32_t> {Pkt3(0x35, 4), 3, 0, 3, 0}; // DRAW_INDEX_OFFSET_2, which no batch takes
+	const auto ib     = Cat({Draw(), SetSh(0x240u, {1u})});
+	const auto table  = std::vector<uint32_t> {0x31Cu, kFormat, 0x318u, 0x7000u, 0x08Eu, 0xfu, 0xffffffffu, 0u};
+	const auto call   = Ib(kIb, static_cast<uint32_t>(ib.size()));
+	const auto top    = Cat({target(0x5000u), Draw(), Draw(), state(1), target(0x6000u), Draw(), state(2), Draw(), // the pushed target again
+	                         SetCtx(0x08Eu, {0u}), Draw(), SetCtx(0x08Eu, {0xfu}), two,                             // masked off, and on
+	                         call, call, state(3), Draw(), {Pkt3(0x9F, 4), static_cast<uint32_t>(kLabel), static_cast<uint32_t>(kLabel >> 32u), 0x80000000u, 4u},
+	                         Draw(), state(2), Draw(), SetCtx(0x31Cu, {0u}), Draw()});
+	const std::vector<uint64_t> want {0x500000u, 0x500000u, 0x500000u, 0x500000u, 0x500000u, 0x500000u, 0x700000u, 0x500000u}; // (0x600000 is none)
+	constexpr uint32_t          kAsked = 8; // the first draw; the push, its new target, the pop; push and clear, the table, the pop; no format
+	const std::function<uint32_t(const SF::HookQuery&)> hook = [](const SF::HookQuery& q) -> uint32_t { return q.op == 0x2Du ? SF::kHookCut : 0u; };
+	const std::bitset<1024>                             none;
+	for (int way = 0; way < 4; way++) { // batched or one by one, the draws in the segments or cut by a hook
+		const auto scan = [&](SF::TargetWatch* watch, SF::HookRegs* regs) {
+			auto s = std::make_unique<Scan>(true);
+			s->mem[kIb]       = ib;
+			s->mem[kLabel]    = table;
+			s->opt.keep_ctx   = &none;
+			s->opt.one_by_one = (way & 1) != 0;
+			s->opt.watch      = watch;
+			s->opt.view       = [m = &s->mem](uint64_t va, uint64_t dwords) -> const uint32_t* {
+                const auto it = m->find(va);
+                return it != m->end() && dwords <= it->second.size() ? it->second.data() : nullptr;
+			};
+			if ((way & 2) != 0) {
+				s->opt.hook_cut  = &hook;
+				s->opt.hook_regs = regs;
+			}
+			s->Run(top);
+			return s;
+		};
+		std::vector<uint64_t> seen, at;
+		std::vector<uint32_t> runs;
+		SF::TargetWatch       watch;
+		uint32_t              asked = 0;
+		watch.display = [&](const uint64_t(&targets)[8]) {
+			asked++;
+			return targets[0] == 0x500000u || targets[0] == 0x700000u ? 1u : 0u;
+		};
+		watch.draw = [&](uint64_t va, uint32_t run, const uint64_t(&targets)[8]) {
+			seen.push_back(targets[0]);
+			at.push_back(va);
+			runs.push_back(run);
+		};
+		watch.Begin(0x500000u, 0x800000u);
+		SF::HookRegs a, b;
+		const auto   with = scan(&watch, &a), without = scan(nullptr, &b);
+		std::vector<uint64_t> expect = want;
+		if (way == 0) expect.erase(expect.begin()); // (the first two draws are one stretch; one by one, or cut, each is told)
+		Check(seen == expect, "watch: each draw once, with its target");
+		const size_t ibs = way == 0 ? 3 : 4;
+		Check(at[ibs] == at[ibs + 1] && runs[ibs] != runs[ibs + 1] && runs[0] == runs[1], "watch: two runs of one IB");
+		Check(asked <= kAsked && asked >= 5, "watch: asked where a target changed, not at each draw");
+		const SF::Plan &p = with->res.plan, &q = without->res.plan;
+		Check(p.refuse == SF::Refuse::None && p.items.size() == q.items.size() && p.regs.size() == q.regs.size(), "watch: the same plan");
+		bool same = p.items.size() == q.items.size() && p.regs.size() == q.regs.size();
+		for (size_t i = 0; same && i < p.items.size(); i++) {
+			same = p.items[i].kind == q.items[i].kind && p.items[i].va == q.items[i].va && p.items[i].dw == q.items[i].dw;
+		}
+		for (size_t i = 0; same && i < p.regs.size(); i++) {
+			same = p.regs[i].item == q.regs[i].item && p.regs[i].reg == q.regs[i].reg && p.regs[i].value == q.regs[i].value;
+		}
+		Check(same, "watch: the same cuts and kept registers");
+	}
+	{ // Long runs of draws elsewhere, taken many at a time, with the target and the mask changed in between: none into the display is missed.
+		std::vector<uint32_t> buf = target(0x9000u);
+		size_t                want = 0;
+		for (uint32_t i = 0; i < 40; i++) {
+			for (uint32_t k = 0; k < 1u + 7u * i % 50u; k++) buf = Cat({buf, SetCtx(0x08Eu, {k % 2u != 0 ? 0xfu : 0xffu}), Draw()});
+			buf = Cat({buf, SetCtx(0x08Eu, {i % 3u == 0 ? 0u : 0xfu}), target(0x5000u), Draw(), Draw(), target(0x9000u)});
+			want += i % 3u == 0 ? 0 : 1; // (behind each other, and of these the first; none when its mask is off)
+		}
+		for (const bool one_by_one: {false, true}) {
+			std::vector<uint64_t> at;
+			SF::TargetWatch       watch;
+			watch.display = [](const uint64_t(&targets)[8]) { return targets[0] == 0x500000u ? 1u : 0u; };
+			watch.draw    = [&](uint64_t va, uint32_t, const uint64_t(&)[8]) { at.push_back(va); };
+			watch.Begin(0x500000u, 0x800000u);
+			const std::bitset<1024> none;
+			Scan                    s(true);
+			s.opt.keep_ctx   = &none;
+			s.opt.watch      = &watch;
+			s.opt.one_by_one = one_by_one;
+			s.Run(buf);
+			Check(at.size() == (one_by_one ? 2 * want : want), "watch: no draw into the display is missed among many elsewhere");
+		}
+	}
+	{ // A buffer cut at a stop: what follows is the next job's, told when that is walked.
+		uint32_t        draws = 0;
+		SF::TargetWatch watch;
+		watch.display = [](const uint64_t(&)[8]) { return 1u; };
+		watch.draw    = [&](uint64_t, uint32_t, const uint64_t(&)[8]) { draws++; };
+		watch.Begin(0x500000u, 0x800000u);
+		Scan s(true);
+		s.opt.watch   = &watch;
+		s.opt.stop_va = kTop + 4ull * Cat({target(0x5000u), Draw()}).size();
+		s.Run(Cat({target(0x5000u), Draw(), {Pkt3(0x59, 1), 0x80000000u}, Draw()}));
+		Check(draws == 1, "watch: not past a stop");
+	}
+}
+
 } // namespace
 
 // G69 stage 5 (ours): a compute buffer's dispatches are asked too (the ACB passthrough): a hooked one is a Feature cut,
@@ -650,6 +760,7 @@ int main() {
 	TestHookCut();
 	TestHookOnce();
 	TestHookHl();
+	TestWatch();
 	TestHookAcb();
 	TestHookObserveDepth();
 	if (g_failures != 0) {

@@ -78,6 +78,14 @@ PICTURE_TEST(SetsTakenByFrame) {
 	CHECK(!sets.Take(0, 9, &f) && sets.At(third).state == State::Free); // not there: what is older will not be shown either
 }
 
+PICTURE_TEST(SetsNotForAFlipWithoutAFrame) { // it takes none, and the ones that wait stay for the next flip
+	GuideSets sets;
+	const int first = Ready(sets, 1), second = Ready(sets, 2);
+	GuideFrame f;
+	CHECK(!sets.Take(0, kNoGuides, &f) && sets.At(first).state == State::Complete && sets.At(second).state == State::Complete);
+	CHECK(sets.Take(0, 1, &f) && f.seq == 1);
+}
+
 PICTURE_TEST(SetsTakenNewest) {
 	GuideSets sets;
 	const int first = Ready(sets, 1), second = Ready(sets, 2);

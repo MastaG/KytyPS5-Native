@@ -13,6 +13,7 @@
 #include <deque>
 #include <string>
 #include <unistd.h>
+#include <vector>
 
 using namespace Picture;
 using namespace Picture::Adapters;
@@ -158,6 +159,31 @@ PICTURE_TEST(TaaRunsAreCountedTakenOrNot) {
 	w.taa->Indirect(w.shader, false);
 	w.shader = FakeShader(9, 0x123);
 	CHECK(!w.Recognise() && w.taa->Runs() == 3); // another pass
+}
+
+namespace {
+std::vector<uint64_t> g_began;
+}
+PICTURE_TEST(TaaTellsThatItBegins) { // before anything is read, so whatever comes of the frame
+	Facts                   f = PathFacts();
+	f.taa_out_consumer_hash   = kConverterHash;
+	Calibrator              calibrator(Calibrator::Options {});
+	Adapter::Options        options;
+	options.began = [](uint64_t packet) { g_began.push_back(packet); };
+	Adapter                 taa(f, options, calibrator);
+	const uint64_t          shader = FakeShader(1, kTaaHash);
+	g_began.clear();
+	(void)taa.Recognise({.packet = 5, .shader = shader});
+	(void)taa.Recognise({.packet = 6, .shader = FakeShader(2, kConverterHash)});
+	(void)taa.Recognise({.packet = 7, .shader = FakeShader(3, 0x123)});
+	taa.Indirect(shader, false);
+	taa.Indirect(FakeShader(3, 0x123), false);
+	CHECK((g_began == std::vector<uint64_t> {5, 0}));
+	f.taa_raster = true; // a draw: the translator sees it itself
+	Adapter draw(f, options, calibrator);
+	draw.Indirect(shader, false);
+	(void)draw.Recognise({.packet = 8, .shader = shader});
+	CHECK(g_began.size() == 2);
 }
 
 // ---- A studied TAA ----

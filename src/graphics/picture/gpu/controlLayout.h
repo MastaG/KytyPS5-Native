@@ -40,6 +40,7 @@ enum class ProgramId : uint8_t {
 	PssrPack,      // PSSR's colour input, with optional repairs and tone compression
 	PssrTmUnpackA0, // its inverse for the output, alpha 0
 	MvUe4,         // a full motion field from velocity, depth and the camera
+	Stamp,         // KYTY_FRAME_LEDGER=stamp: a frame's number as blocks in its picture
 	Count
 };
 struct Program {
@@ -72,6 +73,7 @@ inline constexpr Program kPrograms[] = {
     {ProgramId::PssrPack, k_upscaler_pssr_pack, 0x21000, 0x800, 28},
     {ProgramId::PssrTmUnpackA0, k_upscaler_pssr_tm_unpack_a0, 0x23800, 0x200, 16},
     {ProgramId::MvUe4, k_upscaler_mv_ue4, 0x27000, 0x200, 16},
+    {ProgramId::Stamp, k_upscaler_stamp, 0x10900, 0x100, 8},
 };
 
 enum class SetId : uint8_t {
@@ -97,6 +99,7 @@ enum class SetId : uint8_t {
 	PssrPack,      // PssrPack
 	PssrExposure,  // the exposure a frame was compressed with (four floats)
 	PssrTm,        // PssrTmUnpackA0, and at +128 the copy of that exposure
+	FrameStamp,    // Stamp: by the frame's number in the ledger, more than a ring is ever behind
 	Mv,            // MvUe4
 	Count
 };
@@ -126,6 +129,7 @@ inline constexpr Set kSets[] = {
     {SetId::PssrPack, 0x21800, 128, kSlots},
     {SetId::PssrExposure, 0x23A00, 16, kSlots},
     {SetId::PssrTm, 0x24000, 192, kSlots},
+    {SetId::FrameStamp, 0x10A00, 64, 24},
     {SetId::Mv, 0x27200, 128, kSlots},
 };
 

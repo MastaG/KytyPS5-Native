@@ -46,6 +46,9 @@ enum class Outcome : uint8_t { None, Plain, Upscaled }; // who writes the output
 // that no other packet comes in between.
 class PacketRoute {
 public:
+	// `written`: told of the output image (its T#) of each packet that something writes. Null: nobody asks.
+	explicit PacketRoute(void (*written)(const uint32_t (&output)[8]) = nullptr): written_(written) {}
+
 	// Gives the packet its number.
 	void Count(Arrival& packet) { packet.number = seen_.fetch_add(1) + 1; }
 
@@ -83,6 +86,8 @@ public:
 
 private:
 	void Log(const Arrival& packet, Outcome outcome, Reason reason, Mode mode) const;
+
+	void (*const written_)(const uint32_t (&output)[8]);
 
 	std::atomic<uint64_t> seen_ {0}, plain_ {0}, unwritten_ {0};
 	std::atomic<int>      upscaled_ {0};

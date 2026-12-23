@@ -1,0 +1,122 @@
+#pragma once
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <utility>
+#include <variant>
+#include <vector>
+
+// Which of the game's frames a flip shows. Pure bookkeeping: no GPU command, no time, no game, no reader named.
+//
+// The rule: a frame is one upscale call of the game (its TAA, FSR 3 or PSSR pass). A display buffer shows the last frame opened before the
+// last write into it, in the order the graphics ring runs the packets; a flip shows what its buffer shows at the flip's packet. That holds
+// for a game that composes a frame before it starts the next one's upscale call. Nothing here can see a game that does not: that is what
+// the check against the picture is for (KYTY_FRAME_LEDGER).
+//
+// Threads. RECORD: whoever translates the graphics ring's commands, one part at a time, in ring order. MARK: whoever learns that the GPU
+// has finished a flip's packet. GAME: the game's own. A call that breaks a rule stated here does nothing and is counted.
+namespace Picture {
+
+enum class FrameId : uint64_t {}; // 0: none. Rising, with gaps (a part that was abandoned)
+enum class FlipId : uint64_t {};  // VideoOut's full request id
+
+enum class NoFrame : uint8_t {
+	NoCall,        // the game has made no upscale call before it drew this picture
+	WriterNotSeen, // nothing seen writes this buffer since it was last shown, the flip did not come from the graphics ring, or commands ran unseen
+	NotFinished,   // no proof that the GPU has finished it
+};
+const char* Name(NoFrame why);
+
+struct Shown {
+	std::variant<NoFrame, FrameId> frame = NoFrame::WriterNotSeen;
+	bool                           again = false; // the frame of the flip before, nothing new
+};
+
+class FrameLedger {
+public:
+	static constexpr size_t kSurfaces = 16, kFlips = 32; // VideoOut's buffers, and twice its queue
+
+	// GAME: a display buffer of the main output is registered or removed. Two registrations may share a base: the buffer goes with the last.
+	void AddSurface(uint64_t base, uint64_t bytes);
+	void RemoveSurface(uint64_t base);
+
+	// RECORD. What these say counts from Commit on; Abandon takes back everything since the last Commit (the ids stay unused).
+	FrameId               Open();              // at the first packet of an upscale call, whatever comes of it
+	[[nodiscard]] FrameId Current() const { return m_now.current; } // the last one opened; 0: none
+	// A draw, copy or compute pass writes there: every display buffer it touches. False: none. No bytes write nothing.
+	bool                  Write(uint64_t address, uint64_t bytes = 1);
+	// Whether these bytes touch a display buffer; nothing is recorded, no lock is taken. The hooks ask this first: nearly all that a game
+	// writes is elsewhere, and only what is not goes to Write.
+	[[nodiscard]] bool Covers(uint64_t address, uint64_t bytes = 1) {
+		if (m_changed.load(std::memory_order_relaxed)) TakeChanges();
+		if (bytes == 0 || address >= m_to || address + bytes <= m_from) return false;
+		for (size_t i = 0; i < m_now.used; i++) {
+			const Surface& s = m_now.surfaces[i];
+			if (address < s.base + s.bytes && s.base < address + bytes) return true;
+		}
+		return false;
+	}
+	// All display buffers lie in [first, second). Between two asks of a scan it does not change but by a registration.
+	[[nodiscard]] std::pair<uint64_t, uint64_t> Range() {
+		if (m_changed.load(std::memory_order_relaxed)) TakeChanges();
+		return {m_from, m_to};
+	}
+	void                  Flip(FlipId flip, uint64_t base); // the packet that ends the flip's frame
+	void                  Commit();
+	void                  Abandon();
+	// The ring runs commands here that nobody records: what they opened, wrote or flipped is not known. Not Abandon, whose commands do not
+	// run (or are recorded again). No buffer shows a known frame, and no write gives it one, until the next Open. Not taken back.
+	void                  Lost();
+
+	// MARK, once per flip, in their order. passed: the GPU has finished the flip's packet and all before it. Flips recorded before it end too.
+	Shown Take(FlipId flip, bool passed);
+
+	struct Counts {
+		uint64_t opened = 0, flips = 0, shown = 0, again = 0, no_call = 0, not_seen = 0, not_finished = 0;
+		uint64_t skipped     = 0; // frames opened and never shown
+		uint64_t mixed       = 0; // a buffer written under two frames before it was shown: the last one counts
+		uint64_t lost        = 0; // Lost
+		uint64_t refused     = 0; // a table was full, or a call broke a rule
+	};
+	[[nodiscard]] Counts Count() const;
+
+private:
+	struct Surface {
+		uint64_t base = 0, bytes = 0;
+		FrameId  frame {};      // what it shows; 0 with written: drawn before any upscale call
+		bool     written = false; // since it was last flipped
+	};
+	struct State { // the ring's view at one point of the commands
+		std::array<Surface, kSurfaces> surfaces {};
+		size_t                         used = 0;
+		FrameId                        current {}, flipped {}; // flipped: the frame of the last flip ...
+		uint64_t                       flipped_base = 0;       // ... and its buffer
+		uint64_t                       mixed = 0;
+		bool                           lost  = false; // since the last Open
+	};
+	struct Entry {
+		FlipId flip {};
+		Shown  shown;
+	};
+	struct Change {
+		uint64_t base = 0, bytes = 0; // bytes 0: removed
+	};
+	Surface* Find(State& s, uint64_t address);
+	void     TakeChanges();
+
+	State              m_now, m_kept; // RECORD's own: with and without what is not committed
+	std::vector<Entry> m_new;         // RECORD's own: flips not committed
+	uint64_t           m_next = 0, m_new_opened = 0;
+	uint64_t           m_from = 0, m_to = 0; // all display buffers lie in [m_from, m_to)
+
+	mutable std::mutex                 m_mutex; // below
+	std::array<Entry, kFlips>          m_flips {};
+	size_t                             m_count = 0;
+	std::vector<std::pair<Change, int>> m_registered; // base and size, how often
+	std::vector<Change>                m_changes;
+	std::atomic<bool>                  m_changed {false};
+	Counts                             m_counts;
+};
+
+} // namespace Picture

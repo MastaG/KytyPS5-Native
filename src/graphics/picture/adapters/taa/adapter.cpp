@@ -58,6 +58,7 @@ Adapter::Found Adapter::Recognise(const Pass& pass) {
 	if (facts_.taa_raster) {
 		if (role == Role::Reader) found.run = RunOfDraw(pass);
 	} else if (role == Role::Taa) {
+		if (options_.began != nullptr) options_.began(pass.packet);
 		found.run = Run {.packet = pass.packet, .shader = pass.shader, .ud = UserData(pass.ud, pass.have), .compute_ring = pass.compute_ring};
 	} else if (role == Role::Converter) {
 		found.converted = Converted(pass);
@@ -92,6 +93,7 @@ std::optional<Resource> Adapter::Converted(const Pass& pass) {
 
 void Adapter::Indirect(uint64_t shader, bool compute_ring) {
 	if (RoleOf(shader) != Role::Taa) return;
+	if (options_.began != nullptr && !facts_.taa_raster) options_.began(0);
 	Count(compute_ring ? Counter::IndirectCompute : Counter::IndirectGraphics);
 	LogCounters();
 }

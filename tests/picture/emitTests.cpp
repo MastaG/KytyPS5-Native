@@ -192,7 +192,7 @@ PICTURE_TEST(EmitDispatchWords) {
 	                {ProgramId::Clear1, 0x12000, 8},       {ProgramId::Copy4Scale, 0x12100, 8},  {ProgramId::Copy4A1, 0x17000, 8},
 	                {ProgramId::Copy1Rz, 0x17100, 8},      {ProgramId::Despeckle4, 0x17200, 40}, {ProgramId::Despeckle4g, 0x17400, 44},
 	                {ProgramId::Despeckle4gs, 0x17800, 52}, {ProgramId::PssrPack, 0x21000, 28},  {ProgramId::PssrTmUnpackA0, 0x23800, 16},
-	                {ProgramId::MvUe4, 0x27000, 16}};
+	                {ProgramId::MvUe4, 0x27000, 16},       {ProgramId::Stamp, 0x10900, 8}};
 	for (size_t place = 0; place < std::size(kPlaces); place++) {
 		const ControlPage& page = Page(place);
 		for (const auto& p: programs) {

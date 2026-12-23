@@ -380,6 +380,9 @@ private:
 	uint32_t          m_gen   = 1;
 };
 
+// What a register table's pair is (Walker::RunsAsWritten): a register the copy keeps, a NOP offset, (ours) one Options::watch takes.
+constexpr uint8_t kKept = 1, kNopOffset = 2, kWatched = 4;
+
 class Walker {
 public:
 	// A buffer's dwords: in place (Options::view) or a copy (Options::read).
@@ -846,6 +849,7 @@ private:
 			uint32_t        pos, len, op;
 			const uint32_t* table; // a register table in place, all of it (0x9F, 0x63)
 			bool            plain; // packets in a row that run as written and leave nothing to note (Plain): len is all of theirs
+			const uint32_t* mask;  // (ours) the last CB_TARGET_MASK in them, for Options::watch
 		};
 		std::array<Header, 32> batch;
 		size_t                 count = 0;
@@ -854,6 +858,8 @@ private:
 		size_t                 end   = m_stack[at].pos;
 		const bool             batched = !m_opt.one_by_one && m_plan != nullptr && PlanOpen() && !m_cond_active && m_opt.keep_ctx != nullptr && m_opt.keep_sh != nullptr &&
 		                   (m_opt.stop_va == 0 || m_opt.stop_va < m_stack[at].va || m_opt.stop_va >= m_stack[at].va + 4ull * size);
+		TargetWatch* const watch = m_opt.watch;
+		m_watch_idle             = watch != nullptr && watch->Idle();
 		while (batched && count < batch.size() && end < size) {
 			const uint32_t h = w[end];
 			if ((h >> 30u) != 3u || (h & 0x3fffff00u) == 0x3fff1000u) {
@@ -868,12 +874,17 @@ private:
 				if (count != 0 && batch[count - 1u].plain) {
 					batch[count - 1u].len += len;
 				} else {
-					batch[count++] = {static_cast<uint32_t>(end), len, op, nullptr, true};
+					batch[count++] = {static_cast<uint32_t>(end), len, op, nullptr, true, nullptr};
+				}
+				if (op == kSetContextReg && watch != nullptr) {
+					if (const uint32_t reg0 = w[end + 1u] & 0xffffu; TargetWatch::HasMask(reg0, len - 2u)) {
+						batch[count - 1u].mask = w + end + 2u + (TargetWatch::kMask - reg0);
+					}
 				}
 				end += len;
 				continue;
 			}
-			batch[count++] = {static_cast<uint32_t>(end), len, op, nullptr, false};
+			batch[count++] = {static_cast<uint32_t>(end), len, op, nullptr, false, nullptr};
 			end += len;
 			if (op == kCondExec) {
 				break; // the packets of its range are walked one by one
@@ -894,6 +905,9 @@ private:
 			const Header&         k = batch[i];
 			const uint32_t* const b = w + k.pos + 1u;
 			Frame&                f = m_stack[at];
+			if (k.mask != nullptr) {
+				watch->now.mask = *k.mask;
+			}
 			if (k.plain && !PlanOpen()) {
 				f.begun = true;
 				f.Last(k.pos);
@@ -913,6 +927,18 @@ private:
 				f.begun = true;
 				f.Last(k.pos);
 				m_res.dwords += k.len;
+				if (watch != nullptr && !k.plain && k.op != kSetShReg) {
+					if (k.op == kSetContextReg || (!watch->Idle() && k.table == nullptr)) { // (a table: RunsAsWritten)
+						Watch(f.va + 4ull * k.pos, k.op, b, k.len - 1u, {});
+					}
+					if (!watch->Idle() && m_watch_idle && m_opt.hook_cut == nullptr) {
+						// A target changed, and the draws behind it were taken for ones of no interest (Plain): they are walked again.
+						Segment(f.va + 4ull * run, static_cast<uint32_t>(run_end - run));
+						Attach(&m_run_regs, false);
+						f.pos = run_end;
+						return;
+					}
+				}
 				continue;
 			}
 			if (run != run_end) {
@@ -956,14 +982,18 @@ private:
 	bool Plain(uint32_t op, const uint32_t* b, uint32_t n) const {
 		switch (op) {
 			case kSetShReg: return !AnyKept(false, b[0] & 0xffffu, n - 1u) && !CutSet(false, b, n);
-			case kSetContextReg: return !Acb() && !AnyKept(true, b[0] & 0xffffu, n - 1u) && !CutSet(true, b, n);
+			case kSetContextReg:
+				return !Acb() && !AnyKept(true, b[0] & 0xffffu, n - 1u) && !CutSet(true, b, n) &&
+				       (m_opt.watch == nullptr || !TargetWatch::HasTarget(b[0] & 0xffffu, n - 1u));
 			case kDispatchDirect:
 			case kDispatchIndirect:
 				return m_opt.hook_cut == nullptr && (!Acb() || (b[n - 1u] & kDispatchTunnel) == 0u); // (ours) hook_cut asks for each
 			case kDrawIndirect:
 			case kDrawIndexIndirect:
 			case kDrawIndex2:
-			case kDrawIndexAuto: return !Acb() && m_opt.hook_cut == nullptr; // (ours) Options::hook_cut asks for each
+			case kDrawIndexAuto:
+				// (ours) Options::hook_cut: each by itself; Options::watch: while one may go into a display buffer
+				return !Acb() && m_opt.hook_cut == nullptr && (m_opt.watch == nullptr || m_watch_idle);
 			case kAcquireMem: return true;
 			default: return false;
 		}
@@ -991,6 +1021,10 @@ private:
 				KeepSet(true, b, n, &m_run_regs);
 				return true;
 			case kEventWrite: return ((b[0] >> 8u) & 0xfu) != 6u;
+			case kDrawIndirect: // (Plain, but for Options::watch)
+			case kDrawIndexIndirect:
+			case kDrawIndex2:
+			case kDrawIndexAuto: return true;
 			case kNumInstances:
 			case kIndexBase:
 			case kIndexBufferSize:
@@ -1018,15 +1052,64 @@ private:
 				if ((high & 0x70000000u) != 0 || (found & kNopOffset) != 0) {
 					return false; // not all of it PlainPair
 				}
-				for (uint32_t i = 0; found != 0 && i < dw; i += 2) {
-					if (const uint32_t reg = table[i] & 0xffffu; keep[std::min(reg, 1024u)] != 0) {
+				TargetWatch* const watch = (found & kWatched) != 0 ? m_opt.watch : nullptr;
+				for (uint32_t i = 0; ((found & kKept) != 0 || watch != nullptr) && i < dw; i += 2) {
+					const uint32_t reg = table[i] & 0xffffu;
+					const uint8_t  k   = keep[std::min(reg, 1024u)];
+					if ((k & kKept) != 0) {
 						m_run_regs.push_back({0, reg, table[i + 1], ctx ? PlanReg::kContext : PlanReg::kSh});
 						Track(ctx, reg, table[i + 1]);
+					}
+					if ((k & kWatched) != 0 && watch != nullptr) {
+						watch->Set(reg, table[i + 1]);
 					}
 				}
 				return true;
 			}
 			default: return false;
+		}
+	}
+
+	// (ours) Options::watch: once per packet, in the order the ring runs them. `table`: a 0x9F's pairs.
+	void Watch(uint64_t va, uint32_t op, const uint32_t* b, uint32_t n, std::span<const uint32_t> table) {
+		TargetWatch& t = *m_opt.watch;
+		switch (op) {
+			case kSetContextReg:
+			case kSetCtxRegIndex:
+				if (const uint32_t reg = b[0] & 0xffffu; n >= 2u && (TargetWatch::HasTarget(reg, n - 1u) || TargetWatch::HasMask(reg, n - 1u))) {
+					for (uint32_t i = 1; i < n; i++) {
+						t.Set((b[0] & 0xffffu) + (i - 1u), b[i]);
+					}
+				}
+				break;
+			case kSetCtxRegIndirect:
+				for (size_t i = 0; i + 1 < table.size(); i += 2) {
+					if (table[i] != 0xffffffffu) {
+						t.Set(table[i] & 0xffffu, table[i + 1]);
+					}
+				}
+				break;
+			case kWriteData: // to context registers: the translator's SETs of them
+				if (n >= 4u && ((b[0] >> 8u) & 0xfu) == 0u && b[2] == 0u && b[1] >= 0xa000u && b[1] < 0xb000u) {
+					for (uint32_t i = 0; i + 3u < n; i++) {
+						t.Set(b[1] - 0xa000u + (((b[0] >> 16u) & 1u) != 0u ? 0u : i), b[3 + i]);
+					}
+				}
+				break;
+			case kClearState:
+				if (n >= 1u) {
+					t.State(b[0] & 0xfu);
+				}
+				break;
+			case kDrawIndirect:
+			case kDrawIndexIndirect:
+			case kDrawIndex2:
+			case kDrawIndexAuto:
+			case kDrawIndexOffset2:
+			case kDrawIndirectMulti:
+			case kDrawIdxIndMulti:
+			case kDrawIdxMultiInst: t.Draw(va); break;
+			default: break;
 		}
 	}
 
@@ -1096,6 +1179,18 @@ private:
 		m_wait_writer            = kFormCount;
 		const size_t       uc_at = m_plan != nullptr ? m_plan->uconfig.size() : 0u; // a 0x64 table's go in from Packet
 		Packet(f, p, va, op, b, n, first, &enter, &chain);
+		if (m_opt.watch != nullptr && !m_watch_done) { // (also in a buffer the plan refuses: it runs all the same)
+			std::span<const uint32_t> table;
+			if (bool readable = true; op == kSetCtxRegIndirect) {
+				(void)TableWords(b, n, &table, &readable);
+			}
+			m_opt.watch->fresh = true; // (it may be cut, or split the stretch: before it and behind it another begins)
+			Watch(va, op, b, n, table);
+			m_opt.watch->fresh = true;
+			m_opt.watch->run += enter.empty() ? 0u : 1u;
+			// What follows a stop, or a REWIND the CP waits at, is the next job's and is walked again there.
+			m_watch_done = (m_opt.stop_va != 0 && va == m_opt.stop_va) || (op == kRewindOp && chain);
+		}
 		if (m_plan != nullptr) {
 			PlanPacket(f, p, va, h, op, b, n, found, uc_at);
 		}
@@ -1408,7 +1503,7 @@ public:
 		std::vector<std::pair<uint64_t, uint64_t>> nop_bodies;
 		struct KeepSets { // AnyKept's counts, made once per pair of sets: the graphics buffers' and the compute ones'
 			std::array<std::array<uint16_t, 1025>, 2> pre {};
-			std::array<std::array<uint8_t, 1025>, 2>  one {}; // RunsAsWritten: 1 kept (Kept), kNopOffset (PlainPair)
+			std::array<std::array<uint8_t, 1025>, 2>  one {}; // RunsAsWritten: kKept (Kept), kNopOffset (PlainPair), kWatched
 			std::bitset<1024>                         ctx, sh;
 			bool                                      made = false;
 		};
@@ -1449,8 +1544,8 @@ public:
 				s.pre[1][r + 1u] = static_cast<uint16_t>(s.pre[1][r] + (sh->test(r) ? 1u : 0u));
 			}
 			for (size_t r = 0; r <= 1024u; r++) {
-				s.one[0][r] = r == 1024u || ctx->test(r) ? 1u : 0u;
-				s.one[1][r] = r == 1024u || sh->test(r) ? 1u : 0u;
+				s.one[0][r] = static_cast<uint8_t>((r == 1024u || ctx->test(r) ? kKept : 0u) | (TargetWatch::Wants(static_cast<uint32_t>(r)) ? kWatched : 0u));
+				s.one[1][r] = r == 1024u || sh->test(r) ? kKept : 0u;
 			}
 			s.one[1][0x280] |= kNopOffset;
 			s.ctx  = *ctx;
@@ -2521,6 +2616,8 @@ private:
 	// The plan.
 	Plan*                        m_plan        = nullptr;
 	bool                         m_plan_done   = false;
+	bool                         m_watch_done  = false; // Options::watch: the buffer's rest is the next job's
+	bool                         m_watch_idle  = false; // ... and no draw of this batch was of interest when it began
 	bool                         m_slot        = false;      // the push/pop slot, in ring order
 	Form                         m_wait_writer = kFormCount; // the writer class of a NOA/BYPASS wait just walked
 	DwordIndex&                  m_chained;
@@ -2549,7 +2646,6 @@ private:
 	uint64_t                     m_tab_checked  = ~0ull; // PlanKeep went over it: whether every pair is a PlainPair
 	bool                         m_tab_plain    = true;
 	const std::array<std::array<uint16_t, 1025>, 2>* m_keep_pre = nullptr; // AnyKept: kept context, SH registers below each offset
-	static constexpr uint8_t     kNopOffset = 2;
 	const std::array<std::array<uint8_t, 1025>, 2>*  m_keep_one = nullptr;
 	std::vector<std::pair<uint64_t, uint64_t>>& m_nop_bodies; // Options::gpu_wrote: the NOP bodies walked, [lo, hi)
 };

@@ -81,8 +81,10 @@ public:
 	// stop_va: the job ends at this packet down its chain (Options::stop_va); 0: at the buffer's end.
 	// gpu_mapped: whether the GPU VM maps va (the layout's check that a segment can run as an IB2); unset: no layout.
 	// guest_view: what the buffer calls, read in place (superkeka's guest view); unset: through `read`.
+	// watch (ours): SafeForms::Options::watch; it outlives the buffer's last part.
 	void Scan(std::span<const uint32_t> buf, bool acb, bool agr, const ReadFn& read, uint64_t stop_va = 0, const MappedFn& gpu_mapped = {},
-	          const ViewFn& guest_view = {}, const HookFn* hook = nullptr, std::function<bool()> part = {}) {
+	          const ViewFn& guest_view = {}, const HookFn* hook = nullptr, std::function<bool()> part = {},
+	          SafeForms::TargetWatch* watch = nullptr) {
 		if (buf.empty()) {
 			return;
 		}
@@ -125,6 +127,7 @@ public:
 			opt.keep_ctx  = &HookKeepContext();
 			opt.keep_sh   = &HookKeepSh();
 		}
+		opt.watch = watch;
 		// (superkeka's, from aab8ba46a PassthroughLocked; KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WROTE=1) Refuse::GpuWrote: a segment's
 		// packet on bytes the GPU work of an earlier graphics buffer wrote, when the GPU has not finished that buffer: the CPU
 		// read what the GPU will write over (GL2 write-back), so the plan must not run it as written. Each scan is numbered;

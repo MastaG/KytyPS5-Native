@@ -167,6 +167,34 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_pssr_bridge_tests)
 endif()
 
+# The frame ledger's switch and hooks (frameLedgerHooks.h), and where the translator puts a stamp (frameLedgerStamp.h), with the upscaler's
+# answers given by the test. The ledger itself is tested in picture_tests.
+add_executable(frame_ledger_hooks_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/FrameLedgerHooksTests.cpp"
+	"${KYTY_TESTS_DIR}/FrameLedgerStampTests.cpp"
+	"${KYTY_TESTS_DIR}/FrameLedgerCostTests.cpp"
+	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
+	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/controlPage.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/emit.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/kfd.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/stamp.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/frameLedger.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/frameLedgerShadow.cpp"
+)
+target_include_directories(frame_ledger_hooks_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+target_compile_definitions(frame_ledger_hooks_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER)
+target_link_libraries(frame_ledger_hooks_tests PRIVATE Threads::Threads)
+
+if(BUILD_TESTING)
+	add_test(NAME frame_ledger_hooks COMMAND $<TARGET_FILE:frame_ledger_hooks_tests>)
+	add_dependencies(kyty_tests frame_ledger_hooks_tests)
+endif()
+
 # Hang watchdog decisions (nativeWatch.h): header-only and pure, so it runs everywhere.
 add_executable(native_gpu_watch_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuWatchTests.cpp"
@@ -282,7 +310,7 @@ list(APPEND picture_tests_src
 )
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
 target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
-target_link_libraries(picture_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt)
+target_link_libraries(picture_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt Threads::Threads)
 target_compile_definitions(picture_tests PRIVATE KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
 
 if(BUILD_TESTING)
@@ -312,6 +340,8 @@ if(LINUX)
 	add_executable(picture_golden_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/PictureGoldenTests.cpp"
 		${picture_golden_src}
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"
 		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
 	)
 	target_include_directories(picture_golden_tests PRIVATE ${inc_headers})

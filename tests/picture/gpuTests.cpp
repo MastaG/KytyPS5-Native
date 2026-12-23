@@ -325,7 +325,7 @@ PICTURE_TEST(GpuControlPageOpensOnce) { // several threads open it, others look:
 		for (int i = 0; i < 2; i++) {
 			threads.emplace_back([&] {
 				while (!page.Ready()) std::this_thread::yield();
-				const Program& last = Get(ProgramId::MvUe4);
+				const Program& last = Get(ProgramId::Stamp);
 				CHECK(page.Va() == FakeKfd::kVa && std::memcmp(page.Cpu() + last.at, last.words.data(), last.words.size_bytes()) == 0);
 				CHECK(page.Cpu()[Get(SetId::TransparentUi).at + 0x1fff] == 0x3c);
 			});

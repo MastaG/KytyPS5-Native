@@ -33,6 +33,7 @@ public:
 		Size                 jitter_measured_at {1920, 1080}; // the render size of a calibration that measured the jitter in the picture
 		bool                 log_shaders = false;             // the hash of every shader that is not known yet
 		Diagnostics::Options diagnostics;
+		void (*began)(uint64_t packet) = nullptr; // told at each dispatch of the TAA, whatever comes of it (not for a TAA that is a draw: the translator sees that)
 	};
 	// `facts` and `calibrator` outlive this object.
 	Adapter(const Facts& facts, const Options& options, Calibration::Calibrator& calibrator);
@@ -46,7 +47,7 @@ public:
 		std::optional<Resource> converted; // the converter: the picture it writes, which from now on counts as the TAA's output
 	};
 	Found Recognise(const Pass&);
-	void  Indirect(uint64_t shader, bool compute_ring); // a dispatch whose size the GPU decides: counted only
+	void  Indirect(uint64_t shader, bool compute_ring); // a dispatch whose size the GPU decides: counted and told only
 
 	// ---- a run of the TAA ----
 	// How the frame will be used, looked up once for the run.
