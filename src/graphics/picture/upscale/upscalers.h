@@ -5,6 +5,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <string_view>
 
 #include "graphics/picture/upscale/wire.h"
 
@@ -80,11 +81,13 @@ constexpr const Description& Of(Kind kind) {
 	return kUpscalers[kind < Kind::Count ? static_cast<size_t>(kind) : 0];
 }
 
-// Every kind has its description, at its own place, with a library if it runs in the helper.
+// Every kind has its description, at its own place. One that runs in the helper has a library, and a key by which the run script and the Decky plugin
+// know that it needs the helper's files.
 static_assert([] {
 	for (size_t i = 0; i < std::size(kUpscalers); i++) {
-		const auto& d = kUpscalers[i];
-		if (d.kind != static_cast<Kind>(i) || (d.server == Server::Helper) != (d.library != nullptr)) return false;
+		const auto& d      = kUpscalers[i];
+		const bool  helper = d.server == Server::Helper;
+		if (d.kind != static_cast<Kind>(i) || helper != (d.library != nullptr) || helper != std::string_view(d.key).starts_with("hlx_")) return false;
 	}
 	return std::size(kUpscalers) == static_cast<size_t>(Kind::Count);
 }());

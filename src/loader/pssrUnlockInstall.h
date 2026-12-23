@@ -10,6 +10,7 @@
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/picture/control/makoVariant.h"
+#include "graphics/picture/control/optionValues.h"
 #include "kernel/memory.h"
 #include "loader/elf.h"
 #include "loader/pssrUnlock.h"
@@ -168,23 +169,21 @@ inline bool Install(Program* p) {
 	if (t == nullptr) return refuse("no entry for this title and version: ", (id + " " + ver).c_str());
 	// The route's own conditions (what TryPssrHlx needs at the first packet; checked here so a refusal leaves the title
 	// on its base path, where the PSSR output is never left unwritten).
-	// (the upscalers served through the native boundary: HLX FSR 4, HLX DLSS, FSR 3.1.4 (Kyty); picture/control/optionValues.h
-	// UpscalerOfKey. With the game's own upscaler nothing would take the PSSR inputs.)
+	// (Every upscaler of Kyty's is served through the native boundary. With the game's own nothing would take the PSSR inputs.)
+	namespace Choice = Picture::Control;
 	const char* up = std::getenv("KYTY_UPSCALER");
-	if (up == nullptr || (std::strcmp(up, "hlx_fsr4") != 0 && std::strcmp(up, "hlx_dlss_e") != 0 &&
-	                      std::strcmp(up, "hlx_fsr4_full") != 0 && std::strcmp(up, "fsr3") != 0)) {
+	if (up == nullptr || Choice::UpscalerOfKey(up) == Choice::UpscalerKind::Game) {
 		return refuse("the upscaler is not one the native boundary serves: ", up != nullptr ? up : "(unset)", "it needs one of Kyty's upscalers");
 	}
 	if (eq("KYTY_NATIVE_GPU", "0") || std::getenv("KYTY_NATIVE_GPU_NULL") != nullptr) {
 		return refuse("the native GPU path is off", "", kSaidFile);
 	}
-	// Frame generation: off, FSR 3 (fsr3, fsr3_dynamic, auto), or MAKO FG with Kyty's runtime (KYTY_MAKO_FG_RUNTIME=kyty, or unset
-	// without KYTY_MAKO_FG_HOST: makoSwitches.h LocalSelected), whose guides and HUD-less frame this route provides
-	// (picture/run/pssrRoute.cpp PssrFrameGen). MAKO's own program is not ported to it.
-	const bool mako_kyty = Picture::Control::MakoVariant::FromEnv() != Picture::Control::MakoVariant::Kind::Program; // (makoVariant.h)
-	if (const char* fg = std::getenv("KYTY_FRAMEGEN"); fg != nullptr && *fg != '\0' && std::strcmp(fg, "off") != 0 &&
-	                                                   std::strcmp(fg, "fsr3") != 0 && std::strcmp(fg, "fsr3_dynamic") != 0 &&
-	                                                   std::strcmp(fg, "auto") != 0 && !((std::strcmp(fg, "mako") == 0 || std::strcmp(fg, "mako_dynamic") == 0) && mako_kyty)) {
+	// Frame generation: any that takes the guides and the HUD-less frame that this route provides (Guides::ForPackets), so every one but MAKO FG's own
+	// program. A name nobody knows is refused too.
+	const char* fg         = std::getenv("KYTY_FRAMEGEN");
+	const auto  mode       = Choice::FrameGenOfKey(fg != nullptr ? fg : "");
+	const bool  by_program = Choice::IsMako(mode) && Choice::MakoVariant::FromEnv() == Choice::MakoVariant::Kind::Program; // (makoVariant.h)
+	if (fg != nullptr && *fg != '\0' && std::strcmp(fg, "off") != 0 && (mode == Choice::FrameGenMode::Off || by_program)) {
 		return refuse("frame generation is on and neither FSR 3 nor MAKO FG in Kyty's runtime (the ones ported to this route): ", fg,
 		              "it does not work with the Original MAKO FG program");
 	}

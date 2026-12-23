@@ -16,7 +16,7 @@ import {
   useParams,
 } from "@decky/ui";
 import { Dispatch, SetStateAction, useEffect, useRef, useState } from "react";
-import { ImagePipelineSection } from "./imagepipeline";
+import { ImagePipelineSection, isKytyUpscaler } from "./imagepipeline";
 import {
   GameInfo,
   Patches,
@@ -650,7 +650,7 @@ function SettingsTab(props: {
   const renderRow = () => {
     if (rrShown) return rrRows();
     if (game.preset_supported) {
-      const hlx = upNext.startsWith("hlx_") || upNext === "fsr3"; // an upscaler of Kyty's: HLX's or FSR 3.1
+      const hlx = isKytyUpscaler(upNext);
       const value = game.env_sets.KYTY_UPSCALE_PRESET ?? game.preset;
       const start = game.preset === "default" ? game.env_starts?.KYTY_UPSCALE_PRESET : undefined; // (what no line gives then)
       const own = game.preset_own;
