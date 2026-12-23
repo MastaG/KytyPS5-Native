@@ -1,0 +1,18 @@
+# <rule> <file under src/> <count, or the most lines>. A count may only go down (tests/PictureRulesTests.cpp).
+function graphics/native_gpu/imagePipeline.cpp 302
+function graphics/native_gpu/nativeUpscaler.cpp 570
+function graphics/native_gpu/upscaler/titleProfile.h 210
+getenv graphics/native_gpu/nativeFsr3.cpp 2
+getenv graphics/native_gpu/nativeUpscaler.cpp 73
+getenv graphics/native_gpu/upscaler/titleProfile.h 2
+getenv graphics/presentation/window/frameGen.cpp 11
+getenv graphics/presentation/window/makoFrameGen.cpp 4
+getenv graphics/presentation/window/makoRuntime.cpp 1
+lines graphics/native_gpu/imagePipeline.cpp 886
+lines graphics/native_gpu/nativeUpscaler.cpp 8545
+lines graphics/presentation/window/frameGen.cpp 1572
+lines graphics/presentation/window/makoFrameGen.cpp 960
+lines graphics/presentation/window/makoRuntime.cpp 1635
+title graphics/native_gpu/nativeUpscaler.cpp 22
+title graphics/native_gpu/upscaler/temporalInputs.h 2
+title graphics/native_gpu/upscaler/titleProfile.h 1

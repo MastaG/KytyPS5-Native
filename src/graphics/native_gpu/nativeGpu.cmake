@@ -312,3 +312,13 @@ if(BUILD_TESTING)
 	add_test(NAME picture_memory COMMAND $<TARGET_FILE:picture_memory_tests>)
 	add_dependencies(kyty_tests picture_memory_tests)
 endif()
+
+# The rules of the picture path's source (src/graphics/picture/README.md), checked on the files themselves.
+add_executable(picture_rules_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PictureRulesTests.cpp")
+target_compile_definitions(picture_rules_tests PRIVATE
+	KYTY_RULES_SOURCE_DIR="${KYTY_SOURCE_DIR}" KYTY_RULES_KNOWN="${KYTY_TESTS_DIR}/picture-rules-known.txt")
+
+if(BUILD_TESTING)
+	add_test(NAME picture_rules COMMAND $<TARGET_FILE:picture_rules_tests>)
+	add_dependencies(kyty_tests picture_rules_tests)
+endif()
