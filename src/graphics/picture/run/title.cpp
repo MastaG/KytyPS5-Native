@@ -30,7 +30,7 @@ namespace Calibration = Adapters::Calibration;
 
 // (Both events of the check come on the frame's thread, and what they start writes files or waits: it gets a thread of its own.)
 Title::Title(const Emulator& emulator, std::function<void()> proven)
-    : emulator_(emulator), switches_(Control::ReadSwitches("KYTY_PPSA38500_TEMPORAL")), proven_(std::move(proven)),
+    : emulator_(emulator), switches_(Control::ReadSwitches()), proven_(std::move(proven)),
       check_({.passed  = [this] { std::thread([this] { KeepCheckResult(), proven_(); }).detach(); },
               .gave_up = [this] { std::thread([this] { KeepCheckResult(); }).detach(); }}) {
 	LogSetFile(switches_.log_file.c_str());

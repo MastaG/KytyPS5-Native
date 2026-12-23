@@ -20,7 +20,7 @@ const char* Get(const char* name) {
 }
 Switches Read(const std::map<std::string, std::string>& environment) {
 	g_environment = environment;
-	return ReadSwitches(Get, "FORMER_NAME");
+	return ReadSwitches(Get);
 }
 // `name` turns `value` over with `with`, and with nothing else that is near.
 struct Switch {
@@ -121,17 +121,6 @@ PICTURE_TEST(SwitchesStart) {
 	CHECK(Read({{"KYTY_NATIVE_UPSCALER_DRS_INDEX", "24"}}).start.level == 24 && Read({{"KYTY_NATIVE_UPSCALER_DRS_INDEX", "0"}}).start.level == 0);
 	CHECK(!Read({{"KYTY_NATIVE_UPSCALER_DRS_INDEX", "25"}}).start.level && !Read({{"KYTY_NATIVE_UPSCALER_DRS_INDEX", "-1"}}).start.level);
 	for (const auto& [text, despeckle]: {std::pair {"0", 0}, {"1", 1}, {"2", 2}, {"on", 1}}) CHECK(Read({{"KYTY_HLX_DESPECKLE", text}}).despeckle == despeckle);
-}
-
-// A name that has changed still counts, unless the new one is set too.
-PICTURE_TEST(SwitchesFormerName) {
-	auto s = Read({{"FORMER_NAME", "0"}});
-	CHECK(!s.taa.exact_inputs && s.former_name);
-	s = Read({{"FORMER_NAME", "0"}, {"KYTY_UPSCALER_EXACT_INPUTS", "1"}});
-	CHECK(s.taa.exact_inputs && !s.former_name);
-	s = Read({{"FORMER_NAME", "1"}});
-	CHECK(s.taa.exact_inputs && s.former_name);
-	CHECK(!Read({}).former_name && !Read({{"KYTY_UPSCALER_EXACT_INPUTS", "0"}}).former_name);
 }
 
 PICTURE_TEST(SwitchesOfTheTitleAndHelper) {
