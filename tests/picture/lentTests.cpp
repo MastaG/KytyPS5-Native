@@ -1,3 +1,4 @@
+#include "graphics/picture/base/base.h"
 #include "graphics/picture/memory/lentMemory.h"
 #include "picture/check.h"
 
@@ -8,20 +9,23 @@
 using Picture::Memory::LentMemory;
 
 namespace {
-std::atomic<int>      g_gives {0}, g_takes {0}, g_fails_at {0};
+constexpr uint64_t kA = 0x10000000, kB = 0x20000000, k16 = 16ull << 20;
+
+std::atomic<int>      g_gives {0}, g_takes {0};
+std::atomic<bool>     g_short {false}; // the system has room for the first range only
 std::atomic<uint64_t> g_given {0};
 LentMemory::Ops Counting() {
-	g_gives = g_takes = g_fails_at = 0;
-	g_given           = 0;
+	g_gives = g_takes = 0;
+	g_given = 0;
+	g_short = false;
 	return {[](uint64_t, uint64_t bytes) { g_gives++; g_given += bytes; return bytes; },
-	        [](uint64_t, uint64_t) { return LentMemory::Ops::Taken {7, ++g_takes != g_fails_at}; }};
+	        [](uint64_t va, uint64_t) { g_takes++; return LentMemory::Ops::Taken {7, va == kA || !g_short}; }};
 }
 template <class Done>
-bool Soon(Done done) { // (a move runs on its own thread)
-	for (int i = 0; i < 6000 && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+bool Soon(Done done, int ms = 6000) { // (a move runs on its own thread)
+	for (int i = 0; i < ms && !done(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	return done();
 }
-constexpr uint64_t kA = 0x10000000, kB = 0x20000000, k16 = 16ull << 20;
 } // namespace
 
 PICTURE_TEST(LentNothingBeforeItIsLocated) {
@@ -70,20 +74,46 @@ PICTURE_TEST(LentOneMoveAtATime) {
 	CHECK(Soon([&] { return !m.Away(); }) && asked == 1 && g_takes == 1);
 }
 
-PICTURE_TEST(LentAllOfItOrNothing) { // the system has too little for the second range
-	LentMemory m(Counting());
+namespace {
+std::atomic<double> g_now {100};
+std::atomic<int>    g_failures {0}; // a move that has failed looks at the clock when it has given all back
+thread_local bool   t_test = false;
+struct OwnClock {
+	OwnClock() {
+		t_test = true;
+		Picture::MonoSetSource([] {
+			const double now = g_now;
+			if (!t_test) g_failures++;
+			return now;
+		});
+	}
+	~OwnClock() { Picture::MonoSetSource(nullptr); }
+};
+} // namespace
+PICTURE_TEST(LentAllOfItOrNothing) {
+	const OwnClock clock;
+	LentMemory     m(Counting());
+	const auto     tries = [&](int ms = 6000) { // (asked at every frame)
+		const int before = g_takes;
+		return Soon([&] { m.TakeSoon([] { return false; }); return g_takes >= before + 2; }, ms);
+	};
 	m.SetRanges({{kA, kA + k16}, {kB, kB + 2 * k16}});
 	m.Give();
-	g_fails_at        = 2;
-	const auto wanted = [] { return false; };
 	CHECK(!m.Short());
-	m.TakeSoon(wanted);
-	CHECK(Soon([&] { return m.Short(); }) && m.Away() && g_takes == 2 && g_gives == 4 && m.MiB() == 0); // what came has gone again
-	for (int i = 0; i < 100; i++) { // (asked at every frame)
-		m.TakeSoon(wanted);
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	}
-	CHECK(g_takes == 2);
-	CHECK(Soon([&] { m.TakeSoon(wanted); return !m.Away(); }));
-	CHECK(!m.Short() && g_takes == 4 && m.MiB() == 48);
+	int        failures = 0;
+	const auto fails    = [&](double pause) { // and is tried again after this time, not before
+		g_short = true;
+		CHECK(tries());
+		failures++;
+		CHECK(Soon([&] { return g_failures == failures; }) && Soon([&] { return m.Short(); }) && m.Away() && m.MiB() == 0);
+		g_now = g_now + pause - 0.1;
+		CHECK(!tries(50));
+		g_now = g_now + 0.2;
+	};
+	for (const double pause: {2.0, 4.0, 8.0, 16.0, 16.0}) fails(pause);
+	CHECK(g_takes == 10 && g_gives == 12); // what came has gone again each time
+	g_short = false;
+	CHECK(tries() && Soon([&] { return !m.Away(); }) && !m.Short() && m.MiB() == 48);
+	m.Give();
+	fails(2); // anew
 }

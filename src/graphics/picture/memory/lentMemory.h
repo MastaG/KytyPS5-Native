@@ -38,8 +38,9 @@ public:
 	void Give();
 	void GiveSoon(); // on a thread of its own
 	// Takes it back on a thread of its own, unless `still_unused` (asked there first; it may wait) says true. All of it or nothing: when the
-	// system has too little, what came is given back, and the next call within kRetrySeconds does nothing.
-	static constexpr double kRetrySeconds = 2.0;
+	// system has too little, what came is given back, and for kRetrySeconds the calls do nothing: twice as long after each failure in a row,
+	// at most kLongestRetry, since a try takes a large part of the little there is. (No look at what is free first: swapping can make room.)
+	static constexpr double kRetrySeconds = 2.0, kLongestRetry = 16.0;
 	void                    TakeSoon(std::function<bool()> still_unused);
 	// The last try to take it back has failed so.
 	[[nodiscard]] bool Short() const { return retry_at_.load(std::memory_order_acquire) != 0; }
@@ -54,6 +55,7 @@ private:
 	std::atomic<bool>   located_ {false};
 	std::atomic<State>  state_ {State::Here};
 	std::atomic<double> retry_at_ {0}; // 0: the last try did not fail
+	double              pause_ = kRetrySeconds; // after the next failure; whoever moves the memory has it
 };
 
 } // namespace Picture::Memory

@@ -1,5 +1,6 @@
 #include "graphics/picture/memory/lentMemory.h"
 
+#include <algorithm>
 #include <thread>
 
 #include "graphics/picture/base/base.h"
@@ -68,7 +69,8 @@ void LentMemory::Take() {
 	if (!whole) {
 		for (const auto& r: ranges_) ops_.give(r.first, r.second - r.first);
 	}
-	retry_at_.store(whole ? 0 : MonoSec() + kRetrySeconds, std::memory_order_release);
+	retry_at_.store(whole ? 0 : MonoSec() + pause_, std::memory_order_release);
+	pause_ = whole ? kRetrySeconds : std::min(pause_ * 2, kLongestRetry);
 	state_.store(whole ? State::Here : State::Gone, std::memory_order_release);
 	static FirstFew tell {20};
 	if (whole || tell()) {
