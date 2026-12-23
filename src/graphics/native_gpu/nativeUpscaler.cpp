@@ -4333,8 +4333,9 @@ void TaaRasterCapture(uint64_t shader, const uint32_t* ud, uint32_t have, uint64
 void TaaCapture(uint64_t packet, uint64_t shader, const uint32_t* ud, uint32_t ud_have, bool compute_ring) {
 	if (PssrSession()) return;
 	const Taa::Pass pass {.packet = packet, .shader = shader, .ud = ud, .have = ud_have, .compute_ring = compute_ring};
-	if (const auto image = TheTaa().Converted(pass)) HandOverConverted(pass, *image);
-	const auto run = TheTaa().Recognise(pass);
+	const auto      found = TheTaa().Recognise(pass);
+	if (found.converted) HandOverConverted(pass, *found.converted);
+	const auto& run = found.run;
 	if (!run) return;
 	FirstTaaRun();
 	auto captured = TheTaa().Capture(*run, TaaRoute());

@@ -14,9 +14,13 @@ uint32_t EndIn(uint32_t ud, const Gpu::Path& path, uint32_t value_bytes) {
 	return path.offs[0] + (path.offs.size() == 1 ? value_bytes : kPointer);
 }
 
-void ReadJitterAhead(Gpu::Prefetch* ahead, const UserData& ud, const Calibration::Findings& found, bool matrix) {
+// `table`: the user data of the table that was read already.
+void ReadJitterAhead(Gpu::Prefetch* ahead, const UserData& ud, uint32_t table, const Calibration::Findings& found, bool matrix) {
+	const Gpu::Path& path = found.jitter.path;
+	// (a block that is reached another way than by one pointer in that table takes as many reads here as it saves)
+	if (!found.jitter.buffer && (path.ud != table || path.offs.size() != 2)) return;
 	uint64_t at = 0;
-	if (!ud.Find(found.jitter.path, &at)) return;
+	if (!ud.Find(path, &at)) return;
 	if (found.jitter.buffer) { // (the path leads to its descriptor)
 		uint32_t v[4] = {};
 		if (!ahead->Add(at, sizeof(v)) || Gpu::TryRead(at, v, sizeof(v)) != sizeof(v)) return;
@@ -38,7 +42,7 @@ void ReadAhead(Gpu::Prefetch* ahead, const UserData& ud, const NativeUpscaler::P
 	for (const Gpu::Path* path: {&facts.taa_color, &facts.taa_depth, &facts.taa_motion, &output}) end = std::max(end, EndIn(from, *path, kDescriptor));
 	if (found != nullptr && !found->jitter.buffer) end = std::max(end, EndIn(from, found->jitter.path, kPointer));
 	if (!ahead->Add(table, (end + 15u) & ~15u) || found == nullptr) return;
-	ReadJitterAhead(ahead, ud, *found, matrix);
+	ReadJitterAhead(ahead, ud, from, *found, matrix);
 }
 
 } // namespace Picture::Adapters::Taa

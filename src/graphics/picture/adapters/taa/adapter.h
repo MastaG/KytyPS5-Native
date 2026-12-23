@@ -41,11 +41,12 @@ public:
 	Role RoleOf(uint64_t shader);
 
 	// ---- every dispatch, and the draw that reads a TAA's draw ----
-	// The TAA itself, counted; nothing: another pass, or not to be taken here.
-	std::optional<Run> Recognise(const Pass&);
-	// The converter: the picture it writes, which from now on counts as the TAA's output. (One that cannot be read now is passed over.)
-	std::optional<Resource> Converted(const Pass&);
-	void                    Indirect(uint64_t shader, bool compute_ring); // a dispatch whose size the GPU decides: counted only
+	struct Found { // at most one of them: most passes are neither
+		std::optional<Run>      run;       // the TAA itself, counted
+		std::optional<Resource> converted; // the converter: the picture it writes, which from now on counts as the TAA's output
+	};
+	Found Recognise(const Pass&);
+	void  Indirect(uint64_t shader, bool compute_ring); // a dispatch whose size the GPU decides: counted only
 
 	// ---- a run of the TAA ----
 	// How the frame will be used, looked up once for the run.
@@ -76,6 +77,8 @@ private:
 	void                   LogCounters();
 
 	Role                                  Classify(uint64_t shader, uint64_t hash) const;
+	std::optional<Run>                    RunOfDraw(const Pass& reader);
+	std::optional<Resource>               Converted(const Pass&);
 	[[nodiscard]] const Gpu::Path&        OutputPath() const;
 	void                                  ObserveOutputs(const UserData&);
 	bool                                  ReadImage(const Run&, unsigned which, CapturedFrame*);

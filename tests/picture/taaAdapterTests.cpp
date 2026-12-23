@@ -5,6 +5,7 @@
 #include "picture/check.h"
 #include "picture/fakeShaders.h"
 #include "picture/images.h"
+#include "picture/takenLock.h"
 
 #include <cmath>
 #include <cstdio>
@@ -115,7 +116,7 @@ struct World { // an adapter with its facts and its calibrator
 	}
 	std::optional<Run> Recognise(bool ring = false) {
 		const UserData ud = memory.Registers();
-		return taa->Recognise({.packet = 0x77, .shader = shader, .ud = ud.registers.data(), .have = ud.have, .compute_ring = ring});
+		return taa->Recognise({.packet = 0x77, .shader = shader, .ud = ud.registers.data(), .have = ud.have, .compute_ring = ring}).run;
 	}
 	Adapter::Captured Frame(const TemporalInputs* exact = nullptr, uint32_t flags = 0) {
 		const auto run = Recognise();
@@ -125,7 +126,7 @@ struct World { // an adapter with its facts and its calibrator
 	// Whatever comes next cannot be read: the table lies where nothing is mapped.
 	Adapter::Captured Unread(const TemporalInputs* exact = nullptr) {
 		const uint32_t r[32] = {0, 0, 0x1000, 0x3000};
-		const auto     run   = taa->Recognise({.packet = 0x77, .shader = shader, .ud = r, .have = 0xc});
+		const auto     run   = taa->Recognise({.packet = 0x77, .shader = shader, .ud = r, .have = 0xc}).run;
 		CHECK(run);
 		return taa->Capture(*run, {.exact = exact});
 	}
@@ -247,12 +248,34 @@ PICTURE_TEST(TaaConverter) {
 	CHECK(!w.Frame().frame); // where the result goes is not known yet
 	Memory::Put(w.memory.table, 96, Image(1920, 1080, kRgba16f, 0x9000000));
 	const Pass pass {.packet = 1, .shader = converter, .ud = ud.registers.data(), .have = ud.have};
-	const auto image = w.taa->Converted(pass);
-	CHECK(image && image->t.Base40() == 0x9000000 && !w.taa->Recognise(pass));
+	const auto found = w.taa->Recognise(pass);
+	CHECK(found.converted && found.converted->t.Base40() == 0x9000000 && !found.run && w.taa->Runs() == 1);
 	Memory::Put(w.memory.table, 96, Image(kOutputSize.w, kOutputSize.h, kRgba16f, 0x4000000));
 	const auto c = w.Frame();
 	CHECK(c.frame->res[kOutput].t.Base40() == 0x9000000 && (c.frame->n.output == Size {1920, 1080}));
-	CHECK(!w.taa->Converted({.packet = 1, .shader = w.shader, .ud = ud.registers.data(), .have = ud.have}));
+	CHECK(!w.taa->Recognise({.packet = 1, .shader = w.shader, .ud = ud.registers.data(), .have = ud.have}).converted);
+	CHECK(!w.taa->Recognise({.packet = 1, .shader = converter, .ud = ud.registers.data(), .have = 0}).converted); // its image cannot be read
+}
+
+// While the lock on guest memory is taken every look at a shader's code is 1.5 ms of the translating thread.
+PICTURE_TEST(TaaLooksOnceAtCodeItCannotRead) {
+	Facts plain                     = PathFacts();
+	Facts converted                 = plain;
+	converted.taa_out_consumer_hash = kConverterHash;
+	Facts draw                      = converted;
+	draw.taa_raster                 = true;
+	const auto looks                = [](const Facts& facts, bool compute_ring) {
+		World w(facts);
+		w.shader = UnreadableShader(6);
+		const TakenLock           lock;
+		const Gpu::SingleAttempt once; // (so that an attempt is a look)
+		CHECK(!w.Recognise(compute_ring));
+		const int first = lock.Attempts();
+		CHECK(!w.Recognise(compute_ring) && lock.Attempts() == 2 * first); // not known: the next pass looks again
+		return first;
+	};
+	for (const Facts* facts: {&plain, &converted}) CHECK(looks(*facts, false) == 1 && looks(*facts, true) == 1);
+	CHECK(looks(draw, false) == 1 && looks(draw, true) == 0); // no draw is read on the compute ring
 }
 
 PICTURE_TEST(TaaOfTwoOutputs) {
@@ -275,11 +298,12 @@ PICTURE_TEST(TaaThatIsADraw) {
 	Gpu::Texture   result = Image(kOutputSize.w, kOutputSize.h, kRgba16f, 0x6000000);
 	const auto     ud     = w.memory.Registers();
 	const Pass     pass {.packet = 9, .shader = reader, .ud = result.fields, .have = 0xff};
-	CHECK(!w.Recognise() && !w.taa->Recognise(pass)); // no dispatch of the shader counts; no draw yet
+	CHECK(!w.Recognise() && !w.taa->Recognise(pass).run); // no dispatch of the shader counts; no draw yet
 	w.taa->Raster().Drawn(ud.registers.data(), ud.have, 0x6000000);
-	CHECK(!w.taa->Recognise({.packet = 9, .shader = reader, .ud = result.fields, .have = 0x7f}));
-	CHECK(!w.taa->Recognise({.packet = 9, .shader = FakeShader(3, 0x33), .ud = result.fields, .have = 0xff})); // another pass with that image
-	const auto run = w.taa->Recognise(pass);
+	CHECK(!w.taa->Recognise({.packet = 9, .shader = reader, .ud = result.fields, .have = 0x7f}).run);
+	CHECK(!w.taa->Recognise({.packet = 9, .shader = FakeShader(3, 0x33), .ud = result.fields, .have = 0xff}).run); // another pass with that image
+	CHECK(!w.taa->Recognise({.packet = 9, .shader = reader, .ud = result.fields, .have = 0xff, .compute_ring = true}).run);
+	const auto run = w.taa->Recognise(pass).run;
 	CHECK(run && run->packet == 9 && run->shader == reader && run->ud.registers[2] == ud.registers[2]);
 	const auto c = w.taa->Capture(*run, {});
 	CHECK(c.frame->res[kOutput].t.Base40() == 0x6000000 && c.frame->res[kColor].t.Base40() == 0x1000000 && !c.frame->raster_history.present);
@@ -293,7 +317,7 @@ PICTURE_TEST(TaaWithAnotherPassesDepth) {
 	CHECK(!w.Frame().frame);
 	const Gpu::Texture depth = Image(kRender.w, kRender.h, kR32f, 0xa000000);
 	w.taa->Depth().Wrote(0xa000000, kRender, 3);
-	CHECK(!w.taa->Recognise({.packet = 1, .shader = FakeShader(5, 0x55), .ud = depth.fields, .have = 0xff})); // a pass that samples it
+	CHECK(!w.taa->Recognise({.packet = 1, .shader = FakeShader(5, 0x55), .ud = depth.fields, .have = 0xff}).run); // a pass that samples it
 	CHECK(w.Frame().frame->res[kDepth].t.Base40() == 0xa000000);
 }
 
@@ -415,6 +439,22 @@ PICTURE_TEST(TaaReadsAheadTheJitter) {
 	Gpu::Texture t;
 	CHECK(ud.Read(f.taa_output, t.fields, 32) && t.Base40() == 0x4000000);
 	CHECK(ReadJitter(found, ud)->x == 0.5f && ReadCamera(found, ud, kRender));
+}
+
+PICTURE_TEST(TaaReadsAheadOnlyWhatItSaves) {
+	const Facts f     = MeasuredFacts();
+	Memory      m;
+	Findings    found = InMatrix();
+	found.jitter.path = {4, {256, 0}}; // through another table: its pointer would be a read more, not one less
+	PutMatrix(m, 0.5f, 0.25f);
+	uint32_t registers[32] {};
+	Memory::Point(registers, 8, m.table);
+	Memory::Point(registers, 16, m.table);
+	const UserData ud(registers, 0x3c);
+	Gpu::Prefetch  ahead;
+	ReadAhead(&ahead, ud, f, f.taa_output, &found, true);
+	std::memset(m.constants, 0, sizeof(m.constants));
+	CHECK(ReadJitter(found, ud)->x == 0);
 }
 
 PICTURE_TEST(TaaLogsTheFirstFrames) {

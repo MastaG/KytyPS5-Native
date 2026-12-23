@@ -39,7 +39,7 @@ Adapter::Role Adapter::Classify(uint64_t shader, uint64_t hash) const {
 	}
 	const auto& readers = facts_.taa_consumer_hashes;
 	if (facts_.taa_raster && (hash == facts_.taa_consumer_hash || std::find(readers.begin(), readers.end(), hash) != readers.end())) return Role::Reader;
-	if (hash == facts_.taa_out_consumer_hash) {
+	if (!facts_.taa_raster && hash == facts_.taa_out_consumer_hash) {
 		LogJson("{\"event\":\"taa_output_consumer\",\"address\":\"0x%llx\"}", Llu(shader));
 		return Role::Converter;
 	}
@@ -50,34 +50,38 @@ Adapter::Role Adapter::RoleOf(uint64_t shader) {
 	return roles_.Of(shader, [this](uint64_t address, uint64_t hash) { return Classify(address, hash); }).value_or(Role::Other);
 }
 
-std::optional<Run> Adapter::Recognise(const Pass& pass) {
+// The role is looked up once: a look at code that cannot be read now can cost the thread 1.5 ms.
+Adapter::Found Adapter::Recognise(const Pass& pass) {
 	if (facts_.taa_depth_target) depth_.Dispatched(pass.shader, pass.ud, pass.have);
+	if (facts_.taa_raster && pass.compute_ring) return {}; // (no draw is read there)
+	Found      found;
 	const Role role = RoleOf(pass.shader);
-	if (!facts_.taa_raster && role != Role::Taa) {
-		if (role == Role::Other) diagnostics_.OtherPass(pass);
-		return std::nullopt;
-	}
-	Run run {.packet = pass.packet, .shader = pass.shader, .compute_ring = pass.compute_ring};
 	if (facts_.taa_raster) {
-		if (role != Role::Reader || pass.compute_ring || (pass.have & 0xffu) != 0xffu) return std::nullopt;
-		Gpu::Texture result; // (the reader's first image)
-		std::copy_n(pass.ud, std::size(result.fields), result.fields);
-		const auto draw = raster_.AtReader(pass.shader, result);
-		if (!draw) return std::nullopt;
-		run.ud      = UserData(draw->ud.data(), draw->have);
-		run.result  = result;
-		run.history = draw->history;
+		if (role == Role::Reader) found.run = RunOfDraw(pass);
+	} else if (role == Role::Taa) {
+		found.run = Run {.packet = pass.packet, .shader = pass.shader, .ud = UserData(pass.ud, pass.have), .compute_ring = pass.compute_ring};
+	} else if (role == Role::Converter) {
+		found.converted = Converted(pass);
 	} else {
-		run.ud = UserData(pass.ud, pass.have);
+		diagnostics_.OtherPass(pass);
 	}
+	if (!found.run) return found;
 	Count(pass.compute_ring ? Counter::DirectCompute : Counter::DirectGraphics);
 	LogCounters();
-	run.number = Runs();
-	return run;
+	found.run->number = Runs();
+	return found;
+}
+
+std::optional<Run> Adapter::RunOfDraw(const Pass& reader) {
+	if ((reader.have & 0xffu) != 0xffu) return std::nullopt;
+	Gpu::Texture result; // (the reader's first image)
+	std::copy_n(reader.ud, std::size(result.fields), result.fields);
+	const auto draw = raster_.AtReader(reader.shader, result);
+	if (!draw) return std::nullopt;
+	return Run {.packet = reader.packet, .shader = reader.shader, .ud = UserData(draw->ud.data(), draw->have), .result = result, .history = draw->history};
 }
 
 std::optional<Resource> Adapter::Converted(const Pass& pass) {
-	if (facts_.taa_raster || RoleOf(pass.shader) != Role::Converter) return std::nullopt;
 	Resource       out;
 	const UserData ud(pass.ud, pass.have);
 	if (!ud.Read(facts_.taa_out_consumer_output, out.t.fields, sizeof(out.t.fields), &out.handle) || !Gpu::Plain2D(out.t)) return std::nullopt;
