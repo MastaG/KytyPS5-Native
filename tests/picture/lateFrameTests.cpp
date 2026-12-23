@@ -5,6 +5,7 @@
 #include <cmath>
 #include <initializer_list>
 #include <string>
+#include <utility>
 
 using Picture::FrameGen::LateFrame;
 
@@ -63,4 +64,30 @@ PICTURE_TEST(LateFrameGrain) { // counted in vblanks a frame may be one more or 
 	Watched thirty;
 	thirty.grain = 1;
 	CHECK(thirty.See({2, 2, 2, 2, 3, 1, 2, 2}, 3).find('L') == std::string::npos && thirty.See({4, 2}) == "L-");
+}
+
+PICTURE_TEST(LateFrameLastingChange) { // a rate that changes a little: after five frames, whatever way; jitter is no change
+	for (const auto& [from, to]: {std::pair {33.3, 41.7}, {41.7, 33.3}, {25.0, 31.2}, {16.7, 22.2}, {22.2, 16.7}}) {
+		Watched w;
+		w.See({from}, 30);
+		CHECK(w.See({to}, 5) == "-----" && std::abs(w.interval - to) < 0.09 * to && w.See({to}, 5) == "-----" && std::abs(w.interval - to) < 0.03 * to);
+	}
+	Watched jitter;
+	jitter.See({33}, 10);
+	for (int i = 0; i < 40; i++) {
+		jitter.See({37, 29, 35, 31, 33});
+		CHECK(std::abs(jitter.interval - 33) < 1.5);
+	}
+	Watched counted; // 24 frames a second on 60 vblanks
+	counted.grain = 1;
+	counted.See({2}, 10);
+	counted.See({3, 2, 3, 2, 3});
+	CHECK(std::abs(counted.interval - 2.5) < 0.2);
+	Watched fifty; // 52: now and then one more is no change
+	fifty.grain = 1;
+	fifty.See({1, 1, 1, 1, 1, 1, 2}, 3);
+	for (int i = 0; i < 10; i++) {
+		fifty.See({1, 1, 1, 1, 1, 1, 2});
+		CHECK(fifty.interval > 0.99 && fifty.interval < 1.35);
+	}
 }

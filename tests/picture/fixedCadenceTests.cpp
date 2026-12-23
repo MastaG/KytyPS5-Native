@@ -122,8 +122,8 @@ PICTURE_TEST(RealFramePaceHalfway) {
 	CHECK(p.Paced() && Near(p.Wait(), 0.015) && !p.IsDone());
 	p.Done(kStart + 0.04, false);
 	CHECK(p.IsDone() && Near(p.In(kStart + 0.045, false), 0.010));
-	p.Flip(kStart + 0.03 + 0.04, 0); // smoothed: a fifth of the way
-	CHECK(Near(p.Interval(), 0.032));
+	p.Flip(kStart + 0.03 + 0.04, 0); // (of the first few frames the mean)
+	CHECK(Near(p.Interval(), 0.035));
 }
 
 PICTURE_TEST(RealFramePaceMidway) { // to the next generated picture as predicted, whatever this one took

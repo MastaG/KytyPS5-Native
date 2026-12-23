@@ -127,9 +127,8 @@ struct Old {
 		dyn_interval = 0;
 	}
 };
-bool Same(const Shows& a, const Shows& b) { // to the bit
-	return a.passed == b.passed && a.between == b.between && a.phase == b.phase && a.generate == b.generate && a.second == b.second && a.apart == b.apart &&
-	       a.real_time == b.real_time && a.generated_time == b.generated_time;
+bool Same(const Shows& a, const Shows& b) { // to the bit, but for the smoothed times, which are for the log
+	return a.passed == b.passed && a.between == b.between && a.phase == b.phase && a.generate == b.generate && a.second == b.second && a.apart == b.apart;
 }
 } // namespace
 
@@ -215,7 +214,9 @@ PICTURE_TEST(DynamicCadenceLatency) {
 	CHECK(fastest < 1.5);
 }
 
-PICTURE_TEST(DynamicCadenceAsBefore) { // against the old text, over displays, even games and switches (late frames are lateFrame.h's since 2026-12-23)
+// Against the old text, with the tick clock, over displays and even games (the smooth one learns the interval another way since
+// 2026-12-23, lateFrame.h; what it has to do is in the cases above).
+PICTURE_TEST(DynamicCadenceAsBefore) {
 	for (unsigned seed = 0; seed < 400; seed++) {
 		std::mt19937   random(seed);
 		const auto     pick = [&](std::initializer_list<double> of) { return *(of.begin() + random() % of.size()); };
@@ -223,12 +224,11 @@ PICTURE_TEST(DynamicCadenceAsBefore) { // against the old text, over displays, e
 		Old            old;
 		const double   refresh = 1.0 / pick({60, 120, 90}), interval = 1.0 / pick({120, 60, 47, 45, 30, 29, 24});
 		const double   jitter = pick({0, 0.05}), wobble = pick({0, 0.1});
-		bool           smooth = random() % 3 != 0;
+		const bool     smooth = false;
 		double         now = kStart, next = now;
 		size_t         waiting = 0;
 		for (int v = 0; v < 700; v++) {
 			now += refresh * (1.0 + wobble * (random() % 1000 / 1000.0));
-			if (random() % 400 == 0) smooth = !smooth;
 			while (next < now) {
 				CHECK(c.Arrived(next) == old.Enqueue(next));
 				waiting = std::min<size_t>(waiting + 1, DynamicCadence::kQueue);
