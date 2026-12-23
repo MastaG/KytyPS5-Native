@@ -174,7 +174,7 @@ thread (`framegen/errands.h`), and until it is over the game's frames are shown 
   largest size, or of that buffer, and frees them then and at the generator's end. Before it frees any it waits for its last submission (FSR 3: for its
   whole queue), for only that says when they are free. (It also waits for a GPU that is more than three frames behind it.)
 - The answer of MAKO FG's program to each frame: 100 ms at most. After three late ones with no generated frame answered in time between them it asks no
-  more (`mako/program.cpp`); a program that is late only now and then costs that each time. A frame that the program has promised and never makes holds
+  more (`mako/program.cpp`), nor when the waits, less one refresh of 60 Hz each, came to more than 0.4 s of the last ten (`mako/answerWaits.h`). A frame that the program has promised and never makes holds
   PRESENT's queue for 3.5 s (`mako/programLink.cpp`), and PRESENT with it, for it waits for a GPU that is more than three frames behind.
 - When it makes MAKO FG's generator it asks the file system whether the program, or the model, is there (`MakoModel::HostPath`, `ModelFolder`). It opens no file.
 - The diagnostics, dumps and the pacing log, write their files on it.
