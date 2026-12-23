@@ -83,7 +83,7 @@ bool Frames::TakeLastPass(const Taa::Pass& draw, Composite::LastPass pass, Bound
 	if (strict) NoteStrictFrame(*s);
 	emulator_.picture_made(*s);
 	if (!Insert(s, false, false, out)) return false;
-	if (strict && out->gate != 0) handover_.HandedOver();
+	if (out->gate != 0) handover_.HandedOver();
 	if (out->gate == 0) {
 		// Guides alone: the upscaler does not take this frame, so its image holds an earlier one. The draw keeps the game's own table.
 		out->reads_images = s->early_guides;

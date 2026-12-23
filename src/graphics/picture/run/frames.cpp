@@ -79,6 +79,11 @@ AdmissionFacts Frames::Unchecked() const {
 	return {.chosen = true, .checked = true, .run = upscaler_.Session().Now()};
 }
 
+// (While none runs there is no history to spoil: a start begins one, Upscaler::SetUp.)
+void Frames::NoteMissed(Size render, Size output) {
+	if (upscaler_.Session().Running()) missed_.Missed(render, output);
+}
+
 FitRules Frames::RulesFor(const Frame& s) const {
 	const auto& P = title_.Profile();
 	return {.motion_rebuilt   = P.RebuildsMotion(),
@@ -186,6 +191,8 @@ OutputWay Frames::OutputOf(const Frame& s, const FrameFit& fit) const {
 // The images to the upscaler, and its picture to the game.
 void Frames::InsertUpscaling(const FramePtr& s, const WriterChoice& choice, const FrameFit& fit, FrameTables& at, Boundary* out) {
 	const bool packet = s->stage == kPssrStage;
+	// (after its guides were written: frame generation has missed nothing)
+	if (!packet && s->stage != kLastPassStage && missed_.Taken(s->n.render, s->n.output)) s->n.reset = 1;
 	choices_.OutputIs({s->dims[kOutput][0], s->dims[kOutput][1]});
 	const InputPlan plan = InputsOf(*s);
 	if (plan.filter != SceneFilter::None && Gpu::CopyFor(upscaler_.Images().region[kColor].format) == Gpu::ProgramId::Copy4 && told_.filter()) {
@@ -241,6 +248,7 @@ bool Frames::Insert(const FramePtr& s, bool compute_ring, bool reader, Boundary*
 	WriterChoice choice  = ChooseWriter(f);
 	FrameTables  at {page_.Page(), static_cast<uint32_t>(s->id % kSlots), compute_ring};
 	SetExtents(*s); // (before anything is copied from the frame, for whoever writes it)
+	if (f.way == Way::InPlace && !f.takes) NoteMissed(s->n.render, s->n.output);
 	if (!packet && choice.writer == Writer::PlainScale) return InsertStandIn(s, choice, at, out);
 	if (choice.writer != Writer::Upscaler && !choice.guides) return false;
 

@@ -139,11 +139,12 @@ void Frames::TakeConverted(const Taa::Pass& pass, const Resource& image) {
 }
 // A run of the TAA, whatever becomes of it: only HandOver gives the last pass something new. A run whose size cannot be read counts as the
 // scene's: at worst one frame shows the scene as the game has it, where another frame's motion would smear it.
-void Frames::NoteRun(Size render) {
+void Frames::NoteRun(Size render, bool captured) {
 	const bool      of_scene = render == Size {} || render == Titles::LevelSize(choices_.Now().level);
 	const QuietLock lock(mutex_);
 	handover_.NextRun(of_scene);
 	if (of_scene) other_pass_.NextFrame();
+	if (!captured && !choices_.UpscalesAtLastPass()) NoteMissed(render, {}); // (else Insert sees what becomes of it)
 }
 
 // ---- What is only looked at ----
@@ -168,7 +169,7 @@ void Frames::TaaDispatch(const Taa::Pass& pass) {
 	if (!run) return;
 	FirstTaaRun();
 	auto captured = Taa().Capture(*run, TaaRoute());
-	NoteRun(captured.render);
+	NoteRun(captured.render, captured.frame.has_value());
 	if (!captured.refused.empty()) title_.Refused(std::move(captured.refused));
 	if (captured.frame) TakeRun(*run, std::move(*captured.frame));
 }

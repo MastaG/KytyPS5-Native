@@ -356,9 +356,16 @@ PICTURE_TEST(HandoverHistory) {
 	w.h.PassEnds(); // for the scene at another size: that frame was missed
 	CHECK(frame(8, 1, 1.38).n.reset == 1);
 	CHECK(w.h.Strict().frames == 12 && w.h.Strict().resets == 6);
-	// Without the strict rules only a pause ends the history.
+	// Without the strict rules a missed frame and a pause end the history, another level does not.
 	w.pass.strict = false;
-	CHECK(frame(9, 2, 1.4).n.reset == 0 && frame(10, 1, 1.6).n.reset == 1);
+	CHECK(frame(9, 1, 1.4).n.reset == 0 && frame(10, 1, 1.6).n.reset == 1 && frame(11, 2, 1.62).n.reset == 1);
+	w.pass.level = 12;
+	CHECK(frame(12, 1, 1.64, false).n.reset == 0 && frame(13, 1, 1.66).n.reset == 1 && frame(14, 1, 1.68).n.reset == 0);
+	// A TAA that runs twice in every frame at the scene's size is no row of missed frames.
+	int resets = 0;
+	for (int i = 0; i < 30; i++) resets += frame(15, 2, 1.7 + i * 0.02).n.reset;
+	CHECK(resets == static_cast<int>(BelievedGap::kEachTime));
+	CHECK(frame(16, 1, 2.3).n.reset == 0 && frame(17, 2, 2.32).n.reset == 1);
 }
 
 PICTURE_TEST(HandoverPause) { // (not the strict rules: theirs have a limit of their own)
@@ -370,6 +377,7 @@ PICTURE_TEST(HandoverPause) { // (not the strict rules: theirs have a limit of t
 			w.h.Arm(w.taa, kAll, false);
 			const auto s = w.Take(now);
 			CHECK(s);
+			w.h.HandedOver();
 			if (now != 1.0) return *s;
 			CHECK(s->n.reset == 1 && s->n.frame_ms == 16.6667f); // the first one
 		}

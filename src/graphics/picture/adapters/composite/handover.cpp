@@ -75,8 +75,7 @@ bool Handover::UseCopies(CapturedFrame& s, const UpscalerImages& upscaler, bool 
 	return s.early_guides;
 }
 
-void Handover::ApplyStrict(CapturedFrame& s, const Pass& pass, double now, double elapsed) {
-	next_            = {frames_, static_cast<uint64_t>(pass.level + 1), s.n.render.w, s.n.render.h, now};
+void Handover::ApplyStrict(CapturedFrame& s, const Pass& pass, double elapsed) {
 	const bool reset = last_.Reset(next_, elapsed == 0 || elapsed > kPause);
 	s.n.reset        = reset ? 1 : 0;
 	if (pass.display_scene) ApplyCamera(s, pass.upscaler_flags);
@@ -101,8 +100,13 @@ std::optional<CapturedFrame> Handover::Take(const Pass& pass, const UpscalerImag
 	if (TaaKept()) s.n.jitter[0] = s.n.jitter[1] = 0.0f;
 	const double elapsed = time_ == 0 ? 0 : now - time_;
 	s.n.frame_ms         = elapsed > 0.001 && elapsed < kPause ? static_cast<float>(elapsed * 1000) : 16.6667f;
-	s.n.reset            = elapsed == 0 || elapsed > kPause ? 1 : 0;
-	if (pass.strict) ApplyStrict(s, pass, now, elapsed);
+	next_                = {frames_, static_cast<uint64_t>(pass.level + 1), s.n.render.w, s.n.render.h, now};
+	if (pass.strict) {
+		ApplyStrict(s, pass, elapsed);
+	} else {
+		const bool missed = gaps_.Of(next_.source != last_.source + 1);
+		s.n.reset         = elapsed == 0 || elapsed > kPause || missed ? 1 : 0;
+	}
 	time_ = now;
 	return s;
 }

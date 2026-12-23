@@ -10,9 +10,11 @@
 #include <fstream>
 #include <functional>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -451,6 +453,40 @@ PICTURE_TEST(RunTriesTheUpscalerFirst) {
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && session.Now().no_room && FakeBoard::g_images == 0);
 	CHECK(FakeBoard::g_server.ended == FakeBoard::g_server.started);
 	FakeBoard::g_server.trial_status = 0;
+}
+
+namespace {
+// RECORD's hand to the frame worker, without a game's pass for it. (An explicit instantiation may name a private member.)
+Run::InFlight& FlightOf(Run::Frames& f);
+template <auto Flight>
+struct OpenFrames {
+	friend Run::InFlight& FlightOf(Run::Frames& f) { return f.*Flight; }
+};
+template struct OpenFrames<&Run::Frames::flight_>;
+void Owes(Run::GameRun& run, uint64_t id) {
+	auto s         = std::make_shared<Adapters::CapturedFrame>(TaaFrame());
+	s->id          = id;
+	s->n.jitter[0] = 0;
+	Adapters::SetExtents(*s);
+	FlightOf(run.frames).Owe(s);
+}
+} // namespace
+
+// The GPU never gets to a frame that a pass in place asked for: the upscaler does not see it, so the next one begins a new history, and only that.
+PICTURE_TEST(RunBeginsAHistoryBehindAFrameNeverReached) {
+	auto& run = NewRun({});
+	Starts(run);
+	CHECK(Soon([&] { return run.upscaler.Session().Running(); }));
+	for (const auto& [id, reached, reset]: {std::tuple {1ull, true, 1}, {2ull, true, 0}, {3ull, false, 0}, {4ull, true, 1}, {5ull, true, 0}}) {
+		Owes(run, id);
+		run.frames.InputsPassed(id, reached);
+		CHECK(Soon([&] { return FlightOf(run.frames).Worker().GateWords()[id] == id; }));
+		const auto last = FakeBoard::g_server.Frames().back();
+		CHECK(reached ? last.id == id && static_cast<int>(last.reset) == reset : last.id == id - 1);
+	}
+	run.upscaler.AskStop();
+	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }) && FakeBoard::g_images == 6); // (frame 3 may still write them: they stay)
+	FakeBoard::g_images = 0;
 }
 
 // The system runs short in play: frame generation gives its memory back first, then the upscaler. The player reads it once, and nothing starts by itself again.

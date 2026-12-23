@@ -11,6 +11,7 @@
 
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/frameCommands.h"
+#include "graphics/picture/adapters/missedFrames.h"
 #include "graphics/picture/adapters/temporalChecks.h"
 
 namespace Picture::Adapters::Composite {
@@ -44,7 +45,7 @@ public:
 		Gpu::Texture scene {};
 		uint64_t     scene_at = 0;
 		int          level    = 0; // of the render size
-		// The images must be this frame's own copies, a missed TAA starts a new history, and the camera is the live one.
+		// The images must be this frame's own copies, another size or level starts a new history, and the camera is the live one.
 		bool         strict         = false;
 		bool         display_scene  = false; // the scene has display colours
 		uint32_t     upscaler_flags = 0;     // that it was made with
@@ -66,7 +67,7 @@ public:
 
 private:
 	bool UseCopies(CapturedFrame& s, const UpscalerImages& upscaler, bool strict) const;
-	void ApplyStrict(CapturedFrame& s, const Pass& pass, double now, double elapsed);
+	void ApplyStrict(CapturedFrame& s, const Pass& pass, double elapsed);
 
 	std::shared_ptr<const CapturedFrame> taa_;       // the run that the last pass may take
 	uint64_t                             frames_ = 0; // of the scene: a gap in those that were handed over is a frame that the upscaler has missed
@@ -76,6 +77,7 @@ private:
 	std::atomic<bool>                    taa_kept_ {false};
 	double                               time_ = 0; // of the last frame taken
 	History                              last_, next_;
+	BelievedGap                          gaps_; // (without the strict rules: with them it is known how often the TAA runs)
 	Counts                               strict_;
 };
 

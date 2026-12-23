@@ -117,7 +117,7 @@ void InFlight::InputsDone(const Upscale::OwedFrame& f, bool reached) {
 		return;
 	}
 	if (!reached) {
-		if (s.stage == kPssrStage) upscaler_.BeginHistory(); // (a PSSR frame the helper never saw: its history restarts)
+		upscaler_.BeginHistory(); // (the upscaler never sees it, and the next one it gets is the first behind it)
 		return;
 	}
 	if (s.id <= 2) LogResources(s);

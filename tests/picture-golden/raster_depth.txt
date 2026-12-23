@@ -219,7 +219,7 @@ title PPSA21564 01.019.000
   the picture comes from: the work behind the gate; the game's pass is dropped: yes; guides for frame generation: no
   id 63, gate gates+252, opens at 63, skip_dispatch 1, reads_later 0, retire_id 0, reads_images 0, early_copies 0
   frame 63: route 4, waits at the gate: yes, compute ring: no, guide set -1, source 64
-    render 2560x1440, output 3840x2160, jitter 0.25 -0.125, motion scale -2560 -1440, 31.25 ms, pre-exposure 1, new history 0
+    render 2560x1440, output 3840x2160, jitter 0.25 -0.125, motion scale -2560 -1440, 31.25 ms, pre-exposure 1, new history 1
     camera near 0.1, far 10000, fov 1, unit 1, exposure 1
     images: r_input_color_jittered 2560x1440 r_input_depth 2560x1440 r_input_motion_vectors 2560x1440 rw_upscaled_output 3840x2160
   before the gate: 155 words

@@ -34,6 +34,7 @@
 #include "graphics/picture/adapters/frameFit.h"
 #include "graphics/picture/adapters/fsr3Job.h"
 #include "graphics/picture/adapters/fsr3Memory.h"
+#include "graphics/picture/adapters/missedFrames.h"
 #include "graphics/picture/adapters/passFilter.h"
 #include "graphics/picture/adapters/pssr/outputSlots.h"
 #include "graphics/picture/adapters/pssr/packetRoute.h"
@@ -139,6 +140,7 @@ private:
 	bool                               OurTurn(); // KYTY_NATIVE_UPSCALER_AB
 	[[nodiscard]] Adapters::AdmissionFacts AdmissionNow() const;
 	[[nodiscard]] Adapters::AdmissionFacts Unchecked() const; // of a frame that needs no check: a packet, a test mode
+	void                               NoteMissed(Size render, Size output);
 	[[nodiscard]] Adapters::FitRules   RulesFor(const Frame& s) const;
 	[[nodiscard]] Adapters::FrameFit   FitOf(Frame& s) const;
 	bool                               FitsRunning(Frame& s);
@@ -183,7 +185,7 @@ private:
 	Adapters::Taa::Adapter::Route TaaRoute() const;
 	void                         TakeRun(const Adapters::Taa::Run& run, Frame s);
 	void                         TakeConverted(const Adapters::Taa::Pass& pass, const Adapters::Resource& image);
-	void                         NoteRun(Size render);
+	void                         NoteRun(Size render, bool captured);
 	// pssrRoute.cpp
 	bool                         LiveFovWanted();
 	Adapters::Pssr::Reason       PacketsClosed(uint32_t render_h) const;
@@ -209,6 +211,7 @@ private:
 	Adapters::Composite::LastPassShaders    last_pass_shaders_;
 	Adapters::Composite::LastPassReader     last_pass_reader_;
 	Adapters::Misfits                       misfits_; // the frames the running upscaler could not take
+	Adapters::MissedFrames                  missed_;  // those that it did not get, whoever wanted that
 
 	std::mutex                   mutex_;
 	std::map<uint64_t, Frame>    building_; // a game's FSR 3 whose jobs come one by one, by its description
