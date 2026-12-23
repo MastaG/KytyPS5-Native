@@ -1,5 +1,7 @@
 #include "graphics/picture/control/settings.h"
 
+#include "graphics/picture/control/imageOptionsCatalog.h"
+
 #include <algorithm>
 #include <bit>
 #include <cstdio>
@@ -14,10 +16,12 @@ using Titles::PresetOfLevel;
 namespace RR = RenderResolution;
 
 std::optional<Preset> PresetOfKey(const std::string& key) {
-	constexpr const char* kKeys[] = {"dynamic", "dlaa", "ultra_quality", "quality", "balanced", "performance", "ultra_performance"};
-	static_assert(std::size(kKeys) == static_cast<size_t>(Preset::Custom)); // (Custom is not a key: a level is)
-	const auto at = std::find(std::begin(kKeys), std::end(kKeys), key);
-	return at == std::end(kKeys) ? std::nullopt : std::optional(static_cast<Preset>(at - std::begin(kKeys)));
+	const auto& fixed = Catalog::kPresetHeights; // (in the order of Preset, from Dlaa on. Custom is not a key: a level is)
+	static_assert(std::size(Catalog::kPresetHeights) == static_cast<size_t>(Preset::Custom) - static_cast<size_t>(Preset::Dlaa));
+	if (key == "dynamic") return Preset::Dynamic;
+	const auto at = std::find_if(std::begin(fixed), std::end(fixed), [&](const auto& p) { return key == p.preset; });
+	if (at == std::end(fixed)) return std::nullopt;
+	return static_cast<Preset>(static_cast<int>(Preset::Dlaa) + (at - std::begin(fixed)));
 }
 
 int TargetLines(const Settings& s) {

@@ -27,8 +27,8 @@ const char* PresetName(Preset preset) {
 	return "?";
 }
 
-int TargetLines(bool kyty_upscaler, int output_h) {
-	return kyty_upscaler && ReducedOutput(output_h) != 0 ? output_h : kFullLines;
+int TargetLines(bool kyty_upscaler, int output_h, int games_own) {
+	return kyty_upscaler && ReducedOutput(output_h) != 0 ? output_h : games_own;
 }
 
 namespace {

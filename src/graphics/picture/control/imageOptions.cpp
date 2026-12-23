@@ -2,6 +2,7 @@
 
 #include "graphics/picture/control/imageOptionsCatalog.h"
 #include "graphics/picture/control/optionCosts.h"
+#include "graphics/picture/titles/renderSize.h"
 
 #include <algorithm>
 #include <string_view>
@@ -21,13 +22,13 @@ struct Ask {
 	const DisplayState&  disp;
 	const MemBudget&     mem;
 	bool                 kyty;      // one of Kyty's upscalers is chosen
-	bool                 pssr_only; // no upscaler profile: Kyty's upscalers run on the game's PSSR path or not at all, so choosing one means PSSR
+	bool                 pssr_only; // TitleCaps::PssrOnly: choosing an upscaler means PSSR
 	bool                 pssr;      // PSSR is asked for, by the Source row or by pssr_only
 	bool                 on_pssr;   // and it can run: the title has the path, and a Kyty upscaler works on it
 };
 Ask AskOf(const TitleCaps& caps, const ImageSettings& want, const DisplayState& disp, const MemBudget& mem) {
 	const bool kyty      = want.upscaler != UpscalerKind::Game;
-	const bool pssr_only = caps.pssr_path && !caps.profile;
+	const bool pssr_only = caps.PssrOnly();
 	const bool pssr      = want.source == Source::Pssr || (pssr_only && kyty);
 	return {caps, want, disp, mem, kyty, pssr_only, pssr, pssr && caps.pssr_path && kyty};
 }
@@ -71,12 +72,12 @@ void Off(OptionState& o, std::string reason) {
 }
 
 // ---- size and memory ----
-// The height of the upscaled picture. A size the title does not take changes nothing: the title's stays, or the one the engine writes at now
-// where the row works during play.
+// The height of the upscaled picture, as the run has it (Titles::TargetLines). A size the title does not take changes nothing: the title's stays, or
+// the one the engine writes at now where the row works during play.
 int OutputHeight(const Ask& a, UpscalerKind u, int output) {
-	if (u == UpscalerKind::Game) return a.caps.output_h;
-	if (output == 1800 || output == 1440) return output;
-	return output == 1080 && a.caps.output_live && a.caps.output_now > 0 ? a.caps.output_now : a.caps.output_h;
+	const bool kyty = u != UpscalerKind::Game;
+	const int  now  = kyty && output == 1080 && a.caps.output_live && a.caps.output_now > 0 ? a.caps.output_now : a.caps.output_h;
+	return Titles::TargetLines(kyty, output, now);
 }
 
 struct Added { // MiB Kyty adds to the game's memory

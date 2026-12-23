@@ -29,10 +29,6 @@ struct Text {
 	const char* key;
 	const char* text;
 };
-struct DlssRatio {
-	double      ratio;
-	const char* label;
-};
 struct PresetHeight {
 	const char* preset;
 	int         height;
@@ -193,14 +189,6 @@ inline constexpr Text kWhen[] = {
     {"live", "Changes now"},
     {"apply", "Applies with Apply; keep or revert within 15 s"},
     {"next_start", "From the next start"},
-};
-inline constexpr DlssRatio kDlssRatios[] = {
-    {1.0, "DLAA"},
-    {1.3, "Ultra Quality"},
-    {1.5, "Quality"},
-    {1.7, "Balanced"},
-    {2.0, "Performance"},
-    {3.0, "Ultra Performance"},
 };
 inline constexpr PresetHeight kPresetHeights[] = {
     {"dlaa", 2160},
