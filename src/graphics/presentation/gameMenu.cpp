@@ -5030,10 +5030,10 @@ void MigrateMenuFile() {
 		lines.emplace_back(l.substr(0, eq), l.substr(eq + 1));
 	}
 	std::fclose(f);
-	// A former render preset becomes a Scale step only where Kyty knows the PS5 render height: PPSA38500's 1440p at its
-	// 4K output (liveRenderScale.h Ps5Scale). Elsewhere it stays.
-	const int ps5_h = std::string(Picture::Control::Catalog::CanonicalTitle(RunningTitle().id.c_str())) == "PPSA38500" ? 1440 : 0;
-	if (!Picture::Control::MigrateMenu(&lines, ps5_h)) return;
+	// A former render preset becomes a Scale step only where the PS5 render height is known: from the title's profile (its
+	// startup_render_presets.game_lines), by the run script. Elsewhere it stays.
+	const char* own = std::getenv("KYTY_MENU_GAME_LINES");
+	if (!Picture::Control::MigrateMenu(&lines, own != nullptr ? std::atoi(own) : 0)) return;
 	const std::string bak = std::string(path) + ".bak-imagepipeline";
 	std::error_code   ec;
 	if (!std::filesystem::exists(bak, ec)) {

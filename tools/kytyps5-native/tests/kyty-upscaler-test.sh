@@ -135,6 +135,7 @@ echo "== Dynamic preset with FSR 3.1 runs Quality, said (G47)"
 setup fsr3 0 KYTY_UPSCALE_PRESET=dynamic
 run
 check "quality patch" 'patch_is quality'
+check "no height for the menu: the profile has none" '[ -z "$(envv KYTY_MENU_GAME_LINES)" ]'
 check "said" 'envv KYTY_FALLBACKS | grep -q "^render|the game.s own size|1440p|FSR 3.1.4 (Kyty) needs one fixed size$"'
 check "notice, in words for a size" 'grep -q "1440p is used instead of the game.s own size: FSR 3.1.4 (Kyty) needs one fixed size\.$" "$T/emu-env"'
 rm -rf "$T"
@@ -312,6 +313,7 @@ rr_case "env preset wins" balanced KYTY_RENDER_RESOLUTION=game KYTY_UPSCALE_PRES
 rr_case "no line: title-defaults" performance
 setup game 0 KYTY_RENDER_RESOLUTION=game
 run
+check "the game's own height for the menu" '[ "$(envv KYTY_MENU_GAME_LINES)" = 1440 ]'
 check "game's own upscaler: no preset patch" '[ -z "$(envv KYTY_RENDER_PRESET_PATCH)" ]'
 rm -rf "$T"
 setup fsr3 0 KYTY_RENDER_RESOLUTION=game

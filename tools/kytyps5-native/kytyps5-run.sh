@@ -1127,6 +1127,7 @@ PRESET_HEIGHTS = {'dlaa': 2160, 'ultra_quality': 1656, 'quality': 1440, 'balance
 # What the profile says of the title's presets (beta/title-profiles/README.md, taa.startup_render_presets).
 rp = (taa.get('startup_render_presets') or {}) if shipped else {}
 own_h = rp['game_lines'] if isinstance(rp.get('game_lines'), int) else 0  # the game's own render height at the 4K output (0: not known)
+export('KYTY_MENU_GAME_LINES', str(own_h) if own_h else '', force=True)
 
 
 def rr_preset(value, own_h, offered):
