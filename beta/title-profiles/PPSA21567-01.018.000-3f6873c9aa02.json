@@ -176,6 +176,9 @@
     "composite_shader_hash": "03e6416939305c8c",
     "scene": [
      0
+    ],
+    "ui": [
+     8
     ]
    },
    "framegen_cadence": "fixed_2x",

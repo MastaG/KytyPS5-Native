@@ -66,6 +66,11 @@ bool Taken(const CapturedFrame& frame, const TitleProfile& title, unsigned table
 PICTURE_TEST(DepthFlagsBySource) {
 	TitleProfile title;
 	CHECK(DepthFlags(title, {}, {}) == kDepthInverted);
+	title.framegen.depth = {.inverted = false, .infinite_far = true};
+	CHECK(DepthFlags(title, {}, {}) == kDepthInfinite && DepthFlags(title, 0u, {}) == 0 && DepthFlags(title, {}, true) == kDepthInverted);
+	title.framegen.depth->inverted = true;
+	CHECK(DepthFlags(title, {}, {}) == (kDepthInverted | kDepthInfinite));
+	title.framegen.depth.reset();
 	auto& taa          = title.taa.emplace();
 	taa.creation_flags = 0x10;
 	CHECK(DepthFlags(title, {}, {}) == kDepthInfinite);

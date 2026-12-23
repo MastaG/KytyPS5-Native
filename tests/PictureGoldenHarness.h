@@ -316,7 +316,6 @@ using NU::kResCount;
 constexpr size_t   kControlBytes = Picture::Gpu::kControlBytes;
 constexpr uint64_t kCodeOfPlainScale = Picture::Gpu::Get(ProgramId::Scale4A0).at, kCodeOfExposedCopy = Picture::Gpu::Get(ProgramId::Copy4Scale).at,
                    kCodeOfGlintCopy = Picture::Gpu::Get(ProgramId::Despeckle4gs).at, kCodeOfGuides = Picture::Gpu::Get(ProgramId::FgGuides).at;
-constexpr uint64_t kPssrSceneHash = NU::kPssrScenePass.shader_hash;
 
 inline const Picture::Facts::TitleProfile& Profile() { return NU::Prof(); }
 inline bool                              Verified() { return NU::RuntimeVerified(); }

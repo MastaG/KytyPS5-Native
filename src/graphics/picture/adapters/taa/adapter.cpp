@@ -188,7 +188,7 @@ bool Adapter::TakeConverted(CapturedFrame* s) {
 }
 
 // Only this frame's own mask: without one the upscaler gets an empty mask.
-void Adapter::ReadMask(const Run& run, const TemporalInputs& exact, CapturedFrame* s) const {
+void Adapter::ReadMask(const Run& run, const ExactInputs& exact, CapturedFrame* s) const {
 	Resource    mask;
 	const auto& color = s->res[kColor].t;
 	mask.present      = run.ud.Read(exact.mask, mask.t.fields, sizeof(mask.t.fields), &mask.handle) &&
@@ -262,7 +262,7 @@ void Adapter::FillCamera(const Run& run, const Route& route, const Calibration::
 	Upscale::ApplyCameraPlanes(*camera, flags, &s->n.near_plane, &s->n.far_plane, &s->n.fov_y);
 }
 
-bool Adapter::IsExact(const Run& run, const TemporalInputs& exact, const Calibration::Findings* found, const CapturedFrame& s) {
+bool Adapter::IsExact(const Run& run, const ExactInputs& exact, const Calibration::Findings* found, const CapturedFrame& s) {
 	const TaaFormats formats {.color = exact.color_format, .depth = exact.depth_format, .motion = exact.motion_format, .output = exact.output_format};
 	if (found != nullptr && ValidOffsets(s.n.jitter[0], s.n.jitter[1], s.n.motion_scale[0], s.n.motion_scale[1]) &&
 	    ExactViews(formats, s.res[kColor].t, s.res[kDepth].t, s.res[kMotion].t, s.res[kOutput].t, s.n.render)) {

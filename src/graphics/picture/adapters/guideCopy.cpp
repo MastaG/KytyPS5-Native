@@ -46,7 +46,10 @@ uint32_t DepthFlags(const TitleProfile& title, std::optional<uint32_t> calibrate
 	if (packet_inverted) return *packet_inverted ? kDepthInverted : 0; // (a packet names both planes: a finite range)
 	if (title.ViewDepth()) return kDepthInverted | kDepthInfinite; // what fg_guides.s turns it into
 	const uint32_t flags = calibrated.value_or(title.taa ? title.taa->creation_flags : 0);
-	if (!calibrated && flags == 0) return kDepthInverted;
+	if (!calibrated && flags == 0) {
+		const auto depth = title.framegen.depth.value_or(Facts::DepthConvention {});
+		return (depth.inverted ? kDepthInverted : 0) | (depth.infinite_far ? kDepthInfinite : 0);
+	}
 	return ((flags & kUpscaleInverted) != 0 ? kDepthInverted : 0) | ((flags & kUpscaleInfinite) != 0 ? kDepthInfinite : 0);
 }
 

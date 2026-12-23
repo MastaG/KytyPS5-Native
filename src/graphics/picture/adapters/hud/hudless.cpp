@@ -48,14 +48,15 @@ bool Hudless::CopyScene(const TitleProfile& title, uint64_t shader, const uint32
 	return Copy(scene, frame, {.mirrored = title.framegen.mirrored}, out);
 }
 
-bool Hudless::EmptyHud(const uint32_t* ud, uint32_t have, Gpu::Words& out) {
+bool Hudless::EmptyHud(const TitleProfile& title, const uint32_t* ud, uint32_t have, Gpu::Words& out) {
+	const uint32_t scene_at = title.framegen.without_hud->scene.ud, hud_at = title.framegen.without_hud->hud_register;
 	Gpu::Texture scene {}, hud {}; // the pass has both T#s in its registers
-	std::memcpy(scene.fields, ud, sizeof(scene.fields));
-	std::memcpy(hud.fields, ud + 8, sizeof(hud.fields));
+	std::memcpy(scene.fields, ud + scene_at, sizeof(scene.fields));
+	std::memcpy(hud.fields, ud + hud_at, sizeof(hud.fields));
 	if (inputs_()) {
 		LogJson("{\"event\":\"hudless_replay_inputs\",\"have\":%u,\"scene_format\":%u,\"ui_format\":%u}", have, FormatOf(scene), FormatOf(hud));
 	}
-	if ((have & 0xffffu) != 0xffffu) return false;
+	if (const uint32_t both = 0xffu << scene_at | 0xffu << hud_at; (have & both) != both) return false;
 	const uint64_t frame = images_.sets.Newest();
 	if (!Wants(frame)) {
 		if (waits_()) {
@@ -74,7 +75,7 @@ bool Hudless::EmptyHud(const uint32_t* ud, uint32_t have, Gpu::Words& out) {
 		}
 		return false;
 	}
-	Gpu::SetPixelUserData(out, 8, Gpu::LinearTexture(page_.TableVa(SetId::TransparentUi, 0), 32, 32, kRgba16f).fields);
+	Gpu::SetPixelUserData(out, hud_at, Gpu::LinearTexture(page_.TableVa(SetId::TransparentUi, 0), 32, 32, kRgba16f).fields);
 	return true;
 }
 

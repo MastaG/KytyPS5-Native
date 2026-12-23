@@ -65,11 +65,11 @@ struct RebuiltMotion { // the motion image holds moving objects only (gpu/motion
 	Path                           view; // the descriptor of the view's constants
 	Gpu::MotionReconstruct::Params encoding;
 };
-// What the table of a TAA holds for the upscaler beside the four images, where both have been checked on a game. With it, the frames of the
-// composite route have to be exact: these image formats, a jitter read and within half a pixel.
-struct TemporalInputs {
-	Path     mask; // the T# of an R8 reactive mask: what moves without motion vectors, as particles and leaves do
-	uint32_t color_format = 0, depth_format = 0, motion_format = 0, output_format = 0;
+// What the TAA reads that the upscaler can use beside the four images, checked on the game. Where it is known, the upscaler at the last pass
+// takes only frames that are exact: images of these formats, a jitter that was read and is within half a pixel.
+struct ExactInputs {
+	Path     mask; // the descriptor of an R8 reactive mask: what moves without motion vectors, as particles and leaves do
+	uint32_t color_format = 0, depth_format = 0, motion_format = 0, output_format = 0; // as TaaImages::formats, none of them "any"
 };
 struct Converter { // a later pass that turns the TAA's result into the picture the game goes on with; the upscaler takes its place
 	uint64_t shader = 0;
@@ -83,6 +83,7 @@ struct Taa {
 	TaaNumbers            numbers;
 	std::optional<RebuiltMotion> rebuilt_motion;
 	std::optional<Converter>     converter;
+	std::optional<ExactInputs>   exact;
 	Path                         keep_flag;          // a word that is not 0 where the game needs its own TAA
 	bool                         view_depth = false; // its depth is a distance; Kyty makes reversed Z of it, with the camera's near plane
 	uint32_t                     creation_flags = 0; // FidelityFX's, for an upscaler fed by this pass; 0: not known
@@ -124,7 +125,23 @@ struct LastPass {
 	std::vector<uint64_t> keep_taa, keep_taa_hdr; // the second list: with `hdr` alone
 };
 
+// ---- The game has PSSR (the console's own upscaler, on a PS5 Pro) ----
+struct ScenePass { // a compute pass whose constants have the scene's projection, which PSSR's packets do not carry
+	uint64_t shader_hash = 0; // 0: none is known
+	uint32_t constants   = 0; // the offset of the pointer to its constants in the table that the user data points to
+	uint32_t projection  = 0; // the offset of the matrix in the constants
+};
+struct PssrFacts {
+	bool      pro_packets = false; // the packets it sends as on a Pro (--trinity) have been checked: Kyty's upscalers may take them
+	ScenePass scene_pass;
+};
+
 // ---- Frame generation ----
+struct HdrHudTable { // the table that a pass of hdr_hud_passes reads through, its address in registers 0 and 1; so does the last pass in HDR
+	static constexpr uint32_t kMostBytes = 0x60;
+	uint32_t                  bytes = kMostBytes; // what is read of both tables
+	uint32_t                  hud   = 0x20;       // the offset of the HUD's descriptor
+};
 struct WithoutHud { // how a frame's picture without its HUD is made: adapters/hud/ways.h
 	enum class Way : uint8_t { Scene, Replay, Display };
 	Way                   way       = Way::Scene;
@@ -133,12 +150,19 @@ struct WithoutHud { // how a frame's picture without its HUD is made: adapters/h
 	std::vector<uint64_t> other_composites;    // the same pass at other output sizes
 	std::vector<uint64_t> hdr_composites;      // and in HDR
 	std::vector<uint64_t> hdr_hud_passes;      // the passes that blend the HUD into the scene before those
+	HdrHudTable           hdr_table;           // with hdr_hud_passes
+	uint32_t              hud_register = 8;    // Replay: the pass has the descriptors of scene and HUD in its registers, the HUD's from here on
+};
+struct DepthConvention { // of the game's depth image
+	bool inverted     = true; // the largest value is the nearest
+	bool infinite_far = false;
 };
 struct FrameGeneration {
 	bool                      mirrored     = false; // the last pass shows the picture mirrored, left to right
 	bool                      dynamic_only = false; // it works only with the dynamic cadence
 	uint32_t                  guide_lines  = 720;   // the most lines of the copies of depth and motion
 	std::optional<WithoutHud> without_hud;
+	std::optional<DepthConvention> depth; // where nothing else says it: a TAA has its creation flags, or a calibration
 };
 
 struct Camera {
@@ -161,6 +185,7 @@ struct TitleProfile {
 	std::optional<Taa>               taa;
 	std::optional<CalibrationInputs> calibration;
 	std::optional<LastPass>          last_pass;
+	PssrFacts                        pssr;
 	FrameGeneration                  framegen;
 	Camera                           camera;
 	bool                             start_sizes = false; // there are plans that fix its render size at the start (titles/startPlan.h)

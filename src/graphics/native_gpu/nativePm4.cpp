@@ -9028,7 +9028,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						for (uint32_t i = 0; i < 32; ++i) if (const auto* v = sh.Find(0x00Cu + i)) { ud[i] = *v; have |= 1u << i; }
 						const uint64_t ps = (static_cast<uint64_t>(reg(sh, 0x008u)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x009u) & 0xffu) << 40u);
 						std::vector<uint32_t> replay;
-						const bool replay_ok = NativeUpscaler::FgHudlessReplayDraw(ps, ud, have, replay);
+						uint32_t              hud_register = 0;
+						const bool replay_ok = NativeUpscaler::FgHudlessReplayDraw(ps, ud, have, replay, &hud_register);
 						if (replay_ok && !layout_ok) {
 							static std::atomic<unsigned> rejected {0};
 							if (rejected.fetch_add(1) < 3) std::fprintf(stderr, "[frame generation] replay layout: info=0x%x a3=0x%x view=0x%x size=%ux%u\n", info, a3, reg(cx, kCbColor0View), w, h);
@@ -9036,7 +9037,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						if (replay_ok && layout_ok) {
 							body.insert(body.end(), replay.begin(), replay.end());
 							body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
-							for (uint32_t i = 8; i < 16; ++i) EmitSet(body, IT_SET_SH_REG, 0x00Cu + i, PatchSh(0x00Cu + i, ud[i]), false);
+							for (uint32_t i = hud_register; i < hud_register + 8; ++i) EmitSet(body, IT_SET_SH_REG, 0x00Cu + i, PatchSh(0x00Cu + i, ud[i]), false);
 							emit_barrier_raw(true); // all pixel/CB writes visible to the copy's image reads
 							replay.clear();
 							const uint64_t base = (static_cast<uint64_t>(reg(cx, kCbColor0Base)) << 8u) | (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt) & 0xffu) << 40u);

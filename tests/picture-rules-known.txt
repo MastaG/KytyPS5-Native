@@ -1,5 +1,5 @@
 # <rule> <file under src/> <count, or the most lines>. A count may only go down (tests/PictureRulesTests.cpp).
 function graphics/native_gpu/nativeUpscaler.cpp 151
 getenv graphics/native_gpu/nativeFsr3.cpp 2
-lines graphics/native_gpu/nativeUpscaler.cpp 3077
-title graphics/native_gpu/nativeUpscaler.cpp 7
+lines graphics/native_gpu/nativeUpscaler.cpp 3050
+title graphics/native_gpu/nativeUpscaler.cpp 2

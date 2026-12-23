@@ -28,7 +28,7 @@ public:
 
 	// replay: the registers for a draw of the title's pass with an empty HUD. The caller adds the draw, puts registers 8 to 15 back, and adds
 	// the copy of the display which that draw has filled.
-	bool EmptyHud(const uint32_t* ud, uint32_t have, Gpu::Words& out);
+	bool EmptyHud(const TitleProfile& title, const uint32_t* ud, uint32_t have, Gpu::Words& out);
 	bool CopyReplay(uint64_t display, Size size, uint32_t tile, Gpu::Words& out);
 
 	// display and hdr: after a draw of the title's pass into `target`.

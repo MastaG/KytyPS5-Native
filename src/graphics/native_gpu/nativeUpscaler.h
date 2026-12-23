@@ -205,7 +205,7 @@ bool FgHudlessShaderMatch(uint64_t shader); // the title's pass that draws the s
 // scene: before a draw into a display buffer.
 bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
 // replay: before the pass is drawn once with an empty HUD, and after it.
-bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib);
+bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint32_t* first_register); // of the eight it sets
 bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib);
 // display: whether it holds, and the copy after the pass (hdr ends with it too).
 bool FgHudlessDisplayWanted();

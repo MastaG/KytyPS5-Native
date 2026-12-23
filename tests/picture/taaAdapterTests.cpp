@@ -91,7 +91,7 @@ Findings InMatrix() { // the jitter in a projection matrix, in clip space, measu
 	f.motion    = {1, 1, Units::Pixels};
 	return f;
 }
-const TemporalInputs kExact {.mask = {2, {128}}, .color_format = kRgba16f, .depth_format = kR32f, .motion_format = kRg16f, .output_format = kRgba16f};
+const ExactInputs kExact {.mask = {2, {128}}, .color_format = kRgba16f, .depth_format = kR32f, .motion_format = kRg16f, .output_format = kRgba16f};
 
 struct World { // an adapter with its facts and its calibrator
 	TitleProfile              facts;
@@ -119,13 +119,13 @@ struct World { // an adapter with its facts and its calibrator
 		const UserData ud = memory.Registers();
 		return taa->Recognise({.packet = 0x77, .shader = shader, .ud = ud.registers.data(), .have = ud.have, .compute_ring = ring}).run;
 	}
-	Adapter::Captured Frame(const TemporalInputs* exact = nullptr, uint32_t flags = 0) {
+	Adapter::Captured Frame(const ExactInputs* exact = nullptr, uint32_t flags = 0) {
 		const auto run = Recognise();
 		CHECK(run);
 		return taa->Capture(*run, {.exact = exact, .creation_flags = flags});
 	}
 	// Whatever comes next cannot be read: the table lies where nothing is mapped.
-	Adapter::Captured Unread(const TemporalInputs* exact = nullptr) {
+	Adapter::Captured Unread(const ExactInputs* exact = nullptr) {
 		const uint32_t r[32] = {0, 0, 0x1000, 0x3000};
 		const auto     run   = taa->Recognise({.packet = 0x77, .shader = shader, .ud = r, .have = 0xc}).run;
 		CHECK(run);

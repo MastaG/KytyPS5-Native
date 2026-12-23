@@ -208,13 +208,14 @@ PICTURE_TEST(HudScene) {
 }
 
 PICTURE_TEST(HudReplay) {
-	HudWorld   world;
+	HudWorld           world;
+	const TitleProfile title = ReplayTitle();
 	const auto scene = Tiled(3840, 2160, kRgba16f, 0x730000000), hud = Tiled(1, 1, kRgba16f, 0x740000000);
 	Registers  registers;
 	registers.Set(0, scene.fields, 32);
-	CHECK(!world.hudless.EmptyHud(registers.ud, registers.have, world.out)); // half of what the pass reads
+	CHECK(!world.hudless.EmptyHud(title, registers.ud, registers.have, world.out)); // half of what the pass reads
 	registers.Set(8, hud.fields, 32);
-	CHECK(world.hudless.EmptyHud(registers.ud, registers.have, world.out));
+	CHECK(world.hudless.EmptyHud(title, registers.ud, registers.have, world.out));
 	const auto empty = Gpu::LinearTexture(world.page.TableVa(SetId::TransparentUi, 0), 32, 32, kRgba16f);
 	CHECK(world.out.size() == 10 && world.out[1] == 0x014 && std::memcmp(&world.out[2], empty.fields, 32) == 0);
 	world.out.clear();
@@ -222,17 +223,29 @@ PICTURE_TEST(HudReplay) {
 	CHECK(!world.hudless.CopyReplay(0, {3840, 2160}, 27, world.out) && world.out.empty());
 	CHECK(world.hudless.CopyReplay(0x750000000, {3840, 2160}, 27, world.out) && world.Look(0, 0, 1, 0));
 	CHECK((world.Word(SetId::Hudless, 0, 3) & 0xfffu) == 0xf2eu && (world.Word(SetId::Hudless, 0, 1) >> 20u & 511u) == 50); // A2R10G10B10
-	CHECK(!world.hudless.EmptyHud(registers.ud, registers.have, world.out) && KeepLog::Count("hudless_replay_wait\",\"boundary\":61,\"last\":61") == 1);
+	CHECK(!world.hudless.EmptyHud(title, registers.ud, registers.have, world.out) && KeepLog::Count("hudless_replay_wait\",\"boundary\":61,\"last\":61") == 1);
 
 	world.FrameWithGuides(62);
 	const auto refused = [&](const Gpu::Texture& s, const Gpu::Texture& h) {
 		Registers r;
 		r.Set(0, s.fields, 32);
 		r.Set(8, h.fields, 32);
-		return !world.hudless.EmptyHud(r.ud, r.have, world.out);
+		return !world.hudless.EmptyHud(title, r.ud, r.have, world.out);
 	};
 	CHECK(refused(Tiled(3841, 2160, kRgba16f, 0x730000000), hud) && refused(Tiled(3840, 2161, kRgba16f, 0x730000000), hud));
 	CHECK(refused(scene, {}) && refused(scene, Tiled(1, 1, kRgba16f, 0)) && refused(scene, Tiled(1, 1, 50, 0x740000000)) && refused(Tiled(16, 16, kRgba16f, 0x730000000), hud));
+}
+
+PICTURE_TEST(HudReplayOfOtherRegisters) { // another game's pass: the HUD before the scene
+	HudWorld     world;
+	TitleProfile title                      = ReplayTitle();
+	title.framegen.without_hud->scene       = {.ud = 12, .offs = {}, .inline_ud = true};
+	title.framegen.without_hud->hud_register = 4;
+	Registers registers;
+	registers.Set(12, Tiled(3840, 2160, kRgba16f, 0x730000000).fields, 32);
+	CHECK(!world.hudless.EmptyHud(title, registers.ud, registers.have, world.out));
+	registers.Set(4, Tiled(1, 1, kRgba16f, 0x740000000).fields, 32);
+	CHECK(world.hudless.EmptyHud(title, registers.ud, registers.have, world.out) && world.out[1] == 0x010);
 }
 
 PICTURE_TEST(HudDisplay) {
@@ -288,8 +301,8 @@ struct HdrFrames: HudWorld {
 		last_registers.Address(0, last_table);
 	}
 	bool     Save() { return hdr.SaveScene(title, Shader(kHudPass), target, out); }
-	uint64_t Empty() { return hdr.EmptyHud(hud_registers.ud, hud_registers.have, out); }
-	bool     Replace() { return hdr.ReplaceScene(last_registers.ud, last_registers.have, out); }
+	uint64_t Empty() { return hdr.EmptyHud(title, hud_registers.ud, hud_registers.have, out); }
+	bool     Replace() { return hdr.ReplaceScene(title, last_registers.ud, last_registers.have, out); }
 	// Past the first two frames: the last pass is known, the copy is there.
 	void Settle() {
 		CHECK(!Save() && !Replace());

@@ -148,6 +148,15 @@ void ReadPassesAfter(Fields& taa, Facts::Taa* t) {
 	}
 }
 
+std::optional<Facts::ExactInputs> ReadExactInputs(Fields& taa, const uint32_t (&formats)[4]) {
+	Fields             f = taa.In("exact_inputs");
+	Facts::ExactInputs e {.mask = {}, .color_format = formats[0], .depth_format = formats[1], .motion_format = formats[2], .output_format = formats[3]};
+	if (!f.Path("reactive_mask", &e.mask)) return std::nullopt;
+	if (std::find(std::begin(formats), std::end(formats), 0u) == std::end(formats)) return e;
+	taa.Note("exact_inputs"); // (each of the four formats has to be known)
+	return std::nullopt;
+}
+
 Facts::CalibrationInputs ReadCalibration(Fields& taa) {
 	Facts::CalibrationInputs c;
 	Fields                   f = taa.In("constants");
@@ -210,7 +219,45 @@ std::optional<Facts::LastPass> ReadLastPass(Fields& taa) {
 	return pass;
 }
 
-// ---- Frame generation ----
+// ---- PSSR and frame generation ----
+
+Facts::PssrFacts ReadPssr(Fields& runtime) {
+	Fields           f = runtime.In("pssr");
+	Facts::PssrFacts p;
+	f.Flag("pro_packets", &p.pro_packets);
+	Fields           scene = f.In("scene_pass");
+	Facts::ScenePass pass;
+	const bool       read = scene.Number("constants_pointer", 0, 0xffff, &pass.constants, 8) && scene.Number("projection", 0, 0xffff, &pass.projection, 4) &&
+	                  scene.Hash("shader_hash", &pass.shader_hash);
+	if (read) p.scene_pass = pass;
+	return p;
+}
+
+std::optional<Facts::DepthConvention> ReadDepthConvention(Fields& runtime) {
+	Fields f = runtime.In("framegen_depth");
+	if (!f.Present()) return std::nullopt;
+	Facts::DepthConvention d;
+	f.Flag("inverted", &d.inverted);
+	f.Flag("infinite_far", &d.infinite_far);
+	return d;
+}
+
+// Where the HUD is, for the way that draws the pass once more with an empty one: registers, as the scene.
+bool ReadHudRegister(Fields& hudless, Facts::WithoutHud* w) {
+	constexpr uint32_t kLastRegister = 24; // (a descriptor takes eight of the 32)
+	Gpu::Path          hud {.ud = w->hud_register, .offs = {}, .inline_ud = true};
+	hudless.Path("ui", &hud);
+	w->hud_register = hud.ud;
+	return hud.inline_ud && w->scene.inline_ud && hud.ud <= kLastRegister && w->scene.ud <= kLastRegister;
+}
+
+void ReadHdrHudTable(Fields& hudless, Facts::HdrHudTable* to) {
+	constexpr uint32_t kDescriptor = 32; // bytes
+	Fields             f = hudless.In("hdr_ui_table");
+	Facts::HdrHudTable t;
+	const bool         read = f.Number("bytes", kDescriptor, t.kMostBytes, &t.bytes, 4) && f.Number("ui_offset", 0, t.kMostBytes - kDescriptor, &t.hud, 4);
+	if (read && t.hud + kDescriptor <= t.bytes) *to = t;
+}
 
 std::optional<Facts::WithoutHud> ReadWithoutHud(Fields& taa) {
 	using Way           = Facts::WithoutHud::Way;
@@ -219,10 +266,12 @@ std::optional<Facts::WithoutHud> ReadWithoutHud(Fields& taa) {
 	Facts::WithoutHud w;
 	if (kind < 0 || !f.Path("scene", &w.scene) || !f.Hash("composite_shader_hash", &w.composite)) return std::nullopt;
 	w.way = kind == 1 ? Way::Replay : kind == 2 ? Way::Display : Way::Scene;
-	if (w.way != Way::Display) return w;
+	if (w.way == Way::Replay) return ReadHudRegister(f, &w) ? std::optional(w) : std::nullopt;
+	if (w.way == Way::Scene) return w;
 	w.other_composites = f.Hashes("composite_shader_hashes");
 	w.hdr_composites   = f.Hashes("hdr_composite_shader_hashes");
 	if (!w.hdr_composites.empty()) w.hdr_hud_passes = f.Hashes("hdr_ui_blend_shader_hashes");
+	if (!w.hdr_hud_passes.empty()) ReadHdrHudTable(f, &w.hdr_table);
 	return w;
 }
 
@@ -249,6 +298,7 @@ bool ReadTaa(Fields& runtime, bool found_only, TitleProfile* p) {
 	const bool jitter = ReadNumbers(taa, &t.numbers);
 	const bool motion = ReadMotion(taa, &t);
 	ReadPassesAfter(taa, &t);
+	t.exact = ReadExactInputs(taa, t.images.formats);
 	taa.Path("keep_taa_flag", &t.keep_flag);
 	taa.Number("hlx_flags", 0, kAny32, &t.creation_flags);
 	ReadCamera(taa, p);
@@ -309,7 +359,9 @@ TitleProfile ParseProfile(const std::string& text, std::vector<std::string>* wit
 	} else {
 		return Unusable(p, "profile adapter " + adapter + " is not implemented in this build");
 	}
-	p.usable = true;
+	p.pssr           = ReadPssr(runtime);
+	p.framegen.depth = ReadDepthConvention(runtime);
+	p.usable         = true;
 	return p;
 }
 

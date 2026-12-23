@@ -50,6 +50,10 @@
    "render_size_rva": 87826672,
    "scale_pair_rva": 87826612,
    "note": "16 pairs of width and height, 3840x2160 down in steps of 128x72. Found with a hardware write watchpoint on the render size."
+  },
+  "framegen_depth": {
+   "inverted": true,
+   "infinite_far": false
   }
  }
 }

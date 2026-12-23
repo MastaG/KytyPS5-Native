@@ -24,7 +24,7 @@
 #include "graphics/picture/gpu/shaderClasses.h"
 
 namespace Picture::Adapters::Taa {
-using Facts::TemporalInputs;
+using Facts::ExactInputs;
 
 // One for the process. Its calls come from the threads that translate the game's commands: it never waits for guest memory.
 class Adapter {
@@ -51,7 +51,7 @@ public:
 	// ---- a run of the TAA ----
 	// How the frame will be used, looked up once for the run.
 	struct Route {
-		const TemporalInputs* exact          = nullptr; // not null: only a frame that has all of this is taken
+		const ExactInputs* exact          = nullptr; // not null: only a frame that has all of this is taken
 		uint32_t              creation_flags = 0;       // of the upscaler that runs (upscale/convention.h); 0: none does yet
 	};
 	struct Captured {
@@ -86,10 +86,10 @@ private:
 	bool                                  TakeLastImages(CapturedFrame*);
 	void                                  KeepImages(const CapturedFrame&);
 	bool                                  TakeConverted(CapturedFrame*);
-	void                                  ReadMask(const Run&, const TemporalInputs&, CapturedFrame*) const;
+	void                                  ReadMask(const Run&, const ExactInputs&, CapturedFrame*) const;
 	bool                                  ReadNumbers(const Run&, const Route&, const Calibration::Findings*, CapturedFrame*);
 	[[nodiscard]] std::optional<Jitter>   CalibratedJitter(const Run&, const Calibration::Findings&);
-	bool                                  IsExact(const Run&, const TemporalInputs&, const Calibration::Findings*, const CapturedFrame&);
+	bool                                  IsExact(const Run&, const ExactInputs&, const Calibration::Findings*, const CapturedFrame&);
 	void                                  FillTiming(CapturedFrame*);
 	void                                  FillCamera(const Run&, const Route&, const Calibration::Findings*, CapturedFrame*) const;
 

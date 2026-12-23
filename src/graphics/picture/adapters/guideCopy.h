@@ -19,7 +19,7 @@ using Facts::TitleProfile;
 // What the generators are told of the depth image: FidelityFX's flags of its frame interpolation, shifted to bits 0 and 1.
 inline constexpr uint32_t kDepthInverted = 1, kDepthInfinite = 2;
 // From the best source there is: `packet_inverted`, what the game says itself to PSSR; `calibrated`, the upscaler flags a calibration has
-// measured; the profile's; else the convention nearly every game has.
+// measured; those of the profile, or its word on the depth alone; else the convention nearly every game has.
 uint32_t DepthFlags(const TitleProfile& title, std::optional<uint32_t> calibrated, std::optional<bool> packet_inverted);
 
 // The numbers of the copy in set `set`, for the size it was reduced to.

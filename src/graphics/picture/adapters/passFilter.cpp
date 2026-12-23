@@ -17,7 +17,7 @@ void PassRoles::Add(const std::vector<uint64_t>& hashes, Cut cut, const char* na
 	for (const uint64_t hash: hashes) Add(hash, cut, name);
 }
 
-PassRoles::PassRoles(const Facts::TitleProfile& p, uint64_t scene_pass) {
+PassRoles::PassRoles(const Facts::TitleProfile& p) {
 	// The passes whose images or whose picture change hands: each one of them.
 	if (p.taa) {
 		Add(p.taa->shader, Cut::Every, "taa");
@@ -29,7 +29,7 @@ PassRoles::PassRoles(const Facts::TitleProfile& p, uint64_t scene_pass) {
 		Add(p.last_pass->sdr.shader, Cut::Every, "last pass");
 		if (p.last_pass->hdr) Add(p.last_pass->hdr->shader, Cut::Every, "last pass, HDR");
 	}
-	Add(scene_pass, Cut::Every, "pssr scene");
+	Add(p.pssr.scene_pass.shader_hash, Cut::Every, "pssr scene");
 	// The passes that draw the scene before its UI: frame generation copies one picture a frame.
 	if (const auto& hud = p.framegen.without_hud) {
 		Add(hud->composite, Cut::OnceEach, "without hud");

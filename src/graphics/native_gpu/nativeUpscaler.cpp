@@ -123,8 +123,8 @@ using Control::Choices;
 using Control::Mode;
 bool CalibratedHlxFlags(uint32_t* flags); // (taa_static_v1 calibration; defined with it)
 bool CompositeRouteWanted();               // (the upscaler works at the game's last pass; defined with the TAA adapter)
-const Picture::Adapters::Taa::TemporalInputs* TemporalInputsHere(); // (defined with the TAA adapter)
-bool PssrSession();                        // (KYTY_NATIVE_PSSR=hlx-hdr in Pro mode on PPSA38500; defined with PssrPacket)
+const Picture::Facts::ExactInputs* ExactInputsHere(); // (defined with the TAA adapter)
+bool PssrSession();                        // (the game's PSSR packets are its way to the upscaler; defined with PssrPacket)
 bool PssrMakoFg();                         // (KYTY_FRAMEGEN=mako on that route; defined with PssrSession)
 bool PssrFrameGen();                       // (PssrMakoFg or FSR 3 FG on that route; defined with PssrSession)
 void FrameGenWhenSlow(FrameGenMode fg, const std::atomic<int>& frames); // (KYTY_FRAMEGEN=auto; defined with the live check's events)
@@ -160,7 +160,6 @@ namespace Hud = Picture::Adapters::Hud;
 using namespace Picture::Adapters; // (the images by role: kColor ... kDilatedDepth)
 using Snapshot = CapturedFrame;
 namespace Taa  = Picture::Adapters::Taa;
-using Taa::TemporalInputs;
 
 // The player's choices. MAKO FG chosen at the start needs no title profile, so it is here before LoadSettings, which may never run.
 Control::PlayerChoices g_choices {[] {
@@ -421,7 +420,7 @@ uint32_t CreateFlags(uint32_t pssr_flags) {
 	if (Prof().taa && Prof().taa->creation_flags != 0) flags = Prof().taa->creation_flags; // (the TAA title's depth / HDR conventions)
 	CalibratedHlxFlags(&flags); // (a calibrated static TAA: its measured depth convention)
 	g_layout_hdr.store(CompositeHdr() ? 1 : 0);
-	if (TemporalInputsHere() != nullptr && LastPassScene().display_colours && CompositeRouteWanted()) {
+	if (ExactInputsHere() != nullptr && LastPassScene().display_colours && CompositeRouteWanted()) {
 		// (KYTY_PPSA38500_TEMPORAL) The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
 		// and Full) gets the perceptual-colour flag: PPSA38500's calibrated 0x79 becomes 0x158. DLSS (its LDR mode expects
 		// encoded colour already) and FSR 3.1.4 (Kyty) get 0x58, as without the switch. (David's 68c0ce0f5.)
@@ -487,7 +486,7 @@ Picture::Upscale::LayoutFacts LayoutFactsOf(const Snapshot& s) {
 		f.packet_keeps_output = g_switches.pssr.tonemap;
 	}
 	f.taa              = Prof().taa.has_value();
-	f.own_reactive     = TemporalInputsHere() != nullptr;
+	f.own_reactive     = ExactInputsHere() != nullptr;
 	f.motion_two       = Prof().TaaIsDraw();
 	f.motion_rebuilt   = Prof().RebuildsMotion();
 	f.before_last_pass = CompositeRouteWanted();
@@ -1705,26 +1704,11 @@ bool CompositeKeepsTaa() { return KeepTaaHere().NextFrame(); }
 bool CompositeRouteWanted() {
 	return StartupSized() && Prof().last_pass && g_choices.Now().level > 0 && GetMode() == Mode::Hlx && !PssrSession();
 }
-// The versions of PPSA38500 the TAA and PSSR routes below are for (01.003.001 added 2026-12-22). The profile's TAA shader
-// hash is checked beside it, so a version that draws with other shaders still gets nothing.
-bool Ppsa38500RouteVersion(const std::string& version) {
-	return version == "01.002.001" || version == "01.003.001";
-}
-// What that TAA's table holds beside the four images (KYTY_PPSA38500_TEMPORAL=0: not used): the reactive mask for the upscaler's own, the
-// projection matrix for its camera, and frames that are taken only when they are exact. Null: not here. From dmorazasanchez's fork (68c0ce0f5,
-// a195117ee, db9e8a254).
-const TemporalInputs* TemporalInputsHere() {
-	static const std::optional<TemporalInputs> inputs = []() -> std::optional<TemporalInputs> {
-		std::string id, version;
-		if (!g_switches.taa.exact_inputs || !Prof().LastPassHasTable() || !Prof().taa || Prof().taa->shader != 0xbe611ec637b50b49ull ||
-		    !Loader::SystemContentParamSfoGetString("TITLE_ID", &id) || // (its other regions' IDs too)
-		    std::strcmp(ImagePipeline::Catalog::CanonicalTitle(id.c_str()), "PPSA38500") != 0 ||
-		    !Loader::SystemContentParamSfoGetString("APP_VER", &version) || !Ppsa38500RouteVersion(version)) {
-			return std::nullopt;
-		}
-		return TemporalInputs {.mask = {2, {336}}, .color_format = 71, .depth_format = 22, .motion_format = 29, .output_format = 71};
-	}();
-	return inputs && !PssrSession() ? &*inputs : nullptr;
+// What the title's TAA holds beside the four images (Facts::ExactInputs): the upscaler gets it, and takes only exact frames. Null: nothing is
+// known, or the switch is off. From dmorazasanchez's fork (68c0ce0f5, a195117ee, db9e8a254).
+const Picture::Facts::ExactInputs* ExactInputsHere() {
+	const auto& taa = Prof().taa;
+	return g_switches.taa.exact_inputs && taa && taa->exact && !PssrSession() ? &*taa->exact : nullptr;
 }
 } // namespace
 
@@ -1759,8 +1743,10 @@ bool FgHudlessShaderMatch(uint64_t ps) {
 bool FgHudlessDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) {
 	return HudWays().scene && g_hudless.CopyScene(Prof(), ps, ud, have, ib);
 }
-bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) {
-	return HudWays().replay && FgHudlessShaderMatch(ps) && g_hudless.EmptyHud(ud, have, ib);
+bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint32_t* first_register) {
+	if (!HudWays().replay || !FgHudlessShaderMatch(ps) || !g_hudless.EmptyHud(Prof(), ud, have, ib)) return false;
+	*first_register = Prof().framegen.without_hud->hud_register;
+	return true;
 }
 bool FgHudlessReplayCopy(uint64_t display, uint32_t w, uint32_t h, uint32_t tile, std::vector<uint32_t>& ib) {
 	return HudWays().replay && g_hudless.CopyReplay(display, {w, h}, tile, ib);
@@ -1779,11 +1765,11 @@ bool FgHdrUiSnapshot(uint64_t ps, uint64_t target, uint32_t w, uint32_t h, uint3
 	return HudWays().hdr && g_hdr_hud.SaveScene(Prof(), ps, {.base = target, .size = {w, h}, .format = format, .dcc = dcc}, ib);
 }
 bool FgHdrUiBlendReplay(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib, uint64_t* cb_base) {
-	*cb_base = g_hdr_hud.EmptyHud(ud, have, ib);
+	*cb_base = FgHasHudless() ? g_hdr_hud.EmptyHud(Prof(), ud, have, ib) : 0;
 	return *cb_base != 0;
 }
 bool FgHdrReplayDraw(const uint32_t* ud, uint32_t have, std::vector<uint32_t>& ib) {
-	return HudWays().hdr && g_hdr_hud.ReplaceScene(ud, have, ib);
+	return HudWays().hdr && g_hdr_hud.ReplaceScene(Prof(), ud, have, ib);
 }
 void NoteKeepTaaShader(uint64_t shader, bool dispatch) {
 	auto& keep = KeepTaaHere();
@@ -1825,8 +1811,8 @@ void FirstTaaRun() {
 	});
 }
 Taa::Adapter::Route TaaRoute() {
-	const auto* temporal = TemporalInputsHere();
-	return {.exact          = temporal != nullptr && GetMode() == Mode::Hlx && !Calibrating() ? temporal : nullptr,
+	const auto* exact = ExactInputsHere();
+	return {.exact          = GetMode() == Mode::Hlx && !Calibrating() ? exact : nullptr,
 	        .creation_flags = g_layout_flags.load(std::memory_order_acquire)};
 }
 void HandOverTaa(const Taa::Run& run, Snapshot s) {
@@ -2129,7 +2115,7 @@ bool LastPassCanTake(const Snapshot& s) {
 }
 // Depth, motion and the mask into the upscaler's images now.
 Composite::Copies EarlyCopies(const Snapshot& s, const FrameTables& at, Boundary* out) {
-	const auto copies = g_switches.taa.early_guides ? Composite::PossibleCopies(s, g_layout.region, TemporalInputsHere() != nullptr) : Composite::Copies {};
+	const auto copies = g_switches.taa.early_guides ? Composite::PossibleCopies(s, g_layout.region, ExactInputsHere() != nullptr) : Composite::Copies {};
 	if (!copies.guides) return copies;
 	EmitEarlyGuides(out->before, at, s, RunsImages(), InputsOf(s));
 	if (copies.mask) EmitEarlyMask(out->before, at, s, RunsImages());
@@ -2145,7 +2131,7 @@ Composite::Copies EarlyCopies(const Snapshot& s, const FrameTables& at, Boundary
 // with its exposure, or the TAA stays when a later pass needs what it writes. g_mutex is held.
 bool HandOver(const Snapshot& s, bool compute_ring, Boundary* out) {
 	// (the strict rules want exact copies, made in the order of the graphics ring, where the last pass is)
-	const bool  strict = TemporalInputsHere() != nullptr;
+	const bool  strict = ExactInputsHere() != nullptr;
 	WriterFacts f;
 	f.way                     = Way::HandOver;
 	f.takes                   = LastPassCanTake(s);
@@ -2254,21 +2240,10 @@ namespace {
 Pssr::Mode PssrMode() {
 	return g_switches.pssr.mode;
 }
-// The Pro console's packets are known of this title alone, in the versions its other routes know.
-bool PssrTitle() {
-	static const bool matches = [] {
-		std::string id, version;
-		return Prof().LastPassHasTable() && Prof().taa && Prof().taa->shader == 0xbe611ec637b50b49ull &&
-		       Loader::SystemContentParamSfoGetString("TITLE_ID", &id) && // (its other regions' IDs too)
-		       std::strcmp(ImagePipeline::Catalog::CanonicalTitle(id.c_str()), "PPSA38500") == 0 &&
-		       Loader::SystemContentParamSfoGetString("APP_VER", &version) && Ppsa38500RouteVersion(version);
-	}();
-	return matches;
-}
 // Whether the packets are this game's way to the upscaler; then its TAA is not, for the whole run. On the base console the loader decides,
 // by the executable; Pro mode (--trinity) is never turned on from here.
 bool PssrSession() {
-	return PssrMode() == Pssr::Mode::HlxHdr && (Loader::PssrUnlock::Enabled() || (Loader::SystemContentIsTrinityMode() && PssrTitle()));
+	return PssrMode() == Pssr::Mode::HlxHdr && (Loader::PssrUnlock::Enabled() || (Loader::SystemContentIsTrinityMode() && Prof().pssr.pro_packets));
 }
 Pssr::BaseSession PssrBaseSession() {
 	const auto* s = Loader::PssrUnlock::Active();
@@ -2300,8 +2275,6 @@ bool PssrLiveFovWanted() {
 	}();
 	return v && PssrFsr3Fg();
 }
-constexpr Pssr::ScenePass kPssrScenePass {.shader_hash = 0x9de67a7435960e6aull, .constants = 0xd0, .projection = 64}; // (PPSA38500 01.002.001)
-Pssr::SceneProjection     g_pssr_scene {kPssrScenePass};
 std::atomic<bool>         g_pssr_reverse_depth {true}; // of the last packet meant for the upscaler (FgDepthFlags)
 std::atomic<bool>         g_pssr_ready {false};        // the control buffer is there
 
@@ -2358,7 +2331,8 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, B
 
 void PssrObserveDispatch(uint64_t shader, uint64_t table) {
 	float projection[16] {};
-	if (PssrLiveFovWanted() && g_pssr_scene.Read(shader, table, projection)) g_pssr.ProjectionSeen(projection);
+	static Pssr::SceneProjection scene(Prof().pssr.scene_pass);
+	if (PssrLiveFovWanted() && scene.Read(shader, table, projection)) g_pssr.ProjectionSeen(projection);
 }
 
 void PreparePssr() {
@@ -2449,7 +2423,7 @@ bool LastPassArmed() {
 }
 // The frame whose TAA was handed on, now with its scene. Nothing: this draw shows the game's own.
 std::shared_ptr<Snapshot> TakeLastPass(uint64_t packet, uint64_t ps, const Composite::DrawInputs& draw, Boundary* out) {
-	const bool strict = TemporalInputsHere() != nullptr;
+	const bool strict = ExactInputsHere() != nullptr;
 	std::lock_guard lock(g_mutex);
 	const auto      frame = g_handover.Take({.packet = packet, .shader = ps, .scene = draw.scene, .scene_at = draw.scene_at, .level = g_choices.Now().level, .strict = strict,
 	                                         .display_scene = LastPassScene().display_colours, .upscaler_flags = g_layout_flags.load(std::memory_order_acquire)},
@@ -2644,9 +2618,9 @@ bool FgWatchDisplay() {
 }
 // ---- KYTY_NATIVE_GPU_PASSTHROUGH: which draws and dispatches the hooks above act on (picture/adapters/passFilter.h) ----
 uint32_t PassthroughHookMask() {
-	static const bool by_shader = !PassRoles(Prof(), 0).Empty();
+	static const bool by_shader = !PassRoles(Prof()).Empty();
 	uint32_t          m         = 0;
-	if (by_shader || PssrLiveFovWanted()) m |= kPtHookShader;
+	if (by_shader) m |= kPtHookShader;
 	if (FgWatchDisplay()) m |= kPtHookDisplay; // (not for FgPssrDisplayDraw, eight log lines)
 	if (Enabled()) m |= kPtHookPacket;
 	if (DepthTargetWanted()) m |= kPtHookDepth;
@@ -2661,7 +2635,7 @@ void PassthroughDepthNote(bool dispatch, uint64_t shader, const uint32_t* ctx, c
 	}
 }
 uint32_t PassthroughHookShader(uint64_t addr) {
-	static PassFilter filter {PassRoles(Prof(), kPssrScenePass.shader_hash)};
+	static PassFilter filter {PassRoles(Prof())};
 	switch (filter.Of(addr)) {
 		case Cut::No: return kPtShaderNone;
 		case Cut::Every: return kPtShaderCut;
@@ -2766,9 +2740,8 @@ bool FgNoteDisplayWrite(uint64_t target) {
 	return true;
 }
 // (frame generation on the PSSR route, diagnostic) The first 8 distinct shaders that draw a full-screen triangle into a registered
-// video-out buffer, with the target's CB format: which final pass the HUD-less frame can come from (on PPSA38500 the
-// profile's own composite hashes match it, FgHudlessShaderMatch: 0x8331313a188faafa in SDR, 0x7012ebb0c0343d64 in
-// HDR). Ends after 8 lines; at most 64 shader addresses looked at.
+// video-out buffer, with the target's CB format: which final pass the HUD-less frame can come from (FgHudlessShaderMatch says
+// whether the profile knows it). Ends after 8 lines; at most 64 shader addresses looked at.
 void FgPssrDisplayDraw(uint64_t ps, uint64_t target, uint32_t format) {
 	static std::atomic<bool> done {false};
 	if (done.load(std::memory_order_relaxed) || ps == 0 || target == 0 || !PssrFrameGen()) return;
@@ -3026,7 +2999,7 @@ bool FgHudlessShaderMatch(uint64_t) { return false; }
 void FgPssrDisplayDraw(uint64_t, uint64_t, uint32_t) {}
 void PssrObserveDispatch(uint64_t, uint64_t) {}
 void NoteKeepTaaShader(uint64_t, bool) {}
-bool FgHudlessReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }
+bool FgHudlessReplayDraw(uint64_t, const uint32_t*, uint32_t, std::vector<uint32_t>&, uint32_t*) { return false; }
 bool FgHudlessReplayCopy(uint64_t, uint32_t, uint32_t, uint32_t, std::vector<uint32_t>&) { return false; }
 bool FgHdrUiSnapshot(uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, bool, std::vector<uint32_t>&) { return false; }
 bool FgHdrReplayDraw(const uint32_t*, uint32_t, std::vector<uint32_t>&) { return false; }

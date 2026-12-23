@@ -210,14 +210,57 @@ PICTURE_TEST(ProfileOfThePictureWithoutHud) {
 	const auto w = *Read(r).framegen.without_hud;
 	CHECK(w.way == Way::Display && w.composite == 0xe1 && Is(w.scene, 2, {0}) && w.other_composites == std::vector<uint64_t> {0xe2});
 	CHECK(w.hdr_composites == std::vector<uint64_t> {0xe3} && w.hdr_hud_passes == std::vector<uint64_t> {0xe4});
+	CHECK(w.hdr_table.bytes == 0x60 && w.hdr_table.hud == 0x20); // a file that does not say: as the first title's
+	const auto table = [&](int bytes, int hud_at) {
+		hud["hdr_ui_table"] = {{"bytes", bytes}, {"ui_offset", hud_at}};
+		const auto t        = Read(r).framegen.without_hud->hdr_table;
+		return std::pair {t.bytes, t.hud};
+	};
+	CHECK((table(64, 16) == std::pair {64u, 16u}) && (table(100, 16) == std::pair {96u, 32u}) && (table(64, 48) == std::pair {96u, 32u})); // not beyond it
 	hud.erase("hdr_composite_shader_hashes");
 	CHECK(Read(r).framegen.without_hud->hdr_hud_passes.empty());
-	hud["encoding"] = "replay_a2b10g10r10";
-	CHECK(Read(r).framegen.without_hud->way == Way::Replay && Read(r).framegen.without_hud->other_composites.empty());
 	hud["encoding"] = "srgb_a2b10g10r10";
 	CHECK(Read(r).framegen.without_hud->way == Way::Scene);
+	hud["encoding"] = "replay_a2b10g10r10";
+	CHECK(!Read(r).framegen.without_hud); // this pass has the scene in registers
+	hud["scene"]      = Parse("[0]");
+	const auto replay = *Read(r).framegen.without_hud;
+	CHECK(replay.way == Way::Replay && replay.other_composites.empty() && replay.scene.inline_ud && replay.scene.ud == 0 && replay.hud_register == 8);
+	hud["ui"] = Parse("[16]");
+	CHECK(Read(r).framegen.without_hud->hud_register == 16);
+	for (const char* nowhere: {"[25]", "[8, 0]"}) {
+		hud["ui"] = Parse(nowhere);
+		CHECK(!Read(r).framegen.without_hud);
+	}
 	hud["encoding"] = "another";
 	CHECK(!Read(r).framegen.without_hud);
+}
+
+PICTURE_TEST(ProfileOfExactInputs) {
+	auto  r   = Studied();
+	auto& taa = r["taa"];
+	CHECK(!Read(r).taa->exact);
+	taa["exact_inputs"] = Parse(R"({"reactive_mask": [2, 336]})");
+	CHECK(!Read(r).taa->exact && (WithoutEffect(r) == Names {"taa.exact_inputs"})); // of which formats?
+	taa["formats"] = Parse(R"({"color": 71, "depth": 22, "motion": 29, "output": 36})");
+	const auto e   = *Read(r).taa->exact;
+	CHECK(Is(e.mask, 2, {336}) && e.color_format == 71 && e.depth_format == 22 && e.motion_format == 29 && e.output_format == 36 && WithoutEffect(r).empty());
+	taa["exact_inputs"] = Json::object();
+	CHECK(!Read(r).taa->exact);
+}
+
+PICTURE_TEST(ProfileOfPssrAndDepth) {
+	auto       r    = Studied();
+	const auto bare = Read(r);
+	CHECK(!bare.pssr.pro_packets && bare.pssr.scene_pass.shader_hash == 0 && !bare.framegen.depth);
+	r["pssr"] = Parse(R"({"pro_packets": true, "scene_pass": {"shader_hash": "f1", "constants_pointer": 208, "projection": 64}})");
+	const auto p = Read(r);
+	CHECK(p.pssr.pro_packets && p.pssr.scene_pass.shader_hash == 0xf1 && p.pssr.scene_pass.constants == 208 && p.pssr.scene_pass.projection == 64);
+	r["pssr"]["scene_pass"].erase("projection");
+	CHECK(Read(r).pssr.pro_packets && Read(r).pssr.scene_pass.shader_hash == 0);
+	auto fsr3              = Fsr3();
+	fsr3["framegen_depth"] = Parse(R"({"inverted": false, "infinite_far": true})");
+	CHECK(!Read(fsr3).framegen.depth->inverted && Read(fsr3).framegen.depth->infinite_far && WithoutEffect(fsr3).empty());
 }
 
 PICTURE_TEST(ProfileFieldsWithoutEffect) {

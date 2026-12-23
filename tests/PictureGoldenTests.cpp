@@ -952,7 +952,9 @@ void UiFreeReplay() { // the composite drawn once with an empty UI, then the dis
 		ud.Set(0, scene.fields, 32);
 		ud.Set(8, ui.fields, 32);
 		std::vector<uint32_t> ib;
-		ShowCopy("draws it with an empty UI", NU::FgHudlessReplayDraw(ps, ud.r, ud.have, ib), ib);
+		uint32_t first = 0;
+		ShowCopy("draws it with an empty UI", NU::FgHudlessReplayDraw(ps, ud.r, ud.have, ib, &first), ib);
+		if (first != 8) Die("the translator would put other registers back than were set");
 		ib.clear();
 		ShowCopy("copies the display", NU::FgHudlessReplayCopy(kDisplayVa, 3840, 2160, 27, ib), ib);
 	});
@@ -1141,8 +1143,8 @@ void PssrFrameGenChoice() {
 }
 void PssrGuides() {
 	PssrGame       g;
-	const uint64_t scene = Shader(7, Inside::kPssrSceneHash), table = Block(), constants = Block();
-	Poke(table + 0xd0, constants);
+	const uint64_t scene = Shader(7, Inside::Profile().pssr.scene_pass.shader_hash), table = Block(), constants = Block();
+	Poke(table + Inside::Profile().pssr.scene_pass.constants, constants);
 	g.Start();
 	g.Play(2, "the guide buffer is asked for");
 	Starts();
