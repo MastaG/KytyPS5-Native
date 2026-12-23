@@ -1328,7 +1328,7 @@ bool FgInit(Picture::Size render, Picture::Size output) {
 	        static_cast<unsigned long long>(g_fg.buf.va));
 	return true;
 }
-// Never allocates on the translation worker (see DeviceReady): the buffer comes from its own thread.
+// Never allocates on the translation worker (see StartRun): the buffer comes from its own thread.
 bool FgReady(const Snapshot& s) {
 	int st = g_fg.state.load(std::memory_order_acquire);
 	if (st == 0 && FgGuidesWanted()) {

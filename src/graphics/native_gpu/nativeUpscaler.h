@@ -27,17 +27,18 @@
 
 namespace NativeUpscaler {
 
+// The work that is put into the game's commands at one of its passes: `before`, a gate, `after`.
 struct Boundary {
-	uint64_t              id       = 0;
-	uint64_t              gate     = 0; // host address of the CPU-held gate dword
-	uint32_t              gate_ref = 0; // released when *gate == gate_ref
-	std::vector<uint32_t> before;       // PM4 before the gate (pack dispatches)
-	std::vector<uint32_t> after;        // PM4 after the gate (COND_EXEC-guarded unpack); may be empty
-	bool                  skip_dispatch = false; // HLX replaces the title's FSR3: drop the accumulate dispatch itself
-	bool                  reads_later   = false; // (composite route) the title's draw after the boundary reads HLX's output
-	uint64_t              retire_id     = 0;     // (KYTY_NATIVE_PSSR=hlx-hdr) a tracker point after `after`: OutputComplete(id)
-	bool                  reads_images  = false; // no gate, but `before` reads the helper's images (guides from the early copies)
-	uint64_t              early_copies  = 0;     // (composite route) no gate, but `before` writes the helper's images: this TAA invocation's copies
+	uint64_t              id       = 0;     // the frame; 0: work that nothing waits for
+	uint64_t              gate     = 0;     // host address of the word that the CPU opens when the upscaler has answered; 0: no gate
+	uint32_t              gate_ref = 0;     // open when *gate == gate_ref
+	std::vector<uint32_t> before;           // PM4: images copied, or the whole work without a gate
+	std::vector<uint32_t> after;            // PM4: the upscaler's picture copied back, if it has made one; may be empty
+	bool                  skip_dispatch = false; // the game's pass is dropped
+	bool                  reads_later   = false; // the draw that follows reads the upscaler's image itself (TakeComposite)
+	uint64_t              retire_id     = 0;     // not 0: OutputComplete(retire_id) is wanted once the GPU has passed `after`
+	bool                  reads_images  = false; // without a gate, but `before` reads the upscaler's images
+	uint64_t              early_copies  = 0;     // without a gate, but `before` writes them: the frame (EarlyCopiesDoneAddr)
 };
 
 // What the translator restores from its own shadow of the title's state after the inserted work.
@@ -133,38 +134,36 @@ void TaaRasterCapture(uint64_t shader, const uint32_t* ud, uint32_t have, uint64
 bool TaaBoundaryBeforeDispatch();
 bool TaaRasterShaderMatch(uint64_t shader);
 bool TaaRasterConsumerMatch(uint64_t shader);
-// Replace a raster resolve before its draw, using a descriptor observed at its actual consumer. Until that
-// descriptor is available (or whenever its layout changes), the original draw and consumer route remain active.
+// Before the draw of a TAA that is a draw: replaces it. Only once the pass that reads its result has shown with which descriptor it does; until
+// then, and when that changes, the work goes before that pass instead (TakeBoundary), and the draw runs.
 bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have,
                         uint64_t output, uint64_t history, uint32_t w, uint32_t h, Boundary* boundary);
 // A TAA that reads no depth (taa.depth null): the translator reports each draw's depth target (DB_Z_WRITE_BASE,
 // DB_DEPTH_SIZE_XY, DB_Z_INFO) while depth writes are on; the TAA takes the latest one of its size.
 bool DepthTargetWanted();
 void NoteDepthTarget(uint64_t base, uint32_t w, uint32_t h, uint32_t z_info);
-// From the translator at a DISPATCH_DIRECT: true when it is a verified accumulate boundary.
+// At a dispatch, or a draw that reads a TAA's result: true when a frame waits for it (its passes were seen by CaptureHost or TaaCapture) and
+// `out` holds work for this place: the upscaler's, frame generation's, or a scene copied for the last pass.
 bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary* out);
-// The user data pair a profiled scene/UI composite reads its scene through (replaced by TakeComposite), and whether a
-// draw of `count` vertices can be that composite.
+// The game's last pass, a draw that shows the scene and its UI over it, on titles where the upscaler works there (picture/adapters/composite):
+// the first of the two user data registers that TakeComposite replaces, and whether a draw of `count` vertices can be that pass.
 uint32_t CompositeUserData();
 bool     CompositeDrawCount(uint32_t count);
-// Startup TAA presets: upscale the post-processed scene at its final UI composite.
-// Returns a boundary to execute before that draw and a private replacement for PS user data CompositeUserData():+1.
+// Before a full-screen draw: true when it is that pass and `out` holds work. `replacement_ud`: what the two registers must point to for this
+// draw, so that it reads the upscaler's picture; stays 0 when it shows the game's own scene.
 bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud_have,
                    Boundary* out, uint64_t* replacement_ud);
-// From the translator at every DISPATCH_DIRECT: true for the title's prepare_inputs, prepare_reactivity and
-// luma_instability dispatches of an invocation HLX replaces (KYTY_NATIVE_UPSCALER_SKIP_FSR3=1, hlx mode).
+// At every dispatch: true when it belongs to the game's own upscaling of a frame that the upscaler takes, or that must not run (the game's
+// upscaler has lent its memory). Not for its last pass: that one is TakeBoundary's.
 bool SkipFsr3Dispatch(uint64_t packet);
-// From the translator at libPsml's R_PSSR NOP (`body`: its `count` body dwords, the Request and, version 2, the
-// Extension; graphics/guest_gpu/pssr.h). KYTY_NATIVE_PSSR (picture/adapters/pssr/packetCheck.h): unset, nothing but a first-packet
-// log line; probe, a bounded log line per packet kind; linear, also a boundary (no gate) that writes a spatial upscale of
-// the colour into the output through the title's T#s when the packet passes the linear checks; hlx-hdr, a gated HLX
-// boundary for packets that pass HlxContract (PPSA38500 in Pro mode), the spatial write otherwise. `barrier`: the translator
-// can emit its full barrier (fence). True when *out holds work to emit.
+// At a PSSR packet, a NOP that libPsml writes (`body`: its `count` words, graphics/guest_gpu/pssr.h). True when `out` holds work that writes its
+// output: the upscaler's or plain scaling's, by KYTY_NATIVE_PSSR (Pssr::Mode in picture/adapters/pssr/packetCheck.h). `cond_exec`: it lies in
+// a conditional range; `barrier`: the translator can emit its full barrier here.
 bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier,
                 Boundary* out);
-// (KYTY_NATIVE_PSSR=hlx-hdr) Before the first translated stream: the control buffer, never on the translation thread.
+// Before the first translated stream: makes the memory that the work at a packet needs, which the translator must not.
 void PreparePssr();
-// (KYTY_NATIVE_PSSR=hlx-hdr) From the label tracker at a boundary's retire_id point (`reached` false: abandoned).
+// From the label tracker at Boundary::retire_id's point; `reached` false: it was given up, and the GPU may never have got there.
 void OutputComplete(uint64_t id, bool reached);
 // From the label tracker once the boundary EOP has passed (`reached`) or was abandoned (drain/stop).
 void GpuComplete(uint64_t id, bool reached);
@@ -249,11 +248,10 @@ bool FgHudlessWanted();
 bool FgHudlessShaderMatch(uint64_t shader);
 // (diagnostic, MAKO FG on PPSA38500's PSSR route) logs the first full-screen draws into a video-out buffer: shader hash and CB format.
 void FgPssrDisplayDraw(uint64_t shader, uint64_t target, uint32_t format);
-// (KYTY_PSSR_FG_LIVE_FOV, PSSR route) A gfx-ring compute dispatch: its shader and descriptor table (user data 2-3).
+// At a dispatch on the graphics ring, with its descriptor table: the pass of a PSSR title that has the scene's projection (Pssr::ScenePass).
 void PssrObserveDispatch(uint64_t shader, uint64_t table);
-// keep_taa_shader_hashes: the translator notes a full-screen draw's pixel shader or a dispatch's compute shader (TAA
-// titles only); a listed one keeps the title's TAA running for a short hold (CompositeKeepsTaa). `dispatch`: the shader
-// is a compute dispatch's, else a draw's (KYTY_UPSCALER_KEEP_TAA_LOG=1 names it).
+// At a full-screen draw (its pixel shader) or a dispatch of a TAA title: a pass that needs the game's TAA keeps it for a moment
+// (picture/adapters/composite/keepTaa.h).
 void NoteKeepTaaShader(uint64_t shader, bool dispatch);
 // The translator, at a draw into a display buffer on the graphics ring, with the pixel shader's address and user data:
 // when it is the profile's UI composite, the dispatch saving this frame's HUD-less scene into `ib` (it writes the
@@ -320,21 +318,16 @@ bool FgNoteDisplayWrite(uint64_t target); // (true: `target` is in a display buf
 // else FgFlipBoundary(index).
 uint64_t FgFlipGuides(uint64_t buffer, int index);
 void FgRelease(int set);
-// KYTY_NATIVE_GPU_PASSTHROUGH (sk-native-poc): which draws and dispatches the translator's hooks act on, so the scan
-// cuts them (nativeScanShadow.h) and the translator walks them in the stream. A superset of what the hooks match:
-// a cut too many costs a stream item, one too few loses the hook. PassthroughHookMask: what to ask now (kPtHookNoCut:
-// a hook acts on draws no cut stands for, such as every depth-writing draw; the buffer goes whole to the translator).
-// kPtHookDepth: the depth-target route (a TAA that reads no depth): the scan notes every depth-writing draw's depth
-// target and every dispatch's user data (PassthroughDepthNote) instead of the translator, with no cut.
+// KYTY_NATIVE_GPU_PASSTHROUGH: a command buffer runs as the game wrote it and is only scanned, and the scan takes out what the functions above
+// have to see (nativeScanShadow.h, picture/adapters/passFilter.h). PassthroughHookMask says what to look for now: shaders, display buffers,
+// packets that a frame waits for. kPtHookDepth takes nothing out: the scan notes the depth image of every draw that writes one and the user data
+// of every dispatch (PassthroughDepthNote), for a TAA that names no depth. (kPtHookNoCut is never set.)
 enum : uint32_t { kPtHookShader = 1u, kPtHookDisplay = 2u, kPtHookPacket = 4u, kPtHookNoCut = 8u, kPtHookDepth = 16u };
 uint32_t PassthroughHookMask();
-// The scan, at a draw (`dispatch` false: the context registers `ctx`, 1024) or a dispatch (`shader` its CS, `sh` the
-// SH registers, 1024) of a buffer that runs as written: what NoteDepthTarget and TaaCapture's depth donor take there.
+// `ctx`: the context registers, for a draw; `shader`, `sh`: the compute shader and the SH registers, for a dispatch.
 void PassthroughDepthNote(bool dispatch, uint64_t shader, const uint32_t* ctx, const uint32_t* sh);
-// A shader (PS or CS address) whose code hash the title profile names anywhere, or the PSSR route's scene pass:
-// kPtShaderCut, or kPtShaderOnce where the hooks act on its first draw per boundary only (the HDR UI blend, keep-TAA).
-// (kPtShaderOnce: the HDR UI blend; kPtShaderOnceB: keep-TAA; each its own first draw.)
-// (kPtShaderHl: the HUD-less composite, whose hooks act at its first draw per boundary and its first into a display.)
+// How often the passes with this shader are taken out (Picture::Adapters::Cut): never, every time, once a frame (two kinds, counted apart), once a
+// frame and once a display buffer.
 enum : uint32_t { kPtShaderNone = 0u, kPtShaderCut = 1u, kPtShaderOnce = 2u, kPtShaderOnceB = 3u, kPtShaderHl = 4u };
 uint32_t PassthroughHookShader(uint64_t addr);
 // A colour target in a registered display buffer.
@@ -343,7 +336,7 @@ bool PassthroughHookDisplay(uint64_t base);
 uint32_t PassthroughHookDisplayBits(const uint64_t* cb);
 // Whether FgNoteDisplayWrite recorded a frame for a display buffer on this thread since the last call (clears it).
 bool FgDisplayRecorded();
-// A dispatch packet a boundary waits for (host-captured FSR3, TakeBoundary / SkipFsr3Dispatch by packet).
+// A dispatch that a frame waits for (TakeBoundary, SkipFsr3Dispatch).
 bool PassthroughHookPacket(uint64_t packet);
 
 } // namespace NativeUpscaler
