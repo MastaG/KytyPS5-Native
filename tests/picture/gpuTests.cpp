@@ -210,6 +210,7 @@ PICTURE_TEST(GpuControlMapCheck) { // what the static_assert would catch
 	CHECK(!sound([](auto& p, auto&) { p[0].room = static_cast<uint32_t>(p[0].words.size_bytes()) - 1; }));
 	CHECK(sound([](auto& p, auto&) { p[0].room = static_cast<uint32_t>(p[0].words.size_bytes()); }));
 	CHECK(!sound([](auto& p, auto&) { p[0].vgprs = 9; }));
+	CHECK(!sound([](auto& p, auto&) { p[0].user_sgprs = 7; }));
 	CHECK(!sound([](auto& p, auto&) { p[0].room = 0x101; }));   // into the next program
 	CHECK(!sound([](auto&, auto& s) { s[0].count++; }));        // Slot into Early
 	CHECK(!sound([](auto& p, auto&) { p[8].room = 0x801; }));   // FgGuides into Slot

@@ -15,13 +15,13 @@ constexpr uint32_t Lo(uint64_t v) {
 constexpr uint32_t Hi(uint64_t v) {
 	return static_cast<uint32_t>(v >> 32u);
 }
-} // namespace
 
 void SetSh(Words& out, uint32_t reg, std::initializer_list<uint32_t> values) {
 	out.push_back(Pkt3(kSetShReg, 1u + static_cast<uint32_t>(values.size()), true));
 	out.push_back(reg);
 	out.insert(out.end(), values.begin(), values.end());
 }
+} // namespace
 
 void Dispatch(Words& out, const ControlPage& page, const Job& job) {
 	const Program& program = Get(job.program);
@@ -32,7 +32,11 @@ void Dispatch(Words& out, const ControlPage& page, const Job& job) {
 	SetSh(out, kPgmRsrc1, {rsrc1, rsrc2});
 	SetSh(out, kPgmRsrc3, {0u});
 	SetSh(out, kStart, {0u, 0u, 0u, 64u, 1u, 1u}); // first group (3), threads a group (3)
-	SetSh(out, kUserData0, {Lo(job.table_va), Hi(job.table_va), job.w, job.h, job.s4});
+	if (program.user_sgprs == 6) {
+		SetSh(out, kUserData0, {Lo(job.table_va), Hi(job.table_va), job.w, job.h, job.s4, job.s5});
+	} else {
+		SetSh(out, kUserData0, {Lo(job.table_va), Hi(job.table_va), job.w, job.h, job.s4});
+	}
 	out.push_back(Pkt3(kDispatchDirect, 4, job.compute_ring));
 	out.push_back((job.w + 7u) / 8u);
 	out.push_back((job.h + 7u) / 8u);

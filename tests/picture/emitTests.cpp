@@ -1,12 +1,15 @@
 // gpu/emit: every word of a dispatch and of a descriptor table, against the text the emulator ran with before this module (Old below).
 // The words are the command stream of every title: a difference here is a change of behaviour, whatever the reason.
 #include "graphics/picture/gpu/emit.h"
+#include "graphics/picture/gpu/touchedRegisters.h"
 #include "picture/check.h"
 #include "picture/fakeKfd.h"
 
 #include <algorithm>
 #include <cstring>
 #include <iterator>
+#include <set>
+#include <utility>
 #include <vector>
 
 using namespace Picture;
@@ -47,6 +50,38 @@ void EmitDispatch(std::vector<uint32_t>& ib, uint64_t code_off, uint64_t table_o
 	ib.push_back((h + 7u) / 8u);
 	ib.push_back(1u);
 	ib.push_back(1u | (1u << 2u) | (1u << 6u)); // COMPUTE_SHADER_EN | FORCE_START_AT_0 | ORDER_MODE (wave64)
+}
+// The dispatch of frame generation's guides (0x0800) and of the calibration's luminance (0x16800).
+void EmitWithFactor(std::vector<uint32_t>& ib, uint64_t code_off, uint64_t table_off, uint32_t w, uint32_t h, uint32_t pitch, uint32_t factor,
+                    bool compute_ring) {
+	const uint64_t code = CtlVa() + code_off, tva = CtlVa() + table_off;
+	const uint32_t rsrc1 = ((16u / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u); // 16 VGPRs wave64, denorms, DX10_CLAMP, MEM_ORDERED
+	const uint32_t rsrc2 = (6u << 1u) | (1u << 7u) | (1u << 8u);                          // 6 user SGPRs, TGID_X, TGID_Y
+	SetSh(ib, 0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
+	SetSh(ib, 0x212u, {rsrc1, rsrc2});
+	SetSh(ib, 0x228u, {0u});
+	SetSh(ib, 0x204u, {0u, 0u, 0u, 64u, 1u, 1u});
+	SetSh(ib, 0x240u, {static_cast<uint32_t>(tva), static_cast<uint32_t>(tva >> 32u), w, h, pitch, factor});
+	ib.push_back(Pkt3(0x15, 4, compute_ring)); // DISPATCH_DIRECT
+	ib.push_back((w + 7u) / 8u);
+	ib.push_back((h + 7u) / 8u);
+	ib.push_back(1u);
+	ib.push_back(1u | (1u << 2u) | (1u << 6u));
+}
+void EmitHudless(std::vector<uint32_t>& ib, uint64_t tab, uint32_t w, uint32_t h) {
+	const uint64_t code = CtlVa() + 0x12200, tva = CtlVa() + tab;
+	const uint32_t rsrc1 = ((16u / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u); // 16 VGPRs wave64, denorms, DX10_CLAMP, MEM_ORDERED
+	const uint32_t rsrc2 = (5u << 1u) | (1u << 7u) | (1u << 8u);                          // 5 user SGPRs, TGID_X, TGID_Y
+	SetSh(ib, 0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
+	SetSh(ib, 0x212u, {rsrc1, rsrc2});
+	SetSh(ib, 0x228u, {0u});
+	SetSh(ib, 0x204u, {0u, 0u, 0u, 64u, 1u, 1u});
+	SetSh(ib, 0x240u, {static_cast<uint32_t>(tva), static_cast<uint32_t>(tva >> 32u), w, h, w});
+	ib.push_back(Pkt3(0x15, 4, false)); // DISPATCH_DIRECT (graphics ring)
+	ib.push_back((w + 7u) / 8u);
+	ib.push_back((h + 7u) / 8u);
+	ib.push_back(1u);
+	ib.push_back(1u | (1u << 2u) | (1u << 6u));
 }
 void WriteTableAt(uint64_t table_off, const Texture& t, const Region& r, uint64_t base) {
 	uint32_t w[16] {};
@@ -167,7 +202,49 @@ PICTURE_TEST(EmitDispatchWords) {
 			}
 		}
 	}
-	CHECK(std::size(programs) + 3 == std::size(kPrograms)); // (FgGuides, FgHudless and CalLuma have dispatches of their own)
+	CHECK(std::size(programs) + 3 == std::size(kPrograms)); // the other three: EmitDispatchWithFactor, EmitDispatchHudless
+}
+
+PICTURE_TEST(EmitDispatchWithFactor) {
+	const ControlPage& page = Page();
+	for (const auto& [id, at]: {std::pair {ProgramId::FgGuides, 0x0800u}, std::pair {ProgramId::CalLuma, 0x16800u}}) {
+		for (const bool compute: {false, true}) {
+			for (const Size size: kSizes) {
+				Words is, was;
+				Old::EmitWithFactor(was, at, 0x16A40, size.w, size.h, 1344, 3, compute);
+				Dispatch(is, page, {.program = id, .table_va = page.TableVa(SetId::Cal, 1), .w = size.w, .h = size.h, .s4 = 1344, .s5 = 3,
+				                    .compute_ring = compute});
+				CHECK(is == was);
+			}
+		}
+	}
+}
+
+PICTURE_TEST(EmitDispatchHudless) {
+	const ControlPage& page = Page();
+	for (const Size size: kSizes) {
+		Words is, was;
+		Old::EmitHudless(was, 0x12400 + 5 * 64, size.w, size.h);
+		Dispatch(is, page, {.program = ProgramId::FgHudless, .table_va = page.TableVa(SetId::Hudless, 5), .w = size.w, .h = size.h, .s4 = size.w});
+		CHECK(is == was);
+	}
+}
+
+// The translator restores kTouchedSh after a dispatch and nothing else: the list must be what all the programs' dispatches write.
+PICTURE_TEST(EmitWritesTheTouchedRegisters) {
+	const ControlPage& page = Page();
+	std::set<uint32_t> written;
+	for (const Program& p: kPrograms) {
+		Words w;
+		Dispatch(w, page, {.program = p.id, .table_va = page.Va(), .w = 64, .h = 64, .s4 = 1, .s5 = 2});
+		for (size_t i = 0; i < w.size();) {
+			const uint32_t op = (w[i] >> 8u) & 0xffu, body = ((w[i] >> 16u) & 0x3fffu) + 1u;
+			CHECK(w[i] >> 30u == 3 && i + 1 + body <= w.size() && (op == 0x76 || op == 0x15));
+			for (uint32_t k = 0; op == 0x76 && k + 1 < body; k++) written.insert(w[i + 1] + k);
+			i += 1 + body;
+		}
+	}
+	CHECK(written == std::set<uint32_t>(std::begin(kTouchedSh), std::end(kTouchedSh)));
 }
 
 PICTURE_TEST(EmitCopyFor) {

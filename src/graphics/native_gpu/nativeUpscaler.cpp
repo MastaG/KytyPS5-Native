@@ -418,7 +418,6 @@ using Gpu::Plain2D;
 using Gpu::Plain2DShape;
 using Gpu::ProgramId;
 using Gpu::SetId;
-using Gpu::SetSh;
 using Region = Gpu::LinearPlane;
 // Set while this file is initialised, before a thread that makes a buffer exists; kfd.cpp's copy is constant-initialised, so the order in
 // which the files are initialised does not matter.
@@ -1762,19 +1761,8 @@ void EmitCalLuma(const ShaderTextureResource& t, uint64_t table_off, uint64_t of
 	p[9]  = (static_cast<uint32_t>(base >> 32u) & 0xffffu) | (4u << 16u); // STRIDE 4
 	p[10] = g_fg.pitch * g_fg.cap_h;                                        // NUM_RECORDS
 	p[11] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) | (22u << 12u) | (1u << 24u);
-	const uint64_t code = g_control.Code(ProgramId::CalLuma), tva = CtlVa() + table_off;
-	const uint32_t rsrc1 = ((16u / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u);
-	const uint32_t rsrc2 = (6u << 1u) | (1u << 7u) | (1u << 8u); // 6 user SGPRs, TGID_X, TGID_Y
-	SetSh(ib, 0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
-	SetSh(ib, 0x212u, {rsrc1, rsrc2});
-	SetSh(ib, 0x228u, {0u});
-	SetSh(ib, 0x204u, {0u, 0u, 0u, 64u, 1u, 1u});
-	SetSh(ib, 0x240u, {static_cast<uint32_t>(tva), static_cast<uint32_t>(tva >> 32u), w, h, g_fg.pitch, factor});
-	ib.push_back(Pkt3(0x15, 4, compute_ring)); // DISPATCH_DIRECT
-	ib.push_back((w + 7u) / 8u);
-	ib.push_back((h + 7u) / 8u);
-	ib.push_back(1u);
-	ib.push_back(1u | (1u << 2u) | (1u << 6u));
+	Gpu::Dispatch(ib, g_control, {.program = ProgramId::CalLuma, .table_va = CtlVa() + table_off, .w = w, .h = h, .s4 = g_fg.pitch, .s5 = factor,
+	                              .compute_ring = compute_ring});
 }
 void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std::vector<uint32_t>& ib) {
 	const auto& d = s.res[kDepth];
@@ -1884,19 +1872,8 @@ void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std:
 		p[26] = FgDepthFlags() & 1u;
 		p[27] = Prof().taa_depth_linear ? 1u : 0u; // fg_guides.s converts linear view depth
 	}
-	const uint64_t code = g_control.Code(ProgramId::FgGuides), tva = CtlVa() + t;
-	const uint32_t rsrc1 = ((16u / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u); // 16 VGPRs wave64, denorms, DX10_CLAMP, MEM_ORDERED
-	const uint32_t rsrc2 = (6u << 1u) | (1u << 7u) | (1u << 8u);                          // 6 user SGPRs, TGID_X, TGID_Y
-	SetSh(ib, 0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
-	SetSh(ib, 0x212u, {rsrc1, rsrc2});
-	SetSh(ib, 0x228u, {0u});
-	SetSh(ib, 0x204u, {0u, 0u, 0u, 64u, 1u, 1u});
-	SetSh(ib, 0x240u, {static_cast<uint32_t>(tva), static_cast<uint32_t>(tva >> 32u), ow, oh, g_fg.pitch, factor});
-	ib.push_back(Pkt3(0x15, 4, compute_ring)); // DISPATCH_DIRECT
-	ib.push_back((ow + 7u) / 8u);
-	ib.push_back((oh + 7u) / 8u);
-	ib.push_back(1u);
-	ib.push_back(1u | (1u << 2u) | (1u << 6u));
+	Gpu::Dispatch(ib, g_control, {.program = ProgramId::FgGuides, .table_va = CtlVa() + t, .w = ow, .h = oh, .s4 = g_fg.pitch, .s5 = factor,
+	                              .compute_ring = compute_ring});
 	// Calibration: the colour input's luminance at the guides' size, and the output's at its own (an upscaling TAA's
 	// output is larger); both after the title's TAA ran (this pack follows its dispatch).
 	CalPlanes cp {};
@@ -5363,9 +5340,8 @@ bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32
 	const unsigned k   = g_fg.hl_next.fetch_add(1) % g_fg.hl_id.size();
 	g_fg.hl_id[k].store(0, std::memory_order_release); // (being rewritten: no frame until the new id)
 	const uint64_t off = g_fg.hl_base + k * g_fg.hl_bytes;
-	const uint64_t tab = Gpu::Get(SetId::Hudless).at + k * 64u;
 	{
-		auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + tab);
+		auto* p = g_control.Table(SetId::Hudless, k);
 		for (unsigned i = 0; i < 8; i++) p[i] = t.fields[i];
 		const uint64_t base = g_fg.buf.va + off;
 		p[8]  = static_cast<uint32_t>(base);
@@ -5376,19 +5352,8 @@ bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32
 		p[13] = encoded ? 1u : 0u;
 		p[14] = (rgba8 < 0 ? Prof().taa_hl_rgba8 : rgba8 != 0) ? 1u : 0u; // (fg_hudless.s: an 8_8_8_8 display, else 2_10_10_10)
 	}
-	const uint64_t code = g_control.Code(ProgramId::FgHudless), tva = CtlVa() + tab;
-	const uint32_t rsrc1 = ((16u / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u); // 16 VGPRs wave64, denorms, DX10_CLAMP, MEM_ORDERED
-	const uint32_t rsrc2 = (5u << 1u) | (1u << 7u) | (1u << 8u);                          // 5 user SGPRs, TGID_X, TGID_Y
-	SetSh(ib, 0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
-	SetSh(ib, 0x212u, {rsrc1, rsrc2});
-	SetSh(ib, 0x228u, {0u});
-	SetSh(ib, 0x204u, {0u, 0u, 0u, 64u, 1u, 1u});
-	SetSh(ib, 0x240u, {static_cast<uint32_t>(tva), static_cast<uint32_t>(tva >> 32u), w, h, w});
-	ib.push_back(Pkt3(0x15, 4, false)); // DISPATCH_DIRECT (graphics ring)
-	ib.push_back((w + 7u) / 8u);
-	ib.push_back((h + 7u) / 8u);
-	ib.push_back(1u);
-	ib.push_back(1u | (1u << 2u) | (1u << 6u));
+	// (always on the graphics ring)
+	Gpu::Dispatch(ib, g_control, {.program = ProgramId::FgHudless, .table_va = g_control.TableVa(SetId::Hudless, k), .w = w, .h = h, .s4 = w});
 	g_fg.hl_fw[k] = w;
 	g_fg.hl_fh[k] = h;
 	g_fg.hl_id[k].store(id, std::memory_order_release);

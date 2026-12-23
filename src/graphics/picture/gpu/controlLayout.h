@@ -136,7 +136,7 @@ constexpr const Set& Get(SetId id) {
 	return kSets[static_cast<size_t>(id)];
 }
 
-// Whether the map can be used: the entries stand in the order of their ids, each program fits its room, each region starts at a multiple
+// Whether the map can be used: the entries stand in the order of their ids, each program fits its room and asks for registers a dispatch can give, each region starts at a multiple
 // of 256 (program and image addresses are given to the GPU in that unit), lies inside the buffer and shares no byte with another.
 constexpr bool IsSound(std::span<const Program> programs, std::span<const Set> sets) {
 	const size_t n      = programs.size() + sets.size();
@@ -151,7 +151,8 @@ constexpr bool IsSound(std::span<const Program> programs, std::span<const Set> s
 	if (programs.size() != static_cast<size_t>(ProgramId::Count) || sets.size() != static_cast<size_t>(SetId::Count)) return false;
 	for (size_t i = 0; i < programs.size(); i++) {
 		const Program& p = programs[i];
-		if (static_cast<size_t>(p.id) != i || p.words.size_bytes() > p.room || p.vgprs == 0 || p.vgprs % 4 != 0) return false;
+		if (static_cast<size_t>(p.id) != i || p.words.size_bytes() > p.room) return false;
+		if (p.vgprs == 0 || p.vgprs % 4 != 0 || (p.user_sgprs != 5 && p.user_sgprs != 6)) return false; // (what a dispatch can say)
 	}
 	for (size_t i = 0; i < sets.size(); i++) {
 		if (static_cast<size_t>(sets[i].id) != i) return false;
