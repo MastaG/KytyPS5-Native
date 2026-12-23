@@ -37,4 +37,11 @@ uint32_t GuideFactor(Size render, uint32_t lines, Size plane) {
 	return f;
 }
 
+Cost CostOf(const GuideLayout& guides) {
+	constexpr long kFidelityFx = 145, kImages = 30, kFrame = 33;
+	const auto     mib         = [](uint64_t bytes) { return static_cast<long>(RoundUp(bytes, kMiB) / kMiB); };
+	// The presenter has the present and the previous picture without HUD as images of its own.
+	return {.given_back = kFidelityFx + kImages + mib(2 * guides.hud_bytes), .kept = kFrame + mib(guides.total)};
+}
+
 } // namespace Picture::FrameGen

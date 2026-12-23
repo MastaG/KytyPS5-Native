@@ -1772,20 +1772,14 @@ std::atomic<int> g_framegen {Libs::Graphics::MakoFrameGen::Selected()
                                  : 0}; // FrameGenMode
 // Memory guard. On the BC-250 the GPU's memory is the system's: Yotei holds ~12.7 GB of 15.2. Running out
 // makes the kernel evict GPU buffers under the native rings (GPU page fault, reset) and kill processes.
-// Frame generation needs about 260 MB (FidelityFX 145, guides 50, images 30, one more 4K frame 33).
-// It gives that back only in an emergency (Memory::PauseRule). A last resort: in Gaming Mode (nothing but the emulator) it never acts;
-// it keeps a cluttered session from the kernel's OOM killer. KYTY_FRAMEGEN_MEMORY_GUARD=0: off.
-constexpr long     kFgGpuMiB       = 260;  // its GPU buffers (FidelityFX, images, guides, a 4K frame)
+// Frame generation takes 250 to 550 MiB of it (FgCost) and pauses only in an emergency (Memory::PauseRule). A last resort: in Gaming
+// Mode (nothing but the emulator) it never acts; it keeps a cluttered session from the kernel's OOM killer.
+// KYTY_FRAMEGEN_MEMORY_GUARD=0: off.
 constinit Memory::PauseRule g_fg_pause;
 namespace Guides = Picture::FrameGen;
 std::mutex     g_fg_status_mutex;
 std::string    g_fg_status;
 std::atomic<int> g_fg_changes {0}; // SetFrameGen calls: a choice in the menu ends the automatic watch
-// Frame generation's GPU memory: kFgGpuMiB, and the HUD-less frames when the profile has them (three 4K slots in GTT
-// and the presenter's copy: ~135 MB).
-long FgGpuMiB() {
-	return kFgGpuMiB + (Prof().taa_hl_hash != 0 ? 135 : 0);
-}
 void SetFgStatus(const std::string& s) {
 	// The presenter's FgMemoryTick can come here with a wait it read before the menu switched frame generation off. SetFrameGen
 	// stores the mode before its own call, so with the mode read under the lock no wait outlives the switch.
@@ -1882,24 +1876,41 @@ bool TrimCalPlanesWanted() {
 	}();
 	return v;
 }
-// Depth and motion planes of kFgSets sets, GTT, at the render size the chosen preset fixes (the output size
-// for the title's own dynamic resolution, which renders up to it). RAM is the BC-250's tightest resource:
-// Yotei leaves about 100 MB of the 16 GB free, so nothing here is sized for 4K unless it renders at 4K.
-bool FgInit(uint32_t render_w, uint32_t render_h, uint32_t out_w, uint32_t out_h) {
+// The guide buffer for a title that renders at most `render` and shows `output`.
+// GuideLines(): 720 as a rule, so never more than 720 lines and 720 lines at the largest render size's aspect.
+// Planes per set: depth and motion; with a calibration also the colour input's and the output's luminance.
+// (KYTY_FRAMEGEN_TRIM_CAL_PLANES=1: the luminance planes only while the calibration collects.)
+// The pictures without HUD: for titles whose profile names their UI composite, as large as the output.
+Guides::GuideAsk FgGuideAsk(Picture::Size render, Picture::Size output) {
+	return {.render      = render,
+	        .lines       = GuideLines(),
+	        .sets        = kFgSets,
+	        .planes      = (TrimCalPlanesWanted() ? Calibrating() : Prof().taa_calibrate) ? 4u : 2u,
+	        .without_hud = Prof().taa_hl_hash != 0 ? output : Picture::Size {}};
+}
+// The most the title renders at: what the chosen preset fixes, else the output (its own dynamic resolution goes up to it).
+Picture::Size FgRenderSize(Picture::Size output) {
+	const auto level = LevelSize(g_level.load()); // (presets apply to 4K output only: see ApplyLevel)
+	return output == Picture::Size {3840, 2160} && level.first != 0 ? Picture::Size {level.first, level.second} : output;
+}
+// What frame generation holds here at 4K output, the most it can be.
+Guides::Cost FgCost() {
+	constexpr Picture::Size k4K {3840, 2160};
+	return Guides::CostOf(Guides::LayOutGuides(FgGuideAsk(FgRenderSize(k4K), k4K)));
+}
+// What it takes when it starts or resumes: the guide buffer only the first time.
+long FgNeedMiB() {
+	const auto cost = FgCost();
+	return cost.given_back + (g_fg.state.load(std::memory_order_acquire) == 2 ? 0 : cost.kept);
+}
+// Makes the guide buffer, GTT. RAM is the BC-250's tightest resource: Yotei leaves about 100 MB of the 16 GB free, so nothing here is
+// sized for 4K unless it renders at 4K.
+bool FgInit(Picture::Size render, Picture::Size output) {
 	if (!EnsureControl()) {
 		return false;
 	}
-	// GuideLines(): 720 as a rule, so never more than 720 lines and 720 lines at the largest render size's aspect.
-	// Planes per set: depth and motion; with a calibration also the colour input's and the output's luminance.
-	// (KYTY_FRAMEGEN_TRIM_CAL_PLANES=1: the luminance planes only while the calibration collects.)
-	// The pictures without HUD: for titles whose profile names their UI composite, as large as the output.
-	const bool             hudless = Prof().taa_hl_hash != 0;
-	const Guides::GuideAsk ask {.render      = {render_w, render_h},
-	                            .lines       = GuideLines(),
-	                            .sets        = kFgSets,
-	                            .planes      = (TrimCalPlanesWanted() ? Calibrating() : Prof().taa_calibrate) ? 4u : 2u,
-	                            .without_hud = hudless ? Picture::Size {out_w, out_h} : Picture::Size {}};
-	const auto             layout = Guides::LayOutGuides(ask);
+	const auto ask    = FgGuideAsk(render, output);
+	const auto layout = Guides::LayOutGuides(ask);
 	g_fg.cap_w       = layout.plane.w;
 	g_fg.cap_h       = layout.plane.h;
 	g_fg.pitch       = layout.pitch;
@@ -1924,16 +1935,10 @@ bool FgReady(const Snapshot& s) {
 	int st = g_fg.state.load(std::memory_order_acquire);
 	if (st == 0 && FgGuidesWanted()) {
 		g_fg.state.store(1, std::memory_order_release);
-		const uint32_t out_w = Prof().taa_hl_hash != 0 ? std::max(3840u, s.Field<uint32_t>(0x700)) : s.Field<uint32_t>(0x700);
-		const uint32_t out_h = Prof().taa_hl_hash != 0 ? std::max(2160u, s.Field<uint32_t>(0x704)) : s.Field<uint32_t>(0x704);
-		uint32_t       w = out_w, h = out_h;
-		const auto     level = LevelSize(g_level.load()); // (presets apply to 4K output only: see ApplyLevel)
-		if (w == 3840 && h == 2160 && level.first != 0) {
-			w = level.first;
-			h = level.second;
-		}
-		std::thread([w, h, out_w, out_h] {
-			g_fg.state.store(FgInit(w, h, out_w, out_h) ? 2 : -1, std::memory_order_release);
+		Picture::Size output {s.Field<uint32_t>(0x700), s.Field<uint32_t>(0x704)};
+		if (Prof().taa_hl_hash != 0) output = {std::max(3840u, output.w), std::max(2160u, output.h)};
+		std::thread([render = FgRenderSize(output), output] {
+			g_fg.state.store(FgInit(render, output) ? 2 : -1, std::memory_order_release);
 		}).detach();
 	}
 	// Failed (FgInit logs why): off for the session, said once for each choice of frame generation. Not while the calibration
@@ -3921,10 +3926,11 @@ void ApplySettings(const Settings& in) {
 	}
 	if (in.upscaler != UpscalerKind::Game && static_cast<int>(in.upscaler) != g_upscaler.load() &&
 	    g_run.state.load(std::memory_order_acquire) != 2) {
-		// (Frame generation steps aside while it starts. Its start gives FSR3's memory back first, and looks again: MakeRoom.)
+		// (Frame generation steps aside while it starts, but keeps its guide buffer.
+		// Its start gives FSR3's memory back first, and looks again: MakeRoom.)
 		const auto level    = LevelSize(in.level);
 		const int  render_h = level.second != 0 ? static_cast<int>(level.second) : 2160;
-		const long back     = PoolMiB() + (FgWanted() ? FgGpuMiB() : 0);
+		const long back     = PoolMiB() + (FgWanted() ? FgCost().given_back : 0);
 		if (RoomFor(in.upscaler, render_h, TargetHeight(in.upscaler, in.output_h), back, "choice") != Memory::Room::Fits) {
 			RefuseUpscaler(in.upscaler, "there is not enough memory for it right now");
 			return;
@@ -7802,7 +7808,7 @@ bool FgMemoryTick() {
 		SetFgStatus(answer.wait == Rule::Wait::Upscaler ? "the upscaler starts first" : kWaitsMemory); // (each time: the choice may be a new one)
 		if (answer.new_reason) {
 			LogJson("{\"event\":\"framegen\",\"paused\":1,\"why\":\"%s\",\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gtt_mib\":%ld,\"gpu_limit_mib\":%ld,\"need_mib\":%ld}",
-			        Memory::Name(answer.wait), ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit, FgGpuMiB());
+			        Memory::Name(answer.wait), ms.available, ms.swappable, ms.stall, ms.gpu, ms.gpu_limit, FgNeedMiB());
 		}
 	}
 	return FgWanted();

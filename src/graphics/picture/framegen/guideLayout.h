@@ -1,4 +1,4 @@
-// The guide buffer of frame generation: how large it is and where each part lies.
+// The guide buffer of frame generation: how large it is, where each part lies, and what frame generation holds with it.
 #pragma once
 #include "graphics/picture/base/base.h"
 
@@ -26,5 +26,12 @@ GuideLayout LayOutGuides(const GuideAsk&);
 // size the buffer was made for (0 x 0: not made yet). The two can disagree: `lines` changes with the mode of frame generation, the buffer
 // stays. At most 16: a render size that does not fit even then is the caller's to refuse.
 uint32_t GuideFactor(Size render, uint32_t lines, Size plane);
+
+// What frame generation holds, in MiB: FSR 3 at 4K (measured on PPSA38500: 470 to 580 in all).
+struct Cost {
+	long given_back = 0; // the presenter's part, which a pause or a switch to off frees
+	long kept       = 0; // stays until the program ends, once made: the guide buffer, and one more frame in the presenter's pool
+};
+Cost CostOf(const GuideLayout&);
 
 } // namespace Picture::FrameGen

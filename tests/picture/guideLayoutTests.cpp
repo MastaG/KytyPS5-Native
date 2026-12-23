@@ -48,3 +48,14 @@ PICTURE_TEST(GuideFactorOfSmallerFrames) {
 		CHECK(f == (h + 719) / 720 && (render.w + f - 1) / f <= plane.w && (h + f - 1) / f <= plane.h);
 	}
 }
+
+PICTURE_TEST(FrameGenCost) {
+	const auto cost = [](uint32_t planes, Size without_hud) {
+		return CostOf(LayOutGuides({.render = {3840, 2160}, .lines = 720, .sets = 6, .planes = planes, .without_hud = without_hud}));
+	};
+	const Cost plain = cost(2, {}), hud = cost(2, {3840, 2160}), calibrated = cost(4, {3840, 2160});
+	CHECK(plain.given_back == 175 && plain.kept == 33 + 45);
+	CHECK(hud.given_back == 175 + 64 && hud.kept == 33 + 236); // six pictures without HUD in the buffer, two at the presenter
+	CHECK(calibrated.given_back == hud.given_back && calibrated.kept == 33 + 281);
+	CHECK(hud.given_back + hud.kept >= 470 && calibrated.given_back + calibrated.kept <= 580); // as measured
+}
