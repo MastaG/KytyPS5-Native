@@ -31,6 +31,7 @@ struct Board {
 	std::map<std::string, VkResult> fails; // a function that answers this, every time
 	int                             late = 0; // so many waits for a fence run out before the GPU is done; -1: it never is
 	std::string                     missing;  // a function that this driver does not have
+	size_t                          scratch = 64; // the memory FidelityFX wants for itself
 
 	std::map<std::string, int> alive; // made and not destroyed, by kind
 	int                        submitted = 0, dispatched = 0;
@@ -224,13 +225,13 @@ PFN_vkVoidFunction OfInstance(VkInstance, const char* name) {
 
 // ---- FidelityFX ----
 size_t ffxGetScratchMemorySizeVK(VkPhysicalDevice, size_t) {
-	return 64;
+	return g_board->scratch;
 }
 FfxDevice ffxGetDeviceVK(VkDeviceContext* device) {
 	return device;
 }
 FfxErrorCode ffxGetInterfaceVK(FfxInterface*, FfxDevice, void* scratch, size_t bytes, size_t) {
-	CHECK(scratch != nullptr && bytes == 64);
+	CHECK(scratch != nullptr && bytes == g_board->scratch);
 	return FFX_OK;
 }
 FfxCommandList ffxGetCommandListVK(VkCommandBuffer command) {
@@ -383,4 +384,12 @@ PICTURE_TEST(Fsr31ServerDriverLacks) {
 	CHECK(run.LaidOut() == LayoutEnd::Refused);
 	run.End();
 	CHECK(Logged("no AMD GPU") && run.board.Alive() == 0);
+}
+
+// There is no memory for FidelityFX's own part, which is the system's: the frame fails, Kyty goes on.
+PICTURE_TEST(Fsr31ServerNoScratchMemory) {
+	Run run({.fails = {}, .missing = {}, .scratch = size_t {1} << 62u});
+	CHECK(run.LaidOut() == LayoutEnd::Ok && run.Frame(1).end == FrameEnd::Refused);
+	run.End();
+	CHECK(run.board.submitted == 0 && run.board.Alive() == 0 && Logged("no memory for FidelityFX"));
 }

@@ -61,6 +61,10 @@ bool Context::Make(const Wire::WireLayout& layout) {
 bool Context::MakeBackend() {
 	const size_t bytes = ffxGetScratchMemorySizeVK(device_.Physical(), FFX_FSR3UPSCALER_CONTEXT_COUNT);
 	scratch_.reset(std::aligned_alloc(64, (bytes + 63) & ~size_t {63}));
+	if (!scratch_) {
+		LogJson("{\"event\":\"fsr3_error\",\"what\":\"no memory for FidelityFX\",\"bytes\":%zu}", bytes);
+		return false;
+	}
 	std::memset(scratch_.get(), 0, bytes);
 	VkDeviceContext device {device_.Get(), device_.Physical(), device_.Loader()};
 	if (ffxGetInterfaceVK(&backend_, ffxGetDeviceVK(&device), scratch_.get(), bytes, FFX_FSR3UPSCALER_CONTEXT_COUNT) == FFX_OK) return true;
