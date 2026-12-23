@@ -301,16 +301,21 @@ if(BUILD_TESTING)
     add_dependencies(kyty_tests native_gpu_float_patcher_tests)
 endif()
 
-# The picture path's memory rule (graphics/picture/memory): CPU only, its files' text as input.
-add_executable(picture_memory_tests EXCLUDE_FROM_ALL
-	"${KYTY_TESTS_DIR}/PictureMemoryTests.cpp"
-	"${KYTY_SOURCE_DIR}/graphics/picture/memory/systemMemory.cpp"
+# The picture path (src/graphics/picture): one program with a file of tests a module. Only the folders that need no game, GPU or settings are in it.
+file(GLOB picture_tests_src CONFIGURE_DEPENDS
+	"${KYTY_TESTS_DIR}/picture/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/base/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/memory/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/*.cpp"
 )
-target_include_directories(picture_memory_tests PRIVATE ${inc_headers})
+add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
+target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
 
 if(BUILD_TESTING)
-	add_test(NAME picture_memory COMMAND $<TARGET_FILE:picture_memory_tests>)
-	add_dependencies(kyty_tests picture_memory_tests)
+	add_test(NAME picture COMMAND $<TARGET_FILE:picture_tests>)
+	add_dependencies(kyty_tests picture_tests)
 endif()
 
 # The rules of the picture path's source (src/graphics/picture/README.md), checked on the files themselves.

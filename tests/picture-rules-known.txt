@@ -9,7 +9,7 @@ getenv graphics/presentation/window/frameGen.cpp 11
 getenv graphics/presentation/window/makoFrameGen.cpp 4
 getenv graphics/presentation/window/makoRuntime.cpp 1
 lines graphics/native_gpu/imagePipeline.cpp 886
-lines graphics/native_gpu/nativeUpscaler.cpp 8545
+lines graphics/native_gpu/nativeUpscaler.cpp 8514
 lines graphics/presentation/window/frameGen.cpp 1572
 lines graphics/presentation/window/makoFrameGen.cpp 960
 lines graphics/presentation/window/makoRuntime.cpp 1635
