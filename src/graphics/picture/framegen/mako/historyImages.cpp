@@ -42,8 +42,9 @@ void HistoryImages::Destroy() {
 
 void HistoryImages::Prepare(vk::CommandBuffer command) {
 	if (m_prepared) return;
-	std::array<vk::ImageMemoryBarrier, 2> first {}; // (images 0 and 1)
-	for (uint32_t i = 0; i < first.size(); i++) {
+	std::array<vk::ImageMemoryBarrier, 3> first {};
+	const uint32_t                        images = Has(2) ? 3 : 2;
+	for (uint32_t i = 0; i < images; i++) {
 		first[i].srcAccessMask       = {};
 		first[i].dstAccessMask       = vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eShaderRead;
 		first[i].oldLayout           = vk::ImageLayout::eUndefined;
@@ -53,7 +54,8 @@ void HistoryImages::Prepare(vk::CommandBuffer command) {
 		first[i].image               = Image(i);
 		first[i].subresourceRange    = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
 	}
-	command.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eComputeShader, {}, {}, {}, first);
+	command.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe, vk::PipelineStageFlagBits::eComputeShader, {}, {}, {},
+	                        vk::ArrayProxy<const vk::ImageMemoryBarrier>(images, first.data()));
 	m_prepared = true;
 }
 

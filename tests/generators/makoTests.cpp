@@ -28,22 +28,26 @@ std::optional<bool> Measured() {
 }
 } // namespace
 
+// The usual way, with and without pictures without HUD (those need a third image): nothing is left behind and every layout is right.
 PICTURE_TEST(MakoRuns) {
-	for (const bool dynamic: {false, true}) {
-		for (const auto format: {vk::Format::eA2B10G10R10UnormPack32, vk::Format::eR8G8B8A8Unorm}) {
-			{
-				MakoWorld w;
-				w.format        = format;
-				const auto next = [&] { return dynamic ? w.Dynamic(0.3f) : w.Fixed(); };
-				CHECK(!next() && next() && next() && next());
-				w.Pause();
-				CHECK(!next() && next());
-				w.size = {2560, 1440};
-				CHECK(!next() && next() && !w.Get().Failed());
-			}
-			CheckRules();
-			CHECK(FakeVulkan::Living() == 0);
+	const auto run = [](bool dynamic, bool hudless, vk::Format format) {
+		{
+			MakoWorld w({}, hudless);
+			w.format        = format;
+			const auto next = [&] { return dynamic ? w.Dynamic(0.3f) : w.Fixed(); };
+			CHECK(!next() && next() && next() && next());
+			w.hud_free = false;
+			CHECK(next() && next());
+			w.Pause();
+			CHECK(!next() && next());
+			w.size = {2560, 1440}, w.hud_free = true;
+			CHECK(!next() && next() && !w.Get().Failed());
 		}
+		CheckRules();
+		CHECK(FakeVulkan::Living() == 0);
+	};
+	for (const auto format: {vk::Format::eA2B10G10R10UnormPack32, vk::Format::eR8G8B8A8Unorm}) {
+		for (const bool hudless: {false, true}) run(false, hudless, format), run(true, hudless, format);
 	}
 }
 
