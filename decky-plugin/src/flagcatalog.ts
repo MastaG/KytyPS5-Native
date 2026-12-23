@@ -540,7 +540,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "mako_fg",
           },
           {
-            ...f("KYTY_MAKO_FG_PACE", "MAKO FG pacing", "Midpoint", "MAKO FG with VRR: the real frame is shown midway between the generated frame and the next one's predicted time, so both stay about as long on screen. Half interval: half a real-frame interval after the generated frame is done. Off: the real frame waits for the next flip, as FSR 3's 2x. Needs KYTY_NATIVE_GPU_STREAM_SLICE=1 in titles that stream their command buffers, or the generated frame arrives a frame late", [
+            ...f("KYTY_FRAMEGEN_PACE", "MAKO FG pacing", "Midpoint", "MAKO FG with VRR: the real frame is shown midway between the generated frame and the next one's predicted time, so both stay about as long on screen. Half interval: half a real-frame interval after the generated frame is done. Off: the real frame waits for the next flip, as FSR 3's 2x. Needs KYTY_NATIVE_GPU_STREAM_SLICE=1 in titles that stream their command buffers, or the generated frame arrives a frame late", [
               ["0", "Off"],
               ["1", "Half interval"],
             ]),
@@ -554,13 +554,13 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "mako_fg",
           },
           {
-            ...f("KYTY_MAKO_FG_PACE_LEAD", "MAKO FG pacing lead", "On", "MAKO FG pacing: the real frame is handed over early by how late it has been so far (up to 2 ms), so it reaches the screen at its time. With draw-ahead: even 9-12.5 ms refreshes 57.3 -> 61.7 %, total at 8.33 ms unchanged (n=3, one title)", [
+            ...f("KYTY_FRAMEGEN_PACE_LEAD", "MAKO FG pacing lead", "On", "MAKO FG pacing: the real frame is handed over early by how late it has been so far (up to 2 ms), so it reaches the screen at its time. With draw-ahead: even 9-12.5 ms refreshes 57.3 -> 61.7 %, total at 8.33 ms unchanged (n=3, one title)", [
               ["0", "Off"],
             ]),
             needs: "mako_fg",
           },
           {
-            ...f("KYTY_MAKO_FG_DRAW_AHEAD", "MAKO FG real frame drawn ahead", "On", "MAKO FG pacing: the real frame's screen image is drawn right after the generated frame, so at its time it only has to be handed over. Without it the real frame can reach the screen late and get the shortest refresh. Refreshes at the shortest 8.33 ms 36.9 -> 28.4 %, fps 47.39 against 47.62 (n=3+3, one title)", [
+            ...f("KYTY_FRAMEGEN_DRAW_AHEAD", "MAKO FG real frame drawn ahead", "On", "MAKO FG pacing: the real frame's screen image is drawn right after the generated frame, so at its time it only has to be handed over. Without it the real frame can reach the screen late and get the shortest refresh. Refreshes at the shortest 8.33 ms 36.9 -> 28.4 %, fps 47.39 against 47.62 (n=3+3, one title)", [
               ["0", "Off"],
             ]),
             needs: "mako_fg",

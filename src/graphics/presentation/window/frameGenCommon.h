@@ -3,6 +3,7 @@
 #pragma once
 #include "graphics/picture/framegen/paceLog.h"
 #include "graphics/picture/framegen/pairs.h"
+#include "graphics/picture/framegen/realFramePace.h"
 #include "graphics/picture/framegen/shownCounts.h"
 #include "graphics/presentation/window/frameGen.h"
 #include "graphics/presentation/window/presenterFrames.h"
@@ -19,6 +20,7 @@ struct FrameGenHost {
 	Presenter::Layer&                      main;       // the main bus's picture; its frame belongs to the layer
 	std::function<void()>                  present;    // the layers go to the display
 	std::function<void(Presenter::Frame&)> draw_ahead; // draws the swapchain image of a frame that is shown next
+	Picture::FrameGen::PaceSettings        pace;
 };
 
 struct FrameGenCommon {

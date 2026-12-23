@@ -249,7 +249,8 @@ struct Side {
 	                             .frames     = Pool(),
 	                             .main       = g.layers[0],
 	                             .present    = [] { Show(); },
-	                             .draw_ahead = [](Frame& real) { CHECK(real.busy); }}};
+	                             .draw_ahead = [](Frame& real) { CHECK(real.busy); },
+	                             .pace       = {}}};
 	uint64_t          boundary = 0;
 	vk::Extent2D      size {1280, 720};
 

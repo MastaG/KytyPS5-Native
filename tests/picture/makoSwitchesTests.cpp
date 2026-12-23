@@ -40,16 +40,6 @@ PICTURE_TEST(MakoProgramSwitches) {
 	CHECK(!s.host_named && s.latency_log); // an empty variable is an unset one
 }
 
-PICTURE_TEST(MakoPace) {
-	const auto pace = [](const char* v) {
-		g_env = {{"KYTY_MAKO_FG_PACE", v}};
-		return Switches::PaceModeFrom(Env);
-	};
-	CHECK(pace("") == 2 && pace("0") == 0 && pace("1") == 1 && pace("2") == 2);
-	g_env = {};
-	CHECK(Switches::PaceModeFrom(Env) == 2);
-}
-
 PICTURE_TEST(MakoHudSwitches) {
 	g_env  = {};
 	auto s = Switches::HudSettingsFrom(Env);

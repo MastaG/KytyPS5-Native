@@ -14,6 +14,7 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
+#include "graphics/picture/control/cadenceSwitches.h"
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/fallbacks.h"
 #include "graphics/native_gpu/nativeShadow.h"
@@ -230,7 +231,7 @@ struct Presenter::Impl {
 		return a.main == nullptr || !a.main->busy || a.main->serial != a.main_serial;
 	}
 	void RenderAhead(Frame& frame);
-	// Frame generation at fixed 2x (Picture::Control::Mako::DrawAhead): the real frame's swapchain image, drawn right
+	// Frame generation at fixed 2x (Picture::FrameGen::PaceSettings::draw_ahead): the real frame's swapchain image, drawn right
 	// after the generated frame was presented. It uses the images of RenderAhead. Left out when none can be had without
 	// waiting, for an animating overlay, a direct flip, an HDR or size change: Present then draws it at its time.
 	void DrawRealAhead(Frame& real);
@@ -264,7 +265,8 @@ struct Presenter::Impl {
 	                                 .frames     = frames,
 	                                 .main       = layers[0],
 	                                 .present    = [this] { Present(); },
-	                                 .draw_ahead = [this](Frame& real) { DrawRealAhead(real); }}};
+	                                 .draw_ahead = [this](Frame& real) { DrawRealAhead(real); },
+	                                 .pace       = Picture::Control::ReadPaceSettings()}};
 	// Last, so it is destroyed first: its event thread stops before anything else goes.
 	std::unique_ptr<DirectPresenter> direct;
 };

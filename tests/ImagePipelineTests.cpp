@@ -183,8 +183,8 @@ void CatalogMatchesJson() {
 	CHECK(j["preset_heights"].size() == std::size(C::kPresetHeights));
 	// The resolver's rows are the catalog's, in its order; every option value of the upscaler row is one the engine reads.
 	const char* names[] = {"render", "render_value", "lowest", "upscaler", "source", "sharpen", "despeckle", "framegen",
-	                       "output", "fps_cap", "hlx_backend", "fit", "mako_variant", "mako_draw_ahead", "mako_hud_mask",
-	                       "mako_pace_lead", "pro_mode"};
+	                       "output", "fps_cap", "hlx_backend", "fit", "mako_variant", "real_draw_ahead", "mako_hud_mask",
+	                       "real_pace_lead", "pro_mode"};
 	CHECK(std::size(names) == static_cast<size_t>(kRowCount));
 	for (int k = 0; k < kRowCount; k++) CHECK(std::strcmp(RowName(static_cast<RowKey>(k)), names[k]) == 0);
 	for (int u = 0; u < static_cast<int>(UpscalerKind::Count); u++) {
@@ -268,7 +268,7 @@ void Ppsa38500Block() {
 	cm.mako_package = true;
 	p               = R(cm, s);
 	CHECK(Ok(p, RowKey::FrameGen, "mako"));
-	CHECK(Shown(p, RowKey::MakoVariant) && Shown(p, RowKey::MakoHudMask) && Shown(p, RowKey::MakoDrawAhead) && Shown(p, RowKey::MakoPaceLead));
+	CHECK(Shown(p, RowKey::MakoVariant) && Shown(p, RowKey::MakoHudMask) && Shown(p, RowKey::RealDrawAhead) && Shown(p, RowKey::RealPaceLead));
 	CHECK(p.Row(RowKey::MakoVariant).selected == 0); // Kyty on FSR 3 optical flow by default
 	CHECK(OptionCount(RowKey::MakoVariant) == 3 && std::strcmp(OptionValue(RowKey::MakoVariant, 0), "flow") == 0 &&
 	      std::strcmp(OptionValue(RowKey::MakoVariant, 1), "game") == 0 && std::strcmp(OptionValue(RowKey::MakoVariant, 2), "program") == 0);
@@ -1051,7 +1051,7 @@ void MakoDynamicBlock() {
 	p               = Resolve(c, s, DisplayState {}, MemBudget {});
 	CHECK(p.Row(RowKey::FrameGen).selected == 4 && p.Row(RowKey::FrameGen).options[4].when == When::Apply);
 	CHECK(p.Row(RowKey::MakoVariant).visible && p.Row(RowKey::MakoHudMask).visible);
-	CHECK(!p.Row(RowKey::MakoDrawAhead).visible && !p.Row(RowKey::MakoPaceLead).visible);
+	CHECK(!p.Row(RowKey::RealDrawAhead).visible && !p.Row(RowKey::RealPaceLead).visible);
 	CHECK(!p.Row(RowKey::MakoVariant).options[2].ok);
 	s.mako_kyty = false;
 	p           = Resolve(c, s, DisplayState {}, MemBudget {});

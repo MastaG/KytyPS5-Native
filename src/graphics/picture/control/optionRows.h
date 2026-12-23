@@ -21,9 +21,9 @@ enum class RowKey : uint8_t {
 	HlxBackend,
 	Fit,
 	MakoVariant,
-	MakoDrawAhead,
+	RealDrawAhead,
 	MakoHudMask,
-	MakoPaceLead,
+	RealPaceLead,
 	ProMode,
 	Count
 };

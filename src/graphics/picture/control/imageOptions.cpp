@@ -249,8 +249,8 @@ void OpenRows(const Ask& a, Plan& p) {
 	    {RowKey::FpsCap, true, When::Live, 1 + std::clamp(s.fps_cap, -1, 2)},
 	    {RowKey::HlxBackend, caps.profile && caps.hlx_backend_row, When::NextStart, s.hlx_vulkan ? 1 : 0},
 	    {RowKey::Fit, caps.profile, When::NextStart, s.fit ? 1 : 0},
-	    {RowKey::MakoDrawAhead, mako_2x, When::NextStart, s.mako_draw_ahead ? 0 : 1},
-	    {RowKey::MakoPaceLead, mako_2x, When::NextStart, s.mako_pace_lead ? 0 : 1},
+	    {RowKey::RealDrawAhead, mako_2x, When::NextStart, s.real_draw_ahead ? 0 : 1},
+	    {RowKey::RealPaceLead, mako_2x, When::NextStart, s.real_pace_lead ? 0 : 1},
 	};
 	for (const auto& r: rows) SetRow(p, r.row, r.visible, r.when, r.selected);
 }

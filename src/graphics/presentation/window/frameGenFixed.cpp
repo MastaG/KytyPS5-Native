@@ -117,8 +117,8 @@ bool FixedFrameGen::FlipMako(Frame& real, const FrameGen::Grant& grant) {
 	generated.present_tick = m_generated_tick;
 	ShowGenerated(generated, real);
 	m_common.log.Line('G', MonoSec());
-	m_pace.Generated(MakoSwitches::Paced());
-	if (m_pace.Paced() && MakoSwitches::DrawAhead()) host.draw_ahead(real);
+	m_pace.Generated(host.pace.On());
+	if (m_pace.Paced() && host.pace.draw_ahead) host.draw_ahead(real);
 	return true;
 }
 
@@ -148,7 +148,7 @@ void FixedFrameGen::ShowReal() {
 	auto& main = m_common.host.main;
 	if (main.frame != nullptr && main.frame != m_real) m_common.host.frames.Release(main.frame);
 	const bool paced   = m_pace.Paced();
-	const bool lead    = paced && MakoSwitches::PaceLead();
+	const bool lead    = paced && m_common.host.pace.lead;
 	bool       on_time = false;
 	if (paced) {
 		const double now = MonoSec();
@@ -185,11 +185,11 @@ double FixedFrameGen::PendingIn(double min_frame) {
 	const double now = MonoSec();
 	if (!m_pace.IsDone()) {
 		if (!m_common.host.scheduler.IsFree(m_generated_tick)) return 0.0005; // (asked again then: the generated picture is still on the GPU)
-		m_pace.Done(now, MakoSwitches::PaceMode() == 2);
+		m_pace.Done(now, m_common.host.pace.mode == Picture::FrameGen::PaceMode::Midway);
 		m_common.log.Line('D', now);
 		m_common.log.Line('W', m_pace.Wait() * 1000.0);
 	}
-	return m_pace.In(now, MakoSwitches::PaceLead());
+	return m_pace.In(now, m_common.host.pace.lead);
 }
 
 void FixedFrameGen::GiveUp(const Frame* kept) {

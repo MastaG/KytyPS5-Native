@@ -279,7 +279,9 @@ TRINITY_WRAPPER_MARK = "KYTYPS5_TRINITY"
 FLAG_VALUE = re.compile(r"[A-Za-z0-9_.,:/+-]{1,128}")
 # Switches that were called something else: a file may still hold the former name, which Kyty takes where the new one is not set. Read as the new
 # one, and dropped when that is written.
-FLAG_FORMER = {"KYTY_UPSCALER_EXACT_INPUTS": "KYTY_PPSA38500_TEMPORAL"}
+FLAG_FORMER = {"KYTY_UPSCALER_EXACT_INPUTS": "KYTY_PPSA38500_TEMPORAL", "KYTY_FRAMEGEN_PACE": "KYTY_MAKO_FG_PACE",
+               "KYTY_FRAMEGEN_PACE_LEAD": "KYTY_MAKO_FG_PACE_LEAD", "KYTY_FRAMEGEN_DRAW_AHEAD": "KYTY_MAKO_FG_DRAW_AHEAD",
+               "KYTY_FRAMEGEN_PACE_LOG": "KYTY_MAKO_FG_PACE_LOG"}
 # Names the wrapper sets itself and does not take from env-default.
 # (The run script's OWN set; tests/test_settings.py WrapperOwnTest checks that the two agree.)
 FLAG_WRAPPER_OWN = {"KYTY_UPSCALER", "KYTY_UPSCALE_PRESET", "KYTY_UPSCALE_OUTPUT", "KYTY_UPSCALER_PROFILE", "KYTY_FRAMEGEN",
@@ -523,9 +525,9 @@ IMAGE_KEYS = {
     "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
     "KYTY_UPSCALER_FIT": ("0", "1"),
     "KYTY_MAKO_FG_VARIANT": ("flow", "game", "program"),
-    "KYTY_MAKO_FG_DRAW_AHEAD": ("1", "0"),
+    "KYTY_FRAMEGEN_DRAW_AHEAD": ("1", "0"),
     "KYTY_MAKO_FG_HUD_MASK": ("1", "0"),
-    "KYTY_MAKO_FG_PACE_LEAD": ("1", "0"),
+    "KYTY_FRAMEGEN_PACE_LEAD": ("1", "0"),
     "KYTYPS5_TRINITY": None,  # (Pro console mode: the game page's PS5 Pro mode row writes the env file; G28)
 }
 PLAN_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"), "KytyPS5-Native", "plan")
@@ -585,8 +587,8 @@ def _image_plan(tid):
             plan = data
     except (OSError, ValueError):
         pass
-    menu = _keys_read(os.path.join(MENU_DIR, tid))
-    env = _keys_read(os.path.join(ENV_DIR, tid))
+    menu = _names_now(_keys_read(os.path.join(MENU_DIR, tid)))
+    env = _names_now(_keys_read(os.path.join(ENV_DIR, tid)))
     values = {k: menu[k] for k in IMAGE_KEYS if k in menu}
     if any(k in menu for k in ("KYTY_SHARPEN", "KYTY_UPSCALER_SHARPNESS", "KYTY_POSTFX_SHARPEN")):
         values["KYTY_SHARPEN"] = _sharpen_start(menu)
@@ -609,7 +611,7 @@ def _image_plan(tid):
 IMAGE_KYTY_DEFAULTS = {
     "KYTY_UPSCALER": "game", "KYTY_IMAGE_SOURCE": "standard", "KYTY_SHARPEN": "game", "KYTY_HLX_DESPECKLE": "1", "KYTY_FRAMEGEN": "off",
     "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12", "KYTY_UPSCALER_FIT": "0",
-    "KYTY_MAKO_FG_VARIANT": "flow", "KYTY_MAKO_FG_DRAW_AHEAD": "1", "KYTY_MAKO_FG_HUD_MASK": "1", "KYTY_MAKO_FG_PACE_LEAD": "1",
+    "KYTY_MAKO_FG_VARIANT": "flow", "KYTY_FRAMEGEN_DRAW_AHEAD": "1", "KYTY_MAKO_FG_HUD_MASK": "1", "KYTY_FRAMEGEN_PACE_LEAD": "1",
 }
 
 
@@ -638,7 +640,7 @@ def _image_defaults(menu, env, defaults, plan):
         if (env.get("KYTY_PSSR_BASE") or ("1" if starts("KYTY_IMAGE_SOURCE") == "pssr" else "")) == "1":
             take("KYTY_UPSCALE_OUTPUT", size("upscale_output_pssr"))
         take("KYTY_UPSCALE_OUTPUT", size("upscale_output"))
-    for k, v in _keys_read(ENV_DEFAULT).items():
+    for k, v in _names_now(_keys_read(ENV_DEFAULT)).items():
         if k not in FLAG_WRAPPER_OWN:
             take(k, v)
     out = {**IMAGE_KYTY_DEFAULTS, **out}
@@ -660,7 +662,19 @@ ENV_NOTE_KEYS = ("KYTY_UPSCALER", "KYTY_FLIP_RATE", "KYTY_UPSCALE_PRESET", "KYTY
 
 def _env_pinned(env, key):
     pins = {x.strip() for x in env.get("KYTYPS5_PIN", "").split(",") if x.strip()}
-    return "all" in pins or key in pins
+    return "all" in pins or key in pins or FLAG_FORMER.get(key) in pins
+
+
+def _names_now(keys):
+    """The lines of a file, each under the name it has now (FLAG_FORMER); of both names the new one counts."""
+    out = dict(keys)
+    for name, former in FLAG_FORMER.items():
+        value = out.pop(former, None)
+        if value is not None:
+            out.setdefault(name, value)
+    return out
+
+
 # ~/.config/KytyPS5-Native/hdr/<title id>: "on" or "off", this game's HDR over the switch for all games
 # (SDR_FLAG). Read by launch wrappers from this change on; an older one uses the switch for all games.
 HDR_DIR = os.path.join(CONFIG_DIR, "hdr")
@@ -2360,12 +2374,7 @@ def _hlx_skip_clear():
 
 def _flag_values(keys):
     """The Kyty switches among the names and values of a file, each under the name it has now."""
-    out = {str(k): str(v) for k, v in keys.items() if FLAG_NAME.fullmatch(str(k))}
-    for name, former in FLAG_FORMER.items():
-        value = out.pop(former, None)
-        if value is not None:
-            out.setdefault(name, value)
-    return out
+    return _names_now({str(k): str(v) for k, v in keys.items() if FLAG_NAME.fullmatch(str(k))})
 
 
 def _flags(tid):
@@ -3943,6 +3952,8 @@ class Plugin:
         try:
             await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), key,
                                     None if value in ("default", "") else value)
+            if key in FLAG_FORMER:
+                await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), FLAG_FORMER[key], None)
         except OSError as e:
             decky.logger.exception("menu file")
             return {"ok": False, "log": str(e)}

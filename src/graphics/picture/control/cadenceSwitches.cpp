@@ -19,4 +19,58 @@ bool DynamicClockSmooth() {
 	return smooth;
 }
 
+namespace {
+
+const PaceVariables& Pace() {
+	static const PaceVariables pace = [] {
+		const PaceVariables p = PaceVariablesFrom([](const char* name) -> const char* { return std::getenv(name); });
+		if (!p.former.empty()) {
+			std::fprintf(stderr, "[frame generation] pacing: former names are set:%s. They are called KYTY_FRAMEGEN_... now, and hold for every generator\n", p.former.c_str());
+		}
+		const auto& s = p.settings;
+		if (s != FrameGen::PaceSettings {}) {
+			std::fprintf(stderr, "[frame generation] pacing of 2x with VRR: KYTY_FRAMEGEN_PACE=%d, _PACE_LEAD=%d, _DRAW_AHEAD=%d (unset: 2, 1, 1)\n",
+			             static_cast<int>(s.mode), s.lead ? 1 : 0, s.draw_ahead ? 1 : 0);
+		}
+		return p;
+	}();
+	return pace;
+}
+
+} // namespace
+
+PaceVariables PaceVariablesFrom(const char* (*env)(const char* name)) {
+	PaceVariables p;
+	const auto    set  = [env](const std::string& name) {
+		const char* v = env(name.c_str());
+		return v != nullptr && v[0] != '\0' ? v : nullptr;
+	};
+	const auto read = [&](const char* name) -> const char* {
+		if (const char* v = set(std::string("KYTY_FRAMEGEN_") + name)) return v;
+		const std::string former = std::string("KYTY_MAKO_FG_") + name;
+		const char*       v      = set(former);
+		if (v != nullptr) p.former += " " + former;
+		return v;
+	};
+	const auto on_unless_not_1 = [&](const char* name) { // (anything but 1 turns it off)
+		const char* v = read(name);
+		return v == nullptr || v[0] == '1';
+	};
+	if (const char* v = read("PACE")) {
+		p.settings.mode = v[0] == '0' ? FrameGen::PaceMode::Off : v[0] == '1' ? FrameGen::PaceMode::Halfway : FrameGen::PaceMode::Midway;
+	}
+	p.settings.lead       = on_unless_not_1("PACE_LEAD");
+	p.settings.draw_ahead = on_unless_not_1("DRAW_AHEAD");
+	if (const char* v = read("PACE_LOG")) p.log_file = v;
+	return p;
+}
+
+FrameGen::PaceSettings ReadPaceSettings() {
+	return Pace().settings;
+}
+
+std::string PaceLogFile() {
+	return Pace().log_file;
+}
+
 } // namespace Picture::Control

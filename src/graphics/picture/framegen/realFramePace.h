@@ -1,8 +1,32 @@
 // Fixed 2x on a display that follows the flips (VRR), MAKO FG's: when the real frame is shown that a generated one went ahead of, so that the
 // two reach the screen about half a frame's interval apart. All times in seconds.
 #pragma once
+#include <cstdint>
 
 namespace Picture::FrameGen {
+
+enum class PaceMode : uint8_t {
+	// The real frame waits for the next vblank or flip. With VRR that is the next flip, just before the next generated picture: the real frame stays
+	// one refresh, the generated one the rest.
+	Off,
+	Halfway, // half an interval after the generated picture is done
+	Midway,  // the middle between it and the next generated one's predicted time
+};
+struct PaceSettings {
+	PaceMode mode = PaceMode::Midway;
+	// The real frame is asked for early by how late it was shown so far, so that it goes to the display at its time. Without it the present thread
+	// wakes at the time and then presents: in PPSA38500 that returned 0.6-0.8 ms after the time (p50, 2026-12-18, MAKO FG), and the real frame
+	// reached the display about 1 ms past midway.
+	bool lead = true;
+	// The real frame's swapchain image is drawn right after the generated picture was presented, queued behind that one's own work, and at its time
+	// only handed over. Drawn at its time, it runs behind whatever the title has queued since: in PPSA38500 the real frame reached the display 4.3 ms
+	// after Kyty presented it, against 2.4 ms from done for the generated one (p50, n=1, MAKO FG), and was then held the 8.33 ms minimum in 69 % of
+	// intervals. With it, refreshes at that minimum went from 36.9 to 28.4 %, at 47.39 against 47.62 fps (n=3+3).
+	bool draw_ahead = true;
+
+	[[nodiscard]] bool On() const { return mode != PaceMode::Off; }
+	friend bool        operator==(const PaceSettings&, const PaceSettings&) = default;
+};
 
 class RealFramePace {
 public:
