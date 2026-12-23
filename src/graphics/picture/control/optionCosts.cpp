@@ -25,7 +25,7 @@ int CostOutputHeight(const char* what) {
 
 int UpscalerMiB(Upscaler u, int render_h, int output_h, bool fit) {
 	if (u == Upscaler::Game || u >= Upscaler::Count) return -1;
-	// HLX FSR 4.1.2 Full is not measured: Lite's table (the same helper, wire and context sizes).
+	// (HLX FSR 4.1.2 Full is not measured. It shares Lite's helper and image sizes, so Lite's figures stand for it.)
 	const char* key = u == Upscaler::Fsr4Full ? "hlx_fsr4" : UpscalerValue(u);
 	int         out = Bucket(output_h > 0 ? output_h : 2160);
 	int         in  = std::min(Bucket(render_h > 0 ? render_h : out), out);
@@ -37,14 +37,14 @@ int UpscalerMiB(Upscaler u, int render_h, int output_h, bool fit) {
 }
 
 std::string CostText(RowKey k, const char* value, const std::string& title_id, int output_h, int mib) {
-	const std::string title = C::CanonicalTitle(title_id.c_str()); // (a region's copy too)
+	const std::string title = C::CanonicalTitle(title_id.c_str());
 	double            ms    = -1;
 	for (const auto& c: C::kCosts) {
 		if (title != c.title || std::strcmp(c.row, RowName(k)) != 0 || std::strcmp(c.option, value) != 0) continue;
 		if (c.mib >= 0) mib = c.mib;
 		if (CostOutputHeight(c.what) != output_h) continue; // (the time grows with the output: another size's is not this one's)
 		ms = c.ms;
-		break; // (its case and number of runs stay in the catalog)
+		break;
 	}
 	const int mb = mib > 0 ? (mib + 5) / 10 * 10 : 0;
 	char      line[96];

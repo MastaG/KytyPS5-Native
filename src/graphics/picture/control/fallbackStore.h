@@ -26,7 +26,8 @@ private:
 
 // The one of this run of Kyty, read by the Home menu and the plan file, and the short way to it for the parts that report.
 FallbackStore& RunningFallbacks();
-void           ReportFallback(const std::string& row, const std::string& asked, const std::string& running, const std::string& why, bool waits = false);
+void           ReportFallback(const std::string& row, const std::string& asked, const std::string& running, const std::string& why,
+                              bool waits = false);
 void           ClearFallback(const std::string& row);
 
 } // namespace Picture::Control

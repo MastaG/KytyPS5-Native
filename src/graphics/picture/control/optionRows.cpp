@@ -17,11 +17,6 @@ const C::Row& CatRow(RowKey k) {
 }
 } // namespace
 
-const char* EnvRowValue(unsigned env_set, RowKey k, const char* value) {
-	if ((env_set & (1u << static_cast<unsigned>(k))) == 0 || value == nullptr || *value == '\0') return nullptr;
-	return value;
-}
-
 unsigned EnvSetRows(const char* keys) {
 	unsigned          bits = 0;
 	const std::string list = std::string(",") + (keys != nullptr ? keys : "") + ",";
@@ -31,6 +26,11 @@ unsigned EnvSetRows(const char* keys) {
 	}
 	return bits;
 }
+const char* EnvRowValue(unsigned env_set, RowKey k, const char* value) {
+	if ((env_set & (1u << static_cast<unsigned>(k))) == 0 || value == nullptr || *value == '\0') return nullptr;
+	return value;
+}
+
 const char* RowName(RowKey k) {
 	return k < RowKey::Count ? CatRow(k).key : "";
 }
@@ -62,38 +62,39 @@ int OptionIndex(RowKey k, const std::string& value) {
 	return -1;
 }
 
+// ---- the words for a reason ----
+namespace {
+std::string CatalogText(const std::string& key) { // the key itself when it is not a reason
+	for (const auto& r: C::kReasons) {
+		if (key == r.key) return r.text;
+	}
+	return key;
+}
+std::string Fill(std::string text, const char* what, const std::string& with) {
+	if (const auto at = text.find(what); at != std::string::npos) text.replace(at, std::strlen(what), with);
+	return text;
+}
+std::string LabelOf(RowKey k, const std::string& option) { // by the design's option key or the menu-file value
+	std::string label = option;
+	for (int i = 0; i < OptionCount(k); i++) {
+		if (option == CatRow(k).options[i].key || option == CatRow(k).options[i].value) label = OptionLabel(k, i);
+	}
+	return label;
+}
+} // namespace
+
 std::string ReasonText(const std::string& code) {
-	const auto text = [](const char* c) -> std::string {
-		for (const auto& r: C::kReasons) {
-			if (std::strcmp(r.key, c) == 0) return r.text;
-		}
-		return c;
-	};
-	const auto replace = [](std::string s, const char* what, const std::string& with) {
-		if (const auto at = s.find(what); at != std::string::npos) s.replace(at, std::strlen(what), with);
-		return s;
-	};
-	const auto colon = code.find(':');
-	const std::string kind = colon == std::string::npos ? code : code.substr(0, colon);
-	if (kind == "memory") { // memory:+<MiB>
-		return replace(text("memory"), "{mib}", code.substr(colon + 1 + (code.size() > colon + 1 && code[colon + 1] == '+' ? 1 : 0)));
+	const auto        colon = code.find(':');
+	const std::string kind = code.substr(0, colon), rest = code.substr(colon + 1); // (without a colon both are the whole code)
+	if (kind == "memory") return Fill(CatalogText(kind), "{mib}", rest.starts_with('+') ? rest.substr(1) : rest);
+	if (kind != "needs" && kind != "not_with") return CatalogText(code);
+	const auto        eq  = rest.find('=');
+	const std::string row = rest.substr(0, eq), option = eq == std::string::npos ? "" : rest.substr(eq + 1);
+	for (int i = 0; i < kRowCount; i++) {
+		const auto k = static_cast<RowKey>(i);
+		if (row == RowName(k)) return Fill(Fill(CatalogText(kind), "{row}", RowLabel(k)), "{value}", LabelOf(k, option));
 	}
-	if (kind == "needs" || kind == "not_with") { // <row>=<value>: the row's label and the option's
-		const std::string rest = code.substr(colon + 1);
-		const auto        eq   = rest.find('=');
-		const std::string row = rest.substr(0, eq), value = eq == std::string::npos ? "" : rest.substr(eq + 1);
-		for (int k = 0; k < kRowCount; k++) {
-			const auto rk = static_cast<RowKey>(k);
-			if (row != RowName(rk)) continue;
-			std::string label = value;
-			for (int i = 0; i < OptionCount(rk); i++) {
-				if (value == CatRow(rk).options[i].key || value == CatRow(rk).options[i].value) label = OptionLabel(rk, i);
-			}
-			return replace(replace(text(kind.c_str()), "{row}", RowLabel(rk)), "{value}", label);
-		}
-		return code;
-	}
-	return text(code.c_str());
+	return code;
 }
 
 const char* WhenKey(When w) {

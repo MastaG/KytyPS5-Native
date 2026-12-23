@@ -6,80 +6,93 @@
 
 namespace Picture::Control {
 
-std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp) {
-	std::string line = "Renders ";
-	const bool  drs  = caps.backend == Backend::Table || caps.backend == Backend::Step || caps.backend == Backend::Bounds;
-	const int   h    = s.render_h > 0 ? s.render_h : caps.ps5_h;
+namespace {
+constexpr const char* kDot = " \xc2\xb7 ", *kArrow = " \xe2\x86\x92 ";
+
+int RenderHeight(const TitleCaps& caps, const ImageSettings& s) { // 0: not known
+	return s.render_h > 0 ? s.render_h : caps.ps5_h;
+}
+std::string RenderText(const TitleCaps& caps, const ImageSettings& s) {
+	const int h = RenderHeight(caps, s);
 	if (h > 0) {
-		line += (drs ? "up to " : "") + std::to_string(h) + "p";
-		if (caps.ps5_h > 0 && h == caps.ps5_h) {
-			line += " (PS5)";
-		} else if (caps.ps5_h > 0) {
-			line += " (" + std::to_string(static_cast<int>(std::lround(100.0 * h / caps.ps5_h))) + " %)";
-		}
-	} else if (s.render.kind == RenderResolution::Kind::Scale && caps.backend != Backend::None) {
-		// Scale before its base size is known (Ghost of Yotei: the mode's best size, found by a probe): the game's size
-		// renders until then, and the line says which choice waits (gaps.md G42)
-		line += "the game's size until Scale " + std::to_string(s.render.value) + " % is ready";
-	} else {
-		line += "the game's size";
+		const bool  drs  = caps.backend == Backend::Table || caps.backend == Backend::Step || caps.backend == Backend::Bounds;
+		std::string text = (drs ? "up to " : "") + std::to_string(h) + "p";
+		if (caps.ps5_h <= 0) return text;
+		if (h == caps.ps5_h) return text + " (PS5)";
+		return text + " (" + std::to_string(static_cast<int>(std::lround(100.0 * h / caps.ps5_h))) + " %)";
 	}
-	const auto fallback = [&plan](const char* row) -> const Fallback* {
-		const auto it = std::find_if(plan.fallbacks.begin(), plan.fallbacks.end(), [row](const Fallback& f) { return f.row == row; });
-		return it != plan.fallbacks.end() ? &*it : nullptr;
-	};
-	const bool pssr_only = caps.pssr_path && !caps.profile;
-	const bool kyty      = (caps.profile || pssr_only) && s.upscaler != Upscaler::Game;
-	if (kyty && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && fallback("source") == nullptr) line += " \xc2\xb7 PSSR"; // (refused: its fallback says so)
-	const Fallback*   up       = fallback("upscaler");
-	const std::string upscaler = up != nullptr                ? UpscalerRunning(*up)
-	                             : caps.profile || pssr_only ? OptionLabel(RowKey::Upscaler, static_cast<int>(s.upscaler))
-	                                                          : OptionLabel(RowKey::Upscaler, static_cast<int>(Upscaler::Game));
-	const bool own = upscaler == OptionLabel(RowKey::Upscaler, static_cast<int>(Upscaler::Game));
-	if (own && caps.own_stretches) {
-		if (h <= 0 || h < plan.output_h) line += ", stretched to " + std::to_string(plan.output_h) + "p";
-	} else {
-		line += " \xe2\x86\x92 " + upscaler + " \xe2\x86\x92 " + std::to_string(plan.output_h) + "p";
+	// A backend that has yet to find the size a Scale is taken of (PPSA26344: by a probe) renders the game's until then.
+	if (s.render.kind == RenderResolution::Kind::Scale && caps.backend != Backend::None) {
+		return "the game's size until Scale " + std::to_string(s.render.value) + " % is ready";
 	}
-	line += " \xc2\xb7 FG ";
-	if (const Fallback* fg = fallback("framegen"); fg != nullptr && FallbackLasting(*fg)) {
-		line += fg->running == "Off" ? std::string("off") : fg->running;
-	} else if (fallback("framegen_pause") != nullptr || fallback("framegen_inputs") != nullptr) {
-		line += "waiting";
-	} else {
-		line += s.framegen == FrameGen::Off ? "off" : OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen));
+	return "the game's size";
+}
+
+const Fallback* Find(const Plan& plan, const char* row) {
+	const auto it = std::find_if(plan.fallbacks.begin(), plan.fallbacks.end(), [row](const Fallback& f) { return f.row == row; });
+	return it != plan.fallbacks.end() ? &*it : nullptr;
+}
+
+// " · PSSR → HLX FSR 4.1.2 Lite → 2160p", or how the game's own upscaler reaches the output.
+std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSettings& s) {
+	const bool        pssr_only = caps.pssr_path && !caps.profile;
+	const bool        offered   = caps.profile || pssr_only;
+	const std::string games     = OptionLabel(RowKey::Upscaler, static_cast<int>(Upscaler::Game));
+	const Fallback*   instead   = Find(plan, "upscaler");
+	const std::string runs      = instead != nullptr ? UpscalerRunning(*instead)
+	                              : offered          ? OptionLabel(RowKey::Upscaler, static_cast<int>(s.upscaler))
+	                                                 : games;
+	const std::string output    = std::to_string(plan.output_h) + "p";
+
+	std::string text;
+	if (offered && s.upscaler != Upscaler::Game && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && Find(plan, "source") == nullptr) {
+		text += std::string(kDot) + "PSSR";
 	}
-	if (s.fps_cap < 0) {
-		line += " \xc2\xb7 cap: game";
-	} else if (disp.refresh_hz > 0) {
-		line += " \xc2\xb7 cap " + std::to_string(disp.refresh_hz / (s.fps_cap + 1));
-	} else { // (the refresh rate not known: the catalog's words)
-		line += std::string(" \xc2\xb7 cap: ") + OptionLabel(RowKey::FpsCap, 1 + std::min(s.fps_cap, 2));
-	}
-	return line;
+	if (runs != games || !caps.own_stretches) return text + kArrow + runs + kArrow + output;
+	const int h = RenderHeight(caps, s);
+	return h <= 0 || h < plan.output_h ? text + ", stretched to " + output : text;
+}
+
+std::string FrameGenText(const Plan& plan, const ImageSettings& s) {
+	if (const Fallback* f = Find(plan, "framegen"); f != nullptr && FallbackLasting(*f)) return f->running == "Off" ? "off" : f->running;
+	if (Find(plan, "framegen_pause") != nullptr || Find(plan, "framegen_inputs") != nullptr) return "waiting";
+	return s.framegen == FrameGen::Off ? "off" : OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen));
+}
+
+std::string CapText(const ImageSettings& s, const DisplayState& disp) {
+	if (s.fps_cap < 0) return "cap: game";
+	if (disp.refresh_hz > 0) return "cap " + std::to_string(disp.refresh_hz / (s.fps_cap + 1));
+	return std::string("cap: ") + OptionLabel(RowKey::FpsCap, 1 + std::min(s.fps_cap, 2));
+}
+} // namespace
+
+std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp) {
+	return "Renders " + RenderText(caps, s) + UpscalerText(plan, caps, s) + kDot + "FG " + FrameGenText(plan, s) + kDot + CapText(s, disp);
 }
 
 std::string MemoryLine(const Plan& now, const Plan* staged) {
 	if (now.budget_mib <= 0) return "";
 	std::string parts;
 	const auto  part = [&parts](const char* what, int mib) {
-        if (mib > 0) parts += (parts.empty() ? "" : " \xc2\xb7 ") + std::string(what) + " +" + std::to_string(mib) + " MiB";
+		if (mib > 0) parts += (parts.empty() ? "" : kDot) + std::string(what) + " +" + std::to_string(mib) + " MiB";
 	};
 	part("upscaler", now.upscaler_mib);
 	part("FG", now.framegen_mib);
 	part("PSSR", now.source_mib);
 	if (parts.empty()) parts = "Kyty adds nothing";
 	if (now.mib_partial) parts += " (a part not measured)";
-	std::string   line   = "Memory ";
+
 	constexpr int kCells = 16;
 	const int     used   = std::clamp(static_cast<int>(std::lround(static_cast<double>(now.kyty_mib) * kCells / now.budget_mib)), 0, kCells);
-	for (int i = 0; i < kCells; i++) line += i < used ? "\xe2\x96\x88" : "\xe2\x96\x91"; // full / light shade
-	line += " " + parts + " \xc2\xb7 ";
-	line += now.kyty_mib <= now.budget_mib ? std::to_string(now.budget_mib - now.kyty_mib) + " MiB left in this game's budget"
-	                                       : std::to_string(now.kyty_mib - now.budget_mib) + " MiB over this game's budget";
+	std::string   bar;
+	for (int i = 0; i < kCells; i++) bar += i < used ? "\xe2\x96\x88" : "\xe2\x96\x91"; // full / light shade
+
+	const int   left = now.budget_mib - now.kyty_mib;
+	std::string line = "Memory " + bar + " " + parts + kDot;
+	line += left >= 0 ? std::to_string(left) + " MiB left in this game's budget" : std::to_string(-left) + " MiB over this game's budget";
 	if (staged != nullptr && staged->kyty_mib != now.kyty_mib) {
 		const int d = staged->kyty_mib - now.kyty_mib;
-		line += " \xc2\xb7 staged " + std::string(d >= 0 ? "+" : "\xe2\x88\x92") + std::to_string(std::abs(d)) + " MiB";
+		line += std::string(kDot) + "staged " + (d >= 0 ? "+" : "\xe2\x88\x92") + std::to_string(std::abs(d)) + " MiB";
 	}
 	return line;
 }

@@ -2,11 +2,14 @@
 
 #include "graphics/picture/control/statusLine.h"
 
+#include <algorithm>
 #include <cstdio>
 
 namespace Picture::Control {
 
 namespace {
+constexpr size_t kMaxValues = 32; // of a row
+
 std::string Json(const std::string& s) {
 	std::string o = "\"";
 	for (const char ch: s) {
@@ -24,48 +27,60 @@ std::string Json(const std::string& s) {
 	}
 	return o + "\"";
 }
+std::string Json(bool b) {
+	return b ? "true" : "false";
+}
+std::string Json(const char* s) { // (without it a literal would be taken for a bool)
+	return Json(std::string(s));
+}
+std::string MiB(int mib) { // < 0: not known
+	return mib >= 0 ? std::to_string(mib) : "null";
+}
+// "[a, b]" of the first `n` items.
+template <class Item>
+std::string List(size_t n, const Item& item) {
+	std::string o = "[";
+	for (size_t i = 0; i < n; i++) o += (i == 0 ? "" : ", ") + item(i);
+	return o + "]";
+}
+
 const char* BackendName(Backend b) {
 	static constexpr const char* kNames[] = {"", "live", "table", "step", "mode", "bounds", "tier"};
 	return kNames[static_cast<int>(b)];
+}
+
+std::string MemoryJson(const Plan& p) {
+	return "{\"line\": " + Json(MemoryLine(p, nullptr)) + ", \"kyty_mib\": " + std::to_string(p.kyty_mib) +
+	       ", \"upscaler_mib\": " + std::to_string(p.upscaler_mib) + ", \"framegen_mib\": " + std::to_string(p.framegen_mib) +
+	       ", \"source_mib\": " + std::to_string(p.source_mib) + ", \"partial\": " + Json(p.mib_partial) + ", \"budget_mib\": " + MiB(p.budget_mib) + "}";
+}
+std::string OptionJson(const char* value, const OptionState& o) {
+	return "{\"value\": " + Json(value) + ", \"ok\": " + Json(o.ok) + ", \"reason\": " + Json(o.reason) +
+	       ", \"hint\": " + Json(o.ok ? "" : ReasonText(o.reason)) + ", \"note\": " + Json(o.note) +
+	       ", \"note_text\": " + Json(o.note.empty() ? "" : ReasonText(o.note)) + ", \"mib\": " + MiB(o.mib) + ", \"when\": " + Json(WhenKey(o.when)) + "}";
+}
+std::string RowJson(RowKey k, const RowPlan& r) {
+	const bool chosen = r.selected >= 0 && r.selected < OptionCount(k);
+	return "{\"key\": " + Json(RowName(k)) + ", \"visible\": " + Json(r.visible) + ", \"when\": " + Json(WhenKey(r.when)) + ", \"selected\": " +
+	       (chosen ? Json(OptionValue(k, r.selected)) : "null") + ", \"reason\": " + Json(r.reason) + ", \"options\": " +
+	       List(r.options.size(), [&](size_t i) { return OptionJson(OptionValue(k, static_cast<int>(i)), r.options[i]); }) + ", \"values\": " +
+	       List(std::min(r.values.size(), kMaxValues), [&](size_t i) {
+		       return "{\"value\": " + Json(r.values[i].value) + ", \"label\": " + Json(r.values[i].label) + "}";
+	       }) + "}";
+}
+std::string FallbackJson(const Fallback& f) {
+	return "{\"row\": " + Json(f.row) + ", \"asked\": " + Json(f.asked) + ", \"running\": " + Json(f.running) +
+	       ", \"why\": " + Json(f.why) + ", \"source\": " + Json(f.source) + ", \"waits\": " + Json(f.waits) + ", \"text\": " + Json(FallbackText(f)) + "}";
 }
 } // namespace
 
 std::string PlanJson(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp, long long written,
                      const std::string* status) {
-	std::string j = "{\"schema\": \"kyty-image-plan\", \"version\": 1, \"title\": " + Json(caps.title_id) +
-	                ", \"written\": " + std::to_string(written) + ", \"hdr\": " + (disp.hdr ? "true" : "false") +
-	                ", \"backend\": " + Json(BackendName(caps.backend)) + ", \"status\": " + Json(status != nullptr ? *status : StatusLine(plan, caps, s, disp)) +
-	                ", \"memory\": {\"line\": " + Json(MemoryLine(plan, nullptr)) + ", \"kyty_mib\": " + std::to_string(plan.kyty_mib) +
-	                ", \"upscaler_mib\": " + std::to_string(plan.upscaler_mib) + ", \"framegen_mib\": " + std::to_string(plan.framegen_mib) +
-	                ", \"source_mib\": " + std::to_string(plan.source_mib) + ", \"partial\": " + (plan.mib_partial ? "true" : "false") +
-	                ", \"budget_mib\": " + (plan.budget_mib >= 0 ? std::to_string(plan.budget_mib) : std::string("null")) + "}, \"rows\": [";
-	for (int k = 0; k < kRowCount; k++) {
-		const auto  rk = static_cast<RowKey>(k);
-		const auto& r  = plan.rows[static_cast<size_t>(k)];
-		j += std::string(k == 0 ? "" : ", ") + "{\"key\": " + Json(RowName(rk)) + ", \"visible\": " + (r.visible ? "true" : "false") +
-		     ", \"when\": " + Json(WhenKey(r.when)) + ", \"selected\": " +
-		     (r.selected >= 0 && r.selected < OptionCount(rk) ? Json(OptionValue(rk, r.selected)) : std::string("null")) +
-		     ", \"reason\": " + Json(r.reason) + ", \"options\": [";
-		for (size_t i = 0; i < r.options.size(); i++) {
-			const auto& o = r.options[i];
-			j += std::string(i == 0 ? "" : ", ") + "{\"value\": " + Json(OptionValue(rk, static_cast<int>(i))) + ", \"ok\": " +
-			     (o.ok ? "true" : "false") + ", \"reason\": " + Json(o.reason) + ", \"hint\": " + Json(o.ok ? "" : ReasonText(o.reason)) +
-			     ", \"note\": " + Json(o.note) + ", \"note_text\": " + Json(o.note.empty() ? "" : ReasonText(o.note)) +
-			     ", \"mib\": " + (o.mib >= 0 ? std::to_string(o.mib) : std::string("null")) + ", \"when\": " + Json(WhenKey(o.when)) + "}";
-		}
-		j += "], \"values\": [";
-		for (size_t i = 0; i < r.values.size() && i < 32; i++) {
-			j += std::string(i == 0 ? "" : ", ") + "{\"value\": " + Json(r.values[i].value) + ", \"label\": " + Json(r.values[i].label) + "}";
-		}
-		j += "]}";
-	}
-	j += "], \"fallbacks\": [";
-	for (size_t i = 0; i < plan.fallbacks.size() && i < kMaxFallbacks; i++) {
-		const auto& f = plan.fallbacks[i];
-		j += std::string(i == 0 ? "" : ", ") + "{\"row\": " + Json(f.row) + ", \"asked\": " + Json(f.asked) + ", \"running\": " +
-		     Json(f.running) + ", \"why\": " + Json(f.why) + ", \"source\": " + Json(f.source) + ", \"waits\": " + (f.waits ? "true" : "false") + ", \"text\": " + Json(FallbackText(f)) + "}";
-	}
-	return j + "]}\n";
+	return "{\"schema\": \"kyty-image-plan\", \"version\": 1, \"title\": " + Json(caps.title_id) + ", \"written\": " + std::to_string(written) +
+	       ", \"hdr\": " + Json(disp.hdr) + ", \"backend\": " + Json(BackendName(caps.backend)) + ", \"status\": " +
+	       Json(status != nullptr ? *status : StatusLine(plan, caps, s, disp)) + ", \"memory\": " + MemoryJson(plan) + ", \"rows\": " +
+	       List(plan.rows.size(), [&](size_t i) { return RowJson(static_cast<RowKey>(i), plan.rows[i]); }) + ", \"fallbacks\": " +
+	       List(std::min(plan.fallbacks.size(), kMaxFallbacks), [&](size_t i) { return FallbackJson(plan.fallbacks[i]); }) + "}\n";
 }
 
 } // namespace Picture::Control

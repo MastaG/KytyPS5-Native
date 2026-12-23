@@ -12,7 +12,7 @@ namespace Picture::Control {
 namespace RR = RenderResolution;
 
 namespace {
-const char* kUpscalerValues[] = {"game", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e"};
+constexpr const char* kUpscalerValues[] = {"game", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e"};
 static_assert(std::size(kUpscalerValues) == static_cast<size_t>(Upscaler::Count));
 } // namespace
 
@@ -25,6 +25,7 @@ Upscaler UpscalerOf(const std::string& value) {
 const char* UpscalerValue(Upscaler u) {
 	return u < Upscaler::Count ? kUpscalerValues[static_cast<int>(u)] : "game";
 }
+
 FrameGen FrameGenOf(const std::string& value) {
 	if (value == "fsr3_dynamic") return FrameGen::Fsr3Dynamic;
 	if (value == "fsr3" || value == "auto") return FrameGen::Fsr3;
@@ -32,6 +33,7 @@ FrameGen FrameGenOf(const std::string& value) {
 	if (value == "mako_dynamic") return FrameGen::MakoDynamic;
 	return FrameGen::Off;
 }
+
 int SharpenOf(const std::string& value) {
 	if (value == "off") return 0;
 	char*      end = nullptr;
