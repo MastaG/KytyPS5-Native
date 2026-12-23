@@ -231,10 +231,6 @@ inline constexpr Footprint kUpscalerMiB[] = {
     {"hlx_dlss_e", 2160, 2160, 907},
 };
 inline constexpr const char* kUpscalerMiBSource = "upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell)";
-inline constexpr int         kFrameGenFsr3MiB   = 200;
-inline constexpr const char* kFrameGenFsr3Source = "nativeUpscaler.cpp frame generation memory guard (its own ~200 MB); David's measurement 250-330 MiB MemAvailable (ISSUES.md 8b5f492d9 note)";
-inline constexpr int         kFrameGenMakoMiB   = 356;
-inline constexpr const char* kFrameGenMakoSource = "ISSUES.md 2026-12-17 MAKO FG first runs: mako-fg-host RSS 327-356 MB (n=1)";
 inline constexpr int         kPssrMiB           = 310;
 inline constexpr const char* kPssrSource        = "ISSUES.md 2026-12-18 00:58 TAA vs PSSR comparison: MemAvailable about 280 MiB lower (n=2); the PSSR library's blocks 246 + 64 MiB";
 inline constexpr Title kTitles[] = {
@@ -271,7 +267,7 @@ inline constexpr Cost kCosts[] = {
     {"upscaler", "hlx_fsr4", "PPSA03671", "-> 2560x1440", "", 2.9, -1, 1, "ISSUES.md 2026-12-12 08:52 Wolverine HLX control"},
     {"upscaler", "fsr3", "PPSA01341", "1920x1080 -> 2560x1440, composite route", "", 1.63, -1, 6, "ISSUES.md 2026-12-13 03:32 Demon's Souls composite-route series"},
     {"source", "pssr", "PPSA38500", "against the standard route, HLX FSR 4", "", 1.5, -1, 2, "ISSUES.md 2026-12-18 00:58 TAA vs PSSR comparison"},
-    {"framegen", "mako", "PPSA38500", "MAKO stage per generated frame", "", 4.1, 356, 1, "ISSUES.md 2026-12-17 MAKO FG latency and host RSS"},
+    {"framegen", "mako", "PPSA38500", "MAKO stage per generated frame", "", 4.1, -1, 1, "ISSUES.md 2026-12-17 MAKO FG latency and host RSS"},
 };
 
 } // namespace Picture::Control::Catalog

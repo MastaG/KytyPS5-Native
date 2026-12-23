@@ -91,7 +91,9 @@ Added AddedMiB(const Ask& a, UpscalerKind u, int output, FrameGenMode fg, Source
 		m.upscaler    = std::max(mib, 0);
 		m.partial     = mib < 0;
 	}
-	m.framegen = FrameGenMiB(fg);
+	const int own = a.caps.framegen_mib[static_cast<size_t>(fg)];
+	m.framegen    = std::max(own, 0);
+	m.partial     = m.partial || own < 0;
 	m.source   = (src == Source::Pssr || a.pssr_only) && a.caps.pssr_path && u != UpscalerKind::Game ? Catalog::kPssrMiB : 0;
 	return m;
 }

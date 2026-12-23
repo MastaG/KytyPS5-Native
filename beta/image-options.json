@@ -757,10 +757,6 @@
         "mib": 907
       }
     ],
-    "framegen_fsr3": 200,
-    "framegen_fsr3_source": "nativeUpscaler.cpp frame generation memory guard (its own ~200 MB); David's measurement 250-330 MiB MemAvailable (ISSUES.md 8b5f492d9 note)",
-    "framegen_mako": 356,
-    "framegen_mako_source": "ISSUES.md 2026-12-17 MAKO FG first runs: mako-fg-host RSS 327-356 MB (n=1)",
     "pssr": 310,
     "pssr_source": "ISSUES.md 2026-12-18 00:58 TAA vs PSSR comparison: MemAvailable about 280 MiB lower (n=2); the PSSR library's blocks 246 + 64 MiB"
   },
@@ -898,7 +894,7 @@
       "title": "PPSA38500",
       "case": "MAKO stage per generated frame",
       "ms": 4.1,
-      "mib": 356,
+      "mib": null,
       "n": 1,
       "source": "ISSUES.md 2026-12-17 MAKO FG latency and host RSS"
     }

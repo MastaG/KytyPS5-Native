@@ -67,6 +67,10 @@ long Stage::HeldMiB() const {
 	return (held_.load() ? generator_mib_.load() : 0) + (IsThere(images_.State()) && !kept_.load() ? guides_mib_.load() : 0);
 }
 
+long Stage::CostMiB(const Choice& choice) const {
+	return choice.maker == Maker::None ? 0 : NeedOf(hooks_.plan(choice, UnpackSize(output_.load()))).All();
+}
+
 void Stage::Revoke() {
 	grant_.store(0, std::memory_order_release);
 	guides_wanted_.store(measuring_.load());
@@ -278,8 +282,9 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 
 	const bool first = seen.machine == Machine {State::Waiting};
 	if (guard_ && !first && !RuleIsDue()) return;
-	const Need need = NeedOf(plan);
-	const auto now  = hooks_.memory();
+	Need need = NeedOf(plan);
+	if (IsThere(images_.State()) && Suits(plan)) need.guides = 0; // (it is there)
+	const auto now = hooks_.memory();
 	if (const Why why = WhyNot(seen, now, need.All()); why != Why::None) {
 		// (what it waited for is over but for the last seconds: no other reason for the player to read)
 		const bool nearly = (why == Why::Settling || why == Why::Pressure) && MonoSec() - other_until_ < kNearlySec;
@@ -299,7 +304,7 @@ Stage::Need Stage::NeedOf(const Plan& plan) const {
 		generator.guides  = layout.plane;
 		guides            = MiB(layout.total);
 	}
-	return {.generator = MiB(GeneratorBytes(generator) + plan.more), .guides = IsThere(images_.State()) && Suits(plan) ? 0 : guides, .output = generator.output};
+	return {.generator = MiB(GeneratorBytes(generator) + plan.more), .guides = guides, .output = generator.output};
 }
 
 Why Stage::WhyNot(const Seen& seen, const Memory::SystemMemory& now, long need) {

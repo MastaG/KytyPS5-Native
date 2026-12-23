@@ -309,6 +309,19 @@ PICTURE_TEST(StageOfLargerFrames) { // the generator would make its images anew,
 	CHECK(between.Is(State::Running) && between.stage.HeldMiB() == World::NeedOf(kFsr3));
 }
 
+PICTURE_TEST(StageCost) { // what the menu says a choice takes is what a start of it is asked for, whatever is there already
+	World w;
+	CHECK(w.stage.CostMiB({}) == 0);
+	(void)w.stage.GuidesFor(kOutput);
+	for (const Choice& c: {kFsr3, kFsr3Dynamic, kRuntime, kProgram}) CHECK(w.stage.CostMiB(c) == World::NeedOf(c));
+	w.Choose(kFsr3);
+	w.Look(2);
+	CHECK(w.Is(State::Running) && w.stage.CostMiB(kFsr3) == w.stage.HeldMiB() && w.stage.CostMiB(kFsr3Dynamic) == World::NeedOf(kFsr3Dynamic));
+	CHECK(w.memory_reads <= 2); // (no question of its own)
+	w.stage.FramesAre({1920, 1080}); // smaller pictures: a smaller generator
+	CHECK(w.stage.CostMiB(kFsr3) < World::NeedOf(kFsr3) - 100);
+}
+
 PICTURE_TEST(StageThatFails) {
 	World w;
 	w.kfd.refuse = true;

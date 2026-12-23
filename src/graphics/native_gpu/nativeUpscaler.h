@@ -211,6 +211,7 @@ uint32_t     FgDepthFlags();
 void         SetFrameGen(FrameGenMode m);
 // Why frame generation waits (memory, the upscaler starts first), as a fallback's `why`; else empty.
 std::string  FrameGenStatus();
+int                           FrameGenCostMiB(FrameGenMode m); // the memory a start asks for, all of it, for frames as they are now; -1: not known. Any thread
 // It makes pictures now. Any thread.
 bool         FrameGenRuns();
 // The presenter: what frame generation may run now, and what becomes of it (Picture::FrameGen::Stage's functions of these names; the player's

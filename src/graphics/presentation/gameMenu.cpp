@@ -873,6 +873,7 @@ V2Image V2ImageNow(bool staged = true) {
 	c.mako_dynamic        = true; // (this build runs MAKO FG at the dynamic cadence: nativeUpscaler.h)
 #endif
 	c.fg_dynamic_only     = FgDynamicOnly();
+	for (size_t i = 0; i < c.framegen_mib.size(); i++) c.framegen_mib[i] = FrameGenCostMiB(static_cast<FrameGenMode>(i));
 	c.hlx_full            = UpscalerAvailable(UpscalerKind::HlxFull);
 	c.hlx_dlss            = HlxDlssBuilt();
 	if (const char* m = std::getenv("KYTY_HLX_MISSING")) c.hlx_missing = m; // (run script: HLX not set up; G47)
@@ -2700,7 +2701,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	// Kyty's memory for an option; -1: none, or not measured.
 	const auto cost_mib = [&im](RowKey k, int sel) {
 		if (k == RowKey::Upscaler) return IP::UpscalerMiB(static_cast<IP::UpscalerKind>(sel), im.want.render_h, im.plan.output_h, im.want.fit);
-		return k == RowKey::FrameGen ? IP::FrameGenMiB(static_cast<IP::FrameGenMode>(sel)) : -1;
+		return k == RowKey::FrameGen ? im.caps.framegen_mib[static_cast<size_t>(sel)] : -1;
 	};
 	// A catalog row showing option `sel`: its label, greyed with its reason, the description pane (the reason, the
 	// option's text, what it costs: only three lines fit).

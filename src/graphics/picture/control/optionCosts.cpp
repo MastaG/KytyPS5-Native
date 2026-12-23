@@ -39,10 +39,6 @@ int UpscalerNeedMiB(UpscalerKind u, int render_h, int output_h, bool fit) {
 	const int mib = UpscalerMiB(u, render_h, output_h, fit);
 	return mib < 0 && u == UpscalerKind::HlxFull ? UpscalerMiB(UpscalerKind::Hlx, render_h, output_h, fit) : mib;
 }
-int FrameGenMiB(FrameGenMode mode) {
-	if (mode == FrameGenMode::Off) return 0;
-	return IsMako(mode) ? C::kFrameGenMakoMiB : C::kFrameGenFsr3MiB; // (the dynamic cadence keeps the same history and guides)
-}
 
 std::string CostText(RowKey k, const char* value, const std::string& title_id, int output_h, int mib, bool hlx_vulkan) {
 	const std::string title = C::CanonicalTitle(title_id.c_str()), backend = hlx_vulkan ? "vulkan" : "d3d12";

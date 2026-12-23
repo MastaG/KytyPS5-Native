@@ -58,6 +58,8 @@ public:
 	[[nodiscard]] bool        Runs() const { return grant_.load(std::memory_order_acquire) != 0; } // it has leave to; frames are copied for it
 	[[nodiscard]] bool        Holds() const;                                                    // it has memory, or is giving it back
 	[[nodiscard]] long        HeldMiB() const;                                                  // how much there is of it now, as it was asked for
+	// What a start of `choice` would ask for with nothing there yet, for frames as they are now: what the menu says it takes.
+	[[nodiscard]] long        CostMiB(const Choice& choice) const;
 	[[nodiscard]] bool        MeasureWaits() const { return measure_waits_.load(); }            // a calibration, for memory for its guides
 	// The player's choice; maker None: off. The same one again, while it does not run, is another try.
 	void Choose(const Choice& choice);
@@ -112,13 +114,13 @@ private:
 	bool               Tell(const Seen& seen, Event event, Why why, const Memory::SystemMemory* now, long need);
 	void               Ask(const Facts& facts, const Seen& seen);
 	[[nodiscard]] Why  WhyNot(const Seen& seen, const Memory::SystemMemory& now, long need);
-	struct Need { // MiB, beside what is there already
+	struct Need { // MiB
 		long generator = 0;
 		long guides    = 0;
 		Size output;   // for pictures of this size
 		[[nodiscard]] long All() const { return generator + guides; }
 	};
-	[[nodiscard]] Need NeedOf(const Plan& plan) const;
+	[[nodiscard]] Need NeedOf(const Plan& plan) const; // with nothing there yet
 	void               Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory& now, const Need& need);
 	void               Watch(const Facts& facts, const Seen& seen);
 	void               NoteWork();

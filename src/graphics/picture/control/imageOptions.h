@@ -57,6 +57,8 @@ struct TitleCaps {
 	bool fg_guides       = false; // the profile gives depth and motion
 	bool fg_dynamic_only = false; // the profile takes only the dynamic cadence
 	bool hudless         = false; // the profile gives a frame without the HUD
+	// What each mode asks for when it starts, the guide buffer with it: the figures of framegen/stage.h, no measured ones. -1: not known.
+	std::array<int, static_cast<size_t>(FrameGenMode::Count)> framegen_mib {0, -1, -1, -1, -1};
 	bool mako_package    = false; // MAKO FG's program or model is on this PC
 	bool mako_program    = false; // its program is
 	bool mako_at_start   = false; // MAKO FG was chosen at start: its program can run only then

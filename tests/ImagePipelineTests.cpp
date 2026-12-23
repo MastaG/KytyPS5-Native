@@ -72,6 +72,7 @@ TitleCaps Ppsa38500() {
 	c.hudless         = true;
 	c.hlx_backend_row = true;
 	c.ps5_h           = 1440;
+	c.framegen_mib    = {0, 522, 549, 492, 519}; // (by mode; the running game's: NativeUpscaler::FrameGenCostMiB)
 	return c;
 }
 TitleCaps Des() {
@@ -176,8 +177,6 @@ void CatalogMatchesJson() {
 		CHECK(C::kUpscalerMiB[i].render == m["render"].get<int>() && C::kUpscalerMiB[i].output == m["output"].get<int>() &&
 		      C::kUpscalerMiB[i].mib == m["mib"].get<int>());
 	}
-	CHECK(C::kFrameGenFsr3MiB == j["memory"]["framegen_fsr3"].get<int>());
-	CHECK(C::kFrameGenMakoMiB == j["memory"]["framegen_mako"].get<int>());
 	CHECK(C::kPssrMiB == j["memory"]["pssr"].get<int>());
 	CHECK(j["costs"].size() == std::size(C::kCosts));
 	CHECK(j["titles"].size() == std::size(C::kTitles));
@@ -507,7 +506,7 @@ void MemoryBlock() {
 	CHECK(Ok(p, RowKey::Upscaler, "fsr3"));
 	CHECK(Why(p, RowKey::Upscaler, "hlx_dlss_e") == "memory:+375");
 	CHECK(ReasonText("memory:+375") == "Not enough memory: 375 MB short");
-	CHECK(Why(p, RowKey::FrameGen, "fsr3") == "memory:+150");
+	CHECK(Why(p, RowKey::FrameGen, "fsr3") == "memory:+472");
 	CHECK(Why(p, RowKey::Source, "pssr") == "memory:+260");
 	p = R(c, s, -1);
 	CHECK(Ok(p, RowKey::Upscaler, "hlx_dlss_e") && O(p, RowKey::Upscaler, "hlx_dlss_e").mib == 775);
@@ -654,7 +653,7 @@ void RegionBlock() {
 void CostBlock() {
 	using namespace Picture::Control;
 	CHECK(CostText(RowKey::Upscaler, "hlx_fsr4", "PPSA38500", 2160, 571) == "Costs about 5.0 ms a frame and 570 MB of memory.");
-	CHECK(CostText(RowKey::FrameGen, "mako", "PPSA38500", 2160, 100) == "Costs about 4.1 ms a frame and 360 MB of memory.");
+	CHECK(CostText(RowKey::FrameGen, "mako", "PPSA38500", 2160, 492) == "Costs about 4.1 ms a frame and 490 MB of memory.");
 	// (measured at 1440p, planned at 4K, and the reverse: no time, the memory stays)
 	CHECK(CostText(RowKey::Upscaler, "fsr3", "PPSA03671", 1440) == "Costs about 1.6 ms a frame."); // (1.65 is just below the half)
 	CHECK(CostText(RowKey::Upscaler, "hlx_fsr4", "PPSA03671", 1440) == "Costs about 2.9 ms a frame."); // (a case without a render size)
@@ -665,7 +664,7 @@ void CostBlock() {
 	CHECK(CostText(RowKey::Upscaler, "hlx_dlss_e", "PPSA38500", 2160, -1, true) == "Costs about 5.4 ms a frame.");
 	CHECK(CostText(RowKey::Upscaler, "hlx_fsr4", "PPSA38500", 2160, -1, true) == "Costs about 5.0 ms a frame.");
 	CHECK(CostText(RowKey::Upscaler, "hlx_dlss_e", "PPSA38500", 1440).empty());
-	CHECK(CostText(RowKey::FrameGen, "mako", "PPSA38500", 1440) == "Uses about 360 MB of memory.");
+	CHECK(CostText(RowKey::FrameGen, "mako", "PPSA38500", 1440, 351) == "Uses about 350 MB of memory.");
 	CHECK(CostText(RowKey::Upscaler, "hlx_dlss_e", "PPSA07631", 2160).empty());
 	CHECK(CostText(RowKey::Upscaler, "hlx_dlss_e", "PPSA07631", 2160, 775) == "Uses about 780 MB of memory.");
 	CHECK(CostText(RowKey::Upscaler, "game", "PPSA38500", 2160).empty() && CostText(RowKey::Upscaler, "game", "PPSA38500", 2160, 0).empty());

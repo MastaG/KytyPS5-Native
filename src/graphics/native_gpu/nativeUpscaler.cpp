@@ -701,16 +701,15 @@ Guides::Stage& g_fg_stage = *new Guides::Stage({.facts         = FgFacts,
 bool Calibrating(); // (taa_static_v1: the title's TAA is still being calibrated; defined with the calibration below)
 // With MAKO FG the switch KYTY_MAKO_FG_GUIDE_LINES takes the place of the 720 lines: it builds its flow at the size of the guides. A 1080p render
 // gets 960x540 at 720 and 1920x1080 at 1080 (guideLayout.h), which costs planes of 2.2 times the size and a flow tensor of 66 MB instead of 17.
-uint32_t GuideLines() {
-	const bool mako = IsMako(g_choices.Now().framegen);
+uint32_t GuideLines(bool mako) {
 	return Guides::GuideLines(Calibrating(), Prof().framegen.guide_lines, mako ? g_switches.framegen.mako_lines : 0u);
 }
-Guides::Choice FgChoice() {
-	const auto m = g_choices.Now().framegen;
+Guides::Choice FgChoiceOf(FrameGenMode m) {
 	if (m == FrameGenMode::Off) return {};
 	if (IsMako(m)) return {Guides::Maker::Mako, m == FrameGenMode::MakoDynamic, Libs::Graphics::MakoVariant::Epoch().load(std::memory_order_relaxed)};
 	return {Guides::Maker::Fsr3, m == FrameGenMode::Fsr3Dynamic};
 }
+Guides::Choice FgChoice() { return FgChoiceOf(g_choices.Now().framegen); }
 // The guide planes. MAKO FG's program reads none, Kyty's runtime for its model (KYTY_MAKO_FG_VARIANT=flow or game: makoVariant.h) does.
 bool FgReadsGuides(const Guides::Choice& c) {
 	return c.maker == Guides::Maker::Fsr3 || (c.maker == Guides::Maker::Mako && Picture::Control::Mako::LocalSelected());
@@ -720,9 +719,9 @@ bool FgGuidesWanted() { // by the player's choice, whether it may run now or not
 }
 // The guide buffer for a title that renders at most `render` and shows `output`. A profile with a calibration gets two more planes, for its
 // luminance; with KYTY_FRAMEGEN_TRIM_CAL_PLANES=1 (dmorazasanchez, 4ef35f53: 45 MiB at 720 lines) only while it still measures.
-Guides::GuideAsk FgGuideAsk(Picture::Size render, Picture::Size output) {
+Guides::GuideAsk FgGuideAsk(bool mako, Picture::Size render, Picture::Size output) {
 	return {.render      = render,
-	        .lines       = GuideLines(),
+	        .lines       = GuideLines(mako),
 	        .sets        = Guides::kSets,
 	        .planes      = (g_switches.framegen.trim_planes ? Calibrating() : Prof().calibration.has_value()) ? 4u : 2u,
 	        .without_hud = Hud::HasWay(Prof()) ? output : Picture::Size {}};
@@ -739,7 +738,7 @@ Guides::Stage::Plan FgPlan(const Guides::Choice& choice, Picture::Size seen) {
 	// (a picture without HUD is as large as the display, which can be larger than the output of the first frame)
 	if (hud) output = {std::max(Titles::kFullOutput.w, output.w), std::max(Titles::kFullOutput.h, output.h)};
 	Guides::Stage::Plan p;
-	if (choice.maker == Guides::Maker::None || FgReadsGuides(choice)) p.guides = FgGuideAsk(FgRenderSize(output), output);
+	if (choice.maker == Guides::Maker::None || FgReadsGuides(choice)) p.guides = FgGuideAsk(choice.maker == Guides::Maker::Mako, FgRenderSize(output), output);
 	if (choice.maker == Guides::Maker::None) p.guides->without_hud = {}; // (a calibration looks at the planes alone)
 	p.generator = {.choice = choice, .program = choice.maker == Guides::Maker::Mako && !Picture::Control::Mako::LocalSelected(), .output = output, .without_hud = hud};
 	if (choice.maker == Guides::Maker::Fsr3) p.generator.fsr3 = Control::ReadFsr3Settings(); // (as the presenter will for the generator)
@@ -770,7 +769,7 @@ Gpu::LateBuffer::Use FgImagesFor(const Snapshot& s) {
 // This frame's depth and motion vectors for frame generation, and for a calibration. Caller holds g_mutex.
 void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std::vector<uint32_t>& ib) {
 	const GuideCopy::Needs needs {.title          = Prof(),
-	                              .lines          = GuideLines(),
+	                              .lines          = GuideLines(IsMako(g_choices.Now().framegen)),
 	                              .depth_inverted = (FgDepthFlags() & kDepthInverted) != 0,
 	                              .luminance      = Calibrating()};
 	g_guide_copy.Emit(s, needs, slot, table, compute_ring, ib);
@@ -2519,6 +2518,7 @@ void SetFrameGen(FrameGenMode m) {
 }
 bool FrameGenRuns() { return g_fg_stage.Now().state == Guides::State::Running; }
 std::string FrameGenStatus() { return Control::FrameGenWaitsFor(g_fg_stage.Now()); }
+int FrameGenCostMiB(FrameGenMode m) { return static_cast<int>(g_fg_stage.CostMiB(FgChoiceOf(m))); }
 Guides::Grant FgAllowed() { return g_fg_stage.Allowed(FgChoice()); }
 bool FgHold(const Guides::Grant& grant) { return g_fg_stage.Hold(grant); }
 void FgLetGo() { g_fg_stage.LetGo(); }
@@ -2922,6 +2922,7 @@ uint32_t FgDepthFlags() {
 }
 void        SetFrameGen(FrameGenMode) {}
 bool FrameGenRuns() { return false; }
+int FrameGenCostMiB(FrameGenMode) { return -1; }
 Picture::FrameGen::Grant FgAllowed() { return {}; }
 bool FgHold(const Picture::FrameGen::Grant&) { return false; }
 void FgLetGo() {}
