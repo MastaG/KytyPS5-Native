@@ -1,25 +1,19 @@
-// HLX FSR 4's running tier and its skip list from HelixSR's HLX_FSR.log (upscaler/hlxSkipNote.h), for the Home menu's
+// HLX FSR 4's running tier and its skip list from HelixSR's HLX_FSR.log (picture/upscale/hlxSkipNote.h), for the Home menu's
 // status line. The log lines are HelixSR 3.4.1's, as the BC-250 wrote them on 2026-12-12 (12:52 with HLX_FSR_skip.txt
 // holding tiers 0, 8 and 2; 13:22 with the file moved aside). Pure text, so it runs everywhere.
-#include "graphics/native_gpu/upscaler/hlxSkipNote.h"
+#include "graphics/picture/upscale/hlxSkipNote.h"
+#include "picture/check.h"
 
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 
-using NativeUpscaler::HlxSkip::LogFacts;
-using NativeUpscaler::HlxSkip::Note;
-using NativeUpscaler::HlxSkip::Parse;
-using NativeUpscaler::HlxSkip::ReadTail;
+using Picture::Upscale::HlxSkip::LogFacts;
+using Picture::Upscale::HlxSkip::Note;
+using Picture::Upscale::HlxSkip::Parse;
+using Picture::Upscale::HlxSkip::ReadTail;
 
 namespace {
-
-void Check(bool value, const char* message) {
-	if (!value) {
-		std::fprintf(stderr, "NativeGpuHlxSkipNoteTests: failed: %s\n", message);
-		std::abort();
-	}
-}
 
 const char* const kHead = "[13:22:08.424000] [I] HLX-FSR-4 loaded (build Nov 15 2026 19:28:31)\n"
                           "[13:22:08.424000] [I] HLX-FSR-4 AMD's original (<name>.amd.dll or <name>.original.dll) not next to this file: HLX FSR 4 only\n"
@@ -33,23 +27,25 @@ std::string Skip(int tier) {
 }
 const char* const kTier1 = "[12:52:48.101000] [I] HLX-FSR-4 own runtime active: pascal-m-std-k03 (tier 1), output 3840x2160, max render 2560x1440, flags 0x79\n";
 
-void TestTier0NoSkip() {
+} // namespace
+
+PICTURE_TEST(SkipNoteTier0NoSkip) {
 	const LogFacts f = Parse(std::string(kHead) + kTier0);
-	Check(f.active_tier == 0, "tier 0 read");
-	Check(f.active_set == "fast-m-std-k03", "set name read");
-	Check(f.skipped.empty(), "nothing skipped");
-	Check(Note(f).empty(), "no note at tier 0");
+	CHECK(f.active_tier == 0); // tier 0 read
+	CHECK(f.active_set == "fast-m-std-k03"); // set name read
+	CHECK(f.skipped.empty()); // nothing skipped
+	CHECK(Note(f).empty()); // no note at tier 0
 }
 
-void TestSkipListForcesTier1() {
+PICTURE_TEST(SkipNoteSkipListForcesTier1) {
 	const LogFacts f = Parse(std::string(kHead) + Skip(0) + Skip(8) + Skip(2) + kTier1);
-	Check(f.active_tier == 1, "tier 1 read");
-	Check(f.active_set == "pascal-m-std-k03", "set name read");
-	Check(f.skipped.size() == 3 && f.skipped[0] == 0 && f.skipped[1] == 8 && f.skipped[2] == 2, "skipped tiers in order");
-	Check(Note(f) == "tier 1 (skip list)", "note names the tier");
+	CHECK(f.active_tier == 1); // tier 1 read
+	CHECK(f.active_set == "pascal-m-std-k03"); // set name read
+	CHECK(f.skipped.size() == 3 && f.skipped[0] == 0 && f.skipped[1] == 8 && f.skipped[2] == 2); // skipped tiers in order
+	CHECK(Note(f) == "tier 1 (skip list)"); // note names the tier
 }
 
-void TestOtherSkipReasonsNotCounted() {
+PICTURE_TEST(SkipNoteOtherSkipReasonsNotCounted) {
 	// Tiers left out for other reasons (the INT8 set, SM 6.9 on this vkd3d-proton, a build that failed on this GPU) are
 	// not the skip list: no note.
 	const std::string log = std::string(kHead) +
@@ -58,48 +54,48 @@ void TestOtherSkipReasonsNotCounted() {
 	                        "[..] [I] HLX-FSR-4 own runtime: tier 0 shader set fast-m-std-k03 could not be built on this GPU\n" +
 	                        kTier1;
 	const LogFacts f = Parse(log);
-	Check(f.active_tier == 1, "tier 1 read");
-	Check(f.skipped.empty(), "other reasons are not the skip list");
-	Check(Note(f).empty(), "no note");
+	CHECK(f.active_tier == 1); // tier 1 read
+	CHECK(f.skipped.empty()); // other reasons are not the skip list
+	CHECK(Note(f).empty()); // no note
 }
 
-void TestNotYetActive() {
+PICTURE_TEST(SkipNoteNotYetActive) {
 	const LogFacts f = Parse(std::string(kHead) + Skip(0));
-	Check(f.active_tier == -1, "no running tier yet");
-	Check(f.skipped.size() == 1, "skip line read");
-	Check(Note(f).empty(), "no note before a tier runs");
-	Check(Parse("").active_tier == -1 && Note(Parse("")).empty(), "empty log");
+	CHECK(f.active_tier == -1); // no running tier yet
+	CHECK(f.skipped.size() == 1); // skip line read
+	CHECK(Note(f).empty()); // no note before a tier runs
+	CHECK(Parse("").active_tier == -1 && Note(Parse("")).empty()); // empty log
 }
 
-void TestOnlyTheLastLoadCounts() {
+PICTURE_TEST(SkipNoteOnlyTheLastLoadCounts) {
 	// An appended log: the earlier load ran tier 1 by the skip list, the last one tier 0.
 	const LogFacts f = Parse(std::string(kHead) + Skip(0) + kTier1 + kHead + kTier0);
-	Check(f.active_tier == 0 && f.skipped.empty(), "the last load's facts");
-	Check(Note(f).empty(), "no note");
+	CHECK(f.active_tier == 0 && f.skipped.empty()); // the last load's facts
+	CHECK(Note(f).empty()); // no note
 	// And the other way round.
 	const LogFacts g = Parse(std::string(kHead) + kTier0 + kHead + Skip(0) + kTier1);
-	Check(Note(g) == "tier 1 (skip list)", "the last load's skip list");
+	CHECK(Note(g) == "tier 1 (skip list)"); // the last load's skip list
 }
 
-void TestSkipAfterActiveIgnored() {
+PICTURE_TEST(SkipNoteSkipAfterActiveIgnored) {
 	// Lines after the running tier (a later message mentioning a tier) do not count.
 	const LogFacts f = Parse(std::string(kHead) + kTier0 + Skip(0));
-	Check(f.active_tier == 0 && f.skipped.empty(), "skip line after the running tier ignored");
+	CHECK(f.active_tier == 0 && f.skipped.empty()); // skip line after the running tier ignored
 }
 
-void TestCrLfAndGarbage() {
+PICTURE_TEST(SkipNoteCrLfAndGarbage) {
 	std::string log = std::string(kHead) + Skip(0) + kTier1;
 	for (size_t at = log.find('\n'); at != std::string::npos; at = log.find('\n', at + 2)) log.insert(at, "\r");
-	Check(Note(Parse(log)) == "tier 1 (skip list)", "CRLF lines");
-	Check(Parse("own runtime active: x (tier ), y\n").active_tier == -1, "tier without digits");
-	Check(Parse("own runtime active: no tier here\n").active_tier == -1, "no tier field");
-	Check(Parse("own runtime: tier x skipped, the game ended while it was being built\n").skipped.empty(), "skip line without digits");
+	CHECK(Note(Parse(log)) == "tier 1 (skip list)"); // CRLF lines
+	CHECK(Parse("own runtime active: x (tier ), y\n").active_tier == -1); // tier without digits
+	CHECK(Parse("own runtime active: no tier here\n").active_tier == -1); // no tier field
+	CHECK(Parse("own runtime: tier x skipped, the game ended while it was being built\n").skipped.empty()); // skip line without digits
 }
 
-void TestReadTail() {
+PICTURE_TEST(SkipNoteReadTail) {
 	char path[] = "/tmp/hlx-skip-note-XXXXXX";
 	const int fd = mkstemp(path);
-	Check(fd >= 0, "temp file");
+	CHECK(fd >= 0); // temp file
 	FILE* f = fdopen(fd, "wb");
 	// More than the tail's 64 KB: an old load first, the last load at the end.
 	std::string old = std::string(kHead) + kTier0;
@@ -109,23 +105,8 @@ void TestReadTail() {
 	std::fwrite(last.data(), 1, last.size(), f);
 	std::fclose(f);
 	const std::string tail = ReadTail(path);
-	Check(tail.size() == NativeUpscaler::HlxSkip::kMaxBytes, "tail bounded");
-	Check(Note(Parse(tail)) == "tier 1 (skip list)", "tail holds the last load");
+	CHECK(tail.size() == Picture::Upscale::HlxSkip::kMaxBytes); // tail bounded
+	CHECK(Note(Parse(tail)) == "tier 1 (skip list)"); // tail holds the last load
 	std::remove(path);
-	Check(ReadTail("/nonexistent/HLX_FSR.log").empty(), "missing file");
-}
-
-} // namespace
-
-int main() {
-	TestTier0NoSkip();
-	TestSkipListForcesTier1();
-	TestOtherSkipReasonsNotCounted();
-	TestNotYetActive();
-	TestOnlyTheLastLoadCounts();
-	TestSkipAfterActiveIgnored();
-	TestCrLfAndGarbage();
-	TestReadTail();
-	std::printf("NativeGpuHlxSkipNoteTests: all passed\n");
-	return 0;
+	CHECK(ReadTail("/nonexistent/HLX_FSR.log").empty()); // missing file
 }

@@ -166,18 +166,6 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_hudless_display_tests)
 endif()
 
-# HLX FSR 4's running tier and skip list from HelixSR's log, for the menu's status line (upscaler/hlxSkipNote.h):
-# header-only and pure.
-add_executable(native_gpu_hlx_skip_note_tests EXCLUDE_FROM_ALL
-	"${KYTY_TESTS_DIR}/NativeGpuHlxSkipNoteTests.cpp"
-)
-target_include_directories(native_gpu_hlx_skip_note_tests PRIVATE ${inc_headers})
-
-if(BUILD_TESTING)
-	add_test(NAME native_gpu_hlx_skip_note COMMAND $<TARGET_FILE:native_gpu_hlx_skip_note_tests>)
-	add_dependencies(kyty_tests native_gpu_hlx_skip_note_tests)
-endif()
-
 # The rules of the upscaler helper's life (upscaler/helperPolicy.h): header-only and pure.
 add_executable(native_gpu_upscaler_helper_policy_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuUpscalerHelperPolicyTests.cpp"
@@ -328,11 +316,13 @@ endif()
 # The picture path (src/graphics/picture): one program with a file of tests a module. Only the folders that need no game, GPU or settings are in it.
 file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_TESTS_DIR}/picture/*.cpp"
+	"${KYTY_SOURCE_DIR}/common/childLauncher.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/base/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/memory/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/ledger/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*.cpp"
 )
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
 target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
@@ -351,4 +341,41 @@ target_compile_definitions(picture_rules_tests PRIVATE
 if(BUILD_TESTING)
 	add_test(NAME picture_rules COMMAND $<TARGET_FILE:picture_rules_tests>)
 	add_dependencies(kyty_tests picture_rules_tests)
+endif()
+
+# What the measurement of a title's own TAA makes of made-up frames (upscaler/taaCalibration.h): header-only and pure.
+add_executable(native_gpu_taa_calibration_tests EXCLUDE_FROM_ALL
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/upscaler/taaCalibrationTest.cpp"
+)
+target_include_directories(native_gpu_taa_calibration_tests PRIVATE ${inc_headers})
+
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_taa_calibration COMMAND $<TARGET_FILE:native_gpu_taa_calibration_tests>)
+	add_dependencies(kyty_tests native_gpu_taa_calibration_tests)
+endif()
+
+# The upscaler's commands, tables and decisions for made-up frames of every route, compared word for word with
+# tests/picture-golden. nativeUpscaler.cpp is compiled into the test (no GPU, game or helper program), so its switch is on for this
+# target alone. The modules are linked as they are, a new one without an edit here; systemMemory.cpp alone is not: the cases say what
+# memory there is.
+if(LINUX)
+	file(GLOB picture_golden_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp")
+	list(FILTER picture_golden_src EXCLUDE REGEX "/memory/systemMemory\.cpp$")
+	add_executable(picture_golden_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/PictureGoldenTests.cpp"
+		${picture_golden_src}
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerHooks.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/frameLedgerStamp.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/native_gpu/imagePipeline.cpp"
+		"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
+	)
+	target_include_directories(picture_golden_tests PRIVATE ${inc_headers})
+	target_compile_definitions(picture_golden_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1
+		KYTY_GOLDEN_DIR="${KYTY_TESTS_DIR}/picture-golden" KYTY_GOLDEN_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
+	target_link_libraries(picture_golden_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt Vulkan::Headers Threads::Threads ${CMAKE_DL_LIBS})
+
+	if(BUILD_TESTING)
+		add_test(NAME picture_golden COMMAND $<TARGET_FILE:picture_golden_tests>)
+		add_dependencies(kyty_tests picture_golden_tests)
+	endif()
 endif()

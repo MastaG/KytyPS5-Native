@@ -1,12 +1,14 @@
-// Wire format between the native upscaler boundary (nativeUpscaler.cpp) and the upscaler that serves it: the HLX
-// helper (beta/hlx-helper/hlx_server.cpp keeps its own copy: a Windows build) or the in-process FSR 3.1 server
-// (nativeFsr3.cpp). SOCK_SEQPACKET: Kyty -> WireLayout, server -> WireLayoutReply + six DMA-BUF fds (SCM_RIGHTS, in
-// kHlxOrder), then per boundary Kyty -> WireFrame, server -> WireDone.
+// The messages between Kyty and the server of an upscaler: the HLX helper (beta/hlx-helper), or the FSR 3.1 server in this process
+// (nativeFsr3.cpp). The helper is a Windows build and keeps copies of its own, hlx_server.cpp and vk/hlx_wire.h; tests/picture/wireTests.cpp
+// compares them with this.
+//
+// A SOCK_SEQPACKET socket. Kyty sends a WireLayout; the server answers with a WireLayoutReply and six DMA-BUF descriptors (SCM_RIGHTS), in the
+// order of Region. Then, for each frame, Kyty sends a WireFrame and the server answers with a WireDone.
 #pragma once
 #include <cstddef>
 #include <cstdint>
 
-namespace NativeUpscaler::Wire {
+namespace Picture::Upscale::Wire {
 
 constexpr uint32_t kLayoutMagic = 0x314c484bu, kFrameMagic = 0x3146484bu, kDoneMagic = 0x3144484bu;
 // The six shared textures, in wire order.
@@ -21,8 +23,8 @@ struct WireLayout {
 	WireRegion r[kRegions];
 	uint32_t   flags, pad; // FidelityFX upscale context flags (FFX_UPSCALE_ENABLE_*; bits 0..6 equal FFX_FSR3UPSCALER_ENABLE_*)
 };
-// What serves the frames (gaps.md G50): a helper from 2026-12-18 on ends its reply with runs_magic, runs and why. An
-// older helper (or the in-process FSR 3.1 server, which sends zeros) leaves them out: unknown, never taken as Vulkan.
+// What serves the frames: a helper from 2026-12-18 on ends its reply with runs_magic, runs and why. An older one leaves them
+// out, and the FSR 3.1 server in this process sends zeros: unknown, never taken as Vulkan.
 // Kyty reads either length (SOCK_SEQPACKET: the shorter message arrives whole); an older Kyty reading a newer reply
 // gets its first kLayoutReplyV1 bytes (the rest is cut off without an error).
 constexpr uint32_t kRunsMagic = 0x3152484bu; // "KHR1"
@@ -36,7 +38,6 @@ struct WireLayoutReply {
 	char     why[96];        // why it is not the one asked for (KYTY_HLX_BACKEND=vulkan), "" otherwise; NUL-terminated
 };
 constexpr size_t kLayoutReplyV1 = offsetof(WireLayoutReply, runs_magic);
-static_assert(kLayoutReplyV1 == 56 && sizeof(WireLayoutReply) == 160, "the HLX helper's copies (hlx_server.cpp, vk/hlx_wire.h) match");
 // Backends a frame asks for: the HLX helper serves 0 and 1, the in-process server 2.
 enum Backend : uint32_t { kBackendHlxFsr4 = 0, kBackendHlxDlss = 1, kBackendFsr3 = 2 };
 struct WireFrame {
@@ -62,8 +63,8 @@ struct WireDone {
 
 // HLX pipelining (dmorazasanchez's, his 0.1.3 snapshot 08b86013 and v0.1.5 b1fdfcc; beta/hlx-helper/vk/hlx_wire.h is his
 // helper-side copy). Only the helper's Vulkan route (vk/hlx_run_vulkan.inc, KYTY_HLX_BACKEND=vulkan) speaks these; its
-// D3D12 route and the in-process FSR 3.1 server do not, and send no note, so Kyty sends a kPrepMagic frame or a WireGo
-// only after a note showed the helper takes them (nativeUpscaler.cpp, g_prep_ok).
+// D3D12 route and the in-process FSR 3.1 server do not, and send no note. They end at a message they do not know, so Kyty
+// sends a kPrepMagic frame or a WireGo only after a note showed that the helper takes them.
 // WireLayout.pad bit 0 (kLayoutWantSubmitted): a WireSubmitted note right after the helper submits a frame's job, before
 // it waits for it (KYTY_HLX_EARLY_RELEASE, and KYTY_HLX_PRERECORD's capability check). Bit 1 (kLayoutEarlyStart): the
 // helper may take kGoFenceMagic (KYTY_HLX_EARLY_START); it says so with status bit 1 in its notes.
@@ -86,4 +87,10 @@ struct WireGo {
 	uint64_t id;
 };
 
-} // namespace NativeUpscaler::Wire
+// Both ends are built apart, and a helper may be older than this Kyty: a size changes only together with a way to tell.
+static_assert(sizeof(WireRegion) == 32 && sizeof(WireLayout) == 216);
+static_assert(kLayoutReplyV1 == 56 && sizeof(WireLayoutReply) == 160);
+static_assert(sizeof(WireFrame) == 88 && sizeof(WireDone) == 32);
+static_assert(sizeof(WireSubmitted) == 16 && sizeof(WireGo) == 16);
+
+} // namespace Picture::Upscale::Wire

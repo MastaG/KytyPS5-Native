@@ -2,7 +2,7 @@
 //
 // The vendored FidelityFX SDK's FSR 3.1 upscaler (3rdparty/fidelityfx, the same SDK frame generation uses) on a Vulkan
 // device of Kyty's own, in this process: no Wine helper. It serves the same wire protocol as the HLX helper
-// (upscaler/hlxWire.h) over a socketpair, so the boundary, the CPU-held gate and the native copy shaders are the HLX
+// (picture/upscale/wire.h) over a socketpair, so the boundary, the CPU-held gate and the native copy shaders are the HLX
 // path's, unchanged. Its six textures are exported from RADV as DMA-BUFs and mapped into the native GPU VM exactly as
 // the helper's are (ImportTexture).
 //

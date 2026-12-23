@@ -2,7 +2,7 @@
 
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 #include "graphics/host_gpu/vulkanCommon.h" // VULKAN_HPP_DEFAULT_DISPATCHER: the loader the presenter opened
-#include "graphics/native_gpu/upscaler/hlxWire.h"
+#include "graphics/picture/upscale/wire.h"
 
 #include <FidelityFX/host/backends/vk/ffx_vk.h>
 #include <FidelityFX/host/ffx_fsr3upscaler.h>
@@ -27,7 +27,7 @@
 
 namespace NativeUpscaler::Fsr3 {
 namespace {
-using namespace NativeUpscaler::Wire;
+using namespace Picture::Upscale::Wire;
 
 LogFn g_log = nullptr;
 void  Log(const char* fmt, ...) __attribute__((format(printf, 1, 2)));

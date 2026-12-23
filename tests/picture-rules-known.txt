@@ -3,13 +3,13 @@ function graphics/native_gpu/imagePipeline.cpp 302
 function graphics/native_gpu/nativeUpscaler.cpp 570
 function graphics/native_gpu/upscaler/titleProfile.h 210
 getenv graphics/native_gpu/nativeFsr3.cpp 2
-getenv graphics/native_gpu/nativeUpscaler.cpp 73
+getenv graphics/native_gpu/nativeUpscaler.cpp 66
 getenv graphics/native_gpu/upscaler/titleProfile.h 2
 getenv graphics/presentation/window/frameGen.cpp 11
 getenv graphics/presentation/window/makoFrameGen.cpp 4
 getenv graphics/presentation/window/makoRuntime.cpp 1
 lines graphics/native_gpu/imagePipeline.cpp 886
-lines graphics/native_gpu/nativeUpscaler.cpp 8514
+lines graphics/native_gpu/nativeUpscaler.cpp 7750
 lines graphics/presentation/window/frameGen.cpp 1572
 lines graphics/presentation/window/makoFrameGen.cpp 960
 lines graphics/presentation/window/makoRuntime.cpp 1635

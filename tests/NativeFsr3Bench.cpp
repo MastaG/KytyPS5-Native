@@ -1,5 +1,5 @@
 // native_fsr3_bench: GPU time of the in-process FSR 3.1 upscaler (graphics/native_gpu/nativeFsr3.cpp) on synthetic
-// frames, without a game. It plays Kyty's part of the wire protocol (upscaler/hlxWire.h): the layout, then one frame
+// frames, without a game. It plays Kyty's part of the wire protocol (picture/upscale/wire.h): the layout, then one frame
 // message per frame, and reads each frame's GPU time from the server's reply (timestamps around the FSR 3.1 dispatch).
 // The six textures are left as the driver allocated them (no copies in): FSR 3.1's passes run over every pixel
 // whatever the content, so this is its cost, not a picture test. Frames go back to back (each waited for).
@@ -16,7 +16,7 @@
 // in-process FSR 3.1 server; BENCH_BACKEND=0 (HLX FSR 4, default with a socket) | 1 (HLX DLSS) | 2 (FSR 3.1).
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/native_gpu/nativeFsr3.h"
-#include "graphics/native_gpu/upscaler/hlxWire.h"
+#include "graphics/picture/upscale/wire.h"
 
 #include <FidelityFX/host/ffx_fsr3upscaler.h>
 
@@ -65,7 +65,7 @@ PFN_vkVoidFunction kyty_ffx_vkGetDeviceProcAddr(VkDevice d, const char* n) {
 }
 
 namespace {
-using namespace NativeUpscaler::Wire;
+using namespace Picture::Upscale::Wire;
 
 bool Size(const char* s, uint32_t* w, uint32_t* h) {
 	return std::sscanf(s, "%ux%u", w, h) == 2 && *w >= 64 && *h >= 64 && *w <= 8192 && *h <= 8192;
