@@ -2,14 +2,13 @@
 // and its memory), and the copies of depth and motion that a frame leaves for it.
 //
 // RECORD has the copies written into its commands, with the frames' lock held (Frames), because GuideCopy has none; the frame worker says when the GPU has
-// made them; PRESENT takes and gives back sets, and drives the stage. The stage and the images have locks of their own. The one here is for what the
-// player is told: any thread that changes the stage's state tells it.
+// made them; PRESENT takes and gives back sets, and drives the stage. The stage and the images have locks of their own; there is none here. Any thread that
+// changes the stage's state tells the player (Tell).
 #pragma once
 
 #include <atomic>
 #include <cstdint>
 #include <functional>
-#include <mutex>
 
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/guideCopy.h"
@@ -81,7 +80,7 @@ private:
 	FrameGen::RoleImages images_;
 	Adapters::GuideCopy  copy_;
 	FrameGen::Stage      stage_;
-	std::mutex           told_; // held while the rows are told
+	std::atomic<unsigned> changes_ {0}; // of the stage's state that have not been told yet; not 0: a thread is at it
 	std::atomic<uint32_t> packet_flags_ {Upscale::kInverted};
 	FirstFew             misses_ {12};
 };

@@ -4,7 +4,6 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
-#include <mutex>
 #include <optional>
 #include <utility>
 
@@ -102,12 +101,17 @@ FrameGen::Stage::Plan Guides::PlanFor(const FrameGen::Choice& choice, Size seen)
 	}
 	return p;
 }
-// The player's rows follow the stage's state.
+// The player's rows follow the stage's state. One thread at a time tells, without a lock, and goes on until nothing has changed meanwhile: of two changes at the
+// same moment the later one is told last.
 void Guides::Tell() {
-	std::lock_guard lock(told_); // (before the state is read: of two threads with two changes the later one tells the later state)
-	const auto      rows = Control::FrameGenShortfalls(stage_.Now(), FrameGenName(choices_.Now().framegen), stage_.Trouble());
-	Report("framegen", rows.failed);
-	Report("framegen_pause", rows.waits);
+	if (changes_.fetch_add(1) != 0) return; // (another thread is at it, and looks once more)
+	unsigned told = 0;
+	do {
+		told            = changes_.load();
+		const auto rows = Control::FrameGenShortfalls(stage_.Now(), FrameGenName(choices_.Now().framegen), stage_.Trouble());
+		Report("framegen", rows.failed);
+		Report("framegen_pause", rows.waits);
+	} while (!changes_.compare_exchange_strong(told, 0));
 }
 
 // ---- A frame's copies ----

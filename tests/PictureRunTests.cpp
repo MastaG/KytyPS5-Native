@@ -15,6 +15,7 @@
 
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/base/ownedFd.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/ledger/missingGuides.h"
 #include "graphics/picture/memory/systemMemory.h"
@@ -32,9 +33,10 @@ using Control::UpscalerKind;
 using Titles::Preset;
 
 namespace {
-Memory::SystemMemory  g_memory {6000, 500, 0.0, 5000, 14000};
+constexpr Memory::SystemMemory kPlenty {6000, 500, 0.0, 5000, 14000}, kNone {100, 0, 0.0, 5000, 14000};
+Memory::SystemMemory  g_memory = kPlenty;
 std::function<void()> g_meanwhile; // once, as the memory is next read: that is in the middle of a change
-std::mutex            g_meanwhile_mutex;
+std::mutex            g_memory_mutex; // for both
 std::atomic<int>      g_sharpen {-1};
 } // namespace
 
@@ -42,14 +44,16 @@ std::atomic<int>      g_sharpen {-1};
 namespace Picture::Memory {
 SystemMemory ReadSystemMemory(bool) {
 	std::function<void()> meanwhile;
+	SystemMemory          now;
 	{
-		std::lock_guard lock(g_meanwhile_mutex);
+		std::lock_guard lock(g_memory_mutex);
 		meanwhile = std::exchange(g_meanwhile, nullptr);
+		now       = g_memory;
 	}
 	if (meanwhile) meanwhile();
-	return g_memory;
+	return now;
 }
-long AvailableMiB() { return g_memory.available; }
+long AvailableMiB() { return 0; }
 } // namespace Picture::Memory
 namespace Picture::Upscale::Fsr31 {
 int  Host::Start() { return -1; } // (no server: every start fails)
@@ -83,6 +87,11 @@ constexpr Run::Emulator kEmulator {
     .stamp_with          = [](const Gpu::ControlPage*) {},
 };
 
+void MemoryIs(const Memory::SystemMemory& now) {
+	std::lock_guard lock(g_memory_mutex);
+	g_memory = now;
+}
+
 // A title that renders at 1440 lines from its start on, with a TAA and a last pass that its profile knows. Never freed, as the one of the emulator.
 Run::GameRun& NewRun(const Env& more) {
 	static std::vector<std::string> set;
@@ -97,6 +106,7 @@ Run::GameRun& NewRun(const Env& more) {
 	for (const auto& [name, value]: env) setenv(name, value.c_str(), 1), set.emplace_back(name);
 	PictureTests::FakeKfd::Install();
 	g_sharpen = -1;
+	MemoryIs(kPlenty);
 	auto& run = *new Run::GameRun(kEmulator);
 	run.title.ReadFiles();
 	run.choices.Load();
@@ -105,7 +115,7 @@ Run::GameRun& NewRun(const Env& more) {
 // In the middle of the next change: `f` on a thread of its own. The change goes on when that has ended, or after a while: when it waits for the change.
 std::thread g_other;
 void        Meanwhile(std::function<void()> f) {
-    std::lock_guard lock(g_meanwhile_mutex);
+    std::lock_guard lock(g_memory_mutex);
     g_meanwhile = [f = std::move(f)] {
         static std::atomic<bool> done;
         done    = false;
@@ -169,6 +179,29 @@ PICTURE_TEST(RunPlayerBeforeTheAutomaticStart) {
 	auto& alone = NewRun(automatic);
 	alone.changes.InputProven();
 	CHECK(alone.choices.Now().upscaler == UpscalerKind::Fsr3 && alone.choices.Now().framegen == FrameGenMode::Fsr3);
+}
+
+// What the player reads of frame generation is its last state, whichever thread changed it: there is no memory for it, then it is off.
+PICTURE_TEST(RunTellsTheLastState) {
+	auto&      run    = NewRun({});
+	const auto waits  = [] {
+        const auto all = Control::RunningFallbacks().All();
+        return std::any_of(all.begin(), all.end(), [](const auto& f) { return f.row == "framegen_pause" || f.row == "framegen"; });
+	};
+	MemoryIs(kNone);
+	run.changes.SetFrameGen(FrameGenMode::Fsr3);
+	(void)run.guides.Stage().GuidesFor({3840, 2160}); // (a frame that could have guides: the question is asked)
+	for (int i = 0; i < 200 && !waits(); i++) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+	CHECK(waits());
+	for (int i = 0; i < 100; i++) {
+		std::thread other([&] { run.changes.SetFrameGen(FrameGenMode::Fsr3); });
+		run.guides.Stage().Choose({});
+		other.join();
+	}
+	run.changes.SetFrameGen(FrameGenMode::Off);
+	std::this_thread::sleep_for(std::chrono::milliseconds(300)); // (the stage has looked once more)
+	CHECK(!waits());
+	MemoryIs(kPlenty);
 }
 
 // Everybody at once, for the thread checker: the menu, its tick on two threads, the translator, the end marks.
