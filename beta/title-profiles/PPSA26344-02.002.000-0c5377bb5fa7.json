@@ -1,0 +1,55 @@
+{
+ "schema": "kyty-upscaler-profile",
+ "schema_version": 2,
+ "game": {
+  "title_id": "PPSA26344",
+  "version": "02.002.000",
+  "name": "",
+  "sha256": "0c5377bb5fa74e80d57d4d9589430550721cac658ee4f259b837e371b2c99ca6"
+ },
+ "note": "The title Kyty's FSR 3 route was first verified on. Until 2026-12-23 these values were built into the emulator (BuiltinYotei). Addresses are offsets in the executable; tools/upscaler-scan derives the same ones from it.",
+ "selected_route": "fidelityfx:ffx_agc_fsr3upscaler_v1",
+ "runtime": {
+  "adapter": "ffx_agc_fsr3upscaler_v1",
+  "module_base": 38654705664,
+  "executor_return_rvas": [
+   24303,
+   24525
+  ],
+  "executor_job_slot": -176,
+  "executor_backend_slot": -184,
+  "dispatcher_range": [
+   85968,
+   90860
+  ],
+  "dispatcher_return_rva": 90756,
+  "dispatcher_description_slot": -39728,
+  "shader_header_range": [
+   32001088,
+   32004152
+  ],
+  "header_magic": 875770417,
+  "fingerprint": [
+   {
+    "rva": 29984896,
+    "u64_module_rva": 32001088
+   },
+   {
+    "rva": 32001088,
+    "u32": 875770417
+   }
+  ],
+  "resolution_controller": {
+   "kind": "level_table_override",
+   "table_rva": 28279184,
+   "levels": 16,
+   "renderer_rva": 84489600,
+   "override_offset": 3337744,
+   "index_offset": 3337736,
+   "table_pointer_offset": 3337664,
+   "render_size_rva": 87826672,
+   "scale_pair_rva": 87826612,
+   "note": "16 pairs of width and height, 3840x2160 down in steps of 128x72. Found with a hardware write watchpoint on the render size."
+  }
+ }
+}

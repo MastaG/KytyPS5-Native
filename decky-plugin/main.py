@@ -2127,8 +2127,8 @@ def _title_defaults(tid):
 
 def _upscaler_versions(tid, render_presets=False):
     """The game versions with a tested upscaler profile naming this title id (title-profiles/*.json): the
-    wrapper applies an upscaler only to those (and to Ghost of Yotei, whose profile is built into Kyty). With
-    render_presets, only the profiles with startup render presets (runtime.taa.startup_render_presets)."""
+    wrapper applies an upscaler only to those. With render_presets, only the profiles with startup render
+    presets (runtime.taa.startup_render_presets)."""
     versions = set()
     for d in _wrapper_dirs("title-profiles"):
         for path in sorted(glob.glob(os.path.join(d, "*.json"))):
@@ -2152,7 +2152,7 @@ def _upscaler_versions(tid, render_presets=False):
 
 
 # The game's own upscaler by the profile's runtime adapter, as Kyty names it (nativeUpscaler.cpp UpscalerName,
-# titleProfile.h LoadProfileFile): the TAA adapters, else the FSR3 one.
+# picture/titles/profileReader.cpp): the TAA adapters, else the FSR3 one.
 _UPSCALER_ADAPTERS = {"taa_paths_v1": "TAA", "taa_static_v1": "TAA", "ffx_agc_fsr3upscaler_v1": "FSR3"}
 
 
@@ -2187,22 +2187,22 @@ def _resolution_offer(tid, version, defaults, fixed, env):
         tpl = srp.get("patch") if isinstance(srp.get("patch"), str) else ""
         if tpl:
             presets = [p for p in fixed if os.path.isfile(os.path.join(os.path.dirname(path), tpl.replace("<preset>", p)))]
-    if tid == "PPSA26344":  # its dynamic-resolution table is mapped: Kyty offers every preset and its own scaling
-        presets = ["dynamic"] + list(fixed)
-    # HLX output sizes where a mapped dynamic-resolution table sets the render size (Ghost of Yotei's built-in one, or
-    # a profile's runtime.resolution_controller {"kind": "level_table_override"}), and, with a wrapper and Kyty that
-    # size HLX's output on the composite route (RESOLUTION_COMPOSITE_MARK), where startup render patches set it and
-    # the profile names its final composite (PPSA38500). Not with neither (Wolverine: the game keeps its render size,
-    # HLX 4K). The wrapper's KYTY_MENU_OUTPUT_HLX follows the same rule.
+    # HLX output sizes where a mapped dynamic-resolution table sets the render size (the profile's
+    # runtime.resolution_controller {"kind": "level_table_override"}), and, with a wrapper and Kyty that size HLX's
+    # output on the composite route (RESOLUTION_COMPOSITE_MARK), where startup render patches set it and the profile
+    # names its final composite (PPSA38500). Not with neither (PPSA03671: the game keeps its render size, HLX 4K). The
+    # wrapper's KYTY_MENU_OUTPUT_HLX follows the same rule.
     rc = runtime.get("resolution_controller") if isinstance(runtime.get("resolution_controller"), dict) else {}
     mapped = rc.get("kind") == "level_table_override" and not srp
+    if mapped:  # Kyty offers every preset, and the game's own scaling
+        presets = ["dynamic"] + list(fixed)
     comp = taa.get("upscale_composite") if isinstance(taa.get("upscale_composite"), dict) else {}
     composite = bool(srp and comp.get("shader_hash")) and _wrapper_has(RESOLUTION_COMPOSITE_MARK)
     # (a profile that names the engine's upsampling TAA shader, with a Kyty that sets the engine's upscale target, and
     # neither of that backend's switches off)
     engine = (bool(taa.get("upsampling_shader_hashes")) and _binary_has(_emulator(), RR_UPSCALE_TARGET_MARK)
               and "0" not in (str(env.get("KYTY_RENDER_DRS_UPSAMPLING", "")), str(env.get("KYTY_RENDER_DRS_BOUNDS", ""))))
-    hlx = ["1800", "1440"] if tid == "PPSA26344" or (path and (mapped or composite or engine)) else []
+    hlx = ["1800", "1440"] if path and (mapped or composite or engine) else []
     game = [str(h) for h in (res.get("output_game") or []) if str(h) == "1080"]
     return presets, hlx, game
 
@@ -2210,10 +2210,7 @@ def _resolution_offer(tid, version, defaults, fixed, env):
 def _upscaler_kind(tid, version):
     """What the game's own upscaler is ("TAA", "FSR3"), from the upscaler profile Kyty would load for this title
     and version (the env file's KYTY_UPSCALER_PROFILE in the user's config, else the shipped title-profiles the
-    wrapper picks from); "" when there is none or the profiles found disagree. Ghost of Yotei's profile is built
-    into Kyty: FSR3."""
-    if tid == "PPSA26344":
-        return "FSR3"
+    wrapper picks from); "" when there is none or the profiles found disagree."""
     named = _keys_read(os.path.join(ENV_DIR, tid)).get("KYTY_UPSCALER_PROFILE", "")
     paths = [named] if named and _in_config(named) else []
     if not paths:
@@ -2538,7 +2535,7 @@ def _launch_settings(tid, version):
     return {
         "upscaler": menu.get("KYTY_UPSCALER") if menu.get("KYTY_UPSCALER") in UPSCALERS else "default",
         "upscaler_default": _upscaler_default(defaults, _image_plan(tid)["plan"]),
-        "upscaler_supported": tid == "PPSA26344" or version in versions,
+        "upscaler_supported": version in versions,
         # FSR 3.1.4 (Kyty) is offered with a Kyty that has it, its sharpening with a wrapper that passes it.
         "fsr3_supported": _binary_has(_emulator(), FSR3_MARK),
         # HLX FSR 4 Full with a Kyty, a wrapper and a HelixSR release that have it.

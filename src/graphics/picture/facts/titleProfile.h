@@ -23,8 +23,7 @@ struct TemporalInputs {
 // shader headers). The running executable is checked against `fingerprint` before any of it is used, and nothing is written to the game's
 // memory unless the profile maps its resolution controller.
 struct TitleProfile {
-	bool                    usable  = false; // a runtime block for the adapter this build implements
-	bool                    builtin = false;
+	bool                    usable = false; // a runtime block for the adapter this build implements
 	std::string             path, why, sha256, title;
 	uint64_t                base = 0x900000000ull; // Kyty maps the main executable here
 	std::array<uint64_t, 8> returns {};

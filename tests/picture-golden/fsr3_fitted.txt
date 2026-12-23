@@ -1,5 +1,6 @@
 fsr3_fitted: images that fit, and grow
 title PPSA26344 02.002.000
+  KYTY_UPSCALER_PROFILE=@profiles/PPSA26344-02.002.000-0c5377bb5fa7.json
   KYTY_UPSCALER=fsr3
   KYTY_UPSCALER_FIT=1
 

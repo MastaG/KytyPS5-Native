@@ -1,7 +1,6 @@
 // Experimental native upscaler boundary for games with FidelityFX FSR 3.1 on the PS5 AGC backend, BC-250 only.
 // Where the boundary is in a given executable comes from its title profile (KYTY_UPSCALER_PROFILE, written by
-// tools/upscaler-scan when the game is added; built in: Ghost of Yotei PPSA26344 02.002.000, where it was first
-// verified). Nothing replaces the game's work before the runtime self-check has matched the live bindings.
+// tools/upscaler-scan when the game is added). Nothing replaces the game's work before the runtime self-check has matched the live bindings.
 //
 // At the game's own FSR3 dispatch boundary (the four named host jobs verified at AgcCbDispatch, the
 // same contract as experiments/fsr3-fg YOTEI_FSR3_HOST_INTERFACE_FINDINGS.md), the translator inserts:

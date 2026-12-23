@@ -1,5 +1,5 @@
 // Reads title profiles (graphics/picture/facts/titleProfile.h) from the files tools/upscaler-scan writes. KYTY_UPSCALER_PROFILE names the file;
-// the run script picks it. Without one: the built-in profile of PPSA26344 02.002.000, where the boundary was first verified.
+// the run script picks it.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -15,34 +15,6 @@
 #include <nlohmann/json.hpp>
 
 namespace NativeUpscaler::Profiles {
-
-inline TitleProfile BuiltinYotei() {
-	TitleProfile p;
-	p.usable  = true;
-	p.builtin = true;
-	p.title   = "PPSA26344 02.002.000 (built-in)";
-	p.sha256  = "0c5377bb5fa74e80d57d4d9589430550721cac658ee4f259b837e371b2c99ca6";
-	p.returns = {p.base + 0x5eef, p.base + 0x5fcd};
-	p.return_count = 2;
-	p.job_slot = -0xb0;
-	p.backend_slot = -0xb8;
-	p.desc_slot = -0x9b30;
-	p.disp_ret  = p.base + 0x16284;
-	p.disp_lo   = p.base + 0x14fd0;
-	p.disp_hi   = p.base + 0x162ec;
-	p.shader_lo = p.base + 0x1e84c40;
-	p.shader_hi = p.base + 0x1e85838;
-	p.magic     = 0x34333231u;
-	p.fingerprint = {{p.base + 0x1c98880, p.base + 0x1e84c40, 8}, {p.base + 0x1e84c40, 0x34333231u, 4}};
-	p.drs             = true;
-	p.drs_table       = p.base + 0x1af8190;
-	p.drs_override    = p.base + 0x5093580 + 0x32ee10;
-	p.drs_index       = p.base + 0x5093580 + 0x32ee08;
-	p.drs_table_ptr   = p.base + 0x5093580 + 0x32edc0;
-	p.drs_render_size = p.base + 0x53c20f0;
-	p.drs_scale       = p.base + 0x53c20b4;
-	return p;
-}
 
 using Picture::Facts::JFloat;
 using Picture::Facts::JGet;

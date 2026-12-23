@@ -27,7 +27,7 @@ enum class Mode {
 const char* Name(Mode mode); // for log lines
 
 struct TitleSwitches {
-	std::string profile;         // KYTY_UPSCALER_PROFILE: this title's profile; else the built-in one, for its own title only
+	std::string profile;         // KYTY_UPSCALER_PROFILE: this title's profile; without it there is none, and no upscaler
 	std::string profile_folder;  // KYTY_UPSCALER_PROFILE_DIR, KYTYPS5_UPSCALER_PROFILE_DIR: where tools/upscaler-scan leaves them;
 	                             // else ~/.config/KytyPS5-Native/upscaler-profiles
 	// Files; without these they are beside the profile. An empty name: none.

@@ -1265,6 +1265,7 @@ const std::vector<Case>& Cases() {
 		            velocity = {"PPSA10112", "01.000.001"}, later = {"PPSA03671", "01.001.005"}, draw = {"PPSA21564", "01.019.000"},
 		            engine = {"PPSA07631", "01.005.002"};
 		// (the first word of each environment is the title's: its profile, and the plan its render size was started with)
+		const Env o      = {"KYTY_UPSCALER_PROFILE=@profiles/PPSA26344-02.002.000-0c5377bb5fa7.json"};
 		const Env t      = {"KYTY_UPSCALER_PROFILE=@profiles/PPSA38500-01.002.001-4a8b2d1dc72d.json"};
 		const Env r      = {"KYTY_UPSCALER_PROFILE=@profiles/PPSA01341-01.007.000-d499226cdc4b.json"};
 		const Env v      = {"KYTY_UPSCALER_PROFILE=@profiles/PPSA10112-01.000.001-2b83640bf4e1.json"};
@@ -1296,18 +1297,18 @@ const std::vector<Case>& Cases() {
 		    {"pssr_base_dynamic", "the base console's PSSR, the title's own dynamic resolution, no profile", engine,
 		     With({"KYTY_NATIVE_PSSR=hlx-hdr"}, fsr3), PssrBaseDynamic},
 
-		    {"fsr3", "the game's FSR 3 replaced", own_fsr3, chosen, Fsr3Accepted},
-		    {"fsr3_dynamic", "the same at the game's own dynamic resolution", own_fsr3, fsr3, Fsr3Accepted},
-		    {"fsr3_guides", "with frame generation", own_fsr3, With(chosen, guides), Fsr3Guides},
-		    {"fsr3_guides_only", "frame generation beside the game's FSR 3", own_fsr3, guides, Fsr3GuidesOnly},
-		    {"fsr3_guides_recycled", "more frames than guide sets", own_fsr3, guides, Fsr3GuidesRecycled},
-		    {"fsr3_stand_in", "the game's FSR 3 has no memory", own_fsr3, chosen, Fsr3StandIn},
-		    {"fsr3_stand_in_guides", "the same with frame generation", own_fsr3, With(chosen, guides), Fsr3StandIn},
-		    {"fsr3_misfit", "decided at the first job, refused at the last", own_fsr3, chosen, Fsr3Misfit},
-		    {"fsr3_misfit_guides", "refused at the last job, with frame generation", own_fsr3, With(chosen, guides), Fsr3MisfitGuides},
-		    {"fsr3_output_1440", "an output of 1440 lines, stretched", own_fsr3, With(chosen, at_1440), Fsr3Scaled},
-		    {"fsr3_fitted", "images that fit, and grow", own_fsr3, With(fsr3, {"KYTY_UPSCALER_FIT=1"}), Fsr3Fitted},
-		    {"fsr3_fit_between", "a frame that fits among those that do not", own_fsr3, With(fsr3, {"KYTY_UPSCALER_FIT=1"}), Fsr3FitBetween},
+		    {"fsr3", "the game's FSR 3 replaced", own_fsr3, With(o, chosen), Fsr3Accepted},
+		    {"fsr3_dynamic", "the same at the game's own dynamic resolution", own_fsr3, With(o, fsr3), Fsr3Accepted},
+		    {"fsr3_guides", "with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3Guides},
+		    {"fsr3_guides_only", "frame generation beside the game's FSR 3", own_fsr3, With(o, guides), Fsr3GuidesOnly},
+		    {"fsr3_guides_recycled", "more frames than guide sets", own_fsr3, With(o, guides), Fsr3GuidesRecycled},
+		    {"fsr3_stand_in", "the game's FSR 3 has no memory", own_fsr3, With(o, chosen), Fsr3StandIn},
+		    {"fsr3_stand_in_guides", "the same with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3StandIn},
+		    {"fsr3_misfit", "decided at the first job, refused at the last", own_fsr3, With(o, chosen), Fsr3Misfit},
+		    {"fsr3_misfit_guides", "refused at the last job, with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3MisfitGuides},
+		    {"fsr3_output_1440", "an output of 1440 lines, stretched", own_fsr3, With(o, With(chosen, at_1440)), Fsr3Scaled},
+		    {"fsr3_fitted", "images that fit, and grow", own_fsr3, With(o, With(fsr3, {"KYTY_UPSCALER_FIT=1"})), Fsr3Fitted},
+		    {"fsr3_fit_between", "a frame that fits among those that do not", own_fsr3, With(o, With(fsr3, {"KYTY_UPSCALER_FIT=1"})), Fsr3FitBetween},
 
 		    {"taa_same_size", "no scaling, motion rebuilt", velocity, With(v, fsr3), TaaSameSize},
 		    {"taa_scaled_output", "stretched to the output", velocity, With(v, fsr3), TaaScaledOutput},
@@ -1362,13 +1363,13 @@ const std::vector<Case>& Cases() {
 		    {"ui_free_replay", "from the composite drawn with an empty UI", draw, With(d, guides), UiFreeReplay},
 		    {"ui_free_hdr", "in HDR, where the UI comes before the last pass", table, With(t, guides), UiFreeHdr},
 
-		    {"stop_frame", "a stop waits for a frame in flight", own_fsr3, chosen, StopWaitsForFrame},
+		    {"stop_frame", "a stop waits for a frame in flight", own_fsr3, With(o, chosen), StopWaitsForFrame},
 		    {"stop_reader", "a stop waits until the output has been read", table, With(packets, fsr3), StopWaitsForReader, true},
 		    {"stop_early_copies", "a stop waits for copies without a gate", table, With(planned, fsr3), StopWaitsForEarlyCopies},
 
-		    {"probe", "the inputs copied out", own_fsr3, {"KYTY_NATIVE_UPSCALER=probe"}, TestMode},
-		    {"roundtrip", "the output copied out and back", own_fsr3, {"KYTY_NATIVE_UPSCALER=roundtrip"}, TestMode},
-		    {"passthrough", "the colour written as the output", own_fsr3, {"KYTY_NATIVE_UPSCALER=passthrough"}, TestMode},
+		    {"probe", "the inputs copied out", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=probe"}), TestMode},
+		    {"roundtrip", "the output copied out and back", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=roundtrip"}), TestMode},
+		    {"passthrough", "the colour written as the output", own_fsr3, With(o, {"KYTY_NATIVE_UPSCALER=passthrough"}), TestMode},
 		};
 	}();
 	return cases;

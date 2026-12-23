@@ -990,9 +990,9 @@ if isinstance(defaults, dict):
     # streamed; e.g. fixed-size chunks for a title whose compute waits behind whole graphics buffers there.
     if stock_kernel:
         for k, v in (defaults.get('env_stock_kernel') or {}).items(): export(k, v)
-    # PPSA26344's profile is built into Kyty (nativeUpscaler.cpp Profiles::BuiltinYotei), with no file to find. A title
-    # with a PSSR route (PSSR_ROUTES above) runs Kyty's upscalers on it without a profile: the helper is set up there too.
-    if E.get('KYTY_UPSCALER_PROFILE') or title == 'PPSA26344' or _route is not None:
+    # A title with a PSSR route (PSSR_ROUTES above) runs Kyty's upscalers on it without a profile: the helper is set up
+    # there too.
+    if E.get('KYTY_UPSCALER_PROFILE') or _route is not None:
         up = defaults.get('upscaler', '')
         hlx_ok = hlx_setup()  # also when the game starts with its own: the menu can switch to HLX during play
         # (not set up: the menu greys HLX with the reason, catalog missing:hlx_helper / missing:helixsr / missing:proton)
@@ -1166,12 +1166,17 @@ if not presets and shipped and (taa.get('startup_render_presets') or {}).get('pa
     presets = [p for p in fixed if os.path.isfile(os.path.join(os.path.dirname(shipped), tpl.replace('<preset>', p)))]
 out_game = [str(h) for h in res.get('output_game', []) if str(h) in ('2160', '1080')]
 export('KYTY_MENU_RENDER_PRESETS', ','.join(presets), force=True)
-# The preset that applies without a player's line, for the menu's label: what this start runs with. Ghost of Yotei: the
-# preset exported above (its mapped table takes it with either upscaler; title-defaults' only with Kyty's upscalers, so
-# with the game's own and no line it is the game's own dynamic resolution, shown as such: gaps.md G14); HLX / FSR 3.1
-# with render patches: title-defaults' (quality when they name none).
+# A profile maps the game's table of render sizes with runtime.resolution_controller {"kind": "level_table_override"}
+# (beta/title-profiles/README.md): Kyty then sets the size while the game runs, with either upscaler.
+# (the profile Kyty gets, also when the env file names it)
+rc = ((load(shipped or E.get('KYTY_UPSCALER_PROFILE') or '') or {}).get('runtime') or {}).get('resolution_controller') or {}
+mapped = isinstance(rc, dict) and rc.get('kind') == 'level_table_override' and not taa.get('startup_render_presets')
+# The preset that applies without a player's line, for the menu's label: what this start runs with. A mapped table: the
+# preset exported above (title-defaults' only with Kyty's upscalers, so with the game's own and no line it is the game's
+# own dynamic resolution, shown as such: gaps.md G14); HLX / FSR 3.1 with render patches: title-defaults' (quality when
+# they name none).
 td_preset = defaults.get('upscale_preset', '') if isinstance(defaults, dict) and E.get('KYTY_UPSCALER_PROFILE') else ''
-render_default = E.get('KYTY_UPSCALE_PRESET', '') if title == 'PPSA26344' else (td_preset if td_preset in fixed else 'quality') if hlx_run and presets else ''
+render_default = E.get('KYTY_UPSCALE_PRESET', '') if mapped else (td_preset if td_preset in fixed else 'quality') if hlx_run and presets else ''
 export('KYTY_MENU_RENDER_DEFAULT', render_default, force=True)
 export('KYTY_MENU_OUTPUT_GAME', ','.join(h for h in out_game if h != '2160'), force=True)
 # A shipped profile lists in game.untested_title_ids the IDs it was not checked on (another region's copy, shipped on
@@ -1179,15 +1184,12 @@ export('KYTY_MENU_OUTPUT_GAME', ','.join(h for h in out_game if h != '2160'), fo
 # upscaler and frame generation options "Not checked on this game yet" (picture/control/imageOptions.cpp, the `untested` note).
 untested = (((load(shipped) or {}).get('game') or {}).get('untested_title_ids') or []) if shipped else []
 export('KYTY_MENU_PROFILE_UNTESTED', '1' if title in untested else '', force=True)
-# HLX output below 4K is offered where the render size comes from a mapped table (Ghost of Yotei), or from startup
+# HLX output below 4K is offered where the render size comes from a mapped table, or from startup
 # render patches with the profile's final composite (PPSA38500: HLX's output is the composite's scene; an output at or
 # above the preset's render height applies, one below it keeps 4K and logs hlx_output_kept).
-# A profile maps a table with runtime.resolution_controller {"kind": "level_table_override"} (titleProfile.h); Ghost of
-# Yotei's table is built in. A profile with neither (Wolverine's) leaves the render size to the game: HLX keeps 4K.
-rc = (((load(shipped) or {}).get('runtime') or {}).get('resolution_controller') or {}) if shipped else {}
+# A profile with neither (PPSA03671's) leaves the render size to the game: HLX keeps 4K.
 hlx_comp = bool(taa.get('startup_render_presets') and (taa.get('upscale_composite') or {}).get('shader_hash'))
-hlx_out = title == 'PPSA26344' or (E.get('KYTY_UPSCALER_PROFILE') and (hlx_comp or (isinstance(rc, dict)
-                                   and rc.get('kind') == 'level_table_override' and not taa.get('startup_render_presets'))))
+hlx_out = bool(E.get('KYTY_UPSCALER_PROFILE') and (hlx_comp or mapped))
 # (a title with a PSSR route: the route's HLX output takes 1800 / 1440, nativeUpscaler.cpp InitDevice)
 # (a profile that names the engine's upsampling TAA shader: the engine's TAA step writes at that size, renderDrsBounds.cpp,
 #  unless one of that backend's switches is off: then nothing applies the size)

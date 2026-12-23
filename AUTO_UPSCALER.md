@@ -69,8 +69,8 @@ dispatcher return `0x16284`, slots −0xb0/−0xb8/−0x9b30, description store 
 
 ## Emulator changes (`src/graphics/native_gpu/nativeUpscaler.cpp`, `upscaler/titleProfile.h`)
 
-- All game-specific addresses come from the profile (`KYTY_UPSCALER_PROFILE`); without one, the built-in Yōtei
-  profile equals the old constants.
+- All game-specific addresses come from the profile (`KYTY_UPSCALER_PROFILE`). (The old constants were built in as one
+  until 2026-12-23; they are `beta/title-profiles/PPSA26344-02.002.000-0c5377bb5fa7.json` now.)
 - **Safety fix:** `ApplyLevel` wrote Yōtei's DRS override address every frame for whatever executable passed the
   checks; it now writes only when the profile maps the title's resolution controller.
 - Runtime self-check (`NoteInvocation`): HLX and FG wait for 60 invocations whose bindings matched and whose inputs

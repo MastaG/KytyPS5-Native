@@ -6,7 +6,8 @@
 # patch and a composite. Checks for fsr3 and hlx_fsr4 from title-defaults (no HLX helper here, so hlx_fsr4 falls back to
 # the game's own, as before), the game's own, fsr3 from the menu file, and fsr3 in HDR from title-defaults and from the
 # env file (the player's choice, kept).
-# Ghost of Yotei (PPSA26344, built-in profile): the menu's default preset is the one this start runs with (gaps.md G14).
+# PPSA26344 (its profile maps the game's table of render sizes): the menu's default preset is the one this start runs with
+# (gaps.md G14).
 # PPSA38500's test copy with FSR 3.1: the Render resolution line picks the startup preset (gaps.md G39).
 # Usage: bash tools/kytyps5-native/tests/kyty-upscaler-test.sh [kytyps5-run.sh]   (default: the one beside tests/)
 # Needs bash, python3, flock. Works in a temp dir; systemctl, systemd-run and xprop are stubs. Exit status 0 when every
@@ -194,26 +195,51 @@ run
 check "upscaler fsr3" '[ "$(envv KYTY_UPSCALER)" = fsr3 ]'
 rm -rf "$T"
 
-echo "== Ghost of Yotei, the game's own upscaler: no preset runs, none shown"
+REPO=$(cd "$(dirname "$SRC")/../.." && pwd)
+echo "== PPSA26344 (a mapped table), the game's own upscaler: no preset runs, none shown"
 ID=PPSA26344
-setup game 0
+setup_table() { # <title-defaults upscaler> [env lines...]: with its shipped profile alone
+	setup "$1" 0 "${@:2}"
+	rm -f "$T/bin/title-profiles/"*.json
+	cp "$REPO/beta/title-profiles/"PPSA26344-*.json "$T/bin/title-profiles/"
+	printf '{"titleId": "%s", "contentVersion": "02.002.000"}\n' "$ID" > "$T/game/sce_sys/param.json"
+}
+setup_table game
 run
+check "profile picked" 'basename "$(envv KYTY_UPSCALER_PROFILE)" | grep -q "^PPSA26344-02.002.000-"'
+check "the HLX set-up runs" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ]'
+check "HLX output sizes offered" '[ "$(envv KYTY_MENU_OUTPUT_HLX)" = 1800,1440 ]'
 check "no preset" '[ -z "$(envv KYTY_UPSCALE_PRESET)" ]'
 check "menu default: the game's own" '[ -z "$(envv KYTY_MENU_RENDER_DEFAULT)" ]'
 rm -rf "$T"
 
-echo "== Ghost of Yotei, FSR 3.1 from the menu file: title-defaults' preset runs and is shown"
-setup game 0
+echo "== PPSA26344, FSR 3.1 from the menu file: title-defaults' preset runs and is shown"
+setup_table game
 printf 'KYTY_UPSCALER=fsr3\n' > "$C/menu/$ID"
 run
 check "preset performance" '[ "$(envv KYTY_UPSCALE_PRESET)" = performance ]'
 check "menu default performance" '[ "$(envv KYTY_MENU_RENDER_DEFAULT)" = performance ]'
 rm -rf "$T"
 
-echo "== Ghost of Yotei, the game's own with the player's preset: shown"
-setup game 0 KYTY_UPSCALE_PRESET=balanced
+echo "== PPSA26344, the game's own with the player's preset: shown"
+setup_table game KYTY_UPSCALE_PRESET=balanced
 run
 check "menu default balanced" '[ "$(envv KYTY_MENU_RENDER_DEFAULT)" = balanced ]'
+rm -rf "$T"
+
+echo "== PPSA26344, its profile named by the env file: the table is known all the same"
+setup_table game "KYTY_UPSCALER_PROFILE=$(ls "$REPO/beta/title-profiles/"PPSA26344-*.json)" KYTY_UPSCALE_PRESET=balanced
+rm -f "$T/bin/title-profiles/"*.json
+run
+check "HLX output sizes offered" '[ "$(envv KYTY_MENU_OUTPUT_HLX)" = 1800,1440 ]'
+check "menu default balanced" '[ "$(envv KYTY_MENU_RENDER_DEFAULT)" = balanced ]'
+rm -rf "$T"
+
+echo "== PPSA26344, another version: no profile, nothing offered"
+setup_table game
+printf '{"titleId": "%s", "contentVersion": "02.003.000"}\n' "$ID" > "$T/game/sce_sys/param.json"
+run
+check "no profile" '[ -z "$(envv KYTY_UPSCALER_PROFILE)$(envv KYTY_MENU_OUTPUT_HLX)$(envv KYTY_HLX_MISSING)" ]'
 rm -rf "$T"
 ID=TEST00001
 
@@ -278,7 +304,6 @@ check "another ID untested: not marked" '[ -z "$(envv KYTY_MENU_PROFILE_UNTESTED
 rm -rf "$T"
 
 echo "== Demon's Souls EU (PPSA01342) with the shipped files: the PPSA01341 profile, marked, the route's hang fixes"
-REPO=$(cd "$(dirname "$SRC")/../.." && pwd)
 if [ -f "$REPO/beta/title-defaults/PPSA01342.json" ]; then
 	ID=PPSA01342
 	setup game 0

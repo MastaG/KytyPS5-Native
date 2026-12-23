@@ -191,8 +191,7 @@ using Profiles::Json;
 using Profiles::JGet;
 using Profiles::JStr;
 using Profiles::TitleProfile;
-// Without KYTY_UPSCALER_PROFILE only the title the built-in profile was made for gets it; any other title runs with
-// no profile (no upscaler), instead of checking another title's addresses and logging its name.
+// Without KYTY_UPSCALER_PROFILE a title has no profile, and no upscaler.
 // The upscaler scanner's store (KYTY_UPSCALER_PROFILE_DIR or KYTYPS5_UPSCALER_PROFILE_DIR, else
 // ~/.config/KytyPS5-Native/upscaler-profiles) holds "<title>-<version>-<sha>.json" profiles, but only KYTY_UPSCALER_PROFILE
 // selects one: a log line says when the running title has one there unselected. From David's 4ed7d8297 (ebowwa's PR #20).
@@ -218,7 +217,6 @@ TitleProfile LoadProfile() {
 	std::string title_id;
 	Loader::SystemContentParamSfoGetString("TITLE_ID", &title_id);
 	NoteUnselectedProfile(title_id);
-	if (title_id == "PPSA26344") return Profiles::BuiltinYotei();
 	TitleProfile none;
 	none.title = title_id + " (no profile)";
 	none.why   = "no upscaler profile for this title";
@@ -229,7 +227,7 @@ const TitleProfile& Prof() {
 	static const TitleProfile p = [] {
 		TitleProfile q = LoadProfile();
 		LogJson("{\"event\":\"profile\",\"source\":\"%s\",\"title\":\"%s\",\"usable\":%d,\"returns\":%u,\"drs\":%d,\"why\":\"%s\"}",
-		        q.builtin ? "builtin" : q.path.c_str(), q.title.c_str(), q.usable ? 1 : 0, q.return_count, q.drs ? 1 : 0, q.why.c_str());
+		        q.path.c_str(), q.title.c_str(), q.usable ? 1 : 0, q.return_count, q.drs ? 1 : 0, q.why.c_str());
 		return q;
 	}();
 	return p;
