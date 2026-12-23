@@ -1,0 +1,25 @@
+// A stand-in for mako-fg-host, so that MAKO FG's program way can be tested without MAKO FG: a thread that speaks the protocol
+// (framegen/mako/protocol.h) over the socket Kyty hands to a new program, and fails where a test wants it. It takes the place of the child
+// launcher in this test program: "starting" the program starts the thread.
+#pragma once
+#include <functional>
+#include <string>
+
+namespace StandInProgram {
+
+// How the next one behaves.
+struct Behaviour {
+	std::string refuse_open;            // it refuses the context, with this text
+	bool        slow_to_close = false;  // it keeps its end of a context until Kyty has gone from the other, or for 5 s
+	int         refuse_at     = 0;      // it refuses the request for a frame of this number, counted from 1
+	int         end_at        = 0;      // it ends at that request ...
+	std::function<void()> then_answer;  // ... and answers it all the same, after this
+};
+void Prepare(Behaviour behaviour);
+
+void End();    // it ends by itself, now
+bool Ended();  // waits for its end, at most 5 s
+bool Waited(); // Kyty waited for a slow one to close
+void Leave();  // after Ended: the next test starts anew
+
+} // namespace StandInProgram

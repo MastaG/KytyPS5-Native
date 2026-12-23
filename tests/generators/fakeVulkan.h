@@ -1,6 +1,7 @@
 // A Vulkan device that does nothing but keep books: what lives and how much memory it has, which layout each image is in, what was pushed and
 // dispatched. It breaks no command off: a wrong one is written down (Broken). For the generators' tests, which run the real generators and the
-// real FidelityFX over it. One thread, one queue; a command counts as done when it is recorded.
+// real FidelityFX over it. One thread, one queue; a command counts as done when it is recorded. The timeline shared with MAKO FG's program is the
+// one thing other threads may use.
 #pragma once
 #include "graphics/host_gpu/graphicContext.h"
 
@@ -30,6 +31,13 @@ struct Push { // a dispatch, with the constants pushed for it
 };
 std::vector<Push> TakePushes(); // since the last call
 int               Fills();      // vkCmdFillBuffer so far
+
+// ---- The shared timeline, one at a time
+void Signal(uint64_t value);   // by a submission, or by the program's GPU
+void Await(uint64_t value);    // a submission that waits for it went in
+bool AllSignalled();           // nothing on the GPU waits for it any more
+bool TimelineLeft();           // the generator has looked at its value, which it does to release it in the program's place
+void Uuids(uint8_t (&device)[VK_UUID_SIZE], uint8_t (&driver)[VK_UUID_SIZE]); // of this device
 
 void Prepare(Libs::Graphics::GraphicContext& graphics); // points it to this device
 

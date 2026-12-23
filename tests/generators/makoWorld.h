@@ -1,9 +1,10 @@
-// The presenter and the game as Kyty's runtime for MAKO FG sees them, for its tests: frames with their guides, over the fake device. The model
-// files are stand-ins in the real files' formats, with nothing of MAKO FG in them.
+// The presenter and the game as MAKO FG's two generators see them, for their tests: frames with their guides, over the fake device. The model
+// files are stand-ins in the real files' formats, with nothing of MAKO FG in them; so is the program (standInProgram.h).
 #pragma once
 #include "generators/fakeVulkan.h"
 #include "graphics/picture/framegen/mako/generator.h"
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -14,7 +15,9 @@ namespace Mako = Picture::FrameGen::Mako;
 // One world at a time.
 struct MakoWorld {
 	explicit MakoWorld(Mako::RuntimeSettings settings = {}, bool title_hudless = false, long fail_at = 0);
-	~MakoWorld(); // the generator goes; every guide set has to be back
+	struct OwnProgram {};
+	explicit MakoWorld(OwnProgram, long fail_at = 0); // MAKO FG's own program in place of Kyty's runtime
+	~MakoWorld(); // the generator goes, and its program; every guide set has to be back
 
 	// ---- The game's next frame
 	vk::Extent2D size {3840, 2160}, guides {1280, 720};
@@ -26,11 +29,15 @@ struct MakoWorld {
 	bool Dynamic(float phase = 0.5f); // one at the dynamic cadence, with one picture between it and the one before
 	void Pause();
 
+	std::function<void()> after_input; // called once the copy of the next real frame is submitted
+
 	Mako::Generator& Get() { return *m_generator; }
 	static std::string Folder(); // of the model files, and for dumps
 
 private:
+	void           Begin(long fail_at);
 	Mako::FrameRef Frame();
+	void           Submit(const Libs::Graphics::SubmitInfo& submit);
 
 	Libs::Graphics::GraphicContext   m_graphics;
 	std::unique_ptr<Mako::Generator> m_generator;

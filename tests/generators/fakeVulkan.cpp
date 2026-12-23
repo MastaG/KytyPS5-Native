@@ -1,12 +1,16 @@
 #include "generators/fakeVulkan.h"
 
+#include "picture/check.h"
+
 #include <algorithm>
+#include <atomic>
 #include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <map>
 #include <memory>
 
+#include <fcntl.h>
 #include <unistd.h>
 
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
@@ -34,6 +38,12 @@ struct Device {
 	std::vector<std::string>   broken;
 };
 Device g;
+
+struct SharedTimeline {
+	std::atomic<uint64_t> value {0}, awaited {0};
+	std::atomic<bool>     looked_at {false};
+};
+SharedTimeline g_timeline;
 
 template <class T>
 uint64_t Id(T handle) {
@@ -120,6 +130,7 @@ void DestroyPipeline(VkDevice, VkPipeline handle, const VkAllocationCallbacks*) 
 VkResult CreateImage(VkDevice, const VkImageCreateInfo* info, const VkAllocationCallbacks*, VkImage* out) {
 	Object o = Describe(*info);
 	o.needs  = ImageBytes(*info);
+	if (info->pNext != nullptr) o.layout = VK_IMAGE_LAYOUT_GENERAL; // (shared with MAKO FG's program, which brings it there when its context opens)
 	return Make("Image", out, std::move(o));
 }
 void DestroyImage(VkDevice, VkImage handle, const VkAllocationCallbacks*) {
@@ -148,6 +159,7 @@ VkResult GetMemoryFdPropertiesKHR(VkDevice, VkExternalMemoryHandleTypeFlagBits, 
 }
 VkResult AllocateMemory(VkDevice, const VkMemoryAllocateInfo* info, const VkAllocationCallbacks*, VkDeviceMemory* out) {
 	const auto* import = static_cast<const VkImportMemoryFdInfoKHR*>(info->pNext);
+	if (import != nullptr && import->sType != VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR) import = nullptr;
 	Object      o;
 	o.bytes = import != nullptr ? 0 : info->allocationSize; // (an import has its memory from elsewhere)
 	const VkResult r = Make("Memory", out, std::move(o));
@@ -156,6 +168,14 @@ VkResult AllocateMemory(VkDevice, const VkMemoryAllocateInfo* info, const VkAllo
 }
 void FreeMemory(VkDevice, VkDeviceMemory handle, const VkAllocationCallbacks*) {
 	Destroy("Memory", handle);
+}
+VkResult GiveFile(int* fd) {
+	if (Fails()) return VK_ERROR_TOO_MANY_OBJECTS;
+	*fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+	return VK_SUCCESS;
+}
+VkResult GetMemoryFdKHR(VkDevice, const VkMemoryGetFdInfoKHR*, int* fd) {
+	return GiveFile(fd);
 }
 VkResult BindBufferMemory(VkDevice, VkBuffer, VkDeviceMemory, VkDeviceSize) {
 	return Fails() ? VK_ERROR_OUT_OF_DEVICE_MEMORY : VK_SUCCESS;
@@ -184,6 +204,31 @@ VkResult FreeDescriptorSets(VkDevice, VkDescriptorPool, uint32_t, const VkDescri
 void     UpdateDescriptorSets(VkDevice, uint32_t, const VkWriteDescriptorSet*, uint32_t, const VkCopyDescriptorSet*) {}
 VkResult QueueWaitIdle(VkQueue) {
 	return VK_SUCCESS;
+}
+
+// ---- The shared timeline
+VkResult CreateSemaphore(VkDevice, const VkSemaphoreCreateInfo*, const VkAllocationCallbacks*, VkSemaphore* out) {
+	g_timeline.value = g_timeline.awaited = 0;
+	return Make("Semaphore", out);
+}
+void DestroySemaphore(VkDevice, VkSemaphore handle, const VkAllocationCallbacks*) {
+	if (!FakeVulkan::AllSignalled()) Break("a semaphore destroyed that a submission waits for");
+	Destroy("Semaphore", handle);
+}
+VkResult GetSemaphoreFdKHR(VkDevice, const VkSemaphoreGetFdInfoKHR*, int* fd) {
+	return GiveFile(fd);
+}
+VkResult GetSemaphoreCounterValue(VkDevice, VkSemaphore, uint64_t* out) {
+	*out                 = g_timeline.value;
+	g_timeline.looked_at = true;
+	return VK_SUCCESS;
+}
+VkResult SignalSemaphore(VkDevice, const VkSemaphoreSignalInfo* info) {
+	FakeVulkan::Signal(info->value);
+	return VK_SUCCESS;
+}
+VkResult WaitSemaphores(VkDevice, const VkSemaphoreWaitInfo* info, uint64_t) {
+	return g_timeline.value >= info->pValues[0] ? VK_SUCCESS : VK_TIMEOUT;
 }
 
 // ---- Commands
@@ -235,6 +280,7 @@ void CmdBindPipeline(VkCommandBuffer, VkPipelineBindPoint, VkPipeline pipeline) 
 	(void)Find("Pipeline", pipeline);
 }
 void CmdBindDescriptorSets(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t, const VkDescriptorSet*, uint32_t, const uint32_t*) {}
+void CmdPushDescriptorSetKHR(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t, const VkWriteDescriptorSet*) {}
 void CmdPushConstants(VkCommandBuffer, VkPipelineLayout, VkShaderStageFlags, uint32_t, uint32_t bytes, const void* data) {
 	const auto* p = static_cast<const uint8_t*>(data);
 	g.constants.assign(p, p + bytes);
@@ -253,7 +299,10 @@ void GetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties* o
 	*out                                        = {};
 	out->limits.minUniformBufferOffsetAlignment = 256;
 }
-void GetPhysicalDeviceProperties2(VkPhysicalDevice, VkPhysicalDeviceProperties2*) {}
+void GetPhysicalDeviceProperties2(VkPhysicalDevice, VkPhysicalDeviceProperties2* out) {
+	auto* ids = static_cast<VkPhysicalDeviceIDProperties*>(out->pNext);
+	if (ids != nullptr && ids->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES) FakeVulkan::Uuids(ids->deviceUUID, ids->driverUUID);
+}
 void GetPhysicalDeviceMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties* out) {
 	*out                              = {};
 	out->memoryTypeCount              = 2;
@@ -273,7 +322,9 @@ VkResult EnumerateDeviceExtensionProperties(VkPhysicalDevice, const char*, uint3
 	X(AllocateMemory) X(FreeMemory) X(BindBufferMemory) X(BindImageMemory) X(MapMemory) X(UnmapMemory) X(AllocateDescriptorSets)       \
 	X(FreeDescriptorSets) X(UpdateDescriptorSets) X(QueueWaitIdle) X(CmdPipelineBarrier) X(CmdPipelineBarrier2)                        \
 	X(CmdCopyBufferToImage) X(CmdCopyImageToBuffer) X(CmdCopyImage) X(CmdBlitImage) X(CmdClearColorImage) X(CmdCopyBuffer)             \
-	X(CmdFillBuffer) X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdPushConstants) X(CmdDispatch) X(CmdDispatchIndirect)
+	X(CmdFillBuffer) X(CmdBindPipeline) X(CmdBindDescriptorSets) X(CmdPushConstants) X(CmdDispatch) X(CmdDispatchIndirect)             \
+	X(CmdPushDescriptorSetKHR) X(GetMemoryFdKHR) X(CreateSemaphore) X(DestroySemaphore) X(GetSemaphoreFdKHR)                           \
+	X(GetSemaphoreCounterValue) X(SignalSemaphore) X(WaitSemaphores)
 #define PHYSICAL_FUNCTIONS(X)                                                                                                          \
 	X(GetPhysicalDeviceFeatures) X(GetPhysicalDeviceFeatures2) X(GetPhysicalDeviceProperties) X(GetPhysicalDeviceProperties2)          \
 	X(GetPhysicalDeviceMemoryProperties) X(EnumerateDeviceExtensionProperties)
@@ -291,6 +342,8 @@ PFN_vkVoidFunction GetDeviceProcAddr(VkDevice, const char* name) {
 void Restart(long fail_at) {
 	g         = {};
 	g.fail_at = fail_at;
+	g_timeline.value = g_timeline.awaited = 0;
+	g_timeline.looked_at                  = false;
 }
 void FailAt(long call) {
 	g.fail_at = g.calls + call;
@@ -345,6 +398,23 @@ int Fills() {
 	return g.fills;
 }
 
+void Signal(uint64_t value) {
+	CHECK(value > g_timeline.value.exchange(value)); // a timeline only goes up
+}
+void Await(uint64_t value) {
+	g_timeline.awaited = value;
+}
+bool AllSignalled() {
+	return g_timeline.value >= g_timeline.awaited;
+}
+bool TimelineLeft() {
+	return g_timeline.looked_at;
+}
+void Uuids(uint8_t (&device)[VK_UUID_SIZE], uint8_t (&driver)[VK_UUID_SIZE]) {
+	std::fill(std::begin(device), std::end(device), 0x1b);
+	std::fill(std::begin(driver), std::end(driver), 0x2c);
+}
+
 void Prepare(Libs::Graphics::GraphicContext& graphics) {
 	auto& d = VULKAN_HPP_DEFAULT_DISPATCHER;
 #define X(N) d.vk##N = N;
@@ -355,7 +425,8 @@ void Prepare(Libs::Graphics::GraphicContext& graphics) {
 	graphics.device                 = reinterpret_cast<VkDevice>(0x11);
 	graphics.physical_device        = reinterpret_cast<VkPhysicalDevice>(0x12);
 	graphics.queue                  = reinterpret_cast<VkQueue>(0x13);
-	graphics.dma_buf_import_enabled = true;
+	graphics.dma_buf_import_enabled        = true;
+	graphics.external_semaphore_fd_enabled = true;
 	VkPhysicalDeviceMemoryProperties memory;
 	GetPhysicalDeviceMemoryProperties(VK_NULL_HANDLE, &memory);
 	graphics.physical_device_memory_properties = memory;

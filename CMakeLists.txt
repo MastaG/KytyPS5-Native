@@ -1215,7 +1215,8 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 	target_link_libraries(native_fsr3_bench PRIVATE kyty_fidelityfx fmt::fmt Threads::Threads ${CMAKE_DL_LIBS})
 
 	# The two frame generators (graphics/picture/framegen/fsr3 and mako) with the real FidelityFX, over a Vulkan device that only keeps books:
-	# what is left behind, what memory is held, layouts and sizes, what is said to the player. No GPU.
+	# what is left behind, what memory is held, layouts and sizes, what is said to the player. No GPU. MAKO FG's program is a stand-in there,
+	# started by tests/generators/standInProgram.cpp in place of common/childLauncher.cpp.
 	file(GLOB picture_generator_tests_src CONFIGURE_DEPENDS
 		"${KYTY_TESTS_DIR}/generators/*.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/*.cpp"
@@ -1223,7 +1224,6 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 	add_executable(picture_generator_tests EXCLUDE_FROM_ALL
 		${picture_generator_tests_src}
 		"${KYTY_TESTS_DIR}/picture/main.cpp"
-		"${KYTY_SOURCE_DIR}/common/childLauncher.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/dumpNumber.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fidelityFxBytes.cpp")
