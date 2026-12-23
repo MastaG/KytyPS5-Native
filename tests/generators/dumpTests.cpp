@@ -69,3 +69,17 @@ PICTURE_TEST(MakoDumpsKeepTheirFiles) {
 	CHECK(folder.Text("mako-001.txt") == folder.Text("mako-000.txt") && !fs::exists(folder.path + "/mako-002.txt"));
 	CHECK(fs::file_size(folder.path + "/mako-001-gen.raw") == 320u * 180 * 4 && fs::file_size(folder.path + "/mako-001-flow.raw") == 64u * 64 * 32);
 }
+
+// At the dynamic cadence a frame lies anywhere between its two.
+PICTURE_TEST(MakoDumpsSayTheTime) {
+	const Folder                         folder;
+	Picture::FrameGen::Mako::RuntimeSettings settings;
+	settings.dump = {.dir = folder.path, .at = {0.0}, .frames = 1};
+	{
+		MakoWorld w(settings);
+		w.size   = {320, 180};
+		w.guides = {64, 64};
+		for (int i = 0; i < 2; i++) (void)w.Dynamic(0.25f);
+	}
+	CHECK(folder.Text("mako-000.txt") == "frame 320 180 format 64 flow 64 64 t 0.25 hud 1 holdout 0\n");
+}

@@ -393,7 +393,7 @@ void Runtime::Output(vk::CommandBuffer command, const FrameRef& output, float t)
 		PasteHud(command, sets, output);
 	}
 	if (output.view) {
-		m_dump.Record(command, {m_images.Image(m_history.Older()), m_images.Image(m_history.Newer()), output.image, m_flow.buffer}, DumpShape());
+		m_dump.Record(command, {m_images.Image(m_history.Older()), m_images.Image(m_history.Newer()), output.image, m_flow.buffer}, DumpShape(), t);
 	}
 }
 

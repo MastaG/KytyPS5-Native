@@ -91,7 +91,7 @@ bool Dump::RecordKept(vk::CommandBuffer command, vk::Image frame, const Shape& s
 	return true;
 }
 
-void Dump::Record(vk::CommandBuffer command, const Pictures& pictures, const Shape& shape) {
+void Dump::Record(vk::CommandBuffer command, const Pictures& pictures, const Shape& shape, float t) {
 	if (!m_on || m_recorded) return;
 	if (m_settings.holdout) {
 		if (m_sample != Sample::After || !m_buffer.buffer) return; // (the buffer holds N+1 since the last real frame)
@@ -112,6 +112,7 @@ void Dump::Record(vk::CommandBuffer command, const Pictures& pictures, const Sha
 	command.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, vk::PipelineStageFlagBits::eHost, {}, read, {}, {});
 	m_recorded = true;
 	m_tick     = 0;
+	m_t        = t;
 }
 
 void Dump::Submitted(uint64_t tick) {
@@ -150,8 +151,8 @@ void Dump::WriteFiles() {
 		}
 	}
 	if (FILE* f = std::fopen((m_settings.dir + "/" + TextFileName(n)).c_str(), "w")) {
-		std::fprintf(f, "frame %u %u format %d flow %u %u t 0.5 hud %d holdout %d\n", m_shape.extent.width, m_shape.extent.height,
-		             static_cast<int>(m_shape.format), m_shape.flow_w, m_shape.flow_h, m_hud ? 1 : 0,
+		std::fprintf(f, "frame %u %u format %d flow %u %u t %g hud %d holdout %d\n", m_shape.extent.width, m_shape.extent.height,
+		             static_cast<int>(m_shape.format), m_shape.flow_w, m_shape.flow_h, static_cast<double>(m_t), m_hud ? 1 : 0,
 		             m_settings.holdout ? 1 : 0);
 		std::fclose(f);
 	}
