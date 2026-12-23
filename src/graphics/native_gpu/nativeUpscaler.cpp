@@ -145,7 +145,10 @@ bool GuestCopy(uint64_t va, void* dst, size_t n) {
 Picture::Gpu::GuestBacking::Try GuestTryCopy(uint64_t va, void* dst, size_t n) {
 	using Try = Picture::Gpu::GuestBacking::Try;
 	auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	return gem == nullptr ? Try::NoBacking : gem->TryReadGuest(va, dst, n) == n ? Try::Copied : Try::NotNow;
+	if (gem == nullptr) return Try::NoBacking;
+	bool busy = false;
+	if (gem->TryReadGuest(va, dst, n, &busy) == n) return Try::Copied;
+	return busy ? Try::NotNow : Try::NoBacking;
 }
 bool                        GuestProcMemWhenBusy(); // (KYTY_UPSCALER_PROCMEM; defined with the title profile)
 [[maybe_unused]] const bool g_guest_backing_set =

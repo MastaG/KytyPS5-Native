@@ -2592,8 +2592,12 @@ public:
 	}
 
 	// ReadGuest without waiting: 0 when the lock is held elsewhere. For the PM4 translator, which must never wait on
-	// this lock (its holder may be waiting on GPU work the translator still owes). Returns the bytes copied.
-	uint64_t TryReadGuest(uint64_t vaddr, void* dst, uint64_t size) const {
+	// this lock (its holder may be waiting on GPU work the translator still owes). Returns the bytes copied. *busy: it was held, so that
+	// nothing is known of the address; false after a short read means that no view holds all of it, now or in a moment.
+	uint64_t TryReadGuest(uint64_t vaddr, void* dst, uint64_t size, bool* busy = nullptr) const {
+		if (busy != nullptr) {
+			*busy = false;
+		}
 		if (uint64_t lo = 0, hi = 0; LockfreeRead()) {
 			if (const uint8_t* p = LockfreeView(vaddr, &lo, &hi); p != nullptr) {
 				const uint64_t n = std::min(size, hi - vaddr);
@@ -2604,6 +2608,9 @@ public:
 		GemLockSite gem_lock_site(__func__);
 		std::unique_lock<TimedMutex> lock(m_lock, std::try_to_lock);
 		if (!lock.owns_lock()) {
+			if (busy != nullptr) {
+				*busy = true;
+			}
 			return 0;
 		}
 		auto it = FindViewUnlocked(vaddr);

@@ -16,8 +16,8 @@ namespace Picture::Gpu {
 struct GuestBacking {
 	enum class Try {
 		Copied,    // all n bytes
-		NotNow,    // the lock is taken, or no mapping holds the whole range: worth another attempt
-		NoBacking, // Kyty has no mapping of its own: another attempt cannot help
+		NotNow,    // the lock is taken, and nothing is known of the address: worth another attempt
+		NoBacking, // no mapping of Kyty's holds the whole range: another attempt cannot help
 	};
 	bool (*copy)(uint64_t va, void* dst, size_t n)    = nullptr; // all n bytes or false; may wait for the lock
 	Try (*try_copy)(uint64_t va, void* dst, size_t n) = nullptr; // never waits
