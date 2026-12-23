@@ -1,5 +1,6 @@
 #include "graphics/picture/upscale/fsr31/server.h"
 
+#include <memory>
 #include <utility>
 
 #include "graphics/picture/base/base.h"
@@ -20,13 +21,18 @@ enum class Fault : int { None = 0, Size = 1, Context = 2, Record = 3, Submit = 4
 class Server {
 public:
 	Server(OwnedFd socket, const Settings& settings): kyty_(std::move(socket)), settings_(settings) {}
-	~Server() { device_.WaitIdle(); } // then the members go, the last one first: the socket closes once all memory is back
+	~Server() = default; // GpuDone first. The members go, the last one first: the socket closes once all memory is back
 	Server(const Server&)            = delete;
 	Server& operator=(const Server&) = delete;
 
 	void Run();
+	bool GpuDone() { return job_.Done(kLastWaitNs); }
+	void HangUp() { kyty_ = Connection(OwnedFd()); }
 
 private:
+	// With a frame's own wait less than the 5 s that a stop waits for this server's end (session.cpp).
+	static constexpr uint64_t kLastWaitNs = 4'000'000'000;
+
 	bool  LayOut();
 	Fault Render(const Wire::WireFrame& f, Wire::WireDone* done);
 
@@ -95,7 +101,11 @@ void Server::Run() {
 } // namespace
 
 void Serve(OwnedFd socket, const Settings& settings) {
-	Server(std::move(socket), settings).Run();
+	auto server = std::make_unique<Server>(std::move(socket), settings);
+	server->Run();
+	if (server->GpuDone()) return;
+	LogJson("{\"event\":\"fsr3_error\",\"what\":\"the GPU is not done with the last frame: its memory stays\"}");
+	server.release()->HangUp(); // (freed under a GPU that goes on after all, it would be a page fault)
 }
 
 } // namespace Picture::Upscale::Fsr31

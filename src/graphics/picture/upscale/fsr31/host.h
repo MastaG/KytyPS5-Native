@@ -14,7 +14,7 @@ namespace Picture::Upscale::Fsr31 {
 // One for the process. It is never destroyed: its thread may run until the process has gone. Any thread; the calls take turns.
 class Host {
 public:
-	// Serves the connection until Kyty closes its end, and has given everything back when it returns: server.h's Serve (tests: another).
+	// Serves the connection until Kyty closes its end, and has given back what it can when it returns: server.h's Serve (tests: another).
 	using ServeFn = void (*)(OwnedFd socket, const Settings& settings);
 	Host(ServeFn serve, Settings settings): serve_(serve), settings_(std::move(settings)) {}
 

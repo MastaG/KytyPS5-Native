@@ -3,6 +3,11 @@
 #include "graphics/picture/base/base.h"
 
 namespace Picture::Upscale::Fsr31 {
+namespace {
+bool Over(VkResult wait) { // the job is: its fence says so, or the device is lost and with it all work
+	return wait == VK_SUCCESS || wait == VK_ERROR_DEVICE_LOST;
+}
+} // namespace
 
 GpuJob::~GpuJob() {
 	const DeviceFunctions& vk = device_.Vk();
@@ -63,14 +68,21 @@ bool GpuJob::Submit() {
 	info.commandBufferCount = 1;
 	info.pCommandBuffers    = &command_;
 	device_.Vk().vkResetFences(device_.Get(), 1, &fence_);
-	return device_.Vk().vkQueueSubmit(device_.Queue(), 1, &info, fence_) == VK_SUCCESS;
+	runs_ = device_.Vk().vkQueueSubmit(device_.Queue(), 1, &info, fence_) == VK_SUCCESS;
+	return runs_;
 }
 
 bool GpuJob::Wait(uint64_t id) {
 	const VkResult r = device_.Vk().vkWaitForFences(device_.Get(), 1, &fence_, VK_TRUE, kWaitNs);
+	runs_            = !Over(r);
 	if (r == VK_SUCCESS) return true;
 	LogJson("{\"event\":\"fsr3_error\",\"what\":\"fence\",\"result\":%d,\"invocation\":%llu}", static_cast<int>(r), static_cast<unsigned long long>(id));
 	return false;
+}
+
+bool GpuJob::Done(uint64_t limit_ns) {
+	runs_ = runs_ && !Over(device_.Vk().vkWaitForFences(device_.Get(), 1, &fence_, VK_TRUE, limit_ns));
+	return !runs_;
 }
 
 float GpuJob::GpuMs() {

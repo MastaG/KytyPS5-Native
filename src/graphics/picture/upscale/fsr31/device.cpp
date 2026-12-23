@@ -13,10 +13,6 @@ Device::~Device() {
 	if (instance_ != VK_NULL_HANDLE) instance_vk_.vkDestroyInstance(instance_, nullptr);
 }
 
-void Device::WaitIdle() const {
-	if (device_ != VK_NULL_HANDLE) vk_.vkDeviceWaitIdle(device_);
-}
-
 uint32_t Device::LocalMemoryType(uint32_t allowed) const {
 	for (uint32_t i = 0; i < memory_.memoryTypeCount; i++) {
 		if ((allowed & (1u << i)) != 0 && (memory_.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) != 0) return i;

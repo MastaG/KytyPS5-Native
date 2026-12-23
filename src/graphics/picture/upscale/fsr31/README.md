@@ -18,4 +18,5 @@ Unlike the rest of `upscale/` it needs Vulkan and FidelityFX, so CMake compiles 
 | `frameTimes` | what the frames cost, for the log and a file |
 | `settings.h` | the switches (`control/fsr31Settings` reads them) |
 
-Without Vulkan, tested in `tests/picture/fsr31*Tests.cpp`: `host`, `connection`, `frameTimes`, `deviceRules.h`, `frameRules.h`.
+Without Vulkan, tested in `tests/picture/fsr31*Tests.cpp`: `host`, `connection`, `frameTimes`, `deviceRules.h`, `frameRules.h`. The whole server, with
+a made-up GPU that fails where it is told to: `tests/Fsr31ServerTests.cpp`.

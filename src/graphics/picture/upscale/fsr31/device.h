@@ -16,7 +16,6 @@ public:
 
 	// False: there is none, and the log says why. The presenter must have opened Vulkan before.
 	bool Make(bool graphics_queue);
-	void WaitIdle() const; // (also when none was made)
 
 	[[nodiscard]] VkDevice               Get() const { return device_; }
 	[[nodiscard]] const DeviceFunctions& Vk() const { return vk_; }

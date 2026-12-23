@@ -22,6 +22,9 @@ public:
 	bool            Wait(uint64_t id); // id: the frame, for the log. False: it was not done in kWaitNs
 	float           GpuMs();           // of what was recorded between the two clock calls; 0: this queue has no timestamps
 
+	// Whether the GPU is done with every job, waited for so long at most. Before that nothing it was given may be destroyed.
+	bool Done(uint64_t limit_ns);
+
 private:
 	// Within the time Kyty waits for an answer (HelperLink::kFrameMs, 0.5 s). The first frame of a context gets more there, and what takes long
 	// about it, FidelityFX's pipelines, is done before the job is submitted.
@@ -32,6 +35,7 @@ private:
 	VkCommandBuffer command_ = VK_NULL_HANDLE;
 	VkFence         fence_   = VK_NULL_HANDLE;
 	VkQueryPool     clock_   = VK_NULL_HANDLE; // two timestamps
+	bool            runs_    = false;          // submitted, and its end has not been seen
 };
 
 } // namespace Picture::Upscale::Fsr31

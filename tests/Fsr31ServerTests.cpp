@@ -1,0 +1,355 @@
+// Kyty's own FSR 3.1 server (graphics/picture/upscale/fsr31) without a GPU: its Vulkan functions and FidelityFX are fakes that count what exists and
+// fail where a test says so. Kyty's end of the connection is its own, helperLink.
+#include "graphics/host_gpu/vulkanCommon.h"
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/upscale/fsr31/server.h"
+#include "graphics/picture/upscale/helperLink.h"
+#include "picture/check.h"
+
+#include <FidelityFX/host/backends/vk/ffx_vk.h>
+#include <FidelityFX/host/ffx_fsr3upscaler.h>
+
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
+
+namespace {
+using namespace Picture;
+using namespace Picture::Upscale;
+
+// What the server has asked of the GPU. A test looks at it when the server's thread has ended.
+struct Board {
+	std::map<std::string, VkResult> fails; // a function that answers this, every time
+	int                             late = 0; // so many waits for a fence run out before the GPU is done; -1: it never is
+
+	std::map<std::string, int> alive; // made and not destroyed, by kind
+	int                        submitted = 0, dispatched = 0;
+	bool                       busy      = false; // the GPU has work
+	uint64_t                   waited_ns = 0;     // in waits that ran out
+
+	VkResult Answer(const char* name) const {
+		const auto it = fails.find(name);
+		return it == fails.end() ? VK_SUCCESS : it->second;
+	}
+	void Destroys(const char* what) {
+		CHECK(!busy && alive[what] > 0); // (what the GPU still works with must stay)
+		alive[what]--;
+	}
+	[[nodiscard]] int Alive() const {
+		int n = 0;
+		for (const auto& [what, count]: alive) n += count;
+		return n;
+	}
+};
+Board* g_board = nullptr;
+
+std::mutex  g_log_mutex;
+std::string g_log;
+
+template <class Handle>
+VkResult Makes(const char* function, const char* what, Handle* out) {
+	const VkResult r = g_board->Answer(function);
+	if (r != VK_SUCCESS) return r;
+	static uintptr_t next = 0x1000;
+	*out                  = reinterpret_cast<Handle>(next += 0x10);
+	g_board->alive[what]++;
+	return VK_SUCCESS;
+}
+
+// ---- Vulkan ----
+VkResult CreateInstance(const VkInstanceCreateInfo*, const VkAllocationCallbacks*, VkInstance* out) {
+	return Makes("vkCreateInstance", "instance", out);
+}
+void DestroyInstance(VkInstance, const VkAllocationCallbacks*) {
+	g_board->Destroys("instance");
+}
+VkResult EnumeratePhysicalDevices(VkInstance, uint32_t* n, VkPhysicalDevice* all) {
+	if (all != nullptr) all[0] = reinterpret_cast<VkPhysicalDevice>(uintptr_t {0x10});
+	*n = 1;
+	return VK_SUCCESS;
+}
+void GetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties* p) {
+	*p                        = {};
+	p->apiVersion             = VK_API_VERSION_1_3;
+	p->vendorID               = 0x1002;
+	p->deviceID               = 0x13fe;
+	p->limits.timestampPeriod = 10;
+}
+void GetPhysicalDeviceQueueFamilyProperties(VkPhysicalDevice, uint32_t* n, VkQueueFamilyProperties* all) {
+	if (all != nullptr) all[0] = {VK_QUEUE_COMPUTE_BIT, 1, 64, {1, 1, 1}};
+	*n = 1;
+}
+void GetPhysicalDeviceMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties* m) {
+	*m                              = {};
+	m->memoryTypeCount              = 1;
+	m->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+}
+void     GetPhysicalDeviceFeatures2(VkPhysicalDevice, VkPhysicalDeviceFeatures2*) {}
+VkResult EnumerateDeviceExtensionProperties(VkPhysicalDevice, const char*, uint32_t* n, VkExtensionProperties* all) {
+	if (all != nullptr) {
+		std::strcpy(all[0].extensionName, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+		std::strcpy(all[1].extensionName, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+	}
+	*n = 2;
+	return VK_SUCCESS;
+}
+VkResult CreateDevice(VkPhysicalDevice, const VkDeviceCreateInfo*, const VkAllocationCallbacks*, VkDevice* out) {
+	return Makes("vkCreateDevice", "device", out);
+}
+void DestroyDevice(VkDevice, const VkAllocationCallbacks*) {
+	g_board->Destroys("device");
+}
+void GetDeviceQueue(VkDevice, uint32_t, uint32_t, VkQueue* out) {
+	*out = reinterpret_cast<VkQueue>(uintptr_t {0x20});
+}
+VkResult CreateImage(VkDevice, const VkImageCreateInfo*, const VkAllocationCallbacks*, VkImage* out) {
+	return Makes("vkCreateImage", "image", out);
+}
+void DestroyImage(VkDevice, VkImage, const VkAllocationCallbacks*) {
+	g_board->Destroys("image");
+}
+void GetImageMemoryRequirements(VkDevice, VkImage, VkMemoryRequirements* r) {
+	*r = {0x1000, 0x1000, 1};
+}
+VkResult AllocateMemory(VkDevice, const VkMemoryAllocateInfo*, const VkAllocationCallbacks*, VkDeviceMemory* out) {
+	return Makes("vkAllocateMemory", "memory", out);
+}
+void FreeMemory(VkDevice, VkDeviceMemory, const VkAllocationCallbacks*) {
+	g_board->Destroys("memory");
+}
+VkResult BindImageMemory(VkDevice, VkImage, VkDeviceMemory, VkDeviceSize) {
+	return VK_SUCCESS;
+}
+VkResult GetMemoryFdKHR(VkDevice, const VkMemoryGetFdInfoKHR*, int* fd) {
+	*fd = memfd_create("fsr31-test-image", MFD_CLOEXEC);
+	return VK_SUCCESS;
+}
+VkResult CreateCommandPool(VkDevice, const VkCommandPoolCreateInfo*, const VkAllocationCallbacks*, VkCommandPool* out) {
+	return Makes("vkCreateCommandPool", "pool", out);
+}
+void DestroyCommandPool(VkDevice, VkCommandPool, const VkAllocationCallbacks*) {
+	g_board->Destroys("pool");
+}
+VkResult AllocateCommandBuffers(VkDevice, const VkCommandBufferAllocateInfo*, VkCommandBuffer* out) {
+	*out = reinterpret_cast<VkCommandBuffer>(uintptr_t {0x30});
+	return VK_SUCCESS;
+}
+VkResult CreateFence(VkDevice, const VkFenceCreateInfo*, const VkAllocationCallbacks*, VkFence* out) {
+	return Makes("vkCreateFence", "fence", out);
+}
+void DestroyFence(VkDevice, VkFence, const VkAllocationCallbacks*) {
+	g_board->Destroys("fence");
+}
+VkResult CreateQueryPool(VkDevice, const VkQueryPoolCreateInfo*, const VkAllocationCallbacks*, VkQueryPool* out) {
+	return Makes("vkCreateQueryPool", "clock", out);
+}
+void DestroyQueryPool(VkDevice, VkQueryPool, const VkAllocationCallbacks*) {
+	g_board->Destroys("clock");
+}
+VkResult GetQueryPoolResults(VkDevice, VkQueryPool, uint32_t, uint32_t, size_t, void* out, VkDeviceSize, VkQueryResultFlags) {
+	const uint64_t ticks[2] {100, 200100}; // of 10 ns: 2 ms
+	std::memcpy(out, ticks, sizeof(ticks));
+	return VK_SUCCESS;
+}
+VkResult ResetCommandPool(VkDevice, VkCommandPool, VkCommandPoolResetFlags) {
+	return g_board->Answer("vkResetCommandPool");
+}
+VkResult BeginCommandBuffer(VkCommandBuffer, const VkCommandBufferBeginInfo*) {
+	return g_board->Answer("vkBeginCommandBuffer");
+}
+VkResult EndCommandBuffer(VkCommandBuffer) {
+	return g_board->Answer("vkEndCommandBuffer");
+}
+VkResult ResetFences(VkDevice, uint32_t, const VkFence*) {
+	return g_board->Answer("vkResetFences");
+}
+void CmdPipelineBarrier(VkCommandBuffer, VkPipelineStageFlags, VkPipelineStageFlags, VkDependencyFlags, uint32_t, const VkMemoryBarrier*, uint32_t,
+                        const VkBufferMemoryBarrier*, uint32_t, const VkImageMemoryBarrier*) {}
+void CmdWriteTimestamp(VkCommandBuffer, VkPipelineStageFlagBits, VkQueryPool, uint32_t) {}
+void CmdResetQueryPool(VkCommandBuffer, VkQueryPool, uint32_t, uint32_t) {}
+VkResult QueueSubmit(VkQueue, uint32_t, const VkSubmitInfo*, VkFence) {
+	if (const VkResult r = g_board->Answer("vkQueueSubmit"); r != VK_SUCCESS) return r;
+	g_board->submitted++;
+	g_board->busy = true;
+	return VK_SUCCESS;
+}
+VkResult WaitForFences(VkDevice, uint32_t, const VkFence*, VkBool32, uint64_t limit) {
+	if (g_board->late != 0) {
+		g_board->late -= g_board->late > 0 ? 1 : 0;
+		g_board->waited_ns += limit;
+		return VK_TIMEOUT;
+	}
+	g_board->busy = false;
+	return g_board->Answer("vkWaitForFences"); // (also a lost device is done with its work)
+}
+VkResult DeviceWaitIdle(VkDevice) {
+	CHECK(!g_board->busy); // it has no limit: on a GPU that hangs it never comes back
+	return VK_SUCCESS;
+}
+
+PFN_vkVoidFunction Find(const char* name) {
+	static const std::map<std::string, PFN_vkVoidFunction> all = {
+#define FAKE(n) {"vk" #n, reinterpret_cast<PFN_vkVoidFunction>(n)},
+	    FAKE(CreateInstance) FAKE(DestroyInstance) FAKE(EnumeratePhysicalDevices) FAKE(GetPhysicalDeviceProperties) FAKE(GetPhysicalDeviceQueueFamilyProperties)
+	    FAKE(GetPhysicalDeviceMemoryProperties) FAKE(GetPhysicalDeviceFeatures2) FAKE(EnumerateDeviceExtensionProperties) FAKE(CreateDevice) FAKE(DestroyDevice)
+	    FAKE(GetDeviceQueue) FAKE(CreateImage) FAKE(DestroyImage) FAKE(GetImageMemoryRequirements) FAKE(AllocateMemory) FAKE(FreeMemory) FAKE(BindImageMemory)
+	    FAKE(GetMemoryFdKHR) FAKE(CreateCommandPool) FAKE(DestroyCommandPool) FAKE(AllocateCommandBuffers) FAKE(CreateFence) FAKE(DestroyFence)
+	    FAKE(CreateQueryPool) FAKE(DestroyQueryPool) FAKE(GetQueryPoolResults) FAKE(ResetCommandPool) FAKE(BeginCommandBuffer) FAKE(EndCommandBuffer)
+	    FAKE(ResetFences) FAKE(CmdPipelineBarrier) FAKE(CmdWriteTimestamp) FAKE(CmdResetQueryPool) FAKE(QueueSubmit) FAKE(WaitForFences) FAKE(DeviceWaitIdle)
+#undef FAKE
+	};
+	const auto it = all.find(name);
+	return it == all.end() ? nullptr : it->second;
+}
+PFN_vkVoidFunction OfDevice(VkDevice, const char* name) {
+	return Find(name);
+}
+PFN_vkVoidFunction OfInstance(VkInstance, const char* name) {
+	return std::string(name) == "vkGetDeviceProcAddr" ? reinterpret_cast<PFN_vkVoidFunction>(OfDevice) : Find(name);
+}
+} // namespace
+
+// ---- FidelityFX ----
+size_t ffxGetScratchMemorySizeVK(VkPhysicalDevice, size_t) {
+	return 64;
+}
+FfxDevice ffxGetDeviceVK(VkDeviceContext* device) {
+	return device;
+}
+FfxErrorCode ffxGetInterfaceVK(FfxInterface*, FfxDevice, void* scratch, size_t bytes, size_t) {
+	CHECK(scratch != nullptr && bytes == 64);
+	return FFX_OK;
+}
+FfxCommandList ffxGetCommandListVK(VkCommandBuffer command) {
+	return command;
+}
+FfxResourceDescription ffxGetImageResourceDescriptionVK(const VkImage, const VkImageCreateInfo, FfxResourceUsage) {
+	return {};
+}
+FfxResource ffxGetResourceVK(void*, FfxResourceDescription, const wchar_t*, FfxResourceStates) {
+	return {};
+}
+FfxErrorCode ffxFsr3UpscalerContextCreate(FfxFsr3UpscalerContext*, const FfxFsr3UpscalerContextDescription*) {
+	g_board->alive["context"]++;
+	return FFX_OK;
+}
+FfxErrorCode ffxFsr3UpscalerContextDestroy(FfxFsr3UpscalerContext*) {
+	g_board->Destroys("context");
+	return FFX_OK;
+}
+FfxErrorCode ffxFsr3UpscalerContextGetGpuMemoryUsage(FfxFsr3UpscalerContext*, FfxEffectMemoryUsage*) {
+	return FFX_OK;
+}
+FfxErrorCode ffxFsr3UpscalerGetSharedResourceDescriptions(FfxFsr3UpscalerContext*, FfxFsr3UpscalerSharedResourceDescriptions* d) {
+	const auto of = [](FfxCreateResourceDescription& r, FfxSurfaceFormat format) {
+		r.resourceDescription.format = format;
+		r.resourceDescription.width = r.resourceDescription.height = 64;
+	};
+	of(d->dilatedDepth, FFX_SURFACE_FORMAT_R32_FLOAT);
+	of(d->dilatedMotionVectors, FFX_SURFACE_FORMAT_R16G16_FLOAT);
+	of(d->reconstructedPrevNearestDepth, FFX_SURFACE_FORMAT_R32_UINT);
+	return FFX_OK;
+}
+FfxErrorCode ffxFsr3UpscalerContextDispatch(FfxFsr3UpscalerContext*, const FfxFsr3UpscalerDispatchDescription*) {
+	g_board->dispatched++;
+	return FFX_OK;
+}
+
+namespace {
+ImageLayout Layout() {
+	ImageLayout        l;
+	constexpr uint32_t kFormats[] = {71, 22, 29, 1, 1, 71};
+	for (size_t i = 0; i < Wire::kRegions; i++) l.plane[i] = {.offset = 0, .bytes = 0x1000, .w = 128, .h = 64, .bpp = 1, .pitch = 128, .format = kFormats[i]};
+	l.bytes = 0x6000;
+	return l;
+}
+
+// A server on a thread of its own, on a board that the test has set up.
+struct Run {
+	explicit Run(Board with = {}): board(std::move(with)) {
+		g_board = &board;
+		g_log.clear();
+		LogSetSink([](const char* line) {
+			std::lock_guard lock(g_log_mutex);
+			g_log += std::string(line) + "\n";
+		});
+		VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr               = OfInstance;
+		VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceMemoryProperties = GetPhysicalDeviceMemoryProperties;
+		int ends[2];
+		CHECK(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) == 0);
+		link   = std::make_unique<HelperLink>(OwnedFd(ends[0]), Network::Fsr31);
+		server = std::thread([this, end = ends[1]] { Fsr31::Serve(OwnedFd(end), settings); });
+	}
+	~Run() {
+		End();
+		LogSetSink(nullptr);
+	}
+	[[nodiscard]] LayoutEnd   LaidOut() const { return link->Layout(Layout(), 0, {}, 5000).end; }
+	[[nodiscard]] FrameAnswer Frame(uint64_t id) const {
+		FrameNumbers n;
+		n.render = n.output = {128, 64};
+		return link->Render(id, n, [](uint64_t) {});
+	}
+	void End() { // Kyty closes its end, and the server ends
+		link.reset();
+		if (server.joinable()) server.join();
+	}
+
+	Board                       board;
+	Fsr31::Settings             settings;
+	std::unique_ptr<HelperLink> link;
+	std::thread                 server;
+};
+bool Logged(const char* text) {
+	std::lock_guard lock(g_log_mutex);
+	return g_log.find(text) != std::string::npos;
+}
+} // namespace
+
+PICTURE_TEST(Fsr31ServerServes) {
+	Run run;
+	CHECK(run.LaidOut() == LayoutEnd::Ok);
+	for (uint64_t id = 1; id <= 3; id++) {
+		const auto a = run.Frame(id);
+		CHECK(a.end == FrameEnd::Ok && a.gpu_ms == 2.0f);
+	}
+	run.End();
+	CHECK(run.board.submitted == 3 && run.board.dispatched == 3 && run.board.Alive() == 0 && !Logged("error"));
+}
+
+// A frame that takes too long gets no picture. The server then waits for the end of its work, and gives everything back.
+PICTURE_TEST(Fsr31ServerLateFrame) {
+	Run run({.fails = {}, .late = 1});
+	CHECK(run.LaidOut() == LayoutEnd::Ok && run.Frame(1).end == FrameEnd::Refused);
+	run.End();
+	CHECK(run.board.submitted == 1 && run.board.Alive() == 0);
+}
+
+// The device is lost: there is nothing to wait for any more.
+PICTURE_TEST(Fsr31ServerLostDevice) {
+	Run run({.fails = {{"vkWaitForFences", VK_ERROR_DEVICE_LOST}}});
+	CHECK(run.LaidOut() == LayoutEnd::Ok && run.Frame(1).end == FrameEnd::Refused);
+	run.End();
+	CHECK(run.board.waited_ns == 0 && run.board.Alive() == 0 && !Logged("its memory stays"));
+}
+
+// On a GPU that hangs it ends too, within the 5 s that a stop waits for it. What the GPU was given stays, and the log says so.
+PICTURE_TEST(Fsr31ServerFrameNeverEnds) {
+	Run run({.fails = {}, .late = -1});
+	CHECK(run.LaidOut() == LayoutEnd::Ok && run.Frame(1).end == FrameEnd::Refused);
+	run.server.join();
+	CHECK(run.board.waited_ns >= 3'000'000'000 && run.board.waited_ns < 5'000'000'000);
+	CHECK(run.board.alive["image"] == 9 && run.board.alive["context"] == 1 && run.board.alive["pool"] == 1 && run.board.alive["device"] == 1);
+	CHECK(Logged("the GPU is not done with the last frame"));
+	const FrameEnd next = run.Frame(2).end;
+	CHECK(next == FrameEnd::Send || next == FrameEnd::Closed); // Kyty is told by the end of the connection, as always
+}
