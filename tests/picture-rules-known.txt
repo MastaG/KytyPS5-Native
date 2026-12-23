@@ -2,8 +2,7 @@
 function graphics/native_gpu/nativeUpscaler.cpp 151
 function graphics/native_gpu/upscaler/titleProfile.h 210
 getenv graphics/native_gpu/nativeFsr3.cpp 2
-getenv graphics/native_gpu/nativeUpscaler.cpp 62
 getenv graphics/native_gpu/upscaler/titleProfile.h 2
-lines graphics/native_gpu/nativeUpscaler.cpp 4141
+lines graphics/native_gpu/nativeUpscaler.cpp 3187
 title graphics/native_gpu/nativeUpscaler.cpp 15
 title graphics/native_gpu/upscaler/titleProfile.h 1

@@ -2,11 +2,6 @@
 
 namespace Picture::Adapters::Composite {
 
-std::optional<int> RenderSizeFollower::AmongWritten(int seen, int current, std::pair<int, int> written) {
-	const bool one_of_them = seen == written.first || seen == written.second;
-	return one_of_them && seen != current ? std::optional(seen) : std::nullopt;
-}
-
 std::optional<int> RenderSizeFollower::Live(int seen, int current, int highest, bool whole) {
 	if (seen <= 0 || seen < highest || seen == current || !whole) {
 		candidate_ = -1;

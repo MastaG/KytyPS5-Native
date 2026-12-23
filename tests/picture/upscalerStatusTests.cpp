@@ -1,0 +1,178 @@
+#include "graphics/picture/control/turns.h"
+#include "graphics/picture/control/upscalerStatus.h"
+#include "picture/check.h"
+
+#include <string>
+
+using namespace Picture;
+using namespace Picture::Control;
+
+namespace {
+int  g_asked = 0;
+bool Learning() { return true; }
+bool Learned() {
+	g_asked++;
+	return false;
+}
+// A title's own route with HLX FSR 4 running, and the PSSR route with the same.
+UpscalerFacts Runs() {
+	UpscalerFacts f;
+	f.upscaler        = UpscalerKind::Hlx;
+	f.runs            = true;
+	f.title_supported = f.input_proven = true;
+	f.calibrating                      = Learned;
+	return f;
+}
+UpscalerFacts RunsWithPssr() {
+	auto f             = Runs();
+	f.pssr             = true;
+	f.packets.upscaled = true;
+	f.packets.taken    = 100;
+	f.packets.unwritten_ms = 0;
+	return f;
+}
+UpscalerFacts Plain(const char* reason, double seconds) {
+	auto f                  = RunsWithPssr();
+	f.packets.plain_reason  = reason;
+	f.packets.plain_seconds = seconds;
+	return f;
+}
+enum class Lasts { Until, Waits, Starts };
+bool Is(const UpscalerFacts& f, const std::string& running, const std::string& why, Lasts lasts = Lasts::Until) {
+	const auto a = UpscalerState(f);
+	return a.running == running && a.why.find(why) != std::string::npos && (why.empty() == a.why.empty()) && a.waits == (lasts != Lasts::Until) &&
+	       a.starting == (lasts == Lasts::Starts);
+}
+} // namespace
+
+PICTURE_TEST(StatusAsAsked) {
+	CHECK(UpscalerState(Runs()).AsAsked() && UpscalerState(Runs()).asked == "HLX FSR 4.1.2 Lite" && UpscalerState(RunsWithPssr()).AsAsked());
+	auto f     = Runs();
+	f.upscaler = UpscalerKind::Game;
+	f.start_failed = f.jitter_refused = f.frame_failed = true;
+	CHECK(UpscalerState(f).AsAsked()); // nothing of Kyty's was asked for
+	f                 = Runs();
+	f.title_supported = f.runs = false;
+	CHECK(UpscalerState(f).AsAsked());
+	f              = Runs();
+	f.full_missing = true; // it runs, as the smaller one
+	CHECK(Is(f, "HLX FSR 4.1.2 Lite", "not part of the upscaler files") && UpscalerState(f).asked == "HLX FSR 4.1.2 Full");
+	f.pssr     = true;
+	f.packets  = RunsWithPssr().packets;
+	CHECK(Is(f, "HLX FSR 4.1.2 Lite", "not part of the upscaler files"));
+}
+
+PICTURE_TEST(StatusOfTheRun) {
+	for (const bool pssr: {false, true}) {
+		const std::string instead = pssr ? "Plain scaling (softer)" : "Game's own";
+		const auto        with    = [pssr](auto set) {
+            auto f = pssr ? RunsWithPssr() : Runs();
+            f.runs = false;
+            set(f);
+            return f;
+		};
+		CHECK(Is(with([](auto& f) { f.not_built = f.frame_failed = true; }), instead, "at the next game start", Lasts::Waits));
+		CHECK(Is(with([](auto& f) { f.frame_failed = f.start_failed = f.files_missing = true; }), instead, "stopped by itself"));
+		CHECK(Is(with([](auto& f) { f.frame_failed = f.no_memory = true; }), instead, "not enough memory"));
+		CHECK(Is(with([](auto& f) { f.start_failed = f.files_missing = f.no_memory = true; }), instead, "files are missing"));
+		CHECK(Is(with([](auto& f) { f.start_failed = f.no_memory = true; }), instead, "not enough memory"));
+		CHECK(Is(with([](auto& f) { f.start_failed = true; }), instead, "could not start"));
+	}
+}
+
+PICTURE_TEST(StatusOfTheInput) {
+	auto f         = Runs();
+	f.input_proven = false;
+	CHECK(Is(f, "Game's own", "first 3D scene", Lasts::Starts));
+	f.start_failed = true; // (from an earlier try: what the input lacks comes first)
+	CHECK(Is(f, "Game's own", "first 3D scene", Lasts::Starts));
+	f.input_unreadable = true;
+	CHECK(Is(f, "Game's own", "can't read this game's picture"));
+
+	f = Runs();
+	f.runs = false;
+	CHECK(Is(f, "Game's own", "", Lasts::Starts));
+	// Each reason goes before the ones set so far; the TAA is asked about only when nothing else is left to say.
+	f.calibrating = Learning;
+	CHECK(Is(f, "Game's own", "learning", Lasts::Waits));
+	f.calibrating    = Learned;
+	g_asked          = 0;
+	f.jitter_refused = true;
+	CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits));
+	f.refused_size = {1600, 900};
+	CHECK(Is(f, "Game's own", "1600x900", Lasts::Waits));
+	f.hdr_refused = true;
+	CHECK(Is(f, "Game's own", "without HDR") && g_asked == 0);
+}
+
+PICTURE_TEST(StatusOfPackets) {
+	const std::string plain = "Plain scaling (softer)";
+	auto              f     = RunsWithPssr();
+	f.packets.taken         = 0;
+	CHECK(Is(f, "no upscaler yet", "", Lasts::Starts));
+	f.packets.unwritten_ms = -1;
+	CHECK(Is(f, "no upscaler yet", "first 3D scene", Lasts::Starts));
+	f                      = RunsWithPssr();
+	f.packets.unwritten_ms = 4999;
+	CHECK(UpscalerState(f).AsAsked());
+	f.packets.unwritten_ms = 5000;
+	CHECK(Is(f, "Off", "can't use this game's PSSR picture"));
+
+	CHECK(Is(Plain("starting", 0), plain, "", Lasts::Starts) && Is(Plain("starting", 60), plain, "", Lasts::Starts));
+	f               = Plain("starting", 0); // the first start: the picture is there, and plain scaling makes it
+	f.packets.taken = 0;
+	CHECK(Is(f, plain, "", Lasts::Starts));
+	CHECK(UpscalerState(Plain("busy", 4.9)).AsAsked());
+	CHECK(UpscalerState(Plain(nullptr, 60)).AsAsked() && UpscalerState(Plain("starting", -1)).AsAsked()); // plain scaling writes none
+	CHECK(Is(Plain("busy", 5), plain, "keep up", Lasts::Waits) && Is(Plain("pack", 5), plain, "keep up", Lasts::Waits));
+	CHECK(Is(Plain("memory", 5), plain, "needs the memory", Lasts::Waits) && Is(Plain("settings", 5), plain, "Frame generation"));
+	CHECK(Is(Plain("contract", 5), plain, "can't use this game's PSSR picture"));
+	CHECK(Is(Plain("layout", 5), plain, "restarting", Lasts::Waits) && Is(Plain("unavailable", 5), plain, "restarting", Lasts::Waits));
+
+	f          = Plain("own", 5);
+	f.upscaler = UpscalerKind::Game; // no upscaler at all: that lasts until one is chosen
+	CHECK(Is(f, plain, "Choose another Upscaler"));
+	f.packets.plain_seconds = 4;
+	CHECK(UpscalerState(f).AsAsked());
+	f                  = Plain("busy", 60);
+	f.packets.upscaled = false; // a diagnostic mode
+	CHECK(UpscalerState(f).AsAsked());
+}
+
+PICTURE_TEST(StatusRefusal) {
+	Refusal refusal;
+	auto    f     = Runs();
+	f.runs        = false;
+	auto       at = UpscalerRow(UpscalerState(f), refusal.Get(), f);
+	CHECK(at && at->running == "Game's own" && at->waits);
+	refusal.Set(UpscalerKind::HlxDlss, kNoMemoryNow);
+	at = UpscalerRow(UpscalerState(f), refusal.Get(), f);
+	CHECK(at && at->asked == "HLX DLSS (Model E)" && at->running == "HLX FSR 4.1.2 Lite" && at->why == kNoMemoryNow && !at->waits);
+	f.pssr = true;
+	CHECK(UpscalerRow(UpscalerState(f), refusal.Get(), f)->running == "HLX FSR 4.1.2 Lite");
+	f.pssr     = false;
+	f.upscaler = UpscalerKind::Game;
+	CHECK(UpscalerRow(UpscalerState(f), refusal.Get(), f)->running == "Game's own");
+	f.pssr = true;
+	CHECK(UpscalerRow(UpscalerState(f), refusal.Get(), f)->running == kPlainScaling);
+	refusal.Forget();
+	CHECK(!refusal.Get() && !UpscalerRow(UpscalerState(Runs()), refusal.Get(), Runs()));
+}
+
+PICTURE_TEST(StatusTextLines) {
+	CHECK(StatusText({}).empty() && StatusText({.as_asked = false, .upscaler_ms = 5}).empty() && StatusText({.as_asked = true}).empty());
+	CHECK(StatusText({.as_asked = true, .upscaler_ms = 5.04}) == "The upscaler takes 5.0 ms a frame.");
+	const auto all = StatusText({.as_asked = true, .upscaler_ms = 5, .size_no_effect = true, .slower_shaders = true});
+	CHECK(all.find("a frame. Render resolution has no effect") != std::string::npos && all.find("not 4K. A slower version runs") != std::string::npos);
+}
+
+PICTURE_TEST(TurnsAlternate) {
+	LogSetSink([](const char*) { g_asked++; });
+	g_asked = 0;
+	Turns always(0);
+	CHECK(always.Ours(1) && always.Ours(100) && g_asked == 0);
+	Turns turns(2);
+	CHECK(turns.Ours(10) && turns.Ours(11.9) && !turns.Ours(12) && !turns.Ours(13.9) && turns.Ours(14) && !turns.Ours(16.5));
+	CHECK(g_asked == 4);
+	LogSetSink(nullptr);
+}

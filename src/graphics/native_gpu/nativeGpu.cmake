@@ -256,7 +256,7 @@ if(BUILD_TESTING)
     add_dependencies(kyty_tests native_gpu_float_patcher_tests)
 endif()
 
-# The picture path (src/graphics/picture): one program with a file of tests a module. Only the folders that need no game, GPU or settings are in it.
+# The picture path (src/graphics/picture): one program with a file of tests a module. No game, no GPU, no settings: what a module needs is handed to it.
 file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_TESTS_DIR}/picture/*.cpp"
 	"${KYTY_SOURCE_DIR}/common/childLauncher.cpp"
@@ -268,24 +268,21 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/titles/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/*.cpp"
 )
-# Of MAKO FG (framegen/mako, a backend) only what needs no Vulkan, and its switches.
+# Of MAKO FG and FSR 3 (framegen/'s folders, backends) only what needs neither Vulkan nor FidelityFX.
 list(APPEND picture_tests_src
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/channel.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/history.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/model.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/protocol.cpp"
-	"${KYTY_SOURCE_DIR}/graphics/picture/control/makoSwitches.cpp"
-)
-# Of the folders that need more, the files that do not.
-list(APPEND picture_tests_src
-	"${KYTY_SOURCE_DIR}/graphics/picture/control/fsr3Settings.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/dumpFormat.cpp"
 )
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
 target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
-target_link_libraries(picture_tests PRIVATE nlohmann_json::nlohmann_json)
+target_link_libraries(picture_tests PRIVATE nlohmann_json::nlohmann_json fmt::fmt)
 target_compile_definitions(picture_tests PRIVATE KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
 
 if(BUILD_TESTING)

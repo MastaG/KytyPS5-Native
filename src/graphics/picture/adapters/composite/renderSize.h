@@ -3,20 +3,16 @@
 #include <atomic>
 #include <cstdint>
 #include <optional>
-#include <utility>
 
 #include "graphics/picture/base/base.h"
 
 namespace Picture::Adapters::Composite {
 
-// Sizes are levels of the grid that the render presets use; a size that is none is below 0. The upscaler has to start again for another
-// size, so it follows only what lasts. The frames' lock is held, except where it says any thread.
+// Sizes are levels of the grid that the render presets use (titles/renderSize.h, which also follows the sizes a start has written); a size that
+// is none is below 0. The upscaler has to start again for another size, so it follows only what lasts. The frames' lock is held, except where
+// it says any thread.
 class RenderSizeFollower {
 public:
-	// The start has written two sizes, one for each of the game's display modes: `seen` shows which mode is on. The level to go to, if it is
-	// another than `current`.
-	static std::optional<int> AmongWritten(int seen, int current, std::pair<int, int> written);
-
 	// The player has changed the render size in the game. Followed after kFramesToFollow frames of it in a row, if it is at or below the
 	// size the upscaler writes (level `highest`) and the TAA works at it throughout (`whole`).
 	static constexpr unsigned kFramesToFollow = 30;

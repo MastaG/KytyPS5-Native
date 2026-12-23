@@ -22,6 +22,7 @@
 #include <utility>
 #include <vector>
 
+#include "graphics/picture/control/settings.h"
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/gpu/touchedRegisters.h"
 
@@ -49,26 +50,17 @@ struct Boundary {
 using Picture::Gpu::kTouchedSh;
 
 // ---- User settings (in-game menu "Upscaling"), live and persisted per title in _Upscaling/<title>.json ----
-// Hlx = HLX FSR 4, HlxDlss = HLX DLSS Model E (the Wine helper); Fsr3 = FidelityFX FSR 3.1 in this process (nativeFsr3.h);
-// HlxFull = HLX FSR 4 Full (HelixSR's full FSR 4.1.2 network: the same helper and wire as Hlx, its own DLL from the
-// release's HelixSR Scaler folder, dlls/hlx-full/). Appended, so the values of the others stay.
-enum class UpscalerKind : int { Game = 0, Hlx = 1, HlxDlss = 2, Fsr3 = 3, HlxFull = 4, Count };
-enum class Preset : int { Dynamic = 0, Dlaa, UltraQuality, Quality, Balanced, Performance, UltraPerformance, Custom, Count };
-// Render levels: 128x72 steps from 3840x2160. 0..15 are the title's own table (down to 1920x1080); 16..24 continue
-// the same steps below it (1792x1008 .. 768x432) through level 15's entry.
-constexpr int kLevelLowest = 24;
-struct Settings {
-	UpscalerKind upscaler = UpscalerKind::Game;
-	Preset       preset   = Preset::Dynamic;
-	int          level    = -1; // -1: the title's own dynamic resolution
-	int          output_h = 0;  // HLX's output resolution: 1800 (3200x1800) or 1440 (2560x1440); 0 the title's (4K)
-	// FSR 3.1.4 (Kyty)'s RCAS sharpening in tenths: 0 off, 1..10 = 0.1..1.0; -1 what the title passes its own upscaler (a
-	// TAA title: none). Per game (the menu file), live.
-	int          sharpness = -1;
-};
+using Picture::Control::FrameGenMode;
+using Picture::Control::FrameGenName;
+using Picture::Control::IsMako;
+using Picture::Control::Settings;
+using Picture::Control::UpscalerKind;
+using Picture::Control::UpscalerName;
+using Picture::Titles::Preset;
+using Picture::Titles::PresetName;
 // True when the running executable is the one its title profile describes (checked in guest memory).
 bool                          TitleSupported();
-// The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: ApplyLevel).
+// The title's own dynamic-resolution table is mapped (Kyty's presets then fix its render size: titles/resolutionTable.h).
 bool                          RenderTableMapped();
 // The Home menu's Render resolution rows on a mapped table (loader/renderResolution.h; KYTY_RENDER_RESOLUTION at start).
 // The level override applies at the 4K output only, once the title's FSR3 hook has run; the game clamps it to the
@@ -103,8 +95,6 @@ bool                          CompositeSdrOnly(); // the profile's composite rou
 bool                          GameStretches(); // the game's own TAA keeps the render size; its last pass stretches the picture to the output
 bool                          FullAskedMissing(); // HLX FSR 4.1.2 Full asked at start, its DLL missing: Lite runs (G47 A3)
 bool                          FgDynamicOnly();    // the profile takes FSR 3.1.4 FG in the dynamic mode only (G37)
-const char*                   PresetName(Preset p);
-const char*                   UpscalerName(UpscalerKind u);
 // Whether the upscaler's files are on this PC: false for HlxFull without dlls/hlx-full (a HelixSR release without it),
 // true for the others (their own checks: HLX DLSS's one-time setup, the status line).
 bool                          UpscalerAvailable(UpscalerKind u);
@@ -190,24 +180,15 @@ uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute);
 // ---- What frame generation reads (made by graphics/picture: framegen/roleImages.h, adapters/guideCopy.h, adapters/hud/) ----
 // Each upscaling of a title's own, with any upscaler, also leaves the frame's depth and motion vectors in a buffer of Kyty's, which the
 // presenter imports as a DMA-BUF. The presenter takes the set of the frame it shows and gives it back when it has read it.
-// Fsr3: one generated frame per real one, the title at half the refresh rate. Fsr3Dynamic: frames generated only for
-// the vblanks the title misses (60 real frames: none; 45: 15; 30: one per real frame; 20: two).
-// Mako: MAKO FG by Eugenio Segala in its own program (presentation/window/makoFrameGen.h), 2x as Fsr3, for any title
-// (no profile or guides needed); only with KYTY_FRAMEGEN=mako at start, and the menu then offers Off and it alone.
-enum class FrameGenMode : int { Off = 0, Fsr3 = 1, Fsr3Dynamic = 2, Mako = 3, MakoDynamic = 4, Count };
-// MAKO FG, fixed 2x (mako) or the dynamic cadence (mako_dynamic: the presenter's DynamicTick drives it, gaps.md G52).
+// MAKO FG needs no profile or guides; it runs only with KYTY_FRAMEGEN=mako at start, and the menu then offers Off and it alone.
 // (Defined with MakoDynamic: the menu offers mako_dynamic only in a build that runs it, gameMenu.cpp.)
 #define KYTY_MAKO_DYNAMIC 1
-constexpr bool IsMako(FrameGenMode m) {
-	return m == FrameGenMode::Mako || m == FrameGenMode::MakoDynamic;
-}
 FrameGenMode FrameGen();
 // The title's profile names the pass that draws the scene into its display, so a frame can have a picture without HUD (FgFrame::hudless_ok).
 bool         FgHasHudless();
 // What the title's depth is like: Picture::Adapters::kDepthInverted, kDepthInfinite.
 uint32_t     FgDepthFlags();
 void         SetFrameGen(FrameGenMode m);
-const char*  FrameGenName(FrameGenMode m);
 // Why frame generation waits (memory, the upscaler starts first), as a fallback's `why`; else empty.
 std::string  FrameGenStatus();
 // The setting is on and not paused for memory: the presenter generates frames.

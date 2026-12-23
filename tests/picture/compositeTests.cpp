@@ -15,13 +15,6 @@ using namespace PictureTests;
 
 // ---- The render size ----
 
-PICTURE_TEST(RenderSizeAmongWritten) {
-	const std::pair written {15, 10};
-	CHECK(RenderSizeFollower::AmongWritten(10, 15, written) == 10 && RenderSizeFollower::AmongWritten(15, 10, written) == 15);
-	CHECK(!RenderSizeFollower::AmongWritten(15, 15, written) && !RenderSizeFollower::AmongWritten(12, 15, written));
-	CHECK(!RenderSizeFollower::AmongWritten(-1, 15, written));
-}
-
 PICTURE_TEST(RenderSizeFollowsWhatLasts) {
 	RenderSizeFollower f;
 	const auto         frames = [&f](int n, int seen, int highest = 0, bool whole = true) {
