@@ -42,7 +42,7 @@ public:
 	void Retire();
 
 private:
-	void MakeMako(bool dynamic);
+	void MakeMako();
 
 	GraphicContext&                                     m_graphics;
 	CommandScheduler&                                   m_scheduler;

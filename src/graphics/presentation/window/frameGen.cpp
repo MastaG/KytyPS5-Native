@@ -9,7 +9,7 @@
 #include "graphics/presentation/window/frameGenSetting.h"
 #include "graphics/presentation/window/presenterFrames.h"
 
-#include <cstdio>
+#include <utility>
 
 namespace Libs::Graphics::FrameGen {
 namespace {
@@ -133,7 +133,7 @@ Generators::~Generators() {
 	if (m_errands != nullptr) m_errands->WaitForAll();
 }
 
-void Generators::MakeMako(bool dynamic) {
+void Generators::MakeMako() {
 	if (MakoSwitches::LocalSelected()) {
 		m_mako = MakoFg::MakeRuntime(m_graphics, m_scheduler, *m_errands, kGuides, MakoSwitches::ReadRuntimeSettings());
 	} else {
@@ -142,14 +142,14 @@ void Generators::MakeMako(bool dynamic) {
 		settings.package = MakoModel::HostPackage();
 		m_mako           = MakoFg::MakeProgram(m_graphics, m_scheduler, *m_errands, std::move(settings));
 	}
-	if (dynamic && !m_mako->CanDynamic()) {
-		std::fprintf(stderr, "[MAKO FG] the dynamic cadence (KYTY_FRAMEGEN=mako_dynamic) needs Kyty's runtime "
-		                     "(MAKO FG variant: a Kyty one): MAKO FG's program generates nothing at it\n");
-	}
 }
 
 bool Generators::Ready(const Grant& grant) {
 	if (m_grant != grant) {
+		if (grant.choice.maker == Maker::Mako && grant.choice.dynamic && !MakoSwitches::LocalSelected()) {
+			NativeUpscaler::FgBroke("MAKO FG's own program has no dynamic mode. Choose another MAKO FG variant for it");
+			return false;
+		}
 		if (!NativeUpscaler::FgHold(grant)) return false;
 		m_grant   = grant;
 		m_errands = grant.errands;
@@ -157,7 +157,7 @@ bool Generators::Ready(const Grant& grant) {
 		if (grant.choice.maker == Maker::Fsr3) {
 			m_fsr3 = NewFsr3(m_graphics);
 		} else {
-			MakeMako(grant.choice.dynamic);
+			MakeMako();
 		}
 	}
 	return m_mako == nullptr || m_mako->Ready();

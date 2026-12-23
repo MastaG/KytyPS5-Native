@@ -8,6 +8,7 @@
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/window/frameGenPresenter.h"
+#include "graphics/presentation/window/makoVariant.h"
 
 #include <algorithm>
 #include <array>
@@ -58,6 +59,7 @@ struct World {
 	bool     ended = false;                 // MAKO FG's generator, by itself
 	bool     ready = true;                  // MAKO FG's generator is there, not still starting
 	int      losses = 0;                    // how often the stage was told
+	std::string broke;                      // why nothing comes, as the stage is told
 	int      spare_frames = 0;              // how often the pool was told that frame generation has begun, and not that it has ended
 	std::vector<Picture::Size> sizes;       // of the shown frames, as the stage is told
 	Picture::Size              largest;     // that it has room for; 0 x 0: any
@@ -119,7 +121,7 @@ void FgLetGo() {
 }
 void     FgWorked() {}
 void     FgWorks() {}
-void     FgBroke(const char*) {}
+void     FgBroke(const char* why) { g.broke = why; }
 void     FgLost(const Grant& grant) {
 	CHECK(g.generators == 1);
 	if (grant != g.grant) return;
@@ -488,6 +490,34 @@ void GeneratorThatStarts() {
 		side.Clear();
 	}
 }
+// ---- MAKO FG's own program makes only the frame halfway: it is not started for the dynamic cadence, and the player reads why nothing comes ----
+void ProgramThatIsNotDynamic() {
+	Begin("ProgramThatIsNotDynamic", 0, {Maker::Mako, true});
+	MakoVariant::SetCurrent(MakoVariant::Kind::Program);
+	Side       side;
+	const auto flips = [&] {
+		for (int i = 0; i < 20; i++) {
+			g.now += 1.0 / 30;
+			side.Flip(side.NewFrame());
+			(void)side.framegen.Vblank();
+		}
+	};
+	flips();
+	CHECK(g.made == 0 && !g.held && !g.broke.empty() && g.shown_generated == 0 && g.shown.size() >= 18 && g.sets.empty());
+	g.broke.clear();
+	g.Allow({Maker::Mako});
+	flips();
+	CHECK(g.made == 1 && g.broke.empty());
+	g.Allow({Maker::Fsr3, true}); // (the variant is of no concern to it)
+	flips();
+	CHECK(g.made == 2 && g.broke.empty());
+	MakoVariant::SetCurrent(MakoVariant::Kind::Flow);
+	g.Allow({Maker::Mako, true, 1});
+	flips();
+	CHECK(g.made == 3 && g.broke.empty());
+	g.Allow({});
+	side.Clear();
+}
 // ---- The stage hears of another size before a generator gets a frame of it, and once ----
 void FramesOfAnotherSize() {
 	for (const Choice& choice: kChoices) {
@@ -546,6 +576,7 @@ int main() {
 	GrantThatEnds();
 	GeneratorThatEnds();
 	GeneratorThatStarts();
+	ProgramThatIsNotDynamic();
 	FramesOfAnotherSize();
 	VblanksBeforeTheDynamicCadence();
 	std::printf("PresenterFrameGenTests: ok\n");
