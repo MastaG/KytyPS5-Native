@@ -24,7 +24,6 @@
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/taaRoute.h"
 #include "graphics/picture/run/title.h"
-#include "graphics/picture/run/upscaler.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/session.h"
@@ -37,14 +36,14 @@ namespace {
 // ---- What the menu is told (graphics/picture/control/upscalerStatus.h) ----
 Control::UpscalerFacts UpscalerFactsNow() {
 	const auto             up  = g_choices.Now().upscaler;
-	const auto             run = g_session.Now();
+	const auto             run = g_upscaler.Session().Now();
 	Control::UpscalerFacts f {.upscaler = up, .full_missing = g_choices.FullMissing()};
 	f.not_built    = up == UpscalerKind::HlxDlss && !HlxDlssBuilt();
 	f.frame_failed = run.failed == Upscale::FailedAt::Frame;
 	f.start_failed = run.failed == Upscale::FailedAt::Start;
 	f.no_memory    = run.no_room;
-	f.gpu_stuck    = g_session.GpuStuckTwice();
-	f.files_missing = f.start_failed && up != UpscalerKind::Fsr3 && !Upscale::HelperSetUp(HlxPaths());
+	f.gpu_stuck    = g_upscaler.Session().GpuStuckTwice();
+	f.files_missing = f.start_failed && up != UpscalerKind::Fsr3 && !Upscale::HelperSetUp(g_switches.helper.paths);
 	f.runs         = Upscale::IsUp(run);
 	f.pssr         = g_title.PssrRoute();
 	if (f.pssr) {
@@ -57,8 +56,8 @@ Control::UpscalerFacts UpscalerFactsNow() {
 		return f;
 	}
 	f.title_supported  = g_choices.Offered();
-	f.own_lent         = g_pool.Away();
-	f.own_waits        = g_pool.Short() && Upscale::GameUpscales(run, g_choices.Upscales());
+	f.own_lent         = g_upscaler.GameMemory().Away();
+	f.own_waits        = g_upscaler.GameMemory().Short() && Upscale::GameUpscales(run, g_choices.Upscales());
 	f.packets_refused  = g_switches.pssr.mode == Pssr::Mode::HlxHdr && !g_title.PssrSession() && g_pssr.Now().unwritten_ms >= 0;
 	f.old_profile      = g_title.Profile().outdated;
 	f.input_proven     = g_title.Verified();
@@ -74,11 +73,11 @@ Control::UpscalerFacts UpscalerFactsNow() {
 
 // HLX DLSS on Vulkan was asked for, and the helper says it serves on D3D12. A helper that does not say is not reported.
 bool BackendFellBack() {
-	return g_switches.helper.vulkan && g_choices.Now().upscaler == UpscalerKind::HlxDlss && Upscale::IsUp(g_session.Now()) &&
-	       g_session.RunsOn().on == Wire::kRunsD3d12;
+	return g_switches.helper.vulkan && g_choices.Now().upscaler == UpscalerKind::HlxDlss && Upscale::IsUp(g_upscaler.Session().Now()) &&
+	       g_upscaler.Session().RunsOn().on == Wire::kRunsD3d12;
 }
 void LogBackend() {
-	std::string why = g_session.RunsOn().why;
+	std::string why = g_upscaler.Session().RunsOn().why;
 	if (why.empty()) why = "the helper did not take its Vulkan route";
 	static std::string logged; // (GameMenuTick: one thread at a time)
 	if (why == std::exchange(logged, why)) return;
@@ -114,11 +113,11 @@ std::string Status() {
 	const auto out  = g_choices.LastOutput();
 	const bool ours = now.upscaler != UpscalerKind::Game, runs = ours && Control::UpscalerState(UpscalerFactsNow()).AsAsked();
 	return Control::StatusText({.as_asked       = runs,
-	                            .upscaler_ms    = static_cast<double>(g_last_hlx_ms.load()),
+	                            .upscaler_ms    = static_cast<double>(g_upscaler.LastMs()),
 	                            .output_unused  = ours && g_choices.OutputUnused(),
 	                            .sized_in_play  = g_title.Profile().render_sizes.has_value(),
 	                            .size_no_effect = g_title.Profile().render_sizes && now.level >= 0 && out != Picture::Size {} && out != Titles::kFullOutput,
-	                            .slower_shaders = runs && now.upscaler == UpscalerKind::Hlx && !HlxTierNote().empty(),
+	                            .slower_shaders = runs && now.upscaler == UpscalerKind::Hlx && !g_upscaler.TierNote().empty(),
 	                            .old_profile    = g_title.Profile().outdated});
 }
 
@@ -142,7 +141,7 @@ void FallbackTick() {
 	const auto up = g_choices.Now().upscaler;
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
 	if (g_title.Profile().taa && !g_title.Profile().taa->upscaling_shaders.empty()) kEmulator.want_upsampling(up != UpscalerKind::Game);
-	if (up == UpscalerKind::Hlx) (void)HlxTierNote(); // (its log line comes also when no menu is opened)
+	if (up == UpscalerKind::Hlx) (void)g_upscaler.TierNote(); // (its log line comes also when no menu is opened)
 	// Without a grant the stage says why (FgFacts). With one: a frame refused for its jitter has no guides either, whichever upscaler runs.
 	const bool        takes = g_guides.Stage().Runs() && g_guides.ReadsGuides(g_guides.Chosen()) && !g_title.Calibrating();
 	const std::string shown = Control::WhyNoGuides(kEmulator.guides_missing(takes)), why = takes && JitterRefused() ? Control::kUnusable : shown;
@@ -152,7 +151,7 @@ void FallbackTick() {
 	if (d3d12) LogBackend();
 	Picture::Run::Report("hlx_backend", d3d12 ? std::optional<Control::Shortfall>({"Vulkan", "D3D12", "it did not start on this PC"}) : std::nullopt);
 	// (a helper that ended is being cleared away, 5 s at most: how it ended, the reason to give, is known after that)
-	if (const auto run = g_session.Now(); run.failed == Upscale::FailedAt::Frame && Upscale::StopAhead(run)) return;
+	if (const auto run = g_upscaler.Session().Now(); run.failed == Upscale::FailedAt::Frame && Upscale::StopAhead(run)) return;
 	const auto facts = UpscalerFactsNow();
 	const auto state = Control::UpscalerState(facts);
 	Picture::Run::Report("upscaler", Control::UpscalerRow(state, g_refusal.Get(), facts));

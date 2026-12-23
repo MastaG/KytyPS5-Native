@@ -28,20 +28,14 @@
 #include "graphics/picture/gpu/controlLayout.h"
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/image.h"
-#include "graphics/picture/gpu/kfd.h"
-#include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/run/choices.h"
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/guides.h"
 #include "graphics/picture/run/hudPicture.h"
 #include "graphics/picture/run/ownPage.h"
 #include "graphics/picture/run/title.h"
+#include "graphics/picture/run/upscaler.h"
 #include "graphics/picture/upscale/frameWorker.h"
-#include "graphics/picture/upscale/helperLink.h"
-#include "graphics/picture/upscale/imageLayout.h"
-#include "graphics/picture/upscale/session.h"
-#include "graphics/picture/upscale/sharedImages.h"
-#include "graphics/picture/upscale/wire.h"
 
 namespace NativeUpscaler {
 
@@ -60,35 +54,11 @@ using Picture::Facts::TitleProfile;
 namespace Gpu = Picture::Gpu;
 using Gpu::kSlots;
 using Gpu::SetId;
-using Region = Gpu::LinearPlane;
-
-// A buffer that stays until the process ends: nothing here knows when the GPU or the presenter has read it for the last time.
-struct KfdBuffer: Gpu::OwnedBuffer {
-	uint64_t va = 0, size = 0;
-	uint8_t* cpu = nullptr;
-	bool     Create(uint64_t bytes, bool uncached) {
-		Keep();
-		const bool ok = OwnedBuffer::Create(bytes, uncached);
-		va            = Va();
-		size          = Size();
-		cpu           = Cpu();
-		return ok;
-	}
-};
 
 constexpr uint64_t kStamps         = Gpu::Get(SetId::Stamps).at;
 
-// The images the running upscaler was laid out for, by Res; kExposure unused.
-struct Layout {
-	std::array<Region, kResCount>                region {};
-	std::array<Gpu::Texture, kResCount> hlx {}; // the server's shared textures
-	uint64_t                                     bytes = 0;
-};
-
 namespace Upscale = Picture::Upscale;
 namespace Wire    = Picture::Upscale::Wire;
-constexpr unsigned kHlxOrder[6] = {kColor, kDepth, kMotion, kReactive, kComposition, kOutput}; // (Wire::Region order)
-static_assert(Wire::kRegions == 6);
 
 // Per display buffer, the boundaries of the last frames drawn into it (translation order, newest last).
 struct FgDisplayRecord {
@@ -110,27 +80,13 @@ extern const Control::Switches& g_switches;
 
 // The player's choices.
 extern Picture::Run::Choices&  g_choices;
-extern std::atomic<bool>       g_output_kept_told;
 extern Control::Refusal        g_refusal;
-extern std::atomic<float>      g_last_hlx_ms;
 
 // The upscaler that runs.
 extern Picture::Run::OwnPage&             g_page;
-extern KfdBuffer                          g_staging;
-extern Layout                             g_layout;
-extern std::atomic<uint32_t>              g_layout_flags;
-extern std::atomic<int>                   g_layout_hdr;
-extern std::atomic<uint32_t>              g_pssr_layout_out_w;
-extern std::atomic<uint32_t>              g_pssr_layout_out_h;
-extern Upscale::SharedImages&             g_images;
-extern Upscale::Session&                  g_session;
+extern Picture::Run::Upscaler&            g_upscaler;
 extern Upscale::FrameWorker&              g_worker;
 extern const Upscale::FrameWorker::Gates& g_gates;
-extern const Upscale::Pipelining          g_pipelining;
-extern Picture::Upscale::FitPolicy        g_fit;
-extern std::atomic<bool>                  g_fit_out_extent;
-extern Memory::LentMemory                 g_pool;
-extern std::atomic<bool>                  g_hlx_reset;
 
 // The game's frames (g_mutex: the frames' lock).
 extern std::mutex                            g_mutex;

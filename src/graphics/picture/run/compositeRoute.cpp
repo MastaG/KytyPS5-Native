@@ -31,7 +31,7 @@ const char* LastPassName(Composite::LastPass pass) {
 void NoteLastPass(Composite::LastPass pass) {
 	if (g_title.DrewLastPass(pass)) {
 		LogJson("{\"event\":\"composite_variant\",\"pass\":\"%s\",\"scene_format\":%u,\"hlx_flags_for\":%d}", LastPassName(pass), g_title.LastPassScene().scene_format,
-		        g_layout_hdr.load());
+		        static_cast<int>(g_upscaler.LastPass()));
 	}
 }
 void NoteStrictFrame(const Snapshot& s) {
@@ -40,7 +40,7 @@ void NoteStrictFrame(const Snapshot& s) {
 	LogJson("{\"event\":\"exact_inputs\",\"frames\":%llu,\"resets\":%llu,\"mask\":%d,\"live_camera\":%d,\"near\":%.6g,\"far\":%.6g,"
 	        "\"fov\":%.6g,\"flags\":\"0x%x\"}",
 	        static_cast<unsigned long long>(counts.frames), static_cast<unsigned long long>(counts.resets), s.res[kReactive].present ? 1 : 0,
-	        s.live_camera ? 1 : 0, s.n.near_plane, s.n.far_plane, s.n.fov_y, g_layout_flags.load());
+	        s.live_camera ? 1 : 0, s.n.near_plane, s.n.far_plane, s.n.fov_y, g_upscaler.Flags());
 }
 bool LastPassArmed() {
 	std::lock_guard lock(g_mutex);
@@ -50,10 +50,10 @@ bool LastPassArmed() {
 std::shared_ptr<Snapshot> TakeLastPass(uint64_t packet, uint64_t ps, const Composite::DrawInputs& draw, Boundary* out) {
 	const bool strict = g_title.ExactInputs() != nullptr;
 	std::lock_guard lock(g_mutex);
-	if (!g_session.Running()) return nullptr; // (asked again: a stop looks under this lock too, and then frees the images. Reading them hangs the GPU)
+	if (!g_upscaler.Session().Running()) return nullptr; // (asked again: a stop looks under this lock too, and then frees the images. Reading them hangs the GPU)
 	const auto      frame = g_handover.Take({.packet = packet, .shader = ps, .scene = draw.scene, .scene_at = draw.scene_at, .level = g_choices.Now().level, .strict = strict,
-	                                         .display_scene = g_title.LastPassScene().display_colours, .upscaler_flags = g_layout_flags.load(std::memory_order_acquire)},
-	                                        RunsImages(), MonoSec());
+	                                         .display_scene = g_title.LastPassScene().display_colours, .upscaler_flags = g_upscaler.Flags()},
+	                                        g_upscaler.ImagesForCommands(), MonoSec());
 	if (!frame) return nullptr;
 	const auto s = std::make_shared<Snapshot>(*frame);
 	s->id        = ++g_sequence;
@@ -80,8 +80,8 @@ bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud
 		}
 	} const ends_here;
 	const uint32_t at = Composite::LastPassUserData(P);
-	if (!g_title.Verified() || g_title.Calibrating() || !g_session.Running() || at + 1u >= 16u || ((ud_have >> at) & 3u) != 3u) return false;
-	if (static FirstFew tell {2}; g_layout_hdr.load() >= 0 && g_layout_hdr.load() != static_cast<int>(pass) && tell()) {
+	if (!g_title.Verified() || g_title.Calibrating() || !g_upscaler.Session().Running() || at + 1u >= 16u || ((ud_have >> at) & 3u) != 3u) return false;
+	if (static FirstFew tell {2}; g_upscaler.LastPass() != Composite::LastPass::None && g_upscaler.LastPass() != pass && tell()) {
 		LogJson("{\"event\":\"composite_variant_changed\",\"pass\":\"%s\"}", LastPassName(pass)); // (the upscaler was made for the other one's colours)
 	}
 	const auto level = Titles::LevelSize(g_choices.Now().level);

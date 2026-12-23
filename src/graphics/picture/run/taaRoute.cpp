@@ -122,7 +122,7 @@ void FirstTaaRun() {
 Taa::Adapter::Route TaaRoute() {
 	const auto* exact = g_title.ExactInputs();
 	return {.exact          = g_choices.Upscales() && !g_title.Calibrating() ? exact : nullptr,
-	        .creation_flags = g_layout_flags.load(std::memory_order_acquire)};
+	        .creation_flags = g_upscaler.Flags()};
 }
 void HandOverTaa(const Taa::Run& run, Snapshot s) {
 	std::lock_guard guard(g_mutex);

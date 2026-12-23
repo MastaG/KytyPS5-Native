@@ -12,8 +12,6 @@
 
 namespace NativeUpscaler {
 
-UpscalerImages RunsImages(); // (the running upscaler's)
-Admission AskRun(const Snapshot& s, const AdmissionFacts& f);
 Picture::FrameGen::Stage::Facts FgFacts(); // (a hook of the stage's)
 bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool reader, Boundary* out);
 

@@ -1,29 +1,132 @@
-// The upscaler that runs or starts: which network, the room for it, the images it is laid out for, its start and its stop.
+// The upscaler that runs or starts: which network, the room it needs, the images it is laid out for, its server (upscale/session.h), and the working
+// memory that the game's own FSR 3 lends to the system meanwhile.
+//
+// No lock of its own: Session, SharedImages, LentMemory and FitPolicy have theirs. RECORD asks for a start and never waits; the start's work runs on a
+// thread that the session makes, which also writes what the images are and what the network was told (Images and the questions beside it). RECORD reads
+// those of a running upscaler alone, under the frames' lock, which the frame worker takes before it lets the images go.
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <cstdint>
+#include <functional>
 #include <string>
 
-#include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/adapters/capturedFrame.h"
+#include "graphics/picture/adapters/composite/lastPassDraw.h"
+#include "graphics/picture/adapters/frameCommands.h"
+#include "graphics/picture/adapters/frameFit.h"
+#include "graphics/picture/adapters/writerChoice.h"
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/control/settings.h"
+#include "graphics/picture/gpu/image.h"
+#include "graphics/picture/gpu/kfd.h"
+#include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/memory/room.h"
-#include "graphics/picture/run/state.h"
+#include "graphics/picture/run/choices.h"
+#include "graphics/picture/run/emulator.h"
+#include "graphics/picture/run/guides.h"
+#include "graphics/picture/run/ownPage.h"
+#include "graphics/picture/run/title.h"
+#include "graphics/picture/upscale/fsr31/host.h"
+#include "graphics/picture/upscale/helperLink.h"
 #include "graphics/picture/upscale/helperProcess.h"
+#include "graphics/picture/upscale/imageLayout.h"
+#include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
+#include "graphics/picture/upscale/sharedImages.h"
 
-namespace NativeUpscaler {
+namespace Picture::Run {
 
-const Upscale::HelperPaths& HlxPaths();
-Upscale::TierNote& HlxTier();
-std::string HlxTierNote();
-void StartWorker();
-void RequestHlxStop();
-void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t have_h);
-Upscale::Network ChosenNetwork();
-bool InitDevice(const Snapshot& s);
-void ImagesGone();
-void PoolTakeSoon();
-long NeedMiB(UpscalerKind up, int render_h, int output_h);
-Memory::Room RoomFor(UpscalerKind up, int render_h, int output_h, long given_back, const char* where);
-bool MakeRoom(const Snapshot& s);
+class Upscaler {
+public:
+	// `wake_worker`: there is something to stop; the frame worker, which does it, must run.
+	Upscaler(Title& title, Choices& choices, Guides& guides, OwnPage& page, const Emulator& emulator, std::function<void()> wake_worker);
+	Upscaler(const Upscaler&)            = delete;
+	Upscaler& operator=(const Upscaler&) = delete;
 
-} // namespace NativeUpscaler
+	// ---- Its run ----
+	Upscale::Session&                        Session() { return session_; }
+	[[nodiscard]] const Upscale::Session&    Session() const { return session_; }
+	[[nodiscard]] const Upscale::Pipelining& Pipelining() const { return pipelining_; }
+	// RECORD: whether the upscaler takes a frame, and where none runs and one may, its start.
+	Adapters::Admission Ask(const Adapters::CapturedFrame& frame, const Adapters::AdmissionFacts& facts);
+	void                AskStop() { session_.AskStop(); } // it goes once no frame of it is owed, and with it its memory
+	void                BeginHistory() { history_begins_.store(true); } // the next frame builds on none before it
+	bool                TakeHistoryBegins() { return history_begins_.exchange(false); }
+
+	// ---- What it was made for ----
+	struct Layout { // by role; kExposure unused
+		Adapters::Planes                                 region {};
+		std::array<Gpu::Texture, Adapters::kResCount> image {}; // the server's, shared
+	};
+	[[nodiscard]] const Layout&             Images() const { return layout_; }
+	[[nodiscard]] Adapters::UpscalerImages  ImagesForCommands() const { return {layout_.region, layout_.image}; }
+	[[nodiscard]] uint32_t                  Flags() const { return flags_.load(std::memory_order_acquire); } // the network's creation flags; 0: none ran yet
+	[[nodiscard]] Adapters::Composite::LastPass LastPass() const { return last_pass_.load(); } // the colours are this one's; None: none ran yet
+	// The output of the game's PSSR context. Its own output image is smaller with "Upscale to" 1800p or 1440p, so packets are compared with this.
+	[[nodiscard]] Size                      PacketOutput() const { return {packet_output_w_.load(), packet_output_h_.load()}; }
+	[[nodiscard]] bool                      OutputAsTarget() const { return output_as_target_.load(); } // Upscale::ImageLayout::output_as_target
+	uint64_t MarkUse(Upscale::Reader reader, uint64_t frame) { return images_.Mark(reader, frame); }
+
+	// KYTY_UPSCALER_FIT=1: the shared images, and with them every server's context, take the job's size instead of the largest a title of its kind
+	// reaches. Measured without a game (native_fsr3_bench, 2026-12-12), a 2560x1440 job: FSR 3.1.4 (Kyty) 706 -> 334 MiB, HLX FSR 4 677 -> 477.
+	[[nodiscard]] bool Fits() const { return fit_.On(); }
+	void               Fitted() { fit_.Fitted(); }
+	void               TooSmallFor(const Adapters::FrameFit::TooSmall& frame); // for a frame; it may start again with larger images
+
+	// ---- Memory ----
+	// What an upscaler takes at these heights (image-options.json, "memory"). -1: not known.
+	[[nodiscard]] long NeedMiB(Control::UpscalerKind upscaler, int render_h, int output_h) const;
+	// Whether it fits beside the title. `given_back`: what goes back before it starts. Reads /proc.
+	Memory::Room       RoomFor(Control::UpscalerKind upscaler, int render_h, int output_h, long given_back, const char* where) const;
+	Memory::LentMemory&                     GameMemory() { return game_memory_; }
+	[[nodiscard]] const Memory::LentMemory& GameMemory() const { return game_memory_; }
+	void                                    GiveGameMemoryBack(); // on a thread of its own, unless an upscaler of Kyty's is chosen again
+	[[nodiscard]] const Gpu::OwnedBuffer&   Staging() const { return staging_; } // the diagnostic modes' linear images
+
+	// ---- The frame worker ----
+	void Served(const Adapters::CapturedFrame& frame, float gpu_ms);
+	void ImagesGone();
+
+	// ---- What the player is told ----
+	[[nodiscard]] float LastMs() const { return last_ms_.load(); } // of the last frame, on the GPU
+	std::string         TierNote() { return tier_.Note(MonoSec()); } // which shader set FSR 4 took (Upscale::TierNote). Reads a file: never once a frame
+
+private:
+	[[nodiscard]] Upscale::Network     Chosen() const;
+	uint32_t                           CreateFlags(uint32_t packet_flags);
+	[[nodiscard]] Size                 PacketRender(const Adapters::CapturedFrame& s) const;
+	[[nodiscard]] Upscale::LayoutFacts FactsOf(const Adapters::CapturedFrame& s) const;
+	void                               LogLayout(const Upscale::LayoutFacts& facts, const Upscale::Fit& fit, const Upscale::ImageLayout& layout);
+	bool                               MakeRoom(const Adapters::CapturedFrame& s);
+	bool                               SetUp(const Adapters::CapturedFrame& s);
+	bool                               SetUpStaging(uint64_t bytes);
+
+	Title&          title_;
+	Choices&        choices_;
+	Guides&         guides_;
+	OwnPage&        page_;
+	const Emulator& emulator_;
+
+	std::atomic<bool>  output_kept_told_ {false};
+	std::atomic<bool>  history_begins_ {true};
+	std::atomic<float> last_ms_ {0.0f};
+
+	std::atomic<Adapters::Composite::LastPass> last_pass_ {Adapters::Composite::LastPass::None};
+	std::atomic<uint32_t>                      packet_output_w_ {0}, packet_output_h_ {0};
+	std::atomic<uint32_t>                      flags_ {0};
+	Gpu::OwnedBuffer                           staging_;
+	Layout                                     layout_;
+
+	const Upscale::Pipelining pipelining_;
+	Upscale::SharedImages     images_;
+	Upscale::Fsr31::Host      fsr31_;
+	Upscale::TierNote         tier_;
+	Upscale::Session          session_;
+	Upscale::FitPolicy        fit_;
+	std::atomic<bool>         output_as_target_ {false};
+	Memory::LentMemory        game_memory_;
+};
+
+} // namespace Picture::Run

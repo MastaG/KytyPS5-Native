@@ -61,7 +61,7 @@ namespace {
 // The controller has shown the best its mode allows: a row that is a share of it takes its level now. The level in use from here on.
 int ModeBestFound(const Titles::ResolutionTable::Best& best) {
 	const auto now   = g_choices.Now();
-	const bool runs  = now.upscaler != UpscalerKind::Game && Upscale::IsUp(g_session.Now());
+	const bool runs  = now.upscaler != UpscalerKind::Game && Upscale::IsUp(g_upscaler.Session().Now());
 	auto       facts = g_choices.Facts();
 	facts.best_level = best.level;
 	const auto next  = Control::AtBestLevel(now, runs, facts);
@@ -71,7 +71,7 @@ int ModeBestFound(const Titles::ResolutionTable::Best& best) {
 			c.level  = next->level;
 			c.preset = next->preset;
 		});
-		g_hlx_reset = true;
+		g_upscaler.BeginHistory();
 	}
 	const auto size = Titles::LevelSize(level);
 	LogJson("{\"event\":\"render_resolution\",\"mode_best\":{\"height\":%u,\"index\":%d,\"level\":%d,\"steady\":%d},\"choice\":\"%s\","
@@ -168,14 +168,14 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 			const auto record = job + (kind ? 0xcc : 0x23cc) + b * 0x8c;
 			char       name[65] {};
 			Name(record + 12, name);
-			if (!g_pool.Located() && g_switches.game_fsr3.lend_memory && g_sequence >= 60 && g_sequence < 120) {
+			if (!g_upscaler.GameMemory().Located() && g_switches.game_fsr3.lend_memory && g_sequence >= 60 && g_sequence < 120) {
 				const int ph = At<int32_t>(job + (kind ? 0x9408 + b * 8 : 0x8f04 + b * 4));
 				Gpu::Texture pt {};
 				if (ph >= 0 && ph < 65536 && Read(table + static_cast<uint64_t>(ph) * 0x54, pt.fields, 32)) {
 					g_fsr3_images.Bound(name, pt);
 				}
-			} else if (!g_pool.Located() && g_sequence >= 120 && !g_fsr3_images.Empty()) {
-				g_pool.SetRanges(g_fsr3_images.Lendable());
+			} else if (!g_upscaler.GameMemory().Located() && g_sequence >= 120 && !g_fsr3_images.Empty()) {
+				g_upscaler.GameMemory().SetRanges(g_fsr3_images.Lendable());
 			}
 			// KYTY_NATIVE_UPSCALER_FSR3_RESOURCES=1: every resource the title's FSR3 jobs bind, once per job (where FSR3's
 			// working memory lives in guest memory, and how large it is).

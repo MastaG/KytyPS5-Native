@@ -807,12 +807,12 @@ void CompositeStopsMeanwhile() {
 	CompositeDraw hdr(g.taa, p.last_pass->hdr->shader, p.last_pass->hdr->scene_format, 8);
 	g_meanwhile_after = "composite_variant_changed";
 	g_meanwhile       = [] {
-		const auto images = NU::g_layout.hlx;
-		NU::RequestHlxStop();
+		const auto images = Inside::LayoutOf(NU::g_upscaler).image;
+		NU::g_upscaler.AskStop();
 		Advance(2000);
 		Inside::WorkerLooksAtStop();
 		if (Inside::HelperState() != 0) Die("the upscaler has not been stopped");
-		NU::g_layout.hlx = images;
+		Inside::LayoutOf(NU::g_upscaler).image = images;
 	};
 	Step(FrameName(62, "the last pass, which is held up for 2 s after its first look"), [&] { hdr.Draw(62); });
 	if (g_meanwhile) Die("nothing has happened meanwhile");

@@ -67,7 +67,6 @@
 #include "graphics/picture/run/frames.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
-#include "graphics/picture/run/upscaler.h"
 #include "graphics/picture/run/workerHooks.h"
 #include "graphics/picture/upscale/frameWorker.h"
 #include "graphics/picture/upscale/fsr31/host.h"
@@ -308,6 +307,10 @@ void        MakeRunning(Upscale::Session&);
 Picture::Size OutputOf(const Stage&);
 void        MakeRunning(Stage&, bool framegen);
 HdrHud&     HdrOf(Picture::Run::HudPicture&);
+Picture::Run::Upscaler::Layout& LayoutOf(Picture::Run::Upscaler&);
+OwnedBuffer&     StagingOf(Picture::Run::Upscaler&);
+const FitPolicy& FitOf(const Picture::Run::Upscaler&);
+bool             HistoryBegins(const Picture::Run::Upscaler&);
 Picture::Adapters::Composite::LastPass SeenLastPass(const Picture::Run::Title&);
 bool        TakeAndOpen(Upscale::FrameWorker&, uint64_t id, bool picture, void (*taken)(const Upscale::OwedFrame&));
 template <auto State>
@@ -381,6 +384,14 @@ struct OpenHudPicture {
 	friend HdrHud& HdrOf(Picture::Run::HudPicture& hud) { return hud.*Hdr; }
 };
 template struct OpenHudPicture<&Picture::Run::HudPicture::hdr_>;
+template <auto Layout, auto Staging, auto Fit, auto Begins>
+struct OpenUpscaler {
+	friend Picture::Run::Upscaler::Layout& LayoutOf(Picture::Run::Upscaler& u) { return u.*Layout; }
+	friend OwnedBuffer&     StagingOf(Picture::Run::Upscaler& u) { return u.*Staging; }
+	friend const FitPolicy& FitOf(const Picture::Run::Upscaler& u) { return u.*Fit; }
+	friend bool             HistoryBegins(const Picture::Run::Upscaler& u) { return (u.*Begins).load(); }
+};
+template struct OpenUpscaler<&Picture::Run::Upscaler::layout_, &Picture::Run::Upscaler::staging_, &Picture::Run::Upscaler::fit_, &Picture::Run::Upscaler::history_begins_>;
 template struct OpenTitle<&Picture::Run::Title::last_pass_>;
 template struct OpenLentMemory<&LentMemory::state_>;
 template struct OpenSession<&Upscale::Session::machine_, &Upscale::Session::phase_>;
@@ -388,6 +399,7 @@ template struct OpenFrameWorker<&Upscale::FrameWorker::Take, &Upscale::FrameWork
 template struct OpenFitPolicy<&FitPolicy::misses_>;
 
 using NU::kResCount;
+constexpr unsigned kWireOrder[] = {NU::kColor, NU::kDepth, NU::kMotion, NU::kReactive, NU::kComposition, NU::kOutput}; // (Wire::Region's)
 constexpr size_t   kControlBytes = Picture::Gpu::kControlBytes;
 constexpr uint64_t kCodeOfPlainScale = Picture::Gpu::Get(ProgramId::Scale4A0).at, kCodeOfExposedCopy = Picture::Gpu::Get(ProgramId::Copy4Scale).at,
                    kCodeOfGlintCopy = Picture::Gpu::Get(ProgramId::Despeckle4gs).at, kCodeOfGuides = Picture::Gpu::Get(ProgramId::FgGuides).at;
@@ -423,21 +435,21 @@ inline void OpenControlPage() {
 inline uint8_t* ControlPage() { return NU::g_page.Page().Cpu(); }
 
 inline int HelperState() { // 0 none, 1 starting, 2 running, -1 its start has failed
-	const auto m = NU::g_session.Now();
+	const auto m = NU::g_upscaler.Session().Now();
 	return m.phase == Upscale::Phase::Starting ? 1 : Upscale::IsUp(m) ? 2 : m.failed == Upscale::FailedAt::Start ? -1 : 0;
 }
-inline bool StopAsked() { return Upscale::StopAhead(NU::g_session.Now()); }
+inline bool StopAsked() { return Upscale::StopAhead(NU::g_upscaler.Session().Now()); }
 inline int  GuidesState() { return NU::g_guides.Images().Ready() ? 2 : OutputOf(NU::g_guides.Stage()) != Picture::Size {} ? 1 : 0; } // (0 none, 1 a frame could use them, 2 there)
 inline int  UiCopyState() { return static_cast<int>(HdrOf(NU::g_hud).CopyState()); }
-inline int  GameMemory() { return GameMemoryState(NU::g_pool); } // the game's own FSR 3: 0 there, 1 going, 2 out, 3 coming back
-inline double LastRelease() { return NU::g_session.LastUse(); }
+inline int  GameMemory() { return GameMemoryState(NU::g_upscaler.GameMemory()); } // the game's own FSR 3: 0 there, 1 going, 2 out, 3 coming back
+inline double LastRelease() { return NU::g_upscaler.Session().LastUse(); }
 
 // What a start leaves when it has succeeded, after the start itself ran up to the images it cannot get here.
 inline void HelperIsUp() {
 	const bool images = NU::g_choices.Mode() == NU::Mode::Hlx;
-	for (unsigned k = 0; images && k < std::size(NU::kHlxOrder); k++) {
-		const auto&    r  = NU::g_layout.region[NU::kHlxOrder[k]];
-		auto&          t  = NU::g_layout.hlx[NU::kHlxOrder[k]];
+	for (unsigned k = 0; images && k < std::size(kWireOrder); k++) {
+		const auto&    r  = LayoutOf(NU::g_upscaler).region[kWireOrder[k]];
+		auto&          t  = LayoutOf(NU::g_upscaler).image[kWireOrder[k]];
 		const uint64_t va = kHelperVa + k * Picture::Gpu::kImportRoom;
 		t                 = {};
 		t.fields[0]       = static_cast<uint32_t>(va >> 8u);
@@ -445,8 +457,12 @@ inline void HelperIsUp() {
 		t.fields[2]       = ((r.w - 1u) >> 2u) | ((r.h - 1u) << 14u);
 		t.fields[3]       = 0xfacu | (27u << 20u) | (9u << 28u);
 	}
-	if (!images) NU::g_staging.va = kStagingVa;
-	MakeRunning(NU::g_session);
+	if (!images) {
+		g_give_at = kStagingVa;
+		if (!StagingOf(NU::g_upscaler).Create(1, false)) Die("no address space");
+		g_give_at = 0;
+	}
+	MakeRunning(NU::g_upscaler.Session());
 }
 // The stage grants what the frame could use. Whether it does is its own tests' matter: the memory, the upscaler that starts first. The buffer is
 // refused as the others are, and then there.
@@ -485,7 +501,7 @@ inline void UiCopyIsUp(uint64_t bytes) {
 }
 inline void Regions() {
 	for (unsigned i = 0; i < kResCount; i++) {
-		const auto& r = NU::g_layout.region[i];
+		const auto& r = LayoutOf(NU::g_upscaler).region[i];
 		if (r.bytes != 0) {
 			Line("  %-36s at 0x%llx, 0x%llx bytes, %ux%u, pitch %u, format %u, %u bytes a pixel", NU::kNames[i], static_cast<unsigned long long>(r.offset),
 			     static_cast<unsigned long long>(r.bytes), r.w, r.h, r.pitch, r.format, r.bpp);
@@ -503,20 +519,20 @@ inline void Regions() {
 inline void GameMemoryLocated(uint64_t mib) {
 	std::vector<LentMemory::Range> ranges;
 	if (mib != 0) ranges.emplace_back(0x100000000ull, 0x100000000ull + (mib << 20u));
-	NU::g_pool.SetRanges(std::move(ranges));
+	NU::g_upscaler.GameMemory().SetRanges(std::move(ranges));
 }
 // (what its thread does at the end)
-inline void GameMemoryIsBack() { BringBack(NU::g_pool); }
+inline void GameMemoryIsBack() { BringBack(NU::g_upscaler.GameMemory()); }
 // (a layout no player's choice gives on this route: see the case)
 inline void HelperOutputIs(uint32_t w, uint32_t h) {
-	auto& r = NU::g_layout.region[NU::kOutput];
+	auto& r = LayoutOf(NU::g_upscaler).region[NU::kOutput];
 	r.w     = w;
 	r.h     = h;
 	r.pitch = ((w * r.bpp + 255u) & ~255u) / r.bpp;
 	r.bytes = static_cast<uint64_t>(r.pitch) * h * r.bpp;
 	HelperIsUp();
 }
-inline void HelperMotionLines(uint32_t h) { NU::g_layout.region[NU::kMotion].h = h; }
+inline void HelperMotionLines(uint32_t h) { LayoutOf(NU::g_upscaler).region[NU::kMotion].h = h; }
 
 // The worker's end of a frame the helper has answered (`ok`) or failed, a millisecond later.
 inline void FrameDone(uint64_t id, bool ok) {
@@ -528,7 +544,7 @@ inline void FrameDone(uint64_t id, bool ok) {
 }
 // The worker's look, between two frames, at whether a stop asked for can happen now.
 inline void WorkerLooksAtStop() { NU::BetweenFrames(); }
-inline void HistoryBegun() { NU::g_hlx_reset.store(false); } // (the worker has told the helper)
+inline void HistoryBegun() { (void)NU::g_upscaler.TakeHistoryBegins(); } // (the worker has told the helper)
 inline void ExposureOfFrameIs(uint64_t id, float exposure) { // (the GPU wrote it: pack.s)
 	const auto& set = Picture::Gpu::Get(Picture::Gpu::SetId::PssrExposure);
 	std::memcpy(ControlPage() + set.at + id % set.count * set.stride, &exposure, 4);
@@ -542,7 +558,7 @@ inline void HandedOver(const Upscale::OwedFrame& f, const NU::Snapshot& s) {
 	if (f.pipelining == packet || f.late_reader != packet) Die("frame %llu: a PSSR packet's frame has a late reader and no pipelining, no other has", id);
 	auto n = s.n;
 	if (s.gated) { // (the sizes the server gets: the output is at most the image that was laid out for it)
-		const auto& out = NU::g_layout.region[NU::kOutput];
+		const auto& out = LayoutOf(NU::g_upscaler).region[NU::kOutput];
 		n.render        = {s.dims[NU::kColor][0], s.dims[NU::kColor][1]};
 		n.output        = {std::min(s.dims[NU::kOutput][0], out.w), std::min(s.dims[NU::kOutput][1], out.h)};
 	}
@@ -618,7 +634,7 @@ inline void State() {
 		}
 	}
 	Line("  helper %d, stop asked %d, game's FSR 3 memory %d, new history next %d, level %d, output %ux%u", HelperState(), StopAsked() ? 1 : 0, GameMemory(),
-	     NU::g_hlx_reset.load() ? 1 : 0, NU::g_choices.Now().level, NU::g_choices.LastOutput().w, NU::g_choices.LastOutput().h);
+	     HistoryBegins(NU::g_upscaler) ? 1 : 0, NU::g_choices.Now().level, NU::g_choices.LastOutput().w, NU::g_choices.LastOutput().h);
 	Line("  frames waiting:%s; in flight:%s; gates open for:%s", waiting.c_str(), flying.c_str(), gates.c_str());
 	if (NU::g_title.Profile().last_pass && !NU::g_title.PssrSession()) {
 		Line("  composite: last pass %d, frame without its TAA %llu, early depth and motion of %llu, early mask of %llu, game's TAA kept %d, refused size %ux%u",
@@ -633,10 +649,10 @@ inline void State() {
 		     static_cast<unsigned long long>(NU::g_pssr.Unwritten()), static_cast<long long>(now.plain_since_ms),
 		     now.plain_reason != nullptr ? now.plain_reason : "-", static_cast<long long>(now.unwritten_ms), readers.c_str(), plain.c_str());
 	}
-	if (NU::g_fit.On()) {
-		const auto need = NU::g_fit.Need();
+	if (NU::g_upscaler.Fits()) {
+		const auto need = FitOf(NU::g_upscaler).Need();
 		Line("  fitted sizes: inputs wanted 0x%x, output wanted 0x%x, misfits %d, grown %d", need.inputs.w << 16u | need.inputs.h,
-		     need.output.w << 16u | need.output.h, Misfits(NU::g_fit), NU::g_fit.Grows());
+		     need.output.w << 16u | need.output.h, Misfits(FitOf(NU::g_upscaler)), FitOf(NU::g_upscaler).Grows());
 	}
 	if (NU::g_guides.Images().Ready()) GuideFrames();
 }
@@ -853,8 +869,8 @@ inline void HelperStarts() {
 	const auto start = std::exchange(g_helper_start, nullptr);
 	g_sent.clear();
 	start();
-	if (g_sent.size() == sizeof(NU::Wire::WireLayout)) {
-		NU::Wire::WireLayout l;
+	if (g_sent.size() == sizeof(Picture::Upscale::Wire::WireLayout)) {
+		Picture::Upscale::Wire::WireLayout l;
 		std::memcpy(&l, g_sent.data(), sizeof(l));
 		Line("  layout: magic %08x, %u images, 0x%llx bytes, flags 0x%x, pad 0x%x", l.magic, l.count, static_cast<unsigned long long>(l.total), l.flags, l.pad);
 		for (const auto& r: l.r) {

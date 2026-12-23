@@ -28,7 +28,6 @@
 #include "graphics/picture/run/frames.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
-#include "graphics/picture/run/upscaler.h"
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/frameWorker.h"
 #include "graphics/picture/upscale/session.h"
@@ -65,11 +64,11 @@ void WatchPssrFrameRate() {
 
 // What stands in the way of any packet now, whatever it holds.
 Pssr::Reason PssrClosed(uint32_t render_h) {
-	const auto run = g_session.Now();
+	const auto run = g_upscaler.Session().Now();
 	if (run.failed != Upscale::FailedAt::None || Upscale::StopAhead(run)) return Pssr::Reason::Unavailable;
 	if (!Upscale::MayStart(run) || !g_switches.helper.room_guard) return Pssr::Reason::None; // (it starts only with room for it)
 	const auto up   = g_choices.Now().upscaler;
-	const long need = NeedMiB(up, static_cast<int>(render_h), Control::TargetLines(g_choices.Now()));
+	const long need = g_upscaler.NeedMiB(up, static_cast<int>(render_h), Control::TargetLines(g_choices.Now()));
 	return Memory::Judge(Memory::ReadSystemMemory(true), need, 0) == Memory::Room::Fits ? Pssr::Reason::None : Pssr::Reason::Memory;
 }
 // A packet with a sound contract to the upscaler. None: its work is in `out`. g_mutex is held.
@@ -90,21 +89,21 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, B
 	s->n.reset      = step.reset ? 1 : 0;
 	s->n.frame_ms   = step.frame_ms;
 	s->pssr_fov     = g_pssr.FieldOfView(p, PssrLiveFovWanted());
-	if (AskRun(*s, {.chosen = true, .checked = true, .run = g_session.Now()}) != Admission::Takes) return Reason::Starting;
+	if (g_upscaler.Ask(*s, {.chosen = true, .checked = true, .run = g_upscaler.Session().Now()}) != Admission::Takes) return Reason::Starting;
 
-	const auto&         input = g_layout.region[kColor];
-	const Pssr::MadeFor made {.render = {input.w, input.h}, .output = {g_pssr_layout_out_w.load(), g_pssr_layout_out_h.load()},
-	                          .flags = g_layout_flags.load(), .smaller_too = kEmulator.pssr_session().own_render_size};
+	const auto&         input = g_upscaler.Images().region[kColor];
+	const Pssr::MadeFor made {.render = {input.w, input.h}, .output = g_upscaler.PacketOutput(),
+	                          .flags = g_upscaler.Flags(), .smaller_too = kEmulator.pssr_session().own_render_size};
 	if (!Pssr::Serves(made, *s)) {
-		RequestHlxStop();
-		g_hlx_reset.store(true);
+		g_upscaler.AskStop();
+		g_upscaler.BeginHistory();
 		return Reason::Layout;
 	}
 	if ((g_choices.Offered() || kEmulator.pssr_session().on) && InsertFrame(s, p.compute_ring, false, out)) {
 		g_pssr.HandedOver(step);
 		return Reason::None;
 	}
-	return g_session.Running() ? Reason::Pack : Reason::Unavailable;
+	return g_upscaler.Session().Running() ? Reason::Pack : Reason::Unavailable;
 }
 } // namespace
 
@@ -174,7 +173,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 
 void OutputComplete(uint64_t id, bool reached) {
 	std::lock_guard lock(g_mutex);
-	if (g_pssr_outputs.Passed(id, reached, g_page.Page())) g_hlx_reset.store(true);
+	if (g_pssr_outputs.Passed(id, reached, g_page.Page())) g_upscaler.BeginHistory();
 	g_worker.ReaderPassed(id, reached);
 }
 

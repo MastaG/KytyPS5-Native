@@ -20,7 +20,6 @@
 #include "graphics/picture/memory/room.h"
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/title.h"
-#include "graphics/picture/run/upscaler.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/titles/resolutionTable.h"
 #include "graphics/picture/upscale/session.h"
@@ -41,13 +40,13 @@ void ApplySettings(const Settings& in) {
 		return;
 	}
 	const auto now = g_choices.Now();
-	if (in.upscaler != UpscalerKind::Game && in.upscaler != now.upscaler && !Upscale::IsUp(g_session.Now())) {
+	if (in.upscaler != UpscalerKind::Game && in.upscaler != now.upscaler && !Upscale::IsUp(g_upscaler.Session().Now())) {
 		// (Frame generation gives all it has back for the start, and FSR3's memory goes first; then the start looks again: MakeRoom.)
 		const auto level    = Titles::LevelSize(in.level);
 		const int  render_h = level.h != 0 ? static_cast<int>(level.h) : Titles::kFullLines;
-		const long back     = g_pool.MiB() + g_guides.Stage().HeldMiB();
+		const long back     = g_upscaler.GameMemory().MiB() + g_guides.Stage().HeldMiB();
 		const int  output_h = level.h != 0 || g_title.PssrSession() ? Control::TargetLines(in) : Titles::kFullLines; // (as MakeRoom counts it)
-		if (RoomFor(in.upscaler, render_h, output_h, back, "choice") != Memory::Room::Fits) {
+		if (g_upscaler.RoomFor(in.upscaler, render_h, output_h, back, "choice") != Memory::Room::Fits) {
 			g_refusal.Set(in.upscaler, Control::kNoMemoryNow);
 			return;
 		}
@@ -63,10 +62,10 @@ void ApplySettings(const Settings& in) {
 	// before the new choice is stored (no frame of it goes to the old helper) and after (for a start in between that has read the
 	// old one). At worst one restart too many.
 	const auto stop_old = [&] {
-		if (Upscale::StopNeeded(g_session.Now(), to.other_images)) RequestHlxStop();
+		if (Upscale::StopNeeded(g_upscaler.Session().Now(), to.other_images)) g_upscaler.AskStop();
 	};
 	stop_old();
-	if (to.next.level != now.level) g_hlx_reset = true;
+	if (to.next.level != now.level) g_upscaler.BeginHistory();
 	g_choices.Change([&](Choices& c) {
 		c.upscaler = to.next.upscaler;
 		c.level    = to.next.level;
@@ -74,8 +73,8 @@ void ApplySettings(const Settings& in) {
 		c.preset   = to.next.preset;
 	});
 	if (in.upscaler != UpscalerKind::Game && to.other_upscaler) { // (after the choice is stored: a start from here on is the new one's)
-		g_session.NewAttempt();
-		g_hlx_reset = true; // the other network starts its own history
+		g_upscaler.Session().NewAttempt();
+		g_upscaler.BeginHistory(); // the other network starts its own history
 	}
 	stop_old();
 	// (live: the next frame's) A sharpness other than the one in use is the former menu's FSR 3.1 row (KYTY_MENU_LEGACY).

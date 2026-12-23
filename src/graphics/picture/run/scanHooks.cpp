@@ -66,7 +66,7 @@ void GpuComplete(uint64_t id, bool reached) {
 }
 
 bool EarlyStartWanted() {
-	return g_pipelining.early_start && g_pipelining.prerecord && !g_title.PssrSession();
+	return g_upscaler.Pipelining().early_start && g_upscaler.Pipelining().prerecord && !g_title.PssrSession();
 }
 
 bool BoundaryGated(uint64_t id) {

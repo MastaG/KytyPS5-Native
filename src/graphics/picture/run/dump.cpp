@@ -25,13 +25,13 @@ using Picture::HalfToFloat;
 // ---- Diagnostics: bounded CPU dumps of what pack produced -----------------------------------------
 void Dump(const Snapshot& s, unsigned which) {
 	const uint64_t id  = s.id;
-	Region         r   = g_layout.region[which];
+	Gpu::LinearPlane r   = g_upscaler.Images().region[which];
 	r.w                = s.dims[which][0];
 	r.h                = s.dims[which][1];
 	if (r.bytes == 0 || r.w == 0 || r.h == 0) {
 		return;
 	}
-	if (g_staging.cpu == nullptr) { // (a Kyty upscaler: the inputs go into images shared with the helper, no staging buffer)
+	if (g_upscaler.Staging().Cpu() == nullptr) { // (a Kyty upscaler: the inputs go into images shared with the helper, no staging buffer)
 		static std::atomic<bool> told {false};
 		if (!told.exchange(true)) LogJson("{\"event\":\"dump_refused\",\"why\":\"no staging buffer with this upscaler\"}");
 		return;
@@ -39,10 +39,10 @@ void Dump(const Snapshot& s, unsigned which) {
 	// Copied out first (tens of ms), then analysed on a thread of its own: the GPU waits on this boundary's gate
 	// until the frame worker opens it, and statistics plus a PFM over 4K images take seconds (PPSA01341 stopped on
 	// the watchdog while a dump held its gate).
-	g_staging.Sync(true, true);
-	auto copy = std::make_shared<std::vector<uint8_t>>(g_staging.cpu + r.offset,
-	                                                   g_staging.cpu + r.offset + static_cast<uint64_t>(r.pitch) * r.h * r.bpp);
-	g_staging.Sync(false, true);
+	g_upscaler.Staging().Sync(true, true);
+	auto copy = std::make_shared<std::vector<uint8_t>>(g_upscaler.Staging().Cpu() + r.offset,
+	                                                   g_upscaler.Staging().Cpu() + r.offset + static_cast<uint64_t>(r.pitch) * r.h * r.bpp);
+	g_upscaler.Staging().Sync(false, true);
 	std::thread([copy, r, id, which, dir_s = g_switches.diagnostics.dump_folder] {
 	const char*    dir  = dir_s.empty() ? nullptr : dir_s.c_str();
 	const uint8_t* base = copy->data();

@@ -17,7 +17,6 @@
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/run/dump.h"
 #include "graphics/picture/run/state.h"
-#include "graphics/picture/run/upscaler.h"
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/frameWorker.h"
 #include "graphics/picture/upscale/helperLink.h"
@@ -41,7 +40,7 @@ void OweFrame(const std::shared_ptr<Snapshot>& s) {
 	f->id      = s->id;
 	f->numbers = s->n;
 	if (s->gated) { // (only then has the start ended, whose thread writes g_layout; and only then does anybody ask for these sizes)
-		const auto& out   = g_layout.region[kOutput];
+		const auto& out   = g_upscaler.Images().region[kOutput];
 		f->numbers.render = {s->dims[kColor][0], s->dims[kColor][1]};
 		f->numbers.output = {std::min(s->dims[kOutput][0], out.w), std::min(s->dims[kOutput][1], out.h)}; // (the output resolution setting)
 	}
@@ -51,12 +50,12 @@ void OweFrame(const std::shared_ptr<Snapshot>& s) {
 	f->late_reader  = s->stage == kPssrStage;
 	f->captured     = s;
 	g_worker.Owe(std::move(f));
-	StartWorker();
+	g_worker.Start();
 }
 
 // The frame worker's hooks (picture/upscale/frameWorker.h).
 void BetweenFrames() {
-	g_session.StopWhenDrained([] {
+	g_upscaler.Session().StopWhenDrained([] {
 		std::lock_guard lock(g_mutex); // (InsertFrame is under it from letting a frame in until OweFrame)
 		return g_worker.ImagesUse();
 	});
@@ -66,7 +65,7 @@ Upscale::Way WayOfFrame() {
 	return mode == Mode::Hlx ? Upscale::Way::Upscale : mode == Mode::Roundtrip || mode == Mode::Passthrough ? Upscale::Way::Copy : Upscale::Way::None;
 }
 void CompleteNumbers(Upscale::FrameNumbers& n) {
-	if (g_hlx_reset.exchange(false)) n.reset = 1u; // (it stays with the frame, should that be sent a second time)
+	if (g_upscaler.TakeHistoryBegins()) n.reset = 1u; // (it stays with the frame, should that be sent a second time)
 	// The Sharpening row's for this game; -1 (Game): what the title passes its own upscaler (a TAA title passes none).
 	if (const int sharp = g_choices.Now().sharpness; sharp >= 0) {
 		n.sharpen   = sharp > 0 ? 1u : 0u;
@@ -127,7 +126,7 @@ void FrameInputsDone(const Upscale::OwedFrame& f, bool reached) {
 		return;
 	}
 	if (!reached) {
-		if (s.stage == kPssrStage) g_hlx_reset.store(true); // (a PSSR frame the helper never saw: its history restarts)
+		if (s.stage == kPssrStage) g_upscaler.BeginHistory(); // (a PSSR frame the helper never saw: its history restarts)
 		return;
 	}
 	if (s.id <= 2) LogResources(s);
@@ -159,8 +158,7 @@ void MeasureStall(uint64_t now, float upscaler_ms) {
 void FrameServed(const Upscale::OwedFrame& f, const Upscale::FrameAnswer& a) {
 	const Snapshot& s = CapturedOf(f);
 	if (a.end == Upscale::FrameEnd::Ok) {
-		g_last_hlx_ms = a.gpu_ms;
-		if (g_session.ServedInARow() >= 180 && s.stage != kPssrStage) g_pool.GiveSoon(); // FSR3's working memory has been idle for ~3 s
+		g_upscaler.Served(s, a.gpu_ms);
 	} else if (s.stage == kPssrStage) {
 		std::fprintf(stderr, "[native PSSR] helper failed for boundary %llu (packet %llu): spatial output\n", static_cast<unsigned long long>(s.id),
 		             static_cast<unsigned long long>(s.source_id));

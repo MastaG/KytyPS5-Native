@@ -36,7 +36,6 @@
 #include "graphics/picture/run/state.h"
 #include "graphics/picture/run/taaRoute.h"
 #include "graphics/picture/run/title.h"
-#include "graphics/picture/run/upscaler.h"
 #include "graphics/picture/run/workerHooks.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/titles/startPlan.h"
@@ -58,28 +57,17 @@ bool ActiveWindow() { // (under g_mutex)
 } // namespace
 
 // ---- From a frame that a pass or a packet asked for to the work that is put into the game's commands (picture/adapters) ----
-UpscalerImages RunsImages() {
-	return {g_layout.region, g_layout.hlx};
-}
-
 namespace {
 AdmissionFacts AdmissionNow() {
 	AdmissionFacts f;
 	f.chosen  = g_choices.Upscales();
 	f.checked = g_title.Verified();
-	f.run     = g_session.Now();
+	f.run     = g_upscaler.Session().Now();
 	// (which of a title's two last passes it draws decides how the upscaler is told about colours)
 	f.starts_later = g_title.Profile().LastPassHasHdr() && g_choices.UpscalesAtLastPass() && !g_title.LastPassSeen();
 	return f;
 }
 } // namespace
-
-Admission AskRun(const Snapshot& s, const AdmissionFacts& f) {
-	const Admission answer = Admit(f);
-	// (on a thread of its own: an allocation on the translator could wait behind GPU work that waits for the commands it still owes)
-	if (answer == Admission::Starts) (void)g_session.Start(ChosenNetwork, [copy = s] { return MakeRoom(copy) && InitDevice(copy); });
-	return answer;
-}
 
 namespace {
 FitRules RulesNow(const Snapshot& s) {
@@ -88,20 +76,17 @@ FitRules RulesNow(const Snapshot& s) {
 	        .motion_in_rgba   = P.TaaIsDraw(),
 	        .scene_format     = P.LastPassHasTable() ? g_title.LastPassScene().scene_format : 0u,
 	        .masks_optional   = P.taa || s.stage == kPssrStage,
-	        .output_as_target = g_fit_out_extent.load()};
-}
-void NoteMisfit(const FrameFit::TooSmall& t) {
-	FitMisfit(t.output, t.need.w, t.need.h, t.have.w, t.have.h);
+	        .output_as_target = g_upscaler.OutputAsTarget()};
 }
 FrameFit FitNow(Snapshot& s) {
 	SetExtents(s);
-	return CheckFit(s, g_layout.region, RulesNow(s));
+	return CheckFit(s, g_upscaler.Images().region, RulesNow(s));
 }
 // Asked once a frame, of a running upscaler. What does not fit is noted: the images may have to grow, or the player to be told.
 bool FitsRunning(Snapshot& s) {
 	const FrameFit fit = FitNow(s);
-	if (fit.too_small && g_fit.On()) NoteMisfit(*fit.too_small);
-	if (fit.inputs_ok) g_fit.Fitted();
+	if (fit.too_small && g_upscaler.Fits()) g_upscaler.TooSmallFor(*fit.too_small);
+	if (fit.inputs_ok) g_upscaler.Fitted();
 	return fit.ok;
 }
 
@@ -116,24 +101,24 @@ bool Decide(Snapshot& s) {
 		AdmissionFacts f = AdmissionNow();
 		if (Admit(f) == Admission::Takes) {
 			f.in_window = s.stage == kLastPassStage || ActiveWindow(); // (asked at its TAA: LastPassCanTake)
-			f.size_fits = s.n.render.w <= g_layout.region[kColor].w && s.n.render.h <= g_layout.region[kColor].h;
+			f.size_fits = s.n.render.w <= g_upscaler.Images().region[kColor].w && s.n.render.h <= g_upscaler.Images().region[kColor].h;
 		}
-		const Admission answer = AskRun(s, f);
-		if (answer == Admission::TooLarge) NoteMisfit(WholeColour(s, g_layout.region));
+		const Admission answer = g_upscaler.Ask(s, f);
+		if (answer == Admission::TooLarge) g_upscaler.TooSmallFor(WholeColour(s, g_upscaler.Images().region));
 		s.use_hlx = answer == Admission::Takes && FitsRunning(s) ? 1 : 0;
 		g_misfits.Note(s.use_hlx == 1 || (answer != Admission::Takes && answer != Admission::TooLarge));
 		// The game's upscaler gets its memory back when it is really wanted, not while a helper restarts for another network.
-		if (s.use_hlx == 0 && g_pool.Away() && Upscale::GameUpscales(g_session.Now(), f.chosen)) PoolTakeSoon();
+		if (s.use_hlx == 0 && g_upscaler.GameMemory().Away() && Upscale::GameUpscales(g_upscaler.Session().Now(), f.chosen)) g_upscaler.GiveGameMemoryBack();
 	}
-	if (s.use_hlx == 1) g_session.NoteUse(); // (its first passes are gone, so it must get to its last)
+	if (s.use_hlx == 1) g_upscaler.Session().NoteUse(); // (its first passes are gone, so it must get to its last)
 	return s.use_hlx == 1;
 }
 bool Takes(Snapshot& s, Mode mode) {
-	if (s.stage == kPssrStage) return mode == Mode::Hlx && g_session.Running();
+	if (s.stage == kPssrStage) return mode == Mode::Hlx && g_upscaler.Session().Running();
 	if (mode == Mode::Off || g_title.Calibrating() || !OutputsDecided()) return false;
 	if (mode == Mode::Hlx) return Decide(s);
 	// (a test mode: its buffer is there for good)
-	return AskRun(s, {.chosen = true, .checked = true, .run = g_session.Now()}) == Admission::Takes && ActiveWindow();
+	return g_upscaler.Ask(s, {.chosen = true, .checked = true, .run = g_upscaler.Session().Now()}) == Admission::Takes && ActiveWindow();
 }
 
 // The game's upscaler has lent its memory, and Kyty's does not take the frame. Nothing would write the output then, and what the game draws
@@ -166,7 +151,7 @@ bool InsertGuidesOnly(const std::shared_ptr<Snapshot>& s, Boundary* out) {
 	out->gate     = 0;
 	out->gate_ref = 0;
 	s->gated      = false;
-	if (s->early_guides) g_session.NoteUse(); // (they are copied from there)
+	if (s->early_guides) g_upscaler.Session().NoteUse(); // (they are copied from there)
 	OweFrame(s);
 	return true;
 }
@@ -194,14 +179,14 @@ void InsertUpscaling(const std::shared_ptr<Snapshot>& s, const WriterChoice& cho
 	const bool packet = s->stage == kPssrStage;
 	g_choices.OutputIs({s->dims[kOutput][0], s->dims[kOutput][1]});
 	const InputPlan plan = InputsOf(*s);
-	if (static FirstFew tell {1}; plan.filter != SceneFilter::None && Gpu::CopyFor(g_layout.region[kColor].format) == ProgramId::Copy4 && tell()) {
+	if (static FirstFew tell {1}; plan.filter != SceneFilter::None && Gpu::CopyFor(g_upscaler.Images().region[kColor].format) == ProgramId::Copy4 && tell()) {
 		LogJson("{\"event\":\"despeckle\",\"size\":[%u,%u],\"mode\":\"%s\"}", s->dims[kColor][0], s->dims[kColor][1],
 		        plan.filter == SceneFilter::Glints ? "glint" : "speck");
 	}
-	EmitInputs(out->before, at, *s, RunsImages(), plan);
+	EmitInputs(out->before, at, *s, g_upscaler.ImagesForCommands(), plan);
 	if (s->stage != kLastPassStage) { // (the last pass reads the upscaler's own image)
 		const OutputWay way = OutputOf(*s, fit);
-		EmitOutput(out->after, at, *s, RunsImages(), way, packet || s->raster_history.present);
+		EmitOutput(out->after, at, *s, g_upscaler.ImagesForCommands(), way, packet || s->raster_history.present);
 		if (packet) {
 			if (way == OutputWay::Expand) g_pssr_outputs.Compressed(s->id);
 			out->retire_id = s->id;
@@ -213,7 +198,7 @@ void InsertUpscaling(const std::shared_ptr<Snapshot>& s, const WriterChoice& cho
 }
 void InsertTestMode(const std::shared_ptr<Snapshot>& s, Mode mode, FrameTables& at, Boundary* out) {
 	const TestMode test = mode == Mode::Probe ? TestMode::Probe : mode == Mode::Roundtrip ? TestMode::Roundtrip : TestMode::Passthrough;
-	const uint32_t left_out = EmitTestCopies(out->before, out->after, at, *s, g_layout.region, RulesNow(*s), g_staging.va, test);
+	const uint32_t left_out = EmitTestCopies(out->before, out->after, at, *s, g_upscaler.Images().region, RulesNow(*s), g_upscaler.Staging().Va(), test);
 	for (unsigned i = 0; i < kResCount && s->id <= 4; i++) {
 		if ((left_out >> i & 1u) != 0) {
 			LogJson("{\"event\":\"skip_resource\",\"invocation\":%llu,\"name\":\"%s\"}", static_cast<unsigned long long>(s->id), kNames[i]);
@@ -234,7 +219,7 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 	f.guides             = images && g_page.Page().Ready();
 	f.takes              = Takes(*s, mode);
 	f.fits               = f.takes; // (looked at below: there are images to compare with only then)
-	f.pass_has_no_memory = g_pool.Away();
+	f.pass_has_no_memory = g_upscaler.GameMemory().Away();
 	f.passes_dropped     = s->passes_dropped;
 	f.pass_must_run      = reader || !(g_title.Profile().TaaIsDraw() || SkipWanted()); // (the comparison is not offered for a TAA that is a draw)
 	WriterChoice choice  = ChooseWriter(f);
@@ -281,7 +266,7 @@ void FollowRenderSize(Picture::Size render, bool whole) {
 	}
 	if (!to) return;
 	g_choices.RenderAt(*to);
-	if (g_session.Running()) RequestHlxStop();
+	if (g_upscaler.Session().Running()) g_upscaler.AskStop();
 	LogJson("{\"event\":\"%s\",\"from\":%d,\"to\":%d,\"render\":[%u,%u]}", event, from, *to, render.w, render.h);
 }
 // Whether the last pass will be able to give this frame to the upscaler: a TAA that is dropped for nothing shows a jittering scene.
@@ -294,7 +279,7 @@ bool LastPassCanTake(const Snapshot& s) {
 	const bool ours  = render == level;
 	auto       run   = AdmissionNow();
 	if (ours && whole && Admit(run) == Admission::Takes) run.in_window = ActiveWindow(); // (the frame keeps the answer: Decide)
-	if (ours && whole && AskRun(s, run) == Admission::Takes) {
+	if (ours && whole && g_upscaler.Ask(s, run) == Admission::Takes) {
 		g_render_size.EndRefusals();
 		return true;
 	}
@@ -311,13 +296,13 @@ bool LastPassCanTake(const Snapshot& s) {
 }
 // Depth, motion and the mask into the upscaler's images now.
 Composite::Copies EarlyCopies(const Snapshot& s, const FrameTables& at, Boundary* out) {
-	const auto copies = g_switches.taa.early_guides ? Composite::PossibleCopies(s, g_layout.region, g_title.ExactInputs() != nullptr) : Composite::Copies {};
+	const auto copies = g_switches.taa.early_guides ? Composite::PossibleCopies(s, g_upscaler.Images().region, g_title.ExactInputs() != nullptr) : Composite::Copies {};
 	if (!copies.guides) return copies;
-	EmitEarlyGuides(out->before, at, s, RunsImages(), InputsOf(s));
-	if (copies.mask) EmitEarlyMask(out->before, at, s, RunsImages());
+	EmitEarlyGuides(out->before, at, s, g_upscaler.ImagesForCommands(), InputsOf(s));
+	if (copies.mask) EmitEarlyMask(out->before, at, s, g_upscaler.ImagesForCommands());
 	// No gate shows that these copies are under way: with KYTY_HLX_DEFER_FREE the translator marks their end.
 	out->early_copies = s.id;
-	g_session.NoteUse();
+	g_upscaler.Session().NoteUse();
 	if (static FirstFew tell {2}; tell()) {
 		LogJson("{\"event\":\"early_guides\",\"invocation\":%llu,\"render\":[%u,%u]}", static_cast<unsigned long long>(s.id), s.n.render.w, s.n.render.h);
 	}
@@ -332,7 +317,7 @@ bool HandOver(const std::shared_ptr<const Snapshot>& taa, bool compute_ring, Bou
 	WriterFacts f;
 	f.way                     = Way::HandOver;
 	f.takes                   = LastPassCanTake(s);
-	f.fits                    = f.takes && (!strict || (!compute_ring && g_switches.taa.early_guides && Composite::ExactCopies(s, g_layout.region)));
+	f.fits                    = f.takes && (!strict || (!compute_ring && g_switches.taa.early_guides && Composite::ExactCopies(s, g_upscaler.Images().region)));
 	f.game_resolves           = f.fits && (CompositeKeepsTaa() || s.keep_taa);
 	const WriterChoice choice = ChooseWriter(f);
 	if (choice.writer != Writer::LaterPass) return false;
@@ -371,10 +356,10 @@ bool TakeFrame(uint64_t packet, uint64_t shader, bool compute_ring, bool reader,
 } // namespace
 
 uint64_t RefDoneAddr(uint64_t id, bool compute) {
-	return g_images.Mark(compute ? Upscale::Reader::Compute : Upscale::Reader::Graphics, id);
+	return g_upscaler.MarkUse(compute ? Upscale::Reader::Compute : Upscale::Reader::Graphics, id);
 }
 uint64_t EarlyCopiesDoneAddr(uint64_t id, bool compute) {
-	return g_images.Mark(compute ? Upscale::Reader::EarlyCompute : Upscale::Reader::EarlyGraphics, id);
+	return g_upscaler.MarkUse(compute ? Upscale::Reader::EarlyCompute : Upscale::Reader::EarlyGraphics, id);
 }
 uint64_t StallStampAddr(uint64_t id, unsigned which) {
 	if (!g_switches.diagnostics.stall || !g_page.Page().Ready()) return 0;
@@ -382,7 +367,7 @@ uint64_t StallStampAddr(uint64_t id, unsigned which) {
 }
 
 bool SkipFsr3Dispatch(uint64_t packet) {
-	if (!SkipWanted() && !g_pool.Away()) return false;
+	if (!SkipWanted() && !g_upscaler.GameMemory().Away()) return false;
 	std::lock_guard guard(g_mutex);
 	const auto drops = [](Snapshot& s) { return s.passes_dropped = true; };
 	// A TAA whose result a later pass converts: the upscaler takes that pass's place, and then nobody reads what the TAA itself writes.
@@ -392,7 +377,7 @@ bool SkipFsr3Dispatch(uint64_t packet) {
 	for (auto& s: g_pending) {
 		if (std::find(s->job_packets.begin(), s->job_packets.begin() + 3, packet) == s->job_packets.begin() + 3) continue; // (the last one: TakeBoundary)
 		if (SkipWanted() && Decide(*s)) return drops(*s);
-		if (!g_pool.Away()) return false;
+		if (!g_upscaler.GameMemory().Away()) return false;
 		if (s->use_hlx < 0) Decide(*s); // (asks for the memory when the game's upscaler is wanted again)
 		return drops(*s);               // no pass of it may run without
 	}
@@ -406,7 +391,7 @@ bool TakeBoundary(uint64_t packet, uint64_t shader, bool compute_ring, Boundary*
 // A TAA that is a draw: replaced at the draw itself, once the pass that reads its result has shown how it reads it.
 bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have,
                         uint64_t output, uint64_t history, uint32_t w, uint32_t h, Boundary* boundary) {
-	const auto run = g_session.Now(); // (a stop is no reason to refuse: frame generation still gets this frame's guides)
+	const auto run = g_upscaler.Session().Now(); // (a stop is no reason to refuse: frame generation still gets this frame's guides)
 	if (!TaaRasterShaderMatch(ps) || !g_choices.Upscales() || !g_title.Verified() || !Upscale::IsUp(run) || run.failed != Upscale::FailedAt::None ||
 	    (have & 0xffffu) != 0xffffu) {
 		return false;
@@ -432,7 +417,7 @@ bool InputUnusable() { // (a check that gave up can still pass later)
 	return (g_title.Check().GaveUp() && !g_title.Verified()) || (JitterRefused() && !g_title.Calibrating());
 }
 bool UpscalerAhead() {
-	const auto run  = g_session.Now();
+	const auto run  = g_upscaler.Session().Now();
 	const bool busy = Upscale::Busy(run, g_choices.Upscales()); // (a start that failed is over)
 	if (!busy || !Upscale::MayStart(run)) return busy;
 	// Still to be asked for. Not one that cannot come here, or not in this scene: frame generation would wait for it for ever.
