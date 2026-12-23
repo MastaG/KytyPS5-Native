@@ -11,7 +11,7 @@ namespace Picture::Upscale::Fsr31 {
 
 int Host::Start() {
 	std::lock_guard lock(mutex_);
-	(void)JoinHeld(5.0);
+	(void)JoinHeld(kFormerSec);
 	int ends[2] {-1, -1};
 	if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, ends) != 0) return -1;
 	end_    = std::make_shared<End>();
