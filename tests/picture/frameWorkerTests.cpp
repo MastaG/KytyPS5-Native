@@ -257,6 +257,35 @@ PICTURE_TEST(WorkerReleasesEarly) {
 	CHECK(Notes::The().Take() == "inputs 2, hlx, hlx_failed, hlx_early_release_failed_frame, served 2 status" && d.Picture(2));
 }
 
+// The gate of a frame released early stands open, and the GPU may be looking at its flags: whatever becomes of the frame after that changes neither.
+PICTURE_TEST(WorkerOpensAnEarlyGateOnce) {
+	struct Case {
+		const char* then;
+		Way         way;
+		bool        reached;
+		const char* says;
+	};
+	for (const Case& c: {Case {"the player goes back to the game's own upscaler", Way::None, true, "inputs 2"},
+	                     Case {"a diagnostic mode", Way::Copy, true, "inputs 2"},
+	                     Case {"its commands are given up", Way::Upscale, false, "no inputs 2, fallback"}}) {
+		Desk       d(kAll);
+		const Pipe job, commands;
+		d.fence = job.ends[0];
+		d.Play(1);
+		d.Owe(2);
+		d.Do();
+		d.f.server->Note(2, 2);
+		d.worker.Submitted(2, Picture::OwnedFd(dup(commands.ends[0])));
+		d.Do();
+		CHECK(Notes::The().Count("gate 2 picture") == 1);
+		Notes::The().Take();
+		d.way = c.way;
+		d.worker.InputsDone(2, c.reached);
+		d.Do();
+		CHECK(Notes::The().Take() == c.says && d.Picture(2) && d.worker.GateWords()[2] == 2);
+	}
+}
+
 PICTURE_TEST(WorkerEarlyReleaseNotPossible) {
 	const Pipe job, signalled;
 	signalled.Signal();

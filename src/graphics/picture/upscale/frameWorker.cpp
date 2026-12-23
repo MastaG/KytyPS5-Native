@@ -181,7 +181,7 @@ void FrameWorker::Finish(uint64_t id, bool reached, HelperLink* link) {
 	if (!reached) {
 		if (link != nullptr && link->Prepared(id)) link->DropPrepared();
 		LogJson("{\"event\":\"fallback\",\"invocation\":%llu,\"why\":\"boundary_not_reached\"}", Printed(id));
-		if (!owed.opened) Open(owed, false);
+		Open(owed, false);
 		return;
 	}
 	switch (hooks_.way()) {
@@ -211,11 +211,8 @@ void FrameWorker::Serve(Owed& owed, HelperLink* link) {
 		        id, Memory::AvailableMiB(), Name(a.end), a.err, a.status, Printed(a.reply_id), a.waited_ms, a.limit_ms);
 		session_.FrameFailed();
 	}
-	if (!owed.opened) {
-		Open(owed, ok);
-	} else if (!ok) {
-		early_.Failed(frame.id);
-	}
+	if (owed.opened && !ok) early_.Failed(frame.id);
+	Open(owed, ok);
 	hooks_.served(frame, a);
 }
 
@@ -235,8 +232,10 @@ void FrameWorker::ReleaseEarly(Owed& owed) {
 	early_.Released(owed.frame->id);
 }
 
-// Lets the work behind the gate run, which looks at the two flags: the picture is there, or it is not. This order, and nowhere else.
+// Lets the work behind the gate run, which looks at the two flags: the picture is there, or it is not. This order, and nowhere else. The first
+// opening of a gate counts: after it the GPU may read the flags at any time, and a later one would change them under it.
 void FrameWorker::Open(Owed& owed, bool picture) {
+	if (owed.opened) return;
 	const uint64_t id   = owed.frame->id;
 	const uint32_t slot = SlotOf(id);
 	session_.NoteUse();
