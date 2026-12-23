@@ -2063,10 +2063,10 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 	f.pass_must_run      = reader || !(Prof().TaaIsDraw() || SkipWanted()); // (the comparison is not offered for a TAA that is a draw)
 	WriterChoice choice  = ChooseWriter(f);
 	FrameTables  at {g_control, static_cast<uint32_t>(s->id % kSlots), compute_ring};
+	SetExtents(*s); // (before anything is copied from the frame, for whoever writes it)
 	if (!packet && choice.writer == Writer::PlainScale) return InsertStandIn(s, choice, at, out);
 	if (choice.writer != Writer::Upscaler && !choice.guides) return false;
 
-	SetExtents(*s);
 	FrameFit fit;
 	if (f.takes && mode == Mode::Hlx) {
 		fit    = CheckFit(*s, g_layout.region, RulesNow(*s));
