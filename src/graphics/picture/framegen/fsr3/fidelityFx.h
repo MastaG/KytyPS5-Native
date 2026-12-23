@@ -34,7 +34,7 @@ public:
 		vk::Format   format = vk::Format::eUndefined;
 		bool         pq     = false;
 	};
-	[[nodiscard]] bool Make(const Sizes& sizes, uint32_t (*depth_flags)()); // the game's depth: Front::depth_flags
+	[[nodiscard]] bool Make(const Sizes& sizes, uint32_t (*depth_flags)()); // the game's depth: Front::depth_flags. False: nothing is left
 	void               Free();                                             // once the GPU is idle
 	bool               Made() const { return created; }
 
@@ -53,6 +53,7 @@ public:
 
 private:
 	bool MakeBackend();
+	bool MakeContexts(const Sizes& sizes, uint32_t depth);
 	bool MakeShared();
 
 	struct AlignedFree {
@@ -70,7 +71,8 @@ private:
 	alignas(64) FfxFrameInterpolationContext interpolation {};
 	uint32_t                                 shared = 0; // the context that owns the images below
 	FfxResourceInternal                      flow_vectors {}, scene_change {}, dilated_depth {}, dilated_motion {}, previous_depth {};
-	bool                                     created = false;
+	bool                                     has_flow = false, has_interpolation = false, has_shared = false; // the contexts there are
+	bool                                     created = false;                                                 // all of it
 	Sizes                                    made_for;
 };
 

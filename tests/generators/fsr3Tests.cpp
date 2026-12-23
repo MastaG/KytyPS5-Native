@@ -35,6 +35,28 @@ PICTURE_TEST(Fsr3RefusesGuidesOfNoSize) {
 	}
 }
 
+// Whatever fails at the start, when the generator goes nothing is left. (Up to its last image: FidelityFX does not check the views it makes at
+// each dispatch.)
+PICTURE_TEST(Fsr3FailedStartLeavesNothing) {
+	long calls = 0;
+	{
+		Fsr3World w;
+		CHECK(!w.Fixed() && w.Fixed());
+		calls = FakeVulkan::LastImage();
+	}
+	CHECK(calls > 1000);
+	for (long at = 1; at <= calls; at++) {
+		{
+			Fsr3World w({}, at);
+			CHECK(!w.Fixed());
+			(void)w.Fixed();
+		}
+		if (FakeVulkan::Living() != 0) std::fprintf(stderr, "failing call %ld of %ld leaves %s\n", at, calls, FakeVulkan::Inventory().c_str());
+		CHECK(FakeVulkan::Living() == 0);
+		CheckRules();
+	}
+}
+
 // The usual way, at both cadences: the first frame fills the history, each later one gives a picture, and nothing is left behind.
 PICTURE_TEST(Fsr3Runs) {
 	for (const bool dynamic: {false, true}) {
