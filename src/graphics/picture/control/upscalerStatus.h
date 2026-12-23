@@ -60,6 +60,7 @@ struct UpscalerFacts {
 	bool hdr_refused     = false; // the upscalers take only the SDR picture of this game, and it shows HDR
 	Size refused_size;            // a render size the route before the last pass has refused for a while
 	bool jitter_refused  = false;
+	bool images_refused  = false; // for a while no frame's images have fitted the upscaler's
 	bool (*calibrating)() = nullptr; // whether the game's TAA is still being measured. Asked last: the first question starts it
 };
 struct UpscalerAnswer: Shortfall {

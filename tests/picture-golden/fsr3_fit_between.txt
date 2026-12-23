@@ -37,13 +37,13 @@ title PPSA26344 02.002.000
   log: {"event":"error","what":"hlx server","bytes":132841472}
 
 [frame 67: the seventh misfit in a row]
-  drops job 0: yes
-  drops job 1: yes
-  drops job 2: yes
+  drops job 0: no
+  drops job 1: no
+  drops job 2: no
   drops job 3: no
   inserts work at the last job: no
   control page:
-  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 4096x2160
   frames waiting:; in flight:; gates open for:
   fitted sizes: inputs wanted 0x0, output wanted 0x10000870, misfits 7, grown 0
@@ -113,13 +113,13 @@ title PPSA26344 02.002.000
   fitted sizes: inputs wanted 0x0, output wanted 0x10000870, misfits 0, grown 0
 
 [frame 75: the seventh in a row again: the images stay as they are]
-  drops job 0: yes
-  drops job 1: yes
-  drops job 2: yes
+  drops job 0: no
+  drops job 1: no
+  drops job 2: no
   drops job 3: no
   inserts work at the last job: no
   control page:
-  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 4096x2160
   frames waiting:; in flight: 68; gates open for:
   fitted sizes: inputs wanted 0x0, output wanted 0x10000870, misfits 7, grown 0

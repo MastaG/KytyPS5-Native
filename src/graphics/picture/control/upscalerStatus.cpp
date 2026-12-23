@@ -91,7 +91,7 @@ UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 		return answer.Instead("this scene is " + std::to_string(f.refused_size.w) + "x" + std::to_string(f.refused_size.h) + ", a size it can't take",
 		                      Lasts::Waits);
 	}
-	if (f.jitter_refused) return answer.Instead(kUnusable, Lasts::Waits);
+	if (f.jitter_refused || f.images_refused) return answer.Instead(kUnusable, Lasts::Waits);
 	if (f.calibrating()) return answer.Instead("Kyty is learning this game's picture, about a minute of play", Lasts::Waits);
 	return f.runs ? answer.AsStandIn() : answer.Instead("", Lasts::Starts);
 }

@@ -249,6 +249,7 @@ Composite::RenderSizeFollower g_render_size;
 Composite::Handover           g_handover;
 Composite::LastPassShaders    g_last_pass_shaders;
 Composite::LastPassReader     g_last_pass_reader;
+Misfits               g_misfits; // under g_mutex: the frames the running upscaler could not take
 std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (KYTY_PPSA38500_TEMPORAL's camera convention)
 bool CompositeHdr() {
 	if (!Prof().LastPassHasHdr()) return false;
@@ -1432,6 +1433,7 @@ Control::UpscalerFacts UpscalerFactsNow() {
 	f.hdr_refused      = CompositeSdrOnly() && g_title_hdr.load() && GetMode() == Mode::Hlx;
 	if (CompositeRouteWanted()) f.refused_size = g_render_size.RefusedSize();
 	f.jitter_refused = JitterRefused();
+	f.images_refused = g_misfits.Lasting();
 	f.calibrating    = Calibrating;
 	return f;
 }
@@ -1927,12 +1929,24 @@ FitRules RulesNow(const Snapshot& s) {
 void NoteMisfit(const FrameFit::TooSmall& t) {
 	FitMisfit(t.output, t.need.w, t.need.h, t.have.w, t.have.h);
 }
+FrameFit FitNow(Snapshot& s) {
+	SetExtents(s);
+	return CheckFit(s, g_layout.region, RulesNow(s));
+}
+// Asked once a frame, of a running upscaler. What does not fit is noted: the images may have to grow, or the player to be told.
+bool FitsRunning(Snapshot& s) {
+	const FrameFit fit = FitNow(s);
+	if (fit.too_small && g_fit.On()) NoteMisfit(*fit.too_small);
+	if (fit.inputs_ok) g_fit.Fitted();
+	return fit.ok;
+}
 
 // (without the switch the game's upscaler runs although its picture is replaced, to compare the two)
 bool SkipWanted() {
 	return g_switches.game_fsr3.skip && GetMode() == Mode::Hlx;
 }
-// Whether the upscaler takes this frame: answered at the first of its passes, and kept so that the others agree. g_mutex is held.
+// Whether the upscaler takes this frame: answered at the first of its passes, and kept so that the others agree. Its images are known by then,
+// and are looked at here: a pass that was left out does not come back when the last one finds that they do not fit. g_mutex is held.
 bool Decide(Snapshot& s) {
 	if (s.use_hlx < 0) {
 		AdmissionFacts f = AdmissionNow();
@@ -1942,7 +1956,8 @@ bool Decide(Snapshot& s) {
 		}
 		const Admission answer = AskRun(s, f);
 		if (answer == Admission::TooLarge) NoteMisfit(WholeColour(s, g_layout.region));
-		s.use_hlx = answer == Admission::Takes ? 1 : 0;
+		s.use_hlx = answer == Admission::Takes && FitsRunning(s) ? 1 : 0;
+		g_misfits.Note(s.use_hlx == 1 || (answer != Admission::Takes && answer != Admission::TooLarge));
 		// The game's upscaler gets its memory back when it is really wanted, not while a helper restarts for another network.
 		if (s.use_hlx == 0 && g_pool.Away() && Upscale::GameUpscales(g_session.Now(), f.chosen)) PoolTakeSoon();
 	}
@@ -2068,16 +2083,14 @@ bool InsertFrame(const std::shared_ptr<Snapshot>& s, bool compute_ring, bool rea
 	SetExtents(*s);
 	FrameFit fit;
 	if (f.takes && mode == Mode::Hlx) {
-		fit    = CheckFit(*s, g_layout.region, RulesNow(*s));
-		f.fits = fit.ok;
+		fit    = FitNow(*s);
+		f.fits = fit.ok; // (new for a packet alone: Decide has seen the others)
 		choice = ChooseWriter(f);
 	}
 	out->id       = s->id;
 	out->gate     = reinterpret_cast<uint64_t>(&g_gates[at.slot]);
 	out->gate_ref = static_cast<uint32_t>(s->id);
 	if (choice.guides) FgEmit(*s, at.slot, at.used, compute_ring, out->before);
-	if (fit.too_small && g_fit.On()) NoteMisfit(*fit.too_small);
-	if (fit.inputs_ok) g_fit.Fitted();
 	if (choice.writer != Writer::Upscaler) return InsertGuidesOnly(s, out);
 	if (mode == Mode::Hlx) {
 		InsertUpscaling(s, choice, fit, at, out);

@@ -104,6 +104,18 @@ PICTURE_TEST(FitPacket) {
 	CHECK(!fit.ok && !fit.too_small);
 }
 
+PICTURE_TEST(FitMisfitsInARow) {
+	Misfits m;
+	for (int i = 0; i < 119; i++) m.Note(false);
+	CHECK(!m.Lasting());
+	m.Note(false);
+	CHECK(m.Lasting());
+	m.Note(true);
+	CHECK(!m.Lasting());
+	m.Note(false);
+	CHECK(!m.Lasting());
+}
+
 PICTURE_TEST(FitWholeColour) {
 	CapturedFrame s = Frame();
 	const auto    t = WholeColour(s, Upscaler({1920, 1080}, {3840, 2160}).plane);

@@ -129,7 +129,7 @@ title PPSA01341 01.007.000
   control page:
     0ab00: 03000000 c1600000 0167c27f 91800fac 00000000 00000000 00000000 00000000 04000000 c1d00000 0167c27f 91b00fac 00000000 00000000 00000000 00000000
     0ab40: 00780000 00046200 000ec400 01016fac 00b40000 00046200 000ec400 0101dfac 000009ff 00000001 00000001 00000000 ........ ........ ........ ........
-  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 3840x2160
   frames waiting:; in flight: 61 62; gates open for:
   composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0

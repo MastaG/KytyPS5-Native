@@ -127,6 +127,9 @@ PICTURE_TEST(StatusOfTheInput) {
 	CHECK(Is(f, "Game's own", "learning", Lasts::Waits));
 	f.calibrating    = Learned;
 	g_asked          = 0;
+	f.images_refused = true;
+	CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits));
+	f.images_refused = false;
 	f.jitter_refused = true;
 	CHECK(Is(f, "Game's own", kUnusable, Lasts::Waits));
 	f.refused_size = {1600, 900};

@@ -63,6 +63,17 @@ void Choose(const char* what, UpscalerKind upscaler, int output_h = 0) {
 	});
 }
 
+void MenuLooks() { // what the player is told, on the menu's page and as notices
+	Step("the menu looks", [] {
+		NU::FallbackTick();
+		Line("  the menu's line: %s", NU::Status().c_str());
+		for (const auto& f: Picture::Control::RunningFallbacks().All()) {
+			Line("  %s: %s, runs %s: %s", f.row.c_str(), f.asked.c_str(), f.running.c_str(), f.why.c_str());
+		}
+	});
+	Advance(1000);
+}
+
 // ---- A game's own FSR 3: its four jobs, as its executor hands them over ----
 struct Fsr3Game {
 	uint32_t render_w = 2560, render_h = 1440;
@@ -252,7 +263,7 @@ void Fsr3Misfit() {
 	Fsr3Game g;
 	g.Start();
 	g.images[1] = Tex(3840, 2160, kR16f, kDepthVa);
-	g.Play(61, "the depth image has another format: the first three jobs are gone, the last one runs");
+	g.Play(61, "the depth image has another format: all four jobs run");
 	g.Inputs(3840, 2160);
 	g.render_w = 3840;
 	g.render_h = 2160;
@@ -272,6 +283,25 @@ void Fsr3MisfitGuides() {
 	g.Start();
 	Inside::HelperMotionLines(1080);
 	g.Play(61, "the motion does not fit: guides only");
+}
+void Fsr3MisfitLasts() {
+	Fsr3Game g;
+	g.Start();
+	g.images[1] = Tex(3840, 2160, kR16f, kDepthVa);
+	const auto misfits = [&](uint64_t from, uint64_t to) {
+		for (uint64_t n = from; n < to; n++) {
+			NextFrame();
+			g.Record(n);
+			Unrecorded([&] { g.Translate(n); });
+		}
+	};
+	misfits(61, 180);
+	MenuLooks(); // 119 frames: not yet
+	misfits(180, 181);
+	MenuLooks();
+	g.Inputs(3840, 2160);
+	g.Play(181, "one that fits");
+	MenuLooks();
 }
 void Fsr3Scaled() {
 	Fsr3Game g;
@@ -337,16 +367,6 @@ void TestMode() {
 	g.Play(4, "without a depth it can copy");
 }
 
-void MenuLooks() { // what the player is told, on the menu's page and as notices
-	Step("the menu looks", [] {
-		NU::FallbackTick();
-		Line("  the menu's line: %s", NU::Status().c_str());
-		for (const auto& f: Picture::Control::RunningFallbacks().All()) {
-			Line("  %s: %s, runs %s: %s", f.row.c_str(), f.asked.c_str(), f.running.c_str(), f.why.c_str());
-		}
-	});
-	Advance(1000);
-}
 void NoProfile() {
 	for (int i = 0; i < 2; i++) MenuLooks();
 	Line("  the profile: usable %s, \"%s\"", YesNo(Inside::Profile().usable), Inside::Profile().why.c_str());
@@ -1347,8 +1367,9 @@ const std::vector<Case>& Cases() {
 		    {"fsr3_guides_recycled", "more frames than guide sets", own_fsr3, With(o, guides), Fsr3GuidesRecycled},
 		    {"fsr3_stand_in", "the game's FSR 3 has no memory", own_fsr3, With(o, chosen), Fsr3StandIn},
 		    {"fsr3_stand_in_guides", "the same with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3StandIn},
-		    {"fsr3_misfit", "decided at the first job, refused at the last", own_fsr3, With(o, chosen), Fsr3Misfit},
-		    {"fsr3_misfit_guides", "refused at the last job, with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3MisfitGuides},
+		    {"fsr3_misfit", "an image that does not fit is seen at the first job", own_fsr3, With(o, chosen), Fsr3Misfit},
+		    {"fsr3_misfit_guides", "the same with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3MisfitGuides},
+		    {"fsr3_misfit_lasts", "no frame fits: the player is told", own_fsr3, With(o, chosen), Fsr3MisfitLasts},
 		    {"fsr3_output_1440", "an output of 1440 lines, stretched", own_fsr3, With(o, With(chosen, at_1440)), Fsr3Scaled},
 		    {"fsr3_fitted", "images that fit, and grow", own_fsr3, With(o, With(fsr3, {"KYTY_UPSCALER_FIT=1"})), Fsr3Fitted},
 		    {"fsr3_fit_between", "a frame that fits among those that do not", own_fsr3, With(o, With(fsr3, {"KYTY_UPSCALER_FIT=1"})), Fsr3FitBetween},

@@ -1,4 +1,4 @@
-fsr3_misfit: decided at the first job, refused at the last
+fsr3_misfit: an image that does not fit is seen at the first job
 title PPSA26344 02.002.000
   KYTY_UPSCALER_PROFILE=@profiles/PPSA26344-02.002.000-0c5377bb5fa7.json
   KYTY_UPSCALER=fsr3
@@ -34,14 +34,14 @@ title PPSA26344 02.002.000
   log: {"event":"hlx_start_failed","why":"layout_status","errno":0,"status":1,"connect_ms":0,"layout_ms":0,"limit_ms":40000}
   log: {"event":"error","what":"hlx server","bytes":132841472}
 
-[frame 61: the depth image has another format: the first three jobs are gone, the last one runs]
-  drops job 0: yes
-  drops job 1: yes
-  drops job 2: yes
+[frame 61: the depth image has another format: all four jobs run]
+  drops job 0: no
+  drops job 1: no
+  drops job 2: no
   drops job 3: no
   inserts work at the last job: no
   control page:
-  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight:; gates open for:
 
