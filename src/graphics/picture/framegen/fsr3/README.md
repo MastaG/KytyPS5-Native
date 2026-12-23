@@ -9,6 +9,7 @@ The presenter makes it and drives it in `presentation/window/frameGenFsr3.cpp`, 
 | `generator` | what the presenter calls: fixed 2x and dynamic; when the history starts over |
 | `front.h`, `settings.h` | what comes from outside: the guides, facts of the game, whom to tell; the switches (`control/fsr3Settings` reads them) |
 | `importedGuides`, `heldGuides.h` | the buffer the game's depth and motion come in; which sets the GPU still reads |
+| `works` | what it has for one kind of frames, the next three together: made as an errand of the stage's thread (`../madeAside.h`), because that compiles shaders |
 | `frameInputs` | the images copied out of it, optical flow's small copy, the frames without their HUD |
 | `motionCheck`, `fgMvCheck.comp` | the game's motion vectors held against the pictures |
 | `fidelityFx`, `ffxVulkanCalls.cpp` | FidelityFX's contexts and calls; its way to the emulator's Vulkan functions |

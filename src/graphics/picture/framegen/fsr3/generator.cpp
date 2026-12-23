@@ -1,13 +1,12 @@
 #include "graphics/picture/framegen/fsr3/generator.h"
 
-#include "graphics/picture/framegen/fsr3/fidelityFx.h"
 #include "graphics/picture/framegen/fsr3/frameDump.h"
-#include "graphics/picture/framegen/fsr3/frameInputs.h"
 #include "graphics/picture/framegen/fsr3/generatorRules.h"
 #include "graphics/picture/framegen/fsr3/heldGuides.h"
 #include "graphics/picture/framegen/fsr3/importedGuides.h"
-#include "graphics/picture/framegen/fsr3/motionCheck.h"
 #include "graphics/picture/framegen/fsr3/workingSize.h"
+#include "graphics/picture/framegen/fsr3/works.h"
+#include "graphics/picture/framegen/madeAside.h"
 
 #include <algorithm>
 #include <optional>
@@ -30,9 +29,14 @@ constexpr int kManyFrames = 120; // some seconds: guides that cannot be used are
 
 struct Generator::Impl {
 	Impl(GraphicContext& graphics, const Setup& how)
-	    : g(graphics), setup(how), health(how.front.off), ffx(graphics, health, Fallbacks(how.settings)), inputs(graphics, setup.settings),
-	      check(graphics, how.settings.check_from_flow_copy), working(graphics, how.settings.working_height, health), imported(graphics, setup.front.guides, health),
-	      held(how.front.guides.release), dump(graphics, how.settings.dump, how.started) {}
+	    : g(graphics), setup(how), shared_health(std::make_shared<Health>(how.front.off)), health(*shared_health),
+	      works(*how.errands, how.passed,
+	            [&graphics, settings = how.settings, shared = shared_health](const Works::Wanted& wanted) {
+		            auto made = std::make_unique<Works>(graphics, settings, shared);
+		            return made->Make(wanted) ? std::move(made) : nullptr;
+	            }),
+	      working(graphics, how.settings.working_height, health), imported(graphics, setup.front.guides, health), held(how.front.guides.release),
+	      dump(graphics, how.settings.dump, how.started) {}
 	~Impl();
 
 	// Frames of the size the generator works at.
@@ -42,38 +46,32 @@ struct Generator::Impl {
 	bool Generate(vk::CommandBuffer command, const Target& real, const Target& output, float phase);
 
 	bool Ready(const Target& real, const Guides& f, bool dynamic);
-	bool MakeResources(const Target& real, vk::Extent2D largest, bool dynamic);
-	void FreeResources();
+	bool HasWorks(const Target& real, vk::Extent2D largest, bool dynamic);
 	void FreeAll(); // waits for the GPU
 	void TellNotTaken(const Target& real);
 	void TellUnusable(int worth_telling, const char* why);
 	void TellFrame() const;
 
-	Encoding Colors() const { return {pq, linear}; }
+	Encoding Colors() const { return {works.Now()->For().pq, linear}; }
 
 	GraphicContext& g;
 	const Setup     setup;
-	Health          health;
-	FidelityFx      ffx;
-	FrameInputs     inputs;
-	MotionCheck     check;
+	const std::shared_ptr<Health> shared_health;
+	Health&         health;
+	MadeAside<Works> works;
 	WorkingSize     working;
 	ImportedGuides  imported;
 	HeldGuides      held;
 	FrameDump       dump;
 
-	// What the resources are made for.
-	vk::Extent2D size {}, largest_guides {};
-	uint32_t     depth_flags = 0;
-	vk::Format   format    = vk::Format::eUndefined;
-	bool         pq        = false;
-	bool         pq_wanted = false; // SetHdr: for the next frame
-	bool         linear    = false; // of the last frame; no resource depends on it
+	bool pq_wanted = false; // SetHdr: for the next frame
+	bool linear    = false; // of the last frame; no resource depends on it
 
 	DepthConvention depth_convention;
 
 	Guides   guides {};            // of the last frame
 	uint64_t last_boundary = 0;    // of the last guides taken
+	uint64_t last_tick     = 0;    // of the last submission
 	uint64_t frame_id      = 0;    // FidelityFX's number: the next frame's in fixed 2x, the last pair's in the dynamic mode
 	bool     reset         = true; // the next frame (dynamic: the next pair) does not follow the last one
 	bool     prime         = true; // dynamic: nothing to generate from yet, the next Generate only fills the history
@@ -89,56 +87,32 @@ Generator::Impl::~Impl() {
 }
 
 void Generator::Impl::FreeAll() {
-	if (ffx.Made() || inputs.Made() || imported.Buffer() || working.Made()) WaitIdle(g);
-	FreeResources();
+	if (works.Now() != nullptr || imported.Buffer() || working.Made()) WaitIdle(g);
+	works.Free();
 	working.Free();
 	imported.Free();
 	held.ReleaseAll();
 	dump.Free();
 }
 
-void Generator::Impl::FreeResources() {
-	ffx.Free();
-	check.Free();
-	inputs.Free();
-}
-
-// The contexts and images for frames like `real`, sized once for the largest guides any frame can have. A change starts the history over.
-bool Generator::Impl::MakeResources(const Target& real, vk::Extent2D largest, bool dynamic) {
+// The contexts and images for frames like `real`, sized once for the largest guides any frame can have. A change has them made anew and starts the history over.
+// False: they are being made, or could not be (Health). Until they are there the game's frames are shown alone.
+bool Generator::Impl::HasWorks(const Target& real, vk::Extent2D largest, bool dynamic) {
 	if (linear != real.linear) {
 		linear = real.linear;
 		reset  = true;
 		prime  = true;
 	}
-	const uint32_t depth = depth_convention.Settled(setup.front.guides.depth_flags(), ffx.Made());
-	if (ffx.Made() && size == real.extent && format == real.format && pq == pq_wanted && depth_flags == depth && largest.width <= largest_guides.width &&
-	    largest.height <= largest_guides.height) {
-		return true;
-	}
-	if (ffx.Made() || inputs.Made()) WaitIdle(g);
-	FreeResources();
-	if (!inputs.Make(real.format, real.extent, largest)) {
-		health.Fail("image allocation failed");
-		return false;
-	}
-	if (!ffx.Make({real.extent, largest, inputs.FlowExtent(), real.format, pq_wanted, depth})) return false;
-	if (setup.front.guides.has_hudless()) inputs.MakeWithoutHud(real.format, real.extent);
-	const bool checks = dynamic ? setup.settings.motion_check_dynamic : setup.settings.motion_check;
-	if (checks && !check.Make(real.format, inputs.Motion(), inputs.Depth())) {
-		Report("motion-vector check unavailable (its resources could not be created)\n");
-		check.Free();
+	const uint32_t depth = depth_convention.Settled(setup.front.guides.depth_flags(), works.Now() != nullptr);
+	switch (works.For({real.extent, largest, real.format, pq_wanted, depth, setup.front.guides.has_hudless(), dynamic}, last_tick)) {
+		case MadeAside<Works>::Is::There: return true;
+		case MadeAside<Works>::Is::New: break;
+		case MadeAside<Works>::Is::Coming:
+		case MadeAside<Works>::Is::Failed: return false;
 	}
 	setup.front.running(); // (after a picture format it did not take, or an earlier failure)
 	interruption.Running();
-	size           = real.extent;
-	format         = real.format;
-	pq             = pq_wanted;
-	depth_flags    = depth;
-	largest_guides = largest;
-	reset          = true;
-	Report("FSR 3.1 frame interpolation %ux%u, depth and motion up to %ux%u, optical flow %ux%u, %s depth%s (FidelityFX SDK 1.1.4)\n", size.width,
-	       size.height, largest.width, largest.height, inputs.FlowExtent().width, inputs.FlowExtent().height, (depth & 1u) != 0 ? "inverted" : "usual",
-	       (depth & 2u) != 0 ? " to an infinite far plane" : "");
+	reset = true;
 	return true;
 }
 
@@ -149,11 +123,7 @@ bool Generator::Impl::Ready(const Target& real, const Guides& f, bool dynamic) {
 		TellUnusable(kManyFrames, "this game's depth and motion can't be used");
 		return false;
 	}
-	if (!imported.Ready() || !MakeResources(real, largest, dynamic)) return false;
-	if (dynamic && !inputs.MakeFlowCopy(real.format)) {
-		health.Fail("image allocation failed");
-		return false;
-	}
+	if (!imported.Ready() || !HasWorks(real, largest, dynamic)) return false;
 	if (interruption.Usable() == Interruption::Tell::Running) setup.front.running();
 	return true;
 }
@@ -190,6 +160,8 @@ bool Generator::Impl::Begin(vk::CommandBuffer command, const Target& real) {
 		return false;
 	}
 	held.Recorded(f.set);
+	auto& inputs = works.Now()->inputs;
+	auto& check  = works.Now()->check;
 	inputs.Copy(command, imported.Buffer(), real, f, !setup.settings.flow_from_frame);
 	check.Record(command, inputs.Source(real), f, inputs.Motion(), inputs.FlowCopy());
 	inputs.ReleaseWithoutHud(command, kShaderRead);
@@ -197,7 +169,9 @@ bool Generator::Impl::Begin(vk::CommandBuffer command, const Target& real) {
 }
 
 bool Generator::Impl::Record(vk::CommandBuffer command, const Target& real, const Target& output) {
-	if (!ffx.Made()) return false;
+	if (works.Now() == nullptr) return false;
+	auto& ffx = works.Now()->ffx;
+	const auto& inputs = works.Now()->inputs;
 	FidelityFx::Frame frame;
 	frame.real = ReadResource(real, L"KytyFgColor");
 	if (inputs.WithoutHud() != nullptr) frame.without_hud = ReadResource(*inputs.WithoutHud(), L"KytyFgHudless", true);
@@ -236,7 +210,10 @@ bool Generator::Impl::Advance(vk::CommandBuffer command, const Target* prev, con
 		return false;
 	}
 	held.Recorded(f.set);
-	guides = f;
+	guides       = f;
+	auto& ffx    = works.Now()->ffx;
+	auto& inputs = works.Now()->inputs;
+	auto& check  = works.Now()->check;
 	inputs.NextFrame();
 	inputs.Copy(command, imported.Buffer(), real, f, true);
 	check.Record(command, inputs.Source(real), f, inputs.Motion(), inputs.FlowCopy());
@@ -260,7 +237,9 @@ bool Generator::Impl::Advance(vk::CommandBuffer command, const Target* prev, con
 }
 
 bool Generator::Impl::Generate(vk::CommandBuffer command, const Target& real, const Target& output, float phase) {
-	if (!ffx.Made()) return false;
+	if (works.Now() == nullptr) return false;
+	auto& ffx = works.Now()->ffx;
+	const auto& inputs = works.Now()->inputs;
 	FidelityFx::Frame frame;
 	frame.real = ReadResource(real, L"KytyFgColor");
 	if (inputs.WithoutHud() != nullptr) frame.without_hud = ReadResource(*inputs.WithoutHud(), L"KytyFgHudless", false);
@@ -338,6 +317,7 @@ bool Generator::Generate(vk::CommandBuffer command, const Target& real, const Ta
 void Generator::Submitted(uint64_t tick) {
 	auto& i = *m_impl;
 	i.held.Submitted(tick);
+	i.last_tick = tick;
 	// After a failure nothing is generated any more, and the presenter keeps the generator until the stage has given up on it (2 s). What it
 	// held goes now: not earlier, for the submission may use it.
 	if (i.health.Failed() && !std::exchange(i.freed, true)) i.FreeAll();
@@ -351,8 +331,9 @@ void Generator::Reset() {
 
 bool Generator::DumpRecord(vk::CommandBuffer command, const Target& real, const Target& output) {
 	auto& i = *m_impl;
-	if (i.health.Failed() || !i.ffx.Made() || !FormatTaken(real.format)) return false;
-	return i.dump.Record(command, {real, output, i.inputs.Depth(), i.inputs.Motion(), i.inputs.WithoutHudOfSize(real.extent)}, i.guides, i.frame_id);
+	if (i.health.Failed() || i.works.Now() == nullptr || !FormatTaken(real.format)) return false;
+	const auto& inputs = i.works.Now()->inputs;
+	return i.dump.Record(command, {real, output, inputs.Depth(), inputs.Motion(), inputs.WithoutHudOfSize(real.extent)}, i.guides, i.frame_id);
 }
 void Generator::DumpWrite() {
 	m_impl->dump.Write();

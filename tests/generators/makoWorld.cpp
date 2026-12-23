@@ -124,6 +124,7 @@ MakoWorld::MakoWorld(Mako::RuntimeSettings settings, bool title_hudless, long fa
 
 MakoWorld::MakoWorld(OwnProgram, long fail_at) {
 	Begin(fail_at);
+	m_program = true;
 	Mako::ProgramSettings settings;
 	settings.host = "stand-in";
 	m_generator   = Mako::MakeProgram(m_graphics, Scheduler(), m_errands, std::move(settings));
@@ -183,7 +184,7 @@ bool MakoWorld::Fixed() {
 	if (at_once) return Flip();
 	Settle();
 	const bool made = Flip();
-	if (made || m_errands.Empty()) return made;
+	if (made || !m_program || m_errands.Empty()) return made;
 	Settle();
 	return Flip();
 }

@@ -57,6 +57,8 @@ Fsr3World::Fsr3World(Fsr3::Settings settings, long fail_at) {
 	FakeVulkan::Prepare(m_graphics);
 	m_setup.settings    = std::move(settings);
 	m_setup.frames_told = &m_frames_told;
+	m_setup.errands     = &m_errands;
+	m_setup.passed      = [this](uint64_t tick) { return tick <= passed; };
 	m_setup.started     = std::chrono::steady_clock::now() - std::chrono::seconds(1);
 	m_setup.front       = {.guides      = {.take        = Take,
 	                                       .release     = Release,

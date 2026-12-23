@@ -8,7 +8,8 @@
 // Dynamic (frames only for the vblanks the game misses): TakeGuides as a real frame arrives, Advance for each pair, Generate for each frame
 // wanted between the two.
 //
-// All of it on the presenter's thread. What fails for good ends the generator (Health): it then only ever answers false, and holds no memory
+// All of it on the presenter's thread, but for the contexts and images: those are made where the stage's thread does errands (works.h), at the first frame and at
+// each change of the frames' size, format or encoding, and until they are there every call answers false. What fails for good ends the generator (Health): it then only ever answers false, and holds no memory
 // from the next Submitted on.
 #pragma once
 #include "graphics/picture/framegen/fsr3/front.h"

@@ -5,8 +5,11 @@
 #include "picture/check.h"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <limits>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -204,4 +207,123 @@ PICTURE_TEST(Fsr3Runs) {
 			}
 		}
 	}
+}
+
+// ---- What takes long is made where the stage's thread does errands: PRESENT asks for it, shows the game's frames alone meanwhile, and waits for nothing.
+
+// At the start, and at a change of the frames' size. There the former contexts go first, once the GPU is through them, so that the memory is never there twice.
+PICTURE_TEST(Fsr3IsMadeAsAnErrand) {
+	for (const bool dynamic: {false, true}) {
+		{
+			Fsr3World  w;
+			const auto next = [&] { return dynamic ? w.Dynamic() : w.Fixed(); };
+			w.aside         = true;
+			w.passed        = 0;
+			const long calls = [&] { return (void)next(), FakeVulkan::Calls(); }();
+			for (int i = 0; i < 5; i++) CHECK(!next());
+			CHECK(FakeVulkan::Calls() == calls && FakeVulkan::Living("Pipeline") == 0 && FakeVulkan::Living("Image") == 0 && !w.off && !w.Settled()); // (the guide buffer alone)
+			w.Turn();
+			CHECK(w.Settled() && FakeVulkan::Living("Pipeline") > 10);
+			CHECK(!next() && next() && next() && !w.off);
+
+			const uint64_t before = FakeVulkan::Bytes(), pipelines = static_cast<uint64_t>(FakeVulkan::Living("Pipeline"));
+			w.size = {2560, 1440};
+			w.Pause();
+			CHECK(!next());
+			w.passed = w.Submitted() - 2; // (the GPU still works with the last picture)
+			w.Turn();
+			CHECK(!w.Settled() && !next() && FakeVulkan::Bytes() == before && static_cast<uint64_t>(FakeVulkan::Living("Pipeline")) == pipelines);
+			w.passed           = w.Submitted();
+			static int  images = 0;
+			static bool looked = false;
+			looked             = false;
+			FakeVulkan::AtCall(FakeVulkan::Calls() + 1, [] { looked = true, images = FakeVulkan::Living("Image") + FakeVulkan::Living("Pipeline"); });
+			w.Turn();
+			CHECK(looked && images == 0 && w.Settled() && FakeVulkan::Bytes() < before);
+			CHECK(!next() && next() && !w.off);
+		}
+		CheckRules();
+		CHECK(FakeVulkan::Living() == 0);
+	}
+}
+
+// The frames change again while it is made: that one is of no use, and goes. What cannot be made is told once.
+PICTURE_TEST(Fsr3ErrandOfAFormerSize) {
+	{
+		Fsr3World w;
+		w.aside = true;
+		CHECK(!w.Fixed());
+		w.size = {2560, 1440};
+		w.Pause();
+		CHECK(!w.Fixed());
+		w.Turn();
+		CHECK(!w.Fixed()); // (it is there now, for the former size)
+		CHECK(!w.Fixed());
+		w.Turn();
+		CHECK(!w.Fixed() && w.Fixed() && !w.off && w.told_off == 0);
+		w.size = {3840, 2160};
+		w.Pause();
+		CHECK(!w.Fixed());
+		FakeVulkan::FailAt(50);
+		w.Turn();
+		CHECK(w.off && w.told_off == 1 && w.why == "it stopped by itself" && !w.Fixed() && !w.Fixed() && w.told_off == 1);
+		CHECK(w.Settled() && FakeVulkan::Living() == 0);
+	}
+	CheckRules();
+}
+
+// The player leaves it before, while or after it is made, or while the GPU has yet to get through the former one.
+PICTURE_TEST(Fsr3LeftWhileItIsMade) {
+	for (const int when: {0, 1, 2, 3}) {
+		{
+			Fsr3World   w;
+			std::thread leaves;
+			w.aside = true;
+			if (when == 3) {
+				CHECK(!w.Fixed());
+				w.Turn();
+				CHECK(!w.Fixed() && w.Fixed());
+				w.size   = {2560, 1440};
+				w.passed = 0;
+				w.Pause();
+			}
+			CHECK(!w.Fixed());
+			if (when == 1) FakeVulkan::AtCall(FakeVulkan::Calls() + 200, [&] { leaves = std::thread([&w] { w.Leave(); }); }); // (PRESENT, meanwhile)
+			if (when == 2) w.Turn();
+			if (when != 1) w.Leave();
+			w.Turn();
+			if (leaves.joinable()) leaves.join();
+			CHECK(when != 1 || w.Settled());
+			if (when == 3) CHECK(!w.Settled() && FakeVulkan::Living() > 0);
+			w.passed = w.Submitted();
+			w.Turn();
+			CHECK(w.Settled() && FakeVulkan::Living() == 0);
+		}
+		CheckRules();
+	}
+}
+
+PICTURE_TEST(Fsr3OnItsThreads) { // PRESENT, and the stage's thread with the errands. For the thread checker
+	{
+		Fsr3World w;
+		w.aside = true;
+		std::atomic<bool> left {false};
+		std::thread       stage([&] {
+            while (!left || !w.Settled()) {
+                w.Turn();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            }
+		});
+		int made = 0;
+		for (int i = 0; i < 600; i++) {
+			if (i % 200 == 0) w.size = i % 400 == 0 ? vk::Extent2D {2560, 1440} : vk::Extent2D {3840, 2160}, w.Pause();
+			made += w.Fixed() ? 1 : 0;
+			std::this_thread::sleep_for(std::chrono::microseconds(500));
+		}
+		w.Leave();
+		left = true;
+		stage.join();
+		CHECK(made > 100 && !w.off && FakeVulkan::Living() == 0);
+	}
+	CheckRules();
 }

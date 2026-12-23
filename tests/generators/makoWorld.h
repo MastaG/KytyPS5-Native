@@ -77,6 +77,7 @@ private:
 
 	Libs::Graphics::GraphicContext   m_graphics;
 	Picture::FrameGen::Errands       m_errands {[] {}};
+	bool                             m_program = false; // MAKO FG's own, not Kyty's runtime
 	std::unique_ptr<Mako::Generator> m_generator;
 };
 

@@ -128,7 +128,8 @@ PICTURE_TEST(MakoMeasuresOneStep) {
 	for (const bool dynamic: {false, true}) {
 		MakoWorld  w;
 		const auto next = [&] { return dynamic ? w.Dynamic() : w.Fixed(); };
-		CHECK(!next() && Measured() == false); // the first frame: nothing before it
+		CHECK(!next() && Measured() == false); // optical flow is asked for ...
+		CHECK(next() && Measured() == false);  // ... and was made meanwhile: the first frame it sees, with nothing before it
 		CHECK(next() && Measured() == true);
 		w.has_guides = false;
 		CHECK(!next() && !Measured());
@@ -149,4 +150,30 @@ PICTURE_TEST(MakoMeasuresOneStepAfterASample) {
 	CHECK(w.Fixed() && Measured() == false);  // twice the title's motion
 	CHECK(w.Fixed() && Measured() == false);
 	CHECK(w.Fixed() && Measured() == true);
+}
+
+// Optical flow's context is made aside, its shaders compiled there: until it is there pictures are made from the title's own motion. So at a change of size, where
+// the former one goes first.
+PICTURE_TEST(MakoRunsWhileOpticalFlowIsMade) {
+	MakoWorld w;
+	w.Settle();
+	w.at_once           = true;
+	const int pipelines = FakeVulkan::Living("Pipeline");
+	CHECK(!w.Fixed() && Measured() == false);
+	for (int i = 0; i < 5; i++) CHECK(w.Fixed() && Measured() == false);
+	CHECK(FakeVulkan::Living("Pipeline") == pipelines && !w.Settled());
+	w.Settle();
+	CHECK(FakeVulkan::Living("Pipeline") > pipelines && w.Fixed() && Measured() == false && w.Fixed() && Measured() == true);
+	const int both = FakeVulkan::Living("Pipeline");
+	w.size         = {2560, 1440};
+	w.Pause();
+	CHECK(!w.Fixed() && w.Fixed() && Measured() == false && !w.Settled() && FakeVulkan::Living("Pipeline") == both);
+	w.Settle();
+	CHECK(w.Fixed() && w.Fixed() && Measured() == true && FakeVulkan::Living("Pipeline") == both);
+	w.size = {3840, 2160}; // one that cannot be made leaves nothing, and the title's motion serves from then on
+	w.Pause();
+	CHECK(!w.Fixed());
+	FakeVulkan::FailAt(20);
+	w.Settle();
+	CHECK(FakeVulkan::Living("Pipeline") == pipelines && !w.Get().Failed() && w.Fixed() && w.Fixed() && w.Fixed() && Measured() == false && w.Settled());
 }
