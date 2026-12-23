@@ -39,7 +39,7 @@ struct WriterFacts {
 	bool fits   = false; // every image of the frame fits into its images (CheckFit)
 	bool guides = false; // frame generation wants this frame's depth and motion
 	// InPlace
-	bool pass_has_no_memory = false; // the game's upscaler has lent its memory to the system: it must not run
+	bool pass_has_no_memory = false; // the game's upscaler has lent its memory to the system: it must not run, whatever else is wanted
 	bool pass_must_run      = false; // the pass only reads what is replaced, or the player wants both to run
 	// HandOver
 	bool game_resolves = false; // the game's TAA stays for this frame, and the upscaler gets what it wrote

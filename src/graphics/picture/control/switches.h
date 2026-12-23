@@ -54,7 +54,7 @@ struct HelperSwitches {
 };
 
 struct GameFsr3Switches {
-	bool lend_memory = true; // KYTY_NATIVE_UPSCALER_RECLAIM=0: its working memory stays while Kyty's upscaler runs
+	bool lend_memory = true; // KYTY_NATIVE_UPSCALER_RECLAIM=0: its working memory stays while Kyty's upscaler runs. So it does without `skip`
 	bool skip        = true; // KYTY_NATIVE_UPSCALER_SKIP_FSR3=0: it runs all the same, underneath
 };
 

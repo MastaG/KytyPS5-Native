@@ -284,6 +284,14 @@ void Fsr3MisfitGuides() {
 	Inside::HelperMotionLines(1080);
 	g.Play(61, "the motion does not fit: guides only");
 }
+void Fsr3MisfitStandIn() {
+	Fsr3Game g;
+	g.Start(508);
+	g.images[1] = Tex(3840, 2160, kR16f, kDepthVa);
+	g.Play(61, "the depth image has another format, and the game's FSR 3 has no memory: the scene is stretched");
+	g.Inputs(3840, 2160);
+	g.Play(62, "one that fits");
+}
 void Fsr3MisfitLasts() {
 	Fsr3Game g;
 	g.Start();
@@ -1369,6 +1377,7 @@ const std::vector<Case>& Cases() {
 		    {"fsr3_stand_in_guides", "the same with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3StandIn},
 		    {"fsr3_misfit", "an image that does not fit is seen at the first job", own_fsr3, With(o, chosen), Fsr3Misfit},
 		    {"fsr3_misfit_guides", "the same with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3MisfitGuides},
+		    {"fsr3_misfit_stand_in", "an image does not fit, and the game's FSR 3 has no memory", own_fsr3, With(o, chosen), Fsr3MisfitStandIn},
 		    {"fsr3_misfit_lasts", "no frame fits: the player is told", own_fsr3, With(o, chosen), Fsr3MisfitLasts},
 		    {"fsr3_output_1440", "an output of 1440 lines, stretched", own_fsr3, With(o, With(chosen, at_1440)), Fsr3Scaled},
 		    {"fsr3_fitted", "images that fit, and grow", own_fsr3, With(o, With(fsr3, {"KYTY_UPSCALER_FIT=1"})), Fsr3Fitted},
