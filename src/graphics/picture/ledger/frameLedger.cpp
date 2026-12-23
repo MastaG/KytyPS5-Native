@@ -44,6 +44,13 @@ void FrameLedger::RemoveSurface(uint64_t base) {
 	m_changed.store(true, std::memory_order_release);
 }
 
+std::vector<std::pair<uint64_t, uint64_t>> FrameLedger::Surfaces() const {
+	std::lock_guard                            lock(m_mutex);
+	std::vector<std::pair<uint64_t, uint64_t>> all;
+	for (const auto& [surface, times]: m_registered) all.emplace_back(surface.base, surface.bytes);
+	return all;
+}
+
 // What the game registered since the last call, into both views: a registration is not a packet of the ring and is not taken back.
 void FrameLedger::TakeChanges() {
 	if (!m_changed.load(std::memory_order_acquire)) return;

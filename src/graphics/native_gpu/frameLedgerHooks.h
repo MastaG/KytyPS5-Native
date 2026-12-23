@@ -2,6 +2,7 @@
 //
 // KYTY_FRAME_LEDGER=1 (off by default, read once): the ledger (graphics/picture/ledger/frameLedger.h) runs beside today's code and its
 // answers are compared (frameLedgerShadow.h). No picture depends on it and the GPU gets the same commands.
+// When flip after flip has no writer, what could be one is looked for and named in the log, with 1 and 2 (frameLedgerWriters.h).
 // KYTY_FRAME_LEDGER=2: the ledger decides whose guides a flip has, for every generator (LedgerGuides, asked in VideoOut alone). A flip without a
 // frame has none, and the log says why (flips_get in the frame_ledger line). Today's code is still asked, to log where it differs.
 // KYTY_FRAME_LEDGER=stamp: also each frame's number is written into its picture and read back from the shown one (frameLedgerStamp.h). For a

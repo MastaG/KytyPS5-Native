@@ -24,6 +24,7 @@ constexpr uint32_t Ctx(uint64_t request) { return 0x08000000u | static_cast<uint
 
 void StampTests();      // FrameLedgerStampTests.cpp
 void LedgerCostTests(); // FrameLedgerCostTests.cpp
+void LedgerWritersTests(); // FrameLedgerWritersTests.cpp
 
 int main(int, char** argv) {
 	const char* const      v    = std::getenv("KYTY_FRAME_LEDGER");
@@ -90,6 +91,7 @@ int main(int, char** argv) {
 	}
 	StampTests();
 	LedgerCostTests();
+	LedgerWritersTests();
 	std::printf("FrameLedgerHooksTests: ok, KYTY_FRAME_LEDGER=%s\n", v != nullptr ? v : "(unset)");
 	std::fflush(stdout);
 	if (const char* next = v == nullptr ? "0" : mode == "0" ? "1" : mode == "1" ? "2" : mode == "2" ? "stamp" : nullptr; next != nullptr) {
