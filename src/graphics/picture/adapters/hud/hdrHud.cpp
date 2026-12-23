@@ -1,6 +1,7 @@
 #include "graphics/picture/adapters/hud/hdrHud.h"
 
 #if defined(__linux__)
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <span>
@@ -86,8 +87,23 @@ const char* HdrHud::Refuse(const Target& target) const {
 	const Size room = images_.Layout().without_hud;
 	return target.size.w > room.w || target.size.h > room.h ? "UI blend target larger than a picture without UI can be" : nullptr;
 }
+Gpu::Texture* HdrHud::SceneAt(uint64_t base) {
+	const auto at = std::find_if(scenes_.begin(), scenes_.end(), [base](const auto& s) { return s && s->Base40() == base; });
+	return at != scenes_.end() ? &**at : nullptr;
+}
+bool HdrHud::Learn(const Gpu::Texture& scene) {
+	if (Gpu::Texture* const known = SceneAt(scene.Base40()); known == nullptr) {
+		scenes_[next_scene_++ % kScenes] = scene;
+	} else if (!Same(*known, scene)) {
+		*known = scene;
+	} else {
+		return false;
+	}
+	return true;
+}
 const char* HdrHud::WaitsFor(const Target& target, const Gpu::LateBuffer::Use& copy) {
-	if (!scene_ || scene_->Base40() != target.base || SizeOf(*scene_) != target.size) return "the last pass has not shown yet how it reads this target";
+	const Gpu::Texture* const scene = SceneAt(target.base);
+	if (scene == nullptr || SizeOf(*scene) != target.size) return "the last pass has not shown yet how it reads this target";
 	// (one that was still being made when the run before ended can be too small for this run's)
 	if (copy) return BufferBytes(target.size) <= buffer_.Buffer().Size() ? nullptr : "the copy is smaller than this target";
 	const uint64_t bytes = BufferBytes(images_.Layout().without_hud);
@@ -117,12 +133,13 @@ bool HdrHud::SaveScene(const TitleProfile& title, uint64_t shader, const Target&
 		return false;
 	}
 
+	const Gpu::Texture scene = *SceneAt(target.base);
 	const uint32_t     entry = saves_++ % Gpu::Get(SetId::HdrSnap).count;
-	const Gpu::Texture from = InStoredOrder(*scene_), to = InStoredOrder(OntoCopy(*scene_, CopyVa()));
+	const Gpu::Texture from = InStoredOrder(scene), to = InStoredOrder(OntoCopy(scene, CopyVa()));
 	Gpu::WriteImages(page_.Table(SetId::HdrSnap, entry), {&from, &to});
 	Gpu::Dispatch(out, page_, {.program = ProgramId::Copy4, .table_va = page_.TableVa(SetId::HdrSnap, entry), .w = target.size.w, .h = target.size.h,
 	                           .s4 = target.size.w});
-	saved_ = {frame, *scene_};
+	saved_ = {.frame = frame, .from = scene};
 	if (saved_log_()) {
 		say("{\"event\":\"hdr_ui_snapshot\",\"boundary\":%llu,\"target\":\"0x%llx\",\"size\":[%u,%u],\"format\":%u,\"snapshot\":\"0x%llx\"}",
 		    static_cast<unsigned long long>(frame), static_cast<unsigned long long>(target.base), target.size.w, target.size.h, target.format,
@@ -154,6 +171,7 @@ uint64_t HdrHud::EmptyHud(const TitleProfile& title, const uint32_t* ud, uint32_
 	const auto empty = Gpu::LinearTexture(page_.TableVa(SetId::HdrEmptyUi, 0), kSide, kSide, kRgba16f);
 	GiveTable(page_, SetId::HdrBlend, empties_++, std::span(words).first(layout.bytes / 4), layout.hud, empty, out);
 	const uint64_t target = OntoCopy(saved_.from, CopyVa()).Base40();
+	saved_.dithered       = true;
 	if (emptied_()) {
 		say("{\"event\":\"hdr_ui_blend_replay\",\"boundary\":%llu,\"table\":\"0x%llx\",\"ui_format\":%u,\"target\":\"0x%llx\"}",
 		    static_cast<unsigned long long>(frame), static_cast<unsigned long long>(table), static_cast<unsigned>(hud.Format()),
@@ -185,15 +203,16 @@ bool HdrHud::ReplaceScene(const TitleProfile& title, const uint32_t* ud, uint32_
 		return false;
 	}
 	const Gpu::Texture scene = TextureAt(words, at);
-	if (!scene_ || !Same(*scene_, scene)) {
-		scene_ = scene;
-		if (learned_()) {
-			say("{\"event\":\"hdr_ui_learned\",\"offset\":%u,\"base\":\"0x%llx\",\"format\":%u,\"size\":[%u,%u]}", at,
-			    static_cast<unsigned long long>(scene.Base40()), static_cast<unsigned>(scene.Format()), SizeOf(scene).w, SizeOf(scene).h);
-		}
+	if (Learn(scene) && learned_()) {
+		say("{\"event\":\"hdr_ui_learned\",\"offset\":%u,\"base\":\"0x%llx\",\"format\":%u,\"size\":[%u,%u]}", at,
+		    static_cast<unsigned long long>(scene.Base40()), static_cast<unsigned>(scene.Format()), SizeOf(scene).w, SizeOf(scene).h);
 	}
 	const auto copy = buffer_.Enter();
 	if (!copy || saved_.frame != frame || !Same(saved_.from, scene)) return false;
+	if (!saved_.dithered) {
+		if (unfinished_()) say("{\"event\":\"hdr_ui_skipped\",\"why\":\"the UI blend was not drawn onto the copy\",\"boundary\":%llu}", static_cast<unsigned long long>(frame));
+		return false;
+	}
 	GiveTable(page_, SetId::HdrReplay, replaces_++, std::span(words).first(bytes / 4), at, OntoCopy(scene, CopyVa()), out);
 	if (replaced_()) {
 		say("{\"event\":\"hdr_ui_replay\",\"boundary\":%llu,\"table\":\"0x%llx\",\"offset\":%u}", static_cast<unsigned long long>(frame),
