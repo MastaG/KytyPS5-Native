@@ -1,5 +1,5 @@
 # AMD FidelityFX SDK 1.1.4 (MIT): frame interpolation, optical flow and the Vulkan backend for FSR 3 frame generation,
-# and the FSR 3.1 upscaler for the native upscaler's in-process choice (graphics/native_gpu/nativeFsr3.cpp). Shader blobs are compiled at build time by gen_shaderblobs.py, which
+# and the FSR 3.1 upscaler for the native upscaler's in-process choice (graphics/picture/upscale/fsr31). Shader blobs are compiled at build time by gen_shaderblobs.py, which
 # replaces the SDK's Windows-only shader compiler.
 find_program(KYTY_GLSLANG_VALIDATOR NAMES glslangValidator glslang REQUIRED)
 find_package(Python3 COMPONENTS Interpreter REQUIRED)

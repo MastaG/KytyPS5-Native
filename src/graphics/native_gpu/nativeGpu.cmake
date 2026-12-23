@@ -307,6 +307,9 @@ list(APPEND picture_tests_src
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/protocol.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/dumpFormat.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/connection.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/frameTimes.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/host.cpp"
 )
 add_executable(picture_tests EXCLUDE_FROM_ALL ${picture_tests_src})
 target_include_directories(picture_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
@@ -330,8 +333,8 @@ endif()
 
 # The upscaler's commands, tables and decisions for made-up frames of every route, compared word for word with
 # tests/picture-golden. nativeUpscaler.cpp is compiled into the test (no GPU, game or helper program), so its switch is on for this
-# target alone. The modules are linked as they are, a new one without an edit here; systemMemory.cpp alone is not: the cases say what
-# memory there is.
+# target alone. The modules are linked as they are, a new one without an edit here; systemMemory.cpp is not (the cases say what memory
+# there is), nor are the backends, which need Vulkan or FidelityFX.
 if(LINUX)
 	file(GLOB picture_golden_src CONFIGURE_DEPENDS # (not framegen/'s folders: they need Vulkan)
 		"${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"

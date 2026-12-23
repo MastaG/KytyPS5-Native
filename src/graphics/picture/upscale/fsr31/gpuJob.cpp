@@ -1,0 +1,84 @@
+#include "graphics/picture/upscale/fsr31/gpuJob.h"
+
+#include "graphics/picture/base/base.h"
+
+namespace Picture::Upscale::Fsr31 {
+
+GpuJob::~GpuJob() {
+	const DeviceFunctions& vk = device_.Vk();
+	if (clock_ != VK_NULL_HANDLE) vk.vkDestroyQueryPool(device_.Get(), clock_, nullptr);
+	if (fence_ != VK_NULL_HANDLE) vk.vkDestroyFence(device_.Get(), fence_, nullptr);
+	if (pool_ != VK_NULL_HANDLE) vk.vkDestroyCommandPool(device_.Get(), pool_, nullptr);
+}
+
+bool GpuJob::Make() {
+	const DeviceFunctions&  vk     = device_.Vk();
+	const VkDevice          device = device_.Get();
+	VkCommandPoolCreateInfo pool {VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+	pool.flags            = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+	pool.queueFamilyIndex = device_.Family();
+	bool ok               = vk.vkCreateCommandPool(device, &pool, nullptr, &pool_) == VK_SUCCESS;
+
+	VkCommandBufferAllocateInfo command {VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+	command.commandPool        = pool_;
+	command.level              = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+	command.commandBufferCount = 1;
+	ok                         = ok && vk.vkAllocateCommandBuffers(device, &command, &command_) == VK_SUCCESS;
+
+	const VkFenceCreateInfo fence {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+	ok = ok && vk.vkCreateFence(device, &fence, nullptr, &fence_) == VK_SUCCESS;
+
+	VkQueryPoolCreateInfo clock {VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
+	clock.queryType  = VK_QUERY_TYPE_TIMESTAMP;
+	clock.queryCount = 2;
+	if (device_.Timestamps()) ok = ok && vk.vkCreateQueryPool(device, &clock, nullptr, &clock_) == VK_SUCCESS;
+	if (!ok) LogJson("{\"event\":\"fsr3_error\",\"what\":\"command objects\"}");
+	return ok;
+}
+
+VkCommandBuffer GpuJob::Begin() {
+	device_.Vk().vkResetCommandPool(device_.Get(), pool_, 0);
+	VkCommandBufferBeginInfo info {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+	info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+	device_.Vk().vkBeginCommandBuffer(command_, &info);
+	return command_;
+}
+
+void GpuJob::StartClock() {
+	if (clock_ == VK_NULL_HANDLE) return;
+	device_.Vk().vkCmdResetQueryPool(command_, clock_, 0, 2);
+	device_.Vk().vkCmdWriteTimestamp(command_, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, clock_, 0);
+}
+
+void GpuJob::StopClock() {
+	if (clock_ != VK_NULL_HANDLE) device_.Vk().vkCmdWriteTimestamp(command_, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, clock_, 1);
+}
+
+void GpuJob::End() {
+	device_.Vk().vkEndCommandBuffer(command_);
+}
+
+bool GpuJob::Submit() {
+	VkSubmitInfo info {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+	info.commandBufferCount = 1;
+	info.pCommandBuffers    = &command_;
+	device_.Vk().vkResetFences(device_.Get(), 1, &fence_);
+	return device_.Vk().vkQueueSubmit(device_.Queue(), 1, &info, fence_) == VK_SUCCESS;
+}
+
+bool GpuJob::Wait(uint64_t id) {
+	const VkResult r = device_.Vk().vkWaitForFences(device_.Get(), 1, &fence_, VK_TRUE, kWaitNs);
+	if (r == VK_SUCCESS) return true;
+	LogJson("{\"event\":\"fsr3_error\",\"what\":\"fence\",\"result\":%d,\"invocation\":%llu}", static_cast<int>(r), static_cast<unsigned long long>(id));
+	return false;
+}
+
+float GpuJob::GpuMs() {
+	if (clock_ == VK_NULL_HANDLE) return 0;
+	uint64_t       ticks[2] {};
+	const VkResult r = device_.Vk().vkGetQueryPoolResults(device_.Get(), clock_, 0, 2, sizeof(ticks), ticks, sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
+	if (r != VK_SUCCESS || ticks[1] < ticks[0]) return 0;
+	return static_cast<float>(static_cast<double>(ticks[1] - ticks[0]) * device_.TickNs() * 1e-6);
+}
+
+} // namespace Picture::Upscale::Fsr31

@@ -1,0 +1,101 @@
+#include "graphics/picture/upscale/fsr31/server.h"
+
+#include <utility>
+
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/upscale/fsr31/connection.h"
+#include "graphics/picture/upscale/fsr31/context.h"
+#include "graphics/picture/upscale/fsr31/device.h"
+#include "graphics/picture/upscale/fsr31/frameRules.h"
+#include "graphics/picture/upscale/fsr31/frameTimes.h"
+#include "graphics/picture/upscale/fsr31/gpuJob.h"
+#include "graphics/picture/upscale/fsr31/images.h"
+
+namespace Picture::Upscale::Fsr31 {
+namespace {
+
+// Why there is no picture; the numbers stand in the log.
+enum class Fault : int { None = 0, Size = 1, Context = 2, Record = 3, Submit = 4, Wait = 5 };
+
+class Server {
+public:
+	Server(OwnedFd socket, const Settings& settings): kyty_(std::move(socket)), settings_(settings) {}
+	~Server() { device_.WaitIdle(); } // then the members go, the last one first: the socket closes once all memory is back
+	Server(const Server&)            = delete;
+	Server& operator=(const Server&) = delete;
+
+	void Run();
+
+private:
+	bool  LayOut();
+	Fault Render(const Wire::WireFrame& f, Wire::WireDone* done);
+
+	Connection       kyty_;
+	const Settings&  settings_;
+	Wire::WireLayout layout_ {};
+	FrameTimes       times_;
+	Device           device_;
+	Images           images_ {device_};
+	GpuJob           job_ {device_};
+	Context          context_ {device_, images_};
+};
+
+// Makes the device and the images Kyty asks for, and sends the images. A layout it cannot serve is refused. False: that was all.
+bool Server::LayOut() {
+	const auto layout = kyty_.TakeLayout();
+	if (!layout) return false;
+	layout_ = *layout;
+	ImageFiles  files; // (Kyty holds its own once they are sent)
+	const bool  made = device_.Make(settings_.graphics_queue) && images_.MakeShared(layout_, &files);
+	const bool  ok   = kyty_.AnswerLayout(made, files) && made;
+	const auto& r    = layout_.r;
+	LogJson("{\"event\":\"fsr3_layout\",\"ok\":%d,\"flags\":\"0x%x\",\"color\":[%u,%u,%u],\"depth\":[%u,%u,%u],\"motion\":[%u,%u,%u],"
+	        "\"output\":[%u,%u,%u]}",
+	        ok ? 1 : 0, layout_.flags, r[Wire::kColor].w, r[Wire::kColor].h, r[Wire::kColor].format, r[Wire::kDepth].w, r[Wire::kDepth].h,
+	        r[Wire::kDepth].format, r[Wire::kMotion].w, r[Wire::kMotion].h, r[Wire::kMotion].format, r[Wire::kOutput].w, r[Wire::kOutput].h,
+	        r[Wire::kOutput].format);
+	return ok;
+}
+
+// One frame: FSR 3.1 over the images the game's copies have filled, waited for.
+Fault Server::Render(const Wire::WireFrame& f, Wire::WireDone* done) {
+	if (!Fits(f, layout_)) return Fault::Size;
+	if (!context_.Made() && !context_.Make(layout_)) return Fault::Context;
+	const double          began   = MonoSec();
+	const VkCommandBuffer command = job_.Begin();
+	images_.EnterGeneral(command);
+	job_.StartClock();
+	const bool recorded = context_.Record(command, f);
+	job_.StopClock();
+	job_.End();
+	if (!recorded) return Fault::Record;
+	if (!job_.Submit()) return Fault::Submit;
+	if (!job_.Wait(f.id)) return Fault::Wait;
+	done->gpu_ms_total = done->gpu_ms_hlx = job_.GpuMs();
+	done->cpu_ms                          = static_cast<float>((MonoSec() - began) * 1e3);
+	times_.Add(f, done->gpu_ms_hlx, done->cpu_ms);
+	return Fault::None;
+}
+
+void Server::Run() {
+	if (!LayOut() || !job_.Make()) return;
+	if (!settings_.timing_csv.empty()) times_.WriteTo(settings_.timing_csv);
+	while (const auto frame = kyty_.TakeFrame()) {
+		Wire::WireDone done {Wire::kDoneMagic, 0, frame->id, 0, 0, 0, 0};
+		const Fault    fault = Render(*frame, &done);
+		if (fault != Fault::None) {
+			done.status = -1; // Kyty keeps the game's own picture for this frame, and stops this upscaler
+			LogJson("{\"event\":\"fsr3_frame_failed\",\"invocation\":%llu,\"why\":%d}", static_cast<unsigned long long>(frame->id),
+			        static_cast<int>(fault));
+		}
+		if (!kyty_.Answer(done) || fault != Fault::None) return;
+	}
+}
+
+} // namespace
+
+void Serve(OwnedFd socket, const Settings& settings) {
+	Server(std::move(socket), settings).Run();
+}
+
+} // namespace Picture::Upscale::Fsr31

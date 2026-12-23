@@ -6,7 +6,8 @@
 
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 #include "graphics/native_gpu/gemBacking.h"
-#include "graphics/native_gpu/nativeFsr3.h"
+#include "graphics/picture/upscale/fsr31/host.h"
+#include "graphics/picture/upscale/fsr31/server.h"
 #include "graphics/native_gpu/nativeShaderPatches.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/picture/upscale/frameWorker.h"
@@ -64,6 +65,7 @@
 #include "graphics/picture/memory/pauseRule.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/shader/shaderBindings.h"
+#include "graphics/picture/control/fsr31Settings.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "kernel/memory.h"
 #include "loader/renderDrsBounds.h"
@@ -383,11 +385,12 @@ void         FrameInputsDone(const Upscale::OwedFrame& f, bool reached);
 void         FrameServed(const Upscale::OwedFrame& f, const Upscale::FrameAnswer& a);
 // KYTY_HLX_DEFER_FREE: a stopped helper's images stay until the GPU has passed their last reader (RefDoneAddr).
 Upscale::SharedImages& g_images  = *new Upscale::SharedImages(g_control, {Gpu::ImportImage, Gpu::FreeImported}, g_switches.helper.defer_free);
+Upscale::Fsr31::Host&  g_fsr31   = *new Upscale::Fsr31::Host(Upscale::Fsr31::Serve, Picture::Control::ReadFsr31Settings());
 Upscale::Session&      g_session = *new Upscale::Session({.paths       = HlxPaths(),
                                                           .tier        = HlxTier(),
                                                           .images      = g_images,
-                                                          .fsr31_start = [] { return Fsr3::Start([](const char* line) { LogJson("%s", line); }); },
-                                                          .fsr31_join  = Fsr3::Join,
+                                                          .fsr31_start = [] { return g_fsr31.Start(); },
+                                                          .fsr31_join  = [](double seconds) { return g_fsr31.Join(seconds); },
                                                           .images_gone = ImagesGone,
                                                           .wake_worker = StartWorker},
                                                          g_pipelining);
