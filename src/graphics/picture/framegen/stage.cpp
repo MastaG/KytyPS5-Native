@@ -193,7 +193,7 @@ void Stage::Run() {
 		Turn();
 		const State state  = Now().state;
 		const bool  soon   = (leaving_.load() && !kept_.load()) || !errands_.Empty() || (Asks(state) && held_.load()); // (what it waits for takes a few flips)
-		const bool  idle   = !MayRun(state) && !Asks(state) && !to_measure_ && !leaving_.load() && errands_.Empty();
+		const bool  idle   = !MayRun(state) && !Asks(state) && !to_measure_ && !leaving_.load() && !AsideCanGo() && errands_.Empty();
 		const auto  is_due = [this] { return woken_; };
 		std::unique_lock lock(wake_mutex_);
 		if (idle) {
@@ -207,6 +207,7 @@ void Stage::Run() {
 
 void Stage::Turn() {
 	errands_.Turn();
+	FreeWhatIsAside(); // (first: a start may ask for its memory)
 	const Facts facts = hooks_.facts();
 	const Seen  seen  = Look();
 	if (MayRun(seen.machine.state)) {
@@ -279,7 +280,7 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 		if (leaving_.load()) hold(Why::LastRun);
 		return;
 	}
-	if (other_guides && aside_ + 1 >= Memory::kMostKept) return hold(Why::Stuck); // (with this one)
+	if (other_guides && aside_) return hold(Why::Stuck); // (this one would be the kMostKept-th)
 	if (plan.guides && output == Size {}) { // (no frame of the game could use them yet: what was told before is over)
 		if (seen.machine.why != Why::None) hold(Why::Frame);
 		return;
@@ -439,22 +440,36 @@ void Stage::WaitForTheGuides(const Holder& by) {
 	if (kept_.load() || since < by.kept_after) return;
 	uint64_t bytes = images_.Buffer().Size();
 	for (const auto* b: others_) bytes += b->State() == Phase::Leaving ? b->Buffer().Size() : 0;
-	Memory::LogKept("frame generation's guide buffer", by.name, bytes, aside_ + 1);
+	Memory::LogKept("frame generation's guide buffer", by.name, bytes, aside_ ? 2 : 1);
 	kept_.store(true);
 }
 
-// A start finds a buffer that has not gone. One that does not suit it has been kept, and stays where it is.
+// A start finds a buffer that has not gone. One that does not suit it has been kept, and goes when it can after all.
+static_assert(Memory::kMostKept == 2); // (so at most one is aside while there is another: GuideSets::SetAside, aside_)
 void Stage::UseGuidesAgain(const Plan& plan) {
 	if (Suits(plan)) {
 		images_.Reopen();
 		for (auto* b: others_) b->Reopen();
 	} else {
-		aside_++;
-		images_.SetAside();
-		for (auto* b: others_) b->SetAside();
+		aside_.emplace(Aside {.buffers = {}, .flips_from = flips_from_});
+		aside_->buffers.push_back(images_.SetAside());
+		for (auto* b: others_) aside_->buffers.push_back(b->SetAside());
 	}
 	leaving_.store(false);
 	kept_.store(false);
+}
+
+// What was in its way has ended after all: its flips have come, as after a long load, and with them or later the marks of its sets.
+void Stage::FreeWhatIsAside() {
+	if (!aside_ || flips_.load(std::memory_order_relaxed) - aside_->flips_from < kFlips || !images_.sets.AsideIdle()) return;
+	uint64_t bytes = 0;
+	for (auto& b: aside_->buffers) {
+		bytes += b.Size();
+		b.Free();
+	}
+	aside_.reset();
+	images_.sets.ForgetAside();
+	LogJson("{\"event\":\"framegen_guides\",\"given_back\":1,\"of\":\"one that was kept\",\"mib\":%llu}", static_cast<unsigned long long>((bytes + kMiB - 1) / kMiB));
 }
 
 void Stage::GiveGuidesBack() {

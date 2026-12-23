@@ -134,6 +134,18 @@ PICTURE_TEST(GpuLateBufferComesAndGoes) {
 	CHECK(late.State() == Phase::None);
 	kfd.refuse = false;
 	CHECK(late.Make(4096) && late.Number() == 2);
+	CHECK(late.SetAside().Size() == 0 && late.Ready()); // in use: nothing to take away
+	late.Close();
+	kfd.va += 0x10000;
+	{
+		auto aside = late.SetAside();
+		CHECK(late.State() == Phase::None && late.Buffer().Size() == 0 && aside.Va() == FakeKfd::kVa && late.Make(4096) && late.Buffer().Va() != aside.Va());
+		aside.Free();
+		CHECK(kfd.freed == 2 && kfd.freed_handle == 2 && late.Ready());
+		late.Close();
+		(void)late.SetAside(); // dropped: it stays for good
+	}
+	CHECK(kfd.freed == 2 && late.State() == Phase::None);
 }
 
 PICTURE_TEST(GpuLateBufferIsNotFreedInUse) { // threads that write to it, one that closes it and takes it away, again and again

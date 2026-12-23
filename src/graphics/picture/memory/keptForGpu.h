@@ -1,6 +1,7 @@
 // Memory whose owner has stopped, though the GPU may still write it: the end mark of commands that do has not come, and nobody knows whether they
-// will still run. Both stages do the same with it. The mark is waited for so long; then the memory is kept: never freed, for that could be a page
-// fault, which takes the GPU down. The log says so, and why. The owner can start again beside it. With kMostKept of them kept a start that needs
+// will still run. Both stages do the same with it. The mark is waited for so long; then the memory is kept: not freed, for that could be a page
+// fault, which takes the GPU down. The log says so, and why. The owner can start again beside it. (Frame generation still gives its own back when the
+// mark comes in the end, or the flips that say the same.) With kMostKept of them kept a start that needs
 // new memory is refused, and the player is told that only a restart of the game helps.
 #pragma once
 #include <cstdint>

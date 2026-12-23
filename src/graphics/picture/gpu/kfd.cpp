@@ -49,6 +49,11 @@ void SetKfdOps(const KfdOps& ops) {
 	g_ops = ops;
 }
 
+OwnedBuffer::OwnedBuffer(OwnedBuffer&& from) noexcept
+    : handle_(from.handle_), fd_(from.fd_), va_(from.va_), kfd_(from.kfd_), size_(from.size_), cpu_(from.cpu_), keep_(from.keep_) {
+	from.Forget();
+}
+
 bool OwnedBuffer::Create(uint64_t bytes, bool uncached) {
 	if (!keep_) Free();
 	Forget();

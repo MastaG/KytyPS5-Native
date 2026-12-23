@@ -224,7 +224,8 @@ PICTURE_TEST(RoleImagesNotGivenBackWhileUsed) {
 	CHECK(!world.images.Unused() && sets.At(lost).state == State::Free && sets.HasLost()); // it may still be written, at any time
 
 	const int later = Recorded(sets, 4), later_lost = Recorded(sets, 5);
-	world.images.SetAside(); // the next one has nothing to do with that
+	auto aside = world.images.SetAside(); // the next one has nothing to do with that
+	CHECK(aside.Size() != 0 && aside.Va() == PictureTests::FakeKfd::kVa && !sets.AsideIdle());
 	CHECK(world.images.State() == Gpu::LateBuffer::Phase::None && world.images.Unused() && !sets.HasLost() && sets.Newest() == 0);
 	const int freed = PictureTests::FakeKfd::The().freed;
 	CHECK(world.images.Make(PictureTests::kAsk) && PictureTests::FakeKfd::The().freed == freed);
@@ -235,6 +236,9 @@ PICTURE_TEST(RoleImagesNotGivenBackWhileUsed) {
 	sets.Complete(later);
 	sets.Lost(later_lost);
 	CHECK(!sets.HasLost() && sets.At(later).state == State::Free && sets.At(later_lost).state == State::Free);
+	CHECK(sets.AsideLost() && !sets.AsideIdle()); // that one's is
+	aside.Free();
+	CHECK(PictureTests::FakeKfd::The().freed == freed + 1 && world.images.Ready());
 }
 
 PICTURE_TEST(RoleImagesTakenTogether) {

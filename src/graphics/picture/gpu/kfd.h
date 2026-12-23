@@ -28,6 +28,7 @@ public:
 	~OwnedBuffer() {
 		if (!keep_) Free(); // (a kept one stays usable: threads that run on during exit() still ask for its address)
 	}
+	OwnedBuffer(OwnedBuffer&& from) noexcept; // `from` has none afterwards; whether it keeps what it makes stays with both
 	OwnedBuffer(const OwnedBuffer&)            = delete;
 	OwnedBuffer& operator=(const OwnedBuffer&) = delete;
 

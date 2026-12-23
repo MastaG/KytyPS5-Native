@@ -142,6 +142,8 @@ private:
 	std::optional<Holder> WhatHoldsTheGuides(); // closed, they cannot go for this; nothing: they can
 	void                  WaitForTheGuides(const Holder& by);
 	void                  UseGuidesAgain(const Plan& plan);
+	void                  FreeWhatIsAside();
+	[[nodiscard]] bool    AsideCanGo() const { return aside_ && !images_.sets.AsideLost(); } // some time
 	void               Revoke();     // under the lock, as the next two
 	void               StartAnew();  // for the same choice
 	[[nodiscard]] bool TooSmallNow() const; // the frames shown are larger than those that the last start asked for
@@ -186,7 +188,11 @@ private:
 	uint64_t          flips_from_   = 0;
 	double            closed_at_    = 0;
 	bool              told_stays_   = false;
-	uint32_t          aside_        = 0; // guide buffers that were kept and did not suit a later start
+	struct Aside { // the guide buffer, and the others with it, that were kept and did not suit a later start
+		std::vector<Gpu::OwnedBuffer> buffers;
+		uint64_t                      flips_from = 0; // when nobody wrote commands with them any more
+	};
+	std::optional<Aside> aside_;
 	double            refused_at_   = 0; // the last log line of a refusal
 
 	std::once_flag          started_;
