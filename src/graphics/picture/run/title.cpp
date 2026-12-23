@@ -17,18 +17,13 @@
 #include "graphics/picture/titles/profileReader.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/titles/startPlan.h"
-#include "loader/pssrUnlock.h"
-#include "loader/renderModeTable.h"
-#include "loader/systemContent.h"
 
 namespace NativeUpscaler {
 
 // ---- What is known of the title (graphics/picture/titles/profileReader.h) ----
 const TitleProfile& Prof() {
 	static const TitleProfile p = [] {
-		std::string id;
-		Loader::SystemContentParamSfoGetString("TITLE_ID", &id);
-		return Titles::ProfileOf(g_switches.title.profile, g_switches.title.profile_folder, id);
+		return Titles::ProfileOf(g_switches.title.profile, g_switches.title.profile_folder, kEmulator.title_id());
 	}();
 	return p;
 }
@@ -50,10 +45,10 @@ Titles::WrittenSize& Written() {
 	static auto& size = *[] {
 		if (!g_switches.title.written_size) return new Titles::WrittenSize({});
 		const TitleProfile& P       = Prof();
-		const auto          table   = Loader::RenderModeTable::State();
-		const auto          written = Titles::LevelsWritten(P.taa && P.last_pass, Plan().applied, table);
+		const auto          sizes   = kEmulator.mode_sizes(P.taa && P.last_pass, Plan().applied);
+		const auto&         written = sizes.levels;
 		LogJson("{\"event\":\"rr_composite\",\"level\":%d,\"render\":[%d,%d],\"cinematic_level\":%d,\"cinematic\":[%d,%d],\"why\":\"%s\"}", written.first,
-		        table.width, table.height, written.second, table.cin_width, table.cin_height, written.why);
+		        sizes.width, sizes.height, written.second, sizes.cinematic_width, sizes.cinematic_height, written.why);
 		return new Titles::WrittenSize(written);
 	}();
 	return size;
@@ -152,9 +147,9 @@ Pssr::Mode PssrMode() { return g_switches.pssr.mode; }
 // Whether the packets are this game's way to the upscaler; then its TAA is not, for the whole run. On the base console the loader decides,
 // by the executable; Pro mode (--trinity) is never turned on from here.
 bool PssrSession() {
-	return PssrMode() == Pssr::Mode::HlxHdr && (Loader::PssrUnlock::Enabled() || (Loader::SystemContentIsTrinityMode() && Prof().pssr.pro_packets));
+	return PssrMode() == Pssr::Mode::HlxHdr && (kEmulator.pssr_session().on || (kEmulator.pro_mode() && Prof().pssr.pro_packets));
 }
-bool PssrRoute() { return Loader::PssrUnlock::Enabled() || PssrSession(); }
+bool PssrRoute() { return kEmulator.pssr_session().on || PssrSession(); }
 
 // What the title's TAA holds beside the four images (Facts::ExactInputs): the upscaler gets it, and takes only exact frames. Null: nothing is
 // known, or the switch is off. From dmorazasanchez's fork (68c0ce0f5, a195117ee, db9e8a254).

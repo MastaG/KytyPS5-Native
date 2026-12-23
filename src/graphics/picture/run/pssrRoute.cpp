@@ -6,8 +6,6 @@
 #include <optional>
 #include <thread>
 
-#include "graphics/native_gpu/frameLedgerHooks.h"
-#include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/frameCommands.h"
@@ -37,8 +35,6 @@
 #include "graphics/picture/upscale/frameWorker.h"
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
-#include "loader/pssrUnlock.h"
-#include "loader/systemContent.h"
 
 namespace NativeUpscaler {
 
@@ -46,15 +42,6 @@ namespace {
 using Gpu::kTablesPerSlot;
 
 constexpr uint32_t kPssrTableCount = Gpu::Get(SetId::Pssr).count;
-} // namespace
-
-namespace {
-Pssr::BaseSession PssrBaseSession() {
-	const auto* s = Loader::PssrUnlock::Active();
-	if (s == nullptr) return {};
-	return {.on = true, .own_render_size = Loader::PssrUnlock::DynamicInputs(), .output = {s->title->output_w, s->title->output_h},
-	        .render_size_ok = Loader::PssrUnlock::SessionRenderSizeOk};
-}
 } // namespace
 
 namespace {
@@ -109,13 +96,13 @@ Pssr::Reason PssrUpscale(const Pssr::Arrival& p, uint64_t packet, uint64_t id, B
 
 	const auto&         input = g_layout.region[kColor];
 	const Pssr::MadeFor made {.render = {input.w, input.h}, .output = {g_pssr_layout_out_w.load(), g_pssr_layout_out_h.load()},
-	                          .flags = g_layout_flags.load(), .smaller_too = Loader::PssrUnlock::DynamicInputs()};
+	                          .flags = g_layout_flags.load(), .smaller_too = kEmulator.pssr_session().own_render_size};
 	if (!Pssr::Serves(made, *s)) {
 		RequestHlxStop();
 		g_hlx_reset.store(true);
 		return Reason::Layout;
 	}
-	if ((Enabled() || Loader::PssrUnlock::Enabled()) && InsertFrame(s, p.compute_ring, false, out)) {
+	if ((Enabled() || kEmulator.pssr_session().on) && InsertFrame(s, p.compute_ring, false, out)) {
 		g_pssr.HandedOver(step);
 		return Reason::None;
 	}
@@ -132,7 +119,7 @@ void PssrObserveDispatch(uint64_t shader, uint64_t table) {
 void PreparePssr() {
 	// (here and not on the translator: an allocation there can wait behind the GPU work it still owes)
 	if (const auto mode = PssrMode(); mode == Pssr::Mode::Linear || mode == Pssr::Mode::HlxHdr) g_pssr_ready = EnsureControl();
-	if (Picture::LedgerStampOn()) Picture::StampInstall(EnsureControl() ? &g_control : nullptr);
+	if (kEmulator.stamps()) kEmulator.stamp_with(EnsureControl() ? &g_control : nullptr);
 	ReadCalibration();
 }
 
@@ -141,7 +128,7 @@ bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool comp
 	using Pssr::Outcome;
 	using Pssr::Reason;
 	const Pssr::Mode mode = PssrMode();
-	Pssr::Arrival    p    = Pssr::Read(body, count, {compute_ring, cond_exec, barrier}, PssrBaseSession());
+	Pssr::Arrival    p    = Pssr::Read(body, count, {compute_ring, cond_exec, barrier}, kEmulator.pssr_session());
 	g_pssr.Count(p);
 	if (mode == Pssr::Mode::Off) {
 		if (p.number == 1) {

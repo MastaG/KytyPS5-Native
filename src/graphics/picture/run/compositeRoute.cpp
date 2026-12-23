@@ -5,7 +5,6 @@
 #include <memory>
 #include <mutex>
 
-#include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/composite/handover.h"
@@ -23,7 +22,6 @@
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/session.h"
-#include "graphics/shader/shaderBindings.h"
 
 namespace NativeUpscaler {
 
@@ -63,7 +61,7 @@ std::shared_ptr<Snapshot> TakeLastPass(uint64_t packet, uint64_t ps, const Compo
 	const auto s = std::make_shared<Snapshot>(*frame);
 	s->id        = ++g_sequence;
 	if (strict) NoteStrictFrame(*s);
-	Picture::StampMade(*s);
+	kEmulator.picture_made(*s);
 	if (!InsertFrame(s, false, false, out)) return nullptr;
 	if (strict && out->gate != 0) g_handover.HandedOver();
 	return s;

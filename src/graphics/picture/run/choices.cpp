@@ -21,9 +21,6 @@
 #include "graphics/picture/titles/startPlan.h"
 #include "graphics/picture/upscale/helperProcess.h"
 #include "graphics/picture/upscale/sessionState.h"
-#include "graphics/presentation/postFx.h"
-#include "loader/renderDrsBounds.h"
-#include "loader/renderResolution.h"
 
 namespace NativeUpscaler {
 
@@ -51,12 +48,11 @@ Picture::Size LastOutput() { // {0, 0}: not seen yet
 
 // The Sharpening row to whoever sharpens: a Kyty upscaler does it itself (`sharpness`, in its frame message), else CAS after the game's.
 void ApplySharpen() {
-	namespace PostFx = Libs::Graphics::PostFx;
-	const int          step = PostFx::SharpenStep();
+	const int          step = kEmulator.sharpen_step();
 	const UpscalerKind up   = g_choices.Now().upscaler;
 	const bool         kyty = up != UpscalerKind::Game;
 	g_choices.Change([&](Choices& c) { c.sharpness = kyty ? step : -1; });
-	PostFx::SetSharpenStep(step, kyty);
+	kEmulator.set_sharpen_step(step, kyty);
 	LogJson("{\"event\":\"sharpen\",\"step\":%d,\"to\":\"%s\",\"upscaler\":\"%s\",\"cas\":%d}", step, Control::SharpenTarget(step, kyty),
 	        UpscalerName(up), !kyty && step > 0 ? step * 10 : 0);
 }
@@ -139,7 +135,7 @@ Settings CurrentSettings() {
 	return g_choices.Now();
 }
 int Sharpen() {
-	return Libs::Graphics::PostFx::SharpenStep();
+	return kEmulator.sharpen_step();
 }
 int Despeckle() {
 	return g_choices.Now().despeckle;
@@ -189,7 +185,7 @@ bool HlxFullMissing() {
 bool OutputUnused() {
 	const auto now = g_choices.Now();
 	// (each packet of PSSR brings its render size; an engine that takes the output itself writes at it: loader/renderDrsBounds.h)
-	return now.output_h != 0 && now.level < 0 && !PssrSession() && !Loader::RenderDrsBounds::State().target;
+	return now.output_h != 0 && now.level < 0 && !PssrSession() && !kEmulator.writes_own_target();
 }
 
 } // namespace NativeUpscaler

@@ -7,7 +7,6 @@
 #include <string>
 #include <utility>
 
-#include "graphics/native_gpu/frameLedgerHooks.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/composite/renderSize.h"
 #include "graphics/picture/adapters/frameFit.h"
@@ -33,9 +32,6 @@
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/wire.h"
-#include "graphics/presentation/postFx.h"
-#include "loader/pssrUnlock.h"
-#include "loader/renderDrsBounds.h"
 
 namespace NativeUpscaler {
 
@@ -104,7 +100,7 @@ void LogBackend() {
 // With the title's own upscaler in place of Kyty's, CAS takes the Sharpening row's step; back on Kyty's, its own sharpening.
 void SharpenWith(bool title_stands_in) {
 	static bool before = false;
-	if (title_stands_in) Libs::Graphics::PostFx::SetSharpenStep(Libs::Graphics::PostFx::SharpenStep(), false); // (each time: the row may have changed)
+	if (title_stands_in) kEmulator.set_sharpen_step(kEmulator.sharpen_step(), false); // (each time: the row may have changed)
 	if (title_stands_in == std::exchange(before, title_stands_in)) return;
 	if (!title_stands_in) ApplySharpen();
 	LogJson("{\"event\":\"sharpen\",\"follows\":\"%s\"}", title_stands_in ? "the title's own upscaler (CAS)" : "Kyty's upscaler");
@@ -115,7 +111,7 @@ const char* NoProfile() {
 	return g_title_state.load(std::memory_order_acquire) < 0 ? Control::kProfileOfOther : nullptr;
 }
 Control::WayIn WayInto() {
-	const bool deciding = Loader::PssrUnlock::Deciding();
+	const bool deciding = kEmulator.pssr_undecided();
 	const auto pssr     = PssrRoute() ? Control::PssrWay::Open : deciding ? Control::PssrWay::NotKnownYet : Control::PssrWay::None;
 	return Control::WayInto(TitleSupported(), pssr);
 }
@@ -157,11 +153,11 @@ void FallbackTick() {
 	if (pssr) EnsureSettings(); // (the upscaler the settings choose, before the first packet)
 	const auto up = g_choices.Now().upscaler;
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
-	if (Prof().taa && !Prof().taa->upscaling_shaders.empty()) Loader::RenderDrsBounds::WantUpsampling(up != UpscalerKind::Game);
+	if (Prof().taa && !Prof().taa->upscaling_shaders.empty()) kEmulator.want_upsampling(up != UpscalerKind::Game);
 	if (up == UpscalerKind::Hlx) (void)HlxTierNote(); // (its log line comes also when no menu is opened)
 	// Without a grant the stage says why (FgFacts). With one: a frame refused for its jitter has no guides either, whichever upscaler runs.
 	const bool        takes = FgWanted() && FgReadsGuides(FgChoice()) && !Calibrating();
-	const std::string shown = Control::WhyNoGuides(Picture::LedgerMissing(takes)), why = takes && JitterRefused() ? Control::kUnusable : shown;
+	const std::string shown = Control::WhyNoGuides(kEmulator.guides_missing(takes)), why = takes && JitterRefused() ? Control::kUnusable : shown;
 	Report("framegen_inputs", !why.empty() ? std::optional<Control::Shortfall>({FrameGenName(FrameGen()), "paused", why, true}) : std::nullopt);
 	Report("framegen_hud", Control::HudWithTheScene(HudCopyRefused()));
 	const bool d3d12 = BackendFellBack();

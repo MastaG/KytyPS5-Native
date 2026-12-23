@@ -29,7 +29,6 @@
 #include "graphics/picture/upscale/frame.h"
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
-#include "loader/renderResolution.h"
 
 namespace NativeUpscaler {
 
@@ -172,7 +171,7 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 			Name(record + 12, name);
 			if (!g_pool.Located() && g_switches.game_fsr3.lend_memory && g_sequence >= 60 && g_sequence < 120) {
 				const int ph = At<int32_t>(job + (kind ? 0x9408 + b * 8 : 0x8f04 + b * 4));
-				ShaderTextureResource pt {};
+				Gpu::Texture pt {};
 				if (ph >= 0 && ph < 65536 && Read(table + static_cast<uint64_t>(ph) * 0x54, pt.fields, 32)) {
 					g_fsr3_images.Bound(name, pt);
 				}
@@ -189,7 +188,7 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 				uint8_t   raw[0x54] {};
 				if (h >= 0 && h < 65536 && Read(table + static_cast<uint64_t>(h) * 0x54, raw, sizeof(raw))) {
 					std::memcpy(w8, raw, 32);
-					ShaderTextureResource t {};
+					Gpu::Texture t {};
 					std::memcpy(t.fields, w8, 32);
 					std::string tail;
 					for (unsigned i = 32; i < 0x54; i += 4) {

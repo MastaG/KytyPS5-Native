@@ -23,6 +23,6 @@ Gpu::LateBuffer::Use FgImagesFor(const Snapshot& s);
 void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std::vector<uint32_t>& ib);
 void FgComplete(int k, bool reached);
 bool HudCopyRefused(); // (HdrHud's copy got no memory)
-void EmitHudless(const ShaderTextureResource& picture, uint64_t id, std::vector<uint32_t>& ib, bool encoded);
+void EmitHudless(const Gpu::Texture& picture, uint64_t id, std::vector<uint32_t>& ib, bool encoded);
 
 } // namespace NativeUpscaler

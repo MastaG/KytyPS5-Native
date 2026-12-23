@@ -27,8 +27,6 @@
 #include "graphics/picture/titles/resolutionTable.h"
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
-#include "graphics/presentation/postFx.h"
-#include "loader/renderResolution.h"
 
 namespace NativeUpscaler {
 
@@ -84,7 +82,7 @@ void ApplySettings(const Settings& in) {
 	stop_old();
 	// (live: the next frame's) A sharpness other than the one in use is the former menu's FSR 3.1 row (KYTY_MENU_LEGACY).
 	if (in.sharpness != g_choices.Now().sharpness) {
-		Libs::Graphics::PostFx::SetSharpenStep(in.sharpness >= 0 && in.sharpness <= 10 ? in.sharpness : -1, false);
+		kEmulator.set_sharpen_step(in.sharpness >= 0 && in.sharpness <= 10 ? in.sharpness : -1, false);
 	}
 	ApplySharpen();
 	LogJson("{\"event\":\"settings\",\"upscaler\":\"%s\",\"preset\":\"%s\",\"level\":%d,\"output_h\":%d,\"sharpness\":%d}",
@@ -136,7 +134,7 @@ void RenderResolutionReprobe() {
 }
 
 void SetSharpen(int step) {
-	Libs::Graphics::PostFx::SetSharpenStep(step, false);
+	kEmulator.set_sharpen_step(step, false);
 	ApplySharpen(); // (to the upscaler in use; the game's own on a title without a profile)
 }
 

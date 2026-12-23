@@ -9,7 +9,6 @@
 #include <mutex>
 #include <optional>
 
-#include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/composite/handover.h"
@@ -367,7 +366,7 @@ bool TakeFrame(uint64_t packet, uint64_t shader, bool compute_ring, bool reader,
 	std::lock_guard lock(g_mutex);
 	const auto      s = Claim(packet, shader);
 	if (s == nullptr) return false;
-	Picture::StampMade(*s);
+	kEmulator.picture_made(*s);
 	if (s->for_last_pass) return HandOver(s, compute_ring, out);
 	return InsertFrame(s, compute_ring, reader, out);
 }

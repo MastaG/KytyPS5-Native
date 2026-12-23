@@ -2,18 +2,12 @@
 
 #include <array>
 #include <atomic>
-#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
 
-#include "graphics/native_gpu/frameLedgerHooks.h"
-#include "graphics/native_gpu/frameLedgerStamp.h"
-#include "graphics/native_gpu/gemBacking.h"
-#include "graphics/native_gpu/nativeShaderPatches.h"
-#include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/composite/handover.h"
 #include "graphics/picture/adapters/composite/lastPassDraw.h"
@@ -36,7 +30,6 @@
 #include "graphics/picture/framegen/roleImages.h"
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/gpu/controlPage.h"
-#include "graphics/picture/gpu/guestRead.h"
 #include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/memory/lentMemory.h"
 #include "graphics/picture/memory/systemMemory.h"
@@ -55,33 +48,12 @@
 #include "graphics/picture/upscale/imageLayout.h"
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sharedImages.h"
-#include "kernel/memory.h"
 
 namespace NativeUpscaler {
 
 // The first: the others read them while they are made, and some log. Never freed: the run's threads go on until the process has gone.
 const Control::Switches& g_switches = *new Control::Switches(Control::ReadSwitches("KYTY_PPSA38500_TEMPORAL"));
 [[maybe_unused]] const bool g_log_file_set = (Picture::LogSetFile(g_switches.log_file.c_str()), true);
-
-namespace {
-// What the guest reads (graphics/picture/gpu/guestRead.h) need from here. Set above every static that could read, and long before the
-// first packet.
-bool GuestCopy(uint64_t va, void* dst, size_t n) {
-	auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	return gem != nullptr && gem->ReadGuest(va, dst, n) == n;
-}
-Picture::Gpu::GuestBacking::Try GuestTryCopy(uint64_t va, void* dst, size_t n) {
-	using Try = Picture::Gpu::GuestBacking::Try;
-	auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	if (gem == nullptr) return Try::NoBacking;
-	bool busy = false;
-	if (gem->TryReadGuest(va, dst, n, &busy) == n) return Try::Copied;
-	return busy ? Try::NotNow : Try::NoBacking;
-}
-
-[[maybe_unused]] const bool g_guest_backing_set =
-    (Picture::Gpu::SetGuestBacking({GuestCopy, GuestTryCopy, Libs::Graphics::NativeGpu::NativePatchedShaderHash, GuestProcMemWhenBusy}), true);
-} // namespace
 
 // The player's choices. MAKO FG chosen at the start needs no title profile, so it is here before LoadSettings, which may never run.
 Control::PlayerChoices g_choices {[] {
@@ -112,7 +84,7 @@ std::atomic<int>  g_layout_hdr {-1};     // the variant HLX's flags were sent fo
 // The PSSR context's output size the running helper was laid out for. Its own output image is smaller with Upscale to
 // 1800p / 1440p, so the packets are compared with this (Pssr::MadeFor), not with the helper's output region.
 std::atomic<uint32_t> g_pssr_layout_out_w {0}, g_pssr_layout_out_h {0};
-Pssr::PacketRoute             g_pssr {[](const auto& output) { Picture::LedgerOutputWritten(output), Picture::StampMade(output); }}; // the PSSR packets' way
+Pssr::PacketRoute             g_pssr {kEmulator.output_written}; // the PSSR packets' way
 // The way to the game's last pass. g_handover and g_render_size: under g_mutex.
 Composite::RenderSizeFollower g_render_size;
 Composite::Handover           g_handover;
@@ -120,22 +92,6 @@ Composite::LastPassShaders    g_last_pass_shaders;
 Composite::LastPassReader     g_last_pass_reader;
 Misfits               g_misfits; // under g_mutex: the frames the running upscaler could not take
 std::atomic<uint32_t> g_layout_flags {0}; // the creation flags the running helper got (ExactInputsHere's camera convention)
-
-// Set while this file is initialised, before a thread that makes a buffer exists; kfd.cpp's copy is constant-initialised, so the order in
-// which the files are initialised does not matter.
-[[maybe_unused]] const bool g_kfd_ops_set = [] {
-	using Libs::LibKernel::Memory::GetGemBacking;
-	Gpu::SetKfdOps({
-	    .create = [](uint64_t bytes, bool uncached, uint32_t* handle, int* fd, uint64_t* va, uint64_t* kfd) {
-		    auto* gem = GetGemBacking();
-		    return gem != nullptr && gem->CreateKfdBuffer(bytes, uncached, handle, fd, va, kfd);
-	    },
-	    .free = [](uint32_t handle, int fd, uint64_t kfd) { GetGemBacking()->FreeKfdBuffer(handle, fd, kfd); }, // (what `create` made)
-	    .drm_fd = [] { auto* gem = GetGemBacking(); return gem != nullptr ? gem->DrmFd() : -1; },
-	    .gpu_id = [] { auto* gem = GetGemBacking(); return gem != nullptr ? gem->KfdGpuId() : 0u; },
-	});
-	return true;
-}();
 
 // ---- Kyty-owned GPU memory: code + descriptor tables (uncached) and linear staging (cached) ------
 Gpu::ControlPage g_control; // opened by EnsureControl
@@ -176,9 +132,9 @@ Upscale::FrameWorker& g_worker = *new Upscale::FrameWorker(g_session, g_control,
                                                             .complete           = CompleteNumbers,
                                                             .inputs_done        = FrameInputsDone,
                                                             .served             = FrameServed,
-                                                            .wake_held          = Libs::Graphics::NativeGpu::ShadowWakeHeld,
+                                                            .wake_held          = kEmulator.wake_held,
                                                             .writer_fence       = Gpu::WriterFence,
-                                                            .graphics_waits_for = Libs::Graphics::NativeGpu::ShadowSetGfxInFence},
+                                                            .graphics_waits_for = kEmulator.graphics_waits_for},
                                                            g_pipelining, g_switches.helper.realtime);
 const Upscale::FrameWorker::Gates& g_gates = g_worker.GateWords();
 
@@ -193,16 +149,7 @@ std::atomic<bool>           g_fit_out_extent {false}; // the running layout's ou
 // bindings; inputs, output and exposure are never touched. KYTY_NATIVE_UPSCALER_RECLAIM=0: off.
 // (Given back without a copy: the images are its history, which nobody writes while it does not run and which is out of date when it runs
 // again. A copy needed as much memory again before the first byte was free: PPSA26344, 2026-12-23, ran out there.)
-Memory::LentMemory g_pool {{[](uint64_t va, uint64_t bytes) {
-	                            auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	                            return gem != nullptr ? gem->DemoteGuestRange(va, bytes, true) : 0;
-                            },
-                            [](uint64_t va, uint64_t bytes) -> Memory::LentMemory::Ops::Taken {
-	                            auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	                            if (gem == nullptr) return {};
-	                            const uint32_t blocks = gem->PromoteGuestRange(va, bytes);
-	                            return {blocks, gem->GuestRangeResident(va, bytes)};
-                            }}};
+Memory::LentMemory g_pool {kEmulator.lend};
 Fsr3Images g_fsr3_images; // under g_mutex: what is known of its memory, until g_pool is located
 
 // ---- Frame generation (graphics/picture/framegen: stage.h owns what it does and its memory) ----------------------------

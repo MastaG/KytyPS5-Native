@@ -8,7 +8,6 @@
 #include <tuple>
 #include <utility>
 
-#include "graphics/native_gpu/frameLedgerHooks.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/adapters/calibration/calibrator.h"
 #include "graphics/picture/adapters/capturedFrame.h"
@@ -98,7 +97,7 @@ Taa::Adapter& TheTaa() {
 	static auto& taa = *new Taa::Adapter(Prof(), {.jitter_measured_at = g_switches.taa.jitter_measured_at,
 	                                              .log_shaders        = g_switches.diagnostics.log_shaders,
 	                                              .diagnostics        = TaaDiagnosticsWanted(),
-	                                              .began              = Picture::LedgerCallBegan},
+	                                              .began              = kEmulator.call_began},
 	                                     TheCalibration());
 	return taa;
 }

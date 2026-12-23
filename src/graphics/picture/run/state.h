@@ -37,6 +37,7 @@
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/gpu/kfd.h"
 #include "graphics/picture/memory/lentMemory.h"
+#include "graphics/picture/run/emulator.h"
 #include "graphics/picture/titles/resolutionTable.h"
 #include "graphics/picture/upscale/frameWorker.h"
 #include "graphics/picture/upscale/helperLink.h"
@@ -44,11 +45,9 @@
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sharedImages.h"
 #include "graphics/picture/upscale/wire.h"
-#include "graphics/shader/shaderBindings.h"
 
 namespace NativeUpscaler {
 
-using Libs::Graphics::ShaderTextureResource;
 using Picture::FirstFew;
 using Picture::LogJson;
 using Picture::MonoSec;
@@ -86,7 +85,7 @@ constexpr uint64_t kStamps         = Gpu::Get(SetId::Stamps).at;
 // The images the running upscaler was laid out for, by Res; kExposure unused.
 struct Layout {
 	std::array<Region, kResCount>                region {};
-	std::array<ShaderTextureResource, kResCount> hlx {}; // the server's shared textures
+	std::array<Gpu::Texture, kResCount> hlx {}; // the server's shared textures
 	uint64_t                                     bytes = 0;
 };
 
@@ -107,6 +106,9 @@ struct FgDisplayRecord {
 struct FgPairing {
 	uint64_t flips = 0, same = 0, earlier = 0, later = 0, no_image = 0, no_tag = 0, stale = 0;
 };
+
+// The rest of Kyty (native_gpu/nativeUpscaler.cpp).
+extern const Picture::Run::Emulator& kEmulator;
 
 // What is known of the title.
 extern const Control::Switches&     g_switches;

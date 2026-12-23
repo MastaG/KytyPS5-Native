@@ -38,7 +38,6 @@
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/frame.h"
-#include "graphics/presentation/window/makoVariant.h"
 
 namespace NativeUpscaler {
 
@@ -50,7 +49,7 @@ uint32_t GuideLines(bool mako) {
 }
 Guides::Choice FgChoiceOf(FrameGenMode m) {
 	if (m == FrameGenMode::Off) return {};
-	if (IsMako(m)) return {Guides::Maker::Mako, m == FrameGenMode::MakoDynamic, Libs::Graphics::MakoVariant::Epoch().load(std::memory_order_relaxed)};
+	if (IsMako(m)) return {Guides::Maker::Mako, m == FrameGenMode::MakoDynamic, kEmulator.mako_variant()};
 	return {Guides::Maker::Fsr3, m == FrameGenMode::Fsr3Dynamic};
 }
 } // namespace
@@ -155,7 +154,7 @@ struct HudNow {
 
 // TakeComposite: `picture` is the upscaler's of frame `id`, which the title's last pass draws. (The title's own orientation: the pass's explicit
 // U transform undoes the vertex shader's mirroring.)
-void EmitHudless(const ShaderTextureResource& picture, uint64_t id, std::vector<uint32_t>& ib, bool encoded) {
+void EmitHudless(const Gpu::Texture& picture, uint64_t id, std::vector<uint32_t>& ib, bool encoded) {
 	if (const HudNow now; now.ways.upscaled) g_hudless.CopyUpscaled(Prof(), picture, id, encoded, ib);
 }
 

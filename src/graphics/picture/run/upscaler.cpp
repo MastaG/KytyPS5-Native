@@ -37,7 +37,6 @@
 #include "graphics/picture/upscale/session.h"
 #include "graphics/picture/upscale/sessionState.h"
 #include "graphics/picture/upscale/wire.h"
-#include "loader/pssrUnlock.h"
 
 namespace NativeUpscaler {
 
@@ -128,11 +127,10 @@ namespace {
 void PssrRegionSize(const Snapshot& s, uint32_t* w, uint32_t* h) {
 	*w = s.n.render.w;
 	*h = s.n.render.h;
-	if (Loader::PssrUnlock::DynamicInputs()) {
-		uint32_t mw = 0, mh = 0;
-		Loader::PssrUnlock::MaxRender(&mw, &mh);
-		*w = std::max(*w, mw);
-		*h = std::max(*h, mh);
+	if (kEmulator.pssr_session().own_render_size) {
+		const auto largest = kEmulator.pssr_largest_render();
+		*w                 = std::max(*w, largest.w);
+		*h                 = std::max(*h, largest.h);
 	}
 }
 
