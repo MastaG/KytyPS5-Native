@@ -116,5 +116,6 @@ PICTURE_TEST(LentAllOfItOrNothing) {
 	CHECK(tries() && Soon([&] { return !m.Away(); }) && !m.Short() && m.MiB() == 48);
 	m.Give();
 	fails(2); // anew
-	CHECK(tries());
+	g_short = false;
+	CHECK(tries() && Soon([&] { return !m.Away(); })); // (`m` has to outlive the last move)
 }
