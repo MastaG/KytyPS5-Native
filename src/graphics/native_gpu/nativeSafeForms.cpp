@@ -1057,7 +1057,7 @@ private:
 					const uint32_t reg = table[i] & 0xffffu;
 					const uint8_t  k   = keep[std::min(reg, 1024u)];
 					if ((k & kKept) != 0) {
-						m_run_regs.push_back({0, reg, table[i + 1], ctx ? PlanReg::kContext : PlanReg::kSh});
+						AddReg(&m_run_regs, reg, table[i + 1], ctx ? PlanReg::kContext : PlanReg::kSh);
 						Track(ctx, reg, table[i + 1]);
 					}
 					if ((k & kWatched) != 0 && watch != nullptr) {
@@ -2198,14 +2198,22 @@ private:
 		}
 		for (uint32_t i = 1; i < n; i++) {
 			if (const uint32_t reg = reg0 + (i - 1u); Kept(ctx ? m_opt.keep_ctx : m_opt.keep_sh, reg)) {
-				out->push_back({0, reg, b[i], ctx ? PlanReg::kContext : PlanReg::kSh});
+				AddReg(out, reg, b[i], ctx ? PlanReg::kContext : PlanReg::kSh);
 				Track(ctx, reg, b[i]);
 			}
 		}
 	}
+	// Written where it stays, and in line. A push_back, where the compiler leaves it a call, takes the register through memory, written in four parts
+	// and read as one: the processor waits for that each time, and a frame has some ten thousand.
+	[[gnu::always_inline, gnu::flatten]] static void AddReg(std::vector<PlanReg>* out, uint32_t reg, uint32_t value, PlanReg::Space space) {
+		PlanReg& r = out->emplace_back();
+		r.reg      = reg;
+		r.value    = value;
+		r.space    = space;
+	}
 	// The CP draw state a packet sets, for the copy.
 	static void KeepDraw(uint32_t h, uint32_t op, const uint32_t* b, uint32_t n, std::vector<PlanReg>* out) {
-		const auto put = [out](uint32_t reg, uint32_t value) { out->push_back({0, reg, value, PlanReg::kDraw}); };
+		const auto put = [out](uint32_t reg, uint32_t value) { AddReg(out, reg, value, PlanReg::kDraw); };
 		if (op == kNumInstances && n >= 1) {
 			put(PlanReg::kNumInstances, b[0]);
 		} else if (op == kIndexBase && n >= 2) {
