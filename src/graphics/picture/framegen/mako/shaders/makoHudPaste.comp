@@ -1,5 +1,5 @@
 #version 450
-// Kyty's own MAKO FG runtime (makoRuntime.cpp): the HUD back on the generated frame. MAKO FG interpolated the title's
+// Kyty's own MAKO FG runtime (runtime.cpp): the HUD back on the generated frame. MAKO FG interpolated the title's
 // HUD-less frames (makoHudless.comp); the HUD is where the newest real frame differs from its HUD-less frame. Per
 // pixel, d = the largest per-channel difference in the 3x3 neighbourhood (anti-aliased edges included), w =
 // smoothstep(lo, hi, d), and the pixel becomes mix(generated, real, w): the HUD of the newest real frame, unmoved

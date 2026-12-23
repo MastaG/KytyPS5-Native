@@ -8,10 +8,10 @@
 // generation stays off.
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/render.h"
-#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/framegen/mako/copyPass.h"
 #include "graphics/picture/framegen/mako/generator.h"
+#include "graphics/picture/framegen/mako/guides.h"
 #include "graphics/picture/framegen/mako/hostProcess.h"
 #include "graphics/picture/framegen/mako/latencyLog.h"
 #include "graphics/picture/framegen/mako/sharedImage.h"
@@ -48,7 +48,7 @@ public:
 	[[nodiscard]] bool CanDynamic() const override { return false; }
 	[[nodiscard]] bool TakeGuides(NativeUpscaler::FgFrame* /*out*/, uint64_t /*boundary*/) override { return false; }
 	[[nodiscard]] bool RecordInputDynamic(vk::CommandBuffer /*command*/, const FrameRef& /*real*/, const NativeUpscaler::FgFrame* guides) override {
-		if (guides != nullptr) NativeUpscaler::FgRelease(guides->set);
+		if (guides != nullptr) Guides::Drop(*guides);
 		return false;
 	}
 	void RecordOutputAt(vk::CommandBuffer /*command*/, const FrameRef& /*output*/, float /*t*/) override {}

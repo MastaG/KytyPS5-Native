@@ -313,6 +313,9 @@ file(GLOB picture_tests_src CONFIGURE_DEPENDS
 # Of MAKO FG (framegen/mako, a backend) only what needs no Vulkan, and its switches.
 list(APPEND picture_tests_src
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/channel.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/history.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/model.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/protocol.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/makoSwitches.cpp"
 )

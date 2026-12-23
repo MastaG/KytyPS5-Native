@@ -1,5 +1,5 @@
 #version 450
-// Kyty's own MAKO FG runtime (makoRuntime.cpp, KYTY_MAKO_FG_RUNTIME=kyty): turns the title's motion vectors (the frame
+// Kyty's own MAKO FG runtime (motion.h, runtime.cpp): turns the title's motion vectors (the frame
 // generation guides, nativeUpscaler.h FgFrame) into the flow tensor MAKO FG's compositor reads. Kyty's code, GPL-2.
 //
 // Input: the guide buffer (R16G16_FLOAT motion and R32_FLOAT depth planes at the guide size; previous position =
@@ -31,9 +31,9 @@
 //     F0, F1 as above, and the class into plane 9 (0 none found, 1 both, 2 B only, 3 A only).
 //   5 weights: the 3x3 share of A-only and B-only pixels around each pixel (half2 in plane 8), so a lone classed pixel
 //     falls below one half and the boundary makoFill.comp draws from the bilinear weights is smooth, not 4-px blocks.
-// Planes 8..11 are scratch (EnsureFlow); the dump copies planes 0..7.
-// KYTY_MAKO_FG_MOTION=flow (of_on): the motion comes from optical flow measured between the two frames (makoRuntime.cpp
-// RecordOf: FidelityFX optical flow at half the frame size, one int16 vector per 8x8 block of that size, pointing from
+// Planes 8..11 are scratch; the dump copies planes 0..7.
+// KYTY_MAKO_FG_VARIANT=flow (of_on): the motion comes from optical flow measured between the two frames (opticalFlow.cpp,
+// FidelityFX optical flow at half the frame size, one int16 vector per 8x8 block of that size, pointing from
 // this frame back to the previous one, copied behind plane 11 at of_offset) instead of the title's motion vectors: read
 // bilinearly between block centres and scaled to flow-tensor pixels. The title's depth still orders the surfaces.
 //
