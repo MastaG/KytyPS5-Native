@@ -70,6 +70,7 @@ void AnyDisplay(int seed, double latency = -1) {
 		}
 	}
 	CHECK(g.frames.size() <= 10); // (four that wait or are queued at the dynamic cadence, two flips, the one on screen, what is being made)
+	CHECK(g.back == 0); // no picture shows an older moment of the game than the one before
 	CHECK(!g.shown.empty() && std::is_sorted(g.shown.begin(), g.shown.end()));
 	if (rare == 0 && g.refuse == 0 && g.grant.choice.maker != Maker::None && interval > 1.5 * refresh) CHECK(g.shown_generated > 0);
 	// The end: off, and one more frame.
@@ -83,6 +84,33 @@ void AnyDisplay(int seed, double latency = -1) {
 	CHECK(g.generators == 0 && !g.held && !side.framegen.HoldsReal());
 	side.Clear();
 	CHECK(g.free.size() == g.frames.size());
+}
+
+// ---- A loaded GPU: pictures at the dynamic cadence wait for several vblanks. One of the game's frames waits, a generated picture behind it, and the
+// generator stops making them (its program is not ready, the memory for one is gone): the same frame would be due once more. Then all is given back. ----
+void FrameThatIsDueAgain() {
+	int again = 0;
+	for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+		for (int stop = 420; stop < 440; stop++) {
+			for (const int more: {1, 2, 3, 4, 5, 6}) {
+				Begin("FrameThatIsDueAgain", stop, {maker, true});
+				g.latency = 0.09;
+				Side side;
+				for (int vblank = 0; vblank < stop + more; vblank++) { // on 60 vblanks 60 frames a second less one now and then, so that a picture is seen done, then 12
+					g.now += 1.0 / 60;
+					if (vblank >= stop) maker == Maker::Mako ? void(g.ready = false) : void(g.no_output = true);
+					while (side.framegen.PendingIn(1.0 / 60) <= 0) (void)side.framegen.ShowPending();
+					if (vblank < 360 ? vblank % 12 != 0 : vblank % 5 == 0) side.Flip(side.NewFrame());
+					const uint64_t shown = g.pictures;
+					(void)side.framegen.Vblank();
+					again += vblank >= stop && g.pictures == shown ? 1 : 0;
+				}
+				side.Clear(); // (a frame that is given back twice ends the emulator: FramePool::Release)
+				CHECK(g.free.size() == g.frames.size());
+			}
+		}
+	}
+	CHECK(again > 0);
 }
 
 // ---- A loaded GPU at the dynamic cadence, with a picture every vblank: each takes longer than one, and they are held back until they are done ----
@@ -698,6 +726,7 @@ int main() {
 	std::freopen("/dev/null", "w", stderr); // (the presenter's own lines)
 	for (int seed = 0; seed < 600; seed++) AnyDisplay(seed);
 	for (int seed = 0; seed < 600; seed++) AnyDisplay(seed, std::array {0.02, 0.035, 0.06}[seed % 3]); // (a loaded GPU: pictures wait for vblanks)
+	FrameThatIsDueAgain();
 	HeldBackUntilDone();
 	VrrComesOnWhileSomeWait();
 	GivenUpFrameTakesItsTime();

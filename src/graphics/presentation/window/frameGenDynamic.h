@@ -61,7 +61,8 @@ private:
 		double due       = 0;
 	};
 	void Show(Frame& frame);
-	void GiveBack(Frame* frame); // to the pool, unless it is on screen or in the queue
+	void GiveBack(Frame* frame); // to the pool, unless it is on screen, in the queue or in the list
+	[[nodiscard]] bool Waits(const Frame* frame) const; // it is in the list: no frame is in it twice
 	void DropOldest(size_t n);
 	void LogShown(int kind);
 
