@@ -106,7 +106,7 @@ bool Frames::DropsPasses() const {
 // Whether the upscaler takes this frame: answered at the first of its passes, and kept so that the others agree. Its images are known by then,
 // and are looked at here: a pass that was left out does not come back when the last one finds that they do not fit.
 bool Frames::Decide(Frame& s) {
-	if (s.use_hlx < 0) {
+	if (!s.for_upscaler) {
 		AdmissionFacts f = AdmissionNow();
 		if (Admit(f) == Admission::Takes) {
 			f.in_window = s.stage == kLastPassStage || OurTurn(); // (asked at its TAA: LastPassCanTake)
@@ -114,13 +114,13 @@ bool Frames::Decide(Frame& s) {
 		}
 		const Admission answer = upscaler_.Ask(s, f);
 		if (answer == Admission::TooLarge) upscaler_.TooSmallFor(WholeColour(s, upscaler_.Images().region));
-		s.use_hlx = answer == Admission::Takes && FitsRunning(s) ? 1 : 0;
-		misfits_.Note(s.use_hlx == 1 || (answer != Admission::Takes && answer != Admission::TooLarge));
+		s.for_upscaler = answer == Admission::Takes && FitsRunning(s);
+		misfits_.Note(*s.for_upscaler || (answer != Admission::Takes && answer != Admission::TooLarge));
 		// The game's upscaler gets its memory back when it is really wanted, not while a helper restarts for another network.
-		if (s.use_hlx == 0 && upscaler_.GameMemory().Away() && Upscale::GameUpscales(upscaler_.Session().Now(), f.chosen)) upscaler_.GiveGameMemoryBack();
+		if (!*s.for_upscaler && upscaler_.GameMemory().Away() && Upscale::GameUpscales(upscaler_.Session().Now(), f.chosen)) upscaler_.GiveGameMemoryBack();
 	}
-	if (s.use_hlx == 1) upscaler_.Session().NoteUse(); // (its first passes are gone, so it must get to its last)
-	return s.use_hlx == 1;
+	if (*s.for_upscaler) upscaler_.Session().NoteUse(); // (its first passes are gone, so it must get to its last)
+	return *s.for_upscaler;
 }
 bool Frames::Takes(Frame& s, Mode mode) {
 	if (s.stage == kPssrStage) return mode == Mode::Hlx && upscaler_.Session().Running();
@@ -377,7 +377,7 @@ bool Frames::SkipDispatch(uint64_t packet) {
 		if (std::find(s->job_packets.begin(), s->job_packets.begin() + 3, packet) == s->job_packets.begin() + 3) continue; // (the last one: TakeBoundary)
 		if (DropsPasses() && Decide(*s)) return drops(*s);
 		if (!upscaler_.GameMemory().Away()) return false;
-		if (s->use_hlx < 0) Decide(*s); // (asks for the memory when the game's upscaler is wanted again)
+		if (!s->for_upscaler) Decide(*s); // (asks for the memory when the game's upscaler is wanted again)
 		return drops(*s);               // no pass of it may run without
 	}
 	return false;
