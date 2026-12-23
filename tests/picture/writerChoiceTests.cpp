@@ -22,8 +22,7 @@ WriterChoice Reference(const WriterFacts& f) {
 	if (!f.takes && !packet && f.pass_has_no_memory) return {Writer::PlainScale, true, f.guides};
 	c.guides = f.guides;
 	if (!f.takes || !f.fits) {
-		c.writer = packet ? Writer::PlainScale : Writer::Game;
-		return c;
+		return packet ? WriterChoice {Writer::PlainScale} : c;
 	}
 	c.writer    = Writer::Upscaler;
 	c.drop_pass = f.way == Way::LastPass || (!packet && !f.pass_must_run);
@@ -51,6 +50,7 @@ PICTURE_TEST(WriterTable) {
 	    {"the last pass with the game's scene", {.way = Way::LastPass, .guides = true}, {Writer::Game, false, true}},
 	    {"a packet", {.way = Way::Packet, .takes = true, .fits = true}, {Writer::Upscaler, false}},
 	    {"a packet nobody else can serve", {.way = Way::Packet, .pass_has_no_memory = true}, {Writer::PlainScale, false}},
+	    {"a packet that does not fit: its copies would be thrown away", {.way = Way::Packet, .takes = true, .guides = true}, {Writer::PlainScale}},
 	};
 	for (const auto& row: rows) {
 		if (ChooseWriter(row.f) != row.want) std::printf("  %s\n", row.what);

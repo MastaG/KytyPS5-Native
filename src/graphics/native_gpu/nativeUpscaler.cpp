@@ -1984,11 +1984,6 @@ bool InsertStandIn(const std::shared_ptr<Snapshot>& s, const WriterChoice& choic
 // Only the copies for frame generation, which are in `out` already: no gate, and the game's pass runs.
 bool InsertGuidesOnly(const std::shared_ptr<Snapshot>& s, Boundary* out) {
 	if (s->fg_set < 0) return false;
-	if (s->stage == kPssrStage) { // (plain scaling follows, with work of its own: this frame has no guides)
-		g_fg.sets.Drop(s->fg_set);
-		s->fg_set = -1;
-		return false;
-	}
 	out->gate     = 0;
 	out->gate_ref = 0;
 	s->gated      = false;
