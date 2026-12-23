@@ -148,12 +148,15 @@ PICTURE_TEST(OutputWays) {
 	raster.raster_history = {0, Image(3840, 2160, kRgba16f, 0x7000000), true};
 	unsigned used         = 0;
 	did                   = emit(OutputWay::TimesExposure, true, raster, &used);
-	CHECK(did.size() == 3 && did[2].program == ProgramId::Copy4A1 && did[2].only_if == done && p.Address(did[2].table + 32) == 0x7000000);
-	CHECK(did[2].table == SlotTable(9) && used == Gpu::kTablesPerSlot);
+	CHECK(did.size() == 4 && did[3].program == ProgramId::Copy4A1 && did[3].only_if == done && p.Address(did[3].table + 32) == 0x7000000);
+	CHECK(did[3].table == SlotTable(9) && used == Gpu::kTablesPerSlot);
 	did = emit(OutputWay::StretchTimesExposure, true, raster, &used); // the whole of it, not the picture in a corner; without the exposure
-	CHECK(did.size() == 3 && did[2].program == ProgramId::Scale4ExposedA1 && did[2].only_if == done && did[2].size == (Size {3840, 2160}));
-	CHECK(did[2].table == Page::At({SetId::HistoryScale, kSlot}) && p.Address(did[2].table + 32) == 0x7000000);
-	CHECK(p.Float(did[2].table + 80) == 2560.0f / 3840.0f && p.Float(did[2].table + 104) == 1.0f && used == 9);
+	CHECK(did.size() == 4 && did[3].program == ProgramId::Scale4ExposedA1 && did[3].only_if == done && did[3].size == (Size {3840, 2160}));
+	CHECK(did[3].table == Page::At({SetId::HistoryScale, kSlot}) && p.Address(did[3].table + 32) == 0x7000000);
+	CHECK(p.Float(did[3].table + 80) == 2560.0f / 3840.0f && p.Float(did[3].table + 104) == 1.0f && used == 9);
+	// Without a picture the history gets this frame's scene, not exposed either: the game's TAA takes over with the next frame.
+	CHECK(did[1].program == ProgramId::Scale4ExposedA1 && did[1].only_if == failed && did[1].size == (Size {3840, 2160}) && p.Float(did[1].table + 104) == 1.0f);
+	CHECK(did[1].table == Page::At({SetId::HistoryPlain, kSlot}) && p.Address(did[1].table) == s.res[kColor].t.Base40() && p.Address(did[1].table + 32) == 0x7000000);
 	// The scene that stands in gets the exposure too, or the picture would change its brightness for that frame.
 	CHECK(did[0].program == ProgramId::Scale4ExposedA1 && did[0].only_if == failed && p.Float(did[0].table + 104) == 2.0f);
 }

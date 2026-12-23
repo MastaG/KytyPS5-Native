@@ -70,8 +70,8 @@ enum class OutputWay : uint8_t {
 	Expand,               // it was given compressed colours
 };
 // Its picture into the game's output, and into the history of the game's TAA when the frame has one: work for behind the gate, that the GPU
-// skips unless the upscaler has answered. `plain_if_failed`: when it has not, the scene is scaled instead, with the exposure where the
-// picture would have got it (otherwise the output keeps what the game's own pass wrote, or the last frame).
+// skips unless the upscaler has answered. `plain_if_failed`: when it has not, the scene is scaled into both instead, into the output with the
+// exposure where the picture would have got it (otherwise they keep what the game's own pass wrote, or the last frame).
 void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const UpscalerImages& from, OutputWay way, bool plain_if_failed);
 
 // Before the draw of the game's last pass, which reads the upscaler's image itself: when no picture has come, this frame's scene is scaled into that image,

@@ -154,6 +154,9 @@ void EmitOutput(Gpu::Words& out, FrameTables& at, const CapturedFrame& s, const 
 		} else {
 			EmitPlainScale(plain, at, own, s.res[kColor].t, s.n.render, output, size, plane.pitch);
 		}
+		if (s.raster_history.present) { // (or the game's TAA, which takes over now, would build on the frame before this one)
+			ScaleExposed(plain, at, at.Own(SetId::HistoryPlain), s.res[kColor].t, s.n.render, s.raster_history.t, size, plane.pitch, 1.0f);
+		}
 		*at.page.Table(at.Own(SetId::FailFlags)) = 1u;
 		Gpu::RunIf(out, at.page.TableVa(at.Own(SetId::FailFlags)), plain, at.compute_ring);
 	}
