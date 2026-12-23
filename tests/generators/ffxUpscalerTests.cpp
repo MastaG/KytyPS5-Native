@@ -63,3 +63,16 @@ PICTURE_TEST(FfxUpscalerFailedStart) {
 		CHECK(!made && FakeVulkan::Living() == 0);
 	}
 }
+
+// The upscaler and frame generation each have a device, and start whenever they like: neither is made on the other's.
+PICTURE_TEST(FfxBackendsKeepTheirDevice) {
+	static int  g_asked;
+	const auto  counts = [](VkDevice device, const char* name) { return g_asked++, VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr(device, name); };
+	FakeVulkan::Restart();
+	Upscaler mine(counts);
+	Upscaler other; // (before the first one has made its context)
+	g_asked = 0;
+	CHECK(other.Make() && g_asked == 0);
+	CHECK(mine.Make() && g_asked > 0);
+	CHECK(ffxFsr3UpscalerContextDestroy(&mine.context) == FFX_OK && ffxFsr3UpscalerContextDestroy(&other.context) == FFX_OK && FakeVulkan::Living() == 0);
+}

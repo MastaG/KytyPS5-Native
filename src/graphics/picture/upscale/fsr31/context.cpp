@@ -72,8 +72,8 @@ bool Context::MakeBackend() {
 		return false;
 	}
 	std::memset(scratch_.get(), 0, bytes);
-	VkDeviceContext device {device_.Get(), device_.Physical(), device_.Loader()};
-	if (Did(ffxGetInterfaceVK(&backend_, ffxGetDeviceVK(&device), scratch_.get(), bytes, FFX_FSR3UPSCALER_CONTEXT_COUNT))) return true;
+	ffx_device_ = {device_.Get(), device_.Physical(), device_.Loader()};
+	if (Did(ffxGetInterfaceVK(&backend_, ffxGetDeviceVK(&ffx_device_), scratch_.get(), bytes, FFX_FSR3UPSCALER_CONTEXT_COUNT))) return true;
 	LogJson("{\"event\":\"fsr3_error\",\"what\":\"ffxGetInterfaceVK\"}");
 	return false;
 }

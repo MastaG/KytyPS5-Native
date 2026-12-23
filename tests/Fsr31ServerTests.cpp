@@ -235,7 +235,8 @@ size_t ffxGetScratchMemorySizeVK(VkPhysicalDevice, size_t) {
 FfxDevice ffxGetDeviceVK(VkDeviceContext* device) {
 	return device;
 }
-FfxErrorCode ffxGetInterfaceVK(FfxInterface*, FfxDevice, void* scratch, size_t bytes, size_t) {
+FfxErrorCode ffxGetInterfaceVK(FfxInterface* backend, FfxDevice device, void* scratch, size_t bytes, size_t) {
+	backend->device = device;
 	CHECK(scratch != nullptr && bytes == g_board->scratch);
 	return FFX_OK;
 }
@@ -248,7 +249,8 @@ FfxResourceDescription ffxGetImageResourceDescriptionVK(const VkImage, const VkI
 FfxResource ffxGetResourceVK(void*, FfxResourceDescription, const wchar_t*, FfxResourceStates) {
 	return {};
 }
-FfxErrorCode ffxFsr3UpscalerContextCreate(FfxFsr3UpscalerContext*, const FfxFsr3UpscalerContextDescription*) {
+FfxErrorCode ffxFsr3UpscalerContextCreate(FfxFsr3UpscalerContext*, const FfxFsr3UpscalerContextDescription* d) {
+	CHECK(static_cast<const VkDeviceContext*>(d->backendInterface.device)->vkDevice != VK_NULL_HANDLE); // (the caller's own: it has to be there still)
 	if (g_board->create == FFX_OK) g_board->alive["context"]++;
 	return g_board->create;
 }
