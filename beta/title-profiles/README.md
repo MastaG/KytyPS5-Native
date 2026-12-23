@@ -9,7 +9,7 @@ addresses, shader hashes and offsets, and decides nothing. A title without one r
 |---|---|---|
 | `<title id>-<version>-<first 12 digits of the executable's SHA-256>.json` | the profile, described below | run script, Decky plugin, Kyty |
 | the same with `.calibration.json` | what was measured of the title's TAA, the start of Kyty's own measurement | Kyty (`adapters/calibration`), beside the profile |
-| `<name>-render-<preset>.json`, written by the two `*-render-preset.py` | a plan that fixes the render size at the start: bytes in the executable | run script; the loader applies it |
+| `<name>-render-<preset>.json`, written by the two `*-render-preset.py` | a plan that fixes the render size at the start: bytes in the executable, with `"source_base": "0"`, so that the offsets count from its start and every byte is compared before one is written | run script; the loader applies it |
 
 `tools/upscaler-scan` writes a first version of a profile from the game's files. The rest comes from captures of the running game.
 

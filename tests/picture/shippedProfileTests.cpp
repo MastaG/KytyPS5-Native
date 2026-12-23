@@ -68,6 +68,21 @@ PICTURE_TEST(ShippedProfilesHaveADescription) {
 	}
 }
 
+// A start plan is applied before the player sees anything, so it names one place: without source_base the loader looks for a base at which the
+// bytes fit, and those of a plan with one write can be in the executable twice.
+PICTURE_TEST(ShippedStartPlansNameTheirPlace) {
+	int seen = 0;
+	for (const auto& e: std::filesystem::directory_iterator(KYTY_TITLE_PROFILES)) {
+		const std::string name = e.path().filename().string();
+		if (!name.ends_with(".json") || name.find("-render-") == std::string::npos) continue;
+		const Json plan = Json::parse(TextOf(e.path()));
+		if (plan.value("source_base", "") != "0") std::fprintf(stderr, "%s: no source_base\n", name.c_str());
+		CHECK(plan.value("source_base", "") == "0" && name.starts_with(std::string(plan["id"])));
+		seen++;
+	}
+	CHECK(seen >= 24);
+}
+
 // The passes of PPSA38500 that need its own TAA. Not among them: ac7b3d2a9e05ab85 and 93d8e45d1163a218, which blur its pause and loading screens but
 // also run while a vehicle is entered or left, where the game's TAA would show as a blurred picture (#30).
 PICTURE_TEST(ShippedPassesThatKeepTheTaa) {

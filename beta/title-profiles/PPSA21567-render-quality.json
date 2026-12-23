@@ -2,6 +2,7 @@
   "id": "PPSA21567",
   "version": "01.018.000",
   "process": "eboot.bin",
+  "source_base": "0",
   "mods": [
     {
       "name": "Manual Quality 2560x1440 render tier",

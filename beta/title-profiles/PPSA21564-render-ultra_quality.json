@@ -2,6 +2,7 @@
  "id": "PPSA21564",
  "version": "01.019.000",
  "process": "eboot.bin",
+ "source_base": "0",
  "mods": [
   {
    "name": "Manual Ultra Quality 2944x1656 render tier (01.019.000: EU 01.018 offsets moved by byte search, 2026-12-14)",

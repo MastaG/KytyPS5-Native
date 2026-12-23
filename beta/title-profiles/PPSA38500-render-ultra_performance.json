@@ -2,6 +2,7 @@
  "id": "PPSA38500",
  "version": "01.002.001",
  "process": "eboot.bin",
+ "source_base": "0",
  "mods": [
   {
    "name": "ultra_performance: render 1280x720 (level 20; base PS5 render scale 0.667 -> 0.333333343 as an immediate at 0x62eadc0; encoding and float choice from dmorazasanchez ppsa38500-render-preset.py) -> HLX 3840x2160",
