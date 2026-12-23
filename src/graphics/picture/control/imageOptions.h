@@ -96,8 +96,11 @@ struct DisplayState {
 	int  refresh_hz = 0; // 0: not known (the status line names the cap in words)
 };
 
+// What the game leaves for Kyty's additions. Not a number of the game: it changes with the scene, the settings and the system beside it, so it has
+// to be read. Nobody reads it for the menu yet, so there no option is off for memory; what does not fit is refused when it is chosen or started, with
+// the reason (the front's RoomFor).
 struct MemBudget {
-	int budget_mib = -1; // what the title leaves for Kyty's additions; < 0: not known, and nothing is refused for memory
+	int budget_mib = -1; // < 0: not known
 };
 
 struct OptionState {

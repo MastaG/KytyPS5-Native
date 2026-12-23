@@ -767,56 +767,46 @@
   "titles": [
     {
       "title": "PPSA38500",
-      "name": "PPSA38500",
-      "budget_mib": null
+      "name": "PPSA38500"
     },
     {
       "title": "PPSA01547",
       "region_of": "PPSA38500",
-      "name": "PPSA38500",
-      "budget_mib": null
+      "name": "PPSA38500"
     },
     {
       "title": "PPSA29660",
       "region_of": "PPSA38500",
-      "name": "PPSA38500",
-      "budget_mib": null
+      "name": "PPSA38500"
     },
     {
       "title": "PPSA01341",
-      "name": "Demon's Souls",
-      "budget_mib": null
+      "name": "Demon's Souls"
     },
     {
       "title": "PPSA01342",
       "region_of": "PPSA01341",
-      "name": "Demon's Souls",
-      "budget_mib": null
+      "name": "Demon's Souls"
     },
     {
       "title": "PPSA26344",
-      "name": "Ghost of Yotei",
-      "budget_mib": null
+      "name": "Ghost of Yotei"
     },
     {
       "title": "PPSA03671",
-      "name": "Marvel's Wolverine",
-      "budget_mib": null
+      "name": "Marvel's Wolverine"
     },
     {
       "title": "PPSA21564",
-      "name": "Astro Bot",
-      "budget_mib": null
+      "name": "Astro Bot"
     },
     {
       "title": "PPSA07631",
-      "name": "Saros",
-      "budget_mib": null
+      "name": "Saros"
     },
     {
       "title": "PPSA01317",
-      "name": "Gran Turismo 7",
-      "budget_mib": null
+      "name": "Gran Turismo 7"
     }
   ],
   "costs": [

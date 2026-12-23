@@ -55,7 +55,6 @@ struct Cost {
 struct Title {
 	const char* title;
 	const char* name;
-	int         budget_mib; // < 0: not known
 	const char* region_of;  // another region's ID of the same game (its features and costs are keyed by that one), or ""
 };
 
@@ -239,16 +238,16 @@ inline constexpr const char* kFrameGenMakoSource = "ISSUES.md 2026-12-17 MAKO FG
 inline constexpr int         kPssrMiB           = 310;
 inline constexpr const char* kPssrSource        = "ISSUES.md 2026-12-18 00:58 TAA vs PSSR comparison: MemAvailable about 280 MiB lower (n=2); the PSSR library's blocks 246 + 64 MiB";
 inline constexpr Title kTitles[] = {
-    {"PPSA38500", "PPSA38500", -1, ""},
-    {"PPSA01547", "PPSA38500", -1, "PPSA38500"},
-    {"PPSA29660", "PPSA38500", -1, "PPSA38500"},
-    {"PPSA01341", "Demon's Souls", -1, ""},
-    {"PPSA01342", "Demon's Souls", -1, "PPSA01341"},
-    {"PPSA26344", "Ghost of Yotei", -1, ""},
-    {"PPSA03671", "Marvel's Wolverine", -1, ""},
-    {"PPSA21564", "Astro Bot", -1, ""},
-    {"PPSA07631", "Saros", -1, ""},
-    {"PPSA01317", "Gran Turismo 7", -1, ""},
+    {"PPSA38500", "PPSA38500", ""},
+    {"PPSA01547", "PPSA38500", "PPSA38500"},
+    {"PPSA29660", "PPSA38500", "PPSA38500"},
+    {"PPSA01341", "Demon's Souls", ""},
+    {"PPSA01342", "Demon's Souls", "PPSA01341"},
+    {"PPSA26344", "Ghost of Yotei", ""},
+    {"PPSA03671", "Marvel's Wolverine", ""},
+    {"PPSA21564", "Astro Bot", ""},
+    {"PPSA07631", "Saros", ""},
+    {"PPSA01317", "Gran Turismo 7", ""},
 };
 // The ID a title's features are keyed by: the one of the region it is a copy of (catalog "region_of"), else its own.
 // Each feature still checks the version and the executable's bytes itself (gaps.md G17).

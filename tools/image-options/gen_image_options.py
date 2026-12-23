@@ -101,7 +101,6 @@ def generate(cat):
     w("struct Title {")
     w("\tconst char* title;")
     w("\tconst char* name;")
-    w("\tint         budget_mib; // < 0: not known")
     w("\tconst char* region_of;  // another region's ID of the same game (its features and costs are keyed by that one), or \"\"")
     w("};")
     w("")
@@ -152,7 +151,7 @@ def generate(cat):
     w("inline constexpr const char* kPssrSource        = %s;" % cstr(m["pssr_source"]))
     w("inline constexpr Title kTitles[] = {")
     for t in cat["titles"]:
-        w("    {%s, %s, %s, %s}," % (cstr(t["title"]), cstr(t["name"]), num(t.get("budget_mib"), "-1"), cstr(t.get("region_of", ""))))
+        w("    {%s, %s, %s}," % (cstr(t["title"]), cstr(t["name"]), cstr(t.get("region_of", ""))))
     w("};")
     w("// The ID a title's features are keyed by: the one of the region it is a copy of (catalog \"region_of\"), else its own.")
     w("// Each feature still checks the version and the executable's bytes itself (gaps.md G17).")
