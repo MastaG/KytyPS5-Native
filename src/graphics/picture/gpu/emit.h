@@ -1,25 +1,40 @@
-// Command words of Kyty's compute dispatches, and the descriptor tables they read.
+// Kyty's compute dispatches as command words, and the descriptor tables their programs read.
 #pragma once
 #include <cstdint>
 #include <initializer_list>
 #include <vector>
 
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/image.h"
 
 namespace Picture::Gpu {
+using Words = std::vector<uint32_t>;
 
-uint32_t Pkt3(uint32_t op, uint32_t body_dw, bool compute);
-void     SetSh(std::vector<uint32_t>& ib, uint32_t off, std::initializer_list<uint32_t> v);
-void     EmitDispatch(std::vector<uint32_t>& ib, uint64_t code_off, uint64_t table_off, const LinearPlane& r, uint32_t w, uint32_t h,
-                      bool compute_ring, uint32_t vgprs = 8);
-void     WriteTableAt(uint64_t table_off, const ShaderTextureResource& t, const LinearPlane& r, uint64_t base);
-void     WriteCopyTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst);
-void     WritePssrPackTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst,
-                            const ShaderTextureResource& depth, const ShaderTextureResource& exposure);
-void     WritePssrTmUnpackTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst,
-                                const ShaderTextureResource& exposure);
-void     WriteScaleTable(uint64_t table_off, const ShaderTextureResource& src, uint32_t sw, uint32_t sh, const ShaderTextureResource& dst,
-                         uint32_t dw, uint32_t dh);
-uint64_t CopyCode(uint32_t format);
+// The first word of a packet of `body` words after it. `compute`: the bit that names compute, for the shader registers it sets or for a
+// packet on a compute ring.
+constexpr uint32_t Pkt3(uint32_t op, uint32_t body, bool compute) {
+	return (3u << 30u) | (((body - 1u) & 0x3fffu) << 16u) | ((op & 0xffu) << 8u) | (compute ? 2u : 0u);
+}
+void SetSh(Words& out, uint32_t reg, std::initializer_list<uint32_t> values);
+
+struct Job {
+	ProgramId program  = ProgramId::Count;
+	uint64_t  table_va = 0;
+	uint32_t  w = 0, h = 0; // pixels written, from the top left; the program runs in tiles of 8 x 8
+	uint32_t  s4 = 0;       // the program's own value: a linear plane's pitch, or mode bits
+	bool      compute_ring = false;
+};
+void Dispatch(Words& out, const ControlPage& page, const Job& job);
+
+// The copy that moves every channel of an image of `format` (one that BytesPerElement takes).
+ProgramId CopyFor(uint32_t format);
+
+// The writers of descriptor tables, into the control buffer (ControlPage::Table). They end without a fence.
+void WriteImages(volatile uint32_t* table, std::initializer_list<const Texture*> images);
+// For Pack and Unpack: the image, then the plane at `plane_va`.
+void WriteImageAndPlane(volatile uint32_t* table, const Texture& image, const LinearPlane& plane, uint64_t plane_va);
+// For Scale4A0: the top left `from_used` of `from` onto the top left `to_used` of `to`.
+void WriteScale(volatile uint32_t* table, const Texture& from, Size from_used, const Texture& to, Size to_used);
 
 } // namespace Picture::Gpu

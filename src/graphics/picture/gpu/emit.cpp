@@ -1,118 +1,80 @@
 #include "graphics/picture/gpu/emit.h"
 
 #if defined(__linux__)
-#include "graphics/picture/gpu/controlLayout.h"
-#include "graphics/picture/gpu/controlPage.h"
-
-#include <cstring>
+#include <bit>
 
 namespace Picture::Gpu {
-using namespace Offsets;
+namespace {
+// Packets, and compute shader registers by their dword offset from 0x2c00.
+constexpr uint32_t kSetShReg = 0x76, kDispatchDirect = 0x15;
+constexpr uint32_t kStart = 0x204, kPgmLo = 0x20C, kPgmRsrc1 = 0x212, kPgmRsrc3 = 0x228, kUserData0 = 0x240;
 
-uint32_t Pkt3(uint32_t op, uint32_t body_dw, bool compute) {
-	return (3u << 30u) | (((body_dw - 1u) & 0x3fffu) << 16u) | ((op & 0xffu) << 8u) | (compute ? 2u : 0u);
+constexpr uint32_t Lo(uint64_t v) {
+	return static_cast<uint32_t>(v);
 }
-void SetSh(std::vector<uint32_t>& ib, uint32_t off, std::initializer_list<uint32_t> v) {
-	ib.push_back(Pkt3(0x76, 1u + static_cast<uint32_t>(v.size()), true));
-	ib.push_back(off);
-	ib.insert(ib.end(), v.begin(), v.end());
+constexpr uint32_t Hi(uint64_t v) {
+	return static_cast<uint32_t>(v >> 32u);
 }
+} // namespace
 
-// One 8x8-tile dispatch of `code` over `r`, table at `table_off` in the control buffer.
-void EmitDispatch(std::vector<uint32_t>& ib, uint64_t code_off, uint64_t table_off, const LinearPlane& r, uint32_t w, uint32_t h,
-                  bool compute_ring, uint32_t vgprs) {
-	const uint64_t code  = CtlVa() + code_off;
-	const uint64_t table = CtlVa() + table_off;
-	const uint32_t rsrc1 = ((vgprs / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u); // VGPRs (wave64), denorms, DX10_CLAMP, MEM_ORDERED
-	const uint32_t rsrc2 = (5u << 1u) | (1u << 7u) | (1u << 8u);                         // 5 user SGPRs, TGID_X, TGID_Y
-	SetSh(ib, 0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
-	SetSh(ib, 0x212u, {rsrc1, rsrc2});
-	SetSh(ib, 0x228u, {0u});
-	SetSh(ib, 0x204u, {0u, 0u, 0u, 64u, 1u, 1u}); // START_X/Y/Z, NUM_THREAD_X/Y/Z
-	SetSh(ib, 0x240u, {static_cast<uint32_t>(table), static_cast<uint32_t>(table >> 32u), w, h, r.pitch});
-	ib.push_back(Pkt3(0x15, 4, compute_ring)); // DISPATCH_DIRECT
-	ib.push_back((w + 7u) / 8u);
-	ib.push_back((h + 7u) / 8u);
-	ib.push_back(1u);
-	ib.push_back(1u | (1u << 2u) | (1u << 6u)); // COMPUTE_SHADER_EN | FORCE_START_AT_0 | ORDER_MODE (wave64)
+void SetSh(Words& out, uint32_t reg, std::initializer_list<uint32_t> values) {
+	out.push_back(Pkt3(kSetShReg, 1u + static_cast<uint32_t>(values.size()), true));
+	out.push_back(reg);
+	out.insert(out.end(), values.begin(), values.end());
 }
 
-// Table: the game's T# (8 dwords, unchanged) and a typed V# over the staging region.
-void WriteTableAt(uint64_t table_off, const ShaderTextureResource& t, const LinearPlane& r, uint64_t base) {
-	uint32_t w[16] {};
-	std::memcpy(w, t.fields, 32);
-	w[8]  = static_cast<uint32_t>(base);
-	w[9]  = static_cast<uint32_t>(base >> 32u) & 0xffffu;
-	w[9] |= (r.bpp & 0x3fffu) << 16u;                       // STRIDE
-	w[10] = r.pitch * r.h;                                  // NUM_RECORDS (elements)
-	w[11] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) |     // DST_SEL XYZW
-	        ((r.format & 0x7fu) << 12u) | (1u << 24u);      // FORMAT, RESOURCE_LEVEL; OOB_SELECT 0 (structured)
-	auto* dst = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 16; i++) {
-		dst[i] = w[i];
+void Dispatch(Words& out, const ControlPage& page, const Job& job) {
+	const Program& program = Get(job.program);
+	const uint64_t code    = page.Code(job.program) >> 8u;
+	const uint32_t rsrc1   = (program.vgprs / 4u - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u); // VGPRs (wave64), denormals, DX10_CLAMP, MEM_ORDERED
+	const uint32_t rsrc2   = (program.user_sgprs << 1u) | (1u << 7u) | (1u << 8u);                  // user SGPRs, TGID_X, TGID_Y
+	SetSh(out, kPgmLo, {Lo(code), Hi(code)});
+	SetSh(out, kPgmRsrc1, {rsrc1, rsrc2});
+	SetSh(out, kPgmRsrc3, {0u});
+	SetSh(out, kStart, {0u, 0u, 0u, 64u, 1u, 1u}); // first group (3), threads a group (3)
+	SetSh(out, kUserData0, {Lo(job.table_va), Hi(job.table_va), job.w, job.h, job.s4});
+	out.push_back(Pkt3(kDispatchDirect, 4, job.compute_ring));
+	out.push_back((job.w + 7u) / 8u);
+	out.push_back((job.h + 7u) / 8u);
+	out.push_back(1u);
+	out.push_back(1u | (1u << 2u) | (1u << 6u)); // COMPUTE_SHADER_EN, FORCE_START_AT_000, ORDER_MODE
+}
+
+ProgramId CopyFor(uint32_t format) {
+	// By channels: the hardware converts each side's encoding. 11_11_10 (36) holds three.
+	return format == 71 || format == 36 ? ProgramId::Copy4 : format == 29 ? ProgramId::Copy2 : ProgramId::Copy1;
+}
+
+void WriteImages(volatile uint32_t* table, std::initializer_list<const Texture*> images) {
+	for (const Texture* image: images) {
+		for (const uint32_t word: image->fields) *table++ = word;
 	}
 }
 
-// Table for the copy shaders: source T# at +0, destination T# at +32.
-void WriteCopyTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst) {
-	auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 8; i++) {
-		p[i]     = src.fields[i];
-		p[8 + i] = dst.fields[i];
-	}
+void WriteImageAndPlane(volatile uint32_t* table, const Texture& image, const LinearPlane& plane, uint64_t plane_va) {
+	WriteImages(table, {&image});
+	const auto words = BufferWords(plane_va, plane);
+	for (unsigned i = 0; i < 4; i++) table[8 + i] = words[i];
+	for (unsigned i = 12; i < 16; i++) table[i] = 0; // (the entry's unused end)
 }
-// Table for pssr_pack.s (128 bytes): source colour T# at +0, destination T# at +32, depth T# at +64 (read with mode
-// bit 0), exposure T# at +96 (read with mode bit 1). After David's c4afec49e (WritePssrPackTable).
-void WritePssrPackTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst,
-                        const ShaderTextureResource& depth, const ShaderTextureResource& exposure) {
-	auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 8; i++) {
-		p[i]      = src.fields[i];
-		p[8 + i]  = dst.fields[i];
-		p[16 + i] = depth.fields[i];
-		p[24 + i] = exposure.fields[i];
-	}
-}
-// Table for pssr_tm_unpack_a0.s (96 bytes): source T# (HLX's output) at +0, destination T# at +32, exposure T# at +64.
-void WritePssrTmUnpackTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst,
-                            const ShaderTextureResource& exposure) {
-	auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 8; i++) {
-		p[i]      = src.fields[i];
-		p[8 + i]  = dst.fields[i];
-		p[16 + i] = exposure.fields[i];
-	}
-}
-// Table for scale4_a0 (two 64-byte entries): source T#, destination T#, a bilinear clamp-to-edge S#, the scale.
-// The source region is the top-left sw x sh of the source image (its T# size, e.g. a render-size frame in a 4K
-// target); the destination is its top-left dw x dh.
-void WriteScaleTable(uint64_t table_off, const ShaderTextureResource& src, uint32_t sw, uint32_t sh, const ShaderTextureResource& dst,
-                     uint32_t dw, uint32_t dh) {
-	const uint32_t tw = src.Width5() + 1u, th = src.Height5() + 1u;
-	auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + table_off);
-	for (unsigned i = 0; i < 8; i++) {
-		p[i]     = src.fields[i];
-		p[8 + i] = dst.fields[i];
-	}
+
+void WriteScale(volatile uint32_t* table, const Texture& from, Size from_used, const Texture& to, Size to_used) {
+	namespace Prospero = Libs::Graphics::Prospero;
+	WriteImages(table, {&from, &to});
+	// The sampler: bilinear, clamped to the edge, level 0 only.
 	const auto clamp  = static_cast<uint32_t>(Prospero::SamplerClampMode::kClampLastTexel);
 	const auto linear = static_cast<uint32_t>(Prospero::SamplerFilter::kBilinear);
-	p[16] = clamp | (clamp << 3u) | (clamp << 6u); // CLAMP_X/Y/Z; normalized coordinates, no aniso
-	p[17] = 0u;                                    // MIN_LOD = MAX_LOD = 0
-	p[18] = (linear << 20u) | (linear << 22u);     // XY_MAG/MIN_FILTER bilinear, MIP_FILTER none
-	p[19] = 0u;
-	const float f[4] = {static_cast<float>(sw) / static_cast<float>(dw), static_cast<float>(sh) / static_cast<float>(dh),
-	                    1.0f / static_cast<float>(tw), 1.0f / static_cast<float>(th)};
-	for (unsigned i = 0; i < 4; i++) {
-		uint32_t u;
-		std::memcpy(&u, &f[i], 4);
-		p[20 + i] = u;
-	}
-	p[24] = sw - 1u;
-	p[25] = sh - 1u;
-}
-uint64_t CopyCode(uint32_t format) {
-	// (by channels: the texture unit converts each side's encoding; 11_11_10 holds three)
-	return format == 71 || format == 36 ? kCodeCopy4 : format == 29 ? kCodeCopy2 : kCodeCopy1;
+	table[16]         = clamp | (clamp << 3u) | (clamp << 6u);
+	table[17]         = 0u;
+	table[18]         = (linear << 20u) | (linear << 22u);
+	table[19]         = 0u;
+	// Output pixels to input pixels, input pixels to the image's 0..1, and the last input pixel that may be read.
+	table[20] = std::bit_cast<uint32_t>(static_cast<float>(from_used.w) / static_cast<float>(to_used.w));
+	table[21] = std::bit_cast<uint32_t>(static_cast<float>(from_used.h) / static_cast<float>(to_used.h));
+	table[22] = std::bit_cast<uint32_t>(1.0f / static_cast<float>(from.Width5() + 1u));
+	table[23] = std::bit_cast<uint32_t>(1.0f / static_cast<float>(from.Height5() + 1u));
+	table[24] = from_used.w - 1u;
+	table[25] = from_used.h - 1u;
 }
 
 } // namespace Picture::Gpu

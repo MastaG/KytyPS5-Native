@@ -19,7 +19,6 @@
 #include "loader/systemContent.h"
 #include "graphics/native_gpu/upscaler/titleProfile.h"
 #include "graphics/picture/base/base.h"
-#include "graphics/picture/gpu/controlLayout.h"
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/emit.h"
 #include "graphics/picture/gpu/image.h"
@@ -41,7 +40,6 @@
 #include <linux/perf_event.h>
 #include <sys/syscall.h>
 #include <linux/dma-buf.h>
-#include <linux/kfd_ioctl.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/ioctl.h>
@@ -412,26 +410,18 @@ bool CompositeLdr() {
 
 // ---- Kyty-owned GPU memory: code + descriptor tables (uncached) and linear staging (cached) ------
 namespace Gpu = Picture::Gpu;
-using namespace Picture::Gpu::Offsets;
 using Gpu::BytesPerElement;
-using Gpu::CopyCode;
-using Gpu::CtlCpu;
-using Gpu::CtlReady;
-using Gpu::CtlVa;
-using Gpu::EmitDispatch;
-using Gpu::FreeImports;
-using Gpu::KfdBuffer;
+using Gpu::kSlots;
+using Gpu::kTablesPerSlot;
 using Gpu::Pkt3;
 using Gpu::Plain2D;
 using Gpu::Plain2DShape;
+using Gpu::ProgramId;
+using Gpu::SetId;
 using Gpu::SetSh;
-using Gpu::WriteCopyTable;
-using Gpu::WritePssrPackTable;
-using Gpu::WritePssrTmUnpackTable;
-using Gpu::WriteScaleTable;
-using Gpu::WriteTableAt;
-// Set while this file is initialised, before any thread of the emulator can ask for a buffer. (kfd.cpp's copy is constant-initialised:
-// its own initialisation cannot come later and undo this.)
+using Region = Gpu::LinearPlane;
+// Set while this file is initialised, before a thread that makes a buffer exists; kfd.cpp's copy is constant-initialised, so the order in
+// which the files are initialised does not matter.
 [[maybe_unused]] const bool g_kfd_ops_set = [] {
 	using Libs::LibKernel::Memory::GetGemBacking;
 	Gpu::SetKfdOps({
@@ -439,11 +429,72 @@ using Gpu::WriteTableAt;
 		    auto* gem = GetGemBacking();
 		    return gem != nullptr && gem->CreateKfdBuffer(bytes, uncached, handle, fd, va, kfd);
 	    },
+	    .free = [](uint32_t handle, int fd, uint64_t kfd) { GetGemBacking()->FreeKfdBuffer(handle, fd, kfd); }, // (what `create` made)
 	    .drm_fd = [] { auto* gem = GetGemBacking(); return gem != nullptr ? gem->DrmFd() : -1; },
 	    .gpu_id = [] { auto* gem = GetGemBacking(); return gem != nullptr ? gem->KfdGpuId() : 0u; },
 	});
 	return true;
 }();
+
+// A buffer that stays until the process ends: nothing here knows when the GPU or the presenter has read it for the last time.
+struct KfdBuffer: Gpu::OwnedBuffer {
+	uint64_t va = 0, size = 0;
+	uint8_t* cpu = nullptr;
+	bool     Create(uint64_t bytes, bool uncached) {
+		Keep();
+		const bool ok = OwnedBuffer::Create(bytes, uncached);
+		va            = Va();
+		size          = Size();
+		cpu           = Cpu();
+		return ok;
+	}
+};
+
+// The control buffer's programs and tables under the names this file uses: a program by its number (EmitDispatch), a table by its first
+// byte's offset (TableAt). controlLayout.h says what each is.
+constexpr uint64_t Number(ProgramId id) {
+	return static_cast<uint64_t>(id);
+}
+constexpr uint64_t kCodePack            = Number(ProgramId::Pack);
+constexpr uint64_t kCodeUnpack          = Number(ProgramId::Unpack);
+constexpr uint64_t kCodePackRg          = Number(ProgramId::PackRg16f);
+constexpr uint64_t kCodeUnpackA0        = Number(ProgramId::UnpackRgb0);
+constexpr uint64_t kCodeCopy4           = Number(ProgramId::Copy4);
+constexpr uint64_t kCodeCopy1           = Number(ProgramId::Copy1);
+constexpr uint64_t kCodeCopy4A0         = Number(ProgramId::Copy4A0);
+constexpr uint64_t kCodeCopy4A1         = Number(ProgramId::Copy4A1);
+constexpr uint64_t kCodeCopy1Rz         = Number(ProgramId::Copy1Rz);
+constexpr uint64_t kCodeCopy4Scale      = Number(ProgramId::Copy4Scale);
+constexpr uint64_t kCodeScale4A0        = Number(ProgramId::Scale4A0);
+constexpr uint64_t kCodeClear1          = Number(ProgramId::Clear1);
+constexpr uint64_t kCodeDespeckle4      = Number(ProgramId::Despeckle4);
+constexpr uint64_t kCodeDespeckle4G     = Number(ProgramId::Despeckle4g);
+constexpr uint64_t kCodeGlintTaa        = Number(ProgramId::Despeckle4gs);
+constexpr uint64_t kCodePssrPack        = Number(ProgramId::PssrPack);
+constexpr uint64_t kCodePssrTmUnpackA0  = Number(ProgramId::PssrTmUnpackA0);
+constexpr uint64_t kCodeMvUe4           = Number(ProgramId::MvUe4);
+constexpr uint64_t kControlSize         = Gpu::kControlBytes;
+constexpr uint64_t kTables              = Gpu::Get(SetId::Slot).at;
+constexpr uint64_t kEarlyTables         = Gpu::Get(SetId::Early).at;
+constexpr uint64_t kEarlyMaskTables     = Gpu::Get(SetId::EarlyMask).at;
+constexpr uint64_t kFlags               = Gpu::Get(SetId::Flags).at;
+constexpr uint64_t kFailFlags           = Gpu::Get(SetId::FailFlags).at;
+constexpr uint64_t kStamps              = Gpu::Get(SetId::Stamps).at;
+constexpr uint64_t kRefDone             = Gpu::Get(SetId::RefDone).at;
+constexpr uint64_t kCompositeTables     = Gpu::Get(SetId::Composite).at;
+constexpr uint64_t kCompositeWideTables = Gpu::Get(SetId::CompositeWide).at;
+constexpr uint64_t kCompositeWideBytes  = Gpu::Get(SetId::CompositeWide).stride;
+constexpr uint64_t kPassthroughTables   = Gpu::Get(SetId::Passthrough).at;
+constexpr uint64_t kCalTables           = Gpu::Get(SetId::Cal).at;
+constexpr uint64_t kPssrTables          = Gpu::Get(SetId::Pssr).at;
+constexpr uint32_t kPssrTableCount      = Gpu::Get(SetId::Pssr).count;
+constexpr uint64_t kPssrPackTables      = Gpu::Get(SetId::PssrPack).at;
+constexpr uint64_t kPssrExposureSamples = Gpu::Get(SetId::PssrExposure).at;
+constexpr uint64_t kPssrTmTables        = Gpu::Get(SetId::PssrTm).at;
+constexpr uint64_t kPssrTmTableBytes    = Gpu::Get(SetId::PssrTm).stride;
+constexpr uint64_t kMvTables            = Gpu::Get(SetId::Mv).at;
+static_assert(Gpu::Get(SetId::Mv).stride == MotionReconstruct::kTableBytes && Gpu::Get(ProgramId::MvUe4).vgprs == MotionReconstruct::kVgprs);
+static_assert(Gpu::kGuideSets == kFgSets);
 
 bool StallWanted() {
 	static const bool v = [] {
@@ -452,9 +503,9 @@ bool StallWanted() {
 	}();
 	return v;
 }
-using Region = Gpu::LinearPlane;
 
-KfdBuffer g_staging; // the diagnostic modes' linear images
+Gpu::ControlPage g_control; // opened by EnsureControl
+KfdBuffer        g_staging; // the diagnostic modes' linear images
 // The images the running upscaler was laid out for, by Res; kExposure unused.
 struct Layout {
 	std::array<Region, kResCount>                region {};
@@ -465,6 +516,11 @@ struct Run {
 	std::atomic<int> state {0}; // 0 none, 1 allocating (own thread), 2 ready, -1 failed
 	bool             ok = false;
 } g_run;
+// The control buffer once it exists: tables are written through Cpu, the GPU reads them at Va.
+bool     CtlReady() { return g_control.Ready(); }
+uint8_t* CtlCpu() { return g_control.Cpu(); }
+uint64_t CtlVa() { return g_control.Va(); }
+
 alignas(64) uint32_t g_gates[kSlots] {};
 std::atomic<bool> g_hlx_healthy {true}; // cleared by the first failed HLX frame: FSR3 runs again from then on
 
@@ -663,12 +719,16 @@ void FitMisfit(bool output, uint32_t w, uint32_t h, uint32_t have_w, uint32_t ha
 	RequestHlxStop(); // TeardownHlx between frames; the next invocation runs InitDevice with the new needs
 }
 
-// One of the server's shared textures at `va`; its handle goes on the list that TeardownHlx frees.
+// One of the helper's shared images at `va`; its handle goes on the list that TeardownHlx frees.
 bool ImportTexture(int fd, uint64_t va, uint64_t size, uint32_t format, uint32_t w, uint32_t h, ShaderTextureResource* out) {
-	uint64_t handle = 0;
-	if (!Gpu::ImportTexture(fd, va, size, format, w, h, out, &handle)) return false;
-	g_hlx_imports.push_back(handle);
+	const auto image = Gpu::ImportImage(fd, va, size, format, w, h);
+	if (!image) return false;
+	g_hlx_imports.push_back(image->handle);
+	*out = image->texture;
 	return true;
+}
+void FreeImports(const std::vector<uint64_t>& handles) {
+	Gpu::FreeImported(handles);
 }
 
 // Starts helper/hlx_server.exe.so under the validated Proton 11.0 runtime (the server checks its Wine version
@@ -962,7 +1022,7 @@ bool ConnectHlx(uint64_t total, uint32_t pssr_flags) {
 
 // The control buffer (shader code, descriptor tables, flags): once, for the upscaler and frame generation.
 bool EnsureControl() {
-	return CtlReady() || Gpu::EnsureControl(Prof().taa_hl_replay);
+	return CtlReady() || g_control.Open({.transparent_ui_alpha_one = Prof().taa_hl_replay});
 }
 
 // A PSSR packet's render-size regions: the packet's size; on a base-console entry whose title sets its own render size
@@ -1167,8 +1227,39 @@ bool InitDevice(const Snapshot& s) {
 	return true;
 }
 
+// The dispatches and tables of this file: a program by its number, a table by its offset in the control buffer.
+volatile uint32_t* TableAt(uint64_t off) {
+	return reinterpret_cast<volatile uint32_t*>(CtlCpu() + off);
+}
+// (The last argument is not used: the program's entry in controlLayout.h has its number of VGPRs.)
+void EmitDispatch(std::vector<uint32_t>& ib, uint64_t program, uint64_t table_off, const Region& r, uint32_t w, uint32_t h,
+                  bool compute_ring, uint32_t = 0) {
+	Gpu::Dispatch(ib, g_control, {.program = static_cast<ProgramId>(program), .table_va = CtlVa() + table_off, .w = w, .h = h, .s4 = r.pitch,
+	                              .compute_ring = compute_ring});
+}
+uint64_t CopyCode(uint32_t format) {
+	return Number(Gpu::CopyFor(format));
+}
+void WriteTableAt(uint64_t table_off, const ShaderTextureResource& t, const Region& r, uint64_t base) {
+	Gpu::WriteImageAndPlane(TableAt(table_off), t, r, base);
+}
 void WriteTable(uint64_t table_off, const ShaderTextureResource& t, const Region& r) {
 	WriteTableAt(table_off, t, r, g_staging.va + r.offset);
+}
+void WriteCopyTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst) {
+	Gpu::WriteImages(TableAt(table_off), {&src, &dst});
+}
+void WritePssrPackTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst,
+                        const ShaderTextureResource& depth, const ShaderTextureResource& exposure) {
+	Gpu::WriteImages(TableAt(table_off), {&src, &dst, &depth, &exposure});
+}
+void WritePssrTmUnpackTable(uint64_t table_off, const ShaderTextureResource& src, const ShaderTextureResource& dst,
+                            const ShaderTextureResource& exposure) {
+	Gpu::WriteImages(TableAt(table_off), {&src, &dst, &exposure});
+}
+void WriteScaleTable(uint64_t table_off, const ShaderTextureResource& src, uint32_t sw, uint32_t sh, const ShaderTextureResource& dst,
+                     uint32_t dw, uint32_t dh) {
+	Gpu::WriteScale(TableAt(table_off), src, {sw, sh}, dst, {dw, dh});
 }
 
 // The upscaler's motion input, written into HLX's motion region: a copy of the title's motion image through
@@ -1671,7 +1762,7 @@ void EmitCalLuma(const ShaderTextureResource& t, uint64_t table_off, uint64_t of
 	p[9]  = (static_cast<uint32_t>(base >> 32u) & 0xffffu) | (4u << 16u); // STRIDE 4
 	p[10] = g_fg.pitch * g_fg.cap_h;                                        // NUM_RECORDS
 	p[11] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) | (22u << 12u) | (1u << 24u);
-	const uint64_t code = CtlVa() + kCodeCalLuma, tva = CtlVa() + table_off;
+	const uint64_t code = g_control.Code(ProgramId::CalLuma), tva = CtlVa() + table_off;
 	const uint32_t rsrc1 = ((16u / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u);
 	const uint32_t rsrc2 = (6u << 1u) | (1u << 7u) | (1u << 8u); // 6 user SGPRs, TGID_X, TGID_Y
 	SetSh(ib, 0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
@@ -1793,7 +1884,7 @@ void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std:
 		p[26] = FgDepthFlags() & 1u;
 		p[27] = Prof().taa_depth_linear ? 1u : 0u; // fg_guides.s converts linear view depth
 	}
-	const uint64_t code = CtlVa() + kCodeFgGuides, tva = CtlVa() + t;
+	const uint64_t code = g_control.Code(ProgramId::FgGuides), tva = CtlVa() + t;
 	const uint32_t rsrc1 = ((16u / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u); // 16 VGPRs wave64, denorms, DX10_CLAMP, MEM_ORDERED
 	const uint32_t rsrc2 = (6u << 1u) | (1u << 7u) | (1u << 8u);                          // 6 user SGPRs, TGID_X, TGID_Y
 	SetSh(ib, 0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
@@ -4987,12 +5078,7 @@ bool FgHudlessReplayDraw(uint64_t ps, const uint32_t* ud, uint32_t have, std::ve
    (unsigned)ui.Type(),ui.Depth(),ui.Width5()+1u,ui.Height5()+1u,g_fg.hl_w,g_fg.hl_h); return false;
  }
 	// A valid private linear texture, with transparent texels. Preserve the title's sampler and scene constants.
-	const uint64_t zero = CtlVa() + kTransparentUi;
-	ui.fields[0] = static_cast<uint32_t>(zero >> 8u);
-	ui.fields[1] = static_cast<uint32_t>(zero >> 40u) | (71u << 20u) | (3u << 30u);
-	ui.fields[2] = (31u >> 2u) | (31u << 14u);
-	ui.fields[3] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) | (9u << 28u);
-	ui.fields[4] = ui.fields[5] = ui.fields[6] = ui.fields[7] = 0;
+	ui = Gpu::LinearTexture(g_control.TableVa(SetId::TransparentUi, 0), 32, 32, 71);
 	ib.push_back(Pkt3(0x76, 9, false)); // SPI_SHADER_USER_DATA_PS_8..15
 	ib.push_back(0x014u);
 	ib.insert(ib.end(), ui.fields, ui.fields + 8);
@@ -5045,15 +5131,12 @@ bool FgHudlessDisplayCopy(const HudlessDisplay::DisplayTarget& target, std::vect
 
 // ---- HDR HUD-less frame: the composite replayed over a snapshot taken before the UI blend (nativeUpscaler.h) ----
 namespace {
-constexpr uint64_t kHdrSnapTables       = 0xD000; // the snapshot's copy4 tables, one 64-byte table per guide set
-constexpr uint64_t kHdrReplayTables     = 0xD200; // the replayed composite's descriptor table copies, 256 bytes per guide set
-constexpr uint32_t kHdrReplayTableBytes = 0x60;   // what the HDR composite reads from its table: V# +0, T#s +0x10 and +0x30, pointers +0x50/+0x58
-constexpr uint64_t kHdrEmptyUi          = 0xD800; // linear 32x32 RGBA16F of zeros (8 KiB): the UI blend's empty UI
-constexpr uint64_t kHdrBlendTables      = 0xF800; // the UI blend's descriptor table copies, 128 bytes per guide set
-constexpr uint32_t kHdrBlendTableBytes  = 0x60;   // what the UI blend reads from its table: T#s +0 and +0x20, pointers +0x40/+0x48
-static_assert(kEarlyTables + kSlots * 2u * 64u <= kHdrSnapTables && kHdrSnapTables + kFgSets * 64u <= kHdrReplayTables &&
-              kHdrReplayTables + kFgSets * 256u <= kHdrEmptyUi && kHdrEmptyUi + 0x2000u <= kHdrBlendTables &&
-              kHdrBlendTables + kFgSets * 128u <= kFlags && kHdrReplayTableBytes <= 256u && kHdrBlendTableBytes <= 128u);
+constexpr uint64_t kHdrSnapTables       = Gpu::Get(SetId::HdrSnap).at;
+constexpr uint64_t kHdrReplayTables     = Gpu::Get(SetId::HdrReplay).at;
+constexpr uint32_t kHdrReplayTableBytes = 0x60; // what the HDR composite reads from its table: V# +0, T#s +0x10 and +0x30, pointers +0x50/+0x58
+constexpr uint64_t kHdrBlendTables      = Gpu::Get(SetId::HdrBlend).at;
+constexpr uint32_t kHdrBlendTableBytes  = 0x60; // what the UI blend reads from its table: T#s +0 and +0x20, pointers +0x40/+0x48
+static_assert(kHdrReplayTableBytes <= Gpu::Get(SetId::HdrReplay).stride && kHdrBlendTableBytes <= Gpu::Get(SetId::HdrBlend).stride);
 struct HdrUi {
 	std::mutex                  mutex;
 	std::map<uint64_t, uint8_t> shaders; // pixel shader address -> 1 a listed UI blend, 0 not (cleared at 4096 entries)
@@ -5067,7 +5150,7 @@ struct HdrUi {
 	uint64_t                    snap_id = 0; // the frame whose snapshot was emitted, and the T# it copied
 	ShaderTextureResource       snap_src {};
 	unsigned                    next_snap = 0, next_replay = 0, next_blend = 0, learned_count = 0;
-	bool                        empty_ui = false; // kHdrEmptyUi written
+	bool                        empty_ui = false; // SetId::HdrEmptyUi written
 } g_hdr_ui;
 bool HdrUiConfigured() {
 	return !Prof().taa_hl_hashes_hdr_ui.empty() && !Prof().taa_hl_hashes_hdr.empty();
@@ -5190,21 +5273,16 @@ bool FgHdrUiBlendReplay(const uint32_t* ud, uint32_t have, std::vector<uint32_t>
 		return false;
 	}
 	if (!g_hdr_ui.empty_ui) {
-		std::memset(CtlCpu() + kHdrEmptyUi, 0, 0x2000);
+		std::memset(CtlCpu() + Gpu::Get(SetId::HdrEmptyUi).at, 0, Gpu::Get(SetId::HdrEmptyUi).stride);
 		g_hdr_ui.empty_ui = true;
 	}
 	// The empty UI: a private linear 32x32 16_16_16_16_FLOAT texture of zeros (colour 0, alpha 0: nothing blended but the
 	// pass's own dither); the title's sampler, noise texture and constants stay.
-	const uint64_t zero = CtlVa() + kHdrEmptyUi;
-	uint32_t       t[8] {};
-	t[0] = static_cast<uint32_t>(zero >> 8u);
-	t[1] = static_cast<uint32_t>(zero >> 40u) | (71u << 20u) | (3u << 30u);
-	t[2] = (31u >> 2u) | (31u << 14u);
-	t[3] = 4u | (5u << 3u) | (6u << 6u) | (7u << 9u) | (9u << 28u);
+	const auto     empty = Gpu::LinearTexture(g_control.TableVa(SetId::HdrEmptyUi, 0), 32, 32, 71);
 	const uint64_t tab = kHdrBlendTables + (g_hdr_ui.next_blend++ % kFgSets) * 128u;
 	auto*          p   = reinterpret_cast<volatile uint32_t*>(CtlCpu() + tab);
 	for (unsigned i = 0; i < kHdrBlendTableBytes / 4u; i++) p[i] = words[i];
-	for (unsigned i = 0; i < 8; i++) p[8 + i] = t[i];
+	for (unsigned i = 0; i < 8; i++) p[8 + i] = empty.fields[i];
 	const uint64_t va = CtlVa() + tab;
 	ib.push_back(Pkt3(0x76, 3, false)); // SET_SH_REG SPI_SHADER_USER_DATA_PS_0..1
 	ib.push_back(0x00Cu);
@@ -5285,7 +5363,7 @@ bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32
 	const unsigned k   = g_fg.hl_next.fetch_add(1) % g_fg.hl_id.size();
 	g_fg.hl_id[k].store(0, std::memory_order_release); // (being rewritten: no frame until the new id)
 	const uint64_t off = g_fg.hl_base + k * g_fg.hl_bytes;
-	const uint64_t tab = kHudlessTables + k * 64u;
+	const uint64_t tab = Gpu::Get(SetId::Hudless).at + k * 64u;
 	{
 		auto* p = reinterpret_cast<volatile uint32_t*>(CtlCpu() + tab);
 		for (unsigned i = 0; i < 8; i++) p[i] = t.fields[i];
@@ -5298,7 +5376,7 @@ bool EmitHudless(const ShaderTextureResource& t, uint64_t id, std::vector<uint32
 		p[13] = encoded ? 1u : 0u;
 		p[14] = (rgba8 < 0 ? Prof().taa_hl_rgba8 : rgba8 != 0) ? 1u : 0u; // (fg_hudless.s: an 8_8_8_8 display, else 2_10_10_10)
 	}
-	const uint64_t code = CtlVa() + kCodeFgHudless, tva = CtlVa() + tab;
+	const uint64_t code = g_control.Code(ProgramId::FgHudless), tva = CtlVa() + tab;
 	const uint32_t rsrc1 = ((16u / 4u) - 1u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u); // 16 VGPRs wave64, denorms, DX10_CLAMP, MEM_ORDERED
 	const uint32_t rsrc2 = (5u << 1u) | (1u << 7u) | (1u << 8u);                          // 5 user SGPRs, TGID_X, TGID_Y
 	SetSh(ib, 0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
@@ -7548,7 +7626,7 @@ int FgBufferFd(uint64_t* size, uint64_t* generation) {
 	}
 	*size       = g_fg.buf.size;
 	*generation = g_fg.generation.load();
-	return ::fcntl(g_fg.buf.fd, F_DUPFD_CLOEXEC, 0);
+	return g_fg.buf.DupFd();
 }
 namespace {
 std::atomic<uint64_t>                 g_last_boundary {0}; // the newest boundary the GPU has passed (tracker order)
