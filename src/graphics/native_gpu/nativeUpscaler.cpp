@@ -20,6 +20,7 @@
 #include "graphics/native_gpu/upscaler/titleProfile.h"
 #include "graphics/native_gpu/upscaler/upscalerShaders.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/gpu/guestRead.h"
 #include "graphics/picture/memory/room.h"
 #include "graphics/shader/shaderBindings.h"
 #include "graphics/presentation/window/makoFrameGen.h"
@@ -82,6 +83,16 @@ using Libs::Graphics::ShaderTextureResource;
 using Picture::HalfToFloat;
 using Picture::LogJson;
 using Picture::MonoSec;
+using Picture::Gpu::At;
+using Picture::Gpu::CodeHash64;
+using Picture::Gpu::Read;
+using Picture::Gpu::ReadBlock;
+using Picture::Gpu::ReadCacheScope;
+using Picture::Gpu::ReadPath;
+using Picture::Gpu::ResolvePath;
+using Picture::Gpu::TryRead;
+using Picture::Gpu::t_blocking_reads;
+using Picture::Gpu::t_no_retry;
 namespace Prospero = Libs::Graphics::Prospero;
 namespace Memory   = Picture::Memory;
 bool CalibratedHlxFlags(uint32_t* flags); // (taa_static_v1 calibration; defined with it)
@@ -97,26 +108,21 @@ int  TargetHeight(UpscalerKind u, int output_h); // (the composite route's HLX o
 bool PssrTonemapBridgeWanted();                   // (KYTY_PSSR_TONEMAP_BRIDGE; defined with the PSSR route)
 // (first of this file's statics: some of the others log while they are initialised)
 [[maybe_unused]] const bool g_log_file_set = (Picture::LogSetFile(std::getenv("KYTY_NATIVE_UPSCALER_LOG")), true);
-thread_local bool       t_blocking_reads = false; // a thread that may wait for GemBacking's lock (never the translator)
-thread_local bool       t_no_retry       = false; // one attempt only (the calibration snapshot's size-halving reads on the translator)
+// What the guest reads (graphics/picture/gpu/guestRead.h) need from here. Set above every static that could read, and long before the
+// first packet.
+bool GuestCopy(uint64_t va, void* dst, size_t n) {
+	auto* gem = Libs::LibKernel::Memory::GetGemBacking();
+	return gem != nullptr && gem->ReadGuest(va, dst, n) == n;
+}
+Picture::Gpu::GuestBacking::Try GuestTryCopy(uint64_t va, void* dst, size_t n) {
+	using Try = Picture::Gpu::GuestBacking::Try;
+	auto* gem = Libs::LibKernel::Memory::GetGemBacking();
+	return gem == nullptr ? Try::None : gem->TryReadGuest(va, dst, n) == n ? Try::Copied : Try::NotNow;
+}
+bool                        GuestProcMemWhenBusy(); // (KYTY_UPSCALER_PROCMEM; defined with the title profile)
+[[maybe_unused]] const bool g_guest_backing_set =
+    (Picture::Gpu::SetGuestBacking({GuestCopy, GuestTryCopy, Libs::Graphics::NativeGpu::NativePatchedShaderHash, GuestProcMemWhenBusy}), true);
 
-// ---- Guest reads (same bounded reader as the verified FSR3 host capture) ----------------------
-bool Read(uint64_t va, void* dst, size_t n) {
-	if (va < 0x10000 || va > 0x7fffffffffffULL || n > 0x10000) {
-		return false;
-	}
-	if (auto* gem = Libs::LibKernel::Memory::GetGemBacking(); gem != nullptr && gem->ReadGuest(va, dst, n) == n) {
-		return true;
-	}
-	iovec local {dst, n}, remote {reinterpret_cast<void*>(va), n};
-	return process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n);
-}
-template <class T>
-T At(uint64_t va) {
-	T v {};
-	Read(va, &v, sizeof(v));
-	return v;
-}
 void Name(uint64_t va, char (&out)[65]) {
 	uint16_t s[64] {};
 	Read(va, s, sizeof(s));
@@ -300,6 +306,12 @@ const TitleProfile& Prof() {
 		return q;
 	}();
 	return p;
+}
+// KYTY_UPSCALER_PROCMEM (any value; a diagnostic, slow on the translator), on titles whose final composite reads a table. Asked at a
+// failed read, not before: the profile needs the title id.
+bool GuestProcMemWhenBusy() {
+	static const bool on = Prof().taa_composite_table && std::getenv("KYTY_UPSCALER_PROCMEM") != nullptr;
+	return on;
 }
 
 // KYTY_UPSCALER_RR_COMPOSITE=1 (the title's env file; off by default): a Render resolution choice that the start-only
@@ -2179,10 +2191,8 @@ void FgEmit(Snapshot& s, uint32_t slot, unsigned& table, bool compute_ring, std:
 // (<profile>.calibration.json), so the next launch starts calibrated.
 namespace Cal = TaaCalibration;
 using Profiles::JFloat;
+using Profiles::JPath;
 using Profiles::JU64;
-size_t TryRead(uint64_t va, void* dst, size_t n);
-bool   ResolvePath(const uint32_t* ud, uint32_t have, const TitleProfile::Path& path, uint64_t* out);
-bool   ReadPath(const uint32_t* ud, uint32_t have, const TitleProfile::Path& path, void* dst, size_t n, uint64_t* where = nullptr);
 struct CalResult {
 	bool               jitter_buffer = false;
 	TitleProfile::Path jitter_path;
@@ -4716,136 +4726,6 @@ void CaptureHost(uint64_t pc, uint64_t host_frame, uint64_t packet) {
 // and a Snapshot carrying the same fields as an FSR3 description goes to the same boundary, HLX and frame
 // generation code as Yotei's FSR3 (TakeBoundary picks it up at this very dispatch, which HLX then replaces).
 namespace {
-// Guest reads on the translator thread: never wait for GemBacking's lock (its holder may wait on GPU work the
-// translator still owes). Busy lock: this frame keeps the title's TAA.
-// A capture's prefetched guest blocks (TaaCapture / TakeComposite on the translator thread): every TryRead inside one
-// is served from it, so a capture takes GemBacking's lock once or twice instead of once per descriptor.
-struct ReadBlock {
-	uint64_t va = 0;
-	uint32_t n  = 0;
-	uint8_t  data[1024];
-};
-struct ReadCache {
-	ReadBlock b[3];
-	unsigned  count = 0;
-};
-thread_local ReadCache* t_read_cache = nullptr;
-size_t TryRead(uint64_t va, void* dst, size_t n);
-struct ReadCacheScope {
-	ReadCache c;
-	ReadCache* prev = nullptr;
-	ReadCacheScope() : prev(t_read_cache) { t_read_cache = &c; }
-	~ReadCacheScope() { t_read_cache = prev; }
-	ReadCacheScope(const ReadCacheScope&) = delete;
-	ReadCacheScope& operator=(const ReadCacheScope&) = delete;
-	bool Add(uint64_t va, uint32_t n) {
-		if (n == 0 || n > sizeof(c.b[0].data) || c.count >= 3) return false;
-		ReadBlock& b = c.b[c.count];
-		if (TryRead(va, b.data, n) != n) return false;
-		b.va = va;
-		b.n  = n;
-		c.count++;
-		return true;
-	}
-};
-size_t TryRead(uint64_t va, void* dst, size_t n) {
-	if (va < 0x10000 || va > 0x7fffffffffffULL || n > 0x10000) return 0;
-	if (const ReadCache* c = t_read_cache) {
-		for (unsigned i = 0; i < c->count; i++) {
-			const ReadBlock& b = c->b[i];
-			if (va >= b.va && va + n <= b.va + b.n) {
-				std::memcpy(dst, b.data + (va - b.va), n);
-				return n;
-			}
-		}
-	}
-	if (t_blocking_reads) {
-		// (the calibration's snapshot thread) /proc/self/mem first: TTM's vm access, no GemBacking lock; then the lock
-		static const int memfd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
-		if (memfd >= 0 && pread(memfd, dst, n, static_cast<off_t>(va)) == static_cast<ssize_t>(n)) return n;
-		return Read(va, dst, n) ? n : 0;
-	}
-	auto* gem = Libs::LibKernel::Memory::GetGemBacking();
-	if (gem != nullptr && gem->TryReadGuest(va, dst, n) == n) return n;
-	iovec local {dst, n}, remote {reinterpret_cast<void*>(va), n};
-	if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(n)) return n;
-	// (table_bicubic_v1) GPU memory while GemBacking's lock is busy: /proc/self/mem reads through the mapping's own vm
-	// access (TTM: page by page, under the buffer's reservation only), without that lock; unmapped memory is an error.
-	if (Prof().taa_composite_table && std::getenv("KYTY_UPSCALER_PROCMEM") != nullptr) { // (diagnostic: slow on the translator)
-		static const int memfd = open("/proc/self/mem", O_RDONLY | O_CLOEXEC);
-		static std::atomic<uint64_t> served {0}, failed {0};
-		if (memfd >= 0 && pread(memfd, dst, n, static_cast<off_t>(va)) == static_cast<ssize_t>(n)) {
-			const uint64_t s = served.fetch_add(1, std::memory_order_relaxed) + 1;
-			if (s == 1 || s % 50000 == 0) LogJson("{\"event\":\"guest_read_procmem\",\"served\":%llu,\"failed\":%llu}", static_cast<unsigned long long>(s),
-			                                      static_cast<unsigned long long>(failed.load()));
-			return n;
-		}
-		if (memfd >= 0 && failed.fetch_add(1, std::memory_order_relaxed) == 0) {
-			LogJson("{\"event\":\"guest_read_procmem\",\"first_failure_errno\":%d,\"va\":\"0x%llx\",\"bytes\":%zu}", errno, static_cast<unsigned long long>(va), n);
-		}
-	}
-	// GPU memory while GemBacking's lock is held (the open-world title's streaming holds it much of the time: 60 % of its TAA
-	// captures lost a read, and the frame then kept the title's TAA): retry for a bounded while. Bounded, never a
-	// wait: the holder may be waiting on GPU work this thread still owes.
-	if (gem != nullptr && !t_no_retry) {
-		static std::atomic<uint64_t> retried {0}, recovered {0};
-		retried.fetch_add(1, std::memory_order_relaxed);
-		const double deadline = MonoSec() + 1.5e-3;
-		do {
-			for (int i = 0; i < 64; ++i) __builtin_ia32_pause();
-			if (gem->TryReadGuest(va, dst, n) == n) {
-				const uint64_t r = recovered.fetch_add(1, std::memory_order_relaxed) + 1;
-				if (r == 1 || r % 20000 == 0) {
-					LogJson("{\"event\":\"guest_read_retry\",\"retried\":%llu,\"recovered\":%llu}",
-					        static_cast<unsigned long long>(retried.load()), static_cast<unsigned long long>(r));
-				}
-				return n;
-			}
-		} while (MonoSec() < deadline);
-	}
-	return 0;
-}
-// Address of the value at the end of `path`: ud pair -> pointer loads -> final offset (48-bit addresses).
-bool ResolvePath(const uint32_t* ud, uint32_t have, const TitleProfile::Path& path, uint64_t* out) {
-	if (!path.Valid() || path.inline_ud || path.ud + 1 >= 32 || (have >> path.ud & 3u) != 3u) return false;
-	uint64_t ptr = (static_cast<uint64_t>(ud[path.ud]) | (static_cast<uint64_t>(ud[path.ud + 1]) << 32u)) & 0xffffffffffffull;
-	for (size_t i = 0; i + 1 < path.offs.size(); i++) {
-		uint32_t two[2] {};
-		if (ptr < 0x10000 || TryRead(ptr + path.offs[i], two, 8) != 8) return false;
-		ptr = (static_cast<uint64_t>(two[0]) | (static_cast<uint64_t>(two[1]) << 32u)) & 0xffffffffffffull;
-	}
-	if (ptr < 0x10000) return false;
-	*out = ptr + path.offs.back();
-	return true;
-}
-// `n` bytes at the end of `path`: through its pointer loads, or (inline path) from the user data registers themselves.
-bool ReadPath(const uint32_t* ud, uint32_t have, const TitleProfile::Path& path, void* dst, size_t n, uint64_t* where) {
-	if (path.inline_ud) {
-		const uint32_t words = static_cast<uint32_t>((n + 3) / 4);
-		if (path.ud + words > 32 || words == 0) return false;
-		const uint32_t need = ((words >= 32 ? 0xffffffffu : ((1u << words) - 1u)) << path.ud);
-		if ((have & need) != need) return false;
-		std::memcpy(dst, ud + path.ud, n);
-		if (where != nullptr) *where = 0;
-		return true;
-	}
-	uint64_t at = 0;
-	if (!ResolvePath(ud, have, path, &at) || TryRead(at, dst, n) != n) return false;
-	if (where != nullptr) *where = at;
-	return true;
-}
-// The same hash as the pass capture (nativePassCapture.cpp CodeHash): FNV-1a 64 over the first 64 code dwords.
-// A shader Kyty patched runs from its copy, which is not the title's memory: its hash is the title's own code's, kept
-// when the copy was made, so a profile's hash still matches and no guest read is tried (one that fails retries for
-// 1.5 ms, and at every dispatch of a patched shader that cost the open-world title ~150 ms a frame).
-uint64_t CodeHash64(uint64_t code) {
-	if (uint64_t h = 0; Libs::Graphics::NativeGpu::NativePatchedShaderHash(code, &h)) return h;
-	uint32_t w[64] {};
-	if (TryRead(code, w, sizeof(w)) != sizeof(w)) return 0;
-	uint64_t h = 0xcbf29ce484222325ull;
-	for (uint32_t x: w) h = (h ^ x) * 0x100000001b3ull;
-	return h;
-}
 std::mutex                 g_taa_mutex;
 std::map<uint64_t, bool>   g_taa_shaders; // shader address -> is the profile's TAA pass
 double                     g_taa_last = 0;

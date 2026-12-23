@@ -11,6 +11,7 @@
 #include <vector>
 #include "graphics/native_gpu/upscaler/hudlessCopy.h"
 #include "graphics/native_gpu/upscaler/motionReconstruct.h"
+#include "graphics/picture/gpu/guestRead.h"
 
 #include <nlohmann/json.hpp>
 
@@ -53,12 +54,7 @@ struct TitleProfile {
 	// ---- adapter taa_paths_v1: a title's own TAA pass, found by tools/upscaler-scan (taa_detect, isa_paths) ----
 	// The pass is the compute shader whose code hash is taa_hash. Each input is reached from its user data the way the
 	// shader's own instructions reach it: ud pair -> 64-bit pointer loads at offs[0..n-2] -> descriptor at offs[n-1].
-	struct Path {
-		uint32_t              ud = 0;
-		std::vector<uint32_t> offs;
-		bool                  inline_ud = false; // [ud] alone: the descriptor is held in the user data registers themselves
-		[[nodiscard]] bool    Valid() const { return inline_ud || !offs.empty(); }
-	};
+	using Path = Picture::Gpu::Path;
 	// Manual raster TAA route: collect the pixel shader's inputs, then replace its output immediately before
 	// a verified compute or raster consumer. When replaced, both TAA MRTs are updated for fallback.
 	bool     taa_raster = false, taa_sizes_integer = false;
