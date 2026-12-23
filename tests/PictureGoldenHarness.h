@@ -1,10 +1,12 @@
 #pragma once
 // What tests/PictureGoldenTests.cpp runs the upscaler (nativeUpscaler.cpp) in: a machine without a GPU, a game or a helper
 // program, in which the same frame always gives the same words.
-//   - the upscaler's source is compiled into this test, so its unnamed namespace can be reached;
-//   - time stands still until a case moves it (Advance);
-//   - no thread runs: the ones the upscaler starts are kept, and a case runs what it needs of them (HelperStarts);
-//   - the helper program is an answer to the layout message; memory, title and mode are what the case says;
+//   - nativeUpscaler.cpp is compiled into this test, so its unnamed namespace can be reached; the modules it uses (graphics/picture)
+//     are linked as they are;
+//   - time stands still until a case moves it (Advance), no thread runs (a case runs what it needs of the ones that were started:
+//     HelperStarts), and the helper program is an answer to the layout message. The C library's functions for these are replaced for
+//     the whole program, so that holds for every module and for the C++ library, wherever the code moves;
+//   - memory, title and mode are what the case says;
 //   - guest memory, the control page and every GPU address are at fixed addresses. The only host addresses the upscaler gives
 //     out are those of its gate words: they are written as gates+<offset>.
 
@@ -41,6 +43,7 @@
 #include <nlohmann/json.hpp>
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
@@ -53,6 +56,11 @@
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include "graphics/native_gpu/nativeUpscaler.cpp" // NOLINT(bugprone-suspicious-include)
+#include "graphics/picture/base/base.h"
+
+namespace NU = NativeUpscaler;
 
 namespace Golden {
 
@@ -67,14 +75,10 @@ inline void Die(const char* fmt, ...) {
 	std::_Exit(3);
 }
 
-// ---- Time, threads and the helper program, as the upscaler's source sees them ----
-inline int64_t g_now_ns = 1000ll * 1000000000ll;
+// ---- Time, threads and the helper program, as a case sees them ----
+inline bool    g_made_up = false; // the replaced functions are in force (not in the process that starts the cases)
+inline int64_t g_now_ns  = 1000ll * 1000000000ll;
 inline void    Advance(double ms) { g_now_ns += static_cast<int64_t>(ms * 1e6); }
-inline int     Clock(int, timespec* ts) {
-	ts->tv_sec  = static_cast<time_t>(g_now_ns / 1000000000ll);
-	ts->tv_nsec = static_cast<long>(g_now_ns % 1000000000ll);
-	return 0;
-}
 
 // Threads are counted, not run. The upscaler marks "starting" just before it starts the thread that does the work: that thread
 // is kept.
@@ -82,59 +86,71 @@ bool                         HelperIsStarting(); // (the upscaler's marks: "Insi
 bool                         GuidesAreStarting();
 inline unsigned              g_threads = 0;
 inline std::function<void()> g_helper_start, g_guides_start;
-struct HeldThread {
-	HeldThread() = default;
-	template <class F>
-	explicit HeldThread(F f) {
-		g_threads++;
-		if (HelperIsStarting() && !g_helper_start) {
-			g_helper_start = std::move(f);
-		} else if (GuidesAreStarting() && !g_guides_start) {
-			g_guides_start = std::move(f);
-		}
-	}
-	void detach() {}
-	void join() {}
-	bool joinable() const { return false; }
-};
-
 // The helper takes the connection and the layout, then refuses: handing images over needs a GPU. The layout is kept.
 inline std::vector<uint8_t> g_sent;
-inline int                  Connect() { return 0; }
-inline ssize_t              Send(const void* data, size_t bytes) {
+
+template <class F>
+F* TheRealOne(const char* name, F*) {
+	return reinterpret_cast<F*>(::dlsym(RTLD_NEXT, name));
+}
+} // namespace Golden
+
+// ---- The C library's functions a module can reach the machine with ----
+// Defined here they are the ones the whole program calls, libstdc++'s std::thread and clocks included.
+extern "C" {
+int clock_gettime(clockid_t id, timespec* ts) noexcept {
+	static const auto real = Golden::TheRealOne("clock_gettime", &clock_gettime);
+	if (!Golden::g_made_up) return real(id, ts);
+	ts->tv_sec  = static_cast<time_t>(Golden::g_now_ns / 1000000000ll);
+	ts->tv_nsec = static_cast<long>(Golden::g_now_ns % 1000000000ll);
+	return 0;
+}
+int pthread_create(pthread_t* id, const pthread_attr_t* attributes, void* (*run)(void*), void* argument) noexcept {
+	static const auto real = Golden::TheRealOne("pthread_create", &pthread_create);
+	if (!Golden::g_made_up) return real(id, attributes, run, argument);
+	*id = ++Golden::g_threads; // (not 0: that is a std::thread without a thread)
+	if (Golden::HelperIsStarting() && !Golden::g_helper_start) {
+		Golden::g_helper_start = [=] { run(argument); };
+	} else if (Golden::GuidesAreStarting() && !Golden::g_guides_start) {
+		Golden::g_guides_start = [=] { run(argument); };
+	}
+	return 0;
+}
+int pthread_detach(pthread_t id) noexcept {
+	static const auto real = Golden::TheRealOne("pthread_detach", &pthread_detach);
+	return Golden::g_made_up ? 0 : real(id);
+}
+int pthread_join(pthread_t id, void** result) {
+	static const auto real = Golden::TheRealOne("pthread_join", &pthread_join);
+	return Golden::g_made_up ? 0 : real(id, result);
+}
+int connect(int s, const sockaddr* address, socklen_t size) {
+	static const auto real = Golden::TheRealOne("connect", &connect);
+	return Golden::g_made_up ? 0 : real(s, address, size);
+}
+ssize_t send(int s, const void* data, size_t bytes, int flags) {
+	static const auto real = Golden::TheRealOne("send", &send);
+	if (!Golden::g_made_up) return real(s, data, bytes, flags);
 	const auto* p = static_cast<const uint8_t*>(data);
-	g_sent.assign(p, p + bytes);
+	Golden::g_sent.assign(p, p + bytes);
 	return static_cast<ssize_t>(bytes);
 }
-inline ssize_t Receive(msghdr* m) {
+ssize_t recvmsg(int s, msghdr* m, int flags) {
+	static const auto real = Golden::TheRealOne("recvmsg", &recvmsg);
+	if (!Golden::g_made_up) return real(s, m, flags);
 	const uint32_t refused[2] = {0, 1}; // {magic, status}
 	std::memset(m->msg_iov[0].iov_base, 0, m->msg_iov[0].iov_len);
 	std::memcpy(m->msg_iov[0].iov_base, refused, sizeof(refused));
 	m->msg_controllen = 0;
 	return static_cast<ssize_t>(m->msg_iov[0].iov_len);
 }
-
-} // namespace Golden
-
-namespace std { // (the upscaler writes std::thread)
-using golden_thread = Golden::HeldThread;
-} // namespace std
-
-#define thread                    golden_thread
-#define clock_gettime(id, ts)     Golden::Clock(id, ts)
-#define connect(s, address, size) Golden::Connect()
-#define send(s, data, size, how)  Golden::Send(data, size)
-#define recvmsg(s, message, how)  Golden::Receive(message)
-#define opendir(path)             static_cast<DIR*>(nullptr) // (profile store, /proc: this machine's)
-#include "graphics/native_gpu/nativeUpscaler.cpp"            // NOLINT(bugprone-suspicious-include)
-#undef thread
-#undef clock_gettime
-#undef connect
-#undef send
-#undef recvmsg
-#undef opendir
-
-namespace NU = NativeUpscaler;
+DIR* opendir(const char* path) { // (the profile store and /proc are this machine's)
+	static const auto real = Golden::TheRealOne("opendir", &opendir);
+	if (!Golden::g_made_up) return real(path);
+	errno = ENOENT;
+	return nullptr;
+}
+}
 
 namespace Golden {
 
@@ -157,7 +173,7 @@ inline std::map<uint64_t, uint64_t> g_shader_hash; // shader address -> code has
 
 } // namespace Golden
 
-// ---- Link stubs: everything the upscaler calls outside itself, imagePipeline.cpp and liveFlags.cpp apart ----
+// ---- Link stubs: what the upscaler and its modules call outside themselves, imagePipeline.cpp and liveFlags.cpp apart ----
 namespace Libs::LibKernel::Memory {
 Libs::Graphics::NativeGpu::GemBacking* GetGemBacking() { return nullptr; } // (guest reads: process_vm_readv on this process)
 } // namespace Libs::LibKernel::Memory
@@ -181,10 +197,12 @@ int  SharpenStep() { return -1; }
 void SetSharpenStep(int, bool) {}
 } // namespace Libs::Graphics::PostFx
 namespace NativeUpscaler::Fsr3 {
-int  Start(LogFn) { return ::open("/dev/null", O_RDWR | O_CLOEXEC); } // (its end of the socket: Send and Receive answer)
+int  Start(LogFn) { return ::open("/dev/null", O_RDWR | O_CLOEXEC); } // (its end of the socket: send and recvmsg answer)
 bool Join(double) { return true; }
 } // namespace NativeUpscaler::Fsr3
 namespace Common::ChildLauncher {
+std::vector<std::string> Environment() { return {}; }
+
 int  Spawn(const Request&, Child*) { return ENOSYS; }
 bool Exited(Child&, int, int* wait_status) {
 	if (wait_status != nullptr) *wait_status = 0;
@@ -231,10 +249,28 @@ inline const char* YesNo(bool v) { return v ? "yes" : "no"; }
 // is the place that follows; the golden files do not change.
 namespace Inside {
 
+using Picture::Gpu::ProgramId;
+using Picture::Memory::LentMemory;
+using Picture::Upscale::FitPolicy;
+
+// Two private counters that the golden files show: an explicit instantiation may name them.
+int GameMemoryState(const LentMemory&);
+int Misfits(const FitPolicy&);
+template <auto State>
+struct OpenLentMemory {
+	friend int GameMemoryState(const LentMemory& m) { return static_cast<int>((m.*State).load()); }
+};
+template <auto Misses>
+struct OpenFitPolicy {
+	friend int Misfits(const FitPolicy& f) { return (f.*Misses).load(); }
+};
+template struct OpenLentMemory<&LentMemory::state_>;
+template struct OpenFitPolicy<&FitPolicy::misses_>;
+
 using NU::kResCount;
-constexpr size_t   kControlBytes = NU::kControlSize;
-constexpr uint64_t kCodeOfPlainScale = NU::kCodeScale4A0, kCodeOfExposedCopy = NU::kCodeCopy4Scale, kCodeOfGlintCopy = NU::kCodeGlintTaa,
-                   kCodeOfGuides = NU::kCodeFgGuides;
+constexpr size_t   kControlBytes = Picture::Gpu::kControlBytes;
+constexpr uint64_t kCodeOfPlainScale = Picture::Gpu::Get(ProgramId::Scale4A0).at, kCodeOfExposedCopy = Picture::Gpu::Get(ProgramId::Copy4Scale).at,
+                   kCodeOfGlintCopy = Picture::Gpu::Get(ProgramId::Despeckle4gs).at, kCodeOfGuides = Picture::Gpu::Get(ProgramId::FgGuides).at;
 constexpr uint64_t kPssrSceneHash = NU::kPssrSceneCsHash;
 
 inline const NU::Profiles::TitleProfile& Profile() { return NU::Prof(); }
@@ -246,26 +282,31 @@ inline uint64_t                          GateOffset(uint64_t gate) {
 	return gate - gates;
 }
 
-inline void UseControlPage(uint8_t* cpu) {
-	NU::g_dev.control.cpu  = cpu;
-	NU::g_dev.control.va   = kControlVa;
-	NU::g_dev.control.size = kControlBytes;
+// The control page is opened as in play, on ordinary memory. Every other buffer is refused, as without a GPU.
+inline void OpenControlPage() {
+	Picture::Gpu::SetKfdOps({.create = [](uint64_t bytes, bool uncached, uint32_t*, int* fd, uint64_t* va, uint64_t*) {
+		if (!uncached || bytes != kControlBytes) return false;
+		*fd = ::memfd_create("control", 0);
+		*va = kControlVa;
+		return *fd >= 0 && ::ftruncate(*fd, static_cast<off_t>(bytes)) == 0;
+	}});
+	if (!NU::EnsureControl() || NU::CtlVa() != kControlVa) Die("no control page");
 }
-inline uint8_t* ControlPage() { return NU::g_dev.control.cpu; }
+inline uint8_t* ControlPage() { return NU::CtlCpu(); }
 
-inline int  HelperState() { return NU::g_dev.state.load(); } // 0 none, 1 starting, 2 running, -1 failed
+inline int  HelperState() { return NU::g_run.state.load(); } // 0 none, 1 starting, 2 running, -1 failed
 inline bool StopAsked() { return NU::g_hlx_retire.load(); }
 inline int  GuidesState() { return NU::g_fg.state.load(); }
 inline int  UiCopyState() { return NU::g_hdr_ui.state.load(); }
-inline int  GameMemory() { return NU::g_pool_state.load(); } // the game's own FSR 3: 0 there, 1 going, 2 out, 3 coming back
+inline int  GameMemory() { return GameMemoryState(NU::g_pool); } // the game's own FSR 3: 0 there, 1 going, 2 out, 3 coming back
 inline double LastRelease() { return NU::g_hlx_last_release.load(); }
 
 // What a start leaves when it has succeeded, after the start itself ran up to the images it cannot get here.
 inline void HelperIsUp() {
 	const bool images = NU::GetMode() == NU::Mode::Hlx;
 	for (unsigned k = 0; images && k < std::size(NU::kHlxOrder); k++) {
-		const auto&    r  = NU::g_dev.region[NU::kHlxOrder[k]];
-		auto&          t  = NU::g_dev.hlx[NU::kHlxOrder[k]];
+		const auto&    r  = NU::g_layout.region[NU::kHlxOrder[k]];
+		auto&          t  = NU::g_layout.hlx[NU::kHlxOrder[k]];
 		const uint64_t va = kHelperVa + k * 0x10000000ull;
 		t                 = {};
 		t.fields[0]       = static_cast<uint32_t>(va >> 8u);
@@ -276,11 +317,11 @@ inline void HelperIsUp() {
 	if (images) {
 		NU::g_hlx = ::open("/dev/null", O_RDWR | O_CLOEXEC);
 	} else {
-		NU::g_dev.staging.va = kStagingVa;
+		NU::g_staging.va = kStagingVa;
 	}
 	NU::g_server_state.store(2);
-	NU::g_dev.ok = true;
-	NU::g_dev.state.store(2);
+	NU::g_run.ok = true;
+	NU::g_run.state.store(2);
 }
 inline void GuidesAreUp() {
 	NU::g_fg.buf.va   = kGuidesVa;
@@ -294,7 +335,7 @@ inline void UiCopyIsUp(uint64_t bytes) {
 }
 inline void Regions() {
 	for (unsigned i = 0; i < kResCount; i++) {
-		const auto& r = NU::g_dev.region[i];
+		const auto& r = NU::g_layout.region[i];
 		if (r.bytes != 0) {
 			Line("  %-36s at 0x%llx, 0x%llx bytes, %ux%u, pitch %u, format %u, %u bytes a pixel", NU::kNames[i], static_cast<unsigned long long>(r.offset),
 			     static_cast<unsigned long long>(r.bytes), r.w, r.h, r.pitch, r.format, r.bpp);
@@ -310,21 +351,20 @@ inline void Regions() {
 
 // The game's own FSR 3 has working memory that can go: `mib` of it, located.
 inline void GameMemoryLocated(uint64_t mib) {
-	std::lock_guard lock(NU::g_pool_mutex);
-	NU::g_pool.ranges.clear();
-	if (mib != 0) NU::g_pool.ranges.emplace_back(0x100000000ull, 0x100000000ull + (mib << 20u));
-	NU::g_pool.ready = true;
+	std::vector<LentMemory::Range> ranges;
+	if (mib != 0) ranges.emplace_back(0x100000000ull, 0x100000000ull + (mib << 20u));
+	NU::g_pool.SetRanges(std::move(ranges));
 }
 // (a layout no player's choice gives on this route: see the case)
 inline void HelperOutputIs(uint32_t w, uint32_t h) {
-	auto& r = NU::g_dev.region[NU::kOutput];
+	auto& r = NU::g_layout.region[NU::kOutput];
 	r.w     = w;
 	r.h     = h;
 	r.pitch = ((w * r.bpp + 255u) & ~255u) / r.bpp;
 	r.bytes = static_cast<uint64_t>(r.pitch) * h * r.bpp;
 	HelperIsUp();
 }
-inline void HelperMotionLines(uint32_t h) { NU::g_dev.region[NU::kMotion].h = h; }
+inline void HelperMotionLines(uint32_t h) { NU::g_layout.region[NU::kMotion].h = h; }
 
 // The worker's end of a frame the helper has answered (`ok`) or failed, a millisecond later.
 inline void FrameDone(uint64_t id, bool ok) {
@@ -343,7 +383,7 @@ inline void FrameDone(uint64_t id, bool ok) {
 // The worker's look, between two frames, at whether a stop asked for can happen now.
 inline void WorkerLooksAtStop() { NU::MaybeRetireHlx(); }
 inline void ExposureOfFrameIs(uint64_t id, float exposure) { // (the GPU wrote it: pack.s)
-	std::memcpy(NU::g_dev.control.cpu + NU::kPssrExposureSamples + id % NU::kSlots * 16u, &exposure, 4);
+	std::memcpy(ControlPage() + NU::kPssrExposureSamples + id % NU::kSlots * 16u, &exposure, 4);
 }
 
 // The frame as the helper will be told of it.
@@ -352,13 +392,15 @@ inline void Request(uint64_t id) {
 	const auto      it = NU::g_inflight.find(id);
 	if (it == NU::g_inflight.end()) return;
 	const NU::Snapshot& s = *it->second;
-	auto                f = [&](unsigned at) { return static_cast<double>(s.Field<float>(at)); };
+	const auto&         n = s.n;
+	auto                f = [](float v) { return static_cast<double>(v); };
+	const bool          own_fsr3 = !NU::Prof().taa && s.stage != NU::kPssrStage; // (it has no such number; nobody reads what stands there)
 	Line("  frame %llu: route %u, waits at the gate: %s, compute ring: %s, guide set %d, source %llu", static_cast<unsigned long long>(id), s.stage,
 	     YesNo(s.gated), YesNo(s.compute_ring), s.fg_set, static_cast<unsigned long long>(s.source_id));
-	Line("    render %ux%u, output %ux%u, jitter %.6g %.6g, motion scale %.6g %.6g, %.6g ms, pre-exposure %.6g, new history %u", s.Field<uint32_t>(0x6f8),
-	     s.Field<uint32_t>(0x6fc), s.Field<uint32_t>(0x700), s.Field<uint32_t>(0x704), f(0x6e8), f(0x6ec), f(0x6f0), f(0x6f4), f(0x710), f(0x714),
-	     s.Field<uint8_t>(0x718));
-	Line("    camera near %.6g, far %.6g, fov %.6g, unit %.6g, exposure %.6g", f(0x71c), f(0x720), f(0x724), f(0x728), f(0x72c));
+	Line("    render %ux%u, output %ux%u, jitter %.6g %.6g, motion scale %.6g %.6g, %.6g ms, pre-exposure %.6g, new history %u", n.render.w, n.render.h,
+	     n.output.w, n.output.h, f(n.jitter[0]), f(n.jitter[1]), f(n.motion_scale[0]), f(n.motion_scale[1]), f(n.frame_ms), f(n.pre_exposure), n.reset);
+	Line("    camera near %.6g, far %.6g, fov %.6g, unit %.6g, exposure %.6g", f(n.near_plane), f(n.far_plane), f(n.fov_y), f(n.metres_per_unit),
+	     own_fsr3 ? 0.0 : f(n.output_scale));
 	if (s.stage == NU::kPssrStage) {
 		Line("    flags 0x%x, repairs %u, depth range %.6g %.6g, live fov %.6g", s.pssr_flags, s.pssr_pack, static_cast<double>(s.pssr_range[0]),
 		     static_cast<double>(s.pssr_range[1]), static_cast<double>(s.pssr_fov));
@@ -415,9 +457,10 @@ inline void State() {
 		     static_cast<unsigned long long>(NU::g_pssr.refused), static_cast<long long>(NU::g_pssr_spatial_since_ms.load()), why != nullptr ? why : "-",
 		     static_cast<long long>(NU::g_pssr_unwritten_ms.load()), readers.c_str(), plain.c_str());
 	}
-	if (NU::FitOn()) {
-		Line("  fitted sizes: inputs wanted 0x%x, output wanted 0x%x, misfits %d, grown %d", NU::g_fit_need_in.load(), NU::g_fit_need_out.load(),
-		     NU::g_fit_misses.load(), NU::g_fit_grows.load());
+	if (NU::g_fit.On()) {
+		const auto need = NU::g_fit.Need();
+		Line("  fitted sizes: inputs wanted 0x%x, output wanted 0x%x, misfits %d, grown %d", need.inputs.w << 16u | need.inputs.h,
+		     need.output.w << 16u | need.output.h, Misfits(NU::g_fit), NU::g_fit.Grows());
 	}
 	if (GuidesState() == 2) GuideFrames();
 }
@@ -569,20 +612,10 @@ inline void Show(const NU::Boundary& b) {
 }
 
 // ---- Steps ----
-inline int    g_log_fd = -1; // the upscaler's own log file
-inline size_t g_log_read = 0;
-inline void   Said(bool print) {
-	std::string text;
-	char        b[4096];
-	for (ssize_t n; (n = ::pread(g_log_fd, b, sizeof(b), static_cast<off_t>(g_log_read))) > 0;) {
-		text.append(b, static_cast<size_t>(n));
-		g_log_read += static_cast<size_t>(n);
-	}
-	size_t at = 0;
-	while (print && at < text.size()) {
-		const size_t end = std::min(text.find('\n', at), text.size());
-		Line("  log: %s", text.substr(at, end - at).c_str());
-		at = end + 1;
+inline std::vector<std::string> g_log; // since it was last asked for
+inline void                     Said(bool print) {
+	for (const auto& line: std::exchange(g_log, {})) {
+		if (print) Line("  log: %s", line.c_str());
 	}
 }
 inline void ClearControl() {
@@ -668,17 +701,22 @@ inline void GuidesStart() {
 
 // Before a case: what the upscaler finds at its start.
 inline void MakeWorld() {
-	g_log_fd = static_cast<int>(::memfd_create("upscaler-log", 0));
-	if (g_log_fd < 0) Die("no log file: %s", std::strerror(errno));
-	::setenv("KYTY_NATIVE_UPSCALER_LOG", ("/proc/self/fd/" + std::to_string(g_log_fd)).c_str(), 1);
+	g_made_up = true;
+	std::thread([] { Die("a thread runs"); }).detach();
+	if (std::exchange(g_threads, 0) != 1) Die("a thread of this test is not caught");
+	if (std::chrono::steady_clock::now().time_since_epoch() != std::chrono::nanoseconds(g_now_ns) || Picture::MonoSec() != static_cast<double>(g_now_ns) / 1e9) {
+		Die("a clock of this machine reaches the test");
+	}
+	Picture::LogSetSink([](const char* line) {
+		g_log.emplace_back(line);
+		std::fprintf(stderr, "%s\n", line); // (shown when the case does not end)
+	});
 	MapFixed(kGuest, kGuestBytes);
 	Poke<uint64_t>(kGuest, 0x1122334455667788ull);
 	if (Inside::ReadGuest(kGuest) != 0x1122334455667788ull) Die("this process cannot read its own memory with process_vm_readv: %s", std::strerror(errno));
 	Poke<uint64_t>(kGuest, 0);
 	Block(0x100); // (address 0 of the block stays free: a path's 0 means "no table yet")
-	void* control = ::mmap(nullptr, Inside::kControlBytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-	if (control == MAP_FAILED) Die("no control page");
-	Inside::UseControlPage(static_cast<uint8_t*>(control));
+	Inside::OpenControlPage();
 	(void)Inside::Profile();
 	Said(false);
 }
