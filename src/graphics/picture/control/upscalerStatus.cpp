@@ -137,4 +137,18 @@ std::string StatusText(const StatusFacts& facts) {
 	return text;
 }
 
+std::string WhyNoGuides(NoGuides why) {
+	switch (why) {
+		case NoGuides::None: return "";
+		case NoGuides::NoCall: return "the game hasn't drawn a scene it can use yet";
+		case NoGuides::UnseenWriter:
+		case NoGuides::FromCpu:
+		case NoGuides::FromCompute:
+		case NoGuides::Lost: return "Kyty can't tell which frame the game is showing";
+		case NoGuides::NotFinished: return "Kyty can't tell when the game's frames are finished";
+		case NoGuides::NoNumber: return "this scene's depth and motion can't be used";
+	}
+	return "";
+}
+
 } // namespace Picture::Control

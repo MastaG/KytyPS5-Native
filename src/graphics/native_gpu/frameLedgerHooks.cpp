@@ -81,7 +81,11 @@ FrameLedgerShadow& LedgerShadow() {
 	static auto* const shadow = new FrameLedgerShadow; // (never freed: the detached threads that call it run until the process ends)
 	return *shadow;
 }
-void LedgerCallBegan(uint64_t packet) {
+namespace {
+MissingGuides g_missing;
+}
+NoGuides LedgerMissing(bool wanted) { return LedgerDecides() ? g_missing.Lasting(wanted) : NoGuides::None; }
+void     LedgerCallBegan(uint64_t packet) {
 	if (LedgerSees()) LedgerRecord(LedgerCall::Dispatch)->Call(LedgerRecords(), packet);
 }
 void LedgerTake(uint32_t ctx, uint64_t request) {
@@ -100,6 +104,7 @@ FlipFrame LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today) {
 		told = LedgerShadow().Compare(request, buffer, today, line, sizeof(line), &answer);
 	}
 	if (told) LogJson("%s", line);
+	if (LedgerDecides()) g_missing.Flip(answer);
 	static std::atomic<uint64_t> flips {0};
 	if ((flips.fetch_add(1, std::memory_order_relaxed) + 1) % kEvery == 0) TellCost();
 	return answer;

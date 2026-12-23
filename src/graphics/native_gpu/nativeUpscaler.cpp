@@ -1520,9 +1520,9 @@ void FallbackTick() {
 	// The engine's own TAA upsampling follows the upscaler asked for: on with Kyty's, so it writes at the output size.
 	if (!Prof().taa_upsampling_hashes.empty()) Loader::RenderDrsBounds::WantUpsampling(up != UpscalerKind::Game);
 	if (up == UpscalerKind::Hlx) (void)HlxTierNote(); // (its log line comes also when no menu is opened)
-	// A frame refused for its jitter has no frame generation guides either, whichever upscaler runs.
-	const bool no_guides = JitterRefused() && FgGuidesWanted() && !Calibrating();
-	Report("framegen_inputs", no_guides ? std::optional<Control::Shortfall>({FrameGenName(FrameGen()), "paused", Control::kUnusable, true}) : std::nullopt);
+	const bool        takes = FgUsesGuides() && !Calibrating(); // (a frame refused for its jitter has no guides either, whichever upscaler runs)
+	const std::string shown = Control::WhyNoGuides(Picture::LedgerMissing(takes)), why = takes && JitterRefused() ? Control::kUnusable : shown;
+	Report("framegen_inputs", !why.empty() ? std::optional<Control::Shortfall>({FrameGenName(FrameGen()), "paused", why, true}) : std::nullopt);
 	const bool d3d12 = BackendFellBack();
 	if (d3d12) LogBackend();
 	Report("hlx_backend", d3d12 ? std::optional<Control::Shortfall>({"Vulkan", "D3D12", "it did not start on this PC"}) : std::nullopt);

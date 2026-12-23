@@ -3,6 +3,7 @@
 // Pure: the caller collects the facts, twice a second at most, and gives the answers to the menu.
 #pragma once
 #include "graphics/picture/control/settings.h"
+#include "graphics/picture/ledger/missingGuides.h"
 
 #include <cstdint>
 #include <mutex>
@@ -17,6 +18,9 @@ inline constexpr const char* kNotInTheFiles  = "it is not part of the upscaler f
 inline constexpr const char* kWaitsForMemory = "the game needs the memory. It starts by itself when there is enough";
 inline constexpr const char* kUnusable       = "it can't use the picture of this scene";
 inline constexpr const char* kNoMemoryNow    = "there is not enough memory for it right now";
+
+// Why frame generation stands still when the shown pictures have no frame it knows; empty: they have one. A `why` for a Shortfall that waits.
+std::string WhyNoGuides(NoGuides why);
 
 // One row of the menu that does not run as asked.
 struct Shortfall {

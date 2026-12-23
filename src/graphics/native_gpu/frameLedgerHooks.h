@@ -13,6 +13,7 @@
 #pragma once
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/ledger/frameLedgerShadow.h"
+#include "graphics/picture/ledger/missingGuides.h"
 
 #include <array>
 #include <atomic>
@@ -113,6 +114,8 @@ private:
 void  LedgerCallBegan(uint64_t packet);
 void  LedgerTake(uint32_t ctx, uint64_t request);                       // Take, from the thread that raises the flip's interrupt
 FlipFrame LedgerCompare(uint64_t request, uint64_t buffer, uint64_t today); // Compare, and its line to the log; the ledger's answer
+// Why frame generation has had no guides for some time, for the player; None unless the ledger decides. wanted: whether anything takes guides now.
+NoGuides LedgerMissing(bool wanted);
 // Whose guides a flip's picture has, for Presenter::SetFrameGuides: the ledger's answer where it decides, else today's. The ledger never leaves
 // it open (0): what it does not know has no guides. A flip of an output it does not watch comes with an empty answer.
 inline uint64_t LedgerGuides(const FlipFrame& ledger, uint64_t today) {

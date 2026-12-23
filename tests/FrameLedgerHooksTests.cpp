@@ -89,6 +89,12 @@ int main(int, char** argv) {
 		LogSetSink(nullptr);
 		std::printf("%s\n", cost.c_str());
 	}
+	if (LedgerOn()) { // Flips without a frame: the player hears of them with 2 alone, and only while frame generation takes guides.
+		LogSetSink([](const char*) {});
+		for (uint32_t i = 0; i < MissingGuides::kFlips; i++) (void)LedgerCompare(900000 + i, 0, 0); // (from the CPU)
+		LogSetSink(nullptr);
+	}
+	Check(LedgerMissing(true) == (LedgerDecides() ? NoGuides::FromCpu : NoGuides::None) && LedgerMissing(false) == NoGuides::None, "why there are no guides");
 	StampTests();
 	LedgerCostTests();
 	LedgerWritersTests();
