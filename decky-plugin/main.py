@@ -282,7 +282,7 @@ OOM_ADJ_WRAPPER_MARK = "oom_adj() {"
 TRINITY_WRAPPER_MARK = "KYTYPS5_TRINITY"
 FLAG_VALUE = re.compile(r"[A-Za-z0-9_.,:/+-]{1,128}")
 # Switches that were called something else: a file may still hold the former name, which Kyty takes where the new one is not set. Read as the new
-# one, and dropped when that is written.
+# one. When that is written the former line goes, in a game's menu file only after one more release (set_image_option).
 FLAG_FORMER = {"KYTY_UPSCALER_EXACT_INPUTS": "KYTY_PPSA38500_TEMPORAL", "KYTY_FRAMEGEN_PACE": "KYTY_MAKO_FG_PACE",
                "KYTY_FRAMEGEN_PACE_LEAD": "KYTY_MAKO_FG_PACE_LEAD", "KYTY_FRAMEGEN_DRAW_AHEAD": "KYTY_MAKO_FG_DRAW_AHEAD",
                "KYTY_FRAMEGEN_PACE_LOG": "KYTY_MAKO_FG_PACE_LOG"}
@@ -3976,8 +3976,9 @@ class Plugin:
         try:
             await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), key,
                                     None if value in ("default", "") else value)
-            if key in FLAG_FORMER:
-                await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), FLAG_FORMER[key], None)
+            if key in FLAG_FORMER:  # (both names for one release, for a player who goes back to an older Kyty: menuFile.h, FrameGenLines)
+                await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), FLAG_FORMER[key],
+                                        None if value in ("default", "") else value)
         except OSError as e:
             decky.logger.exception("menu file")
             return {"ok": False, "log": str(e)}

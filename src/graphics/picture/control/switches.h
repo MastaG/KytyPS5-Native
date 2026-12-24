@@ -63,7 +63,7 @@ struct TaaSwitches {
 	bool     keep_always   = false; // KYTY_UPSCALER_COMPOSITE_KEEP_TAA=1: the game's TAA runs, the upscaler takes its result
 	bool     keep_by_pass  = false; // KYTY_UPSCALER_KEEP_TAA_HASHES=1: the same while one of the profile's passes runs
 	bool     follow_size   = true;  // KYTY_UPSCALER_LIVE_FOLLOW=0: another render size than the preset's is not followed
-	bool     exact_inputs  = true;  // KYTY_UPSCALER_EXACT_INPUTS=0: no mask, no live camera and looser checks on the route before the last pass
+	bool     exact_inputs  = true;  // KYTY_UPSCALER_EXACT_INPUTS=0 (or its former name, below): no mask, no live camera and looser checks on the route before the last pass
 	uint32_t glint_rank    = 0;     // KYTY_HLX_GLINT_RANK=1..4: the colour is capped at a pixel's n-th brightest neighbour; 0: not at all
 	Size     jitter_measured_at {1920, 1080}; // KYTY_HLX_JITTER_CAL_SIZE=<w>x<h>: the render size the image-measured jitter scale is for
 };
@@ -118,7 +118,9 @@ struct Switches {
 	Diagnostics                diagnostics;
 };
 
-// `get`: null without the variable. The former names of switches are the run script's business: it gives each its present one (kytyps5-run.sh, FORMER_NAMES).
+// `get`: null without the variable. The former names of switches are the run script's business: it gives each its present one (kytyps5-run.sh, FORMER_NAMES). One is
+// read here too, for a Kyty that is started without it, or by the script of the version before: KYTY_PPSA38500_TEMPORAL, for KYTY_UPSCALER_EXACT_INPUTS where that
+// is not set. For one release, as FrameGenLines (menuFile.h).
 using GetVariable = const char* (*)(const char* name);
 Switches ReadSwitches(GetVariable get);
 // This process's, with a line on stderr about a mode nobody knows.

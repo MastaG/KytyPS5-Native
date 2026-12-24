@@ -620,6 +620,10 @@ void MigrationBlock() {
 	// A preset without a render size becomes one.
 	MenuLines pr = {{"KYTY_UPSCALER", "hlx_fsr4"}, {"KYTY_UPSCALE_PRESET", "performance"}};
 	CHECK(MigrateMenu(&pr, 1440) && Get(pr, "KYTY_RENDER_RESOLUTION") == "scale:75" && Get(pr, "KYTY_SHARPEN") == "<none>");
+	// Frame generation's rows: a Kyty from before the two were renamed finds them too. What was not chosen has no line.
+	CHECK((FrameGenLines({"game", "0", "1", "0"}) == MenuLines {{"KYTY_MAKO_FG_VARIANT", "game"}, {"KYTY_FRAMEGEN_DRAW_AHEAD", "0"}, {"KYTY_MAKO_FG_DRAW_AHEAD", "0"},
+	                                                            {"KYTY_MAKO_FG_HUD_MASK", "1"}, {"KYTY_FRAMEGEN_PACE_LEAD", "0"}, {"KYTY_MAKO_FG_PACE_LEAD", "0"}}));
+	CHECK(FrameGenLines({}).empty() && FrameGenLines({"", "", "", "1"}).size() == 2);
 	// KYTY_SHARPEN already there wins; the old keys still go.
 	MenuLines set = {{"KYTY_SHARPEN", "2"}, {"KYTY_POSTFX_SHARPEN", "90"}};
 	CHECK(MigrateMenu(&set, 1440) && Get(set, "KYTY_SHARPEN") == "2" && set.size() == 1);

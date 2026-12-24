@@ -5,3 +5,5 @@ state graphics/picture/base/base.cpp 1
 state graphics/picture/gpu/codeCreated.cpp 3
 state graphics/picture/gpu/guestRead.cpp 4
 state graphics/picture/gpu/kfd.cpp 1
+# The former name of a switch, of which a title's ID is a part. It goes with the release after the first that has the new name (control/switches.h).
+title graphics/picture/control/switches.cpp 1

@@ -23,6 +23,16 @@ RR::Choice RenderOfPreset(const std::string& preset, int ps5_h) {
 }
 } // namespace
 
+MenuLines FrameGenLines(const std::array<std::string, 4>& values) {
+	MenuLines lines;
+	for (size_t i = 0; i < values.size(); i++) {
+		for (const char* key: {kFrameGenKeys[i], kFrameGenFormerKeys[i]}) {
+			if (!values[i].empty() && key[0] != '\0') lines.emplace_back(key, values[i]);
+		}
+	}
+	return lines;
+}
+
 bool MigrateMenu(MenuLines* lines, int ps5_h) {
 	if (lines == nullptr) return false;
 	const char* up_sharpness = Last(*lines, "KYTY_UPSCALER_SHARPNESS");

@@ -142,6 +142,14 @@ PICTURE_TEST(SwitchesOfTheTitleAndHelper) {
 	CHECK(asked && !HlxVulkanAsked());
 }
 
+// A former name counts where the present one is not set, whoever starts Kyty: without the run script, or by one from before.
+PICTURE_TEST(SwitchesByAFormerName) {
+	const auto exact = [](const std::map<std::string, std::string>& environment) { return Read(environment).taa.exact_inputs; };
+	CHECK(!exact({{"KYTY_PPSA38500_TEMPORAL", "0"}}) && exact({{"KYTY_PPSA38500_TEMPORAL", "1"}}));
+	CHECK(exact({{"KYTY_PPSA38500_TEMPORAL", "0"}, {"KYTY_UPSCALER_EXACT_INPUTS", "1"}}) && !exact({{"KYTY_PPSA38500_TEMPORAL", "1"}, {"KYTY_UPSCALER_EXACT_INPUTS", "0"}}));
+	CHECK(!exact({{"KYTY_PPSA38500_TEMPORAL", "0"}, {"KYTY_UPSCALER_EXACT_INPUTS", ""}}));
+}
+
 PICTURE_TEST(SwitchesWithNumbers) {
 	const auto rank = [](const char* text) { return Read({{"KYTY_HLX_GLINT_RANK", text}}).taa.glint_rank; };
 	CHECK(rank("2") == 2 && rank("9") == 4 && rank("x") == 0);

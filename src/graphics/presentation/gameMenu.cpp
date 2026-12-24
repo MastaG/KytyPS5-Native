@@ -227,12 +227,11 @@ struct NextStart {
 	std::string source;     // KYTY_IMAGE_SOURCE: standard | pssr
 	std::string framegen;   // KYTY_FRAMEGEN for the next start (MAKO FG chosen without it at start, or FSR 3 with it)
 	std::string fit;        // KYTY_UPSCALER_FIT: 0 | 1
-	std::string framegen_rows[4]; // kFrameGenKeys: MAKO FG's variant and HUD mask, the pacing's two
+	std::array<std::string, 4> framegen_rows; // kFrameGenKeys: MAKO FG's variant and HUD mask, the pacing's two
 	std::string upscaler;   // KYTY_UPSCALER where the row is a next-start one (a PSSR route alone); not read from the file
 };
-constexpr const char* kFrameGenKeys[4] = {"KYTY_MAKO_FG_VARIANT", "KYTY_FRAMEGEN_DRAW_AHEAD", "KYTY_MAKO_FG_HUD_MASK", "KYTY_FRAMEGEN_PACE_LEAD"};
-// What two of them were called while MAKO FG alone was paced: read where the new line is not there, and not written again.
-constexpr const char* kFrameGenFormerKeys[4] = {"", "KYTY_MAKO_FG_DRAW_AHEAD", "", "KYTY_MAKO_FG_PACE_LEAD"};
+using Picture::Control::kFrameGenFormerKeys;
+using Picture::Control::kFrameGenKeys;
 // This start's value; null without one.
 const char* FrameGenStart(int i) {
 	for (const char* name: {kFrameGenKeys[i], kFrameGenFormerKeys[i]}) {
@@ -1592,9 +1591,7 @@ void SaveMenuChoiceNow() {
 		if (MenuV2()) {
 			if (!next.source.empty()) std::fprintf(f, "KYTY_IMAGE_SOURCE=%s\n", next.source.c_str());
 			if (!next.fit.empty()) std::fprintf(f, "KYTY_UPSCALER_FIT=%s\n", next.fit.c_str());
-			for (int i = 0; i < 4; i++) {
-				if (!next.framegen_rows[i].empty()) std::fprintf(f, "%s=%s\n", kFrameGenKeys[i], next.framegen_rows[i].c_str());
-			}
+			for (const auto& [key, value]: Picture::Control::FrameGenLines(next.framegen_rows)) std::fprintf(f, "%s=%s\n", key.c_str(), value.c_str());
 		}
 		// The Sharpening row (every title; the upscaler's own or CAS). Without the line: Game.
 		if (const int sh = NativeUpscaler::Sharpen(); sh >= 0) std::fprintf(f, "KYTY_SHARPEN=%s\n", Picture::Control::SharpenValue(sh).c_str());

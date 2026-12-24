@@ -917,7 +917,11 @@ class Launch(unittest.TestCase):
         self.assertEqual(main._image_plan("PPSA38500")["defaults"]["KYTY_FRAMEGEN_PACE_LEAD"], "0")
         self.assertTrue(asyncio.run(main.Plugin().set_image_option("PPSA38500", "KYTY_FRAMEGEN_PACE_LEAD", "1"))["ok"])
         with open(menu) as f:
-            self.assertEqual(f.read(), "KYTY_FRAMEGEN=mako\nKYTY_FRAMEGEN_PACE_LEAD=1\n")
+            self.assertEqual(sorted(f.read().splitlines()), ["KYTY_FRAMEGEN=mako", "KYTY_FRAMEGEN_PACE_LEAD=1", "KYTY_MAKO_FG_PACE_LEAD=1"])
+        self.assertEqual(main._image_plan("PPSA38500")["values"], {"KYTY_FRAMEGEN": "mako", "KYTY_FRAMEGEN_PACE_LEAD": "1"})
+        self.assertTrue(asyncio.run(main.Plugin().set_image_option("PPSA38500", "KYTY_FRAMEGEN_PACE_LEAD", "default"))["ok"])
+        with open(menu) as f:
+            self.assertEqual(f.read(), "KYTY_FRAMEGEN=mako\n")
 
     def test_flags(self):
         saved = main.ENV_DEFAULT, main._ids
