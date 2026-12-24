@@ -16,7 +16,7 @@ enum class Phase : uint8_t {
 	Draining, // a stop is wanted: no frame is let in any more, those let in are still served, well or not
 	Stopping, // nobody reads the shared images any more: the process goes, and the memory with it
 	Failed,   // the start or a frame failed: no new start before the player makes another choice
-	Waiting,  // the same for lack of memory: a new start when there is room again, or when the player makes another choice
+	Waiting,  // the same for lack of memory, where somebody looks for room (Machine::waits): a new start when there is some again, or with another choice
 };
 enum class FailedAt : uint8_t { None, Start, Frame /* or in play without one: GiveWay */ };
 
@@ -47,6 +47,7 @@ struct Machine {
 	// Failed and Waiting: what failed. Draining and Stopping: whether a failure was why they began, and so whether they end in one of the two or in Off.
 	FailedAt    failed  = FailedAt::None;
 	bool        no_room = false; // for lack of memory. Only while CountsForTheChoice
+	bool        waits   = true;  // somebody looks for room, so a run that ends for lack of memory ends in Waiting. False: in Failed, as nobody would start it again
 	friend bool operator==(const Machine&, const Machine&) = default;
 };
 
@@ -67,7 +68,7 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 // What `e` does to `m`. `generation`: the run a working thread reports about. `asked`: with StartAsked, what to start.
 [[nodiscard]] inline Act Step(Machine& m, Event e, uint32_t generation = 0, Kind asked = Kind::Game) {
 	const auto end = [&m](FailedAt failed) {
-		m.phase      = failed == FailedAt::None ? Phase::Off : m.no_room ? Phase::Waiting : Phase::Failed;
+		m.phase      = failed == FailedAt::None ? Phase::Off : m.no_room && m.waits ? Phase::Waiting : Phase::Failed;
 		m.failed     = failed;
 		m.stop_asked = false;
 		return Act::None;
@@ -82,7 +83,7 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 	switch (e) {
 		case Event::StartAsked:
 			if (m.phase != Phase::Off) return Act::Ignore;
-			m = {.phase = Phase::Starting, .generation = m.generation + 1, .kind = asked};
+			m = {.phase = Phase::Starting, .generation = m.generation + 1, .kind = asked, .waits = m.waits};
 			return Act::Start;
 		case Event::StopAsked:
 			if (m.phase == Phase::Starting || m.phase == Phase::Building) {
@@ -133,7 +134,7 @@ constexpr bool CountsForTheChoice(const Machine& m) {
 		case Event::NoRoom:
 			if (!CountsForTheChoice(m)) return Act::Ignore;
 			m.no_room = true;
-			if (m.phase == Phase::Failed) m.phase = Phase::Waiting;
+			if (m.phase == Phase::Failed && m.waits) m.phase = Phase::Waiting;
 			return Act::None;
 		case Event::RoomAgain:
 			if (m.phase != Phase::Waiting) return Act::Ignore;

@@ -75,7 +75,8 @@ Upscaler::Upscaler(Title& title, Choices& choices, Guides& guides, OwnPage& page
                 .network_new = [this] { BeginHistory(); },
                 .images_gone = [this] { ImagesGone(); },
                 .memory_back = [this](long mib, bool short_of_memory) { BroughtBack(mib, short_of_memory); },
-                .wake_worker = std::move(wake_worker)},
+                .wake_worker = std::move(wake_worker),
+                .looks_for_room = title.Switches().helper.room_guard},
                pipelining_),
       fit_(title.Switches().helper.fit_images), game_memory_(emulator.lend) {
 	staging_.Keep(); // (nothing here knows when the GPU has read it for the last time)
@@ -377,7 +378,7 @@ bool Upscaler::Look() {
 		case Phase::Failed: return false;
 		case Phase::Draining:
 		case Phase::Stopping: return true;
-		case Phase::Waiting: return WaitsForRoom(run) && choices_.Upscales() && LookForItsReturn(run);
+		case Phase::Waiting: return choices_.Upscales() && LookForItsReturn(run);
 		case Phase::Starting:
 		case Phase::Running:
 		case Phase::Building: break;

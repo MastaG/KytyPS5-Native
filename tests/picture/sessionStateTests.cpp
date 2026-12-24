@@ -2,6 +2,7 @@
 #include "picture/check.h"
 
 #include <algorithm>
+#include <functional>
 #include <iterator>
 #include <vector>
 
@@ -177,6 +178,23 @@ PICTURE_TEST(SessionGivesWay) {
 
 // Lost or refused for lack of memory: it waits, and only the word that there is room again, or another choice, lets a frame start one. To the others it is as one
 // that has failed.
+// Nobody looks for room (KYTY_HLX_MEMORY_GUARD=0): what ends for lack of memory has failed, and it is known why. Nothing ever waits, whenever the word comes.
+PICTURE_TEST(SessionFailsWhereNobodyLooksForRoom) {
+	Machine m = kOff;
+	m.waits   = false;
+	CHECK(Step(m, Event::StartAsked, 0, Kind::HlxDlss) == Act::Start && !m.waits);
+	Machine frame = m, late = m, start = m;
+	(void)Step(start, Event::NoRoom, 6), (void)Step(start, Event::StartFailed, 6);
+	(void)Step(frame, Event::StartDone, 6), (void)Step(frame, Event::FrameFailed, 6), (void)Step(frame, Event::NoRoom, 6);
+	(void)Step(frame, Event::Drained, 6), (void)Step(frame, Event::StopDone, 6);
+	(void)Step(late, Event::StartFailed, 6), (void)Step(late, Event::NoRoom, 6);
+	for (Machine& ended: {std::ref(start), std::ref(frame), std::ref(late)}) {
+		CHECK(ended.phase == Phase::Failed && ended.no_room && !MayStart(ended) && GameUpscales(ended, true));
+		CHECK(Step(ended, Event::RoomAgain, 6) == Act::Ignore && ended.phase == Phase::Failed);
+		CHECK(Step(ended, Event::NewAttempt) == Act::None && ended.phase == Phase::Off && !ended.no_room && !ended.waits);
+	}
+}
+
 PICTURE_TEST(SessionWaitsForRoom) {
 	const Machine starting = ForMemory(kStarting), draining = ForMemory(kDrainingBad), lost = ForMemory(kNoFrame), refused = ForMemory(kNoStart);
 	const auto    after    = [](Machine m, Event e) {

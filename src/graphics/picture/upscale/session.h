@@ -58,8 +58,10 @@ public:
 		std::function<void(long mib, bool short_of_memory)> memory_back;
 		// There is something to stop: the frame worker, which does it, must run.
 		std::function<void()> wake_worker;
+		// Whether somebody looks for room for a run that ended for lack of memory (RoomAgain). If not it has failed as any other (Machine::waits).
+		bool looks_for_room = true;
 	};
-	Session(const Parts& parts, const Pipelining& pipelining): parts_(parts), pipelining_(pipelining) {}
+	Session(const Parts& parts, const Pipelining& pipelining): parts_(parts), pipelining_(pipelining), machine_ {.waits = parts.looks_for_room} {}
 
 	// ---- Any thread ----
 	// Whether a frame may be given to it.

@@ -1148,6 +1148,7 @@ PICTURE_TEST(RunWithoutTheGuardWaitsForNothing) {
 	run.frames.InputsPassed(1, true);
 	CHECK(Opens(run, 1) && Soon([&] { return Upscale::StopAhead(session.Now()) || !Upscale::IsUp(session.Now()); }) && session.Now().no_room);
 	CHECK(Soon([&] { return !Upscale::IsUp(session.Now()); }) && RowOfUpscaler(run) == "Game's own: there was not enough memory for it");
+	CHECK(session.Now().phase == Upscale::Phase::Failed);
 	for (const auto& f: Control::RunningFallbacks().All()) CHECK(f.row != "upscaler" || Control::FallbackLasting(f));
 	const int looks = g_looks;
 	std::this_thread::sleep_for(std::chrono::milliseconds(600));
@@ -1508,7 +1509,7 @@ PICTURE_TEST(RunPacketsWithoutTheGuard) {
 	run.frames.StartWorker();
 	CHECK(game.Until([&] { return session.Now().no_room && !Upscale::IsUp(session.Now()) && session.Now().phase != Upscale::Phase::Starting; }));
 	game.Send();
-	CHECK(game.Reason() == "unavailable" && !run.upscaler.WaitsForRoom(session.Now()));
+	CHECK(game.Reason() == "unavailable" && session.Now().phase == Upscale::Phase::Failed);
 	CHECK(RowOfUpscaler(run) == std::string(Control::kPlainScaling) + ": there was not enough memory for it");
 	FakeBoard::g_server.trial_status = 0;
 	Leaves(run);
