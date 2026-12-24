@@ -9,7 +9,8 @@
       How much of the counted work lies in source files that are as they were. Ends with 1 when that is less than 60 %: time to train again.
       Every build with the profile asks this. (One changed line makes all of a file count as changed: the truth is better than this.)
   kyty-pgo fits <profile> <folder of a counting build of the present source, or the log of a build with the profile>
-      Exactly how much of the counted work the compiler can still use, function by function, and which big ones it cannot.
+      Exactly how much of the counted work the compiler can still use, function by function, and which big ones it cannot. With --note, and
+      nearly all of it fitting, `age` counts from the present source on: it goes by whole files, and warns too early after a small change in a big one.
 
 Needs llvm-profdata, and for a build folder llvm-dis, of the compiler's version (LLVM_BIN=<folder> for another place).
 """
@@ -17,6 +18,7 @@ import argparse, collections, concurrent.futures, datetime, hashlib, os, re, sub
 
 SCALE = 1000  # the weights are whole numbers: a title's share is met to 0.1 %
 OLD = 60      # percent
+MOST_LOST = 5  # percent of the counted work: with more, `fits --note` does not call the profile fresh
 
 
 def tool(name):
@@ -178,6 +180,20 @@ def fits(args):
     print(f"{100 * (1 - gone / total):.1f} % of the counted work still fits; {len(lost)} of {len(counted)} functions do not")
     for n, name, why in sorted(lost, reverse=True)[:args.most]:
         print(f"  {100 * n / total:6.2f} %  {why}: {name}")
+    if args.note:
+        if 100 * gone / total > MOST_LOST:
+            sys.exit(f"kyty-pgo: more than {MOST_LOST} % of the work no longer fits: the note stays as it was")
+        renew(args.profile + ".txt")
+
+
+def renew(note):
+    with open(note) as f:
+        head, *lines = f.read().splitlines()
+    with open(note, "w") as f:
+        f.write(head + "\n")
+        for percent, _, source in (line.split(None, 2) for line in lines):
+            f.write(f"{percent} {digest(source)} {source}\n")
+    print(f"{note}: `age` counts from the present source")
 
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -194,6 +210,7 @@ f = sub.add_parser("fits")
 f.add_argument("profile")
 f.add_argument("built")
 f.add_argument("--most", type=int, default=12)
+f.add_argument("--note", action="store_true", help="and when nearly all fits, let `age` count from the present source on")
 f.set_defaults(do=fits)
 args = p.parse_args()
 args.do(args)
