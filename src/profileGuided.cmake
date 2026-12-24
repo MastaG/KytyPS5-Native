@@ -1,13 +1,13 @@
 # Profile-guided optimisation: the compiler decides what to put in line, how to lay code out and how to dispatch a switch by counts of a real run, not by
 # guess. Clang's counting instrumentation, for a Zen 2 has no record of branches to sample.
 #
-#   KYTY_PGO=OFF     as ever (the default)
+#   KYTY_PGO=OFF     without a profile
 #   KYTY_PGO=COUNT   an emulator that counts and writes the counts to KYTY_PGO_DIR (src/profileCounts.h); slower, never one to give out
-#   KYTY_PGO=USE     an emulator built with KYTY_PGO_PROFILE, beside all other flags
+#   KYTY_PGO=USE     (the default) an emulator built with KYTY_PGO_PROFILE, beside all other flags
 #
 # tools/pgo/kyty-pgo makes the profile out of the counts and says how much of it still fits the source. One that fits badly, or cannot be read, is a
 # warning and never an error: what does not fit is compiled as without it.
-set(KYTY_PGO "OFF" CACHE STRING "Profile-guided optimisation: OFF, COUNT or USE")
+set(KYTY_PGO "USE" CACHE STRING "Profile-guided optimisation: OFF, COUNT or USE")
 set_property(CACHE KYTY_PGO PROPERTY STRINGS OFF COUNT USE)
 set(KYTY_PGO_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/tools/pgo/kyty.profdata" CACHE FILEPATH "The profile for KYTY_PGO=USE")
 # What is counted, and compiled by the counts: the path of the game's GPU commands and of its pictures, on the threads that a game waits for. A run of a
