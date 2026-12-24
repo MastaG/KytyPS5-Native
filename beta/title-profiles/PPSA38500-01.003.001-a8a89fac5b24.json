@@ -441,10 +441,10 @@
   "pssr": {
    "pro_packets": true,
    "scene_pass": {
-    "shader_hash": "9de67a7435960e6a",
+    "shader_hash": "9b8df8d0cdd6d0ea",
     "constants_pointer": 208,
     "projection": 64,
-    "note": "A compute pass before PSSR: its table (user data 0) has a pointer to its constants, whose projection has jitter, near and far plane and the field of view. Found in a capture of 01.002.001; the shaders of 01.003.001 are expected to be the same."
+    "note": "A compute pass before PSSR: its table (user data 0) has a pointer to its constants, whose projection has jitter, near and far plane and the field of view. Found in a capture of 01.002.001 (9de67a7435960e6a). In 01.003.001 the same code with 11 offsets into its tables moved (dmorazasanchez, d9d9abbec); the hash is that of the code at 0xa88bc50 of its shaders.rpf."
    }
   }
  }
