@@ -1,0 +1,5 @@
+{
+  "env": {
+    "KYTY_NATIVE_GPU_CHAIN_WAIT_MS": "2000"
+  }
+}
