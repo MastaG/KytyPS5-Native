@@ -370,7 +370,7 @@ bool Upscaler::Look() {
 		case Phase::Failed: return false;
 		case Phase::Draining:
 		case Phase::Stopping: return true;
-		case Phase::Waiting: return guards && choices_.Upscales() && LookForItsReturn(run);
+		case Phase::Waiting: return WaitsForRoom(run) && choices_.Upscales() && LookForItsReturn(run);
 		case Phase::Starting:
 		case Phase::Running:
 		case Phase::Building: break;

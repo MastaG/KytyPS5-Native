@@ -102,7 +102,9 @@ public:
 	Memory::Room       RoomFor(Control::UpscalerKind upscaler, int render_h, int output_h, long given_back) const;
 	[[nodiscard]] long         HoldsMiB() const { return Upscale::IsUp(session_.Now()) ? holds_mib_.load() : 0; } // the one that runs, as its start asked for it
 	[[nodiscard]] Memory::Took LastTook(Control::UpscalerKind upscaler) const { return took_[static_cast<size_t>(upscaler)].load(); }
-	// Whether `run`, the session's now, waits for memory and may start again within seconds (memory/order.h).
+	// Whether `run`, the session's now, waits for memory and starts by itself: without the guard nobody looks for room (LookForItsReturn).
+	[[nodiscard]] bool WaitsForRoom(const Upscale::Machine& run) const { return run.phase == Upscale::Phase::Waiting && title_.Switches().helper.room_guard; }
+	// Whether it waits so and may start again within seconds (memory/order.h).
 	[[nodiscard]] bool ComesSoon(const Upscale::Machine& run) const {
 		return run.phase == Upscale::Phase::Waiting && soon_.load(std::memory_order_acquire) == run.generation && choices_.Upscales();
 	}

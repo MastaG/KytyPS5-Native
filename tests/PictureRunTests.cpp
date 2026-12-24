@@ -1238,8 +1238,8 @@ struct Packets {
 		return why != nullptr ? why : "";
 	}
 };
-Env WithPackets(const char* upscaler) {
-	return {{"KYTY_NATIVE_PSSR", "hlx-hdr"}, {"KYTY_UPSCALER", upscaler}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_RENDER_PRESET_PATCH", ""}};
+Env WithPackets(const char* upscaler, const char* guard = "1") {
+	return {{"KYTY_NATIVE_PSSR", "hlx-hdr"}, {"KYTY_UPSCALER", upscaler}, {"KYTY_HLX_MEMORY_GUARD", guard}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_RENDER_PRESET_PATCH", ""}};
 }
 } // namespace
 
@@ -1293,6 +1293,25 @@ PICTURE_TEST(RunPacketsWaitAsEveryFrame) {
 		run.changes.Apply({.upscaler = UpscalerKind::Game});
 		CHECK(Soon([&] { return !Upscale::IsUp(session.Now()); }));
 	}
+	g_pssr = false;
+}
+
+// Without the guard nobody looks for room, so a packet's upscaler that its server has refused for memory does not wait: neither the log nor the row says that it does.
+PICTURE_TEST(RunPacketsWithoutTheGuard) {
+	g_pssr = true;
+	auto& run     = NewRun(WithPackets("fsr3", "0"));
+	auto& session = run.upscaler.Session();
+	Packets game {.run = run};
+	FakeBoard::g_server.there        = true;
+	FakeBoard::g_server.trial_status = Upscale::Wire::kStatusNoRoom;
+	run.frames.Prepare();
+	run.frames.StartWorker();
+	CHECK(game.Until([&] { return session.Now().no_room && !Upscale::IsUp(session.Now()) && session.Now().phase != Upscale::Phase::Starting; }));
+	game.Send();
+	CHECK(game.Reason() == "unavailable" && !run.upscaler.WaitsForRoom(session.Now()));
+	CHECK(RowOfUpscaler(run) == std::string(Control::kPlainScaling) + ": there was not enough memory for it");
+	FakeBoard::g_server.trial_status = 0;
+	Leaves(run);
 	g_pssr = false;
 }
 

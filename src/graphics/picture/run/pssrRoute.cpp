@@ -50,7 +50,7 @@ bool Frames::LiveFovWanted() {
 // What stands in the way of any packet now, whatever it holds. Not that there may be too little memory: the start asks for that, on its own thread, and waits if so.
 Pssr::Reason Frames::PacketsClosed() const {
 	const auto run = upscaler_.Session().Now();
-	if (run.phase == Upscale::Phase::Waiting) return Pssr::Reason::Memory;
+	if (upscaler_.WaitsForRoom(run)) return Pssr::Reason::Memory;
 	if (run.failed != Upscale::FailedAt::None || Upscale::StopAhead(run)) return Pssr::Reason::Unavailable;
 	return run.phase == Upscale::Phase::Building ? Pssr::Reason::Layout : Pssr::Reason::None;
 }
