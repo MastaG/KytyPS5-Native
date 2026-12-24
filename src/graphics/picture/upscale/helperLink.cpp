@@ -240,7 +240,9 @@ FrameAnswer HelperLink::Render(uint64_t id, const FrameNumbers& numbers, const s
 void HelperLink::Receive(uint64_t id, double until, const std::function<void(uint64_t)>& on_note, FrameAnswer* answer) {
 	Wire::WireDone d {};
 	const auto     read = [&] {
-		for (;;) { // (the limit is the frame's: a note, a late answer or a signal does not start it again)
+		// The limit is the frame's: a note, a late answer or a signal does not start it again, and a server that sends them without pause does not hold the frame
+		// beyond it. One look is taken in any case: an answer that is there already counts.
+		do {
 			LimitReceive(until);
 			const ssize_t got = recv(socket_.Get(), &d, sizeof(d), 0);
 			if (got < 0 && errno == EINTR) continue;
@@ -258,7 +260,9 @@ void HelperLink::Receive(uint64_t id, double until, const std::function<void(uin
 			if (got != static_cast<ssize_t>(sizeof(d)) || d.magic != Wire::kDoneMagic) return FrameEnd::BadReply;
 			if (d.id < id) continue; // the late answer to a frame that was given up
 			return d.id > id ? FrameEnd::OtherFrame : d.status != 0 ? FrameEnd::Refused : FrameEnd::Ok;
-		}
+		} while (MonoSec() < until);
+		answer->err = EAGAIN; // (as from a socket on which nothing has come)
+		return FrameEnd::Timeout;
 	};
 	answer->end          = read();
 	answer->status       = d.status;

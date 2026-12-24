@@ -230,6 +230,30 @@ PICTURE_TEST(LinkFrameLimitPassesAtANote) {
 	CHECK(a.end == FrameEnd::Timeout && a.err == EAGAIN && a.waited_ms == HelperLink::kFrameMs);
 }
 
+// A server that sends notes, or answers to frames given up, without pause: there is always another message, so no wait of the socket's ever runs out.
+PICTURE_TEST(LinkFrameLimitInAFlood) {
+	constexpr int kMessages = 100, kEachMs = 10; // twice what the limit has room for
+	for (const bool notes: {true, false}) {
+		static double now = 0;
+		Connected     c;
+		c.TryOut();
+		for (int i = 0; i < kMessages; i++) {
+			if (notes) {
+				c.server.Note(5);
+			} else {
+				c.server.Done(4);
+			}
+		}
+		c.server.Done(5); // (its answer comes too late)
+		MonoSetSource([] { return now += kEachMs / 2e3; }); // (two looks at the clock for a message)
+		int               noted = 0;
+		const FrameAnswer a     = c.link.Render(5, {}, [&](uint64_t) { noted++; });
+		MonoSetSource(nullptr);
+		CHECK(a.end == FrameEnd::Timeout && a.err == EAGAIN && a.waited_ms >= HelperLink::kFrameMs && a.waited_ms < HelperLink::kFrameMs + 3 * kEachMs);
+		CHECK(!notes || (noted > 0 && noted < kMessages));
+	}
+}
+
 // Signals come while nothing else does, and then the answer: it is taken.
 PICTURE_TEST(LinkFrameSignals) {
 	struct sigaction act {}, before {};
