@@ -9,8 +9,10 @@
       How much of the counted work lies in source files that are as they were. Ends with 1 when that is less than 60 %: time to train again.
       Every build with the profile asks this. (One changed line makes all of a file count as changed: the truth is better than this.)
   kyty-pgo fits <profile> <folder of a counting build of the present source, or the log of a build with the profile>
-      Exactly how much of the counted work the compiler can still use, function by function, and which big ones it cannot. With --note, and
-      nearly all of it fitting, `age` counts from the present source on: it goes by whole files, and warns too early after a small change in a big one.
+      How much of the counted work the compiler can still use, function by function, and which big ones it cannot. Exact with a counting build. A log says
+      it of the files that were compiled in it, which is told, and nothing of a function that was renamed or is gone. With --note, for a whole counting
+      build of the present source alone, and nearly all of it fitting, `age` counts from the present source on: it goes by whole files, and warns too early
+      after a small change in a big one.
 
 Needs llvm-profdata, and for a build folder llvm-dis, of the compiler's version (LLVM_BIN=<folder> for another place).
 """
@@ -26,7 +28,10 @@ def tool(name):
 
 
 def run(*args):
-    done = subprocess.run(args, capture_output=True, text=True)
+    try:
+        done = subprocess.run(args, capture_output=True, text=True)
+    except FileNotFoundError:
+        sys.exit(f"kyty-pgo: {args[0]} is not here. It has to be of the compiler's version; LLVM_BIN=<folder> says where")
     if done.returncode != 0:
         sys.exit(f"kyty-pgo: {args[0]}: {done.stderr.strip()[:2000]}")
     return done.stdout
@@ -77,12 +82,25 @@ def key(name):
     return re.sub(r"[^\w$.@]", "_", name)
 
 
+MISSING = "-"  # for a file that is not there. It never counts as unchanged, whatever a note says
+
+
 def digest(path):
     try:
         with open(path, "rb") as f:
             return hashlib.sha256(f.read()).hexdigest()[:16]
     except OSError:
-        return "-"
+        return MISSING
+
+
+def noted(profile):
+    """The list beside a profile: its head line, and (percent, hash, source file) of each file with counted work."""
+    note = profile + ".txt"
+    if not os.path.exists(note):
+        sys.exit(f"{note} is missing: nobody knows how old the profile is")
+    with open(note) as f:
+        head, *lines = f.read().splitlines()
+    return head, [(float(p), was, source) for p, was, source in (line.split(None, 2) for line in lines)]
 
 
 def merge(args):
@@ -133,21 +151,11 @@ def merge(args):
 
 
 def age(args):
-    note = args.profile + ".txt"
-    if not os.path.exists(note):
-        sys.exit(f"{note} is missing: nobody knows how old the profile is")
-    same = total = 0.0
-    changed = []
-    with open(note) as f:
-        title = f.readline().strip("# \n").split(". ")[0]
-        for line in f:
-            percent, was, source = line.split(None, 2)
-            total += float(percent)
-            if digest(source.strip()) == was:
-                same += float(percent)
-            else:
-                changed.append((float(percent), source.strip()))
-    kept = 100 * same / total if total else 0
+    head, files = noted(args.profile)
+    title = head.strip("# ").split(". ")[0]
+    changed = [(percent, source) for percent, was, source in files if was == MISSING or digest(source) != was]
+    total = sum(percent for percent, _, _ in files)
+    kept = 100 * (total - sum(percent for percent, _ in changed)) / total if total else 0
     print(f"{title}. {kept:.0f} % of the counted work is in files that have not changed since" +
           ("" if not changed else "; changed: " + ", ".join(f"{s} ({p:.1f} %)" for p, s in sorted(changed, reverse=True)[:4]) + (", ..." if len(changed) > 4 else "")))
     if kept < OLD:
@@ -155,45 +163,72 @@ def age(args):
         sys.exit(1)
 
 
+def whole(folder, there, files):
+    """Why this counting build says nothing of the present source; None: it does."""
+    for _, _, source in files:
+        if not os.path.exists(source):
+            continue  # (gone: its functions do not fit, unless they are elsewhere now)
+        if source not in there:
+            return f"{source} is not in it"
+        if os.path.getmtime(source) > max(os.path.getmtime(p) for p in objects_of(folder, source)):
+            return f"{source} is newer than what it was built from"
+    return None
+
+
+def objects_of(folder, source):
+    return [os.path.join(at, os.path.basename(source) + ".o") for at, _, names in os.walk(folder)
+            if at.endswith(os.path.join("kyty_emulator.dir", os.path.dirname(source))) and os.path.basename(source) + ".o" in names]
+
+
 def fits(args):
+    if args.note and not os.path.isdir(args.built):
+        sys.exit("kyty-pgo: --note needs the folder of a whole counting build of the present source (KYTY_PGO=COUNT). A log does not know what was renamed or is gone, "
+                 "and one of a build that had little to do says nothing of the rest")
     counted = functions(args.profile)
     total = sum(sum(h.values()) for h in counted.values())
-    lost = []
+    lost, about = [], ""
     if os.path.isdir(args.built):
-        there = set().union(*built(args.built).values())
+        objects = built(args.built)
+        if args.note and (why := whole(args.built, objects, noted(args.profile)[1])):
+            sys.exit(f"kyty-pgo: this is no whole counting build of the present source: {why}. The note stays as it was")
+        there = set().union(*objects.values())
         names = {n for n, _ in there}
         for name, by_hash in counted.items():
             for code, n in by_hash.items():
                 if (key(name), code) not in there:
                     lost.append((n, name, "changed" if key(name) in names else "gone or renamed"))
     else:
-        seen = {}
         with open(args.built, errors="replace") as f:
-            for m in re.finditer(r"\(hash mismatch\) (\S+) Hash = \d+ up to (\d+) count discarded", f.read()):
-                seen[m[1]] = m[2]
+            log = f.read()
+        compiled = set(re.findall(r"Building CXX object \S*kyty_emulator\.dir/(\S+)\.o\b", log))
+        files = noted(args.profile)[1]
+        in_log = [percent for percent, _, source in files if source in compiled]
+        if not in_log:
+            sys.exit("kyty-pgo: no file with counted work was compiled in this log: it says nothing of the profile")
+        if len(in_log) < len(files):
+            about = f" in the {len(in_log)} of {len(files)} files that were compiled in this log ({sum(in_log):.0f} % of the work; of the rest nothing is known)"
+        seen = set(re.findall(r"\(hash mismatch\) (\S+) Hash = \d+ up to \d+ count discarded", log))
         by_symbol = collections.defaultdict(int)
         for name, by_hash in counted.items():
             by_symbol[name.split(";")[-1]] += sum(by_hash.values())
         lost = [(by_symbol.get(n, 0), n, "changed") for n in seen]
         print("(from a build's log: a function that was renamed or is gone is not seen)")
     gone = sum(n for n, _, _ in lost)
-    print(f"{100 * (1 - gone / total):.1f} % of the counted work still fits; {len(lost)} of {len(counted)} functions do not")
+    if about:
+        print(f"{len(lost)} functions with {100 * gone / total:.2f} % of the counted work do not fit any more{about}")
+    else:
+        print(f"{100 * (1 - gone / total):.1f} % of the counted work still fits; {len(lost)} of {len(counted)} functions do not")
     for n, name, why in sorted(lost, reverse=True)[:args.most]:
         print(f"  {100 * n / total:6.2f} %  {why}: {name}")
     if args.note:
         if 100 * gone / total > MOST_LOST:
             sys.exit(f"kyty-pgo: more than {MOST_LOST} % of the work no longer fits: the note stays as it was")
-        renew(args.profile + ".txt")
-
-
-def renew(note):
-    with open(note) as f:
-        head, *lines = f.read().splitlines()
-    with open(note, "w") as f:
-        f.write(head + "\n")
-        for percent, _, source in (line.split(None, 2) for line in lines):
-            f.write(f"{percent} {digest(source)} {source}\n")
-    print(f"{note}: `age` counts from the present source")
+        head, files = noted(args.profile)
+        with open(args.profile + ".txt", "w") as f:
+            f.write(head + "\n")
+            for percent, _, source in files:
+                f.write(f"{percent:.4f} {digest(source)} {source}\n")
+        print(f"{args.profile}.txt: `age` counts from the present source")
 
 
 p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

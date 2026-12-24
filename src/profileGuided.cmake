@@ -6,7 +6,9 @@
 #   KYTY_PGO=USE     (the default) an emulator built with KYTY_PGO_PROFILE, beside all other flags
 #
 # tools/pgo/kyty-pgo makes the profile out of the counts and says how much of it still fits the source. One that fits badly, or cannot be read, is a
-# warning and never an error: what does not fit is compiled as without it.
+# warning and never an error: what does not fit is compiled as without it. The compiler names each function that does not in the build's log
+# (`kyty-pgo fits <profile> <log>` adds them up).
+# A compiler older than the one that wrote the profile may not be able to read it: the present one is clang 23's, and clang 21 builds without it.
 set(KYTY_PGO "USE" CACHE STRING "Profile-guided optimisation: OFF, COUNT or USE")
 set_property(CACHE KYTY_PGO PROPERTY STRINGS OFF COUNT USE)
 set(KYTY_PGO_PROFILE "${CMAKE_CURRENT_SOURCE_DIR}/tools/pgo/kyty.profdata" CACHE FILEPATH "The profile for KYTY_PGO=USE")
@@ -28,7 +30,7 @@ function(kyty_pgo)
 		return()
 	endif()
 	if(NOT CLANG OR NOT LINUX)
-		message(WARNING "KYTY_PGO=${KYTY_PGO} needs clang on Linux: left out")
+		message(STATUS "Profile: none, for KYTY_PGO=${KYTY_PGO} needs clang on Linux")
 		return()
 	endif()
 	set(sources ${ARGN})
@@ -41,14 +43,15 @@ function(kyty_pgo)
 	string(REGEX MATCHALL "/" slashes "${CMAKE_CURRENT_SOURCE_DIR}/")
 	list(LENGTH slashes depth)
 	set(names "-static-func-strip-dirname-prefix=${depth}") # (behind an -mllvm)
+	# For the emulator alone. The tests compile many of the same sources, each for itself: they would need the runtime that counts, and by the profile they are another
+	# program, whose functions it does not fit. (TARGET_PROPERTY: of the target that compiles the source.)
+	set(emulator "$<BOOL:$<TARGET_PROPERTY:KYTY_PGO_TARGET>>")
+	set_target_properties(kyty_emulator PROPERTIES KYTY_PGO_TARGET ON)
 
 	if(KYTY_PGO STREQUAL "COUNT")
-		message(STATUS "Profile: an emulator that counts (${KYTY_PGO_SCOPE}, ${KYTY_PGO_UPDATE})")
-		# For the emulator alone: the tests would need the runtime too. (TARGET_PROPERTY: of the target that compiles the source.)
-		set(counts "$<BOOL:$<TARGET_PROPERTY:KYTY_PGO_COUNTS>>")
+		message(STATUS "Profile: an emulator that counts (${KYTY_PGO_SCOPE}, ${KYTY_PGO_UPDATE}): slower, and not one to give out")
 		set_property(SOURCE ${sources} APPEND PROPERTY COMPILE_OPTIONS
-			"$<${counts}:-fprofile-generate>" "$<${counts}:-fprofile-update=${KYTY_PGO_UPDATE}>" "$<${counts}:-mllvm>" "$<${counts}:${names}>")
-		set_target_properties(kyty_emulator PROPERTIES KYTY_PGO_COUNTS ON)
+			"$<${emulator}:-fprofile-generate>" "$<${emulator}:-fprofile-update=${KYTY_PGO_UPDATE}>" "$<${emulator}:-mllvm>" "$<${emulator}:${names}>")
 		target_compile_definitions(kyty_emulator PRIVATE KYTY_PGO_COUNT=1)
 		target_link_options(kyty_emulator PRIVATE -fprofile-generate)
 		return()
@@ -65,6 +68,15 @@ function(kyty_pgo)
 		message(WARNING "KYTY_PGO=USE: this compiler cannot read ${KYTY_PGO_PROFILE}: built without a profile\n${why}")
 		return()
 	endif()
+	# The probe reads the head of the file alone, and clang ends in a crash over damaged counts. The tool that belongs to the compiler reads all of it.
+	execute_process(COMMAND "${CMAKE_CXX_COMPILER}" -print-prog-name=llvm-profdata OUTPUT_VARIABLE profdata OUTPUT_STRIP_TRAILING_WHITESPACE)
+	if(IS_ABSOLUTE "${profdata}" AND EXISTS "${profdata}")
+		execute_process(COMMAND "${profdata}" show --all-functions --counts "${KYTY_PGO_PROFILE}" RESULT_VARIABLE bad OUTPUT_QUIET ERROR_VARIABLE why)
+		if(bad)
+			message(WARNING "KYTY_PGO=USE: ${KYTY_PGO_PROFILE} is damaged: built without a profile\n${why}")
+			return()
+		endif()
+	endif()
 	message(STATUS "Profile: ${KYTY_PGO_PROFILE} (${KYTY_PGO_SCOPE})")
 	execute_process(COMMAND "${CMAKE_CURRENT_SOURCE_DIR}/tools/pgo/kyty-pgo" age "${KYTY_PGO_PROFILE}" WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
 		RESULT_VARIABLE old OUTPUT_VARIABLE says ERROR_VARIABLE says OUTPUT_STRIP_TRAILING_WHITESPACE)
@@ -73,9 +85,22 @@ function(kyty_pgo)
 	else()
 		message(WARNING "Profile: ${says}")
 	endif()
-	set_property(SOURCE ${sources} APPEND PROPERTY COMPILE_OPTIONS "-fprofile-use=${KYTY_PGO_PROFILE}" -mllvm "${names}")
-	set_property(SOURCE ${sources} APPEND PROPERTY OBJECT_DEPENDS "${KYTY_PGO_PROFILE}")
+	# (By default clang is silent about an inline function or a template that does not fit: then nobody could tell how much does.)
+	set_property(SOURCE ${sources} APPEND PROPERTY COMPILE_OPTIONS "$<${emulator}:-fprofile-use=${KYTY_PGO_PROFILE}>" "$<${emulator}:-mllvm>" "$<${emulator}:${names}>"
+		"$<${emulator}:-mllvm>" "$<${emulator}:-no-pgo-warn-mismatch-comdat-weak=false>")
+	# Another profile compiles the emulator's sources anew, by its hash among their flags, and not the tests'.
+	file(SHA256 "${KYTY_PGO_PROFILE}" hash)
+	string(SUBSTRING "${hash}" 0 12 hash)
+	set_property(SOURCE ${sources} APPEND PROPERTY COMPILE_OPTIONS "$<${emulator}:-DKYTY_PGO_PROFILE_HASH=${hash}>")
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${KYTY_PGO_PROFILE}")
 endfunction()
+
+if(BUILD_TESTING)
+	find_package(Python3 COMPONENTS Interpreter QUIET)
+	if(Python3_Interpreter_FOUND)
+		add_test(NAME kyty_pgo COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/pgo/test_kyty_pgo.py")
+	endif()
+endif()
 
 # The writer of the counts, with the compiler's runtime (tests/ProfileCountsTests.cpp).
 if(CLANG AND LINUX)

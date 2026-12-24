@@ -12,11 +12,16 @@
 namespace ProfileCounts {
 
 #if defined(KYTY_PGO_COUNT)
+inline constexpr bool kCounts = true;
 void Start(const std::string& title); // once, when the title is known
 void Write();                         // now. Any thread, not in a signal handler
 #else
+inline constexpr bool kCounts = false;
 inline void Start(const std::string& /*title*/) {}
 inline void Write() {}
 #endif
+
+// Said where such an emulator could be taken for one to use: in the log at its start and in the Home menu's build line. It is slower than any other.
+#define KYTY_PROFILE_COUNTS_MARK "COUNTS FOR THE COMPILER (KYTY_PGO=COUNT), not a build to use"
 
 } // namespace ProfileCounts

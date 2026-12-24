@@ -246,6 +246,9 @@ void Run(const RunOptions& options) {
 	if (!title_id.empty()) {
 		Log::WriteToConsoleAndLog(fmt::format("Title ID: {}\n", title_id));
 	}
+	if (ProfileCounts::kCounts) {
+		Log::WriteToConsoleAndLog("This emulator " KYTY_PROFILE_COUNTS_MARK "\n");
+	}
 	ProfileCounts::Start(title_id);
 
 	int ok = atexit(KytyClose);
