@@ -212,7 +212,7 @@ OwnedFd Session::Reach(Attempt& a) {
 	int     err    = 0;
 	OwnedFd socket = ConnectToHelper(at, ours ? &child_ : nullptr, kConnectSec, &err, &a.end);
 	if (a.end.known && EndedForMemory(a.end.status)) RefuseForMemory();
-	if (!socket) a.Failed(a.end.known ? "exited" : "connect_timeout", err);
+	if (!socket) a.Failed(a.end.known ? "exited" : err == ENAMETOOLONG ? "socket_path_too_long" : "connect_timeout", err);
 	return socket;
 }
 

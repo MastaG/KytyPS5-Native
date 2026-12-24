@@ -6,6 +6,7 @@
 #include "graphics/picture/upscale/hlxSkipNote.h"
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cerrno>
 #include <chrono>
@@ -15,7 +16,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <thread>
+#include <tuple>
 
 #include <dirent.h>
 #include <sys/socket.h>
@@ -33,6 +36,8 @@ constexpr const char* kSocket  = "KYTY_HLX_SOCKET="; // tells it where to listen
 constexpr int         kPollMs  = 50;
 constexpr int         kKillMs  = 2000;
 
+constexpr size_t kLongestPath = sizeof(sockaddr_un::sun_path) - 1;
+
 constexpr int    kTierReads        = 10;
 constexpr double kTierReadEverySec = 3.0;
 
@@ -40,10 +45,14 @@ constexpr double kTierReadEverySec = 3.0;
 const Description& StartedFor(Kind kind) {
 	return Of(kind == Kind::Game ? Kind::Hlx : kind);
 }
-// The libraries that the helper is started with, whichever of them it serves: HLX FSR 4's and HLX DLSS's, and at its place among them that of `d`.
-std::vector<const char*> LibrariesFor(const Description& d) {
-	std::vector<const char*> all {Of(Kind::Hlx).library, Of(Kind::HlxDlss).library};
-	all.resize(std::max(all.size(), d.argument + 1));
+// The libraries that the helper is started with, whichever of them it serves: HLX FSR 4's and HLX DLSS's, and at its place among them that of `d`. It takes
+// so many and no more: with a third it ends at once (beta/hlx-helper/hlx_server.cpp, main).
+using Libraries = std::array<const char*, 2>;
+static_assert(std::all_of(std::begin(kUpscalers), std::end(kUpscalers),
+                          [](const Description& d) { return d.server != Server::Helper || d.argument < std::tuple_size_v<Libraries>; }),
+              "the helper has to take a library at this place first: Description::argument");
+Libraries LibrariesFor(const Description& d) {
+	Libraries all {Of(Kind::Hlx).library, Of(Kind::HlxDlss).library};
 	all[d.argument] = d.library;
 	return all;
 }
@@ -68,6 +77,10 @@ std::string WinePath(const std::string& path) {
 	return out;
 }
 } // namespace
+
+bool SocketPathFits(const std::string& path) {
+	return path.size() <= kLongestPath;
+}
 
 bool HelperSetUp(const HelperPaths& paths) {
 	return paths.external_socket || (paths.home && paths.proton);
@@ -120,6 +133,10 @@ std::string StartHelper(const HelperPaths& paths, Kind kind, const std::vector<s
 		return {};
 	}
 	const HelperStart start = PrepareHelper(paths, kind, environment, getpid());
+	if (!SocketPathFits(start.socket)) { // (a longer one would be cut, by the helper too: it would listen at another place, or at one that two of them share)
+		LogJson("{\"event\":\"hlx_start_failed\",\"why\":\"socket_path_too_long\",\"bytes\":%zu,\"most\":%zu}", start.socket.size(), kLongestPath);
+		return {};
+	}
 	const std::string logs = *paths.home + "/logs"; // (not in a home that has just been unpacked; a helper whose log cannot be opened is not started)
 	mkdir(logs.c_str(), 0755);
 	mkdir((logs + "/ngx").c_str(), 0755); // (KYTY_HLX_NGX_DIR)
@@ -143,10 +160,14 @@ int HelperEnd::Signal() const {
 }
 
 OwnedFd ConnectToHelper(const std::string& socket, Common::ChildLauncher::Child* child, double limit_sec, int* err, HelperEnd* end) {
+	if (!SocketPathFits(socket)) {
+		*err = ENAMETOOLONG;
+		return {};
+	}
 	OwnedFd     s(::socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0));
 	sockaddr_un at {};
 	at.sun_family = AF_UNIX;
-	std::strncpy(at.sun_path, socket.c_str(), sizeof(at.sun_path) - 1);
+	std::memcpy(at.sun_path, socket.c_str(), socket.size());
 	const double until = MonoSec() + limit_sec;
 	while (!end->known && MonoSec() < until) {
 		if (connect(s.Get(), reinterpret_cast<const sockaddr*>(&at), sizeof(at)) == 0) return s;

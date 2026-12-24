@@ -130,6 +130,32 @@ PICTURE_TEST(HelperStarts) {
 	CHECK(g_log.back().starts_with("{\"event\":\"hlx_spawn\",\"status\":" + std::to_string(E2BIG) + ","));
 }
 
+// XDG_RUNTIME_DIR so deep that the socket's path does not fit into an address: no helper is started, and the log says why. The longest that fits is taken whole.
+PICTURE_TEST(HelperSocketPathTooLong) {
+	const Home home("socket");
+	Common::ChildLauncher::Start(0, nullptr);
+	home.Write("proton/bin/wine", "#!/bin/sh\nexit 3\n");
+	fs::permissions(home.dir / "proton/bin/wine", fs::perms::owner_all);
+	HelperPaths p;
+	p.home   = home.dir.string();
+	p.proton = (home.dir / "proton").string();
+	const size_t                 name = ("/kyty-hlx-" + std::to_string(getpid()) + ".sock").size();
+	Common::ChildLauncher::Child child;
+	int                          status = 0, err = 0;
+	HelperEnd                    end;
+	p.runtime_dir = "/" + std::string(107 - name - 1, 'd');
+	const std::string fits = StartHelper(p, Kind::Hlx, {}, &child);
+	CHECK(fits.size() == 107 && child.pid > 0 && Common::ChildLauncher::Exited(child, 10000, &status));
+	CHECK(!ConnectToHelper(fits, nullptr, 0.01, &err, &end) && err == ENOENT);
+	p.runtime_dir = *p.runtime_dir + "d";
+	child         = {};
+	g_log.clear();
+	CHECK(StartHelper(p, Kind::Hlx, {}, &child).empty() && child.pid <= 0);
+	CHECK(g_log == std::vector<std::string> {"{\"event\":\"hlx_start_failed\",\"why\":\"socket_path_too_long\",\"bytes\":108,\"most\":107}"});
+	const double began = MonoSec();
+	CHECK(!ConnectToHelper(fits + "d", nullptr, 10, &err, &end) && err == ENAMETOOLONG && MonoSec() - began < 5); // (somebody else's: KYTY_HLX_SOCKET)
+}
+
 PICTURE_TEST(HelperEndedForMemory) {
 	const Home home("end");
 	// waitpid's words: exit 0, exit 3, exit 137 (a shell that tells of a killed child), SIGTERM, SIGSEGV with a core, and the launcher's "not known"

@@ -139,7 +139,7 @@ One that runs in the Wine helper has to bring:
 
 - A key that begins with `hlx_`: by that the run script and the plugin know that it needs the helper.
 - A library under `KYTY_HLX_HOME/dlls/`, and how it gets there: with the helper, from some releases, or built on this PC (`Library`). To put it there is the
-  run script's work. `argument` is its place on the helper's command line; HLX FSR 4's and HLX DLSS's are 0 and 1, and today's helper takes no third.
+  run script's work. `argument` is its place on the helper's command line; HLX FSR 4's and HLX DLSS's are 0 and 1, and today's helper takes no third: that is checked as Kyty compiles.
 - A number in `Wire::Backend` (`upscale/wire.h`) and in the helper's own copies of it, and in the helper the code that serves frames with that number.
 - Nothing about the game: every upscaler gets the same six images and numbers (`wire.h`), a render size that can change with each frame up to the size of
   the images, HDR and the depth's kind as FidelityFX's creation flags. What two of them need differently is in the entry: `told_encoded`, `tonemapped`, and `per_size`

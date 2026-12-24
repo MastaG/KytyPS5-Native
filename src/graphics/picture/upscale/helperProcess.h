@@ -30,6 +30,9 @@ bool HelperSetUp(const HelperPaths& paths);
 // means "not built yet", and HelperSetUp has the reason then.
 bool LibraryMissing(const HelperPaths& paths, Kind kind);
 
+// Whether a socket can have this path: the kernel takes 107 bytes.
+bool SocketPathFits(const std::string& path);
+
 // What is started for an upscaler, and the socket it will listen on.
 struct HelperStart {
 	Common::ChildLauncher::Request request;
@@ -37,7 +40,7 @@ struct HelperStart {
 };
 // `paths` has a home and a Proton. `environment`: Kyty's own, NAME=value; the helper gets it with a few changes and reads its switches there.
 HelperStart PrepareHelper(const HelperPaths& paths, Kind kind, const std::vector<std::string>& environment, int own_pid);
-// Starts it, with a log line. The path of its socket, which is not there before the helper has come up; empty: not started. Waits for the
+// Starts it, with a log line that says why not. The path of its socket, which is not there before the helper has come up; empty: not started. Waits for the
 // launcher, 5 s at most, and makes the folders for its logs: for the start's own thread.
 std::string StartHelper(const HelperPaths& paths, Kind kind, const std::vector<std::string>& environment, Common::ChildLauncher::Child* child);
 
@@ -52,7 +55,8 @@ struct HelperEnd {
 	[[nodiscard]] int Signal() const;   // 0: none
 };
 // Connects to the socket of a helper that is still coming up: again and again, for `limit_sec` at most, or until `child` (null: somebody else's)
-// has ended, because then nobody will answer. Empty: `err` is the last try's errno, `end` the helper's when that was it.
+// has ended, because then nobody will answer. Empty: `err` is the last try's errno, `end` the helper's when that was it. Not tried at all where the path does not fit
+// (ENAMETOOLONG).
 OwnedFd ConnectToHelper(const std::string& socket, Common::ChildLauncher::Child* child, double limit_sec, int* err, HelperEnd* end);
 // After its connection was closed, on which it ends: gives it `wait_ms`, then kills it. `child` is empty from then on.
 HelperEnd StopHelper(Common::ChildLauncher::Child* child, int wait_ms);
