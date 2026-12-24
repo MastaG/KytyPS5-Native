@@ -1585,6 +1585,23 @@ class RegionTest(unittest.TestCase):
         self.assertEqual(main.TITLE_REGION_OF, cat)
         self.assertEqual(ast.literal_eval(m.group(1)), cat)
 
+    # What another region's title defaults leave out of the title's, and why.
+    REGION_LACKS = {
+        "PPSA01342": {"KYTY_DEMONS_SCREAM_ASSERT_RECOVERY",  # arms for PPSA01341's ID only
+                      "KYTY_RENDER_SCALE_CINEMATIC"},  # stubs in the code of PPSA01341, never seen on this copy
+    }
+
+    def test_defaults_agree(self):
+        """A default given to a title is given to its other regions too: each has a file of its own, which is easily forgotten."""
+        def load(tid):
+            with open(os.path.join(REPO, "beta", "title-defaults", tid + ".json"), encoding="utf-8") as f:
+                return json.load(f)
+        for tid, of in main.TITLE_REGION_OF.items():
+            want, lacks = load(of), self.REGION_LACKS.get(tid, set())
+            self.assertLessEqual(lacks, set(want["env"]), tid)
+            want["env"] = {k: v for k, v in want["env"].items() if k not in lacks}
+            self.assertEqual(load(tid), want, "%s against %s" % (tid, of))
+
     def test_plan_steps(self):
         """The render rows' steps come from Kyty's plan file when it lists them for this backend (G27)."""
         tmp = tempfile.TemporaryDirectory()
