@@ -63,7 +63,9 @@ public:
 	[[nodiscard]] std::string Trouble() const; // Failed, or Why::Frames: what the player is told
 	[[nodiscard]] bool        Runs() const { return grant_.load(std::memory_order_acquire) != 0; } // it has leave to; frames are copied for it
 	[[nodiscard]] bool        Holds() const;                                                    // it has memory, or is giving it back
-	[[nodiscard]] long        HeldMiB() const;                                                  // how much there is of it now, as it was asked for
+	// How much there is of it now, as it was asked for: what its end gives back. The generator counts from its first picture on: it is granted, and held, before it
+	// allocates, and as long as no frame has shown it a pair it has nothing. An upscaler's start would take that for room.
+	[[nodiscard]] long        HeldMiB() const;
 	// What a start of `choice` would ask for with nothing there yet, for frames as they are now: what the menu says it takes.
 	[[nodiscard]] long        CostMiB(const Choice& choice) const;
 	[[nodiscard]] bool        MeasureWaits() const { return measure_waits_.load(); }            // a calibration, for memory for its guides

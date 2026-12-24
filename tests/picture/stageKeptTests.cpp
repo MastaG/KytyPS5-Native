@@ -42,6 +42,26 @@ PICTURE_TEST(StageBufferTheGpuMayStillWrite) { // commands were given up: nobody
 	CHECK(w.Is(State::Running) && w.kfd.created == 1 && w.stage.GuidesFor(kOutput) && w.stage.HeldMiB() == World::NeedOf(kFsr3));
 }
 
+// The generator is granted, and the presenter has it, but no frame has shown it a pair yet: it has allocated nothing, so an upscaler's start must not count with it.
+PICTURE_TEST(StageHoldsWhatIsThere) {
+	World w;
+	w.works = false;
+	w.Choose(kFsr3);
+	w.Look(2);
+	CHECK(w.stage.Runs() && w.starts == 1 && w.stage.Holds() && w.stage.HeldMiB() == World::kGuides);
+	w.works = true;
+	w.Look();
+	CHECK(w.Is(State::Running) && w.stage.HeldMiB() == World::NeedOf(kFsr3));
+	w.Choose({});
+	CHECK(w.stage.HeldMiB() == World::NeedOf(kFsr3)); // (until the presenter has let it go)
+	w.Look(3);
+	CHECK(w.HasNothing() && w.stage.HeldMiB() == 0);
+	w.works = false; // the next one: what the last had made says nothing of it
+	w.Choose(kFsr3);
+	w.Look(2);
+	CHECK(w.stage.Runs() && w.stage.HeldMiB() == World::kGuides);
+}
+
 PICTURE_TEST(StageOfAGameThatFlipsItself) { // no flip comes from the GPU, so nothing proves that it is done: the buffer stays, and serves again
 	World w;
 	w.gpu_flips = false;

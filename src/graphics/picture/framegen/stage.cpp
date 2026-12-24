@@ -66,7 +66,7 @@ bool Stage::Holds() const {
 	return MayRun(Now().state) || GeneratorIsThere() || (!kept_.load() && (leaving_.load() || IsThere(images_.State())));
 }
 long Stage::HeldMiB() const {
-	return (GeneratorIsThere() ? generator_mib_.load() : 0) + (IsThere(images_.State()) && !kept_.load() ? guides_mib_.load() : 0);
+	return (GeneratorIsThere() && made_.load() ? generator_mib_.load() : 0) + (IsThere(images_.State()) && !kept_.load() ? guides_mib_.load() : 0);
 }
 
 long Stage::CostMiB(const Choice& choice) const {
