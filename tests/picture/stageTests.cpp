@@ -45,7 +45,7 @@ PICTURE_TEST(StageRefusedOnTheBoard) { // PPSA21564, 2026-12-23: 200 MiB were av
 	CHECK(w.Is(State::Running) && w.starts == 1 && w.told.empty() && w.notices == 1);
 }
 
-// The upscaler has lost its memory and is back within seconds: frame generation does not begin before it. One that runs goes on until the start is ahead.
+// The upscaler has lost its memory and is back within seconds: frame generation does not begin before it. One that runs goes on until the start has found room with what it holds.
 PICTURE_TEST(StageLetsTheUpscalerBackFirst) {
 	World w;
 	w.facts.upscaler_soon = true;
@@ -58,7 +58,10 @@ PICTURE_TEST(StageLetsTheUpscalerBackFirst) {
 	w.facts.upscaler_soon = true;
 	w.Look(20);
 	CHECK(w.Is(State::Running) && w.starts == 1);
-	w.facts.upscaler_ahead = true;
+	w.facts = {.upscaler_ahead = true};
+	w.Look(20);
+	CHECK(w.Is(State::Running) && w.starts == 1);
+	w.facts.upscaler_takes = true;
 	w.Look();
 	CHECK(w.Is(State::Paused, Why::Upscaler));
 }
@@ -230,13 +233,13 @@ PICTURE_TEST(StageUpscalerFirst) { // both on at the start: frame generation ask
 	w.Look(2);
 	CHECK(w.Is(State::Running) && w.notices == 1);
 
-	w.facts.upscaler_ahead = true; // another upscaler is chosen: it waits until frame generation has given way, all of it
+	w.facts.upscaler_ahead = w.facts.upscaler_takes = true; // another upscaler starts: it waits until frame generation has given way, all of it
 	w.stage.Turn();
 	CHECK(w.Is(State::Paused, Why::Upscaler) && !Memory::MayTake(Memory::Stage::Upscaler, {.upscaler_ahead = true, .framegen_holds = w.stage.Holds()}));
 	w.Look(3);
 	CHECK(w.HasNothing() && Memory::MayTake(Memory::Stage::Upscaler, {.upscaler_ahead = true, .framegen_holds = w.stage.Holds()}));
-	w.free                 = 400; // it leaves too little
-	w.facts.upscaler_ahead = false;
+	w.free  = 400; // it leaves too little
+	w.facts = {};
 	w.Look();
 	CHECK(w.Is(State::Paused, Why::Memory) && w.notices == 3);
 }
@@ -600,10 +603,10 @@ PICTURE_TEST(StageWithoutTheGuard) { // KYTY_FRAMEGEN_MEMORY_GUARD=0: it asks no
 	w.Choose(kFsr3);
 	w.Look(20);
 	CHECK(w.Is(State::Running));
-	w.facts.upscaler_ahead = true;
+	w.facts.upscaler_ahead = w.facts.upscaler_takes = true;
 	w.Look(3);
 	CHECK(w.Is(State::Paused, Why::Upscaler) && w.HasNothing());
-	w.facts.upscaler_ahead = false;
+	w.facts = {};
 	w.Look(2);
 	CHECK(w.Is(State::Running));
 }
@@ -630,7 +633,7 @@ PICTURE_TEST(StageOnItsThreads) { // RECORD, MARK, PRESENT and a player who cann
 	static std::atomic<long> free {5000};
 	FakeKfd::Install();
 	auto& images = *new RoleImages; // (never destroyed, as in play: the thread goes on)
-	auto& stage  = *new Stage({.facts = [] { return Stage::Facts {.upscaler_ahead = upscaler.load()}; }, .plan = World::Plan,
+	auto& stage  = *new Stage({.facts = [] { return Stage::Facts {.upscaler_ahead = upscaler.load(), .upscaler_takes = upscaler.load()}; }, .plan = World::Plan,
 	                           .memory = [] { return Memory::SystemMemory {.available = free.load()}; }, .before_guides = [] { return true; }, .changed = [] {}},
 	                          images, true);
 	static std::atomic<int> chosen {1};

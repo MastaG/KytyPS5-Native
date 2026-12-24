@@ -65,5 +65,6 @@ PICTURE_TEST(MemoryOrderUpscalerFirst) { // both want to start: one of them may,
 	CHECK(MayTake(Stage::Upscaler, {.upscaler_ahead = true}) && !MayTake(Stage::FrameGen, {.upscaler_ahead = true}));
 	CHECK(!MayTake(Stage::Upscaler, {.upscaler_ahead = true, .framegen_holds = true})); // it waits until that has given way
 	CHECK(MayTake(Stage::FrameGen, {.framegen_holds = true}) && MayTake(Stage::FrameGen, {}));
+	CHECK(!FrameGenGivesWay({.upscaler_ahead = true, .upscaler_soon = true}) && FrameGenGivesWay({.upscaler_ahead = true, .upscaler_takes = true})); // not for nothing
 	CHECK(!MayTake(Stage::FrameGen, {.upscaler_soon = true}) && MayTake(Stage::Upscaler, {.upscaler_soon = true})); // one that has lost its memory is the first back
 }

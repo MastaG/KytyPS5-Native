@@ -1296,6 +1296,63 @@ PICTURE_TEST(RunPacketsWaitAsEveryFrame) {
 	g_pssr = false;
 }
 
+// Frame generation runs, and the player picks an upscaler for which there would be too little even with all that it holds. It goes on meanwhile: once stopped it would
+// have to find more than it ran in. With a packet of the game's as with a frame of its TAA. Where that is enough it gives way, and the upscaler starts.
+PICTURE_TEST(RunFrameGenDoesNotGiveWayForNothing) {
+	using Upscale::Phase;
+	for (const bool packets: {false, true}) {
+		g_pssr             = packets;
+		auto&      run     = packets ? NewRun(WithPackets("game"), "PPSA38500", false)
+		                             : NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}}, "PPSA01341");
+		auto&      session = run.upscaler.Session();
+		auto&      stage   = run.guides.Stage();
+		Packets    game {.run = run};
+		const auto frame = [&] {
+			if (packets) return game.Send();
+			stage.FlipPassed();
+			if (run.choices.Upscales()) (void)run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()});
+		};
+		const auto until = [&](const std::function<bool()>& done) {
+			for (int i = 0; i < 2400 && !done(); i++) {
+				frame();
+				std::this_thread::sleep_for(std::chrono::milliseconds(5));
+			}
+			return done();
+		};
+		if (packets) {
+			run.frames.Prepare();
+		} else {
+			Proves(run);
+		}
+		run.frames.StartWorker();
+		FakeBoard::g_server.there = true;
+		g_shares                  = &run;
+		const long needs = run.upscaler.NeedMiB(UpscalerKind::Fsr3, packets ? 1080 : 1440, 2160);
+		run.changes.SetFrameGen(FrameGenMode::Fsr3);
+		(void)stage.GuidesFor({3840, 2160});
+		const long frames = stage.CostMiB(run.guides.Chosen()), all = frames + 77;
+		CHECK(all < needs && all < frames + 128);
+		MemoryIs({.available = all + Memory::kKeepMiB});
+		CHECK(until([&] { return stage.Runs(); }));
+		const uint32_t grant = stage.Allowed(run.guides.Chosen()).number;
+
+		run.changes.Apply({.upscaler = UpscalerKind::Fsr3});
+		std::this_thread::sleep_for(std::chrono::milliseconds(600)); // (no frame asks for the start yet, and its stage has looked)
+		CHECK(run.frames.StageFacts().upscaler_ahead && stage.Runs());
+		CHECK(until([&] { return session.Now().phase == Phase::Waiting; }) && run.choices.Now().upscaler == UpscalerKind::Fsr3);
+		const auto began = std::chrono::steady_clock::now();
+		CHECK(until([&] { return std::chrono::steady_clock::now() - began > std::chrono::milliseconds(700); })); // (its stage has looked again)
+		CHECK(stage.Runs() && stage.Allowed(run.guides.Chosen()).number == grant && session.Now().phase == Phase::Waiting);
+
+		MemoryIs({.available = needs + Memory::kKeepMiB + 64}); // with what it holds there is just enough
+		CHECK(until([&] { return session.Running(); }) && !stage.Runs());
+		run.changes.SetFrameGen(FrameGenMode::Off);
+		Leaves(run);
+		CHECK(until([&] { return !Upscale::IsUp(session.Now()); }));
+	}
+	g_pssr = false;
+}
+
 // Without the guard nobody looks for room, so a packet's upscaler that its server has refused for memory does not wait: neither the log nor the row says that it does.
 PICTURE_TEST(RunPacketsWithoutTheGuard) {
 	g_pssr = true;

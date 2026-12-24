@@ -215,13 +215,20 @@ bool Upscaler::MakeRoom(const CapturedFrame& s) {
 		const double until = MonoSec() + 5.0;
 		while (!game_memory_.Located() && MonoSec() < until) std::this_thread::sleep_for(std::chrono::milliseconds(50));
 	}
-	// Frame generation gives way (memory/order.h). It takes the presenter's next flip and those until the GPU is done with the guides; a game that
-	// does not flip meanwhile is not waited for longer than that.
-	for (int i = 0; i < 150 && !Memory::MayTake(Memory::Stage::Upscaler, {.framegen_holds = guides_.Stage().Holds()}); i++) {
+	const auto [render_h, output_h] = LinesFor(s);
+	const auto fits = [&, r = render_h, o = output_h](long frames) { return RoomFor(up, r, o, game_memory_.MiB() + frames) == Memory::Room::Fits; };
+	// Frame generation gives way (memory/order.h), unless even that is not enough. It takes the presenter's next flip and those until the GPU is done with the
+	// guides; a game that does not flip meanwhile is not waited for longer than that.
+	const auto& stage = guides_.Stage();
+	if (stage.Holds() && !fits(stage.HeldMiB())) {
+		session_.RefuseForMemory();
+		return false;
+	}
+	takes_.store(session_.Now().generation, std::memory_order_release);
+	for (int i = 0; i < 150 && !Memory::MayTake(Memory::Stage::Upscaler, {.framegen_holds = stage.Holds()}); i++) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(20));
 	}
-	const auto [render_h, output_h] = LinesFor(s);
-	if (RoomFor(up, render_h, output_h, game_memory_.MiB()) != Memory::Room::Fits) {
+	if (!fits(0)) {
 		session_.RefuseForMemory();
 		return false;
 	}

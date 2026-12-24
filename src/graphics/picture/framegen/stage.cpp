@@ -362,7 +362,7 @@ void Stage::Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory
 }
 
 void Stage::Watch(const Facts& facts, const Seen& seen) {
-	if (!Memory::MayTake(Memory::Stage::FrameGen, {.upscaler_ahead = facts.upscaler_ahead})) {
+	if (Memory::FrameGenGivesWay({.upscaler_takes = facts.upscaler_takes})) {
 		(void)Tell(seen, Event::TakeBack, Why::Upscaler, nullptr, 0);
 		return;
 	}

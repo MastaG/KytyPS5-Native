@@ -482,7 +482,8 @@ bool Frames::UpscalerAhead(const Upscale::Machine& run) {
 
 FrameGen::Stage::Facts Frames::StageFacts() {
 	const auto run = upscaler_.Session().Now(); // (one look for both: the end of its wait does not slip in between)
-	return {.upscaler_ahead = UpscalerAhead(run), .upscaler_soon = upscaler_.ComesSoon(run), .measuring = title_.Calibrating(), .unusable = !title_.PssrSession() && InputUnusable()};
+	const bool ahead = UpscalerAhead(run);
+	return {.upscaler_ahead = ahead, .upscaler_soon = upscaler_.ComesSoon(run), .upscaler_takes = ahead && upscaler_.TakesRoom(run), .measuring = title_.Calibrating(), .unusable = !title_.PssrSession() && InputUnusable()};
 }
 
 } // namespace Picture::Run

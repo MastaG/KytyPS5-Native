@@ -108,6 +108,10 @@ public:
 	[[nodiscard]] bool ComesSoon(const Upscale::Machine& run) const {
 		return run.phase == Upscale::Phase::Waiting && soon_.load(std::memory_order_acquire) == run.generation && choices_.Upscales();
 	}
+	// Whether its start waits for what frame generation holds, which makes the room it needs.
+	[[nodiscard]] bool TakesRoom(const Upscale::Machine& run) const {
+		return run.phase == Upscale::Phase::Starting && takes_.load(std::memory_order_acquire) == run.generation;
+	}
 	Memory::LentMemory&                     GameMemory() { return game_memory_; }
 	[[nodiscard]] const Memory::LentMemory& GameMemory() const { return game_memory_; }
 	void                                    GiveGameMemoryBack(); // on a thread of its own, unless an upscaler of Kyty's is chosen again
@@ -177,7 +181,8 @@ private:
 	} counted_; // what the table says of the present run. Its start writes it, its end reads it
 	std::array<std::atomic<Memory::Took>, static_cast<size_t>(Control::UpscalerKind::Count)> took_ {}; // the last run of each
 	std::atomic<long>         holds_mib_ {0}; // of the last start that there was room for
-	std::atomic<uint32_t>     soon_ {0}; // the run (Machine::generation) whose wait is in its last seconds; 0: none
+	std::atomic<uint32_t>     takes_ {0}; // the run (Machine::generation) for whose start frame generation gives way
+	std::atomic<uint32_t>     soon_ {0};  // the run whose wait is in its last seconds; 0: none
 	struct Watched {
 		Adapters::CapturedFrame frame; // that asked for the last start: the next one is counted for the like
 		uint32_t                run  = 0;

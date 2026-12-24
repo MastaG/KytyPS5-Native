@@ -56,7 +56,8 @@ upscaler. `native_gpu/nativeUpscaler.h` is all five under their former name.
 
 Memory refuses the player nothing. An upscaler, a frame generation mode or a size for which there is too little can be chosen; the row says before that it will wait, and,
 where that is known, at which size on offer it would fit (`control/optionRoom`, a hint and no rule). What waits begins by itself. An upscaler that ran before is
-stopped for the one chosen, and does not come back for it. `control/stagedRows` applies what is staged together, the render size first.
+stopped for the one chosen, and does not come back for it. Frame generation that runs gives way to an upscaler's start only where that makes the room it needs
+(`memory/order.h`). `control/stagedRows` applies what is staged together, the render size first.
 
 ## The way of one frame
 

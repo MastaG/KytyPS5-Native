@@ -34,7 +34,7 @@ namespace Picture::FrameGen {
 class Stage {
 public:
 	struct Facts {
-		bool upscaler_ahead = false, upscaler_soon = false; // Memory::Claims
+		bool upscaler_ahead = false, upscaler_soon = false, upscaler_takes = false; // Memory::Claims
 		bool measuring      = false; // the game's TAA is being calibrated: it needs the guides, with or without frame generation
 		bool unusable       = false; // no frame can have guides now: Kyty cannot read this game's picture, or this scene's
 	};
