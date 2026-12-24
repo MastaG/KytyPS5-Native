@@ -267,7 +267,7 @@ if [[ "$mode" == upstream && "$content_title" == PPSA38500 && -x "$ppsa38500_bin
             *) up_preset=quality ;;
         esac
         if [[ "$up_kind" != game ]]; then
-            export KYTY_RENDER_PRESET_PATCH="$title_profiles/PPSA38500-render-$up_preset.json"
+            export KYTY_RENDER_PRESET_PATCH="$title_profiles/PPSA38500-01.002.001-render-$up_preset.json"
         fi
         # These are the native mapping and streaming settings used in the CachyOS gameplay tests.
         export KYTY_NATIVE_GPU_VA_EXPLICIT=1 KYTY_NATIVE_GPU_VA_DEFER=0 KYTY_NATIVE_GPU_PRESPLIT_EXACT=1

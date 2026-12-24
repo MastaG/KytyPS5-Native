@@ -156,7 +156,7 @@ Run::GameRun& NewRun(const Env& more, const char* title = "PPSA38500", bool load
 	set.clear();
 	const std::string profiles = KYTY_TITLE_PROFILES;
 	Env env = {{"KYTY_UPSCALER_PROFILE", profiles + "/PPSA38500-01.002.001-4a8b2d1dc72d.json"},
-	           {"KYTY_RENDER_PRESET_PATCH", profiles + "/PPSA38500-render-quality.json"},
+	           {"KYTY_RENDER_PRESET_PATCH", profiles + "/PPSA38500-01.002.001-render-quality.json"},
 	           {"KYTY_UPSCALE_PRESET", "quality"},
 	           {"KYTY_UPSCALER_RUNTIME_RESULTS", ""}};
 	env.insert(env.end(), more.begin(), more.end());
@@ -1800,7 +1800,7 @@ PICTURE_TEST(RunPickedWithoutRoomWaits) {
 // A larger size that is stepped to while an upscaler runs, for which there is no room: it can be chosen, the row says before that the upscaler will wait, and so it does.
 PICTURE_TEST(RunMenuOfALargerSize) {
 	// A render size that the upscaler follows.
-	auto&      run = NewRun({{"KYTY_UPSCALER_FIT", "1"}, {"KYTY_UPSCALE_PRESET", "performance"}, {"KYTY_RENDER_PRESET_PATCH", std::string(KYTY_TITLE_PROFILES) + "/PPSA38500-render-performance.json"}});
+	auto&      run = NewRun({{"KYTY_UPSCALER_FIT", "1"}, {"KYTY_UPSCALE_PRESET", "performance"}, {"KYTY_RENDER_PRESET_PATCH", std::string(KYTY_TITLE_PROFILES) + "/PPSA38500-01.002.001-render-performance.json"}});
 	const Menu menu {.run = run, .caps = Caps(Control::Backend::Live, {2160, 1440, 1080})};
 	CHECK(run.title.FollowsSize() && menu.room.Now().now.render_h == 1080);
 	auto& session = run.upscaler.Session();

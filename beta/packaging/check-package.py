@@ -97,10 +97,10 @@ with tempfile.TemporaryDirectory(prefix='kyty-beta-package-') as temp:
     ppsa38500 = dict(extra, KYTY_BC250_TITLE_ID='PPSA38500', KYTY_UPSCALER='hlx_fsr4', KYTY_UPSCALE_PRESET='performance')
     route(ppsa38500, 'PPSA38500 Performance', 'kyty_emulator_ppsa38500',
           ['KYTY_UPSCALER=hlx_fsr4', 'KYTY_FRAMEGEN=fsr3', 'KYTY_FRAMEGEN_WORKING_HEIGHT=1440',
-           'PPSA38500-render-performance.json'], ['KYTY_SAVEDATA_TRANSACTIONS='])
+           'PPSA38500-01.002.001-render-performance.json'], ['KYTY_SAVEDATA_TRANSACTIONS='])
     for preset in ('balanced', 'quality'):
         route(dict(ppsa38500, KYTY_UPSCALE_PRESET=preset, KYTY_FRAMEGEN='off'), f'PPSA38500 {preset} without FG',
-              'kyty_emulator_ppsa38500', ['KYTY_FRAMEGEN=off', f'PPSA38500-render-{preset}.json'],
+              'kyty_emulator_ppsa38500', ['KYTY_FRAMEGEN=off', f'PPSA38500-01.002.001-render-{preset}.json'],
               ['KYTY_FRAMEGEN_WORKING_HEIGHT='])
     route(dict(ppsa38500, KYTY_UPSCALER='game'), 'PPSA38500 with Game TAA', 'kyty_emulator_ppsa38500',
           ['KYTY_UPSCALER=game', 'KYTY_FRAMEGEN=off'], ['KYTY_RENDER_PRESET_PATCH='])

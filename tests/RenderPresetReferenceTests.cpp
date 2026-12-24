@@ -1,7 +1,7 @@
 // KYTY_RENDER_PRESET_SCALED: the output height a startup render-preset plan was made for
 // (picture/titles/startPlan.h). After dmorazasanchez's
 // tests/RenderPresetReferenceTests.cpp (his fork, 7cd7f8f1e), which takes plan files on the command line; this one writes
-// its own plans (the forms ppsa38500-render-preset.py and the shipped PPSA38500-render-*.json use, and broken ones) and needs
+// its own plans (the forms ppsa38500-render-preset.py and the shipped PPSA38500-*-render-*.json use, and broken ones) and needs
 // no arguments. Every case must give the expected height; anything unreadable must give 2160 (the old behaviour).
 
 #include "graphics/picture/titles/startPlan.h"
