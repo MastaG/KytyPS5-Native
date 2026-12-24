@@ -319,8 +319,7 @@ void Upscaler::ImagesGone() {
 
 // ---- Memory ----
 long Upscaler::NeedMiB(UpscalerKind upscaler, int render_h, int output_h) const {
-	const long counted = Control::UpscalerNeedMiB(upscaler, render_h, output_h, fit_.On());
-	return counted < 0 ? counted : Memory::CountedAgain(counted, took_[static_cast<size_t>(upscaler)].load());
+	return Memory::CountedAgain(Control::UpscalerNeedMiB(upscaler, render_h, output_h, fit_.On()), LastTook(upscaler));
 }
 void Upscaler::BroughtBack(long mib, bool short_of_memory) {
 	const auto took = Memory::Measured(counted_.mib, mib);

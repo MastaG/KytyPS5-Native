@@ -27,8 +27,7 @@ bool TakesOutput(const TitleCaps& caps, int output, int render_h) {
 
 int OptionRoom::NeedMiB(UpscalerKind upscaler, const Sizes& at, bool fit) const {
 	if (upscaler == UpscalerKind::Game || !(caps_.profile || caps_.PssrOnly())) return 0;
-	const int counted = UpscalerNeedMiB(upscaler, at.render_h, at.output_h, fit);
-	return counted < 0 ? -1 : static_cast<int>(Memory::CountedAgain(counted, mem_.took[static_cast<size_t>(upscaler)]));
+	return static_cast<int>(Memory::CountedAgain(UpscalerNeedMiB(upscaler, at.render_h, at.output_h, fit), mem_.took[static_cast<size_t>(upscaler)]));
 }
 int OptionRoom::ShortBy(UpscalerKind upscaler, int need) const {
 	if (mem_.budget_mib < 0 || need < 0) return 0;
