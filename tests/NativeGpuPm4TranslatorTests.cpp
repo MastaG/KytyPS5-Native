@@ -3684,6 +3684,49 @@ void TestFlattenChainLabel() {
 	Check(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(500), "another wait: no waiting");
 }
 
+// The walk that finds such labels before anything reads the buffer (the worker waits for them there).
+void TestNextUnsetChainLabel() {
+	using Libs::Graphics::NativeGpu::NextUnsetChainLabel;
+	std::printf("-- the labels a chain still waits for\n");
+	alignas(512) static uint32_t blocks[2][128];
+	static uint32_t              last[2] = {0xc0001000u, 0xaaaau};
+	auto lo    = [](const void* p) { return static_cast<uint32_t>(reinterpret_cast<uint64_t>(p)); };
+	auto hi    = [](const void* p) { return static_cast<uint32_t>(reinterpret_cast<uint64_t>(p) >> 32u); };
+	auto label = [](int i) { return reinterpret_cast<uint64_t>(blocks[i] + 62); };
+	auto set   = [&](int i, uint64_t v) { __atomic_store_n(reinterpret_cast<uint64_t*>(label(i)), v, __ATOMIC_RELEASE); };
+	auto fill  = [&](int i, uint32_t wait_low, const uint32_t* next, uint32_t size) {
+		std::memset(blocks[i], 0, sizeof(blocks[i]));
+		const uint32_t head[] = {0xc0079300u, 0x13u, lo(blocks[i] + 62), hi(blocks[i] + 62), wait_low, 0u, 0xffffffffu, 0xffffffffu, 4u,
+		                         0xc0023f00u, lo(blocks[i] + 64), hi(blocks[i] + 64), 0x0f300004u};
+		std::memcpy(blocks[i], head, sizeof(head));
+		const uint32_t jump[] = {0xc0023f00u, lo(next), hi(next), 0x00300000u | size};
+		std::memcpy(blocks[i] + 64, jump, sizeof(jump));
+	};
+	const std::span<const uint32_t> buf(blocks[0], 13);
+	fill(0, 1u, blocks[1], 13);
+	fill(1, 1u, last, 2);
+	auto at = buf;
+	Check(NextUnsetChainLabel(&at, nullptr) == label(0) && at.data() == blocks[0], "the first label, at its block");
+	set(0, 1);
+	Check(NextUnsetChainLabel(&at, nullptr) == label(1) && at.data() == blocks[1] && at.size() == 13, "once set: the next block's");
+	set(1, 1);
+	Check(NextUnsetChainLabel(&at, nullptr) == 0, "all set: none");
+	set(1, 0);
+	at = buf;
+	Check(NextUnsetChainLabel(&at, blocks[1]) == 0, "not past the stop");
+	fill(0, 2u, blocks[1], 13);
+	set(1, 1);
+	at = buf;
+	Check(NextUnsetChainLabel(&at, nullptr) == 0, "a wait for another value is not one");
+	fill(1, 1u, blocks[0], 13);
+	set(1, 1);
+	at = buf;
+	Check(NextUnsetChainLabel(&at, nullptr) == 0, "a chain loop ends");
+	const uint32_t cut[] = {0xc0079300u, 0x13u};
+	at = cut;
+	Check(NextUnsetChainLabel(&at, nullptr) == 0, "a packet cut short ends the walk");
+}
+
 void TestFlattenIndirectBuffers() {
 	auto ib = [](const std::vector<uint32_t>& target, bool chain) {
 		const auto va = reinterpret_cast<uint64_t>(target.data());
@@ -8895,6 +8938,7 @@ void RunAllCases() {
 	TestExitGuards();
 	TestFlattenIndirectBuffers();
 	TestFlattenChainLabel();
+	TestNextUnsetChainLabel();
 	TestLodBankScan();
 	TestLodUsageReport();
 	TestLodStatsHandoff();

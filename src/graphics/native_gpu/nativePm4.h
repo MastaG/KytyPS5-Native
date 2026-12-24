@@ -1110,6 +1110,11 @@ extern std::atomic<double>   g_flatten_rewind_seen; // CLOCK_MONOTONIC s when th
 // Invoked once before WaitRewindValid sleeps on an invalid REWIND (so the backend can release an open gfx stream).
 using BeforeRewindWaitFn = void (*)();
 void SetBeforeRewindWait(BeforeRewindWaitFn fn);
+// KYTY_NATIVE_GPU_CHAIN_WAIT_MS in microseconds; 0, the default: off.
+int64_t ChainWaitUs();
+// Walks `*in` down its chains to `stop` (nullptr: the end) and returns the first label that a jump waits for
+// (WAIT_REG_MEM_64 for label == 1, then a chain to label + 8) and that is not set yet, with `*in` left at the block that waits on it, so the walk can go on from there; 0: none.
+uint64_t NextUnsetChainLabel(std::span<const uint32_t>* in, const uint32_t* stop);
 // Cuts a flattened graphics buffer into [begin, end) chunks at packet boundaries, never splitting inside
 // COND_EXEC ranges, WaitFlipGroupDw sequences, or active SET_PREDICATION ranges.
 // When `guest_marks` is true, cuts at `marks` once a chunk reaches `guest_min_dw`, or when `max_guest_dw`

@@ -12297,6 +12297,45 @@ private:
 	uint64_t m_frame_stream_kept    = 0; // buffers that left the stream open for the next one (FRAME_STREAM)
 	int64_t  m_parts_queue          = -1; // PassthroughParts: the queue whose DCB is between parts (Pump leaves other gfx queues)
 
+	// KYTY_NATIVE_GPU_CHAIN_WAIT_MS: the jumps down the buffer's chain that the title is still writing (NextUnsetChainLabel)
+	// are waited for before anything reads the buffer. The title may need GPU work to finish before it sets such a label:
+	// what is ready goes to the GPU first and goes on doing so here, and no open stream keeps the CP parked meanwhile.
+	void WaitChainLabels(const Job& job) {
+		std::span<const uint32_t> at(job.buffer, job.size_dw);
+		bool                      ended = false;
+		while (const uint64_t label = NextUnsetChainLabel(&at, job.flatten_stop)) {
+			const auto t0  = std::chrono::steady_clock::now();
+			const auto us  = [&t0] { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count(); };
+			const auto set = [label] { return __atomic_load_n(reinterpret_cast<const uint64_t*>(label), __ATOMIC_ACQUIRE) == 1u; };
+			while (!set() && us() < ChainWaitUs()) {
+				if (us() > 200) {
+					PumpAndFlush();
+					if (!ended && Shadow::Instance().StreamActive()) {
+						Shadow::Instance().EndOpenStream();
+					}
+					ended = true;
+				}
+				std::this_thread::sleep_for(std::chrono::microseconds(50));
+			}
+			const auto waited = static_cast<uint64_t>(us());
+			m_chain_waits++;
+			m_chain_wait_us += waited;
+			m_chain_wait_max = std::max(m_chain_wait_max, waited);
+			const bool late = !set();
+			m_chain_late += late ? 1u : 0u;
+			if (m_chain_waits <= 4 || (late && m_chain_late <= 8) || waited > 20000 || m_chain_waits % 500 == 0) {
+				std::fprintf(stderr, "native shadow: chain label 0x%llx %s after %.3f ms (%llu waits, %.1f ms in all, longest %.1f ms, %llu given up)\n",
+				             static_cast<unsigned long long>(label), late ? "still not set" : "set", static_cast<double>(waited) / 1000.0,
+				             static_cast<unsigned long long>(m_chain_waits), static_cast<double>(m_chain_wait_us) / 1000.0,
+				             static_cast<double>(m_chain_wait_max) / 1000.0, static_cast<unsigned long long>(m_chain_late));
+			}
+			if (late) {
+				return; // read as it is, as without the wait
+			}
+		}
+	}
+	uint64_t m_chain_waits = 0, m_chain_wait_us = 0, m_chain_wait_max = 0, m_chain_late = 0; // the worker's
+
 	bool TranslateChunks(Job& job, std::shared_ptr<Done>& done, std::deque<Piece>& queue, bool* submitted) {
 		// The AGR queue's buffers are cut the same way, each chunk a piece of its own with its preamble (its translator
 		// restores where a buffer starts): the stream is queue 0's.
@@ -12307,6 +12346,9 @@ private:
 		// encountered inside inlining never keeps gfx_0.0.0 parked behind a previous DCB's trampoline.
 		if (RewindReleaseOn() && stream && !job.continues && Shadow::Instance().StreamActive()) {
 			PumpAndFlush();
+		}
+		if (job.queue == 0 && ChainWaitUs() > 0) {
+			WaitChainLabels(job);
 		}
 		const bool slice = stream && StreamSliceOn();
 		auto& flat   = m_chunk_flat;
