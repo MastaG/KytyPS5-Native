@@ -4,7 +4,10 @@
 #include "graphics/picture/memory/room.h"
 #include "picture/check.h"
 
+#include <algorithm>
 #include <functional>
+#include <map>
+#include <utility>
 #include <vector>
 
 using namespace Picture::Memory;
@@ -99,21 +102,70 @@ PICTURE_TEST(ReturnTightForGood) { // there is room as long as it is not there, 
 	for (size_t i = 7; i < starts.size(); i++) CHECK(starts[i] - starts[i - 1] >= 640 && starts[i] - starts[i - 1] < 645);
 }
 
-PICTURE_TEST(ReturnLostAgainAndAgain) { // the worst there is: each run is lost at the moment at which it counts as one that has lasted
-	ReturnRule r(kPace);
-	int        starts = 0, ran = 0;
-	for (int i = 0; i < 5; i++) r.Lost(kNeed); // (what was before, a wait of 160 s, is forgotten with the first of them)
-	for (int i = 0; i < 3600 * 4; i++) {
-		if (ran != 0) {
-			r.Runs();
-			if (++ran <= kPace.long_run) continue;
-			ran = 0;
-			r.Lost(kNeed);
-		} else if (r.StillWaits(Has(5000), kNeed) == Wait::None) {
-			starts++, ran = 1;
+namespace {
+constexpr int kHour = static_cast<int>(3600 * ReturnRule::kChecksASec); // checks
+void RunsFor(ReturnRule& r, int checks) {
+	for (int i = 0; i < checks; i++) r.Runs();
+	r.Lost(kNeed);
+}
+int Waits(ReturnRule& r, long need = kNeed) { // checks with room to spare, until it may
+	int n = 1;
+	while (r.StillWaits(Has(5000), need) != Wait::None) CHECK(++n < 10000);
+	return n;
+}
+} // namespace
+
+// A title that alternates: each run is lost at the moment at which it counts as one that has lasted, then so many are lost after three seconds, and so on, for an hour.
+PICTURE_TEST(ReturnRoomyAndTight) {
+	for (int tight = 0; tight <= 8; tight++) {
+		ReturnRule r(kPace);
+		r.Lost(kNeed);
+		int starts = 0;
+		for (int now = 0; (now += Waits(r)) < kHour; starts++) {
+			const int runs = starts % (tight + 1) == 0 ? kPace.long_run : 12;
+			RunsFor(r, runs);
+			now += runs;
 		}
+		CHECK(starts >= 8 && starts <= 12);
 	}
-	CHECK(starts >= 11 && starts <= 12);
+}
+
+// Whatever the order: of all runs that are lost at once, or after one to six times as long as makes one count.
+PICTURE_TEST(ReturnWorstHour) {
+	std::map<std::pair<double, int>, int> known; // the most starts that can still come, by the wait and the time
+	const std::function<int(const ReturnRule&, int)> most = [&](const ReturnRule& lost, int now) {
+		const std::pair key {lost.CalmSec(), now};
+		if (const auto it = known.find(key); it != known.end()) return it->second;
+		ReturnRule waits = lost;
+		int        best  = 0;
+		if (const int starts = now + Waits(waits); starts < kHour) {
+			for (int longs = 0; longs <= 6; longs++) {
+				const int runs = longs == 0 ? 1 : longs * kPace.long_run;
+				ReturnRule next = waits;
+				RunsFor(next, runs);
+				best = std::max(best, 1 + most(next, starts + runs));
+			}
+		}
+		return known[key] = best;
+	};
+	ReturnRule lasted(kPace);
+	RunsFor(lasted, kPace.long_run); // (the shortest wait)
+	CHECK(lasted.CalmSec() == 5 && most(lasted, 0) == 16);
+}
+
+// What the wait does with one run after another.
+PICTURE_TEST(ReturnWaitIsHalvedByTime) {
+	ReturnRule r(kPace);
+	for (const double sec: {10, 20, 40, 80, 160, 320, 640, 640}) {
+		RunsFor(r, 12);
+		CHECK(r.CalmSec() == sec);
+	}
+	RunsFor(r, kPace.long_run - 1);
+	CHECK(r.CalmSec() == 640);
+	for (const auto& [longs, sec]: {std::pair {1, 640}, {2, 320}, {4, 40}, {1, 40}, {60, 5}, {1, 5}}) {
+		RunsFor(r, longs * kPace.long_run + 100);
+		CHECK(r.CalmSec() == sec);
+	}
 }
 
 PICTURE_TEST(ReturnRoomComesAndGoes) { // nothing starts on room that does not stay
@@ -139,4 +191,15 @@ PICTURE_TEST(ReturnForLess) { // the player takes a smaller picture: that has no
 	CHECK(waits(500) == kPace.calm * 2);
 	r.Lost(500);
 	CHECK(waits(400) == kPace.calm * 4);
+}
+
+// A run has lasted with more than all that were lost before: what is less than that has not been tried since, though it was lost once.
+PICTURE_TEST(ReturnForLessAfterOneThatLasted) {
+	ReturnRule r(kPace);
+	for (int i = 0; i < 5; i++) r.Lost(400);
+	CHECK(Waits(r, 400) == kPace.calm * 32);
+	for (int i = 0; i < kPace.long_run; i++) r.Runs();
+	r.Lost(500);
+	CHECK(r.StillWaits(Has(5000), 500) == Wait::Settling && r.CalmSec() == 160);
+	CHECK(r.StillWaits(Has(5000), 400) == Wait::Settling && r.CalmSec() == 5);
 }

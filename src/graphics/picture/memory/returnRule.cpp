@@ -7,7 +7,7 @@
 namespace Picture::Memory {
 
 void ReturnRule::Runs() {
-	if (++ran_ >= pace_.long_run) needed_ = pace_.calm;
+	if (++ran_ % pace_.long_run == 0 && ran_ > pace_.long_run) needed_ = std::max(needed_ / 2, pace_.calm);
 }
 
 void ReturnRule::Lost(long need) {

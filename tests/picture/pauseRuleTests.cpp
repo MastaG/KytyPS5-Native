@@ -57,7 +57,11 @@ PICTURE_TEST(PauseRuleWaitsLongerEachTime) {
 		runs(3);
 		CHECK(ChecksUntilItMay(r, 5000, 500) == calm);
 	}
-	runs(kPace.long_run); // it ran for more than a minute: as at first
+	runs(kPace.long_run); // it ran for a minute: no longer than the last time
+	CHECK(ChecksUntilItMay(r, 5000, 500) == 320);
+	runs(kPace.long_run * 3); // for three: half of half of it
+	CHECK(ChecksUntilItMay(r, 5000, 500) == 80);
+	runs(kPace.long_run * 10); // for long: as at first
 	CHECK(ChecksUntilItMay(r, 5000, 500) == kPace.calm);
 }
 
