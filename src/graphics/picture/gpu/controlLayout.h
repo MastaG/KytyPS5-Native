@@ -11,10 +11,11 @@
 
 namespace Picture::Gpu {
 
-inline constexpr uint32_t kControlBytes  = 0x30000;
+inline constexpr uint32_t kControlBytes  = 0x31000;
 inline constexpr uint32_t kSlots         = 64; // frames in flight, by id % kSlots
 inline constexpr uint32_t kTablesPerSlot = 10; // of SetId::Slot
 inline constexpr uint32_t kGuideSets     = 6;  // frame generation's guide sets in flight
+inline constexpr uint32_t kSharedSets    = 3;  // of the upscaler's images at a time: a stopped upscaler's can still be there (upscale/sharedImages.h)
 
 // Named after their sources in graphics/native_gpu/upscaler/*.s, which say what each reads and writes.
 enum class ProgramId : uint8_t {
@@ -89,7 +90,7 @@ enum class SetId : uint8_t {
 	FailFlags,     // 1: it is not, use the fallback
 	Stamps,        // two GPU clocks a frame, for stall diagnosis
 	ImagesDone,    // the frame whose work with the upscaler's images the GPU has ended, a word a frame; then the same for early copies, whose ids are of a
-	               //   count apart (upscale/sharedImages.h)
+	               //   count apart; and all that for each set of those images (upscale/sharedImages.h)
 	Hudless,       // FgHudless
 	Composite,     // the game's final composite, reading the upscaler's image: its pointers and constants
 	Passthrough,   // the TAA stand-in, and the fallback scale
@@ -123,7 +124,7 @@ inline constexpr Set kSets[] = {
     {SetId::Flags, 0x10000, 4, kSlots},
     {SetId::FailFlags, 0x10100, 4, kSlots},
     {SetId::Stamps, 0x10400, 16, kSlots},
-    {SetId::ImagesDone, 0x2FE00, 4, 2 * kSlots},
+    {SetId::ImagesDone, 0x2FE00, 4, kSharedSets * 2 * kSlots},
     {SetId::Hudless, 0x12400, 64, kGuideSets},
     {SetId::Composite, 0x12800, 128, kSlots},
     {SetId::Passthrough, 0x14800, 128, kSlots},

@@ -36,7 +36,7 @@ enum class ImageUse : uint8_t {
 	Frames,  // a frame is owed
 	Read,    // none is, but a picture is still read
 	None,
-	Unknown, // nothing is waited for any more, but it is not known whether work that was given up gets to them after all
+	Unknown, // nothing is waited for any more, but it is not known whether work that was given up gets to them after all: the images may say so in the end
 };
 
 // One for the process. It is never destroyed: its threads run until the process has gone.
@@ -128,7 +128,8 @@ public:
 	void                      FrameFailed(bool no_room = false); // (or so NoteShort says)
 	// Between two frames: stops what is to be stopped, once `use` says that no frame uses the images, and the last use is a while ago: a second, or, where the
 	// images wait for proof themselves, long enough for a frame whose first passes were left out to come whole. `use` is asked after admission has been closed; it
-	// takes the lock under which a frame is let in and registered, so that it sees every one. With Unknown the server goes all the same, and the images stay.
+	// takes the lock under which a frame is let in and registered, so that it sees every one. With Unknown the server goes all the same, and the images as soon as
+	// they are proven to be unused (SharedImages::Drop); where they prove nothing they stay for good.
 	// Takes seconds when the server does not end by itself; for lack of memory it gets no time for that, and goes as soon as no frame is owed to it, nor half in.
 	void StopWhenDrained(const std::function<ImageUse()>& use);
 	// Likewise: builds what AskBuild has asked for, on a thread of its own, once no frame is owed and the GPU is through the images of the last one, into which the

@@ -339,10 +339,12 @@ template <auto Marks, auto Frames>
 struct OpenSharedImages {
 	friend void WantMarks(Upscale::SharedImages& s) { (s.*Marks).store(true); }
 	friend bool Noted(const Upscale::SharedImages& s, Upscale::ImageWork work, uint64_t id) {
-		return id != 0 && (s.*Frames)[static_cast<size_t>(work)][id % Picture::Gpu::kSlots].load() == id;
+		return id != 0 && std::any_of((s.*Frames).begin(), (s.*Frames).end(), [&](const auto& set) {
+			return set.noted[static_cast<size_t>(work)][id % Picture::Gpu::kSlots].load() == id;
+		});
 	}
 };
-template struct OpenSharedImages<&Upscale::SharedImages::marks_, &Upscale::SharedImages::noted_>;
+template struct OpenSharedImages<&Upscale::SharedImages::marks_, &Upscale::SharedImages::frames_>;
 const FitPolicy& FitOf(const Picture::Run::Upscaler&);
 bool             HistoryBegins(const Picture::Run::Upscaler&);
 Picture::Adapters::Composite::LastPass SeenLastPass(const Picture::Run::Title&);

@@ -228,6 +228,49 @@ PICTURE_TEST(RunGpuStuckTwice) {
 	CHECK(Soon([&] { return Is(f.session, Phase::Running); }));
 }
 
+// Where the images prove it themselves, a stop that gave up waiting leaves them to that: two such stops are no reason to start none any more, and when the GPU gets
+// through the work after all they go, however late that is and whatever the next upscalers' frames say. The player is told that only a restart helps when it is known
+// that the marks of two are lost, and only as long as they are.
+PICTURE_TEST(RunLeavesWhatWasGivenUp) {
+	for (const bool comes: {true, false}) {
+		FakeSession f({}, {}, true);
+		const auto  stops = [&f](uint64_t id) {
+			f.images.Note(ImageWork::Frame, id);
+			f.session.AskStop();
+			g_now += 2;
+			f.session.StopWhenDrained([] { return ImageUse::Unknown; });
+			CHECK(Is(f.session, Phase::Off));
+		};
+		const auto  passes = [&f](uint64_t id) { // (the GPU writes it)
+			const uint64_t at = f.images.DoneAt(ImageWork::Frame, id);
+			*reinterpret_cast<volatile uint32_t*>(f.page.Cpu() + (at - f.page.Va())) = static_cast<uint32_t>(id);
+			f.session.StopWhenDrained(kNothingOwed); // (the worker's next look)
+		};
+		CHECK(f.Start());
+		stops(5);
+		Picture::MonoSetSource([] { return g_now = g_now + 0.25; }); // (a start waits for a while for the memory of the last one)
+		CHECK(f.Start());
+		stops(5 + Picture::Gpu::kSlots); // (in the same slot: it proves nothing of the first)
+		CHECK(Notes::The().Count("hlx_deferred") == 2 && Notes::The().Count("unmap 6") == 0 && !f.session.GpuStuckTwice());
+		if (comes) {
+			passes(5 + Picture::Gpu::kSlots);
+			CHECK(Notes::The().Count("unmap 6") == 1);
+			passes(5);
+			CHECK(Notes::The().Count("unmap 6") == 2 && Notes::The().Count("memory_kept") == 0 && f.Start());
+			continue;
+		}
+		g_now = g_now + 31;
+		f.session.StopWhenDrained(kNothingOwed);
+		CHECK(Notes::The().Count("unmap 6") == 0 && Notes::The().Count("memory_kept") == 2 && f.session.GpuStuckTwice());
+		CHECK(!f.session.Start(Always(Kind::Fsr3), [] { return true; }) && Why() == "images_kept" && Is(f.session, Phase::Failed, FailedAt::Start));
+		g_now = g_now + 1000;
+		passes(5);
+		CHECK(Notes::The().Count("unmap 6") == 1 && !f.session.GpuStuckTwice());
+		f.session.NewAttempt();
+		CHECK(f.Start());
+	}
+}
+
 // The choice changes while the start is on its way: that is not interrupted, no frame gets in, and what has started is stopped.
 PICTURE_TEST(RunStopAskedDuringStart) {
 	FakeSession       f;

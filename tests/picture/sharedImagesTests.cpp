@@ -77,7 +77,7 @@ struct Fixture {
 	}
 	void Done(uint64_t id, ImageWork work = ImageWork::Frame) { // (the GPU writes it)
 		const uint64_t at = images.DoneAt(work, id);
-		CHECK(at >= page.Va() + 0x2FE00 && at < page.Va() + 0x30000);
+		CHECK(at >= page.Va() + 0x2FE00 && at < page.Va() + 0x30400);
 		*reinterpret_cast<volatile uint32_t*>(page.Cpu() + (at - page.Va())) = static_cast<uint32_t>(id);
 	}
 
@@ -262,11 +262,48 @@ PICTURE_TEST(ImagesAreNeverFreedUnproven) {
 	CHECK(!f.images.Full() && Board::The().freed == UpTo(6) && g_log.back().starts_with("{\"event\":\"hlx_deferred_free\",\"ms\":3"));
 	const auto third = f.Import(); // (the one that is kept is not waited for)
 	CHECK(third && (*third)[0].Base40() == 0x640000000000ull);
-	f.images.Note(ImageWork::Frame, 5 + Gpu::kSlots); // the slot's next frame: the former one has been given up, or is through
+	f.images.Note(ImageWork::Frame, 5 + Gpu::kSlots); // the slot's next frame, of this server: that it has passed says nothing about the former one,
 	f.Done(5 + Gpu::kSlots);
+	f.images.Reap();
+	CHECK(Board::The().freed == UpTo(6) && f.images.Idle());
+	f.Done(5); // whose own mark does
 	f.images.Reap();
 	CHECK(Board::The().freed == UpTo(12) && g_log.back().starts_with("{\"event\":\"hlx_deferred_free\""));
 	CHECK(f.images.Drop() && Board::The().freed == UpTo(18));
+}
+
+// A frame is not through when, kSlots frames later, another one gets its word: from then on nobody can know when it is. The images count as in use until it is known
+// that they stay, and that is said.
+PICTURE_TEST(ImagesOfAFrameOvertaken) {
+	Fixture f;
+	CHECK(f.Import().has_value());
+	f.images.Note(ImageWork::Frame, 5), f.images.Note(ImageWork::EarlyCopies, 6);
+	f.Done(6, ImageWork::EarlyCopies);
+	for (uint64_t id: {5, 6}) f.images.Note(id == 5 ? ImageWork::Frame : ImageWork::EarlyCopies, id + Gpu::kSlots);
+	f.Done(5 + Gpu::kSlots), f.Done(6 + Gpu::kSlots, ImageWork::EarlyCopies);
+	CHECK(!f.images.Idle() && !f.images.Drop());
+	CHECK(g_log.back() == "{\"event\":\"hlx_deferred\",\"handles\":6,\"frames\":1}");
+	g_now += 31;
+	f.images.Reap();
+	CHECK(g_log.back() == "{\"event\":\"memory_kept\",\"what\":\"the upscaler's images\",\"why\":\"a lost end mark\",\"mib\":1,\"kept\":1}");
+	f.Done(5); // (too late: the word can also be that of a frame between the two)
+	g_now += 1000;
+	f.images.Reap();
+	CHECK(Board::The().freed.empty() && f.Import().has_value() && f.images.Idle() && f.images.Drop() && Board::The().freed == UpTo(12, 7)); // the next ones have nothing of it
+}
+
+// The commands of a frame are still being written when its images are dropped and others are there: its mark goes to the words of its own.
+PICTURE_TEST(ImagesMarksStayWithTheirSet) {
+	Fixture f;
+	CHECK(f.Import().has_value());
+	f.images.Note(ImageWork::EarlyCopies, 5);
+	const uint64_t at = f.images.DoneAt(ImageWork::EarlyCopies, 5);
+	f.images.Drop();
+	MonoSetSource([] { return g_now += 0.25; });
+	CHECK(f.Import().has_value() && f.images.DoneAt(ImageWork::EarlyCopies, 5) == at && f.images.DoneAt(ImageWork::EarlyCopies, 6) == at + 4 + 512);
+	f.Done(5, ImageWork::EarlyCopies);
+	f.images.Reap();
+	CHECK(Board::The().freed == UpTo(6));
 }
 
 // All places hold images that the GPU has yet to get through: a start waits until one is free, or it is known that none will be.

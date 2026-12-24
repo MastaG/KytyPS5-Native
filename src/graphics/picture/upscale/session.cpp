@@ -295,7 +295,7 @@ void Session::StopWhenDrained(const std::function<ImageUse()>& use) {
 	}
 	if (now == ImageUse::Frames || now == ImageUse::Read || MonoSec() - LastUse() < (parts_.images.ProvesUse() ? kHalfInSec : kIdleSec)) return;
 	(void)Tell(Event::Drained);
-	Stop(now == ImageUse::Unknown);
+	Stop(now == ImageUse::Unknown && !parts_.images.ProvesUse());
 }
 
 void Session::CloseServer() { // (Kyty's own ends on it, and a helper begins to)

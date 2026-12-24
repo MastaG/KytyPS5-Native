@@ -27,8 +27,9 @@ enum class ImageWork : uint8_t {
 
 // One for the process. The start's thread imports, the frame worker drops: the session keeps them apart. A thread that translates notes the frames.
 //
-// That the GPU is done with them is proven, not guessed, once ProvesUse says so: at the end of each frame's work the GPU writes the frame's id into a word of that
-// frame's (SetId::ImagesDone). One word for each, because the work can be on any of the game's queues, which run beside each other.
+// That the GPU is done with them is proven, not guessed, where ProvesUse says so: at the end of each frame's work the GPU writes the frame's id into a word of that
+// frame's (SetId::ImagesDone). One word for each, because the work can be on any of the game's queues, which run beside each other; and each set of images has words
+// of its own, so that the frames of the next upscaler say nothing about those of the last one.
 class SharedImages {
 public:
 	using Textures = std::array<Gpu::Texture, Wire::kRegions>; // in wire order
@@ -51,9 +52,9 @@ public:
 	std::optional<Textures> Import(ImageFiles&& files, const ImageLayout& layout, bool keep_output, bool marks = false);
 	// The output image, to ask the kernel for the fence of the job that writes it; -1: not kept.
 	[[nodiscard]] int OutputFile() const { return output_.Get(); }
-	bool              Drop(); // of a server that stops: freed now (true), or once the GPU is done with them
-	// Instead of Drop, when nobody knows whether the GPU will still get to them (memory/keptForGpu.h): they stay mapped until Kyty ends, and the
-	// next ones get other addresses.
+	bool              Drop(); // of a server that stops: freed now (true), or once the GPU is done with them, also with work that nobody waits for any more
+	// Instead of Drop, without proof alone, when nobody knows whether the GPU will still get to them (memory/keptForGpu.h): then nothing would ever say so. They stay
+	// mapped until Kyty ends, and the next ones get other addresses.
 	void              Keep();
 	// Frees what Drop left and the GPU is done with now. What it has not got through for so long that its end mark must be lost counts as kept from then on, but
 	// goes all the same should the mark come.
@@ -70,9 +71,8 @@ public:
 
 private:
 	static constexpr size_t kWorks = static_cast<size_t>(ImageWork::Count);
-	// The frames noted last, by their slot; 0: none. A frame that comes to the same slot kSlots later stands for the former one too: no more than kSlots frames are
-	// waited for (FrameWorker::Owe), and one that is given up for a newer one's sake makes the stop Keep.
-	using Frames = std::array<std::array<uint64_t, Gpu::kSlots>, kWorks>;
+	static constexpr size_t kSets  = Gpu::kSharedSets;
+	static_assert(kSets == Memory::kMostKept + 1 && Gpu::Get(Gpu::SetId::ImagesDone).count == kSets * kWorks * Gpu::kSlots);
 
 	enum class State : uint8_t {
 		Free,
@@ -86,14 +86,24 @@ private:
 		State                 state = State::Free;
 		std::vector<uint64_t> handles;
 		uint64_t              bytes = 0; // of them all
-		Frames                frames {};
 		double                since = 0; // Left
 	};
-	static constexpr size_t kSets          = Memory::kMostKept + 1;
+	struct Frames { // that use a set, by their slot; 0: none
+		using Ids = std::array<std::array<std::atomic<uint64_t>, Gpu::kSlots>, kWorks>;
+		Ids noted {};  // the last one
+		Ids former {}; // what stood there before the last Note, for TakeBack
+		// One that the GPU had not passed when another came to its slot. The word is the later one's from then on and says nothing of it any more, so this set is
+		// never proven. (No more than kSlots frames are waited for: FrameWorker::Owe has given it up.)
+		Ids overtaken {};
+	};
 	static constexpr double kImportWaitSec = 2.0;
 
-	[[nodiscard]] Frames Noted() const;
-	[[nodiscard]] size_t Pending(const Frames& frames) const; // how many of them the GPU has not got through
+	[[nodiscard]] volatile uint32_t* DoneWord(size_t set, size_t work, uint64_t id) const { return page_.Table(Gpu::SetId::ImagesDone, WordOf(set, work, id)); }
+	[[nodiscard]] static uint32_t    WordOf(size_t set, size_t work, uint64_t id) {
+		return static_cast<uint32_t>((set * kWorks + work) * Gpu::kSlots + id % Gpu::kSlots);
+	}
+	[[nodiscard]] bool   Passed(size_t set, size_t work, uint64_t id) const;
+	[[nodiscard]] size_t Pending(size_t set) const; // how many of its frames the GPU has not got through
 	void                 Free(Set& set); // its state is Freeing
 	std::optional<size_t> TakePlace();
 
@@ -104,13 +114,11 @@ private:
 	OwnedFd                 output_;
 	std::atomic<uint32_t>   kept_ {0}; // sets of images that stay
 
-	using Words = std::array<std::array<std::atomic<uint64_t>, Gpu::kSlots>, kWorks>;
-	Words noted_ {};  // of the set that is Mapped
-	Words former_ {}; // what stood there before the last Note, for TakeBack
+	std::array<Frames, kSets> frames_; // by set
+	std::atomic<size_t>       mapped_ {0}; // which one is Mapped, or was last
 
-	std::mutex             sets_mutex_; // for what follows; not held while the kernel maps or frees
+	std::mutex             sets_mutex_; // for these; not held while the kernel maps or frees
 	std::array<Set, kSets> sets_;
-	size_t                 mapped_ = 0; // which one is Mapped, or was last
 };
 
 } // namespace Picture::Upscale
