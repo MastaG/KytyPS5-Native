@@ -89,25 +89,25 @@ void PacketRoute::NoteColourWay(const Arrival& packet, const CapturedFrame& s, c
 	        (s.pssr_pack & kPackTonemap) != 0 ? 1 : 0, s.pssr_flags);
 }
 
-PacketRoute::Step PacketRoute::Follow(const Arrival& packet, double now) const {
+PacketRoute::Step PacketRoute::Follow(const Arrival& packet, double now, To to) const {
 	std::lock_guard lock(mutex_);
+	const Last&     last = last_[static_cast<size_t>(to)];
 	Step            step;
 	step.to         = {packet.number, packet.r.context, packet.r.width, packet.r.height, now};
 	step.generation = packet.e.context_generation;
-	step.reset      = last_.Reset(step.to, (packet.r.flags & Packet::kReset) != 0 || step.generation != generation_);
-	step.frame_ms   = last_.FrameMs(now);
+	step.reset      = last.packet.Reset(step.to, (packet.r.flags & Packet::kReset) != 0 || step.generation != last.generation);
+	step.frame_ms   = last.packet.FrameMs(now);
 	return step;
 }
 
-void PacketRoute::HandedOver(const Step& step) {
+void PacketRoute::HandedOver(const Step& step, To to) {
 	std::lock_guard lock(mutex_);
-	last_       = step.to;
-	generation_ = step.generation;
+	last_[static_cast<size_t>(to)] = {step.to, step.generation};
 }
 
 PacketRoute::State PacketRoute::All() const {
 	std::lock_guard lock(mutex_);
-	return {seen_.load(), plain_.load(), unwritten_.load(), upscaled_.load(), last_, generation_, projection_new_, status_, unwritten_since_ms_};
+	return {seen_.load(), plain_.load(), unwritten_.load(), upscaled_.load(), last_, projection_new_, status_, unwritten_since_ms_};
 }
 void PacketRoute::PutBack(const State& state) {
 	std::lock_guard lock(mutex_);
@@ -116,7 +116,7 @@ void PacketRoute::PutBack(const State& state) {
 	unwritten_          = state.unwritten;
 	upscaled_           = state.upscaled;
 	last_               = state.last;
-	generation_         = state.generation;
+
 	projection_new_     = projection_new_ || state.projection_new;
 	status_             = state.status;
 	unwritten_since_ms_ = state.unwritten_since_ms;

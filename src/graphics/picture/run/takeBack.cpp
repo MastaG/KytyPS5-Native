@@ -64,10 +64,9 @@ void Frames::TakeBack(Written::Taken& taken) {
 	} else {
 		upscaler_.TakeUseBack(Upscale::ImageWork::EarlyCopies, taken.before->id);
 	}
-	if (taken.before == nullptr) {
-		if (sequence_ == taken.id) sequence_--; // (it gets the same number again: a gap would be a missed frame to frame generation)
-		return;
-	}
+	const bool counted_here = taken.before == nullptr || taken.before->for_last_pass; // (else the frame has had its number since it was captured, and keeps it)
+	if (counted_here && taken.id != 0 && sequence_ == taken.id) sequence_--; // (it gets the same number again: a gap would be a missed frame to frame generation)
+	if (taken.before == nullptr) return;
 	taken.before->again = true;
 	if (taken.before->job_packets[0] != 0) calls_.fetch_add(1, std::memory_order_release);
 	pending_.push_front(std::move(taken.before));

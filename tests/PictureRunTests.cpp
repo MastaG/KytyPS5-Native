@@ -28,6 +28,7 @@
 #include "fakeBoard.h"
 #include "graphics/guest_gpu/pssr.h"
 #include "graphics/picture/adapters/capturedFrame.h"
+#include "graphics/picture/adapters/composite/lastPassDraw.h"
 #include "graphics/picture/adapters/frameFit.h"
 #include "graphics/picture/adapters/liveCheck.h"
 #include "graphics/picture/adapters/pssr/packetRoute.h"
@@ -1220,7 +1221,7 @@ struct Packets {
 		Run::Boundary                 out;
 		std::shared_ptr<Run::Written> written;
 		CHECK(run.frames.TakePacket(0x9000 + sent, body, static_cast<uint32_t>(std::size(body)), {}, &out, Run::WrittenNow(&written)));
-		if (out.gate != 0) run.frames.InputsPassed(out.id, true);
+		if (out.id != 0) run.frames.InputsPassed(out.id, true);
 		if (out.retire_id != 0) run.frames.OutputPassed(out.retire_id, true);
 		run.guides.Stage().FlipPassed();
 	}
@@ -1349,6 +1350,133 @@ PICTURE_TEST(RunFrameGenDoesNotGiveWayForNothing) {
 		run.changes.SetFrameGen(FrameGenMode::Off);
 		Leaves(run);
 		CHECK(until([&] { return !Upscale::IsUp(session.Now()); }));
+	}
+	g_pssr = false;
+}
+
+namespace {
+// A game that is upscaled on one of the three ways, a frame at a time, as RECORD, MARK and PRESENT go through it.
+struct AnyRoute {
+	enum class Way { InPlace, LastPass, Packets };
+	Way           way;
+	Run::GameRun& run;
+	Packets       packets {.run = run};
+	uint64_t      sent = 0, after = 0, guides = 0, resets = 0, follows = 0; // (frame generation begins anew at a number that is left out)
+
+	static Run::GameRun& New(Way way) {
+		const std::string profile = std::string(KYTY_TITLE_PROFILES) + (way == Way::InPlace ? "/PPSA01341-01.007.000-d499226cdc4b.json" : "/PPSA38500-01.002.001-4a8b2d1dc72d.json");
+		g_pssr                    = way == Way::Packets;
+		auto& run = way == Way::Packets    ? NewRun(WithPackets("fsr3"), "PPSA38500", false)
+		            : way == Way::LastPass ? NewRun({})
+		                                   : NewRun({{"KYTY_UPSCALER_PROFILE", profile}, {"KYTY_RENDER_PRESET_PATCH", ""}}, "PPSA01341");
+		if (way == Way::Packets) {
+			run.frames.Prepare();
+		} else {
+			run.title.ReadCalibration();
+			Proves(run);
+			run.changes.Apply({.upscaler = UpscalerKind::Fsr3});
+			CHECK(!run.title.Calibrating() && run.choices.UpscalesAtLastPass() == (way == Way::LastPass));
+			if (way == Way::LastPass) (void)run.title.DrewLastPass(Adapters::Composite::LastPass::Sdr); // (an upscaler starts once it was seen)
+		}
+		run.frames.StartWorker();
+		return run;
+	}
+	void Frame() {
+		uint64_t id = 0;
+		if (way == Way::Packets) {
+			packets.Send();
+			id = SequenceOf(run.frames);
+		} else {
+			auto s           = std::make_shared<Adapters::CapturedFrame>(TaaFrame());
+			s->packet        = 0x9000 + ++sent;
+			s->shader        = 7;
+			s->n.jitter[0]   = 0;
+			s->for_last_pass = run.choices.UpscalesAtLastPass();
+			CHECK(s->for_last_pass == (way == Way::LastPass));
+			s->id = s->for_last_pass ? sent : ++SequenceOf(run.frames);
+			std::shared_ptr<Run::Written> written;
+			Run::Boundary                 out;
+			QueueOf(run.frames, s);
+			(void)run.frames.TakeBoundary(s->packet, s->shader, false, &out, Run::WrittenNow(&written));
+			if (sent % 5 == 0) { // (the commands are thrown away and written once more: the same frame, with the same number)
+				run.frames.TakeBack(*written);
+				const uint64_t first = std::exchange(out, {}).id;
+				(void)run.frames.TakeBoundary(s->packet, s->shader, false, &out, Run::WrittenNow(&written));
+				run.frames.BufferEnds();
+				CHECK(out.id == first);
+			}
+			if (out.id != 0) run.frames.InputsPassed(out.id, true);
+			id = out.id;
+			run.guides.Stage().FlipPassed();
+		}
+		FrameGen::GuideFrame got;
+		bool                 there = false;
+		if (id != 0 && run.guides.Stage().Runs()) (void)Soon([&] { return there = there || run.guides.Take(after, id, &got, id); }, 20); // (the worker says that they are made)
+		if (!there) return;
+		CHECK(got.seq == id && id > after);
+		follows += id == after + 1 ? 1 : 0;
+		after = id;
+		guides++, resets += got.reset ? 1 : 0;
+		run.guides.Release(got.set);
+	}
+	template <class Done>
+	bool Until(Done done, int ms = 14000) {
+		const auto ends = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+		while (!done() && std::chrono::steady_clock::now() < ends) {
+			Frame();
+			std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		}
+		return done();
+	}
+
+private:
+	static uint64_t& SequenceOf(Run::Frames& f);
+	static void      QueueOf(Run::Frames& f, std::shared_ptr<Adapters::CapturedFrame> s);
+};
+template <auto Sequence, auto Queue>
+struct OpenRecord {
+	friend uint64_t& RecordSequence(Run::Frames& f) { return f.*Sequence; }
+	friend void      RecordQueue(Run::Frames& f, std::shared_ptr<Adapters::CapturedFrame> s) { (f.*Queue)(std::move(s)); }
+};
+template struct OpenRecord<&Run::Frames::sequence_, &Run::Frames::Queue>;
+uint64_t& RecordSequence(Run::Frames& f);
+void      RecordQueue(Run::Frames& f, std::shared_ptr<Adapters::CapturedFrame> s);
+uint64_t& AnyRoute::SequenceOf(Run::Frames& f) { return RecordSequence(f); }
+void      AnyRoute::QueueOf(Run::Frames& f, std::shared_ptr<Adapters::CapturedFrame> s) { RecordQueue(f, std::move(s)); }
+} // namespace
+
+// An upscaler waits for memory, and there is enough for frame generation, which runs beside it: on each of the three ways every frame gives it depth and motion, one
+// following the other, as with the game's own upscaler chosen. So it does where the upscaler was lost in play, and where both have waited from the start.
+PICTURE_TEST(RunGuidesBesideAWaitingUpscaler) {
+	using Upscale::Phase;
+	for (const auto way: {AnyRoute::Way::InPlace, AnyRoute::Way::LastPass, AnyRoute::Way::Packets}) {
+		for (const bool lost: {true, false}) {
+			auto&    run     = AnyRoute::New(way);
+			auto&    session = run.upscaler.Session();
+			auto&    stage   = run.guides.Stage();
+			AnyRoute game {.way = way, .run = run};
+			run.changes.SetFrameGen(FrameGenMode::Fsr3);
+			FakeBoard::g_server.there = true;
+			if (lost) {
+				CHECK(game.Until([&] { return session.Running(); }));
+				CHECK(session.GiveWay(session.Now().generation));
+			}
+			MemoryIs({.available = 100});
+			CHECK(game.Until([&] { return session.Now().phase == Phase::Waiting && !stage.Holds(); }));
+			CHECK(!run.frames.StageFacts().upscaler_ahead);
+			// Enough for frame generation, and too little for the upscaler.
+			const long need = run.upscaler.NeedMiB(UpscalerKind::Fsr3, way == AnyRoute::Way::Packets ? 1080 : 1440, 2160), cost = stage.CostMiB(run.guides.Chosen());
+			CHECK(need > cost + 128);
+			MemoryIs({.available = cost + 128 + Memory::kKeepMiB});
+			CHECK(game.Until([&] { return stage.Runs() && session.Now().phase == Phase::Waiting; }));
+			game.Frame();
+			game.guides = game.resets = game.follows = 0;
+			for (int i = 0; i < 50; i++) game.Frame();
+			CHECK(stage.Runs() && session.Now().phase == Phase::Waiting);
+			CHECK(game.guides == 50 && game.resets == 0 && game.follows == 50);
+			run.changes.SetFrameGen(FrameGenMode::Off);
+			Leaves(run);
+		}
 	}
 	g_pssr = false;
 }

@@ -652,7 +652,7 @@ inline void HandedOver(const Upscale::OwedFrame& f, const Picture::Adapters::Cap
 	const auto id     = static_cast<unsigned long long>(s.id);
 	const bool packet = s.stage == Picture::Adapters::kPssrStage;
 	if (f.id != s.id || f.gated != s.gated || f.compute_ring != s.compute_ring) Die("frame %llu: another gate than the captured frame's", id);
-	if (f.pipelining == packet || f.late_reader != packet) Die("frame %llu: a PSSR packet's frame has a late reader and no pipelining, no other has", id);
+	if (f.pipelining == packet || f.late_reader != (packet && f.gated)) Die("frame %llu: a PSSR packet's frame has no pipelining, and a late reader behind its gate, no other has", id);
 	auto n = s.n;
 	if (s.gated) { // (the sizes the server gets: the output is at most the image that was laid out for it)
 		const auto& out = LayoutOf(NU::g_run.upscaler).region[Picture::Adapters::kOutput];

@@ -1362,6 +1362,24 @@ void UiFreeDisplay() { // the display, copied between the game's composite and i
 		ShowCopy("copies the display", NU::FgHudlessDisplayCopy(d, ib), ib);
 	});
 }
+// The upscaler loses its memory in play: the game's TAA is one in place then, and gives frame generation its guides.
+void CompositeWaitsWithGuides() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "guides and a picture without UI");
+	Step("frame 1: answered", [] { Inside::FrameDone(1, true); });
+	auto& session = NU::g_run.upscaler.Session();
+	Step("the system runs short of memory", [&] { Line("  gives way: %s", YesNo(session.GiveWay(session.Now().generation))); });
+	g.Play(62, "it is on its way out");
+	Advance(2000);
+	Step("the worker looks", [] { Inside::WorkerLooksAtStop(); });
+	g.Play(63, "it waits for memory");
+	Step("after the composite of frame 63, which has drawn the game's own scene", [&] {
+		std::vector<uint32_t> ib;
+		ShowCopy("copies the display", NU::FgHudlessDisplayCopy(Display(Hud::kChannelLayout8888), ib), ib);
+	});
+	g.Play(64, "the next one");
+}
 void UiFreeReplay() { // the composite drawn once with an empty UI, then the display copied
 	RasterTaa      g;
 	const uint64_t ps = Shader(4, Inside::Profile().framegen.without_hud->composite);
@@ -1624,6 +1642,21 @@ void PssrGivesWay() { // for lack of memory: plain scaling, and the player reads
 	Step("there is room again", [&] { Line("  may start: %s", YesNo(session.RoomAgain(run))); });
 	g.Play(5, "the next one asks for the start");
 	MenuLooks();
+}
+// The upscaler has lost its memory, and frame generation runs beside plain scaling.
+void PssrWaitsWithGuides() {
+	PssrGame g;
+	g.Start();
+	g.Play(2, "upscaled, with guides");
+	Inside::FrameDone(2, true);
+	NU::OutputComplete(2, true);
+	auto& session = NU::g_run.upscaler.Session();
+	Step("the system runs short of memory", [&] { Line("  gives way: %s", YesNo(session.GiveWay(session.Now().generation))); });
+	g.Play(3, "it is on its way out");
+	Advance(2000);
+	Step("the worker looks", [] { Inside::WorkerLooksAtStop(); });
+	g.Play(4, "it waits for memory: plain scaling, with guides that begin a history");
+	g.Play(5, "the next one follows it");
 }
 void PssrOutside() {
 	PssrGame g;
@@ -1969,6 +2002,7 @@ const std::vector<Case>& Cases() {
 		    {"pssr_busy", "a slot whose output was never read", table, With(packets, fsr3), PssrBusy, true},
 		    {"pssr_memory", "no room for the upscaler", table, With(packets, fsr3), PssrMemory, true},
 		    {"pssr_gives_way", "the upscaler loses its memory in play", table, With(packets, fsr3), PssrGivesWay, true},
+		    {"pssr_waits_guides", "the upscaler loses its memory in play, with frame generation", table, With(packets, With(fsr3, guides)), PssrWaitsWithGuides, true},
 		    {"pssr_settings", "a frame generation the route does not take", table, With(packets, With(fsr3, {"KYTY_FRAMEGEN=mako", "KYTY_MAKO_FG_VARIANT=program"})), PssrFrameGenChoice, true},
 		    {"pssr_outside", "the route asked for where it does not exist", table, With(packets, fsr3), PssrOutside},
 		    {"pssr_old_profile", "Pro mode with a profile from an older Kyty", table, With(old, With(fsr3, {"KYTY_NATIVE_PSSR=hlx-hdr"})), PssrUnknown, true},
@@ -2026,6 +2060,7 @@ const std::vector<Case>& Cases() {
 		    {"composite_stops_meanwhile", "the upscaler is stopped under the last pass", table, With(planned, With(fsr3, guides)), CompositeStopsMeanwhile},
 		    {"composite_unread", "guest memory that cannot be read for a while", table, With(planned, fsr3), CompositeUnread},
 		    {"composite_guides", "with frame generation", table, With(planned, With(fsr3, guides)), CompositeGuides},
+		    {"composite_waits_guides", "the upscaler loses its memory in play, with frame generation", table, With(planned, With(fsr3, guides)), CompositeWaitsWithGuides},
 		    {"composite_guides_between", "a frame with guides alone among upscaled ones", table, With(planned, With(fsr3, guides)), CompositeGuidesBetween},
 		    {"composite_turns", "turns with the game's own upscaler", table, With(planned, With(fsr3, With(guides, {"KYTY_NATIVE_UPSCALER_AB=0.02"}))),
 		     CompositeTurns},

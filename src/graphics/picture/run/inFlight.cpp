@@ -81,7 +81,7 @@ void InFlight::Owe(const std::shared_ptr<const CapturedFrame>& s) {
 	f->gated        = s->gated;
 	f->compute_ring = s->compute_ring;
 	f->pipelining   = s->stage != kPssrStage;
-	f->late_reader  = s->stage == kPssrStage;
+	f->late_reader  = s->gated && s->stage == kPssrStage;
 	f->carried      = s;
 	worker_.Owe(std::move(f));
 	worker_.Start();

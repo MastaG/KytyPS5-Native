@@ -54,25 +54,29 @@ Pssr::Reason Frames::PacketsClosed() const {
 	if (run.failed != Upscale::FailedAt::None || Upscale::StopAhead(run)) return Pssr::Reason::Unavailable;
 	return run.phase == Upscale::Phase::Building ? Pssr::Reason::Layout : Pssr::Reason::None;
 }
-// A packet with a sound contract to the upscaler. None: its work is in `out`.
-Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, uint64_t packet, uint64_t id, Boundary* out) {
+// A packet with a sound contract as a frame: for the upscaler, and for frame generation whoever writes its picture.
+Frames::FramePtr Frames::FrameOfPacket(const Pssr::Arrival& p, uint64_t packet, uint64_t id) {
+	const auto& camera   = title_.Profile().camera;
+	const bool  compress = title_.Switches().pssr.tonemap && Upscale::Of(choices_.Now().upscaler).tonemapped && Pssr::HasExposureImage(p.r);
+	const auto  s        = std::make_shared<Frame>(
+	    Pssr::FrameOf(p.r, p.e, {.id = id, .number = p.number, .packet = packet, .compress = compress, .shadow_repair = title_.Switches().pssr.repair_shadows,
+	                             .near_plane = camera.near_plane, .far_plane = camera.far_plane, .fov_y = camera.fov_y}));
+	guides_.PacketFlags(s->pssr_flags);
+	s->pssr_fov = packets_.FieldOfView(p, LiveFovWanted());
+	return s;
+}
+// To the upscaler. None: its work is in `out`.
+Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, const FramePtr& s, Boundary* out) {
 	using Pssr::Reason;
 	if (!choices_.Upscales()) return Reason::Own;
 	if (choices_.Now().framegen != FrameGenMode::Off && !guides_.ForPackets()) return Reason::Settings;
 	if (const Reason closed = PacketsClosed(); closed != Reason::None) return closed;
 
-	const auto& camera   = title_.Profile().camera;
-	const bool  wants    = Upscale::Of(choices_.Now().upscaler).tonemapped;
-	const bool  compress = title_.Switches().pssr.tonemap && wants && Pssr::HasExposureImage(p.r);
-	const auto  s        = std::make_shared<Frame>(
-	    Pssr::FrameOf(p.r, p.e, {.id = id, .number = p.number, .packet = packet, .compress = compress, .shadow_repair = title_.Switches().pssr.repair_shadows,
-	                             .near_plane = camera.near_plane, .far_plane = camera.far_plane, .fov_y = camera.fov_y}));
-	guides_.PacketFlags(s->pssr_flags);
-	packets_.NoteColourWay(p, *s, title_.Switches().pssr.tonemap && !compress ? (wants ? "exposure" : "upscaler") : nullptr);
+	const bool compressed = (s->pssr_pack & Pssr::kPackTonemap) != 0, wants = Upscale::Of(choices_.Now().upscaler).tonemapped;
+	packets_.NoteColourWay(p, *s, title_.Switches().pssr.tonemap && !compressed ? (wants ? "exposure" : "upscaler") : nullptr);
 	const auto step = packets_.Follow(p, MonoSec());
 	s->n.reset      = step.reset ? 1 : 0;
 	s->n.frame_ms   = step.frame_ms;
-	s->pssr_fov     = packets_.FieldOfView(p, LiveFovWanted());
 	if (upscaler_.Ask(*s, Unchecked()) != Admission::Takes) return Reason::Starting;
 
 	const auto&         input = upscaler_.Images().region[kColor];
@@ -86,9 +90,25 @@ Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, uint64_t packet, uint
 	if (!upscaler_.ReadyFor(*s)) return Reason::Layout;
 	if ((choices_.Offered() || emulator_.pssr_session().on) && Insert(s, p.compute_ring, false, out)) {
 		packets_.HandedOver(step);
+		if (s->fg_set >= 0) packets_.HandedOver(step, Pssr::PacketRoute::To::FrameGen);
 		return Reason::None;
 	}
 	return upscaler_.Session().Running() ? Reason::Pack : Reason::Unavailable;
+}
+// Of a packet that is scaled plainly: its depth, motion, jitter and camera say the same of the scene whoever makes the picture. (Plain scaling takes the jitter out of
+// the picture, as an upscaler does, and writes the same output; the exposure is nothing that frame generation is told.)
+void Frames::InsertPacketGuides(const Pssr::Arrival& p, const FramePtr& s, FrameTables& at, Boundary* out) {
+	using To          = Pssr::PacketRoute::To;
+	const auto images = guides_.ForPackets() ? guides_.ImagesFor(s->n.output) : Gpu::LateBuffer::Use {}; // (until the copies are written)
+	if (!ChooseWriter({.way = Way::Packet, .guides = images && page_.Page().Ready()}).guides) return;
+	const auto step = packets_.Follow(p, MonoSec(), To::FrameGen);
+	s->n.reset      = step.reset ? 1 : 0;
+	s->n.frame_ms   = step.frame_ms;
+	SetExtents(*s);
+	guides_.Emit(*s, at.slot, at.used, at.compute_ring, out->before);
+	if (!InsertGuidesOnly(s, out)) return;
+	out->id = s->id;
+	packets_.HandedOver(step, To::FrameGen);
 }
 
 void Frames::PacketDispatch(uint64_t shader, uint64_t table) {
@@ -135,12 +155,15 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 			} else {
 				sequence_ = id;
 				if (written) written->frames.push_back({.id = id, .before = nullptr});
-				reason    = Pssr::UpscalerContract(p.r, p.e, p.verdict) ? UpscalePacket(p, packet, id, out) : Reason::Contract;
+				const auto s = Pssr::UpscalerContract(p.r, p.e, p.verdict) ? FrameOfPacket(p, packet, id) : nullptr;
+				reason       = s != nullptr ? UpscalePacket(p, s, out) : Reason::Contract;
 				if (reason != Reason::None) {
 					*out           = Boundary {};
 					out->retire_id = id; // (the table is read until then)
 					packet_outputs_.Scaled(id);
-					plain = {SetId::Slot, static_cast<uint32_t>(id % kSlots) * Gpu::kTablesPerSlot};
+					FrameTables at {page_.Page(), static_cast<uint32_t>(id % kSlots), place.compute_ring};
+					plain = at.Take(2);
+					if (s != nullptr) InsertPacketGuides(p, s, at, out);
 				}
 			}
 		}

@@ -10,7 +10,7 @@ title PPSA38500 01.002.001
   drops the TAA beforehand: no
   inserts work at the TAA: no
   control page:
-  asked for: start yes, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 2
+  asked for: start yes, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 3
   helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
   composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
@@ -23,6 +23,10 @@ title PPSA38500 01.002.001
   helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
   composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+
+[the guide buffer]
+  guide buffer: 0x11820000 bytes, planes 4 of 1282x720, pitch 1344, 0x3c0000 bytes each, pictures without UI at 0x5a00000, 0x1fb0000 bytes each
+  log: {"event":"error","what":"frame generation guide buffer"}
 
 [the helper starts]
   layout: magic 314c484b, 6 images, 0x7eb0000 bytes, flags 0x58, pad 0x0
@@ -38,19 +42,11 @@ title PPSA38500 01.002.001
   r_reactive_mask                      at 0x3840000, 0x384000 bytes, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
   r_transparency_and_composition_mask  at 0x3bd0000, 0x384000 bytes, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
   rw_upscaled_output                   at 0x3f60000, 0x3f48000 bytes, 3840x2160, pitch 3840, format 71, 8 bytes a pixel
+  guide buffer: 0x11820000 bytes, planes 4 of 1282x720, pitch 1344, 0x3c0000 bytes each, pictures without UI at 0x5a00000, 0x1fb0000 bytes each
+  log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.4 (Kyty)","render_h":1440,"output_h":2160,"answer":"fits","need_mib":706,"given_back_mib":0,"available_mib":6000,"swappable_mib":500,"gpu_mib":5000,"gpu_limit_mib":14000}
   log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.4 (Kyty)","render_h":1440,"output_h":2160,"answer":"fits","need_mib":706,"given_back_mib":0,"available_mib":6000,"swappable_mib":500,"gpu_mib":5000,"gpu_limit_mib":14000}
   log: {"event":"hlx_start_failed","why":"layout_status","errno":0,"status":1,"connect_ms":0,"layout_ms":0,"limit_ms":40000}
   log: {"event":"error","what":"hlx server","bytes":132841472}
-
-[the guide buffer]
-  r_input_color_jittered               at 0x0, 0x1c20000 bytes, 2560x1440, pitch 2560, format 71, 8 bytes a pixel
-  r_input_depth                        at 0x1c20000, 0xe10000 bytes, 2560x1440, pitch 2560, format 22, 4 bytes a pixel
-  r_input_motion_vectors               at 0x2a30000, 0xe10000 bytes, 2560x1440, pitch 2560, format 29, 4 bytes a pixel
-  r_reactive_mask                      at 0x3840000, 0x384000 bytes, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
-  r_transparency_and_composition_mask  at 0x3bd0000, 0x384000 bytes, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
-  rw_upscaled_output                   at 0x3f60000, 0x3f48000 bytes, 3840x2160, pitch 3840, format 71, 8 bytes a pixel
-  guide buffer: 0x11820000 bytes, planes 4 of 1282x720, pitch 1344, 0x3c0000 bytes each, pictures without UI at 0x5a00000, 0x1fb0000 bytes each
-  log: {"event":"error","what":"frame generation guide buffer"}
 
 [the first upscaled frame: the helper has answered]
   control page:
@@ -60,7 +56,8 @@ title PPSA38500 01.002.001
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight:; gates open for: 1
   composite: last pass 0, frame without its TAA 0, early depth and motion of 61, early mask of 61, game's TAA kept 0, refused size 0x0
-  guide sets (0 free, 1 queued, 2 complete): 0 0 0 0 0 0; newest frame with guides 0, without UI 0
+  guide sets (0 free, 1 queued, 2 complete): 2 0 0 0 0 0; newest frame with guides 1, without UI 1
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
 
 [frame 62: TAA]
   drops the TAA beforehand: no
@@ -103,7 +100,8 @@ title PPSA38500 01.002.001
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight:; gates open for: 1
   composite: last pass 0, frame without its TAA 62, early depth and motion of 62, early mask of 62, game's TAA kept 0, refused size 0x0
-  guide sets (0 free, 1 queued, 2 complete): 0 0 0 0 0 0; newest frame with guides 0, without UI 0
+  guide sets (0 free, 1 queued, 2 complete): 2 0 0 0 0 0; newest frame with guides 1, without UI 1
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
   log: {"event":"early_guides","invocation":62,"render":[2560,1440]}
 
 [frame 62: the last pass, which is held up for 2 s after its first look]
@@ -111,7 +109,7 @@ title PPSA38500 01.002.001
   inserts work at the composite: yes
   the picture comes from: the game's pass; the game's pass is dropped: no; guides for frame generation: yes
   id 2, gate none, opens at 0, skip_dispatch 0, reads_later 0, retire_id 0, reads_images 1, early_copies 0
-  frame 2: route 5, waits at the gate: no, compute ring: no, guide set 0, source 62
+  frame 2: route 5, waits at the gate: no, compute ring: no, guide set 1, source 62
     render 2560x1440, output 3840x2160, jitter 0.125 0.375, motion scale 1 1, 16.6667 ms, pre-exposure 1, new history 1
     camera near 1e+30, far 0.125, fov 1.17601, unit 1, exposure 1
     images: r_input_color_jittered 2560x1440 r_input_depth 2560x1440 r_input_motion_vectors 2560x1440 r_reactive_mask 2560x1440 rw_upscaled_output 3840x2160
@@ -126,13 +124,14 @@ title PPSA38500 01.002.001
   the draw's user data 2: the game's
   control page:
     01500: 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
-    01540: 00000000 00046200 000ec400 01016fac 003c0000 00046200 000ec400 0101dfac 000009ff 00000000 00000001 00000000 ........ ........ ........ ........
+    01540: 00f00000 00046200 000ec400 01016fac 012c0000 00046200 000ec400 0101dfac 000009ff 00000000 00000001 00000000 ........ ........ ........ ........
   asked for: start no, stop yes, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
   helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight: 2; gates open for: 1
   composite: last pass 0, frame without its TAA 0, early depth and motion of 62, early mask of 62, game's TAA kept 0, refused size 0x0
-  guide sets (0 free, 1 queued, 2 complete): 1 0 0 0 0 0; newest frame with guides 2, without UI 0
-    set 0: frame 2, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+  guide sets (0 free, 1 queued, 2 complete): 2 1 0 0 0 0; newest frame with guides 2, without UI 1
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
   log: {"event":"composite_without_job","invocation":2,"count":1}
 
 [the worker looks]
@@ -141,5 +140,6 @@ title PPSA38500 01.002.001
   helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight: 2; gates open for: 1
   composite: last pass 0, frame without its TAA 0, early depth and motion of 62, early mask of 62, game's TAA kept 0, refused size 0x0
-  guide sets (0 free, 1 queued, 2 complete): 1 0 0 0 0 0; newest frame with guides 2, without UI 0
-    set 0: frame 2, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+  guide sets (0 free, 1 queued, 2 complete): 2 1 0 0 0 0; newest frame with guides 2, without UI 1
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1

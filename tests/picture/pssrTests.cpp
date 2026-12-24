@@ -141,6 +141,24 @@ PICTURE_TEST(PssrFollows) {
 	CHECK(next(p, 1.08).reset);
 }
 
+// Packets that are scaled plainly give frame generation their guides, one following the other. The upscaler has missed them.
+PICTURE_TEST(PssrFollowsForFrameGen) {
+	using To = PacketRoute::To;
+	PacketRoute r;
+	r.HandedOver(r.Follow(Sent(1), 1)), r.HandedOver(r.Follow(Sent(1), 1, To::FrameGen), To::FrameGen);
+	for (uint64_t n = 2; n <= 4; n++) {
+		const auto step = r.Follow(Sent(n), 1 + 0.03125 * static_cast<double>(n - 1), To::FrameGen);
+		CHECK(!step.reset && step.frame_ms == 31.25f);
+		r.HandedOver(step, To::FrameGen);
+	}
+	const auto kept = r.All();
+	CHECK(r.Follow(Sent(5), 1.125).reset && !r.Follow(Sent(5), 1.125, To::FrameGen).reset);
+	r.HandedOver(r.Follow(Sent(5), 1.125, To::FrameGen), To::FrameGen);
+	CHECK(r.Follow(Sent(5), 1.125, To::FrameGen).reset);
+	r.PutBack(kept); // (its commands were thrown away)
+	CHECK(!r.Follow(Sent(5), 1.125, To::FrameGen).reset);
+}
+
 PICTURE_TEST(PssrFieldOfView) {
 	PacketRoute   r;
 	const Arrival p = Sent();

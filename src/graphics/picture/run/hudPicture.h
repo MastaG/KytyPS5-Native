@@ -35,6 +35,9 @@ public:
 	// which were met.
 	[[nodiscard]] Control::HudMiss Miss();
 
+	// Told at each TAA of a title that is upscaled at its last pass: whether that pass will draw the upscaler's picture, or the game's own scene.
+	void LastPassShows(bool upscaled) { shows_upscaled_.store(upscaled, std::memory_order_relaxed); }
+
 	[[nodiscard]] bool Wanted() const; // now, for any way
 	bool               IsPass(uint64_t shader); // the title's pass that draws the scene into the display, of the output it has now
 
@@ -79,6 +82,7 @@ private:
 	std::array<std::atomic<bool>, 2> made_ {};             // in SDR, in HDR: there has been one, so the passes are the profile's
 	std::atomic<uint64_t>            display_shader_ {0};  // the pixel shader of the last draw into a display buffer
 	std::array<std::atomic<bool>, 2> told_unknown_ {};     // the same two
+	std::atomic<bool>                shows_upscaled_ {false};
 };
 
 } // namespace Picture::Run

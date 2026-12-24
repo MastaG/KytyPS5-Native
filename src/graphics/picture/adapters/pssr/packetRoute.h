@@ -1,6 +1,8 @@
 // The way of a game's PSSR packets through Kyty: what is remembered from one to the next, what became of each, and what is said about it.
 #pragma once
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <mutex>
 
@@ -60,27 +62,33 @@ public:
 	// Says what the copy of the colours does, when that changes, and once why they are not compressed although the player asked for it.
 	void NoteColourWay(const Arrival& packet, const CapturedFrame& s, const char* why_not_compressed);
 
-	// How the packet follows the last one that was handed over.
+	// How the packet follows the last one that was handed over to the same. Frame generation gets its guides from more packets than the upscaler, which misses those
+	// that are scaled plainly: each has a history of its own.
+	enum class To : uint8_t { Upscaler, FrameGen, Count };
 	struct Step {
 		History  to;
 		uint32_t generation = 0; // of the game's PSSR context
 		bool     reset      = false;
 		float    frame_ms   = 0;
 	};
-	Step Follow(const Arrival& packet, double now) const;
-	void HandedOver(const Step& step); // the upscaler has got it: the next one follows it
+	Step Follow(const Arrival& packet, double now, To to = To::Upscaler) const;
+	void HandedOver(const Step& step, To to = To::Upscaler); // it has got it: the next one follows it
 
 	struct Status {
 		int64_t     plain_since_ms = 0; // plain scaling has written every frame since then; 0: the last was upscaled
 		const char* plain_reason   = nullptr;
 		int64_t     unwritten_ms   = -1; // for how long nothing has written the output; -1: no packet has come yet
 	};
+	struct Last { // the last packet handed over
+		History  packet;
+		uint32_t generation = 0;
+	};
+	using Lasts = std::array<Last, static_cast<size_t>(To::Count)>;
 	// All of it that a packet changes: commands that are thrown away are written once more from where they began (run/written.h).
 	struct State {
 		uint64_t seen = 0, plain = 0, unwritten = 0;
 		int      upscaled = 0;
-		History  last;
-		uint32_t generation     = 0;
+		Lasts    last;
 		bool     projection_new = false;
 		Status   status;
 		int64_t  unwritten_since_ms = 0;
@@ -108,8 +116,7 @@ private:
 
 	mutable std::mutex mutex_; // over all below
 	LogGate            gate_;
-	History            last_; // the last packet handed over
-	uint32_t           generation_ = 0;
+	Lasts              last_;
 	float              projection_[16] {};
 	bool               projection_new_ = false;
 	uint64_t           matched_ = 0, missed_ = 0;

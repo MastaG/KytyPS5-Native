@@ -10,7 +10,7 @@
 // some 1.5 ms (Gpu::TryRead). A line of the log that is made under it, here or in whatever is called, is written after it (QuietLock). What takes long
 // goes to a thread that is made under it: the upscaler's start, what follows the check of the first frames, the way back of the game's memory.
 // Out of the picture path, and to HudPicture, go only these calls under it, each of which stores or reads a few words: of Run::Emulator picture_made,
-// pssr_session, pro_mode and mako_variant, and HudPicture::CopyUpscaled. The golden test ends at most others, and at a line written under the lock.
+// pssr_session, pro_mode and mako_variant, and HudPicture::CopyUpscaled and LastPassShows. The golden test ends at most others, and at a line written under the lock.
 // It is taken before the locks of Session, FrameWorker, LentMemory, RoleImages and the adapters, never after one of them. Nothing outside this class can
 // take it.
 #pragma once
@@ -175,7 +175,8 @@ private:
 	bool                               OtherLastPass();
 	bool                               LastPassCanTake(const Frame& s);
 	Adapters::Composite::Copies        EarlyCopies(const Frame& s, const Adapters::FrameTables& at, Boundary* out);
-	bool                               HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring, Boundary* out, WrittenNow written);
+	std::optional<bool>                HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring, Boundary* out, WrittenNow written);
+	bool                               InsertGuidesAtTaa(const FramePtr& s, bool compute_ring, Boundary* out, WrittenNow written);
 	[[nodiscard]] bool                 InputUnusable(); // no frame of this game's, or of this scene's, can be read
 	[[nodiscard]] bool                 UpscalerAhead(const Upscale::Machine& run); // its start is ahead or under way: frame generation waits
 	// fsr3Capture.cpp
@@ -203,7 +204,9 @@ private:
 	// pssrRoute.cpp
 	bool                         LiveFovWanted();
 	Adapters::Pssr::Reason       PacketsClosed() const;
-	Adapters::Pssr::Reason       UpscalePacket(const Adapters::Pssr::Arrival& p, uint64_t packet, uint64_t id, Boundary* out);
+	FramePtr                     FrameOfPacket(const Adapters::Pssr::Arrival& p, uint64_t packet, uint64_t id);
+	Adapters::Pssr::Reason       UpscalePacket(const Adapters::Pssr::Arrival& p, const FramePtr& s, Boundary* out);
+	void                         InsertPacketGuides(const Adapters::Pssr::Arrival& p, const FramePtr& s, Adapters::FrameTables& at, Boundary* out);
 	// compositeRoute.cpp
 	void     NoteLastPass(Adapters::Composite::LastPass pass);
 	void     NoteStrictFrame(const Frame& s) const;

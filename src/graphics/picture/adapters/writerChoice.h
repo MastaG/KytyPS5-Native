@@ -29,7 +29,8 @@ Admission Admit(const AdmissionFacts& f);
 
 enum class Way : uint8_t { // how the game asks for its picture
 	InPlace,  // passes of its own write it, FSR 3 or a TAA, and the upscaler's picture goes where theirs went
-	HandOver, // a TAA whose result a last pass shows, and that last pass is to show the upscaler's picture: nothing is upscaled yet
+	HandOver, // a TAA whose result a last pass shows, and that last pass is to show the upscaler's picture: nothing is upscaled yet. Writer::Game: that pass
+	          // does not get it, and the TAA is one InPlace
 	LastPass, // that pass
 	Packet,   // a PSSR packet: there is no pass of the game's that could do it
 };

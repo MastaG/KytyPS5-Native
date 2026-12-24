@@ -263,7 +263,8 @@ bool Frames::Insert(const FramePtr& s, bool compute_ring, bool reader, Boundary*
 	FrameTables  at {page_.Page(), static_cast<uint32_t>(s->id % kSlots), compute_ring};
 	SetExtents(*s); // (before anything is copied from the frame, for whoever writes it)
 	if (f.way == Way::InPlace && !f.takes) NoteMissed(s->n.render, s->n.output);
-	if (!packet && choice.writer == Writer::PlainScale) return InsertStandIn(s, choice, at, out);
+	if (packet && choice.writer != Writer::Upscaler) return false; // (TakePacket scales it plainly)
+	if (choice.writer == Writer::PlainScale) return InsertStandIn(s, choice, at, out);
 	if (choice.writer != Writer::Upscaler && !choice.guides) return false;
 
 	FrameFit fit;
@@ -271,6 +272,7 @@ bool Frames::Insert(const FramePtr& s, bool compute_ring, bool reader, Boundary*
 		fit    = FitOf(*s);
 		f.fits = fit.ok; // (Decide has asked the same for a frame of passes; for a packet nobody has)
 		choice = ChooseWriter(f);
+		if (packet && choice.writer != Writer::Upscaler) return false;
 	}
 	out->id       = s->id;
 	out->gate     = reinterpret_cast<uint64_t>(&flight_.Worker().GateWords()[at.slot]);
@@ -358,8 +360,9 @@ Composite::Copies Frames::EarlyCopies(const Frame& s, const FrameTables& at, Bou
 	return copies;
 }
 // At the TAA. The game's later passes work at the render size, so nothing is upscaled here: the TAA's place is taken by a copy of the scene
-// with its exposure, or the TAA stays when a later pass needs what it writes.
-bool Frames::HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring, Boundary* out, WrittenNow written) {
+// with its exposure, or the TAA stays when a later pass needs what it writes. The answer: whether there is work in `out`; none where the last pass will not
+// get this frame, for the upscaler waits, starts or stops, or does not take it: then the game's TAA runs and its last pass shows the game's own scene.
+std::optional<bool> Frames::HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring, Boundary* out, WrittenNow written) {
 	const Frame&         s = *taa;
 	const LastPassChange change(*this, written);
 	// (the strict rules want exact copies, made in the order of the graphics ring, where the last pass is)
@@ -370,7 +373,8 @@ bool Frames::HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring
 	f.fits                    = f.takes && (!strict || (!compute_ring && title_.Switches().taa.early_guides && Composite::ExactCopies(s, upscaler_.Images().region)));
 	f.game_resolves           = f.fits && (KeepTaa().NextFrame() || s.keep_taa);
 	const WriterChoice choice = ChooseWriter(f);
-	if (choice.writer != Writer::LaterPass) return false;
+	hud_.LastPassShows(choice.writer == Writer::LaterPass);
+	if (choice.writer != Writer::LaterPass) return std::nullopt;
 	const FrameTables at {page_.Page(), static_cast<uint32_t>(s.id % kSlots), compute_ring};
 	handover_.Arm(taa, EarlyCopies(s, at, out), !choice.drop_pass);
 	const uint32_t rank = title_.Switches().taa.glint_rank; // (before the game's bloom spreads single bright pixels)
@@ -382,6 +386,22 @@ bool Frames::HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring
 	}
 	out->before.insert(out->before.end(), copy.begin(), copy.end());
 	out->skip_dispatch = true;
+	return true;
+}
+
+// A TAA whose frame the last pass does not get is one in place, as with the game's own upscaler chosen: frame generation takes its depth and motion here. The frame
+// is counted here too, for no last pass will.
+bool Frames::InsertGuidesAtTaa(const FramePtr& s, bool compute_ring, Boundary* out, WrittenNow written) {
+	const auto images = title_.Verified() && !s->refused ? guides_.ImagesFor(s->n.output) : Gpu::LateBuffer::Use {}; // (until the copies are written)
+	if (!ChooseWriter({.way = Way::InPlace, .guides = images && page_.Page().Ready()}).guides) return false;
+	s->id            = sequence_ + 1;
+	s->for_last_pass = false;
+	SetExtents(*s);
+	FrameTables at {page_.Page(), static_cast<uint32_t>(s->id % kSlots), compute_ring};
+	guides_.Emit(*s, at.slot, at.used, compute_ring, out->before);
+	if (!InsertGuidesOnly(s, out)) return false;
+	out->id = sequence_ = s->id;
+	if (written) written->frames.back().id = s->id; // (Claim's)
 	return true;
 }
 
@@ -403,7 +423,10 @@ bool Frames::Take(uint64_t packet, uint64_t shader, bool compute_ring, bool read
 	const auto      s = Claim(packet, shader, written);
 	if (s == nullptr) return false;
 	emulator_.picture_made(*s);
-	if (s->for_last_pass) return HandOver(s, compute_ring, out, written);
+	if (s->for_last_pass) {
+		const auto handed_over = HandOver(s, compute_ring, out, written);
+		return handed_over ? *handed_over : InsertGuidesAtTaa(s, compute_ring, out, written);
+	}
 	return Insert(s, compute_ring, reader, out);
 }
 

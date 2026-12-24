@@ -35,7 +35,7 @@ HudPicture::Now::Now(const HudPicture& of): images(of.guides_.Images().Enter()) 
 	if (images && of.Wanted()) ways = of.WaysNow();
 }
 Hud::Ways HudPicture::WaysNow() const {
-	return Hud::WaysFor(title_.Profile(), {.upscaler_draws = choices_.UpscalesAtLastPass(),
+	return Hud::WaysFor(title_.Profile(), {.upscaler_draws = choices_.UpscalesAtLastPass() && shows_upscaled_.load(std::memory_order_relaxed),
 	                                       .hdr            = title_.LastPassIsHdr(),
 	                                       .display_copies = title_.Switches().framegen.hudless_display});
 }

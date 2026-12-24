@@ -23,6 +23,8 @@
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/frame.h"
+#include "graphics/picture/upscale/session.h"
+#include "graphics/picture/upscale/sessionState.h"
 
 namespace Picture::Run {
 
@@ -108,8 +110,9 @@ void Frames::FirstTaaRun() {
 	});
 }
 Taa::Adapter::Route Frames::TaaRoute() const {
-	const auto* exact = title_.ExactInputs();
-	return {.exact          = choices_.Upscales() && !title_.Calibrating() ? exact : nullptr,
+	const auto* exact = title_.ExactInputs(); // (for an upscaler, not for one that has failed or waits for memory: then the frames are as with the game's own)
+	const bool  asks  = choices_.Upscales() && !title_.Calibrating() && upscaler_.Session().Now().failed == Upscale::FailedAt::None;
+	return {.exact          = asks ? exact : nullptr,
 	        .creation_flags = upscaler_.Flags()};
 }
 void Frames::TakeRun(const Taa::Run& run, Frame s, WrittenNow written) {

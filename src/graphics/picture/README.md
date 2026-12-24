@@ -77,6 +77,8 @@ with `native_gpu/`, `guest_gpu/` or `presentation/`.
    motion for frame generation (the guides), an end mark, a gate, and the copy of the picture back. `run/inFlight.cpp` hands the frame to the frame worker.
    The commands after the gate stay with the CPU until it opens (`native_gpu/nativeShadow.cpp`). A translation that is thrown away, to be made once more or
    not at all, takes its frames back (`run/takeBack.cpp`): what is done for a frame here counts only once its commands go to the GPU.
+   The guides do not depend on the upscaler: a frame that it does not take, for it waits for memory, starts, stops or has failed, gives them all the same. On the
+   way of a last pass that is at the game's TAA, which runs then; a packet that is scaled plainly has them beside that.
 6. MARK, `native_gpu/nativeShadow.cpp`. The GPU has passed the end mark: the copies are made. `run/marks.h` tells the frame worker.
 7. The frame worker's thread, `upscale/frameWorker.cpp` with `run/inFlight.cpp`. It says that the frame's guides are made (`framegen/roleImages`). It sends the
    frame's numbers over a socket (`upscale/helperLink`) to the server, a helper program or Kyty's own FSR 3.1 on a thread in this process (`upscale/fsr31/`),

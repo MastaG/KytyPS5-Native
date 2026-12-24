@@ -19,7 +19,7 @@ WriterChoice ChooseWriter(const WriterFacts& f) {
 		const bool replaces = f.way == Way::LastPass || (f.way == Way::InPlace && !f.pass_must_run) || must_not_run;
 		return {.writer = Writer::Upscaler, .drop_pass = replaces, .guides = f.guides};
 	}
-	if (f.way == Way::Packet) return {.writer = Writer::PlainScale}; // (put together apart from the frame: it takes no copies along)
+	if (f.way == Way::Packet) return {.writer = Writer::PlainScale, .guides = f.guides};
 	if (must_not_run) return {.writer = Writer::PlainScale, .drop_pass = true, .guides = f.guides};
 	return {.writer = Writer::Game, .guides = f.guides};
 }
