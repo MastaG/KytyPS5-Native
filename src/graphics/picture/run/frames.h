@@ -177,7 +177,7 @@ private:
 	Adapters::Composite::Copies        EarlyCopies(const Frame& s, const Adapters::FrameTables& at, Boundary* out);
 	bool                               HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring, Boundary* out, WrittenNow written);
 	[[nodiscard]] bool                 InputUnusable(); // no frame of this game's, or of this scene's, can be read
-	[[nodiscard]] bool                 UpscalerAhead(); // its start is ahead or under way: frame generation waits
+	[[nodiscard]] bool                 UpscalerAhead(const Upscale::Machine& run); // its start is ahead or under way: frame generation waits
 	// fsr3Capture.cpp
 	void CheckCode();
 	void FollowGameSize();

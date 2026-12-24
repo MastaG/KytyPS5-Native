@@ -369,7 +369,6 @@ void Upscaler::Watch() {
 			if (begins_) watched_.frame = *std::exchange(begins_, std::nullopt); // (the next start can come between two looks)
 		}
 		looks = Look();
-		if (!looks) comes_soon_.store(false, std::memory_order_release); // (after the word that a start is ahead: frame generation does not slip in between)
 	}
 }
 // False: there is nothing to look at before the next start.
@@ -429,7 +428,7 @@ bool Upscaler::LookForItsReturn(const Upscale::Machine& run) {
 		        event, UpscalerName(run.kind), Memory::Name(wait), watched_.back.CalmSec(), need, back, now.available, now.stall, now.gpu, now.gpu_limit);
 	};
 	if (wait != Wait::None) {
-		comes_soon_.store(wait == Wait::Settling && watched_.back.ChecksLeft() <= kSoon, std::memory_order_release);
+		soon_.store(wait == Wait::Settling && watched_.back.ChecksLeft() <= kSoon ? run.generation : 0, std::memory_order_release);
 		if (watched_.told == 0 || MonoSec() - watched_.told >= kToldSec) {
 			watched_.told = MonoSec();
 			log("upscaler_waits");

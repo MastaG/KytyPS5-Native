@@ -472,8 +472,7 @@ IdleTime::Answer Frames::Idle() const { // (a comparison leaves it without frame
 bool Frames::InputUnusable() { // (a check that gave up can still pass later)
 	return (title_.Check().GaveUp() && !title_.Verified()) || (JitterRefused() && !title_.Calibrating());
 }
-bool Frames::UpscalerAhead() {
-	const auto run  = upscaler_.Session().Now();
+bool Frames::UpscalerAhead(const Upscale::Machine& run) {
 	const bool busy = Upscale::Busy(run, choices_.Upscales()); // (a start that failed is over)
 	if (!busy || !Upscale::MayStart(run)) return busy;
 	// Still to be asked for. Not one that cannot come here, or not in this scene: frame generation would wait for it for ever.
@@ -482,7 +481,8 @@ bool Frames::UpscalerAhead() {
 }
 
 FrameGen::Stage::Facts Frames::StageFacts() {
-	return {.upscaler_ahead = UpscalerAhead(), .upscaler_soon = upscaler_.ComesSoon(), .measuring = title_.Calibrating(), .unusable = !title_.PssrSession() && InputUnusable()};
+	const auto run = upscaler_.Session().Now(); // (one look for both: the end of its wait does not slip in between)
+	return {.upscaler_ahead = UpscalerAhead(run), .upscaler_soon = upscaler_.ComesSoon(run), .measuring = title_.Calibrating(), .unusable = !title_.PssrSession() && InputUnusable()};
 }
 
 } // namespace Picture::Run

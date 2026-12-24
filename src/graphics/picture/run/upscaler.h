@@ -109,8 +109,10 @@ public:
 	}
 	[[nodiscard]] long         HoldsMiB() const { return Upscale::IsUp(session_.Now()) ? holds_mib_.load() : 0; } // the one that runs, as its start asked for it
 	[[nodiscard]] Memory::Took LastTook(Control::UpscalerKind upscaler) const { return took_[static_cast<size_t>(upscaler)].load(); }
-	// It has lost its memory, or was refused it, and may start again within seconds (memory/order.h).
-	[[nodiscard]] bool ComesSoon() const { return comes_soon_.load(std::memory_order_acquire); }
+	// Whether `run`, the session's now, waits for memory and may start again within seconds (memory/order.h).
+	[[nodiscard]] bool ComesSoon(const Upscale::Machine& run) const {
+		return run.phase == Upscale::Phase::Waiting && soon_.load(std::memory_order_acquire) == run.generation && choices_.Upscales();
+	}
 	void LookForRoom(); // reads /proc
 	void WatchRoom();   // from before the first packet on: LookForRoom now, and then on a thread of its own as long as a packet may start an upscaler
 	Memory::LentMemory&                     GameMemory() { return game_memory_; }
@@ -182,7 +184,7 @@ private:
 	} counted_; // what the table says of the present run. Its start writes it, its end reads it
 	std::array<std::atomic<Memory::Took>, static_cast<size_t>(Control::UpscalerKind::Count)> took_ {}; // the last run of each
 	std::atomic<long>         holds_mib_ {0}; // of the last start that there was room for
-	std::atomic<bool>         comes_soon_ {false};
+	std::atomic<uint32_t>     soon_ {0}; // the run (Machine::generation) whose wait is in its last seconds; 0: none
 	struct Watched {
 		Adapters::CapturedFrame frame; // that asked for the last start: the next one is counted for the like
 		uint32_t                run  = 0;

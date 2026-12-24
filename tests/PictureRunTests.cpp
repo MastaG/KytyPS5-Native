@@ -1059,6 +1059,37 @@ PICTURE_TEST(RunComesBackAfterALoad) {
 	CHECK(Soon([&] { return session.Off(); }));
 }
 
+// An upscaler that waits has nearly found room, and frame generation holds back for its start. The player takes another in these seconds, which runs at once, or goes
+// back to the game's own: nothing is about to start any more, and frame generation goes on.
+PICTURE_TEST(RunNothingComesSoonAfterAnotherChoice) {
+	for (const auto other: {UpscalerKind::Fsr3, UpscalerKind::Game}) {
+		auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}}, "PPSA01341");
+		auto& session = run.upscaler.Session();
+		auto& stage   = run.guides.Stage();
+		Proves(run);
+		run.frames.StartWorker();
+		MemoryIs({.available = 200});
+		run.changes.Apply({.upscaler = UpscalerKind::HlxDlss});
+		run.changes.SetFrameGen(FrameGenMode::Fsr3);
+		(void)stage.GuidesFor({3840, 2160});
+		CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()}) == Adapters::Admission::Starts);
+		CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && !run.frames.StageFacts().upscaler_soon);
+		MemoryIs(kPlenty);
+		CHECK(Soon([&] { return run.frames.StageFacts().upscaler_soon && stage.Now().why == FrameGen::Why::Upscaler; }) && !run.frames.StageFacts().upscaler_ahead);
+		if (other == UpscalerKind::Game) {
+			run.changes.Apply({.upscaler = other});
+		} else {
+			Starts(run);
+			CHECK(Soon([&] { return session.Running(); }, 200)); // (before the watch has looked again)
+		}
+		CHECK(!run.frames.StageFacts().upscaler_soon && !run.frames.StageFacts().upscaler_ahead);
+		CHECK(Soon([&] { return stage.Runs(); }, 12000) && session.Running() == (other != UpscalerKind::Game));
+		run.changes.SetFrameGen(FrameGenMode::Off);
+		Leaves(run);
+		CHECK(Soon([&] { return !Upscale::IsUp(session.Now()); }));
+	}
+}
+
 // The server ends for want of memory, and has given back what it had before Kyty hears of it. What there was a moment ago says why.
 PICTURE_TEST(RunServerDiesForLackOfMemory) {
 	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}}, "PPSA01341");
