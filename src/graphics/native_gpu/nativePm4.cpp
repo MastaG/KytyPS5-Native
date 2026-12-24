@@ -2347,10 +2347,7 @@ static uint64_t ChainLabelOf(const uint32_t* pk, uint32_t len) {
 }
 
 static void WaitChainLabel(uint64_t label) {
-	static const int64_t limit_us = [] {
-		const char* v = std::getenv("KYTY_NATIVE_GPU_CHAIN_WAIT_MS");
-		return (v != nullptr && v[0] != '\0' ? std::strtoll(v, nullptr, 10) : 0) * 1000;
-	}();
+	const int64_t limit_us = ChainWaitUs();
 	const auto* at  = reinterpret_cast<const uint64_t*>(label);
 	auto        set = [at] { return __atomic_load_n(at, __ATOMIC_ACQUIRE) == 1u; };
 	static std::atomic<uint64_t> seen {0}, waits {0}, timeouts {0}, total_us {0};
@@ -2660,6 +2657,56 @@ static bool StopsAtRewind(std::span<const uint32_t> in, RewindStop* out, int hop
 
 void SetFlattenStop(const uint32_t* at) {
 	t_flatten_stop = at;
+}
+
+int64_t ChainWaitUs() {
+	static const int64_t us = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_CHAIN_WAIT_MS");
+		return (v != nullptr && v[0] != '\0' ? std::strtoll(v, nullptr, 10) : 0) * 1000;
+	}();
+	return us;
+}
+
+uint64_t NextUnsetChainLabel(std::span<const uint32_t>* in, const uint32_t* stop) {
+	uint64_t label = 0;
+	uint32_t hops  = 0;
+	for (size_t dw = 0; dw < in->size();) {
+		const uint32_t* const pk = in->data() + dw;
+		if (pk == stop) {
+			return 0;
+		}
+		if ((pk[0] >> 30u) != 3u || (pk[0] & 0x3fffff00u) == 0x3fff1000u) {
+			dw++; // a filler dword
+			continue;
+		}
+		const uint32_t len = ((pk[0] >> 16u) & 0x3fffu) + 2u;
+		if (len > in->size() - dw) {
+			return 0;
+		}
+		if (const uint64_t l = ChainLabelOf(pk, len); l != 0) {
+			label = l;
+		}
+		if (((pk[0] >> 8u) & 0xffu) == 0x3fu && len == 4) {
+			const auto     to    = (static_cast<uint64_t>(pk[2]) << 32u) | (pk[1] & ~3u);
+			const uint32_t size  = pk[3] & 0xfffffu;
+			const bool     chain = (pk[3] & (1u << 20u)) != 0;
+			if (chain) {
+				if (label != 0 && to == label + 8u && __atomic_load_n(reinterpret_cast<const uint64_t*>(label), __ATOMIC_ACQUIRE) != 1u) {
+					return label;
+				}
+				if (to == 0 || size == 0 || ++hops > 65536u) {
+					return 0;
+				}
+				*in   = {reinterpret_cast<const uint32_t*>(to), size};
+				dw    = 0;
+				label = 0;
+				continue;
+			}
+			label = 0;
+		}
+		dw += len;
+	}
+	return 0;
 }
 
 void SetBeforeRewindWait(BeforeRewindWaitFn fn) {
