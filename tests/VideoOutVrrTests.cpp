@@ -6,8 +6,21 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <vector>
+
+#if defined(__linux__)
+#include <cstdarg>
+#include <cstdint>
+#include <cstring>
+
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -50,6 +63,11 @@ void TestTitleVblankHz() {
 	Check(Vrr::OutputHz(120, true, 60) == 60, "auto ignores the configured number");
 	Check(Vrr::OutputHz(90, false, 120) == 90, "a configured rate wins over the display");
 	Check(Vrr::OutputHz(60, false, 120) == 60, "configured 60 on a 120 Hz display stays 60");
+	// Which display: gamescope's report, else the window system's (a desktop); 59.94 and 119.88 are what they are sold as.
+	Check(Vrr::KnownHz(120, 60.0f) == 120 && Vrr::KnownHz(60, 143.9f) == 60, "gamescope's report goes first");
+	Check(Vrr::KnownHz(0, 59.94f) == 60 && Vrr::KnownHz(0, 119.88f) == 120 && Vrr::KnownHz(0, 143.97f) == 144, "the window's display without it");
+	Check(Vrr::KnownHz(0, 0.0f) == 0, "neither");
+	Check(Vrr::OutputHz(60, true, Vrr::KnownHz(0, 119.88f)) == 120 && Vrr::OutputHz(60, true, Vrr::KnownHz(0, 59.94f)) == 60, "a desktop's 120 Hz screen offers the 120 Hz output, a 60 Hz one does not");
 	// Together: a 120 Hz display, nothing configured, a title that did not ask gets 60, one that asked 120.
 	Check(Vrr::TitleVblankHz(Vrr::OutputHz(60, true, 120), false, false) == 60, "auto, title did not ask");
 	Check(Vrr::TitleVblankHz(Vrr::OutputHz(60, true, 120), true, false) == 120, "auto, title asked");
@@ -66,6 +84,36 @@ void TestTitleVblankHz() {
 	const auto t = Vrr::MakeTiming(Vrr::TitleVblankHz(120, false, false), 120);
 	Check(Near(Vrr::FlipDue(0.0, 1, t), 2.0 / 60.0), "flip rate 1 is 30 a second without the high rate");
 	Check(Near(Vrr::FlipDue(0.0, 0, t), 1.0 / 60.0), "flip rate 0 is 60 a second without the high rate");
+}
+
+void TestRefreshes() {
+	// The refreshes of the display that a vblank of the title's lasts.
+	Check(Vrr::RefreshesPerVblank(60, 60) == 1 && Vrr::RefreshesPerVblank(120, 120) == 1, "the same rate");
+	Check(Vrr::RefreshesPerVblank(60, 120) == 2 && Vrr::RefreshesPerVblank(60, 119) == 2 && Vrr::RefreshesPerVblank(60, 240) == 4, "a faster display");
+	Check(Vrr::RefreshesPerVblank(30, 60) == 2 && Vrr::RefreshesPerVblank(40, 120) == 3, "a vblank rate set by hand");
+	Check(Vrr::RefreshesPerVblank(60, 90) == 1 && Vrr::RefreshesPerVblank(60, 144) == 1 && Vrr::RefreshesPerVblank(60, 100) == 1, "no multiple");
+	Check(Vrr::RefreshesPerVblank(120, 60) == 1 && Vrr::RefreshesPerVblank(60, 0) == 1 && Vrr::RefreshesPerVblank(0, 60) == 1, "a slower display, or not known");
+	// gamescope's frame limit: how many pictures a second it lets through.
+	Check(Vrr::PictureHz(120, 0, true) == 120 && Vrr::PictureHz(120, 0, false) == 120 && Vrr::PictureHz(0, 60, true) == 0, "no limit, no display");
+	Check(Vrr::PictureHz(120, 60, true) == 60 && Vrr::PictureHz(120, 119, true) == 120 && Vrr::PictureHz(120, 118, true) == 118 && Vrr::PictureHz(120, 144, true) == 120, "with VRR");
+	Check(Vrr::PictureHz(120, 60, false) == 60 && Vrr::PictureHz(120, 50, false) == 60 && Vrr::PictureHz(144, 60, false) == 72 && Vrr::PictureHz(90, 60, false) == 90 &&
+	          Vrr::PictureHz(165, 60, false) == 82.5 && Vrr::PictureHz(60, 60, false) == 60,
+	      "whole refreshes at a fixed rate");
+	Check(Vrr::RefreshesPerVblank(60, Vrr::PictureHz(120, 60, false)) == 1 && Vrr::RefreshesPerVblank(60, 82.5) == 1 && Vrr::RefreshesPerVblank(60, 119.88) == 2, "a vblank of a limited one");
+	Check(Near(Vrr::MakeTiming(60, 40).min_frame, 0.025), "the shortest frame");
+	// How long before the display's vblank a tick comes.
+	namespace Display = Libs::VideoOut::DisplayVblank;
+	const double p = 1.0 / 120;
+	Check(Near(Display::Before(10.0, 1.0 / 60, {10.002, p}), 0.002) && Near(Display::Before(10.0, 1.0 / 60, {10.002 - 7 * p, p}), 0.002), "from any of its vblanks");
+	Check(Near(Display::Before(10.0, 1.0 / 60, {9.999, p}), p - 0.001), "the next one");
+	Check(Display::Before(10.0, 1.0 / 60, {10.002, 1.0 / 90}) == 0 && Display::Before(10.0, 1.0 / 60, {10.002, 0.0158}) == 0, "another rate, or one that varies: not known");
+	Check(Display::Before(10.0, 1.0 / 60, {10.002, 1.001 / 60}) > 0, "59.94 is near enough");
+	// A display that the title's vblanks do not follow.
+	const auto beside = Display::BesideOf(10.0, 1.0 / 60, {9.999, 1.0 / 144}, 144);
+	Check(Near(beside.refreshes, 2.4) && Near(beside.lead, 1.0 / 144 - 0.001), "its refreshes, and the next one");
+	const auto none = [](double period, double hz) { return Display::BesideOf(10.0, 1.0 / 60, {10.002, period}, hz).refreshes == 0; };
+	Check(none(1.0 / 120, 120) && none(1.0 / 60, 60) && none(1.001 / 60, 60) && none(1.0 / 50, 50), "one that they follow, and a slower one");
+	Check(none(1.0 / 144, 72) && none(1.0 / 144, 0) && none(0, 144), "a frame limit, or another rate than the display is said to have");
 }
 
 void TestFlipDue() {
@@ -171,12 +219,172 @@ void TestDisplayVblank() {
 
 } // namespace
 
+// What the title is told, tick by tick, as the fixed-rate loop of VideoOut makes them, beside a display that loses its timing, comes back with another
+// phase, changes its mode and has VRR for a while.
+struct Display {
+	double vblank = 0, period = 0; // 0: nothing to read
+	bool   varies = false;
+	uint32_t hz   = 60;
+};
+std::vector<double> Ticks(const Display& (*at)(double), double seconds, bool follow) {
+	namespace Dv = Libs::VideoOut::DisplayVblank;
+	const double        period = 1.0 / 60;
+	std::vector<double> ticks;
+	double              now = 1000.0123;
+	unsigned            noise = 1;
+	while (now < 1000.0 + seconds) {
+		noise = noise * 1103515245u + 12345u;
+		now += static_cast<double>(noise >> 16u & 0x3fu) * 1e-6; // (a wait ends a little late, 0 to 63 us)
+		ticks.push_back(now);
+		const Display& d = at(now);
+		Dv::Reading    reading {d.vblank + std::floor((now - d.vblank) / (d.period > 0 ? d.period : 1)) * d.period, d.period};
+		now += period + (follow ? Dv::Step(now, period, d.period > 0 ? &reading : nullptr, d.varies, d.hz, Dv::kLead) : 0);
+	}
+	return ticks;
+}
+void TestTitleSeesTheDisplaysRate() {
+	namespace Dv = Libs::VideoOut::DisplayVblank;
+	static const Display tv {990.0, 1.001 / 60};
+	const auto           free = Ticks([](double) -> const Display& { return tv; }, 120, false), led = Ticks([](double) -> const Display& { return tv; }, 120, true);
+	// (the first second: the way to the display's vblank)
+	const auto rate = [](const std::vector<double>& t) { return static_cast<double>(t.size() - 61) / (t.back() - t[60]); };
+	Check(std::fabs(rate(led) - 60 / 1.001) < 0.002, "a title on a 59.94 Hz display gets 59.94 vblanks a second");
+	Check(rate(free) > 59.85 && rate(free) <= 60.0, "60 less its own lateness with the timer free");
+	for (size_t i = 1; i < led.size(); i++) {
+		Check(std::fabs(led[i] - led[i - 1] - 1.0 / 60) < Dv::kMostStep + 7e-5, "no vblank is longer or shorter by more than the limit");
+		if (i > 60) Check(std::fabs(led[i] - led[i - 1] - 1.001 / 60) < 1.2e-4, "and once it follows none by more than its lateness");
+		if (i > 60) Check(std::fabs(Dv::Before(led[i], 1.0 / 60, {tv.vblank, tv.period}) - Dv::kLead) < 1.5e-4, "all of them as long before the display's");
+	}
+}
+void TestDisplayThatChanges() {
+	namespace Dv = Libs::VideoOut::DisplayVblank;
+	static const Display before {990.0, 1.001 / 60}, gone {}, back {990.0053, 1.001 / 60}, fast {990.0011, 1.001 / 120, false, 120}, other {990.0, 1.0 / 50, false, 50},
+	    vrr {990.0, 1.0 / 60.2, true, 120}, average {990.0, 1.0 / 63.2, false, 120};
+	const auto at = [](double t) -> const Display& { // the display is lost (standby), comes back; 120 Hz; 50 Hz; VRR; another average than its rate; and again
+		const double s = t - 1000;
+		return s < 10 ? before : s < 14 ? gone : s < 24 ? back : s < 34 ? fast : s < 39 ? other : s < 44 ? vrr : s < 49 ? average : before;
+	};
+	const auto ticks = Ticks(at, 60, true);
+	for (size_t i = 1; i < ticks.size(); i++) {
+		const double s = ticks[i - 1] - 1000, off = std::fabs(ticks[i] - ticks[i - 1] - 1.0 / 60);
+		Check(off < Dv::kMostStep + 7e-5, "no jump, whatever the display does");
+		const bool alone = (s > 10 && s < 14) || (s > 34 && s < 49);
+		if (alone) Check(off < 7e-5, "nothing to follow: a timer as before, with VRR too");
+		const double e = ticks[i] - 1000;
+		if ((s > 15 && e < 24) || (s > 25 && e < 34) || s > 50) {
+			const Display& d = at(ticks[i]);
+			Check(std::fabs(Dv::Before(ticks[i], 1.0 / 60, {d.vblank, d.period}) - Dv::kLead) < 1.5e-4, "a second later it follows again");
+		}
+	}
+	// The switches.
+	const auto s = [](const char* follow, const char* lead) { return Dv::SettingsFrom(follow, lead); };
+	Check(s(nullptr, nullptr).follow && Near(s(nullptr, nullptr).lead, 0.006) && s("", "").follow && s("1", nullptr).follow, "on by default");
+	Check(!s("0", nullptr).follow && !s("0", "4").follow && !s(nullptr, "0").follow, "both ways back");
+	Check(s(nullptr, "2").follow && Near(s(nullptr, "2").lead, 0.002) && !s(nullptr, "-3").follow, "the lead alone");
+}
+
+#if defined(__linux__)
+// ---- A display controller, for the readings themselves: the C library's functions, for one card ----
+namespace {
+struct Card {
+	static constexpr int kFd = 1000003; // no file of this process
+	bool               on    = true;
+	uint32_t           crtc  = 42; // the one that drives the display
+	unsigned long long vblank = 0, ns = 1000000000ull;
+	int                opens = 0, open_now = 0, masters = 0;
+} g_card;
+} // namespace
+extern "C" {
+int open(const char* path, int flags, ...) {
+	if (std::strcmp(path, "/dev/dri/card0") == 0) {
+		g_card.opens++, g_card.open_now++, g_card.masters++;
+		return Card::kFd;
+	}
+	if (std::strncmp(path, "/dev/dri/", 9) == 0) return -1;
+	mode_t mode = 0;
+	if ((flags & O_CREAT) != 0) {
+		va_list more;
+		va_start(more, flags);
+		mode = va_arg(more, mode_t);
+		va_end(more);
+	}
+	return static_cast<int>(syscall(SYS_openat, AT_FDCWD, path, flags, mode));
+}
+int __open_2(const char* path, int flags) { // (what open is in a build with _FORTIFY_SOURCE)
+	return open(path, flags, 0);
+}
+int close(int fd) {
+	if (fd != Card::kFd) return static_cast<int>(syscall(SYS_close, fd));
+	g_card.open_now--;
+	return 0;
+}
+int ioctl(int fd, unsigned long request, ...) noexcept {
+	va_list more;
+	va_start(more, request);
+	void* const argument = va_arg(more, void*);
+	va_end(more);
+	if (fd != Card::kFd) return static_cast<int>(syscall(SYS_ioctl, fd, request, argument));
+	if (request == DRM_IOCTL_DROP_MASTER) return g_card.masters--, 0;
+	if (request == DRM_IOCTL_MODE_GETRESOURCES) {
+		auto*          r     = static_cast<drm_mode_card_res*>(argument);
+		const uint32_t ids[] = {41, 42, 43};
+		std::copy(std::begin(ids), std::end(ids), reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(r->crtc_id_ptr)));
+		r->count_crtcs = 3;
+		return 0;
+	}
+	if (request != DRM_IOCTL_CRTC_GET_SEQUENCE) return -1;
+	auto*      s      = static_cast<drm_crtc_get_sequence*>(argument);
+	const bool active = g_card.on && s->crtc_id == g_card.crtc;
+	s->active         = active;
+	s->sequence       = active ? g_card.vblank : 0;
+	s->sequence_ns    = active ? static_cast<long long>(g_card.ns) : 0;
+	return 0;
+}
+}
+
+// The display goes off for a while, and comes back on the same controller or on another: the timer follows it again within seconds. While it is off Kyty looks
+// for it now and then, not at each vblank, and leaves nothing open and no card without its master.
+void TestDisplayThatWasOff() {
+	namespace Dv    = Libs::VideoOut::DisplayVblank;
+	const auto read = [](int vblanks) { // how many of them can be read
+		int n = 0;
+		for (int i = 0; i < vblanks; i++) {
+			g_card.vblank++;
+			g_card.ns += 16666667;
+			Dv::Reading r;
+			if (!Dv::Read(&r)) continue;
+			Check(std::fabs(r.period - 1.0 / 60) < 1e-6 && Near(r.vblank, static_cast<double>(g_card.ns) * 1e-9), "the reading is the display's");
+			n++;
+		}
+		return n;
+	};
+	Check(read(20) >= 15 && g_card.opens == 1, "read from the first vblanks on");
+	for (const uint32_t next: {42u, 43u}) {
+		g_card.on = false;
+		const int before = g_card.opens;
+		Check(read(100) == 0 && g_card.opens == before && g_card.open_now == 1, "for a moment the controller is kept");
+		Check(read(3000) == 0 && g_card.open_now == 0, "off");
+		Check(g_card.opens - before >= 8 && g_card.opens - before <= 11, "looked for every five seconds");
+		g_card.on   = true;
+		g_card.crtc = next;
+		Check(read(320) >= 1 && read(600) == 600 && g_card.open_now == 1, "followed again");
+	}
+	Check(g_card.masters == 0, "never the card's master");
+}
+#endif
+
 int main() {
 	TestTitleVblankHz();
+	TestRefreshes();
 	TestFlipDue();
 	TestNextVblank();
 	TestTitles();
 	TestDisplayVblank();
+	TestTitleSeesTheDisplaysRate();
+	TestDisplayThatChanges();
+#if defined(__linux__)
+	TestDisplayThatWasOff();
+#endif
 	std::printf("VideoOutVrrTests: ok\n");
 	return 0;
 }

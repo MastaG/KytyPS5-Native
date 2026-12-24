@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""The profile for KYTY_PGO=USE (src/profileGuided.cmake): made out of the counts of several runs, and compared with the source.
+
+  kyty-pgo merge --build <folder of the counting build> -o tools/pgo/kyty.profdata <folder or .profraw>...
+      One profile out of the files that a counting emulator wrote (src/profileCounts.h). All runs of a title are added up, and then every title counts
+      as much as every other, however long or often it ran. A file beside it (.txt) says which source files the counted work is in, for `age`.
+      Neither names a title: functions, counts, and how many titles and runs there were.
+  kyty-pgo age <profile>
+      How much of the counted work lies in source files that are as they were. Ends with 1 when that is less than 60 %: time to train again.
+      Every build with the profile asks this. (One changed line makes all of a file count as changed: the truth is better than this.)
+  kyty-pgo fits <profile> <folder of a counting build of the present source, or the log of a build with the profile>
+      How much of the counted work the compiler can still use, function by function, and which big ones it cannot. Exact with a counting build. A log says
+      it of the files that were compiled in it, which is told, and nothing of a function that was renamed or is gone. With --note, for a whole counting
+      build of the present source alone, and nearly all of it fitting, `age` counts from the present source on: it goes by whole files, and warns too early
+      after a small change in a big one.
+
+Needs llvm-profdata, and for a build folder llvm-dis, of the compiler's version (LLVM_BIN=<folder> for another place).
+"""
+import argparse, collections, concurrent.futures, datetime, hashlib, os, re, subprocess, sys, tempfile
+
+SCALE = 1000  # the weights are whole numbers: a title's share is met to 0.1 %
+OLD = 60      # percent
+MOST_LOST = 5  # percent of the counted work: with more, `fits --note` does not call the profile fresh
+
+
+def tool(name):
+    return os.path.join(os.environ["LLVM_BIN"], name) if "LLVM_BIN" in os.environ else name
+
+
+def run(*args):
+    try:
+        done = subprocess.run(args, capture_output=True, text=True)
+    except FileNotFoundError:
+        sys.exit(f"kyty-pgo: {args[0]} is not here. It has to be of the compiler's version; LLVM_BIN=<folder> says where")
+    if done.returncode != 0:
+        sys.exit(f"kyty-pgo: {args[0]}: {done.stderr.strip()[:2000]}")
+    return done.stdout
+
+
+def functions(profile):
+    """{name: {hash: sum of all counts}}"""
+    out, name, code = collections.defaultdict(dict), None, 0
+    for line in run(tool("llvm-profdata"), "show", "--all-functions", "--counts", profile).splitlines():
+        if m := re.match(r"^  (\S.*):$", line):
+            name = m[1]
+        elif m := re.match(r"^    Hash: 0x([0-9a-f]+)$", line):
+            code = int(m[1], 16)
+        elif m := re.match(r"^    Block counts: \[(.*)\]$", line):
+            out[name][code] = sum(int(n) for n in m[1].split(",") if n.strip())
+    return out
+
+
+def built(folder):
+    """What the compiler counts in each source of a counting build: {source from the repository's folder on: {(name, hash)}}"""
+    root, objects = None, []
+    for at, _, files in os.walk(folder):
+        if "kyty_emulator.dir" in at:
+            objects += [os.path.join(at, f) for f in files if f.endswith(".cpp.o")]
+    if not objects:
+        sys.exit(f"kyty-pgo: no objects of kyty_emulator below {folder}")
+    data = re.compile(r'^@"?__profd_(.*?)"? = .*global \{[^}]*\} \{ i64 -?\d+, i64 (-?\d+),')
+
+    def one(path):
+        found = set()
+        with subprocess.Popen([tool("llvm-dis"), path, "-o", "-"], stdout=subprocess.PIPE, text=True) as p:
+            for line in p.stdout:
+                if line.startswith("define "):  # (the globals come first)
+                    p.kill()
+                    break
+                if m := data.match(line):
+                    code = int(m[2]) & 0xFFFFFFFFFFFFFFFF
+                    name = re.sub(r"\\([0-9A-F]{2})", lambda x: chr(int(x[1], 16)), m[1])
+                    found.add((re.sub(r"\.%d$" % code, "", name), code))
+        return path.split("kyty_emulator.dir/", 1)[1][:-2], found
+
+    with concurrent.futures.ThreadPoolExecutor(int(os.environ.get("JOBS", "4"))) as pool:
+        return dict(pool.map(one, sorted(objects)))
+
+
+def key(name):
+    # A function of one file is "<file>;<name>" in a profile and "<file>_<name>" in an object, where / and ; are written _.
+    return re.sub(r"[^\w$.@]", "_", name)
+
+
+MISSING = "-"  # for a file that is not there. It never counts as unchanged, whatever a note says
+
+
+def digest(path):
+    try:
+        with open(path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()[:16]
+    except OSError:
+        return MISSING
+
+
+def noted(profile):
+    """The list beside a profile: its head line, and (percent, hash, source file) of each file with counted work."""
+    note = profile + ".txt"
+    if not os.path.exists(note):
+        sys.exit(f"{note} is missing: nobody knows how old the profile is")
+    with open(note) as f:
+        head, *lines = f.read().splitlines()
+    return head, [(float(p), was, source) for p, was, source in (line.split(None, 2) for line in lines)]
+
+
+def merge(args):
+    files = []
+    for p in args.counts:
+        files += [os.path.join(p, f) for f in sorted(os.listdir(p)) if f.endswith(".profraw")] if os.path.isdir(p) else [p]
+    titles, builds = collections.defaultdict(list), set()
+    for f in files:
+        part = os.path.basename(f).split("-")
+        titles[part[0]].append(f)
+        builds.add(part[1] if len(part) > 3 else "?")
+    if not files:
+        sys.exit("kyty-pgo: no .profraw files")
+    if len(builds) > 1:
+        print(f"note: counts of {len(builds)} builds; where a function differs between them the first one's stay", file=sys.stderr)
+    with tempfile.TemporaryDirectory() as tmp:
+        totals = {}
+        for title, runs in titles.items():
+            one = os.path.join(tmp, title + ".profdata")
+            run(tool("llvm-profdata"), "merge", "-o", one, *runs)
+            totals[title] = int(re.search(r"^Total count: (\d+)$", run(tool("llvm-profdata"), "show", one), re.M)[1])
+            if totals[title] == 0:
+                sys.exit(f"kyty-pgo: {title} has counted nothing")
+        most = max(totals.values())
+        weighted = [f"--weighted-input={max(1, round(SCALE * most / n))},{os.path.join(tmp, t)}.profdata" for t, n in sorted(totals.items())]
+        # Sparse: a function that no run has entered is left out. The compiler then knows nothing of it, and does not take it for one that is never used.
+        run(tool("llvm-profdata"), "merge", "--sparse", "-o", args.output, *weighted)
+    for t, n in sorted(totals.items()):
+        print(f"{t}: {len(titles[t])} runs, {n:.3g} counts, weight {most / n:.2f}")
+    share, counted = collections.Counter(), functions(args.output)
+    total = sum(sum(h.values()) for h in counted.values())
+    if args.build:
+        places = collections.defaultdict(list)  # (a template or an inline function is in several files: its work is shared among them)
+        for source, there in built(args.build).items():
+            for name, code in there:
+                places[name, code].append(source)
+        for name, by_hash in counted.items():
+            for code, n in by_hash.items():
+                at = places.get((key(name), code), ["?"])
+                for source in at:
+                    share[source] += n / len(at)
+    with open(args.output + ".txt", "w") as f:
+        f.write(f"# {datetime.date.today()}: {len(titles)} titles, {len(files)} runs, {len(counted)} functions. Percent of the counted work, the source file as it was, the file.\n")
+        for source, n in sorted(share.items(), key=lambda x: (-x[1], x[0])):
+            if source != "?":
+                f.write(f"{100 * n / total:.4f} {digest(source)} {source}\n")
+    print(f"{args.output}: {os.path.getsize(args.output) / 1024:.0f} KiB, {len(counted)} functions" + (f", {100 * share['?'] / total:.2f} % of the work in no file of the build" if args.build else ""))
+
+
+def age(args):
+    head, files = noted(args.profile)
+    title = head.strip("# ").split(". ")[0]
+    changed = [(percent, source) for percent, was, source in files if was == MISSING or digest(source) != was]
+    total = sum(percent for percent, _, _ in files)
+    kept = 100 * (total - sum(percent for percent, _ in changed)) / total if total else 0
+    print(f"{title}. {kept:.0f} % of the counted work is in files that have not changed since" +
+          ("" if not changed else "; changed: " + ", ".join(f"{s} ({p:.1f} %)" for p, s in sorted(changed, reverse=True)[:4]) + (", ..." if len(changed) > 4 else "")))
+    if kept < OLD:
+        print("The profile is old: the build is right all the same, but slower than it could be. tools/pgo/kyty-pgo says how to make a new one.")
+        sys.exit(1)
+
+
+def whole(folder, there, files):
+    """Why this counting build says nothing of the present source; None: it does."""
+    for _, _, source in files:
+        if not os.path.exists(source):
+            continue  # (gone: its functions do not fit, unless they are elsewhere now)
+        if source not in there:
+            return f"{source} is not in it"
+        if os.path.getmtime(source) > max(os.path.getmtime(p) for p in objects_of(folder, source)):
+            return f"{source} is newer than what it was built from"
+    return None
+
+
+def objects_of(folder, source):
+    return [os.path.join(at, os.path.basename(source) + ".o") for at, _, names in os.walk(folder)
+            if at.endswith(os.path.join("kyty_emulator.dir", os.path.dirname(source))) and os.path.basename(source) + ".o" in names]
+
+
+def fits(args):
+    if args.note and not os.path.isdir(args.built):
+        sys.exit("kyty-pgo: --note needs the folder of a whole counting build of the present source (KYTY_PGO=COUNT). A log does not know what was renamed or is gone, "
+                 "and one of a build that had little to do says nothing of the rest")
+    counted = functions(args.profile)
+    total = sum(sum(h.values()) for h in counted.values())
+    lost, about = [], ""
+    if os.path.isdir(args.built):
+        objects = built(args.built)
+        if args.note and (why := whole(args.built, objects, noted(args.profile)[1])):
+            sys.exit(f"kyty-pgo: this is no whole counting build of the present source: {why}. The note stays as it was")
+        there = set().union(*objects.values())
+        names = {n for n, _ in there}
+        for name, by_hash in counted.items():
+            for code, n in by_hash.items():
+                if (key(name), code) not in there:
+                    lost.append((n, name, "changed" if key(name) in names else "gone or renamed"))
+    else:
+        with open(args.built, errors="replace") as f:
+            log = f.read()
+        compiled = set(re.findall(r"Building CXX object \S*kyty_emulator\.dir/(\S+)\.o\b", log))
+        files = noted(args.profile)[1]
+        in_log = [percent for percent, _, source in files if source in compiled]
+        if not in_log:
+            sys.exit("kyty-pgo: no file with counted work was compiled in this log: it says nothing of the profile")
+        if len(in_log) < len(files):
+            about = f" in the {len(in_log)} of {len(files)} files that were compiled in this log ({sum(in_log):.0f} % of the work; of the rest nothing is known)"
+        seen = set(re.findall(r"\(hash mismatch\) (\S+) Hash = \d+ up to \d+ count discarded", log))
+        by_symbol = collections.defaultdict(int)
+        for name, by_hash in counted.items():
+            by_symbol[name.split(";")[-1]] += sum(by_hash.values())
+        lost = [(by_symbol.get(n, 0), n, "changed") for n in seen]
+        print("(from a build's log: a function that was renamed or is gone is not seen)")
+    gone = sum(n for n, _, _ in lost)
+    if about:
+        print(f"{len(lost)} functions with {100 * gone / total:.2f} % of the counted work do not fit any more{about}")
+    else:
+        print(f"{100 * (1 - gone / total):.1f} % of the counted work still fits; {len(lost)} of {len(counted)} functions do not")
+    for n, name, why in sorted(lost, reverse=True)[:args.most]:
+        print(f"  {100 * n / total:6.2f} %  {why}: {name}")
+    if args.note:
+        if 100 * gone / total > MOST_LOST:
+            sys.exit(f"kyty-pgo: more than {MOST_LOST} % of the work no longer fits: the note stays as it was")
+        head, files = noted(args.profile)
+        with open(args.profile + ".txt", "w") as f:
+            f.write(head + "\n")
+            for percent, _, source in files:
+                f.write(f"{percent:.4f} {digest(source)} {source}\n")
+        print(f"{args.profile}.txt: `age` counts from the present source")
+
+
+p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+sub = p.add_subparsers(required=True)
+m = sub.add_parser("merge")
+m.add_argument("-o", "--output", required=True)
+m.add_argument("--build")
+m.add_argument("counts", nargs="+")
+m.set_defaults(do=merge)
+a = sub.add_parser("age")
+a.add_argument("profile")
+a.set_defaults(do=age)
+f = sub.add_parser("fits")
+f.add_argument("profile")
+f.add_argument("built")
+f.add_argument("--most", type=int, default=12)
+f.add_argument("--note", action="store_true", help="and when nearly all fits, let `age` count from the present source on")
+f.set_defaults(do=fits)
+args = p.parse_args()
+args.do(args)

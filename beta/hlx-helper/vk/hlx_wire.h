@@ -44,7 +44,7 @@ struct Layout {
 	WireRegion r[kRegions];
 	uint32_t   flags, pad;
 };
-// Ends with what serves the frames (Kyty's hlxWire.h WireLayoutReply, gaps.md G50).
+// Ends with what serves the frames (Kyty's picture/upscale/wire.h WireLayoutReply).
 constexpr uint32_t kRunsMagic = 0x3152484bu, kRunsVulkan = 2;
 struct LayoutReply {
 	uint32_t magic;

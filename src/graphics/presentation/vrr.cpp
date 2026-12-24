@@ -21,6 +21,8 @@ namespace {
 
 std::atomic<bool>     g_gamescope_vrr {false};
 std::atomic<uint32_t> g_display_hz {0};
+std::atomic<uint32_t> g_fps_limit {0};
+std::atomic<float>    g_window_hz {0};
 std::atomic<bool>     g_pegged {false};
 std::once_flag        g_started;
 
@@ -70,6 +72,7 @@ struct Root {
 	xcb_window_t      root     = 0;
 	xcb_atom_t        feedback = XCB_ATOM_NONE;
 	xcb_atom_t        refresh  = XCB_ATOM_NONE;
+	xcb_atom_t        limit    = XCB_ATOM_NONE;
 	std::string       name;
 
 	bool Connect(const std::string& display) {
@@ -86,6 +89,7 @@ struct Root {
 		root     = screen->root;
 		feedback = Atom(conn, "GAMESCOPE_VRR_FEEDBACK");
 		refresh  = Atom(conn, "GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK");
+		limit    = Atom(conn, "GAMESCOPE_FPS_LIMIT");
 		name     = display;
 		return true;
 	}
@@ -136,6 +140,24 @@ Root FindRoot() {
 	return found;
 }
 
+// What gamescope says of its display now. A value that is not set, or not a CARDINAL, is 0.
+struct Said {
+	uint32_t vrr = 0, hz = 0, limit = 0;
+};
+Said Ask(const Root& root) {
+	Said said;
+	(void)Cardinal(root.conn, root.root, root.feedback, &said.vrr);
+	(void)Cardinal(root.conn, root.root, root.refresh, &said.hz);
+	(void)Cardinal(root.conn, root.root, root.limit, &said.limit);
+	return said;
+}
+// ... is what the timing goes by from here on. True: the frame limit is another one than before.
+bool Take(const Said& said) {
+	g_display_hz.store(said.hz, std::memory_order_relaxed);
+	g_gamescope_vrr.store(said.vrr != 0, std::memory_order_relaxed);
+	return g_fps_limit.exchange(said.limit, std::memory_order_relaxed) != said.limit;
+}
+
 void Poll() {
 	bool     logged   = false;
 	bool     last_vrr = false;
@@ -149,18 +171,17 @@ void Poll() {
 		// come up later); on the display that has it, polling goes on as long as the connection.
 		const bool has_state = root.HasState();
 		for (int polls = 0; xcb_connection_has_error(root.conn) == 0 && (has_state || polls < 10); polls++) {
-			uint32_t   in_use = 0;
-			uint32_t   hz     = 0;
-			const bool vrr    = Cardinal(root.conn, root.root, root.feedback, &in_use) && in_use != 0;
-			if (!Cardinal(root.conn, root.root, root.refresh, &hz)) {
-				hz = 0;
+			const Said     said = Ask(root);
+			const uint32_t hz   = said.hz;
+			const bool     vrr  = said.vrr != 0;
+			if (Take(said)) {
+				std::fprintf(stderr, "video out: gamescope's frame limit is %u (0: none)%s\n", said.limit,
+				             ByDisplay() ? "" : " (KYTY_DISPLAY_PACE=0: pictures are not timed by it)");
 			}
-			g_display_hz.store(hz, std::memory_order_relaxed);
-			g_gamescope_vrr.store(vrr, std::memory_order_relaxed);
 			if (!logged || vrr != last_vrr || hz != last_hz) {
 				std::fprintf(stderr, "video out: gamescope reports VRR %s, display at %u Hz (root window of %s)%s\n",
 				             vrr ? "in use" : "not in use", hz, root.name.c_str(),
-				             Mode() == 1 ? " (KYTY_VRR=1: VRR timing on)" : (vrr ? ": flips are timed for VRR" : ""));
+				             Mode() == 1 ? " (KYTY_VRR=1: VRR timing on)" : Mode() == 0 ? " (KYTY_VRR=0: VRR timing off)" : (vrr ? ": flips are timed for VRR" : ""));
 				logged   = true;
 				last_vrr = vrr;
 				last_hz  = hz;
@@ -173,8 +194,7 @@ void Poll() {
 			break;
 		}
 	}
-	g_gamescope_vrr.store(false, std::memory_order_relaxed);
-	g_display_hz.store(0, std::memory_order_relaxed);
+	(void)Take({});
 	if (logged) {
 		std::fprintf(stderr, "video out: the connection to gamescope's root window is lost\n");
 	}
@@ -192,8 +212,30 @@ bool Active() {
 	return mode == 1 || (mode < 0 && g_gamescope_vrr.load(std::memory_order_relaxed));
 }
 
+bool InUseOnDisplay() {
+	return g_gamescope_vrr.load(std::memory_order_relaxed);
+}
+
 uint32_t DisplayHz() {
-	return g_display_hz.load(std::memory_order_relaxed);
+	return KnownHz(g_display_hz.load(std::memory_order_relaxed), g_window_hz.load(std::memory_order_relaxed));
+}
+
+double PictureHz() {
+	return PictureHz(DisplayHz(), ByDisplay() ? g_fps_limit.load(std::memory_order_relaxed) : 0, InUseOnDisplay());
+}
+
+bool ByDisplayFrom(const char* value) {
+	return value == nullptr || value[0] != '0';
+}
+bool ByDisplay() {
+	static const bool by_display = ByDisplayFrom(std::getenv("KYTY_DISPLAY_PACE"));
+	return by_display;
+}
+
+void NoteWindowDisplayHz(float hz) {
+	if (g_window_hz.exchange(hz, std::memory_order_relaxed) != hz && hz > 0) {
+		std::fprintf(stderr, "video out: the window's display is at %.2f Hz (gamescope's own report goes before it)\n", static_cast<double>(hz));
+	}
 }
 
 void SetPegged(bool pegged) {
@@ -209,7 +251,7 @@ void Start() {
 			std::fprintf(stderr, "video out: KYTY_VRR=1: flips are timed for VRR\n");
 		}
 #if defined(KYTY_DIRECT_PRESENT) && KYTY_DIRECT_PRESENT
-		if (Mode() != 0 && (std::getenv("DISPLAY") != nullptr || std::getenv("KYTYPS5_ROOT_DISPLAY") != nullptr)) {
+		if (std::getenv("DISPLAY") != nullptr || std::getenv("KYTYPS5_ROOT_DISPLAY") != nullptr) {
 			// Never joined: a connection that blocks holds only this thread, until the process ends.
 			std::thread(Poll).detach();
 		}

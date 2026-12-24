@@ -1,6 +1,6 @@
 #include "loader/renderFixedTier.h"
 
-#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "loader/renderGuestMemory.h"
 #include "loader/renderResolution.h"
 
@@ -38,10 +38,6 @@ namespace Loader::RenderFixedTier {
 namespace {
 namespace RR = RenderResolution;
 
-constexpr uint64_t kSelect    = 0xc62a77; // mov rax,[rip+disp32] (G); cmp byte [rax+0x308ad5],0; ...
-constexpr uint8_t  kSelectBytes[] = {0x48, 0x8b, 0x05, 0x7a, 0x02, 0x71, 0x0e, 0x80, 0xb8, 0xd5, 0x8a, 0x30, 0x00,
-                                     0x00, 0x74, 0x10, 0x8b, 0x80, 0xb0, 0x93, 0x30, 0x00, 0x39, 0xc8, 0x0f, 0x84,
-                                     0x6f, 0xfd, 0xff, 0xff, 0xeb, 0x0e, 0x8b, 0x83, 0xf0, 0x23, 0x00, 0x00};
 constexpr uint64_t kSettings  = 0xF372CF8; // u64 G
 constexpr uint64_t kFlag      = 0x308ad5;  // u8, in G
 constexpr uint64_t kTier      = 0x3093b0;  // i32
@@ -65,6 +61,7 @@ int                     g_logged     = 0;
 Info                    g_last;
 
 int                     g_patched_h  = 0; // tier 3 resized to this height at start (0: its own 1872)
+int                     g_plan_h     = 0; // the start's plan fixes this height (0: no plan)
 
 bool ReadGuest(uint64_t va, void* dst, size_t n) {
 	return RenderGuestMemory::Read(va, dst, n);
@@ -147,8 +144,8 @@ bool ResizeTier3(uint64_t base, uint64_t size, int h) {
 		if (s.rva + off.n > size || std::memcmp(reinterpret_cast<const void*>(base + s.rva), off.b, off.n) != 0) {
 			::printf("render fixed tier: tier 3's size at 0x%llx is not as analysed: not resized\n", static_cast<unsigned long long>(s.rva));
 			std::fflush(stdout);
-			ImagePipeline::ReportFallback("render", std::to_string(h) + "p", "the game's own size",
-			                              "in this version of the game only 1368p, 1872p and 2160p work"); // (G47 B13; the game's own tiers)
+			Picture::Control::ReportFallback("render", std::to_string(h) + "p", "the game's own size",
+			                                 "in this version of the game only 1368p, 1872p and 2160p work"); // (G47 B13; the game's own tiers)
 			return false;
 		}
 	}
@@ -242,8 +239,8 @@ void Setup(uint64_t base, uint64_t size) {
 	const char* off = std::getenv("KYTY_RENDER_FIXED_TIER");
 	if (base == 0 || (off != nullptr && std::strcmp(off, "0") == 0)) return;
 	const bool astro = TitleOfMenu() == kTitle;
-	bool       ok    = kSelect + sizeof(kSelectBytes) <= size && kSettings + 8 <= size &&
-	          std::memcmp(reinterpret_cast<const void*>(base + kSelect), kSelectBytes, sizeof(kSelectBytes)) == 0;
+	const Code code  = ReadCode(reinterpret_cast<const uint8_t*>(base), size);
+	bool       ok    = code.known && kSettings + 8 <= size;
 #if !defined(__linux__)
 	ok = false;
 #endif
@@ -259,6 +256,24 @@ void Setup(uint64_t base, uint64_t size) {
 	}
 	const char*      rr      = std::getenv("KYTY_RENDER_RESOLUTION");
 	const RR::Choice c       = RR::Parse(rr);
+	if (code.plan_h > 0) {
+		{
+			std::scoped_lock lock(g_mutex);
+			g_status       = 1;
+			g_choice       = c;
+			g_plan_h       = code.plan_h;
+			g_last.ready   = true;
+		}
+		::printf("render fixed tier: PPSA21564 01.019.000 with a start plan of %d lines, KYTY_RENDER_RESOLUTION=%s: the plan's size stays until "
+		         "the next start\n",
+		         code.plan_h, rr != nullptr ? rr : "");
+		std::fflush(stdout);
+		if (c.kind == RR::Kind::Fixed && c.value != code.plan_h) {
+			Picture::Control::ReportFallback("render", std::to_string(c.value) + "p", std::to_string(code.plan_h) + "p",
+			                                 "with a Kyty upscaler the game starts only at sizes Kyty has for it"); // (the run script takes the nearest)
+		}
+		return;
+	}
 	const int        resize  = RR::TierPatchFor(c);
 	const bool       resized = resize > 0 && ResizeTier3(base, size, resize);
 	{
@@ -284,6 +299,7 @@ Info State() {
 	Info i      = g_last;
 	i.status    = g_status;
 	i.patched_h = g_patched_h;
+	i.plan_h    = g_plan_h;
 	i.held   = g_held;
 	i.kind   = static_cast<int>(g_choice.kind);
 	i.value  = g_choice.value;
@@ -293,7 +309,7 @@ Info State() {
 void Request(int kind, int value) {
 	{
 		std::scoped_lock lock(g_mutex);
-		if (g_status != 1) return;
+		if (g_status != 1 || g_plan_h > 0) return;
 		g_choice = {static_cast<RR::Kind>(kind), value};
 		g_wake   = true;
 	}

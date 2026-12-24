@@ -2,6 +2,7 @@
  "id": "PPSA38500",
  "version": "01.002.001",
  "process": "eboot.bin",
+ "source_base": "0",
  "mods": [
   {
    "name": "performance: render 1920x1080 (base PS5 render scale 0.667 -> 0.5 at 0x62eadc0) -> HLX 3840x2160",

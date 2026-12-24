@@ -1,0 +1,705 @@
+again_composite: the same with the upscaler at the last pass
+title PPSA38500 01.002.001
+  KYTY_UPSCALER_PROFILE=@profiles/PPSA38500-01.002.001-4a8b2d1dc72d.json
+  KYTY_UPSCALE_PRESET=quality
+  KYTY_RENDER_PRESET_PATCH=@profiles/PPSA38500-render-quality.json
+  KYTY_UPSCALER=fsr3
+  KYTY_FRAMEGEN=fsr3
+  KYTY_HLX_DEFER_FREE=1
+
+[frame 60: TAA, the check has passed]
+  drops the TAA beforehand: no
+  inserts work at the TAA: no
+  control page:
+  asked for: start yes, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 3
+  helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
+  frames waiting:; in flight:; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":0,"mismatches":0}
+
+[frame 60: composite]
+  inserts work at the composite: no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
+  frames waiting:; in flight:; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+
+[the guide buffer]
+  guide buffer: 0x11820000 bytes, planes 4 of 1282x720, pitch 1344, 0x3c0000 bytes each, pictures without UI at 0x5a00000, 0x1fb0000 bytes each
+  log: {"event":"error","what":"frame generation guide buffer"}
+
+[the helper starts]
+  layout: magic 314c484b, 6 images, 0x7eb0000 bytes, flags 0x58, pad 0x0
+    at 0x0, 2560x1440, pitch 2560, format 71, 8 bytes a pixel
+    at 0x1c20000, 2560x1440, pitch 2560, format 22, 4 bytes a pixel
+    at 0x2a30000, 2560x1440, pitch 2560, format 29, 4 bytes a pixel
+    at 0x3840000, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
+    at 0x3bd0000, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
+    at 0x3f60000, 3840x2160, pitch 3840, format 71, 8 bytes a pixel
+  r_input_color_jittered               at 0x0, 0x1c20000 bytes, 2560x1440, pitch 2560, format 71, 8 bytes a pixel
+  r_input_depth                        at 0x1c20000, 0xe10000 bytes, 2560x1440, pitch 2560, format 22, 4 bytes a pixel
+  r_input_motion_vectors               at 0x2a30000, 0xe10000 bytes, 2560x1440, pitch 2560, format 29, 4 bytes a pixel
+  r_reactive_mask                      at 0x3840000, 0x384000 bytes, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
+  r_transparency_and_composition_mask  at 0x3bd0000, 0x384000 bytes, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
+  rw_upscaled_output                   at 0x3f60000, 0x3f48000 bytes, 3840x2160, pitch 3840, format 71, 8 bytes a pixel
+  guide buffer: 0x11820000 bytes, planes 4 of 1282x720, pitch 1344, 0x3c0000 bytes each, pictures without UI at 0x5a00000, 0x1fb0000 bytes each
+  log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.4 (Kyty)","render_h":1440,"output_h":2160,"answer":"fits","need_mib":706,"given_back_mib":0,"available_mib":6000,"swappable_mib":500,"gpu_mib":5000,"gpu_limit_mib":14000}
+  log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.4 (Kyty)","render_h":1440,"output_h":2160,"answer":"fits","need_mib":706,"given_back_mib":0,"available_mib":6000,"swappable_mib":500,"gpu_mib":5000,"gpu_limit_mib":14000}
+  log: {"event":"hlx_start_failed","why":"layout_status","errno":0,"status":1,"connect_ms":0,"layout_ms":0,"limit_ms":40000}
+  log: {"event":"error","what":"hlx server","bytes":132841472}
+
+[frame 62: upscaled]
+  drops the TAA beforehand: no
+  inserts work at the TAA: yes
+  the picture comes from: an exposed copy, the upscaler later; the game's pass is dropped: yes; guides for frame generation: no
+  id 0, gate none, opens at 0, skip_dispatch 1, reads_later 0, retire_id 0, reads_images 0, early_copies 62
+  before the gate: 124 words
+    c0027602 0000020c 00000006 00000060  ; shader at control+0x600
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0000cf00 00006000 00000a00 000005a0 00000a00  ; table at control+0xcf00
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000005 00000060  ; shader at control+0x500
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0000cf40 00006000 00000a00 000005a0 00000a00  ; table at control+0xcf40
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000006 00000060  ; shader at control+0x600
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0001ff80 00006000 00000a00 000005a0 00000a00  ; table at control+0x1ff80
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000121 00000060  ; shader at control+0x12100
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00016700 00006000 00000a00 000005a0 00000000  ; table at control+0x16700
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+  after the gate: 0 words
+  inserts work at the composite: yes
+  the picture comes from: the work behind the gate; the game's pass is dropped: yes; guides for frame generation: yes
+  id 2, gate gates+8, opens at 2, skip_dispatch 1, reads_later 1, retire_id 0, reads_images 0, early_copies 0
+  frame 2: route 5, waits at the gate: yes, compute ring: no, guide set 1, source 62
+    render 2560x1440, output 3840x2160, jitter 0.125 0.375, motion scale 1 1, 15.625 ms, pre-exposure 1, new history 0
+    camera near 1e+30, far 0.125, fov 1.17601, unit 1, exposure 1
+    images: r_input_color_jittered 2560x1440 r_input_depth 2560x1440 r_input_motion_vectors 2560x1440 r_reactive_mask 2560x1440 rw_upscaled_output 3840x2160
+  before the gate: 94 words
+    c0027602 0000020c 00000008 00000060  ; shader at control+0x800
+    c0027602 00000212 402c0003 0000018c
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0067602 00000240 00001500 00006000 00000500 000002d0 00000540 00000002  ; table at control+0x1500
+    c0031500 000000a0 0000005a 00000001 00000045  ; dispatch 160x90x1, graphics
+    c0027602 0000020c 00000172 00000060  ; shader at control+0x17200
+    c0027602 00000212 402c0009 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00001580 00006000 00000a00 000005a0 00000a00  ; table at control+0x1580
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000120 00000060  ; shader at control+0x12000
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00001680 00006000 00000a00 000005a0 00000a00  ; table at control+0x1680
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+  after the gate: 77 words
+    c0032200 00010108 00006000 00000000 00000029  ; the next 41 words only if control+0x10108 is not 0
+    c0027602 0000020c 00000110 00000060  ; shader at control+0x11000
+    c0027602 00000212 402c000f 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 000016c0 00006000 00000f00 00000870 00000000  ; table at control+0x16c0
+    c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
+    c0004600 00000407
+    c0065800 00000000 ffffffff 00ffffff 00000000 00000000 0000000a 0000c330
+    c0027602 0000020c 00000122 00000060  ; shader at control+0x12200
+    c0027602 00000212 402c0003 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00012440 00006000 00000f00 00000870 00000f00  ; table at control+0x12440
+    c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
+  the draw's user data 2: control+0x1a280
+  control page:
+    01500: 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01540: 00f00000 00046200 000ec400 01016fac 012c0000 00046200 000ec400 0101dfac 000009ff 00000000 00000001 00000000 ........ ........ ........ ........
+    01580: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00000000 c4700064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01680: 00400000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00400000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    016c0: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000
+    01700: 00000092 00000000 00500000 00000000 3f2aaaab 3f2aaaab 39cccccd 3a360b61 000009ff 0000059f ........ ........ 3e000000 3ec00001 ........ ........
+    0cf00: 03000000 c1600000 0167c27f 91800fac 00000000 00000000 00000000 00000000 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    0cf40: 04000000 c1d00000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    10100: ........ ........ 00000001 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    12440: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 079b0000 00046200 007e9000 01014fac 00000000 00000001 00000001 ........
+    16700: 02000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 05000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    16740: 3f800000 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    1a280: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0001a2c0 00006000 ........ ........ ........ ........ ........ ........
+    1a2c0: 45700000 45070000 3f000002 3f000003 3f000004 3f000005 3f000006 3f000007 3f000008 3f000009 3f00000a 3f00000b 3f00000c 3f00000d 3f00000e 3f00000f
+    1a300: 3f000010 3f000011 3f000012 3f000013 3f000014 3f000015 3f000016 3f000017 3f000018 3f000019 3f00001a 3f00001b 3f00001c 3f00001d 3f00001e 3f00001f
+    1a340: 3f000020 3f000021 3f000022 3f000023 3f000024 3f000025 3f000026 3f000027 3f000028 3f000029 3f00002a 3f00002b 3f00002c 3f00002d 3f00002e 3f00002f
+    1a380: 3f000030 3f000031 3f000032 3f000033 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    1ff80: 06000000 c0100000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00300000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 62, early mask of 62, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 0 0 0 0; newest frame with guides 2, without UI 2
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+  log: {"event":"early_guides","invocation":62,"render":[2560,1440]}
+  log: {"event":"hudless","boundary":2,"slot":1,"size":[3840,2160],"scene":"0x640050000000"}
+  log: {"event":"hlx_composite","invocation":2,"render":[2560,1440],"output":[3840,2160],"scene_va":"0x730000000","sampled_va":"0x640050000000","user_data":2}
+
+[the buffer is through]
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 62, early mask of 62, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 0 0 0 0; newest frame with guides 2, without UI 2
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+
+[frame 63: translated, and the translation is refused]
+  control page:
+    01780: 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    017c0: 01e00000 00046200 000ec400 01016fac 021c0000 00046200 000ec400 0101dfac 000009ff 00000000 00000001 00000000 ........ ........ ........ ........
+    01800: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00000000 c4700064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01900: 00400000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00400000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01940: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000
+    01980: 00000092 00000000 00500000 00000000 3f2aaaab 3f2aaaab 39cccccd 3a360b61 000009ff 0000059f ........ ........ be800000 bec00001 ........ ........
+    0cf80: 03000000 c1600000 0167c27f 91800fac 00000000 00000000 00000000 00000000 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    0cfc0: 04000000 c1d00000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    10100: ........ ........ ........ 00000001 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    12480: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 09960000 00046200 007e9000 01014fac 00000000 00000001 00000001 ........
+    16780: 02000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 05000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    167c0: 3f800000 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    1a3c0: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0001a400 00006000 ........ ........ ........ ........ ........ ........
+    1a400: 45700000 45070000 3f000002 3f000003 3f000004 3f000005 3f000006 3f000007 3f000008 3f000009 3f00000a 3f00000b 3f00000c 3f00000d 3f00000e 3f00000f
+    1a440: 3f000010 3f000011 3f000012 3f000013 3f000014 3f000015 3f000016 3f000017 3f000018 3f000019 3f00001a 3f00001b 3f00001c 3f00001d 3f00001e 3f00001f
+    1a480: 3f000020 3f000021 3f000022 3f000023 3f000024 3f000025 3f000026 3f000027 3f000028 3f000029 3f00002a 3f00002b 3f00002c 3f00002d 3f00002e 3f00002f
+    1a4c0: 3f000030 3f000031 3f000032 3f000033 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    1ffc0: 06000000 c0100000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00300000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting: 63; in flight: 1 2; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 62, early mask of 62, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 0 0 0 0; newest frame with guides 3, without UI 0
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+  log: {"event":"translation_taken_back","frames":2,"runs":1,"first":0}
+
+[whom a stop would wait for]
+  the last pass of frame 2, the early copies of TAA run 62
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting: 63; in flight: 1 2; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 62, early mask of 62, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 0 0 0 0; newest frame with guides 3, without UI 0
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+
+[frame 63: once more, TAA and last pass]
+  drops the TAA beforehand: no
+  inserts work at the TAA: yes
+  the picture comes from: an exposed copy, the upscaler later; the game's pass is dropped: yes; guides for frame generation: no
+  id 0, gate none, opens at 0, skip_dispatch 1, reads_later 0, retire_id 0, reads_images 0, early_copies 63
+  before the gate: 124 words
+    c0027602 0000020c 00000006 00000060  ; shader at control+0x600
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0000cf80 00006000 00000a00 000005a0 00000a00  ; table at control+0xcf80
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000005 00000060  ; shader at control+0x500
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0000cfc0 00006000 00000a00 000005a0 00000a00  ; table at control+0xcfc0
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000006 00000060  ; shader at control+0x600
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0001ffc0 00006000 00000a00 000005a0 00000a00  ; table at control+0x1ffc0
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000121 00000060  ; shader at control+0x12100
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00016780 00006000 00000a00 000005a0 00000000  ; table at control+0x16780
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+  after the gate: 0 words
+  inserts work at the composite: yes
+  the picture comes from: the work behind the gate; the game's pass is dropped: yes; guides for frame generation: yes
+  id 3, gate gates+12, opens at 3, skip_dispatch 1, reads_later 1, retire_id 0, reads_images 0, early_copies 0
+  frame 3: route 5, waits at the gate: yes, compute ring: no, guide set 2, source 63
+    render 2560x1440, output 3840x2160, jitter -0.25 -0.375, motion scale 1 1, 17.625 ms, pre-exposure 1, new history 0
+    camera near 1e+30, far 0.125, fov 1.17601, unit 1, exposure 1
+    images: r_input_color_jittered 2560x1440 r_input_depth 2560x1440 r_input_motion_vectors 2560x1440 r_reactive_mask 2560x1440 rw_upscaled_output 3840x2160
+  before the gate: 94 words
+    c0027602 0000020c 00000008 00000060  ; shader at control+0x800
+    c0027602 00000212 402c0003 0000018c
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0067602 00000240 00001780 00006000 00000500 000002d0 00000540 00000002  ; table at control+0x1780
+    c0031500 000000a0 0000005a 00000001 00000045  ; dispatch 160x90x1, graphics
+    c0027602 0000020c 00000172 00000060  ; shader at control+0x17200
+    c0027602 00000212 402c0009 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00001800 00006000 00000a00 000005a0 00000a00  ; table at control+0x1800
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000120 00000060  ; shader at control+0x12000
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00001900 00006000 00000a00 000005a0 00000a00  ; table at control+0x1900
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+  after the gate: 77 words
+    c0032200 0001010c 00006000 00000000 00000029  ; the next 41 words only if control+0x1010c is not 0
+    c0027602 0000020c 00000110 00000060  ; shader at control+0x11000
+    c0027602 00000212 402c000f 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00001940 00006000 00000f00 00000870 00000000  ; table at control+0x1940
+    c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
+    c0004600 00000407
+    c0065800 00000000 ffffffff 00ffffff 00000000 00000000 0000000a 0000c330
+    c0027602 0000020c 00000122 00000060  ; shader at control+0x12200
+    c0027602 00000212 402c0003 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 000124c0 00006000 00000f00 00000870 00000f00  ; table at control+0x124c0
+    c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
+  the draw's user data 2: control+0x1a3c0
+  control page:
+    01780: 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    017c0: 01e00000 00046200 000ec400 01016fac 021c0000 00046200 000ec400 0101dfac 000009ff 00000000 00000001 00000000 ........ ........ ........ ........
+    01800: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00000000 c4700064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01900: 00400000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00400000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01940: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000
+    01980: 00000092 00000000 00500000 00000000 3f2aaaab 3f2aaaab 39cccccd 3a360b61 000009ff 0000059f ........ ........ be800000 bec00001 ........ ........
+    0cf80: 03000000 c1600000 0167c27f 91800fac 00000000 00000000 00000000 00000000 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    0cfc0: 04000000 c1d00000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    10100: ........ ........ ........ 00000001 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    124c0: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0b910000 00046200 007e9000 01014fac 00000000 00000001 00000001 ........
+    16780: 02000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 05000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    167c0: 3f800000 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    1a3c0: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0001a400 00006000 ........ ........ ........ ........ ........ ........
+    1a400: 45700000 45070000 3f000002 3f000003 3f000004 3f000005 3f000006 3f000007 3f000008 3f000009 3f00000a 3f00000b 3f00000c 3f00000d 3f00000e 3f00000f
+    1a440: 3f000010 3f000011 3f000012 3f000013 3f000014 3f000015 3f000016 3f000017 3f000018 3f000019 3f00001a 3f00001b 3f00001c 3f00001d 3f00001e 3f00001f
+    1a480: 3f000020 3f000021 3f000022 3f000023 3f000024 3f000025 3f000026 3f000027 3f000028 3f000029 3f00002a 3f00002b 3f00002c 3f00002d 3f00002e 3f00002f
+    1a4c0: 3f000030 3f000031 3f000032 3f000033 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    1ffc0: 06000000 c0100000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00300000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2 3; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 63, early mask of 63, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 0 0 0; newest frame with guides 3, without UI 3
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
+
+[the buffer is through]
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2 3; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 63, early mask of 63, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 0 0 0; newest frame with guides 3, without UI 3
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
+
+[whom a stop would wait for]
+  the last pass of frame 3, the early copies of TAA run 63
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2 3; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 63, early mask of 63, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 0 0 0; newest frame with guides 3, without UI 3
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
+
+[frame 64: the TAA in a buffer of its own]
+  drops the TAA beforehand: no
+  inserts work at the TAA: yes
+  the picture comes from: an exposed copy, the upscaler later; the game's pass is dropped: yes; guides for frame generation: no
+  id 0, gate none, opens at 0, skip_dispatch 1, reads_later 0, retire_id 0, reads_images 0, early_copies 64
+  before the gate: 124 words
+    c0027602 0000020c 00000006 00000060  ; shader at control+0x600
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0000b000 00006000 00000a00 000005a0 00000a00  ; table at control+0xb000
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000005 00000060  ; shader at control+0x500
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0000b040 00006000 00000a00 000005a0 00000a00  ; table at control+0xb040
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000006 00000060  ; shader at control+0x600
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0001f000 00006000 00000a00 000005a0 00000a00  ; table at control+0x1f000
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000121 00000060  ; shader at control+0x12100
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00014800 00006000 00000a00 000005a0 00000000  ; table at control+0x14800
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+  after the gate: 0 words
+  control page:
+    0b000: 03000000 c1600000 0167c27f 91800fac 00000000 00000000 00000000 00000000 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    0b040: 04000000 c1d00000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    14800: 02000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 05000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    14840: 3f800000 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    1f000: 06000000 c0100000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00300000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2 3; gates open for:
+  composite: last pass 0, frame without its TAA 64, early depth and motion of 64, early mask of 64, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 0 0 0; newest frame with guides 3, without UI 3
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
+
+[the buffer is through]
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2 3; gates open for:
+  composite: last pass 0, frame without its TAA 64, early depth and motion of 64, early mask of 64, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 0 0 0; newest frame with guides 3, without UI 3
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
+
+[frame 64: translated, and the translation is refused]
+  control page:
+    01a00: 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01a40: 02d00000 00046200 000ec400 01016fac 030c0000 00046200 000ec400 0101dfac 000009ff 00000000 00000001 00000000 ........ ........ ........ ........
+    01a80: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00000000 c4700064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01b80: 00400000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00400000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01bc0: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000
+    01c00: 00000092 00000000 00500000 00000000 3f2aaaab 3f2aaaab 39cccccd 3a360b61 000009ff 0000059f ........ ........ 3e800000 be000000 ........ ........
+    10100: ........ ........ ........ ........ 00000001 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    12500: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0d8c0000 00046200 007e9000 01014fac 00000000 00000001 00000001 ........
+    1a500: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0001a540 00006000 ........ ........ ........ ........ ........ ........
+    1a540: 45700000 45070000 3f000002 3f000003 3f000004 3f000005 3f000006 3f000007 3f000008 3f000009 3f00000a 3f00000b 3f00000c 3f00000d 3f00000e 3f00000f
+    1a580: 3f000010 3f000011 3f000012 3f000013 3f000014 3f000015 3f000016 3f000017 3f000018 3f000019 3f00001a 3f00001b 3f00001c 3f00001d 3f00001e 3f00001f
+    1a5c0: 3f000020 3f000021 3f000022 3f000023 3f000024 3f000025 3f000026 3f000027 3f000028 3f000029 3f00002a 3f00002b 3f00002c 3f00002d 3f00002e 3f00002f
+    1a600: 3f000030 3f000031 3f000032 3f000033 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2 3; gates open for:
+  composite: last pass 0, frame without its TAA 64, early depth and motion of 64, early mask of 64, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 0 0 0; newest frame with guides 4, without UI 0
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
+  log: {"event":"translation_taken_back","frames":1,"runs":0,"first":4}
+
+[frame 64: the last pass once more]
+  inserts work at the composite: yes
+  the picture comes from: the work behind the gate; the game's pass is dropped: yes; guides for frame generation: yes
+  id 4, gate gates+16, opens at 4, skip_dispatch 1, reads_later 1, retire_id 0, reads_images 0, early_copies 0
+  frame 4: route 5, waits at the gate: yes, compute ring: no, guide set 3, source 65
+    render 2560x1440, output 3840x2160, jitter 0.25 -0.125, motion scale 1 1, 15.625 ms, pre-exposure 1, new history 0
+    camera near 1e+30, far 0.125, fov 1.17601, unit 1, exposure 1
+    images: r_input_color_jittered 2560x1440 r_input_depth 2560x1440 r_input_motion_vectors 2560x1440 r_reactive_mask 2560x1440 rw_upscaled_output 3840x2160
+  before the gate: 94 words
+    c0027602 0000020c 00000008 00000060  ; shader at control+0x800
+    c0027602 00000212 402c0003 0000018c
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0067602 00000240 00001a00 00006000 00000500 000002d0 00000540 00000002  ; table at control+0x1a00
+    c0031500 000000a0 0000005a 00000001 00000045  ; dispatch 160x90x1, graphics
+    c0027602 0000020c 00000172 00000060  ; shader at control+0x17200
+    c0027602 00000212 402c0009 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00001a80 00006000 00000a00 000005a0 00000a00  ; table at control+0x1a80
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000120 00000060  ; shader at control+0x12000
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00001b80 00006000 00000a00 000005a0 00000a00  ; table at control+0x1b80
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+  after the gate: 77 words
+    c0032200 00010110 00006000 00000000 00000029  ; the next 41 words only if control+0x10110 is not 0
+    c0027602 0000020c 00000110 00000060  ; shader at control+0x11000
+    c0027602 00000212 402c000f 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00001bc0 00006000 00000f00 00000870 00000000  ; table at control+0x1bc0
+    c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
+    c0004600 00000407
+    c0065800 00000000 ffffffff 00ffffff 00000000 00000000 0000000a 0000c330
+    c0027602 0000020c 00000122 00000060  ; shader at control+0x12200
+    c0027602 00000212 402c0003 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00012540 00006000 00000f00 00000870 00000f00  ; table at control+0x12540
+    c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
+  the draw's user data 2: control+0x1a500
+  control page:
+    01a00: 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01a40: 02d00000 00046200 000ec400 01016fac 030c0000 00046200 000ec400 0101dfac 000009ff 00000000 00000001 00000000 ........ ........ ........ ........
+    01a80: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00000000 c4700064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01b80: 00400000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00400000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01bc0: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000
+    01c00: 00000092 00000000 00500000 00000000 3f2aaaab 3f2aaaab 39cccccd 3a360b61 000009ff 0000059f ........ ........ 3e800000 be000000 ........ ........
+    10100: ........ ........ ........ ........ 00000001 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    12540: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0f870000 00046200 007e9000 01014fac 00000000 00000001 00000001 ........
+    1a500: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0001a540 00006000 ........ ........ ........ ........ ........ ........
+    1a540: 45700000 45070000 3f000002 3f000003 3f000004 3f000005 3f000006 3f000007 3f000008 3f000009 3f00000a 3f00000b 3f00000c 3f00000d 3f00000e 3f00000f
+    1a580: 3f000010 3f000011 3f000012 3f000013 3f000014 3f000015 3f000016 3f000017 3f000018 3f000019 3f00001a 3f00001b 3f00001c 3f00001d 3f00001e 3f00001f
+    1a5c0: 3f000020 3f000021 3f000022 3f000023 3f000024 3f000025 3f000026 3f000027 3f000028 3f000029 3f00002a 3f00002b 3f00002c 3f00002d 3f00002e 3f00002f
+    1a600: 3f000030 3f000031 3f000032 3f000033 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2 3 4; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 64, early mask of 64, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 1 0 0; newest frame with guides 4, without UI 4
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
+    set 3: frame 4, depth at 0x2d00000 1280x720, motion at 0x30c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.125 -0.0625, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+
+[the buffer is through]
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2 3 4; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 64, early mask of 64, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 1 0 0; newest frame with guides 4, without UI 4
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
+    set 3: frame 4, depth at 0x2d00000 1280x720, motion at 0x30c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.125 -0.0625, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+
+[frame 65: the TAA]
+  drops the TAA beforehand: no
+  inserts work at the TAA: yes
+  the picture comes from: an exposed copy, the upscaler later; the game's pass is dropped: yes; guides for frame generation: no
+  id 0, gate none, opens at 0, skip_dispatch 1, reads_later 0, retire_id 0, reads_images 0, early_copies 65
+  before the gate: 124 words
+    c0027602 0000020c 00000006 00000060  ; shader at control+0x600
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0000b080 00006000 00000a00 000005a0 00000a00  ; table at control+0xb080
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000005 00000060  ; shader at control+0x500
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0000b0c0 00006000 00000a00 000005a0 00000a00  ; table at control+0xb0c0
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000006 00000060  ; shader at control+0x600
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0001f040 00006000 00000a00 000005a0 00000a00  ; table at control+0x1f040
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000121 00000060  ; shader at control+0x12100
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00014880 00006000 00000a00 000005a0 00000000  ; table at control+0x14880
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+  after the gate: 0 words
+  control page:
+    0b080: 03000000 c1600000 0167c27f 91800fac 00000000 00000000 00000000 00000000 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    0b0c0: 04000000 c1d00000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    14880: 02000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 05000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    148c0: 3f800000 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    1f040: 06000000 c0100000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00300000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2 3 4; gates open for:
+  composite: last pass 0, frame without its TAA 65, early depth and motion of 65, early mask of 65, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 1 0 0; newest frame with guides 4, without UI 4
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
+    set 3: frame 4, depth at 0x2d00000 1280x720, motion at 0x30c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.125 -0.0625, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+
+[the buffer is through]
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2 3 4; gates open for:
+  composite: last pass 0, frame without its TAA 65, early depth and motion of 65, early mask of 65, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 1 0 0; newest frame with guides 4, without UI 4
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
+    set 3: frame 4, depth at 0x2d00000 1280x720, motion at 0x30c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.125 -0.0625, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+
+[frame 65: translated, and the translation is refused]
+  control page:
+    01c80: 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01cc0: 03c00000 00046200 000ec400 01016fac 03fc0000 00046200 000ec400 0101dfac 000009ff 00000000 00000001 00000000 ........ ........ ........ ........
+    01d00: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00000000 c4700064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01e00: 00400000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00400000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01e40: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000
+    01e80: 00000092 00000000 00500000 00000000 3f2aaaab 3f2aaaab 39cccccd 3a360b61 000009ff 0000059f ........ ........ bec00000 3e800000 ........ ........
+    10100: ........ ........ ........ ........ ........ 00000001 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    12400: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 05a00000 00046200 007e9000 01014fac 00000000 00000001 00000001 ........
+    1a640: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0001a680 00006000 ........ ........ ........ ........ ........ ........
+    1a680: 45700000 45070000 3f000002 3f000003 3f000004 3f000005 3f000006 3f000007 3f000008 3f000009 3f00000a 3f00000b 3f00000c 3f00000d 3f00000e 3f00000f
+    1a6c0: 3f000010 3f000011 3f000012 3f000013 3f000014 3f000015 3f000016 3f000017 3f000018 3f000019 3f00001a 3f00001b 3f00001c 3f00001d 3f00001e 3f00001f
+    1a700: 3f000020 3f000021 3f000022 3f000023 3f000024 3f000025 3f000026 3f000027 3f000028 3f000029 3f00002a 3f00002b 3f00002c 3f00002d 3f00002e 3f00002f
+    1a740: 3f000030 3f000031 3f000032 3f000033 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2 3 4; gates open for:
+  composite: last pass 0, frame without its TAA 65, early depth and motion of 65, early mask of 65, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 1 0 0; newest frame with guides 5, without UI 0
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
+    set 3: frame 4, depth at 0x2d00000 1280x720, motion at 0x30c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.125 -0.0625, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+  log: {"event":"translation_taken_back","frames":1,"runs":0,"first":5}
+
+[the buffer is through: Kyty's command processor runs it]
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2 3 4; gates open for:
+  composite: last pass 0, frame without its TAA 65, early depth and motion of 65, early mask of 65, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 1 0 0; newest frame with guides 5, without UI 0
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
+    set 3: frame 4, depth at 0x2d00000 1280x720, motion at 0x30c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.125 -0.0625, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+
+[frame 66: the upscaler has missed one]
+  drops the TAA beforehand: no
+  inserts work at the TAA: yes
+  the picture comes from: an exposed copy, the upscaler later; the game's pass is dropped: yes; guides for frame generation: no
+  id 0, gate none, opens at 0, skip_dispatch 1, reads_later 0, retire_id 0, reads_images 0, early_copies 66
+  before the gate: 124 words
+    c0027602 0000020c 00000006 00000060  ; shader at control+0x600
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0000b100 00006000 00000a00 000005a0 00000a00  ; table at control+0xb100
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000005 00000060  ; shader at control+0x500
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0000b140 00006000 00000a00 000005a0 00000a00  ; table at control+0xb140
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000006 00000060  ; shader at control+0x600
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 0001f080 00006000 00000a00 000005a0 00000a00  ; table at control+0x1f080
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000121 00000060  ; shader at control+0x12100
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00014900 00006000 00000a00 000005a0 00000000  ; table at control+0x14900
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+  after the gate: 0 words
+  inserts work at the composite: yes
+  the picture comes from: the work behind the gate; the game's pass is dropped: yes; guides for frame generation: yes
+  id 5, gate gates+20, opens at 5, skip_dispatch 1, reads_later 1, retire_id 0, reads_images 0, early_copies 0
+  frame 5: route 5, waits at the gate: yes, compute ring: no, guide set 4, source 67
+    render 2560x1440, output 3840x2160, jitter 0.125 0.375, motion scale 1 1, 31.25 ms, pre-exposure 1, new history 1
+    camera near 1e+30, far 0.125, fov 1.17601, unit 1, exposure 1
+    images: r_input_color_jittered 2560x1440 r_input_depth 2560x1440 r_input_motion_vectors 2560x1440 r_reactive_mask 2560x1440 rw_upscaled_output 3840x2160
+  before the gate: 94 words
+    c0027602 0000020c 00000008 00000060  ; shader at control+0x800
+    c0027602 00000212 402c0003 0000018c
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0067602 00000240 00001c80 00006000 00000500 000002d0 00000540 00000002  ; table at control+0x1c80
+    c0031500 000000a0 0000005a 00000001 00000045  ; dispatch 160x90x1, graphics
+    c0027602 0000020c 00000172 00000060  ; shader at control+0x17200
+    c0027602 00000212 402c0009 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00001d00 00006000 00000a00 000005a0 00000a00  ; table at control+0x1d00
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+    c0027602 0000020c 00000120 00000060  ; shader at control+0x12000
+    c0027602 00000212 402c0001 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00001e00 00006000 00000a00 000005a0 00000a00  ; table at control+0x1e00
+    c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
+  after the gate: 77 words
+    c0032200 00010114 00006000 00000000 00000029  ; the next 41 words only if control+0x10114 is not 0
+    c0027602 0000020c 00000110 00000060  ; shader at control+0x11000
+    c0027602 00000212 402c000f 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00001e40 00006000 00000f00 00000870 00000000  ; table at control+0x1e40
+    c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
+    c0004600 00000407
+    c0065800 00000000 ffffffff 00ffffff 00000000 00000000 0000000a 0000c330
+    c0027602 0000020c 00000122 00000060  ; shader at control+0x12200
+    c0027602 00000212 402c0003 0000018a
+    c0017602 00000228 00000000
+    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
+    c0057602 00000240 00012440 00006000 00000f00 00000870 00000f00  ; table at control+0x12440
+    c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
+  the draw's user data 2: control+0x1a640
+  control page:
+    01c80: 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01cc0: 03c00000 00046200 000ec400 01016fac 03fc0000 00046200 000ec400 0101dfac 000009ff 00000000 00000001 00000000 ........ ........ ........ ........
+    01d00: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00000000 c4700064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01e00: 00400000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00400000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    01e40: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000
+    01e80: 00000092 00000000 00500000 00000000 3f2aaaab 3f2aaaab 39cccccd 3a360b61 000009ff 0000059f ........ ........ 3e000000 3ec00001 ........ ........
+    0b100: 03000000 c1600000 0167c27f 91800fac 00000000 00000000 00000000 00000000 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    0b140: 04000000 c1d00000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    10100: ........ ........ ........ ........ ........ 00000001 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    12440: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 079b0000 00046200 007e9000 01014fac 00000000 00000001 00000001 ........
+    14900: 02000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 05000000 c4700000 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+    14940: 3f800000 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    1a640: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0001a680 00006000 ........ ........ ........ ........ ........ ........
+    1a680: 45700000 45070000 3f000002 3f000003 3f000004 3f000005 3f000006 3f000007 3f000008 3f000009 3f00000a 3f00000b 3f00000c 3f00000d 3f00000e 3f00000f
+    1a6c0: 3f000010 3f000011 3f000012 3f000013 3f000014 3f000015 3f000016 3f000017 3f000018 3f000019 3f00001a 3f00001b 3f00001c 3f00001d 3f00001e 3f00001f
+    1a700: 3f000020 3f000021 3f000022 3f000023 3f000024 3f000025 3f000026 3f000027 3f000028 3f000029 3f00002a 3f00002b 3f00002c 3f00002d 3f00002e 3f00002f
+    1a740: 3f000030 3f000031 3f000032 3f000033 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
+    1f080: 06000000 c0100000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00300000 c0100064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2 3 4 5; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 66, early mask of 66, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 1 1 0; newest frame with guides 5, without UI 5
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
+    set 3: frame 4, depth at 0x2d00000 1280x720, motion at 0x30c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.125 -0.0625, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 4: frame 5, depth at 0x3c00000 1280x720, motion at 0x3fc0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 31.25 ms, new history 1
+
+[the buffer is through]
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 1 2 3 4 5; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 66, early mask of 66, game's TAA kept 0, refused size 0x0
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 1 1 0; newest frame with guides 5, without UI 5
+    set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
+    set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 17.625 ms, new history 0
+    set 3: frame 4, depth at 0x2d00000 1280x720, motion at 0x30c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.125 -0.0625, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
+    set 4: frame 5, depth at 0x3c00000 1280x720, motion at 0x3fc0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 31.25 ms, new history 1

@@ -1,0 +1,46 @@
+// What the two cadences of frame generation (frameGenFixed.h, frameGenDynamic.h) share: the presenter as they see it, the generators, what is
+// counted and logged.
+#pragma once
+#include "graphics/picture/framegen/paceLog.h"
+#include "graphics/picture/framegen/pairs.h"
+#include "graphics/picture/framegen/realFramePace.h"
+#include "graphics/picture/framegen/shownCounts.h"
+#include "graphics/presentation/window/frameGen.h"
+#include "graphics/presentation/window/presenterFrames.h"
+
+#include <functional>
+
+namespace Libs::Graphics {
+
+// What frame generation uses of the presenter, whose lock (present_mutex) is held at every call.
+struct FrameGenHost {
+	GraphicContext&                        graphics;
+	CommandScheduler&                      scheduler;
+	FramePool&                             frames;
+	Presenter::Layer&                      main;       // the main bus's picture; its frame belongs to the layer
+	std::function<void()>                  present;    // the layers go to the display
+	std::function<void(Presenter::Frame&)> draw_ahead; // draws the swapchain image of a frame that is shown next
+	Picture::FrameGen::PaceSettings        pace;
+	std::function<void(bool)>              room; // the display has no refresh for generated pictures beside the game's frames (false), or has it again
+};
+
+struct FrameGenCommon {
+	explicit FrameGenCommon(FrameGenHost presenter);
+
+	FrameGenHost                   host;
+	FrameGen::Generators           generators;
+	Picture::FrameGen::ShownCounts counts;
+	Picture::FrameGen::PaceLog     log;
+
+	void PutUp(Presenter::Frame& frame); // on the main layer, whose frame goes back to the pool, and to the display
+	void CountShown(bool generated); // and the line of every 5 seconds
+};
+
+namespace FrameGen {
+
+[[nodiscard]] inline Picture::FrameGen::Look LookOf(const Presenter::Frame& f) {
+	return {{f.image.extent.width, f.image.extent.height}, static_cast<uint32_t>(f.image.format), f.source_flags};
+}
+
+} // namespace FrameGen
+} // namespace Libs::Graphics

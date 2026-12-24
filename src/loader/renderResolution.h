@@ -19,8 +19,8 @@
 // A DRS title whose backend sets the lower limit too (PPSA07631: loader/renderDrsBounds.h) takes ",min:<H>" after any of
 // them ("game,min:720", "scale:75,min:540"): the lowest render height, one of kFloorHeights; without it the game's own.
 // Other backends ignore it.
-// Backends: PPSA38500's live render scale (01.002.001, 01.003.001) (runtimeLinker.cpp, loader/liveRenderScale.h) and Ghost of Yotei's
-// mapped resolution table (nativeUpscaler.cpp). Pure logic here, shared by the menu, the backends and the unit test.
+// Backends: PPSA38500's live render scale (01.002.001, 01.003.001) (runtimeLinker.cpp, loader/liveRenderScale.h) and the
+// resolution table of a title whose profile maps it (picture/titles/resolutionTable.h). Pure logic here, shared by the menu, the backends and the unit test.
 namespace RenderResolution {
 
 enum class Kind : int { Default = 0, Game = 1, Scale = 2, Fixed = 3 };
@@ -383,6 +383,19 @@ inline std::string StatusLine(const std::string& mode, int ps5_h, bool ps5_upto,
 		out += (out.empty() ? "" : " \xc2\xb7 ") + p;
 	}
 	return out;
+}
+
+// The two help texts of a title whose dynamic resolution takes bounds (renderDrsBounds.h): `lo` and `hi`, its own on a PS5, and `out`, what they are a share of.
+inline std::string BoundsNote(int lo, int hi, int out) {
+	const std::string range = std::to_string(lo) + "p to " + std::to_string(hi) + "p";
+	std::string       n     = "Changes now. The game's resolution is dynamic (" + range + " on a PS5): Scale and Fixed set the upper limit, the Lowest row the lower one. ";
+	if (hi < out) n += "Above " + std::to_string(hi) + "p the game allocates larger render buffers once. ";
+	return n + "The game's own upscaler, or the one chosen in its place, makes the full picture from it.";
+}
+inline std::string LowestNote(int lo) {
+	return "Lowest: the smallest size the game's dynamic resolution may drop to when a scene is heavy (" + std::to_string(lo) +
+	       "p on a PS5). Lower keeps the frame rate up in heavy scenes with a softer picture; higher keeps the picture sharper and lets "
+	       "the frame rate drop. Never above the upper limit. Changes now; kept for the next start.";
 }
 
 } // namespace RenderResolution

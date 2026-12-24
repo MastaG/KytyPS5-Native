@@ -1,6 +1,9 @@
 #include "common/childLauncher.h"
 #include "common/liveFlags.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "profileCounts.h"
+#include "graphics/native_gpu/frameLedgerStamp.h"
+#include "graphics/native_gpu/frameLedgerWriters.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativeTimestampLog.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
@@ -1980,6 +1983,7 @@ public:
 		// (ours) A dispatch our upscaler or frame-generation hooks act on is cut, as in a graphics buffer.
 		ScanShadow::HookFn hook = PassthroughHookFn(NativeUpscaler::PassthroughHookMask() &
 		                                            (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookPacket | NativeUpscaler::kPtHookDepth));
+		hook = LedgerHook(std::move(hook), nullptr);
 		if (hook) {
 			opt.hook_cut  = &hook;
 			opt.hook_regs = &m_acb_pt_hook_regs;
@@ -2062,6 +2066,7 @@ public:
 		if (m_acb_stream.empty()) {
 			m_acb_stream.insert(m_acb_stream.end(), {0xc0001000u, 0u}); // a NOP for the walk; the spans go before it
 		}
+		LedgerWritersCopies(scan.gpu_writes, false);
 		std::vector<DirectWrite> writes;
 		writes.reserve(scan.gpu_writes.size());
 		for (const SafeForms::GpuWrite& gw: scan.gpu_writes) {
@@ -2278,6 +2283,12 @@ public:
 			return false;
 		}
 		m_pt_pending = false;
+		// KYTY_PASS_CAPTURE: a window wants every pass, and the translator sees them only in a whole buffer. Asked for, so no fallback
+		// (NoteWholeLocked). A buffer that is in parts already goes on as it began (NoteUnseen, in Submit).
+		if (!later && NativePassCapture::Active()) {
+			m_pt_take_why = "a pass capture window is open";
+			return false;
+		}
 		// superkeka's PassthroughStateWhyLocked, which the port had for compute buffers only: the CP fetches every segment
 		// and what it reads through the title's VM, so all of it has to be there (the translator's per-job references,
 		// MakeResident, do not see a segment's packets), and a GDS shader in a segment needs the partition. Whole until then.
@@ -2290,13 +2301,6 @@ public:
 				m_pt_state_logged++;
 				std::fprintf(stderr, "native shadow: passthrough: a graphics buffer goes whole: %s\n", why);
 			}
-			NoteWholeLocked(later ? "a later part of a graphics buffer" : "graphics buffer", m_pt_take_why);
-			return false;
-		}
-		m_pt_take_why = "a hook acts on draws no cut stands for";
-		// (ours) A hook acts on draws no cut stands for (a TAA's depth target): the buffer goes whole.
-		if ((NativeUpscaler::PassthroughHookMask() & NativeUpscaler::kPtHookNoCut) != 0) {
-			m_pt_win.hook_whole++;
 			NoteWholeLocked(later ? "a later part of a graphics buffer" : "graphics buffer", m_pt_take_why);
 			return false;
 		}
@@ -2386,7 +2390,7 @@ public:
 		}
 		std::fprintf(stderr,
 		             "native shadow: passthrough %.1fs: buffers=%llu stream_kdw=%.1f span_kdw=%.1f ib2=%llu waits=%llu inline=%llu gates=%llu "
-		             "gate_spans=%llu wakes=%llu parts=%llu parts_dropped=%llu (jobs=%llu asks=%llu queued=%llu dry=%llu kept=%llu kept_same_ring=%llu) | whole: not_laid=%llu no_spans=%llu after_wait=%llu hook_no_cut=%llu "
+		             "gate_spans=%llu wakes=%llu parts=%llu parts_dropped=%llu (jobs=%llu asks=%llu queued=%llu dry=%llu kept=%llu kept_same_ring=%llu) | whole: not_laid=%llu no_spans=%llu after_wait=%llu "
 		             "refused=%llu%s | gate checks=%llu changed=%llu\n",
 		             now - m_pt_win_start, static_cast<unsigned long long>(w.buffers), static_cast<double>(w.stream_dw) / 1e3,
 		             static_cast<double>(w.span_dw) / 1e3, static_cast<unsigned long long>(w.ib2), static_cast<unsigned long long>(w.waits),
@@ -2400,8 +2404,7 @@ public:
 		             static_cast<unsigned long long>(g_pt_parts_kept.exchange(0, std::memory_order_relaxed)),
 		             static_cast<unsigned long long>(g_pt_parts_kept_same_ring.exchange(0, std::memory_order_relaxed)),
 		             static_cast<unsigned long long>(w.not_laid), static_cast<unsigned long long>(w.no_spans),
-		             static_cast<unsigned long long>(w.after_waits), static_cast<unsigned long long>(w.hook_whole),
-		             static_cast<unsigned long long>(w.refused_n), why.c_str(),
+		             static_cast<unsigned long long>(w.after_waits), static_cast<unsigned long long>(w.refused_n), why.c_str(),
 		             static_cast<unsigned long long>(m_pt_gate_checked.load(std::memory_order_relaxed)),
 		             static_cast<unsigned long long>(m_pt_gate_changed.load(std::memory_order_relaxed)));
 		m_pt_win       = {};
@@ -2409,7 +2412,7 @@ public:
 	}
 	struct PassthroughWindow {
 		uint64_t buffers = 0, stream_dw = 0, span_dw = 0, ib2 = 0, waits = 0, inline_waits = 0, gates = 0, gate_spans = 0, wakes = 0;
-		uint64_t not_laid = 0, no_spans = 0, after_waits = 0, refused_n = 0, hook_whole = 0;
+		uint64_t not_laid = 0, no_spans = 0, after_waits = 0, refused_n = 0;
 		uint64_t parts = 0, parts_dropped = 0; // KYTY_NATIVE_GPU_PASSTHROUGH_PARTS: parts after a buffer's first; buffers cut short
 		std::array<uint64_t, 16> refused {};
 	};
@@ -2484,6 +2487,32 @@ public:
 	std::array<std::atomic<uint64_t>, 16> m_pt_disp_size {};
 	std::atomic<uint32_t>                 m_pt_disp_n {0};
 
+	// KYTY_FRAME_LEDGER: `hook` with each dispatch of the graphics ring noted first (`run`: the watch's, null for another ring), and each pass
+	// told while the writer of a display buffer is looked for. What is cut stays the hook's answer. Without a hook nothing is noted, one would
+	// change which registers the copy keeps; frame generation, which alone needs the answers, always has one.
+	static ScanShadow::HookFn LedgerHook(ScanShadow::HookFn hook, const uint32_t* run) {
+		const bool looks = Picture::LedgerWritersLook();
+		if (!hook || !Picture::LedgerOn() || (run == nullptr && !looks)) return hook;
+		return [hook = std::move(hook), run, looks](const SafeForms::HookQuery& q) -> uint32_t {
+			if (q.regs != nullptr && q.dispatch && run != nullptr) {
+				Picture::LedgerRecord(Picture::LedgerCall::Pass)->ScanPass(q.va, *run, q.shader, q.regs->sh.data() + 0x240u);
+			}
+			if (q.regs != nullptr && looks) {
+				using Kind = Picture::WriterSearch::Kind;
+				Picture::LedgerWriters().Look({.kind     = q.dispatch ? Kind::Dispatch : Kind::Draw,
+				                               .graphics = run != nullptr,
+				                               .shader   = q.shader,
+				                               .ud       = q.regs->sh.data() + (q.dispatch ? 0x240u : 0x00Cu),
+				                               .count    = q.dispatch ? 16u : 32u,
+				                               .targets  = q.dispatch ? nullptr : q.cb});
+			}
+			return hook(q);
+		};
+	}
+	static void LedgerWritersCopies(const std::vector<SafeForms::GpuWrite>& writes, bool graphics) {
+		if (!Picture::LedgerWritersLook()) return;
+		for (const SafeForms::GpuWrite& w: writes) Picture::LedgerWriters().Copy(graphics, w.lo, w.hi);
+	}
 	static ScanShadow::HookFn PassthroughHookFn(uint32_t mask) {
 		ScanShadow::HookFn hook;
 		if ((mask & (NativeUpscaler::kPtHookShader | NativeUpscaler::kPtHookDisplay | NativeUpscaler::kPtHookPacket |
@@ -2604,6 +2633,32 @@ public:
 		ScanShadow::HookFn hook =
 		    PassthroughHookFn(acb ? 0u : NativeUpscaler::PassthroughHookMask() | (PassthroughDisplayDccWanted() ? kPtHookDisplayDcc : 0u) |
 		                               (SpinPacerSkipOn() ? kPtHookSpinPacer : 0u));
+		hook = LedgerHook(std::move(hook), !acb && !agr ? &m_ledger_watch.run : nullptr);
+		// KYTY_FRAME_LEDGER: every draw of the graphics ring's own buffers, told without a cut.
+		SafeForms::TargetWatch* watch = nullptr;
+		if (Picture::LedgerOn() && !acb && !agr) {
+			watch = &m_ledger_watch;
+			if (!watch->draw) {
+				Picture::g_ledger_place.store(
+				    [](uint64_t va) {
+					    Picture::WriterSearch::Place place;
+					    uint64_t                     offset = 0;
+					    const auto* const            gem    = Instance().m_gem;
+					    place.mapped                        = gem != nullptr && gem->IsGpuMapped(va);
+					    if (gem != nullptr && gem->PublishedBackingOf(va, &offset)) place.backing = offset;
+					    return place;
+				    },
+				    std::memory_order_release);
+				using Picture::LedgerCall;
+				watch->display = [](const uint64_t(&targets)[8]) { return Picture::LedgerRecord(LedgerCall::Look)->Display(targets); };
+				watch->draw    = [](uint64_t va, uint32_t run, const uint64_t(&targets)[8]) {
+					Picture::LedgerRecord(LedgerCall::Scan)->ScanDraw(va, run, targets);
+				};
+				watch->copy = [](uint64_t va, uint32_t run, uint64_t lo, uint64_t hi) { Picture::LedgerRecord(LedgerCall::Scan)->ScanCopy(va, run, lo, hi); };
+			}
+			std::apply([&](uint64_t from, uint64_t to) { watch->Begin(from, to); }, Picture::TheFlipLedger().Range());
+			Picture::TheFlipLedger().ScanBegins();
+		}
 		ScanShadow::ReadFn read = [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); };
 		const bool         rec  = !acb && !agr && RecordBegin(false, buf, 0);
 		if (rec) {
@@ -2623,7 +2678,8 @@ public:
 		}
 		m_scan_shadow.Scan(buf, acb, agr, read, acb ? 0u : reinterpret_cast<uint64_t>(t_scan_shadow_stop),
 		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); }, view, hook ? &hook : nullptr,
-		                   std::move(part));
+		                   std::move(part), watch);
+		LedgerWritersCopies(m_scan_shadow.TakenGpuWrites(), !acb);
 		if (rec) {
 			RecordPlannedGraphics();
 		}
@@ -2631,6 +2687,7 @@ public:
 	// (ours) KYTY_NATIVE_GPU_PASSTHROUGH_PARTS: the next part of the graphics buffer ScanShadowNote began in parts; false: none.
 	bool ScanShadowNext(bool* more) {
 		const bool rec = m_recording[0].load(std::memory_order_acquire);
+		m_ledger_watch.fresh = true; // (KYTY_FRAME_LEDGER: another part, another stretch)
 		const bool got = m_scan_shadow.Next(
 		    more,
 		    [this, rec](uint64_t va, void* dst, size_t bytes) {
@@ -2641,6 +2698,7 @@ public:
 			    return n;
 		    },
 		    [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); });
+		if (got) LedgerWritersCopies(m_scan_shadow.TakenGpuWrites(), true);
 		if (rec && got) {
 			RecordPlannedGraphics();
 		}
@@ -2649,7 +2707,10 @@ public:
 	bool ScanShadowPartOpen() { return m_scan_shadow.PartOpen(); }
 	uint64_t ScanShadowTakeMark() { return m_scan_shadow.TakeMark(); }
 	void     ScanShadowFinished(uint64_t mark) { m_scan_shadow.Finished(mark); }
-	void ScanShadowPartAbandon() { m_scan_shadow.PartAbandon(); }
+	void ScanShadowPartAbandon() {
+		if (m_scan_shadow.PartOpen()) m_ledger_watch.Forget(); // (KYTY_FRAME_LEDGER: the rest of the buffer is not walked)
+		m_scan_shadow.PartAbandon();
+	}
 	// KYTY_NATIVE_GPU_PASSTHROUGH_PARTS=1 (G69, superkeka's streamed DCBs; default off): a graphics buffer the passthrough
 	// takes goes to the CP in parts while the scan reads on: whenever the CP has run out of the stream, the part planned so
 	// far is laid out, translated and handed over (Worker::PassthroughParts). Needs the chunk stream (CHUNK_STREAM not 0).
@@ -2686,6 +2747,7 @@ public:
 	};
 	ScanViewLast m_scan_part_last; // the worker's buffer in parts (ScanShadowNote)
 	ScanShadow m_scan_shadow;
+	SafeForms::TargetWatch m_ledger_watch; // the worker's (KYTY_FRAME_LEDGER)
 
 	// Reads guest memory through the backing (clipped to the view holding `addr`); 0 when unavailable.
 	uint64_t ReadGuest(uint64_t addr, void* dst, uint64_t size) {
@@ -2718,6 +2780,7 @@ public:
 		double                core_ms   = 0.0;
 		bool                  ib_ok     = true; // the packet check
 		uint32_t              bad_dw    = 0;
+		std::optional<NativeUpscaler::Translation> frames; // the upscaler's work in it: taken back when it is not accepted
 	};
 
 	// `acb`: an asynchronous compute buffer. ACBs go through their own translator (their own shadow
@@ -2829,7 +2892,8 @@ public:
 		// KYTY_NATIVE_GPU_PASSTHROUGH_ACB=1 (G69 stage 3): an ACB its scan lays out goes as the stream of its cuts, its
 		// segments as IBs of its KFD queue's ring (AcbPassthroughLocked). Not on the ACB thread (TranslateAcb).
 		const std::span<const uint32_t> acb_whole = dcb;
-		const bool acb_pt = acb && pre == nullptr && source == nullptr && AcbPassthroughWanted() && AcbPassthroughLocked(dcb, tr);
+		const bool acb_pt = acb && pre == nullptr && source == nullptr && AcbPassthroughWanted() && !NativePassCapture::Active() &&
+		                    AcbPassthroughLocked(dcb, tr); // (a capture window: whole, as in PassthroughTake)
 		if (acb_pt) {
 			dcb = m_acb_stream;
 		}
@@ -2897,6 +2961,22 @@ public:
 			}
 			tr.SetDirectSpans(std::move(m_pt_spans), std::move(m_pt_writes), std::move(m_pt_waits), std::move(m_pt_regs));
 			tr.SetDirectDmaUnsynced(m_pt_dma_unsynced);
+			if (Picture::LedgerOn()) {
+				Picture::TheFlipLedger().RunsAsWritten();
+			}
+		}
+		// KYTY_FRAME_LEDGER: what the hooks record in this translation counts when the part goes to the GPU (Accept, below); refused, or
+		// translated again, it is taken back. A compute or AGR buffer has a ring of its own, whose order against this one nobody knows here.
+		if (Picture::LedgerOn()) {
+			[[maybe_unused]] static const bool reads = (Picture::LedgerReadsPasses(), true);
+		}
+		Picture::LedgerPart ledger_part(!acb && !agr);
+		// The same for the frames that the upscaler has work in. (The ACB thread's translation brings its own along.)
+		std::optional<NativeUpscaler::Translation> frames_part;
+		if (pre != nullptr && pre->frames) {
+			frames_part.emplace(std::move(*pre->frames));
+		} else {
+			frames_part.emplace();
 		}
 		Pm4TranslateResult result      = pre != nullptr ? std::move(pre->result) : tr.Translate(dcb);
 		if (acb_pt) {
@@ -2912,14 +2992,19 @@ public:
 				flat_why.clear();
 				(void)FlattenIndirectBuffers(acb_whole, &flat, &flat_why);
 				dcb    = flat.empty() ? acb_whole : std::span<const uint32_t>(flat);
+				frames_part.reset(); // (before the second begins: it meets the same frames)
+				frames_part.emplace();
 				result = tr.Translate(dcb);
 			} else if (result.ok) {
+				if (NativePassCapture::Active()) NativePassCapture::NoteUnseen(true); // (it opened just now)
 				m_acb_pt.taken++;
 				m_acb_pt.stream_dw += dcb.size();
 				m_acb_pt.span_dw += result.stats.passthrough_dw;
 				m_acb_pt.ibs += result.stats.passthrough_spans;
 			}
 		}
+		ledger_part.Translated();
+		frames_part->Translated();
 		if (result.ok && GpuWordsOn()) {
 			NoteGpuWordsLocked(result);
 		}
@@ -2936,6 +3021,7 @@ public:
 					             static_cast<unsigned long long>(frame), DirectRefusalName(result.direct_refused), result.direct_refused_dw);
 				}
 			} else if (result.ok) {
+				if (NativePassCapture::Active()) NativePassCapture::NoteUnseen(false);
 				m_pt_win.buffers++;
 				m_pt_win.stream_dw += dcb.size();
 				m_pt_win.span_dw += result.stats.passthrough_dw;
@@ -3382,6 +3468,10 @@ public:
 						                                     : (m_gem->IsGpuMapped(p.addr) ? "read-only for the GPU" : "not GPU memory"));
 					}
 				}
+			}
+			if (!result.segments.empty()) { // (none: the caller gives the buffer to Kyty)
+				ledger_part.Accept();
+				frames_part->Accept();
 			}
 			*out = std::move(result);
 			return true;
@@ -5663,7 +5753,10 @@ public:
 		(void)FlattenIndirectBuffers(acb, &out->flat, &out->flat_why);
 		const std::span<const uint32_t> buffer = out->flat.empty() ? acb : std::span<const uint32_t>(out->flat);
 		const double                    t_core = NowSecShadow();
-		out->result                            = m_acb_translator.Translate(buffer);
+		Picture::LedgerPart             ledger_part(false); // (KYTY_FRAME_LEDGER: another ring's)
+		out->frames.emplace();
+		out->result = m_acb_translator.Translate(buffer);
+		out->frames->Translated();
 		out->before_ms                         = (t_core - t_translate) * 1e3;
 		out->core_ms                           = (NowSecShadow() - t_core) * 1e3;
 		out->lod_left                          = m_acb_translator.TakeLodSeen();
@@ -6599,6 +6692,7 @@ private:
 		std::snprintf(why, sizeof(why), "signal %d", sig);
 		WwatchFlush(why); // KYTY_NATIVE_GPU_WWATCH=1: the records of a watch still set, before _exit
 		StopGpu(why);
+		ProfileCounts::Write();
 		::_exit(128 + sig);
 	}
 
@@ -9425,7 +9519,7 @@ private:
 			*reinterpret_cast<volatile uint32_t*>(sc + kInjectOffset) = 0;
 			__sync_synchronize();
 		}
-		NativeUpscaler::PreparePssr(); // (KYTY_NATIVE_PSSR=hlx-hdr: the control buffer before a translated stream can hold a GPU wait)
+		NativeUpscaler::PreparePssr(); // (KYTY_NATIVE_PSSR=hlx-hdr, KYTY_FRAME_LEDGER=stamp: the control buffer before a translated stream can hold a GPU wait)
 		InitLodStatsHw();
 		if (EnvOn("KYTY_LOD_DIAG")) std::fprintf(stderr, "[lod-diag] S2 enabled; packet and report counters active\n");
 		InitPs5Regs();
@@ -11699,6 +11793,9 @@ private:
 	}
 
 	void Translate(Job& job, double picked) {
+		struct FramesScope { // (whichever way it goes: chunks, whole, or Kyty's command processor)
+			~FramesScope() { NativeUpscaler::BufferEnds(); }
+		} frames_scope;
 		struct TraceScope {
 			uint64_t outer;
 			~TraceScope() { t_trace_job = outer; }
@@ -11798,6 +11895,9 @@ private:
 		if (!submitted || r.segments.empty()) {
 			if (translatable && AuditOn()) {
 				g_audit_to_kyty[compute ? 1 : job.queue == kGuestAgrQueue ? 2 : 0][submitted ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
+			}
+			if (Picture::LedgerOn() && job.buffer != nullptr && job.queue == 0) {
+				Picture::TheFlipLedger().Lost(); // the buffer runs on this ring, in its place, and nothing records what it does
 			}
 			done->whole = true;
 			queue.push_back(Piece {{}, {}, std::move(done)});
@@ -11941,6 +12041,8 @@ private:
 			auto&              queue     = m_pending[a.queue];
 			Pm4TranslateResult r;
 			const bool         submitted = a.translated && Shadow::Instance().FinishAcb(std::span<const uint32_t>(a.buffer, a.size_dw), &a.t, &r);
+			a.t.frames.reset(); // (not even looked at, when the native path has ended meanwhile)
+			NativeUpscaler::BufferEnds();
 			if (!submitted || r.segments.empty()) {
 				if (AuditOn()) {
 					g_audit_to_kyty[1][submitted ? 1 : 0].fetch_add(1, std::memory_order_relaxed);
@@ -13263,6 +13365,10 @@ private:
 			case TrackerPoint::Kind::Interrupt:
 				// The queue's EOP event: the graphics queues' is 0, an ACB's its guest queue number.
 				Shadow::Instance().NoteIrq(2, IsGuestComputeQueue(e.queue) ? static_cast<int>(e.queue) : 0, p.ctx);
+				if (Picture::LedgerOn()) { // (a flip's: a drained tracker raises it too, and proves nothing)
+					Picture::t_ledger_passed = m_native && !m_drain && Shadow::Instance().Reached(e.seq, e.slot);
+					Picture::t_ledger_from   = IsGuestComputeQueue(e.queue) ? Picture::FlipFrom::Compute : Picture::FlipFrom::Graphics;
+				}
 				if (HostCallbacks().interrupt) {
 					HostCallbacks().interrupt(IsGuestComputeQueue(e.queue) ? static_cast<int>(e.queue) : 0, p.ctx);
 				}

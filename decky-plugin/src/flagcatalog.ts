@@ -199,8 +199,20 @@ export const FLAG_TABS: FlagTab[] = [
         title: "Presentation",
         flags: [
           f("KYTY_FLIP_AHEAD", "Flip ahead", "Off", "A flip's copy is queued right behind its frame. Effect not measured"),
-          f("KYTY_VBLANK_LEAD_MS", "Vblank lead (ms)", "0", "How early the game hears of the next vblank", nums("0", "2", "4", "6")),
-          f("KYTY_VBLANK_HIGH_RATE", "120 Hz for every game", "Only games that ask", "A refresh rate of 119 Hz or more set by hand (Refresh rate) reaches every game, as before (with the display's own rate it does nothing); by default only a game that asks for the PS5's 120 Hz mode gets it, the rest 60", [
+          {
+            ...f("KYTY_VBLANK_FOLLOW", "Vblank follows the screen", "On", "No frame is repeated or dropped every 16 seconds on a TV of 59.94 Hz. Without VRR, the game's vblanks keep step with the screen's, as on the console; Off: a timer of Kyty's own, 60.00 a second", [
+              ["0", "Off"],
+            ]),
+            needs: "vblank_follow",
+          },
+          f("KYTY_VBLANK_LEAD_MS", "Vblank lead (ms)", "6", "Fewer frames reach the screen a moment late, so motion is more even. Without VRR, the game's vblank comes this many ms ahead of the screen's own; 0: at no fixed distance, as with Vblank follows the screen off", nums("0", "2", "4", "9", "12")),
+          {
+            ...f("KYTY_DISPLAY_PACE", "Pictures timed by the screen", "On", "Frames don't wait in line behind Steam's frame limit, and with frame generation at 2x a 90 or 144 Hz screen without VRR gets its pictures at its own refreshes, up to 120 a second. Off: Steam's limit is not looked at, and those screens get 60 a second at most", [
+              ["0", "Off"],
+            ]),
+            needs: "display_pace",
+          },
+          f("KYTY_VBLANK_HIGH_RATE", "120 Hz for every game", "Only games that ask", "Games without a 120 Hz mode can reach 120 fps too, but some then run at twice their speed. Only with Screen refresh rate set to 120 Hz by hand, not on Screen; by default only a game that asks for the PS5's 120 Hz mode gets 120, the rest 60", [
             ["always", "Every game"],
           ]),
           f("KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC", "Explicit sync on display buffers", "Off", "Buffers the presenter imports skip the kernel's implicit fences. Ignored with flip ahead; risk of a torn or stale image. Not measured"),
@@ -232,7 +244,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "present_import_gtt",
           },
           {
-            ...f("KYTY_VRR_ANCHOR", "VRR: count vblanks from their due time", "Off", "With VRR in use the next vblank and flip are counted from when they were due, not from when Kyty's vblank thread woke (about 50 us late each time), so 60 Hz is 60 and not 59.8 (16.720 -> 16.667 ms a frame measured). Log only: the lateness every 600 vblanks, timing unchanged. No effect without VRR", [
+            ...f("KYTY_VRR_ANCHOR", "VRR: count vblanks from their due time", "Off", "On a VRR screen a 60 fps game runs at 60 fps and not at 59.8; hardly visible. The next vblank and flip are counted from when they were due, not from when Kyty's vblank thread woke (about 50 us late each time), (16.720 -> 16.667 ms a frame measured). Log only: the lateness every 600 vblanks, timing unchanged. No effect without VRR", [
               ["1", "On"],
               ["0", "Log only"],
             ]),
@@ -445,15 +457,15 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "live_render_scale",
           },
           {
-            ...f("KYTY_LIVE_RENDER_SCALE_SYNC", "Live render scale at the frame check", "On", "With the live render scale on: the game's render loop takes a change right before it decides whether to start its next frame, so the game resets with that frame held back, as for its own settings. Off: Kyty sets the game's reset flag from its own thread, as before (the game crashed about one switch in two)"),
+            ...f("KYTY_LIVE_RENDER_SCALE_SYNC", "Live render scale at the frame check", "On", "With the live render scale on: the game's render loop takes a change right before it decides whether to start its next frame, so the game resets with that frame held back, as for its own settings. Off: a change waits for the next start"),
             needs: "live_render_scale_sync",
           },
           {
-            ...f("KYTY_PPSA38500_TEMPORAL", "TAA-route inputs", "On", "With HLX FSR 4, HLX DLSS or FSR 3.1.4 (Kyty) and a render preset: the upscaler gets the game's own reactive mask (moving leaves and particles without motion vectors), the camera's near/far planes and field of view from the game instead of fixed values, and on the SDR picture FSR 4 is told it is gamma-encoded (0x158). Frames whose inputs fail stricter checks keep the game's TAA. From David's fork. Off: the cleared mask and fixed camera values used before. Version 01.002.001 only; other versions: no effect", [
+            ...f("KYTY_UPSCALER_EXACT_INPUTS", "TAA-route inputs", "On", "With HLX FSR 4, HLX DLSS or FSR 3.1.4 (Kyty) and a render preset: the upscaler gets the game's own reactive mask (moving leaves and particles without motion vectors), the camera's near/far planes and field of view from the game instead of fixed values, and on the SDR picture FSR 4 is told it is gamma-encoded (0x158). Frames whose inputs fail stricter checks keep the game's TAA. From David's fork. Off: the cleared mask and fixed camera values used before. No effect on a version of the game whose inputs Kyty does not know", [
               ["1", "On"],
               ["0", "Off"],
             ]),
-            needs: "ppsa38500_temporal",
+            needs: "exact_inputs",
           },
         ],
       },
@@ -517,6 +529,36 @@ export const FLAG_TABS: FlagTab[] = [
         ],
       },
       {
+        title: "Frame generation: when frames are shown",
+        flags: [
+          {
+            ...f("KYTY_FRAMEGEN_PACE", "Pacing of 2x", "Midpoint", "Frame generation at 2x (FSR 3 and MAKO FG): when the real frame is shown after the generated one, so that both stay about as long on screen. Midpoint: with VRR midway between the generated frame and the next one's predicted time; without VRR each frame gets the screen refresh nearest to its time, the game is not held to half the refresh rate, and when the screen has no refresh for both the generated one is left out. Half interval: with VRR half a real-frame interval after the generated frame is done; without VRR as Midpoint. Off: with VRR the real frame waits for the next flip and stays on screen for one refresh only; without VRR it takes the next vblank and the game runs at half the refresh rate at most. Without VRR a real frame waits for half a real-frame interval and one vblank at most (with VRR and one refresh). Without frame generation, on a 120 Hz screen without VRR: a frame that has missed its vblank by a little is shown at the refresh in between; Off: at the next vblank. A title that streams its command buffers needs KYTY_NATIVE_GPU_STREAM_SLICE=1, or the generated frame arrives a frame late. Measured with VRR only", [
+              ["0", "Off"],
+              ["1", "Half interval"],
+            ]),
+            needs: "fg_pace",
+          },
+          {
+            ...f("KYTY_FRAMEGEN_PACE_LEAD", "Real frame pacing lead", "On", "Pacing of 2x: the real frame is handed over early by how late it has been so far (up to 2 ms), so it reaches the screen at its time. With draw-ahead: even 9-12.5 ms refreshes 57.3 -> 61.7 %, total at 8.33 ms unchanged (n=3, one title, MAKO FG)", [
+              ["0", "Off"],
+            ]),
+            needs: "fg_pace",
+          },
+          {
+            ...f("KYTY_FRAMEGEN_DRAW_AHEAD", "Real frame drawn ahead", "On", "Pacing of 2x: the real frame's screen image is drawn right after the generated frame, so at its time it only has to be handed over. Without it the real frame can reach the screen late and get the shortest refresh. Refreshes at the shortest 8.33 ms 36.9 -> 28.4 %, fps 47.39 against 47.62 (n=3+3, one title, MAKO FG)", [
+              ["0", "Off"],
+            ]),
+            needs: "fg_pace",
+          },
+          {
+            ...f("KYTY_FRAMEGEN_DYNAMIC_CLOCK", "Dynamic cadence clock", "Smooth", "How the dynamic cadence of frame generation (FSR 3 and MAKO FG) decides what each refresh shows. Tick: a real frame counts from the whole refresh it arrived at; when the game runs a little under half the refresh rate, some frames arrive three refreshes apart and each of those repeats one refresh and later skips one. Smooth: a real frame counts from where inside the refresh it arrived, and each refresh shows the picture a fixed delay back, so motion advances evenly and the generated frame lands wherever between its two real frames that needs. Applies at the next start. Measured on one title, one run each: refreshes whose motion step was off by more than a quarter of a refresh went from 7.8% to 0.4%; Smooth generates about 41 frames a second instead of 28, the game's own frame rate was unchanged.", [
+              ["smooth", "Smooth"],
+              ["tick", "Tick"],
+            ]),
+          },
+        ],
+      },
+      {
         title: "Frame generation: FSR 3",
         flags: [
           {
@@ -540,13 +582,6 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "mako_fg",
           },
           {
-            ...f("KYTY_MAKO_FG_PACE", "MAKO FG pacing", "Midpoint", "MAKO FG with VRR: the real frame is shown midway between the generated frame and the next one's predicted time, so both stay about as long on screen. Half interval: half a real-frame interval after the generated frame is done. Off: the real frame waits for the next flip, as FSR 3's 2x. Needs KYTY_NATIVE_GPU_STREAM_SLICE=1 in titles that stream their command buffers, or the generated frame arrives a frame late", [
-              ["0", "Off"],
-              ["1", "Half interval"],
-            ]),
-            needs: "mako_fg",
-          },
-          {
             ...f("KYTY_MAKO_FG_GUIDE_LINES", "MAKO FG motion detail", "720 lines", "MAKO FG builds its motion field from the game's depth and motion vectors, reduced by a whole number to at most this many lines (default 720: a 1080p render gives 960x540). More lines: finer motion edges, more memory and GPU time. Measured at 1080 against 720 lines (1080p render, held-out frames during camera pans, n=3 each, one title): generated frames 0.1-0.3 dB closer to the real ones, about 0.3 fps slower, about 100 MiB more for the guides and 74 MB more for the motion field", [
               ["1080", "1080 lines"],
               ["1440", "1440 lines"],
@@ -554,26 +589,8 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "mako_fg",
           },
           {
-            ...f("KYTY_MAKO_FG_PACE_LEAD", "MAKO FG pacing lead", "On", "MAKO FG pacing: the real frame is handed over early by how late it has been so far (up to 2 ms), so it reaches the screen at its time. With draw-ahead: even 9-12.5 ms refreshes 57.3 -> 61.7 %, total at 8.33 ms unchanged (n=3, one title)", [
-              ["0", "Off"],
-            ]),
-            needs: "mako_fg",
-          },
-          {
-            ...f("KYTY_MAKO_FG_DRAW_AHEAD", "MAKO FG real frame drawn ahead", "On", "MAKO FG pacing: the real frame's screen image is drawn right after the generated frame, so at its time it only has to be handed over. Without it the real frame can reach the screen late and get the shortest refresh. Refreshes at the shortest 8.33 ms 36.9 -> 28.4 %, fps 47.39 against 47.62 (n=3+3, one title)", [
-              ["0", "Off"],
-            ]),
-            needs: "mako_fg",
-          },
-          {
             ...f("KYTY_MAKO_FG_FLOW", "MAKO FG motion resolution (%)", "80, less above 1440 lines", "MAKO FG: the resolution its motion search runs at, as a share of the frame. Lower costs less GPU time and misses small motion. Not measured in Kyty", nums("50", "60", "70", "80", "100")),
             needs: "mako_fg",
-          },
-          {
-            ...f("KYTY_FRAMEGEN_DYNAMIC_CLOCK", "Dynamic cadence clock", "Smooth", "How the dynamic cadence of frame generation (FSR 3 and MAKO FG) decides what each refresh shows. Tick: a real frame counts from the whole refresh it arrived at; when the game runs a little under half the refresh rate, some frames arrive three refreshes apart and each of those repeats one refresh and later skips one. Smooth: a real frame counts from where inside the refresh it arrived, and each refresh shows the picture a fixed delay back, so motion advances evenly and the generated frame lands wherever between its two real frames that needs. Applies at the next start. Measured on one title, one run each: refreshes whose motion step was off by more than a quarter of a refresh went from 7.8% to 0.4%; Smooth generates about 41 frames a second instead of 28, the game's own frame rate was unchanged.", [
-              ["smooth", "Smooth"],
-              ["tick", "Tick"],
-            ]),
           },
           {
             ...f("KYTY_MAKO_FG_VARIANT", "MAKO FG variant", "Kyty + FSR 3 optical flow", "Which MAKO FG runs (MAKO FG by Eugenio Segala). Kyty + FSR 3 optical flow (default): Kyty runs MAKO FG's frame blend itself from the model files, along motion measured between the two frames (AMD FidelityFX optical flow, the pass FSR 3 frame generation runs), which also follows what moves only in the picture, such as a vehicle's shadow. Kyty + game motion vectors: the same with the title's own motion vectors (shadows and dust ghost). Original MAKO FG program: MAKO FG's own program (mako-fg-host; the Setup tab's MAKO FG files, or KYTY_MAKO_FG_HOST), started as a separate program, 327-356 MB more memory. The Kyty variants need a title with a frame generation profile. Applies at the next start. Without this line the older KYTY_MAKO_FG_RUNTIME (kyty, host) and KYTY_MAKO_FG_MOTION (flow, game) still decide. One title, standing, 120 s, n=1 per arm: 32.40 real fps with optical flow against 32.33 with the game's motion vectors (31.62 with FSR 3 frame generation); a vehicle's shadow and rear wheel ghost far less (by eye, one drive).", [

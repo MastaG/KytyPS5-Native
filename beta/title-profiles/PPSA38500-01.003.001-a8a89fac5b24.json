@@ -1,6 +1,6 @@
 {
  "schema": "kyty-upscaler-profile",
- "schema_version": 2,
+ "schema_version": 3,
  "scanner_version": "1.1.0",
  "scanned_at": "2026-12-22T01:07:07+00:00",
  "game_executed": false,
@@ -315,7 +315,6 @@
  },
  "runtime": {
   "adapter": "taa_static_v1",
-  "sha256": "a8a89fac5b24d9ff56d19e272fea8ac675741d0c011ab699fabe46fb33df78e4",
   "taa": {
    "shader_hash": "be611ec637b50b49",
    "color": [
@@ -339,17 +338,17 @@
     664,
     72
    ],
-   "history": [
-    [
-     2,
-     432
-    ]
-   ],
    "formats": {
     "color": 71,
     "depth": 22,
     "motion": 29,
     "output": 71
+   },
+   "exact_inputs": {
+    "reactive_mask": [
+     2,
+     336
+    ]
    },
    "constants": {
     "buffers": [
@@ -378,25 +377,12 @@
     ],
     "buffer_bytes": 8192
    },
-   "calibrate": [
-    "jitter",
-    "motion_vectors",
-    "output_scale",
-    "depth_convention"
-   ],
    "startup_render_presets": {
     "patch": "PPSA38500-01.003.001-render-<preset>.json",
-    "code_rva": "0x61f98e0",
+    "game_lines": 1440,
+    "generator": "ppsa38500-render-preset.py",
     "note": "base PS5 renderer: 0x61f98e0 stores the render scale pair (0.667) at this+0x90; 0x61f9900 = output x clamp(scale, 0.2, 1). 0x61f56b0 is the PSSR backend (not used on base PS5: verified 11-27, its table patch left 2560x1440).",
-    "presets_note": "128x72 grid levels at a 3840x2160 output, as nativeUpscaler.cpp PresetLevelFor: dlaa 0 (3840x2160), ultra_quality 7 (2944x1656), quality 10 (2560x1440, the game's own), balanced 12 (2304x1296), performance 15 (1920x1080), ultra_performance 20 (1280x720). 0x61f9900 truncates f32(scale x output) per axis with the x scale, no alignment. quality, balanced and performance point the load at the game's own floats; dlaa, ultra_quality and ultra_performance store an immediate (mov eax, imm32; two 32-bit stores; ret), the encoding and exact-float choice of dmorazasanchez's ppsa38500-render-preset.py (his 0.1.3 snapshot 08b86013). ultra_quality also raises the render-memory budget to 896 MiB (0x3c977c5: 0x2d80 -> 0x3800 blocks of 64 KiB). At the 3840x2160 output dlaa still asserts at start (render-pass memory above the 728 MiB budget, the dword at RVA 0xe2ee5a0 << 16; assert at eboot+0x84a56e7; dlaa first fails a 0x1ff4000-byte allocation at 01.002.001's eboot+0x1bcdc34).",
-    "levels": {
-     "dlaa": 0,
-     "ultra_quality": 7,
-     "quality": 10,
-     "balanced": 12,
-     "performance": 15,
-     "ultra_performance": 20
-    }
+    "presets_note": "128x72 grid levels at a 3840x2160 output, as nativeUpscaler.cpp PresetLevelFor: dlaa 0 (3840x2160), ultra_quality 7 (2944x1656), quality 10 (2560x1440, the game's own), balanced 12 (2304x1296), performance 15 (1920x1080), ultra_performance 20 (1280x720). 0x61f9900 truncates f32(scale x output) per axis with the x scale, no alignment. quality, balanced and performance point the load at the game's own floats; dlaa, ultra_quality and ultra_performance store an immediate (mov eax, imm32; two 32-bit stores; ret), the encoding and exact-float choice of dmorazasanchez's ppsa38500-render-preset.py (his 0.1.3 snapshot 08b86013). ultra_quality also raises the render-memory budget to 896 MiB (0x3c977c5: 0x2d80 -> 0x3800 blocks of 64 KiB). At the 3840x2160 output dlaa still asserts at start (render-pass memory above the 728 MiB budget, the dword at RVA 0xe2ee5a0 << 16; assert at eboot+0x84a56e7; dlaa first fails a 0x1ff4000-byte allocation at 01.002.001's eboot+0x1bcdc34)."
    },
    "upscale_composite": {
     "kind": "table_bicubic_v1",
@@ -444,8 +430,21 @@
     "hdr_ui_blend_shader_hashes": [
      "b5196ef797c3effc"
     ],
+    "hdr_ui_table": {
+     "bytes": 96,
+     "ui_offset": 32
+    },
     "hdr_composite_note": "HDR output (2026-12-11, two profile-only runs): 72d4117c259f8461 and b5196ef797c3effc draw into a 4K format-6 intermediate, 7012ebb0c0343d64 (3-vertex) writes the 3840x2160 2_10_10_10 display (standard order, tile 27, no DCC); the UI is expected after it (not yet confirmed). Frame generation copies the display after it, as the title PQ-encoded it.",
     "composite_note_1080": "At output 1080 the title draws its scene into the 1920x1080 8_8_8_8 display with 8331313a188faafa (one 3-vertex draw, no upscale), then its UI (c7603b87d980e3fb, ~138 draws): frame generation takes the HUD-less frame after it there."
+   }
+  },
+  "pssr": {
+   "pro_packets": true,
+   "scene_pass": {
+    "shader_hash": "9de67a7435960e6a",
+    "constants_pointer": 208,
+    "projection": 64,
+    "note": "A compute pass before PSSR: its table (user data 0) has a pointer to its constants, whose projection has jitter, near and far plane and the field of view. Found in a capture of 01.002.001; the shaders of 01.003.001 are expected to be the same."
    }
   }
  }

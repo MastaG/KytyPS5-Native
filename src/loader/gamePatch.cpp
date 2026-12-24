@@ -51,7 +51,8 @@ struct Write {
 struct CheatRecord {
     std::string name;
     bool enabled = false;
-    bool suppressed = false; // selected, but left out for this start (a fixed render preset owns its code)
+    bool suppressed = false; // selected, but left out for this start; `refused` says why
+    std::string refused;
     std::vector<Write> writes;
     std::string app_ver;     // XML: the game version the patch is for, "mask" = any (found by pattern)
 };
@@ -88,6 +89,12 @@ std::vector<LiveCheat> g_live_cheats;
 std::filesystem::path g_plan_path;
 // What the menu shows when the list is empty; the causes are in the log ("Game cheat error").
 constexpr const char* kNoPatches = "No patches for this game.";
+// Why a patch that is on was not applied, on its row in the menu.
+constexpr const char* kOtherCode = "Not applied: the game's code is not what this patch was made for. Another version of the game?";
+constexpr const char* kZeros     = "Not applied: the patch file gives zeros for code that is not zero in this game.";
+constexpr const char* kNothing   = "Not applied: the patch file does not say what code it replaces.";
+constexpr const char* kTwoPlaces = "Not applied: the patch fits more than one place in this game.";
+constexpr const char* kPreset    = "Not applied: with a Kyty upscaler the Render resolution row sets the size.";
 std::string g_live_status = kNoPatches;
 
 bool Fail(std::string* error, std::string message) {
@@ -388,6 +395,7 @@ bool LoadPlan(const std::filesystem::path& path, Plan* plan, std::string* error)
         cheat.enabled = mod.value("enabled", true);
         cheat.suppressed = cheat.enabled && RenderPresetOwnsResolution(plan->title_id, cheat.name);
         if (cheat.suppressed) {
+            cheat.refused = kPreset;
             ::printf("Game patch: '%s' left out for this start: the render preset (KYTY_RENDER_PRESET_PATCH) owns the "
                      "resolution; it stays selected\n", cheat.name.c_str());
         }
@@ -459,7 +467,7 @@ bool StrictWriteRange(const Program& program, const Write& w) {
     const auto* ph = program.elf->GetPhdr();
     for (Elf64_Half i = 0; i < eh->e_phnum; ++i) {
         const auto& s = ph[i];
-        if (s.p_type != PT_LOAD || s.p_memsz == 0 || rva < s.p_vaddr) continue;
+        if ((s.p_type != PT_LOAD && s.p_type != PT_OS_RELRO) || s.p_memsz == 0 || rva < s.p_vaddr) continue; // (what the loader maps)
         const auto file_end = s.p_vaddr + s.p_filesz;
         const auto mem_end = s.p_vaddr + s.p_memsz;
         if (end <= file_end) return true;
@@ -474,6 +482,25 @@ bool StrictWriteRange(const Program& program, const Write& w) {
         }
     }
     return false;
+}
+
+enum class Fit { Fits, OtherCode, Zeros };
+
+// Places the plan's writes and compares the bytes they replace with the module's. Outside of it there is nothing to compare: zeros there are
+// a code cave that Kyty makes. Zeros inside it are bytes like any other (Zeros: only such ones differ).
+Fit Compare(Plan* plan, const Program& program, uint64_t source_base) {
+	Fit fit = Fit::Fits;
+	for (auto& write: plan->writes) {
+		Translate(program, source_base, write.source_address, &write.target_address);
+		const bool zero = IsZero(write.off);
+		if (!IsInsideProgram(program, write.target_address, write.off.size())) {
+			if (!zero) return Fit::OtherCode;
+		} else if (std::memcmp(reinterpret_cast<const void*>(write.target_address), write.off.data(), write.off.size()) != 0) {
+			if (!zero) return Fit::OtherCode;
+			fit = Fit::Zeros;
+		}
+	}
+	return fit;
 }
 
 bool TranslateAndValidate(Plan* plan, const Program& program, uint64_t source_base) {
@@ -494,16 +521,7 @@ bool TranslateAndValidate(Plan* plan, const Program& program, uint64_t source_ba
         }
         return true;
     }
-	for (auto& write: plan->writes) {
-		Translate(program, source_base, write.source_address, &write.target_address);
-		if (!IsZero(write.off) &&
-		    (!IsInsideProgram(program, write.target_address, write.off.size()) ||
-		     std::memcmp(reinterpret_cast<const void*>(write.target_address), write.off.data(),
-		                 write.off.size()) != 0)) {
-			return false;
-		}
-	}
-	return true;
+	return Compare(plan, program, source_base) == Fit::Fits;
 }
 
 // The first place in the module's loaded segments where a pattern is, as an offset from the module's start; how many
@@ -528,6 +546,12 @@ bool FindPattern(const Program& program, const std::vector<int16_t>& pattern, ui
 		}
 	}
 	return *count > 0;
+}
+
+// Not in this start: it stays chosen, and its row says why it does nothing.
+void LeaveOut(CheatRecord* cheat, const char* refused) {
+	cheat->suppressed = true;
+	cheat->refused    = refused;
 }
 
 // XML: the patches' executable by its name. Each line is placed (a pattern searched, an address taken as the console's)
@@ -567,12 +591,12 @@ bool MatchesXml(Plan* plan, const Program& program, uint64_t* source_base) {
 			if (cheat.enabled) {
 				::printf("Game patch: '%s' left out: %s (another version of the game?)\n", cheat.name.c_str(),
 				         problem.c_str());
+				LeaveOut(&cheat, kOtherCode);
 			}
-			cheat.enabled = false;
 			cheat.writes.clear();
 			continue;
 		}
-		if (cheat.enabled) {
+		if (cheat.enabled && !cheat.suppressed) {
 			plan->writes.insert(plan->writes.end(), cheat.writes.begin(), cheat.writes.end());
 			plan->mod_names.push_back(cheat.name);
 		}
@@ -580,7 +604,8 @@ bool MatchesXml(Plan* plan, const Program& program, uint64_t* source_base) {
 	return true;
 }
 
-bool Matches(Plan* plan, const Program& program, uint64_t* source_base) {
+// Whether the plan is for this module, and where its addresses count from. *refused: why the title's own executable is not it.
+bool Matches(Plan* plan, const Program& program, uint64_t* source_base, const char** refused) {
 	if (plan->xml) {
 		return MatchesXml(plan, program, source_base);
 	}
@@ -591,13 +616,28 @@ bool Matches(Plan* plan, const Program& program, uint64_t* source_base) {
     }
 	const auto anchor = std::find_if(plan->writes.begin(), plan->writes.end(),
 	                                 [](const Write& write) { return !IsZero(write.off); });
+	const bool executable = Common::EqualNoCase(program.file_name.filename().string(), plan->process);
 	if (anchor == plan->writes.end() || program.mapped_size < anchor->off.size()) {
+		if (executable) *refused = anchor == plan->writes.end() ? kNothing : kOtherCode;
 		return false;
 	}
 
+	// Every base at which all the bytes fit; two are one too many, for nothing says which was meant.
+	std::vector<uint64_t> bases;
+	bool                  zeros = false;
+	const auto            look  = [&](uint64_t base) {
+		if (std::find(bases.begin(), bases.end(), base) != bases.end()) return;
+		const Fit fit = Compare(plan, program, base);
+		if (fit == Fit::Fits) bases.push_back(base);
+		zeros = zeros || fit == Fit::Zeros;
+	};
+	// The addresses of such files are the console's, or count from the start of the executable. A file that fits at one of the two is not
+	// looked for elsewhere: a short original is found in many places by chance.
+	look(kConsoleBase);
+	look(0);
 	const auto* ehdr = program.elf->GetEhdr();
 	const auto* phdr = program.elf->GetPhdr();
-	for (Elf64_Half index = 0; index < ehdr->e_phnum; index++) {
+	for (Elf64_Half index = 0; index < ehdr->e_phnum && bases.empty(); index++) {
 		const auto& segment = phdr[index];
 		if ((segment.p_type != PT_LOAD && segment.p_type != PT_OS_RELRO) ||
 		    segment.p_filesz < anchor->off.size()) {
@@ -606,22 +646,26 @@ bool Matches(Plan* plan, const Program& program, uint64_t* source_base) {
 
 		const auto* begin = reinterpret_cast<const uint8_t*>(program.base_vaddr + segment.p_vaddr);
 		const auto* end   = begin + segment.p_filesz;
-		for (auto* current = begin; current < end;) {
+		for (auto* current = begin; current < end && bases.size() < 2;) {
 			const auto* found = std::search(current, end, anchor->off.begin(), anchor->off.end());
 			if (found == end) {
 				break;
 			}
 			const auto rva = static_cast<uint64_t>(found - begin) + segment.p_vaddr;
 			if (anchor->source_address >= rva) {
-				*source_base = anchor->source_address - rva;
-				if (TranslateAndValidate(plan, program, *source_base)) {
-					return true;
-				}
+				look(anchor->source_address - rva);
 			}
 			current = found + 1;
 		}
 	}
-	return false;
+	if (bases.size() != 1) {
+		if (executable) {
+			*refused = !bases.empty() ? kTwoPlaces : zeros ? kZeros : kOtherCode;
+		}
+		return false;
+	}
+	*source_base = bases.front();
+	return TranslateAndValidate(plan, program, *source_base);
 }
 
 void ReleaseCaves(std::vector<uint64_t>* cave_pages) {
@@ -776,6 +820,7 @@ void PublishCheats(const Plan& plan, const Program* program, uint64_t source_bas
         c.info.name = entry.name;
         c.info.enabled = entry.enabled;
         c.info.applied = entry.enabled && !entry.suppressed && program != nullptr;
+        c.info.refused = entry.refused;
         if (program && !plan.restart_only && entry.writes.size() == 1) {
             const auto& w = entry.writes.front();
             uint64_t target = 0;
@@ -804,6 +849,15 @@ void PublishCheats(const Plan& plan, const Program* program, uint64_t source_bas
     std::scoped_lock lock(g_live_mutex);
     g_live_cheats = std::move(items);
     g_live_status = kNoPatches;
+}
+
+// The patches that are on do not fit the title's executable. (They may be for a module that is loaded later: applied then, the reason goes.)
+void SayRefused(const char* why) {
+	::printf("Game cheat: %s\n", why);
+	std::scoped_lock lock(g_live_mutex);
+	for (auto& cheat: g_live_cheats) {
+		if (cheat.info.enabled && cheat.info.refused.empty()) cheat.info.refused = why;
+	}
 }
 
 // *error: the cause, for the log. *changed: the file no longer is the one that was read at start.
@@ -972,10 +1026,10 @@ bool Apply(const std::filesystem::path& plan_path, Program* main_program,
 					::printf("Game patch: '%s' is for version %s, the game is %s: left out\n", cheat.name.c_str(),
 					         cheat.app_ver.c_str(), version.c_str());
 				}
-				cheat.enabled = false;
+				if (cheat.enabled) LeaveOut(&cheat, kOtherCode);
 				cheat.writes.clear();
 			}
-			enabled += cheat.enabled ? 1 : 0;
+			enabled += cheat.enabled && !cheat.suppressed ? 1 : 0;
 		}
 		::printf("Game patch: %s, %zu patches, %zu on (%s)\n", plan_path.filename().string().c_str(), plan.cheats.size(),
 		         enabled, SelectionPath(plan_path).string().c_str());
@@ -1016,9 +1070,13 @@ bool Apply(const std::filesystem::path& plan_path, Program* main_program,
 }
 
 bool ApplyPending(Program* program) {
-	uint64_t source_base = 0;
-	if (g_pending_plan == nullptr || program == nullptr || program->elf == nullptr ||
-	    !Matches(g_pending_plan.get(), *program, &source_base)) {
+	uint64_t    source_base = 0;
+	const char* refused     = nullptr;
+	if (g_pending_plan == nullptr || program == nullptr || program->elf == nullptr) {
+		return true;
+	}
+	if (!Matches(g_pending_plan.get(), *program, &source_base, &refused)) {
+		if (refused != nullptr) SayRefused(refused);
 		return true;
 	}
 	::printf("Game cheat: matched %s with source base 0x%llx\n",

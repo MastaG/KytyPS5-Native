@@ -1,20 +1,27 @@
 #!/usr/bin/env python3
-"""Writes src/graphics/native_gpu/imageOptionsCatalog.h and the Decky plugin's copy (decky-plugin/src/imageOptions.json)
-from beta/image-options.json (the image pipeline's catalog:
-rows, options, labels, texts, measured costs; image-pipeline-design.md section 5, "One catalog").
+"""Writes everything that is made from beta/image-options.json (the image pipeline's catalog: rows, options, labels, texts,
+measured costs; image-pipeline-design.md section 5, "One catalog"):
+  src/graphics/picture/control/imageOptionsCatalog.h   compiled into Kyty
+  decky-plugin/src/imageOptions.json                   the Decky plugin's copy
+  tools/kytyps5-native/kytyps5-run.sh                  the upscalers' keys and labels, between two marks (BEGIN, END)
+  decky-plugin/main.py                                 the rows' keys and their values, likewise
 
 Usage: gen_image_options.py [repository root]      (default: two levels above this script)
-       gen_image_options.py --check [root]          (exit 1 when the checked-in header differs)
+       gen_image_options.py --check [root]          (exit 1 when one of them differs)
 
-The header is checked in; image_pipeline_tests also compares it with the JSON, so a JSON change without a new header
-fails the tests."""
+They are checked in, so the script and the plugin need no catalog beside them where they run. image_pipeline_tests compares
+the header with the JSON, the plugin's tests run --check. A catalog that leaves something out is not written (faults)."""
 import json
 import os
 import sys
 
-HEADER = "src/graphics/native_gpu/imageOptionsCatalog.h"
+HEADER = "src/graphics/picture/control/imageOptionsCatalog.h"
 SOURCE = "beta/image-options.json"
 DECKY = "decky-plugin/src/imageOptions.json"  # the Decky plugin's copy (rollup bundles files under its src only)
+RUN_SCRIPT = "tools/kytyps5-native/kytyps5-run.sh"
+PLUGIN = "decky-plugin/main.py"
+BEGIN = "# BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json\n"
+END = "# END image-options\n"
 
 
 def cstr(s):
@@ -41,6 +48,43 @@ def num(v, none):
     return none if v is None else repr(v) if isinstance(v, float) else str(int(v))
 
 
+SIZES = {(r, o) for o in (1080, 1440, 2160) for r in (1080, 1440, 2160) if r <= o}  # (control/optionCosts.cpp, Bucket)
+
+
+def faults(cat):
+    """What an entry leaves out: a text, the reason of its missing files, an upscaler's memory at a size."""
+    out = []
+    rows = {r["key"]: r["options"] for r in cat["rows"]}
+    reasons = {x["code"] for x in cat["reasons"] if x["text"]}
+    for key, options in rows.items():
+        for name in ("key", "value"):
+            names = [o[name] for o in options]
+            out += ["%s: %s %r twice" % (key, name, n) for n in sorted(set(names)) if names.count(n) > 1]
+        for o in options:
+            if not o["label"]:
+                out.append("%s=%s: no label" % (key, o["value"]))
+            if key in ("upscaler", "framegen") and not o.get("description"):
+                out.append("%s=%s: no description" % (key, o["value"]))
+            if o.get("missing", "") and o["missing"] not in reasons:
+                out.append("%s=%s: %s is no reason" % (key, o["value"], o["missing"]))
+    upscalers = {o["value"] for o in rows["upscaler"][1:]}  # (the first is the game's own)
+    measured = {}
+    for m in cat["memory"]["upscaler"]:
+        measured.setdefault(m["option"], []).append((m["render"], m["output"]))
+    counts_as = {x["option"]: x["as"] for x in cat["memory"]["upscaler_as"]}
+    out += ["memory of %s: no such upscaler" % u for u in sorted((set(measured) | set(counts_as)) - upscalers)]
+    for u in sorted(upscalers):
+        sizes = measured.get(u, []) if u not in counts_as else measured.get(counts_as[u], [])
+        if u in counts_as and u in measured:
+            out.append("memory of %s: measured, and counted as %s" % (u, counts_as[u]))
+        if sorted(sizes) != sorted(SIZES):
+            out.append("memory of %s: not one figure for each of %s" % (u, sorted(SIZES)))
+    for c in cat["costs"]:
+        if c["option"] not in [o["value"] for o in rows.get(c["row"], [])]:
+            out.append("costs: no option %s=%s" % (c["row"], c["option"]))
+    return out
+
+
 def generate(cat):
     L = []
     w = L.append
@@ -49,7 +93,7 @@ def generate(cat):
     w("// tests/ImagePipelineTests.cpp checks it against the JSON.")
     w("#pragma once")
     w("")
-    w("namespace ImagePipeline::Catalog {")
+    w("namespace Picture::Control::Catalog {")
     w("")
     w("struct Group {")
     w("\tconst char* key;")
@@ -60,6 +104,7 @@ def generate(cat):
     w("\tconst char* value; // the menu-file value")
     w("\tconst char* label;")
     w("\tconst char* description;")
+    w("\tconst char* missing; // the reason when its own files are not on this PC; \"\": it has none of its own")
     w("};")
     w("struct Row {")
     w("\tconst char*   key;")
@@ -75,10 +120,6 @@ def generate(cat):
     w("\tconst char* key;")
     w("\tconst char* text;")
     w("};")
-    w("struct DlssRatio {")
-    w("\tdouble      ratio;")
-    w("\tconst char* label;")
-    w("};")
     w("struct PresetHeight {")
     w("\tconst char* preset;")
     w("\tint         height;")
@@ -87,11 +128,16 @@ def generate(cat):
     w("\tconst char* option; // the upscaler's menu-file value")
     w("\tint         render, output, mib;")
     w("};")
+    w("struct CountsAs {")
+    w("\tconst char* option; // an upscaler that is not measured, and the one whose footprint is taken for the question whether it fits")
+    w("\tconst char* as;")
+    w("};")
     w("struct Cost {")
     w("\tconst char* row;")
     w("\tconst char* option; // the menu-file value")
     w("\tconst char* title;")
     w("\tconst char* what;")
+    w("\tconst char* backend; // the HLX DLSS backend it was measured on (that row's value), or \"\"")
     w("\tdouble      ms;  // < 0: not measured")
     w("\tint         mib; // < 0: not measured")
     w("\tint         n;")
@@ -100,7 +146,6 @@ def generate(cat):
     w("struct Title {")
     w("\tconst char* title;")
     w("\tconst char* name;")
-    w("\tint         budget_mib; // < 0: not known")
     w("\tconst char* region_of;  // another region's ID of the same game (its features and costs are keyed by that one), or \"\"")
     w("};")
     w("")
@@ -113,7 +158,7 @@ def generate(cat):
             continue
         w("inline constexpr Option kOptions_%s[] = {" % ident(r["key"]))
         for o in r["options"]:
-            w("    {%s, %s, %s, %s}," % (cstr(o["key"]), cstr(o["value"]), cstr(o["label"]), cstr(o.get("description", ""))))
+            w("    {%s, %s, %s, %s, %s}," % (cstr(o["key"]), cstr(o["value"]), cstr(o["label"]), cstr(o.get("description", "")), cstr(o.get("missing", ""))))
         w("};")
     w("inline constexpr Row kRows[] = {")
     for r in cat["rows"]:
@@ -129,10 +174,6 @@ def generate(cat):
     for x in cat["when"]:
         w("    {%s, %s}," % (cstr(x["key"]), cstr(x["text"])))
     w("};")
-    w("inline constexpr DlssRatio kDlssRatios[] = {")
-    for x in cat["dlss_ratios"]:
-        w("    {%s, %s}," % (repr(float(x["ratio"])), cstr(x["label"])))
-    w("};")
     w("inline constexpr PresetHeight kPresetHeights[] = {")
     for x in cat["preset_heights"]:
         w("    {%s, %d}," % (cstr(x["preset"]), x["height"]))
@@ -142,16 +183,16 @@ def generate(cat):
     for x in m["upscaler"]:
         w("    {%s, %d, %d, %d}," % (cstr(x["option"]), x["render"], x["output"], x["mib"]))
     w("};")
+    w("inline constexpr CountsAs kUpscalerMiBAs[] = {")
+    for x in m["upscaler_as"]:
+        w("    {%s, %s}," % (cstr(x["option"]), cstr(x["as"])))
+    w("};")
     w("inline constexpr const char* kUpscalerMiBSource = %s;" % cstr(m["upscaler_source"]))
-    w("inline constexpr int         kFrameGenFsr3MiB   = %d;" % m["framegen_fsr3"])
-    w("inline constexpr const char* kFrameGenFsr3Source = %s;" % cstr(m["framegen_fsr3_source"]))
-    w("inline constexpr int         kFrameGenMakoMiB   = %d;" % m["framegen_mako"])
-    w("inline constexpr const char* kFrameGenMakoSource = %s;" % cstr(m["framegen_mako_source"]))
     w("inline constexpr int         kPssrMiB           = %d;" % m["pssr"])
     w("inline constexpr const char* kPssrSource        = %s;" % cstr(m["pssr_source"]))
     w("inline constexpr Title kTitles[] = {")
     for t in cat["titles"]:
-        w("    {%s, %s, %s, %s}," % (cstr(t["title"]), cstr(t["name"]), num(t.get("budget_mib"), "-1"), cstr(t.get("region_of", ""))))
+        w("    {%s, %s, %s}," % (cstr(t["title"]), cstr(t["name"]), cstr(t.get("region_of", ""))))
     w("};")
     w("// The ID a title's features are keyed by: the one of the region it is a copy of (catalog \"region_of\"), else its own.")
     w("// Each feature still checks the version and the executable's bytes itself (gaps.md G17).")
@@ -168,12 +209,35 @@ def generate(cat):
     w("}")
     w("inline constexpr Cost kCosts[] = {")
     for c in cat["costs"]:
-        w("    {%s, %s, %s, %s, %s, %s, %d, %s}," % (cstr(c["row"]), cstr(c["option"]), cstr(c["title"]), cstr(c["case"]),
-                                                  num(c.get("ms"), "-1.0"), num(c.get("mib"), "-1"), c["n"], cstr(c["source"])))
+        w("    {%s, %s, %s, %s, %s, %s, %s, %d, %s}," % (cstr(c["row"]), cstr(c["option"]), cstr(c["title"]), cstr(c["case"]),
+                                                      cstr(c.get("backend", "")), num(c.get("ms"), "-1.0"), num(c.get("mib"), "-1"), c["n"], cstr(c["source"])))
     w("};")
     w("")
-    w("} // namespace ImagePipeline::Catalog")
+    w("} // namespace Picture::Control::Catalog")
     return "\n".join(L) + "\n"
+
+
+def run_script_lines(cat):
+    """The part of the run script: Python, in single quotes (the script is a heredoc of the shell's, with quotes of its own)."""
+    row = next(r for r in cat["rows"] if r["key"] == "upscaler")
+    return "UPSCALER_LABEL = {\n%s}\n" % "".join("    %r: %r,\n" % (o["value"], o["label"]) for o in row["options"])
+
+
+def plugin_lines(cat):
+    """The part of main.py: every row that a menu file has a line for, with its options' values ("": no line)."""
+    values = {}
+    for r in cat["rows"]:  # (several rows of steps can share a key with the one that has the options)
+        values.setdefault(r["menu_key"], [])
+        values[r["menu_key"]] += [o["value"] for o in r["options"]]
+    lines = ["    %s: (%s),\n" % (json.dumps(k), ", ".join(json.dumps(v) for v in vs) + ("," if len(vs) == 1 else "")) for k, vs in values.items()]
+    return "IMAGE_ROWS = {\n%s}\n" % "".join(lines)
+
+
+def with_lines(text, lines):
+    """The file `text` with these lines between its marks; None without the marks, or with more than one pair."""
+    if text.count(BEGIN) != 1 or text.count(END) != 1 or text.index(BEGIN) > text.index(END):
+        return None
+    return text[:text.index(BEGIN) + len(BEGIN)] + lines + text[text.index(END):]
 
 
 def main(argv):
@@ -182,12 +246,22 @@ def main(argv):
     root = args[0] if args else os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
     with open(os.path.join(root, SOURCE), encoding="utf-8") as f:
         source = f.read()
-    outputs = {HEADER: generate(json.loads(source)), DECKY: source}
+    cat = json.loads(source)
+    if faults(cat):
+        print("\n".join(SOURCE + ": " + x for x in faults(cat)))
+        return 1
+    outputs = {HEADER: generate(cat), DECKY: source}
+    for name, lines in ((RUN_SCRIPT, run_script_lines(cat)), (PLUGIN, plugin_lines(cat))):
+        with open(os.path.join(root, name), encoding="utf-8", newline="") as f:
+            outputs[name] = with_lines(f.read(), lines)
+        if outputs[name] is None:
+            print("%s: not one pair of the lines %r and %r" % (name, BEGIN.strip(), END.strip()))
+            return 1
     if check:
         bad = 0
         for name, text in outputs.items():
             try:
-                with open(os.path.join(root, name), encoding="utf-8") as f:
+                with open(os.path.join(root, name), encoding="utf-8", newline="") as f:
                     same = f.read() == text
             except OSError:
                 same = False
@@ -195,7 +269,7 @@ def main(argv):
             print("%s: %s" % (name, "matches" if same else "differs from %s: run %s" % (SOURCE, os.path.basename(__file__))))
         return 1 if bad else 0
     for name, text in outputs.items():
-        with open(os.path.join(root, name), "w", encoding="utf-8", newline="\n") as f:
+        with open(os.path.join(root, name), "w", encoding="utf-8", newline="") as f:
             f.write(text)
         print("wrote " + name)
     return 0

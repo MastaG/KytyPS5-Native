@@ -1,90 +1,49 @@
-// Kyty frame generation, presenter side: AMD FidelityFX FSR 3.1 frame interpolation (SDK 1.1.4, MIT; Frame
-// Interpolation 1.1.3 and Optical Flow 1.1.2, Vulkan backend built from 3rdparty/fidelityfx, whose scatter
-// passes Kyty pre-aggregates in LDS for the BC-250) on the presenter's own queue.
-//
-// The title's depth and motion vectors come from the native GPU path (NativeUpscaler::FgTake: copied at its
-// FSR3 boundary into a shared GTT buffer), its camera from the same FSR3 dispatch description. The colour is
-// the real frame the presenter shows. Optical flow runs on a half-size copy of it (4x fewer pixels).
-// 2x: the presenter shows the generated frame at the flip's vblank and the real one at the next.
+// The generator of the presenter's frame generation, under the grants of its stage (picture/framegen/stage.h).
 #pragma once
+#include "graphics/picture/framegen/generatorChoice.h"
+#include "graphics/presentation/window/frameGenDriver.h"
 
-#include "graphics/host_gpu/graphicContext.h"
-
-#include "graphics/native_gpu/nativeUpscaler.h"
-
-#include <cstdint>
-#include <functional>
 #include <memory>
+
+namespace Libs::Graphics {
+class CommandScheduler;
+class FramePool;
+} // namespace Libs::Graphics
 
 namespace Libs::Graphics::FrameGen {
 
-// The in-game setting is on (NativeUpscaler::FrameGen; KYTY_FRAMEGEN=fsr3). Any thread.
-[[nodiscard]] bool Enabled();
-// The dynamic mode is selected (frames only for the vblanks the title misses). Any thread.
-[[nodiscard]] bool Dynamic();
-// MAKO FG is selected (makoFrameGen.h) instead of FSR 3. Any thread.
-[[nodiscard]] bool Mako();
-// The setting is on and frame generation is not paused for lack of memory (checked every 250 ms).
-// Presenter thread only.
-[[nodiscard]] bool Active();
+using Picture::FrameGen::Grant;
+using Picture::FrameGen::Maker;
 
-struct Target {
-	vk::Image           image  = nullptr;
-	vk::Format          format = vk::Format::eUndefined;
-	vk::Extent2D        extent {};
-	vk::ImageUsageFlags usage {};
-	uint64_t            guides = 0; // a real frame: the boundary whose guides are its own (0: unknown, the newest)
-	bool                linear = false; // normalized linear SDR input to optical flow and interpolation
-};
-
-class Generator final {
+// The running generator. There is one at a time: they hold hundreds of MiB, and memory is scarce here. Present thread only.
+class Generators final {
 public:
-	explicit Generator(GraphicContext& graphics);
-	~Generator();
-	Generator(const Generator&)            = delete;
-	Generator& operator=(const Generator&) = delete;
+	Generators(GraphicContext& graphics, CommandScheduler& scheduler, FramePool& frames)
+	    : m_graphics(graphics), m_scheduler(scheduler), m_frames(frames) {}
+	~Generators(); // the device goes after this: waits until the stage's thread has nothing of a generator left
 
-	// The colour encoding of the frames that follow: PQ (BT.2100 HDR) or SDR. FSR reads them with that transfer
-	// function; a change re-creates its contexts (and so resets the history) on the next frame.
-	void SetHdr(bool pq);
+	[[nodiscard]] Driver* Get() const { return m_driver.get(); } // null: none runs
 
-	// Step 1, with `real` in TRANSFER_SRC_OPTIMAL: takes this flip's guides and makes the half-size copy for
-	// optical flow. False when there is nothing to interpolate with (no guides, unsupported frame): present
-	// `real` alone. Every true must be followed by Record in the same command buffer.
-	[[nodiscard]] bool Begin(vk::CommandBuffer command, const Target& real);
-	// Step 2, with `real` in SHADER_READ_ONLY_OPTIMAL and `output` (same extent and format, storage usage) in
-	// GENERAL: records interpolation. True when `output` will hold a frame to show before `real`; false on a
-	// history reset (the frame only primes the history) or an error (frame generation then turns itself off).
-	[[nodiscard]] bool Record(vk::CommandBuffer command, const Target& real, const Target& output);
-	// After the submission of that command buffer: its tick, which retires the guides it read.
-	void Submitted(uint64_t tick);
-
-	// ---- Dynamic mode (frames generated only for the vblanks the title misses) ----
-	// A real frame's guides, taken when it arrives (held until Advance has read them, or DropGuides).
-	[[nodiscard]] bool TakeGuides(NativeUpscaler::FgFrame* out, uint64_t boundary);
-	void               DropGuides(const NativeUpscaler::FgFrame& guides);
-	// Makes (prev, real) the pair frames are generated between: stores `prev` (SHADER_READ_ONLY_OPTIMAL) as FSR's
-	// previous frame, copies `real` (TRANSFER_SRC_OPTIMAL) for optical flow, prepares its guides and runs optical
-	// flow. `reset` (or no `prev`): the pair does not follow the last one; its first Generate primes the history.
-	// The guides are released once the command buffer completes (Submitted, Retire), or at once on failure.
-	[[nodiscard]] bool Advance(vk::CommandBuffer command, const Target* prev, const Target& real, const NativeUpscaler::FgFrame& guides,
-	                           bool reset);
-	// One frame at `phase` (0 the pair's first frame, 1 its second) into `output` (GENERAL). False when it is not a
-	// usable frame (the first generation after a reset only primes the history).
-	[[nodiscard]] bool Generate(vk::CommandBuffer command, const Target& real, const Target& output, float phase);
-	// Every present: returns the guide sets whose copies have finished (`done(tick)`: that tick completed).
-	void Retire(const std::function<bool(uint64_t)>& done);
-	// Drops the history: the next frame starts over (a pause, a skipped frame, a switch).
-	void Reset();
-
-	// Diagnostic (KYTY_FRAMEGEN_DUMP): after a Record that returned true, copies `real`, `output` and the guides to
-	// host memory when a dump is due. True: wait for the submission, then DumpWrite.
-	[[nodiscard]] bool DumpRecord(vk::CommandBuffer command, const Target& real, const Target& output);
-	void               DumpWrite();
+	// Before the grant is read: tells the stage of a generator that has ended by itself. That ends its grant, and KeepOnly frees it, what it still
+	// has on the GPU too: of MAKO FG's program the threads that wait for it or watch it know between two flips, and they cannot.
+	void TellLost() const;
+	// Frees the one that was made under another grant, and tells the stage once nothing of it is left.
+	void KeepOnly(const Grant& grant);
+	// Before a frame goes to `grant`'s generator, after KeepOnly: makes it if there is none. False: the grant is over, or the generator is not
+	// there yet, or it has failed.
+	bool Ready(const Grant& grant);
+	// The dynamic cadence can have pictures from the one there is.
+	[[nodiscard]] bool WorksDynamic() const;
+	// Every flip and vblank: guides whose copies the GPU has finished go back.
+	void Retire();
 
 private:
-	struct Impl;
-	std::unique_ptr<Impl> m_impl;
+	GraphicContext&             m_graphics;
+	CommandScheduler&           m_scheduler;
+	FramePool&                  m_frames;
+	std::unique_ptr<Driver>     m_driver;
+	Grant                       m_grant; // it was made under; maker None: there is none
+	Picture::FrameGen::Errands* m_errands = nullptr; // the last grant's: one that has gone may still be ending there
 };
 
 } // namespace Libs::Graphics::FrameGen

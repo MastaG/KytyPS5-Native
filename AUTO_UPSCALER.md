@@ -55,10 +55,9 @@ dispatcher return `0x16284`, slots −0xb0/−0xb8/−0x9b30, description store 
   games (truth from the seed's source and Codex's identifier JSONs, not from the scanner) and 8 synthetic cases
   assembled with llvm-mc: global/stack blocks behind wrappers, another revision's layout rejected, clobbered or
   unresolvable parameter register, no callers. **27/27 pass.**
-- `experiments/auto-upscaler/tests/profile_test.cpp` (built `-fno-exceptions` like Kyty): the emulator's parser reads
-  the scanned Yōtei profile into exactly the built-in (previously hard-coded) values; DeS/Astro profiles are rejected
-  with the scanner's reason; malformed JSON, wrong types, negative addresses, a positive frame slot are rejected
-  without aborting; a profile without a resolution controller is usable with presets off. **Pass.**
+- `tests/picture/profileReaderTests.cpp` and `shippedProfileTests.cpp` (in `picture_tests`): the emulator's reader of
+  profiles; malformed JSON, wrong types, negative addresses and a positive frame slot are refused without aborting.
+  `scanned_profile_test <scanned> <shipped>` compares what the scanner made of an executable with the shipped profile.
 - Emulator build `experiments/auto-upscaler/build/kyty_emulator_auto_upscaler` compiles and links (production flags,
   production objects read-only); the only warning is the seed's pre-existing `PoolProtected`.
 - Launcher copy: `--verify` **106 checks pass** (3 new). Selector dry runs: Yōtei → profile build with
@@ -67,10 +66,10 @@ dispatcher return `0x16284`, slots −0xb0/−0xb8/−0x9b30, description store 
 
 **Not yet done: a live run.** The profile build has not run a game. Until it has, it is not wired into the launcher.
 
-## Emulator changes (`src/graphics/native_gpu/nativeUpscaler.cpp`, `upscaler/titleProfile.h`)
+## Emulator changes (`src/graphics/native_gpu/nativeUpscaler.cpp`, `src/graphics/picture/titles/profileReader.h`)
 
-- All game-specific addresses come from the profile (`KYTY_UPSCALER_PROFILE`); without one, the built-in Yōtei
-  profile equals the old constants.
+- All game-specific addresses come from the profile (`KYTY_UPSCALER_PROFILE`). (The old constants were built in as one
+  until 2026-12-23; they are `beta/title-profiles/PPSA26344-02.002.000-0c5377bb5fa7.json` now.)
 - **Safety fix:** `ApplyLevel` wrote Yōtei's DRS override address every frame for whatever executable passed the
   checks; it now writes only when the profile maps the title's resolution controller.
 - Runtime self-check (`NoteInvocation`): HLX and FG wait for 60 invocations whose bindings matched and whose inputs
@@ -81,7 +80,7 @@ dispatcher return `0x16284`, slots −0xb0/−0xb8/−0x9b30, description store 
 - Frame generation's HUD-less frame without HLX's composite route (a title at its own dynamic resolution, still in
   `taa.hudless` "rgba8_composite"): `FgHudlessDisplayCopy` copies the title's own composite target — the 8_8_8_8
   video-out buffer, after the composite and before the UI it blends on — into this frame's HUD-less slot. The
-  descriptor comes from the CB registers (`upscaler/hudlessCopy.h`), so the copy is exact (the texture unit undoes
+  descriptor comes from the CB registers (`picture/adapters/hud/displayTarget.h`), so the copy is exact (the texture unit undoes
   the tiling, the shader only repacks 8_8_8_8). FSR then interpolates the scene and takes the UI from the real frame,
   instead of ghosting the HUD through generated frames. One display-wide copy per real frame.
   Its cost, measured on the BC-250 with `KYTY_FRAMEGEN_HUDLESS=1` against `0` (the copy off):

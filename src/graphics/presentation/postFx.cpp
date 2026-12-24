@@ -1,6 +1,6 @@
 #include "graphics/presentation/postFx.h"
 
-#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/picture/control/optionValues.h"
 
 #include "common/logging/log.h"
 
@@ -47,10 +47,10 @@ struct State {
 				v = 100; // a LUT named: at full strength unless its strength is given
 			}
 			if (static_cast<Value>(i) == Value::Sharpen) { // (the Sharpening row's; a Kyty upscaler takes it over later)
-				const int step = ImagePipeline::StartSharpen(std::getenv("KYTY_SHARPEN"), std::getenv("KYTY_UPSCALER"),
-				                                             std::getenv("KYTY_UPSCALER_SHARPNESS"), std::getenv("KYTY_POSTFX_SHARPEN"));
+				const int step = Picture::Control::StartSharpen(std::getenv("KYTY_SHARPEN"), std::getenv("KYTY_UPSCALER"),
+				                                                std::getenv("KYTY_UPSCALER_SHARPNESS"), std::getenv("KYTY_POSTFX_SHARPEN"));
 				sharpen_step.store(step, std::memory_order_relaxed);
-				v = ImagePipeline::PostFxSharpen(step);
+				v = Picture::Control::PostFxSharpen(step);
 			} else if (const char* e = std::getenv(kNames[i]); e != nullptr && e[0] != '\0') {
 				v = std::atoi(e);
 			}
@@ -97,7 +97,7 @@ int SharpenStep() {
 void SetSharpenStep(int step, bool kyty_upscaler) {
 	step = std::clamp(step, -1, 10);
 	S().sharpen_step.store(step, std::memory_order_relaxed);
-	Set(Value::Sharpen, kyty_upscaler ? 0 : ImagePipeline::PostFxSharpen(step));
+	Set(Value::Sharpen, kyty_upscaler ? 0 : Picture::Control::PostFxSharpen(step));
 }
 
 void Reset() {

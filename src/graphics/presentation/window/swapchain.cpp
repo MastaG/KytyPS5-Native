@@ -13,21 +13,28 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
-#include "graphics/native_gpu/imagePipeline.h"
+#include "graphics/native_gpu/frameLedgerStamp.h"
+#include "graphics/picture/control/cadenceSwitches.h"
+#include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/fallbacks.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/openxrHeadset.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/videoOut.h"
+#include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/directPresent.h"
-#include "graphics/presentation/window/frameGen.h"
+#include "graphics/presentation/window/frameGenPresenter.h"
+#include "graphics/presentation/window/frameGenSetting.h"
+#include "graphics/presentation/window/handedQueue.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/window/postFxPass.h"
+#include "graphics/presentation/window/presenterFrames.h"
+#include "graphics/presentation/window/presentGpuTimes.h"
 #include "graphics/presentation/window/windowInternal.h"
-#include "graphics/presentation/window/makoFrameGen.h"
-#include "graphics/presentation/window/makoVariant.h"
 
 #include <algorithm>
 #include <array>
@@ -48,401 +55,12 @@
 #include <string>
 #include <thread>
 #include <vector>
-#include <vulkan/vk_platform.h>
 
 // IWYU pragma: no_include <intrin.h>
 
 namespace Libs::Graphics {
 
 std::atomic<bool> g_presentation_hdr {false}; // (PresentationHdr: the last swapchain made is HDR10)
-
-struct Presenter::Frame {
-	VulkanImage   image;
-	vk::ImageView view         = nullptr;
-	uint64_t      present_tick = 0;
-	uint64_t      last_acquire = 0; // the pool's acquisition count when this frame was last handed out
-	bool          busy         = false;
-	uint32_t      source_flags = 0;
-	bool          blank        = false;
-	uint64_t      fg_boundary  = 0; // frame generation: the boundary whose guides are this frame's (SetFrameGuides)
-	// Changes each time the frame leaves the pool: tells a prepared frame from a later one in the same object.
-	uint64_t      serial       = 0;
-
-	[[nodiscard]] bool IsHdr() const { return (source_flags & 4u) != 0; }
-	[[nodiscard]] bool IsLinear() const { return (source_flags & 8u) != 0; }
-	void Configure(GraphicContext& graphics, vk::Extent2D extent, vk::Format format);
-	void Transit(vk::CommandBuffer command, vk::ImageLayout layout, vk::AccessFlags2 access);
-	void CopyFrom(CommandBuffer& command, Image& source);
-	// KYTY_PRESENT_DIRECT_DETILE: the frame's pixels from a linear buffer (TextureCache::DetileVideoOut).
-	void UploadFrom(CommandBuffer& command, const TextureCache::VideoOutUpload& upload);
-	// KYTY_PRESENT_TILED_IMPORT: the frame's pixels copied from the display buffer imported as a tiled image.
-	void CopyFromTiled(CommandBuffer& command, vk::Image source, vk::Extent2D extent, bool fresh);
-	// KYTY_PRESENT_DCC_IMPORT: the frame's pixels copied from the display buffer imported with its DCC.
-	void CopyFromDcc(CommandBuffer& command, vk::Image source, vk::Extent2D extent, uint32_t queue_family);
-	void Clear(CommandBuffer& command, const vk::ClearColorValue& color);
-};
-
-// KYTY_FRAMEPOOL_GROW=1 (from superkeka's dev, e642d23b, txjc #58): Acquire takes the free frame whose presentation
-// is the oldest, and while that presentation is still on the GPU it allocates another frame (up to kGrowCap in the
-// pool) instead of waiting for it. Off by default on the bc250 line until measured on its titles; off, Acquire takes
-// the first compatible free frame and waits for its presentation, and the pool grows only when no frame is free.
-static bool FramePoolGrowEnabled() {
-	static const bool enabled = [] {
-		const char* v = std::getenv("KYTY_FRAMEPOOL_GROW");
-		return v != nullptr && v[0] == '1' && v[1] == '\0';
-	}();
-	return enabled;
-}
-
-class FramePool final {
-public:
-	FramePool(WindowContext& window, CommandScheduler& scheduler)
-	    : m_window(window), m_scheduler(scheduler) {}
-	~FramePool() {
-		m_scheduler.Wait(m_scheduler.CurrentTick() - 1);
-		for (auto& frame: m_frames) {
-			m_window.graphic_ctx.device.destroyImageView(frame->view, nullptr);
-			if (frame->image.image != nullptr) {
-				m_window.graphic_ctx.DeleteImage(frame->image);
-			}
-		}
-	}
-	KYTY_CLASS_NO_COPY(FramePool);
-
-	void Initialize(uint32_t count, vk::Format format) {
-		Common::LockGuard lock(m_mutex);
-		m_format = format;
-		m_frames.reserve(count);
-		m_free.reserve(count);
-		for (uint32_t i = 0; i < count; i++) {
-			auto frame = std::make_unique<Presenter::Frame>();
-			m_free.push_back(frame.get());
-			m_frames.push_back(std::move(frame));
-		}
-	}
-
-	void SetFormat(vk::Format format) {
-		Common::LockGuard lock(m_mutex);
-		m_format = format;
-	}
-
-	vk::Format GetFormat() {
-		Common::LockGuard lock(m_mutex);
-		return m_format;
-	}
-
-	Presenter::Frame* Acquire(vk::Extent2D extent, vk::Format format) {
-		m_mutex.Lock();
-		std::vector<Presenter::Frame*>::iterator chosen;
-		if (FramePoolGrowEnabled()) {
-			// Prefer the oldest compatible free frame (smallest present_tick) so GuestGpu reuses a
-			// frame whose presentation already completed rather than stalling behind PresentThread.
-			auto pick_oldest = [&](bool only_compatible) {
-				auto best = m_free.end();
-				for (auto it = m_free.begin(); it != m_free.end(); ++it) {
-					const auto* f = *it;
-					if (only_compatible &&
-					    (f->image.extent.width != extent.width ||
-					     f->image.extent.height != extent.height || f->image.format != format)) {
-						continue;
-					}
-					if (best == m_free.end() || f->present_tick < (*best)->present_tick) {
-						best = it;
-					}
-				}
-				return best;
-			};
-			chosen = pick_oldest(true);
-			if (chosen == m_free.end()) {
-				chosen = pick_oldest(false);
-			}
-			// If every free frame's presentation is still in flight on the GPU, allocate another frame
-			// (up to kGrowCap) instead of blocking GuestGpu for 16-50 ms on m_scheduler.Wait.
-			if (chosen != m_free.end() && !m_scheduler.IsFree((*chosen)->present_tick) &&
-			    m_frames.size() < kGrowCap) {
-				chosen = m_free.end();
-			}
-			if (chosen == m_free.end()) {
-				auto frame = std::make_unique<Presenter::Frame>();
-				m_free.push_back(frame.get());
-				m_frames.push_back(std::move(frame));
-				chosen = std::prev(m_free.end());
-			}
-		} else {
-			// A synchronized flip may need more frames than the swapchain has images.
-			// Queue capacity bounds growth; waiting here can prevent its master from recording.
-			if (m_free.empty()) {
-				auto frame = std::make_unique<Presenter::Frame>();
-				m_free.push_back(frame.get());
-				m_frames.push_back(std::move(frame));
-			}
-			chosen = std::ranges::find_if(m_free, [&](const auto* frame) {
-				return frame->image.extent.width == extent.width &&
-				       frame->image.extent.height == extent.height && frame->image.format == format;
-			});
-			if (chosen == m_free.end()) {
-				chosen = std::prev(m_free.end()); // none compatible: the last free frame, reconfigured by its user
-			}
-		}
-		auto* frame = *chosen;
-		*chosen     = m_free.back();
-		m_free.pop_back();
-		frame->busy         = true;
-		frame->last_acquire = ++m_acquisitions;
-		frame->serial       = ++m_serial;
-		// Idle frames of another size or format (the startup's blank frames in the swapchain's format, a mode the
-		// title left) give their image back after ~2 s unused: each is a whole frame of GPU memory, which is RAM here.
-		std::vector<Presenter::Frame*> stale;
-		for (auto* f: m_free) {
-			if (f->image.image != nullptr && m_acquisitions - f->last_acquire > 120 &&
-			    (f->image.format != format || f->image.extent.width != extent.width || f->image.extent.height != extent.height) &&
-			    m_scheduler.IsFree(f->present_tick)) {
-				stale.push_back(f);
-			}
-		}
-		for (auto* f: stale) {
-			std::fprintf(stderr, "presenter: idle %ux%u frame (format %d) freed\n", f->image.extent.width, f->image.extent.height,
-			             static_cast<int>(f->image.format));
-			m_window.graphic_ctx.device.destroyImageView(f->view, nullptr);
-			f->view = nullptr;
-			m_window.graphic_ctx.DeleteImage(f->image); // (image.image null: the next Configure recreates it)
-		}
-		m_mutex.Unlock();
-
-		m_scheduler.Wait(frame->present_tick);
-		return frame;
-	}
-
-	void Release(Presenter::Frame* frame) {
-		Common::LockGuard lock(m_mutex);
-		if (!frame->busy) {
-			EXIT("prepared frame was released twice\n");
-		}
-		frame->busy = false;
-		m_free.push_back(frame);
-	}
-
-private:
-	// With KYTY_FRAMEPOOL_GROW, the pool grows past a free frame still being presented only up to this many frames;
-	// beyond it Acquire waits for that presentation, as it always does with the setting off.
-	static constexpr size_t kGrowCap = 5;
-
-	WindowContext&                                 m_window;
-	CommandScheduler&                              m_scheduler;
-	Common::Mutex                                  m_mutex;
-	std::vector<std::unique_ptr<Presenter::Frame>> m_frames;
-	std::vector<Presenter::Frame*>                 m_free;
-	vk::Format                                     m_format = vk::Format::eUndefined;
-	uint64_t                                       m_acquisitions = 0;
-	uint64_t                                       m_serial       = 0;
-};
-
-void Presenter::Frame::Configure(GraphicContext& graphics, vk::Extent2D extent, vk::Format format) {
-	if (extent.width == 0 || extent.height == 0 || format == vk::Format::eUndefined) {
-		EXIT("unsupported prepared frame, extent=%ux%u format=%d\n", extent.width, extent.height,
-		     static_cast<int>(format));
-	}
-	auto&      dst     = image;
-	const auto features = graphics.GetFormatProperties(format).optimalTilingFeatures;
-	// While frame generation is on every frame can be its output (a storage image); real frames keep the
-	// usage too, so the pool does not reallocate between the two.
-	const bool storage    = FrameGen::Enabled() && static_cast<bool>(features & vk::FormatFeatureFlagBits::eStorageImage);
-	const bool compatible = dst.image != nullptr && dst.extent.width == extent.width &&
-	                        dst.extent.height == extent.height && dst.format == format &&
-	                        (!storage || static_cast<bool>(dst.usage & vk::ImageUsageFlagBits::eStorage));
-	if (compatible) {
-		return;
-	}
-
-	const auto required =
-	    vk::FormatFeatureFlagBits::eBlitSrc | vk::FormatFeatureFlagBits::eSampledImageFilterLinear |
-	    vk::FormatFeatureFlagBits::eSampledImage | vk::FormatFeatureFlagBits::eTransferSrc |
-	    vk::FormatFeatureFlagBits::eTransferDst;
-	if ((features & required) != required) {
-		EXIT("prepared presentation format lacks optimal blit support: format=%d features=0x%x\n",
-		     static_cast<int>(format), static_cast<vk::FormatFeatureFlags::MaskType>(features));
-	}
-
-	if (dst.image != nullptr) {
-		graphics.device.destroyImageView(view, nullptr);
-		view = nullptr;
-		graphics.DeleteImage(dst);
-	}
-
-	vk::ImageCreateInfo create {};
-	create.sType         = vk::StructureType::eImageCreateInfo;
-	create.imageType     = vk::ImageType::e2D;
-	create.extent        = {extent.width, extent.height, 1};
-	create.mipLevels     = 1;
-	create.arrayLayers   = 1;
-	create.format        = format;
-	create.tiling        = vk::ImageTiling::eOptimal;
-	create.initialLayout = vk::ImageLayout::eUndefined;
-	create.usage = vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst |
-	               vk::ImageUsageFlagBits::eSampled;
-	if (storage) {
-		create.usage |= vk::ImageUsageFlagBits::eStorage;
-	}
-	create.sharingMode = vk::SharingMode::eExclusive;
-	create.samples     = vk::SampleCountFlagBits::e1;
-	if (!graphics.CreateImage(create, dst)) {
-		EXIT("failed to allocate prepared presentation image, extent=%ux%u format=%d\n",
-		     extent.width, extent.height, static_cast<int>(format));
-	}
-}
-
-void Presenter::Frame::Transit(vk::CommandBuffer command, vk::ImageLayout layout,
-                               vk::AccessFlags2 access) {
-	const auto     stage  = access == vk::AccessFlagBits2::eTransferRead ||
-	                                access == vk::AccessFlagBits2::eTransferWrite
-	                            ? vk::PipelineStageFlagBits2::eTransfer
-	                            : vk::PipelineStageFlagBits2::eAllCommands;
-	constexpr auto writes = vk::AccessFlagBits2::eTransferWrite |
-	                        vk::AccessFlagBits2::eShaderWrite | vk::AccessFlagBits2::eMemoryWrite;
-	if (image.state.layout == layout && image.state.access_mask == access &&
-	    !static_cast<bool>(image.state.access_mask & writes)) {
-		return;
-	}
-	vk::ImageMemoryBarrier2 barrier {};
-	barrier.srcStageMask                    = image.state.pl_stage;
-	barrier.srcAccessMask                   = image.state.access_mask;
-	barrier.dstStageMask                    = stage;
-	barrier.dstAccessMask                   = access;
-	barrier.oldLayout                       = image.state.layout;
-	barrier.newLayout                       = layout;
-	barrier.srcQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
-	barrier.dstQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
-	barrier.image                           = image.image;
-	barrier.subresourceRange.aspectMask     = vk::ImageAspectFlagBits::eColor;
-	barrier.subresourceRange.baseMipLevel   = 0;
-	barrier.subresourceRange.levelCount     = VK_REMAINING_MIP_LEVELS;
-	barrier.subresourceRange.baseArrayLayer = 0;
-	barrier.subresourceRange.layerCount     = VK_REMAINING_ARRAY_LAYERS;
-	vk::DependencyInfo dependency {};
-	dependency.imageMemoryBarrierCount = 1;
-	dependency.pImageMemoryBarriers    = &barrier;
-	command.pipelineBarrier2(dependency);
-	image.state = {stage, access, layout};
-}
-
-void Presenter::Frame::CopyFrom(CommandBuffer& command_buffer, Image& source) {
-	command_buffer.EndRendering();
-	auto command = command_buffer.Handle();
-	source.Transit(vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead, {},
-	               command);
-	Transit(command, vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite);
-	vk::ImageCopy copy {};
-	copy.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, source.backing.layers};
-	copy.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, image.layers};
-	copy.extent         = {std::min(source.backing.extent.width, image.extent.width),
-	                       std::min(source.backing.extent.height, image.extent.height), 1};
-	EXIT_IF(copy.srcSubresource.layerCount != copy.dstSubresource.layerCount);
-	if (source.backing.format == vk::Format::eA2R10G10B10UnormPack32 && image.format == vk::Format::eA2B10G10R10UnormPack32) {
-		vk::ImageBlit blit {};
-		blit.srcSubresource = copy.srcSubresource;
-		blit.dstSubresource = copy.dstSubresource;
-		blit.srcOffsets[1] = vk::Offset3D {static_cast<int32_t>(copy.extent.width), static_cast<int32_t>(copy.extent.height), 1};
-		blit.dstOffsets[1] = blit.srcOffsets[1];
-		command.blitImage(source.backing.image, vk::ImageLayout::eTransferSrcOptimal, image.image,
-		                  vk::ImageLayout::eTransferDstOptimal, blit, vk::Filter::eNearest);
-	} else {
-		command.copyImage(source.backing.image, vk::ImageLayout::eTransferSrcOptimal, image.image,
-		                  vk::ImageLayout::eTransferDstOptimal, copy);
-	}
-}
-
-void Presenter::Frame::UploadFrom(CommandBuffer& command_buffer, const TextureCache::VideoOutUpload& upload) {
-	command_buffer.EndRendering();
-	auto                     command = command_buffer.Handle();
-	vk::BufferMemoryBarrier2 source {};
-	source.srcStageMask        = vk::PipelineStageFlagBits2::eAllCommands;
-	source.srcAccessMask       = vk::AccessFlagBits2::eMemoryWrite;
-	source.dstStageMask        = vk::PipelineStageFlagBits2::eTransfer;
-	source.dstAccessMask       = vk::AccessFlagBits2::eTransferRead;
-	source.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	source.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	source.buffer              = upload.buffer;
-	source.offset              = upload.offset;
-	source.size                = upload.size;
-	vk::DependencyInfo dependency {};
-	dependency.bufferMemoryBarrierCount = 1;
-	dependency.pBufferMemoryBarriers    = &source;
-	command.pipelineBarrier2(dependency);
-	Transit(command, vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite);
-	command.copyBufferToImage(upload.buffer, image.image, vk::ImageLayout::eTransferDstOptimal,
-	                          static_cast<uint32_t>(upload.copies.size()), upload.copies.data());
-	// The scratch buffer is reused by the next detile: its read here ends before any later write to it.
-	source.srcStageMask  = vk::PipelineStageFlagBits2::eTransfer;
-	source.srcAccessMask = vk::AccessFlagBits2::eTransferRead;
-	source.dstStageMask  = vk::PipelineStageFlagBits2::eAllCommands;
-	source.dstAccessMask = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite;
-	command.pipelineBarrier2(dependency);
-}
-
-void Presenter::Frame::CopyFromTiled(CommandBuffer& command_buffer, vk::Image source, vk::Extent2D extent, bool fresh) {
-	command_buffer.EndRendering();
-	auto command = command_buffer.Handle();
-	// The title's GPU wrote the buffer outside this device (ordered by the kernel's implicit sync on the dma-buf, as
-	// the buffer import of DIRECT_DETILE is): make those writes visible to the copy. The image stays in GENERAL; a
-	// new import starts from UNDEFINED once (no compression metadata with this modifier, so nothing is discarded).
-	vk::ImageMemoryBarrier2 barrier {};
-	barrier.srcStageMask        = vk::PipelineStageFlagBits2::eAllCommands;
-	barrier.srcAccessMask       = vk::AccessFlagBits2::eMemoryWrite;
-	barrier.dstStageMask        = vk::PipelineStageFlagBits2::eTransfer;
-	barrier.dstAccessMask       = vk::AccessFlagBits2::eTransferRead;
-	barrier.oldLayout           = fresh ? vk::ImageLayout::eUndefined : vk::ImageLayout::eGeneral;
-	barrier.newLayout           = vk::ImageLayout::eGeneral;
-	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-	barrier.image               = source;
-	barrier.subresourceRange    = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-	vk::DependencyInfo dependency {};
-	dependency.imageMemoryBarrierCount = 1;
-	dependency.pImageMemoryBarriers    = &barrier;
-	command.pipelineBarrier2(dependency);
-	Transit(command, vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite);
-	vk::ImageCopy copy {};
-	copy.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
-	copy.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
-	copy.extent         = {std::min(extent.width, image.extent.width), std::min(extent.height, image.extent.height), 1};
-	command.copyImage(source, vk::ImageLayout::eGeneral, image.image, vk::ImageLayout::eTransferDstOptimal, copy);
-}
-
-void Presenter::Frame::CopyFromDcc(CommandBuffer& command_buffer, vk::Image source, vk::Extent2D extent, uint32_t queue_family) {
-	command_buffer.EndRendering();
-	auto command = command_buffer.Handle();
-	// The title's GPU writes the buffer and its metadata outside this device: acquired from the external owner each
-	// time, contents kept (GENERAL, never UNDEFINED); the texture unit decompresses on the copy's read.
-	vk::ImageMemoryBarrier2 barrier {};
-	barrier.srcStageMask        = vk::PipelineStageFlagBits2::eAllCommands;
-	barrier.srcAccessMask       = vk::AccessFlagBits2::eMemoryWrite;
-	barrier.dstStageMask        = vk::PipelineStageFlagBits2::eTransfer;
-	barrier.dstAccessMask       = vk::AccessFlagBits2::eTransferRead;
-	barrier.oldLayout           = vk::ImageLayout::eGeneral;
-	barrier.newLayout           = vk::ImageLayout::eGeneral;
-	barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL;
-	barrier.dstQueueFamilyIndex = queue_family;
-	barrier.image               = source;
-	barrier.subresourceRange    = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-	vk::DependencyInfo dependency {};
-	dependency.imageMemoryBarrierCount = 1;
-	dependency.pImageMemoryBarriers    = &barrier;
-	command.pipelineBarrier2(dependency);
-	Transit(command, vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite);
-	vk::ImageCopy copy {};
-	copy.srcSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
-	copy.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
-	copy.extent         = {std::min(extent.width, image.extent.width), std::min(extent.height, image.extent.height), 1};
-	command.copyImage(source, vk::ImageLayout::eGeneral, image.image, vk::ImageLayout::eTransferDstOptimal, copy);
-}
-
-void Presenter::Frame::Clear(CommandBuffer& command_buffer, const vk::ClearColorValue& color) {
-	command_buffer.EndRendering();
-	auto command = command_buffer.Handle();
-	Transit(command, vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite);
-	const vk::ImageSubresourceRange range {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-	command.clearColorImage(image.image, vk::ImageLayout::eTransferDstOptimal, &color, 1, &range);
-}
 
 class Swapchain final {
 public:
@@ -534,6 +152,18 @@ private:
 	uint32_t                       m_kept_image_count    = 0;
 };
 
+// Frame generation makes no pictures while the display has no refresh for them (FrameGenHost::room): the player reads it.
+static void TellRoom(bool room) {
+	if (room) {
+		Picture::Control::ClearFallback("framegen_room");
+	} else {
+		Picture::Control::ReportFallback("framegen_room", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "paused",
+		                                 VideoOut::Vrr::PictureHz() < VideoOut::Vrr::DisplayHz() ? "Steam's frame limit leaves no room for more pictures"
+		                                                                                         : "the game already fills this screen's refresh rate",
+		                                 true);
+	}
+}
+
 struct Presenter::Impl {
 	explicit Impl(WindowContext& owner)
 	    : renderer(*owner.render_context), window(owner), swapchain(owner),
@@ -588,52 +218,6 @@ struct Presenter::Impl {
 	}
 	void Present();
 
-	// Frame generation 2x (window/frameGen.h): a flip shows the generated frame and leaves its real frame
-	// here for the next VideoOut tick (PresentPendingReal), one vblank later.
-	bool TryFrameGen(Frame& real);
-	bool TryMakoFrameGen(Frame& real);
-	void NewMako() { // a new generator gets its own try
-		mako = std::make_unique<MakoFrameGen::Generator>(window.graphic_ctx, present_scheduler);
-		if (mako_fail_told) ImagePipeline::ClearFallback("framegen");
-		mako_fail_told = false;
-	}
-	// (inventory C6/C7: MAKO FG is off until the variant or the setting changes; makoRuntime / makoFrameGen log the cause)
-	void MakoFailed() {
-		if (mako_fail_told) return;
-		mako_fail_told = true;
-		ImagePipeline::ReportFallback("framegen", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "Off", "it could not start");
-	}
-	void EnsureView(Frame& frame);
-	bool PresentPendingReal();
-	// Dynamic frame generation (FrameGen::Dynamic): real frames are queued as they arrive, on vblank ticks; each tick
-	// shows the content of `tick - (M - 1)`, M the longest recent gap between real frames in ticks: a real frame
-	// when one is there, else one generated at that point between the two around it. 60 real frames a second
-	// (M = 1) show as they come; 30 (M = 2) is 2x; 20 (M = 3) 3x; 45 fills every third vblank.
-	struct FgReal {
-		Frame*                  frame = nullptr;
-		uint64_t                tick  = 0;
-		bool                    guides_ok = false;
-		NativeUpscaler::FgFrame guides {};
-		double                  time = 0; // its content time in ticks, a fraction (DynSmooth: EnqueueDynamic)
-	};
-	bool EnqueueDynamic(Frame& real);
-	bool DynamicTick();
-	void FlushDynamic();
-	void ShowFrame(Frame* f); // makes `f` the main layer and presents it
-	void Unref(Frame* f);     // back to the pool unless queued or shown
-	bool Queued(const Frame* f) const {
-		for (const auto& r: fg_reals) {
-			if (r.frame == f) return true;
-		}
-		return false;
-	}
-	void DropPendingReal() {
-		if (fg_real != nullptr) {
-			frames.Release(fg_real);
-			fg_real = nullptr;
-		}
-	}
-
 	// A swapchain image drawn before its vblank (RenderAhead), and what it shows.
 	struct Ahead {
 		Swapchain::Slot slot;
@@ -662,8 +246,9 @@ struct Presenter::Impl {
 		return a.main == nullptr || !a.main->busy || a.main->serial != a.main_serial;
 	}
 	void RenderAhead(Frame& frame);
-	// MAKO FG's paced 2x with KYTY_MAKO_FG_DRAW_AHEAD=1: the real frame's swapchain image, drawn right after the
-	// generated frame was presented (see TryMakoFrameGen).
+	// Frame generation at fixed 2x (Picture::FrameGen::PaceSettings::draw_ahead): the real frame's swapchain image, drawn right
+	// after the generated frame was presented. It uses the images of RenderAhead. Left out when none can be had without
+	// waiting, for an animating overlay, a direct flip, an HDR or size change: Present then draws it at its time.
 	void DrawRealAhead(Frame& real);
 	// A frame whose swapchain image is still to be drawn ahead.
 	struct Wanted {
@@ -676,6 +261,7 @@ struct Presenter::Impl {
 	void DrawWanted();
 	// Draws the layers (`main` in place of the main one's frame) into the swapchain's current image.
 	uint64_t Draw(Frame* main, bool overlay_wanted, bool again);
+	void     NotePresented(const Frame* main); // (diagnostic, KYTY_PRESENT_SIG)
 
 	RenderContext&        renderer;
 	WindowContext&        window;
@@ -690,44 +276,14 @@ struct Presenter::Impl {
 	// Direct flips completed as FLIP since the last Vulkan present.
 	std::atomic<uint32_t> direct_streak {0};
 	std::atomic_bool      hdr_ever {false};
-	std::unique_ptr<FrameGen::Generator> fg;
-	std::unique_ptr<MakoFrameGen::Generator> mako; // KYTY_FRAMEGEN=mako (one at a time with fg)
-	uint32_t                                 mako_epoch     = 0;     // MakoVariant::Epoch() `mako` was made at
-	bool                                     mako_fail_told = false; // its failure was reported (once per generator)
-	Frame*                               fg_real = nullptr;
-	std::deque<FgReal>                   fg_reals;            // dynamic: arrived real frames, the newest last
-	std::deque<uint64_t>                 fg_gaps;             // their recent arrival gaps, in ticks
-	uint64_t                             fg_tick   = 0;       // DynamicTick count
-	// The dynamic cadence's content clock (DynSmooth): when the last tick was and how long a tick is, the real frames'
-	// interval and last arrival in ticks, the latency each recent frame needed, and the latency in use (ticks).
-	double             dyn_tick_t = 0, dyn_period = 0, dyn_interval = 0, dyn_prev_raw = 0, dyn_latency = 1.0;
-	std::deque<double> dyn_need;
-	double             dyn_shown = 0; // the content time on screen (the pacing log's C line)
-	const Frame*                         fg_pair_a = nullptr; // the pair the generator holds (last Advance)
-	const Frame*                         fg_pair_b = nullptr;
-	bool                                 fg_was_dynamic = false;
-	// A flip frame generation could not pair (no guides yet, a history reset): shown again at the next tick
-	// all the same, so the title keeps the 2x cadence (half the refresh rate) and stays paired from then on.
-	bool                                 fg_repeat = false;
-	// MAKO FG pacing (MakoFrameGen::Paced): fg_real waits fg_real_wait seconds (0: not paced) from the moment the
-	// generated frame shown ahead of it is done on the GPU (fg_gen_tick free, seen at fg_gen_ready), so both reach the
-	// screen about half a real-frame interval apart; mako_interval is that interval, smoothed.
-	double                               fg_real_wait = 0;
-	double                               fg_gen_ready = 0;
-	uint64_t                             fg_gen_tick  = 0;
-	double                               mako_interval = 0;
-	double                               mako_last_real = 0;
-	// Pace mode 2: when the current flip came (fg_flip_t) and the generated frame's latency from its flip to done on
-	// the GPU, smoothed (mako_latency). The real frame goes midway between this generated frame (done at fg_gen_ready)
-	// and the next one, predicted at fg_flip_t + mako_interval + mako_latency.
-	double                               fg_flip_t    = 0;
-	double                               mako_latency = 0;
-	// KYTY_MAKO_FG_PACE_LEAD=1: how much earlier than its time the real frame is asked for, so that Present() has
-	// returned at that time (wake-up and Present() itself); smoothed from each paced real frame, 0..2 ms.
-	double                               mako_lead    = 0;
-	// The real frame's shortest wait behind the generated one: the display's shortest frame plus 0.1 ms (so the
-	// generated frame is never cut to less than a refresh), from Vrr::Timing::min_frame; 8.4 ms until it is known.
-	double                               mako_min_wait = 0.0084;
+	FrameGenPresenter     framegen {{.graphics   = window.graphic_ctx,
+	                                 .scheduler  = present_scheduler,
+	                                 .frames     = frames,
+	                                 .main       = layers[0],
+	                                 .present    = [this] { Present(); },
+	                                 .draw_ahead = [this](Frame& real) { DrawRealAhead(real); },
+	                                 .pace       = Picture::Control::ReadPaceSettings(),
+	                                 .room       = TellRoom}};
 	// Last, so it is destroyed first: its event thread stops before anything else goes.
 	std::unique_ptr<DirectPresenter> direct;
 };
@@ -745,7 +301,7 @@ vk::SurfaceFormatKHR Swapchain::SelectFormat() {
 	m_hdr_supported        = Config::HdrEnabled() && hdr_format != formats.end();
 	m_hdr_active           = m_hdr_requested && IsHdrSupported();
 	if (m_hdr_active) {
-		ImagePipeline::ClearFallback("hdr"); // (an earlier swapchain may have had none)
+		Picture::Control::ClearFallback("hdr"); // (an earlier swapchain may have had none)
 		return *hdr_format;
 	}
 	if (Config::HdrEnabled() && !IsHdrSupported()) {
@@ -754,11 +310,11 @@ vk::SurfaceFormatKHR Swapchain::SelectFormat() {
 	if (m_hdr_requested && !m_hdr_active) { // (G47 E2: the status line, a notice, the plan file)
 		// The run script asks for HDR only on a screen that is in HDR: then the surface is what is missing. Without its --hdr
 		// Kyty can't tell a player's switch from an SDR screen; a reason the script gave at the start knows more and stays.
-		const auto start = ImagePipeline::ParseFallbacks(std::getenv("KYTY_FALLBACKS"));
+		const auto start = Picture::Control::ParseFallbacks(std::getenv("KYTY_FALLBACKS"));
 		if (Config::HdrEnabled()) {
-			ImagePipeline::ReportFallback("hdr", "HDR", "SDR", "Kyty could not reach Steam's HDR output");
+			Picture::Control::ReportFallback("hdr", "HDR", "SDR", "Kyty could not reach Steam's HDR output");
 		} else if (std::none_of(start.begin(), start.end(), [](const auto& f) { return f.row == "hdr"; })) {
-			ImagePipeline::ReportFallback("hdr", "HDR", "SDR", "HDR was off when the game started");
+			Picture::Control::ReportFallback("hdr", "HDR", "SDR", "HDR was off when the game started");
 		}
 	}
 	if (formats.size() == 1 && formats.front().format == vk::Format::eUndefined) {
@@ -856,7 +412,7 @@ void Swapchain::Create() {
 	              create_info.presentMode) == surface.present_modes.end()) {
 		LOGF("warning: requested present mode is unavailable; falling back to Fifo\n");
 		const std::string asked = create_info.presentMode == vk::PresentModeKHR::eMailbox ? "Mailbox" : "Immediate"; // (the Present mode row's names)
-		ImagePipeline::ReportFallback("present_mode", asked, "FIFO", "the screen does not support " + asked);            // (G47 E4)
+		Picture::Control::ReportFallback("present_mode", asked, "FIFO", "the screen does not support " + asked);         // (G47 E4)
 		create_info.presentMode = vk::PresentModeKHR::eFifo;
 	}
 	create_info.clipped = VK_TRUE;
@@ -1450,12 +1006,6 @@ Swapchain::Status Swapchain::Present() {
 	return Status::Success;
 }
 
-// KYTY_PRESENT_GPU_TIMES=1 (diagnostic, read once; off by default): GPU timestamps around Kyty's presentation passes.
-// Job 1 (PrepareFrame, the flip's frame at its EOP interrupt; KYTY_PRESENT_DIRECT_DETILE path only): before the detile,
-// after it, after the copy into the frame image. Job 2 (Draw, at the vblank): its start, before RecordPresentCommands
-// (after the system overlay's preparation), after it. Each record's 3 timestamps are read without waiting 16 records
-// later; every 600 job-1 records the p50/p90 of each part, and the time on the GPU from the end of job 1 to the start of
-// job 2, go to stderr. A fixed pool of 2 x 32 records x 3 timestamps; nothing else changes.
 // KYTY_PRESENT_TILED_IMPORT=1 (read once; on by default since 2026-12-17, =0 off; needs VK_EXT_image_drm_format_modifier, enabled at device
 // creation only with this switch): native primary mode, a flip's display buffer in the PS5's render-target layout
 // (TileMode::kRenderTarget, 4 bytes a pixel, single dma-buf piece, no compression or colour transform) is imported as
@@ -2307,118 +1857,6 @@ static DccCompare& GetDccCompare() {
 	return c;
 }
 
-class PresentGpuTimes {
-public:
-	static PresentGpuTimes& Get() {
-		static PresentGpuTimes t;
-		return t;
-	}
-	static bool On() {
-		static const bool on = [] {
-			const char* v = std::getenv("KYTY_PRESENT_GPU_TIMES");
-			return v != nullptr && v[0] == '1' && v[1] == '\0';
-		}();
-		return on;
-	}
-	// A record of job `job` (0: job 1, 1: job 2, 2: FSR 3 frame generation's command buffer, fixed 2x) starts in `cmd`
-	// (outside a render pass); returns its first query.
-	uint32_t Begin(const GraphicContext& ctx, vk::CommandBuffer cmd, int job) {
-		std::lock_guard lock(m_mutex);
-		if (!m_pool) {
-			if (m_failed) return kNone;
-			vk::QueryPoolCreateInfo info {};
-			info.queryType  = vk::QueryType::eTimestamp;
-			info.queryCount = kQueries;
-			if (ctx.device.createQueryPool(&info, nullptr, &m_pool) != vk::Result::eSuccess) {
-				m_failed = true;
-				std::fprintf(stderr, "presenter: KYTY_PRESENT_GPU_TIMES: no query pool, off\n");
-				return kNone;
-			}
-			m_device = ctx.device;
-			m_tick_ns = ctx.physical_device_properties.limits.timestampPeriod;
-			std::fprintf(stderr, "presenter: KYTY_PRESENT_GPU_TIMES: on (tick %.2f ns)\n", m_tick_ns);
-		}
-		const uint64_t n    = m_next[job]++;
-		const uint32_t base = (static_cast<uint32_t>(job) * kRecords + static_cast<uint32_t>(n % kRecords)) * 3u;
-		if (n >= kLag) Collect(job, (static_cast<uint32_t>(job) * kRecords + static_cast<uint32_t>((n - kLag) % kRecords)) * 3u);
-		cmd.resetQueryPool(m_pool, base, 3);
-		cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, m_pool, base);
-		return base;
-	}
-	void Mark(vk::CommandBuffer cmd, uint32_t base, uint32_t i) {
-		if (base == kNone) return;
-		cmd.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, m_pool, base + i);
-	}
-	static constexpr uint32_t kNone = ~0u;
-
-private:
-	static constexpr uint32_t kRecords = 32;
-	static constexpr uint64_t kLag     = 16;
-	static constexpr uint32_t kQueries = 3 * kRecords * 3;
-	static constexpr size_t   kStats   = 600;
-
-	// Under m_mutex: a record written kLag records ago (normally long done; not available yet: skipped).
-	void Collect(int job, uint32_t base) {
-		uint64_t r[6] {}; // value, availability x 3
-		const auto res = m_device.getQueryPoolResults(m_pool, base, 3, sizeof(r), r, 2 * sizeof(uint64_t),
-		                                              vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWithAvailability);
-		if (res != vk::Result::eSuccess || r[1] == 0 || r[3] == 0 || r[5] == 0 || r[2] < r[0] || r[4] < r[2]) {
-			m_skipped++;
-			return;
-		}
-		const double t0 = static_cast<double>(r[0]), t1 = static_cast<double>(r[2]), t2 = static_cast<double>(r[4]);
-		auto ms = [&](double a, double b) { return (b - a) * m_tick_ns * 1e-6; };
-		if (job == 0) {
-			m_v[0].push_back(ms(t0, t1)); // detile
-			m_v[1].push_back(ms(t1, t2)); // copy into the frame image
-			m_j1_end[m_j1_n++ % 128] = r[4];
-		} else if (job == 2) {
-			m_v[5].push_back(ms(t0, t1)); // frame generation's inputs: guides, HUD-less frame, optical flow's copy (Begin)
-			m_v[6].push_back(ms(t1, t2)); // frame generation's interpolation: FSR prepare, optical flow, interpolation (Record)
-		} else {
-			m_v[2].push_back(ms(t0, t1)); // job 2 start to the present pass (overlay preparation, barriers)
-			m_v[3].push_back(ms(t1, t2)); // RecordPresentCommands' work (blit into the swapchain image, overlay)
-			uint64_t best = 0; // the latest job-1 end before this job 2 started
-			for (uint64_t i = 0; i < std::min<uint64_t>(m_j1_n, 128); i++) {
-				if (m_j1_end[i] <= r[0] && m_j1_end[i] > best) best = m_j1_end[i];
-			}
-			if (best != 0 && ms(static_cast<double>(best), t0) < 50.0) m_v[4].push_back(ms(static_cast<double>(best), t0));
-		}
-		if (m_v[0].size() >= kStats || m_v[5].size() >= kStats) Report();
-	}
-	void Report() {
-		static const char* names[7] = {"job 1 detile", "job 1 copy into the frame", "job 2 before the pass",
-		                               "job 2 present pass", "job 1 end to job 2 start (GPU)", "frame generation inputs",
-		                               "frame generation interpolation"};
-		std::string line = "presenter: KYTY_PRESENT_GPU_TIMES (ms, p50/p90/mean):";
-		for (int i = 0; i < 7; i++) {
-			auto& v = m_v[i];
-			if (v.empty()) continue;
-			std::sort(v.begin(), v.end());
-			double sum = 0;
-			for (double x: v) sum += x;
-			char buf[128];
-			std::snprintf(buf, sizeof(buf), " %s %.3f/%.3f/%.3f (n %zu);", names[i], v[v.size() / 2], v[v.size() * 9 / 10],
-			              sum / static_cast<double>(v.size()), v.size());
-			line += buf;
-			v.clear();
-		}
-		std::fprintf(stderr, "%s skipped %llu\n", line.c_str(), static_cast<unsigned long long>(m_skipped));
-		m_skipped = 0;
-	}
-
-	std::mutex          m_mutex;
-	vk::Device          m_device = nullptr;
-	vk::QueryPool       m_pool   = nullptr;
-	bool                m_failed = false;
-	double              m_tick_ns = 1.0;
-	uint64_t            m_next[3] {};
-	uint64_t            m_skipped = 0;
-	std::vector<double> m_v[7];
-	uint64_t            m_j1_end[128] {};
-	uint64_t            m_j1_n = 0;
-};
-
 Presenter::Presenter(WindowContext& window): m_impl(std::make_unique<Impl>(window)) {}
 
 Presenter::~Presenter() = default;
@@ -2589,7 +2027,7 @@ bool Presenter::PresentLastFrame() {
 	// Overlay refreshes only present what is on screen. Flushing here would break dynamic frame
 	// generation's pair chain on nearly every vblank. The upstream window loop no longer exposes
 	// a guest-paused state, so there is no pause-specific flush in this path.
-	if (m_impl->PresentPendingReal()) {
+	if (m_impl->framegen.ShowPending()) {
 		return true;
 	}
 	if (m_impl->layers[0].frame == nullptr && m_impl->layers[1].frame == nullptr) {
@@ -2620,22 +2058,7 @@ void Presenter::Present(Frame& frame) {
 
 void Presenter::Present(std::span<const Layer> layers) {
 	Common::LockGuard lock(m_impl->present_mutex);
-	auto&             impl = *m_impl;
-	static uint64_t fg_present_inputs = 0;
-	if (FrameGen::Enabled() && (++fg_present_inputs <= 3 || fg_present_inputs % 600 == 0)) {
-		std::fprintf(stderr, "[frame generation] present layers=%zu first_bus=%d active=%d\n", layers.size(),
-		             layers.empty() ? -1 : layers[0].bus, FrameGen::Active() ? 1 : 0);
-	}
-	if (impl.fg != nullptr) {
-		impl.fg->Retire([&](uint64_t tick) { return impl.present_scheduler.IsFree(tick); });
-	}
-	// A real frame still waiting for its tick goes first (a flip came before it), then this one.
-	(void)impl.PresentPendingReal();
-	if (layers.size() == 1 && layers[0].bus == 0 && layers[0].frame != nullptr && impl.EnqueueDynamic(*layers[0].frame)) {
-		return; // shown by DynamicTick, on this vblank or a later one
-	}
-	impl.FlushDynamic();
-	if (layers.size() == 1 && layers[0].bus == 0 && layers[0].frame != nullptr && impl.TryFrameGen(*layers[0].frame)) {
+	if (m_impl->framegen.Flip(layers)) {
 		return;
 	}
 	for (const auto& layer: layers) {
@@ -2647,6 +2070,7 @@ void Presenter::Present(std::span<const Layer> layers) {
 		previous = layer;
 	}
 	m_impl->Present();
+	m_impl->framegen.ShownAsItIs();
 }
 
 void Presenter::SetFrameGuides(Frame& frame, uint64_t boundary) {
@@ -2659,8 +2083,7 @@ void Presenter::ClearLayer(int bus) {
 	}
 	Common::LockGuard lock(m_impl->present_mutex);
 	if (bus == 0) {
-		m_impl->DropPendingReal();
-		m_impl->FlushDynamic();
+		m_impl->framegen.Leave(nullptr);
 	}
 	auto& layer = m_impl->layers[bus];
 	if (layer.frame != nullptr) {
@@ -2770,6 +2193,7 @@ void Presenter::Impl::Present() {
 			RecoverSwapchain(status);
 			continue;
 		}
+		NotePresented(layers[0].frame);
 
 		presented_overlay_revision.store(overlay_visual.revision, std::memory_order_release);
 		window.loop.presented_frames.fetch_add(1, std::memory_order_relaxed);
@@ -2781,29 +2205,73 @@ void Presenter::Impl::Present() {
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::DroppedPresents);
 }
 
-// KYTY_PRESENT_SIG=<file> (diagnostic, default off): a signature of every frame the presenter draws for the first time,
-// to tell from the shown pictures whether frames come in order (a steady camera turn shifts each one the same way; a
-// frame from earlier shifts back). Per frame 8 pixel rows are copied to a host buffer behind the frame's own copy and
-// reduced to 64 sums each once the GPU is done; one CSV line: n, seconds, frame serial, width, height, format, 512 sums.
-// Bounded: 8 host buffers of 8 rows, reused; a frame whose buffer is still being read is left out (counted).
+// A buffer the GPU copies into and the CPU reads (diagnostics). coherent: no invalidation before a read.
+struct HostBuffer {
+	vk::Buffer       buffer   = nullptr;
+	vk::DeviceMemory memory   = nullptr;
+	uint64_t         bytes    = 0;
+	bool             coherent = false;
+};
+static bool MakeHostBuffer(GraphicContext& ctx, uint64_t bytes, HostBuffer& s) {
+	vk::BufferCreateInfo bi {};
+	bi.size            = bytes;
+	bi.usage           = vk::BufferUsageFlagBits::eTransferDst;
+	bi.sharingMode     = vk::SharingMode::eExclusive;
+	const auto created = ctx.device.createBuffer(bi);
+	if (created.result != vk::Result::eSuccess) return false;
+	s.buffer        = created.value;
+	const auto  req = ctx.device.getBufferMemoryRequirements(s.buffer);
+	const auto& mp  = ctx.physical_device_memory_properties;
+	uint32_t    type = UINT32_MAX;
+	const vk::MemoryPropertyFlags want[2] = {vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCached,
+	                                         vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent};
+	for (int pass = 0; pass < 2 && type == UINT32_MAX; pass++) {
+		for (uint32_t i = 0; i < mp.memoryTypeCount; i++) {
+			if ((req.memoryTypeBits & (1u << i)) != 0 && (mp.memoryTypes[i].propertyFlags & want[pass]) == want[pass]) {
+				type = i;
+				break;
+			}
+		}
+	}
+	if (type == UINT32_MAX) return false;
+	vk::MemoryAllocateInfo allocate {};
+	allocate.allocationSize  = req.size;
+	allocate.memoryTypeIndex = type;
+	const auto allocated     = ctx.device.allocateMemory(allocate);
+	if (allocated.result != vk::Result::eSuccess) return false;
+	s.memory   = allocated.value;
+	s.coherent = (mp.memoryTypes[type].propertyFlags & vk::MemoryPropertyFlagBits::eHostCoherent) ? true : false;
+	s.bytes    = bytes;
+	return ctx.device.bindBufferMemory(s.buffer, s.memory, 0) == vk::Result::eSuccess;
+}
+
+// KYTY_PRESENT_SIG=<file> (diagnostic, default off): a signature of every frame the presenter shows, to tell from the
+// shown pictures whether frames come in order (a steady camera turn shifts each one the same way; a frame from earlier
+// shifts back). Per frame 8 pixel rows are copied to a host buffer behind the frame's own copy and reduced to 64 sums
+// each once the GPU is done; one CSV line: n, seconds, frame serial, width, height, format, 512 sums. The seconds are
+// CLOCK_MONOTONIC when the frame was handed to the display (vkQueuePresentKHR had returned; until 2026-12-23: when it
+// was drawn, which for a frame drawn ahead is long before). A generated frame may still be on the GPU then:
+// KYTY_FRAMEGEN_PACE_LOG has the time it was done. A frame that was drawn and never shown has no line.
+// Every frame shown has a line, so the count n has no holes. Bounded: 24 host buffers of 8 rows, reused; a frame that
+// finds none free has its line without the sums (six columns), and stderr says once that there are such.
 class PresentSig {
 public:
 	static PresentSig& Get() {
 		static PresentSig s;
 		return s;
 	}
-	void Record(GraphicContext& ctx, CommandScheduler& scheduler, vk::CommandBuffer cmd, Presenter::Frame* f) {
-		if (m_file == nullptr || f == nullptr || f->blank || !f->image.image || f->serial == m_last_serial) {
+	void Record(GraphicContext& ctx, vk::CommandBuffer cmd, Presenter::Frame* f) {
+		if (m_file == nullptr || f == nullptr || f->blank || !f->image.image || m_shown.Knows(f->serial)) {
 			return;
 		}
-		m_last_serial        = f->serial;
 		const uint32_t w     = f->image.extent.width;
 		const uint32_t h     = f->image.extent.height;
 		const uint32_t bpp   = f->image.format == vk::Format::eR16G16B16A16Sfloat ? 8u : 4u;
 		const uint64_t bytes = static_cast<uint64_t>(kRows) * w * bpp;
 		Slot&          s     = m_slots[m_next++ % m_slots.size()];
 		if (w < kBins || h < kRows || s.busy.load(std::memory_order_acquire)) {
-			m_left_out++;
+			if (m_left_out++ == 0) std::fprintf(stderr, "presenter: KYTY_PRESENT_SIG: no buffer free for a frame's sums: its line has six columns\n");
+			m_shown.Drawn(f->serial, Rows {nullptr, w, h, bpp, f->image.format});
 			return;
 		}
 		if (s.bytes < bytes) {
@@ -2812,7 +2280,7 @@ public:
 			s.buffer = nullptr;
 			s.memory = nullptr;
 			s.bytes  = 0;
-			if (!Make(ctx, bytes, s)) {
+			if (!MakeHostBuffer(ctx, bytes, s)) {
 				std::fprintf(stderr, "presenter: KYTY_PRESENT_SIG: no host buffer; off\n");
 				std::fclose(m_file);
 				m_file = nullptr;
@@ -2838,90 +2306,46 @@ public:
 		to_host.pMemoryBarriers    = &host;
 		cmd.pipelineBarrier2(to_host);
 		s.busy.store(true, std::memory_order_release);
-		const auto     device = ctx.device;
-		const uint64_t n      = ++m_n;
-		const double   t      = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-		const auto     format = f->image.format;
-		const uint64_t serial = f->serial;
-		m_pending.push_back(Pending {&s, 0, false, n, t, serial, w, h, bpp, format});
-		(void)device;
-		(void)scheduler;
+		m_shown.Drawn(f->serial, Rows {&s, w, h, bpp, f->image.format});
 	}
-	// After the submission that holds Record's copy (its tick): frames whose submission the GPU has finished are written.
-	void Submitted(GraphicContext& ctx, CommandScheduler& scheduler, uint64_t tick) {
-		if (m_file == nullptr) {
-			return;
-		}
-		for (auto& p: m_pending) {
-			if (!p.has_tick) {
-				p.tick     = tick;
-				p.has_tick = true;
-			}
-		}
-		while (!m_pending.empty() && scheduler.IsFree(m_pending.front().tick)) {
-			const Pending p = m_pending.front();
-			m_pending.pop_front();
-			Write(ctx.device, *p.slot, p.n, p.t, p.serial, p.w, p.h, p.bpp, p.format);
-		}
+	// After the submission that holds Record's copy (its tick).
+	void Submitted(uint64_t tick) {
+		if (m_file != nullptr) m_shown.Submitted(tick);
+	}
+	// The frame went to the display just now. Those before it whose copies the GPU has finished are written.
+	void Handed(GraphicContext& ctx, CommandScheduler& scheduler, const Presenter::Frame* f) {
+		if (m_file == nullptr || f == nullptr) return;
+		m_shown.Handed(f->serial, std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count());
+		m_shown.Collect([&](uint64_t tick) { return scheduler.IsFree(tick); },
+		                [&](const Rows& r, uint64_t serial, double t) {
+			                if (++m_n; r.slot != nullptr) {
+				                Write(ctx.device, *r.slot, m_n, t, serial, r.w, r.h, r.bpp, r.format);
+			                } else {
+				                std::fprintf(m_file, "%llu,%.6f,%llu,%u,%u,%d\n", static_cast<unsigned long long>(m_n), t, static_cast<unsigned long long>(serial), r.w,
+				                             r.h, static_cast<int>(r.format));
+			                }
+		                },
+		                [](const Rows& r) {
+			                if (r.slot != nullptr) r.slot->busy.store(false, std::memory_order_release);
+		                });
 	}
 
 private:
 	static constexpr uint32_t kRows = 8, kBins = 64;
-	struct Slot {
-		vk::Buffer        buffer = nullptr;
-		vk::DeviceMemory  memory = nullptr;
-		uint64_t          bytes  = 0;
-		bool              coherent = false;
+	struct Slot: HostBuffer {
 		std::atomic<bool> busy {false};
 	};
-	struct Pending {
+	struct Rows { // of one frame, in its slot (null: none was free)
 		Slot*      slot;
-		uint64_t   tick;
-		bool       has_tick;
-		uint64_t   n;
-		double     t;
-		uint64_t   serial;
 		uint32_t   w, h, bpp;
 		vk::Format format;
 	};
-	std::deque<Pending> m_pending;
+	HandedQueue<Rows> m_shown;
 	PresentSig() {
 		if (const char* path = std::getenv("KYTY_PRESENT_SIG"); path != nullptr && path[0] != '\0') {
 			m_file = std::fopen(path, "w");
 			std::fprintf(stderr, "presenter: KYTY_PRESENT_SIG: %s%s\n", path, m_file != nullptr ? "" : " (cannot open; off)");
 		}
-	}
-	static bool Make(GraphicContext& ctx, uint64_t bytes, Slot& s) {
-		vk::BufferCreateInfo bi {};
-		bi.size            = bytes;
-		bi.usage           = vk::BufferUsageFlagBits::eTransferDst;
-		bi.sharingMode     = vk::SharingMode::eExclusive;
-		const auto created = ctx.device.createBuffer(bi);
-		if (created.result != vk::Result::eSuccess) return false;
-		s.buffer        = created.value;
-		const auto  req = ctx.device.getBufferMemoryRequirements(s.buffer);
-		const auto& mp  = ctx.physical_device_memory_properties;
-		uint32_t    type = UINT32_MAX;
-		const vk::MemoryPropertyFlags want[2] = {vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCached,
-		                                         vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent};
-		for (int pass = 0; pass < 2 && type == UINT32_MAX; pass++) {
-			for (uint32_t i = 0; i < mp.memoryTypeCount; i++) {
-				if ((req.memoryTypeBits & (1u << i)) != 0 && (mp.memoryTypes[i].propertyFlags & want[pass]) == want[pass]) {
-					type = i;
-					break;
-				}
-			}
-		}
-		if (type == UINT32_MAX) return false;
-		vk::MemoryAllocateInfo allocate {};
-		allocate.allocationSize  = req.size;
-		allocate.memoryTypeIndex = type;
-		const auto allocated     = ctx.device.allocateMemory(allocate);
-		if (allocated.result != vk::Result::eSuccess) return false;
-		s.memory   = allocated.value;
-		s.coherent = (mp.memoryTypes[type].propertyFlags & vk::MemoryPropertyFlagBits::eHostCoherent) ? true : false;
-		s.bytes    = bytes;
-		return ctx.device.bindBufferMemory(s.buffer, s.memory, 0) == vk::Result::eSuccess;
 	}
 	void Write(vk::Device device, Slot& s, uint64_t n, double t, uint64_t serial, uint32_t w, uint32_t h, uint32_t bpp, vk::Format format) {
 		const auto m = device.mapMemory(s.memory, 0, VK_WHOLE_SIZE);
@@ -2961,9 +2385,13 @@ private:
 		s.busy.store(false, std::memory_order_release);
 	}
 	std::FILE*          m_file = nullptr;
-	std::array<Slot, 8> m_slots {};
-	uint64_t            m_next = 0, m_n = 0, m_left_out = 0, m_last_serial = ~0ull;
+	std::array<Slot, 24> m_slots {};
+	uint64_t            m_next = 0, m_n = 0, m_left_out = 0;
 };
+
+void Presenter::Impl::NotePresented(const Frame* main) {
+	PresentSig::Get().Handed(window.graphic_ctx, present_scheduler, main);
+}
 
 uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
 	// present_mutex owns the prepared frames and this scheduler. Only queue submission
@@ -2976,12 +2404,12 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
 		return overlay_wanted && swapchain.PrepareSystemOverlay();
 	}();
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 1);
-	PresentSig::Get().Record(window.graphic_ctx, present_scheduler, command.Handle(), main); // (diagnostic, KYTY_PRESENT_SIG)
+	PresentSig::Get().Record(window.graphic_ctx, command.Handle(), main); // (diagnostic, KYTY_PRESENT_SIG)
 	swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 2);
 	NativeGpu::ShadowYieldGfxRing();
 	const uint64_t tick = swapchain.Submit(present_scheduler, again);
-	PresentSig::Get().Submitted(window.graphic_ctx, present_scheduler, tick);
+	PresentSig::Get().Submitted(tick);
 	return tick;
 }
 
@@ -2993,7 +2421,7 @@ void Presenter::Impl::RenderAhead(Frame& frame) {
 	// way through Present: which frame a vblank shows (a generated one, the real one a vblank later, Dynamic's ticks)
 	// is decided there, and images held ahead next to the ones frame generation acquires could exhaust the swapchain.
 	// The copy ahead (FlipQueue::PrepareAhead) still serves frame generation: it is the real frame it works from.
-	if (FrameGen::Enabled() || fg_real != nullptr || !fg_reals.empty()) {
+	if (FrameGen::Enabled() || framegen.HoldsReal()) {
 		return;
 	}
 	wanted.push_back({&frame, frame.serial});
@@ -3002,7 +2430,7 @@ void Presenter::Impl::RenderAhead(Frame& frame) {
 
 void Presenter::Impl::DrawWanted() {
 	while (!wanted.empty()) {
-		if (FrameGen::Enabled() || fg_real != nullptr || !fg_reals.empty()) {
+		if (FrameGen::Enabled() || framegen.HoldsReal()) {
 			wanted.clear(); // (bc250) frame generation came on meanwhile (see RenderAhead)
 			return;
 		}
@@ -3049,6 +2477,7 @@ void Presenter::Impl::DrawWanted() {
 }
 
 void Presenter::RenderAhead(Frame& frame) {
+	if (FrameGen::Enabled()) return; // (nothing is drawn ahead then: the GPU's thread does not wait for the lock to hear that)
 	Common::LockGuard lock(m_impl->present_mutex);
 	m_impl->RenderAhead(frame);
 }
@@ -3059,416 +2488,114 @@ bool Presenter::SourceOnGpu(const ImageInfo& info) const {
 	       NativeGpu::ShadowDmabufPieces(info.data.address, info.data.size, pieces);
 }
 
+void Presenter::ReadStamp(CommandBuffer& command, Frame& frame, uint64_t request, uint32_t ways) {
+	using Picture::StampCopy, Picture::StampForm, Picture::StampReads;
+	struct Memory: HostBuffer {
+		const uint8_t* cpu = nullptr;
+	};
+	// Never freed: the GPU may still write the last ones when the process ends.
+	static auto* const reads   = new StampReads;
+	static auto* const buffers = new std::array<Memory, StampReads::kBuffers>;
+	auto&              graphics  = m_impl->window.graphic_ctx;
+	auto&              scheduler = m_impl->renderer.GetCommandScheduler();
+	reads->Collect([&](uint64_t tick) { return scheduler.IsFree(tick); },
+	               [&](size_t i, const StampReads::Read& read) {
+		               const Memory& m = (*buffers)[i];
+		               if (!m.coherent) {
+			               vk::MappedMemoryRange range {};
+			               range.memory = m.memory;
+			               range.size   = VK_WHOLE_SIZE;
+			               (void)graphics.device.invalidateMappedMemoryRanges(1, &range);
+		               }
+		               Picture::StampRead(read.request, m.cpu, read.form, read.ways);
+	               });
+	StampForm form = StampForm::Eight;
+	switch (frame.image.format) {
+		case vk::Format::eR8G8B8A8Unorm:
+		case vk::Format::eB8G8R8A8Unorm: break;
+		case vk::Format::eA2B10G10R10UnormPack32:
+		case vk::Format::eA2R10G10B10UnormPack32: form = StampForm::Ten; break;
+		case vk::Format::eR16G16B16A16Sfloat: form = StampForm::Half; break;
+		default:
+			if (static bool told = false; !std::exchange(told, true)) {
+				std::fprintf(stderr, "presenter: KYTY_FRAME_LEDGER=stamp: the display picture's format %d is not read\n", static_cast<int>(frame.image.format));
+			}
+			return Picture::StampCopied(request, StampCopy::Format);
+	}
+	const auto squares = Picture::StampSquares({frame.image.extent.width, frame.image.extent.height}, ways);
+	if (squares.empty() || frame.blank) {
+		return Picture::StampCopied(request, StampCopy::Small);
+	}
+	const auto free = reads->Free();
+	if (!free) {
+		return Picture::StampCopied(request, StampCopy::NoBuffer);
+	}
+	Memory& memory = (*buffers)[*free];
+	if (memory.cpu == nullptr) {
+		constexpr uint64_t kBytes = 4ull * Picture::kStampBlocks * Picture::kStampSide * Picture::kStampSide * Picture::StampBytes(StampForm::Half);
+		static bool        refused = false; // (it is not tried again)
+		if (refused || !MakeHostBuffer(graphics, kBytes, memory)) {
+			refused = true;
+			return Picture::StampCopied(request, StampCopy::NoMemory);
+		}
+		const auto mapped = graphics.device.mapMemory(memory.memory, 0, VK_WHOLE_SIZE);
+		if (mapped.result != vk::Result::eSuccess) {
+			refused = true;
+			return Picture::StampCopied(request, StampCopy::NoMemory);
+		}
+		memory.cpu = static_cast<const uint8_t*>(mapped.value);
+	}
+	command.EndRendering();
+	auto cmd = command.Handle();
+	frame.Transit(cmd, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
+	std::vector<vk::BufferImageCopy> regions(squares.size());
+	for (size_t i = 0; i < squares.size(); i++) {
+		regions[i].bufferOffset     = i * Picture::kStampSide * Picture::kStampSide * Picture::StampBytes(form);
+		regions[i].imageSubresource = vk::ImageSubresourceLayers {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+		regions[i].imageOffset      = vk::Offset3D {static_cast<int32_t>(squares[i].x), static_cast<int32_t>(squares[i].y), 0};
+		regions[i].imageExtent      = vk::Extent3D {Picture::kStampSide, Picture::kStampSide, 1};
+	}
+	cmd.copyImageToBuffer(frame.image.image, vk::ImageLayout::eTransferSrcOptimal, memory.buffer, static_cast<uint32_t>(regions.size()), regions.data());
+	vk::MemoryBarrier2 host {};
+	host.srcStageMask  = vk::PipelineStageFlagBits2::eTransfer;
+	host.srcAccessMask = vk::AccessFlagBits2::eTransferWrite;
+	host.dstStageMask  = vk::PipelineStageFlagBits2::eHost;
+	host.dstAccessMask = vk::AccessFlagBits2::eHostRead;
+	vk::DependencyInfo to_host {};
+	to_host.memoryBarrierCount = 1;
+	to_host.pMemoryBarriers    = &host;
+	cmd.pipelineBarrier2(to_host);
+	reads->Put(*free, request, scheduler.CurrentTick(), form, ways);
+	Picture::StampCopied(request, StampCopy::Recorded);
+}
+
 void Presenter::Discard(Frame& frame) {
 	m_impl->frames.Release(&frame);
 }
 
 bool Presenter::PresentPendingFrame() {
 	Common::LockGuard lock(m_impl->present_mutex);
-	return m_impl->PresentPendingReal();
+	return m_impl->framegen.ShowPending();
+}
+
+bool Presenter::FixedRefresh(const VideoOut::FixedVblank& at) {
+	Common::LockGuard lock(m_impl->present_mutex);
+	return m_impl->framegen.Tick(at);
+}
+
+double Presenter::PendingSlotIn() {
+	Common::LockGuard lock(m_impl->present_mutex);
+	return m_impl->framegen.SlotIn();
 }
 
 bool Presenter::FrameGenTick() {
 	Common::LockGuard lock(m_impl->present_mutex);
-	return m_impl->DynamicTick();
+	return m_impl->framegen.Vblank();
 }
 
 bool Presenter::FrameGenDynamic() {
 	Common::LockGuard lock(m_impl->present_mutex);
-	return m_impl->fg_was_dynamic;
-}
-
-static void CountFgPresent(bool generated);
-// Dynamic mode diagnostics, printed with the cadence line: ticks, ticks between two real frames (interpolation
-// wanted), and why none was made (no guides for the pair, Advance failed, a priming generation).
-static struct {
-	uint64_t ticks, between, wanted, no_guides, advance_failed, advances, resets, priming, gaps[5], untagged, arrived;
-} g_dyn {};
-
-void Presenter::Impl::Unref(Frame* f) {
-	if (f != nullptr && f != layers[0].frame && f != fg_real && !Queued(f)) {
-		frames.Release(f);
-	}
-}
-
-void Presenter::Impl::ShowFrame(Frame* f) {
-	Frame* old = layers[0].frame;
-	layers[0]  = {f, 0, false};
-	if (old != f) {
-		Unref(old);
-	}
-	Present();
-}
-
-// Leaves dynamic mode: the newest queued frame is shown, the rest go back (with their guides).
-void Presenter::Impl::FlushDynamic() {
-	if (fg_reals.empty()) {
-		return;
-	}
-	Frame* newest = fg_reals.back().frame;
-	for (auto& r: fg_reals) {
-		if (r.guides_ok) NativeUpscaler::FgRelease(r.guides.set); // (FSR 3's DropGuides, or MAKO FG's)
-	}
-	std::vector<Frame*> queued;
-	for (auto& r: fg_reals) queued.push_back(r.frame);
-	fg_reals.clear();
-	fg_gaps.clear();
-	dyn_need.clear();
-	dyn_interval = 0;
-	fg_pair_a = fg_pair_b = nullptr;
-	Frame* previously_shown = layers[0].frame;
-	const bool replaced = newest != previously_shown;
-	if (replaced) ShowFrame(newest); // releases the previous layer after the queue was detached
-	for (Frame* f: queued) {
-		if (!replaced || f != previously_shown) Unref(f); // that queued layer was already released by ShowFrame
-	}
-}
-
-static double SteadySec();
-static void   MakoPaceLog(char kind, double value, int extra);
-
-// KYTY_FRAMEGEN_DYNAMIC_CLOCK=tick|smooth (read once; unset: smooth): how the dynamic cadence (FSR 3 and MAKO FG) decides what
-// each vblank shows.
-//  tick    a real frame's content time is the whole tick it arrived at, and the vblank shows the time (gap - 1) ticks
-//          back, gap being the largest of the last 8 arrival gaps. A title a little under half the refresh rate
-//          (PPSA38500: about 29 real frames a second on 60 ticks) arrives 2, 2, ... 2, 3 ticks apart: every 3 moves
-//          the shown time one tick back (one vblank repeats its content) and, 8 frames later, one tick forward (one
-//          vblank skips a tick of content): two hitches per slow frame.
-//  smooth  a real frame's content time is where in the tick it arrived (a fraction), smoothed by the frames' own
-//          interval, and the vblank shows a time a fixed latency back: the largest (arrival tick - time of the frame
-//          before - 1) of the last 16 frames, raised at once and lowered by 0.02 tick per tick. Content then moves
-//          one tick per tick, and the generated frame's place between its two real frames is whatever that asks for.
-static bool DynSmooth() {
-	static const bool on = [] {
-		const char* v = std::getenv("KYTY_FRAMEGEN_DYNAMIC_CLOCK");
-		const bool  b = v == nullptr || std::strcmp(v, "tick") != 0;
-		if (!b) std::fprintf(stderr, "[frame generation] dynamic: the whole-tick content clock (KYTY_FRAMEGEN_DYNAMIC_CLOCK=tick; unset: smooth)\n");
-		return b;
-	}();
-	return on;
-}
-
-// A flip's real frame in dynamic mode (`real` owned: busy). False: not this mode or not such a frame.
-bool Presenter::Impl::EnqueueDynamic(Frame& real) {
-	if (!FrameGen::Dynamic() || !FrameGen::Active()) {
-		if (fg_was_dynamic) {
-			FlushDynamic();
-			fg.reset(); // the 2x mode or none: its own generator, fresh
-			if (mako != nullptr) mako->Reset(); // (MAKO FG's 2x: a new history)
-			fg_was_dynamic = false;
-		}
-		return false;
-	}
-	if (real.blank || !(real.image.usage & vk::ImageUsageFlagBits::eSampled)) {
-		return false;
-	}
-	// KYTY_FRAMEGEN=mako_dynamic: MAKO FG generates (Kyty's runtime, at the phase's time t; gaps.md G52), else FSR 3.
-	const bool mk = FrameGen::Mako();
-	if (!fg_was_dynamic) {
-		fg.reset();
-		if (mako != nullptr) mako->Reset();
-		fg_was_dynamic = true;
-	}
-	if (mk) {
-		fg.reset();
-		// The variant row changed what runs (makoVariant.h): the generator is freed here and made anew below.
-		if (const uint32_t e = MakoVariant::Epoch().load(std::memory_order_relaxed); e != mako_epoch) {
-			if (mako != nullptr) {
-				std::fprintf(stderr, "[MAKO FG] variant changed to %s during play: a new generator\n", MakoVariant::Value(MakoVariant::Current()));
-				mako.reset();
-			}
-			mako_epoch = e;
-		}
-		if (mako == nullptr) {
-			NewMako();
-			if (!mako->CanDynamic()) {
-				std::fprintf(stderr, "[MAKO FG] the dynamic cadence (KYTY_FRAMEGEN=mako_dynamic) needs Kyty's runtime "
-				                     "(MAKO FG variant: a Kyty one): MAKO FG's program generates nothing at it\n");
-			}
-		}
-		if (mako->Failed()) MakoFailed();
-	} else {
-		mako.reset();
-		if (fg == nullptr) {
-			fg = std::make_unique<FrameGen::Generator>(window.graphic_ctx);
-		}
-	}
-	FgReal r {&real, fg_tick + 1, false, {}};
-	{ // its content time: where in the running tick it arrived, smoothed by the frames' interval (DynSmooth)
-		const double raw  = dyn_period > 0 && dyn_tick_t > 0 ? static_cast<double>(fg_tick) + std::clamp((SteadySec() - dyn_tick_t) / dyn_period, 0.0, 1.0)
-		                                                     : static_cast<double>(fg_tick + 1);
-		const double step = raw - dyn_prev_raw;
-		if (fg_reals.empty() || step <= 0 || step > 6.0) { // the first one, or after a pause: no interval yet
-			r.time       = raw;
-			dyn_interval = 0;
-		} else {
-			dyn_interval      = dyn_interval <= 0 ? step : dyn_interval + 0.1 * (step - dyn_interval);
-			const double pred = fg_reals.back().time + dyn_interval;
-			r.time            = std::max(fg_reals.back().time + 0.25, pred + 0.25 * (raw - pred));
-			dyn_need.push_back(static_cast<double>(r.tick) - fg_reals.back().time - 1.0);
-			while (dyn_need.size() > 16) dyn_need.pop_front();
-		}
-		dyn_prev_raw = raw;
-	}
-	g_dyn.arrived++;
-	g_dyn.untagged += real.fg_boundary == 0 ? 1 : 0;
-	r.guides_ok = mk ? !mako->Failed() && mako->TakeGuides(&r.guides, real.fg_boundary) : fg->TakeGuides(&r.guides, real.fg_boundary);
-	if (!fg_reals.empty()) {
-		fg_gaps.push_back(std::max<uint64_t>(1, r.tick - fg_reals.back().tick));
-		while (fg_gaps.size() > 8) fg_gaps.pop_front();
-	}
-	fg_reals.push_back(r);
-	while (fg_reals.size() > 4) { // (a stall: the oldest can no longer be shown)
-		FgReal old = fg_reals.front();
-		fg_reals.pop_front();
-		if (old.guides_ok) NativeUpscaler::FgRelease(old.guides.set);
-		Unref(old.frame);
-	}
-	return true;
-}
-
-// Once per vblank (VideoOut PresentThread, after its flips): presents what dynamic mode shows on this vblank.
-bool Presenter::Impl::DynamicTick() {
-	fg_tick++;
-	g_dyn.ticks++;
-	const double tick_now = SteadySec();
-	if (dyn_tick_t > 0) {
-		if (const double dt = tick_now - dyn_tick_t; dt > 0.002 && dt < 0.1) dyn_period = dyn_period <= 0 ? dt : dyn_period + 0.05 * (dt - dyn_period);
-	}
-	dyn_tick_t = tick_now;
-	// The pacing log (KYTY_MAKO_FG_PACE_LOG), per tick: T <t>, then C <content time in ticks> <0 real, 1 generated, 2
-	// nothing new>: even motion is C rising by 1 per tick.
-	const auto showed = [&](double content, int kind) {
-		if (kind != 2) dyn_shown = content;
-		MakoPaceLog('T', tick_now, -1);
-		MakoPaceLog('C', dyn_shown, kind);
-	};
-	if (fg_reals.empty()) {
-		return false;
-	}
-	const bool mk = FrameGen::Mako(); // (KYTY_FRAMEGEN=mako_dynamic: EnqueueDynamic made `mako`, not `fg`)
-	if (fg != nullptr) {
-		fg->Retire([&](uint64_t tick) { return present_scheduler.IsFree(tick); });
-	}
-	uint64_t gap = 1;
-	for (const uint64_t g: fg_gaps) gap = std::max(gap, g);
-	gap                 = std::min<uint64_t>(gap, 4);
-	double     tau    = static_cast<double>(fg_tick - (gap - 1)); // the content time this vblank shows, in ticks
-	const bool smooth = DynSmooth();
-	if (smooth) {
-		double want = 1.0;
-		for (const double d: dyn_need) want = std::max(want, d);
-		dyn_latency += std::clamp(std::min(want, 4.0) - dyn_latency, -0.02, 0.5);
-		tau = static_cast<double>(fg_tick) - dyn_latency;
-	}
-	const auto when = [smooth](const FgReal& r) { return smooth ? r.time : static_cast<double>(r.tick); };
-	// A: the newest real frame at or before tau; B: the one after it.
-	size_t a = 0;
-	for (size_t i = 0; i < fg_reals.size(); i++) {
-		if (when(fg_reals[i]) <= tau) a = i;
-	}
-	while (a > 0) { // older frames can no longer be shown
-		FgReal old = fg_reals.front();
-		fg_reals.pop_front();
-		a--;
-		if (old.guides_ok) NativeUpscaler::FgRelease(old.guides.set);
-		if (old.frame == fg_pair_a || old.frame == fg_pair_b) {
-			// still the generator's pair: keep nothing (a later pair starts over if it does not follow)
-		}
-		Unref(old.frame);
-	}
-	FgReal&        A       = fg_reals[0];
-	FgReal*        B       = fg_reals.size() >= 2 ? &fg_reals[1] : nullptr;
-	CommandBuffer* command = nullptr;
-	const bool     usable  = (mk ? mako != nullptr && !mako->Failed() && mako->CanDynamic() : fg != nullptr) && FrameGen::Active() && B != nullptr && A.frame->image.extent == B->frame->image.extent &&
-	                    A.frame->image.format == B->frame->image.format && A.frame->source_flags == B->frame->source_flags;
-	const vk::Extent2D extent = B != nullptr ? vk::Extent2D {B->frame->image.extent.width, B->frame->image.extent.height} : vk::Extent2D {};
-	FrameGen::Target   bt {}, at {};
-	if (B != nullptr) {
-		bt = {B->frame->image.image, B->frame->image.format, extent, B->frame->image.usage, B->frame->fg_boundary, B->frame->IsLinear()};
-		at = {A.frame->image.image, A.frame->image.format, extent, A.frame->image.usage, A.frame->fg_boundary, A.frame->IsLinear()};
-	}
-	// The generator follows every pair in order, as soon as its second frame is here, generating or not: optical flow
-	// and FSR's history need each frame (a pair of back-to-back frames, which needs no generated frame, included).
-	bool ready = B != nullptr && fg_pair_a == A.frame && fg_pair_b == B->frame;
-	if (usable && !ready && !B->guides_ok) g_dyn.no_guides++;
-	if (usable && !ready && B->guides_ok && mk) {
-		// MAKO FG: each real frame into its history once, in order (A first when the pair does not follow the last one).
-		command            = &present_scheduler.BeginCommand();
-		const bool follows = fg_pair_b == A.frame;
-		bool       in      = true;
-		if (!follows) {
-			mako->Reset();
-			EnsureView(*A.frame);
-			A.frame->Transit(command->Handle(), vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
-			in = mako->RecordInputDynamic(command->Handle(),
-			                              {A.frame->view, extent, A.frame->IsHdr(), A.frame->IsLinear(), A.frame->image.format, A.frame->fg_boundary},
-			                              nullptr);
-		}
-		EnsureView(*B->frame);
-		B->frame->Transit(command->Handle(), vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
-		if (in) {
-			in = mako->RecordInputDynamic(command->Handle(),
-			                              {B->frame->view, extent, B->frame->IsHdr(), B->frame->IsLinear(), B->frame->image.format, B->frame->fg_boundary},
-			                              &B->guides); // (consumes the guides)
-		} else {
-			NativeUpscaler::FgRelease(B->guides.set);
-		}
-		ready = in && mako->Schedule();
-		g_dyn.advances++;
-		g_dyn.resets += follows ? 0 : 1;
-		g_dyn.advance_failed += ready ? 0 : 1;
-		B->guides_ok = false;
-		fg_pair_a    = ready ? A.frame : nullptr;
-		fg_pair_b    = ready ? B->frame : nullptr;
-	} else if (usable && !ready && B->guides_ok) {
-		command            = &present_scheduler.BeginCommand();
-		const bool follows = fg_pair_b == A.frame;
-		B->frame->Transit(command->Handle(), vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
-		A.frame->Transit(command->Handle(), vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
-		fg->SetHdr(B->frame->IsHdr());
-		ready = fg->Advance(command->Handle(), follows ? &at : nullptr, bt, B->guides, !follows);
-		g_dyn.advances++;
-		g_dyn.resets += follows ? 0 : 1;
-		g_dyn.advance_failed += ready ? 0 : 1;
-		B->guides_ok = false; // read (or released) by Advance
-		fg_pair_a    = ready ? A.frame : nullptr;
-		fg_pair_b    = ready ? B->frame : nullptr;
-	}
-	// What this vblank shows: the real frame at tau, a generated one between A and B, or the nearer real one.
-	const double ta      = when(A), tb = B != nullptr ? when(*B) : ta;
-	const bool   between = B != nullptr && tau > ta && tb > ta;
-	const float  phase   = between ? static_cast<float>(std::min(1.0, (tau - ta) / (tb - ta))) : 0.0f;
-	const bool  wanted  = between && phase > 0.08f && phase < 0.92f; // (near a real frame: that frame)
-	if (between) {
-		g_dyn.between++;
-		g_dyn.wanted += wanted ? 1 : 0;
-		g_dyn.gaps[std::min<uint64_t>(B->tick - A.tick, 4)]++;
-	}
-	Frame* generated = nullptr;
-	bool   shown     = false;
-	bool   dumping   = false;
-	if (usable && ready && wanted) {
-		if (command == nullptr) command = &present_scheduler.BeginCommand();
-		generated        = frames.Acquire(extent, B->frame->image.format);
-		generated->source_flags = B->frame->source_flags;
-		generated->blank        = false;
-		generated->fg_boundary  = 0;
-		generated->Configure(window.graphic_ctx, extent, B->frame->image.format);
-		generated->Transit(command->Handle(), vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);
-		if (mk) { // (MAKO FG reads its own history copies of A and B; its dumps are its own: KYTY_MAKO_FG_DUMP)
-			EnsureView(*generated);
-			shown = static_cast<bool>(generated->image.usage & vk::ImageUsageFlagBits::eStorage);
-			if (shown) {
-				mako->RecordOutputAt(command->Handle(),
-				                     {generated->view, extent, B->frame->IsHdr(), B->frame->IsLinear(), generated->image.format, 0, generated->image.image},
-				                     phase);
-			}
-		} else {
-			B->frame->Transit(command->Handle(), vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
-			const FrameGen::Target ot {generated->image.image, generated->image.format, extent, generated->image.usage};
-			shown   = (generated->image.usage & vk::ImageUsageFlagBits::eStorage) && fg->Generate(command->Handle(), bt, ot, phase);
-			dumping = shown && fg->DumpRecord(command->Handle(), bt, ot);
-		}
-		generated->image.state = {vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eMemoryWrite, vk::ImageLayout::eGeneral};
-	}
-	if (command != nullptr) {
-		const uint64_t tick = present_scheduler.Submit();
-		if (mk) {
-			mako->Submitted(tick);
-		} else {
-			fg->Submitted(tick);
-		}
-		if (dumping) { present_scheduler.Wait(tick); fg->DumpWrite(); }
-		A.frame->present_tick = std::max(A.frame->present_tick, tick); // read by this submission
-		B->frame->present_tick = std::max(B->frame->present_tick, tick);
-		if (generated != nullptr) {
-			generated->present_tick = tick;
-		}
-	}
-	if (shown) {
-		showed(A.time + static_cast<double>(phase) * (B->time - A.time), 1); // (in arrival time, whichever clock chose it)
-		ShowFrame(generated);
-		CountFgPresent(true);
-		return true;
-	}
-	if (generated != nullptr) {
-		g_dyn.priming++;
-		frames.Release(generated);
-	}
-	Frame* real = !between || phase < 0.5f ? A.frame : B->frame;
-	if (layers[0].frame == real) {
-		showed(0, 2);
-		return false;
-	}
-	showed(real == A.frame ? A.time : B->time, 0);
-	ShowFrame(real);
-	CountFgPresent(false);
-	return true;
-}
-
-// Frame generation's cadence, every 5 s on stderr: generated and real frames presented.
-static void CountFgPresent(bool generated) {
-	static uint64_t gen = 0, real = 0;
-	static auto     since = std::chrono::steady_clock::now();
-	(generated ? gen : real)++;
-	const auto now = std::chrono::steady_clock::now();
-	if (const double s = std::chrono::duration<double>(now - since).count(); s >= 5.0) {
-		std::fprintf(stderr, "[frame generation] %.1f s: %llu generated + %llu real presents (%.1f + %.1f per second)\n", s,
-		             static_cast<unsigned long long>(gen), static_cast<unsigned long long>(real), gen / s, real / s);
-		if (g_dyn.ticks != 0) {
-			std::fprintf(stderr,
-			             "[frame generation] dynamic: %llu ticks, %llu between frames (%llu wanted), gaps 1:%llu 2:%llu 3:%llu 4+:%llu; "
-			             "%llu advances (%llu resets, %llu failed), %llu without guides, %llu priming; %llu frames, %llu untagged\n",
-			             (unsigned long long)g_dyn.ticks, (unsigned long long)g_dyn.between, (unsigned long long)g_dyn.wanted,
-			             (unsigned long long)g_dyn.gaps[1], (unsigned long long)g_dyn.gaps[2], (unsigned long long)g_dyn.gaps[3],
-			             (unsigned long long)g_dyn.gaps[4], (unsigned long long)g_dyn.advances, (unsigned long long)g_dyn.resets,
-			             (unsigned long long)g_dyn.advance_failed, (unsigned long long)g_dyn.no_guides, (unsigned long long)g_dyn.priming,
-			             (unsigned long long)g_dyn.arrived, (unsigned long long)g_dyn.untagged);
-			g_dyn = {};
-		}
-		gen = real = 0;
-		since      = now;
-	}
-}
-
-static double SteadySec();
-
-// KYTY_MAKO_FG_DRAW_AHEAD (read once, on by default since 2026-12-18, 0 turns it off; MAKO FG's paced 2x only;
-// PPSA38500: refreshes at the 8.33 ms minimum 36.9 -> 28.4 %, fps 47.39 against 47.62, n=3+3): the real frame's presenter pass
-// (its swapchain image: the frame, the overlay layer, the system overlay) is drawn and submitted right after the
-// generated frame is presented, queued behind the generated frame's own work, and at its time Present() only hands
-// the image over (Shows). Without it the pass is submitted at that time and runs behind whatever the title queued
-// since: in PPSA38500 the real frame reached the display 4.3 ms after Kyty presented it, against 2.4 ms from done for
-// the generated frame (p50, n=1), and was then held the 8.33 ms minimum in 69 % of intervals. Skipped (the pass is
-// drawn at its time as before) when no image can be had without waiting, for an animating system overlay, a direct
-// flip, an HDR or size change. Uses the images drawn ahead outside frame generation (at most kAheadImages).
-// KYTY_MAKO_FG_PACE_LEAD (read once, on by default since 2026-12-18, 0 turns it off; MAKO FG's paced 2x only; n=1): the real frame is asked for early by
-// how late its Present() returned behind its time so far (smoothed, 0..2 ms; mako_lead), so it goes to the display at
-// its time. Without it the present thread wakes at the time and then presents: in PPSA38500 Kyty's present returned
-// 0.6-0.8 ms after the time (p50, 2026-12-18), and the real frame reached the display about 1 ms past midway.
-static bool MakoPaceLead() {
-	static const bool on = [] {
-		const char* v = std::getenv("KYTY_MAKO_FG_PACE_LEAD");
-		const bool  b = v == nullptr || *v == '\0' || v[0] == '1';
-		if (b && MakoFrameGen::Selected()) {
-			std::fprintf(stderr, "[MAKO FG] pacing: real frame asked for early by its measured lateness (KYTY_MAKO_FG_PACE_LEAD; 0 turns it off)\n");
-		}
-		return b;
-	}();
-	return on;
-}
-
-static bool MakoDrawAhead() {
-	static const bool on = [] {
-		const char* v = std::getenv("KYTY_MAKO_FG_DRAW_AHEAD");
-		const bool  b = v == nullptr || *v == '\0' || v[0] == '1';
-		if (b && MakoFrameGen::Selected()) {
-			std::fprintf(stderr, "[MAKO FG] pacing: real frame's swapchain image drawn ahead (KYTY_MAKO_FG_DRAW_AHEAD; 0 turns it off)\n");
-		}
-		return b;
-	}();
-	return on;
+	return m_impl->framegen.Dynamic();
 }
 
 void Presenter::Impl::DrawRealAhead(Frame& real) {
@@ -3499,309 +2626,14 @@ void Presenter::Impl::DrawRealAhead(Frame& real) {
 	}
 	(ok ? drawn : skipped)++;
 	if ((drawn + skipped) % 3600 == 0) {
-		std::fprintf(stderr, "[MAKO FG] pacing: real frame's image drawn ahead %llu times, at its time %llu times\n",
+		std::fprintf(stderr, "[frame generation] pacing: real frame's image drawn ahead %llu times, at its time %llu times\n",
 		             static_cast<unsigned long long>(drawn), static_cast<unsigned long long>(skipped));
 	}
 }
 
-// KYTY_MAKO_FG_PACE_LOG=<file> (diagnostic, read once, off by default): one line per MAKO FG pacing event, "<kind>
-// <value>", times in CLOCK_MONOTONIC seconds (steady_clock), to line up with the kernel's vblank time stamps:
-//  F <t>   a real frame taken for generation (TryMakoFrameGen)
-//  G <t>   its generated frame presented (Present() returned)
-//  D <t>   the generated frame seen done on the GPU (PendingFrameIn)
-//  W <ms>  the real frame's wait from D
-//  Q <t>   the present thread took the real frame (before Present())
-//  R <t>   the real frame presented (Present() returned), followed by 1 on time or 0 early
-//  T <t>, C <ticks> <kind>   the dynamic cadence, per tick: its time, then the content time shown (DynamicTick)
-// At most 400000 lines; flushed every 256.
-static void MakoPaceLog(char kind, double value, int extra) {
-	static FILE* const file = [] {
-		const char* path = std::getenv("KYTY_MAKO_FG_PACE_LOG");
-		return path != nullptr && path[0] != '\0' ? std::fopen(path, "w") : nullptr;
-	}();
-	if (file == nullptr) {
-		return;
-	}
-	static std::mutex mutex;
-	static uint64_t   lines = 0;
-	std::lock_guard   lock(mutex);
-	if (lines >= 400000) {
-		return;
-	}
-	if (extra >= 0) {
-		std::fprintf(file, "%c %.6f %d\n", kind, value, extra);
-	} else {
-		std::fprintf(file, "%c %.6f\n", kind, value);
-	}
-	if (++lines % 256 == 0 || lines == 400000) {
-		std::fflush(file);
-	}
-}
-
-bool Presenter::Impl::PresentPendingReal() {
-	if (fg_real == nullptr) {
-		if (fg_repeat && layers[0].frame != nullptr) {
-			fg_repeat = false;
-			Present();
-			return true;
-		}
-		fg_repeat = false;
-		return false;
-	}
-	CountFgPresent(false);
-	auto& main = layers[0];
-	if (main.frame != nullptr && main.frame != fg_real) {
-		frames.Release(main.frame);
-	}
-	int          pace_on_time = -1;
-	const double pace_due     = fg_gen_ready != 0 && fg_real_wait != 0 ? fg_gen_ready + fg_real_wait : 0;
-	if (fg_real_wait != 0) { // (MAKO FG pacing: shown at its time, or early because the next flip came first)
-		static uint64_t paced = 0, early = 0;
-		const double    lead    = MakoPaceLead() ? mako_lead : 0.0;
-		const bool      on_time = fg_gen_ready != 0 && SteadySec() >= fg_gen_ready + fg_real_wait - lead - 0.0005;
-		MakoPaceLog('Q', SteadySec(), -1);
-		pace_on_time            = on_time ? 1 : 0;
-		(on_time ? paced : early)++;
-		if ((paced + early) % 1200 == 0) {
-			std::fprintf(stderr,
-			             "[MAKO FG] pacing: %llu real frames at their time, %llu early (the next flip came first); interval %.1f ms, "
-			             "generated frame done %.1f ms after its flip (smoothed); lead %.2f ms\n",
-			             static_cast<unsigned long long>(paced), static_cast<unsigned long long>(early), mako_interval * 1000.0,
-			             mako_latency * 1000.0, lead * 1000.0);
-		}
-	}
-	main    = {fg_real, 0, false};
-	fg_real = nullptr;
-	fg_real_wait = 0;
-	Present();
-	if (pace_on_time >= 0) {
-		const double done = SteadySec();
-		MakoPaceLog('R', done, pace_on_time);
-		if (MakoPaceLead() && pace_on_time == 1 && pace_due != 0) {
-			// Asked for at due - lead; returned at `done`: move the lead by a tenth of what is left.
-			mako_lead = std::clamp(mako_lead + 0.1 * (done - pace_due), 0.0, 0.002);
-		}
-	}
-	return true;
-}
-
-// Called with present_mutex held and `real` this flip's main-bus frame (owned: busy).
-bool Presenter::Impl::TryFrameGen(Frame& real) {
-	if (!FrameGen::Active() || FrameGen::Mako()) {
-		fg.reset(); // off or paused: its FidelityFX contexts and images go (about 200 MB; RAM is scarce here)
-	}
-	if (!FrameGen::Active() || !FrameGen::Mako()) {
-		mako.reset(); // (its program ends and the shared images go: about 3 frames' worth)
-	}
-	if (!FrameGen::Active()) {
-		return false;
-	}
-	if (FrameGen::Mako()) {
-		return TryMakoFrameGen(real);
-	}
-	if (fg == nullptr) {
-		fg = std::make_unique<FrameGen::Generator>(window.graphic_ctx);
-	}
-	static uint64_t fg_inputs = 0;
-	if (++fg_inputs <= 3 || fg_inputs % 600 == 0) {
-		std::fprintf(stderr, "[frame generation] input %llu: format=%u hdr=%u blank=%u usage=0x%x guides=%llu\n",
-		             static_cast<unsigned long long>(fg_inputs), static_cast<unsigned>(real.image.format), real.IsHdr() ? 1u : 0u,
-		             real.blank ? 1u : 0u, static_cast<unsigned>(static_cast<VkImageUsageFlags>(real.image.usage)),
-		             static_cast<unsigned long long>(real.fg_boundary));
-	}
-	if (real.blank || !(real.image.usage & vk::ImageUsageFlagBits::eSampled)) {
-		fg->Reset();
-		return false;
-	}
-	fg->SetHdr(real.IsHdr());
-	const vk::Extent2D extent {real.image.extent.width, real.image.extent.height};
-	auto&              command = present_scheduler.BeginCommand();
-	// (KYTY_PRESENT_GPU_TIMES) Frame generation's own GPU time: its inputs (Begin) and its interpolation (Record), the
-	// diagnostic dump's copies left out. A frame Begin refuses leaves its record incomplete: counted as skipped.
-	const uint32_t fg_ts = PresentGpuTimes::On() ? PresentGpuTimes::Get().Begin(window.graphic_ctx, command.Handle(), 2)
-	                                             : PresentGpuTimes::kNone;
-	real.Transit(command.Handle(), vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
-	const FrameGen::Target source {real.image.image, real.image.format, extent, real.image.usage, real.fg_boundary, real.IsLinear()};
-	Frame*                 generated = nullptr;
-	bool                   shown     = false;
-	bool                   dumping   = false;
-	if (fg->Begin(command.Handle(), source)) {
-		PresentGpuTimes::Get().Mark(command.Handle(), fg_ts, 1);
-		generated        = frames.Acquire(extent, real.image.format);
-		generated->source_flags = real.source_flags;
-		generated->blank        = false;
-		generated->fg_boundary  = 0;
-		generated->Configure(window.graphic_ctx, extent, real.image.format);
-		real.Transit(command.Handle(), vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
-		generated->Transit(command.Handle(), vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);
-		const FrameGen::Target output {generated->image.image, generated->image.format, extent, generated->image.usage};
-		shown = (generated->image.usage & vk::ImageUsageFlagBits::eStorage) && fg->Record(command.Handle(), source, output);
-		PresentGpuTimes::Get().Mark(command.Handle(), fg_ts, 2);
-		dumping = shown && fg->DumpRecord(command.Handle(), source, output); // (diagnostic, KYTY_FRAMEGEN_DUMP)
-		generated->image.state = {vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
-		                          vk::ImageLayout::eGeneral};
-	}
-	// (Submitted even when nothing was generated: the recorded transitions are the frames' tracked state.)
-	const uint64_t tick = present_scheduler.Submit();
-	fg->Submitted(tick);
-	if (dumping) {
-		present_scheduler.Wait(tick);
-		fg->DumpWrite();
-	}
-	if (generated != nullptr) {
-		generated->present_tick = tick;
-	}
-	if (!shown) {
-		if (generated != nullptr) {
-			frames.Release(generated);
-		}
-		fg_repeat = true; // (the caller presents `real` now; the next tick shows it again)
-		return false;
-	}
-	auto& main = layers[0];
-	if (main.frame != nullptr) {
-		frames.Release(main.frame);
-	}
-	main = {generated, 0, false};
-	Present();
-	CountFgPresent(true);
-	fg_real = &real;
-	return true;
-}
-
-void Presenter::Impl::EnsureView(Frame& frame) {
-	if (frame.view != nullptr) {
-		return;
-	}
-	vk::ImageViewCreateInfo view {};
-	view.image            = frame.image.image;
-	view.viewType         = vk::ImageViewType::e2D;
-	view.format           = frame.image.format;
-	view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-	RequireVulkanSuccess(window.graphic_ctx.device.createImageView(&view, nullptr, &frame.view), "create frame image view");
-}
-
-// MAKO FG (makoFrameGen.h): as TryFrameGen, the generated frame now and `real` at the next vblank. Two submissions:
-// the real frame into the program's input (signalling its timeline), then, after the program was asked for the frame
-// between it and the one before, the program's output into a presenter frame (waiting for the program on the GPU).
-static double SteadySec() {
-	return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
-}
-
-bool Presenter::Impl::TryMakoFrameGen(Frame& real) {
-	{
-		// The real frames' interval (a gap over 250 ms, a pause or a load, starts over).
-		const double now = SteadySec();
-		const double gap = now - mako_last_real;
-		mako_interval    = mako_last_real == 0 || gap > 0.25 ? 0 : mako_interval == 0 ? gap : 0.8 * mako_interval + 0.2 * gap;
-		if (mako_interval == 0) mako_latency = 0;
-		mako_last_real = now;
-		fg_flip_t      = now;
-		MakoPaceLog('F', now, -1);
-	}
-	// The variant row changed what runs (makoVariant.h): the generator is freed here and made anew below.
-	if (const uint32_t e = MakoVariant::Epoch().load(std::memory_order_relaxed); e != mako_epoch) {
-		if (mako != nullptr) {
-			std::fprintf(stderr, "[MAKO FG] variant changed to %s during play: a new generator\n", MakoVariant::Value(MakoVariant::Current()));
-			mako.reset();
-		}
-		mako_epoch = e;
-	}
-	if (mako == nullptr) NewMako();
-	if (mako->Failed()) {
-		MakoFailed();
-		return false;
-	}
-	if (real.blank || !(real.image.usage & vk::ImageUsageFlagBits::eSampled)) {
-		mako->Reset();
-		return false;
-	}
-	const vk::Extent2D extent {real.image.extent.width, real.image.extent.height};
-	Frame*             generated = frames.Acquire(extent, real.image.format);
-	generated->source_flags      = real.source_flags;
-	generated->blank             = false;
-	generated->fg_boundary       = 0;
-	generated->Configure(window.graphic_ctx, extent, real.image.format);
-	if (!(generated->image.usage & vk::ImageUsageFlagBits::eStorage)) {
-		frames.Release(generated);
-		mako->Reset();
-		return false;
-	}
-	EnsureView(real);
-	EnsureView(*generated);
-	const MakoFrameGen::FrameRef source {real.view, extent, real.IsHdr(), real.IsLinear(), real.image.format, real.fg_boundary};
-	auto&                        input = present_scheduler.BeginCommand();
-	real.Transit(input.Handle(), vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
-	SubmitInfo     in_submit;
-	const bool     recorded = mako->RecordInput(input.Handle(), source, &in_submit);
-	const uint64_t in_tick  = present_scheduler.Submit(in_submit);
-	mako->Submitted(in_tick);
-	if (!recorded || !mako->Schedule()) {
-		frames.Release(generated);
-		// The first frame of a history only primes it: shown now and again at the next vblank, as a skipped FSR 3 one.
-		fg_repeat = recorded && !mako->Failed();
-		return false;
-	}
-	auto& output = present_scheduler.BeginCommand();
-	generated->Transit(output.Handle(), vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);
-	SubmitInfo out_submit;
-	mako->RecordOutput(output.Handle(), {generated->view, extent, real.IsHdr(), real.IsLinear(), generated->image.format, 0, generated->image.image}, &out_submit);
-	generated->image.state = {vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite, vk::ImageLayout::eGeneral};
-	const uint64_t tick    = present_scheduler.Submit(out_submit);
-	mako->Submitted(tick);
-	generated->present_tick = tick;
-	auto& main              = layers[0];
-	if (main.frame != nullptr) {
-		frames.Release(main.frame);
-	}
-	main = {generated, 0, false};
-	Present();
-	MakoPaceLog('G', SteadySec(), -1);
-	CountFgPresent(true);
-	fg_real = &real;
-	// Paced: half an interval from the generated frame's completion (mode 2 sets the midpoint once it is done, in
-	// PendingFrameIn), at least a 120 Hz refresh, at most 50 ms.
-	fg_real_wait = MakoFrameGen::Paced() && mako_interval > 0 ? std::clamp(mako_interval * 0.5, mako_min_wait, 0.05) : 0;
-	fg_gen_tick  = tick;
-	fg_gen_ready = 0;
-	if (fg_real_wait != 0 && MakoDrawAhead()) {
-		DrawRealAhead(real);
-	}
-	return true;
-}
-
 double Presenter::PendingFrameIn(double min_frame) {
 	Common::LockGuard lock(m_impl->present_mutex);
-	auto& impl = *m_impl;
-	if (min_frame > 0) {
-		const double w = std::clamp(min_frame + 0.0001, 0.004, 0.025);
-		if (w != impl.mako_min_wait && MakoFrameGen::Selected()) {
-			std::fprintf(stderr, "[MAKO FG] pacing: shortest wait %.2f ms (the display's shortest frame %.2f ms + 0.1)\n", w * 1000.0,
-			             min_frame * 1000.0);
-		}
-		impl.mako_min_wait = w;
-	}
-	if (impl.fg_real == nullptr || impl.fg_real_wait == 0) {
-		return std::numeric_limits<double>::infinity();
-	}
-	const double now = SteadySec();
-	if (impl.fg_gen_ready == 0) {
-		if (!impl.present_scheduler.IsFree(impl.fg_gen_tick)) {
-			return 0.0005; // (asked again in 0.5 ms: the generated frame is still on the GPU)
-		}
-		impl.fg_gen_ready = now;
-		const double latency = now - impl.fg_flip_t;
-		if (MakoFrameGen::PaceMode() == 2 && impl.mako_latency > 0 && impl.mako_interval > 0) {
-			// Midway to the next generated frame: (interval + its latency - this latency) / 2, at least a 120 Hz refresh.
-			impl.fg_real_wait = std::clamp((impl.mako_interval + impl.mako_latency - latency) * 0.5, impl.mako_min_wait, 0.05);
-		}
-		if (latency > 0 && latency < 0.1) {
-			impl.mako_latency = impl.mako_latency == 0 ? latency : 0.9 * impl.mako_latency + 0.1 * latency;
-		}
-		MakoPaceLog('D', now, -1);
-		MakoPaceLog('W', impl.fg_real_wait * 1000.0, -1);
-	}
-	return impl.fg_gen_ready + impl.fg_real_wait - (MakoPaceLead() ? impl.mako_lead : 0.0) - now;
+	return m_impl->framegen.PendingIn(min_frame);
 }
 
 DirectPresenter* Presenter::Direct() const noexcept {
@@ -3842,12 +2674,7 @@ void Presenter::MaintainDirect() {
 
 void Presenter::SetMainLayer(Frame& frame) {
 	Common::LockGuard lock(m_impl->present_mutex);
-	if (m_impl->fg_real != &frame) {
-		m_impl->DropPendingReal();
-	} else {
-		m_impl->fg_real = nullptr;
-	}
-	m_impl->FlushDynamic();
+	m_impl->framegen.Leave(&frame);
 	auto& main = m_impl->layers[0];
 	if (main.frame != nullptr && main.frame != &frame) {
 		m_impl->frames.Release(main.frame);

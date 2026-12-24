@@ -113,7 +113,7 @@ Leave out `amdgpu.bc250_cc_write_mode=3` on a kernel without the BC-250 patch, o
   [docs/BC250-CHANGES.md](docs/BC250-CHANGES.md) for the switches). Tested games also get defaults of their own
   (`title-defaults`). Every game starts with its own upscaler (TAA) and without frame generation. The in-game menu
   (PS / HOME button) chooses the upscaler (HLX FSR 4 / DLSS only for the tested games, which have a profile), frame
-  generation and the flip rate cap (30 fps at 60 Hz, or every vblank) per game, live; the choice sticks for the next
+  generation and the frame rate cap (60, 30 or 20 fps, or the game's own) per game, live; the choice sticks for the next
   start. A new upscaler's render resolution needs a restart of the game.
 - **Patches**: PS Patch System `.xml` files go in `~/.config/KytyPS5-Native/patches/<title id>.xml`; turn them on in
   the in-game menu.
@@ -438,8 +438,9 @@ runs takes memory from upscaling and frame generation:
 
 - **Native frame generation** needs about 320 MB free and pauses itself below that (`"why":"memory"` in the log),
   resuming when memory is available again.
-- **HLX upscaling** stops if the system runs out of memory (the game continues with its own FSR 3; select it again
-  to retry).
+- **Upscaling** (HLX and FSR 3.1) gives its memory back when the system runs short, and does not start where there is too little.
+  The game goes on with its own upscaler, the menu says "too little memory. It starts by itself", and Kyty's starts
+  as soon as there has been room for it for some seconds: 10 at first, longer after each time that it did not last.
 
 So for the best results play in **PS5 Minimal Mode** (or Steam Game Mode), not in a desktop with other apps open.
 With the stock amdgpu, frame generation can still stay paused in the heaviest scenes; the
@@ -514,7 +515,7 @@ Start with `--doctor`: every warning names its fix.
 | `GPU helper socket` FAIL in `--doctor` | `--prepare-system` (it installs the helper), or `systemctl status kyty-lodhw.service`. |
 | `Compute units >= 36` or `Patched BC-250 amdgpu` FAIL in `--doctor` | Install the [patched amdgpu](#required-patched-amdgpu-all-compute-units), run `--prepare-system`, reboot. |
 | Frame generation never turns on | Not enough free RAM. Play in PS5 Minimal Mode, close other apps, use the Quality preset (not Dynamic), and check `--doctor` for the patched amdgpu. |
-| HLX upscaling "stopped" | The system ran out of memory; same as above. Select the upscaler again to retry. |
+| The upscaler has "too little memory. It starts by itself" | Same as above. It starts by itself when there is enough. A smaller "Upscale to" or Render resolution needs less: the menu says which would fit. |
 | Upscaling costs more ms than expected | No GPU governor; the GPU stays near 1500 MHz. |
 | Lossless Scaling does nothing | `Lossless.dll` not found: install Lossless Scaling from Steam or use `--setup-lossless`. |
 | Minimal Mode screen stays black | Ctrl+Alt+F4, log in, `sudo /var/lib/kyty-beta-system/session/ps5-minimal-control desktop`. |
@@ -674,6 +675,17 @@ cmake --build _Build/linux-no-qt --target kyty_emulator --parallel
 ```
 
 The helper `kyty-lodhw` is built with the emulator.
+
+The code that handles the game's GPU commands and pictures is compiled by a profile of real runs (`tools/pgo/kyty.profdata`):
+
+| Option | |
+|---|---|
+| `-DKYTY_PGO=USE` | the default: with the profile |
+| `-DKYTY_PGO=OFF` | without it: the same emulator, somewhat slower |
+| `-DKYTY_PGO=COUNT` | an emulator that counts, to make a new profile ([`tools/pgo/kyty-pgo`](tools/pgo/kyty-pgo)); slow, not one to use, and it says so at its start and in the Home menu |
+
+The profile was written by clang 23. Clang 21 cannot read it ("unsupported instrumentation profile format version"): with that, as with any other compiler, CMake says
+so and builds without the profile. That goes for the releases that this repository's CI builds, for its workflow takes the clang of Ubuntu 24.04.
 
 ## Native backend
 

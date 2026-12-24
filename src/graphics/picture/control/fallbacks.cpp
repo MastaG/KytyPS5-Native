@@ -1,0 +1,125 @@
+#include "graphics/picture/control/fallbacks.h"
+
+#include <algorithm>
+#include <cstdlib>
+
+namespace Picture::Control {
+
+std::vector<Fallback> ParseFallbacks(const char* v) {
+	std::vector<Fallback> out;
+	const std::string     all = v != nullptr ? v : "";
+	size_t                at  = 0;
+	while (at < all.size() && out.size() < kMaxFallbacks) {
+		size_t end = all.find(';', at);
+		if (end == std::string::npos) end = all.size();
+		const std::string e = all.substr(at, end - at);
+		at                  = end + 1;
+		std::string f[4];
+		size_t      n = 0, p = 0;
+		for (; n < 4; n++) {
+			const size_t q = e.find('|', p);
+			f[n]           = e.substr(p, q == std::string::npos ? std::string::npos : q - p);
+			if (q == std::string::npos) break;
+			p = q + 1;
+		}
+		if (n != 3 || f[0].empty() || f[1].empty() || f[2].empty() || f[0].size() > 32 || e.size() > 400) continue; // (exactly 4 fields)
+		out.push_back({f[0], f[1], f[2], f[3], "start", false});
+	}
+	return out;
+}
+
+std::vector<Fallback> MergeFallbacks(const std::vector<Fallback>& start, const std::vector<Fallback>& kyty) {
+	std::vector<Fallback> out;
+	for (const auto& f: start) {
+		const bool newer = std::any_of(kyty.begin(), kyty.end(), [&](const Fallback& k) { return k.row == f.row; });
+		if (!newer && out.size() < kMaxFallbacks) out.push_back(f);
+	}
+	for (const auto& f: kyty) {
+		if (out.size() < kMaxFallbacks) out.push_back(f);
+	}
+	return out;
+}
+
+std::string FallbackText(const Fallback& f) {
+	if (!FallbackLasting(f)) return f.asked + (f.why.empty() ? std::string(" is starting.") : " is waiting: " + f.why + ".");
+	const std::string why = f.why.empty() ? std::string(".") : ": " + f.why + ".";
+	if (f.row == "render" || f.row == "output") { // (a size does not "run")
+		std::string text = f.running + " is used instead of " + f.asked + why;
+		if (text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A'); // ("the game's own size")
+		return text;
+	}
+	if (f.asked.empty()) return f.running + why;
+	if (f.running == "Off") return f.asked + " isn't running" + why;
+	return f.asked + " isn't running. Using " + f.running + " instead" + why;
+}
+
+std::vector<std::string> FallbackLines(const std::vector<Fallback>& all) {
+	const bool               failed = std::any_of(all.begin(), all.end(), [](const Fallback& f) { return f.row == "framegen"; });
+	std::vector<std::string> out;
+	size_t                   more = 0;
+	for (const auto& f: all) {
+		if (failed && (f.row == "framegen_pause" || f.row == "framegen_inputs" || f.row == "framegen_room")) continue;
+		if (out.size() < 2) {
+			out.push_back(FallbackText(f));
+		} else {
+			more++;
+		}
+	}
+	if (more > 0) out.push_back("And " + std::to_string(more) + " more.");
+	return out;
+}
+
+bool FallbackLasting(const Fallback& f) {
+	return !f.waits && f.running != "paused";
+}
+
+std::string UpscalerRunning(const Fallback& f) {
+	return f.running == "Off" ? "no upscaler" : f.running;
+}
+
+std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::string& chosen) {
+	std::string name = chosen;
+	for (const auto& f: all) {
+		if (FallbackRow(f.row) != k) continue;
+		const std::string runs = !FallbackLasting(f) ? std::string() : k == RowKey::Upscaler ? UpscalerRunning(f) : f.running;
+		if (f.row == RowName(k)) return runs; // (a failure counts before a pause, as in StatusLine)
+		if (!name.empty()) name = runs;
+	}
+	return name;
+}
+
+RowKey FallbackRow(const std::string& row) {
+	if (row == "upscaler") return RowKey::Upscaler;
+	if (row == "framegen" || row == "framegen_cadence" || row == "framegen_inputs" || row == "framegen_pause" || row == "framegen_room") return RowKey::FrameGen;
+	if (row == "source") return RowKey::Source;
+	if (row == "render") return RowKey::Render;
+	if (row == "output") return RowKey::Output;
+	if (row == "hlx_backend") return RowKey::HlxBackend;
+	return RowKey::Count;
+}
+
+std::pair<bool, std::string> FallbackRunningValue(const Fallback& f) {
+	const auto starts = [&f](const char* p) { return f.running.rfind(p, 0) == 0; };
+	switch (FallbackRow(f.row)) {
+		case RowKey::Source: return starts("Standard") ? std::pair<bool, std::string> {true, "standard"} : std::pair<bool, std::string> {};
+		case RowKey::Output: return starts("4K") ? std::pair<bool, std::string> {true, ""} : std::pair<bool, std::string> {};
+		case RowKey::HlxBackend: return starts("D3D12") ? std::pair<bool, std::string> {true, "d3d12"} : std::pair<bool, std::string> {};
+		case RowKey::FrameGen:
+			if (f.running == "Off") return {true, "off"};
+			if (f.row != "framegen_cadence") return {};
+			for (int i = 0; i < OptionCount(RowKey::FrameGen); i++) {
+				if (f.running == OptionLabel(RowKey::FrameGen, i)) return {true, OptionValue(RowKey::FrameGen, i)};
+			}
+			return {};
+		case RowKey::Render: {
+			if (starts("the game's own size")) return {true, "game"};
+			char*      end = nullptr;
+			const long h   = std::strtol(f.running.c_str(), &end, 10);
+			if (h >= 144 && h <= 4320 && end != nullptr && *end == 'p') return {true, "fixed:" + std::to_string(h)};
+			return {};
+		}
+		default: return {};
+	}
+}
+
+} // namespace Picture::Control

@@ -5,7 +5,7 @@
 #include <cstdlib>
 #include <string>
 
-// MAKO FG's model (MAKO FG by Eugenio Segala, CC BY-NC 4.0) for Kyty's own MAKO FG runtime (makoRuntime.cpp). Kyty does
+// MAKO FG's model (MAKO FG by Eugenio Segala, CC BY-NC 4.0) for Kyty's own MAKO FG runtime (picture/framegen/mako). Kyty does
 // not ship it. The Home menu's Graphics tab offers it when MAKO FG is greyed for want of it: after the licence is shown
 // and accepted, kytyps5_mako.py (the Decky plugin's file, shipped in decky/KytyPS5-Native next to kyty_emulator; the
 // plugin's Setup tab uses the same code) downloads the pinned files, checks their SHA-256 and puts them in Dir(). Its
@@ -74,7 +74,7 @@ inline float Fraction(const Status& s) {
 // Whether the model's two files are in Dir() (checked again after a download).
 [[nodiscard]] bool Installed();
 
-// $XDG_DATA_HOME (else ~/.local/share), then KytyPS5-Native/mako-fg/model: where makoRuntime.cpp reads it.
+// $XDG_DATA_HOME (else ~/.local/share), then KytyPS5-Native/mako-fg/model: where Kyty's runtime reads it (makoSwitches.h ModelFolder).
 [[nodiscard]] std::string Dir();
 
 // MAKO FG's own program (mako-fg-host; the Decky plugin's Setup tab downloads it into KytyPS5-Native/mako-fg/program

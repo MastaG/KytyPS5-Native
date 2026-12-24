@@ -1,5 +1,5 @@
-// native_fsr3_bench: GPU time of the in-process FSR 3.1 upscaler (graphics/native_gpu/nativeFsr3.cpp) on synthetic
-// frames, without a game. It plays Kyty's part of the wire protocol (upscaler/hlxWire.h): the layout, then one frame
+// native_fsr3_bench: GPU time of the in-process FSR 3.1 upscaler (graphics/picture/upscale/fsr31) on synthetic
+// frames, without a game. It plays Kyty's part of the wire protocol (picture/upscale/wire.h): the layout, then one frame
 // message per frame, and reads each frame's GPU time from the server's reply (timestamps around the FSR 3.1 dispatch).
 // The six textures are left as the driver allocated them (no copies in): FSR 3.1's passes run over every pixel
 // whatever the content, so this is its cost, not a picture test. Frames go back to back (each waited for).
@@ -15,8 +15,11 @@
 // BENCH_HLX_SOCKET=<path>: talk to an HLX helper already listening there (started as Kyty starts it) instead of the
 // in-process FSR 3.1 server; BENCH_BACKEND=0 (HLX FSR 4, default with a socket) | 1 (HLX DLSS) | 2 (FSR 3.1).
 #include "graphics/host_gpu/vulkanCommon.h"
-#include "graphics/native_gpu/nativeFsr3.h"
-#include "graphics/native_gpu/upscaler/hlxWire.h"
+#include "graphics/picture/base/base.h"
+#include "graphics/picture/control/fsr31Settings.h"
+#include "graphics/picture/upscale/fsr31/host.h"
+#include "graphics/picture/upscale/fsr31/server.h"
+#include "graphics/picture/upscale/wire.h"
 
 #include <FidelityFX/host/ffx_fsr3upscaler.h>
 
@@ -39,7 +42,7 @@
 
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
-// The FidelityFX backend's global calls, routed to the dispatcher as the emulator's frameGen.cpp does.
+// The FidelityFX backend's global calls, routed to the dispatcher as the emulator's ffxVulkanCalls.cpp does.
 extern "C" {
 void kyty_ffx_vkGetPhysicalDeviceFeatures(VkPhysicalDevice d, VkPhysicalDeviceFeatures* f) {
 	VULKAN_HPP_DEFAULT_DISPATCHER.vkGetPhysicalDeviceFeatures(d, f);
@@ -65,7 +68,7 @@ PFN_vkVoidFunction kyty_ffx_vkGetDeviceProcAddr(VkDevice d, const char* n) {
 }
 
 namespace {
-using namespace NativeUpscaler::Wire;
+using namespace Picture::Upscale::Wire;
 
 bool Size(const char* s, uint32_t* w, uint32_t* h) {
 	return std::sscanf(s, "%ux%u", w, h) == 2 && *w >= 64 && *h >= 64 && *w <= 8192 && *h <= 8192;
@@ -195,6 +198,8 @@ int main(int argc, char** argv) {
 	}
 	VULKAN_HPP_DEFAULT_DISPATCHER.init(instance);
 
+	static auto& server = *new Picture::Upscale::Fsr31::Host(Picture::Upscale::Fsr31::Serve, Picture::Control::ReadFsr31Settings());
+	Picture::LogSetSink([](const char* line) { std::fprintf(stderr, "%s\n", line); });
 	int s = -1;
 	if (hlx_sock != nullptr) { // an HLX helper already listening (it may still be loading: Wine, vkd3d)
 		s = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
@@ -211,7 +216,7 @@ int main(int argc, char** argv) {
 			return 4;
 		}
 	} else {
-		s = NativeUpscaler::Fsr3::Start([](const char* line) { std::fprintf(stderr, "%s\n", line); });
+		s = server.Start();
 	}
 	if (s < 0) return 4;
 	Mem("server");
@@ -281,7 +286,7 @@ int main(int argc, char** argv) {
 	Mem("frames");
 	close(s);
 	if (hlx_sock == nullptr) {
-		NativeUpscaler::Fsr3::Join(5.0);
+		server.Join(5.0);
 	} else {
 		std::this_thread::sleep_for(std::chrono::seconds(3)); // (the helper exits once its socket closes)
 	}

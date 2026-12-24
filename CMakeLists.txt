@@ -212,6 +212,12 @@ file(GLOB kyty_emulator_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/guest_gpu/command_processor/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/*.h"
+	"${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/*/*.h"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*/*.h"
+	"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/host_gpu/renderer/*.cpp"
@@ -252,6 +258,13 @@ file(GLOB kyty_emulator_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/loader/*.cpp"
 	"${KYTY_SOURCE_DIR}/loader/*.h"
 )
+# What nativeUpscaler.h offers is in graphics/picture/run/ and nativeUpscaler.cpp with the upscaler, in nativeUpscalerOff.cpp for a build without it. This list is one without
+# (the tests that link the whole emulator use it as it is); kyty_emulator changes the one for the other, see KYTY_NATIVE_UPSCALER.
+list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/picture/run/[^/]*\\.cpp$")
+# So it is with the frame generator that is built with the FidelityFX SDK, but for the memory it needs, which framegen/memoryNeed.cpp asks of each.
+list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/picture/framegen/fsr3/[^/]*\\.(cpp|h)$")
+list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp")
+list(REMOVE_ITEM kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp")
 
 find_program(KYTY_GLSLANG_VALIDATOR NAMES glslangValidator glslang REQUIRED)
 set(gpu_tiler_shader_dir "${KYTY_SOURCE_DIR}/graphics/host_gpu/shaders")
@@ -555,6 +568,7 @@ target_include_directories(game_restart_tests PRIVATE ${inc_headers})
 
 add_executable(video_out_vrr_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/VideoOutVrrTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/presentation/displayVblank.cpp"
 )
 target_include_directories(video_out_vrr_tests PRIVATE ${inc_headers})
 
@@ -664,12 +678,34 @@ target_include_directories(pad_haptics_tests PRIVATE ${inc_headers})
 
 # The Home menu's and Decky's Render resolution choice (loader/renderResolution.h, header only).
 add_executable(render_resolution_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/RenderResolutionTests.cpp")
+target_link_libraries(render_resolution_tests nlohmann_json::nlohmann_json)
 target_include_directories(render_resolution_tests PRIVATE ${inc_headers})
-add_executable(image_pipeline_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/ImagePipelineTests.cpp"
-	"${KYTY_SOURCE_DIR}/graphics/native_gpu/imagePipeline.cpp")
+target_compile_definitions(render_resolution_tests PRIVATE KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
+# The image options (graphics/picture/control), without the emulator: one block a title, and a file of tests a module.
+set(kyty_image_options_src
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbackStore.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/frameRateCap.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/imageOptions.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/makoVariant.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/menuFile.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionCosts.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionRoom.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/planFile.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/stagedRows.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/statusLine.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/titles/renderSize.cpp"
+)
+add_executable(image_pipeline_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/ImagePipelineTests.cpp" ${kyty_image_options_src})
 target_link_libraries(image_pipeline_tests nlohmann_json::nlohmann_json)
 target_include_directories(image_pipeline_tests PRIVATE ${inc_headers})
-target_compile_definitions(image_pipeline_tests PRIVATE KYTY_IMAGE_OPTIONS_JSON="${CMAKE_CURRENT_SOURCE_DIR}/beta/image-options.json")
+target_compile_definitions(image_pipeline_tests PRIVATE KYTY_IMAGE_OPTIONS_JSON="${CMAKE_CURRENT_SOURCE_DIR}/beta/image-options.json"
+	KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
+file(GLOB picture_control_tests_src CONFIGURE_DEPENDS "${KYTY_TESTS_DIR}/picture/control/*.cpp")
+add_executable(picture_control_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/picture/main.cpp" ${picture_control_tests_src} ${kyty_image_options_src})
+target_include_directories(picture_control_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
 
 add_executable(controller_settings_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ControllerSettingsTests.cpp"
@@ -788,6 +824,32 @@ add_executable(event_queue_lifetime_tests EXCLUDE_FROM_ALL
 )
 target_link_libraries(event_queue_lifetime_tests common fmt::fmt)
 target_include_directories(event_queue_lifetime_tests PRIVATE ${inc_headers})
+
+# When the pass capture has a window open.
+add_executable(pass_capture_clock_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PassCaptureClockTests.cpp")
+target_include_directories(pass_capture_clock_tests PRIVATE ${inc_headers})
+
+# Where a patch file's writes go, on a made-up executable.
+if(NOT WIN32)
+	add_executable(game_patch_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/GamePatchTests.cpp"
+		"${KYTY_SOURCE_DIR}/loader/elf.cpp"
+		"${KYTY_SOURCE_DIR}/loader/gamePatch.cpp"
+		"${KYTY_SOURCE_DIR}/loader/timer.cpp")
+	target_link_libraries(game_patch_tests common fmt::fmt nlohmann_json::nlohmann_json Zydis::Zydis)
+	target_include_directories(game_patch_tests PRIVATE ${inc_headers})
+endif()
+
+# What a game is told of its add-ons, and which titles' shipped data names some.
+add_executable(add_content_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/AddContentTests.cpp"
+	"${KYTY_SOURCE_DIR}/libs/libNpEntitlementAccess.cpp"
+	"${KYTY_SOURCE_DIR}/loader/additionalContent.cpp"
+	"${KYTY_SOURCE_DIR}/loader/symbolDatabase.cpp"
+	"${KYTY_SOURCE_DIR}/loader/timer.cpp")
+target_link_libraries(add_content_tests common fmt::fmt)
+target_include_directories(add_content_tests PRIVATE ${inc_headers})
+target_compile_definitions(add_content_tests PRIVATE KYTY_TITLE_DEFAULTS="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-defaults")
 
 add_kyty_full_emulator_test(kernel_file_system_tests
 	"${KYTY_TESTS_DIR}/KernelFileSystemTests.cpp")
@@ -944,6 +1006,11 @@ if(BUILD_TESTING)
 	add_test(NAME event_queue_lifetime COMMAND $<TARGET_FILE:event_queue_lifetime_tests>)
 	add_test(NAME event_queue_lifetime_wake_all COMMAND $<TARGET_FILE:event_queue_lifetime_tests>)
 	set_tests_properties(event_queue_lifetime_wake_all PROPERTIES ENVIRONMENT "KYTY_EQUEUE_WAKE_ALL=1")
+	if(TARGET game_patch_tests)
+		add_test(NAME game_patch COMMAND $<TARGET_FILE:game_patch_tests>)
+	endif()
+	add_test(NAME pass_capture_clock COMMAND $<TARGET_FILE:pass_capture_clock_tests>)
+	add_test(NAME add_content COMMAND $<TARGET_FILE:add_content_tests>)
 	add_test(NAME kernel_file_system COMMAND $<TARGET_FILE:kernel_file_system_tests>)
 	add_test(NAME kernel_file_system_mutex_fast COMMAND $<TARGET_FILE:kernel_file_system_tests>)
 	set_tests_properties(kernel_file_system_mutex_fast PROPERTIES ENVIRONMENT "KYTY_GUEST_MUTEX_FAST=1")
@@ -961,6 +1028,7 @@ if(BUILD_TESTING)
 	add_test(NAME controller_settings COMMAND $<TARGET_FILE:controller_settings_tests>)
 	add_test(NAME render_resolution COMMAND $<TARGET_FILE:render_resolution_tests>)
 	add_test(NAME image_pipeline COMMAND $<TARGET_FILE:image_pipeline_tests>)
+	add_test(NAME picture_control COMMAND $<TARGET_FILE:picture_control_tests>)
 	add_test(NAME pad_follow COMMAND $<TARGET_FILE:pad_follow_tests>)
 	add_test(NAME menu_user_name COMMAND $<TARGET_FILE:menu_user_name_tests>)
 	add_test(NAME menu_language COMMAND $<TARGET_FILE:menu_language_tests>)
@@ -1098,6 +1166,8 @@ if(BUILD_TESTING)
 		resource_materialization_tests
 		resource_tracking_tests
 		event_queue_lifetime_tests
+		pass_capture_clock_tests
+		add_content_tests
 		kernel_file_system_tests
 		sync_on_address_tests
 		shader_recompiler_compute_tests
@@ -1112,6 +1182,7 @@ if(BUILD_TESTING)
 		controller_settings_tests
 		render_resolution_tests
 		image_pipeline_tests
+		picture_control_tests
 		pad_follow_tests
 		menu_user_name_tests
 		menu_language_tests
@@ -1135,6 +1206,9 @@ if(BUILD_TESTING)
 	)
 	if(TARGET save_data_transaction_tests)
 		add_dependencies(kyty_tests save_data_transaction_tests)
+	endif()
+	if(TARGET game_patch_tests)
+		add_dependencies(kyty_tests game_patch_tests)
 	endif()
 	if(TARGET guest_signal_dispatch_block_tests)
 		add_dependencies(kyty_tests guest_signal_dispatch_block_tests)
@@ -1160,26 +1234,65 @@ endif()
 
 include("${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeGpu.cmake")
 
-add_executable(kyty_emulator "${KYTY_SOURCE_DIR}/main.cpp" "${KYTY_SOURCE_DIR}/buildTime.cpp" ${kyty_emulator_src})
+# BC-250 fork: the native HLX upscaler, FSR 3.1 upscaling and FSR 3 frame generation (graphics/picture/run,
+# graphics/picture/upscale/fsr31, graphics/picture/framegen/fsr3, AMD FidelityFX SDK in 3rdparty/fidelityfx). OFF: the plain emulator.
+option(KYTY_NATIVE_UPSCALER "Build the BC-250 native upscaler and FSR 3 frame generation" OFF)
+set(kyty_executable_src ${kyty_emulator_src})
+if(KYTY_NATIVE_UPSCALER AND LINUX)
+	list(REMOVE_ITEM kyty_executable_src "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscalerOff.cpp")
+	file(GLOB kyty_picture_run_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/graphics/picture/run/*.cpp")
+	list(APPEND kyty_executable_src ${kyty_picture_run_src} "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp")
+endif()
+
+add_executable(kyty_emulator "${KYTY_SOURCE_DIR}/main.cpp" "${KYTY_SOURCE_DIR}/buildTime.cpp" "${KYTY_SOURCE_DIR}/profileCounts.cpp" ${kyty_executable_src})
 add_dependencies(kyty_emulator KytyBuildTime)
 configure_macos_guest_address_space(kyty_emulator)
 
-# BC-250 fork: the native HLX upscaler and FSR 3 frame generation (graphics/native_gpu/nativeUpscaler.cpp,
-# graphics/presentation/window/frameGen.cpp, AMD FidelityFX SDK in 3rdparty/fidelityfx). OFF: the plain emulator.
-option(KYTY_NATIVE_UPSCALER "Build the BC-250 native upscaler and FSR 3 frame generation" OFF)
 if(KYTY_NATIVE_UPSCALER AND LINUX)
 	add_subdirectory("${KYTY_THIRD_PARTY_DIR}/fidelityfx" "${CMAKE_CURRENT_BINARY_DIR}/3rdparty/fidelityfx")
 	target_compile_definitions(kyty_emulator PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
 	target_link_libraries(kyty_emulator kyty_fidelityfx)
+	file(GLOB kyty_fsr3_generator_src CONFIGURE_DEPENDS
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/*.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/*.h"
+	)
+	list(FILTER kyty_fsr3_generator_src EXCLUDE REGEX "/memoryNeed\\.cpp$") # (in every build: it needs no Vulkan, and framegen/memoryNeed.cpp asks it)
+	file(GLOB kyty_fsr31_upscaler_src CONFIGURE_DEPENDS
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/*.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/*.h"
+	)
+	target_sources(kyty_emulator PRIVATE ${kyty_fsr3_generator_src} ${kyty_fsr31_upscaler_src})
 	# The in-process FSR 3.1 upscaler on synthetic frames: GPU time per dispatch, no game (tests/NativeFsr3Bench.cpp).
 	# Runs on the BC-250 only; not part of kyty_tests.
 	find_package(Threads REQUIRED)
 	add_executable(native_fsr3_bench EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/NativeFsr3Bench.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeFsr3.cpp")
+		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/fsr31Settings.cpp"
+		${kyty_fsr31_upscaler_src})
 	target_include_directories(native_fsr3_bench PRIVATE ${inc_headers})
 	target_compile_definitions(native_fsr3_bench PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
 	target_link_libraries(native_fsr3_bench PRIVATE kyty_fidelityfx fmt::fmt Threads::Threads ${CMAKE_DL_LIBS})
+
+	# The frame generators (the folders of graphics/picture/framegen) with the real FidelityFX, over a Vulkan device that only keeps books:
+	# what is left behind, what memory is held, layouts and sizes, what is said to the player. No GPU. MAKO FG's program is a stand-in there,
+	# started by tests/generators/standInProgram.cpp in place of common/childLauncher.cpp.
+	file(GLOB picture_generator_tests_src CONFIGURE_DEPENDS
+		"${KYTY_TESTS_DIR}/generators/*.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/*/*.cpp")
+	add_executable(picture_generator_tests EXCLUDE_FROM_ALL
+		${picture_generator_tests_src}
+		"${KYTY_TESTS_DIR}/picture/main.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/dumpNumber.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fidelityFxBytes.cpp")
+	target_include_directories(picture_generator_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+	target_compile_definitions(picture_generator_tests PRIVATE KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER=1)
+	target_link_libraries(picture_generator_tests PRIVATE kyty_fidelityfx fmt::fmt Vulkan::Headers Threads::Threads ${CMAKE_DL_LIBS})
+	if(BUILD_TESTING)
+		add_test(NAME picture_generator COMMAND $<TARGET_FILE:picture_generator_tests>)
+		add_dependencies(kyty_tests picture_generator_tests)
+	endif()
 endif()
 # BC-250 fork, release packages: link against the libm of an older distribution (a directory holding its libm.so,
 # e.g. a symlink to SteamOS's libm.so.6) so the binary also runs on that glibc. Only libm's newest symbol versions
@@ -1228,6 +1341,10 @@ add_custom_target(kyty_noto_sans_fonts
 add_dependencies(kyty_emulator kyty_noto_sans_fonts)
 install(FILES ${KYTY_NOTO_SANS_FONTS} DESTINATION assets/fonts)
 
+include("${KYTY_SOURCE_DIR}/profileGuided.cmake")
+get_target_property(kyty_all_src kyty_emulator SOURCES)
+kyty_pgo(${kyty_all_src})
+
 target_link_libraries(kyty_emulator ${kyty_emulator_link_libraries})
 if (WIN32)
 	target_link_libraries(kyty_emulator opengl32)
@@ -1259,6 +1376,15 @@ if(LINUX)
 		target_compile_definitions(kyty_emulator PRIVATE KYTY_DIRECT_PRESENT=1)
 		target_link_libraries(kyty_emulator PkgConfig::KYTY_XCB)
 		message(STATUS "Direct present: built with xcb, xcb-dri3 and xcb-present")
+
+		# What gamescope says on its root window: the real vrr.cpp with xcb's headers, and in place of its library an X server of the test's own.
+		add_executable(video_out_gamescope_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/VideoOutGamescopeTests.cpp")
+		target_include_directories(video_out_gamescope_tests PRIVATE ${inc_headers} $<TARGET_PROPERTY:PkgConfig::KYTY_XCB,INTERFACE_INCLUDE_DIRECTORIES>)
+		target_link_libraries(video_out_gamescope_tests PRIVATE Threads::Threads)
+		if(BUILD_TESTING)
+			add_test(NAME video_out_gamescope COMMAND $<TARGET_FILE:video_out_gamescope_tests>)
+			add_dependencies(kyty_tests video_out_gamescope_tests)
+		endif()
 	else()
 		message(STATUS "Direct present: xcb-dri3 or xcb-present not found, flips go through Vulkan only")
 	endif()

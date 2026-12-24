@@ -3728,9 +3728,10 @@ void TestFlattenIndirectBuffers() {
 	Check(FlattenIndirectBuffers(buf, &out) && out == std::vector<uint32_t>({0xc0001000u, 0xaaaau, 0xc0001000u, 0xbbbbu}),
 	      "a valid REWIND is dropped and a chain replaces the rest");
 
-	buf = nop_a;
+	buf.assign(16, 0u); // (what stands before the packet goes into the log)
+	buf.insert(buf.end(), nop_a.begin(), nop_a.end());
 	buf.insert(buf.end(), {0xc0005900u, 0x00000000u});
-	Check(!FlattenIndirectBuffers(buf, &out) && out.empty(), "a REWIND still waiting for the CPU is not inlined");
+	Check(!FlattenIndirectBuffers(std::span<const uint32_t>(buf).subspan(16), &out) && out.empty(), "a REWIND still waiting for the CPU is not inlined");
 
 	// A command buffer of many chunks, each ending in a valid REWIND and a chain to the next.
 	std::vector<std::vector<uint32_t>> chunks(20);

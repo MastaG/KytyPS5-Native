@@ -602,21 +602,38 @@ user_preset = E.get('KYTY_UPSCALE_PRESET', '')  # likewise: the env file's (or t
 env_preset = user_preset  # (the env file's alone: the menu file's is added to user_preset below)
 here, config, share, title, game = E['HERE'], E['CONFIG'], E['SHARE'], E['TITLE'], E['GAME']
 out = []
-# An upscaler of Kyty's: HLX's (helper) or FSR 3.1.4 (Kyty), both served at the profile's composite (nativeUpscaler.cpp
+# An upscaler of Kyty's (UPSCALER_LABEL): HLX's (helper, their names begin with hlx_) or FSR 3.1.4 (Kyty), both served at the profile's composite (nativeUpscaler.cpp
 # GetMode, Mode::Hlx). The render presets, the title's output and the HDR check below are theirs alike.
-def kyty_upscaler(v): return v.startswith('hlx_') or v == 'fsr3'
+def kyty_upscaler(v): return v != 'game' and v in UPSCALER_LABEL
 
 
 def export(name, value, force=False):
     if force or not E.get(name):
         E[name] = str(value)
         out.append('export %s=%s' % (name, shlex.quote(str(value))))
+# Switches that were called something else. Each file's line gets the new name where the file is read: Kyty itself sees the names, not the files,
+# and would let the new name in env-default win over the former one in the game's env file.
+FORMER_NAMES = {'KYTY_PPSA38500_TEMPORAL': 'KYTY_UPSCALER_EXACT_INPUTS', 'KYTY_MAKO_FG_PACE': 'KYTY_FRAMEGEN_PACE',
+                'KYTY_MAKO_FG_PACE_LEAD': 'KYTY_FRAMEGEN_PACE_LEAD', 'KYTY_MAKO_FG_DRAW_AHEAD': 'KYTY_FRAMEGEN_DRAW_AHEAD',
+                'KYTY_MAKO_FG_PACE_LOG': 'KYTY_FRAMEGEN_PACE_LOG'}
+def name_now(name):
+    if name in FORMER_NAMES: print('kytyps5-run: %s is called %s now' % (name, FORMER_NAMES[name]), file=sys.stderr)
+    return FORMER_NAMES.get(name, name)
+for k in FORMER_NAMES:
+    if E.get(k): export(name_now(k), E[k])
 # No silent fallbacks (gaps.md G47, design decision 9): a choice that does not run as asked is logged, shown as a notice
-# once the game is up, and passed to Kyty as KYTY_FALLBACKS ("row|asked|running|why;...", imagePipeline.h
-# ParseFallbacks), whose menu status line and plan file (Decky) say it. Labels as the catalog's (a Decky test compares).
+# once the game is up, and passed to Kyty as KYTY_FALLBACKS ("row|asked|running|why;...", picture/control/fallbacks.h
+# ParseFallbacks), whose menu status line and plan file (Decky) say it. Labels as the catalog's.
 # why: for the player, without a final full stop. detail: the technical cause, for the log only.
-UPSCALER_LABEL = {'game': "Game's own", 'fsr3': 'FSR 3.1.4 (Kyty)', 'hlx_fsr4': 'HLX FSR 4.1.2 Lite',
-                  'hlx_fsr4_full': 'HLX FSR 4.1.2 Full', 'hlx_dlss_e': 'HLX DLSS (Model E)'}
+# BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json
+UPSCALER_LABEL = {
+    'game': "Game's own",
+    'fsr3': 'FSR 3.1.4 (Kyty)',
+    'hlx_fsr4': 'HLX FSR 4.1.2 Lite',
+    'hlx_fsr4_full': 'HLX FSR 4.1.2 Full',
+    'hlx_dlss_e': 'HLX DLSS (Model E)',
+}
+# END image-options
 FALLBACKS = []
 def fallback(row, asked, running, why, detail=''):
     print('kytyps5-run: %s: asked %s, running %s: %s%s' % (row, asked, running, why, ' (%s)' % detail if detail else ''), file=sys.stderr)
@@ -638,7 +655,7 @@ def load(path):
 # KYTY_PAD_GLYPHS (0, auto, ps, xbox, steam, switch): the menu's Controller prompts row; no line: auto (the default).
 # The image pipeline's rows (beta/image-options.json): KYTY_SHARPEN (game, off, 1..10; Kyty moves the former
 # KYTY_UPSCALER_SHARPNESS / KYTY_POSTFX_SHARPEN lines to it at the first start), KYTY_IMAGE_SOURCE (standard, pssr: below),
-# and the MAKO FG rows under Advanced (KYTY_MAKO_FG_VARIANT, _DRAW_AHEAD, _HUD_MASK, _PACE_LEAD; a menu file from before
+# and frame generation's under Advanced (KYTY_MAKO_FG_VARIANT, _HUD_MASK, KYTY_FRAMEGEN_DRAW_AHEAD, _PACE_LEAD; a menu file from before
 # the variant row may still hold KYTY_MAKO_FG_RUNTIME / _MOTION lines, taken until Kyty rewrites the file).
 user_output = E.get('KYTY_UPSCALE_OUTPUT', '')  # the env file's output resolution (title-defaults' is not the player's)
 menu = os.path.join(config, 'menu', title)
@@ -650,22 +667,24 @@ menu_set = set()  # the keys taken from the menu file
 # value of those names: the menu file's line is not taken and the Home menu greys the row with "Set by the env file"
 # (gaps.md G21). KYTY_ENV_FILE_KEYS: the pinned image pipeline rows' keys (beta/image-options.json menu_key; a Decky
 # test compares them) that are set. Names only.
-PINNED = {x.strip() for x in E.get('KYTYPS5_PIN', '').split(',') if x.strip()}
+PINNED = {FORMER_NAMES.get(x.strip(), x.strip()) for x in E.get('KYTYPS5_PIN', '').split(',') if x.strip()}
 def pinned(k): return 'all' in PINNED or k in PINNED
 IMAGE_ROW_KEYS = ('KYTY_RENDER_RESOLUTION', 'KYTY_UPSCALER', 'KYTY_IMAGE_SOURCE', 'KYTY_SHARPEN', 'KYTY_HLX_DESPECKLE',
                   'KYTY_FRAMEGEN', 'KYTY_UPSCALE_OUTPUT', 'KYTY_FLIP_RATE', 'KYTY_HLX_BACKEND', 'KYTY_UPSCALER_FIT',
-                  'KYTY_MAKO_FG_VARIANT', 'KYTY_MAKO_FG_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_MAKO_FG_PACE_LEAD',
+                  'KYTY_MAKO_FG_VARIANT', 'KYTY_FRAMEGEN_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK', 'KYTY_FRAMEGEN_PACE_LEAD',
                   'KYTYPS5_TRINITY')
 export('KYTY_ENV_FILE_KEYS', ','.join(k for k in IMAGE_ROW_KEYS if E.get(k) and pinned(k)), force=True)
 try:
     with open(menu, encoding='utf-8') as f:
         for line in f:
             k, _, v = line.strip().partition('=')
+            if FORMER_NAMES.get(k) in menu_set: continue  # (both names: the new one counts)
+            k = FORMER_NAMES.get(k, k)
             if (k in ('KYTY_UPSCALER', 'KYTY_FRAMEGEN', 'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET', 'KYTY_UPSCALE_OUTPUT',
                      'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND', 'KYTY_RENDER_RESOLUTION',
                      'KYTY_UPSCALER_FIT', 'KYTY_HLX_DESPECKLE', 'KYTY_PAD_GLYPHS', 'KYTY_SHARPEN', 'KYTY_IMAGE_SOURCE',
-                     'KYTY_MAKO_FG_VARIANT', 'KYTY_MAKO_FG_RUNTIME', 'KYTY_MAKO_FG_MOTION', 'KYTY_MAKO_FG_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK',
-                     'KYTY_MAKO_FG_PACE_LEAD')
+                     'KYTY_MAKO_FG_VARIANT', 'KYTY_MAKO_FG_RUNTIME', 'KYTY_MAKO_FG_MOTION', 'KYTY_FRAMEGEN_DRAW_AHEAD', 'KYTY_MAKO_FG_HUD_MASK',
+                     'KYTY_FRAMEGEN_PACE_LEAD')
                     or k.startswith('KYTY_POSTFX_')) \
                     and v and not (E.get(k) and pinned(k)):
                 if E.get(k) and E[k] != v:
@@ -682,17 +701,25 @@ if os.path.isfile(lut): export('KYTY_POSTFX_LUT', lut)
 try: version = json.loads(sys.argv[1]).get('contentVersion', '')
 except ValueError: version = ''
 # Image source PSSR (the menu's and Decky's row, KYTY_IMAGE_SOURCE=pssr): the PSSR route for a title that has one
-# (loader/pssrUnlock.h: PPSA38500 01.002.001 and 01.003.001). Kyty checks the rest at start (pssrUnlockInstall.h) and logs why
+# (its file is there: loader/pssrUnlockFile.h). Kyty checks the rest at start (pssrUnlockInstall.h) and logs why
 # it refuses. An env file's KYTY_PSSR_BASE wins.
 # Another region's ID of a title Kyty's features are keyed by (beta/image-options.json "region_of"; the Decky tests check
 # this copy): gaps.md G17. Each feature checks the version and the executable's bytes itself.
 REGION_OF = {'PPSA01547': 'PPSA38500', 'PPSA29660': 'PPSA38500', 'PPSA01342': 'PPSA01341'}
-# The titles and versions with a route (pssrUnlock.h's table). True: no upscaler profile, so a Kyty upscaler runs only on
-# the route and implies it (ImagePipeline: the Source row shows PSSR, Standard greyed).
-PSSR_ROUTES = {('PPSA38500', '01.002.001'): False, ('PPSA38500', '01.003.001'): False, ('PPSA07631', '01.005.002'): True}
-_route = PSSR_ROUTES.get((REGION_OF.get(title, title), version))
-_kyty_up = E.get('KYTY_UPSCALER', '') in ('hlx_fsr4', 'hlx_fsr4_full', 'hlx_dlss_e', 'fsr3')
-if _route is not None and (E.get('KYTY_IMAGE_SOURCE') == 'pssr' or (_route and _kyty_up)):
+profile_dirs = [os.path.join(here, 'title-profiles'), '/usr/share/kytyps5-native/title-profiles']
+# The route of this title and version, title-profiles/<title id>-<version>.pssr.json (Kyty and the plugin read the same file). None: there is
+# none. True: no upscaler profile, so a Kyty upscaler runs only on the route and implies it (picture/control/imageOptions.cpp: the Source
+# row shows PSSR, Standard greyed).
+def pssr_route():
+    name = '%s-%s.pssr.json' % (REGION_OF.get(title, title), version)
+    path = next((p for p in (os.path.join(d, name) for d in profile_dirs) if os.path.isfile(p)), None)
+    if not path: return None
+    route = load(path)
+    if isinstance(route, dict) and route.get('schema') == 'kyty-pssr-route': return route.get('without_profile') is True
+    print('kytyps5-run: %s cannot be read: no PSSR route' % path, file=sys.stderr)
+    return None
+_route = pssr_route()
+if _route is not None and (E.get('KYTY_IMAGE_SOURCE') == 'pssr' or (_route and kyty_upscaler(E.get('KYTY_UPSCALER', '')))):
     export('KYTY_PSSR_BASE', '1')
 elif E.get('KYTY_IMAGE_SOURCE') == 'pssr':
     fallback('source', 'PSSR (as on PS5 Pro)', 'Standard', "it isn't available for this version of the game",
@@ -927,13 +954,43 @@ def hlx_skip_guard(home):
                                                  '; tier %s for another d3d12core.dll (KYTY_HLX_SKIP_GUARD=1 drops those)' % ', '.join(map(str, stale))
                                                  if stale else ''), file=sys.stderr)
 
-dirs = [os.path.join(here, 'title-profiles'), '/usr/share/kytyps5-native/title-profiles']
+# A shipped calibration (`cal`, need not exist) beside the copy of its profile. Kyty writes what it measures itself to the
+# same file, so <file>.shipped holds the SHA-256 of the shipped one that was put there: another shipped one takes its
+# place (the old file is kept as .old), one that Kyty has measured since stays. One without that note (an older run
+# script put it there, or Kyty measured it before one was shipped) gives way once.
+def follow_calibration(cal, dest):
+    def sha(path):
+        try:
+            with open(path, 'rb') as f: return hashlib.sha256(f.read()).hexdigest()
+        except FileNotFoundError: return ''
+    note = dest + '.shipped'
+    try:
+        with open(note, encoding='ascii', errors='replace') as f: put = f.read(100).strip()
+    except FileNotFoundError: put = ''
+    new, now = sha(cal), sha(dest)
+    if not new:
+        if put and now == put:  # (taken back: Kyty measures again)
+            os.replace(dest, dest + '.old')
+            print('kytyps5-run: %s is no longer shipped: Kyty measures for itself, the old one is %s.old' % (dest, os.path.basename(dest)), file=sys.stderr)
+        if put: os.remove(note)
+        return
+    if now and new == put: return
+    if now != new:
+        if now:
+            os.replace(dest, dest + '.old')
+            print('kytyps5-run: %s was not from the shipped calibration: renewed, the old one is %s.old' % (dest, os.path.basename(dest)), file=sys.stderr)
+        shutil.copy2(cal, dest + '.new')
+        os.replace(dest + '.new', dest)
+    with open(note + '.new', 'w') as f: f.write(new + '\n')
+    os.replace(note + '.new', note)
+
+
 shipped = None
 if not E.get('KYTY_UPSCALER_PROFILE'):
     found = []
-    for d in dirs:
+    for d in profile_dirs:
         for path in sorted(glob.glob(os.path.join(d, '*.json'))):
-            if path.endswith(('.calibration.json', '.runtime.json')): continue
+            if path.endswith(('.calibration.json', '.runtime.json', '.pssr.json')): continue
             prof = load(path)
             g = prof.get('game') if isinstance(prof, dict) and prof.get('schema') == 'kyty-upscaler-profile' else None
             if not isinstance(g, dict) or g.get('version') != version: continue
@@ -949,10 +1006,14 @@ if not E.get('KYTY_UPSCALER_PROFILE'):
         try:
             os.makedirs(store, exist_ok=True)
             dest = os.path.join(store, os.path.basename(path))
-            if not os.path.exists(dest) or os.path.getmtime(dest) < os.path.getmtime(path): shutil.copy2(path, dest)
-            cal = path[:-5] + '.calibration.json'
-            if os.path.isfile(cal) and not os.path.exists(os.path.join(store, os.path.basename(cal))):
-                shutil.copy2(cal, store)
+            # By content: a deploy that keeps old file times must not leave the profile of an older Kyty there. A copy that
+            # differs is kept as .old, in case it was edited (one's own profile belongs in KYTY_UPSCALER_PROFILE, env file).
+            if not os.path.exists(dest) or not filecmp.cmp(path, dest, shallow=False):
+                if os.path.exists(dest):
+                    os.replace(dest, dest + '.old')
+                    print('kytyps5-run: %s was not the shipped profile: renewed, the old one is %s.old' % (dest, os.path.basename(dest)), file=sys.stderr)
+                shutil.copy2(path, dest)
+            follow_calibration(path[:-5] + '.calibration.json', dest[:-5] + '.calibration.json')
             export('KYTY_UPSCALER_PROFILE', dest, force=True)
             shipped = path
         except OSError as e:
@@ -990,9 +1051,9 @@ if isinstance(defaults, dict):
     # streamed; e.g. fixed-size chunks for a title whose compute waits behind whole graphics buffers there.
     if stock_kernel:
         for k, v in (defaults.get('env_stock_kernel') or {}).items(): export(k, v)
-    # PPSA26344's profile is built into Kyty (nativeUpscaler.cpp Profiles::BuiltinYotei), with no file to find. A title
-    # with a PSSR route (PSSR_ROUTES above) runs Kyty's upscalers on it without a profile: the helper is set up there too.
-    if E.get('KYTY_UPSCALER_PROFILE') or title == 'PPSA26344' or _route is not None:
+    # A title with a PSSR route (pssr_route above) runs Kyty's upscalers on it without a profile: the helper is set up
+    # there too.
+    if E.get('KYTY_UPSCALER_PROFILE') or _route is not None:
         up = defaults.get('upscaler', '')
         hlx_ok = hlx_setup()  # also when the game starts with its own: the menu can switch to HLX during play
         # (not set up: the menu greys HLX with the reason, catalog missing:hlx_helper / missing:helixsr / missing:proton)
@@ -1035,7 +1096,7 @@ try:
     with open(os.path.join(config, 'env-default'), encoding='utf-8', errors='replace') as f:
         for line in f.read(1 << 20).splitlines():
             k, eq, v = line.split('#', 1)[0].strip().partition('=')
-            if eq and k.isidentifier() and k.isascii() and k not in OWN: export(k, v.strip())
+            if eq and k.isidentifier() and k.isascii() and k not in OWN: export(name_now(k), v.strip())
             elif eq and k in OWN:
                 print('kytyps5-run: env-default %s not taken (this script decides it: the env file or the menu sets it)' % k, file=sys.stderr)
 except OSError: pass
@@ -1078,7 +1139,10 @@ if not hlx_run and 'KYTY_RENDER_RESOLUTION' in menu_set and 'KYTY_UPSCALE_PRESET
 # menu file or title-defaults gives way. A title whose own height is not known here takes fixed:<H> only.
 PRESET_HEIGHTS = {'dlaa': 2160, 'ultra_quality': 1656, 'quality': 1440, 'balanced': 1296, 'performance': 1080,
                   'ultra_performance': 720}  # (beta/image-options.json preset_heights; the Decky tests compare them)
-OWN_H = {'PPSA38500': 1440, 'PPSA01547': 1440, 'PPSA29660': 1440}  # the game's own render height at the 4K output
+# What the profile says of the title's presets (beta/title-profiles/README.md, taa.startup_render_presets).
+rp = (taa.get('startup_render_presets') or {}) if shipped else {}
+own_h = rp['game_lines'] if isinstance(rp.get('game_lines'), int) else 0  # the game's own render height at the 4K output (0: not known)
+export('KYTY_MENU_GAME_LINES', str(own_h) if own_h else '', force=True)
 
 
 def rr_preset(value, own_h, offered):
@@ -1094,50 +1158,50 @@ def rr_preset(value, own_h, offered):
     return max(below, key=PRESET_HEIGHTS.get) if below else min(offered, key=PRESET_HEIGHTS.get)
 
 
+offered = [p for p in fixed if rp.get('patch') and os.path.isfile(os.path.join(os.path.dirname(shipped), rp['patch'].replace('<preset>', p)))]
+OWN_SIZE = "the game's own size"
+asked_size = ''  # the choice in the player's words, where it is no fixed size
+has_preset = True  # ... and a preset stands for it
 if shipped and hlx_run and not env_preset and not E.get('KYTY_RENDER_PRESET_PATCH') and E.get('KYTY_RENDER_RESOLUTION'):
-    rp = taa.get('startup_render_presets') or {}
-    tpl = rp.get('patch') or ''
-    offered = [p for p in fixed if tpl and os.path.isfile(os.path.join(os.path.dirname(shipped), tpl.replace('<preset>', p)))]
-    p = rr_preset(E['KYTY_RENDER_RESOLUTION'], OWN_H.get(title, 0), offered)
+    p = rr_preset(E['KYTY_RENDER_RESOLUTION'], own_h, offered)
+    kind, _, n = E['KYTY_RENDER_RESOLUTION'].split(',')[0].strip().lower().partition(':')
+    asked_size = OWN_SIZE if kind == 'game' else 'Scale %s %%' % n if kind == 'scale' and n.isdigit() else ''
+    has_preset = bool(p)
     if p:
         print('kytyps5-run: render preset %s from the Render resolution choice %s (%s; %dp)' % (p, E['KYTY_RENDER_RESOLUTION'],
               E.get('KYTY_UPSCALER'), PRESET_HEIGHTS[p]), file=sys.stderr)
         export('KYTY_UPSCALE_PRESET', p, force=True)
         user_preset = p  # (the player's choice: KYTY_RENDER_PRESET_PLAYER below)
-if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset in fixed):
-    rp = taa.get('startup_render_presets') or {}
+if shipped and rp.get('patch') and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset in fixed):
     preset = E.get('KYTY_UPSCALE_PRESET', '') if hlx_run else user_preset
     if preset == 'dynamic' and hlx_run:
-        fallback('render', "the game's own size", '%dp' % PRESET_HEIGHTS['quality'],
-                 '%s needs one fixed size' % UPSCALER_LABEL.get(E.get('KYTY_UPSCALER'), "Kyty's upscaler"))
+        preset = rr_preset('game', own_h, offered)
+        asked_size, has_preset = asked_size or OWN_SIZE, bool(preset)
     if preset not in fixed: preset = 'quality'
-    patch = os.path.join(os.path.dirname(shipped), rp['patch'].replace('<preset>', preset)) if rp.get('patch') else ''
+    patch = os.path.join(os.path.dirname(shipped), rp['patch'].replace('<preset>', preset))
     # KYTY_RENDER_PRESET_SCALED=1 (env file; off by default): with HLX at an output below 4K (KYTY_UPSCALE_OUTPUT 1800 or
-    # 1440), PPSA38500's preset renders at its size for that output instead of for 4K (quality at 1440: 1664x936, not
-    # 2560x1440). The plan comes from title-profiles/ppsa38500-render-preset.py (dmorazasanchez's generator, his fork 7cd7f8f1e;
-    # at 2160 it writes the shipped plans' bytes) into $CONFIG/render-presets (one file per preset and height, rewritten);
-    # Kyty reads its render_preset_reference_height (PresetLevelFor, HLX's output). A render size above the 2560x1440
-    # the title's own render-memory budget holds (dlaa at 1800) keeps the shipped plan, as without the switch.
+    # 1440), the preset renders at its size for that output instead of for 4K (quality at 1440: 1664x936, not 2560x1440), where the
+    # profile names a generator for its plans (PPSA38500: dmorazasanchez's, his fork 7cd7f8f1e; at 2160 it writes the shipped
+    # plans' bytes). It writes into $CONFIG/render-presets (one file per preset and height, rewritten); Kyty reads its
+    # render_preset_reference_height (picture/titles/startPlan.h). A render size above the game's own, for which it plans its render
+    # memory (dlaa at 1800), keeps the shipped plan, as without the switch.
     out_req = E.get('KYTY_UPSCALE_OUTPUT', '').lower().removesuffix('p')
-    gen = os.path.join(os.path.dirname(shipped), 'ppsa38500-render-preset.py')
-    if E.get('KYTY_RENDER_PRESET_SCALED') == '1' and hlx_run and out_req in ('1800', '1440') and os.path.isfile(gen) \
-            and os.path.basename(shipped).startswith('PPSA38500-'):
-        # (one plan per executable version: the generator knows each version's addresses; 01.002.001 keeps its file name)
-        vtag = '' if version == '01.002.001' else version + '-'
-        dest = os.path.join(config, 'render-presets', 'PPSA38500-%srender-%s-%sp.json' % (vtag, preset, out_req))
+    gen = os.path.join(os.path.dirname(shipped), os.path.basename(str(rp.get('generator') or '')))
+    if E.get('KYTY_RENDER_PRESET_SCALED') == '1' and hlx_run and out_req in ('1800', '1440') and patch and own_h and os.path.isfile(gen):
+        dest = os.path.join(config, 'render-presets', os.path.basename(rp['patch']).replace('<preset>', '%s-%sp' % (preset, out_req)))
         try:
             os.makedirs(os.path.dirname(dest), exist_ok=True)
             sizes = subprocess.run([sys.executable, '-I', gen, preset, out_req, dest, '--version=' + version], capture_output=True, text=True,
                                    timeout=30, check=True).stdout.split()
             rw, rh = (int(v) for v in sizes[0].split('x'))
-            if rw * rh <= 2560 * 1440 and rh <= 1440:
+            if rh <= own_h:
                 patch = dest
                 export('KYTY_RENDER_PRESET_SCALED', '1', force=True)
                 print('kytyps5-run: render preset %s at %dx%d for HLX output %sp (KYTY_RENDER_PRESET_SCALED)' % (preset, rw, rh, out_req),
                       file=sys.stderr)
             else:
-                print('kytyps5-run: %s at output %sp renders %dx%d, above the title\'s 2560x1440 budget: the shipped plan stays'
-                      % (preset, out_req, rw, rh), file=sys.stderr)
+                print('kytyps5-run: %s at output %sp renders %dx%d, above the %dp the game plans its memory for: the shipped plan stays'
+                      % (preset, out_req, rw, rh, own_h), file=sys.stderr)
         except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
             fallback('render', '%s scaled for the %sp output' % (preset, out_req), '%s as shipped' % preset, 'the scaled plan was not generated (%s)' % e)
     plan = load(patch) if patch else None
@@ -1151,8 +1215,13 @@ if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset
             if preset == user_preset: export('KYTY_RENDER_PRESET_PLAYER', '1', force=True)
             print('kytyps5-run: render preset %s (%s, %s)' % (preset, 'the player\'s' if preset == user_preset else 'default',
                   E.get('KYTY_UPSCALER') if hlx_run else 'the game\'s TAA'), file=sys.stderr)
+            if not has_preset and asked_size:
+                fallback('render', asked_size, '%dp' % PRESET_HEIGHTS[preset],
+                         '%s needs one fixed size' % UPSCALER_LABEL.get(E.get('KYTY_UPSCALER'), "Kyty's upscaler"))
+        elif asked_size == OWN_SIZE:  # (what was asked for is what runs)
+            print('kytyps5-run: no render preset: %s does not match this executable' % os.path.basename(patch), file=sys.stderr)
         else:
-            fallback('render', '%dp' % PRESET_HEIGHTS[preset], "the game's own size", 'this version of the game renders at its own size only',
+            fallback('render', asked_size or '%dp' % PRESET_HEIGHTS[preset], OWN_SIZE, 'this version of the game renders at its own size only',
                      '%s does not match this executable' % os.path.basename(patch))
 # Render and output resolution per game: what this title offers, for the Upscaling page's two rows (choices for the next
 # start, written to the menu file) and the Decky plugin. title-defaults "resolution" lists what a check run showed to work:
@@ -1160,34 +1229,33 @@ if shipped and not E.get('KYTY_RENDER_PRESET_PATCH') and (hlx_run or user_preset
 # its own for a title whose dynamic-resolution table is mapped), output 1800 / 1440 with HLX, and with the game's own
 # upscaler only the 4K the PS5 reports.
 res = (defaults.get('resolution') if isinstance(defaults, dict) else None) or {}
-presets = [p for p in res.get('presets', []) if p in fixed]
-if not presets and shipped and (taa.get('startup_render_presets') or {}).get('patch'):
-    tpl = taa['startup_render_presets']['patch']
-    presets = [p for p in fixed if os.path.isfile(os.path.join(os.path.dirname(shipped), tpl.replace('<preset>', p)))]
+presets = [p for p in res.get('presets', []) if p in fixed] or offered
 out_game = [str(h) for h in res.get('output_game', []) if str(h) in ('2160', '1080')]
 export('KYTY_MENU_RENDER_PRESETS', ','.join(presets), force=True)
-# The preset that applies without a player's line, for the menu's label: what this start runs with. Ghost of Yotei: the
-# preset exported above (its mapped table takes it with either upscaler; title-defaults' only with Kyty's upscalers, so
-# with the game's own and no line it is the game's own dynamic resolution, shown as such: gaps.md G14); HLX / FSR 3.1
-# with render patches: title-defaults' (quality when they name none).
+# A profile maps the game's table of render sizes with runtime.resolution_controller {"kind": "level_table_override"}
+# (beta/title-profiles/README.md): Kyty then sets the size while the game runs, with either upscaler.
+# (the profile Kyty gets, also when the env file names it)
+rc = ((load(shipped or E.get('KYTY_UPSCALER_PROFILE') or '') or {}).get('runtime') or {}).get('resolution_controller') or {}
+mapped = isinstance(rc, dict) and rc.get('kind') == 'level_table_override' and not taa.get('startup_render_presets')
+# The preset that applies without a player's line, for the menu's label: what this start runs with. A mapped table: the
+# preset exported above (title-defaults' only with Kyty's upscalers, so with the game's own and no line it is the game's
+# own dynamic resolution, shown as such: gaps.md G14); HLX / FSR 3.1 with render patches: title-defaults' (quality when
+# they name none).
 td_preset = defaults.get('upscale_preset', '') if isinstance(defaults, dict) and E.get('KYTY_UPSCALER_PROFILE') else ''
-render_default = E.get('KYTY_UPSCALE_PRESET', '') if title == 'PPSA26344' else (td_preset if td_preset in fixed else 'quality') if hlx_run and presets else ''
+render_default = E.get('KYTY_UPSCALE_PRESET', '') if mapped else (td_preset if td_preset in fixed else 'quality') if hlx_run and presets else ''
 export('KYTY_MENU_RENDER_DEFAULT', render_default, force=True)
 export('KYTY_MENU_OUTPUT_GAME', ','.join(h for h in out_game if h != '2160'), force=True)
 # A shipped profile lists in game.untested_title_ids the IDs it was not checked on (another region's copy, shipped on
 # its author's word: gaps.md G18, G29). Kyty's own checks of the executable still run; the menu and Decky mark the
-# upscaler and frame generation options "Not checked on this game yet" (imagePipeline.cpp, the `untested` note).
+# upscaler and frame generation options "Not checked on this game yet" (picture/control/imageOptions.cpp, the `untested` note).
 untested = (((load(shipped) or {}).get('game') or {}).get('untested_title_ids') or []) if shipped else []
 export('KYTY_MENU_PROFILE_UNTESTED', '1' if title in untested else '', force=True)
-# HLX output below 4K is offered where the render size comes from a mapped table (Ghost of Yotei), or from startup
+# HLX output below 4K is offered where the render size comes from a mapped table, or from startup
 # render patches with the profile's final composite (PPSA38500: HLX's output is the composite's scene; an output at or
 # above the preset's render height applies, one below it keeps 4K and logs hlx_output_kept).
-# A profile maps a table with runtime.resolution_controller {"kind": "level_table_override"} (titleProfile.h); Ghost of
-# Yotei's table is built in. A profile with neither (Wolverine's) leaves the render size to the game: HLX keeps 4K.
-rc = (((load(shipped) or {}).get('runtime') or {}).get('resolution_controller') or {}) if shipped else {}
+# A profile with neither (PPSA03671's) leaves the render size to the game: HLX keeps 4K.
 hlx_comp = bool(taa.get('startup_render_presets') and (taa.get('upscale_composite') or {}).get('shader_hash'))
-hlx_out = title == 'PPSA26344' or (E.get('KYTY_UPSCALER_PROFILE') and (hlx_comp or (isinstance(rc, dict)
-                                   and rc.get('kind') == 'level_table_override' and not taa.get('startup_render_presets'))))
+hlx_out = bool(E.get('KYTY_UPSCALER_PROFILE') and (hlx_comp or mapped))
 # (a title with a PSSR route: the route's HLX output takes 1800 / 1440, nativeUpscaler.cpp InitDevice)
 # (a profile that names the engine's upsampling TAA shader: the engine's TAA step writes at that size, renderDrsBounds.cpp,
 #  unless one of that backend's switches is off: then nothing applies the size)
@@ -1227,7 +1295,7 @@ for f in FALLBACKS:  # a notice each, after the shell's (KYTY_NOTICE_TITLE / _TE
     row, asked, running, why = f.split('|')
     label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Upscale to', 'source': 'Image source', 'hdr': 'HDR',
              'render': 'Render resolution'}.get(row, row.replace('_', ' ').capitalize())
-    # (imagePipeline.cpp FallbackText: a size does not "run")
+    # (picture/control/fallbacks.cpp FallbackText: a size does not "run")
     text = "%s is used instead of %s: %s." % (running[:1].upper() + running[1:], asked, why) if row in ('render', 'output') else \
            "%s isn't running. Using %s instead: %s." % (asked, running, why)
     for k, v in (('KYTY_NOTICE_TITLE', label + ' changed'), ('KYTY_NOTICE_TEXT', text)):

@@ -1,10 +1,10 @@
 // KYTY_RENDER_PRESET_SCALED: the output height a startup render-preset plan was made for
-// (NativeUpscaler::Profiles::StartupPresetReferenceHeight, upscaler/titleProfile.h). After dmorazasanchez's
+// (picture/titles/startPlan.h). After dmorazasanchez's
 // tests/RenderPresetReferenceTests.cpp (his fork, 7cd7f8f1e), which takes plan files on the command line; this one writes
 // its own plans (the forms ppsa38500-render-preset.py and the shipped PPSA38500-render-*.json use, and broken ones) and needs
 // no arguments. Every case must give the expected height; anything unreadable must give 2160 (the old behaviour).
 
-#include "graphics/native_gpu/upscaler/titleProfile.h"
+#include "graphics/picture/titles/startPlan.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -29,7 +29,7 @@ void Case(const char* what, const std::string& text, int expected) {
 		g_failed++;
 	}
 	close(fd);
-	const int got = NativeUpscaler::Profiles::StartupPresetReferenceHeight(path);
+	const int got = Picture::Titles::ReadStartPlan(path, true, true).lines;
 	unlink(path);
 	g_cases++;
 	if (got != expected) {
@@ -72,20 +72,22 @@ int main() {
 	Case("not JSON", "render_preset_reference_height 1440", 2160);
 	Case("empty file", "", 2160);
 	g_cases++;
-	if (NativeUpscaler::Profiles::StartupPresetReferenceHeight("/nonexistent/kyty-render-preset.json") != 2160) {
+	if (Picture::Titles::ReadStartPlan("/nonexistent/kyty-render-preset.json", true, true).lines != 2160) {
 		std::fprintf(stderr, "FAIL missing file: expected 2160\n");
 		g_failed++;
 	}
-	// The switch: off unless KYTY_RENDER_PRESET_SCALED=1.
-	unsetenv("KYTY_RENDER_PRESET_SCALED");
-	const bool off_unset = !NativeUpscaler::Profiles::RenderPresetScaledOn();
-	setenv("KYTY_RENDER_PRESET_SCALED", "0", 1);
-	const bool off_zero = !NativeUpscaler::Profiles::RenderPresetScaledOn();
-	setenv("KYTY_RENDER_PRESET_SCALED", "1", 1);
-	const bool on_one = NativeUpscaler::Profiles::RenderPresetScaledOn();
+	// Only where the plan was made for this start's output (KYTY_RENDER_PRESET_SCALED=1), and only for a title that has plans.
+	char      path[] = "/tmp/kyty-render-preset-XXXXXX";
+	const int fd     = mkstemp(path);
+	const auto text  = Plan("\"render_preset_reference_height\": 1440, ", "quality");
+	const bool wrote = fd >= 0 && write(fd, text.data(), text.size()) == static_cast<ssize_t>(text.size());
+	const auto scaled = Picture::Titles::ReadStartPlan(path, true, true), shipped = Picture::Titles::ReadStartPlan(path, true, false),
+	           none = Picture::Titles::ReadStartPlan("", true, true), other = Picture::Titles::ReadStartPlan(path, false, true);
+	if (fd >= 0) close(fd);
+	unlink(path);
 	g_cases++;
-	if (!off_unset || !off_zero || !on_one) {
-		std::fprintf(stderr, "FAIL KYTY_RENDER_PRESET_SCALED: unset %d, =0 %d, =1 %d\n", off_unset ? 0 : 1, off_zero ? 0 : 1, on_one ? 1 : 0);
+	if (!wrote || !scaled.applied || scaled.lines != 1440 || !shipped.applied || shipped.lines != 2160 || none.applied || other.applied || other.lines != 2160) {
+		std::fprintf(stderr, "FAIL whether the plan counts: %d %d %d %d\n", scaled.lines, shipped.lines, none.applied ? 1 : 0, other.applied ? 1 : 0);
 		g_failed++;
 	}
 	if (g_failed != 0) {

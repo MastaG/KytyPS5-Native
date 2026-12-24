@@ -9,7 +9,8 @@ namespace Loader {
 
 using AddContentEntry = Common::AddContentEntry;
 
-// User entries replace detected packages with the same label.
+// What the title's shipped file names comes first, then the detected packages. A later entry replaces one with the same
+// label, the user's all.
 void AddContentLoad(const std::filesystem::path& dir, const std::vector<AddContentEntry>& user,
                     const std::string& title_id);
 const std::vector<AddContentEntry>& AddContentGetAll();

@@ -117,7 +117,7 @@ std::optional<AddContentEntry> ParseAddContent(std::string_view value) {
 		return std::nullopt;
 	}
 
-	AddContentEntry entry {{}, std::string(label), {}, {}};
+	AddContentEntry entry {.entitlement_label = std::string(label)};
 	if (eq != std::string_view::npos) {
 		entry.mount_dir = PathFromUtf8(FixFilenameSlash(value.substr(eq + 1)));
 		std::error_code ec;
@@ -126,6 +126,52 @@ std::optional<AddContentEntry> ParseAddContent(std::string_view value) {
 		}
 	}
 	return entry;
+}
+
+std::vector<AddContentEntry> ReadShippedAddContent(const std::filesystem::path& file, std::string* problem) {
+	constexpr size_t MAX_ENTRIES = 64;
+	problem->clear();
+	std::ifstream stream(file, std::ios::binary);
+	const auto    root = nlohmann::json::parse(stream, nullptr, false);
+	if (!root.is_object()) {
+		*problem = "not a JSON object";
+		return {};
+	}
+	const auto list = root.find("addcont");
+	if (list == root.end()) {
+		return {};
+	}
+	if (!list->is_array() || list->size() > MAX_ENTRIES) {
+		*problem = "\"addcont\" is not a list of at most " + std::to_string(MAX_ENTRIES);
+		return {};
+	}
+	const auto number = [](const nlohmann::json& object, const char* key, std::optional<uint32_t>* value) {
+		const auto it = object.find(key);
+		if (it == object.end()) {
+			return true;
+		}
+		if (!it->is_number_unsigned() || it->get<uint64_t>() > UINT32_MAX) {
+			return false;
+		}
+		*value = it->get<uint32_t>();
+		return true;
+	};
+	std::vector<AddContentEntry> entries;
+	for (const auto& item: *list) {
+		AddContentEntry entry;
+		if (item.is_object()) {
+			entry.entitlement_label = GetString(item, "label");
+		}
+		// (shorter than a package's label and with other characters: what the game itself asks for)
+		if (entry.entitlement_label.empty() || entry.entitlement_label.size() > 16 ||
+		    !number(item, "package_type", &entry.package_type) ||
+		    !number(item, "download_status", &entry.download_status)) {
+			*problem = "\"addcont\" has an entry without a label of 1 to 16 characters or with a wrong number";
+			continue;
+		}
+		entries.push_back(std::move(entry));
+	}
+	return entries;
 }
 
 } // namespace Common

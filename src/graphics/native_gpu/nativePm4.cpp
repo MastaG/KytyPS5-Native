@@ -1,15 +1,18 @@
 #include "common/liveFlags.h"
 #include "graphics/native_gpu/nativePm4.h"
+#include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/nativePathParts.h"
 #include "graphics/native_gpu/nativeScanFeatures.h" // KYTY_NATIVE_GPU_SCAN_SHADOW feature count
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/nativeTimestampLog.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/adapters/hud/displayTarget.h"
 
 #include <ctime>
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <functional>
 #include <cstring>
 #include <atomic>
@@ -158,6 +161,27 @@ constexpr uint32_t kDbZReadBase      = 0x012; // Z read, stencil read, Z write, 
 constexpr uint32_t kDbZReadBaseHi    = 0x01A; // their bits 47:40, then the HTILE base's
 constexpr uint32_t kDbHtileBaseHi    = 0x01E;
 
+// The colour target, as a bit, whose address or format this register holds (CB_COLORn_BASE, _BASE_EXT, _INFO); 0: none.
+[[maybe_unused]] constexpr uint32_t ColorSlot(uint32_t off) {
+	if (off >= kCbColor0BaseExt && off < kCbColor0BaseExt + 8u) return 1u << (off - kCbColor0BaseExt);
+	if (off < kCbColor0Base || off >= kCbColor0Base + 8u * kCbColorStride) return 0u;
+	const uint32_t slot = (off - kCbColor0Base) / kCbColorStride, field = off - kCbColor0Base - slot * kCbColorStride;
+	return field == 0u || field == kCbColor0Info - kCbColor0Base ? 1u << slot : 0u;
+}
+[[maybe_unused]] constexpr bool IsDraw(uint32_t header) { // the packet draws
+	const uint32_t op = (header >> 8u) & 0xffu;
+	return (header >> 30u) == 3u && (op == IT_DRAW_INDIRECT || op == IT_DRAW_INDEX_INDIRECT || op == IT_DRAW_INDEX_2 || op == IT_DRAW_INDIRECT_MULTI ||
+	                                 op == IT_DRAW_INDEX_AUTO || op == IT_DRAW_INDEX_OFFSET_2 || op == IT_DRAW_INDEX_INDIRECT_MULTI ||
+	                                 op == IT_DRAW_INDEX_MULTI_INST);
+}
+[[maybe_unused]] constexpr bool IsDispatch(uint32_t header) {
+	const uint32_t op = (header >> 8u) & 0xffu;
+	return (header >> 30u) == 3u && (op == IT_DISPATCH_DIRECT || op == IT_DISPATCH_INDIRECT);
+}
+[[maybe_unused]] constexpr bool IsCopy(uint32_t header) { // the CP writes memory, more than a label
+	const uint32_t op = (header >> 8u) & 0xffu;
+	return (header >> 30u) == 3u && (op == IT_DMA_DATA || op == IT_WRITE_DATA);
+}
 constexpr bool IsRenderTargetRegister(uint32_t off) {
 	return (off >= kCbColor0Base && off < kCbColor0Base + 8 * kCbColorStride) ||
 	       (off >= kCbColor0BaseExt && off < kCbColor0Attrib2 + 8) || off == kDbDepthView ||
@@ -3237,6 +3261,18 @@ struct RestoreRun {
 	// The next Add starts a packet of its own (something else was written in between).
 	void Break() { count = 0; }
 };
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+// Frame generation gets no picture without HUD of this frame: the title's last pass drew into an image that is no registered display buffer, which
+// is also what a flip is paired by. `way`: graphics/picture/adapters/hud/ways.h.
+void NoteHudlessNotDisplay(const char* way, const Picture::Adapters::Hud::DisplayTarget& target) {
+	static std::atomic<unsigned> seen {0};
+	if (seen.fetch_add(1, std::memory_order_relaxed) >= 4) return;
+	std::fprintf(stderr, "[native upscaler] {\"event\":\"hudless_not_display\",\"way\":\"%s\",\"target\":\"0x%llx\",\"size\":[%u,%u],"
+	                     "\"tile\":%u,\"format\":%u,\"order\":%u,\"dcc\":%u}\n",
+	             way, static_cast<unsigned long long>(target.base), target.width, target.height, target.tile, target.format, target.order,
+	             target.dcc ? 1u : 0u);
+}
+#endif
 } // namespace
 
 void Pm4Translator::EmitPreamble(std::vector<uint32_t>& ib, Pm4TranslateStats& stats, const RegFile& cx,
@@ -4130,6 +4166,16 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	if (CondLogOn()) {
 		CondLogSample();
 	}
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+	// KYTY_FRAME_LEDGER. Null when it does not listen: `ledger` to a part of the graphics ring, `ledger_calls` to any ring's upscale calls.
+	using Picture::LedgerCall;
+	using Picture::LedgerRecord;
+	Picture::FlipLedger* const ledger       = Picture::LedgerRecords() ? &Picture::TheFlipLedger() : nullptr;
+	Picture::FlipLedger* const ledger_calls = Picture::LedgerSees() ? &Picture::TheFlipLedger() : nullptr;
+	const bool                        ledger_looks = ledger != nullptr && !ledger->FromScan(); // else the scan has seen the draws
+#else
+	[[maybe_unused]] constexpr bool ledger_looks = false;
+#endif
 	Pm4TranslateResult             r;
 	const std::vector<SourcePiece> source = std::move(m_source); // SetSource is for this buffer only
 	m_source.clear();
@@ -4279,6 +4325,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		gpu_written.emplace_back(lo, hi);
 		gpu_written_lo = std::min(gpu_written_lo, lo);
 		gpu_written_hi = std::max(gpu_written_hi, hi);
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+		if (ledger != nullptr && ledger->Covers(lo, hi - lo)) LedgerRecord(LedgerCall::Write)->Write(lo, hi);
+#endif
 	};
 
 	std::vector<uint64_t> shaders;
@@ -4365,6 +4414,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// register written again (rt_dirty) would give the same targets: collect_refs keeps them. Set by the writes that
 	// change one and by the changes made without mark_cx (fix_display_dcc's INFO, CLEAR_STATE's dropped registers).
 	bool                  rt_changed   = true;
+	// The same for the frame ledger, by target slot: a draw may go somewhere else than the one before.
+	[[maybe_unused]] uint32_t ledger_look = ledger_looks ? 0xffu : 0u;
 	// `changed`: false when the write left the value as it was.
 	auto mark_cx = [&](uint32_t off, bool changed = true) {
 		const uint8_t flags = off < RegFile::kDense ? kCxFlags[off] : 0u;
@@ -4372,7 +4423,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			rt_dirty = true;
 		}
 		if (changed && (flags & kCxTargetValue) != 0) {
-			rt_changed = true;
+			rt_changed  = true;
+			ledger_look |= ledger_looks ? ColorSlot(off) : 0u;
 		}
 		// The guest wrote CB_COLORn_INFO itself: its value is the target's own, so fix_display_dcc must
 		// not give it back the DCC it took from a video-out buffer drawn before. A target with the
@@ -5424,12 +5476,52 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 	std::function<void()> hudless_hook; // (set below, once emit_barrier_raw exists)
 #endif
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+	// The frame ledger hears of draws into a display buffer, once each until something else happens to that buffer (Epoch). Where the draws go
+	// is looked up when a colour target changed.
+	uint32_t   ledger_slots = 0, ledger_told = 0, ledger_epoch = 0; // targets in a display buffer, and those told in this epoch, as bits
+	bool       ledger_cut   = false;                                 // the draw walked now is one the scan noted
+	const auto ledger_draw = [&]() __attribute__((noinline)) {
+		uint64_t targets[8] {};
+		if (ledger_look != 0) {
+			ledger_slots &= ~ledger_look;
+			ledger_told &= ~ledger_look;
+			for (; ledger_look != 0; ledger_look &= ledger_look - 1u) {
+				const auto     i    = static_cast<uint32_t>(std::countr_zero(ledger_look));
+				const uint32_t step = i * kCbColorStride;
+				if (((reg(cx, kCbColor0Info + step) >> 2u) & 0x1fu) == 0) continue;
+				const uint64_t to = (static_cast<uint64_t>(reg(cx, kCbColor0Base + step)) << 8u) |
+				                    (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt + i) & 0xffu) << 40u);
+				ledger_slots |= to != 0 && ledger->Covers(to) ? 1u << i : 0u;
+			}
+			if (ledger_slots == 0) return;
+		}
+		// A target whose writes are masked off is not written. A mask the copy does not know masks nothing.
+		const uint32_t* const set     = stale(kCbTargetMask) || !ledger->CopySawAll() ? nullptr : cx.Find(kCbTargetMask);
+		const uint32_t        mask    = set != nullptr ? *set : ~0u;
+		uint32_t              written = 0;
+		for (uint32_t i = 0; i < 8; i++) {
+			const bool into = ((ledger_slots >> i) & 1u) != 0 && ((mask >> (4u * i)) & 0xfu) != 0;
+			targets[i]      = into ? (static_cast<uint64_t>(reg(cx, kCbColor0Base + i * kCbColorStride)) << 8u) |
+			                             (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt + i) & 0xffu) << 40u)
+			                       : 0u;
+			written |= into ? 1u << i : 0u;
+		}
+		if (ledger_epoch != ledger->Epoch()) ledger_told = 0;
+		ledger_epoch = ledger->Epoch();
+		if ((written & ~ledger_told) == 0) return;
+		LedgerRecord(LedgerCall::Draw)->Draw(targets);
+		ledger_told |= written;
+		ledger_epoch = ledger->Epoch();
+	};
+#endif
 	auto skip_draw = [&]() {
 		fix_display_dcc();
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 		if (!m_compute_ring && NativeUpscaler::TaaBoundaryBeforeDispatch()) {
 			const uint64_t raster_ps = (static_cast<uint64_t>(reg(sh, 0x008)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x009) & 0xffu) << 40u);
 			if (NativeUpscaler::TaaRasterShaderMatch(raster_ps)) {
+			if (ledger_calls != nullptr) LedgerRecord(LedgerCall::Dispatch)->Call(ledger != nullptr);
 			uint32_t ud[32] {}, have = 0;
 			for (uint32_t i = 0; i < 32; ++i) {
 				if (const uint32_t* v = sh.Find(0x00Cu + i); v != nullptr) { ud[i] = *v; have |= 1u << i; }
@@ -5447,6 +5539,13 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				const uint64_t zb = (static_cast<uint64_t>(reg(cx, kDbZReadBase + 2)) << 8u) |
 				                    (static_cast<uint64_t>(reg(cx, kDbZReadBaseHi + 2) & 0xffu) << 40u);
 				if (zb != 0) NativeUpscaler::NoteDepthTarget(zb, (size & 0x3fffu) + 1u, ((size >> 16u) & 0x3fffu) + 1u, zinfo);
+			}
+		}
+		if (ledger != nullptr) { // the frame ledger: the same for every draw, whatever else is switched on
+			if (ledger_look != 0 || (ledger_slots != 0 && (ledger_told != ledger_slots || ledger_epoch != ledger->Epoch()))) ledger_draw();
+			if (ledger_cut) { // (the scan saw this one, with the registers the CP has)
+				ledger_cut = false;
+				LedgerRecord(LedgerCall::Draw)->Draw(nullptr);
 			}
 		}
 		// Frame generation: a draw into a video-out buffer marks whose frame's image that buffer holds; the title's UI
@@ -6737,7 +6836,36 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		return std::nullopt;
 	};
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+	// The title's own values for every SH register an inserted dispatch wrote.
+	auto restore_touched_sh = [&]() {
+		for (const uint32_t off: NativeUpscaler::kTouchedSh) {
+			const uint32_t* v = sh.Find(off);
+			EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, v != nullptr ? *v : 0u), true);
+		}
+	};
+	// KYTY_FRAME_LEDGER=stamp: the frame's number into the image the front named (StampMade), whose writers are done after the first barrier
+	// and whose readers come behind the second. The registers are not put back. False: nothing went in.
+	auto emit_stamp_words = [&]() {
+		std::vector<uint32_t> ins;
+		if (m_fence_va == 0 || cond.active || !Picture::LedgerStamps() || !Picture::StampWords(ins)) {
+			Picture::StampDrop();
+			return false;
+		}
+		for (const bool behind: {false, true}) {
+			if (behind) body.insert(body.end(), ins.begin(), ins.end());
+			body.push_back(Pkt3(IT_EVENT_WRITE, 1, false));
+			body.push_back((4u << 8u) | 7u); // CS_PARTIAL_FLUSH
+			emit_barrier_raw(true);
+		}
+		physical_base_valid = false;
+		seg_effects         = true;
+		return true;
+	};
+	auto emit_stamp = [&]() {
+		if (emit_stamp_words()) restore_touched_sh();
+	};
 	auto emit_upscaler_boundary = [&](const NativeUpscaler::Boundary& upscaler) {
+		if (ledger != nullptr && upscaler.id != 0) LedgerRecord(LedgerCall::Other)->Named(upscaler.id);
 		physical_base_valid = false;
 		// Drain the accumulate waves and make every producer's writes visible to the pack's image loads.
 		body.push_back(Pkt3(IT_EVENT_WRITE, 1, m_compute_ring));
@@ -6772,6 +6900,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			body.push_back((4u << 8u) | 7u);
 			emit_barrier_raw(true);
 		}
+		(void)emit_stamp_words(); // (KYTY_FRAME_LEDGER=stamp: the picture is made, and what follows reads it)
 		// (KYTY_NATIVE_PSSR=hlx-hdr) The unpack above is the last GPU read of HLX's output: its tables and the helper's imports
 		// stay until this point passes (NativeUpscaler::OutputComplete).
 		if (upscaler.retire_id != 0) {
@@ -6781,23 +6910,18 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			tracker_point(std::move(p));
 			flush_points();
 		}
-		// KYTY_HLX_DEFER_FREE: at end of pipe, the boundary's reads of HLX's textures are done (a composite boundary: only
-		// the previous frame's, its own draw marks it after).
-		if (upscaler.gate != 0 || upscaler.reads_images) {
-			const uint64_t mark_id = upscaler.reads_later ? upscaler.id - 1u : upscaler.id;
-			if (const uint64_t ref = NativeUpscaler::RefDoneAddr(mark_id, m_compute_ring); ref != 0) {
-				EmitRelease32(body, ref, static_cast<uint32_t>(mark_id), m_compute_ring);
+		// KYTY_HLX_DEFER_FREE: at end of pipe, the boundary's work with HLX's textures is done (a composite boundary: not yet, its draw
+		// reads them and marks the end).
+		if ((upscaler.gate != 0 && !upscaler.reads_later) || upscaler.reads_images) {
+			if (const uint64_t ref = NativeUpscaler::RefDoneAddr(upscaler.id); ref != 0) {
+				EmitRelease32(body, ref, static_cast<uint32_t>(upscaler.id), m_compute_ring);
 			}
 		} else if (upscaler.early_copies != 0) {
-			if (const uint64_t ref = NativeUpscaler::EarlyCopiesDoneAddr(upscaler.early_copies, m_compute_ring); ref != 0) {
+			if (const uint64_t ref = NativeUpscaler::EarlyCopiesDoneAddr(upscaler.early_copies); ref != 0) {
 				EmitRelease32(body, ref, static_cast<uint32_t>(upscaler.early_copies), m_compute_ring);
 			}
 		}
-		// The title's own values for every SH register the inserted dispatches wrote.
-		for (const uint32_t off: NativeUpscaler::kTouchedSh) {
-			const uint32_t* v = sh.Find(off);
-			EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, v != nullptr ? *v : 0u), true);
-		}
+		restore_touched_sh();
 	};
 #endif
 	// SetDisplayCopies: the pass that fills the plain copy of the video-out buffer a flip shows: the buffer (by its
@@ -7182,9 +7306,65 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			seg_effects = true;
 			cp_dma_busy = cp_dma_busy || direct_dma_unsynced; // a DMA_DATA without CP_SYNC may be in the span
 			stats.passthrough_dw += sp.guest_dw;
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+			if (ledger != nullptr && ledger->SpanHolds(sp.va, 4ull * sp.guest_dw)) LedgerRecord(LedgerCall::Scan)->Span(sp.va, 4ull * sp.guest_dw);
+#endif
 		}
 		return DirectRefusal::None;
 	};
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+	// The frame ledger, at a dispatch, before anything takes the packet. An FSR 3 call is known by its first packet, looked up in this buffer
+	// when the list of calls changed, so that a dispatch compares its own place alone. A title's TAA is told by the hook that looks for it
+	// (NativeUpscaler::TaaCapture, TaaNoteIndirect); where that is not asked, its shader is.
+	const auto            ledger_by    = ledger_calls != nullptr ? NativeUpscaler::UpscaleCallsBy() : NativeUpscaler::UpscaleCalls::None;
+	const bool            ledger_again = ledger != nullptr && ledger->Again(); // translated before and taken back: its calls are known by their packets
+	uint32_t              ledger_listed = ~NativeUpscaler::UpscaleCallCount(); // (not listed yet)
+	std::vector<uint32_t> ledger_starts; // dwords of this buffer
+	const auto            ledger_list = [&](uint32_t change) __attribute__((noinline)) {
+		ledger_listed = change;
+		ledger_starts.clear();
+		std::array<uint64_t, 32> packets;
+		const uint32_t           n = NativeUpscaler::UpscaleCallPackets(packets.data(), static_cast<uint32_t>(packets.size()));
+		for (uint32_t i = 0; i < n; i++) {
+			for (const SourcePiece& piece: source) { // (a stretch that is called twice is there twice)
+				if (packets[i] >= piece.va && packets[i] - piece.va < 4ull * piece.len) {
+					ledger_starts.push_back(piece.dw + static_cast<uint32_t>((packets[i] - piece.va) / 4u));
+				}
+			}
+		}
+	};
+	const auto ledger_dispatch = [&](bool asked) __attribute__((always_inline)) { // asked: the title's TAA is looked for at this packet
+		if (ledger_by == NativeUpscaler::UpscaleCalls::None) return;
+		bool starts = false;
+		if (ledger_by == NativeUpscaler::UpscaleCalls::ByShader) {
+			if (asked) return;
+			starts = NativeUpscaler::StartsUpscaleCall((static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u));
+		} else {
+			if (const uint32_t change = NativeUpscaler::UpscaleCallCount(); change != ledger_listed) ledger_list(change);
+			starts = !ledger_starts.empty() && std::find(ledger_starts.begin(), ledger_starts.end(), dw) != ledger_starts.end();
+		}
+		if (!starts && !ledger_again) return;
+		uint32_t left = 0;
+		LedgerRecord(LedgerCall::Dispatch)->Dispatch(ledger != nullptr, source_va(dw, &left), starts);
+	};
+	const auto ledger_packet = [&]() __attribute__((noinline)) { // the packet at dw, before it is translated (one test of `ledger` a packet, when it is off)
+		const uint32_t header = dcb[dw];
+		if (ledger_looks && IsDispatch(header)) { // (else the scan has noted it)
+			Picture::StoringPass pass {.shader = (static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u)};
+			for (uint32_t i = 0; i < 16; i++) pass.ud[i] = reg(sh, 0x240u + i);
+			LedgerRecord(LedgerCall::Pass)->Pass(pass);
+		}
+		if (ledger->CutWaits() && (IsDraw(header) || IsCopy(header) || IsDispatch(header))) { // (the scan notes these alone)
+			uint32_t       left = 0;
+			const uint64_t va   = source_va(dw, &left);
+			if (ledger->CutAt(va)) {
+				LedgerRecord(LedgerCall::Scan)->Cut(va);
+				ledger_cut = ledger->CutTaken() && IsDraw(header);
+				if (IsCopy(header)) LedgerRecord(LedgerCall::Write)->Draw(nullptr); // (a draw may still be left out: skip_draw tells it)
+			}
+		}
+	};
+#endif
 	while (dw < dcb.size()) {
 		if (copy_len != 0 && !copy_continues(dw)) {
 			flush_copy();
@@ -7274,6 +7454,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				return refuse_direct(why, absorb_at);
 			}
 		}
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+		if (ledger != nullptr) ledger_packet();
+#endif
 		// A compute ring's guards skip a few thousand dwords at most: one more before the next packet.
 		if (cs_guards && body.size() - guard_from > 3000u) {
 			body_guards.push_back(EmitComputeExitGuard(body, m_exit_run_va));
@@ -7283,6 +7466,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		// label with a kernel interrupt context, bit 27). Its plain copy is filled first, in packets of their own.
 		if ((dcb[dw] >> 30u) == 3u && ((dcb[dw] >> 8u) & 0xffu) == IT_RELEASE_MEM && ((dcb[dw] >> 16u) & 0x3fffu) >= 6u && dw + 8u <= dcb.size() &&
 		    (dcb[dw + 7u] & (1u << 27u)) != 0) {
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+			if (ledger != nullptr) LedgerRecord(LedgerCall::Other)->Flip(dcb[dw + 7u] & 0x0fffffffu);
+#endif
 			if (!display_copies.empty()) {
 				emit_display_copy(static_cast<uint64_t>(dcb[dw + 3u]) | (static_cast<uint64_t>(dcb[dw + 4u]) << 32u), dcb[dw + 7u] & 0x0fffffffu);
 			}
@@ -7763,16 +7949,17 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					reg_write = true;
 				} else if (marker == R_PSSR) {
 					// A PSSR dispatch (PS5 Pro titles, --trinity): the GPU's CP skips the NOP, so nothing writes its output unless
-					// the native upscaler does (KYTY_NATIVE_PSSR, upscaler/pssrBridge.h). Never silently: noted once.
+					// the native upscaler does (KYTY_NATIVE_PSSR, picture/adapters/pssr/packetCheck.h). Never silently: noted once.
 					NoteOnce(50, "a PSSR packet (R_PSSR): its output image is written only with KYTY_NATIVE_PSSR=linear or hlx-hdr "
 					             "(KYTY_NATIVE_PSSR=probe logs each kind)");
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 					uint32_t                 left = 0;
 					NativeUpscaler::Boundary pssr;
+					if (ledger_calls != nullptr) LedgerRecord(LedgerCall::Dispatch)->Call(ledger != nullptr);
 					if (NativeUpscaler::PssrPacket(source_va(static_cast<uint32_t>(dw), &left), bptr, body_count, m_compute_ring,
 					                               cond.active, labels && m_fence_va != 0, &pssr)) {
 						ScanShadowFeature(kScanFeatPssr);
-						static_assert(std::size(NativeUpscaler::kTouchedSh) == kScanFeatShCount);
+						static_assert(std::ranges::equal(NativeUpscaler::kTouchedSh, kScanFeatSh));
 						ScanShadowFeatureSite(source_va(static_cast<uint32_t>(dw), &left), m_compute_ring, [&](uint32_t off) { return sh.Find(off); });
 						// The colour may come from draws: their colour/depth metadata leaves the CB/DB caches before the
 						// texture unit reads it (as for a display copy), then the boundary's full barriers.
@@ -7782,6 +7969,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						body.push_back(0x2cu); // FLUSH_AND_INV_DB_META
 						emit_upscaler_boundary(pssr);
 					}
+					Picture::StampDrop();
 #endif
 				}
 				// A plain NOP (AgcCbNop, workload markers) runs in place with direct runs, as the PS5's CP skips
@@ -8263,6 +8451,12 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 						const uint64_t dst = static_cast<uint64_t>(bptr[3]) | (static_cast<uint64_t>(bptr[4]) << 32u);
 						add_ref(dst, bytes, false);
 						note_gpu_written(dst, dst + bytes);
+#if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+						// (BYTE_COUNT has 26 bits; `bytes` holds 21, too few for a whole picture)
+						if (const uint64_t all = bptr[5] & 0x3ffffffu; ledger != nullptr && ledger->Covers(dst, all)) {
+							LedgerRecord(LedgerCall::Write)->Write(dst, dst + all);
+						}
+#endif
 					}
 				}
 				break;
@@ -8963,6 +9157,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
                     NativeUpscaler::TaaCapture(packet,raster_ps,ud,have,false);
                     NativeUpscaler::Boundary consumer;
                     if (NativeUpscaler::TakeBoundary(packet,raster_ps,false,&consumer)) { ScanShadowFeature(kScanFeatTaa); emit_upscaler_boundary(consumer); }
+                    else emit_stamp(); // (this draw is the first reader of the title's own TAA)
                 }
 				if (!skipped && labels && !cond.active && body_count >= 1 && bptr[0] == 3 && NativeUpscaler::TaaRasterShaderMatch(raster_ps)) {
 					uint32_t ud[32] {}, have = 0;
@@ -8976,9 +9171,11 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					if (NativeUpscaler::TakeRasterBoundary(source_va(static_cast<uint32_t>(dw), &left), ps, ud, have, target(0), target(1),
 					    ((a2 >> 14u) & 0x3fffu) + 1u, (a2 & 0x3fffu) + 1u, &raster)) {
 						ScanShadowFeature(kScanFeatTaa);
+						if (!raster.skip_dispatch) Picture::StampDrop(); // (the title's draw comes behind it and writes the picture)
 						emit_upscaler_boundary(raster);
 						skipped = raster.skip_dispatch;
 					}
+					Picture::StampDrop();
 				}
 
 				// keep_taa_shader_hashes: a post pass of a state whose chain needs the title's resolved TAA (the open-world title's
@@ -9002,6 +9199,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 							                      (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt + i) & 0xffu) << 40u);
 							if (base != 0) NativeUpscaler::FgNoteDisplayWrite(base);
 						}
+						if (composite_ud == 0) Picture::StampDrop(); // (the draw keeps the title's scene and does not read the upscaler's picture)
 						emit_upscaler_boundary(composite);
 						composite_id   = composite.id;
 						composite_user = NativeUpscaler::CompositeUserData(); // (DeS 0, the open-world title 2)
@@ -9010,56 +9208,45 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 							EmitSet(body, IT_SET_SH_REG, 0x00Du + composite_user, static_cast<uint32_t>(composite_ud >> 32u), false);
 						}
 					}
+					Picture::StampDrop();
 				}
 #endif
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-				// Exact HUD-less copy using the title's own tone mapping, dithering and orientation.
+				// `replay` in graphics/picture/adapters/hud/ways.h.
 				// Replay only this profiled full-screen composite, with transparent UI, then draw its real UI below.
 				if (!skipped && labels && !cond.active && body_count >= 1 && (bptr[0] == 3 || bptr[0] == 4) && NativeUpscaler::FgHudlessShaderMatch(raster_ps)) {
-					const uint32_t info = reg(cx, kCbColor0Info), a2 = reg(cx, kCbColor0Attrib2), a3 = reg(cx, kCbColor0Attrib3);
-					const uint32_t w = ((a2 >> 14u) & 0x3fffu) + 1u, h = (a2 & 0x3fffu) + 1u;
-					const uint32_t tile = (a3 >> 14u) & 31u;
-					// The exercised video-out layout: 10_10_10_2, UNORM, standard order, no DCC or MSAA.
-					const bool layout_ok = ((info >> 2u) & 31u) == 9u && ((info >> 8u) & 7u) == 0u && ((info >> 11u) & 3u) == 1u &&
-					    (info & kCbDccEnable) == 0 && tile == 27u && reg(cx, kCbColor0View) == 0;
-					{
-						uint32_t ud[32] {}, have = 0;
-						for (uint32_t i = 0; i < 32; ++i) if (const auto* v = sh.Find(0x00Cu + i)) { ud[i] = *v; have |= 1u << i; }
-						const uint64_t ps = (static_cast<uint64_t>(reg(sh, 0x008u)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x009u) & 0xffu) << 40u);
-						std::vector<uint32_t> replay;
-						const bool replay_ok = NativeUpscaler::FgHudlessReplayDraw(ps, ud, have, replay);
-						if (replay_ok && !layout_ok) {
-							static std::atomic<unsigned> rejected {0};
-							if (rejected.fetch_add(1) < 3) std::fprintf(stderr, "[frame generation] replay layout: info=0x%x a3=0x%x view=0x%x size=%ux%u\n", info, a3, reg(cx, kCbColor0View), w, h);
-						}
-						if (replay_ok && layout_ok) {
+					const auto target = Picture::Adapters::Hud::DisplayTargetOf([&](uint32_t off) { return reg(cx, off); });
+					uint32_t   ud[32] {}, have = 0;
+					for (uint32_t i = 0; i < 32; ++i) if (const auto* v = sh.Find(0x00Cu + i)) { ud[i] = *v; have |= 1u << i; }
+					std::vector<uint32_t> replay;
+					uint32_t              hud_register = 0;
+					const bool            drawn        = NativeUpscaler::FgHudlessReplayDraw(raster_ps, target, ud, have, replay, &hud_register);
+					const bool            display      = drawn && NativeUpscaler::FgNoteDisplayWrite(target.base); // (only a display buffer is copied)
+					if (drawn && !display) NoteHudlessNotDisplay("replay", target);
+					if (display) {
+						body.insert(body.end(), replay.begin(), replay.end());
+						body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
+						for (uint32_t i = hud_register; i < hud_register + 8; ++i) EmitSet(body, IT_SET_SH_REG, 0x00Cu + i, PatchSh(0x00Cu + i, ud[i]), false);
+						emit_barrier_raw(true); // all pixel/CB writes visible to the copy's image reads
+						replay.clear();
+						if (NativeUpscaler::FgHudlessDisplayCopy(target, replay)) {
+							ScanShadowFeature(kScanFeatFgHudless);
 							body.insert(body.end(), replay.begin(), replay.end());
-							body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
-							for (uint32_t i = 8; i < 16; ++i) EmitSet(body, IT_SET_SH_REG, 0x00Cu + i, PatchSh(0x00Cu + i, ud[i]), false);
-							emit_barrier_raw(true); // all pixel/CB writes visible to the copy's image reads
-							replay.clear();
-							const uint64_t base = (static_cast<uint64_t>(reg(cx, kCbColor0Base)) << 8u) | (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt) & 0xffu) << 40u);
-							if (NativeUpscaler::FgHudlessReplayCopy(base, w, h, tile, replay)) {
-								ScanShadowFeature(kScanFeatFgHudless);
-								body.insert(body.end(), replay.begin(), replay.end());
-								emit_barrier_raw(true);
-								for (const uint32_t off: NativeUpscaler::kTouchedSh) {
-									const auto* v = sh.Find(off);
-									EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, v != nullptr ? *v : 0u), true);
-								}
+							emit_barrier_raw(true);
+							for (const uint32_t off: NativeUpscaler::kTouchedSh) {
+								const auto* v = sh.Find(off);
+								EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, v != nullptr ? *v : 0u), true);
 							}
 						}
 					}
 				}
 #endif
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-				// HDR HUD-less frame where the UI is blended into the scene before the composite (nativeUpscaler.h,
-				// FgHdrUiSnapshot): the UI blend's target copied before the blend; at the HDR composite, the composite drawn
-				// once over that copy and the display copied as the HUD-less frame, then the title's composite (full screen,
-				// no blending) draws over the display again.
+				// `hdr` in graphics/picture/adapters/hud/ways.h: the title's last pass is full screen and does not blend, so its own draw covers
+				// the added one.
 				if (!skipped && !m_compute_ring && labels && !cond.active && body_count >= 1 && bptr[0] == 3 &&
-				    (NativeUpscaler::FgHudlessDisplayWanted() || NativeUpscaler::FgHdrReplayWanted())) {
-					const uint32_t info = reg(cx, kCbColor0Info), a2 = reg(cx, kCbColor0Attrib2), a3 = reg(cx, kCbColor0Attrib3);
+				    NativeUpscaler::FgHdrReplayWanted()) {
+					const uint32_t info = reg(cx, kCbColor0Info), a2 = reg(cx, kCbColor0Attrib2);
 					const uint64_t cb0  = (static_cast<uint64_t>(reg(cx, kCbColor0Base)) << 8u) |
 					                     (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt) & 0xffu) << 40u);
 					const uint32_t cw = ((a2 >> 14u) & 0x3fffu) + 1u, ch = (a2 & 0x3fffu) + 1u;
@@ -9099,16 +9286,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 							for (uint32_t i = 0; i < 2; ++i) EmitSet(body, IT_SET_SH_REG, 0x00Cu + i, PatchSh(0x00Cu + i, ud[i]), false);
 						}
 					} else if (NativeUpscaler::FgHudlessShaderMatch(raster_ps)) {
-						NativeUpscaler::HudlessDisplay::DisplayTarget target {};
-						target.base    = cb0;
-						target.width   = cw;
-						target.height  = ch;
-						target.tile    = (a3 >> 14u) & 31u;
-						target.format  = (info >> 2u) & 0x1fu;
-						target.order   = (info >> 11u) & 0x3u;
-						target.samples = ((reg(cx, kCbColor0Attrib) >> 12u) & 0x7u) + 1u;
-						target.dcc     = (info & kCbDccEnable) != 0;
-						target.view    = reg(cx, kCbColor0View) != 0;
+						const auto target = Picture::Adapters::Hud::DisplayTargetOf([&](uint32_t off) { return reg(cx, off); });
 						uint32_t ud[16] {}, have = 0;
 						for (uint32_t i = 0; i < 16; ++i) {
 							if (const uint32_t* v = sh.Find(0x00Cu + i); v != nullptr) { ud[i] = *v; have |= 1u << i; }
@@ -9118,7 +9296,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 							if (static std::atomic<unsigned> told {0}; told.fetch_add(1) < 2) {
 								std::fprintf(stderr, "[native upscaler] {\"event\":\"hdr_ui_skipped\",\"why\":\"HDR composite blends\"}\n");
 							}
-						} else if (NativeUpscaler::FgNoteDisplayWrite(target.base) && NativeUpscaler::FgHdrReplayDraw(raster_ps, ud, have, hdr_ins)) {
+						} else if (NativeUpscaler::FgNoteDisplayWrite(target.base) && NativeUpscaler::FgHdrReplayDraw(ud, have, hdr_ins)) {
 							ScanShadowFeature(kScanFeatFgHdr);
 							emit_barrier_raw(true); // the snapshot's colour writes (the blend replay) visible to the composite's reads
 							body.insert(body.end(), hdr_ins.begin(), hdr_ins.end());
@@ -9151,29 +9329,13 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				// composite route is not the one drawing it (the game's dynamic resolution): once this draw has run the
 				// target holds this frame's scene without UI, so copy it as the frame generation HUD-less frame.
 				if (!skipped && !m_compute_ring && labels && !cond.active && body_count >= 1 && bptr[0] == 3 &&
-				    NativeUpscaler::FgHudlessDisplayWanted() && NativeUpscaler::FgHudlessShaderMatch(raster_ps)) {
-					const uint32_t info = reg(cx, kCbColor0Info), a2 = reg(cx, kCbColor0Attrib2), a3 = reg(cx, kCbColor0Attrib3);
-					NativeUpscaler::HudlessDisplay::DisplayTarget target {};
-					target.base    = (static_cast<uint64_t>(reg(cx, kCbColor0Base)) << 8u) |
-					              (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt) & 0xffu) << 40u);
-					target.width   = ((a2 >> 14u) & 0x3fffu) + 1u;
-					target.height  = (a2 & 0x3fffu) + 1u;
-					target.tile    = (a3 >> 14u) & 31u;
-					target.format  = (info >> 2u) & 0x1fu;
-					target.order   = (info >> 11u) & 0x3u;
-					target.samples = ((reg(cx, kCbColor0Attrib) >> 12u) & 0x7u) + 1u;
-					target.dcc     = (info & kCbDccEnable) != 0;
-					target.view    = reg(cx, kCbColor0View) != 0;
+				    NativeUpscaler::FgHudlessDisplayWanted(raster_ps)) {
+					const auto target = Picture::Adapters::Hud::DisplayTargetOf([&](uint32_t off) { return reg(cx, off); });
 					// The copy is only ever of a video-out buffer (a draw into another surface with the composite's code
 					// leaves the HUD-less slots alone). FgNoteDisplayWrite answers that without recording it again.
 					std::vector<uint32_t> copy;
 					const bool display = NativeUpscaler::FgNoteDisplayWrite(target.base);
-					if (static std::atomic<unsigned> seen {0}; !display && seen.fetch_add(1) < 4) {
-						std::fprintf(stderr, "[native upscaler] {\"event\":\"hudless_not_display\",\"target\":\"0x%llx\",\"size\":[%u,%u],"
-						                     "\"tile\":%u,\"format\":%u,\"order\":%u,\"dcc\":%u}\n",
-						             static_cast<unsigned long long>(target.base), target.width, target.height, target.tile, target.format,
-						             target.order, target.dcc ? 1u : 0u);
-					}
+					if (!display) NoteHudlessNotDisplay("display", target);
 					if (display && NativeUpscaler::FgHudlessDisplayCopy(target, copy)) {
 						ScanShadowFeature(kScanFeatFgHudless);
 						emit_barrier_raw(true); // the composite's colour writes visible to the copy's image reads
@@ -9199,7 +9361,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					EmitSet(body, IT_SET_SH_REG, 0x00Cu + composite_user, PatchSh(0x00Cu + composite_user, reg(sh, 0x00Cu + composite_user)), false);
 					EmitSet(body, IT_SET_SH_REG, 0x00Du + composite_user, PatchSh(0x00Du + composite_user, reg(sh, 0x00Du + composite_user)), false);
 					// KYTY_HLX_DEFER_FREE: at end of pipe, the composite draw that sampled HLX's output has finished.
-					if (const uint64_t ref = NativeUpscaler::RefDoneAddr(composite_id, m_compute_ring); ref != 0) {
+					if (const uint64_t ref = NativeUpscaler::RefDoneAddr(composite_id); ref != 0) {
 						EmitRelease32(body, ref, static_cast<uint32_t>(composite_id), m_compute_ring);
 					}
 				}
@@ -9234,6 +9396,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				break;
 			case IT_DISPATCH_INDIRECT: // arguments at the SET_BASE address + DATA_OFFSET
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+				ledger_dispatch(true);
 				if (NativeUpscaler::TaaWanted()) {
 					NativeUpscaler::TaaNoteIndirect((static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u),
 					                                m_compute_ring);
@@ -9314,9 +9477,11 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				break;
 			case IT_DISPATCH_DIRECT: {
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
+				ledger_dispatch(labels && !cond.active);
 				// Experimental native upscaler (nativeUpscaler.h): Yotei's verified FSR3 accumulate dispatch.
 				NativeUpscaler::Boundary upscaler;
 				bool                     upscaler_hit = false;
+				bool                     stamp        = false; // KYTY_FRAME_LEDGER=stamp: no boundary, the title's own pass makes the picture
 				if (labels && !cond.active && (NativeUpscaler::Enabled() || NativeUpscaler::TaaWanted())) {
 					uint32_t left = 0;
 					// A TAA title (taa_paths_v1 / taa_static_v1): its TAA pass is recognised here and queued for TakeBoundary,
@@ -9353,6 +9518,11 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					if (upscaler_hit) {
 						ScanShadowFeature(kScanFeatTaa);
 					}
+					if (Picture::LedgerStamps()) {
+						// (a boundary without a number: the composite route, whose picture is made later)
+						if (upscaler_hit && upscaler.id == 0) Picture::StampDrop();
+						stamp = !upscaler_hit && Picture::StampWaits();
+					}
 				}
 #endif
 				cap_grid[0] = body_count >= 1 ? bptr[0] : 0;
@@ -9380,6 +9550,10 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				}
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 				if (upscaler_hit && NativeUpscaler::TaaBoundaryBeforeDispatch()) emit_upscaler_boundary(upscaler);
+				if (stamp && NativeUpscaler::TaaBoundaryBeforeDispatch()) { // (this dispatch is the first reader of the title's own TAA)
+					emit_stamp();
+					stamp = false;
+				}
 				if (!m_compute_ring && !cond.active && !upscaler_hit) {
 					NativeUpscaler::PssrObserveDispatch((static_cast<uint64_t>(reg(sh, 0x20Cu)) << 8u) | (static_cast<uint64_t>(reg(sh, 0x20Du) & 0xffu) << 40u),
 					                                    static_cast<uint64_t>(reg(sh, 0x242u)) | (static_cast<uint64_t>(reg(sh, 0x243u) & 0xffffu) << 32u));
@@ -9390,7 +9564,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					body[body.size() - size] |= 2u;
 				} else {
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-					if (upscaler_hit) {
+					if (upscaler_hit || stamp) {
 						if (!upscaler.skip_dispatch) {
 							body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size); // a copy: work follows it
 						}
@@ -9421,6 +9595,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				collect_refs();
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 				if (upscaler_hit && !NativeUpscaler::TaaBoundaryBeforeDispatch()) emit_upscaler_boundary(upscaler);
+				if (stamp) emit_stamp();
 #endif
 				break;
 			}
@@ -9641,7 +9816,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					writer(wcx, off, RegWriter::Insert);
 				}
 				cx         = m_cx_defaults;
-				rt_changed = true; // the registers the defaults lack are gone, unmarked
+				ledger_look = ledger_looks ? 0xffu : 0u;
+				rt_changed  = true; // the registers the defaults lack are gone, unmarked
 				break;
 
 			default:

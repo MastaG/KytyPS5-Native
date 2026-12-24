@@ -1,4 +1,9 @@
 {
+  "addcont": [
+    {"label": "85y-je", "package_type": 3, "download_status": 4},
+    {"label": "5d5c48", "package_type": 3, "download_status": 4},
+    {"label": "_mtqu6", "package_type": 3, "download_status": 4}
+  ],
   "env": {
     "KYTY_NATIVE_GPU_GFX_GPU_WAITS": "0",
     "KYTY_NATIVE_GPU_SAMPLE_ADJUST_EXPERIMENT": "1",

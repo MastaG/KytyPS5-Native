@@ -49,7 +49,7 @@ struct Memory {
 			const uint64_t end = base + 4ull * w.size();
 			if (va >= base && va < end) {
 				const size_t n = std::min<size_t>(bytes, end - va);
-				std::memcpy(dst, reinterpret_cast<const uint8_t*>(w.data()) + (va - base), n);
+				if (n != 0) std::memcpy(dst, reinterpret_cast<const uint8_t*>(w.data()) + (va - base), n);
 				return n;
 			}
 		}

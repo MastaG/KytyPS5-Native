@@ -6,6 +6,7 @@
 #include "graphics/native_gpu/gemBacking.h"
 #include "graphics/native_gpu/shaderNativePatcher.h"
 #include "graphics/native_gpu/shaderScan.h"
+#include "graphics/picture/facts/codeHash.h"
 #include "graphics/shader/shader.h"
 #include "kernel/memory.h"
 
@@ -19,6 +20,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <mutex>
 #include <unordered_map>
@@ -85,19 +87,17 @@ void ArenaInit(GemBacking* gem) {
 // copy is enough: copies are shared only by originals with the same code.
 std::mutex                             g_original_mutex;
 std::unordered_map<uint64_t, uint64_t> g_original_hash;
-// FNV-1a 64 over the first 64 dwords at `code` (nativeUpscaler.cpp CodeHash64, nativePassCapture.cpp CodeHash): from
-// the copy already made of the shader where it is that long, else read past its end as those do; 0 when unreadable.
+// The hash of the shader at `code` (picture/facts/codeHash.h): from the copy already made of it where it is that long, else
+// read past its end; 0 when unreadable.
 uint64_t OriginalHash(uint64_t code, const std::vector<uint32_t>& original) {
-	uint32_t w[64] {};
-	if (original.size() >= 64) {
+	uint32_t w[Picture::Facts::kHashedWords] {};
+	if (original.size() >= std::size(w)) {
 		std::memcpy(w, original.data(), sizeof(w));
 	} else {
 		iovec local {w, sizeof(w)}, remote {reinterpret_cast<void*>(code), sizeof(w)};
 		if (process_vm_readv(getpid(), &local, 1, &remote, 1, 0) != static_cast<ssize_t>(sizeof(w))) return 0;
 	}
-	uint64_t h = 0xcbf29ce484222325ull;
-	for (uint32_t x: w) h = (h ^ x) * 0x100000001b3ull;
-	return h;
+	return Picture::Facts::HashOfCode(w);
 }
 void NoteOriginal(uint64_t copy, uint64_t code, const std::vector<uint32_t>& original) {
 	std::lock_guard lock(g_original_mutex);
