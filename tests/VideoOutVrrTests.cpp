@@ -6,8 +6,21 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <vector>
+
+#if defined(__linux__)
+#include <cstdarg>
+#include <cstdint>
+#include <cstring>
+
+#include <drm/drm.h>
+#include <drm/drm_mode.h>
+#include <fcntl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 namespace {
 
@@ -270,6 +283,96 @@ void TestDisplayThatChanges() {
 	Check(s(nullptr, "2").follow && Near(s(nullptr, "2").lead, 0.002) && !s(nullptr, "-3").follow, "the lead alone");
 }
 
+#if defined(__linux__)
+// ---- A display controller, for the readings themselves: the C library's functions, for one card ----
+namespace {
+struct Card {
+	static constexpr int kFd = 1000003; // no file of this process
+	bool               on    = true;
+	uint32_t           crtc  = 42; // the one that drives the display
+	unsigned long long vblank = 0, ns = 1000000000ull;
+	int                opens = 0, open_now = 0, masters = 0;
+} g_card;
+} // namespace
+extern "C" {
+int open(const char* path, int flags, ...) {
+	if (std::strcmp(path, "/dev/dri/card0") == 0) {
+		g_card.opens++, g_card.open_now++, g_card.masters++;
+		return Card::kFd;
+	}
+	if (std::strncmp(path, "/dev/dri/", 9) == 0) return -1;
+	mode_t mode = 0;
+	if ((flags & O_CREAT) != 0) {
+		va_list more;
+		va_start(more, flags);
+		mode = va_arg(more, mode_t);
+		va_end(more);
+	}
+	return static_cast<int>(syscall(SYS_openat, AT_FDCWD, path, flags, mode));
+}
+int __open_2(const char* path, int flags) { // (what open is in a build with _FORTIFY_SOURCE)
+	return open(path, flags, 0);
+}
+int close(int fd) {
+	if (fd != Card::kFd) return static_cast<int>(syscall(SYS_close, fd));
+	g_card.open_now--;
+	return 0;
+}
+int ioctl(int fd, unsigned long request, ...) noexcept {
+	va_list more;
+	va_start(more, request);
+	void* const argument = va_arg(more, void*);
+	va_end(more);
+	if (fd != Card::kFd) return static_cast<int>(syscall(SYS_ioctl, fd, request, argument));
+	if (request == DRM_IOCTL_DROP_MASTER) return g_card.masters--, 0;
+	if (request == DRM_IOCTL_MODE_GETRESOURCES) {
+		auto*          r     = static_cast<drm_mode_card_res*>(argument);
+		const uint32_t ids[] = {41, 42, 43};
+		std::copy(std::begin(ids), std::end(ids), reinterpret_cast<uint32_t*>(static_cast<uintptr_t>(r->crtc_id_ptr)));
+		r->count_crtcs = 3;
+		return 0;
+	}
+	if (request != DRM_IOCTL_CRTC_GET_SEQUENCE) return -1;
+	auto*      s      = static_cast<drm_crtc_get_sequence*>(argument);
+	const bool active = g_card.on && s->crtc_id == g_card.crtc;
+	s->active         = active;
+	s->sequence       = active ? g_card.vblank : 0;
+	s->sequence_ns    = active ? static_cast<long long>(g_card.ns) : 0;
+	return 0;
+}
+}
+
+// The display goes off for a while, and comes back on the same controller or on another: the timer follows it again within seconds. While it is off Kyty looks
+// for it now and then, not at each vblank, and leaves nothing open and no card without its master.
+void TestDisplayThatWasOff() {
+	namespace Dv    = Libs::VideoOut::DisplayVblank;
+	const auto read = [](int vblanks) { // how many of them can be read
+		int n = 0;
+		for (int i = 0; i < vblanks; i++) {
+			g_card.vblank++;
+			g_card.ns += 16666667;
+			Dv::Reading r;
+			if (!Dv::Read(&r)) continue;
+			Check(std::fabs(r.period - 1.0 / 60) < 1e-6 && Near(r.vblank, static_cast<double>(g_card.ns) * 1e-9), "the reading is the display's");
+			n++;
+		}
+		return n;
+	};
+	Check(read(20) >= 15 && g_card.opens == 1, "read from the first vblanks on");
+	for (const uint32_t next: {42u, 43u}) {
+		g_card.on = false;
+		const int before = g_card.opens;
+		Check(read(100) == 0 && g_card.opens == before && g_card.open_now == 1, "for a moment the controller is kept");
+		Check(read(3000) == 0 && g_card.open_now == 0, "off");
+		Check(g_card.opens - before >= 8 && g_card.opens - before <= 11, "looked for every five seconds");
+		g_card.on   = true;
+		g_card.crtc = next;
+		Check(read(320) >= 1 && read(600) == 600 && g_card.open_now == 1, "followed again");
+	}
+	Check(g_card.masters == 0, "never the card's master");
+}
+#endif
+
 int main() {
 	TestTitleVblankHz();
 	TestRefreshes();
@@ -279,6 +382,9 @@ int main() {
 	TestDisplayVblank();
 	TestTitleSeesTheDisplaysRate();
 	TestDisplayThatChanges();
+#if defined(__linux__)
+	TestDisplayThatWasOff();
+#endif
 	std::printf("VideoOutVrrTests: ok\n");
 	return 0;
 }
