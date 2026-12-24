@@ -21,7 +21,7 @@ enum class Reason : uint8_t {
 	Own,         // the player chose the game's own upscaler, which here is nothing
 	Settings,    // a frame generation that does not work with PSSR
 	Unavailable, // the upscaler failed, or is about to stop
-	Memory,      // no room to start it
+	Memory,      // it waits for room, and starts by itself
 	Starting,
 	Layout,      // it was made for other frames, and starts again
 	Busy,        // the GPU still reads what the frame would write over

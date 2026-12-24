@@ -1596,14 +1596,16 @@ void PssrMemory() {
 	g_memory.gpu       = 13500;
 	PssrGame g;
 	NU::PreparePssr();
-	g.Play(1, "no room for the upscaler: plain scaling");
+	g.Play(1, "the first one asks for the start");
+	Starts(); // (and there is no room)
+	g.Play(2, "it waits for memory: plain scaling");
 	g_memory = roomy;
-	g.Play(2, "there is room now, but nobody has looked");
+	g.Play(3, "there is room now, but not for long enough");
 	NextFrame();
 	MenuLooks(); // (which reads no file)
-	g.Play(3, "nor has the menu's tick");
-	Inside::LooksForRoom();
-	g.Play(4, "Kyty's thread for it has looked");
+	auto& session = NU::g_run.upscaler.Session();
+	Step("the watch has seen enough of it", [&] { Line("  may start: %s", YesNo(session.RoomAgain(session.Now().generation))); });
+	g.Play(4, "the next one asks for the start");
 }
 void PssrGivesWay() { // for lack of memory: plain scaling, and the player reads that it waits
 	PssrGame g;

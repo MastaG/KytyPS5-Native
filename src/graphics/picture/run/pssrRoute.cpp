@@ -18,8 +18,6 @@
 #include "graphics/picture/gpu/controlLayout.h"
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/gpu/image.h"
-#include "graphics/picture/memory/room.h"
-#include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/run/frames.h"
 #include "graphics/picture/run/title.h"
 #include "graphics/picture/upscale/frame.h"
@@ -49,22 +47,19 @@ bool Frames::LiveFovWanted() {
 	return on && guides_.WantsLiveFov();
 }
 
-// What stands in the way of any packet now, whatever it holds.
-Pssr::Reason Frames::PacketsClosed(uint32_t render_h, uint32_t output_h) const {
+// What stands in the way of any packet now, whatever it holds. Not that there may be too little memory: the start asks for that, on its own thread, and waits if so.
+Pssr::Reason Frames::PacketsClosed() const {
 	const auto run = upscaler_.Session().Now();
 	if (run.phase == Upscale::Phase::Waiting) return Pssr::Reason::Memory;
 	if (run.failed != Upscale::FailedAt::None || Upscale::StopAhead(run)) return Pssr::Reason::Unavailable;
-	if (run.phase == Upscale::Phase::Building) return Pssr::Reason::Layout;
-	if (!Upscale::MayStart(run) || !title_.Switches().helper.room_guard) return Pssr::Reason::None; // (it starts only with room for it)
-	const auto now = choices_.Now();
-	return upscaler_.RoomSeen(now.upscaler, static_cast<int>(render_h), Control::TargetLines(now, static_cast<int>(output_h))) ? Pssr::Reason::None : Pssr::Reason::Memory;
+	return run.phase == Upscale::Phase::Building ? Pssr::Reason::Layout : Pssr::Reason::None;
 }
 // A packet with a sound contract to the upscaler. None: its work is in `out`.
 Pssr::Reason Frames::UpscalePacket(const Pssr::Arrival& p, uint64_t packet, uint64_t id, Boundary* out) {
 	using Pssr::Reason;
 	if (!choices_.Upscales()) return Reason::Own;
 	if (choices_.Now().framegen != FrameGenMode::Off && !guides_.ForPackets()) return Reason::Settings;
-	if (const Reason closed = PacketsClosed(p.r.height, p.e.context_height); closed != Reason::None) return closed;
+	if (const Reason closed = PacketsClosed(); closed != Reason::None) return closed;
 
 	const auto& camera   = title_.Profile().camera;
 	const bool  wants    = Upscale::Of(choices_.Now().upscaler).tonemapped;
@@ -105,7 +100,6 @@ void Frames::PacketDispatch(uint64_t shader, uint64_t table) {
 void Frames::Prepare() {
 	// (here and not on the translator: an allocation there can wait behind the GPU work it still owes)
 	if (const auto mode = title_.PssrMode(); mode == Pssr::Mode::Linear || mode == Pssr::Mode::HlxHdr) packets_ready_ = page_.Open();
-	if (packets_ready_) upscaler_.WatchRoom();
 	if (emulator_.stamps()) emulator_.stamp_with(page_.Open() ? &page_.Page() : nullptr);
 	title_.ReadCalibration();
 }

@@ -331,24 +331,6 @@ Memory::Room Upscaler::RoomFor(UpscalerKind upscaler, int render_h, int output_h
 	        UpscalerName(upscaler), render_h, output_h, Memory::Name(room), need, given_back, ms.available, ms.swappable, ms.gpu, ms.gpu_limit);
 	return room;
 }
-void Upscaler::LookForRoom() {
-	most_that_fits_.store(Memory::MostThatFits(Memory::ReadSystemMemory(true)), std::memory_order_relaxed);
-}
-// PRESENT and RECORD may not read files, and before the first packet there is no session whose thread could.
-void Upscaler::WatchRoom() {
-	LookForRoom();
-	if (!title_.Switches().helper.room_guard) return;
-	std::thread([this] {
-		for (;;) {
-			std::this_thread::sleep_for(std::chrono::milliseconds(500));
-			if (!title_.PssrSession()) {
-				if (!emulator_.pssr_undecided()) return; // (the game sends its packets nowhere)
-			} else if (choices_.Upscales() && Upscale::MayStart(session_.Now())) {
-				LookForRoom();
-			}
-		}
-	}).detach();
-}
 // ---- The watch: a thread of its own, from the first start on ----
 // It reads four times a second what memory there is: while the upscaler starts and runs, whether that is too little for it to stay, and while it waits for memory,
 // whether there is enough again. The frame worker cannot, which may be waiting for a server that is late for just that reason. At any other time it sleeps.

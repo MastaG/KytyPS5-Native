@@ -202,7 +202,7 @@ private:
 	void                         NoteRun(Size render, bool captured, WrittenNow written);
 	// pssrRoute.cpp
 	bool                         LiveFovWanted();
-	Adapters::Pssr::Reason       PacketsClosed(uint32_t render_h, uint32_t output_h) const;
+	Adapters::Pssr::Reason       PacketsClosed() const;
 	Adapters::Pssr::Reason       UpscalePacket(const Adapters::Pssr::Arrival& p, uint64_t packet, uint64_t id, Boundary* out);
 	// compositeRoute.cpp
 	void     NoteLastPass(Adapters::Composite::LastPass pass);

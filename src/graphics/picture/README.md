@@ -180,8 +180,7 @@ Threads. RECORD translates or scans the game's commands; MARK reports the GPU's 
 A start of the upscaler has another, on which its server also builds its network, for a trial frame, and so has a network that is built again because it is for one
 size (`upscale/networkSize.h`): no frame of the game's is let in meanwhile, so none stands at its gate for it. A third, the watch (`run/upscaler`), looks every 250 ms while
 an upscaler starts, runs, or waits for memory, and sleeps at any other time: whether the system has too little memory left for it, whether there is room again for one that
-was lost or refused for that (`memory/returnRule.h`; a frame then starts it as it does the first one), and which shader set HLX FSR 4 has taken. Where packets of PSSR lead to it, a fourth reads twice a
-second whether there is room for a start, as long as one may come.
+was lost or refused for that (`memory/returnRule.h`; a frame then starts it as it does the first one), and which shader set HLX FSR 4 has taken.
 What RECORD asks at every pass (`run/record.h`) takes no lock and reads nothing of the game's for a pass that nobody wants, and nearly all of a frame's
 thousands are such: `picture_cost_tests` counts it, for each way there is.
 While the Home menu's options are on the screen another reads once a second what memory there is for them (`run/menuRoom`).

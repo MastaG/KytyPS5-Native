@@ -497,7 +497,6 @@ inline int HelperState() { // 0 none, 1 starting, 2 running, -1 its start has fa
 	const auto m = NU::g_run.upscaler.Session().Now();
 	return m.phase == Upscale::Phase::Starting ? 1 : Upscale::IsUp(m) ? 2 : m.failed == Upscale::FailedAt::Start ? -1 : 0;
 }
-inline void LooksForRoom() { NU::g_run.upscaler.LookForRoom(); } // (a turn of Upscaler::WatchRoom's thread)
 inline bool StopAsked() { return Upscale::StopAhead(NU::g_run.upscaler.Session().Now()); }
 inline int  GuidesState() { return NU::g_run.guides.Images().Ready() ? 2 : OutputOf(NU::g_run.guides.Stage()) != Picture::Size {} ? 1 : 0; } // (0 none, 1 a frame could use them, 2 there)
 inline int  UiCopyState() { return static_cast<int>(HdrOf(NU::g_run.hud).CopyState()); }
@@ -965,7 +964,7 @@ constexpr double kFrameMs = 15.625; // (exact in binary)
 inline void      NextFrame() { Advance(kFrameMs); }
 
 // The start the upscaler asked for, on this thread: it runs until the helper refuses, then the state is the one of a start that
-// succeeded.
+// succeeded. One without room for it stays refused.
 inline void HelperStarts() {
 	if (!g_helper_start) Die("no start was asked for");
 	g_text += "\n[the helper starts]\n";
@@ -982,8 +981,10 @@ inline void HelperStarts() {
 			Line("    at 0x%llx, %ux%u, pitch %u, format %u, %u bytes a pixel", static_cast<unsigned long long>(r.offset), r.w, r.h, r.pitch, r.format, r.bpp);
 		}
 	}
-	Inside::HelperIsUp();
-	Inside::Regions();
+	if (Inside::HelperState() != -1 || !NU::g_run.upscaler.Session().Now().no_room) {
+		Inside::HelperIsUp();
+		Inside::Regions();
+	}
 	Said(true);
 }
 inline void GuidesStart() {

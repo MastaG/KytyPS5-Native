@@ -12,7 +12,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <limits>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -101,20 +100,12 @@ public:
 	[[nodiscard]] long NeedMiB(Control::UpscalerKind upscaler, int render_h, int output_h) const;
 	// Whether it fits beside the title. `given_back`: what goes back before it starts. Reads /proc.
 	Memory::Room       RoomFor(Control::UpscalerKind upscaler, int render_h, int output_h, long given_back) const;
-	// The same for a start at a packet, nothing given back, by the last figures that LookForRoom has read: RECORD asks it, which reads no file. At most half a
-	// second old while such a start may come (WatchRoom). The start itself asks RoomFor once more.
-	[[nodiscard]] bool RoomSeen(Control::UpscalerKind upscaler, int render_h, int output_h) const {
-		const long need = NeedMiB(upscaler, render_h, output_h);
-		return need < 0 || need <= most_that_fits_.load(std::memory_order_relaxed);
-	}
 	[[nodiscard]] long         HoldsMiB() const { return Upscale::IsUp(session_.Now()) ? holds_mib_.load() : 0; } // the one that runs, as its start asked for it
 	[[nodiscard]] Memory::Took LastTook(Control::UpscalerKind upscaler) const { return took_[static_cast<size_t>(upscaler)].load(); }
 	// Whether `run`, the session's now, waits for memory and may start again within seconds (memory/order.h).
 	[[nodiscard]] bool ComesSoon(const Upscale::Machine& run) const {
 		return run.phase == Upscale::Phase::Waiting && soon_.load(std::memory_order_acquire) == run.generation && choices_.Upscales();
 	}
-	void LookForRoom(); // reads /proc
-	void WatchRoom();   // from before the first packet on: LookForRoom now, and then on a thread of its own as long as a packet may start an upscaler
 	Memory::LentMemory&                     GameMemory() { return game_memory_; }
 	[[nodiscard]] const Memory::LentMemory& GameMemory() const { return game_memory_; }
 	void                                    GiveGameMemoryBack(); // on a thread of its own, unless an upscaler of Kyty's is chosen again
@@ -199,7 +190,6 @@ private:
 	std::mutex                             watch_mutex_; // for the next
 	std::condition_variable                watch_wakes_;
 	std::optional<Adapters::CapturedFrame> begins_; // a start has just begun, for this frame
-	std::atomic<long>         most_that_fits_ {std::numeric_limits<long>::max()}; // (Memory::MostThatFits; until it is read nothing is refused, as for unknown figures)
 };
 
 } // namespace Picture::Run
