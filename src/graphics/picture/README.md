@@ -188,7 +188,7 @@ What RECORD asks at every pass (`run/record.h`) takes no lock and reads nothing 
 thousands are such: `picture_cost_tests` counts it, for each way there is.
 While the Home menu's options are on the screen another reads once a second what memory there is for them (`run/menuRoom`).
 RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs; what a frame generator needs of that is an errand of its stage's
-thread (`framegen/errands.h`), and until it is over the game's frames are shown alone. PRESENT has four exceptions, all for frame generation:
+thread (`framegen/errands.h`), and until it is over the game's frames are shown alone. PRESENT has five exceptions, all but the last for frame generation:
 
 - MAKO FG's images and FSR 3's for a smaller working size, and the import of the guide buffer. It makes them at the generator's first frame and once for each change
   of the frames' size or format, or of that buffer, and frees them then; what a generator has it frees at its end. Before that it waits for its last
@@ -199,6 +199,22 @@ thread (`framegen/errands.h`), and until it is over the game's frames are shown 
   PRESENT's queue for 3.5 s (`mako/programLink.cpp`), and PRESENT with it, for it waits for a GPU that is more than three frames behind.
 - When it makes MAKO FG's generator it asks the file system whether the program, or the model, is there (`MakoModel::HostPath`, `ModelFolder`). It opens no file.
 - The diagnostics, dumps and the pacing log, write their files on it.
+- At a fixed rate it asks the kernel at each vblank when the display had its last one (`presentation/displayVblank.cpp`): one ioctl on a card that is open, which
+  waits for nothing, and a second one with frame generation. While no display can be found it opens the cards there are every 300 readings, about five seconds,
+  and closes them again. `KYTY_VBLANK_FOLLOW=0` leaves out the first.
+
+The locks, in the order in which they are taken. Whoever holds one takes only locks from further down, and of the last row one at a time:
+
+| | Lock | Taken by | What it covers, and how long |
+|---|---|---|---|
+| 1 | `Changes::mutex_` (`run/changes.h`) | the menu, the automatic start's thread | a whole change of the player's choices; it can take the time of reading `/proc`. RECORD, MARK and PRESENT never want it |
+| 2 | `Frames::mutex_` (`run/frames.h`) | RECORD at each boundary, the game's threads at its FSR 3's jobs, MARK at a packet's end, the frame worker once a turn | the frames that wait, their numbers, and the adapters without a lock; from the question whether the upscaler takes a frame until it is owed. No file, no wait, no line of the log |
+| 3 | `Late::mutex_` (`run/late.h`) | whoever asks first | while the value is made, once in a run; from then on nobody takes it |
+| 4 | the leaves: `Session`, `FrameWorker` (what is owed; its work), `SharedImages`, `TierNote`, `Upscaler` (the watch's), `Stage` (its state; its waking), `Errands`, `RoleImages` (sets; pictures), `LentMemory`, `ControlPage` (its opening), `FlipPairing`, `PacketRoute`, the TAA's and the last pass's readers, the calibrator, the stores of `control/`, the log | any thread | a few words each; under one nobody calls out of its module, or takes another |
+
+Three stand outside of that order. `Notices::ticks_` is only ever tried, by whoever draws the menu's line: who does not get it leaves. `Fsr31::Host::mutex_` is held
+while a server's end is waited for, by the frame worker or a start's thread, neither with a lock then. And the ledger has an order of its own: `FlipLedger`, then
+`FrameLedger`; `WriterSearch` is held while it asks what is outside of it, which waits for nothing.
 
 Nobody calls out of a module while holding its lock, or does long work under a lock that one of the three takes. The few calls that go out under the frames'
 lock are named in `run/frames.h`. A line of the log that is made under such a lock is written after it: take a `QuietLock`, or make a `LogLater` before
