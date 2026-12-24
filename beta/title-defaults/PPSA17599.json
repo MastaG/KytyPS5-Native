@@ -1,5 +1,6 @@
 {
   "env": {
-    "KYTY_DIRECT_MEMORY_SHRINK_MB": "3072"
+    "KYTY_DIRECT_MEMORY_SHRINK_MB": "1024",
+    "KYTY_NATIVE_GPU_PS5_REGS": "hqd,kfd_gds,shmem,align"
   }
 }
