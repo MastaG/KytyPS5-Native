@@ -58,8 +58,8 @@ static_assert(kDepth == 1 && kMotion == 2 && kExposure == 3 && kReactive == 4 &&
 
 const Upscaler::Layout Upscaler::kNoLayout {};
 
-// (KYTY_HLX_PRERECORD and the two that build on it are dmorazasanchez's: upscale/wire.h. KYTY_HLX_DEFER_FREE: a stopped helper's images stay until the GPU
-// has passed their last reader.)
+// (KYTY_HLX_PRERECORD and the two that build on it are dmorazasanchez's: upscale/wire.h. A stopped helper's images stay until the GPU has passed their last
+// reader, but with KYTY_HLX_DEFER_FREE=0.)
 Upscaler::Upscaler(Title& title, Choices& choices, Guides& guides, OwnPage& page, const Emulator& emulator, std::function<void()> wake_worker)
     : title_(title), choices_(choices), guides_(guides), page_(page), emulator_(emulator),
       pipelining_ {.prerecord     = title.Switches().helper.prerecord,

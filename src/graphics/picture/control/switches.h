@@ -46,7 +46,7 @@ struct HelperSwitches {
 	bool                    prerecord     = false; // KYTY_HLX_PRERECORD=1: the helper records a frame before its input is there
 	bool                    early_start   = false; // KYTY_HLX_EARLY_START=1: and submits it at once, to wait for that input on the GPU
 	bool                    early_release = false; // KYTY_HLX_EARLY_RELEASE=1: the game's work behind the frame is let go at its submission
-	bool                    defer_free    = false; // KYTY_HLX_DEFER_FREE=1: shared images are freed once the GPU has passed their last reader
+	bool                    defer_free    = true;  // KYTY_HLX_DEFER_FREE=0: shared images are freed a second after their last use, not when the GPU has proven it
 	bool                    realtime      = false; // KYTY_HLX_RT=1: the thread that hands frames over runs SCHED_FIFO
 	bool                    vulkan        = false; // KYTYPS5_HLX_BACKEND, KYTY_HLX_BACKEND=vulkan: HLX DLSS without vkd3d
 	bool                    fit_images    = false; // KYTY_UPSCALER_FIT=1: images as large as the frame needs, not as the title may need

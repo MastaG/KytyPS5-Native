@@ -95,12 +95,13 @@ title PPSA38500 01.002.001
   log: {"event":"settings","upscaler":"Game's own","preset":"Quality","level":10,"output_h":0,"sharpness":-1}
 
 [the worker looks: half a second after the copies]
-  the helper is gone: no
+  the helper is gone: yes
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
-  helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
   composite: last pass 0, frame without its TAA 61, early depth and motion of 61, early mask of 61, game's TAA kept 0, refused size 0x0
+  log: {"event":"hlx_stopped","ms":0,"available_mib_before":6000,"available_mib_after":6000}
 
 [the worker looks: a second and a half after them]
   the helper is gone: yes
@@ -109,4 +110,3 @@ title PPSA38500 01.002.001
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
   composite: last pass 0, frame without its TAA 61, early depth and motion of 61, early mask of 61, game's TAA kept 0, refused size 0x0
-  log: {"event":"hlx_stopped","ms":0,"available_mib_before":6000,"available_mib_after":6000}

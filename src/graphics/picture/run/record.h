@@ -100,7 +100,7 @@ void PssrObserveDispatch(uint64_t shader, uint64_t table);
 
 // ---- Where the GPU writes that it is done; 0: nowhere ----
 // The id of a boundary goes there (RELEASE_MEM at end of pipe) behind the last of its work that uses the upscaler's shared images: they are freed only after that
-// (upscale/sharedImages.h, with KYTY_HLX_DEFER_FREE=1).
+// (upscale/sharedImages.h; not with KYTY_HLX_DEFER_FREE=0).
 uint64_t RefDoneAddr(uint64_t id);
 // The same for a boundary without a gate whose copies write those images (Boundary::early_copies).
 uint64_t EarlyCopiesDoneAddr(uint64_t id);

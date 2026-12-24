@@ -112,7 +112,7 @@ HelperSwitches ReadHelper(const Variables& v) {
 	s.prerecord     = v.On("KYTY_HLX_PRERECORD");
 	s.early_start   = v.On("KYTY_HLX_EARLY_START");
 	s.early_release = v.On("KYTY_HLX_EARLY_RELEASE");
-	s.defer_free    = v.On("KYTY_HLX_DEFER_FREE");
+	s.defer_free    = v.NotOff("KYTY_HLX_DEFER_FREE");
 	s.realtime      = v.On("KYTY_HLX_RT");
 	s.vulkan        = OnVulkan(v);
 	s.fit_images    = v.On("KYTY_UPSCALER_FIT");

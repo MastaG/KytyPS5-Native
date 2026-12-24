@@ -564,6 +564,11 @@ void Owes(Run::GameRun& run, uint64_t id) {
 	Adapters::SetExtents(*s);
 	FlightOf(run.frames).Owe(s);
 }
+void GpuMarks(Run::GameRun& run, Upscale::ImageWork work, uint64_t id) { // it is through the frame's work with the upscaler's images
+	if (const uint64_t at = run.upscaler.ImagesDoneAt(work, id); at != 0) {
+		__atomic_store_n(reinterpret_cast<uint32_t*>(run.page.Page().Cpu() + (at - run.page.Page().Va())), static_cast<uint32_t>(id), __ATOMIC_RELEASE);
+	}
+}
 bool Opens(Run::GameRun& run, uint64_t id) { // its gate, looked at as the translator does
 	auto& word = const_cast<uint32_t&>(FlightOf(run.frames).Worker().GateWords()[id % Gpu::kSlots]);
 	return Soon([&] { return std::atomic_ref<uint32_t>(word).load(std::memory_order_acquire) == id; });
@@ -576,6 +581,7 @@ PICTURE_TEST(RunBeginsAHistoryBehindAFrameNeverReached) {
 	Starts(run);
 	CHECK(Soon([&] { return run.upscaler.Session().Running(); }));
 	for (const auto& [id, reached, reset]: {std::tuple {1ull, true, 1}, {2ull, true, 0}, {3ull, false, 0}, {4ull, true, 1}, {5ull, true, 0}}) {
+		if (!reached) run.upscaler.UsesImages(Upscale::ImageWork::Frame, id);
 		Owes(run, id);
 		run.frames.InputsPassed(id, reached);
 		CHECK(Opens(run, id));
@@ -584,7 +590,8 @@ PICTURE_TEST(RunBeginsAHistoryBehindAFrameNeverReached) {
 	}
 	run.upscaler.AskStop();
 	CHECK(Soon([&] { return run.upscaler.Session().Now().phase == Upscale::Phase::Off; }) && FakeBoard::g_images == 6); // (frame 3 may still write them: they stay)
-	FakeBoard::g_images = 0;
+	GpuMarks(run, Upscale::ImageWork::Frame, 3); // the GPU has got through it after all
+	CHECK(Soon([] { return FakeBoard::g_images == 0; }));
 }
 
 // RECORD throws every third frame away while the worker has it recorded ahead, and owes it again under its number: each gate opens once, and a stop waits for nobody.
@@ -1183,6 +1190,11 @@ PICTURE_TEST(RunAutomaticStartWaitsForRoom) {
 }
 
 namespace {
+// The GPU has got through a boundary's work with the upscaler's images: the marks that the translator puts behind it.
+void PassesTheImages(Run::GameRun& run, const Run::Boundary& out) {
+	if (out.gate != 0 || out.reads_images) GpuMarks(run, Upscale::ImageWork::Frame, out.id);
+	GpuMarks(run, Upscale::ImageWork::EarlyCopies, out.early_copies);
+}
 // A game's PSSR packets, one after the other, from 1080 lines in images of 1440 to 2160.
 struct Packets {
 	Run::GameRun& run;
@@ -1222,6 +1234,7 @@ struct Packets {
 		std::shared_ptr<Run::Written> written;
 		CHECK(run.frames.TakePacket(0x9000 + sent, body, static_cast<uint32_t>(std::size(body)), {}, &out, Run::WrittenNow(&written)));
 		if (out.id != 0) run.frames.InputsPassed(out.id, true);
+		PassesTheImages(run, out);
 		if (out.retire_id != 0) run.frames.OutputPassed(out.retire_id, true);
 		run.guides.Stage().FlipPassed();
 	}
@@ -1406,6 +1419,7 @@ struct AnyRoute {
 				CHECK(out.id == first);
 			}
 			if (out.id != 0) run.frames.InputsPassed(out.id, true);
+			PassesTheImages(run, out);
 			id = out.id;
 			run.guides.Stage().FlipPassed();
 		}
@@ -1476,6 +1490,7 @@ PICTURE_TEST(RunGuidesBesideAWaitingUpscaler) {
 			CHECK(game.guides == 50 && game.resets == 0 && game.follows == 50);
 			run.changes.SetFrameGen(FrameGenMode::Off);
 			Leaves(run);
+			CHECK(FakeBoard::g_images == 0);
 		}
 	}
 	g_pssr = false;

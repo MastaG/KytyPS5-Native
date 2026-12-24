@@ -37,7 +37,7 @@ const Switch kSwitches[] = {
     {"KYTY_HLX_PRERECORD", "1", "0", [](const Switches& s) { return s.helper.prerecord; }, false},
     {"KYTY_HLX_EARLY_START", "1", "0", [](const Switches& s) { return s.helper.early_start; }, false},
     {"KYTY_HLX_EARLY_RELEASE", "1", "0", [](const Switches& s) { return s.helper.early_release; }, false},
-    {"KYTY_HLX_DEFER_FREE", "1", "0", [](const Switches& s) { return s.helper.defer_free; }, false},
+    {"KYTY_HLX_DEFER_FREE", "0", "1", [](const Switches& s) { return s.helper.defer_free; }, true},
     {"KYTY_HLX_RT", "1", "0", [](const Switches& s) { return s.helper.realtime; }, false},
     {"KYTY_HLX_BACKEND", "vulkan", "d3d12", [](const Switches& s) { return s.helper.vulkan; }, false},
     {"KYTY_UPSCALER_FIT", "1", "0", [](const Switches& s) { return s.helper.fit_images; }, false},

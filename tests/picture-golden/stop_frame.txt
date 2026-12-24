@@ -123,11 +123,12 @@ title PPSA26344 02.002.000
   frames waiting:; in flight: 61; gates open for:
 
 [the worker looks: half a second after its release]
-  the helper is gone: no
+  the helper is gone: yes
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
-  helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight:; gates open for: 61
+  log: {"event":"hlx_stopped","ms":0,"available_mib_before":6000,"available_mib_after":6000}
 
 [the worker looks: a second and a half after it]
   the helper is gone: yes
@@ -135,4 +136,3 @@ title PPSA26344 02.002.000
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight:; gates open for: 61
-  log: {"event":"hlx_stopped","ms":0,"available_mib_before":6000,"available_mib_after":6000}
