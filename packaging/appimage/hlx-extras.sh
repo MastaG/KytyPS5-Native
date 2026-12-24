@@ -5,7 +5,7 @@
 #   <out>/helixsr/HelixSR-*.zip    the official HelixSR release, complete and unmodified (its licence allows
 #                                  redistribution only so, free of charge); kytyps5-run unpacks its FSR 4 DLL per user
 #   <out>/patches/<title id>.xml   ZiZc3's VI-Patch v1.9.5 (01.002.001, 01.002.002) with its port to 01.003.001
-#                                  (beta/patches), copied per game with every patch off
+#                                  (beta/patches), and beta/patches/*.xml; copied per game with every patch off
 #   <out>/hlx/spirv/               spirv-opt and spirv-val with their two libraries, from Arch's spirv-tools: for
 #                                  HelixSR's Vulkan kernels (kytyps5-dxc-vk), where the system has none
 #   <out>/licenses/                HelixSR's LICENSE and THIRD_PARTY_NOTICES.md, SPIRV-Tools' LICENSE
@@ -41,6 +41,8 @@ fetch https://github.com/ZiZc3/VI-Patch/releases/download/v1.9.5/PPSA38500-XML.z
 for v in 01.002.001 01.002.002; do unpack "$work/vi-patch.zip" $v/PPSA38500.xml "$work/vi-$v.xml"; done
 python3 "$src/beta/patches/merge.py" "$src/beta/patches/PPSA38500-01.003.001.json" "$out/patches/PPSA38500.xml" \
 	"$work/vi-01.002.001.xml" "$work/vi-01.002.002.xml"
+# The patch files kept here whole: Gran Turismo 7 and Rayman Legends Retold.
+cp "$src"/beta/patches/*.xml "$out/patches/"
 
 # NVIDIA's NGX SDK headers (DLSS SDK 310.9.x, 2026-10-16), the package's pin.
 ngx=https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/include

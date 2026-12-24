@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+Rayman Legends Retold 01.000.000. By huntyh.
+The game stops at a forced day-one update screen that needs PSN. The call that queues that screen is left out.
+Original bytes at 0x04a19fec: e80f98b2fe
+-->
+<Patch>
+  <TitleID>
+    <ID>PPSA34056</ID>
+  </TitleID>
+  <Metadata Title="Rayman Legends Retold" Name="Skip the forced update screen" Note="Starts without the day-one update screen, which needs PSN" Author="see the comment at the top" AppVer="01.000.000" AppElf="eboot.bin">
+    <PatchList>
+      <Line Type="bytes" Address="0x04a19fec" Value="9090909090" />
+    </PatchList>
+  </Metadata>
+</Patch>
