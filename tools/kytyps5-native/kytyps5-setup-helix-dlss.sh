@@ -176,7 +176,7 @@ while True:
         m = bar.search(line)
         if m:
             text = m.group(2).strip()
-            if not text.startswith("download"):  # (the download's own bar, 100 % at its end, is not the set-up's)
+            if not text.startswith("download"):  # (not the bar of the download itself, 100 % at its end)
                 percent = max(percent, int(m.group(1)))
             write(percent, text[:90] or "Building...")
         elif line.startswith(("downloading", "using", "shader compiler", "python", "done")):
