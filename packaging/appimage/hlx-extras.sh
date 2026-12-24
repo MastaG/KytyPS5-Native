@@ -43,6 +43,7 @@ python3 "$src/beta/patches/merge.py" "$src/beta/patches/PPSA38500-01.003.001.jso
 	"$work/vi-01.002.001.xml" "$work/vi-01.002.002.xml"
 # The patch files kept here whole: Gran Turismo 7 and Rayman Legends Retold.
 cp "$src"/beta/patches/*.xml "$out/patches/"
+cp "$src/beta/patches/LICENSE-GT7Patcher" "$out/licenses/"
 
 # NVIDIA's NGX SDK headers (DLSS SDK 310.9.x, 2026-10-16), the package's pin.
 ngx=https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/include
