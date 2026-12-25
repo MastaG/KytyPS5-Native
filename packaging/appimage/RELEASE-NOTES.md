@@ -19,7 +19,7 @@ the same name (or use AppImageUpdate / Gear Lever; the update information is emb
 | --- | --- | --- |
 | AMD BC-250 | yes | This build is made for the BC-250's PS5 APU (GPU `1002:13fe`) and its Zen 2 CPU. |
 | **Kernel with Valve's explicit sync** | highly recommended | SteamOS's kernel, or CachyOS with the [linux-cachyos-bc250](https://github.com/MastaG/linux-cachyos-bc250) kernels (explicit sync, the 40 CU unlock, the KFD patches). Without explicit sync every GPU mapping waits for all of the game's GPU work: streaming games stutter. |
-| VRAM 512 MB (BIOS) | yes, for large games | UMA Frame Buffer Size 512M, or `sudo ./bc250memcfg UMA_SIZE 512` ([bc250_memcfg](https://github.com/fanoush/bc250_memcfg)) on the stock BIOS. The rest of the 16 GB is RAM the games need. |
+| VRAM 256 MB (BIOS); 512 MB without linux-cachyos-bc250 | yes, for large games | UMA Frame Buffer Size 256M, or `sudo ./bc250memcfg UMA_SIZE 256` ([bc250_memcfg](https://github.com/fanoush/bc250_memcfg)) on the stock BIOS. The rest of the 16 GB is RAM the games need. 256 needs `amdgpu.bc250_dynamic_uma=1`; any other kernel needs 512. |
 | `ttm.pages_limit=3670016` | yes | 14 GiB of GTT (kernel command line). Without it games over 8 GiB stall while loading. |
 | `amdgpu.sched_policy=2 amdgpu.vm_update_mode=0 amdgpu.cwsr_enable=0` | yes | The game's async compute on KFD queues. Without them games heavy on it hang on a black screen. |
 | All compute units unlocked | recommended | 40 (36 or 38 on some boards) instead of the fused 24: `amdgpu.bc250_cc_write_mode=3` on linux-cachyos-bc250, [`tools/bc250-amdgpu`](https://github.com/MastaG/KytyPS5-Native/blob/bc250/tools/bc250-amdgpu/README.md) on SteamOS, or a umr-based unlock tool after boot (the driver then still reports the fused count). |

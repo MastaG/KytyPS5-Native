@@ -54,7 +54,7 @@ as a non-Steam application. Keep Steam's Proton compatibility override **disable
 for this Linux application. This path uses the distro's existing gaming session.
 
 Native GPU prerequisites from the emulator: for large games use approximately
-512 MiB reserved VRAM and a 14 GiB GTT limit (`ttm.pages_limit=3670016`). The
+256 MiB reserved VRAM (512 MiB without `amdgpu.bc250_dynamic_uma=1`) and a 14 GiB GTT limit (`ttm.pages_limit=3670016`). The
 upstream-recommended amdgpu settings are `sched_policy=2 vm_update_mode=0 cwsr_enable=0`.
 `--doctor` reports current values. This installer does not edit BIOS, kernel arguments,
 drivers, governor, clocks, initramfs, or boot entries.

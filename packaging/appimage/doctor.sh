@@ -28,10 +28,16 @@ else
 	mib=$((vram / 1048576))
 	if [ "$mib" -le 0 ]; then
 		warn "VRAM size unknown"
-	elif [ "$mib" -le 512 ]; then
+	elif [ "$mib" -lt 512 ] && [ "$(param amdgpu bc250_dynamic_uma)" != 1 ]; then # the rule of beta/packaging/prepare-system.py
+		warn "VRAM is ${mib} MiB, too small without amdgpu.bc250_dynamic_uma=1 (linux-cachyos-bc250): the screen's buffers run out. Add it to the kernel command line, or set 512 MiB"
+	elif [ "$mib" -lt 512 ]; then
+		ok "VRAM (UMA frame buffer) ${mib} MiB, with amdgpu.bc250_dynamic_uma=1"
+	elif [ "$(param amdgpu bc250_dynamic_uma)" = 1 ]; then
+		warn "VRAM is ${mib} MiB: 256 MiB is recommended with this kernel (BIOS: UMA Frame Buffer Size 256M), the rest is RAM the larger games need"
+	elif [ "$mib" -eq 512 ]; then
 		ok "VRAM (UMA frame buffer) ${mib} MiB"
 	else
-		warn "VRAM is ${mib} MiB: 512 MiB is recommended (BIOS: UMA Frame Buffer Size 512M), the rest is RAM the larger games need"
+		warn "VRAM is ${mib} MiB: 512 MiB is recommended (BIOS: UMA Frame Buffer Size 512M), or 256 MiB with linux-cachyos-bc250 and amdgpu.bc250_dynamic_uma=1; the rest is RAM the larger games need"
 	fi
 fi
 # Compute units as the driver counts them (KFD topology). Information only: a userspace unlock after boot (umr, as
