@@ -274,6 +274,7 @@ public:
 		}
 	}
 	[[nodiscard]] bool  Custom() const { return m_custom; }
+	[[nodiscard]] bool  CustomPad() const { return m_custom_pad; }
 	[[nodiscard]] float MouseSensitivity() const { return m_mouse_sensitivity; }
 
 	[[nodiscard]] std::size_t PadControl(std::size_t source) const {
@@ -816,6 +817,26 @@ int PollGamepadTouchPad(uint64_t now_ms) {
 	return GAMEPAD_TOUCHPAD_POLL_MS;
 }
 
+// A pad without any touch pad (an Xbox pad, one behind Steam Input): nothing on it gives the touch pad's click.
+bool PadLacksTouchPad(int id) {
+	auto* pad = id == Controller::HOST_INPUT_CONTROLLER_ID ? nullptr : SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
+	return pad != nullptr && !SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_TOUCHPAD) && SDL_GetNumGamepadTouchpads(pad) == 0;
+}
+
+// What the keymap gives a pad's button. By default the View / Back button toggles the gyro emulation; on a pad without a
+// touch pad it is the touch pad's click, which games ask for all the time (maps, menus; #85). A keymap of the player's
+// own and the pad's profile (the Home menu's mapping) say otherwise.
+std::size_t KeymapPadControl(const InputMap& map, int id, std::size_t source) {
+	static const auto touch_pad = ControlFromName("TouchPad");
+	static const auto gyro      = ControlFromName("GyroToggle");
+	const auto        control   = map.PadControl(source);
+	if (control == gyro && !map.CustomPad() && source < PAD_SOURCES.size() &&
+	    PAD_SOURCES[source].button == SDL_GAMEPAD_BUTTON_BACK && PadLacksTouchPad(id)) {
+		return touch_pad;
+	}
+	return control;
+}
+
 } // namespace
 
 void HostInputPadButton(int id, int button, bool down) {
@@ -824,7 +845,7 @@ void HostInputPadButton(int id, int button, bool down) {
 		ApplyPadControl(id, map->binds[source].control, source, down, map->binds[source].value);
 		return;
 	}
-	ApplyPadControl(id, GetInputMap().PadControl(source), source, down);
+	ApplyPadControl(id, KeymapPadControl(GetInputMap(), id, source), source, down);
 }
 
 void HostInputPadTrigger(int id, bool left, int value) {

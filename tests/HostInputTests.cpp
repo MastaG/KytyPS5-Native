@@ -55,6 +55,13 @@ SDL_GamepadType GetGamepadType(SDL_Gamepad* pad) {
 	const auto id = reinterpret_cast<uintptr_t>(pad);
 	return id == 3 ? SDL_GAMEPAD_TYPE_STANDARD : id == 2 ? SDL_GAMEPAD_TYPE_PS5 : SDL_GAMEPAD_TYPE_XBOX360;
 }
+// The Xbox pad has no touch pad, the DualSense one and the Steam Controller two.
+int GetNumGamepadTouchpads(SDL_Gamepad* pad) {
+	return static_cast<int>(reinterpret_cast<uintptr_t>(pad)) - 1;
+}
+bool GamepadHasButton(SDL_Gamepad* pad, SDL_GamepadButton button) {
+	return button != SDL_GAMEPAD_BUTTON_TOUCHPAD || GetNumGamepadTouchpads(pad) > 0;
+}
 Sint16 GetGamepadAxis(SDL_Gamepad*, SDL_GamepadAxis axis) {
 	return physical_stick[axis == SDL_GAMEPAD_AXIS_LEFTY ? 1 : 0];
 }
@@ -82,6 +89,8 @@ SDL_MouseButtonFlags GetMouseState(float* x, float* y) {
 #define SDL_GetGamepadProduct Fake::GetGamepadProduct
 #define SDL_GetGamepadType    Fake::GetGamepadType
 #define SDL_GetGamepadAxis   Fake::GetGamepadAxis
+#define SDL_GetNumGamepadTouchpads Fake::GetNumGamepadTouchpads
+#define SDL_GamepadHasButton       Fake::GamepadHasButton
 #define SDL_GetTicks         Fake::GetTicks
 #define SDL_WaitEventTimeout Fake::WaitEventTimeout
 #define SDL_HideCursor       Fake::HideCursor
@@ -93,6 +102,8 @@ SDL_MouseButtonFlags GetMouseState(float* x, float* y) {
 #undef SDL_GetGamepadProduct
 #undef SDL_GetGamepadType
 #undef SDL_GetGamepadAxis
+#undef SDL_GetNumGamepadTouchpads
+#undef SDL_GamepadHasButton
 #undef SDL_GetTicks
 #undef SDL_WaitEventTimeout
 #undef SDL_HideCursor
@@ -354,6 +365,22 @@ void TestProfileSoftAndFullPull() {
 	HostInputPadTrigger(2, true, 0);
 }
 
+// The View button is the touch pad's click on a pad without one (#85), and a keymap of the player's own is left alone.
+void TestViewButtonWithoutTouchPad() {
+	Inputs inputs;
+	Check(PadLacksTouchPad(1) && !PadLacksTouchPad(2) && !PadLacksTouchPad(3), "which pads have a touch pad");
+	Check(!PadLacksTouchPad(9) && !PadLacksTouchPad(HOST_INPUT_CONTROLLER_ID), "no pad: nothing to replace");
+	const auto back = InputMap::SourceFromButton(SDL_GAMEPAD_BUTTON_BACK);
+	Check(GetInputMap().CustomPad() && KeymapPadControl(GetInputMap(), 1, back) == GetInputMap().PadControl(back),
+	      "the player's own keymap was changed");
+	Config::Load({}); // last: the other tests' keymap goes
+	const InputMap defaults;
+	Check(!defaults.CustomPad(), "a keymap of the player's own is left");
+	Check(KeymapPadControl(defaults, 1, back) == ControlFromName("TouchPad"), "View did not click the touch pad on an Xbox pad");
+	Check(KeymapPadControl(defaults, 2, back) == ControlFromName("GyroToggle"), "a DualSense lost its gyro toggle");
+	Check(KeymapPadControl(defaults, 3, back) == ControlFromName("GyroToggle"), "a Steam Controller lost its gyro toggle");
+}
+
 // title-defaults/<title id>.json "controllers": the running game's block for the pad's kind applies under the user's
 // own lines for that game and over the user's lines for every game; other kinds' blocks are not read, nothing is saved.
 void TestShippedDefaults() {
@@ -492,6 +519,7 @@ int main() {
 	TestShippedDefaults();
 	TestProfileStore();
 	TestMenuLists();
+	TestViewButtonWithoutTouchPad();
 	std::filesystem::remove_all(g_profile_dir);
 	Config::Shutdown();
 	return 0;
