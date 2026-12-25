@@ -56,6 +56,18 @@ int KYTY_SYSV_ABI SaveDataDialogProgressBarSetValue(int target, uint32_t rate);
 
 } // namespace SaveDataDialog
 
+namespace PlayGoDialog {
+
+int KYTY_SYSV_ABI PlayGoDialogInitialize();
+int KYTY_SYSV_ABI PlayGoDialogTerminate();
+int KYTY_SYSV_ABI PlayGoDialogOpen(const void* param);
+int KYTY_SYSV_ABI PlayGoDialogClose();
+int KYTY_SYSV_ABI PlayGoDialogUpdateStatus();
+int KYTY_SYSV_ABI PlayGoDialogGetStatus();
+int KYTY_SYSV_ABI PlayGoDialogGetResult(void* result);
+
+} // namespace PlayGoDialog
+
 namespace MsgDialog {
 
 int KYTY_SYSV_ABI MsgDialogInitialize();
