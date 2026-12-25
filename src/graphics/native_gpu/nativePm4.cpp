@@ -8644,17 +8644,43 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					}
 				}
 				// Expanded: the pairs the copy took, as SETs in the table's order, each written by the expansion.
-				for (uint32_t i = 0; i < num && !verbatim; i++) {
+				uint32_t rest = verbatim ? num : 0;
+				if (op == IT_SET_CONTEXT_REG_INDIRECT && !verbatim) {
+					// The most of them, a few hundred registers a draw: the room for all is made once.
+					const size_t at = body.size();
+					body.resize(at + 3 * size_t {num});
+					uint32_t*      out    = body.data() + at;
+					const uint32_t header = Pkt3(IT_SET_CONTEXT_REG, 2, false);
+					for (; rest < num; rest++) {
+						const uint32_t raw = pairs[2 * rest];
+						const uint32_t off = Normalize(raw);
+						if (raw == kSentinelOffset) {
+							continue;
+						}
+						const uint32_t value = pairs[2 * rest + 1];
+						out[0]               = header;
+						out[1]               = off;
+						if (off < RegFile::kDense && kCxFlags[off] == 0) { // no patch and no side effect, as in the walk above
+							out[2] = value;
+							if (cp_shadow) {
+								wcx[off] = static_cast<uint8_t>(RegWriter::Expanded);
+							}
+						} else {
+							out[2] = PatchContext(off, value);
+							writer(wcx, off, RegWriter::Expanded);
+						}
+						out += 3;
+					}
+					body.resize(static_cast<size_t>(out - body.data()));
+				}
+				for (uint32_t i = rest; i < num; i++) {
 					const uint32_t raw   = pairs[2 * i];
 					const uint32_t value = pairs[2 * i + 1];
 					const uint32_t off   = Normalize(raw);
 					if (raw == kSentinelOffset) {
 						continue;
 					}
-					if (op == IT_SET_CONTEXT_REG_INDIRECT) {
-						writer(wcx, off, RegWriter::Expanded);
-						EmitSet(body, IT_SET_CONTEXT_REG, off, PatchContext(off, value), false);
-					} else if (op == IT_SET_SH_REG_INDIRECT) {
+					if (op == IT_SET_SH_REG_INDIRECT) {
 						if (off != kShNop) {
 							writer(wsh, off, RegWriter::Expanded);
 							EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, value), off >= kShComputeBase);
