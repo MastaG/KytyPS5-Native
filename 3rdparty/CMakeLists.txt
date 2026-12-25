@@ -274,9 +274,26 @@ if (NOT TARGET FFmpeg::ffmpeg)
 	add_library(FFmpeg::ffmpeg ALIAS ffmpeg)
 endif()
 
-file(GLOB LIBATRAC9_SOURCES LibAtrac9/C/src/*.c)
+# LibAtrac9 is built from a copy with patches/libatrac9-bounds.patch: the submodule is another project's repository and
+# stays as it is. The ceiling keeps git from taking the copy for a part of this repository and skipping the patch.
+set(kyty_atrac9_dir "${CMAKE_CURRENT_BINARY_DIR}/libatrac9-patched")
+set(kyty_atrac9_patch "${CMAKE_CURRENT_SOURCE_DIR}/patches/libatrac9-bounds.patch")
+file(GLOB kyty_atrac9_files CONFIGURE_DEPENDS LibAtrac9/C/src/*.c LibAtrac9/C/src/*.h)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${kyty_atrac9_patch}" ${kyty_atrac9_files})
+file(REMOVE_RECURSE "${kyty_atrac9_dir}")
+file(COPY ${kyty_atrac9_files} DESTINATION "${kyty_atrac9_dir}")
+execute_process(
+	COMMAND "${CMAKE_COMMAND}" -E env "GIT_CEILING_DIRECTORIES=${CMAKE_CURRENT_BINARY_DIR}"
+		"${GIT_EXECUTABLE}" apply --ignore-whitespace --verbose "${kyty_atrac9_patch}"
+	WORKING_DIRECTORY "${kyty_atrac9_dir}"
+	RESULT_VARIABLE kyty_atrac9_result
+	ERROR_VARIABLE kyty_atrac9_output)
+if(NOT kyty_atrac9_result EQUAL 0 OR NOT kyty_atrac9_output MATCHES "Applied patch unpack.c cleanly")
+	message(FATAL_ERROR "LibAtrac9: ${kyty_atrac9_patch} was not applied: ${kyty_atrac9_output}")
+endif()
+file(GLOB LIBATRAC9_SOURCES "${kyty_atrac9_dir}/*.c")
 add_library(LibAtrac9 STATIC ${LIBATRAC9_SOURCES})
-target_include_directories(LibAtrac9 PUBLIC LibAtrac9/C/src)
+target_include_directories(LibAtrac9 PUBLIC "${kyty_atrac9_dir}")
 if(MSVC)
 	target_compile_options(LibAtrac9 PRIVATE /W0)
 endif()
