@@ -14,9 +14,9 @@
 # By default Steam is unloaded while the game runs: Steam and its web helpers hold 2-3 GB of RAM that a
 # big PS5 game needs (Gran Turismo 7 uses ~12.6 of 14.8 GB). It comes back on any exit. --keep-steam
 # leaves Steam running (enough for smaller games; its overlay and menu stay).
-# With Steam unloaded, Decky's plugins are turned off too, through Decky's own disable call (the one its
-# plugin menu makes), and back on when the game is left: kytyps5-decky.py. ~/.config/KytyPS5-Native/keep-plugins
-# lists plugin names to leave on (one a line; * leaves them all on). KytyPS5-Native itself always stays on.
+# With Steam unloaded, Decky's service is stopped too and started again when the game is left: kytyps5-decky.py.
+# Without the right to stop it, its plugins but KytyPS5-Native are turned off. ~/.config/KytyPS5-Native/keep-plugins
+# lists plugin names to leave on (one a line; * leaves them all on; KytyPS5-Native keeps the service).
 # ~/.config/KytyPS5-Native/boot.webm plays before the game and exit.webm when the game is left from the
 # in-game menu (PS button). A missing file plays nothing. Games run in HDR when gamescope outputs it;
 # ~/.config/KytyPS5-Native/sdr (the plugin's HDR toggle turned off) keeps them in SDR.
@@ -417,9 +417,9 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 		if systemctl --user is-active -q gamescope-mangoapp.service 2>/dev/null; then
 			touch "$SHARE/.mangoapp-was-on"; systemctl --user stop gamescope-mangoapp.service
 		fi
-		# Decky and its plugins run without Steam and hold memory the game needs: Decky turns them off, as
-		# its plugin menu does (see kytyps5-decky.py), and they come back when the game is left. Steam is
-		# stopped by now, so no frontend holds Decky's websocket.
+		# Decky and its plugins run without Steam and hold memory the game needs: they are stopped (see
+		# kytyps5-decky.py) and come back when the game is left. Steam is stopped by now, so no frontend
+		# holds Decky's websocket.
 		timeout 90 python3 "$HERE/kytyps5-decky.py" disable >> "$LOG" 2>&1
 	fi
 fi

@@ -385,9 +385,9 @@ function PluginsTab({ view, state }: { view: PluginView; state: State }) {
         <Field
           label="Turned off while a game runs"
           description={
-            "Steam is unloaded while a game runs, but Decky plugins keep running and hold memory the game needs. " +
-            "They are turned off at the start (the way Decky's own menu does) and back on when you leave the game. " +
-            "Turn one on here to leave it running. This Decky plugin always stays on"
+            "Steam is unloaded while a game runs, but Decky and its plugins would keep running and hold memory the game " +
+            "needs. They are stopped at the start and come back when you leave the game. " +
+            "Turn one on here to leave it running; Decky and this plugin then stay on too"
           }
         />
         {state.plugins.length === 0 && <Field label="No other Decky plugin installed" />}
