@@ -883,6 +883,14 @@ void TestPortGainAndValidation() {
 		Check(AudioOut2::AudioOut2PortSetAttributes(port, AsAttribute(&attribute), 1) ==
 		          static_cast<int32_t>(0x80268001u), "malformed gain was accepted");
 	}
+	const std::array longer {0.125f, 0.75f, 9.0f, -1.0f, 0.0f, 0.0f, 0.0f, 0.0f}; // more gains than channels: the first two count
+	SetAttribute(port, 1, longer);
+	SetPcm(port, pcm.data());
+	check_output({0.125f, 0.75f}, 0.75f);
+	const Attribute uneven {1, 0, &longer, sizeof(gain) + 1};
+	Check(AudioOut2::AudioOut2PortSetAttributes(port, AsAttribute(&uneven), 1) == static_cast<int32_t>(0x80268001u),
+	      "gains with a part of one were accepted");
+	SetAttribute(port, 1, gain);
 	SetPcm(port, pcm.data());
 	const Attribute duplicates[] {{0, 0, &replacement, sizeof(replacement)},
 	                              {1, 0, &gain, sizeof(gain)}, {1, 0, &gain, sizeof(gain)}};

@@ -1043,10 +1043,19 @@ int KYTY_SYSV_ABI AudioOut2PortSetAttributes(AudioOut2PortHandle       port,
 			}
 			case AUDIO_OUT2_PORT_ATTRIBUTE_ID_GAIN: {
 				const auto channels = audioout2_data_format_channels(state->data_format);
+				// One gain a channel, in the port's order. A title may hand over more than the port has channels (8 for a stereo
+				// port, read in a title's code by Project Ariel): the first ones count, refusing them took the samples along.
+				const bool longer = attribute.value_size > channels * sizeof(float) && attribute.value_size % sizeof(float) == 0;
 				if (attribute.value_size != channels * sizeof(float)) {
+					char line[128];
+					std::snprintf(line, sizeof(line), "[audio-api] %zu bytes of gains for a port of %u channels: %s",
+					              static_cast<size_t>(attribute.value_size), channels, longer ? "the first ones taken" : "refused");
+					Common::Live::StatOnce("audio2-gain-size", line);
+				}
+				if (attribute.value_size != channels * sizeof(float) && !longer) {
 					return AUDIO_OUT2_ERROR_INVALID_PARAM;
 				}
-				std::memcpy(gains.data(), attribute.value, attribute.value_size);
+				std::memcpy(gains.data(), attribute.value, channels * sizeof(float));
 				for (uint32_t ch = 0; ch < channels; ch++) {
 					if (!std::isfinite(gains[ch]) || gains[ch] < 0.0f) {
 						return AUDIO_OUT2_ERROR_INVALID_PARAM;
