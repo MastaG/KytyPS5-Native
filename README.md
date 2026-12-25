@@ -51,7 +51,7 @@ rename it, run `--add-shortcuts` (and `--install-desktop`) again.
 | --- | --- | --- |
 | **AMD BC-250** | yes | The build targets the BC-250's PS5 APU (GPU `1002:13fe`) and its Zen 2 CPU (x86-64-v3). Ordinary PC GPUs do not work. |
 | **A kernel with Valve's explicit sync** (`AMDGPU_VM_EXPLICIT_SYNC`) | highly recommended | SteamOS's kernel, or CachyOS with the [linux-cachyos-bc250](https://github.com/MastaG/linux-cachyos-bc250) kernels, which carry it (patches 0030/0031) together with the BC-250 amdgpu patches: the 40 CU unlock, KFD end-of-pipe events and TLB flushes, deferred TLB flushes (0032), partial unmaps that keep the rest of a mapping mapped (0033: fixes GPU page faults on 7.4-rc5, and Kyty then skips its PRT pre-splits), several pages mapped per CPU fault on GPU memory (0034), fast bulk unmaps (0035), page-table updates a running GPU job sees without ending it (0036, which the streaming title defaults use) and opt-in 2 MiB CPU mappings of GPU memory (0037, `amdgpu.bc250_huge_fault=1`). Without explicit sync every change to the game's GPU memory map waits for all of the game's GPU work, and games that stream their assets stutter. The game's log says `this kernel takes no AMDGPU_VM_EXPLICIT_SYNC` when it is missing. |
-| **VRAM 512 MB** in the BIOS | yes, for large games | The rest of the 16 GB is RAM: large games use 12-14 GB of it. Modded P3.00 "Chipset Menu" BIOS: *Chipset → GFX Configuration → UMA Frame Buffer Size → 512M*. Stock BIOS, without flashing: `sudo ./bc250memcfg UMA_SIZE 512` with [bc250_memcfg](https://github.com/fanoush/bc250_memcfg). `cat /sys/class/drm/card*/device/mem_info_vram_total` then shows 536870912. |
+| **VRAM 256 MB** in the BIOS (512 MB without linux-cachyos-bc250) | yes, for large games | The rest of the 16 GB is RAM: large games use 12-14 GB of it. Modded P3.00 "Chipset Menu" BIOS: *Chipset → GFX Configuration → UMA Frame Buffer Size → 256M*. Stock BIOS, without flashing: `sudo ./bc250memcfg UMA_SIZE 256` with [bc250_memcfg](https://github.com/fanoush/bc250_memcfg). `cat /sys/class/drm/card*/device/mem_info_vram_total` then shows 268435456. **256 MB** with linux-cachyos-bc250 (`amdgpu.bc250_dynamic_uma=1` on the kernel command line, which its `bc250-fixes` adds on Limine systems; set it first), **512 MB** with any other kernel. With 512 use 512M, 512 and 536870912 instead. If the board does not start with a new value, clear the CMOS (jumper CLRCMOS1): that brings back the stock split. |
 | **`ttm.pages_limit=3670016`** | yes | 14 GiB of GTT. Without it games over 8 GiB of memory stall while loading. |
 | **`amdgpu.sched_policy=2 amdgpu.vm_update_mode=0 amdgpu.cwsr_enable=0`** | yes | Lets Kyty run the game's async compute on KFD queues. Without them games heavy on async compute stop on a black screen or are unplayable. They apply to every program on the board. |
 | **All compute units unlocked** | recommended | 40 on most boards (36 or 38 on some) instead of the fused 24, about 60% of the GPU. Either `amdgpu.bc250_cc_write_mode=3` on linux-cachyos-bc250 (or the module from [`tools/bc250-amdgpu`](tools/bc250-amdgpu/README.md) on SteamOS), or a tool that unlocks them after boot through umr. After a umr unlock the driver still reports the fused count, so `--doctor` only shows the number. |
@@ -258,7 +258,7 @@ installer, if you use it).
 | | Requirement |
 | --- | --- |
 | Hardware | AMD BC-250 (GPU `1002:13fe`). Ordinary PC GPUs are not supported. |
-| BIOS | **512 MB UMA / VRAM.** On the modded P3.00 "Chipset Menu" BIOS: *Chipset → GFX Configuration → UMA Frame Buffer Size → 512M*. On the stock BIOS, set it without flashing with [bc250_memcfg](https://github.com/fanoush/bc250_memcfg): `sudo ./bc250memcfg UMA_SIZE 512`. More VRAM takes RAM that games need. |
+| BIOS | **UMA / VRAM: 256 MB** with linux-cachyos-bc250 (`amdgpu.bc250_dynamic_uma=1` on the kernel command line, which its `bc250-fixes` adds on Limine systems; set it first), **512 MB** with any other kernel. On the modded P3.00 "Chipset Menu" BIOS: *Chipset → GFX Configuration → UMA Frame Buffer Size → 256M*. On the stock BIOS, set it without flashing with [bc250_memcfg](https://github.com/fanoush/bc250_memcfg): `sudo ./bc250memcfg UMA_SIZE 256`. More VRAM takes RAM that games need. |
 | System | SteamOS 3.9 (tested: 3.9.5), CachyOS (tested), or another x86-64 Linux with glibc 2.38+, a working amdgpu/Mesa (RADV) stack and systemd. |
 | GPU driver | **The patched BC-250 amdgpu with its compute units unlocked: 36 or more active** (40 on most boards, 36 or 38 on some; the stock driver leaves 24, about 60% of the GPU). See [Patched amdgpu](#required-patched-amdgpu-all-compute-units). `--doctor` checks it. |
 | RAM | 16 GB (the BC-250's). Large games use about 13–14 GB of it; see [Memory](#memory-why-the-session-matters). |
@@ -654,9 +654,9 @@ the options.
 ## Requirements
 
 - BC-250 with SteamOS (tested), stock or patched amdgpu
-- Big games (Gran Turismo 7, Astro Bot): the modded P3.00 "Chipset Menu" BIOS with VRAM 512 MB
+- Big games (Gran Turismo 7, Astro Bot): the modded P3.00 "Chipset Menu" BIOS with VRAM 256 MB (512 without linux-cachyos-bc250)
   (Chipset > GFX Configuration > UMA Frame Buffer Size). More VRAM takes the RAM games need.
-  On the stock BIOS: `sudo ./bc250memcfg UMA_SIZE 512` with [bc250_memcfg](https://github.com/fanoush/bc250_memcfg), no flashing
+  On the stock BIOS: `sudo ./bc250memcfg UMA_SIZE 256` with [bc250_memcfg](https://github.com/fanoush/bc250_memcfg), no flashing
 - GTT 14 GiB (`ttm.pages_limit=3670016`). Without it games over 8 GiB of guest memory stall loading
 - Recommended: `options amdgpu sched_policy=2 vm_update_mode=0 cwsr_enable=0`, or the patched amdgpu
 

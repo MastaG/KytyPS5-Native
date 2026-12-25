@@ -69,6 +69,7 @@
 #include <ctime>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 #include <thread>
@@ -4431,6 +4432,135 @@ void V2PanelShadow(ImDrawList* draw, ImVec2 a, ImVec2 b, float rounding, float s
 	}
 }
 
+// A card in the middle of the screen over a dim: the question, its lines, and the answers side by side as button shapes at the right.
+// The answers carry their own button icons (`icon`; the first, Cross, on the left), or one of them has the focus and the controls' hint
+// is at the left. The menu's dialogs and the game's message boxes (DrawMessageCard).
+struct V2Card {
+	struct Button {
+		std::string           label;
+		std::optional<V2Icon> icon;
+	};
+	std::string              title; // "" none
+	std::vector<std::string> lines;
+	bool                     bright = false; // the lines are the message itself, not a remark under a title
+	std::vector<Button>      buttons;
+	int                      focus = -1;
+	std::vector<V2Prompt>    hints;
+	float                    bar    = -1.0f; // 0..1: a progress bar under the lines
+	float                    scroll = 0.0f;  // lines too long for the screen: how far down, in pixels
+};
+struct V2CardResult {
+	int   hovered    = -1;   // the button under the mouse
+	float max_scroll = 0.0f; // 0: the lines fit
+};
+V2CardResult V2DrawCard(ImFont* font, ImVec2 display, const V2Card& card) {
+	V2CardResult result;
+	const float  s      = std::max(display.y / 2160.0f, 0.3f); // sizes for 4K, as in DrawGameMenuV2
+	const float  f_body = 56.0f * s, f_head = 72.0f * s, f_desc = 48.0f * s, f_small = 40.0f * s;
+	const ImU32  c_text = IM_COL32(236, 238, 244, 255), c_grey = IM_COL32(160, 166, 180, 255), c_accent = IM_COL32(120, 170, 255, 255);
+	auto*        bg     = ImGui::GetBackgroundDrawList();
+	const float  cw     = std::min(1500.0f * s, display.x * 0.9f);
+	const float  cpad   = 64.0f * s;
+	const float  tw     = cw - 2.0f * cpad;
+	const float  bh     = f_body * 1.9f; // button height
+	const size_t nb     = card.buttons.size();
+	float        lines  = 0.0f;
+	for (const auto& l: card.lines) lines += V2TextSize(font, f_desc, l.c_str(), tw).y + 10.0f * s;
+	const float rest = cpad + (card.title.empty() ? 0.0f : f_head + 24.0f * s) + (card.bar >= 0.0f ? 64.0f * s : 0.0f) +
+	                   (nb > 0 ? 40.0f * s + bh : 0.0f) + cpad;
+	const float room  = std::max(display.y * 0.9f - rest, f_desc);
+	const float shown = std::min(lines, room);
+	result.max_scroll = lines - shown;
+	const float  scroll = std::clamp(card.scroll, 0.0f, result.max_scroll);
+	const float  ch     = rest + shown;
+	const ImVec2 c0((display.x - cw) * 0.5f, (display.y - ch) * 0.5f);
+	bg->AddRectFilled({0.0f, 0.0f}, display, IM_COL32(0, 0, 0, 150));
+	V2PanelShadow(bg, c0, {c0.x + cw, c0.y + ch}, 28.0f * s, s);
+	bg->AddRectFilled(c0, {c0.x + cw, c0.y + ch}, IM_COL32(22, 25, 33, 248), 28.0f * s);
+	bg->AddRect(c0, {c0.x + cw, c0.y + ch}, IM_COL32(255, 255, 255, 28), 28.0f * s, 0, 2.0f * s);
+	float cy = c0.y + cpad;
+	if (!card.title.empty()) {
+		bg->AddText(font, f_head, {c0.x + cpad, cy}, c_text, card.title.c_str());
+		cy += f_head + 24.0f * s;
+	}
+	if (result.max_scroll > 0.0f) bg->PushClipRect({c0.x, cy}, {c0.x + cw, cy + shown}, true);
+	float ly = cy - scroll;
+	for (const auto& l: card.lines) {
+		bg->AddText(font, f_desc, {c0.x + cpad, ly}, card.bright ? c_text : c_grey, l.c_str(), nullptr, tw);
+		ly += V2TextSize(font, f_desc, l.c_str(), tw).y + 10.0f * s;
+	}
+	if (result.max_scroll > 0.0f) {
+		bg->PopClipRect();
+		const float bar = shown * shown / lines, at = cy + (shown - bar) * scroll / result.max_scroll;
+		bg->AddRectFilled({c0.x + cw - cpad * 0.5f, at}, {c0.x + cw - cpad * 0.5f + 6.0f * s, at + bar}, c_grey, 3.0f * s);
+	}
+	cy += shown;
+	if (card.bar >= 0.0f) {
+		cy += 40.0f * s;
+		const float full = c0.x + cpad + tw, part = c0.x + cpad + tw * std::min(card.bar, 1.0f);
+		bg->AddRectFilled({c0.x + cpad, cy}, {full, cy + 24.0f * s}, IM_COL32(255, 255, 255, 30), 12.0f * s);
+		if (card.bar > 0.0f) bg->AddRectFilled({c0.x + cpad, cy}, {std::max(part, c0.x + cpad + 24.0f * s), cy + 24.0f * s}, c_accent, 12.0f * s);
+		cy += 24.0f * s;
+	}
+	if (nb == 0) return result;
+	cy += 40.0f * s;
+	const float              bpad = 40.0f * s, bgap = 32.0f * s, isz = f_body;
+	std::vector<float>       widths;
+	std::vector<std::string> labels;
+	float                    total = bgap * static_cast<float>(nb - 1);
+	for (const auto& b: card.buttons) {
+		const float iw = !b.icon ? 0.0f : (*b.icon == V2Icon::L1 || *b.icon == V2Icon::R1 ? isz * 1.5f : isz * 0.85f) + isz * 0.35f;
+		const float whole = 2.0f * bpad + iw + V2TextSize(font, f_body, b.label.c_str()).x;
+		labels.push_back(b.label);
+		widths.push_back(whole);
+		total += whole;
+	}
+	if (total > tw) { // the widest are cut, to one width that uses the room the others leave
+		float               left_room = tw - bgap * static_cast<float>(nb - 1), most = 0.0f;
+		std::vector<float>  sorted    = widths;
+		std::sort(sorted.begin(), sorted.end());
+		for (size_t i = 0; i < nb; i++) {
+			most = left_room / static_cast<float>(nb - i);
+			if (sorted[i] > most) break;
+			left_room -= sorted[i];
+		}
+		total = bgap * static_cast<float>(nb - 1);
+		for (size_t i = 0; i < nb; i++) {
+			if (widths[i] > most) {
+				labels[i] = V2Fit(font, f_body, labels[i], most - 2.0f * bpad);
+				widths[i] = most;
+			}
+			total += widths[i];
+		}
+	}
+	const ImVec2 mouse = ImGui::GetIO().MousePos;
+	const float  left  = c0.x + cw - cpad - total;
+	float        bx    = left;
+	for (size_t i = 0; i < nb; i++) {
+		const auto& b     = card.buttons[i];
+		const bool  focus = static_cast<int>(i) == card.focus;
+		bg->AddRectFilled({bx, cy}, {bx + widths[i], cy + bh}, IM_COL32(255, 255, 255, focus ? 64 : (b.icon && i == 0) ? 30 : 16), bh * 0.5f);
+		if (focus) bg->AddRect({bx, cy}, {bx + widths[i], cy + bh}, c_text, bh * 0.5f, 0, 3.0f * s);
+		float tx = bx + bpad;
+		if (b.icon) tx += V2DrawIcon(bg, font, *b.icon, {tx, cy + (bh - isz) * 0.5f}, isz, c_text) + isz * 0.35f;
+		bg->AddText(font, f_body, {tx, cy + (bh - f_body) * 0.5f}, focus || b.icon ? c_text : c_grey, labels[i].c_str());
+		if (mouse.x >= bx && mouse.x < bx + widths[i] && mouse.y >= cy && mouse.y < cy + bh) result.hovered = static_cast<int>(i);
+		bx += widths[i] + bgap;
+	}
+	float need = 0.0f;
+	for (const V2Prompt& h: card.hints) need += f_small * 1.3f + V2TextSize(font, f_small, h.label.c_str()).x + 32.0f * s;
+	if (c0.x + cpad + need <= left) { // the hint, small, at the left of the buttons
+		float       hx = c0.x + cpad;
+		const float hy = cy + (bh - f_small) * 0.5f;
+		for (const V2Prompt& h: card.hints) {
+			hx += V2DrawIcon(bg, font, h.icon, {hx, hy}, f_small, c_grey) + f_small * 0.3f;
+			bg->AddText(font, f_small, {hx, hy}, c_grey, h.label.c_str());
+			hx += V2TextSize(font, f_small, h.label.c_str()).x + 32.0f * s;
+		}
+	}
+	return result;
+}
+
 void DrawGameMenuV2(vk::Extent2D extent, const MenuState& state) {
 	const ImVec2 display(static_cast<float>(extent.width), static_cast<float>(extent.height));
 	const float  s      = std::max(display.y / 2160.0f, 0.3f); // sizes below are for 4K
@@ -4495,68 +4625,19 @@ void DrawGameMenuV2(vk::Extent2D extent, const MenuState& state) {
 		return;
 	}
 
-	// A dialog answered with buttons (Exit, Restart, Keep, Restart now): a card in the middle of the screen over a dim,
-	// the question, its lines, and the answers side by side as button shapes.
+	// A dialog answered with buttons (Exit, Restart, Keep, Restart now).
 	if (!p.prompts.empty() || p.card) {
-		auto*       bg    = ImGui::GetBackgroundDrawList();
-		const float cw    = std::min(1500.0f * s, display.x * 0.9f);
-		const float cpad  = 64.0f * s;
-		const float tw    = cw - 2.0f * cpad;
-		const float bh    = f_body * 1.9f; // button height
-		float       ch    = cpad + f_head + 24.0f * s;
-		for (const auto& l: p.header) ch += V2TextSize(font, f_desc, l.c_str(), tw).y + 10.0f * s;
-		ch += 40.0f * s + bh + cpad;
-		const ImVec2 c0((display.x - cw) * 0.5f, (display.y - ch) * 0.5f);
-		bg->AddRectFilled({0.0f, 0.0f}, display, IM_COL32(0, 0, 0, 150));
-		V2PanelShadow(bg, c0, {c0.x + cw, c0.y + ch}, 28.0f * s, s);
-		bg->AddRectFilled(c0, {c0.x + cw, c0.y + ch}, IM_COL32(22, 25, 33, 248), 28.0f * s);
-		bg->AddRect(c0, {c0.x + cw, c0.y + ch}, IM_COL32(255, 255, 255, 28), 28.0f * s, 0, 2.0f * s);
-		float cy = c0.y + cpad;
-		bg->AddText(font, f_head, {c0.x + cpad, cy}, c_text, p.title.c_str());
-		cy += f_head + 24.0f * s;
-		for (const auto& l: p.header) {
-			bg->AddText(font, f_desc, {c0.x + cpad, cy}, c_grey, l.c_str(), nullptr, tw);
-			cy += V2TextSize(font, f_desc, l.c_str(), tw).y + 10.0f * s;
+		V2Card card;
+		card.title = p.title;
+		card.lines = p.header;
+		if (p.card) {
+			for (const auto& r: p.rows) card.buttons.push_back({r.label, std::nullopt});
+			card.focus = sel;
+			card.hints = {{V2Icon::Cross, "Select"}, {V2Icon::Circle, "Cancel"}};
+		} else {
+			for (const auto& pr: p.prompts) card.buttons.push_back({pr.label, pr.icon});
 		}
-		cy += 40.0f * s;
-		// The buttons, right-aligned: a prompt dialog's answers with their button icons (the first, Cross, on the left), or
-		// a card's rows as focusable buttons with the controls' hint at the left.
-		const float bpad = 40.0f * s, bgap = 32.0f * s, isz = f_body;
-		const size_t       nb = p.card ? p.rows.size() : p.prompts.size();
-		std::vector<float> widths;
-		float              total = 0.0f;
-		for (size_t i = 0; i < nb; i++) {
-			float iw = 0.0f;
-			if (!p.card) {
-				const V2Icon ic = p.prompts[i].icon;
-				iw              = (ic == V2Icon::L1 || ic == V2Icon::R1 ? isz * 1.5f : isz * 0.85f) + isz * 0.35f;
-			}
-			const std::string& label = p.card ? p.rows[i].label : p.prompts[i].label;
-			widths.push_back(2.0f * bpad + iw + V2TextSize(font, f_body, label.c_str()).x);
-			total += widths.back();
-		}
-		total += bgap * static_cast<float>(nb > 0 ? nb - 1 : 0);
-		float bx = c0.x + cw - cpad - total;
-		for (size_t i = 0; i < nb; i++) {
-			const bool focus = p.card && static_cast<int>(i) == sel;
-			bg->AddRectFilled({bx, cy}, {bx + widths[i], cy + bh},
-			                  IM_COL32(255, 255, 255, focus ? 64 : (!p.card && i == 0) ? 30 : 16), bh * 0.5f);
-			if (focus) bg->AddRect({bx, cy}, {bx + widths[i], cy + bh}, c_text, bh * 0.5f, 0, 3.0f * s);
-			float tx = bx + bpad;
-			if (!p.card) tx += V2DrawIcon(bg, font, p.prompts[i].icon, {tx, cy + (bh - isz) * 0.5f}, isz, c_text) + isz * 0.35f;
-			const std::string& label = p.card ? p.rows[i].label : p.prompts[i].label;
-			bg->AddText(font, f_body, {tx, cy + (bh - f_body) * 0.5f}, focus || !p.card ? c_text : c_grey, label.c_str());
-			bx += widths[i] + bgap;
-		}
-		if (p.card) { // the hint, small, at the left of the buttons
-			float hx = c0.x + cpad;
-			const float hy = cy + (bh - f_small) * 0.5f;
-			for (const V2Prompt& h: {V2Prompt {V2Icon::Cross, "Select"}, V2Prompt {V2Icon::Circle, "Cancel"}}) {
-				hx += V2DrawIcon(bg, font, h.icon, {hx, hy}, f_small, c_grey) + f_small * 0.3f;
-				bg->AddText(font, f_small, {hx, hy}, c_grey, h.label.c_str());
-				hx += V2TextSize(font, f_small, h.label.c_str()).x + 32.0f * s;
-			}
-		}
+		(void)V2DrawCard(font, display, card);
 		return;
 	}
 
@@ -5451,6 +5532,37 @@ uint64_t GameMenuRevision() noexcept {
 	return g_revision.load(std::memory_order_acquire) + Libs::Controller::PadRouterRevision() +
 	       Profiles::Revision() + Loader::GraphicsSettings::Revision() + DeckyBundle::Revision() +
 	       MakoModel::Revision() + NativeUpscaler::MenuBudgetChanges();
+}
+
+MessageCardResult DrawMessageCard(const MessageCard& message, vk::Extent2D extent) {
+	// The menu's font has no Asian scripts; the overlay's own one carries the system's fonts for them (AddSystemFontFallbacks).
+	const auto missing = [&](ImFont* font) {
+		int        n     = 0;
+		const auto count = [&](const std::string& text) {
+			for (const char* at = text.c_str(); *at != '\0';) {
+				unsigned int c = 0;
+				at += ImTextCharFromUtf8(&c, at, nullptr);
+				n += c >= 0x20 && !font->IsGlyphInFont(static_cast<ImWchar>(c)) ? 1 : 0;
+			}
+		};
+		count(message.text);
+		for (const auto& b: message.buttons) count(b);
+		return n;
+	};
+	ImFont* font = g_menu_font != nullptr ? g_menu_font : ImGui::GetFont();
+	if (const int lacks = missing(font); lacks > 0 && missing(ImGui::GetFont()) < lacks) font = ImGui::GetFont();
+	V2Card card;
+	card.lines  = {message.text};
+	card.bright = true;
+	card.focus  = message.focus;
+	card.bar    = message.bar;
+	card.scroll = message.scroll;
+	for (const auto& b: message.buttons) card.buttons.push_back({b, std::nullopt});
+	if (!message.buttons.empty()) card.hints.push_back({V2Icon::Cross, "Select"});
+	if (message.buttons.size() > 1) card.hints.push_back({V2Icon::Circle, message.buttons.back()});
+	const auto drawn = V2DrawCard(font,
+	                              {static_cast<float>(extent.width), static_cast<float>(extent.height)}, card);
+	return {drawn.hovered, drawn.max_scroll};
 }
 
 void DrawGameMenu(vk::Extent2D extent) {

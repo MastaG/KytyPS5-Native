@@ -40,6 +40,19 @@ TEST_F(UserService, TerminateIgnoresArguments) {
 	EXPECT_EQ(terminate(Config::GetUserId(), nullptr), OK);
 }
 
+TEST_F(UserService, NoParentalRestriction) {
+	const auto get_age   = Find<int(KYTY_SYSV_ABI*)(int, uint32_t*)>("woNpu+45RLk");
+	const auto get_focus = Find<int(KYTY_SYSV_ABI*)(int, int32_t*)>("O6IW1-Dwm-w");
+
+	uint32_t age   = 0;
+	int32_t  focus = -1;
+	EXPECT_EQ(get_age(Config::GetUserId(), nullptr), USER_SERVICE_ERROR_INVALID_ARGUMENT);
+	EXPECT_EQ(get_age(Config::GetUserId(), &age), OK);
+	EXPECT_EQ(age, 0xffffffffu);
+	EXPECT_EQ(get_focus(Config::GetUserId(), &focus), OK);
+	EXPECT_EQ(focus, 1);
+}
+
 TEST_F(UserService, ForegroundUserIsThePrimaryUser) {
 	const auto get_foreground_user = Find<int(KYTY_SYSV_ABI*)(int*)>("eNb53LQJmIM");
 

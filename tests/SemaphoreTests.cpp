@@ -264,9 +264,25 @@ void TestNoCountLostOrDoubled(uint32_t attr) {
 	Semaphore::KernelDeleteSema(sem);
 }
 
+// The shared bit (0x100) is taken: with the order bit next to it the waiters are still served in that order. Other
+// unknown bits are still refused.
+void TestSharedAttribute() {
+	using Libs::LibKernel::KERNEL_ERROR_EINVAL;
+	for (uint32_t attr: {0x100u, 0x101u, 0x102u}) {
+		auto sem = Make(1, 2, attr);
+		Check(Semaphore::KernelPollSema(sem, 1) == OK, "a shared semaphore holds its count");
+		Check(Semaphore::KernelDeleteSema(sem) == OK, "delete a shared semaphore");
+	}
+	for (uint32_t attr: {3u, 0x103u, 0x200u}) {
+		Semaphore::KernelSema sem = nullptr;
+		Check(Semaphore::KernelCreateSema(&sem, "odd", attr, 0, 1, nullptr) == KERNEL_ERROR_EINVAL, "refuse an unknown attribute");
+	}
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+	TestSharedAttribute();
 	TestNeedCount();
 	TestTimeouts();
 	TestCancelAndDelete();

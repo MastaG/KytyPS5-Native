@@ -905,6 +905,14 @@ void TestTouchWithoutClick() {
 	SetTouchPad(HOST_INPUT_CONTROLLER_ID, 0, true, 0.25f, 0.5f);
 	Check(PadReadState(1, &data) == 0 && data.buttons == PAD_BUTTON_TOUCH_PAD,
 	      "a host input touch did not press the touch pad button");
+	// The size a title is told is the size the touches are in, up to the last corner.
+	PadControllerInformation info {};
+	Check(PadGetControllerInformation(1, &info) == 0 && info.touch_resolution_x == 1920 && info.touch_resolution_y == 1080 &&
+	          info.stick_dead_zone_left == 13 && info.stick_dead_zone_right == 13,
+	      "the touch pad's size or the dead zones");
+	SetTouchPad(HOST_INPUT_CONTROLLER_ID, 0, true, 1.0f, 1.0f);
+	Check(PadReadState(1, &data) == 0 && data.touch_data.touch[0].x == info.touch_resolution_x && data.touch_data.touch[0].y == info.touch_resolution_y,
+	      "the corner of the touch pad is not at its size");
 }
 
 // KYTY_PAD_TRACKPADS unset (split): each of two trackpads is its half of the touch pad, one finger each; a pad with one

@@ -782,6 +782,13 @@ add_executable(save_data_dialog_tests EXCLUDE_FROM_ALL
 target_link_libraries(save_data_dialog_tests common fmt::fmt)
 target_include_directories(save_data_dialog_tests PRIVATE ${inc_headers})
 
+add_executable(msg_dialog_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/MsgDialogTests.cpp"
+	"${KYTY_SOURCE_DIR}/libs/dialog.cpp"
+)
+target_link_libraries(msg_dialog_tests common fmt::fmt)
+target_include_directories(msg_dialog_tests PRIVATE ${inc_headers})
+
 add_kyty_full_emulator_test(http_uri_parse_tests
 	"${KYTY_TESTS_DIR}/HttpUriParseTests.cpp")
 
@@ -1045,6 +1052,7 @@ if(BUILD_TESTING)
 	add_test(NAME occlusion_queries COMMAND $<TARGET_FILE:occlusion_queries_tests>)
 	add_test(NAME ces COMMAND $<TARGET_FILE:ces_tests>)
 	add_test(NAME save_data_dialog COMMAND $<TARGET_FILE:save_data_dialog_tests>)
+	add_test(NAME msg_dialog COMMAND $<TARGET_FILE:msg_dialog_tests>)
 	add_test(NAME http_uri_parse COMMAND $<TARGET_FILE:http_uri_parse_tests>)
 	add_test(NAME libc_environment COMMAND $<TARGET_FILE:libc_environment_tests>)
 	add_test(NAME http2_abort_request COMMAND $<TARGET_FILE:http2_abort_request_tests>)
@@ -1196,6 +1204,7 @@ if(BUILD_TESTING)
 		occlusion_queries_tests
 		ces_tests
 		save_data_dialog_tests
+		msg_dialog_tests
 		http_uri_parse_tests
 		libc_environment_tests
 		http2_abort_request_tests

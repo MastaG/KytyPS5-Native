@@ -1,5 +1,6 @@
 #include "kernel/eventFlag.h"
 #include "kernel/longWait.h"
+#include "kernel/sharedAttribute.h"
 #include "kernel/waitSlot.h"
 
 #include "common/assert.h"
@@ -387,6 +388,7 @@ int KYTY_SYSV_ABI KernelCreateEventFlag(KernelEventFlag* ef, const char* name, u
 		return KERNEL_ERROR_EINVAL;
 	}
 
+	attr = TakeSharedAttribute(attr, "event flag", name);
 	if (param != nullptr || (attr & ~0x33u) != 0) {
 		return KERNEL_ERROR_EINVAL;
 	}
