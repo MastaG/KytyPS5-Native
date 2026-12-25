@@ -177,32 +177,32 @@ private:
 	void Transform(const Block& block, uint32_t channel) {
 		const auto   n    = static_cast<uint32_t>(m_info.frameSamples);
 		const Basis& base = BasisOf(n);
-		for (uint32_t t = 0; t < 2u * n; t++) {
-			const auto& row = base.row[t];
-			float       sum = 0.0f;
-			for (uint32_t k = 0; k < 2u * block.units; k++) {
-				sum += block.x[k] * row[k];
+		std::array<float, 2 * kMaxSamples> sum {};
+		for (uint32_t k = 0; k < 2u * block.units; k++) {
+			const float  x      = block.x[k];
+			const float* column = base.column[k].data();
+			for (uint32_t t = 0; t < 2u * n; t++) {
+				sum[t] += x * column[t];
 			}
-			if (t < n) {
-				m_out[channel][t] = m_held[channel][t] + sum;
-			} else {
-				m_held[channel][t - n] = sum;
-			}
+		}
+		for (uint32_t t = 0; t < n; t++) {
+			m_out[channel][t]  = m_held[channel][t] + sum[t];
+			m_held[channel][t] = sum[n + t];
 		}
 	}
 
 	// The transform's cosines times its window. The window belongs to an encoder's h(t) = (1 - cos(pi * (t + 1/2) / N)) / 2, not
 	// to the usual sine: h(t) / (h(t)^2 + h(N - 1 - t)^2), and the second half is the first one mirrored.
 	struct Basis {
-		std::array<std::array<float, 2 * kMaxUnits>, 2 * kMaxSamples> row {};
+		std::array<std::array<float, 2 * kMaxSamples>, 2 * kMaxUnits> column {};
 		explicit Basis(uint32_t n) {
 			const double step = std::numbers::pi / n;
 			const auto   half = [&](uint32_t t) { return (1.0 - std::cos(step * (t + 0.5))) / 2.0; };
 			for (uint32_t t = 0; t < 2u * n; t++) {
 				const uint32_t m = t < n ? t : 2u * n - 1u - t;
 				const double   a = half(m), b = half(n - 1u - m);
-				for (uint32_t k = 0; k < row[t].size(); k++) {
-					row[t][k] = static_cast<float>(a / (a * a + b * b) * std::cos(step * (t + 0.5 + n / 2.0) * (k + 0.5)));
+				for (uint32_t k = 0; k < column.size(); k++) {
+					column[k][t] = static_cast<float>(a / (a * a + b * b) * std::cos(step * (t + 0.5 + n / 2.0) * (k + 0.5)));
 				}
 			}
 		}
