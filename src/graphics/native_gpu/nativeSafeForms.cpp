@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <array>
+#include <bit>
 #include <optional>
 #include <span>
 #include <tuple>
@@ -3093,11 +3094,76 @@ std::string Describe(const Finding& f) {
 	return line;
 }
 
-void GpuReleasedWords::Note(uint64_t addr, bool known, uint32_t value) {
-	if (m_words.size() >= m_max && m_words.find(addr) == m_words.end()) {
-		m_words.clear();
+bool GpuReleasedWords::SetTable(bool on) {
+	if (on == !m_table.empty()) {
+		return false;
 	}
-	Word& w = m_words[addr];
+	m_words.clear();
+	m_table.clear();
+	m_table.shrink_to_fit();
+	m_used = 0;
+	if (on) {
+		m_table.resize(std::bit_ceil(std::max<size_t>(m_max, kWays)));
+	}
+	return true;
+}
+
+// The first entry of the set of `a`. Labels lie at regular strides, and a product alone sends some of them (4, 8 and 16
+// bytes) to a few of the sets: MurmurHash3's 64-bit finalizer (Austin Appleby, public domain) has no such stride.
+size_t GpuReleasedWords::SetOf(uint64_t a) const {
+	const size_t sets = m_table.size() / kWays;
+	uint64_t     h    = a >> 2u;
+	h                 = (h ^ (h >> 33u)) * 0xff51afd7ed558ccdull;
+	h                 = (h ^ (h >> 33u)) * 0xc4ceb9fe1a85ec53ull;
+	h ^= h >> 33u;
+	return (static_cast<size_t>(h) & (sets - 1u)) * kWays;
+}
+
+const GpuReleasedWords::Word* GpuReleasedWords::Find(uint64_t a) const {
+	if (m_table.empty()) {
+		const auto it = m_words.find(a);
+		return it == m_words.end() ? nullptr : &it->second;
+	}
+	const size_t s = SetOf(a);
+	for (size_t i = s; i < s + kWays; i++) {
+		if (m_table[i].addr == a && a != 0) {
+			return &m_table[i].w;
+		}
+	}
+	return nullptr;
+}
+
+GpuReleasedWords::Word& GpuReleasedWords::Place(uint64_t a) {
+	if (m_table.empty()) {
+		if (m_words.size() >= m_max && m_words.find(a) == m_words.end()) {
+			m_words.clear();
+		}
+		return m_words[a];
+	}
+	const size_t s    = SetOf(a);
+	Entry*       take = nullptr;
+	m_tick++;
+	for (size_t i = s; i < s + kWays; i++) {
+		Entry& e = m_table[i];
+		if (e.addr == a) {
+			e.at = m_tick;
+			return e.w;
+		}
+		// A free entry, else the one noted longest ago.
+		if (take == nullptr || (take->addr != 0 && (e.addr == 0 || m_tick - e.at > m_tick - take->at))) {
+			take = &e;
+		}
+	}
+	m_used += take->addr == 0 ? 1u : 0u;
+	*take = Entry {a, Word {}, m_tick};
+	return take->w;
+}
+
+void GpuReleasedWords::Note(uint64_t addr, bool known, uint32_t value) {
+	if (!m_table.empty() && (addr == 0 || (!known && Find(addr) == nullptr))) {
+		return; // 0: the table's free entry; a value not known answers like no word at all, and takes no word's place
+	}
+	Word& w = Place(addr);
 	if (!known || (w.n > 0 && w.v[0] == value)) {
 		return;
 	}
@@ -3125,22 +3191,22 @@ bool GpuReleasedWords::Releases(uint64_t addr, bool wide, uint32_t function, uin
 	if (!m_demoted.empty() && (m_demoted.count(a) != 0 || (wide && m_demoted.count(a + 4u) != 0))) {
 		return false;
 	}
-	const auto lo = m_words.find(a);
-	if (lo == m_words.end() || lo->second.n == 0) {
+	const Word* const lo = Find(a);
+	if (lo == nullptr || lo->n == 0) {
 		return false;
 	}
 	Word hi; // a 32-bit wait, or a 64-bit one whose mask leaves the high dword out: 0 above
 	hi.n = 1;
 	if (wide && (mask >> 32u) != 0) {
-		const auto it = m_words.find(a + 4u);
-		if (it == m_words.end() || it->second.n == 0) {
+		const Word* const it = Find(a + 4u);
+		if (it == nullptr || it->n == 0) {
 			return false;
 		}
-		hi = it->second;
+		hi = *it;
 	}
-	for (uint32_t i = 0; i < lo->second.n; i++) {
+	for (uint32_t i = 0; i < lo->n; i++) {
 		for (uint32_t j = 0; j < hi.n; j++) {
-			if (Compare(Addr(lo->second.v[i], hi.v[j]) & mask, ref, function)) {
+			if (Compare(Addr(lo->v[i], hi.v[j]) & mask, ref, function)) {
 				return true;
 			}
 		}

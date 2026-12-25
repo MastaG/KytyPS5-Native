@@ -2355,6 +2355,20 @@ static bool WaitRewindValid(const uint32_t* control) {
 	return true;
 }
 
+// A title may submit a chain of small blocks while its worker threads still record what each one jumps to. The block
+// holds a 64-bit label, a WAIT_REG_MEM_64 for label == 1 and then an INDIRECT_BUFFER to the dwords right behind the
+// label, where the worker puts the real jump before it sets the label (PPSA34056: label at +0xf8, jump at +0x100). The CP
+// reads the jump after the wait; whoever reads it at submission finds it empty (the work is dropped) or a previous
+// frame's. This is the wait's form, exactly: any other wait may be for the GPU, which nobody here must hold up.
+static uint64_t ChainLabelOf(const uint32_t* pk, uint32_t len) {
+	constexpr uint32_t kWaitMem64 = 0x93;
+	if ((pk[0] >> 30u) != 3u || ((pk[0] >> 8u) & 0xffu) != kWaitMem64 || len != 9 || (pk[1] & 0x17u) != 0x13u || pk[4] != 1u || pk[5] != 0u ||
+	    pk[6] != 0xffffffffu || pk[7] != 0xffffffffu) {
+		return 0;
+	}
+	return (static_cast<uint64_t>(pk[3] & 0x3ffffu) << 32u) | (pk[2] & ~0x7u);
+}
+
 // 1: inlined something, 0: nothing to inline, -1: cannot.
 int FlattenInto(std::span<const uint32_t> in, std::vector<uint32_t>* out, int depth, std::string* why,
                 std::vector<SourcePiece>* pieces, std::vector<uint32_t>* marks) {
@@ -2621,6 +2635,82 @@ static bool StopsAtRewind(std::span<const uint32_t> in, RewindStop* out, int hop
 
 void SetFlattenStop(const uint32_t* at) {
 	t_flatten_stop = at;
+}
+
+// The control word of the REWIND not set valid that StopsAtRewind finds from `in` on, or nullptr.
+static const uint32_t* UnsetRewindIn(std::span<const uint32_t> in) {
+	RewindStop stop;
+	for (int depth = 0; depth < 64 && StopsAtRewind(in, &stop, 64); depth++) {
+		if (stop.next == nullptr) {
+			return &in[stop.at + 1u];
+		}
+		in = {stop.next, stop.next_size};
+	}
+	return nullptr;
+}
+
+int64_t ChainWaitUs() {
+	static const int64_t us = [] {
+		const char*   v  = std::getenv("KYTY_NATIVE_GPU_CHAIN_WAIT_MS");
+		const int64_t ms = std::clamp<int64_t>(v != nullptr && v[0] != '\0' ? std::strtoll(v, nullptr, 10) : 0, 0, 10000);
+		if (ms > 0) {
+			std::fprintf(stderr, "native gpu: KYTY_NATIVE_GPU_CHAIN_WAIT_MS: a graphics buffer waits up to %lld ms for each jump the title still writes\n",
+			             static_cast<long long>(ms));
+		}
+		return ms * 1000;
+	}();
+	return us;
+}
+
+uint64_t NextUnsetChainLabel(std::span<const uint32_t>* in, const uint32_t* stop, const uint32_t** rewind) {
+	*rewind = nullptr;
+	uint64_t label = 0;
+	uint32_t hops  = 0;
+	for (size_t dw = 0; dw < in->size();) {
+		const uint32_t* const pk = in->data() + dw;
+		if (pk == stop) {
+			return 0;
+		}
+		if ((pk[0] >> 30u) != 3u || (pk[0] & 0x3fffff00u) == 0x3fff1000u) {
+			dw++; // a filler dword
+			continue;
+		}
+		const uint32_t len = ((pk[0] >> 16u) & 0x3fffu) + 2u;
+		if (len > in->size() - dw) {
+			return 0;
+		}
+		const uint32_t op = (pk[0] >> 8u) & 0xffu;
+		if (op == 0x59u && len == 2 && (__atomic_load_n(&pk[1], __ATOMIC_ACQUIRE) & 0x80000000u) == 0) {
+			*rewind = &pk[1]; // not set valid: what follows is not written yet either
+			return 0;
+		}
+		if (const uint64_t l = ChainLabelOf(pk, len); l != 0) {
+			label = l;
+		}
+		if (op == 0x3fu && len == 4) {
+			const auto     to    = (static_cast<uint64_t>(pk[2]) << 32u) | (pk[1] & ~3u);
+			const uint32_t size  = pk[3] & 0xfffffu;
+			const bool     chain = (pk[3] & (1u << 20u)) != 0;
+			if (label != 0 && to == label + 8u && __atomic_load_n(reinterpret_cast<const uint64_t*>(label), __ATOMIC_ACQUIRE) != 1u) {
+				return label;
+			}
+			if (chain) {
+				if (to == 0 || size == 0 || ++hops > 65536u) {
+					return 0;
+				}
+				*in   = {reinterpret_cast<const uint32_t*>(to), size};
+				dw    = 0;
+				label = 0;
+				continue;
+			}
+			if (to != 0 && size != 0 && (*rewind = UnsetRewindIn({reinterpret_cast<const uint32_t*>(to), size})) != nullptr) {
+				return 0; // the call stops there, and what the caller has behind it may not be written yet
+			}
+			label = 0;
+		}
+		dw += len;
+	}
+	return 0;
 }
 
 void SetBeforeRewindWait(BeforeRewindWaitFn fn) {
