@@ -46,7 +46,7 @@ installer, if you use it).
 | | Requirement |
 | --- | --- |
 | Hardware | AMD BC-250 (GPU `1002:13fe`). Ordinary PC GPUs are not supported. |
-| BIOS | **512 MB UMA / VRAM.** On the modded P3.00 "Chipset Menu" BIOS: *Chipset → GFX Configuration → UMA Frame Buffer Size → 512M*. On the stock BIOS, set it without flashing with [bc250_memcfg](https://github.com/fanoush/bc250_memcfg): `sudo ./bc250memcfg UMA_SIZE 512`. More VRAM takes RAM that games need. |
+| BIOS | **UMA / VRAM: 256 MB** with linux-cachyos-bc250 (`amdgpu.bc250_dynamic_uma=1` on the kernel command line, which its `bc250-fixes` adds on Limine systems; set it first), **512 MB** with any other kernel. On the modded P3.00 "Chipset Menu" BIOS: *Chipset → GFX Configuration → UMA Frame Buffer Size → 256M*. On the stock BIOS, set it without flashing with [bc250_memcfg](https://github.com/fanoush/bc250_memcfg): `sudo ./bc250memcfg UMA_SIZE 256`. More VRAM takes RAM that games need. If the board does not start with a new value, clear the CMOS (jumper CLRCMOS1): that brings back the stock split. |
 | System | SteamOS 3.9 (tested: 3.9.5), CachyOS (tested), or another x86-64 Linux with glibc 2.38+, a working amdgpu/Mesa (RADV) stack and systemd. |
 | GPU driver | **The patched BC-250 amdgpu with its compute units unlocked: 36 or more active** (40 on most boards, 36 or 38 on some; the stock driver leaves 24, about 60% of the GPU). See [Patched amdgpu](#required-patched-amdgpu-all-compute-units). `--doctor` checks it. |
 | RAM | 16 GB (the BC-250's). Large games use about 13–14 GB of it; see [Memory](#memory-why-the-session-matters). |

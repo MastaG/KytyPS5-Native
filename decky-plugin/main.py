@@ -1277,12 +1277,19 @@ def _pc_checks():
             mib = int(_read(os.path.join(gpu, "mem_info_vram_total")) or 0) // 1048576
         except ValueError:
             mib = 0
+        dynamic = _param("amdgpu", "bc250_dynamic_uma") == "1"
         if mib <= 0:
             add("vram", "VRAM", "warn", "Size unknown")
+        elif mib < 512 and not dynamic:  # (the rule of beta/packaging/prepare-system.py, vram_verdict)
+            add("vram", "VRAM", "warn",
+                f"{mib} MiB is too small without amdgpu.bc250_dynamic_uma=1 (linux-cachyos-bc250): the screen's buffers run out. "
+                "Add it to the kernel command line, or set 512 MiB in the BIOS", "hand")
         else:
-            add("vram", "VRAM", "ok" if mib <= 512 else "warn",
-                f"{mib} MiB" if mib <= 512 else
-                f"{mib} MiB: 512 MiB is recommended, the rest is RAM the larger games need (BIOS: UMA Frame Buffer Size 512M)",
+            want = 256 if dynamic else 512
+            add("vram", "VRAM", "ok" if mib <= want else "warn",
+                f"{mib} MiB" if mib <= want else
+                f"{mib} MiB: {want} MiB is recommended with this kernel, the rest is RAM the larger games need "
+                f"(BIOS: UMA Frame Buffer Size {want}M)",
                 "bios")
     cus = _compute_units()
     add("cus", "Compute units", "ok" if cus > 0 else "fail",

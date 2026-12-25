@@ -352,6 +352,8 @@ export const FLAG_TABS: FlagTab[] = [
         flags: [
           f("KYTY_AUDIO2_PUSH_WAIT_SLOT", "Wait for a free audio slot", "Off", "A synchronous AudioOut2 push returns only once a queue entry is free"),
           f("KYTY_ACM_ASYNC", "Audio codec on its own thread", "Off", "ACM batch jobs run on a thread of their own"),
+          f("KYTY_SPEAKER_ANGLES", "Speaker directions as on the console", "On", "A game that asks where the speakers stand is told left and right, sides and backs as a console says them. Off: as Kyty said before, left and right the other way round, for a game whose sound seems mirrored"),
+          f("KYTY_ACM_PANNER", "Mix the console's sound chip does", "On", "Some games hand part of their mix to the console's sound hardware: the echo of a room worked out by ray tracing, or a busy scene's effects. On: Kyty does that mix. Off: it is left out, as before, and the echo has the wrong colour or sounds are missing"),
           f("KYTY_AUDIO_HEADPHONES", "Headphones", "Off", "Diagnostic: the game is told its sound plays on headphones, as on a console with a headset on the controller. A game with a headphone mix may switch to it; the sound still goes to the same output. For hearing whether a game's mix changes. The Home menu has the same choice (Settings, Console), where it takes effect at once in a game that keeps checking; both change the same setting for every game, and a value on a game's own page wins for that game"),
         ],
       },
@@ -387,6 +389,7 @@ export const FLAG_TABS: FlagTab[] = [
             ["input", "On input"],
             ["off", "Off"],
           ]),
+          f("KYTY_PAD_DEAD_ZONE", "Stick dead zone told to games", "13", "How far from its centre a stick counts as at rest, of 128. A game that asks the console leaves out this much of the stick's travel. 13, about a tenth, is what a console was seen to say; 30, almost a quarter, is what Kyty said before. Higher helps a stick that drifts", nums("5", "13", "20", "30")),
           f("KYTY_PAD_TRACKPADS", "Two trackpads", "Split", "A pad with two trackpads splits the touch pad left and right, or uses the left one for all", [
             ["split", "Split"],
             ["single", "Single"],
@@ -440,6 +443,7 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Console settings",
         flags: [
+          f("KYTY_MSG_DIALOG", "Show the game's message boxes", "On", "A question or message the game hands to the console to show (Yes / No, OK / Cancel, a progress bar) appears over the picture and waits for your answer: Left / Right and Cross, Circle for the last button. Off: it is not shown and answered at once with its first button, also where that is Yes to deleting something. Every text is in live.log either way"),
           f("KYTY_SYSPARAM_HOST", "Date and time settings from this system", "On", "The time zone, daylight saving, date format and 12 or 24-hour clock a game asks the console for are this system's (its time zone; the formats of its locale, from the session or locale.conf). Off: UTC+3 without daylight saving, day/month/year and 24-hour, wherever the system is. The clock itself follows this system either way"),
         ],
       },

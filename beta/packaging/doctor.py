@@ -82,8 +82,19 @@ def report():
         elif running:
             data['notes'].append('GPU clock governor: ' + ', '.join(running))
     for p in Path('/sys/class/drm').glob('card[0-9]*/device/mem_info_vram_total'):
-        try: data['notes'].append('VRAM: ' + str(int(p.read_text()) // (1024*1024)) + ' MiB (512 MiB recommended for large games)')
-        except OSError: pass
+        try: mib = int(p.read_text()) // (1024*1024)
+        except (OSError, ValueError): continue
+        try: dynamic = Path('/sys/module/amdgpu/parameters/bc250_dynamic_uma').read_text().strip()
+        except OSError: dynamic = ''
+        data['notes'].append(f'VRAM: {mib} MiB' + (' with amdgpu.bc250_dynamic_uma=1' if dynamic == '1' else ''))
+        # The rule of prepare-system.py's vram_verdict.
+        if 0 < mib < 512 and dynamic != '1':
+            data['warnings'].append(f'A VRAM share of {mib} MiB is too small without amdgpu.bc250_dynamic_uma=1 (linux-cachyos-bc250): the '
+                'screen\'s buffers run out. Add it to the kernel command line, or set 512 MiB.')
+        elif mib > (256 if dynamic == '1' else 512):
+            data['warnings'].append(f'The VRAM share is {mib} MiB: large games need that memory. ' + ('256 MiB is recommended with this '
+                'kernel (amdgpu.bc250_dynamic_uma=1).' if dynamic == '1' else '512 MiB is recommended, 256 MiB with '
+                'linux-cachyos-bc250 and amdgpu.bc250_dynamic_uma=1.'))
     # Upscalers and frame generation readiness (the runtime prepares HLX FSR 4 from the bundled HelixSR release).
     bundle = Path(__file__).resolve().parent
     data_root = Path(os.environ.get('KYTYPS5_DATA_ROOT', str(Path.home() / '.local/share/KytyPS5-Beta')))

@@ -1,8 +1,10 @@
 #include "libs/ajm.cpp"
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
+#include <libatrac9.h>
 #include <opus.h>
 
 #include "AjmMp3Fixtures.inc"
@@ -566,6 +568,53 @@ void BenchParallel() {
 	AjmSetWorkerCount(0);
 }
 
+// patches/libatrac9-bounds.patch: a block whose numbers lead outside LibAtrac9's tables is an error, not a read or a
+// write past them. A mono 48 kHz block's first fields, most significant bit first.
+struct Atrac9Bits {
+	std::array<uint8_t, 512> data {};
+	uint32_t                 position = 0;
+
+	Atrac9Bits& Put(uint32_t value, uint32_t bits) {
+		while (bits-- != 0) {
+			data[position / 8] |= ((value >> bits) & 1u) << (7 - position % 8);
+			position++;
+		}
+		return *this;
+	}
+};
+
+uint32_t DecodeAtrac9Mono(const Atrac9Bits& bits) {
+	std::array<uint8_t, 4>   config {0xfe, 0x70, 0x1f, 0xe0}; // 48 kHz, mono, 256 bytes a frame
+	std::array<int16_t, 256> pcm {};
+	int                      used   = 0;
+	void*                    handle = Atrac9GetHandle();
+	Check(handle != nullptr && Atrac9InitDecoder(handle, config.data()) == 0, "ATRAC9 mono decoder");
+	const auto status = static_cast<uint32_t>(Atrac9Decode(handle, bits.data.data(), pcm.data(), &used, 0));
+	Atrac9ReleaseHandle(handle);
+	return status;
+}
+
+void Atrac9BlocksOutsideTheTables() {
+	constexpr uint32_t BAND_PARAMS_INVALID = 0x82000002, GRADIENT_END_OUTSIDE = 0x82100002;
+	// Band extension: the coded band count (3 more than its field) gives 12, 13, 20 and 21 coded units; the table has
+	// entries for 13 to 20.
+	const auto extended = [](uint32_t band) {
+		return DecodeAtrac9Mono(Atrac9Bits {}.Put(0, 2).Put(band, 4).Put(1, 1).Put(15, 4));
+	};
+	Check(extended(0) == BAND_PARAMS_INVALID, "band extension from 10 units is refused");
+	Check(extended(1) == BAND_PARAMS_INVALID, "band extension from 12 units is refused");
+	Check(extended(2) != BAND_PARAMS_INVALID, "band extension from 13 units is taken");
+	Check(extended(7) != BAND_PARAMS_INVALID, "band extension from 20 units is taken");
+	Check(extended(8) == BAND_PARAMS_INVALID, "band extension from 21 units is refused");
+	// Gradient: the end unit is one more than its field, and there are 31 gradient values.
+	const auto gradient = [](uint32_t end) {
+		return DecodeAtrac9Mono(Atrac9Bits {}.Put(0, 2).Put(15, 4).Put(0, 1).Put(0, 2).Put(0, 6).Put(end, 6));
+	};
+	Check(gradient(30) != GRADIENT_END_OUTSIDE, "a gradient up to unit 31 is taken");
+	Check(gradient(31) == GRADIENT_END_OUTSIDE, "a gradient up to unit 32 is refused");
+	Check(gradient(46) == GRADIENT_END_OUTSIDE, "a gradient up to unit 47 is refused");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -587,6 +636,7 @@ int main(int argc, char** argv) {
 	JobsRunWhenTheBatchStarts();
 	ParallelBatchesMatchSequential();
 	InstanceIds();
+	Atrac9BlocksOutsideTheTables();
 	if (argc >= 2 && std::strcmp(argv[1], "--bench") == 0) {
 		// Guest threads run at the top clock too.
 		Common::Thread::RunAtTopClock("KYTY_UCLAMP");

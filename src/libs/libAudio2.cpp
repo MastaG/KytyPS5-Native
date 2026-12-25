@@ -1043,10 +1043,19 @@ int KYTY_SYSV_ABI AudioOut2PortSetAttributes(AudioOut2PortHandle       port,
 			}
 			case AUDIO_OUT2_PORT_ATTRIBUTE_ID_GAIN: {
 				const auto channels = audioout2_data_format_channels(state->data_format);
+				// One gain a channel, in the port's order. A title may hand over more than the port has channels (8 for a stereo
+				// port, read in a title's code by Project Ariel): the first ones count, refusing them took the samples along.
+				const bool longer = attribute.value_size > channels * sizeof(float) && attribute.value_size % sizeof(float) == 0;
 				if (attribute.value_size != channels * sizeof(float)) {
+					char line[128];
+					std::snprintf(line, sizeof(line), "[audio-api] %zu bytes of gains for a port of %u channels: %s",
+					              static_cast<size_t>(attribute.value_size), channels, longer ? "the first ones taken" : "refused");
+					Common::Live::StatOnce("audio2-gain-size", line);
+				}
+				if (attribute.value_size != channels * sizeof(float) && !longer) {
 					return AUDIO_OUT2_ERROR_INVALID_PARAM;
 				}
-				std::memcpy(gains.data(), attribute.value, attribute.value_size);
+				std::memcpy(gains.data(), attribute.value, channels * sizeof(float));
 				for (uint32_t ch = 0; ch < channels; ch++) {
 					if (!std::isfinite(gains[ch]) || gains[ch] < 0.0f) {
 						return AUDIO_OUT2_ERROR_INVALID_PARAM;
@@ -1323,18 +1332,29 @@ int KYTY_SYSV_ABI AudioOut2GetSpeakerInfo(AudioOut2SpeakerInfo* info, uint32_t f
 	info->type  = 0;
 	info->flags = 0;
 
-	// Speakers in the order FL FR C LFE BL BR SL SR; the ports still take 8 channels, 5.1 is sent in them.
+	// The slots are the ports' channels: L R C LFE, then the sides, then the backs (audio.cpp's SDL_8CH_MAP turns them for the host); the
+	// ports still take 8 channels, 5.1 is sent in them. Degrees, left is positive, -360 is no direction. The titles' own code says so:
+	// PPSA21564 has these very tables for 5.1 and 7.1 and tests for -360, PPSA38500 writes 90 and -90 into the first two slots for
+	// headphones, PPSA26344 turns a positive angle anti-clockwise. That the LFE has none, and the +-30, are also what a PS5 was seen to
+	// give (AnyPS5's note, read in Project Ariel's).
 	const int host     = DetectedOutputChannels();
 	const int speakers = host >= 8 ? 8 : (host >= 6 ? 6 : 2);
-	if (speakers > 2) {
-		info->available_bits = (1u << speakers) - 1;
+	info->available_bits = (1u << speakers) - 1;
+	// KYTY_SPEAKER_ANGLES=0: as before 2026-12-25, left negative, the backs before the sides, 0 for no speaker.
+	static const bool console = [] {
+		const char* v = std::getenv("KYTY_SPEAKER_ANGLES");
+		return v == nullptr || std::atoi(v) != 0;
+	}();
+	if (console) {
+		constexpr AudioOut2SpeakerAngle NONE {-360, -360};
+		static constexpr AudioOut2SpeakerAngle FIVE_ONE[6]  = {{30, 0}, {-30, 0}, {0, 0}, NONE, {110, 0}, {-110, 0}};
+		static constexpr AudioOut2SpeakerAngle SEVEN_ONE[8] = {{30, 0}, {-30, 0}, {0, 0}, NONE, {90, 0}, {-90, 0}, {135, 0}, {-135, 0}};
+		std::fill(std::begin(info->speaker_angle), std::end(info->speaker_angle), NONE);
+		std::copy_n(speakers == 6 ? FIVE_ONE : SEVEN_ONE, speakers, info->speaker_angle);
+	} else {
 		static constexpr AudioOut2SpeakerAngle ANGLES[8] = {{-30, 0}, {30, 0},   {0, 0},    {0, 0},
 		                                                    {-135, 0}, {135, 0}, {-90, 0}, {90, 0}};
-		std::copy(ANGLES, ANGLES + speakers, info->speaker_angle);
-	} else {
-		info->available_bits   = 0x03;
-		info->speaker_angle[0] = {-30, 0};
-		info->speaker_angle[1] = {30, 0};
+		std::copy_n(ANGLES, speakers, info->speaker_angle);
 	}
 
 	return OK;

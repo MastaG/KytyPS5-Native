@@ -650,6 +650,31 @@ void TestDmaData() {
 		auto ru = dropper.Translate(unknown);
 		Check(ru.ok && ru.stats.dma_data == 1 && ru.unknown_ops.empty(), "an unknown opcode is left out and the buffer goes on");
 	}
+	{
+		// Packets a title's own builder may write: INDEX_TYPE, SET_CONTEXT_REG_INDEX, SET_SH_REG_INDEX, INDEX_ATTRIBUTES_INDIRECT.
+		Pm4Translator         rare;
+		std::vector<uint32_t> own;
+		Append(own, 0x2Au, {1u}, false);
+		Append(own, 0x6Au, {(2u << 28u) | 0x10Fu, 0x3f800000u, 0x40000000u}, false);
+		Append(own, 0x9Bu, {(3u << 28u) | 0x4Cu, 0x11u, 0x22u}, false);
+		Append(own, 0x9Bu, {0x4Eu, 0x33u}, false); // INDEX 0: the CP drops it
+		alignas(16) uint32_t entries[8] = {0u, 0u, 0u, 0u, 0x10000000u, 0x2u, 300u, 1u};
+		const auto           table      = reinterpret_cast<uint64_t>(entries);
+		Append(own, 0x91u, {static_cast<uint32_t>(table), static_cast<uint32_t>(table >> 32u), 1u}, false);
+		const auto ro = rare.Translate(own);
+		Check(ro.ok && ro.unknown_ops.empty(), "a title's own register packets are translated");
+		const auto pk  = Decode(ro.ib);
+		const auto set = [&](uint32_t op, uint32_t reg, uint32_t value) {
+			return std::any_of(pk.begin(), pk.end(), [&](const Packet& p) { return p.op == op && p.body.size() == 2 && p.body[0] == reg && p.body[1] == value; });
+		};
+		Check(set(0x7Au, (2u << 28u) | 0x243u, 1u), "INDEX_TYPE sets VGT_INDEX_TYPE by its index form");
+		Check(set(0x69u, 0x10Fu, 0x3f800000u) && set(0x69u, 0x110u, 0x40000000u), "SET_CONTEXT_REG_INDEX sets its registers");
+		Check(set(0x76u, 0x4Cu, 0x11u) && set(0x76u, 0x4Du, 0x22u) && !set(0x76u, 0x4Eu, 0x33u), "SET_SH_REG_INDEX sets with INDEX 3 only");
+		Check(Count(pk, 0x91u) == 1 && Count(pk, 0x6Au) == 0 && Count(pk, 0x9Bu) == 0 && Count(pk, 0x2Au) == 0, "INDEX_ATTRIBUTES_INDIRECT goes as written");
+		std::vector<uint32_t> hang;
+		Append(hang, 0x6Au, {(1u << 28u) | 0x10Fu, 0u}, false);
+		Check(!rare.Translate(hang).ok, "an INDEX the PFP hangs on is refused");
+	}
 	std::vector<uint32_t> gds;
 	Append(gds, 0x50u, {1u << 20u, 0x1000u, 0x2u, 0x0u, 0x0u, 4u}, false);
 	Check(!t.Translate(gds).ok, "DMA_DATA into GDS refused without a GDS partition");

@@ -1,0 +1,24 @@
+--- a/unpack.c
++++ b/unpack.c
+@@ -147,6 +147,11 @@
+ 		{
+ 			return ERR_UNPACK_BAND_PARAMS_INVALID;
+ 		}
++		// BexGroupInfo has an entry for 13 to 20 coded units only.
++		if (block->QuantizationUnitCount < 13 || block->QuantizationUnitCount > 20)
++		{
++			return ERR_UNPACK_BAND_PARAMS_INVALID;
++		}
+ 
+ 		block->ExtensionUnit = BandToQuantUnitCount[block->ExtensionBand];
+ 	}
+@@ -186,7 +191,8 @@
+ 	{
+ 		return ERR_UNPACK_GRAD_START_UNIT_OOB;
+ 	}
+-	if (block->GradientEndUnit < 0 || block->GradientEndUnit >= 48)
++	// CreateGradient fills Gradient[31] up to this unit.
++	if (block->GradientEndUnit < 0 || block->GradientEndUnit > 31)
+ 	{
+ 		return ERR_UNPACK_GRAD_END_UNIT_OOB;
+ 	}
