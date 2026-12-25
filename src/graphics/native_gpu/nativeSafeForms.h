@@ -803,15 +803,20 @@ public:
 	void Note(uint64_t lo, uint64_t hi, uint64_t mark, uint64_t frame, uint64_t packet);
 	// The lowest range overlapping [lo, hi) written by a scan after `finished` (0: any).
 	[[nodiscard]] bool First(uint64_t lo, uint64_t hi, uint64_t finished, Write* out = nullptr) const;
-	// Drops every range of scans up to `finished`; returns how many.
+	// Drops every range of scans up to `finished`; returns how many. Asked at every scan, while the GPU finishes a buffer now and
+	// then: when no range can be that old it does not walk them.
 	size_t DropFinished(uint64_t finished);
 	[[nodiscard]] size_t Size() const { return m_ranges.size(); }
-	void                 Clear() { m_ranges.clear(); }
+	void                 Clear() {
+		m_ranges.clear();
+		m_oldest = UINT64_MAX;
+	}
 
 private:
 	struct Range {
 		uint64_t hi, mark, frame, packet;
 	};
+	uint64_t                  m_oldest = UINT64_MAX; // no range's mark is below it (a range that goes may leave it too low)
 	std::map<uint64_t, Range> m_ranges; // by first byte, disjoint
 };
 
