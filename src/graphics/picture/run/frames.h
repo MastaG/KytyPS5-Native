@@ -27,6 +27,7 @@
 #include <vector>
 
 #include "graphics/picture/adapters/capturedFrame.h"
+#include "graphics/picture/adapters/composite/effectsPass.h"
 #include "graphics/picture/adapters/composite/handover.h"
 #include "graphics/picture/adapters/composite/lastPassDraw.h"
 #include "graphics/picture/adapters/composite/otherPass.h"
@@ -84,6 +85,8 @@ public:
 	bool TakeRasterBoundary(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, uint64_t output, uint64_t history, Size size, Boundary* out,
 	                        WrittenNow written);
 	bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t have, Boundary* out, uint64_t* replacement_ud, WrittenNow written);
+	// Whether that draw is given another table: its address, for the pair of registers that the profile names.
+	bool TakeEffectsPass(uint64_t ps, const uint32_t* ud, uint32_t have, uint64_t* table, WrittenNow written);
 	bool TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, const Adapters::Pssr::Place& place, Boundary* out, WrittenNow written);
 	bool SkipDispatch(uint64_t packet, WrittenNow written);
 	// takeBack.cpp: these commands never go to the GPU; and the buffer they were of is through.
@@ -210,6 +213,7 @@ private:
 	// compositeRoute.cpp
 	void     NoteLastPass(Adapters::Composite::LastPass pass);
 	void     NoteStrictFrame(const Frame& s) const;
+	void     NoteEffectsPass();
 	bool     TakeLastPass(const Adapters::Taa::Pass& draw, Adapters::Composite::LastPass pass, Boundary* out, uint64_t* replacement_ud, WrittenNow written);
 	// takeBack.cpp
 	class LastPassChange {
@@ -241,6 +245,7 @@ private:
 	Adapters::Composite::OtherPass          other_pass_;
 	Adapters::Composite::LastPassShaders    last_pass_shaders_;
 	Adapters::Composite::LastPassReader     last_pass_reader_;
+	Adapters::Composite::EffectsPassShader  effects_pass_;
 	Adapters::Misfits                       misfits_; // the frames the running upscaler could not take
 	Adapters::MissedFrames                  missed_;  // those that it did not get, whoever wanted that
 	IdleTime                                idle_;
@@ -278,9 +283,9 @@ private:
 	uint32_t               logged_jobs_ = 0; // under mutex_: KYTY_NATIVE_UPSCALER_FSR3_RESOURCES, a bit a pass
 
 	struct Told { // log lines that could come with every frame
-		FirstFew              filter {1}, render_size {3}, early_copies {2}, glints {1}, variant {2}, last_pass {3}, no_stand_in {1}, taken_back {8};
+		FirstFew              filter {1}, render_size {3}, early_copies {2}, glints {1}, variant {2}, last_pass {3}, no_stand_in {1}, taken_back {8}, effects {2}, effects_refused {4};
 		std::atomic<uint64_t> stand_ins {0};
-		std::atomic<unsigned> replaced_draws {0}, guides_alone {0};
+		std::atomic<unsigned> replaced_draws {0}, guides_alone {0}, effects_missed {0};
 	};
 	Told told_;
 };

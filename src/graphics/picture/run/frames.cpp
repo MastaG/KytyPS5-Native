@@ -178,7 +178,7 @@ bool Frames::InsertGuidesOnly(const FramePtr& s, Boundary* out) {
 SceneFilter Frames::FilterOf(const Frame& s) const {
 	// The game's TAA would have averaged the scene's single-pixel noise away, which the upscaler keeps as detail: black specks in water, and
 	// with 2 also the glints of one or two pixels. 0 keeps every pixel, thin wires and foliage among them.
-	if (s.stage != kLastPassStage || !title_.Profile().LastPassHasTable() || handover_.TaaKept()) return SceneFilter::None;
+	if (s.stage != kLastPassStage || !title_.Profile().LastPassHasTable() || handover_.SceneResolved()) return SceneFilter::None;
 	const int mode = choices_.Now().despeckle;
 	return mode == 0 ? SceneFilter::None : mode == 2 ? SceneFilter::Glints : SceneFilter::Specks;
 }
@@ -360,7 +360,7 @@ Composite::Copies Frames::EarlyCopies(const Frame& s, const FrameTables& at, Bou
 	return copies;
 }
 // At the TAA. The game's later passes work at the render size, so nothing is upscaled here: the TAA's place is taken by a copy of the scene
-// with its exposure, or the TAA stays when a later pass needs what it writes. The answer: whether there is work in `out`; none where the last pass will not
+// with its exposure, or the TAA stays when a later pass needs what it writes. The effects do, where the profile knows the pass that puts them and the scene together. The answer: whether there is work in `out`; none where the last pass will not
 // get this frame, for the upscaler waits, starts or stops, or does not take it: then the game's TAA runs and its last pass shows the game's own scene.
 std::optional<bool> Frames::HandOver(const std::shared_ptr<const Frame>& taa, bool compute_ring, Boundary* out, WrittenNow written) {
 	const Frame&         s = *taa;
@@ -371,14 +371,20 @@ std::optional<bool> Frames::HandOver(const std::shared_ptr<const Frame>& taa, bo
 	f.way                     = Way::HandOver;
 	f.takes                   = LastPassCanTake(s);
 	f.fits                    = f.takes && (!strict || (!compute_ring && title_.Switches().taa.early_guides && Composite::ExactCopies(s, upscaler_.Images().region)));
-	f.game_resolves           = f.fits && (KeepTaa().NextFrame() || s.keep_taa);
+	const uint32_t rank       = title_.Switches().taa.glint_rank; // (before the game's bloom spreads single bright pixels)
+	const bool     asked_for  = KeepTaa().NextFrame() || s.keep_taa;
+	// (the filter needs a copy of the scene, and that is made in the TAA's place)
+	const bool     effects    = rank == 0 && !compute_ring && title_.Switches().taa.steady_effects && title_.Profile().last_pass->effects.shader != 0;
+	const bool     raw_fits   = effects && Composite::RawSceneFits(s);
+	f.game_resolves           = f.fits && (asked_for || effects);
 	const WriterChoice choice = ChooseWriter(f);
 	hud_.LastPassShows(choice.writer == Writer::LaterPass);
 	if (choice.writer != Writer::LaterPass) return std::nullopt;
 	const FrameTables at {page_.Page(), static_cast<uint32_t>(s.id % kSlots), compute_ring};
 	handover_.Arm(taa, EarlyCopies(s, at, out), !choice.drop_pass);
-	const uint32_t rank = title_.Switches().taa.glint_rank; // (before the game's bloom spreads single bright pixels)
-	Gpu::Words     copy;
+	if (effects && !raw_fits && told_.effects_refused()) LogJson("{\"event\":\"effects_pass_refused\",\"why\":\"the raw scene has another size, format or exposure\"}");
+	if (raw_fits && !asked_for) handover_.OfferRawScene();
+	Gpu::Words copy;
 	EmitSceneCopy(copy, at, s, rank); // (its table is written in any case: without the dispatch nothing reads it)
 	if (!choice.drop_pass) return !out->before.empty();
 	if (rank != 0 && told_.glints()) {

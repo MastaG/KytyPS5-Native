@@ -179,6 +179,11 @@ bool CompositeDrawCount(uint32_t count) {
 bool TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uint32_t ud_have, Boundary* out, uint64_t* replacement_ud) {
 	return g_run.frames.TakeComposite(packet, ps, ud, ud_have, out, replacement_ud, Now());
 }
+bool TakeEffectsPass(uint64_t ps, const uint32_t* ud, uint32_t ud_have, uint32_t* user_data, uint64_t* table) {
+	if (!g_run.frames.TakeEffectsPass(ps, ud, ud_have, table, Now())) return false;
+	*user_data = g_run.title.Profile().last_pass->effects.user_data;
+	return true;
+}
 bool PssrPacket(uint64_t packet, const uint32_t* body, uint32_t count, bool compute_ring, bool cond_exec, bool barrier, Boundary* out) {
 	return g_run.frames.TakePacket(packet, body, count, {compute_ring, cond_exec, barrier}, out, Now());
 }

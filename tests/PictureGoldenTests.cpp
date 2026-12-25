@@ -9,6 +9,7 @@
 // Settings and the title's profile are read once a process, so each case runs in a process of its own with an environment of its own.
 #include "PictureGoldenHarness.h"
 
+#include <optional>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -826,6 +827,13 @@ struct CompositeDraw {
 	    : ps(Shader(shader, hash)), scene(Tex(t.w, t.h, scene_format, kSceneVa)), source_w(static_cast<float>(t.w)), source_h(static_cast<float>(t.h)) {
 		const auto& p = Inside::Profile();
 		ud.Set(p.last_pass->inputs.user_data, &table, 8);
+		taa = &t;
+		if (const auto& e = p.last_pass->effects; e.shader != 0) {
+			effects_ps    = Shader(9, e.shader);
+			effects_table = Block(e.bytes);
+			effects_ud.Set(e.user_data, &effects_table, 8);
+			for (uint32_t i = 0; i < e.bytes; i += 4) Poke<uint32_t>(effects_table + i, 0x1000u + i);
+		}
 		for (uint32_t i = 0; i < 64; i++) Poke<uint32_t>(constants + i * 4u, 0x3f000000u + i);
 	}
 	void Put() {
@@ -837,8 +845,20 @@ struct CompositeDraw {
 		Poke(table + layout.constants, constants);
 		Poke((layout.scene_in_constants ? constants : table) + layout.scene, scene);
 	}
+	// The pass between the TAA and the last one that puts scene and effects together.
+	void Effects() {
+		if (effects_ps == 0 || !has_effects) return;
+		Poke(effects_table + Inside::Profile().last_pass->effects.scene, effects_read ? *effects_read : taa->output);
+		uint32_t    pair  = 0;
+		uint64_t    table_va = 0;
+		const auto& seen  = readable ? effects_ud : Nowhere();
+		if (Answer("gives the pass that adds the effects the raw scene", NU::TakeEffectsPass(effects_ps, seen.r, seen.have, &pair, &table_va))) {
+			Line("  its user data %u: %s", pair, InControl(table_va).c_str());
+		}
+	}
 	bool Draw(uint64_t n) {
 		Put();
+		Effects();
 		NU::Boundary b;
 		uint64_t     instead = 0;
 		const auto&  seen    = readable ? ud : Nowhere();
@@ -850,8 +870,14 @@ struct CompositeDraw {
 		return taken;
 	}
 
+	bool                   has_effects = true;
+	std::optional<Texture> effects_read; // instead of what the TAA writes
+
 private:
-	uint64_t table = Block(0x100), constants = Block(0x100);
+	uint64_t       table = Block(0x100), constants = Block(0x100);
+	const TaaPass* taa = nullptr;
+	uint64_t       effects_ps = 0, effects_table = 0;
+	UserData       effects_ud;
 };
 
 struct CompositeGame {
@@ -1056,6 +1082,29 @@ void CompositeKeepHeld() {
 	Advance(100);
 	g.Play(61, "116 ms after the pass: the game's TAA stays");
 	g.Play(62, "131 ms after it: replaced");
+}
+// The pass that adds the effects reads something else than the TAA's result, or does not come: the upscaler gets the resolved scene, without its jitter.
+void CompositeEffectsRefused() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "the raw scene for the upscaler");
+	g.draw.effects_read = Tex(2560, 1440, kRgba16f, kUiVa);
+	g.Play(62, "the pass reads another image");
+	g.draw.effects_read.reset();
+	g.Play(63, "itself again");
+	g.draw.has_effects = false;
+	g.Play(64, "the pass does not come");
+	g.draw.has_effects = true;
+	NextFrame();
+	Step(FrameName(65, "TAA"), [&] { g.taa.Dispatch(65); });
+	Step(FrameName(65, "the pass comes twice: the raw scene once"), [&] { g.draw.Effects(), g.draw.Effects(); });
+	g.draw.has_effects = false;
+	Step(FrameName(65, "composite"), [&] { g.draw.Draw(65); });
+	g.draw.has_effects = true;
+	NextFrame();
+	Step(FrameName(66, "TAA"), [&] { g.taa.Dispatch(66); });
+	Step("a stop of the upscaler is asked for", [] { NU::g_run.upscaler.AskStop(); });
+	Step(FrameName(66, "composite: the game's picture, resolved"), [&] { g.draw.Draw(66); });
 }
 void CompositeRefused() {
 	CompositeGame g;
@@ -2056,6 +2105,8 @@ const std::vector<Case>& Cases() {
 		    {"taa_calibrating", "a TAA still being measured", table, With(t, With(fsr3, {"KYTY_UPSCALER_CALIBRATION=/nowhere/none.json"})), TaaCalibrating},
 
 		    {"composite", "the TAA replaced by a copy, the upscaler at the composite", table, With(planned, fsr4), Composite},
+		    {"composite_effects_off", "the glow made from the raw scene, as before", table, With(planned, With(fsr4, {"KYTY_UPSCALER_EFFECTS_FROM_TAA=0"})), Composite},
+		    {"composite_effects_refused", "the pass that adds the effects is not as known", table, With(planned, fsr3), CompositeEffectsRefused},
 		    {"composite_network_size", "an upscaler whose network is for one size", table, With(planned, dlss), CompositeNetworkSize},
 		    {"composite_hdr", "the same in HDR", table, With(planned, fsr3), CompositeHdr},
 		    {"composite_variant", "SDR, then HDR", table, With(planned, fsr3), CompositeVariant},

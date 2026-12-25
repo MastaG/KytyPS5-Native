@@ -91,6 +91,8 @@ PICTURE_TEST(ShippedPassesThatKeepTheTaa) {
 		if (!path.filename().string().starts_with("PPSA38500-")) continue;
 		const auto p = Titles::LoadProfile(path.string());
 		CHECK(p.last_pass->keep_taa == (std::vector<uint64_t> {0xf04bb0d015b87db4ull, 0xbf5294393cabf721ull, 0x5ce35234bfeffb1full}) && p.last_pass->keep_taa_hdr.empty());
+		const auto& effects = p.last_pass->effects;
+		CHECK(effects.shader == 0x781f417539455a5eull && effects.user_data == 2 && effects.bytes == 1240 && effects.scene == 1152);
 		seen++;
 	}
 	CHECK(seen == 2);

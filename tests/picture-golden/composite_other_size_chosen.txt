@@ -12,16 +12,17 @@ title PPSA38500 01.002.001
   asked for: start yes, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 2
   helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":0,"mismatches":0}
 
 [frame 60: composite]
+  gives the pass that adds the effects the raw scene: no
   inserts work at the composite: no
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
 
 [the helper starts]
   layout: magic 314c484b, 6 images, 0x7eb0000 bytes, flags 0x58, pad 0x0
@@ -49,16 +50,17 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"composite_route_waits","why":"render size is not the preset's","render":[2500,1400],"preset":[2560,1440]}
 
 [frame 61: composite, a size that is no level]
+  gives the pass that adds the effects the raw scene: no
   inserts work at the composite: no
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"composite_rejected","why":"scene size","value":[2560,1440],"scene":[2500,1400]}
 
 [frame 180: TAA, the 120th in a row: it is said]
@@ -68,15 +70,16 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 2500x1400
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 2500x1400
 
 [frame 180: composite, the 120th in a row: it is said]
+  gives the pass that adds the effects the raw scene: no
   inserts work at the composite: no
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 2500x1400
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 2500x1400
   log: {"event":"composite_rejected","why":"scene size","value":[2560,1440],"scene":[2500,1400]}
 
 [the player chooses: another upscaler]
@@ -84,7 +87,7 @@ title PPSA38500 01.002.001
   asked for: start no, stop yes, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 1
   helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"sharpen","step":-1,"to":"game","upscaler":"HLX FSR 4.1.2 Lite","cas":0}
   log: {"event":"settings","upscaler":"HLX FSR 4.1.2 Lite","preset":"Quality","level":10,"output_h":0,"sharpness":-1}
 
@@ -95,12 +98,13 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
 
 [frame 181: composite, refused as before, but not said again at the first frame]
+  gives the pass that adds the effects the raw scene: no
   inserts work at the composite: no
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0

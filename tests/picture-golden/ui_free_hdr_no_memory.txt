@@ -10,7 +10,7 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 2
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight:; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":0,"mismatches":0}
 
 [the guide buffer]
@@ -40,7 +40,7 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 1
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight: 61; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   guide sets (0 free, 1 queued, 2 complete): 1 0 0 0 0 0; newest frame with guides 61, without UI 0
     set 0: frame 61, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 2560x1440, jitter -0.1875 0.125, motion scale 0.5 0.5, near 0.1, far 10000, fov 1, 15.625 ms, new history 0
 
@@ -53,7 +53,7 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight: 61; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   guide sets (0 free, 1 queued, 2 complete): 1 0 0 0 0 0; newest frame with guides 61, without UI 0
     set 0: frame 61, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 2560x1440, jitter -0.1875 0.125, motion scale 0.5 0.5, near 0.1, far 10000, fov 1, 15.625 ms, new history 0
   log: {"event":"hdr_ui_blend","address":"0x2100000400","hash":"0xb5196ef797c3effc"}
@@ -84,7 +84,7 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight: 61 62; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   guide sets (0 free, 1 queued, 2 complete): 1 1 0 0 0 0; newest frame with guides 62, without UI 0
     set 0: frame 61, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 2560x1440, jitter -0.1875 0.125, motion scale 0.5 0.5, near 0.1, far 10000, fov 1, 15.625 ms, new history 0
     set 1: frame 62, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 2560x1440, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 0.1, far 10000, fov 1, 15.625 ms, new history 0
@@ -98,7 +98,7 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 1
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight: 61 62; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   guide sets (0 free, 1 queued, 2 complete): 1 1 0 0 0 0; newest frame with guides 62, without UI 0
     set 0: frame 61, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 2560x1440, jitter -0.1875 0.125, motion scale 0.5 0.5, near 0.1, far 10000, fov 1, 15.625 ms, new history 0
     set 1: frame 62, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 2560x1440, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 0.1, far 10000, fov 1, 15.625 ms, new history 0
@@ -127,7 +127,7 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight: 61 62 63; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   guide sets (0 free, 1 queued, 2 complete): 1 1 1 0 0 0; newest frame with guides 63, without UI 0
     set 0: frame 61, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 2560x1440, jitter -0.1875 0.125, motion scale 0.5 0.5, near 0.1, far 10000, fov 1, 15.625 ms, new history 0
     set 1: frame 62, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 2560x1440, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 0.1, far 10000, fov 1, 15.625 ms, new history 0
@@ -142,7 +142,7 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight: 61 62 63; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   guide sets (0 free, 1 queued, 2 complete): 1 1 1 0 0 0; newest frame with guides 63, without UI 0
     set 0: frame 61, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 2560x1440, jitter -0.1875 0.125, motion scale 0.5 0.5, near 0.1, far 10000, fov 1, 15.625 ms, new history 0
     set 1: frame 62, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 2560x1440, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 0.1, far 10000, fov 1, 15.625 ms, new history 0
@@ -156,7 +156,7 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight: 61 62 63; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   guide sets (0 free, 1 queued, 2 complete): 1 1 1 0 0 0; newest frame with guides 63, without UI 0
     set 0: frame 61, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 2560x1440, jitter -0.1875 0.125, motion scale 0.5 0.5, near 0.1, far 10000, fov 1, 15.625 ms, new history 0
     set 1: frame 62, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 2560x1440, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 0.1, far 10000, fov 1, 15.625 ms, new history 0

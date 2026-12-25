@@ -736,9 +736,9 @@ inline void State() {
 	     HistoryBegins(NU::g_run.upscaler) ? 1 : 0, NU::g_run.choices.Now().level, NU::g_run.choices.LastOutput().w, NU::g_run.choices.LastOutput().h);
 	Line("  frames waiting:%s; in flight:%s; gates open for:%s", waiting.c_str(), flying.c_str(), gates.c_str());
 	if (NU::g_run.title.Profile().last_pass && !NU::g_run.title.PssrSession()) {
-		Line("  composite: last pass %d, frame without its TAA %llu, early depth and motion of %llu, early mask of %llu, game's TAA kept %d, refused size %ux%u",
+		Line("  composite: last pass %d, frame without its TAA %llu, early depth and motion of %llu, early mask of %llu, scene resolved %d, refused size %ux%u",
 		     static_cast<int>(SeenLastPass(NU::g_run.title)), static_cast<unsigned long long>(HandoverOf(NU::g_run.frames).ArmedId()), static_cast<unsigned long long>(HandoverOf(NU::g_run.frames).GuidesOf()),
-		     static_cast<unsigned long long>(HandoverOf(NU::g_run.frames).MaskOf()), HandoverOf(NU::g_run.frames).TaaKept() ? 1 : 0, NU::g_run.frames.RefusedSize().w,
+		     static_cast<unsigned long long>(HandoverOf(NU::g_run.frames).MaskOf()), HandoverOf(NU::g_run.frames).SceneResolved() ? 1 : 0, NU::g_run.frames.RefusedSize().w,
 		     NU::g_run.frames.RefusedSize().h);
 	}
 	if (NU::g_run.title.PssrMode() != Picture::Adapters::Pssr::Mode::Off) {
