@@ -739,9 +739,9 @@ public:
 	explicit GpuReleasedWords(size_t max = 1u << 18u): m_max(max) {}
 	// (ours, #47) KYTY_NATIVE_GPU_WORDS_TABLE: the words live in a fixed table of m_max entries (sets of four, by address)
 	// instead of the map. A new word takes the place of the one in its set not written for longest, so no Note ever costs
-	// more than one set. The map forgets all its words at once when full: a quarter of a million nodes freed in one Note,
-	// with the submitting thread waiting. Changing over forgets the words.
-	void SetTable(bool on);
+	// more than one set. That bounds how many words are kept, not how old one gets. The map forgets all its words at once when full: a quarter of a million nodes freed in one Note,
+	// with the submitting thread waiting. Changing over forgets the words; true: it did change.
+	bool SetTable(bool on);
 	// The dword at `addr` (4-byte aligned) written by the GPU; `known` false: with a value not known here (kept as written).
 	void Note(uint64_t addr, bool known, uint32_t value);
 	void Demote(uint64_t addr, bool wide);

@@ -3094,9 +3094,9 @@ std::string Describe(const Finding& f) {
 	return line;
 }
 
-void GpuReleasedWords::SetTable(bool on) {
+bool GpuReleasedWords::SetTable(bool on) {
 	if (on == !m_table.empty()) {
-		return;
+		return false;
 	}
 	m_words.clear();
 	m_table.clear();
@@ -3105,12 +3105,18 @@ void GpuReleasedWords::SetTable(bool on) {
 	if (on) {
 		m_table.resize(std::bit_ceil(std::max<size_t>(m_max, kWays)));
 	}
+	return true;
 }
 
-// The first entry of the set of `a`: the high bits of a multiplicative hash (labels lie at regular strides).
+// The first entry of the set of `a`. Labels lie at regular strides, and a product alone sends some of them (4, 8 and 16
+// bytes) to a few of the sets: MurmurHash3's 64-bit finalizer (Austin Appleby, public domain) has no such stride.
 size_t GpuReleasedWords::SetOf(uint64_t a) const {
 	const size_t sets = m_table.size() / kWays;
-	return (static_cast<size_t>(((a >> 2u) * 0x9e3779b97f4a7c15ull) >> 32u) & (sets - 1u)) * kWays;
+	uint64_t     h    = a >> 2u;
+	h                 = (h ^ (h >> 33u)) * 0xff51afd7ed558ccdull;
+	h                 = (h ^ (h >> 33u)) * 0xc4ceb9fe1a85ec53ull;
+	h ^= h >> 33u;
+	return (static_cast<size_t>(h) & (sets - 1u)) * kWays;
 }
 
 const GpuReleasedWords::Word* GpuReleasedWords::Find(uint64_t a) const {
@@ -3154,8 +3160,8 @@ GpuReleasedWords::Word& GpuReleasedWords::Place(uint64_t a) {
 }
 
 void GpuReleasedWords::Note(uint64_t addr, bool known, uint32_t value) {
-	if (addr == 0 && !m_table.empty()) {
-		return; // the table's free entry
+	if (!m_table.empty() && (addr == 0 || (!known && Find(addr) == nullptr))) {
+		return; // 0: the table's free entry; a value not known answers like no word at all, and takes no word's place
 	}
 	Word& w = Place(addr);
 	if (!known || (w.n > 0 && w.v[0] == value)) {

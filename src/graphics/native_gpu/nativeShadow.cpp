@@ -1860,17 +1860,14 @@ public:
 	SafeForms::GpuReleasedWords m_gpu_words;
 	// KYTY_NATIVE_GPU_WORDS_TABLE=1 (#47; live; off by default): the released words live in a fixed table that forgets the
 	// oldest of a few when it needs room (GpuReleasedWords::SetTable). Off: a map of 262,144 words, cleared whole when full
-	// on the submitting thread (Gran Turismo 7: every ~15 s, and each time a late frame). Under m_gpu_words_mutex.
+	// on the submitting thread (PPSA01317: every ~15 s; in the logs nearly every clear lies at a missed vblank). A change
+	// while the title runs costs such a clear itself: set it before the start to measure. Under m_gpu_words_mutex.
 	void GpuWordsFormLocked() {
 		static const Common::Live::Int on("KYTY_NATIVE_GPU_WORDS_TABLE", 0);
 		const bool                     table = on.Get() != 0;
-		m_gpu_words.SetTable(table);
-		if (table) {
-			static const bool told = [] {
-				std::fprintf(stderr, "native shadow: KYTY_NATIVE_GPU_WORDS_TABLE: GPU-released words in a fixed table, never cleared at once\n");
-				return true;
-			}();
-			(void)told;
+		if (m_gpu_words.SetTable(table)) {
+			std::fprintf(stderr, "native shadow: KYTY_NATIVE_GPU_WORDS_TABLE=%d: GPU-released words in %s\n", table ? 1 : 0,
+			             table ? "a fixed table, never cleared at once" : "a map, cleared whole when full");
 		}
 	}
 	// A buffer's GPU writes of at most two dwords that the CP runs as written: the scan's, of the packets inside the
