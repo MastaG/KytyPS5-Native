@@ -1460,6 +1460,12 @@ struct SystemOverlay::Impl {
 		ImGui::End();
 	}
 
+	// The Home menu, or a controller's question to join, lies on top of the game's dialogs: a press or a click is not theirs then. (The menu
+	// takes the pads and the keys itself, but not the mouse, and a stick held as it opened stays held here.)
+	static bool Covered() {
+		return GameMenuOpen();
+	}
+
 	// The game's own message box: Left / Right move between its buttons, Cross presses the one with the focus, Circle is the last one.
 	void DrawMessage(const SystemDialog::HostSnapshot& snapshot, vk::Extent2D extent) {
 		const int count = static_cast<int>(snapshot.buttons.size());
@@ -1470,14 +1476,19 @@ struct SystemOverlay::Impl {
 		}
 		const auto pressed = [](ImGuiKey pad, ImGuiKey stick) { return ImGui::IsKeyPressed(pad, false) || ImGui::IsKeyPressed(stick, false); };
 		const auto held    = [](ImGuiKey pad, ImGuiKey stick) { return ImGui::IsKeyDown(pad) || ImGui::IsKeyDown(stick); };
-		message_focus += (pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight) ? 1 : 0) -
-		                 (pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft) ? 1 : 0);
+		if (!Covered()) {
+			message_focus += (pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight) ? 1 : 0) -
+			                 (pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft) ? 1 : 0);
+		}
 		message_focus = std::clamp(message_focus, 0, std::max(count - 1, 0));
 		message_scroll += ((held(ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown) ? 1.0f : 0.0f) -
 		                   (held(ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp) ? 1.0f : 0.0f) + right_stick.y) *
 		                  static_cast<float>(extent.height) * 0.6f * ImGui::GetIO().DeltaTime;
 		const auto drawn = DrawMessageCard({snapshot.text, snapshot.buttons, message_focus, snapshot.bar, message_scroll, snapshot.circle}, extent);
 		message_scroll   = std::clamp(message_scroll, 0.0f, drawn.max_scroll);
+		if (Covered()) {
+			return;
+		}
 		if (drawn.hovered >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
 			SystemDialog::HostAnswer(snapshot.generation, drawn.hovered + 1);
 		} else if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
@@ -1495,8 +1506,10 @@ struct SystemOverlay::Impl {
 			focus_pending = false;
 		}
 		const auto moved = [](ImGuiKey pad, ImGuiKey stick) { return ImGui::IsKeyPressed(pad, true) || ImGui::IsKeyPressed(stick, true); };
-		message_focus += (moved(ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown) ? 1 : 0) -
-		                 (moved(ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp) ? 1 : 0);
+		if (!Covered()) {
+			message_focus += (moved(ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown) ? 1 : 0) -
+			                 (moved(ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp) ? 1 : 0);
+		}
 		message_focus = std::clamp(message_focus, 0, std::max(count - 1, 0));
 		std::vector<SaveCardRow> rows;
 		rows.reserve(snapshot.rows.size());
@@ -1504,6 +1517,9 @@ struct SystemOverlay::Impl {
 			rows.push_back({r.title, r.sub_title, r.detail, r.when});
 		}
 		const int hovered = DrawSaveListCard(snapshot.text, rows, message_focus, snapshot.circle, extent);
+		if (Covered()) {
+			return;
+		}
 		if (hovered >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
 			SystemDialog::HostAnswer(snapshot.generation, hovered + 1);
 		} else if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
