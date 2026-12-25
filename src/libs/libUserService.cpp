@@ -48,7 +48,7 @@ struct UserServiceGamePresets {
 static_assert(sizeof(UserServiceGamePresets) == 40);
 
 static bool IsPlayerLoggedIn(int player) {
-	return player == 0 || (player > 0 && Controller::IsPlayerConnected(player));
+	return Controller::HasPlayerJoined(player);
 }
 
 static int GetLoggedInPlayer(int user_id) {
