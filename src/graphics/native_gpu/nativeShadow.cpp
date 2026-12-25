@@ -11024,10 +11024,22 @@ private:
 
 } // namespace
 
+// KYTY_NATIVE_GPU_CHAIN_WAIT_MS is LabelPipeline's: said once where another path runs the title's buffers.
+static void NoteChainWaitUnused() {
+	static const bool told = [] {
+		if (ChainWaitUs() > 0) {
+			std::fprintf(stderr, "native shadow: KYTY_NATIVE_GPU_CHAIN_WAIT_MS does nothing here: it needs the native labels' worker\n");
+		}
+		return true;
+	}();
+	(void)told;
+}
+
 void ShadowSubmitDcb(const uint32_t* dcb, uint32_t size_in_dwords) {
 	if (dcb == nullptr || size_in_dwords == 0) {
 		return;
 	}
+	NoteChainWaitUnused();
 	Shadow::Instance().Submit(std::span<const uint32_t>(dcb, size_in_dwords));
 }
 
@@ -11047,6 +11059,7 @@ public:
 	}
 
 	void Enqueue(const uint32_t* buffer, uint32_t size_dw, bool acb, std::function<void()> then) {
+		NoteChainWaitUnused();
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_jobs.push_back(Job {buffer, size_dw, acb, std::move(then), NowSecShadow()});
 		m_cv.notify_one();
@@ -11487,7 +11500,16 @@ private:
 			Shadow::Instance().UseAcbThread(&m_acb_oracle);
 		}
 		m_prep_on = m_native && (m_chunk_dw != 0 || m_chunk_guest) && EnvIs("KYTY_NATIVE_GPU_PREP_THREAD", "1") && !StaleCheckOn() &&
-		            !CmdTrapOn();
+		            !CmdTrapOn() && ChainWaitUs() == 0; // it would read the jumps the worker waits for
+		if (!m_native) {
+			NoteChainWaitUnused();
+		}
+		if (!m_prep_on && EnvIs("KYTY_NATIVE_GPU_PREP_THREAD", "1")) {
+			std::fprintf(stderr, "native shadow: KYTY_NATIVE_GPU_PREP_THREAD=1 stays off: %s\n",
+			             ChainWaitUs() != 0 ? "KYTY_NATIVE_GPU_CHAIN_WAIT_MS is on"
+			             : StaleCheckOn() || CmdTrapOn() ? "the stale check or the command trap is on"
+			                                             : "it needs native labels and graphics buffers in chunks");
+		}
 		if (m_prep_on) {
 			std::fprintf(stderr, "native shadow: DCB prep thread on (REWIND check and inlining ahead of the worker)\n");
 			std::thread([this] {
@@ -11694,6 +11716,11 @@ private:
 					m_rewind_behind.push_back(std::move(job));
 					continue;
 				}
+				// The REWIND behind which nothing was looked at.
+				const uint32_t* rewind = nullptr;
+				if (job.buffer != nullptr && m_native && !IsGuestComputeQueue(job.queue) && ChainWaitUs() > 0) {
+					rewind = WaitChainLabels(job);
+				}
 				if (job.buffer != nullptr && job.queue == 0) {
 					RewindStop  stop;
 					const Prep* prep = TakePrep(job.prep, job.buffer, job.size_dw);
@@ -11740,6 +11767,18 @@ private:
 						}
 						if (job.size_dw == 0) {
 							continue;
+						}
+					}
+				}
+				// The job as cut above may still go past that REWIND: the title set it valid meanwhile, or it is one the check
+				// does not cut at (another graphics queue's, one in a COND_EXEC range). The inlining waits for such a REWIND
+				// and then reads on, so that wait comes here, and the labels behind it are looked at too.
+				while (rewind != nullptr) {
+					rewind = WaitChainLabels(job);
+					if (rewind != nullptr) {
+						EndStreamToWait(job);
+						if (!WaitForRewindValid(rewind)) {
+							break; // it says so; the inlining waits once more and then refuses the buffer
 						}
 					}
 				}
@@ -12290,43 +12329,74 @@ private:
 	uint64_t m_frame_stream_kept    = 0; // buffers that left the stream open for the next one (FRAME_STREAM)
 	int64_t  m_parts_queue          = -1; // PassthroughParts: the queue whose DCB is between parts (Pump leaves other gfx queues)
 
-	// KYTY_NATIVE_GPU_CHAIN_WAIT_MS: the jumps down the buffer's chain that the title is still writing (NextUnsetChainLabel)
-	// are waited for before anything reads the buffer. The title may need GPU work to finish before it sets such a label:
-	// what is ready goes to the GPU first and goes on doing so here, and no open stream keeps the CP parked meanwhile.
-	void WaitChainLabels(const Job& job) {
+	// KYTY_NATIVE_GPU_CHAIN_WAIT_MS: the jumps down a graphics buffer's chain that the title is still writing
+	// (NextUnsetChainLabel) are waited for when the worker takes the buffer, before the REWIND check, the scan and the
+	// inlining read it. STOPGAP: the PS5's CP runs what lies in front of such a wait meanwhile, here it starts after it.
+	// The title may need other GPU work before it sets the label: the compute buffers behind this one are translated (where
+	// TranslateComputeAhead does so: KFD queues, every compute wait on the GPU), what is ready goes to the GPU, and an open
+	// stream is ended so the CP is not parked on it. Holds no lock. After a label that stays unset the buffer is read as it
+	// is, as without the switch. After kChainLateMax of those in a row the wait is off for the rest of the run.
+	// Returns the control word of the REWIND the walk ended at (not set valid by the title), or nullptr.
+	static constexpr uint32_t kChainLateMax = 8;
+	// Before the worker waits for the title: what is ready goes out, and an open stream ends as at a round's end, with a
+	// last chunk, which tells that the CP passed (an empty close does not, G131).
+	void EndStreamToWait(Job& job) {
+		PumpAndFlush();
+		if (Shadow::Instance().StreamActive()) {
+			Shadow::Instance().StreamFinal();
+			Shadow::Instance().FlushBatch();
+			m_batch++;
+			m_last_cs.store(Shadow::Instance().TakeLastSeq(), std::memory_order_release);
+			FlipsAhead(); // PumpAndFlush's did nothing while the stream was open
+			job.continues = false;
+		}
+	}
+	const uint32_t* WaitChainLabels(Job& job) {
+		using Clock = std::chrono::steady_clock;
 		std::span<const uint32_t> at(job.buffer, job.size_dw);
-		bool                      ended = false;
-		while (const uint64_t label = NextUnsetChainLabel(&at, job.flatten_stop)) {
-			const auto t0  = std::chrono::steady_clock::now();
-			const auto us  = [&t0] { return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - t0).count(); };
-			const auto set = [label] { return __atomic_load_n(reinterpret_cast<const uint64_t*>(label), __ATOMIC_ACQUIRE) == 1u; };
-			while (!set() && us() < ChainWaitUs()) {
-				if (us() > 200) {
-					PumpAndFlush();
-					if (!ended && Shadow::Instance().StreamActive()) {
-						Shadow::Instance().EndOpenStream();
-					}
-					ended = true;
+		const uint32_t*           rewind = nullptr;
+		if (m_chain_late_row >= kChainLateMax) {
+			return nullptr;
+		}
+		while (const uint64_t label = NextUnsetChainLabel(&at, job.flatten_stop, &rewind)) {
+			const auto t0    = Clock::now();
+			const auto limit = t0 + std::chrono::microseconds(ChainWaitUs());
+			const auto set   = [label] { return __atomic_load_n(reinterpret_cast<const uint64_t*>(label), __ATOMIC_ACQUIRE) == 1u; };
+			auto       pump  = t0 + std::chrono::microseconds(200);
+			bool       is    = set();
+			while (!is && Clock::now() < limit) {
+				if (Clock::now() >= pump) {
+					TranslateComputeAhead(job.queue);
+					EndStreamToWait(job);
+					pump = Clock::now() + std::chrono::milliseconds(1);
 				}
 				std::this_thread::sleep_for(std::chrono::microseconds(50));
+				is = set();
 			}
-			const auto waited = static_cast<uint64_t>(us());
+			const auto waited = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t0).count());
 			m_chain_waits++;
 			m_chain_wait_us += waited;
 			m_chain_wait_max = std::max(m_chain_wait_max, waited);
-			const bool late = !set();
-			m_chain_late += late ? 1u : 0u;
-			if (m_chain_waits <= 4 || (late && m_chain_late <= 8) || waited > 20000 || m_chain_waits % 500 == 0) {
+			m_chain_late += is ? 0u : 1u;
+			if (m_chain_waits <= 4 || !is || waited > 20000 || m_chain_waits % 5000 == 0) {
 				std::fprintf(stderr, "native shadow: chain label 0x%llx %s after %.3f ms (%llu waits, %.1f ms in all, longest %.1f ms, %llu given up)\n",
-				             static_cast<unsigned long long>(label), late ? "still not set" : "set", static_cast<double>(waited) / 1000.0,
-				             static_cast<unsigned long long>(m_chain_waits), static_cast<double>(m_chain_wait_us) / 1000.0,
-				             static_cast<double>(m_chain_wait_max) / 1000.0, static_cast<unsigned long long>(m_chain_late));
+				             static_cast<unsigned long long>(label), is ? "set" : "still not set, the buffer is read as it is",
+				             static_cast<double>(waited) / 1000.0, static_cast<unsigned long long>(m_chain_waits),
+				             static_cast<double>(m_chain_wait_us) / 1000.0, static_cast<double>(m_chain_wait_max) / 1000.0,
+				             static_cast<unsigned long long>(m_chain_late));
 			}
-			if (late) {
-				return; // read as it is, as without the wait
+			m_chain_late_row = is ? 0u : m_chain_late_row + 1u;
+			if (!is) {
+				if (m_chain_late_row == kChainLateMax) {
+					std::fprintf(stderr, "native shadow: %u chain labels in a row stayed unset: KYTY_NATIVE_GPU_CHAIN_WAIT_MS is off from here on\n",
+					             kChainLateMax);
+				}
+				return nullptr;
 			}
 		}
+		return rewind;
 	}
+	uint32_t m_chain_late_row = 0;
 	uint64_t m_chain_waits = 0, m_chain_wait_us = 0, m_chain_wait_max = 0, m_chain_late = 0; // the worker's
 
 	bool TranslateChunks(Job& job, std::shared_ptr<Done>& done, std::deque<Piece>& queue, bool* submitted) {
@@ -12339,9 +12409,6 @@ private:
 		// encountered inside inlining never keeps gfx_0.0.0 parked behind a previous DCB's trampoline.
 		if (RewindReleaseOn() && stream && !job.continues && Shadow::Instance().StreamActive()) {
 			PumpAndFlush();
-		}
-		if (job.queue == 0 && ChainWaitUs() > 0) {
-			WaitChainLabels(job);
 		}
 		const bool slice = stream && StreamSliceOn();
 		auto& flat   = m_chunk_flat;

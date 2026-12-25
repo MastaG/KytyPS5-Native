@@ -3642,51 +3642,12 @@ void TestComputeRingForQueue() {
 }
 
 // A block a worker thread still fills: label, WAIT_REG_MEM_64 for label == 1, then a chain to the dwords behind the label,
-// where the worker writes the real jump before it sets the label. The inlining waits for it.
-void TestFlattenChainLabel() {
-	std::printf("-- a chain behind a label its worker has not set yet\n");
-	alignas(512) static uint32_t block[128];
-	static uint32_t              late[2]  = {0xc0001000u, 0xaaaau};
-	static uint32_t              stale[2] = {0xc0001000u, 0xdeadu};
-	auto lo = [](const void* p) { return static_cast<uint32_t>(reinterpret_cast<uint64_t>(p)); };
-	auto hi = [](const void* p) { return static_cast<uint32_t>(reinterpret_cast<uint64_t>(p) >> 32u); };
-	uint32_t* const label = block + 62; // +0xf8
-	uint32_t* const jump  = block + 64; // +0x100
-	auto            fill  = [&](uint32_t wait_low, const uint32_t* first) {
-		std::memset(block, 0, sizeof(block));
-		const uint32_t head[] = {0xc0079300u, 0x13u, lo(label), hi(label), wait_low, 0u, 0xffffffffu, 0xffffffffu, 4u,
-		                         0xc0023f00u, lo(jump), hi(jump), 0x0f300004u};
-		std::memcpy(block, head, sizeof(head));
-		const uint32_t call[] = {0xc0023f00u, lo(first), first != nullptr ? hi(first) : 0u, 0x00300002u};
-		std::memcpy(jump, call, sizeof(call));
-	};
-	const std::span<const uint32_t> buf(block, 13);
-	for (const uint32_t* first: {static_cast<const uint32_t*>(nullptr), static_cast<const uint32_t*>(stale)}) {
-		fill(1u, first);
-		std::thread worker([&] {
-			std::this_thread::sleep_for(std::chrono::milliseconds(20));
-			jump[1] = lo(late);
-			jump[2] = hi(late);
-			__atomic_store_n(reinterpret_cast<uint64_t*>(label), 1ull, __ATOMIC_RELEASE);
-		});
-		std::vector<uint32_t> out;
-		std::string           why;
-		const bool            ok = FlattenIndirectBuffers(buf, &out, &why);
-		worker.join();
-		Check(ok && out.size() == 11 && out[9] == 0xc0001000u && out[10] == 0xaaaau,
-		      first == nullptr ? "an empty jump: the worker's one is taken" : "an old jump: the worker's one is taken");
-	}
-	// Another wait before a chain is not held up: the GPU may be what meets it.
-	fill(2u, stale);
-	std::vector<uint32_t> out;
-	const auto            t0 = std::chrono::steady_clock::now();
-	Check(FlattenIndirectBuffers(buf, &out) && out.size() == 11 && out[10] == 0xdeadu, "another wait: inlined as it is");
-	Check(std::chrono::steady_clock::now() - t0 < std::chrono::milliseconds(500), "another wait: no waiting");
-}
-
-// The walk that finds such labels before anything reads the buffer (the worker waits for them there).
+// where the worker writes the real jump before it sets the label. The walk finds such labels before anything reads the buffer.
 void TestNextUnsetChainLabel() {
-	using Libs::Graphics::NativeGpu::NextUnsetChainLabel;
+	const uint32_t* rewind              = nullptr;
+	auto            NextUnsetChainLabel = [&rewind](std::span<const uint32_t>* in, const uint32_t* stop) {
+		return Libs::Graphics::NativeGpu::NextUnsetChainLabel(in, stop, &rewind);
+	};
 	std::printf("-- the labels a chain still waits for\n");
 	alignas(512) static uint32_t blocks[2][128];
 	static uint32_t              last[2] = {0xc0001000u, 0xaaaau};
@@ -3713,7 +3674,42 @@ void TestNextUnsetChainLabel() {
 	Check(NextUnsetChainLabel(&at, nullptr) == 0, "all set: none");
 	set(1, 0);
 	at = buf;
-	Check(NextUnsetChainLabel(&at, blocks[1]) == 0, "not past the stop");
+	Check(NextUnsetChainLabel(&at, blocks[1]) == 0 && rewind == nullptr, "not past the stop");
+	{
+		// A REWIND in front of the jump: the walk ends there and says where, until the title sets it valid.
+		alignas(8) static uint32_t with_rewind[15];
+		with_rewind[0] = 0xc0005900u;
+		with_rewind[1] = 0; // (the cases run several times)
+		std::memcpy(with_rewind + 2, blocks[1], 13 * sizeof(uint32_t));
+		at = with_rewind;
+		Check(NextUnsetChainLabel(&at, nullptr) == 0 && rewind == with_rewind + 1, "a REWIND not set valid ends the walk");
+		at = with_rewind;
+		Check(NextUnsetChainLabel(&at, with_rewind) == 0 && rewind == nullptr, "a stop at the REWIND comes first");
+		with_rewind[1] = 0x80000000u;
+		at             = with_rewind;
+		Check(NextUnsetChainLabel(&at, nullptr) == label(1) && rewind == nullptr, "set valid: the label behind it");
+	}
+	{
+		// A call (no chain bit) to the dwords behind the label is the same jump.
+		uint32_t call[13];
+		std::memcpy(call, blocks[1], sizeof(call));
+		call[12] &= ~(1u << 20u);
+		at = call;
+		Check(NextUnsetChainLabel(&at, nullptr) == label(1), "a call behind the label");
+		// A call into a buffer that stops at a REWIND: what the caller has behind it is not looked at before.
+		alignas(8) static uint32_t called[4];
+		called[0] = 0xc0001000u;
+		called[1] = 0u;
+		called[2] = 0xc0005900u;
+		called[3] = 0u;
+		uint32_t caller[17] = {0xc0023f00u, lo(called), hi(called), 0x00000004u};
+		std::memcpy(caller + 4, blocks[1], 13 * sizeof(uint32_t));
+		at = caller;
+		Check(NextUnsetChainLabel(&at, nullptr) == 0 && rewind == called + 3, "a call that stops at a REWIND ends the walk there");
+		called[3] = 0x80000000u;
+		at        = caller;
+		Check(NextUnsetChainLabel(&at, nullptr) == label(1) && rewind == nullptr, "set valid: the caller's label behind the call");
+	}
 	fill(0, 2u, blocks[1], 13);
 	set(1, 1);
 	at = buf;
@@ -8803,7 +8799,6 @@ int main() {
 	// The cases check the translator's forms with the strict packet check; TestValidateBlacklist the default one.
 	Libs::Graphics::NativeGpu::SetNativeIbValidation(true);
 	setenv("KYTY_NATIVE_GPU_CP_STATE", "0", 0);
-	setenv("KYTY_NATIVE_GPU_CHAIN_WAIT_MS", "2000", 0); // opt-in in the emulator (PPSA34056's title defaults); the test covers the wait
 	setenv("KYTY_NATIVE_GPU_TESS_FLUSH", "1", 0); // opt-in in the emulator; the test covers the flush
 	TestTranslateFastSame();
 	// Every case eight times: KYTY_NATIVE_GPU_TRANSLATE_FAST, _SPLIT and _REGISTER_ONCE off (the default), then in each
@@ -8901,7 +8896,6 @@ void RunAllCases() {
 	TestSplitIbAtPackets();
 	TestExitGuards();
 	TestFlattenIndirectBuffers();
-	TestFlattenChainLabel();
 	TestNextUnsetChainLabel();
 	TestLodBankScan();
 	TestLodUsageReport();

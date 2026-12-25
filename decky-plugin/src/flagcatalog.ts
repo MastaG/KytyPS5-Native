@@ -155,6 +155,10 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_NATIVE_GPU_LABEL_AHEAD", "Run labels as written", "Off", "Labels a wait depends on run in the order written. Risk: the mechanism of an earlier freeze"),
           f("KYTY_NATIVE_GPU_COND_WAITS_NATIVE", "Keep conditional waits on the GPU", "Off", "A game's wait inside a conditional block stays on the GPU instead of cutting the command buffer there, which drops the block with the rest of the buffer (Cralant's PR 42; on by default in his build). Not measured here"),
           f("KYTY_NATIVE_GPU_TESS_FLUSH", "Flush before the tessellation rings", "Off", "Native mode: Kyty sends the two flush events (VS_PARTIAL_FLUSH, VGT_FLUSH) before it rewrites the tessellation ring registers at the start of each graphics job, as Mesa's drivers do (huntyh's PR 74; on by default in his build). Only acts once a game has set tessellation rings. Its cost at every job start is not measured here; a candidate for rare graphics stalls, not proven"),
+          f("KYTY_NATIVE_GPU_CHAIN_WAIT_MS", "Wait for commands still being written", "Off", "Native mode: a game may hand over its commands while other threads of it still write what they jump to; Kyty then waits for them before it reads on. Try it when parts of the picture flash. The value is the longest wait for one jump; a game that never finishes one stands still that long. Not measured on many games", [
+            ["0", "Off"],
+            ["2000", "Up to 2 seconds"],
+          ]),
           f("KYTY_NATIVE_GPU_STREAM_SLICE", "Slice open streams", "Off", "Long graphics streams are cut at chunk boundaries"),
           f("KYTY_NATIVE_GPU_STREAM_SLICE_DW", "Slice size (dwords)", "20480", "Bound of one slice; acts only with \"Slice open streams\" on; 0 removes this bound", nums("10240", "40960", "0")),
           f("KYTY_NATIVE_GPU_STREAM_SLICE_WORK", "Slice work items", "240", "Draws and dispatches in one slice; acts only with \"Slice open streams\" on; 0 removes this bound", nums("120", "480", "0")),
