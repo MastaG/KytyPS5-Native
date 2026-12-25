@@ -480,6 +480,40 @@ void TestExitedThreadLifetime() {
         "canceling a joined thread leaves its successor running");
 }
 
+std::atomic<int> specific_freed{0};
+void KYTY_SYSV_ABI FreeSpecific(void *value) {
+  specific_freed += static_cast<int>(reinterpret_cast<uintptr_t>(value));
+}
+void *KYTY_SYSV_ABI SetSpecificAndExit(void *arg) {
+  using namespace Libs::LibKernel;
+  const auto key = *static_cast<PthreadKey *>(arg);
+  if (PthreadGetspecific(key) != nullptr || PthreadSetspecific(key, reinterpret_cast<void *>(40)) != OK ||
+      PthreadGetspecific(key) != reinterpret_cast<void *>(40)) {
+    return arg;
+  }
+  return nullptr;
+}
+
+void TestThreadSpecificValues() {
+  using namespace Libs::LibKernel;
+  PthreadKey key = -1;
+  Check(PthreadKeyCreate(&key, FreeSpecific) == OK && PthreadGetspecific(key) == nullptr,
+        "a new key has no value");
+  Check(PthreadSetspecific(key, reinterpret_cast<void *>(2)) == OK, "set this thread's value");
+  Pthread thread = nullptr;
+  auto attr = AttrWithOwnStack();
+  void *result = &key;
+  Check(PthreadCreate(&thread, &attr, SetSpecificAndExit, &key, "Specific") == OK &&
+            PthreadJoin(thread, &result) == OK && result == nullptr,
+        "another thread starts without a value and keeps its own");
+  Check(specific_freed == 40 && PthreadGetspecific(key) == reinterpret_cast<void *>(2),
+        "its end calls the destructor once and leaves this thread's value");
+  Check(PthreadKeyDelete(key) == OK && PthreadGetspecific(key) == nullptr, "a deleted key has no value");
+  PthreadKey next = -1;
+  Check(PthreadKeyCreate(&next, nullptr) == OK && PthreadGetspecific(next) == nullptr && PthreadKeyDelete(next) == OK,
+        "nor has the next one made");
+}
+
 class TempDirectory {
 public:
   TempDirectory() {
@@ -3384,6 +3418,7 @@ int main(int argc, char** argv) {
   TestSelfRaiseHoldsOtherRaises();
   TestThreadCreatedInHandlerTakesSignals();
   TestExitedThreadLifetime();
+  TestThreadSpecificValues();
   if (argc == 2 && std::string_view(argv[1]) == "--mutex-only") {
     subsystems.Destroy();
     std::printf("KernelFileSystemTests: mutex cases passed\n");

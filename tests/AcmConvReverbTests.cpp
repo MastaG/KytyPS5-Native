@@ -433,6 +433,7 @@ int main() {
 	Convolves(256, 6, 6, 30, 1.0f);   // (as long)
 	Convolves(128, 16, 3, 50, 0.25f); // (another block size)
 	Convolves(512, 4, 4, 12, 1.0f);
+	Convolves(256, 80, 78, 100, 1.0f); // (long enough for the two-level path, KYTY_ACM_TWO_LEVEL)
 	Convolves(256, 8, 5, 40, 0.5f, true); // (the descriptors cleared between the job and its batch)
 	ConvolvesTitleSpectra(128, 12, 6, 30, 0.5f);
 	ConvolvesTitleSpectra(256, 80, 70, 90, 1.0f); // (long enough for the two-level path)

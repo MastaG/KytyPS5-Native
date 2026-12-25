@@ -2319,15 +2319,26 @@ private:
 				if (bool readable = true; !TableWords(b, n, &t, &readable)) {
 					break; // the CP reads what is there; nothing of it is kept
 				}
-				bool plain = true; // TableAsWritten's question, answered in the same pass
+				bool        plain = true; // TableAsWritten's question (PlainPair, CutPair), answered in the same pass
+				const auto& keep  = (*m_keep_one)[ctx ? 0 : 1];
+				const auto* cut   = Acb() ? nullptr : ctx ? m_opt.cut_ctx : m_opt.cut_sh;
+				uint32_t    high  = 0;
 				for (size_t i = 0; i + 1 < t.size(); i += 2) {
 					const uint32_t raw = t[i];
 					const uint32_t reg = raw & 0xffffu;
-					plain              = plain && PlainPair(op, raw) && !CutPair(ctx, raw);
-					if (raw != 0xffffffffu && Kept(ctx ? m_opt.keep_ctx : m_opt.keep_sh, reg)) {
-						Keep(ctx ? PlanReg::kContext : PlanReg::kSh, reg, t[i + 1]);
+					const uint8_t  one = keep[std::min(reg, 1024u)];
+					high |= raw;
+					if (one != 0) {
+						plain = plain && ((one & kNopOffset) == 0 || PlainPair(op, raw));
+						if ((one & kKept) != 0 && raw != 0xffffffffu) {
+							Keep(ctx ? PlanReg::kContext : PlanReg::kSh, reg, t[i + 1]);
+						}
+					}
+					if (cut != nullptr && reg < 1024u && cut->test(reg)) {
+						plain = false;
 					}
 				}
+				plain = plain && (high & 0x70000000u) == 0;
 				m_tab_checked = m_packet_va;
 				m_tab_plain   = plain;
 				break;
@@ -3231,42 +3242,55 @@ void GpuWrittenBytes::Note(uint64_t lo, uint64_t hi, uint64_t mark, uint64_t fra
 	if (hi <= lo) {
 		return;
 	}
+	m_oldest = std::min(m_oldest, mark);
+	// One look-up, and a node that goes is used for the one that comes: a title's buffers note tens of thousands of writes a second, most
+	// of them next to the last one or over the same bytes as a frame ago.
+	auto it     = m_ranges.lower_bound(lo); // the first range at or behind lo
+	auto before = it != m_ranges.begin() ? std::prev(it) : m_ranges.end();
 	// The bytes of [lo, hi) leave the ranges that held them: a range across lo keeps its head, one across hi its tail.
-	auto it = m_ranges.lower_bound(lo);
-	if (it != m_ranges.begin()) {
-		auto before = std::prev(it);
-		if (before->second.hi > lo) {
-			const Range whole = before->second;
-			before->second.hi = lo;
-			if (whole.hi > hi) {
-				Range tail = whole;
-				m_ranges.emplace(hi, tail);
-			}
+	if (before != m_ranges.end() && before->second.hi > lo) {
+		const Range whole = before->second;
+		before->second.hi = lo;
+		if (whole.hi > hi) {
+			it = m_ranges.emplace_hint(it, hi, whole);
 		}
 	}
-	it = m_ranges.lower_bound(lo);
+	decltype(m_ranges)::node_type spare;
+	const auto                    take = [&] { // `it` leaves; the one behind it is next
+		const auto gone = it++;
+		if (spare.empty()) {
+			spare = m_ranges.extract(gone);
+		} else {
+			m_ranges.erase(gone);
+		}
+	};
 	while (it != m_ranges.end() && it->first < hi) {
 		if (it->second.hi > hi) {
-			const Range tail = it->second;
-			m_ranges.erase(it);
-			m_ranges.emplace(hi, tail);
+			const auto across = it++;
+			auto       tail   = m_ranges.extract(across);
+			tail.key()        = hi;
+			it                = m_ranges.insert(it, std::move(tail));
 			break;
 		}
-		it = m_ranges.erase(it);
+		take();
 	}
 	// Joined with a neighbour of the same scan that touches it.
-	if (auto next = m_ranges.find(hi); next != m_ranges.end() && next->second.mark == mark) {
-		hi = next->second.hi;
-		m_ranges.erase(next);
+	if (it != m_ranges.end() && it->first == hi && it->second.mark == mark) {
+		hi = it->second.hi;
+		take();
 	}
-	if (auto at = m_ranges.lower_bound(lo); at != m_ranges.begin()) {
-		auto before = std::prev(at);
-		if (before->second.hi == lo && before->second.mark == mark) {
-			lo = before->first;
-			m_ranges.erase(before);
-		}
+	const Range range {hi, mark, frame, packet};
+	if (before != m_ranges.end() && before->second.hi == lo && before->second.mark == mark) {
+		before->second = range;
+		return;
 	}
-	m_ranges[lo] = Range {hi, mark, frame, packet};
+	if (spare.empty()) {
+		m_ranges.emplace_hint(it, lo, range);
+		return;
+	}
+	spare.key()    = lo;
+	spare.mapped() = range;
+	m_ranges.insert(it, std::move(spare));
 }
 
 bool GpuWrittenBytes::First(uint64_t lo, uint64_t hi, uint64_t finished, Write* out) const {
@@ -3286,7 +3310,17 @@ bool GpuWrittenBytes::First(uint64_t lo, uint64_t hi, uint64_t finished, Write* 
 }
 
 size_t GpuWrittenBytes::DropFinished(uint64_t finished) {
-	return std::erase_if(m_ranges, [&](const auto& r) { return r.second.mark <= finished; });
+	if (finished < m_oldest) {
+		return 0;
+	}
+	m_oldest = UINT64_MAX;
+	return std::erase_if(m_ranges, [&](const auto& r) {
+		if (r.second.mark <= finished) {
+			return true;
+		}
+		m_oldest = std::min(m_oldest, r.second.mark);
+		return false;
+	});
 }
 
 } // namespace Libs::Graphics::NativeGpu::SafeForms

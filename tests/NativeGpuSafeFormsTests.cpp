@@ -4,11 +4,14 @@
 #include "graphics/native_gpu/nativePm4.h"
 #include "graphics/native_gpu/nativeSafeForms.h"
 
+#include <algorithm>
+#include <array>
 #include <deque>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <random>
 #include <vector>
 
 namespace SF = Libs::Graphics::NativeGpu::SafeForms;
@@ -1974,6 +1977,51 @@ void TestGpuWrittenBytes() {
 	Check(b.Size() == 0, "an empty write: nothing");
 }
 
+// GpuWrittenBytes against a table with the last mark of every byte: random writes over 96 bytes, now and then a drop.
+void TestGpuWrittenBytesRandom() {
+	std::mt19937                           rng(1);
+	const auto                             pick = [&rng](uint32_t n) { return static_cast<uint64_t>(rng() % n); };
+	constexpr uint64_t                     kBytes = 96;
+	SF::GpuWrittenBytes                    b;
+	std::array<uint64_t, kBytes>           marks {}; // 0: nothing written
+	uint64_t                               mark = 1, finished = 0;
+	bool                                   bytes_ok = true, ranges_ok = true, dropped_ok = true, packet_ok = true;
+	const auto                             ranges = [&marks] {
+		size_t n = 0;
+		for (size_t i = 0; i < kBytes; i++) {
+			n += marks[i] != 0 && (i == 0 || marks[i - 1] != marks[i]) ? 1u : 0u;
+		}
+		return n;
+	};
+	for (uint64_t step = 1; step <= 20000; step++) {
+		mark += pick(4) == 0 ? 1u : 0u;
+		const uint64_t lo = pick(kBytes), hi = std::min(kBytes, lo + pick(24));
+		b.Note(lo, hi, mark, step, step);
+		for (uint64_t i = lo; i < hi; i++) {
+			marks[i] = mark;
+		}
+		SF::GpuWrittenBytes::Write w;
+		packet_ok = packet_ok && (hi <= lo || (b.First(lo, hi, 0, &w) && w.packet == step && w.frame == step && w.lo <= lo && w.hi >= hi));
+		if (pick(8) == 0) {
+			finished            = std::max(finished, mark - std::min<uint64_t>(mark, pick(12)));
+			const size_t before = ranges();
+			for (uint64_t& m: marks) {
+				m = m <= finished ? 0 : m;
+			}
+			dropped_ok = dropped_ok && b.DropFinished(finished) == before - ranges();
+		}
+		ranges_ok = ranges_ok && b.Size() == ranges();
+		for (uint64_t i = 0; i < kBytes; i++) {
+			const bool there = b.First(i, i + 1, 0, &w);
+			bytes_ok         = bytes_ok && there == (marks[i] != 0) && (!there || w.mark == marks[i]);
+		}
+	}
+	Check(bytes_ok, "GpuWrittenBytes: every byte has its last writer");
+	Check(ranges_ok, "GpuWrittenBytes: touching bytes of one scan are one range");
+	Check(dropped_ok, "GpuWrittenBytes: DropFinished drops the finished ranges and no other");
+	Check(packet_ok, "GpuWrittenBytes: a write's range names it");
+}
+
 } // namespace
 
 // Options::cut_ctx: a graphics buffer's SET_CONTEXT_REG covering the register is cut (the translator rewrites it), one
@@ -2156,6 +2204,7 @@ int main() {
 	TestBufferRest();
 	TestPlanLimits();
 	TestGpuWrittenBytes();
+	TestGpuWrittenBytesRandom();
 	std::printf("NativeGpuSafeFormsTests: %d checks passed\n", g_checks);
 	return 0;
 }

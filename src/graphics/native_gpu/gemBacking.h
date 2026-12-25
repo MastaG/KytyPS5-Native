@@ -155,19 +155,20 @@ inline std::atomic<bool>& KfdAlignDwordByKernel() {
 	return on;
 }
 
-// Build L diagnostic: GemBacking's m_lock with per-call-site wait and hold accounting ("[gem-lock]" every 5 s).
-// The site is the function that takes the lock (GemLockSite, set just before the lock is taken).
+// Diagnostic, KYTY_GEM_LOCK_STATS=1: GemBacking's m_lock with per-call-site wait and hold accounting ("[gem-lock]" every
+// 5 s). The site is the function that takes the lock (GemLockSite, set just before the lock is taken). Off by default: it
+// reads the clock three times a lock, and kyty-gpu-work takes the lock 100,000 times a second in PPSA07631.
 struct GemLockStat {
 	std::atomic<const char*> name {nullptr};
 	std::atomic<uint64_t>    n {0}, wait_ns {0}, hold_ns {0}, max_wait_ns {0}, max_hold_ns {0};
 };
 class TimedMutex {
 public:
-	// KYTY_GEM_LOCK_STATS=0: a plain mutex (no clock reads per lock, no "[gem-lock]" lines).
+	// Off: a plain mutex (no clock reads per lock, no "[gem-lock]" lines).
 	static bool On() {
 		static const bool on = [] {
 			const char* v = std::getenv("KYTY_GEM_LOCK_STATS");
-			return v == nullptr || v[0] != '0';
+			return v != nullptr && v[0] == '1';
 		}();
 		return on;
 	}

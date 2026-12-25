@@ -1,0 +1,96 @@
+#include "graphics/native_gpu/ringPoints.h"
+
+#include <array>
+#include <cstdio>
+#include <cstdlib>
+#include <deque>
+#include <memory>
+#include <random>
+#include <vector>
+
+using Libs::Graphics::NativeGpu::RingPoints;
+
+namespace {
+
+void Check(bool ok, const char* message) {
+	if (!ok) {
+		std::fprintf(stderr, "NativeGpuRingPointsTests: %s\n", message);
+		std::exit(1);
+	}
+}
+
+struct Point {
+	uint32_t             ring = 0;
+	uint64_t             seq  = 0;
+	std::shared_ptr<int> held;
+};
+
+// Against one list of all points that is walked from the front, a ring being closed by its first point not passed.
+void TestAgainstOneList() {
+	std::mt19937              rng(7);
+	RingPoints<Point>         points;
+	std::deque<Point>         list;
+	std::array<uint64_t, 64>  pushed {}, at {};
+	const auto                passed = [&at](const Point& p) { return at[p.ring] >= p.seq; };
+	const auto                used   = std::make_shared<int>(0);
+	for (int step = 0; step < 20000; step++) {
+		for (uint32_t n = rng() % 6; n > 0; n--) {
+			const uint32_t ring = rng() % 3 == 0 ? rng() % 64 : rng() % 3;
+			const uint64_t seq  = pushed[ring] += rng() % 2; // points that share a packet share its number
+			points.Push(ring, {ring, seq, used});
+			list.push_back({ring, seq, used});
+		}
+		for (uint32_t n = rng() % 5; n > 0; n--) {
+			const uint32_t ring = rng() % 3 == 0 ? rng() % 64 : rng() % 3;
+			at[ring] += at[ring] < pushed[ring] ? 1 + rng() % (pushed[ring] - at[ring]) : 0;
+		}
+		std::vector<Point> out, want;
+		points.Take(passed, &out);
+		uint64_t blocked = 0;
+		for (auto it = list.begin(); it != list.end();) {
+			if (((blocked >> it->ring) & 1u) == 0 && passed(*it)) {
+				want.push_back(*it);
+				it = list.erase(it);
+			} else {
+				blocked |= 1ull << it->ring;
+				++it;
+			}
+		}
+		Check(out.size() == want.size(), "as many points as the list gives");
+		for (size_t i = 0; i < out.size(); i++) {
+			Check(out[i].ring == want[i].ring && out[i].seq == want[i].seq && out[i].held == used, "the points of the list, in its order");
+		}
+		Check(points.Empty() == list.empty(), "empty when the list is");
+		const Point* first = points.First();
+		Check((first == nullptr) == list.empty() && (first == nullptr || (first->ring == list.front().ring && first->seq == list.front().seq)),
+		      "First: the front of the list");
+		std::array<size_t, 64> counts {};
+		for (const Point& p: list) {
+			counts[p.ring]++;
+		}
+		size_t rings = 0;
+		points.ForEachRing([&](uint32_t ring, size_t count, const Point& p) {
+			rings++;
+			Check(count == counts[ring] && p.ring == ring && points.First(ring) == &p, "ForEachRing: a ring's count and first point");
+		});
+		for (uint32_t ring = 0; ring < 64; ring++) {
+			rings -= counts[ring] != 0 ? 1u : 0u;
+			Check((points.First(ring) != nullptr) == (counts[ring] != 0), "First of a ring: null without points");
+		}
+		Check(rings == 0, "ForEachRing: every ring with points");
+	}
+	at = pushed;
+	std::vector<Point> rest;
+	points.Take(passed, &rest);
+	rest.clear();
+	list.clear();
+	Check(points.Empty() && used.use_count() == 1, "what was taken is not held any more");
+}
+
+} // namespace
+
+int main() {
+	TestAgainstOneList();
+	std::puts("NativeGpuRingPointsTests: passed");
+	return 0;
+}
