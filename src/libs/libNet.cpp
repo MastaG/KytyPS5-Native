@@ -8,6 +8,7 @@
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "libs/network.h"
+#include "libs/npSessionSignaling.h"
 #include "libs/systemService.h"
 #include "loader/symbolDatabase.h"
 
@@ -1781,16 +1782,13 @@ namespace LibNpSessionSignaling {
 
 LIB_VERSION("NpSessionSignaling", 1, "NpSessionSignaling", 1, 1);
 
-static int KYTY_SYSV_ABI NpSessionSignalingInitialize(void* param) {
-	PRINT_NAME();
-
-	LOGF("\t param = 0x%016" PRIx64 "\n", reinterpret_cast<uint64_t>(param));
-
-	return 0;
-}
-
 LIB_DEFINE(InitNet_1_NpSessionSignaling) {
-	LIB_FUNC("ysmw6J-P8Ak", NpSessionSignalingInitialize);
+	LIB_FUNC("ysmw6J-P8Ak", ::Libs::NpSessionSignaling::Initialize);
+	LIB_FUNC("CqJuNXo5yiM", ::Libs::NpSessionSignaling::Terminate);
+	LIB_FUNC("aBuX0PX-T7I", ::Libs::NpSessionSignaling::CreateContext2);
+	LIB_FUNC("Z9Q9LzQDXf0", ::Libs::NpSessionSignaling::DestroyContext);
+	LIB_FUNC("r8mVMwlafF8", ::Libs::NpSessionSignaling::RequestPrepare);
+	LIB_FUNC("OTilStjd9L8", ::Libs::NpSessionSignaling::GetLocalNetInfo);
 }
 
 } // namespace LibNpSessionSignaling
