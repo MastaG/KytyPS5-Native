@@ -678,6 +678,15 @@ private:
 		static const char* const names[] = {"ctx_set", "ctx_load", "sh_set", "sh_feature", "sh_load", "uconfig", "draw", "other"};
 		return k < 8 ? names[k] : "?";
 	}
+	// KYTY_NATIVE_GPU_KEPT_STATS=1: count them for the `kept:` line. Off by default: it sorts every span's registers on the
+	// thread that hands the title's buffers to the GPU.
+	static bool KeptStats() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_KEPT_STATS");
+			return v != nullptr && v[0] == '1';
+		}();
+		return on;
+	}
 	void CountKeptLocked(RingStats& s) {
 		const auto& regs = m_layout.regs;
 		for (const DirectReg& r: regs) {
@@ -798,7 +807,9 @@ private:
 		}
 		s.lay_regs += m_layout.regs.size();
 		s.kept_plan += m_res.plan.regs.size();
-		CountKeptLocked(s);
+		if (KeptStats()) {
+			CountKeptLocked(s);
+		}
 		s.lay_features += m_layout.features - feat0;
 		s.lay_hooks += m_layout.hooks - hooks0;
 		for (size_t g = 0; g < 4; g++) {
