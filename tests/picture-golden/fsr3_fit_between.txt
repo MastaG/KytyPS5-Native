@@ -2,7 +2,6 @@ fsr3_fit_between: a frame that fits among those that do not
 title PPSA26344 02.002.000
   KYTY_UPSCALER_PROFILE=@profiles/PPSA26344-02.002.000-0c5377bb5fa7.json
   KYTY_UPSCALER=fsr3
-  KYTY_UPSCALER_FIT=1
 
 [frame 60: the check has passed]
   drops job 0: no
@@ -14,7 +13,6 @@ title PPSA26344 02.002.000
   asked for: start yes, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 1
   helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 3840x2160
   frames waiting:; in flight:; gates open for:
-  fitted sizes: inputs wanted 0x0, output wanted 0x0, misfits 0, grown 0
   log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":0,"mismatches":0}
 
 [the helper starts]

@@ -51,7 +51,6 @@ PICTURE_TEST(OptionsOutputHeightIsTheRuns) {
 		CHECK(Resolve(c, s, {}, {}).output_h == 2160);
 		s.upscaler = UpscalerKind::Fsr3;
 		s.render_h = 1440;
-		s.fit      = true;
 		const auto plan = Resolve(c, s, {}, {});
 		CHECK(plan.output_h == 1440 && plan.upscaler_mib == UpscalerMiB(UpscalerKind::Fsr3, 1440, 1440, true));
 	}
@@ -147,7 +146,6 @@ PICTURE_TEST(OptionsASmallerOutputShowsItsOwnMemory) {
 	ImageSettings s;
 	s.upscaler = UpscalerKind::Fsr3;
 	s.render_h = 1080;
-	s.fit      = true;
 	CHECK(Option(WithProfile(), s, RowKey::Output, "1440").mib == UpscalerMiB(UpscalerKind::Fsr3, 1080, 1440, true));
 	CHECK(Option(WithProfile(), s, RowKey::Output, "1800").mib == UpscalerMiB(UpscalerKind::Fsr3, 1080, 2160, true)); // (measured as 4K)
 	s.upscaler = UpscalerKind::Game;

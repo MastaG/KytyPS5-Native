@@ -25,9 +25,9 @@ bool TakesOutput(const TitleCaps& caps, int output, int render_h) {
 	return std::find(caps.outputs_kyty.begin(), caps.outputs_kyty.end(), output) != caps.outputs_kyty.end() && (render_h <= output || caps.output_caps_render);
 }
 
-int OptionRoom::NeedMiB(UpscalerKind upscaler, const Sizes& at, bool fit) const {
+int OptionRoom::NeedMiB(UpscalerKind upscaler, const Sizes& at) const {
 	if (upscaler == UpscalerKind::Game || !(caps_.profile || caps_.PssrOnly())) return 0;
-	return static_cast<int>(Memory::CountedAgain(UpscalerNeedMiB(upscaler, at.render_h, at.output_h, fit), mem_.took[static_cast<size_t>(upscaler)]));
+	return static_cast<int>(Memory::CountedAgain(UpscalerNeedMiB(upscaler, at.render_h, at.output_h, mem_.fit), mem_.took[static_cast<size_t>(upscaler)]));
 }
 int OptionRoom::ShortBy(UpscalerKind upscaler, int need) const {
 	if (mem_.budget_mib < 0 || need < 0) return 0;
@@ -39,7 +39,7 @@ Sizes OptionRoom::Applied(int output) const {
 }
 // What runs has its memory, whatever is left beside it, and keeps it unless it has to start again for larger images.
 bool OptionRoom::GoesOn(UpscalerKind upscaler, int output) const {
-	return upscaler == mem_.upscaler && NeedMiB(upscaler, Applied(output), mem_.fit) <= NeedMiB(upscaler, mem_.now, mem_.fit);
+	return upscaler == mem_.upscaler && NeedMiB(upscaler, Applied(output)) <= NeedMiB(upscaler, mem_.now);
 }
 
 int OptionRoom::RowHeight() const {
@@ -59,7 +59,7 @@ std::optional<int> OptionRoom::NeedWith(UpscalerKind upscaler, int output, int t
 	if (from > 0) at.render_h = from;
 	if (at.render_h <= 0 || (to > 0 && !TakesOutput(caps_, to, at.render_h))) return std::nullopt;
 	if (!this_start && at.output_h < at.render_h && !caps_.output_caps_render) at.output_h = caps_.output_h;
-	return NeedMiB(upscaler, at, this_start ? mem_.fit : want_.fit);
+	return NeedMiB(upscaler, at);
 }
 // What is chosen already, where that is for the next start and does it. Else the largest output, else the largest render size, else the largest of both together; none
 // above what is chosen.
@@ -93,13 +93,13 @@ std::string OptionRoom::Way(UpscalerKind upscaler, int output, int beside) const
 
 OptionRoom::Wait OptionRoom::For(UpscalerKind upscaler, int output) const {
 	if (upscaler == UpscalerKind::Game || GoesOn(upscaler, output)) return {};
-	const int short_by = ShortBy(upscaler, NeedMiB(upscaler, Applied(output), mem_.fit));
+	const int short_by = ShortBy(upscaler, NeedMiB(upscaler, Applied(output)));
 	return short_by > 0 ? Wait {short_by, Way(upscaler, output, 0)} : Wait {};
 }
 OptionRoom::Wait OptionRoom::ForFrameGen(FrameGenMode mode, int mib) const {
 	// (one that is for the next start leaves in place what runs)
 	const auto beside = caps_.PssrOnly() ? mem_.upscaler : For(want_.upscaler).short_by == 0 ? want_.upscaler : UpscalerKind::Game;
-	const int  need   = NeedMiB(beside, Applied(want_.output), mem_.fit);
+	const int  need   = NeedMiB(beside, Applied(want_.output));
 	if (mib < 0 || need < 0 || (mode == mem_.framegen && GoesOn(beside, want_.output))) return {};
 	const int short_by = ShortBy(beside, need + mib);
 	return short_by > 0 ? Wait {short_by, beside == UpscalerKind::Game ? "" : Way(beside, want_.output, mib)} : Wait {};

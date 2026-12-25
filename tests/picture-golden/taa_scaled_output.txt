@@ -2,6 +2,7 @@ taa_scaled_output: stretched to the output
 title PPSA10112 01.000.001
   KYTY_UPSCALER_PROFILE=@profiles/PPSA10112-01.000.001-2b83640bf4e1.json
   KYTY_UPSCALER=fsr3
+  KYTY_UPSCALER_FIT=0
 
 [frame 60: the check has passed]
   drops the TAA beforehand: no

@@ -23,10 +23,10 @@ public:
 	// Frame generation that asks for `mib` (-1: not known), beside what upscales then: the upscaler chosen, or the game's own as long as that one waits.
 	[[nodiscard]] Wait ForFrameGen(FrameGenMode mode, int mib) const;
 	// What a start of the upscaler asks for (Upscaler::NeedMiB): a figure for one that is not measured too, and no more than it took when it last ran. -1: not known.
-	[[nodiscard]] int  NeedMiB(UpscalerKind upscaler) const { return NeedMiB(upscaler, Applied(want_.output), mem_.fit); }
+	[[nodiscard]] int  NeedMiB(UpscalerKind upscaler) const { return NeedMiB(upscaler, Applied(want_.output)); }
 
 private:
-	[[nodiscard]] int                NeedMiB(UpscalerKind upscaler, const Sizes& at, bool fit) const;
+	[[nodiscard]] int                NeedMiB(UpscalerKind upscaler, const Sizes& at) const;
 	[[nodiscard]] int                ShortBy(UpscalerKind upscaler, int need) const;
 	[[nodiscard]] Sizes              Applied(int output) const; // in this start, once the rows are applied
 	[[nodiscard]] int                RowHeight() const; // the one that the Render resolution row fixes; 0: none, or not known

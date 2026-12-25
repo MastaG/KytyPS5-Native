@@ -623,10 +623,6 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "hlx_vulkan",
           },
           {
-            ...f("KYTY_UPSCALER_FIT", "Upscaler memory fit", "Off", "HLX FSR 4, HLX DLSS and FSR 3.1.4 (Kyty) get their shared images and context at the game's own render and output sizes instead of at least 4K: about 200-470 MB less memory, so they fit beside games that use almost all of it. If the game later renders larger, the game's own picture shows for a few seconds while the upscaler restarts larger (at most twice)"),
-            needs: "upscaler_fit",
-          },
-          {
             ...f("KYTY_UPSCALER_RR_COMPOSITE", "Upscale at the final composite", "Off", "With an upscaler picked and a lower Render resolution written at start, the upscaler works at the game's final composite and writes the output size. For a game whose TAA writes at its render size, where an upscaler at the TAA upscales nothing. Needs an upscaler profile that names the final composite"),
             needs: "rr_composite",
           },

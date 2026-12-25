@@ -360,27 +360,6 @@
       ]
     },
     {
-      "key": "fit",
-      "label": "Upscaler memory fit",
-      "group": "advanced",
-      "menu_key": "KYTY_UPSCALER_FIT",
-      "description": "How much memory the upscaler takes.",
-      "options": [
-        {
-          "key": "off",
-          "value": "0",
-          "label": "Off",
-          "description": "Enough for 4K at every size."
-        },
-        {
-          "key": "on",
-          "value": "1",
-          "label": "On",
-          "description": "The upscaler takes only what its picture sizes need. It may restart if the game draws a larger one."
-        }
-      ]
-    },
-    {
       "key": "mako_variant",
       "label": "MAKO FG variant",
       "group": "advanced",
@@ -636,7 +615,7 @@
     }
   ],
   "memory": {
-    "comment": "Kyty's additions in MiB. Upscalers: GPU + anon footprint by render -> output height (render and output rounded up to 1080 / 1440 / 2160; 1800 counts as 2160), with KYTY_UPSCALER_FIT; without it every size takes the 2160 -> 2160 layout. upscaler_as: one that is not measured, and whose numbers the check whether it fits takes for it.",
+    "comment": "Kyty's additions in MiB. Upscalers: GPU + anon footprint by render -> output height (render and output rounded up to 1080 / 1440 / 2160; 1800 counts as 2160), by the sizes in use; with KYTY_UPSCALER_FIT=0 every size takes the 2160 -> 2160 layout. upscaler_as: one that is not measured, and whose numbers the check whether it fits takes for it.",
     "upscaler_source": "upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell)",
     "upscaler": [
       {

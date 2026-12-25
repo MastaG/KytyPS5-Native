@@ -226,7 +226,6 @@ struct NextStart {
 	// The image pipeline's next-start rows (menu V2, picture/control/imageOptions.h); "" none: the env file's or Kyty's default.
 	std::string source;     // KYTY_IMAGE_SOURCE: standard | pssr
 	std::string framegen;   // KYTY_FRAMEGEN for the next start (MAKO FG chosen without it at start, or FSR 3 with it)
-	std::string fit;        // KYTY_UPSCALER_FIT: 0 | 1
 	std::array<std::string, 4> framegen_rows; // kFrameGenKeys: MAKO FG's variant and HUD mask, the pacing's two
 	std::string upscaler;   // KYTY_UPSCALER where the row is a next-start one (a PSSR route alone); not read from the file
 };
@@ -268,7 +267,6 @@ NextStart NextStartChoice() {
 				if (l.rfind("KYTY_HLX_BACKEND=", 0) == 0) g_next.hlx_backend = l.substr(17);
 				if (l.rfind("KYTY_RENDER_RESOLUTION=", 0) == 0) g_next.render = l.substr(23);
 				if (l.rfind("KYTY_IMAGE_SOURCE=", 0) == 0) g_next.source = l.substr(18);
-				if (l.rfind("KYTY_UPSCALER_FIT=", 0) == 0) g_next.fit = l.substr(18);
 				for (int i = 0; i < 4; i++) {
 					const std::string k = std::string(kFrameGenKeys[i]) + "=";
 					if (l.rfind(k, 0) == 0) g_next.framegen_rows[i] = l.substr(k.size());
@@ -297,7 +295,6 @@ NextStart NextStartChoice() {
 			v             = e != nullptr && e[0] != '\0' ? e : unset;
 		};
 		start(g_next0.hlx_backend, "KYTY_HLX_BACKEND", "d3d12");
-		start(g_next0.fit, "KYTY_UPSCALER_FIT", "0");
 		for (int i = 1; i < 4; i++) {
 			const char* e = FrameGenStart(i);
 			if (g_next0.framegen_rows[i].empty()) g_next0.framegen_rows[i] = e != nullptr ? e : "1";
@@ -953,12 +950,6 @@ V2Image V2ImageNow(bool staged = true) {
 	const char* hb_env    = env_row(IP::RowKey::HlxBackend, "KYTY_HLX_BACKEND");
 	n.hlx_vulkan          = (hb_env != nullptr ? std::string(hb_env) : HlxBackendNext()) == "vulkan";
 	if (const char* tr = std::getenv("KYTYPS5_TRINITY")) n.pro_mode = std::strcmp(tr, "1") == 0; // (this start's; G28)
-	if (!next.fit.empty()) {
-		n.fit = next.fit == "1";
-	} else {
-		const char* f = std::getenv("KYTY_UPSCALER_FIT");
-		n.fit         = f != nullptr && f[0] == '1';
-	}
 	n.mako_kyty       = MakoKind(next) != MakoVariant::Kind::Program;
 	n.real_draw_ahead = FrameGenRowOn(next, 1);
 	n.mako_hud_mask   = FrameGenRowOn(next, 2);
@@ -983,7 +974,7 @@ V2Image V2ImageNow(bool staged = true) {
 	} else if (!next.framegen.empty()) {
 		im.want.framegen = IP::FrameGenOfKey(next.framegen);
 	}
-	const auto room = staged ? MenuBudget() : IP::MemBudget {}; // (the plan file is read when the game is gone, and its memory with it)
+	const auto room = staged ? MenuBudget() : IP::MemBudget {.fit = UpscalerFitsItsImages()}; // (the plan file is read when the game is gone, and its memory with it)
 	im.plan_now = IP::Resolve(c, n, im.disp, room);
 	im.plan     = IP::Resolve(c, im.want, im.disp, st.rr ? MenuBudget(&im.want) : room);
 	// What runs: the source and the output size are this start's (an output the engine takes live: the one it writes at
@@ -1527,7 +1518,8 @@ void SaveMenuChoiceNow() {
 			if (supported && (key == "KYTY_UPSCALER" || key == "KYTY_FRAMEGEN" || key == "KYTY_FLIP_RATE" || key == "KYTY_HLX_DESPECKLE")) continue;
 			if (!supported && MenuV2() && key == "KYTY_FRAMEGEN" && !next.framegen.empty()) continue; // (written below)
 			if (key == "KYTY_SHARPEN" || key == "KYTY_UPSCALER_SHARPNESS") continue; // (the Sharpening row's line, below)
-			if (MenuV2() && (key == "KYTY_IMAGE_SOURCE" || key == "KYTY_UPSCALER_FIT" || key == kFrameGenKeys[0] || key == kFrameGenKeys[1] ||
+			if (key == "KYTY_UPSCALER_FIT") continue; // (from when it was a row; nobody reads it here)
+			if (MenuV2() && (key == "KYTY_IMAGE_SOURCE" || key == kFrameGenKeys[0] || key == kFrameGenKeys[1] ||
 			                 key == kFrameGenKeys[2] || key == kFrameGenKeys[3] || key == kFrameGenFormerKeys[1] || key == kFrameGenFormerKeys[3] ||
 			                 key == "KYTY_MAKO_FG_RUNTIME" || key == "KYTY_MAKO_FG_MOTION")) {
 				continue; // (the next-start rows' lines, below, from NextStartChoice)
@@ -1590,7 +1582,6 @@ void SaveMenuChoiceNow() {
 		}
 		if (MenuV2()) {
 			if (!next.source.empty()) std::fprintf(f, "KYTY_IMAGE_SOURCE=%s\n", next.source.c_str());
-			if (!next.fit.empty()) std::fprintf(f, "KYTY_UPSCALER_FIT=%s\n", next.fit.c_str());
 			for (const auto& [key, value]: Picture::Control::FrameGenLines(next.framegen_rows)) std::fprintf(f, "%s=%s\n", key.c_str(), value.c_str());
 		}
 		// The Sharpening row (every title; the upscaler's own or CAS). Without the line: Game.
@@ -1741,7 +1732,6 @@ void V2StepImage(IP::RowKey k, int step) {
 					// (a title whose engine takes the target itself: SaveMenuChoice below sends it, V2SendOutput)
 					break;
 				}
-				case IP::RowKey::Fit: toggle(g_next.fit, "1", "0", im.want.fit); break;
 				case IP::RowKey::RealDrawAhead: toggle(g_next.framegen_rows[1], "1", "0", im.want.real_draw_ahead); break;
 				case IP::RowKey::MakoHudMask: toggle(g_next.framegen_rows[2], "1", "0", im.want.mako_hud_mask); break;
 				case IP::RowKey::RealPaceLead: toggle(g_next.framegen_rows[3], "1", "0", im.want.real_pace_lead); break;
@@ -2406,7 +2396,6 @@ int NextStartChanges() {
 	count(IP::RowKey::Output, static_cast<int>(n.output != z.output && !Loader::RenderDrsBounds::State().target));
 	count(IP::RowKey::HlxBackend, changed(n.hlx_backend, z.hlx_backend));
 	count(IP::RowKey::Source, changed(n.source, z.source));
-	count(IP::RowKey::Fit, changed(n.fit, z.fit));
 	count(IP::RowKey::RealDrawAhead, changed(n.framegen_rows[1], z.framegen_rows[1]));
 	count(IP::RowKey::MakoHudMask, changed(n.framegen_rows[2], z.framegen_rows[2]));
 	count(IP::RowKey::RealPaceLead, changed(n.framegen_rows[3], z.framegen_rows[3]));
@@ -2710,7 +2699,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	for (auto& l: IP::FallbackLines(im.plan_run.fallbacks)) p.header.push_back(std::move(l));
 	// Kyty's memory for an option; -1: none, or not measured.
 	const auto cost_mib = [&im](RowKey k, int sel) {
-		if (k == RowKey::Upscaler) return IP::UpscalerMiB(static_cast<IP::UpscalerKind>(sel), im.want.render_h, im.plan.output_h, im.want.fit);
+		if (k == RowKey::Upscaler) return IP::UpscalerMiB(static_cast<IP::UpscalerKind>(sel), im.want.render_h, im.plan.output_h, UpscalerFitsItsImages());
 		return k == RowKey::FrameGen ? im.caps.framegen_mib[static_cast<size_t>(sel)] : -1;
 	};
 	// A catalog row showing option `sel`: its label, greyed with its reason, the description pane (the reason, the
@@ -2933,7 +2922,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 
 	// -- Advanced --
 	bool advanced = false;
-	for (const RowKey k: {RowKey::HlxBackend, RowKey::Fit, RowKey::MakoVariant, RowKey::RealDrawAhead, RowKey::MakoHudMask, RowKey::RealPaceLead,
+	for (const RowKey k: {RowKey::HlxBackend, RowKey::MakoVariant, RowKey::RealDrawAhead, RowKey::MakoHudMask, RowKey::RealPaceLead,
 	                      RowKey::ProMode}) {
 		if (!shown(k)) continue;
 		if (!advanced) heading("advanced");
@@ -2944,8 +2933,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			push(std::move(r));
 			continue;
 		}
-		const int sel = k == RowKey::Fit           ? (im.want.fit ? 1 : 0)
-		                : k == RowKey::MakoVariant   ? (!im.want.mako_kyty ? 2 : im.want.mako_flow ? 0 : 1)
+		const int sel = k == RowKey::MakoVariant     ? (!im.want.mako_kyty ? 2 : im.want.mako_flow ? 0 : 1)
 		                : k == RowKey::RealDrawAhead ? (im.want.real_draw_ahead ? 0 : 1)
 		                : k == RowKey::MakoHudMask   ? (im.want.mako_hud_mask ? 0 : 1)
 		                : k == RowKey::ProMode       ? (im.want.pro_mode ? 1 : 0)

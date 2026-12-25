@@ -122,10 +122,6 @@ inline constexpr Option kOptions_hlx_backend[] = {
     {"d3d12", "d3d12", "D3D12 (default, faster)", "The faster one.", ""},
     {"vulkan", "vulkan", "Vulkan", "The first start with it takes about 25 minutes longer, once.", ""},
 };
-inline constexpr Option kOptions_fit[] = {
-    {"off", "0", "Off", "Enough for 4K at every size.", ""},
-    {"on", "1", "On", "The upscaler takes only what its picture sizes need. It may restart if the game draws a larger one.", ""},
-};
 inline constexpr Option kOptions_mako_variant[] = {
     {"flow", "flow", "Kyty + FSR 3 optical flow (default)", "Measured in the picture (AMD FidelityFX optical flow). Shadows and dust are followed too.", ""},
     {"game", "game", "Kyty + game motion vectors", "From the game's own motion data. Shadows and dust can leave trails.", ""},
@@ -159,7 +155,6 @@ inline constexpr Row kRows[] = {
     {"output", "Upscale to", nullptr, "graphics", "KYTY_UPSCALE_OUTPUT", "The size the upscaler makes. Smaller is faster and uses less memory; it is then enlarged to fit the screen.", kOptions_output, 4},
     {"fps_cap", "Frame rate cap", nullptr, "display", "KYTY_FLIP_RATE", "The most frames per second the game may show. If a game's speed depends on its frame rate, it can run too fast above its own limit.", kOptions_fps_cap, 4},
     {"hlx_backend", "HLX DLSS backend", nullptr, "advanced", "KYTY_HLX_BACKEND", "How HLX DLSS runs.", kOptions_hlx_backend, 2},
-    {"fit", "Upscaler memory fit", nullptr, "advanced", "KYTY_UPSCALER_FIT", "How much memory the upscaler takes.", kOptions_fit, 2},
     {"mako_variant", "MAKO FG variant", nullptr, "advanced", "KYTY_MAKO_FG_VARIANT", "How MAKO FG (by Eugenio Segala) finds the motion between two frames.", kOptions_mako_variant, 3},
     {"real_draw_ahead", "Real frame drawn ahead", nullptr, "advanced", "KYTY_FRAMEGEN_DRAW_AHEAD", "For frame generation at 2x: prepares the real frame early, so it appears on time.", kOptions_real_draw_ahead, 2},
     {"mako_hud_mask", "MAKO FG HUD mask", nullptr, "advanced", "KYTY_MAKO_FG_HUD_MASK", "Keeps the game's HUD out of the added frames.", kOptions_mako_hud_mask, 2},

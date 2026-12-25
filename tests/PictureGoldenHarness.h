@@ -748,9 +748,9 @@ inline void State() {
 		     static_cast<unsigned long long>(NU::g_run.frames.Packets().Unwritten()), static_cast<long long>(now.plain_since_ms),
 		     now.plain_reason != nullptr ? now.plain_reason : "-", static_cast<long long>(now.unwritten_ms), readers.c_str(), plain.c_str());
 	}
-	if (NU::g_run.upscaler.Fits()) {
+	if (NU::g_run.upscaler.Fits()) { // (nothing as long as no frame has asked for larger images)
 		const auto need = FitOf(NU::g_run.upscaler).Need();
-		Line("  fitted sizes: inputs wanted 0x%x, output wanted 0x%x, misfits %d, grown %d", need.inputs.w << 16u | need.inputs.h,
+		if (need.inputs.w != 0 || need.output.w != 0 || Misfits(FitOf(NU::g_run.upscaler)) != 0 || FitOf(NU::g_run.upscaler).Grows() != 0) Line("  fitted sizes: inputs wanted 0x%x, output wanted 0x%x, misfits %d, grown %d", need.inputs.w << 16u | need.inputs.h,
 		     need.output.w << 16u | need.output.h, Misfits(FitOf(NU::g_run.upscaler)), FitOf(NU::g_run.upscaler).Grows());
 	}
 	if (NU::g_run.guides.Images().Ready()) GuideFrames();

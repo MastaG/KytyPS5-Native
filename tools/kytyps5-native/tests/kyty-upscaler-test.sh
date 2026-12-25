@@ -374,6 +374,7 @@ if [ -f "$REPO/beta/title-defaults/PPSA01342.json" ]; then
 	check "profile picked" 'basename "$(envv KYTY_UPSCALER_PROFILE)" | grep -q "^PPSA01341-01.007.000-"'
 	check "marked untested" '[ "$(envv KYTY_MENU_PROFILE_UNTESTED)" = 1 ]'
 	check "the emulator's own default frees the images" '[ -z "$(envv KYTY_HLX_DEFER_FREE)" ]'
+	check "and sizes them" '[ -z "$(envv KYTY_UPSCALER_FIT)" ]'
 	check "composite route on" '[ "$(envv KYTY_UPSCALER_RR_COMPOSITE)" = 1 ]'
 	rm -rf "$T"
 	ID=TEST00001

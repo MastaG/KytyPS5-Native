@@ -19,7 +19,6 @@ enum class RowKey : uint8_t {
 	Output,
 	FpsCap,
 	HlxBackend,
-	Fit,
 	MakoVariant,
 	RealDrawAhead,
 	MakoHudMask,
