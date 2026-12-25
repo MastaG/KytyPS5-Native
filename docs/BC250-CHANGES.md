@@ -28,7 +28,7 @@ Switches are environment variables (env file `~/.config/KytyPS5-Native/env/<titl
 | A ring's highest finished sequence answers `WAIT_CS` for every earlier one (Kim Hagen) | - | on |
 | GPU-only memory (type 11) as write-combined, unsnooped buffers. Dead end for this title: its watchdog asserts | `KYTY_NATIVE_GPU_GARLIC=1` | off |
 | Settings the PM4 translator read per draw and per submission (one ~170,000 times a second) are read once: ~4% of the translator thread | - | on |
-| GemBacking's lock without timing (plain mutex) | `KYTY_GEM_LOCK_STATS=0` | stats on |
+| GemBacking's lock with timing (`[gem-lock]` lines) | `KYTY_GEM_LOCK_STATS=1` | off, a plain mutex |
 
 ## Threads and waits (Linux)
 
