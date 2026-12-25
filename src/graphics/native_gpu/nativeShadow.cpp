@@ -2409,13 +2409,14 @@ public:
 		}
 		std::fprintf(stderr,
 		             "native shadow: passthrough %.1fs: buffers=%llu stream_kdw=%.1f span_kdw=%.1f ib2=%llu waits=%llu inline=%llu gates=%llu "
-		             "gate_spans=%llu wakes=%llu parts=%llu parts_dropped=%llu (jobs=%llu asks=%llu queued=%llu dry=%llu kept=%llu kept_same_ring=%llu) | whole: not_laid=%llu no_spans=%llu after_wait=%llu "
+		             "gate_spans=%llu wakes=%llu parts=%llu parts_dropped=%llu parts_rest=%llu rest_reads=%llu (jobs=%llu asks=%llu queued=%llu dry=%llu kept=%llu kept_same_ring=%llu) | whole: not_laid=%llu no_spans=%llu after_wait=%llu "
 		             "refused=%llu%s | gate checks=%llu changed=%llu\n",
 		             now - m_pt_win_start, static_cast<unsigned long long>(w.buffers), static_cast<double>(w.stream_dw) / 1e3,
 		             static_cast<double>(w.span_dw) / 1e3, static_cast<unsigned long long>(w.ib2), static_cast<unsigned long long>(w.waits),
 		             static_cast<unsigned long long>(w.inline_waits), static_cast<unsigned long long>(w.gates),
 		             static_cast<unsigned long long>(w.gate_spans), static_cast<unsigned long long>(w.wakes),
 		             static_cast<unsigned long long>(w.parts), static_cast<unsigned long long>(w.parts_dropped),
+		             static_cast<unsigned long long>(w.parts_rest), static_cast<unsigned long long>(w.rest_reads),
 		             static_cast<unsigned long long>(g_pt_parts_jobs.exchange(0, std::memory_order_relaxed)),
 		             static_cast<unsigned long long>(g_pt_parts_asks.exchange(0, std::memory_order_relaxed)),
 		             static_cast<unsigned long long>(g_pt_parts_queued.exchange(0, std::memory_order_relaxed)),
@@ -2433,6 +2434,7 @@ public:
 		uint64_t buffers = 0, stream_dw = 0, span_dw = 0, ib2 = 0, waits = 0, inline_waits = 0, gates = 0, gate_spans = 0, wakes = 0;
 		uint64_t not_laid = 0, no_spans = 0, after_waits = 0, refused_n = 0;
 		uint64_t parts = 0, parts_dropped = 0; // KYTY_NATIVE_GPU_PASSTHROUGH_PARTS: parts after a buffer's first; buffers cut short
+		uint64_t parts_rest = 0, rest_reads = 0; // KYTY_NATIVE_GPU_PARTS_REST: buffers the translator finished; read again behind a wait
 		std::array<uint64_t, 16> refused {};
 	};
 	std::vector<PassthroughLayout::Source> m_pt_sources;
@@ -2724,11 +2726,19 @@ public:
 		return got;
 	}
 	bool ScanShadowPartOpen() { return m_scan_shadow.PartOpen(); }
+	// Where the part ScanShadowNext gave last begins (BufferScan::From), in the title's memory.
+	std::vector<BufferTail> ScanShadowPartFrom() {
+		std::vector<BufferTail> tails;
+		for (const SafeForms::BufferScan::Tail& t: m_scan_shadow.PartFrom()) {
+			tails.push_back({{reinterpret_cast<const uint32_t*>(t.va), t.dwords}, t.depth});
+		}
+		return tails;
+	}
 	uint64_t ScanShadowTakeMark() { return m_scan_shadow.TakeMark(); }
 	void     ScanShadowFinished(uint64_t mark) { m_scan_shadow.Finished(mark); }
-	void ScanShadowPartAbandon() {
+	void ScanShadowPartAbandon(bool runs = false) {
 		if (m_scan_shadow.PartOpen()) m_ledger_watch.Forget(); // (KYTY_FRAME_LEDGER: the rest of the buffer is not walked)
-		m_scan_shadow.PartAbandon();
+		m_scan_shadow.PartAbandon(runs);
 	}
 	// KYTY_NATIVE_GPU_PASSTHROUGH_PARTS=1 (G69, superkeka's streamed DCBs; default off): a graphics buffer the passthrough
 	// takes goes to the CP in parts while the scan reads on: whenever the CP has run out of the stream, the part planned so
@@ -2759,6 +2769,12 @@ public:
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_pt_win.parts += later ? 1u : 0u;
 		m_pt_win.parts_dropped += dropped ? 1u : 0u;
+	}
+	// KYTY_NATIVE_GPU_PARTS_REST: a buffer's rest went through the translator, and how often it was read again behind a wait.
+	void NotePassthroughRest(uint32_t reads) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_pt_win.parts_rest++;
+		m_pt_win.rest_reads += reads;
 	}
 	struct ScanViewLast {
 		const uint8_t* base = nullptr;
@@ -3366,6 +3382,9 @@ public:
 		}
 
 		if (!result.ok) {
+			if (out != nullptr) {
+				out->unknown_dw = result.unknown_dw; // where (LabelPipeline::ReadRest)
+			}
 			for (uint32_t op: result.unknown_ops) {
 				if (m_unknown_ops.insert(op).second) {
 					std::fprintf(stderr, "native shadow: untranslatable packet op 0x%02x (first in %s %llu)\n", op, kind,
@@ -4952,6 +4971,16 @@ public:
 	void SetNoPreamble(bool on) {
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_translator.SetNoPreamble(on);
+	}
+	// The next graphics buffer is the rest of one in parts, read by the CPU just now (LabelPipeline::SubmitRest).
+	void SetRestChunk(bool on) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_translator.SetBufferGoesOn(on);
+		m_translator.SetDropGl2(on);
+	}
+	void ScanSlotFromTranslator() {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_scan_shadow.SlotPushed(m_translator.ContextPushed());
 	}
 	void SetBufferGoesOn(bool on) {
 		std::lock_guard<std::mutex> lock(m_mutex);
@@ -11375,6 +11404,7 @@ private:
 			}
 		}
 	}
+	struct PartRest;
 	struct Job {
 		const uint32_t* buffer;
 		uint32_t        size_dw;
@@ -11390,6 +11420,7 @@ private:
 		bool            keep_open    = false;   // KYTY_NATIVE_GPU_REWIND_STREAM: cut at a REWIND, its stream stays open
 		bool            continues    = false;   // the rest after such a cut: it carries on in the open stream
 		double          avail        = 0.0;     // the rest behind a REWIND: when that was seen valid (else `enqueued` counts)
+		std::shared_ptr<PartRest> rest; // KYTY_NATIVE_GPU_PARTS_REST: what is left of the buffer, its first parts ran
 	};
 	// What runs once a buffer is done.
 	struct Done {
@@ -11653,7 +11684,7 @@ private:
 		for (;;) {
 			{
 				std::unique_lock<std::mutex> lock(m_mutex);
-				if (m_held > 0 || m_rewind_rest) {
+				if (m_held > 0 || m_rewind_rest || m_part_rest) {
 					// A label with no GPU writer shows up in memory when the tracker writes it, or when
 					// the GPU does and the fence (or this timeout) says so. Not a 50 us poll. A REWIND's valid
 					// bit only shows up in memory.
@@ -11661,14 +11692,16 @@ private:
 					// (live; 2000 by default, at least 20).
 					static const Common::Live::Int poll_us("KYTY_NATIVE_GPU_REWIND_POLL_US", 2000);
 					const auto poll = std::chrono::microseconds(std::max(20, poll_us.Get()));
-					const bool open = m_rewind_rest && m_rewind_rest->continues;
+					const bool open = m_part_rest || (m_rewind_rest && m_rewind_rest->continues);
 					const auto work_sleep = Shadow::Instance().TimeWork(2);
 					m_cv.wait_for(lock, open ? std::chrono::microseconds(100) : m_rewind_rest ? poll : std::chrono::microseconds(2000),
 					              [this] { return !m_jobs.empty() || m_wake || !m_acb_done.empty(); });
 					if (open && Shadow::Instance().StreamCloseWanted(0.5)) {
 						// KeepResident waits for an idle GPU, or the title takes long: the CP stops waiting on our trampoline.
 						Shadow::Instance().EndOpenStream();
-						m_rewind_rest->continues = false;
+						if (m_rewind_rest) {
+							m_rewind_rest->continues = false;
+						}
 					}
 					m_wake = false;
 				} else {
@@ -11679,7 +11712,21 @@ private:
 			}
 			const double picked = NowSecShadow();
 			ReportRewindLive(picked);
-			if (m_rewind_rest && (__atomic_load_n(&m_rewind_rest->buffer[1], __ATOMIC_ACQUIRE) & 0x80000000u) != 0) {
+			if (m_part_rest && PartRestReady()) {
+				// The rest of its buffer, then what waited behind it (unless a REWIND still holds that), then the new jobs.
+				std::deque<Job> round;
+				m_part_rest->avail = picked;
+				m_part_rest->va    = Shadow::Instance().VaDeferredNow(); // what it uses may have been mapped since its submission
+				round.push_back(std::move(*m_part_rest));
+				m_part_rest.reset();
+				if (!m_rewind_rest) {
+					std::move(m_rewind_behind.begin(), m_rewind_behind.end(), std::back_inserter(round));
+					m_rewind_behind.clear();
+				}
+				std::move(m_round.begin(), m_round.end(), std::back_inserter(round));
+				m_round.swap(round);
+			}
+			if (m_rewind_rest && !m_part_rest && (m_round.empty() || m_round.front().rest == nullptr) && (__atomic_load_n(&m_rewind_rest->buffer[1], __ATOMIC_ACQUIRE) & 0x80000000u) != 0) {
 				// The title set the REWIND valid: the rest of its buffer, then what waited behind it, then the new jobs.
 				std::deque<Job> round;
 				m_rewind_rest->avail = picked;
@@ -11712,16 +11759,16 @@ private:
 				// Out of the deque first: TranslateComputeAhead takes jobs from the middle of it.
 				Job job = std::move(m_round.front());
 				m_round.pop_front();
-				if (m_rewind_rest && !IsGuestComputeQueue(job.queue)) {
+				if ((m_part_rest || (m_rewind_rest && job.rest == nullptr)) && !IsGuestComputeQueue(job.queue)) {
 					m_rewind_behind.push_back(std::move(job));
 					continue;
 				}
 				// The REWIND behind which nothing was looked at.
 				const uint32_t* rewind = nullptr;
-				if (job.buffer != nullptr && m_native && !IsGuestComputeQueue(job.queue) && ChainWaitUs() > 0) {
+				if (job.buffer != nullptr && job.rest == nullptr && m_native && !IsGuestComputeQueue(job.queue) && ChainWaitUs() > 0) {
 					rewind = WaitChainLabels(job);
 				}
-				if (job.buffer != nullptr && job.queue == 0) {
+				if (job.buffer != nullptr && job.rest == nullptr && job.queue == 0) {
 					RewindStop  stop;
 					const Prep* prep = TakePrep(job.prep, job.buffer, job.size_dw);
 					if ((prep == nullptr || prep->stop_found) && FindRewindStop(std::span<const uint32_t>(job.buffer, job.size_dw), &stop)) {
@@ -11820,8 +11867,8 @@ private:
 			}
 			// A streamed DCB's chain must end even when the last pump added nothing: the CP waits for it. A chain kept
 			// open on a REWIND (KYTY_NATIVE_GPU_REWIND_STREAM) gets no empty chunk on every look at the REWIND.
-			if (Shadow::Instance().StreamActive() && (Shadow::Instance().StreamFinalPending() || !m_rewind_rest)) {
-				if (!m_rewind_rest) {
+			if (Shadow::Instance().StreamActive() && (Shadow::Instance().StreamFinalPending() || !(m_rewind_rest || m_part_rest))) {
+				if (!m_rewind_rest && !m_part_rest) {
 					Shadow::Instance().StreamFinal();
 				}
 				Shadow::Instance().FlushBatch();
@@ -11831,7 +11878,7 @@ private:
 			FlipsAhead();
 			// The freeze bench cuts its frame here, where a flip's batch has gone.
 			if (Shadow::Instance().FreezeOn() || DemandedFreeze().load(std::memory_order_relaxed) != 0) {
-				const bool quiet = m_held == 0 && !m_rewind_rest && !Shadow::Instance().StreamActive();
+				const bool quiet = m_held == 0 && !m_rewind_rest && !m_part_rest && !Shadow::Instance().StreamActive();
 				Shadow::Instance().FreezeRoundEnd(std::exchange(m_freeze_flip, false), quiet);
 			} else {
 				m_freeze_flip = false;
@@ -11879,9 +11926,19 @@ private:
 		Shadow::Instance().NoteJobVa(job.va, !IsGuestComputeQueue(job.queue));
 		const VaJobScope va_scope;
 		struct StopScope {
-			explicit StopScope(const uint32_t* at) { SetFlattenStop(at); }
+			explicit StopScope(const uint32_t* at) { SetFlattenStop(at); } // (a compute buffer's, translated ahead, clears it: ReadRest)
 			~StopScope() { SetFlattenStop(nullptr); }
 		} stop_scope {job.flatten_stop};
+		if (job.rest != nullptr) { // no buffer of its own: it goes on with the Done of its first parts
+			m_job_avail   = job.avail != 0.0 ? job.avail : job.enqueued;
+			m_translating = job.queue;
+			if (ReadRest(job, m_pending[job.queue])) {
+				RestOver(job);
+			} else {
+				m_part_rest = std::move(job);
+			}
+			return;
+		}
 		auto done      = std::make_shared<Done>();
 		done->trace    = job.trace;
 		done->tslog    = job.tslog;
@@ -12230,12 +12287,194 @@ private:
 	// (ours, G69) KYTY_NATIVE_GPU_PASSTHROUGH_PARTS: a passthrough DCB whose scan stops whenever the CP has run dry
 	// (superkeka's streamed DCBs). Each part's layout (`flat`, `source`) is translated and handed over as the stream's next
 	// chunk; the compute buffers go meanwhile; then the scan goes on. The parts after the first carry on in the same IB:
-	// no preamble. A part that cannot be laid out or translated once earlier ones run: the rest of the buffer is dropped
-	// and counted (parts_dropped), as a refused chunk is.
+	// no preamble. A part that cannot be laid out or translated once earlier ones run: the translator takes the buffer from
+	// there on (PartRest, KYTY_NATIVE_GPU_PARTS_REST=1), else the rest of it is dropped and counted (parts_dropped).
 	static bool FrameStreamOn() {
 		static const bool on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_FRAME_STREAM");
 		return on;
 	}
+	// KYTY_NATIVE_GPU_PARTS_REST=1 (off by default): see PartRest. Not with KYTY_NATIVE_GPU_ACB_THREAD=1: a submission of
+	// Kyty's own that waits behind the rest would hold the compute buffers the rest waits for.
+	static bool PartsRestOn() {
+		static const bool on = [] {
+			const bool v = EnvOn("KYTY_NATIVE_GPU_PARTS_REST");
+			if (v) {
+				std::fprintf(stderr, "native shadow: KYTY_NATIVE_GPU_PARTS_REST: a graphics buffer whose later part is refused goes on through the translator\n");
+			}
+			return v;
+		}();
+		return on;
+	}
+	// KYTY_NATIVE_GPU_PARTS_REFUSE=N (diagnostics, 0: off): every Nth later part is refused although it could run, for a test
+	// of what follows; =-N: as if what lies behind the rest's last wait could not be read before that wait is over, too.
+	static int PartsRefuseEvery() {
+		static const int n = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_PARTS_REFUSE");
+			const int   k = v != nullptr ? std::atoi(v) : 0;
+			if (k != 0) {
+				std::fprintf(stderr, "native shadow: KYTY_NATIVE_GPU_PARTS_REFUSE=%d: DIAGNOSTIC, later parts are refused on purpose\n", k);
+			}
+			return k;
+		}();
+		return n;
+	}
+	// A graphics buffer in parts whose next one cannot run as written: a form only the translator takes, bytes the GPU still
+	// writes, words that are no packets. The translator gets the buffer from that part's start on, in the same stream, so the
+	// CP keeps its state.
+	// The PS5's CP reads what lies behind a wait only once the wait is over, and a title may write it that late (a REWIND says
+	// so itself). Where the rest holds words that are no packets, what runs up to the last wait in front of them goes, and the
+	// rest is read again once the CP is past it: until then the worker goes on with the compute buffers, and the graphics jobs
+	// behind this one wait, as behind a REWIND the title has not set valid (m_part_rest, Work).
+	// What the CP has got to and still cannot run is left out, and only that: words that are no packets, to the end of the
+	// buffer they are in (it goes on where that one was called), or a packet the translator refuses, with the COND_EXEC range
+	// or the like it is in. STOPGAP: the PS5's CP runs the second and would not get past the first either.
+	struct PartRest {
+		std::vector<BufferTail> tails;
+		std::shared_ptr<Done>   done;
+		const uint32_t*         rewind = nullptr; // the REWIND it goes on behind
+		uint32_t                reads  = 0;       // not 0: the CP has run all in front of `tails`
+		bool                    late   = false;   // KYTY_NATIVE_GPU_PARTS_REFUSE=-N
+		bool                    lost   = false;   // something of it was left out
+	};
+	// Reads job.rest and hands over what can go. True: it is over; false: to be read again (PartRestReady).
+	bool ReadRest(const Job& job, std::deque<Piece>& queue) {
+		PartRest&  rest = *job.rest;
+		const bool ran  = rest.reads++ != 0;
+		if (!Shadow::Instance().Active()) {
+			queue.push_back(Piece {{}, {}, rest.done}); // nothing runs any more; let the continuation through
+			return true;
+		}
+		TailStop stop;
+		SetFlattenStop(job.flatten_stop); // (a compute buffer translated meanwhile has cleared it)
+		const bool    all  = FlattenTails(rest.tails, &m_rest_flat, &stop, &m_rest_source) && !std::exchange(rest.late, false);
+		const RestCut cut  = CutRest(std::span(m_rest_flat).first(std::min<size_t>(m_rest_flat.size(), stop.open)));
+		uint32_t      send = all ? static_cast<uint32_t>(m_rest_flat.size()) : stop.rewind != nullptr ? cut.end : cut.wait;
+		if (!all && m_rest_logged < 16) {
+			m_rest_logged++;
+			std::fprintf(stderr, "native shadow: rest of a DCB, read %u: %u of %zu dwords go, what follows is read again behind them: %s (%p: 0x%08x)\n",
+			             rest.reads, send, m_rest_flat.size(), stop.why.empty() ? "KYTY_NATIVE_GPU_PARTS_REFUSE" : stop.why.c_str(),
+			             static_cast<const void*>(stop.at), stop.at != nullptr ? *stop.at : 0u);
+		}
+		// No wait is left in front of the words that stopped it (or it is in a COND_EXEC's or a predicated range, where nothing
+		// can be cut): the CP is there now. What lies in front of them still goes.
+		const bool stuck = !all && ran && send == 0 && stop.rewind == nullptr;
+		if (stuck) {
+			NoteRestLost(rest, stop.why.c_str());
+			send = cut.end;
+		}
+		const bool last = all || (stuck && stop.callers.empty()); // nothing is behind `send`
+		uint32_t   from = 0;
+		bool       sent = false;
+		while (from < send) {
+			Pm4TranslateResult r;
+			uint32_t           to = send;
+			if (!SubmitRest(from, to, &r)) {
+				const auto     words  = std::span(m_rest_flat).subspan(from, to - from);
+				const bool     packet = r.unknown_dw < words.size(); // else no packet of it is to blame, or nothing runs any more
+				const uint32_t at     = packet ? r.unknown_dw : 0u;  // from `from` on
+				to                    = from + CutRest(words.first(at)).end;
+				r                     = {};
+				if (to != from && !SubmitRest(from, to, &r)) {
+					to = from;
+				}
+				if (to == from) {
+					if (sent || !ran) {
+						break; // the CP is not there yet: it may be what lay there before, and is read again
+					}
+					uint32_t next = packet ? CutRest(words, at).next : 0u;
+					next          = next != 0 ? next : send - from;
+					NoteRestLost(rest, "the translator refuses it");
+					// Its flips' releases go to Kyty's command processor, as a refused chunk's do, so a flip reserved for this frame
+					// does not hold every later one. Its other label writes are lost.
+					AppendKernelReleases(words.first(next), &rest.done->tail);
+					from += next;
+					continue;
+				}
+			}
+			const bool over = last && to == send && !r.segments.empty();
+			rest.done->tail.insert(rest.done->tail.end(), r.cpu_tail.begin(), r.cpu_tail.end());
+			PushPieces(r, over ? rest.done : nullptr, queue);
+			from = to;
+			sent = true;
+			if (over) {
+				NoteRestDone(rest);
+				return true;
+			}
+		}
+		if (last && from == send) {
+			queue.push_back(Piece {{}, {}, rest.done}); // nothing left to run
+			NoteRestDone(rest);
+			return true;
+		}
+		rest.rewind = from == send ? stop.rewind : nullptr;
+		if (stuck && from == send) {
+			rest.tails = std::move(stop.callers);
+		} else if (!AdvanceTails(&rest.tails, from)) {
+			NoteRestLost(rest, "it changed while it was read");
+			queue.push_back(Piece {{}, {}, rest.done});
+			return true;
+		}
+		return false;
+	}
+	void NoteRestDone(const PartRest& rest) {
+		if (!rest.lost) {
+			Shadow::Instance().NotePassthroughRest(rest.reads - 1u);
+		}
+	}
+	void NoteRestLost(PartRest& rest, const char* why) {
+		if (!std::exchange(rest.lost, true)) {
+			Shadow::Instance().NotePassthroughPart(false, true);
+		}
+		if (m_rest_lost_logged++ < 16) {
+			std::fprintf(stderr, "native shadow: rest of a DCB, read %u: a stretch is left out: %s\n", rest.reads, why);
+		}
+	}
+	// Dwords [from, to) of m_rest_flat, translated as the stream's next chunk. Copied, not run from the title's memory: GL2
+	// may hold what lay there before the title wrote it. On false r->unknown_dw is the packet the translator refused, ~0u when
+	// it was none.
+	bool SubmitRest(uint32_t from, uint32_t to, Pm4TranslateResult* r) {
+		Shadow& shadow = Shadow::Instance();
+		if (!shadow.StreamActive()) {
+			shadow.StreamBegin(); // the stream broke, as between two parts
+		}
+		static const std::vector<SourcePiece> copied;
+		shadow.PassthroughDrop(); // no spans of a refused part
+		shadow.SetPreambleFromStart(true);
+		shadow.SetNoPreamble(shadow.StreamContActive());
+		shadow.SetRestChunk(true);
+		r->unknown_dw = ~0u;
+		const bool ok = shadow.Submit(std::span<const uint32_t>(m_rest_flat).subspan(from, to - from), false, r, &copied, false);
+		shadow.SetPreambleFromStart(false);
+		shadow.SetNoPreamble(false);
+		shadow.SetRestChunk(false);
+		return ok;
+	}
+	// The CP has run everything that went of m_part_rest's buffer (it waits for the open stream's next chunk, or without one
+	// the ring's last submission is done), and the title has set the REWIND in front of the rest valid.
+	bool PartRestReady() {
+		const PartRest& rest = *m_part_rest->rest;
+		if (!Shadow::Instance().Active()) {
+			return true; // nothing runs any more; let the continuations through
+		}
+		if (rest.rewind != nullptr && (__atomic_load_n(rest.rewind, __ATOMIC_ACQUIRE) & 0x80000000u) == 0) {
+			return false;
+		}
+		return m_pending[m_part_rest->queue].empty() &&
+		       (Shadow::Instance().StreamContActive() ? Shadow::Instance().StreamDryNow() : Shadow::Instance().WaitSlotBrief(0, 0.0));
+	}
+	// A buffer's rest is over: its stream ends, and the scan of the next buffer knows the context slot it left.
+	void RestOver(const Job& job) {
+		Shadow::Instance().ScanSlotFromTranslator();
+		if (!job.keep_open) {
+			Shadow::Instance().StreamFinal();
+		} else if (m_rewind_rest) {
+			m_rewind_rest->continues = Shadow::Instance().StreamActive(); // (its stream may have ended meanwhile, and a new one begun)
+		}
+	}
+	std::vector<uint32_t>    m_rest_flat;
+	std::vector<SourcePiece> m_rest_source;
+	uint32_t                 m_rest_logged = 0, m_rest_lost_logged = 0;
+	uint32_t                 m_parts_later = 0; // KYTY_NATIVE_GPU_PARTS_REFUSE's count
 	bool PassthroughParts(Job& job, std::shared_ptr<Done>& done, std::deque<Piece>& queue, bool* submitted, std::vector<uint32_t>& flat,
 	                      std::vector<SourcePiece>& source, bool cont) {
 		const std::span<const uint32_t> whole(job.buffer, job.size_dw);
@@ -12277,6 +12516,7 @@ private:
 				Shadow::Instance().ScanShadowPartAbandon();
 				return false;
 			}
+			bool begun = true, late = false; // `begun`: the scan knows where the part that cannot run begins
 			if (!drop) {
 				done->tail.insert(done->tail.end(), r.cpu_tail.begin(), r.cpu_tail.end());
 				PushPieces(r, more ? nullptr : done, queue);
@@ -12300,6 +12540,12 @@ private:
 				const bool next_ok = Shadow::Instance().ScanShadowNext(&next_more);
 				const bool take_ok = next_ok && Shadow::Instance().PassthroughTake(whole, job.flatten_stop, &m_pt_stream, &m_pt_source, true);
 				drop               = !take_ok;
+				begun              = next_ok;
+				if (const int every = PartsRefuseEvery(); every != 0 && !drop && ++m_parts_later % static_cast<uint32_t>(std::abs(every)) == 0) {
+					Shadow::Instance().PassthroughDrop();
+					drop = true;
+					late = every < 0;
+				}
 				if (drop && m_parts_dropped_logged < 8) {
 					std::fprintf(stderr, "native shadow: passthrough part %u of a DCB: %s (queue 0x%x, buffer %p, %u dwords, continues=%d keep_open=%d)\n",
 					             k + 1, !next_ok ? "the scan was no longer open" : Shadow::Instance().PassthroughTakeWhy(), job.queue,
@@ -12314,7 +12560,19 @@ private:
 					continue;
 				}
 			}
-			Shadow::Instance().ScanShadowPartAbandon();
+			std::vector<BufferTail> rest = PartsRestOn() && !m_acb_thread && begun ? Shadow::Instance().ScanShadowPartFrom() : std::vector<BufferTail> {};
+			Shadow::Instance().ScanShadowPartAbandon(!rest.empty());
+			if (!rest.empty()) {
+				m_parts_dropped_logged++; // (the reason above; what is lost in the end has its own lines)
+				job.rest = std::make_shared<PartRest>(PartRest {std::move(rest), done, nullptr, 0, late});
+				if (ReadRest(job, queue)) {
+					Shadow::Instance().ScanSlotFromTranslator();
+				} else {
+					stream_end.on = false; // it goes on in this stream
+					m_part_rest   = job;
+				}
+				break;
+			}
 			Shadow::Instance().NotePassthroughPart(false, true);
 			if (m_parts_dropped_logged++ < 8) {
 				std::fprintf(stderr, "native shadow: passthrough part %u of a DCB not laid out or refused; the rest of it is dropped\n", k + 1);
@@ -13729,6 +13987,7 @@ private:
 	// The rest of a graphics buffer from a REWIND the title has not set valid yet (FindRewindStop), and the graphics
 	// jobs submitted after it: they wait for the REWIND as the CP would, compute queues go on (worker thread only).
 	std::optional<Job>                      m_rewind_rest;
+	std::optional<Job>                      m_part_rest; // a buffer to be read on once the CP is past what went of it (PartRest)
 	std::deque<Job>                         m_rewind_behind;
 	uint32_t                                m_rewind_stops = 0;
 	bool                                    m_native  = false;

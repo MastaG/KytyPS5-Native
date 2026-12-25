@@ -440,6 +440,12 @@ public:
 	// The plan of the next part, what the walk knows of the buffer kept (its writes, the slot, the IBs it is in).
 	// The memory views are taken again: the title's memory may have changed under them since.
 	void NextPart() {
+		m_from.clear();
+		for (const Frame& f: m_stack) {
+			if (f.pos < f.w.size()) {
+				m_from.push_back({f.va + 4ull * f.pos, static_cast<uint32_t>(f.w.size() - f.pos), f.depth});
+			}
+		}
 		m_res.Clear();
 		m_res.plan.built = true;
 		m_nop_bodies.clear();
@@ -456,6 +462,7 @@ public:
 	}
 
 	void Start(uint64_t va, Words words) { m_stack.push_back({va, std::move(words), 0, kPolicyTop, 0, true}); }
+	[[nodiscard]] const std::vector<BufferScan::Tail>& From() const { return m_from; }
 
 	// The whole buffer could not be read: the plan refuses it.
 	void PlanUnreadable(uint64_t va) {
@@ -2654,6 +2661,7 @@ private:
 	uint64_t                     m_push_va     = 0;
 	bool                         m_gated       = false; // a gate in the plan (Cut)
 	bool                         m_edge        = false; // the last step entered or left an IB or a chain (Go)
+	std::vector<BufferScan::Tail> m_from;               // BufferScan::From
 	uint64_t                     m_packet_va   = 0; // the packet being walked (GpuWrite::va)
 	// The plan.
 	Plan*                        m_plan        = nullptr;
@@ -2911,6 +2919,11 @@ BufferScan::~BufferScan() = default;
 
 const BufferResult& BufferScan::Result() const {
 	return m_impl->res;
+}
+
+const std::vector<BufferScan::Tail>& BufferScan::From() const {
+	static const std::vector<Tail> none;
+	return m_impl->walker ? m_impl->walker->From() : none;
 }
 
 bool BufferScan::Begin(uint64_t va, uint32_t dwords, Options opt) {

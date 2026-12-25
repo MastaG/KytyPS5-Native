@@ -717,6 +717,14 @@ public:
 	// The part after the last one, over its Result.
 	bool                              Next();
 	[[nodiscard]] const BufferResult& Result() const;
+	// What the CP had left to run where the part Next gave last begins: the rest of each buffer it is in, the outermost
+	// first. The CP runs the last one to its end, then goes on in the one before it.
+	struct Tail {
+		uint64_t va     = 0;
+		uint32_t dwords = 0;
+		uint32_t depth  = 0; // calls the CP is in
+	};
+	[[nodiscard]] const std::vector<Tail>& From() const;
 
 private:
 	struct Impl;

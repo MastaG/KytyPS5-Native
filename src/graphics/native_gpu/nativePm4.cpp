@@ -2370,9 +2370,44 @@ static uint64_t ChainLabelOf(const uint32_t* pk, uint32_t len) {
 }
 
 // 1: inlined something, 0: nothing to inline, -1: cannot.
+// A stretch of guest memory at the end of `out`, and where it came from.
+void AppendPiece(std::span<const uint32_t> words, std::vector<uint32_t>* out, std::vector<SourcePiece>* pieces) {
+	if (words.empty()) {
+		return;
+	}
+	pieces->push_back({static_cast<uint32_t>(out->size()), static_cast<uint32_t>(words.size()), reinterpret_cast<uint64_t>(words.data())});
+	out->insert(out->end(), words.begin(), words.end());
+}
+// `rest`, when given: for FlattenTails. A word that begins no packet and an unset REWIND stop it, and on -1 it tells what
+// of the packets read is not in `out` yet.
+struct FlattenRest {
+	TailStop*                 stop;
+	std::span<const uint32_t> left;
+};
 int FlattenInto(std::span<const uint32_t> in, std::vector<uint32_t>* out, int depth, std::string* why,
-                std::vector<SourcePiece>* pieces, std::vector<uint32_t>* marks) {
+                std::vector<SourcePiece>* pieces, std::vector<uint32_t>* marks, FlattenRest* rest = nullptr) {
+	// Packets go to `out` a run at a time, up to the next REWIND or INDIRECT_BUFFER; a top-level buffer
+	// without either is never copied (nothing to inline).
+	size_t run = 0;
+	struct CondRange { // see below
+		size_t count_at; // the EXEC_COUNT dword in `out`
+		size_t end;      // the range's end, a dword of `in`
+	};
+	std::vector<CondRange> conds;
+	// A stop inside COND_EXEC ranges: their counts are not right yet.
+	const auto stop_ranges = [&] {
+		if (!conds.empty()) {
+			rest->stop->open = static_cast<uint32_t>(conds.front().count_at) - 4u; // (a caller's, the outer one, comes later)
+		}
+	};
 	auto stop = [&](const char* what, size_t dw) {
+		if (rest != nullptr) {
+			rest->left = in.subspan(run, dw - run);
+			if (rest->stop->why.empty() && dw < in.size()) {
+				rest->stop->at = &in[dw];
+			}
+			stop_ranges();
+		}
 		if (why != nullptr && why->empty()) {
 			char text[160];
 			std::snprintf(text, sizeof(text), "%s at dw %zu of %zu, depth %d, buffer %p", what, dw, in.size(), depth,
@@ -2388,11 +2423,6 @@ int FlattenInto(std::span<const uint32_t> in, std::vector<uint32_t>* out, int de
 	// A COND_EXEC skips EXEC_COUNT dwords of the buffer it is in, as the CP fetches them. An inlined call inside the
 	// range brings the target's dwords instead of its 4 (or 14), a dropped REWIND takes 2 out, so the count in `out`
 	// moves by as much. A chain inside a range, or a range past the end of a called buffer, has no such count: stop.
-	struct CondRange {
-		size_t count_at; // the EXEC_COUNT dword in `out`
-		size_t end;      // the range's end, a dword of `in`
-	};
-	std::vector<CondRange> conds;
 	// `len`: the dwords of the call or REWIND at `dw`. A range that ends inside one skips part of the packet on the PS5,
 	// and the CP parses the rest of it as packets; no count over the inlined dwords gives that, so it stops.
 	auto cond_delta = [&](size_t dw, uint32_t len, int64_t delta) {
@@ -2410,10 +2440,7 @@ int FlattenInto(std::span<const uint32_t> in, std::vector<uint32_t>* out, int de
 		}
 		return true;
 	};
-	// Packets go to `out` a run at a time, up to the next REWIND or INDIRECT_BUFFER; a top-level buffer
-	// without either is never copied (nothing to inline).
-	size_t run   = 0;
-	auto   flush = [&](size_t to) {
+	auto flush = [&](size_t to) {
 		if (to == run) {
 			return true;
 		}
@@ -2451,17 +2478,24 @@ int FlattenInto(std::span<const uint32_t> in, std::vector<uint32_t>* out, int de
 		}
 		const uint32_t header = in[dw];
 		const uint32_t len    = (header >> 30u) == 3u ? PacketSizeDw(header) : 1u;
+		if (!conds.empty()) {
+			conds.erase(std::remove_if(conds.begin(), conds.end(), [&](const CondRange& c) { return dw >= c.end; }), conds.end());
+		}
+		if (rest != nullptr && (header >> 30u) < 2u) {
+			return stop("words that begin no packet", dw);
+		}
 		if (dw + len > in.size()) {
 			return stop("packet past the end", dw);
 		}
 		const uint32_t op = (header >> 8u) & 0xffu;
-		if (!conds.empty()) {
-			conds.erase(std::remove_if(conds.begin(), conds.end(), [&](const CondRange& c) { return dw >= c.end; }), conds.end());
-		}
 		if ((header >> 30u) == 3u && op == IT_COND_EXEC && len == 5) {
 			conds.push_back({out->size() + (dw - run) + 4u, dw + len + (in[dw + 4] & 0x3fffu)});
 		}
 		if ((header >> 30u) == 3u && op == kRewind && len == 2) {
+			if (rest != nullptr && (__atomic_load_n(&in[dw + 1], __ATOMIC_ACQUIRE) & 0x80000000u) == 0) {
+				rest->stop->rewind = &in[dw + 1];
+				return stop("REWIND not valid yet", dw);
+			}
 			if (!WaitRewindValid(&in[dw + 1])) {
 				return stop("REWIND not valid yet", dw);
 			}
@@ -2551,7 +2585,17 @@ int FlattenInto(std::span<const uint32_t> in, std::vector<uint32_t>* out, int de
 				}
 			}
 			const size_t before = out->size();
-			if (FlattenInto({target, size}, out, depth + 1, why, pieces, nullptr) < 0) {
+			if (FlattenInto({target, size}, out, depth + 1, why, pieces, nullptr, rest) < 0) {
+				if (rest != nullptr) {
+					stop_ranges();
+					size_t back = dw + len;
+					for (const CondRange& c: conds) {
+						back = std::max(back, c.end);
+					}
+					if (back < in.size()) {
+						rest->stop->callers.push_back({in.subspan(back), static_cast<uint32_t>(depth)}); // (the innermost first)
+					}
+				}
 				return -1;
 			}
 			if (!cond_delta(dw, len, static_cast<int64_t>(out->size() - before) - static_cast<int64_t>(len))) {
@@ -3045,6 +3089,150 @@ bool FlattenIndirectBuffers(std::span<const uint32_t> in, std::vector<uint32_t>*
 		stale->Record(*out, *pieces);
 	}
 	return true;
+}
+
+bool FlattenTails(std::span<const BufferTail> tails, std::vector<uint32_t>* out, TailStop* stop, std::vector<SourcePiece>* pieces) {
+	out->clear();
+	pieces->clear();
+	*stop = {};
+	for (size_t i = tails.size(); i-- > 0;) {
+		std::span<const uint32_t> in = tails[i].words;
+		if (tails[i].depth == 0 && t_flatten_stop >= in.data() && t_flatten_stop < in.data() + in.size()) {
+			in = in.first(static_cast<size_t>(t_flatten_stop - in.data())); // what follows is a job of its own (RewindStop::deep)
+		}
+		FlattenRest rest {stop, {}};
+		const int   got = FlattenInto(in, out, static_cast<int>(tails[i].depth), &stop->why, pieces, nullptr, &rest);
+		if (got < 0) {
+			AppendPiece(rest.left, out, pieces);
+			std::reverse(stop->callers.begin(), stop->callers.end());
+			stop->callers.insert(stop->callers.begin(), tails.begin(), tails.begin() + static_cast<std::ptrdiff_t>(i));
+			return false;
+		}
+		if (got == 0 && tails[i].depth == 0) {
+			AppendPiece(in, out, pieces); // nothing to inline: FlattenInto leaves a top buffer where it is
+		}
+	}
+	return true;
+}
+
+bool AdvanceTails(std::vector<BufferTail>* tails, size_t dwords) {
+	constexpr uint32_t kRewind = 0x59, kIndirect = 0x3f;
+	// The end of the COND_EXEC ranges open in each buffer: an always-taken branch inside one is a call (FlattenInto).
+	std::vector<size_t> pos(tails->size(), 0), cond(tails->size(), 0);
+	uint32_t            hops = 0;
+	const auto          drop = [&] {
+		tails->pop_back();
+		pos.pop_back();
+		cond.pop_back();
+	};
+	while (dwords != 0) {
+		if (tails->empty()) {
+			return false;
+		}
+		const std::span<const uint32_t> in = tails->back().words;
+		const uint32_t                  depth = tails->back().depth;
+		size_t&                         dw = pos.back();
+		if (dw >= in.size()) {
+			drop();
+			continue;
+		}
+		const uint32_t header = in[dw];
+		const uint32_t len    = (header >> 30u) == 3u ? PacketSizeDw(header) : 1u;
+		const uint32_t op     = (header >> 30u) == 3u ? (header >> 8u) & 0xffu : 0x100u;
+		if (dw + len > in.size()) {
+			return false;
+		}
+		if (op == kRewind && len == 2) {
+			dw += len; // left out
+			continue;
+		}
+		if (op == kIndirect) {
+			const bool always_branch = len == 14 && ((in[dw + 1] >> 8u) & 0x7u) == 0u && (in[dw + 1] & 0x3u) != 0u;
+			if (len != 4 && !always_branch) {
+				return false;
+			}
+			const size_t                    at = always_branch ? dw + 7u : dw;
+			const uint32_t                  control = in[at + 3];
+			const auto*                     target = reinterpret_cast<const uint32_t*>((static_cast<uint64_t>(in[at + 2]) << 32u) | (in[at + 1] & ~3u));
+			const std::span<const uint32_t> next(target, control & 0xfffffu);
+			bool                            chain = !always_branch && (control & (1u << 20u)) != 0;
+			if (always_branch && dw >= cond.back() && !next.empty()) {
+				chain = true;
+				for (size_t k = dw + len; chain && k < in.size(); k++) {
+					chain = (in[k] >> 30u) == 2u;
+				}
+			}
+			dw += len;
+			if (chain) {
+				if (++hops > 65536u) {
+					return false;
+				}
+				drop();
+			}
+			if (!next.empty()) {
+				tails->push_back({next, chain ? depth : depth + 1u});
+				pos.push_back(0);
+				cond.push_back(0);
+			}
+			continue;
+		}
+		if (op == IT_COND_EXEC && len == 5) {
+			cond.back() = std::max(cond.back(), dw + len + (in[dw + 4] & 0x3fffu));
+		}
+		if (len > dwords) {
+			return false;
+		}
+		dw += len;
+		dwords -= len;
+	}
+	for (size_t i = 0; i < tails->size(); i++) {
+		(*tails)[i].words = (*tails)[i].words.subspan(pos[i]);
+	}
+	return true;
+}
+
+RestCut CutRest(std::span<uint32_t> flat, uint32_t at) {
+	RestCut r;
+	size_t  held = 0; // no cut in front of this dword
+	bool    waited = false, predicated = false;
+	for (size_t dw = 0;;) {
+		if (dw >= held && !predicated) {
+			r.end = static_cast<uint32_t>(dw);
+			if (r.next == 0 && dw > at) {
+				r.next = r.end;
+			}
+			if (std::exchange(waited, false)) {
+				r.wait = r.end;
+			}
+		}
+		r.bad = static_cast<uint32_t>(dw);
+		if (dw >= flat.size()) {
+			return r;
+		}
+		const uint32_t header = flat[dw];
+		if ((header >> 30u) == 2u) {
+			flat[dw++] = kFiller;
+			continue;
+		}
+		const size_t len = (header >> 30u) == 3u ? PacketSizeDw(header) : 0u;
+		if (len == 0 || dw + len > flat.size()) {
+			return r;
+		}
+		const uint32_t op = (header >> 8u) & 0xffu;
+		if (op == IT_COND_EXEC && len == 5) {
+			held = std::max(held, dw + len + (flat[dw + 4] & 0x3fffu));
+		} else if (op == 0x20u && len >= 3) { // SET_PREDICATION, as TranslateChunks reads it: PRED_OP 0 clears
+			constexpr uint32_t kFlagsMask = 0x00071100u;
+			const uint32_t     flags = len >= 4 && (flat[dw + 1u] & ~kFlagsMask) == 0 && flat[dw + 3u] <= 0xffffu ? flat[dw + 1u] : flat[dw + 2u] & kFlagsMask;
+			predicated = ((flags >> 16u) & 0x7u) != 0;
+		} else if ((op == IT_WAIT_REG_MEM || op == IT_WAIT_REG_MEM_64) && len >= 7 && (flat[dw + 1] & 0x7u) != 0 && (flat[dw + 1] & 0x10u) != 0) {
+			waited = true;
+			if (const uint32_t group = WaitFlipGroupDw(flat, dw); group != 0) {
+				held = std::max(held, dw + group);
+			}
+		}
+		dw += len;
+	}
 }
 
 void SetTessellationRings(uint64_t tf_ring_base, uint32_t tf_ring_bytes, uint32_t hs_offchip_param) {
@@ -7251,7 +7439,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		const char* v = std::getenv("KYTY_NATIVE_GPU_PARTS_DROP_EVERY");
 		return v != nullptr && v[0] == '1';
 	}();
-	if (passthrough && !m_compute_ring && m_direct_forms.acquire && (!m_buffer_goes_on || drop_every)) {
+	if (!m_compute_ring && (m_drop_gl2 || (passthrough && m_direct_forms.acquire && (!m_buffer_goes_on || drop_every)))) {
 		// The GL2 lines of the title's memory (its tables and descriptors, written by its CPU since the last buffer) go
 		// before the spans read them: GL2 is not coherent with CPU writes here. amdgpu's own invalidate in front of every
 		// IB is per job, and pieces of several buffers share a job; this one is per buffer, global as amdgpu's.
