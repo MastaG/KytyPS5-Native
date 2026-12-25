@@ -12288,16 +12288,16 @@ private:
 	// (superkeka's streamed DCBs). Each part's layout (`flat`, `source`) is translated and handed over as the stream's next
 	// chunk; the compute buffers go meanwhile; then the scan goes on. The parts after the first carry on in the same IB:
 	// no preamble. A part that cannot be laid out or translated once earlier ones run: the translator takes the buffer from
-	// there on (PartRest, KYTY_NATIVE_GPU_PARTS_REST=1), else the rest of it is dropped and counted (parts_dropped).
+	// there on (PartRest; KYTY_NATIVE_GPU_PARTS_REST=0: off), else the rest of it is dropped and counted (parts_dropped).
 	static bool FrameStreamOn() {
 		static const bool on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_FRAME_STREAM");
 		return on;
 	}
-	// KYTY_NATIVE_GPU_PARTS_REST=1 (off by default): see PartRest. Not with KYTY_NATIVE_GPU_ACB_THREAD=1: a submission of
+	// KYTY_NATIVE_GPU_PARTS_REST, a part of the native path (0: off): see PartRest. Not with KYTY_NATIVE_GPU_ACB_THREAD=1: a submission of
 	// Kyty's own that waits behind the rest would hold the compute buffers the rest waits for.
 	static bool PartsRestOn() {
 		static const bool on = [] {
-			const bool v = EnvOn("KYTY_NATIVE_GPU_PARTS_REST");
+			const bool v = NativePathPart("KYTY_NATIVE_GPU_PARTS_REST");
 			if (v) {
 				std::fprintf(stderr, "native shadow: KYTY_NATIVE_GPU_PARTS_REST: a graphics buffer whose later part is refused goes on through the translator\n");
 			}
