@@ -36,7 +36,7 @@ std::string ReadLine(const std::string& path) {
 
 // One line on what the system gives the native backend, so a log shows the mode a game ran in: the
 // kernel, CPUs, the BIOS VRAM split, GTT and the amdgpu queue settings (README, Requirements).
-bool PrintSystem(const std::string& device_dir) {
+bool PrintSystem(const std::string& device_dir, bool bc250) {
 	auto mib = [&](const char* name) { return std::strtoull(ReadLine(device_dir + name).c_str(), nullptr, 10) >> 20u; };
 	auto param = [](const char* name) {
 		std::string v = ReadLine(std::string("/sys/module/amdgpu/parameters/") + name);
@@ -49,13 +49,16 @@ bool PrintSystem(const std::string& device_dir) {
 	const std::string sched   = param("sched_policy");
 	const std::string vm      = param("vm_update_mode");
 	const std::string cwsr    = param("cwsr_enable");
-	const bool recommended = gtt >= 14336 && sched == "2" && (patched || (vm == "0" && cwsr == "0"));
+	const std::string uma     = param("bc250_dynamic_uma");
+	// Less than 512 MiB of VRAM is enough only where the kernel keeps it for the screen (beta/packaging/prepare-system.py).
+	const bool share       = !bc250 || mib("mem_info_vram_total") >= 512 || uma == "1";
+	const bool recommended = gtt >= 14336 && sched == "2" && (patched || (vm == "0" && cwsr == "0")) && share;
 	std::fprintf(stderr,
 	             "system: kernel %s, %ld CPUs (max %llu MHz), VRAM %llu MiB, GTT %llu MiB, amdgpu sched_policy=%s "
-	             "vm_update_mode=%s cwsr_enable=%s (%s amdgpu), kernel config %s\n",
+	             "vm_update_mode=%s cwsr_enable=%s bc250_dynamic_uma=%s (%s amdgpu), kernel config %s\n",
 	             uts.release, sysconf(_SC_NPROCESSORS_ONLN),
 	             std::strtoull(ReadLine("/sys/devices/system/cpu/cpu0/cpufreq/cpuinfo_max_freq").c_str(), nullptr, 10) / 1000,
-	             mib("mem_info_vram_total"), gtt, sched.c_str(), vm.c_str(), cwsr.c_str(), patched ? "patched" : "stock",
+	             mib("mem_info_vram_total"), gtt, sched.c_str(), vm.c_str(), cwsr.c_str(), uma.c_str(), patched ? "patched" : "stock",
 	             recommended ? "recommended" : "NOT the recommended one");
 	return recommended;
 }
@@ -76,10 +79,10 @@ void ApplyNativeDefaults() {
 		    (device != 0x13feu && device != 0x13dau && device != 0x13fcu)) {
 			continue;
 		}
-		if (!PrintSystem(dir)) {
+		if (!PrintSystem(dir, device == 0x13feu)) {
 			Libs::Dialog::SystemDialog::HostNotice(
 			    "System settings not recommended",
-			    "The kernel's amdgpu options or GTT size differ from the recommended ones: expect lower performance "
+			    "The kernel's amdgpu options, GTT size or VRAM share differ from the recommended ones: expect lower performance "
 			    "or hangs.\nApply the recommended settings from the README (Requirements) and reboot.");
 		}
 		const char* name = device == 0x13feu ? "BC-250" : "PS5";

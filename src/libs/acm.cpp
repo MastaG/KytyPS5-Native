@@ -2,15 +2,18 @@
 
 #include "common/assert.h"
 #include "common/deviceThread.h"
+#include "common/liveFlags.h"
 #include "common/threads.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -1559,20 +1562,160 @@ int KYTY_SYSV_ABI AcmIfft(AcmBatchInfo* batch_info, int size, int count, int inp
 	return OK;
 }
 
-int KYTY_SYSV_ABI AcmPanner(AcmBatchInfo* batch_info, uint32_t in_count, const float* const in[],
-                            uint32_t biquad_count, uint32_t biquad_update_count, uint32_t out_count,
-                            const void* const parameter[], void* const state[],
-                            const float* const out_init[], float* const out[]) {
+// sceAcm_Panner: 256 samples of every source, each through a filter of its own (source mode 1) or none (mode 0), times a gain per output
+// that moves in a line from where the last job left it to the record's target, summed into the outputs.
+//   parameter record: u32 0; mode 1: b0 b1 b2 a1 a2; then the target gains, one an output
+//   state record:     mode 1: the filter's two values; then the gains reached, one an output; jobs of a batch share it
+// What is known and how: the interface from firmware 13.40's argument checks (AnyPS5, read in Project Ariel's notes); the records, the
+// filter's form and signs, the aliasing and the overwriting from the two titles that call it (PPSA07631's reverb of traced sound, whose own
+// CPU version has the same filters; both titles' bus mixer). Inferred: that the state is written back (consecutive blocks are given one
+// state) and the line's points, (i + 1) / 256 (those of the bus mixer's CPU version). Not known, so not computed: source mode 2, output mode
+// 1, a first word of 1. No console was measured.
+constexpr uint32_t kPannerSamples = 256;
+constexpr uint32_t kPannerLanes   = 8; // sources worked on together
+constexpr uint32_t kPannerOutputs = 36;
+
+// The filters ring out into silence: denormals are flushed while a job runs, and the title's own setting is put back.
+class PannerFloatMode {
+public:
+	PannerFloatMode() {
+#if defined(__AVX2__) && defined(__FMA__)
+		m_saved = _mm_getcsr();
+		_mm_setcsr(m_saved | 0x8040u); // FTZ, DAZ
+#endif
+	}
+	~PannerFloatMode() {
+#if defined(__AVX2__) && defined(__FMA__)
+		_mm_setcsr(m_saved);
+#endif
+	}
+	PannerFloatMode(const PannerFloatMode&)            = delete;
+	PannerFloatMode& operator=(const PannerFloatMode&) = delete;
+
+private:
+	[[maybe_unused]] unsigned m_saved = 0;
+};
+
+static void acm_panner_run(uint32_t source_count, const float* const sources[], bool filtered, uint32_t channel_count, const void* const parameters[],
+                           void* const states[], const float* const inputs[], float* const outputs[]) {
+	using Lanes = std::array<float, kPannerLanes>;
+	const PannerFloatMode mode;
+	// An output may be the memory of a source (PPSA07631): nothing is written before every source has been read.
+	alignas(32) static thread_local std::array<std::array<float, kPannerSamples>, kPannerOutputs> sum;
+	alignas(32) std::array<Lanes, kPannerSamples>                                               block;
+	for (uint32_t c = 0; c < channel_count; c++) {
+		if (inputs != nullptr && inputs[c] != nullptr) { // what the outputs start from (by the argument's place; no title passes it)
+			std::copy_n(inputs[c], kPannerSamples, sum[c].begin());
+		} else {
+			sum[c].fill(0.0f);
+		}
+	}
+	const uint32_t target_at = filtered ? 6 : 1, reached_at = filtered ? 2 : 0; // in floats
+	for (uint32_t first = 0; first < source_count; first += kPannerLanes) {
+		const uint32_t lanes = std::min(kPannerLanes, source_count - first);
+		if (lanes < kPannerLanes) {
+			block = {};
+		}
+		for (uint32_t l = 0; l < lanes; l++) {
+			const float* in = sources[first + l];
+			for (uint32_t i = 0; i < kPannerSamples; i++) {
+				block[i][l] = in[i];
+			}
+		}
+		if (filtered) {
+			alignas(32) Lanes b0 {}, b1 {}, b2 {}, a1 {}, a2 {}, z1 {}, z2 {};
+			for (uint32_t l = 0; l < lanes; l++) {
+				const auto* p = static_cast<const float*>(parameters[first + l]);
+				const auto* z = static_cast<const float*>(states[first + l]);
+				b0[l] = p[1], b1[l] = p[2], b2[l] = p[3], a1[l] = p[4], a2[l] = p[5], z1[l] = z[0], z2[l] = z[1];
+			}
+			for (auto& x: block) {
+				for (uint32_t l = 0; l < kPannerLanes; l++) {
+					const float y = b0[l] * x[l] + z1[l];
+					z1[l]         = b1[l] * x[l] - a1[l] * y + z2[l];
+					z2[l]         = b2[l] * x[l] - a2[l] * y;
+					x[l]          = y;
+				}
+			}
+			for (uint32_t l = 0; l < lanes; l++) {
+				auto* z = static_cast<float*>(states[first + l]);
+				z[0] = z1[l], z[1] = z2[l];
+			}
+		}
+		for (uint32_t c = 0; c < channel_count; c++) {
+			alignas(32) Lanes from {}, step {};
+			for (uint32_t l = 0; l < lanes; l++) {
+				auto*       reached = static_cast<float*>(states[first + l]) + reached_at + c;
+				const float target  = static_cast<const float*>(parameters[first + l])[target_at + c];
+				from[l]             = *reached;
+				step[l]             = (target - *reached) / static_cast<float>(kPannerSamples);
+				*reached            = target;
+			}
+			for (uint32_t i = 0; i < kPannerSamples; i++) {
+				const float at = static_cast<float>(i + 1);
+				float       v  = 0.0f;
+				for (uint32_t l = 0; l < kPannerLanes; l++) {
+					v += block[i][l] * (from[l] + at * step[l]);
+				}
+				sum[c][i] += v;
+			}
+		}
+	}
+	for (uint32_t c = 0; c < channel_count; c++) {
+		std::copy_n(sum[c].begin(), kPannerSamples, outputs[c]);
+	}
+}
+
+static bool acm_panner_sound(uint32_t count, const float* const buffers[]) {
+	for (uint32_t n = 0; n < count; n++) {
+		if (std::any_of(buffers[n], buffers[n] + kPannerSamples, [](float v) { return v != 0.0f; })) {
+			return true;
+		}
+	}
+	return false;
+}
+
+int KYTY_SYSV_ABI AcmPanner(AcmBatchInfo* batch_info, uint32_t source_count, const float* const sources[],
+                            uint32_t source_mode, uint32_t output_mode, uint32_t channel_count,
+                            const void* const parameters[], void* const matrices[],
+                            const float* const inputs[], float* const outputs[]) {
 	PRINT_NAME();
-	(void)in_count;
-	(void)in;
-	(void)biquad_count;
-	(void)biquad_update_count;
-	(void)out_count;
-	(void)parameter;
-	(void)state;
-	(void)out_init;
-	(void)out;
+	// KYTY_ACM_PANNER=0: the outputs are left as they are, as before 2026-12-25.
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_ACM_PANNER");
+		return v == nullptr || v[0] != '0';
+	}();
+	const auto all = [](uint32_t count, const auto* list) {
+		return acm_pointer(list) && std::all_of(list, list + count, [](const void* p) { return acm_pointer(p); });
+	};
+	const bool valid = source_count != 0 && source_count <= 0xffff && channel_count != 0 && channel_count <= kPannerOutputs &&
+	                   all(source_count, sources) && all(source_count, parameters) && all(source_count, matrices) && all(channel_count, outputs);
+	bool       known = valid && source_mode <= 1 && output_mode == 0;
+	for (uint32_t n = 0; known && n < source_count; n++) {
+		known = *static_cast<const uint32_t*>(parameters[n]) == 0;
+	}
+
+	// live.log: the 1st, 10th, 100th ... call of each kind, with whether there is sound in it.
+	static std::array<std::atomic<uint64_t>, 16> calls {};
+	const size_t   kind = std::min(source_mode, 3u) * 4u + (output_mode != 0 ? 2u : 0u) + (inputs != nullptr ? 1u : 0u);
+	const uint64_t call = calls[kind].fetch_add(1, std::memory_order_relaxed) + 1;
+	uint64_t       step = 1;
+	while (step < call) {
+		step *= 10;
+	}
+	if (step == call) {
+		char line[256];
+		std::snprintf(line, sizeof(line), "[acm] sceAcm_Panner, source mode %u, output mode %u%s, call %llu: %u sources (%s) into %u outputs (%s before): %s",
+		              source_mode, output_mode, inputs != nullptr ? ", with inputs" : "", static_cast<unsigned long long>(call), source_count,
+		              !valid ? "?" : acm_panner_sound(source_count, sources) ? "sound" : "silent", channel_count,
+		              !valid ? "?" : acm_panner_sound(channel_count, outputs) ? "sound" : "silent",
+		              !on ? "left out (KYTY_ACM_PANNER=0)" : known ? "mixed" : "not computed, a form that is not known");
+		Common::Live::Stat(line);
+	}
+	// At the call, as AcmFft: the title has written every record by then, and reads the outputs only after its wait.
+	if (on && known) {
+		acm_panner_run(source_count, sources, source_mode == 1, channel_count, parameters, matrices, inputs, outputs);
+	}
 	acm_advance_batch(batch_info, 512);
 	return OK;
 }

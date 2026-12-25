@@ -37,10 +37,10 @@ int KYTY_SYSV_ABI AcmFft(AcmBatchInfo* batch_info, int size, int count, int inpu
 int KYTY_SYSV_ABI AcmIfft(AcmBatchInfo* batch_info, int size, int count, int input_format,
                           const void* const input[], int output_format, void* const output[],
                           uint32_t flags);
-int KYTY_SYSV_ABI AcmPanner(AcmBatchInfo* batch_info, uint32_t in_count, const float* const in[],
-                            uint32_t biquad_count, uint32_t biquad_update_count, uint32_t out_count,
-                            const void* const parameter[], void* const state[],
-                            const float* const out_init[], float* const out[]);
+int KYTY_SYSV_ABI AcmPanner(AcmBatchInfo* batch_info, uint32_t source_count, const float* const sources[],
+                            uint32_t source_mode, uint32_t output_mode, uint32_t channel_count,
+                            const void* const parameters[], void* const matrices[],
+                            const float* const inputs[], float* const outputs[]);
 
 } // namespace Acm
 

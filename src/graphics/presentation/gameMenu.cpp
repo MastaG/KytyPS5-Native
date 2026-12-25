@@ -69,6 +69,7 @@
 #include <ctime>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 #include <thread>
@@ -95,7 +96,8 @@ enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Picture, Controller
                             MakoAsk,                   // menu V2: MAKO FG's model: its licence, then the download (V2MakoAsk)
                             MakoProgramAsk,            // menu V2: MAKO FG's own program: its terms, then the download
                             FallbackAsk,               // menu V2: a lasting fallback, set back to what runs (FallbackNoticeTick)
-                            HdrAdjust };               // menu V2: the Adjust HDR page (V2HdrRows)
+                            HdrAdjust,                 // menu V2: the Adjust HDR page (V2HdrRows)
+                            PadJoin };                 // menu V2: the PS button of a pad without a player (V2PadJoin)
 
 enum MainItem : int {
 	ItemResume,
@@ -142,7 +144,7 @@ static_assert(PicLut == static_cast<int>(PostFx::Value::LutMix) && PicReset == s
 struct MenuState {
 	Page page      = Page::Closed;
 	int  selected  = 0;
-	int  pad       = -1;    // Pad and PadMapping pages: the pad's SDL joystick id
+	int  pad       = -1;    // Pad, PadMapping and PadJoin pages: the pad's SDL joystick id
 	bool all_games = false; // Pad and PadMapping pages: the layer for every game instead of this game's
 	int  tab       = 0;     // menu V2: the Settings page's tab (V2Tab), kept on its Pad and PadMapping pages
 	int  source    = -1;    // PadPick: the mapping row's index into Profiles::kSources
@@ -1197,17 +1199,46 @@ int ItemCount(Page page) {
                                                                       static_cast<int>(MainItemCount);
 }
 
+// Left / Right on a pad's Player value. Where pads join, None is one of the values: the pad's player leaves.
+constexpr int kNoPlayer = -1;
+constexpr int kNoStep   = -2;
+int  StepPlayer(int player, int step);
+void PutPad(const Libs::Controller::PadEntry& pad, int step) {
+	const int player = step == 0 ? 0 : StepPlayer(pad.player, step);
+	if (player >= 0) {
+		(void)Libs::Controller::PadAssign(pad.id, player);
+	} else if (player == kNoPlayer) {
+		Libs::Controller::PlayerLeave(pad.player);
+	}
+}
+
 // The player after (step 1) or before (-1) `player` (-1: none), skipping the keyboard's own player.
+// Where pads join: 1 to 4, then none, without going round.
 int StepPlayer(int player, int step) {
     const int own = Libs::Controller::KeyboardPlayerSetting() - 1; // -1 when the keyboard is shared
-    int       p   = player < 0 ? (step > 0 ? -1 : 0) : player;
+    if (Libs::Controller::PadsJoin()) {
+        if (player < 0 && step > 0) {
+            const int next = Libs::Controller::NextPlayer(); // (Cross makes it player 1)
+            return next > 0 ? next : kNoStep;
+        }
+        for (int p = player + step; p >= 0; p += step) {
+            if (p >= Config::MAX_PLAYERS) {
+                return player > 0 ? kNoPlayer : kNoStep;
+            }
+            if (p != own) {
+                return p;
+            }
+        }
+        return kNoStep;
+    }
+    int p = player < 0 ? (step > 0 ? -1 : 0) : player;
     for (int i = 0; i < Config::MAX_PLAYERS; i++) {
         p = (p + step + Config::MAX_PLAYERS) % Config::MAX_PLAYERS;
         if (p != own) {
             return p;
         }
     }
-    return -1;
+    return kNoStep;
 }
 
 // Controllers page: Left / Right on a pad's row moves it to another player; the pad keeps that player until it
@@ -1216,11 +1247,7 @@ int StepPlayer(int player, int step) {
 void ActivateControllers(int selected, int step) {
     const PadRows rows = ReadPadRows();
     if (selected < rows.n) {
-        const auto& e      = rows.pads[static_cast<size_t>(selected)];
-        const int   player = step == 0 ? 0 : StepPlayer(e.player, step);
-        if (player >= 0) {
-            (void)Libs::Controller::PadAssign(e.id, player);
-        }
+        PutPad(rows.pads[static_cast<size_t>(selected)], step);
     } else if (selected == rows.Keyboard()) {
         Libs::Controller::CycleKeyboardPlayer();
     }
@@ -1341,10 +1368,7 @@ void StepPadRow(const MenuState& state, PadRow row, int step) {
 	if (row == PadRow::Player) {
 		const auto* e = FindPad(ReadPadRows(), id);
 		if (e != nullptr) {
-			const int player = step == 0 ? 0 : StepPlayer(e->player, step);
-			if (player >= 0) {
-				(void)Libs::Controller::PadAssign(id, player);
-			}
+			PutPad(*e, step);
 		}
 	} else if (row == PadRow::Vibration || row == PadRow::Triggers || row == PadRow::Speaker || row == PadRow::Click) {
 		// Steps from the value shown: in this game's scope without its own line, the line for every game.
@@ -2345,8 +2369,14 @@ bool LeavePrompt(const MenuState& from, MenuState to) {
 
 // PS / Share + Options / F10 while the menu is open. menu V2: on the keep dialog it reverts, then closes; with
 // staged rows the leave prompt comes first; on the leave prompt it discards (nothing staged ran in the game) and closes.
+MenuState g_join_back; // where the question of a pad that joins goes back to (Closed, or the menu's page). Window thread.
+
 void CloseMenu() {
 	const MenuState state = GetState();
+	if (state.page == Page::PadJoin) {
+		SetState(g_join_back);
+		return;
+	}
 	if (MenuV2() && state.page == Page::ConfirmKeep) {
 		{
 			std::scoped_lock lock(g_stage_mutex);
@@ -3111,6 +3141,16 @@ void V2ControllerRows(V2Page& p, const MenuState& state) {
 	const int at = rows.Keyboard();
 	kb.step      = [at](int d) { ActivateControllers(at, d); };
 	p.rows.push_back(std::move(kb));
+	for (int player = 1; player < Config::MAX_PLAYERS; player++) { // a player whose controller is off keeps its place
+		if (!Libs::Controller::HasPlayerJoined(player) || Libs::Controller::IsPlayerConnected(player)) continue;
+		V2Row r;
+		r.label    = "Player " + std::to_string(player + 1);
+		r.value    = "Controller off";
+		r.desc     = "Switched on again, a controller takes this place. Cross: the player leaves the game.";
+		r.activate = [player] { Libs::Controller::PlayerLeave(player); };
+		p.rows.push_back(std::move(r));
+	}
+	if (Libs::Controller::PadsJoin()) p.status.emplace_back("Another controller joins with its PS button.");
 	V2PadPromptsRow(p);
 }
 
@@ -3948,6 +3988,37 @@ V2Page V2Build(const MenuState& state) {
 			};
 			break;
 		}
+		case Page::PadJoin: {
+			const PadRows rows = ReadPadRows();
+			const auto*   pad  = FindPad(rows, state.pad);
+			const int     next = Libs::Controller::NextPlayer();
+			p.card             = true;
+			p.title            = "Who plays with this controller?";
+			if (pad != nullptr) p.header.emplace_back(pad->name);
+			const auto button = [&p](std::string label, std::function<void()> press) {
+				V2Row r;
+				r.label    = std::move(label);
+				r.activate = [press = std::move(press)] {
+					if (SDL_GetTicksNS() - g_confirm_since >= kConfirmGuardNs) press();
+				};
+				p.rows.push_back(std::move(r));
+			};
+			const int id = state.pad;
+			if (Libs::Controller::KeyboardPlayerSetting() != 1) { // (the keyboard's own otherwise)
+				button("Player 1", [id] {
+					(void)Libs::Controller::PadJoin(id, 0);
+					SetState(g_join_back);
+				});
+			}
+			if (next > 0) { // one whose controller is off goes on; else a new one
+				button("Player " + std::to_string(next + 1), [id, next] {
+					(void)Libs::Controller::PadJoin(id, next);
+					SetState(g_join_back);
+				});
+			}
+			button("Cancel", [] { SetState(g_join_back); });
+			break;
+		}
 		case Page::AskRestart: {
 			const int n = NextStartChanges();
 			p.title     = "Restart now to apply?";
@@ -4047,6 +4118,7 @@ void V2Back(const MenuState& state) {
 			SetState(V2SettingsState(static_cast<int>(V2Tab::Graphics)));
 			break;
 		case Page::FallbackAsk: SetState(g_fb_back); break;
+		case Page::PadJoin: SetState(g_join_back); break;
 		case Page::ConfirmExit: SetState(V2MainState(V2Main::Exit)); break;
 		case Page::ConfirmRestart: SetState(V2MainState(V2Main::Restart)); break;
 		case Page::ConfirmKeep: KeepResolve(false); break;
@@ -4360,6 +4432,135 @@ void V2PanelShadow(ImDrawList* draw, ImVec2 a, ImVec2 b, float rounding, float s
 	}
 }
 
+// A card in the middle of the screen over a dim: the question, its lines, and the answers side by side as button shapes at the right.
+// The answers carry their own button icons (`icon`; the first, Cross, on the left), or one of them has the focus and the controls' hint
+// is at the left. The menu's dialogs and the game's message boxes (DrawMessageCard).
+struct V2Card {
+	struct Button {
+		std::string           label;
+		std::optional<V2Icon> icon;
+	};
+	std::string              title; // "" none
+	std::vector<std::string> lines;
+	bool                     bright = false; // the lines are the message itself, not a remark under a title
+	std::vector<Button>      buttons;
+	int                      focus = -1;
+	std::vector<V2Prompt>    hints;
+	float                    bar    = -1.0f; // 0..1: a progress bar under the lines
+	float                    scroll = 0.0f;  // lines too long for the screen: how far down, in pixels
+};
+struct V2CardResult {
+	int   hovered    = -1;   // the button under the mouse
+	float max_scroll = 0.0f; // 0: the lines fit
+};
+V2CardResult V2DrawCard(ImFont* font, ImVec2 display, const V2Card& card) {
+	V2CardResult result;
+	const float  s      = std::max(display.y / 2160.0f, 0.3f); // sizes for 4K, as in DrawGameMenuV2
+	const float  f_body = 56.0f * s, f_head = 72.0f * s, f_desc = 48.0f * s, f_small = 40.0f * s;
+	const ImU32  c_text = IM_COL32(236, 238, 244, 255), c_grey = IM_COL32(160, 166, 180, 255), c_accent = IM_COL32(120, 170, 255, 255);
+	auto*        bg     = ImGui::GetBackgroundDrawList();
+	const float  cw     = std::min(1500.0f * s, display.x * 0.9f);
+	const float  cpad   = 64.0f * s;
+	const float  tw     = cw - 2.0f * cpad;
+	const float  bh     = f_body * 1.9f; // button height
+	const size_t nb     = card.buttons.size();
+	float        lines  = 0.0f;
+	for (const auto& l: card.lines) lines += V2TextSize(font, f_desc, l.c_str(), tw).y + 10.0f * s;
+	const float rest = cpad + (card.title.empty() ? 0.0f : f_head + 24.0f * s) + (card.bar >= 0.0f ? 64.0f * s : 0.0f) +
+	                   (nb > 0 ? 40.0f * s + bh : 0.0f) + cpad;
+	const float room  = std::max(display.y * 0.9f - rest, f_desc);
+	const float shown = std::min(lines, room);
+	result.max_scroll = lines - shown;
+	const float  scroll = std::clamp(card.scroll, 0.0f, result.max_scroll);
+	const float  ch     = rest + shown;
+	const ImVec2 c0((display.x - cw) * 0.5f, (display.y - ch) * 0.5f);
+	bg->AddRectFilled({0.0f, 0.0f}, display, IM_COL32(0, 0, 0, 150));
+	V2PanelShadow(bg, c0, {c0.x + cw, c0.y + ch}, 28.0f * s, s);
+	bg->AddRectFilled(c0, {c0.x + cw, c0.y + ch}, IM_COL32(22, 25, 33, 248), 28.0f * s);
+	bg->AddRect(c0, {c0.x + cw, c0.y + ch}, IM_COL32(255, 255, 255, 28), 28.0f * s, 0, 2.0f * s);
+	float cy = c0.y + cpad;
+	if (!card.title.empty()) {
+		bg->AddText(font, f_head, {c0.x + cpad, cy}, c_text, card.title.c_str());
+		cy += f_head + 24.0f * s;
+	}
+	if (result.max_scroll > 0.0f) bg->PushClipRect({c0.x, cy}, {c0.x + cw, cy + shown}, true);
+	float ly = cy - scroll;
+	for (const auto& l: card.lines) {
+		bg->AddText(font, f_desc, {c0.x + cpad, ly}, card.bright ? c_text : c_grey, l.c_str(), nullptr, tw);
+		ly += V2TextSize(font, f_desc, l.c_str(), tw).y + 10.0f * s;
+	}
+	if (result.max_scroll > 0.0f) {
+		bg->PopClipRect();
+		const float bar = shown * shown / lines, at = cy + (shown - bar) * scroll / result.max_scroll;
+		bg->AddRectFilled({c0.x + cw - cpad * 0.5f, at}, {c0.x + cw - cpad * 0.5f + 6.0f * s, at + bar}, c_grey, 3.0f * s);
+	}
+	cy += shown;
+	if (card.bar >= 0.0f) {
+		cy += 40.0f * s;
+		const float full = c0.x + cpad + tw, part = c0.x + cpad + tw * std::min(card.bar, 1.0f);
+		bg->AddRectFilled({c0.x + cpad, cy}, {full, cy + 24.0f * s}, IM_COL32(255, 255, 255, 30), 12.0f * s);
+		if (card.bar > 0.0f) bg->AddRectFilled({c0.x + cpad, cy}, {std::max(part, c0.x + cpad + 24.0f * s), cy + 24.0f * s}, c_accent, 12.0f * s);
+		cy += 24.0f * s;
+	}
+	if (nb == 0) return result;
+	cy += 40.0f * s;
+	const float              bpad = 40.0f * s, bgap = 32.0f * s, isz = f_body;
+	std::vector<float>       widths;
+	std::vector<std::string> labels;
+	float                    total = bgap * static_cast<float>(nb - 1);
+	for (const auto& b: card.buttons) {
+		const float iw = !b.icon ? 0.0f : (*b.icon == V2Icon::L1 || *b.icon == V2Icon::R1 ? isz * 1.5f : isz * 0.85f) + isz * 0.35f;
+		const float whole = 2.0f * bpad + iw + V2TextSize(font, f_body, b.label.c_str()).x;
+		labels.push_back(b.label);
+		widths.push_back(whole);
+		total += whole;
+	}
+	if (total > tw) { // the widest are cut, to one width that uses the room the others leave
+		float               left_room = tw - bgap * static_cast<float>(nb - 1), most = 0.0f;
+		std::vector<float>  sorted    = widths;
+		std::sort(sorted.begin(), sorted.end());
+		for (size_t i = 0; i < nb; i++) {
+			most = left_room / static_cast<float>(nb - i);
+			if (sorted[i] > most) break;
+			left_room -= sorted[i];
+		}
+		total = bgap * static_cast<float>(nb - 1);
+		for (size_t i = 0; i < nb; i++) {
+			if (widths[i] > most) {
+				labels[i] = V2Fit(font, f_body, labels[i], most - 2.0f * bpad);
+				widths[i] = most;
+			}
+			total += widths[i];
+		}
+	}
+	const ImVec2 mouse = ImGui::GetIO().MousePos;
+	const float  left  = c0.x + cw - cpad - total;
+	float        bx    = left;
+	for (size_t i = 0; i < nb; i++) {
+		const auto& b     = card.buttons[i];
+		const bool  focus = static_cast<int>(i) == card.focus;
+		bg->AddRectFilled({bx, cy}, {bx + widths[i], cy + bh}, IM_COL32(255, 255, 255, focus ? 64 : (b.icon && i == 0) ? 30 : 16), bh * 0.5f);
+		if (focus) bg->AddRect({bx, cy}, {bx + widths[i], cy + bh}, c_text, bh * 0.5f, 0, 3.0f * s);
+		float tx = bx + bpad;
+		if (b.icon) tx += V2DrawIcon(bg, font, *b.icon, {tx, cy + (bh - isz) * 0.5f}, isz, c_text) + isz * 0.35f;
+		bg->AddText(font, f_body, {tx, cy + (bh - f_body) * 0.5f}, focus || b.icon ? c_text : c_grey, labels[i].c_str());
+		if (mouse.x >= bx && mouse.x < bx + widths[i] && mouse.y >= cy && mouse.y < cy + bh) result.hovered = static_cast<int>(i);
+		bx += widths[i] + bgap;
+	}
+	float need = 0.0f;
+	for (const V2Prompt& h: card.hints) need += f_small * 1.3f + V2TextSize(font, f_small, h.label.c_str()).x + 32.0f * s;
+	if (c0.x + cpad + need <= left) { // the hint, small, at the left of the buttons
+		float       hx = c0.x + cpad;
+		const float hy = cy + (bh - f_small) * 0.5f;
+		for (const V2Prompt& h: card.hints) {
+			hx += V2DrawIcon(bg, font, h.icon, {hx, hy}, f_small, c_grey) + f_small * 0.3f;
+			bg->AddText(font, f_small, {hx, hy}, c_grey, h.label.c_str());
+			hx += V2TextSize(font, f_small, h.label.c_str()).x + 32.0f * s;
+		}
+	}
+	return result;
+}
+
 void DrawGameMenuV2(vk::Extent2D extent, const MenuState& state) {
 	const ImVec2 display(static_cast<float>(extent.width), static_cast<float>(extent.height));
 	const float  s      = std::max(display.y / 2160.0f, 0.3f); // sizes below are for 4K
@@ -4424,68 +4625,19 @@ void DrawGameMenuV2(vk::Extent2D extent, const MenuState& state) {
 		return;
 	}
 
-	// A dialog answered with buttons (Exit, Restart, Keep, Restart now): a card in the middle of the screen over a dim,
-	// the question, its lines, and the answers side by side as button shapes.
+	// A dialog answered with buttons (Exit, Restart, Keep, Restart now).
 	if (!p.prompts.empty() || p.card) {
-		auto*       bg    = ImGui::GetBackgroundDrawList();
-		const float cw    = std::min(1500.0f * s, display.x * 0.9f);
-		const float cpad  = 64.0f * s;
-		const float tw    = cw - 2.0f * cpad;
-		const float bh    = f_body * 1.9f; // button height
-		float       ch    = cpad + f_head + 24.0f * s;
-		for (const auto& l: p.header) ch += V2TextSize(font, f_desc, l.c_str(), tw).y + 10.0f * s;
-		ch += 40.0f * s + bh + cpad;
-		const ImVec2 c0((display.x - cw) * 0.5f, (display.y - ch) * 0.5f);
-		bg->AddRectFilled({0.0f, 0.0f}, display, IM_COL32(0, 0, 0, 150));
-		V2PanelShadow(bg, c0, {c0.x + cw, c0.y + ch}, 28.0f * s, s);
-		bg->AddRectFilled(c0, {c0.x + cw, c0.y + ch}, IM_COL32(22, 25, 33, 248), 28.0f * s);
-		bg->AddRect(c0, {c0.x + cw, c0.y + ch}, IM_COL32(255, 255, 255, 28), 28.0f * s, 0, 2.0f * s);
-		float cy = c0.y + cpad;
-		bg->AddText(font, f_head, {c0.x + cpad, cy}, c_text, p.title.c_str());
-		cy += f_head + 24.0f * s;
-		for (const auto& l: p.header) {
-			bg->AddText(font, f_desc, {c0.x + cpad, cy}, c_grey, l.c_str(), nullptr, tw);
-			cy += V2TextSize(font, f_desc, l.c_str(), tw).y + 10.0f * s;
+		V2Card card;
+		card.title = p.title;
+		card.lines = p.header;
+		if (p.card) {
+			for (const auto& r: p.rows) card.buttons.push_back({r.label, std::nullopt});
+			card.focus = sel;
+			card.hints = {{V2Icon::Cross, "Select"}, {V2Icon::Circle, "Cancel"}};
+		} else {
+			for (const auto& pr: p.prompts) card.buttons.push_back({pr.label, pr.icon});
 		}
-		cy += 40.0f * s;
-		// The buttons, right-aligned: a prompt dialog's answers with their button icons (the first, Cross, on the left), or
-		// a card's rows as focusable buttons with the controls' hint at the left.
-		const float bpad = 40.0f * s, bgap = 32.0f * s, isz = f_body;
-		const size_t       nb = p.card ? p.rows.size() : p.prompts.size();
-		std::vector<float> widths;
-		float              total = 0.0f;
-		for (size_t i = 0; i < nb; i++) {
-			float iw = 0.0f;
-			if (!p.card) {
-				const V2Icon ic = p.prompts[i].icon;
-				iw              = (ic == V2Icon::L1 || ic == V2Icon::R1 ? isz * 1.5f : isz * 0.85f) + isz * 0.35f;
-			}
-			const std::string& label = p.card ? p.rows[i].label : p.prompts[i].label;
-			widths.push_back(2.0f * bpad + iw + V2TextSize(font, f_body, label.c_str()).x);
-			total += widths.back();
-		}
-		total += bgap * static_cast<float>(nb > 0 ? nb - 1 : 0);
-		float bx = c0.x + cw - cpad - total;
-		for (size_t i = 0; i < nb; i++) {
-			const bool focus = p.card && static_cast<int>(i) == sel;
-			bg->AddRectFilled({bx, cy}, {bx + widths[i], cy + bh},
-			                  IM_COL32(255, 255, 255, focus ? 64 : (!p.card && i == 0) ? 30 : 16), bh * 0.5f);
-			if (focus) bg->AddRect({bx, cy}, {bx + widths[i], cy + bh}, c_text, bh * 0.5f, 0, 3.0f * s);
-			float tx = bx + bpad;
-			if (!p.card) tx += V2DrawIcon(bg, font, p.prompts[i].icon, {tx, cy + (bh - isz) * 0.5f}, isz, c_text) + isz * 0.35f;
-			const std::string& label = p.card ? p.rows[i].label : p.prompts[i].label;
-			bg->AddText(font, f_body, {tx, cy + (bh - f_body) * 0.5f}, focus || !p.card ? c_text : c_grey, label.c_str());
-			bx += widths[i] + bgap;
-		}
-		if (p.card) { // the hint, small, at the left of the buttons
-			float hx = c0.x + cpad;
-			const float hy = cy + (bh - f_small) * 0.5f;
-			for (const V2Prompt& h: {V2Prompt {V2Icon::Cross, "Select"}, V2Prompt {V2Icon::Circle, "Cancel"}}) {
-				hx += V2DrawIcon(bg, font, h.icon, {hx, hy}, f_small, c_grey) + f_small * 0.3f;
-				bg->AddText(font, f_small, {hx, hy}, c_grey, h.label.c_str());
-				hx += V2TextSize(font, f_small, h.label.c_str()).x + 32.0f * s;
-			}
-		}
+		(void)V2DrawCard(font, display, card);
 		return;
 	}
 
@@ -4830,6 +4982,23 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			default: return true;
 		}
 	}
+	// The question of a pad that joins is that pad's to answer, and goes with it. The others and the keyboard can only take
+	// it away (Circle, PS; Escape, F10): it holds back everybody's input.
+	if (const MenuState st = GetState(); st.page == Page::PadJoin) {
+		if (event.type == SDL_EVENT_GAMEPAD_REMOVED && static_cast<int>(event.gdevice.which) == st.pad) {
+			SetState(g_join_back);
+			return false;
+		}
+		if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && static_cast<int>(event.gbutton.which) != st.pad) {
+			if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST || event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
+				SetState(g_join_back);
+			}
+			return true;
+		}
+		if (event.type == SDL_EVENT_KEY_DOWN && event.key.key != SDLK_ESCAPE && event.key.key != SDLK_F10) {
+			return true;
+		}
+	}
 	// menu V2: the touch pad and the motion sensors are the menu's too while it is open (the game had them at rest
 	// from the moment it opened: TakeGameMenuPadSync).
 	if (MenuV2() && GameMenuOpen() &&
@@ -4854,9 +5023,24 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		if (!down) {
 			return false; // releases go on to the game: nothing stays held there
 		}
+		Libs::Controller::PadUsed(static_cast<int>(event.gbutton.which));
 		const bool combination = (button == SDL_GAMEPAD_BUTTON_BACK && g_start_down) ||
 		                         (button == SDL_GAMEPAD_BUTTON_START && g_back_down);
 		if (button == SDL_GAMEPAD_BUTTON_GUIDE || combination) {
+			const int pad = static_cast<int>(event.gbutton.which);
+			const MenuState now = GetState();
+			if (MenuV2() && now.page != Page::PadJoin && Libs::Controller::PadsJoin() && Libs::Controller::PadPlayer(pad) < 0) {
+				if (now.page != Page::Closed && now.page != Page::Main && now.page != Page::Settings) {
+					return true; // (a question or a page of its own is open: not this pad's to close)
+				}
+				g_join_back = now;
+				MenuState s;
+				s.page          = Page::PadJoin;
+				s.pad           = pad;
+				g_confirm_since = SDL_GetTicksNS();
+				SetState(s);
+				return true;
+			}
 			if (GameMenuOpen()) {
 				CloseMenu();
 			} else {
@@ -5348,6 +5532,106 @@ uint64_t GameMenuRevision() noexcept {
 	return g_revision.load(std::memory_order_acquire) + Libs::Controller::PadRouterRevision() +
 	       Profiles::Revision() + Loader::GraphicsSettings::Revision() + DeckyBundle::Revision() +
 	       MakoModel::Revision() + NativeUpscaler::MenuBudgetChanges();
+}
+
+// The menu's font has no Asian scripts; the overlay's own one carries the system's fonts for them (AddSystemFontFallbacks). The one
+// that lacks fewer of the text's characters.
+static ImFont* V2FontFor(const std::string& text) {
+	const auto missing = [&](ImFont* font) {
+		int n = 0;
+		for (const char* at = text.c_str(); *at != '\0';) {
+			unsigned int c = 0;
+			at += ImTextCharFromUtf8(&c, at, nullptr);
+			n += c >= 0x20 && !font->IsGlyphInFont(static_cast<ImWchar>(c)) ? 1 : 0;
+		}
+		return n;
+	};
+	ImFont* font = g_menu_font != nullptr ? g_menu_font : ImGui::GetFont();
+	if (const int lacks = missing(font); lacks > 0 && missing(ImGui::GetFont()) < lacks) font = ImGui::GetFont();
+	return font;
+}
+
+int DrawSaveListCard(const std::string& title, const std::vector<SaveCardRow>& rows, int focus, const std::string& circle, vk::Extent2D extent) {
+	const ImVec2 display(static_cast<float>(extent.width), static_cast<float>(extent.height));
+	const float  s      = std::max(display.y / 2160.0f, 0.3f); // sizes for 4K, as in V2DrawCard
+	const float  f_body = 56.0f * s, f_head = 72.0f * s, f_desc = 48.0f * s, f_small = 40.0f * s;
+	const ImU32  c_text = IM_COL32(236, 238, 244, 255), c_grey = IM_COL32(160, 166, 180, 255), c_dim = IM_COL32(110, 114, 126, 255);
+	auto*        bg     = ImGui::GetBackgroundDrawList();
+	const int    n      = static_cast<int>(rows.size());
+	focus               = std::clamp(focus, 0, std::max(n - 1, 0));
+	// The font is chosen for what is on screen, not for hundreds of rows.
+	constexpr int kShown = 6;
+	const int     shown  = std::min(n, kShown);
+	const int     first  = std::clamp(focus - shown / 2, 0, n - shown);
+	std::string   all;
+	for (int i = first; i < first + shown; i++) all += rows[static_cast<size_t>(i)].title + rows[static_cast<size_t>(i)].sub_title;
+	all += rows[static_cast<size_t>(focus)].detail;
+	ImFont*     font = V2FontFor(all);
+	const float cw   = std::min(1900.0f * s, display.x * 0.9f), cpad = 64.0f * s, tw = cw - 2.0f * cpad;
+	const float rh   = f_body + f_small + 52.0f * s, gap = 12.0f * s;
+	const float dh   = 3.0f * f_small * 1.25f; // the details: three lines
+	const float ch   = cpad + f_head + 32.0f * s + static_cast<float>(shown) * (rh + gap) + 20.0f * s + dh + 24.0f * s + f_small + cpad;
+	const ImVec2 c0((display.x - cw) * 0.5f, (display.y - ch) * 0.5f);
+	bg->AddRectFilled({0.0f, 0.0f}, display, IM_COL32(0, 0, 0, 150));
+	V2PanelShadow(bg, c0, {c0.x + cw, c0.y + ch}, 28.0f * s, s);
+	bg->AddRectFilled(c0, {c0.x + cw, c0.y + ch}, IM_COL32(22, 25, 33, 248), 28.0f * s);
+	bg->AddRect(c0, {c0.x + cw, c0.y + ch}, IM_COL32(255, 255, 255, 28), 28.0f * s, 0, 2.0f * s);
+	const float x  = c0.x + cpad;
+	float       cy = c0.y + cpad;
+	bg->AddText(font, f_head, {x, cy}, c_text, V2Fit(font, f_head, title, tw * 0.8f).c_str());
+	if (n > shown) {
+		const std::string at = std::to_string(focus + 1) + " / " + std::to_string(n);
+		bg->AddText(font, f_desc, {x + tw - V2TextSize(font, f_desc, at.c_str()).x, cy + (f_head - f_desc) * 0.5f}, c_dim, at.c_str());
+	}
+	cy += f_head + 32.0f * s;
+	const ImVec2 mouse   = ImGui::GetIO().MousePos;
+	int          hovered = -1;
+	for (int i = first; i < first + shown; i++) {
+		const auto&  r = rows[static_cast<size_t>(i)];
+		const ImVec2 a(x - 24.0f * s, cy), b(x + tw + 24.0f * s, cy + rh);
+		const bool   on = i == focus;
+		bg->AddRectFilled(a, b, IM_COL32(255, 255, 255, on ? 64 : 16), 16.0f * s);
+		if (on) bg->AddRect(a, b, c_text, 16.0f * s, 0, 3.0f * s);
+		const float when = r.when.empty() ? 0.0f : V2TextSize(font, f_small, r.when.c_str()).x;
+		const float ty   = cy + (rh - f_body - f_small - 12.0f * s) * 0.5f;
+		bg->AddText(font, f_body, {x, ty}, on ? c_text : c_grey, V2Fit(font, f_body, r.title, tw - when - 32.0f * s).c_str());
+		bg->AddText(font, f_small, {x + tw - when, ty + (f_body - f_small) * 0.5f}, c_grey, r.when.c_str());
+		bg->AddText(font, f_small, {x, ty + f_body + 12.0f * s}, c_grey, V2Fit(font, f_small, r.sub_title, tw).c_str());
+		if (mouse.x >= a.x && mouse.x < b.x && mouse.y >= a.y && mouse.y < b.y) hovered = i;
+		cy += rh + gap;
+	}
+	cy += 20.0f * s;
+	bg->PushClipRect({x, cy}, {x + tw, cy + dh}, true);
+	bg->AddText(font, f_small, {x, cy}, c_grey, rows[static_cast<size_t>(focus)].detail.c_str(), nullptr, tw);
+	bg->PopClipRect();
+	cy += dh + 24.0f * s;
+	std::vector<V2Prompt> hints {{V2Icon::Cross, "Select"}};
+	if (!circle.empty()) hints.push_back({V2Icon::Circle, circle});
+	float hx = x;
+	for (const V2Prompt& h: hints) {
+		hx += V2DrawIcon(bg, font, h.icon, {hx, cy}, f_small, c_grey) + f_small * 0.3f;
+		bg->AddText(font, f_small, {hx, cy}, c_grey, h.label.c_str());
+		hx += V2TextSize(font, f_small, h.label.c_str()).x + 32.0f * s;
+	}
+	return hovered;
+}
+
+MessageCardResult DrawMessageCard(const MessageCard& message, vk::Extent2D extent) {
+	std::string all = message.text;
+	for (const auto& b: message.buttons) all += b;
+	ImFont* font = V2FontFor(all);
+	V2Card card;
+	card.lines  = {message.text};
+	card.bright = true;
+	card.focus  = message.focus;
+	card.bar    = message.bar;
+	card.scroll = message.scroll;
+	for (const auto& b: message.buttons) card.buttons.push_back({b, std::nullopt});
+	if (!message.buttons.empty()) card.hints.push_back({V2Icon::Cross, "Select"});
+	if (!message.circle.empty()) card.hints.push_back({V2Icon::Circle, message.circle});
+	const auto drawn = V2DrawCard(font,
+	                              {static_cast<float>(extent.width), static_cast<float>(extent.height)}, card);
+	return {drawn.hovered, drawn.max_scroll};
 }
 
 void DrawGameMenu(vk::Extent2D extent) {

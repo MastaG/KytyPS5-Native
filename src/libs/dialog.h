@@ -5,6 +5,7 @@
 #include "common/common.h"
 
 #include <string>
+#include <vector>
 
 namespace Libs::Dialog {
 
@@ -72,14 +73,28 @@ int KYTY_SYSV_ABI MsgDialogProgressBarSetMsg(int target, const char* msg);
 
 namespace SystemDialog {
 
-enum class Kind { Error, Signin, Notice };
+enum class Kind { Error, Signin, Notice, Message, SaveList };
+
+// One saved game of a SaveList.
+struct SaveRow {
+	std::string title;
+	std::string sub_title;
+	std::string detail;
+	std::string when; // local time; empty: a new save
+};
 
 struct HostSnapshot {
 	Kind        kind;
 	uint64_t    generation;
 	int32_t     error_code;
 	std::string title; // Notice
-	std::string text;
+	std::string text;  // Notice, Message, SaveList
+	// Message: the title's own message box. No buttons: it stays until the title closes it.
+	std::vector<std::string> buttons;
+	int                      focus = 0;     // the button focused first
+	float                    bar   = -1.0f; // 0..1: a progress bar under the text
+	std::string              circle;        // what Circle does, for the hint; empty: nothing worth saying
+	std::vector<SaveRow>     rows;          // SaveList: what there is to choose from
 };
 
 struct VisualState {
@@ -92,6 +107,8 @@ bool        GetHostSnapshot(HostSnapshot* snapshot);
 VisualState GetVisualState() noexcept;
 void        SetVisibilityCallback(void (*callback)());
 bool        HostClose(uint64_t generation);
+// The player's answer to a Message or a SaveList: the button's or the row's position counted from 1, or 0 for Circle.
+bool        HostAnswer(uint64_t generation, int button);
 // Kyty's own message in the same dialog (an OK box), not the title's: queued, shown when no dialog of the title is.
 void        HostNotice(std::string title, std::string text);
 

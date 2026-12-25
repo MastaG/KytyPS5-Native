@@ -403,9 +403,25 @@ void TestNoBitLostOrDoubled() {
 	EventFlag::KernelDeleteEventFlag(ef);
 }
 
+// The shared bit (0x100) is taken and changes nothing else; other unknown bits are still refused.
+void TestSharedAttribute() {
+	using Libs::LibKernel::KERNEL_ERROR_EINVAL;
+	for (uint32_t attr: {0x100u, 0x101u, 0x102u, 0x110u, 0x120u, 0x121u}) {
+		EventFlag::KernelEventFlag ef = nullptr;
+		Check(EventFlag::KernelCreateEventFlag(&ef, "shared", attr, 1, nullptr) == OK, "create a shared flag");
+		Check(EventFlag::KernelPollEventFlag(ef, 1, kOr, nullptr) == OK, "a shared flag holds its bits");
+		Check(EventFlag::KernelDeleteEventFlag(ef) == OK, "delete a shared flag");
+	}
+	for (uint32_t attr: {0x200u, 0x300u, 0x103u, 0x130u, 0x140u}) {
+		EventFlag::KernelEventFlag ef = nullptr;
+		Check(EventFlag::KernelCreateEventFlag(&ef, "odd", attr, 0, nullptr) == KERNEL_ERROR_EINVAL, "refuse an unknown attribute");
+	}
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
+	TestSharedAttribute();
 	TestOthersBitsDoNotWake();
 	TestEachWaiterItsOwnBit();
 	TestOneSetReleasesMany();

@@ -1,16 +1,28 @@
 #include "libs/dialog.h"
+#include "libs/dialogState.h"
 
 #include "common/emulatorConfig.h"
+#include "common/liveFlags.h"
 #include "common/logging/log.h"
 #include "common/stringUtils.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
 
 #include <atomic>
+#include <algorithm>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <mutex>
+#include <string>
+#include <utility>
+#include <vector>
+#ifdef __linux__
+#include <sys/uio.h>
+#include <unistd.h>
+#endif
 
 // NOLINTNEXTLINE(modernize-concat-nested-namespaces)
 namespace Libs::Dialog {
@@ -20,22 +32,54 @@ namespace {
 constexpr int DIALOG_STATUS_RUNNING  = 2;
 constexpr int DIALOG_STATUS_FINISHED = 3;
 
-struct DialogState {
-	int      status     = 0;
-	uint64_t generation = 0;
-};
+using State::DialogState;
 
 std::mutex  g_dialog_mutex;
 DialogState g_error;
 DialogState g_signin;
 DialogState g_notice; // HostNotice: running while one is shown
+
+// The title's message box (MsgDialog). Under g_dialog_mutex.
+struct MessageDialog {
+	DialogState              state;
+	int                      mode = 0;
+	std::string              text;
+	std::vector<std::string> buttons;
+	int                      focus  = 0;
+	int                      button = 1; // the answer, by position from 1
+	int                      bar    = -1; // percent; -1: no bar
+};
+MessageDialog g_message;
+
+// The title's message boxes are shown and wait for the player. KYTY_MSG_DIALOG=0: they are answered with their first button at once,
+// unseen, as they were before 2026-12-25. Read once.
+bool ShowMessages() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_MSG_DIALOG");
+		return v == nullptr || std::atoi(v) != 0;
+	}();
+	return on;
+}
+
+bool MessageShown() {
+	return ShowMessages() && g_message.state.status == 2;
+}
+
 std::deque<std::pair<std::string, std::string>> g_notices;
 uint64_t    g_dialog_generation        = 0;
 uint64_t    g_dialog_revision          = 0;
 int32_t     g_error_code               = 0;
 void (*g_dialog_visibility_callback)() = nullptr;
 
-void SetDialogStatus(DialogState& dialog, int status, std::unique_lock<std::mutex>& lock) {
+} // namespace
+
+namespace State {
+
+std::mutex& Mutex() {
+	return g_dialog_mutex;
+}
+
+void SetStatus(DialogState& dialog, int status, std::unique_lock<std::mutex>& lock) {
 	const bool visibility_changed =
 	    (dialog.status == DIALOG_STATUS_RUNNING) != (status == DIALOG_STATUS_RUNNING);
 	dialog.status = status;
@@ -52,7 +96,76 @@ void SetDialogStatus(DialogState& dialog, int status, std::unique_lock<std::mute
 	}
 }
 
-} // namespace
+void Redraw() {
+	g_dialog_revision++;
+}
+
+std::string ReadTitleText(const void* address, size_t limit) {
+	std::string text;
+	if (address == nullptr) {
+		return text;
+	}
+#ifdef __linux__
+	auto at = reinterpret_cast<uintptr_t>(address);
+	char part[256];
+	while (text.size() < limit) {
+		const size_t want = std::min({sizeof(part), limit - text.size(), static_cast<size_t>(4096 - at % 4096)});
+		iovec        to {part, want}, from {reinterpret_cast<void*>(at), want};
+		if (process_vm_readv(getpid(), &to, 1, &from, 1, 0) != static_cast<ssize_t>(want)) {
+			break;
+		}
+		const size_t length = strnlen(part, want);
+		text.append(part, length);
+		if (length < want) {
+			break;
+		}
+		at += want;
+	}
+#else
+	text.assign(static_cast<const char*>(address), strnlen(static_cast<const char*>(address), limit));
+#endif
+	return text;
+}
+
+void LogBox(const std::string& what, const std::string& text, const std::vector<std::string>& buttons, const char* fate) {
+	std::string line = "[dialog] " + what;
+	if (!text.empty()) {
+		line += " \"";
+		for (const char c: text.substr(0, 700)) {
+			line += c == '\n' || c == '\r' ? '|' : c;
+		}
+		line += text.size() > 700 ? "...\"" : "\"";
+	}
+	for (size_t i = 0; i < buttons.size(); i++) {
+		line += (i == 0 ? " [" : " / ") + buttons[i];
+	}
+	line += buttons.empty() ? ": " : "]: ";
+	line += fate;
+	Common::Live::StatOnce(("dialog-" + std::to_string(std::hash<std::string> {}(line))).c_str(), line.c_str());
+}
+
+bool ReadTitleBlock(const void* address, void* out, size_t size) {
+#ifdef __linux__
+	iovec to {out, size}, from {const_cast<void*>(address), size};
+	if (process_vm_readv(getpid(), &to, 1, &from, 1, 0) == static_cast<ssize_t>(size)) {
+		return true;
+	}
+	std::memset(out, 0, size);
+	return false;
+#else
+	std::memcpy(out, address, size);
+	return true;
+#endif
+}
+
+} // namespace State
+
+using State::LogBox;
+using State::ReadTitleText;
+
+static void SetDialogStatus(DialogState& dialog, int status, std::unique_lock<std::mutex>& lock) {
+	State::SetStatus(dialog, status, lock);
+}
 
 namespace SystemDialog {
 
@@ -66,6 +179,14 @@ bool GetHostSnapshot(HostSnapshot* snapshot) {
 		*snapshot = {Kind::Error, g_error.generation, g_error_code};
 		return true;
 	}
+	if (MessageShown()) {
+		*snapshot = {Kind::Message,     g_message.state.generation, 0, {}, g_message.text, g_message.buttons,
+		             g_message.focus, static_cast<float>(g_message.bar) / 100.0f, g_message.buttons.size() > 1 ? g_message.buttons.back() : ""};
+		return true;
+	}
+	if (SaveDataDialog::GetHostSnapshot(snapshot)) {
+		return true;
+	}
 	if (g_notice.status == DIALOG_STATUS_RUNNING && !g_notices.empty()) {
 		*snapshot = {Kind::Notice, g_notice.generation, 0, g_notices.front().first, g_notices.front().second};
 		return true;
@@ -76,7 +197,7 @@ bool GetHostSnapshot(HostSnapshot* snapshot) {
 VisualState GetVisualState() noexcept {
 	std::scoped_lock lock(g_dialog_mutex);
 	const bool       signin = g_signin.status == DIALOG_STATUS_RUNNING;
-	return {g_error.status == DIALOG_STATUS_RUNNING || signin || g_notice.status == DIALOG_STATUS_RUNNING, signin,
+	return {g_error.status == DIALOG_STATUS_RUNNING || signin || MessageShown() || SaveDataDialog::Shown() || g_notice.status == DIALOG_STATUS_RUNNING, signin,
 	        g_dialog_revision};
 }
 
@@ -111,6 +232,23 @@ bool HostClose(uint64_t generation) {
 		return false;
 	}
 	SetDialogStatus(dialog, DIALOG_STATUS_FINISHED, lock);
+	return true;
+}
+
+bool HostAnswer(uint64_t generation, int button) {
+	std::unique_lock lock(g_dialog_mutex);
+	if (!MessageShown()) {
+		return SaveDataDialog::HostAnswer(generation, button, lock);
+	}
+	const int count = static_cast<int>(g_message.buttons.size());
+	if (generation != g_message.state.generation || count == 0 || button < 0 || button > count) {
+		return false;
+	}
+	// Circle is the last button: OK of one, No or Cancel of two. The titles also know a result "cancelled"; when a console gives that
+	// instead is not known, and to a title both mean that the first button was not pressed.
+	g_message.button = button == 0 ? count : button;
+	Common::Live::Stat(("[dialog] answered: " + g_message.buttons[static_cast<size_t>(g_message.button - 1)]).c_str());
+	SetDialogStatus(g_message.state, DIALOG_STATUS_FINISHED, lock);
 	return true;
 }
 
@@ -412,207 +550,6 @@ int KYTY_SYSV_ABI SigninDialogGetResult(void* result) {
 
 } // namespace SigninDialog
 
-namespace SaveDataDialog {
-
-LIB_NAME("SaveDataDialog", "SaveDataDialog");
-
-constexpr int SAVE_STATUS_NONE        = 0;
-constexpr int SAVE_STATUS_INITIALIZED = 1;
-constexpr int SAVE_STATUS_RUNNING     = 2;
-constexpr int SAVE_STATUS_FINISHED    = 3;
-constexpr int SAVE_RESULT_OK          = 0;
-constexpr int SAVE_BUTTON_ID_OK       = 1;
-constexpr int SAVE_MODE_PROGRESS_BAR  = 5;
-
-struct SaveDataDialogParam {
-	uint8_t  base_param[48];
-	int32_t  size;
-	int32_t  mode;
-	int32_t  disp_type;
-	uint32_t pad0;
-	void*    anim_param;
-	void*    items;
-	void*    user_msg_param;
-	void*    sys_msg_param;
-	void*    error_code_param;
-	void*    prog_bar_param;
-	void*    user_data;
-	void*    option_param;
-	void*    wizard_param;
-	uint8_t  reserved[16];
-};
-
-struct SaveDataDirName {
-	char data[32];
-};
-
-struct SaveDataDialogItems {
-	int32_t                user_id;
-	int32_t                pad0;
-	const void*            title_id;
-	const SaveDataDirName* dir_names;
-	uint32_t               dir_names_num;
-};
-
-struct SaveDataDialogResult {
-	int32_t  mode;
-	int32_t  result;
-	int32_t  button_id;
-	uint32_t pad0;
-	void*    dir_name;
-	void*    param;
-	void*    user_data;
-	uint8_t  reserved[32];
-};
-
-static std::atomic<int> g_save_status         = SAVE_STATUS_NONE;
-static bool             g_save_running_polled = false;
-static int              g_save_mode           = 0;
-static void*            g_save_user_data      = nullptr;
-static char             g_save_dir_name[sizeof(SaveDataDirName::data)] {};
-
-int KYTY_SYSV_ABI SaveDataDialogInitialize() {
-	PRINT_NAME();
-
-	g_save_status         = SAVE_STATUS_INITIALIZED;
-	g_save_running_polled = false;
-	g_save_mode           = 0;
-	g_save_user_data      = nullptr;
-	g_save_dir_name[0]    = '\0';
-
-	return OK;
-}
-
-int KYTY_SYSV_ABI SaveDataDialogGetStatus() {
-	PRINT_NAME();
-
-	return g_save_status;
-}
-
-int KYTY_SYSV_ABI SaveDataDialogUpdateStatus() {
-	PRINT_NAME();
-
-	// Some games require a RUNNING update before FINISHED. A progress bar has no button: it
-	// runs until the title closes it.
-	if (g_save_status == SAVE_STATUS_RUNNING && g_save_mode != SAVE_MODE_PROGRESS_BAR) {
-		if (g_save_running_polled) {
-			g_save_status = SAVE_STATUS_FINISHED;
-		}
-		g_save_running_polled = true;
-	}
-
-	return g_save_status;
-}
-
-int KYTY_SYSV_ABI SaveDataDialogGetResult(void* result) {
-	PRINT_NAME();
-
-	if (result != nullptr) {
-		auto* r      = static_cast<SaveDataDialogResult*>(result);
-		r->mode      = g_save_mode;
-		r->result    = SAVE_RESULT_OK;
-		r->button_id = SAVE_BUTTON_ID_OK;
-		r->user_data = g_save_user_data;
-		if (r->dir_name != nullptr && g_save_dir_name[0] != '\0') {
-			std::snprintf(static_cast<SaveDataDirName*>(r->dir_name)->data,
-			              sizeof(SaveDataDirName::data), "%s", g_save_dir_name);
-		}
-	}
-
-	return OK;
-}
-
-int KYTY_SYSV_ABI SaveDataDialogOpen(const void* param) {
-	PRINT_NAME();
-
-	const auto* p = static_cast<const SaveDataDialogParam*>(param);
-	if (p != nullptr) {
-		g_save_mode        = p->mode;
-		g_save_user_data   = p->user_data;
-		g_save_dir_name[0] = '\0';
-		LOGF("\t size           = %d\n"
-		     "\t mode           = %d\n"
-		     "\t disp_type      = %d\n"
-		     "\t items          = 0x%016" PRIx64 "\n"
-		     "\t user_msg_param = 0x%016" PRIx64 "\n"
-		     "\t sys_msg_param  = 0x%016" PRIx64 "\n"
-		     "\t prog_bar_param = 0x%016" PRIx64 "\n"
-		     "\t user_data      = 0x%016" PRIx64 "\n",
-		     p->size, p->mode, p->disp_type, reinterpret_cast<uint64_t>(p->items),
-		     reinterpret_cast<uint64_t>(p->user_msg_param),
-		     reinterpret_cast<uint64_t>(p->sys_msg_param),
-		     reinterpret_cast<uint64_t>(p->prog_bar_param),
-		     reinterpret_cast<uint64_t>(p->user_data));
-
-		const auto* items = static_cast<const SaveDataDialogItems*>(p->items);
-		if (items != nullptr && items->dir_names != nullptr) {
-			for (uint32_t i = 0; i < items->dir_names_num; i++) {
-				const auto* name = items->dir_names[i].data;
-				if (name[0] != '\0') {
-					std::snprintf(g_save_dir_name, sizeof(g_save_dir_name), "%s", name);
-					break;
-				}
-			}
-		}
-	}
-
-	g_save_status         = SAVE_STATUS_RUNNING;
-	g_save_running_polled = false;
-
-	return OK;
-}
-
-int KYTY_SYSV_ABI SaveDataDialogClose(const void* close_param) {
-	PRINT_NAME();
-
-	LOGF("\t close_param = 0x%016" PRIx64 "\n", reinterpret_cast<uint64_t>(close_param));
-
-	g_save_status         = SAVE_STATUS_FINISHED;
-	g_save_running_polled = false;
-
-	return OK;
-}
-
-int KYTY_SYSV_ABI SaveDataDialogIsReadyToDisplay() {
-	PRINT_NAME();
-
-	return 1;
-}
-
-int KYTY_SYSV_ABI SaveDataDialogTerminate() {
-	PRINT_NAME();
-
-	g_save_status         = SAVE_STATUS_NONE;
-	g_save_running_polled = false;
-	g_save_mode           = 0;
-	g_save_user_data      = nullptr;
-	g_save_dir_name[0]    = '\0';
-
-	return 0;
-}
-
-int KYTY_SYSV_ABI SaveDataDialogProgressBarInc(int target, uint32_t delta) {
-	PRINT_NAME();
-
-	LOGF("\t target = %d\n"
-	     "\t delta  = %u\n",
-	     target, delta);
-
-	return OK;
-}
-
-int KYTY_SYSV_ABI SaveDataDialogProgressBarSetValue(int target, uint32_t rate) {
-	PRINT_NAME();
-
-	LOGF("\t target = %d\n"
-	     "\t rate   = %u\n",
-	     target, rate);
-
-	return OK;
-}
-
-} // namespace SaveDataDialog
-
 namespace MsgDialog {
 
 LIB_NAME("MsgDialog.native", "MsgDialog");
@@ -622,7 +559,6 @@ constexpr int STATUS_INITIALIZED = 1;
 constexpr int STATUS_RUNNING     = 2;
 constexpr int STATUS_FINISHED    = 3;
 constexpr int RESULT_OK          = 0;
-constexpr int BUTTON_ID_OK       = 1;
 constexpr int MODE_PROGRESS_BAR  = 2;
 
 struct MsgDialogParam {
@@ -645,14 +581,95 @@ struct MsgDialogResult {
 	uint8_t reserved[32];
 };
 
-static int g_status = STATUS_NONE;
-static int g_mode   = 0;
+// The blocks behind the parameter, as the titles fill them (offsets read in titles' code by Project Ariel; what the button types mean is
+// known from other emulators, not from a console).
+struct MsgDialogButtons {
+	const char* first;
+	const char* second;
+	uint8_t     reserved[32];
+};
+
+struct MsgDialogUserMessage {
+	int32_t                 button_type;
+	uint32_t                pad0;
+	const char*             message;
+	const MsgDialogButtons* labels; // button type 9
+	uint8_t                 reserved[24];
+};
+
+struct MsgDialogProgressBar {
+	int32_t     bar_type;
+	uint32_t    pad0;
+	const char* message;
+	uint8_t     reserved[64];
+};
+
+struct MsgDialogSystemMessage {
+	int32_t type;
+	uint8_t reserved[32];
+};
+
+static_assert(offsetof(MsgDialogParam, mode) == 0x38);
+static_assert(offsetof(MsgDialogParam, user_msg_param) == 0x40);
+static_assert(offsetof(MsgDialogParam, user_id) == 0x58);
+static_assert(offsetof(MsgDialogUserMessage, message) == 0x08);
+static_assert(offsetof(MsgDialogUserMessage, labels) == 0x10);
+static_assert(sizeof(MsgDialogUserMessage) == 0x30);
+static_assert(sizeof(MsgDialogButtons) == 0x30);
+static_assert(sizeof(MsgDialogProgressBar) == 0x50);
+static_assert(sizeof(MsgDialogSystemMessage) == 0x24);
+
+constexpr int MODE_USER_MESSAGE   = 1;
+constexpr int MODE_SYSTEM_MESSAGE = 3;
+// GetResult before the player has answered (another emulator's value, handled by titles).
+constexpr int ERROR_NOT_FINISHED = static_cast<int>(0x80b80005u);
+
+static void SetUserMessage(const MsgDialogUserMessage& user) {
+	g_message.text = ReadTitleText(user.message);
+	switch (user.button_type) {
+		case 1: g_message.buttons = {"Yes", "No"}; break;
+		case 2: g_message.buttons = {}; break; // up until the title closes it
+		case 3: g_message.buttons = {"OK", "Cancel"}; break;
+		case 4:
+			g_message.buttons = {"Yes", "No"};
+			g_message.focus   = 1;
+			break;
+		case 9:
+			g_message.buttons = {"OK", "Cancel"};
+			if (user.labels != nullptr) {
+				g_message.buttons = {ReadTitleText(user.labels->first, 256), ReadTitleText(user.labels->second, 256)};
+			}
+			break;
+		default: g_message.buttons = {"OK"}; break;
+	}
+}
+
+// The console writes these texts itself; the words here are Kyty's.
+static const char* SystemMessageText(int type) {
+	switch (type) {
+		case 0: return "There is nothing in the store to show.";
+		case 1: return "Chat is restricted for this user.";
+		case 2: return "Content made by other players is restricted for this user.";
+		case 4: return "No camera is connected.";
+		case 6: return "Communication on PlayStation Network is restricted for this user.";
+		default: return "The game shows a message of the console that Kyty does not know.";
+	}
+}
+
+static void SetMessageStatus(int status, std::unique_lock<std::mutex>& lock) {
+	if (ShowMessages()) {
+		SetDialogStatus(g_message.state, status, lock);
+	} else {
+		g_message.state.status = status;
+	}
+}
 
 int KYTY_SYSV_ABI MsgDialogInitialize() {
 	PRINT_NAME();
 
-	g_status = STATUS_INITIALIZED;
-	g_mode   = 0;
+	std::unique_lock lock(g_dialog_mutex);
+	g_message.mode = 0;
+	SetMessageStatus(STATUS_INITIALIZED, lock);
 
 	return OK;
 }
@@ -660,9 +677,20 @@ int KYTY_SYSV_ABI MsgDialogInitialize() {
 int KYTY_SYSV_ABI MsgDialogOpen(const void* param) {
 	PRINT_NAME();
 
-	const auto* p = static_cast<const MsgDialogParam*>(param);
+	const auto*      p = static_cast<const MsgDialogParam*>(param);
+	std::unique_lock lock(g_dialog_mutex);
+	if (g_message.state.status == STATUS_RUNNING) { // the new box takes the place of the one that is up
+		SetMessageStatus(STATUS_FINISHED, lock);
+		if (!lock.owns_lock()) {
+			lock.lock();
+		}
+	}
+	const auto state = g_message.state;
+	g_message        = {};
+	g_message.state  = state;
+	std::string what = "message box without a parameter";
 	if (p != nullptr) {
-		g_mode = p->mode;
+		g_message.mode = p->mode;
 		LOGF("\t size           = 0x%016" PRIx64 "\n"
 		     "\t mode           = %d\n"
 		     "\t user_msg_param = 0x%016" PRIx64 "\n"
@@ -672,9 +700,33 @@ int KYTY_SYSV_ABI MsgDialogOpen(const void* param) {
 		     p->size, p->mode, reinterpret_cast<uint64_t>(p->user_msg_param),
 		     reinterpret_cast<uint64_t>(p->prog_bar_param),
 		     reinterpret_cast<uint64_t>(p->sys_msg_param), p->user_id);
+		what              = "message box, mode " + std::to_string(p->mode);
+		g_message.buttons = {"OK"};
+		if (p->mode == MODE_USER_MESSAGE && p->user_msg_param != nullptr) {
+			const auto& user = *static_cast<const MsgDialogUserMessage*>(p->user_msg_param);
+			SetUserMessage(user);
+			what = "message box, buttons " + std::to_string(user.button_type);
+		} else if (p->mode == MODE_PROGRESS_BAR) {
+			g_message.buttons = {};
+			g_message.bar     = 0;
+			if (p->prog_bar_param != nullptr) {
+				g_message.text = ReadTitleText(static_cast<const MsgDialogProgressBar*>(p->prog_bar_param)->message);
+			}
+			what = "message box with a progress bar";
+		} else if (p->mode == MODE_SYSTEM_MESSAGE && p->sys_msg_param != nullptr) {
+			const int type = static_cast<const MsgDialogSystemMessage*>(p->sys_msg_param)->type;
+			g_message.text = SystemMessageText(type);
+			what           = "message box of the console, type " + std::to_string(type);
+		}
 	}
 
-	g_status = (p != nullptr && p->mode == MODE_PROGRESS_BAR) ? STATUS_RUNNING : STATUS_FINISHED;
+	const bool waits = p != nullptr && (p->mode == MODE_PROGRESS_BAR || ShowMessages());
+	LogBox(what, g_message.text, g_message.buttons,
+	       ShowMessages()             ? "shown"
+	       : waits                    ? "not shown (KYTY_MSG_DIALOG=0)"
+	       : g_message.buttons.empty() ? "not shown, over at once (KYTY_MSG_DIALOG=0)"
+	                                  : "not shown, answered with the first button (KYTY_MSG_DIALOG=0)");
+	SetMessageStatus(waits ? STATUS_RUNNING : STATUS_FINISHED, lock);
 
 	return OK;
 }
@@ -682,23 +734,29 @@ int KYTY_SYSV_ABI MsgDialogOpen(const void* param) {
 int KYTY_SYSV_ABI MsgDialogUpdateStatus() {
 	PRINT_NAME();
 
-	return g_status;
+	std::scoped_lock lock(g_dialog_mutex);
+	return g_message.state.status;
 }
 
 int KYTY_SYSV_ABI MsgDialogGetStatus() {
 	PRINT_NAME();
 
-	return g_status;
+	std::scoped_lock lock(g_dialog_mutex);
+	return g_message.state.status;
 }
 
 int KYTY_SYSV_ABI MsgDialogGetResult(void* result) {
 	PRINT_NAME();
 
+	std::scoped_lock lock(g_dialog_mutex);
+	if (MessageShown()) {
+		return ERROR_NOT_FINISHED;
+	}
 	if (result != nullptr) {
 		auto* r      = static_cast<MsgDialogResult*>(result);
-		r->mode      = g_mode;
+		r->mode      = g_message.mode;
 		r->result    = RESULT_OK;
-		r->button_id = BUTTON_ID_OK;
+		r->button_id = g_message.button;
 	}
 
 	return OK;
@@ -707,8 +765,9 @@ int KYTY_SYSV_ABI MsgDialogGetResult(void* result) {
 int KYTY_SYSV_ABI MsgDialogTerminate() {
 	PRINT_NAME();
 
-	g_status = STATUS_NONE;
-	g_mode   = 0;
+	std::unique_lock lock(g_dialog_mutex);
+	g_message.mode = 0;
+	SetMessageStatus(STATUS_NONE, lock);
 
 	return OK;
 }
@@ -716,9 +775,18 @@ int KYTY_SYSV_ABI MsgDialogTerminate() {
 int KYTY_SYSV_ABI MsgDialogClose() {
 	PRINT_NAME();
 
-	g_status = STATUS_FINISHED;
+	std::unique_lock lock(g_dialog_mutex);
+	SetMessageStatus(STATUS_FINISHED, lock);
 
 	return OK;
+}
+
+static void SetBar(int percent) {
+	percent = std::clamp(percent, 0, 100);
+	if (g_message.bar >= 0 && g_message.bar != percent) {
+		g_message.bar = percent;
+		g_dialog_revision += MessageShown() ? 1 : 0;
+	}
 }
 
 int KYTY_SYSV_ABI MsgDialogProgressBarInc(int target, uint32_t delta) {
@@ -727,6 +795,9 @@ int KYTY_SYSV_ABI MsgDialogProgressBarInc(int target, uint32_t delta) {
 	LOGF("\t target = %d\n"
 	     "\t delta  = %u\n",
 	     target, delta);
+
+	std::scoped_lock lock(g_dialog_mutex);
+	SetBar(g_message.bar + static_cast<int>(std::min(delta, 100u)));
 
 	return OK;
 }
@@ -738,6 +809,9 @@ int KYTY_SYSV_ABI MsgDialogProgressBarSetValue(int target, uint32_t rate) {
 	     "\t rate   = %u\n",
 	     target, rate);
 
+	std::scoped_lock lock(g_dialog_mutex);
+	SetBar(static_cast<int>(std::min(rate, 100u)));
+
 	return OK;
 }
 
@@ -747,6 +821,10 @@ int KYTY_SYSV_ABI MsgDialogProgressBarSetMsg(int target, const char* msg) {
 	LOGF("\t target = %d\n"
 	     "\t msg    = 0x%016" PRIx64 "\n",
 	     target, reinterpret_cast<uint64_t>(msg));
+
+	std::scoped_lock lock(g_dialog_mutex);
+	g_message.text = ReadTitleText(msg);
+	g_dialog_revision += MessageShown() ? 1 : 0;
 
 	return OK;
 }

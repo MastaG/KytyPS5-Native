@@ -94,6 +94,11 @@ constexpr uint32_t IT_SET_CONTEXT_REG          = 0x69;
 constexpr uint32_t IT_SET_SH_REG               = 0x76;
 constexpr uint32_t IT_SET_UCONFIG_REG          = 0x79;
 constexpr uint32_t IT_SET_UCONFIG_REG_INDEX    = 0x7A;
+// Packets libSceAgc does not write; a title's own builder may (RareOps).
+constexpr uint32_t IT_INDEX_TYPE               = 0x2A;
+constexpr uint32_t IT_SET_CONTEXT_REG_INDEX    = 0x6A;
+constexpr uint32_t IT_INDEX_ATTRIBUTES_INDIRECT = 0x91;
+constexpr uint32_t IT_SET_SH_REG_INDEX         = 0x9B;
 constexpr uint32_t IT_SET_CONTEXT_REG_INDIRECT = 0x9F;
 // CP register shadowing (SetCpShadow): the registers of each range back from the shadow buffer, which also
 // sets the class's shadow base (only with that class's load enable on).
@@ -1674,6 +1679,16 @@ bool ValidateStrict() {
 		g_validate_strict.store(v, std::memory_order_relaxed);
 	}
 	return v == 1;
+}
+
+// KYTY_NATIVE_GPU_RARE_OPS=0: INDEX_TYPE, SET_CONTEXT_REG_INDEX, SET_SH_REG_INDEX and INDEX_ATTRIBUTES_INDIRECT are left out of a
+// translated buffer, as they were before 2026-12-25. The scan (nativeSafeForms.cpp) has always run them as written. Read once.
+bool RareOps() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_RARE_OPS");
+		return v == nullptr || v[0] != '0';
+	}();
+	return on;
 }
 
 // Packets of the kernel and of queue management (KIQ), which a title never writes and which reprogram the CP, the VM
@@ -10142,6 +10157,88 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				ledger_look = ledger_looks ? 0xffu : 0u;
 				rt_changed  = true; // the registers the defaults lack are gone, unmarked
 				break;
+
+			// The forms are the scan's (PacketClass); the registers go out as this translator writes its own SETs.
+			case IT_INDEX_TYPE:
+				if (!RareOps() || m_compute_ring || body_count != 1) {
+					soft_unknown(op, dw);
+					break;
+				}
+				uc[0x243u] = bptr[0]; // VGT_INDEX_TYPE
+				writer(wuc, 0x243u, RegWriter::Set);
+				EmitSetUconfig(body, 0x243u, bptr[0]);
+				reg_write = true;
+				stats.set_uconfig_index++;
+				break;
+			case IT_SET_CONTEXT_REG_INDEX: { // INDEX 0 and 2: SET_CONTEXT_REG; the PFP hangs on the others
+				const uint32_t index = body_count >= 1 ? bptr[0] >> 28u : 1u;
+				if (!RareOps() || m_compute_ring || body_count < 2 || (index != 0u && index != 2u)) {
+					soft_unknown(op, dw);
+					break;
+				}
+				for (uint32_t i = 1; i < body_count; i++) {
+					const uint32_t off = (bptr[0] & 0xffffu) + (i - 1);
+					cx[off]            = bptr[i];
+					mark_cx(off);
+					writer(wcx, off, RegWriter::Set);
+					EmitSet(body, IT_SET_CONTEXT_REG, off, PatchContext(off, bptr[i]), false);
+				}
+				reg_write = true;
+				stats.set_context++;
+				break;
+			}
+			case IT_SET_SH_REG_INDEX: { // INDEX 3: SET_SH_REG (the kernel's CU mask put on a CU-mask register is left out); the CP drops the others
+				if (!RareOps() || body_count < 1) {
+					soft_unknown(op, dw);
+					break;
+				}
+				if ((bptr[0] >> 28u) != 3u) {
+					break;
+				}
+				const uint32_t base = bptr[0] & 0xffffu;
+				for (uint32_t i = 1; i < body_count; i++) {
+					const uint32_t off = base + (i - 1);
+					if constexpr (fast) {
+						sh.Set(off, bptr[i]);
+					} else {
+						sh[off] = bptr[i];
+					}
+					mark_sh(off, bptr[i]);
+					writer(wsh, off, RegWriter::Set);
+					EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, bptr[i]), m_compute_ring || (header & 2u) != 0);
+				}
+				for (uint32_t lo: {0x8u, 0x88u, 0xC8u, 0x108u, 0x148u, 0x20Cu}) {
+					if (lo + 1 >= base && lo + 2 <= base + body_count) {
+						note_shader(lo);
+					}
+				}
+				reg_write = body_count >= 2;
+				stats.set_sh++;
+				break;
+			}
+			case IT_INDEX_ATTRIBUTES_INDIRECT: { // INDEX_BASE, INDEX_BUFFER_SIZE and INDEX_TYPE from a table of the title's
+				const uint64_t table = body_count >= 3 ? (static_cast<uint64_t>(bptr[0]) & ~0xfull) | (static_cast<uint64_t>(bptr[1]) << 32u) : 0;
+				if (!RareOps() || m_compute_ring || table == 0) {
+					soft_unknown(op, dw);
+					break;
+				}
+				// The packet goes as written, as a register table does: the CP reads the entry when it gets there. What later
+				// draws and heads need is kept from the same entry.
+				const uint64_t at    = table + 16ull * (bptr[2] & 0xffffu);
+				const auto*    entry = reinterpret_cast<const uint32_t*>(at);
+				body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
+				add_ref(at, 16u, false);
+				index_base    = static_cast<uint64_t>(entry[0]) | (static_cast<uint64_t>(entry[1] & 0xffffu) << 32u);
+				index_bytes   = static_cast<uint64_t>(entry[2]) * 4u;
+				cp.index_base = static_cast<uint64_t>(entry[0]) | (static_cast<uint64_t>(entry[1]) << 32u);
+				cp.index_size = entry[2];
+				cp.index_set  = true;
+				uc[0x243u]    = entry[3];
+				writer(wuc, 0x243u, RegWriter::Set);
+				add_ref(index_base, index_bytes, false);
+				stats.index_state++;
+				break;
+			}
 
 			default:
 				// A packet with no translation (yet), not a CP limit: the buffer is refused to Kyty's command

@@ -828,10 +828,23 @@ bool ProcessSystemOverlayInput(const SDL_Event& event) {
 		return false;
 	}
 	if (keyboard_event && session.kind == OverlayKind::Dialog) {
-		if (event.type == SDL_EVENT_KEY_DOWN && !event.key.repeat &&
-		    (event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER ||
-		     event.key.key == SDLK_ESCAPE)) {
-			SystemDialog::HostClose(generation);
+		const bool down = event.type == SDL_EVENT_KEY_DOWN;
+		if ((down && !event.key.repeat) || event.type == SDL_EVENT_KEY_UP) {
+			const bool accept = event.key.key == SDLK_RETURN || event.key.key == SDLK_KP_ENTER;
+			const bool leave  = event.key.key == SDLK_ESCAPE;
+			// Enter and Escape close a one-button dialog; the game's own message box takes the keys as a pad's buttons.
+			if (!down || !(accept || leave) || !SystemDialog::HostClose(generation)) {
+				const int button = accept                         ? SDL_GAMEPAD_BUTTON_SOUTH
+				                   : leave                        ? SDL_GAMEPAD_BUTTON_EAST
+				                   : event.key.key == SDLK_LEFT   ? SDL_GAMEPAD_BUTTON_DPAD_LEFT
+				                   : event.key.key == SDLK_RIGHT  ? SDL_GAMEPAD_BUTTON_DPAD_RIGHT
+				                   : event.key.key == SDLK_UP     ? SDL_GAMEPAD_BUTTON_DPAD_UP
+				                   : event.key.key == SDLK_DOWN   ? SDL_GAMEPAD_BUTTON_DPAD_DOWN
+				                                                  : SDL_GAMEPAD_BUTTON_INVALID;
+				if (button != SDL_GAMEPAD_BUTTON_INVALID) {
+					QueueInput({InputKind::Button, session, button, down ? 1.0f : 0.0f, 0.0f});
+				}
+			}
 		}
 		return true;
 	}
@@ -1447,7 +1460,84 @@ struct SystemOverlay::Impl {
 		ImGui::End();
 	}
 
+	// The Home menu, or a controller's question to join, lies on top of the game's dialogs: a press or a click is not theirs then. (The menu
+	// takes the pads and the keys itself, but not the mouse, and a stick held as it opened stays held here.)
+	static bool Covered() {
+		return GameMenuOpen();
+	}
+
+	// The game's own message box: Left / Right move between its buttons, Cross presses the one with the focus, Circle is the last one.
+	void DrawMessage(const SystemDialog::HostSnapshot& snapshot, vk::Extent2D extent) {
+		const int count = static_cast<int>(snapshot.buttons.size());
+		if (focus_pending) {
+			message_focus  = snapshot.focus;
+			message_scroll = 0.0f;
+			focus_pending  = false;
+		}
+		const auto pressed = [](ImGuiKey pad, ImGuiKey stick) { return ImGui::IsKeyPressed(pad, false) || ImGui::IsKeyPressed(stick, false); };
+		const auto held    = [](ImGuiKey pad, ImGuiKey stick) { return ImGui::IsKeyDown(pad) || ImGui::IsKeyDown(stick); };
+		if (!Covered()) {
+			message_focus += (pressed(ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight) ? 1 : 0) -
+			                 (pressed(ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft) ? 1 : 0);
+		}
+		message_focus = std::clamp(message_focus, 0, std::max(count - 1, 0));
+		message_scroll += ((held(ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown) ? 1.0f : 0.0f) -
+		                   (held(ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp) ? 1.0f : 0.0f) + right_stick.y) *
+		                  static_cast<float>(extent.height) * 0.6f * ImGui::GetIO().DeltaTime;
+		const auto drawn = DrawMessageCard({snapshot.text, snapshot.buttons, message_focus, snapshot.bar, message_scroll, snapshot.circle}, extent);
+		message_scroll   = std::clamp(message_scroll, 0.0f, drawn.max_scroll);
+		if (Covered()) {
+			return;
+		}
+		if (drawn.hovered >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+			SystemDialog::HostAnswer(snapshot.generation, drawn.hovered + 1);
+		} else if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
+			SystemDialog::HostAnswer(snapshot.generation, message_focus + 1);
+		} else if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+			SystemDialog::HostAnswer(snapshot.generation, 0);
+		}
+	}
+
+	// The game's list of saves: Up / Down (held: on and on) move, Cross or a click takes the row, Circle leaves where the game allows it.
+	void DrawSaveList(const SystemDialog::HostSnapshot& snapshot, vk::Extent2D extent) {
+		const int count = static_cast<int>(snapshot.rows.size());
+		if (focus_pending) {
+			message_focus = snapshot.focus;
+			focus_pending = false;
+		}
+		const auto moved = [](ImGuiKey pad, ImGuiKey stick) { return ImGui::IsKeyPressed(pad, true) || ImGui::IsKeyPressed(stick, true); };
+		if (!Covered()) {
+			message_focus += (moved(ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown) ? 1 : 0) -
+			                 (moved(ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp) ? 1 : 0);
+		}
+		message_focus = std::clamp(message_focus, 0, std::max(count - 1, 0));
+		std::vector<SaveCardRow> rows;
+		rows.reserve(snapshot.rows.size());
+		for (const auto& r: snapshot.rows) {
+			rows.push_back({r.title, r.sub_title, r.detail, r.when});
+		}
+		const int hovered = DrawSaveListCard(snapshot.text, rows, message_focus, snapshot.circle, extent);
+		if (Covered()) {
+			return;
+		}
+		if (hovered >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+			SystemDialog::HostAnswer(snapshot.generation, hovered + 1);
+		} else if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
+			SystemDialog::HostAnswer(snapshot.generation, message_focus + 1);
+		} else if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+			SystemDialog::HostAnswer(snapshot.generation, 0);
+		}
+	}
+
 	void DrawDialog(const SystemDialog::HostSnapshot& snapshot, vk::Extent2D extent) {
+		if (snapshot.kind == SystemDialog::Kind::SaveList) {
+			DrawSaveList(snapshot, extent);
+			return;
+		}
+		if (snapshot.kind == SystemDialog::Kind::Message) {
+			DrawMessage(snapshot, extent);
+			return;
+		}
 		const ImVec2 display(static_cast<float>(extent.width), static_cast<float>(extent.height));
 		const float  scale = std::max(std::min(display.x / 1280.0f, display.y / 720.0f), 0.5f);
 		ImGui::GetBackgroundDrawList()->AddRectFilled({0.0f, 0.0f}, display,
@@ -1984,6 +2074,8 @@ struct SystemOverlay::Impl {
 	float                                 button_height      = 42.0f;
 	ImVec2                                panel_offset {};
 	ImVec2                                right_stick {};
+	int                                   message_focus  = 0; // the game's message box: the button with the focus, the text's scroll
+	float                                 message_scroll = 0.0f;
 	OverlaySession                              session;
 	std::unique_ptr<ImTextureData>              trophy_notification_image;
 	std::unique_ptr<ImTextureData>              hand_cursor_image;

@@ -59,6 +59,30 @@ void                   GameMenuIdleTick() noexcept;
 // as a user texture; null when it cannot be decoded. Shared by the menu's trophy list and the trophy popup.
 [[nodiscard]] std::unique_ptr<ImTextureData> DecodeMenuIcon(const std::vector<std::byte>& png, int px);
 
+// The game's message box (Libs::Dialog::SystemDialog, Kind::Message) as one of the menu's dialog cards. Present thread, as DrawGameMenu.
+struct MessageCard {
+	std::string              text;
+	std::vector<std::string> buttons;
+	int                      focus  = 0;
+	float                    bar    = -1.0f; // 0..1: a progress bar
+	float                    scroll = 0.0f;  // pixels
+	std::string              circle;         // what Circle does, for the hint; empty: not said
+};
+struct MessageCardResult {
+	int   hovered    = -1;   // the button under the mouse
+	float max_scroll = 0.0f; // 0: the text fits
+};
+MessageCardResult DrawMessageCard(const MessageCard& message, vk::Extent2D extent);
+// The game's list of saves (Kind::SaveList) in the same style: the rows around the one with the focus, its details under them. Gives the
+// row under the mouse, -1 for none.
+struct SaveCardRow {
+	std::string title;
+	std::string sub_title;
+	std::string detail;
+	std::string when;
+};
+int DrawSaveListCard(const std::string& title, const std::vector<SaveCardRow>& rows, int focus, const std::string& circle, vk::Extent2D extent);
+
 // Present thread, between ImGui::NewFrame() and ImGui::Render().
 void DrawGameMenu(vk::Extent2D extent);
 

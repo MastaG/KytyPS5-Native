@@ -1,4 +1,5 @@
 #include "common/abi.h"
+#include "kernel/pthread.h"
 #include "libs/dialog.h"
 #include "libs/imeDialog.h"
 #include "libs/libs.h"
@@ -103,7 +104,7 @@ LIB_DEFINE(InitDialog_1_SaveDataDialogNative) {
 	LIB_FUNC("ERKzksauAJA", SaveDataDialog::SaveDataDialogGetStatus);
 	LIB_FUNC("s9e3+YpRnzw", SaveDataDialog::SaveDataDialogInitialize);
 	LIB_FUNC("en7gNVnh878", SaveDataDialog::SaveDataDialogIsReadyToDisplay);
-	LIB_FUNC("4tPhsP6FpDI", SaveDataDialog::SaveDataDialogOpen);
+	LIB_FUNC("4tPhsP6FpDI", ::Libs::LibKernel::OnHostStack<&SaveDataDialog::SaveDataDialogOpen>::Call); // (it reads the saves)
 	LIB_FUNC("V-uEeFKARJU", SaveDataDialog::SaveDataDialogProgressBarInc);
 	LIB_FUNC("hay1CfTmLyA", SaveDataDialog::SaveDataDialogProgressBarSetValue);
 	LIB_FUNC("YuH2FA7azqQ", SaveDataDialog::SaveDataDialogTerminate);
