@@ -1,0 +1,18 @@
+output_with_size: the same with the render size set before the start
+title PPSA38500 01.002.001
+  KYTY_UPSCALER_PROFILE=@profiles/PPSA38500-01.002.001-4a8b2d1dc72d.json
+  KYTY_UPSCALE_PRESET=quality
+  KYTY_RENDER_PRESET_PATCH=@profiles/PPSA38500-01.002.001-render-quality.json
+  KYTY_UPSCALER=fsr3
+  KYTY_UPSCALE_OUTPUT=1440
+
+[the menu looks]
+  the menu's line: 
+  upscaler: FSR 3.1.4 (Kyty), runs Game's own: it starts with the game's first 3D scene
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
+  frames waiting:; in flight:; gates open for:
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  log: {"event":"sharpen","step":-1,"to":"game","upscaler":"FSR 3.1.4 (Kyty)","cas":0}
+  log: {"event":"settings","upscaler":"FSR 3.1.4 (Kyty)","auto":0,"preset":"Quality","level":10,"output_h":1440,"sharpness":-1,"framegen":"Off"}

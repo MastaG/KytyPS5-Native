@@ -105,7 +105,7 @@ int                VideoOutFlipRateOverride();
 // The vblank rate the title gets now (Hz: 60, or 120 in its 120 Hz mode); the flip rate cap divides it. Any thread.
 uint32_t           VideoOutVblankHz();
 void               VideoOutSetFlipRateOverride(int rate);
-// The flip rate the title itself asked for (VideoOutSetFlipRate; 0 until it asks), -1 before the video output opens.
+// The flip rate the title itself asked for (VideoOutSetFlipRate), -1 while it has not: every vblank then. Any thread.
 int                VideoOutTitleFlipRate();
 KYTY_SYSV_ABI int  VideoOutAddFlipEvent(LibKernel::EventQueue::KernelEqueue eq, int handle,
                                         void* udata);

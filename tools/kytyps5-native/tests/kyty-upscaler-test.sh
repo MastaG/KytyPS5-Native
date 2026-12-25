@@ -6,13 +6,15 @@
 # patch and a composite. Checks for fsr3 and hlx_fsr4 from title-defaults (no HLX helper here, so hlx_fsr4 falls back to
 # the game's own, as before), the game's own, fsr3 from the menu file, and fsr3 in HDR from title-defaults and from the
 # env file (the player's choice, kept).
-# Ghost of Yotei (PPSA26344, built-in profile): the menu's default preset is the one this start runs with (gaps.md G14).
+# PPSA26344 (its profile maps the game's table of render sizes): the menu's default preset is the one this start runs with
+# (gaps.md G14).
 # PPSA38500's test copy with FSR 3.1: the Render resolution line picks the startup preset (gaps.md G39).
 # Usage: bash tools/kytyps5-native/tests/kyty-upscaler-test.sh [kytyps5-run.sh]   (default: the one beside tests/)
 # Needs bash, python3, flock. Works in a temp dir; systemctl, systemd-run and xprop are stubs. Exit status 0 when every
 # check passed.
 set -u
 SRC=${1:-$(cd "$(dirname "$0")/.." && pwd)/kytyps5-run.sh}
+PROFILES=$(cd "$(dirname "$SRC")/../.." && pwd)/beta/title-profiles
 FAILS=0
 ID=TEST00001
 check() { # <name> <shell condition>
@@ -20,7 +22,9 @@ check() { # <name> <shell condition>
 }
 envv() { sed -n "s/^$1=//p" "$T/emu-env" 2> /dev/null; } # <name>: its value at the emulator's start ("" when unset)
 
-# setup <title-defaults upscaler> <hdr 0|1> [env lines...]   (ID: the test title, TEST00001 unless set)
+# setup <title-defaults upscaler> <hdr 0|1> [env lines...]   (ID: the test title, TEST00001 unless set; LINES_OF_GAME: the
+# height it renders at by itself, as its profile says; empty: not known)
+LINES_OF_GAME=
 setup() {
 	T=$(mktemp -d /tmp/kyty-upscaler-test.XXXXXX)
 	C=$T/config/KytyPS5-Native
@@ -29,9 +33,10 @@ setup() {
 	printf '{"titleId": "%s", "contentVersion": "01.000.000"}\n' "$ID" > "$T/game/sce_sys/param.json"
 	printf 'EBOOT' > "$T/game/eboot.bin"
 	printf '{"upscaler": "%s", "upscale_preset": "performance", "upscale_output": "2560x1440"}\n' "$1" > "$T/bin/title-defaults/$ID.json"
+	local own=${LINES_OF_GAME:+"\"game_lines\": $LINES_OF_GAME, "}
 	cat > "$T/bin/title-profiles/$ID-01.000.000.json" << EOF
 {"schema": "kyty-upscaler-profile", "game": {"title_id": "$ID", "version": "01.000.000"},
- "runtime": {"taa": {"startup_render_presets": {"patch": "$ID-render-<preset>.json"},
+ "runtime": {"taa": {"startup_render_presets": {$own"patch": "$ID-render-<preset>.json"},
                      "upscale_composite": {"shader_hash": "0123456789abcdef"}}}}
 EOF
 	for p in dlaa ultra_quality quality balanced performance ultra_performance; do
@@ -85,9 +90,17 @@ echo "== a PSSR route, no profile and no title-defaults file: set up too"
 ID=PPSA07631
 setup game 0
 rm -f "$T/bin/title-defaults/$ID.json" "$T/bin/title-profiles/"*.json
+cp "$PROFILES/$ID-"*.pssr.json "$T/bin/title-profiles/"
 printf '{"titleId": "%s", "contentVersion": "01.005.002"}\n' "$ID" > "$T/game/sce_sys/param.json"
 run
 check "set-up tried" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ]'
+printf 'KYTY_UPSCALER=fsr3\n' > "$C/menu/$ID"
+run
+check "a Kyty upscaler implies the route, for it has no other way here" '[ "$(envv KYTY_PSSR_BASE)" = 1 ]'
+printf '{' > "$(ls "$T/bin/title-profiles/"*.pssr.json)"
+run
+check "a file cut short: no route" '[ -z "$(envv KYTY_PSSR_BASE)" ]'
+check "and said" 'grep -q "pssr.json cannot be read: no PSSR route" "$T/share/KytyPS5-Native/logs/$ID.log"'
 rm -rf "$T"
 ID=TEST00001
 echo "== a title-defaults file that is not JSON: said in the log, the helper set up all the same"
@@ -131,6 +144,7 @@ echo "== Dynamic preset with FSR 3.1 runs Quality, said (G47)"
 setup fsr3 0 KYTY_UPSCALE_PRESET=dynamic
 run
 check "quality patch" 'patch_is quality'
+check "no height for the menu: the profile has none" '[ -z "$(envv KYTY_MENU_GAME_LINES)" ]'
 check "said" 'envv KYTY_FALLBACKS | grep -q "^render|the game.s own size|1440p|FSR 3.1.4 (Kyty) needs one fixed size$"'
 check "notice, in words for a size" 'grep -q "1440p is used instead of the game.s own size: FSR 3.1.4 (Kyty) needs one fixed size\.$" "$T/emu-env"'
 rm -rf "$T"
@@ -194,31 +208,100 @@ run
 check "upscaler fsr3" '[ "$(envv KYTY_UPSCALER)" = fsr3 ]'
 rm -rf "$T"
 
-echo "== Ghost of Yotei, the game's own upscaler: no preset runs, none shown"
+REPO=$(cd "$(dirname "$SRC")/../.." && pwd)
+echo "== PPSA26344 (a mapped table), the game's own upscaler: no preset runs, none shown"
 ID=PPSA26344
-setup game 0
+setup_table() { # <title-defaults upscaler> [env lines...]: with its shipped profile alone
+	setup "$1" 0 "${@:2}"
+	rm -f "$T/bin/title-profiles/"*.json
+	cp "$REPO/beta/title-profiles/"PPSA26344-*.json "$T/bin/title-profiles/"
+	printf '{"titleId": "%s", "contentVersion": "02.002.000"}\n' "$ID" > "$T/game/sce_sys/param.json"
+}
+setup_table game
 run
+check "profile picked" 'basename "$(envv KYTY_UPSCALER_PROFILE)" | grep -q "^PPSA26344-02.002.000-"'
+check "the HLX set-up runs" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ]'
+check "HLX output sizes offered" '[ "$(envv KYTY_MENU_OUTPUT_HLX)" = 1800,1440 ]'
 check "no preset" '[ -z "$(envv KYTY_UPSCALE_PRESET)" ]'
 check "menu default: the game's own" '[ -z "$(envv KYTY_MENU_RENDER_DEFAULT)" ]'
 rm -rf "$T"
 
-echo "== Ghost of Yotei, FSR 3.1 from the menu file: title-defaults' preset runs and is shown"
-setup game 0
+echo "== PPSA26344, FSR 3.1 from the menu file: title-defaults' preset runs and is shown"
+setup_table game
 printf 'KYTY_UPSCALER=fsr3\n' > "$C/menu/$ID"
 run
 check "preset performance" '[ "$(envv KYTY_UPSCALE_PRESET)" = performance ]'
 check "menu default performance" '[ "$(envv KYTY_MENU_RENDER_DEFAULT)" = performance ]'
 rm -rf "$T"
 
-echo "== Ghost of Yotei, the game's own with the player's preset: shown"
-setup game 0 KYTY_UPSCALE_PRESET=balanced
+echo "== PPSA26344, the game's own with the player's preset: shown"
+setup_table game KYTY_UPSCALE_PRESET=balanced
 run
 check "menu default balanced" '[ "$(envv KYTY_MENU_RENDER_DEFAULT)" = balanced ]'
+rm -rf "$T"
+
+echo "== PPSA26344, its profile named by the env file: the table is known all the same"
+setup_table game "KYTY_UPSCALER_PROFILE=$(ls "$REPO/beta/title-profiles/"PPSA26344-*.json)" KYTY_UPSCALE_PRESET=balanced
+rm -f "$T/bin/title-profiles/"*.json
+run
+check "HLX output sizes offered" '[ "$(envv KYTY_MENU_OUTPUT_HLX)" = 1800,1440 ]'
+check "menu default balanced" '[ "$(envv KYTY_MENU_RENDER_DEFAULT)" = balanced ]'
+rm -rf "$T"
+
+echo "== the copy of the profile follows the shipped file, whatever the files' times say"
+setup_table game
+run
+COPY=$(envv KYTY_UPSCALER_PROFILE)
+check "copied" 'cmp -s "$COPY" "$T/bin/title-profiles/$(basename "$COPY")"'
+run
+check "the same file: nothing renewed" '[ ! -e "$COPY.old" ]'
+sed -i 's/"schema_version": [0-9]*/"schema_version": 2/' "$COPY"
+cp "$COPY" "$T/older"
+touch -d "2001-01-01" "$T/bin/title-profiles/"*.json
+run
+check "an older one with a newer time: renewed" 'cmp -s "$COPY" "$T/bin/title-profiles/$(basename "$COPY")"'
+check "and kept" 'cmp -s "$COPY.old" "$T/older"'
+check "said" 'grep -q "was not the shipped profile: renewed" "$T/share/KytyPS5-Native/logs/$ID.log"'
+rm -rf "$T"
+
+echo "== the calibration beside it: another shipped one arrives, Kyty's own measurement stays"
+setup_table game
+cal_ship() { printf '{"schema": "kyty-taa-calibration", "of": "%s"}\n' "$1" > "$(ls "$T/bin/title-profiles/"PPSA26344-*.json | grep -v calibration | sed 's/json$/calibration.json/')"; }
+cal_is() { grep -q "\"$1\"" "$CAL${2:-}" 2> /dev/null; } # <who wrote it> [.old]
+cal_ship first
+run
+CAL=$(envv KYTY_UPSCALER_PROFILE | sed 's/json$/calibration.json/')
+check "copied" 'cal_is first'
+run
+check "the same one: nothing renewed" 'cal_is first && [ ! -e "$CAL.old" ]'
+cal_ship corrected
+run
+check "the shipped one corrected: renewed, the old one kept" 'cal_is corrected && cal_is first .old'
+check "said" 'grep -q "was not from the shipped calibration: renewed" "$T/share/KytyPS5-Native/logs/$ID.log"'
+echo '{"of": "measured"}' > "$CAL"
+run
+check "Kyty's own measurement stays" 'cal_is measured && cal_is first .old'
+rm -f "$CAL.shipped"
+run
+check "one that nobody noted: renewed once, kept" 'cal_is corrected && cal_is measured .old'
+rm -f "$T/bin/title-profiles/"*.calibration.json
+run
+check "no longer shipped: Kyty measures" '[ ! -e "$CAL" ] && [ ! -e "$CAL.shipped" ] && cal_is corrected .old'
+echo '{"of": "measured"}' > "$CAL"
+run
+check "none shipped: the measurement stays" 'cal_is measured'
+rm -rf "$T"
+
+echo "== PPSA26344, another version: no profile, nothing offered"
+setup_table game
+printf '{"titleId": "%s", "contentVersion": "02.003.000"}\n' "$ID" > "$T/game/sce_sys/param.json"
+run
+check "no profile" '[ -z "$(envv KYTY_UPSCALER_PROFILE)$(envv KYTY_MENU_OUTPUT_HLX)$(envv KYTY_HLX_MISSING)" ]'
 rm -rf "$T"
 ID=TEST00001
 
 echo "== PPSA38500 test copy, FSR 3.1: the Render resolution line picks the preset (G39)"
-ID=PPSA38500
+ID=PPSA38500 LINES_OF_GAME=1440
 rr_case() { # <name> <expected preset> <env lines...>: title-defaults fsr3 (preset performance)
 	local name=$1 want=$2
 	shift 2
@@ -239,6 +322,7 @@ rr_case "env preset wins" balanced KYTY_RENDER_RESOLUTION=game KYTY_UPSCALE_PRES
 rr_case "no line: title-defaults" performance
 setup game 0 KYTY_RENDER_RESOLUTION=game
 run
+check "the game's own height for the menu" '[ "$(envv KYTY_MENU_GAME_LINES)" = 1440 ]'
 check "game's own upscaler: no preset patch" '[ -z "$(envv KYTY_RENDER_PRESET_PATCH)" ]'
 rm -rf "$T"
 setup fsr3 0 KYTY_RENDER_RESOLUTION=game
@@ -246,7 +330,7 @@ run
 check "player's preset flag" '[ "$(envv KYTY_RENDER_PRESET_PLAYER)" = 1 ]'
 check "logged" 'grep -q "render preset quality from the Render resolution choice game" "$T/out" "$T/share/KytyPS5-Native/logs/$ID.log" 2> /dev/null'
 rm -rf "$T"
-ID=TEST00001
+ID=TEST00001 LINES_OF_GAME=
 
 echo "== PPSA38500's PSSR route: title-defaults' output for the route (upscale_output_pssr); the player's line wins"
 ID=PPSA38500
@@ -254,6 +338,7 @@ pssr_out_case() { # <name> <expected KYTY_UPSCALE_OUTPUT> <menu file>
 	setup fsr3 0
 	printf '{"titleId": "%s", "contentVersion": "01.002.001"}\n' "$ID" > "$T/game/sce_sys/param.json"
 	printf '{"upscaler": "fsr3", "upscale_output_pssr": "2560x1440"}\n' > "$T/bin/title-defaults/$ID.json"
+	cp "$PROFILES/$ID-"*.pssr.json "$T/bin/title-profiles/"
 	printf '%b' "$3" > "$C/menu/$ID"
 	run
 	check "$1" '[ "$(envv KYTY_UPSCALE_OUTPUT)" = "'"$2"'" ]'
@@ -278,7 +363,6 @@ check "another ID untested: not marked" '[ -z "$(envv KYTY_MENU_PROFILE_UNTESTED
 rm -rf "$T"
 
 echo "== Demon's Souls EU (PPSA01342) with the shipped files: the PPSA01341 profile, marked, the route's hang fixes"
-REPO=$(cd "$(dirname "$SRC")/../.." && pwd)
 if [ -f "$REPO/beta/title-defaults/PPSA01342.json" ]; then
 	ID=PPSA01342
 	setup game 0
@@ -289,7 +373,8 @@ if [ -f "$REPO/beta/title-defaults/PPSA01342.json" ]; then
 	run
 	check "profile picked" 'basename "$(envv KYTY_UPSCALER_PROFILE)" | grep -q "^PPSA01341-01.007.000-"'
 	check "marked untested" '[ "$(envv KYTY_MENU_PROFILE_UNTESTED)" = 1 ]'
-	check "deferred free on" '[ "$(envv KYTY_HLX_DEFER_FREE)" = 1 ]'
+	check "the emulator's own default frees the images" '[ -z "$(envv KYTY_HLX_DEFER_FREE)" ]'
+	check "and sizes them" '[ -z "$(envv KYTY_UPSCALER_FIT)" ]'
 	check "composite route on" '[ "$(envv KYTY_UPSCALER_RR_COMPOSITE)" = 1 ]'
 	rm -rf "$T"
 	ID=TEST00001

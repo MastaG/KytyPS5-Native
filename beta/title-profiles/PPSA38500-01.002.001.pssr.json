@@ -1,0 +1,34 @@
+{
+ "schema": "kyty-pssr-route",
+ "schema_version": 1,
+ "game": {"title_id": "PPSA38500", "version": "01.002.001"},
+ "note": [
+  "Found by dmorazasanchez (beta PSSR unlock header at 856cb568a). The first four compares: support, init, release, dispatch; the next four: mode getter, sizes, reset, startup.",
+  "unchanged: the scale load and the code it resumes, the other mode-5 methods, and a compare that stays (0x3e0fb69: its 7 bytes only, for the ultra_quality start plan changes the memory budget at 0x3e0fb75)."
+ ],
+ "without_profile": false,
+ "code_bytes": "0x8f692dc",
+ "image_bytes": "0xe7c54e8",
+ "soc": "0xe0e7650",
+ "compares": [
+  "0x62e5ef3", "0x62e5f8b", "0x62e6768", "0x62e6c96", "0x2993530", "0x2afc165", "0x64b09ca", "0x64b103e",
+  "0xf3445", "0xf3488", "0xf6e22", "0xf6e71", "0xf7012", "0xf7053", "0xfb9c7", "0x356283",
+  "0x14960f0", "0x14997a4", "0x3858248", "0x385829c", "0x38583da", "0x642b77a"
+ ],
+ "unchanged": [
+  {"at": "0x62e6bc5", "bytes": 18},
+  {"at": "0x62e6c07", "bytes": 18},
+  {"at": "0x62e6c18", "bytes": 18},
+  {"at": "0x62e6c22", "bytes": 18},
+  {"at": "0x62e6a16", "bytes": 18},
+  {"at": "0x8530d97", "bytes": 18},
+  {"at": "0x64b13a0", "bytes": 18},
+  {"at": "0x3e0fb69", "bytes": 7}
+ ],
+ "scale_load": {"at": "0x62e6bc5", "resume": "0x62e6c07"},
+ "blocks": {"shared": 123, "context": 32, "apart": false},
+ "output": [3840, 2160],
+ "render_lines": {"min": 720, "max": 1440, "default": 1080},
+ "render_size": "scale_load",
+ "renderer": {"support": "0xb3d212c", "support_bit": 16, "mode": "0xb3d2130", "mode_value": 5, "render": ["0xd6fabb0", "0xd6fabb4"], "post": ["0xd6ff360", "0xd6ff364"], "display": ["0xc042d18", "0xcd74850"], "pool": "0xe3d1f20", "pool_pages": 11648}
+}

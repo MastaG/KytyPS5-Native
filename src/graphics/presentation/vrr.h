@@ -14,7 +14,7 @@ namespace Libs::VideoOut::Vrr {
 // All in seconds.
 struct Timing {
 	double period     = 0; // one vblank of the output mode (1 / vblank frequency)
-	double min_frame  = 0; // the display's shortest frame (1 / its highest refresh); 0: not known
+	double min_frame  = 0; // the shortest time a picture stands on the display (1 / PictureHz); 0: not known
 	double min_vblank = 0; // the shortest gap between two vblanks
 	double max_hold   = 0; // the longest gap while a flip is pending (the display's lowest refresh)
 };
@@ -51,10 +51,26 @@ constexpr uint32_t TitleVblankHz(uint32_t configured_hz, bool title_asked, bool 
 	return configured_hz >= HIGH_RATE_HZ && !title_asked && !always ? DEFAULT_RATE_HZ : configured_hz;
 }
 
-inline Timing MakeTiming(uint32_t vblank_hz, uint32_t display_hz) {
+// How many refreshes of the display a vblank of the title's lasts, at a fixed rate: 2 on a 120 Hz display at 60 vblanks a second. 1 where the one is no
+// multiple of the other (60 on 90 or 144 Hz) or the display is not known.
+constexpr int RefreshesPerVblank(uint32_t vblank_hz, double display_hz) {
+	const int    n   = vblank_hz != 0 ? static_cast<int>(display_hz / vblank_hz + 0.5) : 0;
+	const double off = static_cast<double>(n) * vblank_hz - display_hz;
+	return n >= 2 && off <= n && -off <= n ? n : 1; // (119 is 120)
+}
+
+// How many pictures a second gamescope lets through of a display's `display_hz`, with Steam's frame limit (`limit`, 0: none): its own arithmetic
+// (steamcompmgr.cpp, steamcompmgr_should_vblank_window, 3.17.0). Where the display follows the pictures (`varies`) the limit itself, unless that is within
+// 2 Hz of the display's rate; at a fixed rate one picture every so many whole refreshes, so 60 is 72 at 144 Hz.
+constexpr double PictureHz(uint32_t display_hz, uint32_t limit, bool varies) {
+	if (limit == 0 || limit >= display_hz || (varies && display_hz - limit < 2)) return display_hz;
+	return varies ? static_cast<double>(limit) : static_cast<double>(display_hz) / (display_hz / limit);
+}
+
+inline Timing MakeTiming(uint32_t vblank_hz, double display_hz) {
 	Timing t;
 	t.period     = 1.0 / static_cast<double>(vblank_hz);
-	t.min_frame  = display_hz != 0 ? 1.0 / static_cast<double>(display_hz) : 0.0;
+	t.min_frame  = display_hz > 0 ? 1.0 / display_hz : 0.0;
 	t.min_vblank = MIN_VBLANK_GAP;
 	t.max_hold   = 1.0 / MIN_REFRESH_HZ;
 	return t;
@@ -83,11 +99,27 @@ inline double NextVblank(double last_vblank, double flip_due, bool flip_pending,
 // title that pegs the output to a fixed rate (sceVideoOutVrrPegToFixedRate) gets the fixed rate until
 // it unpegs.
 [[nodiscard]] bool Active();
+// gamescope has VRR in use on its display, whether flips are timed for it or not (KYTY_VRR=0, a title that pegs the output): its vblanks then follow
+// the pictures.
+[[nodiscard]] bool InUseOnDisplay();
 // The display's refresh rate as gamescope reports it (GAMESCOPE_DISPLAY_REFRESH_RATE_FEEDBACK), its
-// highest under VRR; 0 when not known.
+// highest under VRR; without gamescope the one the window system names for the window's display
+// (NoteWindowDisplayHz); 0 when neither is known.
 [[nodiscard]] uint32_t DisplayHz();
+// The pictures a second that reach it: DisplayHz, or less with a frame limit of Steam's (GAMESCOPE_FPS_LIMIT on the same root window). What is handed over
+// beyond that waits in line. For when pictures are shown; the title is told the display's own rate.
+[[nodiscard]] double   PictureHz();
+// A switch, read once: whether pictures are timed by what the display takes. KYTY_DISPLAY_PACE=0: as before that was known. Steam's frame limit counts for
+// nothing then, and at a fixed rate that is no multiple of the title's vblanks (60 on 90 or 144 Hz) the pictures of 2x go out at those vblanks and not at the
+// display's refreshes. A game without frame generation is timed the same either way, but for one that VRR shows faster than the limit.
+[[nodiscard]] bool     ByDisplay();
+[[nodiscard]] bool     ByDisplayFrom(const char* value); // the variable's; null: not set
+void                   NoteWindowDisplayHz(float hz); // any thread; 0: not known
+constexpr uint32_t     KnownHz(uint32_t gamescope_hz, float window_hz) {
+	return gamescope_hz != 0 ? gamescope_hz : window_hz > 0 ? static_cast<uint32_t>(window_hz + 0.5f) : 0; // (59.94: 60)
+}
 void                   SetPegged(bool pegged);
-// Starts reading gamescope's state, once (not with KYTY_VRR=0, or without X).
+// Starts reading gamescope's state, once (not without X). With KYTY_VRR=0 too: the display's rate decides whether a title is offered the 120 Hz output.
 void Start();
 
 } // namespace Libs::VideoOut::Vrr

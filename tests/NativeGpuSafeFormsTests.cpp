@@ -4,6 +4,7 @@
 #include "graphics/native_gpu/nativePm4.h"
 #include "graphics/native_gpu/nativeSafeForms.h"
 
+#include <deque>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -12,7 +13,8 @@
 
 namespace SF = Libs::Graphics::NativeGpu::SafeForms;
 
-// nativePm4.cpp is linked only for Pm4Forwarder::UconfigAllowed (the list the module mirrors).
+// nativePm4.cpp is linked for Pm4Forwarder::UconfigAllowed (the list the module mirrors) and the inliner (TestBufferRest).
+// What it needs from the emulator is off: NativeGpuPm4LinkStubs.cpp.
 
 namespace {
 
@@ -49,7 +51,7 @@ struct Memory {
 			const uint64_t end = base + 4ull * w.size();
 			if (va >= base && va < end) {
 				const size_t n = std::min<size_t>(bytes, end - va);
-				std::memcpy(dst, reinterpret_cast<const uint8_t*>(w.data()) + (va - base), n);
+				if (n != 0) std::memcpy(dst, reinterpret_cast<const uint8_t*>(w.data()) + (va - base), n);
 				return n;
 			}
 		}
@@ -1397,6 +1399,181 @@ void TestPlanParts() {
 	Check(behind > 30, "parts: buffers went on in parts behind a gate the GPU runs");
 }
 
+// The rest of a buffer (BufferScan::From, FlattenTails, AdvanceTails): from any packet on, and from where a part begins,
+// it is the end of what the whole buffer comes to. In the test's own memory: calls, chains, branches and a REWIND in it.
+void TestBufferRest() {
+	namespace NG = Libs::Graphics::NativeGpu;
+	uint32_t   seed = 0x2468ace1u;
+	const auto rnd  = [&seed](uint32_t n) {
+		seed = seed * 1664525u + 1013904223u;
+		return (seed >> 8u) % n;
+	};
+	uint32_t   mark = 0, taken = 0, cuts = 0;
+	const auto same = [](std::span<const uint32_t> a, std::span<const uint32_t> b) { return std::equal(a.begin(), a.end(), b.begin(), b.end()); };
+	for (int round = 0; round < 400; round++) {
+		std::deque<std::vector<uint32_t>> blocks; // (their addresses stay)
+		const auto ib = [](const std::vector<uint32_t>& to, bool chain) {
+			const auto va = reinterpret_cast<uint64_t>(to.data());
+			return std::vector<uint32_t> {Pkt3(0x3F, 3), Lo(va), Hi(va), static_cast<uint32_t>(to.size()) | (1u << 23u) | (chain ? 1u << 20u : 0u)};
+		};
+		const auto branch = [](const std::vector<uint32_t>& to) {
+			const auto va = reinterpret_cast<uint64_t>(to.data());
+			return std::vector<uint32_t> {Pkt3(0x3F, 13), 1u, 0x1000u, 0u, 0u, 0u, 0u, 0u, Lo(va), Hi(va), static_cast<uint32_t>(to.size()), 0u, 0u, 0u};
+		};
+		// A block of `count` packets; `below`: the blocks it may call (none: a leaf), and end in a chain or a branch to.
+		const auto body = [&](uint32_t count, size_t below) {
+			std::vector<uint32_t> w;
+			const auto            add = [&w](const std::vector<uint32_t>& p) { w.insert(w.end(), p.begin(), p.end()); };
+			for (uint32_t i = 0; i < count; i++) {
+				switch (rnd(below != 0 ? 8 : 5)) {
+					case 0: add({Pkt3(0x10, 1), ++mark}); break;
+					case 1: add({0xffff1000u}); break;
+					case 2: add(Wait(kLabel + 4ull * rnd(4), 3, ++mark)); break;
+					case 3: add({Pkt3(0x59, 1), 0x80000000u}); break;
+					case 4: add({Pkt3(0x22, 4), Lo(kLabel), Hi(kLabel), 0, 2, Pkt3(0x10, 1), ++mark}); break;
+					default: add(ib(blocks[rnd(static_cast<uint32_t>(below))], false)); break;
+				}
+			}
+			if (below != 0 && rnd(3) == 0) {
+				add(rnd(2) == 0 ? ib(blocks[rnd(static_cast<uint32_t>(below))], true) : branch(blocks[rnd(static_cast<uint32_t>(below))]));
+			}
+			return w;
+		};
+		for (int k = 0; k < 4; k++) blocks.push_back(body(1 + rnd(4), 0));
+		for (int k = 0; k < 4; k++) blocks.push_back(body(1 + rnd(4), 4));
+		blocks.push_back(body(3 + rnd(6), 8));
+		const std::vector<uint32_t>&  top = blocks.back();
+		std::vector<uint32_t>         whole, rest;
+		std::vector<NG::SourcePiece>  from;
+		NG::TailStop                  why;
+		const std::vector<NG::BufferTail> all {{top, 0}};
+		Check(NG::FlattenTails(all, &whole, &why, &from), "rest: the whole buffer from its start");
+		if (std::vector<uint32_t> flat; NG::FlattenIndirectBuffers(top, &flat)) {
+			Check(same(flat, whole), "rest: from the start it is the buffer inlined");
+		} else {
+			Check(same(top, whole), "rest: ... or as it is, with nothing to inline");
+		}
+		for (size_t dw = 0; dw <= whole.size();) {
+			auto tails = all;
+			Check(NG::AdvanceTails(&tails, dw) && NG::FlattenTails(tails, &rest, &why, &from) && same(rest, std::span(whole).subspan(dw)),
+			      "rest: from any packet on, the end of the whole");
+			cuts++;
+			if (dw == whole.size()) {
+				break;
+			}
+			const uint32_t len = (whole[dw] & 0x3fffff00u) == 0x3fff1000u ? 1u : ((whole[dw] >> 16u) & 0x3fffu) + 2u;
+			if (len > 1) {
+				tails = all;
+				Check(!NG::AdvanceTails(&tails, dw + 1), "rest: not from inside a packet");
+			}
+			dw += len;
+		}
+		auto past = all;
+		Check(!NG::AdvanceTails(&past, whole.size() + 1), "rest: not past the end");
+
+		SF::Options opt;
+		opt.plan = true;
+		opt.view = [](uint64_t va, uint64_t) { return reinterpret_cast<const uint32_t*>(va); };
+		opt.read = [](uint64_t va, void* dst, size_t bytes) {
+			if (va >= kLabel && va < kLabel + 64u) {
+				return size_t {0}; // the labels are no memory of the test's
+			}
+			std::memcpy(dst, reinterpret_cast<const void*>(va), bytes);
+			return bytes;
+		};
+		opt.part = [&] { return rnd(2) == 0; };
+		SF::BufferScan scan;
+		bool           more = scan.Begin(reinterpret_cast<uint64_t>(top.data()), static_cast<uint32_t>(top.size()), opt);
+		size_t         left = whole.size();
+		while (more) {
+			more = scan.Next();
+			std::vector<NG::BufferTail> tails;
+			for (const SF::BufferScan::Tail& t: scan.From()) {
+				tails.push_back({{reinterpret_cast<const uint32_t*>(t.va), t.dwords}, t.depth});
+			}
+			Check(NG::FlattenTails(tails, &rest, &why, &from), "rest: from a part's start on");
+			Check(rest.size() <= left, "rest: a later part's is no longer"); // (as long behind a part of a REWIND alone)
+			Check(same(rest, std::span(whole).last(rest.size())), "rest: from a part's start on, the end of the whole");
+			left = rest.size();
+			// It begins with the first packet of that part's plan.
+			for (const SF::PlanItem& i: scan.Result().plan.items) {
+				if (i.kind != K::Call && i.kind != K::Chain && i.kind != K::Rewind) { // (these are not in the inlined buffer)
+					Check(from.empty() || from.front().va == i.va, "rest: it begins where the part does");
+					break;
+				}
+			}
+			taken++;
+		}
+	}
+	Check(taken > 300 && cuts > 5000, "rest: parts and packets were tried");
+
+	// What stops it: what lies in front is there, also out of a called buffer; with `skip` also what follows in the caller.
+	const std::vector<uint32_t> nop = {Pkt3(0x10, 1), 1u}, wait = Wait(kLabel, 3, 1), none = {0xau}, predicate = {Pkt3(0x20, 3), 0x10000u, 0u, 0u},
+	                            clear = {Pkt3(0x20, 3), 0u, 0u, 0u}, past = {Pkt3(0x10, 5), 1u}, rewind = {Pkt3(0x59, 1), 0u};
+	const auto call = [](const std::vector<uint32_t>& to) {
+		const auto va = reinterpret_cast<uint64_t>(to.data());
+		return std::vector<uint32_t> {Pkt3(0x3F, 3), Lo(va), Hi(va), static_cast<uint32_t>(to.size())};
+	};
+	std::vector<uint32_t>        out;
+	std::vector<NG::SourcePiece> from;
+	for (const std::vector<uint32_t>& bad: {past, none, rewind}) {
+		const std::vector<uint32_t> callee = Cat({{Pkt3(0x10, 1), 7u}, bad}), caller = Cat({{Pkt3(0x10, 1), 6u}, call(callee), {Pkt3(0x10, 1), 8u}}),
+		                            outer = {Pkt3(0x10, 1), 9u};
+		const std::vector<NG::BufferTail> tails {{outer, 0}, {caller, 1}};
+		NG::TailStop                      stop;
+		Check(!NG::FlattenTails(tails, &out, &stop, &from) && out == std::vector<uint32_t>({Pkt3(0x10, 1), 6u, Pkt3(0x10, 1), 7u}) && !stop.why.empty() &&
+		          stop.at == callee.data() + 2 && stop.open == ~0u && stop.rewind == (bad == rewind ? callee.data() + 3 : nullptr) &&
+		          from.size() == 2 && from[1].va == reinterpret_cast<uint64_t>(callee.data()),
+		      "rest: what lies in front of what stops it");
+		// Without the rest of the stopped buffer: where it was called, then the outer one.
+		std::vector<NG::BufferTail> callers = stop.callers;
+		Check(callers.size() == 2 && callers[1].depth == 1 && NG::FlattenTails(callers, &out, &stop, &from) &&
+		          out == std::vector<uint32_t>({Pkt3(0x10, 1), 8u, Pkt3(0x10, 1), 9u}),
+		      "rest: it goes on behind the call");
+		// A range that has ended in front of it is no longer open.
+		const std::vector<uint32_t> ended = Cat({{Pkt3(0x22, 4), Lo(kLabel), Hi(kLabel), 0, 7}, wait, bad});
+		const std::vector<NG::BufferTail> behind_range {{ended, 0}};
+		Check(!NG::FlattenTails(behind_range, &out, &stop, &from) && stop.open == ~0u && stop.callers.empty() && NG::CutRest(out).wait == 12,
+		      "rest: stopped right behind a COND_EXEC's range");
+		// Called from inside a COND_EXEC's range: the count is not right yet, nothing behind the COND_EXEC can be cut.
+		const std::vector<uint32_t> waits = Cat({wait, wait, bad}), cond = Cat({nop, wait, {Pkt3(0x22, 4), Lo(kLabel), Hi(kLabel), 0, 4}, call(waits), nop});
+		const std::vector<NG::BufferTail> in_range {{cond, 0}};
+		Check(!NG::FlattenTails(in_range, &out, &stop, &from) && stop.open == 9 && out.size() == 28 && NG::CutRest(std::span(out).first(stop.open)).wait == 9,
+		      "rest: stopped in a buffer called from a COND_EXEC's range");
+		// ... whose rest is left out too: 4 dwords of range are the call alone, 6 also the packet behind it.
+		callers = stop.callers;
+		Check(callers.size() == 1 && callers[0].words.size() == 2, "rest: behind the range the call is in");
+		const std::vector<uint32_t> wider = Cat({{Pkt3(0x22, 4), Lo(kLabel), Hi(kLabel), 0, 6}, call(waits), nop});
+		const std::vector<NG::BufferTail> in_wider {{wider, 0}};
+		Check(!NG::FlattenTails(in_wider, &out, &stop, &from) && stop.open == 0 && stop.callers.empty(), "rest: the range goes on behind the call");
+	}
+
+	// CutRest: the last cut in front of what is no packet, and the last one behind a wait.
+	const auto cut = [](std::vector<uint32_t> w) {
+		const NG::RestCut c = NG::CutRest(w);
+		return std::array<uint32_t, 3> {c.wait, c.end, c.bad};
+	};
+	using A = std::array<uint32_t, 3>;
+	Check(cut(Cat({nop, wait, nop})) == A {9, 11, 11}, "cut: the end, and behind the wait");
+	Check(cut(Cat({nop, wait})) == A {9, 9, 9}, "cut: a wait at the end");
+	Check(cut(Cat({nop, nop})) == A {0, 4, 4}, "cut: no wait");
+	Check(cut({}) == A {0, 0, 0}, "cut: nothing");
+	Check(cut(Cat({nop, wait, nop, none, nop})) == A {9, 11, 11}, "cut: a dword that is no packet");
+	Check(cut(Cat({wait, nop, wait, nop, none, wait})) == A {16, 18, 18}, "cut: the last wait in front of it");
+	Check(cut(Cat({none, wait})) == A {0, 0, 0}, "cut: nothing in front of it");
+	Check(cut(Cat({nop, past})) == A {0, 2, 2}, "cut: a packet past the end");
+	Check(cut(Cat({wait, {Pkt3(0x22, 4), Lo(kLabel), Hi(kLabel), 0, 10}, wait, nop, none})) == A {7, 7, 21}, "cut: not inside a COND_EXEC's range");
+	Check(cut(Cat({wait, {Pkt3(0x22, 4), Lo(kLabel), Hi(kLabel), 0, 9}, wait, nop, none})) == A {21, 21, 21}, "cut: at its end");
+	Check(cut(Cat({wait, predicate, wait, none})) == A {7, 7, 18}, "cut: not inside a predicated range");
+	Check(cut(Cat({wait, predicate, wait, clear, nop, none})) == A {22, 24, 24}, "cut: behind it again");
+	const auto next = [](std::vector<uint32_t> w, uint32_t at) { return NG::CutRest(w, at).next; };
+	Check(next(Cat({nop, wait, nop}), 0) == 2 && next(Cat({nop, wait, nop}), 2) == 9 && next(Cat({nop, wait, nop}), 9) == 11, "cut: behind a packet");
+	Check(next(Cat({nop, {Pkt3(0x22, 4), Lo(kLabel), Hi(kLabel), 0, 4}, nop, nop, nop}), 2) == 11, "cut: behind the range a packet is in");
+	Check(next(Cat({nop, none}), 2) == 0, "cut: none behind it");
+	std::vector<uint32_t> filler = {0x80000000u, Pkt3(0x10, 1), 1u};
+	Check(NG::CutRest(filler).end == 3 && filler[0] == 0xffff1000u, "cut: a type-2 filler becomes the one-dword NOP");
+}
+
 // Options::keep_ctx: the plan keeps the writes the heads set from the copy, and the segments' memory waits, each with
 // its segment.
 void TestPlanKeep() {
@@ -1881,7 +2058,7 @@ void TestGpuReleasedWords(bool table) {
 	}
 	Check(w.Size() <= 8 && w.Demoted() == 2, "bounded: the values are forgotten at the bound, the demoted words kept");
 	{
-		// Past the bound: the table keeps the words written every round and drops old ones; what either form answers yes to
+		// Past the bound: the table keeps these words written every round and drops old ones; what either form answers yes to
 		// was written with that value, among the last two.
 		SF::GpuReleasedWords many(4096);
 		many.SetTable(table);
@@ -1896,6 +2073,40 @@ void TestGpuReleasedWords(bool table) {
 		}
 		Check(many.Size() <= 4096 && wrong == 0, "bounded, and no answer from another word's value");
 		Check(!table || hot_lost == 0, "table: words written again and again are never forgotten");
+	}
+	if (table) {
+		// Half as many words as the table holds, at the strides labels lie at: nearly all are kept (sets of four and an even
+		// spread lose about 4 %; the product hash this had first lost over half at 4 to 16 bytes).
+		for (const uint64_t stride: {4ull, 8ull, 16ull, 64ull, 256ull, 4096ull, 65536ull}) {
+			constexpr uint32_t   kWords = 1u << 17u;
+			SF::GpuReleasedWords t;
+			t.SetTable(true);
+			uint32_t kept = 0;
+			for (uint32_t i = 0; i < kWords; i++) {
+				t.Note(0x200000000ull + stride * i, true, 7);
+			}
+			for (uint32_t i = 0; i < kWords; i++) {
+				kept += t.Releases(0x200000000ull + stride * i, false, 3, 7, ~0ull) ? 1u : 0u;
+			}
+			const std::string what = "table: stride " + std::to_string(stride) + " keeps nine words in ten";
+			Check(kept >= kWords / 10u * 9u, what.c_str());
+		}
+		// One set of four: a value not known takes no word's place, and a 64-bit wait needs both its words.
+		SF::GpuReleasedWords one(4);
+		one.SetTable(true);
+		for (uint64_t i = 0; i < 4; i++) {
+			one.Note(0x1000ull + 4ull * i, true, 1);
+		}
+		one.Note(0x2000ull, false, 0);
+		Check(one.Size() == 4 && one.Releases(0x1000ull, false, 3, 1, ~0ull), "table: an unknown value evicts nothing");
+		Check(one.Releases(0x1000ull, true, 3, 0x100000001ull, ~0ull), "table: a 64-bit wait on two known words");
+		one.Note(0x3000ull, true, 1); // takes the oldest one's place: 0x1000
+		one.Note(0x3004ull, true, 1); // and 0x1004's
+		Check(!one.Releases(0x1000ull, true, 3, 0x100000001ull, ~0ull) && one.Size() == 4, "table: a word forgotten releases nothing");
+		Check(one.Releases(0x3000ull, false, 3, 1, ~0ull), "table: the new word is there");
+		one.Demote(0x3000ull, false);
+		Check(!one.SetTable(true) && one.SetTable(false) && one.Size() == 0 && one.Demoted() == 1,
+		      "changing over forgets the words and keeps the demoted ones");
 	}
 	{
 		Scan s;
@@ -1946,6 +2157,7 @@ int main() {
 	TestPlanTableTracked();
 	TestPlanBatches();
 	TestPlanParts();
+	TestBufferRest();
 	TestPlanLimits();
 	TestGpuWrittenBytes();
 	std::printf("NativeGpuSafeFormsTests: %d checks passed\n", g_checks);

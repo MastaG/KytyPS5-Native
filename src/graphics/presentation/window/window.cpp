@@ -20,6 +20,7 @@
 #include "graphics/presentation/renderDoc.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/systemOverlay.h"
+#include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/window/windowInternal.h"
 #include "kytyGitVersion.h"
@@ -186,6 +187,12 @@ static void RefreshDisplayLuminance(SDL_Window* window) {
 #else
 static void RefreshDisplayLuminance(SDL_Window* /*window*/) {}
 #endif
+
+// The refresh rate of the display the window is on (Vrr::DisplayHz).
+static void RefreshDisplayHz(SDL_Window* window) {
+	const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+	VideoOut::Vrr::NoteWindowDisplayHz(mode != nullptr ? mode->refresh_rate : 0.0f);
+}
 
 constexpr const char* KYTY_SDL_WINDOW_CAPTION = "Game";
 
@@ -453,7 +460,7 @@ void WindowContext::ProcessWindowEvent(const SDL_WindowEvent& event) {
 		case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
 			LOGF("Window %" PRIu32 " closed\n", window_event.windowID);
 			break;
-		case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+		case SDL_EVENT_WINDOW_DISPLAY_CHANGED: RefreshDisplayHz(window); [[fallthrough]];
 		case SDL_EVENT_WINDOW_HDR_STATE_CHANGED: RefreshDisplayLuminance(window); break;
 		default:
 			LOGF("Window %" PRIu32 " got unknown event %" PRIu32 "\n", window_event.windowID,
@@ -464,6 +471,7 @@ void WindowContext::ProcessWindowEvent(const SDL_WindowEvent& event) {
 
 void WindowContext::ProcessDisplayEvent(const SDL_DisplayEvent& display) {
 	switch (display.type) {
+		case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED: RefreshDisplayHz(window); break;
 		case SDL_EVENT_DISPLAY_ORIENTATION: {
 			LOGF("Display %" PRIu32 " changed orientation to %d - ", display.displayID,
 			     static_cast<int>(display.data1));
@@ -938,6 +946,7 @@ static void WindowCreate(WindowContext& context) {
 	}
 
 	RefreshDisplayLuminance(context.window);
+	RefreshDisplayHz(context.window);
 	SDL_SetWindowPosition(context.window, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
 	MarkGamescopeWindow(context.window);
 	HostInputInit(context.window);

@@ -13,6 +13,7 @@
 #include "common/subsystems.h"
 #include "common/systemInfo.h"
 #include "common/threads.h"
+#include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/window.h"
@@ -28,6 +29,7 @@
 #include "loader/additionalContent.h"
 #include "loader/runtimeLinker.h"
 #include "loader/systemContent.h"
+#include "profileCounts.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -160,6 +162,7 @@ static void Init(const Config::ConfigOptions& cfg, const std::filesystem::path& 
 	if (Common::File::IsFileExisting(param_json)) {
 		Loader::SystemContentLoadParamSfo(param_json);
 	}
+	NativeUpscaler::ReadTitleFiles();
 	if (cfg.splash_enabled) {
 		Libs::Graphics::InitializeSplashScreen(sce_sys, overlay);
 	}
@@ -243,6 +246,10 @@ void Run(const RunOptions& options) {
 	if (!title_id.empty()) {
 		Log::WriteToConsoleAndLog(fmt::format("Title ID: {}\n", title_id));
 	}
+	if (ProfileCounts::kCounts) {
+		Log::WriteToConsoleAndLog("This emulator " KYTY_PROFILE_COUNTS_MARK "\n");
+	}
+	ProfileCounts::Start(title_id);
 
 	int ok = atexit(KytyClose);
 	EXIT_NOT_IMPLEMENTED(ok != 0);

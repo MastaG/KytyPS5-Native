@@ -814,30 +814,21 @@ void TestAddContent(const std::filesystem::path& root) {
   std::array<char, 32> init {}, boot {};
   Check(initialize(init.data(), boot.data()) == OK, "initialize add-on entitlements");
   uint32_t count = 0;
-  Check(list(0, nullptr, 0, &count) == OK && count == 68,
-        "query existing and detected add-ons together");
-  Check(list(0, nullptr, 1, &count) == OK && count == 68,
+  Check(list(0, nullptr, 0, &count) == OK && count == 65, "query the detected add-ons");
+  Check(list(0, nullptr, 1, &count) == OK && count == 65,
         "count-only query ignores output capacity");
-  Check(list(1, nullptr, 0, &count) == OK && count == 68,
+  Check(list(1, nullptr, 0, &count) == OK && count == 65,
         "existing service-label handling remains unchanged");
   std::array<Info, 5> info {};
   info[4].package_type = 99;
-  Check(list(0, info.data(), 4, &count) == OK && count == 68 && info[4].package_type == 99,
+  Check(list(0, info.data(), 4, &count) == OK && count == 65 && info[4].package_type == 99,
         "truncated entitlement list reports total and respects output capacity");
-  constexpr std::array<const char*, 3> existing {"85y-je", "5d5c48", "_mtqu6"};
   Info single {};
-  for (size_t i = 0; i < existing.size(); ++i) {
-    Check(std::strcmp(info[i].label.data, existing[i]) == 0 &&
-              info[i].package_type == 3 && info[i].download_status == 4 &&
-              get(1, &info[i].label, &single) == OK &&
-              std::memcmp(&single, &info[i], sizeof(single)) == 0,
-          "PPSA04264 entitlements retain their order, metadata, and individual lookups");
-  }
-  Check(std::strcmp(info[3].label.data, label(0).c_str()) == 0 &&
-            info[3].package_type == 2 && info[3].download_status == 4 &&
-            get(0, &info[3].label, &single) == OK &&
-            std::memcmp(&single, &info[3], sizeof(single)) == 0,
-        "detected add-ons follow existing entitlements with matching individual lookups");
+  Check(std::strcmp(info[0].label.data, label(0).c_str()) == 0 &&
+            info[0].package_type == 2 && info[0].download_status == 4 &&
+            get(0, &info[0].label, &single) == OK &&
+            std::memcmp(&single, &info[0], sizeof(single)) == 0,
+        "detected add-ons have matching individual lookups");
   Label missing {};
   std::memcpy(missing.data, "MISSING000000000", 16);
   MountPoint point {};
@@ -847,11 +838,11 @@ void TestAddContent(const std::filesystem::path& root) {
   Check(mount(0, nullptr, &point) == static_cast<int>(0x80d90002u) &&
             list(0, nullptr, 0, nullptr) == static_cast<int>(0x817d0002u),
         "null add-on parameters return parameter errors");
-  Check(mount(0, &info[3].label, &point) == OK &&
+  Check(mount(0, &info[0].label, &point) == OK &&
             !std::string_view(point.data).ends_with('/'),
         "mount owned add-on without trailing slash");
   MountPoint repeated {};
-  Check(mount(0, &info[3].label, &repeated) == static_cast<int>(0x80d90003u),
+  Check(mount(0, &info[0].label, &repeated) == static_cast<int>(0x80d90003u),
         "duplicate mount reports BUSY");
   const std::string mounted_file = std::string(point.data) + "/payload.txt";
   const int fd = FileSystem::KernelOpen(mounted_file.c_str(), 0, 0);
@@ -893,14 +884,14 @@ void TestAddContent(const std::filesystem::path& root) {
       Common::ParseAddContent("LICENSE000000001=" + Common::PathToString(user_dir));
   Check(licensed && replaced && duplicate, "user add-ons parse with and without extra data");
   Loader::AddContentLoad(folder, {*duplicate, *licensed, *replaced}, "PPSA11111");
-  Check(list(0, nullptr, 0, &count) == OK && count == 69,
+  Check(list(0, nullptr, 0, &count) == OK && count == 66,
         "user add-ons replace detected labels and append new ones");
   Label user {};
   std::memcpy(user.data, "LICENSE000000001", 17);
   Check(get(0, &user, &single) == OK && single.package_type == 3 && single.download_status == 0 &&
             mount(0, &user, &point) == static_cast<int>(0x80d90005u),
         "last entry of a label wins and a license-only add-on has no extra data to mount");
-  Check(mount(0, &info[3].label, &point) == OK, "user add-on mounts its extra data");
+  Check(mount(0, &info[0].label, &point) == OK, "user add-on mounts its extra data");
   const std::string user_file = std::string(point.data) + "/payload.txt";
   const int user_fd = FileSystem::KernelOpen(user_file.c_str(), 0, 0);
   std::array<char, 12> user_payload {};
@@ -912,13 +903,7 @@ void TestAddContent(const std::filesystem::path& root) {
         "user add-on replaces the detected folder of its label");
 
   Loader::AddContentLoad(folder / "missing", {}, "PPSA11111");
-  Check(list(0, info.data(), 4, &count) == OK && count == 3,
-        "missing add-ons folder retains PPSA04264 entitlements");
-  for (size_t i = 0; i < existing.size(); ++i) {
-    Check(std::strcmp(info[i].label.data, existing[i]) == 0 &&
-              get(0, &info[i].label, &single) == OK,
-          "PPSA04264 entitlement lookup works without detected add-ons");
-  }
+  Check(list(0, info.data(), 4, &count) == OK && count == 0, "a missing add-ons folder has none");
 }
 
 void TestSaveOpenVisibility() {

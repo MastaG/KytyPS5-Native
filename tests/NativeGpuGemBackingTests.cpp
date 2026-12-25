@@ -1,6 +1,7 @@
 #include "graphics/native_gpu/gemBacking.h"
 #include "graphics/native_gpu/nativeKfd.h"
 
+#include <cstdarg>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -376,7 +377,18 @@ int main() {
 		         static_cast<uint32_t>(all.size()));
 		Check(tail[0] == 0, "a GPU write to a non-resident block must not reach the view");
 		Check(gem->DummyWritten(), "DummyWritten must report the stray GPU write");
+		{ // a short read says whether another attempt could help: not where nothing is mapped, nor past the end of a view
+			uint32_t word[2] {};
+			bool     busy = true;
+			Check(gem->TryReadGuest(tail_va, word, 4, &busy) == 4 && !busy, "TryReadGuest of a view failed");
+			busy = true;
+			Check(gem->TryReadGuest(tail_va + 0x10000 - 4, word, 8, &busy) == 4 && !busy, "a read past a view's end must not count as busy");
+			busy = true;
+			Check(gem->TryReadGuest(0x10000, word, 4, &busy) == 0 && !busy, "an unmapped address must not count as busy");
+		}
+		Check(!gem->GuestRangeResident(tail_va, 0x10000), "the tail block must not count as resident yet");
 		Check(gem->PromoteGuestRange(tail_va, 0x10000) == 1, "PromoteGuestRange must promote the tail block");
+		Check(gem->GuestRangeResident(tail_va, 0x10000), "the promoted tail block must count as resident");
 		all = gem->CreatedHandles();
 		RunStore(fd, ctx, ib, code, tail_va, 0x77000000u, 0x10000 / 256, all.data(),
 		         static_cast<uint32_t>(all.size()));

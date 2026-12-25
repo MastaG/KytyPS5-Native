@@ -1049,6 +1049,40 @@ void WwatchArm(uint64_t x);
 void WwatchGpuWrite(uint64_t addr, uint64_t bytes, uint64_t value, bool compute, bool gpu);
 bool FlattenIndirectBuffers(std::span<const uint32_t> in, std::vector<uint32_t>* out, std::string* why = nullptr,
                             std::vector<SourcePiece>* pieces = nullptr, std::vector<uint32_t>* marks = nullptr);
+// What the CP has left to run of a command buffer at a point in it: the rest of each buffer it is in, the outermost
+// first. It runs the last one to its end, then goes on in the one before it.
+struct BufferTail {
+	std::span<const uint32_t> words;
+	uint32_t                  depth = 0; // calls the CP is in (0: the top buffer and those it chains to)
+};
+// What stopped FlattenTails.
+struct TailStop {
+	std::string     why;                // empty: nothing did
+	const uint32_t* at     = nullptr;   // the packet
+	const uint32_t* rewind = nullptr;   // the state dword of a REWIND the title has not set valid yet: the CP waits there
+	uint32_t        open   = ~0u;       // where in `out` a COND_EXEC begins whose range the stop is in: its count is not right yet
+	// Where the CP would go on if the buffer the stop is in ended there: behind the call, or behind the COND_EXEC's range the
+	// call is in.
+	std::vector<BufferTail> callers;
+};
+// FlattenIndirectBuffers for the rest of a buffer. On false `out` holds what lies in front of what stopped it: also words
+// that begin no packet, and a REWIND not set valid, which it does not wait for.
+bool FlattenTails(std::span<const BufferTail> tails, std::vector<uint32_t>* out, TailStop* stop, std::vector<SourcePiece>* pieces);
+// Moves `tails` on by the first `dwords` dwords of what FlattenTails makes of them, a packet's boundary there; false
+// when it is none, or they end before it.
+bool AdvanceTails(std::vector<BufferTail>* tails, size_t dwords);
+// Where a stretch of commands can be cut. `bad`: its first dword that begins no whole packet (its size when there is
+// none). `end`: the last cut up to there; `wait`: the last one right behind a wait on memory, 0 without one: what the CP
+// reads behind a wait may be written only once the wait is over. Never inside a COND_EXEC's range, a predicated range or
+// the group of a WaitUntilSafeForRendering. `next`: the first cut behind the packet at dword `at`, 0 without one. Type-2
+// fillers, which the translator does not take, become the one-dword NOP.
+struct RestCut {
+	uint32_t wait = 0;
+	uint32_t end  = 0;
+	uint32_t bad  = 0;
+	uint32_t next = 0;
+};
+RestCut CutRest(std::span<uint32_t> flat, uint32_t at = ~0u);
 // KYTY_NATIVE_GPU_STALE_CHECK=MS (diagnostics): FlattenIndirectBuffers keeps what it took from guest memory and reads it
 // again MS ms later through `reader` (bytes copied), logging what the title changed in between.
 using StaleCheckReader = uint64_t (*)(uint64_t va, void* dst, uint64_t bytes);
@@ -1110,11 +1144,14 @@ extern std::atomic<double>   g_flatten_rewind_seen; // CLOCK_MONOTONIC s when th
 // Invoked once before WaitRewindValid sleeps on an invalid REWIND (so the backend can release an open gfx stream).
 using BeforeRewindWaitFn = void (*)();
 void SetBeforeRewindWait(BeforeRewindWaitFn fn);
-// KYTY_NATIVE_GPU_CHAIN_WAIT_MS in microseconds; 0, the default: off.
+// KYTY_NATIVE_GPU_CHAIN_WAIT_MS in microseconds (at most 10 s); 0, the default: off.
 int64_t ChainWaitUs();
-// Walks `*in` down its chains to `stop` (nullptr: the end) and returns the first label that a jump waits for
-// (WAIT_REG_MEM_64 for label == 1, then a chain to label + 8) and that is not set yet, with `*in` left at the block that waits on it, so the walk can go on from there; 0: none.
-uint64_t NextUnsetChainLabel(std::span<const uint32_t>* in, const uint32_t* stop);
+// Walks `*in` down its chains and returns the first label that a jump waits for (WAIT_REG_MEM_64 for label == 1, then an
+// INDIRECT_BUFFER to label + 8) and that is not set yet, with `*in` left at the block that waits on it, so the walk can
+// go on from there; 0: none up to `stop` (nullptr: the end) or the first REWIND the title has not set valid, whose control
+// word goes in `*rewind` (nullptr otherwise). The blocks of the top buffer and its chain only: not inside a buffer it
+// calls, nor behind libSceAgc's branch.
+uint64_t NextUnsetChainLabel(std::span<const uint32_t>* in, const uint32_t* stop, const uint32_t** rewind);
 // Cuts a flattened graphics buffer into [begin, end) chunks at packet boundaries, never splitting inside
 // COND_EXEC ranges, WaitFlipGroupDw sequences, or active SET_PREDICATION ranges.
 // When `guest_marks` is true, cuts at `marks` once a chunk reaches `guest_min_dw`, or when `max_guest_dw`
@@ -1698,6 +1735,11 @@ public:
 	// (superkeka aab8ba46a, SetBufferGoesOn) The next buffer is the rest of the one before (a DCB handed over in parts):
 	// what is done once per buffer is done (the passthrough's GL2 drop).
 	void SetBufferGoesOn(bool on) { m_buffer_goes_on = on; }
+	// The next buffer holds commands the title wrote while the job was running already (the rest of a DCB read again behind a
+	// wait): GL2 drops its lines first, as in front of a buffer's spans.
+	void SetDropGl2(bool on) { m_drop_gl2 = on; }
+	// The context push/pop slot after the last buffer (SafeForms::Options::slot_pushed).
+	[[nodiscard]] bool ContextPushed() const { return m_cx_pushed; }
 	// KYTY_NATIVE_GPU_LABEL_AHEAD for this translator's buffers (tests): 1 leaves a label release whose added
 	// write-backs a wait just ahead in the same buffer would take off again as the title wrote it, 0 gives it the
 	// write-backs and strips them in the copy; -1, the default, reads the variable.
@@ -1931,6 +1973,7 @@ private:
 	bool                         m_preamble_from_start = false; // SetPreambleFromStart
 	bool                         m_no_preamble         = false; // SetNoPreamble
 	bool                         m_buffer_goes_on      = false; // SetBufferGoesOn
+	bool                         m_drop_gl2            = false; // SetDropGl2
 	int                          m_label_ahead         = -1;    // SetLabelAhead
 	Pm4Translator(const Pm4Translator&) = default; // Clone
 	uint32_t                     m_direct_min_dw  = 0;

@@ -17,7 +17,6 @@ const reasonText = (code: string): string => {
   const text = (c: string) => catalog.reasons.find((r) => r.code === c)?.text || c;
   const colon = code.indexOf(":");
   const kind = colon < 0 ? code : code.slice(0, colon);
-  if (kind === "memory") return text("memory").replace("{mib}", code.slice(colon + 1).replace("+", ""));
   if (kind === "needs" || kind === "not_with") {
     const [row, value] = code.slice(colon + 1).split("=");
     const r = catalog.rows.find((x) => x.key === row);
@@ -32,9 +31,17 @@ const missingOf = (reason: string): MakoWhat | null =>
 // The option a value of the row's key stands for (Upscale to: the line 2160 is the 4K option's ""), and its label.
 const optionOf = (row: CatRow, value: string) =>
   row.options.find((o) => o.value === (row.menu_key === "KYTY_UPSCALE_OUTPUT" && value === "2160" ? "" : value));
+// An upscaler of Kyty's, by its menu-file value: any of the row's but the first, the game's own.
+export const isKytyUpscaler = (value: string): boolean =>
+  (catalog.rows.find((r) => r.key === "upscaler")?.options ?? []).slice(1).some((o) => o.value === value);
 const optionLabel = (row: CatRow, value: string) => optionOf(row, value)?.label ?? value;
 // The same for the "Default: ..." entry, where a label's own "(default)" would say it twice.
 const defaultLabel = (row: CatRow, value: string) => optionLabel(row, value).replace(" (default)", "").replace("(default, ", "(");
+// The Frame rate cap (its values are refreshes a frame stays on screen, less one) in fps, where the game can get one rate only. Where it can get
+// two, the catalog's labels name both.
+const inFps = (row: CatRow, rates: number[]): CatRow =>
+  row.key !== "fps_cap" || rates.length !== 1 ? row
+    : ({ ...row, options: row.options.map((o) => (o.value === "title" ? o : { ...o, label: `${Math.round(rates[0] / (Number(o.value) + 1))} fps` })) } as CatRow);
 // What the plan's fallbacks call a row that is not in the catalog.
 const FALLBACK_NAMES: Record<string, string> = { hdr: "HDR", present_mode: "Present mode" };
 const fallbackName = (row: string) =>
@@ -169,7 +176,7 @@ export function ImagePipelineSection(props: {
     catalog.rows
       // (Pro console mode is not listed here: it is a switch on the Flags page)
       .filter((r) => r.group === group && r.options.length > 0 && r.menu_key !== "KYTY_RENDER_RESOLUTION" && r.menu_key !== "KYTYPS5_TRINITY" && shown(r.key))
-      .map(item);
+      .map((r) => item(inFps(r, info.title_rates)));
   const advanced = rows("advanced");
   return (
     <>

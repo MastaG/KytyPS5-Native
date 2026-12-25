@@ -1,0 +1,175 @@
+// Fixed 2x at a fixed refresh rate: which refresh each picture gets (slotPace.h).
+#include "graphics/picture/framegen/slotPace.h"
+#include "picture/check.h"
+
+#include <cmath>
+#include <initializer_list>
+#include <limits>
+#include <string>
+#include <vector>
+
+using Picture::FrameGen::SlotPace;
+
+namespace {
+// A title's vblanks, `slots` refreshes of a display of `hz` apart, and flips at some of them.
+struct Screen {
+	double   hz    = 120;
+	int      slots = 1;
+	double   lead  = 0;
+	SlotPace pace {};
+	double   now   = 100;
+	int64_t  start = 0, last = -1;
+
+	void Vblank() {
+		now += slots / hz;
+		pace.Tick(now, slots, lead);
+		if (start == 0) start = pace.Slot(now);
+	}
+	// Flips after `every` vblanks each, over and over; the refreshes from one picture to the next, as text, from the `skip`th pair on.
+	std::string Row(std::initializer_list<int> every, int pairs, int skip = 60, double latency = 0) {
+		std::string          row;
+		std::vector<int64_t> at;
+		for (int i = 0; i < pairs; i++) {
+			for (int v = every.begin()[static_cast<size_t>(i) % every.size()]; v > 0; v--) Vblank();
+			const auto pair = pace.Flip(now, last);
+			CHECK(pair.real > last && pair.generated < pair.real && pair.real >= pace.Slot(now) && (pair.generated == SlotPace::kNone || pair.generated > last));
+			last = pair.real;
+			if (latency > 0) pace.Done(latency);
+			if (i < skip) continue;
+			if (pair.generated != SlotPace::kNone) at.push_back(pair.generated);
+			at.push_back(pair.real);
+		}
+		for (size_t i = 1; i < at.size(); i++) row += std::to_string(at[i] - at[i - 1]);
+		return row;
+	}
+};
+} // namespace
+
+PICTURE_TEST(SlotPaceEvenRates) {
+	CHECK((Screen {.hz = 60}.Row({2}, 66) == "11111111111"));              // 30 frames at 60 Hz
+	CHECK((Screen {.hz = 120, .slots = 2}.Row({2}, 66) == "22222222222")); // ... at 120 Hz, at every second vblank of a title that has 60
+	CHECK((Screen {.hz = 120}.Row({4}, 66) == "22222222222"));             // ... and of one that has 120
+	CHECK((Screen {.hz = 120, .slots = 2}.Row({1}, 66) == "11111111111")); // 60 at 120 Hz
+	const std::string forty = Screen {.hz = 120}.Row({3}, 66);
+	CHECK(forty == "12121212121" || forty == "21212121212");
+}
+
+PICTURE_TEST(SlotPaceShowsTheFlipAtOnce) { // a steady game waits for nothing: its generated picture has the refresh of the flip
+	Screen s {.hz = 60};
+	s.Row({2}, 40);
+	s.Vblank();
+	s.Vblank();
+	CHECK(s.pace.Flip(s.now, s.last).generated == s.pace.Slot(s.now));
+}
+
+PICTURE_TEST(SlotPaceNoRoomForBoth) { // every real frame is shown; generated ones are what is left out
+	CHECK((Screen {.hz = 60}.Row({1}, 70) == "111111111")); // 60 frames at 60 Hz: ten real ones, no other
+	Screen            s {.hz = 60};
+	const std::string row = s.Row({1, 2}, 80); // 40 at 60: a generated one in every second pair
+	CHECK(row == std::string(29, '1'));
+}
+
+PICTURE_TEST(SlotPaceJitter) { // flips that come now early, now late, are shown at the same distance all the same
+	for (const auto& every: {std::initializer_list<int> {2, 1, 2, 1}, {1, 1, 2, 1, 1, 1, 2}}) {
+		Screen            s {.hz = 120, .slots = 2};
+		const std::string row = s.Row(every, 160, 100);
+		CHECK(row.find_first_not_of("12") == std::string::npos);
+		CHECK(row.find("22") == std::string::npos);
+		s.Row({2}, 200); // steady again: what the jitter cost is given back, a flip is shown at once
+		s.Vblank();
+		s.Vblank();
+		CHECK(s.pace.Flip(s.now, s.last).generated == s.pace.Slot(s.now));
+	}
+}
+
+PICTURE_TEST(SlotPaceGeneratedLate) { // one that the GPU has too late for the flip's refresh, and everything behind it, goes a refresh later
+	for (const double latency: {0.003, 0.0055, 0.014}) {
+		Screen s {.hz = 120, .slots = 2, .lead = 0.0065};
+		CHECK(s.Row({2}, 66, 60, latency) == "22222222222");
+		s.Vblank();
+		s.Vblank();
+		const int64_t late = s.pace.Flip(s.now, s.last).generated - s.pace.Slot(s.now);
+		CHECK(late == (latency < 0.004 ? 0 : latency < 0.012 ? 1 : 2));
+	}
+	Screen s {.hz = 60, .lead = 0.012};
+	s.Row({2}, 66, 60, 0.0055);
+	const auto late = [&] {
+		s.Vblank();
+		s.Vblank();
+		const auto pair = s.pace.Flip(s.now, s.last);
+		s.last          = pair.real;
+		return pair.generated - s.pace.Slot(s.now);
+	};
+	CHECK(late() == 0);
+	s.pace.Done(0.02); // once
+	CHECK(late() == 0);
+	s.pace.Done(0.5); // a hang
+	s.pace.Done(-1);
+	CHECK(late() == 0);
+	s.pace.Done(0.02);
+	CHECK(late() == 1);
+	for (int i = 0; i < 40; i++) s.pace.Done(0.0055);
+	late(); // (the refresh of this flip was taken already)
+	CHECK(late() == 0);
+}
+
+PICTURE_TEST(SlotPaceClock) {
+	SlotPace p;
+	p.Tick(100, 2, 0);
+	CHECK(p.In(p.Slot(100) + 1, 100) == std::numeric_limits<double>::infinity()); // how long a refresh is, it does not know yet
+	for (int i = 1; i <= 60; i++) p.Tick(100 + i / 60.0, 2, 0);
+	const double  now  = 101;
+	const int64_t slot = p.Slot(now);
+	CHECK(std::abs(p.Period() - 1.0 / 120) < 1e-9 && p.Slot(now + 0.0082) == slot + 1 && p.Slot(now + 0.0079) == slot);
+	CHECK(std::abs(p.In(slot + 1, now) - 1.0 / 120) < 1e-9 && p.In(slot, now) == 0 && p.In(slot - 5, now) == 0);
+	CHECK(p.Slot(now + 1) == slot + 2);        // a vblank that comes late does not make it run on
+	p.Tick(now + 1, 1, 0);                     // another display: another unit, the count goes on
+	CHECK(p.Slot(now + 1) == slot + 2 && p.Period() == 0);
+	const auto first = p.Flip(now + 1, slot + 9); // behind what is waiting still
+	CHECK(first.generated == slot + 10 && first.real == slot + 11);
+}
+
+// 60 vblanks a second beside a display of 144 Hz: the slots begin 6 ms before each of the display's vblanks, wherever the title's lie.
+PICTURE_TEST(SlotPaceBesideTheDisplay) {
+	constexpr double kRefresh = 1.0 / 144, kPeriod = 1.0 / 60;
+	SlotPace         p;
+	const auto       tick = [&](double now) {
+		const double since = std::fmod(now - 100, kRefresh); // (the display has a vblank at 100)
+		p.Tick(now, kPeriod / kRefresh, kRefresh - since, kRefresh);
+	};
+	double  now  = 100.0005;
+	int64_t last = -1;
+	for (int i = 0; i < 300; i++, now += kPeriod) {
+		tick(now);
+		const int64_t on = p.Slot(now);
+		CHECK(p.In(on, now) == 0);
+		const double next = now + p.In(on + 1, now), before = kRefresh - std::fmod(next - 100, kRefresh);
+		CHECK(next > now && next <= now + 1.06 * kRefresh && std::abs(before - 0.006) < 1e-6);
+		CHECK(last < 0 || on - last == 2 || on - last == 3);
+		last = on;
+	}
+	CHECK(p.Slots() > 2.39 && p.Slots() < 2.41 && std::abs(p.Period() - kRefresh) < 1e-9);
+	p.Tick(now, 2, 0.004); // another display, which the title's vblanks follow: counted from them again, and never back
+	CHECK(p.Slot(now) >= last && p.Slots() == 2 && p.Period() == 0);
+}
+
+PICTURE_TEST(RoomForTwoPictures) {
+	using Picture::FrameGen::RoomForTwo;
+	const auto run = [](RoomForTwo& r, double interval, double shortest, bool follows, int flips) {
+		bool room = r.Room();
+		for (int i = 0; i < flips; i++) room = r.Flip(interval, shortest, follows);
+		return room;
+	};
+	for (const double hz: {60.0, 120.0}) {
+		RoomForTwo vrr, fixed;
+		CHECK(run(vrr, 2 / hz, 1 / hz, true, 100) && run(vrr, 1.92 / hz, 1 / hz, true, 100)); // half the rate, and a little more
+		CHECK(run(vrr, 1.8 / hz, 1 / hz, true, 29) && !run(vrr, 1.8 / hz, 1 / hz, true, 1));  // not at once
+		CHECK(!run(vrr, 1.92 / hz, 1 / hz, true, 100) && !run(vrr, 3 / hz, 1 / hz, true, 29) && run(vrr, 3 / hz, 1 / hz, true, 1));
+		CHECK(run(fixed, 1.15 / hz, 1 / hz, false, 100) && !run(fixed, 1.0 / hz, 1 / hz, false, 30) && !run(fixed, 1.15 / hz, 1 / hz, false, 100));
+		CHECK(run(fixed, 1.25 / hz, 1 / hz, false, 30));
+	}
+	RoomForTwo unknown;
+	CHECK(run(unknown, 0, 0.0083, true, 100) && run(unknown, 0.001, 0, true, 100)); // nothing is known: it tries
+	RoomForTwo mixed;
+	for (int i = 0; i < 200; i++) CHECK(run(mixed, i % 10 == 0 ? 0.03 : 0.009, 0.0083, true, 1)); // never thirty in a row
+}

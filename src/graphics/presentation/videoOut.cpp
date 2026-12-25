@@ -1,4 +1,6 @@
 #include "graphics/presentation/videoOut.h"
+#include "graphics/native_gpu/frameLedgerStamp.h"
+#include "graphics/native_gpu/frameLedgerWriters.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 
 #include "common/abi.h"
@@ -18,13 +20,17 @@
 #include "graphics/host_gpu/renderer/render.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/picture/control/cadenceSwitches.h"
 #include "graphics/presentation/displayVblank.h"
+#include "graphics/presentation/earlyFrame.h"
 #include "graphics/presentation/performanceOverlay.h"
+#include "graphics/presentation/presentLoop.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/renderDoc.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrr.h"
+#include "graphics/presentation/window/frameGenSetting.h"
 #include "graphics/presentation/window/directPresent.h"
 #include "graphics/presentation/postFx.h"
 #include "kernel/memory.h"
@@ -41,6 +47,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <fmt/format.h>
 #include <limits>
 #include <list>
@@ -251,8 +258,7 @@ struct VideoOutConfig {
 	int                                 bus         = 0;
 	VideoOutConfig*                     master      = nullptr;
 	uint32_t                            slave_count = 0;
-	int                                 flip_rate   = 0;
-	int                                 title_flip_rate = 0; // What the title asked for (VideoOutSetFlipRate).
+	int                                 title_flip_rate = -1; // What the title asked for (VideoOutSetFlipRate); -1: nothing yet. What holds: FlipRateOf.
 	uint32_t                            global_blend_space = 0; // VideoOutSetGlobalBlendSpace; nothing reads it yet
 	uint64_t                            output_mode = VIDEO_OUT_OUTPUT_MODE_DEFAULT;
 	float                               gamma       = 1.0f;
@@ -311,6 +317,9 @@ public:
 	                       size_t capacity = VIDEO_OUT_FLIP_QUEUE_CAPACITY, uint32_t timeout_us = 0);
 	// `vrr`: the vblank at monotonic second `now` is a VRR one (Vrr::Active), whose flips are due by time.
 	bool Flip(bool vrr = false, double now = 0);
+	// One refresh of the display before the next vblank, at a fixed rate: the frame of the flip that is due then is shown now if EarlyFrame wants it. The
+	// flip stays pending and is done at that vblank, by Flip, as if nothing had happened.
+	void ShowEarly();
 	// KYTY_VRR_TRACE: the submit and ready times (DirectNow) of the last flip Flip showed under VRR.
 	void LastShownTimes(double* submit, double* ready) {
 		Common::LockGuard lock(m_mutex);
@@ -386,6 +395,7 @@ private:
 		RequestState                state;
 		Graphics::Presenter::Frame* frame;
 		bool                        premultiplied_alpha;
+		bool                        shown; // ShowEarly presented `frame`, which is the presenter's again
 		// PrepareAhead copied `frame` while the request was still reserved: the surface it read.
 		uint64_t ahead_source;
 		// EOP flip reserved by SubmitEopFlip: the order in which its end-of-pipe release ran (its
@@ -399,7 +409,8 @@ private:
 		double   submit_time = 0; // KYTY_VRR_TRACE: DirectNow when the title submitted the flip
 		double   ready_time  = 0; // KYTY_VRR_TRACE: DirectNow when its frame was done (Ready)
 	};
-	double m_last_shown_submit = 0, m_last_shown_ready = 0;
+	double     m_last_shown_submit = 0, m_last_shown_ready = 0;
+	EarlyFrame m_early; // the main port's; the vblank thread alone
 	void SignalDoneLocked();
 	// A change that may let Flip show a group: wakes a VrrWait.
 	void VrrChangedLocked() {
@@ -744,10 +755,25 @@ static int DeleteVideoOutEvent(int handle, EventQueue::KernelEqueue eq, VideoOut
 	return result == LibKernel::KERNEL_ERROR_ENOENT ? OK : result;
 }
 
-// A flip is due once flip_rate + 1 vblanks have passed since the last flip, so a late frame flips
+// KYTY_FLIP_RATE=0|1|2 overrides the title's rate (0: a flip at every vblank, 1: every second, 2: every third);
+// anything else leaves the title's own. A title that caps itself at 30 fps (rate 1) on a host with room for more then
+// flips up to the vblank frequency; a title whose own timing follows its frame rate may then run fast. The in-game
+// menu (Upscaling page) switches it while the game runs: VideoOutSetFlipRateOverride.
+static std::atomic<int> g_flip_rate_override {[] {
+	const char* v = std::getenv("KYTY_FLIP_RATE");
+	return v != nullptr && v[0] >= '0' && v[0] <= '2' && v[1] == '\0' ? v[0] - '0' : -1;
+}()};
+
+// The flip rate that holds for a port, whether its title ever asks for one or not: the override, else the title's, else every vblank.
+static int FlipRateOf(const VideoOutConfig& cfg) {
+	const int forced = VideoOutFlipRateOverride();
+	return forced >= 0 ? forced : std::max(cfg.title_flip_rate, 0);
+}
+
+// A flip is due once FlipRateOf + 1 vblanks have passed since the last flip, so a late frame flips
 // at the next vblank.
 static bool IsFlipDueLocked(const VideoOutConfig& cfg) {
-	const auto interval = static_cast<uint64_t>(cfg.flip_rate) + 1;
+	const auto interval = static_cast<uint64_t>(FlipRateOf(cfg)) + 1;
 
 	return interval <= 1 || cfg.vblank_status.count - cfg.flip_vblank >= interval;
 }
@@ -755,6 +781,8 @@ static bool IsFlipDueLocked(const VideoOutConfig& cfg) {
 // Open ports whose title set another output mode than the default one (VideoOutConfigureOutput): what gives a title a
 // configured rate of 119 Hz or more (Vrr::TitleVblankHz).
 static std::atomic<int> g_high_rate_ports {0};
+// The flip rate the title set last (VideoOutTitleFlipRate); -1: none, or its port is closed. For the menu, which must not wait for a port.
+static std::atomic<int> g_title_flip_rate {-1};
 
 // Under the port's mutex.
 static void SetOutputModeLocked(VideoOutConfig& cfg, uint64_t mode) {
@@ -805,14 +833,14 @@ static int VrrAnchorMode() {
 constexpr double kVrrAnchorMax = 0.0005;
 
 static Vrr::Timing VrrTimingNow() {
-	return Vrr::MakeTiming(TitleVblankHzNow(), Vrr::DisplayHz());
+	return Vrr::MakeTiming(TitleVblankHzNow(), Vrr::PictureHz());
 }
 
 // With VRR the flip rate counts time, not vblanks, which then come with the frames
 // (Vrr::FlipDue). A tenth of a millisecond of slack covers the clock reads between the vblank thread's
 // wait and this check.
 static bool IsFlipDueLocked(const VideoOutConfig& cfg, double now, const Vrr::Timing& timing) {
-	return now + 1e-4 >= Vrr::FlipDue(cfg.vrr_flip_time, cfg.flip_rate, timing);
+	return now + 1e-4 >= Vrr::FlipDue(cfg.vrr_flip_time, FlipRateOf(cfg), timing);
 }
 
 static bool IsValidBufferIndex(int index) {
@@ -1113,7 +1141,7 @@ int VideoOutDriver::Impl::Open(int bus_type, int index) {
 		EXIT_IF(!config.events->vblank.empty());
 		EXIT_IF(!config.events->output_mode.empty());
 	}
-	EXIT_IF(config.flip_rate != 0);
+	EXIT_IF(config.title_flip_rate != -1);
 	for (const auto& buffer: config.buffers) {
 		EXIT_IF(buffer.Occupied());
 	}
@@ -1170,8 +1198,9 @@ bool VideoOutDriver::Impl::Close(int handle) {
 				vblank_events      = std::move(config.events->vblank);
 				output_mode_events = std::move(config.events->output_mode);
 			}
-			config.flip_rate   = 0;
-			config.title_flip_rate = 0;
+			if (std::exchange(config.title_flip_rate, -1) >= 0) {
+				g_title_flip_rate.store(-1, std::memory_order_relaxed);
+			}
 			master             = config.master;
 			config.master      = nullptr;
 
@@ -1183,6 +1212,9 @@ bool VideoOutDriver::Impl::Close(int handle) {
 				}
 			}
 			for (auto& buffer: config.buffers) {
+				if (Picture::LedgerOn() && buffer.Occupied() && config.bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+					Picture::TheFlipLedger().RemoveSurface(buffer.data_address);
+				}
 				buffer = VideoOutBuffer {};
 			}
 			for (auto& group: config.groups) {
@@ -1294,36 +1326,23 @@ static double DirectNow();
 double VideoOutDriver::Impl::VrrWaitForVblank(std::stop_token& token, double last_vblank, bool& for_flip,
                                               double& scheduled) {
 	const auto timing = VrrTimingNow();
-	// FSR 3 dynamic frame generation (Presenter::FrameGenDynamic): a flip only queues its frame and FrameGenTick shows
-	// a real or generated frame per vblank, counting vblanks as time. So the vblanks come one period apart, not for
-	// the flips (a flip is taken at the next one).
-	const bool dynamic_fg = m_presenter.FrameGenDynamic();
-	// A flip the last vblank came for but did not show (its port closed meanwhile) waits for the next
-	// change of the queue, so the vblanks do not follow it every millisecond.
-	for (;;) {
-		uint64_t     serial  = 0;
-		bool         pending = false;
-		double       due     = m_flip_queue.VrrShowableAt(timing, serial, pending);
-		if (serial == m_vrr_skip_serial || dynamic_fg) {
-			due = std::numeric_limits<double>::infinity();
-		}
-		if (dynamic_fg) pending = false;
-		const double next = Vrr::NextVblank(last_vblank, due, pending, timing);
-		const double now  = DirectNow();
-		if (now >= next || token.stop_requested()) {
-			for_flip  = due <= next;
-			scheduled = next;
-			return now;
-		}
-		// MAKO FG's paced 2x (makoFrameGen.h KYTY_MAKO_FG_PACE): the real frame behind a generated one, at its time,
-		// between flips; not a vblank for the title. (+inf otherwise: nothing changes.)
-		const double real_in = m_presenter.PendingFrameIn(timing.min_frame);
-		if (real_in <= 0) {
-			(void)m_presenter.PresentPendingFrame();
-			continue;
-		}
-		m_flip_queue.VrrWait(serial, std::min(next, now + real_in));
-	}
+	uint64_t   serial = 0;
+	const auto next_flip = [&] {
+		VrrFlip flip;
+		flip.due = m_flip_queue.VrrShowableAt(timing, serial, flip.pending);
+		// A flip the last vblank came for but did not show (its port closed meanwhile) waits for the next
+		// change of the queue, so the vblanks do not follow it every millisecond.
+		if (serial == m_vrr_skip_serial) flip.due = std::numeric_limits<double>::infinity();
+		return flip;
+	};
+	const auto wait = [&](double until) {
+		if (!token.stop_requested()) m_flip_queue.VrrWait(serial, until);
+		return !token.stop_requested();
+	};
+	const VrrVblank vblank = WaitForVrrVblank(m_presenter, timing, last_vblank, next_flip, DirectNow, wait);
+	for_flip               = vblank.for_flip;
+	scheduled              = vblank.scheduled;
+	return vblank.at;
 }
 
 void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
@@ -1401,8 +1420,9 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 			// A direct flip held back until it is due goes to the display at its vblank.
 			bool presented = m_flip_queue.PumpDirect();
 			presented |= m_flip_queue.Flip(true, at);
-			// FSR 3 dynamic frame generation: this vblank's image (as on the fixed-rate path below).
-			if (m_presenter.FrameGenDynamic()) presented = m_presenter.FrameGenTick() || presented;
+			// Frame generation, as on the fixed-rate path below: at the dynamic cadence this vblank's image; at 2x nothing is shown here, but
+			// what has to go for lack of memory goes, though the game does not flip.
+			presented = m_presenter.FrameGenTick() || presented;
 			// KYTY_VRR_TRACE=<file> (diagnostic, read once): one CSV row per VRR vblank: when the thread woke, when the
 			// vblank was scheduled, the time it counts from, whether it came for a flip and showed one, and for a shown
 			// flip when the title submitted it and when its frame was done. Buffered, closed at exit; ~60 rows a second.
@@ -1434,9 +1454,17 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 			continue;
 		}
 		const auto sleep_begin = Clock::now();
-		if (total_wait.count() > 0) {
-			Common::Thread::SleepNano(static_cast<uint64_t>(total_wait.count()));
-		}
+		// Without it a plain frame may go out one refresh before the vblank of its flip, where a vblank lasts several (earlyFrame.h).
+		const bool        early_on  = Picture::Control::ReadPaceSettings().mode != Picture::FrameGen::PaceMode::Off;
+		const int         refreshes = Vrr::RefreshesPerVblank(hz, Vrr::PictureHz());
+		const auto        refresh   = std::chrono::duration_cast<std::chrono::nanoseconds>(period) / refreshes;
+		const bool        early     = early_on && refreshes > 1 && !Graphics::FrameGen::Enabled() && !Vrr::InUseOnDisplay();
+		WaitForFixedVblank(m_presenter, [&] { return std::chrono::nanoseconds(total_wait - (Clock::now() - sleep_begin)); }, refresh, early,
+		                   [this] { m_flip_queue.ShowEarly(); },
+		                   [&token](std::chrono::nanoseconds time) {
+			                   Common::Thread::SleepNano(static_cast<uint64_t>(time.count()));
+			                   return !token.stop_requested();
+		                   });
 		if (token.stop_requested()) {
 			break;
 		}
@@ -1445,14 +1473,12 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 		total_wait -= frame_begin - sleep_begin;
 
 		VblankBegin();
-		// Frame generation 2x: the real frame whose generated frame the previous tick showed comes first;
-		// a flip waiting meanwhile is shown at the next tick (so the title runs at half the refresh rate).
-		bool presented = m_presenter.PresentPendingFrame();
-		if (!presented) {
-			presented = m_flip_queue.Flip();
-			// Dynamic frame generation: a flip only queued its frame; this vblank's image is presented here.
-			presented = m_presenter.FrameGenTick() || presented;
-		}
+		const uint32_t shown_hz = Vrr::DisplayHz();
+		DisplayVblank::Reading display;
+		const bool             known  = Graphics::FrameGen::Enabled() && !Vrr::InUseOnDisplay() && DisplayVblank::Read(&display);
+		const FixedVblank      vblank = VblankAt(std::chrono::duration<double>(frame_begin.time_since_epoch()).count(), std::chrono::duration<double>(period).count(), refreshes,
+		                                         Vrr::PictureHz(), known ? &display : nullptr, Vrr::ByDisplay());
+		bool presented = AtFixedVblank(m_presenter, vblank, [this] { return m_flip_queue.Flip(); });
 		if (!presented && m_presenter.NeedsSystemOverlayRefresh() && OverlayFrameReady()) {
 			if (!m_presenter.PresentLastFrame()) {
 				m_presenter.Present(m_presenter.PrepareBlankFrame(width, height, true));
@@ -1477,13 +1503,12 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 		total_wait += period - (Clock::now() - frame_begin);
 		// A tick that came on time keeps its lead to the display's vblank (DisplayVblank); one that is
 		// catching up says nothing about the timer's phase.
-		if (const double lead = DisplayVblank::Lead(); lead > 0 && on_time) {
+		if (const auto follow = DisplayVblank::Chosen(); follow.follow && on_time) {
 			DisplayVblank::Reading display;
-			if (DisplayVblank::Read(&display)) {
-				const double tick = std::chrono::duration<double>(frame_begin.time_since_epoch()).count();
-				const double step = DisplayVblank::Correction(tick, std::chrono::duration<double>(period).count(), display, lead, 0.0005);
-				total_wait += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(step));
-			}
+			const bool             read = DisplayVblank::Read(&display);
+			const double           tick = std::chrono::duration<double>(frame_begin.time_since_epoch()).count();
+			const double step = DisplayVblank::Step(tick, std::chrono::duration<double>(period).count(), read ? &display : nullptr, Vrr::InUseOnDisplay(), shown_hz, follow.lead);
+			total_wait += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(step));
 		}
 		if (total_wait.count() < 0) {
 			Common::DebugCounters::Add(Common::DebugCounters::Counter::LateVblanks);
@@ -1822,10 +1847,12 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 	bool                premultiplied_alpha = false;
 	uint64_t            video_out_format    = 0;
 	bool                headset             = false;
+	bool                main                = false;
 	{
 		Common::LockGuard lock(cfg->mutex);
 		current = cfg->generation == generation;
 		headset = cfg->bus == VIDEO_OUT_BUS_TYPE_HMD2_MAIN;
+		main    = cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN;
 		special = special || (headset && !cfg->buffers[index].Occupied());
 		if (current && !special) {
 			const auto& surface = cfg->buffers[index];
@@ -1841,6 +1868,7 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 			                       VIDEO_OUT_BUFFER_ATTRIBUTE_OPTION_ALPHA_PREMULTIPLIED) != 0;
 		}
 	}
+	const uint64_t registered = source_info.data.address; // (below it may become the plain copy's)
 	if (!current) {
 		Common::LockGuard lock(m_mutex);
 		const auto        request =
@@ -1887,7 +1915,20 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 		}
 		// Frame generation: the guides of this flip's frame, copied now or ahead (PrepareAhead). The tag
 		// FgFlipGuides reads was set at the flip's interrupt (TakeEopFlip), which comes before this either way.
-		m_presenter.SetFrameGuides(*frame, NativeUpscaler::FgFlipGuides(source_info.data.address, index));
+		// This is the only place that decides whose they are: both generators take what the frame says.
+		const uint64_t     today = NativeUpscaler::FgFlipGuides(source_info.data.address, index);
+		Picture::FlipFrame ledger;
+		if (Picture::LedgerOn() && main) {
+			ledger = Picture::LedgerCompare(request_id, registered, today);
+			Picture::LedgerWritersFlip(ledger);
+			if (Picture::LedgerStampOn()) {
+				Picture::StampNames(request_id, ledger.shown);
+				if (ahead == nullptr) { // (else PrepareAhead has had it read)
+					m_presenter.ReadStamp(buffer, *frame, request_id, Picture::FrameStamp().Ways());
+				}
+			}
+		}
+		m_presenter.SetFrameGuides(*frame, Picture::LedgerGuides(ledger, today));
 		Graphics::NativeGpu::ShadowFlipStats(
 		    std::chrono::duration<double>(std::chrono::steady_clock::now() - prepare_t0).count());
 		if (headset) {
@@ -1977,6 +2018,9 @@ bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 	                                              Graphics::NativeGpu::PrimaryRendering());
 	Graphics::NativeGpu::ShadowYieldGfxRing();
 	auto* frame = &m_presenter.PrepareFrame(buffer, source_info, video_out_format, false);
+	if (Picture::LedgerStampOn() && cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+		m_presenter.ReadStamp(buffer, *frame, request_id, Picture::FrameStamp().Ways());
+	}
 
 	Common::LockGuard lock(m_mutex);
 	const auto        by_id = [request_id](const auto& r) { return r.id == request_id; };
@@ -2273,7 +2317,7 @@ double FlipQueue::VrrShowableAt(const Vrr::Timing& timing, uint64_t& serial, boo
 	for (auto* cfg: cfgs) {
 		if (cfg != nullptr) {
 			Common::LockGuard lock(cfg->mutex);
-			due = std::min(due, Vrr::FlipDue(cfg->vrr_flip_time, cfg->flip_rate, timing));
+			due = std::min(due, Vrr::FlipDue(cfg->vrr_flip_time, FlipRateOf(*cfg), timing));
 		}
 	}
 	return due;
@@ -2382,7 +2426,7 @@ bool FlipQueue::Flip(bool vrr, double now) {
 		if (r.cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN &&
 		    g_headset_mirror.load(std::memory_order_relaxed)) {
 			hidden = r.frame;
-		} else {
+		} else if (!r.shown) {
 			const bool headset    = r.cfg->bus == VIDEO_OUT_BUS_TYPE_HMD2_MAIN;
 			layers[layer_count++] = {r.frame, headset ? VIDEO_OUT_BUS_TYPE_MAIN : r.cfg->bus,
 			                         r.premultiplied_alpha};
@@ -2415,6 +2459,9 @@ bool FlipQueue::Flip(bool vrr, double now) {
 		}
 		auto&     r        = *it;
 		const int previous = r.cfg->flip_status.currentBuffer;
+		if (r.cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+			m_early.Flipped(r.cfg->vblank_status.count - r.cfg->flip_vblank, r.shown);
+		}
 		r.cfg->flip_vblank = r.cfg->vblank_status.count;
 		if (vrr) {
 			r.cfg->vrr_flip_time = now;
@@ -2477,6 +2524,42 @@ bool FlipQueue::Flip(bool vrr, double now) {
 		}
 	}
 	return due;
+}
+
+void FlipQueue::ShowEarly() {
+	m_mutex.Lock();
+	const uint64_t group = ShowableGroupLocked();
+	Request*       only  = nullptr; // a flip of the main port, by itself
+	for (auto& r: m_requests) {
+		if (r.group == group && group != 0) {
+			only = only == nullptr && r.id == group && r.cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN && r.frame != nullptr ? &r : nullptr;
+			if (only == nullptr) break;
+		}
+	}
+	if (only == nullptr || g_headset_mirror.load(std::memory_order_relaxed)) {
+		m_mutex.Unlock();
+		return;
+	}
+	only->state     = RequestState::Presenting; // (Cancel waits for it, as in Flip)
+	const Request r = *only;
+	m_mutex.Unlock();
+
+	bool show = false;
+	{
+		Common::LockGuard lock(r.cfg->mutex);
+		show = r.cfg->generation == r.generation && !r.cfg->last_shown_direct && m_early.May(r.cfg->vblank_status.count - r.cfg->flip_vblank, FlipRateOf(*r.cfg));
+	}
+	if (show) {
+		const Graphics::Presenter::Layer layer {r.frame, r.cfg->bus, r.premultiplied_alpha};
+		m_presenter.Present(std::span(&layer, 1));
+	}
+
+	Common::LockGuard lock(m_mutex);
+	const auto        it = std::find_if(m_requests.begin(), m_requests.end(), [&r](const auto& o) { return o.id == r.id; });
+	it->state            = RequestState::Ready;
+	it->shown            = show;
+	it->frame            = show ? nullptr : r.frame;
+	SignalDoneLocked();
 }
 
 bool FlipQueue::OlderUnsentOnPort(const Request& r) const {
@@ -2626,7 +2709,7 @@ bool FlipQueue::PumpDirectLocked(VideoOutConfig& cfg, double now) {
 		// FIFO by target MSC: each flip stays on screen for at least `interval` vblanks (the flip
 		// rate), the next free vblank when nothing is queued; an immediate (HSYNC) flip goes at once.
 		// Under VRR time keeps the flip rate (above), and the flip goes at the next free vblank.
-		const uint64_t interval = vrr ? 1 : static_cast<uint64_t>(cfg.flip_rate) + 1;
+		const uint64_t interval = vrr ? 1 : static_cast<uint64_t>(FlipRateOf(cfg)) + 1;
 		const uint64_t last_msc = m_direct->LastMsc();
 		uint64_t       target   = 0;
 		if (!async && cfg.direct_last_target != 0) {
@@ -2986,15 +3069,6 @@ KYTY_SYSV_ABI void VideoOutSetBufferAttribute2(VideoOutBufferAttribute2* attribu
 	attribute->dcc_control                 = dcc_control;
 }
 
-// KYTY_FLIP_RATE=0|1|2 overrides the title's rate (0: a flip at every vblank, 1: every second, 2: every third);
-// anything else leaves the title's own. A title that caps itself at 30 fps (rate 1) on a host with room for more then
-// flips up to the vblank frequency; a title whose own timing follows its frame rate may then run fast. The in-game
-// menu (Upscaling page) switches it while the game runs: VideoOutSetFlipRateOverride.
-static std::atomic<int> g_flip_rate_override {[] {
-	const char* v = std::getenv("KYTY_FLIP_RATE");
-	return v != nullptr && v[0] >= '0' && v[0] <= '2' && v[1] == '\0' ? v[0] - '0' : -1;
-}()};
-
 uint32_t VideoOutVblankHz() {
 	return TitleVblankHzNow();
 }
@@ -3006,26 +3080,13 @@ int VideoOutFlipRateOverride() {
 void VideoOutSetFlipRateOverride(int rate) {
 	rate = rate >= 0 && rate <= 2 ? rate : -1;
 	g_flip_rate_override.store(rate, std::memory_order_release);
-	for (int handle = 1; handle < VideoOutDriver::Impl::VIDEO_OUT_NUM_MAX; handle++) {
-		if (auto* ctx = DriverState().Get(handle); ctx != nullptr) {
-			Common::LockGuard lock(ctx->mutex);
-			ctx->flip_rate = rate >= 0 ? rate : ctx->title_flip_rate;
-			if (LogFlips()) {
-				std::fprintf(stderr, "flip [%.2f]: rate %d (menu; the title asked for %d)\n", FlipLogMs(), ctx->flip_rate,
-				             ctx->title_flip_rate);
-			}
-		}
+	if (LogFlips()) {
+		std::fprintf(stderr, "flip [%.2f]: rate %d (menu; the title asked for %d)\n", FlipLogMs(), rate, VideoOutTitleFlipRate());
 	}
 }
 
 int VideoOutTitleFlipRate() {
-	for (int handle = 1; handle < VideoOutDriver::Impl::VIDEO_OUT_NUM_MAX; handle++) {
-		if (auto* ctx = DriverState().Get(handle); ctx != nullptr) {
-			Common::LockGuard lock(ctx->mutex);
-			return ctx->title_flip_rate;
-		}
-	}
-	return -1;
+	return g_title_flip_rate.load(std::memory_order_relaxed);
 }
 
 KYTY_SYSV_ABI int VideoOutSetFlipRate(int handle, int rate) {
@@ -3042,15 +3103,13 @@ KYTY_SYSV_ABI int VideoOutSetFlipRate(int handle, int rate) {
 		return VIDEO_OUT_ERROR_INVALID_VALUE;
 	}
 
-	const int forced = VideoOutFlipRateOverride();
-	if (forced >= 0 && forced != rate) {
-		LOGF("\trate %d from the title, %d by KYTY_FLIP_RATE\n", rate, forced);
-	}
-
 	Common::LockGuard lock(ctx->mutex);
 	ctx->title_flip_rate = rate;
-	ctx->flip_rate       = forced >= 0 ? forced : rate;
-	rate                 = ctx->flip_rate;
+	g_title_flip_rate.store(rate, std::memory_order_relaxed);
+	if (const int holds = FlipRateOf(*ctx); holds != rate) {
+		LOGF("\trate %d from the title, %d by KYTY_FLIP_RATE\n", rate, holds);
+		rate = holds;
+	}
 	if (LogFlips()) {
 		std::fprintf(stderr, "flip [%.2f]: rate %d (a flip every %d vblanks)\n", FlipLogMs(), rate, rate + 1);
 	}
@@ -3274,6 +3333,7 @@ KYTY_SYSV_ABI int VideoOutRegisterBuffers2(int handle, int set_index, int buffer
 	};
 	std::vector<VideoOutBuffer> registrations;
 	registrations.reserve(static_cast<size_t>(buffer_num));
+	std::array<uint64_t, VIDEO_OUT_BUFFER_NUM_MAX> sizes {};
 
 	for (int i = 0; i < buffer_num; i++) {
 		LOGF("\t buffers[%d]: data=%p metadata=%p\n", i, buffers[i].data, buffers[i].metadata);
@@ -3291,7 +3351,7 @@ KYTY_SYSV_ABI int VideoOutRegisterBuffers2(int handle, int set_index, int buffer
 		if (!headset) {
 			AddNativeDisplayCopy(group, registrations.back(), &ctx->labels[static_cast<size_t>(buffer_index_start + i)]);
 		}
-		(void)group.ImageInfo(registrations.back());
+		sizes[static_cast<size_t>(i)] = group.ImageInfo(registrations.back()).data.size;
 	}
 
 	// Direct presentation (KYTY_DIRECT_PRESENT=1): before the port's lock (MakeDirectSlot).
@@ -3385,6 +3445,9 @@ KYTY_SYSV_ABI int VideoOutRegisterBuffers2(int handle, int set_index, int buffer
 			stale_slots[static_cast<size_t>(i)]  = ctx->direct[buffer_index_start + i];
 			ctx->direct[buffer_index_start + i]  = direct_slots[static_cast<size_t>(i)];
 			const auto& buffer                   = registrations[static_cast<size_t>(i)];
+			if (Picture::LedgerOn() && ctx->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+				Picture::TheFlipLedger().AddSurface(buffer.data_address, sizes[static_cast<size_t>(i)]);
+			}
 			LOGF("\tbuffers[%d] = %016" PRIx64 " metadata = %016" PRIx64 " dcc = %08" PRIx32 "\n",
 			     buffer_index_start + i, buffer.data_address, buffer.metadata_address,
 			     attribute->dcc_control);
@@ -3443,7 +3506,11 @@ KYTY_SYSV_ABI int VideoOutSubmitChangeBufferAttribute2(int handle, int set_index
 			const auto& buffer = ctx->buffers[static_cast<size_t>(i)];
 			if (buffer.group_index == set_index) {
 				AddNativeDisplayCopy(replacement, buffer, &ctx->labels[static_cast<size_t>(i)]);
-				(void)replacement.ImageInfo(buffer);
+				const uint64_t size = replacement.ImageInfo(buffer).data.size;
+				if (Picture::LedgerOn() && ctx->bus == VIDEO_OUT_BUS_TYPE_MAIN) { // (the same registration: its size may have grown)
+					Picture::TheFlipLedger().AddSurface(buffer.data_address, size);
+					Picture::TheFlipLedger().RemoveSurface(buffer.data_address);
+				}
 			}
 		}
 		ctx->groups[set_index] = replacement;
@@ -3533,6 +3600,9 @@ KYTY_SYSV_ABI int VideoOutUnregisterBuffers(int handle, int set_index) {
 		for (int i = 0; i < VIDEO_OUT_BUFFER_NUM_MAX; i++) {
 			if (ctx->buffers[i].group_index == set_index) {
 				Graphics::NativeGpu::ShadowRemoveDisplayCopy(reinterpret_cast<uint64_t>(&ctx->labels[static_cast<size_t>(i)]));
+				if (Picture::LedgerOn() && ctx->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+					Picture::TheFlipLedger().RemoveSurface(ctx->buffers[i].data_address);
+				}
 				ctx->buffers[i] = VideoOutBuffer {};
 				released[i]     = ctx->direct[i];
 				ctx->direct[i]  = DirectSlot {};
@@ -3690,6 +3760,16 @@ int VideoOutDriver::SubmitEopFlip(int handle, int index, int flip_mode, int64_t 
 		if (result == OK) {
 			EXIT_IF(request_id == 0);
 			*ctx = EopFlipContext(request_id);
+			if (Picture::LedgerOn()) { // (before the title has the context, so before its packet can run)
+				uint64_t base = 0;
+				bool     main = false;
+				if (auto* port = m_impl->Get(handle); port != nullptr) {
+					Common::LockGuard lock(port->mutex);
+					main = port->bus == VIDEO_OUT_BUS_TYPE_MAIN;
+					base = IsSpecialBufferIndex(index) ? 0 : port->buffers[static_cast<size_t>(index)].data_address;
+				}
+				Picture::TheFlipLedger().Reserve(*ctx, main ? request_id : 0, base);
+			}
 			// Native rendering: the buffer this context's flip shows (ShadowAddDisplayCopy).
 			if (const auto* port = m_impl->Get(handle); port != nullptr) {
 				Graphics::NativeGpu::ShadowNoteFlipContext(
@@ -3738,6 +3818,9 @@ bool VideoOutDriver::EopFlip(uint32_t ctx) {
 	uint64_t request_id = 0;
 	if (!m_impl->GetFlipQueue().TakeEopFlip(ctx, request_id)) {
 		return false;
+	}
+	if (Picture::LedgerOn()) {
+		Picture::LedgerTake(ctx, request_id);
 	}
 	// As the PS5 kernel does from this interrupt: a direct buffer is queued to the display here, with
 	// no GPU work and no hop to the GPU thread.

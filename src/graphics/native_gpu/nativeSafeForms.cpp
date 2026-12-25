@@ -6,6 +6,7 @@
 #include <bit>
 #include <optional>
 #include <span>
+#include <tuple>
 #include <utility>
 
 namespace Libs::Graphics::NativeGpu::SafeForms {
@@ -381,6 +382,9 @@ private:
 	uint32_t          m_gen   = 1;
 };
 
+// What a register table's pair is (Walker::RunsAsWritten): a register the copy keeps, a NOP offset, (ours) one Options::watch takes.
+constexpr uint8_t kKept = 1, kNopOffset = 2, kWatched = 4;
+
 class Walker {
 public:
 	// A buffer's dwords: in place (Options::view) or a copy (Options::read).
@@ -414,8 +418,16 @@ public:
 	// as a buffer's that ended there, and after NextPart the walk goes on. Only where the CP enters or leaves an IB or a
 	// chain, outside a COND_EXEC's range, with something to run in the part and something left after it.
 	bool Go() {
+		return m_opt.watch != nullptr ? GoWatched() : GoOn<false>();
+	}
+	// (ours) kWatch: Options::watch is there. The steps that nearly every packet goes through are compiled for both, so that a watch nobody wants
+	// is not asked about there. What is walked alone (Single) is one function, for with two callers Packet and PlanPacket are no longer part of it.
+	// Each of the two is a loop of its own: in one function with the other it had the registers and the stack of both.
+	[[gnu::noinline]] bool GoWatched() { return GoOn<true>(); }
+	template <bool kWatch>
+	bool GoOn() {
 		while (!m_stack.empty()) {
-			Step();
+			Step<kWatch>();
 			if (std::exchange(m_edge, false) && m_opt.part && PlanOpen() && !m_cond_active && PartHolds() && m_opt.part()) {
 				PlanFinish();
 				return true;
@@ -428,6 +440,12 @@ public:
 	// The plan of the next part, what the walk knows of the buffer kept (its writes, the slot, the IBs it is in).
 	// The memory views are taken again: the title's memory may have changed under them since.
 	void NextPart() {
+		m_from.clear();
+		for (const Frame& f: m_stack) {
+			if (f.pos < f.w.size()) {
+				m_from.push_back({f.va + 4ull * f.pos, static_cast<uint32_t>(f.w.size() - f.pos), f.depth});
+			}
+		}
 		m_res.Clear();
 		m_res.plan.built = true;
 		m_nop_bodies.clear();
@@ -444,6 +462,7 @@ public:
 	}
 
 	void Start(uint64_t va, Words words) { m_stack.push_back({va, std::move(words), 0, kPolicyTop, 0, true}); }
+	[[nodiscard]] const std::vector<BufferScan::Tail>& From() const { return m_from; }
 
 	// The whole buffer could not be read: the plan refuses it.
 	void PlanUnreadable(uint64_t va) {
@@ -830,6 +849,7 @@ private:
 	// read first (and what the tables and IBs among them name brought into the cache meanwhile: each lies elsewhere in
 	// the title's memory, just written by another core), then each of those only extends the run the CP executes as
 	// written, and the others are walked one by one.
+	template <bool kWatch>
 	void Step() {
 		if (m_cond_active) {
 			CondDue();
@@ -849,12 +869,19 @@ private:
 			bool            plain; // packets in a row that run as written and leave nothing to note (Plain): len is all of theirs
 		};
 		std::array<Header, 32> batch;
+		// (ours) Options::watch: the last CB_TARGET_MASK in the packets of each, null for one without. Not filled in without a watch.
+		std::array<const uint32_t*, kWatch ? std::tuple_size_v<decltype(batch)> : 0u> masks;
 		size_t                 count = 0;
 		const uint32_t* const  w     = m_stack[at].w.data();
 		const size_t           size  = m_stack[at].w.size();
 		size_t                 end   = m_stack[at].pos;
 		const bool             batched = !m_opt.one_by_one && m_plan != nullptr && PlanOpen() && !m_cond_active && m_opt.keep_ctx != nullptr && m_opt.keep_sh != nullptr &&
 		                   (m_opt.stop_va == 0 || m_opt.stop_va < m_stack[at].va || m_opt.stop_va >= m_stack[at].va + 4ull * size);
+		TargetWatch* const watch = m_opt.watch;
+		if constexpr (kWatch) {
+			m_watch_idle = watch->Idle();
+			masks.fill(nullptr);
+		}
 		while (batched && count < batch.size() && end < size) {
 			const uint32_t h = w[end];
 			if ((h >> 30u) != 3u || (h & 0x3fffff00u) == 0x3fff1000u) {
@@ -865,11 +892,16 @@ private:
 				break;
 			}
 			const uint32_t op = Op(h);
-			if (Plain(op, w + end + 1u, len - 1u)) {
+			if (Plain<kWatch>(op, w + end + 1u, len - 1u)) {
 				if (count != 0 && batch[count - 1u].plain) {
 					batch[count - 1u].len += len;
 				} else {
 					batch[count++] = {static_cast<uint32_t>(end), len, op, nullptr, true};
+				}
+				if constexpr (kWatch) {
+					if (const uint32_t reg0 = w[end + 1u] & 0xffffu; op == kSetContextReg && TargetWatch::HasMask(reg0, len - 2u)) {
+						masks[count - 1u] = w + end + 2u + (TargetWatch::kMask - reg0);
+					}
 				}
 				end += len;
 				continue;
@@ -895,6 +927,11 @@ private:
 			const Header&         k = batch[i];
 			const uint32_t* const b = w + k.pos + 1u;
 			Frame&                f = m_stack[at];
+			if constexpr (kWatch) {
+				if (masks[i] != nullptr) {
+					watch->now.mask = *masks[i];
+				}
+			}
 			if (k.plain && !PlanOpen()) {
 				f.begun = true;
 				f.Last(k.pos);
@@ -905,8 +942,8 @@ private:
 			// On a compute ring only dispatches are asked, and one the hook leaves must still run as written (TUNNEL).
 			const bool hook_op = m_opt.hook_cut != nullptr && HookOp(k.op) && (!Acb() || IsDispatch(k.op));
 			if (k.plain || (PlanOpen() && !m_cond_active &&
-			                (hook_op ? !HookHere(f.va + 4ull * k.pos, k.op) && (!Acb() || RunsAsWritten(k.op, w[k.pos], b, k.len - 1u, k.table))
-			                         : RunsAsWritten(k.op, w[k.pos], b, k.len - 1u, k.table)))) {
+			                (hook_op ? !HookHere(f.va + 4ull * k.pos, k.op) && (!Acb() || RunsAsWritten<kWatch>(k.op, w[k.pos], b, k.len - 1u, k.table))
+			                         : RunsAsWritten<kWatch>(k.op, w[k.pos], b, k.len - 1u, k.table)))) {
 				if (run == run_end) {
 					run = k.pos;
 				}
@@ -914,6 +951,18 @@ private:
 				f.begun = true;
 				f.Last(k.pos);
 				m_res.dwords += k.len;
+				if (kWatch && !k.plain && k.op != kSetShReg) {
+					if (k.op == kSetContextReg || (!watch->Idle() && k.table == nullptr)) { // (a table: RunsAsWritten)
+						Watch(f.va + 4ull * k.pos, k.op, b, k.len - 1u, {});
+					}
+					if (!watch->Idle() && m_watch_idle && m_opt.hook_cut == nullptr) {
+						// A target changed, and the draws behind it were taken for ones of no interest (Plain): they are walked again.
+						Segment(f.va + 4ull * run, static_cast<uint32_t>(run_end - run));
+						Attach(&m_run_regs, false);
+						f.pos = run_end;
+						return;
+					}
+				}
 				continue;
 			}
 			if (run != run_end) {
@@ -954,17 +1003,22 @@ private:
 		const std::bitset<1024>* bits = ctx ? m_opt.cut_ctx : m_opt.cut_sh;
 		return bits != nullptr && !Acb() && (raw & 0xffffu) < 1024u && bits->test(raw & 0xffffu);
 	}
+	template <bool kWatch>
 	bool Plain(uint32_t op, const uint32_t* b, uint32_t n) const {
 		switch (op) {
 			case kSetShReg: return !AnyKept(false, b[0] & 0xffffu, n - 1u) && !CutSet(false, b, n);
-			case kSetContextReg: return !Acb() && !AnyKept(true, b[0] & 0xffffu, n - 1u) && !CutSet(true, b, n);
+			case kSetContextReg:
+				return !Acb() && !AnyKept(true, b[0] & 0xffffu, n - 1u) && !CutSet(true, b, n) &&
+				       (!kWatch || !TargetWatch::HasTarget(b[0] & 0xffffu, n - 1u));
 			case kDispatchDirect:
 			case kDispatchIndirect:
 				return m_opt.hook_cut == nullptr && (!Acb() || (b[n - 1u] & kDispatchTunnel) == 0u); // (ours) hook_cut asks for each
 			case kDrawIndirect:
 			case kDrawIndexIndirect:
 			case kDrawIndex2:
-			case kDrawIndexAuto: return !Acb() && m_opt.hook_cut == nullptr; // (ours) Options::hook_cut asks for each
+			case kDrawIndexAuto:
+				// (ours) Options::hook_cut: each by itself; Options::watch: while one may go into a display buffer
+				return !Acb() && m_opt.hook_cut == nullptr && (!kWatch || m_watch_idle);
 			case kAcquireMem: return true;
 			default: return false;
 		}
@@ -973,6 +1027,7 @@ private:
 	// Whether the packet runs as written whatever it holds but for what is looked at here, so that the walk has nothing
 	// more to ask of it: register writes, tables of plain pairs and the draw state. What the copy
 	// keeps of it goes into m_run_regs. `table`: Step's. The same answers as Packet and PlanPacket give one by one.
+	template <bool kWatch>
 	bool RunsAsWritten(uint32_t op, uint32_t h, const uint32_t* b, uint32_t n, const uint32_t* table) {
 		if (op == kSetShReg) {
 			if (CutSet(false, b, n)) {
@@ -983,6 +1038,12 @@ private:
 		}
 		if (Acb()) {
 			return false;
+		}
+		if constexpr (kWatch) { // (Plain, but for Options::watch)
+			// No cases of the switch: with them it is a jump through a table, which the processor has to guess at every register packet.
+			if (op == kDrawIndirect || op == kDrawIndexIndirect || op == kDrawIndex2 || op == kDrawIndexAuto) {
+				return true;
+			}
 		}
 		switch (op) {
 			case kSetContextReg:
@@ -1019,16 +1080,87 @@ private:
 				if ((high & 0x70000000u) != 0 || (found & kNopOffset) != 0) {
 					return false; // not all of it PlainPair
 				}
-				for (uint32_t i = 0; found != 0 && i < dw; i += 2) {
-					if (const uint32_t reg = table[i] & 0xffffu; keep[std::min(reg, 1024u)] != 0) {
-						m_run_regs.push_back({0, reg, table[i + 1], ctx ? PlanReg::kContext : PlanReg::kSh});
+				constexpr uint8_t kLooked = kWatch ? kKept | kWatched : kKept;
+				for (uint32_t i = 0; (found & kLooked) != 0 && i < dw; i += 2) {
+					const uint32_t reg = table[i] & 0xffffu;
+					const uint8_t  k   = keep[std::min(reg, 1024u)];
+					if ((k & kKept) != 0) {
+						AddReg(&m_run_regs, reg, table[i + 1], ctx ? PlanReg::kContext : PlanReg::kSh);
 						Track(ctx, reg, table[i + 1]);
+					}
+					if (kWatch && (k & kWatched) != 0) {
+						m_opt.watch->Set(reg, table[i + 1]);
 					}
 				}
 				return true;
 			}
 			default: return false;
 		}
+	}
+
+	// (ours) Options::watch: once per packet, in the order the ring runs them. `table`: a 0x9F's pairs.
+	void Watch(uint64_t va, uint32_t op, const uint32_t* b, uint32_t n, std::span<const uint32_t> table) {
+		TargetWatch& t = *m_opt.watch;
+		switch (op) {
+			case kSetContextReg:
+			case kSetCtxRegIndex:
+				if (const uint32_t reg = b[0] & 0xffffu; n >= 2u && (TargetWatch::HasTarget(reg, n - 1u) || TargetWatch::HasMask(reg, n - 1u))) {
+					for (uint32_t i = 1; i < n; i++) {
+						t.Set((b[0] & 0xffffu) + (i - 1u), b[i]);
+					}
+				}
+				break;
+			case kSetCtxRegIndirect:
+				for (size_t i = 0; i + 1 < table.size(); i += 2) {
+					if (table[i] != 0xffffffffu) {
+						t.Set(table[i] & 0xffffu, table[i + 1]);
+					}
+				}
+				break;
+			case kDmaData:
+				if (const uint32_t dst = n >= 6u ? (b[0] >> 20u) & 3u : 1u; (dst == 0u || dst == 3u) && (b[5] & (1u << 27u)) == 0u) {
+					t.Copy(va, Addr(b[3], b[4]), b[5] & 0x3ffffffu);
+				}
+				break;
+			case kWriteData: // to context registers: the translator's SETs of them
+				if (const uint32_t dst = n >= 4u ? (b[0] >> 8u) & 0xfu : 0u; dst == 1u || dst == 2u || dst == 5u) {
+					t.Copy(va, Addr(b[1], b[2]) & ~3ull, 4ull * (((b[0] >> 16u) & 1u) != 0u ? 1u : n - 3u));
+				}
+				if (n >= 4u && ((b[0] >> 8u) & 0xfu) == 0u && b[2] == 0u && b[1] >= 0xa000u && b[1] < 0xb000u) {
+					for (uint32_t i = 0; i + 3u < n; i++) {
+						t.Set(b[1] - 0xa000u + (((b[0] >> 16u) & 1u) != 0u ? 0u : i), b[3 + i]);
+					}
+				}
+				break;
+			case kClearState:
+				if (n >= 1u) {
+					t.State(b[0] & 0xfu);
+				}
+				break;
+			case kDrawIndirect:
+			case kDrawIndexIndirect:
+			case kDrawIndex2:
+			case kDrawIndexAuto:
+			case kDrawIndexOffset2:
+			case kDrawIndirectMulti:
+			case kDrawIdxIndMulti:
+			case kDrawIdxMultiInst: t.Draw(va); break;
+			default: break;
+		}
+	}
+
+	// The same for a packet that is walked alone. `enters`: an IB or a chain; `chain`: as Packet says it. Not inlined, for Single has no room for it.
+	[[gnu::noinline]] void WatchSingle(uint64_t va, uint32_t op, const uint32_t* b, uint32_t n, bool enters, bool chain) {
+		std::span<const uint32_t> table;
+		if (bool readable = true; op == kSetCtxRegIndirect) {
+			(void)TableWords(b, n, &table, &readable);
+		}
+		m_opt.watch->fresh = true; // (it may be cut, or split the stretch: before it and behind it another begins)
+		Watch(va, op, b, n, table);
+		m_opt.watch->fresh = true;
+		m_opt.watch->run += enters ? 1u : 0u;
+		// What follows a stop, or a REWIND the CP waits at, is the next job's and is walked again there.
+		m_watch_done = (m_opt.stop_va != 0 && va == m_opt.stop_va) || (op == kRewindOp && chain);
 	}
 
 	// The first lines of what a table or IB packet names, into the cache. Returns where it is when all of it is in place.
@@ -1097,6 +1229,9 @@ private:
 		m_wait_writer            = kFormCount;
 		const size_t       uc_at = m_plan != nullptr ? m_plan->uconfig.size() : 0u; // a 0x64 table's go in from Packet
 		Packet(f, p, va, op, b, n, first, &enter, &chain);
+		if (m_opt.watch != nullptr && !m_watch_done) { // (also in a buffer the plan refuses: it runs all the same)
+			WatchSingle(va, op, b, n, !enter.empty(), chain);
+		}
 		if (m_plan != nullptr) {
 			PlanPacket(f, p, va, h, op, b, n, found, uc_at);
 		}
@@ -1410,7 +1545,7 @@ public:
 		std::vector<std::pair<uint64_t, uint64_t>> nop_bodies;
 		struct KeepSets { // AnyKept's counts, made once per pair of sets: the graphics buffers' and the compute ones'
 			std::array<std::array<uint16_t, 1025>, 2> pre {};
-			std::array<std::array<uint8_t, 1025>, 2>  one {}; // RunsAsWritten: 1 kept (Kept), kNopOffset (PlainPair)
+			std::array<std::array<uint8_t, 1025>, 2>  one {}; // RunsAsWritten: kKept (Kept), kNopOffset (PlainPair), kWatched
 			std::bitset<1024>                         ctx, sh;
 			bool                                      made = false;
 		};
@@ -1451,8 +1586,8 @@ public:
 				s.pre[1][r + 1u] = static_cast<uint16_t>(s.pre[1][r] + (sh->test(r) ? 1u : 0u));
 			}
 			for (size_t r = 0; r <= 1024u; r++) {
-				s.one[0][r] = r == 1024u || ctx->test(r) ? 1u : 0u;
-				s.one[1][r] = r == 1024u || sh->test(r) ? 1u : 0u;
+				s.one[0][r] = static_cast<uint8_t>((r == 1024u || ctx->test(r) ? kKept : 0u) | (TargetWatch::Wants(static_cast<uint32_t>(r)) ? kWatched : 0u));
+				s.one[1][r] = r == 1024u || sh->test(r) ? kKept : 0u;
 			}
 			s.one[1][0x280] |= kNopOffset;
 			s.ctx  = *ctx;
@@ -2097,14 +2232,22 @@ private:
 		}
 		for (uint32_t i = 1; i < n; i++) {
 			if (const uint32_t reg = reg0 + (i - 1u); Kept(ctx ? m_opt.keep_ctx : m_opt.keep_sh, reg)) {
-				out->push_back({0, reg, b[i], ctx ? PlanReg::kContext : PlanReg::kSh});
+				AddReg(out, reg, b[i], ctx ? PlanReg::kContext : PlanReg::kSh);
 				Track(ctx, reg, b[i]);
 			}
 		}
 	}
+	// Written where it stays, and in line. A push_back, where the compiler leaves it a call, takes the register through memory, written in four parts
+	// and read as one: the processor waits for that each time, and a frame has some ten thousand.
+	[[gnu::always_inline, gnu::flatten]] static void AddReg(std::vector<PlanReg>* out, uint32_t reg, uint32_t value, PlanReg::Space space) {
+		PlanReg& r = out->emplace_back();
+		r.reg      = reg;
+		r.value    = value;
+		r.space    = space;
+	}
 	// The CP draw state a packet sets, for the copy.
 	static void KeepDraw(uint32_t h, uint32_t op, const uint32_t* b, uint32_t n, std::vector<PlanReg>* out) {
-		const auto put = [out](uint32_t reg, uint32_t value) { out->push_back({0, reg, value, PlanReg::kDraw}); };
+		const auto put = [out](uint32_t reg, uint32_t value) { AddReg(out, reg, value, PlanReg::kDraw); };
 		if (op == kNumInstances && n >= 1) {
 			put(PlanReg::kNumInstances, b[0]);
 		} else if (op == kIndexBase && n >= 2) {
@@ -2530,10 +2673,13 @@ private:
 	uint64_t                     m_push_va     = 0;
 	bool                         m_gated       = false; // a gate in the plan (Cut)
 	bool                         m_edge        = false; // the last step entered or left an IB or a chain (Go)
+	std::vector<BufferScan::Tail> m_from;               // BufferScan::From
 	uint64_t                     m_packet_va   = 0; // the packet being walked (GpuWrite::va)
 	// The plan.
 	Plan*                        m_plan        = nullptr;
 	bool                         m_plan_done   = false;
+	bool                         m_watch_done  = false; // Options::watch: the buffer's rest is the next job's
+	bool                         m_watch_idle  = false; // ... and no draw of this batch was of interest when it began
 	bool                         m_slot        = false;      // the push/pop slot, in ring order
 	Form                         m_wait_writer = kFormCount; // the writer class of a NOA/BYPASS wait just walked
 	DwordIndex&                  m_chained;
@@ -2562,7 +2708,6 @@ private:
 	uint64_t                     m_tab_checked  = ~0ull; // PlanKeep went over it: whether every pair is a PlainPair
 	bool                         m_tab_plain    = true;
 	const std::array<std::array<uint16_t, 1025>, 2>* m_keep_pre = nullptr; // AnyKept: kept context, SH registers below each offset
-	static constexpr uint8_t     kNopOffset = 2;
 	const std::array<std::array<uint8_t, 1025>, 2>*  m_keep_one = nullptr;
 	std::vector<std::pair<uint64_t, uint64_t>>& m_nop_bodies; // Options::gpu_wrote: the NOP bodies walked, [lo, hi)
 };
@@ -2788,6 +2933,11 @@ const BufferResult& BufferScan::Result() const {
 	return m_impl->res;
 }
 
+const std::vector<BufferScan::Tail>& BufferScan::From() const {
+	static const std::vector<Tail> none;
+	return m_impl->walker ? m_impl->walker->From() : none;
+}
+
 bool BufferScan::Begin(uint64_t va, uint32_t dwords, Options opt) {
 	Impl& i = *m_impl;
 	i.res.Clear();
@@ -2969,9 +3119,9 @@ std::string Describe(const Finding& f) {
 	return line;
 }
 
-void GpuReleasedWords::SetTable(bool on) {
+bool GpuReleasedWords::SetTable(bool on) {
 	if (on == !m_table.empty()) {
-		return;
+		return false;
 	}
 	m_words.clear();
 	m_table.clear();
@@ -2980,12 +3130,18 @@ void GpuReleasedWords::SetTable(bool on) {
 	if (on) {
 		m_table.resize(std::bit_ceil(std::max<size_t>(m_max, kWays)));
 	}
+	return true;
 }
 
-// The first entry of the set of `a`: the high bits of a multiplicative hash (labels lie at regular strides).
+// The first entry of the set of `a`. Labels lie at regular strides, and a product alone sends some of them (4, 8 and 16
+// bytes) to a few of the sets: MurmurHash3's 64-bit finalizer (Austin Appleby, public domain) has no such stride.
 size_t GpuReleasedWords::SetOf(uint64_t a) const {
 	const size_t sets = m_table.size() / kWays;
-	return (static_cast<size_t>(((a >> 2u) * 0x9e3779b97f4a7c15ull) >> 32u) & (sets - 1u)) * kWays;
+	uint64_t     h    = a >> 2u;
+	h                 = (h ^ (h >> 33u)) * 0xff51afd7ed558ccdull;
+	h                 = (h ^ (h >> 33u)) * 0xc4ceb9fe1a85ec53ull;
+	h ^= h >> 33u;
+	return (static_cast<size_t>(h) & (sets - 1u)) * kWays;
 }
 
 const GpuReleasedWords::Word* GpuReleasedWords::Find(uint64_t a) const {
@@ -3029,8 +3185,8 @@ GpuReleasedWords::Word& GpuReleasedWords::Place(uint64_t a) {
 }
 
 void GpuReleasedWords::Note(uint64_t addr, bool known, uint32_t value) {
-	if (addr == 0 && !m_table.empty()) {
-		return; // the table's free entry
+	if (!m_table.empty() && (addr == 0 || (!known && Find(addr) == nullptr))) {
+		return; // 0: the table's free entry; a value not known answers like no word at all, and takes no word's place
 	}
 	Word& w = Place(addr);
 	if (!known || (w.n > 0 && w.v[0] == value)) {

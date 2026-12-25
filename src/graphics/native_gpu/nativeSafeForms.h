@@ -388,6 +388,130 @@ struct HookQuery {
 	const HookRegs* regs = nullptr;
 };
 
+// (ours, KYTY_FRAME_LEDGER) An observer of the draws' colour targets, ring state carried from buffer to buffer (Options::watch). Apart from
+// HookRegs, whose cuts it must not change: it follows the context's push, pop and clear as well, and CB_TARGET_MASK. It adds no cut and no
+// kept register: the plan is the same with it and without. The walk's normal path hands it the values of these registers where it reads
+// them anyway, and a draw costs a test of two words unless one of its targets lies in a display buffer.
+struct TargetWatch {
+	struct Targets {
+		std::array<uint32_t, 8> base {}, ext {}, info {};
+		uint32_t                mask = ~0u; // not set yet: every target counts as written
+	};
+	Targets  now, saved;
+	bool     pushed = false;
+	uint32_t run    = 0;    // rises where the walk enters an IB or a chain: tells two runs of the same packets apart
+	uint64_t from = 0, to = 0; // all display buffers lie in [from, to); set at a scan's start
+	uint32_t look   = 0xffu; // slots whose target changed, as bits (a scan's start: all, the display buffers may have)
+	uint32_t slots  = 0;     // those in a display buffer
+	// The packets that run as written between two others are one stretch, which nothing comes into: of its draws into the same targets the
+	// first is told alone. fresh: a new stretch, or a new target.
+	bool     fresh = true;
+	uint32_t told  = 0;
+	// Which of these targets lie in a display buffer, as bits; 0 for a slot without one in [from, to).
+	std::function<uint32_t(const uint64_t (&targets)[8])> display;
+	// A draw into one, in the ring's order; targets: those addresses, 0 for the other slots.
+	std::function<void(uint64_t va, uint32_t run, const uint64_t (&targets)[8])> draw;
+	// The CP itself writes [lo, hi) there (DMA_DATA, WRITE_DATA), some of it in [from, to).
+	std::function<void(uint64_t va, uint32_t run, uint64_t lo, uint64_t hi)> copy;
+
+	static constexpr uint32_t kMask = 0x08Eu, kBase = 0x318u, kStride = 0xFu, kInfo = 4u, kExt = 0x390u, kEnd = 0x398u;
+	static constexpr bool     HasMask(uint32_t reg, uint32_t count) { return reg <= kMask && kMask < reg + count; }
+	static constexpr bool     HasTarget(uint32_t reg, uint32_t count) { return reg < kEnd && kBase < reg + count; }
+	static constexpr bool     Wants(uint32_t reg) { // one of the registers Set takes
+		return reg == kMask || (reg >= kExt && reg < kEnd) || (reg >= kBase && reg < kExt && ((reg - kBase) % kStride == 0u || (reg - kBase) % kStride == kInfo));
+	}
+	void Begin(uint64_t lo, uint64_t hi) {
+		from  = lo;
+		to    = hi;
+		look  = 0xffu;
+		fresh = true;
+	}
+	void Set(uint32_t reg, uint32_t value) {
+		if (reg == kMask) {
+			now.mask = value;
+		} else if (reg >= kExt && reg < kEnd) {
+			Change(now.ext[reg - kExt], value, reg - kExt);
+		} else if (reg >= kBase && reg < kExt) {
+			const uint32_t slot = (reg - kBase) / kStride, field = (reg - kBase) % kStride;
+			if (field == 0u) {
+				Change(now.base[slot], value, slot);
+			} else if (field == kInfo) {
+				Change(now.info[slot], value, slot);
+			}
+		}
+	}
+	void Change(uint32_t& at, uint32_t value, uint32_t slot) {
+		look |= at != value ? 1u << slot : 0u;
+		at = value;
+	}
+	// CLEAR_STATE's command, as the translator's context_state_op: 0 clear, 1 push, 2 pop, 3 push then clear. (After a clear libSceAgc
+	// loads its defaults from a table, which the walk sees like any other.)
+	void State(uint32_t operation) {
+		look = 0xffu;
+		if (operation == 1u || operation == 3u) {
+			saved  = now;
+			pushed = true;
+		}
+		if (operation == 0u || operation == 3u) {
+			now = {};
+		} else if (operation == 2u && pushed) {
+			now    = saved;
+			pushed = false;
+		}
+	}
+	// The ring goes on behind packets nobody walked: which targets are set is not known until the next that is. A draw before that is not told,
+	// rather than told of a target that may be long gone.
+	void Forget() {
+		now    = {};
+		pushed = false;
+		look   = 0xffu;
+		fresh  = true;
+	}
+	void Copy(uint64_t va, uint64_t lo, uint64_t bytes) {
+		if (copy && lo < to && from < lo + bytes) {
+			copy(va, run, lo, lo + bytes);
+		}
+	}
+	[[nodiscard]] bool Idle() const { return (look | slots) == 0u; } // no draw is of interest as long as no target changes
+	void               Draw(uint64_t va) {
+		if (!Idle()) {
+			DrawInto(va);
+		}
+	}
+	void DrawInto(uint64_t va) {
+		uint64_t targets[8] {};
+		if (look != 0u) {
+			bool near = false;
+			for (uint32_t i = 0; i < 8; i++) {
+				const uint64_t at = ((now.info[i] >> 2u) & 0x1fu) != 0u ? Address(i) : 0u;
+				targets[i]        = at >= from && at < to ? at : 0u;
+				near              = near || targets[i] != 0u;
+			}
+			look  = 0u;
+			slots = near ? display(targets) : 0u;
+			fresh = true;
+			if (slots == 0u) {
+				return;
+			}
+		}
+		uint32_t written = 0;
+		for (uint32_t i = 0; i < 8; i++) {
+			const bool into = ((slots >> i) & 1u) != 0u && ((now.mask >> (4u * i)) & 0xfu) != 0u;
+			targets[i]      = into ? Address(i) : 0u;
+			written |= into ? 1u << i : 0u;
+		}
+		told = fresh ? 0u : told;
+		if ((written & ~told) != 0u) {
+			told |= written;
+			fresh = false;
+			draw(va, run, targets);
+		}
+	}
+	[[nodiscard]] uint64_t Address(uint32_t slot) const {
+		return (static_cast<uint64_t>(now.base[slot]) << 8u) | (static_cast<uint64_t>(now.ext[slot] & 0xffu) << 40u);
+	}
+};
+
 struct Options {
 	Ring ring = Ring::Dcb;
 	// ScanBuffer also builds BufferResult::plan (graphics buffers). Off: the scan is as before, the plan stays empty.
@@ -458,6 +582,7 @@ struct Options {
 	// kHookDisplayShift: of those, the walk cuts the first draw into each display buffer since the last other feature cut.
 	const std::function<uint32_t(const HookQuery&)>* hook_cut  = nullptr;
 	HookRegs*                                    hook_regs = nullptr;
+	TargetWatch*                                 watch     = nullptr; // (ours) a graphics buffer's draws are told to it
 	uint32_t max_depth  = 8;         // IB and COND_IB nesting
 	uint64_t max_dwords = 1u << 26u; // dwords walked in all, before the walk gives up (kIndirectUnreadable)
 };
@@ -598,6 +723,14 @@ public:
 	// The part after the last one, over its Result.
 	bool                              Next();
 	[[nodiscard]] const BufferResult& Result() const;
+	// What the CP had left to run where the part Next gave last begins: the rest of each buffer it is in, the outermost
+	// first. The CP runs the last one to its end, then goes on in the one before it.
+	struct Tail {
+		uint64_t va     = 0;
+		uint32_t dwords = 0;
+		uint32_t depth  = 0; // calls the CP is in
+	};
+	[[nodiscard]] const std::vector<Tail>& From() const;
 
 private:
 	struct Impl;
@@ -620,9 +753,9 @@ public:
 	explicit GpuReleasedWords(size_t max = 1u << 18u): m_max(max) {}
 	// (ours, #47) KYTY_NATIVE_GPU_WORDS_TABLE: the words live in a fixed table of m_max entries (sets of four, by address)
 	// instead of the map. A new word takes the place of the one in its set not written for longest, so no Note ever costs
-	// more than one set. The map forgets all its words at once when full: a quarter of a million nodes freed in one Note,
-	// with the submitting thread waiting. Changing over forgets the words.
-	void SetTable(bool on);
+	// more than one set. That bounds how many words are kept, not how old one gets. The map forgets all its words at once when full: a quarter of a million nodes freed in one Note,
+	// with the submitting thread waiting. Changing over forgets the words; true: it did change.
+	bool SetTable(bool on);
 	// The dword at `addr` (4-byte aligned) written by the GPU; `known` false: with a value not known here (kept as written).
 	void Note(uint64_t addr, bool known, uint32_t value);
 	void Demote(uint64_t addr, bool wide);

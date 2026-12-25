@@ -1,0 +1,60 @@
+composite_not_drawn_yet: the start waits for the first last pass
+title PPSA38500 01.002.001
+  KYTY_UPSCALER_PROFILE=@profiles/PPSA38500-01.002.001-4a8b2d1dc72d.json
+  KYTY_UPSCALE_PRESET=quality
+  KYTY_RENDER_PRESET_PATCH=@profiles/PPSA38500-01.002.001-render-quality.json
+  KYTY_UPSCALER=fsr3
+
+[frame 60: TAA, the check has passed]
+  drops the TAA beforehand: no
+  inserts work at the TAA: no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 1
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
+  frames waiting:; in flight:; gates open for:
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":0,"mismatches":0}
+
+[frame 61: TAA, still no last pass]
+  drops the TAA beforehand: no
+  inserts work at the TAA: no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
+  frames waiting:; in flight:; gates open for:
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+
+[frame 62: TAA, the first last pass]
+  drops the TAA beforehand: no
+  inserts work at the TAA: no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
+  frames waiting:; in flight:; gates open for:
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+
+[frame 62: composite, the first last pass]
+  inserts work at the composite: no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
+  frames waiting:; in flight:; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  log: {"event":"composite_variant","pass":"sdr","scene_format":50,"hlx_flags_for":-1}
+
+[frame 63: TAA, the helper is asked for]
+  drops the TAA beforehand: no
+  inserts work at the TAA: no
+  control page:
+  asked for: start yes, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 1
+  helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
+  frames waiting:; in flight:; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+
+[frame 63: composite, the helper is asked for]
+  inserts work at the composite: no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
+  frames waiting:; in flight:; gates open for:
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0

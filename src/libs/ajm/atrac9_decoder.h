@@ -2,6 +2,7 @@
 
 #include "common/assert.h"
 #include "common/logging/log.h"
+#include "libs/ajm/atrac9_vibration.h"
 #include "libs/ajm/decoder.h"
 
 #include <algorithm>
@@ -9,10 +10,12 @@
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <vector>
 
 extern "C" {
@@ -37,6 +40,16 @@ inline int AjmAt9Init(void* handle, const uint8_t* config_data) {
 	return Atrac9InitDecoder(handle, const_cast<uint8_t*>(config_data));
 }
 
+// Vibration blocks go to a decoder of their own. KYTY_AT9_VIBRATION=0 (read once): to LibAtrac9 as mono blocks, as before,
+// which refuses most of them.
+inline bool AjmAt9IsVibration(const uint8_t* config_data) {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_AT9_VIBRATION");
+		return v == nullptr || v[0] != '0';
+	}();
+	return on && At9VibrationDecoder::Is(config_data);
+}
+
 inline int AjmAt9InitDecoder(void* handle, const uint8_t* config_data, AjmAt9Config& config) {
 	config = {};
 	std::memcpy(config.decoder_data.data(), config_data, config.decoder_data.size());
@@ -59,8 +72,7 @@ inline int AjmAt9InitDecoder(void* handle, const uint8_t* config_data, AjmAt9Con
 			config.decoder_data[i] = static_cast<uint8_t>(mono >> ((3u - i) * 8u));
 		}
 	} else if (config_data[0] == 0xfe && ((config_data[1] >> 1u) & 7u) >= 6u) {
-		// LibAtrac9 lacks vibration layouts; their blocks match ordinary mono/dual-mono.
-		// Translate only the channel field, preserving the other configuration bits.
+		// KYTY_AT9_VIBRATION=0. LibAtrac9 has no vibration layouts and reads past its table for them.
 		config.decoder_data[1] -= 6u << 1u;
 	}
 	const int initialized = AjmAt9Init(handle, config.decoder_data.data());
@@ -83,6 +95,9 @@ inline int AjmAt9InitDecoder(void* handle, const uint8_t* config_data, AjmAt9Con
 }
 
 inline bool AjmAt9GetCodecInfo(const uint8_t* config_data, Atrac9CodecInfo& info) {
+	if (AjmAt9IsVibration(config_data)) {
+		return At9VibrationDecoder::Info(config_data, &info) == 0;
+	}
 	AjmAt9Handle handle(Atrac9GetHandle(), Atrac9ReleaseHandle);
 	AjmAt9Config config;
 	if (handle == nullptr || AjmAt9InitDecoder(handle.get(), config_data, config) != 0) {
@@ -377,6 +392,19 @@ private:
 		}
 		m_is_initialized = false;
 		m_streams.clear();
+		m_vibration.reset();
+		if (AjmAt9IsVibration(config_data)) {
+			std::memmove(m_config_data, config_data, ATRAC9_CONFIG_DATA_SIZE);
+			m_has_config = true;
+			if (const int status = m_vibration.emplace().Init(m_config_data); status != 0) {
+				m_vibration.reset();
+				result->result          = AJM_RESULT_CODEC_ERROR | AJM_RESULT_INVALID_DATA;
+				result->internal_result = status;
+				return false;
+			}
+			m_codec_info = m_vibration->GetInfo();
+			return StartStream();
+		}
 		m_streams.resize(1);
 		m_streams[0].handle.reset(Atrac9GetHandle());
 		if (m_streams[0].handle == nullptr) {
@@ -410,7 +438,10 @@ private:
 			}
 		}
 		m_codec_info = config.info;
+		return StartStream();
+	}
 
+	bool StartStream() {
 		m_is_initialized          = true;
 		m_num_frames              = 0;
 		m_total_decoded_samples   = 0;
@@ -422,9 +453,9 @@ private:
 		                        ? m_codec_info.frameSamples * AjmBytesPerSample(m_sample_encoding)
 		                        : 0);
 
-		LOGF("AJM ATRAC9 initialized: %d Hz, %d ch, frame_samples=%d, superframe=%d bytes/%d "
+		LOGF("AJM ATRAC9 initialized%s: %d Hz, %d ch, frame_samples=%d, superframe=%d bytes/%d "
 		     "frames\n",
-		     m_codec_info.samplingRate, m_codec_info.channels, m_codec_info.frameSamples,
+		     m_vibration ? " (vibration)" : "", m_codec_info.samplingRate, m_codec_info.channels, m_codec_info.frameSamples,
 		     m_codec_info.superframeSize, m_codec_info.framesInSuperframe);
 
 		return true;
@@ -453,7 +484,34 @@ private:
 		}
 	}
 
+	// A frame of m_vibration as LibAtrac9 gives its samples: 16-bit range in S16 (clipped) and S32, over 32767 in Float.
+	int DecodeVibration(const uint8_t* input, int* bytes_used) {
+		if (const int status = m_vibration->Decode(input, bytes_used); status != 0) {
+			return status;
+		}
+		const auto channels = static_cast<size_t>(m_codec_info.channels);
+		for (size_t c = 0; c < channels; c++) {
+			const auto samples = m_vibration->Samples(static_cast<uint32_t>(c));
+			for (size_t i = 0; i < samples.size(); i++) {
+				const auto put = [&](auto value) {
+					std::memcpy(m_pcm_buffer.data() + (i * channels + c) * sizeof(value), &value, sizeof(value));
+				};
+				const float rounded = std::floor(samples[i] + 0.5f);
+				switch (m_sample_encoding) {
+					case AjmSampleEncoding::S16: put(static_cast<int16_t>(std::clamp(rounded, -32768.0f, 32767.0f))); break;
+					case AjmSampleEncoding::S32: put(static_cast<int32_t>(rounded)); break;
+					case AjmSampleEncoding::Float: put(samples[i] / 32767.0f); break;
+					default: EXIT("unsupported AJM PCM sample encoding %u\n", static_cast<uint32_t>(m_sample_encoding));
+				}
+			}
+		}
+		return 0;
+	}
+
 	int DecodeFrame(const uint8_t* input, int* bytes_used) {
+		if (m_vibration) {
+			return DecodeVibration(input, bytes_used);
+		}
 		if (m_streams.size() == 1) {
 			return DecodeStream(m_streams[0].handle.get(), input, m_pcm_buffer.data(), bytes_used);
 		}
@@ -684,6 +742,7 @@ private:
 		uint32_t bytes_used = 0;
 	};
 	std::vector<Stream>  m_streams;
+	std::optional<At9VibrationDecoder> m_vibration; // instead of m_streams
 	uint8_t              m_config_data[ATRAC9_CONFIG_DATA_SIZE] {};
 	uint32_t             m_superframe_bytes_remain = 0;
 	uint32_t             m_num_frames              = 0;

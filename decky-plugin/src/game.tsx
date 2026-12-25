@@ -16,7 +16,7 @@ import {
   useParams,
 } from "@decky/ui";
 import { Dispatch, SetStateAction, useEffect, useRef, useState } from "react";
-import { ImagePipelineSection } from "./imagepipeline";
+import { ImagePipelineSection, isKytyUpscaler } from "./imagepipeline";
 import {
   GameInfo,
   Patches,
@@ -44,15 +44,6 @@ import { PictureTab } from "./picture";
 import { openFlags } from "./routes";
 import { CONSOLE_LANGUAGES } from "./languages";
 
-// PPSA38500's render presets by size (quality is its PS5 size); other titles' by name.
-const PPSA38500_PRESETS: Record<string, string> = {
-  dlaa: "3840x2160 (native 4K, above PS5)",
-  ultra_quality: "2944x1656 (above PS5)",
-  quality: "2560x1440 (as on PS5)",
-  balanced: "2304x1296 (below PS5)",
-  performance: "1920x1080 (below PS5)",
-  ultra_performance: "1280x720 (below PS5)",
-};
 const PRESET_NAMES: Record<string, string> = {
   dynamic: "Dynamic (as on PS5)",
   dlaa: "DLAA (render at the output size)",
@@ -71,6 +62,9 @@ const TABLE_PRESET_HEIGHTS: Record<string, number> = {
   performance: 1080,
   ultra_performance: 720,
 };
+// A 16:9 size beside the height the game has on a PS5.
+const sizeName = (height: number, own: number) =>
+  `${Math.round((height * 16) / 9)}x${height} (${height === own ? "as on PS5" : height < own ? "below PS5" : height === 2160 ? "native 4K, above PS5" : "above PS5"})`;
 // The DLSS ratio a render height has at an upscaler's target height (output / render), for HLX's labels.
 const DLSS_RATIOS: [number, string][] = [
   [1.0, "DLAA"],
@@ -153,12 +147,19 @@ function heroOf(app: any): string {
     return "";
   }
 }
+// The game's patches; a call that fails is an answer too, for the tab waits for one.
+const readPatches = (titleId: string, again: boolean): Promise<Patches> =>
+  getPatches(titleId, again).catch((e) => ({
+    state: "failed", version: "", file: "", credits: [], mods: [], others: [], error: String(e?.message ?? e),
+  }));
 const Scroll = ScrollPanel as any;
 const ScrollGroup = ScrollPanelGroup as any;
 
 export function GamePage() {
   const { titleId } = useParams<{ titleId: string }>();
   const [game, setGame] = useState<GameInfo | null | undefined>(undefined);
+  const [failed, setFailed] = useState(""); // why the game could not be read
+  const [tries, setTries] = useState(0);
   const [patches, setPatches] = useState<Patches | undefined>(undefined);
   const [tab, setTab] = useState<TabId>(TABS[0]);
   const pills = useRef<Partial<Record<TabId, HTMLDivElement | null>>>({});
@@ -168,13 +169,20 @@ export function GamePage() {
     let open = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
-      const g = await getGame(titleId);
+      let g: GameInfo | null;
+      try {
+        g = await getGame(titleId);
+      } catch (e: any) {
+        if (open) setFailed(String(e?.message ?? e) || "no answer");
+        return;
+      }
       if (!open) return;
+      setFailed("");
       setGame(g);
       if (g && !g.addons_known) timer = setTimeout(load, 1500);
     };
     load();
-    getPatches(titleId, false).then((p) => {
+    readPatches(titleId, false).then((p) => {
       if (!open) return;
       setPatches(p);
     });
@@ -182,7 +190,7 @@ export function GamePage() {
       open = false;
       clearTimeout(timer);
     };
-  }, [titleId]);
+  }, [titleId, tries]);
 
   if (!game)
     return (
@@ -190,7 +198,17 @@ export function GamePage() {
         <style>{CSS}</style>
         <div className="kyty-body" style={{ paddingTop: "calc(var(--basicui-header-height, 40px) + 12px)" }}>
           <DialogBody>
-            {game === undefined ? (
+            {failed ? (
+              <Action
+                label="The game could not be read"
+                description={failed}
+                button="Try again"
+                onClick={() => {
+                  setFailed("");
+                  setTries((n) => n + 1);
+                }}
+              />
+            ) : game === undefined ? (
               <Field label="Loading..." />
             ) : (
               <Field label="This game is not in the games folder any more" description={titleId} focusable />
@@ -308,7 +326,7 @@ function PatchesTab(props: { game: GameInfo; patches?: Patches; setPatches: Disp
   const [looking, setLooking] = useState(false);
   const again = async () => {
     setLooking(true);
-    setPatches(await getPatches(game.title_id, true));
+    setPatches(await readPatches(game.title_id, true));
     setLooking(false);
   };
   const change = async (name: string, on: boolean) => {
@@ -317,7 +335,7 @@ function PatchesTab(props: { game: GameInfo; patches?: Patches; setPatches: Disp
     const r = await setPatch(game.title_id, name, on);
     if (!r.ok) {
       toast(r.log || "failed", game.name);
-      setPatches(await getPatches(game.title_id, false));
+      setPatches(await readPatches(game.title_id, false));
     }
   };
 
@@ -334,14 +352,16 @@ function PatchesTab(props: { game: GameInfo; patches?: Patches; setPatches: Disp
       <DialogControlsSection>
         <Action
           label={
-            patches.state === "offline"
-              ? "The patch collection could not be reached"
-              : patches.others.length
-                ? "No patches for this version"
-                : "No patches for this game"
+            patches.state === "failed"
+              ? "The patches could not be read"
+              : patches.state === "offline"
+                ? "The patch collection could not be reached"
+                : patches.others.length
+                  ? "No patches for this version"
+                  : "No patches for this game"
           }
           description={
-            patches.state === "offline"
+            patches.state === "offline" || patches.state === "failed"
               ? patches.error
               : patches.others.length
                 ? `The collection has them for ${patches.others.join(", ")}, not for ${patches.version || "this one"}`
@@ -524,7 +544,6 @@ function SettingsTab(props: {
     // Demon's Souls 01.007.000 / GT7 01.710.000: a render size written at start; Scale of the game's own height
     // (Demon's Souls: its Performance mode's 1440p; GT7 2160p).
     const mode = game.rr_backend === "mode";
-    const gt7 = mode && game.title_key === "PPSA01317";
     // Saros 01.005.002: Unreal Engine's dynamic-resolution bounds (900p .. 1296p on a PS5), live.
     const bounds = game.rr_backend === "bounds";
     // Astro Bot 01.019.000: its own Fixed Resolution setting, its tiers (and tier 3 resized at start); no Scale.
@@ -598,7 +617,7 @@ function SettingsTab(props: {
           label="Render resolution"
           description={
             `Game: as on a PS5. ${game.rr_scales.length ? "Scale: a share of that. " : ""}Fixed: one height in every mode. ` +
-            (gt7
+            (mode && !game.rr_second_mode
               ? "Up to the PS5's size; the picture stays 4K."
               : mode
               ? "Scale changes the Performance mode; the Cinematic mode stays 4K. Fixed changes both."
@@ -652,32 +671,32 @@ function SettingsTab(props: {
       </>
     );
   };
-  // PPSA38500 (a profile with render presets): the size the game renders at. The game default (2560x1440, as on a base
-  // PS5) is the default and writes nothing; a lower one is the player's choice, never a default.
+  // A profile with render presets, or one that maps the game's table of sizes: the size the game renders at. The game's own size is the default and
+  // writes nothing; a lower one is the player's choice, never a default.
   const renderRow = () => {
     if (rrShown) return rrRows();
     if (game.preset_supported) {
-      const hlx = upNext.startsWith("hlx_") || upNext === "fsr3"; // an upscaler of Kyty's: HLX's or FSR 3.1
+      const hlx = isKytyUpscaler(upNext);
       const value = game.env_sets.KYTY_UPSCALE_PRESET ?? game.preset;
       const start = game.preset === "default" ? game.env_starts?.KYTY_UPSCALE_PRESET : undefined; // (what no line gives then)
-      const p38500 = game.title_key === "PPSA38500";
-      const yotei = game.title_id === "PPSA26344";
-      const name = (p: string) => (p38500 && PPSA38500_PRESETS[p]) || PRESET_NAMES[p] || p;
-      // Without HLX a profile's quality is the game's own size, the default row itself: listed only when the menu
-      // file holds it. Ghost of Yotei's default is its title default (its table takes a preset with either upscaler).
+      const own = game.preset_own;
+      const table = game.size_table;
+      const name = (p: string) => (own && TABLE_PRESET_HEIGHTS[p] ? sizeName(TABLE_PRESET_HEIGHTS[p], own) : PRESET_NAMES[p] || p);
+      // Without HLX the preset of the game's own size is the default row itself: listed only when the menu file holds it. A game
+      // whose size is not known has it at quality. A table takes a preset with either upscaler, so its default is the title default's.
       // By size, small to large; "dynamic" (no fixed size) first.
       const presets = game.presets
-        .filter((p) => p !== "quality" || hlx || yotei || value === "quality")
+        .filter((p) => (own ? TABLE_PRESET_HEIGHTS[p] !== own : p !== "quality") || hlx || table || value === p)
         .sort((a, b) => (TABLE_PRESET_HEIGHTS[a] || 0) - (TABLE_PRESET_HEIGHTS[b] || 0));
       const fixedDefault = game.preset_default === "dynamic" || game.presets.includes(game.preset_default) ? game.preset_default : "quality";
       const options = [
         {
           data: "default",
           label:
-            start !== undefined || yotei || hlx
-              ? `Default: ${name(start ?? (yotei ? game.preset_default : fixedDefault))}`
-              : p38500
-                ? `Default: ${PPSA38500_PRESETS.quality}`
+            start !== undefined || table || hlx
+              ? `Default: ${name(start ?? (table ? game.preset_default : fixedDefault))}`
+              : own
+                ? `Default: ${sizeName(own, own)}`
                 : "Default: as on PS5",
         },
         ...presets.map((p) => ({ data: p, label: name(p) })),
@@ -745,11 +764,11 @@ function SettingsTab(props: {
   return (
     <DialogControlsSection>
       <DropdownItem
-        label="Refresh rate"
+        label="Screen refresh rate"
         description={
-          "The rate Kyty gives this game and paces its frames on. The global setting follows the screen unless it " +
-          "is set to a rate. 120 Hz reaches the game only if the game supports the PS5's 120 Hz mode; otherwise " +
-          "it runs at 60. Applies from the game's next start"
+          "What this game believes your screen can do. At 120 Hz it can offer its 40 or 120 fps modes, if it has any; " +
+          "otherwise it stays at 60. 90 Hz is not a PS5 rate, and the game may run too fast with it. " +
+          "Leave it on Global setting unless the game misbehaves. Applies from the next game start."
         }
         rgOptions={VBLANK_RATES.map(([data, label]) => ({ data, label }))}
         selectedOption={game.vblank}

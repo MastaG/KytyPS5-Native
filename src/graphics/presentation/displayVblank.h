@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 // The display's own vblanks. On a PS5 the vblank a title counts and flips at is the display's; here the
 // output's fixed-rate vblank is a timer, and a frame it shows still has to reach the host's display,
@@ -21,8 +22,17 @@ struct Reading {
 // the period is not measured yet.
 [[nodiscard]] bool Read(Reading* out);
 
-// How long before the display's vblank a tick comes. KYTY_VBLANK_LEAD_MS; 0 leaves the timer free.
-[[nodiscard]] double Lead();
+// Two switches, read once. KYTY_VBLANK_FOLLOW=0: the timer is free, 60.00 a second beside a display of 59.94; by default it follows the display's
+// vblanks where the output has a fixed rate, as a console's does. KYTY_VBLANK_LEAD_MS=<ms>: how long before the display's vblank a tick comes, 6 by
+// default: a picture that is handed over at the tick has to be drawn and taken by gamescope before that vblank, or it is on the screen a refresh later.
+// (0 is a free timer too, as it was before there were two.)
+constexpr double kLead = 0.006;
+struct Settings {
+	bool   follow = true;
+	double lead   = kLead;
+};
+[[nodiscard]] Settings SettingsFrom(const char* follow, const char* lead_ms); // the two variables' values; null: not set
+[[nodiscard]] Settings Chosen();
 
 // The spacing of the ticks that keep the lead: the display's period, or a whole part of it where the
 // output's vblank is faster than the display. 0 when the output's period is not a whole number of those
@@ -47,6 +57,41 @@ inline double Correction(double tick, double period, const Reading& display, dou
 	}
 	const double phase = std::remainder(tick - (display.vblank - lead), grid); // in [-grid / 2, grid / 2]
 	return std::clamp(-0.5 * phase, -max_step, max_step);
+}
+
+// No vblank of the title's is longer or shorter by more than this for the display's sake, whatever happens to that: a lost or new display, another mode.
+constexpr double kMostStep = 0.0005;
+
+// What to add to the wait for the next tick. Nothing where the display's vblanks say nothing: none to read (null), VRR in use on it (`varies`), or a
+// period that is not the one the display is said to have (`display_hz`, 0: not known).
+inline double Step(double tick, double period, const Reading* display, bool varies, uint32_t display_hz, double lead) {
+	if (display == nullptr || varies || (display_hz != 0 && std::fabs(display->period * display_hz - 1.0) > 0.01)) {
+		return 0;
+	}
+	return Correction(tick, period, *display, lead, kMostStep);
+}
+
+// How long before a vblank of the display a tick at `tick` comes, 0 where the ticks do not follow its refreshes: another rate, or one that varies.
+inline double Before(double tick, double period, const Reading& display) {
+	if (Grid(period, display.period) != display.period) {
+		return 0;
+	}
+	const double before = std::fmod(display.vblank - tick, display.period);
+	return before > 0 ? before : before + display.period;
+}
+
+// A tick of the title's vblanks beside a display that they do not follow, for the pictures that go out at the display's own refreshes: how many of those a
+// vblank lasts, and how long the tick comes before the next. Nothing where the title's vblanks follow the display (Grid), where that is slower, or where what
+// is read is not the rate the display is said to have (`display_hz`).
+struct Beside {
+	double refreshes = 0, lead = 0;
+};
+inline Beside BesideOf(double tick, double period, const Reading& display, double display_hz) {
+	if (display.period <= 0 || display.period > 0.99 * period || Grid(period, display.period) > 0 || std::fabs(display.period * display_hz - 1.0) > 0.01) {
+		return {};
+	}
+	const double before = std::fmod(display.vblank - tick, display.period);
+	return {period / display.period, before > 0 ? before : before + display.period};
 }
 
 } // namespace Libs::VideoOut::DisplayVblank

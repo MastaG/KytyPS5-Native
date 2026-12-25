@@ -1,0 +1,82 @@
+framegen_gives_way: the upscaler takes its memory first
+title PPSA26344 02.002.000
+  KYTY_UPSCALER_PROFILE=@profiles/PPSA26344-02.002.000-0c5377bb5fa7.json
+  KYTY_UPSCALER=fsr3
+  KYTY_UPSCALE_PRESET=quality
+  KYTY_FRAMEGEN=fsr3
+
+[nothing has started]
+  frame generation is told: the upscaler is ahead no, a calibration runs no, frames cannot be used no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
+  frames waiting:; in flight:; gates open for:
+
+[frame 60: the check has passed]
+  drops job 0: no
+  drops job 1: no
+  drops job 2: no
+  drops job 3: no
+  inserts work at the last job: no
+  control page:
+  asked for: start yes, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 2
+  helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight:; gates open for:
+  log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":0,"mismatches":0}
+
+[the guide buffer]
+  guide buffer: 0x2d00000 bytes, planes 2 of 1282x720, pitch 1344, 0x3c0000 bytes each, pictures without UI at 0x2d00000, 0x0 bytes each
+  log: {"event":"error","what":"frame generation guide buffer"}
+
+[the helper starts]
+  layout: magic 314c484b, 6 images, 0x7eb0000 bytes, flags 0x59, pad 0x0
+    at 0x0, 2560x1440, pitch 2560, format 71, 8 bytes a pixel
+    at 0x1c20000, 2560x1440, pitch 2560, format 22, 4 bytes a pixel
+    at 0x2a30000, 2560x1440, pitch 2560, format 29, 4 bytes a pixel
+    at 0x3840000, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
+    at 0x3bd0000, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
+    at 0x3f60000, 3840x2160, pitch 3840, format 71, 8 bytes a pixel
+  r_input_color_jittered               at 0x0, 0x1c20000 bytes, 2560x1440, pitch 2560, format 71, 8 bytes a pixel
+  r_input_depth                        at 0x1c20000, 0xe10000 bytes, 2560x1440, pitch 2560, format 22, 4 bytes a pixel
+  r_input_motion_vectors               at 0x2a30000, 0xe10000 bytes, 2560x1440, pitch 2560, format 29, 4 bytes a pixel
+  r_reactive_mask                      at 0x3840000, 0x384000 bytes, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
+  r_transparency_and_composition_mask  at 0x3bd0000, 0x384000 bytes, 2560x1440, pitch 2560, format 1, 1 bytes a pixel
+  rw_upscaled_output                   at 0x3f60000, 0x3f48000 bytes, 3840x2160, pitch 3840, format 71, 8 bytes a pixel
+  log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.4 (Kyty)","render_h":1440,"output_h":2160,"answer":"fits","need_mib":444,"given_back_mib":0,"available_mib":6000,"swappable_mib":500,"gpu_mib":5000,"gpu_limit_mib":14000}
+  log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.4 (Kyty)","render_h":1440,"output_h":2160,"answer":"fits","need_mib":444,"given_back_mib":0,"available_mib":6000,"swappable_mib":500,"gpu_mib":5000,"gpu_limit_mib":14000}
+  log: {"event":"upscaler_fit","bytes":132841472,"bytes_without":132841472,"saved_mib":0.0,"color":[2560,1440],"output":[3840,2160],"output_from_extent":1,"grows":0}
+  log: {"event":"hlx_start_failed","why":"layout_status","errno":0,"status":1,"connect_ms":0,"layout_ms":0,"limit_ms":40000}
+  log: {"event":"error","what":"hlx server","bytes":132841472}
+
+[the upscaler has started]
+  its start waited for the guide buffer: 3 looks
+  frame generation is told: the upscaler is ahead no, a calibration runs no, frames cannot be used no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight:; gates open for:
+
+[frame 61: its end mark is lost]
+  the guide buffer may go: no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 61; gates open for:
+  guide sets (0 free, 1 queued, 2 complete): 0 0 0 0 0 0; newest frame with guides 61, without UI 0
+
+[the player chooses: the game's own upscaler]
+  control page:
+  asked for: start no, stop yes, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 61; gates open for:
+  guide sets (0 free, 1 queued, 2 complete): 0 0 0 0 0 0; newest frame with guides 61, without UI 0
+  log: {"event":"sharpen","step":-1,"to":"game","upscaler":"Game's own","cas":0}
+  log: {"event":"settings","upscaler":"Game's own","preset":"Quality","level":10,"output_h":0,"sharpness":-1}
+
+[no upscaler of Kyty's]
+  frame generation is told: the upscaler is ahead no, a calibration runs no, frames cannot be used no
+  control page:
+  asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
+  helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
+  frames waiting:; in flight: 61; gates open for:
+  guide sets (0 free, 1 queued, 2 complete): 0 0 0 0 0 0; newest frame with guides 61, without UI 0

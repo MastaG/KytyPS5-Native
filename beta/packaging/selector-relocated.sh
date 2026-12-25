@@ -88,7 +88,7 @@ if [[ "$mode" == upstream && -z "$content_title" ]]; then
     fi
 fi
 
-# Marvel's Wolverine paces its frames with a compute shader that spins on the GPU clock until a target its CPU
+# PPSA03671 paces its frames with a compute shader that spins on the GPU clock until a target its CPU
 # computed; on this path every frame then waited a full extra flip interval (15 fps Fidelity, 30-40 Performance).
 # Without that dispatch the game runs at its GPU's pace with flips at the vblanks: Fidelity 30, Performance ~50.
 # KYTY_NATIVE_GPU_SPIN_PACER=keep (set by the user) leaves it in.
@@ -246,7 +246,7 @@ PY
 ) || true
     fi
 fi
-# Marvel's Wolverine: the static scan does not find its temporal upscaler (the resolve was found at run time), so the
+# PPSA03671: the static scan does not find its temporal upscaler (the resolve was found at run time), so the
 # package carries the tested profile (upscalers/title-profiles) for the executable it was made with. It is used only
 # when this copy's executable is that one (same SHA-256 as the scan's); a copy into the profile folder keeps the
 # calibration the emulator caches next to it. The render presets fix the render size; Dynamic keeps the game's own.
@@ -267,7 +267,7 @@ if [[ "$mode" == upstream && "$content_title" == PPSA38500 && -x "$ppsa38500_bin
             *) up_preset=quality ;;
         esac
         if [[ "$up_kind" != game ]]; then
-            export KYTY_RENDER_PRESET_PATCH="$title_profiles/PPSA38500-render-$up_preset.json"
+            export KYTY_RENDER_PRESET_PATCH="$title_profiles/PPSA38500-01.002.001-render-$up_preset.json"
         fi
         # These are the native mapping and streaming settings used in the CachyOS gameplay tests.
         export KYTY_NATIVE_GPU_VA_EXPLICIT=1 KYTY_NATIVE_GPU_VA_DEFER=0 KYTY_NATIVE_GPU_PRESPLIT_EXACT=1
@@ -301,9 +301,15 @@ PY
     if [[ -n "$tested" ]]; then
         tested_copy="$(dirname -- "$up_profile")/$(basename -- "$tested" .json).tested.json"
         # The tested calibration (jitter, motion vectors) as the first cache: the first launch starts calibrated.
-        tested_cal="${tested%.json}.calibration.json"
-        if [[ -f "$tested_cal" && ! -f "${tested_copy%.json}.calibration.json" ]]; then
-            cp -f -- "$tested_cal" "${tested_copy%.json}.calibration.json" 2>/dev/null || true
+        # Kyty writes what it measures itself to the same file: <file>.shipped has the SHA-256 of the tested one put there,
+        # so another tested one takes its place (the old file kept as .old) and one measured since stays.
+        tested_cal="${tested%.json}.calibration.json" cal_copy="${tested_copy%.json}.calibration.json"
+        if [[ -f "$tested_cal" ]]; then
+            cal_sha="$(sha256sum < "$tested_cal")"
+            if [[ ! -f "$cal_copy" || "$(cat -- "$cal_copy.shipped" 2>/dev/null)" != "$cal_sha" ]]; then
+                [[ -f "$cal_copy" ]] && ! cmp -s -- "$tested_cal" "$cal_copy" && mv -f -- "$cal_copy" "$cal_copy.old"
+                cp -f -- "$tested_cal" "$cal_copy" 2>/dev/null && printf '%s\n' "$cal_sha" > "$cal_copy.shipped" || true
+            fi
         fi
         if cp -f -- "$tested" "$tested_copy" 2>/dev/null; then
             up_profile="$tested_copy" up_state=available up_fg_state=available up_adapter=taa_static_v1
@@ -327,31 +333,31 @@ PY
                 set -- "${window_args[@]}" --screen-width "$window_width" --screen-height "$up_output"
             fi
             up_output=
-            # Render presets (wolverine-render-preset.py): each graphics mode renders at its own target / the preset's
+            # Render presets (ppsa03671-render-preset.py): each graphics mode renders at its own target / the preset's
             # ratio (Fidelity and the menus upscale to 3840x2160, Performance to 2560x1440, whatever the window size;
             # the output choice only scales the window), always below the target (Native AA one step below).
             # Dynamic keeps the game's own resolution range.
             # With frame generation on, Fidelity renders at most 1920x1080: larger sizes leave its 30 fps no room for
             # frame generation and fall to 20-28 (measured; see the script).
-            wolverine_drs= wolverine_fg= wolverine_fg_note=
-            case "$up_fg" in fsr3|fsr3_dynamic|auto) wolverine_fg=--framegen ;; esac
-            [[ "$fg_mode" != off ]] && wolverine_fg=--framegen
+            ppsa03671_drs= ppsa03671_fg= ppsa03671_fg_note=
+            case "$up_fg" in fsr3|fsr3_dynamic|auto) ppsa03671_fg=--framegen ;; esac
+            [[ "$fg_mode" != off ]] && ppsa03671_fg=--framegen
             case "$up_preset" in
                 dlaa|ultra_quality|quality|balanced|performance|ultra_performance)
-                    wolverine_drs="$(dirname -- "$up_profile")/PPSA03671-render-${up_preset}${wolverine_fg:+-fg}.json"
-                    if ! wolverine_sizes="$(python3 -I "$title_profiles/wolverine-render-preset.py" "$up_preset" "$wolverine_drs" $wolverine_fg)"; then
-                        echo "[Kyty launcher] Marvel's Wolverine: the $up_preset render preset could not be prepared; the game keeps its own resolution." >&2
-                        wolverine_drs=
+                    ppsa03671_drs="$(dirname -- "$up_profile")/PPSA03671-render-${up_preset}${ppsa03671_fg:+-fg}.json"
+                    if ! ppsa03671_sizes="$(python3 -I "$title_profiles/ppsa03671-render-preset.py" "$up_preset" "$ppsa03671_drs" $ppsa03671_fg)"; then
+                        echo "[Kyty launcher] PPSA03671: the $up_preset render preset could not be prepared; the game keeps its own resolution." >&2
+                        ppsa03671_drs=
                     else
-                        [[ -n "$wolverine_fg" ]] && wolverine_fg_note=" (frame generation on: Fidelity at most 1920x1080, so it keeps 30 fps)"
-                        echo "[Kyty launcher] Marvel's Wolverine: $up_preset renders Fidelity at ${wolverine_sizes% *} (to 3840x2160) and Performance at ${wolverine_sizes#* } (to 2560x1440)$wolverine_fg_note." >&2
+                        [[ -n "$ppsa03671_fg" ]] && ppsa03671_fg_note=" (frame generation on: Fidelity at most 1920x1080, so it keeps 30 fps)"
+                        echo "[Kyty launcher] PPSA03671: $up_preset renders Fidelity at ${ppsa03671_sizes% *} (to 3840x2160) and Performance at ${ppsa03671_sizes#* } (to 2560x1440)$ppsa03671_fg_note." >&2
                     fi ;;
             esac
-            if [[ "$up_kind" != game && -n "$wolverine_drs" && -f "$wolverine_drs" ]]; then export KYTY_RENDER_PRESET_PATCH="$wolverine_drs"; fi
-            echo "[Kyty launcher] Marvel's Wolverine: the package's tested upscaler profile ($(basename -- "$tested"))." >&2
+            if [[ "$up_kind" != game && -n "$ppsa03671_drs" && -f "$ppsa03671_drs" ]]; then export KYTY_RENDER_PRESET_PATCH="$ppsa03671_drs"; fi
+            echo "[Kyty launcher] PPSA03671: the package's tested upscaler profile ($(basename -- "$tested"))." >&2
         fi
     else
-        echo "[Kyty launcher] Marvel's Wolverine: this copy's executable is not the one the package's upscaler profile was tested with; the game keeps its own upscaler." >&2
+        echo "[Kyty launcher] PPSA03671: this copy's executable is not the one the package's upscaler profile was tested with; the game keeps its own upscaler." >&2
     fi
 fi
 if [[ "$up_state" == "available" ]]; then

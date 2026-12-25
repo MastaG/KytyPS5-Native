@@ -1,0 +1,33 @@
+{
+ "schema": "kyty-pssr-route",
+ "schema_version": 1,
+ "game": {"title_id": "PPSA38500", "version": "01.003.001"},
+ "note": [
+  "eboot.bin sha256 a8a89fac... The sites and spans of 01.002.001, found by the surrounding instructions (2026-12-22). Each version has 25 compares of the SoC byte with 1; the same 22 are changed and the same 3 stay. Five of the spans are the same bytes, three have another displacement."
+ ],
+ "without_profile": false,
+ "code_bytes": "0x8ec92cc",
+ "image_bytes": "0xe6e1da8",
+ "soc": "0xe003cd0",
+ "compares": [
+  "0x61f4a13", "0x61f4aab", "0x61f5288", "0x61f57b6", "0x287c980", "0x299af75", "0x63c6bea", "0x63c725e",
+  "0xf36f5", "0xf3738", "0xf70cc", "0xf711b", "0xf72bc", "0xf72fd", "0xfbc7a", "0x7f02cc",
+  "0x7d147a", "0x7d4b91", "0x370f501", "0x370f555", "0x370f6b7", "0x633d30a"
+ ],
+ "unchanged": [
+  {"at": "0x61f56e5", "bytes": 18},
+  {"at": "0x61f5727", "bytes": 18},
+  {"at": "0x61f5738", "bytes": 18},
+  {"at": "0x61f5742", "bytes": 18},
+  {"at": "0x61f5536", "bytes": 18},
+  {"at": "0x84a56d7", "bytes": 18},
+  {"at": "0x63c75c0", "bytes": 18},
+  {"at": "0x3c977b9", "bytes": 7}
+ ],
+ "scale_load": {"at": "0x61f56e5", "resume": "0x61f5727"},
+ "blocks": {"shared": 123, "context": 32, "apart": false},
+ "output": [3840, 2160],
+ "render_lines": {"min": 720, "max": 1440, "default": 1080},
+ "render_size": "scale_load",
+ "renderer": {"support": "0xb32ed0c", "support_bit": 16, "mode": "0xb32ed10", "mode_value": 5, "render": ["0xd6164f0", "0xd6164f4"], "post": ["0xd61aca0", "0xd61aca4"], "display": ["0xbf9fc78", "0xcc8fff0"], "pool": "0xe2ee5a0", "pool_pages": 11648}
+}

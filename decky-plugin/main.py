@@ -4,7 +4,9 @@
 import asyncio
 import base64
 import collections
+import contextlib
 import glob
+import fcntl
 import hashlib
 import http.client
 import importlib.util
@@ -65,8 +67,8 @@ LIVE_SCALE_SYNC_MARK = b"KYTY_LIVE_RENDER_SCALE_SYNC=0"
 # names them.
 STREAM_GUARDS_MARK = b"KYTY_NATIVE_GPU_STREAM_GUARDS"
 ZAR_DONTNEED_MARK = b"KYTY_ZAR_DONTNEED"
-# A kyty_emulator with PPSA38500's TAA-route inputs (KYTY_PPSA38500_TEMPORAL) names the switch.
-PPSA38500_TEMPORAL_MARK = b"KYTY_PPSA38500_TEMPORAL"
+# A kyty_emulator that hands on what a game's TAA reads beside its images (KYTY_UPSCALER_EXACT_INPUTS) names the switch.
+EXACT_INPUTS_MARK = b"KYTY_UPSCALER_EXACT_INPUTS"
 FG_FLOW_DIRECT_MARK = b"KYTY_FRAMEGEN_FLOW_DIRECT"
 # A kyty_emulator that handles PSSR packets on the native GPU path (KYTY_NATIVE_PSSR) names the switch.
 NATIVE_PSSR_MARK = b"KYTY_NATIVE_PSSR"
@@ -82,13 +84,12 @@ PSSR_TONEMAP_BRIDGE_MARK = b"KYTY_PSSR_TONEMAP_BRIDGE"
 # The Render resolution rows (Game / Scale / Fixed), here and in the Home menu: KYTY_RENDER_RESOLUTION in the menu file,
 # "game", "scale:<percent>" or "fixed:<height>"; no line: the title default. A kyty_emulator that reads it logs the first
 # bytes; a wrapper that passes it on from the menu file names the second among the menu file's keys. Backends: PPSA38500
-# 01.002.001 with its live render scale on (the game's own TAA), Ghost of Yotei 02.002.000 (its mapped table),
-# Wolverine 01.001.005 (its own fixed path on its resolution table: a Kyty with that backend logs RENDER_RES_STEP_MARK).
+# 01.002.001 with its live render scale on (the game's own TAA), a title whose upscaler profile maps its table of sizes
+# (PPSA26344), PPSA03671 01.001.005 (its own fixed path on its resolution table: a Kyty with that backend logs RENDER_RES_STEP_MARK).
 RENDER_RES_MARK = b"render resolution: KYTY_RENDER_RESOLUTION="
 RENDER_RES_WRAPPER_MARK = "'KYTY_RENDER_RESOLUTION'"
 RENDER_RES_SCALES = (150, 115, 100, 90, 85, 80, 75, 67, 60, 50)
 RENDER_RES_HEIGHTS = (2160, 1800, 1656, 1440, 1296, 1080, 720)
-RENDER_RES_TABLE = ("PPSA26344", "02.002.000")
 # Wolverine's table heights (loader/renderResolution.h kStepHeights); its two graphics modes reach steps 0..8 (1872 ..
 # 936) and 3..8 (1440 .. 936). Without the game running the mode is not known: all of 1872 .. 936 are offered, each an
 # upper limit (the mode's nearest height not above it).
@@ -99,8 +100,9 @@ RENDER_RES_STEP_OFFERED = RENDER_RES_STEP_HEIGHTS[2:]
 # A render size written at start (loader/renderModeTable.h; a Kyty with it logs RENDER_RES_MODE_MARK), no dynamic
 # resolution: Demon's Souls 01.007.000's display-mode table (Scale of its Performance mode's 1440p, every step: 150 and
 # 115 too, its own Cinematic mode renders 4K) and Gran Turismo 7 01.710.000's render-size immediates (Scale of 2160p, up
-# to 100: above 2160 is its 8K path). Fixed every RENDER_RES_HEIGHTS. Value: (the game's own height, the largest Scale).
-RENDER_RES_MODE = {("PPSA01341", "01.007.000"): (1440, 150), ("PPSA01317", "01.710.000"): (2160, 100)}
+# to 100: above 2160 is its 8K path). Fixed every RENDER_RES_HEIGHTS. Value: (the game's own height, the largest Scale,
+# whether it has a Cinematic mode, which Scale leaves alone).
+RENDER_RES_MODE = {("PPSA01341", "01.007.000"): (1440, 150, True), ("PPSA01317", "01.710.000"): (2160, 100, False)}
 RENDER_RES_MODE_MARK = b"render mode table: %s, KYTY_RENDER_RESOLUTION="
 # Saros 01.005.002: Unreal Engine's dynamic-resolution bounds, live (loader/renderDrsBounds.h), the game's 900p..1296p:
 # Scale and Fixed set the upper bound (2160 .. 720). A Kyty with RENDER_RES_FLOOR_MARK also takes the lower bound, the
@@ -131,17 +133,18 @@ AMM_WINMAP_MARK = b"[amm-winmap] on: "
 DMEM_WINMAP_MARK = b"[dmem-winmap] on (mode "
 # A kyty_emulator that writes KYTY_STATUS_SHM (flip intervals for the USB status panel) has this log line.
 STATUS_SHM_MARK = b"status shm: flip intervals in "
-# A kyty_emulator that reads KYTY_UPSCALER_FIT (upscaler textures and contexts sized to the job) has this event name.
-UPSCALER_FIT_MARK = b"upscaler_fit_grow"
 RR_COMPOSITE_MARK = b"the render mode table wrote no render size"
 CINEMATIC_SCALE_MARK = b"would scale it too"
 # Rows of switches newer than a Kyty may be: a log format each brings.
 PRESENT_DIRECT_DETILE_MARK = b"presenter: KYTY_PRESENT_DIRECT_DETILE: "
 VRR_ANCHOR_MARK = b"counted from their due time (KYTY_VRR_ANCHOR="
+VBLANK_FOLLOW_MARK = b"KYTY_VBLANK_FOLLOW"
+DISPLAY_PACE_MARK = b"KYTY_DISPLAY_PACE"
 PRESENT_TILED_IMPORT_MARK = b"presenter: KYTY_PRESENT_TILED_IMPORT: "
 PRESENT_IMPORT_GTT_MARK = b"presenter: KYTY_PRESENT_IMPORT_GTT=1: "
-# KYTY_FRAMEGEN=mako (makoFrameGen.cpp): MAKO FG by Eugenio Segala in its own program; its rows need that Kyty.
+# KYTY_FRAMEGEN=mako (makoSwitches.h): MAKO FG by Eugenio Segala in its own program; its rows need that Kyty.
 MAKO_FG_MARK = b"[MAKO FG] context "
+FG_PACE_MARK = b"KYTY_FRAMEGEN_PACE"  # (one that knows only the former names paces MAKO FG alone)
 # The DCC import row needs a Kyty whose carve waits for a driver that offers the modifier (8123a3af8): older
 # builds carve the DCC buffers on any driver.
 PRESENT_DCC_IMPORT_MARK = b"the presenter's driver does not offer the DCC import modifier"
@@ -277,6 +280,11 @@ FLAG_NAME = re.compile(r"KYTY_[A-Z0-9_]{1,64}|KYTYPS5_OOM_ADJ|KYTYPS5_TRINITY")
 OOM_ADJ_WRAPPER_MARK = "oom_adj() {"
 TRINITY_WRAPPER_MARK = "KYTYPS5_TRINITY"
 FLAG_VALUE = re.compile(r"[A-Za-z0-9_.,:/+-]{1,128}")
+# Switches that were called something else: a file may still hold the former name, which Kyty takes where the new one is not set. Read as the new
+# one. When that is written the former line goes, in a game's menu file only after one more release (set_image_option).
+FLAG_FORMER = {"KYTY_UPSCALER_EXACT_INPUTS": "KYTY_PPSA38500_TEMPORAL", "KYTY_FRAMEGEN_PACE": "KYTY_MAKO_FG_PACE",
+               "KYTY_FRAMEGEN_PACE_LEAD": "KYTY_MAKO_FG_PACE_LEAD", "KYTY_FRAMEGEN_DRAW_AHEAD": "KYTY_MAKO_FG_DRAW_AHEAD",
+               "KYTY_FRAMEGEN_PACE_LOG": "KYTY_MAKO_FG_PACE_LOG"}
 # Names the wrapper sets itself and does not take from env-default.
 # (The run script's OWN set; tests/test_settings.py WrapperOwnTest checks that the two agree.)
 FLAG_WRAPPER_OWN = {"KYTY_UPSCALER", "KYTY_UPSCALE_PRESET", "KYTY_UPSCALE_OUTPUT", "KYTY_UPSCALER_PROFILE", "KYTY_FRAMEGEN",
@@ -333,12 +341,9 @@ FLAG_TITLES = {
     "pad_glyphs": PAD_GLYPHS_TITLES,  # KYTY_PAD_GLYPHS: titles with a recipe
     "live_render_scale": (GFX_TITLE,),  # KYTY_LIVE_RENDER_SCALE (loader/liveRenderScale.h)
     "live_render_scale_sync": (GFX_TITLE,),
-    "ppsa38500_temporal": (GFX_TITLE,),  # KYTY_PPSA38500_TEMPORAL
-    "pssr_base": (GFX_TITLE, RENDER_RES_BOUNDS[0]),  # KYTY_PSSR_BASE (loader/pssrUnlock.h kTitles)
+    "exact_inputs": (GFX_TITLE,),  # KYTY_UPSCALER_EXACT_INPUTS: titles whose upscaler profile has taa.exact_inputs
     "pssr_hlx": (GFX_TITLE,),  # KYTY_NATIVE_PSSR=hlx-hdr: titles with a PSSR recipe
-    "pssr_live": (GFX_TITLE,),  # KYTY_PSSR_LIVE: acts only with KYTY_PSSR_BASE
     "pssr_live_fov": (GFX_TITLE,),  # KYTY_PSSR_FG_LIVE_FOV: acts only with KYTY_PSSR_BASE
-    "pssr_base_free": (GFX_TITLE, RENDER_RES_BOUNDS[0]),  # KYTY_PSSR_BASE_FREE: acts only with KYTY_PSSR_BASE
     "pssr_cb_sil": (GFX_TITLE,),  # KYTY_PSSR_CB_SIL: its PSSR route (pssr_pack.s)
     "pssr_tonemap_bridge": (GFX_TITLE,),  # KYTY_PSSR_TONEMAP_BRIDGE: its PSSR route
     "rr_mode": tuple(t for t, _ in RENDER_RES_MODE),  # KYTY_RENDER_MODE_TABLE (loader/renderModeTable.cpp)
@@ -350,8 +355,12 @@ FLAG_TITLES = {
     "rr_tier": (RENDER_RES_TIER[0],),  # KYTY_RENDER_FIXED_TIER
     # KYTY_DMEM_WINMAP_RANGES: the range traced for each title (default-candidates.md, 2026-12-12)
     "dmem_range_1000000000": (RENDER_RES_BOUNDS[0],),
-    "dmem_range_8000000000": (RENDER_RES_TABLE[0],),
+    "dmem_range_8000000000": ("PPSA26344",),
+    "dmem_range_2000000000": ("PPSA34056",),
 }
+# Those of KYTY_PSSR_BASE come from the files of the Kyty in use instead (_flag_titles): its switches, and the one that acts only where Kyty
+# sets the render size there.
+FLAG_TITLES_PSSR, FLAG_TITLES_PSSR_SCALE = ("pssr_base", "pssr_base_free"), ("pssr_live",)
 FLAG_TITLES_GAME_ONLY = ("pad_glyphs",)  # per game only (applies at game start)
 GFX_SCHEMA = "kyty-graphics-settings-v1"
 GFX_DIR = os.path.join(CONFIG_DIR, "graphics")
@@ -423,15 +432,7 @@ def _json_read(path):
 
 def _json_write_user(path, doc):
     """Writes `doc` to a file in the user's config as the user, through a new file and a rename."""
-    _mkdir_user(os.path.dirname(path))
-    tmp = path + ".tmp"
-    if os.path.lexists(tmp):
-        os.remove(tmp)
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w",
-                   encoding="utf-8") as f:
-        f.write(json.dumps(doc, indent=2) + "\n")
-    os.replace(tmp, path)
-    os.lchown(path, *_ids())
+    _write_file(path, json.dumps(doc, indent=2) + "\n")
 
 
 def _gfx_path(tid):
@@ -453,7 +454,33 @@ def _in_config(path):
 
 # The wrapper reads KYTY_POSTFX_* from the menu file since the postfx change; an older one ignores them there.
 POSTFX_MARKER = "k.startswith('KYTY_POSTFX_')"
-UPSCALERS = ("game", "hlx_fsr4", "hlx_dlss_e", "fsr3", "hlx_fsr4_full")  # fsr3: FidelityFX FSR 3.1 in Kyty itself (no HLX files)
+# The image pipeline's rows (beta/image-options.json, bundled into the game page): the menu-file key of each and its values, "" for one that has no line.
+# BEGIN image-options: written by tools/image-options/gen_image_options.py from beta/image-options.json
+IMAGE_ROWS = {
+    "KYTY_RENDER_RESOLUTION": ("game", "scale", "fixed"),
+    "KYTY_UPSCALER": ("game", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e"),
+    "KYTY_IMAGE_SOURCE": ("standard", "pssr"),
+    "KYTY_SHARPEN": ("game", "off", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"),
+    "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
+    "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "mako", "mako_dynamic"),
+    "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
+    "KYTY_FLIP_RATE": ("title", "0", "1", "2"),
+    "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
+    "KYTY_MAKO_FG_VARIANT": ("flow", "game", "program"),
+    "KYTY_FRAMEGEN_DRAW_AHEAD": ("1", "0"),
+    "KYTY_MAKO_FG_HUD_MASK": ("1", "0"),
+    "KYTY_FRAMEGEN_PACE_LEAD": ("1", "0"),
+    "KYTYPS5_TRINITY": ("0", "1"),
+}
+# END image-options
+# Of the upscalers those that begin with hlx_ run in the HLX helper and need its files; fsr3 is FidelityFX FSR 3.1 in Kyty itself.
+UPSCALERS = IMAGE_ROWS["KYTY_UPSCALER"]
+
+
+def _kyty_upscaler(v):
+    return v != "game" and v in UPSCALERS
+
+
 # A kyty_emulator with FSR 3.1.4 (Kyty) holds the FSR 3.1 server's log event name; an older one does not know "fsr3".
 FSR3_MARK = b"fsr3_context"
 # HLX FSR 4 Full (hlx_fsr4_full): a kyty_emulator that knows it holds its key; the wrapper unpacks it from the HelixSR
@@ -506,25 +533,12 @@ RESOLUTION_COMPOSITE_MARK = "hlx_comp = bool("
 # A wrapper that makes the render plan for a 1080p HLX output (PPSA38500 and its regions, #73).
 RESOLUTION_1080_MARK = "can_1080 = bool("
 UPSCALE_OUTPUTS = ("1080", "1440", "1800")
-# The image pipeline (beta/image-options.json, bundled into the game page; image-pipeline-design.md): the menu-file keys
-# its rows write and their values (an option's "" value is no line). tests/test_settings.py checks them against the
-# catalog. Kyty writes what its resolver decided for a game to PLAN_DIR/<title id>.json (graphics/presentation/gameMenu.cpp
+# What the game page's rows write to the menu file (image-pipeline-design.md): IMAGE_ROWS, but None for the two that are set another way.
+# Kyty writes what its resolver decided for a game to PLAN_DIR/<title id>.json (graphics/presentation/gameMenu.cpp
 # PlanFileTick); the page greys options from it and, without it, asks to start the game once.
 IMAGE_KEYS = {
+    **IMAGE_ROWS,
     "KYTY_RENDER_RESOLUTION": None,  # (its own setter, set_render_resolution)
-    "KYTY_UPSCALER": ("game", "fsr3", "hlx_fsr4", "hlx_fsr4_full", "hlx_dlss_e"),
-    "KYTY_IMAGE_SOURCE": ("standard", "pssr"),
-    "KYTY_SHARPEN": ("game", "off") + tuple(str(i) for i in range(1, 11)),
-    "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
-    "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "mako", "mako_dynamic"),
-    "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
-    "KYTY_FLIP_RATE": ("title", "0", "1", "2"),
-    "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
-    "KYTY_UPSCALER_FIT": ("0", "1"),
-    "KYTY_MAKO_FG_VARIANT": ("flow", "game", "program"),
-    "KYTY_MAKO_FG_DRAW_AHEAD": ("1", "0"),
-    "KYTY_MAKO_FG_HUD_MASK": ("1", "0"),
-    "KYTY_MAKO_FG_PACE_LEAD": ("1", "0"),
     "KYTYPS5_TRINITY": None,  # (Pro console mode: the game page's PS5 Pro mode row writes the env file; G28)
 }
 PLAN_DIR = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.join(HOME, ".local/state"), "KytyPS5-Native", "plan")
@@ -532,7 +546,7 @@ PLAN_MAX = 256 * 1024  # bytes read from a plan file at most
 
 
 def _sharpen_start(menu):
-    """The Sharpening row's value as Kyty reads it at start (ImagePipeline::StartSharpen): KYTY_SHARPEN, else the
+    """The Sharpening row's value as Kyty reads it at start (Picture::Control::StartSharpen): KYTY_SHARPEN, else the
     former KYTY_UPSCALER_SHARPNESS (with a Kyty upscaler, or alone) or KYTY_POSTFX_SHARPEN (CAS), as steps 1-10."""
     if menu.get("KYTY_SHARPEN") in IMAGE_KEYS["KYTY_SHARPEN"]:
         return menu["KYTY_SHARPEN"]
@@ -584,8 +598,8 @@ def _image_plan(tid):
             plan = data
     except (OSError, ValueError):
         pass
-    menu = _keys_read(os.path.join(MENU_DIR, tid))
-    env = _keys_read(os.path.join(ENV_DIR, tid))
+    menu = _names_now(_keys_read(os.path.join(MENU_DIR, tid)))
+    env = _names_now(_keys_read(os.path.join(ENV_DIR, tid)))
     values = {k: menu[k] for k in IMAGE_KEYS if k in menu}
     if any(k in menu for k in ("KYTY_SHARPEN", "KYTY_UPSCALER_SHARPNESS", "KYTY_POSTFX_SHARPEN")):
         values["KYTY_SHARPEN"] = _sharpen_start(menu)
@@ -601,14 +615,27 @@ def _image_plan(tid):
         stale = max(mtime(os.path.join(MENU_DIR, tid)), mtime(os.path.join(ENV_DIR, tid))) > mtime(os.path.join(PLAN_DIR, tid + ".json"))
     return {"plan": plan, "values": values, "env_sets": {k: env[k] for k in IMAGE_KEYS if k in env and _env_pinned(env, k)},
             "env_starts": {k: env[k] for k in IMAGE_KEYS if k in env and not _env_pinned(env, k) and k not in menu},
-            "defaults": _image_defaults(menu, env, _title_defaults(tid), plan), "stale": stale}
+            "defaults": _image_defaults(menu, env, _title_defaults(tid), plan), "stale": stale, "title_rates": _title_rates(tid, env)}
+
+
+def _title_rates(tid, env):
+    """The refresh rates the game can get, in Hz (Kyty's Vrr::OutputHz and TitleVblankHz): 60, and 120 in a 120 Hz mode of
+    its own unless a lower rate is set by hand. The Frame rate cap row is said in fps of it."""
+    hz = _vblank_read(os.path.join(VBLANK_DIR, tid)) or _vblank_read(VBLANK_DEFAULT)
+    if hz is not None and hz != "120":
+        return [int(hz)]
+    shipped = _title_defaults(tid).get("env")
+    for keys in (env, shipped if isinstance(shipped, dict) else {}, _keys_read(ENV_DEFAULT)):  # (the launch wrapper's order)
+        if "KYTY_VBLANK_HIGH_RATE" in keys:
+            return [120] if hz == "120" and keys["KYTY_VBLANK_HIGH_RATE"] == "always" else [60, 120]
+    return [60, 120]
 
 
 # What Kyty starts a row with when nothing sets its key.
 IMAGE_KYTY_DEFAULTS = {
     "KYTY_UPSCALER": "game", "KYTY_IMAGE_SOURCE": "standard", "KYTY_SHARPEN": "game", "KYTY_HLX_DESPECKLE": "1", "KYTY_FRAMEGEN": "off",
-    "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12", "KYTY_UPSCALER_FIT": "0",
-    "KYTY_MAKO_FG_VARIANT": "flow", "KYTY_MAKO_FG_DRAW_AHEAD": "1", "KYTY_MAKO_FG_HUD_MASK": "1", "KYTY_MAKO_FG_PACE_LEAD": "1",
+    "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12",
+    "KYTY_MAKO_FG_VARIANT": "flow", "KYTY_FRAMEGEN_DRAW_AHEAD": "1", "KYTY_MAKO_FG_HUD_MASK": "1", "KYTY_FRAMEGEN_PACE_LEAD": "1",
 }
 
 
@@ -632,12 +659,12 @@ def _image_defaults(menu, env, defaults, plan):
     take("KYTY_FRAMEGEN", defaults.get("framegen"))
     starts = lambda k: (env.get(k) if _env_pinned(env, k) else "") or menu.get(k) or env.get(k) or ""
     upscaler = starts("KYTY_UPSCALER") or out["KYTY_UPSCALER"]
-    if upscaler == "fsr3" or upscaler.startswith("hlx_"):
+    if _kyty_upscaler(upscaler):
         size = lambda name: str(defaults.get(name) or "").split("x")[-1]
         if (env.get("KYTY_PSSR_BASE") or ("1" if starts("KYTY_IMAGE_SOURCE") == "pssr" else "")) == "1":
             take("KYTY_UPSCALE_OUTPUT", size("upscale_output_pssr"))
         take("KYTY_UPSCALE_OUTPUT", size("upscale_output"))
-    for k, v in _keys_read(ENV_DEFAULT).items():
+    for k, v in _names_now(_keys_read(ENV_DEFAULT)).items():
         if k not in FLAG_WRAPPER_OWN:
             take(k, v)
     out = {**IMAGE_KYTY_DEFAULTS, **out}
@@ -659,7 +686,19 @@ ENV_NOTE_KEYS = ("KYTY_UPSCALER", "KYTY_FLIP_RATE", "KYTY_UPSCALE_PRESET", "KYTY
 
 def _env_pinned(env, key):
     pins = {x.strip() for x in env.get("KYTYPS5_PIN", "").split(",") if x.strip()}
-    return "all" in pins or key in pins
+    return "all" in pins or key in pins or FLAG_FORMER.get(key) in pins
+
+
+def _names_now(keys):
+    """The lines of a file, each under the name it has now (FLAG_FORMER); of both names the new one counts."""
+    out = dict(keys)
+    for name, former in FLAG_FORMER.items():
+        value = out.pop(former, None)
+        if value is not None:
+            out.setdefault(name, value)
+    return out
+
+
 # ~/.config/KytyPS5-Native/hdr/<title id>: "on" or "off", this game's HDR over the switch for all games
 # (SDR_FLAG). Read by launch wrappers from this change on; an older one uses the switch for all games.
 HDR_DIR = os.path.join(CONFIG_DIR, "hdr")
@@ -739,15 +778,7 @@ def _keep_write(names):
         if os.path.lexists(KEEP_PLUGINS):
             os.remove(KEEP_PLUGINS)
         return
-    _mkdir_user(CONFIG_DIR)
-    tmp = KEEP_PLUGINS + ".tmp"
-    if os.path.lexists(tmp):
-        os.remove(tmp)
-    # Root writes in the user's folder: never through a link put there.
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w") as f:
-        f.write("".join(name + "\n" for name in sorted(names, key=str.lower)))
-    os.replace(tmp, KEEP_PLUGINS)
-    os.lchown(KEEP_PLUGINS, *_ids())
+    _write_file(KEEP_PLUGINS, "".join(name + "\n" for name in sorted(names, key=str.lower)))
 
 
 def _plugins_state():
@@ -755,20 +786,87 @@ def _plugins_state():
     return [{"name": n, "keep": "*" in keep or n in keep} for n in _plugin_names()]
 
 
-def _load():
+# The small files the plugin writes, and the settings among them. Its calls run on Decky's loop and on worker threads at
+# the same time, so each file is written whole through one new file beside it, one writer at a time.
+_files_lock = threading.RLock()
+
+
+def _while_busy(work):
+    """work(), with plugin-busy.lock held: a game started meanwhile leaves Decky running (kytyps5-decky.py). The lock goes
+    with this process, however it ends."""
+    _mkdir_user(SHARE)
+    fd = os.open(os.path.join(SHARE, "plugin-busy.lock"), os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
     try:
-        with open(SETTINGS) as f:
-            return json.load(f)
-    except (OSError, ValueError):
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        return work()
+    finally:
+        os.close(fd)
+
+
+def _write_file(path, text, user=True):
+    """Puts `text` in place of what the file holds: whoever reads it meanwhile has the old or the new one, whole.
+    user: the file belongs to the user (a folder of his that is missing is made), not to root."""
+    if user:
+        _mkdir_user(os.path.dirname(path))
+    else:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with _files_lock:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+        # Root writes in the user's folder: never through a link put there.
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w",
+                       encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp, path)
+        if user:
+            os.lchown(path, *_ids())
+
+
+# The plugin's settings (SETTINGS) are changed in one way: with _settings() as s. _load is for reading alone.
+_settings_lock = threading.Lock()
+
+
+def _load():
+    """The settings to read; {} when there are none yet or they cannot be read (the log says so)."""
+    try:
+        with open(SETTINGS, encoding="utf-8") as f:
+            s = json.load(f)
+        if isinstance(s, dict):
+            return s
+        why = "no JSON object"
+    except FileNotFoundError:
         return {}
+    except (OSError, ValueError) as e:
+        why = str(e)
+    decky.logger.error("settings %s not readable: %s", SETTINGS, why)
+    return {}
 
 
-def _save(s):
-    os.makedirs(os.path.dirname(SETTINGS), exist_ok=True)
-    tmp = SETTINGS + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(s, f, indent=1)
-    os.replace(tmp, SETTINGS)
+@contextlib.contextmanager
+def _settings():
+    """The settings to change: read, handed out and saved under one lock, so that no change made at the same time is lost.
+    Not saved when the block raises, nor when it changed nothing. No await and no second _settings() inside.
+    A file that is there and is no JSON object in UTF-8 is set aside as settings.json.unreadable, not saved over; one that
+    cannot be read at all (OSError) raises."""
+    with _settings_lock:
+        try:
+            with open(SETTINGS, "rb") as f:
+                data = f.read()
+        except FileNotFoundError:
+            data = b"{}"
+        try:
+            s = json.loads(data.decode("utf-8"))
+        except ValueError:  # (UnicodeDecodeError is one)
+            s = None
+        if not isinstance(s, dict):
+            os.replace(SETTINGS, SETTINGS + ".unreadable")
+            decky.logger.error("settings %s held no JSON object: kept as %s.unreadable, started anew", SETTINGS, SETTINGS)
+            s = {}
+        before = json.dumps(s)
+        yield s
+        if json.dumps(s) != before:
+            _write_file(SETTINGS, json.dumps(s, indent=1), user=False)
 
 
 def _run(*cmd):
@@ -911,10 +1009,7 @@ def _hlx_dlss_start(popen=None):
         return {"ok": False, "log": "a game is running: close it first (the set-up takes the CPU and memory the game needs)"}
     uid, gid = _ids()
     _mkdir_user(os.path.dirname(HLX_DLSS_LOG))
-    with open(HLX_DLSS_STATUS + ".tmp", "w") as f:
-        f.write("title=HLX DLSS\nstate=running\npercent=-1\ntext=Starting...\nnote=\n")
-    os.replace(HLX_DLSS_STATUS + ".tmp", HLX_DLSS_STATUS)
-    os.lchown(HLX_DLSS_STATUS, uid, gid)
+    _write_file(HLX_DLSS_STATUS, "title=HLX DLSS\nstate=running\npercent=-1\ntext=Starting...\nnote=\n")
     env = {"HOME": HOME, "USER": USER, "LOGNAME": USER, "PATH": "/usr/local/bin:/usr/bin:/bin",
            "XDG_RUNTIME_DIR": "/run/user/%d" % uid, "LANG": os.environ.get("LANG", "C.UTF-8")}
     log = open(HLX_DLSS_LOG, "a")
@@ -945,11 +1040,7 @@ def _hlx_dlss_cancel(kill=None):
                 kill(p, signal.SIGKILL)
             except OSError:
                 pass
-        with open(HLX_DLSS_STATUS + ".tmp", "w") as f:
-            f.write("title=HLX DLSS\nstate=cancelled\npercent=-1\ntext=Cancelled: nothing was changed.\nnote=\n")
-        os.replace(HLX_DLSS_STATUS + ".tmp", HLX_DLSS_STATUS)
-        uid, gid = _ids()
-        os.lchown(HLX_DLSS_STATUS, uid, gid)
+        _write_file(HLX_DLSS_STATUS, "title=HLX DLSS\nstate=cancelled\npercent=-1\ntext=Cancelled: nothing was changed.\nnote=\n")
     threading.Thread(target=later, daemon=True).start()
     return {"ok": True, "log": ""}
 
@@ -1602,9 +1693,8 @@ def _limine_apply(st):
         out = "\n".join(x for x in [out[-400:], note or note2,
                                     code2 != 0 and "limine-update failed again with the previous drop-in: the boot entries may be stale"] if x)
         return {"ok": False, "log": out}
-    s = _load()
-    s.pop("reverted_boot", None)
-    _save(s)
+    with _settings() as s:
+        s.pop("reverted_boot", None)
     return {"ok": True, "log": "\n".join(x for x in log + [note] if x)}
 
 
@@ -1802,10 +1892,11 @@ def _scan(folder, extra=()):
                       "icon": _icon(path, tid), "outside": outside})
     zars = {p: m for p, m in zars.items() if os.path.exists(p)}
     if zars != zars_before:
-        # Read again: a shortcut saved meanwhile (set_game) stays.
-        s = _load()
-        s["zar_meta"] = zars
-        _save(s)
+        try:
+            with _settings() as s:
+                s["zar_meta"] = zars
+        except OSError as e:  # (what the archives held is only remembered: the games are found all the same)
+            decky.logger.error("settings not saved: %s", e)
     return games
 
 
@@ -1906,11 +1997,7 @@ def _addcont_write(tid, entry):
         if os.path.exists(path):
             os.remove(path)
         return
-    _mkdir_user(ADDCONT_DIR)
-    with open(path + ".tmp", "w") as f:
-        f.write(ADDCONT_HEAD + "".join(l + "\n" for l in lines))
-    os.replace(path + ".tmp", path)
-    os.lchown(path, *_ids())
+    _write_file(path, ADDCONT_HEAD + "".join(l + "\n" for l in lines))
 
 
 def _present_mode(tid):
@@ -1939,15 +2026,7 @@ def _vblank_write(path, rate):
         if os.path.lexists(path):
             os.remove(path)
         return
-    _mkdir_user(os.path.dirname(path))
-    tmp = path + ".tmp"
-    if os.path.lexists(tmp):
-        os.remove(tmp)
-    # Root writes in the user's folder: never through a link put there.
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w") as f:
-        f.write(rate + "\n")
-    os.replace(tmp, path)
-    os.lchown(path, *_ids())
+    _write_file(path, rate + "\n")
 
 
 def _audio_read(path):
@@ -2045,15 +2124,7 @@ def _audio_write(path, mode):
         if os.path.lexists(path):
             os.remove(path)
         return
-    _mkdir_user(os.path.dirname(path))
-    tmp = path + ".tmp"
-    if os.path.lexists(tmp):
-        os.remove(tmp)
-    # Root writes in the user's folder: never through a link put there.
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w") as f:
-        f.write(mode + "\n")
-    os.replace(tmp, path)
-    os.lchown(path, *_ids())
+    _write_file(path, mode + "\n")
 
 
 def _title_ok(tid):
@@ -2089,34 +2160,40 @@ def _keys_read(path):
 def _keys_write(path, key, value):
     """Sets key=value in one of the wrapper's NAME=VALUE files (value None: no line for it), keeping
     every other line, comments included, as it is. A file left with nothing in it is removed."""
-    try:
-        with open(path, encoding="utf-8", errors="replace") as f:
-            text = f.read(1 << 20)
-    except FileNotFoundError:
-        text = ""
-    keep = [l for l in text.splitlines() if l.split("#", 1)[0].strip().partition("=")[0].strip() != key]
-    if value is not None:
-        keep.append("%s=%s" % (key, value))
-    if not any(l.strip() for l in keep):
-        if os.path.lexists(path):
-            os.remove(path)
-        return
-    _mkdir_user(os.path.dirname(path))
-    tmp = path + ".tmp"
-    if os.path.lexists(tmp):
-        os.remove(tmp)
-    # Root writes in the user's folder: never through a link put there.
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w",
-                   encoding="utf-8") as f:
-        f.write("".join(l + "\n" for l in keep))
-    os.replace(tmp, path)
-    os.lchown(path, *_ids())
+    with _files_lock:  # (from the reading on: a line set at the same time stays)
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                text = f.read(1 << 20)
+        except FileNotFoundError:
+            text = ""
+        keep = [l for l in text.splitlines() if l.split("#", 1)[0].strip().partition("=")[0].strip() != key]
+        if value is not None:
+            keep.append("%s=%s" % (key, value))
+        if not any(l.strip() for l in keep):
+            if os.path.lexists(path):
+                os.remove(path)
+            return
+        _write_file(path, "".join(l + "\n" for l in keep))
 
 
 def _wrapper_dirs(name):
     """The folders the launch wrapper of the Kyty in use reads `name` (title-profiles, title-defaults) from,
     in its order."""
     return [os.path.join(_kyty()["dir"], name), os.path.join(PACKAGE_SHARE, name)]
+
+
+def _flag_titles():
+    """The title gates: FLAG_TITLES, and those of the way to a game's own PSSR on the base console, a file an executable
+    (title-profiles/<title id>-<version>.pssr.json, which Kyty and the wrapper read too)."""
+    routes = {}
+    for d in _wrapper_dirs("title-profiles"):
+        for path in sorted(glob.glob(os.path.join(d, "*.pssr.json"))):
+            routes.setdefault(os.path.basename(path), _json_read(path) or {})
+        if routes:
+            break
+    titles = lambda take: tuple(sorted({n.split("-", 1)[0] for n, r in routes.items() if r.get("schema") == "kyty-pssr-route" and take(r)}))
+    return {**FLAG_TITLES, **{k: titles(lambda r: True) for k in FLAG_TITLES_PSSR},
+            **{k: titles(lambda r: r.get("render_size") == "scale_load") for k in FLAG_TITLES_PSSR_SCALE}}
 
 
 def _title_defaults(tid):
@@ -2133,12 +2210,12 @@ def _title_defaults(tid):
 
 def _upscaler_versions(tid, render_presets=False):
     """The game versions with a tested upscaler profile naming this title id (title-profiles/*.json): the
-    wrapper applies an upscaler only to those (and to Ghost of Yotei, whose profile is built into Kyty). With
-    render_presets, only the profiles with startup render presets (runtime.taa.startup_render_presets)."""
+    wrapper applies an upscaler only to those. With render_presets, only the profiles with startup render
+    presets (runtime.taa.startup_render_presets)."""
     versions = set()
     for d in _wrapper_dirs("title-profiles"):
         for path in sorted(glob.glob(os.path.join(d, "*.json"))):
-            if path.endswith((".calibration.json", ".runtime.json")):
+            if path.endswith((".calibration.json", ".runtime.json", ".pssr.json")):
                 continue
             try:
                 if os.path.getsize(path) > 16 << 20:
@@ -2158,7 +2235,7 @@ def _upscaler_versions(tid, render_presets=False):
 
 
 # The game's own upscaler by the profile's runtime adapter, as Kyty names it (nativeUpscaler.cpp UpscalerName,
-# titleProfile.h LoadProfileFile): the TAA adapters, else the FSR3 one.
+# picture/titles/profileReader.cpp): the TAA adapters, else the FSR3 one.
 _UPSCALER_ADAPTERS = {"taa_paths_v1": "TAA", "taa_static_v1": "TAA", "ffx_agc_fsr3upscaler_v1": "FSR3"}
 
 
@@ -2167,7 +2244,7 @@ def _profile_path(tid, version):
     title-profiles folder that has one (the wrapper prefers the one for this executable when there are more)."""
     for d in _wrapper_dirs("title-profiles"):
         for path in sorted(glob.glob(os.path.join(d, "*.json"))):
-            if path.endswith((".calibration.json", ".runtime.json")):
+            if path.endswith((".calibration.json", ".runtime.json", ".pssr.json")):
                 continue
             try:
                 prof = _json_read(path) if os.path.getsize(path) <= 16 << 20 else None
@@ -2180,36 +2257,53 @@ def _profile_path(tid, version):
     return None, None
 
 
-def _resolution_offer(tid, version, defaults, fixed, env):
+def _size_facts(tid, version, env):
+    """What the upscaler profile of this start says of the title's render size, as the wrapper takes it: (the folder of its files, its TAA,
+    its render presets, whether it maps the game's table of sizes: Kyty then sets the size during play, with either upscaler).
+    ("", {}, {}, False) without a profile."""
+    # A profile that the env file names runs instead of a shipped one. The wrapper takes the table of render sizes from
+    # it, but no render preset, last pass or upsampling shader: those it asks of the shipped file alone.
+    named = env.get("KYTY_UPSCALER_PROFILE", "")
+    if named:
+        path, prof = named, (_json_read(named) if _in_config(named) else None) or {}
+    else:
+        path, prof = _profile_path(tid, version)
+    if not path:
+        return "", {}, {}, False
+    obj = lambda d, k: d.get(k) if isinstance(d.get(k), dict) else {}
+    runtime = obj(prof, "runtime")
+    taa = {} if named else obj(runtime, "taa")
+    presets = obj(taa, "startup_render_presets")
+    return os.path.dirname(path), taa, presets, obj(runtime, "resolution_controller").get("kind") == "level_table_override" and not presets
+
+
+def _resolution_offer(size_facts, defaults, fixed, env):
     """What a title offers for render and output resolution, by the wrapper's rules: (render presets, output
     heights with HLX, output heights with the game's own upscaler)."""
+    folder, taa, srp, mapped = size_facts
     res = defaults.get("resolution") if isinstance(defaults.get("resolution"), dict) else {}
     presets = [p for p in (res.get("presets") or []) if p in fixed]
-    path, prof = _profile_path(tid, version)
-    runtime = prof.get("runtime") if path and isinstance(prof.get("runtime"), dict) else {}
-    taa = runtime.get("taa") if isinstance(runtime.get("taa"), dict) else {}
-    srp = taa.get("startup_render_presets") if isinstance(taa.get("startup_render_presets"), dict) else {}
-    if not presets and path:
+    if not presets and folder:
         tpl = srp.get("patch") if isinstance(srp.get("patch"), str) else ""
         if tpl:
-            presets = [p for p in fixed if os.path.isfile(os.path.join(os.path.dirname(path), tpl.replace("<preset>", p)))]
-    if tid == "PPSA26344":  # its dynamic-resolution table is mapped: Kyty offers every preset and its own scaling
+            presets = [p for p in fixed if os.path.isfile(os.path.join(folder, tpl.replace("<preset>", p)))]
+    # HLX output sizes where a mapped dynamic-resolution table sets the render size (the profile's
+    # runtime.resolution_controller {"kind": "level_table_override"}), and, with a wrapper and Kyty that size HLX's
+    # output on the composite route (RESOLUTION_COMPOSITE_MARK), where startup render patches set it and the profile
+    # names its final composite (PPSA38500). Not with neither (PPSA03671: the game keeps its render size, HLX 4K). The
+    # wrapper's KYTY_MENU_OUTPUT_HLX follows the same rule.
+    if mapped:  # Kyty offers every preset, and the game's own scaling
         presets = ["dynamic"] + list(fixed)
-    # HLX output sizes where a mapped dynamic-resolution table sets the render size (Ghost of Yotei's built-in one, or
-    # a profile's runtime.resolution_controller {"kind": "level_table_override"}), and, with a wrapper and Kyty that
-    # size HLX's output on the composite route (RESOLUTION_COMPOSITE_MARK), where startup render patches set it and
-    # the profile names its final composite (PPSA38500). Not with neither (Wolverine: the game keeps its render size,
-    # HLX 4K). The wrapper's KYTY_MENU_OUTPUT_HLX follows the same rule.
-    rc = runtime.get("resolution_controller") if isinstance(runtime.get("resolution_controller"), dict) else {}
-    mapped = rc.get("kind") == "level_table_override" and not srp
     comp = taa.get("upscale_composite") if isinstance(taa.get("upscale_composite"), dict) else {}
     composite = bool(srp and comp.get("shader_hash")) and _wrapper_has(RESOLUTION_COMPOSITE_MARK)
     # (a profile that names the engine's upsampling TAA shader, with a Kyty that sets the engine's upscale target, and
     # neither of that backend's switches off)
     engine = (bool(taa.get("upsampling_shader_hashes")) and _binary_has(_emulator(), RR_UPSCALE_TARGET_MARK)
               and "0" not in (str(env.get("KYTY_RENDER_DRS_UPSAMPLING", "")), str(env.get("KYTY_RENDER_DRS_BOUNDS", ""))))
-    hlx = ["1800", "1440"] if tid == "PPSA26344" or (path and (mapped or composite or engine)) else []
-    if hlx and composite and os.path.basename(path).startswith("PPSA38500-") and _wrapper_has(RESOLUTION_1080_MARK):
+    hlx = ["1800", "1440"] if folder and (mapped or composite or engine) else []
+    gen = os.path.basename(str(srp.get("generator") or ""))  # (the wrapper's can_1080)
+    if hlx and composite and presets and gen and srp.get("game_lines") and os.path.isfile(os.path.join(folder, gen)) \
+            and _wrapper_has(RESOLUTION_1080_MARK):
         hlx.append("1080")
     game = [str(h) for h in (res.get("output_game") or []) if str(h) == "1080"]
     return presets, hlx, game
@@ -2218,10 +2312,7 @@ def _resolution_offer(tid, version, defaults, fixed, env):
 def _upscaler_kind(tid, version):
     """What the game's own upscaler is ("TAA", "FSR3"), from the upscaler profile Kyty would load for this title
     and version (the env file's KYTY_UPSCALER_PROFILE in the user's config, else the shipped title-profiles the
-    wrapper picks from); "" when there is none or the profiles found disagree. Ghost of Yotei's profile is built
-    into Kyty: FSR3."""
-    if tid == "PPSA26344":
-        return "FSR3"
+    wrapper picks from); "" when there is none or the profiles found disagree."""
     named = _keys_read(os.path.join(ENV_DIR, tid)).get("KYTY_UPSCALER_PROFILE", "")
     paths = [named] if named and _in_config(named) else []
     if not paths:
@@ -2351,35 +2442,40 @@ def _hlx_skip_clear():
     return os.path.basename(bak)
 
 
+def _flag_values(keys):
+    """The Kyty switches among the names and values of a file, each under the name it has now."""
+    return _names_now({str(k): str(v) for k, v in keys.items() if FLAG_NAME.fullmatch(str(k))})
+
+
 def _flags(tid):
     """The flag manager's view: Kyty switches for every game (env-default), and with a title id the game's
     own (its env file) and its title defaults' ("env" of title-defaults/<title id>.json)."""
     out = {
-        "global": {k: v for k, v in _keys_read(ENV_DEFAULT).items() if FLAG_NAME.fullmatch(k)},
+        "global": _flag_values(_keys_read(ENV_DEFAULT)),
         "global_supported": _wrapper_has("'env-default'"),
         # Switches only a newer helper or Kyty reads: KYTY_HLX_BACKEND=vulkan (hlx_server's hlx_vulkan.cpp),
         # KYTY_LIVE_RENDER_SCALE=menu (runtimeLinker.cpp), KYTY_AMM_WINMAP (gemBacking.h),
-        # KYTY_STATUS_SHM (performanceOverlay.cpp), KYTY_UPSCALER_FIT (nativeUpscaler.cpp), KYTY_DMEM_WINMAP and
+        # KYTY_STATUS_SHM (performanceOverlay.cpp), KYTY_DMEM_WINMAP and
         # KYTY_DMEM_WINMAP_RANGES (memoryAddressSpace.inc); KYTY_HLX_SKIP_GUARD (kytyps5-run.sh hlx_skip_guard),
         # KYTY_HLX_SKIP_RETRY (hlx_skip_retry); KYTYPS5_OOM_ADJ (kytyps5-run.sh oom_adj); KYTY_NATIVE_PSSR (nativeUpscaler.cpp),
         # KYTY_PSSR_BASE (loader/pssrUnlockInstall.h), KYTYPS5_TRINITY (kytyps5-run.sh);
-        # KYTY_MAKO_FG_MODE and KYTY_MAKO_FG_FLOW (makoFrameGen.cpp); KYTY_FRAMEGEN_FLOW_DIRECT (frameGen.cpp); KYTY_PAD_GLYPHS (padGlyphs.h,
+        # KYTY_MAKO_FG_MODE and KYTY_MAKO_FG_FLOW (makoSwitches.h); KYTY_FRAMEGEN_FLOW_DIRECT (fsr3Settings.cpp); KYTY_PAD_GLYPHS (padGlyphs.h,
         # per game: only a title with a recipe, so never on the page for every game).
         "supports": {"hlx_vulkan": _binary_has(HLX_HELPER, HLX_VULKAN_MARK),
                      "live_render_scale": _binary_has(_emulator(), LIVE_SCALE_MARK),
                      "live_render_scale_sync": _binary_has(_emulator(), LIVE_SCALE_SYNC_MARK),
                      "stream_guards": _binary_has(_emulator(), STREAM_GUARDS_MARK),
                      "zar_dontneed": _binary_has(_emulator(), ZAR_DONTNEED_MARK),
-                     "ppsa38500_temporal": _binary_has(_emulator(), PPSA38500_TEMPORAL_MARK),
+                     "exact_inputs": _binary_has(_emulator(), EXACT_INPUTS_MARK),
                      "fg_flow_direct": _binary_has(_emulator(), FG_FLOW_DIRECT_MARK),
                      "amm_winmap": _binary_has(_emulator(), AMM_WINMAP_MARK),
                      "dmem_winmap": _binary_has(_emulator(), DMEM_WINMAP_MARK),
                      "status_shm": _binary_has(_emulator(), STATUS_SHM_MARK),
-                     "upscaler_fit": _binary_has(_emulator(), UPSCALER_FIT_MARK),
                      "rr_composite": _binary_has(_emulator(), RR_COMPOSITE_MARK),
                      "cinematic_scale": _binary_has(_emulator(), CINEMATIC_SCALE_MARK),
                      "present_direct_detile": _binary_has(_emulator(), PRESENT_DIRECT_DETILE_MARK),
-                     "vrr_anchor": _binary_has(_emulator(), VRR_ANCHOR_MARK),
+                     "vrr_anchor": _binary_has(_emulator(), VRR_ANCHOR_MARK), "vblank_follow": _binary_has(_emulator(), VBLANK_FOLLOW_MARK),
+                     "display_pace": _binary_has(_emulator(), DISPLAY_PACE_MARK),
                      "present_tiled_import": _binary_has(_emulator(), PRESENT_TILED_IMPORT_MARK),
                      "present_dcc_import": _binary_has(_emulator(), PRESENT_DCC_IMPORT_MARK),
                      "present_import_gtt": _binary_has(_emulator(), PRESENT_IMPORT_GTT_MARK),
@@ -2398,36 +2494,40 @@ def _flags(tid):
                      "pssr_cb_sil": _binary_has(_emulator(), PSSR_CB_SIL_MARK),
                      "pssr_tonemap_bridge": _binary_has(_emulator(), PSSR_TONEMAP_BRIDGE_MARK),
                      "trinity": _wrapper_has(TRINITY_WRAPPER_MARK),
-                     "mako_fg": _binary_has(_emulator(), MAKO_FG_MARK)},
+                     "mako_fg": _binary_has(_emulator(), MAKO_FG_MARK), "fg_pace": _binary_has(_emulator(), FG_PACE_MARK)},
         # HLX FSR 4's skip list (the Upscaler tab's row while there is one).
         "hlx_skip": _hlx_skip(),
     }
-    # Title gates (FLAG_TITLES): on a game's page only for their titles; on the page for every game with their titles.
-    for key, titles in FLAG_TITLES.items():
+    # Title gates: on a game's page only for their titles; on the page for every game with their titles.
+    gates = _flag_titles()
+    for key, titles in gates.items():
         here = _canon(tid) in titles if tid else key not in FLAG_TITLES_GAME_ONLY
         out["supports"][key] = out["supports"].get(key, True) and here
     if not tid:
-        out["flag_titles"] = {k: list(v) for k, v in FLAG_TITLES.items() if k not in FLAG_TITLES_GAME_ONLY}
+        out["flag_titles"] = {k: list(v) for k, v in gates.items() if k not in FLAG_TITLES_GAME_ONLY}
     if tid:
-        out["game"] = {k: v for k, v in _keys_read(os.path.join(ENV_DIR, tid)).items() if FLAG_NAME.fullmatch(k)}
+        out["game"] = _flag_values(_keys_read(os.path.join(ENV_DIR, tid)))
         env = _title_defaults(tid).get("env")
-        out["title_defaults"] = {str(k): str(v) for k, v in (env if isinstance(env, dict) else {}).items()
-                                 if FLAG_NAME.fullmatch(str(k))}
+        out["title_defaults"] = _flag_values(env if isinstance(env, dict) else {})
     return out
 
 
 def _resolution_settings(tid, version, defaults, menu, env, preset_versions):
     """The render resolution row (presets: what the wrapper in use applies for this title; empty: no row) and the
-    output resolution row (output_supported, outputs_hlx, outputs_game, output: the menu file's line)."""
+    output resolution row (output_supported, outputs_hlx, outputs_game, output: the menu file's line). preset_own: the height the
+    game itself renders at, where the profile knows it (0: not); size_table: its presets hold with either upscaler."""
+    size_facts = _size_facts(tid, version, env)
+    own = size_facts[2].get("game_lines")
+    facts = {"preset_own": own if isinstance(own, int) else 0, "size_table": size_facts[3]}
     fixed = RENDER_PRESETS if _wrapper_has(RENDER_PRESETS_WRAPPER_MARK) else RENDER_PRESETS_BASE
     if _wrapper_has(RESOLUTION_WRAPPER_MARK):
-        presets, hlx, game = _resolution_offer(tid, version, defaults, fixed, env)
-        return {"presets": presets, "preset_supported": bool(presets), "output_supported": True,
+        presets, hlx, game = _resolution_offer(size_facts, defaults, fixed, env)
+        return {**facts, "presets": presets, "preset_supported": bool(presets), "output_supported": True,
                 "outputs_hlx": hlx, "outputs_game": game,
                 "output": menu.get("KYTY_UPSCALE_OUTPUT") if menu.get("KYTY_UPSCALE_OUTPUT") in UPSCALE_OUTPUTS else "default"}
     # An older wrapper: presets only where the version's profile has render presets, no output resolution.
     supported = version in preset_versions and _wrapper_has("'KYTY_FLIP_RATE', 'KYTY_UPSCALE_PRESET'")
-    return {"presets": list(fixed) if supported else [], "preset_supported": supported, "output_supported": False,
+    return {**facts, "presets": list(fixed) if supported else [], "preset_supported": supported, "output_supported": False,
             "outputs_hlx": [], "outputs_game": [], "output": "default"}
 
 
@@ -2458,24 +2558,24 @@ def _render_res_ok(value):
 
 def _render_resolution(tid, version, defaults, menu, env):
     """The Render resolution rows: which backend the title has ("live": PPSA38500 01.002.001 with KYTY_LIVE_RENDER_SCALE=menu
-    from its title defaults or env file; "table": Ghost of Yotei 02.002.000; "step": Wolverine 01.001.005; "mode":
+    from its title defaults or env file; "table": its profile maps the game's table of sizes; "step": Wolverine 01.001.005; "mode":
     Demon's Souls 01.007.000 and Gran Turismo 7 01.710.000 (at start only); "bounds": Saros 01.005.002; "tier": Astro
     Bot 01.019.000; "": none, no
     rows), whether the Kyty and
     wrapper in use take it, the menu file's choice ("default": none), the steps offered (PPSA38500: up to its PS5 size, what
-    its render memory plan takes at the 4K output; Ghost of Yotei: up to its mode's best), the game's own height where
+    its render memory plan takes at the 4K output; a table: up to its mode's best), the game's own height where
     known without the game running (PPSA38500 1440), whether the value is an upper limit (dynamic resolution), and the title
-    default's preset for Ghost of Yotei (its "upscale_preset")."""
+    default's preset for a table (its "upscale_preset")."""
     tdenv = defaults.get("env") if isinstance(defaults.get("env"), dict) else {}
     live = str(env.get("KYTY_LIVE_RENDER_SCALE", tdenv.get("KYTY_LIVE_RENDER_SCALE", "")))
     key = (_canon(tid), version)  # (a region's copy: the title's rows, G17)
     backend = ("live" if key[0] == GFX_TITLE and key[1] in GFX_VERSIONS and live.startswith("menu")
-               else "table" if key == RENDER_RES_TABLE
+               else "table" if _size_facts(tid, version, env)[3]
                else "step" if key == RENDER_RES_STEP and str(env.get("KYTY_RENDER_STEP_TABLE", "")) != "0"
                else "mode" if key in RENDER_RES_MODE and str(env.get("KYTY_RENDER_MODE_TABLE", "")) != "0"
                else "bounds" if key in RENDER_RES_BOUNDS_ALL and str(env.get("KYTY_RENDER_DRS_BOUNDS", "")) != "0"
                else "tier" if key == RENDER_RES_TIER and str(env.get("KYTY_RENDER_FIXED_TIER", "")) != "0" else "")
-    own_h, max_scale = RENDER_RES_MODE.get(key, (0, 0))
+    own_h, max_scale, second_mode = RENDER_RES_MODE.get(key, (0, 0, False))
     bounds_mark, bounds_h, bounds_floor = RENDER_RES_BOUNDS_ALL.get(key, (b"", 0, 0))
     value = menu.get("KYTY_RENDER_RESOLUTION", "")
     p38500 = backend == "live"
@@ -2484,7 +2584,7 @@ def _render_resolution(tid, version, defaults, menu, env):
     # dynamic resolution, shown as the game's).
     up = env.get("KYTY_UPSCALER") or menu.get("KYTY_UPSCALER") or defaults.get("upscaler") or "game"
     preset = env.get("KYTY_UPSCALE_PRESET") or menu.get("KYTY_UPSCALE_PRESET") or (
-        defaults.get("upscale_preset") if up.startswith("hlx_") or up == "fsr3" else "")
+        defaults.get("upscale_preset") if _kyty_upscaler(up) else "")
     preset = preset if backend == "table" and preset in RENDER_PRESETS else ""
     d = {
         "rr_backend": backend,
@@ -2509,7 +2609,7 @@ def _render_resolution(tid, version, defaults, menu, env):
         "rr_ps5": 1440 if p38500 else own_h if backend == "mode" else bounds_h if backend == "bounds" else 1368 if backend == "tier" else 0,
         "rr_drs": backend in ("table", "step", "bounds"),
         "rr_default": preset,
-        "title_key": _canon(tid),  # the ID the title's rows are keyed by (G17)
+        "rr_second_mode": second_mode,  # Scale leaves its Cinematic mode alone, Fixed changes both
     }
     steps = _plan_steps(tid, backend)  # (the steps Kyty offered at the title's last start, when its plan file has them)
     if steps:
@@ -2546,7 +2646,7 @@ def _launch_settings(tid, version):
     return {
         "upscaler": menu.get("KYTY_UPSCALER") if menu.get("KYTY_UPSCALER") in UPSCALERS else "default",
         "upscaler_default": _upscaler_default(defaults, _image_plan(tid)["plan"]),
-        "upscaler_supported": tid == "PPSA26344" or version in versions,
+        "upscaler_supported": version in versions,
         # FSR 3.1.4 (Kyty) is offered with a Kyty that has it, its sharpening with a wrapper that passes it.
         "fsr3_supported": _binary_has(_emulator(), FSR3_MARK),
         # HLX FSR 4 Full with a Kyty, a wrapper and a HelixSR release that have it.
@@ -2598,15 +2698,7 @@ def _present_mode_write(tid, mode):
         if os.path.lexists(path):
             os.remove(path)
         return
-    _mkdir_user(PRESENT_DIR)
-    tmp = path + ".tmp"
-    if os.path.lexists(tmp):
-        os.remove(tmp)
-    # Root writes in the user's folder: never through a link put there.
-    with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644), "w") as f:
-        f.write(mode + "\n")
-    os.replace(tmp, path)
-    os.lchown(path, *_ids())
+    _write_file(path, mode + "\n")
 
 
 def _addons_scan(games, again=""):
@@ -2621,32 +2713,34 @@ def _addons_scan(games, again=""):
         found = _find_addons(g["path"])
         if found is None:
             continue
-        if not entry and _addcont_foreign(tid):
-            # A file the plugin did not write (by hand, or by another tool): what it lists stays what the
-            # game gets, and it is not rewritten. Found labels it leaves out start switched off.
-            listed = _addcont_lines(tid)
-            labels = {l.split("=", 1)[0] for l in listed}
-            entry = {"key": key, "found": found, "extra": sorted(l for l in listed if l.split("=", 1)[0] not in found),
-                     "off": [l for l in found if l not in labels]}
-            s = _load()
-            s.setdefault("addcont", {})[tid] = entry
-            _save(s)
-            decky.logger.info("add-ons of %s: %d found, the existing file kept (%d off)", tid, len(found),
-                              len(entry["off"]))
-            done += 1
-            continue
-        entry = dict(entry or {})
-        known = set(found) | set(entry.get("off", []))
-        extra = entry.get("extra", []) + [l for l in _addcont_lines(tid) if l.split("=", 1)[0] not in known]
-        entry.update({"key": key, "found": found, "extra": sorted(set(extra)),
-                      "off": [l for l in entry.get("off", []) if l in found or l in {e.split("=", 1)[0] for e in extra}]})
-        s = _load()
-        s.setdefault("addcont", {})[tid] = entry
-        _save(s)
-        _addcont_write(tid, entry)
-        decky.logger.info("add-ons of %s: %d found, %d by hand", tid, len(found), len(entry["extra"]))
+        with _settings() as s:
+            _addons_found(s.setdefault("addcont", {}), tid, key, found)
         done += 1
     return done
+
+
+def _addons_found(addcont, tid, key, found):
+    """What the look into a game's executable found goes to the settings' `addcont` and, but for a file that is not the
+    plugin's, to the file the wrapper reads."""
+    entry = addcont.get(tid)
+    if not entry and _addcont_foreign(tid):
+        # A file the plugin did not write (by hand, or by another tool): what it lists stays what the
+        # game gets, and it is not rewritten. Found labels it leaves out start switched off.
+        listed = _addcont_lines(tid)
+        labels = {l.split("=", 1)[0] for l in listed}
+        addcont[tid] = entry = {"key": key, "found": found,
+                                "extra": sorted(l for l in listed if l.split("=", 1)[0] not in found),
+                                "off": [l for l in found if l not in labels]}
+        decky.logger.info("add-ons of %s: %d found, the existing file kept (%d off)", tid, len(found), len(entry["off"]))
+        return
+    entry = dict(entry or {})
+    known = set(found) | set(entry.get("off", []))
+    extra = entry.get("extra", []) + [l for l in _addcont_lines(tid) if l.split("=", 1)[0] not in known]
+    entry.update({"key": key, "found": found, "extra": sorted(set(extra)),
+                  "off": [l for l in entry.get("off", []) if l in found or l in {e.split("=", 1)[0] for e in extra}]})
+    addcont[tid] = entry
+    _addcont_write(tid, entry)
+    decky.logger.info("add-ons of %s: %d found, %d by hand", tid, len(found), len(entry["extra"]))
 
 
 def _addons(tid, entry):
@@ -2703,10 +2797,7 @@ def _patch_files(again=False):
                 return json.load(f), str(e) or type(e).__name__
         except (OSError, ValueError):
             return None, str(e) or type(e).__name__
-    os.makedirs(PATCH_CACHE, exist_ok=True)
-    with open(index + ".tmp", "w") as f:
-        json.dump(files, f)
-    os.replace(index + ".tmp", index)
+    _write_file(index, json.dumps(files), user=False)
     _patch_catalog.update(time=now, files=files)
     return files, ""
 
@@ -2821,20 +2912,12 @@ def _patch_write(tid, doc, on):
             os.remove(path)
         return
     out = {**doc, "mods": [{**m, "enabled": m["name"] in on} for m in doc["mods"]]}
-    _mkdir_user(PATCHES_DIR)
-    with open(path + ".tmp", "w", encoding="utf-8") as f:
-        json.dump(out, f, indent=1, ensure_ascii=False)
-    os.replace(path + ".tmp", path)
-    os.lchown(path, *_ids())
+    _write_file(path, json.dumps(out, indent=1, ensure_ascii=False))
 
 
-def _patch_entry(tid, entry):
-    s = _load()
-    if entry is None:
+def _patch_forget(tid):
+    with _settings() as s:
         s.get("patches", {}).pop(tid, None)
-    else:
-        s.setdefault("patches", {})[tid] = entry
-    _save(s)
 
 
 def _patch_read(tid, version, again=False):
@@ -2844,7 +2927,7 @@ def _patch_read(tid, version, again=False):
     if entry and entry.get("version") != version:
         # The game was replaced by another version: its old patches would stop it from starting.
         _patch_write(tid, None, [])
-        _patch_entry(tid, None)
+        _patch_forget(tid)
         entry = None
     cached = None
     if entry:
@@ -2872,18 +2955,17 @@ def _patch_read(tid, version, again=False):
             why = f"{f['name']}: {e}"
             decky.logger.info("patches of %s: %s", tid, why)
             continue
-        os.makedirs(PATCH_CACHE, exist_ok=True)
-        with open(_patch_cached(f["name"]) + ".tmp", "w", encoding="utf-8") as out:
-            json.dump(doc, out, ensure_ascii=False)
-        os.replace(_patch_cached(f["name"]) + ".tmp", _patch_cached(f["name"]))
+        _write_file(_patch_cached(f["name"]), json.dumps(doc, ensure_ascii=False), user=False)
         names = {m["name"] for m in doc["mods"]}
-        on = [n for n in (entry or {}).get("on", []) if n in names]
-        _patch_entry(tid, {"version": version, "file": f["name"], "count": len(doc["mods"]), "on": on})
-        _patch_write(tid, doc, on)
+        with _settings() as s:
+            kept = s.setdefault("patches", {})
+            on = [n for n in (kept.get(tid) or {}).get("on", []) if n in names]  # (as it is now: the download took its time)
+            kept[tid] = {"version": version, "file": f["name"], "count": len(doc["mods"]), "on": on}
+            _patch_write(tid, doc, on)
         return doc, {"state": "ready"}
     if entry:
         _patch_write(tid, None, [])
-        _patch_entry(tid, None)
+        _patch_forget(tid)
     return None, {"state": "none", "others": others, "error": why}
 
 
@@ -3323,9 +3405,8 @@ class Plugin:
     async def set_channel(self, channel):
         if channel not in CHANNELS:
             return {"tag": "", "channel": _channel(), "error": f"unknown channel {channel}"}
-        s = _load()
-        s["channel"] = channel
-        _save(s)
+        with _settings() as s:
+            s["channel"] = channel
         return await self.latest_release(channel)
 
     # --- KytyPS5-Native ---------------------------------------------------------------------------
@@ -3374,7 +3455,7 @@ class Plugin:
             code, out = _install_helper()
             return {"ok": code == 0, "log": out}
         try:
-            return await asyncio.to_thread(work)
+            return await asyncio.to_thread(_while_busy, work)
         except Exception as e:
             decky.logger.exception("install")
             return {"ok": False, "log": str(e)}
@@ -3386,7 +3467,7 @@ class Plugin:
     async def install_mako_model(self):
         """Downloads MAKO FG's model. The Setup tab calls it only after the user accepted the licence."""
         try:
-            m = await asyncio.to_thread(_mako_install)
+            m = await asyncio.to_thread(_while_busy, _mako_install)
         except Exception as e:
             decky.logger.exception("mako model")
             return {"ok": False, "log": str(e)}
@@ -3418,7 +3499,7 @@ class Plugin:
     async def install_mako_program(self):
         """Downloads MAKO FG's own program. The Setup tab calls it only after the user accepted its terms."""
         try:
-            m = await asyncio.to_thread(_mako_program_install)
+            m = await asyncio.to_thread(_while_busy, _mako_program_install)
         except Exception as e:
             decky.logger.exception("mako program")
             return {"ok": False, "log": str(e)}
@@ -3454,7 +3535,7 @@ class Plugin:
             code, out = _install_helper()
             return {"ok": code == 0, "log": out, "tag": tag}
         try:
-            r = await asyncio.to_thread(work)
+            r = await asyncio.to_thread(_while_busy, work)
         except Exception as e:
             decky.logger.exception("rollback")
             return {"ok": False, "log": str(e)}
@@ -3483,7 +3564,7 @@ class Plugin:
             subprocess.Popen(["sh", "-c", "sleep 2; systemctl restart plugin_loader"], start_new_session=True)
             return {"ok": True}
         try:
-            return await asyncio.to_thread(work)
+            return await asyncio.to_thread(_while_busy, work)
         except Exception as e:
             decky.logger.exception("plugin update")
             return {"ok": False, "log": str(e)}
@@ -3512,10 +3593,9 @@ class Plugin:
                     code, out = _run(ostree, "kargs", *[f"--append-if-missing={a}" for a in add])
                     if code != 0:
                         return {"ok": False, "log": out[-400:]}
-                s = _load()
-                s["ostree_kargs"] = sorted(set(s.get("ostree_kargs", [])) | set(add))
-                s.pop("reverted_boot", None)
-                _save(s)
+                with _settings() as s:
+                    s["ostree_kargs"] = sorted(set(s.get("ostree_kargs", [])) | set(add))
+                    s.pop("reverted_boot", None)
                 return {"ok": True, "log": "\n".join(log)}
             if st["method"] == "limine":
                 return _limine_apply(st)
@@ -3537,9 +3617,8 @@ class Plugin:
                     log.append(f"{it['key']}={it['configured']} is set in {it['file']}: left as it is")
                 elif it["configured"] != it["want"] or it.get("file") == MODPROBE_CONF:
                     mine[it["key"]] = it["want"]
-            s = _load()
-            s.pop("reverted_boot", None)
-            _save(s)
+            with _settings() as s:
+                s.pop("reverted_boot", None)
             if mine:
                 with open(MODPROBE_CONF, "w") as f:
                     f.write("# KytyPS5-Native (Decky plugin): KFD queues for PS5 games.\n"
@@ -3562,9 +3641,8 @@ class Plugin:
                     code, out = _run(ostree, "kargs", *[f"--delete-if-present={a}" for a in added])
                     if code != 0:
                         return {"ok": False, "log": out[-400:]}
-                s = _load()
-                s["ostree_kargs"] = []
-                _save(s)
+                with _settings() as s:
+                    s["ostree_kargs"] = []
             elif os.path.exists(LIMINE_CONF):
                 prev = _read(LIMINE_CONF)
                 os.remove(LIMINE_CONF)
@@ -3583,9 +3661,8 @@ class Plugin:
                 code, out = _update_boot()
                 if code != 0:
                     log.append(out[-300:])
-            s = _load()
-            s["reverted_boot"] = _read("/proc/sys/kernel/random/boot_id")
-            _save(s)
+            with _settings() as s:
+                s["reverted_boot"] = _read("/proc/sys/kernel/random/boot_id")
             return {"ok": True, "log": "\n".join(x for x in log if x)}
         return await asyncio.to_thread(work)
 
@@ -3645,11 +3722,10 @@ class Plugin:
                 ok = False
                 log.append(f"{checks[key]['label'] if key in checks else 'step'} failed: {str(e)[-200:]}")
                 decky.logger.exception("pc setup %s", key)
-        s = _load()
-        s["pc_changes"] = sorted(set(s.get("pc_changes", [])) | set(done))
-        if group:
-            s["pc_group_boot"] = _read("/proc/sys/kernel/random/boot_id")
-        _save(s)
+        with _settings() as s:
+            s["pc_changes"] = sorted(set(s.get("pc_changes", [])) | set(done))
+            if group:
+                s["pc_group_boot"] = _read("/proc/sys/kernel/random/boot_id")
         return {"ok": ok, "log": "\n".join(log) or "Nothing to set up"}
 
     async def pc_undo(self):
@@ -3685,11 +3761,10 @@ class Plugin:
         if (await asyncio.to_thread(_kernel_status))["ours"]:
             r = await self.kernel_revert()
             log.append("Kernel config removed (after a reboot)" if r.get("ok") else f"kernel config not reverted: {r.get('log')}")
-        s = _load()
-        s["pc_changes"] = left
-        if group:
-            s["pc_group_boot"] = _read("/proc/sys/kernel/random/boot_id")
-        _save(s)
+        with _settings() as s:
+            s["pc_changes"] = left
+            if group:
+                s["pc_group_boot"] = _read("/proc/sys/kernel/random/boot_id")
         return {"ok": not left, "log": "\n".join(log) or "Nothing to undo"}
 
     async def reboot(self):
@@ -3698,26 +3773,23 @@ class Plugin:
     # --- games ------------------------------------------------------------------------------------
 
     async def set_games_dir(self, path):
-        s = _load()
-        s["games_dir"] = path
-        _save(s)
+        with _settings() as s:
+            s["games_dir"] = path
 
     async def set_art_version(self, version):
-        s = _load()
-        s["art_version"] = version
-        _save(s)
+        with _settings() as s:
+            s["art_version"] = version
 
     async def set_game(self, title_id, appid, keep_steam, path="", own=True):
-        s = _load()
-        games = s.setdefault("games", {})
-        if appid:
-            # shortcut_path: the game the shortcut starts; a game packed to .zar (or unpacked) gets it again.
-            # own: False for a shortcut made elsewhere (the AppImage, by hand), which the plugin leaves alone.
-            games[title_id] = {"appid": appid, "keep_steam": bool(keep_steam), "shortcut_path": path,
-                               "own": bool(own)}
-        else:
-            games.pop(title_id, None)
-        _save(s)
+        with _settings() as s:
+            games = s.setdefault("games", {})
+            if appid:
+                # shortcut_path: the game the shortcut starts; a game packed to .zar (or unpacked) gets it again.
+                # own: False for a shortcut made elsewhere (the AppImage, by hand), which the plugin leaves alone.
+                games[title_id] = {"appid": appid, "keep_steam": bool(keep_steam), "shortcut_path": path,
+                                   "own": bool(own)}
+            else:
+                games.pop(title_id, None)
 
     # --- a game's menu --------------------------------------------------------------------------------
 
@@ -3757,14 +3829,15 @@ class Plugin:
         }
 
     async def set_addon(self, title_id, label, on):
-        s = _load()
-        entry = s.setdefault("addcont", {}).setdefault(title_id, {})
-        off = set(entry.get("off", []))
-        (off.discard if on else off.add)(label)
-        entry["off"] = sorted(off)
-        _save(s)
+        def work():
+            with _settings() as s:
+                entry = s.setdefault("addcont", {}).setdefault(title_id, {})
+                off = set(entry.get("off", []))
+                (off.discard if on else off.add)(label)
+                entry["off"] = sorted(off)
+                _addcont_write(title_id, entry)
         try:
-            await asyncio.to_thread(_addcont_write, title_id, entry)
+            await asyncio.to_thread(work)
         except OSError as e:
             decky.logger.exception("add-ons file")
             return {"ok": False, "log": str(e)}
@@ -3923,6 +3996,9 @@ class Plugin:
         try:
             await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), key,
                                     None if value in ("default", "") else value)
+            if key in FLAG_FORMER:  # (both names for one release, for a player who goes back to an older Kyty: menuFile.h, FrameGenLines)
+                await asyncio.to_thread(_keys_write, os.path.join(MENU_DIR, title_id), FLAG_FORMER[key],
+                                        None if value in ("default", "") else value)
         except OSError as e:
             decky.logger.exception("menu file")
             return {"ok": False, "log": str(e)}
@@ -4158,6 +4234,8 @@ class Plugin:
             path = ENV_DEFAULT
         try:
             await asyncio.to_thread(_keys_write, path, name, value)
+            if name in FLAG_FORMER:
+                await asyncio.to_thread(_keys_write, path, FLAG_FORMER[name], None)
         except OSError as e:
             decky.logger.exception("env file")
             return {"ok": False, "log": str(e)}
@@ -4204,9 +4282,8 @@ class Plugin:
         return _trophies_on(_load())
 
     async def set_trophies_in_steam(self, on):
-        s = _load()
-        s["trophies_in_steam"] = bool(on)
-        _save(s)
+        with _settings() as s:
+            s["trophies_in_steam"] = bool(on)
         if not on:
             await asyncio.to_thread(shutil.rmtree, TROPHY_DIR, True)
         return {"ok": True}
@@ -4226,10 +4303,8 @@ class Plugin:
                     paths.add(p)
                     keep.append({"path": p, "appid": appid})
         keep = keep[:SHORTCUT_GAMES_MAX]
-        s = _load()
-        if s.get("shortcut_games") != keep:
+        with _settings() as s:
             s["shortcut_games"] = keep
-            _save(s)
         return {"ok": True}
 
     async def get_shortcuts(self):
@@ -4271,20 +4346,23 @@ class Plugin:
     async def set_patch(self, title_id, name, on):
         """Switches one patch; with no name and `on` false, all of them off."""
         version = await self._version(title_id)
+
+        def work():
+            doc, _ = _patch_read(title_id, version or "")
+            with _settings() as s:
+                entry = s.get("patches", {}).get(title_id)
+                if doc is None or entry is None:
+                    return {"ok": False, "log": "The patches of this game are not there any more"}
+                chosen = set(entry.get("on", [])) if name else set()
+                (chosen.add if on else chosen.discard)(name)
+                entry["on"] = [m["name"] for m in doc["mods"] if m["name"] in chosen]
+                _patch_write(title_id, doc, entry["on"])
+            return {"ok": True}
         try:
-            doc, _ = await asyncio.to_thread(_patch_read, title_id, version or "")
-            entry = _load().get("patches", {}).get(title_id)
-            if doc is None or entry is None:
-                return {"ok": False, "log": "The patches of this game are not there any more"}
-            chosen = set(entry.get("on", [])) if name else set()
-            (chosen.add if on else chosen.discard)(name)
-            entry["on"] = [m["name"] for m in doc["mods"] if m["name"] in chosen]
-            _patch_entry(title_id, entry)
-            await asyncio.to_thread(_patch_write, title_id, doc, entry["on"])
+            return await asyncio.to_thread(work)
         except OSError as e:
             decky.logger.exception("patches file")
             return {"ok": False, "log": str(e)}
-        return {"ok": True}
 
     # Artwork made once per game (the frontend composes it) and kept: a shortcut added again reuses it.
     # The composed artwork, by "<title id>-v<version>" (shortcuts.ts ART_VERSION): capsule, hero, wide, and a

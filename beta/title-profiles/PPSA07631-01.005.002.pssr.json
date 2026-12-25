@@ -1,0 +1,26 @@
+{
+ "schema": "kyty-pssr-route",
+ "schema_version": 1,
+ "game": {"title_id": "PPSA07631", "version": "01.005.002"},
+ "note": [
+  "eboot.bin sha256 6d383b38..., read on 2026-12-20. The PS5 platform module's startup (0xc68a30) asks the engine's kept answer of sceKernelIsTrinityMode() (0xc69024) at 0xc68a53 and returns without PSSR when it is false. After it come sceSysmoduleLoadModule(0x137), the library's Initialize, GetSharedRequirements and CreateSharedResources, the pool of r.SIE.PSSR.PhysicalMemoryBlockPoolSize blocks (33 in the game's config) and the flag 0x9425198 that the view family's setup (0x69d0c00) needs beside r.SIE.PSSR.Enable (1 by default).",
+  "The patch makes that one call `mov al, 1` and a 3-byte nop. The nine other callers of 0xc69024 (device profile, Turbo profile, dynamic resolution) keep the base console's answer.",
+  "render_lines: whatever the dynamic resolution's bounds allow; 1296, the largest size the engine allocates beforehand on a base console, until the bounds have been read."
+ ],
+ "without_profile": true,
+ "code_bytes": "0x6f893ec",
+ "image_bytes": "0x9426000",
+ "patches": [
+  {"at": "0xc68a53", "from": "e8cc050000", "to": "b0010f1f00"}
+ ],
+ "unchanged": [
+  {"at": "0xc68a30", "bytes": 35},
+  {"at": "0xc68a58", "bytes": 8},
+  {"at": "0xc68b30", "bytes": 7},
+  {"at": "0xc69024", "bytes": 16}
+ ],
+ "blocks": {"shared": 123, "context": 32, "apart": true},
+ "output": [3840, 2160],
+ "render_lines": {"min": 360, "max": 2160, "default": 1296},
+ "render_size": "game"
+}

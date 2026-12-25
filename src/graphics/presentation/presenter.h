@@ -6,6 +6,10 @@
 #include <memory>
 #include <span>
 
+namespace Libs::VideoOut {
+struct FixedVblank; // fixedVblank.h
+} // namespace Libs::VideoOut
+
 namespace Libs::Graphics {
 
 class CommandBuffer;
@@ -44,25 +48,33 @@ public:
 	[[nodiscard]] bool           SourceOnGpu(const ImageInfo& info) const;
 	void                         Present(Frame& frame);
 	void                         Present(std::span<const Layer> layers);
-	// VideoOut PresentThread, each tick before flips: frame generation 2x leaves a flip's real frame for the
-	// tick after the one that showed its generated frame. True when it was presented now.
+	// VideoOut PresentThread: shows the picture of frame generation at 2x that is due now, a generated one or a real one (with VRR when PendingFrameIn
+	// says so). True when one was presented.
 	[[nodiscard]] bool           PresentPendingFrame();
+	// The same at a fixed refresh rate, at every tick before its flip. True: a real frame was presented and the flip waits for the next tick (KYTY_FRAMEGEN_PACE=0).
+	[[nodiscard]] bool           FixedRefresh(const VideoOut::FixedVblank& at);
+	// ... and between ticks: seconds until the display has a refresh for a waiting picture, +inf when none waits.
+	[[nodiscard]] double         PendingSlotIn();
 	// VideoOut PresentThread, VRR path (it has no ticks between flips): seconds until the real frame a generated frame
-	// went ahead of is due, +inf when none is waiting or its time is not paced (only MAKO FG's 2x is, makoFrameGen.h
-	// KYTY_MAKO_FG_PACE). Due: PresentPendingFrame then shows it, with no vblank for the title.
+	// went ahead of is due, +inf when none is waiting or its time is not paced
+	// (cadenceSwitches.h KYTY_FRAMEGEN_PACE; at the dynamic cadence never). Due: PresentPendingFrame then shows it, with no vblank for the title.
 	// min_frame: the display's shortest frame (Vrr::Timing::min_frame, 0 when not known); the real frame then stays at
 	// least that long behind the generated one.
 	[[nodiscard]] double         PendingFrameIn(double min_frame);
-	// VideoOut PresentThread, each tick after its flips: dynamic frame generation presents what this vblank shows (a
-	// queued real frame or one generated between two). True when it presented.
+	// VideoOut PresentThread, every vblank after its flips, whatever frame generation does: the generator goes here when it has to. The dynamic
+	// cadence presents what this vblank shows (a queued real frame or one generated between two). True when it presented.
 	[[nodiscard]] bool           FrameGenTick();
 	// FSR 3 dynamic frame generation holds the real frames for FrameGenTick (VideoOut's VRR path then gives it a
 	// vblank every period instead of one per flip).
 	[[nodiscard]] bool           FrameGenDynamic();
 	void                         ClearLayer(int bus);
-	// Frame generation: the native upscaler boundary whose guides belong to `frame` (NativeUpscaler::FgFlipBoundary).
+	// Frame generation: the native upscaler boundary whose guides belong to `frame` (0: not known; kNoGuides: it has none).
 	void                         SetFrameGuides(Frame& frame, uint64_t boundary);
 	void                         Discard(Frame& frame);
+	// KYTY_FRAME_LEDGER=stamp, GPU thread: small squares of `frame`'s picture (graphics/picture/ledger/stamp.h, the ways `ways`), copied by
+	// `command` behind the frame's own copy. Those of earlier flips that the GPU has finished are handed to StampRead first. Nobody waits;
+	// what became of this flip's goes to StampCopied.
+	void                         ReadStamp(CommandBuffer& command, Frame& frame, uint64_t request, uint32_t ways);
 
 	// Direct scan-out flips (window/directPresent.h). Null when unavailable: KYTY_DIRECT_PRESENT not 1,
 	// not an X11 window, or the X server cannot take the display buffers.

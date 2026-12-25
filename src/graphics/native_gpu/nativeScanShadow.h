@@ -42,6 +42,7 @@
 #include <array>
 #include <bitset>
 #include <iterator>
+#include <utility>
 #include <chrono>
 #include <atomic>
 #include <cstdlib>
@@ -82,9 +83,10 @@ public:
 	// stop_va: the job ends at this packet down its chain (Options::stop_va); 0: at the buffer's end.
 	// gpu_mapped: whether the GPU VM maps va (the layout's check that a segment can run as an IB2); unset: no layout.
 	// guest_view: what the buffer calls, read in place (superkeka's guest view); unset: through `read`.
+	// watch (ours): SafeForms::Options::watch; it outlives the buffer's last part.
 	void Scan(std::span<const uint32_t> buf, bool acb, bool agr, const ReadFn& read, uint64_t stop_va = 0, const MappedFn& gpu_mapped = {},
 	          const ViewFn& guest_view = {}, const HookFn* hook = nullptr, std::function<bool()> part = {},
-	          std::function<bool(uint32_t, uint64_t, bool)> gate_runs = {}) {
+	          std::function<bool(uint32_t, uint64_t, bool)> gate_runs = {}, SafeForms::TargetWatch* watch = nullptr) {
 		if (buf.empty()) {
 			return;
 		}
@@ -127,6 +129,7 @@ public:
 			opt.keep_ctx  = &HookKeepContext();
 			opt.keep_sh   = &HookKeepSh();
 		}
+		opt.watch = watch;
 		// (superkeka's, from aab8ba46a PassthroughLocked; KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WROTE=1) Refuse::GpuWrote: a segment's
 		// packet on bytes the GPU work of an earlier graphics buffer wrote, when the GPU has not finished that buffer: the CPU
 		// read what the GPU will write over (GL2 write-back), so the plan must not run it as written. Each scan is numbered;
@@ -283,11 +286,33 @@ public:
 		std::lock_guard<std::mutex> lock(m_mutex);
 		return m_part_open;
 	}
-	// The rest of an open buffer is not taken in parts (its first part went whole, or a part was refused).
-	void PartAbandon() {
+	// BufferScan::From of the part Next gave last. Asked before PartAbandon.
+	std::vector<SafeForms::BufferScan::Tail> PartFrom() {
 		std::lock_guard<std::mutex> lock(m_mutex);
-		m_part_open = false;
-		m_part_fn   = {};
+		return m_parts.From();
+	}
+	// The push/pop slot as the translator left it behind a buffer whose rest it ran (Options::slot_pushed for the next one).
+	void SlotPushed(bool pushed) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_slot_pushed = pushed;
+	}
+	// The rest of an open buffer is not taken in parts (its first part went whole, or a part was refused). `runs`: it runs
+	// all the same (the translator takes it): the walk goes on to its end, for what the GPU writes in it, and the buffer has
+	// its number (Refuse::GpuWrote asks later buffers for both).
+	void PartAbandon(bool runs = false) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_part_fn = {};
+		if (std::exchange(m_part_open, false) && runs && m_cur_track) {
+			while (m_parts.Next()) {
+			}
+			const auto& writes = m_parts.Result().gpu_writes;
+			m_pend_writes.insert(m_pend_writes.end(), writes.begin(), writes.end());
+			for (const SafeForms::GpuWrite& w: m_pend_writes) {
+				m_written.Note(w.lo, w.hi, m_cur_mark, m_total_buffers[0], w.va);
+			}
+			m_pend_writes.clear();
+			m_mark_last.store(m_cur_mark, std::memory_order_release);
+		}
 	}
 
 private:

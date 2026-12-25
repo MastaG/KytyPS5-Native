@@ -1,6 +1,6 @@
 {
  "schema": "kyty-upscaler-profile",
- "schema_version": 2,
+ "schema_version": 3,
  "scanner_version": "1.2.0",
  "scanned_at": "2026-11-10T08:54:25+00:00",
  "game_executed": false,
@@ -8,7 +8,7 @@
  "game": {
   "title_id": "PPSA21567",
   "version": "01.018.000",
-  "name": "ASTRO BOT",
+  "name": "",
   "sha256": "3f6873c9aa0262b3e5513201810a4c40e0dd5ee910567a3a06fcc412275a1e16",
   "executable_bytes": "0xf74cbc7",
   "attribute3": "0x440014",
@@ -119,7 +119,7 @@
    "modes": [
     "fsr3"
    ],
-   "reason": "Fixed 2x presentation, paired depth and motion from the main TAA, and the Astro elapsed-time fix."
+   "reason": "Fixed 2x presentation, paired depth and motion from the main TAA, and the elapsed-time fix."
   },
   "render_presets": {
    "state": "available",
@@ -131,6 +131,12 @@
   "taa": {
    "shader_hash": "f56605bfb40b392e",
    "consumer_shader_hash": "d337c34aa8db8ce1",
+   "draw_history": {
+    "view": [
+     8
+    ],
+    "format": 71
+   },
    "color": [
     0
    ],
@@ -176,9 +182,11 @@
     "composite_shader_hash": "03e6416939305c8c",
     "scene": [
      0
+    ],
+    "ui": [
+     8
     ]
    },
-   "framegen_cadence": "fixed_2x",
    "depth_evidence": "Captured sky depth 1, foreground 0.90..0.97: standard depth; guides use minimum-depth dilation.",
    "consumer_shader_hashes": [
     "e5bb5e402976f58b",

@@ -1,7 +1,7 @@
 {
   "schema": "kyty-image-options",
   "version": 1,
-  "comment": "The image pipeline's rows, options, labels, texts and measured costs (image-pipeline-design.md sections 3-5). One catalog for Kyty's Home menu (compiled in as src/graphics/native_gpu/imageOptionsCatalog.h by tools/image-options/gen_image_options.py; image_pipeline_tests checks that header against this file) and the Decky plugin (bundled by rollup). Values are the menu-file values (KYTY_UPSCALER, ...); keys are the design's stage keys.",
+  "comment": "The image pipeline's rows, options, labels, texts and measured costs (image-pipeline-design.md sections 3-5). One catalog for Kyty's Home menu (compiled in as src/graphics/picture/control/imageOptionsCatalog.h by tools/image-options/gen_image_options.py; image_pipeline_tests checks that header against this file) and the Decky plugin (bundled by rollup). Values are the menu-file values (KYTY_UPSCALER, ...); keys are the design's stage keys. missing: the reason of an option whose own files are not on this PC.",
   "groups": [
     {
       "key": "graphics",
@@ -90,13 +90,15 @@
           "key": "fsr4_full",
           "value": "hlx_fsr4_full",
           "label": "HLX FSR 4.1.2 Full",
-          "description": "AMD FSR 4, the full version: sharper and slower than Lite."
+          "description": "AMD FSR 4, the full version: sharper and slower than Lite.",
+          "missing": "missing:hlx_full"
         },
         {
           "key": "dlss",
           "value": "hlx_dlss_e",
           "label": "HLX DLSS (Model E)",
-          "description": "NVIDIA DLSS, Model E."
+          "description": "NVIDIA DLSS, Model E.",
+          "missing": "missing:hlx_dlss"
         }
       ]
     },
@@ -258,13 +260,15 @@
           "key": "mako",
           "value": "mako",
           "label": "MAKO FG (2x)",
-          "description": "One computed frame between two real ones. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial."
+          "description": "One computed frame between two real ones. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.",
+          "missing": "missing:mako_package"
         },
         {
           "key": "mako_dynamic",
           "value": "mako_dynamic",
           "label": "MAKO FG (dynamic 60)",
-          "description": "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial."
+          "description": "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.",
+          "missing": "missing:mako_package"
         }
       ]
     },
@@ -306,31 +310,31 @@
       "label": "Frame rate cap",
       "group": "display",
       "menu_key": "KYTY_FLIP_RATE",
-      "description": "How often the game may show a new frame. A game whose timing follows its frames can run too fast without its own cap.",
+      "description": "The most frames per second the game may show. If a game's speed depends on its frame rate, it can run too fast above its own limit.",
       "options": [
         {
           "key": "game",
           "value": "title",
-          "label": "Game",
-          "description": "The rate the game asks for."
+          "label": "Game's own",
+          "description": "The limit the game sets itself."
         },
         {
           "key": "1x",
           "value": "0",
-          "label": "Every refresh",
-          "description": "A new frame at every refresh."
+          "label": "60 fps (120 in 120 Hz mode)",
+          "description": ""
         },
         {
           "key": "2x",
           "value": "1",
-          "label": "Every 2nd refresh",
-          "description": "At most half the refresh rate (30 at 60 Hz)."
+          "label": "30 fps (60 in 120 Hz mode)",
+          "description": ""
         },
         {
           "key": "3x",
           "value": "2",
-          "label": "Every 3rd refresh",
-          "description": "At most a third of the refresh rate (20 at 60 Hz)."
+          "label": "20 fps (40 in 120 Hz mode)",
+          "description": ""
         }
       ]
     },
@@ -352,27 +356,6 @@
           "value": "vulkan",
           "label": "Vulkan",
           "description": "The first start with it takes about 25 minutes longer, once."
-        }
-      ]
-    },
-    {
-      "key": "fit",
-      "label": "Upscaler memory fit",
-      "group": "advanced",
-      "menu_key": "KYTY_UPSCALER_FIT",
-      "description": "How much memory the upscaler takes.",
-      "options": [
-        {
-          "key": "off",
-          "value": "0",
-          "label": "Off",
-          "description": "Enough for 4K at every size."
-        },
-        {
-          "key": "on",
-          "value": "1",
-          "label": "On",
-          "description": "The upscaler takes only what its picture sizes need. It may restart if the game draws a larger one."
         }
       ]
     },
@@ -399,16 +382,17 @@
           "key": "program",
           "value": "program",
           "label": "Original MAKO FG program",
-          "description": "MAKO FG's own program does all of it and uses more memory."
+          "description": "MAKO FG's own program does all of it and uses more memory.",
+          "missing": "missing:mako_program"
         }
       ]
     },
     {
-      "key": "mako_draw_ahead",
-      "label": "MAKO FG real frame drawn ahead",
+      "key": "real_draw_ahead",
+      "label": "Real frame drawn ahead",
       "group": "advanced",
-      "menu_key": "KYTY_MAKO_FG_DRAW_AHEAD",
-      "description": "Prepares the real frame early, so it appears on time.",
+      "menu_key": "KYTY_FRAMEGEN_DRAW_AHEAD",
+      "description": "For frame generation at 2x: prepares the real frame early, so it appears on time.",
       "options": [
         {
           "key": "on",
@@ -446,11 +430,11 @@
       ]
     },
     {
-      "key": "mako_pace_lead",
-      "label": "MAKO FG pacing lead",
+      "key": "real_pace_lead",
+      "label": "Real frame pacing lead",
       "group": "advanced",
-      "menu_key": "KYTY_MAKO_FG_PACE_LEAD",
-      "description": "Shows the real frame a little earlier when it tends to be late.",
+      "menu_key": "KYTY_FRAMEGEN_PACE_LEAD",
+      "description": "For frame generation at 2x on a VRR screen: shows the real frame a little earlier when it tends to be late.",
       "options": [
         {
           "key": "on",
@@ -498,8 +482,20 @@
       "text": "Not available for this version of the game"
     },
     {
-      "code": "memory",
-      "text": "Not enough memory: {mib} MB short"
+      "code": "memory_waits",
+      "text": "{mib} MB short right now: it waits, and starts by itself once there is room"
+    },
+    {
+      "code": "memory_size",
+      "text": "The upscaler is {mib} MB short at this size right now: it waits, and starts by itself once there is room"
+    },
+    {
+      "code": "memory_fits",
+      "text": "Fits with {way}"
+    },
+    {
+      "code": "memory_instead",
+      "text": "Until then {value} does not run either"
     },
     {
       "code": "needs",
@@ -592,32 +588,6 @@
       "text": "From the next start"
     }
   ],
-  "dlss_ratios": [
-    {
-      "ratio": 1.0,
-      "label": "DLAA"
-    },
-    {
-      "ratio": 1.3,
-      "label": "Ultra Quality"
-    },
-    {
-      "ratio": 1.5,
-      "label": "Quality"
-    },
-    {
-      "ratio": 1.7,
-      "label": "Balanced"
-    },
-    {
-      "ratio": 2.0,
-      "label": "Performance"
-    },
-    {
-      "ratio": 3.0,
-      "label": "Ultra Performance"
-    }
-  ],
   "preset_heights": [
     {
       "preset": "dlaa",
@@ -645,7 +615,7 @@
     }
   ],
   "memory": {
-    "comment": "Kyty's additions in MiB. Upscalers: GPU + anon footprint by render -> output height (render and output rounded up to 1080 / 1440 / 2160; 1800 counts as 2160), with KYTY_UPSCALER_FIT; without it every size takes the 2160 -> 2160 layout. HLX FSR 4.1.2 Full is not measured: Lite's numbers.",
+    "comment": "Kyty's additions in MiB. Upscalers: GPU + anon footprint by render -> output height (render and output rounded up to 1080 / 1440 / 2160; 1800 counts as 2160), by the sizes in use; with KYTY_UPSCALER_FIT=0 every size takes the 2160 -> 2160 layout. upscaler_as: one that is not measured, and whose numbers the check whether it fits takes for it.",
     "upscaler_source": "upscaler-memory-diet.md section 2b (M1, M2: bench without a game, n=1 a cell)",
     "upscaler": [
       {
@@ -757,66 +727,58 @@
         "mib": 907
       }
     ],
-    "framegen_fsr3": 200,
-    "framegen_fsr3_source": "nativeUpscaler.cpp frame generation memory guard (its own ~200 MB); David's measurement 250-330 MiB MemAvailable (ISSUES.md 8b5f492d9 note)",
-    "framegen_mako": 356,
-    "framegen_mako_source": "ISSUES.md 2026-12-17 MAKO FG first runs: mako-fg-host RSS 327-356 MB (n=1)",
+    "upscaler_as": [
+      {
+        "option": "hlx_fsr4_full",
+        "as": "hlx_fsr4"
+      }
+    ],
     "pssr": 310,
     "pssr_source": "ISSUES.md 2026-12-18 00:58 TAA vs PSSR comparison: MemAvailable about 280 MiB lower (n=2); the PSSR library's blocks 246 + 64 MiB"
   },
   "titles": [
     {
       "title": "PPSA38500",
-      "name": "PPSA38500",
-      "budget_mib": null
+      "name": "PPSA38500"
     },
     {
       "title": "PPSA01547",
       "region_of": "PPSA38500",
-      "name": "PPSA38500",
-      "budget_mib": null
+      "name": "PPSA38500"
     },
     {
       "title": "PPSA29660",
       "region_of": "PPSA38500",
-      "name": "PPSA38500",
-      "budget_mib": null
+      "name": "PPSA38500"
     },
     {
       "title": "PPSA01341",
-      "name": "Demon's Souls",
-      "budget_mib": null
+      "name": "Demon's Souls"
     },
     {
       "title": "PPSA01342",
       "region_of": "PPSA01341",
-      "name": "Demon's Souls",
-      "budget_mib": null
+      "name": "Demon's Souls"
     },
     {
       "title": "PPSA26344",
-      "name": "Ghost of Yotei",
-      "budget_mib": null
+      "name": "Ghost of Yotei"
     },
     {
       "title": "PPSA03671",
-      "name": "Marvel's Wolverine",
-      "budget_mib": null
+      "name": "Marvel's Wolverine"
     },
     {
       "title": "PPSA21564",
-      "name": "Astro Bot",
-      "budget_mib": null
+      "name": "Astro Bot"
     },
     {
       "title": "PPSA07631",
-      "name": "Saros",
-      "budget_mib": null
+      "name": "Saros"
     },
     {
       "title": "PPSA01317",
-      "name": "Gran Turismo 7",
-      "budget_mib": null
+      "name": "Gran Turismo 7"
     }
   ],
   "costs": [
@@ -844,8 +806,20 @@
       "row": "upscaler",
       "option": "hlx_dlss_e",
       "title": "PPSA38500",
-      "case": "2560x1440 -> 3840x2160, D3D12",
+      "case": "2560x1440 -> 3840x2160",
+      "backend": "d3d12",
       "ms": 4.4,
+      "mib": null,
+      "n": 2,
+      "source": "ISSUES.md 2026-12-11 13:47 PPSA38500 D2 series"
+    },
+    {
+      "row": "upscaler",
+      "option": "hlx_dlss_e",
+      "title": "PPSA38500",
+      "case": "2560x1440 -> 3840x2160",
+      "backend": "vulkan",
+      "ms": 5.4,
       "mib": null,
       "n": 2,
       "source": "ISSUES.md 2026-12-11 13:47 PPSA38500 D2 series"
@@ -896,7 +870,7 @@
       "title": "PPSA38500",
       "case": "MAKO stage per generated frame",
       "ms": 4.1,
-      "mib": 356,
+      "mib": null,
       "n": 1,
       "source": "ISSUES.md 2026-12-17 MAKO FG latency and host RSS"
     }
