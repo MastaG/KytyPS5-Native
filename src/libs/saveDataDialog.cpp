@@ -370,6 +370,13 @@ void Reset() {
 	g_box.state      = state;
 }
 
+// One line of live.log when the title takes a dialog away that the player has not answered.
+void LogTakenAway(const char* call) {
+	if (Shown()) {
+		Common::Live::Stat((std::string("[dialog] save data, taken away by the title (") + call + ") before an answer").c_str());
+	}
+}
+
 void SetBar(int percent) {
 	percent = std::clamp(percent, 0, 100);
 	if (g_box.bar >= 0 && g_box.bar != percent) {
@@ -435,6 +442,7 @@ int KYTY_SYSV_ABI SaveDataDialogInitialize() {
 	PRINT_NAME();
 
 	std::unique_lock lock(State::Mutex());
+	LogTakenAway("Initialize");
 	Reset();
 	SetStatus(State::INITIALIZED, lock);
 
@@ -488,6 +496,7 @@ int KYTY_SYSV_ABI SaveDataDialogOpen(const void* param) {
 
 	std::unique_lock lock(State::Mutex());
 	if (g_box.state.status == State::RUNNING) { // the new one takes the place of the one that is up
+		LogTakenAway("Open");
 		SetStatus(State::FINISHED, lock);
 		if (!lock.owns_lock()) {
 			lock.lock();
@@ -567,6 +576,9 @@ int KYTY_SYSV_ABI SaveDataDialogClose(const void* close_param) {
 	std::unique_lock lock(State::Mutex());
 	if (g_box.state.status == State::RUNNING) {
 		// Not the player's answer: never a Yes.
+		if (!g_box.buttons.empty() || !g_box.rows.empty()) {
+			LogTakenAway("Close");
+		}
 		g_box.answer = g_box.mode == Mode::ProgressBar ? Answer {RESULT_OK, BUTTON_NONE} : Declined();
 	}
 	g_box.polled = true;
@@ -585,6 +597,7 @@ int KYTY_SYSV_ABI SaveDataDialogTerminate() {
 	PRINT_NAME();
 
 	std::unique_lock lock(State::Mutex());
+	LogTakenAway("Terminate");
 	Reset();
 	SetStatus(State::NONE, lock);
 
