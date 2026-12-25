@@ -53,12 +53,12 @@ struct MessageDialog {
 };
 MessageDialog g_message;
 
-// KYTY_MSG_DIALOG=1: the title's message boxes are shown and wait for the player. Otherwise they are answered with their first button at
-// once, unseen, as they always were. Read once.
+// The title's message boxes are shown and wait for the player. KYTY_MSG_DIALOG=0: they are answered with their first button at once,
+// unseen, as they were before 2026-12-25. Read once.
 bool ShowMessages() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_MSG_DIALOG");
-		return v != nullptr && std::atoi(v) != 0;
+		return v == nullptr || std::atoi(v) != 0;
 	}();
 	return on;
 }
@@ -923,9 +923,9 @@ int KYTY_SYSV_ABI MsgDialogOpen(const void* param) {
 	const bool waits = p != nullptr && (p->mode == MODE_PROGRESS_BAR || ShowMessages());
 	LogBox(what, g_message.text, g_message.buttons,
 	       ShowMessages()             ? "shown"
-	       : waits                    ? "not shown (KYTY_MSG_DIALOG=1 shows it)"
-	       : g_message.buttons.empty() ? "not shown, over at once (KYTY_MSG_DIALOG=1 shows it)"
-	                                  : "not shown, answered with the first button (KYTY_MSG_DIALOG=1 shows it)");
+	       : waits                    ? "not shown (KYTY_MSG_DIALOG=0)"
+	       : g_message.buttons.empty() ? "not shown, over at once (KYTY_MSG_DIALOG=0)"
+	                                  : "not shown, answered with the first button (KYTY_MSG_DIALOG=0)");
 	SetMessageStatus(waits ? STATUS_RUNNING : STATUS_FINISHED, lock);
 
 	return OK;

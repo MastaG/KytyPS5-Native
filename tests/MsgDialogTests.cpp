@@ -9,8 +9,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 
-// The title's message boxes (sceMsgDialog): first as they are without KYTY_MSG_DIALOG (never seen, the first button at once), then, as a
-// fresh image, with KYTY_MSG_DIALOG=1 (shown, the player answers).
+// The title's message boxes (sceMsgDialog): first as they are by default (shown, the player answers), then, as a fresh image, with
+// KYTY_MSG_DIALOG=0 (never seen, the first button at once).
 
 namespace Loader::Timer {
 double GetTimeMs() {
@@ -208,21 +208,21 @@ void TextEdges() {
 
 int main(int argc, char** argv) {
 	Host::SetVisibilityCallback([] { g_changes++; });
-	if (std::getenv("KYTY_MSG_DIALOG") == nullptr) {
-		Unseen();
-		std::printf("MsgDialogTests: passed, again with KYTY_MSG_DIALOG=1\n");
-		std::fflush(stdout);
-		setenv("KYTY_MSG_DIALOG", "1", 1);
-		execv("/proc/self/exe", argv);
-		std::perror("execv");
-		return 1;
-	}
 	(void)argc;
+	if (const char* v = std::getenv("KYTY_MSG_DIALOG"); v != nullptr && v[0] == '0') {
+		Unseen();
+		std::printf("MsgDialogTests: all passed\n");
+		return 0;
+	}
 	Check(Msg::MsgDialogInitialize() == 0 && Hidden(), "initialize");
 	Buttons();
 	WithoutButtons();
 	ReplaceAndTerminate();
 	TextEdges();
-	std::printf("MsgDialogTests: all passed\n");
-	return 0;
+	std::printf("MsgDialogTests: passed, again with KYTY_MSG_DIALOG=0\n");
+	std::fflush(stdout);
+	setenv("KYTY_MSG_DIALOG", "0", 1);
+	execv("/proc/self/exe", argv);
+	std::perror("execv");
+	return 1;
 }
