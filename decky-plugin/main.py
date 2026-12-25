@@ -132,8 +132,6 @@ AMM_WINMAP_MARK = b"[amm-winmap] on: "
 DMEM_WINMAP_MARK = b"[dmem-winmap] on (mode "
 # A kyty_emulator that writes KYTY_STATUS_SHM (flip intervals for the USB status panel) has this log line.
 STATUS_SHM_MARK = b"status shm: flip intervals in "
-# A kyty_emulator that reads KYTY_UPSCALER_FIT (upscaler textures and contexts sized to the job) has this event name.
-UPSCALER_FIT_MARK = b"upscaler_fit_grow"
 RR_COMPOSITE_MARK = b"the render mode table wrote no render size"
 CINEMATIC_SCALE_MARK = b"would scale it too"
 # Rows of switches newer than a Kyty may be: a log format each brings.
@@ -467,7 +465,6 @@ IMAGE_ROWS = {
     "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
     "KYTY_FLIP_RATE": ("title", "0", "1", "2"),
     "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
-    "KYTY_UPSCALER_FIT": ("0", "1"),
     "KYTY_MAKO_FG_VARIANT": ("flow", "game", "program"),
     "KYTY_FRAMEGEN_DRAW_AHEAD": ("1", "0"),
     "KYTY_MAKO_FG_HUD_MASK": ("1", "0"),
@@ -634,7 +631,7 @@ def _title_rates(tid, env):
 # What Kyty starts a row with when nothing sets its key.
 IMAGE_KYTY_DEFAULTS = {
     "KYTY_UPSCALER": "game", "KYTY_IMAGE_SOURCE": "standard", "KYTY_SHARPEN": "game", "KYTY_HLX_DESPECKLE": "1", "KYTY_FRAMEGEN": "off",
-    "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12", "KYTY_UPSCALER_FIT": "0",
+    "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12",
     "KYTY_MAKO_FG_VARIANT": "flow", "KYTY_FRAMEGEN_DRAW_AHEAD": "1", "KYTY_MAKO_FG_HUD_MASK": "1", "KYTY_FRAMEGEN_PACE_LEAD": "1",
 }
 
@@ -2435,7 +2432,7 @@ def _flags(tid):
         "global_supported": _wrapper_has("'env-default'"),
         # Switches only a newer helper or Kyty reads: KYTY_HLX_BACKEND=vulkan (hlx_server's hlx_vulkan.cpp),
         # KYTY_LIVE_RENDER_SCALE=menu (runtimeLinker.cpp), KYTY_AMM_WINMAP (gemBacking.h),
-        # KYTY_STATUS_SHM (performanceOverlay.cpp), KYTY_UPSCALER_FIT (nativeUpscaler.cpp), KYTY_DMEM_WINMAP and
+        # KYTY_STATUS_SHM (performanceOverlay.cpp), KYTY_DMEM_WINMAP and
         # KYTY_DMEM_WINMAP_RANGES (memoryAddressSpace.inc); KYTY_HLX_SKIP_GUARD (kytyps5-run.sh hlx_skip_guard),
         # KYTY_HLX_SKIP_RETRY (hlx_skip_retry); KYTYPS5_OOM_ADJ (kytyps5-run.sh oom_adj); KYTY_NATIVE_PSSR (nativeUpscaler.cpp),
         # KYTY_PSSR_BASE (loader/pssrUnlockInstall.h), KYTYPS5_TRINITY (kytyps5-run.sh);
@@ -2451,7 +2448,6 @@ def _flags(tid):
                      "amm_winmap": _binary_has(_emulator(), AMM_WINMAP_MARK),
                      "dmem_winmap": _binary_has(_emulator(), DMEM_WINMAP_MARK),
                      "status_shm": _binary_has(_emulator(), STATUS_SHM_MARK),
-                     "upscaler_fit": _binary_has(_emulator(), UPSCALER_FIT_MARK),
                      "rr_composite": _binary_has(_emulator(), RR_COMPOSITE_MARK),
                      "cinematic_scale": _binary_has(_emulator(), CINEMATIC_SCALE_MARK),
                      "present_direct_detile": _binary_has(_emulator(), PRESENT_DIRECT_DETILE_MARK),

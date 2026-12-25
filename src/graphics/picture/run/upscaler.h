@@ -89,7 +89,7 @@ public:
 	void                   TakeUseBack(Upscale::ImageWork work, uint64_t frame) { images_.TakeBack(work, frame); } // these commands were thrown away
 	[[nodiscard]] uint64_t ImagesDoneAt(Upscale::ImageWork work, uint64_t frame) const { return images_.DoneAt(work, frame); }
 
-	// KYTY_UPSCALER_FIT=1: the shared images, and with them every server's context, take the job's size instead of the largest a title of its kind
+	// The shared images, and with them every server's context, take the job's size; with KYTY_UPSCALER_FIT=0 the largest a title of its kind
 	// reaches. Measured without a game (native_fsr3_bench, 2026-12-12), a 2560x1440 job: FSR 3.1.4 (Kyty) 706 -> 334 MiB, HLX FSR 4 677 -> 477.
 	[[nodiscard]] bool Fits() const { return fit_.On(); }
 	void               Fitted() { fit_.Fitted(); }

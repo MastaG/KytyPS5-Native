@@ -1985,6 +1985,7 @@ const std::vector<Case>& Cases() {
 		const Env old     = {"KYTY_UPSCALER_PROFILE=@old/PPSA38500-01.002.001-4a8b2d1dc72d.json",
 		                     "KYTY_UPSCALER_CALIBRATION=@profiles/PPSA38500-01.002.001-4a8b2d1dc72d.calibration.json"};
 		const Env fsr3 = {"KYTY_UPSCALER=fsr3"}, guides = {"KYTY_FRAMEGEN=fsr3"}, at_1440 = {"KYTY_UPSCALE_OUTPUT=1440"};
+		const Env full = {"KYTY_UPSCALER_FIT=0"}; // images for the largest size, where they would grow or start again for the frames of a case
 		const Env chosen = With(fsr3, {"KYTY_UPSCALE_PRESET=quality"});
 		// a helper that is there already
 		const Env fsr4 = {"KYTY_UPSCALER=hlx_fsr4", "KYTY_HLX_SOCKET=/nowhere/helper.sock"}, dlss = {"KYTY_UPSCALER=hlx_dlss_e", fsr4[1]};
@@ -2021,6 +2022,7 @@ const std::vector<Case>& Cases() {
 		     SettingsLoadedOnce},
 		    {"settings_chosen_before", "nor what he has changed before they are loaded", own_fsr3, With(o, With(fsr3, {"KYTY_FRAMEGEN=mako"})), SettingsBeforeTheStart},
 		    {"fsr3", "the game's FSR 3 replaced", own_fsr3, With(o, chosen), Fsr3Accepted},
+		    {"fsr3_full_size", "the same with images for the largest size", own_fsr3, With(o, With(chosen, full)), Fsr3Accepted},
 		    {"fsr3_network_size", "an upscaler whose network is for one size", own_fsr3, With(o, With(chosen, dlss)), Fsr3NetworkSize},
 		    {"fsr3_dump", "the same, and a dump", own_fsr3, With(o, With(chosen, {"KYTY_NATIVE_UPSCALER_DUMP_COUNT=1", "KYTY_NATIVE_UPSCALER_DUMP_EVERY=2"})), Fsr3Dump},
 		    {"fsr3_dynamic", "the same at the game's own dynamic resolution", own_fsr3, With(o, fsr3), Fsr3Accepted},
@@ -2035,17 +2037,17 @@ const std::vector<Case>& Cases() {
 		    {"fsr3_misfit", "an image that does not fit is seen at the first job", own_fsr3, With(o, chosen), Fsr3Misfit},
 		    {"fsr3_misfit_guides", "the same with frame generation", own_fsr3, With(o, With(chosen, guides)), Fsr3MisfitGuides},
 		    {"fsr3_misfit_stand_in", "an image does not fit, and the game's FSR 3 has no memory", own_fsr3, With(o, chosen), Fsr3MisfitStandIn},
-		    {"fsr3_misfit_lasts", "no frame fits: the player is told", own_fsr3, With(o, chosen), Fsr3MisfitLasts},
+		    {"fsr3_misfit_lasts", "no frame fits: the player is told", own_fsr3, With(o, With(chosen, full)), Fsr3MisfitLasts},
 		    {"fsr3_output_1440", "an output of 1440 lines, stretched", own_fsr3, With(o, With(chosen, at_1440)), Fsr3Scaled},
-		    {"fsr3_fitted", "images that fit, and grow", own_fsr3, With(o, With(fsr3, {"KYTY_UPSCALER_FIT=1"})), Fsr3Fitted},
-		    {"fsr3_fit_between", "a frame that fits among those that do not", own_fsr3, With(o, With(fsr3, {"KYTY_UPSCALER_FIT=1"})), Fsr3FitBetween},
+		    {"fsr3_fitted", "images that grow", own_fsr3, With(o, fsr3), Fsr3Fitted},
+		    {"fsr3_fit_between", "a frame that fits among those that do not", own_fsr3, With(o, fsr3), Fsr3FitBetween},
 
 		    {"taa_same_size", "no scaling, motion rebuilt", velocity, With(v, fsr3), TaaSameSize},
-		    {"taa_scaled_output", "stretched to the output", velocity, With(v, fsr3), TaaScaledOutput},
-		    {"taa_output_1440", "a TAA that writes 1440 lines, images that fit, and 1440 lines asked for", roots, With(r, With(With(fsr3, at_1440), {"KYTY_UPSCALER_FIT=1"})),
+		    {"taa_scaled_output", "stretched to the output", velocity, With(v, With(fsr3, full)), TaaScaledOutput},
+		    {"taa_output_1440", "a TAA that writes 1440 lines, and 1440 lines asked for", roots, With(r, With(fsr3, at_1440)),
 		     TaaOwnSmallerOutput},
 		    {"taa_exposure", "the TAA's exposure applied", roots, With(r, fsr3), TaaExposure},
-		    {"taa_exposure_scaled_output", "exposure and stretching", roots, With(r, fsr3), TaaExposureScaledOutput},
+		    {"taa_exposure_scaled_output", "exposure and stretching", roots, With(r, With(fsr3, full)), TaaExposureScaledOutput},
 		    {"taa_guides", "with frame generation", roots, With(r, With(fsr3, guides)), TaaGuides},
 		    {"taa_compute_ring", "on a compute ring", roots, With(r, fsr3), TaaComputeRing},
 		    {"taa_refused", "frames that are not what the profile says", roots, With(r, fsr3), TaaRefused},

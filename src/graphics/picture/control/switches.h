@@ -49,7 +49,7 @@ struct HelperSwitches {
 	bool                    defer_free    = true;  // KYTY_HLX_DEFER_FREE=0: shared images are freed a second after their last use, not when the GPU has proven it
 	bool                    realtime      = false; // KYTY_HLX_RT=1: the thread that hands frames over runs SCHED_FIFO
 	bool                    vulkan        = false; // KYTYPS5_HLX_BACKEND, KYTY_HLX_BACKEND=vulkan: HLX DLSS without vkd3d
-	bool                    fit_images    = false; // KYTY_UPSCALER_FIT=1: images as large as the frame needs, not as the title may need
+	bool                    fit_images    = true;  // KYTY_UPSCALER_FIT=0: images as large as the title may need, not as the frame needs
 	bool                    room_guard    = true;  // KYTY_HLX_MEMORY_GUARD=0: an upscaler starts even where it does not fit, and stays when the system runs short
 };
 

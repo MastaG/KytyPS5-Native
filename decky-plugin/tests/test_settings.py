@@ -194,10 +194,10 @@ class Launch(unittest.TestCase):
         self.assertNotIn("KYTY_SHARPEN", main._image_plan(tid)["values"])  # (no line: the default entry)
         # The title defaults; its output sizes only with one of Kyty's upscalers.
         self.put("kyty/title-defaults/PPSA00001.json", {"framegen": "fsr3", "upscale_output": "3200x1800", "upscale_output_pssr": "2560x1440",
-                                                        "env": {"KYTY_FLIP_RATE": "1", "KYTY_UPSCALER_FIT": "1"}})
+                                                        "env": {"KYTY_FLIP_RATE": "1", "KYTY_MAKO_FG_HUD_MASK": "0"}})
         s = d()
-        self.assertEqual((s["KYTY_FLIP_RATE"], s["KYTY_UPSCALER_FIT"], s["KYTY_FRAMEGEN"], s["KYTY_UPSCALER"], s["KYTY_UPSCALE_OUTPUT"]),
-                         ("1", "1", "fsr3", "game", ""))
+        self.assertEqual((s["KYTY_FLIP_RATE"], s["KYTY_MAKO_FG_HUD_MASK"], s["KYTY_FRAMEGEN"], s["KYTY_UPSCALER"], s["KYTY_UPSCALE_OUTPUT"]),
+                         ("1", "0", "fsr3", "game", ""))
         self.put("menu/PPSA00001", "KYTY_UPSCALER=fsr3\n")
         self.assertEqual(d()["KYTY_UPSCALE_OUTPUT"], "1800")
         self.put("menu/PPSA00001", "KYTY_UPSCALER=fsr3\nKYTY_IMAGE_SOURCE=pssr\n")
@@ -208,10 +208,10 @@ class Launch(unittest.TestCase):
         self.put("kyty/title-defaults/PPSA00001.json", {"upscaler": "fsr3", "upscale_output": "3840x2160"})
         self.assertEqual((d()["KYTY_UPSCALER"], d()["KYTY_UPSCALE_OUTPUT"]), ("fsr3", ""))
         # env-default is below the title defaults, and the names the wrapper decides itself are not taken from it.
-        self.put("env-default", "KYTY_UPSCALER_FIT=1\nKYTY_FRAMEGEN=mako\n")
-        self.assertEqual((d()["KYTY_UPSCALER_FIT"], d()["KYTY_FRAMEGEN"]), ("1", "off"))
-        self.put("kyty/title-defaults/PPSA00001.json", {"env": {"KYTY_UPSCALER_FIT": "0"}})
-        self.assertEqual(d()["KYTY_UPSCALER_FIT"], "0")
+        self.put("env-default", "KYTY_MAKO_FG_HUD_MASK=0\nKYTY_FRAMEGEN=mako\n")
+        self.assertEqual((d()["KYTY_MAKO_FG_HUD_MASK"], d()["KYTY_FRAMEGEN"]), ("0", "off"))
+        self.put("kyty/title-defaults/PPSA00001.json", {"env": {"KYTY_MAKO_FG_HUD_MASK": "1"}})
+        self.assertEqual(d()["KYTY_MAKO_FG_HUD_MASK"], "1")
         # The env file's unpinned line is above both; a pinned one is said by env_sets.
         self.put("env/PPSA00001", "KYTY_FRAMEGEN=fsr3\nKYTY_SHARPEN=3\nKYTY_FLIP_RATE=2\nKYTYPS5_PIN=KYTY_FLIP_RATE\n")
         info = main._image_plan(tid)
@@ -462,7 +462,7 @@ class Launch(unittest.TestCase):
         self.put("kyty/kytyps5-run.sh", "'KYTY_UPSCALER_SHARPNESS', 'KYTY_HLX_BACKEND', 'KYTY_RENDER_RESOLUTION')\n")
         s = main._launch_settings("PPSA00001", "01.002.001")
         self.assertEqual((s["despeckle_supported"], s["despeckle"]), (False, "default"))  # older wrapper
-        self.put("kyty/kytyps5-run.sh", "'KYTY_UPSCALER_FIT', 'KYTY_HLX_DESPECKLE') or k.startswith('KYTY_POSTFX_')\n")
+        self.put("kyty/kytyps5-run.sh", "'KYTY_RENDER_RESOLUTION', 'KYTY_HLX_DESPECKLE') or k.startswith('KYTY_POSTFX_')\n")
         self.assertTrue(main._launch_settings("PPSA00001", "01.002.001")["despeckle_supported"])
         self.assertFalse(main._launch_settings("PPSA00001", "01.003.000")["despeckle_supported"])  # no profile
         gp["runtime"]["taa"] = {}
@@ -935,13 +935,13 @@ class Launch(unittest.TestCase):
             self.assertFalse(f["global_supported"])  # no wrapper script in the test's Kyty folder
             self.assertEqual(f["game"], {"KYTY_SYNC_FASTPATH": "1"})
             self.assertEqual(f["title_defaults"], {"KYTY_AMM_APR_ORDER": "0"})
-            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "upscaler_fit": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": False, "rr_mode": False, "rr_step": False, "rr_bounds": False, "rr_upsampling": False, "rr_tier": False, "dmem_range_1000000000": False, "dmem_range_8000000000": False, "dmem_range_2000000000": False})  # no helper or Kyty in the test's folder
+            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": False, "rr_mode": False, "rr_step": False, "rr_bounds": False, "rr_upsampling": False, "rr_tier": False, "dmem_range_1000000000": False, "dmem_range_8000000000": False, "dmem_range_2000000000": False})  # no helper or Kyty in the test's folder
             helper = os.path.join(self.root, "hlx-helper.so")
             with open(helper, "wb") as fh:
                 fh.write(b"\0" * 100 + main.HLX_VULKAN_MARK + b" (HelixSR)\0")
             saved_helper, main.HLX_HELPER = main.HLX_HELPER, helper
             try:
-                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "upscaler_fit": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": True, "rr_mode": True, "rr_step": True, "rr_bounds": True, "rr_upsampling": True, "rr_tier": True, "dmem_range_1000000000": True, "dmem_range_8000000000": True, "dmem_range_2000000000": True})
+                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": True, "rr_mode": True, "rr_step": True, "rr_bounds": True, "rr_upsampling": True, "rr_tier": True, "dmem_range_1000000000": True, "dmem_range_8000000000": True, "dmem_range_2000000000": True})
             finally:
                 main.HLX_HELPER = saved_helper
             emu = os.path.join(self.root, "kyty_emulator")
@@ -978,15 +978,6 @@ class Launch(unittest.TestCase):
             try:
                 self.assertTrue(main._flags("")["supports"]["status_shm"])
                 self.assertFalse(main._flags("")["supports"]["amm_winmap"])
-            finally:
-                main._emulator = saved_emu
-            emu_fit = os.path.join(self.root, "kyty_emulator_upscaler_fit")
-            with open(emu_fit, "wb") as fh:
-                fh.write(b"\0" * 100 + main.UPSCALER_FIT_MARK + b"\0")
-            main._emulator = lambda: emu_fit
-            try:
-                self.assertTrue(main._flags("")["supports"]["upscaler_fit"])
-                self.assertFalse(main._flags("")["supports"]["status_shm"])
             finally:
                 main._emulator = saved_emu
             emu_new = os.path.join(self.root, "kyty_emulator_detile_vrr")

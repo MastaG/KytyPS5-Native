@@ -91,7 +91,7 @@ struct Added { // MiB Kyty adds to the game's memory
 Added AddedMiB(const Ask& a, UpscalerKind u, int output, FrameGenMode fg, Source src) {
 	Added m;
 	if (u != UpscalerKind::Game && (a.caps.profile || a.pssr_only)) {
-		const int mib = UpscalerMiB(u, a.want.render_h, OutputHeight(a, u, output), a.want.fit);
+		const int mib = UpscalerMiB(u, a.want.render_h, OutputHeight(a, u, output), a.mem.fit);
 		m.upscaler    = std::max(mib, 0);
 		m.partial     = mib < 0;
 	}
@@ -273,7 +273,6 @@ void OpenRows(const Ask& a, Plan& p) {
 	    {RowKey::Despeckle, caps.profile && caps.despeckle_route && a.kyty, When::Live, std::clamp(s.despeckle, 0, 2)},
 	    {RowKey::FpsCap, true, When::Live, 1 + std::clamp(s.fps_cap, -1, 2)},
 	    {RowKey::HlxBackend, caps.profile && caps.hlx_backend_row, When::NextStart, s.hlx_vulkan ? 1 : 0},
-	    {RowKey::Fit, caps.profile, When::NextStart, s.fit ? 1 : 0},
 	    {RowKey::RealDrawAhead, fixed_2x, When::NextStart, s.real_draw_ahead ? 0 : 1},
 	    {RowKey::RealPaceLead, fixed_2x, When::NextStart, s.real_pace_lead ? 0 : 1},
 	};
