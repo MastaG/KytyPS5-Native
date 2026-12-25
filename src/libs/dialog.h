@@ -5,6 +5,7 @@
 #include "common/common.h"
 
 #include <string>
+#include <vector>
 
 namespace Libs::Dialog {
 
@@ -72,14 +73,18 @@ int KYTY_SYSV_ABI MsgDialogProgressBarSetMsg(int target, const char* msg);
 
 namespace SystemDialog {
 
-enum class Kind { Error, Signin, Notice };
+enum class Kind { Error, Signin, Notice, Message };
 
 struct HostSnapshot {
 	Kind        kind;
 	uint64_t    generation;
 	int32_t     error_code;
 	std::string title; // Notice
-	std::string text;
+	std::string text;  // Notice, Message
+	// Message: the title's own message box. No buttons: it stays until the title closes it.
+	std::vector<std::string> buttons;
+	int                      focus = 0;     // the button focused first
+	float                    bar   = -1.0f; // 0..1: a progress bar under the text
 };
 
 struct VisualState {
@@ -92,6 +97,8 @@ bool        GetHostSnapshot(HostSnapshot* snapshot);
 VisualState GetVisualState() noexcept;
 void        SetVisibilityCallback(void (*callback)());
 bool        HostClose(uint64_t generation);
+// The player's answer to a Message: the button's position counted from 1, or 0 for Circle.
+bool        HostAnswer(uint64_t generation, int button);
 // Kyty's own message in the same dialog (an OK box), not the title's: queued, shown when no dialog of the title is.
 void        HostNotice(std::string title, std::string text);
 

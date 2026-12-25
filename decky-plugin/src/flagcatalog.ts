@@ -440,6 +440,7 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Console settings",
         flags: [
+          f("KYTY_MSG_DIALOG", "Show the game's message boxes", "Off", "A question or message the game hands to the console to show (Yes / No, OK / Cancel, a progress bar) appears over the picture and waits for your answer: Left / Right and Cross, Circle for the last button. Off: it is not shown and answered at once with its first button, also where that is Yes to deleting something. Every text is in live.log either way"),
           f("KYTY_SYSPARAM_HOST", "Date and time settings from this system", "On", "The time zone, daylight saving, date format and 12 or 24-hour clock a game asks the console for are this system's (its time zone; the formats of its locale, from the session or locale.conf). Off: UTC+3 without daylight saving, day/month/year and 24-hour, wherever the system is. The clock itself follows this system either way"),
         ],
       },
