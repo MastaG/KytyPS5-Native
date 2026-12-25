@@ -41,9 +41,9 @@ struct Case {
 	uint8_t  luma_pad;
 };
 
-AVFrame* RandomYuv420p(int w, int h, uint32_t seed) {
+AVFrame* RandomYuv420p(int w, int h, uint32_t seed, AVPixelFormat format = AV_PIX_FMT_YUV420P) {
 	AVFrame* f = av_frame_alloc();
-	f->format  = AV_PIX_FMT_YUV420P;
+	f->format  = format;
 	f->width   = w;
 	f->height  = h;
 	EXPECT_GE(av_frame_get_buffer(f, 0), 0);
@@ -54,13 +54,18 @@ AVFrame* RandomYuv420p(int w, int h, uint32_t seed) {
 			for (int x = 0; x < f->linesize[plane]; x++) {
 				f->data[plane][r * f->linesize[plane] + x] = static_cast<uint8_t>(rng());
 			}
+			if (format == AV_PIX_FMT_YUV420P10) {
+				for (int x = 1; x < f->linesize[plane]; x += 2) {
+					f->data[plane][r * f->linesize[plane] + x] &= 3; // (a sample is 0..1023)
+				}
+			}
 		}
 	}
 	return f;
 }
 
 // The old PrepareVideo path, as it was before the direct conversion.
-std::vector<uint8_t> OldPath(const AVFrame* src, const Case& k) {
+std::vector<uint8_t> OldPath(const AVFrame* src, const Case& k, int flags = SWS_FAST_BILINEAR) {
 	std::vector<uint8_t> buf(static_cast<size_t>(k.pitch) * k.rows * 3 / 2, 0xEE);
 	AVFrame*             tmp = av_frame_alloc();
 	tmp->format              = AV_PIX_FMT_NV12;
@@ -68,7 +73,7 @@ std::vector<uint8_t> OldPath(const AVFrame* src, const Case& k) {
 	tmp->height              = src->height;
 	EXPECT_GE(av_frame_get_buffer(tmp, 0), 0);
 	SwsContext* sws = sws_getContext(src->width, src->height, static_cast<AVPixelFormat>(src->format), src->width,
-	                                 src->height, AV_PIX_FMT_NV12, SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+	                                 src->height, AV_PIX_FMT_NV12, flags, nullptr, nullptr, nullptr);
 	EXPECT_NE(sws, nullptr);
 	EXPECT_EQ(sws_scale(sws, src->data, src->linesize, 0, src->height, tmp->data, tmp->linesize), src->height);
 	uint8_t* dst = buf.data();
@@ -88,7 +93,8 @@ std::vector<uint8_t> OldPath(const AVFrame* src, const Case& k) {
 
 std::vector<uint8_t> NewPath(const AVFrame* src, const Case& k) {
 	std::vector<uint8_t> buf(static_cast<size_t>(k.pitch) * k.rows * 3 / 2, 0xEE);
-	Video::Yuv420pToNv12(src->data[0], src->linesize[0], src->data[1], src->linesize[1], src->data[2], src->linesize[2],
+	const auto convert = src->format == AV_PIX_FMT_YUV420P10 ? Video::Yuv420p10ToNv12 : Video::Yuv420pToNv12;
+	convert(src->data[0], src->linesize[0], src->data[1], src->linesize[1], src->data[2], src->linesize[2],
 	                     src->width, src->height, buf.data(), k.pitch, k.rows, k.luma_pad);
 	return buf;
 }
@@ -107,6 +113,21 @@ void ExpectSame(const Case& k, uint32_t seed) {
 	}
 	EXPECT_EQ(first, a.size()) << k.width << "x" << k.height << " pitch " << k.pitch << " rows " << k.rows
 	                           << ": first difference at byte " << first;
+	av_frame_free(&src);
+}
+
+// 10 bits against sws_scale with a filter that leaves a picture of the same size alone: the same luma and padding, chroma to 1.
+void ExpectTenBits(const Case& k, uint32_t seed) {
+	AVFrame*     src  = RandomYuv420p(k.width, k.height, seed, AV_PIX_FMT_YUV420P10);
+	const auto   a    = OldPath(src, k, SWS_BILINEAR);
+	const auto   b    = NewPath(src, k);
+	const size_t luma = static_cast<size_t>(k.pitch) * k.rows;
+	size_t       bad  = 0;
+	for (size_t i = 0; i < a.size(); i++) {
+		const bool sample = i >= luma && (i - luma) % k.pitch < static_cast<size_t>(k.width) && (i - luma) / k.pitch < static_cast<size_t>(k.height / 2);
+		bad += std::abs(a[i] - b[i]) > (sample ? 1 : 0) ? 1u : 0u;
+	}
+	EXPECT_EQ(bad, 0u) << k.width << "x" << k.height << " pitch " << k.pitch << " rows " << k.rows;
 	av_frame_free(&src);
 }
 
@@ -146,6 +167,17 @@ TEST(AvPlayerNv12, FrameSmallerThanTheStream) {
 	// A frame smaller than codecpar's size: the rest is padding.
 	ExpectSame({1280, 720, 2048, 1088, 16}, 14);
 	ExpectSame({641, 361, 2048, 1088, 16}, 15);
+}
+
+TEST(AvPlayerNv12, TenBitsAreRoundedInPlace) {
+	ExpectTenBits(Player(3840, 2160), 21);
+	ExpectTenBits(Player(1920, 1080), 22);
+	ExpectTenBits(Player(1280, 720, 0), 23);
+	ExpectTenBits(Player(1918, 1078), 24);
+	ExpectTenBits(Vdec2(66, 34), 25);
+	ExpectTenBits(Player(33, 31), 26);
+	ExpectTenBits(Player(17, 9), 27);
+	ExpectTenBits({1280, 720, 2048, 1088, 16}, 28);
 }
 
 TEST(AvPlayerNv12, FullRangeKeepsItsValues) {

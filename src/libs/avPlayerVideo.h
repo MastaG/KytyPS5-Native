@@ -1,6 +1,7 @@
 #ifndef LIBS_AVPLAYERVIDEO_H_
 #define LIBS_AVPLAYERVIDEO_H_
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
@@ -19,7 +20,6 @@
 #include <sched.h>
 #include <unistd.h>
 
-#include <algorithm>
 #include <string>
 #include <thread>
 #include <vector>
@@ -72,6 +72,77 @@ inline void Yuv420pToNv12(const uint8_t* y, int y_stride, const uint8_t* u, int 
 	std::memset(c + done, 128, c_bytes - done);
 }
 
+// The same for a planar 10-bit 4:2:0 frame (yuv420p10, HEVC Main 10), strides in bytes: every sample rounded to 8 bits
+// with swscale's ordered dither, (sample * 32 + dither) >> 7, V three columns on in the pattern, in loops of 32 samples that the compiler
+// vectorizes. Luma is what sws_scale gives with SWS_BILINEAR to the bit, chroma to 1 (its assembly takes the dither in another order).
+// It is not what the path it replaces gave: SWS_FAST_BILINEAR steps a little less than a sample at a time even when nothing is scaled, so
+// a 3840 wide picture was blurred into its right neighbour and ended a sample too far right.
+inline constexpr uint8_t kDither128[8][8] = {{36, 68, 60, 92, 34, 66, 58, 90},  {100, 4, 124, 28, 98, 2, 122, 26},
+                                             {52, 84, 44, 76, 50, 82, 42, 74},  {116, 20, 108, 12, 114, 18, 106, 10},
+                                             {32, 64, 56, 88, 38, 70, 62, 94},  {96, 0, 120, 24, 102, 6, 126, 30},
+                                             {48, 80, 40, 72, 54, 86, 46, 78},  {112, 16, 104, 8, 118, 22, 110, 14}};
+inline uint8_t Dithered10To8(uint16_t sample, uint16_t dither) {
+	const auto v = static_cast<uint16_t>(static_cast<uint16_t>(static_cast<uint16_t>(std::min<uint16_t>(sample, 1023) * 32u) + dither) >> 7u);
+	return static_cast<uint8_t>(std::min<uint16_t>(v, 255));
+}
+inline void Yuv420p10ToNv12(const uint8_t* y, int y_stride, const uint8_t* u, int u_stride, const uint8_t* v, int v_stride, int width,
+                            int height, uint8_t* dst, uint32_t pitch, uint32_t rows, uint8_t luma_pad) {
+	constexpr size_t kStep = 32;
+	const auto       w     = static_cast<size_t>(width);
+	const auto       p     = static_cast<size_t>(pitch);
+	uint16_t         d[kStep];
+	uint16_t         dv[kStep];
+	for (int r = 0; r < height; r++) {
+		const auto* __restrict in  = reinterpret_cast<const uint16_t*>(y + static_cast<ptrdiff_t>(r) * y_stride);
+		uint8_t* __restrict    row = dst + static_cast<size_t>(r) * p;
+		for (size_t i = 0; i < kStep; i++) {
+			d[i] = kDither128[r & 7][i & 7u];
+		}
+		size_t x = 0;
+		for (; x + kStep <= w; x += kStep) {
+			for (size_t i = 0; i < kStep; i++) {
+				row[x + i] = Dithered10To8(in[x + i], d[i]);
+			}
+		}
+		for (; x < w; x++) {
+			row[x] = Dithered10To8(in[x], d[x % kStep]);
+		}
+		std::memset(row + w, luma_pad, p - w);
+	}
+	std::memset(dst + static_cast<size_t>(height) * p, luma_pad, (static_cast<size_t>(rows) - height) * p);
+
+	uint8_t*     c       = dst + p * rows;
+	const size_t c_bytes = p * rows / 2;
+	const int    c_rows  = height / 2;
+	const size_t pairs   = w / 2;
+	for (int r = 0; r < c_rows; r++) {
+		const auto* __restrict ur  = reinterpret_cast<const uint16_t*>(u + static_cast<ptrdiff_t>(r) * u_stride);
+		const auto* __restrict vr  = reinterpret_cast<const uint16_t*>(v + static_cast<ptrdiff_t>(r) * v_stride);
+		uint8_t* __restrict    row = c + static_cast<size_t>(r) * p;
+		for (size_t i = 0; i < kStep; i++) {
+			d[i]  = kDither128[r & 7][i & 7u];
+			dv[i] = kDither128[r & 7][(i + 3u) & 7u];
+		}
+		size_t x = 0;
+		for (; x + kStep <= pairs; x += kStep) {
+			for (size_t i = 0; i < kStep; i++) {
+				row[2 * (x + i)]     = Dithered10To8(ur[x + i], d[i]);
+				row[2 * (x + i) + 1] = Dithered10To8(vr[x + i], dv[i]);
+			}
+		}
+		for (; x < pairs; x++) {
+			row[2 * x]     = Dithered10To8(ur[x], d[x % kStep]);
+			row[2 * x + 1] = Dithered10To8(vr[x], dv[x % kStep]);
+		}
+		if ((width & 1) != 0) {
+			row[w - 1] = Dithered10To8(ur[pairs], d[pairs % kStep]);
+		}
+		std::memset(row + w, 128, p - w);
+	}
+	const size_t done = static_cast<size_t>(c_rows) * p;
+	std::memset(c + done, 128, c_bytes - done);
+}
+
 // sws_scale picks the input range from the pixel format (full only for the yuvj formats) and gives NV12 limited range
 // unless told otherwise, so a full-range video came out squeezed into 16-235 while the guest is told it is full range
 // (video_full_range_flag from the stream) and its padding is full-range black: a washed-out picture. Checked with this
@@ -93,8 +164,8 @@ inline bool MatchOutputRange(SwsContext* sws, bool src_full, bool dst_full) {
 
 // KYTY_AVPLAYER_CONVERT=sws: the old conversion, a new NV12 frame from sws_scale for every decoded frame (1.75 MB at
 // 1080x1080) and a copy from it, and full-range video squeezed into limited range (MatchOutputRange). Unset or anything
-// else: yuv420p frames, the usual output of the H.264, HEVC, VP8/VP9 and MPEG decoders, and yuvj420p frames of a stream
-// the guest is told is full range, go straight into the guest buffer; other formats still go through sws_scale, into
+// else: yuv420p frames, the usual output of the H.264, HEVC, VP8/VP9 and MPEG decoders, yuvj420p frames of a stream the
+// guest is told is full range and yuv420p10 frames in the range it is told go straight into the guest buffer; other formats still go through sws_scale, into
 // one NV12 frame that is kept for the stream (freed at stop, seek and close), in the range the guest is told. For
 // limited-range video the output is the same bytes as the old path (tests/AvPlayerNv12Tests.cpp); full-range video
 // keeps its full range. Measured on Saros (2026-12-09): the per-frame frame was about 430 page faults per frame with
