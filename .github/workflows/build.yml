@@ -62,9 +62,15 @@ jobs:
       - name: Install build dependencies
         shell: bash
         run: |
+          # clang 23 from apt.llvm.org: the profile (tools/pgo/kyty.profdata) is clang 23's, and Ubuntu's clang 18 cannot read it.
+          curl -fsSL --retry 3 https://apt.llvm.org/llvm-snapshot.gpg.key | sudo tee /etc/apt/keyrings/llvm.asc >/dev/null
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main" |
+            sudo tee /etc/apt/sources.list.d/llvm-23.list >/dev/null
           sudo apt-get update
           sudo apt-get install --no-install-recommends --yes \
-            clang \
+            clang-23 \
+            lld-23 \
+            llvm-23 \
             glslang-tools \
             libasound2-dev \
             libdbus-1-dev \
@@ -81,9 +87,9 @@ jobs:
             libxrandr-dev \
             libxss-dev \
             libxtst-dev \
-            lld \
             pkg-config \
             wayland-protocols
+          echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
 
       - name: Install Qt 6.10.3
         uses: jurplel/install-qt-action@v4
@@ -155,7 +161,7 @@ jobs:
             -DCMAKE_PREFIX_PATH="$Qt6_DIR" 2>&1 | tee _Build/configure.log
           exit "${PIPESTATUS[0]}"
 
-      - name: Verify SDL3 backends and the PKG reader
+      - name: Verify SDL3 backends, the PKG reader and the profile
         shell: bash
         run: |
           status=0
@@ -171,6 +177,13 @@ jobs:
             echo "ok   PS5 PKG reader"
           else
             echo "FAIL PS5 PKG reader is not enabled (cargo missing?)"
+            status=1
+          fi
+          # A profile the compiler cannot read is only a warning of CMake's: the AppImage was built without it for days.
+          if grep -qE "^-- Profile: .*/tools/pgo/kyty\.profdata" _Build/configure.log; then
+            echo "ok   profile-guided optimisation"
+          else
+            echo "FAIL the build does not use tools/pgo/kyty.profdata"
             status=1
           fi
           exit "$status"
