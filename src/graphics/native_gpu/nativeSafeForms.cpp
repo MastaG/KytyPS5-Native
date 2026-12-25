@@ -2319,15 +2319,26 @@ private:
 				if (bool readable = true; !TableWords(b, n, &t, &readable)) {
 					break; // the CP reads what is there; nothing of it is kept
 				}
-				bool plain = true; // TableAsWritten's question, answered in the same pass
+				bool        plain = true; // TableAsWritten's question (PlainPair, CutPair), answered in the same pass
+				const auto& keep  = (*m_keep_one)[ctx ? 0 : 1];
+				const auto* cut   = Acb() ? nullptr : ctx ? m_opt.cut_ctx : m_opt.cut_sh;
+				uint32_t    high  = 0;
 				for (size_t i = 0; i + 1 < t.size(); i += 2) {
 					const uint32_t raw = t[i];
 					const uint32_t reg = raw & 0xffffu;
-					plain              = plain && PlainPair(op, raw) && !CutPair(ctx, raw);
-					if (raw != 0xffffffffu && Kept(ctx ? m_opt.keep_ctx : m_opt.keep_sh, reg)) {
-						Keep(ctx ? PlanReg::kContext : PlanReg::kSh, reg, t[i + 1]);
+					const uint8_t  one = keep[std::min(reg, 1024u)];
+					high |= raw;
+					if (one != 0) {
+						plain = plain && ((one & kNopOffset) == 0 || PlainPair(op, raw));
+						if ((one & kKept) != 0 && raw != 0xffffffffu) {
+							Keep(ctx ? PlanReg::kContext : PlanReg::kSh, reg, t[i + 1]);
+						}
+					}
+					if (cut != nullptr && reg < 1024u && cut->test(reg)) {
+						plain = false;
 					}
 				}
+				plain = plain && (high & 0x70000000u) == 0;
 				m_tab_checked = m_packet_va;
 				m_tab_plain   = plain;
 				break;
