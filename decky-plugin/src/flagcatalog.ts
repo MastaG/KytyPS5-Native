@@ -352,6 +352,7 @@ export const FLAG_TABS: FlagTab[] = [
         flags: [
           f("KYTY_AUDIO2_PUSH_WAIT_SLOT", "Wait for a free audio slot", "Off", "A synchronous AudioOut2 push returns only once a queue entry is free"),
           f("KYTY_ACM_ASYNC", "Audio codec on its own thread", "Off", "ACM batch jobs run on a thread of their own"),
+          f("KYTY_SPEAKER_ANGLES", "Speaker directions as on the console", "On", "A game that asks where the speakers stand is told left and right, sides and backs as a console says them. Off: as Kyty said before, left and right the other way round, for a game whose sound seems mirrored"),
           f("KYTY_AUDIO_HEADPHONES", "Headphones", "Off", "Diagnostic: the game is told its sound plays on headphones, as on a console with a headset on the controller. A game with a headphone mix may switch to it; the sound still goes to the same output. For hearing whether a game's mix changes. The Home menu has the same choice (Settings, Console), where it takes effect at once in a game that keeps checking; both change the same setting for every game, and a value on a game's own page wins for that game"),
         ],
       },

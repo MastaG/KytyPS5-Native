@@ -1130,6 +1130,35 @@ void TestObjectAmbisonicsOnSurroundHost() {
 	g_host_channels = 2;
 }
 
+// Left is positive, the slots are the ports' channels (sides before backs), and a slot without a speaker, or the LFE's, has no direction.
+void TestSpeakerAngles() {
+	struct Info {
+		uint8_t  type;
+		uint8_t  pad[3];
+		uint32_t bits;
+		uint32_t flags;
+		uint32_t pad3;
+		int16_t  angle[16][2];
+	};
+	static_assert(sizeof(Info) == 80);
+	const auto check = [](int host, uint32_t bits, const std::vector<int>& azimuth) {
+		g_host_channels = host;
+		Info info;
+		std::memset(&info, 0x55, sizeof(info));
+		Check(AudioOut2::AudioOut2GetSpeakerInfo(reinterpret_cast<AudioOut2::AudioOut2SpeakerInfo*>(&info), 1) == OK && info.type == 0 &&
+		          info.bits == bits && info.flags == 0,
+		      "speaker info: type, bits, flags");
+		for (size_t i = 0; i < 16; i++) {
+			const int want = i < azimuth.size() ? azimuth[i] : -360;
+			Check(info.angle[i][0] == want && info.angle[i][1] == (want == -360 ? -360 : 0), "speaker info: an angle");
+		}
+	};
+	check(2, 0x03, {30, -30});
+	check(6, 0x3f, {30, -30, 0, -360, 110, -110});
+	check(8, 0xff, {30, -30, 0, -360, 90, -90, 135, -135});
+	g_host_channels = 2;
+}
+
 } // namespace
 
 namespace Libs::Audio::AudioInternal {
@@ -1214,6 +1243,7 @@ uint64_t KYTY_SYSV_ABI KernelGetProcessTime() {
 int main() {
 	Check(AudioOut2::AudioOut2UserCreate(1000, &g_user_handle) == OK, "test user create failed");
 	TestUserSupportedAttributes();
+	TestSpeakerAngles();
 	TestSlotReuse();
 	TestObjectPortCapacityPerContext();
 	TestContextPortLimits();
