@@ -2079,6 +2079,18 @@ private:
 		std::array<uint8_t, RegFile::kDense> wcx {}, wsh {}, wuc {};
 	};
 	CondSnapshot                         m_cond_snap;
+	// Lists Translate fills and nobody reads once it has returned: kept for their storage, which every call grew step by step
+	// before (a title has thousands of calls a second). ScratchDone, at the start of a call, empties them and lets go of
+	// what one huge buffer left.
+	struct Scratch {
+		std::vector<uint32_t>                      body, cp_head;
+		std::vector<std::pair<uint64_t, uint64_t>> gpu_written;
+		std::vector<LabelWrite>                    local_writes;
+		std::vector<TrackerPoint>                  queued_points;
+	};
+	static constexpr size_t              kScratchBytes = size_t {4} << 20u; // the most a list keeps
+	Scratch                              m_scratch;
+	void                                 ScratchDone();
 	std::array<DisplayCopy, 32>          m_display_copy_buf;
 	bool                                 m_split = TranslateSplitDefault(); // SetTranslateSplit
 	// KYTY_NATIVE_GPU_TRANSLATE_SPLIT's helper thread, made on first use. A copy of the translator (Clone) makes its own.

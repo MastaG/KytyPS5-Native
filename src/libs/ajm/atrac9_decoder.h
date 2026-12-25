@@ -169,6 +169,12 @@ public:
 	// and the sampler resubmits tail + next block) turns the carry-over off.
 	void SetCarryPartial(bool on) { m_carry_partial = on; }
 
+	// What a title's decode job answers on a console, off for the callers inside Kyty: the result names what ran out
+	// (input 0x8, output room 0x10; both after a job that fits exactly), and what follows the last sample of a trimmed
+	// stream is taken without giving sound. The bits were measured on a PS4, the end of a trimmed stream on a PS5
+	// (AnyPS5's notes, as Project Ariel quotes them).
+	void SetJobEnds(bool on) { m_job_ends = on; }
+
 	void Reset() override {
 		m_streams.clear();
 		m_is_initialized          = false;
@@ -251,6 +257,12 @@ public:
 				break;
 			}
 			if (gapless != nullptr && gapless->IsEnd()) {
+				// Taken and dropped, not decoded: all of it, or one superframe. Not in RIFF mode, where the next file may follow.
+				if (m_job_ends && !m_parse_riff_header) {
+					const auto rest = input_size - input_offset;
+					input_offset += multiple_frames ? rest : std::min(rest, static_cast<size_t>(m_codec_info.superframeSize));
+					result.input_consumed = input_offset;
+				}
 				break;
 			}
 
@@ -308,6 +320,10 @@ public:
 			}
 		}
 
+		if (m_job_ends && (result.result & ~(AJM_RESULT_PARTIAL_INPUT | AJM_RESULT_NOT_ENOUGH_ROOM)) == 0) {
+			result.result |= input_size - input_offset < GetMinimumInputSize() ? AJM_RESULT_PARTIAL_INPUT : 0;
+			result.result |= output_size - result.output_written < FrameOutputBytes() ? AJM_RESULT_NOT_ENOUGH_ROOM : 0;
+		}
 		result.total_decoded_samples = m_total_decoded_samples;
 		result.format                = GetFormat();
 		return finish(result, input_offset, stash_tail);
@@ -751,6 +767,7 @@ private:
 	std::vector<uint8_t> m_stream_pcm;
 	std::vector<uint8_t> m_pending;
 	bool                 m_carry_partial = true;
+	bool                 m_job_ends      = false;
 };
 
 } // namespace Libs::Audio::Ajm

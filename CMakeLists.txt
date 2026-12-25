@@ -764,7 +764,6 @@ add_executable(controller_settings_tests EXCLUDE_FROM_ALL
 target_link_libraries(controller_settings_tests common fmt::fmt SDL3::SDL3-static nlohmann_json::nlohmann_json)
 target_include_directories(controller_settings_tests PRIVATE ${inc_headers})
 
-# The same tests' controller with KYTY_PAD_FOLLOW=input (player 1 follows the controller in use).
 # KYTY_HDR_*_NITS limits and the PQ code conversion.
 add_executable(menu_user_name_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MenuUserNameTests.cpp")
 target_link_libraries(menu_user_name_tests kyty_test_gtest)
@@ -782,12 +781,13 @@ add_executable(hdr_calibration_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HdrCali
 target_link_libraries(hdr_calibration_tests kyty_test_gtest)
 target_include_directories(hdr_calibration_tests PRIVATE ${inc_headers})
 
-add_executable(pad_follow_tests EXCLUDE_FROM_ALL
+# controller_settings_tests' file again, without KYTY_PAD_PLAYERS=all: a second controller joins.
+add_executable(pad_players_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/ControllerSettingsTests.cpp"
 )
-target_compile_definitions(pad_follow_tests PRIVATE KYTY_PAD_FOLLOW_TESTS)
-target_link_libraries(pad_follow_tests common fmt::fmt SDL3::SDL3-static nlohmann_json::nlohmann_json)
-target_include_directories(pad_follow_tests PRIVATE ${inc_headers})
+target_compile_definitions(pad_players_tests PRIVATE KYTY_PAD_PLAYERS_TESTS)
+target_link_libraries(pad_players_tests common fmt::fmt SDL3::SDL3-static nlohmann_json::nlohmann_json)
+target_include_directories(pad_players_tests PRIVATE ${inc_headers})
 
 add_executable(host_input_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HostInputTests.cpp")
 target_link_libraries(host_input_tests common fmt::fmt SDL3::SDL3-static nlohmann_json::nlohmann_json)
@@ -829,9 +829,34 @@ target_include_directories(ces_tests PRIVATE ${inc_headers})
 add_executable(save_data_dialog_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/SaveDataDialogTests.cpp"
 	"${KYTY_SOURCE_DIR}/libs/dialog.cpp"
+	"${KYTY_SOURCE_DIR}/libs/saveDataDialog.cpp"
 )
 target_link_libraries(save_data_dialog_tests common fmt::fmt)
 target_include_directories(save_data_dialog_tests PRIVATE ${inc_headers})
+
+add_executable(msg_dialog_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/MsgDialogTests.cpp"
+	"${KYTY_SOURCE_DIR}/libs/dialog.cpp"
+	"${KYTY_SOURCE_DIR}/libs/saveDataDialog.cpp"
+)
+target_link_libraries(msg_dialog_tests common fmt::fmt)
+target_include_directories(msg_dialog_tests PRIVATE ${inc_headers})
+
+add_executable(playgo_dialog_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/PlayGoDialogTests.cpp"
+	"${KYTY_SOURCE_DIR}/libs/dialog.cpp"
+	"${KYTY_SOURCE_DIR}/libs/playGoDialog.cpp"
+	"${KYTY_SOURCE_DIR}/libs/saveDataDialog.cpp"
+)
+target_link_libraries(playgo_dialog_tests common fmt::fmt)
+target_include_directories(playgo_dialog_tests PRIVATE ${inc_headers})
+
+add_executable(np_session_signaling_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NpSessionSignalingTests.cpp"
+	"${KYTY_SOURCE_DIR}/libs/npSessionSignaling.cpp"
+)
+target_link_libraries(np_session_signaling_tests common fmt::fmt)
+target_include_directories(np_session_signaling_tests PRIVATE ${inc_headers})
 
 add_kyty_full_emulator_test(http_uri_parse_tests
 	"${KYTY_TESTS_DIR}/HttpUriParseTests.cpp")
@@ -1083,7 +1108,7 @@ if(BUILD_TESTING)
 	add_test(NAME render_resolution COMMAND $<TARGET_FILE:render_resolution_tests>)
 	add_test(NAME image_pipeline COMMAND $<TARGET_FILE:image_pipeline_tests>)
 	add_test(NAME picture_control COMMAND $<TARGET_FILE:picture_control_tests>)
-	add_test(NAME pad_follow COMMAND $<TARGET_FILE:pad_follow_tests>)
+	add_test(NAME pad_players COMMAND $<TARGET_FILE:pad_players_tests>)
 	add_test(NAME menu_user_name COMMAND $<TARGET_FILE:menu_user_name_tests>)
 	add_test(NAME menu_language COMMAND $<TARGET_FILE:menu_language_tests>)
 	add_test(NAME menu_every_game COMMAND $<TARGET_FILE:menu_every_game_tests>)
@@ -1099,6 +1124,9 @@ if(BUILD_TESTING)
 	add_test(NAME occlusion_queries COMMAND $<TARGET_FILE:occlusion_queries_tests>)
 	add_test(NAME ces COMMAND $<TARGET_FILE:ces_tests>)
 	add_test(NAME save_data_dialog COMMAND $<TARGET_FILE:save_data_dialog_tests>)
+	add_test(NAME msg_dialog COMMAND $<TARGET_FILE:msg_dialog_tests>)
+	add_test(NAME playgo_dialog COMMAND $<TARGET_FILE:playgo_dialog_tests>)
+	add_test(NAME np_session_signaling COMMAND $<TARGET_FILE:np_session_signaling_tests>)
 	add_test(NAME http_uri_parse COMMAND $<TARGET_FILE:http_uri_parse_tests>)
 	add_test(NAME libc_environment COMMAND $<TARGET_FILE:libc_environment_tests>)
 	add_test(NAME http2_abort_request COMMAND $<TARGET_FILE:http2_abort_request_tests>)
@@ -1237,7 +1265,7 @@ if(BUILD_TESTING)
 		render_resolution_tests
 		image_pipeline_tests
 		picture_control_tests
-		pad_follow_tests
+		pad_players_tests
 		menu_user_name_tests
 		menu_language_tests
 		menu_every_game_tests
@@ -1250,6 +1278,9 @@ if(BUILD_TESTING)
 		occlusion_queries_tests
 		ces_tests
 		save_data_dialog_tests
+		msg_dialog_tests
+		playgo_dialog_tests
+		np_session_signaling_tests
 		http_uri_parse_tests
 		libc_environment_tests
 		http2_abort_request_tests

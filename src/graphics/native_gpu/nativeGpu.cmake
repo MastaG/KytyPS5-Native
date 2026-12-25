@@ -51,6 +51,16 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_mapping_index_tests)
 endif()
 
+add_executable(native_gpu_ring_points_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuRingPointsTests.cpp"
+)
+target_include_directories(native_gpu_ring_points_tests PRIVATE ${inc_headers})
+target_link_libraries(native_gpu_ring_points_tests PRIVATE Threads::Threads)
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_ring_points COMMAND $<TARGET_FILE:native_gpu_ring_points_tests>)
+	add_dependencies(kyty_tests native_gpu_ring_points_tests)
+endif()
+
 if(LINUX)
 	add_executable(native_gpu_mapping_sync_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/NativeGpuMappingSyncTests.cpp"

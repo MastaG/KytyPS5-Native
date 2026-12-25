@@ -17,6 +17,7 @@
 #include "graphics/native_gpu/nativeStreamFlush.h"
 #include "graphics/native_gpu/nativeSubmit.h" // KYTY_GEM_BACKING_SUPPORTED + NativeSubmitter
 #include "graphics/native_gpu/nativeWatch.h"
+#include "graphics/native_gpu/ringPoints.h"
 #include "graphics/native_gpu/shaderPatcher.h"
 #include "graphics/native_gpu/shaderScan.h"
 
@@ -13557,6 +13558,7 @@ private:
 		const uint32_t     slot = SlotOf(queue);
 		const uint64_t     slot_prev = m_slot_seq[slot]; // the ring's point before this piece (KYTY_NATIVE_GPU_AUDIT)
 		std::vector<Entry> entries;
+		entries.reserve(p.seg.points.size() + 1);
 		std::vector<uint64_t> point_seq(p.seg.points.size(), 0); // for WaitCond::point
 		uint32_t           packet  = ~0u;
 		const bool         relayed = Shadow::Instance().IrqEvent() != 0 && Shadow::Instance().IrqRelayed(slot);
@@ -13694,7 +13696,7 @@ private:
 		}
 		std::lock_guard<std::mutex> lock(m_track_mutex);
 		for (auto& e: entries) {
-			m_entries.push_back(std::move(e));
+			m_points.Push(slot, std::move(e));
 		}
 		m_track_cv.notify_one();
 	}
@@ -13713,27 +13715,17 @@ private:
 			double             scan_to   = 0.0;
 			{
 				std::unique_lock<std::mutex> lock(m_track_mutex);
-				if (m_entries.empty() && busy_since != 0.0) {
+				if (m_points.Empty() && busy_since != 0.0) {
 					Shadow::Instance().AddGpuBusy(NowSecShadow() - busy_since);
 					busy_since = 0.0;
 				}
-				m_track_cv.wait(lock, [this] { return !m_entries.empty(); });
+				m_track_cv.wait(lock, [this] { return !m_points.Empty(); });
 				busy_since = busy_since == 0.0 ? NowSecShadow() : busy_since;
 				scan_from  = audit ? NowSecShadow() : 0.0;
 				// In order within a ring, independently across rings: a compute queue waiting on the GPU
 				// for a label (a KFD queue does, as on PS5) must not hold up the gfx ring's points, whose
 				// end-of-frame events are what lets the title submit the buffer that writes that label.
-				uint64_t blocked = 0; // rings with a point not reached yet
-				for (auto it = m_entries.begin(); it != m_entries.end();) {
-					const uint64_t bit = 1ull << (it->slot & 63u);
-					if ((blocked & bit) == 0 && (!m_native || m_drain || Shadow::Instance().Reached(it->seq, it->slot))) {
-						ready.push_back(std::move(*it));
-						it = m_entries.erase(it);
-					} else {
-						blocked |= bit;
-						++it;
-					}
-				}
+				m_points.Take([this](const Entry& e) { return !m_native || m_drain || Shadow::Instance().Reached(e.seq, e.slot); }, &ready);
 				scan_to = audit ? NowSecShadow() : 0.0;
 			}
 			if (audit) {
@@ -13769,7 +13761,8 @@ private:
 				// and everything outstanding runs.
 				const uint32_t stuck_slot = [&] {
 					std::lock_guard<std::mutex> lock(m_track_mutex);
-					return m_entries.empty() ? 0u : m_entries.front().slot;
+					const Entry*                oldest = m_points.First();
+					return oldest != nullptr ? oldest->slot : 0u;
 				}();
 				// This ring's own fence, not the other ring's. A compute wait must not be declared
 				// idle because the gfx ring has finished, or the other way around.
@@ -13781,19 +13774,14 @@ private:
 					// Every ring's outstanding points: how many, the first one's sequence, and where its
 					// tracker is, so a stall shows which ring the rest wait behind.
 					std::lock_guard<std::mutex> lock(m_track_mutex);
-					std::map<uint32_t, std::pair<size_t, uint64_t>> per_slot;
-					for (const auto& e: m_entries) {
-						auto [it, fresh] = per_slot.try_emplace(e.slot, 0, e.seq);
-						it->second.first++;
-					}
-					for (const auto& [s, v]: per_slot) {
-						std::fprintf(stderr, "native shadow:   slot %u: %zu points outstanding, first seq %llu, tracker at %u\n", s, v.first,
-						             static_cast<unsigned long long>(v.second), Shadow::Instance().TrackerValue(s));
-					}
+					m_points.ForEachRing([](uint32_t ring, size_t count, const Entry& e) {
+						std::fprintf(stderr, "native shadow:   slot %u: %zu points outstanding, first seq %llu, tracker at %u\n", ring, count,
+						             static_cast<unsigned long long>(e.seq), Shadow::Instance().TrackerValue(ring));
+					});
 				}
 				std::lock_guard<std::mutex> lock(m_track_mutex);
-				if (idle && !m_entries.empty()) {
-					m_entries.front().seq = Shadow::Instance().TrackerValue(m_entries.front().slot);
+				if (Entry* oldest = m_points.First(); idle && oldest != nullptr) {
+					oldest->seq = Shadow::Instance().TrackerValue(oldest->slot);
 				} else {
 					m_drain = true;
 				}
@@ -13816,19 +13804,16 @@ private:
 			uint32_t slot = 0;
 			{
 				std::lock_guard<std::mutex> lock(m_track_mutex);
-				if (!m_entries.empty()) {
-					slot = std::any_of(m_entries.begin(), m_entries.end(), [](const Entry& e) { return e.slot == 0; })
-					           ? 0u
-					           : m_entries.front().slot;
+				if (const Entry* oldest = m_points.First(); oldest != nullptr && m_points.First(0) == nullptr) {
+					slot = oldest->slot;
 				}
 			}
 			Shadow::Instance().WaitSlotBrief(slot, 0.002);
 			bool pending = false;
 			{
 				std::lock_guard<std::mutex> lock(m_track_mutex);
-				pending = !m_entries.empty() && std::none_of(m_entries.begin(), m_entries.end(), [](const Entry& e) {
-					          return Shadow::Instance().Reached(e.seq, e.slot);
-				          });
+				pending = !m_points.Empty();
+				m_points.ForEachRing([&pending](uint32_t, size_t, const Entry& e) { pending = pending && !Shadow::Instance().Reached(e.seq, e.slot); });
 			}
 			if (pending) {
 				struct timespec nap = {0, 1000000};
@@ -14165,7 +14150,7 @@ private:
 	// Tracker side.
 	std::mutex                              m_track_mutex;
 	std::condition_variable                 m_track_cv;
-	std::deque<Entry>                       m_entries;
+	RingPoints<Entry>                       m_points; // by tracker slot
 	bool                                    m_drain = false;
 	std::deque<std::vector<uint32_t>>       m_tails;
 	std::map<uint32_t, uint64_t>            m_flip_marks; // FlipMark token -> the EOP flip order when the GPU reached it

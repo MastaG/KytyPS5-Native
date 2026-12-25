@@ -680,24 +680,33 @@ private:
 		static const char* const names[] = {"ctx_set", "ctx_load", "sh_set", "sh_feature", "sh_load", "uconfig", "draw", "other"};
 		return k < 8 ? names[k] : "?";
 	}
+
 public:
-	// KYTY_NATIVE_GPU_SCAN_LEAN (#47; live; on by default since 2026-12-22, 0 off): the work that only feeds the scan's log lines is left out on
-	// the worker's way to the GPU: the count of the kept register writes (a hash and two sorts over ~12,500 a DCB in Gran
-	// Turismo 7), and the scan of a compute buffer that the ACB passthrough scans itself (Shadow::Submit). The lines then
-	// show no kept registers and no compute buffers. Nothing the plan, the layout or the translator reads changes.
+	// KYTY_NATIVE_GPU_SCAN_LEAN (#47; live; on by default since 2026-12-22, 0 off): the scan of a compute buffer that the ACB
+	// passthrough scans itself is left out (Shadow::Submit): it only feeds the scan's log lines, which then show no compute
+	// buffers. Nothing the plan, the layout or the translator reads changes. (The kept registers' count: KeptStats.)
 	static bool Lean() {
 		static const Common::Live::Int on("KYTY_NATIVE_GPU_SCAN_LEAN", 1);
 		if (on.Get() == 0) {
 			return false;
 		}
 		static const bool told = [] {
-			std::fprintf(stderr, "scan shadow: KYTY_NATIVE_GPU_SCAN_LEAN: no counts of kept registers, no second scan of compute buffers\n");
+			std::fprintf(stderr, "scan shadow: KYTY_NATIVE_GPU_SCAN_LEAN: no second scan of compute buffers\n");
 			return true;
 		}();
 		return told;
 	}
 
 private:
+	// KYTY_NATIVE_GPU_KEPT_STATS=1: count them for the `kept:` line. Off by default: it sorts every span's registers on the
+	// thread that hands the title's buffers to the GPU.
+	static bool KeptStats() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_KEPT_STATS");
+			return v != nullptr && v[0] == '1';
+		}();
+		return on;
+	}
 	void CountKeptLocked(RingStats& s) {
 		const auto& regs = m_layout.regs;
 		for (const DirectReg& r: regs) {
@@ -818,7 +827,7 @@ private:
 		}
 		s.lay_regs += m_layout.regs.size();
 		s.kept_plan += m_res.plan.regs.size();
-		if (!Lean()) {
+		if (KeptStats()) {
 			CountKeptLocked(s);
 		}
 		s.lay_features += m_layout.features - feat0;
@@ -840,12 +849,13 @@ public:
 			return false;
 		}
 		m_take_ok = false;
-		stream->assign(m_stream.begin(), m_stream.end());
-		*spans = m_layout.spans;
-		*waits = m_layout.waits;
-		*regs  = m_layout.regs;
+		// Handed over, not copied: it is taken once, and the next Lay clears what it gets back before it fills it.
+		stream->swap(m_stream);
+		spans->swap(m_layout.spans);
+		waits->swap(m_layout.waits);
+		regs->swap(m_layout.regs);
 		if (sources != nullptr) {
-			*sources = m_layout.sources;
+			sources->swap(m_layout.sources);
 		}
 		m_take_dma_unsynced = m_res.dma_unsynced;
 		writes->clear();

@@ -9,6 +9,7 @@
 #include "common/threads.h"
 #include "kernel/fileSystem.h"
 #include "kernel/pthread.h"
+#include "libs/saveDataInfo.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "libs/saveDataMountSlots.h"
@@ -716,6 +717,30 @@ static int commit_slots(const std::vector<size_t>& slots) {
 		remove_empty_directory(transaction_root(directory));
 	}
 	return status;
+}
+
+bool DescribeSave(int32_t user_id, std::string_view title_id, std::string_view dir_name, SaveInfo* info) {
+	static_assert(sizeof(SaveDataParam) == sizeof(info->param));
+	*info = {};
+	if (user_id < 0 || !valid_path_component(dir_name) || (!title_id.empty() && !valid_path_component(title_id))) {
+		return false;
+	}
+	Common::LockGuard lock(g_mount_mutex);
+	const std::string title = title_id.empty() ? get_title_id() : std::string(title_id);
+	SaveDataParam     param {};
+	if (load_save_param(save_directory(title, dir_name, user_id), &param) != OK) {
+		return false;
+	}
+	const auto text = [&](uint32_t type) {
+		const auto field = param_text_field(param, type);
+		return std::string(field.data, strnlen(field.data, field.size));
+	};
+	info->title     = text(1);
+	info->sub_title = text(2);
+	info->detail    = text(3);
+	info->mtime     = param.mtime;
+	std::memcpy(info->param.data(), &param, sizeof(param));
+	return true;
 }
 
 int KYTY_SYSV_ABI SaveDataInitialize3(const void* /*init*/) {

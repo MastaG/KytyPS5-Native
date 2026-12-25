@@ -107,20 +107,36 @@ int  GetActiveControllerId();
 int  GetActiveControllerIdForUser(int user_id);
 // True when the player has a keyboard or gamepad assigned.
 bool IsPlayerConnected(int player);
+// Whether the player takes part: the game's users are these (libUserService). Player 1 always does. KYTY_PAD_PLAYERS=join
+// (default): another one from the moment a pad joins (PadJoin, PadAssign) until it leaves, also while its pad is off, as
+// on a PS5. KYTY_PAD_PLAYERS=all: while it has a pad, and every connected pad gets a player.
+bool HasPlayerJoined(int player);
+bool PadsJoin();
 
 // The Home menu's Controllers page. A connected host gamepad and the player it feeds (-1: waiting for a free player).
 struct PadEntry {
 	int  id;      // SDL joystick instance id
 	int  player;  // 0-based, -1 when none
-	bool pinned;  // put there from the menu; KYTY_PAD_FOLLOW leaves it alone until it disconnects
+	bool pinned;  // put there from the menu; it keeps that player until it disconnects
 	bool wireless;
 	int  battery; // percent, -1 when unknown
 	char name[48];
 };
+// Pad `id` is in use, by a press that does not get to SetButton (the menu's). The first pad used is player 1.
+void PadUsed(int id);
+// The player pad `id` feeds, -1 for none or an unknown pad.
+int PadPlayer(int id);
+// The player a pad that joins now would become: one whose pad is off, else a new one; -1 when all have a pad.
+int NextPlayer();
+// Pad `id` becomes `player` (0-based) from its own PS button: as PadAssign, but not pinned.
+bool PadJoin(int id, int player);
+// The player (2 to 4) takes no part any more; its pad, if any, is left without a player.
+void PlayerLeave(int player);
 // Fills at most `max` entries in connection order; returns how many. With `out` null: the number of pads.
 int PadList(PadEntry* out, int max);
 // Puts pad `id` on `player` (0-based), swapping with the pad that has it; the pad stays there (pinned) until it
-// disconnects. False when the pad is unknown or the player is the keyboard's own.
+// disconnects. False when the pad is unknown or the player is the keyboard's own. The player joins; the one the pad
+// leaves without a pad does not take part any more.
 bool PadAssign(int id, int player);
 // 0: keyboard shared with player 1; 1-4: the keyboard's own player.
 int KeyboardPlayerSetting();

@@ -48,7 +48,7 @@ struct UserServiceGamePresets {
 static_assert(sizeof(UserServiceGamePresets) == 40);
 
 static bool IsPlayerLoggedIn(int player) {
-	return player == 0 || (player > 0 && Controller::IsPlayerConnected(player));
+	return Controller::HasPlayerJoined(player);
 }
 
 static int GetLoggedInPlayer(int user_id) {
@@ -248,7 +248,10 @@ static KYTY_SYSV_ABI int UserServiceGetAgeLevel(int user_id, uint32_t* age_level
 		return USER_SERVICE_ERROR_NOT_LOGGED_IN;
 	}
 
-	*age_level = 9;
+	// No restriction. A title compares this with a limit (PPSA07631: below it means restricted), or takes 0xffffffff itself when the call
+	// fails (PPSA38500). That a PS5 (13.60) gives it for a user without parental control is second-hand: AnyPS5's note, read in Project
+	// Ariel's.
+	*age_level = 0xffffffffu;
 
 	return OK;
 }
@@ -312,7 +315,7 @@ static KYTY_SYSV_ABI int UserServiceGetAccessibilityZoomFollowFocus(int      use
 		return USER_SERVICE_ERROR_NOT_LOGGED_IN;
 	}
 
-	*zoom_follow_focus = 0;
+	*zoom_follow_focus = 1; // (a PS5 user's default, from the same note as the age level)
 
 	return OK;
 }

@@ -94,6 +94,11 @@ constexpr uint32_t IT_SET_CONTEXT_REG          = 0x69;
 constexpr uint32_t IT_SET_SH_REG               = 0x76;
 constexpr uint32_t IT_SET_UCONFIG_REG          = 0x79;
 constexpr uint32_t IT_SET_UCONFIG_REG_INDEX    = 0x7A;
+// Packets libSceAgc does not write; a title's own builder may (RareOps).
+constexpr uint32_t IT_INDEX_TYPE               = 0x2A;
+constexpr uint32_t IT_SET_CONTEXT_REG_INDEX    = 0x6A;
+constexpr uint32_t IT_INDEX_ATTRIBUTES_INDIRECT = 0x91;
+constexpr uint32_t IT_SET_SH_REG_INDEX         = 0x9B;
 constexpr uint32_t IT_SET_CONTEXT_REG_INDIRECT = 0x9F;
 // CP register shadowing (SetCpShadow): the registers of each range back from the shadow buffer, which also
 // sets the class's shadow base (only with that class's load enable on).
@@ -1674,6 +1679,16 @@ bool ValidateStrict() {
 		g_validate_strict.store(v, std::memory_order_relaxed);
 	}
 	return v == 1;
+}
+
+// KYTY_NATIVE_GPU_RARE_OPS=0: INDEX_TYPE, SET_CONTEXT_REG_INDEX, SET_SH_REG_INDEX and INDEX_ATTRIBUTES_INDIRECT are left out of a
+// translated buffer, as they were before 2026-12-25. The scan (nativeSafeForms.cpp) has always run them as written. Read once.
+bool RareOps() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_NATIVE_GPU_RARE_OPS");
+		return v == nullptr || v[0] != '0';
+	}();
+	return on;
 }
 
 // Packets of the kernel and of queue management (KIQ), which a title never writes and which reprogram the CP, the VM
@@ -4422,6 +4437,20 @@ uint64_t Pm4Translator::StateDigest() const {
 	return h;
 }
 
+void Pm4Translator::ScratchDone() {
+	const auto done = [](auto& list) {
+		list.clear();
+		if (list.capacity() * sizeof(list[0]) > kScratchBytes) {
+			list.shrink_to_fit();
+		}
+	};
+	done(m_scratch.body);
+	done(m_scratch.cp_head);
+	done(m_scratch.gpu_written);
+	done(m_scratch.local_writes);
+	done(m_scratch.queued_points);
+}
+
 Pm4TranslateResult Pm4Translator::Translate(std::span<const uint32_t> dcb) {
 	if (m_split && m_split_helper.helper == nullptr) {
 		// The helper only pays off on a CPU of its own: a translating thread held to one CPU (where helper and walk
@@ -4487,7 +4516,8 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// First pass: walk the DCB, refuse on anything unknown, and fold register writes into the
 	// shadow while collecting the body packets. Nothing is emitted until the pass succeeds, so a
 	// refused DCB leaves the shadow and the IB in a usable state for the next one.
-	std::vector<uint32_t> body;
+	ScratchDone();
+	std::vector<uint32_t>& body = m_scratch.body;
 	body.reserve(dcb.size());
 	// SetGpuTimes: the GPU clock when the micro engine starts the buffer (its end at the last segment's
 	// end). A first segment that does nothing is dropped with this clock: that pair stays without its
@@ -4596,7 +4626,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// are checked, within the bounds of everything written and against the last 256 writes (a full
 	// scan per load was most of the translation in ASTRO BOT's heavy views: thousands of loads against
 	// thousands of writes).
-	std::vector<std::pair<uint64_t, uint64_t>> gpu_written;
+	std::vector<std::pair<uint64_t, uint64_t>>& gpu_written = m_scratch.gpu_written;
 	uint64_t                                   gpu_written_lo = ~0ull;
 	uint64_t                                   gpu_written_hi = 0;
 	auto note_gpu_written = [&](uint64_t lo, uint64_t hi) {
@@ -6074,7 +6104,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	std::vector<std::vector<uint32_t>> seg_pre(1);
 	std::vector<bool>                  seg_keep(1, true);
 	bool                               seg_effects = false;
-	std::vector<LabelWrite>            local_writes;
+	std::vector<LabelWrite>&           local_writes = m_scratch.local_writes;
 	// Label releases of this buffer whose added write-backs a GPU wait of the same buffer takes off
 	// again (StrippableWriteBack): the label, the event dword's index in `body`, the bits.
 	struct LabelRelease {
@@ -6174,7 +6204,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// the end). They share one sequence packet, emitted when the segment closes, instead of a cache
 	// flush per point. A guest interrupt still runs, at the end of the segment, which is where the
 	// continuation runs too.
-	std::vector<TrackerPoint> queued_points;
+	std::vector<TrackerPoint>& queued_points = m_scratch.queued_points;
 	auto                      tracker_point = [&](TrackerPoint p) {
 		queued_points.push_back(std::move(p));
 		seg_effects = true;
@@ -6240,6 +6270,18 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// the writer of what it waits for only once it has seen that interrupt (My First Gran Turismo
 	// stopped when its interrupts waited for the end of a segment its own wait held up).
 	bool irq_pending = false; // an interrupt point is queued: store the points before the next GPU work
+	// The points queued so far go to the segment, with the sequence packet they share.
+	const auto hand_points = [&](uint32_t dw) {
+		auto& points = segs.back().points;
+		if (points.empty()) {
+			points.reserve(queued_points.size()); // (most segments get theirs at once)
+		}
+		for (auto& p: queued_points) {
+			p.dw = dw;
+			points.push_back(std::move(p));
+		}
+		queued_points.clear();
+	};
 	auto flush_points = [&]() {
 		irq_pending = false;
 		if (queued_points.empty()) {
@@ -6247,11 +6289,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		}
 		const uint32_t dw = static_cast<uint32_t>(body.size()) + 5u;
 		EmitRelease32(body, m_tracker_va, 0u, m_compute_ring, TrackerEventCntl());
-		for (auto& p: queued_points) {
-			p.dw = dw;
-			segs.back().points.push_back(std::move(p));
-		}
-		queued_points.clear();
+		hand_points(dw);
 	};
 	// The write-backs of the releases left as written whose wait, now behind, did not take them off.
 	auto late_write_backs = [&](uint32_t at) {
@@ -6275,11 +6313,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			queued_points.push_back(std::move(end));
 			const uint32_t dw = static_cast<uint32_t>(body.size()) + 5u;
 			EmitRelease32(body, m_tracker_va, 0u, m_compute_ring, TrackerEventCntl());
-			for (auto& p: queued_points) {
-				p.dw = dw;
-				segs.back().points.push_back(std::move(p));
-			}
-			queued_points.clear();
+			hand_points(dw);
 		} else {
 			seg_keep.back() = false;
 		}
@@ -8645,17 +8679,43 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					}
 				}
 				// Expanded: the pairs the copy took, as SETs in the table's order, each written by the expansion.
-				for (uint32_t i = 0; i < num && !verbatim; i++) {
+				uint32_t rest = verbatim ? num : 0;
+				if (op == IT_SET_CONTEXT_REG_INDIRECT && !verbatim) {
+					// The most of them, a few hundred registers a draw: the room for all is made once.
+					const size_t at = body.size();
+					body.resize(at + 3 * size_t {num});
+					uint32_t*      out    = body.data() + at;
+					const uint32_t header = Pkt3(IT_SET_CONTEXT_REG, 2, false);
+					for (; rest < num; rest++) {
+						const uint32_t raw = pairs[2 * rest];
+						const uint32_t off = Normalize(raw);
+						if (raw == kSentinelOffset) {
+							continue;
+						}
+						const uint32_t value = pairs[2 * rest + 1];
+						out[0]               = header;
+						out[1]               = off;
+						if (off < RegFile::kDense && kCxFlags[off] == 0) { // no patch and no side effect, as in the walk above
+							out[2] = value;
+							if (cp_shadow) {
+								wcx[off] = static_cast<uint8_t>(RegWriter::Expanded);
+							}
+						} else {
+							out[2] = PatchContext(off, value);
+							writer(wcx, off, RegWriter::Expanded);
+						}
+						out += 3;
+					}
+					body.resize(static_cast<size_t>(out - body.data()));
+				}
+				for (uint32_t i = rest; i < num; i++) {
 					const uint32_t raw   = pairs[2 * i];
 					const uint32_t value = pairs[2 * i + 1];
 					const uint32_t off   = Normalize(raw);
 					if (raw == kSentinelOffset) {
 						continue;
 					}
-					if (op == IT_SET_CONTEXT_REG_INDIRECT) {
-						writer(wcx, off, RegWriter::Expanded);
-						EmitSet(body, IT_SET_CONTEXT_REG, off, PatchContext(off, value), false);
-					} else if (op == IT_SET_SH_REG_INDIRECT) {
+					if (op == IT_SET_SH_REG_INDIRECT) {
 						if (off != kShNop) {
 							writer(wsh, off, RegWriter::Expanded);
 							EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, value), off >= kShComputeBase);
@@ -10118,6 +10178,88 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				rt_changed  = true; // the registers the defaults lack are gone, unmarked
 				break;
 
+			// The forms are the scan's (PacketClass); the registers go out as this translator writes its own SETs.
+			case IT_INDEX_TYPE:
+				if (!RareOps() || m_compute_ring || body_count != 1) {
+					soft_unknown(op, dw);
+					break;
+				}
+				uc[0x243u] = bptr[0]; // VGT_INDEX_TYPE
+				writer(wuc, 0x243u, RegWriter::Set);
+				EmitSetUconfig(body, 0x243u, bptr[0]);
+				reg_write = true;
+				stats.set_uconfig_index++;
+				break;
+			case IT_SET_CONTEXT_REG_INDEX: { // INDEX 0 and 2: SET_CONTEXT_REG; the PFP hangs on the others
+				const uint32_t index = body_count >= 1 ? bptr[0] >> 28u : 1u;
+				if (!RareOps() || m_compute_ring || body_count < 2 || (index != 0u && index != 2u)) {
+					soft_unknown(op, dw);
+					break;
+				}
+				for (uint32_t i = 1; i < body_count; i++) {
+					const uint32_t off = (bptr[0] & 0xffffu) + (i - 1);
+					cx[off]            = bptr[i];
+					mark_cx(off);
+					writer(wcx, off, RegWriter::Set);
+					EmitSet(body, IT_SET_CONTEXT_REG, off, PatchContext(off, bptr[i]), false);
+				}
+				reg_write = true;
+				stats.set_context++;
+				break;
+			}
+			case IT_SET_SH_REG_INDEX: { // INDEX 3: SET_SH_REG (the kernel's CU mask put on a CU-mask register is left out); the CP drops the others
+				if (!RareOps() || body_count < 1) {
+					soft_unknown(op, dw);
+					break;
+				}
+				if ((bptr[0] >> 28u) != 3u) {
+					break;
+				}
+				const uint32_t base = bptr[0] & 0xffffu;
+				for (uint32_t i = 1; i < body_count; i++) {
+					const uint32_t off = base + (i - 1);
+					if constexpr (fast) {
+						sh.Set(off, bptr[i]);
+					} else {
+						sh[off] = bptr[i];
+					}
+					mark_sh(off, bptr[i]);
+					writer(wsh, off, RegWriter::Set);
+					EmitSet(body, IT_SET_SH_REG, off, PatchSh(off, bptr[i]), m_compute_ring || (header & 2u) != 0);
+				}
+				for (uint32_t lo: {0x8u, 0x88u, 0xC8u, 0x108u, 0x148u, 0x20Cu}) {
+					if (lo + 1 >= base && lo + 2 <= base + body_count) {
+						note_shader(lo);
+					}
+				}
+				reg_write = body_count >= 2;
+				stats.set_sh++;
+				break;
+			}
+			case IT_INDEX_ATTRIBUTES_INDIRECT: { // INDEX_BASE, INDEX_BUFFER_SIZE and INDEX_TYPE from a table of the title's
+				const uint64_t table = body_count >= 3 ? (static_cast<uint64_t>(bptr[0]) & ~0xfull) | (static_cast<uint64_t>(bptr[1]) << 32u) : 0;
+				if (!RareOps() || m_compute_ring || table == 0) {
+					soft_unknown(op, dw);
+					break;
+				}
+				// The packet goes as written, as a register table does: the CP reads the entry when it gets there. What later
+				// draws and heads need is kept from the same entry.
+				const uint64_t at    = table + 16ull * (bptr[2] & 0xffffu);
+				const auto*    entry = reinterpret_cast<const uint32_t*>(at);
+				body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
+				add_ref(at, 16u, false);
+				index_base    = static_cast<uint64_t>(entry[0]) | (static_cast<uint64_t>(entry[1] & 0xffffu) << 32u);
+				index_bytes   = static_cast<uint64_t>(entry[2]) * 4u;
+				cp.index_base = static_cast<uint64_t>(entry[0]) | (static_cast<uint64_t>(entry[1]) << 32u);
+				cp.index_size = entry[2];
+				cp.index_set  = true;
+				uc[0x243u]    = entry[3];
+				writer(wuc, 0x243u, RegWriter::Set);
+				add_ref(index_base, index_bytes, false);
+				stats.index_state++;
+				break;
+			}
+
 			default:
 				// A packet with no translation (yet), not a CP limit: the buffer is refused to Kyty's command
 				// processor. Keep walking so one refused DCB names every packet the translator lacks.
@@ -10275,7 +10417,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// CP shadowing: the first segment's shadow preamble. In load mode it restores the state where the buffer
 	// starts (the keys there, the values S holds when it runs), as on the PS5; in record mode, like the replay,
 	// from the state SetPreambleFromStart picks. With SetNoPreamble it is the resume the backend may put in front.
-	std::vector<uint32_t> cp_head;
+	std::vector<uint32_t>& cp_head = m_scratch.cp_head;
 	cp_head.reserve(512); // its LOADs and SETs, without growing the vector step by step
 	Pm4TranslateStats     resume_stats;
 	Pm4TranslateStats&    head_stats      = m_no_preamble && labels ? resume_stats : stats;

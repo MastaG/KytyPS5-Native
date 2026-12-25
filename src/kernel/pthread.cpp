@@ -775,7 +775,22 @@ struct PthreadKeyState {
 
 static std::array<PthreadKeyState, KEYS_MAX>                g_pthread_keys;
 static std::mutex                                           g_pthread_keys_mutex;
-static thread_local std::unique_ptr<PthreadSpecificValue[]> g_pthread_specific;
+// The thread's values, null until it sets one. A plain pointer, initialized at compile time: reading it is one load from the thread's
+// block, where a thread_local with a destructor asks first whether the thread's objects are set up, on every pthread_getspecific.
+static constinit thread_local PthreadSpecificValue* g_pthread_specific = nullptr;
+
+static void FreePthreadSpecific() {
+	delete[] std::exchange(g_pthread_specific, nullptr);
+}
+// Frees them when the thread ends. OwnPthreadSpecific, called where they are made, registers it.
+struct PthreadSpecificOwner {
+	~PthreadSpecificOwner() { FreePthreadSpecific(); }
+	void Own() {}
+};
+static void OwnPthreadSpecific() {
+	static thread_local PthreadSpecificOwner owner;
+	owner.Own();
+}
 
 class PthreadPool {
 public:
@@ -2430,7 +2445,7 @@ static void DestructPthreadSpecific() {
 			break;
 		}
 	}
-	g_pthread_specific.reset();
+	FreePthreadSpecific();
 }
 
 int KYTY_SYSV_ABI PthreadMutexattrInit(PthreadMutexattr* attr) {
@@ -4926,10 +4941,11 @@ int KYTY_SYSV_ABI PthreadSetspecific(PthreadKey key, void* value) {
 		if (value == nullptr) {
 			return OK;
 		}
-		g_pthread_specific.reset(new (std::nothrow) PthreadSpecificValue[KEYS_MAX] {});
+		g_pthread_specific = new (std::nothrow) PthreadSpecificValue[KEYS_MAX] {};
 		if (g_pthread_specific == nullptr) {
 			return KERNEL_ERROR_ENOMEM;
 		}
+		OwnPthreadSpecific();
 	}
 	g_pthread_specific[key] = {generation, value};
 	return OK;

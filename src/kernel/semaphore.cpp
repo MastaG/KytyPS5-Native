@@ -1,5 +1,6 @@
 #include "kernel/semaphore.h"
 #include "kernel/longWait.h"
+#include "kernel/sharedAttribute.h"
 #include "kernel/waitSlot.h"
 
 #include "common/assert.h"
@@ -438,7 +439,11 @@ int KYTY_SYSV_ABI KernelCreateSema(KernelSema* sem, const char* name, uint32_t a
 
 	EXIT_NOT_IMPLEMENTED(sem == nullptr);
 
-	if (name == nullptr || attr > 2 || init < 0 || max <= 0 || init > max) {
+	if (name == nullptr) {
+		return KERNEL_ERROR_EINVAL;
+	}
+	attr = TakeSharedAttribute(attr, "semaphore", name);
+	if (attr > 2 || init < 0 || max <= 0 || init > max) {
 		return KERNEL_ERROR_EINVAL;
 	}
 

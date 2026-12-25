@@ -1,7 +1,9 @@
 #include "libs/acm.h"
+#include "libs/errno.h"
 
 #include <cmath>
 #include <cstdint>
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -333,14 +335,105 @@ void EvictionKeepsConvolutionExact() {
 	std::free(out_buf);
 }
 
+// sceAcm_Panner against the sums written out in double: filters with one state over four blocks, the output in the first source's
+// memory (as PPSA07631 has it); gains moving in a line over the blocks without filters; more sources than are worked on at once.
+void PannerMixes(uint32_t source_count, uint32_t channel_count, bool filtered, bool aliased) {
+	constexpr uint32_t BLOCKS = 4, N = 256;
+	std::vector<std::vector<float>> source(source_count, std::vector<float>(BLOCKS * N)), output(channel_count, std::vector<float>(BLOCKS * N, 7.0f));
+	std::vector<std::array<float, 64>> parameter(source_count), state(source_count);
+	std::vector<double>                expected(static_cast<size_t>(channel_count) * BLOCKS * N, 0.0);
+	uint32_t                           seed   = 1;
+	const auto                         random = [&] { return static_cast<float>(static_cast<int32_t>(seed = seed * 1664525u + 1013904223u) >> 8) / 8388608.0f; };
+	const uint32_t                     head = filtered ? 6 : 1, reached = filtered ? 2 : 0;
+	std::vector<std::vector<std::array<float, 64>>> blocks(BLOCKS, std::vector<std::array<float, 64>>(source_count));
+	for (uint32_t s = 0; s < source_count; s++) {
+		for (auto& v: source[s]) v = random();
+		parameter[s] = {}, state[s] = {};
+		const double k = std::tan(3.14159265358979 * 125.0 * (1u << (s % 6)) / 48000.0), n = 1.0 / (1.0 + k / 0.5 + k * k);
+		const double b0 = n * k / 0.5, b2 = -b0, a1 = 2.0 * n * (k * k - 1.0), a2 = n * (1.0 - k / 0.5 + k * k);
+		if (filtered) parameter[s][1] = float(b0), parameter[s][3] = float(b2), parameter[s][4] = float(a1), parameter[s][5] = float(a2);
+		for (uint32_t c = 0; c < channel_count; c++) state[s][reached + c] = 0.25f * random();
+		for (uint32_t b = 0; b < BLOCKS; b++) {
+			blocks[b][s] = parameter[s];
+			for (uint32_t c = 0; c < channel_count; c++) blocks[b][s][head + c] = b == 2 ? blocks[1][s][head + c] : 0.5f * random();
+		}
+		double z1 = 0, z2 = 0;
+		std::vector<double> at(channel_count);
+		for (uint32_t c = 0; c < channel_count; c++) at[c] = state[s][reached + c];
+		for (uint32_t b = 0; b < BLOCKS; b++) {
+			for (uint32_t i = 0; i < N; i++) {
+				const double x = source[s][b * N + i];
+				double       y = x;
+				if (filtered) y = float(b0) * x + z1, z1 = -double(float(a1)) * y + z2, z2 = float(b2) * x - double(float(a2)) * y;
+				for (uint32_t c = 0; c < channel_count; c++) {
+					expected[(static_cast<size_t>(c) * BLOCKS + b) * N + i] += y * (at[c] + (blocks[b][s][head + c] - at[c]) * (i + 1) / N);
+				}
+			}
+			for (uint32_t c = 0; c < channel_count; c++) at[c] = blocks[b][s][head + c];
+		}
+	}
+	for (uint32_t b = 0; b < BLOCKS; b++) {
+		std::vector<const float*> in;
+		std::vector<const void*>  gains;
+		std::vector<void*>        states;
+		std::vector<float*>       out;
+		for (uint32_t s = 0; s < source_count; s++) in.push_back(&source[s][b * N]), gains.push_back(blocks[b][s].data()), states.push_back(state[s].data());
+		for (uint32_t c = 0; c < channel_count; c++) out.push_back(aliased ? &source[c][b * N] : &output[c][b * N]);
+		Check(Acm::AcmPanner(nullptr, source_count, in.data(), filtered ? 1 : 0, 0, channel_count, gains.data(), states.data(), nullptr, out.data()) == OK,
+		      "panner job");
+	}
+	double worst = 0;
+	for (uint32_t c = 0; c < channel_count; c++) {
+		for (uint32_t i = 0; i < BLOCKS * N; i++) {
+			worst = std::max(worst, std::abs((aliased ? source[c][i] : output[c][i]) - expected[static_cast<size_t>(c) * BLOCKS * N + i]));
+		}
+	}
+	std::printf("panner %u sources, %u outputs%s%s: largest difference %.2g\n", source_count, channel_count, filtered ? ", filtered" : "",
+	            aliased ? ", in place" : "", worst);
+	Check(worst < 2e-4 * std::sqrt(source_count), "panner output differs from the sums");
+	for (uint32_t s = 0; s < source_count; s++) {
+		for (uint32_t c = 0; c < channel_count; c++) Check(state[s][reached + c] == blocks[BLOCKS - 1][s][head + c], "the gains reached are kept");
+	}
+}
+
+void PannerForms() {
+	PannerMixes(6, 1, true, true);
+	PannerMixes(6, 2, true, false);
+	PannerMixes(1, 12, false, false);
+	PannerMixes(21, 8, false, false);
+	// Forms nobody knows leave the outputs alone.
+	std::array<float, 256> in {}, out {};
+	in.fill(1.0f), out.fill(5.0f);
+	alignas(128) std::array<float, 32> gain {}, state {};
+	const float*                       sources[] {in.data()};
+	const void*                        gains[] {gain.data()};
+	void*                              states[] {state.data()};
+	float*                             outputs[] {out.data()};
+	Check(Acm::AcmPanner(nullptr, 1, sources, 2, 0, 1, gains, states, nullptr, outputs) == OK && out[0] == 5.0f, "source mode 2 is not computed");
+	Check(Acm::AcmPanner(nullptr, 1, sources, 0, 1, 1, gains, states, nullptr, outputs) == OK && out[0] == 5.0f, "output mode 1 is not computed");
+	Check(Acm::AcmPanner(nullptr, 1, nullptr, 0, 0, 1, gains, states, nullptr, outputs) == OK && out[0] == 5.0f, "no sources");
+	// The cost of PPSA07631's form.
+	std::vector<std::array<float, 256>> bands(6, in);
+	std::vector<std::array<float, 32>>  p(6), z(6);
+	std::vector<const float*>           bp;
+	std::vector<const void*>            pp;
+	std::vector<void*>                  zp;
+	for (int s = 0; s < 6; s++) p[s] = {0.0f, 0.1f, 0.0f, -0.1f, -1.8f, 0.81f, 1.0f}, bp.push_back(bands[s].data()), pp.push_back(p[s].data()), zp.push_back(z[s].data());
+	const auto start = std::chrono::steady_clock::now();
+	for (int n = 0; n < 20000; n++) Acm::AcmPanner(nullptr, 6, bp.data(), 1, 0, 1, pp.data(), zp.data(), nullptr, outputs);
+	std::printf("panner, 6 filtered sources: %.2f us a job\n", std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count() / 20000);
+}
+
 } // namespace
 
 int main() {
+	PannerForms();
 	setenv("KYTY_ACM_CACHE_IDLE_S", "2", 0); // (EvictionKeepsConvolutionExact; read once, at the first job)
 	Convolves(256, 8, 5, 40, 0.5f);   // (the ring longer than the filter)
 	Convolves(256, 6, 6, 30, 1.0f);   // (as long)
 	Convolves(128, 16, 3, 50, 0.25f); // (another block size)
 	Convolves(512, 4, 4, 12, 1.0f);
+	Convolves(256, 80, 78, 100, 1.0f); // (long enough for the two-level path, KYTY_ACM_TWO_LEVEL)
 	Convolves(256, 8, 5, 40, 0.5f, true); // (the descriptors cleared between the job and its batch)
 	ConvolvesTitleSpectra(128, 12, 6, 30, 0.5f);
 	ConvolvesTitleSpectra(256, 80, 70, 90, 1.0f); // (long enough for the two-level path)
