@@ -606,6 +606,11 @@ void TestMultiplayerRouting() {
 	}
 	CycleKeyboardPlayer(); // Shared player 1; all original pads must return.
 	ResetInputState();
+	SetAxis(2, Axis::LeftX, 128);
+	SetAxis(2, Axis::LeftX, 255);
+	PadUsed(2);
+	Check(GetActiveControllerId() == 1, "with every pad a player, a stick or the menu's button took player 1");
+	SetAxis(2, Axis::LeftX, 128);
 	for (int id = 1; id <= 5; id++) {
 		SetButton(id, 1u << id, true);
 	}
@@ -1041,84 +1046,193 @@ void TestSplitTrackpads() {
 
 } // namespace
 
-#ifdef KYTY_PAD_FOLLOW_TESTS
-// pad_follow_tests: this file built again with KYTY_PAD_FOLLOW=input (read once per process).
+#ifdef KYTY_PAD_PLAYERS_TESTS
+// pad_players_tests: this file built again without KYTY_PAD_PLAYERS (read once per process), so a second pad joins.
 namespace {
-void Press(int id, uint32_t button) {
-	SetButton(id, button, true);
-	SetButton(id, button, false);
-}
-
-// connect: player 1's pad goes, the spare pad takes player 1 with the game's light bar.
-void TestFollowOnDisconnect() {
-	Controller controller; // player 1's port open, pad 1 connected
-	Connect(2);            // player 2, whose port the game never opened: spare
-	const PadLightBarParam blue {0, 0, 255, 0};
-	Check(PadSetLightBar(1, &blue) == OK, "light bar request failed");
-	Press(1, PAD_BUTTON_CROSS);
-	Disconnect(1);
-	Check(GetActiveControllerId() == 2, "the spare pad did not take player 1 when player 1's pad disconnected");
-	Check(pad_colors[2] == std::array<Uint8, 3> {0, 0, 255}, "the game's light bar did not move to the new pad");
-	EmergencyShutdown();
-}
-
-// input: a press on the spare pad takes player 1 only after player 1's pad was idle, and the press reaches player 1.
-void TestFollowOnInput() {
-	Controller controller;
-	Connect(2);
-	now = 1000;
-	Press(1, PAD_BUTTON_CROSS);
-	now = 1500;
-	Press(2, PAD_BUTTON_CIRCLE);
-	Check(GetActiveControllerId() == 1, "the spare pad took player 1 while player 1's pad was in use");
-	now = 4000;
-	SetButton(2, PAD_BUTTON_SQUARE, true);
-	Check(GetActiveControllerId() == 2, "the spare pad did not take player 1 from an idle pad");
+uint32_t Buttons(int handle) {
 	PadData data {};
-	Check(PadReadState(1, &data) == OK && (data.buttons & PAD_BUTTON_SQUARE) != 0,
-	      "the press that took player 1 did not reach player 1");
-	SetButton(2, PAD_BUTTON_SQUARE, false);
-	now = 9000;
-	Press(1, PAD_BUTTON_CROSS); // pad 1 is now on player 2, spare: it takes player 1 back
-	Check(GetActiveControllerId() == 1, "the old pad could not take player 1 back after idle");
-	EmergencyShutdown();
+	Check(PadReadState(handle, &data) == OK, "player pad read failed");
+	return data.buttons;
 }
+bool Joined(bool two, bool three = false, bool four = false) {
+	return HasPlayerJoined(0) && HasPlayerJoined(1) == two && HasPlayerJoined(2) == three && HasPlayerJoined(3) == four;
+}
+int OpenPort2() { return PadOpen(Config::GetPlayerUserId(1), 0, 0, nullptr); }
 
-// Local co-op: player 2's port is open, so neither rule moves player 2's pad.
-void TestFollowLeavesCoopAlone() {
-	Controller controller;
-	Check(PadOpen(Config::GetPlayerUserId(1), 0, 0, nullptr) == 2, "player 2's port did not open");
+void TestSparePadIsNoPlayer() {
+	Controller controller; // pad 1 on player 1
+	Check(OpenPort2() == 2, "player 2's port did not open");
 	Connect(2);
-	now = 1000;
-	Press(1, PAD_BUTTON_CROSS);
-	now = 10000;
-	Press(2, PAD_BUTTON_CROSS);
-	Check(GetActiveControllerId() == 1, "player 2's pad took player 1 in local co-op");
-	Disconnect(1);
-	Check(GetActiveControllerId() == HOST_INPUT_CONTROLLER_ID, "player 2's pad was moved to player 1 in local co-op");
-	EmergencyShutdown();
+	Check(PadPlayer(1) == 0 && PadPlayer(2) == -1 && PadPlayer(9) == -1 && Joined(false), "a second pad became a player by being there");
+	SetButton(1, PAD_BUTTON_CROSS, true);
+	SetButton(2, PAD_BUTTON_CIRCLE, true);
+	Check(Buttons(1) == PAD_BUTTON_CROSS && Buttons(2) == 0, "a pad without a player reached the game");
+	Check(!HasPlayerJoined(-1) && !HasPlayerJoined(Config::MAX_PLAYERS), "a player out of range takes part");
 }
 
-// Controllers page: a pad put on player 1 stays there; the list shows the pads.
-void TestMenuAssignmentPins() {
+void TestJoinAndLeave() {
+	Controller controller;
+	Check(OpenPort2() == 2, "player 2's port did not open");
+	Connect(2);
+	Connect(3);
+	Check(NextPlayer() == 1 && PadJoin(2, 1) && Joined(true) && PadPlayer(2) == 1 && PadPlayer(3) == -1, "pad 2 did not join");
+	Check(NextPlayer() == 2 && !PadJoin(9, 2) && Joined(true), "an unknown pad joined");
+	SetButton(2, PAD_BUTTON_SQUARE, true);
+	Check(Buttons(2) == PAD_BUTTON_SQUARE && Buttons(1) == 0, "player 2's press did not reach player 2 alone");
+	// Its pad goes off: the player stays, pad 3 does not slip in, and a pad that is switched on takes the place.
+	Disconnect(2);
+	Check(Joined(true) && !IsPlayerConnected(1) && PadPlayer(3) == -1, "player 2 went with its pad, or a spare pad took its place");
+	Connect(4);
+	Check(PadPlayer(4) == 1 && Joined(true), "a pad switched on did not take player 2's place");
+	PlayerLeave(1);
+	Check(Joined(false) && PadPlayer(4) == -1 && NextPlayer() == 1, "player 2 did not leave");
+	PlayerLeave(0);
+	Check(HasPlayerJoined(0) && PadPlayer(1) == 0, "player 1 left");
+}
+
+void TestTakingPlayerOne() {
+	Controller controller;
+	Connect(2);
+	SetButton(1, PAD_BUTTON_CROSS, true); // player 1's pad is in use
+	SetButton(1, PAD_BUTTON_CROSS, false);
+	Check(PadJoin(2, 0) && GetActiveControllerId() == 2 && PadPlayer(1) == -1 && Joined(false), "pad 2 did not take player 1's place");
+	Disconnect(2);
+	Check(GetActiveControllerId() == HOST_INPUT_CONTROLLER_ID && PadPlayer(1) == -1, "a pad became player 1 without a press");
+	SetButton(1, PAD_BUTTON_CIRCLE, true); // (not its first press)
+	Check(GetActiveControllerId() == 1 && Buttons(1) == PAD_BUTTON_CIRCLE, "a press did not take the place player 1's pad had left");
+	SetButton(1, PAD_BUTTON_CIRCLE, false);
+	// A pad that joined keeps its place although player 1's has not been pressed.
+	Connect(3);
+	Check(PadJoin(3, 1), "pad 3 did not join");
+	SetButton(3, PAD_BUTTON_CROSS, true);
+	Check(PadPlayer(3) == 1 && GetActiveControllerId() == 1, "player 2's first press took player 1");
+}
+
+// A wireless adapter shows a pad nobody holds; it is there first and gets player 1.
+void TestFirstPadUsedIsPlayerOne() {
+	const auto stick = [](int id, std::initializer_list<int> values) {
+		for (const int v: values) SetAxis(id, Axis::LeftX, v);
+	};
+	{
+		Controller controller; // pad 1: the adapter's
+		Connect(2);
+		stick(2, {128, 131, 124, 140, 118, 150, 100, 170, 90}); // noise, drift
+		for (const int v: {0, 12, 60, 0}) SetAxis(2, Axis::TriggerLeft, v);
+		SetAxis(2, Axis::TriggerRight, 255); // never at rest
+		Check(GetActiveControllerId() == 1 && PadPlayer(2) == -1, "a resting stick or trigger took player 1");
+		stick(2, {128, 230});
+		Check(GetActiveControllerId() == 2 && PadPlayer(1) == -1 && Joined(false), "the first stick moved did not make player 1");
+		stick(1, {128, 0});
+		SetButton(1, PAD_BUTTON_CROSS, true);
+		Check(GetActiveControllerId() == 2, "a second pad took player 1 from one in use");
+	}
+	{
+		Controller controller;
+		Connect(2);
+		stick(2, {0, 0, 255, 0}); // a corner from the start: never at rest
+		Check(GetActiveControllerId() == 1, "a stick stuck in a corner took player 1");
+		PadUsed(2); // its PS button, which the menu takes
+		Check(GetActiveControllerId() == 2 && Joined(false), "the first pad used by its PS button is not player 1");
+	}
+	{
+		Controller controller;
+		stick(1, {128, 10}); // player 1 plays with the stick alone
+		stick(1, {128});
+		Connect(2);
+		SetButton(2, PAD_BUTTON_CROSS, true);
+		Check(GetActiveControllerId() == 1 && PadPlayer(2) == -1, "a press took player 1 from a pad whose stick was used");
+		// Player 1's pad goes off and the adapter is plugged in: the pad on the table is used, not for the first time.
+		SetButton(2, PAD_BUTTON_CROSS, false);
+		Disconnect(1);
+		Connect(3);
+		Check(GetActiveControllerId() == 3, "a pad switched on did not take player 1's place");
+		SetButton(2, PAD_BUTTON_CROSS, true);
+		Check(GetActiveControllerId() == 2 && PadPlayer(3) == -1, "a pad nobody holds kept player 1");
+	}
+}
+
+// The game sets the light bar once; the adapter's pad has player 1 then. Later player 1's pad goes off for a while.
+void TestLightBarStaysThePlayers() {
+	Controller controller;
+	const PadLightBarParam blue {0, 0, 255, 0};
+	const std::array<Uint8, 3> want {0, 0, 255};
+	Check(PadSetLightBar(1, &blue) == OK && pad_colors[1] == want, "light bar request failed");
+	Connect(2);
+	SetAxis(2, Axis::TriggerRight, 0);
+	SetAxis(2, Axis::TriggerRight, 200);
+	Check(GetActiveControllerId() == 2 && pad_colors[2] == want, "the light bar did not go to the pad that is used, or a trigger is no use");
+	Disconnect(2);
+	Connect(3);
+	Check(GetActiveControllerId() == 3 && pad_colors[3] == want, "the light bar was lost while player 1 had no pad");
+	Check(PadJoin(1, 1) && pad_colors[1] != want, "player 2 joined with player 1's light bar");
+}
+
+// A pad of its own that was there all along takes the place of a player whose pad is off, before a new player joins.
+void TestPlaceOfAPadThatIsOff() {
+	Controller controller;
+	for (int id = 2; id <= 5; id++) Connect(id);
+	Check(PadJoin(2, 1) && PadJoin(3, 2), "two pads did not join");
+	Disconnect(3);
+	Check(NextPlayer() == 2 && HasPlayerJoined(2) && PadJoin(4, 2) && NextPlayer() == 3 && !HasPlayerJoined(3), "the place of a pad that is off was not the next");
+	Check(PadJoin(5, 3) && NextPlayer() == -1, "a fourth player did not fit");
+	Disconnect(2);
+	Check(NextPlayer() == 1, "with four players the place of a pad that is off was not offered");
+}
+
+void TestKeyboardGivesPlacesBack() {
+	Controller controller; // pad 1 is player 1
+	Connect(2);            // the adapter's
+	Connect(3);
+	Check(PadJoin(3, 1), "pad 3 did not join");
+	for (int i = 0; i <= Config::MAX_PLAYERS; i++) {
+		CycleKeyboardPlayer();
+		const int own = KeyboardPlayerSetting() - 1;
+		Check(PadPlayer(1) == (own == 0 ? -1 : 0) && PadPlayer(2) == -1 && PadPlayer(3) == (own == 1 ? -1 : 1), "the keyboard mixed up the pads' players");
+	}
+	Check(Joined(true), "the keyboard left a player behind or took one away");
+}
+
+void TestPadListAndPin() {
 	Controller controller;
 	Connect(2);
 	PadEntry list[8];
-	const int n = PadList(list, 8);
-	Check(n == 2 && list[0].id == 1 && list[0].player == 0 && list[1].id == 2 && list[1].player == 1 &&
-	          list[1].wireless && !list[0].wireless && list[0].battery == 50 && PadList(nullptr, 0) == 2,
+	Check(PadList(list, 8) == 2 && list[0].id == 1 && list[0].player == 0 && list[1].id == 2 && list[1].player == -1 && list[1].wireless &&
+	          !list[0].wireless && list[0].battery == 50 && PadList(nullptr, 0) == 2,
 	      "the pad list did not show both pads with their players");
 	const uint64_t revision = PadRouterRevision();
-	Check(PadAssign(2, 0) && GetActiveControllerId() == 2 && PadRouterRevision() != revision,
+	Check(PadAssign(2, 0) && GetActiveControllerId() == 2 && PadRouterRevision() != revision && PadList(list, 8) == 2 && list[1].pinned && list[0].player == -1,
 	      "the menu could not put pad 2 on player 1");
-	Check(PadList(list, 8) == 2 && list[1].pinned && list[0].player == 1, "the swap or the pin did not show");
-	now = 20000;
-	Press(1, PAD_BUTTON_CROSS);
+	SetButton(1, PAD_BUTTON_CROSS, true);
 	Check(GetActiveControllerId() == 2, "a press took player 1 from a pad set in the menu");
 	Check(!PadAssign(7, 0) && !PadAssign(1, Config::MAX_PLAYERS), "an unknown pad or player was accepted");
-	Disconnect(2); // the pinned pad goes: the connect rule applies again
-	Check(GetActiveControllerId() == 1, "player 1 was not refilled after the pinned pad disconnected");
-	EmergencyShutdown();
+}
+
+void TestMenuMoves() {
+	Controller controller;
+	Connect(2);
+	Check(PadAssign(2, 1) && Joined(true) && PadAssign(2, 2) && Joined(false, true), "a pad moved in the menu left a player behind");
+	Check(PadAssign(1, 2) && PadPlayer(1) == 2 && PadPlayer(2) == 0 && Joined(false, true), "two pads did not change places");
+	for (int id = 3; id <= 5; id++) {
+		Connect(id);
+	}
+	Check(PadJoin(3, 1) && PadJoin(4, 3) && NextPlayer() == -1 && Joined(true, true, true) && PadPlayer(5) == -1, "four players did not fit");
+}
+
+void TestKeyboardPlayer() {
+	Controller controller;
+	CycleKeyboardPlayer(); // the keyboard is player 1
+	Check(PadPlayer(1) == -1 && Joined(false), "a pad the keyboard pushed out became a player");
+	CycleKeyboardPlayer(); // the keyboard is player 2
+	Check(PadPlayer(1) == 0 && Joined(true) && NextPlayer() == 2 && !PadJoin(1, 1), "player 1's pad did not come back, or the keyboard is no player");
+	for (int player = 3; player <= Config::MAX_PLAYERS + 1; player++) {
+		CycleKeyboardPlayer();
+	}
+	Check(PadPlayer(1) == 0 && Joined(false), "the keyboard left a player behind");
+	Connect(2);
+	Check(PadJoin(2, 1) && Joined(true), "pad 2 did not join");
+	Shutdown();
+	Initialize();
+	Check(Joined(false), "a player was carried over");
 }
 } // namespace
 
@@ -1157,25 +1271,30 @@ static void TestTriggerEffectRecorded(const char* path) {
 }
 
 int main() {
-	const std::string record = "/tmp/pad_follow_tests_record." + std::to_string(getpid());
+	const std::string record = "/tmp/pad_players_tests_record." + std::to_string(getpid());
+	unsetenv("KYTY_PAD_PLAYERS");
 	setenv("KYTY_PAD_RECORD", record.c_str(), 1);
-	setenv("KYTY_PAD_FOLLOW", "input", 1);
 	setenv("KYTY_PAD_TRACKPADS", "single", 1);
-	setenv("KYTY_PAD_FOLLOW_IDLE_MS", "2000", 1);
 	Config::Initialize();
+	TestSparePadIsNoPlayer();
+	TestJoinAndLeave();
+	TestTakingPlayerOne();
+	TestFirstPadUsedIsPlayerOne();
+	TestLightBarStaysThePlayers();
+	TestPlaceOfAPadThatIsOff();
+	TestKeyboardGivesPlacesBack();
+	TestPadListAndPin();
+	TestMenuMoves();
+	TestKeyboardPlayer();
 	TestSingleTrackpad();
-	TestFollowOnDisconnect();
-	TestFollowOnInput();
-	TestFollowLeavesCoopAlone();
-	TestMenuAssignmentPins();
 	TestTriggerEffectRecorded(record.c_str());
-	std::remove(record.c_str());
 	Config::Shutdown();
-	std::puts("pad_follow_tests: ok");
+	std::remove(record.c_str());
 	return 0;
 }
 #else
 int main() {
+	setenv("KYTY_PAD_PLAYERS", "all", 1); // the routing of many pads; joining: pad_players_tests
 	Config::Initialize();
 	TestPlayerUserIds();
 	TestPadPortOwnership();
@@ -1201,4 +1320,4 @@ int main() {
 	Config::Shutdown();
 	return 0;
 }
-#endif // KYTY_PAD_FOLLOW_TESTS
+#endif // KYTY_PAD_PLAYERS_TESTS

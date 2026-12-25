@@ -95,7 +95,8 @@ enum class Page : uint8_t { Closed, Main, Cheats, Upscaling, Picture, Controller
                             MakoAsk,                   // menu V2: MAKO FG's model: its licence, then the download (V2MakoAsk)
                             MakoProgramAsk,            // menu V2: MAKO FG's own program: its terms, then the download
                             FallbackAsk,               // menu V2: a lasting fallback, set back to what runs (FallbackNoticeTick)
-                            HdrAdjust };               // menu V2: the Adjust HDR page (V2HdrRows)
+                            HdrAdjust,                 // menu V2: the Adjust HDR page (V2HdrRows)
+                            PadJoin };                 // menu V2: the PS button of a pad without a player (V2PadJoin)
 
 enum MainItem : int {
 	ItemResume,
@@ -142,7 +143,7 @@ static_assert(PicLut == static_cast<int>(PostFx::Value::LutMix) && PicReset == s
 struct MenuState {
 	Page page      = Page::Closed;
 	int  selected  = 0;
-	int  pad       = -1;    // Pad and PadMapping pages: the pad's SDL joystick id
+	int  pad       = -1;    // Pad, PadMapping and PadJoin pages: the pad's SDL joystick id
 	bool all_games = false; // Pad and PadMapping pages: the layer for every game instead of this game's
 	int  tab       = 0;     // menu V2: the Settings page's tab (V2Tab), kept on its Pad and PadMapping pages
 	int  source    = -1;    // PadPick: the mapping row's index into Profiles::kSources
@@ -1197,17 +1198,46 @@ int ItemCount(Page page) {
                                                                       static_cast<int>(MainItemCount);
 }
 
+// Left / Right on a pad's Player value. Where pads join, None is one of the values: the pad's player leaves.
+constexpr int kNoPlayer = -1;
+constexpr int kNoStep   = -2;
+int  StepPlayer(int player, int step);
+void PutPad(const Libs::Controller::PadEntry& pad, int step) {
+	const int player = step == 0 ? 0 : StepPlayer(pad.player, step);
+	if (player >= 0) {
+		(void)Libs::Controller::PadAssign(pad.id, player);
+	} else if (player == kNoPlayer) {
+		Libs::Controller::PlayerLeave(pad.player);
+	}
+}
+
 // The player after (step 1) or before (-1) `player` (-1: none), skipping the keyboard's own player.
+// Where pads join: 1 to 4, then none, without going round.
 int StepPlayer(int player, int step) {
     const int own = Libs::Controller::KeyboardPlayerSetting() - 1; // -1 when the keyboard is shared
-    int       p   = player < 0 ? (step > 0 ? -1 : 0) : player;
+    if (Libs::Controller::PadsJoin()) {
+        if (player < 0 && step > 0) {
+            const int next = Libs::Controller::NextPlayer(); // (Cross makes it player 1)
+            return next > 0 ? next : kNoStep;
+        }
+        for (int p = player + step; p >= 0; p += step) {
+            if (p >= Config::MAX_PLAYERS) {
+                return player > 0 ? kNoPlayer : kNoStep;
+            }
+            if (p != own) {
+                return p;
+            }
+        }
+        return kNoStep;
+    }
+    int p = player < 0 ? (step > 0 ? -1 : 0) : player;
     for (int i = 0; i < Config::MAX_PLAYERS; i++) {
         p = (p + step + Config::MAX_PLAYERS) % Config::MAX_PLAYERS;
         if (p != own) {
             return p;
         }
     }
-    return -1;
+    return kNoStep;
 }
 
 // Controllers page: Left / Right on a pad's row moves it to another player; the pad keeps that player until it
@@ -1216,11 +1246,7 @@ int StepPlayer(int player, int step) {
 void ActivateControllers(int selected, int step) {
     const PadRows rows = ReadPadRows();
     if (selected < rows.n) {
-        const auto& e      = rows.pads[static_cast<size_t>(selected)];
-        const int   player = step == 0 ? 0 : StepPlayer(e.player, step);
-        if (player >= 0) {
-            (void)Libs::Controller::PadAssign(e.id, player);
-        }
+        PutPad(rows.pads[static_cast<size_t>(selected)], step);
     } else if (selected == rows.Keyboard()) {
         Libs::Controller::CycleKeyboardPlayer();
     }
@@ -1341,10 +1367,7 @@ void StepPadRow(const MenuState& state, PadRow row, int step) {
 	if (row == PadRow::Player) {
 		const auto* e = FindPad(ReadPadRows(), id);
 		if (e != nullptr) {
-			const int player = step == 0 ? 0 : StepPlayer(e->player, step);
-			if (player >= 0) {
-				(void)Libs::Controller::PadAssign(id, player);
-			}
+			PutPad(*e, step);
 		}
 	} else if (row == PadRow::Vibration || row == PadRow::Triggers || row == PadRow::Speaker || row == PadRow::Click) {
 		// Steps from the value shown: in this game's scope without its own line, the line for every game.
@@ -2345,8 +2368,14 @@ bool LeavePrompt(const MenuState& from, MenuState to) {
 
 // PS / Share + Options / F10 while the menu is open. menu V2: on the keep dialog it reverts, then closes; with
 // staged rows the leave prompt comes first; on the leave prompt it discards (nothing staged ran in the game) and closes.
+MenuState g_join_back; // where the question of a pad that joins goes back to (Closed, or the menu's page). Window thread.
+
 void CloseMenu() {
 	const MenuState state = GetState();
+	if (state.page == Page::PadJoin) {
+		SetState(g_join_back);
+		return;
+	}
 	if (MenuV2() && state.page == Page::ConfirmKeep) {
 		{
 			std::scoped_lock lock(g_stage_mutex);
@@ -3111,6 +3140,16 @@ void V2ControllerRows(V2Page& p, const MenuState& state) {
 	const int at = rows.Keyboard();
 	kb.step      = [at](int d) { ActivateControllers(at, d); };
 	p.rows.push_back(std::move(kb));
+	for (int player = 1; player < Config::MAX_PLAYERS; player++) { // a player whose controller is off keeps its place
+		if (!Libs::Controller::HasPlayerJoined(player) || Libs::Controller::IsPlayerConnected(player)) continue;
+		V2Row r;
+		r.label    = "Player " + std::to_string(player + 1);
+		r.value    = "Controller off";
+		r.desc     = "Switched on again, a controller takes this place. Cross: the player leaves the game.";
+		r.activate = [player] { Libs::Controller::PlayerLeave(player); };
+		p.rows.push_back(std::move(r));
+	}
+	if (Libs::Controller::PadsJoin()) p.status.emplace_back("Another controller joins with its PS button.");
 	V2PadPromptsRow(p);
 }
 
@@ -3948,6 +3987,37 @@ V2Page V2Build(const MenuState& state) {
 			};
 			break;
 		}
+		case Page::PadJoin: {
+			const PadRows rows = ReadPadRows();
+			const auto*   pad  = FindPad(rows, state.pad);
+			const int     next = Libs::Controller::NextPlayer();
+			p.card             = true;
+			p.title            = "Who plays with this controller?";
+			if (pad != nullptr) p.header.emplace_back(pad->name);
+			const auto button = [&p](std::string label, std::function<void()> press) {
+				V2Row r;
+				r.label    = std::move(label);
+				r.activate = [press = std::move(press)] {
+					if (SDL_GetTicksNS() - g_confirm_since >= kConfirmGuardNs) press();
+				};
+				p.rows.push_back(std::move(r));
+			};
+			const int id = state.pad;
+			if (Libs::Controller::KeyboardPlayerSetting() != 1) { // (the keyboard's own otherwise)
+				button("Player 1", [id] {
+					(void)Libs::Controller::PadJoin(id, 0);
+					SetState(g_join_back);
+				});
+			}
+			if (next > 0) { // one whose controller is off goes on; else a new one
+				button("Player " + std::to_string(next + 1), [id, next] {
+					(void)Libs::Controller::PadJoin(id, next);
+					SetState(g_join_back);
+				});
+			}
+			button("Cancel", [] { SetState(g_join_back); });
+			break;
+		}
 		case Page::AskRestart: {
 			const int n = NextStartChanges();
 			p.title     = "Restart now to apply?";
@@ -4047,6 +4117,7 @@ void V2Back(const MenuState& state) {
 			SetState(V2SettingsState(static_cast<int>(V2Tab::Graphics)));
 			break;
 		case Page::FallbackAsk: SetState(g_fb_back); break;
+		case Page::PadJoin: SetState(g_join_back); break;
 		case Page::ConfirmExit: SetState(V2MainState(V2Main::Exit)); break;
 		case Page::ConfirmRestart: SetState(V2MainState(V2Main::Restart)); break;
 		case Page::ConfirmKeep: KeepResolve(false); break;
@@ -4830,6 +4901,23 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			default: return true;
 		}
 	}
+	// The question of a pad that joins is that pad's to answer, and goes with it. The others and the keyboard can only take
+	// it away (Circle, PS; Escape, F10): it holds back everybody's input.
+	if (const MenuState st = GetState(); st.page == Page::PadJoin) {
+		if (event.type == SDL_EVENT_GAMEPAD_REMOVED && static_cast<int>(event.gdevice.which) == st.pad) {
+			SetState(g_join_back);
+			return false;
+		}
+		if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && static_cast<int>(event.gbutton.which) != st.pad) {
+			if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST || event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
+				SetState(g_join_back);
+			}
+			return true;
+		}
+		if (event.type == SDL_EVENT_KEY_DOWN && event.key.key != SDLK_ESCAPE && event.key.key != SDLK_F10) {
+			return true;
+		}
+	}
 	// menu V2: the touch pad and the motion sensors are the menu's too while it is open (the game had them at rest
 	// from the moment it opened: TakeGameMenuPadSync).
 	if (MenuV2() && GameMenuOpen() &&
@@ -4854,9 +4942,24 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		if (!down) {
 			return false; // releases go on to the game: nothing stays held there
 		}
+		Libs::Controller::PadUsed(static_cast<int>(event.gbutton.which));
 		const bool combination = (button == SDL_GAMEPAD_BUTTON_BACK && g_start_down) ||
 		                         (button == SDL_GAMEPAD_BUTTON_START && g_back_down);
 		if (button == SDL_GAMEPAD_BUTTON_GUIDE || combination) {
+			const int pad = static_cast<int>(event.gbutton.which);
+			const MenuState now = GetState();
+			if (MenuV2() && now.page != Page::PadJoin && Libs::Controller::PadsJoin() && Libs::Controller::PadPlayer(pad) < 0) {
+				if (now.page != Page::Closed && now.page != Page::Main && now.page != Page::Settings) {
+					return true; // (a question or a page of its own is open: not this pad's to close)
+				}
+				g_join_back = now;
+				MenuState s;
+				s.page          = Page::PadJoin;
+				s.pad           = pad;
+				g_confirm_since = SDL_GetTicksNS();
+				SetState(s);
+				return true;
+			}
 			if (GameMenuOpen()) {
 				CloseMenu();
 			} else {

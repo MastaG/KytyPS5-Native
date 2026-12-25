@@ -382,10 +382,9 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Controllers",
         flags: [
-          f("KYTY_PAD_FOLLOW", "Player 1 follows the pad in use", "Off", "Player 1 moves to the controller that connected or was used last", [
-            ["connect", "On connect"],
-            ["input", "On input"],
-            ["off", "Off"],
+          f("KYTY_PAD_PLAYERS", "More than one controller", "Join", "Join: a second controller plays only after its PS button and Player 2, as on a PS5, so a game that counts players starts solo. All: every connected controller is a player", [
+            ["join", "Join"],
+            ["all", "All"],
           ]),
           f("KYTY_PAD_TRACKPADS", "Two trackpads", "Split", "A pad with two trackpads splits the touch pad left and right, or uses the left one for all", [
             ["split", "Split"],
