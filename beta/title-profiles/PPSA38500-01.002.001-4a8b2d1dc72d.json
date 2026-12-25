@@ -378,7 +378,7 @@
     "buffer_bytes": 8192
    },
    "startup_render_presets": {
-    "patch": "PPSA38500-render-<preset>.json",
+    "patch": "PPSA38500-01.002.001-render-<preset>.json",
     "game_lines": 1440,
     "generator": "ppsa38500-render-preset.py",
     "note": "base PS5 renderer: 0x62eadc0 stores the render scale pair (0.667) at this+0x90; 0x62eade0 = output x clamp(scale, 0.2, 1). 0x62e6b90 is the PSSR backend (not used on base PS5: verified 11-27, its table patch left 2560x1440).",

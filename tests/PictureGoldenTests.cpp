@@ -1980,7 +1980,7 @@ const std::vector<Case>& Cases() {
 		const Env v      = {"KYTY_UPSCALER_PROFILE=@profiles/PPSA10112-01.000.001-2b83640bf4e1.json"};
 		const Env l      = {"KYTY_UPSCALER_PROFILE=@profiles/PPSA03671-01.001.005-3f15c99ec93a.json"};
 		const Env d      = {"KYTY_UPSCALER_PROFILE=@profiles/PPSA21564-01.019.000-869427fee21b.json"};
-		const Env planned = With(t, {"KYTY_UPSCALE_PRESET=quality", "KYTY_RENDER_PRESET_PATCH=@profiles/PPSA38500-render-quality.json"});
+		const Env planned = With(t, {"KYTY_UPSCALE_PRESET=quality", "KYTY_RENDER_PRESET_PATCH=@profiles/PPSA38500-01.002.001-render-quality.json"});
 		const Env packets = With(t, {"KYTY_NATIVE_PSSR=hlx-hdr"});
 		const Env old     = {"KYTY_UPSCALER_PROFILE=@old/PPSA38500-01.002.001-4a8b2d1dc72d.json",
 		                     "KYTY_UPSCALER_CALIBRATION=@profiles/PPSA38500-01.002.001-4a8b2d1dc72d.calibration.json"};

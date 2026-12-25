@@ -2,7 +2,7 @@ composite_late_guides: the same where it is allowed: copied at the composite
 title PPSA38500 01.002.001
   KYTY_UPSCALER_PROFILE=@profiles/PPSA38500-01.002.001-4a8b2d1dc72d.json
   KYTY_UPSCALE_PRESET=quality
-  KYTY_RENDER_PRESET_PATCH=@profiles/PPSA38500-render-quality.json
+  KYTY_RENDER_PRESET_PATCH=@profiles/PPSA38500-01.002.001-render-quality.json
   KYTY_UPSCALER=fsr3
   KYTY_HLX_EARLY_GUIDES=0
   KYTY_UPSCALER_EXACT_INPUTS=0

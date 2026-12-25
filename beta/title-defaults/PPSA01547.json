@@ -1,5 +1,6 @@
 {
   "upscale_preset": "performance",
+  "upscale_output_pssr": "2560x1440",
   "framegen": "off",
   "present": "Fifo",
   "nativeRt": "1",

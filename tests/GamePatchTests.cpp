@@ -4,6 +4,7 @@
 #include "loader/gamePatch.h"
 
 #include "common/file.h"
+#include "graphics/picture/control/imageOptionsCatalog.h"
 #include "kernel/memory.h"
 #include "loader/elf.h"
 #include "loader/runtimeLinker.h"
@@ -27,8 +28,9 @@ namespace Loader {
 Program::Program()  = default;
 Program::~Program() = default;
 ThreadLocalStorage::~ThreadLocalStorage() = default;
-bool SystemContentParamSfoGetString(const char* name, std::string* value) {
-	*value = std::strcmp(name, "TITLE_ID") == 0 ? "PPSA00001" : "01.000.000";
+std::string g_running = "PPSA00001"; // the title id of the game that runs
+bool        SystemContentParamSfoGetString(const char* name, std::string* value) {
+	*value = std::strcmp(name, "TITLE_ID") == 0 ? g_running : "01.000.000";
 	return true;
 }
 } // namespace Loader
@@ -190,6 +192,27 @@ void TestExactPlace(Game& game) {
 	CHECK(game.Apply(File({{kZeroData, Bytes(4), {1, 2, 3, 4}}}, exact)) && Applied() && game.Has(kZeroData, {1, 2, 3, 4})); // (any segment that is loaded)
 	CHECK(!game.Apply(File({{kSecond + 1, kTwice, kNew}}, exact)) && game.Untouched());
 }
+// A plan names one region's copy: it fits the title's other regions, at the same version, and no other title.
+void TestOtherRegions(Game& game) {
+	const auto plan = [](std::string id, const char* version) {
+		auto text = File({{kOnce, kLoad, kNew}}, R"("source_base": "0", )");
+		text.replace(text.find("PPSA00001"), 9, id);
+		return text.replace(text.find("01.000.000"), 10, version);
+	};
+	int regions = 0;
+	for (const auto& title: Picture::Control::Catalog::kTitles) {
+		if (title.region_of[0] == '\0') continue;
+		regions++;
+		Loader::g_running = title.title;
+		CHECK(game.Apply(plan(title.region_of, "01.000.000")) && Applied() && game.Has(kOnce, kNew));
+		CHECK(!game.Apply(plan(title.region_of, "01.000.001")) && game.Untouched());
+		CHECK(!game.Apply(plan("PPSA00001", "01.000.000")) && game.Untouched());
+		Loader::g_running = title.region_of; // (and the other way round)
+		CHECK(game.Apply(plan(title.title, "01.000.000")) && Applied());
+	}
+	CHECK(regions >= 1);
+	Loader::g_running = "PPSA00001";
+}
 // A patch of an XML file that is left out stays chosen, says so, and is not lost when another is switched.
 void TestLeftOutStaysChosen(Game& game) {
 	const char* text = R"(<Patch><TitleID><ID>PPSA00001</ID></TitleID>
@@ -217,6 +240,7 @@ int main() {
 		TestZeros(game);
 		TestOtherCode(game);
 		TestExactPlace(game);
+		TestOtherRegions(game);
 		TestLeftOutStaysChosen(game);
 	}
 	std::printf(g_failures == 0 ? "game_patch_tests: ok\n" : "game_patch_tests: %d failed\n", g_failures);
