@@ -266,7 +266,16 @@ static std::unique_ptr<AjmDecoder> AjmCreateDecoder(uint32_t codec, uint64_t fla
 		case static_cast<uint32_t>(AjmCodec::DecMp3):
 			return std::make_unique<AjmMp3Decoder>(channels, 48000, encoding, flags);
 		case static_cast<uint32_t>(AjmCodec::DecAt9):
-			return std::make_unique<AjmAt9Decoder>(channels, 48000, encoding, flags);
+		{
+			auto decoder = std::make_unique<AjmAt9Decoder>(channels, 48000, encoding, flags);
+			// KYTY_AJM_AT9_ENDS=0: a job that fits reports 0, and input behind the end of a trimmed stream stays unconsumed.
+			static const bool ends = [] {
+				const char* v = std::getenv("KYTY_AJM_AT9_ENDS");
+				return v == nullptr || std::atoi(v) != 0;
+			}();
+			decoder->SetJobEnds(ends);
+			return decoder;
+		}
 		case static_cast<uint32_t>(AjmCodec::DecM4aac):
 			return std::make_unique<AjmAacDecoder>(channels, 48000, encoding, flags);
 		case static_cast<uint32_t>(AjmCodec::DecOpus):

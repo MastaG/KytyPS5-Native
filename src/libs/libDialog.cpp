@@ -151,6 +151,24 @@ LIB_DEFINE(InitDialog_1_ErrorDialog) {
 
 } // namespace LibErrorDialog
 
+namespace LibPlayGoDialog {
+
+LIB_VERSION("PlayGoDialog", 1, "PlayGoDialog", 1, 1);
+
+namespace PlayGoDialog = Dialog::PlayGoDialog;
+
+LIB_DEFINE(InitDialog_1_PlayGoDialog) {
+	LIB_FUNC("fECamTJKpsM", PlayGoDialog::PlayGoDialogInitialize);
+	LIB_FUNC("okgIGdr5Iz0", PlayGoDialog::PlayGoDialogTerminate);
+	LIB_FUNC("kHd72ukqbxw", PlayGoDialog::PlayGoDialogOpen);
+	LIB_FUNC("fbigNQiZpm0", PlayGoDialog::PlayGoDialogClose);
+	LIB_FUNC("Yb60K7BST48", PlayGoDialog::PlayGoDialogUpdateStatus);
+	LIB_FUNC("NOAMxY2EGS0", PlayGoDialog::PlayGoDialogGetStatus);
+	LIB_FUNC("wx9TDplJKB4", PlayGoDialog::PlayGoDialogGetResult);
+}
+
+} // namespace LibPlayGoDialog
+
 namespace LibPlayerInvitationDialog {
 
 LIB_VERSION("PlayerInvitationDialog", 1, "PlayerInvitationDialog", 1, 1);
@@ -178,6 +196,7 @@ LIB_DEFINE(InitDialog_1) {
 	LibSaveDataDialogNative::InitDialog_1_SaveDataDialogNative(s);
 	LibMsgDialog::InitDialog_1_MsgDialog(s);
 	LibErrorDialog::InitDialog_1_ErrorDialog(s);
+	LibPlayGoDialog::InitDialog_1_PlayGoDialog(s);
 	LibPlayerInvitationDialog::InitDialog_1_PlayerInvitationDialog(s);
 }
 

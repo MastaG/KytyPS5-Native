@@ -696,6 +696,54 @@ void TestAtrac9Discrete() {
 		          std::equal(expected.begin() + 17 * row_bytes,
 		                     expected.begin() + 717 * row_bytes, actual.begin() + 16),
 		      "ATRAC9 discrete gapless trim or superframe drain changed channel order");
+
+		// A title's job (SetJobEnds): the result says what ran out, and the input after the last sample is taken in silence.
+		constexpr int kInput = AJM_RESULT_PARTIAL_INPUT, kRoom = AJM_RESULT_NOT_ENOUGH_ROOM;
+		std::vector<uint8_t> twice(encoded);
+		twice.insert(twice.end(), encoded.begin(), encoded.end());
+		std::vector<uint8_t> room(3 * expected.size());
+		const auto job = [&](size_t from, size_t size, size_t output_size, bool multiple, AjmGaplessState* trim) {
+			return decoder.Decode(twice.data() + from, size, room.data(), output_size, multiple, trim);
+		};
+		const size_t whole = encoded.size();
+		decoder.SetJobEnds(true);
+		decoder.Reset();
+		Check(job(0, whole, expected.size(), true, nullptr).result == (kInput | kRoom), "ATRAC9 job: both ran out");
+		decoder.Reset();
+		Check(job(0, whole, room.size(), true, nullptr).result == kInput, "ATRAC9 job: the input ran out");
+		decoder.Reset();
+		Check(job(0, 2 * whole, expected.size(), true, nullptr).result == kRoom, "ATRAC9 job: the room ran out");
+		decoder.Reset();
+		Check(job(0, 2 * whole, room.size(), false, nullptr).result == OK, "ATRAC9 job: one frame of many");
+		decoder.Reset();
+		gapless.Set({700, 17, 0}, true);
+		auto done = job(0, 2 * whole, room.size(), true, &gapless);
+		Check(done.result == kInput && done.input_consumed == 2 * whole && done.output_written == 700 * row_bytes && done.total_decoded_samples == 700,
+		      "ATRAC9 job: past the end");
+		done = job(whole, whole, room.size(), true, &gapless);
+		Check(done.result == kInput && done.input_consumed == whole && done.output_written == 0 && done.total_decoded_samples == 700 &&
+		          gapless.IsEnd(), "ATRAC9 job: after the end");
+		std::ranges::fill(twice, uint8_t {0xff}); // no sound: taken all the same, in parts too
+		done = job(0, 2 * whole, room.size(), false, &gapless);
+		Check(done.result == OK && done.input_consumed == whole, "ATRAC9 job: one superframe after the end");
+		done = job(0, whole - 5, room.size(), true, &gapless);
+		Check(done.result == kInput && done.input_consumed == whole - 5 && done.output_written == 0, "ATRAC9 job: part of one after the end");
+		Check(done.frames == 0 && done.total_decoded_samples == 700, "ATRAC9 job: nothing is decoded after the end");
+		std::copy(encoded.begin(), encoded.end(), twice.begin());
+		gapless.Set({0, 0, 0}, true); // the stream goes on without a reset: nothing dropped may come before it
+		done = job(0, whole, room.size(), true, &gapless);
+		Check(done.result == kInput && done.frames == 4 && done.input_consumed == whole && done.output_written == expected.size(),
+		      "ATRAC9 job: a new stream after the end");
+		done = job(0, whole + 5, room.size(), false, nullptr);
+		Check(done.frames == 1 && done.input_consumed == frame_ends[0], "ATRAC9 job: one frame leaves the rest");
+
+		// Files with a header: what follows the last sample may be the next file, and stays.
+		AjmAt9Decoder files(12, 48000, encoding, AJM_INSTANCE_FLAG_DEC_AT9_PARSE_RIFF_HEADER);
+		files.SetJobEnds(true);
+		Check(files.Initialize(captured.data(), captured.size()).result == OK, "ATRAC9 job: files");
+		gapless.Set({700, 17, 0}, true);
+		done = files.Decode(twice.data(), 2 * whole, room.data(), room.size(), true, &gapless);
+		Check(done.result == OK && done.input_consumed == whole && done.output_written == 700 * row_bytes, "ATRAC9 job: a file's end");
 	}
 	for (auto invalid: {std::array<uint8_t, 4> {0x31, 0x72, 0xc0, 0xfe},
 	                   std::array<uint8_t, 4> {0x30, 0xf2, 0xc0, 0xfe},
