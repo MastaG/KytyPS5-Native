@@ -44,6 +44,9 @@ const char* PassthroughLayout::Lay(const SafeForms::Plan& plan, uint64_t stop, c
 	regs.clear();
 	m_ranges.clear();
 	sources.clear();
+	// (what a caller took leaves the lists without storage)
+	spans.reserve(plan.items.size());
+	regs.reserve(plan.regs.size());
 	size_t     w = 0, k = 0;
 	uint64_t   skip_to = 0; // a WaitUntilSafe's group ends here: the segment after it starts here
 	uint64_t   group_from = 0; // and the part the segment holds starts here

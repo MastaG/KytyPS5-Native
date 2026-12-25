@@ -829,12 +829,13 @@ public:
 			return false;
 		}
 		m_take_ok = false;
-		stream->assign(m_stream.begin(), m_stream.end());
-		*spans = m_layout.spans;
-		*waits = m_layout.waits;
-		*regs  = m_layout.regs;
+		// Handed over, not copied: it is taken once, and the next Lay clears what it gets back before it fills it.
+		stream->swap(m_stream);
+		spans->swap(m_layout.spans);
+		waits->swap(m_layout.waits);
+		regs->swap(m_layout.regs);
 		if (sources != nullptr) {
-			*sources = m_layout.sources;
+			sources->swap(m_layout.sources);
 		}
 		m_take_dma_unsynced = m_res.dma_unsynced;
 		writes->clear();
