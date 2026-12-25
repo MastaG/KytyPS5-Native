@@ -1,3 +1,5 @@
+#include <sys/wait.h>
+#include <unistd.h>
 #include "libs/ajm.cpp"
 
 #include <array>
@@ -27,6 +29,7 @@ double Seconds(Clock::time_point start) {
 }
 
 constexpr uint32_t CODEC_MP3  = 0;
+constexpr uint32_t CODEC_AT9  = 1;
 constexpr uint32_t CODEC_OPUS = 24;
 
 struct DecodeResult {
@@ -615,10 +618,41 @@ void Atrac9BlocksOutsideTheTables() {
 	Check(gradient(46) == GRADIENT_END_OUTSIDE, "a gradient up to unit 47 is refused");
 }
 
+// A title's ATRAC9 job says what ran out; with KYTY_AJM_AT9_ENDS=0 (read once, so in a process of its own) as before.
+void Atrac9JobsSayWhatRanOut() {
+	const auto job = [] {
+		constexpr std::array<uint8_t, 8> config {0xfe, 0x70, 0x1f, 0xe0}; // 48 kHz, mono, 256 bytes a frame
+		const auto                       instance = CreateInstance(CODEC_AT9, 1, AjmSampleEncoding::S16);
+		AjmSidebandResult                started {};
+		Batch                            batch;
+		AjmBatchJobInitialize(&batch.info, instance, config.data(), config.size(), &started);
+		batch.Run();
+		Check(started.result == OK, "initialize ATRAC9 instance");
+		const std::array<uint8_t, 5> input {};
+		std::array<uint8_t, 2>       output {};
+		DecodeResult                 result {};
+		batch.Reset();
+		AjmBatchJobDecode(&batch.info, instance, input.data(), input.size(), output.data(), output.size(), &result);
+		batch.Run();
+		Check(result.stream.size_consumed == 5 && result.stream.size_produced == 0, "ATRAC9 job with part of a frame");
+		Check(AjmInstanceDestroy(1, instance) == OK, "destroy ATRAC9 instance");
+		return result.result.result;
+	};
+	const pid_t child = fork();
+	if (child == 0) {
+		setenv("KYTY_AJM_AT9_ENDS", "0", 1);
+		_exit(job() == AJM_RESULT_PARTIAL_INPUT ? 0 : 1);
+	}
+	int status = -1;
+	Check(child > 0 && waitpid(child, &status, 0) == child && status == 0, "ATRAC9 job results turned off");
+	Check(job() == (AJM_RESULT_PARTIAL_INPUT | AJM_RESULT_NOT_ENOUGH_ROOM), "ATRAC9 job: input and room ran out");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
 	AjmSetWorkerCount(0);
+	Atrac9JobsSayWhatRanOut(); // first: before any thread and any other ATRAC9 instance
 	for (uint32_t channels: {1u, 2u}) {
 		for (auto encoding: {AjmSampleEncoding::S16, AjmSampleEncoding::S32, AjmSampleEncoding::Float}) {
 			OpusMatchesPerFrameConversion(channels, encoding, OPUS_APPLICATION_VOIP, 16000, 960);
