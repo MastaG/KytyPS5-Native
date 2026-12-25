@@ -6,6 +6,7 @@ import base64
 import collections
 import contextlib
 import glob
+import fcntl
 import hashlib
 import http.client
 import importlib.util
@@ -783,6 +784,18 @@ def _plugins_state():
 # The small files the plugin writes, and the settings among them. Its calls run on Decky's loop and on worker threads at
 # the same time, so each file is written whole through one new file beside it, one writer at a time.
 _files_lock = threading.RLock()
+
+
+def _while_busy(work):
+    """work(), with plugin-busy.lock held: a game started meanwhile leaves Decky running (kytyps5-decky.py). The lock goes
+    with this process, however it ends."""
+    _mkdir_user(SHARE)
+    fd = os.open(os.path.join(SHARE, "plugin-busy.lock"), os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o644)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        return work()
+    finally:
+        os.close(fd)
 
 
 def _write_file(path, text, user=True):
@@ -3432,7 +3445,7 @@ class Plugin:
             code, out = _install_helper()
             return {"ok": code == 0, "log": out}
         try:
-            return await asyncio.to_thread(work)
+            return await asyncio.to_thread(_while_busy, work)
         except Exception as e:
             decky.logger.exception("install")
             return {"ok": False, "log": str(e)}
@@ -3444,7 +3457,7 @@ class Plugin:
     async def install_mako_model(self):
         """Downloads MAKO FG's model. The Setup tab calls it only after the user accepted the licence."""
         try:
-            m = await asyncio.to_thread(_mako_install)
+            m = await asyncio.to_thread(_while_busy, _mako_install)
         except Exception as e:
             decky.logger.exception("mako model")
             return {"ok": False, "log": str(e)}
@@ -3476,7 +3489,7 @@ class Plugin:
     async def install_mako_program(self):
         """Downloads MAKO FG's own program. The Setup tab calls it only after the user accepted its terms."""
         try:
-            m = await asyncio.to_thread(_mako_program_install)
+            m = await asyncio.to_thread(_while_busy, _mako_program_install)
         except Exception as e:
             decky.logger.exception("mako program")
             return {"ok": False, "log": str(e)}
@@ -3512,7 +3525,7 @@ class Plugin:
             code, out = _install_helper()
             return {"ok": code == 0, "log": out, "tag": tag}
         try:
-            r = await asyncio.to_thread(work)
+            r = await asyncio.to_thread(_while_busy, work)
         except Exception as e:
             decky.logger.exception("rollback")
             return {"ok": False, "log": str(e)}
@@ -3541,7 +3554,7 @@ class Plugin:
             subprocess.Popen(["sh", "-c", "sleep 2; systemctl restart plugin_loader"], start_new_session=True)
             return {"ok": True}
         try:
-            return await asyncio.to_thread(work)
+            return await asyncio.to_thread(_while_busy, work)
         except Exception as e:
             decky.logger.exception("plugin update")
             return {"ok": False, "log": str(e)}

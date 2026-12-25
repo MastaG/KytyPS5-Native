@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""Turns the Decky plugins off while a game runs, and back on after it.
+"""Stops Decky while a game runs, and starts it again after it.
 
 Usage: kytyps5-decky.py disable | enable | list
 
-Decky Loader keeps every plugin's backend running, with Steam or without it, and a big PS5 game needs
-that memory. This asks Decky itself to disable each plugin, the same call as its plugin menu makes, so a
-plugin stops the way it does there (no process is killed, Decky is not restarted). Enable undoes exactly
-what disable did: a plugin that was already off stays off.
+Decky Loader and every plugin's backend keep running, with Steam or without it, and a big PS5 game needs
+that memory. Without Steam nothing shows them, so disable stops Decky's service, and enable starts it again. That
+takes the right to do it: systemctl as the user, else sudo -n (never asks for a password).
 
-What it turned off is kept in ~/.local/share/KytyPS5-Native/plugins-disabled.json until it is turned back
-on, so a game that ended badly (a crash, a power cut) is followed by an enable at the next launch.
+Where that is refused, a plugin is to stay on (below) or the KytyPS5-Native plugin is installing something, the
+service stays, and disable asks Decky to turn off each plugin but KytyPS5-Native, the same call as its plugin menu
+makes. Enable undoes exactly what disable did: a plugin that was already off stays off.
+
+What was done is kept in ~/.local/share/KytyPS5-Native (decky-loader-stopped, plugins-disabled.json) until it is
+undone, so a game that ended badly (a crash, a power cut) is followed by an enable after the next one.
 
 ~/.config/KytyPS5-Native/keep-plugins lists plugin names to leave on, one a line (a line starting with #
 is a comment); a line with * leaves every plugin on, which turns this off. The plugin's Plugins tab writes
-it. KytyPS5-Native is always left on.
+it. With KytyPS5-Native in it Decky's service stays on.
 
 It never fails a launch: any error is printed and the exit status stays 0.
 
@@ -56,6 +59,9 @@ SHARE = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.l
 CONFIG = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "KytyPS5-Native")
 STATE = os.path.join(SHARE, "plugins-disabled.json")
 KEEP = os.path.join(CONFIG, "keep-plugins")
+UNIT = "plugin_loader.service"
+STOPPED = os.path.join(SHARE, "decky-loader-stopped")  # there while UNIT is down because of us
+BUSY = os.path.join(SHARE, "plugin-busy.lock")  # the plugin (main.py, _busy) holds it while it installs something
 # One of these at a time (Decky takes one websocket client: a second one would cut the first off).
 LOCK = os.path.join(SHARE, "decky.lock")
 
@@ -81,8 +87,77 @@ def say(text):
     print(f"decky: {text}", flush=True)
 
 
+def loader_state():
+    """UNIT's state: "on", "down", or "" when systemd does not know it (Decky was set up some other way)."""
+    try:
+        out = subprocess.run(["systemctl", "show", UNIT, "-p", "LoadState", "-p", "ActiveState"],
+                             capture_output=True, text=True, timeout=10).stdout.split()
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    if "LoadState=loaded" not in out:
+        return ""
+    return "down" if "ActiveState=inactive" in out or "ActiveState=failed" in out else "on"
+
+
+def loader_do(verb):
+    """systemctl start or stop of UNIT, as the user or through sudo -n; what went wrong, "" for nothing."""
+    error = ""
+    for prefix in ([], ["sudo", "-n"]):
+        try:
+            r = subprocess.run([*prefix, "systemctl", "--no-ask-password", verb, UNIT],
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            error = str(e)
+            continue
+        if r.returncode == 0:
+            return ""
+        error = (r.stderr.strip().splitlines() or [f"exit status {r.returncode}"])[0]
+    return error
+
+
+def plugin_busy():
+    try:
+        with open(BUSY) as f:
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+def stop_loader():
+    """Whether Decky's service is down now. One that was down before is not ours to start again."""
+    state = loader_state()
+    if state != "on":
+        return state == "down"
+    if plugin_busy():
+        say("the KytyPS5-Native plugin is installing something: the loader stays on")
+        return False
+    with open(STOPPED, "w"):  # before the stop: one half done is still undone after the game
+        pass
+    error = loader_do("stop")
+    if loader_state() != "down":
+        os.remove(STOPPED)
+        say(f"the loader stays on ({error})")
+        return False
+    say("loader stopped")
+    return True
+
+
+def start_loader():
+    if not os.path.exists(STOPPED):
+        return
+    error = loader_do("start") if loader_state() == "down" else ""
+    if loader_state() == "down":
+        say(f"the loader did not start ({error})")  # STOPPED stays: tried again next time
+        return
+    os.remove(STOPPED)
+    say("loader started")
+
+
 def read_keep():
-    keep = set(ALWAYS_KEEP)
+    keep = set()
     try:
         with open(KEEP) as f:
             for line in f:
@@ -321,6 +396,9 @@ async def disable():
     if "*" in keep:
         say("keep-plugins has *: every plugin stays on")
         return
+    if not keep and stop_loader():
+        return
+    keep |= ALWAYS_KEEP
     # What a game that ended badly left off is turned back on first, so the snapshot below is the user's.
     await enable()
     async with Decky() as decky:
@@ -358,7 +436,10 @@ async def sync_flags(decky):
 
 
 async def enable():
+    start_loader()
     state = read_state()
+    if loader_state() == "down":
+        return  # (what plugins-disabled.json holds waits for a Decky that runs)
     async with Decky() as decky:
         for name in list(state):
             try:
@@ -373,6 +454,9 @@ async def enable():
 
 
 async def show():
+    if loader_state() == "down":
+        say("the loader is down" + (" (stopped by us)" if os.path.exists(STOPPED) else ""))
+        return
     async with Decky() as decky:
         plugins = await list_plugins(decky)
         off = await off_now(decky, plugins)
@@ -511,6 +595,7 @@ async def install_folder(folder, what):
         raise RuntimeError(f"no {PLUGIN_NAME} plugin in {folder}")
     if not os.path.exists(os.path.join(HOMEBREW, "services", "PluginLoader")):
         raise RuntimeError(f"Decky Loader is not installed ({HOMEBREW})")
+    start_loader()  # (from the Home menu of a running game: it stays on for the rest of that game)
     release = build_info(folder)[0] or "local"
     old = installed_folder()
     z = os.path.join(SHARE, "decky-install.zip")
