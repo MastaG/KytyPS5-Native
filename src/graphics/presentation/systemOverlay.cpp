@@ -1476,7 +1476,7 @@ struct SystemOverlay::Impl {
 		message_scroll += ((held(ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown) ? 1.0f : 0.0f) -
 		                   (held(ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp) ? 1.0f : 0.0f) + right_stick.y) *
 		                  static_cast<float>(extent.height) * 0.6f * ImGui::GetIO().DeltaTime;
-		const auto drawn = DrawMessageCard({snapshot.text, snapshot.buttons, message_focus, snapshot.bar, message_scroll}, extent);
+		const auto drawn = DrawMessageCard({snapshot.text, snapshot.buttons, message_focus, snapshot.bar, message_scroll, snapshot.circle}, extent);
 		message_scroll   = std::clamp(message_scroll, 0.0f, drawn.max_scroll);
 		if (drawn.hovered >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
 			SystemDialog::HostAnswer(snapshot.generation, drawn.hovered + 1);
@@ -1487,7 +1487,37 @@ struct SystemOverlay::Impl {
 		}
 	}
 
+	// The game's list of saves: Up / Down (held: on and on) move, Cross or a click takes the row, Circle leaves where the game allows it.
+	void DrawSaveList(const SystemDialog::HostSnapshot& snapshot, vk::Extent2D extent) {
+		const int count = static_cast<int>(snapshot.rows.size());
+		if (focus_pending) {
+			message_focus = snapshot.focus;
+			focus_pending = false;
+		}
+		const auto moved = [](ImGuiKey pad, ImGuiKey stick) { return ImGui::IsKeyPressed(pad, true) || ImGui::IsKeyPressed(stick, true); };
+		message_focus += (moved(ImGuiKey_GamepadDpadDown, ImGuiKey_GamepadLStickDown) ? 1 : 0) -
+		                 (moved(ImGuiKey_GamepadDpadUp, ImGuiKey_GamepadLStickUp) ? 1 : 0);
+		message_focus = std::clamp(message_focus, 0, std::max(count - 1, 0));
+		std::vector<SaveCardRow> rows;
+		rows.reserve(snapshot.rows.size());
+		for (const auto& r: snapshot.rows) {
+			rows.push_back({r.title, r.sub_title, r.detail, r.when});
+		}
+		const int hovered = DrawSaveListCard(snapshot.text, rows, message_focus, snapshot.circle, extent);
+		if (hovered >= 0 && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+			SystemDialog::HostAnswer(snapshot.generation, hovered + 1);
+		} else if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)) {
+			SystemDialog::HostAnswer(snapshot.generation, message_focus + 1);
+		} else if (ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)) {
+			SystemDialog::HostAnswer(snapshot.generation, 0);
+		}
+	}
+
 	void DrawDialog(const SystemDialog::HostSnapshot& snapshot, vk::Extent2D extent) {
+		if (snapshot.kind == SystemDialog::Kind::SaveList) {
+			DrawSaveList(snapshot, extent);
+			return;
+		}
 		if (snapshot.kind == SystemDialog::Kind::Message) {
 			DrawMessage(snapshot, extent);
 			return;

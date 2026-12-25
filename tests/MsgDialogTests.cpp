@@ -1,4 +1,5 @@
 #include "libs/dialog.h"
+#include "libs/saveDataInfo.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +18,12 @@ double GetTimeMs() {
 	return 0.0;
 }
 } // namespace Loader::Timer
+
+namespace Libs::SaveData {
+bool DescribeSave(int32_t, std::string_view, std::string_view, SaveInfo*) {
+	return false;
+}
+} // namespace Libs::SaveData
 
 namespace {
 
