@@ -5534,23 +5534,92 @@ uint64_t GameMenuRevision() noexcept {
 	       MakoModel::Revision() + NativeUpscaler::MenuBudgetChanges();
 }
 
-MessageCardResult DrawMessageCard(const MessageCard& message, vk::Extent2D extent) {
-	// The menu's font has no Asian scripts; the overlay's own one carries the system's fonts for them (AddSystemFontFallbacks).
+// The menu's font has no Asian scripts; the overlay's own one carries the system's fonts for them (AddSystemFontFallbacks). The one
+// that lacks fewer of the text's characters.
+static ImFont* V2FontFor(const std::string& text) {
 	const auto missing = [&](ImFont* font) {
-		int        n     = 0;
-		const auto count = [&](const std::string& text) {
-			for (const char* at = text.c_str(); *at != '\0';) {
-				unsigned int c = 0;
-				at += ImTextCharFromUtf8(&c, at, nullptr);
-				n += c >= 0x20 && !font->IsGlyphInFont(static_cast<ImWchar>(c)) ? 1 : 0;
-			}
-		};
-		count(message.text);
-		for (const auto& b: message.buttons) count(b);
+		int n = 0;
+		for (const char* at = text.c_str(); *at != '\0';) {
+			unsigned int c = 0;
+			at += ImTextCharFromUtf8(&c, at, nullptr);
+			n += c >= 0x20 && !font->IsGlyphInFont(static_cast<ImWchar>(c)) ? 1 : 0;
+		}
 		return n;
 	};
 	ImFont* font = g_menu_font != nullptr ? g_menu_font : ImGui::GetFont();
 	if (const int lacks = missing(font); lacks > 0 && missing(ImGui::GetFont()) < lacks) font = ImGui::GetFont();
+	return font;
+}
+
+int DrawSaveListCard(const std::string& title, const std::vector<SaveCardRow>& rows, int focus, const std::string& circle, vk::Extent2D extent) {
+	const ImVec2 display(static_cast<float>(extent.width), static_cast<float>(extent.height));
+	const float  s      = std::max(display.y / 2160.0f, 0.3f); // sizes for 4K, as in V2DrawCard
+	const float  f_body = 56.0f * s, f_head = 72.0f * s, f_desc = 48.0f * s, f_small = 40.0f * s;
+	const ImU32  c_text = IM_COL32(236, 238, 244, 255), c_grey = IM_COL32(160, 166, 180, 255), c_dim = IM_COL32(110, 114, 126, 255);
+	auto*        bg     = ImGui::GetBackgroundDrawList();
+	const int    n      = static_cast<int>(rows.size());
+	focus               = std::clamp(focus, 0, std::max(n - 1, 0));
+	// The font is chosen for what is on screen, not for hundreds of rows.
+	constexpr int kShown = 6;
+	const int     shown  = std::min(n, kShown);
+	const int     first  = std::clamp(focus - shown / 2, 0, n - shown);
+	std::string   all;
+	for (int i = first; i < first + shown; i++) all += rows[static_cast<size_t>(i)].title + rows[static_cast<size_t>(i)].sub_title;
+	all += rows[static_cast<size_t>(focus)].detail;
+	ImFont*     font = V2FontFor(all);
+	const float cw   = std::min(1900.0f * s, display.x * 0.9f), cpad = 64.0f * s, tw = cw - 2.0f * cpad;
+	const float rh   = f_body + f_small + 52.0f * s, gap = 12.0f * s;
+	const float dh   = 3.0f * f_small * 1.25f; // the details: three lines
+	const float ch   = cpad + f_head + 32.0f * s + static_cast<float>(shown) * (rh + gap) + 20.0f * s + dh + 24.0f * s + f_small + cpad;
+	const ImVec2 c0((display.x - cw) * 0.5f, (display.y - ch) * 0.5f);
+	bg->AddRectFilled({0.0f, 0.0f}, display, IM_COL32(0, 0, 0, 150));
+	V2PanelShadow(bg, c0, {c0.x + cw, c0.y + ch}, 28.0f * s, s);
+	bg->AddRectFilled(c0, {c0.x + cw, c0.y + ch}, IM_COL32(22, 25, 33, 248), 28.0f * s);
+	bg->AddRect(c0, {c0.x + cw, c0.y + ch}, IM_COL32(255, 255, 255, 28), 28.0f * s, 0, 2.0f * s);
+	const float x  = c0.x + cpad;
+	float       cy = c0.y + cpad;
+	bg->AddText(font, f_head, {x, cy}, c_text, V2Fit(font, f_head, title, tw * 0.8f).c_str());
+	if (n > shown) {
+		const std::string at = std::to_string(focus + 1) + " / " + std::to_string(n);
+		bg->AddText(font, f_desc, {x + tw - V2TextSize(font, f_desc, at.c_str()).x, cy + (f_head - f_desc) * 0.5f}, c_dim, at.c_str());
+	}
+	cy += f_head + 32.0f * s;
+	const ImVec2 mouse   = ImGui::GetIO().MousePos;
+	int          hovered = -1;
+	for (int i = first; i < first + shown; i++) {
+		const auto&  r = rows[static_cast<size_t>(i)];
+		const ImVec2 a(x - 24.0f * s, cy), b(x + tw + 24.0f * s, cy + rh);
+		const bool   on = i == focus;
+		bg->AddRectFilled(a, b, IM_COL32(255, 255, 255, on ? 64 : 16), 16.0f * s);
+		if (on) bg->AddRect(a, b, c_text, 16.0f * s, 0, 3.0f * s);
+		const float when = r.when.empty() ? 0.0f : V2TextSize(font, f_small, r.when.c_str()).x;
+		const float ty   = cy + (rh - f_body - f_small - 12.0f * s) * 0.5f;
+		bg->AddText(font, f_body, {x, ty}, on ? c_text : c_grey, V2Fit(font, f_body, r.title, tw - when - 32.0f * s).c_str());
+		bg->AddText(font, f_small, {x + tw - when, ty + (f_body - f_small) * 0.5f}, c_grey, r.when.c_str());
+		bg->AddText(font, f_small, {x, ty + f_body + 12.0f * s}, c_grey, V2Fit(font, f_small, r.sub_title, tw).c_str());
+		if (mouse.x >= a.x && mouse.x < b.x && mouse.y >= a.y && mouse.y < b.y) hovered = i;
+		cy += rh + gap;
+	}
+	cy += 20.0f * s;
+	bg->PushClipRect({x, cy}, {x + tw, cy + dh}, true);
+	bg->AddText(font, f_small, {x, cy}, c_grey, rows[static_cast<size_t>(focus)].detail.c_str(), nullptr, tw);
+	bg->PopClipRect();
+	cy += dh + 24.0f * s;
+	std::vector<V2Prompt> hints {{V2Icon::Cross, "Select"}};
+	if (!circle.empty()) hints.push_back({V2Icon::Circle, circle});
+	float hx = x;
+	for (const V2Prompt& h: hints) {
+		hx += V2DrawIcon(bg, font, h.icon, {hx, cy}, f_small, c_grey) + f_small * 0.3f;
+		bg->AddText(font, f_small, {hx, cy}, c_grey, h.label.c_str());
+		hx += V2TextSize(font, f_small, h.label.c_str()).x + 32.0f * s;
+	}
+	return hovered;
+}
+
+MessageCardResult DrawMessageCard(const MessageCard& message, vk::Extent2D extent) {
+	std::string all = message.text;
+	for (const auto& b: message.buttons) all += b;
+	ImFont* font = V2FontFor(all);
 	V2Card card;
 	card.lines  = {message.text};
 	card.bright = true;
@@ -5559,7 +5628,7 @@ MessageCardResult DrawMessageCard(const MessageCard& message, vk::Extent2D exten
 	card.scroll = message.scroll;
 	for (const auto& b: message.buttons) card.buttons.push_back({b, std::nullopt});
 	if (!message.buttons.empty()) card.hints.push_back({V2Icon::Cross, "Select"});
-	if (message.buttons.size() > 1) card.hints.push_back({V2Icon::Circle, message.buttons.back()});
+	if (!message.circle.empty()) card.hints.push_back({V2Icon::Circle, message.circle});
 	const auto drawn = V2DrawCard(font,
 	                              {static_cast<float>(extent.width), static_cast<float>(extent.height)}, card);
 	return {drawn.hovered, drawn.max_scroll};

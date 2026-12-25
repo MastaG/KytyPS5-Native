@@ -778,6 +778,7 @@ target_include_directories(ces_tests PRIVATE ${inc_headers})
 add_executable(save_data_dialog_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/SaveDataDialogTests.cpp"
 	"${KYTY_SOURCE_DIR}/libs/dialog.cpp"
+	"${KYTY_SOURCE_DIR}/libs/saveDataDialog.cpp"
 )
 target_link_libraries(save_data_dialog_tests common fmt::fmt)
 target_include_directories(save_data_dialog_tests PRIVATE ${inc_headers})
@@ -785,6 +786,7 @@ target_include_directories(save_data_dialog_tests PRIVATE ${inc_headers})
 add_executable(msg_dialog_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/MsgDialogTests.cpp"
 	"${KYTY_SOURCE_DIR}/libs/dialog.cpp"
+	"${KYTY_SOURCE_DIR}/libs/saveDataDialog.cpp"
 )
 target_link_libraries(msg_dialog_tests common fmt::fmt)
 target_include_directories(msg_dialog_tests PRIVATE ${inc_headers})
