@@ -41,6 +41,7 @@
 #include <array>
 #include <bitset>
 #include <iterator>
+#include <utility>
 #include <chrono>
 #include <atomic>
 #include <cstdlib>
@@ -283,11 +284,33 @@ public:
 		std::lock_guard<std::mutex> lock(m_mutex);
 		return m_part_open;
 	}
-	// The rest of an open buffer is not taken in parts (its first part went whole, or a part was refused).
-	void PartAbandon() {
+	// BufferScan::From of the part Next gave last. Asked before PartAbandon.
+	std::vector<SafeForms::BufferScan::Tail> PartFrom() {
 		std::lock_guard<std::mutex> lock(m_mutex);
-		m_part_open = false;
-		m_part_fn   = {};
+		return m_parts.From();
+	}
+	// The push/pop slot as the translator left it behind a buffer whose rest it ran (Options::slot_pushed for the next one).
+	void SlotPushed(bool pushed) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_slot_pushed = pushed;
+	}
+	// The rest of an open buffer is not taken in parts (its first part went whole, or a part was refused). `runs`: it runs
+	// all the same (the translator takes it): the walk goes on to its end, for what the GPU writes in it, and the buffer has
+	// its number (Refuse::GpuWrote asks later buffers for both).
+	void PartAbandon(bool runs = false) {
+		std::lock_guard<std::mutex> lock(m_mutex);
+		m_part_fn = {};
+		if (std::exchange(m_part_open, false) && runs && m_cur_track) {
+			while (m_parts.Next()) {
+			}
+			const auto& writes = m_parts.Result().gpu_writes;
+			m_pend_writes.insert(m_pend_writes.end(), writes.begin(), writes.end());
+			for (const SafeForms::GpuWrite& w: m_pend_writes) {
+				m_written.Note(w.lo, w.hi, m_cur_mark, m_total_buffers[0], w.va);
+			}
+			m_pend_writes.clear();
+			m_mark_last.store(m_cur_mark, std::memory_order_release);
+		}
 	}
 
 private:
