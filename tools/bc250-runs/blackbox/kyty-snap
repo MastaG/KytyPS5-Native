@@ -18,7 +18,8 @@ exe=$(readlink /proc/$p/exe 2>/dev/null)
 	echo "version=1"; echo "reason=manual"; echo "pid=$p"
 	python3 -c 'import time
 for k, c in (("mono", time.CLOCK_MONOTONIC), ("boottime", time.CLOCK_BOOTTIME)):
-    v = time.clock_gettime_ns(c); print("%s=%d.%09d" % (k, v // 10**9, v % 10**9))'
+    v = time.clock_gettime_ns(c); print("%s=%d.%09d" % (k, v // 10**9, v % 10**9))
+'
 	echo "build_id=$(readelf -n "/proc/$p/exe" 2>/dev/null | awk '/Build ID/{print $3; exit}')"
 	echo "exe_base=$(grep -m1 " ${exe% (deleted)}\( (deleted)\)\?$" /proc/$p/maps 2>/dev/null | cut -d- -f1)"
 	for a in "$@"; do echo "label=${a#0x} ? ? given to kyty-snap"; done

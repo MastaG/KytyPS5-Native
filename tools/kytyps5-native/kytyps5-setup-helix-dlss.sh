@@ -153,7 +153,7 @@ else
 	# \r updates) go to the log and, as percent and text, to the progress screen.
 	PATH="$shim:$PATH" PYTHONUNBUFFERED=1 env "${VKENV[@]}" timeout "$([ $VULKAN = 1 ] && echo 120m || echo 45m)" \
 		"$REL/helixsr-setup.sh" --no-fg "$@" 2>&1 |
-		STATUS=$STATUS TITLE=$TITLE NOTE=$NOTE python3 -u -c '
+		{ STATUS=$STATUS TITLE=$TITLE NOTE=$NOTE python3 -u -c '
 import os, re, sys
 status, title, note = os.environ.get("STATUS"), os.environ["TITLE"], os.environ["NOTE"]
 bar = re.compile(r"\[[#-]+\]\s+(\d+)%\s+\S+\s+(.*)$")
@@ -181,7 +181,7 @@ while True:
             write(percent, text[:90] or "Building...")
         elif line.startswith(("downloading", "using", "shader compiler", "python", "done")):
             write(percent, line[:90])
-' || true
+' || { echo "The progress reader stopped: the build goes on without progress." >&2; cat; }; } || true
 fi
 
 # The ZIP's helixsr.dll holds only code; the built one carries the network (several times larger).

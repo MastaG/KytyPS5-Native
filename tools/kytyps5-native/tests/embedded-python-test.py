@@ -3,7 +3,9 @@
 
 An apostrophe inside such a block, in a comment too, ends the shell's string: python3 then gets half the program and
 stops with a syntax error, only when that line runs. bash -n does not see it. Each block is read here up to the quote
-that ends it for the shell, compiled, and must be followed by the end of the word.
+that ends it for the shell, compiled, and must be followed by the end of the word. A block of several lines must also end
+with a quote at the start of a line: what an apostrophe cuts off may compile (`x = 0  # the readers' bars`).
+Not seen: Python in double quotes, in a heredoc, or run through another path than python/python3.
 Usage: python3 tools/kytyps5-native/tests/embedded-python-test.py [file...]   (default: every bash/sh script in git)
 Exit status 0 when every check passed.
 """
@@ -17,10 +19,15 @@ QUOTE = "'\\''"  # how a shell string holds an apostrophe
 
 
 def scripts():
-    top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=Path(__file__).parent, check=True,
-                         capture_output=True, text=True).stdout.strip()
-    names = subprocess.run(["git", "ls-files", "-z", "tools", "packaging", "decky-plugin"], cwd=top, check=True,
-                           capture_output=True, text=True).stdout.split("\0")
+    top = Path(__file__).resolve().parents[3]
+    dirs = ["tools", "packaging", "decky-plugin"]
+    try:
+        names = subprocess.run(["git", "ls-files", "-z", *dirs], cwd=top, check=True, capture_output=True,
+                               text=True).stdout.split("\0")
+    except (OSError, subprocess.CalledProcessError):
+        print("no git here: every script in the folders %s" % ", ".join(dirs))
+        names = [str(p.relative_to(top)) for d in dirs for p in Path(top, d).rglob("*")
+                 if not {"node_modules", "dist"} & set(p.relative_to(top).parts)]
     for name in filter(None, names):
         path = Path(top, name)
         if path.is_file() and not path.is_symlink():
@@ -59,7 +66,9 @@ def main():
                 compile(code, "%s:%d" % (path, line), "exec")
             except SyntaxError as e:
                 problem = "line %s of the block: %s" % (e.lineno, e.msg)
-            if after and after not in " \t\n;|&)\"`":
+            if "\n" in code and not code.endswith("\n"):
+                problem += "%sa block of several lines ends in the middle of a line (an apostrophe inside?)" % (problem and "; ")
+            if after and after not in " \t\n;|&)<>\"`":
                 problem += "%sthe string goes on after its end (an apostrophe inside?)" % (problem and "; ")
             if problem:
                 fails += 1
