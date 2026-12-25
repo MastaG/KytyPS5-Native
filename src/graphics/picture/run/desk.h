@@ -94,6 +94,7 @@ int         FrameGenCostMiB(FrameGenMode m); // the memory a start asks for, all
 // What there is for the options that would start now. While the menu is open it asks for each of its pictures: that keeps the figures fresh (menuRoom.h).
 // `staged`: with its Render resolution row applied.
 Control::MemBudget MenuBudget(const Control::ImageSettings* staged = nullptr);
+bool               UpscalerFitsItsImages(); // Control::MemBudget::fit, for who does not ask what memory there is
 uint32_t           MenuBudgetChanges(); // another one than before: worth another picture
 
 // ---- What the player is told ----

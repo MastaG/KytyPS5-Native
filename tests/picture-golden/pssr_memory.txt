@@ -29,7 +29,7 @@ title PPSA38500 01.002.001, Pro mode
   log: {"event":"pssr_packet","mode":"hlx-hdr","seq":1,"version":2,"source":3,"ring":"gfx","render":[1920,1080],"rect":[0,0],"flags":1,"title_flags":1,"present":544,"issues":0,"jitter":[-0.37500,0.25000],"motion_scale":[1,1],"pre_exposure":1,"depth_range":[0.125,1024],"motion_offset":[0,0],"motion_gamma":0,"sharpness":0,"particle_bits":0,"encoding":0,"color_space":0,"context":[3840,2160],"context_generation":1,"output":{"fmt":36,"size":[3840,2160],"tile":1,"type":9,"levels":[0,0],"meta":0,"dst":4012},"color":{"fmt":71,"size":[2560,1440],"tile":27,"type":9,"levels":[0,0],"meta":0,"dst":4012},"depth":{"fmt":22,"size":[2560,1440],"tile":24,"type":9,"levels":[0,0],"meta":0,"dst":4012},"motion":{"fmt":29,"size":[2560,1440],"tile":27,"type":9,"levels":[0,0],"meta":0,"dst":4012},"exposure":null,"previous_depth":null,"particle_mask":null,"linear_refusals":0,"temporal_refusals":0,"hlx_contract":1,"action":"linear","reason":"starting","counts":{"hlx":0,"linear":1,"refused":0}}
 
 [the helper starts]
-  log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.4 (Kyty)","render_h":1080,"output_h":2160,"answer":"gpu_limit","need_mib":706,"given_back_mib":0,"available_mib":700,"swappable_mib":500,"gpu_mib":13500,"gpu_limit_mib":14000}
+  log: {"event":"upscaler_room","where":"start","upscaler":"FSR 3.1.4 (Kyty)","render_h":1080,"output_h":2160,"answer":"gpu_limit","need_mib":350,"given_back_mib":0,"available_mib":700,"swappable_mib":500,"gpu_mib":13500,"gpu_limit_mib":14000}
 
 [packet 2: it waits for memory: plain scaling]
   writes the output: yes

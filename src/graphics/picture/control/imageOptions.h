@@ -93,7 +93,6 @@ struct ImageSettings {
 	int      output     = 0;  // 0 the title's, 1800, 1440, 1080
 	int      fps_cap    = -1; // -1 the game's, 0 every refresh, 1 every 2nd, 2 every 3rd
 	bool     hlx_vulkan = false;
-	bool     fit        = false; // the upscaler's memory is sized to the job
 
 	bool mako_kyty       = true; // Kyty's runtime (false: MAKO FG's own program)
 	bool mako_flow       = true; // with it: FSR 3 optical flow (false: the title's motion vectors)
@@ -126,7 +125,7 @@ struct MemBudget {
 	Sizes now {};                 // of an upscaler that starts now. The rows may have other sizes for the next start
 	Sizes staged {};              // ... once the Render resolution row is applied with it
 	bool  render_counts = false;  // a height of that row is one of these sizes; elsewhere room is kept for the largest
-	bool  fit           = false;  // KYTY_UPSCALER_FIT: without it no size counts
+	bool  fit           = true;   // KYTY_UPSCALER_FIT=0: no size counts
 	std::array<Memory::Took, static_cast<size_t>(UpscalerKind::Count)> took {}; // by each upscaler, when it last ran here
 	// What runs now, or starts: it fits, whatever is left beside it.
 	UpscalerKind upscaler = UpscalerKind::Game;

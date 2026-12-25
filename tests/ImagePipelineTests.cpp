@@ -138,7 +138,7 @@ TitleCaps Plain() {
 
 Plan R(const TitleCaps& c, const ImageSettings& s, int budget = -1, bool hdr = false) {
 	const Sizes at {s.render_h > 0 ? s.render_h : 2160, 2160};
-	return Resolve(c, s, DisplayState {hdr, 60}, MemBudget {.budget_mib = budget, .now = at, .staged = at, .fit = s.fit});
+	return Resolve(c, s, DisplayState {hdr, 60}, MemBudget {.budget_mib = budget, .now = at, .staged = at});
 }
 
 void CatalogMatchesJson() {
@@ -196,7 +196,7 @@ void CatalogMatchesJson() {
 	CHECK(j["preset_heights"].size() == std::size(C::kPresetHeights));
 	// The resolver's rows are the catalog's, in its order; every option value of the upscaler row is one the engine reads.
 	const char* names[] = {"render", "render_value", "lowest", "upscaler", "source", "sharpen", "despeckle", "framegen",
-	                       "output", "fps_cap", "hlx_backend", "fit", "mako_variant", "real_draw_ahead", "mako_hud_mask",
+	                       "output", "fps_cap", "hlx_backend", "mako_variant", "real_draw_ahead", "mako_hud_mask",
 	                       "real_pace_lead", "pro_mode"};
 	CHECK(std::size(names) == static_cast<size_t>(kRowCount));
 	for (int k = 0; k < kRowCount; k++) CHECK(std::strcmp(RowName(static_cast<RowKey>(k)), names[k]) == 0);
@@ -228,7 +228,7 @@ void Ppsa38500Block() {
 	Plan p     = R(c, s);
 	// Rows in frame order, all shown with a Kyty upscaler on the PSSR-capable title.
 	for (RowKey k: {RowKey::Render, RowKey::RenderValue, RowKey::Upscaler, RowKey::Source, RowKey::Sharpen, RowKey::Despeckle,
-	                RowKey::FrameGen, RowKey::Output, RowKey::FpsCap, RowKey::HlxBackend, RowKey::Fit}) {
+	                RowKey::FrameGen, RowKey::Output, RowKey::FpsCap, RowKey::HlxBackend}) {
 		CHECK(Shown(p, k));
 	}
 	CHECK(!Shown(p, RowKey::Lowest));     // no DRS bounds
@@ -420,7 +420,7 @@ void YoteiBlock() {
 	Plan p   = R(c, s);
 	CHECK(Shown(p, RowKey::Render) && Shown(p, RowKey::RenderValue));
 	CHECK(!Shown(p, RowKey::Upscaler) && !Shown(p, RowKey::Source) && !Shown(p, RowKey::Despeckle) && !Shown(p, RowKey::FrameGen));
-	CHECK(!Shown(p, RowKey::Fit) && !Shown(p, RowKey::HlxBackend));
+	CHECK(!Shown(p, RowKey::HlxBackend));
 	CHECK(Shown(p, RowKey::Sharpen) && Shown(p, RowKey::FpsCap)); // every title
 	CHECK(!Shown(p, RowKey::Output));
 	s.render_h = 1440;
@@ -531,7 +531,6 @@ void MemoryBlock() {
 	const TitleCaps c = Ppsa38500();
 	ImageSettings   s;
 	s.render_h = 1080;
-	s.fit      = true;
 	s.upscaler = UpscalerKind::Fsr3;
 	Plan p     = R(c, s, 400);
 	CHECK(p.upscaler_mib == 350 && p.kyty_mib == 350);

@@ -27,8 +27,7 @@ const OptionState& O(const Plan& p, RowKey k, const char* value) {
 	return p.Row(k).options[static_cast<size_t>(i)];
 }
 const OptionState& Up(const Plan& p, UpscalerKind u) { return p.Row(RowKey::Upscaler).options[static_cast<size_t>(u)]; }
-constexpr bool     kFit = true;
-MemBudget          Room(int budget, Sizes now = {}) { return {.budget_mib = budget, .now = now, .staged = now, .fit = kFit}; }
+MemBudget          Room(int budget, Sizes now = {}) { return {.budget_mib = budget, .now = now, .staged = now}; }
 TitleCaps          Of(Backend backend) {
 	TitleCaps c;
 	c.backend = backend;
@@ -55,7 +54,7 @@ PICTURE_TEST(OptionRoomWords) {
 // HLX DLSS 813, 545, 775, 507.)
 PICTURE_TEST(OptionRoomNamesTheWayOut) {
 	const TitleCaps mode = Of(Backend::Mode);
-	ImageSettings   s {.render = Fixed(1440), .render_h = 1440, .fit = kFit};
+	ImageSettings   s {.render = Fixed(1440), .render_h = 1440};
 	const auto      says = [&](const TitleCaps& c, int budget, UpscalerKind up) {
         const auto o = Up(Resolve(c, s, {}, Room(budget)), up); // (a start now would be for the largest: 677 for HLX FSR 4, 907 for DLSS, 706 for FSR 3.1)
         CHECK(o.ok && o.reason.empty() && o.when == When::Apply);
@@ -97,8 +96,9 @@ PICTURE_TEST(OptionRoomNamesTheWayOut) {
 	other.backend_unavailable  = true;
 	other.render_heights       = mode.render_heights;
 	CHECK(says(other, 460, UpscalerKind::Hlx) == Codes({"memory_waits:+217"}));
-	s.fit = false;
-	CHECK(says(mode, 590, UpscalerKind::Hlx) == Codes({"memory_waits:+87"}));
+	auto largest = Room(590); // KYTY_UPSCALER_FIT=0
+	largest.fit  = false;
+	CHECK(Up(Resolve(mode, s, {}, largest), UpscalerKind::Hlx).memory == Codes({"memory_waits:+87"}));
 
 	const MemBudget unknown;
 	CHECK(Up(Resolve(mode, s, {}, unknown), UpscalerKind::HlxDlss).memory.empty());
@@ -109,7 +109,7 @@ PICTURE_TEST(OptionRoomJudgesTheStagedRowsTogether) {
 	TitleCaps c     = Of(Backend::Table);
 	auto      room  = Room(620);
 	room.render_counts = true;
-	ImageSettings s {.upscaler = UpscalerKind::Hlx, .fit = kFit};
+	ImageSettings s {.upscaler = UpscalerKind::Hlx};
 	CHECK(Up(Resolve(c, s, {}, room), UpscalerKind::Hlx).memory == Codes({"memory_waits:+57", "memory_fits:render=1440"}));
 	s.render = Fixed(1440), s.render_h = 1440;
 	room.staged.render_h = 1440;
@@ -135,7 +135,7 @@ PICTURE_TEST(OptionRoomOfASizeThatIsLive) {
 	c.outputs_kyty = {1440};
 	auto room      = Room(500, {2160, 1440});
 	room.upscaler  = UpscalerKind::Hlx;
-	ImageSettings s {.render_h = 2160, .upscaler = UpscalerKind::Hlx, .output = 1440, .fit = kFit};
+	ImageSettings s {.render_h = 2160, .upscaler = UpscalerKind::Hlx, .output = 1440};
 	Plan          p = Resolve(c, s, {}, room);
 	CHECK(O(p, RowKey::Output, "").ok && O(p, RowKey::Output, "").memory == Codes({"memory_size:+177", "memory_fits:output=1440"}));
 	CHECK(O(p, RowKey::Output, "1440").ok && O(p, RowKey::Output, "1440").memory.empty() && p.Row(RowKey::Output).when == When::Live);
@@ -155,7 +155,7 @@ PICTURE_TEST(OptionRoomOfASizeThatIsLive) {
 // Frame generation runs beside the upscaler chosen; beside the game's own as long as that one waits.
 PICTURE_TEST(OptionRoomOfFrameGen) {
 	TitleCaps     c = Of(Backend::Table);
-	ImageSettings s {.render = Fixed(1440), .render_h = 1440, .fit = kFit};
+	ImageSettings s {.render = Fixed(1440), .render_h = 1440};
 	auto          room = Room(900, {1440, 2160});
 	room.own_mib       = 100;
 	const auto says    = [&](const char* mode) {
@@ -184,7 +184,7 @@ PICTURE_TEST(OptionRoomOfFrameGen) {
 	only.pssr_path  = true;
 	only.framegen_mib = c.framegen_mib;
 	only.files_there.fill(true);
-	s = {.upscaler = UpscalerKind::HlxDlss, .fit = kFit};
+	s = {.upscaler = UpscalerKind::HlxDlss};
 	CHECK(Up(Resolve(only, s, {}, Room(450)), UpscalerKind::HlxDlss).memory.empty() && O(Resolve(only, s, {}, Room(450)), RowKey::FrameGen, "mako").memory.empty());
 
 	// The plan file is read when the game is gone: nothing in it is said for memory.
@@ -213,11 +213,11 @@ PICTURE_TEST(OptionRoomWhateverThereIs) {
 		b.render_counts  = c.backend == Backend::Table;
 		if (random() % 3 == 0) b.upscaler = static_cast<UpscalerKind>(1 + random() % 4);
 		if (c.backend == Backend::Table) c.backend_live = b.upscaler == UpscalerKind::Game;
-		ImageSettings s {.fit = any(true, false)};
+		ImageSettings s;
 		s.output = any(0, 0, 1440, 1800);
 		if (random() % 2 == 0) s.render = Fixed(any(2160, 1440, 1080)), s.render_h = s.render.value;
 		if (b.render_counts && c.backend_live && s.render_h > 0) b.staged.render_h = s.render_h;
-		if (random() % 8 == 0) s.env_set = 1u << static_cast<unsigned>(any(RowKey::Output, RowKey::Render, RowKey::Fit));
+		if (random() % 8 == 0) s.env_set = 1u << static_cast<unsigned>(any(RowKey::Output, RowKey::Render, RowKey::HlxBackend));
 		s.upscaler      = static_cast<UpscalerKind>(random() % 5);
 		s.framegen      = static_cast<FrameGenMode>(random() % 5);
 		const Plan p = Resolve(c, s, {}, b), without = Resolve(c, s, {}, {});
@@ -231,11 +231,11 @@ PICTURE_TEST(OptionRoomWhateverThereIs) {
 		for (int u = 1; u < static_cast<int>(UpscalerKind::Count); u++) {
 			const auto  up   = static_cast<UpscalerKind>(u);
 			const auto& said = Up(p, up).memory;
-			const auto  need = [&](Sizes at, bool fit) { return UpscalerNeedMiB(up, at.render_h, at.output_h, fit); };
+			const auto  need = [&](Sizes at) { return UpscalerNeedMiB(up, at.render_h, at.output_h, b.fit); };
 			Sizes       at   = b.staged;
 			if (c.output_live) at.output_h = s.output != 0 ? s.output : 2160;
-			const int short_by = need(at, b.fit) - b.budget_mib;
-			if (short_by <= 0 || (up == b.upscaler && need(at, b.fit) <= need(b.now, b.fit))) {
+			const int short_by = need(at) - b.budget_mib;
+			if (short_by <= 0 || (up == b.upscaler && need(at) <= need(b.now))) {
 				CHECK(said.empty());
 				continue;
 			}
@@ -257,7 +257,7 @@ PICTURE_TEST(OptionRoomWhateverThereIs) {
 				if (render_h != 0) with.render_h = render_h;
 				CHECK(with.render_h > 0);
 				if (!now && with.output_h < with.render_h) with.output_h = 2160;
-				return need(with, now ? b.fit : s.fit) <= b.budget_mib;
+				return need(with) <= b.budget_mib;
 			};
 			CHECK(fits(output));
 			CHECK(output == 0 || TakesOutput(c, output, render_h != 0 ? render_h : c.output_live ? at.render_h : s.render_h));

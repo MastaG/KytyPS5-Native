@@ -306,6 +306,7 @@ void SetFrameGen(FrameGenMode m) { g_run.changes.SetFrameGen(m); }
 std::string FrameGenStatus() { return Control::FrameGenWaitsFor(g_run.guides.Stage().Now()); }
 int FrameGenCostMiB(FrameGenMode m) { return static_cast<int>(g_run.guides.Stage().CostMiB(g_run.guides.ChoiceOf(m))); }
 Control::MemBudget MenuBudget(const Control::ImageSettings* staged) { return g_run.menu_room.Now(staged); }
+bool UpscalerFitsItsImages() { return g_run.upscaler.Fits(); }
 uint32_t MenuBudgetChanges() { return g_run.menu_room.Changes(); }
 std::string Status() { return g_run.notices.Line(); }
 void FallbackTick() { g_run.notices.Tick(); }
