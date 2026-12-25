@@ -935,13 +935,13 @@ class Launch(unittest.TestCase):
             self.assertFalse(f["global_supported"])  # no wrapper script in the test's Kyty folder
             self.assertEqual(f["game"], {"KYTY_SYNC_FASTPATH": "1"})
             self.assertEqual(f["title_defaults"], {"KYTY_AMM_APR_ORDER": "0"})
-            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "upscaler_fit": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": False, "rr_mode": False, "rr_step": False, "rr_bounds": False, "rr_upsampling": False, "rr_tier": False, "dmem_range_1000000000": False, "dmem_range_8000000000": False})  # no helper or Kyty in the test's folder
+            self.assertEqual(f["supports"], {"hlx_vulkan": False, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "upscaler_fit": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": False, "rr_mode": False, "rr_step": False, "rr_bounds": False, "rr_upsampling": False, "rr_tier": False, "dmem_range_1000000000": False, "dmem_range_8000000000": False, "dmem_range_2000000000": False})  # no helper or Kyty in the test's folder
             helper = os.path.join(self.root, "hlx-helper.so")
             with open(helper, "wb") as fh:
                 fh.write(b"\0" * 100 + main.HLX_VULKAN_MARK + b" (HelixSR)\0")
             saved_helper, main.HLX_HELPER = main.HLX_HELPER, helper
             try:
-                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "upscaler_fit": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": True, "rr_mode": True, "rr_step": True, "rr_bounds": True, "rr_upsampling": True, "rr_tier": True, "dmem_range_1000000000": True, "dmem_range_8000000000": True})
+                self.assertEqual(main._flags("")["supports"], {"hlx_vulkan": True, "live_render_scale": False, "live_render_scale_sync": False, "stream_guards": False, "zar_dontneed": False, "exact_inputs": False, "fg_flow_direct": False, "amm_winmap": False, "dmem_winmap": False, "status_shm": False, "upscaler_fit": False, "rr_composite": False, "cinematic_scale": False, "present_direct_detile": False, "vrr_anchor": False, "vblank_follow": False, "display_pace": False, "present_tiled_import": False, "present_dcc_import": False, "present_import_gtt": False, "stop_skip_kfd": False, "menu_legacy": False, "fallback_tick": False, "hlx_skip_guard": False, "hlx_skip_retry": False, "oom_adj": False, "native_pssr": False, "pssr_base": False, "trinity": False, "mako_fg": False, "fg_pace": False, "pad_glyphs": False, "pssr_live": False, "pssr_base_free": False, "pssr_live_fov": False, "pssr_cb_sil": False, "pssr_tonemap_bridge": False, "pssr_hlx": True, "rr_mode": True, "rr_step": True, "rr_bounds": True, "rr_upsampling": True, "rr_tier": True, "dmem_range_1000000000": True, "dmem_range_8000000000": True, "dmem_range_2000000000": True})
             finally:
                 main.HLX_HELPER = saved_helper
             emu = os.path.join(self.root, "kyty_emulator")
@@ -1462,6 +1462,7 @@ class FlagTextTest(unittest.TestCase):
         "PPSA04264": (), "PPSA05684": (),
         "PPSA12544": ("Silksong",),
         "PPSA10112": ("Silent Hill", "Short Message"),
+        "PPSA34056": ("Rayman",),
     }
 
     def setUp(self):
@@ -1529,9 +1530,22 @@ class FlagTextTest(unittest.TestCase):
         self.assertNotIn("0x8000000000", ranges("PPSA07631")[0])
         self.assertIn("0x8000000000 +256 GiB", ranges("PPSA26344")[0])
         self.assertEqual(ranges("PPSA38500"), [])
+        self.assertIn("0x2000000000", ranges("PPSA34056")[0])
+        for tid in ("PPSA07631", "PPSA26344"):
+            self.assertNotIn("0x2000000000", ranges(tid)[0])
         # Generic rows stay on every page.
         for tid in self.TITLES:
             self.assertIn("KYTY_DIRECT_MEMORY_SHRINK_MB", rows(tid))
+
+    def test_title_ranges_are_offered(self):
+        """A title default for the window ranges is one of the row's values, letter for letter: the page marks it by that."""
+        offered = {v for name, _, _, _, opts, _ in self.flags if name == "KYTY_DMEM_WINMAP_RANGES" for v, _, _ in opts}
+        folder = os.path.join(REPO, "beta", "title-defaults")
+        for name in sorted(n for n in os.listdir(folder) if n.endswith(".json")):
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                value = json.load(f).get("env", {}).get("KYTY_DMEM_WINMAP_RANGES")
+            if value is not None:
+                self.assertIn(value, offered, name)
 
     def test_values_plain(self):
         """Value labels are values, not a game's default: the page marks the title default itself."""

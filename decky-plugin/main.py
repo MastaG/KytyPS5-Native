@@ -357,6 +357,7 @@ FLAG_TITLES = {
     # KYTY_DMEM_WINMAP_RANGES: the range traced for each title (default-candidates.md, 2026-12-12)
     "dmem_range_1000000000": (RENDER_RES_BOUNDS[0],),
     "dmem_range_8000000000": ("PPSA26344",),
+    "dmem_range_2000000000": ("PPSA34056",),
 }
 # Those of KYTY_PSSR_BASE come from the files of the Kyty in use instead (_flag_titles): its switches, and the one that acts only where Kyty
 # sets the render size there.

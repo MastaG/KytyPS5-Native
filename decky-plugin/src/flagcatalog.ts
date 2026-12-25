@@ -117,7 +117,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "amm_winmap",
           },
           {
-            ...f("KYTY_DMEM_WINMAP", "Batched mapping of other direct memory (BC-250 kernel)", "Off", "Direct memory below the streamed-memory range is mapped in batches through the BC-250 kernel's window map: windows over the ranges in the next row (set at start) and over the game's PRT apertures (sparse memory, set when the game declares them). Shares the kernel's 16 windows with the row above; what does not fit maps as before. The CPU side opens only where the range is still empty. Needs the BC-250 window-map kernel; does nothing on other kernels. Not yet a default for any game", [
+            ...f("KYTY_DMEM_WINMAP", "Batched mapping of other direct memory (BC-250 kernel)", "Off", "Direct memory below the streamed-memory range is mapped in batches through the BC-250 kernel's window map: windows over the ranges in the next row (set at start) and over the game's PRT apertures (sparse memory, set when the game declares them). Shares the kernel's 16 windows with the row above; what does not fit maps as before. The CPU side opens only where the range is still empty. Needs the BC-250 window-map kernel; does nothing on other kernels", [
               ["1", "On"],
               ["0", "Off"],
               ["2", "GPU side only"],
@@ -128,6 +128,7 @@ export const FLAG_TABS: FlagTab[] = [
             ...f("KYTY_DMEM_WINMAP_RANGES", "Window ranges for the row above", "None", "Guest ranges that get windows at start when the row above is on, from a trace of where the game maps its loading data. Offered for the games a range was traced for. Used only with the row above on", [
               ["0x1000000000+192G", "0x1000000000 +192 GiB", "dmem_range_1000000000"],
               ["0x8000000000+256G", "0x8000000000 +256 GiB", "dmem_range_8000000000"],
+              ["0x2000000000+16G,0x3000000000+16G,0x4000000000+16G,0x5000000000+16G", "Four of 16 GiB from 0x2000000000", "dmem_range_2000000000"],
             ]),
             needs: "dmem_winmap",
           },
