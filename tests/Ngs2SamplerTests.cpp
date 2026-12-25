@@ -441,78 +441,91 @@ void TestStreamingResample() {
 // One encoded mono block with one nonzero spectral coefficient.
 constexpr std::array<uint8_t, 36> ATRAC9_MONO_BLOCK {0, 0, 0x04, 0x20, 0x04, 0xc0, 0, 0, 0x1f, 0xc0};
 
+// Vibration blocks (configurations 6 and 7), on a superframe put together by hand that has every word index in it: the samples
+// were calculated apart from the decoder. In configuration 7 its blocks alternate with ones of silence, on either channel.
 void TestAtrac9Vibration() {
 	using namespace Libs::Audio::Ajm;
-	for (uint8_t index: {7, 6}) {
-		const int channels = index - 5;
-		std::array<uint8_t, 4> config {0xfe, static_cast<uint8_t>(0x70 | (index << 1)), 0x03, 0xf0};
-		const auto original = config;
-		AjmAt9Decoder decoder(channels, 48000, AjmSampleEncoding::Float, 0);
-		const auto initialized = decoder.Initialize(config.data(), config.size());
+	using Bytes = std::vector<uint8_t>;
+	const Bytes first {0x0f, 0xac, 0xe7, 0x18, 0xbd, 0xaa, 0x0a, 0x72, 0xef, 0x82, 0x6d, 0x47, 0xc4, 0x03, 0xff, 0xec, 0x03, 0xfb, 0xfe, 0x00};
+	const Bytes second {0xa7, 0xad, 0x67, 0x1c, 0x99, 0x77, 0xda, 0xe0}, quiet {0, 0, 0}, quiet_later {0x80, 0, 0}, padding {1, 1};
+	const auto  join = [](std::initializer_list<Bytes> parts) {
+		Bytes all;
+		for (const Bytes& p: parts) all.insert(all.end(), p.begin(), p.end());
+		return all;
+	};
+	constexpr std::array<int, 34> want {0,     36,    20,   84,   82,   3,    622,  521,  -17, -831, -1340, 61,   -569, -819, -590, -3683, -5292,
+	                                    -5290, -3376, -352, -477, -608, -342, -524, -123, 704, 1077, 262,   -903, -972, 788,  3049, 4269,  4097};
+	struct Case {
+		std::array<uint8_t, 4> config;
+		Bytes                  data;
+		int                    channels, loud;
+	};
+	const std::array<Case, 3> cases {{{{0xfe, 0x7c, 0x01, 0xc8}, join({first, second, padding}), 1, 0},
+	                                  {{0xfe, 0x7e, 0x02, 0x08}, join({first, quiet, second, quiet_later}), 2, 0},
+	                                  {{0xfe, 0x7e, 0x02, 0x28}, join({quiet, first, quiet_later, second, padding}), 2, 1}}};
+	for (const Case& c: cases) {
+		const auto    size = static_cast<int>(c.data.size());
+		AjmAt9Decoder decoder(c.channels, 48000, AjmSampleEncoding::S16, 0);
+		const auto    initialized = decoder.Initialize(c.config.data(), c.config.size());
 		AjmSidebandDecAt9CodecInfo info {};
 		decoder.WriteCodecInfo(&info, sizeof(info), initialized);
-		Check(initialized.result == OK && initialized.format.channel_num == channels &&
-		          initialized.format.sampling_frequency == 48000 && info.frame_samples == 256 &&
-		          info.frames_in_super_frame == 4 && info.super_frame_size == 128 &&
-		          config == original,
-		      "ATRAC9 vibration config returned incorrect geometry or changed input");
 		Atrac9CodecInfo parsed {};
-		Check(AjmAt9GetCodecInfo(config.data(), parsed) && parsed.channels == channels &&
-		          parsed.samplingRate == 48000 && parsed.frameSamples == 256 &&
-		          parsed.framesInSuperframe == 4 && parsed.superframeSize == 128,
-		      "vibration codec info differs from decoder metadata");
-
-		// Enlarge the superframe for the synthetic blocks and compare ordinary mono/dual mono.
-		config[2] = 0x0b;
-		Check(decoder.Initialize(config.data(), config.size()).result == OK,
-		      "ATRAC9 fixture initialization failed");
-		config[1] -= 12;
-		auto reference = std::unique_ptr<void, decltype(&Atrac9ReleaseHandle)>(
-		    Atrac9GetHandle(), Atrac9ReleaseHandle);
-		Check(reference != nullptr && Atrac9InitDecoder(reference.get(), config.data()) == 0,
-		      "ATRAC9 reference initialization failed");
-		std::array<uint8_t, 384> encoded {};
-		for (int frame = 0; frame < 4; ++frame) {
-			for (int channel = 0; channel < channels; ++channel) {
-				auto block = encoded.begin() + (frame * channels + channel) * ATRAC9_MONO_BLOCK.size();
-				std::copy(ATRAC9_MONO_BLOCK.begin(), ATRAC9_MONO_BLOCK.end(), block);
-				if (frame != 0) *block |= 0x80;
+		Check(initialized.result == OK && initialized.format.channel_num == static_cast<uint32_t>(c.channels) &&
+		          initialized.format.sampling_frequency == 48000 && info.frame_samples == 256 && info.frames_in_super_frame == 2 &&
+		          info.super_frame_size == c.data.size() && AjmAt9GetCodecInfo(c.config.data(), parsed) && parsed.channels == c.channels &&
+		          parsed.samplingRate == 48000 && parsed.frameSamples == 256 && parsed.framesInSuperframe == 2 && parsed.superframeSize == size,
+		      "ATRAC9 vibration: the stream's properties");
+		std::vector<int16_t> pcm(static_cast<size_t>(2 * 256 * c.channels));
+		for (int pass = 0; pass < 2; pass++) {
+			if (pass != 0) decoder.Reset();
+			const auto decoded = decoder.Decode(c.data.data(), c.data.size(), pcm.data(), pcm.size() * 2, true, nullptr);
+			Check(decoded.result == OK && decoded.frames == 2 && decoded.input_consumed == c.data.size() && decoded.output_written == pcm.size() * 2,
+			      "ATRAC9 vibration: a superframe is decoded and used up, also after a reset");
+			for (int frame = 0; frame < 2; frame++) {
+				for (int k = 0; k < 17; k++) {
+					const int at = (frame * 256 + std::min(k * 16, 255)) * c.channels;
+					Check(std::abs(pcm[static_cast<size_t>(at + c.loud)] - want[static_cast<size_t>(frame * 17 + k)]) <= 1, "ATRAC9 vibration: its samples");
+					Check(c.channels == 1 || pcm[static_cast<size_t>(at + 1 - c.loud)] == 0, "ATRAC9 vibration: the other channel is silent");
+				}
 			}
 		}
-		std::vector<float> actual(4 * 256 * channels), expected(actual.size());
-		size_t offset = 0;
-		for (int frame = 0; frame < 4; ++frame) {
-			int used = 0;
-			Check(Atrac9DecodeF32(reference.get(), encoded.data() + offset,
-			                       expected.data() + frame * 256 * channels, &used, 0) == 0 &&
-			          used == channels * ATRAC9_MONO_BLOCK.size(),
-			      "ATRAC9 reference decoding failed");
-			offset += used;
+		// The same in the other encodings.
+		AjmAt9Decoder      floats(c.channels, 48000, AjmSampleEncoding::Float, 0), wide(c.channels, 48000, AjmSampleEncoding::S32, 0);
+		std::vector<float>   f(pcm.size());
+		std::vector<int32_t> w(pcm.size());
+		Check(floats.Initialize(c.config.data(), 4).result == OK && wide.Initialize(c.config.data(), 4).result == OK &&
+		          floats.Decode(c.data.data(), c.data.size(), f.data(), f.size() * 4, true, nullptr).result == OK &&
+		          wide.Decode(c.data.data(), c.data.size(), w.data(), w.size() * 4, true, nullptr).result == OK,
+		      "ATRAC9 vibration: float and 32-bit samples");
+		for (size_t i = 0; i < pcm.size(); i++) {
+			Check(w[i] == pcm[i] && std::abs(f[i] * 32767.0f - static_cast<float>(pcm[i])) <= 0.51f, "ATRAC9 vibration: the encodings agree");
 		}
-		for (int pass = 0; pass < 2; ++pass) {
-			if (pass != 0) decoder.Reset();
-			const auto decoded = decoder.Decode(encoded.data(), encoded.size(), actual.data(),
-			                                      actual.size() * sizeof(float), true, nullptr);
-			Check(decoded.result == OK && decoded.frames == 4 &&
-			          decoded.input_consumed == encoded.size() &&
-			          decoded.output_written == actual.size() * sizeof(float) &&
-			          actual == expected && std::ranges::any_of(actual, [](float sample) {
-				          return std::abs(sample) > 0.00001f;
-			          }),
-			      "ATRAC9 vibration decoding or reset differs from mono/dual mono");
-		}
-		{
-			auto invalid = original;
-			invalid[0] = 0;
-			Check(decoder.Initialize(invalid.data(), invalid.size()).result != OK &&
-			          !AjmAt9GetCodecInfo(invalid.data(), parsed),
-			      "ATRAC9 vibration accepted an invalid header");
-			invalid = original;
-			invalid[1] |= 1;
-			Check(decoder.Initialize(invalid.data(), invalid.size()).result != OK &&
-			          !AjmAt9GetCodecInfo(invalid.data(), parsed),
-			      "ATRAC9 vibration accepted an unsupported extension");
-		}
+		// A frame that ends too early, and a later frame in the place of the first, are refused and change nothing.
+		At9VibrationDecoder plain;
+		int                 used = 0;
+		Bytes               cut  = c.data;
+		Check(plain.Init(c.config.data()) == 0, "ATRAC9 vibration: the decoder itself");
+		cut[0] |= 0x80;
+		Check(plain.Decode(cut.data(), &used) != 0 && plain.Decode(c.data.data(), &used) == 0 && used < size, "ATRAC9 vibration: the frame's first bit");
+		Check(plain.Decode(c.data.data(), &used) != 0 && plain.Decode(c.data.data() + used, &used) == 0, "ATRAC9 vibration: the second frame's");
+	}
+	// More units than the superframe has bytes for.
+	At9VibrationDecoder          small;
+	const std::array<uint8_t, 4> tiny {0xfe, 0x7c, 0x00, 0x40}; // 3 bytes, one frame
+	const std::array<uint8_t, 3> full {0x1e, 0, 0};
+	int                          used = 0;
+	Check(small.Init(tiny.data()) == 0 && small.Decode(full.data(), &used) != 0 && small.Decode(quiet.data(), &used) == 0 && used == 3,
+	      "ATRAC9 vibration: a frame longer than its superframe");
+	for (const auto& [rate, hz, samples]: {std::array {1, 12000, 64}, std::array {4, 24000, 128}, std::array {7, 48000, 256}}) {
+		const std::array<uint8_t, 4> config {0xfe, static_cast<uint8_t>(rate << 4 | 0xc), 0x01, 0xc8};
+		Atrac9CodecInfo              parsed {};
+		Check(AjmAt9GetCodecInfo(config.data(), parsed) && parsed.samplingRate == hz && parsed.frameSamples == samples, "ATRAC9 vibration: the rates");
+	}
+	for (const auto& bad: {std::array<uint8_t, 4> {0xfe, 0x7d, 0x01, 0xc8}, std::array<uint8_t, 4> {0xfe, 0x5c, 0x01, 0xc8},
+	                       std::array<uint8_t, 4> {0xfe, 0x7c, 0x01, 0xd8}, std::array<uint8_t, 4> {0, 0x7c, 0x01, 0xc8}}) {
+		AjmAt9Decoder   decoder(1, 48000, AjmSampleEncoding::S16, 0);
+		Atrac9CodecInfo parsed {};
+		Check(decoder.Initialize(bad.data(), bad.size()).result != OK && !AjmAt9GetCodecInfo(bad.data(), parsed), "ATRAC9 vibration: config data that is none");
 	}
 }
 
