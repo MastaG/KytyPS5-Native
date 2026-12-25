@@ -625,6 +625,36 @@ int KYTY_SYSV_ABI SaveDataDialogGetResult(void* result) {
 	return OK;
 }
 
+// What the title asks the save-data dialog, which is never shown and answered with its first button, or its first save.
+static void LogSaveBox(const SaveDataDialogParam& p) {
+	// The first words of a block: a type, for a user message a second one, then a text.
+	struct {
+		int32_t     type;
+		int32_t     second;
+		const char* text;
+	} block {};
+	const void* from = p.mode == 2 ? p.user_msg_param : p.mode == 3 ? p.sys_msg_param : p.mode == 4 ? p.error_code_param : p.mode == 5 ? p.prog_bar_param : nullptr;
+	if (from != nullptr) {
+		std::memcpy(&block, from, p.mode == 2 || p.mode == 5 ? sizeof(block) : sizeof(block.type));
+	}
+	const char* kind = p.disp_type == 1 ? "save" : p.disp_type == 2 ? "load" : p.disp_type == 3 ? "delete" : "?";
+	std::string what = "save data (" + std::string(kind) + "), ";
+	switch (p.mode) {
+		case 1: {
+			const auto* items = static_cast<const SaveDataDialogItems*>(p.items);
+			what += "list of " + std::to_string(items != nullptr ? items->dir_names_num : 0) + ", taken '" + g_save_dir_name + "'";
+			break;
+		}
+		case 2: what += "message, buttons " + std::to_string(block.type); break;
+		case 3: what += "message of the console, type " + std::to_string(block.type); break;
+		case 4: what += "error " + std::to_string(static_cast<uint32_t>(block.type)); break;
+		case SAVE_MODE_PROGRESS_BAR: what += "progress bar"; break;
+		default: what += "mode " + std::to_string(p.mode); break;
+	}
+	LogBox(what, p.mode == 2 || p.mode == 5 ? ReadTitleText(block.text) : std::string(), {},
+	       p.mode == SAVE_MODE_PROGRESS_BAR ? "not shown" : "not shown, answered with the first button");
+}
+
 int KYTY_SYSV_ABI SaveDataDialogOpen(const void* param) {
 	PRINT_NAME();
 
@@ -657,6 +687,10 @@ int KYTY_SYSV_ABI SaveDataDialogOpen(const void* param) {
 				}
 			}
 		}
+	}
+
+	if (p != nullptr) {
+		LogSaveBox(*p);
 	}
 
 	g_save_status         = SAVE_STATUS_RUNNING;
@@ -941,7 +975,8 @@ int KYTY_SYSV_ABI MsgDialogTerminate() {
 int KYTY_SYSV_ABI MsgDialogClose() {
 	PRINT_NAME();
 
-	g_status = STATUS_FINISHED;
+	std::unique_lock lock(g_dialog_mutex);
+	SetMessageStatus(STATUS_FINISHED, lock);
 
 	return OK;
 }
@@ -961,6 +996,9 @@ int KYTY_SYSV_ABI MsgDialogProgressBarInc(int target, uint32_t delta) {
 	     "\t delta  = %u\n",
 	     target, delta);
 
+	std::scoped_lock lock(g_dialog_mutex);
+	SetBar(g_message.bar + static_cast<int>(std::min(delta, 100u)));
+
 	return OK;
 }
 
@@ -970,6 +1008,9 @@ int KYTY_SYSV_ABI MsgDialogProgressBarSetValue(int target, uint32_t rate) {
 	LOGF("\t target = %d\n"
 	     "\t rate   = %u\n",
 	     target, rate);
+
+	std::scoped_lock lock(g_dialog_mutex);
+	SetBar(static_cast<int>(std::min(rate, 100u)));
 
 	return OK;
 }
@@ -982,7 +1023,8 @@ int KYTY_SYSV_ABI MsgDialogProgressBarSetMsg(int target, const char* msg) {
 	     target, reinterpret_cast<uint64_t>(msg));
 
 	std::scoped_lock lock(g_dialog_mutex);
-	SetBar(g_message.bar + static_cast<int>(std::min(delta, 100u)));
+	g_message.text = ReadTitleText(msg);
+	g_dialog_revision += MessageShown() ? 1 : 0;
 
 	return OK;
 }
@@ -1021,10 +1063,6 @@ int KYTY_SYSV_ABI ErrorDialogInitialize() {
 	}
 
 	g_error.status = STATUS_INITIALIZED;
-
-	std::scoped_lock lock(g_dialog_mutex);
-	g_message.text = ReadTitleText(msg);
-	g_dialog_revision += MessageShown() ? 1 : 0;
 
 	return OK;
 }
