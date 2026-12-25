@@ -20,6 +20,7 @@
 #include "libs/padData.h"
 #include "libs/padProfiles.h"
 #include "libs/padPorts.h"
+#include "libs/steamPadOrder.h"
 #include "loader/padGlyphs.h"
 
 #include <algorithm>
@@ -261,6 +262,11 @@ static uint32_t g_keyboard_player = 0;
 // Pads that have been used (see ClaimPlayerOneIfSilent). Caller holds g_router_mutex.
 static std::set<int> g_pads_heard;
 
+// Until a pad is used, player 1 is the connected pad that comes first in Steam (PadsJoin; no switch of its own). A pad's
+// slot there, by id. Caller holds g_router_mutex.
+static SteamPadOrder      g_steam_order;
+static std::map<int, int> g_steam_slots;
+
 // The sticks a pad has had near their rest position, a bit an axis (see AxisUsed). Caller holds g_router_mutex.
 static std::map<int, uint32_t> g_pads_rested;
 
@@ -297,6 +303,7 @@ static bool PadIsPinned(int id) {
 static void PadForget(int id) {
 	g_pads_heard.erase(id);
 	g_pads_rested.erase(id);
+	g_steam_slots.erase(id);
 	std::erase(g_pads_pinned, id);
 }
 
@@ -658,6 +665,7 @@ void Initialize() {
 		g_special_ports[i] = std::make_unique<GameController>(i, PAD_PORT_TYPE_SPECIAL);
 	}
 	g_keyboard_player = Config::GetKeyboardPlayer();
+	g_steam_order     = PadsJoin() ? SteamPadOrder::Read() : SteamPadOrder();
 	RefreshPlayers();
 }
 
@@ -686,6 +694,7 @@ void EmergencyShutdown() {
 	g_pad_players.clear();
 	g_pads_heard.clear();
 	g_pads_rested.clear();
+	g_steam_slots.clear();
 	g_pads_pinned.clear();
 	g_pushed_out = {NO_PAD, 0};
 	for (auto& joined: g_joined) {
@@ -1408,6 +1417,18 @@ void Connect(int id) {
 	g_pad_players.emplace_back(id, -1);
 	if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
 		PadProfiles::NotePad(id, SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad), SDL_GetGamepadType(pad));
+		g_steam_slots[id] = g_steam_order.SlotOf(SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad)); // removed in PadForget
+	}
+	// At the start: the pads come in one by one, in no order that means anything.
+	auto first = std::find_if(g_pad_players.begin(), g_pad_players.end(), [](const auto& p) { return p.second == 0; });
+	const auto slot = [](int pad) {
+		const auto it = g_steam_slots.find(pad);
+		return it != g_steam_slots.end() ? it->second : SteamPadOrder::UNKNOWN;
+	};
+	if (g_pads_heard.empty() && first != g_pad_players.end() && !PadIsPinned(first->first) && slot(id) < slot(first->first)) {
+		std::fprintf(stderr, "pad: controller %d is player 1 before controller %d, as in Steam (slot %d)\n", id, first->first, slot(id));
+		first->second               = -1;
+		g_pad_players.back().second = 0;
 	}
 	RefreshPlayers(PadsJoin(), id);
 }

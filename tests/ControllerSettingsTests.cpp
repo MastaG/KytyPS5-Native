@@ -31,6 +31,7 @@ std::vector<int>                    closed_pads;
 std::array<std::array<Uint8, 3>, 6> pad_colors {};
 std::array<bool, 6>                 mono_led {};
 SDL_GamepadType                     fake_type      = SDL_GAMEPAD_TYPE_PS5;
+std::array<std::array<Uint16, 2>, 6> pad_ids {}; // vendor, product
 bool                                grip_supported = false;
 } // namespace
 
@@ -41,6 +42,12 @@ Uint64 GetTicks() {
 SDL_Gamepad* GetGamepadFromID(SDL_JoystickID id) {
 	return id >= 1 && id <= 5 ? reinterpret_cast<SDL_Gamepad*>(static_cast<uintptr_t>(id))
 	                          : nullptr;
+}
+Uint16 GetGamepadVendor(SDL_Gamepad* pad) {
+	return pad_ids[reinterpret_cast<uintptr_t>(pad)][0];
+}
+Uint16 GetGamepadProduct(SDL_Gamepad* pad) {
+	return pad_ids[reinterpret_cast<uintptr_t>(pad)][1];
 }
 SDL_GamepadType GetGamepadType(SDL_Gamepad*) {
 	return fake_type;
@@ -92,6 +99,8 @@ bool GetBooleanProperty(SDL_PropertiesID pad, const char* name, bool) {
 #define SDL_GetTicks                Fake::GetTicks
 #define SDL_GetGamepadFromID        Fake::GetGamepadFromID
 #define SDL_GetGamepadType          Fake::GetGamepadType
+#define SDL_GetGamepadVendor        Fake::GetGamepadVendor
+#define SDL_GetGamepadProduct       Fake::GetGamepadProduct
 #define SDL_RumbleGamepad           Fake::RumbleGamepad
 #define SDL_SendGamepadEffect       Fake::SendGamepadEffect
 #define SDL_SetGamepadLED           Fake::SetGamepadLED
@@ -109,6 +118,8 @@ bool GetBooleanProperty(SDL_PropertiesID pad, const char* name, bool) {
 #undef SDL_GetTicks
 #undef SDL_GetGamepadFromID
 #undef SDL_GetGamepadType
+#undef SDL_GetGamepadVendor
+#undef SDL_GetGamepadProduct
 #undef SDL_RumbleGamepad
 #undef SDL_SendGamepadEffect
 #undef SDL_SetGamepadLED
@@ -1151,6 +1162,52 @@ void TestFirstPadUsedIsPlayerOne() {
 	}
 }
 
+void TestSteamOrder() {
+	using Order = SteamPadOrder;
+	const Order order("[slot 0]\nname=#x\nVID=0x054c\nPID=0x0ce6\nhandle=0x1\ntype=ps5\n\n[slot 1]\r\nVID=0x28de\r\nPID=0x1302\r\n[slot 99]\nVID=0x1\nPID=0x1\n"
+	                  "[slot 2]\nVID=0x045e\nPID=0x0291");
+	Check(order.SlotOf(0x054c, 0x0ce6) == 0 && order.SlotOf(0x28de, 0x1302) == 1 && order.SlotOf(0x28de, 0x1304) == 1 && order.SlotOf(0x045e, 0x0291) == 2,
+	      "a pad's slot in Steam was not found, or a Steam Controller behind its receiver was not");
+	Check(order.SlotOf(0x28de, 0x11ff) == Order::UNKNOWN && order.SlotOf(1, 1) == Order::UNKNOWN && order.SlotOf(0, 0) == Order::UNKNOWN &&
+	          order.SlotOf(0x054c, 0x05c4) == Order::UNKNOWN && Order("").SlotOf(0x054c, 0x0ce6) == Order::UNKNOWN &&
+	          Order("VID=0x054c\nPID=0x0ce6\n[slot x]").SlotOf(0x054c, 0x0ce6) == Order::UNKNOWN,
+	      "a pad Steam has no slot for got one");
+
+	const std::string file = "/tmp/pad_players_tests_steam." + std::to_string(getpid());
+	std::FILE*        f    = std::fopen(file.c_str(), "w");
+	Check(f != nullptr, "no file for Steam's order");
+	std::fputs("[slot 0]\nVID=0x054c\nPID=0x0ce6\n[slot 1]\nVID=0x28de\nPID=0x1302\n", f);
+	std::fclose(f);
+	setenv("SteamVirtualGamepadInfo", file.c_str(), 1);
+	pad_ids[1] = {0x045e, 0x0291}; // the adapter's: not in the file
+	pad_ids[2] = {0x28de, 0x1304};
+	pad_ids[3] = {0x054c, 0x0ce6};
+	pad_ids[4] = {0x054c, 0x0ce6};
+	{
+		Controller controller;
+		Check(PadPlayer(1) == 0, "a pad that is alone is not player 1");
+		Connect(2);
+		Check(PadPlayer(2) == 0 && PadPlayer(1) == -1, "a pad Steam knows did not come before one it does not");
+		Connect(3);
+		Check(PadPlayer(3) == 0 && PadPlayer(2) == -1 && Joined(false), "the first pad in Steam is not player 1");
+		Connect(4);
+		Check(PadPlayer(3) == 0 && PadPlayer(4) == -1, "a second pad of a model took the first one's place");
+		SetButton(2, PAD_BUTTON_CROSS, true);
+		Check(PadPlayer(2) == 0 && PadPlayer(3) == -1, "Steam's order held against the first pad used");
+		Disconnect(3);
+		Connect(3);
+		Check(PadPlayer(2) == 0, "Steam's order took player 1 from a pad in use");
+	}
+	unsetenv("SteamVirtualGamepadInfo");
+	std::remove(file.c_str());
+	{
+		Controller controller;
+		Connect(3);
+		Check(PadPlayer(1) == 0 && PadPlayer(3) == -1, "without Steam's file the pads changed places");
+	}
+	pad_ids = {};
+}
+
 // The game sets the light bar once; the adapter's pad has player 1 then. Later player 1's pad goes off for a while.
 void TestLightBarStaysThePlayers() {
 	Controller controller;
@@ -1273,6 +1330,7 @@ static void TestTriggerEffectRecorded(const char* path) {
 int main() {
 	const std::string record = "/tmp/pad_players_tests_record." + std::to_string(getpid());
 	unsetenv("KYTY_PAD_PLAYERS");
+	setenv("HOME", "/nonexistent", 1); // no Steam of the build host's
 	setenv("KYTY_PAD_RECORD", record.c_str(), 1);
 	setenv("KYTY_PAD_TRACKPADS", "single", 1);
 	Config::Initialize();
@@ -1280,6 +1338,7 @@ int main() {
 	TestJoinAndLeave();
 	TestTakingPlayerOne();
 	TestFirstPadUsedIsPlayerOne();
+	TestSteamOrder();
 	TestLightBarStaysThePlayers();
 	TestPlaceOfAPadThatIsOff();
 	TestKeyboardGivesPlacesBack();
