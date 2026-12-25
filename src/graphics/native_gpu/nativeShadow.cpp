@@ -1855,6 +1855,10 @@ public:
 		static const bool on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_GPU_WORDS") && AfterWaitOn();
 		return on;
 	}
+	// Only a compute buffer's scan asks for the words. Set where the first one gets that far (AcbPassthroughLocked), under
+	// m_mutex: a session that runs none as written (the passthrough off, the ACB thread, no KFD queues, the CU clamp) keeps
+	// no words for nobody. Words written before that are not known; their waits are the CPU's.
+	bool                        m_gpu_words_asked = false;
 	// Its own lock: the scan asks under m_mutex, the tracker thread demotes (AfterWaitCheck).
 	mutable std::mutex          m_gpu_words_mutex;
 	SafeForms::GpuReleasedWords m_gpu_words;
@@ -1967,6 +1971,7 @@ public:
 			return 4ull * dwords <= last.hi - va ? reinterpret_cast<const uint32_t*>(last.base + (va - last.lo)) : nullptr;
 		};
 		if (GpuWordsOn()) {
+			m_gpu_words_asked = true;
 			opt.gpu_elsewhere = [this](uint64_t addr, bool wide, uint32_t function, uint64_t ref, uint64_t mask) {
 				std::lock_guard<std::mutex> lock(m_gpu_words_mutex);
 				return m_gpu_words.Releases(addr, wide, function, ref, mask);
@@ -2326,7 +2331,7 @@ public:
 			return false;
 		}
 		m_pt_dma_unsynced = m_scan_shadow.TakenDmaUnsynced();
-		if (GpuWordsOn()) {
+		if (GpuWordsOn() && m_gpu_words_asked) {
 			// A graphics buffer's releases are what a compute buffer's wait is released by, as often as the other way round.
 			NoteGpuWordsLocked(m_scan_shadow.TakenGpuWrites(), m_pt_spans);
 		}
@@ -3019,7 +3024,7 @@ public:
 		}
 		ledger_part.Translated();
 		frames_part->Translated();
-		if (result.ok && GpuWordsOn()) {
+		if (result.ok && GpuWordsOn() && m_gpu_words_asked) {
 			NoteGpuWordsLocked(result);
 		}
 		if (acb && AcbPassthroughWanted()) {
