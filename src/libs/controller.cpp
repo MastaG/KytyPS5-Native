@@ -47,6 +47,10 @@ constexpr int PAD_HANDLE         = 1;
 constexpr int PAD_HANDLE_SPECIAL = PAD_HANDLE + Config::MAX_PLAYERS;
 static_assert(PAD_HANDLE_SPECIAL + Config::MAX_PLAYERS <= PAD_HANDLE_VR_LEFT);
 
+// The DualSense's touch pad (Linux hid-playstation: 1920 x 1080; the DualShock 4's is 942 high).
+constexpr uint16_t TOUCH_PAD_WIDTH  = 1920;
+constexpr uint16_t TOUCH_PAD_HEIGHT = 1080;
+
 constexpr uint32_t RUMBLE_DURATION_MS = 0xffff;
 constexpr uint32_t RELEASE_FLUSH_MS   = 50;
 
@@ -898,8 +902,8 @@ void GameController::TouchPad(int id, int finger, bool down, float x, float y, b
 			m_next_touch_id = m_next_touch_id == 127 ? 1 : m_next_touch_id + 1;
 		}
 		touch.down = down;
-		touch.x    = static_cast<uint16_t>(std::clamp(x, 0.0f, 1.0f) * 1920.0f);
-		touch.y    = static_cast<uint16_t>(std::clamp(y, 0.0f, 1.0f) * 943.0f);
+		touch.x    = static_cast<uint16_t>(std::clamp(x, 0.0f, 1.0f) * TOUCH_PAD_WIDTH);
+		touch.y    = static_cast<uint16_t>(std::clamp(y, 0.0f, 1.0f) * TOUCH_PAD_HEIGHT);
 		if (id == HOST_INPUT_CONTROLLER_ID && click) {
 			m_state.buttons = down ? m_state.buttons | PAD_BUTTON_TOUCH_PAD
 			                       : m_state.buttons & ~PAD_BUTTON_TOUCH_PAD;
@@ -1997,6 +2001,16 @@ int KYTY_SYSV_ABI PadResetOrientation(int handle) {
 	return OK;
 }
 
+// How far from the centre, of 128, a title should take a stick to be at rest. 13 is second-hand: a PS5 (13.40) was seen to give it, in
+// AnyPS5's notes, read in Project Ariel's. KYTY_PAD_DEAD_ZONE=30 is what Kyty gave before, a value without a source.
+static uint8_t StickDeadZone() {
+	static const uint8_t zone = [] {
+		const char* v = std::getenv("KYTY_PAD_DEAD_ZONE");
+		return static_cast<uint8_t>(v == nullptr || v[0] == '\0' ? 13 : std::clamp(std::atoi(v), 0, 127));
+	}();
+	return zone;
+}
+
 int KYTY_SYSV_ABI PadGetControllerInformation(int handle, PadControllerInformation* info) {
 	PRINT_NAME();
 
@@ -2014,10 +2028,10 @@ int KYTY_SYSV_ABI PadGetControllerInformation(int handle, PadControllerInformati
 	std::memset(info, 0, sizeof(*info));
 
 	info->touch_pixel_density   = 44.86f;
-	info->touch_resolution_x    = 1920;
-	info->touch_resolution_y    = 943;
-	info->stick_dead_zone_left  = controller_get_axis(-32768, 32767, 8000) - 128;
-	info->stick_dead_zone_right = controller_get_axis(-32768, 32767, 8000) - 128;
+	info->touch_resolution_x    = TOUCH_PAD_WIDTH;
+	info->touch_resolution_y    = TOUCH_PAD_HEIGHT;
+	info->stick_dead_zone_left  = StickDeadZone();
+	info->stick_dead_zone_right = StickDeadZone();
 	info->connection_type       = 0;
 	info->connected_count       = static_cast<uint8_t>(std::min(connected_count, 255));
 	info->connected             = connected;
