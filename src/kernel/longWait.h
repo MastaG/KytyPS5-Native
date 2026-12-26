@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <memory>
 
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -30,7 +31,7 @@ inline bool WwatchEnvOn() {
 // when), in a bounded table another thread can read while the waiter is blocked; a deadlocked wait never reaches
 // LongWait's end-of-wait log. 1024 slots of 64 bytes, taken by a thread at its first wait and given back when it exits;
 // a thread that finds the table full is counted and not recorded. Waits nest (a condition wait's re-lock is its own
-// mutex_lock wait; the end restores the outer one). Off: one static load per wait.
+// mutex_lock wait; the end restores the outer one). Off: nothing (LongWait looks at one flag for both).
 struct WaitStateValue {
 	const char* kind   = nullptr;
 	const void* object = nullptr;
@@ -181,21 +182,24 @@ class LongWait {
 public:
 	using Describe = int (*)(const void* arg, char* text, size_t size);
 
-	LongWait(const char* kind, const void* object, const void* caller, uint64_t detail = 0)
-	    : m_kind(kind), m_object(object), m_caller(caller), m_detail(detail) {
-		if (Threshold() > 0.0) {
-			m_t0 = Now();
+	// Every lock and wait of the title comes through here. With both switches off that is one load and one compare: the
+	// fields stay unset, and nothing reads them.
+	[[gnu::always_inline]] LongWait(const char* kind, const void* object, const void* caller, uint64_t detail = 0) {
+		if (Off()) [[likely]] {
+			m_on = false;
+		} else {
+			Begin(kind, object, caller, detail);
 		}
-		if (WaitState::On()) {
-			m_ws      = true;
-			m_ws_t0   = m_t0 != 0.0 ? m_t0 : WaitState::NowCoarse();
-			m_ws_prev = WaitState::Set({kind, object, caller, detail, m_ws_t0});
+	}
+	[[gnu::always_inline]] ~LongWait() {
+		if (m_on) [[unlikely]] {
+			End();
 		}
 	}
 	// The wait table's object once the call has resolved it (PthreadStaticObjects::CreateObject returns the same variable
 	// today; kept so the table follows the object the lock actually uses).
 	void SetWaitObject(const void* object) {
-		if (m_ws) {
+		if (m_on && m_ws) [[unlikely]] {
 			(void)WaitState::Set({m_kind, object, m_caller, m_detail, m_ws_t0});
 		}
 	}
@@ -203,11 +207,46 @@ public:
 	LongWait& operator=(const LongWait&) = delete;
 	// What the wait returned, described when it is logged (an event queue's events).
 	void SetDescribe(Describe describe, const void* arg) {
-		m_describe = describe;
-		m_arg      = arg;
+		if (m_on) [[unlikely]] {
+			m_describe = describe;
+			m_arg      = arg;
+		}
 	}
 	// A signal, broadcast, unlock or trigger on a traced object.
-	static void NoteSignal(const char* kind, const void* object, const void* caller, uint64_t detail = 0) {
+	[[gnu::always_inline]] static void NoteSignal(const char* kind, const void* object, const void* caller, uint64_t detail = 0) {
+		if (!Off()) [[unlikely]] {
+			Note(kind, object, caller, detail);
+		}
+	}
+
+private:
+	enum : uint8_t { kUnread, kOff, kOn };
+	static inline constinit std::atomic<uint8_t> s_state {kUnread}; // whether KYTY_LONG_WAITS or the W watch is on, read at the first wait
+	static bool Off() { return s_state.load(std::memory_order_relaxed) == kOff; }
+	static bool Read() {
+		const bool on = Threshold() > 0.0 || WaitState::On();
+		s_state.store(on ? kOn : kOff, std::memory_order_relaxed);
+		return on;
+	}
+	[[gnu::noinline, gnu::cold]] void Begin(const char* kind, const void* object, const void* caller, uint64_t detail) {
+		m_on = Read();
+		if (!m_on) {
+			return;
+		}
+		m_kind     = kind;
+		m_object   = object;
+		m_caller   = caller;
+		m_detail   = detail;
+		m_t0       = Threshold() > 0.0 ? Now() : 0.0;
+		m_describe = nullptr;
+		m_arg      = nullptr;
+		m_ws       = WaitState::On();
+		if (m_ws) {
+			m_ws_t0 = m_t0 != 0.0 ? m_t0 : WaitState::NowCoarse();
+			std::construct_at(&m_ws_prev, WaitState::Set({kind, object, caller, detail, m_ws_t0}));
+		}
+	}
+	[[gnu::noinline, gnu::cold]] static void Note(const char* kind, const void* object, const void* caller, uint64_t detail) {
 		if (Threshold() <= 0.0) {
 			return;
 		}
@@ -227,7 +266,7 @@ public:
 		             static_cast<unsigned long long>(detail));
 	}
 
-	~LongWait() {
+	[[gnu::noinline, gnu::cold]] void End() {
 		if (m_ws) {
 			(void)WaitState::Set(m_ws_prev);
 		}
@@ -254,7 +293,6 @@ public:
 		             what[0] != '\0' ? " " : "", what);
 	}
 
-private:
 	struct Signal {
 		std::atomic<double> time {0.0};
 		const void*         object = nullptr;
@@ -332,16 +370,19 @@ private:
 		return static_cast<double>(ts.tv_sec) + static_cast<double>(ts.tv_nsec) * 1e-9;
 	}
 
+	bool        m_on; // the fields below are set only when it is
+	bool        m_ws;
 	const char* m_kind;
 	const void* m_object;
 	const void* m_caller;
 	uint64_t    m_detail;
-	double      m_t0       = 0.0;
-	Describe    m_describe = nullptr;
-	const void* m_arg      = nullptr;
-	bool           m_ws    = false;
-	double         m_ws_t0 = 0.0;
-	WaitStateValue m_ws_prev;
+	double      m_t0;
+	Describe    m_describe;
+	const void* m_arg;
+	double      m_ws_t0;
+	union {
+		WaitStateValue m_ws_prev;
+	};
 };
 
 } // namespace Libs::LibKernel

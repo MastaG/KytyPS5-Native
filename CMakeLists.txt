@@ -446,6 +446,10 @@ target_include_directories(scalar_provenance_tests PRIVATE ${inc_headers})
 
 add_executable(build_flags_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/BuildFlagsTests.cpp")
 
+# KYTY_LONG_WAITS and the W watch's wait table: nothing when off, the same lines and entries when on.
+add_executable(long_wait_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LongWaitTests.cpp")
+target_include_directories(long_wait_tests PRIVATE ${inc_headers})
+
 # The physical-memory plan: the console split, the Trinity bonus and KYTY_DIRECT_MEMORY_MB.
 add_executable(memory_budget_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/MemoryBudgetTests.cpp")
@@ -1011,6 +1015,7 @@ if(BUILD_TESTING)
 	add_test(NAME avplayer_nv12 COMMAND $<TARGET_FILE:avplayer_nv12_tests>)
 	add_test(NAME page_manager COMMAND $<TARGET_FILE:page_manager_tests>)
 	add_test(NAME build_flags COMMAND $<TARGET_FILE:build_flags_tests>)
+	add_test(NAME long_wait COMMAND $<TARGET_FILE:long_wait_tests>)
 	add_test(NAME archive_file COMMAND $<TARGET_FILE:archive_file_tests>)
 	add_test(NAME direct_read COMMAND $<TARGET_FILE:direct_read_tests>)
 	add_test(NAME trophy_system COMMAND $<TARGET_FILE:trophy_system_tests>)
@@ -1176,6 +1181,7 @@ if(BUILD_TESTING)
 		avplayer_nv12_tests
 		page_manager_tests
 		build_flags_tests
+		long_wait_tests
 		archive_file_tests
 		direct_read_tests
 		trophy_system_tests
