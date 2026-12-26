@@ -1353,9 +1353,10 @@ static void GetDynDataOs(Elf64* elf, T* out, Elf64_Sxword tag) {
 }
 
 template <class T>
-static void GetDynData(Elf64* elf, uint64_t base_vaddr, T* out, Elf64_Sxword tag) {
-	if (const auto* dyn = elf->GetDynValue(tag); dyn != nullptr) {
-		*out = reinterpret_cast<T>(base_vaddr + dyn->d_un.d_ptr);
+static void GetDynData(Program* program, T* out, Elf64_Sxword tag) {
+	if (const auto* dyn = program->elf->GetDynValue(tag); dyn != nullptr) {
+		auto* kept = program->link_tables.At(dyn->d_un.d_ptr);
+		*out       = kept != nullptr ? reinterpret_cast<T>(kept) : reinterpret_cast<T>(program->base_vaddr + dyn->d_un.d_ptr);
 	}
 }
 
@@ -2491,6 +2492,36 @@ void RuntimeLinker::DeleteTls(Program* program, int thread_id) {
 
 constexpr uint64_t GUEST_PAGE_SIZE = 0x4000;
 
+// Whether segment `n` holds link tables alone: no access right at all, and nothing in it that a title or the loader reads in the title's memory.
+static bool HoldsLinkTablesAlone(const Elf64_Ehdr* ehdr, const Elf64_Phdr* phdr, Elf64_Half n) {
+	const auto& s = phdr[n];
+	if (s.p_type != PT_LOAD || s.p_flags != 0) {
+		return false;
+	}
+	for (Elf64_Half i = 0; i < ehdr->e_phnum; i++) {
+		const auto& o = phdr[i];
+		if (i != n && o.p_type != PT_DYNAMIC && o.p_memsz != 0 && o.p_vaddr < s.p_vaddr + s.p_memsz && s.p_vaddr < o.p_vaddr + o.p_memsz &&
+		    (o.p_type == PT_LOAD || o.p_type == PT_OS_RELRO || o.p_type == PT_TLS || o.p_type == PT_OS_PROCPARAM || o.p_type == PT_GNU_EH_FRAME)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+// A module's link tables stay in the loader's memory (loader/linkTables.h). KYTY_LINK_TABLES_APART=0 (read once): they are copied into the title's
+// memory, over the rest of its last writable page.
+static bool LinkTablesApart() {
+	static const bool on = [] {
+		const char* v = std::getenv("KYTY_LINK_TABLES_APART");
+		const bool  o = v == nullptr || std::strcmp(v, "0") != 0;
+		if (!o) {
+			std::fprintf(stderr, "loader: KYTY_LINK_TABLES_APART=0: link tables are copied into the title's memory\n");
+		}
+		return o;
+	}();
+	return on;
+}
+
 static uint64_t CalcBaseSize(const Elf64_Ehdr* ehdr, const Elf64_Phdr* phdr) {
 	uint64_t base_size = 0;
 	for (Elf64_Half i = 0; i < ehdr->e_phnum; i++) {
@@ -2617,10 +2648,22 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 			     i, segment_addr, i, segment_file_size, i, segment_memory_size, i,
 			     magic_enum::enum_name(mode));
 
-			program->elf->LoadSegment(segment_addr, phdr[i].p_offset, segment_file_size);
-
 			bool skip_protect = (phdr[i].p_type == PT_LOAD && is_next_gen &&
 			                     mode == Common::VirtualMemory::Mode::NoAccess);
+
+			const bool apart = skip_protect && LinkTablesApart() && HoldsLinkTablesAlone(ehdr, phdr, i);
+			if (skip_protect && LinkTablesApart() && !apart) {
+				std::fprintf(stderr, "loader: %s: segment %d is not link tables alone, it stays in the title's memory\n",
+				             Common::PathToString(program->file_name.filename()).c_str(), i);
+			}
+			if (apart) {
+				EXIT_IF(segment_file_size > phdr[i].p_memsz);
+				std::vector<uint8_t> tables(phdr[i].p_memsz);
+				program->elf->LoadSegment(reinterpret_cast<uint64_t>(tables.data()), phdr[i].p_offset, segment_file_size);
+				program->link_tables.Add(phdr[i].p_vaddr, std::move(tables));
+			} else {
+				program->elf->LoadSegment(segment_addr, phdr[i].p_offset, segment_file_size);
+			}
 
 			if (Common::VirtualMemory::IsExecute(mode)) {
 				PatchProgram(program, segment_addr, segment_memory_size);
@@ -2765,6 +2808,43 @@ void RuntimeLinker::DeleteProgram(Program* p) {
 	}
 }
 
+// Why a module's tables cannot be kept apart; null: they can. Looked at before they are used: each one ends in its segment, what they name is
+// inside them, and nothing that belongs into the title's memory was kept with them.
+static const char* LinkTablesUnfit(Program* program) {
+	auto*       elf   = program->elf.get();
+	const auto& kept  = program->link_tables;
+	const auto& info  = *program->dynamic_info;
+	const auto  whole = [&](Elf64_Sxword tag, uint64_t size) {
+		const auto* dyn = elf->GetDynValue(tag);
+		return dyn == nullptr || !kept.Touches(dyn->d_un.d_ptr, 1) || kept.Holds(dyn->d_un.d_ptr, size);
+	};
+	if (!whole(DT_STRTAB, info.str_table_size) || !whole(DT_SYMTAB, info.symbol_table_total_size) ||
+	    !whole(DT_JMPREL, info.jmprela_table_size) || !whole(DT_RELA, info.rela_table_total_size)) {
+		return "a table does not end in its segment";
+	}
+	if (const char* fault = LinkTablesFault<Elf64_Sym, Elf64_Rela>(info.str_table, info.str_table_size, info.symbol_table, info.symbol_table_total_size,
+	                                                               {{info.rela_table, info.rela_table_total_size},
+	                                                                {info.jmprela_table, info.jmprela_table_size}});
+	    fault != nullptr) {
+		return fault;
+	}
+	for (const auto tag: {DT_SONAME, DT_OS_NEEDED_MODULE, DT_OS_NEEDED_MODULE_1, DT_OS_MODULE_INFO, DT_OS_MODULE_INFO_1, DT_OS_IMPORT_LIB,
+	                      DT_OS_IMPORT_LIB_1, DT_OS_EXPORT_LIB, DT_OS_EXPORT_LIB_1}) {
+		for (const auto* dyn: elf->GetDynList(tag)) {
+			if ((dyn->d_un.d_val & 0xffffffffu) >= info.str_table_size) {
+				return "a module's name is outside";
+			}
+		}
+	}
+	if (kept.Touches(info.init_array_vaddr, info.init_array_size) || kept.Touches(info.fini_array_vaddr, info.fini_array_size) ||
+	    kept.Touches(info.preinit_array_vaddr, info.preinit_array_size)) {
+		return "a list of start functions is among the tables";
+	}
+	bool written = false;
+	ForEachRelocation(program, [&](const Elf64_Rela* r, uint32_t /*index*/, bool /*jmprela*/) { written = written || kept.Touches(r->r_offset, 8); });
+	return written ? "a relocation writes into the tables" : nullptr;
+}
+
 void RuntimeLinker::ParseProgramDynamicInfo(Program* program) {
 	KYTY_PROFILER_FUNCTION();
 
@@ -2778,20 +2858,20 @@ void RuntimeLinker::ParseProgramDynamicInfo(Program* program) {
 
 	EXIT_NOT_IMPLEMENTED(elf->HasDynValue(DT_OS_HASH) && elf->HasDynValue(DT_HASH));
 	GetDynDataOs(elf, &program->dynamic_info->hash_table, DT_OS_HASH);
-	GetDynData(elf, program->base_vaddr, &program->dynamic_info->hash_table, DT_HASH);
+	GetDynData(program, &program->dynamic_info->hash_table, DT_HASH);
 	GetDynValue(elf, &program->dynamic_info->hash_table_size, DT_OS_HASHSZ);
 
 	EXIT_NOT_IMPLEMENTED(elf->HasDynValue(DT_OS_STRTAB) && elf->HasDynValue(DT_STRTAB));
 	EXIT_NOT_IMPLEMENTED(elf->HasDynValue(DT_OS_STRSZ) && elf->HasDynValue(DT_STRSZ));
 	GetDynDataOs(elf, &program->dynamic_info->str_table, DT_OS_STRTAB);
-	GetDynData(elf, program->base_vaddr, &program->dynamic_info->str_table, DT_STRTAB);
+	GetDynData(program, &program->dynamic_info->str_table, DT_STRTAB);
 	GetDynValue(elf, &program->dynamic_info->str_table_size, DT_OS_STRSZ);
 	GetDynValue(elf, &program->dynamic_info->str_table_size, DT_STRSZ);
 
 	EXIT_NOT_IMPLEMENTED(elf->HasDynValue(DT_OS_SYMTAB) && elf->HasDynValue(DT_SYMTAB));
 	EXIT_NOT_IMPLEMENTED(elf->HasDynValue(DT_OS_SYMENT) && elf->HasDynValue(DT_SYMENT));
 	GetDynDataOs(elf, &program->dynamic_info->symbol_table, DT_OS_SYMTAB);
-	GetDynData(elf, program->base_vaddr, &program->dynamic_info->symbol_table, DT_SYMTAB);
+	GetDynData(program, &program->dynamic_info->symbol_table, DT_SYMTAB);
 	GetDynValue(elf, &program->dynamic_info->symbol_table_total_size, DT_OS_SYMTABSZ);
 	GetDynValue(elf, &program->dynamic_info->symbol_table_entry_size, DT_OS_SYMENT);
 	GetDynValue(elf, &program->dynamic_info->symbol_table_entry_size, DT_SYMENT);
@@ -2815,18 +2895,29 @@ void RuntimeLinker::ParseProgramDynamicInfo(Program* program) {
 		EXIT_NOT_IMPLEMENTED(elf->HasDynValue(DT_OS_JMPREL) && elf->HasDynValue(DT_JMPREL));
 		EXIT_NOT_IMPLEMENTED(elf->HasDynValue(DT_OS_PLTRELSZ) && elf->HasDynValue(DT_PLTRELSZ));
 		GetDynDataOs(elf, &program->dynamic_info->jmprela_table, DT_OS_JMPREL);
-		GetDynData(elf, program->base_vaddr, &program->dynamic_info->jmprela_table, DT_JMPREL);
+		GetDynData(program, &program->dynamic_info->jmprela_table, DT_JMPREL);
 		GetDynValue(elf, &program->dynamic_info->jmprela_table_size, DT_OS_PLTRELSZ);
 		GetDynValue(elf, &program->dynamic_info->jmprela_table_size, DT_PLTRELSZ);
 	}
 
 	EXIT_NOT_IMPLEMENTED(elf->HasDynValue(DT_OS_RELA) && elf->HasDynValue(DT_RELA));
 	GetDynDataOs(elf, &program->dynamic_info->rela_table, DT_OS_RELA);
-	GetDynData(elf, program->base_vaddr, &program->dynamic_info->rela_table, DT_RELA);
+	GetDynData(program, &program->dynamic_info->rela_table, DT_RELA);
 	GetDynValue(elf, &program->dynamic_info->rela_table_total_size, DT_OS_RELASZ);
 	GetDynValue(elf, &program->dynamic_info->rela_table_total_size, DT_RELASZ);
 	GetDynValue(elf, &program->dynamic_info->rela_table_entry_size, DT_OS_RELAENT);
 	GetDynValue(elf, &program->dynamic_info->rela_table_entry_size, DT_RELAENT);
+	if (const char* fault = program->link_tables.Empty() ? nullptr : LinkTablesUnfit(program); fault != nullptr) {
+		// As without the switch: the tables go into the title's memory, and what points to them is worked out again.
+		std::fprintf(stderr, "loader: %s: %s; its link tables stay in the title's memory\n",
+		             Common::PathToString(program->file_name.filename()).c_str(), fault);
+		program->link_tables.GiveBack([program](uint64_t vaddr, const std::vector<uint8_t>& bytes) {
+			std::memcpy(reinterpret_cast<void*>(program->base_vaddr + vaddr), bytes.data(), bytes.size());
+		});
+		program->dynamic_info.reset();
+		ParseProgramDynamicInfo(program);
+		return;
+	}
 	EXIT_NOT_IMPLEMENTED(program->dynamic_info->rela_table_total_size % sizeof(Elf64_Rela) != 0 ||
 	                     program->dynamic_info->jmprela_table_size % sizeof(Elf64_Rela) != 0);
 	const auto rela_count = program->dynamic_info->rela_table_total_size / sizeof(Elf64_Rela);
