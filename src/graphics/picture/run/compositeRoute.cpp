@@ -4,6 +4,7 @@
 #include <memory>
 
 #include "graphics/picture/adapters/capturedFrame.h"
+#include "graphics/picture/adapters/composite/effectsPass.h"
 #include "graphics/picture/adapters/composite/handover.h"
 #include "graphics/picture/adapters/composite/lastPassDraw.h"
 #include "graphics/picture/adapters/composite/otherPass.h"
@@ -60,6 +61,41 @@ bool Frames::TakeComposite(uint64_t packet, uint64_t ps, const uint32_t* ud, uin
 	handover_.PassEnds();
 	return taken;
 }
+// The game's TAA has run for the effects, and this draw puts them and the scene together: it gets the TAA's input, the raw scene. (That nothing draws over it
+// in between is a fact of the title, which its profile vouches for by naming the pass.) It stays as it is where it reads something else than the TAA's result or
+// cannot be read; the upscaler then gets the resolved scene. So it does when the upscaler has stopped: nobody would smooth the raw one.
+bool Frames::TakeEffectsPass(uint64_t ps, const uint32_t* ud, uint32_t have, uint64_t* table, WrittenNow written) {
+	const auto& last = title_.Profile().last_pass;
+	if (!last || !choices_.UpscalesAtLastPass() || !effects_pass_.Is(ps, last->effects)) return false;
+	const QuietLock lock(mutex_);
+	const auto*     taa = handover_.RawScene();
+	if (taa == nullptr || !page_.Page().Ready() || !upscaler_.Session().Running()) return false;
+	const LastPassChange change(*this, written);
+	const auto           read  = Composite::ReadEffectsTable(ud, have, last->effects);
+	const auto&          made  = taa->res[kOutput].t;
+	const bool           reads = read && read->scene.Base40() == made.Base40() && Gpu::SizeOf(read->scene) == Gpu::SizeOf(made);
+	if (!reads) {
+		if (told_.effects_refused()) {
+			LogJson("{\"event\":\"effects_pass_refused\",\"why\":\"%s\",\"scene\":\"0x%llx\",\"taa_output\":\"0x%llx\"}",
+			        read ? "it reads another scene" : "its table could not be read", read ? Ull(read->scene.Base40()) : 0ull, Ull(made.Base40()));
+		}
+		return false;
+	}
+	*table = Composite::WriteEffectsTable(page_.Page(), static_cast<uint32_t>(taa->id % Gpu::kSlots), *read, last->effects, taa->res[kColor].t);
+	if (told_.effects()) {
+		LogJson("{\"event\":\"effects_from_taa\",\"invocation\":%llu,\"raw\":\"0x%llx\",\"taa_output\":\"0x%llx\"}", Ull(taa->id),
+		        Ull(taa->res[kColor].t.Base40()), Ull(made.Base40()));
+	}
+	handover_.RawSceneTaken();
+	return true;
+}
+// At the last pass: a frame whose raw scene nobody has taken is upscaled from the game's resolved one, which is softer.
+void Frames::NoteEffectsPass() {
+	if (handover_.RawScene() == nullptr) return;
+	if (const unsigned n = told_.effects_missed.fetch_add(1); n < 3 || n % 600 == 0) {
+		LogJson("{\"event\":\"effects_pass_missed\",\"invocation\":%llu,\"count\":%u}", Ull(handover_.ArmedId()), n + 1);
+	}
+}
 // The frame whose TAA was handed on, now with its scene. Nothing: this draw shows the game's own.
 bool Frames::TakeLastPass(const Taa::Pass& draw, Composite::LastPass pass, Boundary* out, uint64_t* replacement_ud, WrittenNow written) {
 	const auto&    title = title_.Profile();
@@ -74,6 +110,7 @@ bool Frames::TakeLastPass(const Taa::Pass& draw, Composite::LastPass pass, Bound
 	const auto in    = last_pass_reader_.Read(draw.ud, draw.have, title, {scene.scene_format, Titles::LevelSize(level)}, handover_.Armed(), MonoSec());
 	if (!in) return false;
 	if (in->reused) Taa().CompositeReused();
+	NoteEffectsPass();
 	const bool strict = title_.ExactInputs() != nullptr;
 	const auto frame  = handover_.Take({.packet = draw.packet, .shader = draw.shader, .scene = in->scene, .scene_at = in->scene_at, .level = level, .strict = strict,
 	                                    .display_scene = scene.display_colours, .upscaler_flags = upscaler_.Flags()},

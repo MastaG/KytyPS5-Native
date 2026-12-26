@@ -28,6 +28,7 @@ PassRoles::PassRoles(const Facts::TitleProfile& p) {
 	if (p.last_pass) {
 		Add(p.last_pass->sdr.shader, Cut::Every, "last pass");
 		if (p.last_pass->hdr) Add(p.last_pass->hdr->shader, Cut::Every, "last pass, HDR");
+		Add(p.last_pass->effects.shader, Cut::Every, "effects");
 	}
 	Add(p.pssr.scene_pass.shader_hash, Cut::Every, "pssr scene");
 	// The passes that draw the scene before its UI: frame generation copies one picture a frame.

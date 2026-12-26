@@ -73,6 +73,8 @@ with `native_gpu/`, `guest_gpu/` or `presentation/`.
 4. RECORD, `run/frames.cpp`, the frames' lock held. The commands get to the pass that the frame waits for. `frameFit` says whether its images fit the
    upscaler's, `writerChoice` who writes the picture. An upscaler starts here when there is none, on a thread of its own. Where it works at the game's last pass
    (`adapters/composite/`), the frame is handed on to that pass (`run/compositeRoute.cpp`).
+   The game's TAA still runs there where the profile names the pass that puts the scene and its effects together (`adapters/composite/effectsPass`): the
+   effects are made from the TAA's result, and that pass gets the raw scene for the upscaler.
 5. RECORD, `adapters/frameCommands` and `adapters/guideCopy`. Words go into the game's commands: copies of the images for the upscaler, copies of depth and
    motion for frame generation (the guides), an end mark, a gate, and the copy of the picture back. `run/inFlight.cpp` hands the frame to the frame worker.
    The commands after the gate stay with the CPU until it opens (`native_gpu/nativeShadow.cpp`). A translation that is thrown away, to be made once more or

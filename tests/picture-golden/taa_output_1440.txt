@@ -11,7 +11,7 @@ title PPSA01341 01.007.000
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"sharpen","step":-1,"to":"game","upscaler":"FSR 3.1.4 (Kyty)","cas":0}
   log: {"event":"settings","upscaler":"FSR 3.1.4 (Kyty)","auto":0,"preset":"Dynamic (game)","level":-1,"output_h":1440,"sharpness":-1,"framegen":"Off"}
 
@@ -22,7 +22,7 @@ title PPSA01341 01.007.000
   asked for: start yes, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 2
   helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":0,"mismatches":0}
 
 [the helper starts]
@@ -114,7 +114,7 @@ title PPSA01341 01.007.000
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 1
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight: 61; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
 
 [the menu looks]
   the menu's line: 
@@ -122,4 +122,4 @@ title PPSA01341 01.007.000
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight: 61; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0

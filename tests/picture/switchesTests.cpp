@@ -48,6 +48,7 @@ const Switch kSwitches[] = {
     {"KYTY_UPSCALER_COMPOSITE_KEEP_TAA", "1", "0", [](const Switches& s) { return s.taa.keep_always; }, false},
     {"KYTY_UPSCALER_KEEP_TAA_HASHES", "1", "0", [](const Switches& s) { return s.taa.keep_by_pass; }, false},
     {"KYTY_UPSCALER_LIVE_FOLLOW", "0", "1", [](const Switches& s) { return s.taa.follow_size; }, true},
+    {"KYTY_UPSCALER_EFFECTS_FROM_TAA", "0", "1", [](const Switches& s) { return s.taa.steady_effects; }, true},
     {"KYTY_UPSCALER_EXACT_INPUTS", "0", "1", [](const Switches& s) { return s.taa.exact_inputs; }, true},
     {"KYTY_PSSR_CB_SIL", "1", "0", [](const Switches& s) { return s.pssr.repair_shadows; }, false},
     {"KYTY_PSSR_TONEMAP_BRIDGE", "1", "0", [](const Switches& s) { return s.pssr.tonemap; }, false},
