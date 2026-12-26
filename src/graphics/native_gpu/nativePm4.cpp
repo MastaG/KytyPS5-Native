@@ -9541,6 +9541,22 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				if (labels && !cond.active && body_count >= 1 && bptr[0] >= 3 && bptr[0] <= 4 && NativeUpscaler::TaaWanted()) {
 					NativeUpscaler::NoteKeepTaaShader(raster_ps, false);
 				}
+				// The pass that puts the scene and the effects made from the title's TAA together: it reads the raw scene (adapters/composite/effectsPass.h).
+				uint32_t effects_user = 0;
+				bool     effects      = false;
+				if (!skipped && !m_compute_ring && labels && !cond.active && body_count >= 1 && bptr[0] == 3 && NativeUpscaler::TaaWanted()) {
+					uint32_t ud[16] {}, have = 0;
+					for (uint32_t i = 0; i < 16; ++i) {
+						if (const uint32_t* v = sh.Find(0x00Cu + i); v != nullptr) { ud[i] = *v; have |= 1u << i; }
+					}
+					uint64_t table = 0;
+					effects        = NativeUpscaler::TakeEffectsPass(raster_ps, ud, have, &effects_user, &table);
+					if (effects) {
+						ScanShadowFeature(kScanFeatComposite);
+						EmitSet(body, IT_SET_SH_REG, 0x00Cu + effects_user, static_cast<uint32_t>(table), false);
+						EmitSet(body, IT_SET_SH_REG, 0x00Du + effects_user, static_cast<uint32_t>(table >> 32u), false);
+					}
+				}
 				if (!skipped && labels && !cond.active && body_count >= 1 && bptr[0] >= 3 && bptr[0] <= 6 && NativeUpscaler::TaaWanted() &&
 				    NativeUpscaler::CompositeDrawCount(bptr[0])) {
 					uint32_t ud[16] {}, have = 0;
@@ -9714,6 +9730,10 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					                                  (static_cast<uint64_t>(reg(cx, kCbColor0Base)) << 8u) |
 					                                      (static_cast<uint64_t>(reg(cx, kCbColor0BaseExt) & 0xffu) << 40u),
 					                                  (reg(cx, kCbColor0Info) >> 2u) & 0x1fu);
+				}
+				if (effects) { // (the title's table again)
+					EmitSet(body, IT_SET_SH_REG, 0x00Cu + effects_user, PatchSh(0x00Cu + effects_user, reg(sh, 0x00Cu + effects_user)), false);
+					EmitSet(body, IT_SET_SH_REG, 0x00Du + effects_user, PatchSh(0x00Du + effects_user, reg(sh, 0x00Du + effects_user)), false);
 				}
 				if (composite_ud != 0) {
 					EmitSet(body, IT_SET_SH_REG, 0x00Cu + composite_user, PatchSh(0x00Cu + composite_user, reg(sh, 0x00Cu + composite_user)), false);

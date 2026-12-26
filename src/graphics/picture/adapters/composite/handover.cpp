@@ -39,7 +39,7 @@ bool ExactCopies(const CapturedFrame& s, const Planes& have) {
 
 void Handover::PutBack(const State& state) {
 	s_ = state;
-	taa_kept_.store(state.kept, std::memory_order_relaxed);
+	resolved_.store(state.resolved, std::memory_order_relaxed);
 	turn_++;
 }
 
@@ -61,8 +61,15 @@ void Handover::Arm(std::shared_ptr<const CapturedFrame> taa, Copies copies, bool
 	s_.taa       = std::move(taa);
 	s_.copies    = copies;
 	s_.copies_of = s_.taa->id;
-	s_.kept      = kept;
-	taa_kept_.store(kept, std::memory_order_relaxed);
+	s_.resolved    = kept;
+	s_.raw_offered = false;
+	resolved_.store(kept, std::memory_order_relaxed);
+	turn_++;
+}
+void Handover::RawSceneTaken() {
+	s_.raw_offered = false;
+	s_.resolved    = false;
+	resolved_.store(false, std::memory_order_relaxed);
 	turn_++;
 }
 
@@ -108,7 +115,7 @@ std::optional<CapturedFrame> Handover::Take(const Pass& pass, const UpscalerImag
 	s.res[kOutput].handle = 0;
 	s.n.output            = {upscaler.plane[kOutput].w, upscaler.plane[kOutput].h};
 	s.n.output_scale      = 1.0f; // (the scene has been exposed)
-	if (TaaKept()) s.n.jitter[0] = s.n.jitter[1] = 0.0f;
+	if (SceneResolved()) s.n.jitter[0] = s.n.jitter[1] = 0.0f;
 	const double elapsed = s_.time == 0 ? 0 : now - s_.time;
 	s.n.frame_ms         = elapsed > 0.001 && elapsed < kPause ? static_cast<float>(elapsed * 1000) : 16.6667f;
 	s_.next                = {s_.frames, static_cast<uint64_t>(pass.level + 1), s.n.render.w, s.n.render.h, now};

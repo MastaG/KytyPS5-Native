@@ -10,7 +10,7 @@ title PPSA01341 01.007.000
   asked for: start yes, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 2
   helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":0,"mismatches":0}
 
 [the helper starts]
@@ -102,7 +102,7 @@ title PPSA01341 01.007.000
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 1
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight: 61; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"runtime_check","rejected":"output is its colour input (a pass in place, not a temporal resolve)"}
 
 [frame 62: a depth image the profile does not know]
@@ -112,7 +112,7 @@ title PPSA01341 01.007.000
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight: 61; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"runtime_check","rejected":"TAA r_input_depth format 13, profile says 22"}
 
 [frame 63: a jitter of many pixels]
@@ -121,7 +121,7 @@ title PPSA01341 01.007.000
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight: 61; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"runtime_check","rejected":"the jitter read is 2560, 0 pixels, more than 2"}
 
 [frame 64: tables that cannot be read]
@@ -131,7 +131,7 @@ title PPSA01341 01.007.000
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 2560x1440
   frames waiting:; in flight: 61; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"runtime_check","rejected":"TAA r_input_color_jittered could not be read"}
 
 [frame 65: the TAA is itself again]
@@ -204,4 +204,4 @@ title PPSA01341 01.007.000
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 3840x2160
   frames waiting:; in flight: 61 62; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
