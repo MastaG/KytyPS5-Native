@@ -2608,9 +2608,9 @@ public:
 	}
 
 	void ScanShadowNote(std::span<const uint32_t> buf, bool acb, bool agr, std::function<bool()> part = {}) {
-		// KYTY_NATIVE_GPU_KEEP_RANGES (live; off): look-ups of guest addresses keep their last ranges until a mapping changes (GpuMappingIndex::Lookup,
+		// KYTY_NATIVE_GPU_KEEP_RANGES (live; on, 0 turns it off): look-ups of guest addresses keep their last ranges until a mapping changes (GpuMappingIndex::Lookup,
 		// ScanViews), and finished GPU writes are dropped once a frame instead of at nearly every scan. 2: each kept range is compared with a fresh one.
-		static const Common::Live::Int keep_ranges("KYTY_NATIVE_GPU_KEEP_RANGES", 0);
+		static const Common::Live::Int keep_ranges("KYTY_NATIVE_GPU_KEEP_RANGES", 1);
 		GpuMappingIndex::SetKeep(keep_ranges.Get());
 		if (!ScanShadowOn()) {
 			return;
