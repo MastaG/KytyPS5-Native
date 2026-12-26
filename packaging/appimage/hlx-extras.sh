@@ -4,8 +4,8 @@
 #                                  NVIDIA's public NGX SDK headers; only their declarations are compiled in)
 #   <out>/helixsr/HelixSR-*.zip    the official HelixSR release, complete and unmodified (its licence allows
 #                                  redistribution only so, free of charge); kytyps5-run unpacks its FSR 4 DLL per user
-#   <out>/patches/<title id>.xml   ZiZc3's VI-Patch v1.7 (its 01.002.001 file) and beta/patches/*.xml, copied per game with every
-#                                  patch off
+#   <out>/patches/<title id>.xml   ZiZc3's VI-Patch v1.7 (its 01.002.001 file) and beta/patches/*.xml, copied per game; every
+#                                  patch is off but those in <title id>.xml.enabled
 #   <out>/hlx/spirv/               spirv-opt and spirv-val with their two libraries, from Arch's spirv-tools: for
 #                                  HelixSR's Vulkan kernels (kytyps5-dxc-vk), where the system has none
 #   <out>/licenses/                HelixSR's LICENSE and THIRD_PARTY_NOTICES.md, SPIRV-Tools' LICENSE
@@ -39,8 +39,8 @@ unpack "$out/helixsr/HelixSR-$helixsr.zip" "HelixSR-$helixsr/THIRD_PARTY_NOTICES
 fetch https://github.com/ZiZc3/VI-Patch/releases/download/v1.7/PPSA38500-XML.zip \
 	497963a48bd79918b68c6e40c096cf1abaeafc447f5956a1c197975a6f18b478 "$work/vi-patch.zip"
 unpack "$work/vi-patch.zip" 01.002.001/PPSA38500.xml "$out/patches/PPSA38500.xml"
-# The patch files kept here whole.
-cp "$src"/beta/patches/*.xml "$out/patches/"
+# The patch files kept here whole, and the lists of those that are on from the start.
+cp "$src"/beta/patches/*.xml "$src"/beta/patches/*.xml.enabled "$out/patches/"
 
 # NVIDIA's NGX SDK headers (DLSS SDK 310.9.x, 2026-10-16), the package's pin.
 ngx=https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0ce21f024fd65e31e851c31689/include
