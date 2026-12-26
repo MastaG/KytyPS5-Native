@@ -753,15 +753,6 @@ public:
 	bool SetTable(bool on);
 	// The dword at `addr` (4-byte aligned) written by the GPU; `known` false: with a value not known here (kept as written).
 	void Note(uint64_t addr, bool known, uint32_t value);
-	// Asks for the table's set of `addr`, for a Note a few words later: the table is larger than the caches, so nearly every one waits for memory.
-	void Ahead(uint64_t addr) const {
-		if (!m_table.empty()) {
-			const Entry* e = &m_table[SetOf(addr & ~3ull)];
-			__builtin_prefetch(e);
-			__builtin_prefetch(e + kWays - 1);
-		}
-	}
-	static constexpr size_t kAhead = 8; // Notes
 	void Demote(uint64_t addr, bool wide);
 	[[nodiscard]] bool   Releases(uint64_t addr, bool wide, uint32_t function, uint64_t ref, uint64_t mask) const;
 	[[nodiscard]] size_t Size() const { return m_table.empty() ? m_words.size() : m_used; }

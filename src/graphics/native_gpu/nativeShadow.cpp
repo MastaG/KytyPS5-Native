@@ -1881,11 +1881,7 @@ public:
 		std::lock_guard<std::mutex> lock(m_gpu_words_mutex);
 		GpuWordsFormLocked();
 		const DirectSpan*           in = nullptr;
-		for (size_t i = 0; i < writes.size(); i++) {
-			const SafeForms::GpuWrite& gw = writes[i];
-			if (i + SafeForms::GpuReleasedWords::kAhead < writes.size()) {
-				m_gpu_words.Ahead(writes[i + SafeForms::GpuReleasedWords::kAhead].lo);
-			}
+		for (const SafeForms::GpuWrite& gw: writes) {
 			if (gw.block || gw.hi - gw.lo > 8u) {
 				continue;
 			}
@@ -1911,11 +1907,7 @@ public:
 		std::lock_guard<std::mutex> lock(m_gpu_words_mutex);
 		GpuWordsFormLocked();
 		for (const Pm4Segment& seg: r.segments) {
-			for (size_t i = 0; i < seg.writes.size(); i++) {
-				const LabelWrite& w = seg.writes[i];
-				if (i + SafeForms::GpuReleasedWords::kAhead < seg.writes.size()) {
-					m_gpu_words.Ahead(seg.writes[i + SafeForms::GpuReleasedWords::kAhead].addr);
-				}
+			for (const LabelWrite& w: seg.writes) {
 				if (!w.gpu || w.span_dw > 2u) {
 					continue;
 				}
