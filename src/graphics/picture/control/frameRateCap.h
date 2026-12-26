@@ -9,6 +9,17 @@ namespace Picture::Control {
 
 // `cap`: 0, 1 or 2. 59 and 119 Hz are the whole parts of 59.94 and 119.88 and count as 60 and 120. 0: the rate is not known.
 int CapFps(int refresh_hz, int cap);
+// 40 frames a second: 25 ms by time, not by refreshes (Vrr::CAP_40, `KYTY_FLIP_RATE=40`).
+inline constexpr int kCap40 = 3;
+// The row's option for a cap, and the cap of an option: the options go down in frames, the numbers do not.
+int CapOption(int cap);
+int CapAt(int option);
+// Whether 40 is one of the choices: not where the screen cannot show it evenly, and not in a title's 120 Hz mode, whose every third refresh is that.
+bool Offers40(const DisplayState& disp);
+// 40 was chosen for another screen, and this one cannot hold it: the next lower cap in whole refreshes runs.
+bool Lacks40(int cap, const DisplayState& disp);
+// The next choice up (`step` > 0) or down the row, past 40 where it is not offered.
+int StepCap(int cap, int step, const DisplayState& disp);
 // "30 fps", "Game's own (30 fps)"; the catalog's words where the rate is not known. `cap` as ImageSettings::fps_cap.
 std::string CapLabel(int cap, const DisplayState& disp);
 // The text under the row, for the settings that run.

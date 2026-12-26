@@ -838,7 +838,8 @@ IP::DisplayState DisplayNow() {
 	        .refresh_hz = static_cast<int>(VideoOut::VideoOutVblankHz()),
 	        .own_cap    = VideoOut::VideoOutTitleFlipRate(),
 	        .game_waits = !VideoOut::Vrr::Active() && !Picture::Control::ReadPaceSettings().On(),
-	        .keeps_speed = Loader::TimeStep::Active()};
+	        .keeps_speed = Loader::TimeStep::Active(),
+	        .takes_40 = VideoOut::Vrr::Takes40(VideoOut::Vrr::Active(), VideoOut::Vrr::DisplayHz())};
 }
 struct V2Image {
 	IP::TitleCaps     caps;
@@ -1585,7 +1586,7 @@ void SaveMenuChoiceNow() {
 				std::fprintf(f, "KYTY_HLX_DESPECKLE=%d\n", d);
 			}
 			if (const int flip = VideoOut::VideoOutFlipRateOverride(); flip >= 0) {
-				std::fprintf(f, "KYTY_FLIP_RATE=%d\n", flip);
+				std::fprintf(f, "KYTY_FLIP_RATE=%s\n", IP::OptionValue(IP::RowKey::FpsCap, IP::CapOption(flip)));
 			} else if (g_flip_rate_title) {
 				std::fprintf(f, "KYTY_FLIP_RATE=title\n");
 			}
@@ -1740,7 +1741,7 @@ void V2StepImage(IP::RowKey k, int step) {
 		case IP::RowKey::Sharpen: SetSharpen(std::clamp(Sharpen() + (step < 0 ? -1 : 1), -1, 10)); break;
 		case IP::RowKey::Despeckle: SetDespeckle(cyc(Despeckle(), 3)); break;
 		case IP::RowKey::FpsCap: {
-			const int to      = cyc(im.now.fps_cap + 1, 4) - 1;
+			const int to      = IP::StepCap(im.now.fps_cap, step, im.disp);
 			g_flip_rate_title = to < 0;
 			VideoOut::VideoOutSetFlipRateOverride(to);
 			break;
@@ -2940,7 +2941,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	// -- Display --
 	heading("display");
 	{
-		V2Row r = cat_row(RowKey::FpsCap, im.now.fps_cap < 0 ? 0 : 1 + std::min(im.now.fps_cap, 2));
+		V2Row r = cat_row(RowKey::FpsCap, IP::CapOption(im.now.fps_cap));
 		r.reset = [] {
 			g_flip_rate_title = true;
 			VideoOut::VideoOutSetFlipRateOverride(-1);

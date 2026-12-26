@@ -749,18 +749,21 @@ static int DeleteVideoOutEvent(int handle, EventQueue::KernelEqueue eq, VideoOut
 	return result == LibKernel::KERNEL_ERROR_ENOENT ? OK : result;
 }
 
-// KYTY_FLIP_RATE=0|1|2 overrides the title's rate (0: a flip at every vblank, 1: every second, 2: every third);
+// KYTY_FLIP_RATE=0|1|2|40 overrides the title's rate (0: a flip at every vblank, 1: every second, 2: every third; 40: 25 ms, Vrr::CAP_40);
 // anything else leaves the title's own. A title that caps itself at 30 fps (rate 1) on a host with room for more then
 // flips up to the vblank frequency; a title whose own timing follows its frame rate may then run fast. The in-game
 // menu (Upscaling page) switches it while the game runs: VideoOutSetFlipRateOverride.
 static std::atomic<int> g_flip_rate_override {[] {
 	const char* v = std::getenv("KYTY_FLIP_RATE");
+	if (v != nullptr && std::string_view(v) == "40") return Vrr::CAP_40;
 	return v != nullptr && v[0] >= '0' && v[0] <= '2' && v[1] == '\0' ? v[0] - '0' : -1;
 }()};
 
 // The flip rate that holds for a port, whether its title ever asks for one or not: the override, else the title's, else every vblank.
-static int FlipRateOf(const VideoOutConfig& cfg) {
+static uint32_t TitleVblankHzNow();
+static int      FlipRateOf(const VideoOutConfig& cfg) {
 	const int forced = VideoOutFlipRateOverride();
+	if (forced == Vrr::CAP_40) return Vrr::FlipRateOfCap(forced, TitleVblankHzNow(), Vrr::Takes40(Vrr::Active(), Vrr::DisplayHz()));
 	return forced >= 0 ? forced : std::max(cfg.title_flip_rate, 0);
 }
 
@@ -827,7 +830,9 @@ static int VrrAnchorMode() {
 constexpr double kVrrAnchorMax = 0.0005;
 
 static Vrr::Timing VrrTimingNow() {
-	return Vrr::MakeTiming(TitleVblankHzNow(), Vrr::PictureHz());
+	auto timing = Vrr::MakeTiming(TitleVblankHzNow(), Vrr::PictureHz());
+	timing.cap  = VideoOutFlipRateOverride() == Vrr::CAP_40 ? Vrr::CAP_40_FRAME : 0.0;
+	return timing;
 }
 
 // With VRR the flip rate counts time, not vblanks, which then come with the frames
@@ -1299,7 +1304,8 @@ void VideoOutDriver::Impl::VblankBegin() {
 static double ShortestFrame(const VideoOutConfig& cfg) {
 	const uint32_t hz = TitleVblankHzNow();
 	if (hz == 0 || (VideoOutFlipRateOverride() < 0 && cfg.title_flip_rate < 0)) return 0.0;
-	return static_cast<double>(FlipRateOf(cfg) + 1) / static_cast<double>(hz);
+	const double vblanks = static_cast<double>(FlipRateOf(cfg) + 1) / static_cast<double>(hz);
+	return VideoOutFlipRateOverride() == Vrr::CAP_40 ? std::max(vblanks, Vrr::CAP_40_FRAME) : vblanks;
 }
 
 void VideoOutDriver::Impl::VblankEnd() {
@@ -3019,7 +3025,7 @@ int VideoOutFlipRateOverride() {
 }
 
 void VideoOutSetFlipRateOverride(int rate) {
-	rate = rate >= 0 && rate <= 2 ? rate : -1;
+	rate = rate >= 0 && rate <= Vrr::CAP_40 ? rate : -1;
 	g_flip_rate_override.store(rate, std::memory_order_release);
 	if (LogFlips()) {
 		std::fprintf(stderr, "flip [%.2f]: rate %d (menu; the title asked for %d)\n", FlipLogMs(), rate, VideoOutTitleFlipRate());

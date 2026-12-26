@@ -91,7 +91,7 @@ struct ImageSettings {
 	int      despeckle  = 1;  // 0 off, 1 specks, 2 specks and glints
 	FrameGenMode framegen   = FrameGenMode::Off;
 	int      output     = 0;  // 0 the title's, 1800, 1440, 1080
-	int      fps_cap    = -1; // -1 the game's, 0 every refresh, 1 every 2nd, 2 every 3rd
+	int      fps_cap    = -1; // -1 the game's, 0 every refresh, 1 every 2nd, 2 every 3rd, 3 (kCap40) 40 frames a second
 	bool     hlx_vulkan = false;
 
 	bool mako_kyty       = true; // Kyty's runtime (false: MAKO FG's own program)
@@ -113,6 +113,7 @@ struct DisplayState {
 	bool game_waits = false;
 	// The game's time step follows the cap (loader/timeStep.h): no cap makes it run too fast.
 	bool keeps_speed = false;
+	bool takes_40    = false; // the screen can show 40 frames a second evenly though the title's vblanks cannot count them (Vrr::Takes40)
 };
 
 // What the game leaves for Kyty's additions now. Not a number of the game: it changes with the scene, the settings and the system beside it, so it has

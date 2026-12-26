@@ -477,6 +477,28 @@ void VrrFollowsTheFrames() {
 		if (rested.asked[f] - rested.shown[f - 1].at < 80 * kMs) continue;
 		CHECK(std::count_if(vblanks.at.begin(), vblanks.at.end(), [&](int64_t at) { return at > rested.shown[f - 1].at && at <= rested.shown[f - 1].at + 84 * kMs; }) == 5);
 	}
+	// The player's cap of 40 (KYTY_FLIP_RATE=40): 25 ms by time, whatever the title asks for; every frame, and its vblanks as ever.
+	for (const auto& [name, cost]: {std::pair {"VRR: 40 of more", Even(9)}, {"VRR: 40 of 45 to 61", Between(16.4, 22.2, 1)}, {"VRR: 40 of 25 to 125", Between(8, 40, 3)}}) {
+		for (const int rate: {-1, 0, 1}) {
+			const World w = Follow(name, {.cap = Vrr::CAP_40, .cost = cost, .rate = rate});
+			ShownOnce(w);
+			(void)VblanksKeep(w);
+			for (size_t i = 1; i < w.shown.size(); i++) {
+				const int64_t turn = w.shown[i - 1].at + 25 * kMs;
+				CHECK(w.shown[i].at >= turn - 101000 && w.shown[i].at <= std::max(turn, w.ready[i]) + kMs + kSlack);
+			}
+			for (const double told: w.frame_told) CHECK(std::abs(told - 0.025) < 1e-9);
+		}
+	}
+	// On a screen that cannot: every second vblank, as with a cap of 30.
+	for (const bool vrr: {true, false}) {
+		World no {.display_hz = vrr ? 60u : 120u, .follows = vrr, .cap = Vrr::CAP_40, .cost = Even(9), .rate = 0}, thirty = no;
+		thirty.cap = 1;
+		g_case     = "40 on a screen that cannot";
+		const World a = Play(no, PaceMode::Midway), b = Play(thirty, PaceMode::Midway);
+		SameTold(g_case, a, b);
+		for (const double told: a.frame_told) CHECK(std::abs(told - 2 / 60.0) < 1e-9);
+	}
 	// The flip rate changes while frames wait. (A frame has the rate that holds when it goes out.)
 	World            changes {.cost = Between(14, 24, 5), .waiting = 2};
 	std::vector<std::pair<int64_t, int>> rates {{0, 0}};
