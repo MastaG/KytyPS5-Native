@@ -9,6 +9,7 @@
 #include <libatrac9.h>
 #include <opus.h>
 
+#include "AjmAacFixtures.inc"
 #include "AjmMp3Fixtures.inc"
 
 using namespace Libs::Audio::Ajm;
@@ -648,6 +649,40 @@ void Atrac9JobsSayWhatRanOut() {
 	Check(job() == (AJM_RESULT_PARTIAL_INPUT | AJM_RESULT_NOT_ENOUGH_ROOM), "ATRAC9 job: input and room ran out");
 }
 
+// A raw AAC stream says its channels only in its packets: the decoder finds them whatever the title's limit is, also
+// when the first packet starts with a fill element (FFmpeg's encoder writes its name there).
+void RawAacLayoutIsTheStreams() {
+	for (const auto& stream: kAjmRawAac) {
+		for (const uint32_t limit: {stream.channels, 8u}) {
+			AjmAacDecoder                         decoder(limit, 48000, AjmSampleEncoding::S16,
+			                                              AJM_INSTANCE_FLAG_DEC_M4AAC_ENABLE_NONDELAY_OUTPUT);
+			const AjmDecM4aacInitializeParameters params {AJM_DEC_M4AAC_CONFIG_NUMBER_RAW, 3};
+			Check(decoder.Initialize(&params, sizeof(params)).result == OK, "initialize raw AAC");
+			std::vector<int16_t> pcm(1024 * 8);
+			size_t               at = 0;
+			for (const size_t size: stream.sizes) {
+				const auto result = decoder.Decode(stream.data + at, size, pcm.data(), pcm.size() * 2, false, nullptr);
+				Check(result.result == OK && result.input_consumed == size, "decode raw AAC");
+				Check(result.format.channel_num == stream.channels, "raw AAC channel count");
+				Check(result.output_written == 1024u * stream.channels * 2u, "raw AAC output size");
+				at += size;
+			}
+		}
+	}
+	// A packet nothing decodes does not settle the layout: the stream after it still plays.
+	const auto&                           stream = kAjmRawAac[std::size(kAjmRawAac) - 1];
+	AjmAacDecoder                         decoder(8, 48000, AjmSampleEncoding::S16,
+	                                              AJM_INSTANCE_FLAG_DEC_M4AAC_ENABLE_NONDELAY_OUTPUT);
+	const AjmDecM4aacInitializeParameters params {AJM_DEC_M4AAC_CONFIG_NUMBER_RAW, 3};
+	decoder.Initialize(&params, sizeof(params));
+	std::vector<int16_t> pcm(1024 * 8);
+	const uint8_t        damaged[] = {0x00, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff};
+	Check((decoder.Decode(damaged, sizeof(damaged), pcm.data(), pcm.size() * 2, false, nullptr).result &
+	       AJM_RESULT_CODEC_ERROR) != 0, "damaged raw AAC packet");
+	Check(decoder.Decode(stream.data, stream.sizes[0], pcm.data(), pcm.size() * 2, false, nullptr).result == OK,
+	      "raw AAC after a damaged packet");
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -671,6 +706,7 @@ int main(int argc, char** argv) {
 	ParallelBatchesMatchSequential();
 	InstanceIds();
 	Atrac9BlocksOutsideTheTables();
+	RawAacLayoutIsTheStreams();
 	if (argc >= 2 && std::strcmp(argv[1], "--bench") == 0) {
 		// Guest threads run at the top clock too.
 		Common::Thread::RunAtTopClock("KYTY_UCLAMP");
