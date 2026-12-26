@@ -331,6 +331,21 @@ int main() {
 		CHECK(g.max == 0 && g.min == 0);
 	}
 
+	// A title with bounds for each graphics mode (PPSA13195: Balanced 50 .. 66.67, Performance 90 .. 100), ours 44 .. 50.
+	{
+		using Loader::RenderDrsBounds::ForeignMode;
+		const float ours[2][2] = {{44, 44}, {50, 50}}, other[2][2] = {{90, 90}, {100, 100}}, own[2][2] = {{50, 50}, {66.67f, 66.67f}};
+		const float half[2][2] = {{90, 44}, {50, 50}}, first[2][2] = {{90, 90}, {50, 50}};
+		CHECK(!ForeignMode(ours, 44, 50, 50.0, 66.67));
+		CHECK(ForeignMode(other, 44, 50, 50.0, 66.67));
+		CHECK(!ForeignMode(own, 44, 50, 50.0, 66.67)); // the known mode again: ours are put back
+		CHECK(!ForeignMode(half, 44, 50, 50.0, 66.67) && !ForeignMode(first, 44, 50, 50.0, 66.67)); // not all written yet
+		using Loader::RenderDrsBounds::KeepsFsr2Off;
+		CHECK(KeepsFsr2Off("fsr3", "p.json") && KeepsFsr2Off("hlx_fsr4", "p.json"));
+		CHECK(!KeepsFsr2Off("game", "p.json") && !KeepsFsr2Off("", "p.json") && !KeepsFsr2Off(nullptr, "p.json"));
+		CHECK(!KeepsFsr2Off("fsr3", nullptr) && !KeepsFsr2Off("fsr3", ""));
+	}
+
 	// The help texts of these titles hold their own numbers and no other's (G156: PPSA10112 read of 900p, 1296p and TSR).
 	{
 		const auto heights = [](const std::string& text) { // every "<number>p" and version number in it

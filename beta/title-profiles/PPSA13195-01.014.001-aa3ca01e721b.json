@@ -1,0 +1,106 @@
+{
+ "schema": "kyty-upscaler-profile",
+ "schema_version": 3,
+ "scanned_at": "2026-12-24T21:20:00+01:00",
+ "game_executed": true,
+ "gpu_used": true,
+ "game": {
+  "title_id": "PPSA13195",
+  "version": "01.014.001",
+  "name": "",
+  "sha256": "aa3ca01e721b90b1009234d9807a9bd954acf1fb5f20eee5b4938609bfbdccd4",
+  "executable_bytes": "0x96d20c4",
+  "location": {
+   "member": "eboot.bin"
+  },
+  "attribute3": "0x0"
+ },
+ "capabilities": {
+  "upscaler": {
+   "state": "available",
+   "route": "taa:taa_paths_v1",
+   "upscalers": [
+    "hlx_fsr4",
+    "hlx_dlss_e"
+   ],
+   "reason": "the game's own TAA pass (Unreal Engine 4) was found for this executable; Kyty rebuilds its motion vectors from velocity and depth and re-checks its live inputs before replacing it"
+  },
+  "frame_generation": {
+   "state": "unavailable",
+   "reason": "frame generation's guides read the game's velocity image, which holds motion for moving objects only; the reconstructed motion is not fed to them yet"
+  },
+  "render_presets": {
+   "state": "unavailable",
+   "reason": "the render size is set by the Render resolution rows (the engine's dynamic resolution bounds, loader/renderDrsBounds), not by upscaler presets"
+  }
+ },
+ "runtime": {
+  "adapter": "taa_paths_v1",
+  "taa": {
+   "shader_hash": "ec510aadca561d70",
+   "color": [
+    12,
+    0
+   ],
+   "depth": [
+    12,
+    32
+   ],
+   "motion": [
+    12,
+    64
+   ],
+   "output": [
+    12,
+    160
+   ],
+   "render_size": [
+    12,
+    240,
+    2080
+   ],
+   "jitter": {
+    "path": [
+     12,
+     240,
+     480
+    ],
+    "units": "uv",
+    "sign": [
+     0.5,
+     -0.5
+    ]
+   },
+   "motion_vectors": "ue4_velocity_depth_v1",
+   "motion_reconstruction": {
+    "view": [
+     12,
+     240
+    ],
+    "clip_to_prev_clip": 1952,
+    "velocity_scale": 4.008016,
+    "velocity_bias": -2.003975
+   },
+   "formats": {
+    "color": 71,
+    "depth": 22,
+    "motion": 65,
+    "output": 71
+   },
+   "camera": {
+    "near": 10.0,
+    "far": 100000.0,
+    "fov": 1.1505
+   },
+   "hlx_flags": 121,
+   "evidence": {
+    "capture": "2026-12-24 21:13 (pass capture with descriptor paths, the game's own FSR 2 off, bounds 50/50 %): compute ec510aadca561d70, 8x8 threads, grid 480x270, table at ud 12: +0 RGBA16F 1920x1080 colour, +32 R32F depth, +64 RGBA16 velocity, +96 stencil, +128 / +160 RGBA16F 3840x2160 history and output, constant buffers at +224 / +240. The same shader from 44 to 70 %",
+    "fsr2": "the pass runs only while r.FidelityFX.FSR2.Enabled is 0: loader/renderDrsBounds.cpp keeps it off when one of Kyty's upscalers is chosen at the start",
+    "motion_vectors": "ISA: velocity from +64 rg, ClipToPrevClip read at view buffer +0x7a0, as in PPSA10112; the velocity scale and bias are PPSA10112's",
+    "jitter": "view constant buffer +480 / +484 as in PPSA10112: 63 of 63 logged pairs lie on the engine's Halton sequence",
+    "render_size": "view constant buffer +2080 as in PPSA10112: 1690x951 read at bounds of 44 % while the colour image stayed 1920x1080"
+   }
+  }
+ },
+ "note": "Made from PPSA10112's profile and captures of this title. Played with FSR 3.1.4 (Kyty) and HLX FSR 4 on 2026-12-24 and 25."
+}

@@ -1,0 +1,7 @@
+{
+  "env": {
+    "KYTY_DIRECT_MEMORY_SHRINK_MB": "1536",
+    "KYTY_DMEM_WINMAP": "1",
+    "KYTY_DMEM_WINMAP_RANGES": "0x2000000000+16G"
+  }
+}

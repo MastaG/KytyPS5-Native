@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -60,6 +61,12 @@ constexpr HeurCvar kHeur[] = {
 constexpr int kHeurCount  = static_cast<int>(sizeof(kHeur) / sizeof(kHeur[0]));
 constexpr int kHeurLogMax = 20;
 constexpr int kHeurTicks  = 1200; // ten minutes of 500 ms ticks after the game's bounds are seen
+// A few bytes of the title's code and what takes their place, of the same length.
+struct CodeChange {
+	uint64_t rva  = 0;
+	uint8_t  size = 0;
+	uint8_t  from[6] {}, to[6] {};
+};
 // A title: its cvar objects (RVAs), two code sites whose bytes prove the version, and its device profile's bounds.
 struct Title {
 	const char* id;     // the title ID (the menu file's name)
@@ -71,16 +78,30 @@ struct Title {
 	bool        heur; // kHeur's RVAs are this title's
 	uint64_t    upsample_obj; // r.TemporalAA.Upsampling's object (int32; 0: not used for this title)
 	uint64_t    secondary_obj; // r.SecondaryScreenPercentage.GameViewport's object (float; 0: not used)
+	CodeChange  fsr2_off[2] {}; // keeps the title's own FSR 2 off (FirstTaaCode; size 0: none)
+	bool        modes = false; // its graphics modes have bounds of their own (ForeignMode)
 };
 // PPSA10112 01.000.001 (UE 4.27; the user's executable, 2026-12-22, ISSUES.md): the same object layout, found from the
 // running game (the console manager's name map gives each object; the executable's data has one pointer pair per
 // object). OperationMode reads 2, the device profile sets Min 60 and leaves Max at 100; FrameTimeBudget 33.3 ms. The
 // sites are the `lea rsi, [name]` of r.DynamicRes.MinScreenPercentage's registration and of an OperationMode lookup.
+// PPSA13195 01.014.001 (UE 4; eboot sha256 aa3ca01e..., found in the executable and checked in the running game, 2026-12-24):
+// the same object layout, OperationMode reads 1. Its Balanced mode (4K output) sets 50 / 66.67, its Performance mode
+// (1440p output) and its Resolution mode (4K output, 30 fps) 90 / 100, so the rows hold only where Balanced's bounds were
+// seen. The engine's own TAA upscales (the title sets r.TemporalAA.Upsampling to 1 by itself), but in Balanced the
+// title's FSR 2 plugin takes its place: see fsr2_off. Two places turn that on: the function that writes r.FidelityFX.FSR2.Enabled for the graphics settings
+// (0x34d6690), and the one that writes it back five frames after those settings were applied (0x33e205f: 1 unless the
+// title uses PSSR). The sites are the first of them and the `lea rsi, [name]` of r.DynamicRes.MinScreenPercentage's registration.
 constexpr Title kTitles[] = {
 	{"PPSA07631", "Saros 01.005.002", 0x93152d0, 0x93152e8, 0x9344260, {0x259d1cd, 0x259d1ef},
 	 {{0x41, 0xc7, 0x04, 0x24, 0x00, 0x00, 0x48, 0x42}, {0x41, 0xc7, 0x04, 0x24, 0x00, 0x00, 0xc8, 0x42}}, kGameMin, kGameMax, true, 0, 0},
 	{"PPSA10112", "PPSA10112 01.000.001", 0x7dbeb40, 0x7dbeb58, 0x7ded280, {0x39485d2, 0xf9215a},
 	 {{0x48, 0x8d, 0x35, 0x43, 0x09, 0x20, 0x03, 0x48}, {0x48, 0x8d, 0x35, 0xbf, 0x65, 0x99, 0x05, 0x48}}, 60.0, 100.0, false, 0x7de5378, 0x7dc1340},
+	{"PPSA13195", "PPSA13195 01.014.001", 0x83931c0, 0x83931d8, 0x83b9370, {0x34d6697, 0x4e02f9f},
+	 {{0x89, 0xfb, 0x48, 0x8b, 0x3d, 0xd8, 0x72, 0xd1}, {0x48, 0x8d, 0x35, 0x5c, 0x92, 0x0d, 0x02, 0x48}}, 50.0, 66.67, false, 0, 0,
+	 {{0x34d6697, 2, {0x89, 0xfb}, {0x31, 0xdb}}, // mov ebx, edi -> xor ebx, ebx
+	  {0x33e205f, 6, {0x8b, 0x15, 0xfb, 0xd0, 0xd9, 0x04}, {0x31, 0xd2, 0x0f, 0x1f, 0x40, 0x00}}}, // mov edx, [wanted] -> xor edx, edx; nop
+	 true},
 };
 constexpr int      kLogMax   = 200;
 constexpr auto     kTick     = std::chrono::milliseconds(500);
@@ -99,6 +120,7 @@ bool                    g_held  = false;
 float                   g_game[2][2] {}; // the game's {min, max} x {game thread, render thread}, as seen
 int                     g_logged = 0;
 int                     g_waited = 0;    // ticks without the game's bounds (one line after a minute)
+int                     g_foreign = 0;   // ticks in a row with another graphics mode's bounds in place of ours
 uint32_t                g_heur[kHeurCount][2] {}; // the heuristic cvars last logged, raw {game, render} words
 int                     g_heur_logged = 0;
 int                     g_heur_ticks  = 0; // ticks left to watch them for changes
@@ -288,6 +310,18 @@ void Tick() {
 	                                          : Bounds {},
 	                                 g_t->game_min, g_t->game_max, OutH());
 	const auto   mn = static_cast<float>(b.min), mx = static_cast<float>(b.max);
+	if (g_t->modes && g_held && ForeignMode(n.v, mn, mx, g_t->game_min, g_t->game_max)) {
+		// The title writes a mode's bounds one by one: only a pair that stays for a second tick is a mode.
+		if (++g_foreign < 2) return;
+		g_foreign = 0;
+		g_ready = g_held = false;
+		g_waited = 0;
+		::printf("render drs bounds: another graphics mode (min %.3f max %.3f %%): its own bounds stay until the first mode is back\n", n.v[0][0],
+		         n.v[1][0]);
+		std::fflush(stdout);
+		return;
+	}
+	g_foreign = 0;
 	if (n.v[0][0] != mn || n.v[0][1] != mn || n.v[1][0] != mx || n.v[1][1] != mx) {
 		const bool again = g_held;
 		Put(n, mn, mx);
@@ -311,6 +345,27 @@ void Worker() {
 		g_wake = false;
 		Tick();
 	}
+}
+
+// A title whose own FSR 2 takes the place of the engine's TAA: with one of Kyty's upscalers chosen for this start, and a
+// profile for it, FSR 2 is never turned on, so the TAA pass that the upscaler replaces runs. Before the game's code
+// runs, and for the whole run: turned off or on while it renders, the title follows a null pointer.
+void FirstTaaCode(uint64_t base, const Title& t) {
+	if (t.fsr2_off[0].size == 0) return;
+	const char* profile = std::getenv("KYTY_UPSCALER_PROFILE");
+	const char* up      = std::getenv("KYTY_UPSCALER");
+	if (!KeepsFsr2Off(up, profile)) {
+		::printf("render drs bounds: the game's own FSR 2 stays (KYTY_UPSCALER=%s, %s): Kyty's upscalers need a new start\n", up != nullptr ? up : "",
+		         profile != nullptr && *profile != '\0' ? "a profile" : "no profile");
+	} else if (std::any_of(std::begin(t.fsr2_off), std::end(t.fsr2_off), [&](const CodeChange& c) {
+		           return std::memcmp(reinterpret_cast<const void*>(base + c.rva), c.from, c.size) != 0;
+	           })) {
+		::printf("render drs bounds: the game's own FSR 2 stays: its code is not the one known\n");
+	} else {
+		for (const CodeChange& c: t.fsr2_off) std::memcpy(reinterpret_cast<void*>(base + c.rva), c.to, c.size); // (module bytes are writable here, like GamePatch's)
+		::printf("render drs bounds: the game's own FSR 2 is kept off for this start, for KYTY_UPSCALER=%s\n", up);
+	}
+	std::fflush(stdout);
 }
 
 std::string TitleOfMenu() {
@@ -356,6 +411,7 @@ void Setup(uint64_t base, uint64_t size) {
 		std::fflush(stdout);
 		return;
 	}
+	FirstTaaCode(base, *t);
 	const char* rr   = std::getenv("KYTY_RENDER_RESOLUTION");
 	const char* lock = std::getenv("KYTY_RENDER_DRS_LOCK");
 	{
