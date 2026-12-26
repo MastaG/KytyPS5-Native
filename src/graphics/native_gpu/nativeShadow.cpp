@@ -13488,9 +13488,11 @@ private:
 		}
 		const uint32_t     slot = SlotOf(queue);
 		const uint64_t     slot_prev = m_slot_seq[slot]; // the ring's point before this piece (KYTY_NATIVE_GPU_AUDIT)
-		std::vector<Entry> entries;
+		std::vector<Entry>& entries = m_emit_entries; // (the worker's alone; empty between two pieces)
+		entries.clear();
 		entries.reserve(p.seg.points.size() + 1);
-		std::vector<uint64_t> point_seq(p.seg.points.size(), 0); // for WaitCond::point
+		std::vector<uint64_t>& point_seq = m_emit_point_seq; // for WaitCond::point
+		point_seq.assign(p.seg.points.size(), 0);
 		uint32_t           packet  = ~0u;
 		const bool         relayed = Shadow::Instance().IrqEvent() != 0 && Shadow::Instance().IrqRelayed(slot);
 		m_relay.clear();
@@ -13629,8 +13631,11 @@ private:
 		for (auto& e: entries) {
 			m_points.Push(slot, std::move(e));
 		}
+		entries.clear();
 		m_track_cv.notify_one();
 	}
+	std::vector<Entry>    m_emit_entries;
+	std::vector<uint64_t> m_emit_point_seq;
 
 	void Track() {
 		t_pipeline_thread = true;
