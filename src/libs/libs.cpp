@@ -88,6 +88,7 @@ LIB_DEFINE(InitConvertKeycode_1);
 LIB_DEFINE(InitDbgAddressSanitizer_1);
 LIB_DEFINE(InitDeviceService_1);
 LIB_DEFINE(InitDialog_1);
+LIB_DEFINE(InitFlexContent_1);
 LIB_DEFINE(InitFont_1);
 LIB_DEFINE(InitFontFt_1);
 LIB_DEFINE(InitAgcDriver_1);
@@ -127,6 +128,7 @@ void InitAll(Loader::SymbolDatabase* s) {
 	InitDbgAddressSanitizer_1(s);
 	LibRazorCpu::InitRazorCpu_1(s);
 	InitDialog_1(s);
+	InitFlexContent_1(s);
 	Fiber::InitFiber_1(s);
 	InitFont_1(s);
 	InitFontFt_1(s);
