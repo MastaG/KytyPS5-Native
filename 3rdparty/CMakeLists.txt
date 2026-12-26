@@ -121,16 +121,27 @@ if(KYTY_ZARCHIVE_LZ4)
 	)
 	FetchContent_MakeAvailable(lz4)
 endif()
+# The patch step runs again only when its command changes, not when a patch does: the command names what is in them, and a changed patch
+# configures again.
+set(kyty_zarchive_patches "")
+foreach(kyty_patch zarchive-reader zarchive-kyl4 zarchive-one-read)
+	set(kyty_patch "${CMAKE_CURRENT_SOURCE_DIR}/patches/${kyty_patch}.patch")
+	file(SHA256 "${kyty_patch}" kyty_patch_hash)
+	string(SUBSTRING "${kyty_patch_hash}" 0 12 kyty_patch_hash)
+	string(APPEND kyty_zarchive_patches " ${kyty_patch_hash}")
+	set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${kyty_patch}")
+endforeach()
 FetchContent_Declare(
 	zarchive_source
 	GIT_REPOSITORY https://github.com/Exzap/ZArchive.git
 	GIT_TAG d2c717730092c7bf8cbb033b12fd4001b7c4d932
 	GIT_SHALLOW FALSE
-	# From a clean tree: the step runs again when the patches change, over a source that has the old ones in.
+	# From a clean tree: the source of an earlier build has the old patches in.
 	PATCH_COMMAND "${GIT_EXECUTABLE}" checkout --quiet -- .
 		COMMAND "${GIT_EXECUTABLE}" apply --ignore-whitespace
 		"${CMAKE_CURRENT_SOURCE_DIR}/patches/zarchive-reader.patch"
 		${kyty_zarchive_kyl4_patch}
+		COMMAND "${CMAKE_COMMAND}" -E echo "ZArchive patches:${kyty_zarchive_patches}"
 	SOURCE_SUBDIR kyty-library-only
 )
 FetchContent_MakeAvailable(zstd zarchive_source)

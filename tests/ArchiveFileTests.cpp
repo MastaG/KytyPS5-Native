@@ -225,8 +225,10 @@ void CheckOneRead(const std::filesystem::path &path, const std::vector<uint8_t> 
     }
     return uint64_t {0};
   };
-  for (const bool on : {false, true}) {
-    ZArchiveReader::SetOneRead(on);
+  ::unsetenv("KYTY_ZAR_ONE_READ");
+  for (const int set : {-1, 0, 1}) { // -1: as it comes, which is on
+    if (set >= 0) ZArchiveReader::SetOneRead(set == 1);
+    const bool on = set != 0;
     const std::unique_ptr<ZArchiveReader> reader(ZArchiveReader::OpenFromFile(path));
     Check(reader != nullptr, "open the archive for joined reads");
     const auto file = reader->LookUp("assets/subdir/data.bin");
@@ -267,7 +269,6 @@ void CheckOneRead(const std::filesystem::path &path, const std::vector<uint8_t> 
     Check(on ? took == 1 : took > 1, on ? "a request with cut ends is one read" : "without the switch it is several");
 #endif
   }
-  ZArchiveReader::SetOneRead(true); // (as without the variable)
 }
 #endif
 
