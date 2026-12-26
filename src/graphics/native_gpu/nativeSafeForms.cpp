@@ -2112,7 +2112,10 @@ private:
 	}
 	// (ours) A new boundary epoch for HookHere's once-per-boundary cuts.
 	void EpochReset() {
-		HookRegs& e = m_opt.hook_regs != nullptr ? *m_opt.hook_regs : m_hook_local;
+		if (m_opt.hook_regs == nullptr && !m_hook_local) {
+			return; // (as new)
+		}
+		HookRegs& e = m_opt.hook_regs != nullptr ? *m_opt.hook_regs : HookLocal();
 		e.once_done = 0;
 		e.disp_n    = 0;
 		e.hl_n      = 0;
@@ -2167,7 +2170,7 @@ private:
 		}
 		m_hook_va        = va;
 		const uint32_t a = (*m_opt.hook_cut)(q);
-		HookRegs&      e = m_opt.hook_regs != nullptr ? *m_opt.hook_regs : m_hook_local;
+		HookRegs&      e = m_opt.hook_regs != nullptr ? *m_opt.hook_regs : HookLocal();
 		m_hook_res       = (a & kHookCut) != 0;
 		if (!dispatch && m_opt.hook_regs != nullptr) {
 			m_hook_none = a == 0;
@@ -2693,7 +2696,14 @@ private:
 	std::array<uint32_t, 8>      m_draw_at {}; // Attach: where in Plan::regs each draw state's last write is
 	uint64_t                     m_hook_va  = 0; // HookHere: the packet last asked about, and the answer
 	bool                         m_hook_res = false;
-	HookRegs                     m_hook_local; // HookHere's epoch when Options::hook_regs is unset
+	// HookHere's epoch when Options::hook_regs is unset. 8 KiB: made only for a walk that asks for it.
+	HookRegs& HookLocal() {
+		if (!m_hook_local) {
+			m_hook_local.emplace();
+		}
+		return *m_hook_local;
+	}
+	std::optional<HookRegs>      m_hook_local;
 	std::array<uint32_t, 31> m_hook_sig {}; // HookHere: the last draw's PS address and colour targets
 	bool                         m_hook_none = false; // ... and that the predicate named nothing for it
 	std::array<uint32_t, 256>    m_reg_key {}; // KeepLast: (space << 16 | reg) + 1 per slot
