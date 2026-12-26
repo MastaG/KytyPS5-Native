@@ -158,12 +158,33 @@ bool VulkanValidationEnabled() {
 	return g_config->vulkan_validation_enabled;
 }
 
-bool IsNetworkConnected() {
-	return g_config != nullptr && g_config->network_connected;
+static bool IsOne(const char* name) {
+	const char* v = std::getenv(name);
+	return v != nullptr && v[0] == '1' && v[1] == '\0';
 }
 
+static bool ToldConnected() {
+	static const bool on = IsOne("KYTY_NET_CONNECTED");
+	return on;
+}
+
+bool WebRequestsAllowed() {
+	static const bool on = ToldConnected() && IsOne("KYTY_NET_INTERNET");
+	return on;
+}
+
+bool IsNetworkConnected() {
+	return WebRequestsAllowed() || (g_config != nullptr && g_config->network_connected);
+}
+
+bool NetworkLooksConnected() {
+	return ToldConnected() && !IsNetworkConnected();
+}
+
+// KYTY_PSN=1 is --emulate-psn: a made-up account on this PC, no connection to PSN.
 bool PsnEmulationEnabled() {
-	return g_config->psn_emulation_enabled;
+	static const bool on = IsOne("KYTY_PSN");
+	return on || g_config->psn_emulation_enabled;
 }
 
 bool ShaderValidationEnabled() {

@@ -215,6 +215,20 @@ TEST_F(NetResolverTest, SslMemoryPoolStatsReportInitPoolSize) {
   EXPECT_EQ(stats.pool_size, 0u);
 }
 
+// KYTY_NET_CONNECTED is read once per process too: run this binary once more with KYTY_NET_CONNECTED=1.
+TEST_F(NetResolverTest, ClosedNetworkLooksConnectedAndBlocksEverything) {
+  const char *v = std::getenv("KYTY_NET_CONNECTED");
+  if (v == nullptr || v[0] != '1') {
+    GTEST_SKIP() << "needs KYTY_NET_CONNECTED=1";
+  }
+  int state = -1;
+  EXPECT_EQ(Network::NetCtl::NetCtlGetState(&state), 0);
+  EXPECT_EQ(state, 3);
+  uint32_t address = 0;
+  EXPECT_EQ(ntoa(rid, "example.com", &address, 0, 0, 0), Network::NET_ERROR_RESOLVER_ETIMEDOUT);
+  EXPECT_EQ(ntoa(rid, "localhost", &address, 0, 0, 0), 0);
+}
+
 } // namespace
 
 int main(int argc, char **argv) {

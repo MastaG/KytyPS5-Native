@@ -824,6 +824,11 @@ add_kyty_full_emulator_test(libc_environment_tests
 add_kyty_full_emulator_test(http2_abort_request_tests
 	"${KYTY_TESTS_DIR}/Http2AbortRequestTests.cpp")
 
+if (NOT WIN32)
+	add_kyty_full_emulator_test(web_client_tests
+		"${KYTY_TESTS_DIR}/WebClientTests.cpp")
+endif()
+
 add_executable(rtc_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/RtcTests.cpp"
 	"${KYTY_SOURCE_DIR}/libs/libRtc.cpp"
@@ -1095,6 +1100,9 @@ if(BUILD_TESTING)
 	add_test(NAME http_uri_parse COMMAND $<TARGET_FILE:http_uri_parse_tests>)
 	add_test(NAME libc_environment COMMAND $<TARGET_FILE:libc_environment_tests>)
 	add_test(NAME http2_abort_request COMMAND $<TARGET_FILE:http2_abort_request_tests>)
+	if (TARGET web_client_tests)
+		add_test(NAME web_client COMMAND $<TARGET_FILE:web_client_tests>)
+	endif()
 	add_test(NAME rtc COMMAND $<TARGET_FILE:rtc_tests>)
 	add_test(NAME playgo COMMAND $<TARGET_FILE:playgo_tests>)
 	add_test(NAME user_service COMMAND $<TARGET_FILE:user_service_tests>)
@@ -1259,6 +1267,9 @@ if(BUILD_TESTING)
 	)
 	if(TARGET save_data_transaction_tests)
 		add_dependencies(kyty_tests save_data_transaction_tests)
+	endif()
+	if(TARGET web_client_tests)
+		add_dependencies(kyty_tests web_client_tests)
 	endif()
 	if(TARGET game_patch_tests)
 		add_dependencies(kyty_tests game_patch_tests)

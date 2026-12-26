@@ -33,6 +33,7 @@
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "libs/network.h"
+#include "libs/webClient.h"
 
 #include <algorithm>
 #include <array>
@@ -154,7 +155,14 @@ public:
 	bool HttpSetRecvTimeOut(Id id, uint32_t usec);
 	bool HttpSetAutoRedirect(Id id, int enable);
 	bool HttpSetAuthEnabled(Id id, int enable);
-	bool HttpMarkRequestSent(Id req_id, int result);
+	bool HttpSetInflate(Id id, bool enable);
+	// Sends the request when web requests are allowed, else it ends as a timeout. The result is HTTP_ERROR_EAGAIN while a
+	// request that does not block is on its way.
+	int  HttpSendRequest(Id req_id, const void* body, size_t size);
+	int  HttpReadData(Id req_id, void* data, size_t size);
+	bool HttpAbortRequest(Id req_id);
+	// The call of a sent request, for waiting; finished: the title read its answer to the end.
+	std::shared_ptr<Web::Call> HttpGetCall(Id req_id, bool* finished);
 	bool HttpGetRequestResponse(Id req_id, int* send_result, int* status_code, const char** headers,
 	                            size_t* headers_size, uint64_t* content_length);
 
@@ -194,6 +202,7 @@ private:
 		bool                    nonblock        = false;
 		bool                    auto_redirect   = true;
 		bool                    auth_enabled    = true;
+		bool                    inflate         = false;
 		HttpsCallback           ssl_cbfunc      = nullptr;
 		void*                   ssl_user_arg    = nullptr;
 		uint32_t                ssl_flags       = 0xA7;
@@ -227,9 +236,15 @@ private:
 		uint64_t    content_length = 0;
 		bool        send_attempted = false;
 		int         send_result    = HTTP_ERROR_BEFORE_SEND;
-		int         status_code    = 0;
-		std::string response_headers;
+		std::shared_ptr<Web::Call> call; // set when it was really sent
+		size_t      body_read      = 0;
+		bool        finished       = false;
+
+		[[nodiscard]] std::string WholeUrl() const;
+		[[nodiscard]] int         Result() const;
 	};
+
+	HttpRequest* FindRequest(Id req_id);
 
 	HttpBase* FindHttpBase(Id id, bool include_request);
 
@@ -629,7 +644,12 @@ bool Network::HttpDeleteRequest(Id req_id) {
 	Common::LockGuard lock(m_mutex);
 
 	if (HttpValidRequest(req_id)) {
-		m_requests[req_id.GetId()].used = false;
+		auto& request = m_requests[req_id.GetId()];
+		request.used  = false;
+		if (request.call) {
+			request.call->Cancel();
+			request.call.reset();
+		}
 
 		return true;
 	}
@@ -648,21 +668,148 @@ bool Network::HttpSetRequestContentLength(Id req_id, uint64_t content_length) {
 	return false;
 }
 
-bool Network::HttpMarkRequestSent(Id req_id, int result) {
+// A request made with a path alone gets the scheme and host of its connection.
+std::string Network::HttpRequest::WholeUrl() const {
+	if (url.find("://") != std::string::npos) {
+		return url;
+	}
+	const auto& base   = HttpConnection::url;
+	const auto  scheme = base.find("://");
+	const auto  host   = base.substr(0, scheme == std::string::npos ? scheme : base.find('/', scheme + 3));
+	return host + (url.starts_with('/') ? "" : "/") + url;
+}
+
+int Network::HttpRequest::Result() const {
+	if (!send_attempted || !call) {
+		return send_attempted ? send_result : HTTP_ERROR_BEFORE_SEND;
+	}
+	if (!call->Done()) {
+		return HTTP_ERROR_EAGAIN;
+	}
+	switch (call->Get().failure) {
+		case Web::Failure::None: return OK;
+		case Web::Failure::Resolve: return HTTP_ERROR_RESOLVER_ENOHOST;
+		case Web::Failure::Connect: return HTTP_ERROR_NETWORK;
+		case Web::Failure::Secure: return HTTP_ERROR_SSL;
+		case Web::Failure::TooLarge: return HTTP_ERROR_OUT_OF_MEMORY;
+		case Web::Failure::Cancelled: return HTTP_ERROR_ABORTED;
+		case Web::Failure::Timeout:
+		case Web::Failure::Unavailable: break;
+	}
+	return HTTP_ERROR_TIMEOUT;
+}
+
+// Under m_mutex.
+Network::HttpRequest* Network::FindRequest(Id req_id) {
+	if (req_id.GetType() != Id::Type::Request || req_id.GetId() < 0 ||
+	    static_cast<size_t>(req_id.GetId()) >= m_requests.size() || !m_requests[req_id.GetId()].used) {
+		return nullptr;
+	}
+	return &m_requests[req_id.GetId()];
+}
+
+int Network::HttpSendRequest(Id req_id, const void* body, size_t size) {
+	std::shared_ptr<Web::Call> call;
+	bool                       nonblock = false;
+	{
+		Common::LockGuard lock(m_mutex);
+
+		auto* request = FindRequest(req_id);
+		if (request == nullptr) {
+			return HTTP_ERROR_INVALID_ID;
+		}
+		if (request->call && !request->call->Done()) {
+			return HTTP_ERROR_EAGAIN; // on its way: a title that does not block asks again
+		}
+		request->send_attempted = true;
+		request->send_result    = HTTP_ERROR_TIMEOUT;
+		request->body_read      = 0;
+		request->finished       = false;
+		request->call.reset();
+		const auto url = request->WholeUrl();
+		if (!Config::WebRequestsAllowed()) {
+			static std::atomic_uint32_t logged {0};
+			if (logged.fetch_add(1) < 16) {
+				Log::WriteToConsoleAndLog(fmt::format("web request not sent (no internet access for the game): {} {}\n",
+				                                      request->method, Web::ForLog(url)));
+			}
+			return request->send_result;
+		}
+		Web::Request web;
+		web.method     = request->method;
+		web.url        = url;
+		web.user_agent = request->user_agent;
+		for (const auto& header: request->headers) {
+			web.headers.emplace_back(header.name, header.value);
+		}
+		if (body != nullptr) {
+			web.body.assign(static_cast<const char*>(body), size);
+		}
+		web.connect_timeout_ms = request->connect_timeout / 1000u;
+		web.timeout_ms         = request->connect_timeout / 1000u + request->send_timeout / 1000u + request->recv_timeout / 1000u;
+		web.follow_redirects   = request->auto_redirect;
+		web.inflate            = request->inflate;
+		request->call          = Web::Start(std::move(web));
+		call                   = request->call;
+		nonblock               = request->nonblock;
+	}
+	if (nonblock) {
+		return OK; // sent; the answer's functions say HTTP_ERROR_EAGAIN until it is there
+	}
+	call->Wait(-1);
+	Common::LockGuard lock(m_mutex);
+	const auto*       request = FindRequest(req_id);
+	return request != nullptr ? request->Result() : HTTP_ERROR_INVALID_ID;
+}
+
+int Network::HttpReadData(Id req_id, void* data, size_t size) {
 	Common::LockGuard lock(m_mutex);
 
-	if (req_id.GetType() == Id::Type::Request && req_id.GetId() >= 0 &&
-	    static_cast<size_t>(req_id.GetId()) < m_requests.size() &&
-	    m_requests[req_id.GetId()].used) {
-		auto& request          = m_requests[req_id.GetId()];
-		request.send_attempted = true;
-		request.send_result    = result;
-		request.status_code    = (result == OK ? 200 : 0);
-		request.response_headers.clear();
-		return true;
+	auto* request = FindRequest(req_id);
+	if (request == nullptr) {
+		return HTTP_ERROR_INVALID_ID;
 	}
+	if (const int result = request->Result(); result != OK) {
+		return result;
+	}
+	if (request->method == "HEAD") {
+		return HTTP_ERROR_READ_BY_HEAD_METHOD;
+	}
+	const auto& body = request->call->Get().body;
+	const auto  take =
+	    std::min({size, body.size() - request->body_read, static_cast<size_t>(std::numeric_limits<int>::max())});
+	std::memcpy(data, body.data() + request->body_read, take);
+	request->body_read += take;
+	request->finished = take == 0;
+	return static_cast<int>(take);
+}
 
-	return false;
+bool Network::HttpAbortRequest(Id req_id) {
+	Common::LockGuard lock(m_mutex);
+
+	const auto* request = FindRequest(req_id);
+	if (request != nullptr && request->call) {
+		request->call->Cancel();
+	}
+	return request != nullptr;
+}
+
+std::shared_ptr<Web::Call> Network::HttpGetCall(Id req_id, bool* finished) {
+	Common::LockGuard lock(m_mutex);
+
+	const auto* request = FindRequest(req_id);
+	*finished           = request != nullptr && request->finished;
+	return request != nullptr ? request->call : nullptr;
+}
+
+bool Network::HttpSetInflate(Id id, bool enable) {
+	Common::LockGuard lock(m_mutex);
+
+	HttpBase* base = FindHttpBase(id, true);
+	if (base != nullptr) {
+		base->inflate = enable;
+	}
+	return base != nullptr;
 }
 
 bool Network::HttpGetRequestResponse(Id req_id, int* send_result, int* status_code,
@@ -670,28 +817,28 @@ bool Network::HttpGetRequestResponse(Id req_id, int* send_result, int* status_co
                                      uint64_t* content_length) {
 	Common::LockGuard lock(m_mutex);
 
-	if (req_id.GetType() != Id::Type::Request || req_id.GetId() < 0 ||
-	    static_cast<size_t>(req_id.GetId()) >= m_requests.size() ||
-	    !m_requests[req_id.GetId()].used) {
+	const auto* request = FindRequest(req_id);
+	if (request == nullptr) {
 		return false;
 	}
-
-	const auto& request = m_requests[req_id.GetId()];
+	static const Web::Answer none;
+	const int                result = request->Result();
+	const auto&              answer = result == OK ? request->call->Get() : none;
 
 	if (send_result != nullptr) {
-		*send_result = (request.send_attempted ? request.send_result : HTTP_ERROR_BEFORE_SEND);
+		*send_result = result;
 	}
 	if (status_code != nullptr) {
-		*status_code = request.status_code;
+		*status_code = answer.status;
 	}
 	if (headers != nullptr) {
-		*headers = request.response_headers.c_str();
+		*headers = answer.headers.c_str();
 	}
 	if (headers_size != nullptr) {
-		*headers_size = request.response_headers.size();
+		*headers_size = answer.headers.size();
 	}
 	if (content_length != nullptr) {
-		*content_length = 0;
+		*content_length = answer.body.size();
 	}
 
 	return true;
@@ -1218,6 +1365,8 @@ static int ConvertGuestSockaddr(const void* addr, uint32_t addrlen, sockaddr_sto
 	return 0;
 }
 
+bool ClosedNetwork();
+
 // KYTY_NET_OFFLINE_ISOLATE=1 (read once at the first check; unset or anything else: off): while the configuration says
 // the network is not connected, DNS lookups other than localhost fail with ENETDOWN, a wildcard bind is narrowed to
 // 127.0.0.1, other non-loopback binds fail with ENETDOWN, non-loopback connect / send / sendto fail with ENETUNREACH,
@@ -1227,7 +1376,20 @@ static bool OfflineIsolated() {
 		const char* v = std::getenv("KYTY_NET_OFFLINE_ISOLATE");
 		return v != nullptr && v[0] == '1';
 	}();
-	return isolate && !Config::IsNetworkConnected();
+	return (isolate && !Config::IsNetworkConnected()) || ClosedNetwork();
+}
+
+// The title is told of a network that is not there (Config::NetworkLooksConnected): everything OfflineIsolated blocks is blocked, a name lookup times out,
+// and NetCtl gives an address of a network that is not there.
+bool ClosedNetwork() {
+	static const bool closed = [] {
+		const bool on = Config::NetworkLooksConnected();
+		if (on) {
+			Log::WriteToConsoleAndLog("network: the title is told it is connected; nothing leaves this PC (KYTY_NET_INTERNET=1 lets it out)\n");
+		}
+		return on;
+	}();
+	return closed;
 }
 
 static bool IsLoopbackHostAddr(const sockaddr_storage& addr) {
@@ -1588,7 +1750,7 @@ int KYTY_SYSV_ABI NetResolverStartNtoaMultipleRecords(int rid, const char* hostn
 			return OK;
 		}
 		LOGF("\t blocked DNS lookup for '%s' while offline\n", hostname);
-		return NET_ERROR_ENETDOWN;
+		return ClosedNetwork() ? NET_ERROR_RESOLVER_ETIMEDOUT : NET_ERROR_ENETDOWN;
 	}
 
 	if (!EnsureSocketBackend()) {
@@ -2987,10 +3149,24 @@ int KYTY_SYSV_ABI SslGetMemoryPoolStats(int ssl_ctx_id, Net::NetMemoryPoolStats*
 namespace Http {
 
 struct HttpEpoll {
-	Network::Id http_ctx_id = Network::Id(0);
-	Network::Id request_id  = Network::Id(0);
-	void*       user_arg    = nullptr;
+	struct Entry {
+		Network::Id request_id;
+		void*       user_arg;
+	};
+	Network::Id        http_ctx_id = Network::Id(0);
+	std::vector<Entry> entries;
 };
+
+// Guards g_epolls and the entries of each.
+static std::mutex              g_epoll_mutex;
+static std::vector<HttpEpoll*> g_epolls;
+
+static void RemoveFromEpolls(int request_id) {
+	std::scoped_lock lock(g_epoll_mutex);
+	for (auto* epoll: g_epolls) {
+		std::erase_if(epoll->entries, [&](const auto& e) { return e.request_id.ToInt() == request_id; });
+	}
+}
 
 struct HttpNBEvent {
 	uint32_t events       = 0;
@@ -3271,7 +3447,7 @@ int KYTY_SYSV_ABI HttpSetInflateGZIPEnabled(int id, int is_enable) {
 	     "\t is_enable = %d\n",
 	     id, is_enable);
 
-	return HttpCheckBase(id);
+	return g_net->HttpSetInflate(Network::Id(id), is_enable != 0) ? OK : HTTP_ERROR_INVALID_ID;
 }
 
 int KYTY_SYSV_ABI HttpSetChunkedTransferEnabled(int id, int is_enabled) {
@@ -3404,6 +3580,9 @@ int KYTY_SYSV_ABI HttpCreateEpoll(int http_ctx_id, HttpEpollHandle* eh) {
 
 	(*eh)->http_ctx_id = Network::Id(http_ctx_id);
 
+	std::scoped_lock lock(g_epoll_mutex);
+	g_epolls.push_back(*eh);
+
 	return OK;
 }
 
@@ -3418,6 +3597,10 @@ int KYTY_SYSV_ABI HttpDestroyEpoll(int http_ctx_id, HttpEpollHandle eh) {
 
 	EXIT_NOT_IMPLEMENTED(!g_net->HttpValid(Network::Id(http_ctx_id)));
 
+	{
+		std::scoped_lock lock(g_epoll_mutex);
+		std::erase(g_epolls, eh);
+	}
 	delete eh;
 
 	return OK;
@@ -3432,8 +3615,9 @@ int KYTY_SYSV_ABI HttpSetEpoll(int id, HttpEpollHandle eh, void* user_arg) {
 
 	EXIT_NOT_IMPLEMENTED(!g_net->HttpValidRequest(Network::Id(id)));
 
-	eh->request_id = Network::Id(id);
-	eh->user_arg   = user_arg;
+	RemoveFromEpolls(id);
+	std::scoped_lock lock(g_epoll_mutex);
+	eh->entries.push_back({Network::Id(id), user_arg});
 
 	return OK;
 }
@@ -3445,21 +3629,35 @@ int KYTY_SYSV_ABI HttpUnsetEpoll(int id) {
 
 	EXIT_NOT_IMPLEMENTED(!g_net->HttpValidRequest(Network::Id(id)));
 
+	RemoveFromEpolls(id);
+
 	return OK;
 }
 
-int KYTY_SYSV_ABI HttpSendRequest(int request_id, const void* /*post_data*/, size_t /*size*/) {
+int KYTY_SYSV_ABI HttpSendRequest(int request_id, const void* post_data, size_t size) {
 	PRINT_NAME();
 
 	LOGF("\t request_id = %d\n", request_id);
 
 	EXIT_IF(g_net == nullptr);
 
-	if (!g_net->HttpMarkRequestSent(Network::Id(request_id), HTTP_ERROR_TIMEOUT)) {
-		return HTTP_ERROR_INVALID_ID;
+	return g_net->HttpSendRequest(Network::Id(request_id), post_data, size);
+}
+
+int KYTY_SYSV_ABI HttpReadData(int request_id, void* data, size_t size) {
+	PRINT_NAME();
+
+	LOGF("\t request_id = %d\n"
+	     "\t size       = %" PRIu64 "\n",
+	     request_id, static_cast<uint64_t>(size));
+
+	EXIT_IF(g_net == nullptr);
+
+	if (data == nullptr || size == 0) {
+		return HTTP_ERROR_INVALID_VALUE;
 	}
 
-	return HTTP_ERROR_TIMEOUT;
+	return g_net->HttpReadData(Network::Id(request_id), data, size);
 }
 
 int KYTY_SYSV_ABI HttpAbortRequest(int request_id) {
@@ -3469,7 +3667,7 @@ int KYTY_SYSV_ABI HttpAbortRequest(int request_id) {
 
 	EXIT_IF(g_net == nullptr);
 
-	if (!g_net->HttpValidRequest(Network::Id(request_id))) {
+	if (!g_net->HttpAbortRequest(Network::Id(request_id))) {
 		return HTTP_ERROR_INVALID_ID;
 	}
 
@@ -3492,7 +3690,38 @@ int KYTY_SYSV_ABI HttpWaitRequest(HttpEpollHandle eh, HttpNBEvent* nbev, int max
 		return HTTP_ERROR_INVALID_VALUE;
 	}
 
-	return 0;
+	// An answer can be read (IN) until the title read it to the end; a request that failed has an error of its socket.
+	constexpr uint32_t event_in = 0x1, event_socket_error = 0x8;
+	const auto         start = std::chrono::steady_clock::now();
+	for (;;) {
+		std::vector<HttpEpoll::Entry> entries;
+		{
+			std::scoped_lock lock(g_epoll_mutex);
+			entries = eh->entries;
+		}
+		std::shared_ptr<Web::Call> pending;
+		int                        events = 0;
+		for (const auto& entry: entries) {
+			bool       finished = false;
+			const auto call     = g_net->HttpGetCall(entry.request_id, &finished);
+			if (!call || finished) {
+				continue;
+			}
+			if (!call->Done()) {
+				pending = call;
+			} else if (events < maxevents) {
+				const bool failed = call->Get().failure != Web::Failure::None;
+				nbev[events++]    = {failed ? event_socket_error : event_in, 0, entry.request_id.ToInt(), entry.user_arg};
+			}
+		}
+		const auto passed =
+		    std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - start).count();
+		if (events != 0 || !pending || (timeout >= 0 && passed >= timeout)) {
+			return events;
+		}
+		// In short steps, as another of the requests can be answered first.
+		pending->Wait(timeout < 0 ? 5000 : std::min<int64_t>(5000, timeout - passed));
+	}
 }
 
 int KYTY_SYSV_ABI HttpGetStatusCode(int request_id, int* status_code) {
@@ -3859,6 +4088,16 @@ static void CopyIpv4Netmask(char* dst, size_t dst_size, uint8_t prefix_len) {
 
 static HostNetworkInfo QueryHostNetworkInfo() {
 	HostNetworkInfo info;
+	if (Net::ClosedNetwork()) {
+		// Addresses kept for documentation (RFC 5737) and a locally administered card: none of this PC's own.
+		info.connected  = true;
+		info.ether_addr = {{0x02, 0x00, 0x00, 0x00, 0x00, 0x01}};
+		std::snprintf(info.ip_address, sizeof(info.ip_address), "192.0.2.2");
+		std::snprintf(info.netmask, sizeof(info.netmask), "255.255.255.0");
+		std::snprintf(info.default_route, sizeof(info.default_route), "192.0.2.1");
+		std::snprintf(info.primary_dns, sizeof(info.primary_dns), "192.0.2.1");
+		return info;
+	}
 	if (Net::OfflineIsolated()) {
 		return info;
 	}
@@ -3987,7 +4226,7 @@ static HostNetworkInfo QueryHostNetworkInfo() {
 }
 
 static bool NetCtlConnected() {
-	return Config::IsNetworkConnected() && QueryHostNetworkInfo().connected;
+	return Net::ClosedNetwork() || (Config::IsNetworkConnected() && QueryHostNetworkInfo().connected);
 }
 
 int KYTY_SYSV_ABI NetCtlInit() {
@@ -4128,7 +4367,7 @@ int KYTY_SYSV_ABI NetCtlGetInfo(int code, NetCtlInfo* info) {
 	if (code < 1 || code > 21) {
 		return NET_CTL_ERROR_INVALID_CODE;
 	}
-	if (!Config::IsNetworkConnected()) {
+	if (!Config::IsNetworkConnected() && !Net::ClosedNetwork()) {
 		return NET_CTL_ERROR_NOT_CONNECTED;
 	}
 	const auto host = QueryHostNetworkInfo();
