@@ -61,6 +61,7 @@ STATE = os.path.join(SHARE, "plugins-disabled.json")
 KEEP = os.path.join(CONFIG, "keep-plugins")
 UNIT = "plugin_loader.service"
 STOPPED = os.path.join(SHARE, "decky-loader-stopped")  # there while UNIT is down because of us
+CGROUPS = "/sys/fs/cgroup"
 BUSY = os.path.join(SHARE, "plugin-busy.lock")  # the plugin (main.py, _busy) holds it while it installs something
 # One of these at a time (Decky takes one websocket client: a second one would cut the first off).
 LOCK = os.path.join(SHARE, "decky.lock")
@@ -99,12 +100,12 @@ def loader_state():
     return "down" if "ActiveState=inactive" in out or "ActiveState=failed" in out else "on"
 
 
-def loader_do(verb):
-    """systemctl start or stop of UNIT, as the user or through sudo -n; what went wrong, "" for nothing."""
+def loader_do(verb, *options):
+    """systemctl start, stop or kill of UNIT, as the user or through sudo -n; what went wrong, "" for nothing."""
     error = ""
     for prefix in ([], ["sudo", "-n"]):
         try:
-            r = subprocess.run([*prefix, "systemctl", "--no-ask-password", verb, UNIT],
+            r = subprocess.run([*prefix, "systemctl", "--no-ask-password", verb, *options, UNIT],
                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30)
         except (OSError, subprocess.TimeoutExpired) as e:
             error = str(e)
@@ -126,6 +127,45 @@ def plugin_busy():
     return False
 
 
+def loader_left():
+    """The processes of UNIT that are still there: {pid: "name (MiB)"}, memory in swap counted too."""
+    try:
+        group = subprocess.run(["systemctl", "show", UNIT, "-p", "ControlGroup", "--value"],
+                               capture_output=True, text=True, timeout=10).stdout.strip()
+        with open(f"{CGROUPS}{group or '/system.slice/' + UNIT}/cgroup.procs") as f:
+            pids = f.read().split()
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    left = {}
+    for pid in pids:
+        try:
+            with open(f"/proc/{pid}/status") as f:
+                status = dict(line.split(":", 1) for line in f if ":" in line)
+        except OSError:
+            continue  # gone meanwhile
+        kib = sum(int(status.get(k, "0").split()[0]) for k in ("VmRSS", "VmSwap"))
+        left[pid] = f"{status['Name'].strip()} ({kib // 1024} MiB)"
+    return left
+
+
+def end_left():
+    """Decky's unit has KillMode=process: a stop ends the loader alone. A plugin's process that does not end by itself
+    stays without it, reached by nothing, and keeps its memory (SteamGridDB grew to 17 GB that way): it is ended here."""
+    left = loader_left()
+    if not left:
+        return
+    say("still there after the stop, ended: " + ", ".join(left.values()))
+    for signal, wait in (("SIGTERM", 2.0), ("SIGKILL", 1.0)):
+        error = loader_do("kill", "--kill-whom=all", f"--signal={signal}")
+        end = time.monotonic() + wait
+        while loader_left() and time.monotonic() < end:
+            time.sleep(0.1)
+        left = loader_left()
+        if not left:
+            return
+    say("could not be ended: " + ", ".join(left.values()) + (f" ({error})" if error else ""))
+
+
 def stop_loader():
     """Whether Decky's service is down now. One that was down before is not ours to start again."""
     state = loader_state()
@@ -142,6 +182,7 @@ def stop_loader():
         say(f"the loader stays on ({error})")
         return False
     say("loader stopped")
+    end_left()
     return True
 
 
