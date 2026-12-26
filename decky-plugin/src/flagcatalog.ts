@@ -354,6 +354,11 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_ACM_ASYNC", "Audio codec on its own thread", "Off", "ACM batch jobs run on a thread of their own"),
           f("KYTY_SPEAKER_ANGLES", "Speaker directions as on the console", "On", "A game that asks where the speakers stand is told left and right, sides and backs as a console says them. Off: as Kyty said before, left and right the other way round, for a game whose sound seems mirrored"),
           f("KYTY_ACM_PANNER", "Mix the console's sound chip does", "On", "Some games hand part of their mix to the console's sound hardware: the echo of a room worked out by ray tracing, or a busy scene's effects. On: Kyty does that mix. Off: it is left out, as before, and the echo has the wrong colour or sounds are missing"),
+          f("KYTY_AUDIO_SPATIAL", "Full 3D sound scene", "Off", "For 7.1 output and games that send their sound as a 3D scene: all of it is used, so directions are sharper. The Neural:X choice also mixes the sounds from above so that a receiver set to DTS Neural:X plays them on its height speakers; with any other receiver setting they play in front and back. Not Dolby Atmos", [
+            ["1", "7.1"],
+            ["neuralx", "7.1 for a receiver in Neural:X mode"],
+            ["0", "Off"],
+          ]),
           f("KYTY_AUDIO_HEADPHONES", "Headphones", "Off", "Diagnostic: the game is told its sound plays on headphones, as on a console with a headset on the controller. A game with a headphone mix may switch to it; the sound still goes to the same output. For hearing whether a game's mix changes. The Home menu has the same choice (Settings, Console), where it takes effect at once in a game that keeps checking; both change the same setting for every game, and a value on a game's own page wins for that game"),
         ],
       },

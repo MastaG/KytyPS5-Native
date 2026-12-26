@@ -1,3 +1,4 @@
+#include "libs/ambisonicsDecoder.h"
 #include "libs/audio.h"
 #include "libs/audioHeadphones.h"
 #include "libs/audio_internal.h"
@@ -16,6 +17,7 @@
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -559,6 +561,79 @@ void TestSynchronousPushLeavesFreeEntry() {
 			AudioOut2::AudioOut2ContextDestroy(context);
 		}
 	}
+}
+
+// KYTY_AUDIO_SPATIAL=1 or neuralx: a full third-order plane wave is loudest on
+// the speaker it comes from. With neuralx a sound above on one side is alike in
+// the front and back of that side, and one at ear level is not.
+void TestSpatialDecoder(bool neuralx) {
+	using namespace Libs::Audio::Ambisonics;
+	g_host_channels    = 8;
+	const auto context = CreateContext(1, 16);
+	auto       param   = MakeParam(0x100);
+	param.port_type    = 0x100;
+	std::array<AudioOut2::AudioOut2PortHandle, 16> ports {};
+	for (auto& port: ports) {
+		port = CreatePort(context, param);
+	}
+	struct Case {
+		double azimuth, elevation;
+		int    speaker;
+	};
+	std::vector<Case> cases {{0, 0, 2},    {30, 0, 0}, {-30, 0, 1}, {135, 0, 4},
+	                         {-135, 0, 5}, {90, 0, 6}, {-90, 0, 7}};
+	if (neuralx) {
+		cases.insert(cases.end(), {{70, 50, 0}, {-70, 50, 1}});
+	}
+	for (const auto& test: cases) {
+		const auto harmonics = Harmonics(Direction(test.azimuth, test.elevation));
+		std::vector<std::vector<float>> pcm(16);
+		for (uint32_t acn = 0; acn < 16; acn++) {
+			pcm[acn].assign(512, static_cast<float>(0.5 * harmonics[acn]));
+			const Pcm       input {pcm[acn].data()};
+			const float     gain    = 1.0f;
+			const uint32_t  channel = 64 + acn;
+			const Attribute attributes[] {{0, 0, &input, sizeof(input)},
+			                              {1, 0, &gain, sizeof(gain)},
+			                              {8, 0, &channel, sizeof(channel)}};
+			Check(AudioOut2::AudioOut2PortSetAttributes(ports[acn], AsAttribute(attributes), 3) ==
+			          OK,
+			      "spatial attributes could not be set");
+		}
+		Check(AudioOut2::AudioOut2ContextAdvance(context) == OK, "context advance failed");
+		const auto output = PushPcm(context, 512 * 8 * sizeof(float));
+		Check(output.size() == 1, "spatial push did not output exactly once");
+		float g[8];
+		std::memcpy(g, output[0].data(), sizeof(g));
+		double power = 0;
+		for (int s = 0; s < 8; s++) {
+			power += g[s] * g[s] / 0.25;
+			Check(s == test.speaker || g[s] < g[test.speaker],
+			      "a sound is not loudest on its own speaker");
+			Check(g[s] > -0.02f, "a sound plays in anti-phase on a speaker");
+		}
+		if (neuralx) {
+			const float left  = g[0] * g[4] / 0.25f,
+			            right = g[1] * g[5] / 0.25f; // played alike in front and back
+			if (test.elevation == 0) {
+				// 0.12 at this order (less at higher ones); 0.23 without the lower edge
+				// of the height area
+				Check(left < 0.15f && right < 0.15f, "an ear-level sound would be lifted");
+			} else {
+				Check(std::max(left, right) > 0.25f && std::min(left, right) < 0.03f,
+				      "a height sound would not be lifted on its side");
+			}
+		}
+		Check(g[3] == 0.0f, "the LFE got a part of the scene");
+		Check(power > 0.6 && power < 1.4, "a sound's power depends too much on its direction");
+		// The first-order decoder gives a front or side speaker 0.31 to 0.38 of its own sound, this
+		// one 0.58 or more.
+		Check(test.speaker == 2 || g[test.speaker] * g[test.speaker] / 0.25 > 0.5 * power,
+		      "the scene was not decoded in full");
+	}
+	AudioOut2::AudioOut2ContextDestroy(context);
+	Check(LiveDeviceCount() == 0, "spatial context leaked its output device");
+	g_host_channels = 2;
 }
 
 void TestFloat12ChannelPortOutputsPcm() {
@@ -1274,7 +1349,11 @@ int main() {
 	TestPortGainAndValidation();
 	TestPadPortsFollowTheActivePad();
 	TestObjectGainAndAmbisonics();
-	TestObjectAmbisonicsOnSurroundHost();
+	if (const char* spatial = std::getenv("KYTY_AUDIO_SPATIAL"); spatial != nullptr) {
+		TestSpatialDecoder(std::string_view(spatial) == "neuralx");
+	} else {
+		TestObjectAmbisonicsOnSurroundHost();
+	}
 	TestObjectBusRouting();
 	TestBlockedPushOnlyHoldsItsContext();
 	Check(AudioOut2::AudioOut2UserDestroy(g_user_handle) == OK, "test user destroy failed");
