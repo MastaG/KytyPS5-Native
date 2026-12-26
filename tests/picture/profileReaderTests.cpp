@@ -230,6 +230,18 @@ PICTURE_TEST(ProfileOfTheLastPass) {
 		pass[key] = value;
 		CHECK(Read(r).usable && !Read(r).last_pass);
 	}
+	pass                 = TableAtLastPass(); // the pass before it that adds the effects: all four of its fields, or it is not known
+	CHECK(Read(r).last_pass->effects.shader == 0);
+	const Json effects   = Parse(R"({"shader_hash": "e1", "table_ud": 4, "table_bytes": 1240, "scene_offset": 1152})");
+	pass["effects_pass"] = effects;
+	Names      read;
+	const auto e = Read(r, &read).last_pass->effects;
+	CHECK(read.empty() && e.shader == 0xe1 && e.user_data == 4 && e.bytes == 1240 && e.scene == 1152);
+	for (const auto& [key, value]: std::vector<std::pair<const char*, int>> {{"table_ud", 15}, {"table_bytes", 1284}, {"table_bytes", 1180}, {"scene_offset", 1210}, {"scene_offset", 1153}}) {
+		pass["effects_pass"]      = effects;
+		pass["effects_pass"][key] = value;
+		CHECK(Read(r).last_pass && Read(r).last_pass->effects.shader == 0);
+	}
 	pass = TableAtLastPass();
 	pass["hdr"].erase("scene_format");
 	CHECK(Read(r).last_pass && !Read(r).last_pass->hdr && Read(r).last_pass->keep_taa_hdr.empty());

@@ -14,6 +14,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 using namespace Libs::Graphics::NativeGpu;
@@ -34,6 +35,7 @@ std::vector<uint64_t> g_first_jobs; // packets, where FSR 3 calls start
 uint32_t              g_first_jobs_listed = 0; // how often
 bool                  g_by_packet = false; // the game has those, not a TAA
 uint64_t              g_marks     = 0;     // where the GPU writes that it is through a frame's work with the upscaler's images; 0: nowhere
+uint64_t              g_effects   = 0;     // the table that the next full-screen draw is given; 0: it keeps its own
 bool                  g_last_pass = false; // a full-screen draw is the last pass, which shows the upscaler's picture
 
 Words Texture(uint32_t w, uint32_t h, uint64_t base = kPicture) { // a plain 2D view, RGBA16F
@@ -211,6 +213,12 @@ bool     TakeComposite(uint64_t, uint64_t, const uint32_t*, uint32_t, Boundary* 
 	if (g_last_pass) *out = g_up.boundary, *ud = out->gate != 0 ? 0x7000000 : 0;
 	return g_last_pass;
 }
+bool     TakeEffectsPass(uint64_t, const uint32_t* ud, uint32_t have, uint32_t* user_data, uint64_t* table) {
+	if (g_effects == 0) return false;
+	Check((have & 0xcu) == 0xcu && ud[2] == 23 && ud[3] == 24, "what the draw reads its table by");
+	*user_data = 2, *table = std::exchange(g_effects, 0);
+	return true;
+}
 bool     SkipFsr3Dispatch(uint64_t) { return false; }
 void     TaaNoteIndirect(uint64_t, bool) {}
 void     NoteKeepTaaShader(uint64_t, bool) {}
@@ -305,8 +313,42 @@ void ImagesDoneTests() {
 	Picture::LogSetSink(nullptr);
 }
 
+// The pass that puts scene and effects together: one draw reads another table, and the next one the game's again.
+void EffectsPassTests() {
+	Words dcb {Pkt(0x76, 5), 0x00Cu, 21, 22, 23, 24};
+	for (int i = 0; i < 2; i++) Add(dcb, {Pkt(0x2D, 2), 3, 2});
+	const auto pairs = [](const Words& ib) { // user data 2 and 3 at each draw, and at the end
+		std::array<uint32_t, 0x400> sh {};
+		std::vector<uint64_t>       at;
+		const auto                  pair = [&] { return sh[0x00E] | static_cast<uint64_t>(sh[0x00F]) << 32u; };
+		for (size_t i = 0; i < ib.size();) {
+			const uint32_t h = ib[i], op = (h >> 8u) & 0xffu, n = ((h >> 16u) & 0x3fffu) + 1u;
+			if ((h & 0x3fffff00u) == 0x3fff1000u) {
+				i++;
+				continue;
+			}
+			if (op == 0x76) {
+				for (uint32_t k = 1; k < n; k++) sh[(ib[i + 1] & 0x3ffu) + k - 1u] = ib[i + 1 + k];
+			}
+			if (op == 0x2D) at.push_back(pair());
+			i += 1u + n;
+		}
+		at.push_back(pair());
+		return at;
+	};
+	constexpr uint64_t kGame = 23 | 24ull << 32u, kTable = 0x123456789000ull;
+	Picture::LogSetSink([](const char*) {});
+	const Words plain = Translate(dcb).ib;
+	Check(pairs(plain) == std::vector<uint64_t> {kGame, kGame, kGame}, "the game's table");
+	g_effects = kTable;
+	Check(pairs(Translate(dcb).ib) == std::vector<uint64_t> {kTable, kGame, kGame}, "one draw with the other table");
+	Check(g_effects == 0 && Translate(dcb).ib == plain, "word for word the game's when it is not that pass");
+	Picture::LogSetSink(nullptr);
+}
+
 void StampTests() {
 	ImagesDoneTests();
+	EffectsPassTests();
 	Picture::LogSetSink([](const char*) {});
 	const bool on    = Picture::LedgerStampOn();
 	const auto title = [](const Result& r) { return r.shader == kOther && r.data == std::array<uint32_t, 6> {11, 12, 13, 14, 15, 16}; };

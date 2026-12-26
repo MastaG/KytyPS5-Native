@@ -124,11 +124,20 @@ struct LastPassInputs { // the pass reads a table, and constants that the table 
 	bool     scene_in_constants = false; // the scene's descriptor is there, not in the table
 	uint32_t scene              = 0;     // where
 };
+// A full-screen draw before it that puts the scene and the effects made from it together (adapters/composite/effectsPass.h). It reads its images through a table.
+struct EffectsPass {
+	static constexpr uint32_t kMostTable = 1280;
+	uint64_t shader    = 0; // 0: none is known
+	uint32_t user_data = 0; // the pair of registers with the table's address
+	uint32_t bytes     = 0; // of the table
+	uint32_t scene     = 0; // the offset of the scene's descriptor in it: the TAA's result
+};
 struct LastPass {
 	LastPassShader                sdr;
 	std::optional<LastPassShader> hdr; // the game's other last pass, where it shows HDR
 	LastPassInputs                inputs;
 	std::vector<uint32_t>         vertex_counts {4};
+	EffectsPass                   effects;
 	// Passes that need the TAA's result: while one runs the game keeps its TAA (adapters/taa/keepTaa.h).
 	std::vector<uint64_t> keep_taa, keep_taa_hdr; // the second list: with `hdr` alone
 };

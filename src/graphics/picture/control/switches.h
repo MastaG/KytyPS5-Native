@@ -64,6 +64,7 @@ struct TaaSwitches {
 	bool     keep_by_pass  = false; // KYTY_UPSCALER_KEEP_TAA_HASHES=1: the same while one of the profile's passes runs
 	bool     follow_size   = true;  // KYTY_UPSCALER_LIVE_FOLLOW=0: another render size than the preset's is not followed
 	bool     exact_inputs  = true;  // KYTY_UPSCALER_EXACT_INPUTS=0 (or its former name, below): no mask, no live camera and looser checks on the route before the last pass
+	bool     steady_effects = true; // KYTY_UPSCALER_EFFECTS_FROM_TAA=0: the game's TAA is dropped, and its glow is made from the raw scene (adapters/composite/effectsPass.h)
 	uint32_t glint_rank    = 0;     // KYTY_HLX_GLINT_RANK=1..4: the colour is capped at a pixel's n-th brightest neighbour; 0: not at all
 	Size     jitter_measured_at {1920, 1080}; // KYTY_HLX_JITTER_CAL_SIZE=<w>x<h>: the render size the image-measured jitter scale is for
 };

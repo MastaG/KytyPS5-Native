@@ -13,16 +13,17 @@ title PPSA38500 01.002.001
   asked for: start yes, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 2
   helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":0,"mismatches":0}
 
 [frame 60: composite]
+  gives the pass that adds the effects the raw scene: no
   inserts work at the composite: no
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
 
 [the helper starts]
   layout: magic 314c484b, 6 images, 0x7eb0000 bytes, flags 0x58, pad 0x0
@@ -77,10 +78,11 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 61, early depth and motion of 61, early mask of 61, game's TAA kept 1, refused size 0x0
+  composite: last pass 0, frame without its TAA 61, early depth and motion of 61, early mask of 61, scene resolved 1, refused size 0x0
   log: {"event":"early_guides","invocation":61,"render":[2560,1440]}
 
 [frame 61: composite, the first one with a helper]
+  gives the pass that adds the effects the raw scene: no
   inserts work at the composite: yes
   the picture comes from: the work behind the gate; the game's pass is dropped: yes; guides for frame generation: no
   id 1, gate gates+4, opens at 1, skip_dispatch 1, reads_later 1, retire_id 0, reads_images 0, early_copies 0
@@ -126,6 +128,6 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 1
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight: 1; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 61, early mask of 61, game's TAA kept 1, refused size 0x0
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 61, early mask of 61, scene resolved 1, refused size 0x0
   log: {"event":"exact_inputs","frames":1,"resets":1,"mask":1,"live_camera":1,"near":1e+30,"far":0.125,"fov":1.17601,"flags":"0x58"}
   log: {"event":"hlx_composite","invocation":1,"render":[2560,1440],"output":[3840,2160],"scene_va":"0x730000000","sampled_va":"0x640050000000","user_data":2}

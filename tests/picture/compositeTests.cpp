@@ -1,3 +1,4 @@
+#include "graphics/picture/adapters/composite/effectsPass.h"
 #include "graphics/picture/adapters/composite/handover.h"
 #include "graphics/picture/adapters/composite/lastPassDraw.h"
 #include "graphics/picture/adapters/composite/otherPass.h"
@@ -8,6 +9,7 @@
 #include "picture/frames.h"
 #include "picture/shaders.h"
 
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -316,7 +318,7 @@ PICTURE_TEST(HandoverFrame) {
 	w.Taa(2);
 	w.h.Arm(w.taa, {.guides = true}, true); // no mask was copied; the game's TAA has run
 	s = w.Take(1.02);
-	CHECK(s && !s->res[kReactive].present && s->n.jitter[0] == 0 && w.h.TaaKept());
+	CHECK(s && !s->res[kReactive].present && s->n.jitter[0] == 0 && w.h.SceneResolved());
 	w.Taa(3);
 	w.h.Arm(w.taa, {}, false);
 	CHECK(!w.Take(1.04)); // the strict rules want copies
@@ -324,6 +326,64 @@ PICTURE_TEST(HandoverFrame) {
 	w.h.Arm(w.taa, {}, false);
 	s = w.Take(1.04);
 	CHECK(s && !s->early_guides && s->res[kDepth].t.Base40() == Frame().res[kDepth].t.Base40() && s->res[kReactive].present);
+}
+
+PICTURE_TEST(HandoverRawScene) {
+	Way w;
+	w.Taa(1);
+	w.h.Arm(w.taa, kAll, true);
+	CHECK(w.h.RawScene() == nullptr); // the TAA stays for another reason
+	w.h.OfferRawScene();
+	CHECK(w.h.RawScene() == w.taa.get() && w.h.SceneResolved());
+	auto s = w.Take(1);
+	CHECK(s && s->n.jitter[0] == 0); // the pass did not come: the scene is resolved
+	w.Taa(2);
+	w.h.Arm(w.taa, kAll, true);
+	w.h.OfferRawScene();
+	const auto before = w.h.Now();
+	const auto turn   = w.h.Turn();
+	w.h.RawSceneTaken();
+	CHECK(w.h.RawScene() == nullptr && !w.h.SceneResolved() && w.h.Turn() != turn); // once
+	s = w.Take(1.02);
+	CHECK(s && s->n.jitter[0] == 0.25f);
+	w.h.PutBack(before); // the translation was thrown away
+	CHECK(w.h.RawScene() != nullptr && w.h.SceneResolved());
+	w.h.Arm(w.taa, kAll, true); // nothing is left for the next frame
+	CHECK(w.h.RawScene() == nullptr);
+	w.h.OfferRawScene();
+	w.h.PassEnds();
+	CHECK(w.h.RawScene() == nullptr);
+}
+
+PICTURE_TEST(EffectsPassTable) {
+	const Facts::EffectsPass pass {.shader = 1, .user_data = 2, .bytes = 1240, .scene = 1152};
+	alignas(16) std::array<uint32_t, 310> table {};
+	for (uint32_t i = 0; i < table.size(); i++) table[i] = 0x100 + i;
+	const auto made = Image(2560, 1440, kRgba16f, 0x7000000), raw = Image(2560, 1440, kRgba16f, 0x8000000);
+	std::memcpy(&table[288], made.fields, 32);
+	uint32_t ud[16] {};
+	const uint64_t at = reinterpret_cast<uint64_t>(table.data());
+	std::memcpy(&ud[2], &at, 8);
+	CHECK(!ReadEffectsTable(ud, 0x4, pass)); // half of the pointer is not known
+	const auto read = ReadEffectsTable(ud, 0xc, pass);
+	CHECK(read && read->scene.Base40() == made.Base40());
+	Page       p;
+	const auto to = WriteEffectsTable(p.page, 5, *read, pass, raw) - FakeKfd::kVa;
+	CHECK(to == Page::At({Gpu::SetId::Effects, 5}) && p.Address(to + 1152) == raw.Base40());
+	CHECK(p.Word(to) == 0x100 && p.Word(to + 1148) == 0x100 + 287 && p.Word(to + 1184) == 0x100 + 296 && p.Word(to + 1236) == 0x100 + 309);
+	ud[2] = ud[3] = 0;
+	CHECK(!ReadEffectsTable(ud, 0xc, pass));
+
+	CapturedFrame s = Frame();
+	s.res[kOutput].present = true;
+	s.res[kOutput].t       = s.res[kColor].t;
+	s.n.output_scale       = 1.0f;
+	CHECK(RawSceneFits(s));
+	s.n.output_scale = 1.5f;
+	CHECK(!RawSceneFits(s)); // the TAA applies the exposure
+	s.n.output_scale = 1.0f;
+	s.res[kOutput].t = Image(1280, 720, static_cast<uint32_t>(s.res[kColor].t.Format()), 0x1000000);
+	CHECK(!RawSceneFits(s));
 }
 
 PICTURE_TEST(HandoverHistory) {
