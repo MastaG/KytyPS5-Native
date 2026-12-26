@@ -112,10 +112,12 @@ RENDER_RES_BOUNDS = ("PPSA07631", "01.005.002")
 RENDER_RES_BOUNDS_MARK = b"Saros 01.005.002"  # (the title's label in kTitles; older builds: inside their log line)
 # Every title of that backend (renderDrsBounds.cpp kTitles): the binary's mark, the game's own upper limit and lower
 # limit as heights at the 4K output. PPSA10112 01.000.001: dynamic 1296p..2160p.
+# PPSA13195 01.014.001: 1080p..1440p in its Balanced mode (4K output).
 RR_UPSCALE_TARGET_MARK = b"render drs bounds: upscale target"  # renderDrsBounds.cpp: the Upscale to row on its titles
 RENDER_RES_BOUNDS_ALL = {
     RENDER_RES_BOUNDS: (RENDER_RES_BOUNDS_MARK, 1296, 900),
     ("PPSA10112", "01.000.001"): (b"PPSA10112 01.000.001", 2160, 1296),
+    ("PPSA13195", "01.014.001"): (b"PPSA13195 01.014.001", 1440, 1080),
 }
 RENDER_RES_FLOOR_MARK = b"max %.3f %% (%.0fp to "
 RENDER_RES_FLOOR_HEIGHTS = (1296, 1080, 900, 810, 720, 648, 540, 450)
@@ -357,6 +359,7 @@ FLAG_TITLES = {
     "dmem_range_1000000000": (RENDER_RES_BOUNDS[0],),
     "dmem_range_8000000000": ("PPSA26344",),
     "dmem_range_2000000000": ("PPSA34056",),
+    "dmem_range_2000000000_one": ("PPSA13195",),
 }
 # Those of KYTY_PSSR_BASE come from the files of the Kyty in use instead (_flag_titles): its switches, and the one that acts only where Kyty
 # sets the render size there.
