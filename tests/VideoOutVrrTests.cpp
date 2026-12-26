@@ -122,6 +122,13 @@ void TestFlipDue() {
 	Check(Near(Vrr::FlipDue(1.0, 0, t), 1.0 + 1.0 / 60.0), "rate 0 waits one period");
 	Check(Near(Vrr::FlipDue(1.0, 1, t), 1.0 + 2.0 / 60.0), "rate 1 waits two periods");
 	Check(Near(Vrr::FlipDue(1.0, 2, t), 1.0 + 3.0 / 60.0), "rate 2 waits three periods");
+	auto forty = t;
+	forty.cap  = Vrr::CAP_40_FRAME;
+	Check(Near(Vrr::FlipDue(1.0, 0, forty), 1.025) && Near(Vrr::FlipDue(1.0, 1, forty), 1.0 + 2.0 / 60.0), "40 a second by time");
+	Check(Vrr::Takes40(true, 120) && Vrr::Takes40(true, 144) && !Vrr::Takes40(false, 120) && !Vrr::Takes40(true, 60) && !Vrr::Takes40(true, 0), "who takes 40");
+	for (const int cap: {-1, 0, 1, 2}) Check(Vrr::FlipRateOfCap(cap, 60, true) == cap, "the others count vblanks");
+	Check(Vrr::FlipRateOfCap(Vrr::CAP_40, 60, true) == 0 && Vrr::FlipRateOfCap(Vrr::CAP_40, 60, false) == 1 && Vrr::FlipRateOfCap(Vrr::CAP_40, 59, false) == 1, "60 vblanks");
+	Check(Vrr::FlipRateOfCap(Vrr::CAP_40, 120, true) == 2 && Vrr::FlipRateOfCap(Vrr::CAP_40, 119, false) == 2 && Vrr::FlipRateOfCap(Vrr::CAP_40, 90, false) == 2, "more vblanks");
 	// The display's highest refresh bounds it too: a 120 Hz output on a 60 Hz display flips at 60.
 	const auto fast = Vrr::MakeTiming(120, 60);
 	Check(Near(Vrr::FlipDue(0.0, 0, fast), 1.0 / 60.0), "display refresh bounds the flip");

@@ -1,3 +1,4 @@
+#include "graphics/picture/control/frameRateCap.h"
 #include "graphics/picture/control/imageOptions.h"
 
 #include "graphics/picture/control/imageOptionsCatalog.h"
@@ -277,12 +278,14 @@ void OpenRows(const Ask& a, Plan& p) {
 	} rows[] = {
 	    {RowKey::Sharpen, true, When::Live, 1 + std::clamp(s.sharpen, -1, 10)},
 	    {RowKey::Despeckle, caps.profile && caps.despeckle_route && a.kyty, When::Live, std::clamp(s.despeckle, 0, 2)},
-	    {RowKey::FpsCap, true, When::Live, 1 + std::clamp(s.fps_cap, -1, 2)},
+	    {RowKey::FpsCap, true, When::Live, CapOption(s.fps_cap)},
 	    {RowKey::HlxBackend, caps.profile && caps.hlx_backend_row, When::NextStart, s.hlx_vulkan ? 1 : 0},
 	    {RowKey::RealDrawAhead, fixed_2x, When::NextStart, s.real_draw_ahead ? 0 : 1},
 	    {RowKey::RealPaceLead, fixed_2x, When::NextStart, s.real_pace_lead ? 0 : 1},
 	};
 	for (const auto& r: rows) SetRow(p, r.row, r.visible, r.when, r.selected);
+	// (the menu and the plugin leave this one out where it is off, unless it is the chosen one)
+	if (!Offers40(a.disp) && !(a.disp.refresh_hz >= 119 && s.fps_cap == kCap40)) Off(Option(p, {RowKey::FpsCap, "40"}), "no_40");
 }
 
 // Kyty's runtime on FSR 3 optical flow or on the title's motion vectors, or MAKO FG's own program.

@@ -19,6 +19,12 @@ listed here is a default: the player picks it (`KYTY_UPSCALE_PRESET` / `KYTY_UPS
 emulator itself: `"addcont": [{"label": "ABC-12", "package_type": 3, "download_status": 4}]` (`label` up to 16 characters;
 without the two numbers 3 and 0, a licence without extra data). They come before the add-ons found and those of the player's.
 
+`time_step` says where a game keeps the smallest time step it takes, read by the emulator itself (`src/loader/timeStep.h`;
+`KYTY_REAL_TIME_STEP=0` turns it off): `"time_step": {"find": "c7 05 ?? ?? 3e", "address_at": 14}`. `find`: bytes of an instruction that uses the number, `??` for
+any, at least 8 known ones in a row; they have to be in the executable's code exactly once. `address_at`: where in them, or right behind them, the number's relative address
+stands (4 bytes, counted from behind them). The number is a float in seconds. Such a game measures its time, but counts a shorter frame as this
+long and so runs too fast above its own frame rate; with the entry Kyty lowers the number while the frame rate cap allows more frames.
+
 | File | Game (version tested) | Defaults |
 |---|---|---|
 | PPSA26344.json | Ghost of Yōtei 02.002.000 | HLX FSR 4, Quality preset, 4K output, FSR 3 frame generation |

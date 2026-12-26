@@ -842,6 +842,10 @@ add_executable(msg_dialog_tests EXCLUDE_FROM_ALL
 target_link_libraries(msg_dialog_tests common fmt::fmt)
 target_include_directories(msg_dialog_tests PRIVATE ${inc_headers})
 
+add_executable(link_tables_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/LinkTablesTests.cpp")
+target_include_directories(link_tables_tests PRIVATE ${inc_headers})
+
 add_executable(playgo_dialog_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/PlayGoDialogTests.cpp"
 	"${KYTY_SOURCE_DIR}/libs/dialog.cpp"
@@ -915,6 +919,14 @@ if(NOT WIN32)
 	target_link_libraries(game_patch_tests common fmt::fmt nlohmann_json::nlohmann_json Zydis::Zydis)
 	target_include_directories(game_patch_tests PRIVATE ${inc_headers})
 endif()
+
+# The smallest time step a game takes (loader/timeStep.h): the shipped entries, the search and who holds the number.
+add_executable(time_step_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/TimeStepTests.cpp"
+	"${KYTY_SOURCE_DIR}/loader/timeStep.cpp")
+target_link_libraries(time_step_tests nlohmann_json::nlohmann_json)
+target_include_directories(time_step_tests PRIVATE ${inc_headers})
+target_compile_definitions(time_step_tests PRIVATE KYTY_TITLE_DEFAULTS="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-defaults")
 
 # What a game is told of its add-ons, and which titles' shipped data names some.
 add_executable(add_content_tests EXCLUDE_FROM_ALL
@@ -1090,6 +1102,7 @@ if(BUILD_TESTING)
 	endif()
 	add_test(NAME pass_capture_clock COMMAND $<TARGET_FILE:pass_capture_clock_tests>)
 	add_test(NAME add_content COMMAND $<TARGET_FILE:add_content_tests>)
+	add_test(NAME time_step COMMAND $<TARGET_FILE:time_step_tests>)
 	add_test(NAME kernel_file_system COMMAND $<TARGET_FILE:kernel_file_system_tests>)
 	add_test(NAME kernel_file_system_mutex_fast COMMAND $<TARGET_FILE:kernel_file_system_tests>)
 	set_tests_properties(kernel_file_system_mutex_fast PROPERTIES ENVIRONMENT "KYTY_GUEST_MUTEX_FAST=1")
@@ -1125,6 +1138,7 @@ if(BUILD_TESTING)
 	add_test(NAME ces COMMAND $<TARGET_FILE:ces_tests>)
 	add_test(NAME save_data_dialog COMMAND $<TARGET_FILE:save_data_dialog_tests>)
 	add_test(NAME msg_dialog COMMAND $<TARGET_FILE:msg_dialog_tests>)
+	add_test(NAME link_tables COMMAND $<TARGET_FILE:link_tables_tests>)
 	add_test(NAME playgo_dialog COMMAND $<TARGET_FILE:playgo_dialog_tests>)
 	add_test(NAME np_session_signaling COMMAND $<TARGET_FILE:np_session_signaling_tests>)
 	add_test(NAME http_uri_parse COMMAND $<TARGET_FILE:http_uri_parse_tests>)
@@ -1250,6 +1264,7 @@ if(BUILD_TESTING)
 		event_queue_lifetime_tests
 		pass_capture_clock_tests
 		add_content_tests
+		time_step_tests
 		kernel_file_system_tests
 		sync_on_address_tests
 		shader_recompiler_compute_tests
@@ -1279,6 +1294,7 @@ if(BUILD_TESTING)
 		ces_tests
 		save_data_dialog_tests
 		msg_dialog_tests
+		link_tables_tests
 		playgo_dialog_tests
 		np_session_signaling_tests
 		http_uri_parse_tests

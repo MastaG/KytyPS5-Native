@@ -5,6 +5,7 @@
 #include "common/common.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
+#include "loader/linkTables.h"
 #include "loader/symbolDatabase.h"
 
 #include <filesystem>
@@ -124,6 +125,7 @@ struct Program {
 	uint32_t                     load_count = 0; // Successful sceKernelLoadStartModule calls.
 	std::filesystem::path        file_name;
 	std::unique_ptr<Elf64>       elf;
+	LinkTables                   link_tables; // dynamic_info points into it; empty: the tables are in the title's memory
 	std::unique_ptr<DynamicInfo> dynamic_info;
 	uint64_t                     base_vaddr        = 0;
 	uint64_t                     base_size         = 0;

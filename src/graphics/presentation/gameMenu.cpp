@@ -38,6 +38,7 @@
 #include "loader/renderModeTable.h"
 #include "loader/renderStepTable.h"
 #include "loader/systemContent.h"
+#include "loader/timeStep.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/videoOut.h"
@@ -836,7 +837,9 @@ IP::DisplayState DisplayNow() {
 	return {.hdr        = PresentationHdr(), // (the presenter's swapchain: HDR10 or SDR; G38)
 	        .refresh_hz = static_cast<int>(VideoOut::VideoOutVblankHz()),
 	        .own_cap    = VideoOut::VideoOutTitleFlipRate(),
-	        .game_waits = !VideoOut::Vrr::Active() && !Picture::Control::ReadPaceSettings().On()};
+	        .game_waits = !VideoOut::Vrr::Active() && !Picture::Control::ReadPaceSettings().On(),
+	        .keeps_speed = Loader::TimeStep::Active(),
+	        .takes_40 = VideoOut::Vrr::Takes40(VideoOut::Vrr::Active(), VideoOut::Vrr::DisplayHz())};
 }
 struct V2Image {
 	IP::TitleCaps     caps;
@@ -1583,7 +1586,7 @@ void SaveMenuChoiceNow() {
 				std::fprintf(f, "KYTY_HLX_DESPECKLE=%d\n", d);
 			}
 			if (const int flip = VideoOut::VideoOutFlipRateOverride(); flip >= 0) {
-				std::fprintf(f, "KYTY_FLIP_RATE=%d\n", flip);
+				std::fprintf(f, "KYTY_FLIP_RATE=%s\n", IP::OptionValue(IP::RowKey::FpsCap, IP::CapOption(flip)));
 			} else if (g_flip_rate_title) {
 				std::fprintf(f, "KYTY_FLIP_RATE=title\n");
 			}
@@ -1738,7 +1741,7 @@ void V2StepImage(IP::RowKey k, int step) {
 		case IP::RowKey::Sharpen: SetSharpen(std::clamp(Sharpen() + (step < 0 ? -1 : 1), -1, 10)); break;
 		case IP::RowKey::Despeckle: SetDespeckle(cyc(Despeckle(), 3)); break;
 		case IP::RowKey::FpsCap: {
-			const int to      = cyc(im.now.fps_cap + 1, 4) - 1;
+			const int to      = IP::StepCap(im.now.fps_cap, step, im.disp);
 			g_flip_rate_title = to < 0;
 			VideoOut::VideoOutSetFlipRateOverride(to);
 			break;
@@ -2503,10 +2506,10 @@ struct V2Page {
 	int                      grid = 0;
 };
 
-// Exit and Restart: Cross confirms only after the dialog has been open 0.4 s (a double press on the Main row must not
-// exit at once). The time the dialog opened, window thread.
-constexpr uint64_t kConfirmGuardNs = 400000000ull;
-uint64_t           g_confirm_since = 0;
+// The one dialog that comes by itself (Page::FallbackAsk) takes no OK for its first 0.4 s, for a press then is still meant for the game. A dialog
+// that the player opens takes it at once. When it came, window thread.
+constexpr uint64_t kUnaskedGuardNs = 400000000ull;
+uint64_t           g_unasked_since = 0;
 
 // "Restart now to apply?": asked once when the menu closes or Settings is left with next-start changes made since the
 // menu opened (NextStartChanges above the count at opening, or at the last time it was asked). Window thread.
@@ -2525,9 +2528,8 @@ bool V2AskRestart(MenuState then) {
 	if (n <= g_restart_seen) {
 		return false;
 	}
-	g_restart_seen  = n;
-	g_ask_then      = then;
-	g_confirm_since = SDL_GetTicksNS();
+	g_restart_seen = n;
+	g_ask_then     = then;
 	SetState({Page::AskRestart, 0});
 	return true;
 }
@@ -2635,18 +2637,16 @@ MenuState     g_fb_back;
 // MAKO FG's model: its licence dialog (Cross: accept and download, Circle: cancel). Nothing is downloaded before that.
 void V2MakoAsk() {
 	MenuState s;
-	s.page          = Page::MakoAsk;
-	s.tab           = static_cast<int>(V2Tab::Graphics);
-	g_confirm_since = SDL_GetTicksNS();
+	s.page = Page::MakoAsk;
+	s.tab  = static_cast<int>(V2Tab::Graphics);
 	SetState(s);
 }
 
 // MAKO FG's own program: its terms dialog (Cross: accept and download, Circle: cancel). Nothing is downloaded before that.
 void V2MakoProgramAsk() {
 	MenuState s;
-	s.page          = Page::MakoProgramAsk;
-	s.tab           = static_cast<int>(V2Tab::Graphics);
-	g_confirm_since = SDL_GetTicksNS();
+	s.page = Page::MakoProgramAsk;
+	s.tab  = static_cast<int>(V2Tab::Graphics);
 	SetState(s);
 }
 
@@ -2941,7 +2941,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	// -- Display --
 	heading("display");
 	{
-		V2Row r = cat_row(RowKey::FpsCap, im.now.fps_cap < 0 ? 0 : 1 + std::min(im.now.fps_cap, 2));
+		V2Row r = cat_row(RowKey::FpsCap, IP::CapOption(im.now.fps_cap));
 		r.reset = [] {
 			g_flip_rate_title = true;
 			VideoOut::VideoOutSetFlipRateOverride(-1);
@@ -3436,11 +3436,10 @@ void V2TrophyRows(V2Page& p) {
 // Cancel" (Page::DeckyAsk); nothing is installed before that.
 void V2DeckyAsk(int what) {
 	MenuState s;
-	s.page          = Page::DeckyAsk;
-	s.selected      = 0; // After the game
-	s.tab           = static_cast<int>(V2Tab::System);
-	s.what          = what;
-	g_confirm_since = SDL_GetTicksNS();
+	s.page     = Page::DeckyAsk;
+	s.selected = 0; // After the game
+	s.tab      = static_cast<int>(V2Tab::System);
+	s.what     = what;
 	SetState(s);
 }
 
@@ -3833,13 +3832,11 @@ V2Page V2Build(const MenuState& state) {
 					r.next      = n > 0;
 					r.desc      = "The game closes and starts again with the choices marked \xe2\x86\xbb.";
 					r.activate  = [] {
-                        g_confirm_since = SDL_GetTicksNS();
                         SetState({Page::ConfirmRestart, ConfirmCancel});
 					};
 				} else {
 					r.label    = "Exit game";
 					r.activate = [] {
-						g_confirm_since = SDL_GetTicksNS();
 						SetState({Page::ConfirmExit, ConfirmCancel});
 					};
 				}
@@ -3882,9 +3879,6 @@ V2Page V2Build(const MenuState& state) {
 			}
 			p.prompts   = {{V2Icon::Cross, restart ? "Restart game" : "Exit game"}, {V2Icon::Circle, "Cancel"}};
 			p.on_accept = [restart] {
-				if (SDL_GetTicksNS() - g_confirm_since < kConfirmGuardNs) {
-					return; // (the press that opened it, repeated)
-				}
 				SetState({});
 				if (restart) {
 					MarkUserRestart();
@@ -3920,9 +3914,6 @@ V2Page V2Build(const MenuState& state) {
 				V2Row r;
 				r.label    = kLabels[i];
 				r.activate = [i, what] {
-					if (i != 2 && SDL_GetTicksNS() - g_confirm_since < kConfirmGuardNs) {
-						return; // (the press that opened it, repeated)
-					}
 					if (i == 0) DeckyBundle::RequestAfterGame(what);
 					if (i == 1) DeckyBundle::StartNow(what);
 					SetState(V2SettingsState(static_cast<int>(V2Tab::System)));
@@ -3944,9 +3935,6 @@ V2Page V2Build(const MenuState& state) {
 			p.header.push_back("Saved in " + dir + ". The Decky plugin's Setup tab can remove it.");
 			p.prompts   = {{V2Icon::Cross, "Accept and download"}, {V2Icon::Circle, "Cancel"}};
 			p.on_accept = [] {
-				if (SDL_GetTicksNS() - g_confirm_since < kConfirmGuardNs) {
-					return; // (the press that opened it, repeated)
-				}
 				MakoModel::Start();
 				SetState(V2SettingsState(static_cast<int>(V2Tab::Graphics)));
 			};
@@ -3966,9 +3954,6 @@ V2Page V2Build(const MenuState& state) {
 			p.header.push_back("Kyty starts it as a separate program when MAKO FG variant is Original MAKO FG program. Saved in " + dir + ". The Decky plugin's Setup tab can remove it.");
 			p.prompts   = {{V2Icon::Cross, "Accept and download"}, {V2Icon::Circle, "Cancel"}};
 			p.on_accept = [] {
-				if (SDL_GetTicksNS() - g_confirm_since < kConfirmGuardNs) {
-					return; // (the press that opened it, repeated)
-				}
 				MakoModel::Start(MakoModel::What::Program);
 				SetState(V2SettingsState(static_cast<int>(V2Tab::Graphics)));
 			};
@@ -3981,7 +3966,7 @@ V2Page V2Build(const MenuState& state) {
 			for (const auto& l: g_fb_shown.lines) p.header.push_back(l);
 			p.prompts   = {{V2Icon::Cross, "OK"}};
 			p.on_accept = [] {
-				if (SDL_GetTicksNS() - g_confirm_since < kConfirmGuardNs) {
+				if (SDL_GetTicksNS() - g_unasked_since < kUnaskedGuardNs) {
 					return; // (a press meant for the game)
 				}
 				SetState(g_fb_back);
@@ -3998,9 +3983,7 @@ V2Page V2Build(const MenuState& state) {
 			const auto button = [&p](std::string label, std::function<void()> press) {
 				V2Row r;
 				r.label    = std::move(label);
-				r.activate = [press = std::move(press)] {
-					if (SDL_GetTicksNS() - g_confirm_since >= kConfirmGuardNs) press();
-				};
+				r.activate = std::move(press);
 				p.rows.push_back(std::move(r));
 			};
 			const int id = state.pad;
@@ -4026,9 +4009,6 @@ V2Page V2Build(const MenuState& state) {
 			p.header.emplace_back("Progress the game has not saved is lost.");
 			p.prompts   = {{V2Icon::Cross, "Restart game"}, {V2Icon::Circle, "Later"}};
 			p.on_accept = [] {
-				if (SDL_GetTicksNS() - g_confirm_since < kConfirmGuardNs) {
-					return;
-				}
 				SetState({});
 				MarkUserRestart();
 				LeaveGame();
@@ -5035,9 +5015,8 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 				}
 				g_join_back = now;
 				MenuState s;
-				s.page          = Page::PadJoin;
-				s.pad           = pad;
-				g_confirm_since = SDL_GetTicksNS();
+				s.page = Page::PadJoin;
+				s.pad  = pad;
 				SetState(s);
 				return true;
 			}
@@ -5338,7 +5317,7 @@ void FallbackNoticeTick() {
 	g_fb_shown.f     = *ready;
 	g_fb_shown.lines = FallbackSetBack(*ready);
 	g_fb_back        = st;
-	g_confirm_since  = SDL_GetTicksNS();
+	g_unasked_since  = SDL_GetTicksNS();
 	std::fprintf(stderr, "game menu: fallback dialog: %s: %s\n", ready->row.c_str(), IP::FallbackText(*ready).c_str());
 	SetState({Page::FallbackAsk});
 }

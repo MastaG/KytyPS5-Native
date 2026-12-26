@@ -325,6 +325,12 @@
           "description": ""
         },
         {
+          "key": "40",
+          "value": "40",
+          "label": "40 fps",
+          "description": ""
+        },
+        {
           "key": "2x",
           "value": "1",
           "label": "30 fps (60 in 120 Hz mode)",
@@ -473,6 +479,10 @@
     }
   ],
   "reasons": [
+    {
+      "code": "no_40",
+      "text": "Needs a 120 Hz VRR screen"
+    },
     {
       "code": "no_hook",
       "text": "Not available for this game"

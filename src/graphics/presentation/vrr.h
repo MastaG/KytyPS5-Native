@@ -17,6 +17,7 @@ struct Timing {
 	double min_frame  = 0; // the shortest time a picture stands on the display (1 / PictureHz); 0: not known
 	double min_vblank = 0; // the shortest gap between two vblanks
 	double max_hold   = 0; // the longest gap while a flip is pending (the display's lowest refresh)
+	double cap        = 0; // the shortest time between two flips that the player allows, where vblanks cannot say it (CAP_40); 0: none
 };
 
 // The PS5's VRR range is 48 to 120 Hz; two vblanks are at least a millisecond apart.
@@ -51,6 +52,21 @@ constexpr uint32_t TitleVblankHz(uint32_t configured_hz, bool title_asked, bool 
 	return configured_hz >= HIGH_RATE_HZ && !title_asked && !always ? DEFAULT_RATE_HZ : configured_hz;
 }
 
+// The player's cap of 40 frames a second (KYTY_FLIP_RATE=40), beside 0 to 2 that count vblanks. 25 ms are no whole number of a title's 60 vblanks, but
+// with VRR time holds a cap, and a screen of 120 Hz can show a picture for that long and another one computed for its second half.
+constexpr int    CAP_40       = 3;
+constexpr double CAP_40_FRAME = 1.0 / 40.0;
+constexpr bool   Takes40(bool vrr, uint32_t display_hz) {
+	return vrr && display_hz >= HIGH_RATE_HZ;
+}
+// The flip rate that stands for a cap: itself, or for CAP_40 none (0) where time holds it. Elsewhere the most frames in whole vblanks that are no more
+// than 40: every third of 120 (the title's 120 Hz mode, 40 a second), every second of 60 (30).
+constexpr int FlipRateOfCap(int cap, uint32_t vblank_hz, bool takes_40) {
+	if (cap != CAP_40) return cap;
+	if (takes_40 && vblank_hz < HIGH_RATE_HZ) return 0;
+	return vblank_hz <= 40 ? 0 : static_cast<int>((vblank_hz + 39) / 40) - 1;
+}
+
 // How many refreshes of the display a vblank of the title's lasts, at a fixed rate: 2 on a 120 Hz display at 60 vblanks a second. 1 where the one is no
 // multiple of the other (60 on 90 or 144 Hz) or the display is not known.
 constexpr int RefreshesPerVblank(uint32_t vblank_hz, double display_hz) {
@@ -80,7 +96,7 @@ inline Timing MakeTiming(uint32_t vblank_hz, double display_hz) {
 // rate still holds (a flip every flip_rate + 1 vblank periods at most, so a title capped at 30 stays at
 // 30), and the display shows no frame shorter than its highest refresh allows.
 inline double FlipDue(double last_flip, int flip_rate, const Timing& t) {
-	return last_flip + std::max(static_cast<double>(flip_rate + 1) * t.period, t.min_frame);
+	return last_flip + std::max({static_cast<double>(flip_rate + 1) * t.period, t.min_frame, t.cap});
 }
 
 // When the vblank after one at `last_vblank` comes. With a flip ready to be shown at `flip_due` (a

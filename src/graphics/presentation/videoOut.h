@@ -100,7 +100,7 @@ KYTY_SYSV_ABI void VideoOutSetBufferAttribute2(VideoOutBufferAttribute2* attribu
                                                uint32_t dcc_control,
                                                uint64_t dcc_cb_register_clear_color);
 KYTY_SYSV_ABI int  VideoOutSetFlipRate(int handle, int rate);
-// KYTY_FLIP_RATE, switchable while the game runs (the in-game menu): 0-2 overrides the title's flip rate, -1 keeps it.
+// KYTY_FLIP_RATE, switchable while the game runs (the in-game menu): 0-2 overrides the title's flip rate, 3 is 40 frames a second (Vrr::CAP_40), -1 keeps it.
 int                VideoOutFlipRateOverride();
 // The vblank rate the title gets now (Hz: 60, or 120 in its 120 Hz mode); the flip rate cap divides it. Any thread.
 uint32_t           VideoOutVblankHz();
