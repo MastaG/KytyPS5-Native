@@ -1,6 +1,7 @@
 #include "libs/videoDec2Decoder.h"
 
 #include "common/logging/log.h"
+#include "libs/avPlayerVideo.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -9,6 +10,7 @@
 #include <deque>
 #include <limits>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -24,6 +26,8 @@ extern "C" {
 namespace Libs::VideoDec2::Decoder {
 
 namespace {
+
+namespace Threading = Audio::AvPlayer::Video;
 
 constexpr uint32_t CODEC_TYPE_AVC  = 1;
 constexpr uint32_t CODEC_TYPE_HEVC = 974921;
@@ -84,6 +88,10 @@ public:
 			sws_freeContext(m_sws);
 		}
 		if (m_codec != nullptr) {
+			// Closing waits for the frames the threads still work on: not at idle priority.
+			if (m_idle_threads) {
+				m_idle_threads->NormalAgain();
+			}
 			avcodec_free_context(&m_codec);
 		}
 	}
@@ -111,10 +119,23 @@ public:
 
 		// This carries PTS/DTS/attachedData through codecs that reorder B frames.
 		m_codec->flags |= AV_CODEC_FLAG_COPY_OPAQUE;
+		if (m_config.threads > 1) {
+			m_codec->thread_count = m_config.threads;
+			m_codec->thread_type  = FF_THREAD_FRAME | FF_THREAD_SLICE;
+			if (Threading::ThreadsIdle()) {
+				m_idle_threads.emplace();
+			}
+		}
 		const int result = avcodec_open2(m_codec, decoder, nullptr);
 		if (result < 0) {
 			LOGF("Videodec2: avcodec_open2 failed: %s (%d)\n", AvErrorString(result), result);
 			return false;
+		}
+		if (m_config.threads > 1) {
+			const int idle = m_idle_threads ? m_idle_threads->MakeIdle() : 0;
+			Log::WriteToConsoleAndLog(fmt::sprintf(
+			    "Video decoder: %s with %d threads, %d of them at idle priority (KYTY_VIDEODEC2_THREADS)\n", decoder->name,
+			    m_codec->thread_count, idle));
 		}
 		return true;
 	}
@@ -388,6 +409,7 @@ private:
 	bool                      m_eof       = false;
 	Config                    m_config;
 	AVCodecContext*           m_codec    = nullptr;
+	std::optional<Threading::NewDecoderThreads> m_idle_threads; // m_codec's threads at idle priority
 	SwsContext*               m_sws      = nullptr;
 	std::mutex                m_mutex;
 	std::unordered_set<void*> m_picture_buffers;

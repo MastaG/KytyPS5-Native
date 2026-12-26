@@ -57,6 +57,22 @@ int main(int argc,char**) {
     CHECK(out.frame_buffer==fb.frame_buffer && out.frame_buffer_size==m.max_frame_buffer_size);
     CHECK(static_cast<unsigned char*>(out.frame_buffer)[0]==40);
     for(size_t i=0;i<256;++i)CHECK(allocation[i]==0xa7 && allocation[256+m.max_frame_buffer_size+i]==0xa7);
+    // With the default decoder threads every picture comes out once, in order, some of them only from Flush.
+    CHECK(DecoderThreads()>=1 && Reset(decoder)==0);
+    uint64_t next=0;
+    const auto take=[&]{
+        if(!out.is_valid)return false;
+        Videodec2AvcPictureInfo info{};info.this_size=sizeof(info);
+        CHECK(GetPictureInfo(&out,&info,nullptr)==0 && info.is_valid && info.pts_data==next && info.attached_data==next+100);
+        ++next;return true;
+    };
+    for(uint64_t i=0;i<12;++i){
+        Videodec2InputData au{sizeof(au),intra,sizeof(intra),i,i,i+100};
+        CHECK(Decode(decoder,&au,&fb,&out)==0);take();
+    }
+    std::printf("%d decoder threads: %llu of 12 pictures before Flush\n",DecoderThreads(),static_cast<unsigned long long>(next));
+    for(int i=0;i<13;++i){CHECK(Flush(decoder,&fb,&out)==0);if(!take())break;}
+    CHECK(next==12);
     CHECK(DeleteDecoder(decoder)==0);std::free(allocation);
     std::puts("bounded/unbounded sizing, minimum-size creation and guarded real AVC decode passed");
 }
