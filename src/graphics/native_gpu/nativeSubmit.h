@@ -531,18 +531,19 @@ public:
 	[[nodiscard]] uint64_t GuestIbJobs() const { return m_kfd_guest_ib_jobs; }
 	[[nodiscard]] uint64_t GuestIbIbs() const { return m_kfd_guest_ib_ibs; }
 
-	// Streamed DCB (Shadow's stream mode): copies `ib` into a free slot (one whose submission has finished;
+	// Streamed DCB (Shadow's stream mode): copies an IB, `head` and `body` behind it, into a free slot (one whose submission has finished;
 	// none is waited for, since the submission still running may be the one whose CP waits for this very
 	// IB) and returns its VA, or 0 when no slot is free. The slot stays taken until `head_seq`, the CS
 	// whose IB chains into it, completes, or (SetStreamSlotRelease) until the CP enters chunk `stream_n` + 1.
-	uint64_t WriteStreamIb(std::span<const uint32_t> ib, uint64_t head_seq, RingTarget target, uint32_t stream_n = 0) {
-		if (!m_async || ib.size() * 4 > kSlotSize) {
+	uint64_t WriteStreamIb(std::span<const uint32_t> head, std::span<const uint32_t> body, uint64_t head_seq, RingTarget target, uint32_t stream_n = 0) {
+		const size_t dwords = head.size() + body.size();
+		if (!m_async || dwords * 4 > kSlotSize) {
 			return 0;
 		}
-		if (target.ip_type == AMDGPU_HW_IP_GFX && !CpShadowTailOk(ib)) {
+		if (target.ip_type == AMDGPU_HW_IP_GFX && !CpShadowTailOk(body)) { // (the tail it looks for is the caller's last piece, never cut in two)
 			if (m_tail_refused++ < 4) {
 				std::fprintf(stderr, "NativeSubmitter: a stream part of %zu dwords neither chains on nor ends with shadowing off; refused\n",
-				             ib.size());
+				             dwords);
 			}
 			return 0;
 		}
@@ -564,14 +565,18 @@ public:
 		if (slot == kSlots) {
 			return 0;
 		}
-		std::memcpy(static_cast<uint8_t*>(m_ib_cpu) + slot * kSlotSize, ib.data(), ib.size() * 4);
+		uint8_t* const at = static_cast<uint8_t*>(m_ib_cpu) + slot * kSlotSize;
+		if (!head.empty()) {
+			std::memcpy(at, head.data(), head.size() * 4);
+		}
+		std::memcpy(at + head.size() * 4, body.data(), body.size() * 4);
 		m_slot[slot].seq      = head_seq;
 		m_slot[slot].target   = target;
 		m_slot[slot].order    = ++m_slot_order;
 		m_slot[slot].stream_n = stream_n;
 		if (m_replay != nullptr && target.ip_type == AMDGPU_HW_IP_GFX) {
 			m_replay->slots.emplace_back(slot, m_slot[slot].order);
-			m_replay->dwords += ib.size();
+			m_replay->dwords += dwords;
 			m_replay->parts++;
 		}
 		return m_ib_va + slot * kSlotSize;

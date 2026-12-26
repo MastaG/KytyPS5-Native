@@ -1,0 +1,241 @@
+diff --git a/include/zarchive/zarchivereader.h b/include/zarchive/zarchivereader.h
+index 6e257dc..f64e4e2 100644
+--- a/include/zarchive/zarchivereader.h
++++ b/include/zarchive/zarchivereader.h
+@@ -5,6 +5,7 @@
+ #include <string_view>
+ #include <unordered_map>
+ #include <mutex>
++#include <atomic>
+ #include <condition_variable>
+ 
+ #include <filesystem>
+@@ -31,6 +32,8 @@ public:
+ 
+ 	~ZArchiveReader();
+ 
++	static void SetOneRead(bool on); // Kyty: instead of KYTY_ZAR_ONE_READ, for tests
++
+ 	ZArchiveNodeHandle LookUp(std::string_view path, bool allowFile = true, bool allowDirectory = true);
+ 	bool IsDirectory(ZArchiveNodeHandle nodeHandle) const;
+ 	bool IsFile(ZArchiveNodeHandle nodeHandle) const;
+@@ -81,6 +84,12 @@ private:
+ 	bool BlockSpan(uint64_t blockIndex, uint64_t* offsetOut, uint32_t* sizeOut) const; // Kyty
+ 	bool ReadBlocks(uint64_t firstBlock, uint32_t count, uint8_t* output); // Kyty: one pread for a run of whole blocks
+ 	static bool CoalesceWanted(); // Kyty
++	uint64_t ReadSpan(uint64_t rawOffset, uint64_t length, uint8_t* output); // Kyty: one pread for a request with cut blocks at its ends
++	static bool OneReadWanted(); // Kyty
++	static std::atomic<int> s_oneRead; // Kyty: -1: as KYTY_ZAR_ONE_READ says
++	enum class Slot { Hit, Mine, Busy }; // Kyty: what TryBlock found
++	Slot TryBlock(uint64_t blockIndex, CacheBlock** blockOut);
++	void PublishBlock(CacheBlock* block, bool ok);
+ 	CacheBlock* AcquireBlock(uint64_t blockIndex);
+ 	void ReleaseBlock(CacheBlock* block);
+ 
+diff --git a/src/zarchivereader.cpp b/src/zarchivereader.cpp
+index 9f60c81..00ab265 100644
+--- a/src/zarchivereader.cpp
++++ b/src/zarchivereader.cpp
+@@ -126,8 +126,9 @@ ZArchiveReader* ZArchiveReader::OpenFromFile(const std::filesystem::path& path)
+ 		const bool readahead = v != nullptr && v[0] == '1';
+ 		if (cfs->m_fd >= 0 && !readahead)
+ 			::posix_fadvise(cfs->m_fd, 0, 0, POSIX_FADV_RANDOM);
+-		std::fprintf(stderr, "ZArchiveReader: %s: readahead %s, whole-block runs %s (KYTY_ZAR_READAHEAD, KYTY_ZAR_COALESCE)\n",
+-		             path.filename().string().c_str(), readahead ? "on" : "off", CoalesceWanted() ? "in one pread" : "block by block");
++		std::fprintf(stderr, "ZArchiveReader: %s: readahead %s, whole-block runs %s, cut end blocks %s (KYTY_ZAR_READAHEAD, KYTY_ZAR_COALESCE, KYTY_ZAR_ONE_READ)\n",
++		             path.filename().string().c_str(), readahead ? "on" : "off", CoalesceWanted() ? "in one pread" : "block by block",
++		             OneReadWanted() ? "in the same pread" : "each on its own");
+ 	}
+ #endif
+ 	return cfs;
+@@ -282,6 +283,16 @@ uint64_t ZArchiveReader::ReadFromFile(ZArchiveNodeHandle nodeHandle, uint64_t of
+ 	uint8_t* bufferU8 = (uint8_t*)buffer;
+ 	while (remainingBytes > 0)
+ 	{
++		if (OneReadWanted())
++		{
++			// Kyty: as much of the request as one read brings; 0: what is left is one block, or it did not work: block by block below
++			const uint64_t n = ReadSpan(rawReadOffset, remainingBytes, bufferU8);
++			rawReadOffset += n;
++			remainingBytes -= n;
++			bufferU8 += n;
++			if (remainingBytes == 0)
++				break;
++		}
+ 		uint64_t blockIdx = rawReadOffset / _ZARCHIVE::COMPRESSED_BLOCK_SIZE;
+ 		uint32_t blockOffset = (uint32_t)(rawReadOffset % _ZARCHIVE::COMPRESSED_BLOCK_SIZE);
+ 		uint32_t stepSize = std::min<uint32_t>(remainingBytes, _ZARCHIVE::COMPRESSED_BLOCK_SIZE - blockOffset);
+@@ -570,6 +581,173 @@ bool ZArchiveReader::ReadBlocks(uint64_t firstBlock, uint32_t count, uint8_t* ou
+ 	return true;
+ }
+ 
++// Kyty: a request is one pread, the blocks it cuts at its ends included. KYTY_ZAR_ONE_READ=0: each of those is a pread of its own, as before.
++std::atomic<int> ZArchiveReader::s_oneRead {-1};
++
++void ZArchiveReader::SetOneRead(bool on)
++{
++	s_oneRead = on ? 1 : 0;
++}
++
++bool ZArchiveReader::OneReadWanted()
++{
++	if (const int set = s_oneRead.load(std::memory_order_relaxed); set >= 0)
++		return set != 0;
++	static const bool on = [] {
++		const char* v = std::getenv("KYTY_ZAR_ONE_READ");
++		return v == nullptr || v[0] != '0';
++	}();
++	return on;
++}
++
++// Kyty: a look into the cache that never waits. Hit: the block is there, pinned. Mine: the caller has to fill it and to call PublishBlock.
++// Busy: another thread is loading it, or every block is in use.
++ZArchiveReader::Slot ZArchiveReader::TryBlock(uint64_t blockIndex, CacheBlock** blockOut)
++{
++	std::lock_guard<std::mutex> _lock(m_accessMutex);
++	if (auto it = m_blockLookup.find(blockIndex); it != m_blockLookup.end())
++	{
++		if (it->second->loading)
++			return Slot::Busy;
++		it->second->pins++;
++		MarkBlockAsMRU(it->second);
++		*blockOut = it->second;
++		return Slot::Hit;
++	}
++	CacheBlock* victim = m_lruChainFirst;
++	while (victim && (victim->pins != 0 || victim->loading))
++		victim = victim->next;
++	if (!victim)
++		return Slot::Busy;
++	UnregisterBlock(victim);
++	RegisterBlock(victim, blockIndex);
++	MarkBlockAsMRU(victim);
++	victim->loading = true;
++	victim->pins = 1;
++	*blockOut = victim;
++	return Slot::Mine;
++}
++
++// Kyty: the end of a load begun by TryBlock. Filled: it stays pinned for the caller (ReleaseBlock); else it is free again.
++void ZArchiveReader::PublishBlock(CacheBlock* block, bool ok)
++{
++	{
++		std::lock_guard<std::mutex> _lock(m_accessMutex);
++		block->loading = false;
++		if (!ok)
++		{
++			block->pins = 0;
++			UnregisterBlock(block);
++		}
++	}
++	m_blockLoaded.notify_all();
++}
++
++// Kyty: the first bytes of [rawOffset, rawOffset + length) with one pread of the compressed blocks under them, and how many bytes that were.
++// A request seldom starts and ends on a block: read apart, its cut blocks at the ends made three small reads out of one of 128 KiB, one after
++// the other. The cut ones go through the cache as before, for the next request often starts in the block where this one ended. This thread
++// waits for no other while it holds blocks that others may wait for. 0: nothing was read (a single block, a cut block that another thread is
++// loading at the front, blocks that are not back to back, an error): the caller goes block by block, with the results it always had.
++uint64_t ZArchiveReader::ReadSpan(uint64_t rawOffset, uint64_t length, uint8_t* output)
++{
++	constexpr uint64_t kBlock = _ZARCHIVE::COMPRESSED_BLOCK_SIZE;
++	struct Span
++	{
++		uint64_t offset;
++		uint32_t size;
++	};
++	thread_local std::vector<Span> spans;
++	thread_local std::vector<uint8_t> input;
++	thread_local ThreadDecompressor dec;
++	uint64_t first = rawOffset / kBlock;
++	const uint64_t last = (rawOffset + length - 1) / kBlock;
++	if (dec.ctx == nullptr || first == last)
++		return 0;
++	uint64_t done = 0;
++	const uint32_t headCut = (uint32_t)(rawOffset % kBlock);
++	CacheBlock* head = nullptr;
++	if (headCut != 0)
++	{
++		switch (TryBlock(first, &head))
++		{
++			case Slot::Busy: return 0;
++			case Slot::Hit: // the request before this one had it
++				done = kBlock - headCut;
++				std::memcpy(output, head->data + headCut, done);
++				ReleaseBlock(head);
++				head = nullptr;
++				first++;
++				break;
++			case Slot::Mine: break;
++		}
++	}
++	// The blocks from `first` on: 65 at most, a whole 1 MiB step of the callers and more.
++	uint64_t end = std::min(last + 1, first + 65);
++	const uint32_t tailBytes = (uint32_t)((rawOffset + length) % kBlock);
++	const bool tailCut = end == last + 1 && tailBytes != 0;
++	CacheBlock* tail = nullptr;
++	if (tailCut)
++	{
++		const Slot slot = TryBlock(last, &tail);
++		if (slot == Slot::Hit)
++			ReleaseBlock(tail); // the caller comes to it next, through the cache
++		if (slot != Slot::Mine)
++		{
++			tail = nullptr;
++			end--;
++		}
++	}
++	const uint32_t count = (uint32_t)(end - first);
++	if (count == 0)
++		return done; // the head was in the cache, the tail is or is being loaded
++	bool ok = true;
++	spans.resize(count);
++	for (uint32_t i = 0; ok && i < count; i++)
++		ok = BlockSpan(first + i, &spans[i].offset, &spans[i].size) && (i == 0 || spans[i].offset == spans[i - 1].offset + spans[i - 1].size);
++	if (ok)
++	{
++		const uint64_t total = spans[count - 1].offset + spans[count - 1].size - spans[0].offset;
++		if (input.size() < total)
++			input.resize(total);
++		ok = ReadRaw(spans[0].offset, input.data(), (uint32_t)total);
++	}
++	uint8_t* out = output + done; // where the next block's bytes go
++	uint64_t got = 0;
++	for (uint32_t i = 0; ok && i < count; i++)
++	{
++		CacheBlock* cached = i == 0 && head != nullptr ? head : i == count - 1 ? tail : nullptr;
++		uint8_t* to = cached != nullptr ? cached->data : out + got;
++		const uint8_t* in = input.data() + (spans[i].offset - spans[0].offset);
++		if (spans[i].size == kBlock)
++			std::memcpy(to, in, kBlock); // stored uncompressed
++		else
++			ok = kyty_decode_block(m_lz4, dec.ctx, to, in, spans[i].size);
++		if (!ok)
++			break;
++		if (cached == nullptr)
++			got += kBlock;
++		else if (cached == head)
++		{
++			std::memcpy(out, head->data + headCut, kBlock - headCut);
++			got += kBlock - headCut;
++		}
++		else
++		{
++			std::memcpy(out + got, tail->data, tailBytes);
++			got += tailBytes;
++		}
++	}
++	for (CacheBlock* block : {head, tail})
++	{
++		if (block == nullptr)
++			continue;
++		PublishBlock(block, ok);
++		if (ok)
++			ReleaseBlock(block);
++	}
++	return ok ? done + got : done;
++}
++
+ // Kyty: the cached block, loaded by this thread (outside the lock) or by another one it waits for; pinned until
+ // ReleaseBlock. Blocks that are pinned or loading are never recycled.
+ ZArchiveReader::CacheBlock* ZArchiveReader::AcquireBlock(uint64_t blockIndex)

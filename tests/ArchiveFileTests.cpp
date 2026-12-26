@@ -14,10 +14,13 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <memory>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
 #include <zarchive/zarchivecommon.h>
+#include <zarchive/zarchivereader.h>
 
 #if !defined(_WIN32) || defined(_GLIBCXX_GCC_GTHR_POSIX_H)
 #include <pthread.h>
@@ -209,6 +212,65 @@ void CheckPackArchive(const std::filesystem::path &root, const std::vector<uint8
   Check(rejected(source, true), "reject names that differ only in case");
 #endif
 }
+
+#if defined(KYTY_ZARCHIVE_ONE_READ)
+// KYTY_ZAR_ONE_READ on and off: random requests of several threads give the file's bytes, and a request that cuts blocks at both ends is one read.
+void CheckOneRead(const std::filesystem::path &path, const std::vector<uint8_t> &payload) {
+  const auto reads = [] { // of this process
+    std::ifstream io("/proc/self/io");
+    std::string key;
+    uint64_t value = 0;
+    while (io >> key >> value) {
+      if (key == "syscr:") return value;
+    }
+    return uint64_t {0};
+  };
+  ::unsetenv("KYTY_ZAR_ONE_READ");
+  for (const int set : {-1, 0, 1}) { // -1: as it comes, which is on
+    if (set >= 0) ZArchiveReader::SetOneRead(set == 1);
+    const bool on = set != 0;
+    const std::unique_ptr<ZArchiveReader> reader(ZArchiveReader::OpenFromFile(path));
+    Check(reader != nullptr, "open the archive for joined reads");
+    const auto file = reader->LookUp("assets/subdir/data.bin");
+    std::atomic_int wrong = 0;
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 6; t++) {
+      threads.emplace_back([&, t] {
+        std::mt19937_64 random(t);
+        std::vector<uint8_t> data(payload.size() + 1);
+        uint64_t next = 0;
+        for (int i = 0; i < 400; i++) {
+          uint64_t offset = i % 3 == 0 ? random() % (payload.size() + 1000) : next;
+          uint64_t length = i % 40 == 0 ? data.size() : random() % 300000 + 1;
+          if (i % 7 == 0) offset &= ~uint64_t {65535};
+          if (i % 11 == 0) length = (length + 65535) & ~uint64_t {65535};
+          length = std::min<uint64_t>(length, data.size());
+          const uint64_t want = offset >= payload.size() ? 0 : std::min<uint64_t>(length, payload.size() - offset);
+          if (reader->ReadFromFile(file, offset, length, data.data()) != want ||
+              std::memcmp(data.data(), payload.data() + std::min<uint64_t>(offset, payload.size()), want) != 0) {
+            wrong++;
+          }
+          next = offset + want >= payload.size() ? 0 : offset + want;
+        }
+      });
+    }
+    for (auto &thread : threads) thread.join();
+    Check(wrong == 0, on ? "joined reads give the file's bytes" : "separate reads give the file's bytes");
+#if defined(__linux__)
+    const std::unique_ptr<ZArchiveReader> cold(ZArchiveReader::OpenFromFile(path)); // nothing in its cache
+    std::vector<uint8_t> data(131072);
+    const uint64_t before = reads();
+    const uint64_t itself = reads() - before; // what the count costs
+    const uint64_t start = reads();
+    Check(cold->ReadFromFile(cold->LookUp("assets/subdir/data.bin"), 1000000, data.size(), data.data()) == data.size() &&
+              std::memcmp(data.data(), payload.data() + 1000000, data.size()) == 0,
+          "read across three blocks");
+    const uint64_t took = reads() - start - itself;
+    Check(on ? took == 1 : took > 1, on ? "a request with cut ends is one read" : "without the switch it is several");
+#endif
+  }
+}
+#endif
 
 #if !defined(_WIN32) || defined(_GLIBCXX_GCC_GTHR_POSIX_H)
 void CheckCancellation(const std::filesystem::path &path,
@@ -447,6 +509,9 @@ int main() {
             !Common::File::RenameFile(host_file, data_path),
         "reject rename operations involving archives");
 
+#if defined(KYTY_ZARCHIVE_ONE_READ)
+  CheckOneRead(archive_path, payload);
+#endif
   CheckMalformedArchives(archive_path, payload);
 
   file.Close();

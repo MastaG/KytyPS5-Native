@@ -31,6 +31,8 @@ Switches are environment variables (env file `~/.config/KytyPS5-Native/env/<titl
 | GPU-only memory (type 11) as write-combined, unsnooped buffers. Dead end for this title: its watchdog asserts | `KYTY_NATIVE_GPU_GARLIC=1` | off |
 | Settings the PM4 translator read per draw and per submission (one ~170,000 times a second) are read once: ~4% of the translator thread | - | on |
 | GemBacking's lock with timing (`[gem-lock]` lines) | `KYTY_GEM_LOCK_STATS=1` | off, a plain mutex |
+| Look-ups of guest addresses keep their last ranges until a mapping changes, finished GPU writes are dropped once a frame (`2`: each kept range is compared with a fresh look-up, differences are logged) | `KYTY_NATIVE_GPU_KEEP_RANGES=0` turns it off | on; PPSA07631: 5 % less CPU on the submitting thread |
+| A `.zar` request that cuts blocks at its ends is one read of the drive instead of up to three in a row (zstd and LZ4 archives) | `KYTY_ZAR_ONE_READ=0` turns it off | on; PPSA07631: 36 % fewer reads, freezes after the first picture 5 to 11 % shorter |
 
 ## Threads and waits (Linux)
 

@@ -33,6 +33,7 @@
 // sets back) through g_scan_site_sink, matched by address. The `pssr cut:` part of the features line counts both sides.
 
 #include "common/liveFlags.h"
+#include "graphics/native_gpu/gpuMappingIndex.h"
 #include "graphics/native_gpu/nativePassthrough.h"
 #include "graphics/native_gpu/nativePathParts.h"
 #include "graphics/native_gpu/nativeSafeForms.h"
@@ -147,7 +148,7 @@ public:
 			const uint64_t finished = m_finished.load(std::memory_order_acquire);
 			m_cur_mark              = ++m_mark;
 			m_cur_finished          = finished;
-			m_written.DropFinished(finished);
+			(void)(GpuMappingIndex::KeepMode() != 0 ? m_written.DropSome(finished) : m_written.DropFinished(finished));
 			m_pend_writes.clear();
 			opt.gpu_wrote = [this, finished](uint64_t lo, uint64_t hi) { return m_written.First(lo, hi, finished); };
 		}

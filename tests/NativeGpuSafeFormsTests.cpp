@@ -2026,6 +2026,36 @@ void TestGpuWrittenBytesRandom() {
 	Check(packet_ok, "GpuWrittenBytes: a write's range names it");
 }
 
+// DropSome beside DropFinished: First, asked with the same `finished`, says the same, and what stays is bounded.
+void TestGpuWrittenBytesDropSome() {
+	std::mt19937        rng(2);
+	const auto          pick = [&rng](uint32_t n) { return static_cast<uint64_t>(rng() % n); };
+	SF::GpuWrittenBytes all, some;
+	uint64_t            finished = 0;
+	bool                same = true;
+	size_t              most = 0, most_all = 0;
+	for (uint64_t mark = 1; mark <= 20000; mark++) {
+		all.DropFinished(finished);
+		some.DropSome(finished);
+		for (uint64_t n = pick(6); n > 0; n--) {
+			const uint64_t lo = 4 * pick(4096), hi = lo + 4 + 4 * pick(12);
+			all.Note(lo, hi, mark, mark, lo);
+			some.Note(lo, hi, mark, mark, lo);
+		}
+		for (int i = 0; i < 4; i++) {
+			SF::GpuWrittenBytes::Write a, b;
+			const uint64_t             lo = 4 * pick(4096), hi = lo + 4 + 4 * pick(64);
+			const bool                 x = all.First(lo, hi, finished, &a), y = some.First(lo, hi, finished, &b);
+			same = same && x == y && (!x || (a.lo == b.lo && a.hi == b.hi && a.mark == b.mark && a.packet == b.packet));
+		}
+		finished = std::max(finished, mark - std::min<uint64_t>(mark, pick(12)));
+		most     = std::max(most, some.Size());
+		most_all = std::max(most_all, all.Size());
+	}
+	Check(same, "GpuWrittenBytes: DropSome changes no answer");
+	Check(most <= 1024 + most_all, "GpuWrittenBytes: DropSome keeps a bounded number");
+}
+
 } // namespace
 
 // Options::cut_ctx: a graphics buffer's SET_CONTEXT_REG covering the register is cut (the translator rewrites it), one
@@ -2209,6 +2239,7 @@ int main() {
 	TestPlanLimits();
 	TestGpuWrittenBytes();
 	TestGpuWrittenBytesRandom();
+	TestGpuWrittenBytesDropSome();
 	std::printf("NativeGpuSafeFormsTests: %d checks passed\n", g_checks);
 	return 0;
 }
