@@ -754,10 +754,25 @@ public:
 
 	KYTY_CLASS_NO_COPY(PthreadStaticObjects);
 
-	void* CreateObject(void* addr, PthreadStaticObject::Type type);
+	// Every lock, wait and signal of the title comes through here, and nearly always the object is there already.
+	[[gnu::always_inline]] void* CreateObject(void* addr, PthreadStaticObject::Type type) {
+		if (addr == nullptr) {
+			return addr;
+		}
+		if (const void* value = std::atomic_ref<void*>(*static_cast<void**>(addr)).load(std::memory_order_acquire); Made(value, type)) [[likely]] {
+			return addr;
+		}
+		return Create(addr, type);
+	}
 	void  DeleteObjects(Loader::Program* program);
 
 private:
+	// 0: never used; 1 in a mutex: a static one of the adaptive kind, not used yet
+	static bool Made(const void* value, PthreadStaticObject::Type type) {
+		return value != nullptr && !(type == PthreadStaticObject::Type::Mutex && reinterpret_cast<uintptr_t>(value) == 1);
+	}
+	void* Create(void* addr, PthreadStaticObject::Type type);
+
 	std::vector<PthreadStaticObject*> m_objects;
 	Common::Mutex                     m_mutex;
 };
@@ -2189,32 +2204,14 @@ static bool NativeCondDeadlineFromAbs(KernelClockid clock_id, const KernelTimesp
 	return true;
 }
 
-void* PthreadStaticObjects::CreateObject(void* addr, PthreadStaticObject::Type type) {
-	if (addr == nullptr) {
-		return addr;
-	}
-
-	auto*      current       = static_cast<void**>(addr);
-	auto       current_ref   = std::atomic_ref<void*>(*current);
-	auto*      current_value = current_ref.load(std::memory_order_acquire);
-	const bool adaptive_static_mutex =
-	    (type == PthreadStaticObject::Type::Mutex &&
-	     current_value == reinterpret_cast<void*>(static_cast<uintptr_t>(1)));
-
-	if (current_value != nullptr && !adaptive_static_mutex) {
-		return addr;
-	}
-
+void* PthreadStaticObjects::Create(void* addr, PthreadStaticObject::Type type) {
 	Common::LockGuard lock(m_mutex);
 
-	current_value = current_ref.load(std::memory_order_acquire);
-	const bool adaptive_static_mutex_after_lock =
-	    (type == PthreadStaticObject::Type::Mutex &&
-	     current_value == reinterpret_cast<void*>(static_cast<uintptr_t>(1)));
-
-	if (current_value != nullptr && !adaptive_static_mutex_after_lock) {
+	const void* current_value = std::atomic_ref<void*>(*static_cast<void**>(addr)).load(std::memory_order_acquire);
+	if (Made(current_value, type)) { // (another thread was quicker)
 		return addr;
 	}
+	const bool adaptive_static_mutex_after_lock = current_value != nullptr;
 
 	auto* rt      = Common::Singleton<Loader::RuntimeLinker>::Instance();
 	auto  vaddr   = reinterpret_cast<uint64_t>(addr);
