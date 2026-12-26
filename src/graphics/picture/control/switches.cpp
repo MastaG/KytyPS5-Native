@@ -127,6 +127,7 @@ TaaSwitches ReadTaa(const Variables& v) {
 	s.keep_by_pass = v.On("KYTY_UPSCALER_KEEP_TAA_HASHES");
 	s.follow_size  = !v.Is("KYTY_UPSCALER_LIVE_FOLLOW", "0");
 	s.exact_inputs = v.FirstOf("KYTY_UPSCALER_EXACT_INPUTS", "KYTY_PPSA38500_TEMPORAL") != "0";
+	s.steady_effects = v.NotOff("KYTY_UPSCALER_EFFECTS_FROM_TAA");
 	s.glint_rank   = static_cast<uint32_t>(std::min<uint64_t>(4, v.Number("KYTY_HLX_GLINT_RANK").value_or(0)));
 	if (const auto text = v.Text("KYTY_HLX_JITTER_CAL_SIZE")) {
 		Size size;

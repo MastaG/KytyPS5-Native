@@ -31,7 +31,8 @@ constexpr Row kRows[] = {{1, Cut::Every, "taa"},
                          {12, Cut::OnceA, "hud pass, HDR"},
                          {13, Cut::OnceB, "keep_taa"},
                          {14, Cut::OnceB, "keep_taa"},
-                         {15, Cut::Every, "pssr scene"}};
+                         {15, Cut::Every, "pssr scene"},
+                         {16, Cut::Every, "effects"}};
 constexpr uint64_t kScenePass = 15;
 
 Facts::TitleProfile Profile() {
@@ -44,6 +45,7 @@ Facts::TitleProfile Profile() {
 	auto& pass        = p.last_pass.emplace();
 	pass.sdr.shader   = 6;
 	pass.hdr.emplace().shader = 7;
+	pass.effects.shader = 16;
 	pass.keep_taa     = {13};
 	pass.keep_taa_hdr = {14};
 	auto& hud            = p.framegen.without_hud.emplace();
@@ -62,7 +64,7 @@ PICTURE_TEST(PassRolesOfAProfile) {
 		const auto role = roles.Of(row.hash);
 		CHECK(role.hash == row.hash && role.cut == row.cut && std::strcmp(role.name, row.name) == 0);
 	}
-	CHECK(roles.Of(0).cut == Cut::No && roles.Of(16).cut == Cut::No);
+	CHECK(roles.Of(0).cut == Cut::No && roles.Of(17).cut == Cut::No);
 	CHECK(!roles.Empty() && PassRoles(Facts::TitleProfile {}).Empty());
 }
 

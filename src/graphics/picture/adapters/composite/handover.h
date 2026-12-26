@@ -27,7 +27,7 @@ Copies PossibleCopies(const CapturedFrame& s, const Planes& have, bool mask);
 // Whether depth and motion can be copied, and they and the colour have the upscaler's formats and fit whole.
 bool ExactCopies(const CapturedFrame& s, const Planes& have);
 
-// Not synchronised, TaaKept apart: the frames' lock is held.
+// Not synchronised, SceneResolved apart: the frames' lock is held.
 class Handover {
 public:
 	// The TAA runs. That of the scene: what an earlier run has left is another frame's. Its shader can also run for another image, which changes
@@ -36,8 +36,14 @@ public:
 	// That run is through, dropped or not (`kept`), and the last pass may take its images.
 	void Arm(std::shared_ptr<const CapturedFrame> taa, Copies copies, bool kept);
 
-	// The game's TAA has already moved every pixel to where it would be without jitter.
-	[[nodiscard]] bool TaaKept() const { return taa_kept_.load(std::memory_order_relaxed); }
+	// After Arm of a TAA that runs: the pass that puts scene and effects together may read its input, the raw scene, instead of its result.
+	void OfferRawScene() { s_.raw_offered = true, turn_++; }
+	// The frame whose raw scene that pass may read; null: none, or it has got it. RawSceneTaken: it reads it, so the last pass's scene has the jitter.
+	[[nodiscard]] const CapturedFrame* RawScene() const { return s_.raw_offered ? s_.taa.get() : nullptr; }
+	void                               RawSceneTaken();
+
+	// The last pass's scene is what the game's TAA wrote: every pixel is where it would be without jitter.
+	[[nodiscard]] bool SceneResolved() const { return resolved_.load(std::memory_order_relaxed); }
 	[[nodiscard]] bool Armed() const { return s_.taa != nullptr; }
 
 	struct Pass { // the last pass
@@ -70,7 +76,8 @@ public:
 		bool                                 scene_ran = false, other_ran = false; // since the last pass before
 		Copies                               copies;
 		uint64_t                             copies_of = 0; // the frame they were made in
-		bool                                 kept      = false; // as TaaKept
+		bool                                 resolved  = false; // as SceneResolved
+		bool                                 raw_offered = false; // as RawScene, for the frame in `taa`
 		double                               time      = 0; // of the last frame taken
 		History                              last, next;
 		BelievedGap                          gaps; // (without the strict rules: with them it is known how often the TAA runs)
@@ -87,7 +94,7 @@ private:
 	void ApplyStrict(CapturedFrame& s, const Pass& pass, double elapsed);
 
 	State             s_;
-	std::atomic<bool> taa_kept_ {false};
+	std::atomic<bool> resolved_ {false};
 	uint64_t          turn_ = 0;
 };
 

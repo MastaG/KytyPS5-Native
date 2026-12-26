@@ -11,7 +11,7 @@ title PPSA01341 01.007.000
   asked for: start yes, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 2
   helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 15, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"runtime_check","verified":1,"invocations":60,"rejected":0,"mismatches":0}
 
 [frame 60: composite]
@@ -20,7 +20,7 @@ title PPSA01341 01.007.000
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 1, stop asked 0, game's FSR 3 memory 0, new history next 1, level 15, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
 
 [the helper starts]
   layout: magic 314c484b, 6 images, 0x6350000 bytes, flags 0x79, pad 0x0
@@ -74,7 +74,7 @@ title PPSA01341 01.007.000
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 15, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass 0, frame without its TAA 61, early depth and motion of 61, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 61, early depth and motion of 61, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"early_guides","invocation":61,"render":[1920,1080]}
 
 [frame 61: composite, the first upscaled one]
@@ -127,7 +127,7 @@ title PPSA01341 01.007.000
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 1
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 15, output 3840x2160
   frames waiting:; in flight: 1; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 61, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 61, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"hlx_composite","invocation":1,"render":[1920,1080],"output":[3840,2160],"scene_va":"0x730000000","sampled_va":"0x640050000000","user_data":0}
 
 [frame 62: TAA, the next one]
@@ -163,7 +163,7 @@ title PPSA01341 01.007.000
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: yes; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 15, output 3840x2160
   frames waiting:; in flight: 1; gates open for:
-  composite: last pass 0, frame without its TAA 62, early depth and motion of 62, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 62, early depth and motion of 62, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"early_guides","invocation":62,"render":[1920,1080]}
 
 [frame 62: composite, the next one]
@@ -216,5 +216,5 @@ title PPSA01341 01.007.000
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 15, output 3840x2160
   frames waiting:; in flight: 1 2; gates open for:
-  composite: last pass 0, frame without its TAA 0, early depth and motion of 62, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass 0, frame without its TAA 0, early depth and motion of 62, early mask of 0, scene resolved 0, refused size 0x0
   log: {"event":"hlx_composite","invocation":2,"render":[1920,1080],"output":[3840,2160],"scene_va":"0x730000000","sampled_va":"0x640050000000","user_data":0}

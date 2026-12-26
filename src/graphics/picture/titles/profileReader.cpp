@@ -233,6 +233,14 @@ void ReadHdrPass(Fields& composite, Facts::LastPass* pass) {
 	pass->keep_taa_hdr = f.Hashes("keep_taa_shader_hashes");
 }
 
+Facts::EffectsPass ReadEffectsPass(Fields& composite) {
+	Fields             f = composite.In("effects_pass");
+	Facts::EffectsPass pass;
+	const bool         read = f.Number("table_ud", 0, 14, &pass.user_data) && f.Number("table_bytes", kDescriptorBytes, pass.kMostTable, &pass.bytes, 4) &&
+	                  f.Number("scene_offset", 0, pass.kMostTable - kDescriptorBytes, &pass.scene, 4) && f.Hash("shader_hash", &pass.shader);
+	return read && pass.scene + kDescriptorBytes <= pass.bytes ? pass : Facts::EffectsPass {};
+}
+
 std::optional<Facts::LastPass> ReadLastPass(Fields& taa) {
 	Fields          f     = taa.In("upscale_composite");
 	const int       kind  = f.Word("kind", {"scene_ui_bicubic_v1", "table_bicubic_v1"});
@@ -245,6 +253,7 @@ std::optional<Facts::LastPass> ReadLastPass(Fields& taa) {
 	if (auto counts = f.Numbers<uint32_t>("draw_counts", 3, 6); !counts.empty()) pass.vertex_counts = std::move(counts);
 	ReadHdrPass(f, &pass);
 	pass.keep_taa = f.Hashes("keep_taa_shader_hashes");
+	pass.effects  = ReadEffectsPass(f);
 	return pass;
 }
 

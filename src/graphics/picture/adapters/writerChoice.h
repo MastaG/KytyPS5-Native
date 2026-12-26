@@ -44,7 +44,7 @@ struct WriterFacts {
 	bool passes_dropped     = false; // earlier passes of this frame did not run: the last one would work on what is left of older frames
 	bool pass_must_run      = false; // the pass only reads what is replaced, or the player wants both to run
 	// HandOver
-	bool game_resolves = false; // the game's TAA stays for this frame, and the upscaler gets what it wrote
+	bool game_resolves = false; // the game's TAA stays for this frame. The upscaler gets what it wrote, unless a pass in between is given the raw scene (composite/effectsPass.h)
 };
 enum class Writer : uint8_t {
 	Game,       // its own pass; in the last pass, the game's own scene

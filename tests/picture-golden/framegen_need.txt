@@ -10,7 +10,7 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0
 
 [in HDR]
   frame generation asks for: guides yes, a picture without UI yes, a copy for the UI of 34 MiB; its generator works at 1080 lines
@@ -18,4 +18,4 @@ title PPSA38500 01.002.001
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
   frames waiting:; in flight:; gates open for:
-  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, game's TAA kept 0, refused size 0x0
+  composite: last pass -1, frame without its TAA 0, early depth and motion of 0, early mask of 0, scene resolved 0, refused size 0x0

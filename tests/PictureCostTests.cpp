@@ -114,6 +114,11 @@ void Translated(const Pass& p) {
 		g_answers += NU::FgDisplayRecorded() ? 1 : 0;
 	}
 	if (NU::TaaWanted()) NU::NoteKeepTaaShader(p.shader, false);
+	if (NU::TaaWanted()) {
+		uint32_t user_data = 0;
+		uint64_t table     = 0;
+		g_answers += NU::TakeEffectsPass(p.shader, g_ud, 0xffffu, &user_data, &table) ? 1 : 0;
+	}
 	if (NU::TaaWanted() && NU::CompositeDrawCount(3)) {
 		uint64_t replacement = 0;
 		g_answers += NU::TakeComposite(p.packet, p.shader, g_ud, 0xffffu, &boundary, &replacement) ? 1 : 0;

@@ -305,10 +305,11 @@ PICTURE_TEST(GpuControlMap) {
 	         {SetId::CompositeWide, 0x1A000, 320, 64}, {SetId::EarlyMask, 0x1F000, 64, 64},   {SetId::Pssr, 0x20000, 128, 32},
 	         {SetId::PssrPack, 0x21800, 128, 64},   {SetId::PssrExposure, 0x23A00, 16, 64},   {SetId::PssrTm, 0x24000, 192, 64},
 	         {SetId::Mv, 0x27200, 128, 64},         {SetId::HistoryScale, 0x29200, 128, 64},
-	         {SetId::EarlyMv, 0x2B200, 128, 64},    {SetId::HistoryPlain, 0x2D200, 128, 64}, {SetId::Dump, 0x2F200, 384, 8}}) {
+	         {SetId::EarlyMv, 0x2B200, 128, 64},    {SetId::HistoryPlain, 0x2D200, 128, 64}, {SetId::Dump, 0x2F200, 384, 8},
+	         {SetId::Effects, 0x31000, 1280, 64}}) {
 		CHECK(Get(o.id).at == o.at && Get(o.id).stride == o.stride && Get(o.id).count == o.count);
 	}
-	CHECK(kControlBytes == 0x31000 && kSlots == 64 && kTablesPerSlot == 10);
+	CHECK(kControlBytes == 0x45000 && kSlots == 64 && kTablesPerSlot == 10);
 }
 
 PICTURE_TEST(GpuControlMapCheck) { // what the static_assert would catch
@@ -333,7 +334,7 @@ PICTURE_TEST(GpuControlMapCheck) { // what the static_assert would catch
 	CHECK(!sound([](auto&, auto& s) { s[0].count++; }));        // Slot into Early
 	CHECK(!sound([](auto& p, auto&) { p[8].room = 0x801; }));   // FgGuides into Slot
 	CHECK(!sound([](auto&, auto& s) { s.back().at += 4; }));    // not at a multiple of 256
-	const auto last = static_cast<size_t>(SetId::ImagesDone); // (it ends the buffer)
+	const auto last = static_cast<size_t>(SetId::Effects); // (it ends the buffer)
 	CHECK(sound([&](auto&, auto& s) { s[last].count = (kControlBytes - s[last].at) / s[last].stride; }));
 	CHECK(!sound([&](auto&, auto& s) { s[last].count = (kControlBytes - s[last].at) / s[last].stride + 1; })); // past the end
 }
