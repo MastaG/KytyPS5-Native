@@ -21,6 +21,7 @@
 
 #include <unordered_set>
 #include <unordered_map>
+#include <algorithm>
 #include <array>
 #include <bitset>
 #include <cstddef>
@@ -806,6 +807,17 @@ public:
 	// Drops every range of scans up to `finished`; returns how many. Asked at every scan, while the GPU finishes a buffer now and
 	// then: when no range can be that old it does not walk them.
 	size_t DropFinished(uint64_t finished);
+	// The same now and then, for a caller that names `finished` to First, which passes over the finished ranges itself: they cost room, not
+	// answers. Once the oldest is kDropScans behind, about a frame, or when there are twice as many ranges as the last time left.
+	size_t DropSome(uint64_t finished) {
+		if (finished < m_oldest || (finished - m_oldest < kDropScans && m_ranges.size() < m_drop_at)) {
+			return 0;
+		}
+		const size_t gone = DropFinished(finished);
+		m_drop_at         = std::max<size_t>(1024, 2 * m_ranges.size());
+		return gone;
+	}
+	static constexpr uint64_t kDropScans = 64;
 	[[nodiscard]] size_t Size() const { return m_ranges.size(); }
 	void                 Clear() {
 		m_ranges.clear();
@@ -816,6 +828,7 @@ private:
 	struct Range {
 		uint64_t hi, mark, frame, packet;
 	};
+	size_t                    m_drop_at = 1024; // DropSome
 	uint64_t                  m_oldest = UINT64_MAX; // no range's mark is below it (a range that goes may leave it too low)
 	std::map<uint64_t, Range> m_ranges; // by first byte, disjoint
 };

@@ -1957,20 +1957,9 @@ public:
 		opt.keep_ctx = &keep_none;
 		opt.keep_sh  = &keep_all;
 		opt.read     = [this](uint64_t va, void* dst, size_t bytes) { return static_cast<size_t>(ReadGuest(va, dst, bytes)); };
-		// What the buffer calls is read in place through the backing's alias, the last view kept (superkeka's GuestViewAt).
-		struct Last {
-			const uint8_t* base = nullptr;
-			uint64_t       lo = 0, hi = 0;
-		} last;
-		opt.view = [this, &last](uint64_t va, uint64_t dwords) -> const uint32_t* {
-			if (last.base == nullptr || va < last.lo || va >= last.hi) {
-				last.base = m_gem->GuestViewRange(va, &last.lo, &last.hi);
-				if (last.base == nullptr) {
-					return nullptr;
-				}
-			}
-			return 4ull * dwords <= last.hi - va ? reinterpret_cast<const uint32_t*>(last.base + (va - last.lo)) : nullptr;
-		};
+		// What the buffer calls is read in place through the backing's alias (superkeka's GuestViewAt).
+		ScanViews views;
+		opt.view = [this, &views](uint64_t va, uint64_t dwords) { return views.At(*m_gem, va, dwords); };
 		if (GpuWordsOn()) {
 			m_gpu_words_asked = true;
 			opt.gpu_elsewhere = [this](uint64_t addr, bool wide, uint32_t function, uint64_t ref, uint64_t mask) {
@@ -2018,7 +2007,7 @@ public:
 				return refuse("a REWIND the title did not set valid");
 			}
 			m_acb_pt.rewind_waits++;
-			last = {}; // the title ran meanwhile
+			views = {}; // the title ran meanwhile
 			SafeForms::ScanBuffer(reinterpret_cast<uint64_t>(guest.data()), static_cast<uint32_t>(guest.size()), opt, &scan);
 		}
 		if (rec) {
@@ -2619,6 +2608,10 @@ public:
 	}
 
 	void ScanShadowNote(std::span<const uint32_t> buf, bool acb, bool agr, std::function<bool()> part = {}) {
+		// KYTY_NATIVE_GPU_KEEP_RANGES (live; off): look-ups of guest addresses keep their last ranges until a mapping changes (GpuMappingIndex::Lookup,
+		// ScanViews), and finished GPU writes are dropped once a frame instead of at nearly every scan. 2: each kept range is compared with a fresh one.
+		static const Common::Live::Int keep_ranges("KYTY_NATIVE_GPU_KEEP_RANGES", 0);
+		GpuMappingIndex::SetKeep(keep_ranges.Get());
 		if (!ScanShadowOn()) {
 			return;
 		}
@@ -2630,21 +2623,12 @@ public:
 		}();
 		ScanShadow::ViewFn view;
 #if KYTY_GEM_BACKING_SUPPORTED
-		// A buffer taken in parts (`part`) is walked again after this call (ScanShadowNext): its last view lives here.
-		ScanViewLast  local;
-		ScanViewLast* lp = part ? &m_scan_part_last : &local;
-		*lp              = {};
+		// A buffer taken in parts (`part`) is walked again after this call (ScanShadowNext): its views live here.
+		ScanViews  local;
+		ScanViews* views = part ? &m_scan_part_views : &local;
+		*views           = {};
 		if (in_place && m_gem != nullptr) {
-			view = [this, lp](uint64_t va, uint64_t dwords) -> const uint32_t* {
-				ScanViewLast& last = *lp;
-				if (last.base == nullptr || va < last.lo || va >= last.hi) {
-					last.base = m_gem->GuestViewRange(va, &last.lo, &last.hi);
-					if (last.base == nullptr) {
-						return nullptr;
-					}
-				}
-				return 4ull * dwords <= last.hi - va ? reinterpret_cast<const uint32_t*>(last.base + (va - last.lo)) : nullptr;
-			};
+			view = [this, views](uint64_t va, uint64_t dwords) { return views->At(*m_gem, va, dwords); };
 		}
 #else
 		(void)in_place;
@@ -2777,11 +2761,67 @@ public:
 		m_pt_win.parts_rest++;
 		m_pt_win.rest_reads += reads;
 	}
-	struct ScanViewLast {
-		const uint8_t* base = nullptr;
-		uint64_t       lo = 0, hi = 0;
+	// The views a scan has met, for the scan's life or until a mapping changes: a buffer goes back and forth between a few (its tables, its labels, what it calls), and
+	// each look-up is a tree under the backing's lock.
+	class ScanViews {
+	public:
+		// `dwords` at `va` in the backing's alias; nullptr when no view holds them all.
+		const uint32_t* At(const GemBacking& gem, uint64_t va, uint64_t dwords) {
+			if (const uint64_t generation = gem.ViewsGeneration(); generation != m_generation) {
+				*this        = {};
+				m_generation = generation;
+			}
+			const View* v = &m_views[m_last];
+			if (va < v->lo || va >= v->hi) {
+				v = Find(gem, va);
+				if (v == nullptr) {
+					return nullptr;
+				}
+			} else if (GpuMappingIndex::KeepMode() == 2) {
+				Compare(gem, va, *v);
+			}
+			return 4ull * dwords <= v->hi - va ? reinterpret_cast<const uint32_t*>(v->base + (va - v->lo)) : nullptr;
+		}
+
+	private:
+		struct View {
+			const uint8_t* base = nullptr;
+			uint64_t       lo = 0, hi = 0; // empty: none
+		};
+		const View* Find(const GemBacking& gem, uint64_t va) {
+			const int keep = GpuMappingIndex::KeepMode(); // KYTY_NATIVE_GPU_KEEP_RANGES; 0: the last view only
+			for (uint32_t i = 0; keep != 0 && i < m_views.size(); i++) {
+				if (va >= m_views[i].lo && va < m_views[i].hi) {
+					if (keep == 2) {
+						Compare(gem, va, m_views[i]);
+					}
+					m_last = i;
+					return &m_views[i];
+				}
+			}
+			View found;
+			found.base = gem.GuestViewRange(va, &found.lo, &found.hi);
+			if (found.base == nullptr) {
+				return nullptr;
+			}
+			m_last          = m_next;
+			m_next          = (m_next + 1) % m_views.size();
+			m_views[m_last] = found;
+			return &m_views[m_last];
+		}
+		// A kept view beside the one the backing names now, if no mapping changed meanwhile.
+		void Compare(const GemBacking& gem, uint64_t va, const View& v) const {
+			View now;
+			now.base = gem.GuestViewRange(va, &now.lo, &now.hi);
+			if (gem.ViewsGeneration() == m_generation) {
+				GpuMappingIndex::NoteCheck("view", now.base == v.base && now.lo == v.lo && now.hi == v.hi, va);
+			}
+		}
+		std::array<View, 8> m_views {};
+		uint32_t            m_last = 0, m_next = 0;
+		uint64_t            m_generation = 0;
 	};
-	ScanViewLast m_scan_part_last; // the worker's buffer in parts (ScanShadowNote)
+	ScanViews m_scan_part_views; // the worker's buffer in parts (ScanShadowNote)
 	ScanShadow m_scan_shadow;
 	SafeForms::TargetWatch m_ledger_watch; // the worker's (KYTY_FRAME_LEDGER)
 

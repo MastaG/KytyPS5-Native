@@ -1,6 +1,8 @@
 #include "graphics/native_gpu/gpuMappingIndex.h"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -35,8 +37,75 @@ static void TestLookupDirect() {
   Check(!index.LookupDirect(250).backed, "lookup direct: the hole has no view");
 }
 
+// What a thread keeps of its last answers changes none of them: random mappings against a table with a slot for every address.
+static void TestKeptAnswers(int mode) {
+  GpuMappingIndex::SetKeep(mode);
+  constexpr uint64_t kSpace = 256;
+  struct Slot { int range = 0; bool writable = false; uint64_t point = 0; };
+  std::mt19937 rng(7);
+  const auto pick = [&rng](uint64_t n) { return static_cast<uint64_t>(rng()) % n; };
+  for (int round = 0; round < 40; round++) {
+    GpuMappingIndex index; // (at the same address each round: the answers of the one before are not its own)
+    std::array<Slot, kSpace> direct{}, external{};
+    uint64_t confirmed = 0;
+    int number = 0;
+    for (int step = 0; step < 2000; step++) {
+      if (pick(20) == 0) {
+        const uint64_t lo = pick(kSpace), hi = std::min(kSpace, lo + 1 + pick(60));
+        const bool is_direct = pick(2) == 0, erase = pick(3) == 0, writable = pick(2) == 0;
+        const uint64_t point = pick(2) == 0 ? 0 : confirmed + pick(3);
+        number++;
+        for (uint64_t i = lo; i < hi; i++) (is_direct ? direct : external)[i] = erase ? Slot{} : Slot{number, writable, point};
+        if (erase) index.Erase(is_direct ? Kind::Direct : Kind::External, lo, hi);
+        else index.Replace(is_direct ? Kind::Direct : Kind::External, {lo, hi, writable, point});
+      }
+      if (pick(50) == 0) index.Confirm(++confirmed);
+      const uint64_t at = pick(kSpace);
+      const auto a = index.Lookup(at);
+      const Slot &d = direct[at], &e = external[at];
+      const Slot &s = d.range != 0 ? d : e;
+      Check(a.mapped == (s.range != 0) && a.backed == (d.range != 0), "kept answers: which kind");
+      if (s.range == 0) continue;
+      Check(a.writable == s.writable && a.wait_point == s.point, "kept answers: the range's own");
+      Check(a.ready == ((s.writable || d.range == 0) && s.point <= confirmed), "kept answers: ready as of now");
+      Check(a.begin <= at && at < a.end, "kept answers: the range holds the address");
+    }
+  }
+  {
+    GpuMappingIndex index;
+    index.Replace(Kind::Direct, {100, 200, true});
+    const uint64_t before = index.Generation();
+    index.Erase(Kind::Direct, 300, 400);
+    Check(index.Generation() > before, "an erase moves the generation even when nothing of it was published");
+  }
+  // Once Erase is back, no thread finds the range, whatever it had kept.
+  GpuMappingIndex index;
+  std::atomic<uint64_t> gone{0};
+  std::atomic<bool> stop{false}, bad{false};
+  std::array<std::thread, 3> readers;
+  for (auto &r : readers)
+    r = std::thread([&] {
+      while (!stop.load()) {
+        const uint64_t before = gone.load();
+        const auto a = index.Lookup(500);
+        if (a.mapped && a.begin <= before) bad = true; // (range n is [n, 100000): the ones up to `gone` were erased)
+      }
+    });
+  for (uint64_t n = 1; n <= 400; n++) {
+    index.Replace(Kind::Direct, {n, 100000, true});
+    if (n % 16 == 0) std::this_thread::yield();
+    index.Erase(Kind::Direct, 0, 200000);
+    gone = n;
+  }
+  stop = true;
+  for (auto &r : readers) r.join();
+  Check(!bad.load(), "kept answers: an erased range is found by no thread");
+}
+
 int main() {
   TestLookupDirect();
+  for (const int mode : {0, 1, 2}) TestKeptAnswers(mode);
+  GpuMappingIndex::SetKeep(1);
   GpuMappingIndex index;
   index.Replace(Kind::External, {100, 300, true});
   index.Replace(Kind::Direct, {150, 250, false});

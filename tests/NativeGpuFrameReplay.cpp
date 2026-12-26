@@ -391,7 +391,7 @@ void Session::Run(const Buffer& x, Cost* cost) {
 		opt.keep_sh     = &PassthroughKeepSh();
 		opt.stop_va     = x.b.stop;
 		opt.gpu_wrote   = [&](uint64_t lo, uint64_t hi) { return written.First(lo, hi, x.b.finished); };
-		written.DropFinished(x.b.finished);
+		written.DropSome(x.b.finished);
 		(void)scan.Begin(x.b.va, x.b.dwords, std::move(opt));
 		res = &scan.Result();
 		clock.Lap(cost, kScan);
