@@ -1,4 +1,5 @@
 #include "common/abi.h"
+#include "libs/avPlayerVideo.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
 #include "libs/videoDec2Decoder.h"
@@ -6,6 +7,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <unordered_set>
@@ -355,6 +357,20 @@ static int32_t KYTY_SYSV_ABI QueryDecoderMemoryInfo(const Videodec2DecoderConfig
 	return OK;
 }
 
+// KYTY_VIDEODEC2_THREADS=<0..16>: threads of a decoder the title feeds itself (1 or 0: FFmpeg's single thread, as before
+// 2026-12-26). Unset or anything that does not parse: AvPlayer's count (KYTY_AVPLAYER_THREADS, 4 by default), so the
+// player's one setting covers both; KYTY_AVPLAYER_THREAD_PRIO applies too. A 3840x2160 HEVC film at 24 fps needs it: one
+// thread of the BC-250 decodes 19 frames a second of it, four decode 56. A picture then comes out up to three access
+// units later than on one thread, as pictures already do when a stream reorders them; Flush hands out what is left.
+static int DecoderThreads() {
+	namespace Video    = Audio::AvPlayer::Video;
+	static const int n = [] {
+		const auto own = Video::ParseThreads(std::getenv("KYTY_VIDEODEC2_THREADS"));
+		return own ? Video::ClampThreads(*own, static_cast<int>(sysconf(_SC_NPROCESSORS_ONLN))) : Video::DecoderThreads();
+	}();
+	return n;
+}
+
 static int32_t KYTY_SYSV_ABI CreateDecoder(const Videodec2DecoderConfigInfo* config,
                                            const Videodec2DecoderMemoryInfo* memory_info,
                                            Videodec2Decoder*                 decoder) {
@@ -387,7 +403,10 @@ static int32_t KYTY_SYSV_ABI CreateDecoder(const Videodec2DecoderConfigInfo* con
 	}
 
 	auto* state =
-	    Decoder::Create({config->codec_type, config->max_frame_width, config->max_frame_height});
+	    Decoder::Create({.codec_type = config->codec_type,
+	                     .max_width  = config->max_frame_width,
+	                     .max_height = config->max_frame_height,
+	                     .threads    = DecoderThreads()});
 	if (state == nullptr) {
 		return VIDEODEC2_ERROR_API_FAIL;
 	}

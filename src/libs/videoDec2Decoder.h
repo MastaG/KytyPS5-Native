@@ -23,6 +23,7 @@ struct Config {
 	int32_t  max_width          = -1;
 	int32_t  max_height         = -1;
 	uint32_t max_pending_frames = 2;
+	int      threads            = 1; // FFmpeg frame and slice threading; more than 1 delays output by a frame each
 };
 
 struct Input {

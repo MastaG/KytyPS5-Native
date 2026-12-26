@@ -152,6 +152,7 @@ int KYTY_SYSV_ABI HttpSetEpoll(int id, HttpEpollHandle eh, void* user_arg);
 int KYTY_SYSV_ABI HttpUnsetEpoll(int id);
 int KYTY_SYSV_ABI HttpSendRequest(int request_id, const void* post_data, size_t size);
 int KYTY_SYSV_ABI HttpAbortRequest(int request_id);
+int KYTY_SYSV_ABI HttpReadData(int request_id, void* data, size_t size);
 int KYTY_SYSV_ABI HttpWaitRequest(HttpEpollHandle eh, HttpNBEvent* nbev, int maxevents,
                                   int timeout);
 int KYTY_SYSV_ABI HttpGetStatusCode(int request_id, int* status_code);

@@ -442,6 +442,12 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_DATA_MOUNT", "Writable /data for the game", "Off", "Gives the game a writable /data folder of its own (_Data/<title id>, also as /SYSTEM_ROOT/data), for a game or patch that keeps data there; without it such a store shows a loading error"),
           f("KYTY_APP0_OVERLAY", "Replacement files beside the game", "On", "Files in a folder named <title id>.overlay beside the game's folder or archive are used in place of the game's own files of the same path, and files only there are added; the game itself stays unchanged. The log lists every file used. Off: the folder is ignored"),
           f("KYTY_NET_OFFLINE_ISOLATE", "Isolate offline games", "Off", "While the network is set as not connected, the game cannot reach outside the PC"),
+          f("KYTY_NET_CONNECTED", "Network connected", "Off", "The game is told the console is on a network. Nothing it sends leaves the PC unless Internet access is on too. For a game that stops when it finds no connection"),
+          f("KYTY_NET_INTERNET", "Internet access", "Off", "What the game sends goes out: its connections and web requests reach its real servers, which can include usage data. Only together with Network connected. Online play does not work even so"),
+          f("KYTY_PSN", "PSN sign-in", "Off", "Simulated: the game is told a made-up account is signed in. It is not a connection to PSN: no account of yours is used, and servers do not accept it", [
+            ["1", "Simulated"],
+            ["0", "Off"],
+          ]),
         ],
       },
       {

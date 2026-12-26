@@ -8,6 +8,7 @@
 #include <cinttypes>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 
@@ -286,6 +287,58 @@ private:
 		return true;
 	}
 
+	// KYTY_AAC_FIND_LAYOUT=0: a raw stream's layout is guessed from the title's channel limit, as before 2026-12-26.
+	static bool FindLayouts() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_AAC_FIND_LAYOUT");
+			return v == nullptr || v[0] != '0';
+		}();
+		return on;
+	}
+
+	[[nodiscard]] uint32_t LayoutFromLimit(uint8_t first_byte) const {
+		return (first_byte >> 5u) == 1u ? 2u : std::clamp(m_max_channels, 1u, 7u);
+	}
+
+	// The AudioSpecificConfig FFmpeg needs before a raw stream: AAC LC, the title's sampling frequency, the layout.
+	bool AddRawConfig(AVPacket* packet, uint32_t layout) const {
+		auto* extradata = av_packet_new_side_data(packet, AV_PKT_DATA_NEW_EXTRADATA, 2);
+		if (extradata == nullptr) {
+			return false;
+		}
+		constexpr uint32_t audio_object_type = 2;
+		extradata[0] = static_cast<uint8_t>((audio_object_type << 3u) | (m_sampling_freq_index >> 1u));
+		extradata[1] = static_cast<uint8_t>(((m_sampling_freq_index & 1u) << 7u) | (layout << 3u));
+		return true;
+	}
+
+	// The channel configuration (1 to 7) of a raw stream. The console's API is given none, only the most channels the
+	// title takes, which is not the stream's count: a 5.1 film opened with room for 8 was taken for 7.1, and every packet
+	// refused. The packet itself says it by its channel elements, so it is tried with each configuration, the smallest
+	// first: the first that takes all of them and gives the channels it stands for is the stream's. A larger one can take
+	// them too and would add silent channels; FFmpeg also takes a pair opened as mono, and gives two channels. 0: none.
+	[[nodiscard]] uint32_t RawLayout(const AVPacket* packet) const {
+		for (uint32_t layout = 1; layout <= 7; layout++) {
+			AVCodecContext* probe  = avcodec_alloc_context3(m_codec);
+			AVPacket*       input  = av_packet_clone(packet);
+			AVFrame*        output = av_frame_alloc();
+			bool            takes  = false;
+			if (probe != nullptr && input != nullptr && output != nullptr && AddRawConfig(input, layout)) {
+				probe->log_level_offset = AV_LOG_TRACE; // a refusal is an answer here, not an error to print
+				takes = avcodec_open2(probe, m_codec, nullptr) >= 0 && avcodec_send_packet(probe, input) >= 0 &&
+				        avcodec_receive_frame(probe, output) >= 0 &&
+				        output->ch_layout.nb_channels == static_cast<int>(layout == 7 ? 8 : layout);
+			}
+			av_frame_free(&output);
+			av_packet_free(&input);
+			avcodec_free_context(&probe);
+			if (takes) {
+				return layout;
+			}
+		}
+		return 0;
+	}
+
 	bool DecodePacket(const uint8_t* packet_data, int packet_size, void* output, size_t output_size,
 	                  size_t* output_offset, AjmGaplessState* gapless, AjmDecodeResult* result) {
 		if (packet_data == nullptr || packet_size <= 0 || result == nullptr) {
@@ -305,22 +358,13 @@ private:
 		}
 		std::memcpy(packet->data, packet_data, static_cast<size_t>(packet_size));
 		if (m_config_number == AJM_DEC_M4AAC_CONFIG_NUMBER_RAW && !m_raw_configured) {
-			// Only indexed stereo starts with a channel pair; the instance limit is not
-			// the stream's channel count. A leading SCE remains ambiguous.
-			const auto channels = (packet_data[0] >> 5u) == 1u
-			                          ? 2u
-			                          : std::clamp(m_max_channels, 1u, AJM_DEC_M4AAC_MAX_CHANNELS);
-			auto* extradata = av_packet_new_side_data(packet, AV_PKT_DATA_NEW_EXTRADATA, 2);
-			if (extradata == nullptr) {
+			const auto layout = FindLayouts() ? RawLayout(packet) : LayoutFromLimit(packet_data[0]);
+			if (layout == 0 || !AddRawConfig(packet, layout)) {
 				av_packet_unref(packet);
-				result->result = AJM_RESULT_CODEC_ERROR | AJM_RESULT_FATAL;
+				// 0: a packet no layout decodes. The next one is asked again.
+				result->result = AJM_RESULT_CODEC_ERROR | (layout == 0 ? AJM_RESULT_INVALID_DATA : AJM_RESULT_FATAL);
 				return false;
 			}
-			constexpr uint32_t audio_object_type = 2;
-			extradata[0] = static_cast<uint8_t>((audio_object_type << 3u) |
-			                                    (m_sampling_freq_index >> 1u));
-			extradata[1] = static_cast<uint8_t>(((m_sampling_freq_index & 1u) << 7u) |
-			                                    (std::min(channels, 7u) << 3u));
 			m_raw_configured = true;
 		}
 

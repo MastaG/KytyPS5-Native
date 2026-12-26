@@ -171,6 +171,9 @@ done
 # a game without a patch file of its own gets the one naming its title id, copied to $CONFIG/patches/<title id>.xml with
 # none of its patches on (the in-game menu, or <title id>.xml.enabled, turns them on). A copy left as it was follows the
 # shipped file's later versions ($CONFIG/patches/.<title id>.xml.shipped holds its checksum); an edited one stays.
+# A shipped <title id>.xml.enabled names patches that are on from the start (a title that does not start without one). It
+# is copied only while the player has no such file, with that patch file: the menu writes one at the first change, also
+# when it turns the last patch off.
 for shipped in "$HERE"/patches/*.xml /usr/share/kytyps5-native/patches/*.xml; do
 	[ -f "$shipped" ] && grep -q "<ID>$TITLE</ID>" "$shipped" || continue
 	mine=$CONFIG/patches/$TITLE.xml
@@ -181,6 +184,9 @@ for shipped in "$HERE"/patches/*.xml /usr/share/kytyps5-native/patches/*.xml; do
 			mkdir -p "$CONFIG/patches" && cp "$shipped" "$mine.new" && mv "$mine.new" "$mine" &&
 				sha256sum < "$mine" | cut -d' ' -f1 > "$stamp"
 		fi
+	fi
+	if [ -f "$shipped.enabled" ] && [ ! -e "$mine.enabled" ] && cmp -s "$shipped" "$mine"; then
+		cp "$shipped.enabled" "$mine.enabled.new" && mv "$mine.enabled.new" "$mine.enabled"
 	fi
 	break
 done
