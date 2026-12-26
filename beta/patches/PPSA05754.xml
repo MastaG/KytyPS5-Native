@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Patch>
+  <TitleID>
+    <ID>PPSA05754</ID>
+  </TitleID>
+  <Metadata Title="PPSA05754" Name="Start offline" Note="Starts without the maker's server. The title asks it for its launch date and otherwise waits at Connection failed." Author="erewego" PatchVer="1.0" AppVer="mask" AppElf="eboot.bin">
+    <PatchList>
+      <!-- A failed request only set a retry flag (mov byte ptr [r12+158h], 1; jmp). It now goes where an answer goes (jmp -63h):
+           without a date the launch counts as past. A real answer is handled as before. -->
+      <Line Type="mask" Address="41 c6 84 24 58 01 00 00 01 eb aa 49 8b 06 4c 89 f7" Offset="0x0" Value="eb9d" />
+    </PatchList>
+  </Metadata>
+</Patch>
