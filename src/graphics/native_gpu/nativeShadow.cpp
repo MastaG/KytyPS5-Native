@@ -8213,6 +8213,7 @@ private:
 		ib.push_back(static_cast<uint32_t>(tramp >> 32u) & 0xffffu);
 		ib.push_back(8u | (1u << 20u) | (1u << 23u));        // 8 dwords, CHAIN, VALID
 	}
+	std::vector<uint32_t> m_stream_head_dwords; // StreamFlushLocked: what goes in front of the batch
 	static uint32_t StreamTrampOffset(uint32_t n) { return kStreamTrampOffset + 32u * (n % kStreamTramps); }
 	// The first packet of chunk `n` in a stream: the CP notes it has left trampoline `n` behind
 	// (PublishStreamLocked reuses a trampoline only once the CP is past it).
@@ -8560,46 +8561,46 @@ private:
 				break;
 		}
 		const bool end = (action == StreamContAction::EmitClosingChunk) || closing;
-		std::vector<uint32_t> ib;
-		AppendStreamDoneLocked(ib, m_stream_pending); // also in an empty chunk, or PublishStreamLocked would wait for it
-		const size_t done_dw = ib.size();
+		// The chunk is `head`, what goes in front, and the batch with its end behind it: both go straight into the submitter's slot.
+		std::vector<uint32_t>& head = m_stream_head_dwords;
+		head.clear();
+		AppendStreamDoneLocked(head, m_stream_pending); // also in an empty chunk, or PublishStreamLocked would wait for it
+		const size_t done_dw = head.size();
 		// The previous part turned shadowing off for its wait on this chunk: on again, as the part ended (outside the
 		// fallback's copy below, whose CS starts from scratch with its resume).
 		if (m_stream_wait_off) {
-			ib.insert(ib.end(), m_translator.CpShadowWaitOnNow().begin(), m_translator.CpShadowWaitOnNow().end());
+			head.insert(head.end(), m_translator.CpShadowWaitOnNow().begin(), m_translator.CpShadowWaitOnNow().end());
 		}
 		// CP shadowing: a chunk of ours without a preamble at the part's front carries on from the stream, unless
 		// what ended the previous part (another translator's piece) left shadowing off.
 		CpShadowBatch*                  cs    = CpShadowBatchLocked(0);
 		const std::span<const uint32_t> front = cs != nullptr ? cs->Front(true, m_cp_stream_on) : std::span<const uint32_t> {};
-		ib.insert(ib.end(), front.begin(), front.end());
-		const size_t content_from = ib.size();
-		ib.insert(ib.end(), batch.begin(), batch.end());
-		batch.clear();
-		const size_t content = ib.size();
+		head.insert(head.end(), front.begin(), front.end());
+		const size_t content = batch.size();
 		const bool   part_on = cs != nullptr && cs->EndOn(m_cp_stream_on);
 		uint32_t     next    = 0;
 		if (!end) {
 			next = m_stream_counter + 1;
-			AppendStreamWaitLocked(ib, next, part_on);
+			AppendStreamWaitLocked(batch, next, part_on);
 		} else {
-			EmitCpShadowOff(ib); // the head's job ends with this part
+			EmitCpShadowOff(batch); // the head's job ends with this part
 		}
-		while ((ib.size() & 7u) != 0) {
-			ib.push_back(0xffff1000u);
+		while (((head.size() + batch.size()) & 7u) != 0) {
+			batch.push_back(0xffff1000u);
 		}
+		const size_t dwords = head.size() + batch.size();
 		// The slot of chunk m_stream_pending (its first packet tells the CP's done counter so) comes back once the CP is in
 		// the next one (KYTY_NATIVE_GPU_STREAM_SLOT_RELEASE).
 		m_submitter->SetStreamSlotRelease(StreamSlotRelease() != 0);
-		const uint64_t va = ib.empty() ? 0 : m_submitter->WriteStreamIb(ib, m_stream_head_seq, SlotTarget(0), m_stream_pending);
-		if (!ib.empty() && va == 0) {
+		const uint64_t va = m_submitter->WriteStreamIb(head, batch, m_stream_head_seq, SlotTarget(0), m_stream_pending);
+		if (va == 0) {
 			// No free slot (or too long for one): end the chain and send this part as a CS of its own,
 			// which the ring runs after the head's. CP shadowing's front for a CS is SubmitBufferLocked's.
 			PublishStreamLocked(m_stream_pending, 0, 0);
 			m_stream       = StreamState::Off;
 			m_cp_stream_on = false;
-			batch.assign(ib.begin(), ib.begin() + static_cast<std::ptrdiff_t>(done_dw));
-			batch.insert(batch.end(), ib.begin() + static_cast<std::ptrdiff_t>(content_from), ib.begin() + static_cast<std::ptrdiff_t>(content));
+			batch.resize(content);
+			batch.insert(batch.begin(), head.begin(), head.begin() + static_cast<std::ptrdiff_t>(done_dw));
 			m_stream_fallbacks++;
 			// KYTY_NATIVE_GPU_STREAM_REHEAD: as that CS's head, the DCB's next chunks stream again (otherwise the caller
 			// submits `batch` as it is).
@@ -8616,10 +8617,11 @@ private:
 			struct timespec nap = {3, 500000000};
 			nanosleep(&nap, nullptr);
 		}
-		PublishStreamLocked(m_stream_pending, va, ib.size());
+		batch.clear();
+		PublishStreamLocked(m_stream_pending, va, dwords);
 		BoundariesSubmittedLocked(0, m_stream_head_seq, SlotTarget(0), end); // the head CS's job holds this part
 		if (AuditOn()) { // the head's job goes on, and its waits are the GPU's from now on
-			Audit().StreamPart(m_audit_batch[0], NowSecShadow(), ib.size(), end);
+			Audit().StreamPart(m_audit_batch[0], NowSecShadow(), dwords, end);
 			m_audit_batch[0] = {};
 		}
 		m_stream_chunks++;
