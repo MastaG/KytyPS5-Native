@@ -115,6 +115,7 @@ inline constexpr Option kOptions_output[] = {
 inline constexpr Option kOptions_fps_cap[] = {
     {"game", "title", "Game's own", "The limit the game sets itself.", ""},
     {"1x", "0", "60 fps (120 in 120 Hz mode)", "", ""},
+    {"40", "40", "40 fps", "", ""},
     {"2x", "1", "30 fps (60 in 120 Hz mode)", "", ""},
     {"3x", "2", "20 fps (40 in 120 Hz mode)", "", ""},
 };
@@ -153,7 +154,7 @@ inline constexpr Row kRows[] = {
     {"despeckle", "Despeckle", nullptr, "graphics", "KYTY_HLX_DESPECKLE", "Removes black specks and sparkle, mostly on water.", kOptions_despeckle, 3},
     {"framegen", "Frame generation", nullptr, "graphics", "KYTY_FRAMEGEN", "Adds computed frames between the game's own, for smoother motion.", kOptions_framegen, 5},
     {"output", "Upscale to", nullptr, "graphics", "KYTY_UPSCALE_OUTPUT", "The size the upscaler makes. Smaller is faster and uses less memory; it is then enlarged to fit the screen.", kOptions_output, 4},
-    {"fps_cap", "Frame rate cap", nullptr, "display", "KYTY_FLIP_RATE", "The most frames per second the game may show. If a game's speed depends on its frame rate, it can run too fast above its own limit.", kOptions_fps_cap, 4},
+    {"fps_cap", "Frame rate cap", nullptr, "display", "KYTY_FLIP_RATE", "The most frames per second the game may show. If a game's speed depends on its frame rate, it can run too fast above its own limit.", kOptions_fps_cap, 5},
     {"hlx_backend", "HLX DLSS backend", nullptr, "advanced", "KYTY_HLX_BACKEND", "How HLX DLSS runs.", kOptions_hlx_backend, 2},
     {"mako_variant", "MAKO FG variant", nullptr, "advanced", "KYTY_MAKO_FG_VARIANT", "How MAKO FG (by Eugenio Segala) finds the motion between two frames.", kOptions_mako_variant, 3},
     {"real_draw_ahead", "Real frame drawn ahead", nullptr, "advanced", "KYTY_FRAMEGEN_DRAW_AHEAD", "For frame generation at 2x: prepares the real frame early, so it appears on time.", kOptions_real_draw_ahead, 2},
@@ -162,6 +163,7 @@ inline constexpr Row kRows[] = {
     {"pro_mode", "Pro console mode", nullptr, "advanced", "KYTYPS5_TRINITY", "Runs the game as on a PS5 Pro, if the game supports it.", kOptions_pro_mode, 2},
 };
 inline constexpr Text kReasons[] = {
+    {"no_40", "Needs a 120 Hz VRR screen"},
     {"no_hook", "Not available for this game"},
     {"other_version", "Not available for this version of the game"},
     {"memory_waits", "{mib} MB short right now: it waits, and starts by itself once there is room"},

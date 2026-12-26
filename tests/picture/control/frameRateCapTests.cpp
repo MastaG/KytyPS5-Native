@@ -5,7 +5,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <iterator>
 #include <string>
+#include <utility>
 
 using namespace Picture::Control;
 
@@ -62,9 +64,51 @@ PICTURE_TEST(FrameRateCapFollowsTheRateInPlay) { // the title turns its 120 Hz m
 	CHECK(Status(0, {}) == "cap: 60 fps (120 in 120 Hz mode)");
 }
 
+PICTURE_TEST(FrameRateCapSaysThatTheGameKeepsItsSpeed) {
+	DisplayState disp = At(60, 1);
+	CHECK(Described(0, FrameGenMode::Off, disp).find("too fast") != std::string::npos);
+	disp.keeps_speed = true;
+	const std::string kept = "The most frames per second the game may show. It keeps its normal speed above its own limit.";
+	for (int cap = 0; cap <= kCap40; cap++) CHECK(Described(cap, FrameGenMode::Off, disp) == kept);
+	CHECK(Described(-1, FrameGenMode::Off, disp) == "The limit the game sets itself.");
+}
+
 PICTURE_TEST(FrameRateCapKeepsItsValues) { // a menu file from before means the same
-	const char* values[] = {"title", "0", "1", "2"};
-	for (int i = 0; i < 4; i++) CHECK(OptionIndex(RowKey::FpsCap, values[i]) == i);
+	const std::pair<const char*, int> values[] = {{"title", -1}, {"0", 0}, {"40", kCap40}, {"1", 1}, {"2", 2}};
+	for (const auto& [value, cap]: values) {
+		CHECK(OptionIndex(RowKey::FpsCap, value) == CapOption(cap) && CapAt(CapOption(cap)) == cap);
+		CHECK(std::string(OptionValue(RowKey::FpsCap, CapOption(cap))) == value);
+	}
+	CHECK(OptionCount(RowKey::FpsCap) == static_cast<int>(std::size(values)));
+}
+
+PICTURE_TEST(FrameRateCapOffers40WhereTheScreenCanShowIt) {
+	const auto steps = [](const DisplayState& disp, int step) {
+		std::string all;
+		int         cap = -1;
+		do {
+			all += std::to_string(cap) + " ";
+			cap = StepCap(cap, step, disp);
+		} while (cap != -1);
+		return all;
+	};
+	DisplayState vrr120 = At(60, 1), mode120 = At(120, 2);
+	vrr120.takes_40 = mode120.takes_40 = true;
+	CHECK(steps(vrr120, 1) == "-1 0 3 1 2 " && steps(vrr120, -1) == "-1 2 1 3 0 ");
+	for (const DisplayState& disp: {At(60, 1), At(90), mode120, At(120, 2), DisplayState {}}) {
+		CHECK(steps(disp, 1) == "-1 0 1 2 " && steps(disp, -1) == "-1 2 1 0 ");
+	}
+	// Kept from another screen: it says what runs, and stepping goes on from its place.
+	CHECK(CapLabel(kCap40, vrr120) == "40 fps" && CapLabel(kCap40, mode120) == "40 fps" && CapLabel(kCap40, At(120)) == "40 fps" && CapLabel(kCap40, {}) == "40 fps");
+	CHECK(CapLabel(kCap40, At(60)) == "40 fps (now 30 fps)" && CapLabel(kCap40, At(90)) == "40 fps (now 30 fps)" && Status(kCap40, At(60)) == "cap 40 fps (now 30 fps)");
+	CHECK(StepCap(kCap40, 1, At(60)) == 1 && StepCap(kCap40, -1, At(60)) == 0);
+	const auto option = [](int cap, const DisplayState& disp) {
+		ImageSettings s;
+		s.fps_cap = cap;
+		return Resolve({}, s, disp, {}).Row(RowKey::FpsCap).options[static_cast<size_t>(CapOption(kCap40))];
+	};
+	CHECK(option(-1, vrr120).ok && option(kCap40, vrr120).ok && option(kCap40, mode120).ok && !option(0, mode120).ok);
+	for (const int cap: {-1, 0, kCap40}) CHECK(!option(cap, At(60)).ok && option(cap, At(60)).reason == "no_40");
 }
 
 PICTURE_TEST(FrameRateCapSaysWhatTwoTimesLeavesOfIt) {

@@ -41,7 +41,7 @@ const defaultLabel = (row: CatRow, value: string) => optionLabel(row, value).rep
 // two, the catalog's labels name both.
 const inFps = (row: CatRow, rates: number[]): CatRow =>
   row.key !== "fps_cap" || rates.length !== 1 ? row
-    : ({ ...row, options: row.options.map((o) => (o.value === "title" ? o : { ...o, label: `${Math.round(rates[0] / (Number(o.value) + 1))} fps` })) } as CatRow);
+    : ({ ...row, options: row.options.map((o) => (o.value === "title" || o.value === "40" ? o : { ...o, label: `${Math.round(rates[0] / (Number(o.value) + 1))} fps` })) } as CatRow);
 // What the plan's fallbacks call a row that is not in the catalog.
 const FALLBACK_NAMES: Record<string, string> = { hdr: "HDR", present_mode: "Present mode" };
 const fallbackName = (row: string) =>
@@ -139,7 +139,8 @@ export function ImagePipelineSection(props: {
       row.key === "source" && pr?.options.find((o) => o.value === "standard")?.ok === false ? "pssr" : info.defaults[row.menu_key] ?? "";
     const opts = [
       { data: "default", label: `Default: ${defaultLabel(row, def)}` },
-      ...row.options.map((o) => {
+      // (40 fps: only where Kyty said at the game's last start that the screen can show it, or where it is chosen)
+      ...row.options.filter((o) => row.key !== "fps_cap" || o.value !== "40" || value === "40" || !!pr?.options.find((x) => x.value === "40")?.ok).map((o) => {
         const po = pr?.options.find((x) => x.value === o.value);
         // The reason is in the toast when it is chosen. A usable option with a note (a profile not checked on this copy)
         // keeps the note in its label.

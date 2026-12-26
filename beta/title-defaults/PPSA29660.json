@@ -4,6 +4,7 @@
   "framegen": "off",
   "present": "Fifo",
   "nativeRt": "1",
+  "time_step": {"find": "c7 05 ?? ?? ?? ?? 3e c3 ae 39 c5 fa 11 05", "address_at": 14},
   "env": {
     "KYTY_LIVE_RENDER_SCALE": "menu",
     "KYTY_DIRECT_MEMORY_MB": "12800",
