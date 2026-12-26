@@ -15,6 +15,7 @@
 #include <random>
 #include <string>
 #include <sys/syscall.h>
+#include <tuple>
 #include <unistd.h>
 
 namespace {
@@ -52,6 +53,7 @@ struct World {
 	std::vector<Shown> shown;
 	std::vector<int64_t> asked, ready; // when each frame's flip was asked for, and when the frame was done
 	int                made = 0, discarded = 0, between = 0;
+	std::vector<double> frame_told; // the shortest frame that the title's time step was told of at each vblank (loader/timeStep.h)
 	[[nodiscard]] int64_t Refresh(const Shown& s) const { return std::llround(static_cast<double>(s.at - shown[0].at) * 1e-9 * display_hz); } // (the first is at a vblank)
 };
 World*                         g = nullptr;
@@ -218,6 +220,10 @@ void         FgNoteFlip(int) {}
 uint64_t     FgFlipGuides(uint64_t, int) { return 0; }
 void         FgAddDisplayBuffer(uint64_t, uint64_t) {}
 } // namespace Picture::Run
+namespace Loader::TimeStep {
+bool Active() { return true; }
+void Keep(double frame) { g->frame_told.push_back(frame); }
+} // namespace Loader::TimeStep
 namespace Libs::VideoOut {
 namespace Vrr {
 void     Start() {}
@@ -471,6 +477,28 @@ void VrrFollowsTheFrames() {
 		if (rested.asked[f] - rested.shown[f - 1].at < 80 * kMs) continue;
 		CHECK(std::count_if(vblanks.at.begin(), vblanks.at.end(), [&](int64_t at) { return at > rested.shown[f - 1].at && at <= rested.shown[f - 1].at + 84 * kMs; }) == 5);
 	}
+	// The player's cap of 40 (KYTY_FLIP_RATE=40): 25 ms by time, whatever the title asks for; every frame, and its vblanks as ever.
+	for (const auto& [name, cost]: {std::pair {"VRR: 40 of more", Even(9)}, {"VRR: 40 of 45 to 61", Between(16.4, 22.2, 1)}, {"VRR: 40 of 25 to 125", Between(8, 40, 3)}}) {
+		for (const int rate: {-1, 0, 1}) {
+			const World w = Follow(name, {.cap = Vrr::CAP_40, .cost = cost, .rate = rate});
+			ShownOnce(w);
+			(void)VblanksKeep(w);
+			for (size_t i = 1; i < w.shown.size(); i++) {
+				const int64_t turn = w.shown[i - 1].at + 25 * kMs;
+				CHECK(w.shown[i].at >= turn - 101000 && w.shown[i].at <= std::max(turn, w.ready[i]) + kMs + kSlack);
+			}
+			for (const double told: w.frame_told) CHECK(std::abs(told - 0.025) < 1e-9);
+		}
+	}
+	// On a screen that cannot: every second vblank, as with a cap of 30.
+	for (const bool vrr: {true, false}) {
+		World no {.display_hz = vrr ? 60u : 120u, .follows = vrr, .cap = Vrr::CAP_40, .cost = Even(9), .rate = 0}, thirty = no;
+		thirty.cap = 1;
+		g_case     = "40 on a screen that cannot";
+		const World a = Play(no, PaceMode::Midway), b = Play(thirty, PaceMode::Midway);
+		SameTold(g_case, a, b);
+		for (const double told: a.frame_told) CHECK(std::abs(told - 2 / 60.0) < 1e-9);
+	}
 	// The flip rate changes while frames wait. (A frame has the rate that holds when it goes out.)
 	World            changes {.cost = Between(14, 24, 5), .waiting = 2};
 	std::vector<std::pair<int64_t, int>> rates {{0, 0}};
@@ -605,6 +633,15 @@ int main() {
 				for (size_t i = 1; i < w.shown.size(); i++) closer += w.shown[i].at - w.shown[i - 1].at < 2 * 16600000ll ? 1 : 0;
 				CHECK(closer <= 1);
 			}
+		}
+	}
+	// The title's time step is told how short a frame may be: by the cap, by the title's own rate without one, 0 while it has named none.
+	for (const auto& [cap, rate, vblanks]: {std::tuple {-1, 1, 2}, {-1, 0, 1}, {-1, -1, 0}, {0, 1, 1}, {1, 0, 2}, {2, -1, 3}}) {
+		for (const bool vrr: {false, true}) {
+			g_case        = "the shortest frame";
+			const World w = Play({.follows = vrr, .cap = cap, .cost = Even(9), .rate = rate}, PaceMode::Midway);
+			CHECK(w.frame_told.size() > 200);
+			for (const double told: w.frame_told) CHECK(std::abs(told - vblanks / 60.0) < 1e-9);
 		}
 	}
 	// Even ones stay as they are.

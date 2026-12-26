@@ -174,7 +174,7 @@ export interface GameInfo {
   rr_floors: number[];
   rr_game_floor: number;
   preset_versions: string[];
-  // KYTY_FLIP_RATE in the menu file: "default" when none, else title | 0 | 1 | 2.
+  // KYTY_FLIP_RATE in the menu file: "default" when none, else title | 0 | 40 | 1 | 2.
   flip_rate: string;
   flip_rate_default: string;
   // The refresh rate the game runs at (its own, else the global one), for the cap's fps; 0: the screen's.
