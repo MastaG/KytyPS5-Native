@@ -38,6 +38,7 @@
 #include "loader/renderModeTable.h"
 #include "loader/renderStepTable.h"
 #include "loader/systemContent.h"
+#include "loader/timeStep.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/videoOut.h"
@@ -836,7 +837,8 @@ IP::DisplayState DisplayNow() {
 	return {.hdr        = PresentationHdr(), // (the presenter's swapchain: HDR10 or SDR; G38)
 	        .refresh_hz = static_cast<int>(VideoOut::VideoOutVblankHz()),
 	        .own_cap    = VideoOut::VideoOutTitleFlipRate(),
-	        .game_waits = !VideoOut::Vrr::Active() && !Picture::Control::ReadPaceSettings().On()};
+	        .game_waits = !VideoOut::Vrr::Active() && !Picture::Control::ReadPaceSettings().On(),
+	        .keeps_speed = Loader::TimeStep::Active()};
 }
 struct V2Image {
 	IP::TitleCaps     caps;

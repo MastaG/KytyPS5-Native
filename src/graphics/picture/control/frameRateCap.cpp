@@ -26,7 +26,9 @@ std::string CapLabel(int cap, const DisplayState& disp) {
 
 std::string CapDescription(const ImageSettings& s, const DisplayState& disp) {
 	std::string text = OptionDescription(RowKey::FpsCap, OptionOf(s.fps_cap));
-	if (text.empty()) text = RowDescription(RowKey::FpsCap);
+	if (text.empty()) {
+		text = disp.keeps_speed ? "The most frames per second the game may show. It keeps its normal speed above its own limit." : RowDescription(RowKey::FpsCap);
+	}
 	// Only without the pacing: a computed frame takes one refresh then and the game's own the next, for which its next one waits (DoubleCadence).
 	const int cap = s.fps_cap < 0 ? disp.own_cap : s.fps_cap;
 	if (cap == 0 && IsDouble(s.framegen) && disp.game_waits && disp.refresh_hz > 0) {

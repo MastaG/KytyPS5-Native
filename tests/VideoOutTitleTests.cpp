@@ -15,6 +15,7 @@
 #include <random>
 #include <string>
 #include <sys/syscall.h>
+#include <tuple>
 #include <unistd.h>
 
 namespace {
@@ -52,6 +53,7 @@ struct World {
 	std::vector<Shown> shown;
 	std::vector<int64_t> asked, ready; // when each frame's flip was asked for, and when the frame was done
 	int                made = 0, discarded = 0, between = 0;
+	std::vector<double> frame_told; // the shortest frame that the title's time step was told of at each vblank (loader/timeStep.h)
 	[[nodiscard]] int64_t Refresh(const Shown& s) const { return std::llround(static_cast<double>(s.at - shown[0].at) * 1e-9 * display_hz); } // (the first is at a vblank)
 };
 World*                         g = nullptr;
@@ -218,6 +220,10 @@ void         FgNoteFlip(int) {}
 uint64_t     FgFlipGuides(uint64_t, int) { return 0; }
 void         FgAddDisplayBuffer(uint64_t, uint64_t) {}
 } // namespace Picture::Run
+namespace Loader::TimeStep {
+bool Active() { return true; }
+void Keep(double frame) { g->frame_told.push_back(frame); }
+} // namespace Loader::TimeStep
 namespace Libs::VideoOut {
 namespace Vrr {
 void     Start() {}
@@ -605,6 +611,15 @@ int main() {
 				for (size_t i = 1; i < w.shown.size(); i++) closer += w.shown[i].at - w.shown[i - 1].at < 2 * 16600000ll ? 1 : 0;
 				CHECK(closer <= 1);
 			}
+		}
+	}
+	// The title's time step is told how short a frame may be: by the cap, by the title's own rate without one, 0 while it has named none.
+	for (const auto& [cap, rate, vblanks]: {std::tuple {-1, 1, 2}, {-1, 0, 1}, {-1, -1, 0}, {0, 1, 1}, {1, 0, 2}, {2, -1, 3}}) {
+		for (const bool vrr: {false, true}) {
+			g_case        = "the shortest frame";
+			const World w = Play({.follows = vrr, .cap = cap, .cost = Even(9), .rate = rate}, PaceMode::Midway);
+			CHECK(w.frame_told.size() > 200);
+			for (const double told: w.frame_told) CHECK(std::abs(told - vblanks / 60.0) < 1e-9);
 		}
 	}
 	// Even ones stay as they are.

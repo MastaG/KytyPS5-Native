@@ -42,6 +42,7 @@
 #endif
 #include "loader/symbolDatabase.h"
 #include "loader/systemContent.h"
+#include "loader/timeStep.h"
 #include "loader/x64InstructionEmulator.h"
 
 #include <algorithm>
@@ -2038,6 +2039,7 @@ void RuntimeLinker::Execute(const std::filesystem::path& game_patch) {
 		RenderFixedTier::Setup(m_programs.front()->base_vaddr, m_programs.front()->base_size);
 	}
 #endif
+	TimeStep::Setup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_REAL_TIME_STEP; before the player's patches, which may change the bytes it looks for
 	AddressProbe::Setup(m_programs.empty() ? nullptr : m_programs.front()); // KYTY_PROBE / KYTY_POKE, diagnosis only
 
 	if (!game_patch.empty()) {
@@ -2084,6 +2086,7 @@ void RuntimeLinker::Clear() {
 
 	Common::LockGuard lock(m_mutex);
 	GraphicsSettings::Clear();
+	TimeStep::Clear();
 	GamePatch::Clear();
 
 	for (auto* p: m_programs) {

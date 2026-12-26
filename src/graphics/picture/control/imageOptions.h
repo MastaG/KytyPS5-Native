@@ -111,6 +111,8 @@ struct DisplayState {
 	int  own_cap    = -1;    // the cap the title set itself, as ImageSettings::fps_cap; -1: none so far
 	// At a fixed refresh rate and with KYTY_FRAMEGEN_PACE=0 frame generation at 2x lets the game's next frame wait for the one it shows.
 	bool game_waits = false;
+	// The game's time step follows the cap (loader/timeStep.h): no cap makes it run too fast.
+	bool keeps_speed = false;
 };
 
 // What the game leaves for Kyty's additions now. Not a number of the game: it changes with the scene, the settings and the system beside it, so it has

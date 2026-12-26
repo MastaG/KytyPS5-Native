@@ -62,6 +62,15 @@ PICTURE_TEST(FrameRateCapFollowsTheRateInPlay) { // the title turns its 120 Hz m
 	CHECK(Status(0, {}) == "cap: 60 fps (120 in 120 Hz mode)");
 }
 
+PICTURE_TEST(FrameRateCapSaysThatTheGameKeepsItsSpeed) {
+	DisplayState disp = At(60, 1);
+	CHECK(Described(0, FrameGenMode::Off, disp).find("too fast") != std::string::npos);
+	disp.keeps_speed = true;
+	const std::string kept = "The most frames per second the game may show. It keeps its normal speed above its own limit.";
+	for (int cap = 0; cap <= 2; cap++) CHECK(Described(cap, FrameGenMode::Off, disp) == kept);
+	CHECK(Described(-1, FrameGenMode::Off, disp) == "The limit the game sets itself.");
+}
+
 PICTURE_TEST(FrameRateCapKeepsItsValues) { // a menu file from before means the same
 	const char* values[] = {"title", "0", "1", "2"};
 	for (int i = 0; i < 4; i++) CHECK(OptionIndex(RowKey::FpsCap, values[i]) == i);
