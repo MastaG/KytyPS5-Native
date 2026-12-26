@@ -2,10 +2,12 @@
 #define KYTY_LOADER_RENDER_DRS_BOUNDS_H_
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstring>
 
 // The Render resolution rows' backend for titles that run Unreal Engine's dynamic resolution (renderDrsBounds.cpp,
-// kTitles: Saros 01.005.002, PPSA07631; PPSA10112 01.000.001): the engine's bounds (r.DynamicRes.MinScreenPercentage /
+// kTitles: Saros 01.005.002, PPSA07631; PPSA10112 01.000.001; PPSA13195 01.014.001): the engine's bounds (r.DynamicRes.MinScreenPercentage /
 // MaxScreenPercentage, percent of the 3840x2160 output per axis) get the chosen values. Live: the engine reads them every frame (a larger maximum reallocates its scene buffers once).
 // Inactive unless the executable's bytes match what was analysed; nothing is written until a Scale, Fixed or floor
 // choice is made, and not before the game's own device profile has set the bounds (PPSA07631: 41.666 / 60; PPSA10112:
@@ -83,6 +85,21 @@ inline Bounds BoundsFor(int kind, int value, bool lock, int floor_h = 0, double 
 	b.min = std::min(b.max, floor_h > 0 ? 100.0 * floor_h / kOutputH : game_min);
 	if (lock) b.min = b.max;
 	return b;
+}
+
+// A title whose graphics modes each have bounds of their own (kTitles' `modes`): both of the engine's bounds, on the game
+// thread and the render thread ({min, max} x {game, render}), are a pair that is neither ours nor the known mode's.
+inline bool ForeignMode(const float (&now)[2][2], float ours_min, float ours_max, double game_min, double game_max) {
+	const auto near = [](float a, double b) { return std::fabs(static_cast<double>(a) - b) < 0.01; };
+	if (now[0][0] != now[0][1] || now[1][0] != now[1][1]) return false; // (half written)
+	if (now[0][0] == ours_min || now[1][0] == ours_max) return false;
+	return !(near(now[0][0], game_min) && near(now[1][0], game_max));
+}
+
+// Whether a title's own FSR 2 is kept off for this start (KYTY_UPSCALER, KYTY_UPSCALER_PROFILE): only for an upscaler of Kyty's that
+// has a profile to work with.
+inline bool KeepsFsr2Off(const char* upscaler, const char* profile) {
+	return upscaler != nullptr && *upscaler != '\0' && std::strcmp(upscaler, "game") != 0 && profile != nullptr && *profile != '\0';
 }
 
 } // namespace Loader::RenderDrsBounds

@@ -128,6 +128,7 @@ export const FLAG_TABS: FlagTab[] = [
             ...f("KYTY_DMEM_WINMAP_RANGES", "Window ranges for the row above", "None", "Guest ranges that get windows at start when the row above is on, from a trace of where the game maps its loading data. Offered for the games a range was traced for. Used only with the row above on", [
               ["0x1000000000+192G", "0x1000000000 +192 GiB", "dmem_range_1000000000"],
               ["0x8000000000+256G", "0x8000000000 +256 GiB", "dmem_range_8000000000"],
+              ["0x2000000000+16G", "0x2000000000 +16 GiB", "dmem_range_2000000000_one"],
               ["0x2000000000+16G,0x3000000000+16G,0x4000000000+16G,0x5000000000+16G", "Four of 16 GiB from 0x2000000000", "dmem_range_2000000000"],
             ]),
             needs: "dmem_winmap",
