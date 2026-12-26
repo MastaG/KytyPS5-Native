@@ -267,7 +267,7 @@ void CheckOneRead(const std::filesystem::path &path, const std::vector<uint8_t> 
     Check(on ? took == 1 : took > 1, on ? "a request with cut ends is one read" : "without the switch it is several");
 #endif
   }
-  ZArchiveReader::SetOneRead(false);
+  ZArchiveReader::SetOneRead(true); // (as without the variable)
 }
 #endif
 

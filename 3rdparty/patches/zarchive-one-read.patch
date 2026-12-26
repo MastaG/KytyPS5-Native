@@ -69,7 +69,7 @@ index 9f60c81..00ab265 100644
  	return true;
  }
  
-+// Kyty: KYTY_ZAR_ONE_READ=1: a request is one pread, the blocks it cuts at its ends included (off: each of those is a pread of its own).
++// Kyty: a request is one pread, the blocks it cuts at its ends included. KYTY_ZAR_ONE_READ=0: each of those is a pread of its own, as before.
 +std::atomic<int> ZArchiveReader::s_oneRead {-1};
 +
 +void ZArchiveReader::SetOneRead(bool on)
@@ -83,7 +83,7 @@ index 9f60c81..00ab265 100644
 +		return set != 0;
 +	static const bool on = [] {
 +		const char* v = std::getenv("KYTY_ZAR_ONE_READ");
-+		return v != nullptr && v[0] == '1';
++		return v == nullptr || v[0] != '0';
 +	}();
 +	return on;
 +}
