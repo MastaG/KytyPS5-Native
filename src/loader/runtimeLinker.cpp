@@ -2508,14 +2508,14 @@ static bool HoldsLinkTablesAlone(const Elf64_Ehdr* ehdr, const Elf64_Phdr* phdr,
 	return true;
 }
 
-// KYTY_LINK_TABLES_APART=1 (off by default, read once): a module's link tables stay in the loader's memory (loader/linkTables.h). Off: they are
-// copied into the title's memory, over the rest of its last writable page.
+// A module's link tables stay in the loader's memory (loader/linkTables.h). KYTY_LINK_TABLES_APART=0 (read once): they are copied into the title's
+// memory, over the rest of its last writable page.
 static bool LinkTablesApart() {
 	static const bool on = [] {
 		const char* v = std::getenv("KYTY_LINK_TABLES_APART");
-		const bool  o = v != nullptr && std::strcmp(v, "1") == 0;
-		if (o) {
-			std::fprintf(stderr, "loader: KYTY_LINK_TABLES_APART=1: link tables are kept out of the title's memory\n");
+		const bool  o = v == nullptr || std::strcmp(v, "0") != 0;
+		if (!o) {
+			std::fprintf(stderr, "loader: KYTY_LINK_TABLES_APART=0: link tables are copied into the title's memory\n");
 		}
 		return o;
 	}();
