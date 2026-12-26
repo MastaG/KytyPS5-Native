@@ -791,6 +791,10 @@ add_executable(msg_dialog_tests EXCLUDE_FROM_ALL
 target_link_libraries(msg_dialog_tests common fmt::fmt)
 target_include_directories(msg_dialog_tests PRIVATE ${inc_headers})
 
+add_executable(link_tables_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/LinkTablesTests.cpp")
+target_include_directories(link_tables_tests PRIVATE ${inc_headers})
+
 add_executable(playgo_dialog_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/PlayGoDialogTests.cpp"
 	"${KYTY_SOURCE_DIR}/libs/dialog.cpp"
@@ -1071,6 +1075,7 @@ if(BUILD_TESTING)
 	add_test(NAME ces COMMAND $<TARGET_FILE:ces_tests>)
 	add_test(NAME save_data_dialog COMMAND $<TARGET_FILE:save_data_dialog_tests>)
 	add_test(NAME msg_dialog COMMAND $<TARGET_FILE:msg_dialog_tests>)
+	add_test(NAME link_tables COMMAND $<TARGET_FILE:link_tables_tests>)
 	add_test(NAME playgo_dialog COMMAND $<TARGET_FILE:playgo_dialog_tests>)
 	add_test(NAME np_session_signaling COMMAND $<TARGET_FILE:np_session_signaling_tests>)
 	add_test(NAME http_uri_parse COMMAND $<TARGET_FILE:http_uri_parse_tests>)
@@ -1225,6 +1230,7 @@ if(BUILD_TESTING)
 		ces_tests
 		save_data_dialog_tests
 		msg_dialog_tests
+		link_tables_tests
 		playgo_dialog_tests
 		np_session_signaling_tests
 		http_uri_parse_tests
