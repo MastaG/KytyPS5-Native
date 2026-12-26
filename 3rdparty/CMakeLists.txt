@@ -108,7 +108,9 @@ option(KYTY_ZARCHIVE_LZ4 "Read KYL4 (LZ4) ZArchives" ON)
 set(kyty_zarchive_kyl4_patch "")
 if(KYTY_ZARCHIVE_LZ4)
 	set(kyty_zarchive_kyl4_patch COMMAND "${GIT_EXECUTABLE}" apply --ignore-whitespace
-		"${CMAKE_CURRENT_SOURCE_DIR}/patches/zarchive-kyl4.patch")
+		"${CMAKE_CURRENT_SOURCE_DIR}/patches/zarchive-kyl4.patch"
+		# KYTY_ZAR_ONE_READ: a request with cut blocks at its ends is one read (it goes on top of the LZ4 patch)
+		"${CMAKE_CURRENT_SOURCE_DIR}/patches/zarchive-one-read.patch")
 	# Only lib/lz4.c and lib/lz4hc.c are built (kyty_lz4 below), not lz4's own CMake project or its command-line tool.
 	FetchContent_Declare(
 		lz4
@@ -124,7 +126,9 @@ FetchContent_Declare(
 	GIT_REPOSITORY https://github.com/Exzap/ZArchive.git
 	GIT_TAG d2c717730092c7bf8cbb033b12fd4001b7c4d932
 	GIT_SHALLOW FALSE
-	PATCH_COMMAND "${GIT_EXECUTABLE}" apply --ignore-whitespace
+	# From a clean tree: the step runs again when the patches change, over a source that has the old ones in.
+	PATCH_COMMAND "${GIT_EXECUTABLE}" checkout --quiet -- .
+		COMMAND "${GIT_EXECUTABLE}" apply --ignore-whitespace
 		"${CMAKE_CURRENT_SOURCE_DIR}/patches/zarchive-reader.patch"
 		${kyty_zarchive_kyl4_patch}
 	SOURCE_SUBDIR kyty-library-only
@@ -158,6 +162,7 @@ target_include_directories(zarchive PRIVATE "${zstd_SOURCE_DIR}/lib")
 target_link_libraries(zarchive PRIVATE libzstd_static)
 if(KYTY_ZARCHIVE_LZ4)
 	target_link_libraries(zarchive PRIVATE kyty_lz4)
+	target_compile_definitions(zarchive PUBLIC KYTY_ZARCHIVE_ONE_READ=1) # zarchive-one-read.patch is in
 endif()
 target_compile_features(zarchive PRIVATE cxx_std_20)
 if(MSVC)
