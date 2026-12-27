@@ -565,6 +565,33 @@ void TestMonoLedPadGetsNoLightBar() {
 	mono_led[1] = false;
 }
 
+// A title that lets go of the light bar (PadResetLightBar) must not leave its last color on.
+void TestResetLightBar() {
+	using Color = std::array<Uint8, 3>;
+	const PadLightBarParam police {0, 0, 255, 0};
+	{
+		Controller controller;
+		Check(PadSetLightBar(1, &police) == OK && pad_colors[1] == Color {0, 0, 255}, "light bar request failed");
+		Check(PadResetLightBar(1) == OK && pad_colors[1] == Color {0, 0, 64}, "the reset left the title's color on player 1's pad");
+		Check(PadSetLightBar(1, &police) == OK && pad_colors[1] == Color {0, 0, 255}, "the color from before the reset was taken for a repeat");
+		Check(PadResetLightBar(1) == OK, "second reset failed");
+		Connect(2);
+		Check(PadOpen(Config::GetPlayerUserId(1), 0, 0, nullptr) == 2, "player 2's port did not open");
+		Check(PadJoin(2, 1) && PadSetLightBar(2, &police) == OK && PadResetLightBar(2) == OK, "player 2's reset failed");
+		Check(pad_colors[2] == Color {64, 0, 0} && pad_colors[1] == Color {0, 0, 64}, "player 2's reset gave the wrong color or pad");
+		Check(PadResetLightBar(77) != OK, "a handle that is none was reset");
+	}
+	Config::ConfigOptions options;
+	options.controller_color = Config::ControllerColor {30, 40, 50};
+	Config::Load(options);
+	{
+		Controller controller;
+		Check(PadSetLightBar(1, &police) == OK && PadResetLightBar(1) == OK && pad_colors[1] == Color {30, 40, 50},
+		      "the reset replaced the user's fixed color");
+	}
+	Config::Load(Config::ConfigOptions {});
+}
+
 void TestPlayerUserIds() {
 	Check(Config::IsConfiguredUserIdValid(Config::MAX_USER_ID) &&
 	          !Config::IsConfiguredUserIdValid(Config::MAX_USER_ID + 1) &&
@@ -1373,6 +1400,7 @@ int main() {
 	TestMaskedTriggersAndValidation();
 	TestIndependentOutputsAndPadSwitch();
 	TestMonoLedPadGetsNoLightBar();
+	TestResetLightBar();
 	TestTriggerTravel();
 	TestTriggerEffectState();
 	TestUnreadPressSurvivesStickBurst();

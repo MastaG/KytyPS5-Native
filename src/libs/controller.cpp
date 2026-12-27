@@ -161,6 +161,7 @@ public:
 	void SetVibration(uint8_t large_motor, uint8_t small_motor);
 	int  GetActiveControllerId();
 	void SetLightBar(uint8_t r, uint8_t g, uint8_t b);
+	void ResetLightBar();
 	bool SetTriggerEffect(const PadTriggerEffectParam& param);
 	void  GetTriggerEffectState(PadTriggerEffectStateInformation* info);
 	void  CycleSetting(Setting setting);
@@ -1219,6 +1220,14 @@ void GameController::SetLightBar(uint8_t r, uint8_t g, uint8_t b) {
 	}
 }
 
+// The player's own color, as the pad had it before the title set one: SDL gives a DualSense these by player number
+// (blue, red, green, pink). SetLightBar still puts the user's fixed color first.
+void GameController::ResetLightBar() {
+	static constexpr std::array<std::array<uint8_t, 3>, 4> DEFAULT_COLORS {{{0, 0, 64}, {64, 0, 0}, {0, 64, 0}, {32, 0, 32}}};
+	const auto& color = DEFAULT_COLORS[static_cast<size_t>(m_player) % DEFAULT_COLORS.size()];
+	SetLightBar(color[0], color[1], color[2]);
+}
+
 bool GameController::SetTriggerEffect(const PadTriggerEffectParam& param) {
 	Common::LockGuard lock(m_mutex);
 	for (int i = 0; i < 2; i++) {
@@ -2228,10 +2237,13 @@ int KYTY_SYSV_ABI PadSetVibration(int handle, const PadVibrationParam* param) {
 
 int KYTY_SYSV_ABI PadResetLightBar(int handle) {
 	PRINT_NAME();
+	Common::LockGuard lock(g_router_mutex);
 
 	if (const auto error = PadCheckHandle(handle); error != OK) {
 		return error;
 	}
+
+	PlayerForHandle(handle)->ResetLightBar();
 
 	return OK;
 }
