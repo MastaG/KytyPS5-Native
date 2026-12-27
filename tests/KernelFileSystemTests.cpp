@@ -2304,7 +2304,7 @@ void CheckAmprOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id) {
   Check(wait_amm(ids[0]) == OK && amm_done == 1,
         "AMM observes an external CPU fence store without a submission notification");
   // Both engines and two priorities of one wait for each other, in turns. What they write wakes the one that waits
-  // (KYTY_AMPR_CROSS_WAKE=1, and Apr::Crew within an engine): with KYTY_APR_POLL_US=5000, a wait that only ends at the
+  // (KYTY_AMPR_CROSS_WAKE=1, and Apr::Crew within an engine: KYTY_APR_CREW=1): with KYTY_APR_POLL_US=5000, a wait that only ends at the
   // next look costs 5 ms.
   constexpr uint32_t kRounds = 300;
   constexpr uint8_t kAsk = 120, kAnswer = 121;
