@@ -3,6 +3,7 @@
 #include "common/liveFlags.h"
 #include "common/logging/log.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/native_gpu/busyTime.h"
 #include "profileCounts.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/frameLedgerWriters.h"
@@ -11480,6 +11481,11 @@ private:
 // KYTY_NATIVE_GPU_TRACKER_WRITES=1), the end of a buffer (its continuation:
 // Kyty's command processor runs the few packets it still needs, flips and waits for flips, copied
 // out at translation; refused buffers whole).
+// The title's graphics rings, from a first point the GPU has to pass until the last one is passed: with the waits in between.
+// Measured once somebody has asked for it (frame generation).
+BusyTime         g_gfx_busy;
+std::atomic_bool g_gfx_busy_wanted {false};
+
 class LabelPipeline final: public LabelOracle {
 public:
 	using Then = std::function<void(std::span<const uint32_t>)>;
@@ -13900,6 +13906,7 @@ private:
 		for (auto& e: entries) {
 			m_points.Push(slot, std::move(e));
 		}
+		if (g_gfx_busy_wanted.load(std::memory_order_relaxed) && Shadow::GfxSlot(slot) && m_points.First(slot) != nullptr) g_gfx_busy.Begin(NowSecShadow());
 		entries.clear();
 		m_track_cv.notify_one();
 	}
@@ -13931,6 +13938,9 @@ private:
 				// for a label (a KFD queue does, as on PS5) must not hold up the gfx ring's points, whose
 				// end-of-frame events are what lets the title submit the buffer that writes that label.
 				m_points.Take([this](const Entry& e) { return !m_native || m_drain || Shadow::Instance().Reached(e.seq, e.slot); }, &ready);
+				if (g_gfx_busy_wanted.load(std::memory_order_relaxed) && !ready.empty() && m_points.First(0) == nullptr && m_points.First(Shadow::kGfx1Slot) == nullptr) {
+					g_gfx_busy.End(NowSecShadow());
+				}
 				scan_to = audit ? NowSecShadow() : 0.0;
 			}
 			if (audit) {
@@ -14835,6 +14845,11 @@ static void FrameTimesRecord() {
 		n         = 0;
 		window_t0 = now;
 	}
+}
+
+double ShadowGfxBusySeconds() {
+	g_gfx_busy_wanted.store(true, std::memory_order_relaxed);
+	return g_gfx_busy.Total(NowSecShadow());
 }
 
 void ShadowFlipStats(double present_seconds) {

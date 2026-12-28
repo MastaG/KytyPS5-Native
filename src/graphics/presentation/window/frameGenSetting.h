@@ -10,9 +10,9 @@ namespace Libs::Graphics::FrameGen {
 // How long each of the game's frames stands at least, in seconds, for a picture to fit between two (2x: framegen/gameHold.h). 0: it is not held.
 [[nodiscard]] double GameHeld();
 void                 HoldGame(double seconds);
-// VideoOut, at a flip of the TV's port: the game's frame was done at `ready` and is taken at `taken`, in monotonic seconds, and at least `least` lie between two flips. How long the last one took:
-// Picture::FrameGen::GameWork; 0: not known.
-void                 NoteGameFrame(double ready, double taken, double least);
+// VideoOut, at a flip of the TV's port: the GPU was at the game's work for `busy` seconds in all (0: not known), and at least `least` lie between two flips.
+void                 NoteGameFrame(double busy, double least);
+// How long the GPU was at the game's work from the flip before the last to the last, in seconds, and not less than `least`. 0: not known.
 [[nodiscard]] double GameWork();
 
 } // namespace Libs::Graphics::FrameGen

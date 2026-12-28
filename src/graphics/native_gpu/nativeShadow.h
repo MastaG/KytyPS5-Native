@@ -281,6 +281,8 @@ void ShadowSetTessellationRings(uint64_t tf_ring_base, uint32_t tf_ring_bytes, u
 // KYTY_NATIVE_GPU_FLIP_STATS=1: called at each flip with the time the presenter spent preparing it;
 // logs per-flip averages (flip interval, native submission time, presenter time).
 void ShadowFlipStats(double present_seconds);
+// How long the GPU has been at the title's graphics work in all, in seconds, its waits included, since this was first asked. 0: nothing yet, or not the native way.
+[[nodiscard]] double ShadowGfxBusySeconds();
 // KYTY_NATIVE_GPU_FLIP_TRACE: the title has just submitted a DCB (agc), before the pipeline takes it.
 void ShadowNoteDcbSubmit();
 // The title set a REWIND valid (AgcRewindPatchSetRewindState): the worker waiting for it looks at once.

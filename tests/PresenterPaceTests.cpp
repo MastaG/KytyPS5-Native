@@ -91,7 +91,8 @@ Seen Play(const Row& row, const Choice& choice, bool vrr, bool newest, const Pac
 	g.screen.newest = newest;
 	Side         side(pace);
 	std::mt19937 random(5);
-	Game         game {.interval = [&](int) { return (1 + row.varies * (static_cast<double>(random() % 2001) / 1000 - 1)) / row.fps; }, .frames = 700, .rate = row.rate};
+	// (so few that a held game is not let go to see within them, which it is after 10 s at the earliest: GameHeldAtHalf)
+	Game         game {.interval = [&](int) { return (1 + row.varies * (static_cast<double>(random() % 2001) / 1000 - 1)) / row.fps; }, .frames = 560, .rate = row.rate};
 	if (vrr) {
 		PlayVrr(side, game, row.vblank_hz, row.display_hz);
 	} else {

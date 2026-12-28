@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <numeric>
 #include <utility>
 
 namespace Picture::FrameGen {
@@ -25,22 +26,25 @@ public:
 	// it stays what it was. (With a limit of 60: 54.5 and 50 frames a second.)
 	static constexpr double kReaches = 1.1, kFallsShort = 1.2;
 	static constexpr int    kFlips   = 30; // so many in a row decide; at first, or when it was let go to see, the first mean does
-	// How fast a held game could be cannot be seen: only how long its frames take from the flip before. Where that is under so many shortest frames it is let
-	// go to see, after kWait, and after twice as long each time that it still falls short.
+	// How fast a held game could be is seen from how long the GPU is at each of its frames: up to a third more than while nothing is held (a slower clock, the
+	// pictures made beside it). Under so many shortest frames the game is let go to see, after kWait, and after twice as long each time that it still falls
+	// short, as one does that waits for its CPU. Over it, or where it is not known, it is far too slow, or has the GPU wait for the display: that is seen as
+	// well, but seldom, for the look itself is a second of uneven pictures.
 	static constexpr double kMayReach = 1.35;
-	static constexpr double kWait = 10, kLongestWait = 160;
+	static constexpr double kWait = 10, kLongestWait = 160, kLongestSeldom = 640;
 	static constexpr double kLook = 1; // ... which takes no longer than this
 
 	// Whether two pictures a frame have a place.
 	[[nodiscard]] static bool Fits(double shortest) { return 2 * shortest < kLongest + 1e-6; }
 
-	// Once a flip. `work`: how long its frame took from when the game could begin it (0: not known).
+	// Once a flip. `work`: how long the GPU was at the game's work since the flip before (0: not known).
 	Does Flip(double now, double shortest, double work) {
 		if (shortest != shortest_) { // another frame limit: all is seen anew
 			*this     = {};
 			shortest_ = shortest;
 		}
-		const double before = std::exchange(at_[flips_++ % at_.size()], now); // (the mean of the last thirty: at a fixed rate the flips come by whole vblanks)
+		const double before = std::exchange(at_[flips_ % at_.size()], now); // (the mean of the last thirty: at a fixed rate the flips come by whole vblanks)
+		works_[flips_++ % works_.size()] = work;
 		if (flips_ <= at_.size() || shortest <= 0) return looks_ ? Does::Looks : does_;
 		const double own = (now - before) / static_cast<double>(at_.size()) / shortest;
 		if (!known_) {
@@ -48,15 +52,25 @@ public:
 		} else if (does_ == Does::Idle) {
 			row_ = own > kFallsShort ? row_ + 1 : 0;
 			if (row_ >= (now - since_ < 2 ? 1 : kFlips)) {
-				wait_ = now - since_ < 10 ? std::min(2 * wait_, kLongestWait) : kWait;
+				if (now - since_ >= 10) { // it had been fast enough
+					wait_   = kWait;
+					seldom_ = kLongestWait;
+				} else if (far_) {
+					seldom_ = std::min(2 * seldom_, kLongestSeldom);
+				} else {
+					wait_ = std::min(2 * wait_, kLongestWait);
+				}
 				Now(Does::Makes, now);
 			}
 		} else {
-			const bool held = Frame(shortest) > 0;
-			row_            = (held ? work > 0 && work < kMayReach * shortest : own < kReaches) ? row_ + 1 : 0;
-			if (row_ >= kFlips && (!held || now - since_ >= wait_)) {
+			const bool   held = Frame(shortest) > 0;
+			const double mean = std::accumulate(works_.begin(), works_.end(), 0.0) / static_cast<double>(works_.size()) / shortest;
+			const bool   far  = mean <= 0 || mean >= kMayReach;
+			row_              = !held && own < kReaches ? row_ + 1 : 0;
+			if (held ? now - since_ >= (far ? seldom_ : wait_) : row_ >= kFlips) {
 				Now(Does::Idle, now);
 				looks_ = held;
+				far_   = far;
 			}
 		}
 		if (does_ == Does::Makes || now - since_ > kLook) looks_ = false;
@@ -88,31 +102,13 @@ private:
 	double since_    = 0;
 	int    row_      = 0;
 	double wait_     = kWait;
+	double seldom_   = kLongestWait;
+	bool   far_      = false; // it was let go although it seemed far too slow
 	double shortest_ = 0;
-	std::array<double, 30> at_ {}; // the last flips
+	std::array<double, 30> at_ {}, works_ {}; // the last flips, and the GPU's work for each
 	size_t                 flips_ = 0;
 	bool   holds_    = false;
 	int    none_     = 0; // flips in a row
-};
-
-// How long the game's frames take, from when it could begin each: once the frame before was done and there was a buffer for this one, which a flip gives back.
-// It is the last flip before the frame was done; a game can be three ahead. (A guess: a game may work on two frames at once.)
-class GameWork {
-public:
-	// A frame was done at `ready` and is taken at `taken`; `least`: the title's own flip rate lets none stand shorter. 0: not known.
-	double Frame(double ready, double taken, double least) {
-		double buffer = 0;
-		for (const double t: taken_) buffer = t < ready ? std::max(buffer, t) : buffer;
-		const double work = ready_ > 0 && buffer > 0 ? ready - std::max(ready_, buffer) : 0;
-		taken_[flips_++ % taken_.size()] = taken;
-		ready_                           = ready;
-		return work > 0 && work < 0.25 ? std::max(work, least) : 0;
-	}
-
-private:
-	std::array<double, 4> taken_ {}; // the last flips
-	size_t                flips_ = 0;
-	double                ready_ = 0;
 };
 
 } // namespace Picture::FrameGen

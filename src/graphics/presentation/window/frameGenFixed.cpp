@@ -80,7 +80,9 @@ bool FixedFrameGen::Room() {
 	Told room  = Told::There;
 	bool looks = false;
 	if (Holds()) {
-		const auto does = m_hold.Flip(m_pace.LastFlip(), m_shortest, m_common.host.work());
+		const double work = m_common.host.work();
+		const auto   does = m_hold.Flip(m_pace.LastFlip(), m_shortest, work);
+		m_common.log.Line('B', work * 1e3);
 		looks           = does == GameHold::Does::Looks;
 		room            = does == GameHold::Does::Idle ? Told::Full : GameHold::Fits(m_shortest) ? Told::There : Told::None;
 		m_room = {};
