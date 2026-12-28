@@ -72,6 +72,7 @@ const RunningTitleInfo& RunningTitle() noexcept {
 	return title;
 }
 std::string ClockNow() { return "21:47"; }
+std::string GamePictureLine() { return "1440p → HLX FSR 4.1.2 Lite → 2160p"; } // as wide as it gets, beside the link's
 namespace FrameGen {
 bool Runs() { return false; }
 } // namespace FrameGen
