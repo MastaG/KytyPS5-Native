@@ -1,7 +1,6 @@
 #ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_HEADSETSHAKE_H_
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_HEADSETSHAKE_H_
 
-#include "graphics/presentation/headsetLink.h"
 #include "graphics/presentation/vrInput.h"
 
 #include <algorithm>
@@ -14,6 +13,11 @@ namespace Libs::Vr {
 // any clock. No lock of its own.
 class HeadsetShake {
 public:
+	// How strongly from now on, 0 to 1, and how fast (0: as the controller likes).
+	struct Hands {
+		float left = 0.0f, right = 0.0f;
+		float left_hz = 0.0f, right_hz = 0.0f;
+	};
 	// Until the next one; a pad's rumble ends by itself too when a title never ends it (RUMBLE_DURATION_MS of controller.cpp).
 	void Motor(int hand, float strength, uint64_t now) {
 		m_motors[hand]       = strength;
@@ -27,8 +31,8 @@ public:
 	}
 	// Now, in steps, so that nearby values are not sent. `felt`: the headset is worn and these are the controllers the player holds;
 	// else a rumble the title set before goes on with nobody there. `strength`: the player's setting (the sound has it in it already).
-	[[nodiscard]] Link::Vibrate Now(bool felt, float strength, uint64_t now) const {
-		Link::Vibrate v;
+	[[nodiscard]] Hands Now(bool felt, float strength, uint64_t now) const {
+		Hands v;
 		for (int i = 0; i < 2 && felt; i++) {
 			const float motor = now < m_motors_until[i] ? std::clamp(m_motors[i] * strength, 0.0f, 1.0f) : 0.0f;
 			const float sound = now < m_sound_until ? m_sound[i].strength : 0.0f;

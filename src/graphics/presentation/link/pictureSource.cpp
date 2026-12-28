@@ -1,0 +1,479 @@
+#include "graphics/presentation/link/pictureSource.h"
+
+#include "common/logging/log.h"
+#include "graphics/host_gpu/renderer/commandBuffer.h"
+#include "graphics/host_gpu/renderer/commandScheduler.h"
+#include "graphics/host_gpu/renderer/masterSemaphore.h"
+#include "graphics/host_gpu/renderer/renderContext.h"
+#include "graphics/presentation/headsetShared.h"
+#include "graphics/presentation/postFx.h"
+#include "graphics/presentation/window/postFxPass.h"
+#include "graphics/presentation/window/presenterFrames.h"
+#include "libs/hmd2Picture.h"
+#include "transport/sleeper.h"
+
+#include <chrono>
+#include <thread>
+#include <utility>
+
+namespace Libs::Link {
+
+using namespace Libs::Graphics;
+using KytyLink::NowUs;
+
+namespace {
+
+constexpr uint64_t EYES_US  = 1000000; // so long after its last picture a title is still in the headset
+constexpr uint64_t QUIET_US = 1000000; // a picture that stands still goes out again so often: the last one may not have come whole
+constexpr uint32_t LEAST_SHARE = 40;   // percent of the size, below which no picture is better
+constexpr uint32_t MOST_FAILED = 3;
+
+void Turn(vk::CommandBuffer command, vk::Image image, vk::ImageLayout from, vk::ImageLayout to, vk::AccessFlags2 before, vk::AccessFlags2 after, uint32_t from_family = VK_QUEUE_FAMILY_IGNORED,
+          uint32_t to_family = VK_QUEUE_FAMILY_IGNORED) {
+	vk::ImageMemoryBarrier2 barrier {};
+	barrier.srcStageMask        = vk::PipelineStageFlagBits2::eColorAttachmentOutput;
+	barrier.srcAccessMask       = before;
+	barrier.dstStageMask        = after ? vk::PipelineStageFlagBits2::eColorAttachmentOutput : vk::PipelineStageFlagBits2::eNone;
+	barrier.dstAccessMask       = after;
+	barrier.oldLayout           = from;
+	barrier.newLayout           = to;
+	barrier.srcQueueFamilyIndex = from_family;
+	barrier.dstQueueFamilyIndex = to_family;
+	barrier.image               = image;
+	barrier.subresourceRange    = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+	vk::DependencyInfo dependency {};
+	dependency.imageMemoryBarrierCount = 1;
+	dependency.pImageMemoryBarriers    = &barrier;
+	command.pipelineBarrier2(dependency);
+}
+
+constexpr vk::AccessFlags2 DRAWN = vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite;
+
+// The tables of both eyes as they go out: places from 0 to 65535.
+std::vector<uint16_t> Tables(const Hmd2::SpreadTables& t) {
+	std::vector<uint16_t> out;
+	out.reserve(2 * (t.columns[0].size() + t.rows[0].size()));
+	for (size_t eye = 0; eye < 2; eye++) {
+		for (const auto* table: {&t.columns[eye], &t.rows[eye]}) {
+			for (const float v: *table) {
+				out.push_back(static_cast<uint16_t>(v * 65535.0f + 0.5f));
+			}
+		}
+	}
+	return out;
+}
+
+} // namespace
+
+PictureSource::PictureSource(GraphicContext& graphics, KytyLink::HostSession& session, const Settings& settings)
+    : m_graphics(graphics), m_session(session), m_settings(settings), m_coder(graphics) {}
+
+PictureSource::~PictureSource() = default; // (after Close)
+
+Coder::Images PictureSource::Images() {
+	return {&m_slots[0].image, &m_slots[1].image, &m_slots[2].image};
+}
+
+bool PictureSource::EyesNow() const {
+	return m_two_eyes.load(std::memory_order_relaxed) && NowUs() - m_eyes_at.load(std::memory_order_relaxed) < EYES_US;
+}
+
+KytyLink::HostOffer PictureSource::Offer() {
+	std::lock_guard     lock(m_offer_mutex);
+	const auto          screen = RoundedUp(Share(m_screen, m_share), false), eyes = RoundedUp(Share(m_eyes, m_share), true);
+	KytyLink::HostOffer offer {.width = screen.width, .height = screen.height, .eyes_width = eyes.width, .eyes_height = eyes.height, .rate = m_rate};
+	if (!m_settings.sound) {
+		offer.sound.reset();
+	}
+	return offer;
+}
+
+void PictureSource::Say() {
+	m_session.Offer(Offer());
+}
+
+// ---- The threads that draw
+
+// A free image of the size that is wanted; null: not now.
+PictureSource::Slot* PictureSource::Take(const KytyLink::PictureWanted& wanted, MasterSemaphore& semaphore) {
+	const Size size {wanted.width, wanted.height};
+	if (m_made != size) {
+		if (m_need != size && m_refused != size) {
+			m_need = size;
+			m_news.notify_all();
+		}
+		return nullptr;
+	}
+	for (int i = 0; i < Coder::SLOTS; i++) {
+		auto& slot = m_slots[static_cast<size_t>(i)];
+		if (i == m_held || i == m_latest) {
+			continue;
+		}
+		if (slot.semaphore != nullptr && slot.semaphore != &semaphore) { // (drawn by another thread's commands, which may still come)
+			slot.semaphore->Refresh();
+			if (!slot.semaphore->IsFree(slot.tick)) {
+				continue;
+			}
+		}
+		slot.wanted = wanted;
+		slot.tables.clear();
+		slot.facts              = {};
+		slot.facts.frame        = ++m_number;
+		slot.facts.colour       = wanted.colour;
+		slot.facts.coded_width  = m_made.width;
+		slot.facts.coded_height = m_made.height;
+		return &slot;
+	}
+	return nullptr;
+}
+
+void PictureSource::Begin(vk::CommandBuffer command, Slot& slot) {
+	Turn(command, slot.image.image, vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal, {}, DRAWN);
+}
+
+void PictureSource::Finish(vk::CommandBuffer command, Slot& slot, MasterSemaphore& semaphore) {
+	// Handed over to the coder's device.
+	Turn(command, slot.image.image, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eColorAttachmentWrite, {}, m_graphics.queue_family,
+	     VK_QUEUE_FAMILY_EXTERNAL);
+	slot.semaphore = &semaphore;
+	slot.tick      = semaphore.CurrentTick();
+	m_latest       = static_cast<int>(&slot - m_slots.data());
+	m_news.notify_all();
+}
+
+void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, Presenter::Frame& main, const Presenter::Layer& over) {
+	if (!m_open || main.image.image == nullptr) {
+		return;
+	}
+	const auto now = NowUs();
+	const Size from {main.image.extent.width, main.image.extent.height};
+	if (main.serial > m_screen_seen) {
+		m_screen_seen       = main.serial;
+		const uint32_t rate = m_screen_rate.Step(now);
+		if (!EyesNow()) {
+			std::unique_lock lock(m_offer_mutex);
+			const bool       other = m_screen != from || m_rate != rate;
+			m_screen               = from;
+			m_rate                 = rate;
+			lock.unlock();
+			if (other) {
+				Say();
+			}
+		}
+	}
+	if (EyesNow()) {
+		return;
+	}
+	std::lock_guard lock(m_mutex);
+	if (!m_open || (main.serial <= m_screen_done && !m_ask)) {
+		return;
+	}
+	const auto wanted = m_session.NextPicture(now);
+	Slot*      slot   = wanted.connection != 0 ? Take(wanted, scheduler.GetMasterSemaphore()) : nullptr;
+	if (slot == nullptr) {
+		return;
+	}
+	const auto cmd   = command.Handle();
+	const Size shown = FitInside(from, m_made, false);
+	main.EnsureView(m_graphics);
+	main.Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
+	Begin(cmd, *slot);
+	if (PostFx::Active() && !VideoOutSourceNeedsDraw(main.source_flags, false)) {
+		// As on an SDR TV. (On an HDR one the title's PQ values go through it. Here they have become SDR by then, so an HDR picture goes out without.)
+		if (m_postfx == nullptr) {
+			m_postfx = std::make_unique<PostFxPass>(m_graphics);
+		}
+		m_pass->Draw(cmd, nullptr, slot->view, m_made, shown, true);
+		Turn(cmd, slot->image.image, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentWrite, DRAWN);
+		m_postfx->Record(cmd, main.view, {from.width, from.height}, false, slot->view, PicturePass::FORMAT, {m_made.width, m_made.height}, {{0, 0}, {shown.width, shown.height}});
+	} else {
+		const PicturePass::Source source {main.view, from, main.source_flags | 16u};
+		m_pass->Draw(cmd, &source, slot->view, m_made, shown, true);
+	}
+	if (over.frame != nullptr) {
+		auto& layer = *over.frame;
+		layer.EnsureView(m_graphics);
+		layer.Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
+		Turn(cmd, slot->image.image, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentWrite, DRAWN);
+		const PicturePass::Source source {layer.view, {layer.image.extent.width, layer.image.extent.height}, layer.source_flags | (over.premultiplied_alpha ? 1u : 0u)};
+		m_pass->Draw(cmd, &source, slot->view, m_made, shown, false);
+	}
+	slot->facts.flat_width  = shown.width;
+	slot->facts.flat_height = shown.height;
+	m_screen_done           = std::max(m_screen_done, main.serial);
+	m_ask                   = false;
+	Finish(cmd, *slot, scheduler.GetMasterSemaphore());
+}
+
+void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool flat) {
+	const auto drawn = Vr::TakeDrawnFor(); // (whatever becomes of the picture: the next one has its own)
+	if (!m_open || !m_two_eyes || !Vr::OpenXrSwitchedOn()) {
+		return;
+	}
+	const auto now = NowUs();
+	m_eyes_at      = now;
+	const Size from = frame != nullptr ? Size {frame->image.extent.width, frame->image.extent.height} : Size {};
+	{
+		const uint32_t   rate = m_eyes_rate.Step(now);
+		std::unique_lock lock(m_offer_mutex);
+		const Size       eyes  = frame != nullptr && !flat ? from : m_eyes;
+		const bool       other = m_eyes != eyes || m_rate != rate;
+		m_eyes                 = eyes;
+		m_rate                 = rate;
+		lock.unlock();
+		if (other) {
+			Say();
+		}
+	}
+	std::lock_guard lock(m_mutex);
+	const auto      wanted = m_open ? m_session.NextPicture(now) : KytyLink::PictureWanted {};
+	if (wanted.connection == 0 || (!wanted.eyes && !flat)) { // (that the title is in VR now is still on its way to the app)
+		return;
+	}
+	auto& scheduler = command.GetContext().GetCommandScheduler();
+	Slot* slot      = Take(wanted, scheduler.GetMasterSemaphore());
+	if (slot == nullptr) {
+		return;
+	}
+	const auto cmd = command.Handle();
+	auto&      f   = slot->facts;
+	if (frame == nullptr) {
+		Begin(cmd, *slot);
+		m_pass->Draw(cmd, nullptr, slot->view, m_made, m_made, true);
+		(flat ? f.flat_width : f.eye_width)   = flat ? m_made.width : m_made.width / 2;
+		(flat ? f.flat_height : f.eye_height) = m_made.height;
+	} else {
+		const Size shown = FitInside(from, m_made, !flat);
+		frame->EnsureView(m_graphics);
+		frame->Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
+		Begin(cmd, *slot);
+		const PicturePass::Source source {frame->view, from, frame->source_flags | 16u};
+		m_pass->Draw(cmd, &source, slot->view, m_made, shown, true);
+		(flat ? f.flat_width : f.eye_width)   = flat ? shown.width : shown.width / 2;
+		(flat ? f.flat_height : f.eye_height) = shown.height;
+		if (!flat && drawn.tables != nullptr) {
+			slot->tables = Tables(*drawn.tables);
+			f.columns    = static_cast<uint32_t>(drawn.tables->columns[0].size());
+			f.rows       = static_cast<uint32_t>(drawn.tables->rows[0].size());
+		}
+	}
+	const auto& [pose, optics, state] = drawn.reading;
+	const KytyLink::Pose   head {.orientation = {pose.orientation[0], pose.orientation[1], pose.orientation[2], pose.orientation[3]},
+	                             .position    = {pose.position[0], pose.position[1], pose.position[2]}};
+	const KytyLink::Lenses lenses {.out = optics.out, .in = optics.in, .top = optics.top, .bottom = optics.bottom, .eye_offset_m = optics.eye_offset_m};
+	f.headset_state = state;
+	if (pose.valid && KytyLink::IsRight(head)) {
+		f.head = head;
+	}
+	if (KytyLink::IsRight(lenses)) {
+		f.lenses = lenses;
+	}
+	Finish(cmd, *slot, scheduler.GetMasterSemaphore());
+}
+
+void PictureSource::NoEyes() {
+	m_eyes_at = 0;
+	Wake(); // (Serve says it)
+}
+
+// ---- The app's thread
+
+bool PictureSource::WaitFor(MasterSemaphore& semaphore, uint64_t tick) const {
+	for (int i = 0; i < 20000; i++) {
+		semaphore.Refresh();
+		if (semaphore.IsFree(tick)) {
+			return true;
+		}
+		std::this_thread::sleep_for(std::chrono::microseconds(100));
+	}
+	return false; // the title may be ending
+}
+
+// Nothing more is recorded into the images (m_made is none), and what was has been carried out. False: the GPU does not get there.
+bool PictureSource::Rest() {
+	std::array<std::pair<MasterSemaphore*, uint64_t>, Coder::SLOTS> last {};
+	{
+		std::lock_guard lock(m_mutex);
+		m_made   = {};
+		m_latest = -1;
+		m_held   = -1;
+		for (size_t i = 0; i < last.size(); i++) {
+			last[i] = {m_slots[i].semaphore, m_slots[i].tick};
+		}
+	}
+	for (const auto& [semaphore, tick]: last) {
+		if (semaphore != nullptr && !WaitFor(*semaphore, tick)) {
+			return false;
+		}
+	}
+	for (auto& slot: m_slots) {
+		slot.semaphore = nullptr;
+	}
+	return true;
+}
+
+void PictureSource::FreeViews() {
+	for (auto& slot: m_slots) {
+		m_graphics.device.destroyImageView(slot.view, nullptr);
+		slot.view = nullptr;
+	}
+}
+
+PictureSource::Served PictureSource::MakeImages(Size size, std::string& why) {
+	if (!m_pass->IsRight()) {
+		why = "No memory for the pictures";
+		return Served::NoRoom;
+	}
+	if (!Rest()) {
+		return Served::Nothing; // (it is wanted again)
+	}
+	FreeViews();
+	const auto made = m_coder.Make(size.width, size.height, Images(), why);
+	if (made == Coder::Made::Cannot) {
+		return Served::CannotCode;
+	}
+	bool ok = made == Coder::Made::Yes;
+	for (size_t i = 0; ok && i < m_slots.size(); i++) {
+		vk::ImageViewCreateInfo view {};
+		view.image            = m_slots[i].image.image;
+		view.viewType         = vk::ImageViewType::e2D;
+		view.format           = PicturePass::FORMAT;
+		view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+		ok                    = m_graphics.device.createImageView(&view, nullptr, &m_slots[i].view) == vk::Result::eSuccess;
+	}
+	if (ok) {
+		std::lock_guard lock(m_mutex);
+		m_made = size;
+		m_ask  = true;
+		return Served::Nothing;
+	}
+	{
+		std::lock_guard lock(m_mutex), offered(m_offer_mutex);
+		m_refused = size;
+		m_share   = m_share * 3 / 4;
+		if (m_share < LEAST_SHARE) {
+			return Served::NoRoom;
+		}
+	}
+	Log::WriteToConsoleAndLog(fmt::format("KytyLink: no memory for pictures of {}x{}: smaller ones are tried\n", size.width, size.height));
+	Say();
+	return Served::Nothing;
+}
+
+void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const KytyLink::Agreement& agreed) {
+	if (m_pass == nullptr) {
+		m_pass = std::make_unique<PicturePass>(m_graphics);
+	}
+	m_connection = connection;
+	m_failed     = 0;
+	m_sent_at    = NowUs();
+	m_coded = m_code_us = m_code_most_us = 0;
+	m_two_eyes                           = app.two_eyes && m_settings.eyes;
+	m_eyes_at                            = 0;
+	{
+		std::lock_guard lock(m_mutex), offered(m_offer_mutex);
+		m_share       = 100;
+		m_refused     = {};
+		m_need        = {agreed.width, agreed.height};
+		m_screen_done = 0;
+		m_open        = true;
+	}
+	Say();
+}
+
+PictureSource::Served PictureSource::Serve(std::string& why) {
+	Size need;
+	int  index = -1;
+	{
+		std::unique_lock lock(m_mutex);
+		m_news.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_wake || m_need != Size {} || m_latest >= 0; });
+		m_wake = false;
+		need   = std::exchange(m_need, {});
+		if (need == Size {}) {
+			index = m_held = std::exchange(m_latest, -1);
+		}
+	}
+	if (!EyesNow()) {
+		std::unique_lock lock(m_offer_mutex);
+		if (m_eyes != Size {}) { // the title has left the headset
+			m_eyes = {};
+			lock.unlock();
+			Say();
+			m_ask = true;
+		}
+	}
+	if (need != Size {}) {
+		return MakeImages(need, why);
+	}
+	if (index < 0) {
+		if (NowUs() - m_sent_at > QUIET_US) {
+			m_sent_at = NowUs();
+			m_ask     = true;
+		}
+		return Served::Nothing;
+	}
+	auto&                 slot = m_slots[static_cast<size_t>(index)]; // (this thread's while it is m_held)
+	KytyLink::CoderOutput coded;
+	bool                  ok = WaitFor(*slot.semaphore, slot.tick);
+	if (ok) {
+		const auto begun = NowUs();
+		ok               = m_coder.Code(index, slot.wanted.bytes, slot.wanted.most_packet, coded);
+		const auto now   = NowUs();
+		m_failed         = ok ? 0 : m_failed + 1;
+		if (ok) {
+			slot.facts.code_us = static_cast<uint32_t>(now - begun);
+			m_sent_at          = now;
+			if (m_session.SendPicture(now, slot.wanted, slot.facts, slot.tables, coded) == KytyLink::PictureSent::Wrong && !std::exchange(m_told, true)) {
+				Log::WriteToConsoleAndLog("KytyLink: a picture was not taken: its facts or packets cannot be\n");
+			}
+			m_code_us += now - begun;
+			m_code_most_us = std::max(m_code_most_us, now - begun);
+			if (++m_coded % 3600 == 0) {
+				LOGF("KytyLink: %llu pictures, coding takes %.2f ms on average, %.2f at most\n", static_cast<unsigned long long>(m_coded), static_cast<double>(m_code_us) / 3600000.0,
+				     static_cast<double>(m_code_most_us) / 1000.0);
+				m_code_us = m_code_most_us = 0;
+			}
+		}
+	}
+	{
+		std::lock_guard lock(m_mutex);
+		m_held = -1;
+	}
+	if (m_failed >= MOST_FAILED) {
+		why = "The pictures cannot be coded";
+		return Served::CannotCode;
+	}
+	return ok ? Served::Yes : Served::Nothing;
+}
+
+void PictureSource::Wake() {
+	{
+		std::lock_guard lock(m_mutex);
+		m_wake = true;
+	}
+	m_news.notify_all();
+}
+
+void PictureSource::End() {
+	std::lock_guard lock(m_mutex);
+	m_postfx.reset();
+}
+
+void PictureSource::Close() {
+	m_open     = false;
+	m_two_eyes = false;
+	m_ask      = false;
+	{
+		std::lock_guard lock(m_offer_mutex);
+		m_eyes  = {};
+		m_share = 100;
+	}
+	Say();
+	if (Rest()) { // (else it stays, for the next app or the end)
+		FreeViews();
+		m_coder.Close(Images());
+		m_pass.reset();
+	}
+}
+
+} // namespace Libs::Link

@@ -14,6 +14,9 @@
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/headsetPresses.h"
 #include "graphics/presentation/headsetShake.h"
+#include "graphics/presentation/headsetShared.h"
+#include "graphics/presentation/link/link.h"
+#include "graphics/presentation/link/settings.h"
 #include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/vrInput.h"
 #include "libs/audioHeadphones.h"
@@ -46,8 +49,6 @@
 #include <vector>
 
 namespace Libs::Vr {
-
-void KeepLenses(); // writes them down when they changed
 
 namespace {
 
@@ -89,7 +90,7 @@ struct Staging {
 	std::shared_ptr<const Hmd2::SpreadTables> tables;
 };
 
-struct State {
+struct State: HeadsetShared {
 	XrInstance  instance    = XR_NULL_HANDLE;
 	XrSystemId  system      = XR_NULL_SYSTEM_ID;
 	XrSession   session     = XR_NULL_HANDLE;
@@ -103,8 +104,7 @@ struct State {
 	PFN_xrGetVulkanGraphicsDeviceKHR       get_graphics_device = nullptr;
 
 	GraphicContext*  graphics = nullptr;
-	std::thread      thread;
-	std::atomic_bool running {false};
+	std::thread      thread; // (`running`: LinkMain's app is there)
 
 	// Headset thread only.
 	XrSessionState    session_state   = XR_SESSION_STATE_UNKNOWN;
@@ -130,25 +130,8 @@ struct State {
 	XrAction    gaze_action    = XR_NULL_HANDLE;
 	XrSpace     gaze_space     = XR_NULL_HANDLE;
 
-	std::mutex        input_mutex;
-	VrControllerInput input[2];
-	VrPose            head;
-	HeadReading       last_read;
-	VrGaze            gaze;
-	VrOptics          optics;
-	VrPose            origin_in_stage;
-	uint64_t          state = 0; // The link's State::sequence of `head`.
-	uint64_t          state_ms = 0; // When the link's last State came (NowMs).
-	bool              worn  = false; // The link: as the app says.
-	HandsComeBack     come_back;     // The link: new when the app goes.
-	HeadsetClock      clock;
-	std::string       link_app;      // The name the connected app gave.
-	std::string       link_why;      // Why the link that was asked for is not open.
-	HeadsetShake      shake;
-	// GPU thread: the reading and the field of view the next picture was drawn for (OpenXrPictureHead).
-	std::optional<HeadReading>                picture_head;
-	std::optional<FieldOfView>                picture_drawn;
-	std::shared_ptr<const Hmd2::SpreadTables> picture_tables;
+	std::string link_app; // The name the connected app gave. With input_mutex, as the next.
+	std::string link_why; // Why the link that was asked for is not open.
 
 	// With KYTY_VR_LINK the headset is on another machine and `thread` is LinkMain; `running` holds while an app is there.
 	std::unique_ptr<Link::Host> link;
@@ -172,10 +155,15 @@ uint64_t NowMs() {
 	return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
 }
 
-// Under input_mutex. An app whose headset has stopped still takes pictures: without a State for a second the headset
+// Whether the headset is an app's: by KytyLink, or by the link of headsetLink.h.
+bool IsAnApps() {
+	return Libs::Link::On() || g.link != nullptr;
+}
+
+// Under input_mutex. An app whose headset has stopped still takes pictures: without a word for a second the headset
 // counts as taken off and its controllers as put down.
 bool HeadsetTalksLocked() {
-	return g.link == nullptr || NowMs() - g.state_ms < 1000;
+	return !IsAnApps() || NowMs() - g.state_ms < 1000;
 }
 
 bool Ok(XrResult result, const char* what) {
@@ -777,9 +765,11 @@ void GotState(const Link::State& s) {
 	(void)CombineEyes(left, right, o.eye_offset_m * 2.0f, g.optics);
 }
 
+} // namespace
+
 // The headset's controllers in Kyty's menu and dialogs: as the events of a pad of their own (window.cpp keeps them from the
-// title, which reads the controllers itself). At each State, and while none comes, so that nothing stays pressed.
-void FeedMenu() {
+// title, which reads the controllers itself).
+void FeedHeadsetMenu() {
 	if (!OpenXrOverlayAllowed()) {
 		return;
 	}
@@ -811,14 +801,15 @@ void FeedMenu() {
 	g.menu_pad.Step(on ? OpenXrGetController(0) : VrControllerInput {}, on ? OpenXrGetController(1) : VrControllerInput {}, Controller::HeadsetPadsHeld(), press, stick);
 }
 
-// How the controllers shake now.
-Link::Vibrate Shake() {
+HeadsetShake::Hands ControllersShake() {
 	const float strength = Controller::GetSettingScale(Controller::Setting::VibrationIntensity);
 	// (a title that opened Sense controllers has no pad of this machine in their place)
 	const bool      theirs = Controller::PadVrPortsOpen() || Controller::HeadsetPadsInUse();
 	std::lock_guard lock(g.input_mutex);
 	return g.shake.Now(theirs && g.worn && HeadsetTalksLocked(), strength, NowMs());
 }
+
+namespace {
 
 // No commands are recorded into the link's images from here on (the caller sees to that), and those recorded before have been carried out. False when the
 // GPU does not get there. Under no lock.
@@ -963,7 +954,8 @@ private:
 			if (!m_run) {
 				return;
 			}
-			const auto now = Shake();
+			const auto          shake = ControllersShake();
+			const Link::Vibrate now {shake.left, shake.right, shake.left_hz, shake.right_hz};
 			if (std::memcmp(&now, &last, sizeof(now)) != 0 || NowMs() - last_ms > 500) {
 				last    = now;
 				last_ms = NowMs();
@@ -1005,7 +997,7 @@ void LinkMain() {
 		std::thread      listener([&] {
             g.link->Listen([](const Link::State& s) {
                 GotState(s);
-                FeedMenu();
+                FeedHeadsetMenu();
             });
             there = false;
         });
@@ -1056,7 +1048,7 @@ void LinkMain() {
 				KeepLenses();
 			}
 			ShakeSender::Look();
-			FeedMenu();
+			FeedHeadsetMenu();
 			const bool ready = g.link->WaitReceived(number);
 			bool       blank = false;
 			if (ready) {
@@ -1133,7 +1125,7 @@ void LinkMain() {
 			g.wanted  = {};
 		}
 		g_link_revision++;
-		FeedMenu(); // (lets go of everything)
+		FeedHeadsetMenu(); // (lets go of everything)
 		Log::WriteToConsoleAndLog(fmt::format("headset link: the app is gone after {} pictures\n", number));
 		// The codec and its images are only there for an app. (`running` is off: nothing is recorded into them.) When the GPU does not get through what was
 		// recorded they stay, for the next app or the end.
@@ -1161,17 +1153,17 @@ bool VirtualHeadset() {
 
 } // namespace
 
-// KYTY_VR_OVERLAY=0: Kyty's menu stays on the TV, and with the pads of this machine.
+// KYTY_VR_OVERLAY=0 (with KytyLink KYTY_KYTYLINK_MENU=0 as well): Kyty's menu stays on the TV, and with the pads of this machine.
 bool OpenXrOverlayAllowed() {
 	static const bool on = [] {
 		const char* e = std::getenv("KYTY_VR_OVERLAY");
-		return e == nullptr || std::strcmp(e, "0") != 0;
+		return (e == nullptr || std::strcmp(e, "0") != 0) && (!Libs::Link::On() || Libs::Link::Asked().menu);
 	}();
 	return on;
 }
 
 void OpenXrInit() {
-	if (!Config::VrEnabled() || AskedLink().asked) {
+	if (!Config::VrEnabled() || Libs::Link::On() || AskedLink().asked) { // (an app's headset, then)
 		return;
 	}
 	if (const char* env = std::getenv("KYTY_OPENXR");
@@ -1265,6 +1257,9 @@ bool OpenXrPhysicalDevice(vk::Instance instance, vk::PhysicalDevice& out) {
 }
 
 void OpenXrStartSession(GraphicContext& graphics) {
+	if (Libs::Link::On()) {
+		return; // (window/vulkanWindow.cpp starts it, for every title)
+	}
 	if (const auto [asked, port] = AskedLink(); Config::VrEnabled() && asked) {
 		std::string why = fmt::format("KYTY_VR_LINK={} is no port", std::getenv("KYTY_VR_LINK"));
 		if (port != 0) {
@@ -1384,6 +1379,36 @@ HeadReading OpenXrReadHead() {
 	return reading;
 }
 
+HeadsetShared& Shared() {
+	return g;
+}
+
+uint64_t HeadsetNowMs() {
+	return NowMs();
+}
+
+bool HeadsetWorn() {
+	std::lock_guard lock(g.input_mutex);
+	return g.running && g.worn && HeadsetTalksLocked();
+}
+
+DrawnFor TakeDrawnFor() {
+	DrawnFor out;
+	{
+		std::lock_guard lock(g.input_mutex);
+		out.reading = ShownFor(g.picture_head, g.last_read, g.picture_drawn);
+	}
+	out.tables = std::exchange(g.picture_tables, nullptr);
+	g.picture_head.reset();
+	g.picture_drawn.reset();
+	return out;
+}
+
+uint32_t OpenXrRecentred() {
+	std::lock_guard lock(g.input_mutex);
+	return g.recentred;
+}
+
 void OpenXrPictureHead(const std::optional<HeadReading>& head, const std::optional<FieldOfView>& drawn, std::shared_ptr<const Hmd2::SpreadTables> tables) {
 	g.picture_head   = head;
 	g.picture_drawn  = drawn;
@@ -1391,7 +1416,7 @@ void OpenXrPictureHead(const std::optional<HeadReading>& head, const std::option
 }
 
 bool OpenXrVibrates() {
-	return g.link != nullptr;
+	return IsAnApps();
 }
 
 void OpenXrVibrateHand(int hand, float strength) {
@@ -1406,6 +1431,7 @@ void OpenXrVibrateSound(const HandTouch& left, const HandTouch& right) {
 	}
 	g.shaken = true;
 	g.shaken.notify_one();
+	Libs::Link::Shaken();
 }
 
 static std::atomic_bool g_switched_on {true};
@@ -1424,6 +1450,9 @@ bool OpenXrSwitchedOn() {
 }
 
 std::shared_ptr<HeadsetOverlay> OpenXrOverlay() {
+	if (Libs::Link::On()) {
+		return Libs::Link::Overlay();
+	}
 	if (!g.overlay_open || !g_switched_on) {
 		return nullptr;
 	}
@@ -1439,7 +1468,7 @@ HeadsetState OpenXrHeadsetState() {
 	if (!Config::VrEnabled() || !g_switched_on) {
 		return HeadsetState::Absent;
 	}
-	if (g.link == nullptr) {
+	if (!IsAnApps()) {
 		// A runtime here, which does not say whether its headset is worn. Without one, and with a link that could not start, nobody has a headset.
 		return g.running || (!AskedLink().asked && VirtualHeadset()) ? HeadsetState::Worn : HeadsetState::Absent;
 	}
@@ -1451,6 +1480,9 @@ HeadsetState OpenXrHeadsetState() {
 }
 
 LinkStatus OpenXrLinkStatus() {
+	if (Libs::Link::On()) {
+		return Libs::Link::Status();
+	}
 	if (!Config::VrEnabled() || !AskedLink().asked) {
 		return {};
 	}
@@ -1462,7 +1494,7 @@ LinkStatus OpenXrLinkStatus() {
 }
 
 bool OpenXrSpreadsOut() {
-	return g.link != nullptr;
+	return IsAnApps();
 }
 
 // KYTY_VR_TEST_GAZE
@@ -1484,7 +1516,7 @@ static VrGaze TestGaze() {
 }
 
 vk::Extent2D OpenXrEyeSize() {
-	return g.running && g.link == nullptr ? g.eye : vk::Extent2D {};
+	return g.running && !IsAnApps() ? g.eye : vk::Extent2D {};
 }
 
 VrGaze OpenXrGetGaze() {
@@ -1528,7 +1560,7 @@ void KeepLenses() {
 }
 
 VrOptics OpenXrGetOptics() {
-	if (Config::VrEnabled() && AskedLink().asked) {
+	if (Config::VrEnabled() && (Libs::Link::On() || AskedLink().asked)) {
 		static std::once_flag once;
 		std::call_once(once, LoadLenses);
 	}
@@ -1561,7 +1593,7 @@ static void QueuePicture(CommandBuffer& command, const VulkanImage* source, bool
 	if (!g.running) { // (the link's app may have gone in between)
 		return;
 	}
-	const auto tables = std::exchange(g.picture_tables, nullptr);
+	const auto [reading, tables] = TakeDrawnFor();
 	if (g.link != nullptr) {
 		// The image has to hold the title's picture as it is.
 		const vk::Extent2D need  = source != nullptr ? vk::Extent2D {(source->extent.width + 3u) & ~3u, (source->extent.height + 1u) & ~1u} : vk::Extent2D {256, 256};
@@ -1571,8 +1603,6 @@ static void QueuePicture(CommandBuffer& command, const VulkanImage* source, bool
 		}
 		if (g.wanted.width != 0 || first.image == nullptr || first.extent.width < need.width || first.extent.height < need.height) {
 			g.wanted = {std::max(g.wanted.width, need.width), std::max(g.wanted.height, need.height)};
-			g.picture_head.reset();
-			g.picture_drawn.reset();
 			g.queued.notify_all();
 			return; // (this picture is not sent; the next ones are, once there are images)
 		}
@@ -1583,13 +1613,6 @@ static void QueuePicture(CommandBuffer& command, const VulkanImage* source, bool
 	}
 	auto&      slot       = g.staging[index];
 	const auto vk_command = command.Handle();
-	HeadReading reading;
-	{
-		std::lock_guard input_lock(g.input_mutex);
-		reading = ShownFor(g.picture_head, g.last_read, g.picture_drawn);
-	}
-	g.picture_head.reset();
-	g.picture_drawn.reset();
 	const VrOptics optics = reading.optics;
 	slot.optics           = optics;
 	slot.head             = reading.pose;
@@ -1660,6 +1683,7 @@ void OpenXrQueueEyeSource(CommandBuffer& command, const VulkanImage& source, boo
 }
 
 void OpenXrShowNothing() {
+	Libs::Link::NoEyes();
 	if (g.link == nullptr) {
 		return;
 	}
@@ -1672,6 +1696,10 @@ void OpenXrShowNothing() {
 }
 
 void OpenXrQueueBlack(CommandBuffer& command) {
+	if (Libs::Link::On()) {
+		Libs::Link::Eyes(command, nullptr, false);
+		return;
+	}
 	QueuePicture(command, nullptr, false);
 }
 

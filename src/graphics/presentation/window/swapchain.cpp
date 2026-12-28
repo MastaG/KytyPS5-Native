@@ -22,6 +22,7 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/headsetOverlay.h"
+#include "graphics/presentation/link/link.h"
 #include "graphics/presentation/openxrHeadset.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/presenter.h"
@@ -2004,7 +2005,11 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 			if (headset) {
 				// The frame holds the raw display-encoded pixels the headset needs.
 				frame->Transit(buffer.Handle(), vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
-				Vr::OpenXrQueueEyeSource(buffer, frame->image, picture == HeadsetPicture::Flat);
+				if (Link::On()) {
+					Link::Eyes(buffer, frame, picture == HeadsetPicture::Flat);
+				} else {
+					Vr::OpenXrQueueEyeSource(buffer, frame->image, picture == HeadsetPicture::Flat);
+				}
 			}
 			return *frame;
 		}
@@ -2431,6 +2436,9 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
 	}();
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 1);
 	PresentSig::Get().Record(window.graphic_ctx, command.Handle(), main); // (diagnostic, KYTY_PRESENT_SIG)
+	if (main != nullptr) {
+		Link::Screen(command, present_scheduler, *main, layers[1]);
+	}
 	swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
 	const auto headset     = draw_system_overlay ? Vr::OpenXrOverlay() : nullptr;
 	const bool for_headset = headset != nullptr && swapchain.RecordHeadsetOverlay(command, *headset);

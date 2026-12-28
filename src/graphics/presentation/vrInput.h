@@ -210,6 +210,9 @@ void OpenXrPictureHead(const std::optional<HeadReading>& head, const std::option
 // The tracking origin in the stage space, whose floor is at y = 0; not valid without a stage.
 [[nodiscard]] VrPose OpenXrGetOriginInStage();
 
+// Counts how often the player asked to look straight ahead from where the head is now. The app has moved the origin by then.
+[[nodiscard]] uint32_t OpenXrRecentred();
+
 // Where the eyes look now; not valid without an eye tracker or while it does not see the eyes. KYTY_VR_TEST_GAZE=<x>,<y>
 // (tangents to the right and up) or =sweep (a circle in 12 s) stands in for one (test).
 [[nodiscard]] VrGaze OpenXrGetGaze();

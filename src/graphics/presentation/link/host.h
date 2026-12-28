@@ -1,0 +1,72 @@
+#ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HOST_H_
+#define EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HOST_H_
+
+#include "graphics/presentation/link/headset.h"
+#include "graphics/presentation/link/link.h"
+#include "graphics/presentation/link/pictureSource.h"
+#include "graphics/presentation/link/settings.h"
+#include "session/hostSession.h"
+
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+
+namespace Libs::Link {
+
+// The emulator's end of KytyLink, from the start of the title to its end. While nobody is there it has no thread and no memory of the GPU's: the session listens, and
+// says when an app has come. Then one thread serves that app (Work) until it is gone.
+class Host {
+public:
+	Host(Graphics::GraphicContext& graphics, Settings settings);
+	~Host() { End(); }
+	KYTY_CLASS_NO_COPY(Host);
+
+	// Tells the app that the title has ended, and gives back all there is: before the device goes. The other calls do nothing any more, whoever still makes them.
+	void End();
+
+	[[nodiscard]] Vr::LinkStatus                      Status();
+	[[nodiscard]] PictureSource&                      Pictures() { return m_pictures; }
+	[[nodiscard]] std::shared_ptr<Vr::HeadsetOverlay> Overlay();
+	void                                              Shaken();
+	[[nodiscard]] KytyLink::Address                   Door(size_t i) const { return m_session.Door(i); } // (a test)
+
+private:
+	static void Told(void* self, KytyLink::HostNews what);
+	void        AppNews();
+
+	// Why there is no link: a word or two for the menu, and all of it for the log.
+	struct Lack {
+		std::string menu, log;
+	};
+	bool Listen(Lack& lack);
+	void Work(); // m_worker: listens when that did not work at once, then serves
+	void Serve(const KytyLink::HostStatus& status);
+	void Say(const Lack& lack); // empty: there is one
+	bool Pause(int ms);               // false: it is over
+
+	Graphics::GraphicContext& m_graphics;
+	const Settings            m_settings;
+	KytyLink::HostSession     m_session;
+	PictureSource             m_pictures;
+
+	std::mutex              m_mutex; // for these
+	std::condition_variable m_wake;
+	std::thread             m_worker;
+	bool                    m_working    = false; // it looks at m_connection once more before it ends
+	bool                    m_over       = false;
+	bool                    m_listening  = false;
+	uint32_t                m_connection = 0; // HostStatus::connection
+	std::string             m_app;            // its name
+	Lack                    m_lack;
+
+	std::mutex                          m_parts_mutex; // for these two: they are there while an app is
+	std::shared_ptr<Vr::HeadsetOverlay> m_overlay;
+	std::unique_ptr<Headset>            m_headset;
+};
+
+} // namespace Libs::Link
+
+#endif // EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HOST_H_

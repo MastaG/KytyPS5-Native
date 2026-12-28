@@ -45,12 +45,31 @@ layout(location = 0) in vec2 uv;
 layout(binding = 0) uniform sampler2D source;
 layout(push_constant) uniform AlphaControl {
 	uint flags; // bit 0: premultiplied, 1: HDR target, 2: PQ source, 3: linear source, 4: opaque
+#ifdef LINK_PICTURE
+	uint  taps_x, taps_y; // so many places of the source for a pixel of the target
+	float step_x, step_y; // one pixel of the target, in the source's coordinates
+#endif
 };
+
+// The source at this pixel. The picture for an app can be much smaller than the title's: then it is the mean of all that falls on the pixel.
+vec4 Sampled() {
+#ifdef LINK_PICTURE
+	vec4 sum = vec4(0.0);
+	for (uint y = 0u; y < taps_y; y++) {
+		for (uint x = 0u; x < taps_x; x++) {
+			sum += texture(source, uv + ((vec2(x, y) + 0.5) / vec2(taps_x, taps_y) - 0.5) * vec2(step_x, step_y));
+		}
+	}
+	return sum / float(taps_x * taps_y);
+#else
+	return texture(source, uv);
+#endif
+}
 
 void main() {
 	const uint HDR_TARGET = 2u;
 	const uint PQ_SOURCE = 4u;
-	vec4 sampled = texture(source, uv);
+	vec4 sampled = Sampled();
 	if ((flags & 16u) != 0u) {
 		sampled.a = 1.0;
 	}

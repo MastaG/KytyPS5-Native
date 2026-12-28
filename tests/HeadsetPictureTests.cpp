@@ -529,7 +529,7 @@ void HandDrives() {
 // How the headset's controllers shake (headsetShake.h).
 void Shakes() {
 	Libs::Vr::HeadsetShake shake;
-	const auto             still = [](const Libs::Vr::Link::Vibrate& v) { return v.left == 0.0f && v.right == 0.0f; };
+	const auto             still = [](const Libs::Vr::HeadsetShake::Hands& v) { return v.left == 0.0f && v.right == 0.0f; };
 	CHECK(still(shake.Now(true, 1.0f, 1000)));
 	shake.Motor(0, 1.0f, 1000);
 	shake.Motor(1, 0.5f, 1000);

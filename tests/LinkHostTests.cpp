@@ -1,0 +1,705 @@
+// KytyLink's end as the emulator has it (graphics/presentation/link), without a title: made-up frames go the way that a title's go, on any Vulkan device, also one
+// made of software, and the library's own app is on the other side of this machine's loopback. What it is shown is unpacked again and looked at.
+// PyroWave's coder does not run on a device made of software, so a stand-in lies beside this test (LinkStandInCodec.cpp). With PyroWave's own library in its place, on a
+// graphics card, the same is tried with that. Without a device that shares its memory it says so and passes.
+#include "LinkStandInCodec.h"
+#include "common/emulatorConfig.h"
+#include "common/logging/log.h"
+#include "common/subsystems.h"
+#include "common/threads.h"
+#include "graphics/host_gpu/graphicContext.h"
+#include "graphics/host_gpu/renderer/commandBuffer.h"
+#include "graphics/host_gpu/renderer/commandScheduler.h"
+#include "graphics/host_gpu/renderer/renderContext.h"
+#include "graphics/presentation/headsetOverlay.h"
+#include "graphics/presentation/headsetShared.h"
+#include "graphics/presentation/link/coder.h"
+#include "graphics/presentation/link/link.h"
+#include "graphics/presentation/link/secret.h"
+#include "graphics/presentation/link/settings.h"
+#include "graphics/presentation/vrInput.h"
+#include "graphics/presentation/window/presenterFrames.h"
+#include "libs/hmd2Picture.h"
+#include "session/appSession.h"
+#include "transport/sleeper.h"
+
+#include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <pyrowave/pyrowave.h>
+#include <string>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+using namespace Libs;
+using namespace Libs::Graphics;
+using KytyLink::NowUs;
+
+namespace {
+
+#define CHECK(x)                                                                                                       \
+	do {                                                                                                               \
+		if (!(x)) {                                                                                                    \
+			std::printf("LinkHostTests.cpp:%d: failed: %s\n", __LINE__, #x);                                           \
+			std::fflush(stdout);                                                                                       \
+			std::_Exit(1);                                                                                             \
+		}                                                                                                              \
+	} while (false)
+
+bool Within(int ms, const std::function<bool()>& is) {
+	for (const auto end = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < end;) {
+		if (is()) {
+			return true;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return is();
+}
+
+int Threads() {
+	int count = 0;
+	for ([[maybe_unused]] const auto& one: std::filesystem::directory_iterator("/proc/self/task")) {
+		count++;
+	}
+	return count;
+}
+
+// When those that are ending have ended.
+int SettledThreads() {
+	int count = Threads();
+	for (int same = 0; same < 50; same++) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		if (const int now = Threads(); now != count) {
+			count = now;
+			same  = 0;
+		}
+	}
+	return count;
+}
+
+void NothingToTest(const char* why) {
+	std::printf("LinkHostTests: skipped: %s\n", why);
+	std::fflush(stdout);
+	std::_Exit(0);
+}
+
+// A device as the window makes one, as far as this needs it.
+struct Gpu {
+	GraphicContext                 graphics;
+	std::unique_ptr<RenderContext> renderer;
+
+	Gpu() {
+		static vk::detail::DynamicLoader loader;
+		VULKAN_HPP_DEFAULT_DISPATCHER.init(loader.getProcAddress<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr"));
+		vk::ApplicationInfo app {};
+		app.apiVersion = VK_API_VERSION_1_3;
+		vk::InstanceCreateInfo instance {};
+		instance.pApplicationInfo = &app;
+		CHECK(vk::createInstance(&instance, nullptr, &graphics.instance) == vk::Result::eSuccess);
+		VULKAN_HPP_DEFAULT_DISPATCHER.init(graphics.instance);
+		const auto  devices    = graphics.instance.enumeratePhysicalDevices();
+		const char* wanted[]   = {VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME};
+		for (const auto& device: devices.value) {
+			const auto has = device.enumerateDeviceExtensionProperties();
+			if (std::ranges::all_of(wanted, [&](const char* name) { return std::ranges::any_of(has.value, [name](const auto& e) { return std::strcmp(e.extensionName.data(), name) == 0; }); })) {
+				graphics.physical_device = device;
+				break;
+			}
+		}
+		if (graphics.physical_device == nullptr) {
+			NothingToTest("no Vulkan device that shares its memory");
+		}
+		graphics.physical_device.getProperties(&graphics.physical_device_properties);
+		graphics.physical_device.getMemoryProperties(&graphics.physical_device_memory_properties);
+		graphics.queue_family = 0; // (graphics and compute, on every driver there is)
+		vk::PhysicalDeviceVulkan13Features features13 {.synchronization2 = true, .dynamicRendering = true};
+		vk::PhysicalDeviceVulkan12Features features12 {.pNext = &features13, .timelineSemaphore = true, .bufferDeviceAddress = true};
+		float                              priority = 1.0f;
+		vk::DeviceQueueCreateInfo          queue {};
+		queue.queueCount       = 1;
+		queue.pQueuePriorities = &priority;
+		vk::DeviceCreateInfo create {.pNext = &features12};
+		create.queueCreateInfoCount    = 1;
+		create.pQueueCreateInfos       = &queue;
+		create.enabledExtensionCount   = 2;
+		create.ppEnabledExtensionNames = wanted;
+		CHECK(graphics.physical_device.createDevice(&create, nullptr, &graphics.device) == vk::Result::eSuccess);
+		VULKAN_HPP_DEFAULT_DISPATCHER.init(graphics.device);
+		graphics.device.getQueue(0, 0, &graphics.queue);
+		VmaVulkanFunctions functions {};
+		functions.vkGetInstanceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr;
+		functions.vkGetDeviceProcAddr   = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
+		VmaAllocatorCreateInfo allocator {};
+		allocator.instance         = graphics.instance;
+		allocator.physicalDevice   = graphics.physical_device;
+		allocator.device           = graphics.device;
+		allocator.pVulkanFunctions = &functions;
+		allocator.vulkanApiVersion = VK_API_VERSION_1_3;
+		CHECK(vmaCreateAllocator(&allocator, &graphics.allocator) == VK_SUCCESS);
+		renderer = std::make_unique<RenderContext>(graphics);
+	}
+};
+
+using Colour = std::array<float, 4>;
+
+// Frames as the presenter has them: four fields of one colour each, the upper left one first, which change places when it is turned.
+class Title {
+public:
+	explicit Title(Gpu& gpu): m_gpu(gpu) {}
+
+	std::atomic_bool screen {true}, eyes {false}, flat_eyes {false}, over {false}, hdr {false}, still {false}; // still: the last frame is only drawn when it is asked for
+	std::atomic<uint32_t> width {1920}, height {1080};
+	std::shared_ptr<const Hmd2::SpreadTables> tables;
+	std::atomic<uint64_t> longest_us {0}, drawn {0};
+	std::atomic<uint32_t> rate {60};
+
+	void Begin() {
+		m_run    = true;
+		m_thread = std::thread([this] { Main(); });
+	}
+	void End() {
+		m_run = false;
+		m_thread.join();
+		m_present->Wait(m_last);
+		for (auto* frames: {&m_frames, &m_pairs}) {
+			for (auto& f: *frames) {
+				Free(f);
+			}
+		}
+		Free(m_over);
+		m_present.reset();
+	}
+
+private:
+	void Free(Presenter::Frame& f) {
+		m_gpu.graphics.device.destroyImageView(f.view, nullptr);
+		f.view = nullptr;
+		if (f.image.image != nullptr) {
+			m_gpu.graphics.DeleteImage(f.image);
+		}
+	}
+	void Paint(CommandBuffer& command, Presenter::Frame& f, uint32_t w, uint32_t h, vk::Format format, const std::array<Colour, 4>& colours) {
+		if (f.image.image != nullptr && (f.image.extent.width != w || f.image.extent.height != h || f.image.format != format)) {
+			m_present->Wait(m_last);
+		}
+		f.Configure(m_gpu.graphics, {w, h}, format);
+		f.Transit(command.Handle(), vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite);
+		// (a small picture of four pixels, made larger)
+		vk::ImageCreateInfo info {};
+		if (m_small.image == nullptr) {
+			info.imageType   = vk::ImageType::e2D;
+			info.format      = vk::Format::eR32G32B32A32Sfloat;
+			info.extent      = vk::Extent3D {1, 1, 1};
+			info.mipLevels   = 1;
+			info.arrayLayers = 1;
+			info.samples     = vk::SampleCountFlagBits::e1;
+			info.usage       = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc;
+			CHECK(m_gpu.graphics.CreateImage(info, m_small));
+		}
+		const auto cmd  = command.Handle();
+		const auto turn = [&](vk::ImageLayout from, vk::ImageLayout to) {
+			vk::ImageMemoryBarrier2 b {};
+			b.srcStageMask = b.dstStageMask = vk::PipelineStageFlagBits2::eTransfer;
+			b.srcAccessMask = b.dstAccessMask = vk::AccessFlagBits2::eTransferWrite | vk::AccessFlagBits2::eTransferRead;
+			b.oldLayout                       = from;
+			b.newLayout                       = to;
+			b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			b.image                                       = m_small.image;
+			b.subresourceRange                            = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+			vk::DependencyInfo d {};
+			d.imageMemoryBarrierCount = 1;
+			d.pImageMemoryBarriers    = &b;
+			cmd.pipelineBarrier2(d);
+		};
+		for (int i = 0; i < 4; i++) {
+			const auto&               c = colours[static_cast<size_t>(i)];
+			vk::ClearColorValue       clear {};
+			vk::ImageSubresourceRange all {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+			std::copy(c.begin(), c.end(), clear.float32.begin());
+			turn(vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal);
+			cmd.clearColorImage(m_small.image, vk::ImageLayout::eTransferDstOptimal, &clear, 1, &all);
+			turn(vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eTransferSrcOptimal);
+			vk::ImageBlit blit {};
+			blit.srcSubresource = blit.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+			blit.srcOffsets[1]                        = vk::Offset3D {1, 1, 1};
+			const auto x = static_cast<int32_t>(w / 2), y = static_cast<int32_t>(h / 2);
+			blit.dstOffsets[0] = vk::Offset3D {i % 2 * x, i / 2 * y, 0};
+			blit.dstOffsets[1] = vk::Offset3D {i % 2 == 0 ? x : static_cast<int32_t>(w), i / 2 == 0 ? y : static_cast<int32_t>(h), 1};
+			cmd.blitImage(m_small.image, vk::ImageLayout::eTransferSrcOptimal, f.image.image, vk::ImageLayout::eTransferDstOptimal, 1, &blit, vk::Filter::eNearest);
+		}
+	}
+	void Main() {
+		static constexpr std::array<Colour, 4> SDR {Colour {0.8f, 0.2f, 0.2f, 1}, Colour {0.2f, 0.7f, 0.2f, 1}, Colour {0.2f, 0.2f, 0.8f, 1}, Colour {0.5f, 0.5f, 0.5f, 1}};
+		static constexpr std::array<Colour, 4> PQ {Colour {0.5f, 0.5f, 0.5f, 1}, Colour {0.0f, 0.0f, 0.0f, 1}, Colour {0.4f, 0.4f, 0.4f, 1}, Colour {0.3f, 0.3f, 0.3f, 1}};
+		// (premultiplied: half of white over the lower right quarter)
+		static constexpr std::array<Colour, 4> OVER {Colour {}, Colour {}, Colour {}, Colour {0.5f, 0.5f, 0.5f, 0.5f}};
+		KytyLink::Sleeper                      sleeper;
+		uint64_t                               serial = 0;
+		for (uint64_t at = NowUs(); m_run; at += 1000000 / rate) {
+			sleeper.Until(at);
+			if (still && !Link::AsksForScreen()) {
+				continue;
+			}
+			const bool wide = eyes && !flat_eyes;
+			auto&      f    = m_frames[serial % m_frames.size()];
+			if (!still) {
+				f.serial = ++serial;
+			}
+			f.source_flags = hdr ? 4u : 0u;
+			const auto format = hdr ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm;
+			uint64_t   took   = 0;
+			if (eyes) { // by the commands that copy the title's pictures
+				auto& scheduler = m_gpu.renderer->GetCommandScheduler();
+				auto& command   = scheduler.BeginCommand();
+				auto& pair      = m_pairs[serial % m_pairs.size()];
+				Paint(command, pair, wide ? 2 * width : width.load(), height, vk::Format::eR8G8B8A8Unorm, SDR);
+				const auto before = NowUs();
+				Vr::OpenXrPictureHead(Vr::OpenXrReadHead(), std::nullopt, wide ? tables : nullptr);
+				Link::Eyes(command, &pair, flat_eyes);
+				took = NowUs() - before;
+				scheduler.Wait(scheduler.Submit());
+			}
+			auto& command = m_present->BeginCommand();
+			Paint(command, f, width, height, format, hdr ? PQ : SDR);
+			const auto before = NowUs();
+			if (screen) {
+				Presenter::Layer layer {nullptr, 1, true};
+				if (over) {
+					Paint(command, m_over, 64, 64, vk::Format::eR8G8B8A8Unorm, OVER);
+					layer.frame = &m_over;
+				}
+				Link::Screen(command, *m_present, f, layer);
+				if (serial % 10 == 0) { // drawn twice, as when the overlay changed: the app gets it once
+					Link::Screen(command, *m_present, f, layer);
+				}
+			}
+			longest_us = std::max(longest_us.load(), NowUs() - before + took);
+			m_last = f.present_tick = m_present->Submit();
+			drawn++;
+			m_present->Wait(f.present_tick > 2 ? f.present_tick - 2 : 0); // (a frame is painted again after three)
+		}
+	}
+
+	Gpu&                              m_gpu;
+	std::unique_ptr<CommandScheduler> m_present = std::make_unique<CommandScheduler>(*m_gpu.renderer, m_gpu.graphics);
+	std::array<Presenter::Frame, 4>   m_frames, m_pairs;
+	Presenter::Frame                  m_over;
+	VulkanImage                       m_small;
+	uint64_t                          m_last = 0; // tick
+	std::atomic_bool                  m_run {false};
+	std::thread                       m_thread;
+};
+
+// The app: the library's own session, and PyroWave to unpack what comes.
+class App {
+public:
+	KytyLink::AppSession    session {"Test app"};
+	KytyLink::SessionSecret secret;
+	KytyLink::PlayerCan     can {.width = 1280, .height = 800};
+
+	App() {
+		std::string why;
+		CHECK(Link::ReadOrMakeSecret(Link::Asked().folder, secret, why));
+		void* library = dlopen((std::filesystem::read_symlink("/proc/self/exe").parent_path() / "libpyrowave-shared.so.1").c_str(), RTLD_NOW | RTLD_LOCAL);
+		CHECK(library != nullptr);
+		if (dlsym(library, "pyrowave_stand_in") != nullptr) {
+			return;
+		}
+#define FIND(name)                                                                                                     \
+	name = reinterpret_cast<decltype(name)>(dlsym(library, "pyrowave_" #name));                                         \
+	CHECK(name != nullptr)
+		FIND(create_default_device);
+		FIND(decoder_create);
+		FIND(decoder_clear);
+		FIND(decoder_push_packet);
+		FIND(decoder_decode_is_ready);
+		FIND(decoder_decode_cpu_buffer_synchronous);
+		FIND(decoder_destroy);
+#undef FIND
+		CHECK(create_default_device(&m_device) == PYROWAVE_SUCCESS);
+	}
+	void Connect() {
+		KytyLink::Address at = KytyLink::Address::Loopback(KytyLink::Family::V4, Link::Asked().port);
+		session.Connect(at, secret, can);
+	}
+	bool IsConnected() { return session.Status().link == KytyLink::LinkStep::Connected; }
+
+	KytyLink::PictureFacts facts; // of the last one
+	std::vector<uint16_t>  tables;
+	int                    pictures = 0, holes = 0;
+	size_t                 bytes = 0, packets = 0;
+
+	// The next picture, unpacked. False: none came within that time.
+	bool Next(int ms = 5000) {
+		for (const auto until = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < until;) {
+			session.Player().Wait(NowUs() + 5000);
+			const auto* p = session.Player().TakePicture(NowUs(), NowUs() + 16000);
+			if (p == nullptr) {
+				continue;
+			}
+			pictures++;
+			holes += p->missing != 0;
+			facts   = p->facts;
+			bytes   = 0;
+			packets = p->packets.size();
+			tables.clear();
+			for (size_t i = 0; i < facts.Tables(); i++) {
+				tables.push_back(KytyLink::TablePlace(p->tables, i));
+			}
+			for (const auto& packet: p->packets) {
+				bytes += packet.size();
+			}
+			Unpack(*p);
+			return true;
+		}
+		return false;
+	}
+	// Until one is as it should be.
+	bool Until(const std::function<bool()>& is, int ms = 8000) {
+		for (const auto until = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < until;) {
+			if (Next(1000) && is()) {
+				return true;
+			}
+		}
+		std::printf("the last one: %ux%u coded, %ux%u flat, %ux%u an eye, colours", facts.coded_width, facts.coded_height, facts.flat_width, facts.flat_height, facts.eye_width, facts.eye_height);
+		for (int i = 0; i < 4; i++) {
+			const auto c = At(i);
+			std::printf(" (%.2f %.2f %.2f)", c[0], c[1], c[2]);
+		}
+		std::printf(", %d pictures\n", pictures);
+		return false;
+	}
+	// In the middle of each of the four fields.
+	[[nodiscard]] Colour At(int field) const {
+		const uint32_t w = facts.flat_width != 0 ? facts.flat_width : 2 * facts.eye_width, h = facts.flat_height != 0 ? facts.flat_height : facts.eye_height;
+		return At(w * static_cast<uint32_t>(1 + field % 2 * 2) / 4, h * static_cast<uint32_t>(1 + field / 2 * 2) / 4);
+	}
+	[[nodiscard]] Colour At(uint32_t x, uint32_t y) const {
+		if (x >= facts.coded_width || y >= facts.coded_height || m_y.empty()) {
+			return {};
+		}
+		if (m_device == nullptr) {
+			const size_t at = (size_t {y / m_step} * ((facts.coded_width + m_step - 1) / m_step) + x / m_step) * 4;
+			return {static_cast<float>(m_y[at]) / 255.0f, static_cast<float>(m_y[at + 1]) / 255.0f, static_cast<float>(m_y[at + 2]) / 255.0f, 1.0f};
+		}
+		const float l = static_cast<float>(m_y[size_t {y} * facts.coded_width + x]) / 255.0f;
+		const auto  c = [&](const std::vector<uint8_t>& plane) { return (static_cast<float>(plane[size_t {y / 2} * (facts.coded_width / 2) + x / 2]) - 127.5f) / 255.0f; };
+		const float cb = c(m_cb), cr = c(m_cr), r = l + 1.5748f * cr, b = l + 1.8556f * cb;
+		return {r, (l - 0.2126f * r - 0.0722f * b) / 0.7152f, b, 1.0f};
+	}
+
+private:
+	void Unpack(const KytyLink::PictureToShow& p) {
+		if (facts.coded_width == 0) {
+			return;
+		}
+		if (m_device == nullptr) {
+			for (const auto& packet: p.packets) {
+				StandIn::Place place;
+				if (packet.empty()) {
+					continue; // (a hole: what was there before stays)
+				}
+				CHECK(packet.size() >= sizeof(place));
+				std::memcpy(&place, packet.data(), sizeof(place));
+				CHECK(place.magic == StandIn::MAGIC && packet.size() == sizeof(place) + size_t {place.count} * 4);
+				m_step         = place.step;
+				const auto all = StandIn::Count(facts.coded_width, facts.coded_height, m_step);
+				CHECK(place.first + place.count <= all);
+				m_y.resize(size_t {all} * 4);
+				std::memcpy(m_y.data() + size_t {place.first} * 4, packet.data() + sizeof(place), size_t {place.count} * 4);
+			}
+			return;
+		}
+		pyrowave_decoder                   decoder = nullptr;
+		const pyrowave_decoder_create_info info {m_device, static_cast<int>(facts.coded_width), static_cast<int>(facts.coded_height), PYROWAVE_CHROMA_SUBSAMPLING_420, false};
+		CHECK(decoder_create(&info, &decoder) == PYROWAVE_SUCCESS);
+		for (const auto& packet: p.packets) {
+			CHECK(packet.empty() || decoder_push_packet(decoder, packet.data(), packet.size()) == PYROWAVE_SUCCESS);
+		}
+		CHECK(decoder_decode_is_ready(decoder, true));
+		const size_t w = facts.coded_width, h = facts.coded_height;
+		m_y.resize(w * h);
+		m_cb.resize(w * h / 4);
+		m_cr.resize(w * h / 4);
+		pyrowave_cpu_buffer to {};
+		to.data[0] = m_y.data();
+		to.data[1] = m_cb.data();
+		to.data[2] = m_cr.data();
+		for (size_t i = 0; i < 3; i++) {
+			to.row_stride_in_bytes[i] = i == 0 ? w : w / 2;
+			to.plane_size_in_bytes[i] = i == 0 ? w * h : w * h / 4;
+		}
+		to.width  = static_cast<int>(w);
+		to.height = static_cast<int>(h);
+		to.format = PYROWAVE_CPU_BUFFER_FORMAT_YUV420P;
+		CHECK(decoder_decode_cpu_buffer_synchronous(decoder, &to) == PYROWAVE_SUCCESS);
+		decoder_destroy(decoder);
+	}
+
+	decltype(&::pyrowave_create_default_device)                 create_default_device                 = nullptr;
+	decltype(&::pyrowave_decoder_create)                        decoder_create                        = nullptr;
+	decltype(&::pyrowave_decoder_clear)                         decoder_clear                         = nullptr;
+	decltype(&::pyrowave_decoder_push_packet)                   decoder_push_packet                   = nullptr;
+	decltype(&::pyrowave_decoder_decode_is_ready)               decoder_decode_is_ready               = nullptr;
+	decltype(&::pyrowave_decoder_decode_cpu_buffer_synchronous) decoder_decode_cpu_buffer_synchronous = nullptr;
+	decltype(&::pyrowave_decoder_destroy)                       decoder_destroy                       = nullptr;
+	pyrowave_device      m_device = nullptr; // null: the stand-in, whose places are in m_y
+	uint32_t             m_step   = 8;
+	std::vector<uint8_t> m_y, m_cb, m_cr;
+};
+
+bool Near(const Colour& a, const Colour& b, float by = 0.05f) {
+	return std::abs(a[0] - b[0]) < by && std::abs(a[1] - b[1]) < by && std::abs(a[2] - b[2]) < by;
+}
+
+bool FourColours(const App& app) {
+	return Near(app.At(0), {0.8f, 0.2f, 0.2f}) && Near(app.At(1), {0.2f, 0.7f, 0.2f}) && Near(app.At(2), {0.2f, 0.2f, 0.8f}) && Near(app.At(3), {0.5f, 0.5f, 0.5f});
+}
+
+void Flat(Gpu& gpu) {
+	const int alone = SettledThreads();
+	Link::Start(gpu.graphics);
+	CHECK(Link::Status().kind == Vr::LinkStatus::Kind::Ready);
+	if (const int more = SettledThreads() - alone; more != 1) { // the one that listens
+		std::printf("%d threads more while nobody is there\n", more);
+		CHECK(!"one");
+	}
+	Title title(gpu);
+	title.Begin();
+	CHECK(Within(5000, [&] { return title.drawn > 60; }));
+	const int nobody = SettledThreads();
+	CHECK(!Link::TakesScreen() && !Link::AsksForScreen() && Link::Overlay() == nullptr && title.longest_us < 5000);
+
+	App app;
+	app.Connect();
+	CHECK(app.Until([&] { return app.facts.flat_width == 1280 && FourColours(app); }));
+	CHECK(app.facts.flat_height == 720 && app.facts.eye_width == 0 && app.facts.colour == KytyLink::Colour::Sdr709); // smaller, in its own shape
+	CHECK(app.packets > 10 && app.bytes <= 1280 * 720 / 8 + 4096); // many packets, and no more than one bit a pixel
+	CHECK(Link::TakesScreen() && Link::Status().kind == Vr::LinkStatus::Kind::Connected && Link::Status().text == "Test app" && Link::Overlay() != nullptr);
+	uint64_t last = app.facts.frame;
+	for (int i = 0; i < 60; i++) { // each one once, in order
+		CHECK(app.Next() && app.facts.frame > last);
+		last = app.facts.frame;
+	}
+	title.over = true; // the title's second port
+	CHECK(app.Until([&] { return Near(app.At(3), {0.75f, 0.75f, 0.75f}) && Near(app.At(0), {0.8f, 0.2f, 0.2f}); }));
+	title.over = false;
+	title.width = 3840; // another size of the title's
+	title.height = 2160;
+	CHECK(app.Until([&] { return app.facts.flat_width == 1280 && app.facts.flat_height == 720 && FourColours(app); }));
+	title.width  = 960;
+	title.height = 540;
+	CHECK(app.Until([&] { return app.facts.flat_width == 960 && app.facts.flat_height == 540 && FourColours(app); })); // never larger than it is
+	title.width  = 1920;
+	title.height = 1080;
+	title.hdr    = true; // PQ: half of its values is 92 nits, and an SDR screen has that brighter than half
+	CHECK(app.Until([&] {
+		const auto a = app.At(0), b = app.At(1), c = app.At(2), d = app.At(3);
+		return app.facts.flat_width == 1280 && Near(b, {0, 0, 0}) && a[0] > c[0] + 0.05f && c[0] > d[0] + 0.05f && a[0] > 0.55f && a[0] < 1.0f && std::abs(a[0] - a[2]) < 0.03f;
+	}));
+	title.hdr = false;
+	CHECK(app.Until([&] { return FourColours(app); }));
+
+	// The title stands still: an app that comes then is shown the picture that is there.
+	title.still = true;
+	app.session.Disconnect();
+	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+	CHECK(Within(5000, [&] { return Threads() <= nobody + 2; })); // (two are the app's own, that wait for its end)
+	app.Connect();
+	CHECK(app.Until([&] { return FourColours(app); }));
+	title.still = false;
+
+	// It comes and goes, and nothing is left of it.
+	for (int i = 0; i < 8; i++) {
+		app.session.Disconnect();
+		CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+		app.can.width = i % 2 == 0 ? 640 : 1920;
+		app.Connect();
+		CHECK(app.Until([&] { return app.facts.flat_width == (i % 2 == 0 ? 640u : 1422u) && FourColours(app); }));
+	}
+	// Another one is told that it is taken, and the first goes on.
+	{
+		App second;
+		second.Connect();
+		CHECK(Within(8000, [&] { return second.session.Status().problem != KytyLink::Problem::None; }));
+		CHECK(app.Next() && app.IsConnected());
+	}
+	CHECK(title.longest_us < 100000);
+	std::printf("LinkHostTests: the longest that a frame of the title's took more: %.2f ms (on this device)\n", static_cast<double>(title.longest_us) / 1000.0);
+
+	// The title ends while all of it runs; the app hears why. Then it starts again.
+	Link::Stop();
+	CHECK(Within(3000, [&] { return !app.IsConnected(); }) && app.session.Status().problem != KytyLink::Problem::None);
+	CHECK(!Link::TakesScreen() && Link::Overlay() == nullptr);
+	const uint64_t before = title.drawn; // (its threads may come to their end later)
+	CHECK(Within(2000, [&] { return title.drawn > before + 5; }));
+	title.End();
+	Link::Shaken();
+	Link::Stop();
+}
+
+void InTheHeadset(Gpu& gpu) {
+	Config::SetVrEnabled(true);
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.Begin();
+	App app;
+	app.session.HasHeadset(true);
+	app.can = {.two_eyes = true};
+	app.Connect();
+	CHECK(app.Until([&] { return app.facts.flat_width == 1920 && FourColours(app); })); // before VR: the TV's picture, hung in the room
+	CHECK(Vr::OpenXrConnected() && Vr::OpenXrHeadsetState() == Vr::HeadsetState::NotWorn && Vr::OpenXrVibrates() && Vr::OpenXrSpreadsOut());
+
+	KytyLink::HeadsetState state {.number = 41, .worn = true, .head = KytyLink::Pose {.position = {0.1f, 0.2f, 0.3f}}, .gaze = std::array {0.0f, 0.6f, -0.8f},
+	                              .lenses = KytyLink::Lenses {1.2f, 0.9f, 1.0f, 1.1f, 0.032f}};
+	state.hands[0] = state.hands[1] = KytyLink::Pose {};
+	KytyLink::PadDescription about {.pad = 3, .can = KytyLink::PAD_HAPTICS};
+	std::strcpy(about.profile.data(), "/interaction_profiles/oculus/touch_controller");
+	app.session.Pads().Describe(about);
+	KytyLink::PadState pad;
+	pad.Set(KytyLink::PadButton::East, true);
+	const auto say = [&] {
+		state.number++;
+		app.session.Headset(state);
+		app.session.Pads().State(3, pad);
+	};
+	say();
+	CHECK(Within(2000, [&] { return Vr::OpenXrHeadsetState() == Vr::HeadsetState::Worn && Vr::OpenXrGetController(0).connected && Vr::OpenXrGetController(1).connected; }));
+	CHECK(Vr::OpenXrGetController(1).buttons == 0); // it was held before anybody saw it
+	pad.Set(KytyLink::PadButton::East, false);
+	say();
+	CHECK(Within(2000, [&] { return Vr::OpenXrReadHead().state == state.number; }));
+	pad.Set(KytyLink::PadButton::East, true);
+	say();
+	CHECK(Within(2000, [&] { return Vr::OpenXrGetController(1).secondary; }));
+	const auto head = Vr::OpenXrReadHead();
+	CHECK(head.pose.valid && head.pose.position[1] == 0.2f && std::abs(head.optics.out - 1.2f) < 1e-4f && std::abs(Vr::OpenXrGetGaze().direction[1] - 0.6f) < 1e-4f);
+
+	// Both eyes, squeezed, with the head they were drawn for.
+	auto tables = std::make_shared<Hmd2::SpreadTables>();
+	for (size_t eye = 0; eye < 2; eye++) {
+		for (int i = 0; i < 1000; i++) {
+			tables->columns[eye].push_back(static_cast<float>(i) / 1000.0f);
+		}
+		tables->rows[eye].assign(900, eye == 0 ? 0.25f : 1.0f);
+	}
+	title.tables = tables;
+	title.width  = 960;
+	title.height = 1000;
+	title.eyes   = true;
+	std::atomic_bool talks {true};
+	std::thread      talker([&] { // as the headset shows its pictures
+        while (talks) {
+            say();
+            std::this_thread::sleep_for(std::chrono::milliseconds(11));
+        }
+	});
+	CHECK(app.Until([&] { return app.facts.eye_width == 960 && app.facts.eye_height == 1000 && FourColours(app); }));
+	CHECK(app.facts.columns == 1000 && app.facts.rows == 900 && app.tables.size() == 3800 && app.tables[500] == 32768 && app.tables[1000] == 16384 && app.tables[2900] == 65535);
+	CHECK(app.facts.head && app.facts.head->position[1] == 0.2f && app.facts.headset_state > 41 && app.facts.lenses && std::abs(app.facts.lenses->in - 0.9f) < 1e-4f);
+	CHECK(!Link::TakesScreen()); // the TV's picture is nobody's concern now
+	for (int i = 0; i < 30; i++) {
+		CHECK(app.Next() && app.facts.eye_width == 960); // none of them
+	}
+	title.flat_eyes = true; // a menu of the title's in the headset: one picture for both
+	CHECK(app.Until([&] { return app.facts.flat_width == 960 && app.facts.flat_height == 1000 && app.facts.columns == 0; }));
+	title.flat_eyes = false;
+	CHECK(app.Until([&] { return app.facts.eye_width == 960; }));
+
+	// The controllers shake, and stop with the headset taken off.
+	Vr::OpenXrVibrateSound({0.5f, 160.0f}, {0.25f, 80.0f});
+	KytyLink::PadEffects effects;
+	CHECK(Within(2000, [&] {
+		Vr::OpenXrVibrateSound({0.5f, 160.0f}, {0.25f, 80.0f});
+		return app.session.Pads().TakeEffects(3, effects) && effects.haptics[0].strength == 0.5f && effects.haptics[0].hz == 160.0f && effects.haptics[1].strength == 0.25f;
+	}));
+	CHECK(Within(2000, [&] { return app.session.Pads().TakeEffects(3, effects) && effects.haptics[0].strength == 0.0f; }));
+
+	const uint32_t before = Vr::OpenXrRecentred();
+	app.session.Recentre();
+	CHECK(Within(2000, [&] { return Vr::OpenXrRecentred() == before + 1; }));
+
+	// The headset is switched off in the menu, then on.
+	Vr::OpenXrSwitch(false);
+	CHECK(app.Until([&] { return app.facts.flat_width == 960; }) && Vr::OpenXrHeadsetState() == Vr::HeadsetState::Absent);
+	Vr::OpenXrSwitch(true);
+	CHECK(app.Until([&] { return app.facts.eye_width == 960; }));
+
+	// The title leaves VR.
+	title.eyes = false;
+	Vr::OpenXrShowNothing();
+	CHECK(app.Until([&] { return app.facts.flat_width == 960 && app.facts.eye_width == 0; }));
+	title.eyes = true;
+	CHECK(app.Until([&] { return app.facts.eye_width == 960; }));
+
+	// The headset sleeps, and nothing comes from it any more.
+	talks = false;
+	talker.join();
+	CHECK(Within(3000, [&] { return Vr::OpenXrHeadsetState() == Vr::HeadsetState::NotWorn && !Vr::OpenXrGetController(1).connected; }));
+	app.session.Disconnect();
+	CHECK(Within(5000, [&] { return !Vr::OpenXrConnected() && Vr::OpenXrHeadsetState() == Vr::HeadsetState::Absent; }));
+	// The title goes on in VR while nobody is there, and ends.
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	Link::Stop();
+	title.End();
+	Config::SetVrEnabled(false);
+}
+
+uint16_t FreePort() {
+	const int   fd = socket(AF_INET, SOCK_STREAM, 0);
+	sockaddr_in at {};
+	socklen_t   size = sizeof(at);
+	at.sin_family    = AF_INET;
+	at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK(bind(fd, reinterpret_cast<const sockaddr*>(&at), sizeof(at)) == 0 && getsockname(fd, reinterpret_cast<sockaddr*>(&at), &size) == 0);
+	close(fd);
+	return ntohs(at.sin_port);
+}
+
+} // namespace
+
+int main() {
+	static Common::Subsystems subsystems;
+	Common::InitializeThreads();
+	subsystems.Initialize<Config::Lifecycle>();
+	Config::ConfigOptions options;
+	options.printf_direction = Config::LogDirection::Silent;
+	Config::Load(options);
+	subsystems.Initialize<Log::Lifecycle>();
+
+	const auto config = std::filesystem::temp_directory_path() / ("link-host-tests-" + std::to_string(getpid()));
+	setenv("KYTY_KYTYLINK", "1", 1);
+	setenv("KYTY_KYTYLINK_AT", "127.0.0.1", 1);
+	setenv("KYTY_KYTYLINK_PORT", std::to_string(FreePort()).c_str(), 1);
+	setenv("XDG_CONFIG_HOME", config.c_str(), 1);
+	std::string why;
+	if (!Link::Coder::IsThere(why)) {
+		NothingToTest(why.c_str());
+	}
+	Gpu gpu;
+	{
+		Link::Coder           coder(gpu.graphics);
+		VulkanImage           images[3];
+		const Link::Coder::Images all {&images[0], &images[1], &images[2]};
+		const auto            made = coder.Make(256, 256, all, why);
+		coder.Close(all);
+		if (made != Link::Coder::Made::Yes) {
+			NothingToTest(why.c_str());
+		}
+	}
+	Flat(gpu);
+	InTheHeadset(gpu);
+	std::filesystem::remove_all(config);
+	std::printf("LinkHostTests: ok\n");
+	std::fflush(stdout);
+	std::_Exit(0); // (the emulator's own threads have no end here)
+}

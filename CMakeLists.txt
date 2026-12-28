@@ -209,6 +209,8 @@ file(GLOB kyty_emulator_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/shader/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/*.h"
+	"${KYTY_SOURCE_DIR}/graphics/presentation/link/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/presentation/link/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/window/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/window/*.h"
 	"${KYTY_SOURCE_DIR}/kernel/*.cpp"
@@ -223,6 +225,14 @@ list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/picture/run/[^/]*\\.cpp$"
 list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/picture/framegen/fsr3/[^/]*\\.(cpp|h)$")
 list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp")
 list(REMOVE_ITEM kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp")
+
+# What link/link.h offers is in linkOff.cpp for a build without KytyLink, and in the others with it.
+if(KYTY_KYTYLINK)
+	list(REMOVE_ITEM kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/presentation/link/linkOff.cpp")
+else()
+	list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/presentation/link/")
+	list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/presentation/link/linkOff.cpp")
+endif()
 
 find_program(KYTY_GLSLANG_VALIDATOR NAMES glslangValidator glslang REQUIRED)
 set(gpu_tiler_shader_dir "${KYTY_SOURCE_DIR}/graphics/host_gpu/shaders")
@@ -281,6 +291,7 @@ endfunction()
 add_gpu_blit_shader(gpu_blit_fs_triangle gpu_blit_fs_triangle.vert)
 add_gpu_blit_shader(gpu_video_out_overlay gpu_video_out_overlay.frag)
 add_gpu_blit_shader(gpu_imgui_hdr gpu_video_out_overlay.frag -DIMGUI_HDR=1)
+add_gpu_blit_shader(gpu_link_picture gpu_video_out_overlay.frag -DLINK_PICTURE=1) # the same for KytyLink's app (presentation/link/picturePass.h)
 add_gpu_blit_shader(gpu_postfx gpu_postfx.frag) # post-processing of the final frame (presentation/postFx.h)
 # At SPIR-V 1.6 glslang declares a task shader's workgroup size with LocalSizeId, which needs maintenance4.
 list(APPEND kyty_emulator_src ${gpu_blit_shader_headers})
@@ -292,6 +303,9 @@ list(APPEND kyty_emulator_src
 list(REMOVE_DUPLICATES kyty_emulator_src)
 
 set(kyty_emulator_link_libraries common Vulkan::Headers SDL3::SDL3-static imgui xxhash FFmpeg::ffmpeg fmt::fmt nlohmann_json::nlohmann_json LibAtrac9 kyty_git_version Zydis::Zydis xbyak::xbyak opus OpenXR::openxr_loader libzstd_static)
+if(KYTY_KYTYLINK)
+	list(APPEND kyty_emulator_link_libraries kytylink_host)
+endif()
 
 # Linux system libraries.
 if(LINUX)
@@ -475,7 +489,7 @@ target_link_libraries(headset_link_tests common fmt::fmt Vulkan::Headers Threads
 target_include_directories(headset_link_tests PRIVATE ${inc_headers})
 
 if(KYTY_KYTYLINK)
-	# The app's end of the library, which only tests have a use for.
+	# The app's end of the library, which only these two have a use for.
 	set(kytylink_dir "${KYTY_THIRD_PARTY_DIR}/kytylink")
 	add_library(kytylink_test_app STATIC EXCLUDE_FROM_ALL "${kytylink_dir}/session/appSession.cpp" "${kytylink_dir}/session/bell.cpp"
 		"${kytylink_dir}/session/feed.cpp" "${kytylink_dir}/session/padsEnd.cpp")
@@ -856,6 +870,19 @@ target_include_directories(guest_signal_dispatch_block_tests PRIVATE ${inc_heade
 
 # The scheduler, the stream buffer, the detiler, the command processor's waits and flips, on a harness of their own (any Vulkan device will do).
 add_kyty_full_emulator_test(host_gpu_tests "${KYTY_TESTS_DIR}/HostGpuTests.cpp")
+if(KYTY_KYTYLINK)
+	add_kyty_full_emulator_test(link_host_tests "${KYTY_TESTS_DIR}/LinkHostTests.cpp") # KytyLink's end with an app and without a title
+	target_link_libraries(link_host_tests kytylink_test_app)
+	# In a folder of their own, where Kyty looks for PyroWave's library: beside the program.
+	add_library(link_stand_in_codec SHARED EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkStandInCodec.cpp")
+	target_link_libraries(link_stand_in_codec PRIVATE Vulkan::Headers ${CMAKE_DL_LIBS})
+	target_include_directories(link_stand_in_codec PRIVATE ${inc_headers})
+	target_compile_options(link_stand_in_codec PRIVATE -fvisibility=hidden)
+	set_target_properties(link_stand_in_codec PROPERTIES OUTPUT_NAME pyrowave-shared VERSION 1 SOVERSION 1 INTERPROCEDURAL_OPTIMIZATION OFF
+		LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link_host")
+	set_target_properties(link_host_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link_host")
+	add_dependencies(link_host_tests link_stand_in_codec)
+endif()
 # superkeka 77c6e3d54: the words of the KYTY_AGC_WORDS=1 builders (libs/agcWords.cpp).
 add_kyty_full_emulator_test(agc_hle_words_tests "${KYTY_TESTS_DIR}/AgcHleWordsTests.cpp")
 # libs/agc.cpp's builders against words a PS5 wrote, and the queue numbers of the submit calls.
@@ -1110,7 +1137,8 @@ if(BUILD_TESTING)
 	endif()
 	if(TARGET link_tests)
 		add_test(NAME link COMMAND $<TARGET_FILE:link_tests>)
-		add_dependencies(kyty_tests link_tests)
+		add_test(NAME link_host COMMAND $<TARGET_FILE:link_host_tests>)
+		add_dependencies(kyty_tests link_tests link_host_tests)
 	endif()
 	if(TARGET guest_signal_dispatch_block_tests)
 		add_dependencies(kyty_tests guest_signal_dispatch_block_tests)
