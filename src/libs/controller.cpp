@@ -338,8 +338,28 @@ static bool PadIsPinned(int id) {
 	return std::find(g_pads_pinned.begin(), g_pads_pinned.end(), id) != g_pads_pinned.end();
 }
 
+// Which far pad an id is (FarPad::Seat), and whose the ones were that are gone: all of an app's go at once with its connection, and come back in the order of their
+// numbers. As many as an app has. Caller holds g_router_mutex.
+static std::map<int, int> g_seats;
+static std::map<int, int> g_seat_players;
+
+// The player whose pad this one was, when the place is still free; -1: none.
+static int SeatPlayer(int seat) {
+	const auto it = g_seat_players.find(seat);
+	if (it == g_seat_players.end()) {
+		return -1;
+	}
+	const int  player   = it->second;
+	const bool keyboard = g_keyboard_player != 0 && player == static_cast<int>(g_keyboard_player) - 1;
+	const bool taken    = std::any_of(g_pad_players.begin(), g_pad_players.end(), [player](const auto& p) { return p.second == player; });
+	const bool left     = PadsJoin() && player != 0 && !g_joined[static_cast<size_t>(player)].load(std::memory_order_relaxed);
+	g_seat_players.erase(it);
+	return keyboard || taken || left ? -1 : player;
+}
+
 // Every structure keyed by a pad drops it when it disconnects: SDL gives a reconnected pad a new id.
 static void PadForget(int id) {
+	g_seats.erase(id);
 	g_pads_heard.erase(id);
 	g_pads_rested.erase(id);
 	g_steam_slots.erase(id);
@@ -769,6 +789,8 @@ void EmergencyShutdown() {
 	g_pads_rested.clear();
 	g_steam_slots.clear();
 	g_pads_pinned.clear();
+	g_seats.clear();
+	g_seat_players.clear();
 	g_pushed_out     = {NO_PAD, 0};
 	g_headset_pad    = NO_PAD;
 	g_beside_headset = NO_PAD;
@@ -1593,6 +1615,10 @@ void Connect(int id) {
 			g_steam_slots[id] = g_steam_order.SlotOf(SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad)); // removed in PadForget
 		}
 	}
+	if (const int seat = far != nullptr ? far->Seat() : 0; seat != 0) {
+		g_seats[id]                 = seat; // removed in PadForget
+		g_pad_players.back().second = SeatPlayer(seat);
+	}
 	// At the start: the pads come in one by one, in no order that means anything.
 	auto first = std::find_if(g_pad_players.begin(), g_pad_players.end(), [](const auto& p) { return p.second == 0; });
 	const auto slot = [](int pad) {
@@ -1622,6 +1648,14 @@ void Disconnect(int id) {
 	const bool gives_back = id == g_headset_pad && std::any_of(g_pad_players.begin(), g_pad_players.end(), [id](const auto& pad) { return pad.first == id && pad.second == 0; });
 	if (gives_back) {
 		GiveBackPlayerOne();
+	}
+	if (const auto seat = g_seats.find(id); seat != g_seats.end()) {
+		g_seat_players.erase(seat->second);
+		for (const auto& [pad, player]: g_pad_players) {
+			if (pad == id && player >= 0) {
+				g_seat_players[seat->second] = player;
+			}
+		}
 	}
 	std::erase_if(g_pad_players, [id](const auto& pad) { return pad.first == id; });
 	PadForget(id);

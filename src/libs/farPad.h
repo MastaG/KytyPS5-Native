@@ -48,6 +48,8 @@ public:
 
 	// ---- For Kyty. Any thread, and none of it waits.
 
+	// The same number for the pad that comes back after a lost connection, which SDL gives another id; 0: not known.
+	[[nodiscard]] virtual int Seat() const { return 0; }
 	struct Facts {
 		bool headset       = false; // they are a headset's controllers
 		bool steam_buttons = false; // whose buttons are drawn as on Valve's

@@ -53,6 +53,7 @@ public:
 	void                    Motors(uint16_t low, uint16_t high) override;
 	void                    Light(uint8_t red, uint8_t green, uint8_t blue) override;
 	void                    Effect(std::span<const uint8_t> bytes) override;
+	[[nodiscard]] int       Seat() const override { return m_number + 1; }
 	[[nodiscard]] Facts     Now() const override;
 	bool                    Play(Port port, const void* source, std::span<const float> stereo, uint32_t rate) override;
 	[[nodiscard]] bool      HasMicrophone() const override { return Can(KytyLink::PAD_MICROPHONE); }

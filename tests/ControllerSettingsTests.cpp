@@ -2103,7 +2103,9 @@ static void SenseControllersUnderTheMenu() {
 // Pads that are not plugged in here (libs/farPad.h): an app's, and a headset's two controllers.
 struct Far final: Libs::Controller::FarPad {
 	Facts                         facts;
-	explicit Far(Facts facts): facts(facts) {}
+	int                           seat;
+	explicit Far(Facts facts, int seat): facts(facts), seat(seat) {}
+	int                           Seat() const override { return seat; }
 	Libs::Controller::FarPadState Look() override { return {}; }
 	void                          Motors(uint16_t, uint16_t) override {}
 	Facts                         Now() const override { return facts; }
@@ -2111,7 +2113,7 @@ struct Far final: Libs::Controller::FarPad {
 struct Plugged {
 	int                  id;
 	std::shared_ptr<Far> pad;
-	Plugged(int id, Libs::Controller::FarPad::Facts facts): id(id), pad(std::make_shared<Far>(facts)) {
+	Plugged(int id, Libs::Controller::FarPad::Facts facts, int seat = 0): id(id), pad(std::make_shared<Far>(facts, seat)) {
 		Libs::Controller::FarPads::Add(id, pad);
 		Connect(id);
 	}
@@ -2150,6 +2152,30 @@ static void FarPadIsAPad() {
 	pad_colors[1] = {9, 9, 9};
 	Check(PadSetLightBar(1, &blue) == OK && pad_colors[3] == std::array<Uint8, 3> {0, 0, 255} && pad_colors[1] == std::array<Uint8, 3> {9, 9, 9}, "the light did not go to the pad it belongs to");
 	pad_ids = {};
+}
+
+// An app's connection is lost and comes back: its pads have new ids, come in the order of their numbers, and are the players' they were.
+static void PlayersKeepTheirFarPads() {
+	::Controller controller;
+	Disconnect(1);
+	{
+		Plugged second(12, {}, 2);
+		Press(12);
+		Plugged first(11, {}, 1);
+		Check(PadJoin(11, 2) && PadPlayer(12) == 0, "two of an app's pads could not be players 1 and 3");
+	}
+	Check(PadPlayer(11) == -1 && PadPlayer(12) == -1, "pads that are gone are players");
+	{
+		Plugged first(21, {}, 1), second(22, {}, 2);
+		Check(PadPlayer(21) == 2 && PadPlayer(22) == 0, "the players' pads changed places with a lost connection");
+	}
+	{ // Somebody else has the place, or the player has left: as any pad that is switched on.
+		Connect(3);
+		Press(3);
+		PlayerLeave(2);
+		Plugged first(31, {}, 1), second(32, {}, 2);
+		Check(PadPlayer(3) == 0 && PadPlayer(31) == -1 && PadPlayer(32) == -1, "an app's pad took a place that is not free");
+	}
 }
 
 // Who wears the headset is player 1, with its controllers or with the pad that was used before them.
@@ -2292,6 +2318,7 @@ int main() {
 	TestLightBarRecorded(record.c_str());
 	SenseControllersUnderTheMenu();
 	FarPadIsAPad();
+	PlayersKeepTheirFarPads();
 	HeadsetTakesTurns();
 	Config::Shutdown();
 	std::remove(record.c_str());
