@@ -4,18 +4,21 @@
 #include "libs/hdrCalibration.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <system_error>
 
 // Where the result of the Home menu's "Adjust HDR" page is kept (BC250 gaps.md G86): the file
 // ~/.config/KytyPS5-Native/hdr-calibration (peak=, frame=, min= in nits, one per line), for every game, found from
 // the menu file's path (KYTY_MENU_SETTINGS = <that folder>/menu/<title id>). SystemServiceGetHdrToneMapLuminance
-// answers, in this order: the KYTY_HDR_*_NITS settings when any is set; the values the page saved in this run
-// (Live); the file; the PS5's unadjusted numbers. Header only.
+// answers, in this order: the KYTY_HDR_*_NITS settings when any is set; the screen of KytyLink's app while that is what shows the
+// game in HDR (App); the values the page saved in this run (Live); the file; the PS5's unadjusted numbers. Header only.
 namespace Libs::SystemService::HdrCalibration::Store {
 
 [[nodiscard]] inline std::filesystem::path FileFor(const char* menu_settings) {
@@ -99,14 +102,100 @@ inline void SetLive(const Luminance& l) noexcept {
 	return false;
 }
 
-// What a game is answered right now (the order above), without logging.
-[[nodiscard]] inline Luminance Current() {
+// The screen of KytyLink's app, while the game is seen there in HDR (graphics/presentation/link/host.cpp says so and takes it back). Nothing of it goes into the file.
+// A game that starts its next program (LoadExec) asks before the app is back: the old program leaves the values in this variable, and they count until the app has come,
+// for ten seconds at the most.
+inline constexpr const char* AppVariable = "KYTY_HDR_APP_SCREEN";
+
+struct AppScreen {
+	using Clock = std::chrono::steady_clock;
+
+	std::mutex               mutex; // for all of it
+	std::optional<Luminance> now;
+	Clock::time_point        until = Clock::time_point::max();
+	std::optional<Luminance> given; // what the game was answered last
+	uint32_t                 count = 0; // so often was that another
+
+	AppScreen() {
+		Luminance l;
+		if (const char* left = std::getenv(AppVariable); left != nullptr && std::sscanf(left, "%f,%f,%f", &l.peak, &l.frame, &l.min) == 3 && l.peak >= kPeakLow && l.peak <= kPeakHigh &&
+		    l.frame >= kFrameLow && l.frame <= l.peak && l.min >= kMinLow && l.min <= kMinHigh) {
+			l.set = true;
+			now   = l;
+			until = Clock::now() + std::chrono::seconds(10);
+		}
+	}
+};
+inline AppScreen& TheApp() {
+	static AppScreen app;
+	return app;
+}
+
+// None: nobody sees the game in HDR there.
+inline void SetApp(const std::optional<Luminance>& l) {
+	auto&           app = TheApp();
+	std::lock_guard lock(app.mutex);
+	app.now   = l;
+	app.until = AppScreen::Clock::time_point::max();
+}
+// While it counts.
+[[nodiscard]] inline std::optional<Luminance> App() {
+	auto&           app = TheApp();
+	std::lock_guard lock(app.mutex);
+	return !PinnedBySettings() && app.now && AppScreen::Clock::now() < app.until ? app.now : std::nullopt;
+}
+// For AppVariable; empty: it does not count.
+[[nodiscard]] inline std::string AppForNext() {
+	const auto l = App();
+	char       text[96];
+	if (!l) return {};
+	std::snprintf(text, sizeof(text), "%.4f,%.4f,%.4f", static_cast<double>(l->peak), static_cast<double>(l->frame), static_cast<double>(l->min));
+	return text;
+}
+
+enum class From : uint8_t { Settings, App, Page, Start };
+struct Answer {
+	Luminance l;
+	From      from = From::Start;
+};
+// `at_start`: the settings when they are given, else the file, else the console's numbers.
+[[nodiscard]] inline Answer AnswerNow(const Luminance& at_start) {
+	if (PinnedBySettings()) return {at_start, From::Settings};
+	if (const auto app = App()) return {*app, From::App};
+	if (Luminance l; Live(&l)) return {l, From::Page};
+	return {at_start, From::Start};
+}
+// The game has it now. True: it is another than the last, or the first.
+inline bool Give(const Luminance& l) {
+	auto&           app = TheApp();
+	std::lock_guard lock(app.mutex);
+	if (app.given && *app.given == l) return false;
+	app.given = l;
+	app.count++;
+	return true;
+}
+// None: it has not asked. `count` grows with each change.
+[[nodiscard]] inline std::optional<Luminance> Given(uint32_t* count = nullptr) {
+	auto&           app = TheApp();
+	std::lock_guard lock(app.mutex);
+	if (count != nullptr) *count = app.count;
+	return app.given;
+}
+
+// What this machine's own screen has: without the app.
+[[nodiscard]] inline Luminance Adjusted() {
 	if (PinnedBySettings()) {
 		return Resolve(std::getenv("KYTY_HDR_PEAK_NITS"), std::getenv("KYTY_HDR_FRAME_NITS"), std::getenv("KYTY_HDR_MIN_NITS"));
 	}
 	Luminance l;
 	if (Live(&l)) return l;
 	return Load(FileFor(std::getenv("KYTY_MENU_SETTINGS")));
+}
+
+// What a game is answered right now (the order above), without logging.
+[[nodiscard]] inline Luminance Current() {
+	const auto app = App();
+	return app ? *app : Adjusted();
 }
 
 // KYTY_HDR_METADATA=1 (off unless set; read once): the HDR10 swapchain carries the calibration as HDR metadata

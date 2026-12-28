@@ -35,6 +35,7 @@
 #include "libs/controller.h"
 #include "libs/dualSenseHaptics.h"
 #include "libs/farPad.h"
+#include "libs/hdrCalibrationStore.h"
 #include "libs/hmd2Picture.h"
 #include "libs/padData.h"
 #include "libs/padPorts.h"
@@ -807,6 +808,61 @@ void ByThePlayersWish(Gpu& gpu) {
 	CHECK(app.Until([&] { return FourColours(app); }) && Within(1000, [&] { return app.session.Status().agreed.title_hdr == false; }));
 	Link::Stop();
 	title.End();
+}
+
+// The title keeps to the app's screen while it is seen there in HDR, and the app is told what the title was given.
+void TheAppsScreen(Gpu& gpu) {
+	namespace Store = SystemService::HdrCalibration::Store;
+	using Store::From;
+	const SystemService::HdrCalibration::Luminance here {.peak = 1500.0f, .frame = 800.0f, .min = 0.01f, .set = true};
+	const auto                                     asks = [&] { // as sceSystemServiceGetHdrToneMapLuminance does it
+		const auto answer = Store::AnswerNow(here);
+		(void)Store::Give(answer.l);
+		return answer;
+	};
+	const auto is = [&](From from, float peak) {
+		return Within(2000, [&] {
+			const auto answer = Store::AnswerNow(here);
+			return answer.from == from && answer.l.peak == peak;
+		});
+	};
+	const auto told = [](App& app, float peak) { return Within(2000, [&] { return app.session.Status().agreed.title_light && app.session.Status().agreed.title_light->Peak() == peak; }); };
+	Link::Start(gpu.graphics);
+	CHECK(is(From::Start, 1500));
+	App app;
+	app.can.hdr   = true;
+	app.can.light = KytyLink::LightOfNits(600, 300, 0.05f);
+	app.Connect(); // before the title's first picture: it asks when it starts
+	CHECK(is(From::App, 600) && !app.session.Status().agreed.title_light);
+	CHECK(asks().l.frame == 300 && told(app, 600));
+	Title title(gpu);
+	title.hdr = true;
+	title.Begin();
+	CHECK(app.Until([&] { return FourInPq(app); }) && is(From::App, 600));
+	app.session.Wish({.hdr = true, .light = KytyLink::LightOfNits(800, 400, 0.05f)}); // the window goes to another screen
+	CHECK(is(From::App, 800) && asks().l.min == 0.05f && told(app, 800));
+	title.hdr = false; // SDR runs, and then HDR again
+	CHECK(is(From::Start, 1500));
+	title.hdr = true;
+	CHECK(is(From::App, 800));
+	app.session.Wish({.hdr = true, .light = KytyLink::ScreenLight {.peak = 5, .frame = 6, .least = 7}}); // nonsense: nothing is said
+	CHECK(is(From::Start, 1500));
+	app.session.Wish({.hdr = true, .light = app.can.light});
+	CHECK(is(From::App, 600));
+	app.session.Wish({.light = app.can.light}); // no HDR for this app any more
+	CHECK(is(From::Start, 1500) && asks().from == From::Start && told(app, 1500));
+	app.session.Wish({.hdr = true, .light = app.can.light});
+	CHECK(is(From::App, 600));
+	app.session.Disconnect();
+	CHECK(is(From::Start, 1500));
+	// One that has HDR and says nothing of its screen, as on Linux.
+	app.can.light.reset();
+	app.Connect();
+	CHECK(app.Until([&] { return FourInPq(app); }) && Store::AnswerNow(here).from == From::Start);
+	app.session.Disconnect();
+	Link::Stop();
+	title.End();
+	CHECK(is(From::Start, 1500));
 }
 
 // Somebody has the port, as the title before may still have it: said, and tried again.
@@ -1849,6 +1905,7 @@ int main(int argc, char** argv) {
 	Effects(gpu);
 	InHdr(gpu);
 	ByThePlayersWish(gpu);
+	TheAppsScreen(gpu);
 	InTheHeadset(gpu);
 	ThePads(gpu);
 	EndWithoutTheGpu(gpu);

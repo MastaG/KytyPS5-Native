@@ -3163,7 +3163,7 @@ HdrAdjustState g_hdr_adjust;
 constexpr int  kHdrCodeLow = 520 /* 100 nits */, kHdrMinHigh = 153 /* 1 nit */;
 
 void V2OpenHdrAdjust() {
-	const HdrCal::Luminance now = HdrCal::Store::Current();
+	const HdrCal::Luminance now = HdrCal::Store::Adjusted();
 	g_hdr_adjust.peak  = std::clamp(static_cast<int>(HdrCal::PqCodeOfNits(now.peak)), kHdrCodeLow, 1023);
 	g_hdr_adjust.frame = std::clamp(static_cast<int>(HdrCal::PqCodeOfNits(now.frame)), kHdrCodeLow, g_hdr_adjust.peak);
 	g_hdr_adjust.min   = std::clamp(static_cast<int>(HdrCal::PqCodeOfNits(now.min)), 0, kHdrMinHigh);
@@ -3179,6 +3179,7 @@ void V2HdrRows(V2Page& p) {
 	const bool pinned = HdrCal::Store::PinnedBySettings();
 	if (!hdr) p.warn.emplace_back("The picture is SDR now: the patterns need HDR output.");
 	if (pinned) p.warn.emplace_back("HDR values set in Decky (Flags, GPU) are used instead of what you save here.");
+	if (HdrCal::Store::App()) p.warn.emplace_back("App's screen in use");
 	const auto bump = [] { g_revision.fetch_add(1, std::memory_order_acq_rel); };
 	const auto nits = [](int code, const char* fmt) {
 		char text[32];
@@ -3542,11 +3543,11 @@ void V2ConsoleRows(V2Page& p) {
 		p.rows.push_back(std::move(u));
 	}
 	{
-		const HdrCal::Luminance now = HdrCal::Store::Current();
+		const HdrCal::Luminance now = HdrCal::Store::Adjusted();
 		const bool              hdr = PresentationHdr();
 		V2Row a;
 		a.label    = "Adjust HDR";
-		a.value    = now.set ? "Adjusted" : "Default"; // (the numbers are on the page, each with its label)
+		a.value    = HdrCal::Store::App() ? "App's screen" : now.set ? "Adjusted" : "Default"; // (the numbers are on the page, each with its label)
 		a.submenu  = true;
 		a.enabled  = hdr;
 		a.desc     = hdr ? "Tells games how bright and how dark this display goes, as the console's HDR adjustment does."

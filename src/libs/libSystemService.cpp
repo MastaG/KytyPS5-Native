@@ -343,30 +343,33 @@ SystemServiceGetHdrToneMapLuminance(SystemServiceHdrToneMapLuminance* luminance)
 	// values instead, as the console's adjustment would; read once. Without them: what the Home menu's Adjust HDR
 	// page saved (libs/hdrCalibrationStore.h: in this run, else its file, read once). None: the answer above, with no
 	// log line.
-	static const HdrCalibration::Luminance at_start = [] {
-		const bool  pinned = HdrCalibration::Store::PinnedBySettings();
-		std::string notes;
-		const auto  l = pinned ? HdrCalibration::Resolve(std::getenv("KYTY_HDR_PEAK_NITS"), std::getenv("KYTY_HDR_FRAME_NITS"),
-		                                               std::getenv("KYTY_HDR_MIN_NITS"), &notes)
-		                       : HdrCalibration::Store::Load(HdrCalibration::Store::FileFor(std::getenv("KYTY_MENU_SETTINGS")), &notes);
-		if (l.set || !notes.empty()) {
-			char line[512];
-			std::snprintf(line, sizeof(line), "[hdr] calibration answered to the game: peak %.2f, full frame %.2f, minimum %.4f nits (%s)%s%s",
-			              static_cast<double>(l.peak), static_cast<double>(l.frame), static_cast<double>(l.min),
-			              !l.set ? "the defaults" : pinned ? "from the KYTY_HDR_*_NITS settings" : "from the Adjust HDR page's file",
-			              notes.empty() ? "" : "; ", notes.c_str());
-			Common::Live::StatOnce("hdr-calibration", line);
-			std::fprintf(stderr, "%s\n", line);
-		}
-		return l;
+	// While KytyLink's app shows the game in HDR, its screen comes before what was saved here.
+	struct Start {
+		HdrCalibration::Luminance l;
+		std::string               notes;
+	};
+	static const Start at_start = [] {
+		Start start;
+		start.l = HdrCalibration::Store::PinnedBySettings()
+		              ? HdrCalibration::Resolve(std::getenv("KYTY_HDR_PEAK_NITS"), std::getenv("KYTY_HDR_FRAME_NITS"), std::getenv("KYTY_HDR_MIN_NITS"), &start.notes)
+		              : HdrCalibration::Store::Load(HdrCalibration::Store::FileFor(std::getenv("KYTY_MENU_SETTINGS")), &start.notes);
+		return start;
 	}();
-	HdrCalibration::Luminance calibration = at_start;
-	if (uint32_t generation = 0; !HdrCalibration::Store::PinnedBySettings() && HdrCalibration::Store::Live(&calibration, &generation)) {
-		char key[40], line[256];
-		std::snprintf(key, sizeof(key), "hdr-calibration:%u", generation);
-		std::snprintf(line, sizeof(line), "[hdr] calibration answered to the game: peak %.2f, full frame %.2f, minimum %.4f nits (Adjust HDR page, this run)",
-		              static_cast<double>(calibration.peak), static_cast<double>(calibration.frame), static_cast<double>(calibration.min));
-		Common::Live::StatOnce(key, line);
+	using From = HdrCalibration::Store::From;
+	const auto [calibration, from] = HdrCalibration::Store::AnswerNow(at_start.l);
+	static std::atomic_bool said {false};
+	if (HdrCalibration::Store::Give(calibration) && (said || from != From::Start || calibration.set || !at_start.notes.empty())) {
+		said = true;
+		const bool        noted = (from == From::Start || from == From::Settings) && !at_start.notes.empty();
+		const char* const where = from == From::App    ? "the app's screen"
+		                          : from == From::Page ? "Adjust HDR page, this run"
+		                          : !calibration.set   ? "the defaults"
+		                          : from == From::Settings ? "from the KYTY_HDR_*_NITS settings" : "from the Adjust HDR page's file";
+		char              line[512];
+		std::snprintf(line, sizeof(line), "[hdr] calibration answered to the game: peak %.2f, full frame %.2f, minimum %.4f nits (%s)%s%s", static_cast<double>(calibration.peak),
+		              static_cast<double>(calibration.frame), static_cast<double>(calibration.min), where, noted ? "; " : "", noted ? at_start.notes.c_str() : "");
+		Common::Live::Stat(line);
+		std::fprintf(stderr, "%s\n", line);
 	}
 	luminance->max_full_frame_tone_map_luminance = calibration.frame;
 	luminance->max_tone_map_luminance            = calibration.peak;

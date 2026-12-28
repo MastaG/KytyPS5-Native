@@ -56,6 +56,10 @@ public:
 	void   Close();
 	// After the last Close, before the device goes.
 	void End();
+	// The title's last picture was SDR, or it is in a headset. False also before its first one: it asks for the screen's values at its start.
+	[[nodiscard]] bool TitleIsSdr() const { return m_title_sdr.load(std::memory_order_relaxed); }
+	// What is offered has changed: the session is told. Not with m_mutex or m_offer_mutex.
+	void Say();
 	// Any thread: Serve returns soon.
 	void Wake();
 	// The app wants its pictures otherwise: a title that stands still is to be drawn once more.
@@ -92,7 +96,6 @@ private:
 	};
 
 	[[nodiscard]] bool EyesNow() const;
-	void               Say(); // what is offered has changed. Not with m_mutex or m_offer_mutex
 	Slot*              Take(const KytyLink::PictureWanted& wanted, Graphics::MasterSemaphore& semaphore);
 	void               Begin(vk::CommandBuffer command, Slot& slot);
 	void               Finish(vk::CommandBuffer command, Slot& slot, Graphics::MasterSemaphore& semaphore);
@@ -108,6 +111,7 @@ private:
 
 	std::atomic_bool      m_open {false};
 	std::atomic_bool      m_two_eyes {false}; // the app can show them
+	std::atomic_bool      m_title_sdr {false};
 	FrameWish             m_ask;
 	std::atomic<uint64_t> m_eyes_at {0};   // when the title gave the last picture for a headset
 

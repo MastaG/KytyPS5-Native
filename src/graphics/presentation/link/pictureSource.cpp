@@ -8,6 +8,7 @@
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/window/postFxPass.h"
 #include "graphics/presentation/window/presenterFrames.h"
+#include "libs/hdrCalibrationStore.h"
 #include "libs/hmd2Picture.h"
 #include "transport/sleeper.h"
 
@@ -19,6 +20,7 @@ namespace Libs::Link {
 
 using namespace Libs::Graphics;
 using KytyLink::NowUs;
+namespace HdrCal = Libs::SystemService::HdrCalibration;
 
 namespace {
 
@@ -92,6 +94,9 @@ KytyLink::HostOffer PictureSource::Offer() {
 	                           .colour = hdr ? KytyLink::Colour::Hdr10 : KytyLink::Colour::Sdr709, .title_hdr = title_hdr, .rate = m_rate};
 	if (!m_settings.sound) {
 		offer.sound.reset();
+	}
+	if (const auto l = HdrCal::Store::Given()) { // for the app's screen: the title keeps to it
+		offer.title_light = KytyLink::LightOfNits(l->peak, l->frame, l->min);
 	}
 	return offer;
 }
@@ -190,6 +195,9 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	const auto cmd   = command.Handle();
 	const Size shown = FitInside(from, m_made.size, false);
 	const bool hdr   = m_made.hdr;
+	if (!main.blank) { // (black has no colour of its own)
+		m_title_sdr = !main.IsHdr();
+	}
 	main.EnsureView(m_graphics);
 	main.Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	Begin(cmd, *slot);
@@ -259,6 +267,7 @@ void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool f
 		return;
 	}
 	slot->ready_us = now;
+	m_title_sdr    = true;
 	const auto cmd = command.Handle();
 	auto&      f   = slot->facts;
 	if (frame == nullptr) {

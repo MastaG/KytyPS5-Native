@@ -77,6 +77,7 @@ private:
 	void Work();                     // m_worker: listens when that is to be done, and serves an app
 	void Serve(const KytyLink::HostStatus& status);
 	void Say(const Lack& lack); // empty: there is one
+	void TellTitle(); // whether it is to keep to the app's screen
 	bool Pause(int ms);               // false: it is over
 
 	Graphics::GraphicContext& m_graphics;
@@ -100,6 +101,8 @@ private:
 	std::string             m_app;            // its name
 	Lack                    m_lack;
 	const int               m_watch; // WatchHome; -1: none
+
+	std::mutex m_title_mutex; // while it is worked out and said
 
 	std::mutex                          m_parts_mutex; // for these two: they are there while an app is
 	std::shared_ptr<Vr::HeadsetOverlay> m_overlay;

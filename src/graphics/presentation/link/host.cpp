@@ -8,6 +8,7 @@
 #include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/sound.h"
 #include "libs/audioHeadphones.h"
+#include "libs/hdrCalibrationStore.h"
 #include "transport/sleeper.h"
 
 #include <algorithm>
@@ -19,6 +20,8 @@
 #include <utility>
 
 namespace Libs::Link {
+
+namespace HdrCal = Libs::SystemService::HdrCalibration;
 
 namespace {
 
@@ -293,9 +296,20 @@ void Host::AppNews() {
 			BeginWork();
 		}
 	}
+	TellTitle();
 	m_wake.notify_all();
 	m_pictures.Refresh();
 	Vr::g_link_revision++;
+}
+
+// The title is to keep to the app's screen while that shows it in HDR, in place of what was adjusted for the TV. Before the title's first picture nobody knows what it will
+// be: then the app's screen counts as well, for that is when most titles ask, and only once.
+void Host::TellTitle() {
+	std::lock_guard lock(m_title_mutex);
+	const auto      status = m_session.Status();
+	const auto&     light  = status.app.light;
+	const bool      counts = status.connection != 0 && status.app.hdr && m_settings.hdr && light && !m_pictures.TitleIsSdr();
+	HdrCal::Store::SetApp(counts ? std::optional(HdrCal::Luminance {.peak = light->Peak(), .frame = light->Frame(), .min = light->Least(), .set = true}) : std::nullopt);
 }
 
 void Host::News() {
@@ -372,7 +386,18 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	}
 	std::string why;
 	auto        served = PictureSource::Served::Nothing;
+	bool        sdr    = m_pictures.TitleIsSdr();
+	uint32_t    given  = 0;
+	TellTitle();
 	while (!gone()) {
+		if (const bool now = m_pictures.TitleIsSdr(); now != std::exchange(sdr, now)) {
+			TellTitle();
+		}
+		uint32_t count = 0;
+		(void)HdrCal::Store::Given(&count);
+		if (count != std::exchange(given, count)) { // the title has asked, and got other values than before
+			m_pictures.Say();
+		}
 		if (sound && app.head) { // (a title that asks is told headphones)
 			if (const bool on = heard(); on != Audio::Headphones::g_headset) {
 				Audio::Headphones::SetHeadset(on);
@@ -404,6 +429,7 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	}
 	pads.reset();
 	m_pictures.Close();
+	TellTitle();
 	Vr::g_link_revision++;
 	const auto after = m_session.Status();
 	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' is gone{}\n", name, after.connection == 0 && after.last.text[0] != '\0' ? fmt::format(": {}", after.last.text.data()) : ""));

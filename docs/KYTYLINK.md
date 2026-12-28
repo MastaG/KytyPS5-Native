@@ -30,6 +30,10 @@ at the new one some seconds later, or as soon as the connected app has gone. Pic
   SDR, or the app's window its screen, the pictures follow without a new connection. It takes a quarter more bits. Made smaller, it is the light that is averaged, so that glints stay
   as bright. All other apps get SDR: made as for an SDR TV (white at 203 nits, levels for gamma 2.2) unless the player sets it otherwise at the app, without the effects of the
   Picture tab. Both eyes of a title in VR are SDR. **Not looked at on an HDR screen yet**, and not run on the BC-250's GPU.
+- **How bright the app's screen goes** takes the place of what "Adjust HDR" saved for the TV, as long as the title is seen there in HDR: games ask for it (`sceSystemServiceGetHdrToneMapLuminance`) and
+  draw their picture for such a screen. The app has it from Windows; on Linux it says nothing, and then the TV's values stay. `KYTY_HDR_*_NITS` go before it, nothing of it is saved, and when the
+  app goes or the title is SDR, the TV's values are back. Many games ask only when they start: an app that is there by then counts from the first time on, one that comes later may come too late
+  until the next start. The app is told what the title was given last, and tells its screen (HDR metadata).
 - **What the player sets at the app** counts from the next picture on, without a new connection, for that app alone; the TV stays as it is, with `KYTY_HDR_TO_SDR`.
   **Bitrate**: a ceiling for all that is sent for the pictures but what was lost and is sent again. Where it would leave less than a tenth of a bit for a pixel, every second picture is
   sent, or every third: 3840x2160 with 50 Mbit/s is 30 a second. For SDR that is made of an HDR title: **Brightness**, from 100 to 300 nits for SDR's white, and **Tone mapping**.

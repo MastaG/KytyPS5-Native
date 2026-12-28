@@ -25,6 +25,8 @@ struct Luminance {
 	float frame = 637.318970f;
 	float min   = 0.124935f;
 	bool  set   = false; // any setting was used
+
+	bool operator==(const Luminance&) const = default;
 };
 
 inline constexpr float kPeakLow = 100.0f, kPeakHigh = 10000.0f, kFrameLow = 100.0f, kMinLow = 0.0f, kMinHigh = 1.0f;
