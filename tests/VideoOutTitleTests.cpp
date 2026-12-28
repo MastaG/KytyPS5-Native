@@ -266,8 +266,28 @@ Settings Chosen() { return {.follow = false}; }
 bool     Read(Reading*) { return false; }
 } // namespace DisplayVblank
 } // namespace Libs::VideoOut
+// The headset's side: what a title registered and gave for a flip, and what comes out for the headset.
+namespace Libs::Hmd2 {
+ReprojectionPicture g_registered, g_given;
+bool                GetRegisteredPicture(const void*, ReprojectionPicture& out) {
+	out = g_registered;
+	return true;
+}
+ReprojectionPicture TakeFlipPicture(int32_t, int64_t, const ReprojectionPicture&) { return g_given; }
+void                DropFlipPictures() {}
+bool                InVrMode() { return false; }
+} // namespace Libs::Hmd2
 namespace Libs::Vr {
-vk::Extent2D OpenXrEyeSize() { return {}; }
+vk::Extent2D                              g_eye_size;
+bool                                      g_spreads_out = false; // a headset app does
+int                                       g_black       = 0;
+std::shared_ptr<const Hmd2::SpreadTables> g_tables; // what went out with the picture
+vk::Extent2D OpenXrEyeSize() { return g_eye_size; }
+bool         OpenXrSpreadsOut() { return g_spreads_out; }
+HeadReading  OpenXrReadHead() { return {}; }
+void         OpenXrPictureHead(const std::optional<HeadReading>&, const std::optional<FieldOfView>&, std::shared_ptr<const Hmd2::SpreadTables> tables) { g_tables = std::move(tables); }
+void         OpenXrQueueBlack(Graphics::CommandBuffer&) { g_black++; }
+void         OpenXrShowNothing() {}
 } // namespace Libs::Vr
 namespace Libs::Graphics {
 void TileGetTextureTotalSize(Prospero::BufferFormat, uint32_t width, uint32_t height, uint32_t, uint32_t, Prospero::TileMode, bool, TileSizeAlign& total) { total.size = width * height * 4; }
@@ -288,12 +308,27 @@ namespace NativeGpu {
 int  DisplayCopyMode() { return 0; }
 void ShadowFlipStats(double) {}
 bool PrimaryRendering() { return false; }
+bool TiledImportCarveWanted() { return false; }
+bool DccCompareCarveWanted() { return false; }
 bool ShadowDisplayPlain(uint64_t, uint32_t, uint64_t*) { return false; }
 void ShadowYieldGfxRing() {}
 bool ShadowShowsNativeFrames() { return false; }
 bool ShadowDisplayWithoutDcc(uint64_t, uint64_t) { return false; }
 void ShadowNoteFlipContext(uint32_t, uint64_t) {}
 void ShadowOnFlip(uint64_t, uint64_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t) {}
+// The copy of a headset picture as it was asked for; the spans are kept beside it.
+struct Copied {
+	NativeEyePicture                     picture;
+	std::vector<std::array<uint32_t, 8>> eyes;
+	std::vector<float>                   map;
+	std::vector<NativeEyeLayer>          layers;
+	std::vector<EyePixelPlace>           places;
+} g_copied;
+const char* g_copy_fails = nullptr;
+const char* ShadowCopyEyes(const NativeEyePicture& p) {
+	g_copied = {p, {p.eyes.begin(), p.eyes.end()}, {p.map.begin(), p.map.end()}, {p.layers.begin(), p.layers.end()}, {p.places.begin(), p.places.end()}};
+	return g_copy_fails;
+}
 } // namespace NativeGpu
 
 struct Presenter::Frame {
@@ -302,11 +337,18 @@ struct Presenter::Frame {
 struct Presenter::Impl {};
 Presenter::Presenter(WindowContext&): m_impl(std::make_unique<Impl>()) {}
 Presenter::~Presenter() = default;
-Presenter::Frame& Presenter::PrepareFrame(CommandBuffer&, const ImageInfo&, uint64_t, HeadsetPicture) { return *new Frame {g->made++}; }
+HeadsetPicture    g_headset_frame = HeadsetPicture::None;
+Presenter::Frame& Presenter::PrepareFrame(CommandBuffer&, const ImageInfo&, uint64_t, HeadsetPicture picture) {
+	if (picture != HeadsetPicture::None) { // (not one of the game's)
+		g_headset_frame = picture;
+		return *new Frame {-1};
+	}
+	return *new Frame {g->made++};
+}
 Presenter::Frame& Presenter::PrepareBlankFrame(uint32_t, uint32_t, bool, CommandBuffer*) { return *new Frame {-1}; }
 void              Presenter::SetFrameGuides(Frame&, uint64_t) {}
 void              Presenter::Discard(Frame& f) {
-	g->discarded++;
+	g->discarded += f.number >= 0 ? 1 : 0;
 	delete &f;
 }
 void Presenter::Present(Frame& f) { delete &f; }
@@ -872,6 +914,136 @@ void HeadsetPlainCopies() {
 	CHECK(asked.size() == 3 && outgrown < 2 * asked.back());
 }
 
+// A headset flip from the title's words to the GPU's copy: eyes that share a texture, foveated, with layers over them, as PPSA01556 gives them; squeezed
+// for an app that spreads them out itself, and spread out here.
+void HeadsetFlips() {
+	g_case = "headset flips";
+	int   asked = 0;
+	World w {.cost = Even(12), .waiting = 1};
+	w.then[30] = [&] {
+		asked++;
+		const int port = static_cast<int>(std::ranges::find(VideoOutDriver::Impl::VIDEO_OUT_BUSES, VIDEO_OUT_BUS_TYPE_HMD2_MAIN) - VideoOutDriver::Impl::VIDEO_OUT_BUSES.begin()) + 1;
+		CHECK(g_driver->State().Open(VIDEO_OUT_BUS_TYPE_HMD2_MAIN, 0) == port);
+		constexpr uint32_t        width = 4000, height = 2040;
+		Hmd2::ReprojectionPicture eyes;
+		eyes.count        = 1;
+		eyes.stereo       = true;
+		eyes.width        = width;
+		eyes.height       = height;
+		eyes.pixel_format = Graphics::VIDEO_OUT_FORMAT_POLICIES[2].pixel_format;
+		eyes.textures[0]  = {0x1203c000, 0xc3200000, 0x01fdc3e7, 0xd1b00fac, 0, 0x00700000, 0x207b0000, 0x00120017};
+		eyes.spread_from.emplace();
+		eyes.drawn = Vr::FieldOfView {1.376f, 0.839f, 1.0f, 1.1f};
+		eyes.head.emplace().optics.eye_offset_m = 0.03f;
+		auto& panel       = eyes.layers[0];
+		panel.type        = Hmd2::REPROJECTION_LAYER_TYPE_PANEL;
+		panel.width       = 1920;
+		panel.height      = 1080;
+		panel.bytes       = 1920 * 1080 * 4;
+		panel.textures[0] = panel.textures[1] = {0x00200000, 130u << 20u, 0, 0x91b00fac, 0, 0, 0, 0};
+		panel.part[0] = panel.part[1] = {0, 0, 1920, 1080};
+		panel.blend                   = 2;
+		panel.metres[0]               = 3.2f;
+		panel.metres[1]               = 1.8f;
+		panel.pose                    = {true, {0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, -2.0f}};
+		auto& second                  = eyes.layers[1];
+		second                        = panel;
+		second.type                   = Hmd2::REPROJECTION_LAYER_TYPE_VR3D;
+		second.width                  = width;
+		second.height                 = height;
+		second.blend                  = 1;
+		second.part                   = {{{0, 0, 2000, 2040}, {2000, 0, 2000, 2040}}};
+		eyes.layer_count              = 2;
+		Hmd2::g_registered            = eyes;
+		VideoOutBuffers          buffers {};
+		VideoOutBufferAttribute2 attribute {};
+		constexpr int            index = 5;
+		const size_t             before = LibKernel::Memory::g_plain.size();
+		CHECK(VideoOutRegisterBuffers2(port, 0, index, &buffers, 1, &attribute, VIDEO_OUT_BUFFER_ATTRIBUTE_CATEGORY_HMD2, nullptr) == 0);
+		CHECK(LibKernel::Memory::g_plain.size() == before + 1); // (room for all below: nothing is allocated at a flip)
+		// The tables the title wrote until the flip: the middle of the view gets most of the picture.
+		auto tables = std::make_shared<Hmd2::SpreadTables>();
+		for (int eye = 0; eye < 2; eye++) {
+			for (auto* table: {&tables->columns[eye], &tables->rows[eye]}) {
+				for (int i = 0; i < 1000; i++) {
+					const double s = (i + 0.5) / 500.0 - 1.0;
+					table->push_back(static_cast<float>(0.5 + 0.5 * (1.3 * s - 0.3 * s * s * s)));
+				}
+			}
+		}
+		eyes.spread     = tables;
+		Hmd2::g_given   = eyes;
+		auto&      copy = Graphics::NativeGpu::g_copied;
+		const auto flip = [&] {
+			uint64_t request          = 0;
+			copy                      = {};
+			Vr::g_tables              = nullptr;
+			Graphics::g_headset_frame = Graphics::HeadsetPicture::None;
+			CHECK(ReserveFlipRequest(g_driver->State(), port, index, VIDEO_OUT_FLIP_MODE_VSYNC, 7, FlipRequestSource::Cpu, request) == 0);
+			(void)g_driver->PrepareFlip(request, *reinterpret_cast<Graphics::CommandBuffer*>(g_nothing));
+			CHECK(LibKernel::Memory::g_plain.size() == before + 1);
+		};
+		const auto over = [&] { // the layers, for the picture that was copied
+			const auto& p = copy.picture;
+			CHECK(copy.layers.size() == 2 && Graphics::NativeGpu::ValidEyeLayers(copy.layers));
+			const uint32_t eye = p.plain.width / 2;
+			CHECK(copy.places.size() == 2 * (size_t {eye} + p.plain.height) && (p.layers_at & 255u) == 0 && p.layers_at >= p.plain.plain + size_t {p.plain.width} * p.plain.height * 4 &&
+			      p.layers_at >= p.map_at + copy.map.size() * sizeof(float) &&
+			      p.layers_at + Graphics::NativeGpu::EyeLayersRoom(eye, p.plain.height) <= p.plain.plain + p.plain.size);
+			CHECK(!copy.layers[0].in_eye && copy.layers[0].blend == Graphics::NativeGpu::EyeLayerBlend::Add && copy.layers[1].in_eye && copy.layers[1].eyes[1].part[0] == 2000);
+			CHECK((copy.layers[0].eyes[0].texture[1] >> 20u & 0x1ffu) == 56u);                      // sRGB is read as it lies in memory
+			CHECK(std::abs(copy.layers[0].eyes[0].map[2] - (0.5f - 0.03f / 3.2f)) < 1e-6f && std::abs(copy.layers[0].eyes[1].map[2] - (0.5f + 0.03f / 3.2f)) < 1e-6f); // each eye from its place
+			CHECK(copy.layers[1].eyes[1].map[0] == 0.5f && copy.layers[1].eyes[1].map[2] == 0.5f);
+			// The left edge of the left eye looks to its temple, of the right one to its nose; the top row up.
+			const auto* right = copy.places.data() + eye + p.plain.height;
+			CHECK(std::abs(copy.places[0].tangent + 1.376f) < 0.02f && std::abs(right[0].tangent + 0.839f) < 0.02f && std::abs(right[eye - 1].tangent - 1.376f) < 0.02f);
+			CHECK(std::abs(copy.places[eye].tangent - 1.0f) < 0.02f && std::abs(right[eye + p.plain.height - 1].tangent + 1.1f) < 0.02f);
+		};
+		// For the app: as the title drew it, the tables beside it.
+		Vr::g_spreads_out = true;
+		Vr::g_eye_size    = {};
+		flip();
+		CHECK(copy.eyes.size() == 1 && copy.eyes[0] == eyes.textures[0] && copy.picture.width == width && copy.picture.plain.width == width && copy.picture.plain.height == height && copy.map.empty());
+		CHECK(Vr::g_tables == tables && Graphics::g_headset_frame == Graphics::HeadsetPicture::SideBySide);
+		over();
+		CHECK(copy.places[1000].width < 0.8f * 2.215f / 2000.0f && copy.places[0].width > 2.0f * 2.215f / 2000.0f && std::abs(copy.places[500].place - 500.5f / 2000.0f) < 1e-6f); // squeezed
+		// Without one: spread out here, one eye after the other, at the size the headset asks for.
+		Vr::g_spreads_out = false;
+		for (const auto size: {vk::Extent2D {}, vk::Extent2D {1500, 1600}}) {
+			Vr::g_eye_size   = size;
+			const uint32_t w = size.width != 0 ? size.width : width / 2, h = size.height != 0 ? size.height : height;
+			flip();
+			CHECK(copy.eyes.size() == 2 && copy.eyes[0] == eyes.textures[0] && copy.eyes[1] == eyes.textures[0] && copy.picture.width == w && copy.picture.plain.width == 2 * w && copy.picture.plain.height == h);
+			CHECK(copy.map.size() == 2 * (size_t {w} + h) && copy.map[0] < 0.001f && copy.map[w - 1] > 0.499f && copy.map[w - 1] <= 0.5f && copy.map[w + h] >= 0.5f && copy.map[w + h + w - 1] > 0.999f);
+			CHECK(Vr::g_tables == nullptr);
+			over();
+			CHECK(std::abs(copy.places[w / 2].width - 2.215f / static_cast<float>(w)) < 1e-5f && std::abs(copy.places[w / 4].place - 2.0f * copy.map[w / 4]) < 1e-3f);
+		}
+		// One layer: as before, and nothing is worked out for more.
+		Hmd2::g_given.layer_count = 0;
+		flip();
+		CHECK(copy.eyes.size() == 2 && copy.layers.empty() && copy.places.empty() && copy.picture.layers_at == 0);
+		// A copy that fails is black, for the headset too.
+		CHECK(Vr::g_black == 0);
+		Graphics::NativeGpu::g_copy_fails = "a test";
+		flip();
+		CHECK(Vr::g_black == 1 && Graphics::g_headset_frame == Graphics::HeadsetPicture::None);
+		Graphics::NativeGpu::g_copy_fails = nullptr;
+		CHECK(g_driver->State().Close(port));
+		Vr::g_eye_size = {};
+	};
+	(void)Play(w, PaceMode::Midway);
+	CHECK(asked == 1);
+	// The room for layers is only there for a buffer that has some.
+	auto one = Hmd2::g_registered;
+	CHECK(HeadsetLayersRoom(one) == 256 + Graphics::NativeGpu::EyeLayersRoom(2000, 2040));
+	one.layer_count = 0;
+	CHECK(HeadsetLayersRoom(one) == 0);
+	one             = Hmd2::g_registered;
+	one.stereo      = false;
+	CHECK(HeadsetLayersRoom(one) == 0);
+}
+
 // With VRR a port's flips are due by its own vblank rate, not by the fastest port's.
 void PortsOfTwoRates() {
 	g_case = "ports of two rates";
@@ -992,6 +1164,7 @@ int main() {
 	HeadsetPort();
 	PortsOfTwoRates();
 	HeadsetPlainCopies();
+	HeadsetFlips();
 	std::puts("VideoOutTitleTests: ok");
 	return 0;
 }
