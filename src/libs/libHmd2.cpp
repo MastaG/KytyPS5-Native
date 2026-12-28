@@ -651,7 +651,7 @@ static void ReadSpread(ReprojectionPicture& picture) {
 		}
 	}
 	if (there) {
-		picture.spread = ReadSpreadTables(*picture.spread_from, &problem, picture.stereo && picture.count == 1);
+		picture.spread = ReadSpreadTables(*picture.spread_from, &problem);
 	} else {
 		problem = "foveation tables whose memory is gone: the picture stays as it was drawn";
 	}

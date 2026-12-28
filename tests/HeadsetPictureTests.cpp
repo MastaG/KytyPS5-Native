@@ -376,28 +376,22 @@ void SpreadSideBySide() {
 	ReprojectionPicture p;
 	const auto          s = source();
 	CHECK(ReadReprojectionPicture(s.layerType, s.data, p, &why) && p.count == 1 && p.stereo && p.width == 2400);
-	// Columns counted over the eye's half, and over the whole texture: the same places.
+	// The columns are counted over the eye's half.
 	const auto near = [](float a, float b) { return std::abs(a - b) < 1e-5f; };
-	for (const bool whole: {false, true}) {
-		if (whole) {
-			for (int i = 0; i < 64; i++) {
-				memory[0][i] *= 0.5f;
-				memory[2][i] = 0.5f + memory[2][i] * 0.5f;
-			}
-		}
-		why      = nullptr;
-		p.spread = ReadSpreadTables(*found, &why, true);
-		CHECK(p.spread != nullptr && why == nullptr);
-		if (p.spread == nullptr) {
-			return;
-		}
-		CHECK(near(p.spread->columns[0][63], 1.0f) && near(p.spread->columns[1][0], 0.0f) && near(p.spread->columns[1][21], 21.0f / 63.0f) && near(p.spread->rows[1][63], 1.0f));
-		const auto two = SeparateEyes(p);
-		CHECK(two.count == 2 && two.width == 1200 && two.height == p.height && two.textures[1] == two.textures[0] && two.stereo);
-		CHECK(near(two.spread->columns[0][0], 0.0f) && near(two.spread->columns[0][63], 0.5f) && near(two.spread->columns[1][0], 0.5f) && near(two.spread->columns[1][63], 1.0f));
-		CHECK(two.spread->rows[0] == p.spread->rows[0] && p.count == 1 && near(p.spread->columns[0][63], 1.0f)); // (the picture itself is as it was)
+	p.spread        = ReadSpreadTables(*found, &why);
+	CHECK(p.spread != nullptr && why == nullptr);
+	if (p.spread == nullptr) {
+		return;
 	}
-	CHECK(ReadSpreadTables(*found, &why) == nullptr); // eyes with a texture each: half of one is no table
+	CHECK(near(p.spread->columns[0][63], 1.0f) && near(p.spread->columns[1][0], 0.0f) && near(p.spread->columns[1][21], 21.0f / 63.0f) && near(p.spread->rows[1][63], 1.0f));
+	const auto two = SeparateEyes(p);
+	CHECK(two.count == 2 && two.width == 1200 && two.height == p.height && two.textures[1] == two.textures[0] && two.stereo);
+	CHECK(near(two.spread->columns[0][0], 0.0f) && near(two.spread->columns[0][63], 0.5f) && near(two.spread->columns[1][0], 0.5f) && near(two.spread->columns[1][63], 1.0f));
+	CHECK(two.spread->rows[0] == p.spread->rows[0] && p.count == 1 && near(p.spread->columns[0][63], 1.0f)); // (the picture itself is as it was)
+	for (int i = 0; i < 64; i++) {
+		memory[0][i] *= 0.5f;
+	}
+	CHECK(ReadSpreadTables(*found, &why) == nullptr && why != nullptr); // half of the eye is no table
 	// Nothing to take apart.
 	p.spread = nullptr;
 	CHECK(SeparateEyes(p).count == 1 && SeparateEyes(p).width == 2400);

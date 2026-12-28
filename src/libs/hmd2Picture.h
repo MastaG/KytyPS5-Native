@@ -254,19 +254,12 @@ inline void ResampleSpreadTable(std::span<const float> table, std::span<float> o
 
 // Their values, once the picture is drawn. A title uses the same tables again some pictures later (PPSA01317: three), so
 // they are read when it flips: before, they still hold those of an earlier picture. Null, with the reason, when they are no
-// places in a texture. The columns are places in the eye's half where both eyes share a texture (`shared`); whether a title counts them
-// so or over the whole texture is not known for PPSA01556, and told by their extent.
-[[nodiscard]] inline std::shared_ptr<const SpreadTables> ReadSpreadTables(const SpreadSource& source, const char** why, bool shared = false) {
+// places in a texture. Where both eyes share a texture the columns are places in the eye's half, 0 to 1 over it: the shader PPSA01556 makes
+// them with divides by the width of the eye's own viewport.
+[[nodiscard]] inline std::shared_ptr<const SpreadTables> ReadSpreadTables(const SpreadSource& source, const char** why) {
 	auto tables = std::make_shared<SpreadTables>();
 	for (size_t eye = 0; eye < 2; eye++) {
-		auto& columns = tables->columns[eye];
-		columns.assign(source.at[eye][0].begin(), source.at[eye][0].end());
-		const float from = 0.5f * static_cast<float>(eye);
-		if (shared && !columns.empty() && columns.front() >= from - 0.001f && columns.back() <= from + 0.501f) {
-			for (float& at: columns) {
-				at = std::clamp((at - from) * 2.0f, 0.0f, 1.0f);
-			}
-		}
+		tables->columns[eye].assign(source.at[eye][0].begin(), source.at[eye][0].end());
 		tables->rows[eye].assign(source.at[eye][1].begin(), source.at[eye][1].end());
 		if (!ValidSpreadTable(tables->columns[eye]) || !ValidSpreadTable(tables->rows[eye])) {
 			*why = "foveation tables without sense: the picture stays as it was drawn";
