@@ -317,13 +317,13 @@ AUDIO_DIR = os.path.join(CONFIG_DIR, "audio")
 # file, and the one for every game. Without either the wrapper takes Steam's language from the shortcut.
 LANGUAGE_DIR = os.path.join(CONFIG_DIR, "language")
 LANGUAGE_DEFAULT = os.path.join(CONFIG_DIR, "language-default")
-# Whether a game finds a VR headset when one comes (the wrapper's --vr and KYTY_VR_LINK), vr/<title id>: "automatic" or
+# Whether a game finds a VR headset when one comes (the wrapper's --vr), vr/<title id>: "automatic" or
 # "off"; no file is automatic for a game that supports VR, "on" is what automatic was called before. The Home menu's
 # "VR headset" row writes it too.
 VR_DIR = os.path.join(CONFIG_DIR, "vr")
 VR_MODES = ("off", "automatic")
-# KytyLink, for the whole system: "on", or no file for off. Until there is a service the wrapper opens the link with a game
-# whose VR headset row is not off.
+# KytyLink, for the whole system: "on", or no file for off. Until there is a service each game listens itself (the
+# wrapper's KYTY_KYTYLINK=1).
 KYTYLINK = os.path.join(CONFIG_DIR, "kytylink")
 KYTYLINK_LIBRARY = "libpyrowave-shared.so.1"  # the codec of its pictures, not in every Kyty (docs/VR.md)
 # The in-game menu's choices, ~/.config/KytyPS5-Native/menu/<title id>: KYTY_UPSCALER, KYTY_FRAMEGEN and
@@ -2300,8 +2300,10 @@ def _kytylink_library():
 
 
 def _vr_link(tid):
-    """Whether the wrapper lets this game look for a headset: KytyLink, or a KYTY_VR_LINK of the env files, which wins over it."""
-    return _kytylink_on() or any(_keys_read(p).get("KYTY_VR_LINK") for p in (os.path.join(ENV_DIR, tid), ENV_DEFAULT))
+    """Whether the wrapper lets this game look for a headset: KytyLink, where the env files have a word of their own, or their KYTY_VR_LINK."""
+    own = [_keys_read(p) for p in (os.path.join(ENV_DIR, tid), ENV_DEFAULT)]
+    link = next((k["KYTY_KYTYLINK"] for k in own if k.get("KYTY_KYTYLINK")), "1" if _kytylink_on() else "0")
+    return link == "1" or any(k.get("KYTY_VR_LINK") for k in own)
 
 
 def _vr_mode(tid):

@@ -265,7 +265,7 @@ grep -q headset "$f" && echo yes || echo no
         os.makedirs(main.ENV_DIR)
         link = lambda: main._vr_link(TID)
         for path in (os.path.join(main.ENV_DIR, TID), main.ENV_DEFAULT):
-            for text, there in (("KYTY_VR_LINK=41234\n", True), ("KYTY_VR_LINK=0\n", True), ("KYTY_VR_LINK=\n", False), ("# KYTY_VR_LINK=1\n", False)):
+            for text, there in (("KYTY_VR_LINK=41234\n", True), ("KYTY_VR_LINK=0\n", True), ("KYTY_VR_LINK=\n", False), ("# KYTY_VR_LINK=1\n", False), ("KYTY_KYTYLINK=1\n", True), ("KYTY_KYTYLINK=0\n", False)):
                 with open(path, "w") as f:
                     f.write(text)
                 self.assertIs(link(), there, (path, text))

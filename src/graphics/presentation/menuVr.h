@@ -52,7 +52,7 @@ struct Start {
 	bool   launcher; // since the launcher's own arguments have --vr, whatever the setting says: the next one may, too
 };
 
-// vr_link: KYTY_VR_LINK. launcher: KYTY_VR_LAUNCHER, set where the rest does not tell it.
+// vr_link: "1" with KytyLink, else KYTY_VR_LINK. launcher: KYTY_VR_LAUNCHER, set where the rest does not tell it.
 [[nodiscard]] inline Start Started(bool vr, const char* vr_setting, const char* vr_link, const char* launcher) {
 	const auto setting = FromWord(vr_setting != nullptr ? vr_setting : "");
 	const bool link    = setting == Choice::Off || (vr_link != nullptr && vr_link[0] != '\0');

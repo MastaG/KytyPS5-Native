@@ -2043,7 +2043,8 @@ void CloseMenu() {
 }
 
 MenuVr::Start VrStart() {
-	return MenuVr::Started(Config::VrEnabled(), std::getenv("KYTY_VR_SETTING"), std::getenv("KYTY_VR_LINK"), std::getenv("KYTY_VR_LAUNCHER"));
+	const char* link = std::getenv("KYTY_KYTYLINK");
+	return MenuVr::Started(Config::VrEnabled(), std::getenv("KYTY_VR_SETTING"), link != nullptr && std::strcmp(link, "1") == 0 ? link : std::getenv("KYTY_VR_LINK"), std::getenv("KYTY_VR_LAUNCHER"));
 }
 
 MenuVr::State VrState(const std::filesystem::path& file) {
