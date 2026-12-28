@@ -33,6 +33,9 @@ struct HeadsetShared {
 	HeadsetClock      clock;
 	HeadsetShake      shake;
 	uint32_t          recentred = 0; // so often did the player ask for it
+	uint32_t          heard     = 0; // which press or move is the last in `input`, by any number of the source's; 0: it does not count them
+	uint32_t          read      = 0; // and in what the title has read,
+	uint64_t          read_us   = 0; // then (steady_clock)
 
 	// GPU thread: the reading and the field of view the next picture was drawn for (PictureHead).
 	std::optional<HeadReading>                picture_head;

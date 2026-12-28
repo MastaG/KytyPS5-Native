@@ -6,6 +6,7 @@
 #include "libs/padMix.h"
 #include "libs/virtualPad.h"
 
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
@@ -27,6 +28,14 @@ public:
 		VibrateHand(1, static_cast<float>(high) / 65535.0f);
 	}
 
+	void WasRead() override {
+		auto&           g = Shared();
+		std::lock_guard lock(g.input_mutex);
+		if (g.read != g.heard) {
+			g.read    = g.heard;
+			g.read_us = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+		}
+	}
 	[[nodiscard]] Facts Now() const override {
 		auto&           g = Shared();
 		std::lock_guard lock(g.input_mutex);

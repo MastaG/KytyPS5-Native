@@ -53,6 +53,7 @@ public:
 	void                    Motors(uint16_t low, uint16_t high) override;
 	void                    Light(uint8_t red, uint8_t green, uint8_t blue) override;
 	void                    Effect(std::span<const uint8_t> bytes) override;
+	void                    WasRead() override;
 	[[nodiscard]] int       Seat() const override { return m_number + 1; }
 	[[nodiscard]] Facts     Now() const override;
 	bool                    Play(Port port, const void* source, std::span<const float> stereo, uint32_t rate) override;
@@ -71,7 +72,7 @@ private:
 	const uint32_t        m_plugged; // HostPad::plugged: a pad that got the same number has another
 	std::atomic<uint32_t> m_can;
 	std::atomic<int>      m_battery {-1};
-
+	std::atomic<uint32_t> m_heard {0}, m_read {0}; // HostPad::heard_us of the last look, and of what the title has read
 
 	// The thread that reads the pads.
 	uint32_t m_moved_before = 0; // the app's clock, which begins again after 71 minutes

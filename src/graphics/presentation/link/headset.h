@@ -52,6 +52,7 @@ private:
 	Hands               m_hands;
 	uint32_t            m_described = 0; // HostPad::described of the controllers, for the log
 	uint32_t            m_recentred = 0;
+	uint32_t            m_read      = 0; // HeadsetShared::read, as the session was told
 	bool                m_first     = true;
 };
 

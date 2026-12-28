@@ -231,6 +231,46 @@ Vr::LinkStatus Host::Status() {
 	return m_connection != 0 ? Vr::LinkStatus {Kind::Connected, m_app} : Vr::LinkStatus {Kind::Ready, {}};
 }
 
+std::optional<Figures> Host::Seen() {
+	const auto status = m_session.Status();
+	if (status.connection == 0) {
+		return std::nullopt;
+	}
+	using Reason     = KytyLink::RateControl::Reason;
+	const auto times = [](const std::optional<KytyLink::Times>& t) { return t ? std::optional(Times {t->middle_us, t->worst_us}) : std::nullopt; };
+	const auto coded = m_pictures.Uncoded();
+	Figures    f;
+	f.input          = times(status.input);
+	f.encode         = times(status.encode);
+	f.network        = times(status.network);
+	f.kbit           = status.kbit;
+	f.quality        = status.quality;
+	f.short_of       = status.why == Reason::AsAsked ? Figures::Short::No : status.why == Reason::AppRoom ? Figures::Short::Device : status.why == Reason::HostRoom ? Figures::Short::Game : Figures::Short::Network;
+	f.reason         = status.rate;
+	f.dropped        = {.uncoded = coded.last_second, .left_out = status.left_out};
+	f.dropped_in_all = {.uncoded = coded.in_all, .left_out = status.in_all.left_out, .lost = status.in_all.lost, .late = status.in_all.late};
+	f.spare          = status.spare;
+	f.spare_in_all   = status.in_all.spare;
+	f.width          = status.agreed.width;
+	f.height         = status.agreed.height;
+	if (const auto& says = status.app_says) {
+		f.app_says       = true;
+		f.display        = times(says->display);
+		f.total          = times(says->total);
+		f.dropped.lost   = says->lost;
+		f.dropped.late   = says->late;
+		f.spare += says->spare;
+		f.damaged        = says->damaged;
+		f.longest_gap_us = says->longest_gap_us;
+		f.sound_gaps     = says->sound_gaps;
+		f.shown          = says->shown;
+		if (status.agreed.eyes && says->headset) {
+			f.headset = {.per_second = static_cast<uint32_t>((uint64_t {says->headset->frames} * 1000000 + says->period_us / 2) / says->period_us), .pose = times(says->headset->pose)};
+		}
+	}
+	return f;
+}
+
 // ---- The session's threads
 
 void Host::Told(void* self, KytyLink::HostNews what) {

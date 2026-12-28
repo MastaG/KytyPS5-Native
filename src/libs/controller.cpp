@@ -10,6 +10,7 @@
 #include <vector>
 #include "common/assert.h"
 #include "common/common.h"
+#include "common/debugCounters.h"
 #include "common/dipRecorder.h"
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
@@ -2492,6 +2493,19 @@ int KYTY_SYSV_ABI PadIsRemoteController(int handle, bool* is_remote) {
 	return OK;
 }
 
+// How long a press takes from KytyLink's app to the title is on the performance overlay: an app's pad, or a headset's two controllers, hears that it was read.
+static void TellFarPads(int handle) {
+	if (FarPads::g_count.load(std::memory_order_relaxed) == 0 || !Common::DebugCounters::Enabled()) {
+		return;
+	}
+	if (const auto pad = FarPads::Find(PlayerForHandle(handle)->GetActiveControllerId()); pad != nullptr) {
+		pad->WasRead();
+	}
+	if (const auto hands = PadVrHand(handle) >= 0 ? FarPads::Find(g_headset_pad) : nullptr; hands != nullptr) {
+		hands->WasRead();
+	}
+}
+
 int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
 	PRINT_NAME();
 	const Common::DipRecorder::Scope dip(Common::DipRecorder::Kind::Pad, 500, Common::DipRecorder::Name("PadReadState"));
@@ -2515,6 +2529,7 @@ int KYTY_SYSV_ABI PadReadState(int handle, PadData* data) {
 	}
 
 	pad_fill_data(data, state, connected, connected_count);
+	TellFarPads(handle);
 
 	return OK;
 }
@@ -2553,6 +2568,7 @@ int KYTY_SYSV_ABI PadRead(int handle, PadData* data, int num) {
 	for (int i = 0; i < ret_num; i++) {
 		pad_fill_data(&data[i], states[i], connected, connected_count);
 	}
+	TellFarPads(handle);
 
 	return ret_num;
 }

@@ -4,6 +4,7 @@
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/link/host.h"
 #include "graphics/presentation/link/linkedDevices.h"
+#include "graphics/presentation/linkFigures.h"
 
 #include <atomic>
 #include <chrono>
@@ -51,6 +52,11 @@ bool StopWithin(int ms, bool goes_on) {
 Vr::LinkStatus Status() {
 	auto* host = g_host.load();
 	return !On() ? Vr::LinkStatus {} : host != nullptr ? host->Status() : Vr::LinkStatus {Vr::LinkStatus::Kind::NotRunning, {}};
+}
+
+std::optional<Figures> GetFigures() {
+	auto* host = g_host.load();
+	return host != nullptr ? host->Seen() : std::nullopt;
 }
 
 void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& scheduler, Graphics::Presenter::Frame& main, const Graphics::Presenter::Layer& over) {

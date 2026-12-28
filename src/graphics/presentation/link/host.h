@@ -6,6 +6,7 @@
 #include "graphics/presentation/link/pairing.h"
 #include "graphics/presentation/link/pictureSource.h"
 #include "graphics/presentation/link/settings.h"
+#include "graphics/presentation/linkFigures.h"
 #include "session/announcer.h"
 #include "session/hostSession.h"
 
@@ -14,6 +15,7 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -34,6 +36,7 @@ public:
 	void End(bool goes_on = false);
 
 	[[nodiscard]] Vr::LinkStatus                      Status();
+	[[nodiscard]] std::optional<Figures>              Seen(); // GetFigures
 	[[nodiscard]] PictureSource&                      Pictures() { return m_pictures; }
 	[[nodiscard]] std::shared_ptr<Vr::HeadsetOverlay> Overlay();
 

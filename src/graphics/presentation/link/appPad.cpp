@@ -131,6 +131,7 @@ Controller::FarPadState AppPad::Look() {
 		out.motion     = {.at_us = m_moved_us, .gyro = s.motion->gyro, .acceleration = s.motion->acceleration};
 	}
 	m_battery = s.battery ? s.battery->percent : -1;
+	m_heard   = pad.heard_us;
 	m_last    = out;
 	return out;
 }
@@ -194,6 +195,17 @@ void AppPad::Effect(std::span<const uint8_t> bytes) {
 }
 
 // ---- For Kyty
+
+void AppPad::WasRead() {
+	const uint32_t heard = m_heard.load(std::memory_order_relaxed);
+	if (m_read.exchange(heard, std::memory_order_relaxed) == heard) {
+		return;
+	}
+	std::lock_guard lock(m_mutex);
+	if (!m_over) {
+		m_pads.WasRead(NowUs(), m_number, heard);
+	}
+}
 
 Controller::FarPad::Facts AppPad::Now() const {
 	return {.speaker = Can(PAD_SPEAKER | PAD_HEADPHONES), .battery = m_battery};

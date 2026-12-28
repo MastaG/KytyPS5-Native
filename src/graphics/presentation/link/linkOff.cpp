@@ -1,6 +1,7 @@
 // For a build without KytyLink's library (CMakeLists.txt, KYTY_KYTYLINK). When it is asked for, the log and the menu say that it is not there.
 #include "common/logging/log.h"
 #include "graphics/presentation/headsetOverlay.h"
+#include "graphics/presentation/linkFigures.h"
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/linkedDevices.h"
 #include "graphics/presentation/link/settings.h"
@@ -25,5 +26,6 @@ NewDevices GetNewDevices() { return {}; }
 void LetAsk(bool) {}
 void TurnAway() {}
 std::shared_ptr<Vr::HeadsetOverlay> Overlay() { return nullptr; }
+std::optional<Figures> GetFigures() { return std::nullopt; }
 
 } // namespace Libs::Link

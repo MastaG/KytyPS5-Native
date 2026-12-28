@@ -129,6 +129,7 @@ PictureSource::Slot* PictureSource::Take(const KytyLink::PictureWanted& wanted, 
 		slot.facts.coded_height = m_made.height;
 		return &slot;
 	}
+	m_missed++; // (all three are with the coder or on their way to it)
 	return nullptr;
 }
 
@@ -142,6 +143,7 @@ void PictureSource::Finish(vk::CommandBuffer command, Slot& slot, MasterSemaphor
 	     VK_QUEUE_FAMILY_EXTERNAL);
 	slot.semaphore = &semaphore;
 	slot.tick      = semaphore.CurrentTick();
+	m_missed += m_latest >= 0 ? 1 : 0; // that one had waited for its turn, and has lost it
 	m_latest       = static_cast<int>(&slot - m_slots.data());
 	m_news.notify_all();
 }
@@ -173,12 +175,13 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	if (!m_open || (main.serial <= m_screen_done && !m_ask.Is())) {
 		return;
 	}
-	const auto wanted = m_session.NextPicture(now);
+	const auto wanted = m_session.NextPicture(now, main.serial == std::exchange(m_screen_asked, main.serial));
 	Slot*      slot   = wanted.connection != 0 ? Take(wanted, scheduler.GetMasterSemaphore()) : nullptr;
 	if (slot == nullptr) {
 		m_ask.Refused(now);
 		return;
 	}
+	slot->ready_us   = now;
 	const auto cmd   = command.Handle();
 	const Size shown = FitInside(from, m_made, false);
 	main.EnsureView(m_graphics);
@@ -249,6 +252,7 @@ void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool f
 	if (slot == nullptr) {
 		return;
 	}
+	slot->ready_us = now;
 	const auto cmd = command.Handle();
 	auto&      f   = slot->facts;
 	if (frame == nullptr) {
@@ -384,6 +388,9 @@ void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const
 	m_failed     = 0;
 	m_sent_at    = NowUs();
 	m_coded = m_code_us = m_code_most_us = 0;
+	m_missed = m_missed_before = 0;
+	m_missed_lately            = 0;
+	m_missed_from              = m_sent_at;
 	m_two_eyes                           = app.two_eyes && m_settings.eyes;
 	m_eyes_at                            = 0;
 	{
@@ -391,7 +398,7 @@ void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const
 		m_most        = {};
 		m_refused     = {};
 		m_need        = {agreed.width, agreed.height};
-		m_screen_done = 0;
+		m_screen_done = m_screen_asked = 0;
 		m_effects     = true;
 		m_open        = true;
 	}
@@ -401,6 +408,11 @@ void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const
 PictureSource::Served PictureSource::Serve(std::string& why) {
 	Size need;
 	int  index = -1;
+	if (const auto now = NowUs(); now - m_missed_from >= 1000000) {
+		const uint64_t missed = m_missed;
+		m_missed_lately       = static_cast<uint32_t>(missed - std::exchange(m_missed_before, missed));
+		m_missed_from         = now;
+	}
 	{
 		std::unique_lock lock(m_mutex);
 		m_news.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_wake || m_need != Size {} || m_latest >= 0; });
@@ -438,12 +450,12 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 		const auto now   = NowUs();
 		m_failed         = ok ? 0 : m_failed + 1;
 		if (ok) {
-			slot.facts.code_us = static_cast<uint32_t>(now - begun);
+			slot.facts.code_us = static_cast<uint32_t>(now - slot.ready_us);
 			m_sent_at          = now;
 			if (m_session.SendPicture(now, slot.wanted, slot.facts, slot.tables, coded) == KytyLink::PictureSent::Wrong && !std::exchange(m_told, true)) {
 				Log::WriteToConsoleAndLog("KytyLink: a picture was not taken: its facts or packets cannot be\n");
 			}
-			m_code_us += now - begun;
+			m_code_us += now - begun; // (the coder alone)
 			m_code_most_us = std::max(m_code_most_us, now - begun);
 			if (++m_coded % 3600 == 0) {
 				LOGF("KytyLink: %llu pictures, coding takes %.2f ms on average, %.2f at most\n", static_cast<unsigned long long>(m_coded), static_cast<double>(m_code_us) / 3600000.0,
@@ -452,6 +464,7 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 			}
 		}
 	}
+	m_missed += ok ? 0 : 1;
 	{
 		std::lock_guard lock(m_mutex);
 		m_held = -1;

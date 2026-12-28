@@ -48,6 +48,8 @@ public:
 
 	// ---- For Kyty. Any thread, and none of it waits.
 
+	// The title has read what the last Look gave: for how long a press takes to it. Often, and only while the performance overlay is on.
+	virtual void WasRead() {}
 	// The same number for the pad that comes back after a lost connection, which SDL gives another id; 0: not known.
 	[[nodiscard]] virtual int Seat() const { return 0; }
 	struct Facts {

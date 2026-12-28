@@ -7,6 +7,7 @@
 // secret file (docs/KYTYLINK.md): it says where it listens and waits. It wants PyroWave's own library beside it. "watch" is
 // the other end of a real title: Watch, below.
 #include "LinkStandInCodec.h"
+#include "common/debugCounters.h"
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
 #include "common/subsystems.h"
@@ -25,6 +26,7 @@
 #include "graphics/presentation/link/linkedDevices.h"
 #include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/settings.h"
+#include "graphics/presentation/linkFigures.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
@@ -675,6 +677,62 @@ void Flat(Gpu& gpu) {
 }
 
 // A device that is new here: it finds this machine, gets in by a code on the TV and then by its key, until the menu unpairs it.
+// How the title is seen at the app, as the performance overlay is told (linkFigures.h): there while the app is, right in what was arranged, and gone with it.
+void AsItIsSeen(Gpu& gpu) {
+	CHECK(!Link::GetFigures());
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.Begin();
+	CHECK(Within(5000, [&] { return title.drawn > 30; }) && !Link::GetFigures());
+	App app;
+	app.can = {.width = 640, .height = 360};
+	app.session.Player().Refreshes(16667);
+	app.Connect();
+	CHECK(app.Until([&] { return app.facts.flat_width == 640; }));
+	CHECK(Link::GetFigures());
+	// Shown a moment after each came.
+	const auto shows = [&](const std::function<bool(const Link::Figures&)>& is, int ms = 6000) {
+		for (const auto until = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < until;) {
+			app.session.Player().Wait(NowUs() + 5000);
+			if (const auto* p = app.session.Player().TakePicture(NowUs(), NowUs() + 16667); p != nullptr) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(3));
+				app.session.Player().Shown(p->number, NowUs());
+			}
+			if (const auto f = Link::GetFigures(); f && is(*f)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	Link::Figures seen;
+	const auto    all = [&](const Link::Figures& f) {
+        seen = f;
+        return f.app_says && f.encode && f.network && f.display && f.total && f.shown > 10 && f.quality != 0;
+	};
+	CHECK(shows(all));
+	std::printf("LinkHostTests: encode %.1f ms, network %.1f, display %.1f, total %.1f; %u kbit/s, quality %u %%, %u shown, not coded %llu, left out %llu, lost %llu, late %llu (on this device)\n",
+	            seen.encode->middle_us / 1000.0, seen.network->middle_us / 1000.0, seen.display->middle_us / 1000.0, seen.total->middle_us / 1000.0, seen.kbit, seen.quality, seen.shown,
+	            static_cast<unsigned long long>(seen.dropped.uncoded), static_cast<unsigned long long>(seen.dropped.left_out), static_cast<unsigned long long>(seen.dropped.lost),
+	            static_cast<unsigned long long>(seen.dropped.late));
+	CHECK(seen.display->middle_us >= 3000 && seen.display->middle_us < 30000 && seen.encode->worst_us >= seen.encode->middle_us && seen.width == 640 && seen.height == 360 && !seen.headset && !seen.input);
+	CHECK(seen.total->middle_us > seen.network->middle_us && seen.total->worst_us >= seen.encode->middle_us + 3000);
+	if (app.takes_ms != nullptr) { // a coder that takes two and a half pictures' time: what it does not get to is counted, and as its fault
+		*app.takes_ms = 40;
+		CHECK(shows([&](const Link::Figures& f) { return all(f) && f.dropped.uncoded >= 20 && f.encode->middle_us >= 40000 && f.dropped.lost + f.dropped.late < f.dropped.uncoded; }));
+		CHECK(seen.dropped_in_all.uncoded >= seen.dropped.uncoded);
+		*app.takes_ms = 0;
+	}
+	title.rate = 120; // more than the app shows: no fault
+	CHECK(shows([&](const Link::Figures& f) { return f.spare > 30 && f.spare_in_all >= f.spare; }, 12000));
+	title.still = true; // the picture that stands still goes out now and then, and none is missed
+	CHECK(shows([&](const Link::Figures& f) { return f.shown <= 2 && f.dropped.All() == 0 && f.spare == 0 && f.longest_gap_us > 500000; }, 12000));
+	app.session.Disconnect();
+	CHECK(Within(3000, [] { return !Link::GetFigures(); }));
+	Link::Stop();
+	CHECK(!Link::GetFigures());
+	title.End();
+}
+
 void ByACode(Gpu& gpu) {
 	using May = Link::NewDevices::May;
 	App                 app;
@@ -946,6 +1004,15 @@ void InTheHeadset(Gpu& gpu) {
 	for (int i = 0; i < 30; i++) {
 		CHECK(app.Next() && app.facts.eye_width == 960); // none of them
 	}
+	Link::Figures vr; // the headset's own pictures, and how old the head was in the title's
+	CHECK(Within(5000, [&] {
+		if (const auto* p = app.session.Player().TakePicture(NowUs(), NowUs() + 11000); p != nullptr) {
+			app.session.Player().Shown(p->number, NowUs());
+		}
+		vr = Link::GetFigures().value_or(Link::Figures {});
+		return vr.headset && vr.headset->pose && vr.headset->per_second > 30;
+	}));
+	CHECK(vr.headset->per_second < 100 && vr.headset->pose->middle_us > 1000 && vr.headset->pose->middle_us < 1000000 && vr.width == 1920 && vr.height == 1000);
 	title.flat_eyes = true; // a menu of the title's in the headset: one picture for both
 	CHECK(app.Until([&] { return app.facts.flat_width == 960 && app.facts.flat_height == 1000 && app.facts.columns == 0; }));
 	title.flat_eyes = false;
@@ -1087,6 +1154,20 @@ void ThePads(Gpu& gpu) {
 	pads.State(0, first);
 	CHECK(until([&] { return Pad(1).buttons == Controller::PAD_BUTTON_CROSS && Controller::PadPlayer(ds) == 0; }));
 	CHECK(Controller::ActiveControllerHasPadSpeakerPort() && Controller::ActiveControllerHasVibrationPort());
+	// How long a press takes to the title: only while the overlay asks for it.
+	const auto pressed = [&](bool down) {
+		first.Set(PadButton::South, down);
+		pads.State(0, first);
+		CHECK(until([&] { return (Pad(1).buttons == Controller::PAD_BUTTON_CROSS) == down; }));
+	};
+	CHECK(!until([] { return Link::GetFigures()->input.has_value(); }, 1500));
+	Common::DebugCounters::SetEnabled(true);
+	pressed(false);
+	pressed(true);
+	CHECK(until([] { return Link::GetFigures()->input.has_value(); }));
+	std::printf("LinkHostTests: a press is with the title after %.1f ms, %.1f at worst\n", Link::GetFigures()->input->middle_us / 1000.0, Link::GetFigures()->input->worst_us / 1000.0);
+	CHECK(Link::GetFigures()->input->worst_us < 200000);
+	Common::DebugCounters::SetEnabled(false);
 	const int player3 = Config::GetPlayerUserId(2);
 	CHECK(Controller::PadJoin(xb, 2) && Controller::PadOpen(player3, 0, 0, nullptr) == 3);
 	first.Set(PadButton::South, false);
@@ -1199,10 +1280,14 @@ void ThePads(Gpu& gpu) {
 		}, ms);
 	};
 	CHECK(with([] { return Pad(1).connected && Controller::HeadsetPadId() > 0; }) && Controller::PadProfiles::PadKind(Controller::HeadsetPadId()) == "headset");
+	Common::DebugCounters::SetEnabled(true);
+	CHECK(!Link::GetFigures()->input);
 	hands.Set(PadButton::South, true);
 	hands.sticks[3] = -32768;
 	CHECK(with([] { return Pad(1).buttons == Controller::PAD_BUTTON_CROSS && Pad(1).right_stick_y == 0; }));
 	CHECK(Controller::PadSetVibration(1, reinterpret_cast<const Controller::PadVibrationParam*>(&one)) == 0);
+	CHECK(with([] { (void)Pad(1); return Link::GetFigures()->input.has_value(); }) && Link::GetFigures()->input->worst_us < 200000);
+	Common::DebugCounters::SetEnabled(false);
 	PadEffects shakes;
 	CHECK(with([&] {
 		while (pads.TakeEffects(4, shakes)) {}
@@ -1491,6 +1576,7 @@ int main(int argc, char** argv) {
 	}
 	ThePortIsTaken(gpu);
 	Flat(gpu);
+	AsItIsSeen(gpu);
 	ByACode(gpu);
 	NoRoom(gpu);
 	TakesNone(gpu);

@@ -44,7 +44,9 @@ void Headset::Look() {
 		m_described = pad.described;
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the headset's controllers: {} ({})\n", pad.about.name.data(), ProfileName(pad)));
 	}
-	auto& g = Vr::Shared();
+	auto&    g       = Vr::Shared();
+	uint32_t read    = 0;
+	uint64_t read_us = 0;
 	{
 		const auto&     s = headset.state;
 		std::lock_guard lock(g.input_mutex);
@@ -67,10 +69,17 @@ void Headset::Look() {
 		m_first     = false;
 		g.input[0]  = hands[0];
 		g.input[1]  = hands[1];
+		read        = g.read;
+		read_us     = g.read_us;
+		g.heard     = controllers ? pad.heard_us : 0;
 		g.come_back.Step(g.input); // (it is not new after a gap: a throttle held through it is still held)
 		Vr::SenseButtons(g.input);
 		g.input[0].at_ms = g.input[1].at_ms = g.clock.Step(g.state_ms);
 		Controller::g_headset_vibration_port.store(hands[0].connected || hands[1].connected, std::memory_order_relaxed);
+	}
+	if (controllers && read != m_read) { // (it changes here alone what there is to read: none is missed)
+		m_read = read;
+		m_pads.WasRead(read_us, number, read);
 	}
 	Vr::StepHeadsetGamepad();
 	if (said && headset.state.lenses) {

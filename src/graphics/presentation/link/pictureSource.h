@@ -58,6 +58,13 @@ public:
 	// Any thread: Serve returns soon.
 	void Wake();
 
+	// Pictures that were to go out and that the coder did not get to, or could not code. Any thread.
+	struct Missed {
+		uint32_t last_second = 0;
+		uint64_t in_all      = 0; // since the app came
+	};
+	[[nodiscard]] Missed Uncoded() const { return {m_missed_lately.load(std::memory_order_relaxed), m_missed.load(std::memory_order_relaxed)}; }
+
 	// What the title gives now, for the session's begin.
 	[[nodiscard]] KytyLink::HostOffer Offer();
 
@@ -67,7 +74,7 @@ private:
 		vk::ImageView                   view;
 		Graphics::MasterSemaphore*      semaphore = nullptr;
 		uint64_t                        tick      = 0;
-		uint64_t                        ready_us  = 0; // recorded
+		uint64_t                        ready_us  = 0; // recorded: the title's picture is finished then
 		KytyLink::PictureWanted         wanted;
 		KytyLink::PictureFacts          facts;
 		std::vector<uint16_t>           tables;
@@ -116,6 +123,7 @@ private:
 	Size                    m_need;      // others are wanted
 	Size                    m_refused;   // there was no memory for these
 	uint64_t                m_screen_done = 0; // Frame::serial of the last one that was taken
+	uint64_t                m_screen_asked = 0; // and of the last one that was offered
 	uint64_t                m_number = 0;
 	bool                    m_wake   = false;
 
@@ -126,6 +134,10 @@ private:
 	bool     m_told       = false; // that one was not taken
 	uint64_t m_sent_at    = 0;
 	uint64_t m_coded = 0, m_code_us = 0, m_code_most_us = 0;
+	uint64_t m_missed_from = 0, m_missed_before = 0; // of the second that runs
+
+	std::atomic<uint64_t> m_missed {0};
+	std::atomic<uint32_t> m_missed_lately {0};
 };
 
 } // namespace Libs::Link

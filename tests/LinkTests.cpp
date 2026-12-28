@@ -13,6 +13,7 @@
 #include "graphics/presentation/link/settings.h"
 #include "graphics/presentation/link/sizes.h"
 #include "graphics/presentation/link/sound.h"
+#include "graphics/presentation/linkFigures.h"
 #include "graphics/presentation/linkStatus.h"
 #include "session/appPairing.h"
 #include "session/appSession.h"
@@ -244,6 +245,76 @@ void Secret() {
 	put(other);
 	CHECK(ReadSecret(settings, secret, why) && secret.Is());
 	fs::remove_all(folder.parent_path());
+}
+
+// The word on the performance overlay for what keeps the title from being smooth at the app.
+void WhoIsToBlame() {
+	using enum Limit;
+	using Short = Figures::Short;
+	CHECK(LimitRule::OwnRate(59.9, 60) == 60 && LimitRule::OwnRate(45, 60) == 60 && LimitRule::OwnRate(30.2, 60) == 30 && LimitRule::OwnRate(28, 60) == 30 && LimitRule::OwnRate(40, 120) == 40 &&
+	      LimitRule::OwnRate(14, 60) == 15 && LimitRule::OwnRate(200, 60) == 60);
+	const auto step = [](LimitRule& rule, const Figures& f, double fps = 60, int seconds = 1) {
+		Limit limit = None;
+		for (int i = 0; i < seconds; i++) {
+			limit = rule.Step(f, fps, 60);
+		}
+		return limit;
+	};
+	const Figures well {.quality = 100};
+	Figures       weak = well, slow = well, busy = well, late = well, full = well;
+	weak.dropped.left_out = 2;
+	weak.dropped.lost     = 1;
+	slow.quality          = 60;
+	slow.short_of         = Short::Network;
+	busy.dropped.uncoded  = 5;
+	late.dropped.late     = 4;
+	full.quality          = 50;
+	full.short_of         = Short::Device;
+	{ // All is well: also with a title of 30, with one that stands still, and with what the app's screen has no time for.
+		LimitRule rule;
+		Figures   spare = well;
+		spare.spare     = 60;
+		CHECK(step(rule, well, 60, 10) == None && step(rule, well, 59.2, 10) == None && step(rule, well, 30, 10) == None && step(rule, well, 0, 10) == None && step(rule, spare, 120, 10) == None);
+	}
+	{ // Each of the three, by all that it is known by.
+		LimitRule rule;
+		CHECK(step(rule, weak) == Network && step(rule, well, 60, 4) == Network && step(rule, well) == None);
+		CHECK(step(rule, slow, 60, 2) == None && step(rule, slow) == Network);
+	}
+	for (const auto& [f, fps, limit]: {std::tuple {busy, 60.0, Game}, {well, 45.0, Game}, {late, 60.0, Device}, {weak, 60.0, Network}}) {
+		LimitRule rule;
+		CHECK(step(rule, f, fps) == limit);
+	}
+	for (const auto& [f, limit]: {std::pair {slow, Network}, {full, Device}}) {
+		LimitRule rule;
+		CHECK(step(rule, f, 60, 3) == limit);
+	}
+	{ // The one that costs the most, and no flicker between two that cost about the same.
+		LimitRule rule;
+		Figures   both       = weak;
+		both.dropped.late    = 1;
+		CHECK(step(rule, both) == Network);
+		int changes = 0;
+		for (int i = 0; i < 60; i++) {
+			both.dropped.late = i % 2 == 0 ? 4 : 2; // three on average, as the network
+			changes += step(rule, both) != Network ? 1 : 0;
+		}
+		CHECK(changes == 0 && step(rule, late, 60, 5) == Device);
+	}
+	{ // One picture now and then: no word for the first, and then none that comes and goes.
+		LimitRule rule;
+		Figures   one = well;
+		one.dropped.lost = 1;
+		CHECK(step(rule, one) == None && step(rule, well, 60, 10) == None);
+		int   changes = 0;
+		Limit was     = step(rule, weak);
+		for (int i = 0; i < 60; i++) {
+			const Limit now = step(rule, i % 3 == 0 ? one : well);
+			changes += now != was ? 1 : 0;
+			was = now;
+		}
+		CHECK(changes == 0 && was == Network);
+	}
 }
 
 void Controllers() {
@@ -522,6 +593,11 @@ void PadOfTheApp() {
 		return times.size() == 2;
 	}));
 	CHECK(times[1] - times[0] == (0x100 + 100) * 1000);
+	// The title reads its pad: each press once, and not before SDL was given it.
+	far->WasRead();
+	CHECK(Within(2500, [&] { return p.host.Status().input.has_value(); }));
+	const auto took = p.host.Status().input->worst_us;
+	CHECK(took < 1000000);
 	// A press that begins and ends between two states.
 	state.Set(PadButton::South, false);
 	state.Set(PadButton::East, true);
@@ -1158,6 +1234,7 @@ int main() {
 	AskedAgain();
 	Where();
 	Secret();
+	WhoIsToBlame();
 	Controllers();
 	WhatIsHeard();
 	Menu();
