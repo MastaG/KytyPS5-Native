@@ -6,6 +6,8 @@ headset app, which shows them through OpenXR (SteamVR). Tried with one title, PP
 ## What works
 
 - Both eyes in 3D with the headset's own lenses, foveated pictures included; flat menus and films on a screen in the room.
+- What a title lays over its 3D picture: flat panels in front of the eyes (texts, menus, effects) and a second 3D picture.
+  They become part of the picture that goes to the headset. The panels are taken to be fixed to the head.
 - Head and eyes, the middle and forward direction of the room, headset put on, taken off and unplugged.
 - The headset's controllers: as Sense controllers for a title that opens those, else both together as player 1's pad.
   Vibration, and the haptic sound as vibration.
@@ -20,8 +22,8 @@ headset app, which shows them through OpenXR (SteamVR). Tried with one title, PP
 - **On the BC-250 with the headset app, but without a headset:** the head and the buttons were made up. Kyty's menu, opened,
   moved through and closed over a flat picture and in a race, one run each; the headset taken off and put on again; the app
   ended and started again. The menu, too, was on a build before this one.
-- **In tests only:** a title's dialogs and keyboard, messages, "Headset connected", and what the title gets of a button that is
-  held while the menu closes, the app starts or the link stalls.
+- **In tests only:** the layers over a 3D picture; a title's dialogs and keyboard, messages, "Headset connected", and what
+  the title gets of a button that is held while the menu closes, the app starts or the link stalls.
 - **Not at all:** a title that opens Sense controllers, a second title, a second kind of headset.
 
 ## Turning it on
@@ -70,6 +72,7 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 | `KYTY_VR_LINK=<port>` | the link's port; `1`: 5290, `0`: a headset at the BC-250 itself, through OpenXR. With the title's row on Automatic it counts whatever KytyLink says; with Off nothing does |
 | `KYTY_OPENXR=0` | no headset at the BC-250 itself |
 | `KYTY_VR_OVERLAY=0` | Kyty's menu and dialogs on the TV only, for the pads of the BC-250 |
+| `KYTY_VR_LAYERS=0` | of a title's picture only the lowest layer: no panels, no second 3D picture. `room` (test): the panels are fixed to the room and not to the head |
 | `KYTY_VR_VIRTUAL=1` | test: `--vr` without any headset counts as one that is worn; player 1's pad is its controllers |
 | `KYTY_VR_TEST_GAZE=<x>,<y>` or `sweep` | test: stands in for an eye tracker |
 | `KYTY_VR_TRACE=1` | test: the pictures' layers and times in the log |

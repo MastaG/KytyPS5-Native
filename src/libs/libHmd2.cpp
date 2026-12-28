@@ -486,9 +486,17 @@ static void SayNotShown(const char* where, const char* why) {
 	}
 }
 
-// KYTY_VR_TRACE=1: the layers a title gives, as they lie in memory: at each change of the layer type and every 300th
-// call, at most 60 a run. 472 bytes are what PPSA01317 fills.
-// KYTY_VR_TRACE=1: layer `number` of `count` of a picture, whenever its kind changes and now and then.
+// KYTY_VR_LAYERS=0: of a title's picture only the first layer is shown. =room (test): panels are fixed to the room, where the title counts from, and
+// not to the head.
+enum class LayersMode { Off, Head, Room };
+static LayersMode Layers() {
+	const char*            e    = std::getenv("KYTY_VR_LAYERS");
+	const std::string_view mode = e != nullptr ? e : "";
+	return mode == "0" ? LayersMode::Off : mode == "room" ? LayersMode::Room : LayersMode::Head;
+}
+
+// KYTY_VR_TRACE=1: layer `number` of `count` of a picture as it lies in memory, whenever its type changes and at every 300th call, at most 30 times a
+// run. 472 bytes are what PPSA01317 fills.
 static void TraceLayer(int32_t index, int64_t flip_arg, int32_t number, int32_t count, const void* layer, size_t size) {
 	static const bool on = [] {
 		const char* e = std::getenv("KYTY_VR_TRACE");
@@ -602,20 +610,41 @@ static int32_t KYTY_SYSV_ABI Hmd2ReprojectionSetParam(int32_t index, int64_t fli
 	if (option != nullptr) {
 		return ERROR_PARAMETER_INVALID;
 	}
-	if (param->settingCount > 1) {
-		SayNotShown("sceHmd2ReprojectionSetParam", "layers after the first one");
+	const auto* layers = static_cast<const SceHmd2ReprojectionParamVr3d*>(param->settings);
+	const auto  count  = std::min(param->settingCount, static_cast<int32_t>(REPROJECTION_MAX_SOURCE_COUNT));
+	const auto  mode   = Layers();
+	if (param->settingCount > 1 && (count < param->settingCount || mode == LayersMode::Off)) {
+		SayNotShown("sceHmd2ReprojectionSetParam", mode == LayersMode::Off ? "layers after the first one (KYTY_VR_LAYERS=0)" : "layers after the fifth one");
 	}
-	for (int32_t i = 0; i < param->settingCount; i++) {
-		TraceLayer(index, flip_arg, i, param->settingCount, static_cast<const SceHmd2ReprojectionParamVr3d*>(param->settings) + i, sizeof(SceHmd2ReprojectionParamVr3d));
+	for (int32_t i = 0; i < count; i++) {
+		TraceLayer(index, flip_arg, i, param->settingCount, layers + i, sizeof(SceHmd2ReprojectionParamVr3d));
 	}
 	ReprojectionPicture picture;
 	picture.registered = true;
-	if (param->settingCount > 0) {
-		uint32_t type = 0;
-		std::memcpy(&type, param->settings, sizeof(type));
-		picture.stereo = type == REPROJECTION_LAYER_TYPE_VR3D;
-		picture.drawn  = DrawnFieldOfView<SceHmd2ReprojectionParamVr3d>(param->settings);
+	if (count > 0) {
+		SceHmd2ReprojectionParamVr3d first {};
+		std::memcpy(&first.layerType, layers, sizeof(first.layerType));
+		if (first.layerType == REPROJECTION_LAYER_TYPE_VR3D) { // (a flat one is shorter)
+			std::memcpy(&first, layers, sizeof(first));
+		}
+		picture.stereo = first.layerType == REPROJECTION_LAYER_TYPE_VR3D;
+		picture.drawn  = DrawnFieldOfView<SceHmd2ReprojectionParamVr3d>(layers);
 		GiveHead("sceHmd2ReprojectionSetParam", flip_arg, picture);
+		for (int32_t i = 1; i < count && mode != LayersMode::Off; i++) {
+			auto&       layer = picture.layers[picture.layer_count];
+			const char* why   = nullptr;
+			if (!ReadLayerParam(layers + i, first, layer, &why)) {
+				SayNotShown("sceHmd2ReprojectionSetParam", why);
+				continue;
+			}
+			if (mode == LayersMode::Room && layer.type == REPROJECTION_LAYER_TYPE_PANEL) {
+				Vr::VrPose head {true};
+				std::copy_n(first.orientation, 4, head.orientation);
+				std::copy_n(first.position, 3, head.position);
+				layer.pose = Vr::Compose(Vr::Inverse(head), layer.pose);
+			}
+			picture.layer_count++;
+		}
 	}
 	g_flip_pictures.Set(index, flip_arg, picture);
 	return OK;
@@ -665,9 +694,28 @@ ReprojectionPicture TakeFlipPicture(int32_t index, int64_t flip_arg, const Repro
 	ReprojectionPicture given;
 	const bool          any = g_flip_pictures.Take(index, flip_arg, given);
 	ReprojectionPicture out = any && !given.registered ? std::move(given) : registered;
+	out.layer_count         = 0; // (a buffer's other layers are shown when they are named)
 	if (any && given.registered) {
-		out.head  = given.head;
-		out.drawn = given.drawn;
+		out.head        = given.head;
+		out.drawn       = given.drawn;
+		const char* why = nullptr;
+		JoinLayers(given, registered, out, &why);
+		// As with the tables below: the title may have given the memory back since it registered the buffer.
+		const auto shown = std::remove_if(out.layers.begin(), out.layers.begin() + out.layer_count, [&](const ReprojectionLayer& layer) {
+			for (const auto& words: layer.textures) {
+				Graphics::ShaderTextureResource texture;
+				std::memcpy(texture.fields, words.data(), sizeof(texture.fields));
+				if (!LibKernel::Memory::IsGuestReadable(texture.Base40(), layer.bytes)) {
+					why = "a layer over the picture whose memory is gone";
+					return true;
+				}
+			}
+			return false;
+		});
+		out.layer_count = static_cast<uint32_t>(shown - out.layers.begin());
+		if (why != nullptr) {
+			SayNotShown("a headset flip", why);
+		}
 	}
 	ReadSpread(out);
 	return out;
@@ -745,6 +793,21 @@ bool GetRegisteredPicture(const void* reprojection_buffer, ReprojectionPicture& 
 	out.spread_from     = FindSpreadTables(*buffer->src, &problem);
 	if (problem != nullptr) {
 		SayNotShown("a registered reprojection buffer", problem);
+	}
+	for (uint32_t i = 1; i < buffer->srcCount && out.stereo && Layers() != LayersMode::Off; i++) {
+		auto& layer = out.layers[out.layer_count];
+		if (!ReadRegisteredLayer(buffer->src[i], i, layer, &why)) {
+			SayNotShown("a registered reprojection buffer", why);
+			continue;
+		}
+		for (const auto& words: layer.textures) {
+			Graphics::ShaderTextureResource texture;
+			std::memcpy(texture.fields, words.data(), sizeof(texture.fields));
+			Graphics::TileSizeAlign size {};
+			Graphics::TileGetTextureTotalSize(texture.Format(), layer.width, layer.height, 1, 1, texture.TileMode(), false, size);
+			layer.bytes = std::max(layer.bytes, size.size * (uint64_t {texture.BaseArray5()} + 1));
+		}
+		out.layer_count++;
 	}
 	return true;
 }

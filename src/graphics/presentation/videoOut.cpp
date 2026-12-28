@@ -29,6 +29,7 @@
 #include "graphics/presentation/renderDoc.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vblankStamp.h"
+#include "graphics/presentation/headsetPanels.h"
 #include "graphics/presentation/openxrHeadset.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenSetting.h"
@@ -1127,6 +1128,13 @@ static uint64_t HeadsetMapSize(const Hmd2::ReprojectionPicture& picture) {
 	return picture.spread != nullptr ? HeadsetMapRoom(picture) : 0;
 }
 
+// Behind the map: what the GPU has to know of the layers over the picture (NativeEyePicture::layers_at), and the room for that. None for a picture
+// without any.
+static uint64_t HeadsetLayersRoom(const Hmd2::ReprojectionPicture& picture) {
+	const auto eye = HeadsetEyeSize(picture);
+	return picture.stereo && picture.layer_count != 0 ? 256 + Graphics::NativeGpu::EyeLayersRoom(eye.width * picture.count / 2, eye.height) : 0;
+}
+
 // The bytes a picture's plain copy takes, without its map; 0 for a picture that cannot be shown.
 static uint64_t HeadsetPixelsSize(const Hmd2::ReprojectionPicture& picture) {
 	Graphics::VideoOutPixelFormatInfo format {};
@@ -1148,14 +1156,14 @@ static uint64_t HeadsetPixelsSize(const Hmd2::ReprojectionPicture& picture) {
 // outgrown stays below twice what it has.
 static void ReserveHeadsetPlain(int index, const Hmd2::ReprojectionPicture& picture) {
 	constexpr uint64_t align = 65536;
-	uint64_t           size  = HeadsetPixelsSize(picture) + HeadsetMapRoom(picture);
+	uint64_t           size  = HeadsetPixelsSize(picture) + HeadsetMapRoom(picture) + HeadsetLayersRoom(picture);
 	if (picture.spread_from && picture.spread == nullptr) {
 		// Whether its tables can be used is only known at the flip: room for both sizes.
 		static const auto any    = std::make_shared<const Hmd2::SpreadTables>();
 		auto              spread = picture;
 		spread.spread            = any;
 		spread                   = Hmd2::SeparateEyes(std::move(spread));
-		size                     = std::max(size, HeadsetPixelsSize(spread) + HeadsetMapRoom(spread));
+		size                     = std::max(size, HeadsetPixelsSize(spread) + HeadsetMapRoom(spread) + HeadsetLayersRoom(spread));
 	}
 	auto& plain = g_headset_plains[static_cast<size_t>(index)];
 	{
@@ -1181,10 +1189,66 @@ void ReserveHeadsetPicture(int index, const Hmd2::ReprojectionPicture& picture) 
 	}
 }
 
-// The picture of a headset flip as plain pixels, both eyes in one image: `info` describes it. The title's textures stay as
-// they are, with their DCC, and are read as it describes them (NativeGpu::ShadowCopyEyes), as the console's reprojection
+// Where the pixels of a headset picture look, for the layers over it: the title's foveation as it was read, whether the picture stays squeezed by
+// it, and the lenses it was drawn for.
+struct HeadsetView {
+	std::shared_ptr<const Hmd2::SpreadTables> tables;
+	bool                                      squeezed = false;
+	Vr::VrOptics                              optics;
+};
+
+static std::vector<Graphics::NativeGpu::EyePixelPlace> HeadsetPixels(const HeadsetView& view, uint32_t eye_width, uint32_t eye_height) {
+	std::vector<Graphics::NativeGpu::EyePixelPlace> places;
+	std::vector<Vr::EyePixel>                       pixels;
+	places.reserve(2 * (size_t {eye_width} + eye_height));
+	const auto& o    = view.optics;
+	const auto  line = [&](std::span<const float> table, uint32_t count, float from, float to) {
+        pixels.resize(count);
+        Vr::EyePixels(table, view.squeezed, from, to, pixels);
+        for (const auto& pixel: pixels) {
+            places.push_back({pixel.tangent, pixel.width, pixel.place});
+        }
+	};
+	for (size_t eye = 0; eye < 2; eye++) {
+		const std::span<const float> none;
+		line(view.tables != nullptr ? view.tables->columns[eye] : none, eye_width, eye == 0 ? -o.out : -o.in, eye == 0 ? o.in : o.out);
+		line(view.tables != nullptr ? view.tables->rows[eye] : none, eye_height, o.top, -o.bottom);
+	}
+	return places;
+}
+
+// A picture's layers for the GPU, each eye's texture and the way from the eye's pixels into it.
+static std::vector<Graphics::NativeGpu::NativeEyeLayer> HeadsetLayers(const Hmd2::ReprojectionPicture& picture, float eye_offset_m) {
+	std::vector<Graphics::NativeGpu::NativeEyeLayer> out;
+	for (uint32_t i = 0; i < picture.layer_count; i++) {
+		const auto&                        layer = picture.layers[i];
+		Graphics::NativeGpu::NativeEyeLayer to;
+		to.width  = layer.width;
+		to.height = layer.height;
+		to.bytes  = layer.bytes;
+		to.blend  = static_cast<Graphics::NativeGpu::EyeLayerBlend>(layer.blend);
+		to.in_eye = layer.type == Hmd2::REPROJECTION_LAYER_TYPE_VR3D;
+		for (size_t eye = 0; eye < 2; eye++) {
+			auto& e   = to.eyes[eye];
+			e.texture = layer.textures[eye];
+			if (((e.texture[1] >> 20u) & 0x1ffu) == static_cast<uint32_t>(Graphics::Prospero::BufferFormat::k8_8_8_8Srgb)) { // (as the eyes: the values as they lie in memory)
+				e.texture[1] = (e.texture[1] & ~(0x1ffu << 20u)) | (static_cast<uint32_t>(Graphics::Prospero::BufferFormat::k8_8_8_8UNorm) << 20u);
+			}
+			e.part           = layer.part[eye];
+			const auto  w    = static_cast<float>(layer.width), h = static_cast<float>(layer.height);
+			const Vr::TexturePart part {static_cast<float>(e.part[0]) / w, static_cast<float>(e.part[1]) / h, static_cast<float>(e.part[2]) / w, static_cast<float>(e.part[3]) / h};
+			e.map = to.in_eye ? Vr::MapInEye(part)
+			                  : Vr::MapPanel(layer.metres, layer.pose.position, layer.pose.orientation, eye == 0 ? -eye_offset_m : eye_offset_m, part);
+		}
+		out.push_back(to);
+	}
+	return out;
+}
+
+// The picture of a headset flip as plain pixels, both eyes in one image, with the layers the title gives over it: `info` describes it. The title's
+// textures stay as they are, with their DCC, and are read as it describes them (NativeGpu::ShadowCopyEyes), as the console's reprojection
 // reads them. False when the picture cannot be made, with the reason in the log.
-static bool ComposeHeadsetPicture(int index, const Hmd2::ReprojectionPicture& picture, Graphics::ImageInfo& info) {
+static bool ComposeHeadsetPicture(int index, const Hmd2::ReprojectionPicture& picture, const HeadsetView& view, Graphics::ImageInfo& info) {
 	const char*                 why = nullptr;
 	std::lock_guard<std::mutex> lock(g_headset_plain_mutex);
 	const auto&                 plain = g_headset_plains[static_cast<size_t>(index)];
@@ -1226,7 +1290,16 @@ static bool ComposeHeadsetPicture(int index, const Hmd2::ReprojectionPicture& pi
 		eyes.plain.height    = info.extent.height;
 		eyes.plain.format    = format;
 		eyes.plain.tile_mode = static_cast<uint32_t>(info.tile_mode);
-		why                  = Graphics::NativeGpu::ShadowCopyEyes(eyes);
+		std::vector<Graphics::NativeGpu::NativeEyeLayer> layers;
+		std::vector<Graphics::NativeGpu::EyePixelPlace>  places;
+		if (picture.stereo && picture.layer_count != 0) {
+			layers         = HeadsetLayers(picture, view.optics.eye_offset_m);
+			places         = HeadsetPixels(view, info.extent.width / 2, info.extent.height);
+			eyes.layers    = layers;
+			eyes.places    = places;
+			eyes.layers_at = (plain.address + pixels + HeadsetMapSize(picture) + 255u) & ~uint64_t {255u};
+		}
+		why = Graphics::NativeGpu::ShadowCopyEyes(eyes);
 	}
 	// Said at each change of what is shown, at most 64 times a run.
 	static std::string told;
@@ -2209,12 +2282,16 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 	if (headset && !special) {
 		// What this flip shows, not what the buffer was registered as: the title describes it anew for each flip.
 		auto eyes = Hmd2::TakeFlipPicture(index, flip_arg, registered_picture);
+		HeadsetView view;
+		if (eyes.layer_count != 0) {
+			view = {eyes.spread, Vr::OpenXrSpreadsOut(), Vr::ShownFor(eyes.head, Vr::OpenXrReadHead(), eyes.drawn).optics};
+		}
 		std::shared_ptr<const Hmd2::SpreadTables> tables; // for the headset's end, which then gets the eyes as they are
 		if (Vr::OpenXrSpreadsOut()) {
 			tables.swap(eyes.spread);
 		}
 		eyes = Hmd2::SeparateEyes(std::move(eyes));
-		black            = !ComposeHeadsetPicture(index, eyes, source_info); // (waits for the GPU: not under the port's lock)
+		black            = !ComposeHeadsetPicture(index, eyes, view, source_info); // (waits for the GPU: not under the port's lock)
 		picture          = eyes.stereo ? Graphics::HeadsetPicture::SideBySide : Graphics::HeadsetPicture::Flat;
 		Vr::OpenXrPictureHead(eyes.head, eyes.drawn, std::move(tables));
 		video_out_format = eyes.pixel_format;

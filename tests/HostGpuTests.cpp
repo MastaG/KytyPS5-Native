@@ -5368,6 +5368,84 @@ void CheckHmd2() {
   Require(name, "parameters of another flip",
           shown.count == 1 && !shown.head && !shown.drawn,
           "a flip got what the title said about an earlier one");
+  // The layers over the picture: a panel in the buffer, shown when it is named,
+  // as long as its memory is there and KYTY_VR_LAYERS is not 0.
+  constexpr uint64_t panel_bytes = 0x100000;
+  const uint64_t panel_memory = LibKernel::Memory::AllocateRuntimeMemory(
+      0, panel_bytes + 0x10000, Common::VirtualMemory::Mode::ReadWrite, "panel");
+  const uint64_t panel_at = (panel_memory + 0xffffu) & ~uint64_t{0xffff};
+  Require(name, "panel memory", panel_memory != 0, "no memory for the panel");
+  const std::array<uint32_t, 8> panel_texture{
+      static_cast<uint32_t>(panel_at >> 8u),
+      static_cast<uint32_t>((panel_at >> 40u) & 0xffu) | (56u << 20u) | (3u << 30u),
+      (255u >> 2u) | (255u << 14u), 0x91b00fac, 0, 0x00700000, 0, 0};
+  std::copy(panel_texture.begin(), panel_texture.end(), sources[1].data);
+  Hmd2::SceHmd2ReprojectionParamPanel panel{};
+  panel.layerType = 0x11;
+  panel.source = 1;
+  panel.part[0] = panel.part[1] = 256;
+  panel.blend = 1;
+  panel.metres[0] = panel.metres[1] = 2.0f;
+  panel.position[2] = -2.0f;
+  panel.orientation[3] = 1.0f;
+  std::memcpy(static_cast<void *>(&said[1]), &panel, sizeof(panel));
+  const auto flip = [&](int64_t flip_arg) {
+    Hmd2::ReprojectionPicture all;
+    return Hmd2::GetRegisteredPicture(&buffer, all) &&
+                   set_param(0, flip_arg, &params, nullptr) == 0
+               ? Hmd2::TakeFlipPicture(0, flip_arg, all)
+               : Hmd2::ReprojectionPicture{};
+  };
+  shown = flip(30);
+  Require(name, "a panel over the picture",
+          shown.count == 1 && shown.layer_count == 1 &&
+              shown.layers[0].type == 0x11 && shown.layers[0].bytes == 256 * 256 * 4 &&
+              shown.layers[0].textures[1] == panel_texture &&
+              shown.layers[0].metres[0] == 2.0f && shown.layers[0].blend == 1 &&
+              shown.layers[0].pose.position[2] == -2.0f,
+          "the flip did not get the panel");
+  Hmd2::ReprojectionPicture unnamed;
+  Require(name, "a panel that is not named",
+          Hmd2::GetRegisteredPicture(&buffer, unnamed) && unnamed.layer_count == 1 &&
+              Hmd2::TakeFlipPicture(0, 31, unnamed).layer_count == 0,
+          "a panel was shown without being named");
+  // Fixed to the room it comes nearer with the head, and stays where it is
+  // when the head turns.
+  said[0].position[2] = -0.5f;
+  said[0].orientation[3] = 1.0f;
+  ::setenv("KYTY_VR_LAYERS", "room", 1);
+  shown = flip(32);
+  ::unsetenv("KYTY_VR_LAYERS");
+  const auto still = flip(33);
+  Require(name, "a panel in the room",
+          shown.layer_count == 1 && shown.layers[0].pose.position[2] == -1.5f &&
+              still.layer_count == 1 && still.layers[0].pose.position[2] == -2.0f,
+          "the head's place was counted wrongly");
+  ::setenv("KYTY_VR_LAYERS", "0", 1);
+  Hmd2::ReprojectionPicture off;
+  const bool registered_off = Hmd2::GetRegisteredPicture(&buffer, off);
+  shown = flip(34);
+  ::unsetenv("KYTY_VR_LAYERS");
+  Require(name, "KYTY_VR_LAYERS=0",
+          registered_off && off.layer_count == 0 && shown.count == 1 && shown.layer_count == 0,
+          "layers were shown though they are turned off");
+  // More layers than there can be, and one of an unknown type.
+  std::array<Hmd2::SceHmd2ReprojectionParamVr3d, 9> many{};
+  many[0] = said[0];
+  std::fill(many.begin() + 1, many.end(), said[1]);
+  many[1].layerType = 0x7f;
+  params.layers = many.data();
+  params.count = 9;
+  shown = flip(35);
+  Require(name, "too many layers", shown.count == 1 && shown.layer_count == 3,
+          "not the known ones of the first five were shown");
+  params.count = 2;
+  params.layers = said.data();
+  LibKernel::Memory::FreeGuestMemory(panel_memory, panel_bytes + 0x10000);
+  shown = flip(36);
+  Require(name, "a panel whose memory is gone",
+          shown.count == 1 && shown.layer_count == 0,
+          "a panel is shown from memory that is not mapped");
   LibKernel::Memory::FreeGuestMemory(eye_tables, table_bytes);
   std::printf("[host]    %-32s ok\n", name);
 }

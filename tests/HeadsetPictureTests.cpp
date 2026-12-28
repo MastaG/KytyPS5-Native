@@ -615,6 +615,130 @@ void DrawnFieldOfView() {
 	CHECK(!DrawnFieldOfView(&film));
 }
 
+// The layers of a picture of PPSA01556 as it registers them and as it gives them for a flip (trace of 2026-12-28).
+SceHmd2ReprojectionSource RegisteredPanel() {
+	SceHmd2ReprojectionSource s {};
+	s.layerType             = 0x11;
+	const uint32_t words[8] = {0x00200000, (56u << 20u) | (3u << 30u), (1919u >> 2u) | (1079u << 14u), 0x91b00fac, 0, 0x00700000, 0, 0};
+	std::memcpy(s.data, words, sizeof(words));
+	return s;
+}
+SceHmd2ReprojectionParamVr3d EyesParam(uint32_t source) {
+	SceHmd2ReprojectionParamVr3d p {};
+	p.layerType           = 0x10;
+	p.source              = source;
+	const float    fov[2][4]  = {{1.376f, 0.839f, 1.0f, 1.0f}, {0.839f, 1.376f, 1.0f, 1.0f}};
+	const uint32_t part[2][4] = {{2000, 2040, 0, 0}, {2000, 2040, 2000, 0}};
+	std::memcpy(p.fov, fov, sizeof(fov));
+	std::memcpy(p.part, part, sizeof(part));
+	p.position[1]    = -0.09f;
+	p.orientation[1] = 0.1003f;
+	p.orientation[3] = 0.99496f;
+	p.blend          = source == 0 ? 100 : 1;
+	return p;
+}
+SceHmd2ReprojectionParamPanel PanelParam(uint32_t source) {
+	SceHmd2ReprojectionParamPanel p {};
+	p.layerType           = 0x11;
+	p.source              = source;
+	const uint32_t part[4] = {1920, 1080, 0, 0};
+	std::memcpy(p.part, part, sizeof(part));
+	p.blend          = 2;
+	p.metres[0]      = 3.2f;
+	p.metres[1]      = 1.8f;
+	p.position[2]    = -2.0f;
+	p.orientation[3] = 1.0f;
+	return p;
+}
+
+void Layers() {
+	const char*       why = nullptr;
+	ReprojectionLayer layer;
+	// As registered.
+	CHECK(ReadRegisteredLayer(RegisteredPanel(), 2, layer, &why) && why == nullptr);
+	CHECK(layer.type == 0x11 && layer.source == 2 && layer.width == 1920 && layer.height == 1080 && layer.textures[0] == layer.textures[1] && layer.textures[0][0] == 0x00200000 && !layer.spread_from);
+	auto eyes = Registered();
+	CHECK(ReadRegisteredLayer(eyes, 4, layer, &why) && layer.type == 0x10 && layer.textures[1][4] == 0x00010001);
+	const auto refused = [&](auto source, auto&& change) {
+		change(source);
+		ReprojectionLayer out;
+		why           = nullptr;
+		const bool no = !ReadRegisteredLayer(source, 1, out, &why);
+		return no && why != nullptr && out.type == 0;
+	};
+	CHECK(refused(RegisteredPanel(), [](auto& s) { s.layerType = 0x13; }) && refused(RegisteredPanel(), [](auto& s) { s.layerType = 0x12; }));
+	CHECK(refused(RegisteredPanel(), [](auto& s) { s.data[0] = 0; }));                                         // no address
+	CHECK(refused(RegisteredPanel(), [](auto& s) { s.data[1] = (s.data[1] & ~(0x1ffu << 20u)) | 71u << 20u; })); // half floats
+	CHECK(refused(RegisteredPanel(), [](auto& s) { s.data[3] = 0x81b00facu; }) && refused(RegisteredPanel(), [](auto& s) { s.data[3] = 0x90000facu; })); // 1D, linear
+	CHECK(refused(RegisteredPanel(), [](auto& s) { s.data[2] |= 0xfffu; }));                                   // 16384 wide
+	CHECK(refused(Registered(), [](auto& s) { s.data[10] += 1; }));                                             // eyes of two sizes
+
+	// As given for a flip.
+	const auto first = EyesParam(0);
+	const auto panel = PanelParam(1);
+	why              = nullptr;
+	CHECK(ReadLayerParam(&panel, first, layer, &why) && why == nullptr && layer.source == 1 && layer.blend == 2 && layer.metres[0] == 3.2f && layer.pose.position[2] == -2.0f && layer.pose.orientation[3] == 1.0f);
+	CHECK(layer.part[0] == (std::array<uint32_t, 4> {0, 0, 1920, 1080}) && layer.part[1] == layer.part[0]);
+	const auto second = EyesParam(4);
+	CHECK(ReadLayerParam(&second, first, layer, &why) && layer.type == 0x10 && layer.blend == 1 && layer.part[1] == (std::array<uint32_t, 4> {2000, 0, 2000, 2040}));
+	const auto wrong = [&](auto param, auto&& change, const SceHmd2ReprojectionParamVr3d* under = nullptr) {
+		change(param);
+		ReprojectionLayer out;
+		why           = nullptr;
+		const bool no = !ReadLayerParam(&param, under != nullptr ? *under : first, out, &why);
+		return no && why != nullptr && out.type == 0;
+	};
+	constexpr float nan = std::numeric_limits<float>::quiet_NaN(), inf = std::numeric_limits<float>::infinity();
+	for (const float bad: {nan, inf, -inf, 1e9f, -1e9f}) {
+		CHECK(wrong(panel, [&](auto& p) { p.metres[1] = bad; }) && wrong(panel, [&](auto& p) { p.position[0] = bad; }) && wrong(panel, [&](auto& p) { p.orientation[2] = bad; }));
+	}
+	CHECK(wrong(panel, [](auto& p) { p.metres[0] = 0.0f; }) && wrong(panel, [](auto& p) { p.metres[0] = -1.0f; }) && wrong(panel, [](auto& p) { p.orientation[3] = 0.0f; }));
+	CHECK(wrong(panel, [](auto& p) { p.blend = 3; }) && wrong(second, [](auto& p) { p.blend = 100; }) && wrong(panel, [](auto& p) { p.layerType = 0x13; }) && wrong(panel, [](auto& p) { p.layerType = 0x12; }));
+	CHECK(wrong(second, [](auto& p) { p.orientation[1] = 0.2f; }) && wrong(second, [](auto& p) { p.fov[0][0] = 1.2f; }));
+	auto flat      = first;
+	flat.layerType = 0x12;
+	CHECK(wrong(panel, [](auto&) {}, &flat));
+
+	// Both together: what is named is shown, in the order it is named.
+	ReprojectionPicture registered, given, out;
+	for (uint32_t i = 1; i <= 4; i++) {
+		CHECK(ReadRegisteredLayer(i == 4 ? Registered() : RegisteredPanel(), i, registered.layers[registered.layer_count++], &why));
+		registered.layers[i - 1].bytes = 1000 + i;
+	}
+	const auto give = [&](const auto& param) { CHECK(ReadLayerParam(&param, first, given.layers[given.layer_count++], &why)); };
+	const auto join = [&] {
+		out = {};
+		why = nullptr;
+		JoinLayers(given, registered, out, &why);
+	};
+	join();
+	CHECK(out.layer_count == 0 && why == nullptr);
+	give(PanelParam(3));
+	give(PanelParam(1));
+	auto small       = EyesParam(4);
+	small.part[0][0] = small.part[1][0] = 1200;
+	small.part[1][2]                    = 1200;
+	give(small);
+	join();
+	CHECK(why == nullptr && out.layer_count == 3 && out.layers[0].source == 3 && out.layers[1].source == 1 && out.layers[2].source == 4);
+	CHECK(out.layers[0].bytes == 1003 && out.layers[0].width == 1920 && out.layers[0].metres[0] == 3.2f && out.layers[0].blend == 2 && out.layers[2].part[1][0] == 1200 && out.layers[2].textures[1][4] == 0x00010001);
+	const auto left_out = [&](auto&& change, uint32_t of = 0) {
+		const auto was = given;
+		const auto had = registered;
+		change(given.layers[of], registered);
+		join();
+		given      = was;
+		registered = had;
+		return out.layer_count == 2 && why != nullptr;
+	};
+	CHECK(left_out([](auto& l, auto&) { l.source = 0; }) && left_out([](auto& l, auto&) { l.source = 9; }) && left_out([](auto& l, auto&) { l.source = 4; })); // not there, or of another type
+	CHECK(left_out([](auto& l, auto&) { l.part[1][2] = 1921; }) && left_out([](auto& l, auto&) { l.part[0][3] = 0; }) && left_out([](auto& l, auto&) { l.part[0] = {0xffffffffu, 0, 2, 2}; }));
+	CHECK(left_out([](auto&, auto& r) { r.spread_from.emplace(); }, 2)); // the first 3D layer is foveated, the second is not
+	given.layer_count = 1000; // (never more than there is room for)
+	join();
+	CHECK(out.layer_count == 3);
+}
+
 // The sound for the headset: the output's streams in turn, period after period.
 void Mix() {
 	Libs::Audio::StreamMixer        mixer;
@@ -1077,6 +1201,7 @@ int main() {
 	SpreadSideBySide();
 	Mix();
 	DrawnFieldOfView();
+	Layers();
 	HapticShape();
 	HandDrives();
 	Shakes();

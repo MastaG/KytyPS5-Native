@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <memory>
@@ -21,6 +22,7 @@
 namespace Libs::Hmd2 {
 
 constexpr uint32_t REPROJECTION_LAYER_TYPE_VR3D  = 0x10; // a texture per eye
+constexpr uint32_t REPROJECTION_LAYER_TYPE_PANEL = 0x11; // a flat texture with a place in front of the eyes
 constexpr uint32_t REPROJECTION_LAYER_TYPE_VR2D  = 0x12; // one flat texture for both eyes
 constexpr uint32_t REPROJECTION_MAX_SOURCE_COUNT = 5;
 
@@ -66,14 +68,35 @@ struct SceHmd2ReprojectionParamVr3d {
 	uint32_t reserved0;
 	uint64_t timestamp;
 	int64_t  flipArg;
-	uint32_t unknown[2];
+	uint32_t blend;            // 100 for the lowest layer, else as a panel's
+	uint32_t unknown;          // 1 for a second one, 0 for the first
 	uint32_t spreadSize[2][2]; // of the eyes once their foveation is undone; 0 without
 	uint32_t reserved1[38];
 };
 static_assert(sizeof(SceHmd2ReprojectionParamVr3d) == 0x148);
 static_assert(offsetof(SceHmd2ReprojectionParamVr3d, fov) == 0x48);
 static_assert(offsetof(SceHmd2ReprojectionParamVr3d, position) == 0x68);
+static_assert(offsetof(SceHmd2ReprojectionParamVr3d, blend) == 0x98);
 static_assert(offsetof(SceHmd2ReprojectionParamVr3d, spreadSize) == 0xa0);
+
+// A panel, as PPSA01556 fills it from an object of its engine whose fields have names: Size, Position, Rotation, BlendType. It says nothing of the
+// space the place is in, nor of a head: see ReprojectionLayer.
+struct SceHmd2ReprojectionParamPanel {
+	uint32_t layerType;
+	uint32_t source;
+	uint32_t size[2]; // of the texture
+	uint32_t sampler[4];
+	uint32_t part[4]; // width, height, x, y
+	uint32_t blend;   // BlendType: 0 InterpolatedAlpha, 1 PremultipliedAlpha, 2 SimpleAdd
+	float    metres[2];
+	float    position[3];
+	float    orientation[4]; // x, y, z, w
+	uint32_t reserved[60];
+};
+static_assert(sizeof(SceHmd2ReprojectionParamPanel) == sizeof(SceHmd2ReprojectionParamVr3d)); // (they lie in one array)
+static_assert(offsetof(SceHmd2ReprojectionParamPanel, blend) == 0x30);
+static_assert(offsetof(SceHmd2ReprojectionParamPanel, position) == 0x3c);
+static_assert(offsetof(SceHmd2ReprojectionParamPanel, orientation) == 0x48);
 
 // The start of a layer as sceHmd2ReprojectionSetParamWithBuffer takes it (observed in PPSA01317): the textures lie 4
 // bytes further than in a registered one. After them come the sampler, sizes and matrices, not read here.
@@ -111,6 +134,26 @@ struct SpreadTables {
 	std::array<std::vector<float>, 2> rows;
 };
 
+// A layer over the first one. What it shows is registered with the buffer, how it is shown is said for each flip; a layer that is not named for a
+// flip is not shown (PPSA01556 leaves out what it has switched off, and names panels with nothing on them).
+struct ReprojectionLayer {
+	uint32_t                               type   = 0; // VR3D or PANEL; 0: none that can be shown
+	uint32_t                               source = 0; // which of the buffer's layers
+	std::array<std::array<uint32_t, 8>, 2> textures {}; // for the left and the right eye
+	uint32_t                               width  = 0;  // of one texture
+	uint32_t                               height = 0;
+	uint64_t                               bytes  = 0; // of its pixels, from its address on
+	std::optional<SpreadSource>            spread_from; // of a foveated VR3D one
+
+	std::array<std::array<uint32_t, 4>, 2> part {};   // x, y, width and height in the texture, for each eye
+	uint32_t                               blend = 0; // as SceHmd2ReprojectionParamPanel has it
+	// A panel: metres. It is taken to be fixed to the head, from the middle between the eyes. That is not said anywhere; but PPSA01556 never moves its
+	// panels, and the one it has for the player's wounds is 6.4 m wide 1 m ahead: all that a head can see, wherever it looks.
+	float      metres[2] = {0.0f, 0.0f};
+	Vr::VrPose pose;
+};
+constexpr uint32_t REPROJECTION_MAX_LAYERS_OVER = REPROJECTION_MAX_SOURCE_COUNT - 1;
+
 // What a flip of the headset port shows. The textures are kept as the title described them: the layer (the eyes can be
 // two layers of one array) and the DCC are in the descriptor.
 struct ReprojectionPicture {
@@ -125,6 +168,9 @@ struct ReprojectionPicture {
 	std::optional<Vr::HeadReading>         head;             // what it was drawn for, when the title asked for this flip
 	std::optional<Vr::FieldOfView>         drawn;            // and the field of view it was drawn with, when the layer says one
 	bool                                   registered = false; // the textures are those of the buffer (sceHmd2ReprojectionSetParam): none here
+	// What lies over it, the lowest first. Of a registered buffer: all of its other layers, in its order.
+	std::array<ReprojectionLayer, REPROJECTION_MAX_LAYERS_OVER> layers;
+	uint32_t                                                    layer_count = 0;
 };
 
 // The field of view a layer says it was drawn for; nothing for one of a flat picture and where it says none that can be. PPSA01317
@@ -286,6 +332,157 @@ inline void ResampleSpreadTable(std::span<const float> table, std::span<float> o
 	picture.width /= 2;
 	picture.spread = std::move(spread);
 	return picture;
+}
+
+// One of a registered buffer's layers over the first. False, with the reason, for what cannot be shown.
+[[nodiscard]] inline bool ReadRegisteredLayer(const SceHmd2ReprojectionSource& registered, uint32_t source, ReprojectionLayer& out, const char** why) {
+	out = {};
+	const bool vr3d = registered.layerType == REPROJECTION_LAYER_TYPE_VR3D;
+	if (!vr3d && registered.layerType != REPROJECTION_LAYER_TYPE_PANEL) {
+		*why = "a layer over the picture of an unknown type";
+		return false;
+	}
+	std::array<Graphics::ShaderTextureResource, 2> t {};
+	std::memcpy(&t[0], &registered.data[0], sizeof(t[0]));
+	std::memcpy(&t[1], &registered.data[vr3d ? 8 : 0], sizeof(t[0]));
+	ReprojectionLayer layer;
+	for (size_t eye = 0; eye < 2; eye++) {
+		using Graphics::Prospero::BufferFormat;
+		const auto format = t[eye].Format();
+		const auto type   = t[eye].Type();
+		if (t[eye].IsNull()) {
+			*why = "a layer over the picture without a texture";
+			return false;
+		}
+		if ((format != BufferFormat::k8_8_8_8UNorm && format != BufferFormat::k8_8_8_8Srgb && format != BufferFormat::k10_10_10_2UNorm) ||
+		    (type != Graphics::Prospero::ImageType::kColor2D && type != Graphics::Prospero::ImageType::kColor2DArray) ||
+		    t[eye].TileMode() != Graphics::Prospero::TileMode::kRenderTarget || t[eye].BaseLevel() != 0) {
+			*why = "a layer over the picture with a texture of a form not known";
+			return false;
+		}
+		if (t[eye].Width5() != t[0].Width5() || t[eye].Height5() != t[0].Height5() || t[eye].Width5() >= 8192 || t[eye].Height5() >= 8192) {
+			*why = "a layer over the picture whose textures are too large, or of two sizes";
+			return false;
+		}
+		std::memcpy(layer.textures[eye].data(), t[eye].fields, sizeof(t[eye].fields));
+	}
+	layer.type   = registered.layerType;
+	layer.source = source;
+	layer.width  = t[0].Width5() + 1u;
+	layer.height = t[0].Height5() + 1u;
+	if (vr3d) {
+		const char* problem = nullptr;
+		layer.spread_from   = FindSpreadTables(registered, &problem);
+		if (problem != nullptr) {
+			*why = problem;
+			return false;
+		}
+	}
+	out = layer;
+	return true;
+}
+
+// How a layer over the first one is shown, from what sceHmd2ReprojectionSetParam gets: `settings` points to it, `first` to the first one. False, with the
+// reason, for what is not known and for what cannot be.
+[[nodiscard]] inline bool ReadLayerParam(const void* settings, const SceHmd2ReprojectionParamVr3d& first, ReprojectionLayer& out, const char** why) {
+	out = {};
+	SceHmd2ReprojectionParamVr3d  eyes {};
+	SceHmd2ReprojectionParamPanel panel {};
+	std::memcpy(&eyes, settings, sizeof(eyes));
+	std::memcpy(&panel, settings, sizeof(panel));
+	const bool vr3d = eyes.layerType == REPROJECTION_LAYER_TYPE_VR3D;
+	if (first.layerType != REPROJECTION_LAYER_TYPE_VR3D) {
+		*why = "layers over one that is not 3D";
+		return false;
+	}
+	if (!vr3d && eyes.layerType != REPROJECTION_LAYER_TYPE_PANEL) {
+		*why = "a layer over the picture of an unknown type";
+		return false;
+	}
+	ReprojectionLayer layer;
+	layer.type   = eyes.layerType;
+	layer.source = eyes.source;
+	layer.blend  = vr3d ? eyes.blend : panel.blend;
+	if (layer.blend > 2) {
+		*why = "a layer over the picture that blends in a way not known";
+		return false;
+	}
+	for (size_t eye = 0; eye < 2; eye++) {
+		const auto& p   = vr3d ? eyes.part[eye] : panel.part;
+		layer.part[eye] = {p[2], p[3], p[0], p[1]};
+	}
+	if (vr3d) {
+		// It lies in the eyes as the first one: nothing has to be found out about it as long as it was drawn for the same head and lenses.
+		if (std::memcmp(eyes.fov, first.fov, sizeof(eyes.fov)) != 0 || std::memcmp(eyes.position, first.position, sizeof(eyes.position)) != 0 ||
+		    std::memcmp(eyes.orientation, first.orientation, sizeof(eyes.orientation)) != 0) {
+			*why = "a second 3D layer for another head or another field of view than the first";
+			return false;
+		}
+	} else {
+		const auto within = [](float v, float most) { return v >= -most && v <= most; }; // (nor is it no number)
+		const auto& q     = panel.orientation;
+		const float length = std::sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]);
+		if (!(within(panel.metres[0], 1000.0f) && within(panel.metres[1], 1000.0f) && panel.metres[0] >= 0.001f && panel.metres[1] >= 0.001f) ||
+		    !(within(panel.position[0], 1000.0f) && within(panel.position[1], 1000.0f) && within(panel.position[2], 1000.0f)) || !(length > 0.9f && length < 1.1f)) {
+			*why = "a panel with a size, a place or a rotation without sense";
+			return false;
+		}
+		std::copy_n(panel.metres, 2, layer.metres);
+		layer.pose.valid = true;
+		std::copy_n(panel.position, 3, layer.pose.position);
+		for (size_t i = 0; i < 4; i++) {
+			layer.pose.orientation[i] = q[i] / length;
+		}
+	}
+	out = layer;
+	return true;
+}
+
+// The layers over a flip's picture: those `given` for it, with what the buffer was `registered` with for them. Those that do not go together are
+// left out, with the last one's reason in `why`.
+inline void JoinLayers(const ReprojectionPicture& given, const ReprojectionPicture& registered, ReprojectionPicture& out, const char** why) {
+	const auto same = [](const std::optional<SpreadSource>& a, const std::optional<SpreadSource>& b) {
+		if (a.has_value() != b.has_value()) {
+			return false;
+		}
+		for (size_t i = 0; a && i < 4; i++) {
+			const auto &x = a->at[i / 2][i % 2], &y = b->at[i / 2][i % 2];
+			if (x.data() != y.data() || x.size() != y.size()) {
+				return false;
+			}
+		}
+		return true;
+	};
+	std::array<ReprojectionLayer, REPROJECTION_MAX_LAYERS_OVER> layers;
+	uint32_t                                                    count = 0;
+	for (uint32_t i = 0; i < std::min(given.layer_count, REPROJECTION_MAX_LAYERS_OVER); i++) {
+		const auto& said = given.layers[i];
+		const auto  end  = registered.layers.begin() + std::min(registered.layer_count, REPROJECTION_MAX_LAYERS_OVER);
+		const auto  what = std::find_if(registered.layers.begin(), end, [&](const auto& l) { return l.source == said.source; });
+		if (what == end || what->type != said.type) {
+			*why = "a layer over the picture that the buffer was not registered with, or cannot be shown";
+			continue;
+		}
+		const auto fits = [&](const std::array<uint32_t, 4>& p) {
+			return p[2] != 0 && p[3] != 0 && p[0] < what->width && p[1] < what->height && p[2] <= what->width - p[0] && p[3] <= what->height - p[1];
+		};
+		if (!fits(said.part[0]) || !fits(said.part[1])) {
+			*why = "a layer over the picture that reaches beyond its texture";
+			continue;
+		}
+		if (said.type == REPROJECTION_LAYER_TYPE_VR3D && !same(what->spread_from, registered.spread_from)) {
+			*why = "a second 3D layer with a foveation of its own";
+			continue;
+		}
+		auto& to = layers[count++];
+		to       = *what;
+		to.part  = said.part;
+		to.blend = said.blend;
+		to.pose  = said.pose;
+		std::copy_n(said.metres, 2, to.metres);
+	}
+	out.layers      = std::move(layers);
+	out.layer_count = count;
 }
 
 // The picture a head reading is for. PPSA01317 names none (0) when it asks the tracker: it asks between the
