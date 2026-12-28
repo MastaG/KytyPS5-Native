@@ -3,7 +3,6 @@
 #include "graphics/presentation/menuLanguage.h"
 #include "graphics/presentation/menuPause.h"
 #include "graphics/presentation/menuUserName.h"
-#include "graphics/presentation/clockText.h"
 #include "graphics/presentation/link/linkedDevices.h"
 #include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/menuVr.h"
@@ -3333,8 +3332,8 @@ void V2NewDevicesRow(V2Page& p, const Libs::Link::NewDevices& now) {
 	using May = Libs::Link::NewDevices::May;
 	V2Row r;
 	r.label = "New devices";
-	if (now.may == May::Full || now.may == May::Locked) {
-		r.value   = now.may == May::Full ? "List full" : "Locked until " + ClockText(now.until_s);
+	if (now.may == May::Full) {
+		r.value   = "List full";
 		r.enabled = false;
 	} else {
 		const bool on = now.may == May::Allowed;
@@ -5327,7 +5326,16 @@ const RunningTitleInfo& RunningTitle() noexcept {
 }
 
 std::string ClockNow() {
-	return ClockText(std::time(nullptr));
+	const std::time_t t = std::time(nullptr);
+	std::tm           tm {};
+#if defined(_WIN32)
+	localtime_s(&tm, &t);
+#else
+	localtime_r(&t, &tm);
+#endif
+	char buffer[8];
+	std::strftime(buffer, sizeof(buffer), "%H:%M", &tm);
+	return buffer;
 }
 
 int TakeGameMenuPadSync() noexcept {

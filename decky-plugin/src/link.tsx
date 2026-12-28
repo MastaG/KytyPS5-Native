@@ -10,12 +10,7 @@ export const seenText = (d: LinkedDevice) =>
   d.connected ? "Connected" : d.days < 0 ? "-" : d.days === 0 ? "Today" : d.days === 1 ? "Yesterday" : `${d.days} days ago`;
 const nameOf = (name: string) => name || "No name";
 
-const clockText = (s: number) => {
-  const t = new Date(s * 1000);
-  return [t.getHours(), t.getMinutes()].map((n) => String(n).padStart(2, "0")).join(":");
-};
-const MAY = { allowed: "Allowed", blocked: "Blocked", locked: "Locked", full: "List full" };
-const mayText = (link: Link) => (link.may ? MAY[link.may] : "-") + (link.may === "locked" && link.until ? ` until ${clockText(link.until)}` : "");
+const MAY = { allowed: "Allowed", blocked: "Blocked", full: "List full" };
 
 export function LinkRows({ link, busy, act }: { link: Link; busy: boolean; act: (work: () => Promise<Link>) => void }) {
   return (
@@ -23,8 +18,8 @@ export function LinkRows({ link, busy, act }: { link: Link; busy: boolean; act: 
       <DialogControlsSection>
         <ToggleField
           label="New devices"
-          description={mayText(link)}
-          checked={link.may !== null && link.may !== "blocked"} // (locked or full: it was allowed)
+          description={link.may ? MAY[link.may] : "-"}
+          checked={link.may !== null && link.may !== "blocked"} // (full: it was allowed)
           disabled={busy || (link.may !== "allowed" && link.may !== "blocked")}
           onChange={(on) => act(() => linkAllow(on))}
         />

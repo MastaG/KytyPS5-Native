@@ -3,7 +3,6 @@
 #include "common/logging/log.h"
 #include "graphics/presentation/link/control.h"
 #include "graphics/presentation/link/devices.h"
-#include "graphics/presentation/clockText.h"
 #include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "session/calendar.h"
@@ -13,7 +12,6 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
-#include <chrono>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -31,7 +29,6 @@
 namespace Libs::Link {
 
 using KytyLink::CodeGone;
-using KytyLink::NowUs;
 
 namespace {
 
@@ -90,17 +87,6 @@ const char* Why(CodeGone why) {
 		case CodeGone::Closed: return "new devices are blocked, or the title ends";
 	}
 	return "";
-}
-
-// A time of NowUs() by the clock on the wall as it is now: that may have been set meanwhile.
-int64_t WallAt(uint64_t at_us, uint64_t now_us) {
-	const auto wall = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-	return (wall + static_cast<int64_t>(at_us) - static_cast<int64_t>(now_us)) / 1000000;
-}
-
-// The minute that is shown for the end of the lock is one in which it is over.
-int64_t LockedUntil(uint64_t until_us, uint64_t now_us) {
-	return (WallAt(until_us, now_us) + 59) / 60 * 60;
 }
 
 } // namespace
@@ -212,14 +198,8 @@ void Pairing::Main() {
 			if (m_over) {
 				return;
 			}
-			const uint64_t now = NowUs();
-			const uint64_t locked = m_library.ShutUntil();
-			if ((locked > now) != m_locked || m_library.IsRemovalSaved() != m_saved) { // the lock has run out, or the disk has room
+			if (m_library.IsRemovalSaved() != m_saved) { // the disk has room, or has none any more
 				Changed();
-			}
-			if (locked > now) {
-				const int ms = static_cast<int>((locked - now) / 1000 + 1);
-				wait_ms      = wait_ms < 0 ? ms : std::min(wait_ms, ms);
 			}
 		}
 		std::array<pollfd, 3> on {pollfd {m_wake, POLLIN, 0}, pollfd {m_control, POLLIN, 0}, pollfd {m_also, POLLIN, 0}}; // (one that is -1 is left out)
@@ -240,8 +220,7 @@ bool Pairing::IsFull() const {
 }
 
 void Pairing::Changed() {
-	m_locked = m_library.ShutUntil() > NowUs();
-	m_saved  = m_library.IsRemovalSaved();
+	m_saved = m_library.IsRemovalSaved();
 	m_library.Allow(m_let && !IsFull());
 	g_code_shown = !m_code.empty();
 	Vr::g_link_revision++;
@@ -299,10 +278,8 @@ bool Pairing::Unpair(const std::string& id, std::string& why) {
 NewDevices Pairing::New() const {
 	const bool      full = IsFull();
 	std::lock_guard lock(m_mutex);
-	const uint64_t  now = NowUs(), locked = m_library.ShutUntil();
 	using May = NewDevices::May;
-	return {.may     = full ? May::Full : locked > now ? May::Locked : m_let ? May::Allowed : May::Blocked,
-	        .until_s = !full && locked > now ? LockedUntil(locked, now) : 0,
+	return {.may     = full ? May::Full : m_let ? May::Allowed : May::Blocked,
 	        .code    = m_code,
 	        .device  = m_device,
 	        .unsaved = !m_library.IsRemovalSaved()};
@@ -356,25 +333,15 @@ void Pairing::ShowCode(const char* code, const char* device, uint32_t /*seconds*
 }
 
 void Pairing::TakeAway(CodeGone why) {
-	std::string locked_until;
 	{
 		std::lock_guard lock(m_mutex);
-		const uint64_t  now = NowUs(), locked = m_library.ShutUntil();
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the code for '{}' is gone: {}\n", m_device, Why(why)));
 		m_code.clear();
 		m_device.clear();
 		Changed();
-		if (locked > now) {
-			locked_until = "Locked until " + ClockText(LockedUntil(locked, now));
-		}
 	}
-	Wake();
 	if (why == CodeGone::NotSaved) {
 		Graphics::NotifySystemMessage("Not paired", "Cannot be saved");
-	}
-	if (!locked_until.empty()) {
-		Log::WriteToConsoleAndLog(fmt::format("KytyLink: too many wrong codes, no new device gets one: {}\n", locked_until));
-		Graphics::NotifySystemMessage("New devices", locked_until);
 	}
 }
 

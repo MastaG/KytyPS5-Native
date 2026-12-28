@@ -1,6 +1,5 @@
 // What KytyLink's end decides without a GPU (graphics/presentation/link): switches, sizes, speed, where it listens, its secret, who is paired and may ask, the headset's
 // controllers, and the menu on its way to an app of the library's own, over this machine's loopback.
-#include "graphics/presentation/clockText.h"
 #include "graphics/presentation/link/appPad.h"
 #include "graphics/presentation/link/control.h"
 #include "graphics/presentation/link/devices.h"
@@ -898,7 +897,12 @@ struct Paired {
 		KytyLink::HostSettings host {.pairing = &pairing.Library()};
 		CHECK(own.Make(error) && pairing.Begin("Kyty", why) && pairing.Begin("Kyty", why));
 		host.doors[0] = KytyLink::Address::Loopback(KytyLink::Family::V4, 0);
-		CHECK(session.Begin(host, {.width = 1280, .height = 720}, error));
+		host.doors[1] = KytyLink::Address::Loopback(KytyLink::Family::V6, 0); // for another device: to the library a device is its address
+		if (!session.Begin(host, {.width = 1280, .height = 720}, error)) { // (a machine without IPv6)
+			host.doors[1] = {};
+			error.Clear();
+			CHECK(session.Begin(host, {.width = 1280, .height = 720}, error));
+		}
 	}
 	~Paired() {
 		session.End();
@@ -950,11 +954,11 @@ void PairedByACode() {
 	CHECK(Mode(p.settings.folder) == 0700 && Mode(p.settings.folder + "/key") == 0600 && p.pairing.List().empty());
 
 	// Asked at once, with nothing before it: a wrong code, the next one by itself, the right one.
-	CHECK(p.pairing.New().may == May::Allowed && p.pairing.New().until_s == 0 && !std::filesystem::exists(p.settings.folder + "/new-devices"));
+	CHECK(p.pairing.New().may == May::Allowed && !std::filesystem::exists(p.settings.folder + "/new-devices"));
 	p.Ask();
 	CHECK(p.CodeIsThere() && g_code_shown);
 	const auto first = p.pairing.New();
-	CHECK(first.code.size() == 6 && std::all_of(first.code.begin(), first.code.end(), [](char c) { return c >= '0' && c <= '9'; }) && first.device == "Test app" && first.until_s == 0);
+	CHECK(first.code.size() == 6 && std::all_of(first.code.begin(), first.code.end(), [](char c) { return c >= '0' && c <= '9'; }) && first.device == "Test app");
 	p.asks.Send(AnotherCode(first.code));
 	CHECK(Within(3000, [&] { return p.asks.Status().wrong_codes == 1; }) && p.CodeIsThere());
 	p.asks.Send(p.pairing.New().code);
@@ -1064,29 +1068,43 @@ void TurnedAway() {
 	CHECK(Within(3000, [&] { return p.asks.Status().step == KytyLink::PairingStep::Wait && p.asks.Status().wait_s > 500; }) && p.pairing.New().code.empty());
 }
 
-// Five wrong codes: it is locked, everybody who shows it says until when, and nothing opens it before that.
+// Five wrong codes of one device: that one is locked and hears so. Kyty knows nothing of it: "New devices" stays what it is and can be changed, the TV says nothing, and
+// another device is paired meanwhile.
 void Locked() {
 	using May = NewDevices::May;
 	Paired p(Alone("locked"));
 	p.Ask();
 	g_messages.clear();
 	for (uint32_t i = 1; i <= 5; i++) {
-		CHECK(p.CodeIsThere() && p.pairing.New().may == May::Allowed);
+		CHECK(p.CodeIsThere());
 		p.asks.Send(AnotherCode(p.pairing.New().code));
 		CHECK(Within(3000, [&] { return p.asks.Status().wrong_codes == i; }));
 	}
-	CHECK(Within(1000, [&] { return p.pairing.New().may == May::Locked; }));
-	const auto now  = p.pairing.New();
-	const auto wall = static_cast<int64_t>(KytyLink::WallSeconds());
-	CHECK(now.code.empty() && now.until_s % 60 == 0 && now.until_s >= wall + 59 && now.until_s <= wall + 120); // a minute, and the rest of that one
-	const auto until = Libs::ClockText(now.until_s);
-	CHECK(Within(1000, [&] { return Messages() == "New devices|Locked until " + until + "\n"; }));
-	CHECK(AskKyty(p.settings.folder, "list") == "KytyLink 1\nnew locked " + std::to_string(now.until_s) + "\nend\n");
+	CHECK(p.asks.Status().step == KytyLink::PairingStep::TooManyTries && p.asks.Status().wait_s == 60);
+	CHECK(Within(1000, [&] { return p.pairing.New().code.empty(); }) && p.pairing.New().may == May::Allowed && !g_code_shown);
+	const auto is_locked = [&] {
+		p.Ask();
+		return Within(3000, [&] { return p.asks.Status().step == KytyLink::PairingStep::TooManyTries && p.asks.Status().wait_s > 0; }) && p.pairing.New().code.empty() && !g_code_shown;
+	};
+	CHECK(is_locked());
 	p.Let(false);
-	p.Let(true);
-	CHECK(p.pairing.New().may == May::Locked);
+	CHECK(p.pairing.New().may == May::Blocked && AskKyty(p.settings.folder, "list") == "KytyLink 1\nnew blocked\nend\n");
 	p.Ask();
-	CHECK(Within(3000, [&] { return p.asks.Status().step == KytyLink::PairingStep::TooManyTries && p.asks.Status().wait_s > 0; }) && p.pairing.New().code.empty() && !g_code_shown);
+	CHECK(p.IsRefused());
+	p.Let(true);
+	CHECK(p.pairing.New().may == May::Allowed && AskKyty(p.settings.folder, "list") == "KytyLink 1\nnew allowed\nend\n" && is_locked());
+	if (p.session.Door(1).family == KytyLink::Family::None) {
+		std::printf("no IPv6 here: another device beside one that is locked was left out\n");
+	} else {
+		KytyLink::AppPairing other("Other app");
+		other.Ask(p.session.Door(1), p.own);
+		CHECK(Within(3000, [&] { return other.Status().code_shown && !p.pairing.New().code.empty(); }) && p.pairing.New().device == "Other app");
+		p.Ask(); // the first one is still locked, and the other one's code stays
+		CHECK(Within(3000, [&] { return p.asks.Status().step == KytyLink::PairingStep::TooManyTries; }) && !p.pairing.New().code.empty());
+		other.Send(p.pairing.New().code);
+		CHECK(Within(3000, [&] { return other.Status().paired && p.pairing.List().size() == 1; }));
+	}
+	CHECK(Messages().empty());
 }
 
 // The disk is full, as a folder in the list's place shows it: what cannot be written is said, for as long as that is so.

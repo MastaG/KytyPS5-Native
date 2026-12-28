@@ -23,10 +23,9 @@ struct LinkedDevice {
 void Unpair(const std::string& id);
 
 struct NewDevices {
-	// Ask for a code. Locked: nobody gets one for a while, because of too many wrong ones. Full: the list has no room for one more.
-	enum class May : uint8_t { Blocked, Allowed, Locked, Full };
+	// Ask for a code. Full: the list has no room for one more. A device that is locked because of its wrong codes is no matter of this: the library tells it so.
+	enum class May : uint8_t { Blocked, Allowed, Full };
 	May         may     = May::Blocked;
-	int64_t     until_s = 0; // Locked: since 1970, by the clock as it is now
 	std::string code;        // on the TV now, six digits; empty: none
 	std::string device;      // what the one that asked for it calls itself. A stranger can call himself anything
 	bool        secret  = false; // who has the secret file gets in, too

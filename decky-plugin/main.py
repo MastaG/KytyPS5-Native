@@ -2349,15 +2349,13 @@ def _link_ask(question):
     if lines[0] != LINK_HEAD or lines[-2:] != ["end", ""]:
         raise _LinkError("Kyty does not answer")
     # What is not understood is left out: a game that was started before the plugin came is another Kyty.
-    out = {"ok": True, "running": True, "may": None, "until": None, "asks": None, "devices": [], "saved": True}
+    out = {"ok": True, "running": True, "may": None, "asks": None, "devices": [], "saved": True}
     for line in lines[1:-2]:
         word, _, rest = line.partition(" ")
         if word == "error":
             raise _LinkError(rest)
         if word == "new" and rest in ("allowed", "blocked", "full"):
             out["may"] = rest
-        elif word == "new" and re.fullmatch(r"locked \d{1,12}", rest):
-            out["may"], out["until"] = "locked", int(rest[7:])
         elif word == "asks":
             out["asks"] = rest
         elif word == "not-saved":
@@ -2450,7 +2448,7 @@ def _link_write(folder, name, text):
 
 def _link_state():
     """Who is paired and whether new devices may ask: from the running Kyty, else from the file."""
-    out = {"ok": True, "running": False, "may": None, "until": None, "asks": None, "devices": [], "saved": True}
+    out = {"ok": True, "running": False, "may": None, "asks": None, "devices": [], "saved": True}
     try:
         now = _link_ask("list")
         if now:

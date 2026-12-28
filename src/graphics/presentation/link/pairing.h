@@ -58,7 +58,7 @@ private:
 	void               Changed();     // with m_mutex: the library, the overlay and the menu hear of it
 	[[nodiscard]] bool IsFull() const;
 	void               Wake() const;
-	void               Main();        // m_thread: the lock runs out, what the plugin asks, what the menu wants written, and AlsoWaitFor
+	void               Main();        // m_thread: what the plugin asks, what the menu wants written, and AlsoWaitFor
 
 	const Settings        m_settings;
 	KytyLink::HostPairing m_library;
@@ -68,9 +68,8 @@ private:
 
 	mutable std::mutex m_mutex; // for these
 	bool               m_let     = false; // new devices may ask: what the file says
-	bool               m_locked  = false; // as of the last Changed
 	std::string        m_code, m_device, m_by_secret;
-	bool               m_saved = true; // the same
+	bool               m_saved = true; // as of the last Changed
 	bool               m_runs  = false; // m_thread
 	bool               m_over  = false;
 	std::vector<std::string> m_to_unpair; // m_thread is to do it

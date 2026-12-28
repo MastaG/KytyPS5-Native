@@ -90,7 +90,6 @@ std::string Answer(Pairing& pairing, std::string_view question) {
 	switch (now.may) {
 		case NewDevices::May::Blocked: out += "new blocked\n"; break;
 		case NewDevices::May::Allowed: out += "new allowed\n"; break;
-		case NewDevices::May::Locked: out += "new locked " + std::to_string(now.until_s) + "\n"; break;
 		case NewDevices::May::Full: out += "new full\n"; break;
 	}
 	if (!now.code.empty()) {

@@ -134,7 +134,7 @@ class Link(unittest.TestCase):
         kyty.end()
 
     def test_nobody_was_ever_paired(self):
-        empty = {"ok": True, "running": False, "may": "allowed", "until": None, "asks": None, "devices": [], "saved": True}
+        empty = {"ok": True, "running": False, "may": "allowed", "asks": None, "devices": [], "saved": True}
         self.assertEqual(self.state(), empty)
         self.assertEqual(self.unpair(A), empty)
         self.assertFalse(os.path.exists(main.LINK_DIR))
@@ -266,10 +266,10 @@ class Link(unittest.TestCase):
         self.assertTrue(asyncio.run(self.plugin.link_turn_away())["ok"])
         self.assertEqual(self.unpair(A)["may"], "full")
         self.assertEqual(self.unpair(B), {"ok": False, "log": "the file cannot be written"})
-        kyty.answers["list"] = "KytyLink 1\nnew locked 1766929380\nend\n"  # too many wrong codes
+        kyty.answers["list"] = "KytyLink 1\nnew locked 1766929380\nend\n"  # a game that was started before the update: it is left out
         s = self.state()
         self.assertIs(s["saved"], True)
-        self.assertEqual((s["ok"], s["may"], s["until"], kyty.asked.pop()), (True, "locked", 1766929380, "list"))
+        self.assertEqual((s["ok"], s["may"], kyty.asked.pop()), (True, None, "list"))
         kyty.answers["list"] = "KytyLink 1\nnew allowed\nnot-saved\nend\n"  # as long as its file cannot be written after Unpair
         s = self.state()
         self.assertEqual((s["ok"], s["devices"], s["saved"], kyty.asked.pop()), (True, [], False, "list"))
@@ -290,7 +290,6 @@ class Link(unittest.TestCase):
             text = f.read()
         for word in ("list", "new allowed", "new blocked", "turn-away", "unpair "):
             self.assertIn('"%s"' % word, text)
-        self.assertIn('"new locked "', text)
         self.assertIn('"not-saved\\n"', text)
         for word in ("new allowed", "new blocked", "new full"):
             self.assertIn('"%s\\n"' % word, text)

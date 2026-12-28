@@ -115,9 +115,12 @@ The menu has the rest: Settings, Console, KytyLink opens **Linked devices**.
 **New devices** there is "Allowed" or "Blocked". Blocked, no new device can bring up a code, and one that is on the TV goes. Paired devices get in all the same. It is kept, for
 all titles. If it cannot be saved the TV says "New devices, Cannot be saved", and it stays as it was.
 
-**After five wrong codes** nobody gets one for a while, and "New devices" says until when: "Locked until 14:42". The TV says it as well when it happens. It is a minute the first
-time, then two, four, eight and ten, so that nobody can guess; a right code, or an hour without a wrong one, and it is a minute again. A code is good for two minutes and one try;
-after a wrong one the app gets the next one.
+**After five wrong codes** the device that typed them gets none for a while. It is a minute the first time, then two, four, eight and ten; a right code, or an hour without a wrong one, and
+it is a minute again. Its app says how long; the TV says nothing. All other devices can be paired meanwhile, and "New devices" can be changed at any time. A code is good for two minutes and
+one try; after a wrong one the app gets the next one.
+
+**After twenty wrong codes in all**, from whichever devices, there is one new code a minute at most, until an hour has passed without a wrong one. So nobody can guess by having many
+addresses. Whoever has to wait gets his code by himself, in the order in which the devices came.
 
 **The name under the code is what the device calls itself**, and a stranger can call himself anything. So it has a place of its own, away from the digits, with 24 characters and three
 digits at most. If it is not your device: the PS button (or Share and Options together, F10; Menu and View in a headset), **Turn away**; in "Linked devices" it is the last row while a code is there, and asks first. That device is then not heard for ten

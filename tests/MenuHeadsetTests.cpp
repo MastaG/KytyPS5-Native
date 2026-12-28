@@ -333,12 +333,8 @@ static void NewDevicesRow() {
 		row().step(d);
 		CHECK(g_new.may != before);
 	}
-	setenv("TZ", "UTC", 1);
-	tzset();
 	g_new.may = May::Full;
 	CHECK(row().value == "List full" && !row().enabled && !row().activate);
-	g_new = {.may = May::Locked, .until_s = 14 * 3600 + 42 * 60}; // too many wrong codes
-	CHECK(row().value == "Locked until 14:42" && !row().enabled && !row().activate && !row().step);
 
 	g_new = {.may = May::Allowed, .code = "123456", .device = "Phone"};
 	CHECK(row(1).label == "Turn away" && row(1).value == "Phone" && g_turned_away == 0);
@@ -505,8 +501,6 @@ static void Pictures(const char* folder) {
 		(void)picture(w, h, {Page::LinkedDevices}, "devices");
 		g_new = {.may = May::Allowed};
 		(void)picture(w, h, {Page::LinkedDevices}, "devices-allowed");
-		g_new = {.may = May::Locked, .until_s = 14 * 3600 + 42 * 60};
-		(void)picture(w, h, {Page::LinkedDevices}, "devices-locked");
 		g_new = {.unsaved = true};
 		(void)picture(w, h, {Page::LinkedDevices}, "devices-unsaved");
 		MenuState ask {Page::UnpairAsk};
