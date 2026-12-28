@@ -52,10 +52,10 @@ void Host::End() {
 	}
 	m_wake.notify_all();
 	m_pictures.Wake();
-	m_session.End(); // (from here on it tells nothing more, so no thread is begun)
-	if (m_worker.joinable()) {
+	if (m_worker.joinable()) { // (nobody begins another one now; first of all, for it may just be about to listen)
 		m_worker.join();
 	}
+	m_session.End();
 	m_pictures.End();
 }
 

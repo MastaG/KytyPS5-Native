@@ -6,6 +6,7 @@
 #include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/settings.h"
 #include "graphics/presentation/link/sizes.h"
+#include "graphics/presentation/link/sound.h"
 #include "session/appSession.h"
 #include "session/hostSession.h"
 #include "transport/sleeper.h"
@@ -196,6 +197,45 @@ void Controllers() {
 	CHECK(!PoseOf({}).valid && PoseOf(KytyLink::Pose {}).valid && ProfileName(pad) == "frame_controller_valve");
 }
 
+void WhatIsHeard() {
+	namespace Tap = Libs::Audio::Tap;
+	bool                 heard = true;
+	std::vector<int16_t> sent;
+	const auto           play = [&](int rate, size_t frames) { // one period of the machine's; what is left for its speakers
+		const SDL_AudioSpec spec {SDL_AUDIO_F32, 2, rate};
+		std::vector<float>  period(frames * 2);
+		for (size_t i = 0; i < period.size(); i++) {
+			period[i] = i % 2 == 0 ? 0.5f : -0.25f;
+		}
+		Tap::OnMix(&sent, &spec, period.data(), static_cast<int>(period.size() * sizeof(float)));
+		return period;
+	};
+	{
+		Sound sound([&] { return heard; }, [&](std::span<const uint8_t> samples) {
+			const auto* first = reinterpret_cast<const int16_t*>(samples.data());
+			sent.insert(sent.end(), first, first + samples.size() / 2);
+		});
+		(void)play(48000, 512);
+		CHECK(sent.empty());                                                   // (it is known to be all when the next one begins)
+		CHECK(play(48000, 512)[0] == 0.0f && sent.size() == 1024);           // it is heard there, and not here
+		CHECK(sent[0] == 16384 && sent[1] == -8192 && sent[1022] == 16384);
+		Tap::PlayHereToo(true);
+		CHECK(play(48000, 512)[0] == 0.5f && sent.size() == 2048);
+		Tap::PlayHereToo(false);
+		heard = false; // the headset is taken off
+		CHECK(play(48000, 512)[1] == -0.25f && sent.size() == 2048);
+		heard = true;
+		(void)play(44100, 441);
+		sent.clear();
+		for (int i = 0; i < 100; i++) { // a second of another rate
+			(void)play(44100, 441);
+		}
+		CHECK(sent.size() > 2 * 47000 && sent.size() <= 2 * 48480 && std::abs(sent[40000] - 16384) < 200 && std::abs(sent[40001] + 8192) < 200);
+	}
+	sent.clear();
+	CHECK(play(48000, 512)[0] == 0.5f && play(48000, 512)[0] == 0.5f && sent.empty()); // nobody is there
+}
+
 // Both ends of the library's on the loopback.
 struct Pair {
 	KytyLink::HostSession   host;
@@ -264,6 +304,7 @@ int main() {
 	Where();
 	Secret();
 	Controllers();
+	WhatIsHeard();
 	Menu();
 	std::printf("LinkTests: ok\n");
 	return 0;

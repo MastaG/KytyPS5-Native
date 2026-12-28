@@ -2,6 +2,9 @@
 // made of software, and the library's own app is on the other side of this machine's loopback. What it is shown is unpacked again and looked at.
 // PyroWave's coder does not run on a device made of software, so a stand-in lies beside this test (LinkStandInCodec.cpp). With PyroWave's own library in its place, on a
 // graphics card, the same is tried with that. Without a device that shares its memory it says so and passes.
+//
+// "link_host_tests serve [seconds]" is a title of four coloured fields for any app of KytyLink's, on this or another machine, with the switches and the secret of the
+// environment (docs/KYTYLINK.md): it says where it listens and waits. It wants PyroWave's own library beside it.
 #include "LinkStandInCodec.h"
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
@@ -654,6 +657,18 @@ void InTheHeadset(Gpu& gpu) {
 	Config::SetVrEnabled(false);
 }
 
+int Serve(Gpu& gpu, int seconds) {
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.Begin();
+	for (int i = 0; seconds == 0 || i < seconds; i++) {
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+	}
+	Link::Stop();
+	title.End();
+	return 0;
+}
+
 uint16_t FreePort() {
 	const int   fd = socket(AF_INET, SOCK_STREAM, 0);
 	sockaddr_in at {};
@@ -667,7 +682,7 @@ uint16_t FreePort() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
 	static Common::Subsystems subsystems;
 	Common::InitializeThreads();
 	subsystems.Initialize<Config::Lifecycle>();
@@ -676,6 +691,11 @@ int main() {
 	Config::Load(options);
 	subsystems.Initialize<Log::Lifecycle>();
 
+	if (argc > 1 && std::strcmp(argv[1], "serve") == 0) {
+		setenv("KYTY_KYTYLINK", "1", 1);
+		static Gpu gpu; // (the emulator's own threads have no end here)
+		std::_Exit(Serve(gpu, argc > 2 ? std::atoi(argv[2]) : 0));
+	}
 	const auto config = std::filesystem::temp_directory_path() / ("link-host-tests-" + std::to_string(getpid()));
 	setenv("KYTY_KYTYLINK", "1", 1);
 	setenv("KYTY_KYTYLINK_AT", "127.0.0.1", 1);

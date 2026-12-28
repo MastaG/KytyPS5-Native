@@ -499,7 +499,7 @@ if(KYTY_KYTYLINK)
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/homeAddress.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/overlayEnd.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/secret.cpp")
-	target_link_libraries(link_tests kytylink_test_app common fmt::fmt Vulkan::Headers)
+	target_link_libraries(link_tests kytylink_test_app common fmt::fmt Vulkan::Headers SDL3::SDL3-static)
 	target_include_directories(link_tests PRIVATE ${inc_headers})
 endif()
 
