@@ -1,6 +1,7 @@
 #ifndef EMULATOR_SRC_GRAPHICS_NATIVE_GPU_NATIVESHADOW_H_
 #define EMULATOR_SRC_GRAPHICS_NATIVE_GPU_NATIVESHADOW_H_
 
+#include "graphics/native_gpu/eyeLayers.h"
 #include "graphics/guest_gpu/guestQueues.h"
 
 #include <bitset>
@@ -158,6 +159,12 @@ struct NativeEyePicture {
 	std::span<const float>                   map;
 	uint64_t                                 map_at = 0;
 	NativeDisplaySurface                     plain;     // `plain`, `size`, `width` (of all textures), `height`, `format`, `tile_mode`
+	// What goes over it, the lowest first (eyeLayers.h): `plain` then holds both eyes side by side. `places` are the pixels of an eye, half of
+	// `plain.width` columns then `plain.height` rows, an eye after the other; `layers_at` is guest memory of EyeLayersRoom. Layers that cannot be
+	// shown are left out with a line in the log: the picture is there without them.
+	std::span<const NativeEyeLayer>          layers;
+	std::span<const EyePixelPlace>           places;
+	uint64_t                                 layers_at = 0;
 };
 // Runs the pass and waits for it (up to 1 s). Null when the picture is there, else why it is not.
 const char* ShadowCopyEyes(const NativeEyePicture& picture);

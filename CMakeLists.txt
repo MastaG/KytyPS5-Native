@@ -454,6 +454,9 @@ add_executable(headset_picture_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/Headset
 target_link_libraries(headset_picture_tests common fmt::fmt Vulkan::Headers)
 target_include_directories(headset_picture_tests PRIVATE ${inc_headers})
 
+add_executable(eye_layers_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/EyeLayersTests.cpp")
+target_include_directories(eye_layers_tests PRIVATE ${inc_headers})
+
 add_executable(overlay_code_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayCodeTests.cpp")
 target_include_directories(overlay_code_tests PRIVATE ${inc_headers})
 
@@ -898,6 +901,7 @@ if(BUILD_TESTING)
 	add_test(NAME pad_glyphs COMMAND $<TARGET_FILE:pad_glyphs_tests>)
 	add_test(NAME game_restart COMMAND $<TARGET_FILE:game_restart_tests>)
 	add_test(NAME headset_picture COMMAND $<TARGET_FILE:headset_picture_tests>)
+	add_test(NAME eye_layers COMMAND $<TARGET_FILE:eye_layers_tests>)
 	add_test(NAME overlay_code COMMAND $<TARGET_FILE:overlay_code_tests>)
 	add_test(NAME headset_overlay COMMAND $<TARGET_FILE:headset_overlay_tests>)
 	add_test(NAME headset_link COMMAND $<TARGET_FILE:headset_link_tests>)
@@ -1007,6 +1011,7 @@ if(BUILD_TESTING)
 		pad_glyphs_tests
 		game_restart_tests
 		headset_picture_tests
+		eye_layers_tests
 		overlay_code_tests
 		headset_overlay_tests
 		headset_link_tests

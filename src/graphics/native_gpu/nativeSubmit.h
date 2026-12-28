@@ -282,10 +282,10 @@ public:
 		}
 	}
 	[[nodiscard]] static constexpr uint64_t ScratchSizeForDump() { return kScratchSize; }
-	// The display copy's code and descriptors (Pm4Translator::SetDisplayCopies): the 4 KiB right below the scratch
+	// The display copy's code and descriptors (Pm4Translator::SetDisplayCopies): the 8 KiB right below the scratch
 	// area, in what S leaves of the gap. Like the rest of the IB buffer it is CPU-mapped, executable for the GPU and
 	// in every CS's BO list.
-	static constexpr uint64_t kDisplayCopySize = 4096;
+	static constexpr uint64_t kDisplayCopySize = 8192;
 	static_assert(kCpShadowOffset + kCpShadowReserve <= kIbSize - kScratchSize - kDisplayCopySize, "the display copy area fits after S");
 	[[nodiscard]] uint64_t          DisplayCopyVa() const { return ScratchVa() - kDisplayCopySize; }
 	[[nodiscard]] volatile uint8_t* DisplayCopyCpu() const {
@@ -309,7 +309,10 @@ public:
 	static constexpr uint64_t kEyeSpreadCode = 3584; // the pass for a foveated texture
 	static constexpr uint64_t kEyeCopyTables = 3840;
 	static constexpr uint64_t kEyeCopyTable  = 96; // bytes an eye
-	static_assert(kDisplayCopyIbOffset + 4 * kDisplayCopyIbDwords <= kEyeCopyCode && kEyeCopyTables + 2 * kEyeCopyTable <= kDisplayCopySize);
+	// The code of the two passes for the layers over that picture; what they read is in memory of their own (eyeLayers.h).
+	static constexpr uint64_t kEyeLayersSeenCode = 4096;
+	static constexpr uint64_t kEyeLayersCode     = 4608;
+	static_assert(kDisplayCopyIbOffset + 4 * kDisplayCopyIbDwords <= kEyeCopyCode && kEyeCopyTables + 2 * kEyeCopyTable <= kEyeLayersSeenCode);
 	// `mem_sync`: the job starts with amdgpu's cache invalidate, for descriptors the CPU has rewritten.
 	bool RunDisplayCopy(std::span<const uint32_t> ib, const std::vector<uint32_t>& bo_handles, double timeout_sec, bool mem_sync = false) {
 		if (ib.empty() || ib.size() > kDisplayCopyIbDwords || (ib.size() & 7u) != 0 || !DisplayCopyDone()) {

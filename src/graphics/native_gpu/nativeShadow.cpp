@@ -1730,6 +1730,8 @@ Host& HostCallbacks() {
 #if KYTY_GEM_BACKING_SUPPORTED
 #include "graphics/native_gpu/displayCopyShader.inc"
 #include "graphics/native_gpu/eyeCopyShader.inc"
+#include "graphics/native_gpu/eyeLayersSeenShader.inc"
+#include "graphics/native_gpu/eyeLayersShader.inc"
 #include "graphics/native_gpu/eyeSpreadShader.inc"
 
 // A texture descriptor of a video-out buffer's layout at `base`, for the display copy: a 2D image of one level, the
@@ -4316,7 +4318,33 @@ public:
 #endif
 	}
 
-	// ShadowCopyEyes: one dispatch per eye texture, as a job of its own like CopyDisplayNow.
+	// CopyEyes: why the layers over the picture cannot be shown; null when they can.
+	const char* EyeLayersRefused(const NativeEyePicture& p) const {
+#if KYTY_GEM_BACKING_SUPPORTED
+		const uint32_t width = p.plain.width / 2u;
+		if (!ValidEyeLayers(p.layers)) {
+			return "they do not fit their textures";
+		}
+		if (p.places.size() != 2ull * (uint64_t {width} + p.plain.height) || (p.layers_at & 0xffu) != 0 || p.layers_at < p.plain.plain ||
+		    p.layers_at + EyeLayersRoom(width, p.plain.height) > p.plain.plain + p.plain.size) {
+			return "there is no room for what the GPU has to know of them";
+		}
+		for (const auto& layer: p.layers) {
+			for (const auto& eye: layer.eyes) {
+				const uint64_t at = (uint64_t {eye.texture[0]} | (uint64_t {eye.texture[1] & 0xffu} << 32u)) << 8u;
+				if (layer.bytes == 0 || !m_gem->IsGpuMapped(at) || !m_gem->IsGpuMapped(at + layer.bytes - 1u)) {
+					return "a texture is not mapped for the GPU";
+				}
+			}
+		}
+		return nullptr;
+#else
+		(void)p;
+		return "built without the native path";
+#endif
+	}
+
+	// ShadowCopyEyes: one dispatch per eye texture, as a job of its own like CopyDisplayNow, then the layers over them.
 	const char* CopyEyes(const NativeEyePicture& p) {
 #if KYTY_GEM_BACKING_SUPPORTED
 		if (m_submitter == nullptr || m_gem == nullptr) {
@@ -4346,6 +4374,10 @@ public:
 			};
 			put(NativeSubmitter::kEyeCopyCode, kEyeCopyShader);
 			put(NativeSubmitter::kEyeSpreadCode, kEyeSpreadShader);
+			static_assert(sizeof(kEyeLayersSeenShader) <= NativeSubmitter::kEyeLayersCode - NativeSubmitter::kEyeLayersSeenCode);
+			static_assert(sizeof(kEyeLayersShader) <= NativeSubmitter::kDisplayCopySize - NativeSubmitter::kEyeLayersCode);
+			put(NativeSubmitter::kEyeLayersSeenCode, kEyeLayersSeenShader);
+			put(NativeSubmitter::kEyeLayersCode, kEyeLayersShader);
 			m_eye_copy_code = true;
 		}
 		const bool   spread  = !p.map.empty();
@@ -4364,9 +4396,19 @@ public:
             ib.push_back(off);
             ib.insert(ib.end(), v.begin(), v.end());
         };
-		// The compute state CopyDisplayNow sets.
-		set(0x20Cu, {static_cast<uint32_t>(code >> 8u), static_cast<uint32_t>(code >> 40u)});
-		set(0x212u, {1u | (3u << 6u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u), (4u << 1u) | (1u << 7u) | (1u << 8u) | (1u << 11u)});
+		// The compute state CopyDisplayNow sets, for a shader with `vgprs` vector registers.
+		const auto shader = [&](uint64_t at, uint32_t vgprs) {
+			set(0x20Cu, {static_cast<uint32_t>(at >> 8u), static_cast<uint32_t>(at >> 40u)});
+			set(0x212u, {((vgprs + 3u) / 4u - 1u) | (3u << 6u) | (0xc0u << 12u) | (1u << 21u) | (1u << 30u), (4u << 1u) | (1u << 7u) | (1u << 8u) | (1u << 11u)});
+		};
+		const auto dispatch = [&](uint64_t table, uint32_t s2, uint32_t s3, uint32_t groups_x, uint32_t groups_y) {
+			set(0x240u, {static_cast<uint32_t>(table), static_cast<uint32_t>(table >> 32u), s2, s3});
+			ib.push_back((3u << 30u) | (3u << 16u) | (0x15u << 8u) | 2u); // DISPATCH_DIRECT, compute
+			ib.insert(ib.end(), {groups_x, groups_y, 1u, 1u | (1u << 2u) | (1u << 6u)});
+		};
+		// A sampler: clamped to the edge, bilinear, no mipmaps: the one PPSA01317 and PPSA01556 give with their layers.
+		constexpr uint32_t kSampler[4] = {0x92u, 0x00fff000u, 0x05500000u, 0u};
+		shader(code, 8);
 		set(0x228u, {0u});
 		set(0x204u, {0u, 0u, 0u, 8u, 8u, 1u});
 		set(0x215u, {0u, 0xffffffffu, 0xffffffffu, 0u, 0xffffffffu, 0xffffffffu});
@@ -4374,11 +4416,8 @@ public:
 			uint32_t d[NativeSubmitter::kEyeCopyTable / 4] = {};
 			std::copy(p.eyes[eye].begin(), p.eyes[eye].end(), d);
 			DisplayDescriptor(d + 8, p.plain, p.plain.plain);
-			// A sampler (clamped to the edge, bilinear, no mipmaps: the one PPSA01317 gives with its layers), then the map.
 			const uint64_t map = p.map_at + sizeof(float) * map_eye * eye;
-			d[16] = 0x92u;
-			d[17] = 0x00fff000u;
-			d[18] = 0x05500000u;
+			std::copy_n(kSampler, 4, d + 16);
 			d[20] = static_cast<uint32_t>(map);
 			d[21] = static_cast<uint32_t>(map >> 32u);
 			const uint64_t at = NativeSubmitter::kEyeCopyTables + sizeof(d) * eye; // rewritten for each flip: the job starts with a cache invalidate
@@ -4386,10 +4425,36 @@ public:
 			for (size_t i = 0; i < std::size(d); i++) {
 				to[i] = d[i];
 			}
-			const uint64_t table = va + at;
-			set(0x240u, {static_cast<uint32_t>(table), static_cast<uint32_t>(table >> 32u), static_cast<uint32_t>(eye * p.width), p.width});
-			ib.push_back((3u << 30u) | (3u << 16u) | (0x15u << 8u) | 2u); // DISPATCH_DIRECT, compute
-			ib.insert(ib.end(), {(p.width + 7u) / 8u, (p.plain.height + 7u) / 8u, 1u, 1u | (1u << 2u) | (1u << 6u)});
+			dispatch(va + at, static_cast<uint32_t>(eye * p.width), p.width, (p.width + 7u) / 8u, (p.plain.height + 7u) / 8u);
+		}
+		const char* refused = p.layers.empty() ? nullptr : EyeLayersRefused(p);
+		const bool  layers  = !p.layers.empty() && refused == nullptr;
+		if (refused != nullptr && refused != m_eye_layers_refused && m_eye_layers_tells < 16) { // (said at a change)
+			m_eye_layers_refused = refused;
+			m_eye_layers_tells++;
+			std::fprintf(stderr, "native shadow: the layers over the headset's picture are not shown: %s\n", refused);
+		}
+		if (layers) {
+			const uint32_t  width = p.plain.width / 2u;
+			uint32_t        picture[8] = {};
+			EyeLayersMemory memory;
+			DisplayDescriptor(picture, p.plain, p.plain.plain);
+			const auto scans = FillEyeLayers(p.layers, picture, kSampler, width, p.plain.height, p.layers_at, memory);
+			// (the job before has ended, as above)
+			std::memcpy(reinterpret_cast<void*>(p.layers_at), &memory, sizeof(memory));
+			std::memcpy(reinterpret_cast<void*>(p.layers_at + sizeof(memory)), p.places.data(), p.places.size_bytes());
+			shader(va + NativeSubmitter::kEyeLayersSeenCode, 8);
+			for (uint32_t i = 0; i < scans.count; i++) {
+				dispatch(p.layers_at + offsetof(EyeLayersMemory, scans) + sizeof(EyeLayersMemory::Scan) * i, 0u, 0u, scans.groups[i][0], scans.groups[i][1]);
+			}
+			// The picture and what the scans found have to be there: a CS_PARTIAL_FLUSH, then an ACQUIRE_MEM that drops what the shaders' own caches
+			// have of both (GL1_INV, GLV_INV, GLK_INV); the writes themselves are in GL2 by then.
+			ib.insert(ib.end(), {(3u << 30u) | (0x46u << 8u) | 2u, (4u << 8u) | 7u});
+			ib.insert(ib.end(), {(3u << 30u) | (6u << 16u) | (0x58u << 8u) | 2u, 0u, 0xffffffffu, 0xffffffu, 0u, 0u, 0xau, 0x200u | 0x100u | 0x80u});
+			shader(va + NativeSubmitter::kEyeLayersCode, 48);
+			for (uint32_t eye = 0; eye < 2; eye++) {
+				dispatch(p.layers_at + offsetof(EyeLayersMemory, eyes) + sizeof(EyeLayersMemory::Eye) * eye, eye * width, width, (width + 7u) / 8u, (p.plain.height + 7u) / 8u);
+			}
 		}
 		while ((ib.size() & 7u) != 0) {
 			ib.push_back(0xffff1000u);
@@ -4399,13 +4464,15 @@ public:
 			return "the GPU did not take or finish the copy";
 		}
 		const double ms = (NowSecShadow() - t0) * 1000.0;
-		m_eye_copies++;
-		m_eye_copy_ms += ms;
-		m_eye_copy_max_ms = std::max(m_eye_copy_max_ms, ms);
-		if (m_eye_copies == 1 || m_eye_copies % 3600 == 0) {
-			std::fprintf(stderr, "native shadow: headset picture %llu: %zu texture(s) of %ux%u %s; submit to done %.2f ms on average, %.2f at most\n",
-			             static_cast<unsigned long long>(m_eye_copies), p.eyes.size(), p.width, p.plain.height, spread ? "spread out from their foveation" : "copied plain",
-			             m_eye_copy_ms / static_cast<double>(m_eye_copies), m_eye_copy_max_ms);
+		auto& times = m_eye_copy_times[layers ? 1 : 0];
+		times.pictures++;
+		times.ms += ms;
+		times.max_ms = std::max(times.max_ms, ms);
+		if (times.pictures == 1 || times.pictures % 3600 == 0) {
+			const std::string over = layers ? ", " + std::to_string(p.layers.size()) + " layer(s) over them" : std::string();
+			std::fprintf(stderr, "native shadow: headset picture %llu%s: %zu texture(s) of %ux%u %s%s; submit to done %.2f ms on average, %.2f at most\n",
+			             static_cast<unsigned long long>(times.pictures), layers ? " with layers" : "", p.eyes.size(), p.width, p.plain.height,
+			             spread ? "spread out from their foveation" : "copied plain", over.c_str(), times.ms / static_cast<double>(times.pictures), times.max_ms);
 		}
 		return nullptr;
 #else
@@ -10931,9 +10998,14 @@ private:
 	std::mutex                                     m_display_copy_mutex;        // CopyDisplayNow and CopyEyes, one job at a time
 	static constexpr size_t                        kEyeCopyMax       = 2;
 	bool                                           m_eye_copy_code   = false;
-	uint64_t                                       m_eye_copies      = 0; // under m_display_copy_mutex, as the two below
-	double                                         m_eye_copy_ms     = 0.0;
-	double                                         m_eye_copy_max_ms = 0.0;
+	struct EyeCopyTimes {
+		uint64_t pictures = 0;
+		double   ms       = 0.0;
+		double   max_ms   = 0.0;
+	};
+	std::array<EyeCopyTimes, 2>                    m_eye_copy_times;               // without and with layers over the picture; under m_display_copy_mutex, as the next
+	const char*                                    m_eye_layers_refused = nullptr; // the last reason said
+	uint32_t                                       m_eye_layers_tells   = 0;
 	double        m_busy_s      = 0.0;
 	double        m_wait_lock_s = 0.0;
 	double        m_present_s   = 0.0;
