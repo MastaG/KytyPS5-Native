@@ -66,7 +66,7 @@ Controller::VirtualPadKind KindOf(const PadDescription& about) {
 	return kind;
 }
 
-AppPad::AppPad(HostPads& pads, uint8_t number, const PadDescription& about): m_pads(pads), m_number(number), m_can(about.can) {}
+AppPad::AppPad(HostPads& pads, uint8_t number, const HostPad& pad): m_pads(pads), m_number(number), m_plugged(pad.plugged), m_can(pad.about.can) {}
 
 void AppPad::Is(const PadDescription& about) {
 	m_can = about.can;
@@ -80,6 +80,16 @@ void AppPad::Over() {
 
 // ---- For SDL
 
+// Of a pad that is gone and not pulled out yet: nothing is held, and the counts stay, for the difference to any others would be presses (VirtualPad).
+Controller::FarPadState AppPad::AtRest() const {
+	Controller::FarPadState out;
+	out.presses = m_last.presses;
+	for (size_t i = 0; i < out.touches.size(); i++) {
+		out.touches[i].count = m_last.touches[i].count;
+	}
+	return out;
+}
+
 Controller::FarPadState AppPad::Look() {
 	const uint64_t          now = NowUs();
 	Controller::FarPadState out;
@@ -87,7 +97,7 @@ Controller::FarPadState AppPad::Look() {
 	{
 		std::lock_guard lock(m_mutex);
 		if (m_over) {
-			return out;
+			return AtRest();
 		}
 		if ((m_felt_until != 0 && now >= m_felt_until) || (m_waveform_until != 0 && now >= m_waveform_until)) {
 			Send(now);
@@ -97,7 +107,11 @@ Controller::FarPadState AppPad::Look() {
 		Listen(false);
 	}
 	if (!m_pads.Look(now, m_number, pad)) {
-		return out;
+		return AtRest();
+	}
+	if (pad.plugged != m_plugged) {
+		Over();
+		return AtRest();
 	}
 	const auto& s = pad.state;
 	out.held      = s.held;
@@ -116,6 +130,7 @@ Controller::FarPadState AppPad::Look() {
 		out.motion     = {.at_us = m_moved_us, .gyro = s.motion->gyro, .acceleration = s.motion->acceleration};
 	}
 	m_battery = s.battery ? s.battery->percent : -1;
+	m_last    = out;
 	return out;
 }
 

@@ -77,7 +77,7 @@ void Pads::Look() {
 			continue;
 		}
 		Leave(seat);
-		auto made = std::make_shared<AppPad>(m_pads, number, pad.about);
+		auto made = std::make_shared<AppPad>(m_pads, number, pad);
 		if (!seat.plug.Plug(kind, made)) {
 			continue; // (SDL has no pads: asked again)
 		}

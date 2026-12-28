@@ -44,7 +44,7 @@ private:
 // One of an app's pads as Kyty's (libs/farPad.h). It is there for as long as the app's is plugged in.
 class AppPad final: public Controller::FarPad {
 public:
-	AppPad(KytyLink::HostPads& pads, uint8_t number, const KytyLink::PadDescription& about);
+	AppPad(KytyLink::HostPads& pads, uint8_t number, const KytyLink::HostPad& pad);
 
 	void Is(const KytyLink::PadDescription& about); // said again: it can do something else now
 	void Over();                                    // its number may be another pad's from here on: whoever still has this one gets nothing done
@@ -67,6 +67,7 @@ private:
 
 	KytyLink::HostPads&   m_pads;
 	const uint8_t         m_number;
+	const uint32_t        m_plugged; // HostPad::plugged: a pad that got the same number has another
 	std::atomic<uint32_t> m_can;
 	std::atomic<int>      m_battery {-1};
 	std::atomic<uint64_t> m_listened_us {0}; // when a title listened last; 0: none does
@@ -74,6 +75,8 @@ private:
 	// The thread that reads the pads.
 	uint32_t m_moved_before = 0; // the app's clock, which begins again after 71 minutes
 	uint64_t m_moved_us     = 1;
+	Controller::FarPadState m_last;
+	[[nodiscard]] Controller::FarPadState AtRest() const;
 
 	std::mutex                               m_mutex; // for these
 	bool                                     m_over = false;

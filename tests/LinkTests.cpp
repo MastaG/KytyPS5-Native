@@ -373,7 +373,7 @@ void PadOfTheApp() {
 	app.Describe(about);
 	HostPad seen;
 	CHECK(Within(2000, [&] { return p.host.Pads().Look(NowUs(), 2, seen); }));
-	auto             far = std::make_shared<AppPad>(p.host.Pads(), 2, seen.about);
+	auto             far = std::make_shared<AppPad>(p.host.Pads(), 2, seen);
 	Pads::VirtualPad plug;
 	CHECK(plug.Plug(KindOf(seen.about), far));
 	auto* pad = SDL_OpenGamepad(static_cast<SDL_JoystickID>(plug.Id()));
@@ -523,6 +523,77 @@ void PadOfTheApp() {
 	SDL_Quit();
 }
 
+// What a title reads between the moment in which an app's pad goes and the one in which it is pulled out: nothing. A lost connection does that each time.
+void PadThatGoes() {
+	using namespace KytyLink;
+	namespace Pads = Libs::Controller;
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+	CHECK(SDL_Init(SDL_INIT_GAMEPAD));
+	enum class Goes { Pad, App, Another };
+	const auto presses_nobody_made = [](Goes goes, int stays_ms) {
+		Pair           p;
+		auto&          app = p.app.Pads();
+		PadDescription about {.pad = 1, .maker = 0x045e, .product = 0x028e, .type = SDL_GAMEPAD_TYPE_XBOX360, .can = PAD_MOTORS | PAD_TOUCHPAD};
+		app.Describe(about);
+		HostPad seen;
+		CHECK(Within(2000, [&] { return p.host.Pads().Look(NowUs(), 1, seen); }));
+		auto             far = std::make_shared<AppPad>(p.host.Pads(), 1, seen);
+		Pads::VirtualPad plug;
+		CHECK(plug.Plug(KindOf(seen.about), far));
+		auto* pad = SDL_OpenGamepad(static_cast<SDL_JoystickID>(plug.Id()));
+		CHECK(pad != nullptr);
+		int        downs = 0;
+		const auto pump  = [&](int ms) {
+            Within(ms, [&] {
+                for (SDL_Event e; SDL_PollEvent(&e);) {
+                    downs += e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN ? 1 : 0;
+                }
+                return false;
+            });
+		};
+		PadState   state;
+		const auto put = [&](auto change) {
+			change();
+			app.State(1, state);
+			pump(80);
+		};
+		pump(50);
+		for (int i = 0; i < 2; i++) {
+			for (const auto button: {PadButton::South, PadButton::East}) {
+				put([&] { state.Set(button, true); });
+				put([&] { state.Set(button, false); });
+			}
+			put([&] { state.SetTouch(0, true, 100, 100); });
+			put([&] { state.SetTouch(0, false, 100, 100); });
+		}
+		CHECK(downs == 6);
+		if (goes == Goes::App) {
+			p.app.Disconnect();
+		} else {
+			app.Gone(1);
+		}
+		if (goes == Goes::Another) { // that gets its number, and on which something is held at once
+			CHECK(Within(2000, [&] { return !p.host.Pads().Look(NowUs(), 1, seen); }));
+			app.Describe(about);
+			state = {};
+			state.Set(PadButton::North, true);
+			app.State(1, state);
+			CHECK(Within(2000, [&] { return p.host.Pads().Look(NowUs(), 1, seen) && seen.state.IsHeld(PadButton::North); }));
+		}
+		pump(stays_ms);
+		SDL_CloseGamepad(pad);
+		plug.Unplug();
+		return downs - 6;
+	};
+	for (const auto& [goes, stays_ms]: {std::pair {Goes::Pad, 100}, std::pair {Goes::App, 50}, std::pair {Goes::App, 400}, std::pair {Goes::Another, 100}}) {
+		if (const int made = presses_nobody_made(goes, stays_ms); made != 0) {
+			std::printf("%d presses that nobody made, case %d, after %d ms\n", made, static_cast<int>(goes), stays_ms);
+			CHECK(!"none");
+		}
+	}
+	SDL_Quit();
+}
+
 void WhoIsPaired() {
 	namespace fs    = std::filesystem;
 	const fs::path  folder = fs::temp_directory_path() / ("link-devices-" + std::to_string(getpid()));
@@ -579,6 +650,7 @@ int main() {
 	WhatIsHeard();
 	Menu();
 	PadOfTheApp();
+	PadThatGoes();
 	std::printf("LinkTests: ok\n");
 	return 0;
 }
