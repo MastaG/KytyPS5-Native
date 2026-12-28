@@ -1,13 +1,18 @@
 #include "graphics/presentation/link/homeAddress.h"
 
+#include <algorithm>
+#include <cerrno>
 #include <cstring>
 #include <fstream>
 #include <ifaddrs.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <net/if.h>
 #include <netinet/in.h>
 #include <set>
 #include <sstream>
-#include <vector>
+#include <sys/socket.h>
+#include <unistd.h>
 
 namespace Libs::Link {
 
@@ -76,6 +81,41 @@ std::array<Address, 2> OnlyAt(const std::string& address, uint16_t port) {
 }
 
 std::array<Address, 2> HomeAddresses(uint16_t port) {
+	return ChooseHome(HomeCards(), port);
+}
+
+bool StillRight(const std::array<Address, 2>& doors, std::span<const Card> cards) {
+	const auto best = ChooseHome(cards, 0);
+	for (size_t i = 0; i < doors.size(); i++) {
+		const bool there = std::any_of(cards.begin(), cards.end(), [&](const Card& c) { return c.up && c.address.IsSameMachine(doors[i]); });
+		if (doors[i].family != Family::None ? !there : best[i].family != Family::None) {
+			return false;
+		}
+	}
+	return true;
+}
+
+int WatchHome() {
+	const int   fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_ROUTE);
+	sockaddr_nl of {};
+	of.nl_family = AF_NETLINK;
+	of.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR;
+	if (fd >= 0 && bind(fd, reinterpret_cast<const sockaddr*>(&of), sizeof(of)) != 0) {
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
+void TakeHomeNews(int watch) {
+	std::array<char, 8192> news;
+	ssize_t                got = 0;
+	do {
+		got = recv(watch, news.data(), news.size(), 0);
+	} while (got > 0 || (got < 0 && (errno == ENOBUFS || errno == EINTR))); // (ENOBUFS: there was more than it could keep. That is news as well)
+}
+
+std::vector<Card> HomeCards() {
 	std::vector<Card> cards;
 	ifaddrs*          first = nullptr;
 	if (getifaddrs(&first) != 0) {
@@ -104,7 +144,7 @@ std::array<Address, 2> HomeAddresses(uint16_t port) {
 		cards.push_back(card);
 	}
 	freeifaddrs(first);
-	return ChooseHome(cards, port);
+	return cards;
 }
 
 } // namespace Libs::Link

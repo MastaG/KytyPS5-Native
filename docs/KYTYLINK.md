@@ -20,7 +20,8 @@ Pictures are coded by PyroWave, which Kyty's build does not make: [VR.md, The li
 [SECURITY.md](https://git.positron.app/Etisare/KytyLink/src/branch/main/docs/SECURITY.md).
 
 **Where Kyty listens**: TCP port 47800, at the machine's addresses in the home network only (192.168..., 10..., 172.16 to 31..., fd..., fe80...), and never at one that the internet can
-reach. Of several network cards it takes the one that leads out of the house. Pictures go by UDP from a port that is there only while an app is.
+reach. Of several network cards it takes the one that leads out of the house. When such an address goes or comes while a title runs (another network, a new lease of the router), Kyty listens
+at the new one some seconds later, or as soon as the connected app has gone. Pictures go by UDP from a port that is there only while an app is.
 
 ## What is sent
 

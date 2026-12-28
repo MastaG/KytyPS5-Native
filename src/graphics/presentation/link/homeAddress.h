@@ -6,6 +6,7 @@
 #include <array>
 #include <span>
 #include <string>
+#include <vector>
 
 // Where KytyLink listens: at this machine's addresses in the home network, and at no other. So a machine that has an address the internet can reach, too, does not
 // open a door there.
@@ -27,7 +28,17 @@ struct Card {
 // The one of KYTY_KYTYLINK_AT, in its family's place. None when that is no address.
 [[nodiscard]] std::array<KytyLink::Address, 2> OnlyAt(const std::string& address, uint16_t port);
 // This machine's, as they are now.
+[[nodiscard]] std::vector<Card>                HomeCards();
 [[nodiscard]] std::array<KytyLink::Address, 2> HomeAddresses(uint16_t port);
+
+// Whether these doors are still where they should be: each at a card that is connected, and none missing that there could be now. One that is right stays when a
+// better address comes, for apps know it.
+[[nodiscard]] bool StillRight(const std::array<KytyLink::Address, 2>& doors, std::span<const Card> cards);
+// A descriptor that can be read when a card or an address of this machine has come, gone or changed; -1: the system has none for us. The kernel says it by itself
+// (rtnetlink), so nobody has to look again and again.
+[[nodiscard]] int WatchHome();
+// Reads all of it. What it says is left out: who wants to know looks at HomeCards.
+void              TakeHomeNews(int watch);
 
 } // namespace Libs::Link
 

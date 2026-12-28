@@ -189,6 +189,17 @@ void Where() {
 	doors = ChooseHome(cards, 47800);
 	CHECK(doors[0].family == KytyLink::Family::None && doors[1].family == KytyLink::Family::None);
 	(void)HomeAddresses(47800); // (this machine's: whatever they are)
+	// While a title runs: a door stays where it is as long as that address is there, and is missed where there could be one.
+	const auto wired = card("eth0", "192.168.1.5:1", true), second = card("wlan0", "192.168.1.9:1", true), six = card("eth0", "[fd12::5]:1", true), link = card("eth0", "[fe80::5%2]:1", true);
+	const auto right = [&](const std::vector<Card>& then, const std::vector<Card>& now) { return StillRight(ChooseHome(then, 47800), now); };
+	CHECK(right({wired, six}, {wired, six}) && right({wired}, {second, wired}) && right({}, {}) && right({wired}, {wired, card("eth0", "[2001:db8::5]:1", true)}));
+	CHECK(right({wired, link}, {wired, link, six})); // (a better one)
+	CHECK(!right({wired}, {second}) && !right({wired}, {}) && !right({wired}, {card("eth0", "192.168.1.5:1", true, false)}) && !right({wired}, {wired, six}) && !right({}, {wired}));
+	CHECK(!right({wired, six}, {wired}) && !right({link}, {card("eth0", "[fe80::5%3]:1", true)}));
+	const int watch = WatchHome();
+	CHECK(watch >= 0);
+	TakeHomeNews(watch); // (does not wait for any)
+	close(watch);
 	// Only at one, which is written with brackets or without.
 	CHECK(text(OnlyAt("127.0.0.1", 5000)[0]) == "127.0.0.1:5000" && text(OnlyAt("127.0.0.1", 5000)[1]) == "-");
 	CHECK(text(OnlyAt("::1", 5000)[1]) == "[::1]:5000" && text(OnlyAt("[::1]", 5000)[1]) == "[::1]:5000" && text(OnlyAt("::1", 5000)[0]) == "-");

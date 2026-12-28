@@ -9,6 +9,7 @@
 #include "session/announcer.h"
 #include "session/hostSession.h"
 
+#include <array>
 #include <condition_variable>
 #include <cstdint>
 #include <memory>
@@ -20,12 +21,12 @@
 namespace Libs::Link {
 
 // The emulator's end of KytyLink, from the start of the title to its end. While nobody is there it has no memory of the GPU's and three threads that sleep: the
-// session's listens and says when an app has come, the announcer's answers apps that look for this machine, and that of the devices waits for the plugin (Pairing).
-// Then one more serves that app (Work) until it is gone.
+// session's listens and says when an app has come, the announcer's answers apps that look for this machine, and that of the devices waits for the plugin (Pairing)
+// and for another address of this machine. Then one more serves that app (Work) until it is gone, or listens at the new address.
 class Host {
 public:
 	Host(Graphics::GraphicContext& graphics, Settings settings);
-	~Host() { End(); }
+	~Host();
 	KYTY_CLASS_NO_COPY(Host);
 
 	// Tells the app that the title has ended, and gives back all there is: before the device goes. The other calls do nothing any more, whoever still makes them.
@@ -66,8 +67,11 @@ private:
 		bool        lasts = false; // as long as the title runs, so it is not tried again
 	};
 	bool Listen(Lack& lack);
+	void ListenAnew();               // m_worker: when that did not work, or its addresses are gone
 	void SayWhere(const char* name); // for apps that look for it
-	void Work(); // m_worker: listens when that did not work at once, then serves
+	void HomeNews();                 // the devices' thread: a card or an address of this machine has come, gone or changed
+	void BeginWork();                // with m_mutex: m_worker, if it does not run
+	void Work();                     // m_worker: listens when that is to be done, and serves an app
 	void Serve(const KytyLink::HostStatus& status);
 	void Say(const Lack& lack); // empty: there is one
 	bool Pause(int ms);               // false: it is over
@@ -86,10 +90,13 @@ private:
 	bool                    m_working    = false; // it looks at m_connection once more before it ends
 	bool                    m_over       = false;
 	bool                    m_listening  = false;
+	bool                    m_moved      = false; // its addresses may not be this machine's any more. Looked at when nobody is there
+	std::array<KytyLink::Address, 2> m_doors = {}; // where it listens
 	bool                    m_secret     = false; // one who has it gets in
 	uint32_t                m_connection = 0; // HostStatus::connection
 	std::string             m_app;            // its name
 	Lack                    m_lack;
+	const int               m_watch; // WatchHome; -1: none
 
 	std::mutex                          m_parts_mutex; // for these two: they are there while an app is
 	std::shared_ptr<Vr::HeadsetOverlay> m_overlay;

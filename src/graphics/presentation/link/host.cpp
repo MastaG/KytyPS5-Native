@@ -22,7 +22,7 @@ namespace Libs::Link {
 
 namespace {
 
-constexpr int LISTEN_AGAIN_MS = 3000; // the network may come up later than the title, or the title before may still be ending
+constexpr int LISTEN_AGAIN_MS = 3000; // the network may come up later than the title, or the title before may still be ending. Or an address is gone for a moment
 constexpr int SEND_AWAY_MS    = 5000; // an app that comes back at once although there can be no pictures for it
 
 std::string AddressName(const KytyLink::Address& address) {
@@ -32,7 +32,12 @@ std::string AddressName(const KytyLink::Address& address) {
 } // namespace
 
 Host::Host(Graphics::GraphicContext& graphics, Settings settings)
-    : m_graphics(graphics), m_settings(std::move(settings)), m_pairing(m_settings), m_pictures(graphics, m_session, m_settings) {
+    : m_graphics(graphics), m_settings(std::move(settings)), m_pairing(m_settings), m_pictures(graphics, m_session, m_settings), m_watch(m_settings.at.empty() ? WatchHome() : -1) {
+	if (m_watch >= 0) {
+		m_pairing.AlsoWaitFor(m_watch, [this] { HomeNews(); });
+	} else if (m_settings.at.empty()) {
+		Log::WriteToConsoleAndLog("KytyLink: another address of this machine is not noticed before the next title: the system does not say it\n");
+	}
 	Lack lack;
 	if (Listen(lack)) {
 		Say({});
@@ -43,8 +48,14 @@ Host::Host(Graphics::GraphicContext& graphics, Settings settings)
 		return;
 	}
 	std::lock_guard lock(m_mutex);
-	m_working = true;
-	m_worker  = std::thread([this] { Work(); });
+	BeginWork();
+}
+
+Host::~Host() {
+	End();
+	if (m_watch >= 0) {
+		close(m_watch);
+	}
 }
 
 void Host::End(bool goes_on) {
@@ -115,8 +126,59 @@ bool Host::Listen(Lack& lack) {
 	SayWhere(settings.name.data());
 	std::lock_guard lock(m_mutex);
 	m_listening = true;
+	m_doors     = settings.doors;
 	m_secret    = settings.secret.Is();
 	return true;
+}
+
+void Host::HomeNews() {
+	TakeHomeNews(m_watch);
+	std::unique_lock lock(m_mutex);
+	const auto       doors = m_doors;
+	if (!m_listening) { // (then the worker looks anyway)
+		return;
+	}
+	lock.unlock();
+	if (StillRight(doors, HomeCards())) {
+		return;
+	}
+	lock.lock();
+	m_moved = true;
+	if (!m_over) {
+		BeginWork();
+	}
+}
+
+void Host::ListenAnew() {
+	{
+		std::unique_lock lock(m_mutex);
+		if (m_over || m_connection != 0) { // (whoever is connected stays: his address may be the one that is still there, and else he is lost soon)
+			return;
+		}
+		if (m_listening) {
+			m_moved          = false;
+			const auto doors = m_doors;
+			lock.unlock();
+			if (StillRight(doors, HomeCards())) { // it was for a moment
+				return;
+			}
+			lock.lock();
+			if (m_over || m_connection != 0) {
+				m_moved = true;
+				return;
+			}
+			m_listening = false; // from here on End leaves the session to this thread
+			lock.unlock();
+			Log::WriteToConsoleAndLog("KytyLink: this machine has other addresses in the home network now\n");
+			KytyLink::Close word {.reason = KytyLink::CloseReason::Broken}; // for one that has come just now: it tries again
+			std::string_view("Another address").copy(word.text.data(), word.text.size() - 1);
+			m_session.End(word);
+			m_announcer.End();
+		}
+	}
+	Lack lack;
+	(void)Listen(lack);
+	Say(lack);
 }
 
 void Host::SayWhere(const char* name) {
@@ -187,12 +249,8 @@ void Host::AppNews() {
 		m_connection = status.connection;
 		m_app        = Vr::LinkAppName(status.app.name.data());
 		m_pairing.BySecret(m_connection == 0 || status.device ? "" : m_app.empty() ? "No name" : m_app);
-		if (m_connection != 0 && !m_working && !m_over) {
-			if (m_worker.joinable()) {
-				m_worker.join(); // (it has let go of the lock for the last time: this does not wait)
-			}
-			m_working = true;
-			m_worker  = std::thread([this] { Work(); });
+		if (m_connection != 0 && !m_over) {
+			BeginWork();
 		}
 	}
 	m_wake.notify_all();
@@ -214,33 +272,38 @@ bool Host::Pause(int ms) {
 	return !m_wake.wait_for(lock, std::chrono::milliseconds(ms), [this] { return m_over; });
 }
 
+void Host::BeginWork() {
+	if (m_working) {
+		return;
+	}
+	if (m_worker.joinable()) {
+		m_worker.join(); // (it has let go of the lock for the last time: this does not wait)
+	}
+	m_working = true;
+	m_worker  = std::thread([this] { Work(); });
+}
+
 void Host::Work() {
 	(void)pthread_setname_np(pthread_self(), "KytyLink");
-	for (bool listening = [this] {
-		     std::lock_guard lock(m_mutex);
-		     return m_listening;
-	     }();
-	     !listening;) {
-		Lack lack;
-		if (!Pause(LISTEN_AGAIN_MS)) {
-			break;
-		}
-		listening = Listen(lack);
-		Say(lack);
-	}
 	while (true) {
 		const auto status = m_session.Status(); // (before the lock: a change after it is told, and then m_connection is another)
+		bool       serve  = false;
 		{
 			std::lock_guard lock(m_mutex);
-			if (m_over || m_connection == 0) {
+			if (m_over || (m_connection == 0 && (m_listening ? !m_moved : m_lack.lasts))) {
 				m_working = false;
 				return;
 			}
-			if (status.connection != m_connection) {
+			serve = m_connection != 0;
+			if (serve && status.connection != m_connection) {
 				continue;
 			}
 		}
-		Serve(status);
+		if (serve) {
+			Serve(status);
+		} else if (Pause(LISTEN_AGAIN_MS)) {
+			ListenAnew();
+		}
 	}
 }
 

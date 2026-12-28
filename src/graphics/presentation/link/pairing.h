@@ -8,6 +8,7 @@
 #include "session/hostPairing.h"
 
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -26,6 +27,8 @@ public:
 	~Pairing();
 	KYTY_CLASS_NO_COPY(Pairing);
 
+	// Before Begin: m_thread, which sleeps nearly all the time, wakes up for this descriptor, too, and calls `then`, which reads what is there.
+	void AlsoWaitFor(int fd, std::function<void()> then);
 	// Before the session. False: the files cannot be used now, and `why` says it; it can be tried again. True when that was done already.
 	bool Begin(const char* name, std::string& why);
 	// After it. Then the files are another one's.
@@ -52,7 +55,7 @@ private:
 	void               Changed();     // with m_mutex: the library, the overlay and the menu hear of it
 	[[nodiscard]] bool IsFull() const;
 	void               Wake() const;
-	void               Main();        // m_thread: the time runs out, what the plugin asks, and who is to be unpaired
+	void               Main();        // m_thread: the time runs out, what the plugin asks, who is to be unpaired, and AlsoWaitFor
 
 	const Settings        m_settings;
 	KytyLink::HostPairing m_library;
@@ -72,6 +75,8 @@ private:
 
 	const int   m_wake; // stays: the menu may still call after End
 	int         m_control = -1;
+	int                   m_also = -1; // AlsoWaitFor
+	std::function<void()> m_then;
 	std::thread m_thread;
 };
 

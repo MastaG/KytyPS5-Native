@@ -89,6 +89,11 @@ Pairing::~Pairing() {
 	close(m_wake);
 }
 
+void Pairing::AlsoWaitFor(int fd, std::function<void()> then) {
+	m_also = fd;
+	m_then = std::move(then);
+}
+
 bool Pairing::Begin(const char* name, std::string& why) {
 	std::lock_guard use(m_use);
 	if (m_folder >= 0) {
@@ -184,12 +189,15 @@ void Pairing::Main() {
 				}
 			}
 		}
-		std::array<pollfd, 2> on {pollfd {m_wake, POLLIN, 0}, pollfd {m_control, POLLIN, 0}}; // (one that is -1 is left out)
+		std::array<pollfd, 3> on {pollfd {m_wake, POLLIN, 0}, pollfd {m_control, POLLIN, 0}, pollfd {m_also, POLLIN, 0}}; // (one that is -1 is left out)
 		(void)poll(on.data(), on.size(), wait_ms);
 		eventfd_t ignored = 0;
 		(void)eventfd_read(m_wake, &ignored);
 		if (on[1].revents != 0) {
 			Control::Serve(m_control, *this);
+		}
+		if (on[2].revents != 0) {
+			m_then();
 		}
 	}
 }
