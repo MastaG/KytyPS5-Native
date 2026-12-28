@@ -347,16 +347,36 @@ void Mixed() {
 	const std::vector<float> one(8, 0.25f), two(4, 0.5f);
 	const auto               is = [](std::span<const float> got, size_t count, float value) { return got.size() == count && std::all_of(got.begin(), got.end(), [value](float v) { return v == value; }); };
 	uint64_t                 now = 1000000;
-	CHECK(is(mix.Add(now, &a, one), 8, 0.25f)); // alone: at once
-	CHECK(mix.Add(now, &b, two).empty());       // a second one: both from here on
-	CHECK(is(mix.Add(now += 100, &a, one), 4, 0.75f) && is(mix.Add(now, &b, two), 4, 0.75f));
-	CHECK(mix.Add(now += 30000, &a, one).empty());
-	CHECK(is(mix.Add(now += 40000, &a, one), 16, 0.25f)); // the other one is silent: not waited for
+	CHECK(is(mix.Add(now, &a, one, 48000), 8, 0.25f)); // alone: at once
+	CHECK(mix.Add(now, &b, two, 48000).empty());       // a second one: both from here on
+	CHECK(is(mix.Add(now += 100, &a, one, 48000), 4, 0.75f) && is(mix.Add(now, &b, two, 48000), 4, 0.75f));
+	CHECK(mix.Add(now += 30000, &a, one, 48000).empty());
+	CHECK(is(mix.Add(now += 40000, &a, one, 48000), 16, 0.25f)); // the other one is silent: not waited for
 	const int more[8] {};
 	for (const auto& port: more) {
-		(void)mix.Add(now, &port, two);
+		(void)mix.Add(now, &port, two, 48000);
 	}
-	CHECK(mix.Add(now, &more[7], two).empty()); // more than there is room for
+	CHECK(mix.Add(now, &more[7], two, 48000).empty()); // more than there is room for
+
+	// One that leaves out 48 ms of every 213, a minute long: the other one's sound is late by no more than a port is waited for.
+	Libs::Controller::PadMix with_gaps;
+	std::vector<float>       piece(512);
+	size_t                   in = 0;
+	float                    number = 0.0f, late = 0.0f;
+	for (int i = 0; i < 187 * 60; i++) {
+		now += 5333;
+		std::fill(piece.begin(), piece.end(), number = static_cast<float>(i));
+		const auto heard = [&](std::span<const float> got) {
+			in += got.size();
+			late = got.empty() ? late : std::max(late, number - got.back());
+		};
+		heard(with_gaps.Add(now, &a, piece, 48000));
+		if (i % 40 < 31) {
+			std::fill(piece.begin(), piece.end(), 0.0f);
+			heard(with_gaps.Add(now, &b, piece, 48000));
+		}
+	}
+	CHECK(late <= 60.0f / 5.333f + 1.0f && in > size_t {187} * 60 * 512 * 3 / 4);
 }
 
 // One of an app's pads, all the way: its presses to SDL as Kyty sees it, and what a title does with it back to the app.

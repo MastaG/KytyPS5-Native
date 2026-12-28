@@ -44,7 +44,7 @@ public:
 			return path != nullptr && path[0] != '\0' ? std::fopen(path, "wb") : nullptr;
 		}();
 		std::lock_guard lock(m_shape_mutex);
-		const auto      stereo = m_mix.Add(HeadsetNowMs() * 1000, source, piece);
+		const auto      stereo = m_mix.Add(HeadsetNowMs() * 1000, source, piece, rate);
 		if (stereo.size() < 2) {
 			return true;
 		}

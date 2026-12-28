@@ -200,7 +200,7 @@ Controller::FarPad::Facts AppPad::Now() const {
 
 bool AppPad::Play(Port port, const void* source, std::span<const float> piece, uint32_t rate) {
 	std::lock_guard lock(m_sound_mutex);
-	const auto      stereo = m_mixes[port == Port::Speaker ? 1 : 0].Add(NowUs(), source, piece);
+	const auto      stereo = m_mixes[port == Port::Speaker ? 1 : 0].Add(NowUs(), source, piece, rate);
 	return port == Port::Speaker ? PlaySpeaker(stereo, rate) : PlayVibration(stereo, rate);
 }
 
