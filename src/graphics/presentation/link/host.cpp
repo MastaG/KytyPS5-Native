@@ -156,8 +156,8 @@ void Host::AppNews() {
 
 void Host::Shaken() {
 	std::lock_guard lock(m_parts_mutex);
-	if (m_headset != nullptr) {
-		m_headset->News();
+	if (m_pads != nullptr) {
+		m_pads->News();
 	}
 }
 
@@ -210,10 +210,10 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	m_pictures.Open(status.connection, app, status.agreed);
 	{
 		std::shared_ptr<Vr::HeadsetOverlay> overlay = m_settings.menu && (!app.head || Vr::OpenXrOverlayAllowed()) ? std::make_shared<Vr::HeadsetOverlay>(m_graphics, std::make_unique<OverlayEnd>(m_session, app.head)) : nullptr;
-		std::unique_ptr<Headset>            headset = app.head ? std::make_unique<Headset>(m_session.Pads()) : nullptr;
+		std::unique_ptr<Pads>               pads = std::make_unique<Pads>(m_session.Pads(), app.head, m_settings.pads);
 		std::lock_guard                     lock(m_parts_mutex);
 		m_overlay = std::move(overlay);
-		m_headset = std::move(headset);
+		m_pads    = std::move(pads);
 	}
 	std::optional<Sound> sound;
 	const auto           heard = [head = app.head] { return !head || Vr::HeadsetWorn(); };
@@ -243,16 +243,16 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	sound.reset();
 	Audio::Headphones::SetHeadset(false);
 	std::shared_ptr<Vr::HeadsetOverlay> overlay;
-	std::unique_ptr<Headset>            headset;
+	std::unique_ptr<Pads>               pads;
 	{
 		std::lock_guard lock(m_parts_mutex);
 		overlay.swap(m_overlay);
-		headset.swap(m_headset);
+		pads.swap(m_pads);
 	}
 	if (overlay != nullptr) {
 		overlay->Stop();
 	}
-	headset.reset();
+	pads.reset();
 	m_pictures.Close();
 	const auto after = m_session.Status();
 	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' is gone{}\n", name, after.connection == 0 && after.last.text[0] != '\0' ? fmt::format(": {}", after.last.text.data()) : ""));

@@ -500,10 +500,12 @@ if(KYTY_KYTYLINK)
 		"${kytylink_dir}/session/feed.cpp" "${kytylink_dir}/session/padsEnd.cpp")
 	target_link_libraries(kytylink_test_app PUBLIC kytylink_host)
 	add_executable(link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkTests.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/appPad.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/hands.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/homeAddress.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/overlayEnd.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/presentation/link/secret.cpp")
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/secret.cpp"
+		"${KYTY_SOURCE_DIR}/libs/virtualPad.cpp")
 	target_link_libraries(link_tests kytylink_test_app common fmt::fmt Vulkan::Headers SDL3::SDL3-static)
 	target_include_directories(link_tests PRIVATE ${inc_headers})
 endif()

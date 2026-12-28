@@ -1,5 +1,6 @@
 // What KytyLink's end decides without a GPU (graphics/presentation/link): switches, sizes, speed, where it listens, its secret, the headset's controllers, and the menu
 // on its way to an app of the library's own, over this machine's loopback.
+#include "graphics/presentation/link/appPad.h"
 #include "graphics/presentation/link/headset.h"
 #include "graphics/presentation/link/homeAddress.h"
 #include "graphics/presentation/link/overlayEnd.h"
@@ -11,6 +12,7 @@
 #include "session/hostSession.h"
 #include "transport/sleeper.h"
 
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -56,9 +58,9 @@ void Switches() {
 	};
 	CHECK(!with({}).on && !with({{"KYTY_KYTYLINK", "0"}}).on && !with({{"KYTY_KYTYLINK", ""}}).on && !with({{"KYTY_KYTYLINK", "yes"}}).on);
 	auto s = with({{"KYTY_KYTYLINK", "1"}, {"HOME", "/home/x"}});
-	CHECK(s.on && s.sound && s.menu && s.eyes && s.port == 47800 && s.at.empty() && s.folder == "/home/x/.config/KytyPS5-Native/kytylink.d");
-	s = with({{"KYTY_KYTYLINK", "1"}, {"KYTY_KYTYLINK_SOUND", "0"}, {"KYTY_KYTYLINK_MENU", "0"}, {"KYTY_KYTYLINK_EYES", "0"}, {"KYTY_KYTYLINK_PORT", "50000"}, {"XDG_CONFIG_HOME", "/c"}});
-	CHECK(s.on && !s.sound && !s.menu && !s.eyes && s.port == 50000 && s.folder == "/c/KytyPS5-Native/kytylink.d");
+	CHECK(s.on && s.sound && s.menu && s.eyes && s.pads && s.port == 47800 && s.at.empty() && s.folder == "/home/x/.config/KytyPS5-Native/kytylink.d");
+	s = with({{"KYTY_KYTYLINK", "1"}, {"KYTY_KYTYLINK_SOUND", "0"}, {"KYTY_KYTYLINK_MENU", "0"}, {"KYTY_KYTYLINK_EYES", "0"}, {"KYTY_KYTYLINK_PADS", "0"}, {"KYTY_KYTYLINK_PORT", "50000"}, {"XDG_CONFIG_HOME", "/c"}});
+	CHECK(s.on && !s.sound && !s.menu && !s.eyes && !s.pads && s.port == 50000 && s.folder == "/c/KytyPS5-Native/kytylink.d");
 	for (const char* port: {"80", "70000", "x", "50000x"}) { // none that it could have
 		CHECK(with({{"KYTY_KYTYLINK_PORT", port}}).port == 47800);
 	}
@@ -295,9 +297,230 @@ void Menu() {
 	CHECK(end.Show(menu.data(), SIZE, true, bytes) && Within(2000, look));
 }
 
+// What a pad says of itself is what SDL, and so Kyty, sees.
+void PadKinds() {
+	KytyLink::PadDescription about {.maker = 0x054c, .product = 0x0ce6, .type = SDL_GAMEPAD_TYPE_PS5, .can = KytyLink::PAD_TOUCHPAD | KytyLink::PAD_GYRO | KytyLink::PAD_LIGHT_BAR | KytyLink::PAD_TRIGGER_EFFECTS};
+	std::strcpy(about.name.data(), "DualSense");
+	auto kind = KindOf(about);
+	CHECK(kind.vendor == 0x054c && kind.product == 0x0ce6 && kind.type == SDL_GAMEPAD_TYPE_PS5 && kind.name == "DualSense" && kind.touchpad && kind.motion && kind.light && kind.effects);
+	CHECK((kind.buttons & 1u << SDL_GAMEPAD_BUTTON_TOUCHPAD) != 0);
+	about.can |= KytyLink::PAD_HEADPHONES; // (nothing that SDL has to know)
+	CHECK(KindOf(about) == kind);
+	about = {.maker = 0x28de, .product = 0x11ff, .type = 1}; // Steam's own, which SDL would leave out
+	kind  = KindOf(about);
+	CHECK(kind.vendor == 0x045e && kind.product == 0x028e && kind.type == SDL_GAMEPAD_TYPE_XBOX360 && !kind.touchpad && !kind.light && (kind.buttons & 1u << SDL_GAMEPAD_BUTTON_TOUCHPAD) == 0);
+	about.type = 60000;
+	about.maker = 1;
+	CHECK(KindOf(about).type == SDL_GAMEPAD_TYPE_STANDARD);
+}
+
+void Pieces() {
+	PadPieces           pieces({.rate = 48000, .channels = 1, .frames = 4});
+	std::vector<size_t> starts;
+	uint8_t             next = 0;
+	const auto          add  = [&](size_t bytes) {
+        std::vector<uint8_t> in(bytes);
+        for (auto& b: in) {
+            b = next++;
+        }
+        starts.clear();
+        pieces.Add(in, [&](std::span<const uint8_t> piece) {
+            CHECK(piece.size() == 8);
+            starts.push_back(piece[0]);
+        });
+        return starts;
+	};
+	CHECK(add(6).empty() && add(2) == std::vector<size_t>({0}) && add(20) == std::vector<size_t>({8, 16}) && add(3).empty() && add(1) == std::vector<size_t>({24}));
+}
+
+void Mixed() {
+	Libs::Controller::PadMix mix;
+	const int                a = 0, b = 0;
+	const std::vector<float> one(8, 0.25f), two(4, 0.5f);
+	const auto               is = [](std::span<const float> got, size_t count, float value) { return got.size() == count && std::all_of(got.begin(), got.end(), [value](float v) { return v == value; }); };
+	uint64_t                 now = 1000000;
+	CHECK(is(mix.Add(now, &a, one), 8, 0.25f)); // alone: at once
+	CHECK(mix.Add(now, &b, two).empty());       // a second one: both from here on
+	CHECK(is(mix.Add(now += 100, &a, one), 4, 0.75f) && is(mix.Add(now, &b, two), 4, 0.75f));
+	CHECK(mix.Add(now += 30000, &a, one).empty());
+	CHECK(is(mix.Add(now += 40000, &a, one), 16, 0.25f)); // the other one is silent: not waited for
+	const int more[8] {};
+	for (const auto& port: more) {
+		(void)mix.Add(now, &port, two);
+	}
+	CHECK(mix.Add(now, &more[7], two).empty()); // more than there is room for
+}
+
+// One of an app's pads, all the way: its presses to SDL as Kyty sees it, and what a title does with it back to the app.
+void PadOfTheApp() {
+	using namespace KytyLink;
+	namespace Pads = Libs::Controller;
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+	CHECK(SDL_Init(SDL_INIT_GAMEPAD));
+	Pair            p;
+	auto&           app = p.app.Pads();
+	PadDescription  about {.pad = 2, .maker = 0x054c, .product = 0x0ce6, .type = SDL_GAMEPAD_TYPE_PS5,
+	                       .can = PAD_TOUCHPAD | PAD_GYRO | PAD_TRIGGER_EFFECTS | PAD_HAPTICS | PAD_LIGHT_BAR | PAD_BATTERY | PAD_MOTORS | PAD_WAVEFORM | PAD_SPEAKER | PAD_MICROPHONE};
+	std::strcpy(about.name.data(), "DualSense");
+	app.Describe(about);
+	HostPad seen;
+	CHECK(Within(2000, [&] { return p.host.Pads().Look(NowUs(), 2, seen); }));
+	auto             far = std::make_shared<AppPad>(p.host.Pads(), 2, seen.about);
+	Pads::VirtualPad plug;
+	CHECK(plug.Plug(KindOf(seen.about), far));
+	auto* pad = SDL_OpenGamepad(static_cast<SDL_JoystickID>(plug.Id()));
+	CHECK(pad != nullptr);
+	std::vector<SDL_Event> events;
+	const auto             until = [&](auto is, int ms = 2000) {
+        return Within(ms, [&] {
+            for (SDL_Event e; SDL_PollEvent(&e);) {
+                events.push_back(e);
+            }
+            return is();
+        });
+	};
+	// There.
+	PadState state;
+	state.sticks   = {-32768, 1000, 0, 32767};
+	state.triggers = {32767, 5};
+	state.battery  = PadState::Battery {.percent = 70};
+	state.Set(PadButton::South, true);
+	state.SetTouch(0, true, 65535, 0);
+	state.motion = PadState::Motion {.at_us = 0xffffff00, .gyro = {1, 2, 3}, .acceleration = {0, 9.8f, 0}};
+	SDL_SetGamepadSensorEnabled(pad, SDL_SENSOR_GYRO, true);
+	app.State(2, state);
+	CHECK(until([&] { return SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_SOUTH) && SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) == 32767; }));
+	CHECK(SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTX) == -32768 && SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHTY) == 32767 && SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) == 5);
+	CHECK(far->Now().battery == 70 && far->Now().speaker && !far->Now().headset);
+	bool  down = false;
+	float x = 0, y = 1;
+	CHECK(SDL_GetGamepadTouchpadFinger(pad, 0, 0, &down, &x, &y, nullptr) && down && x == 1.0f && y == 0.0f);
+	state.motion->at_us = 100; // (its clock began again)
+	app.State(2, state);
+	std::vector<Uint64> times;
+	CHECK(until([&] {
+		times.clear();
+		for (const auto& e: events) {
+			if (e.type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE && e.gsensor.sensor == SDL_SENSOR_GYRO) {
+				times.push_back(e.gsensor.sensor_timestamp);
+			}
+		}
+		return times.size() == 2;
+	}));
+	CHECK(times[1] - times[0] == (0x100 + 100) * 1000);
+	// A press that begins and ends between two states.
+	state.Set(PadButton::South, false);
+	state.Set(PadButton::East, true);
+	state.Set(PadButton::East, false);
+	app.State(2, state);
+	events.clear();
+	CHECK(until([&] {
+		return std::count_if(events.begin(), events.end(), [](const SDL_Event& e) { return e.gbutton.button == SDL_GAMEPAD_BUTTON_EAST && (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP); }) == 2;
+	}));
+	// And back.
+	PadEffects does;
+	const auto back = [&](auto is) {
+		return until([&] {
+			while (app.TakeEffects(2, does)) {}
+			return is();
+		});
+	};
+	CHECK(SDL_RumbleGamepad(pad, 30000, 100, 60000) && SDL_SetGamepadLED(pad, 1, 2, 3));
+	uint8_t report[43] {};
+	report[0]  = 0x04; // the right trigger alone
+	report[10] = 0x21;
+	report[20] = 7;
+	report[21] = 0x26;
+	CHECK(SDL_SendGamepadEffect(pad, report, sizeof(report)));
+	CHECK(back([&] { return does.low_motor == 30000 && does.high_motor == 100 && does.light && (*does.light)[2] == 3 && does.triggers[1].size == 11; }));
+	CHECK(does.triggers[1].bytes[0] == 0x21 && does.triggers[1].bytes[10] == 7 && does.triggers[0].size == 0);
+	report[0] = 0x08;
+	CHECK(SDL_SendGamepadEffect(pad, report, sizeof(report)) && back([&] { return does.triggers[0].size == 11 && does.triggers[0].bytes[0] == 0x26 && does.triggers[1].size == 11; }));
+	// Its haptics as a waveform, while which its motors rest, and its speaker.
+	using Port = Pads::FarPad::Port;
+	std::vector<float> tone(512);
+	for (size_t i = 0; i < 256; i++) {
+		tone[i * 2] = tone[i * 2 + 1] = 0.5f * std::sin(6.2831853f * 187.5f * static_cast<float>(i) / 48000.0f);
+	}
+	size_t        waves = 0, spoken = 0;
+	int           loudest = 0;
+	uint8_t       channels = 0;
+	const auto    play     = [&](Port port, PadSound what, size_t& count) {
+        count = 0;
+        for (int i = 0; i < 40; i++) {
+            CHECK(far->Play(port, &tone, tone, 48000));
+            for (const auto end = NowUs() + 5333; NowUs() < end;) {
+                PadSoundPiece piece;
+                while (app.TakeSound(2, what, NowUs(), piece)) {
+                    count++;
+                    channels = piece.format.channels;
+                    for (size_t s = 0; s + 1 < piece.bytes.size(); s += 2) {
+                        int16_t v = 0;
+                        std::memcpy(&v, piece.bytes.data() + s, 2);
+                        loudest = std::max(loudest, std::abs(static_cast<int>(v)));
+                    }
+                }
+                (void)until([] { return true; });
+                while (app.TakeEffects(2, does)) {}
+                std::this_thread::sleep_for(std::chrono::microseconds(500));
+            }
+        }
+	};
+	play(Port::Vibration, PadSound::Waveform, waves);
+	CHECK(waves >= 25 && waves <= 40 && channels == 2 && loudest > 14000 && loudest < 17500);
+	CHECK(does.low_motor == 0 && does.high_motor == 0);
+	CHECK(back([&] { return does.low_motor == 30000; })); // it is over
+	play(Port::Speaker, PadSound::Speaker, spoken);
+	CHECK(spoken >= 25 && channels == 1);
+	// Something is plugged into it.
+	about.can |= PAD_HEADPHONES;
+	app.Describe(about);
+	const auto described = seen.described;
+	CHECK(Within(2000, [&] { return p.host.Pads().Look(NowUs(), 2, seen) && seen.described != described; }) && KindOf(seen.about) == KindOf(about));
+	far->Is(seen.about);
+	play(Port::Speaker, PadSound::Speaker, spoken);
+	CHECK(spoken >= 50 && channels == 2);
+	// Without a waveform: a strength and a frequency, which end by themselves.
+	about.can &= ~PAD_WAVEFORM;
+	far->Is(about);
+	for (int i = 0; i < 10; i++) {
+		CHECK(far->Play(Port::Vibration, &tone, tone, 48000));
+	}
+	CHECK(back([&] { return does.haptics[0].strength > 0.3f && does.haptics[0].hz > 100 && does.haptics[0].hz < 300 && does.low_motor == 30000; }));
+	CHECK(back([&] { return does.haptics[0].strength == 0.0f; }));
+	about.can &= ~PAD_MOTORS;
+	far->Is(about);
+	CHECK(SDL_RumbleGamepad(pad, 65535, 0, 5000) && back([&] { return does.haptics[0].strength == 1.0f && does.haptics[0].hz == 65.0f; })); // a pad of a headset's app
+	// The microphone: only while a title listens.
+	CHECK(!app.ListensTo(2));
+	far->Listen(true);
+	CHECK(Within(2000, [&] { return app.ListensTo(2); }));
+	std::vector<uint8_t> voice(size_t {PAD_MICROPHONE_FORMAT.frames} * 2, 0x11);
+	size_t               heard = 0;
+	CHECK(Within(3000, [&] {
+		app.Heard(2, PAD_MICROPHONE_FORMAT, voice);
+		std::array<int16_t, 4096> room;
+		const size_t              count = far->Hear(room);
+		CHECK(count == 0 || room[0] == 0x1111);
+		heard += count;
+		std::this_thread::sleep_for(std::chrono::milliseconds(4));
+		return heard > 5000;
+	}));
+	CHECK(until([&] { return !app.ListensTo(2); }, 4000)); // it does not come for more
+	// The app's pad goes, and its number may be another's.
+	far->Over();
+	CHECK(!far->Play(Port::Speaker, &tone, tone, 48000) && !far->HasMicrophone() && !far->Now().speaker);
+	plug.Unplug();
+	SDL_CloseGamepad(pad);
+	SDL_Quit();
+}
+
 } // namespace
 
 int main() {
+	PadKinds();
+	Pieces();
+	Mixed();
 	Switches();
 	HowLarge();
 	HowOften();
@@ -306,6 +529,7 @@ int main() {
 	Controllers();
 	WhatIsHeard();
 	Menu();
+	PadOfTheApp();
 	std::printf("LinkTests: ok\n");
 	return 0;
 }

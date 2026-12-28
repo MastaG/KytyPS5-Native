@@ -17,6 +17,7 @@ struct Settings {
 	bool        sound = true;  // KYTY_KYTYLINK_SOUND=0: it stays here
 	bool        menu  = true;  // KYTY_KYTYLINK_MENU=0: Kyty's menu, messages and dialogs are on the TV only
 	bool        eyes  = true;  // KYTY_KYTYLINK_EYES=0: a headset, too, is shown what the TV shows
+	bool        pads  = true;  // KYTY_KYTYLINK_PADS=0: the app's controllers, a headset's too, do nothing here
 	uint16_t    port  = PORT;  // KYTY_KYTYLINK_PORT
 	std::string at;            // KYTY_KYTYLINK_AT=<address without a port>: only there; empty: at this machine's addresses in the home network
 	std::string folder;        // of the secret
@@ -34,6 +35,7 @@ template <typename Env>
 	s.sound = word("KYTY_KYTYLINK_SOUND") != "0";
 	s.menu  = word("KYTY_KYTYLINK_MENU") != "0";
 	s.eyes  = word("KYTY_KYTYLINK_EYES") != "0";
+	s.pads  = word("KYTY_KYTYLINK_PADS") != "0";
 	s.at    = word("KYTY_KYTYLINK_AT");
 	if (const std::string port = word("KYTY_KYTYLINK_PORT"); !port.empty()) {
 		char*      end = nullptr;

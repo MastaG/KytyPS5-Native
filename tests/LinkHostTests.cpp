@@ -14,6 +14,7 @@
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
+#include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/headsetShared.h"
 #include "graphics/presentation/link/coder.h"
@@ -21,11 +22,19 @@
 #include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/settings.h"
 #include "graphics/presentation/vrInput.h"
+#include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/window/presenterFrames.h"
+#include "libs/controller.h"
+#include "libs/dualSenseHaptics.h"
+#include "libs/farPad.h"
 #include "libs/hmd2Picture.h"
+#include "libs/padData.h"
+#include "libs/padPorts.h"
+#include "libs/padProfiles.h"
 #include "session/appSession.h"
 #include "transport/sleeper.h"
 
+#include <SDL3/SDL.h>
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
@@ -675,6 +684,266 @@ void InTheHeadset(Gpu& gpu) {
 	Config::SetVrEnabled(false);
 }
 
+// The window's part (window/window.cpp): SDL's events, first to Kyty's menu.
+void Pump() {
+	for (SDL_Event e; SDL_PollEvent(&e);) {
+		if (ProcessGameMenuInput(e)) {
+			continue;
+		}
+		switch (e.type) {
+			case SDL_EVENT_GAMEPAD_ADDED:
+				if (SDL_OpenGamepad(e.gdevice.which) != nullptr) {
+					Controller::Connect(static_cast<int>(e.gdevice.which));
+				}
+				break;
+			case SDL_EVENT_GAMEPAD_REMOVED:
+				HostInputDisconnectGamepad(static_cast<int>(e.gdevice.which));
+				Controller::Disconnect(static_cast<int>(e.gdevice.which));
+				SDL_CloseGamepad(SDL_GetGamepadFromID(e.gdevice.which));
+				break;
+			case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+			case SDL_EVENT_GAMEPAD_BUTTON_UP: HostInputPadButton(static_cast<int>(e.gbutton.which), e.gbutton.button, e.gbutton.down); break;
+			case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+				const int  id = static_cast<int>(e.gaxis.which);
+				const auto a  = static_cast<SDL_GamepadAxis>(e.gaxis.axis);
+				if (a == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || a == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+					HostInputPadTrigger(id, a == SDL_GAMEPAD_AXIS_LEFT_TRIGGER, Controller::controller_get_trigger(e.gaxis.value));
+				} else {
+					Controller::SetAxis(id, static_cast<Controller::Axis>(a), Controller::controller_get_axis(SDL_JOYSTICK_AXIS_MIN, SDL_JOYSTICK_AXIS_MAX, e.gaxis.value));
+				}
+				break;
+			}
+			case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
+			case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
+			case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
+				Controller::SetGamepadTouchPad(static_cast<int>(e.gtouchpad.which), 1, e.gtouchpad.touchpad, e.gtouchpad.finger, e.type != SDL_EVENT_GAMEPAD_TOUCHPAD_UP, e.gtouchpad.x, e.gtouchpad.y);
+				break;
+			case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
+				Controller::SetSensor(static_cast<int>(e.gsensor.which), e.gsensor.sensor == SDL_SENSOR_ACCEL ? Controller::Sensor::Accel : Controller::Sensor::Gyro, e.gsensor.data,
+				                      e.gsensor.sensor_timestamp / 1000);
+				break;
+			default: break;
+		}
+	}
+}
+
+Controller::PadData Pad(int handle) {
+	Controller::PadData data {};
+	CHECK(Controller::PadReadState(handle, &data) == 0);
+	return data;
+}
+
+// The app's pads as a title has them, with the real controllers' part of Kyty and its menu, and no title.
+void ThePads(Gpu& gpu) {
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+	CHECK(SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_AUDIO));
+	setenv("KYTY_PAD_PROFILES", (std::filesystem::temp_directory_path() / ("link-host-pads-" + std::to_string(getpid()))).c_str(), 1);
+	Config::ConfigOptions options;
+	options.printf_direction = Config::LogDirection::Silent;
+	options.vr_enabled       = true;
+	options.keyboard_player  = 2; // (else player 1 is connected without a pad)
+	Config::Load(options);
+	Controller::Initialize();
+	const int user = Config::GetUserId();
+	CHECK(Controller::PadInit() == 0 && Controller::PadOpen(user, 0, 0, nullptr) == 1);
+	const auto until = [](const std::function<bool()>& is, int ms = 3000) {
+		return Within(ms, [&] {
+			Pump();
+			return is();
+		});
+	};
+	Link::Start(gpu.graphics);
+	App   app;
+	auto& pads = app.session.Pads();
+	app.Connect();
+	CHECK(until([&] { return app.IsConnected(); }) && !Pad(1).connected);
+
+	using namespace KytyLink;
+	PadDescription sense {.pad = 0, .maker = 0x054c, .product = 0x0ce6, .type = SDL_GAMEPAD_TYPE_PS5,
+	                      .can = PAD_TOUCHPAD | PAD_GYRO | PAD_TRIGGER_EFFECTS | PAD_HAPTICS | PAD_LIGHT_BAR | PAD_BATTERY | PAD_MOTORS | PAD_WAVEFORM | PAD_SPEAKER};
+	std::strcpy(sense.name.data(), "DualSense");
+	PadDescription xbox {.pad = 1, .maker = 0x045e, .product = 0x0b12, .type = SDL_GAMEPAD_TYPE_XBOXONE, .can = PAD_HAPTICS | PAD_MOTORS};
+	std::strcpy(xbox.name.data(), "Xbox pad");
+	pads.Describe(sense);
+	pads.Describe(xbox);
+	PadState first, second;
+	first.battery = PadState::Battery {.percent = 55};
+	pads.State(0, first);
+	pads.State(1, second);
+	Controller::PadEntry list[8];
+	CHECK(until([&] { return Controller::PadList(list, 8) == 2 && Pad(1).connected && list[0].battery + list[1].battery == 54; }));
+	const auto& his = std::strcmp(list[0].name, "DualSense") == 0 ? list[0] : list[1];
+	const auto& her = &his == &list[0] ? list[1] : list[0];
+	const int   ds = his.id, xb = her.id;
+	CHECK(his.way == Controller::PadEntry::Way::App && std::strcmp(her.name, "Xbox pad") == 0 && Controller::PadProfiles::PadKind(ds) == "dualsense" && Controller::PadProfiles::PadKind(xb) == "xbox");
+	// Whichever is pressed first is player 1; the other one joins.
+	first.Set(PadButton::South, true);
+	pads.State(0, first);
+	CHECK(until([&] { return Pad(1).buttons == Controller::PAD_BUTTON_CROSS && Controller::PadPlayer(ds) == 0; }));
+	CHECK(Controller::ActiveControllerHasPadSpeakerPort() && Controller::ActiveControllerHasVibrationPort());
+	const int player3 = Config::GetPlayerUserId(2);
+	CHECK(Controller::PadJoin(xb, 2) && Controller::PadOpen(player3, 0, 0, nullptr) == 3);
+	first.Set(PadButton::South, false);
+	first.SetTouch(1, true, 32768, 65535);
+	first.triggers[1] = 32767;
+	second.Set(PadButton::East, true);
+	second.sticks[0] = 32767;
+	pads.State(0, first);
+	pads.State(1, second);
+	CHECK(until([&] { return Pad(1).analog_buttons_r2 == 255 && Pad(1).touch_data.touch_num == 1 && Pad(1).buttons == Controller::PAD_BUTTON_R2; }));
+	CHECK(Pad(1).touch_data.touch[0].x == 960 && Pad(1).touch_data.touch[0].y == 1080);
+	CHECK(until([&] { return Pad(3).buttons == Controller::PAD_BUTTON_CIRCLE && Pad(3).left_stick_x == 255 && Pad(3).connected; }) && Pad(1).left_stick_x < 130);
+	// What a title sets goes to the pad that it belongs to.
+	struct Two {
+		uint8_t large, small;
+	};
+	const Two     one {255, 0}, three {0, 255};
+	const uint8_t light[4] {10, 20, 30, 0};
+	CHECK(Controller::PadSetVibration(1, reinterpret_cast<const Controller::PadVibrationParam*>(&one)) == 0 && Controller::PadSetVibration(3, reinterpret_cast<const Controller::PadVibrationParam*>(&three)) == 0);
+	CHECK(Controller::PadSetLightBar(1, reinterpret_cast<const Controller::PadLightBarParam*>(light)) == 0);
+	std::array<uint8_t, 120> trigger {}; // PadTriggerEffectParam: both of them, resistance from the first place on
+	trigger[0] = 3;
+	trigger[8] = trigger[64] = 1;
+	trigger[17] = trigger[73] = 8;
+	CHECK(Controller::PadSetTriggerEffect(1, reinterpret_cast<const Controller::PadTriggerEffectParam*>(trigger.data())) == 0);
+	PadEffects does[2];
+	const auto back = [&](const std::function<bool()>& is) {
+		return until([&] {
+			while (pads.TakeEffects(0, does[0]) || pads.TakeEffects(1, does[1])) {}
+			return is();
+		});
+	};
+	CHECK(back([&] { return does[0].low_motor == 65535 && does[0].high_motor == 0 && does[1].low_motor == 0 && does[1].high_motor == 65535 && does[0].light && (*does[0].light)[1] == 20; }));
+	CHECK(back([&] { return does[0].triggers[0].bytes[0] == 0x21 && does[0].triggers[1].bytes[0] == 0x21 && !does[1].light && does[1].triggers[0].size == 0; }));
+	auto*              port = Controller::DualSenseHaptics::Open(48000, false);
+	std::vector<float> tone(512, 0.5f);
+	const int          full[2] {32768, 32768};
+	size_t             waves = 0;
+	for (int i = 0; i < 60; i++) {
+		CHECK(Controller::DualSenseHaptics::Queue(port, ds, tone.data(), 256, 2, true, full) == 5333);
+		for (const auto end = NowUs() + 5333; NowUs() < end;) {
+			PadSoundPiece piece;
+			waves += pads.TakeSound(0, PadSound::Waveform, NowUs(), piece) ? 1 : 0;
+			CHECK(!pads.TakeSound(1, PadSound::Waveform, NowUs(), piece));
+			Pump();
+			std::this_thread::sleep_for(std::chrono::microseconds(500));
+		}
+	}
+	CHECK(waves > 30);
+	Controller::DualSenseHaptics::Close(port);
+	// Its speaker goes; the title is told.
+	sense.can &= ~PAD_SPEAKER;
+	pads.Describe(sense);
+	CHECK(until([] { return !Controller::ActiveControllerHasPadSpeakerPort(); }) && Controller::PadPlayer(ds) == 0);
+	// Share and Options: Kyty's menu, and none of what is pressed there gets to the title.
+	first         = {.presses = first.presses};
+	second.Set(PadButton::East, false);
+	second.sticks = {};
+	pads.State(0, first);
+	pads.State(1, second);
+	CHECK(until([&] { return Pad(1).buttons == 0 && Pad(3).buttons == 0; }));
+	first.Set(PadButton::Guide, true);
+	pads.State(0, first);
+	CHECK(until([] { return GameMenuOpen(); }));
+	first.Set(PadButton::Guide, false);
+	first.Set(PadButton::Down, true);
+	first.Set(PadButton::LeftShoulder, true);
+	second.Set(PadButton::West, true);
+	pads.State(0, first);
+	pads.State(1, second);
+	uint32_t   leaked = 0;
+	const auto look   = [&](int ms) {
+        (void)until([&] {
+            leaked |= Pad(1).buttons | Pad(3).buttons;
+            return false;
+        }, ms);
+	};
+	look(100);
+	first.Set(PadButton::East, true); // it closes the menu
+	pads.State(0, first);
+	(void)until([&] {
+		leaked |= Pad(1).buttons | Pad(3).buttons;
+		return !GameMenuOpen();
+	});
+	look(100);
+	CHECK(!GameMenuOpen() && leaked == 0);
+	// The app goes, and its pads with it.
+	app.session.Disconnect();
+	CHECK(until([&] { return Controller::PadList(nullptr, 0) == 0 && !Pad(1).connected; }) && Controller::FarPads::g_pads.empty());
+
+	// A headset's controllers, in a title that has them as an ordinary pad.
+	app.session.HasHeadset(false);
+	app.Connect();
+	CHECK(until([&] { return app.IsConnected(); }));
+	HeadsetState headset {.number = 1, .worn = true, .head = Pose {}, .hands = {Pose {}, Pose {}}};
+	PadDescription touch {.pad = 4, .can = PAD_HAPTICS};
+	std::strcpy(touch.profile.data(), "/interaction_profiles/valve/frame_controller_valve");
+	pads.Describe(touch);
+	PadState   hands;
+	uint64_t   said = 0;
+	const auto with = [&](const std::function<bool()>& is, int ms = 3000) { // (it talks all the time, as a headset does)
+		return until([&] {
+			if (NowUs() - said > 10000) {
+				said = NowUs();
+				headset.number++;
+				app.session.Headset(headset);
+				pads.State(4, hands);
+			}
+			return is();
+		}, ms);
+	};
+	CHECK(with([] { return Pad(1).connected && Controller::HeadsetPadId() > 0; }) && Controller::PadProfiles::PadKind(Controller::HeadsetPadId()) == "headset");
+	hands.Set(PadButton::South, true);
+	hands.sticks[3] = -32768;
+	CHECK(with([] { return Pad(1).buttons == Controller::PAD_BUTTON_CROSS && Pad(1).right_stick_y == 0; }));
+	CHECK(Controller::PadSetVibration(1, reinterpret_cast<const Controller::PadVibrationParam*>(&one)) == 0);
+	PadEffects shakes;
+	CHECK(with([&] {
+		while (pads.TakeEffects(4, shakes)) {}
+		return shakes.haptics[0].strength == 1.0f && shakes.haptics[1].strength == 0.0f;
+	}));
+	hands.Set(PadButton::South, false);
+	hands.sticks = {};
+	CHECK(with([] { return Pad(1).buttons == 0; }));
+	// View and Menu, one a moment after the other: the menu, and the title gets neither.
+	leaked            = 0;
+	const auto listen = [&](const std::function<bool()>& is, int ms) {
+		return with([&] {
+			leaked |= Pad(1).buttons;
+			return is();
+		}, ms);
+	};
+	hands.Set(PadButton::Back, true);
+	(void)listen([] { return false; }, 30);
+	hands.Set(PadButton::Start, true);
+	CHECK(listen([] { return GameMenuOpen(); }, 2000));
+	hands.Set(PadButton::Start, false);
+	hands.Set(PadButton::South, false);
+	(void)listen([] { return false; }, 100);
+	hands.Set(PadButton::Back, false);
+	hands.Set(PadButton::East, true);
+	CHECK(listen([] { return !GameMenuOpen(); }, 2000));
+	(void)listen([] { return false; }, 150);
+	CHECK(leaked == 0);
+	hands.Set(PadButton::East, false);
+	(void)listen([] { return false; }, 50);
+	hands.Set(PadButton::East, true);
+	CHECK(with([] { return Pad(1).buttons == Controller::PAD_BUTTON_CIRCLE; })); // pressed anew it counts
+	// The title opens the Sense controllers: they are those, and nobody's ordinary pad.
+	CHECK(Controller::PadOpen(user, 3, 0, nullptr) > 0 && Controller::PadOpen(user, 4, 0, nullptr) > 0);
+	hands.Set(PadButton::North, true);
+	CHECK(with([] { return Vr::OpenXrGetController(0).secondary || Vr::OpenXrGetController(1).secondary; }));
+	CHECK(!with([] { return Pad(1).connected || Pad(1).buttons != 0; }, 100));
+	CHECK(Controller::PadPlayer(Controller::HeadsetPadId()) == 0);
+	app.session.Disconnect();
+	CHECK(until([] { return Controller::HeadsetPadId() == -1 && Controller::PadList(nullptr, 0) == 0; }));
+	Link::Stop();
+	Pump();
+	Controller::Shutdown();
+	SDL_Quit();
+	Config::SetVrEnabled(false);
+}
+
 int Serve(Gpu& gpu, int seconds) {
 	Link::Start(gpu.graphics);
 	Title title(gpu);
@@ -737,6 +1006,7 @@ int main(int argc, char** argv) {
 	ThePortIsTaken(gpu);
 	Flat(gpu);
 	InTheHeadset(gpu);
+	ThePads(gpu);
 	std::filesystem::remove_all(config);
 	std::printf("LinkHostTests: ok\n");
 	std::fflush(stdout);

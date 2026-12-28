@@ -5,7 +5,7 @@ title is in VR ([VR.md](VR.md)), with its sound and Kyty's menu. The TV goes on.
 [KytyLink](https://git.positron.app/Etisare/KytyLink) (MIT); Kyty has the host's end of it for every title, with or without VR.
 
 **Not tried with a title, an app in a window or a second machine yet.** Made-up frames were shown to the library's own app on one machine, by the test
-`link_host_tests`. There are no controllers yet but a headset's: those of an app on a screen are the next step.
+`link_host_tests`. The app's controllers were made up there, too: none in a hand has played through it.
 
 ## Turning it on
 
@@ -28,7 +28,18 @@ reach. Of several network cards it takes the one that leads out of the house. Pi
 - While an app is shown the TV's picture, flips do not go to the display directly (`KYTY_DIRECT_PRESENT`), because Kyty has to have them.
 - The sound; this machine is silent meanwhile unless **TV sound** says otherwise. With a headset: while it is worn.
 - Kyty's menu, messages, a title's dialogs and keyboard, over the picture.
-- When there is no memory for the pictures, smaller ones are tried, then the app is sent away. The title goes on.
+
+## Controllers
+
+Each controller of the app is one of Kyty's, as if it was plugged in here: with its own kind, name, buttons, touchpad, gyro and battery, a row in the
+menu's Controllers, and the settings and the mapping of its kind. The first one that is used is player 1 when nobody plays yet; else it joins with its PS button.
+Back to it go vibration, light and trigger effects, and, where the app says that the controller can play them, the haptics of a DualSense as they are and its
+speaker. Without that, haptics become vibration, and the speaker is heard with the game. Its microphone is off unless the game listens and the app allows it.
+
+A headset's two controllers: [VR.md](VR.md).
+
+Not carried: the brightness of a DualSense's player lights. While another window than Kyty's has the BC-250's keyboard, presses do nothing, as with a
+controller that is plugged in.
 
 ## Switches (the game's env file)
 
@@ -36,12 +47,13 @@ reach. Of several network cards it takes the one that leads out of the house. Pi
 | --- | --- |
 | `KYTY_KYTYLINK=0`, `1` | off or on for this title, whatever the system's switch says |
 | `KYTY_KYTYLINK_SOUND=0` | the sound stays at the BC-250 |
-| `KYTY_KYTYLINK_MENU=0` | Kyty's menu and dialogs on the TV only |
+| `KYTY_KYTYLINK_MENU=0` | Kyty's menu and dialogs on the TV only, for the BC-250's own controllers |
 | `KYTY_KYTYLINK_EYES=0` | a headset is shown the TV's picture, also in VR |
+| `KYTY_KYTYLINK_PADS=0` | the app's controllers, a headset's too, do nothing |
 | `KYTY_KYTYLINK_PORT=<port>` | another port, 1024 to 65535 |
 | `KYTY_KYTYLINK_AT=<address>` | test: listens there and nowhere else, for instance at `127.0.0.1` |
 
 ## Building
 
 The library is taken from `3rdparty/kytylink`. Without it, or with `-DKYTY_KYTYLINK=OFF`, Kyty is built without KytyLink and is otherwise the same.
-`link_tests` need no GPU; `link_host_tests` run on any Vulkan device, also one of software, with a stand-in for PyroWave, whose coder needs a graphics card.
+`link_tests` need no GPU; `virtual_pad_tests` and `headset_gamepad_tests` are about the controllers without the library; `link_host_tests` run on any Vulkan device, also one of software, with a stand-in for PyroWave, whose coder needs a graphics card.

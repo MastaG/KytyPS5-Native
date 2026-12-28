@@ -7,25 +7,17 @@
 #include "libs/padPorts.h"
 #include "transport/sleeper.h"
 
-#include <chrono>
-#include <pthread.h>
+#include <algorithm>
 
 namespace Libs::Link {
 
 using KytyLink::NowUs;
 
-Headset::Headset(KytyLink::HostPads& pads): m_pads(pads) {
+Headset::Headset(KytyLink::HostPads& pads, bool controllers): m_pads(pads), m_with_controllers(controllers) {
 	Vr::Shared().running = true;
-	m_thread             = std::thread([this] { Main(); });
 }
 
 Headset::~Headset() {
-	{
-		std::lock_guard lock(m_mutex);
-		m_run = false;
-	}
-	m_wake.notify_all();
-	m_thread.join();
 	auto& g = Vr::Shared();
 	{
 		std::lock_guard lock(g.input_mutex);
@@ -38,28 +30,7 @@ Headset::~Headset() {
 		g.shake                 = {}; // (an app that comes back must not shake with what the title set before)
 		Controller::g_headset_vibration_port.store(false, std::memory_order_relaxed);
 	}
-	Vr::StepHeadsetGamepad(); // (lets go of everything)
-}
-
-void Headset::News() {
-	{
-		std::lock_guard lock(m_mutex);
-		m_news = true;
-	}
-	m_wake.notify_one();
-}
-
-void Headset::Main() {
-	(void)pthread_setname_np(pthread_self(), "KytyLink pads");
-	std::unique_lock lock(m_mutex);
-	while (m_run) {
-		// (without news, too: what was held ends when an app is silent for a second, and a motor runs out)
-		m_wake.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_news || !m_run; });
-		m_news = false;
-		lock.unlock();
-		Look();
-		lock.lock();
-	}
+	Vr::StepHeadsetGamepad();
 }
 
 void Headset::Look() {
@@ -69,7 +40,7 @@ void Headset::Look() {
 	// Its controllers: the first pad that is described by a profile.
 	KytyLink::HostPad     pad;
 	Vr::VrControllerInput hands[2];
-	uint8_t               number = 0;
+	uint8_t               number = m_with_controllers ? 0 : KytyLink::MAX_PADS;
 	for (; number < KytyLink::MAX_PADS; number++) {
 		if (m_pads.Look(now, number, pad) && m_hands.Step(now / 1000, pad, headset.state, hands)) {
 			break;

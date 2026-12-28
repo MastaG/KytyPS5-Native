@@ -1,8 +1,8 @@
 #ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HOST_H_
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HOST_H_
 
-#include "graphics/presentation/link/headset.h"
 #include "graphics/presentation/link/link.h"
+#include "graphics/presentation/link/pads.h"
 #include "graphics/presentation/link/pictureSource.h"
 #include "graphics/presentation/link/settings.h"
 #include "session/hostSession.h"
@@ -64,7 +64,7 @@ private:
 
 	std::mutex                          m_parts_mutex; // for these two: they are there while an app is
 	std::shared_ptr<Vr::HeadsetOverlay> m_overlay;
-	std::unique_ptr<Headset>            m_headset;
+	std::unique_ptr<Pads>               m_pads;
 };
 
 } // namespace Libs::Link
