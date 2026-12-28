@@ -112,8 +112,10 @@ class Link(unittest.TestCase):
             self.assertEqual(main._link_days(5), -1)
         finally:
             main.time.time = saved
-        with open(os.path.join(HERE, "..", "..", "3rdparty", "kytylink", "session", "calendar.cpp"), encoding="utf-8") as f:
-            self.assertIn("FIRST_S = %d;" % main.LINK_FIRST, f.read())
+        library = os.path.join(HERE, "..", "..", "3rdparty", "kytylink", "session", "calendar.cpp")
+        if os.path.exists(library):  # (Kyty is also built without it)
+            with open(library, encoding="utf-8") as f:
+                self.assertIn("FIRST_S = %d;" % main.LINK_FIRST, f.read())
 
     def test_the_file_as_kyty_writes_it(self):
         """The same lines as in Kyty's tests/LinkTests.cpp (WhoIsPaired), which has the library write them."""
@@ -178,6 +180,26 @@ class Link(unittest.TestCase):
         os.symlink(secret, main.LINK_DIR)
         self.assertIn("error", self.state())
         self.assertFalse(self.unpair(A)["ok"])
+
+    def test_only_a_socket_is_spoken_to(self):
+        self.write("%s 1 2 One" % A)
+        control = os.path.join(main.LINK_DIR, "control")
+        kyty = FakeKyty({"list": "KytyLink 1\nnew no\nend\n"})
+        self.assertTrue(self.state()["running"])
+        elsewhere = os.path.join(self.dir, "elsewhere")  # another program's, and a link to it
+        os.rename(control, elsewhere)
+        os.symlink(elsewhere, control)
+        self.assertIn("not Kyty's", self.state()["error"])
+        self.assertFalse(self.unpair(A)["ok"])
+        self.assertEqual(kyty.asked, ["list"])
+        os.remove(control)
+        for make in (os.mkfifo, os.mkdir, lambda path: open(path, "w").close()):
+            make(control)
+            self.assertIn("not Kyty's", self.state()["error"])
+            os.rmdir(control) if os.path.isdir(control) else os.remove(control)
+        self.assertEqual([d["id"] for d in self.state()["devices"]], [A])
+        os.rename(elsewhere, control)
+        kyty.end()
 
     def test_with_a_game(self):
         """Then Kyty is asked, and the file is not touched."""

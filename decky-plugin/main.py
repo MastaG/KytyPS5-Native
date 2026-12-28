@@ -18,6 +18,7 @@ import shutil
 import signal
 import socket
 import ssl
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -2313,13 +2314,27 @@ class _LinkError(Exception):
 
 
 def _link_ask(question):
-    """What the running Kyty answers; None when there is none with KytyLink on."""
+    """What the running Kyty answers; None when there is none with KytyLink on. The plugin is root and the folder the user's: it speaks to a socket
+    that lies there, and follows no link to another one."""
+    folder = _link_folder()
+    if folder is None:
+        return None
+    try:
+        at = os.open("control", os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        return None
+    finally:
+        os.close(folder)
     with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as s:
         s.settimeout(3)
         try:
-            s.connect(os.path.join(LINK_DIR, "control"))
-        except (FileNotFoundError, NotADirectoryError, ConnectionRefusedError):
+            if not stat.S_ISSOCK(os.fstat(at).st_mode):
+                raise _LinkError("kytylink.d/control is not Kyty's")
+            s.connect("/proc/self/fd/%d" % at)  # (the one that was looked at, whatever lies there by now)
+        except (FileNotFoundError, ConnectionRefusedError):
             return None
+        finally:
+            os.close(at)
         try:
             s.send(question.encode())
             text = s.recv(1 << 16).decode("utf-8", errors="replace")
