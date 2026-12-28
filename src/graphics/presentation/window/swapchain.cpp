@@ -248,7 +248,7 @@ struct Presenter::Impl {
 	// and never a later flip's image before an earlier one's.
 	void DrawWanted();
 	// Draws the layers (`main` in place of the main one's frame) into the swapchain's current image.
-	uint64_t Draw(Frame* main, bool overlay_wanted, bool again);
+	uint64_t Draw(Frame* main, bool overlay_wanted, bool again, bool ahead_of_time = false);
 	void     NotePresented(const Frame* main); // (diagnostic, KYTY_PRESENT_SIG)
 
 	RenderContext&        renderer;
@@ -2422,7 +2422,7 @@ void Presenter::Impl::NotePresented(const Frame* main) {
 	PresentSig::Get().Handed(window.graphic_ctx, present_scheduler, main);
 }
 
-uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
+uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, bool ahead_of_time) {
 	// present_mutex owns the prepared frames and this scheduler. Only queue submission
 	// is shared with rendering, and it has its own queue_mutex.
 	auto&      command             = present_scheduler.BeginCommand();
@@ -2434,7 +2434,7 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
 	}();
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 1);
 	PresentSig::Get().Record(window.graphic_ctx, command.Handle(), main); // (diagnostic, KYTY_PRESENT_SIG)
-	if (main != nullptr) {
+	if (main != nullptr && !ahead_of_time) { // (what the title's GPU work made has come by Stream; ahead of its time it would be out of order)
 		Link::Screen(command, present_scheduler, *main, layers[1]);
 	}
 	swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
@@ -2502,7 +2502,7 @@ void Presenter::Impl::DrawWanted() {
 			}
 		}
 		const bool overlay_wanted = PerformanceOverlayEnabled();
-		const auto tick           = Draw(&frame, overlay_wanted, again);
+		const auto tick           = Draw(&frame, overlay_wanted, again, true);
 		frame.present_tick        = tick;
 		if (layers[1].frame != nullptr) {
 			layers[1].frame->present_tick = tick;
@@ -2511,6 +2511,16 @@ void Presenter::Impl::DrawWanted() {
 		                 layers[1].frame != nullptr ? layers[1].frame->serial : 0, overlay_wanted, visual.revision});
 		wanted.pop_front();
 	}
+}
+
+void Presenter::Stream(Frame& frame) {
+	if (FrameGen::Enabled()) return; // (then the app gets what the display gets: Draw)
+	Common::LockGuard lock(m_impl->present_mutex);
+	if (m_impl->framegen.HoldsReal()) return;
+	auto& command = m_impl->present_scheduler.BeginCommand();
+	Link::Screen(command, m_impl->present_scheduler, frame, m_impl->layers[1]);
+	NativeGpu::ShadowYieldGfxRing();
+	frame.present_tick = m_impl->present_scheduler.Submit();
 }
 
 void Presenter::RenderAhead(Frame& frame) {

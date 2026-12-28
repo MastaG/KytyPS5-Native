@@ -31,6 +31,7 @@
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -143,6 +144,86 @@ void HowOften() {
 }
 
 // The last frame for an app that has not got it: at once, then ten times a second at the most until it is taken.
+// Pictures that wait for the coder: each has its turn, and only when the coder is behind the older ones are passed over.
+void InTurn() {
+	Waiting<4>    waiting;
+	std::set<int> finished;
+	const auto    next = [&](int image, uint32_t passed) {
+        const auto turn = waiting.Next([&](int i) { return finished.contains(i); });
+        return turn.image == image && turn.passed == passed;
+	};
+	CHECK(waiting.IsEmpty() && next(-1, 0) && !waiting.Has(0));
+	for (const int image: {2, 0, 3}) { // the GPU is three behind
+		waiting.Add(image);
+	}
+	CHECK(waiting.Has(2) && waiting.Has(0) && waiting.Has(3) && !waiting.Has(1));
+	CHECK(next(2, 0) && !waiting.Has(2)); // to be waited for
+	finished = {0, 1, 2, 3};
+	CHECK(next(0, 0) && next(3, 0) && waiting.IsEmpty()); // both are ready, and there is room: one after the other
+	for (const int image: {0, 1, 2}) { // no image is left but the one that is drawn next
+		waiting.Add(image);
+	}
+	CHECK(next(2, 2) && waiting.IsEmpty());
+	finished = {0, 1};
+	for (const int image: {0, 1, 2}) {
+		waiting.Add(image);
+	}
+	CHECK(next(1, 1) && waiting.Has(2) && next(2, 0) && next(-1, 0));
+	waiting.Add(3);
+	waiting.Clear();
+	CHECK(waiting.IsEmpty() && !waiting.Has(3));
+}
+
+// Frames go out at the title's pace, also when now and then one is finished late.
+void AtAnEvenPace() {
+	struct Seen {
+		uint64_t shortest = UINT64_MAX, longest = 0, held = 0, held_last = 0;
+	};
+	// `count` frames that come `every` and by so much later; seen from the frame `from` on.
+	const auto run = [](uint64_t every, int count, const std::function<uint64_t(int)>& late, int from) {
+		Evenly   evenly;
+		Seen     seen;
+		uint64_t last = 0;
+		for (int i = 0; i < count; i++) {
+			const uint64_t finished = 5000000 + static_cast<uint64_t>(i) * every + late(i);
+			const uint64_t out      = evenly.When(finished);
+			CHECK(out >= finished && out - finished <= std::min<uint64_t>(every + every / 16, 34000) && out > last);
+			if (i >= from) {
+				seen.shortest = std::min(seen.shortest, out - last);
+				seen.longest  = std::max(seen.longest, out - last);
+				seen.held     = std::max(seen.held, out - finished);
+			}
+			seen.held_last = out - finished;
+			last           = out;
+		}
+		return seen;
+	};
+	for (const uint64_t every: {8333, 16667, 33333}) {
+		const auto even = run(every, 1000, [](int) { return 0; }, 1); // as they come
+		CHECK(even.held <= 1 && even.shortest >= every - 1 && even.longest <= every + 1);
+		const auto shaky = run(every, 3000, [&](int i) { return static_cast<uint64_t>(i) * 7919 % 10 * every / 200; }, 1); // up to 5 % late, here and there
+		CHECK(shaky.held < every / 10 && shaky.shortest > every * 9 / 10);
+	}
+	// Each 90th frame is 28 ms late, as measured with a title at 30 a second: the first is seen, those after it keep their distance, and the next late ones are hardly seen.
+	const auto first = run(33333, 80, [](int i) { return i == 40 ? 28000 : 0; }, 35);
+	CHECK(first.longest >= 61000 && first.shortest > 30000 && first.held > 26000 && first.held < 30000);
+	const auto later = run(33333, 1000, [](int i) { return i % 90 == 40 ? 28000 : 0; }, 100);
+	CHECK(later.longest < 33333 + 8000 && later.shortest > 30000);
+	const auto often = run(33333, 1000, [](int i) { return i % 30 == 10 ? 28000 : 0; }, 100);
+	CHECK(often.longest < 33333 + 4000 && often.shortest > 30000);
+	CHECK(run(33333, 3000, [](int i) { return i == 10 ? 28000 : 0; }, 11).held_last <= 1); // and it does not stay
+	// The title gets slower, faster and slower again, and then stands still: none of it holds the frames back.
+	Evenly   evenly;
+	uint64_t now = 1000000, most = 0;
+	for (int i = 0; i < 900; i++) {
+		now += i / 150 % 2 == 0 ? 16667 : i < 450 ? 33333 : 22222;
+		most = std::max(most, evenly.When(now) - now);
+	}
+	CHECK(most < 9000);
+	now += 5000000;
+	CHECK(evenly.When(now) == now);
+}
+
 void AskedAgain() {
 	FrameWish wish;
 	CHECK(!wish.Is(5000000));
@@ -1231,6 +1312,8 @@ int main() {
 	Switches();
 	HowLarge();
 	HowOften();
+	InTurn();
+	AtAnEvenPace();
 	AskedAgain();
 	Where();
 	Secret();

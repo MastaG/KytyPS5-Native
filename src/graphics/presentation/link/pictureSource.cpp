@@ -24,6 +24,7 @@ namespace {
 
 constexpr uint64_t EYES_US  = 1000000; // so long after its last picture a title is still in the headset
 constexpr uint64_t QUIET_US = 1000000; // a picture that stands still goes out again so often: the last one may not have come whole
+constexpr uint64_t READY_US = 200; // WaitFor looks each 100: a shorter one says nothing
 
 
 constexpr uint32_t MOST_FAILED = 3;
@@ -71,7 +72,7 @@ PictureSource::PictureSource(GraphicContext& graphics, KytyLink::HostSession& se
 PictureSource::~PictureSource() = default; // (after Close)
 
 Coder::Images PictureSource::Images() {
-	return {&m_slots[0].image, &m_slots[1].image, &m_slots[2].image};
+	return {&m_slots[0].image, &m_slots[1].image, &m_slots[2].image, &m_slots[3].image};
 }
 
 bool PictureSource::EyesNow() const {
@@ -114,7 +115,7 @@ PictureSource::Slot* PictureSource::Take(const KytyLink::PictureWanted& wanted, 
 	}
 	for (int i = 0; i < Coder::SLOTS; i++) {
 		auto& slot = m_slots[static_cast<size_t>(i)];
-		if (i == m_held || i == m_latest) {
+		if (i == m_held || m_waiting.Has(i)) {
 			continue;
 		}
 		if (slot.semaphore != nullptr && slot.semaphore != &semaphore) { // (drawn by another thread's commands, which may still come)
@@ -132,7 +133,7 @@ PictureSource::Slot* PictureSource::Take(const KytyLink::PictureWanted& wanted, 
 		slot.facts.coded_height = m_made.size.height;
 		return &slot;
 	}
-	m_missed++; // (all three are with the coder or on their way to it)
+	m_missed++; // (all are with the coder or on their way to it)
 	return nullptr;
 }
 
@@ -146,8 +147,7 @@ void PictureSource::Finish(vk::CommandBuffer command, Slot& slot, MasterSemaphor
 	     VK_QUEUE_FAMILY_EXTERNAL);
 	slot.semaphore = &semaphore;
 	slot.tick      = semaphore.CurrentTick();
-	m_missed += m_latest >= 0 ? 1 : 0; // that one had waited for its turn, and has lost it
-	m_latest       = static_cast<int>(&slot - m_slots.data());
+	m_waiting.Add(static_cast<int>(&slot - m_slots.data()));
 	m_news.notify_all();
 }
 
@@ -319,8 +319,8 @@ bool PictureSource::Rest() {
 	{
 		std::lock_guard lock(m_mutex);
 		m_made   = {};
-		m_latest = -1;
 		m_held   = -1;
+		m_waiting.Clear();
 		for (size_t i = 0; i < last.size(); i++) {
 			last[i] = {m_slots[i].semaphore, m_slots[i].tick};
 		}
@@ -397,7 +397,8 @@ void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const
 	m_connection = connection;
 	m_failed     = 0;
 	m_sent_at    = NowUs();
-	m_coded = m_code_us = m_code_most_us = 0;
+	m_coded = m_code_us = m_code_most_us = m_wait_us = 0;
+	m_evenly = {};
 	m_missed = m_missed_before = 0;
 	m_missed_lately            = 0;
 	m_missed_from              = m_sent_at;
@@ -425,11 +426,18 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 	}
 	{
 		std::unique_lock lock(m_mutex);
-		m_news.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_wake || m_need != Kind {} || m_latest >= 0; });
+		m_news.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_wake || m_need != Kind {} || !m_waiting.IsEmpty(); });
 		m_wake = false;
 		need   = std::exchange(m_need, {});
 		if (need == Kind {}) {
-			index = m_held = std::exchange(m_latest, -1);
+			// (the title may have recorded two or three pictures before the GPU has finished the first)
+			const auto [next, passed] = m_waiting.Next([this](int i) {
+				auto& slot = m_slots[static_cast<size_t>(i)];
+				slot.semaphore->Refresh();
+				return slot.semaphore->IsFree(slot.tick);
+			});
+			index = m_held = next;
+			m_missed += passed;
 		}
 	}
 	if (!EyesNow()) {
@@ -453,9 +461,21 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 	}
 	auto&                 slot = m_slots[static_cast<size_t>(index)]; // (this thread's while it is m_held)
 	KytyLink::CoderOutput coded;
-	bool                  ok = WaitFor(*slot.semaphore, slot.tick);
+	const auto            looked = NowUs();
+	bool                  ok     = WaitFor(*slot.semaphore, slot.tick);
 	if (ok) {
+		// The commands may be recorded long before the GPU has drawn the title's frame, by two or three frames when it is the limit. That is the title's
+		// time and not this one's: the picture is ready when the wait ends. Without a wait it is not known when that was, and all the time since counts.
+		const auto finished = NowUs();
+		if (finished - looked > READY_US) {
+			slot.ready_us = finished;
+		}
+		// The eyes go at once: the headset brings each to where the head is by then.
+		if (slot.facts.eye_width == 0) {
+			std::this_thread::sleep_for(std::chrono::microseconds(m_evenly.When(finished) - finished));
+		}
 		const auto begun = NowUs();
+		m_wait_us += finished - looked;
 		ok               = m_coder.Code(index, slot.wanted.bytes, slot.wanted.most_packet, coded);
 		const auto now   = NowUs();
 		m_failed         = ok ? 0 : m_failed + 1;
@@ -468,9 +488,9 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 			m_code_us += now - begun; // (the coder alone)
 			m_code_most_us = std::max(m_code_most_us, now - begun);
 			if (++m_coded % 3600 == 0) {
-				LOGF("KytyLink: %llu pictures, coding takes %.2f ms on average, %.2f at most\n", static_cast<unsigned long long>(m_coded), static_cast<double>(m_code_us) / 3600000.0,
-				     static_cast<double>(m_code_most_us) / 1000.0);
-				m_code_us = m_code_most_us = 0;
+				LOGF("KytyLink: %llu pictures, coding takes %.2f ms on average, %.2f at most; before that %.2f ms for the title's frame\n", static_cast<unsigned long long>(m_coded),
+				     static_cast<double>(m_code_us) / 3600000.0, static_cast<double>(m_code_most_us) / 1000.0, static_cast<double>(m_wait_us) / 3600000.0);
+				m_code_us = m_code_most_us = m_wait_us = 0;
 			}
 		}
 	}

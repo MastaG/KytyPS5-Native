@@ -15,7 +15,7 @@ namespace Libs::Link {
 // apart from the emulator's; the images are made here and shared with it. One thread.
 class Coder {
 public:
-	static constexpr int SLOTS = 3;
+	static constexpr int SLOTS = 4; // one with the coder, two that the GPU has not finished yet, one that is recorded
 	using Images               = std::array<Graphics::VulkanImage*, SLOTS>;
 
 	explicit Coder(Graphics::GraphicContext& graphics);

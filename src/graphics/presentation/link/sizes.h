@@ -63,6 +63,74 @@ private:
 	uint32_t                  m_refused = 0;
 };
 
+// Pictures that are recorded and wait for the coder, by the number of their image: in the order that they came in. Not for several threads.
+template <int MOST>
+class Waiting {
+public:
+	[[nodiscard]] constexpr bool IsEmpty() const { return m_count == 0; }
+	[[nodiscard]] constexpr bool Has(int image) const { return std::find(m_images.begin(), m_images.begin() + m_count, image) != m_images.begin() + m_count; }
+	constexpr void               Add(int image) { m_images[static_cast<size_t>(m_count++)] = image; } // (each image is in it once, so there is room)
+	constexpr void               Clear() { m_count = 0; }
+
+	struct Turn {
+		int      image  = -1; // -1: nothing waits
+		uint32_t passed = 0;  // so many before it have lost their turn
+	};
+	// The oldest: the GPU may not have finished it yet. Only when all images but one wait, the coder is behind: then the newest that `finished` says is ready.
+	template <typename Finished>
+	constexpr Turn Next(Finished finished) {
+		if (m_count == 0) {
+			return {};
+		}
+		int at = 0;
+		while (m_count >= MOST - 1 && at + 1 < m_count && finished(m_images[static_cast<size_t>(at + 1)])) {
+			at++;
+		}
+		const Turn turn {m_images[static_cast<size_t>(at)], static_cast<uint32_t>(at)};
+		std::copy(m_images.begin() + at + 1, m_images.begin() + m_count, m_images.begin());
+		m_count -= at + 1;
+		return turn;
+	}
+
+private:
+	std::array<int, MOST> m_images {};
+	int                   m_count = 0;
+};
+
+// When a finished frame goes out. With the GPU as the limit a title's frames are not finished as evenly as they were begun: now and then one takes longer, and the
+// next one is there right behind it. The display does not show that, for it is some frames behind. An app would show each at once, and that is seen as a stutter.
+// After such a pair the frames go out by as much later as the late one was, a little less each time: they keep their distance, and as long as that lasts another
+// late one is not seen. Frames that come evenly are not held back, nor those of a title that gets slower or faster. Times in microseconds.
+class Evenly {
+public:
+	[[nodiscard]] constexpr uint64_t When(uint64_t finished_us) {
+		const double finished = static_cast<double>(finished_us), took = finished - m_finished;
+		if (m_finished == 0 || took > STILL) { // it begins, or stood still
+			*this      = {};
+			m_finished = m_due = finished;
+			return finished_us;
+		}
+		m_every = m_every == 0 ? took : m_every; // from one to the next
+		if (m_late > m_every / 8 && took < m_every - m_late / 2) {
+			m_hold = std::max(m_hold, m_late);
+		} else if (m_late > 0) { // not made up for: that is the title's pace now
+			m_due = m_finished;
+		}
+		m_due += m_every;
+		m_late     = std::max(finished - m_due, 0.0);
+		m_due      = std::min(m_due, finished);
+		m_every   += (std::min(took, m_every * 2) - m_every) / SLOW; // (a late one and the short time after it make up for each other)
+		m_finished = finished;
+		m_hold     = m_hold < m_every / 100 ? 0 : m_hold - m_hold / FADES;
+		return static_cast<uint64_t>(std::clamp(m_due + m_hold, finished, finished + std::min(m_every, MOST)));
+	}
+
+private:
+	static constexpr double STILL = 200000, MOST = 34000, SLOW = 32, FADES = 512;
+
+	double m_finished = 0, m_due = 0, m_every = 0, m_late = 0, m_hold = 0;
+};
+
 // Whether the title's last frame is to be drawn once more for an app that has not got it. When it cannot be taken then, not again at each refresh: that costs a pass
 // every time, and a slow network does not get faster by it. Any thread; `now` in microseconds.
 class FrameWish {

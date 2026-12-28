@@ -1030,8 +1030,8 @@ void TakesNone(Gpu& gpu) {
 	}
 	const auto files = [] { return std::distance(std::filesystem::directory_iterator("/proc/self/fd"), std::filesystem::directory_iterator()); };
 	Link::Coder               coder(gpu.graphics);
-	VulkanImage               images[3];
-	const Link::Coder::Images all {&images[0], &images[1], &images[2]};
+	VulkanImage               images[Link::Coder::SLOTS];
+	const Link::Coder::Images all {&images[0], &images[1], &images[2], &images[3]};
 	std::string               why;
 	*app.refuses = 1;
 	CHECK(coder.Make(256, 256, false, all, why) == Link::Coder::Made::Cannot); // (its device is there from now on)
@@ -1735,8 +1735,8 @@ int main(int argc, char** argv) {
 	NeverWorks(gpu); // (before the codec is loaded)
 	{
 		Link::Coder           coder(gpu.graphics);
-		VulkanImage           images[3];
-		const Link::Coder::Images all {&images[0], &images[1], &images[2]};
+		VulkanImage           images[Link::Coder::SLOTS];
+		const Link::Coder::Images all {&images[0], &images[1], &images[2], &images[3]};
 		const auto            made = coder.Make(256, 256, false, all, why);
 		coder.Close(all);
 		if (made != Link::Coder::Made::Yes) {

@@ -60,7 +60,7 @@ Times are those in the middle of the last second. "-" is: not known, or nothing 
 | Row | From | To | Without |
 | --- | --- | --- | --- |
 | Input | the app hears of a press or a stick's move | the game reads its controller | the controller's own delay, and what the game makes of it. A press that comes sooner after another one than a game could notice waits for its turn (at most some 50 ms), and that is not in it. After five seconds without a press: "-" |
-| Encode | Kyty draws the game's finished picture for the TV | the picture is coded | what the game needed for it |
+| Encode | the graphics card has finished the game's picture | the picture is coded | what the game needed for it |
 | Network | the picture's first piece is due | the last one it needs is there, also when it had to be sent again | pictures that never became whole. Pieces are spread over about two thirds of a picture's time on purpose, so at 60 pictures a second some 10 ms of it are no fault of the network |
 | Display | the picture is whole in the app | it is handed to the screen or the headset | the screen's own delay, and the time the graphics card draws after that. Pictures with holes |
 | Total | as Encode | as Display | the same. The app measures it as one, and it is not the sum of the others |

@@ -75,7 +75,7 @@ private:
 		vk::ImageView                   view;
 		Graphics::MasterSemaphore*      semaphore = nullptr;
 		uint64_t                        tick      = 0;
-		uint64_t                        ready_us  = 0; // recorded: the title's picture is finished then
+		uint64_t                        ready_us  = 0; // recorded, or when the GPU had drawn it if the coder waited for that
 		KytyLink::PictureWanted         wanted;
 		KytyLink::PictureFacts          facts;
 		std::vector<uint16_t>           tables;
@@ -127,7 +127,7 @@ private:
 	std::unique_ptr<PicturePass>            m_pass;
 	std::unique_ptr<Graphics::PostFxPass>   m_postfx; // from the first picture that needs it
 	bool                                    m_effects = true; // false: there is no memory for it, and this app's pictures go without
-	int                     m_latest = -1;
+	Waiting<Coder::SLOTS>   m_waiting; // for the coder
 	int                     m_held   = -1;
 	Kind                    m_made;      // the images
 	Kind                    m_need;      // others are wanted
@@ -143,7 +143,8 @@ private:
 	uint32_t m_failed     = 0; // pictures in a row that could not be coded
 	bool     m_told       = false; // that one was not taken
 	uint64_t m_sent_at    = 0;
-	uint64_t m_coded = 0, m_code_us = 0, m_code_most_us = 0;
+	Evenly   m_evenly; // for what a screen shows
+	uint64_t m_coded = 0, m_code_us = 0, m_code_most_us = 0, m_wait_us = 0;
 	uint64_t m_missed_from = 0, m_missed_before = 0; // of the second that runs
 
 	std::atomic<uint64_t> m_missed {0};
