@@ -34,7 +34,7 @@ struct Settings {
 	// passes). Positions, vectors and depth never are.
 	bool half_precision = true;
 	// That pass reads the pictures through the texture filter: 4 reads a pixel in place of 16 single ones blended by hand.
-	bool filtered_reads = false;
+	bool filtered_reads = true;
 
 	// Where the generated frame falls back to the current one (FfxFrameInterpolationDispatchDescription::kytyLocal):
 	// where the two frames differ too much, from local_low to local_high of relative luma, at this strength (0: off);

@@ -63,8 +63,7 @@ Settings ParseFsr3Settings(Variable variable) {
 	const int lines        = height != nullptr ? std::atoi(height) : 0;
 	s.working_height       = lines == 720 || lines == 1080 || lines == 1440 ? static_cast<uint32_t>(lines) : 0;
 	s.half_precision       = OnUnlessZero(variable("KYTY_FRAMEGEN_FP16"));
-	const char* reads      = variable("KYTY_FRAMEGEN_FILTERED_READS");
-	s.filtered_reads       = reads != nullptr && reads[0] == '1';
+	s.filtered_reads       = OnUnlessZero(variable("KYTY_FRAMEGEN_FILTERED_READS"));
 	ParseLocal(variable("KYTY_FRAMEGEN_LOCAL"), s);
 	s.edge     = OnUnlessZero(variable("KYTY_FRAMEGEN_EDGE"));
 	s.occluder = OnUnlessZero(variable("KYTY_FRAMEGEN_PG"));
