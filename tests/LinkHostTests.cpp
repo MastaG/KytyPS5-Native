@@ -1034,19 +1034,19 @@ void TakesNone(Gpu& gpu) {
 	const Link::Coder::Images all {&images[0], &images[1], &images[2]};
 	std::string               why;
 	*app.refuses = 1;
-	CHECK(coder.Make(256, 256, all, why) == Link::Coder::Made::Cannot); // (its device is there from now on)
+	CHECK(coder.Make(256, 256, false, all, why) == Link::Coder::Made::Cannot); // (its device is there from now on)
 	const auto before = files();
 	for (int i = 0; i < 4; i++) {
 		*app.refuses = 1;
 		why.clear();
-		CHECK(coder.Make(256, 256, all, why) == Link::Coder::Made::Cannot && why == "PyroWave takes no pictures" && files() == before);
+		CHECK(coder.Make(256, 256, false, all, why) == Link::Coder::Made::Cannot && why == "PyroWave takes no pictures" && files() == before);
 		*app.refuses = 2;
-		CHECK(coder.Make(256, 256, all, why) == Link::Coder::Made::Cannot);
+		CHECK(coder.Make(256, 256, false, all, why) == Link::Coder::Made::Cannot);
 		CHECK(fcntl(*app.opened, F_GETFD) >= 0 && files() == before + 1);
 		::close(*app.opened);
 	}
 	*app.refuses = 0;
-	CHECK(coder.Make(256, 256, all, why) == Link::Coder::Made::Yes);
+	CHECK(coder.Make(256, 256, false, all, why) == Link::Coder::Made::Yes);
 	coder.Close(all);
 }
 
