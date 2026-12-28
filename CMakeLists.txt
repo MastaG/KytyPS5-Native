@@ -668,6 +668,15 @@ add_executable(playgo_dialog_tests EXCLUDE_FROM_ALL
 target_link_libraries(playgo_dialog_tests common fmt::fmt)
 target_include_directories(playgo_dialog_tests PRIVATE ${inc_headers})
 
+add_executable(vr_setup_dialog_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/VrSetupDialogTests.cpp"
+	"${KYTY_SOURCE_DIR}/libs/dialog.cpp"
+	"${KYTY_SOURCE_DIR}/libs/vrSetupDialog.cpp"
+	"${KYTY_SOURCE_DIR}/libs/saveDataDialog.cpp"
+)
+target_link_libraries(vr_setup_dialog_tests common fmt::fmt)
+target_include_directories(vr_setup_dialog_tests PRIVATE ${inc_headers})
+
 add_executable(np_session_signaling_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NpSessionSignalingTests.cpp"
 	"${KYTY_SOURCE_DIR}/libs/npSessionSignaling.cpp"
@@ -950,6 +959,7 @@ if(BUILD_TESTING)
 	add_test(NAME msg_dialog COMMAND $<TARGET_FILE:msg_dialog_tests>)
 	add_test(NAME link_tables COMMAND $<TARGET_FILE:link_tables_tests>)
 	add_test(NAME playgo_dialog COMMAND $<TARGET_FILE:playgo_dialog_tests>)
+	add_test(NAME vr_setup_dialog COMMAND $<TARGET_FILE:vr_setup_dialog_tests>)
 	add_test(NAME np_session_signaling COMMAND $<TARGET_FILE:np_session_signaling_tests>)
 	add_test(NAME http_uri_parse COMMAND $<TARGET_FILE:http_uri_parse_tests>)
 	add_test(NAME libc_environment COMMAND $<TARGET_FILE:libc_environment_tests>)
@@ -1038,6 +1048,7 @@ if(BUILD_TESTING)
 		msg_dialog_tests
 		link_tables_tests
 		playgo_dialog_tests
+		vr_setup_dialog_tests
 		np_session_signaling_tests
 		http_uri_parse_tests
 		libc_environment_tests
