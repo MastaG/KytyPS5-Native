@@ -37,6 +37,7 @@
 #include "libs/padProfiles.h"
 #include "session/appPairing.h"
 #include "session/appSession.h"
+#include "session/finder.h"
 #include "transport/sleeper.h"
 
 #include <SDL3/SDL.h>
@@ -524,9 +525,9 @@ void Flat(Gpu& gpu) {
 	const int alone = SettledThreads();
 	Link::Start(gpu.graphics);
 	CHECK(Link::Status().kind == Vr::LinkStatus::Kind::Ready);
-	if (const int more = SettledThreads() - alone; more != 2) { // one listens, one has the devices
+	if (const int more = SettledThreads() - alone; more != 3) { // one listens, one says where, one has the devices
 		std::printf("%d threads more while nobody is there\n", more);
-		CHECK(!"two");
+		CHECK(!"three");
 	}
 	Title title(gpu);
 	title.Begin();
@@ -605,7 +606,7 @@ void Flat(Gpu& gpu) {
 	Link::Stop();
 }
 
-// A device that is new here: it gets in by a code on the TV and then by its key, until the menu unpairs it.
+// A device that is new here: it finds this machine, gets in by a code on the TV and then by its key, until the menu unpairs it.
 void ByACode(Gpu& gpu) {
 	using May = Link::NewDevices::May;
 	App                 app;
@@ -618,10 +619,19 @@ void ByACode(Gpu& gpu) {
         return e;
 	};
 	KytyLink::AppPairing asks("Test app");
+	KytyLink::Finder     finder;
 	const int            alone = SettledThreads();
 	CHECK(own.Make(error) && Link::LinkedDevices().empty() && Link::GetNewDevices().may == May::No);
 	Link::Start(gpu.graphics);
-	const auto at = KytyLink::Address::Loopback(KytyLink::Family::V4, Link::Asked().port);
+	KytyLink::FinderSettings where;
+	CHECK(KytyLink::ReadAddress(Link::Asked().tells_at.c_str(), where.only) && finder.Begin(where, error));
+	CHECK(Within(5000, [&] { return finder.Found().size() == 1; }));
+	const auto found = finder.Found()[0];
+	finder.End();
+	std::array<char, 64> name {};
+	(void)gethostname(name.data(), name.size() - 1);
+	const auto at = found.at;
+	CHECK(found.name == name && at.port == Link::Asked().port);
 
 	// It may not ask before the player has said so.
 	const auto refused = [&] {
@@ -1199,6 +1209,7 @@ int main(int argc, char** argv) {
 	setenv("KYTY_KYTYLINK", "1", 1);
 	setenv("KYTY_KYTYLINK_AT", "127.0.0.1", 1);
 	setenv("KYTY_KYTYLINK_PORT", std::to_string(FreePort()).c_str(), 1);
+	setenv("KYTY_KYTYLINK_TELLS_AT", ("127.0.0.1:" + std::to_string(FreePort())).c_str(), 1);
 	setenv("XDG_CONFIG_HOME", config.c_str(), 1);
 	std::filesystem::create_directories(Link::Asked().folder);
 	std::filesystem::permissions(Link::Asked().folder, std::filesystem::perms::owner_all);

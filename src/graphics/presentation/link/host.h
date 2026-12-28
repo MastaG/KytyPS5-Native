@@ -6,6 +6,7 @@
 #include "graphics/presentation/link/pairing.h"
 #include "graphics/presentation/link/pictureSource.h"
 #include "graphics/presentation/link/settings.h"
+#include "session/announcer.h"
 #include "session/hostSession.h"
 
 #include <condition_variable>
@@ -18,8 +19,8 @@
 
 namespace Libs::Link {
 
-// The emulator's end of KytyLink, from the start of the title to its end. While nobody is there it has no memory of the GPU's and two threads that sleep: the
-// session's listens and says when an app has come, and that of the devices waits for the end of the two minutes (Pairing).
+// The emulator's end of KytyLink, from the start of the title to its end. While nobody is there it has no memory of the GPU's and three threads that sleep: the
+// session's listens and says when an app has come, the announcer's answers apps that look for this machine, and that of the devices waits for the plugin (Pairing).
 // Then one more serves that app (Work) until it is gone.
 class Host {
 public:
@@ -64,6 +65,7 @@ private:
 		std::string menu, log;
 	};
 	bool Listen(Lack& lack);
+	void SayWhere(const char* name); // for apps that look for it
 	void Work(); // m_worker: listens when that did not work at once, then serves
 	void Serve(const KytyLink::HostStatus& status);
 	void Say(const Lack& lack); // empty: there is one
@@ -73,6 +75,7 @@ private:
 	const Settings            m_settings;
 	Pairing                   m_pairing; // longer than the session
 	KytyLink::HostSession     m_session;
+	KytyLink::Announcer       m_announcer;
 	PictureSource             m_pictures;
 	Headsets                  m_headsets {*this};
 

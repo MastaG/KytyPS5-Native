@@ -10,7 +10,8 @@ title is in VR, with its sound and Kyty's menu. It is one of the ways a title ge
 ## Turning it on
 
 Decky plugin, its side panel: **KytyLink** on; it counts from the next start of a title. Off, the default, nothing of it is there: no port, no thread, no memory. On,
-and nobody there: two threads that sleep (one listens, one has the list of devices). The menu's Console tab says "Ready", "Connected: ..." or "Not running" with the reason.
+and nobody there: three threads that sleep (one listens, one answers apps that look for this machine, one has the list of devices). The menu's Console tab says "Ready",
+"Connected: ..." or "Not running" with the reason.
 
 Pictures are coded by PyroWave, which Kyty's build does not make: [VR.md, The library](VR.md#the-library).
 
@@ -46,7 +47,7 @@ controller that is plugged in.
 ## Pairing
 
 1. In the menu, Settings, Console, KytyLink opens **Linked devices**. **Pair device** there lets new devices ask, for two minutes: "Open until 14:32".
-2. In the app, choose this machine. A code of six digits comes on the TV, over the game and also when the menu is closed. In a headset it is there as well.
+2. In the app, choose this machine; it finds it by itself. A code of six digits comes on the TV, over the game and also when the menu is closed. In a headset it is there as well.
 3. Type it in the app. From then on that device gets in by itself. The first one that is paired ends the two minutes.
 
 **Until "Pair device" is used no new device can bring up a code.** Whether they always may is one line in `src/graphics/presentation/link/settings.h` (`NEW_DEVICES_ALWAYS`).
@@ -61,6 +62,9 @@ without a new code. A device can unpair this machine from its end, too; then it 
 
 **The files** are in `~/.config/KytyPS5-Native/kytylink.d`, a folder that only you can read: `key`, by which paired devices know this machine (without it they all have to be paired
 again), and `devices`. One program at a time writes them, the one that holds a lock on the folder (`flock`). The code is never written to a file or a log.
+
+**Being found**: Kyty answers questions of the home network (multicast DNS, UDP port 5353) with this machine's name, the port and a mark of its key, in the networks where it listens
+and nowhere else. It works beside a program that does the same for the system. A router or a firewall may keep the question away; then the address has to be typed in the app.
 
 ### Without pairing, for tests
 
@@ -83,7 +87,8 @@ kytylink --secret FILE --connect ADDRESS      # on the other device
 | `KYTY_KYTYLINK_EYES=0` | a headset is shown the TV's picture, also in VR |
 | `KYTY_KYTYLINK_PADS=0` | the app's controllers, a headset's too, do nothing |
 | `KYTY_KYTYLINK_PORT=<port>` | another port, 1024 to 65535 |
-| `KYTY_KYTYLINK_AT=<address>` | test: listens there and nowhere else, for instance at `127.0.0.1` |
+| `KYTY_KYTYLINK_AT=<address>` | test: listens there and nowhere else, for instance at `127.0.0.1`, and is not to be found |
+| `KYTY_KYTYLINK_TELLS_AT=<address:port>` | test: answers there, and nowhere else, those who look for this machine |
 | `KYTY_KYTYLINK_SECRET=<file>` | test: who has a copy of this file gets in without being paired |
 
 ## Building

@@ -68,8 +68,9 @@ void Switches() {
 	CHECK(s.on && s.sound && s.menu && s.eyes && s.pads && s.port == 47800 && s.at.empty() && s.folder == "/home/x/.config/KytyPS5-Native/kytylink.d");
 	s = with({{"KYTY_KYTYLINK", "1"}, {"KYTY_KYTYLINK_SOUND", "0"}, {"KYTY_KYTYLINK_MENU", "0"}, {"KYTY_KYTYLINK_EYES", "0"}, {"KYTY_KYTYLINK_PADS", "0"}, {"KYTY_KYTYLINK_PORT", "50000"}, {"XDG_CONFIG_HOME", "/c"}});
 	CHECK(s.on && !s.sound && !s.menu && !s.eyes && !s.pads && s.port == 50000 && s.folder == "/c/KytyPS5-Native/kytylink.d");
-	CHECK(s.secret.empty() && s.ask_s == 120 && s.always_ask == NEW_DEVICES_ALWAYS);
-	CHECK(with({{"KYTY_KYTYLINK_SECRET", "/a/b"}}).secret == "/a/b");
+	CHECK(s.secret.empty() && s.tells_at.empty() && s.ask_s == 120 && s.always_ask == NEW_DEVICES_ALWAYS);
+	s = with({{"KYTY_KYTYLINK_SECRET", "/a/b"}, {"KYTY_KYTYLINK_TELLS_AT", "127.0.0.1:5"}});
+	CHECK(s.secret == "/a/b" && s.tells_at == "127.0.0.1:5");
 	for (const char* port: {"80", "70000", "x", "50000x"}) { // none that it could have
 		CHECK(with({{"KYTY_KYTYLINK_PORT", port}}).port == 47800);
 	}

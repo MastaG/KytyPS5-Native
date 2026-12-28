@@ -67,6 +67,7 @@ void Host::End(bool goes_on) {
 		m_worker.join();
 	}
 	m_session.End(); // it may just have begun to listen
+	m_announcer.End();
 	m_pairing.End();
 	m_pictures.End();
 }
@@ -103,10 +104,28 @@ bool Host::Listen(Lack& lack) {
 		lack = {fmt::format("Port {}", m_settings.port), error.Text()};
 		return false;
 	}
+	SayWhere(settings.name.data());
 	std::lock_guard lock(m_mutex);
 	m_listening = true;
 	m_secret    = settings.secret.Is();
 	return true;
+}
+
+void Host::SayWhere(const char* name) {
+	KytyLink::AnnouncerSettings settings {.key = m_pairing.Library().Shown(), .doors = {m_session.Door(0), m_session.Door(1)}};
+	KytyLink::Error             error;
+	std::string_view(name).copy(settings.name.data(), settings.name.size() - 1);
+	settings.port = settings.doors[settings.doors[0].family != KytyLink::Family::None ? 0 : 1].port; // (it is the same)
+	if (!m_settings.tells_at.empty()) {
+		if (!KytyLink::ReadAddress(m_settings.tells_at.c_str(), settings.only)) {
+			error.Set("KYTY_KYTYLINK_TELLS_AT is no address with a port");
+		}
+	} else if (!m_settings.at.empty()) {
+		return; // nobody in the home network could come there
+	}
+	if (error.Any() || !m_announcer.Begin(settings, error)) {
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: apps do not find this machine by themselves, only by its address: {}\n", error.Text()));
+	}
 }
 
 void Host::Say(const Lack& lack) {

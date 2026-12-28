@@ -19,7 +19,7 @@ class HeadsetOverlay;
 // KytyLink: a running title on another device in the home network. Kyty is the host of the library's session (3rdparty/kytylink, session/hostSession.h) for every
 // title: an app is shown the finished picture, or both eyes when the title is in VR and the app has a headset (for which KytyLink is one source among others,
 // presentation/headsetSource.h), with the sound and Kyty's menu. Off unless
-// KYTY_KYTYLINK=1 (settings.h has the switches); then two threads wait (host.h), and all else is there only while an app is. docs/KYTYLINK.md.
+// KYTY_KYTYLINK=1 (settings.h has the switches); then three threads wait (host.h), and all else is there only while an app is. docs/KYTYLINK.md.
 // A build without the library has these functions, too, and they do nothing (linkOff.cpp).
 namespace Libs::Link {
 
