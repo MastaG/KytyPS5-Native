@@ -28,6 +28,7 @@ reach. Of several network cards it takes the one that leads out of the house. Pi
 - While an app is shown the TV's picture, flips do not go to the display directly (`KYTY_DIRECT_PRESENT`), because Kyty has to have them.
 - The sound; this machine is silent meanwhile unless **TV sound** says otherwise. With a headset: while it is worn.
 - Kyty's menu, messages, a title's dialogs and keyboard, over the picture.
+- When there is no memory for the pictures, smaller ones are tried, then the app is sent away. The title goes on.
 
 ## Controllers
 
@@ -45,7 +46,6 @@ controller that is plugged in.
 
 The menu's row KytyLink (Settings, Console) opens the list: name, kind, connected or last seen. Cross unpairs one after a question, and ends its connection. Until
 there is pairing nothing is on it but the app that is connected, which came in by the secret file and cannot be unpaired: a new secret shuts it out.
-- When there is no memory for the pictures, smaller ones are tried, then the app is sent away. The title goes on.
 
 ## Switches (the game's env file)
 
