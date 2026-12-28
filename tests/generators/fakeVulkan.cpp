@@ -36,7 +36,8 @@ struct Device {
 	long                       calls = 0, fail_at = 0, last_image = 0;
 	long                       then_at = 0;
 	std::function<void()>      then;
-	int                        fills = 0;
+	int                        fills = 0, half_shaders = 0;
+	bool                       half  = false;
 	std::vector<uint8_t>       constants;
 	std::vector<Push>          pushes;
 	std::vector<bool>          scaled;
@@ -136,7 +137,18 @@ Object Describe(const VkImageCreateInfo& info) {
 	void     Destroy##NAME(VkDevice, TYPE handle, const VkAllocationCallbacks*) { Destroy(#NAME, handle); }
 MAKER(ImageView, VkImageViewCreateInfo, VkImageView)
 MAKER(Sampler, VkSamplerCreateInfo, VkSampler)
-MAKER(ShaderModule, VkShaderModuleCreateInfo, VkShaderModule)
+VkResult CreateShaderModule(VkDevice, const VkShaderModuleCreateInfo* info, const VkAllocationCallbacks*, VkShaderModule* out) {
+	const auto word = [&](size_t i) { return info->pCode[i]; };
+	for (size_t i = 5, n = info->codeSize / 4; i < n && (word(i) & 0xffffu) == 17; i += word(i) >> 16u) { // OpCapability, all at its start
+		if (word(i + 1) != 9) continue;                                                                    // Float16
+		g.half_shaders++;
+		if (!g.half) Break("a shader with 16-bit floats on a device without");
+	}
+	return Make("ShaderModule", out);
+}
+void DestroyShaderModule(VkDevice, VkShaderModule module, const VkAllocationCallbacks*) {
+	Destroy("ShaderModule", module);
+}
 MAKER(DescriptorSetLayout, VkDescriptorSetLayoutCreateInfo, VkDescriptorSetLayout)
 MAKER(PipelineLayout, VkPipelineLayoutCreateInfo, VkPipelineLayout)
 MAKER(DescriptorPool, VkDescriptorPoolCreateInfo, VkDescriptorPool)
@@ -314,11 +326,14 @@ void CmdDispatch(VkCommandBuffer, uint32_t x, uint32_t y, uint32_t) {
 }
 void CmdDispatchIndirect(VkCommandBuffer, VkBuffer, VkDeviceSize) {}
 
-// ---- The physical device: the board's two kinds of memory, no extension.
+// ---- The physical device: the board's two kinds of memory, no extension but the one of HasHalf.
 void GetPhysicalDeviceFeatures(VkPhysicalDevice, VkPhysicalDeviceFeatures* out) {
 	*out = {};
 }
-void GetPhysicalDeviceFeatures2(VkPhysicalDevice, VkPhysicalDeviceFeatures2*) {}
+void GetPhysicalDeviceFeatures2(VkPhysicalDevice, VkPhysicalDeviceFeatures2* out) {
+	auto* half = static_cast<VkPhysicalDeviceShaderFloat16Int8Features*>(out->pNext);
+	if (half != nullptr && half->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES) half->shaderFloat16 = g.half;
+}
 void GetPhysicalDeviceProperties(VkPhysicalDevice, VkPhysicalDeviceProperties* out) {
 	*out                                        = {};
 	out->limits.minUniformBufferOffsetAlignment = 256;
@@ -333,8 +348,9 @@ void GetPhysicalDeviceMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryP
 	out->memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
 	out->memoryTypes[1].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT | VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
 }
-VkResult EnumerateDeviceExtensionProperties(VkPhysicalDevice, const char*, uint32_t* count, VkExtensionProperties*) {
-	*count = 0;
+VkResult EnumerateDeviceExtensionProperties(VkPhysicalDevice, const char*, uint32_t* count, VkExtensionProperties* out) {
+	*count = g.half ? 1 : 0;
+	if (g.half && out != nullptr) *out = {VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME, 1};
 	return VK_SUCCESS;
 }
 
@@ -437,6 +453,13 @@ std::vector<Push> TakePushes() {
 }
 std::vector<bool> TakeScaled() {
 	return std::exchange(g.scaled, {});
+}
+void HasHalf(Libs::Graphics::GraphicContext& graphics) {
+	g.half                          = true;
+	graphics.shader_float16_enabled = true;
+}
+int HalfShaders() {
+	return g.half_shaders;
 }
 int Fills() {
 	return g.fills;

@@ -4,6 +4,7 @@
 #include "common/emulatorConfig.h"
 #include "common/hostStats.h"
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "graphics/presentation/frameRate.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/linkFigures.h"
@@ -29,6 +30,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <vector>
 #include <cstdlib>
 #include <cstring>
 
@@ -135,6 +137,7 @@ struct Snapshot {
 	double                              max_frame_ms = 0.0;
 	double                              low_fps      = 0.0; // From the 99th percentile.
 	double                              stalled_s    = 0.0;
+	std::string                         picture; // "1440p → HLX FSR 4.1.2 Lite → 2160p"; empty: not known
 	uint32_t                            guest_width  = 0;
 	uint32_t                            guest_height = 0;
 	std::array<double, COUNTER_COUNT>   rates {};
@@ -733,15 +736,33 @@ std::string GiB(uint64_t bytes) {
 	return Fmt("%.1f", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
 }
 
-// "39.8 FPS  25.1 ms" (and what reaches the display with frame generation), or why there is none.
+// What does not run as the player chose it, now. (Read by the thread that draws alone.)
+const std::vector<Picture::Control::OverlayMark>& Marks() {
+	namespace PC = Picture::Control;
+	static std::vector<PC::OverlayMark> marks;
+	static unsigned                     seen = 0; // (nothing was reported yet)
+	if (const unsigned revision = PC::RunningFallbacks().Revision(); revision != seen) {
+		seen  = revision;
+		marks = PC::OverlayMarks(PC::RunningFallbacks().All());
+	}
+	return marks;
+}
+
+// "39.8 FPS  25.1 ms" (and what reaches the display with frame generation), or why there is none. Behind it what does not run as chosen, in
+// amber unless it is no trouble; then nothing is said of generated frames, which there are none of.
 void FpsText(const Snapshot& shown) {
 	if (shown.fps > 0.0) {
 		ImGui::TextColored(Color(FrameTimeColor(shown.frame_ms)), "%.1f FPS", shown.fps);
 		ImGui::SameLine();
 		ImGui::TextColored(Color(NEUTRAL), "%.1f ms", shown.frame_ms);
-		if (FrameGen::Runs() && shown.output_fps > 0.0) {
+		const auto& marks = Marks();
+		if (FrameGen::Runs() && shown.output_fps > 0.0 && std::ranges::none_of(marks, [](const auto& m) { return m.text.starts_with("FG "); })) {
 			ImGui::SameLine();
 			ImGui::TextColored(Color(NEUTRAL), " %.1f shown (FG)", shown.output_fps);
+		}
+		for (const auto& mark: marks) {
+			ImGui::SameLine();
+			ImGui::TextColored(Color(mark.trouble ? MEDIUM : NEUTRAL), " %s", mark.text.c_str());
 		}
 	} else if (shown.stalled_s >= 1.0) {
 		ImGui::TextColored(Color(BAD), "No frames for %.0f s", shown.stalled_s);
@@ -904,6 +925,7 @@ void BarItem(const char* label, const std::string& value, std::optional<ImU32> c
 void DrawBar(const Snapshot& shown) {
 	const auto& host = shown.host;
 	FpsText(shown);
+	if (!shown.picture.empty()) BarItem("", shown.picture);
 	BarItem("CPU", Percent(host.system_cpu_percent) + (host.cpu_temp_c ? Fmt("  %.0f C", *host.cpu_temp_c) : std::string()),
 	        host.system_cpu_percent ? std::optional(LevelColor(*host.system_cpu_percent, 70, 90)) : std::nullopt);
 	BarItem("GPU", Percent(host.gpu_percent) + (host.gpu_clock_mhz ? Fmt("  %.0f MHz", *host.gpu_clock_mhz) : std::string()) +
@@ -939,6 +961,7 @@ void DrawCompact(const Snapshot& shown, float scale) {
 	const auto& host = shown.host;
 	DrawTitle();
 	FpsText(shown);
+	if (!shown.picture.empty()) ImGui::TextUnformatted(shown.picture.c_str());
 	DrawFrameGraph(shown.history, shown.history_count, 300.0f * scale, 46.0f * scale);
 	if (!ImGui::BeginTable("##compact", 2, TABLE_FLAGS)) {
 		return;
@@ -969,6 +992,7 @@ void DrawCompact(const Snapshot& shown, float scale) {
 void DrawFull(const Snapshot& shown, float scale) {
 	DrawTitle();
 	FpsText(shown);
+	if (!shown.picture.empty()) ImGui::TextUnformatted(shown.picture.c_str());
 	DrawFrameGraph(shown.history, shown.history_count, 340.0f * scale, 52.0f * scale);
 	if (BeginSection("Frames")) {
 		if (shown.low_fps > 0.0) {
@@ -1177,6 +1201,7 @@ float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent
 				    frames.intervals_ms[(frames.next + FRAME_HISTORY - frames.count + i) %
 				                        FRAME_HISTORY];
 			}
+			shown.picture        = GamePictureLine();
 			shown.fps            = frames.flip_rate.Take(now);
 			shown.output_fps     = frames.present_rate.Take(now);
 			shown.frame_ms       = shown.fps > 0.0 ? 1000.0 / shown.fps : 0.0;

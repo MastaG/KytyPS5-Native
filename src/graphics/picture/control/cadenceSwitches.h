@@ -1,6 +1,8 @@
 // When the pictures of frame generation are shown, of every generator. Read once each.
 //
 //   KYTY_FRAMEGEN_DYNAMIC_CLOCK=tick | smooth (default)   the dynamic cadence's clock: framegen/dynamicCadence.h
+//   KYTY_FRAMEGEN_DYNAMIC_REAL=0                          a real frame is shown only close to its time, and pictures are made for all other vblanks: the same
+//                                                         file (until 2026-12-28 the only way)
 // At fixed 2x, framegen/realFramePace.h, PaceSettings:
 //   KYTY_FRAMEGEN_PACE=0 | 1 | 2 (default)                when the real frame is shown: PaceMode with VRR; at a fixed refresh rate not 0 is
 //                                                         framegen/slotPace.h, 0 the next vblank, for which the game's next flip waits.
@@ -11,8 +13,10 @@
 //                                                         presentation/earlyFrame.h, 0 each frame at its vblank
 //   KYTY_FRAMEGEN_DRAW_AHEAD=0                            off (on by default since 2026-12-18)
 //   KYTY_FRAMEGEN_PACE_LEAD=0                             the same, with VRR only
+//   KYTY_FRAMEGEN_HOLD=0                                  the game is not held at half of what the display takes (framegen/gameHold.h): 2x pauses
+//                                                         while the display has no refresh for a second picture. Nothing with KYTY_FRAMEGEN_PACE=0
 //   KYTY_FRAMEGEN_PACE_LOG=<file>                         framegen/paceLog.h (diagnostic)
-// The last four began with KYTY_MAKO_FG_ while MAKO FG alone was paced. The former names still work where the new one is not set.
+// All of them but KYTY_FRAMEGEN_HOLD began with KYTY_MAKO_FG_ while MAKO FG alone was paced. The former names still work where the new one is not set.
 #pragma once
 #include "graphics/picture/framegen/realFramePace.h"
 
@@ -22,6 +26,8 @@ namespace Picture::Control {
 
 [[nodiscard]] bool DynamicClockSmooth(); // read once, and said once if it is not the usual one
 [[nodiscard]] bool DynamicClockSmoothFrom(const char* value);
+[[nodiscard]] bool DynamicEveryReal(); // likewise
+[[nodiscard]] bool DynamicEveryRealFrom(const char* value);
 
 // The pacing as this process's environment has it. One log line when it is not the usual one, one when a former name is what counts.
 [[nodiscard]] FrameGen::PaceSettings ReadPaceSettings();

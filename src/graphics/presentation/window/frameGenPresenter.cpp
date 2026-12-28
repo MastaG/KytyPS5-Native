@@ -22,7 +22,8 @@ bool FrameGenPresenter::DynamicRoom() {
 	const double shortest = m_fixed.Shortest();
 	const double was      = m_too_long;
 	if (m_too_long != shortest) m_too_long = m_dynamic.Period() > 0 && shortest > 1.1 * m_dynamic.Period() ? shortest : 0; // (another limit: it is looked at anew)
-	if ((was != 0) != (m_too_long != 0)) m_common.host.room(m_too_long == 0);
+	if (was != 0 && was != m_too_long) m_common.host.room(FrameGenHost::Room::There);
+	if (m_too_long != 0 && was != m_too_long) m_common.host.room(FrameGenHost::Room::None); // (another frame limit too: the reason names it)
 	return m_too_long == 0;
 }
 
@@ -42,10 +43,11 @@ bool FrameGenPresenter::Flip(std::span<const Presenter::Layer> layers) {
 	}
 	if (real == nullptr) {
 		m_fixed.GiveUp(nullptr);
+		m_fixed.NotOurs();
 		m_dynamic.Flush();
 		return false;
 	}
-	if (!grant.choice.dynamic && std::exchange(m_too_long, 0) != 0) m_common.host.room(true);
+	if (!grant.choice.dynamic && std::exchange(m_too_long, 0) != 0) m_common.host.room(FrameGenHost::Room::There);
 	if (grant.choice.dynamic) {
 		m_fixed.Rest();
 		m_fixed.GiveUp(nullptr); // (the player changed the cadence: those that still wait for a refresh are older)

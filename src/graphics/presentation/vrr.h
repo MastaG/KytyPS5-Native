@@ -18,6 +18,7 @@ struct Timing {
 	double min_frame  = 0; // the shortest time a picture stands on the display (1 / PictureHz); 0: not known
 	double min_vblank = 0; // the shortest gap between two vblanks
 	double max_hold   = 0; // the longest gap while a flip is pending (the display's lowest refresh)
+	double hold       = 0; // the shortest time between two flips of the TV's port while frame generation at 2x holds the game (FrameGen::GameHeld); 0: none
 	double cap        = 0; // the shortest time between two flips that the player allows, where vblanks cannot say it (CAP_40); 0: none
 };
 
@@ -81,7 +82,7 @@ constexpr int RefreshesPerVblank(uint32_t vblank_hz, double display_hz) {
 	return n >= 2 && off <= n && -off <= n ? n : 1; // (119 is 120)
 }
 
-// How many pictures a second gamescope lets through of a display's `display_hz`, with Steam's frame limit (`limit`, 0: none): its own arithmetic
+// How many pictures a second gamescope lets through of a display's `display_hz`, with its frame limit (`limit`, 0: none): its own arithmetic
 // (steamcompmgr.cpp, steamcompmgr_should_vblank_window, 3.17.0). Where the display follows the pictures (`varies`) the limit itself, unless that is within
 // 2 Hz of the display's rate; at a fixed rate one picture every so many whole refreshes, so 60 is 72 at 144 Hz.
 constexpr double PictureHz(uint32_t display_hz, uint32_t limit, bool varies) {
@@ -92,6 +93,13 @@ constexpr double PictureHz(uint32_t display_hz, uint32_t limit, bool varies) {
 // Of two limits the lower one that there is; 0: none.
 constexpr uint32_t LowerLimit(uint32_t a, uint32_t b) {
 	return a == 0 ? b : b == 0 ? a : std::min(a, b);
+}
+// The frame limit a player reads of, where fewer pictures than the display's own rate are let through (`pictures_hz`, PictureHz); 0: there is none. Whoever sets
+// it: gamescope's own number where that is what limits (60, though a fixed 144 Hz display shows 72), else the pictures a second.
+constexpr uint32_t LimitShown(uint32_t display_hz, uint32_t limit, bool varies, double pictures_hz) {
+	if (pictures_hz <= 0 || pictures_hz > display_hz - 0.5) return 0;
+	const double off = pictures_hz - PictureHz(display_hz, limit, varies);
+	return limit != 0 && off < 0.5 && off > -0.5 ? limit : static_cast<uint32_t>(pictures_hz + 0.5);
 }
 
 inline Timing MakeTiming(uint32_t vblank_hz, double display_hz) {
@@ -107,7 +115,7 @@ inline Timing MakeTiming(uint32_t vblank_hz, double display_hz) {
 // rate still holds (a flip every flip_rate + 1 vblank periods at most, so a title capped at 30 stays at
 // 30), and the display shows no frame shorter than its highest refresh allows.
 inline double FlipDue(double last_flip, int flip_rate, const Timing& t) {
-	return last_flip + std::max({static_cast<double>(flip_rate + 1) * t.period, t.min_frame, t.cap});
+	return last_flip + std::max({static_cast<double>(flip_rate + 1) * t.period, t.min_frame, t.cap, t.hold});
 }
 
 // When the vblank after one at `last_vblank` comes. With a flip ready to be shown at `flip_due` (a
@@ -153,13 +161,14 @@ constexpr TitleRange RangeFor(bool sees, bool high_rate) {
 // highest under VRR; without gamescope the one the window system names for the window's display
 // (NoteWindowDisplayHz); 0 when neither is known.
 [[nodiscard]] uint32_t DisplayHz();
-// The pictures a second that reach it: DisplayHz, or less with a frame limit of Steam's (GAMESCOPE_FPS_LIMIT on the same root window). What is handed over
+// The pictures a second that reach it: DisplayHz, or less with gamescope's frame limit (GAMESCOPE_FPS_LIMIT on the same root window; Steam sets it, and others can). What is handed over
 // beyond that waits in line. For when pictures are shown; the title is told the display's own rate.
 [[nodiscard]] double   PictureHz();
+[[nodiscard]] uint32_t FrameLimit(); // that limit; 0: none, or not looked at (ByDisplay)
 // The pictures a second that KytyLink's app wants, while one is there that is no headset: its screen's, or fewer when the player said so; 0: none. It is a limit like
 // gamescope's, for the title and for the TV as well: both show the same pictures, and an app that takes some of them only would show them unevenly. Set by link/host.cpp.
 inline std::atomic<uint32_t> g_app_hz {0};
-// A switch, read once: whether pictures are timed by what the display takes. KYTY_DISPLAY_PACE=0: as before that was known. Steam's frame limit counts for
+// A switch, read once: whether pictures are timed by what the display takes. KYTY_DISPLAY_PACE=0: as before that was known. The frame limit counts for
 // nothing then, and at a fixed rate that is no multiple of the title's vblanks (60 on 90 or 144 Hz) the pictures of 2x go out at those vblanks and not at the
 // display's refreshes. A game without frame generation is timed the same either way, but for one that VRR shows faster than the limit.
 [[nodiscard]] bool     ByDisplay();

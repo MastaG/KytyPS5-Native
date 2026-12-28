@@ -26,6 +26,8 @@ struct PaceSettings {
 	// after Kyty presented it, against 2.4 ms from done for the generated one (p50, n=1, MAKO FG), and was then held the 8.33 ms minimum in 69 % of
 	// intervals. With it, refreshes at that minimum went from 36.9 to 28.4 %, at 47.39 against 47.62 fps (n=3+3).
 	bool draw_ahead = true;
+	// The game is held at half of what the display takes (gameHold.h). Without it 2x makes no picture while the display has no refresh for a second one.
+	bool hold = true;
 
 	[[nodiscard]] bool On() const { return mode != PaceMode::Off; }
 	friend bool        operator==(const PaceSettings&, const PaceSettings&) = default;
@@ -80,6 +82,7 @@ public:
 
 	double Wait() const { return wait_; }
 	double Interval() const { return interval_; }
+	double LastFlip() const { return flip_; }
 	double Latency() const { return latency_; }
 	double Lead() const { return lead_; }
 

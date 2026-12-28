@@ -18,6 +18,8 @@ struct Fallback {
 	bool        waits = false;  // it ends by itself or at the next start
 };
 constexpr size_t kMaxFallbacks = 16;
+// `running` of a frame generation with nothing to do: the game's own frames fill the display. Nothing is wrong, unlike "paused".
+inline constexpr const char* kFrameGenIdle = "idle";
 
 // The run script's KYTY_FALLBACKS: entries "row|asked|running|why" separated by ';' (it keeps '|' and ';' out of the fields).
 // Malformed entries are skipped; at most kMaxFallbacks; source "start".
@@ -26,7 +28,7 @@ std::vector<Fallback> ParseFallbacks(const char* v);
 std::vector<Fallback> MergeFallbacks(const std::vector<Fallback>& start, const std::vector<Fallback>& kyty);
 
 // One fallback as every place on screen says it: "X isn't running. Using Y instead: why.", with nothing in its place "X isn't running: why.",
-// a size "Y is used instead of X: why.", without a choice behind it "Y: why.", and one that does not last "X is waiting: why." or "X is starting."
+// a size "Y is used instead of X: why.", without a choice behind it "Y: why.", and one that does not last "X is waiting: why.", "X is paused: why." or "X is starting."
 std::string FallbackText(const Fallback& f);
 // The first two of FallbackText, then "And N more." A frame generation that failed is not also listed as waiting.
 std::vector<std::string> FallbackLines(const std::vector<Fallback>& all);
@@ -36,6 +38,20 @@ bool FallbackLasting(const Fallback& f);
 std::string UpscalerRunning(const Fallback& f);
 // What runs on row `k`, for the menu's "Now: ...": its lasting fallback's, else `chosen` (the option in use); "" while it waits.
 std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::string& chosen);
+// The fallback that row `k` stands under, a failure before a pause; null: it runs as asked.
+const Fallback* FallbackOf(const std::vector<Fallback>& all, RowKey k);
+// The word beside the row's value, "paused", "idle", "starting" or "not running", and the line below it, short: why, or what runs in its place.
+struct RowState {
+	std::string word, below;
+};
+RowState RowStateOf(const Fallback& f);
+// What the performance overlay's line ends in: "FG paused", "Game's own upscaler", or "FG idle", which is no trouble. Empty: both run as asked.
+struct OverlayMark {
+	std::string text;
+	bool        trouble = true;
+	bool        operator==(const OverlayMark&) const = default;
+};
+std::vector<OverlayMark> OverlayMarks(const std::vector<Fallback>& all);
 // The catalog row a fallback belongs to; RowKey::Count for one that no row of the menu chooses ("hdr", "present_mode", "framegen_hud").
 RowKey FallbackRow(const std::string& row);
 // The menu-file value of what runs, for the rows where it follows from the fallback's text: {true, value}. {false, ""}: not known here

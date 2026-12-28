@@ -389,6 +389,8 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 
 	auto features12                     = WindowContext::RequiredVulkan12Features();
 	features12.shaderSharedInt64Atomics = supported12.shaderSharedInt64Atomics;
+	features12.shaderFloat16            = supported12.shaderFloat16; // (only shaders that ask for it change)
+	graphics.shader_float16_enabled     = supported12.shaderFloat16 == VK_TRUE;
 
 	vk::StructureChain<
 	    vk::PhysicalDeviceProperties2, vk::PhysicalDeviceFloatControlsProperties,

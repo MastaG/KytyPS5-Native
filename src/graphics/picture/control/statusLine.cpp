@@ -57,7 +57,9 @@ std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSet
 
 std::string FrameGenText(const Plan& plan, const ImageSettings& s) {
 	if (const Fallback* f = Find(plan, "framegen"); f != nullptr && FallbackLasting(*f)) return f->running == "Off" ? "off" : f->running;
-	if (Find(plan, "framegen_pause") != nullptr || Find(plan, "framegen_inputs") != nullptr) return "waits";
+	for (const char* row: {"framegen_pause", "framegen_inputs", "framegen_room"}) {
+		if (const Fallback* f = Find(plan, row); f != nullptr) return f->running == kFrameGenIdle ? kFrameGenIdle : "paused";
+	}
 	return s.framegen == FrameGenMode::Off ? "off" : OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen));
 }
 // The same without the generator's name: its row has it.
@@ -74,6 +76,12 @@ std::string CapText(const ImageSettings& s, const DisplayState& disp) {
 
 std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp) {
 	return "Renders " + RenderText(caps, s) + UpscalerText(plan, caps, s) + kDot + "FG " + FrameGenText(plan, s) + kDot + CapText(s, disp);
+}
+
+std::string PictureLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s) {
+	std::string text = RenderText(caps, s) + UpscalerText(plan, caps, s);
+	if (text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A'); // ("up to 1440p", "the game's size")
+	return text;
 }
 
 std::string HeaderLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s) {

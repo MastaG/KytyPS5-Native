@@ -62,6 +62,7 @@ Settings ParseFsr3Settings(Variable variable) {
 	s.flow_from_frame      = OnUnlessZero(variable("KYTY_FRAMEGEN_FLOW_DIRECT")) && !s.check_from_flow_copy; // (it needs that copy)
 	const int lines        = height != nullptr ? std::atoi(height) : 0;
 	s.working_height       = lines == 720 || lines == 1080 || lines == 1440 ? static_cast<uint32_t>(lines) : 0;
+	s.half_precision       = OnUnlessZero(variable("KYTY_FRAMEGEN_FP16"));
 	ParseLocal(variable("KYTY_FRAMEGEN_LOCAL"), s);
 	s.edge     = OnUnlessZero(variable("KYTY_FRAMEGEN_EDGE"));
 	s.occluder = OnUnlessZero(variable("KYTY_FRAMEGEN_PG"));

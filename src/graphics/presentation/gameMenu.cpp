@@ -10,6 +10,7 @@
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/picture/control/cadenceSwitches.h"
 #include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/frameGenStatus.h"
 #include "graphics/picture/control/frameRateCap.h"
 #include "graphics/picture/control/imageOptions.h"
 #include "graphics/picture/control/imageOptionsCatalog.h"
@@ -849,7 +850,7 @@ std::vector<IP::Fallback> FallbacksNow() {
 }
 
 // `staged` false: without the staged choices, which may never be applied (the plan file).
-V2Image V2ImageNow(bool staged = true) {
+V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with what runs instead only while the game shows no scene
 	using namespace NativeUpscaler;
 	V2Image          im;
 	const RrView     v    = RrViewNow();
@@ -992,7 +993,7 @@ V2Image V2ImageNow(bool staged = true) {
 	}
 	im.plan_run           = IP::Resolve(c, im.run, im.disp, room);
 	auto fallbacks        = FallbacksNow();
-	if (!staged) std::erase_if(fallbacks, IP::BetweenScenes); // (the plan file: what this run was like)
+	if (!between) std::erase_if(fallbacks, IP::BetweenScenes); // (the plan file: what this run was like)
 	im.plan_now.fallbacks = im.plan.fallbacks = im.plan_run.fallbacks = std::move(fallbacks);
 	const auto& instead   = im.plan_run.fallbacks;
 	im.run.hlx_vulkan     = IP::HlxVulkanAsked() && std::none_of(instead.begin(), instead.end(), [](const auto& f) { return f.row == "hlx_backend"; });
@@ -2104,6 +2105,8 @@ static_assert(std::size(kV2TabNames) == static_cast<size_t>(V2Tab::Count));
 
 struct V2Row {
 	std::string label, value, detail; // detail: a smaller second line under the label
+	std::string state;                // behind the value, and never cut: "paused"
+	bool        trouble = true;       // ... in amber
 	bool        can_left = false, can_right = false; // Left / Right step (the arrows shown)
 	bool        submenu  = false;                    // Cross opens a page
 	bool        staged   = false;                    // a staged value (Apply)
@@ -2426,6 +2429,16 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	const auto staged_text = [&im, now_text](RowKey k, const std::string& now, int sel) {
 		return now_text(now) + (V2Opt(im.plan, k, sel).ok ? std::string(kIconSquare) + " applies. " : std::string());
 	};
+	// A row whose choice runs, or should: what it does instead, beside it.
+	const auto state_of = [&im](V2Row& r, RowKey k) {
+		if (r.staged) return;
+		if (const auto* f = IP::FallbackOf(im.plan_run.fallbacks, k); f != nullptr) {
+			auto s   = IP::RowStateOf(*f);
+			r.state  = std::move(s.word);
+			r.detail = std::move(s.below);
+			r.trouble = f->running != IP::kFrameGenIdle;
+		}
+	};
 	const auto heading = [&p](const char* group) {
 		for (const auto& g: IP::Catalog::kGroups) {
 			if (std::strcmp(g.key, group) != 0) continue;
@@ -2547,6 +2560,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		V2Row r  = cat_row(RowKey::Upscaler, static_cast<int>(im.want.upscaler));
 		r.staged = st.up;
 		if (st.up) r.desc = staged_text(RowKey::Upscaler, running(RowKey::Upscaler, static_cast<int>(im.now.upscaler)), static_cast<int>(im.want.upscaler)) + r.desc;
+		state_of(r, RowKey::Upscaler);
 		push(std::move(r));
 	}
 	// A next-start row whose choice is not the one that runs says what runs.
@@ -2581,6 +2595,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		if (st.fg) r.desc = staged_text(RowKey::FrameGen, running(RowKey::FrameGen, static_cast<int>(im.now.framegen)), static_cast<int>(im.want.framegen)) + r.desc;
 		V2Download(p, r, MakoModel::What::Model, V2Opt(im.plan, RowKey::FrameGen, static_cast<int>(im.want.framegen)).reason == "missing:mako_package",
 		           IP::OptionValue(RowKey::FrameGen, static_cast<int>(im.want.framegen)));
+		state_of(r, RowKey::FrameGen);
 		push(std::move(r));
 	}
 
@@ -4661,8 +4676,10 @@ void DrawGameMenuV2(vk::Extent2D extent, const MenuState& state) {
 		const float icon_w   = r.grade > 0 ? std::round(96.0f * s) + 20.0f * s : 0.0f;
 		const float avail    = vx - (left + 8.0f * s + icon_w) - 24.0f * s - mark_w - (arrows ? arrow_w : 0.0f);
 		const float val_room = std::max(avail - V2TextSize(font, f_body, r.label.c_str()).x, avail * 0.5f);
-		const std::string shown = val.empty() ? val : V2Fit(font, f_body, val, val_room);
-		const float val_w    = shown.empty() ? 0.0f : V2TextSize(font, f_body, shown.c_str()).x;
+		const std::string state   = r.state.empty() ? r.state : " \xc2\xb7 " + r.state;
+		const float       state_w = state.empty() ? 0.0f : V2TextSize(font, f_body, state.c_str()).x;
+		const std::string shown = val.empty() ? val : V2Fit(font, f_body, val, val_room - state_w);
+		const float val_w    = (shown.empty() ? 0.0f : V2TextSize(font, f_body, shown.c_str()).x) + state_w;
 		// A row with a detail line and a progress bar (a trophy's count): the value on the label's line, the bar across
 		// the row under the detail line (label, detail and bar centred together).
 		const bool  has_bar  = r.bar >= 0.0f && !r.detail.empty();
@@ -4673,6 +4690,7 @@ void DrawGameMenuV2(vk::Extent2D extent, const MenuState& state) {
 		const float val_r    = vx;
 		vx -= val_w;
 		if (!shown.empty()) draw->AddText(font, f_body, {vx, val_y}, vcol, shown.c_str());
+		if (!state.empty()) draw->AddText(font, f_body, {vx + val_w - state_w, val_y}, r.trouble ? c_amber : c_grey, state.c_str());
 		const float detail_r = vx - 16.0f * s; // where the detail line ends
 		if (arrows) {
 			vx -= arrow_w;
@@ -5108,7 +5126,8 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 
 // Fallbacks (G47): the plan file is written again on each report. A lasting one (IP::FallbackLasting) that is still
 // there 2 s later opens a dialog with OK once per run, over the game or the menu page (not over another dialog), and
-// its row is set back to what runs (G66). A pause that ends by itself gets neither: the status line says it. Nor does one
+// its row is set back to what runs (G66). A pause that ends by itself gets no dialog; one of frame generation that is worth it (IP::PauseIsNews) a short
+// notice, once a run for each cause, and its row and the performance overlay say it all the time. Nor does one
 // without a row in the menu ("hdr", "present_mode", "framegen_hud"): HDR refused by the display and a HUD that moves with the scene are short notices.
 void FallbackNoticeTick() {
 	static unsigned seen = 0;
@@ -5141,11 +5160,21 @@ void FallbackNoticeTick() {
 	std::vector<std::pair<std::string, uint64_t>> still;
 	const IP::Fallback* ready = nullptr;
 	for (const auto& f: all) {
-		if (!IP::FallbackLasting(f)) continue;
-		const std::string key = key_of(f);
+		const bool pause = !IP::FallbackLasting(f);
+		if (pause && !IP::PauseIsNews(f)) continue;
+		const std::string key = pause ? key_of(f) + "|" + f.why : key_of(f);
 		if (std::find(told.begin(), told.end(), key) != told.end()) continue;
 		auto it = std::find_if(waiting.begin(), waiting.end(), [&](const auto& w) { return w.first == key; });
 		const uint64_t since = it != waiting.end() ? it->second : now;
+		if (pause) {
+			if (now - since >= 2000000000ull) {
+				tell(key);
+				NotifySystemMessage("Frame generation paused", IP::RowStateOf(f).below);
+			} else {
+				still.emplace_back(key, since);
+			}
+			continue;
+		}
 		if (IP::FallbackRow(f.row) == IP::RowKey::Count && now - since >= 2000000000ull) {
 			tell(key);
 			if (f.row == "hdr" && f.source == "kyty") NotifySystemMessage("HDR changed", IP::FallbackText(f)); // (the start's: the run script said it)
@@ -5167,6 +5196,9 @@ void FallbackNoticeTick() {
 	std::fprintf(stderr, "game menu: fallback dialog: %s: %s\n", ready->row.c_str(), IP::FallbackText(*ready).c_str());
 	SetState({Page::FallbackAsk});
 }
+std::mutex  g_picture_line_mutex;
+std::string g_picture_line;
+
 void PlanFileTick() {
 	using Clock = std::chrono::steady_clock;
 	static Clock::time_point first {}, last {};
@@ -5179,7 +5211,13 @@ void PlanFileTick() {
 	const auto&       t  = RunningTitle();
 	const std::string to = PlanPath(t.id);
 	if (to.empty()) return;
-	const V2Image     im      = V2ImageNow(false);
+	const V2Image     im      = V2ImageNow(false, false);
+	{
+		const V2Image    now  = V2ImageNow(false); // (this moment's: in the game's menu its own upscaler)
+		std::string      line = IP::PictureLine(now.plan_run, now.caps, now.run);
+		std::scoped_lock lock(g_picture_line_mutex);
+		g_picture_line = std::move(line);
+	}
 	const std::string status  = IP::StatusLine(im.plan_run, im.caps, im.run, im.disp); // (what ran: Decky shows it after the game)
 	const std::string content = IP::PlanJson(im.plan, im.caps, im.want, im.disp, 0, &status);
 	if (content == written) return;
@@ -5241,6 +5279,11 @@ void TickCostNote(TickCost& c, const uint64_t t[4]) noexcept {
 	c = {};
 }
 } // namespace
+
+std::string GamePictureLine() {
+	std::scoped_lock lock(g_picture_line_mutex);
+	return g_picture_line;
+}
 
 void GameMenuIdleTick() noexcept {
 	const int mode = IdleTickMode();

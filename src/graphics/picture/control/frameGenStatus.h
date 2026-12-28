@@ -23,6 +23,9 @@ enum class HudMiss : uint8_t {
 };
 // Row "framegen_hud": frame generation runs, and the HUD moves with the scene. Told once a start of the game, as every fallback.
 std::optional<Shortfall> HudWithTheScene(HudMiss miss);
+// Whether a pause of frame generation is worth a message when it begins: want of memory or of room on the display, or a fault. Not one that every start has,
+// nor one while the game shows no scene, a menu or its map.
+bool PauseIsNews(const Fallback& f);
 // What it waits for; "": it does not, or not for anything the player could mind.
 const char* FrameGenWaitsFor(const Picture::FrameGen::Machine& now);
 

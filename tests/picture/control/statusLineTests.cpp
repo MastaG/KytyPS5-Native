@@ -128,3 +128,18 @@ PICTURE_TEST(OptionRowsEveryWhenHasItsOwnWords) {
 	const std::string live = WhenText(When::Live), apply = WhenText(When::Apply), next = WhenText(When::NextStart);
 	CHECK(!live.empty() && !apply.empty() && !next.empty() && live != apply && apply != next && live != next);
 }
+
+PICTURE_TEST(StatusLinePictureOfTheOverlay) { // the sizes and what upscales, as it runs
+	TitleCaps c;
+	c.profile = true;
+	c.ps5_h   = 1440;
+	const ImageSettings s {.render_h = 1080, .upscaler = UpscalerKind::Hlx};
+	Plan                now = Resolve(c, s, {}, {});
+	const std::string   to  = " \xe2\x86\x92 ";
+	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + UpscalerName(UpscalerKind::Hlx) + to + std::to_string(now.output_h) + "p");
+	now.fallbacks = {{"upscaler", UpscalerName(UpscalerKind::Hlx), UpscalerName(UpscalerKind::Game), "why", "kyty", true}};
+	now.output_h  = 2160;
+	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + UpscalerName(UpscalerKind::Game) + to + "2160p");
+	c.backend = Backend::Step;
+	CHECK(PictureLine(now, c, s).starts_with("Up to 1080p"));
+}

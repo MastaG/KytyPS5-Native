@@ -35,6 +35,7 @@ PICTURE_TEST(Fsr3SettingsNothingSet) {
 	CHECK(s.flow_divisor == 2 && s.flow_from_frame && s.motion_check && !s.check_from_flow_copy && s.working_height == 0);
 	CHECK(s.local_strength == 1.0f && s.local_low == 0.10f && s.local_high == 0.30f && s.edge && s.occluder && s.steady);
 	CHECK(s.dump.dir.empty() && s.dump.frames == 3 && s.dump.at_seconds == std::vector<double> {90.0});
+	CHECK(s.half_precision && as_declared.half_precision);
 	CHECK(as_declared.flow_from_frame == s.flow_from_frame && as_declared.local_high == s.local_high && as_declared.dump.at_seconds == s.dump.at_seconds);
 }
 
@@ -44,6 +45,7 @@ PICTURE_TEST(Fsr3SettingsSwitches) {
 	CHECK(!With({}).motion_check_dynamic && !With({{"MV_CHECK", "1"}}).motion_check_dynamic && !With({{"MV_CHECK", "0"}}).motion_check_dynamic);
 	CHECK(With({{"MV_CHECK", "2"}}).motion_check && With({{"MV_CHECK", "2"}}).motion_check_dynamic);
 	CHECK(!With({{"EDGE", "0"}}).edge && !With({{"PG", "0"}}).occluder && !With({{"STEADY", "0"}}).steady);
+	CHECK(With({{"FP16", "1"}}).half_precision && !With({{"FP16", "0"}}).half_precision && With({{"FP16", ""}}).half_precision);
 	const auto chain = With({{"MV_CHECK_CHAIN", "1"}, {"FLOW_DIRECT", "1"}});
 	CHECK(chain.check_from_flow_copy && !chain.flow_from_frame); // the check then needs the copy
 	CHECK(!With({{"MV_CHECK_CHAIN", "0"}}).check_from_flow_copy && !With({{"MV_CHECK_CHAIN", ""}}).check_from_flow_copy);
