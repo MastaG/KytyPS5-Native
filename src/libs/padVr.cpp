@@ -13,9 +13,9 @@
 #include <cstddef>
 #include <cstring>
 
-// With --vr only: the PS VR2 Sense controller ports. The headset's controllers drive them; while the headset is there
-// and they are not, each hand reads its half of the first player's keyboard or gamepad. Without a headset they are not
-// connected, as on a PS5 (controller.cpp, SenseAbsent).
+// With --vr only: the PS VR2 Sense controller ports. The headset's controllers drive them. Without a headset, and while the link's
+// headset does not have them, they are not connected, as on a PS5 (controller.cpp, SenseAbsent); with a headset that is not the link's each hand reads
+// its half of the first player's keyboard or gamepad as long as they are not there.
 namespace Libs::Controller {
 
 LIB_NAME("Pad", "Pad");

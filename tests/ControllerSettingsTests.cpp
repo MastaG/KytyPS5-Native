@@ -1554,8 +1554,23 @@ void TestSenseControllersCombined() {
 		Vr::headset_vibrates = true;
 		Check(PadVrControllerSetVibration(left, 255) == OK && PadVrControllerSetVibration(right, 51) == OK && Vr::headset_shake[0] == 1.0f && std::abs(Vr::headset_shake[1] - 0.2f) < 1e-6f, "each controller shakes itself");
 		Check(PadVrControllerSetVibration(left, 0) == OK && Vr::headset_shake[0] == 0.0f && Vr::headset_shake[1] > 0.0f, "one controller stops alone");
+		// The link's headset without its controllers, or with one of them: player 1's pad is no Sense controller, and keeps its own port.
+		rumble.clear();
+		for (const bool one: {false, true}) {
+			Vr::headset_hands[0] = Vr::headset_hands[1] = {};
+			Vr::headset_hands[1].connected              = one;
+			bytes.fill(0xff);
+			Check(PadVrControllerReadCombinedState(left, right, state) == OK && bytes[112] == 0 && bytes[113] == (one ? 1 : 0) && at(0, uint32_t {}) == 0 && bytes[4] == 128,
+			      "player 1's pad stands in for a controller the link's headset does not have");
+			PadControllerInformation info {};
+			PadData                  own {};
+			Check(PadGetControllerInformation(left, &info) == OK && !info.connected && PadReadState(left, &own) == OK && !own.connected && own.buttons == 0, "a controller that is not there is connected");
+			Check(PadVrControllerSetVibration(left, 90) == OK && rumble.empty(), "a controller that is not there shook player 1's pad");
+			Check(PadReadState(1, &own) == OK && own.connected && own.buttons == PAD_BUTTON_CROSS, "player 1's pad lost its port");
+		}
+		(void)PadVrControllerSetVibration(left, 0);
 		Vr::headset_vibrates = false;
-		// A headset without controllers: player 1's pad stands in, its motors for the hands.
+		// A headset without the link and without controllers: player 1's pad stands in, its motors for the hands.
 		Vr::headset_hands[0] = Vr::headset_hands[1] = {};
 		rumble.clear();
 		Check(PadVrControllerSetVibration(left, 100) == OK && PadVrControllerSetVibration(right, 40) == OK && !rumble.empty() && rumble.back().large == 100 * 257 && rumble.back().small == 40 * 257,

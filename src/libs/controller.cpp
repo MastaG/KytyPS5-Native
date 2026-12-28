@@ -2330,9 +2330,12 @@ HeadsetHands HeadsetControllers() {
 	return hands;
 }
 
-// A Sense controller while there is no headset: it is not connected, and player 1's pad does not stand in for it.
+// A Sense controller while there is no headset, or while the headset of the link does not have it: it is not connected, and player 1's pad does
+// not stand in for it. The pad has a port of its own, and a title that found a connected pair here would follow controllers nobody holds.
+// (Without the link nothing here reads a headset's controllers: there the pad is the pair, as with KYTY_VR_VIRTUAL.)
 static bool SenseAbsent(int handle) {
-	return PadVrHand(handle) >= 0 && Vr::OpenXrHeadsetState() == Vr::HeadsetState::Absent;
+	const int hand = PadVrHand(handle);
+	return hand >= 0 && (Vr::OpenXrHeadsetState() == Vr::HeadsetState::Absent || (Vr::OpenXrVibrates() && !Vr::OpenXrGetController(hand).connected));
 }
 
 // Whether the port is player 1's own and gets the headset's controllers: not for a title that takes them as Sense controllers, and not while
@@ -2492,7 +2495,7 @@ int KYTY_SYSV_ABI PadSetVibration(int handle, const PadVibrationParam* param) {
 	if (SenseAbsent(handle)) {
 		return OK;
 	}
-	// A Sense controller of the headset shakes itself; without one player 1's pad stands in for the pair (padVr.cpp).
+	// A Sense controller of the headset shakes itself; without the link player 1's pad stands in for the pair (padVr.cpp).
 	if (const int hand = PadVrHand(handle); hand >= 0 && Vr::OpenXrVibrates() && Vr::OpenXrGetController(hand).connected) {
 		Vr::OpenXrVibrateHand(hand, static_cast<float>(std::max(param->large_motor, param->small_motor)) / 255.0f);
 		return OK;
