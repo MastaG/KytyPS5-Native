@@ -169,7 +169,24 @@ void InTurn() {
 	CHECK(next(1, 1) && waiting.Has(2) && next(2, 0) && next(-1, 0));
 	waiting.Add(3);
 	waiting.Clear();
-	CHECK(waiting.IsEmpty() && !waiting.Has(3));
+	CHECK(waiting.IsEmpty() && !waiting.Has(3) && waiting.First() == -1);
+	// Some are not to come any more: only those before the one that is named, and only those that are said to be gone.
+	const auto fill = [&] {
+		waiting.Clear();
+		for (const int image: {3, 1, 0}) {
+			waiting.Add(image);
+		}
+	};
+	const auto odd = [](int i) { return i % 2 == 1; };
+	fill();
+	waiting.Drop(1, odd);
+	CHECK(waiting.First() == 1 && waiting.Has(0) && !waiting.Has(3));
+	fill();
+	waiting.Drop(3, odd);
+	CHECK(waiting.First() == 3 && waiting.Has(1) && waiting.Has(0));
+	fill();
+	waiting.Drop(-1, odd);
+	CHECK(waiting.First() == 0 && !waiting.Has(1) && !waiting.Has(3));
 }
 
 void AskedAgain() {

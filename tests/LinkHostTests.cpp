@@ -187,6 +187,7 @@ class Title {
 public:
 	explicit Title(Gpu& gpu): m_gpu(gpu) {}
 
+	std::atomic_bool generates {false}; // two pictures for each frame of the title's
 	std::atomic_bool screen {true}, eyes {false}, flat_eyes {false}, over {false}, hdr {false}, still {false}; // still: the last frame is only drawn when it is asked for
 	std::atomic<const std::array<Colour, 4>*> fields {nullptr}; // others, for HDR
 	std::atomic_bool lines {false}, blank {false}; // in HDR: one bright row in three over the whole picture; or black, as while a title loads
@@ -309,6 +310,29 @@ private:
 		wait(m_small.image, TO, vk::ImageLayout::eTransferSrcOptimal);
 		cmd.blitImage(m_small.image, vk::ImageLayout::eTransferSrcOptimal, f.image.image, TO, static_cast<uint32_t>(rows.size()), rows.data(), vk::Filter::eNearest);
 	}
+	// As frame generation at 2x does it: the picture between two frames goes to the display, the title's frame after it is drawn now, too, and shown half an interval
+	// later. That frame has the lower number.
+	void Two(uint64_t& serial, uint64_t at, KytyLink::Sleeper& sleeper, const std::array<Colour, 4>& colours) {
+		auto& real = m_frames[serial % m_frames.size()];
+		auto& made = m_frames[(serial + 1) % m_frames.size()];
+		real.serial = ++serial;
+		made.serial = ++serial;
+		auto&                  command = m_present->BeginCommand();
+		const Presenter::Layer none {nullptr, 1, true};
+		for (auto* f: {&made, &real}) {
+			f->source_flags = 0;
+			f->blank        = false;
+			Paint(command, *f, width, height, vk::Format::eR8G8B8A8Unorm, colours);
+			Link::Screen(command, *m_present, *f, none, f == &made ? Link::Comes::Next : Link::Comes::Later);
+		}
+		m_last = real.present_tick = made.present_tick = m_present->Submit();
+		Link::Shown(made.serial);
+		sleeper.Until(at + 500000 / rate);
+		Link::Screen(command, *m_present, real, none, Link::Comes::Next); // (drawn once more at its time, as when the overlay has changed: the app has it already)
+		Link::Shown(real.serial);
+		drawn += 2;
+		m_present->Wait(m_last);
+	}
 	void Main() {
 		static constexpr std::array<Colour, 4> SDR {Colour {0.8f, 0.2f, 0.2f, 1}, Colour {0.2f, 0.7f, 0.2f, 1}, Colour {0.2f, 0.2f, 0.8f, 1}, Colour {0.5f, 0.5f, 0.5f, 1}};
 		static constexpr std::array<Colour, 4> PQ {Colour {0.5f, 0.5f, 0.5f, 1}, Colour {0.0f, 0.0f, 0.0f, 1}, Colour {0.4f, 0.4f, 0.4f, 1}, Colour {0.3f, 0.3f, 0.3f, 1}};
@@ -319,6 +343,10 @@ private:
 		for (uint64_t at = NowUs(); m_run; at += 1000000 / rate) {
 			sleeper.Until(at);
 			if (still && !Link::AsksForScreen()) {
+				continue;
+			}
+			if (generates) {
+				Two(serial, at, sleeper, SDR);
 				continue;
 			}
 			const bool wide = eyes && !flat_eyes;
@@ -1000,6 +1028,39 @@ void Flat(Gpu& gpu) {
 
 // A device that is new here: it finds this machine, gets in by a code on the TV and then by its key, until the menu unpairs it.
 // How the title is seen at the app, as the performance overlay is told (linkFigures.h): there while the app is, right in what was arranged, and gone with it.
+// Frame generation: the app gets the picture that is made and the title's frame, in the order and at the time in which the display does.
+void MadeOnes(Gpu& gpu) {
+	Link::Start(gpu.graphics);
+	Title painter(gpu);
+	painter.rate      = 30;
+	painter.generates = true;
+	painter.Begin();
+	App app;
+	app.can = {.width = 640, .height = 360};
+	app.Connect();
+	CHECK(app.Until([&] { return app.pictures > 20; }));
+	int            close = 0, count = 0;
+	uint64_t       last  = 0;
+	const uint64_t begin = NowUs();
+	const int      drawn = painter.drawn;
+	while (NowUs() < begin + 2000000) {
+		if (app.Next(100)) {
+			const auto now = NowUs();
+			close += last != 0 && now - last < 6000 ? 1 : 0;
+			last = now;
+			count++;
+		}
+	}
+	const int all = painter.drawn - drawn;
+	std::printf("frame generation: %d of %d pictures came, %d right behind another one\n", count, all, close);
+	CHECK(count * 10 >= all * 9 && close * 10 <= count);
+	painter.generates = false;
+	CHECK(app.Until([&, before = app.pictures] { return app.pictures > before + 10; })); // and the title's frames alone go on
+	app.session.Disconnect();
+	Link::Stop();
+	painter.End();
+}
+
 void AsItIsSeen(Gpu& gpu) {
 	CHECK(!Link::GetFigures());
 	Link::Start(gpu.graphics);
@@ -1907,6 +1968,7 @@ int main(int argc, char** argv) {
 	ThePortIsTaken(gpu);
 	Flat(gpu);
 	AsItIsSeen(gpu);
+	MadeOnes(gpu);
 	ByACode(gpu);
 	NoRoom(gpu);
 	TakesNone(gpu);
