@@ -103,7 +103,7 @@ static void VrHeadsetRow() {
 	g_uses_one = g_supports = true;
 	auto r                  = Row(V2VrHeadsetRow);
 	CHECK(r.label == "VR headset" && r.value == "Automatic" && r.can_left && !r.can_right && !r.next);
-	CHECK(says(r, "KytyLink is off.") && says(r, "next start") && !waits());
+	CHECK(r.desc == "KytyLink is off." && !waits());
 	r.step(-1);
 	r = Row(V2VrHeadsetRow);
 	CHECK(r.value == "Off" && r.can_right && !r.can_left && !r.next && file() == "off" && says(r, "KytyLink is off.") && !waits());
@@ -117,7 +117,7 @@ static void VrHeadsetRow() {
 	// Started with Off, KytyLink on: from the next start.
 	start("off", false);
 	r = Row(V2VrHeadsetRow);
-	CHECK(r.value == "Off" && !r.next && says(r, "next start") && !says(r, "KytyLink"));
+	CHECK(r.value == "Off" && !r.next && r.desc == "In the headset if connected, else on the TV.");
 	r.activate();
 	r = Row(V2VrHeadsetRow);
 	CHECK(r.value == "Automatic" && r.next && file() == "automatic" && waits());
@@ -188,11 +188,11 @@ static void ConsoleTab() {
 	V2ConsoleRows(p);
 	const auto named = [&p](const char* label) { return std::count_if(p.rows.begin(), p.rows.end(), [label](const V2Row& r) { return r.label == label; }); };
 	CHECK(p.rows.size() > 2 && p.rows[0].heading && p.rows[0].label == "This game" && p.rows[1].label == "VR headset");
-	CHECK(named("VR headset") == 1 && named("Headset connected") == 0 && named("TV sound with the headset on") == 1);
+	CHECK(named("VR headset") == 1 && named("Headset connected") == 0 && named("TV sound in VR") == 1);
 	Config::Load({});
 	p = {};
 	V2ConsoleRows(p);
-	CHECK(named("VR headset") == 0 && named("This game") == 0 && named("TV sound with the headset on") == 0);
+	CHECK(named("VR headset") == 0 && named("This game") == 0 && named("TV sound in VR") == 0);
 }
 
 static void KytyLinkRow() {
@@ -206,9 +206,9 @@ static void KytyLinkRow() {
 	CHECK(Row(V2KytyLinkRow).value == "Connected: Steam Frame");
 	g_link = {Kind::Connected, ""}; // (an app that gives no name)
 	CHECK(Row(V2KytyLinkRow).value == "Connected");
-	g_link = {Kind::NotRunning, "port 5290 cannot be used"};
+	g_link = {Kind::NotRunning, "port 5290: Address already in use"};
 	r      = Row(V2KytyLinkRow);
-	CHECK(r.value == "Not running" && !r.enabled && r.desc == "port 5290 cannot be used");
+	CHECK(r.value == "Not running" && !r.enabled && r.desc == "port 5290: Address already in use");
 }
 
 static void HeadsetControllersPage() {

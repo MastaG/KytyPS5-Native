@@ -2782,7 +2782,7 @@ void V2ControllerRows(V2Page& p, const MenuState& state) {
 		r.can_left  = true;
 		r.can_right = true;
 		r.submenu   = true;
-		r.desc      = "Left / Right: the player this controller is. Cross: its settings and button mapping.";
+		r.desc      = "Left / Right: the player. Cross: its settings.";
 		r.step      = [i](int d) { ActivateControllers(i, d); };
 		const int id  = e.id;
 		const int tab = state.tab;
@@ -2803,9 +2803,9 @@ void V2ControllerRows(V2Page& p, const MenuState& state) {
 		r.label  = "VR controllers";
 		r.detail = left && right ? "Headset, left and right" : left ? "Headset, left only" : right ? "Headset, right only" : "Headset";
 		r.value  = left || right ? "Player 1" : "Switched off";
-		r.desc   = !left && !right ? "The headset is connected, its controllers are not. Pick them up or press a button on them."
-		           : sense          ? "The game takes them as the PS VR2's own controllers, with where your hands are."
-		                            : "The game takes both together as one gamepad, beside player 1's own.";
+		r.desc   = !left && !right ? "Controllers off."
+		           : sense          ? "As Sense controllers."
+		                            : "As a normal pad.";
 		r.submenu  = true;
 		r.activate = [tab = state.tab] {
 			MenuState s;
@@ -2915,9 +2915,9 @@ void V2PadRows(V2Page& p, const MenuState& state) {
 				const int  stepped  = title ? Profiles::StrengthPercent(state.pad, strength) : Profiles::StrengthPercentIn(state.pad, strength, false);
 				r.label = pr == PadRow::Vibration && kind == "steam" ? "Haptics strength" : number->label;
 				r.value = (own < 0 && every >= 0 ? "All games: " : "") + PadNumberText(pr, kind, percent);
-				if (pr == PadRow::StickZone) r.desc = "How far a stick moves before the game sees it.";
-				if (pr == PadRow::TriggerStart) r.desc = "A pull up to here is none for the game.";
-				if (pr == PadRow::TriggerEnd) r.desc = "A pull from here on is a full one for the game.";
+				if (pr == PadRow::StickZone) r.desc = "Ignored up to here.";
+				if (pr == PadRow::TriggerStart) r.desc = "Ignored up to here.";
+				if (pr == PadRow::TriggerEnd) r.desc = "Fully pulled from here.";
 				V2Sides(r, V2IndexIn(number->steps, stepped), static_cast<int>(number->steps.size()));
 				r.repeat = true;
 				break;
@@ -3313,13 +3313,11 @@ void V2VrHeadsetRow(V2Page& p) {
 	v.can_left  = now.automatic;
 	v.can_right = !now.automatic;
 	v.next      = !live && now.waits;
-	v.desc      = "Automatic: in the headset when one comes, else on the TV.";
-	if (live) {
-		v.desc += " Off: unplugged at once.";
-		if (now.waits) v.desc += now.automatic ? " From the next start: Off." : " From the next start: Automatic.";
-	} else {
-		if (!now.waits) v.desc += " Applies at the next start.";
-		if (!VrStart().link) v.desc += " KytyLink is off.";
+	v.desc      = "In the headset if connected, else on the TV.";
+	if (live && now.waits) {
+		v.desc = now.automatic ? "From the next start: Off." : "From the next start: Automatic.";
+	} else if (!live && !VrStart().link) {
+		v.desc = "KytyLink is off.";
 	}
 	v.step     = [now, set](int d) { set(d > 0 ? true : d < 0 ? false : !now.automatic); };
 	v.activate = [now, set] { set(!now.automatic); };
@@ -3334,7 +3332,7 @@ void V2KytyLinkRow(V2Page& p) {
 		k.label   = "KytyLink";
 		k.enabled = link.kind != Vr::LinkStatus::Kind::NotRunning;
 		k.value   = !k.enabled ? "Not running" : link.kind != Vr::LinkStatus::Kind::Connected ? "Ready" : link.text.empty() ? "Connected" : "Connected: " + link.text;
-		k.desc    = link.kind == Vr::LinkStatus::Kind::Connected ? "" : k.enabled ? "Waits for the headset app." : link.text;
+		k.desc    = link.kind == Vr::LinkStatus::Kind::Connected ? "" : k.enabled ? "Waiting for the app." : link.text;
 		p.rows.push_back(std::move(k));
 	}
 }
@@ -3421,11 +3419,11 @@ void V2ConsoleRows(V2Page& p) {
 			g_revision.fetch_add(1, std::memory_order_acq_rel);
 		};
 		V2Row t;
-		t.label     = "TV sound with the headset on";
+		t.label     = "TV sound in VR";
 		t.value     = both ? "On" : "Off";
 		t.can_left  = both;
 		t.can_right = !both;
-		t.desc      = "Off: the sound plays in the headset only while you wear it. On: on the TV as well. Until the game is closed.";
+		t.desc      = "Play sound on the TV, too.";
 		t.step      = [both, sound](int d) { sound(d > 0 ? true : d < 0 ? false : !both); };
 		t.activate  = [both, sound] { sound(!both); };
 		t.reset     = [sound] { sound(false); };

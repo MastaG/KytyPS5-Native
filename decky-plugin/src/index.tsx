@@ -54,7 +54,7 @@ function Content() {
             !state.kytylink_supported
               ? "Needs a newer Kyty"
               : state.kytylink_library
-                ? "For Kyty's headset app"
+                ? "Stream to the KytyLink app"
                 : "libpyrowave-shared.so.1 is missing"
           }
           checked={state.kytylink}

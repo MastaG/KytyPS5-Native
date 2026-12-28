@@ -182,7 +182,7 @@ public:
 		at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
 		if (m_listen < 0 || setsockopt(m_listen, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) != 0 ||
 		    bind(m_listen, reinterpret_cast<const sockaddr*>(&at), sizeof(at)) != 0 || listen(m_listen, 1) != 0) {
-			why = fmt::format("port {} cannot be used: {}", port, std::strerror(errno));
+			why = fmt::format("port {}: {}", port, std::strerror(errno));
 			return false;
 		}
 		return true;

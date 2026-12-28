@@ -46,7 +46,7 @@ const SPEAKER: Setting = {
 const LIGHT: Setting = {
   key: "light_brightness",
   label: "Light brightness",
-  desc: "The light bar, and a DualSense's player lights",
+  desc: "Light bar and player lights",
   unset: "Default (Bright)",
   opts: [
     ["100", "Bright"],
@@ -57,7 +57,7 @@ const LIGHT: Setting = {
 const STICK_ZONE: Setting = {
   key: "stick_dead_zone",
   label: "Stick dead zone",
-  desc: "How far a stick moves before the game sees it",
+  desc: "Ignored up to here",
   unset: "Default (Off)",
   opts: pct(0, 5, 10, 15, 20, 25, 30),
 };
@@ -65,14 +65,14 @@ const TRIGGER_WAY: Setting[] = [
   {
     key: "trigger_start",
     label: "Trigger start",
-    desc: "A pull up to here is none for the game",
+    desc: "Ignored up to here",
     unset: "Default (Off)",
     opts: pct(0, 5, 10, 15, 20, 30, 40, 50),
   },
   {
     key: "trigger_end",
     label: "Trigger end",
-    desc: "A pull from here on is a full one for the game",
+    desc: "Fully pulled from here",
     unset: "Default (100%)",
     opts: pct(100, 95, 90, 85, 80, 70, 60, 50),
   },

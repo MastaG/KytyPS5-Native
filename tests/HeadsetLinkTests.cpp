@@ -206,7 +206,7 @@ struct Bench {
 		std::string why;
 		g_port       = 0;
 		const int fd = Listener(g_port);
-		CHECK(Host::Open(graphics, g_port, why) == nullptr && why.find("cannot be used") != std::string::npos); // (somebody has it)
+		CHECK(Host::Open(graphics, g_port, why) == nullptr && why.find("port ") != std::string::npos); // (somebody has it)
 		close(fd);
 		host = Host::Open(graphics, g_port, why);
 		CHECK(host != nullptr);

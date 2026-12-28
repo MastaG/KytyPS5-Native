@@ -1025,7 +1025,7 @@ void LinkMain() {
 				std::string was;
 				{
 					std::lock_guard lock(g.input_mutex);
-					was = std::exchange(g.link_why, made ? "" : "No GPU or memory for the pictures");
+					was = std::exchange(g.link_why, made ? "" : "No GPU or memory");
 				}
 				if (made != was.empty()) { // not as before
 					g_link_revision++;

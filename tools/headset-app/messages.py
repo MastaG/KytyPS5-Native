@@ -2,7 +2,7 @@
 # Needs Pillow. The font is Dear ImGui's Roboto-Medium.ttf (Apache 2.0), in the emulator's tree 3rdparty/imgui/misc/fonts.
 import os,struct,sys
 W,H=1600,400 # as wide in the view as a menu, 65 degrees: 25 pixels a degree
-MESSAGES=[('ENDED','The game has ended or Kyty has stopped','This goes on by itself when a game starts.'),('WAITING','Waiting for a game','')]
+MESSAGES=[('ENDED','Game ended',''),('WAITING','Waiting for a game','')]
 
 def draw(font,title,text):
     from PIL import Image,ImageChops,ImageDraw,ImageFont
