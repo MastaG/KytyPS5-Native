@@ -207,12 +207,13 @@ grep -q headset "$f" && echo yes || echo no
         self.assertEqual(self.call(self.plugin.get_game(TID))["vr"], "off")
         self.call(self.plugin.set_vr(TID, "automatic"))
         g = self.call(self.plugin.get_game(TID))
-        self.assertEqual((g["vr"], g["vr_title"], g["vr_link"]), ("automatic", True, False))
+        self.assertEqual((g["vr"], g["vr_title"]), ("automatic", True))
         with open(os.path.join(main.VR_DIR, TID), "w") as f:
             f.write("on\n")  # what it was called before
-        self.call(self.plugin.set_kytylink(True))
-        g = self.call(self.plugin.get_game(TID))
-        self.assertEqual((g["vr"], g["vr_title"], g["vr_link"]), ("automatic", True, True))
+        for on in (True, False):  # it is not KytyLink's
+            self.call(self.plugin.set_kytylink(on))
+            g = self.call(self.plugin.get_game(TID))
+            self.assertEqual((g["vr"], g["vr_title"]), ("automatic", True))
 
     def test_an_older_kyty_is_said_and_not_asked(self):
         """It cannot say which game supports VR: every game has the row then, greyed, but for those known to have none."""
@@ -262,18 +263,11 @@ grep -q headset "$f" && echo yes || echo no
             with open(os.path.join(HERE, "..", "..", "src", "graphics", "presentation", *name), encoding="utf-8") as f:
                 self.assertIn('LIBRARY = "%s"' % main.KYTYLINK_LIBRARY, f.read())
 
-    def test_a_link_of_the_env_file_counts_without_kytylink(self):
-        os.makedirs(main.ENV_DIR)
-        link = lambda: main._vr_link(TID)
-        for path in (os.path.join(main.ENV_DIR, TID), main.ENV_DEFAULT):
-            for text, there in (("KYTY_VR_LINK=41234\n", True), ("KYTY_VR_LINK=0\n", True), ("KYTY_VR_LINK=\n", False), ("# KYTY_VR_LINK=1\n", False), ("KYTY_KYTYLINK=1\n", True), ("KYTY_KYTYLINK=0\n", False)):
-                with open(path, "w") as f:
-                    f.write(text)
-                self.assertIs(link(), there, (path, text))
-            os.remove(path)
-        with open(os.path.join(main.ENV_DIR, "PPSA00002"), "w") as f:
-            f.write("KYTY_VR_LINK=1\n")  # another game's
-        self.assertIs(link(), False)
+    def test_the_row_says_nothing_of_kytylink(self):
+        with open(os.path.join(HERE, "..", "src", "game.tsx"), encoding="utf-8") as f:
+            text = f.read()
+        row = text[text.index('label="VR headset"'):]
+        self.assertNotIn("KytyLink", row[:row.index("/>")])
 
     def test_kytylink(self):
         self.assertFalse(main._kytylink_on())

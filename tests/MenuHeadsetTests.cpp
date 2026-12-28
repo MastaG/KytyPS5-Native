@@ -60,6 +60,8 @@ bool                      Unpair(const std::string& id) {
 static bool                 g_uses_one = false;
 static bool                 g_supports = false;
 static bool                 g_plugged  = true;
+static bool                 g_may_come = false; // a headset, from somewhere
+static std::string          g_headset;          // the name of the one that is there
 static Libs::Vr::LinkStatus g_link;
 namespace Loader {
 namespace PadGlyphs {
@@ -72,6 +74,8 @@ namespace Libs::Vr {
 LinkStatus GetLinkStatus() { return g_link; }
 void       SwitchHeadset(bool on) { g_plugged = on; }
 bool       HeadsetSwitchedOn() { return g_plugged; }
+bool       HeadsetMayCome() { return g_may_come; }
+std::string HeadsetName() { return g_headset; }
 VrControllerInput ReadController(int hand) {
 	VrControllerInput in;
 	in.connected = hand == 1;
@@ -117,8 +121,8 @@ static void VrHeadsetRow() {
 		return word;
 	};
 	// A start, as the run script and the emulator make it.
-	const auto start = [](const char* setting, bool vr, const char* link = nullptr, const char* launcher = nullptr) {
-		link != nullptr ? setenv("KYTY_VR_LINK", link, 1) : unsetenv("KYTY_VR_LINK");
+	const auto start = [](const char* setting, bool vr, bool may_come = false, const char* launcher = nullptr) {
+		g_may_come = may_come;
 		launcher != nullptr ? setenv("KYTY_VR_LAUNCHER", launcher, 1) : unsetenv("KYTY_VR_LAUNCHER");
 		setting != nullptr ? setenv("KYTY_VR_SETTING", setting, 1) : unsetenv("KYTY_VR_SETTING");
 		Config::ConfigOptions options;
@@ -133,35 +137,39 @@ static void VrHeadsetRow() {
 	const auto waits = [&path] { return VrState(path).waits; }; // (what Restart game counts)
 	CHECK(!waits());
 
-	// It supports VR, nothing is set, KytyLink is off.
+	// It supports VR, nothing is set, and there is nothing that a headset could come from.
 	g_uses_one = g_supports = true;
 	auto r                  = Row(V2VrHeadsetRow);
 	CHECK(r.label == "VR headset" && r.value == "Automatic" && r.can_left && !r.can_right && !r.next);
-	CHECK(r.desc == "KytyLink is off." && !waits());
+	CHECK(r.desc == "No headset" && !waits());
 	r.step(-1);
 	r = Row(V2VrHeadsetRow);
-	CHECK(r.value == "Off" && r.can_right && !r.can_left && !r.next && file() == "off" && says(r, "KytyLink is off.") && !waits());
+	CHECK(r.value == "Off" && r.can_right && !r.can_left && !r.next && file() == "off" && r.desc == "No headset" && !waits());
 	CHECK(g_plugged); // (nothing to unplug in this start)
 
-	// The next start with it: the run script says nothing of an Off while KytyLink is off.
-	start(nullptr, false);
-	r = Row(V2VrHeadsetRow);
-	CHECK(r.value == "Off" && !r.next && says(r, "KytyLink is off.") && !waits());
-
-	// Started with Off, KytyLink on: from the next start.
+	// The next start with it.
 	start("off", false);
 	r = Row(V2VrHeadsetRow);
-	CHECK(r.value == "Off" && !r.next && r.desc == "In the headset if connected, else on the TV.");
+	CHECK(r.value == "Off" && !r.next && r.desc == "No headset" && !waits());
+
+	// Started with Off, and a headset could come: from the next start.
+	start("off", false, true);
+	r = Row(V2VrHeadsetRow);
+	CHECK(r.value == "Off" && !r.next && r.desc == "No headset");
 	r.activate();
 	r = Row(V2VrHeadsetRow);
 	CHECK(r.value == "Automatic" && r.next && file() == "automatic" && waits());
 
-	// The restart that takes it, with KytyLink on: out and in again while the game runs.
+	// The restart that takes it: out and in again while the game runs.
 	for (const char* setting: {"automatic", static_cast<const char*>(nullptr)}) {
 		setting != nullptr ? write("on") : static_cast<void>(std::filesystem::remove(path)); // ("on": what it was called before)
-		start(setting, true, "1");
+		start(setting, true, true);
 		r = Row(V2VrHeadsetRow);
-		CHECK(r.value == "Automatic" && r.can_left && !r.next && !says(r, "next start") && !says(r, "KytyLink") && !waits());
+		CHECK(r.value == "Automatic" && r.can_left && !r.next && r.desc == "No headset" && !waits());
+		g_headset = "Steam Frame"; // it comes
+		r         = Row(V2VrHeadsetRow);
+		CHECK(r.value == "Automatic" && r.desc == "Steam Frame");
+		g_headset.clear();
 		r.step(-1);
 		r = Row(V2VrHeadsetRow);
 		CHECK(!g_plugged && file() == "off" && r.value == "Off" && r.can_right && !r.next && !says(r, "next start") && !waits());
@@ -180,7 +188,7 @@ static void VrHeadsetRow() {
 
 	// --vr in the launcher's arguments: Off is for this run.
 	for (const char* setting: {"automatic", "off", static_cast<const char*>(nullptr)}) {
-		start(setting, true, "1", "1");
+		start(setting, true, true, "1");
 		CHECK(Row(V2VrHeadsetRow).value == "Automatic" && !says(Row(V2VrHeadsetRow), "From the next start") && !waits());
 		Row(V2VrHeadsetRow).step(-1);
 		r = Row(V2VrHeadsetRow);
@@ -189,7 +197,7 @@ static void VrHeadsetRow() {
 
 	// Started by hand, without the run script's files: it unplugs all the same.
 	unsetenv("KYTY_MENU_SETTINGS");
-	start(nullptr, true);
+	start(nullptr, true, true);
 	Row(V2VrHeadsetRow).step(-1);
 	CHECK(!g_plugged && Row(V2VrHeadsetRow).value == "Off" && file() == "off");
 	start(nullptr, false);
@@ -199,9 +207,9 @@ static void VrHeadsetRow() {
 	// The headset's library in a module of the game only: Off until it is chosen.
 	std::filesystem::remove(path);
 	g_supports = false;
-	start(nullptr, false, "1");
+	start(nullptr, false, true);
 	r = Row(V2VrHeadsetRow);
-	CHECK(r.value == "Off" && !r.next && !says(r, "KytyLink") && !waits());
+	CHECK(r.value == "Off" && !r.next && !waits());
 	r.step(1);
 	CHECK(Row(V2VrHeadsetRow).value == "Automatic" && Row(V2VrHeadsetRow).next && waits());
 	std::filesystem::remove(path);

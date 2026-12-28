@@ -21,7 +21,7 @@ namespace Loader {
 // Read from the executable's file, before anything of the title is loaded. Nothing: it cannot be read.
 [[nodiscard]] std::optional<bool> SupportsVr(const std::filesystem::path& executable);
 
-// Whether this start may have a headset: --vr, or --vr-auto and a title that supports VR.
+// Whether this start is to have a headset: --vr, or --vr-auto and a title that supports VR.
 [[nodiscard]] bool VrForStart(const Config::ConfigOptions& options, const std::filesystem::path& executable);
 
 } // namespace Loader

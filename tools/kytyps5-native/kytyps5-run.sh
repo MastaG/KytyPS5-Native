@@ -46,9 +46,8 @@
 # and plays it, for the whole system (KYTY_KYTYLINK=1 for every game; a KYTY_KYTYLINK of the env file stays). No file:
 # off. The plugin's side panel writes it.
 # ~/.config/KytyPS5-Native/vr/<title id> holds automatic or off (on: automatic, as it was called before): with automatic
-# the game finds a headset when one comes (--vr), if KytyLink is on or the env file
-# has a KYTY_VR_LINK of its own (the headset app before KytyLink, on 127.0.0.1 only). No file: automatic for a game that supports VR, which Kyty finds out (--vr-auto). The
-# plugin's game page and the Home menu ("VR headset") write it.
+# the game finds a headset when one comes (--vr), wherever it comes from; KytyLink is one way of several. No file: automatic for
+# a game that supports VR, which Kyty finds out (--vr-auto). The plugin's game page and the Home menu ("VR headset") write it.
 # ~/.config/KytyPS5-Native/user-name holds the PS5 user name games see (its first line, 1 to 16 bytes); without it,
 # ~/.config/KytyPS5-Native/user-name-steam (an empty file) takes the Steam name of the account last signed in.
 # Neither: Kyty's own name, "Kyty". The plugin's "PS5 user name" row writes them.
@@ -1681,12 +1680,13 @@ oom_adj() {
 		echo "PS5 Pro mode requested (KYTYPS5_TRINITY=1)"
 	fi
 	# KytyLink, the system's switch: every game can be shown on another device. There is no KytyLink service yet, so the game
-	# itself listens. Its VR headset setting: with automatic, or without a setting for a game that supports VR (Kyty looks,
-	# --vr-auto), a headset among those devices is one for the game.
+	# itself listens.
 	if [ -f "$CONFIG/kytylink" ] && [ "$(head -1 "$CONFIG/kytylink" | tr -d '[:space:]')" = on ]; then
 		export KYTY_KYTYLINK=${KYTY_KYTYLINK:-1}
 	fi
-	# A KYTY_VR_LINK of the env file: the headset app before KytyLink, or 0 for a headset on this PC.
+	# The game's VR headset setting: with automatic, or without a setting for a game that supports VR (Kyty looks, --vr-auto),
+	# it is played in a headset when one is there, wherever that comes from: a device of KytyLink's, the headset app before it
+	# (KYTY_VR_LINK in the env file), or this PC (KYTY_OPENXR=1). When none can come it runs as with off.
 	vr_word=
 	if [ -f "$CONFIG/vr/$TITLE" ]; then
 		vr_word=$(head -1 "$CONFIG/vr/$TITLE" | tr -d '[:space:]')
@@ -1699,21 +1699,18 @@ oom_adj() {
 			;;
 		esac
 	fi
-	if [ -n "${KYTY_VR_LINK:-}" ] || [ "${KYTY_KYTYLINK:-0}" = 1 ]; then
-		[ -z "$vr_word" ] || export KYTY_VR_SETTING=$vr_word # (for the menu: what this start was given)
-		for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --vr ] && export KYTY_VR_LAUNCHER=1; done # (the same: Off does not last)
-		case $vr_word in
-		off) ;;
-		automatic)
-			EXTRA_ARGS+=(--vr)
-			echo "VR headset automatic (from $CONFIG/vr/$TITLE)"
-			;;
-		*) EXTRA_ARGS+=(--vr-auto) ;;
-		esac
-	elif [ "$vr_word" = automatic ]; then
-		export KYTY_VR_SETTING=automatic
-		echo "VR headset automatic, but KytyLink is off: on the TV"
-	fi
+	[ -z "$vr_word" ] || export KYTY_VR_SETTING=$vr_word # (for the menu: what this start was given)
+	for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --vr ] && export KYTY_VR_LAUNCHER=1; done # (the same: Off does not last)
+	case $vr_word in
+	off) ;;
+	automatic)
+		EXTRA_ARGS+=(--vr)
+		# (--vr by hand looks for a headset on this PC, which starts SteamVR. This one was not given by hand.)
+		[ -n "${KYTY_VR_LAUNCHER:-}" ] || export KYTY_OPENXR=${KYTY_OPENXR:-0}
+		echo "VR headset automatic (from $CONFIG/vr/$TITLE)"
+		;;
+	*) EXTRA_ARGS+=(--vr-auto) ;;
+	esac
 	if [ "${KYTYPS5_LOG:-1}" = 0 ]; then
 		EXTRA_ARGS+=(--printf-direction Silent)
 		export KYTY_GEM_LOCK_STATS=${KYTY_GEM_LOCK_STATS:-0} KYTY_NATIVE_GPU_VA_JOURNAL=${KYTY_NATIVE_GPU_VA_JOURNAL:-0}

@@ -2039,8 +2039,7 @@ void CloseMenu() {
 }
 
 MenuVr::Start VrStart() {
-	const char* link = std::getenv("KYTY_KYTYLINK");
-	return MenuVr::Started(Config::VrEnabled(), std::getenv("KYTY_VR_SETTING"), link != nullptr && std::strcmp(link, "1") == 0 ? link : std::getenv("KYTY_VR_LINK"), std::getenv("KYTY_VR_LAUNCHER"));
+	return MenuVr::Started(Config::VrEnabled(), std::getenv("KYTY_VR_SETTING"), Vr::HeadsetMayCome(), std::getenv("KYTY_VR_LAUNCHER"));
 }
 
 MenuVr::State VrState(const std::filesystem::path& file) {
@@ -3296,11 +3295,12 @@ void V2VrHeadsetRow(V2Page& p) {
 	v.can_left  = now.automatic;
 	v.can_right = !now.automatic;
 	v.next      = !live && now.waits;
-	v.desc      = "In the headset if connected, else on the TV.";
 	if (live && now.waits) {
 		v.desc = now.automatic ? "From the next start: Off." : "From the next start: Automatic.";
-	} else if (!live && !VrStart().link) {
-		v.desc = "KytyLink is off.";
+	} else if (const auto name = Vr::HeadsetName(); live && !name.empty()) {
+		v.desc = name;
+	} else {
+		v.desc = "No headset";
 	}
 	v.step     = [now, set](int d) { set(d > 0 ? true : d < 0 ? false : !now.automatic); };
 	v.activate = [now, set] { set(!now.automatic); };
@@ -5281,7 +5281,7 @@ int TakeGameMenuPadSync() noexcept {
 uint64_t GameMenuRevision() noexcept {
 	return g_revision.load(std::memory_order_acquire) + Libs::Controller::PadRouterRevision() +
 	       Profiles::Revision() + Loader::GraphicsSettings::Revision() + DeckyBundle::Revision() +
-	       MakoModel::Revision() + NativeUpscaler::MenuBudgetChanges() + Vr::g_link_revision.load(std::memory_order_relaxed);
+	       MakoModel::Revision() + NativeUpscaler::MenuBudgetChanges() + Vr::g_link_revision.load(std::memory_order_relaxed) + Vr::g_headset_revision.load(std::memory_order_relaxed);
 }
 
 // The menu's font has no Asian scripts; the overlay's own one carries the system's fonts for them (AddSystemFontFallbacks). The one

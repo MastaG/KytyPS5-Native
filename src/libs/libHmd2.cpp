@@ -425,7 +425,7 @@ static int32_t KYTY_SYSV_ABI Hmd2SetVibration(int32_t handle, int32_t frequency)
 		return ERROR_HANDLE_INVALID;
 	}
 	// A disconnected headset accepts any frequency.
-	return Config::VrEnabled() && static_cast<uint32_t>(frequency) > VIBRATION_FREQ_MAX
+	return Vr::HeadsetNow() != Vr::HeadsetState::Absent && static_cast<uint32_t>(frequency) > VIBRATION_FREQ_MAX
 	           ? ERROR_PARAMETER_INVALID
 	           : OK;
 }

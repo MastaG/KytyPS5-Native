@@ -838,9 +838,7 @@ function SettingsTab(props: {
           description={
             !game.vr_supported
               ? "Needs a newer Kyty: update it in Setup"
-              : game.vr === "automatic" && !game.vr_link
-                ? "KytyLink is off"
-                : "Applies from the game's next start"
+              : "Applies from the game's next start"
           }
           disabled={!game.vr_supported}
           rgOptions={[

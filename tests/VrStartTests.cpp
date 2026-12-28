@@ -71,6 +71,7 @@ void SetTitleSupportsVr(bool supports) { g_title = supports ? "yes" : "no"; }
 namespace Libs::Vr {
 void SwitchHeadset(bool on) { g_plugged = on; }
 bool HeadsetSwitchedOn() { return g_plugged; }
+bool HeadsetMayCome() { return std::getenv("TEST_NO_SOURCE") == nullptr; }
 } // namespace Libs::Vr
 namespace Libs::Graphics::NativeGpu {
 void ApplyNativeDefaults() {}
@@ -223,6 +224,12 @@ int main(int argc, char** argv) {
 	CHECK_RUN(vr + out + out, "--vr", "o-");
 	CHECK_RUN(vr + out + on, "--vr-auto", "oi");
 	CHECK_RUN(tv + tv, "", "o");
+	// Nothing is there that a headset could come from: a start like one without VR.
+	setenv("TEST_NO_SOURCE", "1", 1);
+	CHECK_RUN(tv, "--vr-auto");
+	CHECK_RUN(tv, "--vr");
+	CHECK_RUN(tv + "[vr=0 plugged=1 title=yes]", "--vr-auto", "-"); // (the menu's row all the same)
+	unsetenv("TEST_NO_SOURCE");
 
 	// The other way round: a title that does not support VR gets none in the middle of it.
 	Write("eboot.bin", "libScePad");

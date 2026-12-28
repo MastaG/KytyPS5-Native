@@ -44,19 +44,18 @@ enum class Choice { None, Off, Automatic }; // None: no file, or a word that is 
 	return FromWord(word.substr(0, word.find_first_of(" \t\r\n")));
 }
 
-// What this start was given, by the run script's variables and Config::VrEnabled.
+// What this start was given, by the run script's variables, Config::VrEnabled and Vr::HeadsetMayCome.
 struct Start {
-	Choice setting;  // KYTY_VR_SETTING. None as well for Off with KytyLink off: such a start has nothing of VR in it.
-	bool   link;     // a link was meant to be opened, or would have been without the Off. Else KytyLink is off, and the setting does nothing.
-	bool   vr;       // it may have a headset
+	Choice setting;  // KYTY_VR_SETTING
+	bool   may_come; // a headset could come from somewhere. Else the setting does nothing.
+	bool   vr;       // the game may find one
 	bool   launcher; // since the launcher's own arguments have --vr, whatever the setting says: the next one may, too
 };
 
-// vr_link: "1" with KytyLink, else KYTY_VR_LINK. launcher: KYTY_VR_LAUNCHER, set where the rest does not tell it.
-[[nodiscard]] inline Start Started(bool vr, const char* vr_setting, const char* vr_link, const char* launcher) {
+// launcher: KYTY_VR_LAUNCHER, set where the rest does not tell it.
+[[nodiscard]] inline Start Started(bool vr, const char* vr_setting, bool may_come, const char* launcher) {
 	const auto setting = FromWord(vr_setting != nullptr ? vr_setting : "");
-	const bool link    = setting == Choice::Off || (vr_link != nullptr && vr_link[0] != '\0');
-	return {setting, link, vr, vr && (launcher != nullptr || !link || setting == Choice::Off)};
+	return {setting, may_come, vr, vr && (launcher != nullptr || setting == Choice::Off)};
 }
 
 struct State {
@@ -67,7 +66,7 @@ struct State {
 // `chosen` is read anew each time: the Decky plugin may have changed it since the start. plugged_in: HeadsetSwitchedOn.
 [[nodiscard]] inline State Look(Choice chosen, const Start& start, bool supports_vr, bool plugged_in) {
 	const bool next = IsAutomatic(chosen, supports_vr);
-	if (!start.vr) return {next, start.link && next != IsAutomatic(start.setting, supports_vr)};
+	if (!start.vr) return {next, start.may_come && next != IsAutomatic(start.setting, supports_vr)};
 	return {plugged_in, (next || start.launcher) != plugged_in};
 }
 

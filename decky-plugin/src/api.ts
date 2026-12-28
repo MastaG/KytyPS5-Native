@@ -113,9 +113,8 @@ export interface GameInfo {
   language: string;
   // The game finds a VR headset when one comes: "automatic" or "off". vr_title: the game supports VR, only then the row is shown
   // (null: its executable was not looked at yet, findHeadset does; true as well when an older Kyty cannot say it).
-  // vr_supported: the launch wrapper in use knows the setting. vr_link: KytyLink is on, or the env file has a KYTY_VR_LINK; without either no headset comes.
+  // vr_supported: the launch wrapper in use knows the setting.
   vr: string;
-  vr_link: boolean;
   vr_title: boolean | null;
   vr_supported: boolean;
   // The in-game menu's file (menu/<title id>): "default" when it holds none, else game | hlx_fsr4 | hlx_dlss_e |

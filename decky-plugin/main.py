@@ -2299,13 +2299,6 @@ def _kytylink_library():
     return any(line.split(" ", 1)[0] == KYTYLINK_LIBRARY for line in map(str.strip, listed.splitlines()))
 
 
-def _vr_link(tid):
-    """Whether the wrapper lets this game look for a headset: KytyLink, where the env files have a word of their own, or their KYTY_VR_LINK."""
-    own = [_keys_read(p) for p in (os.path.join(ENV_DIR, tid), ENV_DEFAULT)]
-    link = next((k["KYTY_KYTYLINK"] for k in own if k.get("KYTY_KYTYLINK")), "1" if _kytylink_on() else "0")
-    return link == "1" or any(k.get("KYTY_VR_LINK") for k in own)
-
-
 def _vr_mode(tid):
     """The game's VR headset setting, None without one."""
     word = _word_read(os.path.join(VR_DIR, tid), VR_MODES + ("on",))
@@ -4016,7 +4009,7 @@ class Plugin:
             "language": _word_read(os.path.join(LANGUAGE_DIR, title_id), TROPHY_LOCALES) or "global",
             # The VR headset row: shown for a game that supports VR (None: find_headset looks), with a wrapper that reads it.
             "vr": _vr_mode(title_id) or "automatic",
-            "vr_link": _vr_link(title_id),
+
             "vr_title": _vr_title(s, title_id, g["path"]),
             "vr_supported": _wrapper_has('--vr-auto'),
             **_launch_settings(title_id, param.get("contentVersion") or ""),
