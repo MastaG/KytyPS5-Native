@@ -62,7 +62,9 @@ digits at most. If it is not your device: the PS button (or Share and Options to
 minutes, and "Pair device" is closed: the same one could ask again by another address, which nobody can tell from another device. Open it again for your own.
 
 **Linked devices** has the one that is connected first, and when each of the others was there last. Cross unpairs one after a question: its connection ends, and it does not get in again
-without a new code. A device can unpair this machine from its end, too; then it goes from the list. There is room for 64.
+without a new code. A device can unpair this machine from its end, too; then it goes from the list. There is room for 64. "Unpair not saved": the file cannot be written now, for
+instance because the disk is full. The device does not get in, Kyty tries again, and only if the title ends before that works it is back with the next one. A new device is
+not paired then: "Not paired, Cannot be saved" on the TV.
 
 The **Decky plugin** has the same list with Unpair, Pair device and Turn away: side panel, **Linked devices**, which is there while KytyLink is on. While no game runs it reads and
 changes the file itself, and Pair device is grey, because nobody would show a code. While one runs it asks Kyty.

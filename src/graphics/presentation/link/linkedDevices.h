@@ -18,9 +18,9 @@ struct LinkedDevice {
 
 // The one that is connected first, then the others by name.
 [[nodiscard]] std::vector<LinkedDevice> LinkedDevices();
-// It is not let in any more, and goes if it is connected. False: the list could not be written, so it will be back with the next start, or it was not there. The log
-// says which.
-bool Unpair(const std::string& id);
+// It is not let in any more, and goes if it is connected. It is off the list at once; the file is written by another thread, and NewDevices::unsaved says when that
+// could not be done.
+void Unpair(const std::string& id);
 
 struct NewDevices {
 	// Ask for a code. Locked: nobody gets one for a while, because of too many wrong ones. Full: the list has no room for one more.
@@ -29,7 +29,8 @@ struct NewDevices {
 	int64_t     until_s = 0; // Now and Locked: since 1970, by the clock as it is now. 0: as long as the code is there
 	std::string code;        // on the TV now, six digits; empty: none
 	std::string device;      // what the one that asked for it calls itself. A stranger can call himself anything
-	bool        secret = false; // who has the secret file gets in, too
+	bool        secret  = false; // who has the secret file gets in, too
+	bool        unsaved = false; // a device that was unpaired is still in the file, which cannot be written now: it would be back with the next start
 };
 [[nodiscard]] NewDevices GetNewDevices();
 // New devices may ask for two minutes (settings.h), or not any more. While it is Locked or Full it cannot be opened.

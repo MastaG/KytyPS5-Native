@@ -85,9 +85,7 @@ std::string Answer(Pairing& pairing, std::string_view question) {
 	} else if (question == "turn-away") {
 		pairing.TurnAway();
 	} else if (question.starts_with(UNPAIR)) {
-		if (!pairing.Unpair(std::string(question.substr(UNPAIR.size())), why)) {
-			Log::WriteToConsoleAndLog(fmt::format("KytyLink: a device could not be unpaired: {}\n", why));
-		}
+		(void)pairing.Unpair(std::string(question.substr(UNPAIR.size())), why);
 	} else if (question != "list") {
 		why = "not a question";
 	}
@@ -108,6 +106,9 @@ std::string Answer(Pairing& pairing, std::string_view question) {
 	}
 	for (const auto& d: pairing.List()) {
 		out += "device " + (d.id.empty() ? "-" : d.id) + (d.connected ? " 1 " : " 0 ") + std::to_string(d.days) + " " + d.name + "\n";
+	}
+	if (now.unsaved) {
+		out += "not-saved\n";
 	}
 	return out + "end\n";
 }

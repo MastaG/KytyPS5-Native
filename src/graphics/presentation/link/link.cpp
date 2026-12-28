@@ -75,9 +75,10 @@ std::vector<LinkedDevice> LinkedDevices() {
 	return host != nullptr ? host->Linked() : std::vector<LinkedDevice> {};
 }
 
-bool Unpair(const std::string& id) {
-	auto* host = g_host.load();
-	return host != nullptr && host->Unpair(id);
+void Unpair(const std::string& id) {
+	if (auto* host = g_host.load(); host != nullptr) {
+		host->Unpair(id);
+	}
 }
 
 NewDevices GetNewDevices() {

@@ -35,7 +35,10 @@ public:
 	void BySecret(const std::string& name);
 
 	[[nodiscard]] std::vector<LinkedDevice> List() const;
+	// Writes the list: not for a thread that draws or has the window. False: `why` says it, also to the log.
 	bool                                    Unpair(const std::string& id, std::string& why);
+	// It is not on List any more, and m_thread does the rest.
+	void                                    UnpairSoon(const std::string& id);
 	[[nodiscard]] NewDevices                New() const;
 	void                                    LetAsk(bool on);
 	void                                    TurnAway();
@@ -49,7 +52,7 @@ private:
 	void               Changed();     // with m_mutex: the library, the overlay and the menu hear of it
 	[[nodiscard]] bool IsFull() const;
 	void               Wake() const;
-	void               Main();        // m_thread: the time runs out, and what the plugin asks
+	void               Main();        // m_thread: the time runs out, what the plugin asks, and who is to be unpaired
 
 	const Settings        m_settings;
 	KytyLink::HostPairing m_library;
@@ -62,7 +65,10 @@ private:
 	bool               m_may     = false; // as of the last Changed
 	bool               m_locked  = false; // the same
 	std::string        m_code, m_device, m_by_secret;
-	bool               m_over = false;
+	bool               m_saved = true; // the same
+	bool               m_runs  = false; // m_thread
+	bool               m_over  = false;
+	std::vector<std::string> m_to_unpair; // m_thread is to do it
 
 	const int   m_wake; // stays: the menu may still call after End
 	int         m_control = -1;

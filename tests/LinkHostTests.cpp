@@ -693,7 +693,8 @@ void ByACode(Gpu& gpu) {
 	Link::Start(gpu.graphics);
 	connect();
 	CHECK(app.Until([&] { return FourColours(app); }) && Link::LinkedDevices()[0].connected);
-	CHECK(Link::Unpair(list[0].id) && Link::LinkedDevices().empty());
+	Link::Unpair(list[0].id);
+	CHECK(Link::LinkedDevices().empty()); // (at once)
 	CHECK(Within(3000, [&] { return app.session.Status().problem == KytyLink::Problem::Unpaired; }));
 	connect();
 	CHECK(Within(8000, [&] { return app.session.Status().problem == KytyLink::Problem::OtherKey; }));

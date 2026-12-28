@@ -995,6 +995,61 @@ void Locked() {
 	CHECK(p.IsRefused());
 }
 
+// The disk is full, as a folder in the list's place shows it: what cannot be written is said, for as long as that is so.
+void NoRoomOnTheDisk() {
+	namespace fs = std::filesystem;
+	Paired     p(Alone("disk"));
+	const auto list = fs::path(p.settings.folder) / "devices", aside = fs::path(p.settings.folder) / "aside";
+	const auto full = [&](bool on) {
+		if (on) {
+			std::error_code none;
+			fs::rename(list, aside, none);
+			fs::create_directories(list / "full");
+		} else {
+			fs::remove_all(list);
+			std::error_code none;
+			fs::rename(aside, list, none);
+		}
+	};
+	const auto pair = [&] {
+		p.Open();
+		p.Ask();
+		CHECK(p.CodeIsThere());
+		p.asks.Send(p.pairing.New().code);
+	};
+	g_messages.clear();
+	full(true);
+	pair();
+	CHECK(Within(3000, [] { return Messages() == "Not paired|Cannot be saved\n"; }) && p.pairing.List().empty() && !p.asks.Status().paired);
+	full(false);
+	pair();
+	CHECK(Within(3000, [&] { return p.pairing.List().size() == 1; }) && !p.pairing.New().unsaved);
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+
+	// From the menu: off the list with the call, and the caller does not wait for the disk.
+	const std::string id = p.pairing.List()[0].id;
+	full(true);
+	p.pairing.UnpairSoon(id);
+	CHECK(p.pairing.List().empty());
+	CHECK(Within(1000, [&] { return p.pairing.New().unsaved; }) && p.pairing.List().empty());
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500)); // (it is tried again meanwhile)
+	CHECK(p.pairing.New().unsaved && AskKyty(p.settings.folder, "list") == "KytyLink 1\nnew no\nnot-saved\nend\n");
+	const auto before = Libs::Vr::g_link_revision.load();
+	full(false); // there is room again, and the menu hears of it without having asked
+	CHECK(Within(3000, [&] { return !p.pairing.New().unsaved; }) && Within(2000, [&] { return Libs::Vr::g_link_revision > before; }));
+	CHECK(AskKyty(p.settings.folder, "list") == "KytyLink 1\nnew no\nend\n");
+	std::ifstream in(list);
+	CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == "KytyLink devices 1\nend\n");
+
+	// The title ends right after the press.
+	pair();
+	CHECK(Within(3000, [&] { return p.pairing.List().size() == 1; }));
+	p.pairing.UnpairSoon(p.pairing.List()[0].id);
+	p.pairing.End();
+	std::ifstream after(list);
+	CHECK(std::string(std::istreambuf_iterator<char>(after), {}) == "KytyLink devices 1\nend\n");
+}
+
 // One program at a time has the files, and one that are of no use are left as they are.
 void WhoseFiles() {
 	namespace fs        = std::filesystem;
@@ -1074,6 +1129,7 @@ int main() {
 	TurnedAway();
 	TurnedAwayWhileOpen();
 	Locked();
+	NoRoomOnTheDisk();
 	WhoseFiles();
 	ThePluginAsks();
 	Switches();

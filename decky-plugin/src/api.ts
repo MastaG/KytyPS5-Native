@@ -375,7 +375,7 @@ export interface LinkedDevice {
   connected: boolean;
   days: number;
 }
-// running: a game does, and answers. may: new devices may ask for a code; "locked": nobody gets one before `until` (seconds since 1970), because of too many wrong ones. asks: there is a code on the TV, for the device that calls itself so. error: why the
+// running: a game does, and answers. may: new devices may ask for a code; "locked": nobody gets one before `until` (seconds since 1970), because of too many wrong ones. saved: false while a device that was unpaired is still in Kyty's file, which cannot be written. asks: there is a code on the TV, for the device that calls itself so. error: why the
 // list cannot be read.
 export interface Link extends Result {
   running: boolean;
@@ -383,6 +383,7 @@ export interface Link extends Result {
   until: number | null;
   asks: string | null;
   devices: LinkedDevice[];
+  saved: boolean;
   error?: string;
 }
 export const getLink = callable<[], Link>("get_link");

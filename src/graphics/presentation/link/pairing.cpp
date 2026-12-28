@@ -32,6 +32,8 @@ using KytyLink::NowUs;
 
 namespace {
 
+constexpr int SAVE_AGAIN_MS = 1000;
+
 // Made when it is not there. With the lock; -1: `why` says it.
 int TakeFolder(const std::string& folder, std::string& why) {
 	std::error_code ignored; // (then it cannot be opened)
@@ -59,6 +61,7 @@ const char* Why(CodeGone why) {
 		case CodeGone::TooLate: return "no code in time";
 		case CodeGone::TurnedAway: return "turned away here";
 		case CodeGone::Left: return "it went";
+		case CodeGone::NotSaved: return "the right code, but the list of devices could not be written: is the disk full?";
 		case CodeGone::Closed: return "new devices may not ask any more";
 	}
 	return "";
@@ -108,8 +111,9 @@ bool Pairing::Begin(const char* name, std::string& why) {
 	if (m_control < 0) {
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the Decky plugin cannot ask while this title runs: {}\n", lack));
 	}
-	m_thread = std::thread([this] { Main(); });
 	std::lock_guard lock(m_mutex);
+	m_runs   = true;
+	m_thread = std::thread([this] { Main(); });
 	Changed();
 	return true;
 }
@@ -117,7 +121,7 @@ bool Pairing::Begin(const char* name, std::string& why) {
 void Pairing::End() {
 	{
 		std::lock_guard lock(m_mutex);
-		m_over = true;
+		m_over = true; // (whom it is still to unpair it does first)
 	}
 	Wake();
 	if (m_thread.joinable()) {
@@ -126,6 +130,9 @@ void Pairing::End() {
 	std::lock_guard use(m_use);
 	if (m_folder < 0) {
 		return;
+	}
+	if (!m_library.IsRemovalSaved() && !m_library.Save()) {
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: a device that was unpaired is still on the list in {}, which cannot be written: it is back with the next title\n", m_settings.folder));
 	}
 	if (m_control >= 0) {
 		close(m_control);
@@ -143,6 +150,23 @@ void Pairing::Main() {
 	(void)pthread_setname_np(pthread_self(), "KytyLinkAsk");
 	while (true) {
 		int wait_ms = -1;
+		while (true) {
+			std::string id, ignored; // (Unpair logs it)
+			{
+				std::lock_guard lock(m_mutex);
+				if (m_to_unpair.empty()) {
+					break;
+				}
+				id = m_to_unpair.front();
+			}
+			(void)Unpair(id, ignored);
+			std::lock_guard lock(m_mutex);
+			m_to_unpair.erase(m_to_unpair.begin());
+		}
+		if (!m_library.IsRemovalSaved()) { // (the door's thread tries it, too, but there may be no session)
+			(void)m_library.Save();
+			wait_ms = m_library.IsRemovalSaved() ? -1 : SAVE_AGAIN_MS;
+		}
 		{
 			std::lock_guard lock(m_mutex);
 			if (m_over) {
@@ -150,7 +174,7 @@ void Pairing::Main() {
 			}
 			const uint64_t now = NowUs();
 			const uint64_t locked = m_library.ShutUntil();
-			if (m_asking.May(now) != m_may || (locked > now) != m_locked) { // the time has run out
+			if (m_asking.May(now) != m_may || (locked > now) != m_locked || m_library.IsRemovalSaved() != m_saved) { // the time has run out, or the disk has room
 				Changed();
 			}
 			for (const uint64_t until: {m_asking.Until(now), locked}) {
@@ -178,6 +202,7 @@ void Pairing::Changed() {
 	const uint64_t now = NowUs();
 	m_may              = m_asking.May(now);
 	m_locked           = m_library.ShutUntil() > now;
+	m_saved            = m_library.IsRemovalSaved();
 	m_library.Allow(m_may && !IsFull());
 	g_code_shown = !m_code.empty();
 	Vr::g_link_revision++;
@@ -193,7 +218,21 @@ void Pairing::BySecret(const std::string& name) {
 std::vector<LinkedDevice> Pairing::List() const {
 	const auto      devices = m_library.Devices();
 	std::lock_guard lock(m_mutex);
-	return ListOf(devices, m_by_secret, KytyLink::WallSeconds());
+	auto            list = ListOf(devices, m_by_secret, KytyLink::WallSeconds());
+	std::erase_if(list, [this](const LinkedDevice& d) { return std::find(m_to_unpair.begin(), m_to_unpair.end(), d.id) != m_to_unpair.end(); });
+	return list;
+}
+
+void Pairing::UnpairSoon(const std::string& id) {
+	{
+		std::lock_guard lock(m_mutex);
+		if (!m_runs || m_over) {
+			return;
+		}
+		m_to_unpair.push_back(id);
+		Changed();
+	}
+	Wake();
 }
 
 bool Pairing::Unpair(const std::string& id, std::string& why) {
@@ -208,9 +247,10 @@ bool Pairing::Unpair(const std::string& id, std::string& why) {
 		why = "that is no device";
 		return false;
 	}
-	const bool ok = m_library.Remove(key, error);
+	const bool ok = m_library.Remove(key, error); // (the session sends it away when it is here)
 	if (!ok) {
-		why = error.Any() ? error.Text() : "it is not on the list";
+		why = error.Any() ? std::string("not saved: ") + error.Text() : "it is not on the list";
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: a device was to be unpaired: {}\n", why));
 	}
 	std::lock_guard lock(m_mutex);
 	Changed();
@@ -225,7 +265,8 @@ NewDevices Pairing::New() const {
 	return {.may     = full ? May::Full : locked > now ? May::Locked : m_asking.Always() ? May::Always : m_asking.May(now) ? May::Now : May::No,
 	        .until_s = full ? 0 : locked > now ? LockedUntil(locked, now) : until != 0 ? WallAt(until, now) : 0,
 	        .code    = m_code,
-	        .device  = m_device};
+	        .device  = m_device,
+	        .unsaved = !m_library.IsRemovalSaved()};
 }
 
 void Pairing::LetAsk(bool on) {
@@ -275,6 +316,9 @@ void Pairing::TakeAway(CodeGone why) {
 		}
 	}
 	Wake();
+	if (why == CodeGone::NotSaved) {
+		Graphics::NotifySystemMessage("Not paired", "Cannot be saved");
+	}
 	if (!locked_until.empty()) {
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: too many wrong codes, no new device gets one: {}\n", locked_until));
 		Graphics::NotifySystemMessage("Pair device", locked_until);
@@ -288,9 +332,12 @@ void Pairing::Paired(const KytyLink::KnownDevice& device) {
 }
 
 void Pairing::Unpaired(const KytyLink::KnownDevice& device) {
-	std::lock_guard lock(m_mutex);
-	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' has unpaired this machine\n", device.name.data()));
-	Changed();
+	{
+		std::lock_guard lock(m_mutex);
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' has unpaired this machine\n", device.name.data()));
+		Changed();
+	}
+	Wake(); // (it looks whether that is saved)
 }
 
 } // namespace Libs::Link

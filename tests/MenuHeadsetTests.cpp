@@ -53,15 +53,13 @@ int  PadPlayer(int) { return 0; }
 
 static std::vector<Libs::Link::LinkedDevice> g_devices;
 static std::string                           g_unpaired;
-static bool                                  g_saved = true;
 static Libs::Link::NewDevices                g_new;
 static int                                   g_turned_away = 0;
 namespace Libs::Link {
 std::vector<LinkedDevice> LinkedDevices() { return g_devices; }
-bool                      Unpair(const std::string& id) {
+void                      Unpair(const std::string& id) {
     g_unpaired = id;
     std::erase_if(g_devices, [&id](const auto& d) { return d.id == id; });
-    return g_saved;
 }
 NewDevices GetNewDevices() { return g_new; }
 void       LetAsk(bool on) { g_new.may = on ? NewDevices::May::Now : NewDevices::May::No; }
@@ -305,10 +303,8 @@ static void LinkedDevicesPage() {
 	CHECK(GetState().page == Page::LinkedDevices && g_unpaired.empty());
 	p.on_accept();
 	CHECK(GetState().page == Page::LinkedDevices && g_unpaired == "aa" && g_devices.size() == 2 && g_message.empty());
-	g_saved = false; // that is not passed over
-	p.on_accept();
-	CHECK(g_message == "Unpair|Not saved yet");
-	g_saved = true;
+	g_new.unsaved = true; // that is said for as long as it is so
+	CHECK((page().status == std::vector<std::string> {"Unpair not saved", "Secret file in use"}));
 	SetState({});
 	g_link    = {};
 	g_new     = {};
@@ -489,6 +485,8 @@ static void Pictures(const char* folder) {
 		(void)picture(w, h, {Page::LinkedDevices}, "devices-open");
 		g_new = {.may = May::Locked, .until_s = 14 * 3600 + 42 * 60};
 		(void)picture(w, h, {Page::LinkedDevices}, "devices-locked");
+		g_new = {.unsaved = true};
+		(void)picture(w, h, {Page::LinkedDevices}, "devices-unsaved");
 		MenuState ask {Page::UnpairAsk};
 		ask.device = "cc";
 		(void)picture(w, h, ask, "unpair");

@@ -301,15 +301,6 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	}
 }
 
-bool Host::Unpair(const std::string& id) {
-	std::string why;
-	const bool  ok = m_pairing.Unpair(id, why); // (the session sends it away when it is here)
-	if (!ok) {
-		Log::WriteToConsoleAndLog(fmt::format("KytyLink: a device could not be unpaired: {}\n", why));
-	}
-	return ok;
-}
-
 NewDevices Host::New() const {
 	auto            now = m_pairing.New();
 	std::lock_guard lock(m_mutex);

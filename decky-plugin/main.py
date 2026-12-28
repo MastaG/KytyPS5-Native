@@ -2327,7 +2327,7 @@ def _link_ask(question):
     lines = text.split("\n")
     if lines[0] != LINK_HEAD or lines[-2:] != ["end", ""]:
         raise _LinkError("Kyty does not answer")
-    out = {"ok": True, "running": True, "may": "no", "until": None, "asks": None, "devices": []}
+    out = {"ok": True, "running": True, "may": "no", "until": None, "asks": None, "devices": [], "saved": True}
     for line in lines[1:-2]:
         word, _, rest = line.partition(" ")
         if word == "error":
@@ -2338,6 +2338,8 @@ def _link_ask(question):
             out["may"], out["until"] = "locked", int(rest[7:])
         elif word == "asks":
             out["asks"] = rest
+        elif word == "not-saved":
+            out["saved"] = False
         elif word == "device":
             key, connected, days, name = rest.split(" ", 3)
             out["devices"].append({"id": "" if key == "-" else key, "name": name, "connected": connected == "1", "days": int(days)})
@@ -2381,7 +2383,7 @@ def _link_folder():
 
 def _link_state():
     """Who is paired and whether new devices may ask: from the running Kyty, else from the file."""
-    out = {"ok": True, "running": False, "may": "no", "until": None, "asks": None, "devices": []}
+    out = {"ok": True, "running": False, "may": "no", "until": None, "asks": None, "devices": [], "saved": True}
     try:
         now = _link_ask("list")
         if now:

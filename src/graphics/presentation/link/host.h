@@ -37,7 +37,7 @@ public:
 	[[nodiscard]] std::shared_ptr<Vr::HeadsetOverlay> Overlay();
 
 	[[nodiscard]] std::vector<LinkedDevice>           Linked() const { return m_pairing.List(); }
-	bool                                              Unpair(const std::string& id);
+	void                                              Unpair(const std::string& id) { m_pairing.UnpairSoon(id); }
 	[[nodiscard]] NewDevices                          New() const;
 	void                                              LetAsk(bool on) { m_pairing.LetAsk(on); }
 	void                                              TurnAway() { m_pairing.TurnAway(); }

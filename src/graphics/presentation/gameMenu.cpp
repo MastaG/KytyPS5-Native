@@ -3377,6 +3377,7 @@ void V2LinkedDeviceRows(V2Page& p) {
 		p.rows.push_back(std::move(r));
 	}
 	if (list.empty()) p.status.emplace_back("No devices");
+	if (now.unsaved) p.status.emplace_back("Unpair not saved"); // (tried again and again until it is)
 	if (now.secret) p.status.emplace_back("Secret file in use");
 }
 
@@ -3389,7 +3390,7 @@ void V2UnpairAsk(V2Page& p, const std::string& id) {
 	p.header.push_back(name.empty() ? "No name" : name);
 	p.prompts   = {{V2Icon::Cross, "Unpair"}, {V2Icon::Circle, "Cancel"}};
 	p.on_accept = [id] {
-		if (!Libs::Link::Unpair(id)) NotifySystemMessage("Unpair", "Not saved yet");
+		Libs::Link::Unpair(id);
 		SetState({Page::LinkedDevices});
 	};
 }

@@ -14,7 +14,7 @@ void Screen(Graphics::CommandBuffer&, Graphics::CommandScheduler&, Graphics::Pre
 bool TakesScreen() { return false; }
 bool AsksForScreen() { return false; }
 std::vector<LinkedDevice> LinkedDevices() { return {}; }
-bool Unpair(const std::string&) { return false; }
+void Unpair(const std::string&) {}
 NewDevices GetNewDevices() { return {}; }
 void LetAsk(bool) {}
 void TurnAway() {}

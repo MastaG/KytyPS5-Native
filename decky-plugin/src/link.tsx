@@ -34,6 +34,7 @@ export function LinkRows({ link, busy, act }: { link: Link; busy: boolean; act: 
       </DialogControlsSection>
       <DialogControlsSection>
         <DialogControlsSectionHeader>Linked devices</DialogControlsSectionHeader>
+        {!link.saved && <Field label="Unpair not saved" focusable />}
         {link.error ? (
           <Field label="List unusable" description={link.error} focusable />
         ) : (
