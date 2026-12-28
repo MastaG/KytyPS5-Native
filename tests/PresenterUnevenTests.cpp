@@ -172,7 +172,9 @@ void Uneven() {
 					int          n = 0, missing = 0;
 					const double refresh = 1.0 / hz, step = vrr && !way.choice.dynamic ? refresh : 1.0 / c.vblank_hz;
 					const double base = vrr ? 0.0068 : 0.0098 + 0.8 * refresh; // the GPU's work and, at a fixed rate, from the flip's vblank to the display's
-					for (size_t i = 5; i + 5 < c.game.size(); i++) {
+					// (The start is not judged. At the dynamic cadence that is a frame more: the sixth is shown while the latency is still being learnt, where
+					// KYTY_FRAMEGEN_DYNAMIC_REAL=0 has a generated picture as late in its place.)
+					for (size_t i = way.choice.dynamic ? 6 : 5; i + 5 < c.game.size(); i++) {
 						if (plain.frame[i] == 0) continue;
 						if (p.frame[i] == 0) {
 							missing++;

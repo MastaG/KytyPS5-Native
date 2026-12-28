@@ -585,6 +585,12 @@ export const FLAG_TABS: FlagTab[] = [
               ["tick", "Tick"],
             ]),
           },
+          {
+            ...f("KYTY_FRAMEGEN_DYNAMIC_REAL", "Dynamic 60 with every real frame", "On", "Every real frame is shown, and frames are computed only for what is missing up to 60. More fps for the game. Off: more even motion, more computed frames", [
+              ["0", "Off"],
+            ]),
+            needs: "fg_dynamic_real",
+          },
         ],
       },
       {

@@ -1,6 +1,8 @@
 // When the pictures of frame generation are shown, of every generator. Read once each.
 //
 //   KYTY_FRAMEGEN_DYNAMIC_CLOCK=tick | smooth (default)   the dynamic cadence's clock: framegen/dynamicCadence.h
+//   KYTY_FRAMEGEN_DYNAMIC_REAL=0                          a real frame is shown only close to its time, and pictures are made for all other vblanks: the same
+//                                                         file (until 2026-12-28 the only way)
 // At fixed 2x, framegen/realFramePace.h, PaceSettings:
 //   KYTY_FRAMEGEN_PACE=0 | 1 | 2 (default)                when the real frame is shown: PaceMode with VRR; at a fixed refresh rate not 0 is
 //                                                         framegen/slotPace.h, 0 the next vblank, for which the game's next flip waits.
@@ -24,6 +26,8 @@ namespace Picture::Control {
 
 [[nodiscard]] bool DynamicClockSmooth(); // read once, and said once if it is not the usual one
 [[nodiscard]] bool DynamicClockSmoothFrom(const char* value);
+[[nodiscard]] bool DynamicEveryReal(); // likewise
+[[nodiscard]] bool DynamicEveryRealFrom(const char* value);
 
 // The pacing as this process's environment has it. One log line when it is not the usual one, one when a former name is what counts.
 [[nodiscard]] FrameGen::PaceSettings ReadPaceSettings();

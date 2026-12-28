@@ -143,6 +143,7 @@ VRR_RANGE_FILES = "/sys/kernel/debug/dri/*/*/vrr_range"
 VBLANK_FOLLOW_MARK = b"KYTY_VBLANK_FOLLOW"
 DISPLAY_PACE_MARK = b"KYTY_DISPLAY_PACE"
 FG_HOLD_MARK = b"KYTY_FRAMEGEN_HOLD"
+FG_DYNAMIC_REAL_MARK = b"KYTY_FRAMEGEN_DYNAMIC_REAL"
 PRESENT_TILED_IMPORT_MARK = b"presenter: KYTY_PRESENT_TILED_IMPORT: "
 PRESENT_IMPORT_GTT_MARK = b"presenter: KYTY_PRESENT_IMPORT_GTT=1: "
 # KYTY_FRAMEGEN=mako (makoSwitches.h): MAKO FG by Eugenio Segala in its own program; its rows need that Kyty.
@@ -2688,7 +2689,8 @@ def _flags(tid):
                      "pssr_tonemap_bridge": _binary_has(_emulator(), PSSR_TONEMAP_BRIDGE_MARK),
                      "trinity": _wrapper_has(TRINITY_WRAPPER_MARK),
                      "mako_fg": _binary_has(_emulator(), MAKO_FG_MARK), "fg_pace": _binary_has(_emulator(), FG_PACE_MARK),
-                     "fg_hold": _binary_has(_emulator(), FG_HOLD_MARK)},
+                     "fg_hold": _binary_has(_emulator(), FG_HOLD_MARK),
+                     "fg_dynamic_real": _binary_has(_emulator(), FG_DYNAMIC_REAL_MARK)},
         # HLX FSR 4's skip list (the Upscaler tab's row while there is one).
         "hlx_skip": _hlx_skip(),
         # What a row needs of the screen (flagcatalog.ts "screen"): false greys it out; None (not known) does not.
