@@ -13,7 +13,7 @@ namespace Fsr3 = Picture::FrameGen::Fsr3;
 
 // What the game hands over with each frame, and what the generator says to the player. One world at a time.
 struct Fsr3World {
-	explicit Fsr3World(Fsr3::Settings settings = {}, long fail_at = 0);
+	explicit Fsr3World(Fsr3::Settings settings = {}, long fail_at = 0, bool has_half = false); // `has_half`: FakeVulkan::HasHalf
 	~Fsr3World(); // the generator goes; every guide set has to be back
 
 	// ---- The game's next frame

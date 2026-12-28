@@ -4,7 +4,9 @@ the shader blob accessors the SDK's Vulkan backend expects (replaces the SDK's W
 FidelityFX-SC tool). Bindings are read from the SPIR-V itself.
 
 usage: gen_shaderblobs.py GLSLANG_VALIDATOR SDK_DIR OUTPUT_CPP
-Only wave32, 32-bit permutations are generated; wave64 and FP16 requests return them as well.
+Only wave32 permutations are generated; wave64 requests return them as well. FP16 ones are made of the passes in HALF_PASSES, where Kyty
+wrote 16-bit code; an FP16 request for any other pass returns the 32-bit one: with FFX_HALF=1 AMD's own sources of these passes give the same
+instructions (SDK 1.1.4, all 18 compared on 2026-12-28).
 The permutations are compiled in parallel first (the upscaler alone has 64 per pass); the output does not depend on
 the order they finish in."""
 import concurrent.futures
@@ -33,6 +35,9 @@ FI_PASSES = [
 FI_OPTIONS = [(1 << 0, "FFX_FRAMEINTERPOLATION_OPTION_LOW_RES_MOTION_VECTORS"),
               (1 << 1, "FFX_FRAMEINTERPOLATION_OPTION_JITTER_MOTION_VECTORS"),
               (1 << 2, "FFX_FRAMEINTERPOLATION_OPTION_INVERTED_DEPTH")]
+HALF = "FFX_HALF" # FRAMEINTERPOLATION_SHADER_PERMUTATION_ALLOW_FP16
+FI_ALL_OPTIONS = [*FI_OPTIONS, (1 << 4, HALF)]
+HALF_PASSES = {"ffx_frameinterpolation_pass"}
 FI_BASE = ["-DFFX_FRAMEINTERPOLATION_OPTION_UPSAMPLE_SAMPLERS_USE_DATA_HALF=0",
            "-DFFX_FRAMEINTERPOLATION_OPTION_ACCUMULATE_SAMPLERS_USE_DATA_HALF=0",
            "-DFFX_FRAMEINTERPOLATION_OPTION_REPROJECT_SAMPLERS_USE_DATA_HALF=1",
@@ -176,7 +181,7 @@ def compile_permutation(glslang, sdk, effect_dir, source, defines):
     with tempfile.TemporaryDirectory() as directory:
         output = os.path.join(directory, "shader.spv")
         command = [glslang, "-V", "--target-env", "vulkan1.2", "-S", "comp", "-Os",
-                   "-DFFX_GLSL=1", "-DFFX_GPU=1", "-DFFX_HALF=0", *defines,
+                   "-DFFX_GLSL=1", "-DFFX_GPU=1", *defines,
                    f"-I{gpu}", f"-I{os.path.join(gpu, effect_dir)}",
                    os.path.join(sdk, "src", "backends", "vk", "shaders", effect_dir, source + ".glsl"),
                    "-o", output]
@@ -215,11 +220,11 @@ def emit_blob(out, symbol, spirv, bindings):
                f"    {counts},\n    {pointers}}};")
 
 
-def permutation_defines(options, base_defines, mask):
-    defines = list(base_defines)
-    for bit, (_, define) in enumerate(options):
-        defines.append(f"-D{define}={(mask >> bit) & 1}")
-    return defines
+def permutation_defines(source, options, base_defines, mask):
+    values = {define: (mask >> bit) & 1 for bit, (_, define) in enumerate(options)}
+    if source not in HALF_PASSES:
+        values[HALF] = 0
+    return [*base_defines, *(f"-D{define}={value}" for define, value in values.items())]
 
 
 def precompile(glslang, sdk, effects):
@@ -228,7 +233,8 @@ def precompile(glslang, sdk, effects):
     for effect_dir, passes, options, base_defines in effects:
         for source in dict.fromkeys(source for _, source in passes):
             for mask in range(1 << len(options)):
-                jobs.append((effect_dir, source, permutation_defines(options, base_defines, mask)))
+                jobs.append((effect_dir, source, permutation_defines(source, options, base_defines, mask)))
+    jobs = list(dict.fromkeys((*job[:2], tuple(job[2])) for job in jobs))  # (without half precision two masks can be one job)
     with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as pool:
         for future in [pool.submit(compile_permutation, glslang, sdk, *job) for job in jobs]:
             future.result()
@@ -239,7 +245,7 @@ def emit_effect(out, glslang, sdk, effect_dir, prefix, passes, options, base_def
     for pass_enum, source in passes:
         symbols = []
         for mask in range(1 << len(options)):
-            defines = permutation_defines(options, base_defines, mask)
+            defines = permutation_defines(source, options, base_defines, mask)
             spirv = compile_permutation(glslang, sdk, effect_dir, source, defines)
             if spirv not in BLOB_CACHE:
                 symbol = f"{prefix}_{source}_{len(BLOB_CACHE)}"
@@ -276,15 +282,15 @@ def main():
            '#include "blob_accessors/ffx_opticalflow_shaderblobs.h"',
            '#include "blob_accessors/ffx_fsr3upscaler_shaderblobs.h"',
            "#include <cstring>", ""]
-    precompile(glslang, sdk, [("frameinterpolation", FI_PASSES, FI_OPTIONS, FI_BASE),
+    precompile(glslang, sdk, [("frameinterpolation", FI_PASSES, FI_ALL_OPTIONS, FI_BASE),
                               ("opticalflow", OF_PASSES, OF_OPTIONS, []),
                               ("fsr3upscaler", FSR3_PASSES, FSR3_OPTIONS, FSR3_BASE)])
-    fi = emit_effect(out, glslang, sdk, "frameinterpolation", "fi", FI_PASSES, FI_OPTIONS, FI_BASE)
+    fi = emit_effect(out, glslang, sdk, "frameinterpolation", "fi", FI_PASSES, FI_ALL_OPTIONS, FI_BASE)
     of = emit_effect(out, glslang, sdk, "opticalflow", "of", OF_PASSES, OF_OPTIONS, [])
     fsr3 = emit_effect(out, glslang, sdk, "fsr3upscaler", "fsr3", FSR3_PASSES, FSR3_OPTIONS, FSR3_BASE)
     out.append('extern "C" {')
     emit_lookup(out, "frameInterpolationGetPermutationBlobByIndex", "FfxFrameInterpolationPass", fi,
-                FI_OPTIONS, " FfxBindStage,")
+                FI_ALL_OPTIONS, " FfxBindStage,")
     out.append("FfxErrorCode frameInterpolationIsWave64(uint32_t, bool& isWave64) {\n"
                "    isWave64 = false;\n    return FFX_OK;\n}")
     emit_lookup(out, "opticalflowGetPermutationBlobByIndex", "FfxOpticalflowPass", of, OF_OPTIONS, "")

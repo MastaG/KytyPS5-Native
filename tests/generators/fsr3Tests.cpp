@@ -207,6 +207,23 @@ PICTURE_TEST(Fsr3Runs) {
 	}
 }
 
+// 16-bit floats only where they are asked for and the device has them; else FidelityFX's own 32-bit shaders, also on a device that has them.
+PICTURE_TEST(Fsr3HalfPrecision) {
+	for (const bool asked: {false, true}) {
+		for (const bool has: {false, true}) {
+			Fsr3::Settings settings;
+			settings.half_precision = asked;
+			{
+				Fsr3World w(settings, 0, has);
+				CHECK(!w.Fixed() && w.Fixed() && w.Fixed() && !w.off);
+				CHECK((FakeVulkan::HalfShaders() > 0) == (asked && has));
+			}
+			CheckRules();
+			CHECK(FakeVulkan::Living() == 0);
+		}
+	}
+}
+
 // ---- What takes long is made where the stage's thread does errands: PRESENT asks for it, shows the game's frames alone meanwhile, and waits for nothing.
 
 // At the start, and at a change of the frames' size. There the former contexts go first, once the GPU is through them, so that the memory is never there twice.
