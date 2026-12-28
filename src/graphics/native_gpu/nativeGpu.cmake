@@ -535,6 +535,17 @@ if(LINUX)
 		add_dependencies(kyty_tests performance_overlay_tests)
 	endif()
 
+	# KytyLink's figures there, drawn by the real ImGui.
+	add_executable(performance_overlay_link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PerformanceOverlayLinkTests.cpp")
+	target_include_directories(performance_overlay_link_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")
+	target_compile_options(performance_overlay_link_tests PRIVATE -fno-pie)
+	target_link_options(performance_overlay_link_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)
+	target_link_libraries(performance_overlay_link_tests PRIVATE common imgui fmt::fmt Vulkan::Headers SDL3::SDL3-static Threads::Threads)
+	if(BUILD_TESTING)
+		add_test(NAME performance_overlay_link COMMAND $<TARGET_FILE:performance_overlay_link_tests>)
+		add_dependencies(kyty_tests performance_overlay_link_tests)
+	endif()
+
 	# Three programs over one world (tests/presenterWorld.h): what may happen, how even the pictures are, and what becomes of an uneven game.
 	foreach(name presenter_framegen presenter_pace presenter_uneven)
 		string(REGEX REPLACE "^presenter_framegen$" "PresenterFrameGenTests" main ${name})

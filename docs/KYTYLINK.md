@@ -46,6 +46,52 @@ After a lost connection each player has the controller back that it had. A heads
 Not carried: the brightness of a DualSense's player lights. While another window than Kyty's has the BC-250's keyboard, presses do nothing, as with a
 controller that is plugged in.
 
+## On the performance overlay
+
+While an app is connected Kyty's performance overlay (F2, or Monitoring in the menu) says how the game is seen there. On the TV and in the app, with or without VR. Without an app there
+is not a word of it, nor in the view that has the frame rate only. Bar: `Link 16 ms`, and the word of Limit when there is one. Compact: one line. Full: a group of its own.
+Developer details (Shift+F2): all of it, with the worst values and what the app dropped by cause. Only what is a fault has a colour.
+
+Times are those in the middle of the last second. "-" is: not known, or nothing of it happened.
+
+| Row | From | To | Without |
+| --- | --- | --- | --- |
+| Input | the app hears of a press or a stick's move | the game reads its controller | the controller's own delay, and what the game makes of it. A press that comes sooner after another one than a game could notice waits for its turn (at most some 50 ms), and that is not in it. After five seconds without a press: "-" |
+| Encode | Kyty draws the game's finished picture for the TV | the picture is coded | what the game needed for it |
+| Network | the picture's first piece is due | the last one it needs is there, also when it had to be sent again | pictures that never became whole. Pieces are spread over about two thirds of a picture's time on purpose, so at 60 pictures a second some 10 ms of it are no fault of the network |
+| Display | the picture is whole in the app | it is handed to the screen or the headset | the screen's own delay, and the time the graphics card draws after that. Pictures with holes |
+| Total | as Encode | as Display | the same. The app measures it as one, and it is not the sum of the others |
+
+**Do they add up?** Encode, Network and Display do, to within 1 or 2 ms (measured on one machine). What is left: the middle of a sum is not the sum of the middles; Network and Display leave out pictures with
+holes and Total does not; and the two machines' clocks are compared by messages there and back, as if both ways took equally long. Input is not a part of Total: from a press to the picture
+that shows it are Input, the game's own time, and Total.
+
+| Row | What |
+| --- | --- |
+| Bitrate | of pictures, with what was sent twice or again. Without sound and controllers |
+| Quality | bytes that a picture may have, of what its size asks for: 100% is one bit a pixel. It falls when the network is slow, or when there is no memory in the app or here. That a picture looks worse to the eye it does not say |
+| Dropped | pictures of the game's in the last second that were not shown. Details have the causes: **not coded** (this machine's graphics card did not get to it before the next one came), **left out** (the network was still busy, or there was no memory), **lost** (on the way, or not enough of it came in time), **late** (whole in the app, but the next one took its place, and a refresh of the screen went by without a new picture) |
+| Above its rate | the app's screen shows fewer pictures than the game makes. Not in Dropped, for nothing is wrong. Nor is a picture that the game did not make |
+| Damaged | shown with holes in its fine parts. Not in Dropped |
+| Longest gap | between two pictures that were shown one after the other: a stutter. It has a colour when it is longer than the game's own longest frame |
+| Sound gaps | how often a piece of 2.5 ms was not there in time. Only when there were any. Without what the device's own sound system does |
+| Head pose | VR: from asking the headset where the head is to handing it the picture that was drawn for that. The headset turns the picture by what the head did since |
+| Headset | VR: pictures that the headset shows, and what the game makes. The headset fills in the difference |
+| Limit | what keeps it from being smooth: **Game** (it is slower than its own rate, or this machine is too busy to code), **Network** or **Device** |
+
+**Limit** is counted each second in pictures: for Game those missing from its own rate, and not coded; for Network left out and lost; for Device late. Quality under 95% counts as one more for
+whoever is the reason. The one with the most in the last five seconds is the word, from three pictures on; another one needs half as many again to take its place, and it goes after five seconds
+in which none has cost anything. A game's own rate is the display's or a half, a third or a quarter of it, the next one above what it makes: so a game that is meant for 60 and
+makes steadily 30 is not told from one of 30.
+
+Not told apart: a page or menu of the app's over the game, or its window hidden, for a second or more, is not a gap.
+
+How it gets there: the app tells its part (Display, Total, Dropped, the gaps and VR) once a second in a message of its own, and with each controller's state when it heard of the press. An app or
+a Kyty that does not know of either skips it: then these rows have "-", and Dropped has only what is known here. What it costs without the overlay: 8 bytes in each controller's datagram, and
+some numbers counted for each picture. How the game reads its controllers is looked at only while the overlay is on.
+
+`performance_overlay_link_tests <folder>` writes pictures of all views there, without a GPU.
+
 ## Pairing
 
 1. In the menu, Settings, Console, KytyLink opens **Linked devices**. **Pair device** there lets new devices ask, for two minutes: "Open until 14:32".
