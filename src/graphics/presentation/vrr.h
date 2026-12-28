@@ -2,6 +2,7 @@
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_VRR_H_
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 
 // Variable refresh. On a PS5 whose display runs VRR, a frame that a title flips with a vsync flip mode
@@ -88,6 +89,11 @@ constexpr double PictureHz(uint32_t display_hz, uint32_t limit, bool varies) {
 	return varies ? static_cast<double>(limit) : static_cast<double>(display_hz) / (display_hz / limit);
 }
 
+// Of two limits the lower one that there is; 0: none.
+constexpr uint32_t LowerLimit(uint32_t a, uint32_t b) {
+	return a == 0 ? b : b == 0 ? a : std::min(a, b);
+}
+
 inline Timing MakeTiming(uint32_t vblank_hz, double display_hz) {
 	Timing t;
 	t.period     = 1.0 / static_cast<double>(vblank_hz);
@@ -150,6 +156,9 @@ constexpr TitleRange RangeFor(bool sees, bool high_rate) {
 // The pictures a second that reach it: DisplayHz, or less with a frame limit of Steam's (GAMESCOPE_FPS_LIMIT on the same root window). What is handed over
 // beyond that waits in line. For when pictures are shown; the title is told the display's own rate.
 [[nodiscard]] double   PictureHz();
+// The pictures a second that KytyLink's app wants, while one is there that is no headset: its screen's, or fewer when the player said so; 0: none. It is a limit like
+// gamescope's, for the title and for the TV as well: both show the same pictures, and an app that takes some of them only would show them unevenly. Set by link/host.cpp.
+inline std::atomic<uint32_t> g_app_hz {0};
 // A switch, read once: whether pictures are timed by what the display takes. KYTY_DISPLAY_PACE=0: as before that was known. Steam's frame limit counts for
 // nothing then, and at a fixed rate that is no multiple of the title's vblanks (60 on 90 or 144 Hz) the pictures of 2x go out at those vblanks and not at the
 // display's refreshes. A game without frame generation is timed the same either way, but for one that VRR shows faster than the limit.

@@ -163,6 +163,7 @@ kytylink --secret FILE --connect ADDRESS      # on the other device
 | `KYTY_KYTYLINK_MENU=0` | Kyty's menu and dialogs on the TV only, for the BC-250's own controllers |
 | `KYTY_KYTYLINK_EYES=0` | a headset is shown the TV's picture, also in VR |
 | `KYTY_KYTYLINK_HDR=0` | an app gets SDR of an HDR title, also when its screen shows HDR |
+| `KYTY_KYTYLINK_RATE=0` | the frame rate that an app wants (its screen's, or what is set there) is no limit for the title |
 | `KYTY_KYTYLINK_PADS=0` | the app's controllers, a headset's too, do nothing |
 | `KYTY_KYTYLINK_PORT=<port>` | another port, 1024 to 65535; anything else and KytyLink does not run, "Wrong KYTY_KYTYLINK_PORT" |
 | `KYTY_KYTYLINK_AT=<address>` | test: listens there and nowhere else, for instance at `127.0.0.1`, and is not to be found |
