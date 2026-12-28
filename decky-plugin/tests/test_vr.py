@@ -263,6 +263,22 @@ grep -q headset "$f" && echo yes || echo no
             with open(os.path.join(HERE, "..", "..", "src", "graphics", "presentation", *name), encoding="utf-8") as f:
                 self.assertIn('LIBRARY = "%s"' % main.KYTYLINK_LIBRARY, f.read())
 
+    def test_whether_this_kyty_has_kytylink(self):
+        """By a line of its log, which only a build with the library has; never by the codec, which may lie there without it."""
+        link = os.path.join(HERE, "..", "..", "src", "graphics", "presentation", "link")
+        with open(os.path.join(link, "host.cpp"), "rb") as f:
+            self.assertIn(b'"' + main.KYTYLINK_MARK, f.read())
+        with open(os.path.join(link, "linkOff.cpp"), "rb") as f:
+            self.assertNotIn(main.KYTYLINK_MARK, f.read())
+        for text, there in ((b"\0KytyLink: not running: it was asked for\0", False), (b"\0" + main.KYTYLINK_MARK + b"{}\n\0", True)):
+            path = os.path.join(self.dir, "kyty-%s" % there)
+            with open(path, "wb") as f:
+                f.write(text)
+            self.assertIs(main._binary_has(path, main.KYTYLINK_MARK), there)
+        with open(os.path.join(HERE, "..", "src", "index.tsx"), encoding="utf-8") as f:
+            row = f.read().split('label="KytyLink"')[1].split("/>")[0]
+        self.assertIn("state.kytylink_built && state.kytylink_library", row[row.index("disabled="):])
+
     def test_the_row_says_nothing_of_kytylink(self):
         with open(os.path.join(HERE, "..", "src", "game.tsx"), encoding="utf-8") as f:
             text = f.read()

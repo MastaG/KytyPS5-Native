@@ -103,5 +103,8 @@ kytylink --secret FILE --connect ADDRESS      # on the other device
 
 ## Building
 
-The library is taken from `3rdparty/kytylink`. Without it, or with `-DKYTY_KYTYLINK=OFF`, Kyty is built without KytyLink and is otherwise the same.
+The library is taken from `3rdparty/kytylink`, which is not a submodule yet: `git clone https://git.positron.app/Etisare/KytyLink.git 3rdparty/kytylink`. Without it CMake warns,
+and Kyty is built without KytyLink, as with `-DKYTY_KYTYLINK=OFF`. It is otherwise the same. Then the plugin's switch is greyed ("Not in this Kyty"), and with `KYTY_KYTYLINK=1` the menu
+says "Not running", "Not in this build", and the log as well.
+`link_off_tests` are for such a build.
 `link_tests` need no GPU, and pair a device without one; `menu_headset_tests <folder>` draws the menu's pages and the code there; `virtual_pad_tests` and `headset_gamepad_tests` are about the controllers without the library; `link_host_tests` run on any Vulkan device, also one of software, with a stand-in for PyroWave, whose coder needs a graphics card.

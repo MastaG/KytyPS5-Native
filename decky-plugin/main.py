@@ -329,6 +329,7 @@ VR_MODES = ("off", "automatic")
 # wrapper's KYTY_KYTYLINK=1).
 KYTYLINK = os.path.join(CONFIG_DIR, "kytylink")
 KYTYLINK_LIBRARY = "libpyrowave-shared.so.1"  # the codec of its pictures, not in every Kyty (docs/VR.md)
+KYTYLINK_MARK = b"KytyLink: ready at "  # in the log of a Kyty that is built with it (link/host.cpp)
 # Who is paired (Kyty's graphics/presentation/link/pairing.h). Kyty makes the folder. Whoever writes in it holds a lock on it (flock), for as long as
 # a game runs that is Kyty, which then answers at the socket "control" (link/control.h); else it is this plugin, for a moment.
 LINK_DIR = os.path.join(CONFIG_DIR, "kytylink.d")
@@ -1206,7 +1207,7 @@ _has_cache = {}
 
 def _binary_has(path, needle):
     """Whether the program at `path` holds the bytes `needle` (a log format only a newer Kyty has); read once per
-    size and time of the file, at most 8 entries kept."""
+    size and time of the file, at most 64 entries kept."""
     try:
         st = os.stat(path)
     except OSError:
@@ -1225,7 +1226,7 @@ def _binary_has(path, needle):
                     tail = chunk[-len(needle):]
         except OSError:
             return False
-        if len(_has_cache) >= 8:
+        if len(_has_cache) >= 64:  # (there are some 45 needles; with 8 kept each page read the program again for each of them)
             _has_cache.clear()
         _has_cache[key] = found
     return _has_cache[key]
@@ -3715,6 +3716,7 @@ class Plugin:
             "language": _word_read(LANGUAGE_DEFAULT, TROPHY_LOCALES) or "steam",
             "kytylink": _kytylink_on(),
             "kytylink_supported": _wrapper_has('"$CONFIG/kytylink"'),
+            "kytylink_built": await asyncio.to_thread(_binary_has, _emulator(), KYTYLINK_MARK),
             "kytylink_library": await asyncio.to_thread(_kytylink_library),
             "ps5_apu": _ps5_apu(),
             "kernel": _kernel_status(),

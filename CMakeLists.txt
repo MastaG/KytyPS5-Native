@@ -168,10 +168,13 @@ if (CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 12.0.0)
 endif()
 
 option(KYTY_BUILD_LAUNCHER "Build Qt launcher" ON)
-# KytyLink (graphics/presentation/link): a title on another device in the home network. OFF, or without its library: a Kyty that knows nothing of it.
+# KytyLink (graphics/presentation/link): a title on another device in the home network. OFF, or without its library: a Kyty that has none of it and says so when it
+# is asked for (link/linkOff.cpp).
+# TO DO, with the library's first push: 3rdparty/kytylink becomes a submodule, https://git.positron.app/Etisare/KytyLink.git, in .gitmodules and pinned to the commit
+# this was built with, as the others there. Until then it is an untracked copy of the library's main (git archive), and a fresh clone of Kyty has none.
 option(KYTY_KYTYLINK "Build KytyLink's end" ON)
 if(KYTY_KYTYLINK AND NOT EXISTS "${KYTY_THIRD_PARTY_DIR}/kytylink/CMakeLists.txt")
-	message(STATUS "3rdparty/kytylink is not there: built without KytyLink")
+	message(WARNING "3rdparty/kytylink is not there: this Kyty is built WITHOUT KytyLink. See docs/KYTYLINK.md, Building. -DKYTY_KYTYLINK=OFF if that is meant.")
 	set(KYTY_KYTYLINK OFF)
 endif()
 
@@ -492,6 +495,10 @@ target_include_directories(headset_overlay_tests PRIVATE ${inc_headers})
 add_executable(headset_link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HeadsetLinkTests.cpp")
 target_link_libraries(headset_link_tests common fmt::fmt Vulkan::Headers Threads::Threads)
 target_include_directories(headset_link_tests PRIVATE ${inc_headers})
+
+add_executable(link_off_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkOffTests.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/link/linkOff.cpp") # in every build
+target_link_libraries(link_off_tests fmt::fmt Vulkan::Headers)
+target_include_directories(link_off_tests PRIVATE ${inc_headers})
 
 if(KYTY_KYTYLINK)
 	# The app's end of the library, which only these two have a use for.
@@ -1149,6 +1156,8 @@ if(BUILD_TESTING)
 	if(TARGET game_patch_tests)
 		add_dependencies(kyty_tests game_patch_tests)
 	endif()
+	add_test(NAME link_off COMMAND $<TARGET_FILE:link_off_tests>)
+	add_dependencies(kyty_tests link_off_tests)
 	if(TARGET link_tests)
 		add_test(NAME link COMMAND $<TARGET_FILE:link_tests>)
 		add_test(NAME link_host COMMAND $<TARGET_FILE:link_host_tests>)

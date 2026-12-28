@@ -54,13 +54,15 @@ function Content() {
           description={
             !state.kytylink_supported
               ? "Needs a newer Kyty"
-              : state.kytylink_library
-                ? "Stream to the KytyLink app"
-                : "libpyrowave-shared.so.1 is missing"
+              : !state.kytylink_built
+                ? "Not in this Kyty"
+                : state.kytylink_library
+                  ? "Stream to the KytyLink app"
+                  : "libpyrowave-shared.so.1 is missing"
           }
           checked={state.kytylink}
-          // Without the codec it can still be switched off.
-          disabled={!!busy || !state.kytylink_supported || (!state.kytylink_library && !state.kytylink)}
+          // Without KytyLink in this Kyty or its codec it can still be switched off.
+          disabled={!!busy || !state.kytylink_supported || (!(state.kytylink_built && state.kytylink_library) && !state.kytylink)}
           onChange={(on) =>
             run("KytyLink", async () => {
               const r = await setKytyLink(on);
