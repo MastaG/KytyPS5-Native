@@ -208,6 +208,8 @@ PICTURE_TEST(PaceLogLines) {
 PICTURE_TEST(CadenceSwitchValues) {
 	using Picture::Control::DynamicClockSmoothFrom;
 	CHECK(DynamicClockSmoothFrom(nullptr) && DynamicClockSmoothFrom("") && DynamicClockSmoothFrom("smooth") && !DynamicClockSmoothFrom("tick"));
+	using Picture::Control::DynamicEveryRealFrom;
+	CHECK(DynamicEveryRealFrom(nullptr) && DynamicEveryRealFrom("") && DynamicEveryRealFrom("1") && !DynamicEveryRealFrom("0"));
 }
 
 namespace {

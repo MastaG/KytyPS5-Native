@@ -13,7 +13,7 @@
 //           latency back: the most any of the last 16 frames needed, raised at once and lowered by 0.02 a vblank. The content then moves one
 //           vblank per vblank.
 //
-// Which of the pictures are real (KYTY_FRAMEGEN_DYNAMIC_REAL=1; off):
+// Which of the pictures are real (KYTY_FRAMEGEN_DYNAMIC_REAL; on by default since 2026-12-28, PPSA38500: 39.9 against 35.8 real frames a second, n=2+2):
 //   off     a vblank shows a real frame only where that is within 0.08 of the interval of the moment, else a generated one: even motion, and at 36
 //           frames a second on 60 vblanks 48 generated pictures and 12 real ones.
 //   on      every real frame is shown, on the vblank nearest to its time, up to half a vblank off it (one that has missed it and stands in the next one's way is left out); only the vblanks between two of them get generated
