@@ -324,6 +324,8 @@ public:
 		void* library = dlopen((std::filesystem::read_symlink("/proc/self/exe").parent_path() / "libpyrowave-shared.so.1").c_str(), RTLD_NOW | RTLD_LOCAL);
 		CHECK(library != nullptr);
 		if (dlsym(library, "pyrowave_stand_in") != nullptr) {
+			room = static_cast<uint64_t*>(dlsym(library, "pyrowave_stand_in_room"));
+			CHECK(room != nullptr);
 			return;
 		}
 #define FIND(name)                                                                                                     \
@@ -343,6 +345,7 @@ public:
 		KytyLink::Address at = KytyLink::Address::Loopback(KytyLink::Family::V4, Link::Asked().port);
 		session.Connect(at, secret, can);
 	}
+	uint64_t* room = nullptr; // the stand-in: it has memory for pictures of so many pixels
 	bool IsConnected() { return session.Status().link == KytyLink::LinkStep::Connected; }
 
 	KytyLink::PictureFacts facts; // of the last one
@@ -575,6 +578,32 @@ void Flat(Gpu& gpu) {
 	title.End();
 	Link::Shaken();
 	Link::Stop();
+}
+
+// There is no memory for the pictures that an app wants, much smaller ones than the title's: it gets still smaller ones, or it goes.
+void NoRoom(Gpu& gpu) {
+	App app;
+	if (app.room == nullptr) {
+		return; // (PyroWave's own has room)
+	}
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.Begin();
+	*app.room = 150 * 150;
+	app.can   = {.width = 320, .height = 180};
+	app.Connect();
+	CHECK(app.Until([&] { return FourColours(app); }) && app.facts.flat_width >= 120 && app.facts.flat_width <= 180);
+	CHECK(app.IsConnected());
+	app.session.Disconnect();
+	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+	*app.room = 0;
+	app.Connect();
+	CHECK(Within(8000, [&] { return app.session.Status().problem != KytyLink::Problem::None; }));
+	CHECK(Within(3000, [&] { return !Link::TakesScreen() && !Link::AsksForScreen(); }) && app.session.Status().problem == KytyLink::Problem::NoMemory);
+	app.session.Disconnect();
+	*app.room = UINT64_MAX;
+	Link::Stop();
+	title.End();
 }
 
 void InTheHeadset(Gpu& gpu) {
@@ -1005,6 +1034,7 @@ int main(int argc, char** argv) {
 	}
 	ThePortIsTaken(gpu);
 	Flat(gpu);
+	NoRoom(gpu);
 	InTheHeadset(gpu);
 	ThePads(gpu);
 	std::filesystem::remove_all(config);

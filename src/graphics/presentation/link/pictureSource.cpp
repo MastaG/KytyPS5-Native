@@ -25,7 +25,7 @@ namespace {
 
 constexpr uint64_t EYES_US  = 1000000; // so long after its last picture a title is still in the headset
 constexpr uint64_t QUIET_US = 1000000; // a picture that stands still goes out again so often: the last one may not have come whole
-constexpr uint32_t LEAST_SHARE = 40;   // percent of the size, below which no picture is better
+
 constexpr uint32_t MOST_FAILED = 3;
 
 void Turn(vk::CommandBuffer command, vk::Image image, vk::ImageLayout from, vk::ImageLayout to, vk::AccessFlags2 before, vk::AccessFlags2 after, uint32_t from_family = VK_QUEUE_FAMILY_IGNORED,
@@ -80,7 +80,7 @@ bool PictureSource::EyesNow() const {
 
 KytyLink::HostOffer PictureSource::Offer() {
 	std::lock_guard     lock(m_offer_mutex);
-	const auto          screen = RoundedUp(Share(m_screen, m_share), false), eyes = RoundedUp(Share(m_eyes, m_share), true);
+	const auto          screen = RoundedUp(m_most.Of(m_screen, false), false), eyes = RoundedUp(m_most.Of(m_eyes, true), true);
 	KytyLink::HostOffer offer {.width = screen.width, .height = screen.height, .eyes_width = eyes.width, .eyes_height = eyes.height, .rate = m_rate};
 	if (!m_settings.sound) {
 		offer.sound.reset();
@@ -341,17 +341,17 @@ PictureSource::Served PictureSource::MakeImages(Size size, std::string& why) {
 		view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
 		ok                    = m_graphics.device.createImageView(&view, nullptr, &m_slots[i].view) == vk::Result::eSuccess;
 	}
-	if (ok) {
-		std::lock_guard lock(m_mutex);
-		m_made = size;
-		m_ask  = true;
-		return Served::Nothing;
-	}
 	{
 		std::lock_guard lock(m_mutex), offered(m_offer_mutex);
+		if (ok) {
+			m_made = size;
+			m_ask  = true;
+			m_most.Made();
+			return Served::Nothing;
+		}
 		m_refused = size;
-		m_share   = m_share * 3 / 4;
-		if (m_share < LEAST_SHARE) {
+		if (!m_most.Refused(size)) {
+			why = "No memory for the pictures";
 			return Served::NoRoom;
 		}
 	}
@@ -372,7 +372,7 @@ void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const
 	m_eyes_at                            = 0;
 	{
 		std::lock_guard lock(m_mutex), offered(m_offer_mutex);
-		m_share       = 100;
+		m_most        = {};
 		m_refused     = {};
 		m_need        = {agreed.width, agreed.height};
 		m_screen_done = 0;
@@ -465,8 +465,8 @@ void PictureSource::Close() {
 	m_ask      = false;
 	{
 		std::lock_guard lock(m_offer_mutex);
-		m_eyes  = {};
-		m_share = 100;
+		m_eyes = {};
+		m_most = {};
 	}
 	Say();
 	if (Rest()) { // (else it stays, for the next app or the end)

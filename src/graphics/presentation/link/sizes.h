@@ -44,10 +44,23 @@ struct Size {
 	return to == 0 || from <= to ? 1u : std::min((from + to - 1u) / to, 8u);
 }
 
-// A share of a size, in percent: what is offered when there was no memory for all of it.
-[[nodiscard]] constexpr Size Share(Size size, uint32_t percent) {
-	return percent >= 100 ? size : Size {static_cast<uint32_t>(uint64_t {size.width} * percent / 100), static_cast<uint32_t>(uint64_t {size.height} * percent / 100)};
-}
+// How large a picture may be for one app: anything, until there is no memory for a size that it wanted. Then three quarters of that one each way, and so on;
+// after the fourth time in a row no picture is better.
+class MostSize {
+public:
+	[[nodiscard]] constexpr Size Of(Size size, bool eyes) const { return m_refused == 0 ? size : FitInside(size, m_most, eyes); }
+	// False: give it up.
+	constexpr bool Refused(Size size) {
+		m_most = {std::max(size.width * 3 / 4, 4u), std::max(size.height * 3 / 4, 2u)};
+		return ++m_refused < TIMES;
+	}
+	constexpr void Made() { m_refused = std::min(m_refused, 1u); } // (what is too much stays so)
+
+private:
+	static constexpr uint32_t TIMES = 4;
+	Size                      m_most;
+	uint32_t                  m_refused = 0;
+};
 
 // How many pictures a second a title makes, as one of the rates screens have: the app is told, and each picture has that much time on its way. 60 until it is
 // seen to be more; a title that makes fewer is sent as if it made 60, so that each one is there sooner.

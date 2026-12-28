@@ -96,7 +96,7 @@ private:
 	Size        m_screen {1920, 1080};
 	Size        m_eyes;
 	uint32_t    m_rate  = 60000;
-	uint32_t    m_share = 100; // of the size, for want of memory
+	MostSize    m_most; // for want of memory
 
 	PictureRate m_screen_rate; // Screen's alone
 	uint64_t    m_screen_seen = 0;

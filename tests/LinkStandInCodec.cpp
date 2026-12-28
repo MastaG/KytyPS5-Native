@@ -56,6 +56,8 @@ struct pyrowave_encoder_opaque {
 };
 
 EXPORTED int pyrowave_stand_in = 1;
+// It has memory for pictures of so many pixels (a test).
+EXPORTED uint64_t pyrowave_stand_in_room = UINT64_MAX;
 
 EXPORTED pyrowave_result pyrowave_create_default_device(pyrowave_device* out) {
 	auto* v = new pyrowave_device_opaque;
@@ -149,6 +151,9 @@ EXPORTED void pyrowave_image_destroy(pyrowave_image image) {
 }
 
 EXPORTED pyrowave_result pyrowave_encoder_create(const pyrowave_encoder_create_info* info, pyrowave_encoder* out) {
+	if (static_cast<uint64_t>(info->width) * static_cast<uint64_t>(info->height) > pyrowave_stand_in_room) {
+		return PYROWAVE_ERROR_GENERIC;
+	}
 	auto* const v = info->device;
 	auto*       e = new pyrowave_encoder_opaque;
 	e->device     = v;

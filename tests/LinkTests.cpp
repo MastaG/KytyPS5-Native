@@ -86,7 +86,14 @@ void HowLarge() {
 	}
 	CHECK((RoundedUp({4801, 2039}, true) == Size {4804, 2040}) && (RoundedUp({1921, 1081}, false) == Size {1922, 1082}));
 	CHECK(Taps(1920, 1920) == 1 && Taps(1280, 1920) == 1 && Taps(1921, 1920) == 2 && Taps(3840, 1280) == 3 && Taps(3840, 1281) == 3 && Taps(8000, 100) == 8);
-	CHECK((Share(title, 75) == Size {2880, 1620}) && Share(title, 100) == title);
+	// No memory for what an app wanted: less than that is offered, whatever the title has.
+	MostSize most;
+	CHECK((most.Of(title, false) == title) && most.Refused({320, 180}) && (most.Of(title, false) == Size {240, 134}));
+	CHECK(most.Refused({240, 134}) && most.Refused({180, 100}) && !most.Refused({134, 74})); // no picture is better
+	most = {};
+	CHECK(most.Refused({1280, 720}));
+	most.Made();
+	CHECK((most.Of(title, false) == Size {960, 540}) && (most.Of({640, 360}, false) == Size {640, 360}) && most.Refused({960, 540}) && most.Refused({720, 404}) && !most.Refused({540, 303}));
 }
 
 void HowOften() {
