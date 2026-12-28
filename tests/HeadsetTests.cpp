@@ -36,12 +36,17 @@ static int  g_pad_steps = 0;
 
 namespace Libs::Link {
 bool                                On() { return g_link_on; }
-Vr::LinkStatus                      Status() { return {Vr::LinkStatus::Kind::Ready, {}}; }
+static bool                         g_link_missing = false; // asked for, in a build without it (linkOff.cpp)
+Vr::LinkStatus                      Status() {
+    using Kind = Vr::LinkStatus::Kind;
+    return g_link_on ? Vr::LinkStatus {Kind::Ready, {}} : g_link_missing ? Vr::LinkStatus {Kind::NotRunning, "Not in this build"} : Vr::LinkStatus {};
+}
 std::shared_ptr<Vr::HeadsetOverlay> Overlay() { return nullptr; }
 } // namespace Libs::Link
 namespace Libs::Vr {
 namespace AppLink {
 bool       Asked() { return g_app_link; }
+void       SayLeftOut() {}
 void       Start(Graphics::GraphicContext&) {}
 void       Stop() {}
 LinkStatus Status() { return {LinkStatus::Kind::Connected, "the old one"}; }
@@ -158,6 +163,12 @@ void SideBySide() {
 	g_link_on = true;
 	CHECK(Vr::GetLinkStatus().kind == Vr::LinkStatus::Kind::Ready && Vr::HeadsetMayCome());
 	g_app_link = g_link_on = false;
+	// A build without KytyLink says so, unless the app before it is there.
+	Libs::Link::g_link_missing = true;
+	CHECK(Vr::GetLinkStatus().text == "Not in this build");
+	g_app_link = true;
+	CHECK(Vr::GetLinkStatus().text == "the old one");
+	g_app_link = Libs::Link::g_link_missing = false;
 }
 
 int Threads() {

@@ -172,7 +172,7 @@ static void MountAppOverlay(const std::filesystem::path& app0_dir, const std::fi
 // title was started with says whether it supports VR: a second one (LoadExec) goes on with what the first had, and with the headset unplugged if it was.
 static void StartVr(const Config::ConfigOptions& cfg, const std::filesystem::path& title, bool second) {
 	Config::SetVrEnabled(Libs::Vr::HeadsetMayCome() && Loader::VrForStart(cfg, title)); // (in this order: with nothing of VR open the executable is not read for it)
-	if (second && (cfg.vr_enabled || cfg.vr_if_supported)) {
+	if (second && (cfg.vr_enabled || cfg.vr_if_supported)) { // (also when no headset can come: the menu's row says it of the title, and this executable may not name the library)
 		Loader::SetTitleSupportsVr(Loader::SupportsVr(title).value_or(false));
 	}
 	if (Config::VrEnabled() && std::getenv(Libs::Vr::UnpluggedVariable) != nullptr) {

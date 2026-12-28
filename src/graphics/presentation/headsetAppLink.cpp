@@ -556,6 +556,12 @@ bool Asked() {
 	return !Libs::Link::On() && AskedLink().asked;
 }
 
+void SayLeftOut() {
+	if (Libs::Link::On() && AskedLink().asked) {
+		Log::WriteToConsoleAndLog(fmt::format("headset link: off: KytyLink is on, and only one of the two runs: KYTY_VR_LINK={} is left out\n", std::getenv("KYTY_VR_LINK")));
+	}
+}
+
 void Start(GraphicContext& graphics) {
 	const auto  port = AskedLink().port;
 	std::string why  = fmt::format("KYTY_VR_LINK={} is no port", std::getenv("KYTY_VR_LINK"));

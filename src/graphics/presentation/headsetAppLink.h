@@ -12,6 +12,7 @@ struct GraphicContext;
 namespace Libs::Vr::AppLink {
 
 [[nodiscard]] bool Asked(); // KYTY_VR_LINK, and KytyLink is off
+void               SayLeftOut(); // in the log, when both are asked for
 void               Start(Graphics::GraphicContext& graphics);
 void               Stop();
 [[nodiscard]] LinkStatus Status(); // for the menu

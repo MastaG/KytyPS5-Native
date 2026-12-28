@@ -99,6 +99,8 @@ void HeadsetStart(Graphics::GraphicContext& graphics) {
 	}
 	if (AppLink::Asked()) {
 		AppLink::Start(graphics);
+	} else {
+		AppLink::SayLeftOut();
 	}
 }
 
@@ -108,7 +110,7 @@ void HeadsetStop() {
 }
 
 LinkStatus GetLinkStatus() {
-	return Libs::Link::On() ? Libs::Link::Status() : Config::VrEnabled() && AppLink::Asked() ? AppLink::Status() : LinkStatus {};
+	return !Libs::Link::On() && Config::VrEnabled() && AppLink::Asked() ? AppLink::Status() : Libs::Link::Status(); // (which also says that a build has no KytyLink)
 }
 
 // ---- For the sources
