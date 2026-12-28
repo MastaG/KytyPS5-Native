@@ -149,6 +149,7 @@ struct MenuState {
 	int  ret       = 0;     // PadPick: the mapping page's focused row to go back to
 	int  what      = 0;     // DeckyAsk: 0 install the shipped plugin, 1 restore the backup
 	std::string device = {}; // UnpairAsk: LinkedDevice::id
+	bool from_list     = false; // TurnAwayAsk: from the page LinkedDevices, which comes back after it
 };
 
 std::mutex            g_mutex;
@@ -3345,13 +3346,6 @@ void V2PairDeviceRow(V2Page& p, const Libs::Link::NewDevices& now) {
 		r.activate    = [on] { Libs::Link::LetAsk(!on); };
 	}
 	p.rows.push_back(std::move(r));
-	if (!now.code.empty()) {
-		V2Row t;
-		t.label    = "Turn away";
-		t.value    = now.device.empty() ? "No name" : now.device;
-		t.activate = [] { Libs::Link::TurnAway(); };
-		p.rows.push_back(std::move(t));
-	}
 }
 
 // KytyLink's row opens it.
@@ -3376,6 +3370,17 @@ void V2LinkedDeviceRows(V2Page& p) {
 		}
 		p.rows.push_back(std::move(r));
 	}
+	if (!now.code.empty()) { // Last: it comes and goes by itself, and the focus is the row's number. And it asks: whoever is turned away waits for ten minutes.
+		V2Row t;
+		t.label    = "Turn away";
+		t.value    = now.device.empty() ? "No name" : now.device;
+		t.activate = [] {
+			MenuState s {Page::TurnAwayAsk};
+			s.from_list = true;
+			SetState(s);
+		};
+		p.rows.push_back(std::move(t));
+	}
 	if (list.empty()) p.status.emplace_back("No devices");
 	if (now.unsaved) p.status.emplace_back("Unpair not saved"); // (tried again and again until it is)
 	if (now.secret) p.status.emplace_back("Secret file in use");
@@ -3395,15 +3400,15 @@ void V2UnpairAsk(V2Page& p, const std::string& id) {
 	};
 }
 
-// What the PS button opens while a code is on the TV.
-void V2TurnAwayAsk(V2Page& p) {
+// What the PS button opens while a code is on the TV, and the row "Turn away".
+void V2TurnAwayAsk(V2Page& p, bool from_list) {
 	const auto now = Libs::Link::GetNewDevices();
 	p.title        = "Turn away?";
 	p.header.push_back(now.device.empty() ? "No name" : now.device);
-	p.prompts   = {{V2Icon::Cross, "Turn away"}, {V2Icon::Circle, "Menu"}};
-	p.on_accept = [] {
+	p.prompts   = {{V2Icon::Cross, "Turn away"}, {V2Icon::Circle, from_list ? "Cancel" : "Menu"}};
+	p.on_accept = [from_list] {
 		Libs::Link::TurnAway();
-		SetState({});
+		SetState(from_list ? MenuState {Page::LinkedDevices} : MenuState {});
 	};
 }
 
@@ -3412,9 +3417,10 @@ MenuState V2FirstPage() {
 	return {Libs::Link::g_code_shown ? Page::TurnAwayAsk : Page::Main, 0};
 }
 
-// Its question goes with the code: the game has the buttons again.
+// Its question goes with the code: the game has the buttons again, or the list is back.
 void TurnAwayTick() {
-	if (GameMenuOpen() && !Libs::Link::g_code_shown && GetState().page == Page::TurnAwayAsk) SetState({});
+	if (!GameMenuOpen() || Libs::Link::g_code_shown) return;
+	if (const auto now = GetState(); now.page == Page::TurnAwayAsk) SetState(now.from_list ? MenuState {Page::LinkedDevices} : MenuState {});
 }
 
 // The Console tab mixes rows kept for this game with rows for every game: a heading over each group says which.
@@ -3748,7 +3754,7 @@ V2Page V2Build(const MenuState& state) {
 		case Page::HdrAdjust: V2HdrRows(p); break;
 		case Page::LinkedDevices: V2LinkedDeviceRows(p); break;
 		case Page::UnpairAsk: V2UnpairAsk(p, state.device); break;
-		case Page::TurnAwayAsk: V2TurnAwayAsk(p); break;
+		case Page::TurnAwayAsk: V2TurnAwayAsk(p, state.from_list); break;
 		case Page::DeckyAsk: {
 			namespace DB     = DeckyBundle;
 			const DB::Status s = DB::Get();
@@ -3923,7 +3929,7 @@ void V2Back(const MenuState& state) {
 		case Page::HdrAdjust:
 		case Page::LinkedDevices: SetState(V2SettingsState(static_cast<int>(V2Tab::Console))); break;
 		case Page::UnpairAsk: SetState({Page::LinkedDevices}); break;
-		case Page::TurnAwayAsk: SetState({Page::Main, 0}); break;
+		case Page::TurnAwayAsk: SetState({state.from_list ? Page::LinkedDevices : Page::Main, 0}); break;
 		case Page::Pad: {
 			const PadRows rows = ReadPadRows();
 			MenuState     s    = V2SettingsState(state.tab);

@@ -345,8 +345,33 @@ static void PairDevice() {
 
 	g_new = {.may = May::Now, .code = "123456", .device = "Phone"};
 	CHECK(row(1).label == "Turn away" && row(1).value == "Phone" && g_turned_away == 0);
-	row(1).activate();
-	CHECK(g_turned_away == 1);
+	// The code comes while the player is about to unpair a device: Cross still means that one, and nobody is turned away by it.
+	g_devices                = {{.id = "aa", .name = "One", .days = 1}, {.id = "bb", .name = "Two", .days = 2}};
+	Libs::Link::g_code_shown = true;
+	g_new.code.clear();
+	for (int focus: {1, 2}) {
+		SetState({Page::LinkedDevices, focus});
+		g_new.code = "123456";
+		CHECK(V2Navigate(0, 0, true, false) && GetState().page == Page::UnpairAsk && GetState().device == (focus == 1 ? "aa" : "bb") && g_turned_away == 0);
+		g_new.code.clear();
+	}
+	// It is the last one, one press up from the first, and asks. No: the list again.
+	g_new.code = "123456";
+	SetState({Page::LinkedDevices});
+	CHECK(V2Navigate(-1, 0, false, false) && GetState().selected == 3);
+	CHECK(V2Navigate(0, 0, true, false) && GetState().page == Page::TurnAwayAsk && g_turned_away == 0);
+	CHECK(V2Build(GetState()).prompts[1].label == "Cancel");
+	CHECK(V2Navigate(0, 0, false, true) && GetState().page == Page::LinkedDevices && g_turned_away == 0);
+	(void)V2Navigate(-1, 0, false, false);
+	(void)V2Navigate(0, 0, true, false);
+	CHECK(V2Navigate(0, 0, true, false) && GetState().page == Page::LinkedDevices && g_turned_away == 1);
+	(void)V2Navigate(-1, 0, false, false);
+	(void)V2Navigate(0, 0, true, false);
+	Libs::Link::g_code_shown = false; // the code goes while it asks
+	TurnAwayTick();
+	CHECK(GetState().page == Page::LinkedDevices);
+	SetState({});
+	g_devices = {};
 
 	// While the menu is closed the button that opens it asks that first (that button's way here: link_host_tests).
 	CHECK(V2FirstPage().page == Page::Main);
@@ -491,7 +516,7 @@ static void Pictures(const char* folder) {
 		ask.device = "cc";
 		(void)picture(w, h, ask, "unpair");
 		g_new = {.may = May::Now, .code = "482917", .device = "Tablet"};
-		(void)picture(w, h, {Page::LinkedDevices, 1}, "devices-code");
+		(void)picture(w, h, {Page::LinkedDevices, 5}, "devices-code");
 		(void)picture(w, h, {Page::TurnAwayAsk}, "turn-away");
 		const auto card = picture(w, h, {}, "code");
 		Controller::g_used_last = true;

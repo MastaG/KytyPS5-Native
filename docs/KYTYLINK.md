@@ -58,7 +58,7 @@ time, then two, four, eight and ten, so that nobody can guess; a right code, or 
 A code that is on the TV when the time ends stays as long as it is good (two minutes), and after a wrong one the app gets the next one.
 
 **The name under the code is what the device calls itself**, and a stranger can call himself anything. So it has a place of its own, away from the digits, with 24 characters and three
-digits at most. If it is not your device: the PS button (or Share and Options together, F10; Menu and View in a headset), **Turn away**. That device is then not heard for ten
+digits at most. If it is not your device: the PS button (or Share and Options together, F10; Menu and View in a headset), **Turn away**; in "Linked devices" it is the last row while a code is there, and asks first. That device is then not heard for ten
 minutes, and "Pair device" is closed: the same one could ask again by another address, which nobody can tell from another device. Open it again for your own.
 
 **Linked devices** has the one that is connected first, and when each of the others was there last. Cross unpairs one after a question: its connection ends, and it does not get in again
