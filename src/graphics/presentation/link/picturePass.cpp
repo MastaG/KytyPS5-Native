@@ -3,6 +3,7 @@
 #include "gpu_blit_shaders/gpu_blit_fs_triangle_spv.h"
 #include "gpu_blit_shaders/gpu_link_picture_spv.h"
 #include "graphics/host_gpu/renderer/image/imageInfo.h"
+#include "graphics/presentation/link/coder.h"
 
 #include <array>
 
@@ -20,7 +21,7 @@ struct Push { // as in the shader
 
 } // namespace
 
-PicturePass::PicturePass(GraphicContext& graphics): m_graphics(graphics) {
+PicturePass::PicturePass(GraphicContext& graphics, bool hdr): m_graphics(graphics), m_hdr(hdr) {
 	const auto            device = graphics.device;
 	bool                  ok     = true; // (without memory for it the app goes, and the title stays)
 	vk::SamplerCreateInfo sampler {};
@@ -79,7 +80,7 @@ PicturePass::PicturePass(GraphicContext& graphics): m_graphics(graphics) {
 	vk::PipelineDynamicStateCreateInfo dynamic {};
 	dynamic.dynamicStateCount = static_cast<uint32_t>(dynamic_states.size());
 	dynamic.pDynamicStates    = dynamic_states.data();
-	const vk::Format                format = FORMAT;
+	const vk::Format                format = Coder::Format(hdr);
 	vk::PipelineRenderingCreateInfo rendering {};
 	rendering.colorAttachmentCount    = 1;
 	rendering.pColorAttachmentFormats = &format;
@@ -130,7 +131,7 @@ void PicturePass::Draw(vk::CommandBuffer command, const Source* source, vk::Imag
 		write.descriptorType  = vk::DescriptorType::eCombinedImageSampler;
 		write.pImageInfo      = &image;
 		command.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, m_layout, 0, 1, &write);
-		const Push push {.flags  = source->flags | HdrToSdrFlag(),
+		const Push push {.flags  = source->flags | HdrToSdrFlag() | (m_hdr ? 2u : 0u),
 		                 .taps_x = Taps(source->size.width, shown.width),
 		                 .taps_y = Taps(source->size.height, shown.height),
 		                 .step_x = 1.0f / static_cast<float>(shown.width),

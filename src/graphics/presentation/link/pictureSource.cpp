@@ -85,7 +85,10 @@ bool PictureSource::AsksForScreen() const {
 KytyLink::HostOffer PictureSource::Offer() {
 	std::lock_guard     lock(m_offer_mutex);
 	const auto          screen = RoundedUp(m_most.Of(m_screen, false), false), eyes = RoundedUp(m_most.Of(m_eyes, true), true);
-	KytyLink::HostOffer offer {.width = screen.width, .height = screen.height, .eyes_width = eyes.width, .eyes_height = eyes.height, .rate = m_rate};
+	// (the pictures for a headset are made with 8 bits, in SDR: docs/VR.md)
+	const bool          hdr = m_settings.hdr && m_screen_hdr && m_eyes == Size {};
+	KytyLink::HostOffer offer {.width = screen.width, .height = screen.height, .eyes_width = eyes.width, .eyes_height = eyes.height,
+	                           .colour = hdr ? KytyLink::Colour::Hdr10 : KytyLink::Colour::Sdr709, .rate = m_rate};
 	if (!m_settings.sound) {
 		offer.sound.reset();
 	}
@@ -99,12 +102,12 @@ void PictureSource::Say() {
 
 // ---- The threads that draw
 
-// A free image of the size that is wanted; null: not now.
+// A free image of the size and colour that is wanted; null: not now.
 PictureSource::Slot* PictureSource::Take(const KytyLink::PictureWanted& wanted, MasterSemaphore& semaphore) {
-	const Size size {wanted.width, wanted.height};
-	if (m_made != size) {
-		if (m_need != size && m_refused != size) {
-			m_need = size;
+	const Kind kind {{wanted.width, wanted.height}, wanted.colour == KytyLink::Colour::Hdr10};
+	if (m_made != kind) {
+		if (m_need != kind && m_refused != kind) {
+			m_need = kind;
 			m_news.notify_all();
 		}
 		return nullptr;
@@ -125,8 +128,8 @@ PictureSource::Slot* PictureSource::Take(const KytyLink::PictureWanted& wanted, 
 		slot.facts              = {};
 		slot.facts.frame        = ++m_number;
 		slot.facts.colour       = wanted.colour;
-		slot.facts.coded_width  = m_made.width;
-		slot.facts.coded_height = m_made.height;
+		slot.facts.coded_width  = m_made.size.width;
+		slot.facts.coded_height = m_made.size.height;
 		return &slot;
 	}
 	m_missed++; // (all three are with the coder or on their way to it)
@@ -159,8 +162,10 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 		const uint32_t rate = m_screen_rate.Step(now);
 		if (!EyesNow()) {
 			std::unique_lock lock(m_offer_mutex);
-			const bool       other = m_screen != from || m_rate != rate;
+			const bool       hdr   = main.blank ? m_screen_hdr : main.IsHdr(); // (black has no colour of its own: as on the TV)
+			const bool       other = m_screen != from || m_screen_hdr != hdr || m_rate != rate;
 			m_screen               = from;
+			m_screen_hdr           = hdr;
 			m_rate                 = rate;
 			lock.unlock();
 			if (other) {
@@ -183,7 +188,8 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	}
 	slot->ready_us   = now;
 	const auto cmd   = command.Handle();
-	const Size shown = FitInside(from, m_made, false);
+	const Size shown = FitInside(from, m_made.size, false);
+	const bool hdr   = m_made.hdr;
 	main.EnsureView(m_graphics);
 	main.Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	Begin(cmd, *slot);
@@ -191,14 +197,14 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 		Turn(cmd, slot->image.image, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentWrite, DRAWN);
 	};
 	bool drawn = false;
-	if (PostFx::Active() && m_effects && !VideoOutSourceNeedsDraw(main.source_flags, false)) {
-		// As on an SDR TV. (On an HDR one the title's PQ values go through it. Here they have become SDR by then, so an HDR picture goes out without.)
+	if (PostFx::Active() && m_effects && main.IsHdr() == hdr && !VideoOutSourceNeedsDraw(main.source_flags, hdr)) {
+		// As on a TV of that kind: in HDR the title's PQ values go through it. When the app gets SDR of an HDR picture it goes out without.
 		if (m_postfx == nullptr) {
 			m_postfx = std::make_unique<PostFxPass>(m_graphics);
 		}
-		m_pass->Draw(cmd, nullptr, slot->view, m_made, shown, true);
+		m_pass->Draw(cmd, nullptr, slot->view, m_made.size, shown, true);
 		drawn_so_far();
-		drawn = m_postfx->Record(cmd, main.view, {from.width, from.height}, false, slot->view, PicturePass::FORMAT, {m_made.width, m_made.height}, {{0, 0}, {shown.width, shown.height}});
+		drawn = m_postfx->Record(cmd, main.view, {from.width, from.height}, hdr, slot->view, Coder::Format(hdr), {m_made.size.width, m_made.size.height}, {{0, 0}, {shown.width, shown.height}});
 		if (!drawn) {
 			m_effects = false;
 			Log::WriteToConsoleAndLog("KytyLink: no memory for the effects of the Picture tab: the app gets its pictures without\n");
@@ -206,7 +212,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	}
 	if (!drawn) {
 		const PicturePass::Source source {main.view, from, main.source_flags | 16u};
-		m_pass->Draw(cmd, &source, slot->view, m_made, shown, true);
+		m_pass->Draw(cmd, &source, slot->view, m_made.size, shown, true);
 	}
 	if (over.frame != nullptr) {
 		auto& layer = *over.frame;
@@ -214,7 +220,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 		layer.Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 		drawn_so_far();
 		const PicturePass::Source source {layer.view, {layer.image.extent.width, layer.image.extent.height}, layer.source_flags | (over.premultiplied_alpha ? 1u : 0u)};
-		m_pass->Draw(cmd, &source, slot->view, m_made, shown, false);
+		m_pass->Draw(cmd, &source, slot->view, m_made.size, shown, false);
 	}
 	slot->facts.flat_width  = shown.width;
 	slot->facts.flat_height = shown.height;
@@ -257,16 +263,16 @@ void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool f
 	auto&      f   = slot->facts;
 	if (frame == nullptr) {
 		Begin(cmd, *slot);
-		m_pass->Draw(cmd, nullptr, slot->view, m_made, m_made, true);
-		(flat ? f.flat_width : f.eye_width)   = flat ? m_made.width : m_made.width / 2;
-		(flat ? f.flat_height : f.eye_height) = m_made.height;
+		m_pass->Draw(cmd, nullptr, slot->view, m_made.size, m_made.size, true);
+		(flat ? f.flat_width : f.eye_width)   = flat ? m_made.size.width : m_made.size.width / 2;
+		(flat ? f.flat_height : f.eye_height) = m_made.size.height;
 	} else {
-		const Size shown = FitInside(from, m_made, !flat);
+		const Size shown = FitInside(from, m_made.size, !flat);
 		frame->EnsureView(m_graphics);
 		frame->Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 		Begin(cmd, *slot);
 		const PicturePass::Source source {frame->view, from, frame->source_flags | 16u};
-		m_pass->Draw(cmd, &source, slot->view, m_made, shown, true);
+		m_pass->Draw(cmd, &source, slot->view, m_made.size, shown, true);
 		(flat ? f.flat_width : f.eye_width)   = flat ? shown.width : shown.width / 2;
 		(flat ? f.flat_height : f.eye_height) = shown.height;
 		if (!flat && drawn.tables != nullptr) {
@@ -337,17 +343,24 @@ void PictureSource::FreeViews() {
 	}
 }
 
-PictureSource::Served PictureSource::MakeImages(Size size, std::string& why) {
+PictureSource::Served PictureSource::MakeImages(const Kind& kind, std::string& why) {
+	const Size size = kind.size;
+	if (!Rest()) {
+		return Served::Nothing; // (it is wanted again)
+	}
+	if (m_pass == nullptr || m_pass->Hdr() != kind.hdr) { // (nobody draws with these now: there are no images)
+		auto            pass = std::make_unique<PicturePass>(m_graphics, kind.hdr);
+		std::lock_guard lock(m_mutex);
+		m_postfx.reset();
+		m_pass.swap(pass);
+	}
 	if (!m_pass->IsRight()) {
 		why = "No memory for the pictures";
 		return Served::NoRoom;
 	}
-	if (!Rest()) {
-		return Served::Nothing; // (it is wanted again)
-	}
 	FreeViews();
 	std::string lack; // (`why` is for the app that goes: smaller ones may do)
-	const auto  made = m_coder.Make(size.width, size.height, Images(), lack);
+	const auto  made = m_coder.Make(size.width, size.height, kind.hdr, Images(), lack);
 	if (made == Coder::Made::Cannot) {
 		why = lack;
 		return Served::CannotCode;
@@ -357,19 +370,19 @@ PictureSource::Served PictureSource::MakeImages(Size size, std::string& why) {
 		vk::ImageViewCreateInfo view {};
 		view.image            = m_slots[i].image.image;
 		view.viewType         = vk::ImageViewType::e2D;
-		view.format           = PicturePass::FORMAT;
+		view.format           = Coder::Format(kind.hdr);
 		view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
 		ok                    = m_graphics.device.createImageView(&view, nullptr, &m_slots[i].view) == vk::Result::eSuccess;
 	}
 	{
 		std::lock_guard lock(m_mutex), offered(m_offer_mutex);
 		if (ok) {
-			m_made = size;
+			m_made = kind;
 			m_ask.Wish();
 			m_most.Made();
 			return Served::Nothing;
 		}
-		m_refused = size;
+		m_refused = kind;
 		if (!m_most.Refused(size)) {
 			why = lack.empty() ? "No memory for the pictures" : lack;
 			return Served::NoRoom;
@@ -381,9 +394,6 @@ PictureSource::Served PictureSource::MakeImages(Size size, std::string& why) {
 }
 
 void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const KytyLink::Agreement& agreed) {
-	if (m_pass == nullptr) {
-		m_pass = std::make_unique<PicturePass>(m_graphics);
-	}
 	m_connection = connection;
 	m_failed     = 0;
 	m_sent_at    = NowUs();
@@ -397,7 +407,7 @@ void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const
 		std::lock_guard lock(m_mutex), offered(m_offer_mutex);
 		m_most        = {};
 		m_refused     = {};
-		m_need        = {agreed.width, agreed.height};
+		m_need        = {{agreed.width, agreed.height}, agreed.colour == KytyLink::Colour::Hdr10};
 		m_screen_done = m_screen_asked = 0;
 		m_effects     = true;
 		m_open        = true;
@@ -406,7 +416,7 @@ void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const
 }
 
 PictureSource::Served PictureSource::Serve(std::string& why) {
-	Size need;
+	Kind need;
 	int  index = -1;
 	if (const auto now = NowUs(); now - m_missed_from >= 1000000) {
 		const uint64_t missed = m_missed;
@@ -415,10 +425,10 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 	}
 	{
 		std::unique_lock lock(m_mutex);
-		m_news.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_wake || m_need != Size {} || m_latest >= 0; });
+		m_news.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_wake || m_need != Kind {} || m_latest >= 0; });
 		m_wake = false;
 		need   = std::exchange(m_need, {});
-		if (need == Size {}) {
+		if (need == Kind {}) {
 			index = m_held = std::exchange(m_latest, -1);
 		}
 	}
@@ -431,7 +441,7 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 			m_ask.Wish();
 		}
 	}
-	if (need != Size {}) {
+	if (need != Kind {}) {
 		return MakeImages(need, why);
 	}
 	if (index < 0) {

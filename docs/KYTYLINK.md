@@ -25,8 +25,11 @@ at the new one some seconds later, or as soon as the connected app has gone. Pic
 
 ## What is sent
 
-- The picture as an SDR TV gets it, without Kyty's overlay, at the size that the app asks for and never larger than it is. HDR titles are turned into SDR as for an
-  SDR TV (white at 203 nits, levels for gamma 2.2; `KYTY_HDR_TO_SDR=former` is the darker way of before), without the effects of the Picture tab. Never more than the app or the network takes: then pictures are smaller in bytes, or left out.
+- The picture as the TV gets it, without Kyty's overlay, at the size that the app asks for and never larger than it is. Never more than the app or the network takes: then pictures are smaller in bytes, or left out.
+- **HDR**: an app whose screen shows HDR gets an HDR title's picture as it is, 10 bits in PQ, with the effects of the Picture tab as on an HDR TV. When the title changes between HDR and
+  SDR, or the app's window its screen, the pictures follow without a new connection. It takes a quarter more bits. Made smaller, it is the light that is averaged, so that glints stay
+  as bright. All other apps get SDR: made as for an SDR TV (white at 203 nits, levels for gamma 2.2; `KYTY_HDR_TO_SDR=former` is the darker way of before), without the effects of the
+  Picture tab. Both eyes of a title in VR are SDR. **Not looked at on an HDR screen yet**, and not run on the BC-250's GPU.
 - While an app is shown the TV's picture, flips do not go to the display directly (`KYTY_DIRECT_PRESENT`), because Kyty has to have them.
 - The sound; this machine is silent meanwhile unless **TV sound** says otherwise. With a headset: while it is worn.
 - Kyty's menu, messages, a title's dialogs and keyboard, over the picture.
@@ -143,6 +146,7 @@ kytylink --secret FILE --connect ADDRESS      # on the other device
 | `KYTY_KYTYLINK_SOUND=0` | the sound stays at the BC-250 |
 | `KYTY_KYTYLINK_MENU=0` | Kyty's menu and dialogs on the TV only, for the BC-250's own controllers |
 | `KYTY_KYTYLINK_EYES=0` | a headset is shown the TV's picture, also in VR |
+| `KYTY_KYTYLINK_HDR=0` | an app gets SDR of an HDR title, also when its screen shows HDR |
 | `KYTY_KYTYLINK_PADS=0` | the app's controllers, a headset's too, do nothing |
 | `KYTY_KYTYLINK_PORT=<port>` | another port, 1024 to 65535; anything else and KytyLink does not run, "Wrong KYTY_KYTYLINK_PORT" |
 | `KYTY_KYTYLINK_AT=<address>` | test: listens there and nowhere else, for instance at `127.0.0.1`, and is not to be found |

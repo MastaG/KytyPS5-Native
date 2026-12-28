@@ -6,15 +6,14 @@
 
 namespace Libs::Link {
 
-// Draws a picture of the title's into one for the app: smaller, when the app's screen is, and in SDR, as an SDR TV is given it (the presentation's shader,
-// gpu_video_out_overlay.frag, which takes the mean of all that falls on a pixel here).
+// Draws a picture of the title's into one for the app: smaller, when the app's screen is, and as an SDR TV is given it, or with `hdr` as one in HDR: PQ stays as it is
+// and SDR has its white at 250 nits (the presentation's shader, gpu_video_out_overlay.frag, which takes the mean of all that falls on a pixel here).
 class PicturePass {
 public:
-	static constexpr vk::Format FORMAT = vk::Format::eR8G8B8A8Unorm;
-
-	explicit PicturePass(Graphics::GraphicContext& graphics);
+	PicturePass(Graphics::GraphicContext& graphics, bool hdr);
 	~PicturePass(); // (the GPU has done with it)
 	KYTY_CLASS_NO_COPY(PicturePass);
+	[[nodiscard]] bool Hdr() const { return m_hdr; }
 	[[nodiscard]] bool IsRight() const { return m_pipeline != nullptr; } // false: there was no memory for it, and it cannot draw
 
 	struct Source {
@@ -28,6 +27,7 @@ public:
 
 private:
 	Graphics::GraphicContext& m_graphics;
+	const bool                m_hdr;
 	vk::Sampler               m_sampler;
 	vk::DescriptorSetLayout   m_set;
 	vk::PipelineLayout        m_layout;

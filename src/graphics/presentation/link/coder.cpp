@@ -80,6 +80,7 @@ struct Coder::Parts {
 	pyrowave_encoder             encoder = nullptr;
 	std::array<Slot, SLOTS>      slots;
 	uint32_t                     width = 0, height = 0;
+	bool                         hdr = false;
 	std::vector<pyrowave_packet> packets;
 };
 
@@ -92,8 +93,8 @@ bool Coder::IsThere(std::string& why) {
 	return access(BesideTheEmulator().c_str(), R_OK) == 0 || library.Load(why);
 }
 
-Coder::Made Coder::Make(uint32_t width, uint32_t height, const Images& images, std::string& why) {
-	if (m->encoder != nullptr && m->width == width && m->height == height) {
+Coder::Made Coder::Make(uint32_t width, uint32_t height, bool hdr, const Images& images, std::string& why) {
+	if (m->encoder != nullptr && m->width == width && m->height == height && m->hdr == hdr) {
 		return Made::Yes;
 	}
 	Free(images);
@@ -108,6 +109,7 @@ Coder::Made Coder::Make(uint32_t width, uint32_t height, const Images& images, s
 		}
 		(void)m->library.device_set_queue_type(m->device, VK_QUEUE_COMPUTE_BIT); // beside the title's work
 	}
+	m->hdr = hdr; // (another colour takes another encoder as well: PyroWave keeps to the planes of its first picture)
 	const pyrowave_encoder_create_info create {m->device, static_cast<int>(width), static_cast<int>(height), PYROWAVE_CHROMA_SUBSAMPLING_420};
 	Made                               made = Made::Yes;
 	for (int i = 0; i < SLOTS && made == Made::Yes; i++) {
@@ -135,7 +137,7 @@ Coder::Made Coder::MakeImage(int slot, uint32_t width, uint32_t height, Graphics
 	vk::ImageCreateInfo info {};
 	info.pNext       = &external;
 	info.imageType   = vk::ImageType::e2D;
-	info.format      = vk::Format::eR8G8B8A8Unorm;
+	info.format      = Format(m->hdr);
 	info.extent      = vk::Extent3D {width, height, 1};
 	info.mipLevels   = 1;
 	info.arrayLayers = 1;
@@ -210,9 +212,9 @@ bool Coder::Code(int slot, uint32_t bytes, uint32_t most_packet, KytyLink::Coder
 	    library.image_get_image_view(m->slots[static_cast<size_t>(slot)].shared, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_USAGE_SAMPLED_BIT, &from.view) != PYROWAVE_SUCCESS) {
 		return false;
 	}
-	from.input_color_space         = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR; // the same on both sides: only to Y'CbCr, BT.709
-	from.output_color_space        = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
-	from.intermediate_plane_format = VK_FORMAT_R8_UNORM;
+	// The same on both sides: only to Y'CbCr, by BT.709 or BT.2020. PQ's numbers stay as they are.
+	from.input_color_space = from.output_color_space = m->hdr ? VK_COLOR_SPACE_HDR10_ST2084_EXT : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+	from.intermediate_plane_format = m->hdr ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM;
 	from.ycbcr_chroma_midpoint     = 0.5f;
 	from.force_linear_filtering    = true;
 	from.skip_dither               = true;

@@ -30,9 +30,11 @@ public:
 		NoRoom, // there is no memory for them: smaller ones may do
 		Cannot  // no library, none that works with this GPU, or a failure that has nothing to do with their size
 	};
+	// What the pictures are drawn into: 8 bits in SDR; in HDR 10, for PQ. Both take 32 bits a pixel, and every GPU draws, reads and mixes both.
+	[[nodiscard]] static constexpr vk::Format Format(bool hdr) { return hdr ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm; }
 	// Images for coded pictures of this size (both even), and the coder's device when there is none. What was in `images` goes: the caller has made sure that
 	// it is not in use any more. When not Yes there are no images, and `why` says what is lacking.
-	Made Make(uint32_t width, uint32_t height, const Images& images, std::string& why);
+	Made Make(uint32_t width, uint32_t height, bool hdr, const Images& images, std::string& why);
 	// Codes the picture in image `slot`, whose pixels are complete, into at most `bytes`, in packets of `most_packet` where that is possible. `out` points into
 	// this object until the next call.
 	bool Code(int slot, uint32_t bytes, uint32_t most_packet, KytyLink::CoderOutput& out);

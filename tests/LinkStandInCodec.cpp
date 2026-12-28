@@ -44,6 +44,7 @@ struct pyrowave_image_opaque {
 	VkImage         image  = VK_NULL_HANDLE;
 	VkDeviceMemory  memory = VK_NULL_HANDLE;
 	uint32_t        width = 0, height = 0;
+	VkFormat        format = VK_FORMAT_UNDEFINED;
 };
 
 struct pyrowave_encoder_opaque {
@@ -55,6 +56,7 @@ struct pyrowave_encoder_opaque {
 	uint32_t                    step   = 8;
 	std::vector<StandIn::Place> places; // one for each packet
 	size_t                      boundary = 0;
+	VkFormat                    plane    = VK_FORMAT_UNDEFINED;
 };
 
 EXPORTED int pyrowave_stand_in = 1;
@@ -123,7 +125,7 @@ EXPORTED pyrowave_result pyrowave_image_create(const pyrowave_image_create_info*
 	VkExternalMemoryImageCreateInfo external {VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO, nullptr, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT};
 	VkImageCreateInfo               create = *info->image_create_info;
 	create.pNext                           = &external;
-	auto* image                            = new pyrowave_image_opaque {v, VK_NULL_HANDLE, VK_NULL_HANDLE, create.extent.width, create.extent.height};
+	auto* image                            = new pyrowave_image_opaque {v, VK_NULL_HANDLE, VK_NULL_HANDLE, create.extent.width, create.extent.height, create.format};
 	const int fd                           = static_cast<int>(info->external_handle);
 	if (pyrowave_stand_in_refuses == 1 || v->d.vkCreateImage(v->device, &create, nullptr, &image->image) != VK_SUCCESS) {
 		delete image; // (the descriptor is the caller's still)
@@ -207,6 +209,14 @@ EXPORTED pyrowave_result pyrowave_encoder_encode_gpu_scaled(pyrowave_encoder e, 
 	if (info->view.width != e->width || info->view.height != e->height || acquire->num_images != 1 || acquire->images[0].image->image != info->view.image) {
 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
 	}
+	// It would code anything. What it is told has to be what is in the image, and one coder keeps to the planes of its first picture.
+	const bool hdr   = acquire->images[0].image->format == VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+	const auto space = hdr ? VK_COLOR_SPACE_HDR10_ST2084_EXT : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+	const auto plane = hdr ? VK_FORMAT_R16_UNORM : VK_FORMAT_R8_UNORM;
+	if (info->input_color_space != space || info->output_color_space != space || info->intermediate_plane_format != plane || (e->plane != VK_FORMAT_UNDEFINED && e->plane != plane)) {
+		return PYROWAVE_ERROR_INVALID_ARGUMENT;
+	}
+	e->plane = plane;
 	const VkCommandBufferBeginInfo begin {VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT, nullptr};
 	(void)v->d.vkBeginCommandBuffer(v->command, &begin);
 	VkImageMemoryBarrier take {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};

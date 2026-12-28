@@ -21,6 +21,7 @@ struct Settings {
 	bool        menu  = true;  // KYTY_KYTYLINK_MENU=0: Kyty's menu, messages and dialogs are on the TV only
 	bool        eyes  = true;  // KYTY_KYTYLINK_EYES=0: a headset, too, is shown what the TV shows
 	bool        pads  = true;  // KYTY_KYTYLINK_PADS=0: the app's controllers, a headset's too, do nothing here
+	bool        hdr   = true;  // KYTY_KYTYLINK_HDR=0: the app gets SDR of an HDR title also when its screen shows HDR
 	uint16_t    port  = PORT;  // KYTY_KYTYLINK_PORT
 	std::string wrong;         // "KYTY_KYTYLINK_PORT=80x: ...", when that is no port: then it does not run at all, rather than at one that nobody asked for
 	std::string at;            // KYTY_KYTYLINK_AT=<address without a port>, 127.0.0.1 or ::1 for instance: only there; empty: at this machine's addresses in the home network
@@ -44,6 +45,7 @@ template <typename Env>
 	s.menu  = word("KYTY_KYTYLINK_MENU") != "0";
 	s.eyes  = word("KYTY_KYTYLINK_EYES") != "0";
 	s.pads  = word("KYTY_KYTYLINK_PADS") != "0";
+	s.hdr   = word("KYTY_KYTYLINK_HDR") != "0";
 	s.at    = word("KYTY_KYTYLINK_AT");
 	s.tells_at = word("KYTY_KYTYLINK_TELLS_AT");
 	s.secret   = word("KYTY_KYTYLINK_SECRET");

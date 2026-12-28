@@ -46,6 +46,7 @@
 
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <cmath>
 #include <sstream>
 #include <fstream>
 #include <atomic>
@@ -186,6 +187,7 @@ public:
 	explicit Title(Gpu& gpu): m_gpu(gpu) {}
 
 	std::atomic_bool screen {true}, eyes {false}, flat_eyes {false}, over {false}, hdr {false}, still {false}; // still: the last frame is only drawn when it is asked for
+	std::atomic_bool lines {false}, blank {false}; // in HDR: one bright row in three over the whole picture; or black, as while a title loads
 	std::atomic<uint32_t> width {1920}, height {1080};
 	std::shared_ptr<const Hmd2::SpreadTables> tables;
 	std::atomic<uint64_t> longest_us {0}, drawn {0};
@@ -266,6 +268,45 @@ private:
 			cmd.blitImage(m_small.image, vk::ImageLayout::eTransferSrcOptimal, f.image.image, vk::ImageLayout::eTransferDstOptimal, 1, &blit, vk::Filter::eNearest);
 		}
 	}
+	// The first of each three in the one colour, the others in the other.
+	void Rows(CommandBuffer& command, Presenter::Frame& f, const Colour& first, const Colour& others) {
+		const auto                cmd = command.Handle();
+		vk::ImageSubresourceRange all {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+		std::vector<vk::ImageBlit> rows;
+		for (uint32_t y = 0; y < f.image.extent.height; y += 3) {
+			vk::ImageBlit blit {};
+			blit.srcSubresource = blit.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+			blit.srcOffsets[1]                        = vk::Offset3D {1, 1, 1};
+			blit.dstOffsets[0]                        = vk::Offset3D {0, static_cast<int32_t>(y), 0};
+			blit.dstOffsets[1]                        = vk::Offset3D {static_cast<int32_t>(f.image.extent.width), static_cast<int32_t>(y + 1), 1};
+			rows.push_back(blit);
+		}
+		const auto wait = [&](vk::Image image, vk::ImageLayout from, vk::ImageLayout to) {
+			vk::ImageMemoryBarrier2 b {};
+			b.srcStageMask = b.dstStageMask = vk::PipelineStageFlagBits2::eTransfer;
+			b.srcAccessMask = b.dstAccessMask = vk::AccessFlagBits2::eTransferWrite | vk::AccessFlagBits2::eTransferRead;
+			b.oldLayout                       = from;
+			b.newLayout                       = to;
+			b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			b.image                                       = image;
+			b.subresourceRange                            = all;
+			vk::DependencyInfo d {};
+			d.imageMemoryBarrierCount = 1;
+			d.pImageMemoryBarriers    = &b;
+			cmd.pipelineBarrier2(d);
+		};
+		constexpr auto      TO = vk::ImageLayout::eTransferDstOptimal;
+		vk::ClearColorValue clear {};
+		wait(f.image.image, TO, TO);
+		std::copy(others.begin(), others.end(), clear.float32.begin());
+		cmd.clearColorImage(f.image.image, TO, &clear, 1, &all);
+		wait(f.image.image, TO, TO);
+		std::copy(first.begin(), first.end(), clear.float32.begin());
+		wait(m_small.image, vk::ImageLayout::eUndefined, TO);
+		cmd.clearColorImage(m_small.image, TO, &clear, 1, &all);
+		wait(m_small.image, TO, vk::ImageLayout::eTransferSrcOptimal);
+		cmd.blitImage(m_small.image, vk::ImageLayout::eTransferSrcOptimal, f.image.image, TO, static_cast<uint32_t>(rows.size()), rows.data(), vk::Filter::eNearest);
+	}
 	void Main() {
 		static constexpr std::array<Colour, 4> SDR {Colour {0.8f, 0.2f, 0.2f, 1}, Colour {0.2f, 0.7f, 0.2f, 1}, Colour {0.2f, 0.2f, 0.8f, 1}, Colour {0.5f, 0.5f, 0.5f, 1}};
 		static constexpr std::array<Colour, 4> PQ {Colour {0.5f, 0.5f, 0.5f, 1}, Colour {0.0f, 0.0f, 0.0f, 1}, Colour {0.4f, 0.4f, 0.4f, 1}, Colour {0.3f, 0.3f, 0.3f, 1}};
@@ -299,6 +340,13 @@ private:
 			}
 			auto& command = m_present->BeginCommand();
 			Paint(command, f, width, height, format, hdr ? PQ : SDR);
+			f.blank = blank;
+			if (blank) {
+				f.source_flags = 0;
+			}
+			if (lines) {
+				Rows(command, f, {0.75f, 0.75f, 0.75f, 1}, {0.2f, 0.2f, 0.2f, 1});
+			}
 			const auto before = NowUs();
 			if (screen) {
 				Presenter::Layer layer {nullptr, 1, true};
@@ -467,7 +515,18 @@ public:
 		}
 		if (m_device == nullptr) {
 			const size_t at = (size_t {y / m_step} * ((facts.coded_width + m_step - 1) / m_step) + x / m_step) * 4;
+			if (facts.colour == KytyLink::Colour::Hdr10) {
+				uint32_t all = 0;
+				std::memcpy(&all, &m_y[at], sizeof(all));
+				return {static_cast<float>(all & 0x3ffu) / 1023.0f, static_cast<float>(all >> 10u & 0x3ffu) / 1023.0f, static_cast<float>(all >> 20u & 0x3ffu) / 1023.0f, 1.0f};
+			}
 			return {static_cast<float>(m_y[at]) / 255.0f, static_cast<float>(m_y[at + 1]) / 255.0f, static_cast<float>(m_y[at + 2]) / 255.0f, 1.0f};
+		}
+		if (facts.colour == KytyLink::Colour::Hdr10) {
+			const auto  wide = [](const std::vector<uint8_t>& plane, size_t i) { return static_cast<float>(plane[i * 2] | plane[i * 2 + 1] << 8u) / 65535.0f; };
+			const auto  half = size_t {y / 2} * (facts.coded_width / 2) + x / 2;
+			const float n = wide(m_y, size_t {y} * facts.coded_width + x), cb = wide(m_cb, half) - 0.5f, cr = wide(m_cr, half) - 0.5f, r = n + 1.4746f * cr, b = n + 1.8814f * cb;
+			return {r, (n - 0.2627f * r - 0.0593f * b) / 0.678f, b, 1.0f};
 		}
 		const float l = static_cast<float>(m_y[size_t {y} * facts.coded_width + x]) / 255.0f;
 		const auto  c = [&](const std::vector<uint8_t>& plane) { return (static_cast<float>(plane[size_t {y / 2} * (facts.coded_width / 2) + x / 2]) - 127.5f) / 255.0f; };
@@ -504,21 +563,22 @@ private:
 			CHECK(packet.empty() || decoder_push_packet(decoder, packet.data(), packet.size()) == PYROWAVE_SUCCESS);
 		}
 		CHECK(decoder_decode_is_ready(decoder, true));
-		const size_t w = facts.coded_width, h = facts.coded_height;
-		m_y.resize(w * h);
-		m_cb.resize(w * h / 4);
-		m_cr.resize(w * h / 4);
+		const bool   hdr = facts.colour == KytyLink::Colour::Hdr10; // two bytes each
+		const size_t w = facts.coded_width, h = facts.coded_height, one = hdr ? 2 : 1;
+		m_y.resize(w * h * one);
+		m_cb.resize(w * h / 4 * one);
+		m_cr.resize(w * h / 4 * one);
 		pyrowave_cpu_buffer to {};
 		to.data[0] = m_y.data();
 		to.data[1] = m_cb.data();
 		to.data[2] = m_cr.data();
 		for (size_t i = 0; i < 3; i++) {
-			to.row_stride_in_bytes[i] = i == 0 ? w : w / 2;
-			to.plane_size_in_bytes[i] = i == 0 ? w * h : w * h / 4;
+			to.row_stride_in_bytes[i] = (i == 0 ? w : w / 2) * one;
+			to.plane_size_in_bytes[i] = (i == 0 ? w * h : w * h / 4) * one;
 		}
 		to.width  = static_cast<int>(w);
 		to.height = static_cast<int>(h);
-		to.format = PYROWAVE_CPU_BUFFER_FORMAT_YUV420P;
+		to.format = hdr ? PYROWAVE_CPU_BUFFER_FORMAT_YUV420P16 : PYROWAVE_CPU_BUFFER_FORMAT_YUV420P;
 		CHECK(decoder_decode_cpu_buffer_synchronous(decoder, &to) == PYROWAVE_SUCCESS);
 		decoder_destroy(decoder);
 	}
@@ -541,6 +601,115 @@ bool Near(const Colour& a, const Colour& b, float by = 0.05f) {
 
 bool FourColours(const App& app) {
 	return Near(app.At(0), {0.8f, 0.2f, 0.2f}) && Near(app.At(1), {0.2f, 0.7f, 0.2f}) && Near(app.At(2), {0.2f, 0.2f, 0.8f}) && Near(app.At(3), {0.5f, 0.5f, 0.5f});
+}
+
+// PQ and light, reckoned here once more.
+double PqOf(double nits) {
+	const double p = std::pow(std::clamp(nits / 10000, 0.0, 1.0), 2610.0 / 16384);
+	return std::pow((3424.0 / 4096 + 2413.0 / 128 * p) / (1 + 2392.0 / 128 * p), 2523.0 / 32);
+}
+double NitsOf(double pq) {
+	const double p = std::pow(std::clamp(pq, 0.0, 1.0), 32.0 / 2523);
+	return 10000 * std::pow(std::max(p - 3424.0 / 4096, 0.0) / (2413.0 / 128 - 2392.0 / 128 * p), 16384.0 / 2610);
+}
+Colour Grey(double v) {
+	return {static_cast<float>(v), static_cast<float>(v), static_cast<float>(v), 1.0f};
+}
+// The title's four greys in PQ as they are, or as an SDR screen gets them; and its SDR colours on an HDR screen, of which the grey is enough to know them.
+bool FourInPq(const App& app) {
+	return app.facts.colour == KytyLink::Colour::Hdr10 && Near(app.At(0), Grey(0.5), 0.003f) && Near(app.At(1), Grey(0), 0.003f) && Near(app.At(2), Grey(0.4), 0.003f) && Near(app.At(3), Grey(0.3), 0.003f);
+}
+bool FourMadeSdr(const App& app) {
+	const auto of = [](double pq) { return Grey(std::pow(NitsOf(pq) / 203, 1 / 2.2)); };
+	return app.facts.colour == KytyLink::Colour::Sdr709 && Near(app.At(0), of(0.5), 0.02f) && Near(app.At(1), Grey(0), 0.02f) && Near(app.At(2), of(0.4), 0.02f) && Near(app.At(3), of(0.3), 0.02f);
+}
+bool SdrMadePq(const App& app) {
+	return app.facts.colour == KytyLink::Colour::Hdr10 && Near(app.At(3), Grey(PqOf(250 * std::pow((0.5 + 0.055) / 1.055, 2.4))), 0.006f);
+}
+
+// An app whose screen shows HDR gets an HDR title as it is, and SDR when the title or its screen has only that. Whatever changes, no picture says another colour than it has.
+void InHdr(Gpu& gpu) {
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.hdr = true;
+	title.Begin();
+	App app;
+	app.can.hdr = true;
+	app.Connect();
+	const auto right = [&] {
+		const bool is = FourInPq(app) || FourMadeSdr(app) || SdrMadePq(app) || (app.facts.colour == KytyLink::Colour::Sdr709 && FourColours(app));
+		if (!is) {
+			std::printf("a picture that says %s:", app.facts.colour == KytyLink::Colour::Hdr10 ? "HDR" : "SDR");
+			for (int i = 0; i < 4; i++) {
+				std::printf(" (%.3f %.3f %.3f)", app.At(i)[0], app.At(i)[1], app.At(i)[2]);
+			}
+			std::printf("\n");
+		}
+		return is;
+	};
+	const auto until = [&](const std::function<bool()>& is) {
+		return app.Until([&] {
+			CHECK(right());
+			return is();
+		});
+	};
+	CHECK(until([&] { return FourInPq(app); }));
+	CHECK(app.facts.flat_width == 1280 && app.facts.flat_height == 720 && app.session.Status().agreed.colour == KytyLink::Colour::Hdr10);
+	CHECK(app.session.Status().agreed.picture_bytes == 1280 * 720 / 8 * 5 / 4);
+	for (int i = 0; i < 30; i++) {
+		CHECK(app.Next() && FourInPq(app));
+	}
+	title.over = true; // half of white over it: SDR's white has 250 nits, as on an HDR TV
+	CHECK(app.Until([&] { return Near(app.At(3), Grey(0.5 * PqOf(250) + 0.5 * 0.3), 0.004f) && Near(app.At(0), Grey(0.5), 0.003f); }));
+	title.over = false;
+	CHECK(app.Until([&] { return FourInPq(app); }));
+
+	for (int i = 0; i < 5; i++) { // the title changes, and then the app's screen
+		title.hdr = false;
+		CHECK(until([&] { return app.facts.colour == KytyLink::Colour::Sdr709 && FourColours(app); }));
+		title.hdr = true;
+		CHECK(until([&] { return FourInPq(app); }));
+		app.session.Hdr(false);
+		CHECK(until([&] { return FourMadeSdr(app); }));
+		app.session.Hdr(true);
+		CHECK(until([&] { return FourInPq(app); }));
+	}
+	CHECK(app.IsConnected() && Link::Status().kind == Vr::LinkStatus::Kind::Connected);
+	title.blank = true; // black while something loads is no other colour
+	for (int i = 0; i < 40; i++) {
+		CHECK(app.Next() && app.facts.colour == KytyLink::Colour::Hdr10);
+	}
+	title.blank = false;
+	CHECK(app.Until([&] { return FourInPq(app); }));
+
+	PostFx::Set(PostFx::Value::Brightness, 50); // the Picture tab's effects are for PQ here
+	CHECK(app.Until([&] { return app.facts.colour == KytyLink::Colour::Hdr10 && app.At(0)[0] < 0.48f && app.At(0)[0] > app.At(2)[0] + 0.03f && app.At(2)[0] > app.At(3)[0] + 0.03f; }));
+	PostFx::Reset();
+	CHECK(app.Until([&] { return FourInPq(app); }));
+
+	// Smaller: fine bright lines keep their light.
+	title.width  = 960;
+	title.height = 540;
+	title.lines  = true;
+	app.can      = {.width = 320, .height = 180, .hdr = true};
+	app.Connect();
+	const auto mean = Grey(PqOf((NitsOf(0.75) + 2 * NitsOf(0.2)) / 3));
+	CHECK(app.Until([&] { return app.facts.flat_width == 320 && Near(app.At(0), mean, 0.005f) && Near(app.At(1), mean, 0.005f) && Near(app.At(2), mean, 0.005f) && Near(app.At(3), mean, 0.005f); }));
+	title.lines = false;
+
+	// Eyes are SDR, whatever the TV gets meanwhile.
+	Config::SetVrEnabled(true);
+	title.width  = 960;
+	title.height = 1000;
+	title.eyes   = true;
+	app.session.HasHeadset(false);
+	app.can = {.hdr = true, .two_eyes = true};
+	app.Connect();
+	CHECK(app.Until([&] { return app.facts.eye_width == 960 && app.facts.colour == KytyLink::Colour::Sdr709 && FourColours(app); }));
+	app.session.Disconnect();
+	Link::Stop();
+	title.End();
+	Config::SetVrEnabled(false);
 }
 
 // Somebody has the port, as the title before may still have it: said, and tried again.
@@ -1568,7 +1737,7 @@ int main(int argc, char** argv) {
 		Link::Coder           coder(gpu.graphics);
 		VulkanImage           images[3];
 		const Link::Coder::Images all {&images[0], &images[1], &images[2]};
-		const auto            made = coder.Make(256, 256, all, why);
+		const auto            made = coder.Make(256, 256, false, all, why);
 		coder.Close(all);
 		if (made != Link::Coder::Made::Yes) {
 			NothingToTest(why.c_str());
@@ -1581,6 +1750,7 @@ int main(int argc, char** argv) {
 	NoRoom(gpu);
 	TakesNone(gpu);
 	Effects(gpu);
+	InHdr(gpu);
 	InTheHeadset(gpu);
 	ThePads(gpu);
 	EndWithoutTheGpu(gpu);

@@ -26,7 +26,8 @@ class PostFxPass;
 
 namespace Libs::Link {
 
-// The title's pictures on their way to the app: the finished one, as the TV gets it but without Kyty's overlay, or both eyes of a title in VR. The threads that
+// The title's pictures on their way to the app: the finished one, as the TV gets it but without Kyty's overlay, or both eyes of a title in VR. A picture in HDR stays so for
+// an app whose screen shows it. The colour may change at any time, with the title or with the app's screen; each picture says its own. The threads that
 // draw record one more pass, into one of three images here, and never wait; the app's thread takes the newest picture that is ready, codes it and gives it to the
 // session. Nothing of it is there without an app.
 class PictureSource {
@@ -80,13 +81,21 @@ private:
 		std::vector<uint16_t>           tables;
 	};
 
+	// What images are made for.
+	struct Kind {
+		Size size;
+		bool hdr = false;
+
+		bool operator==(const Kind&) const = default;
+	};
+
 	[[nodiscard]] bool EyesNow() const;
 	void               Say(); // what is offered has changed. Not with m_mutex or m_offer_mutex
 	Slot*              Take(const KytyLink::PictureWanted& wanted, Graphics::MasterSemaphore& semaphore);
 	void               Begin(vk::CommandBuffer command, Slot& slot);
 	void               Finish(vk::CommandBuffer command, Slot& slot, Graphics::MasterSemaphore& semaphore);
 	bool               Rest(); // nothing uses the images any more
-	Served             MakeImages(Size size, std::string& why);
+	Served             MakeImages(const Kind& kind, std::string& why);
 	void               FreeViews();
 	bool               WaitFor(Graphics::MasterSemaphore& semaphore, uint64_t tick) const;
 	[[nodiscard]] Coder::Images Images();
@@ -103,6 +112,7 @@ private:
 	std::mutex  m_say_mutex;   // from the copy of an offer until the session has it: several threads say one, and the last to say it has the newest. Before m_offer_mutex
 	std::mutex  m_offer_mutex; // for these
 	Size        m_screen {1920, 1080};
+	bool        m_screen_hdr = false; // it is PQ
 	Size        m_eyes;
 	uint32_t    m_rate  = 60000;
 	MostSize    m_most; // for want of memory
@@ -119,9 +129,9 @@ private:
 	bool                                    m_effects = true; // false: there is no memory for it, and this app's pictures go without
 	int                     m_latest = -1;
 	int                     m_held   = -1;
-	Size                    m_made;      // the images
-	Size                    m_need;      // others are wanted
-	Size                    m_refused;   // there was no memory for these
+	Kind                    m_made;      // the images
+	Kind                    m_need;      // others are wanted
+	Kind                    m_refused;   // there was no memory for these
 	uint64_t                m_screen_done = 0; // Frame::serial of the last one that was taken
 	uint64_t                m_screen_asked = 0; // and of the last one that was offered
 	uint64_t                m_number = 0;
