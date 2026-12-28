@@ -430,6 +430,14 @@ public:
 			(void)std::fwrite(rgb.data(), 1, rgb.size(), to);
 			std::fclose(to);
 		}
+		// Where each pixel of an even picture lies in it, 65535 being its far edge: the left eye's columns and rows, then the right one's.
+		if (std::FILE* to = facts.Tables() != 0 ? std::fopen((file + ".tables").c_str(), "wb") : nullptr; to != nullptr) {
+			std::fprintf(to, "%u %u\n", facts.columns, facts.rows);
+			for (size_t i = 0; i < facts.Tables(); i++) {
+				std::fprintf(to, "%u\n", KytyLink::TablePlace(p.tables, i));
+			}
+			std::fclose(to);
+		}
 	}
 	// Until one is as it should be.
 	bool Until(const std::function<bool()>& is, int ms = 8000) {
@@ -1284,30 +1292,38 @@ uint16_t FreePort() {
 	return ntohs(at.sin_port);
 }
 
-// "link_host_tests watch SECONDS FOLDER [EVERY [eyes]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
-// second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little.
-int Watch(int seconds, const std::string& folder, int every, bool eyes) {
+// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
+// second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little, and that sees the eyes look
+// straight ahead; "eyes-without-gaze": one without an eye tracker.
+int Watch(int seconds, const std::string& folder, int every, bool eyes, bool gaze) {
 	App app;
 	app.can = {.width = eyes ? 0u : 1920u, .height = eyes ? 0u : 1080u, .two_eyes = eyes}; // (a headset takes the title's own size)
 	if (eyes) {
-		app.session.HasHeadset(true);
+		app.session.HasHeadset(gaze);
 	}
 	app.Connect();
-	std::atomic_bool talks {eyes};
+	std::atomic_bool   talks {eyes}, looks {gaze};
+	std::atomic<float> look_x {0.0f}, look_y {0.0f}; // tangents: to the right, up
 	std::thread      talker([&] {
-        KytyLink::HeadsetState state {.worn = true, .head = KytyLink::Pose {}, .gaze = std::array {0.0f, 0.0f, -1.0f}, .lenses = KytyLink::Lenses {1.2f, 0.9f, 1.1f, 1.1f, 0.032f}};
+        KytyLink::HeadsetState state {.worn = true, .head = KytyLink::Pose {}, .lenses = KytyLink::Lenses {1.2f, 0.9f, 1.1f, 1.1f, 0.032f}};
         while (talks) {
             const float turn    = 0.1f * std::sin(static_cast<float>(NowUs() % 10000000) * 6.2831853e-7f); // to each side in ten seconds
             state.head          = KytyLink::Pose {};
             state.head->orientation[1] = std::sin(turn / 2);
             state.head->orientation[3] = std::cos(turn / 2);
             state.hands         = {KytyLink::Pose {.position = {-0.2f, -0.3f, -0.4f}}, KytyLink::Pose {.position = {0.2f, -0.3f, -0.4f}}};
+            state.gaze.reset();
+            if (looks) {
+                const float x = look_x, y = look_y, length = std::sqrt(x * x + y * y + 1.0f);
+                state.gaze = std::array {x / length, y / length, -1.0f / length};
+            }
             state.number++;
             app.session.Headset(state);
             std::this_thread::sleep_for(std::chrono::microseconds(11111));
         }
     });
-	// What is written into FOLDER/press while it runs, a line each: a button of a DualSense, or after "h:" of the headset's controllers, held for some ms; or "save".
+	// What is written into FOLDER/press while it runs, a line each: a button of a DualSense, or after "h:" of the headset's controllers, held for some ms; or "save"; or "gaze X Y",
+	// where the eyes look (tangents to the right and up), and "gaze" alone when they are not seen.
 	auto&                 pads = app.session.Pads();
 	std::atomic_bool      save {false};
 	KytyLink::PadDescription sense {.pad = 0, .maker = 0x054c, .product = 0x0ce6, .type = SDL_GAMEPAD_TYPE_PS5, .can = KytyLink::PAD_TOUCHPAD | KytyLink::PAD_GYRO | KytyLink::PAD_HAPTICS};
@@ -1348,6 +1364,14 @@ int Watch(int seconds, const std::string& folder, int every, bool eyes) {
             words >> word >> ms;
             if (word == "save") {
                 save = true;
+                continue;
+            }
+            if (word == "gaze") { // two tangents, or nothing: the eyes are not seen
+                float              x = 0.0f, y = 0.0f;
+                std::istringstream where(line.substr(word.size()));
+                looks  = static_cast<bool>(where >> x >> y);
+                look_x = x;
+                look_y = y;
                 continue;
             }
             const size_t which = word.starts_with("h:") ? 1 : 0;
@@ -1435,7 +1459,7 @@ int main(int argc, char** argv) {
 		std::_Exit(Serve(gpu, argc > 2 ? std::atoi(argv[2]) : 0));
 	}
 	if (argc > 3 && std::strcmp(argv[1], "watch") == 0) {
-		std::_Exit(Watch(std::atoi(argv[2]), argv[3], argc > 4 ? std::atoi(argv[4]) : 0, argc > 5 && std::strcmp(argv[5], "eyes") == 0));
+		std::_Exit(Watch(std::atoi(argv[2]), argv[3], argc > 4 ? std::atoi(argv[4]) : 0, argc > 5 && std::strncmp(argv[5], "eyes", 4) == 0, argc > 5 && std::strcmp(argv[5], "eyes") == 0));
 	}
 	const auto config = std::filesystem::temp_directory_path() / ("link-host-tests-" + std::to_string(getpid()));
 	setenv("KYTY_KYTYLINK", "1", 1);
