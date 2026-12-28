@@ -1,7 +1,10 @@
 // Fixed 2x at a fixed refresh rate: which refresh each picture gets (slotPace.h).
+#include "graphics/picture/framegen/gameHold.h"
 #include "graphics/picture/framegen/slotPace.h"
+#include "graphics/presentation/heldFlips.h"
 #include "picture/check.h"
 
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 #include <limits>
@@ -172,4 +175,78 @@ PICTURE_TEST(RoomForTwoPictures) {
 	CHECK(run(unknown, 0, 0.0083, true, 100) && run(unknown, 0.001, 0, true, 100)); // nothing is known: it tries
 	RoomForTwo mixed;
 	for (int i = 0; i < 200; i++) CHECK(run(mixed, i % 10 == 0 ? 0.03 : 0.009, 0.0083, true, 1)); // never thirty in a row
+}
+
+PICTURE_TEST(GameHeldAtHalf) {
+	using Picture::FrameGen::GameHold;
+	using Does = GameHold::Does;
+	constexpr double kShortest = 1.0 / 60;
+	double     now  = 100;
+	const auto play = [&](GameHold& h, double own, double work, double seconds) { // `own`: how long its frames take by themselves
+		Does does = Does::Makes;
+		for (const double end = now + seconds; now < end;) {
+			const double held = h.Frame(kShortest), interval = std::max(own, held);
+			now += interval;
+			does = h.Flip(now, kShortest, work);
+			does == Does::Makes ? h.Made() : h.None();
+		}
+		return does;
+	};
+	{ // the player's rule: 40 of a limit of 60 is held at half, 25 is not slowed, 60 keeps its own
+		GameHold a, b, c;
+		CHECK(play(a, 0.025, 0.025, 2) == Does::Makes && std::abs(a.Frame(kShortest) - 1.0 / 30) < 1e-12);
+		CHECK(play(b, 0.040, 0.040, 2) == Does::Makes && b.Frame(kShortest) < 0.040);
+		CHECK(play(c, kShortest, 0.012, 2) == Does::Idle && c.Frame(kShortest) == 0);
+		CHECK(play(c, 1.15 * kShortest, 0.019, 60) == Does::Idle && play(c, 1.25 * kShortest, 0.021, 1.5) == Does::Makes); // what lies between changes nothing
+		CHECK(play(a, 0.025, 0.025, 600) == Does::Makes); // nothing to see
+	}
+	{ // held, and let go to see: after 10 s, and after ever longer while it falls short; once it does not, it stays
+		GameHold h;
+		CHECK(play(h, 0.021, 0.021, 9) == Does::Makes);
+		int  tries = 0;
+		Does was   = Does::Makes;
+		for (int i = 0; i < 6000; i++) {
+			const Does does = play(h, 0.021, 0.021, 0.1);
+			tries += does == Does::Idle && was == Does::Makes ? 1 : 0;
+			was = does;
+		}
+		CHECK(tries >= 4 && tries <= 8); // in ten minutes
+		(void)play(h, 0.015, 0.015, GameHold::kLongestWait + 5);
+		for (int i = 0; i < 100; i++) CHECK(play(h, kShortest, 0.015, 0.1) == Does::Idle);
+	}
+	GameHold h; // another limit is seen anew; too low a one holds nothing; no picture for a second neither
+	(void)play(h, 0.025, 0.025, 2);
+	CHECK(h.Flip(now, 1.0 / 120, 0.025) == Does::Makes && h.Frame(1.0 / 120) == 0);
+	CHECK(GameHold::Fits(1.0 / 40) && !GameHold::Fits(1.0 / 39));
+	GameHold none;
+	(void)play(none, 0.025, 0.025, 2);
+	for (int i = 0; i < 29; i++) none.None();
+	CHECK(none.Frame(kShortest) > 0);
+	none.None();
+	CHECK(none.Frame(kShortest) == 0);
+}
+
+PICTURE_TEST(HeldFlipsKeepTheirMean) {
+	using Libs::VideoOut::HeldFlips;
+	const auto flips = [](HeldFlips& h, uint64_t& at, double frame, int vblanks, int late = 1) { // `late`: only every so many vblanks has one ready
+		int n = 0;
+		for (int i = 0; i < vblanks; i++, at++) {
+			if (at % static_cast<uint64_t>(late) != 0 || !h.Due(at, frame)) continue;
+			h.Flipped(at, frame);
+			n++;
+		}
+		return n;
+	};
+	for (const double frame: {0.0, 1.0, 1.01, 4.0 / 3, 5.0 / 3, 2.0, 2.4, 2.5, 4.0}) {
+		HeldFlips h;
+		uint64_t  at = 1000;
+		CHECK(std::abs(flips(h, at, frame, 1200) - 1200 / std::max(frame, 1.0)) < 13);
+		CHECK(flips(h, at, frame, 1200, 5) == 240); // a game that is slower anyway waits for nothing, and does not hurry after
+		CHECK(std::abs(flips(h, at, frame, 1200) - 1200 / std::max(frame, 1.0)) < 13);
+	}
+	HeldFlips h; // the limit changes in play
+	uint64_t  at = 0;
+	CHECK(flips(h, at, 2, 600) == 300);
+	CHECK(flips(h, at, 1, 600) == 600);
+	CHECK(std::abs(flips(h, at, 3, 600) - 200) <= 1);
 }

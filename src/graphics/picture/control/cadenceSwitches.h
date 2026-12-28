@@ -11,8 +11,10 @@
 //                                                         presentation/earlyFrame.h, 0 each frame at its vblank
 //   KYTY_FRAMEGEN_DRAW_AHEAD=0                            off (on by default since 2026-12-18)
 //   KYTY_FRAMEGEN_PACE_LEAD=0                             the same, with VRR only
+//   KYTY_FRAMEGEN_HOLD=0                                  the game is not held at half of what the display takes (framegen/gameHold.h): 2x pauses
+//                                                         while the display has no refresh for a second picture. Nothing with KYTY_FRAMEGEN_PACE=0
 //   KYTY_FRAMEGEN_PACE_LOG=<file>                         framegen/paceLog.h (diagnostic)
-// The last four began with KYTY_MAKO_FG_ while MAKO FG alone was paced. The former names still work where the new one is not set.
+// All of them but KYTY_FRAMEGEN_HOLD began with KYTY_MAKO_FG_ while MAKO FG alone was paced. The former names still work where the new one is not set.
 #pragma once
 #include "graphics/picture/framegen/realFramePace.h"
 

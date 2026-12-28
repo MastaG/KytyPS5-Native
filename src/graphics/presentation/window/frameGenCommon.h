@@ -8,6 +8,7 @@
 #include "graphics/presentation/window/frameGen.h"
 #include "graphics/presentation/window/presenterFrames.h"
 
+#include <cstdint>
 #include <functional>
 
 namespace Libs::Graphics {
@@ -21,7 +22,14 @@ struct FrameGenHost {
 	std::function<void()>                  present;    // the layers go to the display
 	std::function<void(Presenter::Frame&)> draw_ahead; // draws the swapchain image of a frame that is shown next
 	Picture::FrameGen::PaceSettings        pace;
-	std::function<void(bool)>              room; // the display has no refresh for generated pictures beside the game's frames (false), or has it again
+	enum class Room : uint8_t {
+		There, // for generated pictures beside the game's frames
+		None,  // the display takes too few
+		Full,  // the game's own frames fill it (GameHold)
+	};
+	std::function<void(Room)>              room;
+	std::function<void(double)>            hold; // each of the game's frames is to stand so long at least, in seconds; 0: as short as it likes
+	std::function<double()>                work; // how long the game's last frame took from when it could begin it, in seconds; 0: not known
 };
 
 struct FrameGenCommon {

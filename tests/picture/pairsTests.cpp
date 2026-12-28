@@ -226,7 +226,8 @@ PICTURE_TEST(PaceSwitches) {
 	using Picture::FrameGen::PaceSettings;
 	const auto usual = Pace({});
 	CHECK(usual.settings == PaceSettings {} && usual.settings.On() && usual.log_file.empty() && usual.former.empty());
-	CHECK(usual.settings.mode == PaceMode::Midway && usual.settings.lead && usual.settings.draw_ahead);
+	CHECK(usual.settings.mode == PaceMode::Midway && usual.settings.lead && usual.settings.draw_ahead && usual.settings.hold);
+	CHECK(!Pace({{"KYTY_FRAMEGEN_HOLD", "0"}}).settings.hold && Pace({{"KYTY_FRAMEGEN_HOLD", "1"}}).settings.hold && Pace({{"KYTY_MAKO_FG_HOLD", "0"}}).settings.hold);
 	// Each means the same under its name and under the former one, which counts only without the other, and is told.
 	for (const bool former: {false, true}) {
 		const std::string begins = former ? "KYTY_MAKO_FG_" : "KYTY_FRAMEGEN_", other = former ? "KYTY_FRAMEGEN_" : "KYTY_MAKO_FG_";

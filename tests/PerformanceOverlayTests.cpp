@@ -160,6 +160,27 @@ int main() {
 		CHECK(!seen.empty());
 		for (const auto& r: seen) CHECK(std::abs(r.fps - 45.7) < 0.051 && std::abs(r.shown - 91.4) < 0.11);
 	}
+	// What does not run as chosen stands behind the rate, and no generated pictures are told of then; it goes with the reason.
+	{
+		Start(true);
+		Player p {.interval = [](int) { return 1000 / 40.0; }};
+		Picture::Control::ReportFallback("framegen_room", "FSR 3.1.4 FG (2x)", "paused", "Frame limit 30", true);
+		(void)p.Watch(5);
+		CHECK(g_text.ends_with(" ms| FG paused|") && g_text.find("shown") == std::string::npos);
+		Picture::Control::ReportFallback("framegen_room", "FSR 3.1.4 FG (2x)", "idle", "Frame limit 60 reached", true);
+		(void)p.Watch(5);
+		CHECK(g_text.ends_with(" ms| FG idle|"));
+		Picture::Control::ReportFallback("framegen_room", "FSR 3.1.4 FG (2x)", "paused", "Frame limit 30", true);
+		Picture::Control::ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "why", true);
+		(void)p.Watch(5);
+		CHECK(g_text.ends_with(" ms| FG paused| Game's own upscaler|"));
+		Picture::Control::ClearFallback("framegen_room");
+		(void)p.Watch(5);
+		CHECK(g_text.find("shown (FG)| Game's own upscaler|") != std::string::npos);
+		Picture::Control::ClearFallback("upscaler");
+		(void)p.Watch(5);
+		CHECK(g_text.ends_with("shown (FG)|"));
+	}
 	// A game that changes its rate is followed within two readings.
 	{
 		Start();

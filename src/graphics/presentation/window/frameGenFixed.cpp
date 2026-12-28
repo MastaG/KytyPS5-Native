@@ -20,13 +20,17 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 	const double now = MonoSec();
 	m_pace.Flip(now, m_follows ? 0 : m_slots.Vblank());
 	m_common.log.Line('F', now);
+	const bool room = Room(); // (first: how fast the game is by itself is seen while the generator is made)
 	if (!m_common.generators.Ready(grant)) return Unpaired(); // (it can be starting for seconds: the game's frames go on meanwhile)
-	if (!Room()) {
+	if (!room) {
+		TellHold();
 		m_common.counts.Break();
 		return false;
 	}
 	Frame* generated = Generate(real);
 	if (generated == nullptr) return Unpaired();
+	m_hold.Made();
+	TellHold();
 	if (InSlots()) {
 		m_slots.Pair(*generated, real);
 		return true;
@@ -52,20 +56,42 @@ bool FixedFrameGen::Flip(Frame& real, const FrameGen::Grant& grant) {
 
 // The frame is shown alone; when it came still counts for the next pair.
 bool FixedFrameGen::Unpaired() {
+	NoPicture();
 	m_common.counts.Break();
 	if (InSlots()) m_slots.Passed();
 	return false;
 }
 
-// Whether the display has refreshes for a second picture a frame. Without them none is made, and the player reads why.
+void FixedFrameGen::NoPicture() {
+	m_hold.None();
+	TellHold();
+}
+
+void FixedFrameGen::TellHold() {
+	const double held = Holds() ? m_hold.Frame(m_shortest) : 0;
+	if (held != std::exchange(m_held, held)) m_common.host.hold(held);
+}
+
+// Whether pictures are made beside the game's frames. If not, the player reads why: the game fills the display by itself, or that takes too few to hold the
+// game for them (GameHold).
 bool FixedFrameGen::Room() {
-	const bool   before   = m_room.Room();
-	const double shortest = m_follows ? m_shortest : std::max(m_shortest, m_slots.Refresh()); // (a slot can be shorter: gamescope's frame limit)
-	const bool   room     = !m_common.host.pace.On() || m_room.Flip(m_pace.Interval(), shortest, m_follows);
-	if (room == before) return room;
-	m_common.host.room(room);
-	ResetGenerators(); // (what they have is of a frame long ago when they go on)
-	return room;
+	using Told = FrameGenHost::Room;
+	using Picture::FrameGen::GameHold;
+	Told room = Told::There;
+	if (Holds()) {
+		room   = m_hold.Flip(m_pace.LastFlip(), m_shortest, m_common.host.work()) == GameHold::Does::Idle ? Told::Full
+		         : GameHold::Fits(m_shortest)                                                                                ? Told::There
+		                                                                                                                      : Told::None;
+		m_room = {};
+	} else if (m_common.host.pace.On()) {
+		const double shortest = m_follows ? m_shortest : std::max(m_shortest, m_slots.Refresh()); // (a slot can be shorter: gamescope's frame limit)
+		room                  = m_room.Flip(m_pace.Interval(), shortest, m_follows) ? Told::There : Told::Full;
+	}
+	const bool other = m_shortest != std::exchange(m_none_for, m_shortest);
+	const Told was   = std::exchange(m_told, room);
+	if (room != was || (room != Told::There && other)) m_common.host.room(room); // (another frame limit: the reason names it)
+	if ((room == Told::There) != (was == Told::There)) ResetGenerators();        // (what they have is of a frame long ago when they go on)
+	return room == Told::There;
 }
 
 void FixedFrameGen::Another() {
@@ -79,8 +105,10 @@ void FixedFrameGen::ResetGenerators() {
 }
 
 void FixedFrameGen::Rest() {
-	if (!m_room.Room()) m_common.host.room(true);
+	if (std::exchange(m_told, FrameGenHost::Room::There) != FrameGenHost::Room::There) m_common.host.room(FrameGenHost::Room::There);
 	m_room = {};
+	m_hold = {};
+	TellHold();
 }
 
 FixedFrameGen::Frame* FixedFrameGen::Generate(Frame& real) {
@@ -99,6 +127,7 @@ void FixedFrameGen::ShowGenerated(Frame& generated, Frame& real) {
 bool FixedFrameGen::Tick(const VideoOut::FixedVblank& at) {
 	m_follows  = false;
 	m_shortest = at.shortest;
+	TellHold();
 	m_slots.Tick(at);
 	return !InSlots() && ShowPending();
 }
@@ -148,6 +177,7 @@ void FixedFrameGen::CountPace(bool on_time, double late) {
 double FixedFrameGen::PendingIn(double min_frame) {
 	m_follows = true;
 	m_shortest = min_frame;
+	TellHold();
 	m_tell_shortest |= min_frame > 0 && m_pace.SetShortestFrame(min_frame);
 	if (m_tell_shortest && m_cadence.HoldsReal()) {
 		m_tell_shortest = false;

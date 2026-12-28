@@ -136,8 +136,12 @@ void Parity() {
 				all_even &= fixed.high - fixed.low < vrr.high - vrr.low + 1.0 / row.display_hz + 1e-4 && ((!row.Regular() && !(row.Full() && way.choice.maker != Maker::None && !way.choice.dynamic)) || fixed.steady);
 				if (way.choice.maker != Maker::None && !way.choice.dynamic) { // the game's own frames are all there, and it has not become slower
 					const Seen plain = Play(row, {}, false, newest), plain_vrr = Play(row, {}, true, newest);
-					CHECK(fixed.frames > 0.99 * plain.frames && vrr.frames > 0.99 * plain_vrr.frames);
-					CHECK(fixed.off < std::max(plain.off, 0.25 / row.display_hz) + 0.0007 && vrr.off < plain_vrr.off + 0.0035); // nor more uneven
+					// (but for the hold at half of what the display takes)
+					const double half = 0.5 * row.display_hz;
+					CHECK(fixed.frames > 0.985 * std::min(plain.frames, half) && vrr.frames > 0.985 * std::min(plain_vrr.frames, half));
+					// nor more uneven (a game that is held has its frames ready before: their place in its time says nothing)
+					CHECK(fixed.frames < 0.99 * plain.frames || fixed.off < std::max(plain.off, 0.25 / row.display_hz) + 0.0007);
+					CHECK(vrr.frames < 0.99 * plain_vrr.frames || vrr.off < plain_vrr.off + 0.0035);
 				}
 			}
 			if (!all_even) std::printf("%s, %s: not even\n", row.what, way.name);
@@ -199,7 +203,7 @@ void NothingWaitsForNothing() {
 				Begin("NothingWaitsForNothing", 0, choice);
 				g.latency       = 0.0055;
 				g.screen.newest = true;
-				Side side;
+				Side side({.hold = false}); // (2x holds a game of 60, and every second picture is a generated one: HeldAtHalf)
 				Game game {.interval = [](int i) { return i < 200 ? 1.0 / 30 : 1.0 / 62; }, .frames = 700};
 				if (vrr) {
 					PlayVrr(side, game, 60, 60);
@@ -245,7 +249,7 @@ void RefusedAndResting() {
 			g.latency       = 0.0055;
 			g.refuse        = 20;
 			g.screen.newest = true;
-			Side side;
+			Side side({.hold = false});
 			Game game {.interval = [](int i) { return i / 200 == 1 ? 1.0 / 62 : 1.0 / 30; }, .frames = 600};
 			if (vrr) {
 				PlayVrr(side, game, 60, 60);
@@ -281,32 +285,33 @@ void BesideTheVblanks() {
 						std::printf("%.2f Hz, %.0f fps, %s: %5.1f pictures, %4.1f-%4.1f ms, off %.1f; without the display's vblanks %5.1f, %4.1f-%4.1f ms, off %.1f\n", hz, fps,
 						            newest ? "mailbox" : "FIFO", seen.pictures, seen.low * 1e3, seen.high * 1e3, seen.off * 1e3, before.pictures, before.low * 1e3, before.high * 1e3, before.off * 1e3);
 					}
-					CHECK(seen.pictures > 0.96 * std::min(2 * fps, hz) && before.pictures < 61 && seen.frames > 0.96 * fps);
-					CHECK(seen.high - seen.low < 1 / hz + 1e-4 && seen.off < before.off + 0.0002);
+					CHECK(seen.pictures > 0.96 * std::min(2 * fps, hz) && before.pictures < 61 && seen.frames > 0.96 * std::min(fps, hz / 2));
+					CHECK(seen.high - seen.low < 1 / hz + 1e-4 && (fps > hz / 2 || seen.off < before.off + 0.0002)); // (a game that is held has its frames ready before)
 				}
 			}
 		}
 	}
 }
 
-// ---- Steam's frame limit: gamescope shows fewer pictures than the display could. What is made beyond that waits in line, and the game's frames with it: a
-// generated picture is made only where there is a place for it ----
+// ---- A frame limit: gamescope shows fewer pictures than the display could. What is made beyond that waits in line, and the game's frames with it: a
+// generated picture is made only where there is a place for it: at 2x the game is held for that, unless too few of its frames were left ----
 void FrameLimit() {
 	struct Limited {
 		uint32_t limit;
 		double   fps;
-		bool     vrr, fixed; // whether there is a place at 2x (at a fixed rate one generated picture in five frames is worth making: slotPace.h)
+		bool     vrr, fixed; // whether there is a place at 2x without the hold (at a fixed rate one generated picture in five frames is worth making: slotPace.h)
 		bool     dynamic;    // ... for a picture at each of 60 vblanks a second
 	};
 	for (const Limited& l: {Limited {60, 30, true, true, true}, {60, 37, false, true, true}, {60, 52, false, true, true}, {60, 70, false, false, true}, {40, 30, false, true, false},
-	                        {40, 45, false, false, false}, {0, 52, true, true, true}}) {
+	                        {40, 45, false, false, false}, {0, 52, true, true, true}, {30, 45, false, false, false}}) {
 		for (const Way& way: kWays) {
-			for (const bool vrr: {true, false}) {
+			for (const bool vrr: {true, false}) for (const bool hold: {true, false}) {
+				if (!hold && l.limit == 30) continue; // (without the hold the pictures made before it pauses stay in line, as the game fills the limit)
 				const auto play = [&](bool known, uint32_t display_hz, uint32_t limit) { // how long a picture waits for its turn on the screen, the longest of the last 300
 					Begin("FrameLimit", static_cast<int>(l.fps), way.choice);
 					g.latency        = 0.0055;
 					g_told_of_limits = known;
-					Side side;
+					Side side({.hold = hold});
 					Game game {.interval = [&](int) { return 1 / l.fps; }, .frames = 600};
 					if (vrr) {
 						PlayVrr(side, game, 60, display_hz, limit);
@@ -322,7 +327,7 @@ void FrameLimit() {
 				const double waited = play(true, 120, l.limit);
 				const bool   room   = g.room;
 				if (std::getenv("TABLE") != nullptr) std::printf("limit %u, %.0f fps, %s, %s: waits %.1f ms, room %d\n", l.limit, l.fps, way.name, vrr ? "VRR" : "fixed", waited * 1e3, room);
-				if (way.choice.maker != Maker::None) CHECK(room == (way.choice.dynamic ? l.dynamic : vrr ? l.vrr : l.fixed));
+				if (way.choice.maker != Maker::None) CHECK(room == (way.choice.dynamic ? l.dynamic : hold ? l.limit == 0 || l.fps < l.limit / 1.2 : vrr ? l.vrr : l.fixed));
 				if (l.limit == 0) continue;
 				const double not_told = play(false, 120, l.limit);
 				if (std::getenv("TABLE") != nullptr) std::printf("  without knowing of the limit %.1f ms\n", not_told * 1e3);
@@ -331,21 +336,110 @@ void FrameLimit() {
 			}
 		}
 	}
+	// With the hold. A game that reaches the display's rate by itself keeps all its frames, and none are generated. One that does not has as many of its own as
+	// generated ones, one of each in turn, and at most half of what the display takes.
+	for (const uint32_t display_hz: {60u, 90u, 120u, 144u}) {
+		for (const uint32_t limit: {0u, 40u, 48u, 60u, 72u}) {
+			if (limit > display_hz) continue;
+			for (const double fps: {25.0, 40.0, 58.0, 75.0}) {
+				for (const Maker maker: {Maker::Fsr3, Maker::Mako}) {
+					for (const bool vrr: {true, false}) {
+						const double takes = Libs::VideoOut::Vrr::PictureHz(display_hz, limit, vrr), own = std::min(fps, 60.0);
+						if (takes > 1.08 * own && takes < 1.3 * own) continue; // (at the edge between the two)
+						const bool full = takes < 1.2 * own;
+						Begin("HeldAtHalf", static_cast<int>(fps), {maker});
+						g.latency       = 0.0055;
+						g.screen.newest = false;
+						Side side;
+						Game game {.interval = [&](int) { return 1 / fps; }, .frames = 700};
+						if (vrr) {
+							PlayVrr(side, game, 60, display_hz, limit);
+						} else {
+							PlayFixed(side, game, {.vblank_hz = 60, .display_hz = display_hz, .limit = limit});
+						}
+						const double real = std::min(own, full ? takes : 0.5 * takes);
+						const Seen   s    = Look(game.began);
+						if (std::getenv("TABLE") != nullptr) {
+							std::printf("%u Hz, limit %u, %.0f fps, %s: %.1f of the game's, %.1f shown, %.1f-%.1f ms, held %.1f\n", display_hz, limit, fps, vrr ? "VRR" : "fixed", s.frames, s.pictures, s.low * 1e3, s.high * 1e3, g.hold * 1e3);
+						}
+						CHECK(g.told == (full ? FrameGenHost::Room::Full : FrameGenHost::Room::There) && g.rooms == (full ? 1 : 0));
+						CHECK(s.frames > 0.96 * real && s.frames < 1.02 * real);
+						// (a limit on a fixed 144 Hz screen is 72 pictures, of which the title's 60 vblanks fill 60: DisplayVblank)
+						const double most = !vrr && limit != 0 ? 59.0 : 1000.0;
+						CHECK(full ? s.pictures < 1.02 * real && g.hold == 0 : s.pictures > std::min(1.93 * real, most));
+						side.Clear();
+					}
+				}
+			}
+		}
+	}
+	// A game that comes to reach the limit gets all its frames back, though nobody sees how fast it could be while it is held; one that never does is let go
+	// to see now and then, ever more rarely, or never where its frames plainly take too long.
+	for (const bool vrr: {true, false}) {
+		const auto play = [&](const std::function<double(int)>& interval, int frames) {
+			Begin("ReachesTheLimit", vrr ? 1 : 0, {Maker::Fsr3});
+			g.latency = 0.0055;
+			Side side;
+			Game game {.interval = interval, .frames = frames};
+			if (vrr) {
+				PlayVrr(side, game, 60, 60);
+			} else {
+				PlayFixed(side, game, {});
+			}
+			side.Clear();
+			return std::pair {g.told, g.rooms};
+		};
+		const auto fast = [](int i) { return i < 1200 ? 1.0 / 40 : 1.0 / 70; };
+		CHECK(play(fast, 2000) == (std::pair {FrameGenHost::Room::Full, 1}));
+		CHECK(play([](int i) { return i < 700 ? 1.0 / 70 : 1.0 / 40; }, 1400) == (std::pair {FrameGenHost::Room::There, 2}));
+		CHECK(play([](int) { return 1.0 / 40; }, 4000).second == 0);                                  // 25 ms: it is never let go
+		const int tries = play([](int) { return 1.0 / 48; }, 6000).second;                           // 21 ms, for more than three minutes
+		CHECK(tries >= 2 && tries <= 12);
+		CHECK(play([](int i) { return i % 2 == 0 ? 1.0 / 62 : 1.0 / 48; }, 6000).second <= 14);     // near the edge
+	}
+	// What makes no pictures is not held: a menu, a film. And it is again when they are back.
+	for (const bool vrr: {true, false}) {
+		Begin("HeldAtHalf", 1, {Maker::Fsr3});
+		g.latency = 0.0055;
+		Side       side;
+		const auto play = [&](int refuse) {
+			g.refuse = refuse;
+			Game         game {.interval = [](int) { return 1.0 / 42; }, .frames = 200};
+			const double from = g.now;
+			if (vrr) {
+				PlayVrr(side, game, 60, 60);
+			} else {
+				PlayFixed(side, game, {});
+			}
+			return 200 / (g.now - from);
+		};
+		CHECK(play(0) < 31.5);
+		CHECK(play(100) > 34 && g.hold == 0); // (after a second)
+		CHECK(play(0) < 31.5 && g.hold > 0);
+		g.Allow({}); // paused, for memory say
+		CHECK(play(0) > 39 && g.hold == 0);
+		side.Clear();
+	}
 	// The limit goes, and comes back.
 	for (const Choice& choice: {Choice {Maker::Fsr3}, Choice {Maker::Fsr3, true}}) {
 		Begin("FrameLimit", 0, choice);
 		g.latency = 0.0055;
 		Side side;
-		for (const uint32_t limit: {40u, 0u, 40u}) {
+		const uint32_t low = choice.dynamic ? 40 : 30;
+		for (const uint32_t limit: {low, 0u, low}) {
 			Game game {.interval = [](int) { return 1.0 / 30; }, .frames = 200};
 			const int before = g.shown_generated;
 			PlayVrr(side, game, 60, 120, limit);
-			CHECK(g.room == (limit == 0) && (g.shown_generated - before > 150) == (limit == 0));
+			CHECK(g.room == (limit == 0) && (g.shown_generated - before > 150) == (limit == 0) && (choice.dynamic || limit == 0 || g.told == FrameGenHost::Room::Full)); // (30 frames of 30 at 2x)
 		}
+		const int told = g.rooms;
+		Game      again {.interval = [](int) { return 1.0 / 30; }, .frames = 60};
+		PlayVrr(side, again, 60, 120, 35 - (choice.dynamic ? 0 : 8));
+		CHECK(!g.room && g.rooms > told); // another one that is too low is told anew: the player reads its number
 		g.Allow({});
 		Game game {.interval = [](int) { return 1.0 / 30; }, .frames = 20};
-		PlayVrr(side, game, 60, 120, 40);
-		CHECK(g.room); // (of nothing that runs)
+		PlayVrr(side, game, 60, 120, low);
+		CHECK(g.room && g.hold == 0); // (of nothing that runs)
 		side.Clear();
 	}
 }
@@ -361,7 +455,7 @@ void NotByTheDisplay() {
 						g.latency        = 0.0055;
 						g_by_display     = by_display;
 						g_told_of_limits = knows;
-						Side side;
+						Side side({.hold = false}); // (as it was then)
 						Game game {.interval = [](int i) { return i % 3 == 0 ? 0.017 : 0.0215; }, .frames = 400};
 						if (vrr) {
 							PlayVrr(side, game, 60, display_hz, limit);

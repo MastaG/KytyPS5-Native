@@ -3,8 +3,11 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/framegen/errands.h"
+#include "graphics/picture/framegen/gameHold.h"
 #include "graphics/presentation/window/frameGenSetting.h"
 #include "graphics/presentation/window/presenterFrames.h"
+
+#include <atomic>
 
 namespace Libs::Graphics::FrameGen {
 namespace {
@@ -18,7 +21,23 @@ std::unique_ptr<Driver> MakeDriver(Maker maker, const DriverParts& parts) {
 	return nullptr;
 }
 
+std::atomic<double> g_game_held {0}, g_game_work {0};
+
 } // namespace
+
+double GameHeld() {
+	return g_game_held.load(std::memory_order_relaxed);
+}
+void HoldGame(double seconds) {
+	g_game_held.store(seconds, std::memory_order_relaxed);
+}
+void NoteGameFrame(double ready, double taken, double least) {
+	static Picture::FrameGen::GameWork work; // (the present thread alone)
+	g_game_work.store(work.Frame(ready, taken, least), std::memory_order_relaxed);
+}
+double GameWork() {
+	return g_game_work.load(std::memory_order_relaxed);
+}
 
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 bool Enabled() {

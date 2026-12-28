@@ -282,7 +282,10 @@ void ImageInfo::UpdateSize() {
 void GuestGpu::Wake() {}
 GuestGpu& RenderContext::GetGpu() const { return *reinterpret_cast<GuestGpu*>(g_nothing); }
 namespace FrameGen {
-bool Enabled() { return g->framegen; }
+bool   Enabled() { return g->framegen; }
+double g_held = 0;
+double GameHeld() { return g_held; }
+void   NoteGameFrame(double, double, double) {}
 } // namespace FrameGen
 namespace NativeGpu {
 int  DisplayCopyMode() { return 0; }
@@ -872,6 +875,42 @@ void HeadsetPlainCopies() {
 	CHECK(asked.size() == 3 && outgrown < 2 * asked.back());
 }
 
+// Frame generation at 2x holds the game: the flips of the TV's port alone, with VRR by time and at a fixed rate by its vblanks.
+void HeldGame() {
+	g_case = "held game";
+	World w {.display_hz = 120};
+	g = &w;
+	VideoOutConfig tv, other;
+	other.bus      = VIDEO_OUT_BUS_TYPE_HMD2_MAIN;
+	const auto due = [](const VideoOutConfig& port, double ms) { return IsFlipDueLocked(port, ms / 1000.0, VrrTimingNow()); };
+	Graphics::FrameGen::g_held = 2.0 / 60; // a frame limit of 60
+	CHECK(!due(tv, 33.1) && due(tv, 33.4) && !due(other, 16.4) && due(other, 16.7));
+	const auto taken = [&](VideoOutConfig& port, int vblanks) { // at a fixed rate, by a title that always has one ready
+		int flips = 0;
+		for (int i = 0; i < vblanks; i++) {
+			port.vblank_status.count++;
+			if (!IsFlipDueLocked(port)) continue;
+			port.flip_vblank = port.vblank_status.count;
+			port.held.Flipped(port.flip_vblank, HeldVblanks(port));
+			flips++;
+		}
+		return flips;
+	};
+	CHECK(taken(tv, 600) == 300 && taken(other, 600) == 600);
+	Graphics::FrameGen::g_held = 2.0 / 120; // no limit: a title of 60 a second has room as it is
+	CHECK(!due(tv, 16.4) && due(tv, 16.7));
+	(void)taken(tv, 10);
+	CHECK(taken(tv, 600) == 600);
+	Graphics::FrameGen::g_held = 2.0 / 90; // half of 90 is 45, by vblanks of 60
+	(void)taken(tv, 10);
+	CHECK(std::abs(taken(tv, 600) - 450) <= 1);
+	tv.title_flip_rate = 1; // the title's own rate holds as well
+	(void)taken(tv, 10);
+	CHECK(std::abs(taken(tv, 600) - 300) <= 1 && !due(tv, 33.1) && due(tv, 33.4));
+	Graphics::FrameGen::g_held = 0;
+	g                = nullptr;
+}
+
 // With VRR a port's flips are due by its own vblank rate, not by the fastest port's.
 void PortsOfTwoRates() {
 	g_case = "ports of two rates";
@@ -991,6 +1030,7 @@ int main() {
 	FlipMaster();
 	HeadsetPort();
 	PortsOfTwoRates();
+	HeldGame();
 	HeadsetPlainCopies();
 	std::puts("VideoOutTitleTests: ok");
 	return 0;

@@ -142,6 +142,7 @@ VRR_TELL_MARK = b"KYTY_VRR_TELL_TITLE=1: the title is told"
 VRR_RANGE_FILES = "/sys/kernel/debug/dri/*/*/vrr_range"
 VBLANK_FOLLOW_MARK = b"KYTY_VBLANK_FOLLOW"
 DISPLAY_PACE_MARK = b"KYTY_DISPLAY_PACE"
+FG_HOLD_MARK = b"KYTY_FRAMEGEN_HOLD"
 PRESENT_TILED_IMPORT_MARK = b"presenter: KYTY_PRESENT_TILED_IMPORT: "
 PRESENT_IMPORT_GTT_MARK = b"presenter: KYTY_PRESENT_IMPORT_GTT=1: "
 # KYTY_FRAMEGEN=mako (makoSwitches.h): MAKO FG by Eugenio Segala in its own program; its rows need that Kyty.
@@ -646,7 +647,15 @@ def _image_plan(tid):
             except OSError:
                 return 0.0
         stale = max(mtime(os.path.join(MENU_DIR, tid)), mtime(os.path.join(ENV_DIR, tid))) > mtime(os.path.join(PLAN_DIR, tid + ".json"))
-    return {"plan": plan, "values": values, "env_sets": {k: env[k] for k in IMAGE_KEYS if k in env and _env_pinned(env, k)},
+    # The plan is of the game that runs now: written since that Kyty began. What it says of a pause is true then, and over when no game runs.
+    running = False
+    if plan is not None:
+        rc, pid = _run("pgrep", "-o", "-x", "kyty_emulator")[:2]
+        if rc == 0 and pid.strip():
+            rc, seconds = _run("ps", "-o", "etimes=", "-p", pid.split()[0])[:2]
+            if rc == 0 and seconds.strip().isdigit():
+                running = mtime(os.path.join(PLAN_DIR, tid + ".json")) >= time.time() - int(seconds) - 1
+    return {"plan": plan, "running": running, "values": values, "env_sets": {k: env[k] for k in IMAGE_KEYS if k in env and _env_pinned(env, k)},
             "env_starts": {k: env[k] for k in IMAGE_KEYS if k in env and not _env_pinned(env, k) and k not in menu},
             "defaults": _image_defaults(menu, env, _title_defaults(tid), plan), "stale": stale, "title_rates": _title_rates(tid, env)}
 
@@ -2678,7 +2687,8 @@ def _flags(tid):
                      "pssr_cb_sil": _binary_has(_emulator(), PSSR_CB_SIL_MARK),
                      "pssr_tonemap_bridge": _binary_has(_emulator(), PSSR_TONEMAP_BRIDGE_MARK),
                      "trinity": _wrapper_has(TRINITY_WRAPPER_MARK),
-                     "mako_fg": _binary_has(_emulator(), MAKO_FG_MARK), "fg_pace": _binary_has(_emulator(), FG_PACE_MARK)},
+                     "mako_fg": _binary_has(_emulator(), MAKO_FG_MARK), "fg_pace": _binary_has(_emulator(), FG_PACE_MARK),
+                     "fg_hold": _binary_has(_emulator(), FG_HOLD_MARK)},
         # HLX FSR 4's skip list (the Upscaler tab's row while there is one).
         "hlx_skip": _hlx_skip(),
         # What a row needs of the screen (flagcatalog.ts "screen"): false greys it out; None (not known) does not.

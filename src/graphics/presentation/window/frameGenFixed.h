@@ -3,6 +3,7 @@
 // its own (FrameGenSlots). KYTY_FRAMEGEN_PACE=0: the next flip, or the next vblank.
 #pragma once
 #include "graphics/picture/framegen/doubleCadence.h"
+#include "graphics/picture/framegen/gameHold.h"
 #include "graphics/picture/framegen/realFramePace.h"
 #include "graphics/presentation/fixedVblank.h"
 #include "graphics/presentation/window/frameGenCommon.h"
@@ -35,6 +36,8 @@ public:
 	double PendingIn(double min_frame);
 
 	[[nodiscard]] bool HoldsReal() const { return m_cadence.HoldsReal() || !m_slots.Empty(); }
+	// A flip that no picture can be made for: other layers than the game's picture alone.
+	void NotOurs() { NoPicture(); }
 	// The game's frames have another look (their encoding, HDR or not, or their size): no picture is made between two of different ones.
 	void Another();
 	// Frame generation at 2x is not what runs, from here on.
@@ -49,6 +52,9 @@ private:
 	[[nodiscard]] bool GameWaits() const { return !m_follows && !m_common.host.pace.On(); }
 	void ShowGenerated(Frame& generated, Frame& real);
 	bool               Unpaired(); // no picture before this frame; false
+	void               NoPicture();
+	[[nodiscard]] bool Holds() const { return m_common.host.pace.On() && m_common.host.pace.hold && m_shortest > 0; }
+	void               TellHold(); // for how long the game's frames stand now, when that has changed
 	[[nodiscard]] bool Room();
 	void               ResetGenerators();
 	void ShowReal();
@@ -58,7 +64,11 @@ private:
 	FrameGenSlots                    m_slots {m_common};
 	Picture::FrameGen::DoubleCadence m_cadence;
 	Picture::FrameGen::RealFramePace m_pace;
-	Picture::FrameGen::RoomForTwo    m_room;
+	Picture::FrameGen::GameHold      m_hold;
+	double                           m_held = 0; // as told
+	Picture::FrameGen::RoomForTwo    m_room; // without the hold
+	FrameGenHost::Room               m_told = FrameGenHost::Room::There;
+	double                           m_none_for = 0; // ... the display's shortest frame that there is none for
 	double                           m_shortest       = 0;
 	Frame*                           m_real           = nullptr; // while m_cadence.HoldsReal()
 	uint64_t                         m_generated_tick = 0;       // the submission of the picture it waits behind

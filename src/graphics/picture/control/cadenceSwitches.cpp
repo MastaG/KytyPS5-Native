@@ -29,8 +29,8 @@ const PaceVariables& Pace() {
 		}
 		const auto& s = p.settings;
 		if (s != FrameGen::PaceSettings {}) {
-			std::fprintf(stderr, "[frame generation] pacing of 2x: KYTY_FRAMEGEN_PACE=%d, _PACE_LEAD=%d, _DRAW_AHEAD=%d (unset: 2, 1, 1)\n",
-			             static_cast<int>(s.mode), s.lead ? 1 : 0, s.draw_ahead ? 1 : 0);
+			std::fprintf(stderr, "[frame generation] pacing of 2x: KYTY_FRAMEGEN_PACE=%d, _PACE_LEAD=%d, _DRAW_AHEAD=%d, _HOLD=%d (unset: 2, 1, 1, 1)\n",
+			             static_cast<int>(s.mode), s.lead ? 1 : 0, s.draw_ahead ? 1 : 0, s.hold ? 1 : 0);
 		}
 		return p;
 	}();
@@ -61,6 +61,7 @@ PaceVariables PaceVariablesFrom(const char* (*env)(const char* name)) {
 	}
 	p.settings.lead       = on_unless_not_1("PACE_LEAD");
 	p.settings.draw_ahead = on_unless_not_1("DRAW_AHEAD");
+	if (const char* v = set("KYTY_FRAMEGEN_HOLD")) p.settings.hold = v[0] != '0'; // (it has no former name)
 	if (const char* v = read("PACE_LOG")) p.log_file = v;
 	return p;
 }

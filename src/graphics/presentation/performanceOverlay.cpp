@@ -4,6 +4,7 @@
 #include "common/emulatorConfig.h"
 #include "common/hostStats.h"
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "graphics/presentation/frameRate.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/vrr.h"
@@ -26,6 +27,7 @@
 #include <stop_token>
 #include <string>
 #include <thread>
+#include <vector>
 #include <cstdlib>
 #include <cstring>
 
@@ -714,15 +716,33 @@ std::string GiB(uint64_t bytes) {
 	return Fmt("%.1f", static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0));
 }
 
-// "39.8 FPS  25.1 ms" (and what reaches the display with frame generation), or why there is none.
+// What does not run as the player chose it, now. (Read by the thread that draws alone.)
+const std::vector<Picture::Control::OverlayMark>& Marks() {
+	namespace PC = Picture::Control;
+	static std::vector<PC::OverlayMark> marks;
+	static unsigned                     seen = 0; // (nothing was reported yet)
+	if (const unsigned revision = PC::RunningFallbacks().Revision(); revision != seen) {
+		seen  = revision;
+		marks = PC::OverlayMarks(PC::RunningFallbacks().All());
+	}
+	return marks;
+}
+
+// "39.8 FPS  25.1 ms" (and what reaches the display with frame generation), or why there is none. Behind it what does not run as chosen, in
+// amber unless it is no trouble; then nothing is said of generated frames, which there are none of.
 void FpsText(const Snapshot& shown) {
 	if (shown.fps > 0.0) {
 		ImGui::TextColored(Color(FrameTimeColor(shown.frame_ms)), "%.1f FPS", shown.fps);
 		ImGui::SameLine();
 		ImGui::TextColored(Color(NEUTRAL), "%.1f ms", shown.frame_ms);
-		if (FrameGen::Runs() && shown.output_fps > 0.0) {
+		const auto& marks = Marks();
+		if (FrameGen::Runs() && shown.output_fps > 0.0 && std::ranges::none_of(marks, [](const auto& m) { return m.text.starts_with("FG "); })) {
 			ImGui::SameLine();
 			ImGui::TextColored(Color(NEUTRAL), " %.1f shown (FG)", shown.output_fps);
+		}
+		for (const auto& mark: marks) {
+			ImGui::SameLine();
+			ImGui::TextColored(Color(mark.trouble ? MEDIUM : NEUTRAL), " %s", mark.text.c_str());
 		}
 	} else if (shown.stalled_s >= 1.0) {
 		ImGui::TextColored(Color(BAD), "No frames for %.0f s", shown.stalled_s);
