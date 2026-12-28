@@ -2750,12 +2750,12 @@ bool FlipQueue::FlipGroup(bool vrr, double now, const VideoOutConfig* except, co
 		}
 	}
 	if (due) {
-		if (requests[0].cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+		if (Graphics::FrameGen::Enabled() && requests[0].cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
 			auto& tv = *requests[0].cfg;
 			tv.mutex.Lock();
 			const double least = std::max(static_cast<double>(FlipRateOf(tv) + 1) / PortVblankHz(tv), VideoOutFlipRateOverride() == Vrr::CAP_40 ? Vrr::CAP_40_FRAME : 0.0);
 			tv.mutex.Unlock();
-			Graphics::FrameGen::NoteGameFrame(requests[0].ready_time, vrr ? now : DirectNow(), least);
+			Graphics::FrameGen::NoteGameFrame(Graphics::NativeGpu::ShadowGfxBusySeconds(), least);
 		}
 		if (hidden != nullptr) {
 			m_presenter.Discard(*hidden);

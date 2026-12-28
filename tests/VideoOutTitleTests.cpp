@@ -285,10 +285,11 @@ namespace FrameGen {
 bool   Enabled() { return g->framegen; }
 double g_held = 0;
 double GameHeld() { return g_held; }
-void   NoteGameFrame(double, double, double) {}
+void   NoteGameFrame(double, double) {}
 } // namespace FrameGen
 namespace NativeGpu {
 int  DisplayCopyMode() { return 0; }
+double ShadowGfxBusySeconds() { return 0; }
 void ShadowFlipStats(double) {}
 bool PrimaryRendering() { return false; }
 bool ShadowDisplayPlain(uint64_t, uint32_t, uint64_t*) { return false; }
