@@ -1,0 +1,92 @@
+#ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_SIZES_H_
+#define EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_SIZES_H_
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+
+// How large a picture for an app is and how many of them a title makes. Plain numbers: tested alone.
+namespace Libs::Link {
+
+struct Size {
+	uint32_t width = 0, height = 0;
+
+	bool operator==(const Size&) const = default;
+};
+
+// The coder halves the colour each way, and each eye has to have a whole number of that.
+[[nodiscard]] constexpr Size RoundedUp(Size size, bool eyes) {
+	const uint32_t step = eyes ? 3u : 1u;
+	return {(size.width + step) & ~step, (size.height + 1u) & ~1u};
+}
+
+// What a picture of the title's becomes within `room`: itself when it fits, else smaller in its own shape.
+[[nodiscard]] constexpr Size FitInside(Size picture, Size room, bool eyes) {
+	if (picture.width == 0 || picture.height == 0 || room.width == 0 || room.height == 0) {
+		return {};
+	}
+	if (picture.width <= room.width && picture.height <= room.height) {
+		return picture;
+	}
+	const uint32_t step   = eyes ? 3u : 1u;
+	uint64_t       width  = room.width;
+	uint64_t       height = uint64_t {picture.height} * room.width / picture.width;
+	if (height > room.height) {
+		height = room.height;
+		width  = uint64_t {picture.width} * room.height / picture.height;
+	}
+	return {std::max(static_cast<uint32_t>(width) & ~step, step + 1u), std::max(static_cast<uint32_t>(height) & ~1u, 2u)};
+}
+
+// So many places of the title's picture go into one of the app's, each way: one more for each pixel of the source that has to be seen (the sampler takes
+// two at a time, so none is left out).
+[[nodiscard]] constexpr uint32_t Taps(uint32_t from, uint32_t to) {
+	return to == 0 || from <= to ? 1u : std::min((from + to - 1u) / to, 8u);
+}
+
+// A share of a size, in percent: what is offered when there was no memory for all of it.
+[[nodiscard]] constexpr Size Share(Size size, uint32_t percent) {
+	return percent >= 100 ? size : Size {static_cast<uint32_t>(uint64_t {size.width} * percent / 100), static_cast<uint32_t>(uint64_t {size.height} * percent / 100)};
+}
+
+// How many pictures a second a title makes, as one of the rates screens have: the app is told, and each picture has that much time on its way. 60 until it is
+// seen to be more; a title that makes fewer is sent as if it made 60, so that each one is there sooner.
+class PictureRate {
+public:
+	// At each picture, `now` in microseconds. In 1000 seconds.
+	uint32_t Step(uint64_t now) {
+		constexpr uint64_t ROUND_US = 2000000;
+		if (now - m_last > 200000) { // it stood still
+			m_begin = now;
+			m_count = 0;
+		}
+		m_last = now;
+		if (now - m_begin >= ROUND_US) {
+			const uint32_t rate = Of(uint64_t {m_count} * 1000000000u / (now - m_begin));
+			m_rate              = rate > m_rate || rate == m_before ? rate : m_rate; // (less only when it is so twice)
+			m_before            = rate;
+			m_begin             = now;
+			m_count             = 0;
+		}
+		m_count++;
+		return m_rate;
+	}
+	[[nodiscard]] uint32_t Rate() const { return m_rate; }
+
+private:
+	[[nodiscard]] static uint32_t Of(uint64_t per_1000_s) {
+		for (const uint32_t rate: {60000u, 72000u, 80000u, 90000u, 120000u, 144000u}) {
+			if (per_1000_s <= rate + 1500u) {
+				return rate;
+			}
+		}
+		return 240000;
+	}
+
+	uint64_t m_begin = 0, m_last = 0;
+	uint32_t m_count = 0, m_rate = 60000, m_before = 60000;
+};
+
+} // namespace Libs::Link
+
+#endif // EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_SIZES_H_

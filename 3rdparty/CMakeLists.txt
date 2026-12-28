@@ -15,6 +15,20 @@ FetchContent_MakeAvailable(opus)
 set(BUILD_TESTING "${kyty_build_testing_saved}")
 install(FILES "${opus_SOURCE_DIR}/COPYING" DESTINATION "licenses/opus")
 
+# KytyLink's host end (https://git.positron.app/Etisare/KytyLink, MIT) with libsodium (ISC), which it fetches by its checksum; a copy in libsodium/ here is taken
+# instead. Without link-time optimisation: libsodium keeps the compiler from leaving out how it wipes keys by calls that such a build would see through.
+if(KYTY_KYTYLINK)
+	set(KYTYLINK_APP OFF CACHE BOOL "" FORCE)
+	if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/libsodium/src/libsodium")
+		set(FETCHCONTENT_SOURCE_DIR_LIBSODIUM "${CMAKE_CURRENT_SOURCE_DIR}/libsodium")
+	endif()
+	add_subdirectory(kytylink EXCLUDE_FROM_ALL)
+	set_target_properties(sodium PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
+	install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/kytylink/LICENSE" DESTINATION "licenses/kytylink")
+	FetchContent_GetProperties(libsodium)
+	install(FILES "${libsodium_SOURCE_DIR}/LICENSE" DESTINATION "licenses/libsodium")
+endif()
+
 # Headsets are driven through OpenXR. Only the static loader is built; the runtime that serves it
 # (for example SteamVR, Monado or Virtual Desktop) comes from the user's system.
 set(DYNAMIC_LOADER OFF CACHE BOOL "" FORCE)

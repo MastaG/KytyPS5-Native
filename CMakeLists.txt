@@ -168,6 +168,12 @@ if (CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 12.0.0)
 endif()
 
 option(KYTY_BUILD_LAUNCHER "Build Qt launcher" ON)
+# KytyLink (graphics/presentation/link): a title on another device in the home network. OFF, or without its library: a Kyty that knows nothing of it.
+option(KYTY_KYTYLINK "Build KytyLink's end" ON)
+if(KYTY_KYTYLINK AND NOT EXISTS "${KYTY_THIRD_PARTY_DIR}/kytylink/CMakeLists.txt")
+	message(STATUS "3rdparty/kytylink is not there: built without KytyLink")
+	set(KYTY_KYTYLINK OFF)
+endif()
 
 config_compiler_and_linker()
 
@@ -467,6 +473,21 @@ target_include_directories(headset_overlay_tests PRIVATE ${inc_headers})
 add_executable(headset_link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HeadsetLinkTests.cpp")
 target_link_libraries(headset_link_tests common fmt::fmt Vulkan::Headers Threads::Threads)
 target_include_directories(headset_link_tests PRIVATE ${inc_headers})
+
+if(KYTY_KYTYLINK)
+	# The app's end of the library, which only tests have a use for.
+	set(kytylink_dir "${KYTY_THIRD_PARTY_DIR}/kytylink")
+	add_library(kytylink_test_app STATIC EXCLUDE_FROM_ALL "${kytylink_dir}/session/appSession.cpp" "${kytylink_dir}/session/bell.cpp"
+		"${kytylink_dir}/session/feed.cpp" "${kytylink_dir}/session/padsEnd.cpp")
+	target_link_libraries(kytylink_test_app PUBLIC kytylink_host)
+	add_executable(link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkTests.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/hands.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/homeAddress.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/overlayEnd.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/secret.cpp")
+	target_link_libraries(link_tests kytylink_test_app common fmt::fmt Vulkan::Headers)
+	target_include_directories(link_tests PRIVATE ${inc_headers})
+endif()
 
 add_executable(video_out_vrr_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/VideoOutVrrTests.cpp"
@@ -1086,6 +1107,10 @@ if(BUILD_TESTING)
 	endif()
 	if(TARGET game_patch_tests)
 		add_dependencies(kyty_tests game_patch_tests)
+	endif()
+	if(TARGET link_tests)
+		add_test(NAME link COMMAND $<TARGET_FILE:link_tests>)
+		add_dependencies(kyty_tests link_tests)
 	endif()
 	if(TARGET guest_signal_dispatch_block_tests)
 		add_dependencies(kyty_tests guest_signal_dispatch_block_tests)
