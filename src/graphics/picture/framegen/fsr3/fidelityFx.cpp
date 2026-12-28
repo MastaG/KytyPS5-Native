@@ -32,6 +32,14 @@ FfxResource Resource(vk::Image image, const VkImageCreateInfo& info, const wchar
 	return ffxGetResourceVK(static_cast<VkImage>(image), ffxGetImageResourceDescriptionVK(static_cast<VkImage>(image), info, usage), name, state);
 }
 
+// FidelityFX takes 16-bit shaders where the device could have them; whether it is to use them is for Settings::half_precision to say.
+FfxGetDeviceCapabilitiesFunc g_capabilities = nullptr; // the Vulkan backend's own, one for all
+FfxErrorCode                 CapabilitiesWithoutHalf(FfxInterface* backend, FfxDeviceCapabilities* out) {
+	const FfxErrorCode error = g_capabilities(backend, out);
+	out->fp16Supported       = false;
+	return error;
+}
+
 } // namespace
 
 FfxResource ReadResource(const OwnedImage& image, const wchar_t* name, bool lasting) {
@@ -58,6 +66,11 @@ bool FidelityFx::MakeBackend() {
 	}
 	std::memset(scratch.get(), 0, size);
 	KYTY_FFX(ffxGetInterfaceVK(&backend, ffxGetDeviceVK(&device_context), scratch.get(), size, 3)); // (3 contexts: flow, interpolation, shared)
+	if (!half) {
+		static const FfxGetDeviceCapabilitiesFunc own = backend.fpGetDeviceCapabilities;
+		g_capabilities                                = own;
+		backend.fpGetDeviceCapabilities               = CapabilitiesWithoutHalf;
+	}
 	return true;
 }
 

@@ -26,8 +26,9 @@ struct Encoding {
 
 class FidelityFx {
 public:
-	// `local`: Fallbacks(settings).
-	FidelityFx(GraphicContext& graphics, Health& health, std::array<float, 3> local): g(graphics), health(health), local(local) {}
+	// `local`: Fallbacks(settings). `half`: with 16-bit floats (Settings::half_precision), if the device has them.
+	FidelityFx(GraphicContext& graphics, Health& health, std::array<float, 3> local, bool half)
+	    : g(graphics), health(health), local(local), half(half && graphics.shader_float16_enabled) {}
 
 	struct Sizes {
 		vk::Extent2D frame, guides, flow; // the guides': the largest there will be
@@ -38,6 +39,7 @@ public:
 	[[nodiscard]] bool Make(const Sizes& sizes); // false: nothing is left
 	void               Free();                   // once the GPU is idle
 	bool               Made() const { return created; }
+	bool               Half() const { return half; }
 
 	// The steps of a frame, in this order. `id` is FidelityFX's number of the pair of frames, one more at each.
 	[[nodiscard]] bool StorePrevious(vk::CommandBuffer command, const FfxResource& previous); // only before a pair made with keep_previous
@@ -64,6 +66,7 @@ private:
 	GraphicContext&            g;
 	Health&                    health;
 	const std::array<float, 3> local;
+	const bool                 half;
 
 	VkDeviceContext                          device_context {};
 	std::unique_ptr<uint8_t, AlignedFree>    scratch; // the backend's own memory
