@@ -102,9 +102,10 @@ Controller::FarPadState AppPad::Look() {
 		if ((m_felt_until != 0 && now >= m_felt_until) || (m_waveform_until != 0 && now >= m_waveform_until)) {
 			Send(now);
 		}
-	}
-	if (const uint64_t listened = m_listened_us; listened != 0 && now > listened + LISTENS_US) {
-		Listen(false);
+		if (m_listened_us != 0 && now > m_listened_us + LISTENS_US) {
+			m_listened_us = 0;
+			m_pads.Listen(m_number, false);
+		}
 	}
 	if (!m_pads.Look(now, m_number, pad)) {
 		return AtRest();
@@ -272,12 +273,12 @@ bool AppPad::PlaySpeaker(std::span<const float> stereo, uint32_t rate) {
 }
 
 void AppPad::Listen(bool on) {
-	const bool listens = on && HasMicrophone();
-	if ((m_listened_us.exchange(listens ? NowUs() : 0) != 0) != listens) {
-		std::lock_guard lock(m_mutex);
-		if (!m_over) {
-			m_pads.Listen(m_number, listens);
-		}
+	const bool      listens = on && HasMicrophone();
+	std::lock_guard lock(m_mutex); // (first of all: the time-out of Look must not close what is opened here)
+	const bool      listened = m_listened_us != 0;
+	m_listened_us            = listens ? NowUs() : 0;
+	if (listened != listens && !m_over) {
+		m_pads.Listen(m_number, listens);
 	}
 }
 

@@ -71,7 +71,7 @@ private:
 	const uint32_t        m_plugged; // HostPad::plugged: a pad that got the same number has another
 	std::atomic<uint32_t> m_can;
 	std::atomic<int>      m_battery {-1};
-	std::atomic<uint64_t> m_listened_us {0}; // when a title listened last; 0: none does
+
 
 	// The thread that reads the pads.
 	uint32_t m_moved_before = 0; // the app's clock, which begins again after 71 minutes
@@ -80,7 +80,8 @@ private:
 	[[nodiscard]] Controller::FarPadState AtRest() const;
 
 	std::mutex                               m_mutex; // for these
-	bool                                     m_over = false;
+	bool                                     m_over        = false;
+	uint64_t                                 m_listened_us = 0; // when a title listened last; 0: none does
 	KytyLink::PadEffects                     m_effects;
 	std::array<KytyLink::PadEffects::Haptic, 2> m_felt {}; // of the title's haptic sound
 	uint64_t                                 m_felt_until     = 0;

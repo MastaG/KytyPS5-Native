@@ -15,6 +15,7 @@
 
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -543,6 +544,44 @@ void PadOfTheApp() {
 	SDL_Quit();
 }
 
+// One thread's word that nobody listens any more crosses another's that somebody does: whoever is last, the microphone is as the last one said. Many pads at once, for
+// they cross badly once in some hundred times.
+void WhoeverListensLast() {
+	using namespace KytyLink;
+	Pair                                 p;
+	auto&                                app = p.app.Pads();
+	std::vector<std::unique_ptr<AppPad>> pads;
+	for (uint8_t number = 0; number < MAX_PADS; number++) {
+		app.Describe({.pad = number, .can = PAD_MICROPHONE});
+		HostPad seen;
+		CHECK(Within(2000, [&] { return p.host.Pads().Look(NowUs(), number, seen); }));
+		pads.push_back(std::make_unique<AppPad>(p.host.Pads(), number, seen));
+		pads.back()->Listen(true);
+	}
+	std::atomic<size_t> turn {0}, done {0};
+	constexpr size_t    ROUNDS = 100;
+	std::thread         other([&] {
+        for (size_t i = 0; i < ROUNDS * MAX_PADS; i++) {
+            while (turn <= i) {}
+            pads[i % MAX_PADS]->Listen(false);
+            done++;
+        }
+	});
+	for (size_t i = 0; i < ROUNDS * MAX_PADS; i++) {
+		turn++;
+		pads[i % MAX_PADS]->Listen(true);
+		while (done <= i) {}
+		pads[i % MAX_PADS]->Listen(true);
+		if (i % MAX_PADS == MAX_PADS - 1u) { // a word to the app takes up to 10 ms, one that is not true any more as well
+			std::this_thread::sleep_for(std::chrono::milliseconds(25));
+			for (uint8_t number = 0; number < MAX_PADS; number++) {
+				CHECK(Within(200, [&] { return app.ListensTo(number); }));
+			}
+		}
+	}
+	other.join();
+}
+
 // What a title reads between the moment in which an app's pad goes and the one in which it is pulled out: nothing. A lost connection does that each time.
 void PadThatGoes() {
 	using namespace KytyLink;
@@ -671,6 +710,7 @@ int main() {
 	Menu();
 	PadOfTheApp();
 	PadThatGoes();
+	WhoeverListensLast();
 	std::printf("LinkTests: ok\n");
 	return 0;
 }
