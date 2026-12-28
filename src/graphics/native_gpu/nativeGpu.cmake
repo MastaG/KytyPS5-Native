@@ -537,7 +537,8 @@ if(LINUX)
 	endif()
 
 	# KytyLink's figures there, drawn by the real ImGui.
-	add_executable(performance_overlay_link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PerformanceOverlayLinkTests.cpp")
+	add_executable(performance_overlay_link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PerformanceOverlayLinkTests.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/fallbackStore.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp")
 	target_include_directories(performance_overlay_link_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")
 	target_compile_options(performance_overlay_link_tests PRIVATE -fno-pie)
 	target_link_options(performance_overlay_link_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)

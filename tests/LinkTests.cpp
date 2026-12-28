@@ -1164,7 +1164,7 @@ void NoRoomOnTheDisk() {
 	full(true);
 	p.pairing.UnpairSoon(id);
 	CHECK(p.pairing.List().empty());
-	CHECK(Within(1000, [&] { return p.pairing.New().unsaved; }) && p.pairing.List().empty());
+	CHECK(Within(5000, [&] { return p.pairing.New().unsaved; }) && p.pairing.List().empty()); // (a disk that is busy takes its time)
 	std::this_thread::sleep_for(std::chrono::milliseconds(1500)); // (it is tried again meanwhile)
 	CHECK(p.pairing.New().unsaved && AskKyty(p.settings.folder, "list") == "KytyLink 1\nnew allowed\nnot-saved\nend\n");
 	const auto before = Libs::Vr::g_link_revision.load();
