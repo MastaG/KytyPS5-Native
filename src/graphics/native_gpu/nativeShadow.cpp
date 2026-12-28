@@ -12502,13 +12502,42 @@ private:
 		return FlipAheadEnabled() && NativeUpscaler::FrameGen() == NativeUpscaler::FrameGenMode::Off;
 	}
 
+	// KYTY_FLIP_AHEAD_CUT=0: a chain that holds a flip's release stays open for the buffers after it, as before 2026-12-28.
+	static bool FlipAheadCutOn() {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_FLIP_AHEAD_CUT");
+			return v == nullptr || !(v[0] == '0' && v[1] == '\0');
+		}();
+		return on;
+	}
+	// No graphics piece is translated and not on the GPU yet: one that carries on in a chain has no registers of its own.
+	[[nodiscard]] bool NoGraphicsPending() const {
+		return std::all_of(m_pending.begin(), m_pending.end(), [](const auto& q) { return IsGuestComputeQueue(q.first) || q.second.empty(); });
+	}
+
 	// A flip's release has gone to the GPU and the frame it ends has nothing left to queue (its chain is ended): the
 	// host queues the flip's own GPU passes now, before this thread queues the next buffer, so they run right behind
 	// the frame as the display's flip follows the frame's end of pipe on the console. Queued at the release's
 	// interrupt instead, they would wait behind whatever of the next frame is on the ring by then.
 	void FlipsAhead() {
-		if (m_flip_ahead.empty() || Shadow::Instance().StreamActive()) {
+		if (m_flip_ahead.empty()) {
 			return;
+		}
+		if (Shadow::Instance().StreamActive()) {
+			// The release is on the GPU and its chain is open for the next buffer (a release held until its label came goes out with
+			// that buffer's first part; a buffer cut at a REWIND keeps its chain). It ends here, and what follows gets a chain of its own.
+			// Left open, the flip's passes wait until some later buffer ends it, and by then the interrupt has come.
+			if (!FlipAheadCutOn() || !NoGraphicsPending()) {
+				return;
+			}
+			Shadow::Instance().StreamFinal();
+			Shadow::Instance().FlushBatch();
+			m_batch++;
+			m_last_cs.store(Shadow::Instance().TakeLastSeq(), std::memory_order_release);
+			if (Shadow::Instance().StreamActive()) {
+				return;
+			}
+			m_chain_cut = true; // (the rest of a buffer cut at a REWIND looks at StreamActive itself)
 		}
 		if (const auto& ahead = HostCallbacks().flip_ahead; ahead && FlipAheadOn()) {
 			const bool stats = FlipAheadStatsOn();
@@ -12815,7 +12844,7 @@ private:
 						// flip's release is on the GPU, so the flip's own passes run right behind it.
 						PumpAndFlush();
 						stream_end.on = TailFlips(done->tail) || !m_flip_ahead.empty();
-						m_frame_stream_kept += stream_end.on ? 0u : 1u;
+						m_frame_stream_kept += stream_end.on || !Shadow::Instance().StreamActive() ? 0u : 1u;
 					}
 					break;
 				}
@@ -13220,7 +13249,8 @@ private:
 		uint64_t yield_seen = g_gfx_yield_seq.load(std::memory_order_acquire);
 		bool     slice_head = false; // this chunk heads the chain such a slice began: it gets its preamble
 		for (size_t c = 0; c < chunks.size(); c++) {
-			if (c > 0 && (sliced || slice) && !Shadow::Instance().StreamActive() && queue.empty()) {
+			const bool cut = std::exchange(m_chain_cut, false) && stream;
+			if (c > 0 && (sliced || slice || cut) && !Shadow::Instance().StreamActive() && queue.empty()) {
 				// The previous chunk ended a slice (StreamFinal): the rest of the DCB streams in a new chain, or the last
 				// chunk goes as a CS of its own when the DCB's chain is not kept open.
 				if (c + 1 < chunks.size() || keep_open) {
@@ -14302,6 +14332,7 @@ private:
 	bool                                    m_appended    = false;
 	bool                                    m_freeze_flip = false; // a flip has gone into a batch (Shadow::FreezeRoundEnd)
 	std::vector<uint32_t>                   m_flip_ahead;          // the flip releases put into a batch (FlipsAhead)
+	bool                                    m_chain_cut   = false; // FlipsAhead ended a chain between two chunks of a buffer
 	double                                  m_job_avail   = 0.0;   // Job::avail of the buffer being translated
 	std::unordered_map<uint64_t, RingWrite> m_ring; // label -> the latest write emitted into the ring
 	size_t                                  m_ring_sweep_at = 16384; // m_ring size that triggers its next sweep
