@@ -19,6 +19,16 @@ bool DynamicClockSmooth() {
 	return smooth;
 }
 
+bool DynamicEveryReal() {
+	static const bool every = [] {
+		const char* v = std::getenv("KYTY_FRAMEGEN_DYNAMIC_REAL");
+		const bool  e = v != nullptr && v[0] == '1';
+		if (e) std::fprintf(stderr, "[frame generation] dynamic: every real frame is shown, pictures are made only between them (KYTY_FRAMEGEN_DYNAMIC_REAL=1)\n");
+		return e;
+	}();
+	return every;
+}
+
 namespace {
 
 const PaceVariables& Pace() {

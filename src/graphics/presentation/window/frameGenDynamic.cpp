@@ -45,7 +45,7 @@ bool DynamicFrameGen::Vblank() {
 	counts.vblanks++;
 	if (m_queue.empty()) return false;
 	m_common.generators.Retire();
-	const auto due = m_cadence.Now(Picture::Control::DynamicClockSmooth());
+	const auto due = m_cadence.Now(Picture::Control::DynamicClockSmooth(), Picture::Control::DynamicEveryReal());
 	DropOldest(due.passed);
 
 	const auto as_pair = [](const Waiting& w) {
