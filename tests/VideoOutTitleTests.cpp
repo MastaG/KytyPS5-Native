@@ -356,6 +356,7 @@ void              Presenter::Discard(Frame& f) {
 	g->discarded += f.number >= 0 ? 1 : 0;
 	delete &f;
 }
+void Presenter::Stream(Frame&) {} // to KytyLink's app
 void Presenter::Present(Frame& f) { delete &f; }
 void Presenter::Present(std::span<const Layer> layers) {
 	CHECK(layers.size() == 1);
