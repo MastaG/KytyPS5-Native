@@ -1,8 +1,9 @@
 // Kyty's menu and the headset's controllers: it has them for exactly as long as it is open, from the moment it opens, whoever opens it. And its rows of VR:
-// "VR headset", "KytyLink", and the controllers' that are not plugged in here. The real gameMenu.cpp;
+// "VR headset", "KytyLink" with its devices, and the controllers' that are not plugged in here. The real gameMenu.cpp;
 // what the test does not reach is left without a definition (nativeGpu.cmake).
 #include "graphics/presentation/gameMenu.cpp"
 
+#include <ctime>
 #include <fstream>
 #include <unistd.h>
 
@@ -44,6 +45,17 @@ bool IsPlayerConnected(int) { return true; }
 bool PadsJoin() { return true; }
 bool PadVrPortsOpen() { return g_sense; }
 } // namespace Libs::Controller
+
+static std::vector<Libs::Link::LinkedDevice> g_devices;
+static std::string                           g_unpaired;
+namespace Libs::Link {
+std::vector<LinkedDevice> LinkedDevices() { return g_devices; }
+bool                      Unpair(const std::string& id) {
+    g_unpaired = id;
+    std::erase_if(g_devices, [&id](const auto& d) { return d.id == id; });
+    return true;
+}
+} // namespace Libs::Link
 
 static bool                 g_uses_one = false;
 static bool                 g_supports = false;
@@ -238,6 +250,42 @@ static void KytyLinkRow() {
 	CHECK(r.value == "Not running" && !r.enabled && r.desc == "port 5290: Address already in use");
 }
 
+// Who may connect: from KytyLink's row, with one question before one is unpaired.
+static void LinkedDevicesPage() {
+	using Kind = Vr::LinkStatus::Kind;
+	setenv("KYTY_KYTYLINK", "1", 1);
+	g_link = {Kind::Ready, {}};
+	auto r = Row(V2KytyLinkRow);
+	CHECK(r.submenu && r.activate);
+	r.activate();
+	CHECK(GetState().page == Page::LinkedDevices);
+	V2Page p;
+	V2LinkedDeviceRows(p);
+	CHECK(p.title == "Linked devices" && p.rows.empty() && p.status.size() == 1 && p.status[0] == "None yet.");
+	const auto now = static_cast<int64_t>(std::time(nullptr));
+	g_devices      = {{.id = "", .name = "PC", .kind = "Screen", .connected = true, .seen_s = now}, {.id = "aa", .name = "Steam Frame", .kind = "Headset", .connected = false, .seen_s = now - 3 * 86400},
+	                  {.id = "bb", .name = "", .kind = "", .connected = false, .seen_s = 0}};
+	p              = {};
+	V2LinkedDeviceRows(p);
+	CHECK(p.rows.size() == 3 && p.status.empty());
+	CHECK(p.rows[0].label == "PC" && p.rows[0].detail == "Screen" && p.rows[0].value == "Connected" && !p.rows[0].activate); // (nothing to unpair)
+	CHECK(p.rows[1].label == "Steam Frame" && p.rows[1].detail == "Headset" && p.rows[1].value == "Seen 3 days ago" && p.rows[2].label == "No name" && p.rows[2].value == "Not seen");
+	p.rows[1].activate();
+	CHECK(GetState().page == Page::UnpairAsk && GetState().device == "aa" && g_unpaired.empty());
+	p = {};
+	V2UnpairAsk(p, GetState().device);
+	CHECK(p.title == "Unpair?" && p.header.size() == 1 && p.header[0] == "Steam Frame" && p.prompts.size() == 2);
+	V2Back(GetState());
+	CHECK(GetState().page == Page::LinkedDevices && g_unpaired.empty());
+	p.on_accept();
+	CHECK(GetState().page == Page::LinkedDevices && g_unpaired == "aa" && g_devices.size() == 2);
+	SetState({});
+	g_link = {};
+	unsetenv("KYTY_KYTYLINK");
+	using Libs::Link::SeenText;
+	CHECK(SeenText({.seen_s = now}, now) == "Seen today" && SeenText({.seen_s = now - 86400}, now) == "Seen yesterday" && SeenText({.seen_s = now + 86400}, now) == "Seen today");
+}
+
 // A pad that is not plugged in here is a row like others.
 static void ControllerRows() {
 	V2Page p;
@@ -326,6 +374,7 @@ int main() {
 	Libs::Graphics::VrHeadsetRow();
 	Libs::Graphics::ConsoleTab();
 	Libs::Graphics::KytyLinkRow();
+	Libs::Graphics::LinkedDevicesPage();
 	Libs::Graphics::ControllerRows();
 	Libs::Graphics::ButtonNames();
 	Libs::Graphics::ForTheTvOnly();

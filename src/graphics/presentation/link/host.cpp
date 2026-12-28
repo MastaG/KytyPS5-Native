@@ -12,8 +12,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <ctime>
 #include <optional>
 #include <pthread.h>
+#include <string_view>
 #include <unistd.h>
 #include <utility>
 
@@ -31,7 +33,7 @@ std::string AddressName(const KytyLink::Address& address) {
 } // namespace
 
 Host::Host(Graphics::GraphicContext& graphics, Settings settings)
-    : m_graphics(graphics), m_settings(std::move(settings)), m_pictures(graphics, m_session, m_settings) {
+    : m_graphics(graphics), m_settings(std::move(settings)), m_pictures(graphics, m_session, m_settings), m_devices(m_settings.folder) {
 	Lack lack;
 	if (Listen(lack)) {
 		Say({});
@@ -207,6 +209,8 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	const std::string name = Vr::LinkAppName(app.name.data());
 	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' connected: {}x{}{}, {} pictures a second{}{}\n", name, status.agreed.width, status.agreed.height,
 	                                      status.agreed.eyes ? " for both eyes" : "", status.agreed.rate / 1000, status.agreed.sound ? ", sound" : "", app.head ? ", a headset" : ""));
+	m_devices.Came(status.device, name, app.head ? "Headset" : "Screen", std::time(nullptr));
+	Vr::g_link_revision++;
 	m_pictures.Open(status.connection, app, status.agreed);
 	{
 		std::shared_ptr<Vr::HeadsetOverlay> overlay = m_settings.menu && (!app.head || Vr::OpenXrOverlayAllowed()) ? std::make_shared<Vr::HeadsetOverlay>(m_graphics, std::make_unique<OverlayEnd>(m_session, app.head)) : nullptr;
@@ -254,11 +258,28 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	}
 	pads.reset();
 	m_pictures.Close();
+	m_devices.Gone(std::time(nullptr));
+	Vr::g_link_revision++;
 	const auto after = m_session.Status();
 	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' is gone{}\n", name, after.connection == 0 && after.last.text[0] != '\0' ? fmt::format(": {}", after.last.text.data()) : ""));
 	if (!why.empty()) { // it would come back at once
 		(void)Pause(SEND_AWAY_MS);
 	}
+}
+
+bool Host::Unpair(const std::string& id) {
+	std::string why;
+	const auto  removed = m_devices.Remove(id, why);
+	if (removed == Devices::Removed::No) {
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: a device could not be unpaired: {}\n", why));
+	}
+	if (removed == Devices::Removed::Connected) {
+		KytyLink::Close word {.reason = KytyLink::CloseReason::Left};
+		std::string_view("Not paired any more").copy(word.text.data(), word.text.size() - 1);
+		m_session.SendAway(word);
+	}
+	Vr::g_link_revision++;
+	return removed != Devices::Removed::No;
 }
 
 std::shared_ptr<Vr::HeadsetOverlay> Host::Overlay() {

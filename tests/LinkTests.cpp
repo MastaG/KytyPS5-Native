@@ -1,6 +1,7 @@
 // What KytyLink's end decides without a GPU (graphics/presentation/link): switches, sizes, speed, where it listens, its secret, the headset's controllers, and the menu
 // on its way to an app of the library's own, over this machine's loopback.
 #include "graphics/presentation/link/appPad.h"
+#include "graphics/presentation/link/devices.h"
 #include "graphics/presentation/link/headset.h"
 #include "graphics/presentation/link/homeAddress.h"
 #include "graphics/presentation/link/overlayEnd.h"
@@ -515,12 +516,53 @@ void PadOfTheApp() {
 	SDL_Quit();
 }
 
+void WhoIsPaired() {
+	namespace fs    = std::filesystem;
+	const fs::path  folder = fs::temp_directory_path() / ("link-devices-" + std::to_string(getpid()));
+	std::string     why;
+	KytyLink::Error error;
+	fs::create_directories(folder);
+	Devices devices(folder.string());
+	CHECK(devices.List().empty() && devices.Remove("x", why) == Devices::Removed::No && !why.empty());
+	// One that came in by the secret is shown while it is here, and nothing is written about it.
+	devices.Came({}, "PC", "Screen", 1000);
+	auto list = devices.List();
+	CHECK(list.size() == 1 && list[0].id.empty() && list[0].name == "PC" && list[0].kind == "Screen" && list[0].connected && fs::is_empty(folder));
+	devices.Gone(1100);
+	CHECK(devices.List().empty());
+	KytyLink::DeviceKey    one, two;
+	KytyLink::KnownDevices known;
+	const auto             name = [](const char* text) { return std::span<const char>(text, std::strlen(text)); };
+	CHECK(one.Make(error) && two.Make(error) && known.Add(one.Shown(), name("Steam Frame"), 500, error) && known.Add(two.Shown(), name("Deck"), 600, error) && known.Store(folder / "devices", error));
+	list = devices.List();
+	CHECK(list.size() == 2 && list[0].name == "Deck" && list[1].name == "Steam Frame" && list[1].seen_s == 500 && list[1].kind.empty() && !list[1].connected);
+	devices.Came(one.Shown(), "Steam Frame", "Headset", 2000);
+	list = devices.List();
+	CHECK(list.size() == 2 && list[0].name == "Steam Frame" && list[0].connected && list[0].kind == "Headset" && list[0].id == KytyLink::TextOf(one.Shown()).data());
+	devices.Gone(3000);
+	{
+		Devices after(folder.string()); // the next start
+		list = after.List();
+		CHECK(list[1].name == "Steam Frame" && list[1].seen_s == 3000 && list[1].kind == "Headset" && !list[1].connected);
+	}
+	CHECK((static_cast<unsigned>(fs::status(folder / "seen").permissions()) & 077u) == 0);
+	devices.Came(two.Shown(), "Deck", "Screen", 4000);
+	CHECK(devices.Remove(list[1].id, why) == Devices::Removed::Yes && devices.List().size() == 1);
+	CHECK(devices.Remove(KytyLink::TextOf(two.Shown()).data(), why) == Devices::Removed::Connected);
+	devices.Gone(5000); // (it is not written down again)
+	CHECK(devices.List().empty() && fs::file_size(folder / "seen") == 0);
+	std::ofstream(folder / "seen") << "rubbish 1 2 3 \n\n x"; // only for looking at
+	CHECK(known.Store(folder / "devices", error) && devices.List().size() == 2);
+	fs::remove_all(folder);
+}
+
 } // namespace
 
 int main() {
 	PadKinds();
 	Pieces();
 	Mixed();
+	WhoIsPaired();
 	Switches();
 	HowLarge();
 	HowOften();

@@ -41,6 +41,12 @@ A headset's two controllers: [VR.md](VR.md).
 Not carried: the brightness of a DualSense's player lights. While another window than Kyty's has the BC-250's keyboard, presses do nothing, as with a
 controller that is plugged in.
 
+## Linked devices
+
+The menu's row KytyLink (Settings, Console) opens the list: name, kind, connected or last seen. Cross unpairs one after a question, and ends its connection. Until
+there is pairing nothing is on it but the app that is connected, which came in by the secret file and cannot be unpaired: a new secret shuts it out.
+- When there is no memory for the pictures, smaller ones are tried, then the app is sent away. The title goes on.
+
 ## Switches (the game's env file)
 
 | Switch | What |

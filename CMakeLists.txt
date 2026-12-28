@@ -501,6 +501,7 @@ if(KYTY_KYTYLINK)
 	target_link_libraries(kytylink_test_app PUBLIC kytylink_host)
 	add_executable(link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkTests.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/appPad.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/devices.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/hands.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/homeAddress.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/overlayEnd.cpp"

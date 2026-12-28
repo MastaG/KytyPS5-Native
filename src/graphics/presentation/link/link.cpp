@@ -3,6 +3,7 @@
 #include "common/logging/log.h"
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/link/host.h"
+#include "graphics/presentation/link/linkedDevices.h"
 
 #include <atomic>
 
@@ -68,6 +69,16 @@ void Shaken() {
 	if (auto* host = g_host.load(); host != nullptr) {
 		host->Shaken();
 	}
+}
+
+std::vector<LinkedDevice> LinkedDevices() {
+	auto* host = g_host.load();
+	return host != nullptr ? host->Linked() : std::vector<LinkedDevice> {};
+}
+
+bool Unpair(const std::string& id) {
+	auto* host = g_host.load();
+	return host != nullptr && host->Unpair(id);
 }
 
 std::shared_ptr<Vr::HeadsetOverlay> Overlay() {

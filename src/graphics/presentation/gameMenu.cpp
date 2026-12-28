@@ -3,6 +3,7 @@
 #include "graphics/presentation/menuLanguage.h"
 #include "graphics/presentation/menuPause.h"
 #include "graphics/presentation/menuUserName.h"
+#include "graphics/presentation/link/linkedDevices.h"
 #include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/menuVr.h"
 
@@ -107,7 +108,9 @@ enum class Page : uint8_t { Closed, Main, Pad, PadMapping, ConfirmExit, ConfirmR
                             MakoProgramAsk,            // menu V2: MAKO FG's own program: its terms, then the download
                             FallbackAsk,               // menu V2: a lasting fallback, set back to what runs (FallbackNoticeTick)
                             HdrAdjust,                 // menu V2: the Adjust HDR page (V2HdrRows)
-                            PadJoin };                 // menu V2: the PS button of a pad without a player (V2PadJoin)
+                            PadJoin,                   // menu V2: the PS button of a pad without a player (V2PadJoin)
+                            LinkedDevices,             // menu V2: who may connect by KytyLink (V2LinkedDeviceRows)
+                            UnpairAsk };               // menu V2: "Unpair?" for one of them (MenuState::device)
 
 // The In-game tab (loader/graphicsSettings.h): one row per setting, then these.
 enum GraphicsAction : int { GfxApply, GfxSave, GfxRestore, GfxActionCount };
@@ -143,6 +146,7 @@ struct MenuState {
 	int  source    = -1;    // PadPick: the mapping row's index into Profiles::kSources
 	int  ret       = 0;     // PadPick: the mapping page's focused row to go back to
 	int  what      = 0;     // DeckyAsk: 0 install the shipped plugin, 1 restore the backup
+	std::string device = {}; // UnpairAsk: LinkedDevice::id
 };
 
 std::mutex            g_mutex;
@@ -3312,8 +3316,51 @@ void V2KytyLinkRow(V2Page& p) {
 		k.enabled = link.kind != Vr::LinkStatus::Kind::NotRunning;
 		k.value   = !k.enabled ? "Not running" : link.kind != Vr::LinkStatus::Kind::Connected ? "Ready" : link.text.empty() ? "Connected" : "Connected: " + link.text;
 		k.desc    = link.kind == Vr::LinkStatus::Kind::Connected ? "" : k.enabled ? "Waiting for the app." : link.text;
+		if (const char* on = std::getenv("KYTY_KYTYLINK"); k.enabled && on != nullptr && std::strcmp(on, "1") == 0) { // (the link before it has no devices)
+			k.submenu  = true;
+			k.activate = [] { SetState({Page::LinkedDevices}); };
+		}
 		p.rows.push_back(std::move(k));
 	}
+}
+
+// KytyLink's row opens it.
+void V2LinkedDeviceRows(V2Page& p) {
+	p.title         = "Linked devices";
+	const auto list = Libs::Link::LinkedDevices();
+	const auto now  = static_cast<int64_t>(std::time(nullptr));
+	for (const auto& device: list) {
+		V2Row r;
+		r.label  = device.name.empty() ? "No name" : device.name;
+		r.detail = device.kind;
+		r.value  = Libs::Link::SeenText(device, now);
+		if (device.id.empty()) {
+			r.desc = "By the secret file.";
+		} else {
+			r.desc     = "Cross: unpair.";
+			r.activate = [id = device.id] {
+				MenuState s {Page::UnpairAsk};
+				s.device = id;
+				SetState(s);
+			};
+		}
+		p.rows.push_back(std::move(r));
+	}
+	if (list.empty()) p.status.emplace_back("None yet.");
+}
+
+void V2UnpairAsk(V2Page& p, const std::string& id) {
+	std::string name;
+	for (const auto& device: Libs::Link::LinkedDevices()) {
+		name = device.id == id ? device.name : name;
+	}
+	p.title = "Unpair?";
+	p.header.push_back(name.empty() ? "No name" : name);
+	p.prompts   = {{V2Icon::Cross, "Unpair"}, {V2Icon::Circle, "Cancel"}};
+	p.on_accept = [id] {
+		(void)Libs::Link::Unpair(id);
+		SetState({Page::LinkedDevices});
+	};
 }
 
 // The Console tab mixes rows kept for this game with rows for every game: a heading over each group says which.
@@ -3645,6 +3692,8 @@ V2Page V2Build(const MenuState& state) {
 		}
 		case Page::Trophies: V2TrophyRows(p); break;
 		case Page::HdrAdjust: V2HdrRows(p); break;
+		case Page::LinkedDevices: V2LinkedDeviceRows(p); break;
+		case Page::UnpairAsk: V2UnpairAsk(p, state.device); break;
 		case Page::DeckyAsk: {
 			namespace DB     = DeckyBundle;
 			const DB::Status s = DB::Get();
@@ -3816,7 +3865,9 @@ void V2Back(const MenuState& state) {
 		}
 		case Page::AskRestart: SetState(g_ask_then); break; // Later
 		case Page::Trophies: SetState(V2MainState(V2Main::Trophies)); break;
-		case Page::HdrAdjust: SetState(V2SettingsState(static_cast<int>(V2Tab::Console))); break;
+		case Page::HdrAdjust:
+		case Page::LinkedDevices: SetState(V2SettingsState(static_cast<int>(V2Tab::Console))); break;
+		case Page::UnpairAsk: SetState({Page::LinkedDevices}); break;
 		case Page::Pad: {
 			const PadRows rows = ReadPadRows();
 			MenuState     s    = V2SettingsState(state.tab);

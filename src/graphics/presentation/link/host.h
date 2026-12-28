@@ -1,6 +1,7 @@
 #ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HOST_H_
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HOST_H_
 
+#include "graphics/presentation/link/devices.h"
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/pads.h"
 #include "graphics/presentation/link/pictureSource.h"
@@ -13,6 +14,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace Libs::Link {
 
@@ -31,6 +33,8 @@ public:
 	[[nodiscard]] PictureSource&                      Pictures() { return m_pictures; }
 	[[nodiscard]] std::shared_ptr<Vr::HeadsetOverlay> Overlay();
 	void                                              Shaken();
+	[[nodiscard]] std::vector<LinkedDevice>           Linked() { return m_devices.List(); }
+	bool                                              Unpair(const std::string& id);
 	[[nodiscard]] KytyLink::Address                   Door(size_t i) const { return m_session.Door(i); } // (a test)
 
 private:
@@ -51,6 +55,7 @@ private:
 	const Settings            m_settings;
 	KytyLink::HostSession     m_session;
 	PictureSource             m_pictures;
+	Devices                   m_devices;
 
 	std::mutex              m_mutex; // for these
 	std::condition_variable m_wake;
