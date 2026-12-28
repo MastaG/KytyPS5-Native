@@ -345,7 +345,17 @@ public:
 		FIND(decoder_decode_cpu_buffer_synchronous);
 		FIND(decoder_destroy);
 #undef FIND
+		// (KYTY_TEST_DECODER_DRIVER: a Vulkan driver's file for unpacking alone. The BC-250 packs right and unpacks wrong, so there it is Mesa's driver for the processor.)
+		const char*       driver = std::getenv("KYTY_TEST_DECODER_DRIVER");
+		const char*       had    = std::getenv("VK_DRIVER_FILES");
+		const std::string before = had != nullptr ? had : "";
+		if (driver != nullptr) {
+			setenv("VK_DRIVER_FILES", driver, 1);
+		}
 		CHECK(create_default_device(&m_device) == PYROWAVE_SUCCESS);
+		if (driver != nullptr) {
+			had != nullptr ? setenv("VK_DRIVER_FILES", before.c_str(), 1) : unsetenv("VK_DRIVER_FILES");
+		}
 	}
 	void Connect() {
 		KytyLink::Address at = KytyLink::Address::Loopback(KytyLink::Family::V4, Link::Asked().port);
