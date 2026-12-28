@@ -1,8 +1,10 @@
 // fg_bench: replays dumps of the FSR 3 frame generator's inputs (KYTY_FRAMEGEN_DUMP) through the FidelityFX build of this tree, without a game:
 // the GPU time of each pass, 32-bit shaders against half precision in turns in one process, and the generated pictures on disk (compare.py).
 //
-// fg_bench <dump dir> <first n> <count> [--loops N] [--hdr 0|1] [--depth FLAGS] [--out DIR] [--divisor D] [--same] [--stats [--code DIR]]
-//   --same: both sides 32-bit (how far two equal sides differ: the noise).
+// fg_bench <dump dir> <first n> <count> [--loops N] [--hdr 0|1] [--depth FLAGS] [--out DIR] [--divisor D] [--same] [--a SIDE] [--b SIDE] [--stats [--code DIR]]
+//   --a, --b: what each side runs: "32-bit", "half", "reads" (the main pass reads through the texture filter) or "half+reads". Its pictures are
+//   full-*.raw (a) and half-*.raw (b).
+//   --same: both sides alike (how far two equal sides differ: the noise).
 #include <FidelityFX/host/backends/vk/ffx_vk.h>
 #include <FidelityFX/host/ffx_frameinterpolation.h>
 #include <FidelityFX/host/ffx_opticalflow.h>
@@ -272,7 +274,7 @@ struct Side {
 	uint32_t                                 w, h, fw, fh;
 	bool                                     hdr = false;
 
-	void Make(bool half, uint32_t w_, uint32_t h_, uint32_t gw, uint32_t gh, uint32_t divisor, VkFormat format, bool hdr_, uint32_t depth) {
+	void Make(bool half, bool reads, uint32_t w_, uint32_t h_, uint32_t gw, uint32_t gh, uint32_t divisor, VkFormat format, bool hdr_, uint32_t depth) {
 		w = w_, h = h_, fw = w / divisor, fh = h / divisor, hdr = hdr_;
 		half_now            = half;
 		dc.vkDevice         = dev;
@@ -292,7 +294,7 @@ struct Side {
 		CHECK(ffxOpticalflowContextCreate(&of, &od));
 		FfxFrameInterpolationContextDescription d {};
 		d.flags = ((depth & 1u) ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED : 0u) | ((depth & 2u) ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INFINITE : 0u) |
-		          (hdr ? FFX_FRAMEINTERPOLATION_ENABLE_HDR_COLOR_INPUT : 0u);
+		          (hdr ? FFX_FRAMEINTERPOLATION_ENABLE_HDR_COLOR_INPUT : 0u) | (reads ? KYTY_FFX_FRAMEINTERPOLATION_FILTERED_READS : 0u);
 		d.maxRenderSize    = {gw, gh};
 		d.displaySize      = {w, h};
 		d.backBufferFormat = d.previousInterpolationSourceFormat = ffxGetSurfaceFormatVK(format);
@@ -395,12 +397,14 @@ int main(int argc, char** argv) {
 	const std::string dir   = argv[1];
 	const int         first = std::atoi(argv[2]), count = std::atoi(argv[3]);
 	int               loops = 40;
-	bool              hdr = true, same = false;
+	bool              hdr = true;
+	std::string       of[2] = {"32-bit", "half"}; // what each side runs
 	uint32_t          depth = 3, divisor = 2;
 	std::string       out;
 	for (int i = 4; i < argc; i++) {
 		const std::string a = argv[i];
-		if (a == "--same") same = true;
+		if (a == "--same") of[1] = of[0];
+		else if (i + 1 < argc && (a == "--a" || a == "--b")) of[a == "--b"] = argv[++i];
 		else if (a == "--stats") stats = true;
 		else if (i + 1 < argc && a == "--code") code_dir = argv[++i];
 		else if (i + 1 < argc && a == "--loops") loops = std::atoi(argv[++i]);
@@ -411,6 +415,8 @@ int main(int argc, char** argv) {
 		else return std::fprintf(stderr, "unknown option %s\n", argv[i]), 2;
 	}
 
+	const auto half  = [&](int s) { return of[s].find("half") != std::string::npos; };
+	const auto reads = [&](int s) { return of[s].find("reads") != std::string::npos; };
 	// The device as vulkanWindow.cpp makes it, as far as shaders notice, with 16-bit floats.
 	VkApplicationInfo    app {VK_STRUCTURE_TYPE_APPLICATION_INFO, nullptr, "fg_bench", 1, nullptr, 0, VK_API_VERSION_1_3};
 	VkInstanceCreateInfo ici {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
@@ -467,7 +473,7 @@ int main(int argc, char** argv) {
 		for (int s = 0; s < 2; s++) {
 			static Side side[2];
 			pipelines.clear();
-			side[s].Make(s == 1 && !same, 2560, 1440, 1280, 720, divisor, VK_FORMAT_A2B10G10R10_UNORM_PACK32, hdr, depth);
+			side[s].Make(half(s), reads(s), 2560, 1440, 1280, 720, divisor, VK_FORMAT_A2B10G10R10_UNORM_PACK32, hdr, depth);
 			of_side[s] = Stats(s == 0 ? "full" : "half");
 		}
 		const char* shown[] = {"Code Size", "Instructions", "Latency", "Inverse Throughput", "VGPRs", "VMEM Clause"};
@@ -531,8 +537,8 @@ int main(int argc, char** argv) {
 	Buffer back = MakeBuffer(static_cast<VkDeviceSize>(w) * h * 4);
 
 	static Side side[2];
-	for (int s = 0; s < 2; s++) side[s].Make(s == 1 && !same, w, h, gw, gh, divisor, format, hdr, depth);
-	const char* label[2] = {"32-bit", same ? "32-bit again" : "half"};
+	for (int s = 0; s < 2; s++) side[s].Make(half(s), reads(s), w, h, gw, gh, divisor, format, hdr, depth);
+	const char* label[2] = {of[0].c_str(), of[1].c_str()};
 
 	// In turns: a run through the frames alone (whole time) and one pass by pass, of each side. The history goes on over the seam between the last
 	// frame and the first; that frame is not counted. The first four runs warm up (FSR leaves optical flow out of its first ten frames).

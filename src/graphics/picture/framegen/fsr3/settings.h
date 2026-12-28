@@ -33,6 +33,8 @@ struct Settings {
 	// Colours, weights and masks of the pass that puts the frame together are 16-bit floats (Kyty's; AMD's FP16 option changes nothing in these
 	// passes). Positions, vectors and depth never are.
 	bool half_precision = true;
+	// That pass reads the pictures through the texture filter: 4 reads a pixel in place of 16 single ones blended by hand.
+	bool filtered_reads = false;
 
 	// Where the generated frame falls back to the current one (FfxFrameInterpolationDispatchDescription::kytyLocal):
 	// where the two frames differ too much, from local_low to local_high of relative luma, at this strength (0: off);

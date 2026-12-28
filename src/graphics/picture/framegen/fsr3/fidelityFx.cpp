@@ -104,7 +104,8 @@ bool FidelityFx::MakeContexts(const Sizes& sizes) {
 	FfxFrameInterpolationContextDescription description {};
 	description.flags = ((sizes.depth & 1u) != 0 ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INVERTED : 0u) |
 	                    ((sizes.depth & 2u) != 0 ? FFX_FRAMEINTERPOLATION_ENABLE_DEPTH_INFINITE : 0u) |
-	                    (sizes.pq ? FFX_FRAMEINTERPOLATION_ENABLE_HDR_COLOR_INPUT : 0u);
+	                    (sizes.pq ? FFX_FRAMEINTERPOLATION_ENABLE_HDR_COLOR_INPUT : 0u) |
+	                    (filtered_reads ? KYTY_FFX_FRAMEINTERPOLATION_FILTERED_READS : 0u); // (Interpolate always asks for the whole picture)
 	description.maxRenderSize                     = {sizes.guides.width, sizes.guides.height};
 	description.displaySize                       = {sizes.frame.width, sizes.frame.height};
 	description.backBufferFormat                  = ffxGetSurfaceFormatVK(static_cast<VkFormat>(sizes.format));
