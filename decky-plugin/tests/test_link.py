@@ -103,6 +103,17 @@ class Link(unittest.TestCase):
                                         {"id": A, "name": "Tablet", "connected": False, "days": 0}])
         self.assertEqual(main._link_days(now + 2 * DAY), -1)  # the clock was set back
         self.assertEqual(main._link_days(10 ** 18), -1)
+        for wrong in (0, 5, 3 * DAY, 1577836800, main.LINK_FIRST - 1):  # a clock that began in 1970, or in the year of the firmware
+            self.assertEqual(main._link_days(wrong), -1, wrong)
+        self.assertGreater(main._link_days(main.LINK_FIRST), 365)
+        saved = main.time.time
+        try:
+            main.time.time = lambda: 5  # and now
+            self.assertEqual(main._link_days(5), -1)
+        finally:
+            main.time.time = saved
+        with open(os.path.join(HERE, "..", "..", "3rdparty", "kytylink", "session", "calendar.cpp"), encoding="utf-8") as f:
+            self.assertIn("FIRST_S = %d;" % main.LINK_FIRST, f.read())
 
     def test_the_file_as_kyty_writes_it(self):
         """The same lines as in Kyty's tests/LinkTests.cpp (WhoIsPaired), which has the library write them."""

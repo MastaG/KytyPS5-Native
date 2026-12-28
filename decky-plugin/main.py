@@ -333,6 +333,7 @@ KYTYLINK_LIBRARY = "libpyrowave-shared.so.1"  # the codec of its pictures, not i
 LINK_DIR = os.path.join(CONFIG_DIR, "kytylink.d")
 LINK_HEAD = "KytyLink 1"  # of Kyty's answers
 LINK_DEVICES_HEAD = "KytyLink devices 1"  # of the file "devices" (KytyLink's transport/devices.cpp): then a line for each and "end"
+LINK_FIRST = 1733011200  # December 2024, long before anybody was paired: a time before that is of a clock that was wrong (KytyLink's session/calendar.cpp)
 LINK_DEVICE = re.compile(r"([0-9a-f]{64}) (\d{1,19}) (\d{1,19}) (.*)", re.DOTALL)  # key, paired, last there (seconds since 1970), name
 # The in-game menu's choices, ~/.config/KytyPS5-Native/menu/<title id>: KYTY_UPSCALER, KYTY_FRAMEGEN and
 # KYTY_FLIP_RATE lines Kyty writes when they are switched on its Upscaling page; the launch wrapper reads
@@ -2352,7 +2353,7 @@ def _link_days(then):
         days = (datetime.date.today() - datetime.date.fromtimestamp(then)).days
     except (OverflowError, OSError, ValueError):
         return -1
-    return days if then and days >= 0 else -1
+    return days if min(then, time.time()) >= LINK_FIRST and days >= 0 else -1
 
 
 def _link_read(folder):

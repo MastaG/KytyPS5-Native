@@ -293,7 +293,7 @@ static void LinkedDevicesPage() {
 	p            = page();
 	CHECK(p.rows.size() == 4 && p.status == std::vector<std::string> {"Secret file in use"});
 	CHECK(p.rows[1].label == "PC" && p.rows[1].value == "Connected" && !p.rows[1].activate); // (nothing to unpair)
-	CHECK(p.rows[2].label == "Steam Frame" && p.rows[2].value == "3 days ago" && p.rows[3].label == "No name" && p.rows[3].value.empty());
+	CHECK(p.rows[2].label == "Steam Frame" && p.rows[2].value == "3 days ago" && p.rows[3].label == "No name" && p.rows[3].value == "-"); // (not known when)
 	p.rows[2].activate();
 	CHECK(GetState().page == Page::UnpairAsk && GetState().device == "aa" && g_unpaired.empty());
 	p = {};

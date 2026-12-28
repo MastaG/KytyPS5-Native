@@ -41,7 +41,7 @@ void TurnAway();
 inline std::atomic<bool> g_code_shown {false};
 
 [[nodiscard]] inline std::string SeenText(const LinkedDevice& device) {
-	return device.connected ? "Connected" : device.days < 0 ? "" : device.days == 0 ? "Today" : device.days == 1 ? "Yesterday" : std::to_string(device.days) + " days ago";
+	return device.connected ? "Connected" : device.days < 0 ? "-" : device.days == 0 ? "Today" : device.days == 1 ? "Yesterday" : std::to_string(device.days) + " days ago";
 }
 
 } // namespace Libs::Link

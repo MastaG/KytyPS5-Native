@@ -789,6 +789,8 @@ void WhoIsPaired() {
 	auto list        = ListOf(all, "", now);
 	CHECK(list.size() == 3 && list[0].name == "Tablet" && list[0].connected && list[0].id == KytyLink::TextOf(all[0].key).data());
 	CHECK(list[1].name == "Attic" && list[1].days == -1 && list[2].name == "Deck" && list[2].days == 3 && !list[2].connected);
+	all[1].seen_s = 5; // by a machine whose clock began in 1970
+	CHECK(ListOf(all, "", now)[2].name == "Deck" && ListOf(all, "", now)[2].days == -1);
 	list = ListOf({}, "PC", now); // by the secret
 	CHECK(list.size() == 1 && list[0].id.empty() && list[0].name == "PC" && list[0].connected);
 

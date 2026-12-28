@@ -7,7 +7,7 @@ import { Screen, Scroll } from "./page";
 import { Action, confirm } from "./setup";
 
 export const seenText = (d: LinkedDevice) =>
-  d.connected ? "Connected" : d.days < 0 ? "" : d.days === 0 ? "Today" : d.days === 1 ? "Yesterday" : `${d.days} days ago`;
+  d.connected ? "Connected" : d.days < 0 ? "-" : d.days === 0 ? "Today" : d.days === 1 ? "Yesterday" : `${d.days} days ago`;
 const nameOf = (name: string) => name || "No name";
 
 const clockText = (s: number) => {
