@@ -11,6 +11,7 @@
 #include "graphics/picture/run/present.h"
 #include "graphics/presentation/earlyFrame.h"
 #include "graphics/presentation/displayVblank.h"
+#include "graphics/presentation/heldFlips.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/presentLoop.h"
 #include "graphics/presentation/vrr.h"
@@ -74,6 +75,11 @@ struct World {
 	int      generators = 0, made = 0, refuse = 0 /* percent of the frames a generator refuses */;
 	bool     held = false, revoked = false; // revoked: the grant ends between being read and a generator being made
 	int      rooms = 0;                     // how often that changed
+	FrameGenHost::Room told = FrameGenHost::Room::There; // ... and what it is
+	double   work = 0;                      // how long the game's last frame took, as FrameGen::NoteGameFrame has it
+	Picture::FrameGen::GameWork works;
+	double   hold = 0;                      // how long each of the game's frames has to stand, in seconds (FrameGenHost::hold)
+	int      holds = 0;                     // how often that changed
 	bool     room = true;                   // what the player was told: the display has refreshes for a second picture
 	bool     ended = false;                 // MAKO FG's generator, by itself
 	bool     ready = true;                  // MAKO FG's generator is there, not still starting
@@ -390,11 +396,19 @@ struct Side {
 	                                 },
 	                             .pace = pace,
 	                             .room =
-	                                 [](bool room) {
-		                                 CHECK(room != g.room); // told once
-		                                 g.room = room;
+	                                 [](FrameGenHost::Room room) {
+		                                 CHECK(room != g.told || room != FrameGenHost::Room::There); // told once
+		                                 g.told = room;
+		                                 g.room = room == FrameGenHost::Room::There;
 		                                 g.rooms++;
-	                                 }}};
+	                                 },
+	                             .hold =
+	                                 [](double seconds) {
+		                                 CHECK(seconds != g.hold); // told once
+		                                 g.hold = seconds;
+		                                 g.holds++;
+	                                 },
+	                             .work = [] { return g.work; }}};
 	uint64_t          boundary = 0;
 	vk::Extent2D      size {1280, 720};
 	uint32_t          flags = 0; // of the game's frames: 4 is HDR (PQ)
@@ -447,8 +461,10 @@ struct Game {
 	size_t                     buffers = 2; // so many of its frames wait at most
 
 	std::deque<Frame*>  flips;
+	std::deque<double>  ready; // when each of them was done
 	std::vector<double> began; // the moment that each of its frames shows
 	double              finished = 0, waited_until = 0;
+	double              least = 0; // between two of its flips, by its rate
 	void Start() {
 		began.push_back(g.now);
 		finished = g.now + interval(0);
@@ -460,11 +476,14 @@ struct Game {
 		while (Made() < frames && flips.size() < buffers && g.now >= finished) {
 			flips.push_back(&side.NewFrame());
 			began.push_back(std::max(finished, waited_until));
+			ready.push_back(finished);
 			finished = began.back() + interval(Made());
 		}
 	}
 	Frame& Take() {
 		Frame& f = *flips.front();
+		g.work = g.works.Frame(ready.front(), g.now, least);
+		ready.pop_front();
 		if (flips.size() == buffers) waited_until = g.now;
 		flips.pop_front();
 		return f;
@@ -488,10 +507,11 @@ struct Pictures {
 
 // A display that follows the flips. The title gets `vblank_hz` vblanks a second at most, and gamescope shows `limit` pictures (0: all).
 void PlayVrr(Side& side, Game& game, uint32_t vblank_hz, uint32_t display_hz, uint32_t limit = 0) {
-	const auto timing = Libs::VideoOut::Vrr::MakeTiming(vblank_hz, Libs::VideoOut::Vrr::PictureHz(display_hz, g_told_of_limits && g_by_display ? limit : 0, true));
+	auto timing = Libs::VideoOut::Vrr::MakeTiming(vblank_hz, Libs::VideoOut::Vrr::PictureHz(display_hz, g_told_of_limits && g_by_display ? limit : 0, true));
 	g.screen          = {.shortest = 1.0 / (limit != 0 ? limit : display_hz), .newest = g.screen.newest};
 	Pictures pictures {side.framegen};
 	double   vblank = g.now, flip = g.now - 1;
+	game.least = static_cast<double>(game.rate + 1) / vblank_hz;
 	game.Start();
 	const auto due       = [&] { return game.flips.empty() ? kNever : Libs::VideoOut::Vrr::FlipDue(flip, game.rate, timing); };
 	const auto next_flip = [&] {
@@ -503,6 +523,7 @@ void PlayVrr(Side& side, Game& game, uint32_t vblank_hz, uint32_t display_hz, ui
 		return !game.Over();
 	};
 	while (!game.Over()) {
+		timing.hold     = g.hold;
 		const auto next = Libs::VideoOut::WaitForVrrVblank(pictures, timing, vblank, next_flip, [] { return g.now; }, wait);
 		if (g.now < next.scheduled) break; // (the game is over)
 		vblank = next.at;
@@ -536,6 +557,9 @@ void PlayFixed(Side& side, Game& game, const FixedRate& rate) {
 	Pictures     pictures {side.framegen};
 	double       tick = g.now;
 	int64_t      vblanks = 0, flipped = -9;
+	Libs::VideoOut::HeldFlips held;
+	const auto                frame = [&] { return g.hold * rate.vblank_hz; };
+	game.least = static_cast<double>(game.rate + 1) / rate.vblank_hz;
 	const auto   ns = [](double seconds) { return std::chrono::nanoseconds(std::llround(seconds * 1e9)); };
 	game.Start();
 	const auto show_early = [&] {
@@ -549,9 +573,10 @@ void PlayFixed(Side& side, Game& game, const FixedRate& rate) {
 		return true;
 	};
 	const auto flip = [&] {
-		if (game.flips.empty() || vblanks - flipped < game.rate + 1) return false;
+		if (game.flips.empty() || vblanks - flipped < game.rate + 1 || !held.Due(static_cast<uint64_t>(vblanks), frame())) return false;
 		early.Flipped(static_cast<uint64_t>(vblanks - flipped), shown);
 		flipped  = vblanks;
+		held.Flipped(static_cast<uint64_t>(vblanks), frame());
 		Frame& f = game.Take();
 		if (!std::exchange(shown, false)) side.Flip(f);
 		return true;

@@ -159,14 +159,28 @@ private:
 };
 
 // Frame generation makes no pictures while the display has no refresh for them (FrameGenHost::room): the player reads it.
-static void TellRoom(bool room) {
-	if (room) {
-		Picture::Control::ClearFallback("framegen_room");
+static void TellRoom(FrameGenHost::Room room) {
+	namespace PC = Picture::Control;
+	namespace Vrr          = VideoOut::Vrr;
+	const uint32_t display = Vrr::DisplayHz(), limit = Vrr::LimitShown(display, Vrr::FrameLimit(), Vrr::InUseOnDisplay(), Vrr::PictureHz());
+	const auto     report  = [](const char* running, const std::string& why) {
+		PC::ReportFallback("framegen_room", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), running, why, true);
+	};
+	switch (room) {
+		case FrameGenHost::Room::There: PC::ClearFallback("framegen_room"); break;
+		case FrameGenHost::Room::None: report("paused", limit != 0 ? "Frame limit " + std::to_string(limit) : std::to_string(display) + " Hz screen"); break;
+		case FrameGenHost::Room::Full: report(PC::kFrameGenIdle, limit != 0 ? "Frame limit " + std::to_string(limit) + " reached" : "Screen rate reached"); break;
+	}
+}
+// 2x holds the game for its pictures (FrameGenHost::hold). VideoOut takes the title's flips by it.
+static void TellHold(double seconds) {
+	static int said = 0;
+	FrameGen::HoldGame(seconds);
+	if (++said > 100) return; // (a game that goes to and fro between its menu and the scene)
+	if (seconds > 0) {
+		std::fprintf(stderr, "[frame generation] 2x: the game is held at %.1f frames a second, half of what the display takes\n", 1 / seconds);
 	} else {
-		Picture::Control::ReportFallback("framegen_room", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), "paused",
-		                                 VideoOut::Vrr::PictureHz() < VideoOut::Vrr::DisplayHz() ? "Steam's frame limit leaves no room for more pictures"
-		                                                                                         : "the game already fills this screen's refresh rate",
-		                                 true);
+		std::fprintf(stderr, "[frame generation] 2x: the game is not held\n");
 	}
 }
 
@@ -272,7 +286,9 @@ struct Presenter::Impl {
 	                                 .present    = [this] { Present(); },
 	                                 .draw_ahead = [this](Frame& real) { DrawRealAhead(real); },
 	                                 .pace       = Picture::Control::ReadPaceSettings(),
-	                                 .room       = TellRoom}};
+	                                 .room       = TellRoom,
+	                                 .hold       = TellHold,
+	                                 .work       = FrameGen::GameWork}};
 	// Last, so it is destroyed first: its event thread stops before anything else goes.
 	std::unique_ptr<DirectPresenter> direct;
 };

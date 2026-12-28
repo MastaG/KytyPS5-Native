@@ -46,6 +46,9 @@ const inFps = (row: CatRow, rates: number[]): CatRow =>
 const FALLBACK_NAMES: Record<string, string> = { hdr: "HDR", present_mode: "Present mode" };
 const fallbackName = (row: string) =>
   catalog.rows.find((x) => x.key === row)?.label ?? (row.startsWith("framegen_") ? "Frame generation" : FALLBACK_NAMES[row] ?? row);
+// What a row of the running game does not do now, as the Home menu's row says it: "paused", and why.
+const pauseOf = (row: string, all: PlanFallback[] | undefined) =>
+  (all || []).find((f) => (f.waits === true || f.running === "paused") && f.why && (f.row === row || f.row.startsWith(`${row}_`)));
 const fallbackText = (f: PlanFallback) => {
   if (!f.asked || !f.running) return f.text;
   const why = f.why ? `: ${f.why}.` : ".";
@@ -153,7 +156,9 @@ export function ImagePipelineSection(props: {
     const po = pr?.options.find((x) => x.value === (raw === "default" ? optionOf(row, def)?.value : value));
     // (the pin is said from the env file as it is now, not from the plan's set_by_env)
     const reason = pr && pr.reason !== "set_by_env" ? pr.reason : "";
+    const pause = info.running && raw !== "off" ? pauseOf(row.key, plan?.fallbacks) : undefined;
     const description = [
+      pause ? `Paused: ${pause.why}.` : "",
       reason ? `${reasonText(reason)}.` : po && greyed(po) ? `${po.hint || reasonText(po.reason)}.` : "",
       po?.note ? `${po.note_text || reasonText(po.note)}.` : "",
       row.description,
@@ -164,7 +169,7 @@ export function ImagePipelineSection(props: {
     return (
       <DropdownItem
         key={row.key}
-        label={row.label}
+        label={pause ? `${row.label} \u00b7 paused` : row.label}
         description={description}
         rgOptions={opts}
         selectedOption={value}

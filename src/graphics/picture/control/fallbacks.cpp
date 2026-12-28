@@ -41,7 +41,7 @@ std::vector<Fallback> MergeFallbacks(const std::vector<Fallback>& start, const s
 }
 
 std::string FallbackText(const Fallback& f) {
-	if (!FallbackLasting(f)) return f.asked + (f.why.empty() ? std::string(" is starting.") : " is waiting: " + f.why + ".");
+	if (!FallbackLasting(f)) return f.asked + (f.why.empty() ? std::string(" is starting.") : (f.running == "paused" ? " is paused: " : f.running == kFrameGenIdle ? " is idle: " : " is waiting: ") + f.why + ".");
 	const std::string why = f.why.empty() ? std::string(".") : ": " + f.why + ".";
 	if (f.row == "render" || f.row == "output") { // (a size does not "run")
 		std::string text = f.running + " is used instead of " + f.asked + why;
@@ -70,7 +70,7 @@ std::vector<std::string> FallbackLines(const std::vector<Fallback>& all) {
 }
 
 bool FallbackLasting(const Fallback& f) {
-	return !f.waits && f.running != "paused";
+	return !f.waits && f.running != "paused" && f.running != kFrameGenIdle;
 }
 
 std::string UpscalerRunning(const Fallback& f) {
@@ -86,6 +86,42 @@ std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::s
 		if (!name.empty()) name = runs;
 	}
 	return name;
+}
+
+const Fallback* FallbackOf(const std::vector<Fallback>& all, RowKey k) {
+	const Fallback* found = nullptr;
+	for (const auto& f: all) {
+		if (FallbackRow(f.row) == k && (found == nullptr || (FallbackLasting(f) && !FallbackLasting(*found)))) found = &f;
+	}
+	return found;
+}
+
+RowState RowStateOf(const Fallback& f) {
+	const bool instead = f.running != "paused" && f.running != "Off" && f.running != kFrameGenIdle;
+	RowState   s;
+	s.word  = FallbackLasting(f) ? "not running" : f.why.empty() ? "starting" : f.running == kFrameGenIdle ? kFrameGenIdle : "paused";
+	s.below = instead ? f.running : f.why; // (the page's head has the whole sentence)
+	if (!s.below.empty() && s.below[0] >= 'a' && s.below[0] <= 'z') s.below[0] = static_cast<char>(s.below[0] - 'a' + 'A');
+	return s;
+}
+
+std::vector<OverlayMark> OverlayMarks(const std::vector<Fallback>& all) {
+	std::vector<OverlayMark> marks;
+	if (const auto* f = FallbackOf(all, RowKey::FrameGen); f != nullptr) {
+		if (!FallbackLasting(*f)) {
+			const bool idle = f->running == kFrameGenIdle;
+			marks.push_back({f->why.empty() ? "FG starting" : idle ? "FG idle" : "FG paused", !idle});
+		} else if (f->running == "Off") {
+			marks.push_back({"FG off"});
+		} else {
+			marks.push_back({f->running}); // (the other cadence, by its name)
+		}
+	}
+	if (const auto* f = FallbackOf(all, RowKey::Upscaler); f != nullptr) {
+		const std::string games = OptionLabel(RowKey::Upscaler, 0);
+		marks.push_back({f->running == "Off" ? "No upscaler" : f->running == games ? games + " upscaler" : f->running});
+	}
+	return marks;
 }
 
 RowKey FallbackRow(const std::string& row) {

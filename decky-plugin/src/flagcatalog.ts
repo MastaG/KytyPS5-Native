@@ -217,7 +217,7 @@ export const FLAG_TABS: FlagTab[] = [
           },
           f("KYTY_VBLANK_LEAD_MS", "Vblank lead (ms)", "6", "Fewer frames reach the screen a moment late, so motion is more even. Without VRR, the game's vblank comes this many ms ahead of the screen's own; 0: at no fixed distance, as with Vblank follows the screen off", nums("0", "2", "4", "9", "12")),
           {
-            ...f("KYTY_DISPLAY_PACE", "Pictures timed by the screen", "On", "Frames don't wait in line behind Steam's frame limit, and with frame generation at 2x a 90 or 144 Hz screen without VRR gets its pictures at its own refreshes, up to 120 a second. Off: Steam's limit is not looked at, and those screens get 60 a second at most", [
+            ...f("KYTY_DISPLAY_PACE", "Pictures timed by the screen", "On", "Frames don't wait in line behind the frame limit, and with frame generation at 2x a 90 or 144 Hz screen without VRR gets its pictures at its own refreshes, up to 120 a second. Off: the limit is not looked at, and those screens get 60 a second at most", [
               ["0", "Off"],
             ]),
             needs: "display_pace",
@@ -555,11 +555,17 @@ export const FLAG_TABS: FlagTab[] = [
         title: "Frame generation: when frames are shown",
         flags: [
           {
-            ...f("KYTY_FRAMEGEN_PACE", "Pacing of 2x", "Midpoint", "Frame generation at 2x (FSR 3 and MAKO FG): when the real frame is shown after the generated one, so that both stay about as long on screen. Midpoint: with VRR midway between the generated frame and the next one's predicted time; without VRR each frame gets the screen refresh nearest to its time, the game is not held to half the refresh rate, and when the screen has no refresh for both the generated one is left out. Half interval: with VRR half a real-frame interval after the generated frame is done; without VRR as Midpoint. Off: with VRR the real frame waits for the next flip and stays on screen for one refresh only; without VRR it takes the next vblank and the game runs at half the refresh rate at most. Without VRR a real frame waits for half a real-frame interval and one vblank at most (with VRR and one refresh). Without frame generation, on a 120 Hz screen without VRR: a frame that has missed its vblank by a little is shown at the refresh in between; Off: at the next vblank. A title that streams its command buffers needs KYTY_NATIVE_GPU_STREAM_SLICE=1, or the generated frame arrives a frame late. Measured with VRR only", [
+            ...f("KYTY_FRAMEGEN_PACE", "Pacing of 2x", "Midpoint", "Frame generation at 2x (FSR 3 and MAKO FG): when the real frame is shown after the generated one, so that both stay about as long on screen. Midpoint: with VRR midway between the generated frame and the next one's predicted time; without VRR each frame gets the screen refresh nearest to its time. Half interval: with VRR half a real-frame interval after the generated frame is done; without VRR as Midpoint. Off: with VRR the real frame waits for the next flip and stays on screen for one refresh only; without VRR it takes the next vblank and the game runs at half the refresh rate at most. Without VRR a real frame waits for half a real-frame interval and one vblank at most (with VRR and one refresh). Without frame generation, on a 120 Hz screen without VRR: a frame that has missed its vblank by a little is shown at the refresh in between; Off: at the next vblank. A title that streams its command buffers needs KYTY_NATIVE_GPU_STREAM_SLICE=1, or the generated frame arrives a frame late. Measured with VRR only", [
               ["0", "Off"],
               ["1", "Half interval"],
             ]),
             needs: "fg_pace",
+          },
+          {
+            ...f("KYTY_FRAMEGEN_HOLD", "Hold the game for 2x", "On", "A game that can't reach the frame limit runs at half of it, so both frames fit: with 60, 30 real and 60 shown. Off: 2x pauses when they don't fit", [
+              ["0", "Off"],
+            ]),
+            needs: "fg_hold",
           },
           {
             ...f("KYTY_FRAMEGEN_PACE_LEAD", "Real frame pacing lead", "On", "Pacing of 2x: the real frame is handed over early by how late it has been so far (up to 2 ms), so it reaches the screen at its time. With draw-ahead: even 9-12.5 ms refreshes 57.3 -> 61.7 %, total at 8.33 ms unchanged (n=3, one title, MAKO FG)", [
@@ -578,6 +584,12 @@ export const FLAG_TABS: FlagTab[] = [
               ["smooth", "Smooth"],
               ["tick", "Tick"],
             ]),
+          },
+          {
+            ...f("KYTY_FRAMEGEN_DYNAMIC_REAL", "Dynamic 60 with every real frame", "On", "Every real frame is shown, and frames are computed only for what is missing up to 60. More fps for the game. Off: more even motion, more computed frames", [
+              ["0", "Off"],
+            ]),
+            needs: "fg_dynamic_real",
           },
         ],
       },

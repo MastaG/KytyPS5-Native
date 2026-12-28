@@ -133,7 +133,8 @@ Picture::FrameGen::Mako::ProgramSettings ReadProgramSettings() {
 Picture::FrameGen::Mako::RuntimeSettings ReadRuntimeSettings() {
 	using Picture::FrameGen::Mako::RuntimeSettings;
 	// (never freed: threads that run on while the process ends still ask)
-	static const auto& kSwitches = *new RuntimeSettings {.model_dir = {}, .hud = HudSettingsFrom(Process), .dump = DumpSettingsFrom(Process)};
+	static const auto& kSwitches = *new RuntimeSettings {.model_dir = {}, .hud = HudSettingsFrom(Process), .dump = DumpSettingsFrom(Process),
+	                                                          .latency_log = Is(Process, "KYTY_MAKO_FG_LATENCY", "1")};
 	RuntimeSettings    s         = kSwitches;
 	s.model_dir                  = ModelFolder(Process, Readable);
 	s.optical_flow               = MakoVariant::Current() == MakoVariant::Kind::Flow;

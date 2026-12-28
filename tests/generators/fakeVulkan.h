@@ -35,6 +35,10 @@ std::vector<Push> TakePushes(); // since the last call
 std::vector<bool> TakeScaled(); // each vkCmdBlitImage since the last call: whether it read an image of the presenter's
 int               Fills();      // vkCmdFillBuffer so far
 
+// ---- 16-bit floats in shaders: a device has none until this, after Restart. A shader that uses them without is written down as broken.
+void HasHalf(Libs::Graphics::GraphicContext& graphics);
+int  HalfShaders(); // shaders made so far that use them
+
 // ---- The shared timeline, one at a time
 void Signal(uint64_t value);   // by the program's GPU, or by hand
 void SignalInOrder(uint64_t value); // by a submission: it comes after what those before it on the queue wait for

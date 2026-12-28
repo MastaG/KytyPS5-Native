@@ -29,6 +29,7 @@
 #include "graphics/presentation/renderDoc.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vblankStamp.h"
+#include "graphics/presentation/heldFlips.h"
 #include "graphics/presentation/openxrHeadset.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenSetting.h"
@@ -284,6 +285,7 @@ struct VideoOutConfig {
 	uint64_t                            ticks       = 0;    // of the vblank thread, which runs at the fastest port's rate
 	bool                                on_vblank   = true; // whether the tick now is a vblank of this port
 	uint64_t                            flip_vblank = 0; // vblank_status.count at the last flip.
+	HeldFlips                           held;            // ... and when the next one is due while the game is held, at a fixed rate
 	double                              vrr_flip_time = 0; // VRR: monotonic seconds of the last flip shown
 	VideoOutFlipStatus                  flip_status;
 	uint64_t                            current_flip_id = 0; // the request that put flip_status.currentBuffer on screen
@@ -438,7 +440,7 @@ private:
 		double   direct_sent;     // monotonic seconds when it was sent to the display
 		double   direct_deadline; // the watchdog's limit for its CompleteNotify
 		double   submit_time = 0; // KYTY_VRR_TRACE: DirectNow when the title submitted the flip
-		double   ready_time  = 0; // KYTY_VRR_TRACE: DirectNow when its frame was done (Ready)
+		double   ready_time  = 0; // DirectNow when its frame was done (Ready)
 	};
 	double     m_last_shown_submit = 0, m_last_shown_ready = 0;
 	double     m_vblank_due = 0, m_vblank_period = 0; // AtVblank
@@ -810,6 +812,11 @@ static int      FlipRateOf(const VideoOutConfig& cfg) {
 	return forced >= 0 ? forced : std::max(cfg.title_flip_rate, 0);
 }
 
+// How many of its vblanks each frame of a port stands at least while frame generation at 2x holds the game; 0: it is not held.
+static double HeldVblanks(const VideoOutConfig& cfg) {
+	return cfg.bus == VIDEO_OUT_BUS_TYPE_MAIN ? Graphics::FrameGen::GameHeld() * PortVblankHz(cfg) : 0;
+}
+
 // A flip is due once FlipRateOf + 1 vblanks have passed since the last flip, so a late frame flips
 // at the next vblank.
 static bool IsFlipDueLocked(const VideoOutConfig& cfg) {
@@ -818,7 +825,7 @@ static bool IsFlipDueLocked(const VideoOutConfig& cfg) {
 		return false;
 	}
 
-	return interval <= 1 || cfg.vblank_status.count - cfg.flip_vblank >= interval;
+	return (interval <= 1 || cfg.vblank_status.count - cfg.flip_vblank >= interval) && cfg.held.Due(cfg.vblank_status.count, HeldVblanks(cfg));
 }
 
 // Open ports whose title set another output mode than the default one (VideoOutConfigureOutput): what gives a title a
@@ -890,6 +897,7 @@ constexpr double kVrrAnchorMax = 0.0005;
 static Vrr::Timing VrrTimingNow() {
 	auto timing = Vrr::MakeTiming(TitleVblankHzNow(), Vrr::PictureHz());
 	timing.cap  = VideoOutFlipRateOverride() == Vrr::CAP_40 ? Vrr::CAP_40_FRAME : 0.0;
+	timing.hold = Graphics::FrameGen::GameHeld();
 	return timing;
 }
 
@@ -897,6 +905,7 @@ static Vrr::Timing VrrTimingNow() {
 // (Vrr::FlipDue): in vblanks of the port's own rate, where `timing` has the fastest port's.
 static double VrrFlipDue(const VideoOutConfig& cfg, Vrr::Timing timing) {
 	timing.period = 1.0 / static_cast<double>(PortVblankHz(cfg));
+	if (cfg.bus != VIDEO_OUT_BUS_TYPE_MAIN) timing.hold = 0;
 	return Vrr::FlipDue(cfg.vrr_flip_time, FlipRateOf(cfg), timing);
 }
 
@@ -1381,6 +1390,7 @@ int VideoOutDriver::Impl::Open(int bus_type, int index) {
 	config.flip_status.currentBuffer = -1;
 	config.pre_vblanks               = 0;
 	config.flip_vblank               = 0;
+	config.held                      = {};
 	config.vblank_status             = VideoOutVblankStatus();
 	config.vblank_stamp = config.flip_stamp = config.waited_from = 0;
 	config.vblank_given = config.flip_given = {};
@@ -2740,6 +2750,13 @@ bool FlipQueue::FlipGroup(bool vrr, double now, const VideoOutConfig* except, co
 		}
 	}
 	if (due) {
+		if (requests[0].cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+			auto& tv = *requests[0].cfg;
+			tv.mutex.Lock();
+			const double least = std::max(static_cast<double>(FlipRateOf(tv) + 1) / PortVblankHz(tv), VideoOutFlipRateOverride() == Vrr::CAP_40 ? Vrr::CAP_40_FRAME : 0.0);
+			tv.mutex.Unlock();
+			Graphics::FrameGen::NoteGameFrame(requests[0].ready_time, vrr ? now : DirectNow(), least);
+		}
 		if (hidden != nullptr) {
 			m_presenter.Discard(*hidden);
 		}
@@ -2770,6 +2787,7 @@ bool FlipQueue::FlipGroup(bool vrr, double now, const VideoOutConfig* except, co
 			m_early.Flipped(r.cfg->vblank_status.count - r.cfg->flip_vblank, r.shown);
 		}
 		r.cfg->flip_vblank = r.cfg->vblank_status.count;
+		r.cfg->held.Flipped(r.cfg->flip_vblank, HeldVblanks(*r.cfg));
 		if (vrr) {
 			r.cfg->vrr_flip_time = now;
 			m_last_shown_submit  = r.submit_time;
@@ -4095,7 +4113,12 @@ int VideoOutDriver::SubmitEopFlip(int handle, int index, int flip_mode, int64_t 
 		           ? static_cast<size_t>(std::strtoul(v, nullptr, 10))
 		           : size_t {0};
 	}();
-	size_t capacity = wait_for_slot && s_depth != 0 ? s_depth : VIDEO_OUT_FLIP_QUEUE_CAPACITY;
+	// While frame generation at 2x holds the game (FrameGen::GameHeld) it waits here as well: a game that is faster than its flips would have two finished
+	// frames in line, and the player's input that much later on the screen (PPSA38500 at 30 of a possible 43: 60 ms).
+	size_t capacity = !wait_for_slot                       ? VIDEO_OUT_FLIP_QUEUE_CAPACITY
+	                  : s_depth != 0                       ? s_depth
+	                  : Graphics::FrameGen::GameHeld() > 0 ? VIDEO_OUT_FLIP_QUEUE_SUBMIT_DEPTH
+	                                                       : VIDEO_OUT_FLIP_QUEUE_CAPACITY;
 	for (;;) {
 		uint64_t  request_id = 0;
 		const int result     = ReserveFlipRequest(*m_impl, handle, index, flip_mode, flip_arg,

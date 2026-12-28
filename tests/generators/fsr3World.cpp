@@ -48,13 +48,14 @@ int BufferFd(uint64_t* size, uint64_t* generation) {
 
 } // namespace
 
-Fsr3World::Fsr3World(Fsr3::Settings settings, long fail_at) {
+Fsr3World::Fsr3World(Fsr3::Settings settings, long fail_at, bool has_half) {
 	CHECK(g_world == nullptr);
 	g_world    = this;
 	g_boundary = 100;
 	g_held     = 0;
 	FakeVulkan::Restart(fail_at);
 	FakeVulkan::Prepare(m_graphics);
+	if (has_half) FakeVulkan::HasHalf(m_graphics);
 	m_setup.settings    = std::move(settings);
 	m_setup.frames_told = &m_frames_told;
 	m_setup.errands     = &m_errands;

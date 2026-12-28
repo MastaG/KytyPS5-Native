@@ -2,6 +2,7 @@
 // generated header against the JSON, one block per title of image-pipeline-design.md section 8, agreement with the
 // engine's own predicates where they are callable here (loader/pssrUnlock.h, loader/renderResolution.h), the memory
 // table, the menu-file migration.
+#include "graphics/picture/control/frameGenStatus.h"
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/imageOptions.h"
 #include "graphics/picture/control/imageOptionsCatalog.h"
@@ -925,7 +926,7 @@ void FallbackTextBlock() {
 	CHECK(FallbackText({"framegen", "MAKO FG (2x)", "Off", "it could not start", "kyty"}) == "MAKO FG (2x) isn't running: it could not start.");
 	CHECK(FallbackText({"framegen", "MAKO FG (2x)", "Off", "", "kyty"}) == "MAKO FG (2x) isn't running.");
 	CHECK(FallbackText({"framegen_pause", "MAKO FG (2x)", "paused", "the upscaler starts first", "kyty", true}) ==
-	      "MAKO FG (2x) is waiting: the upscaler starts first.");
+	      "MAKO FG (2x) is paused: the upscaler starts first.");
 	CHECK(FallbackText({"upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "", "kyty", true}) == "HLX FSR 4.1.2 Lite is starting.");
 	// A size: "is used", also where the running one is named in words
 	CHECK(FallbackText({"render", "the game's own size", "1440p", "why", "start"}) == "1440p is used instead of the game's own size: why.");
@@ -962,11 +963,13 @@ void FallbackTextBlock() {
 	p.output_h = 1080;
 	CHECK(StatusLine(p, c, s, DisplayState {}).find("HLX FSR 4.1.2 Lite \xe2\x86\x92 1080p \xc2\xb7 FG FSR 3.1.4 FG (2x)") != std::string::npos);
 	p.fallbacks = {{"upscaler", "HLX FSR 4.1.2 Lite", "Plain scaling (softer)", "", "kyty", true}, pause};
-	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 PSSR \xe2\x86\x92 Plain scaling (softer) \xe2\x86\x92 1080p \xc2\xb7 FG waits") != std::string::npos);
+	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 PSSR \xe2\x86\x92 Plain scaling (softer) \xe2\x86\x92 1080p \xc2\xb7 FG paused") != std::string::npos);
 	p.fallbacks.push_back(failed);
 	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 FG off") != std::string::npos);
-	p.fallbacks = {inputs};
-	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 FG waits") != std::string::npos);
+	for (const auto& one: {inputs, Fallback {"framegen_room", "FSR 3.1.4 FG (2x)", "paused", "Frame limit 30", "kyty", true}}) {
+		p.fallbacks = {one};
+		CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 FG paused") != std::string::npos && HeaderLine(p, c, s).ends_with("FG paused"));
+	}
 }
 
 // A title with a PSSR route and no upscaler profile (PPSA07631 01.005.002, 2026-12-20): Kyty's upscalers run only on the
@@ -1198,8 +1201,30 @@ void FallbackRevert() {
 	const auto fb = [](const char* row, const char* running) { return Fallback {row, "asked", running, "why", "kyty"}; };
 	CHECK(!FallbackLasting(fb("framegen", "paused")) && FallbackLasting(fb("framegen", "Off")) && FallbackLasting(fb("upscaler", "Game's own")));
 	CHECK(FallbackRow("framegen_pause") == RowKey::FrameGen && FallbackRow("framegen_inputs") == RowKey::FrameGen && FallbackRow("framegen_room") == RowKey::FrameGen);
-	CHECK(FallbackText({"framegen_room", "FSR 3.1.4 FG (2x)", "paused", "the game already fills this screen's refresh rate", "kyty", true}) ==
-	      "FSR 3.1.4 FG (2x) is waiting: the game already fills this screen's refresh rate.");
+	const Fallback room {"framegen_room", "FSR 3.1.4 FG (2x)", "paused", "Frame limit 30", "kyty", true};
+	CHECK(FallbackText(room) == "FSR 3.1.4 FG (2x) is paused: Frame limit 30.");
+	// The row's word and the line below it, and what the overlay's line ends in.
+	const auto is = [](const Fallback& f, const char* word, const char* below) {
+		const auto s = RowStateOf(f);
+		return s.word == word && s.below == below;
+	};
+	const Fallback up {"upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it finds no 3D scene", "kyty", true}, starts {"upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "", "kyty", true};
+	const Fallback off {"framegen", "MAKO FG (2x)", "Off", "it could not start", "kyty"}, memory {"framegen_pause", "MAKO FG (2x)", "paused", "too little memory", "kyty", true};
+	const Fallback other {"framegen_cadence", "FSR 3.1.4 FG (2x)", "FSR 3.1.4 FG (dynamic 60)", "why", "kyty"}, hud {"framegen_hud", "", "The HUD moves", "why", "kyty"};
+	CHECK(is(room, "paused", "Frame limit 30") && is(memory, "paused", "Too little memory") && is(off, "not running", "It could not start"));
+	CHECK(is(up, "paused", "Game's own") && is(starts, "starting", "Game's own") && is(other, "not running", "FSR 3.1.4 FG (dynamic 60)"));
+	using Marks = std::vector<OverlayMark>;
+	CHECK(OverlayMarks({}).empty() && OverlayMarks({hud}).empty() && OverlayMarks({{"output", "1440p", "4K", "why", "kyty"}}).empty());
+	CHECK(OverlayMarks({room}) == Marks {{"FG paused"}} && OverlayMarks({memory, off}) == Marks {{"FG off"}} && OverlayMarks({other}) == Marks {{"FSR 3.1.4 FG (dynamic 60)"}});
+	CHECK(OverlayMarks({up, room}) == (Marks {{"FG paused"}, {"Game's own upscaler"}}));
+	CHECK(OverlayMarks({{"upscaler", "A", "Off", "why", "kyty"}}) == Marks {{"No upscaler"}} && OverlayMarks({{"upscaler", "A", "Plain scaling (softer)", "", "kyty", true}}) == Marks {{"Plain scaling (softer)"}});
+	const Fallback idle {"framegen_room", "FSR 3.1.4 FG (2x)", kFrameGenIdle, "Frame limit 60 reached", "kyty", true}; // no trouble: no dialog, no message
+	CHECK(is(idle, "idle", "Frame limit 60 reached") && OverlayMarks({idle}) == (Marks {{"FG idle", false}}) && !FallbackLasting(idle) && !PauseIsNews(idle));
+	CHECK(FallbackText(idle) == "FSR 3.1.4 FG (2x) is idle: Frame limit 60 reached.");
+	CHECK(FallbackOf({memory, off}, RowKey::FrameGen)->row == "framegen" && FallbackOf({off}, RowKey::Upscaler) == nullptr);
+	// One message for a pause that is news; none for what every start has, nor for the upscaler in a menu or on the map.
+	CHECK(PauseIsNews(room) && PauseIsNews(memory) && !PauseIsNews(up) && !PauseIsNews({"framegen_inputs", "MAKO FG (2x)", "paused", "why", "kyty", true}));
+	for (const char* usual: {kFirstScene, kLearnsPicture, "the upscaler starts first"}) CHECK(!PauseIsNews({"framegen_pause", "MAKO FG (2x)", "paused", usual, "kyty", true}));
 	CHECK(FallbackRow("upscaler") == RowKey::Upscaler && FallbackRow("framegen_cadence") == RowKey::FrameGen && FallbackRow("hdr") == RowKey::Count &&
 	      FallbackRow("present_mode") == RowKey::Count && FallbackRow("hlx_backend") == RowKey::HlxBackend);
 	using V = std::pair<bool, std::string>;

@@ -2,6 +2,21 @@
 
 namespace Picture::Control {
 
+namespace {
+constexpr const char* kUpscalerFirst = "the upscaler starts first";
+constexpr const char* kLastRun       = "the images of its last run are still in use";
+} // namespace
+
+bool PauseIsNews(const Fallback& f) {
+	if (f.running == kFrameGenIdle) return false;
+	if (f.row == "framegen_room") return true;
+	if (f.row != "framegen_pause") return false;
+	for (const char* usual: {kFirstScene, kUnusable, kUpscalerFirst, kLearnsPicture, kLastRun}) {
+		if (f.why == usual) return false;
+	}
+	return !f.why.empty();
+}
+
 const char* FrameGenWaitsFor(const Picture::FrameGen::Machine& now) {
 	using Picture::FrameGen::Why;
 	if (!Picture::FrameGen::Asks(now.state)) return "";
@@ -9,14 +24,14 @@ const char* FrameGenWaitsFor(const Picture::FrameGen::Machine& now) {
 		case Why::None: break;
 		case Why::Frame: return kFirstScene;
 		case Why::Unusable: return kUnusable;
-		case Why::Upscaler: return "the upscaler starts first";
+		case Why::Upscaler: return kUpscalerFirst;
 		case Why::Measuring: return kLearnsPicture;
 		case Why::Memory:
 		case Why::GpuWindow: // (the same memory on this board)
 		case Why::Pressure:
 		case Why::Settling: return kWaitsForMemory;
 		case Why::Stuck: return "frame generation got stuck twice. Restart the game to use it again";
-		case Why::LastRun: return "the images of its last run are still in use";
+		case Why::LastRun: return kLastRun;
 		case Why::Frames: break; // (the generator's words)
 	}
 	return "";

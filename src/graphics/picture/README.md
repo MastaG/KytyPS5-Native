@@ -25,7 +25,7 @@ When a picture is shown is decided in two places. `shownCounts` and `paceLog` co
 generators.)
 
 - `framegen/` has the rules that need only times and counts: which picture a vblank shows (`dynamicCadence`, `pairs`), when the real frame follows at 2x
-  (`realFramePace` with VRR, `slotPace` at a fixed refresh rate, `doubleCadence`), and which frame is late (`lateFrame`).
+  (`realFramePace` with VRR, `slotPace` at a fixed refresh rate, `doubleCadence`), how long the game is held for it (`gameHold`), and which frame is late (`lateFrame`).
 - `presentation/window/` shows the pictures and has the rules about those that wait. `frameGenPresenter`: which cadence takes the flip. `frameGenDriver`: either
   generator behind one interface. `frameGenSlots`: how many wait at a fixed refresh rate, and which goes when there are too many. `frameGenDynamic`: how long
   the pictures are held back for the GPU, and which is left out. `frameGenFixed`: whether a flip too close to the last gets a generated picture at all. The
@@ -37,8 +37,12 @@ the title's* at a fixed refresh rate (16.7 ms at 60 vblanks a second, also on 12
 frames up to one vblank from their place, and with a limit of one refresh the pictures would go out as uneven as they came. Both are longer by what the GPU
 needs for a generated picture that would miss its refresh.
 
+At 2x the game is held at half of what the display takes (`gameHold`; `presentation/vrr.h`, `FlipDue`, and `presentation/heldFlips.h` at a fixed rate), so there is a
+place for both pictures: with a limit of 60 a game that could do 40 has 30, and 60 are shown. Real frames go first: a game that reaches the limit by itself keeps
+them all, and none are generated ("idle"). How fast a held game could be is guessed from how long its frames take, and seen by letting it go for a moment. It is not held while no pictures are made (a menu, a film, a pause for memory), nor where that would leave it less than 20 a second: 2x pauses then.
+
 Where the display's rate is no multiple of the title's vblanks (60 on 90 or 144 Hz) the flips still come at those, but `slotPace` counts the display's own refreshes, if
-Kyty can read when they are (`presentation/displayVblank.h`); if not, there is a picture for each of the title's vblanks at most. Steam's frame limit counts as the
+Kyty can read when they are (`presentation/displayVblank.h`); if not, there is a picture for each of the title's vblanks at most. gamescope's frame limit counts as the
 display's rate wherever pictures are paced (`presentation/vrr.h`, `PictureHz`). `KYTY_DISPLAY_PACE=0` turns both off (there, `ByDisplay`).
 
 `framegen/mako` is MAKO FG by Eugenio Segala: its terms, and what Kyty takes from it, are in `generator.h` there.

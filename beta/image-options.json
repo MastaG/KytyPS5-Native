@@ -248,7 +248,7 @@
           "key": "fsr3",
           "value": "fsr3",
           "label": "FSR 3.1.4 FG (2x)",
-          "description": "One computed frame between two real ones. AMD FSR 3.1.4, run by Kyty."
+          "description": "One computed frame between two real ones. It rests while the game reaches the frame limit by itself. AMD FSR 3.1.4, run by Kyty."
         },
         {
           "key": "fsr3_dynamic",
@@ -260,7 +260,7 @@
           "key": "mako",
           "value": "mako",
           "label": "MAKO FG (2x)",
-          "description": "One computed frame between two real ones. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.",
+          "description": "One computed frame between two real ones. It rests while the game reaches the frame limit by itself. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.",
           "missing": "missing:mako_package"
         },
         {

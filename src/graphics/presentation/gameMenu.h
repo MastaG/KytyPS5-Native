@@ -40,6 +40,8 @@ struct RunningTitleInfo {
 	std::string version;
 };
 [[nodiscard]] const RunningTitleInfo& RunningTitle() noexcept;
+// What the game renders at, what upscales it and to what, as it runs now (PictureLine): the performance overlay's line. Kept by GameMenuTick; empty until known. Any thread.
+[[nodiscard]] std::string GamePictureLine();
 // The local time as HH:MM.
 [[nodiscard]] std::string ClockNow();
 // Present thread: the overlay is to draw a frame although nothing shows (the menu just closed and its trophy icons

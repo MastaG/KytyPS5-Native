@@ -12,6 +12,12 @@
 //   smooth  a frame's time is where between two vblanks it arrived, smoothed by the frames' own interval, and a vblank shows a time a fixed
 //           latency back: the most any of the last 16 frames needed, raised at once and lowered by 0.02 a vblank. The content then moves one
 //           vblank per vblank.
+//
+// Which of the pictures are real (KYTY_FRAMEGEN_DYNAMIC_REAL; on by default since 2026-12-28, PPSA38500: 39.9 against 35.8 real frames a second, n=2+2):
+//   off     a vblank shows a real frame only where that is within 0.08 of the interval of the moment, else a generated one: even motion, and at 36
+//           frames a second on 60 vblanks 48 generated pictures and 12 real ones.
+//   on      every real frame is shown, on the vblank nearest to its time, up to half a vblank off it (one that has missed it and stands in the next one's way is left out); only the vblanks between two of them get generated
+//           ones, at even steps from the one to the other: 24 at the same rate. Fewer pictures cost the game less; motion is less even.
 #pragma once
 #include "graphics/picture/framegen/arrivalClock.h"
 
@@ -40,8 +46,8 @@ public:
 	void Vblank(double now);
 	// A real frame joins the queue. How many of the oldest are to be given up for it (0 or 1).
 	size_t Arrived(double now);
-	// Once a vblank, after Vblank, with a frame waiting: the latency moves with each call.
-	Shows Now(bool smooth);
+	// Once a vblank, after Vblank, with a frame waiting: the latency moves with each call. `every_real`: as above.
+	Shows Now(bool smooth, bool every_real = false);
 	// The queue was emptied: the next frame starts over. The clock runs on.
 	void Clear();
 	[[nodiscard]] double Period() const { return period_; } // of a vblank, in seconds; 0: not known
@@ -51,10 +57,12 @@ private:
 		uint64_t vblank = 0; // the first one after its arrival
 		double   time   = 0; // the same as a fraction, smoothed
 		bool     late   = false; // shown as soon as it is there (lateFrame.h)
+		bool     on_screen = false; // it had its vblank (every_real)
 	};
 
 	double ArrivalTime(double now);
 	double ShownTime(bool smooth);
+	Shows  EveryReal(Shows s, double shown);
 
 	std::deque<Real>     queue_; // the newest last
 	std::deque<uint64_t> gaps_;  // between recent arrivals, in vblanks
@@ -63,6 +71,7 @@ private:
 	double               vblank_at_ = 0, period_ = 0; // the last vblank and how long one is, in seconds (0: not known)
 	ArrivalClock         clock_;
 	double               latency_   = 1.0;
+	int                  since_     = 0; // vblanks since a real frame was shown (every_real)
 };
 
 } // namespace Picture::FrameGen

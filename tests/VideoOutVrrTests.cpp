@@ -122,6 +122,9 @@ void TestRefreshes() {
 	      "whole refreshes at a fixed rate");
 	Check(Vrr::RefreshesPerVblank(60, Vrr::PictureHz(120, 60, false)) == 1 && Vrr::RefreshesPerVblank(60, 82.5) == 1 && Vrr::RefreshesPerVblank(60, 119.88) == 2, "a vblank of a limited one");
 	Check(Near(Vrr::MakeTiming(60, 40).min_frame, 0.025), "the shortest frame");
+	Check(Vrr::LimitShown(120, 0, true, 120) == 0 && Vrr::LimitShown(120, 120, true, 120) == 0, "no limit to read of");
+	Check(Vrr::LimitShown(120, 60, true, 60) == 60 && Vrr::LimitShown(144, 60, false, 72) == 60, "gamescope's own number");
+	Check(Vrr::LimitShown(120, 0, true, 60) == 60 && Vrr::LimitShown(120, 90, true, 60) == 60, "a lower one that somebody else sets");
 	// How long before the display's vblank a tick comes.
 	namespace Display = Libs::VideoOut::DisplayVblank;
 	const double p = 1.0 / 120;
