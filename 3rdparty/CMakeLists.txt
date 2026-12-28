@@ -25,8 +25,8 @@ if(KYTY_KYTYLINK)
 	add_subdirectory(kytylink EXCLUDE_FROM_ALL)
 	set_target_properties(sodium PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF)
 	install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/kytylink/LICENSE" DESTINATION "licenses/kytylink")
-	FetchContent_GetProperties(libsodium)
-	install(FILES "${libsodium_SOURCE_DIR}/LICENSE" DESTINATION "licenses/libsodium")
+	# (libsodium's own file has the ISC notice alone; its SHA-256, which is used here, asks for another one)
+	install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/../LICENSES/libsodium.txt" DESTINATION "licenses/libsodium")
 endif()
 
 # Headsets are driven through OpenXR. Only the static loader is built; the runtime that serves it
