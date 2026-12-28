@@ -2156,6 +2156,7 @@ struct V2Page {
 	// A dialog whose rows are buttons side by side in the card (the leave prompt): Left / Right move the focus
 	// (MenuState::selected), Cross presses the focused one, Circle is V2Back.
 	bool                     card = false;
+	const char*              back = "Cancel"; // what Circle does there
 	// A grid of choices in a card (the button picker): rows are the cells, `grid` columns, row by row. The arrows move
 	// the focus (wrapping within the row / column), Cross takes the focused cell, Circle is V2Back.
 	int                      grid = 0;
@@ -3402,11 +3403,18 @@ void V2TurnAwayAsk(V2Page& p, bool from_list) {
 	const auto now = Libs::Link::GetNewDevices();
 	p.title        = "Turn away?";
 	p.header.push_back(now.device.empty() ? "No name" : now.device);
-	p.prompts   = {{V2Icon::Cross, "Turn away"}, {V2Icon::Circle, from_list ? "Cancel" : "Menu"}};
-	p.on_accept = [from_list] {
-		Libs::Link::TurnAway();
-		SetState(from_list ? MenuState {Page::LinkedDevices} : MenuState {});
-	};
+	p.card         = true;
+	p.back         = from_list ? "Cancel" : "Menu";
+	for (const bool block: {false, true}) {
+		V2Row r;
+		r.label    = block ? "Block new devices" : "Turn away";
+		r.activate = [from_list, block] {
+			Libs::Link::TurnAway();
+			if (block) Libs::Link::LetAsk(false);
+			SetState(from_list ? MenuState {Page::LinkedDevices} : MenuState {});
+		};
+		p.rows.push_back(std::move(r));
+	}
 }
 
 // The first page that the player's button opens.
@@ -4506,7 +4514,7 @@ void DrawGameMenuV2(vk::Extent2D extent, const MenuState& state) {
 		if (p.card) {
 			for (const auto& r: p.rows) card.buttons.push_back({r.label, std::nullopt});
 			card.focus = sel;
-			card.hints = {{V2Icon::Cross, "Select"}, {V2Icon::Circle, "Cancel"}};
+			card.hints = {{V2Icon::Cross, "Select"}, {V2Icon::Circle, p.back}};
 		} else {
 			for (const auto& pr: p.prompts) card.buttons.push_back({pr.label, pr.icon});
 		}

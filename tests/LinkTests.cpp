@@ -1050,6 +1050,11 @@ void AllowedOrBlocked() {
 	CHECK(next() == May::Allowed);
 	fs::permissions(file, fs::perms::group_write, fs::perm_options::add); // another one could have written it
 	CHECK(next() == May::Blocked);
+	fs::permissions(file, fs::perms::group_write, fs::perm_options::remove);
+	CHECK(next() == May::Allowed);
+	fs::rename(file, file.string() + "-elsewhere"); // a link is not followed, wherever it leads
+	fs::create_symlink(file.string() + "-elsewhere", file);
+	CHECK(next() == May::Blocked);
 	fs::remove(file);
 	fs::create_directories(file / "full"); // cannot be read, nor written
 	{

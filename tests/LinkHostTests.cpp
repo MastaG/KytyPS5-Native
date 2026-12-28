@@ -328,7 +328,9 @@ private:
 		m_last = real.present_tick = made.present_tick = m_present->Submit();
 		Link::Shown(made.serial);
 		sleeper.Until(at + 500000 / rate);
-		Link::Screen(command, *m_present, real, none, Link::Comes::Next); // (drawn once more at its time, as when the overlay has changed: the app has it already)
+		// Drawn once more at its time, as when the overlay has changed: the app has it already, if it was there by then.
+		Link::Screen(m_present->BeginCommand(), *m_present, real, none, Link::Comes::Next);
+		m_last = real.present_tick = m_present->Submit();
 		Link::Shown(real.serial);
 		drawn += 2;
 		m_present->Wait(m_last);

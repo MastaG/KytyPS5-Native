@@ -120,11 +120,12 @@ it is a minute again. Its app says how long; the TV says nothing. All other devi
 one try; after a wrong one the app gets the next one.
 
 **After twenty wrong codes in all**, from whichever devices, there is one new code a minute at most, until an hour has passed without a wrong one. So nobody can guess by having many
-addresses. Whoever has to wait gets his code by himself, in the order in which the devices came.
+addresses. An app that has to wait asks again by itself.
 
 **The name under the code is what the device calls itself**, and a stranger can call himself anything. So it has a place of its own, away from the digits, with 24 characters and three
 digits at most. If it is not your device: the PS button (or Share and Options together, F10; Menu and View in a headset), **Turn away**; in "Linked devices" it is the last row while a code is there, and asks first. That device is then not heard for ten
-minutes. New devices stay allowed, and the same one could ask again by another address, which nobody can tell from another device: if it does, block them.
+minutes. New devices stay allowed, and the same one could ask again by another address, which nobody can tell from another device. If it does, choose **Block new devices** there: that turns
+it away and sets New devices to Blocked.
 
 **Linked devices** has the one that is connected first, and when each of the others was there last. Cross unpairs one after a question: its connection ends, and it does not get in again
 without a new code. A device can unpair this machine from its end, too; then it goes from the list. There is room for 64; then "New devices" says "List full". "Unpair not saved": the file cannot be written now, for

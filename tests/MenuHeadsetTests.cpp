@@ -353,7 +353,7 @@ static void NewDevicesRow() {
 	SetState({Page::LinkedDevices});
 	CHECK(V2Navigate(-1, 0, false, false) && GetState().selected == 3);
 	CHECK(V2Navigate(0, 0, true, false) && GetState().page == Page::TurnAwayAsk && g_turned_away == 0);
-	CHECK(V2Build(GetState()).prompts[1].label == "Cancel");
+	CHECK(std::string_view(V2Build(GetState()).back) == "Cancel");
 	CHECK(V2Navigate(0, 0, false, true) && GetState().page == Page::LinkedDevices && g_turned_away == 0);
 	(void)V2Navigate(-1, 0, false, false);
 	(void)V2Navigate(0, 0, true, false);
@@ -372,10 +372,23 @@ static void NewDevicesRow() {
 	SetState(V2FirstPage());
 	CHECK(GetState().page == Page::TurnAwayAsk);
 	V2Page p = V2Build(GetState());
-	CHECK(p.title == "Turn away?" && p.header == std::vector<std::string> {"Phone"} && p.prompts.size() == 2 && p.prompts[0].label == "Turn away" && p.prompts[1].label == "Menu");
+	CHECK(p.title == "Turn away?" && p.header == std::vector<std::string> {"Phone"} && p.card && p.rows.size() == 2 && p.rows[0].label == "Turn away" && p.rows[1].label == "Block new devices" && std::string_view(p.back) == "Menu");
 	CHECK(V2Navigate(0, 0, false, true) && GetState().page == Page::Main && g_turned_away == 1);
 	SetState(V2FirstPage());
-	CHECK(V2Navigate(0, 0, true, false) && GetState().page == Page::Closed && g_turned_away == 2);
+	CHECK(V2Navigate(0, 0, true, false) && GetState().page == Page::Closed && g_turned_away == 2 && g_new.may == May::Allowed);
+	for (const bool from_list: {false, true}) { // the second choice
+		g_new.may = May::Allowed;
+		SetState(V2FirstPage());
+		if (from_list) {
+			MenuState s {Page::TurnAwayAsk};
+			s.from_list = true;
+			SetState(s);
+		}
+		CHECK(V2Navigate(0, 1, false, false) && GetState().selected == 1 && g_turned_away == 2 && g_new.may == May::Allowed);
+		CHECK(V2Navigate(0, 0, true, false) && GetState().page == (from_list ? Page::LinkedDevices : Page::Closed) && g_turned_away == 3 && g_new.may == May::Blocked);
+		g_turned_away = 2;
+	}
+	g_new.may = May::Allowed;
 	SetState(V2FirstPage());
 	TurnAwayTick();
 	CHECK(GetState().page == Page::TurnAwayAsk);
