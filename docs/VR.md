@@ -28,8 +28,8 @@ headset app, which shows them through OpenXR (SteamVR). Tried with one title, PP
 
 ## Turning it on
 
-1. Decky plugin, its side panel: **KytyLink** on. Off by default, for the whole system.
-2. On the PC: the headset app.
+1. Decky plugin, its side panel: **KytyLink** on ([KYTYLINK.md](KYTYLINK.md)). Off by default, for the whole system.
+2. On the PC: KytyLink's app for a headset. **It does not exist yet**; until then the headset app below, which needs KytyLink off and `KYTY_VR_LINK=1`.
 
 A title that supports VR then plays in the headset when one comes, else on the TV. **VR headset: Off**, on the title's page in
 the plugin or in Kyty's menu, Console, keeps it on the TV; the default is Automatic. Both switches count from the title's next
@@ -63,7 +63,7 @@ Copied into the build folder before `cmake --install`, it goes into the package 
 
 ## The headset app
 
-`tools/headset-app`, built on its own (its `CMakeLists.txt` says what it needs) and from the same commit as Kyty. Kyty
+The one before KytyLink, which goes when KytyLink's app has a headset's face: `tools/headset-app`, built on its own (its `CMakeLists.txt` says what it needs) and from the same commit as Kyty. Kyty
 listens on 127.0.0.1 only, so the app comes through a tunnel, which also decides who may:
 
 ```sh
@@ -77,7 +77,7 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 
 | Switch | What |
 | --- | --- |
-| `KYTY_VR_LINK=<port>` | the link's port; `1`: 5290, `0`: a headset at the BC-250 itself, through OpenXR. With the title's row on Automatic it counts whatever KytyLink says; with Off nothing does |
+| `KYTY_VR_LINK=<port>` | with KytyLink off: the headset app's port; `1`: 5290, `0`: a headset at the BC-250 itself, through OpenXR. With the title's row on Off nothing does |
 | `KYTY_OPENXR=0` | no headset at the BC-250 itself |
 | `KYTY_VR_OVERLAY=0` | Kyty's menu and dialogs on the TV only, for the pads of the BC-250 |
 | `KYTY_VR_LAYERS=0` | of a title's picture only the lowest layer: no panels, no second 3D picture. `room` (test): the panels are fixed to the room and not to the head |
