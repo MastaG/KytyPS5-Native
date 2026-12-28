@@ -542,6 +542,41 @@ void TestFarPad() {
 	Check(!Haptics::SetVibration(9, 100, 100), "a far pad's motors were taken for a DualSense's of this machine");
 }
 
+// The microphone of the player's pad, for a title at 16000 a second.
+void TestFarMicrophone() {
+	Fixture f;
+	Plugged far(9);
+	Config::Initialize(); // (no microphone of this machine was chosen)
+	active_controller = 9;
+	Libs::Audio::Audio audio;
+	using Format     = Libs::Audio::AudioInternal::Format;
+	const auto handle = audio.AudioInOpen(1, 256, 16000, Format::Signed16bitMono, false);
+	std::array<int16_t, 256> got {};
+	const auto               read = [&] {
+        got.fill(99);
+        Check(audio.AudioInInput(handle, got.data()) == 256, "a block of the microphone is not whole");
+        return std::abs(got[250]);
+	};
+	Check(audio.AudioInGetSilentState(handle) != 0 && read() == 0 && far.pad->listens == 0, "a microphone that may not be heard was listened to");
+	far.pad->microphone = true;
+	Check(audio.AudioInGetSilentState(handle) == 0 && read() == 0 && far.pad->listens == 1, "a title that listens is not told to the pad");
+	int most = 0;
+	for (int i = 0; i < 20; i++) {
+		far.pad->hears.assign(768, 8000);
+		most = read();
+	}
+	Check(std::abs(most - 8000) < 100, "the title does not hear the pad");
+	for (int i = 0; i < 20; i++) { // twice as fast as the title takes it: the newest counts
+		far.pad->hears.assign(1536, static_cast<int16_t>(i < 5 ? 8000 : -8000));
+		(void)read();
+	}
+	Check(std::abs(got[250] + 8000) < 100, "what the pad hears piles up");
+	far.pad->microphone = false;
+	Check(read() == 0, "the player took the microphone away, and the title hears it");
+	Check(audio.AudioInInput(handle, nullptr) == 0 && audio.AudioInClose(handle) == 0, "the microphone's port did not close");
+	Config::Shutdown();
+}
+
 void TestDiscoveryAndHotplug() {
 	Fixture f;
 	devices   = {{10, "DualSense Wireless Controller", 2}, {20, "Other speakers", 4}};
@@ -1475,6 +1510,7 @@ int main() {
 	TestFormatsAndVolume();
 	TestSenseControllersGetTheSound();
 	TestFarPad();
+	TestFarMicrophone();
 	TestDiscoveryAndHotplug();
 	TestRumbleFallbackGains();
 	TestRumbleFallbackSwitch();
