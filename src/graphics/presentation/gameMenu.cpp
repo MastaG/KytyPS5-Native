@@ -3329,22 +3329,19 @@ void V2KytyLinkRow(V2Page& p) {
 }
 
 // Whether new devices may ask for a code (link/linkedDevices.h).
-void V2PairDeviceRow(V2Page& p, const Libs::Link::NewDevices& now) {
+void V2NewDevicesRow(V2Page& p, const Libs::Link::NewDevices& now) {
 	using May = Libs::Link::NewDevices::May;
 	V2Row r;
-	r.label = "Pair device";
-	if (now.may == May::Always) {
-		r.value = "Always open";
-	} else if (now.may == May::Full || now.may == May::Locked) {
+	r.label = "New devices";
+	if (now.may == May::Full || now.may == May::Locked) {
 		r.value   = now.may == May::Full ? "List full" : "Locked until " + ClockText(now.until_s);
 		r.enabled = false;
 	} else {
-		const bool on = now.may == May::Now;
-		r.value       = !on ? "Off" : now.until_s != 0 ? "Open until " + ClockText(now.until_s) : "Open";
-		r.can_left    = on;
-		r.can_right   = !on;
-		r.step        = [](int d) { Libs::Link::LetAsk(d > 0); };
-		r.activate    = [on] { Libs::Link::LetAsk(!on); };
+		const bool on = now.may == May::Allowed;
+		r.value       = on ? "Allowed" : "Blocked";
+		r.can_left = r.can_right = true;
+		r.step                   = [on](int) { Libs::Link::LetAsk(!on); };
+		r.activate               = [on] { Libs::Link::LetAsk(!on); };
 	}
 	p.rows.push_back(std::move(r));
 }
@@ -3353,7 +3350,7 @@ void V2PairDeviceRow(V2Page& p, const Libs::Link::NewDevices& now) {
 void V2LinkedDeviceRows(V2Page& p) {
 	p.title        = "Linked devices";
 	const auto now = Libs::Link::GetNewDevices();
-	V2PairDeviceRow(p, now);
+	V2NewDevicesRow(p, now);
 	const auto list = Libs::Link::LinkedDevices();
 	for (const auto& device: list) {
 		V2Row r;

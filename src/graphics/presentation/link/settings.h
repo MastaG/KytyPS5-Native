@@ -11,9 +11,6 @@
 namespace Libs::Link {
 
 inline constexpr uint16_t PORT = 47800; // TCP, for an app to knock at; the datagrams get a port of their own while one is there
-// Whether new devices may always ask for a code, or only for a while after "Pair device" in the menu or the plugin. This line is the only place that says it.
-inline constexpr bool     NEW_DEVICES_ALWAYS = false;
-inline constexpr uint32_t ASK_SECONDS        = 120;
 
 struct Settings {
 	bool        on    = false; // KYTY_KYTYLINK=1
@@ -27,9 +24,7 @@ struct Settings {
 	std::string at;            // KYTY_KYTYLINK_AT=<address without a port>, 127.0.0.1 or ::1 for instance: only there; empty: at this machine's addresses in the home network
 	std::string tells_at;      // KYTY_KYTYLINK_TELLS_AT=<address:port>: says there and nowhere else where it is; empty: in the home network, and nowhere with an `at`
 	std::string secret;        // KYTY_KYTYLINK_SECRET=<file>: who knows what is in it gets in without being paired; empty: the file "secret" in `folder`, if there is one
-	std::string folder;        // of this machine's key and the list of devices
-	bool        always_ask = NEW_DEVICES_ALWAYS;
-	uint32_t    ask_s      = ASK_SECONDS;
+	std::string folder;        // of this machine's key, the list of devices and whether new ones may ask
 };
 
 // `env`: std::getenv, or a test's own.

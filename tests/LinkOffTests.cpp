@@ -31,7 +31,7 @@ bool With(const char* value) {
 	const bool asked  = value != nullptr && std::string_view(value) == "1";
 	const auto status = Link::Status();
 	Link::Start(*reinterpret_cast<Graphics::GraphicContext*>(uintptr_t {16})); // (not looked at)
-	bool ok = !Link::On() && !Link::TakesScreen() && Link::Overlay() == nullptr && Link::LinkedDevices().empty() && Link::GetNewDevices().code.empty();
+	bool ok = !Link::On() && !Link::TakesScreen() && Link::Overlay() == nullptr && Link::LinkedDevices().empty() && Link::GetNewDevices().code.empty() && Link::GetNewDevices().may == Link::NewDevices::May::Blocked;
 	ok      = ok && status.kind == (asked ? Vr::LinkStatus::Kind::NotRunning : Vr::LinkStatus::Kind::NotAsked) && status.text == (asked ? "Not in this build" : "");
 	ok      = ok && (g_log.find("made without it") != std::string::npos) == asked && (asked || g_log.empty());
 	std::_Exit(ok ? 0 : 1);

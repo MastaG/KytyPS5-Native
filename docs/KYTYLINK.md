@@ -107,31 +107,33 @@ some numbers counted for each picture. How the game reads its controllers is loo
 
 ## Pairing
 
-1. In the menu, Settings, Console, KytyLink opens **Linked devices**. **Pair device** there lets new devices ask, for two minutes: "Open until 14:32".
-2. In the app, choose this machine; it finds it by itself. A code of six digits comes on the TV, over the game and also when the menu is closed. In a headset it is there as well.
-3. Type it in the app. From then on that device gets in by itself. The first one that is paired ends the two minutes.
+1. In the app, choose this machine; it finds it by itself. A code of six digits comes on the TV, over the game and also when the menu is closed. In a headset it is there as well.
+2. Type it in the app. From then on that device gets in by itself.
 
-**After five wrong codes** nobody gets one for a while, and "Pair device" says until when: "Locked until 14:42". The TV says it as well when it happens. It is a minute the first
-time, then two, four, eight and ten, so that nobody can guess; a right code, or an hour without a wrong one, and it is a minute again. The two minutes have ended then: open
-"Pair device" anew.
+The menu has the rest: Settings, Console, KytyLink opens **Linked devices**.
 
-**Until "Pair device" is used no new device can bring up a code.** Whether they always may is one line in `src/graphics/presentation/link/settings.h` (`NEW_DEVICES_ALWAYS`).
-A code that is on the TV when the time ends stays as long as it is good (two minutes), and after a wrong one the app gets the next one.
+**New devices** there is "Allowed" or "Blocked". Blocked, no new device can bring up a code, and one that is on the TV goes. Paired devices get in all the same. It is kept, for
+all titles. If it cannot be saved the TV says "New devices, Cannot be saved", and it stays as it was.
+
+**After five wrong codes** nobody gets one for a while, and "New devices" says until when: "Locked until 14:42". The TV says it as well when it happens. It is a minute the first
+time, then two, four, eight and ten, so that nobody can guess; a right code, or an hour without a wrong one, and it is a minute again. A code is good for two minutes and one try;
+after a wrong one the app gets the next one.
 
 **The name under the code is what the device calls itself**, and a stranger can call himself anything. So it has a place of its own, away from the digits, with 24 characters and three
 digits at most. If it is not your device: the PS button (or Share and Options together, F10; Menu and View in a headset), **Turn away**; in "Linked devices" it is the last row while a code is there, and asks first. That device is then not heard for ten
-minutes, and "Pair device" is closed: the same one could ask again by another address, which nobody can tell from another device. Open it again for your own.
+minutes. New devices stay allowed, and the same one could ask again by another address, which nobody can tell from another device: if it does, block them.
 
 **Linked devices** has the one that is connected first, and when each of the others was there last. Cross unpairs one after a question: its connection ends, and it does not get in again
-without a new code. A device can unpair this machine from its end, too; then it goes from the list. There is room for 64. "Unpair not saved": the file cannot be written now, for
+without a new code. A device can unpair this machine from its end, too; then it goes from the list. There is room for 64; then "New devices" says "List full". "Unpair not saved": the file cannot be written now, for
 instance because the disk is full. The device does not get in, Kyty tries again, and only if the title ends before that works it is back with the next one. A new device is
 not paired then: "Not paired, Cannot be saved" on the TV.
 
-The **Decky plugin** has the same list with Unpair, Pair device and Turn away: side panel, **Linked devices**, which is there while KytyLink is on. While no game runs it reads and
-changes the file itself, and Pair device is grey, because nobody would show a code. While one runs it asks Kyty.
+The **Decky plugin** has the same list with Unpair, New devices and Turn away: side panel, **Linked devices**, which is there while KytyLink is on. While no game runs it reads and
+changes the files itself. While one runs it asks Kyty.
 
 **The files** are in `~/.config/KytyPS5-Native/kytylink.d`, a folder that only you can read: `key`, by which paired devices know this machine (without it they all have to be paired
-again), and `devices`. One program at a time writes them, the one that holds a lock on the folder (`flock`): the running Kyty, else the plugin for a moment. `control` is the
+again), `devices`, and `new-devices` with the word `allowed` or `blocked`. Without that file new devices are allowed; with anything else in it they are blocked, and the log
+says so. One program at a time writes them, the one that holds a lock on the folder (`flock`): the running Kyty, else the plugin for a moment. `control` is the
 socket at which Kyty answers the plugin (`link/control.h`), and only while a game runs. The code is never written to a file, a log or that socket.
 
 **Being found**: Kyty answers questions of the home network (multicast DNS, UDP port 5353) with this machine's name, the port and a mark of its key, in the networks where it listens

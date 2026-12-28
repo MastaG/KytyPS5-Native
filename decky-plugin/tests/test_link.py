@@ -85,8 +85,56 @@ class Link(unittest.TestCase):
     def unpair(self, key):
         return asyncio.run(self.plugin.link_unpair(key))
 
+    def allow(self, on):
+        return asyncio.run(self.plugin.link_allow(on))
+
+    def test_new_devices_without_a_game(self):
+        self.assertEqual(self.allow(False)["may"], "blocked")  # no Kyty has made the folder yet
+        new = os.path.join(main.LINK_DIR, "new-devices")
+        self.assertEqual([stat.S_IMODE(os.stat(p).st_mode) for p in (main.LINK_DIR, new)], [0o700, 0o600])
+        for on, word in ((True, "allowed"), (False, "blocked")):
+            r = self.allow(on)
+            self.assertEqual((r["ok"], r["running"], r["may"], self.state()["may"]), (True, False, word, word))
+            with open(new, encoding="utf-8") as f:
+                self.assertEqual(f.read(), word + "\n")
+            self.assertEqual(os.listdir(main.LINK_DIR), ["new-devices"])
+        for text, mode, may in (("allowed\n", 0o600, "allowed"), ("blocked\n", 0o600, "blocked"),  # Kyty's own (tests/LinkTests.cpp)
+                                ("", 0o600, "blocked"), ("allowed", 0o600, "blocked"), ("allowed\n" * 9, 0o600, "blocked"), ("allowed\n", 0o620, "blocked")):
+            with open(new, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.chmod(new, mode)
+            self.assertEqual(self.state()["may"], may, (text, mode))
+        self.assertEqual(self.allow(True)["may"], "allowed")  # and that is mended
+        os.remove(new)
+        os.symlink("elsewhere", new)
+        self.assertEqual(self.state()["may"], "blocked")
+        os.remove(new)
+        os.makedirs(os.path.join(new, "full"))  # cannot be read, nor written
+        self.assertEqual(self.state()["may"], "blocked")
+        self.assertEqual(self.allow(True), {"ok": False, "log": "Cannot be saved"})
+        shutil.rmtree(new)
+        self.write(*("%064x 1 2 One" % i for i in range(main.LINK_MOST)))
+        self.assertEqual(self.state()["may"], "full")
+        self.unpair("%064x" % 1)
+        self.assertEqual(self.state()["may"], "allowed")
+        library = os.path.join(HERE, "..", "..", "3rdparty", "kytylink", "transport", "devices.h")
+        if os.path.exists(library):
+            with open(library, encoding="utf-8") as f:
+                self.assertIn("MAX = %d;" % main.LINK_MOST, f.read())
+
+    def test_an_answer_that_is_not_understood(self):
+        """A game that was started before Kyty and the plugin were renewed: the page is there all the same."""
+        self.write()
+        kyty = FakeKyty({"list": "KytyLink 1\nnew now\nwhat\ndevice\ndevice x\ndevice %s 1 soon One\ndevice %s 1 0 Two\nend\n" % (A, B),
+                         "new allowed": "KytyLink 1\nerror not a question\nend\n"})
+        s = self.state()
+        self.assertEqual((s["ok"], s["running"], s["may"], [d["name"] for d in s["devices"]]), (True, True, None, ["Two"]))
+        self.assertEqual(self.allow(True), {"ok": False, "log": "not a question"})
+        self.assertFalse(os.path.exists(os.path.join(main.LINK_DIR, "new-devices")))
+        kyty.end()
+
     def test_nobody_was_ever_paired(self):
-        empty = {"ok": True, "running": False, "may": "no", "until": None, "asks": None, "devices": [], "saved": True}
+        empty = {"ok": True, "running": False, "may": "allowed", "until": None, "asks": None, "devices": [], "saved": True}
         self.assertEqual(self.state(), empty)
         self.assertEqual(self.unpair(A), empty)
         self.assertFalse(os.path.exists(main.LINK_DIR))
@@ -150,9 +198,10 @@ class Link(unittest.TestCase):
         folder = os.open(main.LINK_DIR, os.O_RDONLY)
         fcntl.flock(folder, fcntl.LOCK_EX)
         r = self.unpair(A)
-        self.assertEqual((r["ok"], r["log"]), (False, "Kyty has the list: try again"))
+        self.assertEqual((r["ok"], r["log"]), (False, "Kyty is busy: try again"))
         self.assertEqual(self.read(), before)
-        self.assertEqual(len(self.state()["devices"]), 1)  # reading needs none
+        self.assertEqual(self.allow(False), {"ok": False, "log": "Kyty is busy: try again"})
+        self.assertEqual((len(self.state()["devices"]), self.state()["may"]), (1, "allowed"))  # reading needs none
         os.close(folder)
         self.assertEqual(self.unpair(A)["devices"], [])
 
@@ -184,7 +233,7 @@ class Link(unittest.TestCase):
     def test_only_a_socket_is_spoken_to(self):
         self.write("%s 1 2 One" % A)
         control = os.path.join(main.LINK_DIR, "control")
-        kyty = FakeKyty({"list": "KytyLink 1\nnew no\nend\n"})
+        kyty = FakeKyty({"list": "KytyLink 1\nnew allowed\nend\n"})
         self.assertTrue(self.state()["running"])
         elsewhere = os.path.join(self.dir, "elsewhere")  # another program's, and a link to it
         os.rename(control, elsewhere)
@@ -204,15 +253,16 @@ class Link(unittest.TestCase):
     def test_with_a_game(self):
         """Then Kyty is asked, and the file is not touched."""
         before = self.write("%s 1 2 One" % A)
-        both = "KytyLink 1\nnew now\nasks My  tablet\ndevice - 1 0 PC\ndevice %s 0 -1 One \ndevice %s 0 12 \nend\n" % (A, B)
-        kyty = FakeKyty({"list": both, "ask": "KytyLink 1\nnew now\nend\n", "ask-no-more": "KytyLink 1\nnew no\nend\n", "turn-away": both,
+        both = "KytyLink 1\nnew allowed\nasks My  tablet\ndevice - 1 0 PC\ndevice %s 0 -1 One \ndevice %s 0 12 \nend\n" % (A, B)
+        kyty = FakeKyty({"list": both, "new allowed": "KytyLink 1\nnew allowed\nend\n", "new blocked": "KytyLink 1\nnew blocked\nend\n", "turn-away": both,
                          "unpair " + A: "KytyLink 1\nnew full\nend\n", "unpair " + B: "KytyLink 1\nerror the file cannot be written\nend\n"})
         s = self.state()
-        self.assertEqual((s["ok"], s["running"], s["may"], s["asks"]), (True, True, "now", "My  tablet"))
+        self.assertEqual((s["ok"], s["running"], s["may"], s["asks"]), (True, True, "allowed", "My  tablet"))
         self.assertEqual(s["devices"], [{"id": "", "name": "PC", "connected": True, "days": 0}, {"id": A, "name": "One ", "connected": False, "days": -1},
                                         {"id": B, "name": "", "connected": False, "days": 12}])
-        self.assertEqual(asyncio.run(self.plugin.link_ask(True))["may"], "now")
-        self.assertEqual(asyncio.run(self.plugin.link_ask(False))["may"], "no")
+        self.assertEqual(self.allow(True)["may"], "allowed")
+        self.assertEqual(self.allow(False)["may"], "blocked")
+        self.assertFalse(os.path.exists(os.path.join(main.LINK_DIR, "new-devices")))
         self.assertTrue(asyncio.run(self.plugin.link_turn_away())["ok"])
         self.assertEqual(self.unpair(A)["may"], "full")
         self.assertEqual(self.unpair(B), {"ok": False, "log": "the file cannot be written"})
@@ -220,10 +270,10 @@ class Link(unittest.TestCase):
         s = self.state()
         self.assertIs(s["saved"], True)
         self.assertEqual((s["ok"], s["may"], s["until"], kyty.asked.pop()), (True, "locked", 1766929380, "list"))
-        kyty.answers["list"] = "KytyLink 1\nnew no\nnot-saved\nend\n"  # as long as its file cannot be written after Unpair
+        kyty.answers["list"] = "KytyLink 1\nnew allowed\nnot-saved\nend\n"  # as long as its file cannot be written after Unpair
         s = self.state()
         self.assertEqual((s["ok"], s["devices"], s["saved"], kyty.asked.pop()), (True, [], False, "list"))
-        self.assertEqual(kyty.asked, ["list", "ask", "ask-no-more", "turn-away", "unpair " + A, "unpair " + B])
+        self.assertEqual(kyty.asked, ["list", "new allowed", "new blocked", "turn-away", "unpair " + A, "unpair " + B])
         self.assertEqual(self.read(), before)
         kyty.answers = {}  # it hangs up
         self.assertEqual(self.state()["error"], "Kyty does not answer")
@@ -231,27 +281,32 @@ class Link(unittest.TestCase):
         self.assertEqual(self.read(), before)
         kyty.end()  # a crash: the file is ours again
         self.assertEqual([d["id"] for d in self.state()["devices"]], [A])
-        self.assertEqual(asyncio.run(self.plugin.link_ask(True)), {"ok": False, "log": "KytyLink not running"})
+        self.assertEqual(asyncio.run(self.plugin.link_turn_away()), {"ok": False, "log": "KytyLink not running"})
+        self.assertEqual((self.allow(False)["may"], self.state()["may"]), ("blocked", "blocked"))
         self.assertEqual(self.unpair(A)["devices"], [])
 
     def test_the_words_are_kytys(self):
         with open(os.path.join(KYTY, "control.cpp"), encoding="utf-8") as f:
             text = f.read()
-        for word in ("list", "ask", "ask-no-more", "turn-away", "unpair "):
+        for word in ("list", "new allowed", "new blocked", "turn-away", "unpair "):
             self.assertIn('"%s"' % word, text)
         self.assertIn('"new locked "', text)
         self.assertIn('"not-saved\\n"', text)
-        for word in ("new now", "new no", "new always", "new full"):
+        for word in ("new allowed", "new blocked", "new full"):
             self.assertIn('"%s\\n"' % word, text)
         for word in ("asks ", "device ", "error "):
             self.assertIn('"%s' % word, text)
         self.assertIn('HEAD   = "%s\\n"' % main.LINK_HEAD, text)
         self.assertIn('folder + "/control"', text)
+        with open(os.path.join(KYTY, "pairing.cpp"), encoding="utf-8") as f:
+            text = f.read()
+        for word in ('"%s"' % main.LINK_NEW, '"allowed\\n"', '"blocked\\n"'):
+            self.assertIn(word, text)
 
     def test_the_page_calls_what_there_is(self):
         with open(os.path.join(HERE, "..", "src", "api.ts"), encoding="utf-8") as f:
             names = re.findall(r'"(get_link|link_\w+)"', f.read())
-        self.assertEqual(names, ["get_link", "link_ask", "link_turn_away", "link_unpair"])
+        self.assertEqual(names, ["get_link", "link_allow", "link_turn_away", "link_unpair"])
         for name in names:
             self.assertTrue(callable(getattr(self.plugin, name)))
 

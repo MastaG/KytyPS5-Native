@@ -1069,7 +1069,7 @@ void ByACode(Gpu& gpu) {
 	KytyLink::AppPairing asks("Test app");
 	KytyLink::Finder     finder;
 	const int            alone = SettledThreads();
-	CHECK(own.Make(error) && Link::LinkedDevices().empty() && Link::GetNewDevices().may == May::No);
+	CHECK(own.Make(error) && Link::LinkedDevices().empty());
 	Link::Start(gpu.graphics);
 	KytyLink::FinderSettings where;
 	CHECK(KytyLink::ReadAddress(Link::Asked().tells_at.c_str(), where.only) && finder.Begin(where, error));
@@ -1081,25 +1081,28 @@ void ByACode(Gpu& gpu) {
 	const auto at = found.at;
 	CHECK(found.name == name && at.port == Link::Asked().port);
 
-	// It may not ask before the player has said so.
 	const auto refused = [&] {
 		asks.Ask(at, own);
 		return Within(3000, [&] { return asks.Status().problem == KytyLink::Problem::NotStarted; }) && Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active;
 	};
-	const auto open = [&] {
-		Link::LetAsk(true);
-		std::this_thread::sleep_for(std::chrono::milliseconds(250)); // until the door knows it
+	const auto shown = [&] { // over the game, with the menu closed
 		asks.Ask(at, own);
-		return Within(3000, [&] { return asks.Status().code_shown && Link::GetNewDevices().code.size() == 6; });
+		return Within(3000, [&] { return asks.Status().code_shown && Link::GetNewDevices().code.size() == 6; }) && GetSystemOverlayVisualState().active && !GameMenuOpen();
 	};
-	CHECK(Link::GetNewDevices().may == May::No && refused());
-	CHECK(open() && Link::GetNewDevices().may == May::Now && Link::GetNewDevices().device == "Test app" && GetSystemOverlayVisualState().active); // (drawn with the menu closed)
+	const auto let = [](bool on) {
+		Link::LetAsk(on);
+		const bool done = Within(1000, [on] { return Link::GetNewDevices().may == (on ? May::Allowed : May::Blocked); });
+		std::this_thread::sleep_for(std::chrono::milliseconds(250)); // until the door knows it
+		return done;
+	};
+	// The app asks, and nobody has done anything here before.
+	CHECK(shown() && Link::GetNewDevices().may == May::Allowed && Link::GetNewDevices().device == "Test app");
 	auto wrong = Link::GetNewDevices().code;
 	wrong[0]   = wrong[0] == '9' ? '0' : static_cast<char>(wrong[0] + 1);
 	asks.Send(wrong);
 	CHECK(Within(3000, [&] { return asks.Status().wrong_codes == 1 && asks.Status().code_shown && !Link::GetNewDevices().code.empty(); }) && Link::LinkedDevices().empty());
 	asks.Send(Link::GetNewDevices().code);
-	CHECK(Within(3000, [&] { return asks.Status().paired; }) && Within(1000, [&] { return !GetSystemOverlayVisualState().active && Link::GetNewDevices().may == May::No; }));
+	CHECK(Within(3000, [&] { return asks.Status().paired; }) && Within(1000, [&] { return !GetSystemOverlayVisualState().active && Link::GetNewDevices().may == May::Allowed; }));
 
 	Title title(gpu);
 	title.Begin();
@@ -1119,10 +1122,15 @@ void ByACode(Gpu& gpu) {
 	CHECK(Within(3000, [&] { return app.session.Status().problem == KytyLink::Problem::Unpaired; }));
 	connect();
 	CHECK(Within(8000, [&] { return app.session.Status().problem == KytyLink::Problem::OtherKey; }));
-	CHECK(refused());
+
+	// Blocked while its code is over the running game: that goes, and so it stays with the next title.
+	CHECK(shown() && let(false) && Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active && refused());
+	Link::Stop();
+	Link::Start(gpu.graphics);
+	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }) && Link::GetNewDevices().may == May::Blocked && refused());
 
 	// The button that opens the menu: with a code on the TV it is about that.
-	CHECK(open() && ProcessGameMenuInput(key()) && GameMenuOpen());
+	CHECK(let(true) && shown() && ProcessGameMenuInput(key()) && GameMenuOpen());
 	SDL_Event cross {};
 	cross.type           = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
 	cross.gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH;

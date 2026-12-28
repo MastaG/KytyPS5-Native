@@ -2,7 +2,6 @@
 // controllers, and the menu on its way to an app of the library's own, over this machine's loopback.
 #include "graphics/presentation/clockText.h"
 #include "graphics/presentation/link/appPad.h"
-#include "graphics/presentation/link/askingTime.h"
 #include "graphics/presentation/link/control.h"
 #include "graphics/presentation/link/devices.h"
 #include "graphics/presentation/link/headset.h"
@@ -85,7 +84,7 @@ void Switches() {
 	CHECK(s.on && s.sound && s.menu && s.eyes && s.pads && s.hdr && s.port == 47800 && s.at.empty() && s.folder == "/home/x/.config/KytyPS5-Native/kytylink.d");
 	s = with({{"KYTY_KYTYLINK", "1"}, {"KYTY_KYTYLINK_SOUND", "0"}, {"KYTY_KYTYLINK_MENU", "0"}, {"KYTY_KYTYLINK_EYES", "0"}, {"KYTY_KYTYLINK_PADS", "0"}, {"KYTY_KYTYLINK_HDR", "0"}, {"KYTY_KYTYLINK_PORT", "50000"}, {"XDG_CONFIG_HOME", "/c"}});
 	CHECK(s.on && !s.sound && !s.menu && !s.eyes && !s.pads && !s.hdr && s.port == 50000 && s.folder == "/c/KytyPS5-Native/kytylink.d");
-	CHECK(s.secret.empty() && s.tells_at.empty() && s.ask_s == 120 && s.always_ask == NEW_DEVICES_ALWAYS);
+	CHECK(s.secret.empty() && s.tells_at.empty());
 	s = with({{"KYTY_KYTYLINK_SECRET", "/a/b"}, {"KYTY_KYTYLINK_TELLS_AT", "127.0.0.1:5"}});
 	CHECK(s.secret == "/a/b" && s.tells_at == "127.0.0.1:5");
 	for (const char* port: {"80", "70000", "x", "50000x"}) { // none that it could have
@@ -849,57 +848,6 @@ void PadThatGoes() {
 
 constexpr uint64_t SECOND = 1000000;
 
-void WhenNewOnesMayAsk() {
-	using KytyLink::CodeGone;
-	uint64_t   now = 1000 * SECOND;
-	AskingTime t(false, 120 * SECOND);
-	CHECK(!t.May(now) && t.Until(now) == 0);
-	t.Open(now);
-	CHECK(t.May(now) && t.Until(now) == now + 120 * SECOND && t.May(now + 120 * SECOND - 1) && !t.May(now + 120 * SECOND) && t.Until(now + 120 * SECOND) == 0);
-	t.Close();
-	CHECK(!t.May(now));
-	// A code that is there when the time ends stays, and then it has ended.
-	for (const auto why: {CodeGone::TooLate, CodeGone::Left, CodeGone::TurnedAway, CodeGone::Wrong}) {
-		t.Open(now);
-		CHECK(t.Shown(now));
-		CHECK(t.May(now + 200 * SECOND) && t.Until(now + 200 * SECOND) == 0);
-		t.Gone(why, now + 200 * SECOND, false);
-		CHECK(t.May(now + 200 * SECOND) == (why == CodeGone::Wrong)); // (a player with slow fingers gets the next one)
-		CHECK(!t.May(now + 211 * SECOND));
-		t.Close();
-	}
-	// One that goes before that ends nothing.
-	t.Open(now);
-	for (const auto why: {CodeGone::TooLate, CodeGone::Left, CodeGone::Wrong}) {
-		CHECK(t.Shown(now + SECOND));
-		t.Gone(why, now + 2 * SECOND, false);
-		CHECK(t.May(now + 119 * SECOND) && !t.May(now + 121 * SECOND));
-	}
-	// But the first that is paired, one that is turned away, and too many wrong codes.
-	for (const auto& [why, locked]: {std::pair {CodeGone::Paired, false}, std::pair {CodeGone::TurnedAway, false}, std::pair {CodeGone::Wrong, true}}) {
-		t.Open(now);
-		CHECK(t.Shown(now));
-		t.Gone(why, now + 3 * SECOND, locked);
-		CHECK(!t.May(now + 3 * SECOND) && t.Until(now + 3 * SECOND) == 0);
-	}
-	// Closed while a code is there: also when that turns out to be wrong in this moment.
-	t.Open(now);
-	CHECK(t.Shown(now));
-	t.Close();
-	CHECK(!t.May(now));
-	t.Gone(CodeGone::Wrong, now, false);
-	CHECK(!t.May(now));
-	// Closed, or its time over, in the moment in which one comes: that does not open it again.
-	CHECK(!t.Shown(now) && !t.May(now));
-	t.Open(now);
-	CHECK(!t.Shown(now + 120 * SECOND) && !t.May(now + 120 * SECOND));
-	AskingTime always(true, 120 * SECOND);
-	CHECK(always.Shown(now));
-	always.Gone(CodeGone::Paired, now, false);
-	always.Close();
-	CHECK(always.May(now) && always.Until(now) == 0);
-}
-
 void WhoIsPaired() {
 	const uint64_t                      now = KytyLink::WallSeconds();
 	std::vector<KytyLink::PairedDevice> all(3);
@@ -957,8 +905,8 @@ struct Paired {
 		pairing.End();
 		std::filesystem::remove_all(std::filesystem::path(settings.folder).parent_path());
 	}
-	void Open() {
-		pairing.LetAsk(true);
+	void Let(bool on) {
+		CHECK(pairing.LetAsk(on, why));
 		std::this_thread::sleep_for(std::chrono::milliseconds(250)); // until the door knows it
 	}
 	void               Ask() { asks.Ask(session.Door(0), own); }
@@ -966,7 +914,7 @@ struct Paired {
 		return Within(3000, [this] { return asks.Status().code_shown && !pairing.New().code.empty(); });
 	}
 	[[nodiscard]] bool IsRefused() { // as by a machine that pairs with nobody
-		return Within(3000, [this] { return asks.Status().problem == KytyLink::Problem::NotStarted; }) && std::strcmp(asks.Status().note, "Pairing off") == 0 && pairing.New().code.empty();
+		return Within(3000, [this] { return asks.Status().problem == KytyLink::Problem::NotStarted; }) && std::strcmp(asks.Status().note, "Turned away") != 0 && pairing.New().code.empty();
 	}
 	void Connect() { app.Connect(session.Door(0), {own, pairing.Library().Shown()}, {}); }
 };
@@ -1001,17 +949,8 @@ void PairedByACode() {
 	Paired p(Alone("code"));
 	CHECK(Mode(p.settings.folder) == 0700 && Mode(p.settings.folder + "/key") == 0600 && p.pairing.List().empty());
 
-	// Nobody has opened it: no code, whoever asks.
-	CHECK(p.pairing.New().may == May::No && p.pairing.New().until_s == 0);
-	p.Ask();
-	CHECK(p.IsRefused() && !g_code_shown);
-
-	// Opened: a wrong code, the next one by itself, the right one.
-	const auto before = Libs::Vr::g_link_revision.load();
-	p.Open();
-	const auto open = p.pairing.New();
-	const auto wall = static_cast<int64_t>(KytyLink::WallSeconds());
-	CHECK(open.may == May::Now && open.until_s >= wall + 118 && open.until_s <= wall + 121 && Libs::Vr::g_link_revision > before);
+	// Asked at once, with nothing before it: a wrong code, the next one by itself, the right one.
+	CHECK(p.pairing.New().may == May::Allowed && p.pairing.New().until_s == 0 && !std::filesystem::exists(p.settings.folder + "/new-devices"));
 	p.Ask();
 	CHECK(p.CodeIsThere() && g_code_shown);
 	const auto first = p.pairing.New();
@@ -1019,91 +958,120 @@ void PairedByACode() {
 	p.asks.Send(AnotherCode(first.code));
 	CHECK(Within(3000, [&] { return p.asks.Status().wrong_codes == 1; }) && p.CodeIsThere());
 	p.asks.Send(p.pairing.New().code);
-	CHECK(Within(3000, [&] { return p.asks.Status().paired; }) && Within(1000, [&] { return p.pairing.New().may == May::No; })); // one is enough
+	CHECK(Within(3000, [&] { return p.asks.Status().paired; }) && Within(1000, [&] { return p.pairing.New().code.empty(); }) && p.pairing.New().may == May::Allowed);
 	CHECK(!g_code_shown && p.pairing.New().code.empty() && p.pairing.New().device.empty());
 	auto list = p.pairing.List();
 	CHECK(list.size() == 1 && list[0].name == "Test app" && !list[0].connected && list[0].days == 0 && !list[0].id.empty());
 
-	// It connects by its key, is unpaired while it is there, and does not come back. Nor does it get another code.
+	// It connects by its key, is unpaired while it is there, and does not come back by it.
 	p.Connect();
 	CHECK(Within(5000, [&] { return p.app.Status().link == KytyLink::LinkStep::Connected && p.pairing.List()[0].connected; }));
 	CHECK(p.pairing.Unpair(list[0].id, p.why) && p.pairing.List().empty());
 	CHECK(Within(3000, [&] { return p.app.Status().problem == KytyLink::Problem::Unpaired; }));
 	p.Connect();
 	CHECK(Within(8000, [&] { return p.app.Status().problem == KytyLink::Problem::OtherKey; }));
-	p.Ask();
-	CHECK(p.IsRefused());
 	p.why.clear();
 	CHECK(!p.pairing.Unpair(list[0].id, p.why) && !p.why.empty() && !p.pairing.Unpair("x", p.why));
 
-	// Closed by hand while a code is there.
-	p.Open();
+	// Blocked while a code is there: that goes, the device hears it, and nobody gets one. Allowed again, it may ask: it waits only as long as each one that did not try its code.
 	p.Ask();
 	CHECK(p.CodeIsThere());
-	p.pairing.LetAsk(false);
-	CHECK(Within(1000, [&] { return p.pairing.New().code.empty(); }) && p.pairing.New().may == May::No && Within(1000, [&] { return p.asks.Status().problem != KytyLink::Problem::None; }));
+	const auto before = Libs::Vr::g_link_revision.load();
+	p.pairing.LetAskSoon(false); // (as the menu does)
+	CHECK(Within(1000, [&] { return p.pairing.New().code.empty(); }) && !g_code_shown && p.pairing.New().may == May::Blocked && Libs::Vr::g_link_revision > before);
+	CHECK(Within(1000, [&] { return p.asks.Status().problem != KytyLink::Problem::None; }));
+	p.Ask();
+	CHECK(p.IsRefused() && !g_code_shown);
+	p.Let(true);
+	p.Ask();
+	CHECK(Within(3000, [&] { return p.asks.Status().step == KytyLink::PairingStep::Wait && p.asks.Status().wait_s > 0 && p.asks.Status().wait_s <= 60; }) && p.pairing.New().code.empty());
 }
 
-// Two minutes, in this test one second.
-void TheTimeEnds() {
-	auto settings  = Alone("time");
-	settings.ask_s = 1;
-	Paired p(settings);
-	p.pairing.LetAsk(true);
-	std::this_thread::sleep_for(std::chrono::milliseconds(1100));
-	const auto after = Libs::Vr::g_link_revision.load();
-	CHECK(p.pairing.New().may == NewDevices::May::No && after > 0);
-	p.Ask();
-	CHECK(p.IsRefused());
-	// The menu hears of the end without having asked.
-	p.pairing.LetAsk(true);
-	const auto opened = Libs::Vr::g_link_revision.load();
-	CHECK(Within(2000, [&] { return Libs::Vr::g_link_revision > opened; }) && p.pairing.New().may == NewDevices::May::No);
-	// A code that is there stays, and is good.
-	p.Open();
-	p.Ask();
-	CHECK(p.CodeIsThere());
-	const auto code = p.pairing.New().code;
-	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
-	CHECK(p.pairing.New().code == code && p.pairing.New().may == NewDevices::May::Now);
-	p.asks.Send(code);
-	CHECK(Within(3000, [&] { return p.asks.Status().paired; }));
+// Kept from one title to the next, in a file of its own.
+void AllowedOrBlocked() {
+	using May = NewDevices::May;
+	namespace fs        = std::filesystem;
+	const auto settings = Alone("new");
+	const fs::path file = fs::path(settings.folder) / "new-devices";
+	std::string    why;
+	const auto     text = [&file] {
+		std::ifstream in(file);
+		return std::string(std::istreambuf_iterator<char>(in), {});
+	};
+	const auto next = [&settings] { // what the next title says
+		Pairing     p(settings);
+		std::string none;
+		CHECK(p.New().may == May::Blocked && p.Begin("Kyty", none)); // (before that it is not known)
+		return p.New().may;
+	};
+	CHECK(next() == May::Allowed && !fs::exists(file));
+	for (const bool on: {false, true, false}) {
+		{
+			Pairing p(settings);
+			CHECK(!p.LetAsk(on, why) && p.Begin("Kyty", why) && p.LetAsk(on, why) && p.New().may == (on ? May::Allowed : May::Blocked));
+		}
+		CHECK(text() == (on ? "allowed\n" : "blocked\n") && Mode(file) == 0600 && !fs::exists(file.string() + ".new")); // (decky-plugin/tests/test_link.py has the same words)
+		CHECK(next() == (on ? May::Allowed : May::Blocked));
+	}
+	// The title ends right after the press.
+	{
+		Pairing p(settings);
+		CHECK(p.Begin("Kyty", why));
+		p.LetAskSoon(true);
+	}
+	CHECK(text() == "allowed\n");
+	// One that is of no use: blocked, and left as it is until the player says something.
+	for (const std::string& wrong: {std::string(), std::string("allowed"), std::string("rubbish\n"), std::string("allowed\nblocked\n"), std::string(1000, 'x')}) {
+		std::ofstream(file, std::ios::trunc) << wrong;
+		CHECK(next() == May::Blocked && text() == wrong);
+	}
+	std::ofstream(file, std::ios::trunc) << "allowed\n";
+	CHECK(next() == May::Allowed);
+	fs::permissions(file, fs::perms::group_write, fs::perm_options::add); // another one could have written it
+	CHECK(next() == May::Blocked);
+	fs::remove(file);
+	fs::create_directories(file / "full"); // cannot be read, nor written
+	{
+		Paired p(settings);
+		CHECK(p.pairing.New().may == May::Blocked);
+		p.Ask();
+		CHECK(p.IsRefused());
+		fs::remove_all(file);
+		p.Let(true);
+		// It cannot be written: it stays as it is, and that is said.
+		fs::remove(file);
+		fs::create_directories(file / "full");
+		g_messages.clear();
+		p.pairing.LetAskSoon(false);
+		CHECK(Within(1000, [] { return Messages() == "New devices|Cannot be saved\n"; }) && p.pairing.New().may == May::Allowed);
+		CHECK(AskKyty(p.settings.folder, "new blocked") == "KytyLink 1\nerror Cannot be saved\nend\n" && p.pairing.New().may == May::Allowed);
+		p.Ask();
+		CHECK(p.CodeIsThere());
+		fs::remove_all(file);
+		CHECK(p.pairing.LetAsk(false, p.why) && text() == "blocked\n" && Within(1000, [&] { return p.pairing.New().code.empty(); }));
+	}
 }
 
 void TurnedAway() {
-	auto settings       = Alone("away");
-	settings.always_ask = true;
-	Paired p(settings);
-	CHECK(p.pairing.New().may == NewDevices::May::Always);
+	Paired p(Alone("away"));
 	p.pairing.TurnAway(); // nobody is there: that is not kept for the next one
 	p.Ask();
 	CHECK(p.CodeIsThere());
 	p.pairing.TurnAway();
-	CHECK(Within(1000, [&] { return p.pairing.New().code.empty(); }) && !g_code_shown && p.pairing.New().may == NewDevices::May::Always);
+	CHECK(Within(1000, [&] { return p.pairing.New().code.empty(); }) && !g_code_shown && p.pairing.New().may == NewDevices::May::Allowed);
 	CHECK(Within(3000, [&] { return std::strcmp(p.asks.Status().note, "Turned away") == 0; }));
 	p.Ask();
 	CHECK(Within(3000, [&] { return p.asks.Status().step == KytyLink::PairingStep::Wait && p.asks.Status().wait_s > 500; }) && p.pairing.New().code.empty());
 }
 
-// By a player who had opened it: then it is closed, or the same stranger would ask again by another address.
-void TurnedAwayWhileOpen() {
-	Paired p(Alone("away-open"));
-	p.Open();
-	p.Ask();
-	CHECK(p.CodeIsThere());
-	p.pairing.TurnAway();
-	CHECK(Within(1000, [&] { return p.pairing.New().code.empty(); }) && p.pairing.New().may == NewDevices::May::No && p.pairing.New().until_s == 0);
-}
-
-// Five wrong codes: it is locked and closed, everybody who shows it says until when, and it cannot be opened before that.
+// Five wrong codes: it is locked, everybody who shows it says until when, and nothing opens it before that.
 void Locked() {
 	using May = NewDevices::May;
 	Paired p(Alone("locked"));
-	p.Open();
 	p.Ask();
 	g_messages.clear();
 	for (uint32_t i = 1; i <= 5; i++) {
-		CHECK(p.CodeIsThere() && p.pairing.New().may == May::Now);
+		CHECK(p.CodeIsThere() && p.pairing.New().may == May::Allowed);
 		p.asks.Send(AnotherCode(p.pairing.New().code));
 		CHECK(Within(3000, [&] { return p.asks.Status().wrong_codes == i; }));
 	}
@@ -1112,14 +1080,13 @@ void Locked() {
 	const auto wall = static_cast<int64_t>(KytyLink::WallSeconds());
 	CHECK(now.code.empty() && now.until_s % 60 == 0 && now.until_s >= wall + 59 && now.until_s <= wall + 120); // a minute, and the rest of that one
 	const auto until = Libs::ClockText(now.until_s);
-	CHECK(Within(1000, [&] { return Messages() == "Pair device|Locked until " + until + "\n"; }));
+	CHECK(Within(1000, [&] { return Messages() == "New devices|Locked until " + until + "\n"; }));
 	CHECK(AskKyty(p.settings.folder, "list") == "KytyLink 1\nnew locked " + std::to_string(now.until_s) + "\nend\n");
-	CHECK(AskKyty(p.settings.folder, "ask") == "KytyLink 1\nerror too many wrong codes: locked until " + until + "\nend\n");
-	p.pairing.LetAsk(true);
+	p.Let(false);
+	p.Let(true);
 	CHECK(p.pairing.New().may == May::Locked);
-	std::this_thread::sleep_for(std::chrono::milliseconds(250)); // (until the door knows it)
 	p.Ask();
-	CHECK(p.IsRefused());
+	CHECK(Within(3000, [&] { return p.asks.Status().step == KytyLink::PairingStep::TooManyTries && p.asks.Status().wait_s > 0; }) && p.pairing.New().code.empty() && !g_code_shown);
 }
 
 // The disk is full, as a folder in the list's place shows it: what cannot be written is said, for as long as that is so.
@@ -1139,7 +1106,6 @@ void NoRoomOnTheDisk() {
 		}
 	};
 	const auto pair = [&] {
-		p.Open();
 		p.Ask();
 		CHECK(p.CodeIsThere());
 		p.asks.Send(p.pairing.New().code);
@@ -1160,11 +1126,11 @@ void NoRoomOnTheDisk() {
 	CHECK(p.pairing.List().empty());
 	CHECK(Within(1000, [&] { return p.pairing.New().unsaved; }) && p.pairing.List().empty());
 	std::this_thread::sleep_for(std::chrono::milliseconds(1500)); // (it is tried again meanwhile)
-	CHECK(p.pairing.New().unsaved && AskKyty(p.settings.folder, "list") == "KytyLink 1\nnew no\nnot-saved\nend\n");
+	CHECK(p.pairing.New().unsaved && AskKyty(p.settings.folder, "list") == "KytyLink 1\nnew allowed\nnot-saved\nend\n");
 	const auto before = Libs::Vr::g_link_revision.load();
 	full(false); // there is room again, and the menu hears of it without having asked
 	CHECK(Within(3000, [&] { return !p.pairing.New().unsaved; }) && Within(2000, [&] { return Libs::Vr::g_link_revision > before; }));
-	CHECK(AskKyty(p.settings.folder, "list") == "KytyLink 1\nnew no\nend\n");
+	CHECK(AskKyty(p.settings.folder, "list") == "KytyLink 1\nnew allowed\nend\n");
 	std::ifstream in(list);
 	CHECK(std::string(std::istreambuf_iterator<char>(in), {}) == "KytyLink devices 1\nend\n");
 
@@ -1208,20 +1174,19 @@ void WhoseFiles() {
 void ThePluginAsks() {
 	Paired     p(Alone("control"));
 	const auto ask = [&](const std::string& question) { return AskKyty(p.settings.folder, question); };
-	CHECK(ask("list") == "KytyLink 1\nnew no\nend\n");
-	CHECK(ask("ask") == "KytyLink 1\nnew now\nend\n" && p.pairing.New().may == NewDevices::May::Now);
-	CHECK(ask("ask-no-more") == "KytyLink 1\nnew no\nend\n" && p.pairing.New().may == NewDevices::May::No);
-	(void)ask("ask");
-	std::this_thread::sleep_for(std::chrono::milliseconds(250)); // (as Open)
+	CHECK(ask("list") == "KytyLink 1\nnew allowed\nend\n");
+	CHECK(ask("new blocked") == "KytyLink 1\nnew blocked\nend\n" && p.pairing.New().may == NewDevices::May::Blocked);
+	CHECK(ask("new allowed") == "KytyLink 1\nnew allowed\nend\n" && p.pairing.New().may == NewDevices::May::Allowed);
+	std::this_thread::sleep_for(std::chrono::milliseconds(250)); // (as Let)
 	p.Ask();
 	CHECK(p.CodeIsThere());
 	const auto code = p.pairing.New().code;
 	const auto said = ask("list");
-	CHECK(said == "KytyLink 1\nnew now\nasks Test app\nend\n" && said.find(code) == std::string::npos); // the code is on the TV alone
+	CHECK(said == "KytyLink 1\nnew allowed\nasks Test app\nend\n" && said.find(code) == std::string::npos); // the code is on the TV alone
 	p.asks.Send(code);
 	CHECK(Within(3000, [&] { return p.asks.Status().paired && p.pairing.List().size() == 1; }));
 	const std::string id = p.pairing.List()[0].id;
-	CHECK(Within(1000, [&] { return ask("list") == "KytyLink 1\nnew no\ndevice " + id + " 0 0 Test app\nend\n"; }));
+	CHECK(Within(1000, [&] { return ask("list") == "KytyLink 1\nnew allowed\ndevice " + id + " 0 0 Test app\nend\n"; }));
 	p.Connect();
 	CHECK(Within(5000, [&] { return ask("list").find("device " + id + " 1 0 ") != std::string::npos; }));
 	// One that says nothing does not keep the next one waiting for long.
@@ -1233,12 +1198,12 @@ void ThePluginAsks() {
 	const auto before = KytyLink::NowUs();
 	CHECK(!ask("list").empty() && KytyLink::NowUs() - before < SECOND);
 	close(silent);
-	CHECK(ask("unpair " + id) == "KytyLink 1\nnew no\nend\n" && Within(3000, [&] { return p.app.Status().problem == KytyLink::Problem::Unpaired; }));
+	CHECK(ask("unpair " + id) == "KytyLink 1\nnew allowed\nend\n" && Within(3000, [&] { return p.app.Status().problem == KytyLink::Problem::Unpaired; }));
 	for (const auto& wrong: {std::string("unpair " + id), std::string("unpair "), std::string("rubbish"), std::string(1000, 'x')}) {
 		CHECK(ask(wrong).starts_with("KytyLink 1\nerror ") && ask(wrong).ends_with("\nend\n"));
 	}
 	p.pairing.BySecret("PC");
-	CHECK(ask("list") == "KytyLink 1\nnew no\ndevice - 1 0 PC\nend\n");
+	CHECK(ask("list") == "KytyLink 1\nnew allowed\ndevice - 1 0 PC\nend\n");
 	p.pairing.End();
 	CHECK(ask("list").empty() && !std::filesystem::exists(p.settings.folder + "/control"));
 }
@@ -1249,12 +1214,10 @@ int main() {
 	PadKinds();
 	Pieces();
 	Mixed();
-	WhenNewOnesMayAsk();
 	WhoIsPaired();
 	PairedByACode();
-	TheTimeEnds();
+	AllowedOrBlocked();
 	TurnedAway();
-	TurnedAwayWhileOpen();
 	Locked();
 	NoRoomOnTheDisk();
 	WhoseFiles();

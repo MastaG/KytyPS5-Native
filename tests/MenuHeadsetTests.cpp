@@ -62,7 +62,7 @@ void                      Unpair(const std::string& id) {
     std::erase_if(g_devices, [&id](const auto& d) { return d.id == id; });
 }
 NewDevices GetNewDevices() { return g_new; }
-void       LetAsk(bool on) { g_new.may = on ? NewDevices::May::Now : NewDevices::May::No; }
+void       LetAsk(bool on) { g_new.may = on ? NewDevices::May::Allowed : NewDevices::May::Blocked; }
 void       TurnAway() { g_turned_away++; }
 } // namespace Libs::Link
 static std::string g_message;
@@ -283,7 +283,7 @@ static void LinkedDevicesPage() {
 	const auto page = [] {
 		V2Page p;
 		V2LinkedDeviceRows(p);
-		CHECK(p.title == "Linked devices" && !p.rows.empty() && p.rows[0].label == "Pair device");
+		CHECK(p.title == "Linked devices" && !p.rows.empty() && p.rows[0].label == "New devices");
 		return p;
 	};
 	auto p = page();
@@ -314,8 +314,8 @@ static void LinkedDevicesPage() {
 	CHECK(SeenText({.days = 0}) == "Today" && SeenText({.days = 1}) == "Yesterday" && SeenText({.days = 2}) == "2 days ago" && SeenText({.connected = true, .days = 2}) == "Connected");
 }
 
-// New devices may ask from that row on, and the player can turn one away.
-static void PairDevice() {
+// Whether new devices may ask, and the player can turn one away.
+static void NewDevicesRow() {
 	using May      = Libs::Link::NewDevices::May;
 	const auto row = [](size_t i = 0) {
 		V2Page p;
@@ -323,27 +323,24 @@ static void PairDevice() {
 		CHECK(p.rows.size() > i);
 		return p.rows[i];
 	};
-	CHECK(row().value == "Off" && row().can_right && !row().can_left && row().enabled);
+	CHECK(row().value == "Blocked" && row().can_right && row().can_left && row().enabled);
 	row().activate();
-	CHECK(g_new.may == May::Now && row().value == "Open" && row().can_left && !row().can_right);
+	CHECK(g_new.may == May::Allowed && row().value == "Allowed" && row().can_left && row().can_right);
+	row().activate();
+	CHECK(g_new.may == May::Blocked);
+	for (const int d: {1, 1, -1, -1}) { // either way it is the other one
+		const auto before = g_new.may;
+		row().step(d);
+		CHECK(g_new.may != before);
+	}
 	setenv("TZ", "UTC", 1);
 	tzset();
-	g_new.until_s = 14 * 3600 + 32 * 60 + 59;
-	CHECK(row().value == "Open until 14:32");
-	row().activate();
-	CHECK(g_new.may == May::No);
-	row().step(1);
-	CHECK(g_new.may == May::Now);
-	row().step(-1);
-	CHECK(g_new.may == May::No);
-	g_new.may = May::Always; // one that is always open cannot be closed there
-	CHECK(row().value == "Always open" && !row().activate && !row().step);
 	g_new.may = May::Full;
 	CHECK(row().value == "List full" && !row().enabled && !row().activate);
 	g_new = {.may = May::Locked, .until_s = 14 * 3600 + 42 * 60}; // too many wrong codes
 	CHECK(row().value == "Locked until 14:42" && !row().enabled && !row().activate && !row().step);
 
-	g_new = {.may = May::Now, .code = "123456", .device = "Phone"};
+	g_new = {.may = May::Allowed, .code = "123456", .device = "Phone"};
 	CHECK(row(1).label == "Turn away" && row(1).value == "Phone" && g_turned_away == 0);
 	// The code comes while the player is about to unpair a device: Cross still means that one, and nobody is turned away by it.
 	g_devices                = {{.id = "aa", .name = "One", .days = 1}, {.id = "bb", .name = "Two", .days = 2}};
@@ -506,8 +503,8 @@ static void Pictures(const char* folder) {
 	g_devices = {{.id = "aa", .name = "Living room", .connected = true, .days = 0}, {.id = "bb", .name = "Deck", .days = 0}, {.id = "cc", .name = "Steam Frame", .days = 1}, {.id = "dd", .name = "Phone", .days = 3}};
 	for (const auto& [w, h]: {std::pair {1920, 1080}, std::pair {3840, 2160}, std::pair {1280, 800}}) {
 		(void)picture(w, h, {Page::LinkedDevices}, "devices");
-		g_new = {.may = May::Now, .until_s = 14 * 3600 + 32 * 60};
-		(void)picture(w, h, {Page::LinkedDevices}, "devices-open");
+		g_new = {.may = May::Allowed};
+		(void)picture(w, h, {Page::LinkedDevices}, "devices-allowed");
 		g_new = {.may = May::Locked, .until_s = 14 * 3600 + 42 * 60};
 		(void)picture(w, h, {Page::LinkedDevices}, "devices-locked");
 		g_new = {.unsaved = true};
@@ -515,7 +512,7 @@ static void Pictures(const char* folder) {
 		MenuState ask {Page::UnpairAsk};
 		ask.device = "cc";
 		(void)picture(w, h, ask, "unpair");
-		g_new = {.may = May::Now, .code = "482917", .device = "Tablet"};
+		g_new = {.may = May::Allowed, .code = "482917", .device = "Tablet"};
 		(void)picture(w, h, {Page::LinkedDevices, 5}, "devices-code");
 		(void)picture(w, h, {Page::TurnAwayAsk}, "turn-away");
 		const auto card = picture(w, h, {}, "code");
@@ -558,7 +555,7 @@ int main(int argc, char** argv) {
 	Libs::Graphics::ConsoleTab();
 	Libs::Graphics::KytyLinkRow();
 	Libs::Graphics::LinkedDevicesPage();
-	Libs::Graphics::PairDevice();
+	Libs::Graphics::NewDevicesRow();
 	Libs::Graphics::ControllerRows();
 	Libs::Graphics::ButtonNames();
 	Libs::Graphics::ForTheTvOnly();

@@ -43,7 +43,7 @@ public:
 	[[nodiscard]] std::vector<LinkedDevice>           Linked() const { return m_pairing.List(); }
 	void                                              Unpair(const std::string& id) { m_pairing.UnpairSoon(id); }
 	[[nodiscard]] NewDevices                          New() const;
-	void                                              LetAsk(bool on) { m_pairing.LetAsk(on); }
+	void                                              LetAsk(bool on) { m_pairing.LetAskSoon(on); }
 	void                                              TurnAway() { m_pairing.TurnAway(); }
 	[[nodiscard]] KytyLink::Address                   Door(size_t i) const { return m_session.Door(i); } // (a test)
 

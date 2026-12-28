@@ -336,7 +336,10 @@ KYTYLINK_MARK = b"KytyLink: ready at "  # in the log of a Kyty that is built wit
 LINK_DIR = os.path.join(CONFIG_DIR, "kytylink.d")
 LINK_HEAD = "KytyLink 1"  # of Kyty's answers
 LINK_DEVICES_HEAD = "KytyLink devices 1"  # of the file "devices" (KytyLink's transport/devices.cpp): then a line for each and "end"
+LINK_MOST = 64  # so many devices have room there
+LINK_NEW = "new-devices"  # the file that says whether new devices may ask for a code (link/pairing.cpp): "allowed" or "blocked". None: allowed
 LINK_FIRST = 1733011200  # December 2024, long before anybody was paired: a time before that is of a clock that was wrong (KytyLink's session/calendar.cpp)
+LINK_ANSWER = re.compile(r"(-|[0-9a-f]{64}) ([01]) (-?\d{1,9}) (.*)")  # a device in Kyty's answer: id, connected, days, name
 LINK_DEVICE = re.compile(r"([0-9a-f]{64}) (\d{1,19}) (\d{1,19}) (.*)", re.DOTALL)  # key, paired, last there (seconds since 1970), name
 # The in-game menu's choices, ~/.config/KytyPS5-Native/menu/<title id>: KYTY_UPSCALER, KYTY_FRAMEGEN and
 # KYTY_FLIP_RATE lines Kyty writes when they are switched on its Upscaling page; the launch wrapper reads
@@ -2345,12 +2348,13 @@ def _link_ask(question):
     lines = text.split("\n")
     if lines[0] != LINK_HEAD or lines[-2:] != ["end", ""]:
         raise _LinkError("Kyty does not answer")
-    out = {"ok": True, "running": True, "may": "no", "until": None, "asks": None, "devices": [], "saved": True}
+    # What is not understood is left out: a game that was started before the plugin came is another Kyty.
+    out = {"ok": True, "running": True, "may": None, "until": None, "asks": None, "devices": [], "saved": True}
     for line in lines[1:-2]:
         word, _, rest = line.partition(" ")
         if word == "error":
             raise _LinkError(rest)
-        if word == "new" and rest in ("no", "now", "always", "full"):
+        if word == "new" and rest in ("allowed", "blocked", "full"):
             out["may"] = rest
         elif word == "new" and re.fullmatch(r"locked \d{1,12}", rest):
             out["may"], out["until"] = "locked", int(rest[7:])
@@ -2358,8 +2362,8 @@ def _link_ask(question):
             out["asks"] = rest
         elif word == "not-saved":
             out["saved"] = False
-        elif word == "device":
-            key, connected, days, name = rest.split(" ", 3)
+        elif word == "device" and (found := LINK_ANSWER.fullmatch(rest)):
+            key, connected, days, name = found.groups()
             out["devices"].append({"id": "" if key == "-" else key, "name": name, "connected": connected == "1", "days": int(days)})
     return out
 
@@ -2399,19 +2403,68 @@ def _link_folder():
         return None
 
 
+def _link_new(folder):
+    """Whether new devices may ask, by the file in the folder with this descriptor. One that Kyty would not trust, or with something else in it, is "blocked"."""
+    try:
+        fd = os.open(LINK_NEW, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        return "allowed"
+    except OSError as e:
+        decky.logger.error("kytylink: new devices are blocked: %s", e)
+        return "blocked"
+    try:
+        about = os.fstat(fd)
+        own = stat.S_ISREG(about.st_mode) and about.st_uid == _ids()[0] and not about.st_mode & 0o077
+        text = os.read(fd, 16) if own else b""
+    except OSError:
+        text = b""
+    finally:
+        os.close(fd)
+    if text not in (b"allowed\n", b"blocked\n"):
+        decky.logger.error("kytylink: new devices are blocked: the file %s is of no use", LINK_NEW)
+    return "allowed" if text == b"allowed\n" else "blocked"
+
+
+def _link_lock(folder):
+    """Until the folder is closed."""
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:  # a game is starting or ending
+        raise _LinkError("Kyty is busy: try again") from None
+
+
+def _link_write(folder, name, text):
+    """As Kyty writes it: whole or not at all, and for the user alone, or Kyty does not trust it. With the folder's lock."""
+    new = name + ".new"
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(new, dir_fd=folder)
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
+    with os.fdopen(fd, "wb") as f:
+        os.fchown(f.fileno(), *_ids())
+        f.write(text.encode("utf-8"))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(new, name, src_dir_fd=folder, dst_dir_fd=folder)
+    os.fsync(folder)
+
+
 def _link_state():
     """Who is paired and whether new devices may ask: from the running Kyty, else from the file."""
-    out = {"ok": True, "running": False, "may": "no", "until": None, "asks": None, "devices": [], "saved": True}
+    out = {"ok": True, "running": False, "may": None, "until": None, "asks": None, "devices": [], "saved": True}
     try:
         now = _link_ask("list")
         if now:
             return now
         folder = _link_folder()
         if folder is None:
+            out["may"] = "allowed"
             return out
         try:
+            out["may"] = _link_new(folder)
             for key, _, seen, name in sorted(_link_read(folder), key=lambda d: d[3]):
                 out["devices"].append({"id": key, "name": name, "connected": False, "days": _link_days(int(seen))})
+            if len(out["devices"]) >= LINK_MOST:
+                out["may"] = "full"
         finally:
             os.close(folder)
     except (_LinkError, OSError) as e:
@@ -2431,27 +2484,37 @@ def _link_unpair(key):
     if folder is None:
         return _link_state()
     try:
-        try:
-            fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:  # a game is starting or ending
-            raise _LinkError("Kyty has the list: try again") from None
+        _link_lock(folder)
         devices = _link_read(folder)
         left = [d for d in devices if d[0] != key]
         if len(left) != len(devices):
-            text = "".join(line + "\n" for line in [LINK_DEVICES_HEAD, *(" ".join(d) for d in left), "end"])
-            # As Kyty writes it: whole or not at all, and for the user alone, or Kyty does not trust it.
-            with contextlib.suppress(FileNotFoundError):
-                os.remove("devices.new", dir_fd=folder)
-            fd = os.open("devices.new", os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
-            with os.fdopen(fd, "wb") as f:
-                os.fchown(f.fileno(), *_ids())
-                f.write(text.encode("utf-8"))
-                f.flush()
-                os.fsync(f.fileno())
-            os.replace("devices.new", "devices", src_dir_fd=folder, dst_dir_fd=folder)
-            os.fsync(folder)
+            _link_write(folder, "devices", "".join(line + "\n" for line in [LINK_DEVICES_HEAD, *(" ".join(d) for d in left), "end"]))
     finally:
         os.close(folder)  # (and with it the lock)
+    return _link_state()
+
+
+def _link_allow(on):
+    """New devices may ask for a code, or not: by the running Kyty, else in the file."""
+    word = "allowed" if on else "blocked"
+    now = _link_ask("new " + word)
+    if now:
+        return now
+    try:
+        folder = _link_folder()
+        if folder is None:  # no Kyty has made it yet
+            _mkdir_user(os.path.dirname(LINK_DIR))
+            os.mkdir(LINK_DIR, 0o700)
+            folder = os.open(LINK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            os.fchown(folder, *_ids())
+        try:
+            _link_lock(folder)
+            _link_write(folder, LINK_NEW, word + "\n")
+        finally:
+            os.close(folder)
+    except OSError as e:
+        decky.logger.error("kytylink: new devices were to be %s: %s", word, e)
+        raise _LinkError("Cannot be saved") from None
     return _link_state()
 
 
@@ -4438,9 +4501,9 @@ class Plugin:
         """KytyLink's paired devices (_link_state)."""
         return await asyncio.to_thread(_link_state)
 
-    async def link_ask(self, on):
-        """Lets new devices ask the running game for a code, for two minutes, or no more."""
-        return await self._link(_link_ask, "ask" if on is True else "ask-no-more")
+    async def link_allow(self, on):
+        """Whether new devices may ask for a code."""
+        return await self._link(_link_allow, on is True)
 
     async def link_turn_away(self):
         return await self._link(_link_ask, "turn-away")

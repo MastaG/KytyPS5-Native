@@ -1,8 +1,8 @@
-// The devices that KytyLink's apps are paired as: who may connect, "Unpair", and "Pair device", which lets a new one ask for a code. While a game runs it answers,
-// and the code is on the TV; else the backend has the list from its file, and there is nobody who could show a code.
-import { DialogControlsSection, DialogControlsSectionHeader, Field } from "@decky/ui";
+// The devices that KytyLink's apps are paired as: who may connect, "Unpair", and "New devices": whether they may ask for a code. While a game runs it answers,
+// and the code is on the TV; else the backend has both from their files.
+import { DialogControlsSection, DialogControlsSectionHeader, Field, ToggleField } from "@decky/ui";
 import { useEffect, useRef, useState } from "react";
-import { Link, LinkedDevice, getLink, linkAsk, linkTurnAway, linkUnpair, toast } from "./api";
+import { Link, LinkedDevice, getLink, linkAllow, linkTurnAway, linkUnpair, toast } from "./api";
 import { Screen, Scroll } from "./page";
 import { Action, confirm } from "./setup";
 
@@ -14,19 +14,19 @@ const clockText = (s: number) => {
   const t = new Date(s * 1000);
   return [t.getHours(), t.getMinutes()].map((n) => String(n).padStart(2, "0")).join(":");
 };
-const MAY: Record<Link["may"], string> = { no: "", now: "Open", always: "Always open", locked: "Locked", full: "List full" };
-const mayText = (link: Link) => MAY[link.may] + (link.may === "locked" && link.until ? ` until ${clockText(link.until)}` : "");
+const MAY = { allowed: "Allowed", blocked: "Blocked", locked: "Locked", full: "List full" };
+const mayText = (link: Link) => (link.may ? MAY[link.may] : "-") + (link.may === "locked" && link.until ? ` until ${clockText(link.until)}` : "");
 
 export function LinkRows({ link, busy, act }: { link: Link; busy: boolean; act: (work: () => Promise<Link>) => void }) {
   return (
     <>
       <DialogControlsSection>
-        <Action
-          label="Pair device"
-          description={link.running ? mayText(link) : "KytyLink not running"}
-          button={link.may === "now" ? "Close" : "Open"}
-          disabled={busy || !link.running || link.may === "always" || link.may === "locked" || link.may === "full"}
-          onClick={() => act(() => linkAsk(link.may !== "now"))}
+        <ToggleField
+          label="New devices"
+          description={mayText(link)}
+          checked={link.may !== null && link.may !== "blocked"} // (locked or full: it was allowed)
+          disabled={busy || (link.may !== "allowed" && link.may !== "blocked")}
+          onChange={(on) => act(() => linkAllow(on))}
         />
         {link.asks !== null && (
           <Action label="Code on the TV" description={nameOf(link.asks)} button="Turn away" disabled={busy} onClick={() => act(linkTurnAway)} />

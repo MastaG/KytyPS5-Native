@@ -24,18 +24,19 @@ void Unpair(const std::string& id);
 
 struct NewDevices {
 	// Ask for a code. Locked: nobody gets one for a while, because of too many wrong ones. Full: the list has no room for one more.
-	enum class May : uint8_t { No, Now, Always, Locked, Full };
-	May         may     = May::No;
-	int64_t     until_s = 0; // Now and Locked: since 1970, by the clock as it is now. 0: as long as the code is there
+	enum class May : uint8_t { Blocked, Allowed, Locked, Full };
+	May         may     = May::Blocked;
+	int64_t     until_s = 0; // Locked: since 1970, by the clock as it is now
 	std::string code;        // on the TV now, six digits; empty: none
 	std::string device;      // what the one that asked for it calls itself. A stranger can call himself anything
 	bool        secret  = false; // who has the secret file gets in, too
 	bool        unsaved = false; // a device that was unpaired is still in the file, which cannot be written now: it would be back with the next start
 };
 [[nodiscard]] NewDevices GetNewDevices();
-// New devices may ask for two minutes (settings.h), or not any more. While it is Locked or Full it cannot be opened.
+// New devices may ask for a code, from now on and with every title, or not any more: then one that is on the TV goes. The file is written by another thread; when that
+// cannot be done it stays as it was, and the TV says so.
 void LetAsk(bool on);
-// The player does not want the code that is on the TV: it goes, the device that asked for it is not heard for ten minutes, and new ones may not ask any more.
+// The player does not want the code that is on the TV: it goes, and the device that asked for it is not heard for ten minutes.
 void TurnAway();
 // There is a code: the overlay is drawn. Asked for each frame.
 inline std::atomic<bool> g_code_shown {false};
