@@ -65,6 +65,16 @@ std::array<Address, 2> ChooseHome(std::span<const Card> cards, uint16_t port) {
 	return best;
 }
 
+std::array<Address, 2> OnlyAt(const std::string& address, uint16_t port) {
+	std::array<Address, 2> doors;
+	const bool             bare = address.find(':') != std::string::npos && address[0] != '['; // an IPv6 one as everybody writes it
+	Address                at;
+	if (KytyLink::ReadAddress(((bare ? "[" + address + "]" : address) + ":" + std::to_string(port)).c_str(), at)) {
+		doors[at.family == Family::V6 ? 1 : 0] = at;
+	}
+	return doors;
+}
+
 std::array<Address, 2> HomeAddresses(uint16_t port) {
 	std::vector<Card> cards;
 	ifaddrs*          first = nullptr;

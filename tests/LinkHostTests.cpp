@@ -20,6 +20,7 @@
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/headsetShared.h"
 #include "graphics/presentation/link/coder.h"
+#include "graphics/presentation/link/host.h"
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/linkedDevices.h"
 #include "graphics/presentation/link/secret.h"
@@ -543,6 +544,33 @@ void ThePortIsTaken(Gpu& gpu) {
 	Link::Stop();
 	Link::Start(gpu.graphics); // and an end while it waits to try again
 	Link::Stop();
+}
+
+// What cannot get better while the title runs is said by its name, and nothing waits for it.
+void NeverWorks(Gpu& gpu) {
+	using Kind       = Vr::LinkStatus::Kind;
+	const int alone  = SettledThreads();
+	auto      broken = Link::Asked();
+	broken.wrong     = "KYTY_KYTYLINK_PORT=80x: no port from 1024 to 65535";
+	{
+		Link::Host host(gpu.graphics, broken);
+		CHECK(host.Status().kind == Kind::NotRunning && host.Status().text == "Wrong KYTY_KYTYLINK_PORT" && Threads() == alone);
+	}
+	broken    = Link::Asked();
+	broken.at = "home";
+	{
+		Link::Host host(gpu.graphics, broken);
+		CHECK(host.Status().kind == Kind::NotRunning && host.Status().text == "Wrong KYTY_KYTYLINK_AT" && Threads() == alone);
+	}
+	namespace fs      = std::filesystem;
+	const auto beside = fs::read_symlink("/proc/self/exe").parent_path() / "libpyrowave-shared.so.1", away = beside.parent_path() / "away";
+	std::string why;
+	fs::rename(beside, away);
+	if (!Link::Coder::IsThere(why)) { // (else the system has one)
+		Link::Host host(gpu.graphics, Link::Asked());
+		CHECK(host.Status().kind == Kind::NotRunning && host.Status().text == "No PyroWave" && Threads() == alone);
+	}
+	fs::rename(away, beside);
 }
 
 void Flat(Gpu& gpu) {
@@ -1387,6 +1415,7 @@ int main(int argc, char** argv) {
 		CHECK(!"the stand-in lies beside the test");
 	}
 	Gpu gpu;
+	NeverWorks(gpu); // (before the codec is loaded)
 	{
 		Link::Coder           coder(gpu.graphics);
 		VulkanImage           images[3];

@@ -39,6 +39,9 @@ Host::Host(Graphics::GraphicContext& graphics, Settings settings)
 		return;
 	}
 	Say(lack);
+	if (lack.lasts) {
+		return;
+	}
 	std::lock_guard lock(m_mutex);
 	m_working = true;
 	m_worker  = std::thread([this] { Work(); });
@@ -74,14 +77,19 @@ void Host::End(bool goes_on) {
 
 bool Host::Listen(Lack& lack) {
 	if (!Coder::IsThere(lack.log)) {
-		lack.menu = "No PyroWave";
+		lack.menu  = "No PyroWave";
+		lack.lasts = true;
+		return false;
+	}
+	if (!m_settings.wrong.empty()) {
+		lack = {"Wrong " + m_settings.wrong.substr(0, m_settings.wrong.find('=')), m_settings.wrong, true};
 		return false;
 	}
 	KytyLink::HostSettings settings;
-	if (m_settings.at.empty()) {
-		settings.doors = HomeAddresses(m_settings.port);
-	} else if (KytyLink::Address at; KytyLink::ReadAddress((m_settings.at + ":" + std::to_string(m_settings.port)).c_str(), at)) {
-		settings.doors[at.family == KytyLink::Family::V6 ? 1 : 0] = at;
+	settings.doors = m_settings.at.empty() ? HomeAddresses(m_settings.port) : OnlyAt(m_settings.at, m_settings.port);
+	if (!m_settings.at.empty() && settings.doors == decltype(settings.doors) {}) {
+		lack = {"Wrong KYTY_KYTYLINK_AT", "KYTY_KYTYLINK_AT=" + m_settings.at + ": no address", true};
+		return false;
 	}
 	if (settings.doors[0].family == KytyLink::Family::None && settings.doors[1].family == KytyLink::Family::None) {
 		lack = {"No home network", "this machine has no address in a home network"};

@@ -63,6 +63,7 @@ private:
 	// Why there is no link: a word or two for the menu, and all of it for the log.
 	struct Lack {
 		std::string menu, log;
+		bool        lasts = false; // as long as the title runs, so it is not tried again
 	};
 	bool Listen(Lack& lack);
 	void SayWhere(const char* name); // for apps that look for it

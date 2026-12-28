@@ -22,7 +22,8 @@ struct Settings {
 	bool        eyes  = true;  // KYTY_KYTYLINK_EYES=0: a headset, too, is shown what the TV shows
 	bool        pads  = true;  // KYTY_KYTYLINK_PADS=0: the app's controllers, a headset's too, do nothing here
 	uint16_t    port  = PORT;  // KYTY_KYTYLINK_PORT
-	std::string at;            // KYTY_KYTYLINK_AT=<address without a port>: only there; empty: at this machine's addresses in the home network
+	std::string wrong;         // "KYTY_KYTYLINK_PORT=80x: ...", when that is no port: then it does not run at all, rather than at one that nobody asked for
+	std::string at;            // KYTY_KYTYLINK_AT=<address without a port>, 127.0.0.1 or ::1 for instance: only there; empty: at this machine's addresses in the home network
 	std::string tells_at;      // KYTY_KYTYLINK_TELLS_AT=<address:port>: says there and nowhere else where it is; empty: in the home network, and nowhere with an `at`
 	std::string secret;        // KYTY_KYTYLINK_SECRET=<file>: who knows what is in it gets in without being paired; empty: the file "secret" in `folder`, if there is one
 	std::string folder;        // of this machine's key and the list of devices
@@ -49,7 +50,11 @@ template <typename Env>
 	if (const std::string port = word("KYTY_KYTYLINK_PORT"); !port.empty()) {
 		char*      end = nullptr;
 		const long n   = std::strtol(port.c_str(), &end, 10);
-		s.port         = *end == '\0' && n >= 1024 && n <= 65535 ? static_cast<uint16_t>(n) : PORT;
+		if (*end == '\0' && n >= 1024 && n <= 65535) {
+			s.port = static_cast<uint16_t>(n);
+		} else {
+			s.wrong = "KYTY_KYTYLINK_PORT=" + port + ": no port from 1024 to 65535";
+		}
 	}
 	const std::string config = word("XDG_CONFIG_HOME"), home = word("HOME");
 	s.folder = (!config.empty() ? config : (!home.empty() ? home : std::string(".")) + "/.config") + "/KytyPS5-Native/kytylink.d";

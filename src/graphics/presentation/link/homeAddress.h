@@ -24,6 +24,8 @@ struct Card {
 [[nodiscard]] bool IsHome(const KytyLink::Address& address);
 // The best of each family (HostSettings::doors), none where there is none.
 [[nodiscard]] std::array<KytyLink::Address, 2> ChooseHome(std::span<const Card> cards, uint16_t port);
+// The one of KYTY_KYTYLINK_AT, in its family's place. None when that is no address.
+[[nodiscard]] std::array<KytyLink::Address, 2> OnlyAt(const std::string& address, uint16_t port);
 // This machine's, as they are now.
 [[nodiscard]] std::array<KytyLink::Address, 2> HomeAddresses(uint16_t port);
 

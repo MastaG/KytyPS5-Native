@@ -87,8 +87,9 @@ void Switches() {
 	s = with({{"KYTY_KYTYLINK_SECRET", "/a/b"}, {"KYTY_KYTYLINK_TELLS_AT", "127.0.0.1:5"}});
 	CHECK(s.secret == "/a/b" && s.tells_at == "127.0.0.1:5");
 	for (const char* port: {"80", "70000", "x", "50000x"}) { // none that it could have
-		CHECK(with({{"KYTY_KYTYLINK_PORT", port}}).port == 47800);
+		CHECK(with({{"KYTY_KYTYLINK_PORT", port}}).wrong == std::string("KYTY_KYTYLINK_PORT=") + port + ": no port from 1024 to 65535");
 	}
+	CHECK(s.wrong.empty() && with({{"KYTY_KYTYLINK_PORT", "1024"}}).wrong.empty() && with({{"KYTY_KYTYLINK_PORT", ""}}).wrong.empty());
 }
 
 void HowLarge() {
@@ -188,6 +189,12 @@ void Where() {
 	doors = ChooseHome(cards, 47800);
 	CHECK(doors[0].family == KytyLink::Family::None && doors[1].family == KytyLink::Family::None);
 	(void)HomeAddresses(47800); // (this machine's: whatever they are)
+	// Only at one, which is written with brackets or without.
+	CHECK(text(OnlyAt("127.0.0.1", 5000)[0]) == "127.0.0.1:5000" && text(OnlyAt("127.0.0.1", 5000)[1]) == "-");
+	CHECK(text(OnlyAt("::1", 5000)[1]) == "[::1]:5000" && text(OnlyAt("[::1]", 5000)[1]) == "[::1]:5000" && text(OnlyAt("::1", 5000)[0]) == "-");
+	for (const char* none: {"home", "127.0.0", "127.0.0.1:80", "[::1", ":"}) {
+		CHECK(text(OnlyAt(none, 5000)[0]) == "-" && text(OnlyAt(none, 5000)[1]) == "-");
+	}
 }
 
 // A folder of its own for each test, which is not there yet.
