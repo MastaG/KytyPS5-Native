@@ -60,8 +60,12 @@ minutes.
 **Linked devices** has the one that is connected first, and when each of the others was there last. Cross unpairs one after a question: its connection ends, and it does not get in again
 without a new code. A device can unpair this machine from its end, too; then it goes from the list. There is room for 64.
 
+The **Decky plugin** has the same list with Unpair, Pair device and Turn away: side panel, **Linked devices**, which is there while KytyLink is on. While no game runs it reads and
+changes the file itself, and Pair device is grey, because nobody would show a code. While one runs it asks Kyty.
+
 **The files** are in `~/.config/KytyPS5-Native/kytylink.d`, a folder that only you can read: `key`, by which paired devices know this machine (without it they all have to be paired
-again), and `devices`. One program at a time writes them, the one that holds a lock on the folder (`flock`). The code is never written to a file or a log.
+again), and `devices`. One program at a time writes them, the one that holds a lock on the folder (`flock`): the running Kyty, else the plugin for a moment. `control` is the
+socket at which Kyty answers the plugin (`link/control.h`), and only while a game runs. The code is never written to a file, a log or that socket.
 
 **Being found**: Kyty answers questions of the home network (multicast DNS, UDP port 5353) with this machine's name, the port and a mark of its key, in the networks where it listens
 and nowhere else. It works beside a program that does the same for the system. A router or a firewall may keep the question away; then the address has to be typed in the app.

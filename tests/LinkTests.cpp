@@ -2,6 +2,7 @@
 // controllers, and the menu on its way to an app of the library's own, over this machine's loopback.
 #include "graphics/presentation/link/appPad.h"
 #include "graphics/presentation/link/askingTime.h"
+#include "graphics/presentation/link/control.h"
 #include "graphics/presentation/link/devices.h"
 #include "graphics/presentation/link/headset.h"
 #include "graphics/presentation/link/homeAddress.h"
@@ -28,6 +29,8 @@
 #include <fstream>
 #include <map>
 #include <string>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -770,7 +773,7 @@ void WhoIsPaired() {
 	list = ListOf({}, "PC", now); // by the secret
 	CHECK(list.size() == 1 && list[0].id.empty() && list[0].name == "PC" && list[0].connected);
 
-	// How the list lies on the disk.
+	// How the list lies on the disk, which the Decky plugin reads and writes while no title runs (decky-plugin/tests/test_link.py has the same lines).
 	namespace fs        = std::filesystem;
 	const auto settings = Alone("format");
 	const auto file     = fs::path(settings.folder) / "devices";
@@ -944,6 +947,59 @@ void WhoseFiles() {
 	fs::remove_all(folder.parent_path());
 }
 
+// The Decky plugin's questions, over the socket.
+std::string AskKyty(const std::string& folder, const std::string& question) {
+	const int   fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	sockaddr_un at {};
+	at.sun_family = AF_UNIX;
+	(folder + "/control").copy(at.sun_path, sizeof(at.sun_path) - 1);
+	std::string answer;
+	if (connect(fd, reinterpret_cast<const sockaddr*>(&at), sizeof(at)) == 0 && send(fd, question.data(), question.size(), MSG_NOSIGNAL) >= 0) {
+		answer.resize(65536);
+		answer.resize(static_cast<size_t>(std::max<ssize_t>(recv(fd, answer.data(), answer.size(), 0), 0)));
+	}
+	close(fd);
+	return answer;
+}
+
+void ThePluginAsks() {
+	Paired     p(Alone("control"));
+	const auto ask = [&](const std::string& question) { return AskKyty(p.settings.folder, question); };
+	CHECK(ask("list") == "KytyLink 1\nnew no\nend\n");
+	CHECK(ask("ask") == "KytyLink 1\nnew now\nend\n" && p.pairing.New().may == NewDevices::May::Now);
+	CHECK(ask("ask-no-more") == "KytyLink 1\nnew no\nend\n" && p.pairing.New().may == NewDevices::May::No);
+	(void)ask("ask");
+	std::this_thread::sleep_for(std::chrono::milliseconds(250)); // (as Open)
+	p.Ask();
+	CHECK(p.CodeIsThere());
+	const auto code = p.pairing.New().code;
+	const auto said = ask("list");
+	CHECK(said == "KytyLink 1\nnew now\nasks Test app\nend\n" && said.find(code) == std::string::npos); // the code is on the TV alone
+	p.asks.Send(code);
+	CHECK(Within(3000, [&] { return p.asks.Status().paired && p.pairing.List().size() == 1; }));
+	const std::string id = p.pairing.List()[0].id;
+	CHECK(Within(1000, [&] { return ask("list") == "KytyLink 1\nnew no\ndevice " + id + " 0 0 Test app\nend\n"; }));
+	p.Connect();
+	CHECK(Within(5000, [&] { return ask("list").find("device " + id + " 1 0 ") != std::string::npos; }));
+	// One that says nothing does not keep the next one waiting for long.
+	const int   silent = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	sockaddr_un at {};
+	at.sun_family = AF_UNIX;
+	(p.settings.folder + "/control").copy(at.sun_path, sizeof(at.sun_path) - 1);
+	CHECK(connect(silent, reinterpret_cast<const sockaddr*>(&at), sizeof(at)) == 0);
+	const auto before = KytyLink::NowUs();
+	CHECK(!ask("list").empty() && KytyLink::NowUs() - before < SECOND);
+	close(silent);
+	CHECK(ask("unpair " + id) == "KytyLink 1\nnew no\nend\n" && Within(3000, [&] { return p.app.Status().problem == KytyLink::Problem::Unpaired; }));
+	for (const auto& wrong: {std::string("unpair " + id), std::string("unpair "), std::string("rubbish"), std::string(1000, 'x')}) {
+		CHECK(ask(wrong).starts_with("KytyLink 1\nerror ") && ask(wrong).ends_with("\nend\n"));
+	}
+	p.pairing.BySecret("PC");
+	CHECK(ask("list") == "KytyLink 1\nnew no\ndevice - 1 0 PC\nend\n");
+	p.pairing.End();
+	CHECK(ask("list").empty() && !std::filesystem::exists(p.settings.folder + "/control"));
+}
+
 } // namespace
 
 int main() {
@@ -956,6 +1012,7 @@ int main() {
 	TheTimeEnds();
 	TurnedAway();
 	WhoseFiles();
+	ThePluginAsks();
 	Switches();
 	HowLarge();
 	HowOften();

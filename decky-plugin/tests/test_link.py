@@ -1,0 +1,218 @@
+"""KytyLink's paired devices in the Decky plugin's backend (main.py): asked of the running Kyty, else read and changed in the file, never both.
+
+    python3 -m unittest discover -s decky-plugin/tests"""
+import asyncio
+import fcntl
+import os
+import re
+import shutil
+import socket
+import stat
+import tempfile
+import threading
+import time
+import unittest
+
+from test_trophies import TMP, main
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+KYTY = os.path.join(HERE, "..", "..", "src", "graphics", "presentation", "link")
+A, B, C = "0a" * 32, "0b" * 32, "09" + "0" * 62
+DAY = 86400
+
+
+class FakeKyty:
+    """Answers at the socket as link/control.cpp does, with what it is given."""
+
+    def __init__(self, answers):
+        self.answers, self.asked = answers, []
+        self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+        self.socket.bind(os.path.join(main.LINK_DIR, "control"))
+        self.socket.listen(4)
+        self.thread = threading.Thread(target=self.serve, daemon=True)
+        self.thread.start()
+
+    def serve(self):
+        while True:
+            try:
+                s, _ = self.socket.accept()
+            except OSError:
+                return
+            with s:
+                question = s.recv(1000).decode()
+                if not question:
+                    return
+                self.asked.append(question)
+                answer = self.answers.get(question)
+                if answer is not None:
+                    s.send(answer.encode())
+
+    def end(self):  # as one that has crashed: the socket's file stays
+        with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as s:
+            s.connect(os.path.join(main.LINK_DIR, "control"))
+        self.thread.join(5)
+        self.socket.close()
+
+
+class Link(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.mkdtemp(dir=TMP)
+        self.saved = {n: getattr(main, n) for n in ("_ids", "LINK_DIR")}
+        main._ids = lambda: (os.getuid(), os.getgid())
+        main.LINK_DIR = os.path.join(self.dir, "kytylink.d")
+        self.file = os.path.join(main.LINK_DIR, "devices")
+        self.plugin = main.Plugin()
+
+    def tearDown(self):
+        for n, v in self.saved.items():
+            setattr(main, n, v)
+        shutil.rmtree(self.dir, ignore_errors=True)
+
+    def write(self, *lines, end="end\n"):
+        os.makedirs(main.LINK_DIR, mode=0o700, exist_ok=True)
+        with open(self.file, "w", encoding="utf-8") as f:
+            f.write("KytyLink devices 1\n" + "".join(line + "\n" for line in lines) + end)
+        os.chmod(self.file, 0o600)
+        return self.read()
+
+    def read(self):
+        with open(self.file, "rb") as f:
+            return f.read()
+
+    def state(self):
+        return asyncio.run(self.plugin.get_link())
+
+    def unpair(self, key):
+        return asyncio.run(self.plugin.link_unpair(key))
+
+    def test_nobody_was_ever_paired(self):
+        empty = {"ok": True, "running": False, "may": "no", "asks": None, "devices": []}
+        self.assertEqual(self.state(), empty)
+        self.assertEqual(self.unpair(A), empty)
+        self.assertFalse(os.path.exists(main.LINK_DIR))
+        os.mkdir(main.LINK_DIR)
+        self.assertEqual(self.state(), empty)
+
+    def test_the_list_without_a_game(self):
+        now = int(time.time())
+        self.write("%s 1 %d Tablet" % (A, now), "%s 1 %d Living room  phone é" % (B, now - 3 * DAY), "%s 5 0 " % C)
+        s = self.state()
+        self.assertFalse(s["running"])
+        self.assertEqual(s["devices"], [{"id": C, "name": "", "connected": False, "days": -1},
+                                        {"id": B, "name": "Living room  phone é", "connected": False, "days": 3},
+                                        {"id": A, "name": "Tablet", "connected": False, "days": 0}])
+        self.assertEqual(main._link_days(now + 2 * DAY), -1)  # the clock was set back
+        self.assertEqual(main._link_days(10 ** 18), -1)
+
+    def test_the_file_as_kyty_writes_it(self):
+        """The same lines as in Kyty's tests/LinkTests.cpp (WhoIsPaired), which has the library write them."""
+        line = C + " 1700000000 1700086400 Living room  phone"
+        self.write(line)
+        self.assertEqual(self.state()["devices"][0]["name"], "Living room  phone")
+        with open(os.path.join(HERE, "..", "..", "tests", "LinkTests.cpp"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertIn('"KytyLink devices 1\\n" + one + " 1700000000 1700086400 Living room  phone\\nend\\n"', text)
+        self.assertIn('one = "%s"' % C, text)
+
+    def test_unpair_without_a_game(self):
+        lines = ["%s 1 2 One" % A, "%s 3 4 Two two" % B, "%s 5 6 Three" % C]
+        before = self.write(*lines)
+        s = self.unpair(B)
+        self.assertEqual([d["id"] for d in s["devices"]], [A, C])
+        self.assertEqual(self.read(), before.replace((lines[1] + "\n").encode(), b""))
+        self.assertEqual(stat.S_IMODE(os.stat(self.file).st_mode), 0o600)
+        self.assertEqual(os.listdir(main.LINK_DIR), ["devices"])
+        inode = os.stat(self.file).st_ino
+        self.assertTrue(self.unpair(B)["ok"])  # again: nothing is written
+        self.assertEqual(os.stat(self.file).st_ino, inode)
+        self.unpair(A)
+        self.unpair(C)
+        self.assertEqual(self.read(), b"KytyLink devices 1\nend\n")
+        for wrong in ("", "x", A[:-1], A + "\nend", A.upper()):
+            self.assertFalse(self.unpair(wrong)["ok"], wrong)
+
+    def test_one_writer(self):
+        """Who has the folder's lock writes. A Kyty that starts or ends has it, and no socket."""
+        before = self.write("%s 1 2 One" % A)
+        folder = os.open(main.LINK_DIR, os.O_RDONLY)
+        fcntl.flock(folder, fcntl.LOCK_EX)
+        r = self.unpair(A)
+        self.assertEqual((r["ok"], r["log"]), (False, "Kyty has the list: try again"))
+        self.assertEqual(self.read(), before)
+        self.assertEqual(len(self.state()["devices"]), 1)  # reading needs none
+        os.close(folder)
+        self.assertEqual(self.unpair(A)["devices"], [])
+
+    def test_a_damaged_list_is_left_alone(self):
+        good = "%s 1 2 One" % A
+        for lines, end in ((["rubbish"], "end\n"), ([good, ""], "end\n"), ([good], ""), ([good], "end"), ([good[1:]], "end\n")):
+            before = self.write(*lines, end=end)
+            self.assertIn("damaged", self.state()["error"])
+            r = self.unpair(A)
+            self.assertFalse(r["ok"])
+            self.assertIn("damaged", r["log"])
+            self.assertEqual(self.read(), before)
+
+    def test_no_way_out_of_the_folder(self):
+        """The plugin is root and the folder the user's: it follows no link that lies there."""
+        secret = os.path.join(self.dir, "elsewhere")
+        os.makedirs(secret)
+        self.write("%s 1 2 One" % A)
+        os.rename(self.file, os.path.join(secret, "devices"))
+        os.symlink(os.path.join(secret, "devices"), self.file)
+        self.assertIn("error", self.state())
+        self.assertFalse(self.unpair(A)["ok"])
+        os.remove(self.file)
+        os.rmdir(main.LINK_DIR)
+        os.symlink(secret, main.LINK_DIR)
+        self.assertIn("error", self.state())
+        self.assertFalse(self.unpair(A)["ok"])
+
+    def test_with_a_game(self):
+        """Then Kyty is asked, and the file is not touched."""
+        before = self.write("%s 1 2 One" % A)
+        both = "KytyLink 1\nnew now\nasks My  tablet\ndevice - 1 0 PC\ndevice %s 0 -1 One \ndevice %s 0 12 \nend\n" % (A, B)
+        kyty = FakeKyty({"list": both, "ask": "KytyLink 1\nnew now\nend\n", "ask-no-more": "KytyLink 1\nnew no\nend\n", "turn-away": both,
+                         "unpair " + A: "KytyLink 1\nnew full\nend\n", "unpair " + B: "KytyLink 1\nerror the file cannot be written\nend\n"})
+        s = self.state()
+        self.assertEqual((s["ok"], s["running"], s["may"], s["asks"]), (True, True, "now", "My  tablet"))
+        self.assertEqual(s["devices"], [{"id": "", "name": "PC", "connected": True, "days": 0}, {"id": A, "name": "One ", "connected": False, "days": -1},
+                                        {"id": B, "name": "", "connected": False, "days": 12}])
+        self.assertEqual(asyncio.run(self.plugin.link_ask(True))["may"], "now")
+        self.assertEqual(asyncio.run(self.plugin.link_ask(False))["may"], "no")
+        self.assertTrue(asyncio.run(self.plugin.link_turn_away())["ok"])
+        self.assertEqual(self.unpair(A)["may"], "full")
+        self.assertEqual(self.unpair(B), {"ok": False, "log": "the file cannot be written"})
+        self.assertEqual(kyty.asked, ["list", "ask", "ask-no-more", "turn-away", "unpair " + A, "unpair " + B])
+        self.assertEqual(self.read(), before)
+        kyty.answers = {}  # it hangs up
+        self.assertEqual(self.state()["error"], "Kyty does not answer")
+        self.assertFalse(self.unpair(A)["ok"])
+        self.assertEqual(self.read(), before)
+        kyty.end()  # a crash: the file is ours again
+        self.assertEqual([d["id"] for d in self.state()["devices"]], [A])
+        self.assertEqual(asyncio.run(self.plugin.link_ask(True)), {"ok": False, "log": "KytyLink not running"})
+        self.assertEqual(self.unpair(A)["devices"], [])
+
+    def test_the_words_are_kytys(self):
+        with open(os.path.join(KYTY, "control.cpp"), encoding="utf-8") as f:
+            text = f.read()
+        for word in ("list", "ask", "ask-no-more", "turn-away", "unpair "):
+            self.assertIn('"%s"' % word, text)
+        for word in ("new now", "new no", "new always", "new full"):
+            self.assertIn('"%s\\n"' % word, text)
+        for word in ("asks ", "device ", "error "):
+            self.assertIn('"%s' % word, text)
+        self.assertIn('HEAD   = "%s\\n"' % main.LINK_HEAD, text)
+        self.assertIn('folder + "/control"', text)
+
+    def test_the_page_calls_what_there_is(self):
+        with open(os.path.join(HERE, "..", "src", "api.ts"), encoding="utf-8") as f:
+            names = re.findall(r'"(get_link|link_\w+)"', f.read())
+        self.assertEqual(names, ["get_link", "link_ask", "link_turn_away", "link_unpair"])
+        for name in names:
+            self.assertTrue(callable(getattr(self.plugin, name)))
+
+
+if __name__ == "__main__":
+    unittest.main()

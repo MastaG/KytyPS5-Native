@@ -6,7 +6,7 @@
 #include <string>
 #include <vector>
 
-// The devices that are linked with this machine and how new ones are, for Kyty's menu and its overlay. No types of the library.
+// The devices that are linked with this machine and how new ones are, for Kyty's menu, its overlay and the Decky plugin (control.h). No types of the library.
 namespace Libs::Link {
 
 struct LinkedDevice {

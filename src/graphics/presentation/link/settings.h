@@ -11,7 +11,7 @@
 namespace Libs::Link {
 
 inline constexpr uint16_t PORT = 47800; // TCP, for an app to knock at; the datagrams get a port of their own while one is there
-// Whether new devices may always ask for a code, or only for a while after "Pair device" in the menu. This line is the only place that says it.
+// Whether new devices may always ask for a code, or only for a while after "Pair device" in the menu or the plugin. This line is the only place that says it.
 inline constexpr bool     NEW_DEVICES_ALWAYS = false;
 inline constexpr uint32_t ASK_SECONDS        = 120;
 

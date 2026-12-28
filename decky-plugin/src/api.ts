@@ -367,6 +367,27 @@ export const setAudio = callable<[titleId: string, mode: string], Result>("set_a
 export const setAudioDefault = callable<[mode: string], Result>("set_audio_default");
 export const setLanguage = callable<[titleId: string, code: string], Result>("set_language");
 export const setKytyLink = callable<[on: boolean], Result>("set_kytylink");
+// A device that is paired with this machine by KytyLink. id "": it is connected by the secret file and not paired. days: so many midnights ago it was
+// there; -1: not known.
+export interface LinkedDevice {
+  id: string;
+  name: string;
+  connected: boolean;
+  days: number;
+}
+// running: a game does, and answers. may: new devices may ask for a code. asks: there is a code on the TV, for the device that calls itself so. error: why the
+// list cannot be read.
+export interface Link extends Result {
+  running: boolean;
+  may: "no" | "now" | "always" | "full";
+  asks: string | null;
+  devices: LinkedDevice[];
+  error?: string;
+}
+export const getLink = callable<[], Link>("get_link");
+export const linkAsk = callable<[on: boolean], Link>("link_ask");
+export const linkTurnAway = callable<[], Link>("link_turn_away");
+export const linkUnpair = callable<[device: string], Link>("link_unpair");
 export const setVr = callable<[titleId: string, mode: string], Result>("set_vr");
 export const findHeadset = callable<[titleId: string], Result & { uses?: boolean }>("find_headset");
 export const setLanguageDefault = callable<[code: string], Result>("set_language_default");

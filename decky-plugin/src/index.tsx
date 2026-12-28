@@ -7,10 +7,11 @@ import { ControllersPage } from "./controllers";
 import { FlagsPage } from "./flags";
 import { GamePage } from "./game";
 import { patchGameInfo } from "./gameinfo";
+import { LinkPage } from "./link";
 import { patchLibraryMenu, setMenuGames } from "./menu";
 import { showTrophies, trophiesInSteam } from "./trophies";
 import { Page } from "./page";
-import { CONTROLLERS_PAGE, FLAGS_PAGE, GAME_PAGE, PAGE_ROUTE, openPage } from "./routes";
+import { CONTROLLERS_PAGE, FLAGS_PAGE, GAME_PAGE, LINK_PAGE, PAGE_ROUTE, openLink, openPage } from "./routes";
 import { kytyFrom, kytyReplaced, kytyVersion, modeText, setupNeeds } from "./setup";
 
 // The side panel, the plugin's main page: which Kyty runs, what needs doing (each opens the Setup tab), KytyLink, and the way
@@ -68,6 +69,13 @@ function Content() {
           }
         />
       </PanelSectionRow>
+      {state.kytylink && (
+        <PanelSectionRow>
+          <ButtonItem layout="below" onClick={openLink}>
+            Linked devices
+          </ButtonItem>
+        </PanelSectionRow>
+      )}
       <PanelSectionRow>
         <ButtonItem
           layout="below"
@@ -100,6 +108,7 @@ export default definePlugin(() => {
   routerHook.addRoute(GAME_PAGE, GamePage, { exact: true });
   routerHook.addRoute(FLAGS_PAGE, FlagsPage, { exact: true });
   routerHook.addRoute(CONTROLLERS_PAGE, ControllersPage, { exact: true });
+  routerHook.addRoute(LINK_PAGE, LinkPage, { exact: true });
   const unpatchMenu = patchLibraryMenu();
   const unpatchGameInfo = patchGameInfo();
   return {
@@ -116,6 +125,7 @@ export default definePlugin(() => {
       routerHook.removeRoute(GAME_PAGE);
       routerHook.removeRoute(FLAGS_PAGE);
       routerHook.removeRoute(CONTROLLERS_PAGE);
+      routerHook.removeRoute(LINK_PAGE);
     },
   };
 });

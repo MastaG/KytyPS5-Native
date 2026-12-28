@@ -16,7 +16,8 @@
 namespace Libs::Link {
 
 // Who may connect: the devices that are paired, and new ones, which get in by a code on the TV. The library does it (session/hostPairing.h); here is when new ones may
-// ask, what the menu and the TV show of it, and that one program at a time has the files: whoever writes them holds a lock on their folder (flock).
+// ask, what the menu and the TV show of it, and that one program at a time has the files: whoever writes them holds a lock on their folder (flock). While this one
+// does, the Decky plugin asks here (control.h) and leaves them alone.
 //
 // Any thread. The library's door calls the PairingScreen half, which only notes what is to be seen: the overlay draws it with the next frame.
 class Pairing final: private KytyLink::PairingScreen {
@@ -48,7 +49,7 @@ private:
 	void               Changed();     // with m_mutex: the library, the overlay and the menu hear of it
 	[[nodiscard]] bool IsFull() const;
 	void               Wake() const;
-	void               Main();        // m_thread: the time runs out
+	void               Main();        // m_thread: the time runs out, and what the plugin asks
 
 	const Settings        m_settings;
 	KytyLink::HostPairing m_library;
@@ -64,6 +65,7 @@ private:
 	bool               m_over = false;
 
 	const int   m_wake; // stays: the menu may still call after End
+	int         m_control = -1;
 	std::thread m_thread;
 };
 

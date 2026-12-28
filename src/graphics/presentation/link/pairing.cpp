@@ -1,11 +1,13 @@
 #include "graphics/presentation/link/pairing.h"
 
 #include "common/logging/log.h"
+#include "graphics/presentation/link/control.h"
 #include "graphics/presentation/link/devices.h"
 #include "graphics/presentation/linkStatus.h"
 #include "session/calendar.h"
 #include "transport/sleeper.h"
 
+#include <array>
 #include <cerrno>
 #include <cstring>
 #include <fcntl.h>
@@ -85,7 +87,12 @@ bool Pairing::Begin(const char* name, std::string& why) {
 		close(folder);
 		return false;
 	}
-	m_folder = folder;
+	std::string lack;
+	m_folder  = folder;
+	m_control = Control::Listen(m_settings.folder, lack);
+	if (m_control < 0) {
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the Decky plugin cannot ask while this title runs: {}\n", lack));
+	}
 	m_thread = std::thread([this] { Main(); });
 	std::lock_guard lock(m_mutex);
 	Changed();
@@ -105,8 +112,12 @@ void Pairing::End() {
 	if (m_folder < 0) {
 		return;
 	}
-	close(m_folder); // the next one may take it from here on
-	m_folder = -1;
+	if (m_control >= 0) {
+		close(m_control);
+		Control::Remove(m_settings.folder);
+	}
+	close(m_folder); // last: the next one may take it from here on
+	m_folder = m_control = -1;
 }
 
 void Pairing::Wake() const {
@@ -130,10 +141,13 @@ void Pairing::Main() {
 				wait_ms = static_cast<int>((until - now) / 1000 + 1);
 			}
 		}
-		pollfd on {m_wake, POLLIN, 0};
-		(void)poll(&on, 1, wait_ms);
+		std::array<pollfd, 2> on {pollfd {m_wake, POLLIN, 0}, pollfd {m_control, POLLIN, 0}}; // (one that is -1 is left out)
+		(void)poll(on.data(), on.size(), wait_ms);
 		eventfd_t ignored = 0;
 		(void)eventfd_read(m_wake, &ignored);
+		if (on[1].revents != 0) {
+			Control::Serve(m_control, *this);
+		}
 	}
 }
 
