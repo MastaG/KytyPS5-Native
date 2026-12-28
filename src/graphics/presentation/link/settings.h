@@ -20,6 +20,7 @@ struct Settings {
 	bool        pads  = true;  // KYTY_KYTYLINK_PADS=0: the app's controllers, a headset's too, do nothing here
 	bool        hdr   = true;  // KYTY_KYTYLINK_HDR=0: the app gets SDR of an HDR title also when its screen shows HDR
 	bool        rate  = true;  // KYTY_KYTYLINK_RATE=0: the app's frame rate is no limit for the title
+	bool        colour = true; // KYTY_KYTYLINK_COLOUR=0: pictures go out in 4:2:0 also when the app asks for full colour
 	uint16_t    port  = PORT;  // KYTY_KYTYLINK_PORT
 	std::string wrong;         // "KYTY_KYTYLINK_PORT=80x: ...", when that is no port: then it does not run at all, rather than at one that nobody asked for
 	std::string at;            // KYTY_KYTYLINK_AT=<address without a port>, 127.0.0.1 or ::1 for instance: only there; empty: at this machine's addresses in the home network
@@ -43,6 +44,7 @@ template <typename Env>
 	s.pads  = word("KYTY_KYTYLINK_PADS") != "0";
 	s.hdr   = word("KYTY_KYTYLINK_HDR") != "0";
 	s.rate   = word("KYTY_KYTYLINK_RATE") != "0";
+	s.colour = word("KYTY_KYTYLINK_COLOUR") != "0";
 	s.at    = word("KYTY_KYTYLINK_AT");
 	s.tells_at = word("KYTY_KYTYLINK_TELLS_AT");
 	s.secret   = word("KYTY_KYTYLINK_SECRET");

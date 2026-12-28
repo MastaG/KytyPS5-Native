@@ -12,6 +12,7 @@ struct Place {
 	uint32_t magic = 0;
 	uint32_t first = 0; // of the picture's places, row after row
 	uint32_t count = 0; // so many follow as they lie in the image: red, green, blue and alpha with 8 bits each, or 10, 10, 10 and 2 in HDR, red lowest
+	uint32_t full  = 0; // 1: it was to be coded in 4:4:4
 	uint32_t step  = 0; // pixels from one place to the next, each way; it lies in the middle
 };
 
