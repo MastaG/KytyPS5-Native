@@ -45,6 +45,7 @@ struct RuntimeSettings {
 	bool         optical_flow_asked = false; // chosen by the player, not only the default: a build without it says so
 	HudSettings  hud;
 	DumpSettings dump;
+	bool         latency_log = false; // print how long each part takes on the GPU (passTimes.h)
 };
 
 } // namespace Picture::FrameGen::Mako

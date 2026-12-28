@@ -19,6 +19,7 @@
 #include "graphics/picture/framegen/mako/motion.h"
 #include "graphics/picture/framegen/mako/opticalFlow.h"
 #include "graphics/picture/framegen/mako/passes.h"
+#include "graphics/picture/framegen/mako/passTimes.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -103,6 +104,7 @@ private:
 	const std::shared_ptr<ModelOnGpu> m_model;  // shared with the errand that makes it
 	Passes&                           m_passes; // the model's
 	OpticalFlow                       m_optical_flow;
+	PassTimes                         m_times {m_graphics, m_settings.latency_log};
 	Dump                              m_dump {m_graphics, m_scheduler, m_settings.dump, m_settings.hud.on};
 
 	History       m_history;
@@ -161,6 +163,7 @@ void Runtime::FreeAll() {
 	if (std::exchange(m_freed, true)) return;
 	if (m_last_tick != 0) m_scheduler.Wait(m_last_tick);
 	m_dump.Destroy();
+	m_times.Destroy();
 	m_guides.GiveBackAll();
 	m_images.Destroy();
 	m_mask.Destroy(m_graphics);
@@ -211,6 +214,7 @@ bool Runtime::Input(vk::CommandBuffer command, const FrameRef& real, bool dynami
 	}
 	m_dump.Write(false);
 	m_guides.GiveBackDone();
+	m_times.Start(command);
 	PrepareTargets(command);
 	const auto& sets   = m_passes.Next();
 	auto        sample = Dump::Sample::None;
@@ -220,6 +224,7 @@ bool Runtime::Input(vk::CommandBuffer command, const FrameRef& real, bool dynami
 		sample = m_dump.NextFrame(m_history.HasFrame());
 	}
 	CopyReal(command, sets, real);
+	m_times.Mark(command, "copy of the real frame");
 	if (sample == Dump::Sample::Kept && !m_dump.RecordKept(command, m_images.Image(m_history.Older()), DumpShape())) sample = Dump::Sample::None;
 
 	History::Frame frame;
@@ -341,12 +346,18 @@ bool Runtime::MakeFlow(vk::CommandBuffer command, const Passes::Sets& sets, cons
 	// Measured motion needs the picture MAKO FG interpolates, so its flow comes last. (Not for a held-out sample: that needs the title's
 	// motion over two frames.)
 	const bool measure = m_measure && !m_optical_flow.Failed() && sample == Dump::Sample::None;
-	if (!measure) m_passes.RecordFlow(command, sets, m_flow_made);
+	if (!measure) {
+		m_passes.RecordFlow(command, sets, m_flow_made);
+		m_times.Mark(command, "flow tensor");
+	}
 	const bool without_hud = m_images.Has(2) && TakeHudless(command, sets, f);
+	if (without_hud) m_times.Mark(command, "picture without HUD");
 	if (measure) {
 		const OpticalFlow::Frame picture {m_images.Image(m_history.Older()), m_extent, m_format};
 		m_optical_flow.Record(command, picture, m_last_tick, m_flow.buffer, &m_flow_made); // (else the title's motion stays)
+		m_times.Mark(command, "optical flow");
 		m_passes.RecordFlow(command, sets, m_flow_made);
+		m_times.Mark(command, "flow tensor");
 	} else {
 		m_optical_flow.Forget(); // (it did not see this frame)
 	}
@@ -381,15 +392,23 @@ bool Runtime::TakeHudless(vk::CommandBuffer command, const Passes::Sets& sets, c
 void Runtime::Output(vk::CommandBuffer command, const FrameRef& output, float t) {
 	if (m_failed) return;
 	PassBarrier(command);
+	m_times.Start(command);
 	const auto& sets = m_passes.Next();
-	if (m_can_retime && t != m_flow_made.t) Retime(command, sets, t);
+	if (m_can_retime && t != m_flow_made.t) {
+		Retime(command, sets, t);
+		m_times.Mark(command, "flow tensor again");
+	}
 	Compose(command, sets, output, t);
+	m_times.Mark(command, "MAKO FG's blend");
 	PassBarrier(command);
 	FillUncovered(command, sets, output);
+	m_times.Mark(command, "fill");
 	if (m_history.PutHudBack()) {
 		PassBarrier(command);
 		PasteHud(command, sets, output);
+		m_times.Mark(command, "HUD put back");
 	}
+	m_times.Generated();
 	if (output.view) {
 		m_dump.Record(command, {m_images.Image(m_history.Older()), m_images.Image(m_history.Newer()), output.image, m_flow.buffer}, DumpShape(), t);
 	}
