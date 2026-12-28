@@ -51,8 +51,9 @@ struct ReprojectionPicture; // libs/hmd2Picture.h
 [[nodiscard]] bool GetRegisteredPicture(const void* reprojection_buffer, ReprojectionPicture& out);
 // At the flip, when the picture is drawn: the picture sceHmd2ReprojectionSetParamWithBuffer gave for it, once. Its `count` is 0 when it cannot be shown.
 [[nodiscard]] bool TakeFlipPicture(int32_t index, int64_t flip_arg, ReprojectionPicture& out);
-// The head the tracker told a title for the picture of `flip_arg` (sceVrTracker2GetResult).
-void KeepHead(int64_t flip_arg, const Vr::HeadReading& head);
+// The head the tracker told a title for the picture of `flip_arg` (sceVrTracker2GetResult). `to_come`: asked for a time still to come; one
+// for a time that has passed does not take the place of that.
+void KeepHead(int64_t flip_arg, const Vr::HeadReading& head, bool to_come);
 // KYTY_VR_TRACE=1: one line for each call that belongs to a picture, the first 400 of a run after the first 3D one.
 void TraceFrame(const char* what, int64_t flip_arg, uint64_t value = 0);
 // The headset port was closed: the pictures of flips that never came are dropped.

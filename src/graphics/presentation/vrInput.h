@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -38,6 +39,19 @@ struct VrPose {
 	        {a.position[0] + px + w * tx + y * tz - z * ty,
 	         a.position[1] + py + w * ty + z * tx - x * tz,
 	         a.position[2] + pz + w * tz + x * ty - y * tx}};
+}
+
+// Where the space that `a` is given in lies, seen from a.
+[[nodiscard]] inline VrPose Inverse(const VrPose& a) {
+	const auto [x, y, z, w] = a.orientation;
+	return Compose({a.valid, {-x, -y, -z, w}}, {true, {0.0f, 0.0f, 0.0f, 1.0f}, {-a.position[0], -a.position[1], -a.position[2]}});
+}
+
+// The same place, upright: turned the way the pose looks, level with the floor.
+[[nodiscard]] inline VrPose Upright(const VrPose& pose) {
+	const auto [x, y, z, w] = pose.orientation;
+	const float half        = std::atan2(2.0f * (x * z + w * y), 1.0f - 2.0f * (x * x + y * y)) / 2.0f;
+	return {pose.valid, {0.0f, std::sin(half), 0.0f, std::cos(half)}, {pose.position[0], pose.position[1], pose.position[2]}};
 }
 
 // Where the eyes look, as a direction in head space: x right, y up, -z straight ahead.
