@@ -161,15 +161,15 @@ private:
 // Frame generation makes no pictures while the display has no refresh for them (FrameGenHost::room): the player reads it.
 static void TellRoom(FrameGenHost::Room room) {
 	namespace PC = Picture::Control;
-	const uint32_t display = VideoOut::Vrr::DisplayHz(), limit = VideoOut::Vrr::FrameLimit();
-	const bool     limited = limit != 0 && limit < display;
+	namespace Vrr          = VideoOut::Vrr;
+	const uint32_t display = Vrr::DisplayHz(), limit = Vrr::LimitShown(display, Vrr::FrameLimit(), Vrr::InUseOnDisplay(), Vrr::PictureHz());
 	const auto     report  = [](const char* running, const std::string& why) {
 		PC::ReportFallback("framegen_room", NativeUpscaler::FrameGenName(NativeUpscaler::FrameGen()), running, why, true);
 	};
 	switch (room) {
 		case FrameGenHost::Room::There: PC::ClearFallback("framegen_room"); break;
-		case FrameGenHost::Room::None: report("paused", limited ? "Frame limit " + std::to_string(limit) : std::to_string(display) + " Hz screen"); break;
-		case FrameGenHost::Room::Full: report(PC::kFrameGenIdle, limited ? "Frame limit " + std::to_string(limit) + " reached" : "Screen rate reached"); break;
+		case FrameGenHost::Room::None: report("paused", limit != 0 ? "Frame limit " + std::to_string(limit) : std::to_string(display) + " Hz screen"); break;
+		case FrameGenHost::Room::Full: report(PC::kFrameGenIdle, limit != 0 ? "Frame limit " + std::to_string(limit) + " reached" : "Screen rate reached"); break;
 	}
 }
 // 2x holds the game for its pictures (FrameGenHost::hold). VideoOut takes the title's flips by it.

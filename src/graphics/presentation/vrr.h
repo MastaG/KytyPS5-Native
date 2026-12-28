@@ -89,6 +89,14 @@ constexpr double PictureHz(uint32_t display_hz, uint32_t limit, bool varies) {
 	return varies ? static_cast<double>(limit) : static_cast<double>(display_hz) / (display_hz / limit);
 }
 
+// The frame limit a player reads of, where fewer pictures than the display's own rate are let through (`pictures_hz`, PictureHz); 0: there is none. Whoever sets
+// it: gamescope's own number where that is what limits (60, though a fixed 144 Hz display shows 72), else the pictures a second.
+constexpr uint32_t LimitShown(uint32_t display_hz, uint32_t limit, bool varies, double pictures_hz) {
+	if (pictures_hz <= 0 || pictures_hz > display_hz - 0.5) return 0;
+	const double off = pictures_hz - PictureHz(display_hz, limit, varies);
+	return limit != 0 && off < 0.5 && off > -0.5 ? limit : static_cast<uint32_t>(pictures_hz + 0.5);
+}
+
 inline Timing MakeTiming(uint32_t vblank_hz, double display_hz) {
 	Timing t;
 	t.period     = 1.0 / static_cast<double>(vblank_hz);
