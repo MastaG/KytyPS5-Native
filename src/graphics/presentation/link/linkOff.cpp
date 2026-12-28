@@ -15,6 +15,9 @@ bool TakesScreen() { return false; }
 bool AsksForScreen() { return false; }
 std::vector<LinkedDevice> LinkedDevices() { return {}; }
 bool Unpair(const std::string&) { return false; }
+NewDevices GetNewDevices() { return {}; }
+void LetAsk(bool) {}
+void TurnAway() {}
 std::shared_ptr<Vr::HeadsetOverlay> Overlay() { return nullptr; }
 
 } // namespace Libs::Link

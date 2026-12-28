@@ -5,18 +5,17 @@ title is in VR, with its sound and Kyty's menu. It is one of the ways a title ge
 [KytyLink](https://git.positron.app/Etisare/KytyLink) (MIT); Kyty has the host's end of it for every title, with or without VR.
 
 **Not tried with a title, an app in a window or a second machine yet.** Made-up frames were shown to the library's own app on one machine, by the test
-`link_host_tests`. The app's controllers were made up there, too: none in a hand has played through it.
+`link_host_tests`, which also pairs it by a code. The app's controllers were made up there, too: none in a hand has played through it.
 
 ## Turning it on
 
 Decky plugin, its side panel: **KytyLink** on; it counts from the next start of a title. Off, the default, nothing of it is there: no port, no thread, no memory. On,
-and nobody there: one thread that waits. The menu's Console tab says "Ready", "Connected: ..." or "Not running" with the reason.
+and nobody there: two threads that sleep (one listens, one has the list of devices). The menu's Console tab says "Ready", "Connected: ..." or "Not running" with the reason.
 
 Pictures are coded by PyroWave, which Kyty's build does not make: [VR.md, The library](VR.md#the-library).
 
-**Who may connect**: until there is pairing, whoever has the secret in `~/.config/KytyPS5-Native/kytylink.d/secret`. Kyty makes it at the first start with KytyLink on.
-Copy it to the other device and give it to the app (`kytylink --secret FILE --connect <the BC-250>`). It is as good as a key: anybody who has it can play and watch.
-Everything between the two is encrypted.
+**Who may connect**: devices that are paired ([Pairing](#pairing)). Everything between the two is encrypted; what others in the network can see and do is in the library's
+[SECURITY.md](https://git.positron.app/Etisare/KytyLink/src/branch/main/docs/SECURITY.md).
 
 **Where Kyty listens**: TCP port 47800, at the machine's addresses in the home network only (192.168..., 10..., 172.16 to 31..., fd..., fe80...), and never at one that the internet can
 reach. Of several network cards it takes the one that leads out of the house. Pictures go by UDP from a port that is there only while an app is.
@@ -44,10 +43,35 @@ After a lost connection each player has the controller back that it had. A heads
 Not carried: the brightness of a DualSense's player lights. While another window than Kyty's has the BC-250's keyboard, presses do nothing, as with a
 controller that is plugged in.
 
-## Linked devices
+## Pairing
 
-The menu's row KytyLink (Settings, Console) opens the list: name, kind, connected or last seen. Cross unpairs one after a question, and ends its connection. Until
-there is pairing nothing is on it but the app that is connected, which came in by the secret file and cannot be unpaired: a new secret shuts it out.
+1. In the menu, Settings, Console, KytyLink opens **Linked devices**. **Pair device** there lets new devices ask, for two minutes: "Open until 14:32".
+2. In the app, choose this machine. A code of six digits comes on the TV, over the game and also when the menu is closed. In a headset it is there as well.
+3. Type it in the app. From then on that device gets in by itself. The first one that is paired ends the two minutes.
+
+**Until "Pair device" is used no new device can bring up a code.** Whether they always may is one line in `src/graphics/presentation/link/settings.h` (`NEW_DEVICES_ALWAYS`).
+A code that is on the TV when the time ends stays as long as it is good (two minutes), and after a wrong one the app gets the next one.
+
+**The name under the code is what the device calls itself**, and a stranger can call himself anything. So it has a place of its own, away from the digits, with 24 characters and three
+digits at most. If it is not your device: the PS button (or Share and Options together, F10; Menu and View in a headset), **Turn away**. That device is then not heard for ten
+minutes.
+
+**Linked devices** has the one that is connected first, and when each of the others was there last. Cross unpairs one after a question: its connection ends, and it does not get in again
+without a new code. A device can unpair this machine from its end, too; then it goes from the list. There is room for 64.
+
+**The files** are in `~/.config/KytyPS5-Native/kytylink.d`, a folder that only you can read: `key`, by which paired devices know this machine (without it they all have to be paired
+again), and `devices`. One program at a time writes them, the one that holds a lock on the folder (`flock`). The code is never written to a file or a log.
+
+### Without pairing, for tests
+
+Who has a copy of a secret gets in as well. Kyty makes none: it reads the file that `KYTY_KYTYLINK_SECRET` names, else `kytylink.d/secret` if somebody has put one there.
+"Linked devices" then says "Secret file in use", and one that came in by it is on the list while it is there and cannot be unpaired. It is as good as a key: remove the file when the test is
+over.
+
+```
+(umask 077; openssl rand -hex 32 > ~/.config/KytyPS5-Native/kytylink.d/secret)
+kytylink --secret FILE --connect ADDRESS      # on the other device
+```
 
 ## Switches (the game's env file)
 
@@ -60,8 +84,9 @@ there is pairing nothing is on it but the app that is connected, which came in b
 | `KYTY_KYTYLINK_PADS=0` | the app's controllers, a headset's too, do nothing |
 | `KYTY_KYTYLINK_PORT=<port>` | another port, 1024 to 65535 |
 | `KYTY_KYTYLINK_AT=<address>` | test: listens there and nowhere else, for instance at `127.0.0.1` |
+| `KYTY_KYTYLINK_SECRET=<file>` | test: who has a copy of this file gets in without being paired |
 
 ## Building
 
 The library is taken from `3rdparty/kytylink`. Without it, or with `-DKYTY_KYTYLINK=OFF`, Kyty is built without KytyLink and is otherwise the same.
-`link_tests` need no GPU; `virtual_pad_tests` and `headset_gamepad_tests` are about the controllers without the library; `link_host_tests` run on any Vulkan device, also one of software, with a stand-in for PyroWave, whose coder needs a graphics card.
+`link_tests` need no GPU, and pair a device without one; `menu_headset_tests <folder>` draws the menu's pages and the code there; `virtual_pad_tests` and `headset_gamepad_tests` are about the controllers without the library; `link_host_tests` run on any Vulkan device, also one of software, with a stand-in for PyroWave, whose coder needs a graphics card.

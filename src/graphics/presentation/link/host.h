@@ -1,9 +1,9 @@
 #ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HOST_H_
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HOST_H_
 
-#include "graphics/presentation/link/devices.h"
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/pads.h"
+#include "graphics/presentation/link/pairing.h"
 #include "graphics/presentation/link/pictureSource.h"
 #include "graphics/presentation/link/settings.h"
 #include "session/hostSession.h"
@@ -18,8 +18,9 @@
 
 namespace Libs::Link {
 
-// The emulator's end of KytyLink, from the start of the title to its end. While nobody is there it has no thread and no memory of the GPU's: the session listens, and
-// says when an app has come. Then one thread serves that app (Work) until it is gone.
+// The emulator's end of KytyLink, from the start of the title to its end. While nobody is there it has no memory of the GPU's and two threads that sleep: the
+// session's listens and says when an app has come, and that of the devices waits for the end of the two minutes (Pairing).
+// Then one more serves that app (Work) until it is gone.
 class Host {
 public:
 	Host(Graphics::GraphicContext& graphics, Settings settings);
@@ -34,8 +35,11 @@ public:
 	[[nodiscard]] PictureSource&                      Pictures() { return m_pictures; }
 	[[nodiscard]] std::shared_ptr<Vr::HeadsetOverlay> Overlay();
 
-	[[nodiscard]] std::vector<LinkedDevice>           Linked() { return m_devices.List(); }
+	[[nodiscard]] std::vector<LinkedDevice>           Linked() const { return m_pairing.List(); }
 	bool                                              Unpair(const std::string& id);
+	[[nodiscard]] NewDevices                          New() const;
+	void                                              LetAsk(bool on) { m_pairing.LetAsk(on); }
+	void                                              TurnAway() { m_pairing.TurnAway(); }
 	[[nodiscard]] KytyLink::Address                   Door(size_t i) const { return m_session.Door(i); } // (a test)
 
 private:
@@ -67,17 +71,18 @@ private:
 
 	Graphics::GraphicContext& m_graphics;
 	const Settings            m_settings;
+	Pairing                   m_pairing; // longer than the session
 	KytyLink::HostSession     m_session;
 	PictureSource             m_pictures;
 	Headsets                  m_headsets {*this};
-	Devices                   m_devices;
 
-	std::mutex              m_mutex; // for these
+	mutable std::mutex      m_mutex; // for these
 	std::condition_variable m_wake;
 	std::thread             m_worker;
 	bool                    m_working    = false; // it looks at m_connection once more before it ends
 	bool                    m_over       = false;
 	bool                    m_listening  = false;
+	bool                    m_secret     = false; // one who has it gets in
 	uint32_t                m_connection = 0; // HostStatus::connection
 	std::string             m_app;            // its name
 	Lack                    m_lack;

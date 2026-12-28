@@ -1,0 +1,72 @@
+#ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_PAIRING_H_
+#define EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_PAIRING_H_
+
+#include "common/common.h"
+#include "graphics/presentation/link/askingTime.h"
+#include "graphics/presentation/link/linkedDevices.h"
+#include "graphics/presentation/link/settings.h"
+#include "session/hostPairing.h"
+
+#include <cstdint>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace Libs::Link {
+
+// Who may connect: the devices that are paired, and new ones, which get in by a code on the TV. The library does it (session/hostPairing.h); here is when new ones may
+// ask, what the menu and the TV show of it, and that one program at a time has the files: whoever writes them holds a lock on their folder (flock).
+//
+// Any thread. The library's door calls the PairingScreen half, which only notes what is to be seen: the overlay draws it with the next frame.
+class Pairing final: private KytyLink::PairingScreen {
+public:
+	explicit Pairing(const Settings& settings);
+	~Pairing();
+	KYTY_CLASS_NO_COPY(Pairing);
+
+	// Before the session. False: the files cannot be used now, and `why` says it; it can be tried again. True when that was done already.
+	bool Begin(const char* name, std::string& why);
+	// After it. Then the files are another one's.
+	void                                 End();
+	[[nodiscard]] KytyLink::HostPairing& Library() { return m_library; }
+	// The name of a device that has come by the secret, empty when it has gone.
+	void BySecret(const std::string& name);
+
+	[[nodiscard]] std::vector<LinkedDevice> List() const;
+	bool                                    Unpair(const std::string& id, std::string& why);
+	[[nodiscard]] NewDevices                New() const;
+	void                                    LetAsk(bool on);
+	void                                    TurnAway();
+
+private:
+	void ShowCode(const char* code, const char* device, uint32_t seconds) override;
+	void TakeAway(KytyLink::CodeGone why) override;
+	void Paired(const KytyLink::KnownDevice& device) override;
+	void Unpaired(const KytyLink::KnownDevice& device) override;
+
+	void               Changed();     // with m_mutex: the library, the overlay and the menu hear of it
+	[[nodiscard]] bool IsFull() const;
+	void               Wake() const;
+	void               Main();        // m_thread: the time runs out
+
+	const Settings        m_settings;
+	KytyLink::HostPairing m_library;
+
+	std::mutex m_use;         // for the list's file: as long as it is changed, and until it is given up
+	int        m_folder = -1; // with the lock; -1: the files are not ours
+
+	mutable std::mutex m_mutex; // for these
+	AskingTime         m_asking;
+	bool               m_may     = false; // as of the last Changed
+	int64_t            m_until_s = 0; // when that ends, by the clock on the wall
+	std::string        m_code, m_device, m_by_secret;
+	bool               m_over = false;
+
+	const int   m_wake; // stays: the menu may still call after End
+	std::thread m_thread;
+};
+
+} // namespace Libs::Link
+
+#endif // EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_PAIRING_H_

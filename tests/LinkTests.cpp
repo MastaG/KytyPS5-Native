@@ -1,15 +1,20 @@
-// What KytyLink's end decides without a GPU (graphics/presentation/link): switches, sizes, speed, where it listens, its secret, the headset's controllers, and the menu
-// on its way to an app of the library's own, over this machine's loopback.
+// What KytyLink's end decides without a GPU (graphics/presentation/link): switches, sizes, speed, where it listens, its secret, who is paired and may ask, the headset's
+// controllers, and the menu on its way to an app of the library's own, over this machine's loopback.
 #include "graphics/presentation/link/appPad.h"
+#include "graphics/presentation/link/askingTime.h"
 #include "graphics/presentation/link/devices.h"
 #include "graphics/presentation/link/headset.h"
 #include "graphics/presentation/link/homeAddress.h"
 #include "graphics/presentation/link/overlayEnd.h"
+#include "graphics/presentation/link/pairing.h"
 #include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/settings.h"
 #include "graphics/presentation/link/sizes.h"
 #include "graphics/presentation/link/sound.h"
+#include "graphics/presentation/linkStatus.h"
+#include "session/appPairing.h"
 #include "session/appSession.h"
+#include "session/calendar.h"
 #include "session/hostSession.h"
 #include "transport/sleeper.h"
 
@@ -63,6 +68,8 @@ void Switches() {
 	CHECK(s.on && s.sound && s.menu && s.eyes && s.pads && s.port == 47800 && s.at.empty() && s.folder == "/home/x/.config/KytyPS5-Native/kytylink.d");
 	s = with({{"KYTY_KYTYLINK", "1"}, {"KYTY_KYTYLINK_SOUND", "0"}, {"KYTY_KYTYLINK_MENU", "0"}, {"KYTY_KYTYLINK_EYES", "0"}, {"KYTY_KYTYLINK_PADS", "0"}, {"KYTY_KYTYLINK_PORT", "50000"}, {"XDG_CONFIG_HOME", "/c"}});
 	CHECK(s.on && !s.sound && !s.menu && !s.eyes && !s.pads && s.port == 50000 && s.folder == "/c/KytyPS5-Native/kytylink.d");
+	CHECK(s.secret.empty() && s.ask_s == 120 && s.always_ask == NEW_DEVICES_ALWAYS);
+	CHECK(with({{"KYTY_KYTYLINK_SECRET", "/a/b"}}).secret == "/a/b");
 	for (const char* port: {"80", "70000", "x", "50000x"}) { // none that it could have
 		CHECK(with({{"KYTY_KYTYLINK_PORT", port}}).port == 47800);
 	}
@@ -167,28 +174,42 @@ void Where() {
 	(void)HomeAddresses(47800); // (this machine's: whatever they are)
 }
 
+// A folder of its own for each test, which is not there yet.
+Settings Alone(const char* name) {
+	Settings s;
+	s.folder = (std::filesystem::temp_directory_path() / ("link-tests-" + std::to_string(getpid())) / name / "kytylink.d").string();
+	std::filesystem::remove_all(std::filesystem::path(s.folder).parent_path());
+	return s;
+}
+
+unsigned Mode(const std::filesystem::path& p) {
+	return static_cast<unsigned>(std::filesystem::status(p).permissions()) & 0777u;
+}
+
+// The way in for tests: only by a file that somebody has made.
 void Secret() {
-	namespace fs         = std::filesystem;
-	const fs::path     at = fs::temp_directory_path() / ("link-tests-" + std::to_string(getpid()));
-	const fs::path     folder = at / "KytyPS5-Native" / "kytylink.d", file = folder / "secret";
+	namespace fs = std::filesystem;
+	auto                    settings = Alone("secret");
+	const fs::path          folder = settings.folder, file = folder / "secret", other = folder / "other";
+	const std::string       digits(64, 'a');
 	KytyLink::SessionSecret secret;
 	std::string             why;
-	CHECK(ReadOrMakeSecret(folder.string(), secret, why) && secret.Is() && why.empty());
-	const auto mode = [](const fs::path& p) { return static_cast<unsigned>(fs::status(p).permissions()) & 0777u; };
-	CHECK(mode(folder) == 0700 && mode(file) == 0600 && fs::file_size(file) == 65);
-	std::string first, second;
-	std::getline(std::ifstream(file), first);
-	KytyLink::SessionSecret again;
-	CHECK(ReadOrMakeSecret(folder.string(), again, why) && again.Is());
-	std::getline(std::ifstream(file), second);
-	CHECK(first.size() == 64 && first == second && first != std::string(64, first[0])); // it stays
+	CHECK(ReadSecret(settings, secret, why) && !secret.Is() && why.empty() && !fs::exists(folder)); // nothing is made
+	fs::create_directories(folder);
+	const auto put = [&digits](const fs::path& at) {
+		std::ofstream(at) << digits << "\n";
+		fs::permissions(at, fs::perms::owner_read | fs::perms::owner_write);
+	};
+	put(file);
+	CHECK(ReadSecret(settings, secret, why) && secret.Is());
 	fs::permissions(file, fs::perms::group_read, fs::perm_options::add);
-	CHECK(!ReadOrMakeSecret(folder.string(), again, why) && !again.Is() && why.find("chmod 600") != std::string::npos && why.find(first) == std::string::npos);
-	fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write);
-	fs::permissions(folder, fs::perms::others_exec, fs::perm_options::add);
+	CHECK(!ReadSecret(settings, secret, why) && !secret.Is() && why.starts_with(file.string() + ": ") && why.find(digits) == std::string::npos);
+	settings.secret = other.string(); // the one that the environment names, and only that. It has to be there
 	why.clear();
-	CHECK(!ReadOrMakeSecret(folder.string(), again, why) && why.find("chmod 700") != std::string::npos);
-	fs::remove_all(at);
+	CHECK(!ReadSecret(settings, secret, why) && !secret.Is() && why.starts_with(other.string() + ": "));
+	put(other);
+	CHECK(ReadSecret(settings, secret, why) && secret.Is());
+	fs::remove_all(folder.parent_path());
 }
 
 void Controllers() {
@@ -683,44 +704,243 @@ void PadThatGoes() {
 	SDL_Quit();
 }
 
-void WhoIsPaired() {
-	namespace fs    = std::filesystem;
-	const fs::path  folder = fs::temp_directory_path() / ("link-devices-" + std::to_string(getpid()));
-	std::string     why;
-	KytyLink::Error error;
-	fs::create_directories(folder);
-	Devices devices(folder.string());
-	CHECK(devices.List().empty() && devices.Remove("x", why) == Devices::Removed::No && !why.empty());
-	// One that came in by the secret is shown while it is here, and nothing is written about it.
-	devices.Came({}, "PC", "Screen", 1000);
-	auto list = devices.List();
-	CHECK(list.size() == 1 && list[0].id.empty() && list[0].name == "PC" && list[0].kind == "Screen" && list[0].connected && fs::is_empty(folder));
-	devices.Gone(1100);
-	CHECK(devices.List().empty());
-	KytyLink::DeviceKey    one, two;
-	KytyLink::KnownDevices known;
-	const auto             name = [](const char* text) { return std::span<const char>(text, std::strlen(text)); };
-	CHECK(one.Make(error) && two.Make(error) && known.Add(one.Shown(), name("Steam Frame"), 500, error) && known.Add(two.Shown(), name("Deck"), 600, error) && known.Store(folder / "devices", error));
-	list = devices.List();
-	CHECK(list.size() == 2 && list[0].name == "Deck" && list[1].name == "Steam Frame" && list[1].seen_s == 500 && list[1].kind.empty() && !list[1].connected);
-	devices.Came(one.Shown(), "Steam Frame", "Headset", 2000);
-	list = devices.List();
-	CHECK(list.size() == 2 && list[0].name == "Steam Frame" && list[0].connected && list[0].kind == "Headset" && list[0].id == KytyLink::TextOf(one.Shown()).data());
-	devices.Gone(3000);
-	{
-		Devices after(folder.string()); // the next start
-		list = after.List();
-		CHECK(list[1].name == "Steam Frame" && list[1].seen_s == 3000 && list[1].kind == "Headset" && !list[1].connected);
+// ---- Who is paired, and who may ask
+
+constexpr uint64_t SECOND = 1000000;
+
+void WhenNewOnesMayAsk() {
+	using KytyLink::CodeGone;
+	uint64_t   now = 1000 * SECOND;
+	AskingTime t(false, 120 * SECOND);
+	CHECK(!t.May(now) && t.Until(now) == 0);
+	t.Open(now);
+	CHECK(t.May(now) && t.Until(now) == now + 120 * SECOND && t.May(now + 120 * SECOND - 1) && !t.May(now + 120 * SECOND) && t.Until(now + 120 * SECOND) == 0);
+	t.Close();
+	CHECK(!t.May(now));
+	// A code that is there when the time ends stays, and then it has ended.
+	for (const auto why: {CodeGone::TooLate, CodeGone::Left, CodeGone::TurnedAway, CodeGone::Wrong}) {
+		t.Open(now);
+		t.Shown();
+		CHECK(t.May(now + 200 * SECOND) && t.Until(now + 200 * SECOND) == 0);
+		t.Gone(why, now + 200 * SECOND);
+		CHECK(t.May(now + 200 * SECOND) == (why == CodeGone::Wrong)); // (a player with slow fingers gets the next one)
+		CHECK(!t.May(now + 211 * SECOND));
+		t.Close();
 	}
-	CHECK((static_cast<unsigned>(fs::status(folder / "seen").permissions()) & 077u) == 0);
-	devices.Came(two.Shown(), "Deck", "Screen", 4000);
-	CHECK(devices.Remove(list[1].id, why) == Devices::Removed::Yes && devices.List().size() == 1);
-	CHECK(devices.Remove(KytyLink::TextOf(two.Shown()).data(), why) == Devices::Removed::Connected);
-	devices.Gone(5000); // (it is not written down again)
-	CHECK(devices.List().empty() && fs::file_size(folder / "seen") == 0);
-	std::ofstream(folder / "seen") << "rubbish 1 2 3 \n\n x"; // only for looking at
-	CHECK(known.Store(folder / "devices", error) && devices.List().size() == 2);
-	fs::remove_all(folder);
+	// One that goes before that ends nothing, but the first that is paired.
+	t.Open(now);
+	t.Shown();
+	t.Gone(CodeGone::TurnedAway, now + SECOND);
+	CHECK(t.May(now + 119 * SECOND));
+	t.Shown();
+	t.Gone(CodeGone::Wrong, now + 2 * SECOND);
+	CHECK(t.May(now + 119 * SECOND) && !t.May(now + 121 * SECOND));
+	t.Shown();
+	t.Gone(CodeGone::Paired, now + 3 * SECOND);
+	CHECK(!t.May(now + 3 * SECOND));
+	// Closed while a code is there: also when that turns out to be wrong in this moment.
+	t.Open(now);
+	t.Shown();
+	t.Close();
+	CHECK(!t.May(now));
+	t.Gone(CodeGone::Wrong, now);
+	CHECK(!t.May(now));
+	AskingTime always(true, 120 * SECOND);
+	always.Shown();
+	always.Gone(CodeGone::Paired, now);
+	always.Close();
+	CHECK(always.May(now) && always.Until(now) == 0);
+}
+
+void WhoIsPaired() {
+	const uint64_t                      now = KytyLink::WallSeconds();
+	std::vector<KytyLink::PairedDevice> all(3);
+	const char*                         names[] = {"Tablet", "Deck", "Attic"};
+	for (size_t i = 0; i < all.size(); i++) {
+		std::strcpy(all[i].name.data(), names[i]);
+		all[i].key.bytes.fill(static_cast<uint8_t>(i + 1));
+	}
+	all[0].seen_s    = now;
+	all[0].connected = true;
+	all[1].seen_s    = now - 3 * 86400;
+	auto list        = ListOf(all, "", now);
+	CHECK(list.size() == 3 && list[0].name == "Tablet" && list[0].connected && list[0].id == KytyLink::TextOf(all[0].key).data());
+	CHECK(list[1].name == "Attic" && list[1].days == -1 && list[2].name == "Deck" && list[2].days == 3 && !list[2].connected);
+	list = ListOf({}, "PC", now); // by the secret
+	CHECK(list.size() == 1 && list[0].id.empty() && list[0].name == "PC" && list[0].connected);
+
+	// How the list lies on the disk.
+	namespace fs        = std::filesystem;
+	const auto settings = Alone("format");
+	const auto file     = fs::path(settings.folder) / "devices";
+	fs::create_directories(settings.folder);
+	KytyLink::KnownDevices known;
+	KytyLink::Error        error;
+	KytyLink::PublicKey    key;
+	const std::string      one = "0900000000000000000000000000000000000000000000000000000000000000";
+	CHECK(KytyLink::ReadKey(one, key) && known.Add(key, std::string_view("Living room  phone"), 1700000000, error) && known.Seen(key, 1700086400) && known.Store(file, error));
+	std::ifstream     in(file);
+	const std::string text(std::istreambuf_iterator<char>(in), {});
+	CHECK(text == "KytyLink devices 1\n" + one + " 1700000000 1700086400 Living room  phone\nend\n" && Mode(file) == 0600);
+	fs::remove_all(fs::path(settings.folder).parent_path());
+}
+
+// Kyty's end without its pictures, and the library's own app.
+struct Paired {
+	Settings              settings;
+	Pairing               pairing;
+	KytyLink::HostSession session;
+	KytyLink::DeviceKey   own;
+	KytyLink::AppPairing  asks {"Test app"};
+	KytyLink::AppSession  app {"Test app"};
+	std::string           why;
+
+	explicit Paired(Settings s): settings(std::move(s)), pairing(settings) {
+		KytyLink::Error        error;
+		KytyLink::HostSettings host {.pairing = &pairing.Library()};
+		CHECK(own.Make(error) && pairing.Begin("Kyty", why) && pairing.Begin("Kyty", why));
+		host.doors[0] = KytyLink::Address::Loopback(KytyLink::Family::V4, 0);
+		CHECK(session.Begin(host, {.width = 1280, .height = 720}, error));
+	}
+	~Paired() {
+		session.End();
+		pairing.End();
+		std::filesystem::remove_all(std::filesystem::path(settings.folder).parent_path());
+	}
+	void Open() {
+		pairing.LetAsk(true);
+		std::this_thread::sleep_for(std::chrono::milliseconds(250)); // until the door knows it
+	}
+	void               Ask() { asks.Ask(session.Door(0), own); }
+	[[nodiscard]] bool CodeIsThere() {
+		return Within(3000, [this] { return asks.Status().code_shown && !pairing.New().code.empty(); });
+	}
+	[[nodiscard]] bool IsRefused() { // as by a machine that pairs with nobody
+		return Within(3000, [this] { return asks.Status().problem == KytyLink::Problem::NotStarted; }) && std::strcmp(asks.Status().note, "Pairing off") == 0 && pairing.New().code.empty();
+	}
+	void Connect() { app.Connect(session.Door(0), {own, pairing.Library().Shown()}, {}); }
+};
+
+std::string AnotherCode(std::string code) {
+	code[5] = code[5] == '9' ? '0' : static_cast<char>(code[5] + 1);
+	return code;
+}
+
+void PairedByACode() {
+	using May = NewDevices::May;
+	Paired p(Alone("code"));
+	CHECK(Mode(p.settings.folder) == 0700 && Mode(p.settings.folder + "/key") == 0600 && p.pairing.List().empty());
+
+	// Nobody has opened it: no code, whoever asks.
+	CHECK(p.pairing.New().may == May::No && p.pairing.New().until_s == 0);
+	p.Ask();
+	CHECK(p.IsRefused() && !g_code_shown);
+
+	// Opened: a wrong code, the next one by itself, the right one.
+	const auto before = Libs::Vr::g_link_revision.load();
+	p.Open();
+	const auto open = p.pairing.New();
+	const auto wall = static_cast<int64_t>(KytyLink::WallSeconds());
+	CHECK(open.may == May::Now && open.until_s >= wall + 118 && open.until_s <= wall + 121 && Libs::Vr::g_link_revision > before);
+	p.Ask();
+	CHECK(p.CodeIsThere() && g_code_shown);
+	const auto first = p.pairing.New();
+	CHECK(first.code.size() == 6 && std::all_of(first.code.begin(), first.code.end(), [](char c) { return c >= '0' && c <= '9'; }) && first.device == "Test app" && first.until_s == 0);
+	p.asks.Send(AnotherCode(first.code));
+	CHECK(Within(3000, [&] { return p.asks.Status().wrong_codes == 1; }) && p.CodeIsThere());
+	p.asks.Send(p.pairing.New().code);
+	CHECK(Within(3000, [&] { return p.asks.Status().paired; }) && Within(1000, [&] { return p.pairing.New().may == May::No; })); // one is enough
+	CHECK(!g_code_shown && p.pairing.New().code.empty() && p.pairing.New().device.empty());
+	auto list = p.pairing.List();
+	CHECK(list.size() == 1 && list[0].name == "Test app" && !list[0].connected && list[0].days == 0 && !list[0].id.empty());
+
+	// It connects by its key, is unpaired while it is there, and does not come back. Nor does it get another code.
+	p.Connect();
+	CHECK(Within(5000, [&] { return p.app.Status().link == KytyLink::LinkStep::Connected && p.pairing.List()[0].connected; }));
+	CHECK(p.pairing.Unpair(list[0].id, p.why) && p.pairing.List().empty());
+	CHECK(Within(3000, [&] { return p.app.Status().problem == KytyLink::Problem::Unpaired; }));
+	p.Connect();
+	CHECK(Within(8000, [&] { return p.app.Status().problem == KytyLink::Problem::OtherKey; }));
+	p.Ask();
+	CHECK(p.IsRefused());
+	p.why.clear();
+	CHECK(!p.pairing.Unpair(list[0].id, p.why) && !p.why.empty() && !p.pairing.Unpair("x", p.why));
+
+	// Closed by hand while a code is there.
+	p.Open();
+	p.Ask();
+	CHECK(p.CodeIsThere());
+	p.pairing.LetAsk(false);
+	CHECK(Within(1000, [&] { return p.pairing.New().code.empty(); }) && p.pairing.New().may == May::No && Within(1000, [&] { return p.asks.Status().problem != KytyLink::Problem::None; }));
+}
+
+// Two minutes, in this test one second.
+void TheTimeEnds() {
+	auto settings  = Alone("time");
+	settings.ask_s = 1;
+	Paired p(settings);
+	p.pairing.LetAsk(true);
+	std::this_thread::sleep_for(std::chrono::milliseconds(1100));
+	const auto after = Libs::Vr::g_link_revision.load();
+	CHECK(p.pairing.New().may == NewDevices::May::No && after > 0);
+	p.Ask();
+	CHECK(p.IsRefused());
+	// The menu hears of the end without having asked.
+	p.pairing.LetAsk(true);
+	const auto opened = Libs::Vr::g_link_revision.load();
+	CHECK(Within(2000, [&] { return Libs::Vr::g_link_revision > opened; }) && p.pairing.New().may == NewDevices::May::No);
+	// A code that is there stays, and is good.
+	p.Open();
+	p.Ask();
+	CHECK(p.CodeIsThere());
+	const auto code = p.pairing.New().code;
+	std::this_thread::sleep_for(std::chrono::milliseconds(1500));
+	CHECK(p.pairing.New().code == code && p.pairing.New().may == NewDevices::May::Now);
+	p.asks.Send(code);
+	CHECK(Within(3000, [&] { return p.asks.Status().paired; }));
+}
+
+void TurnedAway() {
+	auto settings       = Alone("away");
+	settings.always_ask = true;
+	Paired p(settings);
+	CHECK(p.pairing.New().may == NewDevices::May::Always);
+	p.pairing.TurnAway(); // nobody is there: that is not kept for the next one
+	p.Ask();
+	CHECK(p.CodeIsThere());
+	p.pairing.TurnAway();
+	CHECK(Within(1000, [&] { return p.pairing.New().code.empty(); }) && !g_code_shown && p.pairing.New().may == NewDevices::May::Always);
+	CHECK(Within(3000, [&] { return std::strcmp(p.asks.Status().note, "Turned away") == 0; }));
+	p.Ask();
+	CHECK(Within(3000, [&] { return p.asks.Status().step == KytyLink::PairingStep::Wait && p.asks.Status().wait_s > 500; }) && p.pairing.New().code.empty());
+}
+
+// One program at a time has the files, and one that are of no use are left as they are.
+void WhoseFiles() {
+	namespace fs        = std::filesystem;
+	const auto  settings = Alone("files");
+	std::string why;
+	{
+		Pairing first(settings), second(settings);
+		CHECK(first.Begin("Kyty", why) && !second.Begin("Kyty", why) && why.find("in use") != std::string::npos && second.List().empty());
+		CHECK(!second.Unpair("x", why));
+		first.End();
+		CHECK(second.Begin("Kyty", why) && !first.Unpair("x", why));
+	}
+	const fs::path folder = settings.folder;
+	std::ofstream(folder / "devices") << "rubbish";
+	fs::permissions(folder / "devices", fs::perms::owner_read | fs::perms::owner_write);
+	{
+		Pairing p(settings);
+		why.clear();
+		CHECK(!p.Begin("Kyty", why) && why.find("damaged") != std::string::npos && fs::file_size(folder / "devices") == 7);
+		fs::remove(folder / "devices"); // tried again
+		CHECK(p.Begin("Kyty", why));
+	}
+	fs::permissions(folder, fs::perms::others_exec, fs::perm_options::add);
+	Pairing p(settings);
+	CHECK(!p.Begin("Kyty", why) && why.find("chmod 700") != std::string::npos);
+	fs::remove_all(folder.parent_path());
 }
 
 } // namespace
@@ -729,7 +949,12 @@ int main() {
 	PadKinds();
 	Pieces();
 	Mixed();
+	WhenNewOnesMayAsk();
 	WhoIsPaired();
+	PairedByACode();
+	TheTimeEnds();
+	TurnedAway();
+	WhoseFiles();
 	Switches();
 	HowLarge();
 	HowOften();

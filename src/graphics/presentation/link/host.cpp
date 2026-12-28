@@ -12,7 +12,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <ctime>
 #include <optional>
 #include <pthread.h>
 #include <string_view>
@@ -33,7 +32,7 @@ std::string AddressName(const KytyLink::Address& address) {
 } // namespace
 
 Host::Host(Graphics::GraphicContext& graphics, Settings settings)
-    : m_graphics(graphics), m_settings(std::move(settings)), m_pictures(graphics, m_session, m_settings), m_devices(m_settings.folder) {
+    : m_graphics(graphics), m_settings(std::move(settings)), m_pairing(m_settings), m_pictures(graphics, m_session, m_settings) {
 	Lack lack;
 	if (Listen(lack)) {
 		Say({});
@@ -68,6 +67,7 @@ void Host::End(bool goes_on) {
 		m_worker.join();
 	}
 	m_session.End(); // it may just have begun to listen
+	m_pairing.End();
 	m_pictures.End();
 }
 
@@ -86,11 +86,16 @@ bool Host::Listen(Lack& lack) {
 		lack = {"No home network", "this machine has no address in a home network"};
 		return false;
 	}
-	if (!ReadOrMakeSecret(m_settings.folder, settings.secret, lack.log)) {
-		lack.menu = "No secret";
+	(void)gethostname(settings.name.data(), settings.name.size() - 1);
+	if (!m_pairing.Begin(settings.name.data(), lack.log)) {
+		lack.menu = "Files unusable";
 		return false;
 	}
-	(void)gethostname(settings.name.data(), settings.name.size() - 1);
+	if (!ReadSecret(m_settings, settings.secret, lack.log)) {
+		lack.menu = "Secret file unusable";
+		return false;
+	}
+	settings.pairing      = &m_pairing.Library();
 	settings.tell         = Told;
 	settings.tell_context = this;
 	KytyLink::Error error;
@@ -100,6 +105,7 @@ bool Host::Listen(Lack& lack) {
 	}
 	std::lock_guard lock(m_mutex);
 	m_listening = true;
+	m_secret    = settings.secret.Is();
 	return true;
 }
 
@@ -153,6 +159,7 @@ void Host::AppNews() {
 		std::lock_guard lock(m_mutex);
 		m_connection = status.connection;
 		m_app        = Vr::LinkAppName(status.app.name.data());
+		m_pairing.BySecret(m_connection == 0 || status.device ? "" : m_app.empty() ? "No name" : m_app);
 		if (m_connection != 0 && !m_working && !m_over) {
 			if (m_worker.joinable()) {
 				m_worker.join(); // (it has let go of the lock for the last time: this does not wait)
@@ -219,7 +226,6 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	const std::string name = Vr::LinkAppName(app.name.data());
 	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' connected: {}x{}{}, {} pictures a second{}{}\n", name, status.agreed.width, status.agreed.height,
 	                                      status.agreed.eyes ? " for both eyes" : "", status.agreed.rate / 1000, status.agreed.sound ? ", sound" : "", app.head ? ", a headset" : ""));
-	m_devices.Came(status.device, name, app.head ? "Headset" : "Screen", std::time(nullptr));
 	Vr::g_link_revision++;
 	m_pictures.Open(status.connection, app, status.agreed);
 	{
@@ -268,7 +274,6 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	}
 	pads.reset();
 	m_pictures.Close();
-	m_devices.Gone(std::time(nullptr));
 	Vr::g_link_revision++;
 	const auto after = m_session.Status();
 	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' is gone{}\n", name, after.connection == 0 && after.last.text[0] != '\0' ? fmt::format(": {}", after.last.text.data()) : ""));
@@ -279,17 +284,18 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 
 bool Host::Unpair(const std::string& id) {
 	std::string why;
-	const auto  removed = m_devices.Remove(id, why);
-	if (removed == Devices::Removed::No) {
+	const bool  ok = m_pairing.Unpair(id, why); // (the session sends it away when it is here)
+	if (!ok) {
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: a device could not be unpaired: {}\n", why));
 	}
-	if (removed == Devices::Removed::Connected) {
-		KytyLink::Close word {.reason = KytyLink::CloseReason::Left};
-		std::string_view("Not paired any more").copy(word.text.data(), word.text.size() - 1);
-		m_session.SendAway(word);
-	}
-	Vr::g_link_revision++;
-	return removed != Devices::Removed::No;
+	return ok;
+}
+
+NewDevices Host::New() const {
+	auto            now = m_pairing.New();
+	std::lock_guard lock(m_mutex);
+	now.secret = m_secret;
+	return now;
 }
 
 std::shared_ptr<Vr::HeadsetOverlay> Host::Overlay() {

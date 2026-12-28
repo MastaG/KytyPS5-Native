@@ -496,15 +496,16 @@ target_include_directories(headset_link_tests PRIVATE ${inc_headers})
 if(KYTY_KYTYLINK)
 	# The app's end of the library, which only these two have a use for.
 	set(kytylink_dir "${KYTY_THIRD_PARTY_DIR}/kytylink")
-	add_library(kytylink_test_app STATIC EXCLUDE_FROM_ALL "${kytylink_dir}/session/appSession.cpp" "${kytylink_dir}/session/bell.cpp"
-		"${kytylink_dir}/session/feed.cpp" "${kytylink_dir}/session/padsEnd.cpp")
-	target_link_libraries(kytylink_test_app PUBLIC kytylink_host)
+	add_library(kytylink_test_app STATIC EXCLUDE_FROM_ALL "${kytylink_dir}/session/appPairing.cpp" "${kytylink_dir}/session/appSession.cpp"
+		"${kytylink_dir}/session/bell.cpp" "${kytylink_dir}/session/feed.cpp" "${kytylink_dir}/session/padsEnd.cpp")
+	target_link_libraries(kytylink_test_app PUBLIC kytylink_host PRIVATE sodium)
 	add_executable(link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkTests.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/appPad.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/devices.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/hands.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/homeAddress.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/overlayEnd.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/pairing.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/secret.cpp"
 		"${KYTY_SOURCE_DIR}/libs/virtualPad.cpp")
 	target_link_libraries(link_tests kytylink_test_app common fmt::fmt Vulkan::Headers SDL3::SDL3-static)

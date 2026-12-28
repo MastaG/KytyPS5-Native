@@ -80,6 +80,23 @@ bool Unpair(const std::string& id) {
 	return host != nullptr && host->Unpair(id);
 }
 
+NewDevices GetNewDevices() {
+	auto* host = g_host.load();
+	return host != nullptr ? host->New() : NewDevices {};
+}
+
+void LetAsk(bool on) {
+	if (auto* host = g_host.load(); host != nullptr) {
+		host->LetAsk(on);
+	}
+}
+
+void TurnAway() {
+	if (auto* host = g_host.load(); host != nullptr) {
+		host->TurnAway();
+	}
+}
+
 std::shared_ptr<Vr::HeadsetOverlay> Overlay() {
 	auto* host = g_host.load();
 	return host != nullptr ? host->Overlay() : nullptr;

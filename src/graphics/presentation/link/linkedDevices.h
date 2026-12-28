@@ -1,43 +1,45 @@
 #ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_LINKEDDEVICES_H_
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_LINKEDDEVICES_H_
 
+#include <atomic>
 #include <cstdint>
-#include <ctime>
 #include <string>
 #include <vector>
 
-// The devices that are linked with this machine, for Kyty's menu. No types of the library.
+// The devices that are linked with this machine and how new ones are, for Kyty's menu and its overlay. No types of the library.
 namespace Libs::Link {
 
 struct LinkedDevice {
 	std::string id;   // to unpair it by; empty: it came in by the secret file and is paired with nothing
 	std::string name; // it chose that itself
-	std::string kind; // empty: not known
 	bool        connected = false;
-	int64_t     seen_s    = 0; // since 1970; 0: not known
+	int         days      = -1; // so many midnights ago it was there; 0: today, below that: not known
 };
 
-// The one that is connected first, then the others by name. Reads a file.
+// The one that is connected first, then the others by name.
 [[nodiscard]] std::vector<LinkedDevice> LinkedDevices();
-// It is not let in any more, and goes if it is connected. False: that could not be written down, and the log says why.
+// It is not let in any more, and goes if it is connected. False: the list could not be written, so it will be back with the next start, or it was not there. The log
+// says which.
 bool Unpair(const std::string& id);
 
-// When it was seen, by the days of this machine's calendar.
-[[nodiscard]] inline std::string SeenText(const LinkedDevice& device, int64_t now_s) {
-	if (device.connected) {
-		return "Connected";
-	}
-	if (device.seen_s <= 0) {
-		return "Not seen";
-	}
-	const auto day = [](int64_t s) {
-		const std::time_t at = s;
-		std::tm           local {};
-		localtime_r(&at, &local);
-		return (s + local.tm_gmtoff) / 86400;
-	};
-	const int64_t ago = day(now_s) - day(device.seen_s);
-	return ago <= 0 ? "Seen today" : ago == 1 ? "Seen yesterday" : "Seen " + std::to_string(ago) + " days ago";
+struct NewDevices {
+	enum class May : uint8_t { No, Now, Always, Full }; // ask for a code. Full: the list has no room for one more
+	May         may     = May::No;
+	int64_t     until_s = 0; // Now: since 1970. 0: as long as the code is there
+	std::string code;        // on the TV now, six digits; empty: none
+	std::string device;      // what the one that asked for it calls itself. A stranger can call himself anything
+	bool        secret = false; // who has the secret file gets in, too
+};
+[[nodiscard]] NewDevices GetNewDevices();
+// New devices may ask for two minutes (settings.h), or not any more.
+void LetAsk(bool on);
+// The player does not want the code that is on the TV: it goes, and the device that asked for it is not heard for ten minutes.
+void TurnAway();
+// There is a code: the overlay is drawn. Asked for each frame.
+inline std::atomic<bool> g_code_shown {false};
+
+[[nodiscard]] inline std::string SeenText(const LinkedDevice& device) {
+	return device.connected ? "Connected" : device.days < 0 ? "" : device.days == 0 ? "Today" : device.days == 1 ? "Yesterday" : std::to_string(device.days) + " days ago";
 }
 
 } // namespace Libs::Link

@@ -1,7 +1,10 @@
 // Kyty's menu and the headset's controllers: it has them for exactly as long as it is open, from the moment it opens, whoever opens it. And its rows of VR:
 // "VR headset", "KytyLink" with its devices, and the controllers' that are not plugged in here. The real gameMenu.cpp;
 // what the test does not reach is left without a definition (nativeGpu.cmake).
+//   menu_headset_tests [folder]   also writes pictures of KytyLink's pages and of the code on the TV there (BMP)
 #include "graphics/presentation/gameMenu.cpp"
+
+#include "MenuPicture.h"
 
 #include <ctime>
 #include <fstream>
@@ -44,18 +47,30 @@ bool HasPlayerJoined(int player) { return player < 2; }
 bool IsPlayerConnected(int) { return true; }
 bool PadsJoin() { return true; }
 bool PadVrPortsOpen() { return g_sense; }
+void PadUsed(int) {}
+int  PadPlayer(int) { return 0; }
 } // namespace Libs::Controller
 
 static std::vector<Libs::Link::LinkedDevice> g_devices;
 static std::string                           g_unpaired;
+static bool                                  g_saved = true;
+static Libs::Link::NewDevices                g_new;
+static int                                   g_turned_away = 0;
 namespace Libs::Link {
 std::vector<LinkedDevice> LinkedDevices() { return g_devices; }
 bool                      Unpair(const std::string& id) {
     g_unpaired = id;
     std::erase_if(g_devices, [&id](const auto& d) { return d.id == id; });
-    return true;
+    return g_saved;
 }
+NewDevices GetNewDevices() { return g_new; }
+void       LetAsk(bool on) { g_new.may = on ? NewDevices::May::Now : NewDevices::May::No; }
+void       TurnAway() { g_turned_away++; }
 } // namespace Libs::Link
+static std::string g_message;
+namespace Libs::Graphics {
+void NotifySystemMessage(std::string_view title, std::string_view text) { g_message = std::string(title) + "|" + std::string(text); }
+} // namespace Libs::Graphics
 
 static bool                 g_uses_one = false;
 static bool                 g_supports = false;
@@ -267,18 +282,21 @@ static void LinkedDevicesPage() {
 	CHECK(r.submenu && r.activate);
 	r.activate();
 	CHECK(GetState().page == Page::LinkedDevices);
-	V2Page p;
-	V2LinkedDeviceRows(p);
-	CHECK(p.title == "Linked devices" && p.rows.empty() && p.status.size() == 1 && p.status[0] == "None yet.");
-	const auto now = static_cast<int64_t>(std::time(nullptr));
-	g_devices      = {{.id = "", .name = "PC", .kind = "Screen", .connected = true, .seen_s = now}, {.id = "aa", .name = "Steam Frame", .kind = "Headset", .connected = false, .seen_s = now - 3 * 86400},
-	                  {.id = "bb", .name = "", .kind = "", .connected = false, .seen_s = 0}};
-	p              = {};
-	V2LinkedDeviceRows(p);
-	CHECK(p.rows.size() == 3 && p.status.empty());
-	CHECK(p.rows[0].label == "PC" && p.rows[0].detail == "Screen" && p.rows[0].value == "Connected" && !p.rows[0].activate); // (nothing to unpair)
-	CHECK(p.rows[1].label == "Steam Frame" && p.rows[1].detail == "Headset" && p.rows[1].value == "Seen 3 days ago" && p.rows[2].label == "No name" && p.rows[2].value == "Not seen");
-	p.rows[1].activate();
+	const auto page = [] {
+		V2Page p;
+		V2LinkedDeviceRows(p);
+		CHECK(p.title == "Linked devices" && !p.rows.empty() && p.rows[0].label == "Pair device");
+		return p;
+	};
+	auto p = page();
+	CHECK(p.rows.size() == 1 && p.status == std::vector<std::string> {"No devices"});
+	g_devices = {{.id = "", .name = "PC", .connected = true, .days = 0}, {.id = "aa", .name = "Steam Frame", .days = 3}, {.id = "bb", .name = "", .days = -1}};
+	g_new.secret = true;
+	p            = page();
+	CHECK(p.rows.size() == 4 && p.status == std::vector<std::string> {"Secret file in use"});
+	CHECK(p.rows[1].label == "PC" && p.rows[1].value == "Connected" && !p.rows[1].activate); // (nothing to unpair)
+	CHECK(p.rows[2].label == "Steam Frame" && p.rows[2].value == "3 days ago" && p.rows[3].label == "No name" && p.rows[3].value.empty());
+	p.rows[2].activate();
 	CHECK(GetState().page == Page::UnpairAsk && GetState().device == "aa" && g_unpaired.empty());
 	p = {};
 	V2UnpairAsk(p, GetState().device);
@@ -286,12 +304,73 @@ static void LinkedDevicesPage() {
 	V2Back(GetState());
 	CHECK(GetState().page == Page::LinkedDevices && g_unpaired.empty());
 	p.on_accept();
-	CHECK(GetState().page == Page::LinkedDevices && g_unpaired == "aa" && g_devices.size() == 2);
+	CHECK(GetState().page == Page::LinkedDevices && g_unpaired == "aa" && g_devices.size() == 2 && g_message.empty());
+	g_saved = false; // that is not passed over
+	p.on_accept();
+	CHECK(g_message == "Unpair|Not saved yet");
+	g_saved = true;
 	SetState({});
-	g_link = {};
+	g_link    = {};
+	g_new     = {};
+	g_devices = {};
 	unsetenv("KYTY_KYTYLINK");
 	using Libs::Link::SeenText;
-	CHECK(SeenText({.seen_s = now}, now) == "Seen today" && SeenText({.seen_s = now - 86400}, now) == "Seen yesterday" && SeenText({.seen_s = now + 86400}, now) == "Seen today");
+	CHECK(SeenText({.days = 0}) == "Today" && SeenText({.days = 1}) == "Yesterday" && SeenText({.days = 2}) == "2 days ago" && SeenText({.connected = true, .days = 2}) == "Connected");
+}
+
+// New devices may ask from that row on, and the player can turn one away.
+static void PairDevice() {
+	using May      = Libs::Link::NewDevices::May;
+	const auto row = [](size_t i = 0) {
+		V2Page p;
+		V2LinkedDeviceRows(p);
+		CHECK(p.rows.size() > i);
+		return p.rows[i];
+	};
+	CHECK(row().value == "Off" && row().can_right && !row().can_left && row().enabled);
+	row().activate();
+	CHECK(g_new.may == May::Now && row().value == "Open" && row().can_left && !row().can_right);
+	setenv("TZ", "UTC", 1);
+	tzset();
+	g_new.until_s = 14 * 3600 + 32 * 60 + 59;
+	CHECK(row().value == "Open until 14:32");
+	row().activate();
+	CHECK(g_new.may == May::No);
+	row().step(1);
+	CHECK(g_new.may == May::Now);
+	row().step(-1);
+	CHECK(g_new.may == May::No);
+	g_new.may = May::Always; // one that is always open cannot be closed there
+	CHECK(row().value == "Always open" && !row().activate && !row().step);
+	g_new.may = May::Full;
+	CHECK(row().value == "List full" && !row().enabled && !row().activate);
+
+	g_new = {.may = May::Now, .code = "123456", .device = "Phone"};
+	CHECK(row(1).label == "Turn away" && row(1).value == "Phone" && g_turned_away == 0);
+	row(1).activate();
+	CHECK(g_turned_away == 1);
+
+	// While the menu is closed the button that opens it asks that first (that button's way here: link_host_tests).
+	CHECK(V2FirstPage().page == Page::Main);
+	Libs::Link::g_code_shown = true;
+	SetState(V2FirstPage());
+	CHECK(GetState().page == Page::TurnAwayAsk);
+	V2Page p = V2Build(GetState());
+	CHECK(p.title == "Turn away?" && p.header == std::vector<std::string> {"Phone"} && p.prompts.size() == 2 && p.prompts[0].label == "Turn away" && p.prompts[1].label == "Menu");
+	CHECK(V2Navigate(0, 0, false, true) && GetState().page == Page::Main && g_turned_away == 1);
+	SetState(V2FirstPage());
+	CHECK(V2Navigate(0, 0, true, false) && GetState().page == Page::Closed && g_turned_away == 2);
+	SetState(V2FirstPage());
+	TurnAwayTick();
+	CHECK(GetState().page == Page::TurnAwayAsk);
+	Libs::Link::g_code_shown = false; // the code goes, and the question with it. Another page stays
+	TurnAwayTick();
+	CHECK(GetState().page == Page::Closed);
+	SetState({Page::Main});
+	TurnAwayTick();
+	CHECK(GetState().page == Page::Main);
+	SetState({});
+	g_new = {};
 }
 
 // A pad that is not plugged in here is a row like others.
@@ -374,18 +453,89 @@ static void ForTheTvOnly() {
 	const auto none = frame([] { ImGui::GetBackgroundDrawList()->AddRectFilled({0.0f, 0.0f}, {1920.0f, 1080.0f}, IM_COL32(0, 0, 0, 150)); });
 	CHECK(none[1] == 4 && none[4] == 4); // (nothing is left of the frame before; what is not marked stays)
 }
+
+// What the player sees of pairing. The code stands in tiles of its own, and nothing that a device calls itself gets there or looks like it.
+static void Pictures(const char* folder) {
+	auto& io = ImGui::GetIO();
+	for (const char* path: {"/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf"}) {
+		if (std::filesystem::exists(path) && g_menu_font == nullptr) SetGameMenuFont(io.Fonts->AddFontFromFileTTF(path));
+	}
+	const auto picture = [&](int w, int h, const MenuState& state, const char* name) {
+		io.DisplaySize = {static_cast<float>(w), static_cast<float>(h)};
+		SetState(state);
+		for (int i = 0; i < 2; i++) { // (a window is there with the second frame)
+			ImGui::NewFrame();
+			TvOnly::NewFrame();
+			const vk::Extent2D extent {static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
+			DrawGameMenu(extent);
+			if (!g_new.code.empty()) DrawCodeCard(g_new.code, g_new.device, static_cast<float>(h) * 0.05f, extent);
+			ImGui::Render();
+			if (i == 0) MenuPicture textures(1, 1, 0);
+		}
+		MenuPicture drawn(w, h, IM_COL32(70, 96, 120, 255));
+		SetState({});
+		if (folder != nullptr) CHECK(drawn.Save(std::string(folder) + "/" + name + "-" + std::to_string(w) + ".bmp"));
+		return drawn;
+	};
+	using May = Libs::Link::NewDevices::May;
+	setenv("KYTY_KYTYLINK", "1", 1);
+	g_link    = {Vr::LinkStatus::Kind::Connected, "Living room"};
+	g_devices = {{.id = "aa", .name = "Living room", .connected = true, .days = 0}, {.id = "bb", .name = "Deck", .days = 0}, {.id = "cc", .name = "Steam Frame", .days = 1}, {.id = "dd", .name = "Phone", .days = 3}};
+	for (const auto& [w, h]: {std::pair {1920, 1080}, std::pair {3840, 2160}, std::pair {1280, 800}}) {
+		(void)picture(w, h, {Page::LinkedDevices}, "devices");
+		g_new = {.may = May::Now, .until_s = 14 * 3600 + 32 * 60};
+		(void)picture(w, h, {Page::LinkedDevices}, "devices-open");
+		MenuState ask {Page::UnpairAsk};
+		ask.device = "cc";
+		(void)picture(w, h, ask, "unpair");
+		g_new = {.may = May::Now, .code = "482917", .device = "Tablet"};
+		(void)picture(w, h, {Page::LinkedDevices, 1}, "devices-code");
+		(void)picture(w, h, {Page::TurnAwayAsk}, "turn-away");
+		const auto card = picture(w, h, {}, "code");
+		Controller::g_used_last = true;
+		CHECK(picture(w, h, {}, "code-headset").pixels != card.pixels); // (another way to the menu)
+		Controller::g_used_last = false;
+		// A name as long as they come, made to look like a code, changes nothing where the digits are, and nothing outside of the card.
+		g_new.device     = "THE CODE IS 123 WWWWWWWW"; // (24 characters and three digits: what the library leaves of one)
+		const auto wrong = picture(w, h, {}, "code-stranger");
+		int        other = 0, first = h, last = 0;
+		for (int y = 0; y < h; y++) {
+			for (int x = 0; x < w; x++) {
+				if (const auto fx = static_cast<float>(x), fy = static_cast<float>(y); card.At(fx, fy) != wrong.At(fx, fy)) {
+					other++;
+					first = std::min(first, y);
+					last  = std::max(last, y);
+				}
+			}
+		}
+		const float s = static_cast<float>(h) / 2160.0f, top = static_cast<float>(h) * 0.05f;
+		CHECK(other > 0 && static_cast<float>(first) > top + (56.0f + 48.0f + 28.0f + 200.0f + 56.0f) * s && static_cast<float>(last) < top + 492.0f * s + 1.0f);
+		g_new.code       = "482918"; // and the code nothing where the name is
+		const auto digit = picture(w, h, {}, "code-other");
+		for (int y = static_cast<int>(top + 390.0f * s); y < h; y++) {
+			for (int x = 0; x < w; x++) CHECK(digit.At(static_cast<float>(x), static_cast<float>(y)) == wrong.At(static_cast<float>(x), static_cast<float>(y)));
+		}
+		CHECK(digit.pixels != wrong.pixels);
+		g_new = {};
+	}
+	g_devices = {};
+	g_link    = {};
+	unsetenv("KYTY_KYTYLINK");
+}
 } // namespace Libs::Graphics
 
-int main() {
+int main(int argc, char** argv) {
 	Config::Initialize();
 	Libs::Graphics::Menu();
 	Libs::Graphics::VrHeadsetRow();
 	Libs::Graphics::ConsoleTab();
 	Libs::Graphics::KytyLinkRow();
 	Libs::Graphics::LinkedDevicesPage();
+	Libs::Graphics::PairDevice();
 	Libs::Graphics::ControllerRows();
 	Libs::Graphics::ButtonNames();
 	Libs::Graphics::ForTheTvOnly();
+	Libs::Graphics::Pictures(argc > 1 ? argv[1] : nullptr);
 	std::puts("menu headset tests passed");
 	std::fflush(stdout);
 	_exit(0);

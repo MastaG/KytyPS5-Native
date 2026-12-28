@@ -82,6 +82,10 @@ struct SaveCardRow {
 };
 int DrawSaveListCard(const std::string& title, const std::vector<SaveCardRow>& rows, int focus, const std::string& circle, vk::Extent2D extent);
 
+// The code that a new device has to type (link/linkedDevices.h), over the game and over the menu: in tiles of its own at the top, away from `device`, the name that this
+// device gives itself.
+void DrawCodeCard(const std::string& code, const std::string& device, float top, vk::Extent2D extent);
+
 // Present thread, between ImGui::NewFrame() and ImGui::Render().
 void DrawGameMenu(vk::Extent2D extent);
 

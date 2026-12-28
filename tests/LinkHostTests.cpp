@@ -3,8 +3,8 @@
 // PyroWave's coder does not run on a device made of software, so a stand-in lies beside this test (LinkStandInCodec.cpp). With PyroWave's own library in its place, on a
 // graphics card, the same is tried with that. Without a device that shares its memory it says that it is skipped, and does not pass.
 //
-// "link_host_tests serve [seconds]" is a title of four coloured fields for any app of KytyLink's, on this or another machine, with the switches and the secret of the
-// environment (docs/KYTYLINK.md): it says where it listens and waits. It wants PyroWave's own library beside it.
+// "link_host_tests serve [seconds]" is a title of four coloured fields for any app of KytyLink's, on this or another machine, with the switches of the environment and the
+// secret file (docs/KYTYLINK.md): it says where it listens and waits. It wants PyroWave's own library beside it.
 #include "LinkStandInCodec.h"
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
@@ -20,9 +20,11 @@
 #include "graphics/presentation/headsetShared.h"
 #include "graphics/presentation/link/coder.h"
 #include "graphics/presentation/link/link.h"
+#include "graphics/presentation/link/linkedDevices.h"
 #include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/settings.h"
 #include "graphics/presentation/postFx.h"
+#include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/window/presenterFrames.h"
@@ -33,6 +35,7 @@
 #include "libs/padData.h"
 #include "libs/padPorts.h"
 #include "libs/padProfiles.h"
+#include "session/appPairing.h"
 #include "session/appSession.h"
 #include "transport/sleeper.h"
 
@@ -44,6 +47,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -325,7 +329,7 @@ public:
 
 	App() {
 		std::string why;
-		CHECK(Link::ReadOrMakeSecret(Link::Asked().folder, secret, why));
+		CHECK(Link::ReadSecret(Link::Asked(), secret, why) && secret.Is());
 		void* library = dlopen((std::filesystem::read_symlink("/proc/self/exe").parent_path() / "libpyrowave-shared.so.1").c_str(), RTLD_NOW | RTLD_LOCAL);
 		CHECK(library != nullptr);
 		if (dlsym(library, "pyrowave_stand_in") != nullptr) {
@@ -520,9 +524,9 @@ void Flat(Gpu& gpu) {
 	const int alone = SettledThreads();
 	Link::Start(gpu.graphics);
 	CHECK(Link::Status().kind == Vr::LinkStatus::Kind::Ready);
-	if (const int more = SettledThreads() - alone; more != 1) { // the one that listens
+	if (const int more = SettledThreads() - alone; more != 2) { // one listens, one has the devices
 		std::printf("%d threads more while nobody is there\n", more);
-		CHECK(!"one");
+		CHECK(!"two");
 	}
 	Title title(gpu);
 	title.Begin();
@@ -599,6 +603,85 @@ void Flat(Gpu& gpu) {
 	CHECK(Within(2000, [&] { return title.drawn > before + 5; }));
 	title.End();
 	Link::Stop();
+}
+
+// A device that is new here: it gets in by a code on the TV and then by its key, until the menu unpairs it.
+void ByACode(Gpu& gpu) {
+	using May = Link::NewDevices::May;
+	App                 app;
+	KytyLink::DeviceKey own;
+	KytyLink::Error     error;
+	const auto          key = [] {
+        SDL_Event e {};
+        e.type    = SDL_EVENT_KEY_DOWN;
+        e.key.key = SDLK_F10;
+        return e;
+	};
+	KytyLink::AppPairing asks("Test app");
+	const int            alone = SettledThreads();
+	CHECK(own.Make(error) && Link::LinkedDevices().empty() && Link::GetNewDevices().may == May::No);
+	Link::Start(gpu.graphics);
+	const auto at = KytyLink::Address::Loopback(KytyLink::Family::V4, Link::Asked().port);
+
+	// It may not ask before the player has said so.
+	const auto refused = [&] {
+		asks.Ask(at, own);
+		return Within(3000, [&] { return asks.Status().problem == KytyLink::Problem::NotStarted; }) && Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active;
+	};
+	const auto open = [&] {
+		Link::LetAsk(true);
+		std::this_thread::sleep_for(std::chrono::milliseconds(250)); // until the door knows it
+		asks.Ask(at, own);
+		return Within(3000, [&] { return asks.Status().code_shown && Link::GetNewDevices().code.size() == 6; });
+	};
+	CHECK(Link::GetNewDevices().may == May::No && refused());
+	CHECK(open() && Link::GetNewDevices().may == May::Now && Link::GetNewDevices().device == "Test app" && GetSystemOverlayVisualState().active); // (drawn with the menu closed)
+	auto wrong = Link::GetNewDevices().code;
+	wrong[0]   = wrong[0] == '9' ? '0' : static_cast<char>(wrong[0] + 1);
+	asks.Send(wrong);
+	CHECK(Within(3000, [&] { return asks.Status().wrong_codes == 1 && asks.Status().code_shown && !Link::GetNewDevices().code.empty(); }) && Link::LinkedDevices().empty());
+	asks.Send(Link::GetNewDevices().code);
+	CHECK(Within(3000, [&] { return asks.Status().paired; }) && Within(1000, [&] { return !GetSystemOverlayVisualState().active && Link::GetNewDevices().may == May::No; }));
+
+	Title title(gpu);
+	title.Begin();
+	const auto connect = [&] { app.session.Connect(at, {own, asks.Status().host}, app.can); };
+	connect();
+	CHECK(app.Until([&] { return FourColours(app); }));
+	auto list = Link::LinkedDevices();
+	CHECK(list.size() == 1 && list[0].name == "Test app" && list[0].connected && !list[0].id.empty());
+	app.session.Disconnect();
+	CHECK(Within(3000, [] { return !Link::LinkedDevices()[0].connected; }) && Link::LinkedDevices()[0].days == 0);
+	Link::Stop(); // the next title knows it
+	Link::Start(gpu.graphics);
+	connect();
+	CHECK(app.Until([&] { return FourColours(app); }) && Link::LinkedDevices()[0].connected);
+	CHECK(Link::Unpair(list[0].id) && Link::LinkedDevices().empty());
+	CHECK(Within(3000, [&] { return app.session.Status().problem == KytyLink::Problem::Unpaired; }));
+	connect();
+	CHECK(Within(8000, [&] { return app.session.Status().problem == KytyLink::Problem::OtherKey; }));
+	CHECK(refused());
+
+	// The button that opens the menu: with a code on the TV it is about that.
+	CHECK(open() && ProcessGameMenuInput(key()) && GameMenuOpen());
+	SDL_Event cross {};
+	cross.type           = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+	cross.gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH;
+	cross.gbutton.down   = true;
+	CHECK(ProcessGameMenuInput(cross) && !GameMenuOpen());
+	CHECK(Within(1000, [&] { return Link::GetNewDevices().code.empty(); }) && Within(3000, [&] { return std::strcmp(asks.Status().note, "Turned away") == 0; }));
+
+	// One with the secret is on the list while it is there, and cannot be unpaired.
+	app.Connect();
+	CHECK(app.Until([&] { return FourColours(app); }) && Link::GetNewDevices().secret);
+	list = Link::LinkedDevices();
+	CHECK(list.size() == 1 && list[0].name == "Test app" && list[0].id.empty() && list[0].connected);
+	app.session.Disconnect();
+	CHECK(Within(3000, [] { return Link::LinkedDevices().empty(); }));
+	Link::Stop();
+	title.End();
+	asks.Stop();
+	CHECK(Within(5000, [&] { return Threads() <= alone + 3; })); // (the app's own wait for its end)
 }
 
 // There is no memory for the pictures that an app wants, much smaller ones than the title's: it gets still smaller ones, or it goes.
@@ -1117,6 +1200,11 @@ int main(int argc, char** argv) {
 	setenv("KYTY_KYTYLINK_AT", "127.0.0.1", 1);
 	setenv("KYTY_KYTYLINK_PORT", std::to_string(FreePort()).c_str(), 1);
 	setenv("XDG_CONFIG_HOME", config.c_str(), 1);
+	std::filesystem::create_directories(Link::Asked().folder);
+	std::filesystem::permissions(Link::Asked().folder, std::filesystem::perms::owner_all);
+	const auto secret = std::filesystem::path(Link::Asked().folder) / "secret"; // (the other way in, for the tests that are not about who may)
+	std::ofstream(secret) << std::string(64, 'a') << "\n";
+	std::filesystem::permissions(secret, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
 	std::string why;
 	if (!Link::Coder::IsThere(why)) {
 		std::printf("LinkHostTests: %s\n", why.c_str());
@@ -1135,6 +1223,7 @@ int main(int argc, char** argv) {
 	}
 	ThePortIsTaken(gpu);
 	Flat(gpu);
+	ByACode(gpu);
 	NoRoom(gpu);
 	Effects(gpu);
 	InTheHeadset(gpu);

@@ -94,6 +94,8 @@ __attribute__((weak)) const char* KytyBuildInfo() {
 
 namespace Libs::Graphics {
 
+static std::string ClockAt(int64_t seconds); // HH:MM, since 1970
+
 namespace {
 namespace MakoVariant = Picture::Control::MakoVariant;
 
@@ -110,7 +112,8 @@ enum class Page : uint8_t { Closed, Main, Pad, PadMapping, ConfirmExit, ConfirmR
                             HdrAdjust,                 // menu V2: the Adjust HDR page (V2HdrRows)
                             PadJoin,                   // menu V2: the PS button of a pad without a player (V2PadJoin)
                             LinkedDevices,             // menu V2: who may connect by KytyLink (V2LinkedDeviceRows)
-                            UnpairAsk };               // menu V2: "Unpair?" for one of them (MenuState::device)
+                            UnpairAsk,                 // menu V2: "Unpair?" for one of them (MenuState::device)
+                            TurnAwayAsk };             // menu V2: there is a code on the TV: turn away the device that asked for it?
 
 // The In-game tab (loader/graphicsSettings.h): one row per setting, then these.
 enum GraphicsAction : int { GfxApply, GfxSave, GfxRestore, GfxActionCount };
@@ -2121,7 +2124,7 @@ struct V2Row {
 };
 // The PlayStation button icons as the PS5 shows them: the bare symbol, outlined, in the text colour; L1 / R1 in a
 // rounded outline. For a headset's controllers the letter in a circle (V2IconLetter). Drawn (V2DrawIcon), no icon font. Inside running text the matching DejaVu Sans shape is used.
-enum class V2Icon : uint8_t { Cross, Circle, Square, Triangle, L1, R1 };
+enum class V2Icon : uint8_t { Cross, Circle, Square, Triangle, L1, R1, PS };
 constexpr const char* kIconSquare = "\xe2\x96\xa1"; // U+25A1 (running text)
 
 struct V2Prompt {
@@ -3324,16 +3327,44 @@ void V2KytyLinkRow(V2Page& p) {
 	}
 }
 
+// Whether new devices may ask for a code (link/linkedDevices.h).
+void V2PairDeviceRow(V2Page& p, const Libs::Link::NewDevices& now) {
+	using May = Libs::Link::NewDevices::May;
+	V2Row r;
+	r.label = "Pair device";
+	if (now.may == May::Always) {
+		r.value = "Always open";
+	} else if (now.may == May::Full) {
+		r.value   = "List full";
+		r.enabled = false;
+	} else {
+		const bool on = now.may == May::Now;
+		r.value       = !on ? "Off" : now.until_s != 0 ? "Open until " + ClockAt(now.until_s) : "Open";
+		r.can_left    = on;
+		r.can_right   = !on;
+		r.step        = [](int d) { Libs::Link::LetAsk(d > 0); };
+		r.activate    = [on] { Libs::Link::LetAsk(!on); };
+	}
+	p.rows.push_back(std::move(r));
+	if (!now.code.empty()) {
+		V2Row t;
+		t.label    = "Turn away";
+		t.value    = now.device.empty() ? "No name" : now.device;
+		t.activate = [] { Libs::Link::TurnAway(); };
+		p.rows.push_back(std::move(t));
+	}
+}
+
 // KytyLink's row opens it.
 void V2LinkedDeviceRows(V2Page& p) {
-	p.title         = "Linked devices";
+	p.title        = "Linked devices";
+	const auto now = Libs::Link::GetNewDevices();
+	V2PairDeviceRow(p, now);
 	const auto list = Libs::Link::LinkedDevices();
-	const auto now  = static_cast<int64_t>(std::time(nullptr));
 	for (const auto& device: list) {
 		V2Row r;
-		r.label  = device.name.empty() ? "No name" : device.name;
-		r.detail = device.kind;
-		r.value  = Libs::Link::SeenText(device, now);
+		r.label = device.name.empty() ? "No name" : device.name;
+		r.value = Libs::Link::SeenText(device);
 		if (device.id.empty()) {
 			r.desc = "By the secret file.";
 		} else {
@@ -3346,7 +3377,8 @@ void V2LinkedDeviceRows(V2Page& p) {
 		}
 		p.rows.push_back(std::move(r));
 	}
-	if (list.empty()) p.status.emplace_back("None yet.");
+	if (list.empty()) p.status.emplace_back("No devices");
+	if (now.secret) p.status.emplace_back("Secret file in use");
 }
 
 void V2UnpairAsk(V2Page& p, const std::string& id) {
@@ -3358,9 +3390,31 @@ void V2UnpairAsk(V2Page& p, const std::string& id) {
 	p.header.push_back(name.empty() ? "No name" : name);
 	p.prompts   = {{V2Icon::Cross, "Unpair"}, {V2Icon::Circle, "Cancel"}};
 	p.on_accept = [id] {
-		(void)Libs::Link::Unpair(id);
+		if (!Libs::Link::Unpair(id)) NotifySystemMessage("Unpair", "Not saved yet");
 		SetState({Page::LinkedDevices});
 	};
+}
+
+// What the PS button opens while a code is on the TV.
+void V2TurnAwayAsk(V2Page& p) {
+	const auto now = Libs::Link::GetNewDevices();
+	p.title        = "Turn away?";
+	p.header.push_back(now.device.empty() ? "No name" : now.device);
+	p.prompts   = {{V2Icon::Cross, "Turn away"}, {V2Icon::Circle, "Menu"}};
+	p.on_accept = [] {
+		Libs::Link::TurnAway();
+		SetState({});
+	};
+}
+
+// The first page that the player's button opens.
+MenuState V2FirstPage() {
+	return {Libs::Link::g_code_shown ? Page::TurnAwayAsk : Page::Main, 0};
+}
+
+// Its question goes with the code: the game has the buttons again.
+void TurnAwayTick() {
+	if (GameMenuOpen() && !Libs::Link::g_code_shown && GetState().page == Page::TurnAwayAsk) SetState({});
 }
 
 // The Console tab mixes rows kept for this game with rows for every game: a heading over each group says which.
@@ -3694,6 +3748,7 @@ V2Page V2Build(const MenuState& state) {
 		case Page::HdrAdjust: V2HdrRows(p); break;
 		case Page::LinkedDevices: V2LinkedDeviceRows(p); break;
 		case Page::UnpairAsk: V2UnpairAsk(p, state.device); break;
+		case Page::TurnAwayAsk: V2TurnAwayAsk(p); break;
 		case Page::DeckyAsk: {
 			namespace DB     = DeckyBundle;
 			const DB::Status s = DB::Get();
@@ -3868,6 +3923,7 @@ void V2Back(const MenuState& state) {
 		case Page::HdrAdjust:
 		case Page::LinkedDevices: SetState(V2SettingsState(static_cast<int>(V2Tab::Console))); break;
 		case Page::UnpairAsk: SetState({Page::LinkedDevices}); break;
+		case Page::TurnAwayAsk: SetState({Page::Main, 0}); break;
 		case Page::Pad: {
 			const PadRows rows = ReadPadRows();
 			MenuState     s    = V2SettingsState(state.tab);
@@ -4098,8 +4154,8 @@ V2Page V2Named(V2Page p) {
 float V2DrawIcon(ImDrawList* draw, ImFont* font, V2Icon icon, ImVec2 at, float size, ImU32 col) {
 	const float  t = std::max(size * 0.085f, 1.5f); // stroke
 	const float  r = size * 0.34f;                  // the symbol's half size
-	if (icon == V2Icon::L1 || icon == V2Icon::R1) {
-		const char*  text = icon == V2Icon::L1 ? "L1" : "R1";
+	if (icon == V2Icon::L1 || icon == V2Icon::R1 || icon == V2Icon::PS) {
+		const char*  text = icon == V2Icon::L1 ? "L1" : icon == V2Icon::R1 ? "R1" : "PS";
 		const float  fs   = size * 0.55f;
 		const ImVec2 tsz  = V2TextSize(font, fs, text);
 		const float  w    = tsz.x + size * 0.5f, h = size * 0.78f;
@@ -4372,6 +4428,9 @@ V2CardResult V2DrawCard(ImFont* font, ImVec2 display, const V2Card& card) {
 	return result;
 }
 
+// Where the menu's panel ends, for what is drawn beside it; 0: there is none. Present thread.
+float g_panel_right = 0.0f;
+
 void DrawGameMenuV2(vk::Extent2D extent, const MenuState& state) {
 	const ImVec2 display(static_cast<float>(extent.width), static_cast<float>(extent.height));
 	const float  s      = std::max(display.y / 2160.0f, 0.3f); // sizes below are for 4K
@@ -4457,6 +4516,7 @@ void DrawGameMenuV2(vk::Extent2D extent, const MenuState& state) {
 	constexpr ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings |
 	                                   ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoBackground;
 	ImGui::Begin("##KytyGameMenuV2", nullptr, flags);
+	g_panel_right = x0 + w;
 	auto* draw = ImGui::GetWindowDrawList();
 	V2PanelShadow(ImGui::GetBackgroundDrawList(), {x0, y0}, {x0 + w, y0 + h}, 24.0f * s, s);
 	draw->AddRectFilled({x0, y0}, {x0 + w, y0 + h}, IM_COL32(14, 16, 22, 236), 24.0f * s);
@@ -4800,7 +4860,7 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 				CloseMenu();
 			} else {
 				V2MenuOpened();
-				SetState({Page::Main, 0});
+				SetState(V2FirstPage());
 			}
 			return true;
 		}
@@ -4858,7 +4918,7 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 				CloseMenu();
 			} else {
 				V2MenuOpened();
-				SetState({Page::Main, 0});
+				SetState(V2FirstPage());
 			}
 		}
 		return true;
@@ -5206,6 +5266,7 @@ void GameMenuTick() noexcept {
 	NativeUpscaler::FallbackTick();
 	t[1] = SDL_GetTicksNS();
 	FallbackNoticeTick();
+	TurnAwayTick();
 	t[2] = SDL_GetTicksNS();
 	PlanFileTick();
 	t[3] = SDL_GetTicksNS();
@@ -5261,8 +5322,8 @@ const RunningTitleInfo& RunningTitle() noexcept {
 	return info;
 }
 
-std::string ClockNow() {
-	const std::time_t t = std::time(nullptr);
+static std::string ClockAt(int64_t seconds) {
+	const std::time_t t = seconds;
 	std::tm           tm {};
 #if defined(_WIN32)
 	localtime_s(&tm, &t);
@@ -5272,6 +5333,10 @@ std::string ClockNow() {
 	char buffer[8];
 	std::strftime(buffer, sizeof(buffer), "%H:%M", &tm);
 	return buffer;
+}
+
+std::string ClockNow() {
+	return ClockAt(std::time(nullptr));
 }
 
 int TakeGameMenuPadSync() noexcept {
@@ -5366,6 +5431,56 @@ int DrawSaveListCard(const std::string& title, const std::vector<SaveCardRow>& r
 	return hovered;
 }
 
+void DrawCodeCard(const std::string& code, const std::string& device, float top, vk::Extent2D extent) {
+	const float  s      = std::max(static_cast<float>(extent.height) / 2160.0f, 0.3f); // sizes for 4K, as in V2DrawCard
+	const float  f_desc = 48.0f * s, f_small = 40.0f * s, f_code = 150.0f * s;
+	const ImU32  c_text = IM_COL32(236, 238, 244, 255), c_grey = IM_COL32(160, 166, 180, 255);
+	auto*        draw   = ImGui::GetForegroundDrawList();
+	ImFont*      font   = g_menu_font != nullptr ? g_menu_font : ImGui::GetFont();
+	const float  pad = 56.0f * s, gap = 18.0f * s, middle = 40.0f * s, band = 104.0f * s, round = 28.0f * s;
+	const float  tw = 156.0f * s, th = 200.0f * s; // a tile for each digit
+	const float  digits = static_cast<float>(code.size());
+	const float  cw     = 2.0f * pad + digits * tw + (digits - 2.0f) * gap + middle;
+	const float  ch     = pad + f_desc + 28.0f * s + th + pad + band;
+	const float  room   = static_cast<float>(extent.width) - g_panel_right; // beside the menu's list, where there is room for it
+	const ImVec2 c0(room >= cw ? g_panel_right + (room - cw) * 0.5f : static_cast<float>(extent.width) - cw, top), c1(c0.x + cw, c0.y + ch);
+	V2PanelShadow(draw, c0, c1, round, s);
+	draw->AddRectFilled(c0, c1, IM_COL32(22, 25, 33, 255), round);
+	draw->AddText(font, f_desc, {c0.x + pad, c0.y + pad}, c_grey, "Pair device");
+	float       x = c0.x + pad;
+	const float y = c0.y + pad + f_desc + 28.0f * s;
+	for (size_t i = 0; i < code.size(); i++) {
+		const char   digit[2] = {code[i], '\0'};
+		const ImVec2 size     = V2TextSize(font, f_code, digit);
+		draw->AddRectFilled({x, y}, {x + tw, y + th}, IM_COL32(255, 255, 255, 34), 16.0f * s);
+		draw->AddText(font, f_code, {x + (tw - size.x) * 0.5f, y + (th - size.y) * 0.5f}, c_text, digit);
+		x += tw + (i + 1 == code.size() / 2 ? middle : gap);
+	}
+	// Who asks, on a ground of its own, small and grey: a stranger chooses that name, and it must not look like a part of the code.
+	const float  by = c1.y - band, ty = by + (band - f_small) * 0.5f;
+	const ImVec2 p0(c0.x, by);
+	draw->AddRectFilled(p0, c1, IM_COL32(10, 11, 15, 255), round, ImDrawFlags_RoundCornersBottom);
+	float right = c1.x - pad;
+	if (!GameMenuOpen()) { // what opens the menu asks about it (V2FirstPage); open, the menu has a row for it
+		const bool  hands = Libs::Controller::HeadsetPadsUsedLast(); // (these have no such button)
+		const char* away  = hands ? "Menu + View: Turn away" : "Turn away";
+		right -= V2TextSize(font, f_small, away).x;
+		draw->AddText(font, f_small, {right, ty}, c_grey, away);
+		if (!hands) {
+			right -= V2TextSize(font, f_small * 0.55f, "PS").x + f_small;
+			(void)V2DrawIcon(draw, font, V2Icon::PS, {right, ty}, f_small, c_grey);
+		}
+		right -= 40.0f * s;
+	}
+	const std::string name  = device.empty() ? "No name" : device;
+	ImFont*           other = V2FontFor(name); // (the menu's own has no Asian scripts)
+	const char*       from  = "From";
+	draw->AddText(font, f_small, {c0.x + pad, ty}, IM_COL32(110, 114, 126, 255), from);
+	const float nx = c0.x + pad + V2TextSize(font, f_small, from).x + 24.0f * s;
+	draw->AddText(other, f_small, {nx, ty}, c_grey, V2Fit(other, f_small, name, right - nx).c_str());
+	draw->AddRect(c0, c1, IM_COL32(255, 255, 255, 28), round, 0, 2.0f * s);
+}
+
 MessageCardResult DrawMessageCard(const MessageCard& message, vk::Extent2D extent) {
 	std::string all = message.text;
 	for (const auto& b: message.buttons) all += b;
@@ -5387,6 +5502,7 @@ MessageCardResult DrawMessageCard(const MessageCard& message, vk::Extent2D exten
 void DrawGameMenu(vk::Extent2D extent) {
 	const MenuState state = GetState();
 	V2IconHousekeep(state);
+	g_panel_right = 0.0f;
 	if (state.page == Page::Closed) {
 		return;
 	}
