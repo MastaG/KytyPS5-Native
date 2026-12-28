@@ -2457,6 +2457,9 @@ bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 
 void FlipQueue::DrawAhead() {
 	if (auto* frame = std::exchange(m_ahead_draw, nullptr); frame != nullptr) {
+		if (Link::TakesScreen()) { // first: its app shows a frame as soon as it can, the display some frames later
+			m_presenter.Stream(*frame);
+		}
 		m_presenter.RenderAhead(*frame);
 	}
 }
@@ -2474,8 +2477,8 @@ void FlipQueue::Complete(uint64_t request_id) {
 	const auto by_id   = [request_id](const auto& r) { return r.id == request_id; };
 	auto       request = std::find_if(m_requests.begin(), m_requests.end(), by_id);
 	if (request != m_requests.end() && request->frame != nullptr && request->cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN && Link::TakesScreen()) {
-		// KytyLink's app gets the title's frames here: each is finished, and they come in the title's order. When and in which order they are drawn for the
-		// display is another matter. (Not ready yet, the frame stays this one's while the lock is open, also when it is cancelled meanwhile.)
+		// KytyLink's app gets the title's frames that were not queued ahead (DrawAhead) here: each is finished, and they come in the title's order. When and
+		// in which order they are drawn for the display is another matter. (Not ready yet, the frame stays this one's while the lock is open, also when it is cancelled meanwhile.)
 		auto* frame = request->frame;
 		m_mutex.Unlock();
 		m_presenter.Stream(*frame);

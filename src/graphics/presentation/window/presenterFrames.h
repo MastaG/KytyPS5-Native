@@ -26,6 +26,7 @@ struct Presenter::Frame {
 	uint64_t      fg_boundary  = 0; // frame generation: the boundary whose guides are this frame's (SetFrameGuides)
 	// Changes each time the frame leaves the pool: tells a prepared frame from a later one in the same object.
 	uint64_t      serial       = 0;
+	uint64_t      streamed     = 0; // the serial with which KytyLink's app has had it
 
 	[[nodiscard]] bool IsHdr() const { return (source_flags & 4u) != 0; }
 	[[nodiscard]] bool IsLinear() const { return (source_flags & 8u) != 0; }

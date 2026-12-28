@@ -145,7 +145,6 @@ private:
 	uint32_t m_failed     = 0; // pictures in a row that could not be coded
 	bool     m_told       = false; // that one was not taken
 	uint64_t m_sent_at    = 0;
-	Evenly   m_evenly; // for what a screen shows
 	uint64_t m_coded = 0, m_code_us = 0, m_code_most_us = 0, m_wait_us = 0;
 	uint64_t m_missed_from = 0, m_missed_before = 0; // of the second that runs
 

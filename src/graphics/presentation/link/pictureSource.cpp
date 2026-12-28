@@ -398,7 +398,6 @@ void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const
 	m_failed     = 0;
 	m_sent_at    = NowUs();
 	m_coded = m_code_us = m_code_most_us = m_wait_us = 0;
-	m_evenly = {};
 	m_missed = m_missed_before = 0;
 	m_missed_lately            = 0;
 	m_missed_from              = m_sent_at;
@@ -466,16 +465,11 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 	if (ok) {
 		// The commands may be recorded long before the GPU has drawn the title's frame, by two or three frames when it is the limit. That is the title's
 		// time and not this one's: the picture is ready when the wait ends. Without a wait it is not known when that was, and all the time since counts.
-		const auto finished = NowUs();
-		if (finished - looked > READY_US) {
-			slot.ready_us = finished;
-		}
-		// The eyes go at once: the headset brings each to where the head is by then.
-		if (slot.facts.eye_width == 0) {
-			std::this_thread::sleep_for(std::chrono::microseconds(m_evenly.When(finished) - finished));
-		}
 		const auto begun = NowUs();
-		m_wait_us += finished - looked;
+		if (begun - looked > READY_US) {
+			slot.ready_us = begun;
+		}
+		m_wait_us += begun - looked;
 		ok               = m_coder.Code(index, slot.wanted.bytes, slot.wanted.most_packet, coded);
 		const auto now   = NowUs();
 		m_failed         = ok ? 0 : m_failed + 1;

@@ -2516,7 +2516,8 @@ void Presenter::Impl::DrawWanted() {
 void Presenter::Stream(Frame& frame) {
 	if (FrameGen::Enabled()) return; // (then the app gets what the display gets: Draw)
 	Common::LockGuard lock(m_impl->present_mutex);
-	if (m_impl->framegen.HoldsReal()) return;
+	if (m_impl->framegen.HoldsReal() || frame.streamed == frame.serial) return;
+	frame.streamed = frame.serial;
 	auto& command = m_impl->present_scheduler.BeginCommand();
 	Link::Screen(command, m_impl->present_scheduler, frame, m_impl->layers[1]);
 	NativeGpu::ShadowYieldGfxRing();
