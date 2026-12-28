@@ -375,7 +375,7 @@ static void PadForget(int id) {
 // Whether that pad's controllers are a title's Sense controllers now, which it reads by ports of their own (padVr.cpp). Then they are no player's ordinary pad;
 // Kyty's menu takes them for player 1's.
 static bool IsSense(int id) {
-	return id != NO_PAD && id == g_headset_pad && PadVrPortsOpen() && Vr::OpenXrHeadsetState() != Vr::HeadsetState::Absent;
+	return id != NO_PAD && id == g_headset_pad && PadVrPortsOpen() && Vr::HeadsetNow() != Vr::HeadsetState::Absent;
 }
 
 static std::atomic<uint64_t> g_router_revision {0};
@@ -2372,7 +2372,7 @@ static uint32_t              g_headset_waiting[2] {}; // what was pressed under 
 static Vr::MenuPresses       g_headset_menu;
 
 void HoldHeadsetPads(uint32_t who, bool on) {
-	if (on && !Vr::OpenXrOverlayAllowed()) {
+	if (on && !Vr::HeadsetHasMenu()) {
 		return; // the menu is for the pads of this machine: a dialog that opens by itself would leave the player in the headset without any
 	}
 	std::lock_guard lock(g_headset_mutex);
@@ -2381,7 +2381,7 @@ void HoldHeadsetPads(uint32_t who, bool on) {
 	if (before != 0 && now == 0) {
 		// The press that closed the menu is still down, and the title may not have read the controllers since: what is down now is not for it.
 		for (int hand = 0; hand < 2; hand++) {
-			g_headset_waiting[hand] = Vr::HandPressed(Vr::OpenXrGetController(hand));
+			g_headset_waiting[hand] = Vr::HandPressed(Vr::ReadController(hand));
 		}
 		g_headset_menu = {}; // (nor is the one that opened it)
 	}
@@ -2394,7 +2394,7 @@ bool HeadsetPadsHeld() {
 
 // The Sense controllers as soon as the headset is worn, player 1's own pad once it was used after them.
 bool SenseInUse() {
-	return Vr::OpenXrVibrates() && PadVrPortsOpen() && Vr::OpenXrHeadsetState() == Vr::HeadsetState::Worn && (Vr::OpenXrGetController(0).connected || Vr::OpenXrGetController(1).connected) &&
+	return Vr::HeadsetVibrates() && PadVrPortsOpen() && Vr::HeadsetNow() == Vr::HeadsetState::Worn && (Vr::ReadController(0).connected || Vr::ReadController(1).connected) &&
 	       g_headset_used.load() >= g_own_pad_used.load();
 }
 
@@ -2415,7 +2415,7 @@ HeadsetHands HeadsetControllers() {
 		const bool      held = g_headset_held != 0;
 		for (int i = 0; i < 2; i++) {
 			auto&          in   = hands.hand[i];
-			in                  = Vr::OpenXrGetController(i);
+			in                  = Vr::ReadController(i);
 			const uint32_t down = Vr::HandPressed(in);
 			const uint32_t off   = held ? down : g_headset_waiting[i] & down;
 			g_headset_waiting[i] = off;
@@ -2424,7 +2424,7 @@ HeadsetHands HeadsetControllers() {
 				in.stick_x = in.stick_y = in.trigger = in.squeeze = 0.0f;
 			}
 		}
-		if (!held && Vr::OpenXrOverlayAllowed()) { // (else the two open nothing)
+		if (!held && Vr::HeadsetHasMenu()) { // (else the two open nothing)
 			g_headset_menu.Step(SDL_GetTicks(), hands.hand);
 		}
 	}
@@ -2443,7 +2443,7 @@ HeadsetHands HeadsetControllers() {
 // (Without the link nothing here reads a headset's controllers: there the pad is the pair, as with KYTY_VR_VIRTUAL.)
 static bool SenseAbsent(int handle) {
 	const int hand = PadVrHand(handle);
-	return hand >= 0 && (Vr::OpenXrHeadsetState() == Vr::HeadsetState::Absent || (Vr::OpenXrVibrates() && !Vr::OpenXrGetController(hand).connected));
+	return hand >= 0 && (Vr::HeadsetNow() == Vr::HeadsetState::Absent || (Vr::HeadsetVibrates() && !Vr::ReadController(hand).connected));
 }
 
 int KYTY_SYSV_ABI PadGetControllerInformation(int handle, PadControllerInformation* info) {
@@ -2577,9 +2577,9 @@ int KYTY_SYSV_ABI PadSetVibration(int handle, const PadVibrationParam* param) {
 		return OK;
 	}
 	// A Sense controller of the headset shakes itself; without the link player 1's pad stands in for the pair (padVr.cpp).
-	if (const int hand = PadVrHand(handle); hand >= 0 && Vr::OpenXrVibrates() && Vr::OpenXrGetController(hand).connected) {
+	if (const int hand = PadVrHand(handle); hand >= 0 && Vr::HeadsetVibrates() && Vr::ReadController(hand).connected) {
 		const float strength = static_cast<float>(std::max(param->large_motor, param->small_motor)) / 255.0f;
-		Vr::OpenXrVibrateHand(hand, strength * GetPadSettingScale(Setting::VibrationIntensity, g_headset_pad));
+		Vr::VibrateHand(hand, strength * GetPadSettingScale(Setting::VibrationIntensity, g_headset_pad));
 		return OK;
 	}
 	PlayerForHandle(handle)->SetVibration(param->large_motor, param->small_motor);

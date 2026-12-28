@@ -142,11 +142,11 @@ static std::atomic<uint32_t> g_coordinate_system = COORDINATE_SYSTEM_LOCAL_FLOOR
 static std::mutex            g_local_mutex;
 static Vr::VrPose            g_local {true};
 static std::atomic<uint32_t> g_play_area_updates = 0; // told with each result; PPSA01556 takes a reset as done when it went up
-static uint32_t              g_recentred = 0; // Vr::OpenXrRecentred at the last look, with g_local_mutex
+static uint32_t              g_recentred = 0; // Vr::Recentred at the last look, with g_local_mutex
 
 // The player looks straight ahead from another place: the tracking origin has moved there, and what the title had set as its own before is over.
 static void LookForRecentring() {
-	const uint32_t   now = Vr::OpenXrRecentred();
+	const uint32_t   now = Vr::Recentred();
 	std::scoped_lock lock {g_local_mutex};
 	if (now != g_recentred) {
 		g_recentred = now;
@@ -158,7 +158,7 @@ static void LookForRecentring() {
 // The tracking origin in a coordinate system: the local floor has its origin on the stage floor
 // below the local one's, and without a stage every system is the local one.
 static Vr::VrPose OriginInCoordinateSystem(uint32_t system) {
-	const auto stage = Vr::OpenXrGetOriginInStage();
+	const auto stage = Vr::OriginInStage();
 	if (stage.valid && system == COORDINATE_SYSTEM_STAGE) {
 		return stage;
 	}
@@ -271,7 +271,7 @@ static int32_t KYTY_SYSV_ABI GetResult(const SceVrTracker2GetResultParam* param,
 	if (param->handle < 0 || type > DEVICE_TYPE_VR_CONTROLLER_LEFT) {
 		return OK; // Not registered: not connected, tracking not started.
 	}
-	const bool there = Vr::OpenXrHeadsetState() != Vr::HeadsetState::Absent;
+	const bool there = Vr::HeadsetNow() != Vr::HeadsetState::Absent;
 	if (there) {
 		result->connected                  = 1;
 		result->status                     = STATUS_TRACKING;
@@ -281,14 +281,14 @@ static int32_t KYTY_SYSV_ABI GetResult(const SceVrTracker2GetResultParam* param,
 	}
 	// A headset that is there and does not see the device: connected, without a place. (KYTY_VR_VIRTUAL: the head stands at the origin.)
 	const auto unseen = [&](const Vr::VrPose& pose) {
-		if (there && !pose.valid && Vr::OpenXrConnected()) {
+		if (there && !pose.valid && Vr::HeadsetThere()) {
 			result->status          = STATUS_NOT_TRACKING;
 			result->positionQuality = result->orientationQuality = 0;
 		}
 	};
 	const auto origin                  = OriginInCoordinateSystem(g_coordinate_system.load());
 	if (type == DEVICE_TYPE_HMD) {
-		const auto head = Vr::OpenXrReadHead();
+		const auto head = Vr::ReadHead();
 		const auto pose = Vr::Compose(origin, head.pose);
 		unseen(head.pose);
 		// PPSA01556 asks twice for a picture: for the time it is shown, which it draws with, and for that of the last look of the eyes.
@@ -304,7 +304,7 @@ static int32_t KYTY_SYSV_ABI GetResult(const SceVrTracker2GetResultParam* param,
 		return OK;
 	}
 	auto&      controller = result->vrControllerInfo;
-	const auto input      = there ? Vr::OpenXrGetController(type == DEVICE_TYPE_VR_CONTROLLER_LEFT ? 0 : 1) : Vr::VrControllerInput {};
+	const auto input      = there ? Vr::ReadController(type == DEVICE_TYPE_VR_CONTROLLER_LEFT ? 0 : 1) : Vr::VrControllerInput {};
 	unseen(input.pose);
 	SetPose(controller.devicePose, Vr::Compose(origin, input.pose));
 	controller.lastValidVisionTimestamp = result->timestamp;
@@ -335,7 +335,7 @@ static int32_t KYTY_SYSV_ABI ResetLocalCoordinate(int32_t handle) {
 	if (handle < 0 || g_devices[DEVICE_TYPE_HMD].load() != handle) {
 		return ERROR_ARGUMENT_INVALID;
 	}
-	if (const auto head = Vr::OpenXrReadHead(); head.pose.valid) {
+	if (const auto head = Vr::ReadHead(); head.pose.valid) {
 		std::scoped_lock lock {g_local_mutex};
 		g_local = Vr::Upright(head.pose);
 	}

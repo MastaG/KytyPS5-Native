@@ -2044,7 +2044,7 @@ MenuVr::Start VrStart() {
 }
 
 MenuVr::State VrState(const std::filesystem::path& file) {
-	return MenuVr::Look(MenuVr::Read(file), VrStart(), Loader::TitleSupportsVr(), Vr::OpenXrSwitchedOn());
+	return MenuVr::Look(MenuVr::Read(file), VrStart(), Loader::TitleSupportsVr(), Vr::HeadsetSwitchedOn());
 }
 
 // Restart game's count (menu V2): choices made for the next start that differ from what this start began with. An empty
@@ -2763,7 +2763,7 @@ void V2PadPromptsRow(V2Page& p) {
 
 // Which of a headset's controllers are there.
 const char* HeadsetHands() {
-	const bool left = Vr::OpenXrGetController(0).connected, right = Vr::OpenXrGetController(1).connected;
+	const bool left = Vr::ReadController(0).connected, right = Vr::ReadController(1).connected;
 	return left && right ? "Headset, left and right" : left ? "Headset, left only" : right ? "Headset, right only" : "Headset";
 }
 
@@ -3284,7 +3284,7 @@ void V2VrHeadsetRow(V2Page& p) {
 	if (!live && (file.empty() || (chosen == MenuVr::Choice::None && !Loader::TitleUsesHeadset()))) return;
 	const auto now = VrState(file);
 	const auto set = [file, live](bool automatic) {
-		if (live) Vr::OpenXrSwitch(automatic);
+		if (live) Vr::SwitchHeadset(automatic);
 		if (!file.empty() && !MenuVr::Write(file, automatic)) {
 			Common::Live::Stat("[menu] VR headset row: the file could not be written");
 		}
@@ -3310,7 +3310,7 @@ void V2VrHeadsetRow(V2Page& p) {
 
 // KytyLink is switched in the Decky plugin, for the whole system: here only what became of it, when it was to be open.
 void V2KytyLinkRow(V2Page& p) {
-	if (const auto link = Vr::OpenXrLinkStatus(); link.kind != Vr::LinkStatus::Kind::NotAsked) {
+	if (const auto link = Vr::GetLinkStatus(); link.kind != Vr::LinkStatus::Kind::NotAsked) {
 		V2Row k;
 		k.label   = "KytyLink";
 		k.enabled = link.kind != Vr::LinkStatus::Kind::NotRunning;
@@ -3438,7 +3438,7 @@ void V2ConsoleRows(V2Page& p) {
 		p.rows.push_back(std::move(h));
 	}
 	V2KytyLinkRow(p);
-	if (Config::VrEnabled() || Vr::OpenXrLinkStatus().kind != Vr::LinkStatus::Kind::NotAsked) { // (an app of KytyLink's plays every game's sound)
+	if (Config::VrEnabled() || Vr::GetLinkStatus().kind != Vr::LinkStatus::Kind::NotAsked) { // (an app of KytyLink's plays every game's sound)
 		const bool both  = Libs::Audio::Tap::PlaysHereToo();
 		const auto sound = [](bool on) {
 			Libs::Audio::Tap::PlayHereToo(on);

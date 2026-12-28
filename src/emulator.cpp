@@ -176,7 +176,7 @@ static void StartVr(const Config::ConfigOptions& cfg, const std::filesystem::pat
 		Loader::SetTitleSupportsVr(Loader::SupportsVr(title).value_or(false));
 	}
 	if (Config::VrEnabled() && std::getenv(Libs::Vr::UnpluggedVariable) != nullptr) {
-		Libs::Vr::OpenXrSwitch(false);
+		Libs::Vr::SwitchHeadset(false);
 	}
 }
 

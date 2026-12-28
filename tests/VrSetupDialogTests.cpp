@@ -22,7 +22,7 @@ namespace Libs::Vr {
 namespace {
 HeadsetState g_state = HeadsetState::Absent;
 } // namespace
-HeadsetState OpenXrHeadsetState() {
+HeadsetState HeadsetNow() {
 	return g_state;
 }
 } // namespace Libs::Vr

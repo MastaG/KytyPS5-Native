@@ -34,7 +34,7 @@ struct HeadsetShared {
 	HeadsetShake      shake;
 	uint32_t          recentred = 0; // so often did the player ask for it
 
-	// GPU thread: the reading and the field of view the next picture was drawn for (OpenXrPictureHead).
+	// GPU thread: the reading and the field of view the next picture was drawn for (PictureHead).
 	std::optional<HeadReading>                picture_head;
 	std::optional<FieldOfView>                picture_drawn;
 	std::shared_ptr<const Hmd2::SpreadTables> picture_tables;

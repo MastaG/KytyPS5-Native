@@ -67,7 +67,7 @@ int KYTY_SYSV_ABI VrSetupDialogOpen(const void* param) {
 	if (param == nullptr || State::ReadTitleBlock<Param>(param).size != sizeof(Param)) {
 		return ERROR_PARAM_INVALID;
 	}
-	const auto headset = Vr::OpenXrHeadsetState();
+	const auto headset = Vr::HeadsetNow();
 	std::scoped_lock lock(g_mutex);
 	if (g_status == State::NONE) {
 		return ERROR_NOT_INITIALIZED;

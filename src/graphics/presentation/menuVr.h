@@ -64,7 +64,7 @@ struct State {
 	bool waits;     // the next start will be another one
 };
 
-// `chosen` is read anew each time: the Decky plugin may have changed it since the start. plugged_in: OpenXrSwitchedOn.
+// `chosen` is read anew each time: the Decky plugin may have changed it since the start. plugged_in: HeadsetSwitchedOn.
 [[nodiscard]] inline State Look(Choice chosen, const Start& start, bool supports_vr, bool plugged_in) {
 	const bool next = IsAutomatic(chosen, supports_vr);
 	if (!start.vr) return {next, start.link && next != IsAutomatic(start.setting, supports_vr)};

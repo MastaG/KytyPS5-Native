@@ -20,28 +20,28 @@ namespace {
 VrPose head_pose;
 VrPose origin_in_stage;
 } // namespace
-HeadReading OpenXrReadHead() {
+HeadReading ReadHead() {
 	return {head_pose, {}, 5};
 }
-VrPose OpenXrGetOriginInStage() {
+VrPose OriginInStage() {
 	return origin_in_stage;
 }
-VrOptics OpenXrGetOptics() {
+VrOptics ReadOptics() {
 	return {};
 }
-VrControllerInput OpenXrGetController(int) {
+VrControllerInput ReadController(int) {
 	return {};
 }
 uint32_t recentred = 0;
-uint32_t OpenXrRecentred() {
+uint32_t Recentred() {
 	return recentred;
 }
 bool headset_there = false;
-bool OpenXrConnected() {
+bool HeadsetThere() {
 	return headset_there;
 }
 HeadsetState headset_state = HeadsetState::Worn;
-HeadsetState OpenXrHeadsetState() {
+HeadsetState HeadsetNow() {
 	return headset_state;
 }
 } // namespace Libs::Vr

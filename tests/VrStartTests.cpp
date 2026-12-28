@@ -69,8 +69,8 @@ namespace Loader {
 void SetTitleSupportsVr(bool supports) { g_title = supports ? "yes" : "no"; }
 } // namespace Loader
 namespace Libs::Vr {
-void OpenXrSwitch(bool on) { g_plugged = on; }
-bool OpenXrSwitchedOn() { return g_plugged; }
+void SwitchHeadset(bool on) { g_plugged = on; }
+bool HeadsetSwitchedOn() { return g_plugged; }
 } // namespace Libs::Vr
 namespace Libs::Graphics::NativeGpu {
 void ApplyNativeDefaults() {}

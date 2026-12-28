@@ -1094,7 +1094,7 @@ static void AddNativeDisplayCopy(const BufferAttributeGroup& group, const VideoO
 // asks for; without a headset, and for all others, it is the texture's.
 static vk::Extent2D HeadsetEyeSize(const Hmd2::ReprojectionPicture& picture) {
 	if (picture.spread != nullptr) {
-		if (const auto wanted = Vr::OpenXrEyeSize(); wanted.width != 0 && wanted.height != 0) {
+		if (const auto wanted = Vr::HeadsetEyeSize(); wanted.width != 0 && wanted.height != 0) {
 			return wanted;
 		}
 	}
@@ -2285,16 +2285,16 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 		auto eyes = Hmd2::TakeFlipPicture(index, flip_arg, registered_picture);
 		HeadsetView view;
 		if (eyes.layer_count != 0) {
-			view = {eyes.spread, Vr::OpenXrSpreadsOut(), Vr::ShownFor(eyes.head, Vr::OpenXrReadHead(), eyes.drawn).optics};
+			view = {eyes.spread, Vr::HeadsetSpreadsOut(), Vr::ShownFor(eyes.head, Vr::ReadHead(), eyes.drawn).optics};
 		}
 		std::shared_ptr<const Hmd2::SpreadTables> tables; // for the headset's end, which then gets the eyes as they are
-		if (Vr::OpenXrSpreadsOut()) {
+		if (Vr::HeadsetSpreadsOut()) {
 			tables.swap(eyes.spread);
 		}
 		eyes = Hmd2::SeparateEyes(std::move(eyes));
 		black            = !ComposeHeadsetPicture(index, eyes, view, source_info); // (waits for the GPU: not under the port's lock)
 		picture          = eyes.stereo ? Graphics::HeadsetPicture::SideBySide : Graphics::HeadsetPicture::Flat;
-		Vr::OpenXrPictureHead(eyes.head, eyes.drawn, std::move(tables));
+		Vr::PictureHead(eyes.head, eyes.drawn, std::move(tables));
 		video_out_format = eyes.pixel_format;
 	}
 	if (headset && (special || black)) {

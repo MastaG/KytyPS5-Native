@@ -846,7 +846,7 @@ private:
 	};
 	// Audio thread. The headset gets the sound while the title is in it.
 	bool Take(std::span<const float> stereo, int rate) {
-		if (OpenXrHeadsetState() != HeadsetState::Worn || stereo.size() / 2 > Link::MAX_SOUND_FRAMES) {
+		if (HeadsetNow() != HeadsetState::Worn || stereo.size() / 2 > Link::MAX_SOUND_FRAMES) {
 			return false;
 		}
 		Piece piece;
@@ -972,7 +972,7 @@ void LinkMain() {
 		uint64_t      sent = 0, number = 0;
 		std::optional<ShakeSender> shake;
 		shake.emplace();
-		if (OpenXrOverlayAllowed()) {
+		if (HeadsetHasMenu()) {
 			std::lock_guard lock(g.overlay_mutex);
 			g.overlay      = std::make_shared<HeadsetOverlay>(*g.graphics, *g.link);
 			g.overlay_open = true;
@@ -1003,7 +1003,7 @@ void LinkMain() {
 				}
 			}
 			if (sound) { // (a title that asks is told headphones)
-				const bool worn = OpenXrHeadsetState() == HeadsetState::Worn;
+				const bool worn = HeadsetNow() == HeadsetState::Worn;
 				if (worn != Audio::Headphones::g_headset) {
 					Audio::Headphones::SetHeadset(worn);
 				}
@@ -1118,7 +1118,7 @@ bool VirtualHeadset() {
 } // namespace
 
 // KYTY_VR_OVERLAY=0 (with KytyLink KYTY_KYTYLINK_MENU=0 as well): Kyty's menu stays on the TV, and with the pads of this machine.
-bool OpenXrOverlayAllowed() {
+bool HeadsetHasMenu() {
 	static const bool on = [] {
 		const char* e = std::getenv("KYTY_VR_OVERLAY");
 		return (e == nullptr || std::strcmp(e, "0") != 0) && (!Libs::Link::On() || Libs::Link::Asked().menu);
@@ -1126,7 +1126,7 @@ bool OpenXrOverlayAllowed() {
 	return on;
 }
 
-void OpenXrInit() {
+void HeadsetInit() {
 	if (!Config::VrEnabled() || Libs::Link::On() || AskedLink().asked) { // (an app's headset, then)
 		return;
 	}
@@ -1194,7 +1194,7 @@ void OpenXrInit() {
 	Log::WriteToConsoleAndLog(fmt::format("OpenXR: headset '{}' ready\n", properties.systemName));
 }
 
-void OpenXrAppendExtensions(std::vector<const char*>&                   out,
+void HeadsetExtensions(std::vector<const char*>&                   out,
                             const std::vector<vk::ExtensionProperties>& available, bool device) {
 	if (g.instance == XR_NULL_HANDLE) {
 		return;
@@ -1209,7 +1209,7 @@ void OpenXrAppendExtensions(std::vector<const char*>&                   out,
 	}
 }
 
-bool OpenXrPhysicalDevice(vk::Instance instance, vk::PhysicalDevice& out) {
+bool HeadsetGpu(vk::Instance instance, vk::PhysicalDevice& out) {
 	VkPhysicalDevice device = VK_NULL_HANDLE;
 	if (g.instance == XR_NULL_HANDLE ||
 	    XR_FAILED(g.get_graphics_device(g.instance, g.system, static_cast<VkInstance>(instance),
@@ -1220,7 +1220,7 @@ bool OpenXrPhysicalDevice(vk::Instance instance, vk::PhysicalDevice& out) {
 	return true;
 }
 
-void OpenXrStartSession(GraphicContext& graphics) {
+void HeadsetStart(GraphicContext& graphics) {
 	if (Libs::Link::On()) {
 		return; // (window/vulkanWindow.cpp starts it, for every title)
 	}
@@ -1247,7 +1247,7 @@ void OpenXrStartSession(GraphicContext& graphics) {
 	}
 	// The runtime must be asked for its GPU before a session is created.
 	vk::PhysicalDevice required;
-	if (!OpenXrPhysicalDevice(graphics.instance, required) ||
+	if (!HeadsetGpu(graphics.instance, required) ||
 	    required != graphics.physical_device) {
 		DestroyInstance("the headset runs on another GPU; select it with --gpu-index");
 		return;
@@ -1296,7 +1296,7 @@ void OpenXrStartSession(GraphicContext& graphics) {
 	g.thread  = std::thread(ThreadMain);
 }
 
-void OpenXrShutdown() {
+void HeadsetStop() {
 	if (g.link != nullptr) {
 		g.link_open = false;
 		g.running   = false;
@@ -1335,7 +1335,7 @@ void OpenXrShutdown() {
 	g.graphics = nullptr;
 }
 
-HeadReading OpenXrReadHead() {
+HeadReading ReadHead() {
 	std::lock_guard   lock(g.input_mutex);
 	const HeadReading reading {g.running ? g.head : VrPose {}, g.optics, g.state};
 	if (reading.pose.valid) {
@@ -1369,27 +1369,27 @@ DrawnFor TakeDrawnFor() {
 	return out;
 }
 
-uint32_t OpenXrRecentred() {
+uint32_t Recentred() {
 	std::lock_guard lock(g.input_mutex);
 	return g.recentred;
 }
 
-void OpenXrPictureHead(const std::optional<HeadReading>& head, const std::optional<FieldOfView>& drawn, std::shared_ptr<const Hmd2::SpreadTables> tables) {
+void PictureHead(const std::optional<HeadReading>& head, const std::optional<FieldOfView>& drawn, std::shared_ptr<const Hmd2::SpreadTables> tables) {
 	g.picture_head   = head;
 	g.picture_drawn  = drawn;
 	g.picture_tables = std::move(tables);
 }
 
-bool OpenXrVibrates() {
+bool HeadsetVibrates() {
 	return IsAnApps();
 }
 
-void OpenXrVibrateHand(int hand, float strength) {
+void VibrateHand(int hand, float strength) {
 	std::lock_guard lock(g.input_mutex);
 	g.shake.Motor(hand, strength, NowMs());
 }
 
-void OpenXrVibrateSound(const HandTouch& left, const HandTouch& right) {
+void VibrateSound(const HandTouch& left, const HandTouch& right) {
 	{
 		std::lock_guard lock(g.input_mutex);
 		g.shake.Sound(left, right, NowMs());
@@ -1401,21 +1401,21 @@ void OpenXrVibrateSound(const HandTouch& left, const HandTouch& right) {
 
 static std::atomic_bool g_switched_on {true};
 
-void OpenXrSwitch(bool on) {
+void SwitchHeadset(bool on) {
 	if (g_switched_on.exchange(on) != on) {
 		Log::WriteToConsoleAndLog(fmt::format("headset: switched {}\n", on ? "on" : "off"));
 		if (!on) {
-			OpenXrShowNothing();
+			HeadsetShowsNothing();
 		}
 		Controller::PadPartsChanged(); // (a title's Sense controllers are an ordinary pad without it)
 	}
 }
 
-bool OpenXrSwitchedOn() {
+bool HeadsetSwitchedOn() {
 	return g_switched_on;
 }
 
-std::shared_ptr<HeadsetOverlay> OpenXrOverlay() {
+std::shared_ptr<HeadsetOverlay> OverlayElsewhere() {
 	if (Libs::Link::On()) {
 		return Libs::Link::Overlay();
 	}
@@ -1426,11 +1426,11 @@ std::shared_ptr<HeadsetOverlay> OpenXrOverlay() {
 	return g.overlay;
 }
 
-bool OpenXrConnected() {
+bool HeadsetThere() {
 	return g.running;
 }
 
-HeadsetState OpenXrHeadsetState() {
+HeadsetState HeadsetNow() {
 	if (!Config::VrEnabled() || !g_switched_on) {
 		return HeadsetState::Absent;
 	}
@@ -1445,7 +1445,7 @@ HeadsetState OpenXrHeadsetState() {
 	return g.worn && HeadsetTalksLocked() ? HeadsetState::Worn : HeadsetState::NotWorn;
 }
 
-LinkStatus OpenXrLinkStatus() {
+LinkStatus GetLinkStatus() {
 	if (Libs::Link::On()) {
 		return Libs::Link::Status();
 	}
@@ -1459,7 +1459,7 @@ LinkStatus OpenXrLinkStatus() {
 	return g.running ? LinkStatus {LinkStatus::Kind::Connected, g.link_app} : LinkStatus {LinkStatus::Kind::Ready, {}};
 }
 
-bool OpenXrSpreadsOut() {
+bool HeadsetSpreadsOut() {
 	return IsAnApps();
 }
 
@@ -1481,11 +1481,11 @@ static VrGaze TestGaze() {
 	return {true, {x / length, y / length, -1.0f / length}};
 }
 
-vk::Extent2D OpenXrEyeSize() {
+vk::Extent2D HeadsetEyeSize() {
 	return g.running && !IsAnApps() ? g.eye : vk::Extent2D {};
 }
 
-VrGaze OpenXrGetGaze() {
+VrGaze ReadGaze() {
 	if (const auto test = TestGaze(); test.valid) {
 		return test;
 	}
@@ -1525,7 +1525,7 @@ void KeepLenses() {
 	file.Keep(now, NowMs());
 }
 
-VrOptics OpenXrGetOptics() {
+VrOptics ReadOptics() {
 	if (Config::VrEnabled() && (Libs::Link::On() || AskedLink().asked)) {
 		static std::once_flag once;
 		std::call_once(once, LoadLenses);
@@ -1534,7 +1534,7 @@ VrOptics OpenXrGetOptics() {
 	return g.optics;
 }
 
-VrPose OpenXrGetOriginInStage() {
+VrPose OriginInStage() {
 	if (!g.running) {
 		return {};
 	}
@@ -1542,7 +1542,7 @@ VrPose OpenXrGetOriginInStage() {
 	return g.origin_in_stage;
 }
 
-VrControllerInput OpenXrGetController(int hand) {
+VrControllerInput ReadController(int hand) {
 	if (!g.running) {
 		return {};
 	}
@@ -1648,7 +1648,7 @@ void OpenXrQueueEyeSource(CommandBuffer& command, const VulkanImage& source, boo
 	QueuePicture(command, &source, flat);
 }
 
-void OpenXrShowNothing() {
+void HeadsetShowsNothing() {
 	Libs::Link::NoEyes();
 	if (g.link == nullptr) {
 		return;

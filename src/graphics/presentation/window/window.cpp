@@ -550,7 +550,7 @@ static bool SkipsTheMenu(const SDL_Event& event) {
 		default: return false;
 	}
 	// (all of these begin alike)
-	return Controller::FarPads::Find(static_cast<int>(event.gdevice.which)) != nullptr && !Vr::OpenXrOverlayAllowed();
+	return Controller::FarPads::Find(static_cast<int>(event.gdevice.which)) != nullptr && !Vr::HeadsetHasMenu();
 }
 
 void WindowContext::ProcessEvent(double time_s) {

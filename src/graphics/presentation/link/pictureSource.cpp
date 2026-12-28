@@ -222,7 +222,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 
 void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool flat) {
 	const auto drawn = Vr::TakeDrawnFor(); // (whatever becomes of the picture: the next one has its own)
-	if (!m_open || !m_two_eyes || !Vr::OpenXrSwitchedOn()) {
+	if (!m_open || !m_two_eyes || !Vr::HeadsetSwitchedOn()) {
 		return;
 	}
 	const auto now = NowUs();

@@ -282,12 +282,12 @@ vk::Extent2D                              g_eye_size;
 bool                                      g_spreads_out = false; // a headset app does
 int                                       g_black       = 0;
 std::shared_ptr<const Hmd2::SpreadTables> g_tables; // what went out with the picture
-vk::Extent2D OpenXrEyeSize() { return g_eye_size; }
-bool         OpenXrSpreadsOut() { return g_spreads_out; }
-HeadReading  OpenXrReadHead() { return {}; }
-void         OpenXrPictureHead(const std::optional<HeadReading>&, const std::optional<FieldOfView>&, std::shared_ptr<const Hmd2::SpreadTables> tables) { g_tables = std::move(tables); }
+vk::Extent2D HeadsetEyeSize() { return g_eye_size; }
+bool         HeadsetSpreadsOut() { return g_spreads_out; }
+HeadReading  ReadHead() { return {}; }
+void         PictureHead(const std::optional<HeadReading>&, const std::optional<FieldOfView>&, std::shared_ptr<const Hmd2::SpreadTables> tables) { g_tables = std::move(tables); }
 void         OpenXrQueueBlack(Graphics::CommandBuffer&) { g_black++; }
-void         OpenXrShowNothing() {}
+void         HeadsetShowsNothing() {}
 } // namespace Libs::Vr
 namespace Libs::Link {
 bool g_asks = false; // an app of KytyLink's has not got the last picture

@@ -77,7 +77,7 @@ int LoadExec(const char* path, const char* const argv[]) {
 		}
 	}
 	environment.push_back(relaunched_entry.data());
-	if (Config::VrEnabled() && !Libs::Vr::OpenXrSwitchedOn()) {
+	if (Config::VrEnabled() && !Libs::Vr::HeadsetSwitchedOn()) {
 		environment.push_back(unplugged_entry.data());
 	}
 	environment.push_back(nullptr);

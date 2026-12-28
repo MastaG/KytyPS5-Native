@@ -2442,7 +2442,7 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
 		Link::Screen(command, present_scheduler, *main, layers[1]);
 	}
 	swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
-	const auto headset     = draw_system_overlay ? Vr::OpenXrOverlay() : nullptr;
+	const auto headset     = draw_system_overlay ? Vr::OverlayElsewhere() : nullptr;
 	const bool for_headset = headset != nullptr && swapchain.RecordHeadsetOverlay(command, *headset);
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 2);
 	NativeGpu::ShadowYieldGfxRing();

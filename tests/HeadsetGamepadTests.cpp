@@ -30,19 +30,19 @@ HeadsetShared& Shared() {
 uint64_t HeadsetNowMs() {
 	return SDL_GetTicks() + 1000;
 }
-VrControllerInput OpenXrGetController(int hand) {
+VrControllerInput ReadController(int hand) {
 	std::lock_guard lock(shared.input_mutex);
 	auto            in = shared.input[hand];
 	in.at_ms           = HeadsetNowMs();
 	return in;
 }
-bool OpenXrOverlayAllowed() {
+bool HeadsetHasMenu() {
 	return allowed;
 }
-void OpenXrVibrateHand(int hand, float strength) {
+void VibrateHand(int hand, float strength) {
 	shaken[hand] = strength;
 }
-void OpenXrVibrateSound(const HandTouch& left, const HandTouch& right) {
+void VibrateSound(const HandTouch& left, const HandTouch& right) {
 	felt[0] = left;
 	felt[1] = right;
 	sounds++;

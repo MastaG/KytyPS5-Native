@@ -92,18 +92,18 @@ struct VrOptics {
 
 // What a title is told of the headset. Absent: there is none (no headset app is connected, or the player switched VR off).
 enum class HeadsetState { Absent, NotWorn, Worn };
-[[nodiscard]] HeadsetState OpenXrHeadsetState();
+[[nodiscard]] HeadsetState HeadsetNow();
 // A headset is there, whatever the switch below says: its app is connected, or a runtime runs here.
-[[nodiscard]] bool OpenXrConnected();
+[[nodiscard]] bool HeadsetThere();
 // The player's switch (the menu's "VR headset" row): off, the title sees no headset, as when it is unplugged.
-void               OpenXrSwitch(bool on);
+void               SwitchHeadset(bool on);
 // The title has left the headset: an app shows nothing until the next picture.
-void               OpenXrShowNothing();
-[[nodiscard]] bool OpenXrSwitchedOn();
+void               HeadsetShowsNothing();
+[[nodiscard]] bool HeadsetSwitchedOn();
 // Set by LoadExec for the title's next program while the switch is off: it starts with the headset unplugged.
 inline constexpr const char* UnpluggedVariable = "KYTY_VR_UNPLUGGED";
 // Whether Kyty's menu and a title's dialogs can be seen and answered in the headset (KYTY_VR_OVERLAY=0: on the TV only).
-[[nodiscard]] bool OpenXrOverlayAllowed();
+[[nodiscard]] bool HeadsetHasMenu();
 
 // What a title draws a picture for: where the head was said to be, and through which optics.
 struct HeadReading {
@@ -199,41 +199,41 @@ struct VrControllerInput {
 };
 
 // Latest head pose; not valid, at the origin, while no headset session tracks the head.
-[[nodiscard]] HeadReading OpenXrReadHead();
+[[nodiscard]] HeadReading ReadHead();
 
 // GPU thread, before the headset picture is queued: the reading and the field of view it was drawn for (ShownFor), and for
 // eyes that are queued as the title squeezed them the tables to spread them out with.
-void OpenXrPictureHead(const std::optional<HeadReading>& head, const std::optional<FieldOfView>& drawn, std::shared_ptr<const Hmd2::SpreadTables> tables);
+void PictureHead(const std::optional<HeadReading>& head, const std::optional<FieldOfView>& drawn, std::shared_ptr<const Hmd2::SpreadTables> tables);
 // Whether the headset's end spreads a title's foveated eyes out itself and wants them as they were drawn.
-[[nodiscard]] bool OpenXrSpreadsOut();
+[[nodiscard]] bool HeadsetSpreadsOut();
 
 // The tracking origin in the stage space, whose floor is at y = 0; not valid without a stage.
-[[nodiscard]] VrPose OpenXrGetOriginInStage();
+[[nodiscard]] VrPose OriginInStage();
 
 // Counts how often the player asked to look straight ahead from where the head is now. The app has moved the origin by then.
-[[nodiscard]] uint32_t OpenXrRecentred();
+[[nodiscard]] uint32_t Recentred();
 
 // Where the eyes look now; not valid without an eye tracker or while it does not see the eyes. KYTY_VR_TEST_GAZE=<x>,<y>
 // (tangents to the right and up) or =sweep (a circle in 12 s) stands in for one (test).
-[[nodiscard]] VrGaze OpenXrGetGaze();
+[[nodiscard]] VrGaze ReadGaze();
 
 // The optics of the headset, or the defaults until one is measured.
-[[nodiscard]] VrOptics OpenXrGetOptics();
+[[nodiscard]] VrOptics ReadOptics();
 
 // Latest state of the left (0) or right (1) controller. While it is not connected the caller keeps
 // using the keyboard or gamepad.
-[[nodiscard]] VrControllerInput OpenXrGetController(int hand);
+[[nodiscard]] VrControllerInput ReadController(int hand);
 
 // Whether the headset's controllers can be made to shake: those of an app over the link. A headset on this machine is not given
 // vibration yet, so there the machine's pad keeps it.
-[[nodiscard]] bool OpenXrVibrates();
+[[nodiscard]] bool HeadsetVibrates();
 // Shakes the headset's controllers (0 to 1, left and right). Motors: as a title set them, until it sets them again. Sound: what
 // a title plays on a pad's actuators, for the next moment only.
-void OpenXrVibrateHand(int hand, float strength); // 0 left, 1 right
+void VibrateHand(int hand, float strength); // 0 left, 1 right
 struct HandTouch {
 	float strength = 0.0f, hz = 0.0f;
 };
-void OpenXrVibrateSound(const HandTouch& left, const HandTouch& right); // a title's haptic sound, piece by piece (libs/hapticShape.h)
+void VibrateSound(const HandTouch& left, const HandTouch& right); // a title's haptic sound, piece by piece (libs/hapticShape.h)
 
 } // namespace Libs::Vr
 

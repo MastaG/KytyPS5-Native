@@ -69,10 +69,10 @@ bool TitleUsesHeadset() { return g_uses_one; }
 bool TitleSupportsVr() { return g_supports; }
 } // namespace Loader
 namespace Libs::Vr {
-LinkStatus OpenXrLinkStatus() { return g_link; }
-void       OpenXrSwitch(bool on) { g_plugged = on; }
-bool       OpenXrSwitchedOn() { return g_plugged; }
-VrControllerInput OpenXrGetController(int hand) {
+LinkStatus GetLinkStatus() { return g_link; }
+void       SwitchHeadset(bool on) { g_plugged = on; }
+bool       HeadsetSwitchedOn() { return g_plugged; }
+VrControllerInput ReadController(int hand) {
 	VrControllerInput in;
 	in.connected = hand == 1;
 	return in;

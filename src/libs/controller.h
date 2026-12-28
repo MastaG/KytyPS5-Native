@@ -231,7 +231,7 @@ int KYTY_SYSV_ABI PadReadState(int handle, PadData* data);
 void HoldHeadsetPads(uint32_t who, bool on);
 [[nodiscard]] bool HeadsetPadsHeld();
 // Whether what a title that has the Sense controllers plays on player 1's pad is felt on them, and not on a pad of this machine. Never for
-// controllers that cannot be made to shake from here (Vr::OpenXrVibrates).
+// controllers that cannot be made to shake from here (Vr::HeadsetVibrates).
 [[nodiscard]] bool SenseInUse();
 // Whether the pad used last, by any player, was the headset's controllers: Kyty's menu and dialogs then name A, B, X and Y. The keyboard
 // and the mouse change nothing. PadRouterRevision goes up when it changes.

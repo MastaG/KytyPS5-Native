@@ -163,7 +163,7 @@ int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data
 	data->connected       = pad.connected;
 	data->timestamp       = pad.timestamp;
 
-	const auto hands = Vr::OpenXrHeadsetState() != Vr::HeadsetState::Absent ? HeadsetControllers() : HeadsetHands {};
+	const auto hands = Vr::HeadsetNow() != Vr::HeadsetState::Absent ? HeadsetControllers() : HeadsetHands {};
 	if (const auto& xr = hands.hand[hand]; xr.connected) {
 		// Touch controllers have no button left for the right Options, so the left Menu stands in.
 		const bool options = hand == 1 && hands.hand[0].menu;
@@ -289,7 +289,7 @@ int KYTY_SYSV_ABI PadVrControllerSetVibration(int handle, uint8_t strength) {
 	strengths[hand]                  = strength;
 	const PadVibrationParam param {strengths[0], strengths[1]};
 	const PadVibrationParam own {strength, strength};
-	return PadSetVibration(handle, Vr::OpenXrVibrates() && Vr::OpenXrGetController(hand).connected ? &own : &param);
+	return PadSetVibration(handle, Vr::HeadsetVibrates() && Vr::ReadController(hand).connected ? &own : &param);
 }
 
 int KYTY_SYSV_ABI PadVrControllerSetTriggerEffects(int left_handle, int right_handle,

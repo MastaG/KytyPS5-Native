@@ -37,7 +37,7 @@ struct LinkStatus {
 	Kind        kind = Kind::NotAsked;
 	std::string text; // NotRunning: why; Connected: the name the app gave
 };
-[[nodiscard]] LinkStatus OpenXrLinkStatus();
+[[nodiscard]] LinkStatus GetLinkStatus();
 // Goes up when the status changes, for the menu.
 inline std::atomic<uint64_t> g_link_revision {0};
 

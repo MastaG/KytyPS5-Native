@@ -279,7 +279,7 @@ private:
 				auto& pair      = m_pairs[serial % m_pairs.size()];
 				Paint(command, pair, wide ? 2 * width : width.load(), height, vk::Format::eR8G8B8A8Unorm, SDR);
 				const auto before = NowUs();
-				Vr::OpenXrPictureHead(Vr::OpenXrReadHead(), std::nullopt, wide ? tables : nullptr);
+				Vr::PictureHead(Vr::ReadHead(), std::nullopt, wide ? tables : nullptr);
 				Link::Eyes(command, &pair, flat_eyes);
 				took = NowUs() - before;
 				scheduler.Wait(scheduler.Submit());
@@ -687,7 +687,7 @@ void InTheHeadset(Gpu& gpu) {
 	app.can = {.two_eyes = true};
 	app.Connect();
 	CHECK(app.Until([&] { return app.facts.flat_width == 1920 && FourColours(app); })); // before VR: the TV's picture, hung in the room
-	CHECK(Vr::OpenXrConnected() && Vr::OpenXrHeadsetState() == Vr::HeadsetState::NotWorn && Vr::OpenXrVibrates() && Vr::OpenXrSpreadsOut());
+	CHECK(Vr::HeadsetThere() && Vr::HeadsetNow() == Vr::HeadsetState::NotWorn && Vr::HeadsetVibrates() && Vr::HeadsetSpreadsOut());
 
 	KytyLink::HeadsetState state {.number = 41, .worn = true, .head = KytyLink::Pose {.position = {0.1f, 0.2f, 0.3f}}, .gaze = std::array {0.0f, 0.6f, -0.8f},
 	                              .lenses = KytyLink::Lenses {1.2f, 0.9f, 1.0f, 1.1f, 0.032f}};
@@ -703,16 +703,16 @@ void InTheHeadset(Gpu& gpu) {
 		app.session.Pads().State(3, pad);
 	};
 	say();
-	CHECK(Within(2000, [&] { return Vr::OpenXrHeadsetState() == Vr::HeadsetState::Worn && Vr::OpenXrGetController(0).connected && Vr::OpenXrGetController(1).connected; }));
-	CHECK(Vr::OpenXrGetController(1).buttons == 0); // it was held before anybody saw it
+	CHECK(Within(2000, [&] { return Vr::HeadsetNow() == Vr::HeadsetState::Worn && Vr::ReadController(0).connected && Vr::ReadController(1).connected; }));
+	CHECK(Vr::ReadController(1).buttons == 0); // it was held before anybody saw it
 	pad.Set(KytyLink::PadButton::East, false);
 	say();
-	CHECK(Within(2000, [&] { return Vr::OpenXrReadHead().state == state.number; }));
+	CHECK(Within(2000, [&] { return Vr::ReadHead().state == state.number; }));
 	pad.Set(KytyLink::PadButton::East, true);
 	say();
-	CHECK(Within(2000, [&] { return Vr::OpenXrGetController(1).secondary; }));
-	const auto head = Vr::OpenXrReadHead();
-	CHECK(head.pose.valid && head.pose.position[1] == 0.2f && std::abs(head.optics.out - 1.2f) < 1e-4f && std::abs(Vr::OpenXrGetGaze().direction[1] - 0.6f) < 1e-4f);
+	CHECK(Within(2000, [&] { return Vr::ReadController(1).secondary; }));
+	const auto head = Vr::ReadHead();
+	CHECK(head.pose.valid && head.pose.position[1] == 0.2f && std::abs(head.optics.out - 1.2f) < 1e-4f && std::abs(Vr::ReadGaze().direction[1] - 0.6f) < 1e-4f);
 
 	// Both eyes, squeezed, with the head they were drawn for.
 	auto tables = std::make_shared<Hmd2::SpreadTables>();
@@ -746,27 +746,27 @@ void InTheHeadset(Gpu& gpu) {
 	CHECK(app.Until([&] { return app.facts.eye_width == 960; }));
 
 	// The controllers shake, and stop with the headset taken off.
-	Vr::OpenXrVibrateSound({0.5f, 160.0f}, {0.25f, 80.0f});
+	Vr::VibrateSound({0.5f, 160.0f}, {0.25f, 80.0f});
 	KytyLink::PadEffects effects;
 	CHECK(Within(2000, [&] {
-		Vr::OpenXrVibrateSound({0.5f, 160.0f}, {0.25f, 80.0f});
+		Vr::VibrateSound({0.5f, 160.0f}, {0.25f, 80.0f});
 		return app.session.Pads().TakeEffects(3, effects) && effects.haptics[0].strength == 0.5f && effects.haptics[0].hz == 160.0f && effects.haptics[1].strength == 0.25f;
 	}));
 	CHECK(Within(2000, [&] { return app.session.Pads().TakeEffects(3, effects) && effects.haptics[0].strength == 0.0f; }));
 
-	const uint32_t before = Vr::OpenXrRecentred();
+	const uint32_t before = Vr::Recentred();
 	app.session.Recentre();
-	CHECK(Within(2000, [&] { return Vr::OpenXrRecentred() == before + 1; }));
+	CHECK(Within(2000, [&] { return Vr::Recentred() == before + 1; }));
 
 	// The headset is switched off in the menu, then on.
-	Vr::OpenXrSwitch(false);
-	CHECK(app.Until([&] { return app.facts.flat_width == 960; }) && Vr::OpenXrHeadsetState() == Vr::HeadsetState::Absent);
-	Vr::OpenXrSwitch(true);
+	Vr::SwitchHeadset(false);
+	CHECK(app.Until([&] { return app.facts.flat_width == 960; }) && Vr::HeadsetNow() == Vr::HeadsetState::Absent);
+	Vr::SwitchHeadset(true);
 	CHECK(app.Until([&] { return app.facts.eye_width == 960; }));
 
 	// The title leaves VR.
 	title.eyes = false;
-	Vr::OpenXrShowNothing();
+	Vr::HeadsetShowsNothing();
 	CHECK(app.Until([&] { return app.facts.flat_width == 960 && app.facts.eye_width == 0; }));
 	title.eyes = true;
 	CHECK(app.Until([&] { return app.facts.eye_width == 960; }));
@@ -774,9 +774,9 @@ void InTheHeadset(Gpu& gpu) {
 	// The headset sleeps, and nothing comes from it any more.
 	talks = false;
 	talker.join();
-	CHECK(Within(3000, [&] { return Vr::OpenXrHeadsetState() == Vr::HeadsetState::NotWorn && !Vr::OpenXrGetController(1).connected; }));
+	CHECK(Within(3000, [&] { return Vr::HeadsetNow() == Vr::HeadsetState::NotWorn && !Vr::ReadController(1).connected; }));
 	app.session.Disconnect();
-	CHECK(Within(5000, [&] { return !Vr::OpenXrConnected() && Vr::OpenXrHeadsetState() == Vr::HeadsetState::Absent; }));
+	CHECK(Within(5000, [&] { return !Vr::HeadsetThere() && Vr::HeadsetNow() == Vr::HeadsetState::Absent; }));
 	// The title goes on in VR while nobody is there, and ends.
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	Link::Stop();
@@ -1032,7 +1032,7 @@ void ThePads(Gpu& gpu) {
 	// The title opens the Sense controllers: they are those, and nobody's ordinary pad.
 	CHECK(Controller::PadOpen(user, 3, 0, nullptr) > 0 && Controller::PadOpen(user, 4, 0, nullptr) > 0);
 	hands.Set(PadButton::North, true);
-	CHECK(with([] { return Vr::OpenXrGetController(0).secondary || Vr::OpenXrGetController(1).secondary; }));
+	CHECK(with([] { return Vr::ReadController(0).secondary || Vr::ReadController(1).secondary; }));
 	CHECK(!with([] { return Pad(1).connected || Pad(1).buttons != 0; }, 100));
 	CHECK(Controller::PadPlayer(Controller::HeadsetPadId()) == 0);
 	app.session.Disconnect();

@@ -73,7 +73,7 @@ HeadsetOverlay::HeadsetOverlay(Graphics::GraphicContext& graphics, Link::Host& l
 
 // Whether the present thread still draws an overlay, and the player wants the headset if it goes to one.
 bool HeadsetOverlay::Showing() const {
-	return (OpenXrSwitchedOn() || !m_end->InRoom()) && (Graphics::GetSystemOverlayVisualState().active || Graphics::PerformanceOverlayEnabled());
+	return (HeadsetSwitchedOn() || !m_end->InRoom()) && (Graphics::GetSystemOverlayVisualState().active || Graphics::PerformanceOverlayEnabled());
 }
 
 void HeadsetOverlay::Stop() {

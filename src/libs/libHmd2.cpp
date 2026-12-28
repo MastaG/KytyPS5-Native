@@ -244,7 +244,7 @@ static int32_t KYTY_SYSV_ABI Hmd2GetDeviceInformation(SceHmd2DeviceInformation* 
 	if (!g_initialized.load()) {
 		return ERROR_NOT_INITIALIZED;
 	}
-	const auto headset = Vr::OpenXrHeadsetState();
+	const auto headset = Vr::HeadsetNow();
 	// Titles ask this all the time and change between the TV and the headset by it: said when the answer changes.
 	static std::atomic<int> told {-1};
 	if (told.exchange(static_cast<int>(headset)) != static_cast<int>(headset)) {
@@ -253,7 +253,7 @@ static int32_t KYTY_SYSV_ABI Hmd2GetDeviceInformation(SceHmd2DeviceInformation* 
 	if (headset != Vr::HeadsetState::Absent) {
 		// READY; the lens separation and the field of view are the headset's (vrInput.h).
 		info->hmuMount               = headset == Vr::HeadsetState::Worn ? 1 : 0;
-		info->lensSeparationDistance = static_cast<uint8_t>(std::lround(Vr::OpenXrGetOptics().eye_offset_m * 2000.0f));
+		info->lensSeparationDistance = static_cast<uint8_t>(std::lround(Vr::ReadOptics().eye_offset_m * 2000.0f));
 		// Headset characteristics: 4000x2040 panel and 2 m virtual image distance.
 		info->deviceInfo.panelResolution = {PANEL_WIDTH, PANEL_HEIGHT};
 		info->virtualImageDistance       = 2.0f;
@@ -281,7 +281,7 @@ static int32_t KYTY_SYSV_ABI Hmd2GetFieldOfViewWithoutHandle(SceHmd2FieldOfView*
 	if (fov == nullptr) {
 		return ERROR_PARAMETER_NULL;
 	}
-	const auto optics = Vr::OpenXrGetOptics();
+	const auto optics = Vr::ReadOptics();
 	*fov              = {optics.out, optics.in, optics.top, optics.bottom};
 	LOGF("Hmd2: FOV tangents out=%f in=%f top=%f bottom=%f\n", fov->tanOut, fov->tanIn,
 	     fov->tanTop, fov->tanBottom);
@@ -329,7 +329,7 @@ Hmd2ReprojectionInitialize(const SceHmd2ReprojectionInitializeParam* param, void
 static void LeaveVrMode(ReprojectionState& state) {
 	if (state.output_mode.exchange(0) != 0) {
 		std::fprintf(stderr, "Hmd2: VR mode off\n");
-		Vr::OpenXrShowNothing();
+		Vr::HeadsetShowsNothing();
 	}
 }
 
@@ -375,7 +375,7 @@ static int32_t KYTY_SYSV_ABI Hmd2ReprojectionEnableVrMode(uint64_t output_mode) 
 	if (output_mode != OUTPUT_MODE_89_91HZ && output_mode != OUTPUT_MODE_119_88HZ) {
 		return VideoOut::VIDEO_OUT_ERROR_INVALID_VALUE;
 	}
-	if (Vr::OpenXrHeadsetState() == Vr::HeadsetState::Absent) { // (as sceHmd2GetDeviceInformation says)
+	if (Vr::HeadsetNow() == Vr::HeadsetState::Absent) { // (as sceHmd2GetDeviceInformation says)
 		return VideoOut::VIDEO_OUT_ERROR_NO_DEVICE;
 	}
 	uint64_t expected = 0;
@@ -752,7 +752,7 @@ static int32_t GazeResult(const SceHmd2GazeGetResultParam* param, Result* result
 	result->status        = GAZE_TRACKING_STATUS_DISABLE;
 	result->gazeDirection = {0.0f, 0.0f,
 	                         -1.0f}; // The display center; +z points away from the lens.
-	if (const auto gaze = Vr::OpenXrGetGaze(); Config::VrEnabled() && gaze.valid) {
+	if (const auto gaze = Vr::ReadGaze(); Config::VrEnabled() && gaze.valid) {
 		result->status        = GAZE_TRACKING_STATUS_ENABLE;
 		result->gazeDirection = {gaze.direction[0], gaze.direction[1], gaze.direction[2]};
 		if constexpr (std::is_same_v<Result, SceHmd2GazeResult>) {

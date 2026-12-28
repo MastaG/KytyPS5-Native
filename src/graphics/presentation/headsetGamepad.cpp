@@ -19,12 +19,12 @@ namespace {
 class HeadsetGamepad final: public Controller::FarPad {
 public:
 	Controller::FarPadState Look() override {
-		VrControllerInput hands[2] {OpenXrGetController(0), OpenXrGetController(1)};
-		return m_hands.Step(HeadsetNowMs(), hands, Controller::HeadsetPadsHeld(), OpenXrOverlayAllowed());
+		VrControllerInput hands[2] {ReadController(0), ReadController(1)};
+		return m_hands.Step(HeadsetNowMs(), hands, Controller::HeadsetPadsHeld(), HeadsetHasMenu());
 	}
 	void Motors(uint16_t low, uint16_t high) override {
-		OpenXrVibrateHand(0, static_cast<float>(low) / 65535.0f);
-		OpenXrVibrateHand(1, static_cast<float>(high) / 65535.0f);
+		VibrateHand(0, static_cast<float>(low) / 65535.0f);
+		VibrateHand(1, static_cast<float>(high) / 65535.0f);
 	}
 
 	[[nodiscard]] Facts Now() const override {
@@ -54,7 +54,7 @@ public:
 		}
 		const auto left  = m_shapers[0].Add(stereo.data(), stereo.size() / 2, 2, static_cast<float>(rate));
 		const auto right = m_shapers[1].Add(stereo.data() + 1, stereo.size() / 2, 2, static_cast<float>(rate));
-		OpenXrVibrateSound({left.strength, left.hz}, {right.strength, right.hz});
+		VibrateSound({left.strength, left.hz}, {right.strength, right.hz});
 		return true;
 	}
 

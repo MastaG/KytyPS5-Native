@@ -147,24 +147,24 @@ namespace Libs::Vr {
 VrControllerInput headset_hands[2];
 float             headset_shake[2] {};
 uint64_t          headset_stalls = 0; // the link stalls: when the last state came
-VrControllerInput OpenXrGetController(int hand) {
+VrControllerInput ReadController(int hand) {
 	auto in  = headset_hands[hand];
 	in.at_ms = headset_stalls != 0 ? headset_stalls : now;
 	return in;
 }
-void OpenXrVibrateHand(int hand, float strength) {
+void VibrateHand(int hand, float strength) {
 	headset_shake[hand] = strength;
 }
 bool headset_vibrates = false;
-bool OpenXrVibrates() {
+bool HeadsetVibrates() {
 	return headset_vibrates;
 }
 HeadsetState headset_state = HeadsetState::Absent;
-HeadsetState OpenXrHeadsetState() {
+HeadsetState HeadsetNow() {
 	return headset_state;
 }
 bool overlay_allowed = true;
-bool OpenXrOverlayAllowed() {
+bool HeadsetHasMenu() {
 	return overlay_allowed;
 }
 } // namespace Libs::Vr

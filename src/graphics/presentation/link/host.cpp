@@ -223,7 +223,7 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	Vr::g_link_revision++;
 	m_pictures.Open(status.connection, app, status.agreed);
 	{
-		std::shared_ptr<Vr::HeadsetOverlay> overlay = m_settings.menu && (!app.head || Vr::OpenXrOverlayAllowed()) ? std::make_shared<Vr::HeadsetOverlay>(m_graphics, std::make_unique<OverlayEnd>(m_session, app.head)) : nullptr;
+		std::shared_ptr<Vr::HeadsetOverlay> overlay = m_settings.menu && (!app.head || Vr::HeadsetHasMenu()) ? std::make_shared<Vr::HeadsetOverlay>(m_graphics, std::make_unique<OverlayEnd>(m_session, app.head)) : nullptr;
 		std::unique_ptr<Pads>               pads = std::make_unique<Pads>(m_session.Pads(), app.head, m_settings.pads);
 		std::lock_guard                     lock(m_parts_mutex);
 		m_overlay = std::move(overlay);
