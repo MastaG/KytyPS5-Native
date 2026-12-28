@@ -9,8 +9,9 @@ namespace Libs::Link {
 
 namespace {
 
-constexpr const char* LIBRARY      = "libpyrowave-shared.so.1";
-constexpr int         COARSE_BANDS = 3; // the coarsest parts of a picture: they go out twice
+constexpr const char* LIBRARY = "libpyrowave-shared.so.1";
+
+constexpr int COARSE_BANDS = 3; // the coarsest parts of a picture: they go out twice
 
 std::string BesideTheEmulator() {
 	char       self[4096];

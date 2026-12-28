@@ -258,8 +258,9 @@ grep -q headset "$f" && echo yes || echo no
             main.shutil.which = saved
 
     def test_the_codec_has_the_emulators_name(self):
-        with open(os.path.join(HERE, "..", "..", "src", "graphics", "presentation", "headsetLinkHost.cpp"), encoding="utf-8") as f:
-            self.assertIn('LIBRARY = "%s"' % main.KYTYLINK_LIBRARY, f.read())
+        for name in (("headsetLinkHost.cpp",), ("link", "coder.cpp")):
+            with open(os.path.join(HERE, "..", "..", "src", "graphics", "presentation", *name), encoding="utf-8") as f:
+                self.assertIn('LIBRARY = "%s"' % main.KYTYLINK_LIBRARY, f.read())
 
     def test_a_link_of_the_env_file_counts_without_kytylink(self):
         os.makedirs(main.ENV_DIR)
