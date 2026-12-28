@@ -30,6 +30,7 @@
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vblankStamp.h"
 #include "graphics/presentation/headsetPanels.h"
+#include "graphics/presentation/link/link.h"
 #include "graphics/presentation/openxrHeadset.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenSetting.h"
@@ -1839,7 +1840,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 				             presented ? 1 : 0, presented ? submit : 0.0, presented ? ready : 0.0);
 			}
 			m_vrr_skip_serial = for_flip && !presented ? m_flip_queue.VrrSerial() : ~uint64_t {0};
-			if (!presented && m_presenter.NeedsSystemOverlayRefresh() && OverlayFrameReady()) {
+			if (!presented && (m_presenter.NeedsSystemOverlayRefresh() || Link::AsksForScreen()) && OverlayFrameReady()) {
 				if (!m_presenter.PresentLastFrame()) {
 					m_presenter.Present(m_presenter.PrepareBlankFrame(width, height, true));
 				}
@@ -1876,7 +1877,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 		const FixedVblank      vblank = VblankAt(std::chrono::duration<double>(frame_begin.time_since_epoch()).count(), std::chrono::duration<double>(period).count(), refreshes,
 		                                         Vrr::PictureHz(), known ? &display : nullptr, Vrr::ByDisplay());
 		bool presented = AtFixedVblank(m_presenter, vblank, [this] { return m_flip_queue.Flip(); });
-		if (!presented && m_presenter.NeedsSystemOverlayRefresh() && OverlayFrameReady()) {
+		if (!presented && (m_presenter.NeedsSystemOverlayRefresh() || Link::AsksForScreen()) && OverlayFrameReady()) {
 			if (!m_presenter.PresentLastFrame()) {
 				m_presenter.Present(m_presenter.PrepareBlankFrame(width, height, true));
 			}
@@ -1994,7 +1995,7 @@ bool VideoOutDriver::Impl::OverlayFrameReady() {
 	}
 	auto&               main    = m_video_out_ctx[1]; // VIDEO_OUT_BUSES[0], the main bus
 	const double        now     = DirectNow();
-	const bool          overlay = Graphics::GetSystemOverlayVisualState().active;
+	const bool          overlay = Graphics::GetSystemOverlayVisualState().active || Link::AsksForScreen();
 	uint64_t            serial  = 0;
 	bool                direct  = false;
 	Graphics::ImageInfo info;
@@ -2968,14 +2969,14 @@ void FlipQueue::MaybeClearLabelLocked(VideoOutConfig& cfg, int index, uint64_t e
 	std::atomic_ref<uint64_t>(cfg.labels[index]).store(0, std::memory_order_release);
 }
 
-// Whether the system overlay or a debug path needs Kyty's presenter for this flip. On the PS5 the
+// Whether the system overlay, an app of KytyLink's or a debug path needs Kyty's presenter for this flip. On the PS5 the
 // system software draws its UI on a display plane of its own; here Kyty's presenter draws it into
 // the frame, so while it is visible the frame is a Vulkan copy.
 static bool DirectBlockedByHost(Graphics::Presenter& presenter) {
 	// DirectPresentWanted() is false too while a flip dump is wanted (KYTY_NATIVE_GPU_DUMP_FLIPS, a
 	// pending "dump N" on the control socket): dumps run in ShadowOnFlip, at the Vulkan path's preparation.
 	return !Graphics::NativeGpu::DirectPresentWanted() || Graphics::GetSystemOverlayVisualState().active ||
-	       Graphics::PerformanceOverlayEnabled() || presenter.HdrSwapchainEverUsed();
+	       Graphics::PerformanceOverlayEnabled() || presenter.HdrSwapchainEverUsed() || Link::TakesScreen();
 }
 
 bool FlipQueue::TryDirect(uint64_t request_id, bool complete_follows) {

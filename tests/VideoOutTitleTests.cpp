@@ -289,6 +289,11 @@ void         OpenXrPictureHead(const std::optional<HeadReading>&, const std::opt
 void         OpenXrQueueBlack(Graphics::CommandBuffer&) { g_black++; }
 void         OpenXrShowNothing() {}
 } // namespace Libs::Vr
+namespace Libs::Link {
+bool g_asks = false; // an app of KytyLink's has not got the last picture
+bool TakesScreen() { return g_asks; }
+bool AsksForScreen() { return g_asks; }
+} // namespace Libs::Link
 namespace Libs::Graphics {
 void TileGetTextureTotalSize(Prospero::BufferFormat, uint32_t width, uint32_t height, uint32_t, uint32_t, Prospero::TileMode, bool, TileSizeAlign& total) { total.size = width * height * 4; }
 bool PerformanceOverlayEnabled() noexcept { return false; }
@@ -358,7 +363,8 @@ void Presenter::Present(std::span<const Layer> layers) {
 	if (g->slow != 0 && g->Refresh(g->shown.back()) % 2 != 0 && ++g->between % g->slow == 0) Pass(22 * kMs);
 	delete layers[0].frame; // (it is the presenter's from now on: ASan sees who touches it after this)
 }
-bool             Presenter::PresentLastFrame() { return true; }
+int              g_once_more = 0; // so often was the last frame drawn again
+bool             Presenter::PresentLastFrame() { return ++g_once_more != 0; }
 bool             Presenter::IsHdrSupported() const noexcept { return false; }
 bool             Presenter::NeedsSystemOverlayRefresh() const noexcept { return false; }
 RenderContext&   Presenter::Renderer() const noexcept { return *reinterpret_cast<RenderContext*>(g_nothing); }
@@ -1153,6 +1159,22 @@ int main() {
 		on_screen += static_cast<int>(paced.shown.size() - before.shown.size());
 	}
 	CHECK(on_screen > 5);
+	// A title that stands still for a while: an app that asks for its picture gets the last one again, and neither the title nor its frames notice.
+	{
+		const World rests {.cost = Even(9), .waiting = 1, .rest = {{100, 500.0}}};
+		for (const PaceMode mode: {PaceMode::Midway, PaceMode::Off}) {
+			g_case             = "an app asks";
+			const World plain  = Play(rests, mode);
+			CHECK(Graphics::g_once_more == 0);
+			Libs::Link::g_asks = true;
+			const World asked  = Play(rests, mode);
+			Libs::Link::g_asks = false;
+			SameTold("an app asks", asked, plain);
+			const int again = std::exchange(Graphics::g_once_more, 0);
+			std::printf("an app asks: %zu frames, without it %zu, the last one drawn again %d times\n", asked.shown.size(), plain.shown.size(), again);
+			CHECK(asked.shown.size() == plain.shown.size() && again >= 25);
+		}
+	}
 	VrrFollowsTheFrames();
 	VrrAndTheLimit();
 	VrrComesAndGoes();
