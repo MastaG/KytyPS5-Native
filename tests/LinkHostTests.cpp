@@ -4,7 +4,8 @@
 // graphics card, the same is tried with that. Without a device that shares its memory it says that it is skipped, and does not pass.
 //
 // "link_host_tests serve [seconds]" is a title of four coloured fields for any app of KytyLink's, on this or another machine, with the switches of the environment and the
-// secret file (docs/KYTYLINK.md): it says where it listens and waits. It wants PyroWave's own library beside it.
+// secret file (docs/KYTYLINK.md): it says where it listens and waits. It wants PyroWave's own library beside it. "watch" is
+// the other end of a real title: Watch, below.
 #include "LinkStandInCodec.h"
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
@@ -42,6 +43,8 @@
 
 #include <SDL3/SDL.h>
 #include <algorithm>
+#include <sstream>
+#include <fstream>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -401,6 +404,26 @@ public:
 			return true;
 		}
 		return false;
+	}
+	// Unpacked, into a file that every viewer reads.
+	void Save(const KytyLink::PictureToShow& p, const std::string& file) {
+		facts = p.facts;
+		Unpack(p);
+		std::vector<uint8_t> rgb;
+		rgb.reserve(size_t {facts.coded_width} * facts.coded_height * 3);
+		for (uint32_t y = 0; y < facts.coded_height; y++) {
+			for (uint32_t x = 0; x < facts.coded_width; x++) {
+				const auto c = At(x, y);
+				for (size_t i = 0; i < 3; i++) {
+					rgb.push_back(static_cast<uint8_t>(std::clamp(c[i], 0.0f, 1.0f) * 255.0f + 0.5f));
+				}
+			}
+		}
+		if (std::FILE* to = std::fopen(file.c_str(), "wb"); to != nullptr) {
+			std::fprintf(to, "P6 %u %u 255\n", facts.coded_width, facts.coded_height);
+			(void)std::fwrite(rgb.data(), 1, rgb.size(), to);
+			std::fclose(to);
+		}
 	}
 	// Until one is as it should be.
 	bool Until(const std::function<bool()>& is, int ms = 8000) {
@@ -1193,6 +1216,140 @@ uint16_t FreePort() {
 	return ntohs(at.sin_port);
 }
 
+// "link_host_tests watch SECONDS FOLDER [EVERY [eyes]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
+// second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little.
+int Watch(int seconds, const std::string& folder, int every, bool eyes) {
+	App app;
+	app.can = {.width = eyes ? 0u : 1920u, .height = eyes ? 0u : 1080u, .two_eyes = eyes}; // (a headset takes the title's own size)
+	if (eyes) {
+		app.session.HasHeadset(true);
+	}
+	app.Connect();
+	std::atomic_bool talks {eyes};
+	std::thread      talker([&] {
+        KytyLink::HeadsetState state {.worn = true, .head = KytyLink::Pose {}, .gaze = std::array {0.0f, 0.0f, -1.0f}, .lenses = KytyLink::Lenses {1.2f, 0.9f, 1.1f, 1.1f, 0.032f}};
+        while (talks) {
+            const float turn    = 0.1f * std::sin(static_cast<float>(NowUs() % 10000000) * 6.2831853e-7f); // to each side in ten seconds
+            state.head          = KytyLink::Pose {};
+            state.head->orientation[1] = std::sin(turn / 2);
+            state.head->orientation[3] = std::cos(turn / 2);
+            state.hands         = {KytyLink::Pose {.position = {-0.2f, -0.3f, -0.4f}}, KytyLink::Pose {.position = {0.2f, -0.3f, -0.4f}}};
+            state.number++;
+            app.session.Headset(state);
+            std::this_thread::sleep_for(std::chrono::microseconds(11111));
+        }
+    });
+	// What is written into FOLDER/press while it runs, a line each: a button of a DualSense, or after "h:" of the headset's controllers, held for some ms; or "save".
+	auto&                 pads = app.session.Pads();
+	std::atomic_bool      save {false};
+	KytyLink::PadDescription sense {.pad = 0, .maker = 0x054c, .product = 0x0ce6, .type = SDL_GAMEPAD_TYPE_PS5, .can = KytyLink::PAD_TOUCHPAD | KytyLink::PAD_GYRO | KytyLink::PAD_HAPTICS};
+	std::strcpy(sense.name.data(), "DualSense");
+	KytyLink::PadDescription hands {.pad = 3, .can = KytyLink::PAD_HAPTICS};
+	std::strcpy(hands.profile.data(), "/interaction_profiles/oculus/touch_controller");
+	std::atomic_bool presses {true};
+	std::thread      presser([&] {
+        static constexpr const char* NAMES[] = {"south", "east", "west", "north", "back", "guide", "start", "l3", "r3", "l1", "r1", "up", "down", "left", "right"};
+        KytyLink::PadState           state[2];
+        std::streamoff               read = 0;
+        uint32_t                     connection = 0;
+        while (presses) {
+            if (const uint32_t now = pads.Connection(); now != connection) { // (a new one knows no pad)
+                connection = now;
+                state[0] = state[1] = {};
+                pads.Describe(sense);
+                if (eyes) {
+                    pads.Describe(hands);
+                }
+            }
+            for (int i = 0; i < 2; i++) {
+                if (i == 0 || eyes) {
+                    pads.State(static_cast<uint8_t>(i * 3), state[i]);
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            std::ifstream file(folder + "/press");
+            file.seekg(read);
+            std::string line;
+            if (!file || !std::getline(file, line) || file.eof()) { // (a line that is not whole yet)
+                continue;
+            }
+            read = file.tellg();
+            std::istringstream words(line);
+            std::string        word;
+            int                ms = 100;
+            words >> word >> ms;
+            if (word == "save") {
+                save = true;
+                continue;
+            }
+            const size_t which = word.starts_with("h:") ? 1 : 0;
+            word               = word.substr(which * 2);
+            for (size_t b = 0; b < std::size(NAMES); b++) {
+                if (word == NAMES[b]) {
+                    for (const bool down: {true, false}) {
+                        state[which].Set(static_cast<KytyLink::PadButton>(b), down);
+                        pads.State(static_cast<uint8_t>(which * 3), state[which]);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(down ? ms : 50));
+                    }
+                }
+            }
+        }
+    });
+	const auto start = NowUs();
+	auto       draw  = start + static_cast<uint64_t>(every) * 1000000;
+	int        all = 0, saved = 0;
+	for (int second = 1; second <= seconds; second++) {
+		int      pictures = 0, holes = 0, sounds = 0;
+		size_t   bytes = 0;
+		uint64_t code_us = 0, code_most = 0, last = 0, gap = 0;
+		while (NowUs() < start + static_cast<uint64_t>(second) * 1000000) {
+			app.session.Player().Wait(NowUs() + 2000);
+			KytyLink::SoundToPlay piece;
+			while (app.session.Player().TakeSound(NowUs(), piece)) {
+				sounds++;
+			}
+			const auto* p = app.session.Player().TakePicture(NowUs(), NowUs() + 16000);
+			if (p == nullptr) {
+				continue;
+			}
+			const auto now = NowUs();
+			gap            = last != 0 ? std::max(gap, now - last) : gap;
+			last           = now;
+			pictures++;
+			holes += p->missing != 0;
+			code_us += p->facts.code_us;
+			code_most = std::max<uint64_t>(code_most, p->facts.code_us);
+			for (const auto& packet: p->packets) {
+				bytes += packet.size();
+			}
+			app.facts = p->facts;
+			if ((every != 0 && now >= draw) || save.exchange(false)) {
+				draw = now + static_cast<uint64_t>(every) * 1000000;
+				app.Save(*p, folder + "/" + std::to_string(second) + ".ppm");
+				saved++;
+				last = 0; // (that took its time)
+			}
+		}
+		all += pictures;
+		const auto status = app.session.Status();
+		const auto each   = static_cast<double>(std::max(pictures, 1));
+		std::printf("%d s: link %d problem %d, %d pictures (%d with holes), %ux%u flat %ux%u an eye %u+%u tables, %.1f Mbit/s, coding %.2f ms (most %.2f), longest gap %.1f ms, %d pieces of sound\n", second,
+		            static_cast<int>(status.link), static_cast<int>(status.problem), pictures, holes, app.facts.flat_width, app.facts.flat_height, app.facts.eye_width, app.facts.eye_height, app.facts.columns,
+		            app.facts.rows, static_cast<double>(bytes) * 8e-6, static_cast<double>(code_us) / each / 1000.0, static_cast<double>(code_most) / 1000.0, static_cast<double>(gap) / 1000.0, sounds);
+		std::fflush(stdout);
+		if (!app.IsConnected() && second % 15 == 0) { // (the title is still starting)
+			app.Connect();
+		}
+	}
+	talks = false;
+	presses = false;
+	presser.join();
+	talker.join();
+	std::printf("watched: %d pictures, %d saved\n", all, saved);
+	app.session.Disconnect();
+	return all != 0 ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -1208,6 +1365,9 @@ int main(int argc, char** argv) {
 		setenv("KYTY_KYTYLINK", "1", 1);
 		static Gpu gpu; // (the emulator's own threads have no end here)
 		std::_Exit(Serve(gpu, argc > 2 ? std::atoi(argv[2]) : 0));
+	}
+	if (argc > 3 && std::strcmp(argv[1], "watch") == 0) {
+		std::_Exit(Watch(std::atoi(argv[2]), argv[3], argc > 4 ? std::atoi(argv[4]) : 0, argc > 5 && std::strcmp(argv[5], "eyes") == 0));
 	}
 	const auto config = std::filesystem::temp_directory_path() / ("link-host-tests-" + std::to_string(getpid()));
 	setenv("KYTY_KYTYLINK", "1", 1);
