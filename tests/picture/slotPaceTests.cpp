@@ -207,7 +207,8 @@ PICTURE_TEST(GameHeldAtHalf) {
 		Does was   = Does::Makes;
 		for (int i = 0; i < 6000; i++) {
 			const Does does = play(h, 0.021, 0.021, 0.1);
-			tries += does == Does::Idle && was == Does::Makes ? 1 : 0;
+			CHECK(does != Does::Idle); // (a look that finds nothing is not told)
+			tries += does == Does::Looks && was == Does::Makes ? 1 : 0;
 			was = does;
 		}
 		CHECK(tries >= 4 && tries <= 8); // in ten minutes

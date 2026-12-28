@@ -40,7 +40,7 @@ std::string UpscalerRunning(const Fallback& f);
 std::string RunningName(const std::vector<Fallback>& all, RowKey k, const std::string& chosen);
 // The fallback that row `k` stands under, a failure before a pause; null: it runs as asked.
 const Fallback* FallbackOf(const std::vector<Fallback>& all, RowKey k);
-// The word beside the row's value, "paused", "idle", "starting" or "not running", and the line below it: why, for an upscaler what runs in its place too.
+// The word beside the row's value, "paused", "idle", "starting" or "not running", and the line below it, short: why, or what runs in its place.
 struct RowState {
 	std::string word, below;
 };

@@ -15,6 +15,7 @@ public:
 	enum class Does : unsigned char {
 		Makes, // pictures, and the game is held for them
 		Idle,  // the game fills the display by itself
+		Looks, // no pictures for a moment, and nothing is held: whether it would. No word to the player
 	};
 	// A game is not held longer than this for a frame: a display that takes fewer than 40 pictures a second would leave it less than 20.
 	static constexpr double kLongest = 1.0 / 20;
@@ -28,6 +29,7 @@ public:
 	// go to see, after kWait, and after twice as long each time that it still falls short.
 	static constexpr double kMayReach = 1.35;
 	static constexpr double kWait = 10, kLongestWait = 160;
+	static constexpr double kLook = 1; // ... which takes no longer than this
 
 	// Whether two pictures a frame have a place.
 	[[nodiscard]] static bool Fits(double shortest) { return 2 * shortest < kLongest + 1e-6; }
@@ -39,7 +41,7 @@ public:
 			shortest_ = shortest;
 		}
 		const double before = std::exchange(at_[flips_++ % at_.size()], now); // (the mean of the last thirty: at a fixed rate the flips come by whole vblanks)
-		if (flips_ <= at_.size() || shortest <= 0) return does_;
+		if (flips_ <= at_.size() || shortest <= 0) return looks_ ? Does::Looks : does_;
 		const double own = (now - before) / static_cast<double>(at_.size()) / shortest;
 		if (!known_) {
 			Now(own < kFallsShort ? Does::Idle : Does::Makes, now); // (as when it was let go to see)
@@ -52,9 +54,13 @@ public:
 		} else {
 			const bool held = Frame(shortest) > 0;
 			row_            = (held ? work > 0 && work < kMayReach * shortest : own < kReaches) ? row_ + 1 : 0;
-			if (row_ >= kFlips && (!held || now - since_ >= wait_)) Now(Does::Idle, now);
+			if (row_ >= kFlips && (!held || now - since_ >= wait_)) {
+				Now(Does::Idle, now);
+				looks_ = held;
+			}
 		}
-		return does_;
+		if (does_ == Does::Makes || now - since_ > kLook) looks_ = false;
+		return looks_ ? Does::Looks : does_;
 	}
 
 	void Made() { // a picture, for this flip
@@ -77,6 +83,7 @@ private:
 	}
 
 	Does   does_     = Does::Makes;
+	bool   looks_    = false;
 	bool   known_    = false; // it was decided; before that pictures are made, and nothing is held
 	double since_    = 0;
 	int    row_      = 0;

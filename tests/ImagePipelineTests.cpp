@@ -1212,7 +1212,7 @@ void FallbackRevert() {
 	const Fallback off {"framegen", "MAKO FG (2x)", "Off", "it could not start", "kyty"}, memory {"framegen_pause", "MAKO FG (2x)", "paused", "too little memory", "kyty", true};
 	const Fallback other {"framegen_cadence", "FSR 3.1.4 FG (2x)", "FSR 3.1.4 FG (dynamic 60)", "why", "kyty"}, hud {"framegen_hud", "", "The HUD moves", "why", "kyty"};
 	CHECK(is(room, "paused", "Frame limit 30") && is(memory, "paused", "Too little memory") && is(off, "not running", "It could not start"));
-	CHECK(is(up, "paused", "Game's own: it finds no 3D scene") && is(starts, "starting", "Game's own") && is(other, "not running", "FSR 3.1.4 FG (dynamic 60): why"));
+	CHECK(is(up, "paused", "Game's own") && is(starts, "starting", "Game's own") && is(other, "not running", "FSR 3.1.4 FG (dynamic 60)"));
 	using Marks = std::vector<OverlayMark>;
 	CHECK(OverlayMarks({}).empty() && OverlayMarks({hud}).empty() && OverlayMarks({{"output", "1440p", "4K", "why", "kyty"}}).empty());
 	CHECK(OverlayMarks({room}) == Marks {{"FG paused"}} && OverlayMarks({memory, off}) == Marks {{"FG off"}} && OverlayMarks({other}) == Marks {{"FSR 3.1.4 FG (dynamic 60)"}});

@@ -100,7 +100,7 @@ RowState RowStateOf(const Fallback& f) {
 	const bool instead = f.running != "paused" && f.running != "Off" && f.running != kFrameGenIdle;
 	RowState   s;
 	s.word  = FallbackLasting(f) ? "not running" : f.why.empty() ? "starting" : f.running == kFrameGenIdle ? kFrameGenIdle : "paused";
-	s.below = instead ? f.running + (f.why.empty() ? "" : ": " + f.why) : f.why;
+	s.below = instead ? f.running : f.why; // (the page's head has the whole sentence)
 	if (!s.below.empty() && s.below[0] >= 'a' && s.below[0] <= 'z') s.below[0] = static_cast<char>(s.below[0] - 'a' + 'A');
 	return s;
 }

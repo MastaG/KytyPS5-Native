@@ -68,6 +68,7 @@ private:
 	double                           m_held = 0; // as told
 	Picture::FrameGen::RoomForTwo    m_room; // without the hold
 	FrameGenHost::Room               m_told = FrameGenHost::Room::There;
+	bool                             m_makes = true; // pictures, since the last flip
 	double                           m_none_for = 0; // ... the display's shortest frame that there is none for
 	double                           m_shortest       = 0;
 	Frame*                           m_real           = nullptr; // while m_cadence.HoldsReal()

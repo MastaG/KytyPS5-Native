@@ -4113,7 +4113,12 @@ int VideoOutDriver::SubmitEopFlip(int handle, int index, int flip_mode, int64_t 
 		           ? static_cast<size_t>(std::strtoul(v, nullptr, 10))
 		           : size_t {0};
 	}();
-	size_t capacity = wait_for_slot && s_depth != 0 ? s_depth : VIDEO_OUT_FLIP_QUEUE_CAPACITY;
+	// While frame generation at 2x holds the game (FrameGen::GameHeld) it waits here as well: a game that is faster than its flips would have two finished
+	// frames in line, and the player's input that much later on the screen (PPSA38500 at 30 of a possible 43: 60 ms).
+	size_t capacity = !wait_for_slot                       ? VIDEO_OUT_FLIP_QUEUE_CAPACITY
+	                  : s_depth != 0                       ? s_depth
+	                  : Graphics::FrameGen::GameHeld() > 0 ? VIDEO_OUT_FLIP_QUEUE_SUBMIT_DEPTH
+	                                                       : VIDEO_OUT_FLIP_QUEUE_CAPACITY;
 	for (;;) {
 		uint64_t  request_id = 0;
 		const int result     = ReserveFlipRequest(*m_impl, handle, index, flip_mode, flip_arg,

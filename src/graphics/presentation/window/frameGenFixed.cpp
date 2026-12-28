@@ -77,11 +77,12 @@ void FixedFrameGen::TellHold() {
 bool FixedFrameGen::Room() {
 	using Told = FrameGenHost::Room;
 	using Picture::FrameGen::GameHold;
-	Told room = Told::There;
+	Told room  = Told::There;
+	bool looks = false;
 	if (Holds()) {
-		room   = m_hold.Flip(m_pace.LastFlip(), m_shortest, m_common.host.work()) == GameHold::Does::Idle ? Told::Full
-		         : GameHold::Fits(m_shortest)                                                                                ? Told::There
-		                                                                                                                      : Told::None;
+		const auto does = m_hold.Flip(m_pace.LastFlip(), m_shortest, m_common.host.work());
+		looks           = does == GameHold::Does::Looks;
+		room            = does == GameHold::Does::Idle ? Told::Full : GameHold::Fits(m_shortest) ? Told::There : Told::None;
 		m_room = {};
 	} else if (m_common.host.pace.On()) {
 		const double shortest = m_follows ? m_shortest : std::max(m_shortest, m_slots.Refresh()); // (a slot can be shorter: gamescope's frame limit)
@@ -90,8 +91,9 @@ bool FixedFrameGen::Room() {
 	const bool other = m_shortest != std::exchange(m_none_for, m_shortest);
 	const Told was   = std::exchange(m_told, room);
 	if (room != was || (room != Told::There && other)) m_common.host.room(room); // (another frame limit: the reason names it)
-	if ((room == Told::There) != (was == Told::There)) ResetGenerators();        // (what they have is of a frame long ago when they go on)
-	return room == Told::There;
+	const bool makes = room == Told::There && !looks;
+	if (makes != std::exchange(m_makes, makes)) ResetGenerators(); // (what they have is of a frame long ago when they go on)
+	return makes;
 }
 
 void FixedFrameGen::Another() {
@@ -106,8 +108,9 @@ void FixedFrameGen::ResetGenerators() {
 
 void FixedFrameGen::Rest() {
 	if (std::exchange(m_told, FrameGenHost::Room::There) != FrameGenHost::Room::There) m_common.host.room(FrameGenHost::Room::There);
-	m_room = {};
-	m_hold = {};
+	m_room  = {};
+	m_hold  = {};
+	m_makes = true;
 	TellHold();
 }
 

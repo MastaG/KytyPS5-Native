@@ -393,9 +393,9 @@ void FrameLimit() {
 		CHECK(play(fast, 2000) == (std::pair {FrameGenHost::Room::Full, 1}));
 		CHECK(play([](int i) { return i < 700 ? 1.0 / 70 : 1.0 / 40; }, 1400) == (std::pair {FrameGenHost::Room::There, 2}));
 		CHECK(play([](int) { return 1.0 / 40; }, 4000).second == 0);                                  // 25 ms: it is never let go
-		const int tries = play([](int) { return 1.0 / 48; }, 6000).second;                           // 21 ms, for more than three minutes
-		CHECK(tries >= 2 && tries <= 12);
-		CHECK(play([](int i) { return i % 2 == 0 ? 1.0 / 62 : 1.0 / 48; }, 6000).second <= 14);     // near the edge
+		CHECK(play([](int) { return 1.0 / 48; }, 6000).second == 0); // 21 ms, for more than three minutes: let go to see now and then, and nobody is told
+		CHECK(g.holds >= 5 && g.holds <= 13);
+		CHECK(play([](int i) { return i % 2 == 0 ? 1.0 / 62 : 1.0 / 48; }, 6000).second <= 2);     // near the edge
 	}
 	// What makes no pictures is not held: a menu, a film. And it is again when they are back.
 	for (const bool vrr: {true, false}) {

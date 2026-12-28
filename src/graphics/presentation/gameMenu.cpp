@@ -845,7 +845,7 @@ std::vector<IP::Fallback> FallbacksNow() {
 }
 
 // `staged` false: without the staged choices, which may never be applied (the plan file).
-V2Image V2ImageNow(bool staged = true) {
+V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with what runs instead only while the game shows no scene
 	using namespace NativeUpscaler;
 	V2Image          im;
 	const RrView     v    = RrViewNow();
@@ -988,7 +988,7 @@ V2Image V2ImageNow(bool staged = true) {
 	}
 	im.plan_run           = IP::Resolve(c, im.run, im.disp, room);
 	auto fallbacks        = FallbacksNow();
-	if (!staged) std::erase_if(fallbacks, IP::BetweenScenes); // (the plan file: what this run was like)
+	if (!between) std::erase_if(fallbacks, IP::BetweenScenes); // (the plan file: what this run was like)
 	im.plan_now.fallbacks = im.plan.fallbacks = im.plan_run.fallbacks = std::move(fallbacks);
 	const auto& instead   = im.plan_run.fallbacks;
 	im.run.hlx_vulkan     = IP::HlxVulkanAsked() && std::none_of(instead.begin(), instead.end(), [](const auto& f) { return f.row == "hlx_backend"; });
@@ -5110,9 +5110,10 @@ void PlanFileTick() {
 	const auto&       t  = RunningTitle();
 	const std::string to = PlanPath(t.id);
 	if (to.empty()) return;
-	const V2Image     im      = V2ImageNow(false);
+	const V2Image     im      = V2ImageNow(false, false);
 	{
-		std::string line = IP::PictureLine(im.plan_run, im.caps, im.run);
+		const V2Image    now  = V2ImageNow(false); // (this moment's: in the game's menu its own upscaler)
+		std::string      line = IP::PictureLine(now.plan_run, now.caps, now.run);
 		std::scoped_lock lock(g_picture_line_mutex);
 		g_picture_line = std::move(line);
 	}
