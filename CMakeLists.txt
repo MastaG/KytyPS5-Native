@@ -645,6 +645,10 @@ target_compile_definitions(pad_players_tests PRIVATE KYTY_PAD_PLAYERS_TESTS)
 target_link_libraries(pad_players_tests common fmt::fmt SDL3::SDL3-static nlohmann_json::nlohmann_json)
 target_include_directories(pad_players_tests PRIVATE ${inc_headers})
 
+add_executable(virtual_pad_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/VirtualPadTests.cpp" "${KYTY_SOURCE_DIR}/libs/virtualPad.cpp")
+target_link_libraries(virtual_pad_tests common fmt::fmt SDL3::SDL3-static)
+target_include_directories(virtual_pad_tests PRIVATE ${inc_headers})
+
 add_executable(host_input_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HostInputTests.cpp")
 target_link_libraries(host_input_tests common fmt::fmt SDL3::SDL3-static nlohmann_json::nlohmann_json)
 target_include_directories(host_input_tests PRIVATE ${inc_headers})
