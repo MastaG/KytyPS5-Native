@@ -1,8 +1,11 @@
 #include "graphics/presentation/link/coder.h"
 
+#include "common/logging/log.h"
+
 #include <algorithm>
 #include <dlfcn.h>
 #include <pyrowave/pyrowave.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace Libs::Link {
@@ -21,6 +24,14 @@ std::string BesideTheEmulator() {
 	}
 	const std::string path(self, static_cast<size_t>(length));
 	return path.substr(0, path.rfind('/') + 1) + LIBRARY;
+}
+
+// Why an image could not be made. For the player in `why`, with the number for the log.
+Coder::Made Failed(const char* what, vk::Result result, std::string& why) {
+	Log::WriteToConsoleAndLog(fmt::format("KytyLink: {}: Vulkan says {}\n", what, static_cast<int>(result)));
+	const bool memory = result == vk::Result::eErrorOutOfDeviceMemory || result == vk::Result::eErrorOutOfHostMemory || result == vk::Result::eErrorTooManyObjects;
+	why               = memory ? "No memory for the pictures" : "The pictures cannot be made";
+	return memory ? Coder::Made::NoRoom : Coder::Made::Cannot;
 }
 
 } // namespace
@@ -98,22 +109,25 @@ Coder::Made Coder::Make(uint32_t width, uint32_t height, const Images& images, s
 		(void)m->library.device_set_queue_type(m->device, VK_QUEUE_COMPUTE_BIT); // beside the title's work
 	}
 	const pyrowave_encoder_create_info create {m->device, static_cast<int>(width), static_cast<int>(height), PYROWAVE_CHROMA_SUBSAMPLING_420};
-	bool                               ok = true;
-	for (int i = 0; i < SLOTS && ok; i++) {
-		ok = MakeImage(i, width, height, *images[static_cast<size_t>(i)]);
+	Made                               made = Made::Yes;
+	for (int i = 0; i < SLOTS && made == Made::Yes; i++) {
+		made = MakeImage(i, width, height, *images[static_cast<size_t>(i)], why);
 	}
-	if (!ok || m->library.encoder_create(&create, &m->encoder) != PYROWAVE_SUCCESS) {
+	if (made == Made::Yes && m->library.encoder_create(&create, &m->encoder) != PYROWAVE_SUCCESS) {
 		m->encoder = nullptr;
-		why        = ok ? "No memory for the coder" : "No memory for the pictures";
+		why        = "No memory for the coder"; // (it has one word for all that fails there, and all that it does is to take memory)
+		made       = Made::NoRoom;
+	}
+	if (made != Made::Yes) {
 		Free(images);
-		return Made::NoRoom;
+		return made;
 	}
 	m->width  = width;
 	m->height = height;
 	return Made::Yes;
 }
 
-bool Coder::MakeImage(int slot, uint32_t width, uint32_t height, Graphics::VulkanImage& image) {
+Coder::Made Coder::MakeImage(int slot, uint32_t width, uint32_t height, Graphics::VulkanImage& image, std::string& why) {
 	const auto device = m_graphics.device;
 	auto&      s      = m->slots[static_cast<size_t>(slot)];
 	vk::ExternalMemoryImageCreateInfo external {};
@@ -131,9 +145,9 @@ bool Coder::MakeImage(int slot, uint32_t width, uint32_t height, Graphics::Vulka
 	info.usage = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eStorage;
 	VkImageCreateInfo theirs = static_cast<VkImageCreateInfo>(info);
 	theirs.pNext             = nullptr;
-	if (device.createImage(&info, nullptr, &image.image) != vk::Result::eSuccess) {
+	if (const auto result = device.createImage(&info, nullptr, &image.image); result != vk::Result::eSuccess) {
 		image.image = nullptr;
-		return false;
+		return Failed("no image", result, why);
 	}
 	image.format      = info.format;
 	image.extent      = info.extent;
@@ -156,21 +170,37 @@ bool Coder::MakeImage(int slot, uint32_t width, uint32_t height, Graphics::Vulka
 	}
 	int                    fd = -1;
 	vk::MemoryGetFdInfoKHR get {};
-	if (allocate.memoryTypeIndex == VK_MAX_MEMORY_TYPES || device.allocateMemory(&allocate, nullptr, &s.memory) != vk::Result::eSuccess) {
+	if (allocate.memoryTypeIndex == VK_MAX_MEMORY_TYPES) {
+		return Failed("no kind of memory for an image", vk::Result::eErrorFeatureNotPresent, why);
+	}
+	if (const auto result = device.allocateMemory(&allocate, nullptr, &s.memory); result != vk::Result::eSuccess) {
 		s.memory = nullptr;
-		return false;
+		return Failed("no memory for an image", result, why);
 	}
 	get.memory     = s.memory;
 	get.handleType = vk::ExternalMemoryHandleTypeFlagBits::eOpaqueFd;
-	if (device.bindImageMemory(image.image, s.memory, 0) != vk::Result::eSuccess || device.getMemoryFdKHR(&get, &fd) != vk::Result::eSuccess) {
-		return false;
+	auto result = device.bindImageMemory(image.image, s.memory, 0);
+	if (result == vk::Result::eSuccess) {
+		result = device.getMemoryFdKHR(&get, &fd);
 	}
+	if (result != vk::Result::eSuccess) {
+		return Failed("an image cannot be shared", result, why);
+	}
+	struct stat file {}, now {};
+	const bool  known = fstat(fd, &file) == 0;
 	const pyrowave_image_create_info create {m->device, static_cast<pyrowave_os_handle>(fd), VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, &theirs};
-	if (m->library.image_create(&create, &s.shared) != PYROWAVE_SUCCESS) { // (it takes the descriptor)
+	if (const auto said = m->library.image_create(&create, &s.shared); said != PYROWAVE_SUCCESS) {
 		s.shared = nullptr;
-		return false;
+		// With success the descriptor is its. pyrowave.h does not say whose it is otherwise, and there is one error for all: mostly Vulkan has not taken it, and it is still ours. If
+		// it failed after that it is closed, and the number may be another thread's by now. So: only if it is still the same file.
+		if (known && fstat(fd, &now) == 0 && now.st_dev == file.st_dev && now.st_ino == file.st_ino) {
+			close(fd);
+		}
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: PyroWave does not take an image of {}x{}: {}\n", width, height, static_cast<int>(said)));
+		why = "PyroWave takes no pictures"; // (not the memory: it is there already, and shared)
+		return Made::Cannot;
 	}
-	return true;
+	return Made::Yes;
 }
 
 bool Coder::Code(int slot, uint32_t bytes, uint32_t most_packet, KytyLink::CoderOutput& out) {

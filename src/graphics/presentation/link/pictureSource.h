@@ -74,7 +74,7 @@ private:
 	};
 
 	[[nodiscard]] bool EyesNow() const;
-	void               Say(); // what is offered has changed
+	void               Say(); // what is offered has changed. Not with m_mutex or m_offer_mutex
 	Slot*              Take(const KytyLink::PictureWanted& wanted, Graphics::MasterSemaphore& semaphore);
 	void               Begin(vk::CommandBuffer command, Slot& slot);
 	void               Finish(vk::CommandBuffer command, Slot& slot, Graphics::MasterSemaphore& semaphore);
@@ -93,6 +93,7 @@ private:
 	FrameWish             m_ask;
 	std::atomic<uint64_t> m_eyes_at {0};   // when the title gave the last picture for a headset
 
+	std::mutex  m_say_mutex;   // from the copy of an offer until the session has it: several threads say one, and the last to say it has the newest. Before m_offer_mutex
 	std::mutex  m_offer_mutex; // for these
 	Size        m_screen {1920, 1080};
 	Size        m_eyes;

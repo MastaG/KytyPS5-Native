@@ -27,8 +27,8 @@ public:
 
 	enum class Made : uint8_t {
 		Yes,
-		NoRoom, // smaller ones may do
-		Cannot  // no library, or none that works with this GPU
+		NoRoom, // there is no memory for them: smaller ones may do
+		Cannot  // no library, none that works with this GPU, or a failure that has nothing to do with their size
 	};
 	// Images for coded pictures of this size (both even), and the coder's device when there is none. What was in `images` goes: the caller has made sure that
 	// it is not in use any more. When not Yes there are no images, and `why` says what is lacking.
@@ -44,7 +44,7 @@ private:
 	struct Parts;
 
 	void Free(const Images& images);
-	bool MakeImage(int slot, uint32_t width, uint32_t height, Graphics::VulkanImage& image);
+	Made MakeImage(int slot, uint32_t width, uint32_t height, Graphics::VulkanImage& image, std::string& why);
 
 	Graphics::GraphicContext&          m_graphics;
 	std::unique_ptr<Parts>             m;

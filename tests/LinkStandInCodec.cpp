@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <fcntl.h>
 #include <pyrowave/pyrowave.h>
 #include <unistd.h>
 #include <vector>
@@ -59,6 +60,9 @@ struct pyrowave_encoder_opaque {
 EXPORTED int pyrowave_stand_in = 1;
 // It has memory for pictures of so many pixels (a test).
 EXPORTED uint64_t pyrowave_stand_in_room = UINT64_MAX;
+// Says no to a picture: 1: before it has taken the descriptor, 2: after that.
+EXPORTED std::atomic<int> pyrowave_stand_in_refuses {0};
+EXPORTED std::atomic<int> pyrowave_stand_in_opened {-1}; // then: a file that has got the descriptor's number, as another thread's might
 // And takes so long for each picture, as when the GPU does not get on.
 EXPORTED std::atomic<uint32_t> pyrowave_stand_in_takes_ms {0};
 
@@ -121,16 +125,22 @@ EXPORTED pyrowave_result pyrowave_image_create(const pyrowave_image_create_info*
 	create.pNext                           = &external;
 	auto* image                            = new pyrowave_image_opaque {v, VK_NULL_HANDLE, VK_NULL_HANDLE, create.extent.width, create.extent.height};
 	const int fd                           = static_cast<int>(info->external_handle);
-	if (v->d.vkCreateImage(v->device, &create, nullptr, &image->image) != VK_SUCCESS) {
-		close(fd);
-		delete image;
-		return PYROWAVE_ERROR_GENERIC;
+	if (pyrowave_stand_in_refuses == 1 || v->d.vkCreateImage(v->device, &create, nullptr, &image->image) != VK_SUCCESS) {
+		delete image; // (the descriptor is the caller's still)
+		return PYROWAVE_ERROR_FAILED_EXTERNAL_HANDLE;
 	}
 	VkMemoryRequirements need;
 	v->d.vkGetImageMemoryRequirements(v->device, image->image, &need);
 	const VkImportMemoryFdInfoKHR import {VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR, nullptr, VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT, fd};
 	const VkMemoryAllocateInfo    allocate {VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, &import, need.size, v->Type(need.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)};
 	if (v->d.vkAllocateMemory(v->device, &allocate, nullptr, &image->memory) != VK_SUCCESS || v->d.vkBindImageMemory(v->device, image->image, image->memory, 0) != VK_SUCCESS) {
+		return PYROWAVE_ERROR_FAILED_EXTERNAL_HANDLE;
+	}
+	if (pyrowave_stand_in_refuses == 2) {
+		v->d.vkDestroyImage(v->device, image->image, nullptr);
+		v->d.vkFreeMemory(v->device, image->memory, nullptr);
+		delete image;
+		pyrowave_stand_in_opened = open("/dev/null", O_RDONLY | O_CLOEXEC);
 		return PYROWAVE_ERROR_FAILED_EXTERNAL_HANDLE;
 	}
 	v->users++;

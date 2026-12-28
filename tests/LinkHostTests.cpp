@@ -51,6 +51,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -340,7 +341,9 @@ public:
 		if (dlsym(library, "pyrowave_stand_in") != nullptr) {
 			room = static_cast<uint64_t*>(dlsym(library, "pyrowave_stand_in_room"));
 			takes_ms = static_cast<std::atomic<uint32_t>*>(dlsym(library, "pyrowave_stand_in_takes_ms"));
-			CHECK(room != nullptr && takes_ms != nullptr);
+			refuses  = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_refuses"));
+			opened   = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_opened"));
+			CHECK(room != nullptr && takes_ms != nullptr && refuses != nullptr && opened != nullptr);
 			return;
 		}
 #define FIND(name)                                                                                                     \
@@ -374,6 +377,8 @@ public:
 	// The stand-in's: it has memory for pictures of so many pixels, and takes so long for each.
 	uint64_t*              room     = nullptr;
 	std::atomic<uint32_t>* takes_ms = nullptr;
+	std::atomic<int>*      refuses  = nullptr; // LinkStandInCodec.cpp
+	std::atomic<int>*      opened   = nullptr;
 	bool IsConnected() { return session.Status().link == KytyLink::LinkStep::Connected; }
 
 	KytyLink::PictureFacts facts; // of the last one
@@ -766,6 +771,12 @@ void NoRoom(Gpu& gpu) {
 	CHECK(app.IsConnected());
 	app.session.Disconnect();
 	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+	*app.room         = UINT64_MAX; // that one got its pictures, so the next one does not wait as after one that was sent away
+	const auto before = NowUs();
+	app.Connect();
+	CHECK(app.Until([&] { return FourColours(app); }) && NowUs() - before < 3500000);
+	app.session.Disconnect();
+	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
 	*app.room = 0;
 	app.Connect();
 	CHECK(Within(8000, [&] { return app.session.Status().problem != KytyLink::Problem::None; }));
@@ -774,6 +785,34 @@ void NoRoom(Gpu& gpu) {
 	*app.room = UINT64_MAX;
 	Link::Stop();
 	title.End();
+}
+
+// PyroWave takes no image: that is not said to be the memory, no descriptor is left open, and none is closed that is another's by now.
+void TakesNone(Gpu& gpu) {
+	App app;
+	if (app.refuses == nullptr) {
+		return;
+	}
+	const auto files = [] { return std::distance(std::filesystem::directory_iterator("/proc/self/fd"), std::filesystem::directory_iterator()); };
+	Link::Coder               coder(gpu.graphics);
+	VulkanImage               images[3];
+	const Link::Coder::Images all {&images[0], &images[1], &images[2]};
+	std::string               why;
+	*app.refuses = 1;
+	CHECK(coder.Make(256, 256, all, why) == Link::Coder::Made::Cannot); // (its device is there from now on)
+	const auto before = files();
+	for (int i = 0; i < 4; i++) {
+		*app.refuses = 1;
+		why.clear();
+		CHECK(coder.Make(256, 256, all, why) == Link::Coder::Made::Cannot && why == "PyroWave takes no pictures" && files() == before);
+		*app.refuses = 2;
+		CHECK(coder.Make(256, 256, all, why) == Link::Coder::Made::Cannot);
+		CHECK(fcntl(*app.opened, F_GETFD) >= 0 && files() == before + 1);
+		::close(*app.opened);
+	}
+	*app.refuses = 0;
+	CHECK(coder.Make(256, 256, all, why) == Link::Coder::Made::Yes);
+	coder.Close(all);
 }
 
 // What the effects of the Picture tab hold on the GPU, by the formats that only they have here; and there may be no memory for it.
@@ -1430,6 +1469,7 @@ int main(int argc, char** argv) {
 	Flat(gpu);
 	ByACode(gpu);
 	NoRoom(gpu);
+	TakesNone(gpu);
 	Effects(gpu);
 	InTheHeadset(gpu);
 	ThePads(gpu);

@@ -93,7 +93,8 @@ KytyLink::HostOffer PictureSource::Offer() {
 }
 
 void PictureSource::Say() {
-	m_session.Offer(Offer());
+	std::lock_guard lock(m_say_mutex);
+	m_session.Offer(Offer()); // (which only copies it, with a lock of its own that calls nobody)
 }
 
 // ---- The threads that draw
@@ -341,8 +342,10 @@ PictureSource::Served PictureSource::MakeImages(Size size, std::string& why) {
 		return Served::Nothing; // (it is wanted again)
 	}
 	FreeViews();
-	const auto made = m_coder.Make(size.width, size.height, Images(), why);
+	std::string lack; // (`why` is for the app that goes: smaller ones may do)
+	const auto  made = m_coder.Make(size.width, size.height, Images(), lack);
 	if (made == Coder::Made::Cannot) {
+		why = lack;
 		return Served::CannotCode;
 	}
 	bool ok = made == Coder::Made::Yes;
@@ -364,7 +367,7 @@ PictureSource::Served PictureSource::MakeImages(Size size, std::string& why) {
 		}
 		m_refused = size;
 		if (!m_most.Refused(size)) {
-			why = "No memory for the pictures";
+			why = lack.empty() ? "No memory for the pictures" : lack;
 			return Served::NoRoom;
 		}
 	}
