@@ -12,6 +12,9 @@ namespace {
 
 // A controller that nobody sees any more is behind the player's back, or was switched off: only time tells.
 constexpr uint64_t UNSEEN_MS = 5000;
+// Where they are and what is pressed on them come in datagrams of their own. So long after they were plugged in only a press shows that they are there: else one
+// that was held all the time would come after them and look new (Vr::HandsComeBack).
+constexpr uint64_t STATE_MS = 50;
 
 struct Place {
 	PadButton button;
@@ -74,8 +77,9 @@ bool Hands::Step(uint64_t now_ms, const HostPad& pad, const HeadsetState& headse
 		return false;
 	}
 	if (pad.plugged != m_plugged) {
-		*this     = {};
-		m_plugged = pad.plugged;
+		*this        = {};
+		m_plugged    = pad.plugged;
+		m_plugged_ms = now_ms;
 	}
 	const auto& s   = pad.state;
 	const bool  all = HasAllButtons(pad.about.profile.data());
@@ -103,7 +107,7 @@ bool Hands::Step(uint64_t now_ms, const HostPad& pad, const HeadsetState& headse
 			hand.squeeze = 1.0f;
 		}
 		const bool used = hand.buttons != 0 || hand.trigger > 0.0f || hand.squeeze > 0.0f;
-		if (hand.pose.valid || used) {
+		if ((hand.pose.valid && now_ms - m_plugged_ms >= STATE_MS) || used) {
 			m_seen_ms[i] = std::max<uint64_t>(now_ms, 1);
 		}
 		hand.connected = m_seen_ms[i] != 0 && now_ms - std::min(m_seen_ms[i], now_ms) < UNSEEN_MS;

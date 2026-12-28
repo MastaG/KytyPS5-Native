@@ -196,6 +196,13 @@ void Controllers() {
 	pad.state.Set(PadButton::Back, true);
 	pad.state.Set(PadButton::Left, true);
 	CHECK(hands.Step(7130, pad, headset, out) && out[1].buttons == Libs::Vr::VR_BUTTON_Y && out[0].buttons == (Libs::Vr::VR_BUTTON_VIEW | Libs::Vr::VR_BUTTON_LEFT));
+	pad = {.plugged = 3}; // where they are comes before what is held on them: they are not there before that is known
+	profile(pad, "/interaction_profiles/oculus/touch_controller");
+	CHECK(hands.Step(8000, pad, headset, out) && !out[0].connected && hands.Step(8049, pad, headset, out) && !out[1].connected && hands.Step(8050, pad, headset, out) && out[0].connected && out[1].connected);
+	CHECK((out[0].has & Libs::Vr::VR_BUTTON_VIEW) == 0);
+	pad = {.plugged = 4};
+	profile(pad, "/interaction_profiles/valve/frame_controller_valve");
+	CHECK(hands.Step(9000, pad, headset, out) && hands.Step(9050, pad, headset, out));
 	CHECK((out[0].has & Libs::Vr::VR_BUTTON_VIEW) != 0 && (out[1].has & Libs::Vr::VR_BUTTON_X) != 0 && (out[0].has & Libs::Vr::VR_BUTTON_X) == 0);
 	CHECK(!PoseOf({}).valid && PoseOf(KytyLink::Pose {}).valid && ProfileName(pad) == "frame_controller_valve");
 }

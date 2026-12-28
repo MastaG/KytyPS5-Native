@@ -21,7 +21,8 @@ public:
 	void Gone() { *this = {}; }
 
 private:
-	uint32_t                m_plugged = 0;
+	uint32_t                m_plugged    = 0;
+	uint64_t                m_plugged_ms = 0;
 	KytyLink::PadState      m_before;
 	std::array<uint64_t, 2> m_seen_ms {}; // 0: not since they were plugged in
 };
