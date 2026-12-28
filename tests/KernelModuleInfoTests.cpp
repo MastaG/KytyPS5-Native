@@ -240,6 +240,35 @@ TEST(SelfStop, TheCrashReportSaysThatTheTitleStoppedItself) {
 
 } // namespace
 
+// The headset's library in a module of the title: known, but only the executable makes it a title that supports VR.
+TEST(TitleVr, TheExecutableDecides) {
+	const auto load = [](Elf64_Half type, const char* name, const char* file) {
+		Image image       = MODULE_IMAGE;
+		image.ehdr.e_type = type;
+		image.dyn[2]      = {DT_OS_NEEDED_MODULE_1, {1}};
+		std::memset(image.strings, 0, sizeof(image.strings));
+		std::strcpy(image.strings + 1, name);
+		const auto path = std::filesystem::temp_directory_path() / file;
+		std::ofstream(path, std::ios::binary).write(reinterpret_cast<const char*>(&image), sizeof(image));
+		(void)Common::Singleton<RuntimeLinker>::Instance()->LoadProgram(path);
+	};
+	load(ET_DYNAMIC, "libScePad", "kyty_vr_other.prx");
+	EXPECT_FALSE(TitleUsesHeadset() || TitleSupportsVr());
+	load(ET_DYNAMIC, "libSceHmd2", "kyty_vr_module.prx");
+	EXPECT_TRUE(TitleUsesHeadset());
+	EXPECT_FALSE(TitleSupportsVr());
+	// A second executable of the title (in a process of its own, as with LoadExec): the first one has said it.
+	EXPECT_EXIT(
+	    {
+		    SetTitleSupportsVr(false);
+		    load(ET_DYNEXEC, "libSceHmd2", "kyty_vr_second.bin");
+		    _exit(TitleSupportsVr() ? 1 : 0);
+	    },
+	    testing::ExitedWithCode(0), "");
+	load(ET_DYNEXEC, "libSceHmd2", "kyty_vr_eboot.bin");
+	EXPECT_TRUE(TitleSupportsVr());
+}
+
 int main(int argc, char** argv) {
 	Common::InitializeThreads();
 	Common::Subsystems subsystems;

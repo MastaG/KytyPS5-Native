@@ -120,7 +120,7 @@ Leave out `amdgpu.bc250_cc_write_mode=3` on a kernel without the BC-250 patch, o
 - **A USB DualSense** gets speaker 50% and haptics 90% at every start (`KYTYPS5_DS_SPEAKER=…`,
   `KYTYPS5_DS_HAPTICS=…`, or `off`). While a game runs its touch pad is the game's, not the desktop's mouse, and the
   mouse cursor is hidden (`KYTYPS5_HIDE_CURSOR=0` in the env file keeps it).
-- **VR**: titles made for the PS VR2 can be played in a headset at another PC, off by default: [docs/VR.md](docs/VR.md).
+- **VR**: titles made for the PS VR2 can be played in a headset at another PC, once KytyLink is on (off by default): [docs/VR.md](docs/VR.md).
 - **`.zar` games read faster as KYL4** (LZ4 blocks instead of zstd, about 12% bigger, thanks to Cralant):
   `--kyl4conv <in.zar> <out.zar>` converts one; Kyty reads both kinds.
 

@@ -1528,7 +1528,7 @@ void KeepLenses() {
 }
 
 VrOptics OpenXrGetOptics() {
-	if (AskedLink().asked) {
+	if (Config::VrEnabled() && AskedLink().asked) {
 		static std::once_flag once;
 		std::call_once(once, LoadLenses);
 	}

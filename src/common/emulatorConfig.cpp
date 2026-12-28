@@ -114,6 +114,10 @@ bool VrEnabled() {
 	return g_config->vr_enabled;
 }
 
+void SetVrEnabled(bool on) {
+	g_config->vr_enabled = on;
+}
+
 bool Ps5ProEnabled() {
 	return g_config->pro_enabled;
 }

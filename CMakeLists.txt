@@ -754,6 +754,14 @@ add_executable(game_patch_tests EXCLUDE_FROM_ALL
 target_link_libraries(game_patch_tests common fmt::fmt nlohmann_json::nlohmann_json Zydis::Zydis)
 target_include_directories(game_patch_tests PRIVATE ${inc_headers})
 
+# Which title supports VR, on made-up executables.
+add_executable(vr_support_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/VrSupportTests.cpp"
+	"${KYTY_SOURCE_DIR}/loader/elf.cpp"
+	"${KYTY_SOURCE_DIR}/loader/vrSupport.cpp")
+target_link_libraries(vr_support_tests common fmt::fmt kyty_test_gtest)
+target_include_directories(vr_support_tests PRIVATE ${inc_headers})
+
 # The smallest time step a game takes (loader/timeStep.h): the shipped entries, the search and who holds the number.
 add_executable(time_step_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/TimeStepTests.cpp"
@@ -948,6 +956,7 @@ if(BUILD_TESTING)
 	add_test(NAME menu_user_name COMMAND $<TARGET_FILE:menu_user_name_tests>)
 	add_test(NAME menu_language COMMAND $<TARGET_FILE:menu_language_tests>)
 	add_test(NAME menu_vr COMMAND $<TARGET_FILE:menu_vr_tests>)
+	add_test(NAME vr_support COMMAND $<TARGET_FILE:vr_support_tests>)
 	add_test(NAME menu_every_game COMMAND $<TARGET_FILE:menu_every_game_tests>)
 	add_test(NAME hdr_calibration COMMAND $<TARGET_FILE:hdr_calibration_tests>)
 	add_test(NAME host_input COMMAND $<TARGET_FILE:host_input_tests>)
@@ -1041,6 +1050,7 @@ if(BUILD_TESTING)
 		menu_user_name_tests
 		menu_language_tests
 		menu_vr_tests
+		vr_support_tests
 		menu_every_game_tests
 		hdr_calibration_tests
 		host_input_tests

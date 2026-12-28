@@ -1,8 +1,10 @@
+#include "common/emulatorConfig.h"
 #include "common/file.h"
 #include "common/logging/log.h"
 #include "emulator.h"
 #include "graphics/native_gpu/nativeOnly.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/presentation/vrInput.h"
 #include "kernel/fileSystem.h"
 #include "libs/errno.h"
 
@@ -65,13 +67,18 @@ int LoadExec(const char* path, const char* const argv[]) {
 	// setenv is not safe while other threads may read the environment.
 	const std::string  relaunched       = std::string(Log::RelaunchedVariable) + "=";
 	std::string        relaunched_entry = relaunched + "1";
+	const std::string  unplugged        = std::string(Libs::Vr::UnpluggedVariable) + "=";
+	std::string        unplugged_entry  = unplugged + "1";
 	std::vector<char*> environment;
 	for (char** variable = environ; variable != nullptr && *variable != nullptr; ++variable) {
-		if (!std::string_view(*variable).starts_with(relaunched)) {
+		if (!std::string_view(*variable).starts_with(relaunched) && !std::string_view(*variable).starts_with(unplugged)) {
 			environment.push_back(*variable);
 		}
 	}
 	environment.push_back(relaunched_entry.data());
+	if (Config::VrEnabled() && !Libs::Vr::OpenXrSwitchedOn()) {
+		environment.push_back(unplugged_entry.data());
+	}
 	environment.push_back(nullptr);
 	// The title's native GPU work ends here, as at exit; the new program starts with idle rings.
 	Libs::Graphics::NativeGpu::ShadowStopGpu("exec");

@@ -2042,6 +2042,14 @@ void CloseMenu() {
 	SetState({});
 }
 
+MenuVr::Start VrStart() {
+	return MenuVr::Started(Config::VrEnabled(), std::getenv("KYTY_VR_SETTING"), std::getenv("KYTY_VR_LINK"), std::getenv("KYTY_VR_LAUNCHER"));
+}
+
+MenuVr::State VrState(const std::filesystem::path& file) {
+	return MenuVr::Look(MenuVr::Read(file), VrStart(), Loader::TitleSupportsVr(), Vr::OpenXrSwitchedOn());
+}
+
 // Restart game's count (menu V2): choices made for the next start that differ from what this start began with. An empty
 // value is a row the player has not chosen (preset and output: the game's own size, 4K).
 int NextStartChanges() {
@@ -2080,7 +2088,7 @@ int NextStartChanges() {
 		}
 	}
 	if (const auto file = MenuVr::FileFor(std::getenv("KYTY_MENU_SETTINGS")); !file.empty()) {
-		c += MenuVr::ChangesNextStart(MenuVr::Read(file), MenuVr::StartedAutomatic(std::getenv("KYTY_VR_SETTING"))) ? 1 : 0;
+		c += VrState(file).waits ? 1 : 0;
 	}
 	c += Loader::PadGlyphs::NeedsRestart() ? 1 : 0; // (Controller prompts chosen in a run that started without them)
 	return c;
@@ -3283,34 +3291,39 @@ void V2HdrPattern(const ImVec2& display, int row) {
 	raw({c.x - u, c.y - u}, {c.x + u, c.y + u}, level);
 }
 
-// VR headset: whether this game may find one (menuVr.h). Only for a game that uses the headset's library, or that
-// has the setting already.
+// VR headset: whether this game finds one (menuVr.h). Only for a game that supports VR, has the headset's library in one
+// of its modules, was started for a headset or has the setting already.
 void V2VrHeadsetRow(V2Page& p) {
-	if (const auto file = MenuVr::FileFor(std::getenv("KYTY_MENU_SETTINGS")); !file.empty()) {
-		const auto chosen     = MenuVr::Read(file);
-		const bool started    = MenuVr::StartedAutomatic(std::getenv("KYTY_VR_SETTING"));
-		if (chosen != MenuVr::Choice::None || Loader::TitleUsesHeadset()) {
-			const bool vr  = chosen == MenuVr::Choice::Automatic;
-			const auto set = [file](bool automatic) {
-				if (!MenuVr::Write(file, automatic)) {
-					Common::Live::Stat("[menu] VR headset row: the file could not be written");
-				}
-				g_revision.fetch_add(1, std::memory_order_acq_rel);
-			};
-			V2Row v;
-			v.label     = "VR headset";
-			v.value     = vr ? "Automatic" : "Off";
-			v.can_left  = vr;
-			v.can_right = !vr;
-			v.next      = MenuVr::ChangesNextStart(chosen, started);
-			v.desc      = std::string("Automatic: in the headset when one comes, else on the TV. Applies at the next start.") +
-			              (started && !Config::VrEnabled() ? " KytyLink is off." : "");
-			v.step      = [vr, set](int d) { set(d > 0 ? true : d < 0 ? false : !vr); };
-			v.activate  = [vr, set] { set(!vr); };
-			v.reset     = [set] { set(false); };
-			p.rows.push_back(std::move(v));
+	const auto file   = MenuVr::FileFor(std::getenv("KYTY_MENU_SETTINGS"));
+	const auto chosen = MenuVr::Read(file);
+	const bool live   = Config::VrEnabled();
+	if (!live && (file.empty() || (chosen == MenuVr::Choice::None && !Loader::TitleUsesHeadset()))) return;
+	const auto now = VrState(file);
+	const auto set = [file, live](bool automatic) {
+		if (live) Vr::OpenXrSwitch(automatic);
+		if (!file.empty() && !MenuVr::Write(file, automatic)) {
+			Common::Live::Stat("[menu] VR headset row: the file could not be written");
 		}
+		g_revision.fetch_add(1, std::memory_order_acq_rel);
+	};
+	V2Row v;
+	v.label     = "VR headset";
+	v.value     = now.automatic ? "Automatic" : "Off";
+	v.can_left  = now.automatic;
+	v.can_right = !now.automatic;
+	v.next      = !live && now.waits;
+	v.desc      = "Automatic: in the headset when one comes, else on the TV.";
+	if (live) {
+		v.desc += " Off: unplugged at once.";
+		if (now.waits) v.desc += now.automatic ? " From the next start: Off." : " From the next start: Automatic.";
+	} else {
+		if (!now.waits) v.desc += " Applies at the next start.";
+		if (!VrStart().link) v.desc += " KytyLink is off.";
 	}
+	v.step     = [now, set](int d) { set(d > 0 ? true : d < 0 ? false : !now.automatic); };
+	v.activate = [now, set] { set(!now.automatic); };
+	v.reset    = [set] { set(MenuVr::IsAutomatic(MenuVr::Choice::None, Loader::TitleSupportsVr())); };
+	p.rows.push_back(std::move(v));
 }
 
 // KytyLink is switched in the Decky plugin, for the whole system: here only what became of it, when it was to be open.
@@ -3341,9 +3354,12 @@ void V2ConsoleRows(V2Page& p) {
 		r.can_right = false;
 		r.desc      = "Set for this game in Decky, Flags. Change it there.";
 	};
-	// Language: the console language this game runs in (menuLanguage.h). The game reads it once: next start.
-	if (const auto file = MenuLanguage::FileFor(std::getenv("KYTY_MENU_SETTINGS")); !file.empty()) {
+	const auto file = MenuLanguage::FileFor(std::getenv("KYTY_MENU_SETTINGS"));
+	if (!file.empty() || Config::VrEnabled()) {
 		heading("This game");
+	}
+	// Language: the console language this game runs in (menuLanguage.h). The game reads it once: next start.
+	if (!file.empty()) {
 		const int n       = static_cast<int>(MenuLanguage::kLanguages.size());
 		const int chosen  = MenuLanguage::Read(file); // -1: Default
 		const int running = static_cast<int>(Config::GetConsoleLanguage());
@@ -3398,22 +3414,6 @@ void V2ConsoleRows(V2Page& p) {
 	}
 	V2KytyLinkRow(p);
 	if (Config::VrEnabled()) { // (a headset can only come to a game that was started for one)
-		const bool vr = Vr::OpenXrSwitchedOn();
-		const auto set = [](bool on) {
-			Vr::OpenXrSwitch(on);
-			g_revision.fetch_add(1, std::memory_order_acq_rel);
-		};
-		V2Row v;
-		v.label     = "Headset connected";
-		v.value     = vr ? "On" : "Off";
-		v.can_left  = vr;
-		v.can_right = !vr;
-		v.desc      = "Off: the game is told that no headset is connected, as when you unplug it, and goes on on the TV. "
-		              "Until the game is closed.";
-		v.step      = [vr, set](int d) { set(d > 0 ? true : d < 0 ? false : !vr); };
-		v.activate  = [vr, set] { set(!vr); };
-		v.reset     = [set] { set(true); };
-		p.rows.push_back(std::move(v));
 		const bool both  = Libs::Audio::Tap::PlaysHereToo();
 		const auto sound = [](bool on) {
 			Libs::Audio::Tap::PlayHereToo(on);

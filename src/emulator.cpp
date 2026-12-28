@@ -16,6 +16,7 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/systemOverlay.h"
+#include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window.h"
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
@@ -29,6 +30,7 @@
 #include "loader/additionalContent.h"
 #include "loader/runtimeLinker.h"
 #include "loader/systemContent.h"
+#include "loader/vrSupport.h"
 #include "profileCounts.h"
 
 #include <cstdio>
@@ -165,14 +167,32 @@ static void MountAppOverlay(const std::filesystem::path& app0_dir, const std::fi
 	}
 }
 
-static void Init(const Config::ConfigOptions& cfg, const std::filesystem::path& param_json,
+// Whether this start may have a headset. The executable the title was started with says it: a second one (LoadExec) goes
+// on with what the first had, and with the headset unplugged if it was.
+static void StartVr(const Config::ConfigOptions& cfg, const std::filesystem::path& title, bool second) {
+	Config::SetVrEnabled(Loader::VrForStart(cfg, title));
+	if (second && (cfg.vr_enabled || cfg.vr_if_supported)) {
+		Loader::SetTitleSupportsVr(Loader::SupportsVr(title).value_or(false));
+	}
+	if (Config::VrEnabled() && std::getenv(Libs::Vr::UnpluggedVariable) != nullptr) {
+		Libs::Vr::OpenXrSwitch(false);
+	}
+}
+
+static void Init(const RunOptions& options, const std::filesystem::path& param_json,
                  const std::filesystem::path& sce_sys, const std::filesystem::path& overlay,
                  Common::Subsystems& subsystems) {
 	EXIT_IF(!Common::Thread::IsMainThread());
 
+	const auto& cfg   = options.config;
+	const bool second = !options.title_elf.empty();
+	const auto title  = Common::PathToGenericString(second ? options.title_elf : options.elf);
+
 	subsystems.Initialize<Config::Lifecycle>();
 	Config::Load(cfg);
 	subsystems.Initialize<Log::Lifecycle>();
+	// (here: the controllers and the window ask below, long before the title is loaded)
+	StartVr(cfg, title.starts_with("/app0/") ? Common::AppFile(options.app0_dir, title.substr(6)) : Common::PathFromUtf8(title), second);
 
 	if (Common::File::IsFileExisting(param_json)) {
 		Loader::SystemContentLoadParamSfo(param_json);
@@ -242,7 +262,7 @@ void Run(const RunOptions& options) {
 		param_json = over;
 	}
 	Common::Subsystems subsystems(true);
-	Init(options.config, param_json, sce_sys, overlay, subsystems);
+	Init(options, param_json, sce_sys, overlay, subsystems);
 	if (!overlay.empty()) {
 		const auto over = Common::AppOverlayFile(overlay, "sce_sys/icon0.png");
 		Loader::SystemContentSetIconPath(over.empty() ? sce_sys / "icon0.png" : over);

@@ -13,6 +13,7 @@ struct RunOptions {
 	Config::ConfigOptions                config;
 	std::filesystem::path                app0_dir;
 	std::filesystem::path                elf;
+	std::filesystem::path                title_elf; // the one the title was started with, when elf is another (LoadExec)
 	std::filesystem::path                game_patch;
 	std::filesystem::path                addcont_dir;
 	std::vector<Common::AddContentEntry> addcont;

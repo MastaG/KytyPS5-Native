@@ -14,12 +14,14 @@
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/progressScreen.h"
 #include "kytyGitVersion.h"
+#include "loader/vrSupport.h"
 
 #include <algorithm>
 #include <charconv>
 #include <cstdio>
 #include <filesystem>
 #include <string_view>
+#include <utility>
 #include <vector>
 #include <magic_enum.hpp>
 
@@ -36,6 +38,7 @@ static void PrintUsage() {
 	::printf("  --game-patch <json|xml>              ETAHen cheat file, or a PS Patch System XML file (patches on: <file>.enabled).\n");
 	::printf("  --list-addon-labels <dir> <title>    List installed DLC entitlement labels and exit.\n");
 	::printf("  --list-activities <dir|elf|zar>       List activity IDs and exit.\n");
+	::printf("  --supports-vr <dir|elf|zar>          Say yes or no and exit.\n");
 	::printf("  --zar-cat <zar> <file>               Write a file from a ZArchive to stdout and exit.\n");
 	::printf("  --addcont-dir <dir>                  Add-ons (DLC) folder (default: none).\n");
 	::printf(
@@ -64,6 +67,7 @@ static void PrintUsage() {
 	    "  --stretch                            Stretch the image to the window. Default: off.\n");
 	::printf("  --no-splash                          Disable the startup splash screen.\n");
 	::printf("  --vr                                 Allow a VR headset (docs/VR.md).\n");
+	::printf("  --vr-auto                            The same for a title that supports VR only.\n");
 	::printf("  --trinity                            Enable experimental PS5 Pro mode for\n"
 	         "                                       supported titles. Default: off.\n");
 	::printf("  --amd-cpu                            Apply AMD CPU instruction patches.\n");
@@ -184,6 +188,7 @@ static constexpr Flag FLAGS[] = {
     {"--stretch", &ConfigOptions::stretch_enabled},
     {"--no-splash", &ConfigOptions::splash_enabled, false},
     {"--vr", &ConfigOptions::vr_enabled},
+    {"--vr-auto", &ConfigOptions::vr_if_supported},
     {"--trinity", &ConfigOptions::pro_enabled},
     {"--amd-cpu", &ConfigOptions::amd_cpu_enabled},
     {"--guest-tsc", &ConfigOptions::guest_tsc_enabled},
@@ -272,7 +277,7 @@ static bool ParseArgs(int argc, char* argv[], RunOptions& options, bool& show_he
 				return false;
 			}
 		} else if (arg == "--guest-exec") {
-			options.elf = Common::PathFromUtf8(Common::FixFilenameSlash(value));
+			options.title_elf = std::exchange(options.elf, Common::PathFromUtf8(Common::FixFilenameSlash(value)));
 			options.config.guest_arguments.assign(argv + i + 1, argv + argc);
 			break;
 		} else if (arg == "--game-patch") {
@@ -457,6 +462,21 @@ static int ZarCat(const char* archive, const char* member) {
 	}
 }
 
+// `kyty_emulator --supports-vr <dir|elf|zar>`: "yes" or "no" as the last line, for the Decky plugin. 1: not readable.
+static int SupportsVr(const char* game) {
+	const auto path       = Common::PathFromUtf8(Common::FixFilenameSlash(game));
+	const bool directory  = File::IsDirectoryExisting(path);
+	const bool archive    = !directory && Common::IsSupportedArchive(path);
+	const auto executable = directory || archive ? Common::AppFile(archive ? Common::MakeArchivePath(path) : path, "eboot.bin") : path;
+	const auto supports   = Loader::SupportsVr(executable);
+	if (!supports) {
+		std::fprintf(stderr, "%s: no executable that can be read\n", game);
+		return 1;
+	}
+	std::puts(*supports ? "yes" : "no");
+	return 0;
+}
+
 static int ListActivities(const char* game) {
 	const auto path = Common::PathFromUtf8(Common::FixFilenameSlash(game));
 	auto root       = path;
@@ -482,6 +502,9 @@ static int Main(int argc, char* argv[]) {
 	}
 	if (argc == 4 && std::string_view(argv[1]) == "--zar-cat") {
 		return ZarCat(argv[2], argv[3]);
+	}
+	if (argc == 3 && std::string_view(argv[1]) == "--supports-vr") {
+		return SupportsVr(argv[2]);
 	}
 	if (argc == 3 && std::string_view(argv[1]) == "--list-activities") {
 		return ListActivities(argv[2]);

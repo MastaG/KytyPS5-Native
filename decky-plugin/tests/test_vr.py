@@ -15,7 +15,7 @@ TID = "PPSA00001"
 
 
 class Vr(unittest.TestCase):
-    NAMES = ("_ids", "CONFIG_DIR", "VR_DIR", "KYTYLINK", "PAD_DIR", "ENV_DIR", "ENV_DEFAULT", "SETTINGS", "_emulator", "_games", "_executable_pieces", "_kyty")
+    NAMES = ("_ids", "CONFIG_DIR", "VR_DIR", "KYTYLINK", "PAD_DIR", "ENV_DIR", "ENV_DEFAULT", "SETTINGS", "_emulator", "_games", "_kyty")
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(dir=TMP)
@@ -32,6 +32,17 @@ class Vr(unittest.TestCase):
         self.game = os.path.join(self.dir, "game")
         os.makedirs(os.path.join(self.game, "sce_sys"))
         main._games = lambda s=None: [{"title_id": TID, "name": "G", "path": self.game, "size": 1}]
+        self.emulator = os.path.join(self.dir, "kyty_emulator")
+        main._emulator = lambda: self.emulator
+        main._kyty = lambda: {"emulator": self.emulator, "dir": self.dir}
+        self.wrapper("--vr-auto")
+        # Its answer is "yes" when the executable has the word headset in it (the overlay's first, as Kyty does).
+        self.kyty("""[ $# = 2 ] && [ "$1" = --supports-vr ] || exit 1
+f="$2/../%s.overlay/eboot.bin"; [ -f "$f" ] || f="$2/eboot.bin"; [ -f "$f" ] || exit 1
+echo "$2" >> "$2/../asked"
+echo 'SELF: a line of its log'
+grep -q headset "$f" && echo yes || echo no
+""" % TID)
         self.plugin = main.Plugin()
 
     def tearDown(self):
@@ -42,6 +53,22 @@ class Vr(unittest.TestCase):
     def call(self, coro):
         main.Plugin._addons_lock = None
         return asyncio.run(coro)
+
+    def kyty(self, text):
+        with open(self.emulator, "w") as f:
+            f.write("#!/bin/sh\n" + text)
+        os.chmod(self.emulator, 0o755)
+
+    def wrapper(self, text):
+        with open(os.path.join(self.dir, "kytyps5-run.sh"), "w") as f:
+            f.write(text)
+
+    def asked(self):
+        try:
+            with open(os.path.join(self.dir, "asked")) as f:
+                return len(f.readlines())
+        except OSError:
+            return 0
 
     def eboot(self, data):
         with open(os.path.join(self.game, "eboot.bin"), "wb") as f:
@@ -61,53 +88,42 @@ class Vr(unittest.TestCase):
             self.assertFalse(self.call(self.plugin.set_vr(title, mode))["ok"], (title, mode))
         self.assertFalse(os.path.exists(main.VR_DIR))
 
-    def test_the_library_is_found_in_the_executable(self):
-        name = main.HEADSET_LIBRARY
-        for data, uses in ((b"x" * 100 + name + b"y", True), (b"x" * 100, False), (b"libSceHmd2_stub_weak\0", False), (b"", False),
-                           (b"x" * ((8 << 20) - 5) + name, True),  # (cut by the end of a piece)
-                           (b"x" * ((8 << 20) - 5) + name[:-1] + b"y", False)):
-            self.eboot(data)
-            self.assertIs(main._needs_headset_library(self.game), uses, (len(data), data[-20:]))
+    def test_kyty_says_which_game_supports_vr(self):
+        self.eboot(b"headset")
+        self.assertIs(main._supports_vr(self.game), True)
+        self.eboot(b"")
+        self.assertIs(main._supports_vr(self.game), False)
         os.remove(os.path.join(self.game, "eboot.bin"))
-        self.assertIsNone(main._needs_headset_library(self.game))
+        self.assertIsNone(main._supports_vr(self.game))
+        for text in ("echo yes; exit 1\n", "", "echo maybe\n", "echo yes; echo 'unknown option'\n"):  # (an older Kyty)
+            self.kyty(text)
+            self.assertIsNone(main._supports_vr(self.game), text)
+        os.remove(self.emulator)
+        self.assertIsNone(main._supports_vr(self.game))
 
-    def test_an_archive(self):
-        emu = os.path.join(self.dir, "emu")
-        main._emulator = lambda: emu
+    def test_kyty_knows_the_question(self):
+        with open(os.path.join(HERE, "..", "..", "src", "main.cpp"), encoding="utf-8") as f:
+            self.assertIn('argc == 3 && std::string_view(argv[1]) == "--supports-vr"', f.read())
+
+    def test_an_archive_that_ends_early_has_no_labels(self):
         zar = os.path.join(self.dir, "g.zar")
         open(zar, "w").close()
-
-        def script(text):
-            with open(emu, "w") as f:
-                f.write("#!/bin/sh\n" + text)
-            os.chmod(emu, 0o755)
-        script("[ \"$1 $3\" = '--zar-cat eboot.bin' ] && printf 'xxlibSceHmd2.prx\\0yy'\n")
-        self.assertIs(main._needs_headset_library(zar), True)
-        # Found early: the rest is not waited for.
-        script("printf 'libSceHmd2.prx\\0'; head -c 9000000 /dev/zero; exec sleep 30\n")
-        before = os.times().elapsed
-        self.assertIs(main._needs_headset_library(zar), True)
-        self.assertLess(os.times().elapsed - before, 10)
-        script("printf 'nothing'\n")
-        self.assertIs(main._needs_headset_library(zar), False)
+        self.kyty("[ \"$1 $3\" = '--zar-cat eboot.bin' ] && printf 'nothing'\n")
         self.assertEqual(main._executable_labels(zar), set())
-        script("printf 'half'; exit 1\n")
-        self.assertIsNone(main._needs_headset_library(zar))
+        self.kyty("printf 'half'; exit 1\n")
         self.assertIsNone(main._executable_labels(zar))
 
     def test_looked_at_once_per_executable(self):
-        self.eboot(b"--" + main.HEADSET_LIBRARY)
+        self.eboot(b"headset")
         self.assertIsNone(main._vr_title(main._load(), TID, self.game))
         self.assertEqual(self.call(self.plugin.find_headset(TID)), {"ok": True, "uses": True})
         self.assertIs(main._vr_title(main._load(), TID, self.game), True)
-        pieces, reads = main._executable_pieces, []
-        main._executable_pieces = lambda path: reads.append(path) or pieces(path)
         self.assertEqual(self.call(self.plugin.find_headset(TID)), {"ok": True, "uses": True})
-        self.assertEqual(reads, [])
+        self.assertEqual(self.asked(), 1)
         self.eboot(b"an update without it")
         self.assertIsNone(main._vr_title(main._load(), TID, self.game))
         self.assertEqual(self.call(self.plugin.find_headset(TID)), {"ok": True, "uses": False})
-        self.assertEqual(len(reads), 1)
+        self.assertEqual(self.asked(), 2)
         self.assertIs(main._vr_title(main._load(), TID, self.game), False)
         self.assertFalse(self.call(self.plugin.find_headset("PPSA00002"))["ok"])
 
@@ -120,7 +136,7 @@ class Vr(unittest.TestCase):
         over = os.path.join(self.dir, TID + ".overlay")
         os.makedirs(over)
         with open(os.path.join(over, "eboot.bin"), "wb") as f:
-            f.write(b"--" + main.HEADSET_LIBRARY)
+            f.write(b"headset")
         self.assertIsNone(main._vr_title(main._load(), TID, self.game))
         self.assertEqual(self.call(self.plugin.find_headset(TID)), {"ok": True, "uses": True})
         os.remove(os.path.join(over, "eboot.bin"))
@@ -148,7 +164,7 @@ class Vr(unittest.TestCase):
         self.assertEqual(main._addon_key(os.path.join(self.dir, "none"), "PPSA00002"), "")
 
     def test_a_damaged_entry_counts_as_none(self):
-        self.eboot(b"--" + main.HEADSET_LIBRARY)
+        self.eboot(b"headset")
         for headset in (None, "x", [], 1, {TID: None}, {TID: "x"}, {TID: [1]}, {TID: {"key": None}}, {TID: {}}):
             with open(main.SETTINGS, "w") as f:
                 json.dump({"headset": headset, "games_dir": "/kept"}, f)
@@ -181,10 +197,14 @@ class Vr(unittest.TestCase):
             self.assertIs(main._vr_title({}, TID, self.game), row, word)
 
     def test_get_game(self):
-        self.eboot(b"--" + main.HEADSET_LIBRARY)
+        self.eboot(b"headset")
         g = self.call(self.plugin.get_game(TID))
-        self.assertEqual((g["vr"], g["vr_title"]), ("off", None))
+        self.assertEqual((g["vr"], g["vr_title"]), ("automatic", None))
         self.call(self.plugin.find_headset(TID))
+        g = self.call(self.plugin.get_game(TID))
+        self.assertEqual((g["vr"], g["vr_title"]), ("automatic", True))  # nothing is set
+        self.call(self.plugin.set_vr(TID, "off"))
+        self.assertEqual(self.call(self.plugin.get_game(TID))["vr"], "off")
         self.call(self.plugin.set_vr(TID, "automatic"))
         g = self.call(self.plugin.get_game(TID))
         self.assertEqual((g["vr"], g["vr_title"], g["vr_link"]), ("automatic", True, False))
@@ -193,6 +213,23 @@ class Vr(unittest.TestCase):
         self.call(self.plugin.set_kytylink(True))
         g = self.call(self.plugin.get_game(TID))
         self.assertEqual((g["vr"], g["vr_title"], g["vr_link"]), ("automatic", True, True))
+
+    def test_an_older_kyty_is_said_and_not_asked(self):
+        """It cannot say which game supports VR: every game has the row then, greyed, but for those known to have none."""
+        self.eboot(b"headset")
+        self.wrapper("a run script of before")
+        g = self.call(self.plugin.get_game(TID))
+        self.assertEqual((g["vr_supported"], g["vr_title"]), (False, True))  # (a page asks for null only)
+        self.assertEqual(self.call(self.plugin.find_headset(TID)), {"ok": True, "uses": True})
+        self.assertEqual(self.asked(), 0)
+        self.assertNotIn("headset", main._load())
+        self.wrapper("--vr-auto")  # the update
+        g = self.call(self.plugin.get_game(TID))
+        self.assertEqual((g["vr_supported"], g["vr_title"]), (True, None))
+        self.eboot(b"")
+        self.call(self.plugin.find_headset(TID))
+        self.wrapper("a run script of before")
+        self.assertIs(self.call(self.plugin.get_game(TID))["vr_title"], False)
 
     def test_the_codec_is_looked_for_where_kyty_looks(self):
         program, copy, system = (os.path.join(self.dir, d) for d in ("program", "copy", "system"))

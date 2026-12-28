@@ -65,6 +65,7 @@ struct ConfigOptions {
 	bool                   stretch_enabled             = false;
 	bool                   splash_enabled              = true;
 	bool                   vr_enabled                  = false;
+	bool                   vr_if_supported             = false; // --vr-auto: makes vr_enabled at the start (loader/vrSupport.h)
 	bool                   pro_enabled                 = false;
 	bool                   amd_cpu_enabled             = false;
 	bool                   guest_tsc_enabled           = false;
@@ -120,6 +121,8 @@ bool     HdrEnabled();
 bool     HideCursorEnabled();
 bool     StretchEnabled();
 bool     VrEnabled();
+// At the start only, before anything asks.
+void     SetVrEnabled(bool on);
 bool     Ps5ProEnabled();
 bool     AmdCpuEnabled();
 bool     GuestTscEnabled();

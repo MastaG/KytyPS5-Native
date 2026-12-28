@@ -146,8 +146,12 @@ struct Program {
 	bool                            reference_only              = false;
 };
 
-// Whether a program loaded so far names the headset's library (libSceHmd2) among the modules it needs: a title that can
-// be played in VR. Any thread.
+// Whether the title that runs supports VR (vrSupport.h): what its executable says when it is loaded, unless
+// SetTitleSupportsVr said it before, for a second one (LoadExec) what the first said. Any thread.
+bool TitleSupportsVr();
+void SetTitleSupportsVr(bool supports);
+// Whether any program loaded so far needs the headset's library: also a title that has it in a module of its own, which
+// is not known before that is loaded. Any thread.
 bool TitleUsesHeadset();
 
 // Calls of stubbed (unresolved) imports so far on this thread, all programs.

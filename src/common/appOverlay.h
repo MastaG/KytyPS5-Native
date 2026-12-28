@@ -122,6 +122,12 @@ inline std::filesystem::path AppOverlayForGame(const std::filesystem::path& root
 	return AppOverlaySwitch() == 0 ? std::filesystem::path {} : AppOverlayDir(root, GameTitleId(root));
 }
 
+// The file /app0/<rel> will be, before anything is mounted: the overlay's, else the game's.
+inline std::filesystem::path AppFile(const std::filesystem::path& root, std::string_view rel) {
+	const auto over = AppOverlayFile(AppOverlayForGame(root), rel);
+	return over.empty() ? root / rel : over;
+}
+
 } // namespace Common
 
 #endif /* KYTY_COMMON_APPOVERLAY_H_ */

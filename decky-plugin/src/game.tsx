@@ -169,7 +169,7 @@ export function GamePage() {
   useEffect(() => {
     let open = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let looked = false; // for the use of a VR headset, once per visit
+    let looked = false; // for VR, once per visit
     const load = async () => {
       let g: GameInfo | null;
       try {
@@ -844,8 +844,8 @@ function SettingsTab(props: {
           }
           disabled={!game.vr_supported}
           rgOptions={[
-            { data: "off", label: "Off (default)" },
-            { data: "automatic", label: "Automatic" },
+            { data: "automatic", label: "Automatic (default)" },
+            { data: "off", label: "Off" },
           ]}
           selectedOption={game.vr}
           onChange={(option) => apply({ vr: option.data }, () => setVr(game.title_id, option.data))}

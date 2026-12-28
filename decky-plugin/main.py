@@ -318,7 +318,8 @@ AUDIO_DIR = os.path.join(CONFIG_DIR, "audio")
 LANGUAGE_DIR = os.path.join(CONFIG_DIR, "language")
 LANGUAGE_DEFAULT = os.path.join(CONFIG_DIR, "language-default")
 # Whether a game finds a VR headset when one comes (the wrapper's --vr and KYTY_VR_LINK), vr/<title id>: "automatic" or
-# "off"; no file is off, "on" is what automatic was called before. The Home menu's "VR headset" row writes it too.
+# "off"; no file is automatic for a game that supports VR, "on" is what automatic was called before. The Home menu's
+# "VR headset" row writes it too.
 VR_DIR = os.path.join(CONFIG_DIR, "vr")
 VR_MODES = ("off", "automatic")
 # KytyLink, for the whole system: "on", or no file for off. Until there is a service the wrapper opens the link with a game
@@ -1987,8 +1988,7 @@ _LABEL_LINE = re.compile(r"^[A-Z0-9]{16}(=.+)?$")
 
 
 def _executable_pieces(path):
-    """The game's eboot.bin, read in pieces (it can be 200 MB). Raises OSError when it cannot be read to its end. Close
-    it (contextlib.closing) when leaving early: Kyty then stops unpacking an archive's."""
+    """The game's eboot.bin, read in pieces (it can be 200 MB). Raises OSError when it cannot be read to its end."""
     if not path.endswith(".zar"):
         with open(_overlaid(path, "eboot.bin"), "rb") as f:
             while piece := f.read(8 << 20):
@@ -2022,36 +2022,33 @@ def _executable_labels(path):
     return found
 
 
-# The headset's library as an executable names it among those it needs: a game that can be played in VR.
-HEADSET_LIBRARY = b"libSceHmd2.prx\0"
-
-
-def _needs_headset_library(path):
-    """Whether the game's eboot.bin needs the headset's library; None when unreadable."""
-    tail = b""
+def _supports_vr(path):
+    """Whether the game supports VR, which Kyty says (loader/vrSupport.h); None when it cannot."""
     try:
-        with contextlib.closing(_executable_pieces(path)) as pieces:
-            for piece in pieces:
-                data = tail + piece
-                if HEADSET_LIBRARY in data:
-                    return True
-                tail = data[1 - len(HEADSET_LIBRARY):]
-    except OSError as e:
+        p = subprocess.run([_emulator(), "--supports-vr", path], capture_output=True, text=True, errors="replace", timeout=120)
+    except (OSError, subprocess.SubprocessError) as e:
         decky.logger.error("VR of %s: %s", path, e)
         return None
-    return False
+    word = p.stdout.split()[-1:] if p.returncode == 0 else []
+    if word not in (["yes"], ["no"]):
+        decky.logger.error("VR of %s: Kyty did not say (%s): %s", path, p.returncode, p.stderr.strip()[-300:])
+        return None
+    return word == ["yes"]
 
 
 def _vr_title(s, tid, path):
     """Whether the game has the VR headset setting: it was set once (here or in the Home menu, which also sees what
-    the game's other modules need), or its executable needs the headset's library. None: not looked at yet."""
+    the game's other modules need), or it supports VR. None: not looked at yet. With an older Kyty, which cannot say it,
+    the row is there as well, greyed: it asks for a newer one."""
     if _vr_mode(tid):
         return True
     seen = s.get("headset")
     seen = seen.get(tid) if isinstance(seen, dict) else None
     key = _addon_key(path, tid)
     # (an entry that is not one of _vr_look's counts as none: the game is looked at again)
-    return bool(seen.get("uses")) if key and isinstance(seen, dict) and seen.get("key") == key else None
+    if key and isinstance(seen, dict) and seen.get("key") == key:
+        return bool(seen.get("uses"))
+    return None if _wrapper_has("--vr-auto") else True
 
 
 def _vr_look(tid, path):
@@ -2059,7 +2056,7 @@ def _vr_look(tid, path):
     known = _vr_title(_load(), tid, path)
     if known is not None:
         return known
-    key, uses = _addon_key(path, tid), _needs_headset_library(path)
+    key, uses = _addon_key(path, tid), _supports_vr(path)
     if key and uses is not None:
         with _settings() as s:
             if not isinstance(s.get("headset"), dict):
@@ -4015,11 +4012,11 @@ class Plugin:
             "vblank": _vblank_read(os.path.join(VBLANK_DIR, title_id)) or "global",
             "audio": _audio_read(os.path.join(AUDIO_DIR, title_id)) or "global",
             "language": _word_read(os.path.join(LANGUAGE_DIR, title_id), TROPHY_LOCALES) or "global",
-            # The VR headset row: shown for a game that uses one (None: find_headset looks), with a wrapper that reads it.
-            "vr": _vr_mode(title_id) or "off",
+            # The VR headset row: shown for a game that supports VR (None: find_headset looks), with a wrapper that reads it.
+            "vr": _vr_mode(title_id) or "automatic",
             "vr_link": _vr_link(title_id),
             "vr_title": _vr_title(s, title_id, g["path"]),
-            "vr_supported": _wrapper_has('"$CONFIG/kytylink"'),
+            "vr_supported": _wrapper_has('--vr-auto'),
             **_launch_settings(title_id, param.get("contentVersion") or ""),
             "facts": _param_facts(param),
             "format": _dump_format(g["path"]),
@@ -4278,7 +4275,7 @@ class Plugin:
         return {"ok": True}
 
     async def find_headset(self, title_id):
-        """Whether this game uses a VR headset: its page asks once per executable, which is read for it."""
+        """Whether this game supports VR: its page asks once per executable, which Kyty reads for it."""
         g = next((g for g in await asyncio.to_thread(_games) if g["title_id"] == title_id), None)
         if g is None:
             return {"ok": False, "log": "no such game"}
