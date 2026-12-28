@@ -248,7 +248,9 @@ struct Presenter::Impl {
 	// and never a later flip's image before an earlier one's.
 	void DrawWanted();
 	// Draws the layers (`main` in place of the main one's frame) into the swapchain's current image.
-	uint64_t Draw(Frame* main, bool overlay_wanted, bool again, bool ahead_of_time = false);
+	// TitleAhead, FrameGenAhead: before its vblank.
+	enum class DrawnFor : uint8_t { Now, TitleAhead, FrameGenAhead };
+	uint64_t Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what = DrawnFor::Now);
 	void     NotePresented(const Frame* main); // (diagnostic, KYTY_PRESENT_SIG)
 
 	RenderContext&        renderer;
@@ -2223,6 +2225,9 @@ void Presenter::Impl::Present() {
 			continue;
 		}
 		NotePresented(layers[0].frame);
+		if (layers[0].frame != nullptr) {
+			Link::Shown(layers[0].frame->serial);
+		}
 
 		presented_overlay_revision.store(overlay_visual.revision, std::memory_order_release);
 		window.loop.presented_frames.fetch_add(1, std::memory_order_relaxed);
@@ -2422,7 +2427,7 @@ void Presenter::Impl::NotePresented(const Frame* main) {
 	PresentSig::Get().Handed(window.graphic_ctx, present_scheduler, main);
 }
 
-uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, bool ahead_of_time) {
+uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what) {
 	// present_mutex owns the prepared frames and this scheduler. Only queue submission
 	// is shared with rendering, and it has its own queue_mutex.
 	auto&      command             = present_scheduler.BeginCommand();
@@ -2434,8 +2439,10 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, boo
 	}();
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 1);
 	PresentSig::Get().Record(window.graphic_ctx, command.Handle(), main); // (diagnostic, KYTY_PRESENT_SIG)
-	if (main != nullptr && !ahead_of_time) { // (what the title's GPU work made has come by Stream; ahead of its time it would be out of order)
-		Link::Screen(command, present_scheduler, *main, layers[1]);
+	if (main != nullptr && what != DrawnFor::TitleAhead) { // (what the title's GPU work made has come by Stream; ahead of its time it would be out of order)
+		const bool generates = FrameGen::Enabled() || framegen.HoldsReal();
+		Link::Screen(command, present_scheduler, *main, layers[1],
+		             what == DrawnFor::FrameGenAhead ? Link::Comes::Later : generates ? Link::Comes::Next : Link::Comes::Once);
 	}
 	swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
 	const auto headset     = draw_system_overlay ? Vr::OverlayElsewhere() : nullptr;
@@ -2502,7 +2509,7 @@ void Presenter::Impl::DrawWanted() {
 			}
 		}
 		const bool overlay_wanted = PerformanceOverlayEnabled();
-		const auto tick           = Draw(&frame, overlay_wanted, again, true);
+		const auto tick           = Draw(&frame, overlay_wanted, again, DrawnFor::TitleAhead);
 		frame.present_tick        = tick;
 		if (layers[1].frame != nullptr) {
 			layers[1].frame->present_tick = tick;
@@ -2662,7 +2669,7 @@ void Presenter::Impl::DrawRealAhead(Frame& real) {
 		}
 		if (ok) {
 			const bool overlay_wanted = PerformanceOverlayEnabled();
-			const auto tick           = Draw(&real, overlay_wanted, again);
+			const auto tick           = Draw(&real, overlay_wanted, again, DrawnFor::FrameGenAhead);
 			real.present_tick         = tick;
 			if (layers[1].frame != nullptr) {
 				layers[1].frame->present_tick = tick;

@@ -17,7 +17,8 @@ void Start(Graphics::GraphicContext&) {
 void Stop() {}
 bool StopWithin(int, bool) { return true; }
 Vr::LinkStatus Status() { return Asked().on ? Vr::LinkStatus {Vr::LinkStatus::Kind::NotRunning, "Not in this build"} : Vr::LinkStatus {}; }
-void Screen(Graphics::CommandBuffer&, Graphics::CommandScheduler&, Graphics::Presenter::Frame&, const Graphics::Presenter::Layer&) {}
+void Screen(Graphics::CommandBuffer&, Graphics::CommandScheduler&, Graphics::Presenter::Frame&, const Graphics::Presenter::Layer&, Comes) {}
+void Shown(uint64_t) {}
 bool TakesScreen() { return false; }
 bool AsksForScreen() { return false; }
 std::vector<LinkedDevice> LinkedDevices() { return {}; }

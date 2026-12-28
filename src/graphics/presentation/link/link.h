@@ -38,7 +38,12 @@ inline constexpr int LEAVE_MS = 1500;
 [[nodiscard]] Vr::LinkStatus Status(); // for the menu
 
 // Present thread or GPU thread, while a frame of the main port is drawn for the TV: the same for the app, by commands of `scheduler`.
-void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& scheduler, Graphics::Presenter::Frame& main, const Graphics::Presenter::Layer& over);
+// Once: a frame of the title's, taken if it is newer than the last one that was. Next and Later with frame generation, where the numbers of the frames do not tell
+// their order: each is taken once, in the order in which they come here. Later: it is drawn before its time and goes to the app when Shown says so.
+enum class Comes : uint8_t { Once, Next, Later };
+void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& scheduler, Graphics::Presenter::Frame& main, const Graphics::Presenter::Layer& over, Comes how = Comes::Once);
+// The frame with this Frame::serial has gone to the display.
+void Shown(uint64_t serial);
 // An app gets its pictures there: a flip that goes to the display directly would miss it.
 [[nodiscard]] bool TakesScreen();
 // It has not got the last one: it is to be drawn once more.

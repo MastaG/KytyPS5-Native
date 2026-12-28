@@ -59,9 +59,15 @@ std::optional<Figures> GetFigures() {
 	return host != nullptr ? host->Seen() : std::nullopt;
 }
 
-void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& scheduler, Graphics::Presenter::Frame& main, const Graphics::Presenter::Layer& over) {
+void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& scheduler, Graphics::Presenter::Frame& main, const Graphics::Presenter::Layer& over, Comes how) {
 	if (auto* host = g_host.load(); host != nullptr) {
-		host->Pictures().Screen(command, scheduler, main, over);
+		host->Pictures().Screen(command, scheduler, main, over, how);
+	}
+}
+
+void Shown(uint64_t serial) {
+	if (auto* host = g_host.load(); host != nullptr) {
+		host->Pictures().Shown(serial);
 	}
 }
 

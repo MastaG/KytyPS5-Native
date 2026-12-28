@@ -71,6 +71,20 @@ public:
 	[[nodiscard]] constexpr bool Has(int image) const { return std::find(m_images.begin(), m_images.begin() + m_count, image) != m_images.begin() + m_count; }
 	constexpr void               Add(int image) { m_images[static_cast<size_t>(m_count++)] = image; } // (each image is in it once, so there is room)
 	constexpr void               Clear() { m_count = 0; }
+	[[nodiscard]] constexpr int  First() const { return m_count == 0 ? -1 : m_images[0]; }
+	// Those before `image` (-1: all) for which `gone` is true are not to come any more.
+	template <typename Gone>
+	constexpr void Drop(int image, Gone gone) {
+		int kept = 0;
+		for (int i = 0, before = 1; i < m_count; i++) {
+			const int one = m_images[static_cast<size_t>(i)];
+			before        = one == image ? 0 : before;
+			if (before == 0 || !gone(one)) {
+				m_images[static_cast<size_t>(kept++)] = one;
+			}
+		}
+		m_count = kept;
+	}
 
 	struct Turn {
 		int      image  = -1; // -1: nothing waits

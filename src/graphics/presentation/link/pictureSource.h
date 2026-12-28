@@ -5,6 +5,7 @@
 #include "graphics/presentation/link/coder.h"
 #include "graphics/presentation/link/picturePass.h"
 #include "graphics/presentation/link/settings.h"
+#include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/sizes.h"
 #include "graphics/presentation/presenter.h"
 #include "session/hostSession.h"
@@ -38,7 +39,8 @@ public:
 
 	// Present thread and GPU thread, under the presenter's lock: the main port's frame and what the title lays over it, with the scheduler that `command`
 	// is submitted by. The same frame again does nothing.
-	void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& scheduler, Graphics::Presenter::Frame& main, const Graphics::Presenter::Layer& over);
+	void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& scheduler, Graphics::Presenter::Frame& main, const Graphics::Presenter::Layer& over, Comes how);
+	void Shown(uint64_t serial);
 	// GPU thread, while the title has the app's headset: a flip of the headset's port, `frame` null for a black one.
 	void Eyes(Graphics::CommandBuffer& command, Graphics::Presenter::Frame* frame, bool flat, const Vr::DrawnFor& drawn);
 	// The title has left the headset: the app is shown the TV's picture.
@@ -82,6 +84,8 @@ private:
 		Graphics::MasterSemaphore*      semaphore = nullptr;
 		uint64_t                        tick      = 0;
 		uint64_t                        ready_us  = 0; // recorded, or when the GPU had drawn it if the coder waited for that
+		bool                            hold      = false; // it waits for Shown
+		uint64_t                        serial    = 0;     // Frame::serial of a screen's
 		KytyLink::PictureWanted         wanted;
 		KytyLink::PictureFacts          facts;
 		std::vector<uint16_t>           tables;
@@ -102,6 +106,7 @@ private:
 	bool               Rest(); // nothing uses the images any more
 	Served             MakeImages(const Kind& kind, std::string& why);
 	void               FreeViews();
+	[[nodiscard]] bool MayGo() const { return !m_waiting.IsEmpty() && !m_slots[static_cast<size_t>(m_waiting.First())].hold; } // under m_mutex: the first one waits for no display
 	bool               WaitFor(Graphics::MasterSemaphore& semaphore, uint64_t tick) const;
 	[[nodiscard]] Coder::Images Images();
 
@@ -134,6 +139,7 @@ private:
 	std::unique_ptr<Graphics::PostFxPass>   m_postfx; // from the first picture that needs it
 	bool                                    m_effects = true; // false: there is no memory for it, and this app's pictures go without
 	Waiting<Coder::SLOTS>   m_waiting; // for the coder
+	std::atomic<bool>       m_holds = false; // one of them waits for Shown
 	int                     m_held   = -1;
 	Kind                    m_made;      // the images
 	Kind                    m_need;      // others are wanted

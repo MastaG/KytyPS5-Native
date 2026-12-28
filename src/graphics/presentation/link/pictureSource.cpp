@@ -156,14 +156,15 @@ void PictureSource::Finish(vk::CommandBuffer command, Slot& slot, MasterSemaphor
 	m_news.notify_all();
 }
 
-void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, Presenter::Frame& main, const Presenter::Layer& over) {
+void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, Presenter::Frame& main, const Presenter::Layer& over, Comes how) {
 	if (!m_open || main.image.image == nullptr) {
 		return;
 	}
 	const auto now = NowUs();
 	const Size from {main.image.extent.width, main.image.extent.height};
-	if (main.serial > m_screen_seen) {
-		m_screen_seen       = main.serial;
+	const bool had = how == Comes::Once ? main.serial <= m_screen_done : main.streamed == main.serial;
+	if (how == Comes::Once ? main.serial > m_screen_seen : !had) {
+		m_screen_seen       = std::max(m_screen_seen, main.serial);
 		const uint32_t rate = m_screen_rate.Step(now);
 		if (!EyesNow()) {
 			std::unique_lock lock(m_offer_mutex);
@@ -178,11 +179,12 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 			}
 		}
 	}
+	main.streamed = main.serial;
 	if (EyesNow()) {
 		return;
 	}
 	std::lock_guard lock(m_mutex);
-	if (!m_open || (main.serial <= m_screen_done && !m_ask.Is())) {
+	if (!m_open || (had && !m_ask.Is())) {
 		return;
 	}
 	const auto wanted = m_session.NextPicture(now, main.serial == std::exchange(m_screen_asked, main.serial));
@@ -192,6 +194,13 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 		return;
 	}
 	slot->ready_us   = now;
+	slot->serial     = main.serial;
+	slot->hold       = how == Comes::Later;
+	if (slot->hold) {
+		m_holds = true;
+	} else { // what was to come before it does not any more
+		m_waiting.Drop(-1, [this](int i) { return m_slots[static_cast<size_t>(i)].hold; });
+	}
 	const auto cmd   = command.Handle();
 	const Size shown = FitInside(from, m_made.size, false);
 	const bool hdr   = m_made.hdr;
@@ -237,6 +246,30 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	Finish(cmd, *slot, scheduler.GetMasterSemaphore());
 }
 
+void PictureSource::Shown(uint64_t serial) {
+	if (!m_holds.load(std::memory_order_relaxed)) {
+		return;
+	}
+	std::lock_guard lock(m_mutex);
+	const auto      held = [this](int i) { return m_slots[static_cast<size_t>(i)].hold; };
+	bool            more = false;
+	for (int i = 0; i < Coder::SLOTS; i++) {
+		auto& slot = m_slots[static_cast<size_t>(i)];
+		if (!m_waiting.Has(i) || !slot.hold) {
+			continue;
+		}
+		if (slot.serial != serial) {
+			more = true;
+			continue;
+		}
+		m_waiting.Drop(i, held);
+		slot.hold     = false;
+		slot.ready_us = NowUs(); // (until now it was before its time)
+		m_news.notify_all();
+	}
+	m_holds = more; // (one that was dropped here counts once more: it is only looked for in vain)
+}
+
 void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool flat, const Vr::DrawnFor& drawn) {
 	if (!m_open || !m_two_eyes) {
 		return;
@@ -267,6 +300,7 @@ void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool f
 		return;
 	}
 	slot->ready_us = now;
+	slot->hold     = false;
 	m_title_sdr    = true;
 	const auto cmd = command.Handle();
 	auto&      f   = slot->facts;
@@ -434,15 +468,15 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 	}
 	{
 		std::unique_lock lock(m_mutex);
-		m_news.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_wake || m_need != Kind {} || !m_waiting.IsEmpty(); });
+		m_news.wait_for(lock, std::chrono::milliseconds(100), [this] { return m_wake || m_need != Kind {} || MayGo(); });
 		m_wake = false;
 		need   = std::exchange(m_need, {});
-		if (need == Kind {}) {
+		if (need == Kind {} && MayGo()) {
 			// (the title may have recorded two or three pictures before the GPU has finished the first)
 			const auto [next, passed] = m_waiting.Next([this](int i) {
 				auto& slot = m_slots[static_cast<size_t>(i)];
 				slot.semaphore->Refresh();
-				return slot.semaphore->IsFree(slot.tick);
+				return !slot.hold && slot.semaphore->IsFree(slot.tick);
 			});
 			index = m_held = next;
 			m_missed += passed;
