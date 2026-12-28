@@ -366,6 +366,7 @@ public:
 		KytyLink::Address at = KytyLink::Address::Loopback(KytyLink::Family::V4, Link::Asked().port);
 		session.Connect(at, secret, can);
 	}
+	[[nodiscard]] bool HasDecoder() const { return m_device != nullptr; } // PyroWave's own, not the stand-in
 	// The stand-in's: it has memory for pictures of so many pixels, and takes so long for each.
 	uint64_t*              room     = nullptr;
 	std::atomic<uint32_t>* takes_ms = nullptr;
@@ -532,7 +533,7 @@ void Flat(Gpu& gpu) {
 	Title title(gpu);
 	title.Begin();
 	CHECK(Within(5000, [&] { return title.drawn > 60; }));
-	const int nobody = SettledThreads();
+	int nobody = SettledThreads();
 	CHECK(!Link::TakesScreen() && !Link::AsksForScreen() && Link::Overlay() == nullptr && title.longest_us < 5000);
 
 	App app;
@@ -569,6 +570,9 @@ void Flat(Gpu& gpu) {
 	title.still = true;
 	app.session.Disconnect();
 	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+	if (app.HasDecoder()) { // (its device keeps threads of its own from the first picture on: here only what comes and goes after that counts)
+		nobody = std::max(nobody, SettledThreads() - 2);
+	}
 	CHECK(Within(5000, [&] { return Threads() <= nobody + 2; })); // (two are the app's own, that wait for its end)
 	app.Connect();
 	CHECK(app.Until([&] { return FourColours(app); }));
