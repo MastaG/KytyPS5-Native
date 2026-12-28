@@ -2,6 +2,7 @@
 
 #include "gpu_blit_shaders/gpu_blit_fs_triangle_spv.h"
 #include "gpu_blit_shaders/gpu_link_picture_spv.h"
+#include "graphics/host_gpu/renderer/image/imageInfo.h"
 
 #include <array>
 
@@ -129,7 +130,7 @@ void PicturePass::Draw(vk::CommandBuffer command, const Source* source, vk::Imag
 		write.descriptorType  = vk::DescriptorType::eCombinedImageSampler;
 		write.pImageInfo      = &image;
 		command.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, m_layout, 0, 1, &write);
-		const Push push {.flags  = source->flags,
+		const Push push {.flags  = source->flags | HdrToSdrFlag(),
 		                 .taps_x = Taps(source->size.width, shown.width),
 		                 .taps_y = Taps(source->size.height, shown.height),
 		                 .step_x = 1.0f / static_cast<float>(shown.width),

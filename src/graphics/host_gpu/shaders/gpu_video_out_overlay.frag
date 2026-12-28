@@ -44,7 +44,7 @@ void main() {
 layout(location = 0) in vec2 uv;
 layout(binding = 0) uniform sampler2D source;
 layout(push_constant) uniform AlphaControl {
-	uint flags; // bit 0: premultiplied, 1: HDR target, 2: PQ source, 3: linear source, 4: opaque
+	uint flags; // bit 0: premultiplied, 1: HDR target, 2: PQ source, 3: linear source, 4: opaque, 5: the former HDR to SDR
 #ifdef LINK_PICTURE
 	uint  taps_x, taps_y; // so many places of the source for a pixel of the target
 	float step_x, step_y; // one pixel of the target, in the source's coordinates
@@ -83,7 +83,7 @@ void main() {
 	if (conversion == HDR_TARGET) {
 		sampled.rgb = SdrToHdr10(sampled.rgb, source_linear);
 	} else if (conversion == PQ_SOURCE) {
-		sampled.rgb = Hdr10ToSdr(sampled.rgb, source_linear);
+		sampled.rgb = Hdr10ToSdr(sampled.rgb, source_linear, (flags & 32u) != 0u);
 	} else if (source_linear) {
 		sampled.rgb = conversion == 0u ? LinearToSrgb(sampled.rgb)
 		                               : LinearToPq(sampled.rgb * (1.0 / 10000.0));

@@ -25,8 +25,8 @@ at the new one some seconds later, or as soon as the connected app has gone. Pic
 
 ## What is sent
 
-- The picture as an SDR TV gets it, without Kyty's overlay, at the size that the app asks for and never larger than it is. HDR titles are turned into SDR, without the
-  effects of the Picture tab. Never more than the app or the network takes: then pictures are smaller in bytes, or left out.
+- The picture as an SDR TV gets it, without Kyty's overlay, at the size that the app asks for and never larger than it is. HDR titles are turned into SDR as for an
+  SDR TV (white at 203 nits, levels for gamma 2.2; `KYTY_HDR_TO_SDR=former` is the darker way of before), without the effects of the Picture tab. Never more than the app or the network takes: then pictures are smaller in bytes, or left out.
 - While an app is shown the TV's picture, flips do not go to the display directly (`KYTY_DIRECT_PRESENT`), because Kyty has to have them.
 - The sound; this machine is silent meanwhile unless **TV sound** says otherwise. With a headset: while it is worn.
 - Kyty's menu, messages, a title's dialogs and keyboard, over the picture.

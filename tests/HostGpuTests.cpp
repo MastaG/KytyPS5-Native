@@ -610,7 +610,7 @@ public:
     };
 
     // Black, 100-nit and 250-nit gray, then a color; every source alpha is zero. Flags:
-    // premultiplied (1), HDR target (2), PQ source (4), linear source (8), opaque main bus (16).
+    // premultiplied (1), HDR target (2), PQ source (4), linear source (8), opaque main bus (16), the former HDR to SDR (32).
     const auto pq = [](u32 r, u32 g, u32 b) { return r | (g << 10u) | (b << 20u); };
     auto pq_source = CreateImage2D(
         name, 4, 1, vk::Format::eA2B10G10R10UnormPack32, vk::ImageUsageFlagBits::eSampled,
@@ -618,8 +618,24 @@ public:
         vk::ImageLayout::eShaderReadOnlyOptimal);
     Require(name, "PQ source",
             pixelsMatch(render(pq_source, 4u | 16u),
+                        {0xff000000u, 0xffb9b9b9u, 0xfff5f5f5u, 0xff79a2f9u}),
+            "PQ pixels were not converted to opaque SDR");
+    Require(name, "PQ source, the former way",
+            pixelsMatch(render(pq_source, 4u | 16u | 32u),
                         {0xff000000u, 0xffaaaaaau, 0xfff0f0f0u, 0xff6e95e3u}),
             "PQ pixels were not converted to opaque sRGB");
+    // Shadows, 0.09, 0.50, 1.62, 5.46 nits.
+    auto dark_source = CreateImage2D(
+        name, 4, 1, vk::Format::eA2B10G10R10UnormPack32, vk::ImageUsageFlagBits::eSampled,
+        {pq(60, 60, 60), pq(120, 120, 120), pq(180, 180, 180), pq(260, 260, 260)}, 1, vk::ImageLayout::eShaderReadOnlyOptimal);
+    Require(name, "dark PQ source",
+            pixelsMatch(render(dark_source, 4u | 16u),
+                        {0xff070707u, 0xff111111u, 0xff1c1c1cu, 0xff313131u}),
+            "dark PQ pixels do not have the levels of a gamma 2.2 screen");
+    Require(name, "dark PQ source, the former way",
+            pixelsMatch(render(dark_source, 4u | 16u | 32u),
+                        {0xff010101u, 0xff070707u, 0xff131313u, 0xff292929u}),
+            "dark PQ pixels were not converted as before");
     // Half-float nits: 0, 100, 250 and (150, 90, 40).
     auto nit_source = CreateImage2D(
         name, 4, 1, vk::Format::eR16G16B16A16Sfloat, vk::ImageUsageFlagBits::eSampled,
@@ -627,8 +643,8 @@ public:
         vk::ImageLayout::eShaderReadOnlyOptimal);
     Require(name, "linear source",
             pixelsMatch(render(nit_source, 4u | 8u | 16u),
-                        {0xff000000u, 0xffaaaaaau, 0xfff0f0f0u, 0xff669ce4u}),
-            "linear-nit pixels were not converted to opaque sRGB");
+                        {0xff000000u, 0xffb9b9b9u, 0xfff5f5f5u, 0xff70aaf9u}),
+            "linear-nit pixels were not converted to opaque SDR");
     Require(name, "linear-nit HDR target",
             pixelsMatch(render(nit_source, 2u | 4u | 8u | 16u),
                         {0xff000000u, 0xff828282u, 0xff9a9a9au, 0xff6b7f8cu}),
@@ -658,6 +674,7 @@ public:
             "premultiplied PQ pixels above alpha did not saturate to SDR white");
 
     DestroyImage(&bright_pq_source);
+    DestroyImage(&dark_source);
     DestroyImage(&sdr_source);
     DestroyImage(&nit_source);
     DestroyImage(&pq_source);
