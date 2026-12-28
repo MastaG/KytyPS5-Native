@@ -13,7 +13,7 @@
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/presentation/link/link.h"
-#include "graphics/presentation/openxrHeadset.h"
+#include "graphics/presentation/headset.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/videoOut.h"

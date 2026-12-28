@@ -31,7 +31,7 @@
 #include "graphics/presentation/vblankStamp.h"
 #include "graphics/presentation/headsetPanels.h"
 #include "graphics/presentation/link/link.h"
-#include "graphics/presentation/openxrHeadset.h"
+#include "graphics/presentation/headset.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenSetting.h"
 #include "graphics/presentation/window/directPresent.h"
@@ -2298,7 +2298,7 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 		video_out_format = eyes.pixel_format;
 	}
 	if (headset && (special || black)) {
-		Vr::OpenXrQueueBlack(buffer); // (without this the headset keeps the last picture)
+		Vr::ShowInHeadset(buffer, nullptr, false); // (without this the headset keeps the last picture)
 	}
 	if (black) {
 		frame = &m_presenter.PrepareBlankFrame(m_width, m_height, true, &buffer);

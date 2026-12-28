@@ -33,12 +33,25 @@ public:
 	[[nodiscard]] Vr::LinkStatus                      Status();
 	[[nodiscard]] PictureSource&                      Pictures() { return m_pictures; }
 	[[nodiscard]] std::shared_ptr<Vr::HeadsetOverlay> Overlay();
-	void                                              Shaken();
+
 	[[nodiscard]] std::vector<LinkedDevice>           Linked() { return m_devices.List(); }
 	bool                                              Unpair(const std::string& id);
 	[[nodiscard]] KytyLink::Address                   Door(size_t i) const { return m_session.Door(i); } // (a test)
 
 private:
+	// The app's headset, for a title in VR.
+	class Headsets final: public Vr::HeadsetSource {
+	public:
+		explicit Headsets(Host& host): m_host(host) {}
+		void Picture(Graphics::CommandBuffer& command, Graphics::Presenter::Frame* frame, bool flat, const Vr::DrawnFor& drawn) override { m_host.m_pictures.Eyes(command, frame, flat, drawn); }
+		void NoPictures() override { m_host.m_pictures.NoEyes(); }
+		void Shaken() override { m_host.News(); }
+
+	private:
+		Host& m_host;
+	};
+	void News(); // from the app's pads or its headset, or for them
+
 	static void Told(void* self, KytyLink::HostNews what);
 	void        AppNews();
 
@@ -56,6 +69,7 @@ private:
 	const Settings            m_settings;
 	KytyLink::HostSession     m_session;
 	PictureSource             m_pictures;
+	Headsets                  m_headsets {*this};
 	Devices                   m_devices;
 
 	std::mutex              m_mutex; // for these

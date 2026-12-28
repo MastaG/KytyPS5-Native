@@ -10,9 +10,9 @@
 
 namespace Libs::Link {
 
-Pads::Pads(KytyLink::HostPads& pads, bool headset, bool controllers): m_pads(pads), m_controllers(controllers) {
-	if (headset) {
-		m_headset.emplace(pads, controllers);
+Pads::Pads(KytyLink::HostPads& pads, Vr::HeadsetSource* headset, const std::string& name, bool controllers): m_pads(pads), m_controllers(controllers) {
+	if (headset != nullptr) {
+		m_headset.emplace(*headset, pads, name, controllers);
 	}
 	m_thread = std::thread([this] { Main(); });
 }

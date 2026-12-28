@@ -21,8 +21,8 @@ namespace Libs::Link {
 // headset: it plugs in and pulls out, and serves the headset. What is pressed is read by SDL itself, on the window's thread (AppPad::Look).
 class Pads {
 public:
-	// `controllers`: false: only where the headset is.
-	Pads(KytyLink::HostPads& pads, bool headset, bool controllers);
+	// `headset`: the source of its headset, null for an app without one; `name`: the app's. `controllers`: false: only where the headset is.
+	Pads(KytyLink::HostPads& pads, Vr::HeadsetSource* headset, const std::string& name, bool controllers);
 	~Pads(); // afterwards the title has none of them
 	KYTY_CLASS_NO_COPY(Pads);
 

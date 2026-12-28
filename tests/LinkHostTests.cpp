@@ -15,6 +15,7 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/presentation/gameMenu.h"
+#include "graphics/presentation/headset.h"
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/headsetShared.h"
 #include "graphics/presentation/link/coder.h"
@@ -280,7 +281,7 @@ private:
 				Paint(command, pair, wide ? 2 * width : width.load(), height, vk::Format::eR8G8B8A8Unorm, SDR);
 				const auto before = NowUs();
 				Vr::PictureHead(Vr::ReadHead(), std::nullopt, wide ? tables : nullptr);
-				Link::Eyes(command, &pair, flat_eyes);
+				Vr::ShowInHeadset(command, &pair, flat_eyes);
 				took = NowUs() - before;
 				scheduler.Wait(scheduler.Submit());
 			}
@@ -587,7 +588,6 @@ void Flat(Gpu& gpu) {
 	const uint64_t before = title.drawn; // (its threads may come to their end later)
 	CHECK(Within(2000, [&] { return title.drawn > before + 5; }));
 	title.End();
-	Link::Shaken();
 	Link::Stop();
 }
 
@@ -687,7 +687,7 @@ void InTheHeadset(Gpu& gpu) {
 	app.can = {.two_eyes = true};
 	app.Connect();
 	CHECK(app.Until([&] { return app.facts.flat_width == 1920 && FourColours(app); })); // before VR: the TV's picture, hung in the room
-	CHECK(Vr::HeadsetThere() && Vr::HeadsetNow() == Vr::HeadsetState::NotWorn && Vr::HeadsetVibrates() && Vr::HeadsetSpreadsOut());
+	CHECK(Vr::HeadsetThere() && Vr::HeadsetNow() == Vr::HeadsetState::NotWorn && Vr::HeadsetVibrates() && Vr::HeadsetSpreadsOut() && Vr::HeadsetName() == "Test app");
 
 	KytyLink::HeadsetState state {.number = 41, .worn = true, .head = KytyLink::Pose {.position = {0.1f, 0.2f, 0.3f}}, .gaze = std::array {0.0f, 0.6f, -0.8f},
 	                              .lenses = KytyLink::Lenses {1.2f, 0.9f, 1.0f, 1.1f, 0.032f}};
@@ -776,7 +776,7 @@ void InTheHeadset(Gpu& gpu) {
 	talker.join();
 	CHECK(Within(3000, [&] { return Vr::HeadsetNow() == Vr::HeadsetState::NotWorn && !Vr::ReadController(1).connected; }));
 	app.session.Disconnect();
-	CHECK(Within(5000, [&] { return !Vr::HeadsetThere() && Vr::HeadsetNow() == Vr::HeadsetState::Absent; }));
+	CHECK(Within(5000, [&] { return !Vr::HeadsetThere() && Vr::HeadsetNow() == Vr::HeadsetState::Absent && Vr::HeadsetName().empty(); }));
 	// The title goes on in VR while nobody is there, and ends.
 	std::this_thread::sleep_for(std::chrono::milliseconds(100));
 	Link::Stop();

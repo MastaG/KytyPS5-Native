@@ -13,9 +13,6 @@ Vr::LinkStatus Status() { return {}; }
 void Screen(Graphics::CommandBuffer&, Graphics::CommandScheduler&, Graphics::Presenter::Frame&, const Graphics::Presenter::Layer&) {}
 bool TakesScreen() { return false; }
 bool AsksForScreen() { return false; }
-void Eyes(Graphics::CommandBuffer&, Graphics::Presenter::Frame*, bool) {}
-void NoEyes() {}
-void Shaken() {}
 std::vector<LinkedDevice> LinkedDevices() { return {}; }
 bool Unpair(const std::string&) { return false; }
 std::shared_ptr<Vr::HeadsetOverlay> Overlay() { return nullptr; }

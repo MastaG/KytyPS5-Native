@@ -69,23 +69,6 @@ bool AsksForScreen() {
 	return host != nullptr && host->Pictures().AsksForScreen();
 }
 
-void Eyes(Graphics::CommandBuffer& command, Graphics::Presenter::Frame* frame, bool flat) {
-	if (auto* host = g_host.load(); host != nullptr) {
-		host->Pictures().Eyes(command, frame, flat);
-	}
-}
-
-void NoEyes() {
-	if (auto* host = g_host.load(); host != nullptr) {
-		host->Pictures().NoEyes();
-	}
-}
-
-void Shaken() {
-	if (auto* host = g_host.load(); host != nullptr) {
-		host->Shaken();
-	}
-}
 
 std::vector<LinkedDevice> LinkedDevices() {
 	auto* host = g_host.load();

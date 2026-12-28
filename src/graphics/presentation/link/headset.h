@@ -1,6 +1,7 @@
 #ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HEADSET_H_
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HEADSET_H_
 
+#include "graphics/presentation/headsetSource.h"
 #include "graphics/presentation/vrInput.h"
 #include "session/hostPads.h"
 
@@ -34,8 +35,9 @@ private:
 // An app's headset, for as long as the app is there: gives what it says to Vr (headsetShared.h) and sends back how the controllers shake.
 class Headset {
 public:
-	Headset(KytyLink::HostPads& pads, bool controllers); // `controllers`: false: they are left out
-	~Headset(); // afterwards the title has no headset
+	// `source`: KytyLink as a source of headsets. `name`: for the menu. `controllers`: false: they are left out.
+	Headset(Vr::HeadsetSource& source, KytyLink::HostPads& pads, const std::string& name, bool controllers);
+	~Headset(); // afterwards the title does not have it
 	Headset(const Headset&)            = delete;
 	Headset& operator=(const Headset&) = delete;
 
@@ -43,7 +45,9 @@ public:
 	void Look();
 
 private:
+	Vr::HeadsetSource&  m_source;
 	KytyLink::HostPads& m_pads;
+	Vr::HeadsetFacts    m_facts;
 	const bool          m_with_controllers;
 	Hands               m_hands;
 	uint32_t            m_described = 0; // HostPad::described of the controllers, for the log

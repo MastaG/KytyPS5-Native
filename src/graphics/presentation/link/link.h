@@ -17,7 +17,8 @@ class HeadsetOverlay;
 } // namespace Libs::Vr
 
 // KytyLink: a running title on another device in the home network. Kyty is the host of the library's session (3rdparty/kytylink, session/hostSession.h) for every
-// title: an app is shown the finished picture, or both eyes when the title is in VR and the app has a headset, with the sound and Kyty's menu. Off unless
+// title: an app is shown the finished picture, or both eyes when the title is in VR and the app has a headset (for which KytyLink is one source among others,
+// presentation/headsetSource.h), with the sound and Kyty's menu. Off unless
 // KYTY_KYTYLINK=1 (settings.h has the switches); then one thread of the library's listens, and all else is there only while an app is. docs/KYTYLINK.md.
 // A build without the library has these functions, too, and they do nothing (linkOff.cpp).
 namespace Libs::Link {
@@ -43,12 +44,6 @@ void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& schedu
 // It has not got the last one: it is to be drawn once more.
 [[nodiscard]] bool AsksForScreen();
 
-// GPU thread: a flip of the headset's port; `frame` null: black.
-void Eyes(Graphics::CommandBuffer& command, Graphics::Presenter::Frame* frame, bool flat);
-// The title has left the headset.
-void NoEyes();
-// The title's haptics changed (Vr::ControllersShake).
-void Shaken();
 
 // Present thread: where Kyty's overlay goes, too; null: nowhere.
 [[nodiscard]] std::shared_ptr<Vr::HeadsetOverlay> Overlay();

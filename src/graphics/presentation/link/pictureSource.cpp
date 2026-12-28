@@ -5,7 +5,6 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/masterSemaphore.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
-#include "graphics/presentation/headsetShared.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/window/postFxPass.h"
 #include "graphics/presentation/window/presenterFrames.h"
@@ -220,9 +219,8 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	Finish(cmd, *slot, scheduler.GetMasterSemaphore());
 }
 
-void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool flat) {
-	const auto drawn = Vr::TakeDrawnFor(); // (whatever becomes of the picture: the next one has its own)
-	if (!m_open || !m_two_eyes || !Vr::HeadsetSwitchedOn()) {
+void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool flat, const Vr::DrawnFor& drawn) {
+	if (!m_open || !m_two_eyes) {
 		return;
 	}
 	const auto now = NowUs();

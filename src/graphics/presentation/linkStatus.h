@@ -11,7 +11,7 @@
 // Whether the link to a headset app is meant to be open, and what became of it. No graphics or OpenXR types: tested alone.
 namespace Libs::Vr {
 
-// KYTY_VR_LINK=<port> (1024 to 65535), or 1 for the usual port. Nothing or 0: no link, a headset is looked for on this machine.
+// KYTY_VR_LINK=<port> (1024 to 65535), or 1 for the usual port. Nothing or 0: no link.
 struct LinkPort {
 	bool     asked = false;
 	uint16_t port  = 0; // 0 with `asked`: what was asked for is no port, so no app can come
@@ -37,6 +37,7 @@ struct LinkStatus {
 	Kind        kind = Kind::NotAsked;
 	std::string text; // NotRunning: why; Connected: the name the app gave
 };
+// KytyLink's, or that of the headset app before it.
 [[nodiscard]] LinkStatus GetLinkStatus();
 // Goes up when the status changes, for the menu.
 inline std::atomic<uint64_t> g_link_revision {0};

@@ -496,6 +496,22 @@ if(LINUX)
 		add_dependencies(kyty_tests menu_headset_tests)
 	endif()
 
+	# The title's headset and its sources: the real headset.cpp and openxrHeadset.cpp with OpenXR's loader, linked in the same way.
+	add_library(headset_made_up_runtime SHARED EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HeadsetMadeUpRuntime.cpp")
+	set_target_properties(headset_made_up_runtime PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/headset")
+	add_executable(headset_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HeadsetTests.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/headset.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/openxrHeadset.cpp")
+	set_target_properties(headset_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/headset")
+	target_include_directories(headset_tests PRIVATE ${inc_headers})
+	target_compile_options(headset_tests PRIVATE -fno-pie)
+	target_link_options(headset_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)
+	target_link_libraries(headset_tests PRIVATE common fmt::fmt Vulkan::Headers SDL3::SDL3-static OpenXR::openxr_loader Threads::Threads)
+	add_dependencies(headset_tests headset_made_up_runtime)
+	if(BUILD_TESTING)
+		add_test(NAME headset COMMAND $<TARGET_FILE:headset_tests>)
+		add_dependencies(kyty_tests headset_tests)
+	endif()
+
 	# Which start has a headset, and what a title's second executable keeps of it: the real main.cpp, emulator.cpp and loadExec.cpp, linked in the same way.
 	add_executable(vr_start_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/VrStartTests.cpp" "${KYTY_SOURCE_DIR}/emulator.cpp" "${KYTY_SOURCE_DIR}/loader/loadExec.cpp"
 		"${KYTY_SOURCE_DIR}/loader/elf.cpp" "${KYTY_SOURCE_DIR}/loader/vrSupport.cpp")

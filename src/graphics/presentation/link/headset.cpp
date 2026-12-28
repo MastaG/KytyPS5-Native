@@ -3,7 +3,6 @@
 #include "common/logging/log.h"
 #include "graphics/presentation/headsetGamepad.h"
 #include "graphics/presentation/headsetShared.h"
-#include "graphics/presentation/linkStatus.h"
 #include "libs/padPorts.h"
 #include "transport/sleeper.h"
 
@@ -13,27 +12,19 @@ namespace Libs::Link {
 
 using KytyLink::NowUs;
 
-Headset::Headset(KytyLink::HostPads& pads, bool controllers): m_pads(pads), m_with_controllers(controllers) {
-	Vr::Shared().running = true;
+Headset::Headset(Vr::HeadsetSource& source, KytyLink::HostPads& pads, const std::string& name, bool controllers)
+    : m_source(source), m_pads(pads), m_facts {.name = name, .eye = {}, .says_worn = true, .vibrates = true, .spreads_out = true}, m_with_controllers(controllers) {
+	(void)Vr::HeadsetCame(m_source, m_facts);
 }
 
 Headset::~Headset() {
-	auto& g = Vr::Shared();
-	{
-		std::lock_guard lock(g.input_mutex);
-		g.running   = false;
-		g.worn      = false;
-		g.come_back = {};
-		g.input[0] = g.input[1] = {};
-		g.head                  = {};
-		g.gaze                  = {};
-		g.shake                 = {}; // (an app that comes back must not shake with what the title set before)
-		Controller::g_headset_vibration_port.store(false, std::memory_order_relaxed);
-	}
-	Vr::StepHeadsetGamepad();
+	Vr::HeadsetGone(m_source);
 }
 
 void Headset::Look() {
+	if (!Vr::HeadsetCame(m_source, m_facts)) {
+		return; // the title has another one
+	}
 	const auto            now = NowUs();
 	KytyLink::HostHeadset headset;
 	const bool            said = m_pads.Look(now, headset);
@@ -86,7 +77,7 @@ void Headset::Look() {
 		Vr::KeepLenses();
 	}
 	if (controllers) {
-		const auto            shake = Vr::ControllersShake();
+		const auto            shake = Vr::ControllersShake(m_source);
 		KytyLink::PadEffects effects;
 		effects.haptics[0] = {.strength = shake.left, .hz = shake.left_hz};
 		effects.haptics[1] = {.strength = shake.right, .hz = shake.right_hz};

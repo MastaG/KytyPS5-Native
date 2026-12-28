@@ -143,7 +143,7 @@ void Host::Told(void* self, KytyLink::HostNews what) {
 	if (what == KytyLink::HostNews::App) {
 		host.AppNews();
 	} else {
-		host.Shaken(); // (it looks at all there is)
+		host.News();
 	}
 }
 
@@ -166,7 +166,7 @@ void Host::AppNews() {
 	Vr::g_link_revision++;
 }
 
-void Host::Shaken() {
+void Host::News() {
 	std::lock_guard lock(m_parts_mutex);
 	if (m_pads != nullptr) {
 		m_pads->News();
@@ -224,13 +224,13 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	m_pictures.Open(status.connection, app, status.agreed);
 	{
 		std::shared_ptr<Vr::HeadsetOverlay> overlay = m_settings.menu && (!app.head || Vr::HeadsetHasMenu()) ? std::make_shared<Vr::HeadsetOverlay>(m_graphics, std::make_unique<OverlayEnd>(m_session, app.head)) : nullptr;
-		std::unique_ptr<Pads>               pads = std::make_unique<Pads>(m_session.Pads(), app.head, m_settings.pads);
+		std::unique_ptr<Pads>               pads = std::make_unique<Pads>(m_session.Pads(), app.head ? &m_headsets : nullptr, name, m_settings.pads);
 		std::lock_guard                     lock(m_parts_mutex);
 		m_overlay = std::move(overlay);
 		m_pads    = std::move(pads);
 	}
 	std::optional<Sound> sound;
-	const auto           heard = [head = app.head] { return !head || Vr::HeadsetWorn(); };
+	const auto           heard = [this, head = app.head] { return !head || Vr::HeadsetWorn(m_headsets); };
 	if (status.agreed.sound) {
 		sound.emplace(heard, [this](std::span<const uint8_t> samples) { m_session.SendSound(samples); });
 	}

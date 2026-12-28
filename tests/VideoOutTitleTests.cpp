@@ -286,7 +286,7 @@ vk::Extent2D HeadsetEyeSize() { return g_eye_size; }
 bool         HeadsetSpreadsOut() { return g_spreads_out; }
 HeadReading  ReadHead() { return {}; }
 void         PictureHead(const std::optional<HeadReading>&, const std::optional<FieldOfView>&, std::shared_ptr<const Hmd2::SpreadTables> tables) { g_tables = std::move(tables); }
-void         OpenXrQueueBlack(Graphics::CommandBuffer&) { g_black++; }
+void         ShowInHeadset(Graphics::CommandBuffer&, Graphics::Presenter::Frame* frame, bool) { g_black += frame == nullptr ? 1 : 0; }
 void         HeadsetShowsNothing() {}
 } // namespace Libs::Vr
 namespace Libs::Link {

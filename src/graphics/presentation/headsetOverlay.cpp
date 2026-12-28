@@ -3,7 +3,7 @@
 #include "common/logging/log.h"
 #include "graphics/host_gpu/renderer/masterSemaphore.h"
 #include "graphics/presentation/headsetLinkHost.h"
-#include "graphics/presentation/openxrHeadset.h"
+#include "graphics/presentation/headset.h"
 #include "graphics/presentation/overlayCode.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/systemOverlay.h"

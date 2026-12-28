@@ -5,11 +5,13 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <string>
 
 namespace Libs::Hmd2 {
 struct SpreadTables; // libs/hmd2Picture.h
@@ -90,14 +92,21 @@ struct VrOptics {
 	return true;
 }
 
-// What a title is told of the headset. Absent: there is none (no headset app is connected, or the player switched VR off).
+// The headset is one, wherever it comes from (headsetSource.h). These are for all that asks a headset something: titles' libraries, controllers, the menu.
+
+// What a title is told of the headset. Absent: there is none, or the player switched it off.
 enum class HeadsetState { Absent, NotWorn, Worn };
 [[nodiscard]] HeadsetState HeadsetNow();
-// A headset is there, whatever the switch below says: its app is connected, or a runtime runs here.
-[[nodiscard]] bool HeadsetThere();
+// A headset is there, whatever the switch below says, and what it is called; empty: none is.
+[[nodiscard]] bool        HeadsetThere();
+[[nodiscard]] std::string HeadsetName();
+// Goes up when one comes or goes, for the menu.
+inline std::atomic<uint64_t> g_headset_revision {0};
+// One may come while this title runs: some source of them is open. Without one a title is not told of VR at all (emulator.cpp). Does not change.
+[[nodiscard]] bool HeadsetMayCome();
 // The player's switch (the menu's "VR headset" row): off, the title sees no headset, as when it is unplugged.
 void               SwitchHeadset(bool on);
-// The title has left the headset: an app shows nothing until the next picture.
+// The title has left the headset, which shows nothing until the next picture.
 void               HeadsetShowsNothing();
 [[nodiscard]] bool HeadsetSwitchedOn();
 // Set by LoadExec for the title's next program while the switch is off: it starts with the headset unplugged.
@@ -109,7 +118,7 @@ inline constexpr const char* UnpluggedVariable = "KYTY_VR_UNPLUGGED";
 struct HeadReading {
 	VrPose   pose;
 	VrOptics optics;
-	uint64_t state = 0; // the link's State::sequence (headsetLink.h); 0 without
+	uint64_t state = 0; // the number that a headset on another machine gave it; 0 without
 };
 
 // The tangents a picture was drawn with, as the title says (VrOptics without the eyes' distance).
@@ -224,8 +233,7 @@ void PictureHead(const std::optional<HeadReading>& head, const std::optional<Fie
 // using the keyboard or gamepad.
 [[nodiscard]] VrControllerInput ReadController(int hand);
 
-// Whether the headset's controllers can be made to shake: those of an app over the link. A headset on this machine is not given
-// vibration yet, so there the machine's pad keeps it.
+// Whether the headset's controllers can be made to shake. Else the machine's pad keeps it.
 [[nodiscard]] bool HeadsetVibrates();
 // Shakes the headset's controllers (0 to 1, left and right). Motors: as a title set them, until it sets them again. Sound: what
 // a title plays on a pad's actuators, for the next moment only.

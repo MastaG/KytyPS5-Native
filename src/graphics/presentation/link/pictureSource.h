@@ -1,6 +1,7 @@
 #ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_PICTURESOURCE_H_
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_PICTURESOURCE_H_
 
+#include "graphics/presentation/headsetShared.h"
 #include "graphics/presentation/link/coder.h"
 #include "graphics/presentation/link/picturePass.h"
 #include "graphics/presentation/link/settings.h"
@@ -37,8 +38,8 @@ public:
 	// Present thread and GPU thread, under the presenter's lock: the main port's frame and what the title lays over it, with the scheduler that `command`
 	// is submitted by. The same frame again does nothing.
 	void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& scheduler, Graphics::Presenter::Frame& main, const Graphics::Presenter::Layer& over);
-	// GPU thread: a flip of the headset's port, `frame` null for a black one.
-	void Eyes(Graphics::CommandBuffer& command, Graphics::Presenter::Frame* frame, bool flat);
+	// GPU thread, while the title has the app's headset: a flip of the headset's port, `frame` null for a black one.
+	void Eyes(Graphics::CommandBuffer& command, Graphics::Presenter::Frame* frame, bool flat, const Vr::DrawnFor& drawn);
 	// The title has left the headset: the app is shown the TV's picture.
 	void NoEyes();
 

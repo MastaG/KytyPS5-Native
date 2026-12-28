@@ -23,7 +23,7 @@
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/link/link.h"
-#include "graphics/presentation/openxrHeadset.h"
+#include "graphics/presentation/headset.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
@@ -2007,11 +2007,7 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 			if (headset) {
 				// The frame holds the raw display-encoded pixels the headset needs.
 				frame->Transit(buffer.Handle(), vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
-				if (Link::On()) {
-					Link::Eyes(buffer, frame, picture == HeadsetPicture::Flat);
-				} else {
-					Vr::OpenXrQueueEyeSource(buffer, frame->image, picture == HeadsetPicture::Flat);
-				}
+				Vr::ShowInHeadset(buffer, frame, picture == HeadsetPicture::Flat);
 			}
 			return *frame;
 		}
@@ -2027,7 +2023,7 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	black.float32[3] = 1.0f;
 	frame->Clear(buffer, black);
 	if (headset) {
-		Vr::OpenXrQueueBlack(buffer);
+		Vr::ShowInHeadset(buffer, nullptr, false);
 	}
 	return *frame;
 }
