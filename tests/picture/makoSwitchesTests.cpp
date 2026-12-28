@@ -82,13 +82,15 @@ PICTURE_TEST(MakoOwnQueueSwitch) { // on unless it is 0
 PICTURE_TEST(MakoHudSwitches) {
 	g_env  = {};
 	auto s = Switches::HudSettingsFrom(Env);
-	CHECK(s.on && !s.custom);
+	CHECK(s.on && s.scaled && !s.custom);
 	CHECK(s.PasteLo(false) == 1.5f / 255 && s.PasteHi(false) == 3.0f / 255 && s.PasteLo(true) == 1.5f / 1023); // steps of the format
 	for (const char* right: {"0.05,0.2", "0.05,0.2,0.01", "0.05,0.2,0"}) { // (with the third value it once had)
 		g_env = {{"KYTY_MAKO_FG_HUD_MASK", "0"}, {"KYTY_MAKO_FG_HUD_DIFF", right}};
 		s     = Switches::HudSettingsFrom(Env);
 		CHECK(!s.on && s.custom && s.PasteLo(true) == 0.05f && s.PasteHi(false) == 0.2f);
 	}
+	g_env = {{"KYTY_MAKO_FG_HUDLESS_SCALE", "0"}};
+	CHECK(Switches::HudSettingsFrom(Env).on && !Switches::HudSettingsFrom(Env).scaled);
 	for (const char* wrong: {"0.2,0.05", "0.05", "-1,0.2", "x"}) {
 		g_env = {{"KYTY_MAKO_FG_HUD_DIFF", wrong}};
 		CHECK(!Switches::HudSettingsFrom(Env).custom);
