@@ -468,6 +468,24 @@ bool FourColours(const App& app) {
 	return Near(app.At(0), {0.8f, 0.2f, 0.2f}) && Near(app.At(1), {0.2f, 0.7f, 0.2f}) && Near(app.At(2), {0.2f, 0.2f, 0.8f}) && Near(app.At(3), {0.5f, 0.5f, 0.5f});
 }
 
+// Somebody has the port, as the title before may still have it: said, and tried again.
+void ThePortIsTaken(Gpu& gpu) {
+	const int         fd = socket(AF_INET, SOCK_STREAM, 0);
+	sockaddr_in       at {};
+	at.sin_family      = AF_INET;
+	at.sin_port        = htons(Link::Asked().port);
+	at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK(bind(fd, reinterpret_cast<const sockaddr*>(&at), sizeof(at)) == 0 && listen(fd, 1) == 0);
+	Link::Start(gpu.graphics);
+	const auto status = Link::Status();
+	CHECK(status.kind == Vr::LinkStatus::Kind::NotRunning && status.text == "Port " + std::to_string(Link::Asked().port));
+	close(fd);
+	CHECK(Within(6000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+	Link::Stop();
+	Link::Start(gpu.graphics); // and an end while it waits to try again
+	Link::Stop();
+}
+
 void Flat(Gpu& gpu) {
 	const int alone = SettledThreads();
 	Link::Start(gpu.graphics);
@@ -716,6 +734,7 @@ int main(int argc, char** argv) {
 			NothingToTest(why.c_str());
 		}
 	}
+	ThePortIsTaken(gpu);
 	Flat(gpu);
 	InTheHeadset(gpu);
 	std::filesystem::remove_all(config);
