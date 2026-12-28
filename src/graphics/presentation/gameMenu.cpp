@@ -173,8 +173,7 @@ void SetState(MenuState state) {
 		was_open = g_state.page != Page::Closed;
 		g_state  = state;
 		if ((state.page != Page::Closed) != was_open) {
-			// Here and not at the next event (TakeGameMenuPadSync): a dialog that opens by itself has none, and without this none would come,
-			// for the headset's controllers give events only while they are held.
+			// Here and not at the next event (TakeGameMenuPadSync): a dialog that opens by itself has none, and a title reads Sense controllers without any.
 			Libs::Controller::HoldHeadsetPads(1u, !was_open);
 		}
 		g_cheat_message.clear(); // (what a patch row answered: gone with the next move, the row's own text is back)
@@ -1129,13 +1128,6 @@ void PadPartRows(int id, std::vector<PadRow>* rows) {
 }
 
 std::vector<PadRow> PadPageRows(int id) {
-	if (id == Libs::Controller::HEADSET_PAD_ID) { // (always player 1, no mapping: libs/headsetPad.h)
-		std::vector<PadRow> rows {PadRow::StickZone, PadRow::TriggerStart, PadRow::TriggerEnd, PadRow::Back};
-		if (!Profiles::Title().empty()) {
-			rows.insert(rows.begin(), PadRow::Scope);
-		}
-		return rows;
-	}
 	if (FindPad(ReadPadRows(), id) == nullptr) {
 		return {PadRow::Back}; // disconnected
 	}
@@ -2765,16 +2757,24 @@ void V2PadPromptsRow(V2Page& p) {
 	p.rows.push_back(std::move(r));
 }
 
+// Which of a headset's controllers are there.
+const char* HeadsetHands() {
+	const bool left = Vr::OpenXrGetController(0).connected, right = Vr::OpenXrGetController(1).connected;
+	return left && right ? "Headset, left and right" : left ? "Headset, left only" : right ? "Headset, right only" : "Headset";
+}
+
 void V2ControllerRows(V2Page& p, const MenuState& state) {
 	const PadRows rows = ReadPadRows();
 	for (int i = 0; i < rows.n; i++) {
 		const auto& e = rows.pads[static_cast<size_t>(i)];
 		V2Row       r;
 		char        detail[48];
+		using Way       = Libs::Controller::PadEntry::Way;
+		const char* way = e.way == Way::Wireless ? "Wireless" : e.way == Way::App ? "KytyLink" : e.way == Way::Headset ? HeadsetHands() : "USB";
 		if (e.battery >= 0) {
-			std::snprintf(detail, sizeof(detail), "%s, %d%%", e.wireless ? "Wireless" : "USB", e.battery);
+			std::snprintf(detail, sizeof(detail), "%s, %d%%", way, e.battery);
 		} else {
-			std::snprintf(detail, sizeof(detail), "%s", e.wireless ? "Wireless" : "USB");
+			std::snprintf(detail, sizeof(detail), "%s", way);
 		}
 		r.label     = e.name;
 		r.detail    = detail;
@@ -2783,6 +2783,9 @@ void V2ControllerRows(V2Page& p, const MenuState& state) {
 		r.can_right = true;
 		r.submenu   = true;
 		r.desc      = "Left / Right: the player. Cross: its settings.";
+		if (e.way == Way::Headset && Libs::Controller::PadVrPortsOpen()) {
+			r.desc = "As Sense controllers.";
+		}
 		r.step      = [i](int d) { ActivateControllers(i, d); };
 		const int id  = e.id;
 		const int tab = state.tab;
@@ -2793,27 +2796,6 @@ void V2ControllerRows(V2Page& p, const MenuState& state) {
             s.all_games = Profiles::Title().empty();
             s.tab       = tab;
             SetState(s);
-		};
-		p.rows.push_back(std::move(r));
-	}
-	if (Vr::OpenXrConnected()) {
-		const bool  left = Vr::OpenXrGetController(0).connected, right = Vr::OpenXrGetController(1).connected;
-		const bool  sense = Libs::Controller::PadVrPortsOpen();
-		V2Row       r;
-		r.label  = "VR controllers";
-		r.detail = left && right ? "Headset, left and right" : left ? "Headset, left only" : right ? "Headset, right only" : "Headset";
-		r.value  = left || right ? "Player 1" : "Switched off";
-		r.desc   = !left && !right ? "Controllers off."
-		           : sense          ? "As Sense controllers."
-		                            : "As a normal pad.";
-		r.submenu  = true;
-		r.activate = [tab = state.tab] {
-			MenuState s;
-			s.page      = Page::Pad;
-			s.pad       = Libs::Controller::HEADSET_PAD_ID;
-			s.all_games = Profiles::Title().empty();
-			s.tab       = tab;
-			SetState(s);
 		};
 		p.rows.push_back(std::move(r));
 	}
@@ -2871,10 +2853,7 @@ void V2PadRows(V2Page& p, const MenuState& state) {
 	const auto    kind  = Profiles::PadKind(state.pad);
 	const bool    title = !state.all_games && !Profiles::Title().empty();
 	p.title = e != nullptr ? e->name : "Controller";
-	if (state.pad == Libs::Controller::HEADSET_PAD_ID) {
-		p.title = "VR controllers";
-		p.header.push_back("Settings apply to all " + Profiles::KindLabel(kind) + " and are kept.");
-	} else if (e == nullptr) {
+	if (e == nullptr) {
 		p.header.emplace_back("Disconnected.");
 	} else if (!kind.empty()) {
 		p.header.push_back("Settings and mapping apply to all " + Profiles::KindLabel(kind) + " and are kept.");
@@ -3841,7 +3820,6 @@ void V2Back(const MenuState& state) {
 		case Page::Pad: {
 			const PadRows rows = ReadPadRows();
 			MenuState     s    = V2SettingsState(state.tab);
-			if (state.pad == Libs::Controller::HEADSET_PAD_ID && Vr::OpenXrConnected()) s.selected = rows.n; // (behind the pads)
 			for (int i = 0; i < rows.n; i++) {
 				if (rows.pads[static_cast<size_t>(i)].id == state.pad) s.selected = i;
 			}

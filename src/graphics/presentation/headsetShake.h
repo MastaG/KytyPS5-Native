@@ -29,12 +29,11 @@ public:
 		m_sound[1]    = right;
 		m_sound_until = now + 60;
 	}
-	// Now, in steps, so that nearby values are not sent. `felt`: the headset is worn and these are the controllers the player holds;
-	// else a rumble the title set before goes on with nobody there. `strength`: the player's setting (the sound has it in it already).
-	[[nodiscard]] Hands Now(bool felt, float strength, uint64_t now) const {
+	// Now, in steps, so that nearby values are not sent. `felt`: the headset is worn; else a rumble the title set before goes on with nobody there.
+	[[nodiscard]] Hands Now(bool felt, uint64_t now) const {
 		Hands v;
 		for (int i = 0; i < 2 && felt; i++) {
-			const float motor = now < m_motors_until[i] ? std::clamp(m_motors[i] * strength, 0.0f, 1.0f) : 0.0f;
+			const float motor = now < m_motors_until[i] ? std::clamp(m_motors[i], 0.0f, 1.0f) : 0.0f;
 			const float sound = now < m_sound_until ? m_sound[i].strength : 0.0f;
 			(i == 0 ? v.left : v.right)       = std::round(std::max(motor, sound) * 32.0f) / 32.0f;
 			(i == 0 ? v.left_hz : v.right_hz) = std::round((sound >= motor ? m_sound[i].hz : i == 0 ? 65.0f : 180.0f) / 4.0f) * 4.0f; // (a pad's large motor is slow, its small one fast)

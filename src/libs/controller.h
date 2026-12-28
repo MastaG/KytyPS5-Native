@@ -17,8 +17,6 @@ struct Lifecycle {
 };
 
 constexpr int HOST_INPUT_CONTROLLER_ID = -1000;
-// The headset's controllers in Kyty's menu and dialogs (openxrHeadset.cpp): player 1's, no pad of this machine.
-constexpr int HEADSET_PAD_ID = -1001;
 
 constexpr int PAD_ERROR_INVALID_ARG          = -2137915391; /* 0x80920001 */
 constexpr int PAD_ERROR_INVALID_HANDLE       = -2137915389; /* 0x80920003 */
@@ -122,10 +120,11 @@ bool PadsJoin();
 
 // The Home menu's Controllers page. A connected host gamepad and the player it feeds (-1: waiting for a free player).
 struct PadEntry {
+	enum class Way { Usb, Wireless, App, Headset }; // App: an app's of KytyLink. Headset: the controllers of one (libs/farPad.h)
 	int  id;      // SDL joystick instance id
 	int  player;  // 0-based, -1 when none
 	bool pinned;  // put there from the menu; it keeps that player until it disconnects
-	bool wireless;
+	Way  way;
 	int  battery; // percent, -1 when unknown
 	char name[48];
 };
@@ -149,6 +148,10 @@ bool PadAssign(int id, int player);
 int KeyboardPlayerSetting();
 // Changes whenever a pad connects, disconnects or changes player.
 uint64_t PadRouterRevision();
+// Something about a far pad (libs/farPad.h) is another now: what it can do, or whether the title takes a headset's controllers as Sense controllers.
+void PadPartsChanged();
+// The pad that a headset's two controllers are together, -1 without one. It is player 1's by turns with the pad that had the place before: whichever was used last.
+[[nodiscard]] int HeadsetPadId();
 
 enum class Setting { SpeakerVolume, VibrationIntensity, TriggerEffectIntensity };
 
@@ -222,14 +225,14 @@ int KYTY_SYSV_ABI PadIsRemoteController(int handle, bool* is_remote);
 int KYTY_SYSV_ABI PadReadState(int handle, PadData* data);
 // Whether the title opened a Sense controller's port (padVr.cpp): then it gets the headset's controllers there and not as a pad.
 [[nodiscard]] bool PadVrPortsOpen();
-// Kyty's menu or a dialog of the system has the pads (`who`: a bit for each). The headset's controllers do not come as events that
+// Kyty's menu or a dialog of the system has the pads (`who`: a bit for each). Sense controllers do not come as events that
 // can be kept from the title: they are read at rest then, and what is still pressed when the last one lets go counts once it has
 // been let go. Not with KYTY_VR_OVERLAY=0: they could not answer. Any thread.
 void HoldHeadsetPads(uint32_t who, bool on);
 [[nodiscard]] bool HeadsetPadsHeld();
-// Whether player 1 plays with the headset's controllers now and not with a pad of this machine: vibration goes there only. Never for
+// Whether what a title that has the Sense controllers plays on player 1's pad is felt on them, and not on a pad of this machine. Never for
 // controllers that cannot be made to shake from here (Vr::OpenXrVibrates).
-[[nodiscard]] bool HeadsetPadsInUse();
+[[nodiscard]] bool SenseInUse();
 // Whether the pad used last, by any player, was the headset's controllers: Kyty's menu and dialogs then name A, B, X and Y. The keyboard
 // and the mouse change nothing. PadRouterRevision goes up when it changes.
 [[nodiscard]] bool HeadsetPadsUsedLast();

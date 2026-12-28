@@ -51,8 +51,6 @@ struct DrawnFor {
 };
 [[nodiscard]] DrawnFor TakeDrawnFor();
 
-// The headset's controllers in Kyty's menu and dialogs: at each word of an app, and while none comes, so that nothing stays pressed.
-void FeedHeadsetMenu();
 // How the headset's controllers shake now.
 [[nodiscard]] HeadsetShake::Hands ControllersShake();
 // Writes the headset's lenses down when they changed, for a title that asks for them before a headset is there. The app's thread alone.

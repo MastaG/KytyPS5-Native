@@ -7,6 +7,7 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
+#include <memory>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -1472,18 +1473,31 @@ void TestSenseControllersComeWithTheHeadset() {
 		auto& hand         = Vr::headset_hands[0];
 		hand.trigger       = 0.6f;
 		hand.stick_x       = 0.1f;
-		const auto plain   = read(left);
-		Check(Profiles::PadKind(HEADSET_PAD_ID) == "headset" && plain.StickX() == 140 && plain.bytes[8] == 153, "the headset's controllers have no kind, or are changed without a setting");
+		struct Hands final: FarPad {
+			FarPadState Look() override { return {}; }
+			void        Motors(uint16_t, uint16_t) override {}
+			Facts       Now() const override { return {.headset = true}; }
+		};
+		FarPads::Add(5, std::make_shared<Hands>());
+		Connect(5);
+		const auto plain = read(left);
+		Check(Profiles::PadKind(5) == "headset" && plain.StickX() == 140 && plain.bytes[8] == 153, "the headset's controllers have no kind, or are changed without a setting");
 		{
 			ProfileFolder folder("controller_settings_headset");
-			Profiles::NoteHeadset(HEADSET_PAD_ID);
-			Profiles::SetStrengthPercent(HEADSET_PAD_ID, Profiles::Strength::StickDeadZone, 20);
-			Profiles::SetStrengthPercent(HEADSET_PAD_ID, Profiles::Strength::TriggerEnd, 50);
+			Profiles::NoteHeadset(5);
+			Profiles::SetStrengthPercent(5, Profiles::Strength::StickDeadZone, 20);
+			Profiles::SetStrengthPercent(5, Profiles::Strength::TriggerEnd, 50);
 			Check(read(left).StickX() == 128 && read(left).bytes[8] == 255, "the headset's controllers do not have the settings of their kind");
-			Profiles::SetStrengthPercent(HEADSET_PAD_ID, Profiles::Strength::TriggerStart, 50);
+			Profiles::SetStrengthPercent(5, Profiles::Strength::TriggerStart, 50);
 			hand.trigger = 0.4f;
 			Check(read(left).bytes[8] == 0 && read(left).Buttons() == 0, "a pull before the start reached the title");
+			Profiles::SetStrengthPercent(5, Profiles::Strength::Vibration, 50);
+			Vr::headset_vibrates = true;
+			Check(PadSetVibration(left, &shake) == OK && std::abs(Vr::headset_shake[0] - 100.0f / 255.0f) < 1e-6f, "a Sense controller does not shake as strongly as was set");
+			Vr::headset_vibrates = false;
 		}
+		Disconnect(5);
+		FarPads::Remove(5);
 		Check(PadClose(left) == OK && PadClose(left + 1) == OK, "the ports did not close");
 	}
 	Vr::headset_hands[0] = Vr::headset_hands[1] = {};
@@ -1604,9 +1618,6 @@ void TestSparePadIsNoPlayer() {
 	Check(OpenPort2() == 2, "player 2's port did not open");
 	Connect(2);
 	Check(PadPlayer(1) == 0 && PadPlayer(2) == -1 && PadPlayer(9) == -1 && Joined(false), "a second pad became a player by being there");
-	// The headset's controllers open the menu as player 1's: no question who they are, and no pad loses its place to them.
-	PadUsed(HEADSET_PAD_ID);
-	Check(PadPlayer(HEADSET_PAD_ID) == 0 && PadPlayer(1) == 0 && PadPlayer(2) == -1 && Joined(false), "the headset's controllers in the menu changed the players");
 	SetButton(1, PAD_BUTTON_CROSS, true);
 	SetButton(2, PAD_BUTTON_CIRCLE, true);
 	Check(Buttons(1) == PAD_BUTTON_CROSS && Buttons(2) == 0, "a pad without a player reached the game");
@@ -1854,8 +1865,8 @@ void TestPadListAndPin() {
 	Controller controller;
 	Connect(2);
 	PadEntry list[8];
-	Check(PadList(list, 8) == 2 && list[0].id == 1 && list[0].player == 0 && list[1].id == 2 && list[1].player == -1 && list[1].wireless &&
-	          !list[0].wireless && list[0].battery == 50 && PadList(nullptr, 0) == 2,
+	Check(PadList(list, 8) == 2 && list[0].id == 1 && list[0].player == 0 && list[1].id == 2 && list[1].player == -1 && list[1].way == PadEntry::Way::Wireless &&
+	          list[0].way == PadEntry::Way::Usb && list[0].battery == 50 && PadList(nullptr, 0) == 2,
 	      "the pad list did not show both pads with their players");
 	const uint64_t revision = PadRouterRevision();
 	Check(PadAssign(2, 0) && GetActiveControllerId() == 2 && PadRouterRevision() != revision && PadList(list, 8) == 2 && list[1].pinned && list[0].player == -1,
@@ -1944,15 +1955,10 @@ static void TestLightBarRecorded(const char* path) {
 	Check(sets == 4 && resets == 3, "a light bar change was not recorded once, as an L line");
 }
 
-// The headset's controllers as player 1's pad: at rest while the menu has the pads, and what was held through it counts once let go.
-static void HeadsetControllersUnderTheMenu() {
+// The headset's controllers for a title that has them as Sense controllers: at rest while the menu has the pads, and what was held through it counts once let go.
+static void SenseControllersUnderTheMenu() {
 	using namespace Libs;
 	using namespace Libs::Controller;
-	Config::ConfigOptions options;
-	options.vr_enabled      = true;
-	options.keyboard_player = 2; // (else player 1 is connected without a pad)
-	Config::Load(options);
-	::Controller controller; // pad 1 on player 1
 	g_headset_used = g_own_pad_used = 0;
 	auto& left = Vr::headset_hands[0];
 	auto& right = Vr::headset_hands[1];
@@ -1960,147 +1966,82 @@ static void HeadsetControllersUnderTheMenu() {
 	right.buttons  = Vr::VR_BUTTON_A;
 	right.trigger  = 1.0f;
 	left.stick_x   = 1.0f;
-	// The player has switched the headset off and laid its controllers down, one on its trigger: nothing of them reaches the title.
-	Vr::headset_state = Vr::HeadsetState::Absent;
-	PadData data {};
-	Check(PadReadState(PAD_HANDLE, &data) == OK && data.buttons == 0 && data.analog_buttons_r2 == 0 && data.left_stick_x == 128, "the controllers of a headset that is switched off play on");
-	Disconnect(1);
-	PadControllerInformation info {};
-	Check(PadGetControllerInformation(PAD_HANDLE, &info) == OK && !info.connected && PadReadState(PAD_HANDLE, &data) == OK && !data.connected,
-	      "the controllers of a headset that is switched off are a connected pad");
-	Connect(1);
 	Vr::headset_state = Vr::HeadsetState::Worn;
-	auto pad = HeadsetPadFor(PAD_HANDLE);
-	Check(pad.connected && pad.buttons == (PAD_BUTTON_CROSS | PAD_BUTTON_R2) && pad.r2 == 255 && pad.left_x == 255, "headset controllers reach the title");
+	struct Got {
+		uint32_t buttons;
+		float    trigger, stick;
+	};
+	const auto pad = [] {
+		const auto hands = HeadsetControllers();
+		return Got {hands.hand[0].buttons | hands.hand[1].buttons, hands.hand[1].trigger, hands.hand[0].stick_x};
+	};
+	auto got = pad();
+	Check(got.buttons == Vr::VR_BUTTON_A && got.trigger == 1.0f && got.stick == 1.0f, "headset controllers do not reach the title");
 	Check(!HeadsetPadsHeld(), "the headset's controllers are held without a menu");
 	HoldHeadsetPads(1, true);
 	HoldHeadsetPads(2, true);
-	pad = HeadsetPadFor(PAD_HANDLE);
-	Check(pad.connected && pad.buttons == 0 && pad.r2 == 0 && pad.left_x == 128, "headset controllers are at rest under the menu");
+	got = pad();
+	Check(got.buttons == 0 && got.trigger == 0.0f && got.stick == 0.0f, "headset controllers are at rest under the menu");
 	HoldHeadsetPads(1, false);
 	Check(HeadsetPadsHeld(), "a dialog under the menu lost the headset's controllers");
-	Check(HeadsetPadFor(PAD_HANDLE).buttons == 0, "a dialog still has them");
+	Check(pad().buttons == 0, "a dialog still has them");
 	HoldHeadsetPads(2, false);
 	Check(!HeadsetPadsHeld(), "the headset's controllers stayed held");
-	pad = HeadsetPadFor(PAD_HANDLE);
-	Check(pad.buttons == 0 && pad.r2 == 0 && pad.left_x == 255, "what was held through the menu waits, the stick is back");
+	got = pad();
+	Check(got.buttons == 0 && got.trigger == 0.0f && got.stick == 1.0f, "what was held through the menu waits, the stick is back");
 	right.buttons = 0;
 	right.trigger = 0.0f;
-	(void)HeadsetPadFor(PAD_HANDLE);
+	(void)pad();
 	right.buttons = Vr::VR_BUTTON_A;
-	Check(HeadsetPadFor(PAD_HANDLE).buttons == PAD_BUTTON_CROSS, "pressed again it counts");
-	Check(!HeadsetPadFor(PAD_HANDLE + 1).connected, "other players' pads are their own");
+	Check(pad().buttons == Vr::VR_BUTTON_A, "pressed again it counts");
 	// The press that closes the menu does so before the title reads the controllers again: it is not the title's either.
 	right.buttons = 0;
-	(void)HeadsetPadFor(PAD_HANDLE);
+	(void)pad();
 	HoldHeadsetPads(1, true);
-	(void)HeadsetPadFor(PAD_HANDLE);
+	(void)pad();
 	right.buttons = Vr::VR_BUTTON_B;
 	right.trigger = 1.0f;
 	HoldHeadsetPads(1, false);
-	pad = HeadsetPadFor(PAD_HANDLE);
-	Check(pad.buttons == 0 && pad.r2 == 0, "the press that closed the menu reached the title");
+	got = pad();
+	Check(got.buttons == 0 && got.trigger == 0.0f, "the press that closed the menu reached the title");
 	right.buttons = Vr::VR_BUTTON_B | Vr::VR_BUTTON_A; // (still down; another one comes)
-	Check(HeadsetPadFor(PAD_HANDLE).buttons == PAD_BUTTON_CROSS, "a press after the menu closed counts at once");
+	Check(pad().buttons == Vr::VR_BUTTON_A, "a press after the menu closed counts at once");
 	right.buttons = 0;
 	right.trigger = 0.0f;
-	Check(HeadsetPadFor(PAD_HANDLE).buttons == 0, "let go");
+	Check(pad().buttons == 0, "let go");
 	right.buttons = Vr::VR_BUTTON_B;
-	Check(HeadsetPadFor(PAD_HANDLE).buttons == PAD_BUTTON_CIRCLE, "pressed again it counts, too");
+	Check(pad().buttons == Vr::VR_BUTTON_B, "pressed again it counts, too");
 	// Pressed while the title does not read at all, and closed by it: the same. With two that hold, the last one counts.
 	right.buttons = 0;
-	(void)HeadsetPadFor(PAD_HANDLE);
+	(void)pad();
 	HoldHeadsetPads(1, true);
 	HoldHeadsetPads(2, true);
 	HoldHeadsetPads(1, false);
 	right.buttons = Vr::VR_BUTTON_MENU;
 	right.menu    = true;
 	HoldHeadsetPads(2, false);
-	Check(HeadsetPadFor(PAD_HANDLE).buttons == 0, "the press that closed the last dialog reached the title");
+	Check(pad().buttons == 0, "the press that closed the last dialog reached the title");
 	right.buttons = 0;
 	right.menu    = false;
-	(void)HeadsetPadFor(PAD_HANDLE);
+	(void)pad();
 	HoldHeadsetPads(1, false); // (nobody held them: nothing waits)
 	right.buttons = Vr::VR_BUTTON_A;
 	HoldHeadsetPads(1, false);
-	Check(HeadsetPadFor(PAD_HANDLE).buttons == PAD_BUTTON_CROSS, "letting go of what was not held swallowed a press");
+	Check(pad().buttons == Vr::VR_BUTTON_A, "letting go of what was not held swallowed a press");
 	// KYTY_VR_OVERLAY=0: the menu cannot be answered in the headset, so a dialog that opens by itself does not take its controllers.
 	Vr::overlay_allowed = false;
 	HoldHeadsetPads(2, true);
-	Check(!HeadsetPadsHeld() && HeadsetPadFor(PAD_HANDLE).buttons == PAD_BUTTON_CROSS, "a dialog nobody can see in the headset took its controllers");
+	Check(!HeadsetPadsHeld() && pad().buttons == Vr::VR_BUTTON_A, "a dialog nobody can see in the headset took its controllers");
 	HoldHeadsetPads(2, false);
-	Check(HeadsetPadFor(PAD_HANDLE).buttons == PAD_BUTTON_CROSS, "the end of that dialog swallowed a press");
+	Check(pad().buttons == Vr::VR_BUTTON_A, "the end of that dialog swallowed a press");
 	Vr::overlay_allowed = true;
-	// Which pad was used last, for the names of the buttons in Kyty's menu.
-	auto last = [revision = PadRouterRevision()](bool headset, bool changed) mutable {
-		const bool ok = HeadsetPadsUsedLast() == headset && (PadRouterRevision() != revision) == changed;
-		revision      = PadRouterRevision();
-		return ok;
-	};
-	right.buttons = 0;
-	left.stick_x  = 0.0f;
-	(void)HeadsetPadFor(PAD_HANDLE);
-	PadUsed(1);
-	(void)last(false, true);
-	(void)HeadsetPadFor(PAD_HANDLE);
-	Check(last(false, false), "controllers that lie still count as used");
-	right.buttons = Vr::VR_BUTTON_A;
-	(void)HeadsetPadFor(PAD_HANDLE);
-	Check(last(true, true), "a press in the title does not count");
-	SetAxis(1, Axis::LeftX, 130);
-	SetAxis(HOST_INPUT_CONTROLLER_ID, Axis::LeftX, 255);
-	SetButton(HOST_INPUT_CONTROLLER_ID, PAD_BUTTON_CROSS, true);
-	SetButton(HOST_INPUT_CONTROLLER_ID, PAD_BUTTON_CROSS, false);
-	SetAxis(HOST_INPUT_CONTROLLER_ID, Axis::LeftX, 128);
-	Check(last(true, false), "a pad at rest or the keyboard counts as a pad that was used");
-	right.buttons = 0;
-	SetAxis(1, Axis::LeftX, 255);
-	SetAxis(1, Axis::LeftX, 128);
-	Check(last(false, true), "a stick of the machine's own pad does not count");
-	PadUsed(HEADSET_PAD_ID);
-	Check(last(true, true), "a press in the menu does not count");
-	// One lies on its trigger, its stick against something: the player's own pad stays the one that is used, for vibration too.
-	left.stick_x  = 1.0f;
-	right.trigger = 1.0f;
-	(void)HeadsetPadFor(PAD_HANDLE);
-	now += 10;
-	SetButton(1, PAD_BUTTON_CROSS, true);
-	SetButton(1, PAD_BUTTON_CROSS, false);
-	PadUsed(1);
-	Check(last(false, true), "a press of the machine's own pad does not count");
-	now += 10;
-	(void)HeadsetPadFor(PAD_HANDLE);
-	Check(last(false, false) && g_headset_used < g_own_pad_used, "a controller that lies on its trigger counts as used");
-	HoldHeadsetPads(1, true);
-	right.buttons = Vr::VR_BUTTON_A; // (pressed before the own pad's press, read after it)
-	PadUsed(HEADSET_PAD_ID);
-	Check(last(true, true) && g_headset_used > g_own_pad_used, "a press in the menu does not count, or not for vibration");
-	PadUsed(1);
-	(void)HeadsetPadFor(PAD_HANDLE);
-	Check(last(false, true), "a reading under the menu counts as a press");
-	HoldHeadsetPads(1, false);
-	(void)HeadsetPadFor(PAD_HANDLE);
-	Check(last(false, false), "what was pressed under the menu counts after it");
-	right.buttons = Vr::VR_BUTTON_A | Vr::VR_BUTTON_B;
-	(void)HeadsetPadFor(PAD_HANDLE);
-	Check(last(true, true), "a new press beside the trigger does not count");
-	left.stick_x  = 0.0f;
-	right.trigger = 0.0f;
-	right.buttons = 0;
-	(void)HeadsetPadFor(PAD_HANDLE);
-	Vr::headset_state = Vr::HeadsetState::Absent;
-	Check(!HeadsetPadsUsedLast(), "a headset that is gone still names the buttons");
-	Vr::headset_state = Vr::HeadsetState::Worn;
-	PadUsed(2);
-	Check(last(false, true), "another player's pad does not count");
 	// View first, Menu a moment later: Kyty's menu, and the title gets neither, also when the menu closes with one still down.
-	const auto read = [](uint64_t after) {
+	const auto read = [&pad](uint64_t after) {
 		now += after;
-		PadData  got {};
-		Check(PadReadState(PAD_HANDLE, &got) == OK, "player 1's pad could not be read");
-		return got.buttons;
+		return pad().buttons;
 	};
 	right.buttons = 0;
+	left.stick_x  = 0.0f;
 	Check(read(10) == 0, "let go");
 	left.buttons = Vr::VR_BUTTON_VIEW;
 	Check(read(10) == 0, "View reached the title before it was known to be alone");
@@ -2129,9 +2070,9 @@ static void HeadsetControllersUnderTheMenu() {
 	Check(read(10) == 0 && read(10) == 0, "Menu and View came out when they were let go");
 	// View held is one press, though the title does not read for a while, and though a dialog that never had the pads ends.
 	left.buttons = Vr::VR_BUTTON_VIEW;
-	Check(read(10) == 0 && (read(100) & PAD_BUTTON_TOUCH_PAD) != 0 && (read(600) & PAD_BUTTON_TOUCH_PAD) != 0, "View was let go while the title did not read");
+	Check(read(10) == 0 && read(100) == Vr::VR_BUTTON_VIEW && read(600) == Vr::VR_BUTTON_VIEW, "View was let go while the title did not read");
 	HoldHeadsetPads(2, false);
-	Check((read(10) & PAD_BUTTON_TOUCH_PAD) != 0, "the end of a dialog without the pads let go of View");
+	Check(read(10) == Vr::VR_BUTTON_VIEW, "the end of a dialog without the pads let go of View");
 	left.buttons = 0;
 	Check(read(10) == 0, "View stayed");
 	// One that waits when a dialog opens by itself is not given after it.
@@ -2141,50 +2082,188 @@ static void HeadsetControllersUnderTheMenu() {
 	left.buttons = 0;
 	HoldHeadsetPads(2, false);
 	Check(read(10) == 0, "a press from before the dialog came out after it");
-	// A short press of one alone: once, although the title asks about the pad in between. A pad of this machine is not late.
+	// A short press of one alone: once.
 	left.menu = true;
 	right.buttons = Vr::VR_BUTTON_MENU;
 	Check(read(10) == 0, "Menu reached the title before it was known to be alone");
 	left.menu     = false;
 	right.buttons = 0;
-	Check(PadGetControllerInformation(PAD_HANDLE, &info) == OK && info.connected && read(16) == PAD_BUTTON_OPTIONS && read(16) == 0, "a short press of Menu did not reach the title once");
-	SetButton(1, PAD_BUTTON_OPTIONS, true);
-	Check(read(1) == PAD_BUTTON_OPTIONS, "Options of the machine's own pad is late");
-	SetButton(1, PAD_BUTTON_OPTIONS, false);
+	Check(read(16) == Vr::VR_BUTTON_MENU && read(16) == 0, "a short press of Menu did not reach the title once");
 	// With KYTY_VR_OVERLAY=0 the two open nothing: at once, as before.
 	Vr::overlay_allowed = false;
 	left.buttons        = Vr::VR_BUTTON_VIEW;
-	Check((read(1) & PAD_BUTTON_TOUCH_PAD) != 0, "View waits for a menu that does not open");
+	Check(read(1) == Vr::VR_BUTTON_VIEW, "View waits for a menu that does not open");
 	Vr::overlay_allowed = true;
 	left.buttons        = 0;
 	(void)read(600);
-	// Vibration goes to what the player holds.
-	const auto shaken = [](uint8_t large, uint8_t small) {
-		const PadVibrationParam param {large, small};
-		Vr::headset_shake[0] = Vr::headset_shake[1] = -1.0f;
-		rumble.clear();
-		Check(PadSetVibration(PAD_HANDLE, &param) == OK, "vibration was refused");
-	};
-	Vr::headset_state = Vr::HeadsetState::Worn;
-	Check(!HeadsetPadsInUse(), "a headset on this machine whose controllers cannot be shaken took the vibration");
-	shaken(255, 51);
-	Check(!rumble.empty() && rumble.back().large != 0 && Vr::headset_shake[0] == -1.0f, "the machine's pad lost its vibration to a headset that has none");
-	Vr::headset_state    = Vr::HeadsetState::NotWorn;
-	Vr::headset_vibrates = true;
-	Check(!HeadsetPadsInUse(), "not worn: the machine's pad");
-	Vr::headset_state = Vr::HeadsetState::Worn;
-	Check(HeadsetPadsInUse(), "worn: the headset's controllers");
-	shaken(255, 51);
-	Check(Vr::headset_shake[0] == 1.0f && Vr::headset_shake[1] == 0.2f && (rumble.empty() || rumble.back().large == 0), "worn: the vibration did not go to the headset's controllers alone");
-	g_own_pad_used = g_headset_used + 1;
-	Check(!HeadsetPadsInUse(), "the machine's pad was used after them");
-	shaken(255, 51);
-	Check(Vr::headset_shake[0] == 0.0f && Vr::headset_shake[1] == 0.0f && !rumble.empty() && rumble.back().large != 0, "the vibration did not follow the player to the machine's pad");
-	g_own_pad_used       = 0;
-	Vr::headset_state    = Vr::HeadsetState::Absent;
-	Vr::headset_vibrates = false;
 	Vr::headset_hands[0] = Vr::headset_hands[1] = {};
-	g_headset_used       = 0;
+	Vr::headset_state    = Vr::HeadsetState::Absent;
+}
+
+// Pads that are not plugged in here (libs/farPad.h): an app's, and a headset's two controllers.
+struct Far final: Libs::Controller::FarPad {
+	Facts                         facts;
+	explicit Far(Facts facts): facts(facts) {}
+	Libs::Controller::FarPadState Look() override { return {}; }
+	void                          Motors(uint16_t, uint16_t) override {}
+	Facts                         Now() const override { return facts; }
+};
+struct Plugged {
+	int                  id;
+	std::shared_ptr<Far> pad;
+	Plugged(int id, Libs::Controller::FarPad::Facts facts): id(id), pad(std::make_shared<Far>(facts)) {
+		Libs::Controller::FarPads::Add(id, pad);
+		Connect(id);
+	}
+	~Plugged() {
+		Libs::Controller::FarPads::Remove(id);
+		Disconnect(id);
+	}
+};
+
+static void Press(int id, uint32_t button = PAD_BUTTON_CROSS) {
+	now += 10;
+	PadUsed(id); // (as the menu sees it first)
+	SetButton(id, button, true);
+	SetButton(id, button, false);
+}
+
+// An app's pad is one like others.
+static void FarPadIsAPad() {
+	pad_ids[1] = {0x054c, 0x0ce6};
+	pad_ids[3] = {0x054c, 0x0ce6};
+	fake_type  = SDL_GAMEPAD_TYPE_PS5;
+	::Controller controller;
+	Press(1);
+	Plugged far(3, {.speaker = true, .battery = 40});
+	PadEntry list[8];
+	Check(PadList(list, 8) == 2 && list[0].way == PadEntry::Way::Usb && list[1].way == PadEntry::Way::App && list[1].battery == 40 && list[1].player == -1, "an app's pad is not in the list as it is");
+	Check(PadProfiles::PadKind(3) == "dualsense", "an app's DualSense is another kind of pad than one that is plugged in");
+	Press(3);
+	Check(PadPlayer(1) == 0 && PadPlayer(3) == -1, "an app's pad took player 1 from a pad in use");
+	Check(PadJoin(3, 0) && PadPlayer(3) == 0 && ActiveControllerHasPadSpeakerPort() && ActiveControllerHasVibrationPort(), "an app's pad could not become player 1, or has not its parts");
+	const uint64_t revision = PadRouterRevision();
+	far.pad->facts.speaker  = false;
+	PadPartsChanged();
+	Check(!ActiveControllerHasPadSpeakerPort() && PadRouterRevision() != revision, "a speaker that is gone is still told to the title");
+	const PadLightBarParam blue {0, 0, 255, 0};
+	pad_colors[1] = {9, 9, 9};
+	Check(PadSetLightBar(1, &blue) == OK && pad_colors[3] == std::array<Uint8, 3> {0, 0, 255} && pad_colors[1] == std::array<Uint8, 3> {9, 9, 9}, "the light did not go to the pad it belongs to");
+	pad_ids = {};
+}
+
+// Who wears the headset is player 1, with its controllers or with the pad that was used before them.
+static void HeadsetTakesTurns() {
+	Config::ConfigOptions options;
+	options.vr_enabled      = true;
+	options.keyboard_player = 2; // (else player 1 is connected without a pad)
+	Config::Load(options);
+	{
+		::Controller controller; // pad 1 on player 1
+		g_headset_used = g_own_pad_used = 0;
+		Vr::headset_state               = Vr::HeadsetState::Worn;
+		Press(1);
+		Plugged    headset(5, {.headset = true});
+		const auto turn = [](bool hers) { return PadPlayer(5) == (hers ? 0 : -1) && PadPlayer(1) == (hers ? -1 : 0); };
+		PadEntry   list[8];
+		Check(HeadsetPadId() == 5 && PadProfiles::PadKind(5) == "headset" && turn(false) && PadList(list, 8) == 2 && list[1].way == PadEntry::Way::Headset, "a headset's controllers are not a pad of their own");
+		// Which one was used last, for the names of the buttons in Kyty's menu.
+		auto last = [revision = PadRouterRevision()](bool hers, bool changed) mutable {
+			const bool ok = HeadsetPadsUsedLast() == hers && (PadRouterRevision() != revision) == changed;
+			revision      = PadRouterRevision();
+			return ok;
+		};
+		Check(last(false, false), "controllers that lie still count as used");
+		SetAxis(5, Axis::TriggerRight, 255); // it lies on its trigger
+		SetAxis(5, Axis::LeftX, 255);
+		SetAxis(5, Axis::LeftX, 254);
+		Check(turn(false) && last(false, false), "a controller that lies on its trigger counts as used");
+		SetButton(5, PAD_BUTTON_CROSS, true);
+		Check(turn(true) && Buttons(1) == PAD_BUTTON_CROSS, "a press of the headset's controllers did not reach the title");
+		SetButton(5, PAD_BUTTON_CROSS, false);
+		PadUsed(5);
+		Check(last(true, true), "a press of the headset's controllers does not count");
+		SetAxis(1, Axis::LeftX, 130);
+		SetAxis(HOST_INPUT_CONTROLLER_ID, Axis::LeftX, 255);
+		SetButton(HOST_INPUT_CONTROLLER_ID, PAD_BUTTON_CROSS, true);
+		SetButton(HOST_INPUT_CONTROLLER_ID, PAD_BUTTON_CROSS, false);
+		SetAxis(HOST_INPUT_CONTROLLER_ID, Axis::LeftX, 128);
+		Check(turn(true) && last(true, false), "a pad at rest or the keyboard counts as a pad that was used");
+		// What the title set goes with player 1, and what it sets shakes the pad in the hands alone.
+		SetRumble(255, 51);
+		Check(pad_rumble[5].large == 0xffff && pad_rumble[5].small == 0x3333 && pad_rumble[1].large == 0, "the vibration did not go to the headset's controllers alone");
+		SetAxis(1, Axis::LeftX, 255);
+		Check(turn(false) && last(false, true) && pad_rumble[5].large == 0 && pad_rumble[1].large == 0xffff, "a stick of the machine's own pad does not count, or the vibration stayed");
+		SetAxis(1, Axis::LeftX, 128);
+		// In Kyty's menu, where no press gets here.
+		PadUsed(5);
+		Check(turn(true) && last(true, true), "a press in the menu does not count");
+		PadUsed(1);
+		Check(turn(false), "a press of the own pad in the menu does not count");
+		// Another player's pad and one that waits stay what they are.
+		Connect(2);
+		Connect(3);
+		Check(PadJoin(2, 2), "pad 2 did not join");
+		Press(5);
+		Press(2);
+		Press(3);
+		Check(turn(true) && PadPlayer(2) == 2 && PadPlayer(3) == -1, "a third pad took a turn");
+		// Put there from the menu a pad stays.
+		Check(PadAssign(1, 0), "pad 1 could not be put on player 1");
+		Press(5);
+		Check(turn(false), "the headset's controllers took player 1 from a pad set in the menu");
+		Disconnect(1);
+		Press(5);
+		Check(PadPlayer(5) == 0, "the headset's controllers did not take the place of a pad that is gone");
+	}
+	{ // A title that opens the Sense controllers: they are those, and nobody's ordinary pad.
+		::Controller controller;
+		Press(1);
+		Plugged headset(5, {.headset = true});
+		Press(5);
+		Check(PadPlayer(5) == 0 && PadPlayer(1) == -1, "the headset's controllers did not take a turn");
+		const int user = Config::GetUserId();
+		Vr::headset_hands[0].connected = Vr::headset_hands[1].connected = true;
+		Check(PadOpen(user, 3, 0, nullptr) == PAD_HANDLE_VR_LEFT && PadOpen(user, 4, 0, nullptr) == PAD_HANDLE_VR_LEFT + 1, "the Sense controllers' ports did not open");
+		Check(GetActiveControllerId() == 1, "the pad that lay beside them did not get its place back");
+		SetButton(5, PAD_BUTTON_CROSS, true);
+		SetAxis(5, Axis::LeftX, 128);
+		SetAxis(5, Axis::LeftX, 255);
+		Check(GetActiveControllerId() == 1 && Buttons(1) == 0 && PadPlayer(5) == 0 && !PadAssign(5, 1), "a Sense controller's press is player 1's pad's as well");
+		// Vibration and sound for them.
+		Vr::headset_vibrates = true;
+		g_own_pad_used       = 0;
+		Check(SenseInUse(), "worn: the headset's controllers");
+		Vr::headset_state = Vr::HeadsetState::NotWorn;
+		Check(!SenseInUse(), "not worn: the machine's pad");
+		Vr::headset_state = Vr::HeadsetState::Worn;
+		g_own_pad_used    = g_headset_used + 1;
+		Check(!SenseInUse(), "the machine's pad was used after them");
+		// The player's switch: the title has no headset, and they are a pad again.
+		Vr::headset_state = Vr::HeadsetState::Absent;
+		PadPartsChanged();
+		Press(5);
+		Check(GetActiveControllerId() == 5 && PadPlayer(1) == -1, "without a headset its controllers are nothing");
+		Vr::headset_state = Vr::HeadsetState::Worn;
+		PadPartsChanged();
+		Check(GetActiveControllerId() == 1, "with the headset plugged in again its controllers are still an ordinary pad");
+		Check(PadClose(PAD_HANDLE_VR_LEFT) == OK && PadClose(PAD_HANDLE_VR_LEFT + 1) == OK && !SenseInUse(), "the ports did not close");
+		Vr::headset_hands[0] = Vr::headset_hands[1] = {};
+		Vr::headset_vibrates = false;
+	}
+	{ // The headset goes in the middle of it: the pad that lay beside its controllers goes on.
+		::Controller controller;
+		Press(1);
+		{
+			Plugged headset(5, {.headset = true});
+			Press(5);
+			Check(GetActiveControllerId() == 5, "the headset's controllers did not take a turn");
+		}
+		Check(GetActiveControllerId() == 1 && PadPlayer(1) == 0, "player 1 has no pad after the headset went");
+	}
+	Check(HeadsetPadId() == -1 && !HeadsetPadsUsedLast(), "a headset that is gone still names the buttons");
+	Vr::headset_state = Vr::HeadsetState::Absent;
+	Config::Load(Config::ConfigOptions {});
 }
 
 int main() {
@@ -2211,7 +2290,9 @@ int main() {
 	TestSingleTrackpad();
 	TestTriggerEffectRecorded(record.c_str());
 	TestLightBarRecorded(record.c_str());
-	HeadsetControllersUnderTheMenu();
+	SenseControllersUnderTheMenu();
+	FarPadIsAPad();
+	HeadsetTakesTurns();
 	Config::Shutdown();
 	std::remove(record.c_str());
 	return 0;

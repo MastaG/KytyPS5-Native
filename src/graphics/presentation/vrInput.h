@@ -193,7 +193,7 @@ struct VrControllerInput {
 	bool   secondary   = false; // Y on the left controller, B on the right one.
 	bool   stick_click = false;
 	bool   menu        = false;
-	uint32_t buttons   = 0; // VrButton: all of them, for a title that gets a pad (libs/headsetPad.h)
+	uint32_t buttons   = 0; // VrButton: all of them, for a title that gets a pad (headsetGamepad.h)
 	uint32_t has       = 0; // VrButton: those it has at all, as far as that is known
 	uint64_t at_ms     = 0; // the headset's time of this state (HeadsetClock), the same for both
 };

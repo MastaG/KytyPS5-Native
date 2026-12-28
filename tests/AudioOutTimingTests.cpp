@@ -201,7 +201,7 @@ Stream* Open(uint32_t, bool) {
 	return pad_connected ? reinterpret_cast<Stream*>(&pad_stream) : nullptr;
 }
 void     Close(Stream*) {}
-bool UsesBluetooth(const Stream* stream) {
+bool HasOwnSender(const Stream* stream) {
 	return stream != nullptr && pad_bluetooth;
 }
 uint64_t Queue(Stream* stream, int, const void*, uint32_t, uint32_t, bool, const int*, float, const float* gains) {

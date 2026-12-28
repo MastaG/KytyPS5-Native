@@ -11,8 +11,8 @@ struct Stream;
 // ports on the actuators.
 Stream* Open(uint32_t freq, bool speaker);
 void    Close(Stream* stream);
-// True while this stream is routed through the asynchronous Bluetooth HID sender.
-bool UsesBluetooth(const Stream* stream);
+// True while this stream goes to something that sends it on by itself, by Bluetooth or to a far pad (libs/farPad.h), and is no device that sets the pace.
+bool HasOwnSender(const Stream* stream);
 // Returns how long the queued audio still plays, in microseconds, or 0 when no DualSense took it
 // (the active pad has no usable controller audio device or its speaker cannot be routed).
 // Ambiguous USB or Bluetooth endpoints are not selected.

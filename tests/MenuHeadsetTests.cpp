@@ -1,5 +1,5 @@
 // Kyty's menu and the headset's controllers: it has them for exactly as long as it is open, from the moment it opens, whoever opens it. And its rows of VR:
-// "VR headset", "KytyLink" and the settings of the headset's controllers. The real gameMenu.cpp;
+// "VR headset", "KytyLink", and the controllers' that are not plugged in here. The real gameMenu.cpp;
 // what the test does not reach is left without a definition (nativeGpu.cmake).
 #include "graphics/presentation/gameMenu.cpp"
 
@@ -28,7 +28,21 @@ bool        HeadsetPadsUsedLast() { return g_used_last; }
 namespace PadProfiles {
 static std::string g_title;
 const std::string& Title() { return g_title; }
+std::string        PadKind(int id) { return id == 7 ? "headset" : "dualsense"; }
 } // namespace PadProfiles
+// One of this machine, one of an app's, and a headset's controllers.
+static bool g_sense = false;
+int         PadList(PadEntry* out, int) {
+    out[0] = {.id = 5, .player = 0, .pinned = false, .way = PadEntry::Way::Wireless, .battery = 30, .name = "Here"};
+    out[1] = {.id = 6, .player = -1, .pinned = false, .way = PadEntry::Way::App, .battery = 80, .name = "There"};
+    out[2] = {.id = 7, .player = 1, .pinned = false, .way = PadEntry::Way::Headset, .battery = -1, .name = "VR controllers"};
+    return 3;
+}
+int  KeyboardPlayerSetting() { return 0; }
+bool HasPlayerJoined(int player) { return player < 2; }
+bool IsPlayerConnected(int) { return true; }
+bool PadsJoin() { return true; }
+bool PadVrPortsOpen() { return g_sense; }
 } // namespace Libs::Controller
 
 static bool                 g_uses_one = false;
@@ -36,6 +50,9 @@ static bool                 g_supports = false;
 static bool                 g_plugged  = true;
 static Libs::Vr::LinkStatus g_link;
 namespace Loader {
+namespace PadGlyphs {
+bool TitleSupported() { return false; }
+} // namespace PadGlyphs
 bool TitleUsesHeadset() { return g_uses_one; }
 bool TitleSupportsVr() { return g_supports; }
 } // namespace Loader
@@ -43,6 +60,11 @@ namespace Libs::Vr {
 LinkStatus OpenXrLinkStatus() { return g_link; }
 void       OpenXrSwitch(bool on) { g_plugged = on; }
 bool       OpenXrSwitchedOn() { return g_plugged; }
+VrControllerInput OpenXrGetController(int hand) {
+	VrControllerInput in;
+	in.connected = hand == 1;
+	return in;
+}
 } // namespace Libs::Vr
 
 namespace Libs::Graphics {
@@ -216,11 +238,22 @@ static void KytyLinkRow() {
 	CHECK(r.value == "Not running" && !r.enabled && r.desc == "port 5290: Address already in use");
 }
 
-static void HeadsetControllersPage() {
+// A pad that is not plugged in here is a row like others.
+static void ControllerRows() {
+	V2Page p;
+	V2ControllerRows(p, {});
+	CHECK(p.rows.size() >= 4 && p.rows[0].label == "Here" && p.rows[0].detail == "Wireless, 30%" && p.rows[0].value == "Player 1");
+	CHECK(p.rows[1].label == "There" && p.rows[1].detail == "KytyLink, 80%" && p.rows[1].value == "None" && p.rows[1].step && p.rows[1].activate);
+	CHECK(p.rows[2].label == "VR controllers" && p.rows[2].detail == "Headset, right only" && p.rows[2].value == "Player 2" && p.rows[2].desc != "As Sense controllers.");
+	CHECK(p.rows[3].label == "Keyboard");
+	Controller::g_sense = true;
+	p                   = {};
+	V2ControllerRows(p, {});
+	CHECK(p.rows[2].desc == "As Sense controllers." && p.rows[1].desc != "As Sense controllers.");
 	using R = std::vector<PadRow>;
-	CHECK((PadPageRows(Controller::HEADSET_PAD_ID) == R {PadRow::StickZone, PadRow::TriggerStart, PadRow::TriggerEnd, PadRow::Back}));
+	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Vibration, PadRow::Mapping, PadRow::Back}) && (PadPageRows(99) == R {PadRow::Back}));
 	Controller::PadProfiles::g_title = "PPSA00001";
-	CHECK((PadPageRows(Controller::HEADSET_PAD_ID) == R {PadRow::Scope, PadRow::StickZone, PadRow::TriggerStart, PadRow::TriggerEnd, PadRow::Back}));
+	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Scope, PadRow::Vibration, PadRow::Mapping, PadRow::Back}));
 }
 
 // The headset's controllers have A, B, X and Y: the hints name those as soon as they were used last, and only then.
@@ -293,7 +326,7 @@ int main() {
 	Libs::Graphics::VrHeadsetRow();
 	Libs::Graphics::ConsoleTab();
 	Libs::Graphics::KytyLinkRow();
-	Libs::Graphics::HeadsetControllersPage();
+	Libs::Graphics::ControllerRows();
 	Libs::Graphics::ButtonNames();
 	Libs::Graphics::ForTheTvOnly();
 	std::puts("menu headset tests passed");

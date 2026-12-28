@@ -10,7 +10,7 @@
 #include "graphics/presentation/headsetLayout.h"
 #include "graphics/presentation/headsetLenses.h"
 #include "graphics/presentation/headsetLinkHost.h"
-#include "graphics/presentation/headsetMenuPad.h"
+#include "graphics/presentation/headsetGamepad.h"
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/headsetPresses.h"
 #include "graphics/presentation/headsetShake.h"
@@ -145,8 +145,6 @@ struct State: HeadsetShared {
 	std::atomic_bool                overlay_open {false}; // there is an `overlay`
 	std::mutex                      overlay_mutex;
 	std::shared_ptr<HeadsetOverlay> overlay; // while an app is there
-	std::mutex                      menu_mutex;
-	HeadsetMenuPad                  menu_pad;
 };
 
 State g;
@@ -500,13 +498,16 @@ void PollInput(XrTime time) {
 			put(out.stick_click, VR_BUTTON_STICK);
 		}
 	}
-	std::lock_guard lock(g.input_mutex);
-	g.head            = head;
-	g.origin_in_stage = origin_in_stage;
-	g.gaze            = gaze;
-	g.input[0]        = input[0];
-	g.input[1]        = input[1];
-	g.input[0].at_ms = g.input[1].at_ms = g.clock.Step(NowMs());
+	{
+		std::lock_guard lock(g.input_mutex);
+		g.head            = head;
+		g.origin_in_stage = origin_in_stage;
+		g.gaze            = gaze;
+		g.input[0]        = input[0];
+		g.input[1]        = input[1];
+		g.input[0].at_ms = g.input[1].at_ms = g.clock.Step(NowMs());
+	}
+	StepHeadsetGamepad();
 }
 
 void HandleEvents() {
@@ -767,46 +768,9 @@ void GotState(const Link::State& s) {
 
 } // namespace
 
-// The headset's controllers in Kyty's menu and dialogs: as the events of a pad of their own (window.cpp keeps them from the
-// title, which reads the controllers itself).
-void FeedHeadsetMenu() {
-	if (!OpenXrOverlayAllowed()) {
-		return;
-	}
-	const auto which = static_cast<SDL_JoystickID>(Controller::HEADSET_PAD_ID);
-	const auto press = [which](HeadsetMenuPad::Button button, bool down) {
-		static constexpr SDL_GamepadButton BUTTONS[HeadsetMenuPad::BUTTON_COUNT] = {
-		    SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH,
-		    SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
-		    SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_DPAD_LEFT, SDL_GAMEPAD_BUTTON_DPAD_RIGHT};
-		SDL_Event event {};
-		event.type           = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
-		event.gbutton.which  = which;
-		event.gbutton.button = static_cast<Uint8>(BUTTONS[button]);
-		event.gbutton.down   = down;
-		SDL_PushEvent(&event);
-	};
-	const auto stick = [which](float x, float y) {
-		for (const auto& [axis, value]: {std::pair {SDL_GAMEPAD_AXIS_RIGHTX, x}, std::pair {SDL_GAMEPAD_AXIS_RIGHTY, -y}}) { // (a pad's counts downwards)
-			SDL_Event event {};
-			event.type        = SDL_EVENT_GAMEPAD_AXIS_MOTION;
-			event.gaxis.which = which;
-			event.gaxis.axis  = static_cast<Uint8>(axis);
-			event.gaxis.value = static_cast<Sint16>(std::clamp(value, -1.0f, 1.0f) * 32767.0f);
-			SDL_PushEvent(&event);
-		}
-	};
-	std::lock_guard lock(g.menu_mutex); // (also around the reading: two threads come here, and the later one has to be the newer)
-	const bool      on = OpenXrSwitchedOn();
-	g.menu_pad.Step(on ? OpenXrGetController(0) : VrControllerInput {}, on ? OpenXrGetController(1) : VrControllerInput {}, Controller::HeadsetPadsHeld(), press, stick);
-}
-
 HeadsetShake::Hands ControllersShake() {
-	const float strength = Controller::GetSettingScale(Controller::Setting::VibrationIntensity);
-	// (a title that opened Sense controllers has no pad of this machine in their place)
-	const bool      theirs = Controller::PadVrPortsOpen() || Controller::HeadsetPadsInUse();
 	std::lock_guard lock(g.input_mutex);
-	return g.shake.Now(theirs && g.worn && HeadsetTalksLocked(), strength, NowMs());
+	return g.shake.Now(g.worn && HeadsetTalksLocked(), NowMs());
 }
 
 namespace {
@@ -997,7 +961,7 @@ void LinkMain() {
 		std::thread      listener([&] {
             g.link->Listen([](const Link::State& s) {
                 GotState(s);
-                FeedHeadsetMenu();
+                StepHeadsetGamepad();
             });
             there = false;
         });
@@ -1048,7 +1012,7 @@ void LinkMain() {
 				KeepLenses();
 			}
 			ShakeSender::Look();
-			FeedHeadsetMenu();
+			StepHeadsetGamepad();
 			const bool ready = g.link->WaitReceived(number);
 			bool       blank = false;
 			if (ready) {
@@ -1125,7 +1089,7 @@ void LinkMain() {
 			g.wanted  = {};
 		}
 		g_link_revision++;
-		FeedHeadsetMenu(); // (lets go of everything)
+		StepHeadsetGamepad(); // (lets go of everything)
 		Log::WriteToConsoleAndLog(fmt::format("headset link: the app is gone after {} pictures\n", number));
 		// The codec and its images are only there for an app. (`running` is off: nothing is recorded into them.) When the GPU does not get through what was
 		// recorded they stay, for the next app or the end.
@@ -1351,6 +1315,7 @@ void OpenXrShutdown() {
 	g.running = false;
 	if (g.thread.joinable()) {
 		g.thread.join();
+		StepHeadsetGamepad(); // (it goes with the headset)
 	}
 	DestroyInstance(nullptr);
 	if (g.graphics == nullptr) {
@@ -1442,6 +1407,7 @@ void OpenXrSwitch(bool on) {
 		if (!on) {
 			OpenXrShowNothing();
 		}
+		Controller::PadPartsChanged(); // (a title's Sense controllers are an ordinary pad without it)
 	}
 }
 

@@ -6,7 +6,6 @@
 #include "libs/headsetPad.h"
 #include "graphics/presentation/headsetLayout.h"
 #include "graphics/presentation/headsetLenses.h"
-#include "graphics/presentation/headsetMenuPad.h"
 #include "graphics/presentation/headsetPresses.h"
 #include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/headsetShake.h"
@@ -181,48 +180,6 @@ void Heads() {
 	CHECK(title.Find(6524)->state == 25541 && title.Find(6525)->state == 25543);
 	CHECK(PictureOfReading(9, 6525) == 9);
 	CHECK(!heads.Find(7) && heads.Find(100)->state == 100 && heads.Find(131)->state == 131);
-}
-
-// The headset's controllers as an ordinary pad, beside player 1's own.
-void HeadsetAsAPad() {
-	using namespace Libs::Controller;
-	namespace Vr = Libs::Vr;
-	Vr::VrControllerInput left, right;
-	CHECK(!HeadsetAsPad(left, right).connected);
-	left.connected = right.connected = true;
-	left.buttons    = Vr::VR_BUTTON_UP | Vr::VR_BUTTON_BUMPER | Vr::VR_BUTTON_VIEW;
-	right.buttons   = Vr::VR_BUTTON_A | Vr::VR_BUTTON_MENU;
-	right.trigger   = 1.0f;
-	left.trigger    = 0.05f; // a finger resting on it
-	left.stick_x    = -1.0f;
-	left.stick_y    = 1.0f;
-	const auto pad  = HeadsetAsPad(left, right);
-	CHECK(pad.buttons == (PAD_BUTTON_UP | PAD_BUTTON_L1 | PAD_BUTTON_TOUCH_PAD | PAD_BUTTON_CROSS | PAD_BUTTON_OPTIONS | PAD_BUTTON_R2));
-	CHECK(pad.r2 == 255 && pad.l2 == 13 && pad.left_x == 0 && pad.left_y == 0 && pad.right_x == 128 && pad.right_y == 128);
-	PadData data {}; // no pad of its own
-	AddHeadsetPad(data, pad);
-	CHECK(data.connected && data.connected_count == 1 && data.buttons == pad.buttons && data.right_stick_x == 128 && data.analog_buttons_r2 == 255);
-	PadData own {};
-	own.connected       = true;
-	own.connected_count = 3;
-	own.buttons         = PAD_BUTTON_CIRCLE;
-	own.left_stick_x    = 200;
-	own.left_stick_y    = 128;
-	own.right_stick_x   = 10;
-	own.right_stick_y   = 128;
-	AddHeadsetPad(own, pad);
-	CHECK(own.buttons == (pad.buttons | PAD_BUTTON_CIRCLE) && own.left_stick_x == 0 && own.right_stick_x == 10 && own.connected_count == 3);
-	PadData untouched {};
-	AddHeadsetPad(untouched, {});
-	CHECK(!untouched.connected && untouched.left_stick_x == 0);
-	// The touch pad's button comes with a finger, and the time is that of the reading when the machine's own pad has none.
-	Libs::Controller::PadData    touched {};
-	Libs::Controller::HeadsetPad view;
-	view.connected = true;
-	view.buttons   = Libs::Controller::PAD_BUTTON_TOUCH_PAD;
-	view.time      = 5000;
-	Libs::Controller::AddHeadsetPad(touched, view);
-	CHECK(touched.touch_data.touch_num == 1 && touched.touch_data.touch[0].x < 960 && touched.timestamp == 5000);
 }
 
 void Optics() {
@@ -530,18 +487,18 @@ void HandDrives() {
 void Shakes() {
 	Libs::Vr::HeadsetShake shake;
 	const auto             still = [](const Libs::Vr::HeadsetShake::Hands& v) { return v.left == 0.0f && v.right == 0.0f; };
-	CHECK(still(shake.Now(true, 1.0f, 1000)));
+	CHECK(still(shake.Now(true, 1000)));
 	shake.Motor(0, 1.0f, 1000);
 	shake.Motor(1, 0.5f, 1000);
-	const auto v = shake.Now(true, 0.5f, 60000); // held, at the player's half strength
-	CHECK(v.left == 0.5f && v.right == 0.25f && v.left_hz == 64.0f && v.right_hz == 180.0f);
-	CHECK(still(shake.Now(false, 1.0f, 2000)));   // taken off, or the player holds the machine's pad
-	CHECK(!still(shake.Now(true, 1.0f, 2100)));
-	CHECK(still(shake.Now(true, 1.0f, 66500)));   // a title that never ends it
+	const auto v = shake.Now(true, 60000); // held
+	CHECK(v.left == 1.0f && v.right == 0.5f && v.left_hz == 64.0f && v.right_hz == 180.0f);
+	CHECK(still(shake.Now(false, 2000)));   // taken off
+	CHECK(!still(shake.Now(true, 2100)));
+	CHECK(still(shake.Now(true, 66500)));   // a title that never ends it
 	shake.Sound({0.75f, 120.0f}, {}, 70000);
-	const auto sound = shake.Now(true, 0.5f, 70059); // (the player's strength is in it already)
+	const auto sound = shake.Now(true, 70059);
 	CHECK(sound.left == 0.75f && sound.left_hz == 120.0f && sound.right == 0.0f);
-	CHECK(still(shake.Now(true, 1.0f, 70060)));
+	CHECK(still(shake.Now(true, 70060)));
 }
 
 // The last headset's lenses, for a title that asks before one is there.
@@ -903,93 +860,7 @@ void OverlayTurns() {
 	CHECK(!pace.Due(243000) && pace.Due(244000));
 }
 
-// The headset's controllers in Kyty's menu: single presses, in the order they are given.
-void MenuPad() {
-	using namespace Libs::Vr;
-	HeadsetMenuPad    pad;
-	VrControllerInput left, right;
-	left.connected = right.connected = true;
-	std::string log;
-	const auto  step = [&](bool held) {
-        log.clear();
-        pad.Step(left, right, held, [&](HeadsetMenuPad::Button b, bool down) { log += (down ? "+" : "-") + std::to_string(b) + " "; },
-		         [&](float x, float y) { log += "stick " + std::to_string(static_cast<int>(x * 16.0f)) + "," + std::to_string(static_cast<int>(y * 16.0f)) + " "; });
-        return log;
-	};
-	CHECK(step(false).empty());
-	// In the title: only what opens the menu is told.
-	right.buttons = VR_BUTTON_A | VR_BUTTON_BUMPER;
-	left.stick_y = 1.0f;
-	right.stick_y = -1.0f;
-	CHECK(step(false).empty());
-	left.buttons  = VR_BUTTON_VIEW;
-	CHECK(step(false) == "+4 ");
-	right.buttons |= VR_BUTTON_MENU;
-	CHECK(step(false) == "+5 ");
-	// The menu is open: what was held before it does nothing in it, the opening buttons are let go.
-	right.stick_y = 0.0f;
-	CHECK(step(true).empty());
-	left.buttons = right.buttons = 0;
-	left.stick_y = 0.0f;
-	CHECK(step(true) == "-4 -5 ");
-	// Every button by its meaning.
-	const std::pair<uint32_t, const char*> buttons[] = {{VR_BUTTON_A, "+0 "}, {VR_BUTTON_B, "+1 "}, {VR_BUTTON_X, "+2 "}, {VR_BUTTON_Y, "+3 "}, {VR_BUTTON_UP, "+8 "},
-	                                                    {VR_BUTTON_DOWN, "+9 "}, {VR_BUTTON_LEFT, "+10 "}, {VR_BUTTON_RIGHT, "+11 "}, {VR_BUTTON_BUMPER, "+7 "}};
-	for (const auto& [button, text]: buttons) {
-		right.buttons = button;
-		CHECK(step(true) == text);
-		CHECK(step(true).empty()); // once
-		right.buttons = 0;
-		CHECK(step(true) == "-" + std::string(text + 1));
-	}
-	left.buttons = VR_BUTTON_BUMPER;
-	CHECK(step(true) == "+6 ");
-	left.buttons = 0;
-	step(true);
-	// The left stick steps like the arrows and does not flutter; from one way to the other the first is let go before.
-	left.stick_x = 0.5f;
-	CHECK(step(true).empty());
-	left.stick_x = 0.7f;
-	CHECK(step(true) == "+11 ");
-	left.stick_x = 0.5f;
-	CHECK(step(true).empty());
-	left.stick_x = -0.9f;
-	CHECK(step(true) == "-11 +10 ");
-	left.stick_x = 0.0f;
-	left.stick_y = 0.8f;
-	CHECK(step(true) == "-10 +8 ");
-	left.stick_y = 0.1f;
-	CHECK(step(true) == "-8 ");
-	// The right one scrolls, in steps, and stops when the menu is left.
-	right.stick_y = 0.5f;
-	CHECK(step(true) == "stick 0,8 ");
-	right.stick_y = 0.51f;
-	CHECK(step(true).empty());
-	CHECK(step(false) == "stick 0,0 ");
-	right.stick_y = 0.0f;
-	// Controllers with View: the left stick pressed with Menu is only that (a player who runs and wants Options).
-	left.has         = VR_BUTTON_VIEW | VR_BUTTON_STICK;
-	right.has        = VR_BUTTON_MENU | VR_BUTTON_STICK;
-	left.stick_click = true;
-	right.buttons    = VR_BUTTON_MENU;
-	CHECK(step(false) == "+5 ");
-	right.buttons = 0;
-	CHECK(step(false) == "-5 ");
-	// Without View it stands for it.
-	left.has = VR_BUTTON_MENU | VR_BUTTON_STICK;
-	CHECK(step(false).empty());
-	left.buttons = VR_BUTTON_MENU;
-	CHECK(step(false) == "+4 +5 ");
-	// The app goes: nothing stays pressed.
-	left = right = {};
-	CHECK(step(true) == "-4 -5 ");
-	// One controller alone: its stick steps.
-	right.connected = true;
-	right.stick_y   = -1.0f;
-	CHECK(step(true).starts_with("+9 "));
-}
-
-// What was pressed while the app was away counts once it was let go, for the title and for the menu.
+// What was pressed while the app was away counts once it was let go.
 void ComeBack() {
 	using namespace Libs::Vr;
 	HandsComeBack     come_back;
@@ -1035,20 +906,6 @@ void ComeBack() {
 	state(false, 0, 0, 0.0f, true, false);
 	state(false, VR_BUTTON_X, VR_BUTTON_A, 0.0f);
 	CHECK(hands[0].buttons == VR_BUTTON_X && hands[0].primary && hands[1].buttons == 0 && !hands[1].primary);
-	// The menu gets the same hands: nothing in them, nothing pressed there.
-	HeadsetMenuPad menu;
-	int            presses = 0;
-	const auto     look    = [&] { menu.Step(hands[0], hands[1], true, [&](HeadsetMenuPad::Button, bool down) { presses += down ? 1 : 0; }, [](float, float) {}); };
-	hands[0] = hands[1] = {};
-	look();
-	state(true, 0, VR_BUTTON_A, 0.0f);
-	look();
-	CHECK(presses == 0);
-	state(false, 0, 0, 0.0f);
-	look();
-	state(false, 0, VR_BUTTON_A, 0.0f);
-	look();
-	CHECK(presses == 1);
 }
 
 // Menu and View: together they are Kyty's, alone the title's, a little later.
@@ -1163,8 +1020,6 @@ void HandShape() {
 	hand.trigger = 0.85f;
 	h            = shaped(30, 10, 80);
 	CHECK(h.stick_x == -1.0f && h.stick_y == 0.0f && h.trigger == 1.0f); // the rim and a full pull
-	const auto pad = Libs::Controller::HeadsetAsPad(h, {});
-	CHECK(pad.left_x == 0 && pad.l2 == 255);
 }
 
 void LinkWords() {
@@ -1195,7 +1050,6 @@ int main() {
 	Flips();
 	FlatRect();
 	Heads();
-	HeadsetAsAPad();
 	Optics();
 	Spread();
 	SpreadSideBySide();
@@ -1210,7 +1064,6 @@ int main() {
 	OverlayChanges();
 	OverlayMessages();
 	OverlayTurns();
-	MenuPad();
 	std::printf(g_failed == 0 ? "headset picture tests passed\n" : "headset picture tests: %d failed\n", g_failed);
 	return g_failed == 0 ? 0 : 1;
 }

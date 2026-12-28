@@ -121,7 +121,6 @@ export const SETTINGS: Record<string, Setting[]> = {
     },
     SPEAKER,
   ],
-  headset: [], // (its dead zone and triggers: partsOf)
 };
 // What any kind has that has the part. The menu asks the pad; here the kind says it: Sony's pads have a light bar (others
 // show the row once the file has a line), and the triggers of Nintendo's (USB vendor 057e) are buttons.

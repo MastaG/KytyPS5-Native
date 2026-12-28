@@ -111,7 +111,11 @@ int PadVrPort(int user_id, int hand, int index, bool open) {
 	if (!open) {
 		return g_open[hand].load() ? handle : PAD_ERROR_NO_HANDLE;
 	}
-	return g_open[hand].exchange(true) ? PAD_ERROR_ALREADY_OPENED : handle;
+	if (g_open[hand].exchange(true)) {
+		return PAD_ERROR_ALREADY_OPENED;
+	}
+	PadPartsChanged(); // (the headset's controllers are no ordinary pad any more)
+	return handle;
 }
 
 bool PadVrPortsOpen() {

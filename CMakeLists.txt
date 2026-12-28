@@ -474,6 +474,11 @@ add_executable(headset_picture_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/Headset
 target_link_libraries(headset_picture_tests common fmt::fmt Vulkan::Headers)
 target_include_directories(headset_picture_tests PRIVATE ${inc_headers})
 
+add_executable(headset_gamepad_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HeadsetGamepadTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/presentation/headsetGamepad.cpp" "${KYTY_SOURCE_DIR}/libs/virtualPad.cpp")
+target_link_libraries(headset_gamepad_tests common fmt::fmt Vulkan::Headers SDL3::SDL3-static)
+target_include_directories(headset_gamepad_tests PRIVATE ${inc_headers})
+
 add_executable(eye_layers_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/EyeLayersTests.cpp")
 target_include_directories(eye_layers_tests PRIVATE ${inc_headers})
 

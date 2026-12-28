@@ -1,6 +1,7 @@
 #include "graphics/presentation/link/headset.h"
 
 #include "common/logging/log.h"
+#include "graphics/presentation/headsetGamepad.h"
 #include "graphics/presentation/headsetShared.h"
 #include "graphics/presentation/linkStatus.h"
 #include "libs/padPorts.h"
@@ -37,7 +38,7 @@ Headset::~Headset() {
 		g.shake                 = {}; // (an app that comes back must not shake with what the title set before)
 		Controller::g_headset_vibration_port.store(false, std::memory_order_relaxed);
 	}
-	Vr::FeedHeadsetMenu(); // (lets go of everything)
+	Vr::StepHeadsetGamepad(); // (lets go of everything)
 }
 
 void Headset::News() {
@@ -109,7 +110,7 @@ void Headset::Look() {
 		g.input[0].at_ms = g.input[1].at_ms = g.clock.Step(g.state_ms);
 		Controller::g_headset_vibration_port.store(hands[0].connected || hands[1].connected, std::memory_order_relaxed);
 	}
-	Vr::FeedHeadsetMenu();
+	Vr::StepHeadsetGamepad();
 	if (said && headset.state.lenses) {
 		Vr::KeepLenses();
 	}
