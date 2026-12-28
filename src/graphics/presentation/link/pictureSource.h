@@ -94,7 +94,8 @@ private:
 	// What images are made for.
 	struct Kind {
 		Size size;
-		bool hdr = false;
+		bool hdr  = false;
+		bool full = false; // coded in 4:4:4
 
 		bool operator==(const Kind&) const = default;
 	};
@@ -105,6 +106,7 @@ private:
 	void               Finish(vk::CommandBuffer command, Slot& slot, Graphics::MasterSemaphore& semaphore);
 	bool               Rest(); // nothing uses the images any more
 	Served             MakeImages(const Kind& kind, std::string& why);
+	void               NoFullColour(const char* why); // for this app: it gets 4:2:0
 	void               FreeViews();
 	[[nodiscard]] bool MayGo() const { return !m_waiting.IsEmpty() && !m_slots[static_cast<size_t>(m_waiting.First())].hold; } // under m_mutex: the first one waits for no display
 	bool               WaitFor(Graphics::MasterSemaphore& semaphore, uint64_t tick) const;
@@ -127,6 +129,7 @@ private:
 	Size        m_eyes;
 	uint32_t    m_rate  = 60000;
 	MostSize    m_most; // for want of memory
+	bool        m_no_full = false; // the same: no 4:4:4, before the size gives way
 
 	PictureRate m_screen_rate; // Screen's alone
 	uint64_t    m_screen_seen = 0;

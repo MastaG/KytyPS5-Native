@@ -80,7 +80,7 @@ struct Coder::Parts {
 	pyrowave_encoder             encoder = nullptr;
 	std::array<Slot, SLOTS>      slots;
 	uint32_t                     width = 0, height = 0;
-	bool                         hdr = false;
+	bool                         hdr = false, full = false;
 	std::vector<pyrowave_packet> packets;
 };
 
@@ -93,8 +93,8 @@ bool Coder::IsThere(std::string& why) {
 	return access(BesideTheEmulator().c_str(), R_OK) == 0 || library.Load(why);
 }
 
-Coder::Made Coder::Make(uint32_t width, uint32_t height, bool hdr, const Images& images, std::string& why) {
-	if (m->encoder != nullptr && m->width == width && m->height == height && m->hdr == hdr) {
+Coder::Made Coder::Make(uint32_t width, uint32_t height, bool hdr, bool full, const Images& images, std::string& why) {
+	if (m->encoder != nullptr && m->width == width && m->height == height && m->hdr == hdr && m->full == full) {
 		return Made::Yes;
 	}
 	Free(images);
@@ -109,8 +109,9 @@ Coder::Made Coder::Make(uint32_t width, uint32_t height, bool hdr, const Images&
 		}
 		(void)m->library.device_set_queue_type(m->device, VK_QUEUE_COMPUTE_BIT); // beside the title's work
 	}
-	m->hdr = hdr; // (another colour takes another encoder as well: PyroWave keeps to the planes of its first picture)
-	const pyrowave_encoder_create_info create {m->device, static_cast<int>(width), static_cast<int>(height), PYROWAVE_CHROMA_SUBSAMPLING_420};
+	m->full = full;
+	m->hdr  = hdr; // (another colour takes another encoder as well: PyroWave keeps to the planes of its first picture)
+	const pyrowave_encoder_create_info create {m->device, static_cast<int>(width), static_cast<int>(height), full ? PYROWAVE_CHROMA_SUBSAMPLING_444 : PYROWAVE_CHROMA_SUBSAMPLING_420};
 	Made                               made = Made::Yes;
 	for (int i = 0; i < SLOTS && made == Made::Yes; i++) {
 		made = MakeImage(i, width, height, *images[static_cast<size_t>(i)], why);

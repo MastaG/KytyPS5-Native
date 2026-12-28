@@ -54,17 +54,20 @@ struct pyrowave_encoder_opaque {
 	VkDeviceMemory              memory = VK_NULL_HANDLE;
 	const uint8_t*              pixels = nullptr;
 	uint32_t                    step   = 8;
+	bool                        full   = false;
 	std::vector<StandIn::Place> places; // one for each packet
 	size_t                      boundary = 0;
 	VkFormat                    plane    = VK_FORMAT_UNDEFINED;
 };
 
 EXPORTED int pyrowave_stand_in = 1;
-// It has memory for pictures of so many pixels (a test).
+// It has memory for pictures of so many pixels (a test), and in 4:4:4 of half as many.
 EXPORTED uint64_t pyrowave_stand_in_room = UINT64_MAX;
 // Says no to a picture: 1: before it has taken the descriptor, 2: after that.
 EXPORTED std::atomic<int> pyrowave_stand_in_refuses {0};
 EXPORTED std::atomic<int> pyrowave_stand_in_opened {-1}; // then: a file that has got the descriptor's number, as another thread's might
+// Cannot code in 4:4:4 after all, as when there is no memory for what PyroWave takes with the first picture.
+EXPORTED std::atomic<bool> pyrowave_stand_in_fails_full {false};
 // And takes so long for each picture, as when the GPU does not get on.
 EXPORTED std::atomic<uint32_t> pyrowave_stand_in_takes_ms {0};
 
@@ -166,12 +169,14 @@ EXPORTED void pyrowave_image_destroy(pyrowave_image image) {
 }
 
 EXPORTED pyrowave_result pyrowave_encoder_create(const pyrowave_encoder_create_info* info, pyrowave_encoder* out) {
-	if (static_cast<uint64_t>(info->width) * static_cast<uint64_t>(info->height) > pyrowave_stand_in_room) {
+	const bool full = info->chroma == PYROWAVE_CHROMA_SUBSAMPLING_444;
+	if (static_cast<uint64_t>(info->width) * static_cast<uint64_t>(info->height) * (full ? 2 : 1) > pyrowave_stand_in_room) {
 		return PYROWAVE_ERROR_GENERIC;
 	}
 	auto* const v = info->device;
 	auto*       e = new pyrowave_encoder_opaque;
 	e->device     = v;
+	e->full       = full;
 	e->width      = static_cast<uint32_t>(info->width);
 	e->height     = static_cast<uint32_t>(info->height);
 	VkBufferCreateInfo create {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
@@ -206,6 +211,9 @@ EXPORTED pyrowave_result pyrowave_encoder_encode_gpu_scaled(pyrowave_encoder e, 
                                                             const pyrowave_scaled_encode_info* info, const pyrowave_rate_control* rate) {
 	const auto* v = e->device;
 	usleep(pyrowave_stand_in_takes_ms * 1000);
+	if (e->full && pyrowave_stand_in_fails_full) {
+		return PYROWAVE_ERROR_OUT_OF_DEVICE_MEMORY;
+	}
 	if (info->view.width != e->width || info->view.height != e->height || acquire->num_images != 1 || acquire->images[0].image->image != info->view.image) {
 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
 	}
@@ -253,7 +261,7 @@ EXPORTED pyrowave_result pyrowave_encoder_compute_num_packets(pyrowave_encoder e
 		// (the first one is larger than was asked for, as PyroWave makes a few)
 		const size_t   bytes = first == 0 ? boundary * 2 + 100 : boundary;
 		const uint32_t some  = std::min(static_cast<uint32_t>((bytes - sizeof(StandIn::Place)) / 4), all - first);
-		e->places.push_back({StandIn::MAGIC, first, some, e->step});
+		e->places.push_back({StandIn::MAGIC, first, some, e->full ? 1u : 0u, e->step});
 		first += some;
 	}
 	*count = e->places.size();

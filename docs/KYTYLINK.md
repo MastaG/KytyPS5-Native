@@ -30,6 +30,11 @@ at the new one some seconds later, or as soon as the connected app has gone. Pic
   SDR, or the app's window its screen, the pictures follow without a new connection. It takes a quarter more bits. Made smaller, it is the light that is averaged, so that glints stay
   as bright. All other apps get SDR: made as for an SDR TV (white at 203 nits, levels for gamma 2.2) unless the player sets it otherwise at the app, without the effects of the
   Picture tab. Both eyes of a title in VR are SDR. **Not looked at on an HDR screen yet**, and not run on the BC-250's GPU.
+- **Full colour** (4:4:4), when the player sets it at the app: colour at every pixel, so that coloured text and thin lines are sharp. Without it, the default, pictures are coded in
+  4:2:0, with colour at half the size each way. It takes half as many bits again, 1.5 a pixel in SDR and 1.875 in HDR: with that brightness is as good as before (measured with made-up
+  pictures, in the library's `tests/full-colour.cpp`), and more of the graphics card's time and memory. It counts from the next picture on. Both eyes of a title in VR stay in 4:2:0, and so does a picture of more than
+  18.9 million pixels. Without memory for it the app gets 4:2:0 at the same size and says so; only then smaller pictures are tried. The next connection tries again. **What it costs on the
+  BC-250's GPU is not measured yet.** The log says which it is ("pictures of 1920x1080, in 4:4:4").
 - **How bright the app's screen goes** takes the place of what "Adjust HDR" saved for the TV, as long as the title is seen there in HDR: games ask for it (`sceSystemServiceGetHdrToneMapLuminance`) and
   draw their picture for such a screen. The app has it from Windows; on Linux it says nothing, and then the TV's values stay. `KYTY_HDR_*_NITS` go before it, nothing of it is saved, and when the
   app goes or the title is SDR, the TV's values are back. Many games ask only when they start: an app that is there by then counts from the first time on, one that comes later may come too late
@@ -82,7 +87,7 @@ that shows it are Input, the game's own time, and Total.
 | Row | What |
 | --- | --- |
 | Bitrate | of pictures, with what was sent twice or again. Without sound and controllers |
-| Quality | bytes that a picture may have, of what its size asks for: 100% is one bit a pixel. It falls when the network is slow, or when there is no memory in the app or here. That a picture looks worse to the eye it does not say |
+| Quality | bytes that a picture may have, of what its size asks for: 100% is one bit a pixel, in HDR a quarter more, in full colour half as much again. It falls when the network is slow, or when there is no memory in the app or here. That a picture looks worse to the eye it does not say |
 | Dropped | pictures of the game's in the last second that were not shown. Details have the causes: **not coded** (this machine's graphics card did not get to it before the next one came), **left out** (the network was still busy, or there was no memory), **lost** (on the way, or not enough of it came in time), **late** (whole in the app, but the next one took its place, and a refresh of the screen went by without a new picture) |
 | Above its rate | the app's screen shows fewer pictures than the game makes. Not in Dropped, for nothing is wrong. Nor is a picture that the game did not make |
 | Damaged | shown with holes in its fine parts. Not in Dropped |
@@ -163,6 +168,7 @@ kytylink --secret FILE --connect ADDRESS      # on the other device
 | `KYTY_KYTYLINK_MENU=0` | Kyty's menu and dialogs on the TV only, for the BC-250's own controllers |
 | `KYTY_KYTYLINK_EYES=0` | a headset is shown the TV's picture, also in VR |
 | `KYTY_KYTYLINK_HDR=0` | an app gets SDR of an HDR title, also when its screen shows HDR |
+| `KYTY_KYTYLINK_COLOUR=0` | an app gets 4:2:0 also when its player wants full colour |
 | `KYTY_KYTYLINK_RATE=0` | the frame rate that an app wants (its screen's, or what is set there) is no limit for the title |
 | `KYTY_KYTYLINK_PADS=0` | the app's controllers, a headset's too, do nothing |
 | `KYTY_KYTYLINK_PORT=<port>` | another port, 1024 to 65535; anything else and KytyLink does not run, "Wrong KYTY_KYTYLINK_PORT" |

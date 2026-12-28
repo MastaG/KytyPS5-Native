@@ -427,7 +427,8 @@ public:
 			takes_ms = static_cast<std::atomic<uint32_t>*>(dlsym(library, "pyrowave_stand_in_takes_ms"));
 			refuses  = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_refuses"));
 			opened   = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_opened"));
-			CHECK(room != nullptr && takes_ms != nullptr && refuses != nullptr && opened != nullptr);
+			fails_full = static_cast<std::atomic<bool>*>(dlsym(library, "pyrowave_stand_in_fails_full"));
+			CHECK(room != nullptr && takes_ms != nullptr && refuses != nullptr && opened != nullptr && fails_full != nullptr);
 			return;
 		}
 #define FIND(name)                                                                                                     \
@@ -463,6 +464,7 @@ public:
 	std::atomic<uint32_t>* takes_ms = nullptr;
 	std::atomic<int>*      refuses  = nullptr; // LinkStandInCodec.cpp
 	std::atomic<int>*      opened   = nullptr;
+	std::atomic<bool>*     fails_full = nullptr;
 	bool IsConnected() { return session.Status().link == KytyLink::LinkStep::Connected; }
 
 	KytyLink::PictureFacts facts; // of the last one
@@ -556,14 +558,14 @@ public:
 			}
 			return {static_cast<float>(m_y[at]) / 255.0f, static_cast<float>(m_y[at + 1]) / 255.0f, static_cast<float>(m_y[at + 2]) / 255.0f, 1.0f};
 		}
+		const size_t less = KytyLink::IsFullColour(facts.codec) ? 1 : 2, in_colour = size_t {y / less} * (facts.coded_width / less) + x / less;
 		if (facts.colour == KytyLink::Colour::Hdr10) {
 			const auto  wide = [](const std::vector<uint8_t>& plane, size_t i) { return static_cast<float>(plane[i * 2] | plane[i * 2 + 1] << 8u) / 65535.0f; };
-			const auto  half = size_t {y / 2} * (facts.coded_width / 2) + x / 2;
-			const float n = wide(m_y, size_t {y} * facts.coded_width + x), cb = wide(m_cb, half) - 0.5f, cr = wide(m_cr, half) - 0.5f, r = n + 1.4746f * cr, b = n + 1.8814f * cb;
+			const float n = wide(m_y, size_t {y} * facts.coded_width + x), cb = wide(m_cb, in_colour) - 0.5f, cr = wide(m_cr, in_colour) - 0.5f, r = n + 1.4746f * cr, b = n + 1.8814f * cb;
 			return {r, (n - 0.2627f * r - 0.0593f * b) / 0.678f, b, 1.0f};
 		}
 		const float l = static_cast<float>(m_y[size_t {y} * facts.coded_width + x]) / 255.0f;
-		const auto  c = [&](const std::vector<uint8_t>& plane) { return (static_cast<float>(plane[size_t {y / 2} * (facts.coded_width / 2) + x / 2]) - 127.5f) / 255.0f; };
+		const auto  c = [&](const std::vector<uint8_t>& plane) { return (static_cast<float>(plane[in_colour]) - 127.5f) / 255.0f; };
 		const float cb = c(m_cb), cr = c(m_cr), r = l + 1.5748f * cr, b = l + 1.8556f * cb;
 		return {r, (l - 0.2126f * r - 0.0722f * b) / 0.7152f, b, 1.0f};
 	}
@@ -581,7 +583,7 @@ private:
 				}
 				CHECK(packet.size() >= sizeof(place));
 				std::memcpy(&place, packet.data(), sizeof(place));
-				CHECK(place.magic == StandIn::MAGIC && packet.size() == sizeof(place) + size_t {place.count} * 4);
+				CHECK(place.magic == StandIn::MAGIC && (place.full != 0) == KytyLink::IsFullColour(facts.codec) && packet.size() == sizeof(place) + size_t {place.count} * 4);
 				m_step         = place.step;
 				const auto all = StandIn::Count(facts.coded_width, facts.coded_height, m_step);
 				CHECK(place.first + place.count <= all);
@@ -590,29 +592,30 @@ private:
 			}
 			return;
 		}
+		const bool                         full    = KytyLink::IsFullColour(facts.codec);
 		pyrowave_decoder                   decoder = nullptr;
-		const pyrowave_decoder_create_info info {m_device, static_cast<int>(facts.coded_width), static_cast<int>(facts.coded_height), PYROWAVE_CHROMA_SUBSAMPLING_420, false};
+		const pyrowave_decoder_create_info info {m_device, static_cast<int>(facts.coded_width), static_cast<int>(facts.coded_height), full ? PYROWAVE_CHROMA_SUBSAMPLING_444 : PYROWAVE_CHROMA_SUBSAMPLING_420, false};
 		CHECK(decoder_create(&info, &decoder) == PYROWAVE_SUCCESS);
 		for (const auto& packet: p.packets) {
 			CHECK(packet.empty() || decoder_push_packet(decoder, packet.data(), packet.size()) == PYROWAVE_SUCCESS);
 		}
 		CHECK(decoder_decode_is_ready(decoder, true));
 		const bool   hdr = facts.colour == KytyLink::Colour::Hdr10; // two bytes each
-		const size_t w = facts.coded_width, h = facts.coded_height, one = hdr ? 2 : 1;
+		const size_t w = facts.coded_width, h = facts.coded_height, one = hdr ? 2 : 1, less = full ? 1 : 2;
 		m_y.resize(w * h * one);
-		m_cb.resize(w * h / 4 * one);
-		m_cr.resize(w * h / 4 * one);
+		m_cb.resize(w / less * (h / less) * one);
+		m_cr.resize(w / less * (h / less) * one);
 		pyrowave_cpu_buffer to {};
 		to.data[0] = m_y.data();
 		to.data[1] = m_cb.data();
 		to.data[2] = m_cr.data();
 		for (size_t i = 0; i < 3; i++) {
-			to.row_stride_in_bytes[i] = (i == 0 ? w : w / 2) * one;
-			to.plane_size_in_bytes[i] = (i == 0 ? w * h : w * h / 4) * one;
+			to.row_stride_in_bytes[i] = (i == 0 ? w : w / less) * one;
+			to.plane_size_in_bytes[i] = (i == 0 ? w * h : w / less * (h / less)) * one;
 		}
 		to.width  = static_cast<int>(w);
 		to.height = static_cast<int>(h);
-		to.format = hdr ? PYROWAVE_CPU_BUFFER_FORMAT_YUV420P16 : PYROWAVE_CPU_BUFFER_FORMAT_YUV420P;
+		to.format = full ? (hdr ? PYROWAVE_CPU_BUFFER_FORMAT_YUV444P16 : PYROWAVE_CPU_BUFFER_FORMAT_YUV444P) : (hdr ? PYROWAVE_CPU_BUFFER_FORMAT_YUV420P16 : PYROWAVE_CPU_BUFFER_FORMAT_YUV420P);
 		CHECK(decoder_decode_cpu_buffer_synchronous(decoder, &to) == PYROWAVE_SUCCESS);
 		decoder_destroy(decoder);
 	}
@@ -1253,6 +1256,59 @@ void NoRoom(Gpu& gpu) {
 	title.End();
 }
 
+// Colour at every pixel, for an app that asks for it: SDR and HDR, and at any time. Without memory for it 4:2:0, at the size that was asked for.
+void InFullColour(Gpu& gpu) {
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.Begin();
+	App app;
+	app.Connect();
+	const auto is = [&](bool full, bool hdr = false) { // (what a picture says and what was coded are looked at with each one that is unpacked)
+		return KytyLink::IsFullColour(app.facts.codec) == full && (hdr ? FourInPq(app) : FourColours(app)) && app.facts.flat_width == 1280 && app.facts.flat_height == 720;
+	};
+	CHECK(app.Until([&] { return is(false); }) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1);
+	for (int i = 0; i < 3; i++) {
+		app.session.Wish({.full_colour = true});
+		CHECK(app.Until([&] { return is(true); }) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full);
+		CHECK(app.session.Status().agreed.picture_bytes == 1280 * 720 / 8 * 3 / 2);
+		app.session.Wish({});
+		CHECK(app.Until([&] { return is(false); }));
+	}
+	title.hdr = true;
+	app.session.Wish({.hdr = true, .full_colour = true});
+	CHECK(app.Until([&] { return is(true, true); }) && app.session.Status().agreed.picture_bytes == 1280 * 720 / 8 * 5 / 4 * 3 / 2);
+	for (int i = 0; i < 30; i++) {
+		CHECK(app.Next() && is(true, true));
+	}
+	title.hdr = false;
+	CHECK(app.Until([&] { return is(true); }) && app.IsConnected());
+	if (app.room != nullptr) {
+		app.session.Wish({});
+		CHECK(app.Until([&] { return is(false); }));
+		*app.room = 1280 * 720; // enough for 4:2:0
+		app.session.Wish({.full_colour = true});
+		std::this_thread::sleep_for(std::chrono::milliseconds(300)); // (it is agreed on, tried and taken back)
+		CHECK(app.Until([&] { return is(false); }));
+		for (int i = 0; i < 60; i++) {
+			CHECK(app.Next() && is(false));
+		}
+		CHECK(app.IsConnected() && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1);
+		*app.room = UINT64_MAX; // the next connection tries again; and there PyroWave cannot do it only when the first picture comes
+		*app.fails_full     = true;
+		app.can.full_colour = true;
+		app.Connect();
+		CHECK(app.Until([&] { return is(false); }) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1);
+		*app.fails_full = false;
+		CHECK(app.Next() && is(false) && app.IsConnected());
+	}
+	app.can.full_colour = true;
+	app.Connect();
+	CHECK(app.Until([&] { return is(true); }));
+	app.session.Disconnect();
+	Link::Stop();
+	title.End();
+}
+
 // PyroWave takes no image: that is not said to be the memory, no descriptor is left open, and none is closed that is another's by now.
 void TakesNone(Gpu& gpu) {
 	App app;
@@ -1265,19 +1321,19 @@ void TakesNone(Gpu& gpu) {
 	const Link::Coder::Images all {&images[0], &images[1], &images[2], &images[3]};
 	std::string               why;
 	*app.refuses = 1;
-	CHECK(coder.Make(256, 256, false, all, why) == Link::Coder::Made::Cannot); // (its device is there from now on)
+	CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot); // (its device is there from now on)
 	const auto before = files();
 	for (int i = 0; i < 4; i++) {
 		*app.refuses = 1;
 		why.clear();
-		CHECK(coder.Make(256, 256, false, all, why) == Link::Coder::Made::Cannot && why == "PyroWave takes no pictures" && files() == before);
+		CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot && why == "PyroWave takes no pictures" && files() == before);
 		*app.refuses = 2;
-		CHECK(coder.Make(256, 256, false, all, why) == Link::Coder::Made::Cannot);
+		CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot);
 		CHECK(fcntl(*app.opened, F_GETFD) >= 0 && files() == before + 1);
 		::close(*app.opened);
 	}
 	*app.refuses = 0;
-	CHECK(coder.Make(256, 256, false, all, why) == Link::Coder::Made::Yes);
+	CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Yes);
 	coder.Close(all);
 }
 
@@ -1777,12 +1833,12 @@ uint16_t FreePort() {
 	return ntohs(at.sin_port);
 }
 
-// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
+// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
 // second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little, and that sees the eyes look
-// straight ahead; "eyes-without-gaze": one without an eye tracker.
-int Watch(int seconds, const std::string& folder, int every, bool eyes, bool gaze) {
+// straight ahead; "eyes-without-gaze": one without an eye tracker. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR. Each line says what came.
+int Watch(int seconds, const std::string& folder, int every, bool eyes, bool gaze, bool full, bool hdr) {
 	App app;
-	app.can = {.width = eyes ? 0u : 1920u, .height = eyes ? 0u : 1080u, .two_eyes = eyes}; // (a headset takes the title's own size)
+	app.can = {.width = eyes ? 0u : 1920u, .height = eyes ? 0u : 1080u, .hdr = hdr, .full_colour = full, .two_eyes = eyes}; // (a headset takes the title's own size)
 	if (eyes) {
 		app.session.HasHeadset(gaze);
 	}
@@ -1910,8 +1966,9 @@ int Watch(int seconds, const std::string& folder, int every, bool eyes, bool gaz
 		all += pictures;
 		const auto status = app.session.Status();
 		const auto each   = static_cast<double>(std::max(pictures, 1));
-		std::printf("%d s: link %d problem %d, %d pictures (%d with holes), %ux%u flat %ux%u an eye %u+%u tables, %.1f Mbit/s, coding %.2f ms (most %.2f), longest gap %.1f ms, %d pieces of sound\n", second,
-		            static_cast<int>(status.link), static_cast<int>(status.problem), pictures, holes, app.facts.flat_width, app.facts.flat_height, app.facts.eye_width, app.facts.eye_height, app.facts.columns,
+		std::printf("%d s: link %d problem %d, %d pictures (%d with holes) in %s%s, %ux%u flat %ux%u an eye %u+%u tables, %.1f Mbit/s, coding %.2f ms (most %.2f), longest gap %.1f ms, %d pieces of sound\n", second,
+		            static_cast<int>(status.link), static_cast<int>(status.problem), pictures, holes, KytyLink::IsFullColour(app.facts.codec) ? "4:4:4" : "4:2:0",
+		            app.facts.colour == KytyLink::Colour::Hdr10 ? " HDR" : "", app.facts.flat_width, app.facts.flat_height, app.facts.eye_width, app.facts.eye_height, app.facts.columns,
 		            app.facts.rows, static_cast<double>(bytes) * 8e-6, static_cast<double>(code_us) / each / 1000.0, static_cast<double>(code_most) / 1000.0, static_cast<double>(gap) / 1000.0, sounds);
 		std::fflush(stdout);
 		if (!app.IsConnected() && second % 15 == 0) { // (the title is still starting)
@@ -1944,7 +2001,8 @@ int main(int argc, char** argv) {
 		std::_Exit(Serve(gpu, argc > 2 ? std::atoi(argv[2]) : 0));
 	}
 	if (argc > 3 && std::strcmp(argv[1], "watch") == 0) {
-		std::_Exit(Watch(std::atoi(argv[2]), argv[3], argc > 4 ? std::atoi(argv[4]) : 0, argc > 5 && std::strncmp(argv[5], "eyes", 4) == 0, argc > 5 && std::strcmp(argv[5], "eyes") == 0));
+		const auto has = [&](std::string_view word) { return argc > 5 && std::find(argv + 5, argv + argc, word) != argv + argc; };
+		std::_Exit(Watch(std::atoi(argv[2]), argv[3], argc > 4 ? std::atoi(argv[4]) : 0, has("eyes") || has("eyes-without-gaze"), has("eyes"), has("full"), has("hdr")));
 	}
 	const auto config = std::filesystem::temp_directory_path() / ("link-host-tests-" + std::to_string(getpid()));
 	setenv("KYTY_KYTYLINK", "1", 1);
@@ -1968,7 +2026,7 @@ int main(int argc, char** argv) {
 		Link::Coder           coder(gpu.graphics);
 		VulkanImage           images[Link::Coder::SLOTS];
 		const Link::Coder::Images all {&images[0], &images[1], &images[2], &images[3]};
-		const auto            made = coder.Make(256, 256, false, all, why);
+		const auto            made = coder.Make(256, 256, false, false, all, why);
 		coder.Close(all);
 		if (made != Link::Coder::Made::Yes) {
 			NothingToTest(why.c_str());
@@ -1979,6 +2037,7 @@ int main(int argc, char** argv) {
 	AsItIsSeen(gpu);
 	MadeOnes(gpu);
 	ByACode(gpu);
+	InFullColour(gpu);
 	NoRoom(gpu);
 	TakesNone(gpu);
 	Effects(gpu);
