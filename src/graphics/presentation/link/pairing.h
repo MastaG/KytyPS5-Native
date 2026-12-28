@@ -60,7 +60,7 @@ private:
 	mutable std::mutex m_mutex; // for these
 	AskingTime         m_asking;
 	bool               m_may     = false; // as of the last Changed
-	int64_t            m_until_s = 0; // when that ends, by the clock on the wall
+	bool               m_locked  = false; // the same
 	std::string        m_code, m_device, m_by_secret;
 	bool               m_over = false;
 

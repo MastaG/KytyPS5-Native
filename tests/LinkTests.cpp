@@ -1,5 +1,6 @@
 // What KytyLink's end decides without a GPU (graphics/presentation/link): switches, sizes, speed, where it listens, its secret, who is paired and may ask, the headset's
 // controllers, and the menu on its way to an app of the library's own, over this machine's loopback.
+#include "graphics/presentation/clockText.h"
 #include "graphics/presentation/link/appPad.h"
 #include "graphics/presentation/link/askingTime.h"
 #include "graphics/presentation/link/control.h"
@@ -28,6 +29,7 @@
 #include <filesystem>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <string>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -36,6 +38,16 @@
 #include <vector>
 
 using namespace Libs::Link;
+
+// What is said on the TV (systemOverlay.cpp).
+static std::mutex  g_messages_mutex;
+static std::string g_messages;
+namespace Libs::Graphics {
+void NotifySystemMessage(std::string_view title, std::string_view text) {
+	std::lock_guard lock(g_messages_mutex);
+	g_messages += std::string(title) + "|" + std::string(text) + "\n";
+}
+} // namespace Libs::Graphics
 
 namespace {
 
@@ -724,34 +736,41 @@ void WhenNewOnesMayAsk() {
 	// A code that is there when the time ends stays, and then it has ended.
 	for (const auto why: {CodeGone::TooLate, CodeGone::Left, CodeGone::TurnedAway, CodeGone::Wrong}) {
 		t.Open(now);
-		t.Shown();
+		CHECK(t.Shown(now));
 		CHECK(t.May(now + 200 * SECOND) && t.Until(now + 200 * SECOND) == 0);
-		t.Gone(why, now + 200 * SECOND);
+		t.Gone(why, now + 200 * SECOND, false);
 		CHECK(t.May(now + 200 * SECOND) == (why == CodeGone::Wrong)); // (a player with slow fingers gets the next one)
 		CHECK(!t.May(now + 211 * SECOND));
 		t.Close();
 	}
-	// One that goes before that ends nothing, but the first that is paired.
+	// One that goes before that ends nothing.
 	t.Open(now);
-	t.Shown();
-	t.Gone(CodeGone::TurnedAway, now + SECOND);
-	CHECK(t.May(now + 119 * SECOND));
-	t.Shown();
-	t.Gone(CodeGone::Wrong, now + 2 * SECOND);
-	CHECK(t.May(now + 119 * SECOND) && !t.May(now + 121 * SECOND));
-	t.Shown();
-	t.Gone(CodeGone::Paired, now + 3 * SECOND);
-	CHECK(!t.May(now + 3 * SECOND));
+	for (const auto why: {CodeGone::TooLate, CodeGone::Left, CodeGone::Wrong}) {
+		CHECK(t.Shown(now + SECOND));
+		t.Gone(why, now + 2 * SECOND, false);
+		CHECK(t.May(now + 119 * SECOND) && !t.May(now + 121 * SECOND));
+	}
+	// But the first that is paired, one that is turned away, and too many wrong codes.
+	for (const auto& [why, locked]: {std::pair {CodeGone::Paired, false}, std::pair {CodeGone::TurnedAway, false}, std::pair {CodeGone::Wrong, true}}) {
+		t.Open(now);
+		CHECK(t.Shown(now));
+		t.Gone(why, now + 3 * SECOND, locked);
+		CHECK(!t.May(now + 3 * SECOND) && t.Until(now + 3 * SECOND) == 0);
+	}
 	// Closed while a code is there: also when that turns out to be wrong in this moment.
 	t.Open(now);
-	t.Shown();
+	CHECK(t.Shown(now));
 	t.Close();
 	CHECK(!t.May(now));
-	t.Gone(CodeGone::Wrong, now);
+	t.Gone(CodeGone::Wrong, now, false);
 	CHECK(!t.May(now));
+	// Closed, or its time over, in the moment in which one comes: that does not open it again.
+	CHECK(!t.Shown(now) && !t.May(now));
+	t.Open(now);
+	CHECK(!t.Shown(now + 120 * SECOND) && !t.May(now + 120 * SECOND));
 	AskingTime always(true, 120 * SECOND);
-	always.Shown();
-	always.Gone(CodeGone::Paired, now);
+	CHECK(always.Shown(now));
+	always.Gone(CodeGone::Paired, now, false);
 	always.Close();
 	CHECK(always.May(now) && always.Until(now) == 0);
 }
@@ -828,6 +847,26 @@ struct Paired {
 std::string AnotherCode(std::string code) {
 	code[5] = code[5] == '9' ? '0' : static_cast<char>(code[5] + 1);
 	return code;
+}
+
+// The Decky plugin's questions, over the socket.
+std::string AskKyty(const std::string& folder, const std::string& question) {
+	const int   fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+	sockaddr_un at {};
+	at.sun_family = AF_UNIX;
+	(folder + "/control").copy(at.sun_path, sizeof(at.sun_path) - 1);
+	std::string answer;
+	if (connect(fd, reinterpret_cast<const sockaddr*>(&at), sizeof(at)) == 0 && send(fd, question.data(), question.size(), MSG_NOSIGNAL) >= 0) {
+		answer.resize(65536);
+		answer.resize(static_cast<size_t>(std::max<ssize_t>(recv(fd, answer.data(), answer.size(), 0), 0)));
+	}
+	close(fd);
+	return answer;
+}
+
+std::string Messages() {
+	std::lock_guard lock(g_messages_mutex);
+	return g_messages;
 }
 
 void PairedByACode() {
@@ -919,6 +958,43 @@ void TurnedAway() {
 	CHECK(Within(3000, [&] { return p.asks.Status().step == KytyLink::PairingStep::Wait && p.asks.Status().wait_s > 500; }) && p.pairing.New().code.empty());
 }
 
+// By a player who had opened it: then it is closed, or the same stranger would ask again by another address.
+void TurnedAwayWhileOpen() {
+	Paired p(Alone("away-open"));
+	p.Open();
+	p.Ask();
+	CHECK(p.CodeIsThere());
+	p.pairing.TurnAway();
+	CHECK(Within(1000, [&] { return p.pairing.New().code.empty(); }) && p.pairing.New().may == NewDevices::May::No && p.pairing.New().until_s == 0);
+}
+
+// Five wrong codes: it is locked and closed, everybody who shows it says until when, and it cannot be opened before that.
+void Locked() {
+	using May = NewDevices::May;
+	Paired p(Alone("locked"));
+	p.Open();
+	p.Ask();
+	g_messages.clear();
+	for (uint32_t i = 1; i <= 5; i++) {
+		CHECK(p.CodeIsThere() && p.pairing.New().may == May::Now);
+		p.asks.Send(AnotherCode(p.pairing.New().code));
+		CHECK(Within(3000, [&] { return p.asks.Status().wrong_codes == i; }));
+	}
+	CHECK(Within(1000, [&] { return p.pairing.New().may == May::Locked; }));
+	const auto now  = p.pairing.New();
+	const auto wall = static_cast<int64_t>(KytyLink::WallSeconds());
+	CHECK(now.code.empty() && now.until_s % 60 == 0 && now.until_s >= wall + 59 && now.until_s <= wall + 120); // a minute, and the rest of that one
+	const auto until = Libs::ClockText(now.until_s);
+	CHECK(Within(1000, [&] { return Messages() == "Pair device|Locked until " + until + "\n"; }));
+	CHECK(AskKyty(p.settings.folder, "list") == "KytyLink 1\nnew locked " + std::to_string(now.until_s) + "\nend\n");
+	CHECK(AskKyty(p.settings.folder, "ask") == "KytyLink 1\nerror too many wrong codes: locked until " + until + "\nend\n");
+	p.pairing.LetAsk(true);
+	CHECK(p.pairing.New().may == May::Locked);
+	std::this_thread::sleep_for(std::chrono::milliseconds(250)); // (until the door knows it)
+	p.Ask();
+	CHECK(p.IsRefused());
+}
+
 // One program at a time has the files, and one that are of no use are left as they are.
 void WhoseFiles() {
 	namespace fs        = std::filesystem;
@@ -945,21 +1021,6 @@ void WhoseFiles() {
 	Pairing p(settings);
 	CHECK(!p.Begin("Kyty", why) && why.find("chmod 700") != std::string::npos);
 	fs::remove_all(folder.parent_path());
-}
-
-// The Decky plugin's questions, over the socket.
-std::string AskKyty(const std::string& folder, const std::string& question) {
-	const int   fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
-	sockaddr_un at {};
-	at.sun_family = AF_UNIX;
-	(folder + "/control").copy(at.sun_path, sizeof(at.sun_path) - 1);
-	std::string answer;
-	if (connect(fd, reinterpret_cast<const sockaddr*>(&at), sizeof(at)) == 0 && send(fd, question.data(), question.size(), MSG_NOSIGNAL) >= 0) {
-		answer.resize(65536);
-		answer.resize(static_cast<size_t>(std::max<ssize_t>(recv(fd, answer.data(), answer.size(), 0), 0)));
-	}
-	close(fd);
-	return answer;
 }
 
 void ThePluginAsks() {
@@ -1011,6 +1072,8 @@ int main() {
 	PairedByACode();
 	TheTimeEnds();
 	TurnedAway();
+	TurnedAwayWhileOpen();
+	Locked();
 	WhoseFiles();
 	ThePluginAsks();
 	Switches();

@@ -3,6 +3,7 @@
 #include "graphics/presentation/menuLanguage.h"
 #include "graphics/presentation/menuPause.h"
 #include "graphics/presentation/menuUserName.h"
+#include "graphics/presentation/clockText.h"
 #include "graphics/presentation/link/linkedDevices.h"
 #include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/menuVr.h"
@@ -93,8 +94,6 @@ __attribute__((weak)) const char* KytyBuildInfo() {
 }
 
 namespace Libs::Graphics {
-
-static std::string ClockAt(int64_t seconds); // HH:MM, since 1970
 
 namespace {
 namespace MakoVariant = Picture::Control::MakoVariant;
@@ -3334,12 +3333,12 @@ void V2PairDeviceRow(V2Page& p, const Libs::Link::NewDevices& now) {
 	r.label = "Pair device";
 	if (now.may == May::Always) {
 		r.value = "Always open";
-	} else if (now.may == May::Full) {
-		r.value   = "List full";
+	} else if (now.may == May::Full || now.may == May::Locked) {
+		r.value   = now.may == May::Full ? "List full" : "Locked until " + ClockText(now.until_s);
 		r.enabled = false;
 	} else {
 		const bool on = now.may == May::Now;
-		r.value       = !on ? "Off" : now.until_s != 0 ? "Open until " + ClockAt(now.until_s) : "Open";
+		r.value       = !on ? "Off" : now.until_s != 0 ? "Open until " + ClockText(now.until_s) : "Open";
 		r.can_left    = on;
 		r.can_right   = !on;
 		r.step        = [](int d) { Libs::Link::LetAsk(d > 0); };
@@ -5322,21 +5321,8 @@ const RunningTitleInfo& RunningTitle() noexcept {
 	return info;
 }
 
-static std::string ClockAt(int64_t seconds) {
-	const std::time_t t = seconds;
-	std::tm           tm {};
-#if defined(_WIN32)
-	localtime_s(&tm, &t);
-#else
-	localtime_r(&t, &tm);
-#endif
-	char buffer[8];
-	std::strftime(buffer, sizeof(buffer), "%H:%M", &tm);
-	return buffer;
-}
-
 std::string ClockNow() {
-	return ClockAt(std::time(nullptr));
+	return ClockText(std::time(nullptr));
 }
 
 int TakeGameMenuPadSync() noexcept {

@@ -50,12 +50,16 @@ controller that is plugged in.
 2. In the app, choose this machine; it finds it by itself. A code of six digits comes on the TV, over the game and also when the menu is closed. In a headset it is there as well.
 3. Type it in the app. From then on that device gets in by itself. The first one that is paired ends the two minutes.
 
+**After five wrong codes** nobody gets one for a while, and "Pair device" says until when: "Locked until 14:42". The TV says it as well when it happens. It is a minute the first
+time, then two, four, eight and ten, so that nobody can guess; a right code, or an hour without a wrong one, and it is a minute again. The two minutes have ended then: open
+"Pair device" anew.
+
 **Until "Pair device" is used no new device can bring up a code.** Whether they always may is one line in `src/graphics/presentation/link/settings.h` (`NEW_DEVICES_ALWAYS`).
 A code that is on the TV when the time ends stays as long as it is good (two minutes), and after a wrong one the app gets the next one.
 
 **The name under the code is what the device calls itself**, and a stranger can call himself anything. So it has a place of its own, away from the digits, with 24 characters and three
 digits at most. If it is not your device: the PS button (or Share and Options together, F10; Menu and View in a headset), **Turn away**. That device is then not heard for ten
-minutes.
+minutes, and "Pair device" is closed: the same one could ask again by another address, which nobody can tell from another device. Open it again for your own.
 
 **Linked devices** has the one that is connected first, and when each of the others was there last. Cross unpairs one after a question: its connection ends, and it does not get in again
 without a new code. A device can unpair this machine from its end, too; then it goes from the list. There is room for 64.

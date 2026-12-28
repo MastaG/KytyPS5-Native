@@ -10,7 +10,12 @@ export const seenText = (d: LinkedDevice) =>
   d.connected ? "Connected" : d.days < 0 ? "" : d.days === 0 ? "Today" : d.days === 1 ? "Yesterday" : `${d.days} days ago`;
 const nameOf = (name: string) => name || "No name";
 
-const MAY: Record<Link["may"], string> = { no: "", now: "Open", always: "Always open", full: "List full" };
+const clockText = (s: number) => {
+  const t = new Date(s * 1000);
+  return [t.getHours(), t.getMinutes()].map((n) => String(n).padStart(2, "0")).join(":");
+};
+const MAY: Record<Link["may"], string> = { no: "", now: "Open", always: "Always open", locked: "Locked", full: "List full" };
+const mayText = (link: Link) => MAY[link.may] + (link.may === "locked" && link.until ? ` until ${clockText(link.until)}` : "");
 
 export function LinkRows({ link, busy, act }: { link: Link; busy: boolean; act: (work: () => Promise<Link>) => void }) {
   return (
@@ -18,9 +23,9 @@ export function LinkRows({ link, busy, act }: { link: Link; busy: boolean; act: 
       <DialogControlsSection>
         <Action
           label="Pair device"
-          description={link.running ? MAY[link.may] : "KytyLink not running"}
+          description={link.running ? mayText(link) : "KytyLink not running"}
           button={link.may === "now" ? "Close" : "Open"}
-          disabled={busy || !link.running || link.may === "always" || link.may === "full"}
+          disabled={busy || !link.running || link.may === "always" || link.may === "locked" || link.may === "full"}
           onClick={() => act(() => linkAsk(link.may !== "now"))}
         />
         {link.asks !== null && (

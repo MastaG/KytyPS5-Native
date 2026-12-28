@@ -23,17 +23,18 @@ struct LinkedDevice {
 bool Unpair(const std::string& id);
 
 struct NewDevices {
-	enum class May : uint8_t { No, Now, Always, Full }; // ask for a code. Full: the list has no room for one more
+	// Ask for a code. Locked: nobody gets one for a while, because of too many wrong ones. Full: the list has no room for one more.
+	enum class May : uint8_t { No, Now, Always, Locked, Full };
 	May         may     = May::No;
-	int64_t     until_s = 0; // Now: since 1970. 0: as long as the code is there
+	int64_t     until_s = 0; // Now and Locked: since 1970, by the clock as it is now. 0: as long as the code is there
 	std::string code;        // on the TV now, six digits; empty: none
 	std::string device;      // what the one that asked for it calls itself. A stranger can call himself anything
 	bool        secret = false; // who has the secret file gets in, too
 };
 [[nodiscard]] NewDevices GetNewDevices();
-// New devices may ask for two minutes (settings.h), or not any more.
+// New devices may ask for two minutes (settings.h), or not any more. While it is Locked or Full it cannot be opened.
 void LetAsk(bool on);
-// The player does not want the code that is on the TV: it goes, and the device that asked for it is not heard for ten minutes.
+// The player does not want the code that is on the TV: it goes, the device that asked for it is not heard for ten minutes, and new ones may not ask any more.
 void TurnAway();
 // There is a code: the overlay is drawn. Asked for each frame.
 inline std::atomic<bool> g_code_shown {false};

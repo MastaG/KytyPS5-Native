@@ -10,7 +10,8 @@
 namespace Libs::Link {
 
 // When new devices may ask for a code: always, or for so long after the player has said so. A code that is on the TV when that time ends stays as long as it is good,
-// and the one that typed it wrong gets its next one. The first that is paired ends it. No clock and no lock: Pairing has both.
+// and the one that typed it wrong gets its next one. It ends with the first that is paired, with one that is turned away, for a stranger may ask again by another
+// address, and with so many wrong codes that nobody gets one for a while. Then the player opens it anew. No clock and no lock: Pairing has both.
 class AskingTime {
 public:
 	static constexpr uint64_t NEXT_CODE_US = 10000000; // an app asks for it at once
@@ -22,10 +23,12 @@ public:
 		m_until = 0;
 		m_shown = false;
 	}
-	void Shown() { m_shown = true; }
-	void Gone(KytyLink::CodeGone why, uint64_t now_us) {
+	// A code comes. False: it was closed in this moment, stays so, and the code is not to be seen.
+	bool Shown(uint64_t now_us) { return m_shown = May(now_us); }
+	// `locked`: by too many wrong ones.
+	void Gone(KytyLink::CodeGone why, uint64_t now_us, bool locked) {
 		const bool shown = std::exchange(m_shown, false); // else it was closed meanwhile, and stays so
-		if (why == KytyLink::CodeGone::Paired) {
+		if (why == KytyLink::CodeGone::Paired || why == KytyLink::CodeGone::TurnedAway || locked) {
 			m_until = 0;
 		} else if (why == KytyLink::CodeGone::Wrong && shown) {
 			m_until = std::max(m_until, now_us + NEXT_CODE_US);

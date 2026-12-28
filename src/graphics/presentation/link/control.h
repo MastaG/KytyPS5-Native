@@ -13,6 +13,7 @@
 //
 //   KytyLink 1
 //   new no | now | always | full        new devices may ask for a code
+//   new locked <seconds since 1970>     nobody gets one until then, because of too many wrong ones
 //   asks <name>                         there is a code on the TV, for this one. Else the line is not there
 //   device <id or -> <0 or 1> <days> <name>   connected or not; days as in LinkedDevice. In the menu's order
 //   end

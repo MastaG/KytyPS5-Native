@@ -344,6 +344,8 @@ static void PairDevice() {
 	CHECK(row().value == "Always open" && !row().activate && !row().step);
 	g_new.may = May::Full;
 	CHECK(row().value == "List full" && !row().enabled && !row().activate);
+	g_new = {.may = May::Locked, .until_s = 14 * 3600 + 42 * 60}; // too many wrong codes
+	CHECK(row().value == "Locked until 14:42" && !row().enabled && !row().activate && !row().step);
 
 	g_new = {.may = May::Now, .code = "123456", .device = "Phone"};
 	CHECK(row(1).label == "Turn away" && row(1).value == "Phone" && g_turned_away == 0);
@@ -485,6 +487,8 @@ static void Pictures(const char* folder) {
 		(void)picture(w, h, {Page::LinkedDevices}, "devices");
 		g_new = {.may = May::Now, .until_s = 14 * 3600 + 32 * 60};
 		(void)picture(w, h, {Page::LinkedDevices}, "devices-open");
+		g_new = {.may = May::Locked, .until_s = 14 * 3600 + 42 * 60};
+		(void)picture(w, h, {Page::LinkedDevices}, "devices-locked");
 		MenuState ask {Page::UnpairAsk};
 		ask.device = "cc";
 		(void)picture(w, h, ask, "unpair");

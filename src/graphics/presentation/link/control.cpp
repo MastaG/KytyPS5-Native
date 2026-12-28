@@ -1,6 +1,7 @@
 #include "graphics/presentation/link/control.h"
 
 #include "common/logging/log.h"
+#include "graphics/presentation/clockText.h"
 #include "graphics/presentation/link/pairing.h"
 
 #include <array>
@@ -72,8 +73,10 @@ void Serve(int listening, Pairing& pairing) {
 std::string Answer(Pairing& pairing, std::string_view question) {
 	std::string why;
 	if (question == "ask") {
-		if (pairing.New().may == NewDevices::May::Full) {
+		if (const auto now = pairing.New(); now.may == NewDevices::May::Full) {
 			why = "the list is full";
+		} else if (now.may == NewDevices::May::Locked) {
+			why = "too many wrong codes: locked until " + ClockText(now.until_s);
 		} else {
 			pairing.LetAsk(true);
 		}
@@ -93,8 +96,13 @@ std::string Answer(Pairing& pairing, std::string_view question) {
 		return out + "error " + why + "\nend\n";
 	}
 	const auto now = pairing.New();
-	const auto may = now.may;
-	out += may == NewDevices::May::Now ? "new now\n" : may == NewDevices::May::Always ? "new always\n" : may == NewDevices::May::Full ? "new full\n" : "new no\n";
+	switch (now.may) {
+		case NewDevices::May::No: out += "new no\n"; break;
+		case NewDevices::May::Now: out += "new now\n"; break;
+		case NewDevices::May::Always: out += "new always\n"; break;
+		case NewDevices::May::Locked: out += "new locked " + std::to_string(now.until_s) + "\n"; break;
+		case NewDevices::May::Full: out += "new full\n"; break;
+	}
 	if (!now.code.empty()) {
 		out += "asks " + now.device + "\n";
 	}

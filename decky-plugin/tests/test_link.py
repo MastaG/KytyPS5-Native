@@ -86,7 +86,7 @@ class Link(unittest.TestCase):
         return asyncio.run(self.plugin.link_unpair(key))
 
     def test_nobody_was_ever_paired(self):
-        empty = {"ok": True, "running": False, "may": "no", "asks": None, "devices": []}
+        empty = {"ok": True, "running": False, "may": "no", "until": None, "asks": None, "devices": []}
         self.assertEqual(self.state(), empty)
         self.assertEqual(self.unpair(A), empty)
         self.assertFalse(os.path.exists(main.LINK_DIR))
@@ -183,6 +183,9 @@ class Link(unittest.TestCase):
         self.assertTrue(asyncio.run(self.plugin.link_turn_away())["ok"])
         self.assertEqual(self.unpair(A)["may"], "full")
         self.assertEqual(self.unpair(B), {"ok": False, "log": "the file cannot be written"})
+        kyty.answers["list"] = "KytyLink 1\nnew locked 1766929380\nend\n"  # too many wrong codes
+        s = self.state()
+        self.assertEqual((s["ok"], s["may"], s["until"], kyty.asked.pop()), (True, "locked", 1766929380, "list"))
         self.assertEqual(kyty.asked, ["list", "ask", "ask-no-more", "turn-away", "unpair " + A, "unpair " + B])
         self.assertEqual(self.read(), before)
         kyty.answers = {}  # it hangs up
@@ -199,6 +202,7 @@ class Link(unittest.TestCase):
             text = f.read()
         for word in ("list", "ask", "ask-no-more", "turn-away", "unpair "):
             self.assertIn('"%s"' % word, text)
+        self.assertIn('"new locked "', text)
         for word in ("new now", "new no", "new always", "new full"):
             self.assertIn('"%s\\n"' % word, text)
         for word in ("asks ", "device ", "error "):
