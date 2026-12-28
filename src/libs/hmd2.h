@@ -27,9 +27,11 @@ inline constexpr float FOV_TAN_BOTTOM = 1.2437491417f;
 inline constexpr uint8_t LENS_SEPARATION_MM = 63;
 inline constexpr float   EYE_OFFSET_M       = LENS_SEPARATION_MM / 2000.0f;
 
+inline constexpr uint32_t REPROJECTION_TIMING_US = 3000; // until the title says another
+
 struct ReprojectionState {
 	std::atomic<uint64_t> output_mode {0};
-	std::atomic<uint32_t> timing_us {3000};
+	std::atomic<uint32_t> timing_us {REPROJECTION_TIMING_US};
 };
 
 [[nodiscard]] ReprojectionState* GetReprojectionState();

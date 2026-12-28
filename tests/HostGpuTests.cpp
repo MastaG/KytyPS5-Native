@@ -5293,6 +5293,108 @@ void CheckHmd2() {
   std::printf("[host]    %-32s ok\n", name);
 }
 
+// The headset library as PPSA01556 starts it, call by call, when it goes into
+// VR, and as it leaves it: the second start is like the first one. Its work
+// memory is given back in between, so nothing of Kyty's may lie in it.
+void CheckHmd2Rounds() {
+  constexpr const char *name = "Hmd2 rounds";
+  constexpr int not_initialized = -1972240382;    // 0x8a720002
+  constexpr int handle_invalid = -1972240381;     // 0x8a720003
+  constexpr int parameter_null = -1972240376;     // 0x8a720008
+  constexpr int no_reprojection = Hmd2::ERROR_REPROJECTION_NOT_INITIALIZED;
+  ::setenv("KYTY_VR_VIRTUAL", "1", 1); // a worn headset nobody has
+  Config::Load({.vr_enabled = true});
+  Loader::SymbolDatabase hmd2;
+  Libs::InitHmd2_1(&hmd2);
+  const auto func = [&](const char *nid) {
+    return hmd2.FindByNid(nid, Loader::SymbolType::Func)->vaddr;
+  };
+  const auto call = [&](const char *nid) {
+    return reinterpret_cast<int(KYTY_SYSV_ABI *)()>(func(nid))();
+  };
+  const auto call_with = [&](const char *nid, const void *param) {
+    return reinterpret_cast<int(KYTY_SYSV_ABI *)(const void *)>(func(nid))(
+        param);
+  };
+  const auto size = [&](const char *nid) {
+    return reinterpret_cast<SizeAlign(KYTY_SYSV_ABI *)()>(func(nid))();
+  };
+  const auto field_of_view =
+      reinterpret_cast<int(KYTY_SYSV_ABI *)(int32_t, float *)>(
+          func("E+b+c1Idyew"));
+  const auto enable =
+      reinterpret_cast<int(KYTY_SYSV_ABI *)(uint64_t)>(func("VVvFh51o20s"));
+  const auto set_timing =
+      reinterpret_cast<int(KYTY_SYSV_ABI *)(int32_t)>(func("FkQX7rjFomk"));
+  const auto open = reinterpret_cast<int(KYTY_SYSV_ABI *)(
+      int32_t, int32_t, int32_t, const void *)>(func("f3kPeoTZnIE"));
+  constexpr const char *initialize = "c812oYs7Vsc", *terminate = "QU2M1pPNbaY",
+                       *start = "C0rPwER-yxg", *end = "4Q11W4M2h5Q",
+                       *disable = "wj1kOyNF4vM", *mirror = "Qx7SkcgAzok",
+                       *no_mirror = "asilo8VNGvg";
+  float fov[4]{};
+  Require(name, "before the start",
+          call(terminate) == not_initialized && call(end) == no_reprojection &&
+              call(no_mirror) == no_reprojection &&
+              call_with(mirror, nullptr) == no_reprojection &&
+              field_of_view(0x0f000001, fov) == not_initialized,
+          "something ended that had not begun");
+  const std::array<uint64_t, 2> plain{};
+  for (int round = 0; round < 3; round++) {
+    if (round != 1) { // (the second time the title keeps the library)
+      Require(name, "initialize", call_with(initialize, plain.data()) == 0,
+              "the library does not start again");
+    }
+    for (const char *nid : {"U-CnbmeyYaA", "-C2nkoEYOnU", "Pb1d+j-bBSc",
+                            "wEO+gMHs9NU"}) {
+      const auto [bytes, align] = size(nid);
+      Require(name, "size", bytes != 0 && std::has_single_bit(align),
+              "a size no memory can be allocated for");
+    }
+    std::vector<uint8_t> work(64, 0xa5), display(64, 0xa5);
+    std::array<uint64_t, 9> param{reinterpret_cast<uint64_t>(work.data()),
+                                  reinterpret_cast<uint64_t>(display.data()),
+                                  0x1fff00000100, 0, 1};
+    Require(name, "start",
+            call_with(start, param.data()) == 0 && !Hmd2::InVrMode() &&
+                enable(0x2000f) == 0 && Hmd2::InVrMode() &&
+                set_timing(3000) == 0,
+            "VR mode does not start");
+    const int handle = open(Config::GetUserId(), 0, 0, nullptr);
+    std::fill(std::begin(fov), std::end(fov), 0.0f);
+    Require(name, "field of view",
+            handle > 0 && field_of_view(handle, fov) == 0 && fov[0] > 0.3f &&
+                fov[1] > 0.3f && fov[2] > 0.3f && fov[3] > 0.3f &&
+                field_of_view(handle, nullptr) == parameter_null &&
+                field_of_view(handle + 1, fov) == handle_invalid,
+            "the field of view by handle is not the headset's");
+    const std::array<const void *, 2> mirrored{work.data(), display.data()},
+        half{work.data(), nullptr};
+    Require(name, "mirroring",
+            call_with(mirror, mirrored.data()) == 0 && call(no_mirror) == 0 &&
+                call_with(mirror, nullptr) == parameter_null &&
+                call_with(mirror, half.data()) == parameter_null,
+            "the TV's picture was not taken or left as the title asks");
+    // PPSA01556 leaves VR mode first; one that does not is out of it, too.
+    Require(name, "end",
+            (round == 2 || call(disable) == 0) && call(end) == 0 &&
+                !Hmd2::InVrMode() && call(end) == no_reprojection &&
+                call(disable) == no_reprojection &&
+                enable(0x2000f) == no_reprojection,
+            "reprojection does not end");
+    Require(name, "the title's memory",
+            std::all_of(work.begin(), work.end(),
+                        [](uint8_t b) { return b == 0xa5; }),
+            "something of Kyty's lies in memory the title frees");
+    if (round != 0) {
+      Require(name, "terminate",
+              call(terminate) == 0 && call(terminate) == not_initialized,
+              "the library does not end");
+    }
+  }
+  std::printf("[host]    %-32s ok\n", name);
+}
+
 // A flip rate is the shortest flip interval, counted from the last flip.
 void CheckFlipRate() {
   namespace EventQueue = LibKernel::EventQueue;
@@ -5683,6 +5785,7 @@ int main(int argc, char **argv) {
     } else if (selector == "--flip-only") {
       CheckPm4Flip();
     } else if (selector == "--hmd2-only") {
+      CheckHmd2Rounds();
       CheckHmd2();
     } else if (selector == "--flip-rate-only") {
       CheckFlipRate();
@@ -5738,6 +5841,7 @@ int main(int argc, char **argv) {
     std::printf("HostGpuTests: window checks skipped, no video device: %s\n",
                 SDL_GetError());
   }
+  CheckHmd2Rounds();
   CheckHmd2(); // (changes the configuration: last)
   std::printf("HostGpuTests: all cases passed\n");
   return 0;

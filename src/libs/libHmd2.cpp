@@ -27,7 +27,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
-#include <new>
 #include <set>
 #include <string>
 #include <string_view>
@@ -96,6 +95,12 @@ struct SceHmd2ReprojectionInitializeParam {
 	void*    pSeeThroughBuff;
 	int32_t  reprojectionTiming;
 	uint32_t reserved[5];
+};
+
+// (as PPSA01556 fills it: the memory it allocated by the two functions for the sizes)
+struct SceHmd2ReprojectionMirroringParam {
+	void* pWorkMemory;
+	void* pDisplayBuff;
 };
 
 struct SceHmd2ReprojectionBuffer {
@@ -189,7 +194,10 @@ static_assert(sizeof(SceHmd2ReprojectionStatus) == 104);
 
 static std::atomic<bool> g_initialized = false;
 static std::mutex g_reprojection_mutex;
-static std::atomic<ReprojectionState*> g_reprojection_state {nullptr};
+// Kyty's own and not in the work memory the title gives: PPSA01556 frees that memory after sceHmd2ReprojectionTerminate, while a flip on
+// another thread may still ask for the mode.
+static ReprojectionState               g_reprojection;
+static std::atomic<ReprojectionState*> g_reprojection_state {nullptr}; // null: not initialized
 
 ReprojectionState* GetReprojectionState() {
 	return g_reprojection_state.load(std::memory_order_acquire);
@@ -220,6 +228,11 @@ static int32_t KYTY_SYSV_ABI Hmd2Initialize(const SceHmd2InitializeParam* param)
 	}
 	LOGF("Hmd2: initialized, virtual headset=%s\n", Config::VrEnabled() ? "enabled" : "disabled");
 	return OK;
+}
+
+static int32_t KYTY_SYSV_ABI Hmd2Terminate() {
+	PRINT_NAME();
+	return g_initialized.exchange(false) ? OK : ERROR_NOT_INITIALIZED;
 }
 
 static int32_t KYTY_SYSV_ABI Hmd2GetDeviceInformation(SceHmd2DeviceInformation* info) {
@@ -275,6 +288,11 @@ static int32_t KYTY_SYSV_ABI Hmd2GetFieldOfViewWithoutHandle(SceHmd2FieldOfView*
 	return OK;
 }
 
+static int32_t KYTY_SYSV_ABI Hmd2GetFieldOfView(int32_t handle, SceHmd2FieldOfView* fov) {
+	PRINT_NAME();
+	return handle == HMD_HANDLE ? Hmd2GetFieldOfViewWithoutHandle(fov) : ERROR_HANDLE_INVALID;
+}
+
 static Graphics::SizeAlign KYTY_SYSV_ABI Hmd2ReprojectionQueryBufferSizeAlign() {
 	const Graphics::SizeAlign size {sizeof(ReprojectionState), alignof(ReprojectionState)};
 	LOGF("Hmd2: reprojection work size=%" PRIu64 " alignment=%zu\n", size.m_size, size.m_align);
@@ -299,16 +317,54 @@ Hmd2ReprojectionInitialize(const SceHmd2ReprojectionInitializeParam* param, void
 	}
 	EXIT_NOT_IMPLEMENTED(param->pSeeThroughBuff != nullptr);
 	const auto display_size = ReprojectionDisplaySize();
-	auto* state = new (param->pReprojectionBuff) ReprojectionState;
-	if (param->reprojectionTiming != 0) {
-		state->timing_us.store(static_cast<uint32_t>(param->reprojectionTiming),
-		                      std::memory_order_relaxed);
-	}
-	g_reprojection_state.store(state, std::memory_order_release);
+	const auto timing       = param->reprojectionTiming != 0 ? static_cast<uint32_t>(param->reprojectionTiming) : REPROJECTION_TIMING_US;
+	g_reprojection.output_mode.store(0);
+	g_reprojection.timing_us.store(timing, std::memory_order_relaxed);
+	g_reprojection_state.store(&g_reprojection, std::memory_order_release);
 	LOGF("Hmd2: reprojection initialized work=%p display=%p size=%" PRIu64 " timing=%u\n",
-	     static_cast<void*>(state), param->pDisplayBuff, display_size.m_size,
-	     state->timing_us.load(std::memory_order_relaxed));
+	     param->pReprojectionBuff, param->pDisplayBuff, display_size.m_size, timing);
 	return OK;
+}
+
+static void LeaveVrMode(ReprojectionState& state) {
+	if (state.output_mode.exchange(0) != 0) {
+		std::fprintf(stderr, "Hmd2: VR mode off\n");
+		Vr::OpenXrShowNothing();
+	}
+}
+
+// Leaves VR mode, too, if the title did not. PPSA01556 calls it when it goes back to the TV and initializes anew for the next time.
+static int32_t KYTY_SYSV_ABI Hmd2ReprojectionTerminate() {
+	PRINT_NAME();
+	std::scoped_lock lock {g_reprojection_mutex};
+	auto*            state = GetReprojectionState();
+	if (state == nullptr) {
+		return ERROR_REPROJECTION_NOT_INITIALIZED;
+	}
+	LeaveVrMode(*state);
+	g_reprojection_state.store(nullptr, std::memory_order_release);
+	return OK;
+}
+
+// Mirroring: the console shows the headset's picture on the TV, from memory of the title's. Kyty's TV shows it in VR mode anyway (videoOut.cpp,
+// HeadsetOnTv) and needs none, so the sizes are only the least a title can allocate, not a console's.
+static Graphics::SizeAlign KYTY_SYSV_ABI Hmd2ReprojectionGetMirroringSizeAlign() {
+	PRINT_NAME();
+	return {0x10000, 0x10000};
+}
+
+// Without a mirrored picture a title draws the TV's own: that one is not shown in VR mode.
+static int32_t KYTY_SYSV_ABI Hmd2ReprojectionEnableMirroring(const SceHmd2ReprojectionMirroringParam* param) {
+	PRINT_NAME();
+	if (GetReprojectionState() == nullptr) {
+		return ERROR_REPROJECTION_NOT_INITIALIZED;
+	}
+	return param != nullptr && param->pWorkMemory != nullptr && param->pDisplayBuff != nullptr ? OK : ERROR_PARAMETER_NULL;
+}
+
+static int32_t KYTY_SYSV_ABI Hmd2ReprojectionDisableMirroring() {
+	PRINT_NAME();
+	return GetReprojectionState() != nullptr ? OK : ERROR_REPROJECTION_NOT_INITIALIZED;
 }
 
 static int32_t KYTY_SYSV_ABI Hmd2ReprojectionEnableVrMode(uint64_t output_mode) {
@@ -338,10 +394,7 @@ static int32_t KYTY_SYSV_ABI Hmd2ReprojectionDisableVrMode() {
 	if (state == nullptr) {
 		return ERROR_REPROJECTION_NOT_INITIALIZED;
 	}
-	if (state->output_mode.exchange(0) != 0) {
-		std::fprintf(stderr, "Hmd2: VR mode off\n");
-		Vr::OpenXrShowNothing();
-	}
+	LeaveVrMode(*state);
 	return OK;
 }
 
@@ -670,12 +723,19 @@ static int32_t KYTY_SYSV_ABI Hmd2ReprojectionSetTiming(int32_t timing) {
 
 LIB_DEFINE(InitHmd2_1) {
 	LIB_FUNC("c812oYs7Vsc", Hmd2::Hmd2Initialize);
+	LIB_FUNC("QU2M1pPNbaY", Hmd2::Hmd2Terminate);
 	LIB_FUNC("bIi4YUfSRys", Hmd2::Hmd2GetDeviceInformation);
 	LIB_FUNC("4BlE4IPXP0Q", Hmd2::Hmd2GetDeviceInformationByHandle);
+	LIB_FUNC("E+b+c1Idyew", Hmd2::Hmd2GetFieldOfView);
 	LIB_FUNC("gF8+lvc7GuQ", Hmd2::Hmd2GetFieldOfViewWithoutHandle);
 	LIB_FUNC("U-CnbmeyYaA", Hmd2::Hmd2ReprojectionQueryBufferSizeAlign);
 	LIB_FUNC("-C2nkoEYOnU", Hmd2::Hmd2ReprojectionQueryDisplayBufferSizeAlign);
 	LIB_FUNC("C0rPwER-yxg", Hmd2::Hmd2ReprojectionInitialize);
+	LIB_FUNC("4Q11W4M2h5Q", Hmd2::Hmd2ReprojectionTerminate);
+	LIB_FUNC("Pb1d+j-bBSc", Hmd2::Hmd2ReprojectionGetMirroringSizeAlign); // the work memory
+	LIB_FUNC("wEO+gMHs9NU", Hmd2::Hmd2ReprojectionGetMirroringSizeAlign); // the display buffer
+	LIB_FUNC("Qx7SkcgAzok", Hmd2::Hmd2ReprojectionEnableMirroring);
+	LIB_FUNC("asilo8VNGvg", Hmd2::Hmd2ReprojectionDisableMirroring);
 	LIB_FUNC("VVvFh51o20s", Hmd2::Hmd2ReprojectionEnableVrMode);
 	LIB_FUNC("wj1kOyNF4vM", Hmd2::Hmd2ReprojectionDisableVrMode);
 	LIB_FUNC("FkQX7rjFomk", Hmd2::Hmd2ReprojectionSetTiming);
