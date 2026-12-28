@@ -491,7 +491,8 @@ static void SayNotShown(const char* where, const char* why) {
 
 // KYTY_VR_TRACE=1: the layers a title gives, as they lie in memory: at each change of the layer type and every 300th
 // call, at most 60 a run. 472 bytes are what PPSA01317 fills.
-static void TraceLayer(int32_t index, int64_t flip_arg, const void* layer, size_t size) {
+// KYTY_VR_TRACE=1: layer `number` of `count` of a picture, whenever its kind changes and now and then.
+static void TraceLayer(int32_t index, int64_t flip_arg, int32_t number, int32_t count, const void* layer, size_t size) {
 	static const bool on = [] {
 		const char* e = std::getenv("KYTY_VR_TRACE");
 		return e != nullptr && e[0] == '1';
@@ -502,14 +503,18 @@ static void TraceLayer(int32_t index, int64_t flip_arg, const void* layer, size_
 	std::array<uint32_t, 118> w {};
 	std::memcpy(w.data(), layer, std::min(size, sizeof(w)));
 	static std::mutex mutex;
-	static uint32_t   type = 0, calls = 0, lines = 0;
-	std::scoped_lock  lock {mutex};
-	if ((w[0] == type && ++calls % 300 != 0) || lines >= 60) {
+	struct Seen {
+		uint32_t type = 0, calls = 0, lines = 0;
+	};
+	static std::array<Seen, 8> all;
+	std::scoped_lock           lock {mutex};
+	auto&                      seen = all[std::min<size_t>(static_cast<size_t>(number), all.size() - 1)];
+	if ((w[0] == seen.type && ++seen.calls % 300 != 0) || seen.lines >= 30) {
 		return;
 	}
-	type = w[0];
-	lines++;
-	std::string text = fmt::format("vr trace: buffer {} flip_arg {}:", index, flip_arg);
+	seen.type = w[0];
+	seen.lines++;
+	std::string text = fmt::format("vr trace: buffer {} flip_arg {} layer {} of {}:", index, flip_arg, number + 1, count);
 	for (size_t i = 0; i < w.size(); i++) {
 		if (w[i] != 0) {
 			const float f = std::bit_cast<float>(w[i]);
@@ -560,7 +565,7 @@ static int32_t KYTY_SYSV_ABI Hmd2ReprojectionSetParamWithBuffer(int32_t index, i
 	if (param->settingCount > 1) {
 		SayNotShown("sceHmd2ReprojectionSetParamWithBuffer", "layers after the first one");
 	}
-	TraceLayer(index, flip_arg, param->settings, 472);
+	TraceLayer(index, flip_arg, 0, param->settingCount, param->settings, 472);
 	SceHmd2ReprojectionSettingHead head {};
 	std::memcpy(&head, param->settings, sizeof(head));
 	ReprojectionPicture picture;
@@ -604,7 +609,7 @@ static int32_t KYTY_SYSV_ABI Hmd2ReprojectionSetParam(int32_t index, int64_t fli
 		SayNotShown("sceHmd2ReprojectionSetParam", "layers after the first one");
 	}
 	for (int32_t i = 0; i < param->settingCount; i++) {
-		TraceLayer(index, flip_arg, static_cast<const SceHmd2ReprojectionParamVr3d*>(param->settings) + i, sizeof(SceHmd2ReprojectionParamVr3d));
+		TraceLayer(index, flip_arg, i, param->settingCount, static_cast<const SceHmd2ReprojectionParamVr3d*>(param->settings) + i, sizeof(SceHmd2ReprojectionParamVr3d));
 	}
 	ReprojectionPicture picture;
 	picture.registered = true;
