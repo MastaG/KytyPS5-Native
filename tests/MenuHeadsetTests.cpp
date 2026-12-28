@@ -192,7 +192,12 @@ static void ConsoleTab() {
 	Config::Load({});
 	p = {};
 	V2ConsoleRows(p);
-	CHECK(named("VR headset") == 0 && named("This game") == 0 && named("TV sound in VR") == 0);
+	CHECK(named("VR headset") == 0 && named("This game") == 0 && named("TV sound in VR") == 0 && named("TV sound") == 0);
+	g_link = {Vr::LinkStatus::Kind::Ready, {}}; // KytyLink, in a title without VR
+	p      = {};
+	V2ConsoleRows(p);
+	g_link = {};
+	CHECK(named("TV sound") == 1 && named("TV sound in VR") == 0 && named("KytyLink") == 1 && named("VR headset") == 0);
 }
 
 static void KytyLinkRow() {

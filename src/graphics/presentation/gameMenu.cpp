@@ -3412,14 +3412,14 @@ void V2ConsoleRows(V2Page& p) {
 		p.rows.push_back(std::move(h));
 	}
 	V2KytyLinkRow(p);
-	if (Config::VrEnabled()) { // (a headset can only come to a game that was started for one)
+	if (Config::VrEnabled() || Vr::OpenXrLinkStatus().kind != Vr::LinkStatus::Kind::NotAsked) { // (an app of KytyLink's plays every game's sound)
 		const bool both  = Libs::Audio::Tap::PlaysHereToo();
 		const auto sound = [](bool on) {
 			Libs::Audio::Tap::PlayHereToo(on);
 			g_revision.fetch_add(1, std::memory_order_acq_rel);
 		};
 		V2Row t;
-		t.label     = "TV sound in VR";
+		t.label     = Config::VrEnabled() ? "TV sound in VR" : "TV sound";
 		t.value     = both ? "On" : "Off";
 		t.can_left  = both;
 		t.can_right = !both;
