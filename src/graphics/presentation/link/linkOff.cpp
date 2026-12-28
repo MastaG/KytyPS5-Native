@@ -8,6 +8,7 @@ namespace Libs::Link {
 bool On() { return false; }
 void Start(Graphics::GraphicContext&) {}
 void Stop() {}
+bool StopWithin(int, bool) { return true; }
 Vr::LinkStatus Status() { return {}; }
 void Screen(Graphics::CommandBuffer&, Graphics::CommandScheduler&, Graphics::Presenter::Frame&, const Graphics::Presenter::Layer&) {}
 bool TakesScreen() { return false; }

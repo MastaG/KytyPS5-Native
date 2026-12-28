@@ -45,19 +45,29 @@ Host::Host(Graphics::GraphicContext& graphics, Settings settings)
 	m_worker  = std::thread([this] { Work(); });
 }
 
-void Host::End() {
+void Host::End(bool goes_on) {
+	bool listening = false;
 	{
 		std::lock_guard lock(m_mutex);
 		if (std::exchange(m_over, true)) {
 			return;
 		}
+		listening = m_listening;
 	}
 	m_wake.notify_all();
 	m_pictures.Wake();
-	if (m_worker.joinable()) { // (nobody begins another one now; first of all, for it may just be about to listen)
+	if (listening) { // first of all, for the worker may have to wait for the GPU
+		KytyLink::Close word {.reason = KytyLink::CloseReason::TitleEnded};
+		if (goes_on) { // (the protocol has no word for it. After this one an app tries again, as after a lost connection, but at once)
+			word.reason = KytyLink::CloseReason::Broken;
+			std::string_view("The title goes on").copy(word.text.data(), word.text.size() - 1);
+		}
+		m_session.End(word);
+	}
+	if (m_worker.joinable()) { // (nobody begins another one now)
 		m_worker.join();
 	}
-	m_session.End();
+	m_session.End(); // it may just have begun to listen
 	m_pictures.End();
 }
 

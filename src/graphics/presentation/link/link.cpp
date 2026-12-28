@@ -6,6 +6,9 @@
 #include "graphics/presentation/link/linkedDevices.h"
 
 #include <atomic>
+#include <chrono>
+#include <semaphore>
+#include <thread>
 
 namespace Libs::Link {
 
@@ -30,6 +33,19 @@ void Stop() {
 	if (auto* host = g_host.load(); host != nullptr) {
 		host->End();
 	}
+}
+
+bool StopWithin(int ms, bool goes_on) {
+	auto* host = g_host.load();
+	if (host == nullptr) {
+		return true;
+	}
+	const auto done = std::make_shared<std::binary_semaphore>(0);
+	std::thread([host, done, goes_on] {
+		host->End(goes_on);
+		done->release();
+	}).detach();
+	return done->try_acquire_for(std::chrono::milliseconds(ms));
 }
 
 Vr::LinkStatus Status() {

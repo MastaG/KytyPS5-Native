@@ -15,6 +15,7 @@
 #include "common/threads.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/exitVideo.h"
+#include "graphics/presentation/link/link.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window.h"
@@ -237,6 +238,7 @@ static void Execute(const std::filesystem::path& game_patch) {
 	Libs::Graphics::WindowRun();
 	// 0, or after Restart game in the in-game menu the launch wrapper's restart status (it starts the game again).
 	const int status = Libs::Graphics::GameExitStatus();
+	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, status != 0);
 	if (status != 0) {
 		Log::WriteToConsoleAndLog(
 		    fmt::format("Restart game: exit status {}, the launch wrapper starts the game again\n", status));

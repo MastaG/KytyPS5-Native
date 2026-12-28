@@ -28,6 +28,11 @@ namespace Libs::Link {
 // Once the device is there; and before it goes, with the threads that draw at an end.
 void Start(Graphics::GraphicContext& graphics);
 void Stop();
+// The same where the process ends or becomes the title's next program and no destructor runs. The app hears that the title has ended, or that it goes on: then it
+// looks for it again for half a minute. It takes so long at the most, for some of it waits for the GPU. False: it was not done by then, and goes on while the caller
+// leaves.
+bool StopWithin(int ms, bool goes_on);
+inline constexpr int LEAVE_MS = 1500;
 
 [[nodiscard]] Vr::LinkStatus Status(); // for the menu
 

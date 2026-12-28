@@ -6,6 +6,7 @@
 #include "graphics/host_gpu/vulkanCommon.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <pyrowave/pyrowave.h>
 #include <unistd.h>
@@ -58,6 +59,8 @@ struct pyrowave_encoder_opaque {
 EXPORTED int pyrowave_stand_in = 1;
 // It has memory for pictures of so many pixels (a test).
 EXPORTED uint64_t pyrowave_stand_in_room = UINT64_MAX;
+// And takes so long for each picture, as when the GPU does not get on.
+EXPORTED std::atomic<uint32_t> pyrowave_stand_in_takes_ms {0};
 
 EXPORTED pyrowave_result pyrowave_create_default_device(pyrowave_device* out) {
 	auto* v = new pyrowave_device_opaque;
@@ -190,6 +193,7 @@ EXPORTED void pyrowave_encoder_destroy(pyrowave_encoder e) {
 EXPORTED pyrowave_result pyrowave_encoder_encode_gpu_scaled(pyrowave_encoder e, const pyrowave_gpu_sync_operation* acquire, const pyrowave_gpu_sync_operation*,
                                                             const pyrowave_scaled_encode_info* info, const pyrowave_rate_control* rate) {
 	const auto* v = e->device;
+	usleep(pyrowave_stand_in_takes_ms * 1000);
 	if (info->view.width != e->width || info->view.height != e->height || acquire->num_images != 1 || acquire->images[0].image->image != info->view.image) {
 		return PYROWAVE_ERROR_INVALID_ARGUMENT;
 	}

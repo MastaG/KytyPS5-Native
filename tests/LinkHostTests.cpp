@@ -1,7 +1,7 @@
 // KytyLink's end as the emulator has it (graphics/presentation/link), without a title: made-up frames go the way that a title's go, on any Vulkan device, also one
 // made of software, and the library's own app is on the other side of this machine's loopback. What it is shown is unpacked again and looked at.
 // PyroWave's coder does not run on a device made of software, so a stand-in lies beside this test (LinkStandInCodec.cpp). With PyroWave's own library in its place, on a
-// graphics card, the same is tried with that. Without a device that shares its memory it says so and passes.
+// graphics card, the same is tried with that. Without a device that shares its memory it says that it is skipped, and does not pass.
 //
 // "link_host_tests serve [seconds]" is a title of four coloured fields for any app of KytyLink's, on this or another machine, with the switches and the secret of the
 // environment (docs/KYTYLINK.md): it says where it listens and waits. It wants PyroWave's own library beside it.
@@ -101,10 +101,11 @@ int SettledThreads() {
 	return count;
 }
 
+// The build script and ctest know a test without a device by this (~/kyty-build.sh, SKIP_RETURN_CODE): it is no pass.
 void NothingToTest(const char* why) {
-	std::printf("LinkHostTests: skipped: %s\n", why);
+	std::printf("LinkHostTests: skipped: %s: no Vulkan graphics+compute device meeting the test requirements\n", why);
 	std::fflush(stdout);
-	std::_Exit(0);
+	std::_Exit(134);
 }
 
 // A device as the window makes one, as far as this needs it.
@@ -328,7 +329,8 @@ public:
 		CHECK(library != nullptr);
 		if (dlsym(library, "pyrowave_stand_in") != nullptr) {
 			room = static_cast<uint64_t*>(dlsym(library, "pyrowave_stand_in_room"));
-			CHECK(room != nullptr);
+			takes_ms = static_cast<std::atomic<uint32_t>*>(dlsym(library, "pyrowave_stand_in_takes_ms"));
+			CHECK(room != nullptr && takes_ms != nullptr);
 			return;
 		}
 #define FIND(name)                                                                                                     \
@@ -348,7 +350,9 @@ public:
 		KytyLink::Address at = KytyLink::Address::Loopback(KytyLink::Family::V4, Link::Asked().port);
 		session.Connect(at, secret, can);
 	}
-	uint64_t* room = nullptr; // the stand-in: it has memory for pictures of so many pixels
+	// The stand-in's: it has memory for pictures of so many pixels, and takes so long for each.
+	uint64_t*              room     = nullptr;
+	std::atomic<uint32_t>* takes_ms = nullptr;
 	bool IsConnected() { return session.Status().link == KytyLink::LinkStep::Connected; }
 
 	KytyLink::PictureFacts facts; // of the last one
@@ -572,9 +576,13 @@ void Flat(Gpu& gpu) {
 	CHECK(title.longest_us < 100000);
 	std::printf("LinkHostTests: the longest that a frame of the title's took more: %.2f ms (on this device)\n", static_cast<double>(title.longest_us) / 1000.0);
 
+	// The title goes on with its next program, and the app is there again by itself.
+	CHECK(Link::StopWithin(Link::LEAVE_MS, true));
+	Link::Start(gpu.graphics);
+	CHECK(app.Until([&] { return FourColours(app); }) && app.IsConnected());
 	// The title ends while all of it runs; the app hears why. Then it starts again.
-	Link::Stop();
-	CHECK(Within(3000, [&] { return !app.IsConnected(); }) && app.session.Status().problem != KytyLink::Problem::None);
+	CHECK(Link::StopWithin(Link::LEAVE_MS, false));
+	CHECK(Within(3000, [&] { return !app.IsConnected(); }) && app.session.Status().problem == KytyLink::Problem::Ended);
 	CHECK(!Link::TakesScreen() && Link::Overlay() == nullptr);
 	const uint64_t before = title.drawn; // (its threads may come to their end later)
 	CHECK(Within(2000, [&] { return title.drawn > before + 5; }));
@@ -1036,6 +1044,25 @@ void ThePads(Gpu& gpu) {
 	Config::SetVrEnabled(false);
 }
 
+// The title ends while the GPU does not get on with an app's picture: the app is told all the same, and Kyty does not wait for ever. The last of all, for that end is
+// still under way then.
+void EndWithoutTheGpu(Gpu& gpu) {
+	App app;
+	if (app.takes_ms == nullptr) {
+		return;
+	}
+	Link::Start(gpu.graphics);
+	static Title title(gpu); // (its images stay, too)
+	title.Begin();
+	app.Connect();
+	CHECK(app.Until([&] { return FourColours(app); }));
+	*app.takes_ms = 5000;
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	const auto before = NowUs();
+	CHECK(!Link::StopWithin(1000, false) && NowUs() - before < 2000000);
+	CHECK(app.session.Status().problem == KytyLink::Problem::Ended);
+}
+
 int Serve(Gpu& gpu, int seconds) {
 	Link::Start(gpu.graphics);
 	Title title(gpu);
@@ -1082,7 +1109,8 @@ int main(int argc, char** argv) {
 	setenv("XDG_CONFIG_HOME", config.c_str(), 1);
 	std::string why;
 	if (!Link::Coder::IsThere(why)) {
-		NothingToTest(why.c_str());
+		std::printf("LinkHostTests: %s\n", why.c_str());
+		CHECK(!"the stand-in lies beside the test");
 	}
 	Gpu gpu;
 	{
@@ -1101,6 +1129,7 @@ int main(int argc, char** argv) {
 	Effects(gpu);
 	InTheHeadset(gpu);
 	ThePads(gpu);
+	EndWithoutTheGpu(gpu);
 	std::filesystem::remove_all(config);
 	std::printf("LinkHostTests: ok\n");
 	std::fflush(stdout);
