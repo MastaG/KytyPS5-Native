@@ -163,6 +163,18 @@ void Heads() {
 		heads.Keep(i, at(0.0f, static_cast<uint64_t>(i)));
 	}
 	// The order of PPSA01317: the reading for the next picture comes before the flip of this one.
+	// A second look for a time that has passed is not what the picture was drawn for; but one with an argument used again gets its own.
+	HeadReadings again;
+	again.Keep(3, at(1.0f, 1), 5000000, true);
+	again.Keep(3, at(2.0f, 2), 5008000, false);
+	CHECK(again.Find(3)->state == 1);
+	again.Keep(3, at(3.0f, 3), 5130000, false); // this title never asks for a time to come
+	CHECK(again.Find(3)->state == 3);
+	again.Keep(3, at(4.0f, 4), 5131000, true);
+	CHECK(again.Find(3)->state == 4);
+	again.Keep(4, at(5.0f, 5), 5131000, false);
+	CHECK(again.Find(4)->state == 5);
+
 	HeadReadings title;
 	title.Keep(PictureOfReading(0, 6524), at(1.0f, 25541));
 	title.Keep(PictureOfReading(0, 6525), at(2.0f, 25543));

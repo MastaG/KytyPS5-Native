@@ -130,9 +130,12 @@ struct FieldOfView {
 // last answer.
 class HeadReadings {
 public:
-	void Keep(int64_t flip_arg, const HeadReading& reading) {
-		std::scoped_lock lock {m_mutex};
-		Entry*           to = &m_entries[0];
+	// `now`: microseconds. A reading that is not for a time `to_come` does not take the place of one that was, while that is this picture's: one
+	// kept for longer than any picture takes was for an earlier picture with the same argument.
+	void Keep(int64_t flip_arg, const HeadReading& reading, uint64_t now = 0, bool to_come = true) {
+		constexpr uint64_t PICTURE_US = 100000;
+		std::scoped_lock   lock {m_mutex};
+		Entry*             to = &m_entries[0];
 		for (auto& e: m_entries) {
 			if (e.order != 0 && e.flip_arg == flip_arg) {
 				to = &e;
@@ -142,7 +145,10 @@ public:
 				to = &e;
 			}
 		}
-		*to = {++m_order, flip_arg, reading};
+		if (!to_come && to->order != 0 && to->flip_arg == flip_arg && now - to->kept < PICTURE_US) {
+			return;
+		}
+		*to = {++m_order, flip_arg, now, reading};
 	}
 	[[nodiscard]] std::optional<HeadReading> Find(int64_t flip_arg) const {
 		std::scoped_lock lock {m_mutex};
@@ -158,6 +164,7 @@ private:
 	struct Entry {
 		uint64_t    order    = 0; // 0: free
 		int64_t     flip_arg = 0;
+		uint64_t    kept     = 0;
 		HeadReading reading;
 	};
 	mutable std::mutex    m_mutex;

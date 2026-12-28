@@ -472,10 +472,7 @@ static Vr::HeadReadings g_heads;
 static std::atomic_bool g_stereo_seen {false};
 
 void KeepHead(int64_t flip_arg, const Vr::HeadReading& head, bool to_come) {
-	const auto picture = PictureOfReading(flip_arg, g_open_picture.load(std::memory_order_relaxed));
-	if (to_come || !g_heads.Find(picture)) {
-		g_heads.Keep(picture, head);
-	}
+	g_heads.Keep(PictureOfReading(flip_arg, g_open_picture.load(std::memory_order_relaxed)), head, LibKernel::KernelGetProcessTime(), to_come);
 }
 
 

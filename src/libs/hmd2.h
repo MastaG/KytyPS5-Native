@@ -53,7 +53,7 @@ struct ReprojectionPicture; // libs/hmd2Picture.h
 // buffer was registered with, for the head and field of view of sceHmd2ReprojectionSetParam. Its `count` is 0 when it cannot be shown.
 [[nodiscard]] ReprojectionPicture TakeFlipPicture(int32_t index, int64_t flip_arg, const ReprojectionPicture& registered);
 // The head the tracker told a title for the picture of `flip_arg` (sceVrTracker2GetResult). `to_come`: asked for a time still to come; one
-// for a time that has passed does not take the place of that.
+// for a time that has passed does not take the place of that, unless that is so old that it was for another picture.
 void KeepHead(int64_t flip_arg, const Vr::HeadReading& head, bool to_come);
 // KYTY_VR_TRACE=1: one line for each call that belongs to a picture, the first 400 of a run after the first 3D one.
 void TraceFrame(const char* what, int64_t flip_arg, uint64_t value = 0);
