@@ -21,6 +21,7 @@
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/settings.h"
+#include "graphics/presentation/postFx.h"
 #include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/window/presenterFrames.h"
@@ -44,12 +45,14 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <pyrowave/pyrowave.h>
 #include <string>
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <thread>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 using namespace Libs;
@@ -606,6 +609,66 @@ void NoRoom(Gpu& gpu) {
 	title.End();
 }
 
+// What the effects of the Picture tab hold on the GPU, by the formats that only they have here; and there may be no memory for it.
+std::atomic_int            g_effect_views {0};
+std::atomic_bool           g_no_effect_views {false};
+PFN_vkCreateImageView      g_create_view  = nullptr;
+PFN_vkDestroyImageView     g_destroy_view = nullptr;
+std::mutex                 g_views_mutex;
+std::vector<VkImageView>   g_views;
+VKAPI_ATTR VkResult VKAPI_CALL CreateView(VkDevice device, const VkImageViewCreateInfo* info, const VkAllocationCallbacks* with, VkImageView* view) {
+	const bool effects = info->format == VK_FORMAT_R16G16B16A16_SFLOAT || info->format == VK_FORMAT_R16G16B16A16_UNORM;
+	if (effects && g_no_effect_views) {
+		return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	}
+	const VkResult result = g_create_view(device, info, with, view);
+	if (effects && result == VK_SUCCESS) {
+		std::lock_guard lock(g_views_mutex);
+		g_views.push_back(*view);
+		g_effect_views++;
+	}
+	return result;
+}
+VKAPI_ATTR void VKAPI_CALL DestroyView(VkDevice device, VkImageView view, const VkAllocationCallbacks* with) {
+	{
+		std::lock_guard lock(g_views_mutex);
+		g_effect_views -= static_cast<int>(std::erase(g_views, view));
+	}
+	g_destroy_view(device, view, with);
+}
+
+// The Picture tab's effects are in the app's picture, too, and go with the app. Without memory for them it gets the picture as it is, and the title goes on.
+void Effects(Gpu& gpu) {
+	using PostFx::Value;
+	auto& d        = VULKAN_HPP_DEFAULT_DISPATCHER;
+	g_create_view  = std::exchange(d.vkCreateImageView, CreateView);
+	g_destroy_view = std::exchange(d.vkDestroyImageView, DestroyView);
+	PostFx::Set(Value::Deband, 2);
+	PostFx::Set(Value::Sharpen, 50);
+	PostFx::Set(Value::Saturation, 0);
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.Begin();
+	App        app;
+	const auto grey = [&] {
+		const auto red = app.At(0);
+		return std::abs(red[0] - red[1]) < 0.05f && std::abs(red[1] - red[2]) < 0.05f && red[0] > 0.2f;
+	};
+	for (const bool memory: {true, false, true}) {
+		g_no_effect_views = !memory;
+		app.Connect();
+		CHECK(app.Until([&] { return memory ? grey() : FourColours(app); }));
+		CHECK((g_effect_views > 0) == memory);
+		app.session.Disconnect();
+		CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }) && Within(3000, [] { return g_effect_views == 0; }));
+	}
+	Link::Stop();
+	title.End();
+	PostFx::Reset();
+	d.vkCreateImageView  = g_create_view;
+	d.vkDestroyImageView = g_destroy_view;
+}
+
 void InTheHeadset(Gpu& gpu) {
 	Config::SetVrEnabled(true);
 	Link::Start(gpu.graphics);
@@ -1035,6 +1098,7 @@ int main(int argc, char** argv) {
 	ThePortIsTaken(gpu);
 	Flat(gpu);
 	NoRoom(gpu);
+	Effects(gpu);
 	InTheHeadset(gpu);
 	ThePads(gpu);
 	std::filesystem::remove_all(config);

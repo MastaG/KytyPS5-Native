@@ -106,7 +106,8 @@ private:
 	std::condition_variable m_news;
 	std::array<Slot, Coder::SLOTS>          m_slots;
 	std::unique_ptr<PicturePass>            m_pass;
-	std::unique_ptr<Graphics::PostFxPass>   m_postfx; // from the first picture that needs it to the end of the title: to free it takes an idle GPU
+	std::unique_ptr<Graphics::PostFxPass>   m_postfx; // from the first picture that needs it
+	bool                                    m_effects = true; // false: there is no memory for it, and this app's pictures go without
 	int                     m_latest = -1;
 	int                     m_held   = -1;
 	Size                    m_made;      // the images

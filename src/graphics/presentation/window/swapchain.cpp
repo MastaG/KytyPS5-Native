@@ -923,8 +923,10 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 				             source->image.extent.height, static_cast<int>(source->image.format), m_extent.width, m_extent.height,
 				             m_hdr_active ? " HDR10" : "");
 			}
-			m_postfx->Record(vk_command, source->view, {source->image.extent.width, source->image.extent.height},
-			                 (source->source_flags & 4u) != 0, m_image_views[m_image_index], m_format, m_extent, game_rect);
+			if (!m_postfx->Record(vk_command, source->view, {source->image.extent.width, source->image.extent.height},
+			                      (source->source_flags & 4u) != 0, m_image_views[m_image_index], m_format, m_extent, game_rect)) {
+				EXIT("no memory for the post-processing of %ux%u\n", source->image.extent.width, source->image.extent.height);
+			}
 			if (draw_overlay || draw_system_overlay) {
 				attachment_barrier();
 			}

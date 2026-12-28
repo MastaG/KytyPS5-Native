@@ -178,15 +178,24 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	main.EnsureView(m_graphics);
 	main.Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	Begin(cmd, *slot);
-	if (PostFx::Active() && !VideoOutSourceNeedsDraw(main.source_flags, false)) {
+	const auto drawn_so_far = [&] {
+		Turn(cmd, slot->image.image, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentWrite, DRAWN);
+	};
+	bool drawn = false;
+	if (PostFx::Active() && m_effects && !VideoOutSourceNeedsDraw(main.source_flags, false)) {
 		// As on an SDR TV. (On an HDR one the title's PQ values go through it. Here they have become SDR by then, so an HDR picture goes out without.)
 		if (m_postfx == nullptr) {
 			m_postfx = std::make_unique<PostFxPass>(m_graphics);
 		}
 		m_pass->Draw(cmd, nullptr, slot->view, m_made, shown, true);
-		Turn(cmd, slot->image.image, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentWrite, DRAWN);
-		m_postfx->Record(cmd, main.view, {from.width, from.height}, false, slot->view, PicturePass::FORMAT, {m_made.width, m_made.height}, {{0, 0}, {shown.width, shown.height}});
-	} else {
+		drawn_so_far();
+		drawn = m_postfx->Record(cmd, main.view, {from.width, from.height}, false, slot->view, PicturePass::FORMAT, {m_made.width, m_made.height}, {{0, 0}, {shown.width, shown.height}});
+		if (!drawn) {
+			m_effects = false;
+			Log::WriteToConsoleAndLog("KytyLink: no memory for the effects of the Picture tab: the app gets its pictures without\n");
+		}
+	}
+	if (!drawn) {
 		const PicturePass::Source source {main.view, from, main.source_flags | 16u};
 		m_pass->Draw(cmd, &source, slot->view, m_made, shown, true);
 	}
@@ -194,7 +203,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 		auto& layer = *over.frame;
 		layer.EnsureView(m_graphics);
 		layer.Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
-		Turn(cmd, slot->image.image, vk::ImageLayout::eColorAttachmentOptimal, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentWrite, DRAWN);
+		drawn_so_far();
 		const PicturePass::Source source {layer.view, {layer.image.extent.width, layer.image.extent.height}, layer.source_flags | (over.premultiplied_alpha ? 1u : 0u)};
 		m_pass->Draw(cmd, &source, slot->view, m_made, shown, false);
 	}
@@ -376,6 +385,7 @@ void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const
 		m_refused     = {};
 		m_need        = {agreed.width, agreed.height};
 		m_screen_done = 0;
+		m_effects     = true;
 		m_open        = true;
 	}
 	Say();
@@ -473,6 +483,7 @@ void PictureSource::Close() {
 		FreeViews();
 		m_coder.Close(Images());
 		m_pass.reset();
+		m_postfx.reset();
 	}
 }
 
