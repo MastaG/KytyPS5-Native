@@ -68,6 +68,8 @@ void      HostStatsSampler::SetGpuLoadWanted(bool) {}
 } // namespace Common
 namespace Libs::Graphics {
 ImFont* GameMenuFont() noexcept { return nullptr; }
+std::string g_picture;
+std::string GamePictureLine() { return g_picture; }
 namespace FrameGen {
 bool Runs() { return g_framegen; }
 } // namespace FrameGen

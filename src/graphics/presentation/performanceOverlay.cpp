@@ -134,6 +134,7 @@ struct Snapshot {
 	double                              max_frame_ms = 0.0;
 	double                              low_fps      = 0.0; // From the 99th percentile.
 	double                              stalled_s    = 0.0;
+	std::string                         picture; // "1440p → HLX FSR 4.1.2 Lite → 2160p"; empty: not known
 	uint32_t                            guest_width  = 0;
 	uint32_t                            guest_height = 0;
 	std::array<double, COUNTER_COUNT>   rates {};
@@ -767,6 +768,7 @@ void BarItem(const char* label, const std::string& value, std::optional<ImU32> c
 void DrawBar(const Snapshot& shown) {
 	const auto& host = shown.host;
 	FpsText(shown);
+	if (!shown.picture.empty()) BarItem("", shown.picture);
 	BarItem("CPU", Percent(host.system_cpu_percent) + (host.cpu_temp_c ? Fmt("  %.0f C", *host.cpu_temp_c) : std::string()),
 	        host.system_cpu_percent ? std::optional(LevelColor(*host.system_cpu_percent, 70, 90)) : std::nullopt);
 	BarItem("GPU", Percent(host.gpu_percent) + (host.gpu_clock_mhz ? Fmt("  %.0f MHz", *host.gpu_clock_mhz) : std::string()) +
@@ -796,6 +798,7 @@ void DrawCompact(const Snapshot& shown, float scale) {
 	const auto& host = shown.host;
 	DrawTitle();
 	FpsText(shown);
+	if (!shown.picture.empty()) ImGui::TextUnformatted(shown.picture.c_str());
 	DrawFrameGraph(shown.history, shown.history_count, 300.0f * scale, 46.0f * scale);
 	if (!ImGui::BeginTable("##compact", 2, TABLE_FLAGS)) {
 		return;
@@ -823,6 +826,7 @@ void DrawCompact(const Snapshot& shown, float scale) {
 void DrawFull(const Snapshot& shown, float scale) {
 	DrawTitle();
 	FpsText(shown);
+	if (!shown.picture.empty()) ImGui::TextUnformatted(shown.picture.c_str());
 	DrawFrameGraph(shown.history, shown.history_count, 340.0f * scale, 52.0f * scale);
 	if (BeginSection("Frames")) {
 		if (shown.low_fps > 0.0) {
@@ -1028,6 +1032,7 @@ float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent
 				    frames.intervals_ms[(frames.next + FRAME_HISTORY - frames.count + i) %
 				                        FRAME_HISTORY];
 			}
+			shown.picture        = GamePictureLine();
 			shown.fps            = frames.flip_rate.Take(now);
 			shown.output_fps     = frames.present_rate.Take(now);
 			shown.frame_ms       = shown.fps > 0.0 ? 1000.0 / shown.fps : 0.0;

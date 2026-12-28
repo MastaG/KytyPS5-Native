@@ -5095,6 +5095,9 @@ void FallbackNoticeTick() {
 	std::fprintf(stderr, "game menu: fallback dialog: %s: %s\n", ready->row.c_str(), IP::FallbackText(*ready).c_str());
 	SetState({Page::FallbackAsk});
 }
+std::mutex  g_picture_line_mutex;
+std::string g_picture_line;
+
 void PlanFileTick() {
 	using Clock = std::chrono::steady_clock;
 	static Clock::time_point first {}, last {};
@@ -5108,6 +5111,11 @@ void PlanFileTick() {
 	const std::string to = PlanPath(t.id);
 	if (to.empty()) return;
 	const V2Image     im      = V2ImageNow(false);
+	{
+		std::string line = IP::PictureLine(im.plan_run, im.caps, im.run);
+		std::scoped_lock lock(g_picture_line_mutex);
+		g_picture_line = std::move(line);
+	}
 	const std::string status  = IP::StatusLine(im.plan_run, im.caps, im.run, im.disp); // (what ran: Decky shows it after the game)
 	const std::string content = IP::PlanJson(im.plan, im.caps, im.want, im.disp, 0, &status);
 	if (content == written) return;
@@ -5169,6 +5177,11 @@ void TickCostNote(TickCost& c, const uint64_t t[4]) noexcept {
 	c = {};
 }
 } // namespace
+
+std::string GamePictureLine() {
+	std::scoped_lock lock(g_picture_line_mutex);
+	return g_picture_line;
+}
 
 void GameMenuIdleTick() noexcept {
 	const int mode = IdleTickMode();

@@ -78,6 +78,12 @@ std::string StatusLine(const Plan& plan, const TitleCaps& caps, const ImageSetti
 	return "Renders " + RenderText(caps, s) + UpscalerText(plan, caps, s) + kDot + "FG " + FrameGenText(plan, s) + kDot + CapText(s, disp);
 }
 
+std::string PictureLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s) {
+	std::string text = RenderText(caps, s) + UpscalerText(plan, caps, s);
+	if (text[0] >= 'a' && text[0] <= 'z') text[0] = static_cast<char>(text[0] - 'a' + 'A'); // ("up to 1440p", "the game's size")
+	return text;
+}
+
 std::string HeaderLine(const Plan& plan, const TitleCaps& caps, const ImageSettings& s) {
 	return "Renders " + RenderText(caps, s) + UpscalerText(plan, caps, s) + kDot + "FG " + FrameGenBrief(plan, s);
 }
