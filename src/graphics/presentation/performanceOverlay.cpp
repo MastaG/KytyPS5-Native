@@ -1236,7 +1236,8 @@ float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent
 
 	// Sizes for 1080p, scaled with the output height (up to 2x at 4K); the developer panel, three columns wide, stays
 	// within 1.5x.
-	const float scale = std::clamp(static_cast<float>(extent.height) / 1080.0f, 0.75f, details ? 1.5f : 2.0f);
+	// (Full is the tallest: with all of KytyLink's rows it fits 720 lines only a little smaller than the others)
+	const float scale = std::clamp(static_cast<float>(extent.height) / 1080.0f, view >= 3 && !details ? 0.70f : 0.75f, details ? 1.5f : 2.0f);
 	const float font  = (details ? 13.0f : view <= 1 ? 17.0f : 15.0f) * scale;
 	ImGui::SetNextWindowPos({static_cast<float>(extent.width) - 16.0f * scale, 16.0f * scale}, ImGuiCond_Always, {1.0f, 0.0f});
 	ImGui::SetNextWindowBgAlpha(details ? 0.82f : 0.70f);
