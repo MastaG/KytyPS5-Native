@@ -325,8 +325,9 @@ LANGUAGE_DEFAULT = os.path.join(CONFIG_DIR, "language-default")
 # "VR headset" row writes it too.
 VR_DIR = os.path.join(CONFIG_DIR, "vr")
 VR_MODES = ("off", "automatic")
-# KytyLink, for the whole system: "on", or no file for off. Until there is a service each game listens itself (the
-# wrapper's KYTY_KYTYLINK=1).
+# KytyLink, for the whole system: "network", or no file for off. Until there is a service each game listens itself (the
+# wrapper's KYTY_KYTYLINK=1). "on" is this plugin's word of before, when it meant a link at 127.0.0.1 alone: off, for the
+# wrapper as well.
 KYTYLINK = os.path.join(CONFIG_DIR, "kytylink")
 KYTYLINK_LIBRARY = "libpyrowave-shared.so.1"  # the codec of its pictures, not in every Kyty (docs/VR.md)
 KYTYLINK_MARK = b"KytyLink: ready at "  # in the log of a Kyty that is built with it (link/host.cpp)
@@ -2295,7 +2296,7 @@ def _word_read(path, words):
 
 
 def _kytylink_on():
-    return _word_read(KYTYLINK, ("on",)) is not None
+    return _word_read(KYTYLINK, ("network",)) is not None
 
 
 def _kytylink_library():
@@ -3715,7 +3716,7 @@ class Plugin:
             "audio": _audio_read(AUDIO_DEFAULT) or "auto",
             "language": _word_read(LANGUAGE_DEFAULT, TROPHY_LOCALES) or "steam",
             "kytylink": _kytylink_on(),
-            "kytylink_supported": _wrapper_has('"$CONFIG/kytylink"'),
+            "kytylink_supported": _wrapper_has('network) export KYTY_KYTYLINK='),
             "kytylink_built": await asyncio.to_thread(_binary_has, _emulator(), KYTYLINK_MARK),
             "kytylink_library": await asyncio.to_thread(_kytylink_library),
             "ps5_apu": _ps5_apu(),
@@ -4419,7 +4420,7 @@ class Plugin:
     async def set_kytylink(self, on):
         """KytyLink for the whole system. Off leaves no file."""
         try:
-            await asyncio.to_thread(_audio_write, KYTYLINK, "on" if on is True else None)
+            await asyncio.to_thread(_audio_write, KYTYLINK, "network" if on is True else None)
         except OSError as e:
             decky.logger.exception("kytylink file")
             return {"ok": False, "log": str(e)}

@@ -1,6 +1,6 @@
 #!/bin/bash
 # kytyps5-run.sh: the game's VR headset setting (~/.config/KytyPS5-Native/vr/<title id>, automatic or off; on is read as
-# automatic) and KytyLink (~/.config/KytyPS5-Native/kytylink, on or off). Runs the real script with a fake kyty_emulator
+# automatic) and KytyLink (~/.config/KytyPS5-Native/kytylink, network or nothing; on is a word of before and counts as off). Runs the real script with a fake kyty_emulator
 # that keeps its arguments and its environment's KYTY_VR_*, KYTY_OPENXR and KYTY_KYTYLINK. Checks, with KytyLink on and off alike: no file (--vr-auto:
 # Kyty looks whether the game supports VR), off (the menu's mark alone), automatic (--vr and the mark, and no question to a headset on this PC), --vr in the
 # launcher's arguments with off, a link of the env file's own, a word that is neither, another game's file, a start from the launcher, off and automatic chosen
@@ -28,7 +28,7 @@ setup() {
 	T=$(mktemp -d /tmp/kyty-vr-test.XXXXXX)
 	C=$T/config/KytyPS5-Native
 	mkdir -p "$T/bin" "$T/stub" "$T/home" "$T/game/sce_sys" "$C/env" "$C/vr"
-	printf 'on\n' > "$C/kytylink"
+	printf 'network\n' > "$C/kytylink"
 	cp -p "$SRC" "$T/bin/kytyps5-run.sh"
 	printf '{"titleId": "%s", "contentVersion": "01.000.000"}\n' "$ID" > "$T/game/sce_sys/param.json"
 	printf 'EBOOT' > "$T/game/eboot.bin"
@@ -61,13 +61,13 @@ setup; run --launcher -- --game "$T/game"
 check "from the launcher, too" 'vr 0 1 && link 1'
 rm -rf "$T"
 
-for link_word in on off none; do
+for link_word in network on off none; do
 	echo "== off, KytyLink: $link_word"
 	setup; printf 'off\n' > "$C/vr/$ID"; printf '%s\n' "$link_word" > "$C/kytylink"
 	[ $link_word = none ] && rm "$C/kytylink"
 	run
 	check "no --vr, only the mark" 'vr 0 && marked off && here unset'
-	check "KytyLink as it was" 'link $([ $link_word = on ] && echo 1 || echo unset)'
+	check "KytyLink as it was" 'link $([ $link_word = network ] && echo 1 || echo unset)'
 	check "nothing logged" '! logged "VR headset"'
 	rm -rf "$T"
 	for word in automatic on; do
@@ -76,7 +76,7 @@ for link_word in on off none; do
 		[ $link_word = none ] && rm "$C/kytylink"
 		run
 		check "--vr once, the mark, nobody asked on this PC" 'vr 1 && marked automatic && here 0'
-		check "KytyLink as it was" 'link $([ $link_word = on ] && echo 1 || echo unset)'
+		check "KytyLink as it was" 'link $([ $link_word = network ] && echo 1 || echo unset)'
 		check "logged" 'logged "VR headset automatic (from .*/vr/$ID)"'
 		rm -rf "$T"
 	done
@@ -120,10 +120,10 @@ for change in "automatic off" "none off" "off automatic"; do
 done
 
 echo "== automatic, with a link of the env file's own, whatever KytyLink says"
-for link_word in on off; do
+for link_word in network on off; do
 	for port in 41234 0; do # (0: none)
 		setup; printf 'automatic\n' > "$C/vr/$ID"; printf 'KYTY_VR_LINK=%s\n' $port > "$C/env/$ID"; printf '%s\n' $link_word > "$C/kytylink"; run
-		check "KytyLink $link_word: $port" 'vr 1 && old $port && marked automatic'
+		check "KytyLink $link_word: $port" 'vr 1 && old $port && marked automatic && link $([ $link_word = network ] && echo 1 || echo unset)'
 		rm -rf "$T"
 	done
 done
@@ -133,6 +133,17 @@ setup; printf 'KYTY_VR_LINK=41234\n' > "$C/env/$ID"; rm "$C/kytylink"; run
 check "no file: Kyty looks" 'vr 0 1 && old 41234 && link unset && marked unset'
 printf 'off\n' > "$C/vr/$ID"; run
 check "off: no --vr" 'vr 0 && marked off'
+rm -rf "$T"
+
+echo "== the switch's word of before: no port in the home network, and said once"
+setup; printf 'on\n' > "$C/kytylink"; run
+check "off" 'vr 0 1 && nothing'
+check "one line" '[ "$(cat "$T/out" $(find "$T/share" -type f 2> /dev/null) 2> /dev/null | grep -c "KytyLink is off: .on. in .*/kytylink is from before")" = 1 ]'
+printf 'KYTY_KYTYLINK=1\n' > "$C/env/$ID"; find "$T/share" -name '*.log' -delete; run
+check "the env file's own word: on, and nothing said" 'link 1 && ! logged "KytyLink is off"'
+rm -rf "$T"
+setup; run
+check "network: nothing said" 'link 1 && ! logged "KytyLink is off"'
 rm -rf "$T"
 
 echo "== the env file's own word for KytyLink"

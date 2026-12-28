@@ -9,7 +9,8 @@ title is in VR, with its sound and Kyty's menu. It is one of the ways a title ge
 
 ## Turning it on
 
-Decky plugin, its side panel: **KytyLink** on; it counts from the next start of a title. Off, the default, nothing of it is there: no port, no thread, no memory. On,
+Decky plugin, its side panel: **KytyLink** on; it counts from the next start of a title. Whoever had the switch on before this version finds it off: it meant a link at this machine
+alone then, and now it opens a port in the home network. Off, the default, nothing of it is there: no port, no thread, no memory. On,
 and nobody there: three threads that sleep (one listens, one answers apps that look for this machine, one has the list of devices). The menu's Console tab says "Ready",
 "Connected: ..." or "Not running" with the reason.
 

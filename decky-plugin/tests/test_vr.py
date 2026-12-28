@@ -289,12 +289,12 @@ grep -q headset "$f" && echo yes || echo no
         self.assertFalse(main._kytylink_on())
         self.assertEqual(self.call(self.plugin.set_kytylink(True)), {"ok": True})
         with open(main.KYTYLINK) as f:
-            self.assertEqual(f.read(), "on\n")
+            self.assertEqual(f.read(), "network\n")
         self.assertTrue(main._kytylink_on())
         self.assertEqual(self.call(self.plugin.set_kytylink(False)), {"ok": True})
         self.assertFalse(os.path.exists(main.KYTYLINK))
         self.assertEqual(self.call(self.plugin.set_kytylink(False)), {"ok": True})
-        for word in ("off", "On", "", "yes"):
+        for word in ("on", "off", "Network", "", "yes"):  # ("on": from before it was open to the home network)
             with open(main.KYTYLINK, "w") as f:
                 f.write(word + "\n")
             self.assertFalse(main._kytylink_on(), word)

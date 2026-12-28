@@ -42,9 +42,10 @@
 # the global one, and both over Steam's language (--console-language in the shortcut). The plugin writes them.
 # ~/.config/KytyPS5-Native/hdr/<title id> holds on or off: the game's HDR, over the plugin's switch for all
 # games ($CONFIG/sdr). The plugin's game page writes it.
-# ~/.config/KytyPS5-Native/kytylink holds on or off: KytyLink, by which another device in the home network shows a game
-# and plays it, for the whole system (KYTY_KYTYLINK=1 for every game; a KYTY_KYTYLINK of the env file stays). No file:
-# off. The plugin's side panel writes it.
+# ~/.config/KytyPS5-Native/kytylink holds network or nothing: KytyLink, by which another device in the home network shows a
+# game and plays it, for the whole system (KYTY_KYTYLINK=1 for every game; a KYTY_KYTYLINK of the env file stays). No file:
+# off. The plugin's side panel writes it. "on" is a plugin's of before, and meant the link to the headset app at 127.0.0.1
+# alone. It opens no port in the home network that nobody has agreed to: it counts as off.
 # ~/.config/KytyPS5-Native/vr/<title id> holds automatic or off (on: automatic, as it was called before): with automatic
 # the game finds a headset when one comes (--vr), wherever it comes from; KytyLink is one way of several. No file: automatic for
 # a game that supports VR, which Kyty finds out (--vr-auto). The plugin's game page and the Home menu ("VR headset") write it.
@@ -1681,9 +1682,12 @@ oom_adj() {
 	fi
 	# KytyLink, the system's switch: every game can be shown on another device. There is no KytyLink service yet, so the game
 	# itself listens.
-	if [ -f "$CONFIG/kytylink" ] && [ "$(head -1 "$CONFIG/kytylink" | tr -d '[:space:]')" = on ]; then
-		export KYTY_KYTYLINK=${KYTY_KYTYLINK:-1}
-	fi
+	link_word=
+	[ ! -f "$CONFIG/kytylink" ] || link_word=$(head -1 "$CONFIG/kytylink" | tr -d '[:space:]')
+	case $link_word in
+	network) export KYTY_KYTYLINK=${KYTY_KYTYLINK:-1} ;;
+	on) [ -n "${KYTY_KYTYLINK:-}" ] || echo "KytyLink is off: 'on' in $CONFIG/kytylink is from before it was open to the home network. Switch it on in the Decky plugin" ;;
+	esac
 	# The game's VR headset setting: with automatic, or without a setting for a game that supports VR (Kyty looks, --vr-auto),
 	# it is played in a headset when one is there, wherever that comes from: a device of KytyLink's, the headset app before it
 	# (KYTY_VR_LINK in the env file), or this PC (KYTY_OPENXR=1). When none can come it runs as with off.
