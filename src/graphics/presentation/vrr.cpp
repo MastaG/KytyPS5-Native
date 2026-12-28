@@ -233,7 +233,7 @@ uint32_t DisplayHz() {
 }
 
 double PictureHz() {
-	return PictureHz(DisplayHz(), ByDisplay() ? g_fps_limit.load(std::memory_order_relaxed) : 0, InUseOnDisplay());
+	return PictureHz(DisplayHz(), LowerLimit(ByDisplay() ? g_fps_limit.load(std::memory_order_relaxed) : 0, g_app_hz.load(std::memory_order_relaxed)), InUseOnDisplay());
 }
 
 bool ByDisplayFrom(const char* value) {

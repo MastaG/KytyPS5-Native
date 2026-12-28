@@ -7,6 +7,7 @@
 #include "graphics/presentation/link/overlayEnd.h"
 #include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/sound.h"
+#include "graphics/presentation/vrr.h"
 #include "libs/audioHeadphones.h"
 #include "libs/hdrCalibrationStore.h"
 #include "transport/sleeper.h"
@@ -62,6 +63,7 @@ Host::~Host() {
 }
 
 void Host::End(bool goes_on) {
+	VideoOut::Vrr::g_app_hz = 0;
 	bool listening = false;
 	{
 		std::lock_guard lock(m_mutex);
@@ -297,6 +299,10 @@ void Host::AppNews() {
 		}
 	}
 	TellTitle();
+	const uint32_t hz = status.connection != 0 && !status.app.head && m_settings.rate ? (status.app.rate + 500) / 1000 : 0; // (59.94 is 60)
+	if (hz != VideoOut::Vrr::g_app_hz.exchange(hz) && hz != 0) {
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the app wants {} pictures a second at most\n", hz));
+	}
 	m_wake.notify_all();
 	m_pictures.Refresh();
 	Vr::g_link_revision++;

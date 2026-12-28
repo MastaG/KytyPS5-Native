@@ -16,6 +16,7 @@
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
+#include "graphics/presentation/vrr.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/headset.h"
 #include "graphics/presentation/headsetOverlay.h"
@@ -883,8 +884,14 @@ void TheAppsScreen(Gpu& gpu) {
 	CHECK(is(From::Start, 1500) && asks().from == From::Start && told(app, 1500));
 	app.session.Wish({.hdr = true, .light = app.can.light});
 	CHECK(is(From::App, 600));
+	// How many pictures a second it wants is a limit for the title while it is there.
+	CHECK(VideoOut::Vrr::g_app_hz == (app.can.rate + 500) / 1000);
+	auto slower = app.can;
+	slower.rate = 40000;
+	app.session.Wish(slower);
+	CHECK(Within(3000, [] { return VideoOut::Vrr::g_app_hz == 40; }));
 	app.session.Disconnect();
-	CHECK(is(From::Start, 1500));
+	CHECK(is(From::Start, 1500) && VideoOut::Vrr::g_app_hz == 0);
 	// One that has HDR and says nothing of its screen, as on Linux.
 	app.can.light.reset();
 	app.Connect();
