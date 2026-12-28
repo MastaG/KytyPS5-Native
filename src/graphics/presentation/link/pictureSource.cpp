@@ -26,6 +26,7 @@ namespace {
 constexpr uint64_t EYES_US  = 1000000; // so long after its last picture a title is still in the headset
 constexpr uint64_t QUIET_US = 1000000; // a picture that stands still goes out again so often: the last one may not have come whole
 
+
 constexpr uint32_t MOST_FAILED = 3;
 
 void Turn(vk::CommandBuffer command, vk::Image image, vk::ImageLayout from, vk::ImageLayout to, vk::AccessFlags2 before, vk::AccessFlags2 after, uint32_t from_family = VK_QUEUE_FAMILY_IGNORED,
@@ -76,6 +77,10 @@ Coder::Images PictureSource::Images() {
 
 bool PictureSource::EyesNow() const {
 	return m_two_eyes.load(std::memory_order_relaxed) && NowUs() - m_eyes_at.load(std::memory_order_relaxed) < EYES_US;
+}
+
+bool PictureSource::AsksForScreen() const {
+	return m_ask.Is() && TakesScreen() && m_ask.Is(NowUs());
 }
 
 KytyLink::HostOffer PictureSource::Offer() {
@@ -165,12 +170,13 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 		return;
 	}
 	std::lock_guard lock(m_mutex);
-	if (!m_open || (main.serial <= m_screen_done && !m_ask)) {
+	if (!m_open || (main.serial <= m_screen_done && !m_ask.Is())) {
 		return;
 	}
 	const auto wanted = m_session.NextPicture(now);
 	Slot*      slot   = wanted.connection != 0 ? Take(wanted, scheduler.GetMasterSemaphore()) : nullptr;
 	if (slot == nullptr) {
+		m_ask.Refused(now);
 		return;
 	}
 	const auto cmd   = command.Handle();
@@ -210,7 +216,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	slot->facts.flat_width  = shown.width;
 	slot->facts.flat_height = shown.height;
 	m_screen_done           = std::max(m_screen_done, main.serial);
-	m_ask                   = false;
+	m_ask.Over();
 	Finish(cmd, *slot, scheduler.GetMasterSemaphore());
 }
 
@@ -354,7 +360,7 @@ PictureSource::Served PictureSource::MakeImages(Size size, std::string& why) {
 		std::lock_guard lock(m_mutex), offered(m_offer_mutex);
 		if (ok) {
 			m_made = size;
-			m_ask  = true;
+			m_ask.Wish();
 			m_most.Made();
 			return Served::Nothing;
 		}
@@ -409,7 +415,7 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 			m_eyes = {};
 			lock.unlock();
 			Say();
-			m_ask = true;
+			m_ask.Wish();
 		}
 	}
 	if (need != Size {}) {
@@ -418,7 +424,7 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 	if (index < 0) {
 		if (NowUs() - m_sent_at > QUIET_US) {
 			m_sent_at = NowUs();
-			m_ask     = true;
+			m_ask.Again();
 		}
 		return Served::Nothing;
 	}
@@ -472,7 +478,7 @@ void PictureSource::End() {
 void PictureSource::Close() {
 	m_open     = false;
 	m_two_eyes = false;
-	m_ask      = false;
+	m_ask.Over();
 	{
 		std::lock_guard lock(m_offer_mutex);
 		m_eyes = {};

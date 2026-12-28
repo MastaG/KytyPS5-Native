@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstdint>
 
 // How large a picture for an app is and how many of them a title makes. Plain numbers: tested alone.
@@ -60,6 +61,27 @@ private:
 	static constexpr uint32_t TIMES = 4;
 	Size                      m_most;
 	uint32_t                  m_refused = 0;
+};
+
+// Whether the title's last frame is to be drawn once more for an app that has not got it. When it cannot be taken then, not again at each refresh: that costs a pass
+// every time, and a slow network does not get faster by it. Any thread; `now` in microseconds.
+class FrameWish {
+public:
+	static constexpr uint64_t AGAIN_US = 100000;
+
+	void Wish() {
+		m_from = 0;
+		m_wish = true;
+	}
+	void Again() { m_wish = true; } // (one that was refused lately is not asked for any sooner)
+	void Refused(uint64_t now) { m_from = now + AGAIN_US; }
+	void Over() { m_wish = false; }
+	[[nodiscard]] bool Is() const { return m_wish.load(std::memory_order_relaxed); }
+	[[nodiscard]] bool Is(uint64_t now) const { return Is() && now >= m_from.load(std::memory_order_relaxed); }
+
+private:
+	std::atomic_bool      m_wish {false};
+	std::atomic<uint64_t> m_from {0};
 };
 
 // How many pictures a second a title makes, as one of the rates screens have: the app is told, and each picture has that much time on its way. 60 until it is

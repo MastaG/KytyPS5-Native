@@ -45,7 +45,7 @@ public:
 	// An app is there that is shown the TV's picture, so that every flip has to come by Screen.
 	[[nodiscard]] bool TakesScreen() const { return m_open.load(std::memory_order_relaxed) && !EyesNow(); }
 	// It has not got the one that is there: nothing has been flipped since it came, or for a while.
-	[[nodiscard]] bool AsksForScreen() const { return m_ask.load(std::memory_order_relaxed) && TakesScreen(); }
+	[[nodiscard]] bool AsksForScreen() const;
 
 	// The app's thread. Open, then Serve again and again, and Close.
 	void Open(uint32_t connection, const KytyLink::AppCan& app, const KytyLink::Agreement& agreed);
@@ -89,7 +89,7 @@ private:
 
 	std::atomic_bool      m_open {false};
 	std::atomic_bool      m_two_eyes {false}; // the app can show them
-	std::atomic_bool      m_ask {false};
+	FrameWish             m_ask;
 	std::atomic<uint64_t> m_eyes_at {0};   // when the title gave the last picture for a headset
 
 	std::mutex  m_offer_mutex; // for these

@@ -117,6 +117,29 @@ void HowOften() {
 	CHECK(r.Step(now) == 90000 && at(r, 90, 5, now) == 90000);
 }
 
+// The last frame for an app that has not got it: at once, then ten times a second at the most until it is taken.
+void AskedAgain() {
+	FrameWish wish;
+	CHECK(!wish.Is(5000000));
+	wish.Again();
+	int asked = 0;
+	for (uint64_t now = 5000000; now < 6000000; now += 16667) { // a second of refreshes, and a network that takes nothing
+		if (wish.Is(now)) {
+			asked++;
+			wish.Refused(now);
+			wish.Again();
+		}
+	}
+	CHECK(asked >= 8 && asked <= 10);
+	wish.Refused(6000000);
+	CHECK(!wish.Is(6099999) && wish.Is(6100000));
+	wish.Refused(6100000);
+	wish.Wish(); // (there are images of another size now)
+	CHECK(wish.Is(6100001));
+	wish.Over();
+	CHECK(!wish.Is(9000000));
+}
+
 void Where() {
 	const auto card = [](const char* name, const char* address, bool leads, bool up = true, bool tunnel = false) {
 		Card c {.name = name, .up = up, .leads = leads, .tunnel = tunnel};
@@ -710,6 +733,7 @@ int main() {
 	Switches();
 	HowLarge();
 	HowOften();
+	AskedAgain();
 	Where();
 	Secret();
 	Controllers();
