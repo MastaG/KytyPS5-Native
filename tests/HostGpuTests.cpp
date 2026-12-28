@@ -5228,14 +5228,20 @@ void CheckHmd2() {
     const void *option;
   } picture{&layer, 1, nullptr};
   Hmd2::ReprojectionPicture shown;
+  // Of a buffer that was registered without a picture.
+  const auto take = [](int32_t index, int64_t flip_arg,
+                       Hmd2::ReprojectionPicture &out) {
+    out = Hmd2::TakeFlipPicture(index, flip_arg, {});
+    return out.count != 0;
+  };
   Require(name, "picture of a flip",
           set_picture(2, 7, nullptr, nullptr) == -1972240376 && // 0x8a720008
               set_picture(2, 7, &picture, nullptr) == 0 &&
-              !Hmd2::TakeFlipPicture(1, 7, shown) &&
-              Hmd2::TakeFlipPicture(2, 7, shown) && shown.count == 1 &&
+              !take(1, 7, shown) &&
+              take(2, 7, shown) && shown.count == 1 &&
               shown.width == 3840 && shown.height == 2160 &&
               shown.textures[0] == layer.texture &&
-              !Hmd2::TakeFlipPicture(2, 7, shown),
+              !take(2, 7, shown),
           "the flip did not get the picture the title gave for it");
   // Foveated eyes: their tables are read at the flip, unless the title has given the memory back meanwhile.
   constexpr uint64_t table_bytes = 0x10000;
@@ -5262,7 +5268,7 @@ void CheckHmd2() {
   foveated.layers = &eyes;
   Require(name, "foveation tables",
           set_picture(2, 8, &foveated, nullptr) == 0 &&
-              Hmd2::TakeFlipPicture(2, 8, shown) && shown.count == 2 &&
+              take(2, 8, shown) && shown.count == 2 &&
               shown.spread != nullptr && shown.spread->rows[1].size() == 64,
           "the flip did not get its tables");
   // Memory that only the GPU may read and the CPU write is readable for Kyty, as every title's buffers are.
@@ -5282,14 +5288,87 @@ void CheckHmd2() {
   gpu_foveated.layers = &gpu_eyes;
   Require(name, "foveation tables in the GPU's memory",
           set_picture(2, 10, &gpu_foveated, nullptr) == 0 &&
-              Hmd2::TakeFlipPicture(2, 10, shown) && shown.spread != nullptr,
+              take(2, 10, shown) && shown.spread != nullptr,
           "tables in memory with protection 0x32 were not read");
   Require(name, "foveation tables that are gone",
           set_picture(2, 9, &foveated, nullptr) == 0 &&
               LibKernel::Memory::FreeGuestMemory(tables, table_bytes) &&
-              Hmd2::TakeFlipPicture(2, 9, shown) && shown.count == 2 &&
+              take(2, 9, shown) && shown.count == 2 &&
               shown.spread == nullptr,
           "tables were read from memory that is not mapped");
+  // Pictures without textures of their own, as PPSA01556 gives them: those the
+  // buffer was registered with, for the head and the field of view said here.
+  const uint64_t eye_tables = LibKernel::Memory::AllocateRuntimeMemory(
+      0, table_bytes, Common::VirtualMemory::Mode::ReadWrite, "tables");
+  Require(name, "table memory", eye_tables != 0, "no memory for the tables");
+  for (int i = 0; i < 64; i++) {
+    reinterpret_cast<float *>(eye_tables)[i] = static_cast<float>(i) / 63.0f;
+  }
+  Hmd2::SceHmd2ReprojectionSourceVr3d own{};
+  own.layerType = 0x10;
+  own.foveated = 1;
+  for (int eye = 0; eye < 2; eye++) { // side by side in one texture
+    std::copy(layer.texture.begin(), layer.texture.end(), own.textures[eye]);
+    for (auto &table : own.spread[eye].textures) {
+      std::copy_n(eyes.spread[0].textures[0], 8, table);
+      table[0] = static_cast<uint32_t>(eye_tables >> 8u);
+      table[1] = (table[1] & ~0xffu) | static_cast<uint32_t>((eye_tables >> 40u) & 0xffu);
+    }
+  }
+  std::array<Hmd2::SceHmd2ReprojectionSource, 2> sources{};
+  std::memcpy(&sources[0], &own, sizeof(own));
+  sources[1].layerType = 0x11; // (another layer of the same buffer)
+  const struct {
+    const void *sources;
+    uint32_t count;
+  } buffer{sources.data(), 2};
+  Hmd2::ReprojectionPicture registered;
+  Require(name, "registered eyes",
+          Hmd2::GetRegisteredPicture(&buffer, registered) &&
+              registered.count == 1 && registered.stereo &&
+              registered.spread_from.has_value() && !registered.spread,
+          "the buffer's eyes or their tables were not found");
+  const auto set_param =
+      reinterpret_cast<int(KYTY_SYSV_ABI *)(int32_t, int64_t, const void *,
+                                            const void *)>(func("xMo9ENEu2E0"));
+  std::array<Hmd2::SceHmd2ReprojectionParamVr3d, 2> said{};
+  said[0].layerType = 0x10;
+  const float fov[2][4] = {{1.4f, 0.9f, 1.2f, 1.1f}, {0.9f, 1.4f, 1.2f, 1.1f}};
+  std::memcpy(said[0].fov, fov, sizeof(fov));
+  said[1].layerType = 0x11;
+  auto params = picture;
+  params.layers = said.data();
+  params.count = 2;
+  Vr::HeadReading head;
+  head.state = 77;
+  Hmd2::KeepHead(20, head, true);
+  head.state = 78; // for the time of the eyes' last look: not drawn with
+  Hmd2::KeepHead(20, head, false);
+  head.state = 79;
+  Hmd2::KeepHead(21, head, false); // (nothing better is known for this one)
+  Require(name, "arguments of the parameters",
+          set_param(0, 20, nullptr, nullptr) == -1972240376 && // 0x8a720008
+              set_param(0, 20, &params, &params) == -1972240375,
+          "a missing or an unknown argument was taken");
+  Require(name, "registered eyes with parameters",
+          set_param(0, 20, &params, nullptr) == 0 &&
+              set_param(1, 21, &params, nullptr) == 0,
+          "the parameters were refused");
+  shown = Hmd2::TakeFlipPicture(0, 20, registered);
+  Require(name, "head and field of view",
+          shown.count == 1 && shown.textures[0] == layer.texture &&
+              shown.head && shown.head->state == 77 && shown.drawn &&
+              shown.drawn->out == 1.4f && shown.drawn->bottom == 1.1f &&
+              shown.spread != nullptr && shown.spread->columns[1].size() == 64,
+          "the flip lost what the title said about it");
+  shown = Hmd2::TakeFlipPicture(1, 21, registered);
+  Require(name, "the only head known", shown.head && shown.head->state == 79,
+          "a reading for a time that has passed was thrown away");
+  shown = Hmd2::TakeFlipPicture(0, 20, registered);
+  Require(name, "parameters of another flip",
+          shown.count == 1 && !shown.head && !shown.drawn,
+          "a flip got what the title said about an earlier one");
+  LibKernel::Memory::FreeGuestMemory(eye_tables, table_bytes);
   std::printf("[host]    %-32s ok\n", name);
 }
 

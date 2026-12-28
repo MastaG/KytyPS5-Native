@@ -33,6 +33,48 @@ struct SceHmd2ReprojectionSource {
 static_assert(sizeof(SceHmd2ReprojectionSource) == 304);
 static_assert(offsetof(SceHmd2ReprojectionSource, option) == 296);
 
+// The tables of one foveated eye (SceHmd2ReprojectionSettingVr3d says what for).
+struct SceHmd2ReprojectionSpread {
+	uint32_t textures[2][8]; // columns, rows
+	uint32_t reserved[8];
+};
+
+// A registered VR3D layer with foveation, as PPSA01556 fills it.
+struct SceHmd2ReprojectionSourceVr3d {
+	uint32_t                  layerType;
+	uint32_t                  textures[2][8]; // left, right
+	uint8_t                   foveated;       // 1 with `spread`
+	uint8_t                   reserved[3];
+	SceHmd2ReprojectionSpread spread[2]; // left, right
+};
+static_assert(offsetof(SceHmd2ReprojectionSourceVr3d, foveated) == 0x44);
+static_assert(offsetof(SceHmd2ReprojectionSourceVr3d, spread) == 0x48);
+static_assert(sizeof(SceHmd2ReprojectionSpread) == 0x60);
+static_assert(sizeof(SceHmd2ReprojectionSourceVr3d) <= offsetof(SceHmd2ReprojectionSource, option));
+
+// A VR3D layer as sceHmd2ReprojectionSetParam takes it, as PPSA01556 fills it. It has no textures: they are those of the layer `source` of the
+// buffer, as registered.
+struct SceHmd2ReprojectionParamVr3d {
+	uint32_t layerType;
+	uint32_t source;
+	uint32_t size[2][2]; // of the textures: left, right
+	uint32_t sampler[4];
+	uint32_t part[2][4]; // width, height, x, y: where in its texture an eye is
+	float    fov[2][4];  // as in SceHmd2ReprojectionSettingVr3d
+	float    position[3]; // the head it was drawn for, as sceVrTracker2GetResult told it, with the time and the flip argument
+	float    orientation[4];
+	uint32_t reserved0;
+	uint64_t timestamp;
+	int64_t  flipArg;
+	uint32_t unknown[2];
+	uint32_t spreadSize[2][2]; // of the eyes once their foveation is undone; 0 without
+	uint32_t reserved1[38];
+};
+static_assert(sizeof(SceHmd2ReprojectionParamVr3d) == 0x148);
+static_assert(offsetof(SceHmd2ReprojectionParamVr3d, fov) == 0x48);
+static_assert(offsetof(SceHmd2ReprojectionParamVr3d, position) == 0x68);
+static_assert(offsetof(SceHmd2ReprojectionParamVr3d, spreadSize) == 0xa0);
+
 // The start of a layer as sceHmd2ReprojectionSetParamWithBuffer takes it (observed in PPSA01317): the textures lie 4
 // bytes further than in a registered one. After them come the sampler, sizes and matrices, not read here.
 struct SceHmd2ReprojectionSettingHead {
@@ -48,10 +90,7 @@ static_assert(offsetof(SceHmd2ReprojectionSettingHead, textures) == 8);
 struct SceHmd2ReprojectionSettingVr3d {
 	SceHmd2ReprojectionSettingHead head;
 	uint32_t                       sampler[4];
-	struct {
-		uint32_t textures[2][8]; // columns, rows
-		uint32_t reserved[8];
-	} spread[2]; // left, right
+	SceHmd2ReprojectionSpread      spread[2]; // left, right
 	uint32_t reserved1[12];
 	float    fov[2][4]; // left eye, right eye: tangents of what was drawn, to the left, right, and (as it seems) up and down
 	uint32_t reserved2[14];
@@ -85,18 +124,20 @@ struct ReprojectionPicture {
 	std::shared_ptr<const SpreadTables>    spread;           // read from it when the picture flips; null: the textures are taken as evenly spaced
 	std::optional<Vr::HeadReading>         head;             // what it was drawn for, when the title asked for this flip
 	std::optional<Vr::FieldOfView>         drawn;            // and the field of view it was drawn with, when the layer says one
+	bool                                   registered = false; // the textures are those of the buffer (sceHmd2ReprojectionSetParam): none here
 };
 
 // The field of view a layer says it was drawn for; nothing for one of a flat picture and where it says none that can be. PPSA01317
 // reads the headset's field of view once, at its start, and draws for that whatever headset comes later; the eyes' distance it follows.
-// `settings` points to the layer, of either kind.
+// `settings` points to the layer, of either kind; `Layer` is the form of a VR3D one.
+template <typename Layer = SceHmd2ReprojectionSettingVr3d>
 [[nodiscard]] inline std::optional<Vr::FieldOfView> DrawnFieldOfView(const void* settings) {
-	SceHmd2ReprojectionSettingHead head {};
-	std::memcpy(&head.layerType, settings, sizeof(head.layerType));
-	if (head.layerType != REPROJECTION_LAYER_TYPE_VR3D) { // (a flat one is shorter)
+	uint32_t type = 0;
+	std::memcpy(&type, settings, sizeof(type));
+	if (type != REPROJECTION_LAYER_TYPE_VR3D) { // (a flat one is shorter)
 		return std::nullopt;
 	}
-	SceHmd2ReprojectionSettingVr3d layer {};
+	Layer layer {};
 	std::memcpy(&layer, settings, sizeof(layer));
 	const auto& l = layer.fov[0];
 	const auto& r = layer.fov[1];
@@ -179,17 +220,14 @@ inline void ResampleSpreadTable(std::span<const float> table, std::span<float> o
 	}
 }
 
-// The tables of a VR3D layer, found but not read: the GPU writes them while it draws the picture. Nothing without
-// foveation, and, with the reason, for tables of a form that is not known or that the link cannot carry (the app would hang up).
-[[nodiscard]] inline std::optional<SpreadSource> FindSpreadTables(const SceHmd2ReprojectionSettingVr3d& layer, const char** why) {
-	if (layer.head.layerType != REPROJECTION_LAYER_TYPE_VR3D || layer.foveated != 1) {
-		return std::nullopt;
-	}
+// The tables of a foveated VR3D layer, found but not read: the GPU writes them while it draws the picture. Nothing, with the
+// reason, for tables of a form that is not known or that the link cannot carry (the app would hang up).
+[[nodiscard]] inline std::optional<SpreadSource> FindSpreadTables(const SceHmd2ReprojectionSpread (&spread)[2], const char** why) {
 	SpreadSource source;
 	for (size_t eye = 0; eye < 2; eye++) {
 		for (size_t way = 0; way < 2; way++) {
 			Graphics::ShaderTextureResource t;
-			std::memcpy(t.fields, layer.spread[eye].textures[way], sizeof(t.fields));
+			std::memcpy(t.fields, spread[eye].textures[way], sizeof(t.fields));
 			if (t.IsNull() || t.Type() != Graphics::Prospero::ImageType::kColor1D || t.TileMode() != Graphics::Prospero::TileMode::kLinear ||
 			    t.Format() != Graphics::Prospero::BufferFormat::k32Float) {
 				*why = "foveation tables in a form not known: the picture stays as it was drawn";
@@ -204,14 +242,31 @@ inline void ResampleSpreadTable(std::span<const float> table, std::span<float> o
 	}
 	return source;
 }
+// Those of the layer; nothing, and no reason, without foveation.
+[[nodiscard]] inline std::optional<SpreadSource> FindSpreadTables(const SceHmd2ReprojectionSettingVr3d& layer, const char** why) {
+	return layer.head.layerType == REPROJECTION_LAYER_TYPE_VR3D && layer.foveated == 1 ? FindSpreadTables(layer.spread, why) : std::nullopt;
+}
+[[nodiscard]] inline std::optional<SpreadSource> FindSpreadTables(const SceHmd2ReprojectionSource& registered, const char** why) {
+	SceHmd2ReprojectionSourceVr3d layer {};
+	std::memcpy(&layer, &registered, sizeof(layer));
+	return layer.layerType == REPROJECTION_LAYER_TYPE_VR3D && layer.foveated == 1 ? FindSpreadTables(layer.spread, why) : std::nullopt;
+}
 
 // Their values, once the picture is drawn. A title uses the same tables again some pictures later (PPSA01317: three), so
 // they are read when it flips: before, they still hold those of an earlier picture. Null, with the reason, when they are no
-// places in a texture.
-[[nodiscard]] inline std::shared_ptr<const SpreadTables> ReadSpreadTables(const SpreadSource& source, const char** why) {
+// places in a texture. The columns are places in the eye's half where both eyes share a texture (`shared`); whether a title counts them
+// so or over the whole texture is not known for PPSA01556, and told by their extent.
+[[nodiscard]] inline std::shared_ptr<const SpreadTables> ReadSpreadTables(const SpreadSource& source, const char** why, bool shared = false) {
 	auto tables = std::make_shared<SpreadTables>();
 	for (size_t eye = 0; eye < 2; eye++) {
-		tables->columns[eye].assign(source.at[eye][0].begin(), source.at[eye][0].end());
+		auto& columns = tables->columns[eye];
+		columns.assign(source.at[eye][0].begin(), source.at[eye][0].end());
+		const float from = 0.5f * static_cast<float>(eye);
+		if (shared && !columns.empty() && columns.front() >= from - 0.001f && columns.back() <= from + 0.501f) {
+			for (float& at: columns) {
+				at = std::clamp((at - from) * 2.0f, 0.0f, 1.0f);
+			}
+		}
 		tables->rows[eye].assign(source.at[eye][1].begin(), source.at[eye][1].end());
 		if (!ValidSpreadTable(tables->columns[eye]) || !ValidSpreadTable(tables->rows[eye])) {
 			*why = "foveation tables without sense: the picture stays as it was drawn";
@@ -219,6 +274,25 @@ inline void ResampleSpreadTable(std::span<const float> table, std::span<float> o
 		}
 	}
 	return tables;
+}
+
+// Foveated eyes that share a texture, for a pass that spreads out one eye of one texture after the other: the texture twice, each eye's
+// columns counted over all of it. Every other picture stays as it is.
+[[nodiscard]] inline ReprojectionPicture SeparateEyes(ReprojectionPicture picture) {
+	if (!picture.stereo || picture.count != 1 || picture.spread == nullptr) {
+		return picture;
+	}
+	auto spread = std::make_shared<SpreadTables>(*picture.spread);
+	for (size_t eye = 0; eye < 2; eye++) {
+		for (float& at: spread->columns[eye]) {
+			at = (at + static_cast<float>(eye)) * 0.5f;
+		}
+	}
+	picture.textures[1] = picture.textures[0];
+	picture.count       = 2;
+	picture.width /= 2;
+	picture.spread = std::move(spread);
+	return picture;
 }
 
 // The picture a head reading is for. PPSA01317 names none (0) when it asks the tracker: it asks between the

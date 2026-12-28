@@ -326,6 +326,82 @@ void Spread() {
 	CHECK(exact);
 }
 
+// Both foveated eyes side by side in one registered texture, as PPSA01556 registers them.
+void SpreadSideBySide() {
+	const auto registered = Registered();
+	SceHmd2ReprojectionSourceVr3d layer {};
+	std::memcpy(&layer, &registered, offsetof(SceHmd2ReprojectionSourceVr3d, foveated));
+	std::memcpy(layer.textures[1], layer.textures[0], sizeof(layer.textures[0]));
+	const auto source = [&] {
+		auto s = registered;
+		std::memcpy(static_cast<void*>(&s), &layer, sizeof(layer));
+		return s;
+	};
+	const char* why = nullptr;
+	CHECK(!FindSpreadTables(source(), &why) && why == nullptr); // not foveated
+	layer.foveated = 1;
+	CHECK(!FindSpreadTables(source(), &why) && why != nullptr); // tables without an address
+	alignas(256) static float memory[4][64];
+	for (int eye = 0; eye < 2; eye++) {
+		for (int way = 0; way < 2; way++) {
+			auto&          w  = layer.spread[eye].textures[way];
+			const uint64_t at = reinterpret_cast<uint64_t>(memory[2 * eye + way]);
+			w[0]              = static_cast<uint32_t>(at >> 8u);
+			w[1]              = static_cast<uint32_t>((at >> 40u) & 0xffu) | (0x016u << 20u) | (3u << 30u);
+			w[2]              = 63u >> 2u;
+			w[3]              = 0x80000004u;
+			for (int i = 0; i < 64; i++) {
+				memory[2 * eye + way][i] = static_cast<float>(i) / 63.0f;
+			}
+		}
+	}
+	why              = nullptr;
+	const auto found = FindSpreadTables(source(), &why);
+	CHECK(found && why == nullptr && found->at[1][1].data() == memory[3]);
+	if (!found) {
+		return;
+	}
+	ReprojectionPicture p;
+	const auto          s = source();
+	CHECK(ReadReprojectionPicture(s.layerType, s.data, p, &why) && p.count == 1 && p.stereo && p.width == 2400);
+	// Columns counted over the eye's half, and over the whole texture: the same places.
+	const auto near = [](float a, float b) { return std::abs(a - b) < 1e-5f; };
+	for (const bool whole: {false, true}) {
+		if (whole) {
+			for (int i = 0; i < 64; i++) {
+				memory[0][i] *= 0.5f;
+				memory[2][i] = 0.5f + memory[2][i] * 0.5f;
+			}
+		}
+		why      = nullptr;
+		p.spread = ReadSpreadTables(*found, &why, true);
+		CHECK(p.spread != nullptr && why == nullptr);
+		if (p.spread == nullptr) {
+			return;
+		}
+		CHECK(near(p.spread->columns[0][63], 1.0f) && near(p.spread->columns[1][0], 0.0f) && near(p.spread->columns[1][21], 21.0f / 63.0f) && near(p.spread->rows[1][63], 1.0f));
+		const auto two = SeparateEyes(p);
+		CHECK(two.count == 2 && two.width == 1200 && two.height == p.height && two.textures[1] == two.textures[0] && two.stereo);
+		CHECK(near(two.spread->columns[0][0], 0.0f) && near(two.spread->columns[0][63], 0.5f) && near(two.spread->columns[1][0], 0.5f) && near(two.spread->columns[1][63], 1.0f));
+		CHECK(two.spread->rows[0] == p.spread->rows[0] && p.count == 1 && near(p.spread->columns[0][63], 1.0f)); // (the picture itself is as it was)
+	}
+	CHECK(ReadSpreadTables(*found, &why) == nullptr); // eyes with a texture each: half of one is no table
+	// Nothing to take apart.
+	p.spread = nullptr;
+	CHECK(SeparateEyes(p).count == 1 && SeparateEyes(p).width == 2400);
+	const auto each = Registered();
+	CHECK(ReadReprojectionPicture(each.layerType, each.data, p, &why) && SeparateEyes(p).count == 2 && SeparateEyes(p).width == 2400);
+	// The field of view of a layer without textures lies elsewhere.
+	SceHmd2ReprojectionParamVr3d said {};
+	said.layerType        = 0x10;
+	const float fov[2][4] = {{1.4f, 0.9f, 1.2f, 1.1f}, {0.9f, 1.4f, 1.2f, 1.1f}};
+	std::memcpy(said.fov, fov, sizeof(fov));
+	const auto drawn = DrawnFieldOfView<SceHmd2ReprojectionParamVr3d>(&said);
+	CHECK(drawn && drawn->out == 1.4f && drawn->in == 0.9f && drawn->top == 1.2f && drawn->bottom == 1.1f);
+	said.layerType = 0x12;
+	CHECK(!DrawnFieldOfView<SceHmd2ReprojectionParamVr3d>(&said));
+}
+
 // Haptic sound as strength and frequency: tones keep theirs, a knock is felt at once and ends, silence is silence.
 void HapticShape() {
 	const auto play = [](Libs::Haptics::Shaper& s, float hz, float volume, float seconds, double& phase) {
@@ -992,6 +1068,7 @@ int main() {
 	HeadsetAsAPad();
 	Optics();
 	Spread();
+	SpreadSideBySide();
 	Mix();
 	DrawnFieldOfView();
 	HapticShape();

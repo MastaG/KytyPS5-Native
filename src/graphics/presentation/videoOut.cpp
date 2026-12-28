@@ -1154,6 +1154,7 @@ static void ReserveHeadsetPlain(int index, const Hmd2::ReprojectionPicture& pict
 		static const auto any    = std::make_shared<const Hmd2::SpreadTables>();
 		auto              spread = picture;
 		spread.spread            = any;
+		spread                   = Hmd2::SeparateEyes(std::move(spread));
 		size                     = std::max(size, HeadsetPixelsSize(spread) + HeadsetMapRoom(spread));
 	}
 	auto& plain = g_headset_plains[static_cast<size_t>(index)];
@@ -2207,14 +2208,12 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 	bool                        black   = false;
 	if (headset && !special) {
 		// What this flip shows, not what the buffer was registered as: the title describes it anew for each flip.
-		Hmd2::ReprojectionPicture eyes;
-		if (!Hmd2::TakeFlipPicture(index, flip_arg, eyes)) {
-			eyes = registered_picture;
-		}
+		auto eyes = Hmd2::TakeFlipPicture(index, flip_arg, registered_picture);
 		std::shared_ptr<const Hmd2::SpreadTables> tables; // for the headset's end, which then gets the eyes as they are
 		if (Vr::OpenXrSpreadsOut()) {
 			tables.swap(eyes.spread);
 		}
+		eyes = Hmd2::SeparateEyes(std::move(eyes));
 		black            = !ComposeHeadsetPicture(index, eyes, source_info); // (waits for the GPU: not under the port's lock)
 		picture          = eyes.stereo ? Graphics::HeadsetPicture::SideBySide : Graphics::HeadsetPicture::Flat;
 		Vr::OpenXrPictureHead(eyes.head, eyes.drawn, std::move(tables));

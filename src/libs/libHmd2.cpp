@@ -479,24 +479,6 @@ void KeepHead(int64_t flip_arg, const Vr::HeadReading& head, bool to_come) {
 }
 
 
-static int32_t KYTY_SYSV_ABI Hmd2ReprojectionSetParam(int32_t index, int64_t flip_arg,
-                                                      const SceHmd2ReprojectionParam* param,
-                                                      const void*                     option) {
-	PRINT_NAME();
-	if (GetReprojectionState() == nullptr) {
-		return ERROR_REPROJECTION_NOT_INITIALIZED;
-	}
-	if (param == nullptr || param->settings == nullptr) {
-		return ERROR_PARAMETER_NULL;
-	}
-	LOGF("\t index = %d, flip_arg = %" PRId64 ", layers = %d\n", index, flip_arg,
-	     param->settingCount);
-	// Without textures: the flip shows the registered ones, not what an earlier flip with this argument was given.
-	ReprojectionPicture dropped;
-	(void)g_flip_pictures.Take(index, flip_arg, dropped);
-	return option != nullptr ? ERROR_PARAMETER_INVALID : OK;
-}
-
 // What cannot be shown is said, each reason once a run.
 static void SayNotShown(const char* where, const char* why) {
 	static std::mutex                 mutex;
@@ -509,7 +491,7 @@ static void SayNotShown(const char* where, const char* why) {
 
 // KYTY_VR_TRACE=1: the layers a title gives, as they lie in memory: at each change of the layer type and every 300th
 // call, at most 60 a run. 472 bytes are what PPSA01317 fills.
-static void TraceLayer(int32_t index, int64_t flip_arg, const void* layer) {
+static void TraceLayer(int32_t index, int64_t flip_arg, const void* layer, size_t size) {
 	static const bool on = [] {
 		const char* e = std::getenv("KYTY_VR_TRACE");
 		return e != nullptr && e[0] == '1';
@@ -518,7 +500,7 @@ static void TraceLayer(int32_t index, int64_t flip_arg, const void* layer) {
 		return;
 	}
 	std::array<uint32_t, 118> w {};
-	std::memcpy(w.data(), layer, sizeof(w));
+	std::memcpy(w.data(), layer, std::min(size, sizeof(w)));
 	static std::mutex mutex;
 	static uint32_t   type = 0, calls = 0, lines = 0;
 	std::scoped_lock  lock {mutex};
@@ -535,6 +517,28 @@ static void TraceLayer(int32_t index, int64_t flip_arg, const void* layer) {
 		}
 	}
 	std::fprintf(stderr, "%s\n", text.c_str());
+}
+
+// The head a picture was drawn for, and what the log says about it and its field of view.
+static void GiveHead(const char* where, int64_t flip_arg, ReprojectionPicture& picture) {
+	picture.head = g_heads.Find(flip_arg);
+	if (picture.drawn && picture.head) {
+		const auto&                  drawn = *picture.drawn;
+		const auto&                  given = picture.head->optics;
+		static std::atomic<uint32_t> told {0}; // (the width, as a mark of a change)
+		const auto                   mark = static_cast<uint32_t>((drawn.out + drawn.in) * 1000.0f) << 16u | static_cast<uint32_t>((given.out + given.in) * 1000.0f);
+		if (told.exchange(mark) != mark) {
+			std::fprintf(stderr, "Hmd2: the title draws for %.3f out, %.3f in, %.3f up, %.3f down; the headset has %.3f, %.3f, %.3f, %.3f; eyes %.1f mm apart\n", drawn.out, drawn.in,
+			             drawn.top, drawn.bottom, given.out, given.in, given.top, given.bottom, given.eye_offset_m * 2000.0f);
+		}
+	}
+	if (picture.stereo) {
+		g_stereo_seen = true;
+		if (!picture.head) {
+			SayNotShown(where, "the head pose of this picture is not known: the last one is used");
+		}
+	}
+	TraceFrame("SetParam", flip_arg, picture.head ? picture.head->state : 0);
 }
 
 // As SetParam, with the layers' textures: what the flip of buffer `index` with this argument shows. PPSA01317 gives
@@ -556,7 +560,7 @@ static int32_t KYTY_SYSV_ABI Hmd2ReprojectionSetParamWithBuffer(int32_t index, i
 	if (param->settingCount > 1) {
 		SayNotShown("sceHmd2ReprojectionSetParamWithBuffer", "layers after the first one");
 	}
-	TraceLayer(index, flip_arg, param->settings);
+	TraceLayer(index, flip_arg, param->settings, 472);
 	SceHmd2ReprojectionSettingHead head {};
 	std::memcpy(&head, param->settings, sizeof(head));
 	ReprojectionPicture picture;
@@ -573,27 +577,45 @@ static int32_t KYTY_SYSV_ABI Hmd2ReprojectionSetParamWithBuffer(int32_t index, i
 			SayNotShown("sceHmd2ReprojectionSetParamWithBuffer", problem);
 		}
 	}
-	picture.head  = g_heads.Find(flip_arg);
 	picture.drawn = DrawnFieldOfView(param->settings);
-	if (picture.drawn && picture.head) {
-		const auto&                  drawn = *picture.drawn;
-		const auto&                  given = picture.head->optics;
-		static std::atomic<uint32_t> told {0}; // (the width, as a mark of a change)
-		const auto                   mark = static_cast<uint32_t>((drawn.out + drawn.in) * 1000.0f) << 16u | static_cast<uint32_t>((given.out + given.in) * 1000.0f);
-		if (told.exchange(mark) != mark) {
-			std::fprintf(stderr, "Hmd2: the title draws for %.3f out, %.3f in, %.3f up, %.3f down; the headset has %.3f, %.3f, %.3f, %.3f; eyes %.1f mm apart\n", drawn.out, drawn.in,
-			             drawn.top, drawn.bottom, given.out, given.in, given.top, given.bottom, given.eye_offset_m * 2000.0f);
-		}
-	}
-	if (picture.stereo) {
-		g_stereo_seen = true;
-		if (!picture.head) {
-			SayNotShown("sceHmd2ReprojectionSetParamWithBuffer", "the head pose of this picture is not known: the last one is used");
-		}
-	}
-	TraceFrame("SetParam", flip_arg, picture.head ? picture.head->state : 0);
+	GiveHead("sceHmd2ReprojectionSetParamWithBuffer", flip_arg, picture);
 	VideoOut::ReserveHeadsetPicture(index, picture);
 	g_flip_pictures.Set(index, flip_arg, picture); // (without textures when it cannot be shown: the flip is black)
+	return OK;
+}
+
+// As SetParamWithBuffer without textures: the flip shows those the buffer was registered with, for the head and the field of view said here.
+// PPSA01556 gives all its pictures so.
+static int32_t KYTY_SYSV_ABI Hmd2ReprojectionSetParam(int32_t index, int64_t flip_arg,
+                                                      const SceHmd2ReprojectionParam* param,
+                                                      const void*                     option) {
+	PRINT_NAME();
+	if (GetReprojectionState() == nullptr) {
+		return ERROR_REPROJECTION_NOT_INITIALIZED;
+	}
+	if (param == nullptr || param->settings == nullptr) {
+		return ERROR_PARAMETER_NULL;
+	}
+	LOGF("\t index = %d, flip_arg = %" PRId64 ", layers = %d\n", index, flip_arg, param->settingCount);
+	if (option != nullptr) {
+		return ERROR_PARAMETER_INVALID;
+	}
+	if (param->settingCount > 1) {
+		SayNotShown("sceHmd2ReprojectionSetParam", "layers after the first one");
+	}
+	for (int32_t i = 0; i < param->settingCount; i++) {
+		TraceLayer(index, flip_arg, static_cast<const SceHmd2ReprojectionParamVr3d*>(param->settings) + i, sizeof(SceHmd2ReprojectionParamVr3d));
+	}
+	ReprojectionPicture picture;
+	picture.registered = true;
+	if (param->settingCount > 0) {
+		uint32_t type = 0;
+		std::memcpy(&type, param->settings, sizeof(type));
+		picture.stereo = type == REPROJECTION_LAYER_TYPE_VR3D;
+		picture.drawn  = DrawnFieldOfView<SceHmd2ReprojectionParamVr3d>(param->settings);
+		GiveHead("sceHmd2ReprojectionSetParam", flip_arg, picture);
+	}
+	g_flip_pictures.Set(index, flip_arg, picture);
 	return OK;
 }
 
@@ -613,30 +635,40 @@ void TraceFrame(const char* what, int64_t flip_arg, uint64_t value) {
 	}
 }
 
-bool TakeFlipPicture(int32_t index, int64_t flip_arg, ReprojectionPicture& out) {
+// The foveation tables of a picture that flips now.
+static void ReadSpread(ReprojectionPicture& picture) {
+	if (!picture.spread_from) {
+		return;
+	}
+	// The title gave their addresses some pictures ago; one that ends, or leaves the headset, may have given the memory back.
+	const char* problem = nullptr;
+	bool        there   = true;
+	for (const auto& eye: picture.spread_from->at) {
+		for (const auto& table: eye) {
+			there = there && LibKernel::Memory::IsGuestReadable(reinterpret_cast<uint64_t>(table.data()), table.size_bytes());
+		}
+	}
+	if (there) {
+		picture.spread = ReadSpreadTables(*picture.spread_from, &problem, picture.stereo && picture.count == 1);
+	} else {
+		problem = "foveation tables whose memory is gone: the picture stays as it was drawn";
+	}
+	if (problem != nullptr) {
+		SayNotShown("a headset flip", problem);
+	}
+}
+
+ReprojectionPicture TakeFlipPicture(int32_t index, int64_t flip_arg, const ReprojectionPicture& registered) {
 	TraceFrame("Flip", flip_arg);
-	if (!g_flip_pictures.Take(index, flip_arg, out)) {
-		return false;
+	ReprojectionPicture given;
+	const bool          any = g_flip_pictures.Take(index, flip_arg, given);
+	ReprojectionPicture out = any && !given.registered ? std::move(given) : registered;
+	if (any && given.registered) {
+		out.head  = given.head;
+		out.drawn = given.drawn;
 	}
-	if (out.spread_from) {
-		// The title gave their addresses some pictures ago; one that ends, or leaves the headset, may have given the memory back.
-		const char* problem = nullptr;
-		bool        there   = true;
-		for (const auto& eye: out.spread_from->at) {
-			for (const auto& table: eye) {
-				there = there && LibKernel::Memory::IsGuestReadable(reinterpret_cast<uint64_t>(table.data()), table.size_bytes());
-			}
-		}
-		if (there) {
-			out.spread = ReadSpreadTables(*out.spread_from, &problem);
-		} else {
-			problem = "foveation tables whose memory is gone: the picture stays as it was drawn";
-		}
-		if (problem != nullptr) {
-			SayNotShown("a headset flip", problem);
-		}
-	}
-	return true;
+	ReadSpread(out);
+	return out;
 }
 
 // No reprojection pass runs on the host, so every status field is zero.
@@ -706,6 +738,11 @@ bool GetRegisteredPicture(const void* reprojection_buffer, ReprojectionPicture& 
 	if (!ReadReprojectionPicture(buffer->src->layerType, buffer->src->data, out, &why)) {
 		SayNotShown("a registered reprojection buffer", why);
 		return false;
+	}
+	const char* problem = nullptr;
+	out.spread_from     = FindSpreadTables(*buffer->src, &problem);
+	if (problem != nullptr) {
+		SayNotShown("a registered reprojection buffer", problem);
 	}
 	return true;
 }
