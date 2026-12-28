@@ -1,7 +1,7 @@
 # KytyLink
 
 Shows a running title on another device in the home network and plays it from there: the finished picture for a screen, or both eyes for a headset when the
-title is in VR ([VR.md](VR.md)), with its sound and Kyty's menu. The TV goes on. The app and the way the two talk are a project of their own,
+title is in VR, with its sound and Kyty's menu. It is one of the ways a title gets a headset, and VR does not need it ([VR.md](VR.md)). The TV goes on. The app and the way the two talk are a project of their own,
 [KytyLink](https://git.positron.app/Etisare/KytyLink) (MIT); Kyty has the host's end of it for every title, with or without VR.
 
 **Not tried with a title, an app in a window or a second machine yet.** Made-up frames were shown to the library's own app on one machine, by the test
@@ -28,7 +28,9 @@ reach. Of several network cards it takes the one that leads out of the house. Pi
 - While an app is shown the TV's picture, flips do not go to the display directly (`KYTY_DIRECT_PRESENT`), because Kyty has to have them.
 - The sound; this machine is silent meanwhile unless **TV sound** says otherwise. With a headset: while it is worn.
 - Kyty's menu, messages, a title's dialogs and keyboard, over the picture.
-- When there is no memory for the pictures, smaller ones are tried, then the app is sent away. The title goes on.
+- When there is no memory for the pictures, smaller ones are tried, then the app is sent away. The title goes on. The effects of the Picture tab are left out
+  when there is none for them.
+- That the title has ended. When it is restarted from the menu or goes on with its next program, the app looks for it again for half a minute.
 
 ## Controllers
 
@@ -37,7 +39,7 @@ menu's Controllers, and the settings and the mapping of its kind. The first one 
 Back to it go vibration, light and trigger effects, and, where the app says that the controller can play them, the haptics of a DualSense as they are and its
 speaker. Without that, haptics become vibration, and the speaker is heard with the game. Its microphone is off unless the game listens and the app allows it.
 
-A headset's two controllers: [VR.md](VR.md).
+After a lost connection each player has the controller back that it had. A headset's two controllers: [VR.md](VR.md).
 
 Not carried: the brightness of a DualSense's player lights. While another window than Kyty's has the BC-250's keyboard, presses do nothing, as with a
 controller that is plugged in.

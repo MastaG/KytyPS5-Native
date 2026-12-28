@@ -1,7 +1,7 @@
 # VR
 
-A title made for the PS VR2 is played in a headset at another PC: Kyty sends the pictures over the home network to its
-headset app, which shows them through OpenXR (SteamVR). Tried with one title, PPSA01317, one PC and one headset.
+A title made for the PS VR2 is played in a headset. Tried with one title, PPSA01317, and one headset at another PC: Kyty sent the
+pictures over the home network to an app there, which showed them through OpenXR (SteamVR).
 
 ## What works
 
@@ -29,21 +29,31 @@ headset app, which shows them through OpenXR (SteamVR). Tried with one title, PP
 
 ## Turning it on
 
-1. Decky plugin, its side panel: **KytyLink** on ([KYTYLINK.md](KYTYLINK.md)). Off by default, for the whole system.
-2. On the PC: KytyLink's app for a headset. **It does not exist yet**; until then the headset app below, which needs KytyLink off and `KYTY_VR_LINK=1`.
+There is nothing to turn on for a title: with **VR headset: Automatic**, the default, one that supports VR plays in the headset when
+one is there, wherever it comes from, else on the TV. The first that comes has the title until it goes. **Off**, on the
+title's page in the plugin or in Kyty's menu, Console, keeps it on the TV. The row in the menu says the headset's name or
+"No headset". It counts from the title's next start, but in one that a headset can come to the menu does it at once: Off unplugs
+the headset and its controllers, Automatic plugs them in again. With `--vr` in a launcher's own arguments an Off is for that run only.
 
-A title that supports VR then plays in the headset when one comes, else on the TV. **VR headset: Off**, on the title's page in
-the plugin or in Kyty's menu, Console, keeps it on the TV; the default is Automatic. Both switches count from the title's next
-start, but in the menu of a title that was started for a headset the row does it at once: Off unplugs the headset and
-its controllers, Automatic plugs them in again. With `--vr` in a launcher's own arguments an Off is for that run only.
+### Where a headset comes from
 
-A title supports VR when its executable names the headset's library, `libSceHmd2`, among the modules it needs
-(`kyty_emulator --supports-vr <title>` says so). Any other runs as with KytyLink off. One with the library only in a module
+| From | What it takes | State |
+| --- | --- | --- |
+| Another device, by KytyLink | the plugin's **KytyLink** on ([KYTYLINK.md](KYTYLINK.md)), and its app | the app has no headset's face yet |
+| Another PC, by the headset app before KytyLink | KytyLink off, and `KYTY_VR_LINK=1` in the title's env file ([below](#the-headset-app)) | what was tried |
+| This machine, by its OpenXR runtime | `KYTY_OPENXR=1` in the title's env file, or `--vr` by hand | never tried here |
+
+The runtime on this machine is not looked for without that word: the question loads its library, and SteamVR's starts SteamVR, for a
+title that only happens to know VR. When none of the three is open, a title that supports VR runs as with Off: nothing listens or looks, and
+the title is told what it is told without VR. In the code they stand side by side behind one interface
+(`src/graphics/presentation/headsetSource.h`); a further one is written there and named in `headset.cpp`.
+
+### Which title supports VR
+
+One whose executable names the headset's library, `libSceHmd2`, among the modules it needs (`kyty_emulator --supports-vr <title>` says so).
+For any other `--vr-auto`, which the run script passes, does nothing. One with the library only in a module
 of its own is not found: it has the row in the menu, on Off, and Automatic there makes it look for a headset. A title that
 goes on with a second executable keeps what the first had, an unplugged headset included.
-
-The menu's Console tab then says what the link does: "Ready", "Connected: ..." or "Not running", with the reason
-(the port is taken, or the library below is missing).
 
 ## The library
 
@@ -63,7 +73,8 @@ Copied into the build folder before `cmake --install`, it goes into the package 
 
 ## The headset app
 
-The one before KytyLink, which goes when KytyLink's app has a headset's face: `tools/headset-app`, built on its own (its `CMakeLists.txt` says what it needs) and from the same commit as Kyty. Kyty
+The one before KytyLink, which goes when KytyLink's app has a headset's face: `tools/headset-app`, built on its own (its `CMakeLists.txt` says what it needs) and from the same commit as Kyty.
+With `KYTY_VR_LINK=1` and KytyLink off, Kyty waits for it; the menu's row "KytyLink" says what became of that. Kyty
 listens on 127.0.0.1 only, so the app comes through a tunnel, which also decides who may:
 
 ```sh
@@ -77,8 +88,8 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 
 | Switch | What |
 | --- | --- |
-| `KYTY_VR_LINK=<port>` | with KytyLink off: the headset app's port; `1`: 5290, `0`: a headset at the BC-250 itself, through OpenXR. With the title's row on Off nothing does |
-| `KYTY_OPENXR=0` | no headset at the BC-250 itself |
+| `KYTY_VR_LINK=<port>` | with KytyLink off: waits for the headset app before KytyLink; `1`: port 5290 |
+| `KYTY_OPENXR=1`, `0` | looks for a headset at this machine, or never does. Without it only `--vr` by hand does |
 | `KYTY_VR_OVERLAY=0` | Kyty's menu and dialogs on the TV only, for the controllers of the BC-250 |
 | `KYTY_VR_LAYERS=0` | of a title's picture only the lowest layer: no panels, no second 3D picture. `room` (test): the panels are fixed to the room and not to the head |
 | `KYTY_VR_VIRTUAL=1` | test: `--vr` without any headset counts as one that is worn; player 1's pad is its controllers |
@@ -92,4 +103,4 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 - 10 bits and HDR; the 90 Hz mode of a title; poses for the time a picture is shown.
 - The Sense controllers' trigger effects and finger touch; the microphone.
 - A picture for the TV: it shows the title's squeezed eyes meanwhile.
-- A headset at the BC-250 itself was never tried here, and gets no vibration.
+- A headset at the machine itself was never tried here, and gets no vibration and no menu.
