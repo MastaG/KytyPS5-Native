@@ -48,8 +48,14 @@ layout(push_constant) uniform AlphaControl {
 #ifdef LINK_PICTURE
 	uint  taps_x, taps_y; // so many places of the source for a pixel of the target
 	float step_x, step_y; // one pixel of the target, in the source's coordinates
+	float sdr_white;      // for SDR made of PQ: gpu_video_out_hdr10_to_sdr.inc
+	uint  tone;
 #endif
 };
+#ifndef LINK_PICTURE
+const float sdr_white = 203.0;
+const uint  tone      = TONE_NATURAL;
+#endif
 
 #ifdef LINK_PICTURE
 vec3 PqToLight(vec3 pq) { // LinearToPq the other way: 1 is 10,000 nits
@@ -113,7 +119,7 @@ void main() {
 	if (conversion == HDR_TARGET) {
 		sampled.rgb = SdrToHdr10(sampled.rgb, source_linear);
 	} else if (conversion == PQ_SOURCE) {
-		sampled.rgb = Hdr10ToSdr(sampled.rgb, source_linear, (flags & 32u) != 0u);
+		sampled.rgb = Hdr10ToSdr(sampled.rgb, source_linear, (flags & 32u) != 0u, sdr_white, tone);
 	} else if (source_linear) {
 		sampled.rgb = conversion == 0u ? LinearToSrgb(sampled.rgb)
 		                               : LinearToPq(sampled.rgb * (1.0 / 10000.0));

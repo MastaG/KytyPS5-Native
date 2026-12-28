@@ -87,9 +87,9 @@ KytyLink::HostOffer PictureSource::Offer() {
 	std::lock_guard     lock(m_offer_mutex);
 	const auto          screen = RoundedUp(m_most.Of(m_screen, false), false), eyes = RoundedUp(m_most.Of(m_eyes, true), true);
 	// (the pictures for a headset are made with 8 bits, in SDR: docs/VR.md)
-	const bool          hdr = m_settings.hdr && m_screen_hdr && m_eyes == Size {};
+	const bool          title_hdr = m_screen_hdr && m_eyes == Size {}, hdr = m_settings.hdr && title_hdr;
 	KytyLink::HostOffer offer {.width = screen.width, .height = screen.height, .eyes_width = eyes.width, .eyes_height = eyes.height,
-	                           .colour = hdr ? KytyLink::Colour::Hdr10 : KytyLink::Colour::Sdr709, .rate = m_rate};
+	                           .colour = hdr ? KytyLink::Colour::Hdr10 : KytyLink::Colour::Sdr709, .title_hdr = title_hdr, .rate = m_rate};
 	if (!m_settings.sound) {
 		offer.sound.reset();
 	}
@@ -211,7 +211,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 		}
 	}
 	if (!drawn) {
-		const PicturePass::Source source {main.view, from, main.source_flags | 16u};
+		const PicturePass::Source source {main.view, from, main.source_flags | 16u, slot->wanted.look};
 		m_pass->Draw(cmd, &source, slot->view, m_made.size, shown, true);
 	}
 	if (over.frame != nullptr) {
@@ -219,7 +219,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 		layer.EnsureView(m_graphics);
 		layer.Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 		drawn_so_far();
-		const PicturePass::Source source {layer.view, {layer.image.extent.width, layer.image.extent.height}, layer.source_flags | (over.premultiplied_alpha ? 1u : 0u)};
+		const PicturePass::Source source {layer.view, {layer.image.extent.width, layer.image.extent.height}, layer.source_flags | (over.premultiplied_alpha ? 1u : 0u), slot->wanted.look};
 		m_pass->Draw(cmd, &source, slot->view, m_made.size, shown, false);
 	}
 	slot->facts.flat_width  = shown.width;
@@ -271,7 +271,7 @@ void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool f
 		frame->EnsureView(m_graphics);
 		frame->Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 		Begin(cmd, *slot);
-		const PicturePass::Source source {frame->view, from, frame->source_flags | 16u};
+		const PicturePass::Source source {frame->view, from, frame->source_flags | 16u, slot->wanted.look};
 		m_pass->Draw(cmd, &source, slot->view, m_made.size, shown, true);
 		(flat ? f.flat_width : f.eye_width)   = flat ? shown.width : shown.width / 2;
 		(flat ? f.flat_height : f.eye_height) = shown.height;
@@ -512,6 +512,11 @@ void PictureSource::Wake() {
 		m_wake = true;
 	}
 	m_news.notify_all();
+}
+
+void PictureSource::Refresh() {
+	m_ask.Wish();
+	Wake();
 }
 
 void PictureSource::End() {

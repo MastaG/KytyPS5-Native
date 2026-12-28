@@ -3,6 +3,7 @@
 
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/presentation/link/sizes.h"
+#include "protocol/wishes.h"
 
 namespace Libs::Link {
 
@@ -20,6 +21,7 @@ public:
 		vk::ImageView view; // in eShaderReadOnlyOptimal
 		Size          size;
 		uint32_t      flags = 0; // the shader's: VideoOutSourceFlags, 1 premultiplied alpha, 16 opaque
+		KytyLink::SdrLook look = {}; // where SDR is made of it
 	};
 	// Into the upper left corner of `target` (eColorAttachmentOptimal, `whole` in size), `shown` in size. `first`: the rest becomes black, else it is laid over
 	// what is there. Without a source all of it becomes black.

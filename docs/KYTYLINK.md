@@ -28,8 +28,14 @@ at the new one some seconds later, or as soon as the connected app has gone. Pic
 - The picture as the TV gets it, without Kyty's overlay, at the size that the app asks for and never larger than it is. Never more than the app or the network takes: then pictures are smaller in bytes, or left out.
 - **HDR**: an app whose screen shows HDR gets an HDR title's picture as it is, 10 bits in PQ, with the effects of the Picture tab as on an HDR TV. When the title changes between HDR and
   SDR, or the app's window its screen, the pictures follow without a new connection. It takes a quarter more bits. Made smaller, it is the light that is averaged, so that glints stay
-  as bright. All other apps get SDR: made as for an SDR TV (white at 203 nits, levels for gamma 2.2; `KYTY_HDR_TO_SDR=former` is the darker way of before), without the effects of the
+  as bright. All other apps get SDR: made as for an SDR TV (white at 203 nits, levels for gamma 2.2) unless the player sets it otherwise at the app, without the effects of the
   Picture tab. Both eyes of a title in VR are SDR. **Not looked at on an HDR screen yet**, and not run on the BC-250's GPU.
+- **What the player sets at the app** counts from the next picture on, without a new connection, for that app alone; the TV stays as it is, with `KYTY_HDR_TO_SDR`.
+  **Bitrate**: a ceiling for all that is sent for the pictures but what was lost and is sent again. Where it would leave less than a tenth of a bit for a pixel, every second picture is
+  sent, or every third: 3840x2160 with 50 Mbit/s is 30 a second. For SDR that is made of an HDR title: **Brightness**, from 100 to 300 nits for SDR's white, and **Tone mapping**.
+  Natural is the TV's. Highlights gives way from 40 nits on (ITU-R BT.2390's curve for 4000 nits), so that there is more to see in what is bright. Contrast gives way from 0.9 of white
+  on, with a tenth more contrast around middle grey. Both go by the strongest of red, green and blue, so that a bright colour does not become
+  another one. Middle grey is the same in all three.
 - While an app is shown the TV's picture, flips do not go to the display directly (`KYTY_DIRECT_PRESENT`), because Kyty has to have them.
 - The sound; this machine is silent meanwhile unless **TV sound** says otherwise. With a headset: while it is worn.
 - Kyty's menu, messages, a title's dialogs and keyboard, over the picture.

@@ -187,6 +187,7 @@ public:
 	explicit Title(Gpu& gpu): m_gpu(gpu) {}
 
 	std::atomic_bool screen {true}, eyes {false}, flat_eyes {false}, over {false}, hdr {false}, still {false}; // still: the last frame is only drawn when it is asked for
+	std::atomic<const std::array<Colour, 4>*> fields {nullptr}; // others, for HDR
 	std::atomic_bool lines {false}, blank {false}; // in HDR: one bright row in three over the whole picture; or black, as while a title loads
 	std::atomic<uint32_t> width {1920}, height {1080};
 	std::shared_ptr<const Hmd2::SpreadTables> tables;
@@ -339,7 +340,8 @@ private:
 				scheduler.Wait(scheduler.Submit());
 			}
 			auto& command = m_present->BeginCommand();
-			Paint(command, f, width, height, format, hdr ? PQ : SDR);
+			const auto* const own = fields.load();
+			Paint(command, f, width, height, format, !hdr ? SDR : own != nullptr ? *own : PQ);
 			f.blank = blank;
 			if (blank) {
 				f.source_flags = 0;
@@ -669,9 +671,9 @@ void InHdr(Gpu& gpu) {
 		CHECK(until([&] { return app.facts.colour == KytyLink::Colour::Sdr709 && FourColours(app); }));
 		title.hdr = true;
 		CHECK(until([&] { return FourInPq(app); }));
-		app.session.Hdr(false);
+		app.session.Wish({.hdr = false});
 		CHECK(until([&] { return FourMadeSdr(app); }));
-		app.session.Hdr(true);
+		app.session.Wish({.hdr = true});
 		CHECK(until([&] { return FourInPq(app); }));
 	}
 	CHECK(app.IsConnected() && Link::Status().kind == Vr::LinkStatus::Kind::Connected);
@@ -710,6 +712,101 @@ void InHdr(Gpu& gpu) {
 	Link::Stop();
 	title.End();
 	Config::SetVrEnabled(false);
+}
+
+// How brightness gives way, reckoned here once more: 1 is white.
+double Shoulder(double x, double knee, double most) {
+	const double over = (x - knee) / (1 - knee), white = (most - knee) / (1 - knee);
+	return x <= knee ? x : knee + (1 - knee) * over * (1 + over / (white * white)) / (1 + over);
+}
+double Tone(double x, const KytyLink::SdrLook& look) {
+	const double white = look.white_nits;
+	if (look.tone == KytyLink::ToneMapping::Contrast) {
+		const auto more = [](double v) { return v <= 0 ? 0 : 0.18 * std::pow(v / 0.18, 1.1); };
+		return Shoulder(more(x), 0.9, more(10000 / white));
+	}
+	if (look.tone == KytyLink::ToneMapping::Highlights) { // ITU-R BT.2390, 5.4.1, from 4000 nits
+		const double top = PqOf(4000), most = PqOf(white) / top, knee = 1.5 * most - 0.5, e = std::min(PqOf(x * white) / top, 1.0), t = (e - knee) / (1 - knee);
+		return e < knee ? x : NitsOf(((2 * t * t * t - 3 * t * t + 1) * knee + (t * t * t - 2 * t * t + t) * (1 - knee) + (3 * t * t - 2 * t * t * t) * most) * top) / white;
+	}
+	return Shoulder(x, 0.75, 10000 / white);
+}
+Colour MadeSdr(const Colour& pq, const KytyLink::SdrLook& look) {
+	const double          r = NitsOf(pq[0]) / look.white_nits, g = NitsOf(pq[1]) / look.white_nits, b = NitsOf(pq[2]) / look.white_nits;
+	std::array<double, 3> c {1.660491 * r - 0.587641 * g - 0.072850 * b, -0.124550 * r + 1.132900 * g - 0.008349 * b, -0.018151 * r - 0.100579 * g + 1.118730 * b};
+	for (double& one: c) {
+		one = std::max(one, 0.0);
+	}
+	// Natural goes by luminance, the others by the strongest of the three, so that a bright colour stays what it is.
+	const double by = look.tone == KytyLink::ToneMapping::Natural ? 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] : std::max({c[0], c[1], c[2]});
+	Colour       out {0, 0, 0, 1};
+	for (size_t i = 0; i < 3; i++) {
+		out[i] = static_cast<float>(std::pow(std::clamp(by > 0 ? c[i] * Tone(by, look) / by : 0, 0.0, 1.0), 1 / 2.2));
+	}
+	return out;
+}
+
+// What the player at the app sets: from the next picture on, in the same connection, and also when the title stands still.
+void ByThePlayersWish(Gpu& gpu) {
+	using KytyLink::SdrLook;
+	using KytyLink::ToneMapping;
+	const auto                                       grey   = [](double nits) { return Grey(std::round(PqOf(nits) * 1023) / 1023); };
+	const auto                                       colour = [](float r, float g, float b) { return Colour {std::round(r * 1023) / 1023, std::round(g * 1023) / 1023, std::round(b * 1023) / 1023, 1}; }; // (as the title's image has it)
+	const std::array<const std::array<Colour, 4>, 3> scenes = {std::array {grey(0), grey(0.1), grey(1), grey(10)}, std::array {grey(100), grey(203), grey(1000), grey(4000)},
+	                                                           std::array {colour(0.75f, 0.6f, 0.45f), colour(0.68f, 0.2f, 0.15f), colour(0.25f, 0.63f, 0.3f), colour(0.4f, 0.45f, 0.8f)}};
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.hdr = true;
+	title.Begin();
+	App app;
+	app.can.look = {250, ToneMapping::Highlights}; // said at once when it connects
+	app.Connect();
+	const auto is = [&](const std::array<Colour, 4>& scene, const SdrLook& look) {
+		for (int i = 0; i < 4; i++) {
+			if (!Near(app.At(i), MadeSdr(scene[static_cast<size_t>(i)], look), 1.6f / 255)) {
+				return false;
+			}
+		}
+		return app.facts.colour == KytyLink::Colour::Sdr709;
+	};
+	title.fields = &scenes[1];
+	CHECK(app.Until([&] { return is(scenes[1], app.can.look); }) && app.session.Status().agreed.title_hdr == true);
+	for (const auto& scene: scenes) {
+		title.fields = &scene;
+		for (const uint32_t white: {203u, 100u, 300u, 143u}) {
+			for (const auto tone: {ToneMapping::Natural, ToneMapping::Highlights, ToneMapping::Contrast}) {
+				const SdrLook look {white, tone};
+				app.session.Wish({.look = look});
+				if (!app.Until([&] { return is(scene, look); })) {
+					for (const auto& c: scene) {
+						const auto want = MadeSdr(c, look);
+						std::printf(" wanted (%.3f %.3f %.3f)", want[0], want[1], want[2]);
+					}
+					std::printf(" with white at %u nits, tone %d\n", white, static_cast<int>(tone));
+					CHECK(!"what was wished");
+				}
+			}
+		}
+	}
+	// The three do not differ in the middle, and in what is bright they do.
+	const auto bright = [&](double nits, ToneMapping tone) { return MadeSdr(grey(nits), {203, tone})[0] * 255; };
+	CHECK(std::abs(bright(36.5, ToneMapping::Highlights) - bright(36.5, ToneMapping::Natural)) < 1 && std::abs(bright(36.5, ToneMapping::Contrast) - bright(36.5, ToneMapping::Natural)) < 1);
+	CHECK(bright(203, ToneMapping::Highlights) < bright(203, ToneMapping::Natural) - 20 && bright(203, ToneMapping::Contrast) > bright(203, ToneMapping::Natural) + 8);
+
+	// It stands still: seen at once all the same, and not only when the last picture goes out again.
+	title.still = true;
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	const auto before = NowUs();
+	app.session.Wish({.look = {120, ToneMapping::Contrast}});
+	CHECK(app.Until([&] { return is(scenes[2], {120, ToneMapping::Contrast}); }) && NowUs() - before < 700000);
+	title.still = false;
+	// The ceiling: fewer bytes, and here also only every second picture.
+	app.session.Wish({.ceiling_kbit = 5000, .look = {120, ToneMapping::Contrast}});
+	CHECK(app.Until([&] { return app.bytes <= 5000000 / 8 / 30; }) && app.session.Status().agreed.rate == 30000 && is(scenes[2], {120, ToneMapping::Contrast}));
+	title.hdr = false; // its own colours, whatever is set
+	CHECK(app.Until([&] { return FourColours(app); }) && Within(1000, [&] { return app.session.Status().agreed.title_hdr == false; }));
+	Link::Stop();
+	title.End();
 }
 
 // Somebody has the port, as the title before may still have it: said, and tried again.
@@ -1751,6 +1848,7 @@ int main(int argc, char** argv) {
 	TakesNone(gpu);
 	Effects(gpu);
 	InHdr(gpu);
+	ByThePlayersWish(gpu);
 	InTheHeadset(gpu);
 	ThePads(gpu);
 	EndWithoutTheGpu(gpu);

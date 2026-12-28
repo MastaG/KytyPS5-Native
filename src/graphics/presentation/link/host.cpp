@@ -294,7 +294,7 @@ void Host::AppNews() {
 		}
 	}
 	m_wake.notify_all();
-	m_pictures.Wake();
+	m_pictures.Refresh();
 	Vr::g_link_revision++;
 }
 

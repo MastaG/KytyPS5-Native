@@ -324,7 +324,7 @@ inline constexpr uint64_t VIDEO_OUT_PIXEL_FORMAT_B16_G16_R16_A16_FLOAT_FOR_BT210
 	}
 }
 
-// The overlay shader's flag for how HDR becomes SDR (32: the former way, KYTY_HDR_TO_SDR=former; gpu_video_out_hdr10_to_sdr.inc). Read once.
+// The overlay shader's flag for how HDR becomes SDR on the TV (32: the former way, KYTY_HDR_TO_SDR=former; gpu_video_out_hdr10_to_sdr.inc). Read once.
 [[nodiscard]] inline uint32_t HdrToSdrFlag() {
 	static const uint32_t flag = [] {
 		const char* way = std::getenv("KYTY_HDR_TO_SDR");

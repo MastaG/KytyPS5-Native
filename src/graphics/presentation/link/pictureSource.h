@@ -58,6 +58,8 @@ public:
 	void End();
 	// Any thread: Serve returns soon.
 	void Wake();
+	// The app wants its pictures otherwise: a title that stands still is to be drawn once more.
+	void Refresh();
 
 	// Pictures that were to go out and that the coder did not get to, or could not code. Any thread.
 	struct Missed {

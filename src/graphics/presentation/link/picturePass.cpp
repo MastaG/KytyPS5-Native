@@ -2,7 +2,6 @@
 
 #include "gpu_blit_shaders/gpu_blit_fs_triangle_spv.h"
 #include "gpu_blit_shaders/gpu_link_picture_spv.h"
-#include "graphics/host_gpu/renderer/image/imageInfo.h"
 #include "graphics/presentation/link/coder.h"
 
 #include <array>
@@ -17,6 +16,8 @@ struct Push { // as in the shader
 	uint32_t flags  = 0;
 	uint32_t taps_x = 1, taps_y = 1;
 	float    step_x = 0.0f, step_y = 0.0f;
+	float    sdr_white = 0.0f;
+	uint32_t tone      = 0;
 };
 
 } // namespace
@@ -131,11 +132,13 @@ void PicturePass::Draw(vk::CommandBuffer command, const Source* source, vk::Imag
 		write.descriptorType  = vk::DescriptorType::eCombinedImageSampler;
 		write.pImageInfo      = &image;
 		command.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, m_layout, 0, 1, &write);
-		const Push push {.flags  = source->flags | HdrToSdrFlag() | (m_hdr ? 2u : 0u),
+		const Push push {.flags  = source->flags | (m_hdr ? 2u : 0u), // (KYTY_HDR_TO_SDR is for the TV)
 		                 .taps_x = Taps(source->size.width, shown.width),
 		                 .taps_y = Taps(source->size.height, shown.height),
 		                 .step_x = 1.0f / static_cast<float>(shown.width),
-		                 .step_y = 1.0f / static_cast<float>(shown.height)};
+		                 .step_y = 1.0f / static_cast<float>(shown.height),
+		                 .sdr_white = static_cast<float>(source->look.white_nits),
+		                 .tone      = static_cast<uint32_t>(source->look.tone)};
 		command.pushConstants(m_layout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(push), &push);
 		command.bindPipeline(vk::PipelineBindPoint::eGraphics, m_pipeline);
 		const vk::Viewport viewport {0.0f, 0.0f, static_cast<float>(shown.width), static_cast<float>(shown.height), 0.0f, 1.0f};
