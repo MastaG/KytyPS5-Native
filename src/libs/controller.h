@@ -188,6 +188,7 @@ int PadVrCheckHandle(int handle);
 int PadVrClose(int handle);
 
 struct PadVrControllerData;
+struct PadVrControllerCombinedState;
 struct PadVrControllerDeviceInformation {
 	uint32_t hand_type; // 0 while disconnected, 1 for the left and 2 for the right hand.
 	uint8_t  stick_dead_zone;
@@ -201,6 +202,8 @@ int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data
 int KYTY_SYSV_ABI PadVrControllerGetDeviceInformation(int                               handle,
                                                       PadVrControllerDeviceInformation* info);
 int KYTY_SYSV_ABI PadVrControllerSetVibrationMode(int handle, int mode);
+int KYTY_SYSV_ABI PadVrControllerSetVibration(int handle, uint8_t strength);
+int KYTY_SYSV_ABI PadVrControllerReadCombinedState(int left_handle, int right_handle, PadVrControllerCombinedState* state);
 int KYTY_SYSV_ABI PadVrControllerSetTriggerEffects(int left_handle, int right_handle,
                                                    const PadTriggerEffectParam* param);
 int KYTY_SYSV_ABI PadVrControllerGetTriggerEffectStates(int left_handle, int right_handle,

@@ -193,6 +193,8 @@ LIB_DEFINE(InitPad_1) {
 	LIB_FUNC("n3kSX62fgNo", PadUnknownN3kSX62fgNo);
 	LIB_FUNC("iA-DdobUen8", Controller::PadVrControllerReadState);
 	LIB_FUNC("mbJHDdjhVeY", Controller::PadVrControllerGetDeviceInformation);
+	LIB_FUNC("TABucyiW6AQ", Controller::PadVrControllerReadCombinedState);
+	LIB_FUNC("DGCwN1Lmmys", Controller::PadVrControllerSetVibration);
 	LIB_FUNC("Wf6-PNCyY20", Controller::PadVrControllerSetVibrationMode);
 	LIB_FUNC("v8P+9PRqg10", Controller::PadVrControllerSetTriggerEffects);
 	LIB_FUNC("AVr6AKXGc0M", Controller::PadVrControllerGetTriggerEffectStates);

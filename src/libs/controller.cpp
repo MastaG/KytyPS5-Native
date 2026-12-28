@@ -82,11 +82,6 @@ struct PadLightBarParam {
 	uint8_t reserve;
 };
 
-struct PadVibrationParam {
-	uint8_t large_motor;
-	uint8_t small_motor;
-};
-
 struct PadTriggerEffectCommand {
 	uint32_t mode;
 	uint8_t  reserve[4];

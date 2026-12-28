@@ -5,6 +5,11 @@
 
 namespace Libs::Controller {
 
+struct PadVibrationParam {
+	uint8_t large_motor;
+	uint8_t small_motor;
+};
+
 struct PadTouch {
 	uint16_t x;
 	uint16_t y;

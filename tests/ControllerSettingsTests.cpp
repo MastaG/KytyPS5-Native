@@ -1,6 +1,7 @@
 // Exercise the production controller with deterministic host output and time.
 #include <SDL3/SDL.h>
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1490,6 +1491,84 @@ void TestSenseControllersComeWithTheHeadset() {
 	Config::Load(Config::ConfigOptions {});
 }
 
+// Both Sense controllers read at once, and shaken one by one, as PPSA01556 does.
+void TestSenseControllersCombined() {
+	constexpr int left = PAD_HANDLE_VR_LEFT, right = PAD_HANDLE_VR_LEFT + 1;
+	std::array<uint8_t, 128> bytes;
+	const auto               state = reinterpret_cast<PadVrControllerCombinedState*>(bytes.data());
+	const auto               at    = [&]<typename T>(size_t offset, T) {
+		T v {};
+		std::memcpy(&v, bytes.data() + offset, sizeof(v));
+		return v;
+	};
+	Check(PadVrControllerReadCombinedState(left, right, state) == PAD_ERROR_NOT_INITIALIZED && PadVrControllerSetVibration(left, 1) == PAD_ERROR_NOT_INITIALIZED,
+	      "an uninitialized library answered for the Sense controllers");
+	Config::ConfigOptions options;
+	options.vr_enabled      = true;
+	options.keyboard_player = 2;
+	Config::Load(options);
+	{
+		Controller controller;
+		const int  user = Config::GetUserId();
+		Check(PadOpen(user, 3, 0, nullptr) == left, "the left port did not open");
+		bytes.fill(0xff);
+		const auto untouched = bytes;
+		Check(PadVrControllerReadCombinedState(left, right, state) == PAD_ERROR_INVALID_HANDLE && PadVrControllerSetVibration(right, 1) == PAD_ERROR_INVALID_HANDLE, "a port that is not open was taken");
+		Check(PadOpen(user, 4, 0, nullptr) == right, "the right port did not open");
+		Check(PadVrControllerReadCombinedState(left, right, nullptr) == PAD_ERROR_INVALID_ARG && PadVrControllerReadCombinedState(right, left, state) == PAD_ERROR_INVALID_HANDLE &&
+		          PadVrControllerReadCombinedState(1, 1, state) == PAD_ERROR_INVALID_HANDLE && PadVrControllerSetVibration(1, 1) == PAD_ERROR_INVALID_HANDLE && bytes == untouched,
+		      "a wrong argument was taken, or wrote the output");
+		// No headset: neither is connected, and nothing is pressed (the title then reads player 1's pad).
+		SetButton(1, PAD_BUTTON_CROSS, true);
+		Check(PadVrControllerReadCombinedState(left, right, state) == OK && at(0, uint32_t {}) == 0 && bytes[4] == 128 && bytes[5] == 128 && bytes[8] == 128 && bytes[9] == 128 && bytes[112] == 0 && bytes[113] == 0,
+		      "Sense controllers without a headset");
+		rumble.clear();
+		haptics.clear();
+		Check(PadVrControllerSetVibration(left, 90) == OK && rumble.empty() && haptics.empty(), "a Sense controller that is not there shook player 1's pad");
+		// The headset is there, taken off or worn.
+		for (const auto there: {Vr::HeadsetState::NotWorn, Vr::HeadsetState::Worn}) {
+			Vr::headset_state = there;
+			auto& [l, r]      = Vr::headset_hands;
+			l = r       = {};
+			l.connected = r.connected = true;
+			l.pose = r.pose = {true, {0.0f, 0.0f, 0.0f, 1.0f}, {}};
+			l.pose.orientation[0] = 0.5f;
+			r.pose.orientation[0] = 0.25f;
+			l.trigger   = 1.0f;
+			l.stick_x   = -1.0f;
+			l.secondary = true;
+			r.squeeze   = 1.0f;
+			r.stick_y   = 1.0f;
+			r.primary   = true;
+			bytes.fill(0xff);
+			Check(PadVrControllerReadCombinedState(left, right, state) == OK, "the pair could not be read");
+			Check(at(0, uint32_t {}) == (PAD_BUTTON_L2 | PAD_BUTTON_TRIANGLE | PAD_BUTTON_R1 | PAD_BUTTON_CROSS), "the buttons of the pair");
+			Check(bytes[4] == 0 && bytes[5] == 128 && bytes[8] == 128 && bytes[9] == 0 && bytes[12] == 255 && bytes[13] == 0, "the sticks and triggers of the pair");
+			Check(at(72, 0.0f) == 0.5f && at(88, 0.0f) == 0.25f && at(84, 0.0f) == 1.0f, "the directions of the pair");
+			Check(bytes[112] == 1 && bytes[113] == 1 && bytes[114] != 0 && bytes[115] != 0 && at(120, uint64_t {}) == now * 1000, "the pair is not connected");
+			Check(at(16, uint64_t {}) == 0 && at(104, uint64_t {}) == 0 && at(116, uint32_t {}) == 0, "bytes that say nothing are not 0");
+			r.connected = false;
+			Check(PadVrControllerReadCombinedState(left, right, state) == OK && bytes[112] == 1, "one controller alone");
+			r.connected = true;
+		}
+		Vr::headset_vibrates = true;
+		Check(PadVrControllerSetVibration(left, 255) == OK && PadVrControllerSetVibration(right, 51) == OK && Vr::headset_shake[0] == 1.0f && std::abs(Vr::headset_shake[1] - 0.2f) < 1e-6f, "each controller shakes itself");
+		Check(PadVrControllerSetVibration(left, 0) == OK && Vr::headset_shake[0] == 0.0f && Vr::headset_shake[1] > 0.0f, "one controller stops alone");
+		Vr::headset_vibrates = false;
+		// A headset without controllers: player 1's pad stands in, its motors for the hands.
+		Vr::headset_hands[0] = Vr::headset_hands[1] = {};
+		rumble.clear();
+		Check(PadVrControllerSetVibration(left, 100) == OK && PadVrControllerSetVibration(right, 40) == OK && !rumble.empty() && rumble.back().large == 100 * 257 && rumble.back().small == 40 * 257,
+		      "the pad that stands in does not shake for both hands");
+		Check(PadVrControllerSetVibration(left, 0) == OK && PadVrControllerSetVibration(right, 0) == OK && rumble.back().large == 0 && rumble.back().small == 0, "the pad that stands in does not stop");
+		Check(PadClose(left) == OK && PadClose(right) == OK && PadVrControllerReadCombinedState(left, right, state) == PAD_ERROR_INVALID_HANDLE, "closed ports were read");
+	}
+	Vr::headset_hands[0] = Vr::headset_hands[1] = {};
+	Vr::headset_shake[0] = Vr::headset_shake[1] = 0.0f;
+	Vr::headset_state    = Vr::HeadsetState::Absent;
+	Config::Load(Config::ConfigOptions {});
+}
+
 } // namespace
 
 #ifdef KYTY_PAD_PLAYERS_TESTS
@@ -2152,6 +2231,7 @@ int main() {
 	TestDedicatedKeyboardOutputs();
 	TestVrControllerInformation();
 	TestSenseControllersComeWithTheHeadset();
+	TestSenseControllersCombined();
 	Config::Shutdown();
 	return 0;
 }
