@@ -2064,11 +2064,11 @@ struct SystemOverlay::Impl {
 			headset.Nothing();
 			return false;
 		}
-		const auto target = headset.Begin(Vr::OverlaySizeFor(extent.width, extent.height));
+		const auto target = headset.Begin(Vr::OverlaySizeFor(extent.width, extent.height, headset.End().MostWidth()));
 		if (!target) {
 			return false;
 		}
-		if (auto* background = static_cast<const ImGuiViewportP*>(ImGui::GetMainViewport())->BgFgDrawLists[0]; background != nullptr) {
+		if (auto* background = static_cast<const ImGuiViewportP*>(ImGui::GetMainViewport())->BgFgDrawLists[0]; background != nullptr && headset.End().InRoom()) {
 			TvOnly::TakeOut(*background); // (the TV's frame is recorded; nobody reads this draw data after us)
 		}
 		if (!headset.Fresh(DrawKey(*data), Libs::Controller::HeadsetPadsHeld())) {

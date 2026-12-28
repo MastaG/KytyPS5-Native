@@ -7,6 +7,7 @@
 
 #include <condition_variable>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -22,9 +23,22 @@ namespace Link {
 class Host;
 } // namespace Link
 
-// Kyty's menu, messages, a title's dialogs and keyboard on their way to a headset app (Link::Overlay). The present thread
+// Where the overlay's pictures go: it knows what the app has and sends what is new. The overlay's thread, but for the last two.
+class OverlayEnd {
+public:
+	virtual ~OverlayEnd() = default;
+	// The picture, without gaps between the rows. `bytes`: about so many went out. False: the connection is gone.
+	virtual bool Show(const uint8_t* pixels, OverlaySize size, bool wants_input, size_t& bytes) = 0;
+	virtual void Gone()   = 0; // there is nothing to show
+	virtual void Forget() = 0; // frees what it keeps; the next picture is the whole
+	// The app has a headset, where the overlay hangs in front of the title's picture.
+	[[nodiscard]] virtual bool     InRoom() const { return true; }
+	[[nodiscard]] virtual uint32_t MostWidth() const { return MOST_OVERLAY_WIDTH; }
+};
+
+// Kyty's menu, messages, a title's dialogs and keyboard on their way to an app (OverlayEnd). The present thread
 // draws the overlay a second time into an image here (SystemOverlay::RecordForHeadset); a thread of its own waits for the
-// GPU, compares it with what the app has and sends what changed. There is one image: the next picture is drawn once the
+// GPU, and its end compares it with what the app has and sends what changed. There is one image: the next picture is drawn once the
 // one before is out, so nothing old waits, and the present thread never waits. The memory (25 MB at 1920x1080) is there
 // only while something is shown. One of these for each connection.
 class HeadsetOverlay {
@@ -36,7 +50,8 @@ public:
 		OverlaySize   size;
 	};
 
-	HeadsetOverlay(Graphics::GraphicContext& graphics, Link::Host& link);
+	HeadsetOverlay(Graphics::GraphicContext& graphics, std::unique_ptr<OverlayEnd> end);
+	HeadsetOverlay(Graphics::GraphicContext& graphics, Link::Host& link); // by headsetLink.h
 	~HeadsetOverlay() = default; // (after Stop)
 	KYTY_CLASS_NO_COPY(HeadsetOverlay);
 	// Ends the thread and frees the memory. The present thread may still hold the object.
@@ -49,6 +64,7 @@ public:
 	void                                Submitted(Graphics::MasterSemaphore& semaphore, uint64_t tick);
 	// The overlay's frame has nothing in it.
 	void Nothing();
+	[[nodiscard]] const OverlayEnd& End() const { return *m_end; }
 
 private:
 	enum class State { Free, Drawing, Drawn, Busy };
@@ -58,10 +74,10 @@ private:
 	void Free();
 	bool WaitForGpu(Graphics::MasterSemaphore& semaphore, uint64_t tick, int64_t ms) const; // false: not within that time
 	bool Send(bool wants_input);
-	void SendGone();
+	[[nodiscard]] bool Showing() const;
 
 	Graphics::GraphicContext& m_graphics;
-	Link::Host&               m_link;
+	const std::unique_ptr<OverlayEnd> m_end;
 
 	std::mutex                 m_mutex; // all until the blank line
 	std::condition_variable    m_wake;
@@ -83,10 +99,7 @@ private:
 	vk::Buffer            m_buffer;
 	VmaAllocation         m_memory = nullptr;
 	const uint8_t*        m_pixels = nullptr;
-	std::vector<uint8_t>  m_sent; // what the app has
-	std::vector<uint8_t>  m_code;
-	OverlayOrder          m_order;
-	uint64_t              m_messages = 0, m_bytes = 0, m_pictures = 0;
+	uint64_t              m_bytes = 0, m_pictures = 0;
 	float                 m_most_ms = 0.0f;
 	std::thread           m_thread; // last: it uses what stands above
 };
