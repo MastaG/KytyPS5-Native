@@ -142,6 +142,18 @@ static std::atomic<uint32_t> g_coordinate_system = COORDINATE_SYSTEM_LOCAL_FLOOR
 static std::mutex            g_local_mutex;
 static Vr::VrPose            g_local {true};
 static std::atomic<uint32_t> g_play_area_updates = 0; // told with each result; PPSA01556 takes a reset as done when it went up
+static uint32_t              g_recentred = 0; // Vr::OpenXrRecentred at the last look, with g_local_mutex
+
+// The player looks straight ahead from another place: the tracking origin has moved there, and what the title had set as its own before is over.
+static void LookForRecentring() {
+	const uint32_t   now = Vr::OpenXrRecentred();
+	std::scoped_lock lock {g_local_mutex};
+	if (now != g_recentred) {
+		g_recentred = now;
+		g_local     = {true};
+		g_play_area_updates++;
+	}
+}
 
 // The tracking origin in a coordinate system: the local floor has its origin on the stage floor
 // below the local one's, and without a stage every system is the local one.
@@ -250,6 +262,7 @@ static int32_t KYTY_SYSV_ABI GetResult(const SceVrTracker2GetResultParam* param,
 	result->flipArg = param->flipArg;
 	const uint64_t now    = LibKernel::KernelGetProcessTime();
 	result->timestamp     = param->predictionTime != 0 ? param->predictionTime : now;
+	LookForRecentring();
 	result->playAreaUpdateCounter = g_play_area_updates.load();
 	int32_t type = DEVICE_TYPE_HMD;
 	while (type <= DEVICE_TYPE_VR_CONTROLLER_LEFT && g_devices[type].load() != param->handle) {

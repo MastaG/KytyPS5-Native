@@ -32,6 +32,10 @@ VrOptics OpenXrGetOptics() {
 VrControllerInput OpenXrGetController(int) {
 	return {};
 }
+uint32_t recentred = 0;
+uint32_t OpenXrRecentred() {
+	return recentred;
+}
 bool headset_there = false;
 bool OpenXrConnected() {
 	return headset_there;
@@ -358,6 +362,13 @@ TEST(VrTracker2, TheLocalSystemStartsAnewWhereTheHeadIs) {
 		EXPECT_EQ(reset(7), 0);
 		EXPECT_GT(ask(), seen);
 		EXPECT_TRUE(head_is(0.0f, 0.0f, -1.0f));
+		// The player asks for it, in the headset: the tracking origin moves to the head, and what the title had set before is over.
+		const uint32_t own  = ask();
+		Libs::Vr::head_pose = {true, {0.0f, 0.0f, 0.0f, 1.0f}, {0.1f, 0.0f, 0.0f}};
+		Libs::Vr::recentred++;
+		EXPECT_EQ(ask(), own + 1);
+		EXPECT_TRUE(head_is(0.1f, 0.0f, 0.0f));
+		EXPECT_EQ(ask(), own + 1);
 		EXPECT_EQ(finalize(), 0);
 		EXPECT_EQ(finalize(), ERROR_NOT_INIT);
 	}
