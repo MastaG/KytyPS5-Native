@@ -17,7 +17,8 @@
 //                              process is there. `ended`: the title has ended, and the script still shows how, plays a video or brings Steam back
 //   <share>/data/.ended-<id>   how the last run ended: status=, why=, text=. Gone while the title runs
 //   <runtime>/kytyps5-next-start   from here: "<id> <word> <seconds since 1970>". `screen`, `headset`, `set` (as the player has set it): how this title is to be started, once and for
-//                                  three minutes. `waits`: a title waits, and the end screen gives way
+//                                  three minutes. `waits`: a title waits, and the end screen gives way; said again each second, and good for ten. The script of that title
+//                                  takes it away, also when another one runs already
 //   <runtime>/kytyps5-steam-back   Steam is being brought back
 //   <runtime>/kytyps5-stopped      from here: the id of the title that is being ended from outside, about which the script says nothing on the screen
 namespace Libs::LinkService {
@@ -56,6 +57,7 @@ private:
 	[[nodiscard]] Steam SteamIs() const;
 	[[nodiscard]] bool  HasScreen() const;
 	void                SayNext(const std::string& title, const char* word) const;
+	void                NoNext(const std::string& title) const; // when it was about this one
 
 	const Places                    m_places;
 	std::string                     m_started; // by this, the last one

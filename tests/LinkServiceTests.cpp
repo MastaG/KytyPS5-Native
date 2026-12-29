@@ -546,7 +546,15 @@ void WithoutSteam() {
 	how = EndedSoon(run, "MADE00001");
 	CHECK(how && how->why == RunEnd::Crashed && std::string_view(how->text.data()) == "It crashed (SIGSEGV)" && Within(3000, [&] { return m.Said().find("screen [It crashed (SIGSEGV)]") != std::string::npos; }));
 	CHECK(m.ScriptIs("ended"));
-	// That gives way to a new start.
+	// That stays for what is no start that waits: how another title's next one is to be, which was started and did not come, and one that waited a minute ago.
+	const auto next = m.runtime / "kytyps5-next-start";
+	for (const auto& words: {"MADE00002 screen " + std::to_string(time(nullptr)), "MADE00002 waits " + std::to_string(time(nullptr) - 60)}) {
+		Put(next, words + "\n");
+		std::this_thread::sleep_for(std::chrono::milliseconds(1200)); // (it looks twice in a second)
+		CHECK(m.ScriptIs("ended") && fs::exists(next));
+	}
+	fs::remove(next);
+	// It gives way to a new start.
 	const auto from = NowUs();
 	CHECK(Start(run, title) == RunAnswer::NotYet && Within(5000, [&] { return Start(run, title) == RunAnswer::Accepted; }) && NowUs() - from < 5000000);
 	CHECK(Within(5000, [&] { return Count(m.Said(), "\nemulator") == 4 && m.Runs(); }) && Within(1000, [&] { return m.Said().ends_with("play_on= vr=automatic detached=1 series=1 goes_on=\n"); }));
@@ -618,6 +626,7 @@ void WithSteam() {
 	TitleRun second(m.Where());
 	CHECK(RunProgram({"systemd-run", "--", "steam", "steam://rungameid/7"}, 2000) == 0 && Within(5000, [&] { return fs::exists(m.share / "data/.ended-MADE00002"); }));
 	CHECK(TextIn(m.share / "data/.ended-MADE00002").find("why=not-started\ntext=Another game runs\n") != std::string::npos && m.Runs());
+	CHECK(!fs::exists(m.runtime / "kytyps5-next-start")); // it was for this start, and not for the next one, which may be the player's at the TV
 	const auto lost = EndedSoon(second, "MADE00002");
 	CHECK(lost && lost->why == RunEnd::NotStarted && std::string_view(lost->text.data()) == "Another game runs");
 	Put(m.at / "ends", "0");

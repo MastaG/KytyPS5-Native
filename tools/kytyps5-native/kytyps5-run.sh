@@ -186,10 +186,15 @@ running_is() { # <runs | ended>
 ended_by() { # <status> <quit | stopped | crashed | memory | not-started> [a few words for the player]
 	printf 'status=%s\nwhy=%s\ntext=%s\n' "$1" "$2" "${3:-}" > "$SHARE/data/.ended-$TITLE.new" && mv "$SHARE/data/.ended-$TITLE.new" "$SHARE/data/.ended-$TITLE"
 }
-# Another device wants a game to start, not longer than three minutes ago.
-next_waits() {
-	local id word at
-	[ -f "$NEXT" ] && read -r id word at < "$NEXT" && [[ $at =~ ^[0-9]+$ ]] && [ $((EPOCHSECONDS - at)) -lt 180 ]
+# What KytyLink's service says of the next start: next_id and next_word. Whether that was not longer ago than so many seconds.
+next_says() { # <seconds>
+	local at
+	next_id='' next_word=''
+	[ -f "$NEXT" ] && read -r next_id next_word at < "$NEXT" && [[ $at =~ ^[0-9]+$ ]] && [ $((EPOCHSECONDS - at)) -lt "$1" ]
+}
+# It was for one start of this game.
+next_is_over() {
+	[ "$next_id" != "$TITLE" ] || rm -f "$NEXT"
 }
 ADDCONT_ARGS=()
 if [ -f "$CONFIG/addcont/$TITLE" ]; then
@@ -321,6 +326,8 @@ fi
 if ! flock -n 9; then
 	echo "== $(date) $GAME: another game is running" >> "$LOG"
 	[ "$(sed -n 's/^title=//p' "$SHARE/.running-title" 2>/dev/null)" = "$TITLE" ] || ended_by 1 not-started 'Another game runs'
+	next_says 0
+	next_is_over
 	exit 1
 fi
 
@@ -395,10 +402,10 @@ running_is runs
 PLAY_ON=${KYTYPS5_PLAY_ON:-}
 if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
 	PLAY_ON=
-	if [ -f "$NEXT" ] && read -r next_id next_word _ < "$NEXT" && [ "$next_id" = "$TITLE" ]; then
-		case $next_word in screen | headset) next_waits && PLAY_ON=$next_word ;; esac
-		rm -f "$NEXT"
+	if next_says 180 && [ "$next_id" = "$TITLE" ]; then
+		case $next_word in screen | headset) PLAY_ON=$next_word ;; esac
 	fi
+	next_is_over
 fi
 unset KYTYPS5_PLAY_ON
 [ -z "$PLAY_ON" ] || export KYTYPS5_PLAY_ON=$PLAY_ON
@@ -1631,7 +1638,7 @@ end_notice() { # <exit status>
 		# back without it then.
 		local i=0
 		while kill -0 $screen 2>/dev/null && [ $i -lt 140 ]; do
-			next_waits && kill -KILL $screen 2>/dev/null # (a game was started from another device: this gives way)
+			next_says 10 && [ "$next_word" = waits ] && kill -KILL $screen 2>/dev/null # (a start from another device waits for this one to be put away, and says so each second)
 			sleep 0.5
 			i=$((i + 1))
 		done

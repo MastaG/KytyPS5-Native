@@ -163,6 +163,15 @@ void TitleRun::SayNext(const std::string& title, const char* word) const {
 	fs::rename(made, file, ignored);
 }
 
+void TitleRun::NoNext(const std::string& title) const {
+	const auto  file = m_places.runtime / "kytyps5-next-start";
+	std::string next;
+	std::ifstream(file) >> next;
+	if (std::error_code ignored; next == title) {
+		fs::remove(file, ignored);
+	}
+}
+
 RunAnswer TitleRun::Start(const ListedTitle& title, KytyLink::PlayOn on, const KytyLink::TitleId& before, KytyLink::LibraryText& text) {
 	const std::string id = title.id.data();
 	std::error_code   error;
@@ -205,7 +214,7 @@ RunAnswer TitleRun::Start(const ListedTitle& title, KytyLink::PlayOn on, const K
 		}
 	}
 	if (RunProgram(words, COMMAND_MS) != 0) {
-		fs::remove(m_places.runtime / "kytyps5-next-start", error);
+		NoNext(id);
 		Say(text, "Cannot be started");
 		return RunAnswer::Failed;
 	}
@@ -226,6 +235,7 @@ std::optional<KytyLink::TitlesHere::Ended> TitleRun::HasEnded(const KytyLink::Ti
 		Say(how.text, text);
 		if (ours) {
 			m_started.clear();
+			NoNext(id); // (its script has it, or never came)
 		}
 		m_ended.clear();
 		m_asked.clear();
@@ -269,14 +279,9 @@ std::optional<KytyLink::TitlesHere::Ended> TitleRun::HasEnded(const KytyLink::Ti
 
 void TitleRun::EndFromOutside(const KytyLink::TitleId& title, int process, uint64_t now_us) {
 	const std::string id = title.data();
-	std::error_code   ignored;
-	m_ended    = id;
-	m_ended_us = now_us;
-	std::string next;
-	std::ifstream(m_places.runtime / "kytyps5-next-start") >> next;
-	if (next == id) {
-		fs::remove(m_places.runtime / "kytyps5-next-start", ignored);
-	}
+	m_ended              = id;
+	m_ended_us           = now_us;
+	NoNext(id);
 	const auto now = Now();
 	const bool its = now && now->title == id;
 	if (its) { // (its script takes it away)
