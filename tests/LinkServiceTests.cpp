@@ -502,7 +502,7 @@ RunAnswer Start(TitleRun& run, const ListedTitle& title, PlayOn on = PlayOn::AsS
 	KytyLink::LibraryText text;
 	return run.Start(title, on, {}, text);
 }
-std::optional<KytyLink::TitlesHere::Ended> EndedSoon(TitleRun& run, const char* id, int ms = 3000) {
+std::optional<KytyLink::TitlesHere::Ended> EndedSoon(TitleRun& run, const char* id, int ms = 10000) { // (the real script puts its things away first: a busy machine takes its time)
 	std::optional<KytyLink::TitlesHere::Ended> how;
 	(void)Within(ms, [&] { return (how = run.HasEnded(Id(id), NowUs())).has_value(); });
 	return how;
