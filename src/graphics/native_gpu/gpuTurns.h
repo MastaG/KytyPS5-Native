@@ -1,0 +1,39 @@
+// Where the title's graphics work of a frame is cut, so that a job of somebody else's gets a turn on the ring between two parts of it. The kernel picks the
+// next job by its context's priority, but only when one ends, and it hands the ring two at a time: a title whose frame is one job of 24 ms keeps
+// frame generation's pictures waiting for 24 or 48 ms.
+#pragma once
+#include <cstdint>
+#include <utility>
+
+namespace Libs::Graphics::NativeGpu {
+
+// One thread's. The title's work has edges where it can be cut; how many a frame has is learned from the frames before. The title's work is taken ahead of its
+// flips, and these can come in clumps: so it is a mean, and a frame begins anywhere in the work.
+class GpuTurns {
+public:
+	// Called at every edge; `flips`: the title's flips so far. True: cut here, for about `parts` parts a frame, of as many edges each. Below 2 parts, or before
+	// the first frame is over: never.
+	bool Edge(uint32_t parts, uint32_t flips) {
+		if (const uint32_t n = flips - std::exchange(flips_, flips); n != 0) {
+			const float a_frame = static_cast<float>(edges_) / static_cast<float>(n);
+			if (known_ == Known::Frame) mean_ = mean_ == 0 ? a_frame : mean_ + (a_frame - mean_) / 8;
+			known_ = known_ == Known::Nothing ? Known::Flip : Known::Frame; // (it began in the middle of a frame: what was up to the first flip is not a whole one)
+			edges_ = 0;
+		}
+		edges_++;
+		since_++;
+		if (parts < 2 || mean_ == 0 || static_cast<float>(since_) < mean_ / static_cast<float>(parts)) return false;
+		since_ = 0;
+		return true;
+	}
+
+private:
+	enum class Known : uint8_t { Nothing, Flip, Frame };
+
+	Known    known_ = Known::Nothing;
+	uint32_t edges_ = 0, since_ = 0; // since the last flip; since the last cut
+	uint32_t flips_ = 0;
+	float    mean_  = 0;     // edges a frame
+};
+
+} // namespace Libs::Graphics::NativeGpu

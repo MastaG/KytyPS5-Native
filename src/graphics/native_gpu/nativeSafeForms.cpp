@@ -55,6 +55,7 @@ constexpr uint32_t kSetCtxRegIndirect = 0x9F;
 
 constexpr uint32_t kSetBase           = 0x11;
 constexpr uint32_t kIndexBufferSize   = 0x13;
+constexpr uint32_t kSetPredication    = 0x20;
 constexpr uint32_t kCondExec          = 0x22;
 constexpr uint32_t kIndexBase         = 0x26;
 constexpr uint32_t kNumInstances      = 0x2F;
@@ -428,7 +429,9 @@ public:
 	bool GoOn() {
 		while (!m_stack.empty()) {
 			Step<kWatch>();
-			if (std::exchange(m_edge, false) && m_opt.part && PlanOpen() && !m_cond_active && PartHolds() && m_opt.part()) {
+			const bool edge = std::exchange(m_edge, false), cut = std::exchange(m_cut, false);
+			if ((edge || cut) && (m_opt.part || m_opt.turn) && PlanOpen() && !m_cond_active && PartHolds() &&
+			    ((m_opt.turn && !m_predicated && m_opt.turn()) || (edge && m_opt.part && m_opt.part()))) {
 				PlanFinish();
 				return true;
 			}
@@ -449,7 +452,7 @@ public:
 		m_res.Clear();
 		m_res.plan.built = true;
 		m_nop_bodies.clear();
-		m_edge = false;
+		m_edge = m_cut = false;
 		for (Frame& f: m_stack) {
 			if (f.w.own.empty() && f.w.n != 0) {
 				if (const uint32_t* at = m_opt.view ? m_opt.view(f.va, f.w.n) : nullptr; at != nullptr) {
@@ -1201,6 +1204,11 @@ private:
 			m_res.dwords += len;
 			return;
 		}
+		if (const size_t n = ((h >> 16u) & 0x3fffu) + 1u; Op(h) == kSetPredication && n >= 2u && p + n < f.w.size()) { // as TranslateChunks reads it: PRED_OP 0 clears
+			constexpr uint32_t kFlagsMask = 0x00071100u;
+			const uint32_t     first = f.w[p + 1u], flags = n >= 3u && (first & ~kFlagsMask) == 0 && f.w[p + 3u] <= 0xffffu ? first : f.w[p + 2u] & kFlagsMask;
+			m_predicated = ((flags >> 16u) & 7u) != 0;
+		}
 		if ((h & 0x3fffff00u) == 0x3fff1000u) { // the one-dword NOP
 			PlanAsIs(va, 1);
 			f.pos++;
@@ -1702,6 +1710,7 @@ private:
 
 	void Cut(const PlanItem& c) {
 		auto& items = m_plan->items;
+		m_cut       = c.kind != Item::Context; // (the push of a state goes with its pop)
 		m_gated     = m_gated || c.kind == Item::GateWait || c.kind == Item::GateLod;
 		// CONTEXT_CONTROL and the CLEAR_STATE push or pop right after it are one cut (libSceAgc writes them as a pair).
 		if (c.kind == Item::Context && c.op == kClearState && !c.cond && !items.empty()) {
@@ -2680,6 +2689,8 @@ private:
 	uint64_t                     m_push_va     = 0;
 	bool                         m_gated       = false; // a gate in the plan (Cut)
 	bool                         m_edge        = false; // the last step entered or left an IB or a chain (Go)
+	bool                         m_cut         = false; // ... or cut the plan
+	bool                         m_predicated  = false; // the walk is in a SET_PREDICATION's range
 	std::vector<BufferScan::Tail> m_from;               // BufferScan::From
 	uint64_t                     m_packet_va   = 0; // the packet being walked (GpuWrite::va)
 	// The plan.

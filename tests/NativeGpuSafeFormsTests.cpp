@@ -1334,14 +1334,14 @@ void TestPlanParts() {
 		seed = seed * 1664525u + 1013904223u;
 		return (seed >> 8u) % n;
 	};
-	uint32_t parts = 0;
+	uint32_t parts = 0, jobs = 0, under = 0;
 	for (int round = 0; round < 300; round++) {
 		PlanScan   whole;
 		const auto body = [&](uint32_t count, bool calls) {
 			std::vector<uint32_t> w;
 			for (uint32_t i = 0; i < count; i++) {
 				std::vector<uint32_t> p;
-				switch (rnd(calls ? 12 : 8)) {
+				switch (rnd(calls ? 13 : 9)) {
 					case 0: p = {Pkt3(0x76, 2), 0x216, rnd(9)}; break;
 					case 1: p = WriteData(kLabel + 4ull * rnd(4), 1); break;
 					case 2: p = Wait(kLabel + 4ull * rnd(4), 3, 1); break;
@@ -1350,6 +1350,18 @@ void TestPlanParts() {
 					case 5: p = {Pkt3(0x79, 2), 0x242, rnd(9)}; break;
 					case 6: p = {Pkt3(0x22, 4), Lo(kLabel), Hi(kLabel), 0, 3, Pkt3(0x76, 2), 0x216, 5}; break;
 					case 7: p = {Pkt3(0x2D, 2), 3, 2}; break;
+					case 8: { // draws under a predicate, with a cut in between
+						p              = {Pkt3(0x20, 3), (1u + rnd(2)) << 16u, 0, 16, Pkt3(0x2D, 2), 3, 2};
+						const auto cut = WriteData(kLabel + 4ull * rnd(4), 1), wait = Wait(kLabel + 4ull * rnd(4), 3, 1);
+						p.insert(p.end(), cut.begin(), cut.end());
+						p.insert(p.end(), wait.begin(), wait.end());
+						if (calls) { // the CP enters and leaves an IB there: a job could end
+							const uint64_t ib = kIb + 0x10000ull * rnd(8);
+							for (const uint32_t w2: {Pkt3(0x3F, 3), Lo(ib), Hi(ib), static_cast<uint32_t>(whole.mem.blocks[ib].size()) | (1u << 23u)}) p.push_back(w2);
+						}
+						for (const uint32_t w2: {Pkt3(0x2D, 2), 3u, 2u, Pkt3(0x20, 3), 0u, 0u, 0u}) p.push_back(w2);
+						break;
+					}
 					default: {
 						const uint64_t ib = kIb + 0x10000ull * rnd(8);
 						p = {Pkt3(0x3F, 3), Lo(ib), Hi(ib), static_cast<uint32_t>(whole.mem.blocks[ib].size()) | (1u << 23u)};
@@ -1371,7 +1383,21 @@ void TestPlanParts() {
 		const SF::Plan& want = whole.P();
 
 		SF::Options opt = whole.opt;
+		bool turned     = false;
 		opt.part        = [&] { return rnd(3) == 0; };
+		if (round % 2 != 0) opt.turn = [&] { return turned = rnd(3) == 0; }; // (a job ends there)
+		bool       predicated = false; // whether the packets so far leave a predicate set
+		const auto follow     = [&](const SF::Plan& p) {
+			for (const SF::PlanItem& i: p.items) {
+				for (uint64_t va = i.va; i.kind == K::Segment && va < i.va + 4ull * i.dw;) {
+					const bool      here = va >= kTop && va < kTop + 4ull * top.size();
+					const uint32_t* w    = here ? top.data() + (va - kTop) / 4 : whole.mem.View(va, 1);
+					if (w == nullptr) break;
+					if (((w[0] >> 8u) & 0xffu) == 0x20u) predicated = w[1] != 0;
+					va += 4ull * (((w[0] >> 16u) & 0x3fffu) + 2u);
+				}
+			}
+		};
 		SF::BufferScan scan;
 		std::vector<std::pair<uint64_t, uint32_t>> got_items, want_items; // a segment by its dwords, a cut whole
 		std::vector<std::array<uint32_t, 3>>       got_regs, want_regs;
@@ -1409,13 +1435,19 @@ void TestPlanParts() {
 				break;
 			}
 			parts++;
+			follow(scan.Result().plan);
+			if (std::exchange(turned, false)) {
+				jobs++;
+				under += predicated ? 1u : 0u;
+			}
 			more = scan.Next();
 		}
 		Check(got_items == want_items && got_regs == want_regs && got_waits == want_waits && got_forms == want_forms &&
 		          scan.Result().plan.slot_pushed == want.slot_pushed,
 		      "parts: what they plan is what the whole does");
 	}
-	Check(parts > 300, "parts: buffers were taken in parts");
+	Check(parts > 300 && jobs > 100, "parts: buffers were taken in parts");
+	Check(under == 0, "parts: no job ends under a predicate");
 }
 
 // The rest of a buffer (BufferScan::From, FlattenTails, AdvanceTails): from any packet on, and from where a part begins,

@@ -86,7 +86,7 @@ public:
 	// watch (ours): SafeForms::Options::watch; it outlives the buffer's last part.
 	void Scan(std::span<const uint32_t> buf, bool acb, bool agr, const ReadFn& read, uint64_t stop_va = 0, const MappedFn& gpu_mapped = {},
 	          const ViewFn& guest_view = {}, const HookFn* hook = nullptr, std::function<bool()> part = {},
-	          SafeForms::TargetWatch* watch = nullptr) {
+	          SafeForms::TargetWatch* watch = nullptr, std::function<bool()> turn = {}) {
 		if (buf.empty()) {
 			return;
 		}
@@ -187,6 +187,7 @@ public:
 			};
 			m_part_fn   = std::move(part);
 			opt.part    = [this] { return m_part_fn && m_part_fn(); };
+			opt.turn    = std::move(turn); // (SafeForms::Options::turn)
 			m_part_open = m_parts.Begin(va, static_cast<uint32_t>(buf.size()), std::move(opt));
 			m_res       = m_parts.Result();
 			if (!m_part_open) {

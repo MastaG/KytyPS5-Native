@@ -1,4 +1,5 @@
 #include "graphics/native_gpu/busyTime.h"
+#include "graphics/native_gpu/gpuTurns.h"
 #include "graphics/native_gpu/ringPoints.h"
 
 #include <array>
@@ -104,6 +105,26 @@ int main() {
 		busy.Begin(21);
 		busy.End(22);
 		Check(busy.Total(30) == 5, "and again");
+	}
+	{ // a title's frame of 180 edges is cut into about eight parts, wherever its flips come; and never when it is not wanted
+		Libs::Graphics::NativeGpu::GpuTurns turns;
+		uint32_t                            flips = 5;
+		const auto                          work  = [&](uint32_t parts, int edges) {
+            int cuts = 0;
+            for (int i = 0; i < edges; i++) cuts += turns.Edge(parts, flips) ? 1 : 0;
+            flips++;
+            return cuts;
+		};
+		Check(work(8, 70) == 0 && work(8, 180) == 0, "nothing is known before a whole frame is over");
+		int cuts = 0;
+		for (int i = 0; i < 100; i++) cuts += work(8, 180);
+		Check(cuts >= 780 && cuts <= 820, "a frame has about as many parts as wanted");
+		cuts = 0;
+		for (int i = 0; i < 100; i++) cuts += work(8, 60) + work(8, 60) + work(8, 420); // (flips in a clump: the same work)
+		Check(cuts >= 2100 && cuts <= 2700, "also when the flips come unevenly");
+		Check(work(0, 180) == 0 && work(1, 180) == 0, "a frame that is not to be cut is not");
+		flips += 3; // (work of four frames at once)
+		Check(work(8, 720) <= 40, "flips that come together count each");
 	}
 	std::puts("NativeGpuRingPointsTests: passed");
 	return 0;
