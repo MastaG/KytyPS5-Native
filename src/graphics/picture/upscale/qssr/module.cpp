@@ -1,0 +1,229 @@
+#include "graphics/picture/upscale/qssr/module.h"
+
+#include <algorithm>
+#include <bit>
+#include <bitset>
+#include <cstdio>
+#include <cstring>
+#include <span>
+#include <utility>
+
+#include "common/abi.h"
+#include "common/alignment.h"
+#include "common/fpEnv.h"
+#include "common/platform/sysDbg.h"
+#include "graphics/picture/upscale/qssr/importTable.h"
+#include "kernel/memory.h"
+#include "libs/mfsr2Parameters.h"
+
+namespace Picture::Upscale::Qssr {
+namespace {
+namespace Memory = Libs::LibKernel::Memory;
+using Libs::LibPsml::Mfsr2::ContextParameters;
+
+// Of the library's exports, the plain calls; they are called as the game that brings it calls them.
+constexpr const char* kInit        = "qK6Ll0jePDs";
+constexpr const char* kContextSize = "+f2lu7RLR8w";
+constexpr const char* kCreate      = "TYJO30eBgDU";
+constexpr const char* kRelease     = "SRRwSchoJ8Q";
+
+constexpr uint64_t kStackNeeded  = 256u << 10; // (the size query takes about 44 KiB)
+constexpr uint64_t kMostContext  = 1ull << 30; // an answer above it is none: the memory that contexts come from ends there
+constexpr Size     kLargest      = {3840, 2160};
+constexpr uint32_t kSideMultiple = 8, kColorSpaces = 2;
+
+// The settings under which the title's code runs, for as long as this lives.
+class GuestNumbers {
+public:
+	GuestNumbers() { Common::WriteFpEnv(Common::GuestFpEnv); }
+	~GuestNumbers() { Common::WriteFpEnv(before_); }
+	GuestNumbers(const GuestNumbers&)            = delete;
+	GuestNumbers& operator=(const GuestNumbers&) = delete;
+
+private:
+	const Common::FpEnv before_ = Common::ReadFpEnv();
+};
+
+// Why the library cannot be called on this thread; empty: it can.
+std::string StackTrouble() {
+	const uint64_t end = SysStackUsage().reserved_addr; // of the host's stack: on a guest's own, `here` is not in it
+	const auto     here = reinterpret_cast<uint64_t>(__builtin_frame_address(0));
+	return end != 0 && here > end && here - end >= kStackNeeded ? "" : "this thread has too little stack for it";
+}
+
+std::string Code(int code) {
+	char text[16];
+	std::snprintf(text, sizeof(text), "0x%x", static_cast<uint32_t>(code));
+	return text;
+}
+// What the library's answer means.
+std::string Meaning(int code) {
+	const char* what = nullptr;
+	switch (static_cast<uint32_t>(code)) {
+		case 0x8a8a0001u: what = "it was not started"; break;
+		case 0x8a8a0003u: what = "it does not know this profile"; break;
+		case 0x8a8a0008u: what = "it has too little room"; break;
+		case 0x8a8a000du: what = "a value is out of its range"; break;
+		case 0x8a8a0013u: what = "it cannot make a picture of this size"; break;
+		case 0x8a8a0016u: what = "it does not work in PS5 Pro mode"; break;
+		default: break;
+	}
+	return what != nullptr ? std::string(what) + " (" + Code(code) + ")" : "it answered " + Code(code);
+}
+std::string Joined(const std::vector<std::string>& parts) {
+	std::string all;
+	for (const std::string& p: parts) all += (all.empty() ? "" : "; ") + p;
+	return all;
+}
+
+ContextParameters ParametersOf(Size output, uint32_t color_space, uint32_t profile) {
+	ContextParameters p {};
+	p.profile     = profile;
+	p.width       = static_cast<uint16_t>(output.w);
+	p.height      = static_cast<uint16_t>(output.h);
+	p.color_space = color_space;
+	return p;
+}
+
+using Bytes = std::span<const uint8_t>;
+
+// Pieces from all over the weights, and how many of them are somewhere in `where`. The library may write some in another order or scaled, so not every piece of
+// a copy is found; of what is no copy none is.
+WeightsLook Look(Bytes weights, Bytes where) {
+	constexpr size_t kPieces = 32, kBytes = 64;
+	WeightsLook      look;
+	for (size_t i = 0; i < kPieces && weights.size() >= kPieces * kBytes; i++) {
+		const Bytes      piece = weights.subspan(weights.size() / kPieces * i, kBytes);
+		std::bitset<256> values;
+		for (const uint8_t b: piece) values.set(b);
+		if (values.count() < 16) continue; // (zeros, say, are everywhere)
+		look.pieces++;
+		if (memmem(where.data(), where.size(), piece.data(), piece.size()) != nullptr) look.found++;
+	}
+	if (look.pieces == 0) look.error = "Kyty's table names no weights in it";
+	return look;
+}
+
+} // namespace
+
+Module::Loaded Module::Load(const CheckedLibrary& library, const Loader::SymbolDatabase& kyty) {
+	const auto&              may_lack = library.build.may_stay_unanswered;
+	std::vector<std::string> unanswered;
+	const auto               answer = [&](const Loader::PrivateModule::Import& import) -> uint64_t {
+		if (import.type == Loader::SymbolType::Func) {
+			if (const uint64_t own = OwnAnswer(import.code); own != 0) return own;
+		}
+		// By its code alone, which is made of its name: Kyty has the graphics functions under other library names than the console.
+		if (const auto* known = kyty.FindByNid(import.code, import.type); known != nullptr && known->vaddr != 0) return known->vaddr;
+		if (import.type != Loader::SymbolType::Func || std::find(may_lack.begin(), may_lack.end(), import.code) == may_lack.end()) return 0;
+		unanswered.push_back(import.code);
+		return StandIn();
+	};
+	auto code = Loader::PrivateModule::Load(library.bytes, "qssr", answer);
+	if (code.module == nullptr) return {nullptr, std::move(code.error), {}};
+	std::unique_ptr<Module> module(new Module(std::move(code.module), library.build.weights_at, library.build.weights_bytes));
+	if (std::string wrong = module->Begin(library.build.build_text); !wrong.empty()) return {nullptr, std::move(wrong), {}};
+	return {std::move(module), {}, std::move(unanswered)};
+}
+
+// After a failure the module is not started a second time but loaded anew: an init whose set-up was refused would wait forever for the first one's end.
+std::string Module::Begin(const std::string& build) {
+	init_         = code_->Function(kInit);
+	context_size_ = code_->Function(kContextSize);
+	create_       = code_->Function(kCreate);
+	release_      = code_->Function(kRelease);
+	if (init_ == 0 || context_size_ == 0 || create_ == 0 || release_ == 0) return "it lacks one of the functions that Kyty calls";
+	if (std::string wrong = StackTrouble(); !wrong.empty()) return wrong;
+	answered_ = AnswerFor(*code_);
+	if (!answered_) return "it is loaded already";
+
+	int started = 0, ready = 0;
+	{
+		const GuestNumbers numbers;
+		started = code_->Start();
+		if (started == 0) ready = reinterpret_cast<KYTY_SYSV_ABI int (*)()>(init_)();
+	}
+	const ImportNotes notes = TakeNotes();
+	// First what was refused: init says that all is well even when its set-up has failed.
+	if (!notes.trouble.empty()) return Joined(notes.trouble);
+	if (started != 0) return "its start function answered " + Code(started);
+	if (ready != 0) return Meaning(ready);
+
+	std::string rights;
+	for (const Protection& p: notes.protections) {
+		char text[80];
+		std::snprintf(text, sizeof(text), "%s\"0x%llx+0x%llx:0x%x\"", rights.empty() ? "" : ",", static_cast<unsigned long long>(p.offset),
+		              static_cast<unsigned long long>(p.size), static_cast<uint32_t>(p.rights));
+		rights += text;
+	}
+	LogJson("{\"event\":\"qssr_loaded\",\"build\":\"%s\",\"base\":\"0x%llx\",\"bytes\":%llu,\"rights_changed\":[%s]}", build.c_str(),
+	        static_cast<unsigned long long>(code_->Base()), static_cast<unsigned long long>(code_->Size()), rights.c_str());
+	return {};
+}
+
+Module::~Module() {
+	if (answered_) AnswerNobody();
+}
+
+ContextNeed Module::AskContextNeed(Size output, uint32_t color_space, uint32_t profile) const {
+	const auto refused = [](std::string why) { return ContextNeed {.error = std::move(why)}; };
+	if (output.w == 0 || output.h == 0 || output.w > kLargest.w || output.h > kLargest.h || output.w % kSideMultiple != 0 || output.h % kSideMultiple != 0) {
+		return refused("it cannot make a picture of this size");
+	}
+	if (color_space >= kColorSpaces || profile != 0) return refused("there is no such color space or profile");
+	if (std::string wrong = StackTrouble(); !wrong.empty()) return refused(std::move(wrong));
+
+	const ContextParameters           parameters = ParametersOf(output, color_space, profile);
+	Libs::LibPsml::MemoryRequirements need {};
+	int                               code = 0;
+	{
+		using Function = KYTY_SYSV_ABI int (*)(Libs::LibPsml::MemoryRequirements*, const ContextParameters*);
+		const GuestNumbers numbers;
+		code = reinterpret_cast<Function>(context_size_)(&need, &parameters);
+	}
+	if (const ImportNotes notes = TakeNotes(); !notes.trouble.empty()) return refused(Joined(notes.trouble));
+	if (code != 0) return refused(Meaning(code));
+	if (need.block_count != 1 || need.block_size == 0 || need.block_size > kMostContext || need.alignment > kMostContext ||
+	    !std::has_single_bit(need.alignment)) {
+		return refused("its answer about the memory of a context makes no sense");
+	}
+	return {need.block_size, need.alignment, {}};
+}
+
+WeightsLook Module::LookForWeights(Size output, uint32_t color_space, uint32_t profile) const {
+	const auto        none = [](std::string why) { return WeightsLook {.error = std::move(why)}; };
+	const ContextNeed need = AskContextNeed(output, color_space, profile); // (looks at the sizes and at this thread's stack as well)
+	if (!need.error.empty()) return none(need.error);
+	if (weights_at_ > code_->Size() || weights_bytes_ > code_->Size() - weights_at_) return none("Kyty's table names weights outside of it");
+
+	const uint64_t memory = Memory::AllocateRuntimeMemory(0, need.bytes + need.alignment, Common::VirtualMemory::Mode::ReadWrite, "qssr context");
+	if (memory == 0) return none("there is no room for a context of " + std::to_string(need.bytes) + " bytes");
+	const uint64_t                         block   = Common::AlignUp(memory, need.alignment);
+	const Libs::LibPsml::DirectMemoryBlock given   = {0, need.bytes}; // (where it is in direct memory: nowhere, the mapping gets the block)
+	ContextParameters                      asked   = ParametersOf(output, color_space, profile);
+	void*                                  context = nullptr;
+	WeightsLook                            look;
+	int                                    made = 0, gone = 0;
+	asked.blocks      = &given;
+	asked.block_count = 1;
+	LendBlock(block, need.bytes);
+	{
+		const GuestNumbers numbers;
+		made = reinterpret_cast<KYTY_SYSV_ABI int (*)(void**, const ContextParameters*)>(create_)(&context, &asked);
+	}
+	if (made == 0) {
+		look = Look({reinterpret_cast<const uint8_t*>(code_->Base() + weights_at_), weights_bytes_}, {reinterpret_cast<const uint8_t*>(block), need.bytes});
+		const GuestNumbers numbers;
+		gone = reinterpret_cast<KYTY_SYSV_ABI int (*)(void*)>(release_)(context);
+	}
+	const bool given_back = TakeBlockBack();
+	const bool freed      = Memory::FreeGuestMemory(memory, need.bytes + need.alignment);
+	if (const ImportNotes notes = TakeNotes(); !notes.trouble.empty()) return none(Joined(notes.trouble));
+	if (made != 0) return none("it made no context: " + Meaning(made));
+	if (gone != 0) return none("it did not let go of the context: " + Meaning(gone));
+	if (!given_back) return none("it did not give back the memory of the context");
+	if (!freed) return none("the memory of the context could not be given back to the system");
+	return look;
+}
+
+} // namespace Picture::Upscale::Qssr

@@ -198,6 +198,7 @@ private:
 		std::thread([this] { Sample(); }).detach();
 	}
 
+public: // (the GPU's clock, for others that log it beside a time)
 	static bool ReadFile(int fd, char* text, size_t size) {
 		const ssize_t n = fd >= 0 ? ::pread(fd, text, size - 1, 0) : -1;
 		text[n > 0 ? n : 0] = 0;
@@ -229,6 +230,7 @@ private:
 		return fd;
 	}
 
+private:
 	void ListTasks() {
 		for (auto& [tid, t]: m_tasks) {
 			t.seen = false;
