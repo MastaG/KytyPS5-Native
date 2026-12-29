@@ -40,6 +40,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <atomic>
@@ -1909,6 +1910,12 @@ struct Submission {
 	uint32_t                                 id        = 0;
 	double                                   submitted = 0;
 	uint32_t                                 priority  = 0;
+	// KYTY_APR_LATE: the title thread that submitted it (0: not a listed one), when, and when to look at it next.
+	size_t submitter = 0;
+	double since     = 0;
+	double look_at   = 0;
+	bool   late      = false; // it runs at its place in the queue, before the submissions ahead of it are done
+	bool   ended     = false; // complete before it reached the head: the queue only drops it there
 
 	// Reads issued ahead of the cursor's position and not yet done, by command index.
 	struct ReadState {
@@ -2201,12 +2208,252 @@ public:
 				}
 			}
 		}
+		NoteListed(submission);
 		m_queues[priority].push_back(std::move(submission));
 		Wake();
 	}
 
+	// KYTY_APR_LATE=<thread>[,<thread>...][:<ms>] ('_' stands for a space; unset: off; 8 ms by default): a small read of
+	// a listed title thread that is still waiting behind other submissions after that time runs at once, at its place in
+	// the queue. An open-world title's video player reads its files 128 KiB at a time, one read in flight, in the queue
+	// of the world streaming (both priority 1), and holds the player's lock meanwhile: measured on a BC-250, a read that
+	// takes 0.1-4 ms waited up to 1.4 s behind that queue, and a game job that then needed the lock stopped the whole
+	// frame (143-237 ms). The PS5's SSD empties the queue faster.
+	// Nothing moves: no second queue, and a read the queue gets to in time runs as without the option. What runs late is
+	// a submission of reads and completion writes only, 1 MiB at most, that touches nothing a submission numbered below
+	// it reads into, writes or waits on, with no submission of the same thread before it (MayRunLate). It keeps its
+	// number, so its order against the AMM engine's maps (g_queue_order) is unchanged, and the submissions behind it
+	// see its reads and writes where they are (Conflicts). Needs KYTY_APR_LOOKAHEAD, on by default.
+	struct LateOption {
+		std::vector<std::string> threads;
+		double                   after = 0.008;
+	};
+	static const LateOption& Late() {
+		static const LateOption option = [] {
+			LateOption       o;
+			const char*      v    = std::getenv("KYTY_APR_LATE");
+			std::string_view left = v != nullptr ? v : "";
+			if (const size_t colon = left.rfind(':'); colon != std::string_view::npos) {
+				o.after = std::clamp(std::atof(std::string(left.substr(colon + 1)).c_str()), 0.0, 1000.0) / 1000.0;
+				left    = left.substr(0, colon);
+			}
+			while (!left.empty()) {
+				const size_t end = std::min(left.find(','), left.size());
+				if (end != 0) {
+					o.threads.emplace_back(left.substr(0, end));
+					std::replace(o.threads.back().begin(), o.threads.back().end(), '_', ' ');
+				}
+				left.remove_prefix(std::min(end + 1, left.size()));
+			}
+			if (AprLookahead() == 0) {
+				o.threads.clear();
+			}
+			if (!o.threads.empty()) {
+				std::fprintf(stderr, "apr late: small reads of %zu title thread(s) wait %.1f ms at most behind the others (KYTY_APR_LATE)\n",
+				             o.threads.size(), o.after * 1000.0);
+			}
+			return o;
+		}();
+		return option;
+	}
+
 private:
 	static constexpr size_t kNone = std::numeric_limits<size_t>::max();
+	struct Piece;
+
+	// Under m_mutex, on the submitting thread: marks a submission of a listed thread.
+	void NoteListed([[maybe_unused]] Submission& s) {
+#if KYTY_PLATFORM != KYTY_PLATFORM_WINDOWS
+		if (m_engine != Engine::Apr || Late().threads.empty()) {
+			return;
+		}
+		const auto& threads  = Late().threads;
+		char        name[32] = "";
+		pthread_getname_np(pthread_self(), name, sizeof(name));
+		if (std::find(threads.begin(), threads.end(), name) == threads.end()) {
+			return;
+		}
+		s.submitter = std::hash<std::thread::id> {}(std::this_thread::get_id()) | 1u;
+		s.since     = NowSeconds();
+		s.look_at   = s.since + Late().after;
+		m_listed++;
+#endif
+	}
+
+	// What a command writes in the title's memory, [first, end); {0, 0}: nothing.
+	static std::pair<uint64_t, uint64_t> Written(const CommandBufferState::Command& c) {
+		if (const auto* r = std::get_if<CommandBufferState::ReadFileCommand>(&c.data)) {
+			return {r->destination, r->destination + r->size};
+		}
+		if (const auto* w = std::get_if<CommandBufferState::WriteAddressCommand>(&c.data)) {
+			return {w->address, w->address + 8};
+		}
+		return {0, 0};
+	}
+
+	// Under m_mutex: whether `s`, which the lookahead may have begun to read, may run before the submissions numbered below it are done.
+	bool MayRunLate(const Submission& s) {
+		if (s.error_index != kNone) {
+			return false;
+		}
+		constexpr uint64_t kMaxBytes = 1024 * 1024;
+		uint64_t           bytes     = 0;
+		for (const auto& c: s.commands) {
+			if (const auto* r = std::get_if<CommandBufferState::ReadFileCommand>(&c.data)) {
+				// A read that would fail, or that a map submitted before holds, stays with the ordinary path.
+				if (r->size == 0 || r->size > kMaxBytes || AprShared::TryGetHostFile(r->file_id) == nullptr ||
+				    !AprShared::IsValidGuestRange(r->destination, r->size, true) ||
+				    (QueueOrderOn() && g_queue_order.MapperHolds(s.seq, r->destination, r->destination + r->size) != 0)) {
+					return false;
+				}
+				bytes += r->size;
+			} else if (!std::holds_alternative<CommandBufferState::WriteAddressCommand>(c.data) &&
+			           !std::holds_alternative<CommandBufferState::KernelEventCommand>(c.data)) {
+				return false; // a wait, a counter or a map: its place in the queue may matter to others
+			}
+		}
+		if (bytes == 0 || bytes > kMaxBytes) {
+			return false;
+		}
+		for (size_t x = 0; x < s.commands.size(); x++) { // it issues all at once: its own commands must not overlap
+			const auto a = Written(s.commands[x]);
+			for (size_t y = x + 1; y < s.commands.size(); y++) {
+				const auto b = Written(s.commands[y]);
+				if (a.first < b.second && b.first < a.second) {
+					return false;
+				}
+			}
+		}
+		const auto touches = [&s](uint64_t first, uint64_t end) {
+			return std::any_of(s.commands.begin(), s.commands.end(), [&](const auto& c) {
+				const auto w = Written(c);
+				return first < w.second && w.first < end;
+			});
+		};
+		for (const auto& q: m_queues) {
+			for (const Submission& o: q) {
+				if (&o == &s) {
+					break; // what is behind it in its queue follows it
+				}
+				if (o.ended || (o.seq >= s.seq && o.priority != s.priority)) {
+					continue;
+				}
+				if (o.submitter == s.submitter) {
+					return false;
+				}
+				for (const auto& c: o.commands) {
+					const auto  w    = Written(c);
+					const auto* wait = std::get_if<CommandBufferState::WaitCommand>(&c.data);
+					if (touches(w.first, w.second) || (wait != nullptr && !wait->is_counter && touches(wait->source, wait->source + 8))) {
+						return false;
+					}
+				}
+			}
+		}
+		return true;
+	}
+
+	// Under m_mutex: moves on the listed submissions that waited too long behind others. As Advance: returns the one
+	// whose command is ready to run, or nullptr. `next` gets the time at which to look again.
+	Submission* AdvanceLate(double* next) {
+		const double now = NowSeconds();
+		for (size_t p = 0; p < m_queues.size(); p++) {
+			auto& q = m_queues[p];
+			for (size_t k = 1; k < q.size(); k++) { // the head runs as usual, also when it started late
+				Submission& s = q[k];
+				if (s.submitter == 0 || s.ended || s.busy) {
+					continue;
+				}
+				if (!s.late) {
+					if (now >= s.look_at) {
+						s.late = MayRunLate(s);
+						if (!s.late) {
+							s.look_at = now + 0.002;
+						}
+					}
+					if (!s.late) {
+						*next = std::min(*next, s.look_at);
+						continue;
+					}
+					IssueLate(s, m_pieces[p]);
+				}
+				while (s.cursor < s.commands.size() && s.cursor < s.error_index && IsRead(s, s.cursor) && !InFlight(s, s.cursor)) {
+					s.cursor++;
+				}
+				std::erase_if(s.writes, [&](size_t x) { return x < s.cursor; });
+				const bool failed = s.error_index != kNone && s.cursor >= s.error_index;
+				if (failed || s.cursor == s.commands.size()) {
+					if (!s.in_flight.empty()) {
+						continue; // reads already issued finish first
+					}
+					if (EndWaitsForMaps(s)) {
+						s.busy    = true;
+						s.landing = true;
+						return &s;
+					}
+					Complete(s, failed ? s.error : OK, failed ? static_cast<uint32_t>(s.commands[s.error_index].record_offset) : 0);
+					s.ended = true;
+					continue;
+				}
+				if (!IsRead(s, s.cursor)) {
+					s.busy = true;
+					return &s;
+				}
+			}
+		}
+		return nullptr;
+	}
+
+	// Under m_mutex: issues the reads of `s` not issued yet; all its pieces go ahead of the others of its priority.
+	void IssueLate(Submission& s, std::deque<Piece>& pieces) {
+		m_late++;
+		s.reads.resize(s.commands.size());
+		std::vector<Piece> mine;
+		std::copy_if(pieces.begin(), pieces.end(), std::back_inserter(mine), [&s](const Piece& piece) { return piece.s == &s; });
+		std::erase_if(pieces, [&s](const Piece& piece) { return piece.s == &s; });
+		for (size_t i = std::max(s.issue, s.cursor); i < s.commands.size(); i++) {
+			if (!IsRead(s, i)) {
+				if (std::holds_alternative<CommandBufferState::WriteAddressCommand>(s.commands[i].data)) {
+					s.writes.push_back(i);
+				}
+				continue;
+			}
+			const auto& r     = Read(s, i);
+			auto&       state = s.reads[i];
+			state.host_file   = AprShared::TryGetHostFile(r.file_id);
+			const double queued = !LogStreamingTiming() ? 0.0 : NowSeconds();
+			for (uint64_t at = 0; at < r.size;) {
+				const uint64_t next = std::min(r.size, (r.file_offset + at) / kPiece * kPiece + kPiece - r.file_offset);
+				mine.push_back({&s, i, at, next - at, queued, g_maps_made.load(std::memory_order_acquire)});
+				state.pieces_left++;
+				at = next;
+			}
+			s.in_flight.push_back(i);
+			s.pending_bytes += r.size;
+		}
+		s.issue = s.commands.size();
+		pieces.insert(pieces.begin(), mine.begin(), mine.end());
+		Wake();
+	}
+
+	// Under m_mutex: a listed submission ends. The submissions of one thread must end in the order it made them, in each
+	// priority: counted, and said at once when one does not.
+	void NoteListedEnd(const Submission& s) {
+		m_listed--;
+		m_listed_ended++;
+		const double now = NowSeconds();
+		m_listed_max     = std::max(m_listed_max, now - s.since);
+		auto&      last  = m_listed_last[s.submitter * 8 + s.priority];
+		const bool wrong = s.seq < last;
+		m_listed_wrong += wrong ? 1 : 0;
+		last = std::max(last, s.seq);
+		if (m_listed_ended % 200 == 0 || (m_listed_ended < 200 && (m_listed_ended & (m_listed_ended - 1)) == 0) || (wrong && m_listed_wrong <= 20)) {
+			std::fprintf(stderr, "apr late: %llu submissions of the listed threads ended, %llu ran late, %llu out of order, longest %.1f ms\n",
+			             (unsigned long long)m_listed_ended, (unsigned long long)m_late, (unsigned long long)m_listed_wrong,
+			             m_listed_max * 1000.0);
+			m_listed_max = 0;
+		}
+	}
 
 	struct Piece {
 		Submission* s;
@@ -2352,6 +2599,9 @@ private:
 
 	void Complete(Submission& submission, int result, uint32_t error_offset) {
 		g_queue_order.Done(Mapper(), submission.seq);
+		if (submission.submitter != 0) {
+			NoteListedEnd(submission);
+		}
 		if (LibKernel::Memory::AmmTraceOn()) [[unlikely]] {
 			// KYTY_AMM_TRACE_FILE: the end of a command buffer that held map commands, after the lines of those commands.
 			uint64_t maps = 0;
@@ -2679,6 +2929,10 @@ private:
 		size_t inline_waits = 0;
 		while (!q.empty()) {
 			Submission& s = q.front();
+			if (s.ended) {
+				q.pop_front(); // KYTY_APR_LATE: complete already
+				continue;
+			}
 			DiagStage(s, s.busy ? 3 : 0);
 			IssueAhead(q, 0, pieces);
 			if (s.busy) {
@@ -2811,6 +3065,10 @@ private:
 			const uint64_t seen    = m_events.load(std::memory_order_acquire); // before the scan: a wake during it counts
 			bool           waiting = false;
 			Submission*    barrier = nullptr;
+			double         look    = std::numeric_limits<double>::max(); // KYTY_APR_LATE: when a waiting read becomes late
+			if (m_listed != 0) {
+				barrier = AdvanceLate(&look);
+			}
 			for (size_t p = 0; p < m_queues.size() && barrier == nullptr; p++) {
 				barrier = Advance(m_queues[p], m_pieces[p], &waiting);
 			}
@@ -3037,6 +3295,9 @@ private:
 					m_poll_sleepers++;
 					m_poll_cv.wait(lock, [&] { return moved() || !m_polling; });
 					m_poll_sleepers--;
+				} else if (look != std::numeric_limits<double>::max()) {
+					HandPoll();
+					m_cv.wait_for(lock, std::chrono::duration<double>(std::clamp(look - NowSeconds(), 0.0001, 1.0)), moved);
 				} else {
 					HandPoll();
 					m_cv.wait(lock);
@@ -3162,6 +3423,11 @@ private:
 	bool                                m_polling       = false;     // under m_mutex: a worker polls for a wait
 	uint32_t                            m_poll_sleepers = 0;         // under m_mutex: waiting workers on m_poll_cv
 	std::vector<std::deque<Submission>> m_queues;
+	// KYTY_APR_LATE, under m_mutex: the listed threads' submissions not ended, ended, run late, ended out of order; the
+	// longest since the last line; per thread and priority, the highest submit number that ended.
+	uint64_t                             m_listed = 0, m_listed_ended = 0, m_late = 0, m_listed_wrong = 0;
+	double                               m_listed_max = 0;
+	std::unordered_map<size_t, uint64_t> m_listed_last;
 	std::vector<std::deque<Piece>>      m_pieces; // the pieces of each priority's reads, in order
 	std::vector<PriorityTiming>         m_timing;
 	double                              m_timing_start = 0;
