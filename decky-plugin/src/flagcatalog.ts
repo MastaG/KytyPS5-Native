@@ -647,7 +647,7 @@ export const FLAG_TABS: FlagTab[] = [
         title: "HLX helper",
         flags: [
           {
-            ...f("KYTY_HELIXSR_FG_SIZE", "HelixSR FG picture size", "Half", "The size HelixSR makes its frames at. Full: nearly as sharp as FSR 3's frames, for almost twice the GPU work", [
+            ...f("KYTY_HELIXSR_FG_SIZE", "HelixSR FG picture size", "Half", "The size HelixSR makes its frames at. Full: nearly as sharp as FSR 3's frames, for more GPU work", [
               ["full", "Full"],
             ]),
           },

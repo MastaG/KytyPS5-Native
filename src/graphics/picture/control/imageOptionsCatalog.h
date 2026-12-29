@@ -103,8 +103,8 @@ inline constexpr Option kOptions_framegen[] = {
     {"off", "off", "Off", "Only the game's own frames.", ""},
     {"fsr3", "fsr3", "FSR 3.1.6 FG (2x)", "One computed frame between two real ones. It rests while the game reaches the frame limit by itself. AMD FSR 3.1.6, run by Kyty.", ""},
     {"fsr3_dynamic", "fsr3_dynamic", "FSR 3.1.6 FG (dynamic 60)", "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. AMD FSR 3.1.6, run by Kyty.", ""},
-    {"helixsr", "helixsr", "HelixSR FG (2x)", "One computed frame between two real ones, made at half the size: softer than FSR 3's, for less GPU work. It rests while the game reaches the frame limit by itself. HelixSR by lonewolf0622, run by Kyty.", "missing:helixsr"},
-    {"helixsr_dynamic", "helixsr_dynamic", "HelixSR FG (dynamic 60)", "Fills up to 60 frames a second with computed ones, made at half the size: softer than FSR 3's. Motion is less even than with 2x. HelixSR by lonewolf0622, run by Kyty.", "missing:helixsr"},
+    {"helixsr", "helixsr", "HelixSR FG (2x)", "One computed frame between two real ones, softer than FSR 3's, for less GPU work. It rests while the game reaches the frame limit by itself. HelixSR by lonewolf0622.", "missing:helixsr"},
+    {"helixsr_dynamic", "helixsr_dynamic", "HelixSR FG (dynamic 60)", "Fills up to 60 frames a second with computed ones, softer than FSR 3's. Motion is less even than with 2x. HelixSR by lonewolf0622.", "missing:helixsr"},
     {"mako", "mako", "MAKO FG (2x)", "One computed frame between two real ones. It rests while the game reaches the frame limit by itself. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
     {"mako_dynamic", "mako_dynamic", "MAKO FG (dynamic 60)", "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
 };
@@ -127,7 +127,7 @@ inline constexpr Option kOptions_hlx_backend[] = {
 };
 inline constexpr Option kOptions_helix_size[] = {
     {"half", "half", "Half (default)", "The least GPU work; softer in motion.", ""},
-    {"full", "full", "Full", "Nearly as sharp as FSR 3's frames, for almost twice the GPU work of Half.", "missing:helixsr"},
+    {"full", "full", "Full", "Nearly as sharp as FSR 3's frames, for more GPU work than Half.", "missing:helixsr"},
 };
 inline constexpr Option kOptions_mako_variant[] = {
     {"flow", "flow", "Kyty + FSR 3 optical flow (default)", "Measured in the picture (AMD FidelityFX optical flow). Shadows and dust are followed too.", ""},
