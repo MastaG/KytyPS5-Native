@@ -12,6 +12,7 @@
 #include "session/line.h"
 #include "session/secretFile.h"
 #include "session/titleAtService.h"
+#include "sideBySide.h"
 #include "transport/sleeper.h"
 
 #include <algorithm>
@@ -411,6 +412,7 @@ esac
 		    0755);
 		Put(stub / "steam", head + "say steam \"$@\"\nexec \"$T/bin/kytyps5-run.sh\" \"$(cat \"$T/steam-${1##*/}\")\" --keep-steam\n", 0755);
 		Put(stub / "xprop", "#!/bin/sh\n", 0755);
+		Put(stub / "sleep", "#!/bin/sh\nexec /usr/bin/sleep \"${1}e-1\"\n", 0755); // the script's clock: it waits for a tenth of the time
 		Put(bin / "kyty_emulator", head + R"SH(
 case $1 in
 --zar-cat | --play-video) exit 1 ;;
@@ -422,7 +424,7 @@ say emulator "$@"
 echo "play_on=$KYTYPS5_PLAY_ON vr=$KYTY_VR_SETTING detached=$KYTYPS5_DETACHED series=$KYTYPS5_SERIES_STEAM_DOWN goes_on=$KYTY_KYTYLINK_GOES_ON" >> "$T/said"
 echo $$ >> "$T/emulators"
 [ -f "$T/hangs" ] && trap '' TERM
-while [ ! -f "$T/ends" ]; do sleep 0.05; done
+while [ ! -f "$T/ends" ]; do /usr/bin/sleep 0.05; done
 status=$(cat "$T/ends")
 rm -f "$T/ends"
 cat "$T/last-words" 2>/dev/null
@@ -559,7 +561,7 @@ void WithoutSteam() {
 	const auto next = m.runtime / "kytyps5-next-start";
 	for (const auto& words: {"MADE00002 screen " + std::to_string(time(nullptr)), "MADE00002 waits " + std::to_string(time(nullptr) - 60)}) {
 		Put(next, words + "\n");
-		std::this_thread::sleep_for(std::chrono::milliseconds(1200)); // (it looks twice in a second)
+		std::this_thread::sleep_for(std::chrono::milliseconds(300)); // (it looks each half second, by its clock)
 		CHECK(m.ScriptIs("ended") && fs::exists(next));
 	}
 	fs::remove(next);
@@ -619,7 +621,7 @@ void EndedAsItComes() {
 	TitleRun          run(m.Where());
 	const ListedTitle title {.id = Id("MADE00001"), .path = m.game};
 	CHECK(ChildrenOf(0).empty()); // (the system's first process would be one, and be told to end)
-	Put(m.stub / "mv", "#!/bin/bash\n! grep -qs '^shell=[0-9]' \"$1\" || sleep 1\nPATH=${PATH#*:} exec mv \"$@\"\n", 0755);
+	Put(m.stub / "mv", "#!/bin/bash\n! grep -qs '^shell=[0-9]' \"$1\" || /usr/bin/sleep 1\nPATH=${PATH#*:} exec mv \"$@\"\n", 0755);
 	Put(m.at / "hangs", "");
 	// The emulator is there: then its shell is known, and it is found.
 	CHECK(Start(run, title) == RunAnswer::Accepted && Within(10000, [&] { return m.Runs(); }));
@@ -679,7 +681,7 @@ void WithSteam() {
 	Put(m.at / "steam-7", other.string());
 	CHECK(Within(8000, [&] { return Start(run, title) == RunAnswer::Accepted; }) && Within(5000, [&] { return m.Runs(); }));
 	Put(m.runtime / "kytyps5-next-start", "MADE00002 set " + std::to_string(time(nullptr)) + "\n"); // (as a second service would, for the test's sake)
-	Put(m.stub / "rm", "#!/bin/bash\n[[ $* != *kytyps5-next-start* ]] || sleep 0.5\nPATH=${PATH#*:} exec rm \"$@\"\n", 0755); // on a busy machine: what the script says last is still last
+	Put(m.stub / "rm", "#!/bin/bash\n[[ $* != *kytyps5-next-start* ]] || /usr/bin/sleep 0.5\nPATH=${PATH#*:} exec rm \"$@\"\n", 0755); // on a busy machine: what the script says last is still last
 	TitleRun second(m.Where());
 	CHECK(RunProgram({"systemd-run", "--", "steam", "steam://rungameid/7"}, 2000) == 0 && Within(5000, [&] { return fs::exists(m.share / "data/.ended-MADE00002"); }));
 	CHECK(TextIn(m.share / "data/.ended-MADE00002").find("why=not-started\ntext=Another game runs\n") != std::string::npos && m.Runs());
@@ -835,7 +837,7 @@ struct Program {
 		if (id == 0) {
 			std::freopen(log.c_str(), "a", stdout);
 			std::setvbuf(stdout, nullptr, _IOLBF, 0);
-			std::exit(Main());
+			std::exit(Main(1000000));
 		}
 	}
 	~Program() { (void)End(SIGKILL); }
@@ -944,20 +946,23 @@ void AsAProgram() {
 	unsetenv("KYTY_KYTYLINK_PORT");
 }
 
+#define CASE(name) {#name, name}
+constexpr SideBySide::Case<void (*)()> CASES[] = {
+	CASE(TheList), CASE(Pictures), CASE(Art), CASE(WithoutSteam), CASE(EndedAsItComes), CASE(WithSteam), CASE(NeverThere), CASE(NoPlaces),
+	CASE(AsAProgram)};
+#undef CASE
+
 } // namespace
 
-int main() {
-	Machine::g_path = std::getenv("PATH");
-	std::setvbuf(stdout, nullptr, _IOLBF, 0);
-	TheList();
-	Pictures();
-	Art();
-	WithoutSteam();
-	EndedAsItComes();
-	WithSteam();
-	NeverThere();
-	NoPlaces();
-	AsAProgram();
-	std::printf("LinkServiceTests: ok\n");
-	return 0;
+int main(int argc, char** argv) {
+	int         code = 0;
+	const auto* mine = SideBySide::Mine(argc, argv, CASES, 16, code);
+	if (mine != nullptr) {
+		Machine::g_path = std::getenv("PATH");
+		std::setvbuf(stdout, nullptr, _IOLBF, 0);
+		mine->run();
+	} else if (code == 0) {
+		std::printf("LinkServiceTests: ok\n");
+	}
+	return code;
 }
