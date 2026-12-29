@@ -10,6 +10,8 @@
 #include "graphics/native_gpu/frameLedgerWriters.h"
 #include "graphics/native_gpu/nativePassCapture.h"
 #include "graphics/native_gpu/nativeTimestampLog.h"
+#include "graphics/native_gpu/libraryMeasure.h"
+#include "libs/qssrMeasure.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 
 #include "graphics/native_gpu/nativeAcbNullGate.h"
@@ -9323,6 +9325,9 @@ private:
 	// COPY_DATA SRC_SEL 9 (GPU clock, gpu_counter_freq = 100 MHz on BC-250) -> memory, 64 bit.
 	static constexpr uint32_t kItCopyData       = 0x40;
 	static constexpr uint32_t kTimestampOffset  = 512;
+	// KYTY_QSSR_MEASURE: pairs of GPU clocks, between the timestamps and the fences (1024).
+	static constexpr uint32_t kLibraryStampOffset = 528;
+	static_assert(kLibraryStampOffset + LibraryRanges::kStampBytes <= 1024, "the library's clocks end before the fences");
 	// KYTY_NATIVE_GPU_FLIP_TRACE: the GPU clock pair rings past the 4 KiB of scratch slots (gfx buffers, gfx waits, ACBs,
 	// ACB waits, what follows the gfx waits).
 	static constexpr uint64_t kGpuTimesOffset = 4096;
@@ -9978,6 +9983,9 @@ private:
 			m_translator.SetFenceAddress(m_submitter->ScratchVa() + 1024);
 			m_acb_translator.SetFenceAddress(m_submitter->ScratchVa() + 1032);
 			std::fprintf(stderr, "native shadow: guest waits become GPU barriers\n");
+		}
+		if (QssrMeasure::On()) {
+			QssrMeasure::Start(m_submitter->ScratchVa() + kLibraryStampOffset, reinterpret_cast<volatile uint64_t*>(m_submitter->ScratchCpu() + kLibraryStampOffset));
 		}
 		// Video-out buffers presented from plain copies (ShadowAddDisplayCopy).
 		StartDisplayCopiesLocked();

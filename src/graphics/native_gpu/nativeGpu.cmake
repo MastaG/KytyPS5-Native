@@ -256,6 +256,22 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_jobs_ahead_tests)
 endif()
 
+# KYTY_QSSR_MEASURE without the library (libraryMeasure.h), and where the translator puts its GPU clocks. Made-up packets, CPU only.
+add_executable(native_gpu_library_measure_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/NativeGpuLibraryMeasureTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
+	"${KYTY_SOURCE_DIR}/common/liveFlags.cpp"
+	"${KYTY_TESTS_DIR}/NativeTimestampLogOff.cpp"
+)
+target_include_directories(native_gpu_library_measure_tests PRIVATE ${inc_headers})
+target_link_libraries(native_gpu_library_measure_tests PRIVATE Threads::Threads)
+
+if(BUILD_TESTING)
+	add_test(NAME native_gpu_library_measure COMMAND $<TARGET_FILE:native_gpu_library_measure_tests>)
+	add_dependencies(kyty_tests native_gpu_library_measure_tests)
+endif()
+
 # The order between the ACB thread and Kyty's own submissions (nativeAcbNullGate.h): header-only and pure.
 add_executable(native_gpu_acb_null_gate_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuAcbNullGateTests.cpp"

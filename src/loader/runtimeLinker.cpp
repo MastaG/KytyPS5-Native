@@ -22,6 +22,7 @@
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
 #include "kernel/pthread.h"
+#include "libs/qssrMeasure.h"
 #include "loader/elf.h"
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
@@ -1512,6 +1513,7 @@ static RelocationInfo GetRelocationInfo(Elf64_Rela* r, Program* program) {
 					ret.name = names + sym.st_name;
 					program->rt->Resolve(ret.name, ret.type, program, &sr, &ret.bind_self);
 					symbol_vaddr = sr.vaddr;
+					if (Libs::QssrMeasure::On() && !ret.bind_self) symbol_vaddr = Libs::QssrMeasure::Bind(sr.name, symbol_vaddr);
 				} break;
 				default: EXIT("unknown bind: %d\n", (int)bind);
 			}

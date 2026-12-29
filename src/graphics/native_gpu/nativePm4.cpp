@@ -1,6 +1,7 @@
 #include "common/liveFlags.h"
 #include "graphics/native_gpu/nativePm4.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
+#include "graphics/native_gpu/libraryMeasure.h" // KYTY_QSSR_MEASURE
 #include "graphics/native_gpu/nativePathParts.h"
 #include "graphics/native_gpu/nativeScanFeatures.h" // KYTY_NATIVE_GPU_SCAN_SHADOW feature count
 #include "graphics/native_gpu/nativePassCapture.h"
@@ -4560,6 +4561,11 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	m_direct_regs.clear();
 	const bool ring_ib_spans = std::exchange(m_ring_ib_spans, false);
 	const bool passthrough   = !spans.empty();
+	// KYTY_QSSR_MEASURE: whether this buffer holds commands of the measured library, on the graphics ring (lib_marks).
+	LibraryWalk lib(g_library_ranges);
+	const bool  lib_here = g_library_ranges.On() && !m_compute_ring && !m_compute_queue &&
+	                      (std::any_of(source.begin(), source.end(), [](const SourcePiece& p) { return g_library_ranges.In(p.va, 4ull * p.len); }) ||
+	                       std::any_of(spans.begin(), spans.end(), [](const DirectSpan& s) { return g_library_ranges.In(s.va, 4ull * s.guest_dw); }));
 	// By packet: each span takes its own packets' writes, and a buffer can hold thousands of both.
 	const auto by_packet = [](const DirectWrite& a, const DirectWrite& b) { return a.va < b.va; };
 	if (!std::is_sorted(dwrites.begin(), dwrites.end(), by_packet)) {
@@ -7403,12 +7409,12 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		const char* v = std::getenv("KYTY_NATIVE_GPU_WATCH_ADDR");
 		return v == nullptr || std::strtoull(v, nullptr, 0) == 0;
 	}();
-	const bool sh_loop = fast && watch_off && !m_compute_ring && !cs_guards && m_skip_ops.empty() && m_force_refuse.empty() && !passthrough;
+	const bool sh_loop = fast && watch_off && !m_compute_ring && !cs_guards && m_skip_ops.empty() && m_force_refuse.empty() && !passthrough && !lib_here;
 	// KYTY_NATIVE_GPU_REGISTER_ONCE (SetRegisterOnce; dmorazasanchez's, his 0.1.3 snapshot 08b86013): whether a
 	// SET_CONTEXT_REG / SET_SH_REG range holds no register PatchContext / PatchSh would change with this translator's
 	// switches, decided once per packet. Such a packet goes as written: no per-register patch call, no memcmp after it
 	// (known_same). Must agree with PatchContext and PatchSh: a register either patches gets a term here.
-	const bool register_once = m_register_once;
+	const bool register_once = m_register_once && !lib_here; // (a clock may go between two packets)
 	auto       in_range      = [](uint32_t base, uint32_t count, uint32_t off) { return off - base < count; }; // unsigned: wraps
 	auto       cx_identity   = [&](uint32_t base, uint32_t count) {
         if (count == 0) {
@@ -7548,6 +7554,36 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		body.insert(body.end(), kDropGl2.begin(), kDropGl2.end());
 		seg_effects = true;
 	}
+	// KYTY_QSSR_MEASURE: the commands at guest [va, to) come next. Puts the GPU clocks around the measured library's (LibraryWalk) and says how far
+	// the commands go on as they are. Before its first command CS_PARTIAL_FLUSH and the barrier, so that nothing earlier of this ring still runs, then
+	// the clock at the end of the pipe; behind its last one CS_PARTIAL_FLUSH (this ring's end of pipe does not wait for compute work) and the same
+	// clock. The forms and their order are the upscaler boundary's.
+	const auto lib_marks = [&](uint64_t va, uint64_t to) __attribute__((noinline)) -> uint64_t {
+		for (;;) {
+			if (cond.active) {
+				lib.Leave(va, LibraryRanges::Conditional);
+				return to;
+			}
+			const LibraryWalk::Step step = lib.At(va, to, segs.size());
+			if (step.put == LibraryWalk::Put::Nothing) {
+				// A span is cut only where a packet of it ends, outside every COND_EXEC's range.
+				if (!lib.Open() && step.stop < to && !ScanCommands({reinterpret_cast<const uint32_t*>(va), (step.stop - va) / 4u}).ok) {
+					lib.Leave(step.stop, LibraryRanges::Conditional);
+					continue;
+				}
+				return step.stop;
+			}
+			if (step.put == LibraryWalk::Put::Start && m_fence_va == 0) { // no barrier: the time would hold what came before
+				lib.Leave(va, LibraryRanges::NoBarrier);
+				continue;
+			}
+			body.insert(body.end(), {Pkt3(IT_EVENT_WRITE, 1, false), (4u << 8u) | 7u}); // CS_PARTIAL_FLUSH
+			if (step.put == LibraryWalk::Put::Start) emit_barrier(true);
+			EmitTimestampRelease(body, step.stamp, m_compute_ring);
+			physical_base_valid = false;
+			seg_effects         = true;
+		}
+	};
 	// The spans that go before dword `at` of the stream, in order: IB2s with CACHE_POLICY 3 (BYPASS: the CP fetches what
 	// the CPU wrote), VMID 0 (the job's), not chains: the CP comes back to the stream after each.
 	const auto run_spans = [&](uint32_t at) -> DirectRefusal {
@@ -7587,7 +7623,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					stats.passthrough_gate_spans++;
 				}
 				for (uint64_t done = from; done < to;) {
-					const auto take = static_cast<uint32_t>(std::min<uint64_t>((to - done) / 4u, kGuestIbMaxDw));
+					uint64_t stop = std::min<uint64_t>(to, done + 4ull * kGuestIbMaxDw);
+					if (lib_here) stop = lib_marks(done, stop);
+					const auto take = static_cast<uint32_t>((stop - done) / 4u);
 					if (m_compute_ring) {
 						// An IB of the queue's own ring (the submitter cuts the job at it), VMID and cache policy the ring's.
 						body.insert(body.end(), {kGuestIbNopHeader, kGuestIbTag, static_cast<uint32_t>(done), static_cast<uint32_t>(done >> 32u), take});
@@ -7598,6 +7636,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					done += 4ull * take;
 					stats.passthrough_spans++;
 				}
+				if (lib_here) (void)lib_marks(to, to);
 			};
 			// The GPU writes of the packets in [from, to): memory the GPU may write (else the write lands in the dummy,
 			// and a guest waiting on it never sees it), and a guest sleeping on a label is woken once the GPU is past them
@@ -7651,6 +7690,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				if (!writes(from, dwt.va)) {
 					return DirectRefusal::Unwritable;
 				}
+				if (lib_here) (void)lib_marks(dwt.va, dwt.va + 4ull * dwt.dw); // (the library's first or last command may be a wait)
 				// The wait as the walk runs a native one: the points so far stored first, the wrap, the title's packet
 				// as written, the exit guard, the wrap's end; a stop releases it.
 				flush_points();
@@ -7837,6 +7877,10 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
 		if (ledger != nullptr) ledger_packet();
 #endif
+		if (lib_here) [[unlikely]] {
+			uint32_t left = 0;
+			if (const uint64_t va = source_va(dw, &left); va != 0) (void)lib_marks(va, va + 4ull * PacketSizeDw(dcb[dw]));
+		}
 		// A compute ring's guards skip a few thousand dwords at most: one more before the next packet.
 		if (cs_guards && body.size() - guard_from > 3000u) {
 			body_guards.push_back(EmitComputeExitGuard(body, m_exit_run_va));
@@ -10509,6 +10553,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			return refuse_direct(DirectRefusal::Span, static_cast<uint32_t>(dcb.size()));
 		}
 	}
+	if (lib_here) (void)lib_marks(~0ull, ~0ull); // its last command may have been the buffer's
 	end_run();
 	end_cut_run();
 	if (direct) {
@@ -10532,6 +10577,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		return r;
 	}
 
+	if (lib_here) lib.Accept();
 	// Pass succeeded: commit the shadow, build the IB (preamble from the committed shadow, then the
 	// translated body), and return. SetPreambleFromStart keeps the state where the buffer starts for it.
 	// CP shadowing: the first segment's shadow preamble. In load mode it restores the state where the buffer

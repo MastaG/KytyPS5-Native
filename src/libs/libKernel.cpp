@@ -21,6 +21,7 @@
 #include "kernel/syncOnAddress.h"
 #include "libs/errno.h"
 #include "libs/libs.h"
+#include "libs/qssrMeasure.h"
 #include "libs/network.h"
 #include "loader/elf.h"
 #include "loader/runtimeLinker.h"
@@ -264,7 +265,7 @@ int KYTY_SYSV_ABI KernelDlsym(KernelModule handle, const char* symbol, void** ad
 
 	const auto* record = kernel_find_export_symbol(program->export_symbols.get(), symbol);
 	if (record != nullptr) {
-		*addr = reinterpret_cast<void*>(record->vaddr);
+		*addr = reinterpret_cast<void*>(QssrMeasure::On() ? QssrMeasure::Bind(record->name, record->vaddr) : record->vaddr);
 		if (index < 32 || (index % 600) == 0) {
 			LOGF("\t resolved = 0x%016" PRIx64 " (%s)\n", record->vaddr, record->name.c_str());
 		}
