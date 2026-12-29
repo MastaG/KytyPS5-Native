@@ -2351,6 +2351,9 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 				}
 			}
 		}
+		if (ahead == nullptr && main) { // (likewise)
+			m_presenter.Mark(buffer, *frame);
+		}
 		m_presenter.SetFrameGuides(*frame, Picture::LedgerGuides(ledger, today));
 		Graphics::NativeGpu::ShadowFlipStats(
 		    std::chrono::duration<double>(std::chrono::steady_clock::now() - prepare_t0).count());
@@ -2442,6 +2445,9 @@ bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 	auto* frame = &m_presenter.PrepareFrame(buffer, source_info, video_out_format, Graphics::HeadsetPicture::None);
 	if (Picture::LedgerStampOn() && cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
 		m_presenter.ReadStamp(buffer, *frame, request_id, Picture::FrameStamp().Ways());
+	}
+	if (cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+		m_presenter.Mark(buffer, *frame);
 	}
 
 	Common::LockGuard lock(m_mutex);

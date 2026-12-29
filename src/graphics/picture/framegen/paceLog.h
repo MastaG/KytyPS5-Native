@@ -11,19 +11,31 @@
 //  P <t>   without frame generation: a frame of the game's was handed over. The lines of every 5 seconds tell of these too then.
 //  T <t>, C <vblanks> <kind>   the dynamic cadence, per vblank: its time, then the content time shown (0 a real frame, 1 a generated one, 2
 //          nothing new). Even motion is C rising by 1 per vblank.
+//
+// With KYTY_FRAME_MARK=1 (presentation/frameMarks.h) the file is there without the switch above, beside the title's log, and has these too, with or without frame generation, each with
+// the time that it was written. ID stands for one picture that is put up:
+//  N <t> ID real|made FRAME BEFORE PHASE SHOWN FLIP   a picture is drawn to be put up: PictureMark. FLIP: PictureMark::at_us, in seconds
+//  V <t> ID                         it was handed to the display (the call returned); again when it was drawn once more
+//  S <t> ID NUMBER taken            KytyLink takes it for the app, as its picture NUMBER (PictureFacts::frame)
+//  S <t> ID 0 spare|left-out|nobody|no-image   it does not: the app shows fewer; the network is busy, or there is no memory; no app; the coder has all images
+//  K <t> NUMBER BYTES READY WAITED CODED   it was coded and given to be sent. READY: when the GPU had drawn it, as far as it is known, WAITED, CODED: ms for the GPU and in the coder
+//  X <t> NUMBER passed|replaced|crowded|network|failed|no-room|gone   it was taken, and does not go out: the coder was behind; its real frame never came to the display, or came sooner; the next one
+//                                   took its place, because the title was uneven, or because the network was busy; it could not be coded; no memory; the app is gone
+//  H <t> RATE                       so many pictures in 1000 s does KytyLink say that the title makes
 #pragma once
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <string>
 #include <utility>
 
 namespace Picture::FrameGen {
 
-class PaceLog {
+class PaceLog { // any thread
 public:
-	static constexpr uint64_t kLines = 400000; // at most
+	static constexpr uint64_t kLines = 400000, kMarkedLines = 2000000; // at most; the second with frame marks: an hour of 120 pictures a second
 
-	explicit PaceLog(std::string path): path_(std::move(path)) {} // empty: off
+	explicit PaceLog(std::string path, uint64_t most = kLines): most_(most), path_(std::move(path)) {} // empty: off
 	~PaceLog();
 	PaceLog(const PaceLog&)            = delete;
 	PaceLog& operator=(const PaceLog&) = delete;
@@ -31,12 +43,19 @@ public:
 	// The file is made with the first line.
 	void Line(char kind, double value);
 	void Line(char kind, double value, int extra);
-	[[nodiscard]] bool Wanted() const { return file_ != nullptr || !path_.empty(); }
+	// "<kind> <now> <the rest>"
+	[[gnu::format(printf, 3, 4)]] void Words(char kind, const char* format, ...);
+	[[nodiscard]] bool Wanted() {
+		std::lock_guard lock(mutex_);
+		return file_ != nullptr || !path_.empty();
+	}
 
 private:
 	bool Open();
 	void Written();
 
+	const uint64_t most_;
+	std::mutex     mutex_; // for all below
 	std::string path_;
 	std::FILE*  file_  = nullptr;
 	uint64_t    lines_ = 0;

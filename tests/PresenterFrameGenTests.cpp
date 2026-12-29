@@ -801,5 +801,6 @@ int main() {
 	ProgramThatIsNotDynamic();
 	FramesOfAnotherSize();
 	VblanksBeforeTheDynamicCadence();
+	CHECK(World::marked_generated > 100000 && World::unmarked < World::marked_generated / 100);
 	std::printf("PresenterFrameGenTests: ok\n");
 }

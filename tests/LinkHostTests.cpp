@@ -16,7 +16,9 @@
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
+#include "graphics/picture/control/cadenceSwitches.h"
 #include "graphics/presentation/vrr.h"
+#include "graphics/presentation/frameMarks.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/headset.h"
 #include "graphics/presentation/headsetOverlay.h"
@@ -44,6 +46,7 @@
 #include "session/appPairing.h"
 #include "session/appSession.h"
 #include "session/finder.h"
+#include "session/marksFile.h"
 #include "transport/sleeper.h"
 
 #include <SDL3/SDL.h>
@@ -60,9 +63,11 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <pyrowave/pyrowave.h>
+#include <set>
 #include <string>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -358,6 +363,7 @@ private:
 				f.serial = ++serial;
 			}
 			f.source_flags = hdr ? 4u : 0u;
+			f.mark         = {.frame = static_cast<uint32_t>(serial), .shown = serial};
 			const auto format = hdr ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm;
 			uint64_t   took   = 0;
 			if (eyes) { // by the commands that copy the title's pictures
@@ -409,6 +415,74 @@ private:
 	std::atomic_bool                  m_run {false};
 	std::thread                       m_thread;
 };
+
+// KYTY_FRAME_MARK's strip as Kyty draws it into each kind of picture, and read again from the pixels: without a stream.
+void Marks(Gpu& gpu) {
+	CommandScheduler  scheduler(*gpu.renderer, gpu.graphics);
+	constexpr uint32_t W = 1920, H = 1080;
+	const auto             device = gpu.graphics.device;
+	vk::BufferCreateInfo   buffer {};
+	vk::MemoryAllocateInfo allocate {};
+	vk::Buffer             seen;
+	vk::DeviceMemory       memory;
+	buffer.size  = vk::DeviceSize {W} * H * 4;
+	buffer.usage = vk::BufferUsageFlagBits::eTransferDst;
+	CHECK(device.createBuffer(&buffer, nullptr, &seen) == vk::Result::eSuccess);
+	const auto     need = device.getBufferMemoryRequirements(seen);
+	constexpr auto LIKE = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+	while ((need.memoryTypeBits >> allocate.memoryTypeIndex & 1u) == 0 || (gpu.graphics.physical_device_memory_properties.memoryTypes[allocate.memoryTypeIndex].propertyFlags & LIKE) != LIKE) {
+		CHECK(++allocate.memoryTypeIndex < gpu.graphics.physical_device_memory_properties.memoryTypeCount);
+	}
+	allocate.allocationSize = need.size;
+	void* data              = nullptr;
+	CHECK(device.allocateMemory(&allocate, nullptr, &memory) == vk::Result::eSuccess && device.bindBufferMemory(seen, memory, 0) == vk::Result::eSuccess);
+	CHECK(device.mapMemory(memory, 0, VK_WHOLE_SIZE, {}, &data) == vk::Result::eSuccess);
+	for (const auto& [format, flags]: {std::pair {vk::Format::eR8G8B8A8Unorm, 0u}, {vk::Format::eB8G8R8A8Unorm, 0u}, {vk::Format::eA2B10G10R10UnormPack32, 4u}}) {
+		Presenter::Frame f;
+		f.source_flags = flags;
+		f.Configure(gpu.graphics, {W, H}, format);
+		CHECK(f.image.usage & vk::ImageUsageFlagBits::eColorAttachment);
+		f.mark       = FrameMarks::OfTitle({W, H});
+		f.mark.shown = 300;
+		const PictureMark made {.frame = f.mark.frame + 1, .before = 1, .phase = 0.5f, .at_us = f.mark.at_us, .shown = 301};
+		for (const bool generated: {false, true}) { // the second over the first, as over what a generator made of it
+			auto&      command = scheduler.BeginCommand();
+			const auto cmd     = command.Handle();
+			if (!generated) {
+				f.Clear(command, vk::ClearColorValue {std::array {0.4f, 0.4f, 0.4f, 1.0f}});
+			}
+			f.EnsureView(gpu.graphics);
+			f.Transit(cmd, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
+			if (!generated) {
+				FrameMarks::Draw(cmd, f.view, {{0, 0}, {W, H}}, flags, f.mark, FrameMarks::Part::Ground);
+			}
+			FrameMarks::Draw(cmd, f.view, {{0, 0}, {W, H}}, flags, generated ? made : f.mark, FrameMarks::Part::Blocks);
+			f.Transit(cmd, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
+			vk::BufferImageCopy all {};
+			all.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+			all.imageExtent      = vk::Extent3D {W, H, 1};
+			cmd.copyImageToBuffer(f.image.image, vk::ImageLayout::eTransferSrcOptimal, seen, 1, &all);
+			scheduler.Wait(scheduler.Submit());
+			std::vector<uint8_t> green; // (in all of them in the middle)
+			for (uint32_t i = 0; i < W * H; i++) {
+				uint32_t one = 0;
+				std::memcpy(&one, static_cast<const uint8_t*>(data) + size_t {i} * 4, 4);
+				green.push_back(static_cast<uint8_t>(flags == 0 ? one >> 8u : one >> 12u));
+			}
+			const KytyLink::MarkPlace place {.width = W, .height = H};
+			const auto                s = KytyLink::ReadFrameMark(place, {.bytes = green.data() + place.Whole().x, .stride = W});
+			CHECK(s.what == KytyLink::MarkSeen::What::Mark && s.mark.generated == generated && s.mark.frame == f.mark.frame + (generated ? 1 : 0) && s.mark.before == (generated ? 1 : 0));
+			CHECK(s.mark.phase == (generated ? 128 : 0) && s.mark.shown == (generated ? 45 : 44) && s.mark.at_us == static_cast<uint32_t>(f.mark.at_us) && s.black < 0.01f);
+			CHECK(std::abs(s.white - (flags == 0 ? 1.0f : 0.579f)) < 0.01f); // 200 nits
+			CHECK(s.bar && std::abs(s.bar_at - KytyLink::MarkBarAt(s.mark.at_us)) < 0.1f);
+			CHECK(std::abs(static_cast<int>(green[size_t {200} * W + 900]) - 102) <= 1); // nothing beside it
+		}
+		gpu.graphics.device.destroyImageView(f.view, nullptr);
+		gpu.graphics.DeleteImage(f.image);
+	}
+	device.destroyBuffer(seen, nullptr);
+	device.freeMemory(memory, nullptr);
+}
 
 // The app: the library's own session, and PyroWave to unpack what comes.
 class App {
@@ -496,6 +570,17 @@ public:
 			return true;
 		}
 		return false;
+	}
+	// Unpacked, and its strip read (KYTY_FRAME_MARK). Not by the stand-in, which has one pixel of many.
+	KytyLink::MarkSeen Mark(const KytyLink::PictureToShow& p) {
+		facts = p.facts;
+		const KytyLink::MarkPlace place {.width = facts.flat_width, .height = facts.flat_height};
+		if (m_device == nullptr || !place.Fits()) {
+			return {};
+		}
+		Unpack(p);
+		const size_t one = facts.colour == KytyLink::Colour::Hdr10 ? 2 : 1;
+		return KytyLink::ReadFrameMark(place, {.bytes = m_y.data() + place.Whole().x * one, .stride = facts.coded_width * one, .wide = one == 2});
 	}
 	// Unpacked, into a file that every viewer reads.
 	void Save(const KytyLink::PictureToShow& p, const std::string& file) {
@@ -592,14 +677,20 @@ private:
 			}
 			return;
 		}
-		const bool                         full    = KytyLink::IsFullColour(facts.codec);
-		pyrowave_decoder                   decoder = nullptr;
-		const pyrowave_decoder_create_info info {m_device, static_cast<int>(facts.coded_width), static_cast<int>(facts.coded_height), full ? PYROWAVE_CHROMA_SUBSAMPLING_444 : PYROWAVE_CHROMA_SUBSAMPLING_420, false};
-		CHECK(decoder_create(&info, &decoder) == PYROWAVE_SUCCESS);
-		for (const auto& packet: p.packets) {
-			CHECK(packet.empty() || decoder_push_packet(decoder, packet.data(), packet.size()) == PYROWAVE_SUCCESS);
+		const bool full = KytyLink::IsFullColour(facts.codec);
+		if (m_decoder == nullptr || m_unpacks.coded_width != facts.coded_width || m_unpacks.coded_height != facts.coded_height || m_unpacks.codec != facts.codec) {
+			if (m_decoder != nullptr) {
+				decoder_destroy(std::exchange(m_decoder, nullptr));
+			}
+			const pyrowave_decoder_create_info info {m_device, static_cast<int>(facts.coded_width), static_cast<int>(facts.coded_height), full ? PYROWAVE_CHROMA_SUBSAMPLING_444 : PYROWAVE_CHROMA_SUBSAMPLING_420, false};
+			CHECK(decoder_create(&info, &m_decoder) == PYROWAVE_SUCCESS);
+			m_unpacks = facts;
 		}
-		CHECK(decoder_decode_is_ready(decoder, true));
+		decoder_clear(m_decoder);
+		for (const auto& packet: p.packets) {
+			CHECK(packet.empty() || decoder_push_packet(m_decoder, packet.data(), packet.size()) == PYROWAVE_SUCCESS);
+		}
+		CHECK(decoder_decode_is_ready(m_decoder, true));
 		const bool   hdr = facts.colour == KytyLink::Colour::Hdr10; // two bytes each
 		const size_t w = facts.coded_width, h = facts.coded_height, one = hdr ? 2 : 1, less = full ? 1 : 2;
 		m_y.resize(w * h * one);
@@ -616,8 +707,7 @@ private:
 		to.width  = static_cast<int>(w);
 		to.height = static_cast<int>(h);
 		to.format = full ? (hdr ? PYROWAVE_CPU_BUFFER_FORMAT_YUV444P16 : PYROWAVE_CPU_BUFFER_FORMAT_YUV444P) : (hdr ? PYROWAVE_CPU_BUFFER_FORMAT_YUV420P16 : PYROWAVE_CPU_BUFFER_FORMAT_YUV420P);
-		CHECK(decoder_decode_cpu_buffer_synchronous(decoder, &to) == PYROWAVE_SUCCESS);
-		decoder_destroy(decoder);
+		CHECK(decoder_decode_cpu_buffer_synchronous(m_decoder, &to) == PYROWAVE_SUCCESS);
 	}
 
 	decltype(&::pyrowave_create_default_device)                 create_default_device                 = nullptr;
@@ -627,6 +717,8 @@ private:
 	decltype(&::pyrowave_decoder_decode_is_ready)               decoder_decode_is_ready               = nullptr;
 	decltype(&::pyrowave_decoder_decode_cpu_buffer_synchronous) decoder_decode_cpu_buffer_synchronous = nullptr;
 	decltype(&::pyrowave_decoder_destroy)                       decoder_destroy                       = nullptr;
+	pyrowave_decoder       m_decoder = nullptr; // for pictures as
+	KytyLink::PictureFacts m_unpacks;
 	pyrowave_device      m_device = nullptr; // null: the stand-in, whose places are in m_y
 	uint32_t             m_step   = 8;
 	std::vector<uint8_t> m_y, m_cb, m_cr;
@@ -1832,12 +1924,82 @@ uint16_t FreePort() {
 	return ntohs(at.sin_port);
 }
 
-// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
+// Coded pictures on the disk until there is time to unpack them: beside a title that runs that would take the processor from it. At most so many bytes.
+class Kept {
+public:
+	static constexpr uint64_t MOST = 3ull << 30u;
+
+	explicit Kept(std::string path): m_path(std::move(path)), m_file(std::fopen(m_path.c_str(), "w+b")) { CHECK(m_file != nullptr); }
+	~Kept() {
+		std::fclose(m_file);
+		std::filesystem::remove(m_path);
+	}
+	KYTY_CLASS_NO_COPY(Kept);
+
+	void Put(const KytyLink::PictureToShow& p) {
+		Head head {.number = p.number, .packets = static_cast<uint32_t>(p.packets.size()), .facts = p.facts};
+		head.facts.columns = head.facts.rows = 0; // (without the tables)
+		if (m_bytes > MOST) {
+			return;
+		}
+		m_bytes += std::fwrite(&head, 1, sizeof(head), m_file);
+		for (const auto& packet: p.packets) {
+			const auto size = static_cast<uint32_t>(packet.size());
+			m_bytes += std::fwrite(&size, 1, sizeof(size), m_file) + std::fwrite(packet.data(), 1, size, m_file);
+		}
+	}
+	void Each(const std::function<void(const KytyLink::PictureToShow&)>& what) {
+		std::rewind(m_file);
+		for (Head head; std::fread(&head, sizeof(head), 1, m_file) == 1;) {
+			std::vector<std::vector<uint8_t>>     bytes(head.packets);
+			std::vector<std::span<const uint8_t>> packets;
+			for (auto& packet: bytes) {
+				uint32_t size = 0;
+				if (std::fread(&size, sizeof(size), 1, m_file) != 1) {
+					return;
+				}
+				packet.resize(size);
+				if (std::fread(packet.data(), 1, size, m_file) != size) {
+					return;
+				}
+				packets.emplace_back(packet);
+			}
+			what({.number = head.number, .facts = head.facts, .packets = packets});
+		}
+	}
+
+private:
+	struct Head {
+		uint32_t               number = 0, packets = 0;
+		KytyLink::PictureFacts facts;
+	};
+	static_assert(std::is_trivially_copyable_v<Head>);
+
+	std::string m_path;
+	std::FILE*  m_file;
+	uint64_t    m_bytes = 0;
+};
+
+// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr] [marks] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
 // second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little, and that sees the eyes look
-// straight ahead; "eyes-without-gaze": one without an eye tracker. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR. Each line says what came.
-int Watch(int seconds, const std::string& folder, int every, bool eyes, bool gaze, bool full, bool hdr) {
-	App app;
-	app.can = {.width = eyes ? 0u : 1920u, .height = eyes ? 0u : 1080u, .hdr = hdr, .full_colour = full, .two_eyes = eyes}; // (a headset takes the title's own size)
+// straight ahead; "eyes-without-gaze": one without an eye tracker. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR; "rate": which has so many
+// refreshes a second, 60 if it is not said; "kbit": the player wants no more a second. "marks": for a title with KYTY_FRAME_MARK=1, FOLDER/marks.txt as the app writes it with --marks
+// (session/marksFile.h): the pictures are kept in FOLDER until the time is over, and their strips read then. Each line says what came.
+struct WatchWish {
+	bool     eyes = false, gaze = false, full = false, hdr = false, marks = false;
+	uint32_t rate = 60, width = 1920, height = 1080, kbit = 0;
+};
+int Watch(int seconds, const std::string& folder, int every, const WatchWish& wish) {
+	const bool eyes = wish.eyes, gaze = wish.gaze;
+	App        app;
+	app.can = {.width = eyes ? 0u : wish.width, .height = eyes ? 0u : wish.height, .rate = wish.rate * 1000, .hdr = wish.hdr, .full_colour = wish.full, .two_eyes = eyes, .ceiling_kbit = wish.kbit}; // (a headset takes the title's own size)
+	const std::unique_ptr<std::FILE, int (*)(std::FILE*)> marks_to {wish.marks ? std::fopen((folder + "/marks.txt").c_str(), "wb") : nullptr, [](std::FILE* f) { return f != nullptr ? std::fclose(f) : 0; }};
+	KytyLink::MarksFile                                   marks(marks_to.get());
+	std::optional<Kept>                                   kept;
+	if (wish.marks) {
+		CHECK(marks.Is());
+		kept.emplace(folder + "/pictures.bin");
+	}
 	if (eyes) {
 		app.session.HasHeadset(gaze);
 	}
@@ -1945,6 +2107,11 @@ int Watch(int seconds, const std::string& folder, int every, bool eyes, bool gaz
 				continue;
 			}
 			const auto now = NowUs();
+			app.session.Player().Shown(p->number, now);
+			marks.Picture(*p, now, now);
+			if (kept) {
+				kept->Put(*p);
+			}
 			gap            = last != 0 ? std::max(gap, now - last) : gap;
 			last           = now;
 			pictures++;
@@ -1965,6 +2132,7 @@ int Watch(int seconds, const std::string& folder, int every, bool eyes, bool gaz
 		all += pictures;
 		const auto status = app.session.Status();
 		const auto each   = static_cast<double>(std::max(pictures, 1));
+		marks.Agreed(status.agreed, NowUs());
 		std::printf("%d s: link %d problem %d, %d pictures (%d with holes) in %s%s, %ux%u flat %ux%u an eye %u+%u tables, %.1f Mbit/s, coding %.2f ms (most %.2f), longest gap %.1f ms, %d pieces of sound\n", second,
 		            static_cast<int>(status.link), static_cast<int>(status.problem), pictures, holes, KytyLink::IsFullColour(app.facts.codec) ? "4:4:4" : "4:2:0",
 		            app.facts.colour == KytyLink::Colour::Hdr10 ? " HDR" : "", app.facts.flat_width, app.facts.flat_height, app.facts.eye_width, app.facts.eye_height, app.facts.columns,
@@ -1979,7 +2147,20 @@ int Watch(int seconds, const std::string& folder, int every, bool eyes, bool gaz
 	presser.join();
 	talker.join();
 	std::printf("watched: %d pictures, %d saved\n", all, saved);
+	std::fflush(stdout);
 	app.session.Disconnect();
+	if (kept) {
+		int        read = 0, count = 0;
+		const auto from = NowUs();
+		kept->Each([&](const KytyLink::PictureToShow& p) {
+			const auto seen = app.Mark(p);
+			marks.Mark(p.number, seen);
+			read += seen.what == KytyLink::MarkSeen::What::Mark ? 1 : 0;
+			count++;
+		});
+		std::printf("strips: %d read of %d pictures, in %.1f s\n", read, count, static_cast<double>(NowUs() - from) * 1e-6);
+		kept.reset();
+	}
 	return all != 0 ? 0 : 1;
 }
 
@@ -2001,7 +2182,13 @@ int main(int argc, char** argv) {
 	}
 	if (argc > 3 && std::strcmp(argv[1], "watch") == 0) {
 		const auto has = [&](std::string_view word) { return argc > 5 && std::find(argv + 5, argv + argc, word) != argv + argc; };
-		std::_Exit(Watch(std::atoi(argv[2]), argv[3], argc > 4 ? std::atoi(argv[4]) : 0, has("eyes") || has("eyes-without-gaze"), has("eyes"), has("full"), has("hdr")));
+		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .full = has("full"), .hdr = has("hdr"), .marks = has("marks")};
+		for (int i = 5; i < argc; i++) {
+			(void)(std::sscanf(argv[i], "rate=%u", &wish.rate) + std::sscanf(argv[i], "kbit=%u", &wish.kbit) + std::sscanf(argv[i], "size=%ux%u", &wish.width, &wish.height));
+		}
+		const int code = Watch(std::atoi(argv[2]), argv[3], argc > 4 ? std::atoi(argv[4]) : 0, wish);
+		std::fflush(stdout);
+		std::_Exit(code);
 	}
 	const auto config = std::filesystem::temp_directory_path() / ("link-host-tests-" + std::to_string(getpid()));
 	setenv("KYTY_KYTYLINK", "1", 1);
@@ -2009,6 +2196,8 @@ int main(int argc, char** argv) {
 	setenv("KYTY_KYTYLINK_PORT", std::to_string(FreePort()).c_str(), 1);
 	setenv("KYTY_KYTYLINK_TELLS_AT", ("127.0.0.1:" + std::to_string(FreePort())).c_str(), 1);
 	setenv("XDG_CONFIG_HOME", config.c_str(), 1);
+	setenv("KYTY_FRAME_MARK", "1", 1);
+	setenv("KYTY_FRAMEGEN_PACE_LOG", (config / "marks.txt").c_str(), 1);
 	std::filesystem::create_directories(Link::Asked().folder);
 	std::filesystem::permissions(Link::Asked().folder, std::filesystem::perms::owner_all);
 	const auto secret = std::filesystem::path(Link::Asked().folder) / "secret"; // (the other way in, for the tests that are not about who may)
@@ -2031,6 +2220,7 @@ int main(int argc, char** argv) {
 			NothingToTest(why.c_str());
 		}
 	}
+	Marks(gpu);
 	ThePortIsTaken(gpu);
 	Flat(gpu);
 	AsItIsSeen(gpu);
@@ -2046,6 +2236,33 @@ int main(int argc, char** argv) {
 	InTheHeadset(gpu);
 	ThePads(gpu);
 	EndWithoutTheGpu(gpu);
+	{ // the lines of KYTY_FRAME_MARK for all of these: what was taken was coded and given to be sent, or it is said why not
+		Picture::FrameGen::PaceLog& log = Picture::Control::ThePaceLog();
+		for (int i = 0; i < 300; i++) {
+			log.Words('Z', "0"); // (so that all is on the disk)
+		}
+		std::ifstream                file(config / "marks.txt");
+		std::map<std::string, int>   count;
+		std::set<std::string>        taken, over;
+		for (std::string line; std::getline(file, line);) {
+			std::istringstream words(line);
+			std::string        kind, at, first, second, what;
+			words >> kind >> at >> first >> second >> what;
+			count[kind + (kind == "S" ? what : "")]++;
+			if (kind == "S" && what == "taken") {
+				taken.insert(second);
+			} else if (kind == "K" || kind == "X") {
+				over.insert(first);
+			}
+		}
+		std::printf("lines of the marks: %d taken, %d spare, %d coded, %d not sent\n", count["Staken"], count["Sspare"], count["K"], count["X"]);
+		CHECK(count["Staken"] > 100 && count["K"] > 100 && count["H"] > 0);
+		int open = 0;
+		for (const auto& number: taken) {
+			open += over.contains(number) ? 0 : 1;
+		}
+		CHECK(open < 100); // (those that were under way when an app went)
+	}
 	std::filesystem::remove_all(config);
 	std::printf("LinkHostTests: ok\n");
 	std::fflush(stdout);

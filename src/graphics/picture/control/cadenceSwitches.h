@@ -16,8 +16,10 @@
 //   KYTY_FRAMEGEN_HOLD=0                                  the game is not held at half of what the display takes (framegen/gameHold.h): 2x pauses
 //                                                         while the display has no refresh for a second picture. Nothing with KYTY_FRAMEGEN_PACE=0
 //   KYTY_FRAMEGEN_PACE_LOG=<file>                         framegen/paceLog.h (diagnostic)
+//   KYTY_FRAME_MARK=1                                     presentation/frameMarks.h (diagnostic): the same file, and without the switch above one beside this process's log
 // All of them but KYTY_FRAMEGEN_HOLD began with KYTY_MAKO_FG_ while MAKO FG alone was paced. The former names still work where the new one is not set.
 #pragma once
+#include "graphics/picture/framegen/paceLog.h"
 #include "graphics/picture/framegen/realFramePace.h"
 
 #include <string>
@@ -32,12 +34,17 @@ namespace Picture::Control {
 // The pacing as this process's environment has it. One log line when it is not the usual one, one when a former name is what counts.
 [[nodiscard]] FrameGen::PaceSettings ReadPaceSettings();
 [[nodiscard]] std::string            PaceLogFile(); // empty: none
+[[nodiscard]] FrameGen::PaceLog&     ThePaceLog();  // which is that file: one for the process, and never freed, for several threads write into it
+[[nodiscard]] bool                   FrameMarksAsked();
+// Beside the log that this process writes its messages to: "<folder>/<name>.log" gives "<folder>/<name>.marks.txt". Empty: that is no file.
+[[nodiscard]] std::string            MarksFileBeside(const std::string& log);
 
 // The meaning alone, for any environment (as getenv; an empty variable is an unset one). `former`: gets the former names that count, with a space
 // before each.
 struct PaceVariables {
 	FrameGen::PaceSettings settings;
 	std::string            log_file, former;
+	bool                   marks = false;
 };
 [[nodiscard]] PaceVariables PaceVariablesFrom(const char* (*env)(const char* name));
 

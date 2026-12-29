@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <thread>
 #include <string>
 #include <unistd.h>
 #include <utility>
@@ -200,6 +201,18 @@ PICTURE_TEST(PaceLogLines) {
 	}
 	CHECK(lines() == PaceLog::kLines); // and there is no other
 	std::filesystem::remove(path);
+	{
+		PaceLog few(path, 3); // from several threads (frame marks)
+		few.Words('N', "%d real %s", 7, "x");
+		std::thread other([&few] { few.Words('V', "%d", 7); });
+		other.join();
+		few.Line('F', 1);
+		few.Words('V', "%d", 8);
+	}
+	const std::string text = FileText(path);
+	double            at   = 0;
+	CHECK(lines() == 3 && std::sscanf(text.c_str(), "N %lf 7 real x\nV ", &at) == 1 && std::abs(at - Picture::MonoSec()) < 60 && text.ends_with(" 7\nF 1.000000\n"));
+	std::filesystem::remove(path);
 	PaceLog nowhere("/nonexistent/directory/log");
 	nowhere.Line('F', 1);
 	nowhere.Line('F', 1);
@@ -222,6 +235,15 @@ Picture::Control::PaceVariables    Pace(std::map<std::string, std::string> env) 
 	});
 }
 } // namespace
+
+PICTURE_TEST(FrameMarkSwitch) {
+	CHECK(!Pace({}).marks && !Pace({{"KYTY_FRAME_MARK", "0"}}).marks && !Pace({{"KYTY_FRAME_MARK", ""}}).marks && Pace({{"KYTY_FRAME_MARK", "1"}}).marks);
+	const std::string log = std::filesystem::temp_directory_path() / ("kyty-marks-" + std::to_string(::getpid()) + ".log");
+	CHECK(Picture::Control::MarksFileBeside(log).empty() && Picture::Control::MarksFileBeside("").empty() && Picture::Control::MarksFileBeside("/dev/null").empty() && Picture::Control::MarksFileBeside("pipe:[12]").empty());
+	std::ofstream(log) << "x";
+	CHECK(Picture::Control::MarksFileBeside(log) == log.substr(0, log.size() - 4) + ".marks.txt");
+	std::filesystem::remove(log);
+}
 
 PICTURE_TEST(PaceSwitches) {
 	using Picture::FrameGen::PaceMode;
@@ -249,6 +271,7 @@ PICTURE_TEST(PaceSwitches) {
 			CHECK(on("") && on("1") && !on("0") && !on("off"));
 		}
 		CHECK(is("PACE_LOG", "/a").log_file == "/a" && is("PACE_LOG", "/a").settings == PaceSettings {});
+		CHECK(!is("PACE_LOG", "/a").marks);
 		const auto both = Pace({{"KYTY_FRAMEGEN_PACE", "1"}, {"KYTY_MAKO_FG_PACE", "0"}});
 		CHECK(both.settings.mode == PaceMode::Halfway && both.former.empty());
 		CHECK(Pace({{other + "PACE", ""}, {begins + "PACE", "0"}}).settings.mode == PaceMode::Off); // an empty one is not set

@@ -89,6 +89,7 @@ public:
 	struct Turn {
 		int      image  = -1; // -1: nothing waits
 		uint32_t passed = 0;  // so many before it have lost their turn
+		std::array<int, MOST> lost {}; // these
 	};
 	// The oldest: the GPU may not have finished it yet. Only when all images but one wait, the coder is behind: then the newest that `finished` says is ready.
 	template <typename Finished>
@@ -100,7 +101,8 @@ public:
 		while (m_count >= MOST - 1 && at + 1 < m_count && finished(m_images[static_cast<size_t>(at + 1)])) {
 			at++;
 		}
-		const Turn turn {m_images[static_cast<size_t>(at)], static_cast<uint32_t>(at)};
+		Turn turn {m_images[static_cast<size_t>(at)], static_cast<uint32_t>(at)};
+		std::copy(m_images.begin(), m_images.begin() + at, turn.lost.begin());
 		std::copy(m_images.begin() + at + 1, m_images.begin() + m_count, m_images.begin());
 		m_count -= at + 1;
 		return turn;

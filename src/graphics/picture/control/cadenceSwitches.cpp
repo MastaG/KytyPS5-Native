@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 namespace Picture::Control {
 
@@ -76,6 +77,7 @@ PaceVariables PaceVariablesFrom(const char* (*env)(const char* name)) {
 	p.settings.draw_ahead = on_unless_not_1("DRAW_AHEAD");
 	if (const char* v = set("KYTY_FRAMEGEN_HOLD")) p.settings.hold = v[0] != '0'; // (it has no former name)
 	if (const char* v = read("PACE_LOG")) p.log_file = v;
+	if (const char* v = set("KYTY_FRAME_MARK")) p.marks = v[0] == '1';
 	return p;
 }
 
@@ -84,7 +86,28 @@ FrameGen::PaceSettings ReadPaceSettings() {
 }
 
 std::string PaceLogFile() {
-	return Pace().log_file;
+	static const std::string file = [] {
+		if (!Pace().log_file.empty() || !Pace().marks) return Pace().log_file;
+		std::error_code none;
+		return MarksFileBeside(std::filesystem::read_symlink("/proc/self/fd/2", none).string());
+	}();
+	return file;
+}
+
+FrameGen::PaceLog& ThePaceLog() {
+	static auto* const log = new FrameGen::PaceLog(PaceLogFile(), Pace().marks ? FrameGen::PaceLog::kMarkedLines : FrameGen::PaceLog::kLines);
+	return *log;
+}
+
+bool FrameMarksAsked() {
+	return Pace().marks;
+}
+
+std::string MarksFileBeside(const std::string& log) {
+	std::error_code       none;
+	std::filesystem::path path(log);
+	if (path.empty() || !std::filesystem::is_regular_file(path, none)) return {};
+	return path.replace_extension(".marks.txt").string();
 }
 
 } // namespace Picture::Control

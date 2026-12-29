@@ -178,6 +178,8 @@ kytylink --secret FILE --connect ADDRESS      # on the other device
 | `KYTY_KYTYLINK_TELLS_AT=<address:port>` | test: answers there, and nowhere else, those who look for this machine |
 | `KYTY_KYTYLINK_SECRET=<file>` | test: who has a copy of this file gets in without being paired |
 
+What became of each picture, on the TV and at the app: `KYTY_FRAME_MARK=1`, [FRAME-MARKS.md](FRAME-MARKS.md).
+
 ## Building
 
 The library is taken from `3rdparty/kytylink`, which is not a submodule yet: `git clone https://git.positron.app/Etisare/KytyLink.git 3rdparty/kytylink`. Without it CMake warns,

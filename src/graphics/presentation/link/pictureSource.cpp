@@ -5,6 +5,8 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/masterSemaphore.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
+#include "graphics/picture/control/cadenceSwitches.h"
+#include "graphics/presentation/frameMarks.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/window/postFxPass.h"
 #include "graphics/presentation/window/presenterFrames.h"
@@ -13,6 +15,7 @@
 #include "transport/sleeper.h"
 
 #include <chrono>
+#include <cinttypes>
 #include <thread>
 #include <utility>
 
@@ -75,6 +78,12 @@ PictureSource::~PictureSource() = default; // (after Close)
 
 Coder::Images PictureSource::Images() {
 	return {&m_slots[0].image, &m_slots[1].image, &m_slots[2].image, &m_slots[3].image};
+}
+
+void PictureSource::NotSent(uint64_t number, const char* why) const {
+	if (FrameMarks::On()) {
+		Picture::Control::ThePaceLog().Words('X', "%" PRIu64 " %s", number, why);
+	}
 }
 
 bool PictureSource::EyesNow() const {
@@ -178,6 +187,9 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 			lock.unlock();
 			if (other) {
 				Say();
+				if (FrameMarks::On()) {
+					Picture::Control::ThePaceLog().Words('H', "%u", rate);
+				}
 			}
 		}
 	}
@@ -191,6 +203,10 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	}
 	const auto wanted = m_session.NextPicture(now, main.serial == std::exchange(m_screen_asked, main.serial));
 	Slot*      slot   = wanted.connection != 0 ? Take(wanted, scheduler.GetMasterSemaphore()) : nullptr;
+	if (main.mark.Is()) {
+		static constexpr const char* WHY[] = {"no-image", "nobody", "spare", "left-out"}; // by KytyLink::NotWanted
+		Picture::Control::ThePaceLog().Words('S', "%" PRIu64 " %" PRIu64 " %s", main.serial, slot != nullptr ? slot->facts.frame : 0, slot != nullptr ? "taken" : WHY[static_cast<size_t>(wanted.why)]);
+	}
 	if (slot == nullptr) {
 		m_ask.Refused(now);
 		return;
@@ -201,7 +217,13 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 	if (slot->hold) {
 		m_holds = true;
 	} else { // what was to come before it does not any more
-		m_waiting.Drop(-1, [this](int i) { return m_slots[static_cast<size_t>(i)].hold; });
+		m_waiting.Drop(-1, [this](int i) {
+			const auto& held = m_slots[static_cast<size_t>(i)];
+			if (held.hold) {
+				NotSent(held.facts.frame, "replaced");
+			}
+			return held.hold;
+		});
 	}
 	const auto cmd   = command.Handle();
 	const Size shown = FitInside(from, m_made.size, false);
@@ -240,6 +262,10 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 		drawn_so_far();
 		const PicturePass::Source source {layer.view, {layer.image.extent.width, layer.image.extent.height}, layer.source_flags | (over.premultiplied_alpha ? 1u : 0u), slot->wanted.look};
 		m_pass->Draw(cmd, &source, slot->view, m_made.size, shown, false);
+		if (main.mark.Is()) { // (once more, over what the title laid on the picture)
+			drawn_so_far();
+			FrameMarks::Draw(cmd, slot->view, {{0, 0}, {shown.width, shown.height}}, hdr ? 4u : 0u, main.mark, FrameMarks::Part::Blocks);
+		}
 	}
 	slot->facts.flat_width  = shown.width;
 	slot->facts.flat_height = shown.height;
@@ -253,7 +279,13 @@ void PictureSource::Shown(uint64_t serial) {
 		return;
 	}
 	std::lock_guard lock(m_mutex);
-	const auto      held = [this](int i) { return m_slots[static_cast<size_t>(i)].hold; };
+	const auto      held = [this](int i) {
+        const auto& one = m_slots[static_cast<size_t>(i)];
+        if (one.hold) {
+            NotSent(one.facts.frame, "replaced");
+        }
+        return one.hold;
+	};
 	bool            more = false;
 	for (int i = 0; i < Coder::SLOTS; i++) {
 		auto& slot = m_slots[static_cast<size_t>(i)];
@@ -492,13 +524,16 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 		need   = std::exchange(m_need, {});
 		if (need == Kind {} && MayGo()) {
 			// (the title may have recorded two or three pictures before the GPU has finished the first)
-			const auto [next, passed] = m_waiting.Next([this](int i) {
+			const auto turn = m_waiting.Next([this](int i) {
 				auto& slot = m_slots[static_cast<size_t>(i)];
 				slot.semaphore->Refresh();
 				return !slot.hold && slot.semaphore->IsFree(slot.tick);
 			});
-			index = m_held = next;
-			m_missed += passed;
+			index = m_held = turn.image;
+			m_missed += turn.passed;
+			for (uint32_t i = 0; i < turn.passed; i++) {
+				NotSent(m_slots[static_cast<size_t>(turn.lost[i])].facts.frame, "passed");
+			}
 		}
 	}
 	if (!EyesNow()) {
@@ -538,7 +573,20 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 		if (ok) {
 			slot.facts.code_us = static_cast<uint32_t>(now - slot.ready_us);
 			m_sent_at          = now;
-			if (m_session.SendPicture(now, slot.wanted, slot.facts, slot.tables, coded) == KytyLink::PictureSent::Wrong && !std::exchange(m_told, true)) {
+			KytyLink::Replaced replaced;
+			const auto         sent = m_session.SendPicture(now, slot.wanted, slot.facts, slot.tables, coded, &replaced);
+			if (FrameMarks::On()) {
+				if (sent == KytyLink::PictureSent::Yes) {
+					Picture::Control::ThePaceLog().Words('K', "%" PRIu64 " %zu %.6f %.3f %.3f", slot.facts.frame, coded.bytes.size(), static_cast<double>(slot.ready_us) * 1e-6,
+					                                     static_cast<double>(begun - looked) * 1e-3, static_cast<double>(now - begun) * 1e-3);
+				} else {
+					NotSent(slot.facts.frame, sent == KytyLink::PictureSent::NoRoom ? "no-room" : sent == KytyLink::PictureSent::Nobody ? "gone" : "failed");
+				}
+				if (replaced.frame != 0) {
+					NotSent(replaced.frame, replaced.by_network ? "network" : "crowded");
+				}
+			}
+			if (sent == KytyLink::PictureSent::Wrong && !std::exchange(m_told, true)) {
 				Log::WriteToConsoleAndLog("KytyLink: a picture was not taken: its facts or packets cannot be\n");
 			}
 			m_code_us += now - begun; // (the coder alone)
@@ -551,6 +599,9 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 		}
 	}
 	m_missed += ok ? 0 : 1;
+	if (!ok) {
+		NotSent(slot.facts.frame, "failed");
+	}
 	{
 		std::lock_guard lock(m_mutex);
 		m_held = -1;

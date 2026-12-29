@@ -146,8 +146,10 @@ void HowOften() {
 void InTurn() {
 	Waiting<4>    waiting;
 	std::set<int> finished;
+	std::vector<int> lost;
 	const auto    next = [&](int image, uint32_t passed) {
         const auto turn = waiting.Next([&](int i) { return finished.contains(i); });
+        lost.assign(turn.lost.begin(), turn.lost.begin() + turn.passed);
         return turn.image == image && turn.passed == passed;
 	};
 	CHECK(waiting.IsEmpty() && next(-1, 0) && !waiting.Has(0));
@@ -161,7 +163,7 @@ void InTurn() {
 	for (const int image: {0, 1, 2}) { // no image is left but the one that is drawn next
 		waiting.Add(image);
 	}
-	CHECK(next(2, 2) && waiting.IsEmpty());
+	CHECK(next(2, 2) && waiting.IsEmpty() && lost == (std::vector<int> {0, 1}));
 	finished = {0, 1};
 	for (const int image: {0, 1, 2}) {
 		waiting.Add(image);

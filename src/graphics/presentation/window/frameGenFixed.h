@@ -71,6 +71,7 @@ private:
 	bool                             m_makes = true; // pictures, since the last flip
 	double                           m_none_for = 0; // ... the display's shortest frame that there is none for
 	double                           m_shortest       = 0;
+	PictureMark                        m_given;                    // the last of the game's frames that the generator got (KYTY_FRAME_MARK)
 	Frame*                           m_real           = nullptr; // while m_cadence.HoldsReal()
 	uint64_t                         m_generated_tick = 0;       // the submission of the picture it waits behind
 	double                           m_generated_at   = 0;       // when that was handed over; from when it is seen done, that time
