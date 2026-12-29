@@ -22,6 +22,7 @@
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/presentation/window/copyRoute.h"
 #include "graphics/presentation/window/ownQueueWatch.h"
+#include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/presenterFrames.h"
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
@@ -870,6 +871,37 @@ public:
     return s_submit(s_real_queue, count, info, fence);
   }
 
+  // Which family of queues shows the pictures, and which pictures go by the compute pass.
+  static void CheckPresentQueueChoice() {
+    constexpr const char *name = "PresentQueueChoice";
+    using Bits = vk::QueueFlagBits;
+    const auto family = [](vk::QueueFlags flags, uint32_t count) {
+      vk::QueueFamilyProperties f{};
+      f.queueFlags = flags;
+      f.queueCount = count;
+      return f;
+    };
+    const std::array radv{family(Bits::eGraphics | Bits::eCompute | Bits::eTransfer, 1), family(Bits::eCompute | Bits::eTransfer, 4), family(Bits::eSparseBinding, 1)};
+    const auto all = [](uint32_t) { return true; };
+    Require(name, "the compute rings", PresentQueueFamily(radv, all) == 1, "the compute family is not taken");
+    Require(name, "one that cannot present", PresentQueueFamily(radv, [](uint32_t f) { return f == 0; }) == kNoQueueFamily, "a family that cannot show pictures is taken");
+    Require(name, "one queue for all", PresentQueueFamily(std::span(radv).first(1), all) == kNoQueueFamily, "the graphics queue counts as another one");
+    const std::array empty{radv[0], family(Bits::eCompute, 0)};
+    Require(name, "no queues in it", PresentQueueFamily(empty, all) == kNoQueueFamily, "an empty family is taken");
+
+    const PictureNeeds alone{.own_queue = true, .storage = true, .picture = true};
+    Require(name, "a picture alone", ByComputePass(alone), "a picture alone is drawn");
+    const auto drawn = [&](bool PictureNeeds::*what, bool value) {
+      PictureNeeds n = alone;
+      n.*what = value;
+      return !ByComputePass(n);
+    };
+    Require(name, "what is drawn", drawn(&PictureNeeds::own_queue, false) && drawn(&PictureNeeds::storage, false) && drawn(&PictureNeeds::picture, false) &&
+            drawn(&PictureNeeds::second_bus, true) && drawn(&PictureNeeds::post_effects, true) && drawn(&PictureNeeds::marks, true) && drawn(&PictureNeeds::taken, true),
+            "a picture that needs draws goes by the compute pass");
+    std::printf("[host]    %-32s ok\n", name);
+  }
+
   // When the presenter leaves its own queue, and when it comes back. A pass begins once what it waits for is there, and takes its time then.
   static void CheckOwnQueueWatch() {
     constexpr const char *name = "OwnQueueWatch";
@@ -1027,6 +1059,16 @@ public:
       Require(name, "after a wait", s_sent.size() == 15 && s_sent[11].queue == graphics && s_sent[13].queue == graphics, "a wait in between ended the detour");
       maker.Finish();
 
+      // A copy whose recording made the scheduler submit in between is there with the last part.
+      {
+        const Presenter::Frame::Filling filling(older, maker);
+        (void)maker.Current().Handle();
+        maker.Wait(maker.CurrentTick());
+        (void)maker.Current().Handle();
+      }
+      Require(name, "last part", older.made_tick == maker.CurrentTick(), "a frame is said to be there before its last part is");
+      maker.Finish();
+
       // What is done is not waited for.
       frame.made_on_graphics = false;
       s_sent.clear();
@@ -1049,13 +1091,31 @@ public:
       maker.Shutdown();
       m_device.destroySemaphore(ready, nullptr);
     }
-    VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueSubmit = s_submit;
     gpu.present_queue = nullptr;
     gpu.flip_queue = nullptr;
     gpu.present_queue_family = static_cast<uint32_t>(-1);
+    {
+      // A device without such a queue, or KYTY_PRESENT_QUEUE=0: one submission each on the graphics queue, and nothing waits for anything.
+      RenderContext context(gpu);
+      CommandScheduler presenter(context, gpu, CommandScheduler::Work::Presents);
+      s_sent.clear();
+      Presenter::Frame frame;
+      frame.made_tick = context.GetCommandScheduler().CurrentTick();
+      for (const bool draws : {false, true, true, false}) {
+        presenter.BeginCommand(draws);
+        frame.WhenMade(presenter);
+        (void)presenter.Submit();
+      }
+      Require(name, "no other queue", !presenter.OwnQueue() && presenter.Detours() == 0 && s_sent.size() == 4 &&
+              std::ranges::all_of(s_sent, [&](const Sent &s) { return s.queue == graphics && s.commands && s.waits.empty() && s.signals.size() == 1; }),
+              "without another queue it is not as it always was");
+      presenter.Shutdown();
+    }
+    VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueSubmit = s_submit;
     m_device.destroySemaphore(gate, nullptr);
 
     CheckOwnQueueWatch();
+    CheckPresentQueueChoice();
     CopyRoute route;
     Require(name, "route", !route.OnGraphics(0) && route.OnGraphics(1), "a copy does not follow the presenter to the graphics queue");
     for (uint32_t i = 1; i < CopyRoute::kPictures; i++) Require(name, "route stays", route.OnGraphics(1), "the copy left the graphics queue at once");

@@ -18,6 +18,7 @@
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/window.h"
+#include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/windowInternal.h"
 #include "graphics/native_gpu/renderNode.h"
 #include "graphics/picture/control/makoSwitches.h"
@@ -153,15 +154,10 @@ static uint32_t FindPresentQueueFamily(vk::PhysicalDevice device, vk::SurfaceKHR
 	device.getQueueFamilyProperties(&count, nullptr);
 	std::vector<vk::QueueFamilyProperties> families(count);
 	device.getQueueFamilyProperties(&count, families.data());
-	for (uint32_t family = 0; family < count; family++) {
-		const auto flags     = families[family].queueFlags;
+	return PresentQueueFamily(families, [&](uint32_t family) {
 		vk::Bool32 presents = VK_FALSE;
-		if (families[family].queueCount != 0 && (flags & vk::QueueFlagBits::eCompute) && !(flags & vk::QueueFlagBits::eGraphics) &&
-		    device.getSurfaceSupportKHR(family, surface, &presents) == vk::Result::eSuccess && presents == VK_TRUE) {
-			return family;
-		}
-	}
-	return static_cast<uint32_t>(-1);
+		return device.getSurfaceSupportKHR(family, surface, &presents) == vk::Result::eSuccess && presents == VK_TRUE;
+	});
 }
 
 // KYTY_PRESENT_QUEUE_FLIPS=0: the copies of the title's display buffers stay on the graphics queue. So they do without KYTY_FLIP_AHEAD_FENCE: one that is queued ahead has

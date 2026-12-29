@@ -34,6 +34,10 @@ static void WaitUntilMade(CommandScheduler& reader, const Presenter::Frame& fram
 	if ((reader.OwnQueue() || maker.OwnQueue()) && frame.made_tick < maker.CurrentTick()) maker.GetMasterSemaphore().Wait(frame.made_tick);
 }
 
+Presenter::Frame::Filling::~Filling() {
+	m_frame.made_tick = m_maker.CurrentTick();
+}
+
 void Presenter::Frame::WhenMade(CommandScheduler& reader) const {
 	// Both on the graphics queue: its order is enough. Waiting for the maker's tick would take the way over another queue, and the title's next frame would get in between.
 	if (made_on_graphics && reader.RecordingFamily() == reader.Graphics().queue_family) return;

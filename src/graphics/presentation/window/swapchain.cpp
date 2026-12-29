@@ -12,6 +12,7 @@
 #include "graphics/presentation/window/copyRoute.h"
 #include "graphics/presentation/window/ownQueueWatch.h"
 #include "graphics/presentation/window/passTimes.h"
+#include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/presentPass.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
@@ -1983,11 +1984,7 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	NativeGpu::ShadowPresentsApart(m_impl->present_scheduler.OwnQueue() && !with_draws); // (then no picture waits for the title's frame, and that need not be cut)
 	if (headset || !same_bits || Fkat::On() || with_draws) maker.NeedGraphics(); // (blits; marks are drawn)
 	frame->made_on_graphics = maker.RecordingFamily() == m_impl->window.graphic_ctx.queue_family;
-	const struct Made { // (at every way out: what is recorded here can make the scheduler submit in between)
-		Frame&            frame;
-		CommandScheduler& maker;
-		~Made() { frame.made_tick = maker.CurrentTick(); }
-	} made {*frame, maker};
+	const Frame::Filling filling {*frame, maker};
 	if (same_bits && m_impl->display_convert != nullptr) { // frame generation is off again
 		m_impl->renderer.GetCommandScheduler().DeferOperation(
 		    [&graphics = m_impl->window.graphic_ctx, old = std::move(m_impl->display_convert)]() mutable { FreeFrame(graphics, *old); });
@@ -2567,8 +2564,13 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 		return overlay_wanted && swapchain.PrepareSystemOverlay();
 	}();
 	// On the presenter's own queue a picture alone is a compute pass. What is drawn over it or from it takes the way over the graphics queue.
-	bool pass = present_scheduler.OwnQueue() && !own_queue.Away() && main != nullptr && swapchain.TakesPass() && layers[1].frame == nullptr && !PostFx::Active() && !Fkat::On() &&
-	            !Link::TakesScreen();
+	bool pass = ByComputePass({.own_queue    = present_scheduler.OwnQueue() && !own_queue.Away(),
+	                           .storage      = swapchain.TakesPass(),
+	                           .picture      = main != nullptr,
+	                           .second_bus   = layers[1].frame != nullptr,
+	                           .post_effects = PostFx::Active(),
+	                           .marks        = Fkat::On(),
+	                           .taken        = Link::TakesScreen()});
 	std::optional<OverlayPanel::Shown> shown;
 	if (!draw_system_overlay && panel != nullptr) panel->Forget();
 	if (pass && draw_system_overlay) { // (the performance overlay alone; a menu, a notice or a headset's overlay is drawn)
