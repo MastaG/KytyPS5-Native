@@ -220,7 +220,7 @@ struct NextStart {
 	std::string render; // KYTY_RENDER_RESOLUTION line ("" none: the title default; loader/renderResolution.h)
 	// The image pipeline's next-start rows (menu V2, picture/control/imageOptions.h); "" none: the env file's or Kyty's default.
 	std::string source;     // KYTY_IMAGE_SOURCE: standard | pssr
-	std::string framegen;   // KYTY_FRAMEGEN for the next start (MAKO FG chosen without it at start, or FSR 3 with it)
+	std::string framegen;   // KYTY_FRAMEGEN for the next start (MAKO FG chosen without it at start, or FSR 3 with it; or a line that this start left alone)
 	std::array<std::string, 4> framegen_rows; // kFrameGenKeys: MAKO FG's variant and HUD mask, the pacing's two
 	std::string upscaler;   // KYTY_UPSCALER where the row is a next-start one (a PSSR route alone); not read from the file
 };
@@ -244,6 +244,11 @@ int StartOutputHeight() {
 	const int   h = e != nullptr ? std::atoi(x != nullptr ? x + 1 : e) : 0;
 	return RenderResolution::ReducedOutput(h);
 }
+// One of Kyty's upscalers was asked for at this start.
+bool StartHadKytys() {
+	const char* e = std::getenv("KYTY_UPSCALER");
+	return e != nullptr && e[0] != '\0' && std::strcmp(e, "game") != 0;
+}
 // This start told the title of a 1080p screen, for its own upscaler (the run script).
 bool ScreenOf1080() {
 	const char* told = std::getenv("KYTY_VIDEO_OUT_RESOLUTION");
@@ -259,6 +264,7 @@ NextStart NextStartChoice() {
 		if (FILE* f = path != nullptr && path[0] != '\0' ? std::fopen(path, "r") : nullptr) {
 			char                       line[256];
 			std::array<std::string, 4> former;
+			std::string                framegen;
 			while (std::fgets(line, sizeof(line), f) != nullptr) {
 				std::string l(line);
 				while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
@@ -267,6 +273,7 @@ NextStart NextStartChoice() {
 				if (l.rfind("KYTY_HLX_BACKEND=", 0) == 0) g_next.hlx_backend = l.substr(17);
 				if (l.rfind("KYTY_RENDER_RESOLUTION=", 0) == 0) g_next.render = l.substr(23);
 				if (l.rfind("KYTY_IMAGE_SOURCE=", 0) == 0) g_next.source = l.substr(18);
+				if (l.rfind("KYTY_FRAMEGEN=", 0) == 0) framegen = l.substr(14);
 				for (int i = 0; i < 4; i++) {
 					const std::string k = std::string(kFrameGenKeys[i]) + "=";
 					if (l.rfind(k, 0) == 0) g_next.framegen_rows[i] = l.substr(k.size());
@@ -281,6 +288,10 @@ NextStart NextStartChoice() {
 			for (size_t i = 0; i < former.size(); i++) {
 				if (g_next.framegen_rows[i].empty()) g_next.framegen_rows[i] = former[i];
 			}
+			// Another choice rules the line out, and this start runs without it (the run script): it stays the one for the next.
+			const char* started = std::getenv("KYTY_FRAMEGEN");
+			const bool  pinned  = (Picture::Control::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")) & (1u << static_cast<unsigned>(Picture::Control::RowKey::FrameGen))) != 0;
+			if (!framegen.empty() && framegen != "off" && started != nullptr && std::strcmp(started, "off") == 0 && !pinned) g_next.framegen = framegen;
 		}
 		g_next.output_line = !g_next.output.empty();
 		if (g_next.output == "2160" || g_next.output == "2160p") g_next.output.clear();
@@ -874,7 +885,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	c.output_caps_render  = drs.target;
 	c.output_live         = drs.target;
 	c.output_apply        = OutputApplies();
-	if (const int h = StartOutputHeight(); h > 0) { // the output this start runs at is one the title takes (G41)
+	if (const int h = StartOutputHeight(); h > 0 && (StartHadKytys() || ScreenOf1080())) { // the output this start runs at is one the title takes (G41)
 		auto& o = ScreenOf1080() ? c.outputs_game : c.outputs_kyty;
 		if (std::find(o.begin(), o.end(), h) == o.end()) o.push_back(h);
 	}
@@ -1362,15 +1373,16 @@ void SaveMenuChoiceNow() {
 	const bool             supported = TitleSupported() ||
 	                       Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(running.id.c_str()), running.version.c_str()) != nullptr;
 	NextStart              next      = NextStartChoice();
-	// Menu V2: a next-start choice the image pipeline greys (another row blocks it, a missing package) is not written:
-	// the line keeps its default (Picture::Control::Resolve, the rows' reasons).
+	// Menu V2: a next-start choice that cannot be used here (a missing package, nothing for this title) is not written: the line
+	// keeps its default (Picture::Control::Resolve, the rows' reasons). One that only another choice of the player's is in the
+	// way of is written as it is: it does nothing until that one allows it again, and its row says why (I109).
 	const V2Image im = V2ImageNow();
 	std::string   said; // (G47 G4: a notice when what is left out changes, not a silent default next start)
 	const auto    blocked = [&im, &said](IP::RowKey k, const std::string& value) {
-            const int i = IP::OptionIndex(k, value);
-            if (i < 0 || V2Opt(im.plan, k, i).ok) return false;
-            said += std::string(said.empty() ? "" : "\n") + IP::RowLabel(k) + " " + IP::OptionLabel(k, i) + ": " +
-                    IP::ReasonText(V2Opt(im.plan, k, i).reason);
+            const int   i   = IP::OptionIndex(k, value);
+            const auto& why = V2Opt(im.plan, k, i).unusable;
+            if (i < 0 || why.empty()) return false;
+            said += std::string(said.empty() ? "" : "\n") + IP::RowLabel(k) + " " + IP::OptionLabel(k, i) + ": " + IP::ReasonText(why);
             return true;
 	};
 	if (blocked(IP::RowKey::Output, next.output)) {
@@ -1525,7 +1537,7 @@ void SaveMenuChoice() {
 // the launcher, because the title sizes its frame for them.
 // Menu V2, the Graphics tab: Left / Right on an image pipeline row. Options step in the catalog's order and may land
 // on a greyed one (shown with its reason); Apply leaves a greyed staged choice out (ApplyStaged), and a greyed
-// next-start choice is not written (SaveMenuChoiceNow).
+// next-start choice is written only where another choice can bring it back (SaveMenuChoiceNow).
 // What the user chose when a download was offered: made the choice once the files are there (menu thread only).
 std::string g_after_model;   // the Frame generation value (mako, mako_dynamic); "" none
 bool        g_after_program = false; // the variant row's Original MAKO FG program
@@ -1860,6 +1872,14 @@ void ApplyStaged(MenuState after) {
 		st.out    = true;
 		st.output = shown;
 	}
+	// So with MAKO FG's variant: one that the dynamic cadence was in the way of runs with the other one again.
+	if (const auto kept = MakoKind(NextStartChoice()); st.fg && IP::IsMako(st.framegen) && !st.mv && kept != MakoVariant::Current()) {
+		const auto& o = V2Opt(im.plan, IP::RowKey::MakoVariant, IP::OptionIndex(IP::RowKey::MakoVariant, MakoVariant::Value(kept)));
+		if (o.ok && o.when == IP::When::Apply) {
+			st.mv      = true;
+			st.variant = kept;
+		}
+	}
 	for (const auto& o: IP::LeaveOut(im.plan, &st)) { // (greyed; said on screen, not only in the log: G47 G3)
 		std::fprintf(stderr, "game menu: %s %s left out: %s\n", IP::RowName(o.row), IP::OptionValue(o.row, o.option), o.reason.c_str());
 		NotifySystemMessage("Not applied", std::string(IP::RowLabel(o.row)) + " " + IP::OptionLabel(o.row, o.option) + ": " + IP::ReasonText(o.reason));
@@ -2066,7 +2086,7 @@ MenuVr::State VrState(const std::filesystem::path& file) {
 }
 
 // Restart game's count (menu V2): choices made for the next start that differ from what this start began with. An empty
-// value is a row the player has not chosen (preset and output: the game's own size, 4K).
+// value is a row the player has not chosen (preset and output: the game's own size, 4K). A greyed choice does not count: a start changes nothing of it.
 int NextStartChanges() {
 	using namespace NativeUpscaler;
 	const NextStart n = NextStartChoice();
@@ -2075,28 +2095,34 @@ int NextStartChanges() {
 		std::scoped_lock lock(g_next_mutex);
 		z = g_next0;
 	}
-	if (z.source.empty()) z.source = Loader::PssrUnlock::Enabled() ? "pssr" : "standard";
+	if (!Loader::PssrUnlock::Enabled()) z.source = "standard"; // (PSSR kept beside the game's own upscaler: with another one now, the next start has it)
+	else if (z.source.empty()) z.source = "pssr";
 	const auto changed = [](const std::string& next, const std::string& start) { return static_cast<int>(!next.empty() && next != start); };
 	int c = static_cast<int>(n.preset != z.preset);
 	// (a row the game's settings file pins keeps that value at the next start too, whatever the menu file holds)
 	const unsigned pinned = IP::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS"));
-	const auto     count  = [&c, pinned](IP::RowKey k, int n_changed) { c += (pinned & FallbackBit(k)) != 0 ? 0 : n_changed; };
+	std::optional<V2Image> im; // (only where there is something to look up: this is asked for every picture of the main page)
+	const auto             count = [&c, &im, pinned](IP::RowKey k, const std::string& value, int n_changed) {
+		if (n_changed == 0 || (pinned & FallbackBit(k)) != 0) return;
+		if (!im) im = V2ImageNow();
+		if (const int i = IP::OptionIndex(k, value); i < 0 || V2Opt(im->plan, k, i).ok) c += n_changed;
+	};
 	// (the Upscale to row is live where the engine takes the target itself, and applied where Kyty's upscaler runs)
 	const bool output_waits = OutputApplies() && CurrentSettings().upscaler != UpscalerKind::Game ? RR::ReducedOutput(std::atoi(n.output.c_str())) != CurrentSettings().output_h
 	                                                                                              : n.output != z.output && !Loader::RenderDrsBounds::State().target;
-	count(IP::RowKey::Output, static_cast<int>(output_waits));
-	count(IP::RowKey::HlxBackend, changed(n.hlx_backend, z.hlx_backend));
-	count(IP::RowKey::Source, changed(n.source, z.source));
-	count(IP::RowKey::RealDrawAhead, changed(n.framegen_rows[1], z.framegen_rows[1]));
-	count(IP::RowKey::MakoHudMask, changed(n.framegen_rows[2], z.framegen_rows[2]));
-	count(IP::RowKey::RealPaceLead, changed(n.framegen_rows[3], z.framegen_rows[3]));
+	count(IP::RowKey::Output, n.output, static_cast<int>(output_waits));
+	count(IP::RowKey::HlxBackend, n.hlx_backend, changed(n.hlx_backend, z.hlx_backend));
+	count(IP::RowKey::Source, n.source, changed(n.source, z.source));
+	count(IP::RowKey::RealDrawAhead, n.framegen_rows[1], changed(n.framegen_rows[1], z.framegen_rows[1]));
+	count(IP::RowKey::MakoHudMask, n.framegen_rows[2], changed(n.framegen_rows[2], z.framegen_rows[2]));
+	count(IP::RowKey::RealPaceLead, n.framegen_rows[3], changed(n.framegen_rows[3], z.framegen_rows[3]));
 	// (rows that can also change during play: against what runs)
-	count(IP::RowKey::MakoVariant, changed(n.framegen_rows[0], MakoVariant::Value(MakoVariant::Current())));
-	count(IP::RowKey::FrameGen, changed(n.framegen, IP::FrameGenKey(FrameGen())));
-	count(IP::RowKey::Upscaler, changed(n.upscaler, IP::UpscalerKey(CurrentSettings().upscaler)));
+	count(IP::RowKey::MakoVariant, n.framegen_rows[0], changed(n.framegen_rows[0], MakoVariant::Value(MakoVariant::Current())));
+	count(IP::RowKey::FrameGen, n.framegen, changed(n.framegen, IP::FrameGenKey(FrameGen())));
+	count(IP::RowKey::Upscaler, n.upscaler, changed(n.upscaler, IP::UpscalerKey(CurrentSettings().upscaler)));
 	// ("game" is what a start without a line renders, unless the title has a default preset)
 	const bool game_already = n.render == "game" && z.render.empty() && RenderDefault().empty();
-	if (const RrBackend b = RrWhich(); b != RrBackend::None && !RrLive(b) && !game_already) count(IP::RowKey::Render, changed(n.render, z.render));
+	if (const RrBackend b = RrWhich(); b != RrBackend::None && !RrLive(b) && !game_already) count(IP::RowKey::Render, n.render, changed(n.render, z.render));
 	if (const auto gfx = Loader::GraphicsSettings::Snapshot(); gfx.active) {
 		for (const auto& s: gfx.settings) {
 			c += s.pending_restart ? 1 : 0;
