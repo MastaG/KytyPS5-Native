@@ -86,7 +86,7 @@ is put away and Steam is back, a minute and a half at most, and the screen that 
 answer can be ended from outside; then nothing is shown of it.
 
 **Who may**: every paired device, until "Can start games" is switched off for it in the plugin (`kytylink.d/watch-only`). Such a device still sees and plays, but Exit game and Restart game in Kyty's menu do nothing for its
-controllers. Unpaired and paired again it has not got the right back.
+controllers, nor does the menu's page of linked devices open for them. Unpaired and paired again it has not got the right back.
 
 | File | What |
 | --- | --- |

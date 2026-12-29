@@ -30,7 +30,7 @@ public:
 	virtual void Shaken() {}
 	// Present thread: where Kyty's overlay goes for this headset. Null: nowhere.
 	virtual std::shared_ptr<HeadsetOverlay> Overlay() { return nullptr; }
-	// Window thread: whether its controllers may end the title in Kyty's menu (FarPad::MayLeave).
+	// Window thread: FarPad::MayLeave of its controllers.
 	[[nodiscard]] virtual bool MayLeave() { return true; }
 };
 

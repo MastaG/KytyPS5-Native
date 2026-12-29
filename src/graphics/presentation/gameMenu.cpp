@@ -1707,8 +1707,18 @@ std::string PictureLabel(PostFx::Value v) {
 	return buf;
 }
 
-// Whether the pad whose button is just being heard may end or restart the title (FarPad::MayLeave): for one that may not, Exit game and Restart game do nothing. Window thread.
+// Whether the pad whose button is just being heard may end or restart the title (FarPad::MayLeave): for one that may not, Exit game and Restart game do nothing, nor does it get to
+// KytyLink's devices: it could let new ones in, and unpair those that may. Window thread.
 bool g_may_leave = true;
+struct AsPad { // for as long as its button is heard
+	explicit AsPad(int pad) {
+		const auto far = Libs::Controller::FarPads::Find(pad);
+		g_may_leave    = far == nullptr || far->MayLeave();
+	}
+	~AsPad() { g_may_leave = true; }
+	AsPad(const AsPad&)            = delete;
+	AsPad& operator=(const AsPad&) = delete;
+};
 
 void LeaveGame() {
 	SDL_Event quit {};
@@ -3341,7 +3351,9 @@ void V2KytyLinkRow(V2Page& p) {
 		k.desc    = link.kind == Vr::LinkStatus::Kind::Connected ? "" : k.enabled ? "Waiting for the app." : link.text;
 		if (const char* on = std::getenv("KYTY_KYTYLINK"); k.enabled && on != nullptr && std::strcmp(on, "1") == 0) { // (the link before it has no devices)
 			k.submenu  = true;
-			k.activate = [] { SetState({Page::LinkedDevices}); };
+			k.activate = [] {
+				if (g_may_leave) SetState({Page::LinkedDevices});
+			};
 		}
 		p.rows.push_back(std::move(k));
 	}
@@ -3356,11 +3368,14 @@ void V2NewDevicesRow(V2Page& p, const Libs::Link::NewDevices& now) {
 		r.value   = "List full";
 		r.enabled = false;
 	} else {
-		const bool on = now.may == May::Allowed;
-		r.value       = on ? "Allowed" : "Blocked";
+		const bool on    = now.may == May::Allowed;
+		const auto other = [on] {
+			if (g_may_leave) Libs::Link::LetAsk(!on);
+		};
+		r.value    = on ? "Allowed" : "Blocked";
 		r.can_left = r.can_right = true;
-		r.step                   = [on](int) { Libs::Link::LetAsk(!on); };
-		r.activate               = [on] { Libs::Link::LetAsk(!on); };
+		r.step                   = [other](int) { other(); };
+		r.activate               = other;
 	}
 	p.rows.push_back(std::move(r));
 }
@@ -3380,6 +3395,7 @@ void V2LinkedDeviceRows(V2Page& p) {
 		} else {
 			r.desc     = "Cross: unpair.";
 			r.activate = [id = device.id] {
+				if (!g_may_leave) return;
 				MenuState s {Page::UnpairAsk};
 				s.device = id;
 				SetState(s);
@@ -3392,6 +3408,7 @@ void V2LinkedDeviceRows(V2Page& p) {
 		t.label    = "Turn away";
 		t.value    = now.device.empty() ? "No name" : now.device;
 		t.activate = [] {
+			if (!g_may_leave) return;
 			MenuState s {Page::TurnAwayAsk};
 			s.from_list = true;
 			SetState(s);
@@ -3412,6 +3429,7 @@ void V2UnpairAsk(V2Page& p, const std::string& id) {
 	p.header.push_back(name.empty() ? "No name" : name);
 	p.prompts   = {{V2Icon::Cross, "Unpair"}, {V2Icon::Circle, "Cancel"}};
 	p.on_accept = [id] {
+		if (!g_may_leave) return;
 		Libs::Link::Unpair(id);
 		SetState({Page::LinkedDevices});
 	};
@@ -3428,6 +3446,7 @@ void V2TurnAwayAsk(V2Page& p, bool from_list) {
 		V2Row r;
 		r.label    = block ? "Block new devices" : "Turn away";
 		r.activate = [from_list, block] {
+			if (!g_may_leave) return;
 			Libs::Link::TurnAway();
 			if (block) Libs::Link::LetAsk(false);
 			SetState(from_list ? MenuState {Page::LinkedDevices} : MenuState {});
@@ -3438,7 +3457,7 @@ void V2TurnAwayAsk(V2Page& p, bool from_list) {
 
 // The first page that the player's button opens.
 MenuState V2FirstPage() {
-	return {Libs::Link::g_code_shown ? Page::TurnAwayAsk : Page::Main, 0};
+	return {Libs::Link::g_code_shown && g_may_leave ? Page::TurnAwayAsk : Page::Main, 0};
 }
 
 // Its question goes with the code: the game has the buttons again, or the list is back.
@@ -4875,8 +4894,9 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			return false; // releases go on to the game: nothing stays held there
 		}
 		Libs::Controller::PadUsed(static_cast<int>(event.gbutton.which));
-		const bool combination = (button == SDL_GAMEPAD_BUTTON_BACK && g_start_down) ||
-		                         (button == SDL_GAMEPAD_BUTTON_START && g_back_down);
+		const AsPad as(static_cast<int>(event.gbutton.which));
+		const bool  combination = (button == SDL_GAMEPAD_BUTTON_BACK && g_start_down) ||
+		                          (button == SDL_GAMEPAD_BUTTON_START && g_back_down);
 		if (button == SDL_GAMEPAD_BUTTON_GUIDE || combination) {
 			const int pad = static_cast<int>(event.gbutton.which);
 			const MenuState now = GetState();
@@ -4925,13 +4945,7 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return V2Navigate(1, 0, false, false);
 			case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return V2Navigate(0, -1, false, false);
 			case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return V2Navigate(0, 1, false, false);
-			case SDL_GAMEPAD_BUTTON_SOUTH: {
-				const auto far = Libs::Controller::FarPads::Find(static_cast<int>(event.gbutton.which));
-				g_may_leave    = far == nullptr || far->MayLeave();
-				const bool took = V2Navigate(0, 0, true, false);
-				g_may_leave     = true;
-				return took;
-			}
+			case SDL_GAMEPAD_BUTTON_SOUTH: return V2Navigate(0, 0, true, false);
 			case SDL_GAMEPAD_BUTTON_EAST: return V2Navigate(0, 0, false, true);
 			default: return GameMenuOpen();
 		}
