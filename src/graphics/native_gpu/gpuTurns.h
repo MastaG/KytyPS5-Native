@@ -36,4 +36,16 @@ private:
 	float    mean_  = 0;     // work a frame
 };
 
+// How a job ends behind the part that was just queued.
+enum class JobEnd : uint8_t {
+	No,     // not here
+	Stream, // the open stream ends with it: it goes out now
+	Piece,  // its last piece takes the note along, for whoever puts it out: it waits in the queue, behind a piece held on the CPU or being one
+};
+// `behind_held`: a job may end at a piece that waits (KYTY_FRAMEGEN_GPU_TURNS_HELD). Without it a held piece changes nothing, as before there was a note.
+constexpr JobEnd WhereJobEnds(bool behind_held, bool any_held, bool stream_open) {
+	if (behind_held && any_held) return JobEnd::Piece;
+	return stream_open ? JobEnd::Stream : JobEnd::No;
+}
+
 } // namespace Libs::Graphics::NativeGpu

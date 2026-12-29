@@ -106,6 +106,12 @@ int main() {
 		busy.End(22);
 		Check(busy.Total(30) == 5, "and again");
 	}
+	{ // where a job ends: a piece that waits keeps the note only where that is allowed; without, it is as if there were no such piece
+		using namespace Libs::Graphics::NativeGpu;
+		Check(WhereJobEnds(true, true, true) == JobEnd::Piece && WhereJobEnds(true, true, false) == JobEnd::Piece, "behind a held piece: noted at the piece");
+		Check(WhereJobEnds(true, false, true) == JobEnd::Stream && WhereJobEnds(true, false, false) == JobEnd::No, "with none held: the stream ends, if one is open");
+		Check(WhereJobEnds(false, true, true) == JobEnd::Stream && WhereJobEnds(false, true, false) == JobEnd::No, "not allowed: a held piece changes nothing");
+	}
 	{ // a title's frame of 180 edges is cut into about eight parts, wherever its flips come; and never when it is not wanted
 		Libs::Graphics::NativeGpu::GpuTurns turns;
 		uint32_t                            flips = 5;

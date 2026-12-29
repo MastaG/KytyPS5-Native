@@ -12643,6 +12643,7 @@ private:
 	}
 	// What is in the batches goes to the GPU now, and an open stream ends with it: what follows is another job.
 	void EndJobHere() {
+		m_pump_cut = m_pump_cut || Shadow::Instance().StreamActive();
 		Shadow::Instance().StreamFinal();
 		Shadow::Instance().FlushBatch();
 		m_batch++;
@@ -12656,13 +12657,12 @@ private:
 		    !m_chunk_turns.Edge(TurnsWanted(), g_title_flips.load(std::memory_order_relaxed), work)) {
 			return false;
 		}
-		if (AnyHeld(queue)) {
-			queue.back().ends_job = true;
-			return false;
-		}
-		return Shadow::Instance().StreamActive();
+		const JobEnd end       = WhereJobEnds(true, AnyHeld(queue), Shadow::Instance().StreamActive());
+		queue.back().ends_job = end == JobEnd::Piece;
+		return end == JobEnd::Stream;
 	}
-	GpuTurns m_chunk_turns;
+	bool     m_pump_cut = false; // EndJobHere ended an open stream: the chunks that follow in a buffer begin another
+	GpuTurns m_chunk_turns; // (a count of its own: its unit is another. A frame that goes both ways has up to twice as many parts)
 	GpuTurns m_turns;
 	bool     m_turn_due = false; // the part that the scan hands over now is to be the last of its chain
 	static bool FrameStreamOn() {
@@ -12910,11 +12910,13 @@ private:
 				}
 				TranslateComputeAhead(job.queue);
 				if (std::exchange(m_turn_due, false) && m_flip_ahead.empty() && Shadow::Instance().CpShadowLoadActive()) {
-					if (AnyHeld(queue)) {
-						queue.back().ends_job = true;
-					} else if (Shadow::Instance().StreamActive()) {
-						Shadow::Instance().StreamFinal();
-						g_stream_slices.fetch_add(1, std::memory_order_relaxed);
+					switch (WhereJobEnds(TurnsHeldOn(), AnyHeld(queue), Shadow::Instance().StreamActive())) {
+						case JobEnd::No: break;
+						case JobEnd::Piece: queue.back().ends_job = true; break;
+						case JobEnd::Stream:
+							Shadow::Instance().StreamFinal();
+							g_stream_slices.fetch_add(1, std::memory_order_relaxed);
+							break;
 					}
 				}
 				PumpAndFlush(); // this part runs while the next is scanned
@@ -13321,9 +13323,11 @@ private:
 		double   slice_t0   = NowSecShadow();
 		uint64_t yield_seen = g_gfx_yield_seq.load(std::memory_order_acquire);
 		bool     slice_head = false; // this chunk heads the chain such a slice began: it gets its preamble
+		m_pump_cut = false;
 		for (size_t c = 0; c < chunks.size(); c++) {
 			const bool cut = std::exchange(m_chain_cut, false) && stream;
-			if (c > 0 && (sliced || slice || cut) && !Shadow::Instance().StreamActive() && queue.empty()) {
+			if (c > 0 && (sliced || slice || cut || (m_pump_cut && stream)) && !Shadow::Instance().StreamActive() && queue.empty()) {
+				m_pump_cut = false;
 				// The previous chunk ended a slice (StreamFinal): the rest of the DCB streams in a new chain, or the last
 				// chunk goes as a CS of its own when the DCB's chain is not kept open.
 				if (c + 1 < chunks.size() || keep_open) {
