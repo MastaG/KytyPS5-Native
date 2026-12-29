@@ -13,7 +13,8 @@ inline constexpr const char* kGuidesNotUsable = "this game's depth and motion ca
 // Guides that cannot be used are usual at a loading screen: told only from so many in a row on.
 class UnusableGuides {
 public:
-	void Another(TellUnusable tell) {
+	template <typename Tell>
+	void Another(const Tell& tell) { // a TellUnusable, or what calls the stage
 		if (m_in_a_row < kPatience) m_in_a_row++;
 		if (m_in_a_row == kPatience) tell(kGuidesNotUsable);
 	}
