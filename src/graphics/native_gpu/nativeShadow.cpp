@@ -3616,12 +3616,6 @@ public:
 			return true;
 		}
 
-		// Every GEM buffer the GPU may touch must be resident in the submission: the kernel only
-		// validates and fences buffers that are listed, so a userptr one left out could have its pages
-		// migrated under a live GPU access. CreatedHandles() is the resident blocks, the dummy and the
-		// readable external slices (CPU stacks are never bound, so they are not here).
-		std::vector<uint32_t> handles = m_gem->CreatedHandles();
-
 		// KYTY_NATIVE_GPU_STATS=1: bracket the IB with pipeline-statistics samples written into the
 		// submitter's scratch area, to see how far each frame gets (vertices, primitives, pixel
 		// shader invocations) when the output stays empty.
@@ -3705,13 +3699,7 @@ public:
 		std::span<const uint32_t> ib = wrapped;
 		SetStage(Stage::Gpu, frame);
 		const double            t_ioctl = NowSecShadow();
-		NativeSubmitter::Result r = m_submitter->Submit(ib, handles, m_timeout_sec);
-		// ENOENT: a buffer in the list was closed meanwhile (another guest thread unmapped an external
-		// range between CreatedHandles and the ioctl). Take a fresh list and try again.
-		for (int retry = 0; !r.submitted && r.err == -ENOENT && retry < 3; retry++) {
-			handles = m_gem->CreatedHandles();
-			r       = m_submitter->Submit(ib, handles, m_timeout_sec);
-		}
+		NativeSubmitter::Result r = m_submitter->Submit(ib, m_timeout_sec);
 		if (m_trace_gpu) {
 			NoteWork(t_ioctl, NowSecShadow(), 1);
 		}
@@ -3726,7 +3714,7 @@ public:
 			             "native shadow: %s %llu submit failed: %s (after %d retries, %zu BOs)\n", kind,
 			             static_cast<unsigned long long>(frame),
 			             r.timed_out ? "a slot's earlier submission did not finish (timeout or reset)" : std::strerror(-r.err), r.retries,
-			             handles.size());
+			             r.listed);
 			if (r.timed_out || r.err == -ECANCELED || r.err == -ENODEV) {
 				// As a ring timeout seen by WaitSlot: what the rings hold goes to the hang dump first.
 				DumpHangLocked();
@@ -4316,7 +4304,7 @@ public:
 		while ((ib.size() & 7u) != 0) {
 			ib.push_back(0xffff1000u);
 		}
-		const bool ok = m_submitter->RunDisplayCopy(ib, m_gem->CreatedHandles(), 1.0);
+		const bool ok = m_submitter->RunDisplayCopy(ib, 1.0);
 		if (ok && !slot.said.exchange(true, std::memory_order_relaxed)) {
 			std::fprintf(stderr, "native shadow: video-out buffer 0x%llx is copied by a job of its own at each flip (the title flips from the CPU)\n",
 			             static_cast<unsigned long long>(s.address));
@@ -4470,7 +4458,7 @@ public:
 			ib.push_back(0xffff1000u);
 		}
 		const double t0 = NowSecShadow();
-		if (!m_submitter->RunDisplayCopy(ib, m_gem->CreatedHandles(), 1.0, true)) {
+		if (!m_submitter->RunDisplayCopy(ib, 1.0, true)) {
 			return "the GPU did not take or finish the copy";
 		}
 		const double ms = (NowSecShadow() - t0) * 1000.0;
@@ -8701,7 +8689,7 @@ private:
 			// KYTY_NATIVE_GPU_VA_DEFER: the kernel orders this CS after every page-table update issued so far, not the
 			// chunks the chain takes on later.
 			m_stream_head_va = VaDeferredNow();
-            // Capture before the CS ioctl (and before handles): a concurrent mapping or new BO after the sample
+            // Capture before the CS ioctl (and before its list): a concurrent mapping or new BO after the sample
             // causes a conservative chain break instead of being missed.
             m_stream_head_generation   = m_gem->VaChanges();
 			const uint64_t handles_gen = m_gem->ListedHandlesGen();
@@ -8930,7 +8918,6 @@ private:
 		// Recorded before the ioctl: the tracker may see the job's points before it returns.
 		const bool audit_job = AuditOn() && audit.pieces != 0 &&
 		                       Audit().JobBegin(slot, audit, chains, NowSecShadow(), batch.size(), m_frames);
-		std::vector<uint32_t>   handles = m_gem->CreatedHandles();
 		// KYTY_NATIVE_GPU_SPAN_DUMP: when the gfx buffers translated so far went to the kernel.
 		if (m_trace_gpu && target.ip_type == AMDGPU_HW_IP_GFX && slot == 0) {
 			const double t = NowSecShadow();
@@ -8944,7 +8931,7 @@ private:
 			m_inject_done = true;
 			r.err         = -ENOMEM; // KYTY_NATIVE_GPU_INJECT_HANG=refuse
 		} else {
-			r = m_submitter->Submit(batch, handles, m_timeout_sec, target);
+			r = m_submitter->Submit(batch, m_timeout_sec, target);
 		}
 		if (!m_hang_dump.empty() && r.submitted && slot < kTrackerSlots) {
 			// Older submissions on the gfx ring are large and a hang there is caught early; a hung compute
@@ -8954,10 +8941,6 @@ private:
 			while (kept.size() > (GfxSlot(slot) ? 8u : 4096u)) {
 				kept.pop_front();
 			}
-		}
-		for (int retry = 0; !r.submitted && r.err == -ENOENT && retry < 3; retry++) {
-			handles = m_gem->CreatedHandles();
-			r       = m_submitter->Submit(batch, handles, m_timeout_sec, target);
 		}
 		if (m_trace_gpu) {
 			NoteWork(t_ioctl, NowSecShadow(), 1);
@@ -8973,7 +8956,7 @@ private:
 			}
 			std::fprintf(stderr, "native shadow: batch submit failed: %s (%zu BOs, ip %u ring %u)\n",
 			             r.timed_out ? "a slot's earlier submission did not finish (timeout or reset)" : std::strerror(-r.err),
-			             handles.size(), target.ip_type, target.ring);
+			             r.listed, target.ip_type, target.ring);
 			// A slot whose earlier job amdgpu reset, or a context amdgpu cancelled, is a GPU failure, not a refused
 			// submission: the title stops as on a hang (OnGpuFailure). Other errors end it too (OnRefusedLocked).
 			if (r.timed_out || r.err == -ECANCELED || r.err == -ENODEV) {

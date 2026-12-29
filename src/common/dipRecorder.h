@@ -64,6 +64,7 @@ enum class Kind : uint16_t {
 	System,       // sampler: a = GPU MHz, b = MemFree MiB, c = MemAvailable MiB
 	Counter,      // sampler: a = name, b = growth in the last period
 	GpuBusy,      // the graphics ring worked: dur
+	ListWait,     // a mapping call, with the backing lock, waited for a submission's ioctl to close a buffer: a = who (name)
 };
 
 // Counters the hot paths add to; the sampler records what they grew by.
@@ -360,6 +361,7 @@ private:
 		switch (k) {
 			case Kind::GemWait: return field <= 1;
 			case Kind::GemHold:
+			case Kind::ListWait:
 			case Kind::GuestWait:
 			case Kind::Pad:
 			case Kind::Counter: return field == 0;
