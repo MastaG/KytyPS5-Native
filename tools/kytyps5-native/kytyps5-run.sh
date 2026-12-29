@@ -4,6 +4,7 @@
 #                                [--addcont-dir=<folder>]
 #        (the launcher's Run): kytyps5-run.sh "<game>" --launcher -- <the emulator's arguments, --game included>
 #        (gamescope-session-plus): kytyps5-run.sh --install-session-wrapper | --remove-session-wrapper
+#        (KytyLink without the Decky plugin): kytyps5-run.sh --kytylink on | off
 #
 # --launcher: started from the launcher window. The game gets what a Steam shortcut gives it (the title defaults, the
 # env file, the in-game menu's last choices, the patch file, HLX's setup) with the launcher's own settings (screen,
@@ -44,7 +45,8 @@
 # games ($CONFIG/sdr). The plugin's game page writes it.
 # ~/.config/KytyPS5-Native/kytylink holds network or nothing: KytyLink, by which another device in the home network shows a
 # game and plays it, for the whole system (KYTY_KYTYLINK=1 for every game; a KYTY_KYTYLINK of the env file stays). No file:
-# off. The plugin's side panel writes it. "on" is a plugin's of before, and meant the link to the headset app at 127.0.0.1
+# off. The plugin's side panel writes it, or --kytylink, by kytyps5-link.py beside this script, which also brings KytyLink's service and its
+# list of games. The plugin keeps that list up to date; without it --kytylink on is said again when there are other games. "on" is a plugin's of before, and meant the link to the headset app at 127.0.0.1
 # alone. It opens no port in the home network that nobody has agreed to: it counts as off.
 # ~/.config/KytyPS5-Native/vr/<title id> holds automatic or off (on: automatic, as it was called before): with automatic
 # the game finds a headset when one comes (--vr), wherever it comes from; KytyLink is one way of several. No file: automatic for
@@ -118,6 +120,17 @@ case ${1:-} in
 	exit 0
 	;;
 esac
+
+if [ "${1:-}" = --kytylink ]; then
+	case ${2:-} in
+	on) # Whether a game supports VR takes some seconds for each: that is looked for afterwards, in a unit of its own.
+		python3 "$HERE/kytyps5-link.py" on --no-look || exit
+		systemd-run --user --collect --quiet python3 "$HERE/kytyps5-link.py" list ;;
+	off) exec python3 "$HERE/kytyps5-link.py" off ;;
+	*) echo "Usage: $0 --kytylink on | off" >&2; exit 2 ;;
+	esac
+	exit
+fi
 
 GAME=${1:?game folder}
 GAME_OPTIONS=("${@:2}") # (as started, for the report of a crash: end_details)
@@ -1734,8 +1747,8 @@ oom_adj() {
 		EXTRA_ARGS+=(--trinity)
 		echo "PS5 Pro mode requested (KYTYPS5_TRINITY=1)"
 	fi
-	# KytyLink, the system's switch: every game can be shown on another device. There is no KytyLink service yet, so the game
-	# itself listens.
+	# KytyLink, the system's switch: every game can be shown on another device. Its service has the door when there is one, else the
+	# game itself listens (docs/KYTYLINK.md).
 	link_word=
 	[ ! -f "$CONFIG/kytylink" ] || link_word=$(head -1 "$CONFIG/kytylink" | tr -d '[:space:]')
 	case $link_word in

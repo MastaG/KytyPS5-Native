@@ -9,7 +9,7 @@ title is in VR, with its sound and Kyty's menu. It is one of the ways a title ge
 
 ## Turning it on
 
-Decky plugin, its side panel: **KytyLink** on; it counts from the next start of a title. Whoever had the switch on before this version finds it off: it meant a link at this machine
+Decky plugin, its side panel: **KytyLink** on; it counts from the next start of a title. Without the plugin: `kytyps5-run.sh --kytylink on` and `off`, or the same with the AppImage. Whoever had the switch on before this version finds it off: it meant a link at this machine
 alone then, and now it opens a port in the home network. Off, the default, nothing of it is there: no port, no thread, no memory. On,
 and nobody there: four threads that sleep (one listens, one answers apps that look for this machine, one has the list of devices, one looks every two seconds for
 [the service](#the-service)). The menu's Console tab says "Ready",
@@ -68,14 +68,14 @@ controller that is plugged in.
 ## The service
 
 With it the app shows this machine's titles with their own pictures, also when none runs, and starts and closes them. It is a small program of its own, `kyty_emulator --link-service`, which
-the same switch in the Decky plugin brings: a unit of the user's, `kytylink.service`. Who does what, and what the two and the app say to each other, is in the library's
+the same switch brings: a unit of the user's, `kytylink.service`, made and removed by `kytyps5-link.py` beside Kyty. Its process is called `KytyLink`, so that nobody takes it for a title that runs. Who does what, and what the two and the app say to each other, is in the library's
 [SERVICE.md](https://git.positron.app/Etisare/KytyLink/src/branch/main/docs/SERVICE.md). Kyty's part is in `src/link_service/` and `src/graphics/presentation/link/atService.h`.
 
 **While the service is there it has the door**, is found, pairs devices and keeps their list. A title that starts finds it before it opens a door of its own, and gets each app from it; a title that runs already
 lets go of its door, and the app that is there notices nothing. When the service is gone the title goes on, and has its own door again after ten seconds. Without the service all is as in the rest of this page.
 The menu's row says "Not running" with "Service is gone" for these ten seconds, "Switched off", or "Service not ready" when another program has the port.
 
-**The titles** are those of `kytylink.d/titles.json`, which the plugin writes. **Their pictures** are `icon0.png`, `pic0.png` and `pic2.png` of `sce_sys`, from the folder, the archive or the app overlay. `pic2.png` counts as a logo
+**The titles** are those of `kytylink.d/titles.json`, which the plugin keeps up to date; without it `--kytylink on` is said again when there are others. **Their pictures** are `icon0.png`, `pic0.png` and `pic2.png` of `sce_sys`, from the folder, the archive or the app overlay. `pic2.png` counts as a logo
 when what is in it is one compact block, by the rule that the plugin has for Steam's pictures. They are made small by the processor, one at a time and never while a title runs; the copies are in `~/.cache/KytyPS5-Native/link-art`, 256 MB
 at most. A PNG with more than 3840x2160 pixels, 32 MB or 8 bits for each colour counts as none.
 
@@ -154,8 +154,8 @@ all titles. If it cannot be saved the TV says "New devices, Cannot be saved", an
 it is a minute again. Its app says how long; the TV says nothing. All other devices can be paired meanwhile, and "New devices" can be changed at any time. A code is good for two minutes and
 one try; after a wrong one the app gets the next one.
 
-**After a hundred wrong codes in a row**, however long that took and from whichever devices, without a right one among them, New devices is set to "Blocked" by itself, and the TV says so. It stays until somebody allows them again,
-here or in the plugin. Paired devices notice nothing.
+**After a hundred wrong codes in a row**, however long that took and from whichever devices, without a right one among them, New devices is set to "Blocked" by itself, and the TV or Steam says so, once. It stays until somebody allows them again,
+here or in the plugin, also when the machine was switched off meanwhile; and the count before that goes on in the same way. Paired devices notice nothing.
 
 **After twenty wrong codes in all**, from whichever devices, there is one new code a minute at most, until an hour has passed without a wrong one. So nobody can guess by having many
 addresses. An app that has to wait asks again by itself.
@@ -174,7 +174,7 @@ The **Decky plugin** has the same list with Unpair, New devices and Turn away: s
 changes the files itself. While one runs it asks Kyty.
 
 **The files** are in `~/.config/KytyPS5-Native/kytylink.d`, a folder that only you can read: `key`, by which paired devices know this machine (without it they all have to be paired
-again), `devices`, and `new-devices` with the word `allowed` or `blocked`. Without that file new devices are allowed; with anything else in it they are blocked, and the log
+again), `devices`, `watch-only` (above), and `new-devices` with the word `allowed` or `blocked` and what Kyty has counted (`link/pairing.h`). Without that file new devices are allowed; with anything else in it they are blocked, and the log
 says so. One program at a time writes them, the one that holds a lock on the folder (`flock`): the service, else the running Kyty, else the plugin for a moment. `control` is the
 socket at which that one answers the plugin (`link/control.h`). The code is never written to a file or a log, and over that socket it goes only to who has said that he shows it (`watch`): the running title and
 the plugin, when the service has the devices.

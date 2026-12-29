@@ -128,6 +128,27 @@ class Case(unittest.TestCase):
 
 
 class Service(Case):
+    def test_by_the_run_script(self):
+        """--kytylink on and off, without the plugin; which games support VR is looked for in a unit of its own."""
+        run = shutil.copy(os.path.join(REPO, "tools/kytyps5-native/kytyps5-run.sh"), self.kyty)
+        self.program(os.path.join(self.bin, "systemd-run"), "#!/bin/sh\necho \"$*\" > \"${0%/*}/unit\"\nshift 3\nexec \"$@\"\n")
+        self.game("MADE00001", folder=os.path.join(self.home, "Games"), eboot="headset")
+
+        def by_script(*words):
+            p = subprocess.run(["bash", run, *words], env=self.env, capture_output=True, text=True, timeout=120)
+            return p.returncode, (p.stdout + p.stderr).strip()
+        self.assertEqual(by_script("--kytylink", "on")[0], 0)
+        self.assertEqual([(t["id"], t["vr"]) for t in self.titles()], [("MADE00001", True)])
+        with open(os.path.join(self.bin, "unit")) as f:
+            self.assertEqual(f.read(), "--user --collect --quiet python3 %s list\n" % self.script)
+        self.assertEqual(set(self.ON) - set(self.files()), set())
+        self.assertEqual(by_script("--kytylink", "off"), (0, "KytyLink: off"))
+        self.assertFalse(set(self.ON) & set(self.files()))
+        for wrong in ((), ("maybe",)):
+            self.assertEqual(by_script("--kytylink", *wrong)[0], 2)
+        self.program(os.path.join(self.kyty, "kyty_emulator"), "#!/bin/sh\n")
+        self.assertEqual(by_script("--kytylink", "on"), (1, "Not in this Kyty"))
+
     def test_on_off_and_on_again(self):
         self.game("MADE00001")
         for _ in range(2):
