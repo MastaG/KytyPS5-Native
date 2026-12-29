@@ -25,6 +25,8 @@
 #include "libs/controller.h"
 #include "loader/systemContent.h"
 
+#include <cstdlib>
+#include <array>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 #include <algorithm>
@@ -134,6 +136,28 @@ static uint32_t VulkanFindQueueFamily(vk::PhysicalDevice device, vk::SurfaceKHR 
 		if (properties.queueCount != 0 && (properties.queueFlags & required) == required &&
 		    presentation_supported == VK_TRUE) {
 			LOGF("\tselected universal queue family %u\n", family);
+			return family;
+		}
+	}
+	return static_cast<uint32_t>(-1);
+}
+
+// KYTY_PRESENT_QUEUE=1 (read once at the start; off): the presenter has a compute queue of its own, if the device has one that can present.
+static bool PresentQueueAsked() {
+	const char* v = std::getenv("KYTY_PRESENT_QUEUE");
+	return v != nullptr && v[0] == '1' && v[1] == '\0';
+}
+
+static uint32_t FindPresentQueueFamily(vk::PhysicalDevice device, vk::SurfaceKHR surface) {
+	uint32_t count = 0;
+	device.getQueueFamilyProperties(&count, nullptr);
+	std::vector<vk::QueueFamilyProperties> families(count);
+	device.getQueueFamilyProperties(&count, families.data());
+	for (uint32_t family = 0; family < count; family++) {
+		const auto flags     = families[family].queueFlags;
+		vk::Bool32 presents = VK_FALSE;
+		if (families[family].queueCount != 0 && (flags & vk::QueueFlagBits::eCompute) && !(flags & vk::QueueFlagBits::eGraphics) &&
+		    device.getSurfaceSupportKHR(family, surface, &presents) == vk::Result::eSuccess && presents == VK_TRUE) {
 			return family;
 		}
 	}
@@ -444,11 +468,12 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	     robust_buffer_access ? "robustBufferAccess2" : "shader checks");
 
 	const float                     queue_priority = 1.0f;
-	const vk::DeviceQueueCreateInfo queue_create_info {
-	    .queueFamilyIndex = queue_family, .queueCount = 1, .pQueuePriorities = &queue_priority};
+	const std::array<vk::DeviceQueueCreateInfo, 2> queue_create_info {{
+	    {.queueFamilyIndex = queue_family, .queueCount = 1, .pQueuePriorities = &queue_priority},
+	    {.queueFamilyIndex = graphics.present_queue_family, .queueCount = 1, .pQueuePriorities = &queue_priority}}};
 	const auto                 extension_count = static_cast<uint32_t>(device_extensions.size());
-	const vk::DeviceCreateInfo create_info {.queueCreateInfoCount    = 1,
-	                                        .pQueueCreateInfos       = &queue_create_info,
+	const vk::DeviceCreateInfo create_info {.queueCreateInfoCount    = graphics.present_queue_family != static_cast<uint32_t>(-1) ? 2u : 1u,
+	                                        .pQueueCreateInfos       = queue_create_info.data(),
 	                                        .enabledExtensionCount   = extension_count,
 	                                        .ppEnabledExtensionNames = device_extensions.data(),
 	                                        .pEnabledFeatures        = &device_features};
@@ -744,10 +769,23 @@ void WindowContext::CreateVulkan() {
 	}
 
 	graphic_ctx.physical_device.getMemoryProperties(&graphic_ctx.physical_device_memory_properties);
+	if (PresentQueueAsked()) {
+		graphic_ctx.present_queue_family = FindPresentQueueFamily(graphic_ctx.physical_device, surface);
+	}
 	graphic_ctx.device = VulkanCreateDevice(graphic_ctx, std::move(device_extensions));
 	VULKAN_HPP_DEFAULT_DISPATCHER.init(graphic_ctx.device);
 	graphic_ctx.device.getQueue(graphic_ctx.queue_family, 0, &graphic_ctx.queue);
 	EXIT_IF(graphic_ctx.queue == nullptr);
+	if (graphic_ctx.present_queue_family != static_cast<uint32_t>(-1)) {
+		graphic_ctx.device.getQueue(graphic_ctx.present_queue_family, 0, &graphic_ctx.present_queue);
+		EXIT_IF(graphic_ctx.present_queue == nullptr);
+		graphic_ctx.both_queue_families = {graphic_ctx.queue_family, graphic_ctx.present_queue_family};
+	}
+	if (PresentQueueAsked()) {
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %s\n", graphic_ctx.present_queue != nullptr
+		             ? "pictures for the display go to a compute queue of their own; what needs draws makes a detour over the graphics queue"
+		             : "asked for, not there: the device has no compute queue that can present");
+	}
 
 	if (!graphic_ctx.CreateAllocator()) {
 		EXIT("Could not create Vulkan memory allocator");
@@ -793,6 +831,7 @@ WindowContext::~WindowContext() {
 		graphic_ctx.device.destroy(nullptr);
 		graphic_ctx.device = nullptr;
 		graphic_ctx.queue  = nullptr;
+		graphic_ctx.present_queue = nullptr;
 	}
 	if (surface != nullptr) {
 		graphic_ctx.instance.destroySurfaceKHR(surface, nullptr);

@@ -1,7 +1,13 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
+#ifdef PRESENT_PASS // (a compute shader: presentation/window/presentPass.h)
+layout(local_size_x = 8, local_size_y = 8) in;
+vec4 color;
+vec2 uv;
+#else
 layout(location = 0) out vec4 color;
+#endif
 
 vec3 LinearToPq(vec3 normalized) {
 	vec3 powered = pow(clamp(normalized, 0.0, 1.0), vec3(2610.0 / 16384.0));
@@ -41,7 +47,11 @@ void main() {
 #else
 #include "gpu_video_out_hdr10_to_sdr.inc"
 
+#ifdef PRESENT_PASS
+layout(binding = 1) uniform writeonly image2D target;
+#else
 layout(location = 0) in vec2 uv;
+#endif
 layout(binding = 0) uniform sampler2D source;
 layout(push_constant) uniform AlphaControl {
 	uint flags; // bit 0: premultiplied, 1: HDR target, 2: PQ source, 3: linear source, 4: opaque, 5: the former HDR to SDR
@@ -50,6 +60,9 @@ layout(push_constant) uniform AlphaControl {
 	float step_x, step_y; // one pixel of the target, in the source's coordinates
 	float sdr_white;      // for SDR made of PQ: gpu_video_out_hdr10_to_sdr.inc
 	uint  tone;
+#endif
+#ifdef PRESENT_PASS
+	int left, top, width, height; // where the picture lies in the target
 #endif
 };
 #ifndef LINK_PICTURE
@@ -102,7 +115,11 @@ vec4 Sampled() {
 #endif
 }
 
+#ifdef PRESENT_PASS
+void Colour() {
+#else
 void main() {
+#endif
 	const uint HDR_TARGET = 2u;
 	const uint PQ_SOURCE = 4u;
 	vec4 sampled = Sampled();
@@ -129,4 +146,19 @@ void main() {
 	}
 	color = sampled;
 }
+
+#ifdef PRESENT_PASS
+void main() {
+	const ivec2 at = ivec2(gl_GlobalInvocationID.xy), in_picture = at - ivec2(left, top);
+	if (any(greaterThanEqual(at, imageSize(target)))) {
+		return;
+	}
+	color = vec4(0.0);
+	if (all(greaterThanEqual(in_picture, ivec2(0))) && all(lessThan(in_picture, ivec2(width, height)))) {
+		uv = (vec2(in_picture) + 0.5) / vec2(width, height);
+		Colour();
+	}
+	imageStore(target, at, color);
+}
+#endif
 #endif

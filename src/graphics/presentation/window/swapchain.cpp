@@ -9,6 +9,7 @@
 #include "common/threads.h"
 #include "gpu_blit_shaders/gpu_blit_fs_triangle_spv.h"
 #include "gpu_blit_shaders/gpu_video_out_overlay_spv.h"
+#include "graphics/presentation/window/presentPass.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
@@ -103,6 +104,9 @@ public:
 	[[nodiscard]] bool   RecordHeadsetOverlay(CommandBuffer& command, Vr::HeadsetOverlay& headset);
 	void     RecordPresentCommands(CommandBuffer& command, Presenter::Frame* source,
 	                               const Presenter::Layer& overlay, bool draw_system_overlay);
+	// The picture alone, by a compute pass; for the presenter's own queue. TakesPass: whether the display's images can be written so.
+	void RecordPresentPass(CommandBuffer& command, Presenter::Frame& source);
+	[[nodiscard]] bool TakesPass() const noexcept { return m_storage; }
 	// `again`: the image already carries a submitted pass (drawn ahead, then its layers changed), which this one
 	// follows and replaces.
 	uint64_t Submit(CommandScheduler& scheduler, bool again = false);
@@ -152,6 +156,9 @@ private:
 	vk::Sampler                    m_overlay_sampler     = nullptr;
 	// Post-processing (KYTY_POSTFX_*): made at the first frame that needs it, gone with the overlay objects.
 	std::unique_ptr<PostFxPass>    m_postfx;
+	// For the presenter's own queue (KYTY_PRESENT_QUEUE).
+	std::unique_ptr<PresentPass>   m_present_pass;
+	bool                           m_storage = false; // the images can be written by it
 	uint32_t                       m_image_index         = 0;
 	uint32_t                       m_frame_index         = 0;
 	// The next acquisition's semaphore: images drawn ahead keep theirs until they are presented.
@@ -189,7 +196,7 @@ static void TellHold(double seconds) {
 struct Presenter::Impl {
 	explicit Impl(WindowContext& owner)
 	    : renderer(*owner.render_context), window(owner), swapchain(owner),
-	      present_scheduler(renderer, owner.graphic_ctx), frames(owner, present_scheduler),
+	      present_scheduler(renderer, owner.graphic_ctx, true), frames(owner, present_scheduler),
 	      display(owner.graphic_ctx, renderer.GetCommandScheduler()) {
 		swapchain.Create();
 		frames.Initialize(swapchain.ImageCount(), swapchain.Format());
@@ -269,6 +276,7 @@ struct Presenter::Impl {
 	// KYTY_FKAT: which picture it is, into the frame itself, when it is first drawn to be put up, for the display or KytyLink's app: they are drawn in the order in which they are shown.
 	void     PutMark(CommandBuffer& command, Frame& frame);
 	uint64_t marks = 0; // so many were
+	uint64_t pass_pictures = 0, drawn_pictures = 0; // pictures by the compute pass (KYTY_PRESENT_QUEUE), and drawn
 	void     NotePresented(const Frame* main); // (diagnostic, KYTY_PRESENT_SIG)
 
 	RenderContext&        renderer;
@@ -408,6 +416,19 @@ void Swapchain::Create() {
 	create_info.imageUsage =
 	    vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eTransferDst;
 	create_info.imageSharingMode = vk::SharingMode::eExclusive;
+	m_storage = false;
+	if (graphics.present_queue != nullptr) {
+		create_info.imageSharingMode      = vk::SharingMode::eConcurrent; // (pictures that need draws are drawn on the graphics queue)
+		create_info.queueFamilyIndexCount = static_cast<uint32_t>(graphics.both_queue_families.size());
+		create_info.pQueueFamilyIndices   = graphics.both_queue_families.data();
+		m_storage = (surface.capabilities.supportedUsageFlags & vk::ImageUsageFlagBits::eStorage) && (swapchain_features & vk::FormatFeatureFlagBits::eStorageImage);
+		if (m_storage) {
+			create_info.imageUsage |= vk::ImageUsageFlagBits::eStorage;
+		} else {
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: the display's images (format %d) can't be written by a compute pass: every picture is drawn, on the "
+			             "graphics queue\n", static_cast<int>(m_format));
+		}
+	}
 	create_info.preTransform     = transform;
 	create_info.compositeAlpha   = composite;
 	switch (Config::GetPresentMode()) {
@@ -512,6 +533,12 @@ Swapchain::~Swapchain() {
 	Destroy();
 }
 
+static void DrainPresentQueue(GraphicContext& graphics) {
+	if (graphics.present_queue == nullptr) return;
+	Common::LockGuard lock(graphics.present_queue_mutex);
+	RequireVulkanSuccess(graphics.present_queue.waitIdle(), "wait for the presenter's queue");
+}
+
 void Swapchain::Destroy() {
 	if (m_handle == nullptr && m_image_acquired.empty() && m_render_complete.empty() &&
 	    m_image_views.empty() && m_kept_image_count == 0) {
@@ -523,7 +550,9 @@ void Swapchain::Destroy() {
 		Common::LockGuard queue_lock(graphics.queue_mutex);
 		RequireVulkanSuccess(graphics.queue.waitIdle(), "wait for swapchain queue");
 	}
+	DrainPresentQueue(graphics);
 	DestroyOverlayObjects();
+	m_present_pass.reset();
 	DestroySwapchainObjects();
 	m_format           = vk::Format::eUndefined;
 	m_kept_image_count = 0;
@@ -542,6 +571,7 @@ void Swapchain::Release(CommandScheduler& scheduler) {
 		Common::LockGuard queue_lock(graphics.queue_mutex);
 		RequireVulkanSuccess(graphics.queue.waitIdle(), "wait for swapchain queue");
 	}
+	DrainPresentQueue(graphics);
 	m_kept_image_count = ImageCount();
 	DestroySwapchainObjects();
 }
@@ -981,6 +1011,16 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 	}
 }
 
+void Swapchain::RecordPresentPass(CommandBuffer& command, Presenter::Frame& source) {
+	if (m_present_pass == nullptr) m_present_pass = std::make_unique<PresentPass>(m_window.graphic_ctx);
+	source.EnsureView(m_window.graphic_ctx);
+	source.Transit(command.Handle(), vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
+	const auto rect = Config::StretchEnabled() ? vk::Rect2D {{0, 0}, m_extent} : FitAspect(source.image.extent, m_extent);
+	// As RecordPresentCommands and DrawLayer have it: a picture that needs no conversion is shown as it is.
+	const uint32_t flags = VideoOutSourceNeedsDraw(source.source_flags, m_hdr_active) ? (m_hdr_active ? 2u : 0u) | source.source_flags | 16u | HdrToSdrFlag() : 16u;
+	m_present_pass->Record(command.Handle(), source.view, m_images[m_image_index], m_image_views[m_image_index], m_extent, rect, flags);
+}
+
 uint64_t Swapchain::Submit(CommandScheduler& scheduler, bool again) {
 	SubmitInfo submit;
 	if (again) {
@@ -1008,9 +1048,12 @@ Swapchain::Status Swapchain::Present() {
 	present.waitSemaphoreCount = 1;
 
 	vk::Result result;
-	{
-		Common::LockGuard lock(m_window.graphic_ctx.queue_mutex);
-		result = m_window.graphic_ctx.queue.presentKHR(&present);
+	if (auto& graphics = m_window.graphic_ctx; graphics.present_queue != nullptr) {
+		Common::LockGuard lock(graphics.present_queue_mutex);
+		result = graphics.present_queue.presentKHR(&present);
+	} else {
+		Common::LockGuard lock(graphics.queue_mutex);
+		result = graphics.queue.presentKHR(&present);
 	}
 	switch (result) {
 		case vk::Result::eSuccess: break;
@@ -2455,13 +2498,20 @@ void Presenter::Impl::NotePresented(const Frame* main) {
 uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what) {
 	// present_mutex owns the prepared frames and this scheduler. Only queue submission
 	// is shared with rendering, and it has its own queue_mutex.
-	auto&      command             = present_scheduler.BeginCommand();
-	const uint32_t ts = PresentGpuTimes::On() ? PresentGpuTimes::Get().Begin(window.graphic_ctx, command.Handle(), 1)
-	                                          : PresentGpuTimes::kNone;
 	const bool draw_system_overlay = [&] {
 		Common::DebugCounters::ScopedTimer overlay_time(Common::DebugCounters::Counter::OverlayNs);
 		return overlay_wanted && swapchain.PrepareSystemOverlay();
 	}();
+	// On the presenter's own queue a picture alone is a compute pass. What is drawn over it or from it takes the way over the graphics queue.
+	const bool pass    = present_scheduler.OwnQueue() && main != nullptr && swapchain.TakesPass() && !draw_system_overlay && layers[1].frame == nullptr &&
+	                     !PostFx::Active() && !Fkat::On() && !Link::TakesScreen();
+	auto&      command = present_scheduler.BeginCommand(!pass);
+	(pass ? pass_pictures : drawn_pictures)++;
+	if (present_scheduler.OwnQueue() && (pass_pictures + drawn_pictures) % 3600 == 0) {
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %" PRIu64 " pictures by the compute pass, %" PRIu64 " drawn on the graphics queue\n", pass_pictures, drawn_pictures);
+	}
+	const uint32_t ts = PresentGpuTimes::On() ? PresentGpuTimes::Get().Begin(window.graphic_ctx, command.Handle(), 1)
+	                                          : PresentGpuTimes::kNone;
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 1);
 	PresentSig::Get().Record(window.graphic_ctx, command.Handle(), main); // (diagnostic, KYTY_PRESENT_SIG)
 	if (main != nullptr) PutMark(command, *main);
@@ -2470,7 +2520,11 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 		Link::Screen(command, present_scheduler, *main, layers[1],
 		             what == DrawnFor::FrameGenAhead ? Link::Comes::Later : generates ? Link::Comes::Next : Link::Comes::Once);
 	}
-	swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
+	if (pass) {
+		swapchain.RecordPresentPass(command, *main);
+	} else {
+		swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
+	}
 	const auto headset     = draw_system_overlay ? Vr::OverlayElsewhere() : nullptr;
 	const bool for_headset = headset != nullptr && swapchain.RecordHeadsetOverlay(command, *headset);
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 2);
@@ -2491,7 +2545,8 @@ void Presenter::Impl::RenderAhead(Frame& frame) {
 	// way through Present: which frame a vblank shows (a generated one, the real one a vblank later, Dynamic's ticks)
 	// is decided there, and images held ahead next to the ones frame generation acquires could exhaust the swapchain.
 	// The copy ahead (FlipQueue::PrepareAhead) still serves frame generation: it is the real frame it works from.
-	if (FrameGen::Enabled() || framegen.HoldsReal()) {
+	// (Nor on a queue of the presenter's own: the copy that fills the frame is still on the graphics queue, and that order is what drawing ahead lives by.)
+	if (FrameGen::Enabled() || framegen.HoldsReal() || present_scheduler.OwnQueue()) {
 		return;
 	}
 	wanted.push_back({&frame, frame.serial});
@@ -2551,7 +2606,7 @@ void Presenter::Stream(Frame& frame) {
 	Common::LockGuard lock(m_impl->present_mutex);
 	if (m_impl->framegen.HoldsReal() || frame.streamed == frame.serial) return;
 	frame.streamed = frame.serial;
-	auto& command = m_impl->present_scheduler.BeginCommand();
+	auto& command = m_impl->present_scheduler.BeginCommand(true);
 	m_impl->PutMark(command, frame);
 	Link::Screen(command, m_impl->present_scheduler, frame, m_impl->layers[1]);
 	NativeGpu::ShadowYieldGfxRing();

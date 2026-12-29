@@ -78,7 +78,7 @@ private:
 	std::atomic<bool> m_leaving {false}; // PRESENT has let go of it: what is under way is not worth going on with
 
 	VulkanFunctions            m_vk;
-	CopyPass                   m_copy {m_vk, m_device, m_graphics.queue_family};
+	CopyPass                   m_copy; // on the queue of m_scheduler
 	Channel                    m_context; // one at a time, made anew only when the frames' size or encoding changes
 	std::array<SharedImage, 3> m_images;
 	Timeline                   m_timeline {m_vk, m_device};

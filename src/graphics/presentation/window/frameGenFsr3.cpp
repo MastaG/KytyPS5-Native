@@ -79,7 +79,7 @@ Driver::Between Fsr3Driver::Generate(Frame& real) {
 	}
 	generator_.SetHdr(real.IsHdr());
 	generator_.SetHudMoves(NativeUpscaler::FgHudMoves());
-	const vk::CommandBuffer command = parts_.scheduler.BeginCommand().Handle();
+	const vk::CommandBuffer command = parts_.scheduler.BeginCommand(true).Handle();
 	// (KYTY_PRESENT_GPU_TIMES) Frame generation's own GPU time: its inputs (Begin) and its interpolation (Record), the
 	// diagnostic dump's copies left out. A frame Begin refuses leaves its record incomplete: counted as skipped.
 	auto&          times  = PresentGpuTimes::Get();

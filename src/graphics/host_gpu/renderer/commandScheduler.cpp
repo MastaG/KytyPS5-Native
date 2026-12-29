@@ -4,6 +4,7 @@
 #include "common/debugCounters.h"
 #include "graphics/host_gpu/graphicContext.h"
 
+#include <utility>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -36,11 +37,11 @@ static size_t CountPresentation(const CommandScheduler* scheduler) {
     return it==g_presentation_counts.end()?0:it->second;
 }
 
-CommandScheduler::CommandPool::CommandPool(GraphicContext& graphics, MasterSemaphore& master)
+CommandScheduler::CommandPool::CommandPool(GraphicContext& graphics, MasterSemaphore& master, uint32_t family)
     : m_graphics(graphics), m_master(master) {
-	EXIT_IF(graphics.queue_family == static_cast<uint32_t>(-1));
+	EXIT_IF(family == static_cast<uint32_t>(-1));
 	vk::CommandPoolCreateInfo create {};
-	create.queueFamilyIndex = graphics.queue_family;
+	create.queueFamilyIndex = family;
 	create.flags            = vk::CommandPoolCreateFlagBits::eTransient |
 	                          vk::CommandPoolCreateFlagBits::eResetCommandBuffer;
 	const auto result       = graphics.device.createCommandPool(&create, nullptr, &m_pool);
@@ -99,13 +100,25 @@ bool CommandScheduler::InDeferredOperation() noexcept {
 	return g_deferred_callback_scheduler != nullptr;
 }
 
-CommandScheduler::CommandScheduler(RenderContext& context, GraphicContext& graphics)
+CommandScheduler::CommandScheduler(RenderContext& context, GraphicContext& graphics, bool presents)
     : m_master(graphics), m_context(context), m_graphics(graphics),
-      m_command_pool(graphics, m_master), m_command(*this),
-      m_priority_thread([this](std::stop_token stop) { PriorityOperationsThread(stop); }) {}
+      m_queue(presents && graphics.present_queue != nullptr ? graphics.present_queue : graphics.queue),
+      m_queue_mutex(m_queue == graphics.queue ? &graphics.queue_mutex : &graphics.present_queue_mutex),
+      m_family(m_queue == graphics.queue ? graphics.queue_family : graphics.present_queue_family),
+      m_command_pool(graphics, m_master, m_family), m_command(*this),
+      m_priority_thread([this](std::stop_token stop) { PriorityOperationsThread(stop); }) {
+	if (m_queue == graphics.queue) return;
+	m_detour_pool = std::make_unique<CommandPool>(graphics, m_master, graphics.queue_family);
+	vk::SemaphoreTypeCreateInfo type {};
+	type.semaphoreType = vk::SemaphoreType::eTimeline;
+	vk::SemaphoreCreateInfo create {};
+	create.pNext = &type;
+	EXIT_IF(graphics.device.createSemaphore(&create, nullptr, &m_detour_done) != vk::Result::eSuccess);
+}
 
 CommandScheduler::~CommandScheduler() {
 	Shutdown();
+	if (m_detour_done != nullptr) m_graphics.device.destroySemaphore(m_detour_done, nullptr);
 }
 
 void CommandScheduler::Shutdown() {
@@ -356,50 +369,67 @@ CommandBuffer& CommandScheduler::Current() {
 	return m_command;
 }
 
-CommandBuffer& CommandScheduler::BeginCommand() {
+CommandBuffer& CommandScheduler::BeginCommand(bool graphics) {
 	EXIT_IF(!m_command.IsInvalid());
-	m_command.m_buffer = m_command_pool.Commit();
+	m_on_detour        = graphics && m_detour_pool != nullptr;
+	m_command.m_buffer = (m_on_detour ? *m_detour_pool : m_command_pool).Commit();
 	m_command.Begin();
 	return m_command;
+}
+
+void CommandScheduler::Send(vk::Queue queue, const SubmitInfo& submit, vk::CommandBuffer buffer, uint64_t tick) {
+	vk::TimelineSemaphoreSubmitInfo timeline_info {};
+	timeline_info.waitSemaphoreValueCount   = submit.num_wait_semaphores;
+	timeline_info.pWaitSemaphoreValues      = submit.wait_ticks.data();
+	timeline_info.signalSemaphoreValueCount = submit.num_signal_semaphores;
+	timeline_info.pSignalSemaphoreValues    = submit.signal_ticks.data();
+
+	vk::SubmitInfo submit_info {};
+	submit_info.pNext                = &timeline_info;
+	submit_info.waitSemaphoreCount   = submit.num_wait_semaphores;
+	submit_info.pWaitSemaphores      = submit.wait_semaphores.data();
+	submit_info.pWaitDstStageMask    = submit.wait_stages.data();
+	submit_info.commandBufferCount   = buffer != nullptr ? 1 : 0;
+	submit_info.pCommandBuffers      = &buffer;
+	submit_info.signalSemaphoreCount = submit.num_signal_semaphores;
+	submit_info.pSignalSemaphores    = submit.signal_semaphores.data();
+
+	const auto result = queue.submit(1, &submit_info, nullptr);
+	Common::DebugCounters::Add(Common::DebugCounters::Counter::QueueSubmits);
+	if (result != vk::Result::eSuccess) {
+		EXIT("vkQueueSubmit failed: %s, tick=%" PRIu64 "\n", vk::to_string(result).c_str(), tick);
+	}
 }
 
 uint64_t CommandScheduler::Submit(SubmitInfo submit) {
 	EXIT_IF(m_command.IsInvalid());
 
 	m_command.End();
-	const auto buffer   = m_command.m_buffer;
-	auto&      graphics = m_graphics;
-	EXIT_IF(graphics.queue == nullptr);
-
-	vk::Result result;
-	uint64_t   tick;
-	{
-		Common::LockGuard lock(graphics.queue_mutex);
+	auto buffer = m_command.m_buffer;
+	EXIT_IF(m_queue == nullptr);
+	uint64_t tick;
+	if (std::exchange(m_on_detour, false)) {
+		// The graphics queue runs it, behind all that this scheduler was given before; and a submission without commands takes its place on the
+		// scheduler's own queue: what comes after it waits for it, and its tick comes in its turn. (One thread submits here at a time.)
+		tick = m_master.NextTick();
+		SubmitInfo detour = submit;
+		detour.num_signal_semaphores = 0;
+		detour.AddWait(m_master.Handle(), tick - 1);
+		detour.AddSignal(m_detour_done, tick);
+		{
+			Common::LockGuard lock(m_graphics.queue_mutex);
+			Send(m_graphics.queue, detour, buffer, tick);
+		}
+		submit.num_wait_semaphores = 0;
+		submit.AddWait(m_detour_done, tick);
+		submit.AddSignal(m_master.Handle(), tick);
+		Common::LockGuard lock(*m_queue_mutex);
+		Send(m_queue, submit, nullptr, tick);
+	} else {
+		Common::LockGuard lock(*m_queue_mutex);
 		tick = m_master.NextTick();
 		submit.AddSignal(m_master.Handle(), tick);
-
-		vk::TimelineSemaphoreSubmitInfo timeline_info {};
-		timeline_info.waitSemaphoreValueCount   = submit.num_wait_semaphores;
-		timeline_info.pWaitSemaphoreValues      = submit.wait_ticks.data();
-		timeline_info.signalSemaphoreValueCount = submit.num_signal_semaphores;
-		timeline_info.pSignalSemaphoreValues    = submit.signal_ticks.data();
-
-		vk::SubmitInfo submit_info {};
-		submit_info.pNext                = &timeline_info;
-		submit_info.waitSemaphoreCount   = submit.num_wait_semaphores;
-		submit_info.pWaitSemaphores      = submit.wait_semaphores.data();
-		submit_info.pWaitDstStageMask    = submit.wait_stages.data();
-		submit_info.commandBufferCount   = 1;
-		submit_info.pCommandBuffers      = &buffer;
-		submit_info.signalSemaphoreCount = submit.num_signal_semaphores;
-		submit_info.pSignalSemaphores    = submit.signal_semaphores.data();
-
-		result = graphics.queue.submit(1, &submit_info, nullptr);
-	}
-	Common::DebugCounters::Add(Common::DebugCounters::Counter::QueueSubmits);
-
-	if (result != vk::Result::eSuccess) {
-		EXIT("vkQueueSubmit failed: %s, tick=%" PRIu64 "\n", vk::to_string(result).c_str(), tick);
+		Send(m_queue, submit, buffer, tick);
 	}
 
 	m_command.m_buffer = nullptr;

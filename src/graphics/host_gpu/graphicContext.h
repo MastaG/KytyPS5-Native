@@ -6,6 +6,7 @@
 #include "common/threads.h"
 #include "graphics/host_gpu/vulkanCommon.h" // IWYU pragma: export
 
+#include <array>
 #include <map>
 #include <mutex>
 #include <span>
@@ -36,6 +37,19 @@ struct GraphicContext {
 	Common::Mutex                      queue_mutex;
 	uint32_t                           queue_family = static_cast<uint32_t>(-1);
 	vk::Queue                          queue        = nullptr;
+	// KYTY_PRESENT_QUEUE=1: a compute queue of the presenter's own (null: there is none, and all goes to `queue`). The title's native frame holds the one
+	// graphics ring for as long as it takes; what lies on a compute ring runs beside it.
+	Common::Mutex                      present_queue_mutex;
+	uint32_t                           present_queue_family = static_cast<uint32_t>(-1);
+	vk::Queue                          present_queue        = nullptr;
+	std::array<uint32_t, 2>            both_queue_families {}; // set with present_queue
+	// An image that both queues use, by turns.
+	void ShareWithPresentQueue(vk::ImageCreateInfo& create) const {
+		if (present_queue == nullptr) return;
+		create.sharingMode           = vk::SharingMode::eConcurrent;
+		create.queueFamilyIndexCount = static_cast<uint32_t>(both_queue_families.size());
+		create.pQueueFamilyIndices   = both_queue_families.data();
+	}
 
 	[[nodiscard]] const vk::PhysicalDeviceProperties& GetPhysicalDeviceProperties() const {
 		return physical_device_properties;

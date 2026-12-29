@@ -69,7 +69,8 @@ Driver::Between MakoDriver::Generate(Frame& real) {
 	real.EnsureView(parts_.graphics);
 	generated.EnsureView(parts_.graphics);
 	auto&                   scheduler = parts_.scheduler;
-	const vk::CommandBuffer input     = scheduler.BeginCommand().Handle();
+	const bool              draws     = generator_->NeedsGraphicsQueue();
+	const vk::CommandBuffer input     = scheduler.BeginCommand(draws).Handle();
 	real.Transit(input, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	SubmitInfo     in_submit;
 	const bool     recorded = generator_->RecordInput(input, Real(real), &in_submit);
@@ -80,7 +81,7 @@ Driver::Between MakoDriver::Generate(Frame& real) {
 		parts_.frames.Release(&generated);
 		return {.given = recorded && !generator_->Failed()}; // (the first frame of a history only fills it)
 	}
-	const vk::CommandBuffer output = scheduler.BeginCommand().Handle();
+	const vk::CommandBuffer output = scheduler.BeginCommand(draws).Handle();
 	generated.Transit(output, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);
 	SubmitInfo out_submit;
 	generator_->RecordOutput(output, Output(generated), &out_submit);
