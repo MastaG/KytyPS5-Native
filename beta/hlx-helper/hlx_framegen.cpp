@@ -31,7 +31,7 @@
 #include <string>
 #include <vector>
 
-#include "../../src/graphics/picture/framegen/helix/wire.h"
+#include "graphics/picture/framegen/helix/wire.h"
 #include "wine_vk_export.h" // WineVk
 
 namespace Wire = Picture::FrameGen::Helix::Wire;
