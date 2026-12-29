@@ -633,8 +633,8 @@ void NeverThere() {
 	fs::rename(script, m.bin / "aside");
 	Put(script, "#!/bin/bash\nexit 0\n", 0755);
 	CHECK(Start(run, title) == RunAnswer::Accepted && !run.HasEnded(title.id, NowUs()));
-	auto how = run.HasEnded(title.id, NowUs() + TitleRun::GOES_US + 1000); // the unit is gone
-	CHECK(how && how->why == RunEnd::NotStarted);
+	std::optional<KytyLink::TitlesHere::Ended> how; // as soon as the unit is gone, which is looked at every two seconds
+	CHECK(Within(5000, [&] { return (how = run.HasEnded(title.id, NowUs() + TitleRun::GOES_US + 1000)).has_value(); }) && how->why == RunEnd::NotStarted);
 	Put(script, "#!/bin/bash\nsleep 100\n", 0755);
 	CHECK(Start(run, title) == RunAnswer::Accepted && !run.HasEnded(title.id, NowUs() + TitleRun::GOES_US + 1000));
 	run.EndFromOutside(title.id, -1, NowUs());
