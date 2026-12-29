@@ -671,7 +671,7 @@ void TestMultiplayerRouting() {
 	CycleKeyboardPlayer();
 	Disconnect(2);
 	SetButton(5, PAD_BUTTON_SQUARE, true);
-	Check(read(2).buttons == PAD_BUTTON_SQUARE && GetActiveControllerId() == 1,
+	Check(read(2).buttons == (PAD_BUTTON_SQUARE | 1u << 5) && GetActiveControllerId() == 1, // (what was held on it all the time comes with it)
 	      "waiting pad did not fill a free slot or an unaffected pad moved");
 	Disconnect(99);
 	Check(PadCheckHandle(std::numeric_limits<int>::min()) == PAD_ERROR_INVALID_HANDLE &&
@@ -2235,6 +2235,91 @@ static void PlayersKeepTheirFarPads() {
 	}
 }
 
+// What the title has of player 1 now.
+static PadData Held(int handle = 1) {
+	PadData data {};
+	Check(PadReadState(handle, &data) == 0, "the title cannot read its pad");
+	return data;
+}
+
+// A pad that gets a player's place brings what is held on it: SDL says a stick only when it moves.
+static void WhatIsHeldGoesWithThePlace() {
+	const auto hold = [](int id, int x, int trigger, uint32_t button, bool down = true) {
+		SetAxis(id, Axis::LeftX, down ? x : 128);
+		SetAxis(id, Axis::TriggerRight, down ? trigger : 0);
+		SetButton(id, button, down);
+	};
+	{ // Both are held when they change places, and back.
+		::Controller controller;
+		Press(1);
+		Connect(2);
+		hold(1, 255, 200, PAD_BUTTON_CROSS);
+		hold(2, 0, 90, PAD_BUTTON_CIRCLE);
+		SetTouchPad(2, 0, true, 0.5f, 0.5f, false);
+		Check(PadPlayer(2) == -1 && Held().left_stick_x == 255 && Held().touch_data.touch_num == 0, "a pad without a player reaches the title");
+		Check(PadJoin(2, 0), "pad 2 could not become player 1");
+		auto now_held = Held();
+		Check(now_held.left_stick_x == 0 && now_held.analog_buttons_r2 == 90 && now_held.buttons == (PAD_BUTTON_CIRCLE | PAD_BUTTON_R2), "what is held on the new pad is not with the title, or what was on the old one still is");
+		Check(now_held.touch_data.touch_num == 1 && now_held.touch_data.touch[0].x == 960, "the finger on the new pad is not with the title");
+		hold(1, 255, 200, PAD_BUTTON_CROSS, false); // let go while it is nobody's
+		SetAxis(1, Axis::LeftX, 255);
+		Check(PadJoin(1, 0), "pad 1 could not become player 1");
+		now_held = Held();
+		Check(now_held.left_stick_x == 255 && now_held.analog_buttons_r2 == 0 && now_held.buttons == 0 && now_held.touch_data.touch_num == 0, "what was let go came back with the pad");
+		hold(2, 0, 90, PAD_BUTTON_CIRCLE, false);
+		Check(Held().left_stick_x == 255, "the other pad's release reached the title");
+	}
+	{ // A question or the menu has the pads: they are at rest from its opening on, and what is pressed in it is not for the title. When it closes the sticks are said again (SyncPadsForMenu), a button counts
+	  // once it is pressed anew.
+		::Controller controller;
+		Press(1);
+		Connect(2);
+		hold(2, 0, 90, PAD_BUTTON_CIRCLE);
+		ResetInputState();
+		Check(PadJoin(2, 0) && Held().left_stick_x == 128 && Held().analog_buttons_r2 == 0 && Held().buttons == 0, "what is held under the menu reached the title");
+		for (const auto& [axis, value]: {std::pair {Axis::LeftX, 0}, {Axis::TriggerRight, 90}}) {
+			SetAxis(2, axis, value);
+		}
+		Check(Held().left_stick_x == 0 && Held().analog_buttons_r2 == 90 && Held().buttons == PAD_BUTTON_R2, "the stick and the trigger did not come back with the end of the menu");
+		SetButton(2, PAD_BUTTON_CIRCLE, false);
+		SetButton(2, PAD_BUTTON_CIRCLE, true);
+		Check(Held().buttons == (PAD_BUTTON_CIRCLE | PAD_BUTTON_R2), "a button that is pressed after the menu does not count");
+	}
+	{ // The keyboard plays along with player 1: its keys stay down whoever has the pad, and go up when they do.
+		::Controller controller;
+		Press(1);
+		Connect(2);
+		SetAxis(HOST_INPUT_CONTROLLER_ID, Axis::LeftY, 0);
+		SetButton(HOST_INPUT_CONTROLLER_ID, PAD_BUTTON_SQUARE, true);
+		SetTouchPad(HOST_INPUT_CONTROLLER_ID, 0, true, 0.25f, 0.5f);
+		SetButton(2, PAD_BUTTON_CIRCLE, true);
+		constexpr uint32_t KEYS = PAD_BUTTON_SQUARE | PAD_BUTTON_TOUCH_PAD;
+		Check(Held().buttons == KEYS && PadJoin(2, 0), "the keyboard does not play along");
+		Check(Held().buttons == (KEYS | PAD_BUTTON_CIRCLE) && Held().left_stick_y == 0 && Held().touch_data.touch_num == 1, "the keys were let go when the pad changed");
+		Disconnect(2);
+		Check(Held().buttons == KEYS && Held().left_stick_y == 0, "the keys were let go when the pad went");
+		SetButton(HOST_INPUT_CONTROLLER_ID, PAD_BUTTON_SQUARE, false);
+		SetTouchPad(HOST_INPUT_CONTROLLER_ID, 0, false, 0.25f, 0.5f);
+		SetAxis(HOST_INPUT_CONTROLLER_ID, Axis::LeftY, 128);
+		Check(Held().buttons == 0 && Held().left_stick_y == 128, "a key is stuck");
+	}
+	{ // As another player it has nothing to do with it.
+		Config::ConfigOptions options;
+		options.keyboard_player = 2;
+		Config::Load(options);
+		{
+			::Controller controller;
+			const int    second = PadOpen(Config::GetPlayerUserId(1), 0, 0, nullptr);
+			Press(1);
+			Connect(2);
+			SetButton(HOST_INPUT_CONTROLLER_ID, PAD_BUTTON_SQUARE, true);
+			SetAxis(HOST_INPUT_CONTROLLER_ID, Axis::LeftY, 0);
+			Check(second == 2 && PadJoin(2, 0) && Held(second).buttons == PAD_BUTTON_SQUARE && Held(second).left_stick_y == 0 && Held().buttons == 0 && Held().left_stick_y == 128, "player 2's keys changed with player 1's pad");
+		}
+		Config::Load(Config::ConfigOptions {});
+	}
+}
+
 // Who wears the headset is player 1, with its controllers or with the pad that was used before them.
 static void HeadsetTakesTurns() {
 	Config::ConfigOptions options;
@@ -2262,7 +2347,7 @@ static void HeadsetTakesTurns() {
 		SetAxis(5, Axis::LeftX, 254);
 		Check(turn(false) && last(false, false), "a controller that lies on its trigger counts as used");
 		SetButton(5, PAD_BUTTON_CROSS, true);
-		Check(turn(true) && Buttons(1) == PAD_BUTTON_CROSS, "a press of the headset's controllers did not reach the title");
+		Check(turn(true) && Buttons(1) == (PAD_BUTTON_CROSS | PAD_BUTTON_R2), "a press of the headset's controllers did not reach the title, or what they lie on"); // (that is how they are)
 		SetButton(5, PAD_BUTTON_CROSS, false);
 		PadUsed(5);
 		Check(last(true, true), "a press of the headset's controllers does not count");
@@ -2376,6 +2461,7 @@ int main() {
 	SenseControllersUnderTheMenu();
 	FarPadIsAPad();
 	PlayersKeepTheirFarPads();
+	WhatIsHeldGoesWithThePlace();
 	HeadsetTakesTurns();
 	Config::Shutdown();
 	std::remove(record.c_str());

@@ -155,8 +155,8 @@ public:
 	int CheckPortHandle(int handle);
 
 	// carry_output: the game's light bar and trigger effect stay the player's, also while it has no pad, and go to its new
-	// one; a vibration goes from pad to pad.
-	void SetDevices(int active_id, bool carry_output = false);
+	// one; a vibration goes from pad to pad. False: it is the one that the player has already.
+	bool SetDevices(int active_id, bool carry_output = false);
 	// The player leaves: what the game had set for its pad is not the next one's.
 	void ForgetOutput();
 	void Button(int id, uint32_t button, bool down);
@@ -310,6 +310,50 @@ static std::map<int, int> g_steam_slots;
 // The sticks a pad has had near their rest position, a bit an axis (see AxisUsed). Caller holds g_router_mutex.
 static std::map<int, uint32_t> g_pads_rested;
 
+// What is held now on each connected pad, a player's or nobody's, and on the keyboard (HOST_INPUT_CONTROLLER_ID), as the player's mapping makes it. SDL says only what changes: a pad
+// that gets a player's place has to bring what is held on it (BringHeld), or a stick that is pushed would be in the middle until it moves. All are at rest from the moment a menu or a
+// dialog has the pads (ResetInputState); what is pressed there does not get here, so a button that is still down when it closes counts once it is pressed again, and the sticks and
+// triggers come back with its end (SyncPadsForMenu, window.cpp). Caller holds g_router_mutex.
+struct PadHeld {
+	struct Finger {
+		bool  down = false;
+		float x = 0.0f, y = 0.0f;
+	};
+	uint32_t                                          buttons = 0; // (without L2 and R2, which come from the triggers)
+	std::array<int, static_cast<size_t>(Axis::AxisMax)> axes {128, 128, 128, 128, 0, 0};
+	std::array<Finger, 2>                             fingers {};
+};
+static std::map<int, PadHeld> g_pads_held;
+
+// Null: no such pad (any more).
+static PadHeld* HeldOn(int id) {
+	const bool known = id == HOST_INPUT_CONTROLLER_ID || std::any_of(g_pad_players.begin(), g_pad_players.end(), [id](const auto& pad) { return pad.first == id; });
+	return known ? &g_pads_held[id] : nullptr; // removed in PadForget
+}
+
+// The player has this pad, or the keyboard, from now on: what is held on it as if it was pressed now.
+static void BringHeld(GameController& player, int id) {
+	const auto it = g_pads_held.find(id);
+	if (it == g_pads_held.end()) {
+		return;
+	}
+	const auto&   held = it->second;
+	const PadHeld rest;
+	if (held.buttons != 0) {
+		player.Button(id, held.buttons, true);
+	}
+	for (size_t axis = 0; axis < held.axes.size(); axis++) {
+		if (held.axes[axis] != rest.axes[axis]) {
+			player.Axis(id, static_cast<Axis>(axis), held.axes[axis]);
+		}
+	}
+	for (int finger = 0; finger < 2; finger++) {
+		if (const auto& at = held.fingers[static_cast<size_t>(finger)]; at.down) {
+			player.TouchPad(id, finger, true, at.x, at.y, false);
+		}
+	}
+}
+
 // KYTY_PAD_PLAYERS. join (default), as on a PS5: a connected pad is a player only once it joins with its PS button (the
 // menu asks for whom) or is put on a player on the menu's Controllers page. The first pad is player 1. A player whose pad
 // goes off keeps its place, and a pad switched on takes the lowest place without one. While player 1 has no pad, any
@@ -361,6 +405,7 @@ static int SeatPlayer(int seat) {
 // Every structure keyed by a pad drops it when it disconnects: SDL gives a reconnected pad a new id.
 static void PadForget(int id) {
 	g_seats.erase(id);
+	g_pads_held.erase(id);
 	g_pads_heard.erase(id);
 	g_pads_rested.erase(id);
 	g_steam_slots.erase(id);
@@ -787,6 +832,7 @@ void EmergencyShutdown() {
 	}
 	g_pad_players.clear();
 	g_pads_heard.clear();
+	g_pads_held.clear();
 	g_pads_rested.clear();
 	g_steam_slots.clear();
 	g_pads_pinned.clear();
@@ -805,10 +851,10 @@ void EmergencyShutdown() {
 	}
 }
 
-void GameController::SetDevices(int active_id, bool carry_output) {
+bool GameController::SetDevices(int active_id, bool carry_output) {
 	Common::LockGuard lock(m_mutex);
 	if (m_active_id == active_id) {
-		return;
+		return false;
 	}
 	const auto vibration       = m_vibration;
 	const auto vibration_until = m_vibration_until;
@@ -866,7 +912,7 @@ void GameController::SetDevices(int active_id, bool carry_output) {
 	                ? SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(active_id))
 	                : nullptr;
 	if (pad == nullptr) {
-		return;
+		return true;
 	}
 	if (PadLightPercent(active_id) != m_light_percent) {
 		UpdateLight(); // the color and the trigger effects in one go
@@ -886,6 +932,7 @@ void GameController::SetDevices(int active_id, bool carry_output) {
 			ApplyVibration();
 		}
 	}
+	return true;
 }
 
 void GameController::ForgetOutput() {
@@ -1586,7 +1633,12 @@ static void RefreshPlayers(bool carry_output, int switched_on) {
 		}
 	}
 	for (int player = 0; player < Config::MAX_PLAYERS; player++) {
-		g_players[player]->SetDevices(active[player], carry_output);
+		if (g_players[player]->SetDevices(active[player], carry_output)) {
+			BringHeld(*g_players[player], active[player]);
+			if (player == keyboard && active[player] != HOST_INPUT_CONTROLLER_ID) { // (it plays along with that pad)
+				BringHeld(*g_players[player], HOST_INPUT_CONTROLLER_ID);
+			}
+		}
 		if (PadsJoin() && !HasPlayerJoined(player)) {
 			g_players[player]->ForgetOutput();
 		}
@@ -1755,6 +1807,9 @@ void PadUsed(int id) {
 
 void SetButton(int id, uint32_t button, bool down) {
 	Common::LockGuard lock(g_router_mutex);
+	if (auto* held = HeldOn(id)) {
+		held->buttons = down ? held->buttons | button : held->buttons & ~button;
+	}
 	if (IsSense(id)) {
 		return;
 	}
@@ -1771,6 +1826,9 @@ void SetButton(int id, uint32_t button, bool down) {
 
 void SetAxis(int id, Axis axis, int value) {
 	Common::LockGuard lock(g_router_mutex);
+	if (auto* held = HeldOn(id)) {
+		held->axes[static_cast<size_t>(axis)] = value;
+	}
 	const bool headset = id == g_headset_pad;
 	const bool used    = (PadsJoin() || g_headset_pad != NO_PAD) && id != HOST_INPUT_CONTROLLER_ID && AxisUsed(id, axis, value);
 	if (used) {
@@ -1802,6 +1860,12 @@ void SetRightStick(int id, int x, int y) {
 
 void SetTouchPad(int id, int finger, bool down, float x, float y, bool click) {
 	Common::LockGuard lock(g_router_mutex);
+	if (auto* held = finger == 0 || finger == 1 ? HeldOn(id) : nullptr) {
+		held->fingers[static_cast<size_t>(finger)] = {down, x, y};
+		if (id == HOST_INPUT_CONTROLLER_ID && click) { // (as GameController::TouchPad)
+			held->buttons = down ? held->buttons | PAD_BUTTON_TOUCH_PAD : held->buttons & ~PAD_BUTTON_TOUCH_PAD;
+		}
+	}
 	if (auto* player = PlayerForDevice(id)) {
 		player->TouchPad(id, finger, down, x, y, click);
 	}
@@ -1860,6 +1924,8 @@ void SetPadIntercepted(bool on) {
 }
 
 void ResetInputState() {
+	Common::LockGuard lock(g_router_mutex);
+	g_pads_held.clear();
 	for (const auto& player: g_players) {
 		if (player != nullptr) {
 			player->ResetInputState();
