@@ -8816,6 +8816,46 @@ void TestPassthroughSpans() {
 		Check(wb < inv && inv < ib2 && ib2 < pkts.size(), "gate: GL2 written back before it, invalidated after it, before the span");
 	}
 	{
+		// A part that ends right behind its gate has nothing to put GL2's invalidation in front of: the next part begins with it, and only that one. So
+		// too when what came next was refused first.
+		alignas(8) static uint32_t gate_word[2] = {};
+		const uint64_t             kGate        = reinterpret_cast<uint64_t>(gate_word);
+		std::vector<uint32_t>      gated(stream);
+		Append(gated, 0x3Cu, {0x13u, static_cast<uint32_t>(kGate), static_cast<uint32_t>(kGate >> 32u), 1u, 0xffffffffu, 4u}, false);
+		const auto drops_first = [](const auto& r) {
+			for (const auto& k: Decode(r.ib)) {
+				if (k.op == IT_ACQUIRE_MEM && k.body.size() == 7 && (k.body[6] & (1u << 14u)) != 0) return true;
+				if (k.op == 0x3Fu) return false;
+			}
+			return false;
+		};
+		for (const bool refuse: {false, true}) {
+			Pm4Translator t;
+			TestOracle    o;
+			shadowing(t, o);
+			t.SetDirectSpans({{0u, seg1, kVa, 0u, 1u, 0u, 4u}}, writes, waits, regs);
+			Check(t.Translate(gated).ok, "gate: a part may end behind it");
+			t.SetBufferGoesOn(true);
+			if (refuse) {
+				Libs::Graphics::NativeGpu::DirectForms none;
+				none.held_spans = false;
+				t.SetDirectForms(none);
+				t.SetDirectBehindGate(true);
+				t.SetDirectSpans(spans, writes, waits, regs);
+				Check(!t.Translate(stream).ok, "gate: refused");
+				t.SetDirectForms({});
+			}
+			t.SetDirectBehindGate(true);
+			t.SetDirectSpans(spans, writes, waits, regs);
+			const auto next = t.Translate(stream);
+			t.SetDirectBehindGate(true);
+			t.SetDirectSpans(spans, writes, waits, regs);
+			const auto after = t.Translate(stream);
+			Check(next.ok && drops_first(next), "gate: the part behind it invalidates GL2 before its first span");
+			Check(after.ok && !drops_first(after), "gate: once is enough");
+		}
+	}
+	{
 		// The same buffer without a gate of its own. As a part behind the gate of a part before it, its spans are hashed too, for the next buffer only; and
 		// where spans behind a gate are refused, it is.
 		Pm4Translator t;

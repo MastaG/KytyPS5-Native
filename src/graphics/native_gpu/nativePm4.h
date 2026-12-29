@@ -2006,6 +2006,7 @@ private:
 	std::vector<DirectSpan>      m_direct_spans;  // SetDirectSpans, for the next buffer
 	bool                         m_direct_dma_unsynced = false; // SetDirectDmaUnsynced
 	bool                         m_direct_behind_gate  = false; // SetDirectBehindGate
+	bool                         m_gate_drop           = false; // the last buffer or part ended behind a gate with GL2 not dropped yet: the next one begins with it
 	std::vector<DirectWrite>     m_direct_writes;
 	std::vector<DirectWait>      m_direct_waits;
 	std::vector<DirectReg>       m_direct_regs;

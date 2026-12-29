@@ -7542,10 +7542,11 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		const char* v = std::getenv("KYTY_NATIVE_GPU_PARTS_DROP_EVERY");
 		return v != nullptr && v[0] == '1';
 	}();
-	if (!m_compute_ring && (m_drop_gl2 || (passthrough && m_direct_forms.acquire && (!m_buffer_goes_on || drop_every)))) {
+	if (!m_compute_ring && (m_drop_gl2 || m_gate_drop || (passthrough && m_direct_forms.acquire && (!m_buffer_goes_on || drop_every)))) {
 		// The GL2 lines of the title's memory (its tables and descriptors, written by its CPU since the last buffer) go
 		// before the spans read them: GL2 is not coherent with CPU writes here. amdgpu's own invalidate in front of every
 		// IB is per job, and pieces of several buffers share a job; this one is per buffer, global as amdgpu's.
+		// m_gate_drop: a part that ended right behind a gate, before anything read through GL2, left its drop to this one.
 		body.insert(body.end(), kDropGl2.begin(), kDropGl2.end());
 		seg_effects = true;
 	}
@@ -10762,6 +10763,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	r.render_targets.reserve(targets.size());
 	for (auto& [addr, t]: targets) {
 		r.render_targets.push_back(t);
+	}
+	if (!m_compute_ring) {
+		m_gate_drop = gate_inv; // (only here: what is refused is read again, and needs it then)
 	}
 	return r;
 }
