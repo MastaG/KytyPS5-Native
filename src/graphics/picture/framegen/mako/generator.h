@@ -41,6 +41,7 @@ struct FrameRef {
 	vk::Format    format = vk::Format::eUndefined;
 	uint64_t      guides = 0;       // the boundary of the frame's guides (depth, motion, picture without HUD); 0: not known, kNoGuides: it has none
 	vk::Image     image  = nullptr; // the view's image: a dump copies the generated frame from it
+	vk::Rect2D    marked {};        // as Fsr3::Target's: belongs to the scene, though the picture without HUD does not have it; empty: nothing
 };
 
 // PRESENT only. Whatever a call records reads or writes images of the generator's own, so the presenter reports the tick of

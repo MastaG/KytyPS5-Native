@@ -216,6 +216,8 @@ file(GLOB kyty_emulator_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/presentation/link/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/window/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/window/*.h"
+	"${KYTY_SOURCE_DIR}/link_service/*.cpp"
+	"${KYTY_SOURCE_DIR}/link_service/*.h"
 	"${KYTY_SOURCE_DIR}/kernel/*.cpp"
 	"${KYTY_SOURCE_DIR}/kernel/*.h"
 	"${KYTY_SOURCE_DIR}/loader/*.cpp"
@@ -229,12 +231,14 @@ list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/picture/framegen/fsr3/[^/
 list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp")
 list(REMOVE_ITEM kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp")
 
-# What link/link.h offers is in linkOff.cpp for a build without KytyLink, and in the others with it.
+# What link/link.h offers is in linkOff.cpp for a build without KytyLink, and in the others with it. The same with the service (link_service/service.h) and serviceOff.cpp.
 if(KYTY_KYTYLINK)
+	list(REMOVE_ITEM kyty_emulator_src "${KYTY_SOURCE_DIR}/link_service/serviceOff.cpp")
 	list(REMOVE_ITEM kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/presentation/link/linkOff.cpp")
 else()
 	list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/presentation/link/")
-	list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/presentation/link/linkOff.cpp")
+	list(FILTER kyty_emulator_src EXCLUDE REGEX "/link_service/.*\\.cpp$")
+	list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/presentation/link/linkOff.cpp" "${KYTY_SOURCE_DIR}/link_service/serviceOff.cpp")
 endif()
 
 find_program(KYTY_GLSLANG_VALIDATOR NAMES glslangValidator glslang REQUIRED)
@@ -504,10 +508,12 @@ if(KYTY_KYTYLINK)
 	# The app's end of the library, which only these two have a use for.
 	set(kytylink_dir "${KYTY_THIRD_PARTY_DIR}/kytylink")
 	add_library(kytylink_test_app STATIC EXCLUDE_FROM_ALL "${kytylink_dir}/session/appPairing.cpp" "${kytylink_dir}/session/appSession.cpp"
-		"${kytylink_dir}/session/bell.cpp" "${kytylink_dir}/session/evenness.cpp" "${kytylink_dir}/session/feed.cpp" "${kytylink_dir}/session/finder.cpp" "${kytylink_dir}/session/padsEnd.cpp")
+		"${kytylink_dir}/session/bell.cpp" "${kytylink_dir}/session/evenness.cpp" "${kytylink_dir}/session/feed.cpp" "${kytylink_dir}/session/finder.cpp"
+		"${kytylink_dir}/session/fkatFile.cpp" "${kytylink_dir}/session/padsEnd.cpp")
 	target_link_libraries(kytylink_test_app PUBLIC kytylink_host PRIVATE sodium)
 	add_executable(link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkTests.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/appPad.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/atService.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/control.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/devices.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/hands.cpp"
@@ -518,6 +524,17 @@ if(KYTY_KYTYLINK)
 		"${KYTY_SOURCE_DIR}/libs/virtualPad.cpp")
 	target_link_libraries(link_tests kytylink_test_app common fmt::fmt Vulkan::Headers SDL3::SDL3-static)
 	target_include_directories(link_tests PRIVATE ${inc_headers})
+	file(GLOB link_service_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/link_service/*.cpp")
+	list(REMOVE_ITEM link_service_src "${KYTY_SOURCE_DIR}/link_service/serviceOff.cpp")
+	add_executable(link_service_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkServiceTests.cpp" ${link_service_src}
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/control.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/devices.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/homeAddress.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/pairing.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/secret.cpp")
+	target_link_libraries(link_service_tests kytylink_host common fmt::fmt Vulkan::Headers nlohmann_json::nlohmann_json)
+	target_include_directories(link_service_tests PRIVATE ${inc_headers})
+	target_compile_definitions(link_service_tests PRIVATE LINK_SERVICE_RUN_SCRIPT="${PROJECT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-run.sh")
 endif()
 
 add_executable(video_out_vrr_tests EXCLUDE_FROM_ALL

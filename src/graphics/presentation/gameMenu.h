@@ -19,6 +19,9 @@ namespace Libs::Graphics {
 // the game, as the PS5's own menu. Resume, monitoring (the performance overlay) and leaving the game,
 // all from a gamepad, with nothing of Steam running.
 
+// The title ends as by the menu's Exit game: the run script plays the exit video, and nothing is said of a crash. Any thread.
+void ExitGame();
+
 // Window thread. True when the event was the menu's (the game does not get it). Button releases
 // always go on to the game, so nothing stays held there while the menu is open.
 bool ProcessGameMenuInput(const SDL_Event& event);

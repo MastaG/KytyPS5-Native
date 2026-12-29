@@ -53,6 +53,7 @@
 #include <memory>
 #include <bit>
 #include <cerrno>
+#include <cinttypes>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <mutex>
@@ -265,6 +266,9 @@ struct Presenter::Impl {
 	// TitleAhead, FrameGenAhead: before its vblank.
 	enum class DrawnFor : uint8_t { Now, TitleAhead, FrameGenAhead };
 	uint64_t Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what = DrawnFor::Now);
+	// KYTY_FKAT: which picture it is, into the frame itself, when it is first drawn to be put up, for the display or KytyLink's app: they are drawn in the order in which they are shown.
+	void     PutMark(CommandBuffer& command, Frame& frame);
+	uint64_t marks = 0; // so many were
 	void     NotePresented(const Frame* main); // (diagnostic, KYTY_PRESENT_SIG)
 
 	RenderContext&        renderer;
@@ -963,6 +967,10 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 		}
 		if (draw_system_overlay) {
 			m_system_overlay->Record(vk_command, m_image_views[m_image_index]);
+		}
+		if ((draw_overlay || draw_system_overlay) && source != nullptr && source->mark.Is()) { // (once more, over what was laid on the picture)
+			attachment_barrier();
+			Fkat::Draw(vk_command, m_image_views[m_image_index], game_rect, m_hdr_active ? 4u : 0u, source->mark, Fkat::Part::Blocks);
 		}
 		to_present.dstAccessMask = vk::AccessFlagBits::eMemoryRead;
 		to_present.newLayout     = vk::ImageLayout::ePresentSrcKHR;
@@ -2242,6 +2250,7 @@ void Presenter::Impl::Present() {
 		}
 		NotePresented(layers[0].frame);
 		if (layers[0].frame != nullptr) {
+			if (layers[0].frame->mark.Is()) Picture::Control::ThePaceLog().Words('V', "%" PRIu64, layers[0].frame->serial);
 			Link::Shown(layers[0].frame->serial);
 		}
 
@@ -2455,6 +2464,7 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 	}();
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 1);
 	PresentSig::Get().Record(window.graphic_ctx, command.Handle(), main); // (diagnostic, KYTY_PRESENT_SIG)
+	if (main != nullptr) PutMark(command, *main);
 	if (main != nullptr && what != DrawnFor::TitleAhead) { // (what the title's GPU work made has come by Stream; ahead of its time it would be out of order)
 		const bool generates = FrameGen::Enabled() || framegen.HoldsReal();
 		Link::Screen(command, present_scheduler, *main, layers[1],
@@ -2542,6 +2552,7 @@ void Presenter::Stream(Frame& frame) {
 	if (m_impl->framegen.HoldsReal() || frame.streamed == frame.serial) return;
 	frame.streamed = frame.serial;
 	auto& command = m_impl->present_scheduler.BeginCommand();
+	m_impl->PutMark(command, frame);
 	Link::Screen(command, m_impl->present_scheduler, frame, m_impl->layers[1]);
 	NativeGpu::ShadowYieldGfxRing();
 	frame.present_tick = m_impl->present_scheduler.Submit();
@@ -2637,6 +2648,28 @@ void Presenter::ReadStamp(CommandBuffer& command, Frame& frame, uint64_t request
 	cmd.pipelineBarrier2(to_host);
 	reads->Put(*free, request, scheduler.CurrentTick(), form, ways);
 	Picture::StampCopied(request, StampCopy::Recorded);
+}
+
+static void DrawMark(GraphicContext& graphics, CommandBuffer& command, Presenter::Frame& frame, Fkat::Part part) {
+	frame.EnsureView(graphics);
+	frame.Transit(command.Handle(), vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
+	Fkat::Draw(command.Handle(), frame.view, {{0, 0}, {frame.image.extent.width, frame.image.extent.height}}, frame.source_flags, frame.mark, part);
+}
+
+void Presenter::Mark(CommandBuffer& command, Frame& frame) {
+	if (!Fkat::On() || frame.blank) return;
+	frame.mark = Fkat::OfTitle({frame.image.extent.width, frame.image.extent.height});
+	DrawMark(m_impl->window.graphic_ctx, command, frame, Fkat::Part::Ground);
+}
+
+void Presenter::Impl::PutMark(CommandBuffer& command, Frame& frame) {
+	auto& mark = frame.mark;
+	if (!mark.Is() || mark.shown != 0) return;
+	mark.shown = ++marks;
+	if (mark.IsGenerated()) mark.at_us = static_cast<uint64_t>(Picture::MonoSec() * 1e6);
+	DrawMark(window.graphic_ctx, command, frame, Fkat::Part::Blocks);
+	Picture::Control::ThePaceLog().Words('N', "%" PRIu64 " %s %u %u %.4f %" PRIu64 " %.6f", frame.serial, mark.IsGenerated() ? "made" : "real", mark.frame, mark.before,
+	                                     static_cast<double>(mark.phase), mark.shown, static_cast<double>(mark.at_us) * 1e-6);
 }
 
 void Presenter::Discard(Frame& frame) {

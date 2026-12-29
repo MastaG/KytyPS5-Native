@@ -56,6 +56,7 @@
 #include "graphics/picture/control/makoVariant.h"
 #include "common/emulatorConfig.h"
 #include "libs/controller.h"
+#include "libs/farPad.h"
 #include "libs/padProfiles.h"
 #include "libs/padShaping.h"
 #include "libs/steamGripHaptics.h"
@@ -1706,6 +1707,19 @@ std::string PictureLabel(PostFx::Value v) {
 	return buf;
 }
 
+// Whether the pad whose button is just being heard may end or restart the title (FarPad::MayLeave): for one that may not, Exit game and Restart game do nothing, nor does it get to
+// KytyLink's devices: it could let new ones in, and unpair those that may. Window thread.
+bool g_may_leave = true;
+struct AsPad { // for as long as its button is heard
+	explicit AsPad(int pad) {
+		const auto far = Libs::Controller::FarPads::Find(pad);
+		g_may_leave    = far == nullptr || far->MayLeave();
+	}
+	~AsPad() { g_may_leave = true; }
+	AsPad(const AsPad&)            = delete;
+	AsPad& operator=(const AsPad&) = delete;
+};
+
 void LeaveGame() {
 	SDL_Event quit {};
 	quit.type = SDL_EVENT_QUIT;
@@ -3337,7 +3351,9 @@ void V2KytyLinkRow(V2Page& p) {
 		k.desc    = link.kind == Vr::LinkStatus::Kind::Connected ? "" : k.enabled ? "Waiting for the app." : link.text;
 		if (const char* on = std::getenv("KYTY_KYTYLINK"); k.enabled && on != nullptr && std::strcmp(on, "1") == 0) { // (the link before it has no devices)
 			k.submenu  = true;
-			k.activate = [] { SetState({Page::LinkedDevices}); };
+			k.activate = [] {
+				if (g_may_leave) SetState({Page::LinkedDevices});
+			};
 		}
 		p.rows.push_back(std::move(k));
 	}
@@ -3352,11 +3368,14 @@ void V2NewDevicesRow(V2Page& p, const Libs::Link::NewDevices& now) {
 		r.value   = "List full";
 		r.enabled = false;
 	} else {
-		const bool on = now.may == May::Allowed;
-		r.value       = on ? "Allowed" : "Blocked";
+		const bool on    = now.may == May::Allowed;
+		const auto other = [on] {
+			if (g_may_leave) Libs::Link::LetAsk(!on);
+		};
+		r.value    = on ? "Allowed" : "Blocked";
 		r.can_left = r.can_right = true;
-		r.step                   = [on](int) { Libs::Link::LetAsk(!on); };
-		r.activate               = [on] { Libs::Link::LetAsk(!on); };
+		r.step                   = [other](int) { other(); };
+		r.activate               = other;
 	}
 	p.rows.push_back(std::move(r));
 }
@@ -3376,6 +3395,7 @@ void V2LinkedDeviceRows(V2Page& p) {
 		} else {
 			r.desc     = "Cross: unpair.";
 			r.activate = [id = device.id] {
+				if (!g_may_leave) return;
 				MenuState s {Page::UnpairAsk};
 				s.device = id;
 				SetState(s);
@@ -3388,6 +3408,7 @@ void V2LinkedDeviceRows(V2Page& p) {
 		t.label    = "Turn away";
 		t.value    = now.device.empty() ? "No name" : now.device;
 		t.activate = [] {
+			if (!g_may_leave) return;
 			MenuState s {Page::TurnAwayAsk};
 			s.from_list = true;
 			SetState(s);
@@ -3408,6 +3429,7 @@ void V2UnpairAsk(V2Page& p, const std::string& id) {
 	p.header.push_back(name.empty() ? "No name" : name);
 	p.prompts   = {{V2Icon::Cross, "Unpair"}, {V2Icon::Circle, "Cancel"}};
 	p.on_accept = [id] {
+		if (!g_may_leave) return;
 		Libs::Link::Unpair(id);
 		SetState({Page::LinkedDevices});
 	};
@@ -3424,6 +3446,7 @@ void V2TurnAwayAsk(V2Page& p, bool from_list) {
 		V2Row r;
 		r.label    = block ? "Block new devices" : "Turn away";
 		r.activate = [from_list, block] {
+			if (!g_may_leave) return;
 			Libs::Link::TurnAway();
 			if (block) Libs::Link::LetAsk(false);
 			SetState(from_list ? MenuState {Page::LinkedDevices} : MenuState {});
@@ -3434,7 +3457,7 @@ void V2TurnAwayAsk(V2Page& p, bool from_list) {
 
 // The first page that the player's button opens.
 MenuState V2FirstPage() {
-	return {Libs::Link::g_code_shown ? Page::TurnAwayAsk : Page::Main, 0};
+	return {Libs::Link::g_code_shown && g_may_leave ? Page::TurnAwayAsk : Page::Main, 0};
 }
 
 // Its question goes with the code: the game has the buttons again, or the list is back.
@@ -3713,12 +3736,12 @@ V2Page V2Build(const MenuState& state) {
 					r.next      = n > 0;
 					r.desc      = "The game closes and starts again with the choices marked \xe2\x86\xbb.";
 					r.activate  = [] {
-                        SetState({Page::ConfirmRestart, ConfirmCancel});
+                        if (g_may_leave) SetState({Page::ConfirmRestart, ConfirmCancel});
 					};
 				} else {
 					r.label    = "Exit game";
 					r.activate = [] {
-						SetState({Page::ConfirmExit, ConfirmCancel});
+						if (g_may_leave) SetState({Page::ConfirmExit, ConfirmCancel});
 					};
 				}
 				p.rows.push_back(std::move(r));
@@ -3760,6 +3783,7 @@ V2Page V2Build(const MenuState& state) {
 			}
 			p.prompts   = {{V2Icon::Cross, restart ? "Restart game" : "Exit game"}, {V2Icon::Circle, "Cancel"}};
 			p.on_accept = [restart] {
+				if (!g_may_leave) return;
 				SetState({});
 				if (restart) {
 					MarkUserRestart();
@@ -3893,6 +3917,7 @@ V2Page V2Build(const MenuState& state) {
 			p.header.emplace_back("Progress the game has not saved is lost.");
 			p.prompts   = {{V2Icon::Cross, "Restart game"}, {V2Icon::Circle, "Later"}};
 			p.on_accept = [] {
+				if (!g_may_leave) return;
 				SetState({});
 				MarkUserRestart();
 				LeaveGame();
@@ -4869,8 +4894,9 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			return false; // releases go on to the game: nothing stays held there
 		}
 		Libs::Controller::PadUsed(static_cast<int>(event.gbutton.which));
-		const bool combination = (button == SDL_GAMEPAD_BUTTON_BACK && g_start_down) ||
-		                         (button == SDL_GAMEPAD_BUTTON_START && g_back_down);
+		const AsPad as(static_cast<int>(event.gbutton.which));
+		const bool  combination = (button == SDL_GAMEPAD_BUTTON_BACK && g_start_down) ||
+		                          (button == SDL_GAMEPAD_BUTTON_START && g_back_down);
 		if (button == SDL_GAMEPAD_BUTTON_GUIDE || combination) {
 			const int pad = static_cast<int>(event.gbutton.which);
 			const MenuState now = GetState();
@@ -5347,6 +5373,11 @@ ImFont* GameMenuFont() noexcept {
 	return g_menu_font;
 }
 
+void ExitGame() {
+	MarkUserExit();
+	LeaveGame();
+}
+
 const RunningTitleInfo& RunningTitle() noexcept {
 	static RunningTitleInfo info;
 	if (!info.id.empty()) {
@@ -5486,6 +5517,7 @@ void DrawCodeCard(const std::string& code, const std::string& device, float top,
 	const float  f_desc = 48.0f * s, f_small = 40.0f * s, f_code = 150.0f * s;
 	const ImU32  c_text = IM_COL32(236, 238, 244, 255), c_grey = IM_COL32(160, 166, 180, 255);
 	auto*        draw   = ImGui::GetForegroundDrawList();
+	const TvOnly mark(draw); // (OverlayEnd::SeesCodes)
 	ImFont*      font   = g_menu_font != nullptr ? g_menu_font : ImGui::GetFont();
 	const float  pad = 56.0f * s, gap = 18.0f * s, middle = 40.0f * s, band = 104.0f * s, round = 28.0f * s;
 	const float  tw = 156.0f * s, th = 200.0f * s; // a tile for each digit

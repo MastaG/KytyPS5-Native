@@ -39,7 +39,7 @@ Fsr3::Setup NewSetup(const DriverParts& parts) {
 }
 
 Fsr3::Target Real(const Presenter::Frame& f) {
-	return {f.image.image, f.image.format, ExtentOf(f), f.image.usage, f.fg_boundary, f.IsLinear()};
+	return {f.image.image, f.image.format, ExtentOf(f), f.image.usage, f.fg_boundary, f.IsLinear(), f.mark.area};
 }
 Fsr3::Target Output(const Presenter::Frame& f) {
 	return {f.image.image, f.image.format, ExtentOf(f), f.image.usage};

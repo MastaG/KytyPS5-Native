@@ -31,6 +31,7 @@
 #include "graphics/presentation/vblankStamp.h"
 #include "graphics/presentation/headsetPanels.h"
 #include "graphics/presentation/link/link.h"
+#include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/headset.h"
 #include "graphics/presentation/heldFlips.h"
 #include "graphics/presentation/vrr.h"
@@ -2351,6 +2352,9 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 				}
 			}
 		}
+		if (ahead == nullptr && main) { // (likewise)
+			m_presenter.Mark(buffer, *frame);
+		}
 		m_presenter.SetFrameGuides(*frame, Picture::LedgerGuides(ledger, today));
 		Graphics::NativeGpu::ShadowFlipStats(
 		    std::chrono::duration<double>(std::chrono::steady_clock::now() - prepare_t0).count());
@@ -2442,6 +2446,9 @@ bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 	auto* frame = &m_presenter.PrepareFrame(buffer, source_info, video_out_format, Graphics::HeadsetPicture::None);
 	if (Picture::LedgerStampOn() && cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
 		m_presenter.ReadStamp(buffer, *frame, request_id, Picture::FrameStamp().Ways());
+	}
+	if (cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+		m_presenter.Mark(buffer, *frame);
 	}
 
 	Common::LockGuard lock(m_mutex);
@@ -2854,6 +2861,7 @@ bool FlipQueue::FlipGroup(bool vrr, double now, const VideoOutConfig* except, co
 		}
 		if (requests[0].cfg->bus == 0) {
 			Graphics::PerformanceOverlayRecordFlip(m_width, m_height);
+			Vr::g_title_draws.store(true, std::memory_order_relaxed);
 		}
 	}
 
@@ -3291,6 +3299,7 @@ void FlipQueue::OnDirectComplete(uint64_t token, uint64_t msc, uint64_t ust_us, 
 	}
 	if (main) {
 		Graphics::PerformanceOverlayRecordFlip(width, height);
+		Vr::g_title_draws.store(true, std::memory_order_relaxed);
 	}
 	Graphics::NativeGpu::ShadowOnDirectFlip();
 	if (mode == Graphics::DirectCompleteMode::Flip) {

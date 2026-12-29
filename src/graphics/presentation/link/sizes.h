@@ -89,6 +89,7 @@ public:
 	struct Turn {
 		int      image  = -1; // -1: nothing waits
 		uint32_t passed = 0;  // so many before it have lost their turn
+		std::array<int, MOST> lost {}; // these
 	};
 	// The oldest: the GPU may not have finished it yet. Only when all images but one wait, the coder is behind: then the newest that `finished` says is ready.
 	template <typename Finished>
@@ -100,7 +101,8 @@ public:
 		while (m_count >= MOST - 1 && at + 1 < m_count && finished(m_images[static_cast<size_t>(at + 1)])) {
 			at++;
 		}
-		const Turn turn {m_images[static_cast<size_t>(at)], static_cast<uint32_t>(at)};
+		Turn turn {m_images[static_cast<size_t>(at)], static_cast<uint32_t>(at)};
+		std::copy(m_images.begin(), m_images.begin() + at, turn.lost.begin());
 		std::copy(m_images.begin() + at + 1, m_images.begin() + m_count, m_images.begin());
 		m_count -= at + 1;
 		return turn;
@@ -157,9 +159,13 @@ public:
 	[[nodiscard]] uint32_t Rate() const { return m_rate; }
 
 private:
+	// No more than the rate that is said goes out, so a title that makes a little more than one of them gets the next: of 61 a second with 60 said, one a second would be left out, and the
+	// one before it stays twice as long. That much more is only how a round begins and ends: a title that makes 60 comes to 59.7 to 60.4.
+	static constexpr uint32_t ABOUT = 700;
+
 	[[nodiscard]] static uint32_t Of(uint64_t per_1000_s) {
 		for (const uint32_t rate: {60000u, 72000u, 80000u, 90000u, 120000u, 144000u}) {
-			if (per_1000_s <= rate + 1500u) {
+			if (per_1000_s <= rate + ABOUT) {
 				return rate;
 			}
 		}

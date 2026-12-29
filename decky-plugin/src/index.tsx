@@ -7,7 +7,7 @@ import { ControllersPage } from "./controllers";
 import { FlagsPage } from "./flags";
 import { GamePage } from "./game";
 import { patchGameInfo } from "./gameinfo";
-import { LinkPage } from "./link";
+import { LinkPage, watchLink } from "./link";
 import { patchLibraryMenu, setMenuGames } from "./menu";
 import { showTrophies, trophiesInSteam } from "./trophies";
 import { Page } from "./page";
@@ -56,9 +56,11 @@ function Content() {
               ? "Needs a newer Kyty"
               : !state.kytylink_built
                 ? "Not in this Kyty"
-                : state.kytylink_library
-                  ? "Stream to the KytyLink app"
-                  : "libpyrowave-shared.so.1 is missing"
+                : !state.kytylink_library
+                  ? "libpyrowave-shared.so.1 is missing"
+                  : state.kytylink && state.kytylink_running === false
+                    ? "Not running"
+                    : "Stream to the KytyLink app"
           }
           checked={state.kytylink}
           // Without KytyLink in this Kyty or its codec it can still be switched off.
@@ -96,13 +98,14 @@ function Content() {
 }
 
 export default definePlugin(() => {
-  // Nothing runs on its own: shortcuts are made when the plugin's panel or page is opened, a game's
+  // Nothing runs on its own but the question for KytyLink's code: shortcuts are made when the plugin's panel or page is opened, a game's
   // add-ons are looked for when its shortcut is opened or launched. The library's menu only needs the
   // shortcuts the settings know.
   getShortcuts()
     .then(setMenuGames)
     .catch((e) => console.error("KytyPS5-Native shortcuts", e));
   const stopAddons = watchAddons();
+  const stopLink = watchLink();
   trophiesInSteam()
     .then(showTrophies)
     .catch((e) => console.error("KytyPS5-Native trophies", e));
@@ -120,6 +123,7 @@ export default definePlugin(() => {
     icon: <FaPlaystation />,
     onDismount() {
       stopAddons();
+      stopLink();
       showTrophies(false);
       unpatchMenu();
       unpatchGameInfo();

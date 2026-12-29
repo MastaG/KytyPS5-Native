@@ -346,6 +346,7 @@ struct Presenter::Frame {
 struct Presenter::Impl {};
 Presenter::Presenter(WindowContext&): m_impl(std::make_unique<Impl>()) {}
 Presenter::~Presenter() = default;
+void Presenter::Mark(CommandBuffer&, Frame&) {} // (nothing is marked here)
 HeadsetPicture    g_headset_frame = HeadsetPicture::None;
 Presenter::Frame& Presenter::PrepareFrame(CommandBuffer&, const ImageInfo&, uint64_t, HeadsetPicture picture) {
 	if (picture != HeadsetPicture::None) { // (not one of the game's)

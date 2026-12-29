@@ -1,10 +1,29 @@
 // For a build without KytyLink's library (CMakeLists.txt, KYTY_KYTYLINK). When it is asked for, the log and the menu say that it is not there.
 #include "common/logging/log.h"
+#include "graphics/presentation/fkat.h"
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/linkFigures.h"
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/linkedDevices.h"
 #include "graphics/presentation/link/settings.h"
+
+#include <cstdio>
+#include <cstdlib>
+
+namespace Libs::Graphics::Fkat {
+
+bool On() {
+	static const bool told = [] {
+		const char* v = std::getenv("KYTY_FKAT");
+		if (v != nullptr && v[0] == '1') std::fprintf(stderr, "[fkat] KYTY_FKAT=1: not in this build of Kyty, which was made without KytyLink\n");
+		return false;
+	}();
+	return told;
+}
+FkatMark OfTitle(vk::Extent2D) { return {}; }
+void Draw(vk::CommandBuffer, vk::ImageView, vk::Rect2D, uint32_t, const FkatMark&, Part) {}
+
+} // namespace Libs::Graphics::Fkat
 
 namespace Libs::Link {
 

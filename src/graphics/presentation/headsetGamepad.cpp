@@ -1,6 +1,7 @@
 #include "graphics/presentation/headsetGamepad.h"
 
 #include "graphics/presentation/headsetShared.h"
+#include "graphics/presentation/headsetSource.h"
 #include "libs/controller.h"
 #include "libs/hapticShape.h"
 #include "libs/padMix.h"
@@ -42,6 +43,7 @@ public:
 		// (of those that are known, only Valve's have View)
 		return {.headset = true, .steam_buttons = ((g.input[0].has | g.input[1].has) & VR_BUTTON_VIEW) != 0};
 	}
+	[[nodiscard]] bool MayLeave() const override { return HeadsetMayLeave(); }
 	// They take vibrations of a strength and a frequency, no sound: each piece of it becomes one a hand.
 	bool Play(Port port, const void* source, std::span<const float> piece, uint32_t rate) override {
 		if (port != Port::Vibration) {

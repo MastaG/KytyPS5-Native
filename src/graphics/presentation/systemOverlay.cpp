@@ -2074,8 +2074,12 @@ struct SystemOverlay::Impl {
 		if (!target) {
 			return false;
 		}
-		if (auto* background = static_cast<const ImGuiViewportP*>(ImGui::GetMainViewport())->BgFgDrawLists[0]; background != nullptr && headset.End().InRoom()) {
-			TvOnly::TakeOut(*background); // (the TV's frame is recorded; nobody reads this draw data after us)
+		const auto& [background, foreground] = static_cast<const ImGuiViewportP*>(ImGui::GetMainViewport())->BgFgDrawLists; // (the TV's frame is recorded; nobody reads this draw data after us)
+		if (background != nullptr && headset.End().InRoom()) {
+			TvOnly::TakeOut(*background);
+		}
+		if (foreground != nullptr && Link::g_code_shown.load(std::memory_order_relaxed) && !headset.End().SeesCodes()) {
+			TvOnly::TakeOut(*foreground);
 		}
 		if (!headset.Fresh(DrawKey(*data), Libs::Controller::HeadsetPadsHeld())) {
 			return false;

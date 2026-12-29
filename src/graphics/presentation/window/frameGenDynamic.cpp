@@ -76,6 +76,7 @@ bool DynamicFrameGen::Vblank() {
 		if (!command) command = m_common.host.scheduler.BeginCommand().Handle();
 		generated = &FrameGen::NewGenerated(m_common.host.graphics, m_common.host.frames, *b->frame);
 		made      = Generate(command, *b->frame, *generated, due.phase);
+		generated->mark = FkatMark::Between(a.frame->mark, b->frame->mark, due.phase);
 	}
 	if (command) Submit(*a.frame, *b->frame, generated);
 	if (generated != nullptr && !made) {

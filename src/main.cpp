@@ -14,6 +14,7 @@
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/progressScreen.h"
 #include "kytyGitVersion.h"
+#include "link_service/service.h"
 #include "loader/vrSupport.h"
 
 #include <algorithm>
@@ -39,6 +40,7 @@ static void PrintUsage() {
 	::printf("  --list-addon-labels <dir> <title>    List installed DLC entitlement labels and exit.\n");
 	::printf("  --list-activities <dir|elf|zar>       List activity IDs and exit.\n");
 	::printf("  --supports-vr <dir|elf|zar>          Say yes or no and exit.\n");
+	::printf("  --link-service                       KytyLink's service, until it is ended (docs/KYTYLINK.md).\n");
 	::printf("  --zar-cat <zar> <file>               Write a file from a ZArchive to stdout and exit.\n");
 	::printf("  --addcont-dir <dir>                  Add-ons (DLC) folder (default: none).\n");
 	::printf(
@@ -499,6 +501,9 @@ static int Main(int argc, char* argv[]) {
 	}
 	if (argc == 3 && std::string_view(argv[1]) == "--progress-screen") {
 		return Libs::Graphics::ShowProgressScreen(argv[2]);
+	}
+	if (argc == 2 && std::string_view(argv[1]) == "--link-service") {
+		return Libs::LinkService::Main();
 	}
 	if (argc == 4 && std::string_view(argv[1]) == "--zar-cat") {
 		return ZarCat(argv[2], argv[3]);

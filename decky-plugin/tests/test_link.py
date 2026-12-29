@@ -99,6 +99,9 @@ class Link(unittest.TestCase):
                 self.assertEqual(f.read(), word + "\n")
             self.assertEqual(os.listdir(main.LINK_DIR), ["new-devices"])
         for text, mode, may in (("allowed\n", 0o600, "allowed"), ("blocked\n", 0o600, "blocked"),  # Kyty's own (tests/LinkTests.cpp)
+                                ("allowed\nwrong 37\n", 0o600, "allowed"), ("allowed\nwrong 99\n", 0o600, "allowed"), ("allowed\nwrong 100\n", 0o600, "blocked"),
+                                ("allowed\nwrong 0\n", 0o600, "blocked"), ("allowed\nguessed\n", 0o600, "blocked"),
+                                ("blocked\nguessed\n", 0o600, "blocked"), ("blocked\nguessed\ntold\n", 0o600, "blocked"),
                                 ("", 0o600, "blocked"), ("allowed", 0o600, "blocked"), ("allowed\n" * 9, 0o600, "blocked"), ("allowed\n", 0o620, "blocked")):
             with open(new, "w", encoding="utf-8") as f:
                 f.write(text)
@@ -134,21 +137,21 @@ class Link(unittest.TestCase):
         kyty.end()
 
     def test_nobody_was_ever_paired(self):
-        empty = {"ok": True, "running": False, "may": "allowed", "asks": None, "devices": [], "saved": True}
-        self.assertEqual(self.state(), empty)
+        empty = {"ok": True, "running": False, "may": "allowed", "guessed": False, "asks": None, "code": None, "devices": [], "saved": True}
+        self.assertEqual(self.state(), {**empty, "service": False})
         self.assertEqual(self.unpair(A), empty)
         self.assertFalse(os.path.exists(main.LINK_DIR))
         os.mkdir(main.LINK_DIR)
-        self.assertEqual(self.state(), empty)
+        self.assertEqual(self.state(), {**empty, "service": False})
 
     def test_the_list_without_a_game(self):
         now = int(time.time())
         self.write("%s 1 %d Tablet" % (A, now), "%s 1 %d Living room  phone é" % (B, now - 3 * DAY), "%s 5 0 " % C)
         s = self.state()
         self.assertFalse(s["running"])
-        self.assertEqual(s["devices"], [{"id": C, "name": "", "connected": False, "days": -1},
-                                        {"id": B, "name": "Living room  phone é", "connected": False, "days": 3},
-                                        {"id": A, "name": "Tablet", "connected": False, "days": 0}])
+        self.assertEqual(s["devices"], [{"id": C, "name": "", "connected": False, "days": -1, "starts": None},
+                                        {"id": B, "name": "Living room  phone é", "connected": False, "days": 3, "starts": None},
+                                        {"id": A, "name": "Tablet", "connected": False, "days": 0, "starts": None}])
         self.assertEqual(main._link_days(now + 2 * DAY), -1)  # the clock was set back
         self.assertEqual(main._link_days(10 ** 18), -1)
         for wrong in (0, 5, 3 * DAY, 1577836800, main.LINK_FIRST - 1):  # a clock that began in 1970, or in the year of the firmware
@@ -264,8 +267,9 @@ class Link(unittest.TestCase):
                          "unpair " + A: "KytyLink 1\nnew full\nend\n", "unpair " + B: "KytyLink 1\nerror the file cannot be written\nend\n"})
         s = self.state()
         self.assertEqual((s["ok"], s["running"], s["may"], s["asks"]), (True, True, "allowed", "My  tablet"))
-        self.assertEqual(s["devices"], [{"id": "", "name": "PC", "connected": True, "days": 0}, {"id": A, "name": "One ", "connected": False, "days": -1},
-                                        {"id": B, "name": "", "connected": False, "days": 12}])
+        self.assertEqual(s["devices"], [{"id": "", "name": "PC", "connected": True, "days": 0, "starts": True},
+                                        {"id": A, "name": "One ", "connected": False, "days": -1, "starts": True},
+                                        {"id": B, "name": "", "connected": False, "days": 12, "starts": True}])
         self.assertEqual(self.allow(True)["may"], "allowed")
         self.assertEqual(self.allow(False)["may"], "blocked")
         self.assertFalse(os.path.exists(os.path.join(main.LINK_DIR, "new-devices")))
@@ -291,12 +295,33 @@ class Link(unittest.TestCase):
         self.assertEqual((self.allow(False)["may"], self.state()["may"]), ("blocked", "blocked"))
         self.assertEqual(self.unpair(A)["devices"], [])
 
+    def test_a_block_by_kyty_stays_its_own(self):
+        """Without a Kyty that answers: "blocked" by the player as well changes nothing, "allowed" sets back what was counted."""
+        self.write()
+        new = os.path.join(main.LINK_DIR, main.LINK_NEW)
+        def has(text=None):
+            if text is not None:
+                with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                    f.write(text)
+            with open(new) as f:
+                return f.read()
+        has("blocked\nguessed\ntold\n")
+        self.assertEqual(self.allow(False)["may"], "blocked")
+        self.assertEqual(has(), "blocked\nguessed\ntold\n")
+        self.assertEqual(self.allow(True)["may"], "allowed")
+        self.assertEqual(has(), "allowed\n")
+        has("allowed\nwrong 37\n")
+        self.allow(False)
+        self.assertEqual(has(), "blocked\n")
+
     def test_the_words_are_kytys(self):
         with open(os.path.join(KYTY, "control.cpp"), encoding="utf-8") as f:
             text = f.read()
         for word in ("list", "new allowed", "new blocked", "turn-away", "unpair "):
             self.assertIn('"%s"' % word, text)
         self.assertIn('"not-saved\\n"', text)
+        self.assertIn('"guessed\\n"', text)
+        self.assertIn('"told"', text)
         for word in ("new allowed", "new blocked", "new full"):
             self.assertIn('"%s\\n"' % word, text)
         for word in ("asks ", "device ", "error "):
@@ -311,7 +336,7 @@ class Link(unittest.TestCase):
     def test_the_page_calls_what_there_is(self):
         with open(os.path.join(HERE, "..", "src", "api.ts"), encoding="utf-8") as f:
             names = re.findall(r'"(get_link|link_\w+)"', f.read())
-        self.assertEqual(names, ["get_link", "link_allow", "link_turn_away", "link_unpair"])
+        self.assertEqual(names, ["get_link", "link_allow", "link_turn_away", "link_starts", "link_watch", "link_unpair"])
         for name in names:
             self.assertTrue(callable(getattr(self.plugin, name)))
 

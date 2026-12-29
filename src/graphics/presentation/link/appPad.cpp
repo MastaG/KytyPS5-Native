@@ -1,5 +1,7 @@
 #include "graphics/presentation/link/appPad.h"
 
+#include "graphics/presentation/linkStatus.h"
+
 #include "transport/sleeper.h"
 
 #include <algorithm>
@@ -209,6 +211,11 @@ void AppPad::WasRead() {
 
 Controller::FarPad::Facts AppPad::Now() const {
 	return {.speaker = Can(PAD_SPEAKER | PAD_HEADPHONES), .battery = m_battery};
+}
+
+bool AppPad::MayLeave() const {
+	const auto may = Vr::g_app_may_leave.load();
+	return may == nullptr || may();
 }
 
 bool AppPad::Play(Port port, const void* source, std::span<const float> piece, uint32_t rate) {

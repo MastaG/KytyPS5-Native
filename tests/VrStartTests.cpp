@@ -86,6 +86,9 @@ void EndWithReason(int, const std::string&, const std::string&, const std::strin
 }
 } // namespace Libs::Graphics::NativeGpu
 namespace Libs::Link {
+bool On() {
+	return false;
+}
 bool StopWithin(int ms, bool goes_on) {
 	std::printf("[the app is told within %d ms: the title %s]\n", ms, goes_on ? "goes on" : "ends");
 	return true;

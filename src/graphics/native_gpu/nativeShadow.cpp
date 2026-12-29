@@ -4,6 +4,7 @@
 #include "common/logging/log.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/busyTime.h"
+#include "graphics/native_gpu/gpuTurns.h"
 #include "profileCounts.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/frameLedgerWriters.h"
@@ -141,6 +142,8 @@ std::atomic<uint64_t>        g_rewind_hle_wakes {0};
 std::atomic<uint64_t> g_rewind_deep_stops {0}; // RewindStop::deep splits
 // Lock-free hint from presentation (ShadowYieldGfxRing) and slice counters for FLIP_STATS.
 std::atomic<uint64_t> g_gfx_yield_seq {0};
+// The title's flips (ShadowFlipStats): what the title's GPU work of a frame is counted by (GpuTurns).
+std::atomic<uint32_t> g_title_flips {0};
 // The REWIND-wait hook (SetBeforeRewindWait) ends an open stream only on a thread that set this: TranslateChunks'
 // inlining on the worker, which holds no Shadow lock. Submit inlines with Shadow::m_mutex held, and the prep thread
 // (KYTY_NATIVE_GPU_PREP_THREAD) runs beside the worker's stream: neither ends it.
@@ -2636,7 +2639,7 @@ public:
 		}
 	}
 
-	void ScanShadowNote(std::span<const uint32_t> buf, bool acb, bool agr, std::function<bool()> part = {}) {
+	void ScanShadowNote(std::span<const uint32_t> buf, bool acb, bool agr, std::function<bool()> part = {}, std::function<bool()> turn = {}) {
 		// KYTY_NATIVE_GPU_KEEP_RANGES (live; on, 0 turns it off): look-ups of guest addresses keep their last ranges until a mapping changes (GpuMappingIndex::Lookup,
 		// ScanViews), and finished GPU writes are dropped once a frame instead of at nearly every scan. 2: each kept range is compared with a fresh one.
 		static const Common::Live::Int keep_ranges("KYTY_NATIVE_GPU_KEEP_RANGES", 1);
@@ -2716,7 +2719,7 @@ public:
 		const uint64_t dip_cpu0 = dips ? Common::DipRecorder::CpuNow() : 0;
 		m_scan_shadow.Scan(buf, acb, agr, read, acb ? 0u : reinterpret_cast<uint64_t>(t_scan_shadow_stop),
 		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); }, view, hook ? &hook : nullptr,
-		                   std::move(part), watch);
+		                   std::move(part), watch, std::move(turn));
 		if (dips) {
 			Common::DipRecorder::Add(Common::DipRecorder::Kind::Scan, dip0, buf.size(), acb ? 1 : 0, Common::DipRecorder::CpuNow() - dip_cpu0);
 		}
@@ -12611,6 +12614,15 @@ private:
 	// chunk; the compute buffers go meanwhile; then the scan goes on. The parts after the first carry on in the same IB:
 	// no preamble. A part that cannot be laid out or translated once earlier ones run: the translator takes the buffer from
 	// there on (PartRest; KYTY_NATIVE_GPU_PARTS_REST=0: off), else the rest of it is dropped and counted (parts_dropped).
+	// KYTY_FRAMEGEN_GPU_TURNS=<parts> (live; 16; 0: the frame is not cut): with frame generation the title's frame goes to the graphics ring in about so
+	// many jobs, so that a generated picture waits for a part of it and not for all of it (gpuTurns.h). It is cut where the passthrough scan can
+	// hand over a part (SafeForms::Options::turn); the next part heads a chain of its own, which loads the registers from the CP's shadow.
+	static uint32_t TurnsWanted() {
+		static const Common::Live::Int parts("KYTY_FRAMEGEN_GPU_TURNS", 16);
+		return NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off ? static_cast<uint32_t>(std::clamp(parts.Get(), 0, 64)) : 0u;
+	}
+	GpuTurns m_turns;
+	bool     m_turn_due = false; // the part that the scan hands over now is to be the last of its chain
 	static bool FrameStreamOn() {
 		static const bool on = NativePathPart("KYTY_NATIVE_GPU_PASSTHROUGH_FRAME_STREAM");
 		return on;
@@ -12855,6 +12867,10 @@ private:
 					break;
 				}
 				TranslateComputeAhead(job.queue);
+				if (std::exchange(m_turn_due, false) && m_flip_ahead.empty() && Shadow::Instance().CpShadowLoadActive() && Shadow::Instance().StreamActive()) {
+					Shadow::Instance().StreamFinal();
+					g_stream_slices.fetch_add(1, std::memory_order_relaxed);
+				}
 				PumpAndFlush(); // this part runs while the next is scanned
 				if (!Shadow::Instance().StreamActive()) {
 					Shadow::Instance().StreamBegin(); // the stream broke (a slot, a buffer created since): the next part heads one
@@ -13041,9 +13057,15 @@ private:
 		}
 		if (!t_scan_shadow_done) { // KYTY_NATIVE_GPU_SCAN_SHADOW: the guest buffer, once per job
 			// Not behind a piece held on the CPU: nothing would reach the part (superkeka's SetPassthroughParts(queue.empty())).
-			std::function<bool()> part;
+			std::function<bool()> part, turn;
 			if (pt_parts) {
 				g_pt_parts_jobs.fetch_add(1, std::memory_order_relaxed);
+				m_turn_due = false; // (one that no part came of, as the buffer ended there)
+				turn = [&queue, this] {
+					m_turn_due = m_turns.Edge(TurnsWanted(), g_title_flips.load(std::memory_order_relaxed)) &&
+					             std::none_of(queue.begin(), queue.end(), [](const Piece& p) { return p.seg.held; });
+					return m_turn_due;
+				};
 				part = [&queue] {
 					g_pt_parts_asks.fetch_add(1, std::memory_order_relaxed);
 					// Pieces only waiting for the round's flush go with the part (PumpAndFlush); a held one would keep it back.
@@ -13056,7 +13078,7 @@ private:
 					return dry;
 				};
 			}
-			Shadow::Instance().ScanShadowNote(whole, false, agr, std::move(part));
+			Shadow::Instance().ScanShadowNote(whole, false, agr, std::move(part), std::move(turn));
 			t_scan_shadow_done = Shadow::ScanShadowOn();
 		}
 		std::string               why;
@@ -14853,6 +14875,7 @@ double ShadowGfxBusySeconds() {
 }
 
 void ShadowFlipStats(double present_seconds) {
+	g_title_flips.fetch_add(1, std::memory_order_relaxed);
 	FrameTimesRecord();
 	Common::DipRecorder::Flip();
 	BufferRecorder::Instance().Flip();

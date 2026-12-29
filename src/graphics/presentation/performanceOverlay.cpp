@@ -895,6 +895,7 @@ void DrawLinkDetails(const Snapshot& shown) {
 	drop("Dropped", d.All(), a.All());
 	drop("  not coded", d.uncoded, a.uncoded);
 	drop("  left out", d.left_out, a.left_out);
+	drop("  uneven", d.crowded, a.crowded);
 	drop("  lost", d.lost, a.lost);
 	drop("  late", d.late, a.late);
 	Row("Above its rate", Fmt("%u/s  (%llu total)", f.spare, Count(f.spare_in_all)));

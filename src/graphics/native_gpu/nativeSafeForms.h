@@ -549,6 +549,9 @@ struct Options {
 	// BufferScan: asked where the CP enters or leaves an IB or a chain, whether what is planned so far goes to the GPU now,
 	// ahead of the rest. Unset: the buffer is planned whole.
 	std::function<bool()> part;
+	// (ours) BufferScan: the same, asked first, but what is planned so far is to end its job, and the rest begins another. The registers and the CP's draw state
+	// are set anew there, a predicate is not: never inside a SET_PREDICATION's range. Asked behind a cut of the plan as well. Unset: never.
+	std::function<bool()> turn;
 	// (ours, sk-native-poc) Kyty NOPs our features act on become Item::Feature cuts (now: R_PSSR). Off: they stay in
 	// their segment (a plain NOP to the CP), as before.
 	bool kyty_features = false;
