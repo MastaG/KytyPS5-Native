@@ -33,9 +33,10 @@ struct Figures {
 	struct Dropped {
 		uint64_t uncoded  = 0; // the coder had not got to it when the next one came, or could not code it: this machine is busy
 		uint64_t left_out = 0; // the network was still busy with those before, or there was no memory for it
+		uint64_t crowded  = 0; // it still waited for its turn when the next one came: the title is uneven
 		uint64_t lost     = 0; // on the way, or not enough of it came in time
 		uint64_t late     = 0; // it was whole in the app, but the next one took its place before a refresh came for it
-		[[nodiscard]] uint64_t All() const { return uncoded + left_out + lost + late; }
+		[[nodiscard]] uint64_t All() const { return uncoded + left_out + crowded + lost + late; }
 	};
 	Dropped  dropped;
 	Dropped  dropped_in_all; // since the app came
@@ -89,7 +90,7 @@ public:
 		const uint32_t missing = fps > 0.0 && fps < own * 0.98 ? static_cast<uint32_t>(own - fps + 0.5) : 0;
 		const bool     weak    = f.quality != 0 && f.quality < FULL;
 		const auto     one     = [&](Figures::Short who) { return weak && f.short_of == who ? 1u : 0u; };
-		m_cost[m_next++ % SECONDS] = {0, missing + static_cast<uint32_t>(f.dropped.uncoded) + one(Figures::Short::Game),
+		m_cost[m_next++ % SECONDS] = {0, missing + static_cast<uint32_t>(f.dropped.uncoded + f.dropped.crowded) + one(Figures::Short::Game),
 		                              static_cast<uint32_t>(f.dropped.left_out + f.dropped.lost) + one(Figures::Short::Network), static_cast<uint32_t>(f.dropped.late) + one(Figures::Short::Device)};
 		Costs sum {};
 		for (const auto& second: m_cost) {

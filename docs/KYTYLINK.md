@@ -121,7 +121,7 @@ that shows it are Input, the game's own time, and Total.
 | --- | --- |
 | Bitrate | of pictures, with what was sent twice or again. Without sound and controllers |
 | Quality | bytes that a picture may have, of what its size asks for: 100% is one bit a pixel, in HDR a quarter more, in full colour half as much again. It falls when the network is slow, or when there is no memory in the app or here. That a picture looks worse to the eye it does not say |
-| Dropped | pictures of the game's in the last second that were not shown. Details have the causes: **not coded** (this machine's graphics card did not get to it before the next one came), **left out** (the network was still busy, or there was no memory), **lost** (on the way, or not enough of it came in time), **late** (whole in the app, but the next one took its place, and a refresh of the screen went by without a new picture) |
+| Dropped | pictures of the game's in the last second that were not shown. Details have the causes: **not coded** (this machine's graphics card did not get to it before the next one came), **left out** (the network was still busy, or there was no memory), **uneven** (the game handed over several at once, and the next one took its turn), **lost** (on the way, or not enough of it came in time), **late** (whole in the app, but the next one took its place, and a refresh of the screen went by without a new picture) |
 | Above its rate | the app's screen shows fewer pictures than the game makes. Not in Dropped, for nothing is wrong. Nor is a picture that the game did not make |
 | Damaged | shown with holes in its fine parts. Not in Dropped |
 | Longest gap | between two pictures that were shown one after the other: a stutter. It has a colour when it is longer than the game's own longest frame |
@@ -130,7 +130,7 @@ that shows it are Input, the game's own time, and Total.
 | Headset | VR: pictures that the headset shows, and what the game makes. The headset fills in the difference |
 | Limit | what keeps it from being smooth: **Game** (it is slower than its own rate, or this machine is too busy to code), **Network** or **Device** |
 
-**Limit** is counted each second in pictures: for Game those missing from its own rate, and not coded; for Network left out and lost; for Device late. Quality under 95% counts as one more for
+**Limit** is counted each second in pictures: for Game those missing from its own rate, not coded and uneven; for Network left out and lost; for Device late. Quality under 95% counts as one more for
 whoever is the reason. The one with the most in the last five seconds is the word, from three pictures on; another one needs half as many again to take its place, and it goes after five seconds
 in which none has cost anything. A game's own rate is the display's or a half, a third or a quarter of it, the next one above what it makes: so a game that is meant for 60 and
 makes steadily 30 is not told from one of 30.

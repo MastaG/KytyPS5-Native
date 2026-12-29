@@ -380,8 +380,8 @@ std::optional<Figures> Host::Seen() {
 	f.quality        = status.quality;
 	f.short_of       = status.why == Reason::AsAsked ? Figures::Short::No : status.why == Reason::AppRoom ? Figures::Short::Device : status.why == Reason::HostRoom ? Figures::Short::Game : Figures::Short::Network;
 	f.reason         = status.rate;
-	f.dropped        = {.uncoded = coded.last_second, .left_out = status.left_out};
-	f.dropped_in_all = {.uncoded = coded.in_all, .left_out = status.in_all.left_out, .lost = status.in_all.lost, .late = status.in_all.late};
+	f.dropped        = {.uncoded = coded.last_second, .left_out = status.left_out, .crowded = status.crowded};
+	f.dropped_in_all = {.uncoded = coded.in_all, .left_out = status.in_all.left_out, .crowded = status.in_all.crowded, .lost = status.in_all.lost, .late = status.in_all.late};
 	f.spare          = status.spare;
 	f.spare_in_all   = status.in_all.spare;
 	f.width          = status.agreed.width;
