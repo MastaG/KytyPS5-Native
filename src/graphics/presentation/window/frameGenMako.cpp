@@ -129,13 +129,13 @@ bool MakoDriver::GenerateAt(vk::CommandBuffer command, Frame& /*b: it reads its 
 void TellHelixSize(bool full, uint32_t made, uint32_t frame) {
 	if (!full || made >= frame) return;
 	const char* const runs = made == 0 ? "a size that is not known" : "Half size";
-	Picture::Control::ReportFallback("helix_size", "Full size", runs, made == 0 ? "HelixSR's log does not say it" : "this HelixSR release does not take the setting");
+	Picture::Control::ReportFallback("helix_size", "Full size", runs, made == 0 ? "size unknown" : "not supported");
 }
 Picture::FrameGen::Helix::Settings HelixSettings() {
 	auto settings    = Picture::Control::ReadHelixSettings(Common::ChildLauncher::Environment());
 	settings.made_at = TellHelixSize;
 	Picture::Control::ClearFallback("helix_size");
-	if (Picture::Control::HelixFullSize() && !settings.full) Picture::Control::ReportFallback("helix_size", "Full size", "Half size", "its files are missing on this PC");
+	if (Picture::Control::HelixFullSize() && !settings.full) Picture::Control::ReportFallback("helix_size", "Full size", "Half size", "files missing");
 	return settings;
 }
 class HelixDriver final: public MakoDriver {
