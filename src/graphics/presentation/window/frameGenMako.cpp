@@ -26,7 +26,7 @@ std::unique_ptr<Mako::Generator> NewGenerator(const DriverParts& parts) {
 }
 
 Mako::FrameRef Real(const Presenter::Frame& f) {
-	return {f.view, ExtentOf(f), f.IsHdr(), f.IsLinear(), f.image.format, f.fg_boundary};
+	return {f.view, ExtentOf(f), f.IsHdr(), f.IsLinear(), f.image.format, f.fg_boundary, nullptr, f.mark.area};
 }
 Mako::FrameRef Output(const Presenter::Frame& f) {
 	return {f.view, ExtentOf(f), f.IsHdr(), f.IsLinear(), f.image.format, 0, f.image.image};
@@ -59,6 +59,7 @@ Driver::Between MakoDriver::Generate(Frame& real) {
 		generator_->Reset();
 		return {};
 	}
+	generator_->SetHudMoves(NativeUpscaler::FgHudMoves());
 	Frame& generated = NewGenerated(parts_.graphics, parts_.frames, real);
 	if (!CanBeOutput(generated)) {
 		parts_.frames.Release(&generated);
@@ -95,6 +96,7 @@ bool MakoDriver::Give(vk::CommandBuffer command, Frame& a, Frame& b, const Pictu
 		f.EnsureView(parts_.graphics);
 		f.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	};
+	generator_->SetHudMoves(NativeUpscaler::FgHudMoves());
 	bool ok = true;
 	if (!follows) {
 		generator_->Reset();

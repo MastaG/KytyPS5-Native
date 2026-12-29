@@ -5,6 +5,7 @@
 #include "graphics/presentation/gameMenu.cpp"
 
 #include "MenuPicture.h"
+#include "libs/farPad.h"
 
 #include <ctime>
 #include <fstream>
@@ -402,6 +403,86 @@ static void NewDevicesRow() {
 	g_new = {};
 }
 
+// The pad of a device that may not end the title in this menu (FarPad::MayLeave) has no say in who else gets in either.
+static void PadWithoutTheRight() {
+	using May = Libs::Link::NewDevices::May;
+	class Pad final: public Controller::FarPad {
+	public:
+		Controller::FarPadState Look() override { return {}; }
+		void                    Motors(uint16_t, uint16_t) override {}
+		[[nodiscard]] bool      MayLeave() const override { return may; }
+		bool                    may = false;
+	};
+	constexpr int THERE = 6, HERE = 5; // as PadList
+	const auto    pad   = std::make_shared<Pad>();
+	Controller::FarPads::Add(THERE, pad);
+	const auto press = [](int id, SDL_GamepadButton button) {
+		SDL_Event e {};
+		for (const bool down: {true, false}) {
+			e.type           = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
+			e.gbutton.which  = static_cast<SDL_JoystickID>(id);
+			e.gbutton.button = button;
+			e.gbutton.down   = down;
+			(void)ProcessGameMenuInput(e);
+		}
+	};
+	const auto cross = [&](int id) { press(id, SDL_GAMEPAD_BUTTON_SOUTH); };
+	const auto left  = [&](int id) { press(id, SDL_GAMEPAD_BUTTON_DPAD_LEFT); };
+	g_devices        = {{.id = "aa", .name = "One", .days = 1}};
+	const auto all   = [&](int id, bool may) {
+		g_new.may = May::Blocked;
+		SetState({Page::LinkedDevices});
+		cross(id);
+		CHECK((g_new.may == May::Allowed) == may);
+		g_new.may = May::Blocked;
+		left(id);
+		CHECK((g_new.may == May::Allowed) == may);
+		SetState({Page::LinkedDevices, 1});
+		cross(id);
+		CHECK((GetState().page == Page::UnpairAsk) == may);
+		MenuState ask {Page::UnpairAsk}; // somebody at the TV has opened the question
+		ask.device = "zz";
+		g_unpaired.clear();
+		SetState(ask);
+		cross(id);
+		CHECK((g_unpaired == "zz") == may);
+		g_new = {.may = May::Allowed, .code = "123456", .device = "Phone"};
+		SetState({Page::LinkedDevices, 2});
+		cross(id);
+		CHECK((GetState().page == Page::TurnAwayAsk) == may);
+		for (const int row: {0, 1}) {
+			g_turned_away = 0;
+			SetState({Page::TurnAwayAsk, row});
+			cross(id);
+			CHECK((g_turned_away == 1) == may && (g_new.may == May::Blocked) == (may && row == 1));
+			g_new.may = May::Allowed;
+		}
+		g_new = {};
+	};
+	all(THERE, false);
+	all(HERE, true); // (the one before has left nothing behind)
+	pad->may = true;
+	all(THERE, true);
+
+	// The page itself, and what the button that opens the menu shows while there is a code.
+	setenv("KYTY_KYTYLINK", "1", 1);
+	g_link                   = {Vr::LinkStatus::Kind::Ready, {}};
+	Libs::Link::g_code_shown = true;
+	pad->may                 = false;
+	for (const bool may: {false, true}) {
+		const AsPad as(may ? HERE : THERE);
+		SetState({Page::Main});
+		Row(V2KytyLinkRow).activate();
+		CHECK(GetState().page == (may ? Page::LinkedDevices : Page::Main) && V2FirstPage().page == (may ? Page::TurnAwayAsk : Page::Main));
+	}
+	Libs::Link::g_code_shown = false;
+	unsetenv("KYTY_KYTYLINK");
+	SetState({});
+	g_link    = {};
+	g_devices = {};
+	Controller::FarPads::Remove(THERE);
+}
+
 // A pad that is not plugged in here is a row like others.
 static void ControllerRows() {
 	V2Page p;
@@ -481,6 +562,20 @@ static void ForTheTvOnly() {
 	CHECK(pattern[2] == 7 * 4 && pattern[5] == 0 && pattern[3] == 0);
 	const auto none = frame([] { ImGui::GetBackgroundDrawList()->AddRectFilled({0.0f, 0.0f}, {1920.0f, 1080.0f}, IM_COL32(0, 0, 0, 150)); });
 	CHECK(none[1] == 4 && none[4] == 4); // (nothing is left of the frame before; what is not marked stays)
+	// The code of a new device, all of its card: for an app whose device has no say in who gets in. What lies over it otherwise stays, and so does what is behind.
+	ImGui::NewFrame();
+	TvOnly::NewFrame();
+	auto* const front = ImGui::GetForegroundDrawList();
+	auto* const back  = ImGui::GetBackgroundDrawList();
+	const auto  seen  = [](const ImDrawList* list) { return std::count_if(list->VtxBuffer.begin(), list->VtxBuffer.end(), [](const ImDrawVert& v) { return (v.col & IM_COL32_A_MASK) != 0; }); };
+	front->AddRectFilled({10.0f, 10.0f}, {20.0f, 20.0f}, IM_COL32_WHITE);
+	DimBehind(back, {1920.0f, 1080.0f}, 160);
+	const auto before = seen(front), behind = seen(back);
+	DrawCodeCard("123456", "Phone", 50.0f, {1920, 1080});
+	CHECK(before > 0 && seen(front) > before + 100);
+	TvOnly::TakeOut(*front);
+	CHECK(seen(front) == before && seen(back) == behind && behind > 0);
+	ImGui::EndFrame();
 }
 
 // What the player sees of pairing. The code stands in tiles of its own, and nothing that a device calls itself gets there or looks like it.
@@ -563,6 +658,7 @@ int main(int argc, char** argv) {
 	Libs::Graphics::KytyLinkRow();
 	Libs::Graphics::LinkedDevicesPage();
 	Libs::Graphics::NewDevicesRow();
+	Libs::Graphics::PadWithoutTheRight();
 	Libs::Graphics::ControllerRows();
 	Libs::Graphics::ButtonNames();
 	Libs::Graphics::ForTheTvOnly();

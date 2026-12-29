@@ -170,7 +170,7 @@ Figures Badly() {
 	f.quality         = 34;
 	f.short_of        = Figures::Short::Network;
 	f.dropped         = {.left_out = 4, .lost = 3, .late = 1};
-	f.dropped_in_all  = {.uncoded = 2, .left_out = 131, .lost = 57, .late = 9};
+	f.dropped_in_all  = {.uncoded = 2, .left_out = 131, .crowded = 3, .lost = 57, .late = 9};
 	f.damaged         = 6;
 	f.longest_gap_us  = 84000;
 	f.sound_gaps      = 2;
@@ -191,8 +191,8 @@ Figures Endless() {
 	Figures     f = InVr();
 	f.input = f.encode = f.network = f.display = f.total = f.headset->pose = most;
 	f.kbit = 4000000000u;
-	f.dropped        = {.uncoded = 1000000, .left_out = 1000000, .lost = 1000000, .late = 1000000};
-	f.dropped_in_all = {.uncoded = 1000000000, .left_out = 1000000000, .lost = 1000000000, .late = 1000000000};
+	f.dropped        = {.uncoded = 1000000, .left_out = 1000000, .crowded = 1000000, .lost = 1000000, .late = 1000000};
+	f.dropped_in_all = {.uncoded = 1000000000, .left_out = 1000000000, .crowded = 1000000000, .lost = 1000000000, .late = 1000000000};
 	f.spare = f.damaged = f.sound_gaps = f.shown = 1000000;
 	f.spare_in_all                               = 1000000000;
 	f.longest_gap_us                             = 60000000;

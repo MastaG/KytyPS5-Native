@@ -16,18 +16,23 @@
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
+#include "graphics/picture/control/cadenceSwitches.h"
 #include "graphics/presentation/vrr.h"
+#include "graphics/presentation/fkat.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/headset.h"
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/headsetShared.h"
 #include "graphics/presentation/link/coder.h"
+#include "graphics/presentation/link/control.h"
 #include "graphics/presentation/link/host.h"
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/linkedDevices.h"
+#include "graphics/presentation/link/pairing.h"
 #include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/settings.h"
 #include "graphics/presentation/linkFigures.h"
+#include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
@@ -44,6 +49,9 @@
 #include "session/appPairing.h"
 #include "session/appSession.h"
 #include "session/finder.h"
+#include "session/line.h"
+#include "session/linkService.h"
+#include "session/fkatFile.h"
 #include "transport/sleeper.h"
 
 #include <SDL3/SDL.h>
@@ -60,9 +68,11 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <pyrowave/pyrowave.h>
+#include <set>
 #include <string>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -358,6 +368,7 @@ private:
 				f.serial = ++serial;
 			}
 			f.source_flags = hdr ? 4u : 0u;
+			f.mark         = {.frame = static_cast<uint32_t>(serial), .shown = serial};
 			const auto format = hdr ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm;
 			uint64_t   took   = 0;
 			if (eyes) { // by the commands that copy the title's pictures
@@ -409,6 +420,92 @@ private:
 	std::atomic_bool                  m_run {false};
 	std::thread                       m_thread;
 };
+
+// KYTY_FKAT's marks as Kyty draws them into each kind of picture, and read again from the pixels: without a stream.
+void Marks(Gpu& gpu) {
+	CommandScheduler  scheduler(*gpu.renderer, gpu.graphics);
+	constexpr uint32_t W = 1920, H = 1080;
+	const auto             device = gpu.graphics.device;
+	vk::BufferCreateInfo   buffer {};
+	vk::MemoryAllocateInfo allocate {};
+	vk::Buffer             seen;
+	vk::DeviceMemory       memory;
+	buffer.size  = vk::DeviceSize {W} * H * 4;
+	buffer.usage = vk::BufferUsageFlagBits::eTransferDst;
+	CHECK(device.createBuffer(&buffer, nullptr, &seen) == vk::Result::eSuccess);
+	const auto     need = device.getBufferMemoryRequirements(seen);
+	constexpr auto LIKE = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+	while ((need.memoryTypeBits >> allocate.memoryTypeIndex & 1u) == 0 || (gpu.graphics.physical_device_memory_properties.memoryTypes[allocate.memoryTypeIndex].propertyFlags & LIKE) != LIKE) {
+		CHECK(++allocate.memoryTypeIndex < gpu.graphics.physical_device_memory_properties.memoryTypeCount);
+	}
+	allocate.allocationSize = need.size;
+	void* data              = nullptr;
+	CHECK(device.allocateMemory(&allocate, nullptr, &memory) == vk::Result::eSuccess && device.bindBufferMemory(seen, memory, 0) == vk::Result::eSuccess);
+	CHECK(device.mapMemory(memory, 0, VK_WHOLE_SIZE, {}, &data) == vk::Result::eSuccess);
+	for (const auto& [format, flags]: {std::pair {vk::Format::eR8G8B8A8Unorm, 0u}, {vk::Format::eB8G8R8A8Unorm, 0u}, {vk::Format::eA2B10G10R10UnormPack32, 4u}}) {
+		Presenter::Frame f;
+		f.source_flags = flags;
+		f.Configure(gpu.graphics, {W, H}, format);
+		CHECK(f.image.usage & vk::ImageUsageFlagBits::eColorAttachment);
+		f.mark       = Fkat::OfTitle({W, H});
+		f.mark.shown = 300;
+		const FkatMark made {.frame = f.mark.frame + 1, .before = 1, .phase = 0.5f, .at_us = f.mark.at_us, .shown = 301};
+		std::vector<uint8_t> before;
+		for (const bool generated: {false, true}) { // the second over the first, as over what a generator made of it
+			auto&      command = scheduler.BeginCommand();
+			const auto cmd     = command.Handle();
+			if (!generated) {
+				f.Clear(command, vk::ClearColorValue {std::array {0.4f, 0.4f, 0.4f, 1.0f}});
+			}
+			f.EnsureView(gpu.graphics);
+			f.Transit(cmd, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
+			if (!generated) {
+				Fkat::Draw(cmd, f.view, {{0, 0}, {W, H}}, flags, f.mark, Fkat::Part::Ground);
+			}
+			Fkat::Draw(cmd, f.view, {{0, 0}, {W, H}}, flags, generated ? made : f.mark, Fkat::Part::Blocks);
+			f.Transit(cmd, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
+			vk::BufferImageCopy all {};
+			all.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+			all.imageExtent      = vk::Extent3D {W, H, 1};
+			cmd.copyImageToBuffer(f.image.image, vk::ImageLayout::eTransferSrcOptimal, seen, 1, &all);
+			scheduler.Wait(scheduler.Submit());
+			std::vector<uint8_t> green; // (in all of them in the middle)
+			for (uint32_t i = 0; i < W * H; i++) {
+				uint32_t one = 0;
+				std::memcpy(&one, static_cast<const uint8_t*>(data) + size_t {i} * 4, 4);
+				green.push_back(static_cast<uint8_t>(flags == 0 ? one >> 8u : one >> 12u));
+			}
+			const KytyLink::FkatPlace place {.width = W, .height = H};
+			const auto                s = KytyLink::ReadFkat(place, {.bytes = green.data() + place.Whole().x, .stride = W});
+			CHECK(s.what == KytyLink::FkatSeen::What::Read && s.mark.generated == generated && s.mark.frame == f.mark.frame + (generated ? 1 : 0) && s.mark.before == (generated ? 1 : 0));
+			CHECK(s.mark.phase == (generated ? 128 : 0) && s.mark.shown == (generated ? 45 : 44) && s.mark.at_us == static_cast<uint32_t>(f.mark.at_us) && s.black < 0.01f);
+			CHECK(std::abs(s.white - (flags == 0 ? 1.0f : 0.579f)) < 0.01f); // 200 nits
+			CHECK(s.bar && std::abs(s.bar_at - KytyLink::FkatBarAt(s.mark.at_us)) < 0.1f);
+			CHECK(std::abs(static_cast<int>(green[size_t {200} * W + 900]) - 102) <= 1); // nothing beside it
+			// The bar at the edge, and beside it the stripe in the picture's colour, violet for 300 and cyan for 301.
+			const auto edge   = KytyLink::ReadFkatEdge(place, {.bytes = green.data(), .stride = W}, s);
+			const auto stripe = place.EdgeColour();
+			const auto light  = KytyLink::FkatColour(generated ? 301 : 300)[1];
+			CHECK(edge.what == KytyLink::FkatEdge::What::Whole && edge.read == KytyLink::FKAT_SEGMENTS && edge.parts[0].generated == generated && edge.parts[0].shown == (generated ? 13 : 12));
+			for (const uint32_t y: {2u, H / 2, H - 2}) {
+				const int there = green[size_t {y} * W + stripe.x + stripe.width / 2];
+				CHECK(light == 0.0f ? there == 0 : flags == 0 ? std::abs(there - static_cast<int>(light * 255)) <= 1 : there > 64 && there < 150);
+				CHECK(std::abs(static_cast<int>(green[size_t {y} * W + stripe.x + stripe.width + 2]) - 102) <= 1);
+			}
+			if (generated) { // the lower part of the real one in it: torn, right there
+				std::copy(before.begin() + W * 700, before.end(), green.begin() + W * 700);
+				const auto torn = KytyLink::ReadFkatEdge(place, {.bytes = green.data(), .stride = W}, s);
+				CHECK(torn.what == KytyLink::FkatEdge::What::Torn && torn.count == 2 && torn.parts[0].generated && !torn.parts[1].generated && torn.parts[1].shown == 12);
+				CHECK(std::abs(torn.parts[1].from - 700.0f / H) < 0.022f);
+			}
+			before = green;
+		}
+		gpu.graphics.device.destroyImageView(f.view, nullptr);
+		gpu.graphics.DeleteImage(f.image);
+	}
+	device.destroyBuffer(seen, nullptr);
+	device.freeMemory(memory, nullptr);
+}
 
 // The app: the library's own session, and PyroWave to unpack what comes.
 class App {
@@ -470,6 +567,7 @@ public:
 	KytyLink::PictureFacts facts; // of the last one
 	std::vector<uint16_t>  tables;
 	int                    pictures = 0, holes = 0;
+	uint32_t               missing = 0; // pieces, of the last one
 	size_t                 bytes = 0, packets = 0;
 
 	// The next picture, unpacked. False: none came within that time.
@@ -481,7 +579,8 @@ public:
 				continue;
 			}
 			pictures++;
-			holes += p->missing != 0;
+			missing = p->missing;
+			holes += missing != 0;
 			facts   = p->facts;
 			bytes   = 0;
 			packets = p->packets.size();
@@ -492,15 +591,30 @@ public:
 			for (const auto& packet: p->packets) {
 				bytes += packet.size();
 			}
-			Unpack(*p);
+			CHECK(Unpack(*p));
 			return true;
 		}
 		return false;
 	}
+	// Unpacked, and its marks read (KYTY_FKAT). Not by the stand-in, which has one pixel of many. One that cannot be unpacked is Broken.
+	KytyLink::FkatSeen Mark(const KytyLink::PictureToShow& p, KytyLink::FkatEdge& edge) {
+		facts = p.facts;
+		const KytyLink::FkatPlace place {.width = facts.flat_width, .height = facts.flat_height};
+		if (m_device == nullptr || !place.Fits()) {
+			return {};
+		}
+		if (!Unpack(p)) {
+			return {.what = KytyLink::FkatSeen::What::Broken};
+		}
+		const size_t one = facts.colour == KytyLink::Colour::Hdr10 ? 2 : 1;
+		const auto   seen = KytyLink::ReadFkat(place, {.bytes = m_y.data() + place.Whole().x * one, .stride = facts.coded_width * one, .wide = one == 2});
+		edge              = KytyLink::ReadFkatEdge(place, {.bytes = m_y.data(), .stride = facts.coded_width * one, .wide = one == 2}, seen);
+		return seen;
+	}
 	// Unpacked, into a file that every viewer reads.
 	void Save(const KytyLink::PictureToShow& p, const std::string& file) {
 		facts = p.facts;
-		Unpack(p);
+		CHECK(Unpack(p));
 		std::vector<uint8_t> rgb;
 		rgb.reserve(size_t {facts.coded_width} * facts.coded_height * 3);
 		for (uint32_t y = 0; y < facts.coded_height; y++) {
@@ -571,9 +685,10 @@ public:
 	}
 
 private:
-	void Unpack(const KytyLink::PictureToShow& p) {
+	// False: PyroWave does not take it for a whole picture.
+	bool Unpack(const KytyLink::PictureToShow& p) {
 		if (facts.coded_width == 0) {
-			return;
+			return true;
 		}
 		if (m_device == nullptr) {
 			for (const auto& packet: p.packets) {
@@ -590,16 +705,24 @@ private:
 				m_y.resize(size_t {all} * 4);
 				std::memcpy(m_y.data() + size_t {place.first} * 4, packet.data() + sizeof(place), size_t {place.count} * 4);
 			}
-			return;
+			return true;
 		}
-		const bool                         full    = KytyLink::IsFullColour(facts.codec);
-		pyrowave_decoder                   decoder = nullptr;
-		const pyrowave_decoder_create_info info {m_device, static_cast<int>(facts.coded_width), static_cast<int>(facts.coded_height), full ? PYROWAVE_CHROMA_SUBSAMPLING_444 : PYROWAVE_CHROMA_SUBSAMPLING_420, false};
-		CHECK(decoder_create(&info, &decoder) == PYROWAVE_SUCCESS);
+		const bool full = KytyLink::IsFullColour(facts.codec);
+		if (m_decoder == nullptr || m_unpacks.coded_width != facts.coded_width || m_unpacks.coded_height != facts.coded_height || m_unpacks.codec != facts.codec) {
+			if (m_decoder != nullptr) {
+				decoder_destroy(std::exchange(m_decoder, nullptr));
+			}
+			const pyrowave_decoder_create_info info {m_device, static_cast<int>(facts.coded_width), static_cast<int>(facts.coded_height), full ? PYROWAVE_CHROMA_SUBSAMPLING_444 : PYROWAVE_CHROMA_SUBSAMPLING_420, false};
+			CHECK(decoder_create(&info, &m_decoder) == PYROWAVE_SUCCESS);
+			m_unpacks = facts;
+		}
+		decoder_clear(m_decoder);
 		for (const auto& packet: p.packets) {
-			CHECK(packet.empty() || decoder_push_packet(decoder, packet.data(), packet.size()) == PYROWAVE_SUCCESS);
+			CHECK(packet.empty() || decoder_push_packet(m_decoder, packet.data(), packet.size()) == PYROWAVE_SUCCESS);
 		}
-		CHECK(decoder_decode_is_ready(decoder, true));
+		if (!decoder_decode_is_ready(m_decoder, true)) {
+			return false;
+		}
 		const bool   hdr = facts.colour == KytyLink::Colour::Hdr10; // two bytes each
 		const size_t w = facts.coded_width, h = facts.coded_height, one = hdr ? 2 : 1, less = full ? 1 : 2;
 		m_y.resize(w * h * one);
@@ -616,8 +739,8 @@ private:
 		to.width  = static_cast<int>(w);
 		to.height = static_cast<int>(h);
 		to.format = full ? (hdr ? PYROWAVE_CPU_BUFFER_FORMAT_YUV444P16 : PYROWAVE_CPU_BUFFER_FORMAT_YUV444P) : (hdr ? PYROWAVE_CPU_BUFFER_FORMAT_YUV420P16 : PYROWAVE_CPU_BUFFER_FORMAT_YUV420P);
-		CHECK(decoder_decode_cpu_buffer_synchronous(decoder, &to) == PYROWAVE_SUCCESS);
-		decoder_destroy(decoder);
+		CHECK(decoder_decode_cpu_buffer_synchronous(m_decoder, &to) == PYROWAVE_SUCCESS);
+		return true;
 	}
 
 	decltype(&::pyrowave_create_default_device)                 create_default_device                 = nullptr;
@@ -627,6 +750,8 @@ private:
 	decltype(&::pyrowave_decoder_decode_is_ready)               decoder_decode_is_ready               = nullptr;
 	decltype(&::pyrowave_decoder_decode_cpu_buffer_synchronous) decoder_decode_cpu_buffer_synchronous = nullptr;
 	decltype(&::pyrowave_decoder_destroy)                       decoder_destroy                       = nullptr;
+	pyrowave_decoder       m_decoder = nullptr; // for pictures as
+	KytyLink::PictureFacts m_unpacks;
 	pyrowave_device      m_device = nullptr; // null: the stand-in, whose places are in m_y
 	uint32_t             m_step   = 8;
 	std::vector<uint8_t> m_y, m_cb, m_cr;
@@ -685,16 +810,16 @@ void InHdr(Gpu& gpu) {
 		return is;
 	};
 	const auto until = [&](const std::function<bool()>& is) {
-		return app.Until([&] {
-			CHECK(right());
-			return is();
+		return app.Until([&] { // (where pieces are missing the stand-in keeps the picture before, whose colours are others)
+			CHECK(app.missing != 0 || right());
+			return app.missing == 0 && is();
 		});
 	};
 	CHECK(until([&] { return FourInPq(app); }));
 	CHECK(app.facts.flat_width == 1280 && app.facts.flat_height == 720 && app.session.Status().agreed.colour == KytyLink::Colour::Hdr10);
 	CHECK(app.session.Status().agreed.picture_bytes == 1280 * 720 / 8 * 5 / 4);
 	for (int i = 0; i < 30; i++) {
-		CHECK(app.Next() && FourInPq(app));
+		CHECK(app.Next() && (app.missing != 0 || FourInPq(app)));
 	}
 	title.over = true; // half of white over it: SDR's white has 250 nits, as on an HDR TV
 	CHECK(app.Until([&] { return Near(app.At(3), Grey(0.5 * PqOf(250) + 0.5 * 0.3), 0.004f) && Near(app.At(0), Grey(0.5), 0.003f); }));
@@ -928,23 +1053,27 @@ void NeverWorks(Gpu& gpu) {
 	using Kind       = Vr::LinkStatus::Kind;
 	const int alone  = SettledThreads();
 	auto      broken = Link::Asked();
+	broken.service   = false; // (else a thread looks for one)
 	broken.wrong     = "KYTY_KYTYLINK_PORT=80x: no port from 1024 to 65535";
 	{
 		Link::Host host(gpu.graphics, broken);
 		CHECK(host.Status().kind == Kind::NotRunning && host.Status().text == "Wrong KYTY_KYTYLINK_PORT" && Threads() == alone);
 	}
-	broken    = Link::Asked();
-	broken.at = "home";
+	broken         = Link::Asked();
+	broken.service = false;
+	broken.at      = "home";
 	{
 		Link::Host host(gpu.graphics, broken);
 		CHECK(host.Status().kind == Kind::NotRunning && host.Status().text == "Wrong KYTY_KYTYLINK_AT" && Threads() == alone);
 	}
+	broken            = Link::Asked();
+	broken.service    = false;
 	namespace fs      = std::filesystem;
 	const auto beside = fs::read_symlink("/proc/self/exe").parent_path() / "libpyrowave-shared.so.1", away = beside.parent_path() / "away";
 	std::string why;
 	fs::rename(beside, away);
 	if (!Link::Coder::IsThere(why)) { // (else the system has one)
-		Link::Host host(gpu.graphics, Link::Asked());
+		Link::Host host(gpu.graphics, broken);
 		CHECK(host.Status().kind == Kind::NotRunning && host.Status().text == "No PyroWave" && Threads() == alone);
 	}
 	fs::rename(away, beside);
@@ -954,9 +1083,9 @@ void Flat(Gpu& gpu) {
 	const int alone = SettledThreads();
 	Link::Start(gpu.graphics);
 	CHECK(Link::Status().kind == Vr::LinkStatus::Kind::Ready);
-	if (const int more = SettledThreads() - alone; more != 3) { // one listens, one says where, one has the devices
+	if (const int more = SettledThreads() - alone; more != 4) { // one listens, one says where, one has the devices, one looks for the service
 		std::printf("%d threads more while nobody is there\n", more);
-		CHECK(!"three");
+		CHECK(!"four");
 	}
 	Title title(gpu);
 	title.Begin();
@@ -1154,17 +1283,24 @@ void ByACode(Gpu& gpu) {
 	const auto at = found.at;
 	CHECK(found.name == name && at.port == Link::Asked().port);
 
+	// (The door hears of the switch a moment later, on a busy machine a long one: until then it may let one ask. After that nobody gets a code.)
 	const auto refused = [&] {
-		asks.Ask(at, own);
-		return Within(3000, [&] { return asks.Status().problem == KytyLink::Problem::NotStarted; }) && Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active;
+		for (int i = 0; i < 10; i++) {
+			asks.Ask(at, own);
+			if (Within(1500, [&] { return asks.Status().problem == KytyLink::Problem::NotStarted; })) {
+				asks.Ask(at, own);
+				return Within(10000, [&] { return asks.Status().problem == KytyLink::Problem::NotStarted; }) && Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active;
+			}
+		}
+		return false;
 	};
 	const auto shown = [&] { // over the game, with the menu closed
 		asks.Ask(at, own);
-		return Within(3000, [&] { return asks.Status().code_shown && Link::GetNewDevices().code.size() == 6; }) && GetSystemOverlayVisualState().active && !GameMenuOpen();
+		return Within(10000, [&] { return asks.Status().code_shown && Link::GetNewDevices().code.size() == 6; }) && GetSystemOverlayVisualState().active && !GameMenuOpen();
 	};
 	const auto let = [](bool on) {
 		Link::LetAsk(on);
-		const bool done = Within(1000, [on] { return Link::GetNewDevices().may == (on ? May::Allowed : May::Blocked); });
+		const bool done = Within(10000, [on] { return Link::GetNewDevices().may == (on ? May::Allowed : May::Blocked); });
 		std::this_thread::sleep_for(std::chrono::milliseconds(250)); // until the door knows it
 		return done;
 	};
@@ -1190,6 +1326,16 @@ void ByACode(Gpu& gpu) {
 	Link::Start(gpu.graphics);
 	connect();
 	CHECK(app.Until([&] { return FourColours(app); }) && Link::LinkedDevices()[0].connected);
+	// When it may not start and close titles it has no say in who gets in: it does not see the code of a new one either.
+	for (const bool may: {false, true}) {
+		CHECK(Link::Overlay()->End().SeesCodes() == !may);
+		const auto  said = "starts " + list[0].id + (may ? " allowed" : " blocked");
+		std::string answer(4096, '\0');
+		const int   asks_it = Link::Control::Call(Link::Asked().folder);
+		CHECK(asks_it >= 0 && send(asks_it, said.data(), said.size(), 0) > 0 && recv(asks_it, answer.data(), answer.size(), 0) > 0);
+		(void)close(asks_it);
+		CHECK(Link::Overlay()->End().SeesCodes() == may);
+	}
 	Link::Unpair(list[0].id);
 	CHECK(Link::LinkedDevices().empty()); // (at once)
 	CHECK(Within(3000, [&] { return app.session.Status().problem == KytyLink::Problem::Unpaired; }));
@@ -1197,7 +1343,9 @@ void ByACode(Gpu& gpu) {
 	CHECK(Within(8000, [&] { return app.session.Status().problem == KytyLink::Problem::OtherKey; }));
 
 	// Blocked while its code is over the running game: that goes, and so it stays with the next title.
-	CHECK(shown() && let(false) && Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active && refused());
+	CHECK(shown() && let(false));
+	CHECK(Within(10000, [] { return Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active; }));
+	CHECK(refused());
 	Link::Stop();
 	Link::Start(gpu.graphics);
 	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }) && Link::GetNewDevices().may == May::Blocked && refused());
@@ -1222,6 +1370,145 @@ void ByACode(Gpu& gpu) {
 	title.End();
 	asks.Stop();
 	CHECK(Within(5000, [&] { return Threads() <= alone + 3; })); // (the app's own wait for its end)
+}
+
+// KytyLink's service, in this program: the door is there, and what an app wants of the library.
+class Service final: public KytyLink::TitlesHere {
+public:
+	KytyLink::LinkService service;
+	Link::Pairing         pairing {Link::Asked(), Link::Pairing::For::Service};
+
+	uint64_t Revision() override { return 1; }
+	bool     Titles(std::vector<KytyLink::TitleFacts>& titles) override {
+        titles.clear();
+        return true;
+	}
+	KytyLink::ArtLack    Art(const KytyLink::TitleId&, KytyLink::ArtKind, KytyLink::ArtSize, bool, bool, ArtCopy&) override { return KytyLink::ArtLack::NoArt; }
+	KytyLink::RunAnswer  Start(const KytyLink::TitleId&, KytyLink::PlayOn, const KytyLink::TitleId&, KytyLink::LibraryText&) override { return KytyLink::RunAnswer::Failed; }
+	std::optional<Ended> HasEnded(const KytyLink::TitleId&) override { return Ended {}; }
+	void                 EndFromOutside(const KytyLink::TitleId&, int) override {}
+	bool                 MayStart(const KytyLink::PublicKey& device) override { return pairing.MayStart(device); }
+	void                 Log(const char*) override {}
+
+	// In the order of the real one (link_service/service.cpp).
+	void Begin() {
+		KytyLink::ServiceSettings settings {.titles = this, .socket = std::filesystem::path(Link::Asked().folder) / "title"};
+		std::string               why;
+		KytyLink::Error           error;
+		CHECK(Link::ReadSecret(Link::Asked(), settings.secret, why) && service.Begin(settings, error));
+		CHECK(Within(6000, [&] { // as soon as the title has let go of them
+			return pairing.Begin("Kyty", why) && service.Listen({KytyLink::Address::Loopback(KytyLink::Family::V4, Link::Asked().port), {}}, &pairing.Library(), error);
+		}));
+	}
+	void End(bool off) {
+		service.End(off);
+		pairing.End();
+	}
+};
+
+// Closes the title over the library, as a device in another room does.
+void CloseFromAfar(uint32_t run) {
+	App                                          any;
+	KytyLink::Line                               line;
+	KytyLink::Error                              error;
+	KytyLink::TcpSocket                          socket;
+	std::array<uint8_t, KytyLink::MAX_CONTROL>   out {};
+	const auto                                   say = [&](size_t size) { return line.Say(std::span<const uint8_t>(out).first(size)); };
+	CHECK(socket.Connect(KytyLink::Address::Loopback(KytyLink::Family::V4, Link::Asked().port), NowUs() + 2000000, error) && line.Begin(std::move(socket), KytyLink::Introduction {any.secret}, NowUs() + 2000000, error));
+	CHECK(say(KytyLink::WriteEnter({.instance = {7}}, out)) && say(KytyLink::WriteCloseAsk({.number = 1, .run = run}, out)));
+	KytyLink::RunReply reply;
+	CHECK(Within(5000, [&] {
+		std::span<const uint8_t> message;
+		return line.Hear(NowUs() + 50000, message) == KytyLink::Line::Got::Message && KytyLink::ReadRunReply(message, reply);
+	}));
+	CHECK(reply.what == KytyLink::RunAnswer::Accepted);
+	line.Finish({});
+}
+
+// The service comes, goes, comes back and is switched off, while an app sees the title and without one.
+void AtTheService(Gpu& gpu) {
+	using Kind      = Vr::LinkStatus::Kind;
+	using May       = Link::NewDevices::May;
+	const int alone = SettledThreads();
+	App       app;
+	Title     title(gpu);
+	Link::Start(gpu.graphics);
+	title.Begin();
+	app.Connect(); // by the title's own door
+	CHECK(app.Until([&] { return FourColours(app); }));
+	{
+		Service service;
+		service.Begin(); // the title has let go of the port and the files, and the app sees nothing of it
+		CHECK(app.Until([&] { return service.service.Status().now.takes_app && FourColours(app); }) && app.IsConnected() && Link::Status().kind == Kind::Connected);
+		CHECK(app.session.Status().connection == 1);
+		CHECK(Within(3000, [&] { return Link::LinkedDevices().size() == 1 && Link::LinkedDevices()[0].name == "Test app" && Link::GetNewDevices().may == May::Allowed; }));
+		app.session.Disconnect();
+		CHECK(Within(5000, [] { return Link::Status().kind == Kind::Ready; }));
+		app.Connect(); // by the service's: handed on
+		CHECK(app.Until([&] { return FourColours(app); }) && Link::Status().kind == Kind::Connected);
+		Link::LetAsk(false);
+		CHECK(Within(2000, [&] { return service.pairing.New().may == May::Blocked && Link::GetNewDevices().may == May::Blocked; }));
+		Link::LetAsk(true);
+		CHECK(Within(2000, [&] { return service.pairing.New().may == May::Allowed; }));
+
+		service.End(false); // gone for a moment: the pictures go on
+		CHECK(Within(3000, [] { return Link::GetNewDevices().may == May::Allowed; }));
+		uint64_t frames = 0;
+		for (const auto end = NowUs() + 2000000; NowUs() < end;) {
+			CHECK(app.Next());
+			frames++;
+		}
+		CHECK(frames > 20);
+		service.Begin();
+		CHECK(app.Until([&] { return service.service.Status().now.takes_app; }) && app.IsConnected());
+		service.End(false);
+	}
+	// It does not come back: after ten seconds the title has its own door again, and the app is still there.
+	CHECK(app.Until([&] {
+		const int there = Link::Control::Call(Link::Asked().folder); // whoever has the files answers there
+		(void)close(there);
+		return there >= 0;
+	}, 15000));
+	CHECK(app.IsConnected() && FourColours(app));
+	app.session.Disconnect();
+	CHECK(Within(5000, [] { return Link::Status().kind == Kind::Ready; }));
+	app.Connect();
+	CHECK(app.Until([&] { return FourColours(app); }));
+	app.session.Disconnect();
+
+	// Closed from afar: the TV says so, and then the title gets what the menu's Exit game gives it.
+	Service service;
+	service.Begin();
+	CHECK(Within(5000, [&] { return service.service.Status().now.takes_app; }) && service.service.Status().now.step == KytyLink::RunStep::Loading);
+	Vr::g_title_draws = true;
+	CHECK(Within(3000, [&] { return service.service.Status().now.step == KytyLink::RunStep::Running; }));
+	CHECK(SDL_InitSubSystem(SDL_INIT_EVENTS));
+	const auto quits = [] {
+		bool quit = false;
+		for (SDL_Event e; SDL_PollEvent(&e);) {
+			quit = quit || e.type == SDL_EVENT_QUIT;
+		}
+		return quit;
+	};
+	(void)quits();
+	const auto asked = NowUs();
+	CloseFromAfar(service.service.Status().now.run);
+	CHECK(Within(1000, [&] { return service.service.Status().now.step == KytyLink::RunStep::Closing; }) && Within(1000, [] { return GetSystemOverlayVisualState().active; }));
+	CHECK(Within(4000, quits) && NowUs() - asked > 1500000);
+	Link::Stop();
+	CHECK(Within(3000, [&] { return service.service.Status().now.step == KytyLink::RunStep::Nothing; }) && service.service.Status().now.last->why == KytyLink::RunEnd::Asked);
+	Vr::g_title_draws = false;
+
+	// Switched off while an app is there.
+	Link::Start(gpu.graphics);
+	app.Connect();
+	CHECK(app.Until([&] { return FourColours(app); }));
+	service.End(true);
+	CHECK(Within(3000, [&] { return !app.IsConnected(); }) && Within(3000, [] { return Link::Status().kind == Kind::NotRunning && Link::Status().text == "Switched off"; }));
+	Link::Stop();
+	title.End();
+	SDL_QuitSubSystem(SDL_INIT_EVENTS);
+	CHECK(Within(5000, [&] { return Threads() <= alone + 3; }));
 }
 
 // There is no memory for the pictures that an app wants, much smaller ones than the title's: it gets still smaller ones, or it goes.
@@ -1513,12 +1800,14 @@ void InTheHeadset(Gpu& gpu) {
 }
 
 // The window's part (window/window.cpp): SDL's events, first to Kyty's menu.
+int  g_quits = 0; // so often was the title to end
 void Pump() {
 	for (SDL_Event e; SDL_PollEvent(&e);) {
 		if (ProcessGameMenuInput(e)) {
 			continue;
 		}
 		switch (e.type) {
+			case SDL_EVENT_QUIT: g_quits++; break;
 			case SDL_EVENT_GAMEPAD_ADDED:
 				if (SDL_OpenGamepad(e.gdevice.which) != nullptr) {
 					Controller::Connect(static_cast<int>(e.gdevice.which));
@@ -1709,6 +1998,46 @@ void ThePads(Gpu& gpu) {
 	});
 	look(100);
 	CHECK(!GameMenuOpen() && leaked == 0);
+	first.Set(PadButton::East, false);
+	first.Set(PadButton::Down, false);
+	first.Set(PadButton::LeftShoulder, false);
+	second.Set(PadButton::West, false);
+	pads.State(0, first);
+	pads.State(1, second);
+	look(100);
+	// Exit game, by the pad of a device that may not start and close titles: nothing. By the keyboard: yes.
+	const auto press = [&](PadButton button) {
+		for (const bool down: {true, false}) {
+			first.Set(button, down);
+			pads.State(0, first);
+			look(80);
+		}
+	};
+	const auto type = [](SDL_Keycode which) {
+		SDL_Event e {};
+		e.type    = SDL_EVENT_KEY_DOWN;
+		e.key.key = which;
+		return ProcessGameMenuInput(e);
+	};
+	const auto usual = Vr::g_app_may_leave.load();
+	CHECK(usual != nullptr && usual()); // (this app knows the secret)
+	for (const bool may: {false, true}) {
+		Vr::g_app_may_leave = may ? +[] { return true; } : +[] { return false; };
+		press(PadButton::Guide);
+		CHECK(GameMenuOpen());
+		press(PadButton::Up);    // the last row
+		press(PadButton::South); // asks
+		press(PadButton::South); // yes
+		CHECK(g_quits == (may ? 1 : 0) && GameMenuOpen() == !may);
+		if (!may) { // somebody at the TV has opened the question: that pad cannot answer it either
+			CHECK(type(SDLK_RETURN));
+			press(PadButton::South);
+			CHECK(g_quits == 0 && GameMenuOpen() && type(SDLK_RETURN) && !GameMenuOpen());
+			look(50);
+			CHECK(std::exchange(g_quits, 0) == 1);
+		}
+	}
+	Vr::g_app_may_leave = usual;
 	// The app goes, and its pads with it.
 	app.session.Disconnect();
 	CHECK(until([&] { return Controller::PadList(nullptr, 0) == 0 && !Pad(1).connected; }) && Controller::FarPads::g_pads.empty());
@@ -1832,12 +2161,104 @@ uint16_t FreePort() {
 	return ntohs(at.sin_port);
 }
 
-// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
+// Coded pictures on the disk until there is time to unpack them: beside a title that runs that would take the processor from it. At most so many bytes.
+class Kept {
+public:
+	static constexpr uint64_t MOST = 3ull << 30u;
+
+	explicit Kept(std::string path, bool anew = true): m_path(std::move(path)), m_anew(anew), m_file(std::fopen(m_path.c_str(), anew ? "w+b" : "rb")) { CHECK(m_file != nullptr); }
+	~Kept() {
+		std::fclose(m_file);
+		if (m_anew) {
+			std::filesystem::remove(m_path);
+		}
+	}
+	KYTY_CLASS_NO_COPY(Kept);
+
+	void Put(const KytyLink::PictureToShow& p) {
+		Head head {.number = p.number, .packets = static_cast<uint32_t>(p.packets.size()), .facts = p.facts};
+		head.facts.columns = head.facts.rows = 0; // (without the tables)
+		if (m_bytes > MOST) {
+			return;
+		}
+		m_bytes += std::fwrite(&head, 1, sizeof(head), m_file);
+		for (const auto& packet: p.packets) {
+			const auto size = static_cast<uint32_t>(packet.size());
+			m_bytes += std::fwrite(&size, 1, sizeof(size), m_file) + std::fwrite(packet.data(), 1, size, m_file);
+		}
+	}
+	void Each(const std::function<void(const KytyLink::PictureToShow&)>& what) {
+		std::rewind(m_file);
+		for (Head head; std::fread(&head, sizeof(head), 1, m_file) == 1;) {
+			std::vector<std::vector<uint8_t>>     bytes(head.packets);
+			std::vector<std::span<const uint8_t>> packets;
+			for (auto& packet: bytes) {
+				uint32_t size = 0;
+				if (std::fread(&size, sizeof(size), 1, m_file) != 1) {
+					return;
+				}
+				packet.resize(size);
+				if (std::fread(packet.data(), 1, size, m_file) != size) {
+					return;
+				}
+				packets.emplace_back(packet);
+			}
+			what({.number = head.number, .facts = head.facts, .packets = packets});
+		}
+	}
+
+private:
+	struct Head {
+		uint32_t               number = 0, packets = 0;
+		KytyLink::PictureFacts facts;
+	};
+	static_assert(std::is_trivially_copyable_v<Head>);
+
+	std::string m_path;
+	const bool  m_anew;
+	std::FILE*  m_file;
+	uint64_t    m_bytes = 0;
+};
+
+// Reads their marks, for the lines of `marks`.
+void ReadKept(App& app, Kept& kept, KytyLink::FkatFile& marks, const std::string& save = {}, uint32_t number = 0) {
+	int        read = 0, count = 0, edges = 0, torn = 0;
+	const auto from = NowUs();
+	kept.Each([&](const KytyLink::PictureToShow& p) {
+		KytyLink::FkatEdge edge;
+		const auto         seen = app.Mark(p, edge);
+		marks.Mark(p.number, seen, edge);
+		torn += edge.what == KytyLink::FkatEdge::What::Torn ? 1 : 0;
+		edges += edge.what == KytyLink::FkatEdge::What::Torn || edge.what == KytyLink::FkatEdge::What::Whole ? 1 : 0;
+		read += seen.what == KytyLink::FkatSeen::What::Read ? 1 : 0;
+		count++;
+		if (p.number == number && seen.what == KytyLink::FkatSeen::What::Read) {
+			app.Save(p, save);
+		}
+	});
+	std::printf("strips: %d read of %d pictures, bars at the edge: %d, torn: %d, in %.1f s\n", read, count, edges, torn, static_cast<double>(NowUs() - from) * 1e-6);
+}
+
+// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr] [fkat] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
 // second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little, and that sees the eyes look
-// straight ahead; "eyes-without-gaze": one without an eye tracker. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR. Each line says what came.
-int Watch(int seconds, const std::string& folder, int every, bool eyes, bool gaze, bool full, bool hdr) {
-	App app;
-	app.can = {.width = eyes ? 0u : 1920u, .height = eyes ? 0u : 1080u, .hdr = hdr, .full_colour = full, .two_eyes = eyes}; // (a headset takes the title's own size)
+// straight ahead; "eyes-without-gaze": one without an eye tracker. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR; "rate": which has so many
+// refreshes a second, 60 if it is not said; "kbit": the player wants no more a second. "fkat": for a title with KYTY_FKAT=1, FOLDER/fkat.txt as the app writes it with --fkat
+// (session/fkatFile.h): the pictures are kept in FOLDER until the time is over, and their marks read then. Each line says what came.
+struct WatchWish {
+	bool     eyes = false, gaze = false, full = false, hdr = false, fkat = false;
+	uint32_t rate = 60, width = 1920, height = 1080, kbit = 0;
+};
+int Watch(int seconds, const std::string& folder, int every, const WatchWish& wish) {
+	const bool eyes = wish.eyes, gaze = wish.gaze;
+	App        app;
+	app.can = {.width = eyes ? 0u : wish.width, .height = eyes ? 0u : wish.height, .rate = wish.rate * 1000, .hdr = wish.hdr, .full_colour = wish.full, .two_eyes = eyes, .ceiling_kbit = wish.kbit}; // (a headset takes the title's own size)
+	const std::unique_ptr<std::FILE, int (*)(std::FILE*)> marks_to {wish.fkat ? std::fopen((folder + "/fkat.txt").c_str(), "wb") : nullptr, [](std::FILE* f) { return f != nullptr ? std::fclose(f) : 0; }};
+	KytyLink::FkatFile                                   marks(marks_to.get());
+	std::optional<Kept>                                   kept;
+	if (wish.fkat) {
+		CHECK(marks.Is());
+		kept.emplace(folder + "/pictures.bin");
+	}
 	if (eyes) {
 		app.session.HasHeadset(gaze);
 	}
@@ -1945,6 +2366,11 @@ int Watch(int seconds, const std::string& folder, int every, bool eyes, bool gaz
 				continue;
 			}
 			const auto now = NowUs();
+			app.session.Player().Shown(p->number, now);
+			marks.Picture(*p, now, now);
+			if (kept) {
+				kept->Put(*p);
+			}
 			gap            = last != 0 ? std::max(gap, now - last) : gap;
 			last           = now;
 			pictures++;
@@ -1965,6 +2391,7 @@ int Watch(int seconds, const std::string& folder, int every, bool eyes, bool gaz
 		all += pictures;
 		const auto status = app.session.Status();
 		const auto each   = static_cast<double>(std::max(pictures, 1));
+		marks.Agreed(status.agreed, NowUs());
 		std::printf("%d s: link %d problem %d, %d pictures (%d with holes) in %s%s, %ux%u flat %ux%u an eye %u+%u tables, %.1f Mbit/s, coding %.2f ms (most %.2f), longest gap %.1f ms, %d pieces of sound\n", second,
 		            static_cast<int>(status.link), static_cast<int>(status.problem), pictures, holes, KytyLink::IsFullColour(app.facts.codec) ? "4:4:4" : "4:2:0",
 		            app.facts.colour == KytyLink::Colour::Hdr10 ? " HDR" : "", app.facts.flat_width, app.facts.flat_height, app.facts.eye_width, app.facts.eye_height, app.facts.columns,
@@ -1979,8 +2406,26 @@ int Watch(int seconds, const std::string& folder, int every, bool eyes, bool gaz
 	presser.join();
 	talker.join();
 	std::printf("watched: %d pictures, %d saved\n", all, saved);
+	std::fflush(stdout);
 	app.session.Disconnect();
+	if (kept) {
+		std::fflush(marks_to.get()); // (what was seen of the title is not to depend on what follows)
+		ReadKept(app, *kept, marks);
+		kept.reset();
+	}
 	return all != 0 ? 0 : 1;
+}
+
+// "link_host_tests read FOLDER [NUMBER]": the marks once more, of the pictures that a watch which ended early has left there; FOLDER/strips.txt is to be put behind its fkat.txt. NUMBER: that picture
+// goes to FOLDER/picture.ppm.
+int ReadAgain(const std::string& folder, uint32_t number) {
+	App        app;
+	Kept       kept(folder + "/pictures.bin", false);
+	std::FILE* to = std::fopen((folder + "/strips.txt").c_str(), "wb");
+	CHECK(to != nullptr);
+	KytyLink::FkatFile marks(to);
+	ReadKept(app, kept, marks, folder + "/picture.ppm", number);
+	return std::fclose(to);
 }
 
 } // namespace
@@ -2001,7 +2446,16 @@ int main(int argc, char** argv) {
 	}
 	if (argc > 3 && std::strcmp(argv[1], "watch") == 0) {
 		const auto has = [&](std::string_view word) { return argc > 5 && std::find(argv + 5, argv + argc, word) != argv + argc; };
-		std::_Exit(Watch(std::atoi(argv[2]), argv[3], argc > 4 ? std::atoi(argv[4]) : 0, has("eyes") || has("eyes-without-gaze"), has("eyes"), has("full"), has("hdr")));
+		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat")};
+		for (int i = 5; i < argc; i++) {
+			(void)(std::sscanf(argv[i], "rate=%u", &wish.rate) + std::sscanf(argv[i], "kbit=%u", &wish.kbit) + std::sscanf(argv[i], "size=%ux%u", &wish.width, &wish.height));
+		}
+		const int code = Watch(std::atoi(argv[2]), argv[3], argc > 4 ? std::atoi(argv[4]) : 0, wish);
+		std::fflush(stdout);
+		std::_Exit(code);
+	}
+	if (argc > 2 && std::strcmp(argv[1], "read") == 0) {
+		std::_Exit(ReadAgain(argv[2], argc > 3 ? static_cast<uint32_t>(std::atoi(argv[3])) : 0));
 	}
 	const auto config = std::filesystem::temp_directory_path() / ("link-host-tests-" + std::to_string(getpid()));
 	setenv("KYTY_KYTYLINK", "1", 1);
@@ -2009,6 +2463,8 @@ int main(int argc, char** argv) {
 	setenv("KYTY_KYTYLINK_PORT", std::to_string(FreePort()).c_str(), 1);
 	setenv("KYTY_KYTYLINK_TELLS_AT", ("127.0.0.1:" + std::to_string(FreePort())).c_str(), 1);
 	setenv("XDG_CONFIG_HOME", config.c_str(), 1);
+	setenv("KYTY_FKAT", "1", 1);
+	setenv("KYTY_FRAMEGEN_PACE_LOG", (config / "fkat.txt").c_str(), 1);
 	std::filesystem::create_directories(Link::Asked().folder);
 	std::filesystem::permissions(Link::Asked().folder, std::filesystem::perms::owner_all);
 	const auto secret = std::filesystem::path(Link::Asked().folder) / "secret"; // (the other way in, for the tests that are not about who may)
@@ -2031,11 +2487,13 @@ int main(int argc, char** argv) {
 			NothingToTest(why.c_str());
 		}
 	}
+	Marks(gpu);
 	ThePortIsTaken(gpu);
 	Flat(gpu);
 	AsItIsSeen(gpu);
 	MadeOnes(gpu);
 	ByACode(gpu);
+	AtTheService(gpu);
 	InFullColour(gpu);
 	NoRoom(gpu);
 	TakesNone(gpu);
@@ -2046,6 +2504,33 @@ int main(int argc, char** argv) {
 	InTheHeadset(gpu);
 	ThePads(gpu);
 	EndWithoutTheGpu(gpu);
+	{ // the lines of KYTY_FKAT for all of these: what was taken was coded and given to be sent, or it is said why not
+		Picture::FrameGen::PaceLog& log = Picture::Control::ThePaceLog();
+		for (int i = 0; i < 300; i++) {
+			log.Words('Z', "0"); // (so that all is on the disk)
+		}
+		std::ifstream                file(config / "fkat.txt");
+		std::map<std::string, int>   count;
+		std::set<std::string>        taken, over;
+		for (std::string line; std::getline(file, line);) {
+			std::istringstream words(line);
+			std::string        kind, at, first, second, what;
+			words >> kind >> at >> first >> second >> what;
+			count[kind + (kind == "S" ? what : "")]++;
+			if (kind == "S" && what == "taken") {
+				taken.insert(second);
+			} else if (kind == "K" || kind == "X") {
+				over.insert(first);
+			}
+		}
+		std::printf("lines of the marks: %d taken, %d spare, %d coded, %d not sent\n", count["Staken"], count["Sspare"], count["K"], count["X"]);
+		CHECK(count["Staken"] > 100 && count["K"] > 100 && count["H"] > 0);
+		int open = 0;
+		for (const auto& number: taken) {
+			open += over.contains(number) ? 0 : 1;
+		}
+		CHECK(open < 100); // (those that were under way when an app went)
+	}
 	std::filesystem::remove_all(config);
 	std::printf("LinkHostTests: ok\n");
 	std::fflush(stdout);

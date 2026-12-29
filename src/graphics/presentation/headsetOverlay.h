@@ -34,6 +34,8 @@ public:
 	// The app has a headset, where the overlay hangs in front of the title's picture.
 	[[nodiscard]] virtual bool     InRoom() const { return true; }
 	[[nodiscard]] virtual uint32_t MostWidth() const { return MOST_OVERLAY_WIDTH; }
+	// Whether it gets the code by which a new device is paired. Asked while there is one, by the present thread.
+	[[nodiscard]] virtual bool     SeesCodes() const { return true; }
 };
 
 // Kyty's menu, messages, a title's dialogs and keyboard on their way to an app (OverlayEnd). The present thread

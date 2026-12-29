@@ -62,6 +62,7 @@ KEEP = os.path.join(CONFIG, "keep-plugins")
 UNIT = "plugin_loader.service"
 STOPPED = os.path.join(SHARE, "decky-loader-stopped")  # there while UNIT is down because of us
 CGROUPS = "/sys/fs/cgroup"
+PROC = "/proc"
 BUSY = os.path.join(SHARE, "plugin-busy.lock")  # the plugin (main.py, _busy) holds it while it installs something
 # One of these at a time (Decky takes one websocket client: a second one would cut the first off).
 LOCK = os.path.join(SHARE, "decky.lock")
@@ -694,12 +695,19 @@ async def install(folder=None):
 
 
 def game_running():
-    """A Kyty game of this user runs: auto leaves the plugin alone then (an install restarts Decky)."""
-    try:
-        return subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "kyty_emulator"],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
-    except OSError:
-        return False
+    """A Kyty game runs: auto leaves the plugin alone then (an install restarts Decky). KytyLink's service and what
+    only looks at a game are the same program, and no game (as main.py _game_pids)."""
+    for pid in filter(str.isdigit, os.listdir(PROC)):
+        try:
+            with open(os.path.join(PROC, pid, "comm"), "rb") as f:
+                if f.read() != b"kyty_emulator\n":
+                    continue
+            with open(os.path.join(PROC, pid, "cmdline"), "rb") as f:
+                if f.read().split(b"\0")[1:2] not in ([b"--link-service"], [b"--zar-cat"], [b"--supports-vr"]):
+                    return True
+        except OSError:  # it has just ended
+            continue
+    return False
 
 
 async def auto(folder=None):

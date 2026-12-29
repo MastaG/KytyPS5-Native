@@ -21,14 +21,16 @@ KytyPS5-Native $version (BC-250 AppImage)
   $(basename "$self")                          the launcher
   $(basename "$self") "<game folder or .zar>"  start a game (what Steam shortcuts run)
   $(basename "$self") --doctor                 check the system: kernel, memory, groups, GPU helper
-  $(basename "$self") --install-helper         install the kyty-lodhw GPU helper service and turn zswap's shrinker off (asks for your password)
-  $(basename "$self") --remove-helper          remove it again
+  $(basename "$self") --install-helper         install the kyty-lodhw GPU helper service, turn zswap's shrinker off and let KytyLink
+        through the firewall (asks for your password)
+  $(basename "$self") --remove-helper          undo that again
   $(basename "$self") --install-session-wrapper  let Steam unload in the active gamescope-session-plus session after the next login
   $(basename "$self") --remove-session-wrapper   undo it for that client after the next login
   $(basename "$self") --add-shortcuts <folder> [--prune]
         add every game in <folder> to Steam (collection "KytyPS5"), starting through this AppImage;
         --prune also removes shortcuts of games that are no longer in <folder>.
         More: --dry-run, --list, --yes (stop and restart Steam without asking), --keep-steam
+  $(basename "$self") --kytylink on | off      KytyLink for this PC, without the Decky plugin (docs/KYTYLINK.md)
   $(basename "$self") --install-desktop        a menu entry for the launcher
   $(basename "$self") --setup-helix-dlss       build HLX DLSS once on this PC (HelixSR's setup; asks before downloading NVIDIA's DLL)
   $(basename "$self") --emulator <args>        kyty_emulator itself (--help for its options)
@@ -115,7 +117,7 @@ case ${1:-} in
 	shift
 	as_root --remove
 	;;
---install-session-wrapper | --remove-session-wrapper)
+--install-session-wrapper | --remove-session-wrapper | --kytylink)
 	sync_program
 	exec "$dst/kytyps5-run.sh" "$@"
 	;;

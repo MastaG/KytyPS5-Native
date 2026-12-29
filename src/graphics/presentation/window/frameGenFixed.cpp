@@ -118,6 +118,8 @@ void FixedFrameGen::Rest() {
 
 FixedFrameGen::Frame* FixedFrameGen::Generate(Frame& real) {
 	const auto made = m_common.generators.Get()->Generate(real);
+	if (made.picture != nullptr) made.picture->mark = FkatMark::Between(m_given, real.mark, 0.5f);
+	m_given = made.given ? real.mark : FkatMark {};
 	if (made.picture == nullptr && made.given && GameWaits()) m_cadence.Unpaired();
 	return made.picture;
 }

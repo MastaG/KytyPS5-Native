@@ -21,6 +21,7 @@ bool          allowed   = true;
 float         shaken[2] = {};
 HandTouch     felt[2];
 int           sounds = 0;
+bool          may_leave = true;
 } // namespace
 
 namespace Libs::Vr {
@@ -46,6 +47,9 @@ void VibrateSound(const HandTouch& left, const HandTouch& right) {
 	felt[0] = left;
 	felt[1] = right;
 	sounds++;
+}
+bool HeadsetMayLeave() {
+	return may_leave;
 }
 } // namespace Libs::Vr
 namespace Libs::Controller {
@@ -229,6 +233,7 @@ void Plugged() {
 	const int  id  = FarPads::g_pads.begin()->first;
 	const auto far = FarPads::Find(id);
 	CHECK(far->Now().headset && !far->Now().steam_buttons && !far->Now().speaker);
+	CHECK(far->MayLeave() && !(may_leave = false) && !far->MayLeave() && (may_leave = true)); // (as its source says)
 	auto* pad = SDL_OpenGamepad(static_cast<SDL_JoystickID>(id));
 	CHECK(pad != nullptr && std::string(SDL_GetGamepadName(pad)) == "VR controllers" && SDL_GetNumGamepadTouchpads(pad) == 0);
 	(void)Events(5);

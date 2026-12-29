@@ -31,6 +31,8 @@ public:
 	// The colour encoding of the frames that follow: PQ (BT.2100 HDR) or SDR. FSR reads them with that transfer function; a change makes its
 	// contexts anew (and so drops the history) at the next frame.
 	void SetHdr(bool pq);
+	// Before each real frame: whether HUD elements go with the scene in the generated ones (hud/step.h).
+	void SetHudMoves(bool on);
 
 	// ---- Fixed 2x
 	// Step 1, with `real` in TRANSFER_SRC_OPTIMAL: takes this flip's guides and copies what the interpolation reads. False when there is

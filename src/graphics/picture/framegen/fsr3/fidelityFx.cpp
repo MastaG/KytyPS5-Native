@@ -25,11 +25,6 @@ FfxBackbufferTransferFunction TransferFunction(Encoding e) {
 	return e.linear ? FFX_BACKBUFFER_TRANSFER_FUNCTION_SCRGB : FFX_BACKBUFFER_TRANSFER_FUNCTION_SRGB;
 }
 
-float MaxLuminance(Encoding e) {
-	if (e.pq) return kHdrPeakNits;
-	return e.linear ? 80.0f : 1.0f; // FidelityFX divides scRGB by (max - min) / 80: a range of 0 to 80 leaves linear SDR as it is
-}
-
 FfxResource Resource(vk::Image image, const VkImageCreateInfo& info, const wchar_t* name, FfxResourceUsage usage, FfxResourceStates state) {
 	return ffxGetResourceVK(static_cast<VkImage>(image), ffxGetImageResourceDescriptionVK(static_cast<VkImage>(image), info, usage), name, state);
 }
@@ -42,6 +37,11 @@ FfxErrorCode CapabilitiesWithoutHalf(FfxInterface* backend, FfxDeviceCapabilitie
 }
 
 } // namespace
+
+float MaxLuminance(Encoding e) {
+	if (e.pq) return kHdrPeakNits;
+	return e.linear ? 80.0f : 1.0f; // FidelityFX divides scRGB by (max - min) / 80: a range of 0 to 80 leaves linear SDR as it is
+}
 
 FfxResource ReadResource(const OwnedImage& image, const wchar_t* name, bool lasting) {
 	auto r = Resource(image.Get(), image.info, name, FFX_RESOURCE_USAGE_READ_ONLY, FFX_RESOURCE_STATE_COMPUTE_READ);

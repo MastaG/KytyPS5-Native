@@ -10,7 +10,7 @@
 namespace Libs::Graphics {
 
 FrameGenCommon::FrameGenCommon(FrameGenHost presenter)
-    : host(std::move(presenter)), generators(host.graphics, host.scheduler, host.frames), log(Picture::Control::PaceLogFile()) {}
+    : host(std::move(presenter)), generators(host.graphics, host.scheduler, host.frames), log(Picture::Control::ThePaceLog()) {}
 
 void FrameGenCommon::PutUp(Presenter::Frame& frame) {
 	if (host.main.frame != nullptr && host.main.frame != &frame) host.frames.Release(host.main.frame);

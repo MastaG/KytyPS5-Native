@@ -47,6 +47,9 @@ display's rate wherever pictures are paced (`presentation/vrr.h`, `PictureHz`). 
 
 `framegen/mako` is MAKO FG by Eugenio Segala: its terms, and what Kyty takes from it, are in `generator.h` there.
 
+`framegen/hud` serves both generators: HUD elements that are tied to a place in the scene go with it in generated pictures (`step.h` there). Its shaders are run on made-up
+pictures by `hud_moves_tests`, on the software Vulkan driver of the build image or on the board.
+
 An include points to its own or a lower layer. The lower layers know no game, menu, file or setting: what they need arrives as an argument, or through one struct
 of functions that `run/` or `native_gpu/nativeUpscaler.cpp` fills before the first packet.
 

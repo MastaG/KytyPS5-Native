@@ -27,6 +27,7 @@ void            FgWorked();
 void            FgWorks();
 void            FgBroke(const char* why);
 void            FgUnusable(const char* why);
+bool            FgHudMoves(); // HUD elements go with the scene in generated pictures (framegen/hud/step.h); before each real frame
 void            FgLost(const FrameGen::Grant& grant); // ... and its generator has ended for good
 void            FgFramesAre(Size size);
 

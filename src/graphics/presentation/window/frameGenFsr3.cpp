@@ -39,7 +39,7 @@ Fsr3::Setup NewSetup(const DriverParts& parts) {
 }
 
 Fsr3::Target Real(const Presenter::Frame& f) {
-	return {f.image.image, f.image.format, ExtentOf(f), f.image.usage, f.fg_boundary, f.IsLinear()};
+	return {f.image.image, f.image.format, ExtentOf(f), f.image.usage, f.fg_boundary, f.IsLinear(), f.mark.area};
 }
 Fsr3::Target Output(const Presenter::Frame& f) {
 	return {f.image.image, f.image.format, ExtentOf(f), f.image.usage};
@@ -78,6 +78,7 @@ Driver::Between Fsr3Driver::Generate(Frame& real) {
 		return {};
 	}
 	generator_.SetHdr(real.IsHdr());
+	generator_.SetHudMoves(NativeUpscaler::FgHudMoves());
 	const vk::CommandBuffer command = parts_.scheduler.BeginCommand().Handle();
 	// (KYTY_PRESENT_GPU_TIMES) Frame generation's own GPU time: its inputs (Begin) and its interpolation (Record), the
 	// diagnostic dump's copies left out. A frame Begin refuses leaves its record incomplete: counted as skipped.
@@ -113,6 +114,7 @@ bool Fsr3Driver::Give(vk::CommandBuffer command, Frame& a, Frame& b, const Pictu
 	a.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	const auto previous = Real(a);
 	generator_.SetHdr(b.IsHdr());
+	generator_.SetHudMoves(NativeUpscaler::FgHudMoves());
 	return generator_.Advance(command, follows ? &previous : nullptr, Real(b), guides, !follows);
 }
 

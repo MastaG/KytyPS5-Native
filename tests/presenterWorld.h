@@ -94,6 +94,7 @@ struct World {
 
 	std::vector<uint64_t> shown; // serials, in the order they reached the screen; a generated one is not in it
 	int                   shown_generated = 0;
+	static inline int     marked_generated = 0, unmarked = 0; // of all cases
 	std::set<uint64_t>    generated;
 	std::vector<float>    phases; // of the pictures generated at the dynamic cadence
 
@@ -181,6 +182,17 @@ void Show() { // the layers reach the display
 	if (const auto c = g.content.find(serial); c != g.content.end()) {
 		if (c->second < g.on_screen - 1e-6) g.back++; // an older moment of the game than the one before
 		g.on_screen = c->second;
+		const FkatMark& mark = g.layers[0].frame->mark; // (KYTY_FKAT: what the picture says of itself is what it shows)
+		CHECK(mark.IsGenerated() == (mark.Is() && g.generated.contains(serial)));
+		if (mark.Is()) {
+			const double before = mark.IsGenerated() ? 1.0 - static_cast<double>(mark.phase) : 0;
+			const auto   is     = [&](double apart) { return std::abs(mark.frame - apart * before - c->second) < 1e-3; };
+			CHECK(is(mark.before) || is(1)); // (the made-up generators at 2x take the frame before for the earlier one, also when they never got it)
+			g.marked_generated += mark.IsGenerated() ? 1 : 0;
+		} else {
+			CHECK(g.generated.contains(serial)); // (only one whose earlier frame the generator had from before the marks began, or from before it refused)
+			g.unmarked++;
+		}
 	}
 	if (g.generated.contains(serial)) {
 		g.shown_generated++;
@@ -218,6 +230,7 @@ void     FgWorked() {}
 void     FgWorks() {}
 void     FgBroke(const char* why) { g.broke = why; }
 void     FgUnusable(const char* why) { g.broke = why; }
+bool     FgHudMoves() { return false; }
 void     FgLost(const Grant& grant) {
 	CHECK(g.generators == 1);
 	if (grant != g.grant) return;
@@ -249,6 +262,7 @@ Frame* FramePool::Acquire(vk::Extent2D, vk::Format) {
 	g.free.pop_back();
 	f->busy   = true;
 	f->serial = ++g.serial;
+	f->mark   = {};
 	g.generated.insert(f->serial); // (until the game's side says that it is one of its own)
 	return f;
 }
@@ -301,6 +315,7 @@ struct Generator::Impl {
 Generator::Generator(GraphicContext&, const Setup&): m_impl(std::make_unique<Impl>()) {}
 Generator::~Generator() = default;
 void Generator::SetHdr(bool) {}
+void Generator::SetHudMoves(bool) {}
 bool Generator::Begin(vk::CommandBuffer, const Target& real) {
 	g.pair_to   = static_cast<double>(real.guides);
 	g.pair_from = g.pair_to - 1;
@@ -354,6 +369,7 @@ struct Fake final: Generator {
 	bool               Schedule() override { return !std::exchange(again, false) && !g.ended && !g.Chance(g.refuse); }
 	void               RecordOutput(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override { g.Made(0.5); }
 	void               Submitted(uint64_t) override {}
+	void               SetHudMoves(bool) override {}
 	[[nodiscard]] bool CanDynamic() const override { return true; }
 	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override {
 		CHECK(Ready());
@@ -418,6 +434,7 @@ struct Side {
 		f.blank       = false;
 		f.source_flags = flags;
 		f.fg_boundary = ++boundary;
+		f.mark        = {.frame = static_cast<uint32_t>(boundary)};
 		g.generated.erase(f.serial);
 		g.content[f.serial] = static_cast<double>(boundary);
 		g.kinds[boundary]   = flags;

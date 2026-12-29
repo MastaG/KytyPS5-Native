@@ -46,6 +46,8 @@ struct Settings {
 	bool  occluder = true; // at the edge of a still occluder over fast ground;
 	bool  steady   = true; // with the steadier mask for the first of these.
 
+	bool hud_moves = false; // HUD elements go with the scene, for the memory it takes (Generator::SetHudMoves turns it on)
+
 	DumpSettings dump;
 };
 

@@ -3,6 +3,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 
 namespace Picture::Control {
 
@@ -76,6 +77,7 @@ PaceVariables PaceVariablesFrom(const char* (*env)(const char* name)) {
 	p.settings.draw_ahead = on_unless_not_1("DRAW_AHEAD");
 	if (const char* v = set("KYTY_FRAMEGEN_HOLD")) p.settings.hold = v[0] != '0'; // (it has no former name)
 	if (const char* v = read("PACE_LOG")) p.log_file = v;
+	if (const char* v = set("KYTY_FKAT")) p.fkat = v[0] == '1';
 	return p;
 }
 
@@ -84,7 +86,32 @@ FrameGen::PaceSettings ReadPaceSettings() {
 }
 
 std::string PaceLogFile() {
-	return Pace().log_file;
+	static const std::string file = [] {
+		if (!Pace().log_file.empty() || !Pace().fkat) return Pace().log_file;
+		std::error_code none;
+		return FkatFileBeside(std::filesystem::read_symlink("/proc/self/fd/2", none).string());
+	}();
+	return file;
+}
+
+FrameGen::PaceLog& ThePaceLog() {
+	static auto* const log = [] {
+		auto* const l = new FrameGen::PaceLog(PaceLogFile(), Pace().fkat ? FrameGen::PaceLog::kFkatLines : FrameGen::PaceLog::kLines);
+		if (l->Wanted()) l->KeepToTheEnd();
+		return l;
+	}();
+	return *log;
+}
+
+bool FkatAsked() {
+	return Pace().fkat;
+}
+
+std::string FkatFileBeside(const std::string& log) {
+	std::error_code       none;
+	std::filesystem::path path(log);
+	if (path.empty() || !std::filesystem::is_regular_file(path, none)) return {};
+	return path.replace_extension(".fkat.txt").string();
 }
 
 } // namespace Picture::Control

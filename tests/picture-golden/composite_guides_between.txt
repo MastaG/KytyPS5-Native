@@ -117,7 +117,7 @@ title PPSA38500 01.002.001
     c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
     c0057602 00000240 00001400 00006000 00000a00 000005a0 00000a00  ; table at control+0x1400
     c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
-  after the gate: 77 words
+  after the gate: 46 words
     c0032200 00010104 00006000 00000000 00000029  ; the next 41 words only if control+0x10104 is not 0
     c0027602 0000020c 00000110 00000060  ; shader at control+0x11000
     c0027602 00000212 402c000f 0000018a
@@ -127,12 +127,6 @@ title PPSA38500 01.002.001
     c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
     c0004600 00000407
     c0065800 00000000 ffffffff 00ffffff 00000000 00000000 0000000a 0000c330
-    c0027602 0000020c 00000122 00000060  ; shader at control+0x12200
-    c0027602 00000212 402c0003 0000018a
-    c0017602 00000228 00000000
-    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
-    c0057602 00000240 00012400 00006000 00000f00 00000870 00000f00  ; table at control+0x12400
-    c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
   the draw's user data 2: control+0x1a140
   control page:
     01280: 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
@@ -142,7 +136,6 @@ title PPSA38500 01.002.001
     01440: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000
     01480: 00000092 00000000 00500000 00000000 3f2aaaab 3f2aaaab 39cccccd 3a360b61 000009ff 0000059f ........ ........ bec00000 3e800000 ........ ........
     10100: ........ 00000001 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
-    12400: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 05a00000 00046200 007e9000 01014fac 00000000 00000001 00000001 ........
     1a140: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0001a180 00006000 ........ ........ ........ ........ ........ ........
     1a180: 45700000 45070000 3f000002 3f000003 3f000004 3f000005 3f000006 3f000007 3f000008 3f000009 3f00000a 3f00000b 3f00000c 3f00000d 3f00000e 3f00000f
     1a1c0: 3f000010 3f000011 3f000012 3f000013 3f000014 3f000015 3f000016 3f000017 3f000018 3f000019 3f00001a 3f00001b 3f00001c 3f00001d 3f00001e 3f00001f
@@ -172,12 +165,11 @@ title PPSA38500 01.002.001
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight: 1; gates open for:
   composite: last pass 0, frame without its TAA 0, early depth and motion of 61, early mask of 61, scene resolved 0, refused size 0x0
-  guide sets (0 free, 1 queued, 2 complete): 1 0 0 0 0 0; newest frame with guides 1, without UI 1
+  guide sets (0 free, 1 queued, 2 complete): 1 0 0 0 0 0; newest frame with guides 1, without UI 0
     set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
   log: {"event":"effects_from_taa","invocation":61,"raw":"0x200000000","taa_output":"0x500000000"}
   log: {"event":"exact_inputs","frames":1,"resets":1,"mask":1,"live_camera":1,"near":1e+30,"far":0.125,"fov":1.17601,"flags":"0x58"}
   log: {"event":"despeckle","size":[2560,1440],"mode":"speck"}
-  log: {"event":"hudless","boundary":1,"slot":0,"size":[3840,2160],"scene":"0x640050000000"}
   log: {"event":"hlx_composite","invocation":1,"render":[2560,1440],"output":[3840,2160],"scene_va":"0x730000000","sampled_va":"0x640050000000","user_data":2}
 
 [frame 62: TAA, guides]
@@ -215,7 +207,7 @@ title PPSA38500 01.002.001
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight: 1; gates open for:
   composite: last pass 0, frame without its TAA 62, early depth and motion of 62, early mask of 62, scene resolved 1, refused size 0x0
-  guide sets (0 free, 1 queued, 2 complete): 1 0 0 0 0 0; newest frame with guides 1, without UI 1
+  guide sets (0 free, 1 queued, 2 complete): 1 0 0 0 0 0; newest frame with guides 1, without UI 0
     set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
   log: {"event":"early_guides","invocation":62,"render":[2560,1440]}
 
@@ -248,7 +240,7 @@ title PPSA38500 01.002.001
     c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
     c0057602 00000240 00001680 00006000 00000a00 000005a0 00000a00  ; table at control+0x1680
     c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
-  after the gate: 77 words
+  after the gate: 46 words
     c0032200 00010108 00006000 00000000 00000029  ; the next 41 words only if control+0x10108 is not 0
     c0027602 0000020c 00000110 00000060  ; shader at control+0x11000
     c0027602 00000212 402c000f 0000018a
@@ -258,12 +250,6 @@ title PPSA38500 01.002.001
     c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
     c0004600 00000407
     c0065800 00000000 ffffffff 00ffffff 00000000 00000000 0000000a 0000c330
-    c0027602 0000020c 00000122 00000060  ; shader at control+0x12200
-    c0027602 00000212 402c0003 0000018a
-    c0017602 00000228 00000000
-    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
-    c0057602 00000240 00012440 00006000 00000f00 00000870 00000f00  ; table at control+0x12440
-    c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
   the draw's user data 2: control+0x1a280
   control page:
     01500: 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
@@ -273,7 +259,6 @@ title PPSA38500 01.002.001
     016c0: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000
     01700: 00000092 00000000 00500000 00000000 3f2aaaab 3f2aaaab 39cccccd 3a360b61 000009ff 0000059f ........ ........ 3e000000 3ec00001 ........ ........
     10100: ........ ........ 00000001 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
-    12440: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 079b0000 00046200 007e9000 01014fac 00000000 00000001 00000001 ........
     1a280: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0001a2c0 00006000 ........ ........ ........ ........ ........ ........
     1a2c0: 45700000 45070000 3f000002 3f000003 3f000004 3f000005 3f000006 3f000007 3f000008 3f000009 3f00000a 3f00000b 3f00000c 3f00000d 3f00000e 3f00000f
     1a300: 3f000010 3f000011 3f000012 3f000013 3f000014 3f000015 3f000016 3f000017 3f000018 3f000019 3f00001a 3f00001b 3f00001c 3f00001d 3f00001e 3f00001f
@@ -303,11 +288,10 @@ title PPSA38500 01.002.001
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight: 1 2; gates open for:
   composite: last pass 0, frame without its TAA 0, early depth and motion of 62, early mask of 62, scene resolved 0, refused size 0x0
-  guide sets (0 free, 1 queued, 2 complete): 1 1 0 0 0 0; newest frame with guides 2, without UI 2
+  guide sets (0 free, 1 queued, 2 complete): 1 1 0 0 0 0; newest frame with guides 2, without UI 0
     set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
     set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
   log: {"event":"effects_from_taa","invocation":62,"raw":"0x200000000","taa_output":"0x500000000"}
-  log: {"event":"hudless","boundary":2,"slot":1,"size":[3840,2160],"scene":"0x640050000000"}
   log: {"event":"hlx_composite","invocation":2,"render":[2560,1440],"output":[3840,2160],"scene_va":"0x730000000","sampled_va":"0x640050000000","user_data":2}
 
 [frame 63: TAA]
@@ -345,7 +329,7 @@ title PPSA38500 01.002.001
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight: 1 2; gates open for:
   composite: last pass 0, frame without its TAA 63, early depth and motion of 63, early mask of 63, scene resolved 1, refused size 0x0
-  guide sets (0 free, 1 queued, 2 complete): 1 1 0 0 0 0; newest frame with guides 2, without UI 2
+  guide sets (0 free, 1 queued, 2 complete): 1 1 0 0 0 0; newest frame with guides 2, without UI 0
     set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
     set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
 
@@ -396,7 +380,7 @@ title PPSA38500 01.002.001
   frames waiting:; in flight: 1 2 3; gates open for:
   composite: last pass 0, frame without its TAA 0, early depth and motion of 63, early mask of 63, scene resolved 0, refused size 0x0
   fitted sizes: inputs wanted 0xa0005a0, output wanted 0x0, misfits 1, grown 0
-  guide sets (0 free, 1 queued, 2 complete): 1 1 1 0 0 0; newest frame with guides 3, without UI 2
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 0 0 0; newest frame with guides 3, without UI 0
     set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
     set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
     set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 20.625 ms, new history 0
@@ -438,7 +422,7 @@ title PPSA38500 01.002.001
   frames waiting:; in flight: 1 2 3; gates open for:
   composite: last pass 0, frame without its TAA 64, early depth and motion of 64, early mask of 64, scene resolved 1, refused size 0x0
   fitted sizes: inputs wanted 0xa0005a0, output wanted 0x0, misfits 1, grown 0
-  guide sets (0 free, 1 queued, 2 complete): 1 1 1 0 0 0; newest frame with guides 3, without UI 2
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 0 0 0; newest frame with guides 3, without UI 0
     set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
     set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
     set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 20.625 ms, new history 0
@@ -472,7 +456,7 @@ title PPSA38500 01.002.001
     c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
     c0057602 00000240 00001b80 00006000 00000a00 000005a0 00000a00  ; table at control+0x1b80
     c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
-  after the gate: 77 words
+  after the gate: 46 words
     c0032200 00010110 00006000 00000000 00000029  ; the next 41 words only if control+0x10110 is not 0
     c0027602 0000020c 00000110 00000060  ; shader at control+0x11000
     c0027602 00000212 402c000f 0000018a
@@ -482,12 +466,6 @@ title PPSA38500 01.002.001
     c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
     c0004600 00000407
     c0065800 00000000 ffffffff 00ffffff 00000000 00000000 0000000a 0000c330
-    c0027602 0000020c 00000122 00000060  ; shader at control+0x12200
-    c0027602 00000212 402c0003 0000018a
-    c0017602 00000228 00000000
-    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
-    c0057602 00000240 00012480 00006000 00000f00 00000870 00000f00  ; table at control+0x12480
-    c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
   the draw's user data 2: control+0x1a500
   control page:
     01a00: 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
@@ -497,7 +475,6 @@ title PPSA38500 01.002.001
     01bc0: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000
     01c00: 00000092 00000000 00500000 00000000 3f2aaaab 3f2aaaab 39cccccd 3a360b61 000009ff 0000059f ........ ........ 3e800000 be000000 ........ ........
     10100: ........ ........ ........ ........ 00000001 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
-    12480: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 09960000 00046200 007e9000 01014fac 00000000 00000001 00000001 ........
     1a500: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0001a540 00006000 ........ ........ ........ ........ ........ ........
     1a540: 45700000 45070000 3f000002 3f000003 3f000004 3f000005 3f000006 3f000007 3f000008 3f000009 3f00000a 3f00000b 3f00000c 3f00000d 3f00000e 3f00000f
     1a580: 3f000010 3f000011 3f000012 3f000013 3f000014 3f000015 3f000016 3f000017 3f000018 3f000019 3f00001a 3f00001b 3f00001c 3f00001d 3f00001e 3f00001f
@@ -528,7 +505,7 @@ title PPSA38500 01.002.001
   frames waiting:; in flight: 1 2 3 4; gates open for:
   composite: last pass 0, frame without its TAA 0, early depth and motion of 64, early mask of 64, scene resolved 0, refused size 0x0
   fitted sizes: inputs wanted 0xa0005a0, output wanted 0x0, misfits 0, grown 0
-  guide sets (0 free, 1 queued, 2 complete): 1 1 1 1 0 0; newest frame with guides 4, without UI 4
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 1 0 0; newest frame with guides 4, without UI 0
     set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
     set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
     set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 20.625 ms, new history 0
@@ -571,7 +548,7 @@ title PPSA38500 01.002.001
   frames waiting:; in flight: 1 2 3 4; gates open for:
   composite: last pass 0, frame without its TAA 65, early depth and motion of 65, early mask of 65, scene resolved 1, refused size 0x0
   fitted sizes: inputs wanted 0xa0005a0, output wanted 0x0, misfits 0, grown 0
-  guide sets (0 free, 1 queued, 2 complete): 1 1 1 1 0 0; newest frame with guides 4, without UI 4
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 1 0 0; newest frame with guides 4, without UI 0
     set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
     set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
     set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 20.625 ms, new history 0
@@ -606,7 +583,7 @@ title PPSA38500 01.002.001
     c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
     c0057602 00000240 00001e00 00006000 00000a00 000005a0 00000a00  ; table at control+0x1e00
     c0031500 00000140 000000b4 00000001 00000045  ; dispatch 320x180x1, graphics
-  after the gate: 77 words
+  after the gate: 46 words
     c0032200 00010114 00006000 00000000 00000029  ; the next 41 words only if control+0x10114 is not 0
     c0027602 0000020c 00000110 00000060  ; shader at control+0x11000
     c0027602 00000212 402c000f 0000018a
@@ -616,12 +593,6 @@ title PPSA38500 01.002.001
     c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
     c0004600 00000407
     c0065800 00000000 ffffffff 00ffffff 00000000 00000000 0000000a 0000c330
-    c0027602 0000020c 00000122 00000060  ; shader at control+0x12200
-    c0027602 00000212 402c0003 0000018a
-    c0017602 00000228 00000000
-    c0067602 00000204 00000000 00000000 00000000 00000040 00000001 00000001
-    c0057602 00000240 000124c0 00006000 00000f00 00000870 00000f00  ; table at control+0x124c0
-    c0031500 000001e0 0000010e 00000001 00000045  ; dispatch 480x270x1, graphics
   the draw's user data 2: control+0x1a640
   control page:
     01c80: 00100000 c1600064 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00200000 c1d00064 0167c27f 91b00fac 00000000 00000000 00000000 00000000
@@ -631,7 +602,6 @@ title PPSA38500 01.002.001
     01e40: 07300000 c3200000 0167c27f 91b00fac 00000000 00000000 00000000 00000000 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000
     01e80: 00000092 00000000 00500000 00000000 3f2aaaab 3f2aaaab 39cccccd 3a360b61 000009ff 0000059f ........ ........ bec00000 3e800000 ........ ........
     10100: ........ ........ ........ ........ ........ 00000001 ........ ........ ........ ........ ........ ........ ........ ........ ........ ........
-    124c0: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0b910000 00046200 007e9000 01014fac 00000000 00000001 00000001 ........
     1a640: 00500000 c4700064 021bc3bf 91b00fac 00000000 00000000 00000000 00000000 0001a680 00006000 ........ ........ ........ ........ ........ ........
     1a680: 45700000 45070000 3f000002 3f000003 3f000004 3f000005 3f000006 3f000007 3f000008 3f000009 3f00000a 3f00000b 3f00000c 3f00000d 3f00000e 3f00000f
     1a6c0: 3f000010 3f000011 3f000012 3f000013 3f000014 3f000015 3f000016 3f000017 3f000018 3f000019 3f00001a 3f00001b 3f00001c 3f00001d 3f00001e 3f00001f
@@ -662,7 +632,7 @@ title PPSA38500 01.002.001
   frames waiting:; in flight: 1 2 3 4 5; gates open for:
   composite: last pass 0, frame without its TAA 0, early depth and motion of 65, early mask of 65, scene resolved 0, refused size 0x0
   fitted sizes: inputs wanted 0xa0005a0, output wanted 0x0, misfits 0, grown 0
-  guide sets (0 free, 1 queued, 2 complete): 1 1 1 1 1 0; newest frame with guides 5, without UI 5
+  guide sets (0 free, 1 queued, 2 complete): 1 1 1 1 1 0; newest frame with guides 5, without UI 0
     set 0: frame 1, depth at 0x0 1280x720, motion at 0x3c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.1875 0.125, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 16.6667 ms, new history 1
     set 1: frame 2, depth at 0xf00000 1280x720, motion at 0x12c0000, 1/2 of 2560x1440, output 3840x2160, jitter 0.0625 0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 15.625 ms, new history 0
     set 2: frame 3, depth at 0x1e00000 1280x720, motion at 0x21c0000, 1/2 of 2560x1440, output 3840x2160, jitter -0.125 -0.1875, motion scale 0.5 0.5, near 1e+30, far 0.125, fov 1.17601, 20.625 ms, new history 0

@@ -26,7 +26,11 @@ bool On() {
 
 void Start(Graphics::GraphicContext& graphics) {
 	if (On()) {
-		g_host = new Host(graphics, Asked());
+		g_host              = new Host(graphics, Asked());
+		Vr::g_app_may_leave = [] {
+			auto* host = g_host.load();
+			return host == nullptr || host->AppMayLeave();
+		};
 	}
 }
 

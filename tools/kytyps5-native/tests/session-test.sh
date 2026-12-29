@@ -108,6 +108,8 @@ printf '#!/bin/sh\nexit 0\n' > "$T/stub/flock"
 cat > "$T/stub/xprop" <<'EOF'
 #!/bin/bash
 [[ $* = "-root GAMESCOPE_DISPLAY_HDR_ENABLED" ]] && echo "GAMESCOPE_DISPLAY_HDR_ENABLED = 1"
+[[ $* = "-root GAMESCOPE_FPS_LIMIT" ]] && echo "GAMESCOPE_FPS_LIMIT(CARDINAL) = 60"
+[[ $* = *"-set GAMESCOPE_FPS_LIMIT "* ]] && echo "limit ${*: -1} $([ -e "$XDG_RUNTIME_DIR/kytyps5-ogui-steam.steam" ] && echo up || echo down)" >> "$T/calls"
 exit 0
 EOF
 cat > "$T/bin/kyty_emulator" <<'EOF'
@@ -198,6 +200,8 @@ check "inactive session, --keep-steam and --launcher skip the detach" '! grep -q
 end_session
 check "ordinary quit returns the client status without restarting" '[ "$status" = 17 ] && [ "$(grep -c "^steam " "$T/calls")" = 1 ]'
 
+mkdir -p "$T/config/KytyPS5-Native"
+echo 120 > "$T/config/KytyPS5-Native/steam-frame-limit"
 export GAMESCOPE_WAYLAND_DISPLAY=gamescope-7
 for plan in 0 139 overlay term killed restart; do
 	echo "== $plan"
@@ -235,6 +239,7 @@ for plan in 0 139 overlay term killed restart; do
 	check "user unit, swap limit and no steam-launcher stop" '
 		grep -q "^systemd-run --user .*--unit=kytyps5-TEST00001 -p MemorySwapMax=0 -p OOMPolicy=continue " "$T/calls" &&
 		! grep -q "mask\|stop steam-launcher" "$T/calls"'
+	check "Steam's frame limit is set once, with Steam down" '[ "$(grep "^limit " "$T/calls")" = "limit 120 down" ]'
 	check "one guarded shutdown and one mangoapp stop" '
 		[ "$(grep -c "^shutdown" "$T/calls")" = 1 ] && grep -q "^guard " "$T/calls" &&
 		[ "$(grep -c "stop gamescope-mangoapp" "$T/calls")" = 1 ]'

@@ -74,11 +74,24 @@ void FrameInputs::Copy(vk::CommandBuffer command, vk::Buffer buffer, const Targe
 	// (A frame that comes without this picture never takes the one before it: other pixels, another layout.)
 	full_current = false;
 	has_current  = guides.hudless_ok && CopyWithoutHud(command, buffer, real.extent, guides.hudless);
+	if (has_current && real.marked.extent.width != 0) CopyMarked(command, real);
 	if (with_flow_copy) Blit(command, Source(real).image, real.extent, flow_copy.Get(), flow_copy.Extent()); // at exactly half a 2x2 box
 	for (auto* i: images) {
 		Barrier(command, i->Get(), L::eTransferDstOptimal, L::eShaderReadOnlyOptimal, kCopyWrite, kShaderRead);
 		i->layout = L::eShaderReadOnlyOptimal;
 	}
+}
+
+// Else FSR would take it for HUD, and show in a generated picture what the later frame has there.
+void FrameInputs::CopyMarked(vk::CommandBuffer command, const Target& real) {
+	const vk::Image to = without_hud[turn].Get();
+	vk::ImageCopy   region {};
+	region.srcSubresource = region.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+	region.srcOffset = region.dstOffset = vk::Offset3D {real.marked.offset.x, real.marked.offset.y, 0};
+	region.extent                       = vk::Extent3D {real.marked.extent.width, real.marked.extent.height, 1};
+	Barrier(command, to, L::eTransferSrcOptimal, L::eTransferDstOptimal, kCopyWrite, kCopyWrite);
+	command.copyImage(real.image, L::eTransferSrcOptimal, to, L::eTransferDstOptimal, 1, &region); // (both have the display's format)
+	Barrier(command, to, L::eTransferDstOptimal, L::eTransferSrcOptimal, kCopyWrite, kCopyRead);
 }
 
 bool FrameInputs::CopyWithoutHud(vk::CommandBuffer command, vk::Buffer buffer, vk::Extent2D size, const GuidePlane& plane) {

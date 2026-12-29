@@ -4,6 +4,7 @@
 #                                [--addcont-dir=<folder>]
 #        (the launcher's Run): kytyps5-run.sh "<game>" --launcher -- <the emulator's arguments, --game included>
 #        (gamescope-session-plus): kytyps5-run.sh --install-session-wrapper | --remove-session-wrapper
+#        (KytyLink without the Decky plugin): kytyps5-run.sh --kytylink on | off
 #
 # --launcher: started from the launcher window. The game gets what a Steam shortcut gives it (the title defaults, the
 # env file, the in-game menu's last choices, the patch file, HLX's setup) with the launcher's own settings (screen,
@@ -42,9 +43,13 @@
 # the global one, and both over Steam's language (--console-language in the shortcut). The plugin writes them.
 # ~/.config/KytyPS5-Native/hdr/<title id> holds on or off: the game's HDR, over the plugin's switch for all
 # games ($CONFIG/sdr). The plugin's game page writes it.
+# ~/.config/KytyPS5-Native/steam-frame-limit holds the frame limit that is set in Steam, in frames a second, 0 for none
+# (without the file it is not known, or not switched on). The plugin writes it, from Steam's own settings. A game that runs
+# without Steam gets it (steam_frame_limit below).
 # ~/.config/KytyPS5-Native/kytylink holds network or nothing: KytyLink, by which another device in the home network shows a
 # game and plays it, for the whole system (KYTY_KYTYLINK=1 for every game; a KYTY_KYTYLINK of the env file stays). No file:
-# off. The plugin's side panel writes it. "on" is a plugin's of before, and meant the link to the headset app at 127.0.0.1
+# off. The plugin's side panel writes it, or --kytylink, by kytyps5-link.py beside this script, which also brings KytyLink's service and its
+# list of games. The plugin keeps that list up to date; without it --kytylink on is said again when there are other games. "on" is a plugin's of before, and meant the link to the headset app at 127.0.0.1
 # alone. It opens no port in the home network that nobody has agreed to: it counts as off.
 # ~/.config/KytyPS5-Native/vr/<title id> holds automatic or off (on: automatic, as it was called before): with automatic
 # the game finds a headset when one comes (--vr), wherever it comes from; KytyLink is one way of several. No file: automatic for
@@ -58,6 +63,8 @@
 # group, systemd unit and lock), with the arguments and environment it was started with: the env file, the menu file
 # and the title defaults are read anew, so the menu's (next start) choices apply. The Steam unload and the boot video
 # are not done again. More than 3 restarts in 60 s: the game is not started again (a loop guard), the log says why.
+# KytyLink's service (kyty_emulator --link-service) starts games by this script, too, and learns from it what goes on: .running-title beside the lock and
+# data/.ended-<title id> in the share, kytyps5-next-start, kytyps5-steam-back and kytyps5-stopped in the user's runtime folder. What is in them: src/link_service/titleRun.h.
 set -u
 RESTART_STATUS=75
 START_DIR=$PWD
@@ -117,6 +124,21 @@ case ${1:-} in
 	;;
 esac
 
+if [ "${1:-}" = --kytylink ]; then
+	case ${2:-} in
+	on) # Whether a game supports VR takes some seconds for each: that is looked for afterwards, in a unit of its own.
+		python3 "$HERE/kytyps5-link.py" on --no-look || exit
+		firewall=$HERE/kytylink-firewall.sh
+		if [ -f "$firewall" ] && ! said=$(sh "$firewall" status 2>&1); then
+			echo "$said. To open it: sudo sh ${firewall@Q} open"
+		fi
+		systemd-run --user --collect --quiet python3 "$HERE/kytyps5-link.py" list ;;
+	off) exec python3 "$HERE/kytyps5-link.py" off ;;
+	*) echo "Usage: $0 --kytylink on | off" >&2; exit 2 ;;
+	esac
+	exit
+fi
+
 GAME=${1:?game folder}
 GAME_OPTIONS=("${@:2}") # (as started, for the report of a crash: end_details)
 KEEP_STEAM=0
@@ -156,6 +178,31 @@ CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/KytyPS5-Native
 SHARE=${XDG_DATA_HOME:-$HOME/.local/share}/KytyPS5-Native
 mkdir -p "$SHARE/data" "$SHARE/logs"
 LOG=$SHARE/logs/$TITLE.log
+RUNTIME=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+NEXT=$RUNTIME/kytyps5-next-start
+RUN_SHELL=
+# Beside the lock: which game this is, by which process and unit, and whether it runs or has ended and is still being put away.
+running_is() { # <runs | ended>
+	local fields unit
+	fields=$(cat /proc/$$/stat 2>/dev/null)
+	read -r -a fields <<< "${fields##*) }" # (from the third on: the 22nd is when it began)
+	unit=$(sed -n 's|.*/\(kytyps5-[^/]*\)\.service$|\1|p' /proc/self/cgroup 2>/dev/null | head -1)
+	printf 'title=%s\npid=%s\nbegan=%s\nunit=%s\nshell=%s\nstate=%s\n' "$TITLE" "$$" "${fields[19]:-0}" "$unit" "$RUN_SHELL" "$1" > "$SHARE/.running-title.new" &&
+		mv "$SHARE/.running-title.new" "$SHARE/.running-title"
+}
+ended_by() { # <status> <quit | stopped | crashed | memory | not-started> [a few words for the player]
+	printf 'status=%s\nwhy=%s\ntext=%s\n' "$1" "$2" "${3:-}" > "$SHARE/data/.ended-$TITLE.new" && mv "$SHARE/data/.ended-$TITLE.new" "$SHARE/data/.ended-$TITLE"
+}
+# What KytyLink's service says of the next start: next_id and next_word. Whether that was not longer ago than so many seconds.
+next_says() { # <seconds>
+	local at
+	next_id='' next_word=''
+	[ -f "$NEXT" ] && read -r next_id next_word at < "$NEXT" && [[ $at =~ ^[0-9]+$ ]] && [ $((EPOCHSECONDS - at)) -lt "$1" ]
+}
+# It was for one start of this game.
+next_is_over() {
+	[ "$next_id" != "$TITLE" ] || rm -f "$NEXT"
+}
 ADDCONT_ARGS=()
 if [ -f "$CONFIG/addcont/$TITLE" ]; then
 	while IFS= read -r line || [ -n "$line" ]; do
@@ -285,6 +332,9 @@ if [ -z "${KYTYPS5_RESTARTS:-}" ] || [ ! -e /proc/self/fd/9 ]; then
 fi
 if ! flock -n 9; then
 	echo "== $(date) $GAME: another game is running" >> "$LOG"
+	[ "$(sed -n 's/^title=//p' "$SHARE/.running-title" 2>/dev/null)" = "$TITLE" ] || ended_by 1 not-started 'Another game runs'
+	next_says 0
+	next_is_over
 	exit 1
 fi
 
@@ -353,6 +403,19 @@ if [ "$KEEP_STEAM" = 0 ] && [ -z "${KYTYPS5_DETACHED:-}" ] && can_unload; then
 	exec systemd-run --user --collect --quiet --unit="$unit" -p "$swap" -p OOMPolicy=continue -E KYTYPS5_DETACHED=1 -E DISPLAY="$DISPLAY" \
 		-E KYTYPS5_ROOT_DISPLAY="$KYTYPS5_ROOT_DISPLAY" -E HOME="$HOME" "${session_args[@]}" "$0" "$@"
 fi
+rm -f "$SHARE/data/.ended-$TITLE"
+running_is runs
+# On the screen or in a headset, for this one start, whatever is set for the game. It stays through a restart from the Home menu.
+PLAY_ON=${KYTYPS5_PLAY_ON:-}
+if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
+	PLAY_ON=
+	if next_says 180 && [ "$next_id" = "$TITLE" ]; then
+		case $next_word in screen | headset) PLAY_ON=$next_word ;; esac
+	fi
+	next_is_over
+fi
+unset KYTYPS5_PLAY_ON
+[ -z "$PLAY_ON" ] || export KYTYPS5_PLAY_ON=$PLAY_ON
 # ~/.config/KytyPS5-Native/env/<title id>: environment variables for this game's Kyty only, a NAME=VALUE a
 # line (# starts a comment). Read here, after the detach above, so the game unit gets these settings too.
 if [ -f "$CONFIG/env/$TITLE" ]; then
@@ -386,6 +449,26 @@ stop_session_steam() {
 	# With its owner gone, the wrapper honours it for five minutes and then starts Steam again.
 	return 1
 }
+# gamescope's frame limit (GAMESCOPE_FPS_LIMIT on its root window, 0: none) as the player has set it in Steam. Seen on 2026-12-29, on one
+# box: 3.6 s after Steam's start the property became 60 and stayed so, while Steam's own settings and its Performance page said 120. Kyty
+# goes by the property, so at 60 frame generation 2x had 30 real frames. Nothing is put back afterwards: the property is written anew after Steam's start.
+steam_frame_limit() {
+	local want is
+	want=$(head -1 "$CONFIG/steam-frame-limit" 2>/dev/null | tr -d '[:space:]')
+	[[ $want =~ ^(0|[1-9][0-9]{0,3})$ ]] || return 0
+	is=$(DISPLAY=$ROOT_DISPLAY timeout 5 xprop -root GAMESCOPE_FPS_LIMIT 2>/dev/null)
+	case $is in
+	*' = '*) is=${is##* = } ;;
+	*'not found'* | *'no such atom'*) is=0 ;; # (never set: no limit)
+	*) return 0 ;; # (no xprop, or no display)
+	esac
+	[ "$is" != "$want" ] || return 0
+	if DISPLAY=$ROOT_DISPLAY timeout 5 xprop -root -f GAMESCOPE_FPS_LIMIT 32c -set GAMESCOPE_FPS_LIMIT "$want" 2>/dev/null; then
+		echo "== $(date) frame limit: from $is to $want, as set in Steam (0: none)" >> "$LOG"
+	else
+		echo "== $(date) frame limit: left at $is, $want as set in Steam could not be set" >> "$LOG"
+	fi
+}
 # KYTYPS5_SERIES_STEAM_DOWN=1 (with KYTYPS5_DETACHED=1): a test series unloaded Steam once (series-steam.sh) and
 # brings it back itself: show the game as without Steam, but leave Steam and Decky alone here.
 if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; then
@@ -406,15 +489,16 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 			rm -f "$state.pause"
 			return
 		fi
+		touch "$RUNTIME/kytyps5-steam-back" 2>/dev/null
 		systemd-run --user --collect --quiet /bin/sh -c \
 			'timeout 90 python3 "$1" enable >> "$2" 2>&1; timeout 240 python3 "$1" install --pending >> "$2" 2>&1
 			systemctl --user unmask --runtime steam-launcher.service; systemctl --user start steam-launcher.service
-			if [ -e "$3" ]; then rm -f "$3"; systemctl --user start gamescope-mangoapp.service; fi' \
-			sh "$HERE/kytyps5-decky.py" "$LOG" "$SHARE/.mangoapp-was-on"
+			if [ -e "$3" ]; then rm -f "$3"; systemctl --user start gamescope-mangoapp.service; fi; rm -f "$4"' \
+			sh "$HERE/kytyps5-decky.py" "$LOG" "$SHARE/.mangoapp-was-on" "$RUNTIME/kytyps5-steam-back"
 	}
 	trap restore_steam EXIT
 	# A stop sends SIGTERM, on which bash may skip the EXIT trap: restore there too.
-	trap 'trap - EXIT; restore_steam; exit 143' TERM INT HUP
+	trap 'trap - EXIT; ended_by 143 stopped; restore_steam; exit 143' TERM INT HUP
 	# A restart: Steam, mangoapp and Decky's plugins are down already (the traps above bring them back at the end).
 	if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
 		# Steam stopped while it is still starting hangs in its stop: let it have been up for 20 s first.
@@ -435,6 +519,7 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 		# kytyps5-decky.py) and come back when the game is left. Steam is stopped by now, so no frontend
 		# holds Decky's websocket.
 		timeout 90 python3 "$HERE/kytyps5-decky.py" disable >> "$LOG" 2>&1
+		steam_frame_limit
 	fi
 fi
 
@@ -1402,6 +1487,10 @@ end_reason() { # <exit status> <1: the player left from the menu>
 	local title='Your game ran into a problem and had to close.' face=crash text where refused
 	local note="Anything you hadn't saved is lost." again='Start again'
 	KYTYS_REASON=0
+	if [ "$(cat "$RUNTIME/kytyps5-stopped" 2>/dev/null)" = "$TITLE" ]; then # by KytyLink's service: whoever wanted it knows
+		rm -f "$RUNTIME/kytyps5-stopped" "$END_NOTICE"
+		return 0
+	fi
 	[ -s "$END_NOTICE" ] && { KYTYS_REASON=1; return 0; }
 	# (an end without a problem: the next crash is no "same as last time")
 	[ "$2" = 1 ] && { rm -f "$LAST_END"; return 0; }
@@ -1436,6 +1525,15 @@ end_reason() { # <exit status> <1: the player left from the menu>
 	[ -n "$where" ] && [ "$(cat "$LAST_END" 2>/dev/null)" = "$where" ] && note='Same as last time. Please send the report.'
 	printf '%s\n' "$where" > "$LAST_END"
 	printf 'title=%s\nstate=ended\ntext=%s\nnote=%s\nagain=%s\nface=%s\n' "$title" "$text" "$note" "$again" "$face" > "$END_NOTICE"
+}
+# The same for KytyLink's service. Nothing for Restart game: the game goes on.
+say_ended() { # <exit status> <1: the player left from the menu>
+	local why=crashed
+	case $1 in "$RESTART_STATUS") return 0 ;; 0) why=quit ;; 129 | 130 | 137 | 143) why=stopped ;; esac
+	[ "$2" = 1 ] && why=quit
+	grep -qx 'face=memory' "$END_NOTICE" 2>/dev/null && why=memory
+	grep -qx 'face=missing\|title=The game did not start\.' "$END_NOTICE" 2>/dev/null && why=not-started
+	ended_by "$1" "$why" "$(sed -n 's/^text=//p' "$END_NOTICE" 2>/dev/null | head -1)"
 }
 LAST_END=$SHARE/data/.last-end-$TITLE
 # How often the kernel's out-of-memory killer took a process of this unit.
@@ -1567,7 +1665,11 @@ end_notice() { # <exit status>
 		# Not longer than 70: on a GPU that hangs the window never opens, and the process may not even take a kill. Steam comes
 		# back without it then.
 		local i=0
-		while kill -0 $screen 2>/dev/null && [ $i -lt 140 ]; do sleep 0.5; i=$((i + 1)); done
+		while kill -0 $screen 2>/dev/null && [ $i -lt 140 ]; do
+			next_says 10 && [ "$next_word" = waits ] && kill -KILL $screen 2>/dev/null # (a start from another device waits for this one to be put away, and says so each second)
+			sleep 0.5
+			i=$((i + 1))
+		done
 		if [ $i -lt 140 ]; then
 			wait $screen 2>/dev/null
 			[ $? = 10 ] && EMU_STATUS=$RESTART_STATUS AGAIN=1
@@ -1680,8 +1782,8 @@ oom_adj() {
 		EXTRA_ARGS+=(--trinity)
 		echo "PS5 Pro mode requested (KYTYPS5_TRINITY=1)"
 	fi
-	# KytyLink, the system's switch: every game can be shown on another device. There is no KytyLink service yet, so the game
-	# itself listens.
+	# KytyLink, the system's switch: every game can be shown on another device. Its service has the door when there is one, else the
+	# game itself listens (docs/KYTYLINK.md).
 	link_word=
 	[ ! -f "$CONFIG/kytylink" ] || link_word=$(head -1 "$CONFIG/kytylink" | tr -d '[:space:]')
 	case $link_word in
@@ -1703,6 +1805,11 @@ oom_adj() {
 			;;
 		esac
 	fi
+	case $PLAY_ON in
+	screen) vr_word=off ;;
+	headset) vr_word=automatic ;;
+	esac
+	[ -z "$PLAY_ON" ] || echo "started from another device: on the $PLAY_ON, for this one time"
 	[ -z "$vr_word" ] || export KYTY_VR_SETTING=$vr_word # (for the menu: what this start was given)
 	for a in "${LAUNCHER_ARGS[@]}"; do [ "$a" = --vr ] && export KYTY_VR_LAUNCHER=1; done # (the same: Off does not last)
 	case $vr_word in
@@ -1729,6 +1836,8 @@ oom_adj() {
 	exit $rc # this block runs in a subshell: its status is Kyty's (wait below)
 } >> "$LOG" 2>&1 &
 EMUPID=$!
+RUN_SHELL=$EMUPID
+running_is runs
 # The exit video starts as soon as the user leaves from the menu, while the game shuts down.
 ( while :; do
 	[ -e "$MARKER" ] && { play_video "$CONFIG/exit.webm"; rm -f "$MARKER"; exit 10; }
@@ -1747,6 +1856,8 @@ EMU_STATUS=$?
 wait $WATCH
 [ $? = 10 ] || [ -e "$MARKER" ] && LEFT=1 || LEFT=0 # (the exit video's watcher saw the player leave)
 end_reason "$EMU_STATUS" "$LEFT"
+say_ended "$EMU_STATUS" "$LEFT"
+running_is ended
 end_notice "$EMU_STATUS"
 keep_flips
 # Restart game from the Home menu (see the top), or Cross on the screen above: once more as started, unless 3 restarts happened in the last 60 s.
@@ -1767,8 +1878,10 @@ if [ "$EMU_STATUS" = "$RESTART_STATUS" ]; then
 		echo "== $(date) restart from the Home menu or the end screen (status $RESTART_STATUS): starting the game again (${#recent[@]} in the last 60 s)" >> "$LOG"
 		env=()
 		for e in "${START_ENV[@]}"; do
-			case $e in KYTYPS5_RESTARTS=*) ;; *) env+=("$e") ;; esac
+			case $e in KYTYPS5_RESTARTS=* | KYTYPS5_PLAY_ON=* | KYTY_KYTYLINK_GOES_ON=*) ;; *) env+=("$e") ;; esac
 		done
+		[ -z "$PLAY_ON" ] || env+=("KYTYPS5_PLAY_ON=$PLAY_ON")
+		[ "${AGAIN:-0}" = 1 ] || env+=(KYTY_KYTYLINK_GOES_ON=1) # (KytyLink: whoever sees the game from another device may wait for it)
 		# $0 as it was started (a relative path is relative to the directory it was started in). A failed exec falls
 		# through to the end of the script, so the EXIT trap still brings Steam back.
 		cd "$START_DIR" 2>/dev/null || cd /
@@ -1778,6 +1891,7 @@ if [ "$EMU_STATUS" = "$RESTART_STATUS" ]; then
 		fi
 		echo "== $(date) restart failed: $0 could not be started again" >> "$LOG"
 	fi
+	ended_by "$RESTART_STATUS" quit
 fi
 # The Home menu's "After the game" for the Decky plugin (Settings > System) with Steam kept running (--keep-steam,
 # --launcher): done here, the game has ended. With Steam unloaded the EXIT trap does it (restore_steam).

@@ -57,11 +57,13 @@ export interface State {
   // The console language for every game: "steam" (Steam's language, through the shortcut) or one of Kyty's codes.
   language: string;
   // KytyLink, the link to Kyty's headset app, for the whole system. kytylink_supported: the launch wrapper in use knows it.
-  // kytylink_built: this Kyty is built with it. kytylink_library: Kyty finds the codec it needs.
+  // kytylink_built: this Kyty is built with it. kytylink_library: Kyty finds the codec it needs. kytylink_running: its service
+  // answers; null: this Kyty has none, and each game has KytyLink for itself.
   kytylink: boolean;
   kytylink_supported: boolean;
   kytylink_built: boolean;
   kytylink_library: boolean;
+  kytylink_running: boolean | null;
   kernel: { items: KernelItem[]; method: "files" | "rpm-ostree" | "limine" | "unsupported"; ours: boolean; reboot: boolean; all_ok: boolean };
   game_running: boolean;
 }
@@ -296,6 +298,7 @@ export const pcUndo = callable<[], Result>("pc_undo");
 export const setGamesDir = callable<[path: string], void>("set_games_dir");
 export const setHdr = callable<[on: boolean], Result>("set_hdr");
 export const setUserName = callable<[mode: string, name?: string], Result & { name?: string }>("set_user_name");
+export const setSteamFrameLimit = callable<[limit: number | null], Result>("set_steam_frame_limit");
 export const setPluginKeep = callable<[name: string, keep: boolean], Result>("set_plugin_keep");
 const setArtVersion = callable<[version: number], void>("set_art_version");
 export const getGame = callable<[titleId: string], GameInfo | null>("get_game");
@@ -376,13 +379,18 @@ export interface LinkedDevice {
   name: string;
   connected: boolean;
   days: number;
+  // Whether it may start and close games; null: not known, for Kyty does not answer.
+  starts: boolean | null;
 }
-// running: a game does, and answers. may: whether new devices may ask for a code; null: not known. saved: false while a device that was unpaired is still in Kyty's file, which cannot be written. asks: there is a code on the TV, for the device that calls itself so. error: why the
+// running: Kyty's service or a game does, and answers. may: whether new devices may ask for a code; null: not known. guessed: Kyty has blocked them, after too many wrong codes. saved: false while a device that was unpaired is still in Kyty's file, which cannot be written. asks: there is a code on the TV, for the device that calls itself so. code: the code, when it is known here. service: this Kyty has one. error: why the
 // list cannot be read.
 export interface Link extends Result {
   running: boolean;
   may: "allowed" | "blocked" | "full" | null;
+  guessed: boolean;
   asks: string | null;
+  code: string | null;
+  service?: boolean;
   devices: LinkedDevice[];
   saved: boolean;
   error?: string;
@@ -390,6 +398,16 @@ export interface Link extends Result {
 export const getLink = callable<[], Link>("get_link");
 export const linkAllow = callable<[on: boolean], Link>("link_allow");
 export const linkTurnAway = callable<[], Link>("link_turn_away");
+export const linkStarts = callable<[device: string, on: boolean], Link>("link_starts");
+// Who asks for a code. Answered at once when it is another than what had the number `seen`, else after some seconds: it is asked again and again, and
+// Kyty takes that for somebody who shows the code. blocked: Kyty has blocked new devices after too many wrong codes; it is said once for each time.
+export interface LinkNews {
+  number: number;
+  asks: string | null;
+  code: string | null;
+  blocked: boolean;
+}
+export const linkWatch = callable<[seen: number], LinkNews>("link_watch");
 export const linkUnpair = callable<[device: string], Link>("link_unpair");
 export const setVr = callable<[titleId: string, mode: string], Result>("set_vr");
 export const findHeadset = callable<[titleId: string], Result & { uses?: boolean }>("find_headset");

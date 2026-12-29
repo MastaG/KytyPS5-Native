@@ -46,6 +46,7 @@ PFN_vkVoidFunction kyty_ffx_vkGetDeviceProcAddr(VkDevice d, const char* n) { ret
 
 namespace {
 
+VkInstance       instance;
 VkDevice         dev;
 VkPhysicalDevice phys;
 VkQueue          queue;
@@ -202,7 +203,7 @@ Buffer MakeBuffer(VkDeviceSize size) {
 	Buffer             b;
 	VkBufferCreateInfo i {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
 	i.size  = size;
-	i.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	i.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 	CHECK(vkCreateBuffer(dev, &i, nullptr, &b.buffer));
 	VkMemoryRequirements m;
 	vkGetBufferMemoryRequirements(dev, b.buffer, &m);
@@ -266,7 +267,6 @@ void MakeDevice() {
 	VkApplicationInfo    app {VK_STRUCTURE_TYPE_APPLICATION_INFO, nullptr, "fg_bench", 1, nullptr, 0, VK_API_VERSION_1_3};
 	VkInstanceCreateInfo ici {VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
 	ici.pApplicationInfo = &app;
-	VkInstance instance;
 	CHECK(vkCreateInstance(&ici, nullptr, &instance));
 	uint32_t n = 1;
 	vkEnumeratePhysicalDevices(instance, &n, &phys);
@@ -295,11 +295,11 @@ void MakeDevice() {
 	f13.synchronization2 = f13.dynamicRendering = f13.robustImageAccess = f13.subgroupSizeControl = VK_TRUE;
 	const float             prio = 1.0f;
 	VkDeviceQueueCreateInfo q {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, 0, 1, &prio};
-	const char*             ext[] = {VK_EXT_ROBUSTNESS_2_EXTENSION_NAME};
+	const char*             ext[] = {VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
 	VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR executables {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, &f2,
 	                                                                     VK_TRUE};
 	const char*        ext_stats[] = {VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME};
-	VkDeviceCreateInfo dci {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, stats ? static_cast<void*>(&executables) : &f2, 0, 1, &q, 0, nullptr, stats ? 2u : 1u,
+	VkDeviceCreateInfo dci {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, stats ? static_cast<void*>(&executables) : &f2, 0, 1, &q, 0, nullptr, 2u,
 	                        stats ? ext_stats : ext};
 	CHECK(vkCreateDevice(phys, &dci, nullptr, &dev));
 	vkGetDeviceQueue(dev, 0, 0, &queue);
@@ -312,7 +312,6 @@ void MakeDevice() {
 	CHECK(vkAllocateCommandBuffers(dev, &ca, &command));
 	VkFenceCreateInfo fc {VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
 	CHECK(vkCreateFence(dev, &fc, nullptr, &fence));
-
 }
 
 } // namespace

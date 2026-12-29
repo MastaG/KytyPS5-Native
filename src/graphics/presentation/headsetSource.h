@@ -30,6 +30,8 @@ public:
 	virtual void Shaken() {}
 	// Present thread: where Kyty's overlay goes for this headset. Null: nowhere.
 	virtual std::shared_ptr<HeadsetOverlay> Overlay() { return nullptr; }
+	// Window thread: FarPad::MayLeave of its controllers.
+	[[nodiscard]] virtual bool MayLeave() { return true; }
 };
 
 struct HeadsetFacts {
@@ -49,6 +51,8 @@ void HeadsetGone(HeadsetSource& source);
 [[nodiscard]] bool HeadsetWorn(const HeadsetSource& source);
 // How its controllers are to shake now.
 [[nodiscard]] HeadsetShake::Hands ControllersShake(const HeadsetSource& source);
+// HeadsetSource::MayLeave of the one that has the place.
+[[nodiscard]] bool HeadsetMayLeave();
 
 } // namespace Libs::Vr
 

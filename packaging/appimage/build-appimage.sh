@@ -77,6 +77,7 @@ fi
 install -m755 "$install_dir/kyty-lodhw" "$app/helper/kyty-lodhw"
 install -m755 "$here/install-helper.sh" "$app/helper/install-helper.sh"
 install -m644 "$here/kyty-lodhw.service" "$app/helper/kyty-lodhw.service"
+install -m755 "$src/tools/kytyps5-native/kytylink-firewall.sh" "$app/helper/kytylink-firewall.sh"
 
 install -m755 "$here/AppRun" "$app/AppRun"
 install -m755 "$here/doctor.sh" "$app/doctor.sh"
@@ -85,7 +86,7 @@ install -m644 "$src/docs/logo.svg" "$app/kytyps5-native.svg"
 ln -s kytyps5-native.svg "$app/.DirIcon"
 printf '%s\n' "$version" > "$app/VERSION"
 
-sh -n "$app/AppRun" "$app/doctor.sh" "$app/helper/install-helper.sh"
+sh -n "$app/AppRun" "$app/doctor.sh" "$app/helper/install-helper.sh" "$app/helper/kytylink-firewall.sh"
 args=(--no-appstream --runtime-file "$runtime")
 [ -n "${UPDATE_INFO:-}" ] && args+=(--updateinformation "$UPDATE_INFO")
 # appimagetool is itself an AppImage: no FUSE needed this way (CI containers have none). It writes the .zsync

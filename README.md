@@ -58,6 +58,7 @@ rename it, run `--add-shortcuts` (and `--install-desktop`) again.
 | **Member of the group `render`** | yes | `/dev/kfd` and the GPU helper's socket belong to it. `--install-helper` adds you. Log out and back in afterwards. |
 | **The GPU helper `kyty-lodhw`** | recommended | A small service running as root: [below](#the-gpu-helper-kyty-lodhw). `--install-helper` installs it. |
 | **zswap's shrinker off** | recommended, with zswap | With it on, zswap writes cold pages to the swap device in the background, and the emulator's threads wait on the disk for them while a game streams. `--install-helper` turns it off (`/etc/tmpfiles.d/kytyps5-zswap.conf`, now and at every boot; `--install-helper --remove` takes it away). |
+| **[KytyLink](docs/KYTYLINK.md)'s port** | with KytyLink | A firewall (ufw, firewalld) has to let the home network in at TCP 47800. `--install-helper` opens it, and so does the Decky plugin's switch for KytyLink; `--install-helper --remove` closes it. |
 | **Mesa RADV** | yes | Vulkan for presentation, the upscalers and frame generation: the distribution's, or linux-cachyos-bc250's `mesa-git`. |
 | **A GPU clock governor** | recommended | [cyan-skillfish-governor](https://github.com/filippor/cyan-skillfish-governor) (`cyan-skillfish-governor-smu` in the BC-250 repository; on SteamOS through [bc250-steamos](https://github.com/keyboardspecialist/bc250-steamos)). Without one the GPU stays near 1500 MHz. |
 | **`python3`, `xprop`, systemd** | yes | The game runner and `--add-shortcuts` are scripts. `xprop` (`xorg-xprop`, `x11-utils`) is needed for games started from Steam. Pillow (`python-pillow`) converts a game's `.dds` pictures for Steam. SteamOS, CachyOS and Bazzite have them. |
@@ -93,7 +94,7 @@ ttm.pages_limit=3670016 amdgpu.sched_policy=2 amdgpu.vm_update_mode=0 amdgpu.cws
 Leave out `amdgpu.bc250_cc_write_mode=3` on a kernel without the BC-250 patch, or when a umr-based tool unlocks the compute units. Reboot, then:
 
 ```sh
-~/Applications/KytyPS5-Native-x86_64.AppImage --install-helper   # GPU helper + group render (asks for your password)
+~/Applications/KytyPS5-Native-x86_64.AppImage --install-helper   # GPU helper + group render + KytyLink's port (asks for your password)
 # log out and back in (or reboot) for the group
 ~/Applications/KytyPS5-Native-x86_64.AppImage --doctor           # every line "ok"
 ```
@@ -184,8 +185,8 @@ them and the emulator talks to it over the socket `/run/kyty-lodhw.sock` (group 
 
 It reaches the GPU registers through debugfs, so it cannot run inside the AppImage. `--install-helper` copies it out
 and installs it as the system service `kyty-lodhw.service` (to `/usr/local/bin`, `/var/usrlocal/bin` on Bazzite,
-`/var/lib/kyty-lodhw` on SteamOS), and adds you to `render`. Run it again after an update of the AppImage: it
-replaces the helper and restarts it. `--remove-helper` removes it. Without the helper games start, with the
+`/var/lib/kyty-lodhw` on SteamOS), adds you to `render` and opens [KytyLink's port](docs/KYTYLINK.md#the-firewall) for the home network. Run it again after an update of the AppImage: it
+replaces the helper and restarts it. `--remove-helper` removes it and closes the port. Without the helper games start, with the
 emulator's own fallbacks. With Secure Boot (kernel lockdown) it cannot reach the registers.
 
 ## Where things are
@@ -606,7 +607,7 @@ Download the latest `KytyPS5-Native-*-Linux-x86_64.tar.gz` from
 [Releases](https://github.com/superkeka/KytyPS5-Native/releases) and unpack it.
 
 ```bash
-sudo ./install-helper.sh   # the root helper as a service (LOD statistics, KFD TLB flushes)
+sudo ./install-helper.sh   # the root helper as a service (LOD statistics, KFD TLB flushes), and KytyLink's port in the firewall
 ./kyty_launcher
 ```
 

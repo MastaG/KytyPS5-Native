@@ -118,6 +118,7 @@ Presenter::Frame* FramePool::Acquire(vk::Extent2D extent, vk::Format format) {
 	frame->busy         = true;
 	frame->last_acquire = ++m_acquisitions;
 	frame->serial       = ++m_serial;
+	frame->mark         = {};
 	// Idle frames of another size or format (the startup's blank frames in the swapchain's format, a mode the
 	// title left) give their image back after ~2 s unused: each is a whole frame of GPU memory, which is RAM here.
 	std::vector<Presenter::Frame*> stale;
@@ -218,6 +219,9 @@ void Presenter::Frame::Configure(GraphicContext& graphics, vk::Extent2D extent, 
 	               vk::ImageUsageFlagBits::eSampled;
 	if (storage) {
 		create.usage |= vk::ImageUsageFlagBits::eStorage;
+	}
+	if (Fkat::On()) {
+		create.usage |= vk::ImageUsageFlagBits::eColorAttachment;
 	}
 	create.sharingMode = vk::SharingMode::eExclusive;
 	create.samples     = vk::SampleCountFlagBits::e1;

@@ -1,6 +1,7 @@
 #!/bin/sh
 # Installs kyty-lodhw as a system service: sudo ./install-helper.sh (from the release folder).
 # The socket /run/kyty-lodhw.sock belongs to the group of the user who ran sudo.
+# It also opens KytyLink's port in the firewall for the home network (kytylink-firewall.sh beside it).
 # Remove: sudo ./install-helper.sh --remove
 set -eu
 [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
@@ -13,10 +14,15 @@ if [ -d /var/usrlocal ]; then
 elif command -v steamos-readonly >/dev/null; then
 	bin=/var/lib/kyty-lodhw
 fi
+# Not for the Decky plugin (KYTY_HELPER_FILES), which runs this again with each new Kyty: there its switch for KytyLink opens and closes.
+firewall() {
+	[ -n "${KYTY_HELPER_FILES:-}" ] || sh "$(dirname "$(readlink -f "$0")")/kytylink-firewall.sh" "$1" || true
+}
 if [ "${1:-}" = "--remove" ]; then
 	systemctl disable --now kyty-lodhw.service 2>/dev/null || true
 	rm -f "$unit" "$bin/kyty-lodhw"
 	systemctl daemon-reload
+	firewall close
 	exit 0
 fi
 # kyty-lodhw and its unit from KYTY_HELPER_FILES (the Decky plugin runs its own copy of this script).
@@ -28,3 +34,4 @@ systemctl daemon-reload
 systemctl enable kyty-lodhw.service
 systemctl restart kyty-lodhw.service
 systemctl --no-pager --lines=0 status kyty-lodhw.service
+firewall open

@@ -38,7 +38,7 @@ struct FrameGenCommon {
 	FrameGenHost                   host;
 	FrameGen::Generators           generators;
 	Picture::FrameGen::ShownCounts counts;
-	Picture::FrameGen::PaceLog     log;
+	Picture::FrameGen::PaceLog&    log;
 
 	void PutUp(Presenter::Frame& frame); // on the main layer, whose frame goes back to the pool, and to the display
 	void CountShown(bool generated); // and the line of every 5 seconds

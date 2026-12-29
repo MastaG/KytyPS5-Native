@@ -155,6 +155,11 @@ bool HeadsetWorn(const HeadsetSource& source) {
 	return g_source == &source && WornLocked();
 }
 
+bool HeadsetMayLeave() {
+	auto* source = g_source.load(); // (never freed)
+	return source == nullptr || source->MayLeave();
+}
+
 HeadsetShake::Hands ControllersShake(const HeadsetSource& source) {
 	std::lock_guard lock(g.input_mutex);
 	return g.shake.Now(g_source == &source && WornLocked(), NowMs());
