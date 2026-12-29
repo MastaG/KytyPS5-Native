@@ -106,6 +106,7 @@ private:
 	std::unique_ptr<CommandPool> m_detour_pool;           // of the graphics queue; only with a queue of its own
 	vk::Semaphore                m_detour_done = nullptr; // a time line: the tick whose detour is over
 	bool                         m_on_detour   = false;   // what is being recorded goes that way
+	uint64_t                     m_last_detour = 0;       // the tick of the last one that did
 	CommandBuffer                m_command;
 	bool                         m_active = false; // Begin has been called
 	std::queue<PendingOperation> m_pending_operations;

@@ -432,7 +432,9 @@ uint64_t CommandScheduler::Submit(SubmitInfo submit) {
 		tick = m_master.NextTick();
 		SubmitInfo detour = submit;
 		detour.num_signal_semaphores = 0;
-		detour.AddWait(m_master.Handle(), tick - 1);
+		// Right behind another detour the graphics queue's own order is enough, and that one waited for all before it. Waiting for the tick all the same would take
+		// the way over both queues, and the title's frame would get in between: the second of two such submissions for a picture then came a frame late.
+		if (std::exchange(m_last_detour, tick) != tick - 1) detour.AddWait(m_master.Handle(), tick - 1);
 		detour.AddSignal(m_detour_done, tick);
 		{
 			Common::LockGuard lock(m_graphics.queue_mutex);
