@@ -165,8 +165,10 @@ int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data
 
 	const auto hands = Vr::HeadsetNow() != Vr::HeadsetState::Absent ? HeadsetControllers() : HeadsetHands {};
 	if (const auto& xr = hands.hand[hand]; xr.connected) {
-		// Touch controllers have no button left for the right Options, so the left Menu stands in.
-		const bool options = hand == 1 && hands.hand[0].menu;
+		// The right one has Options, whichever side of a headset has Menu. View is Options, too: on a pad it is Create, which is the system's here, and
+		// it would be no button at all. (HeadsetControllers has both on the left, and gives neither when they open Kyty's menu together.)
+		const auto& left    = hands.hand[0];
+		const bool  options = hand == 1 && (left.menu || (left.buttons & Vr::VR_BUTTON_VIEW) != 0);
 		// Each mapping names both hands; HAND_BUTTONS keeps this hand's half.
 		const uint32_t buttons = (xr.trigger > 0.5f ? PAD_BUTTON_L2 | PAD_BUTTON_R2 : 0u) |
 		                         (xr.squeeze > 0.5f ? PAD_BUTTON_L1 | PAD_BUTTON_R1 : 0u) |
