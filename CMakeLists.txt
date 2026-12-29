@@ -1248,6 +1248,22 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 		add_dependencies(kyty_tests picture_generator_tests)
 	endif()
 endif()
+# The shaders of the HUD that goes with the scene in generated pictures (graphics/picture/framegen/hud), run on made-up pictures with the Vulkan driver there is: the
+# build image has Mesa's for the processor.
+if(LINUX)
+	add_executable(hud_moves_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/HudMovesTests.cpp"
+		"${KYTY_TESTS_DIR}/picture/main.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/hud/memoryNeed.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/hud/moves.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/hud/rules.cpp")
+	target_include_directories(hud_moves_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+	target_link_libraries(hud_moves_tests PRIVATE fmt::fmt Vulkan::Headers Threads::Threads ${CMAKE_DL_LIBS})
+	if(BUILD_TESTING)
+		add_test(NAME hud_moves COMMAND $<TARGET_FILE:hud_moves_tests>)
+		add_dependencies(kyty_tests hud_moves_tests)
+	endif()
+endif()
 # BC-250 fork, release packages: link against the libm of an older distribution (a directory holding its libm.so,
 # e.g. a symlink to SteamOS's libm.so.6) so the binary also runs on that glibc. Only libm's newest symbol versions
 # (sqrtf, sinh, ... at GLIBC_2.43/2.44 on current Arch) are above what the C library itself needs.

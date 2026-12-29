@@ -5,7 +5,12 @@
 //   --a, --b: what each side runs: "32-bit", "half", "reads" (the main pass reads through the texture filter) or "half+reads". Its pictures are
 //   full-*.raw (a) and half-*.raw (b).
 //   --local-a, --local-b: a side's fallbacks to the current frame (Side::local; default 15, all of them).
+//   --bare-b: side b gets the frame without HUD alone, so its pictures have none.
+//   --hud-b still|moves: that, and the emulator's own HUD step (hud_put.h) puts the HUD on, as with KYTY_FRAMEGEN_HUD_MOVES=1; still: as if every frame were the
+//   first. Its time is in that of the whole picture. (hud_paste.py)
 //   --same: both sides alike (how far two equal sides differ: the noise).
+#include "hud_put.h"
+
 #include <FidelityFX/host/backends/vk/ffx_vk.h>
 #include <FidelityFX/host/ffx_frameinterpolation.h>
 #include <FidelityFX/host/ffx_opticalflow.h>
@@ -209,7 +214,7 @@ Buffer MakeBuffer(VkDeviceSize size) {
 	Buffer             b;
 	VkBufferCreateInfo i {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
 	i.size  = size;
-	i.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+	i.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
 	CHECK(vkCreateBuffer(dev, &i, nullptr, &b.buffer));
 	VkMemoryRequirements m;
 	vkGetBufferMemoryRequirements(dev, b.buffer, &m);
@@ -257,6 +262,7 @@ void Finish() {
 // ---- A frame of the dump, and one FidelityFX with its history
 struct Frame {
 	Image          real, depth, motion, hudless;
+	HudPut::Frame  hud;
 	nlohmann::json j;
 };
 FfxResource Res(const Image& i, const wchar_t* name, bool write = false) {
@@ -312,6 +318,7 @@ struct Side {
 		CHECK(b.fpCreateResource(&b, &r.dilatedMotionVectors, shared, &dmotion));
 		CHECK(b.fpCreateResource(&b, &r.reconstructedPrevNearestDepth, shared, &pdepth));
 	}
+	bool  bare  = false; // --bare-b
 	float local = 15.0f; // the fallbacks to the current frame: 1 where the frames differ, + 2 at the border, + 4 at a still occluder, + 8 the steadier mask
 	// As fsr3/generator.cpp's Record: fixed 2x, optical flow on the frame itself.
 	void Run(const Frame& f, const Image& output, bool reset) {
@@ -352,8 +359,8 @@ struct Side {
 		d.commandList                     = list;
 		d.displaySize                     = {w, h};
 		d.renderSize                      = {gw, gh};
-		d.currentBackBuffer               = real;
-		d.currentBackBuffer_HUDLess       = without_hud;
+		d.currentBackBuffer               = bare ? without_hud : real;
+		d.currentBackBuffer_HUDLess       = bare ? FfxResource {} : without_hud;
 		d.output                          = Res(output, L"output", true);
 		d.interpolationRect               = {0, 0, (int)w, (int)h};
 		d.opticalFlowVector               = fv;
@@ -402,6 +409,8 @@ int main(int argc, char** argv) {
 	bool              hdr = true;
 	std::string       of[2] = {"32-bit", "half"}; // what each side runs
 	float             local[2] = {15.0f, 15.0f};
+	bool              bare_b   = false;
+	std::string       hud_b;
 	uint32_t          depth = 3, divisor = 2;
 	std::string       out;
 	for (int i = 4; i < argc; i++) {
@@ -409,6 +418,8 @@ int main(int argc, char** argv) {
 		if (a == "--same") of[1] = of[0];
 		else if (i + 1 < argc && (a == "--a" || a == "--b")) of[a == "--b"] = argv[++i];
 		else if (i + 1 < argc && (a == "--local-a" || a == "--local-b")) local[a == "--local-b"] = std::strtof(argv[++i], nullptr);
+		else if (a == "--bare-b") bare_b = true;
+		else if (i + 1 < argc && a == "--hud-b") hud_b = argv[++i], bare_b = true;
 		else if (a == "--stats") stats = true;
 		else if (i + 1 < argc && a == "--code") code_dir = argv[++i];
 		else if (i + 1 < argc && a == "--loops") loops = std::atoi(argv[++i]);
@@ -419,6 +430,7 @@ int main(int argc, char** argv) {
 		else return std::fprintf(stderr, "unknown option %s\n", argv[i]), 2;
 	}
 
+	if (!hud_b.empty() && hud_b != "still" && hud_b != "moves") return std::fprintf(stderr, "--hud-b still or moves\n"), 2;
 	const auto half  = [&](int s) { return of[s].find("half") != std::string::npos; };
 	const auto reads = [&](int s) { return of[s].find("reads") != std::string::npos; };
 	// The device as vulkanWindow.cpp makes it, as far as shaders notice, with 16-bit floats.
@@ -454,11 +466,11 @@ int main(int argc, char** argv) {
 	f13.synchronization2 = f13.dynamicRendering = f13.robustImageAccess = f13.subgroupSizeControl = VK_TRUE;
 	const float             prio = 1.0f;
 	VkDeviceQueueCreateInfo q {VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, nullptr, 0, 0, 1, &prio};
-	const char*             ext[] = {VK_EXT_ROBUSTNESS_2_EXTENSION_NAME};
+	const char*             ext[] = {VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME};
 	VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR executables {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, &f2,
 	                                                                     VK_TRUE};
 	const char*        ext_stats[] = {VK_EXT_ROBUSTNESS_2_EXTENSION_NAME, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME};
-	VkDeviceCreateInfo dci {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, stats ? static_cast<void*>(&executables) : &f2, 0, 1, &q, 0, nullptr, stats ? 2u : 1u,
+	VkDeviceCreateInfo dci {VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, stats ? static_cast<void*>(&executables) : &f2, 0, 1, &q, 0, nullptr, 2u,
 	                        stats ? ext_stats : ext};
 	CHECK(vkCreateDevice(phys, &dci, nullptr, &dev));
 	vkGetDeviceQueue(dev, 0, 0, &queue);
@@ -527,6 +539,12 @@ int main(int argc, char** argv) {
 				Move(command, *img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 			}
 			Finish();
+			if (!hud_b.empty()) {
+				if (!f.hudless.image) return std::fprintf(stderr, "dump %d has no picture without HUD\n", k), 1;
+				const auto vectors = MakeBuffer(static_cast<VkDeviceSize>(gw) * gh * 4);
+				std::memcpy(vectors.data, bytes.data() + static_cast<size_t>(f.j["off"][3]), static_cast<size_t>(gw) * gh * 4);
+				f.hud = {f.real.image, f.hudless.image, vectors.buffer, gw, gh, {f.j["mv_scale"][0], f.j["mv_scale"][1]}};
+			}
 			frames.push_back(f);
 		}
 	}
@@ -541,8 +559,10 @@ int main(int argc, char** argv) {
 	Buffer back = MakeBuffer(static_cast<VkDeviceSize>(w) * h * 4);
 
 	static Side side[2];
-	for (int s = 0; s < 2; s++) side[s].Make(half(s), reads(s), w, h, gw, gh, divisor, format, hdr, depth), side[s].local = local[s];
+	for (int s = 0; s < 2; s++) side[s].Make(half(s), reads(s), w, h, gw, gh, divisor, format, hdr, depth), side[s].local = local[s], side[s].bare = s == 1 && bare_b;
 	const char* label[2] = {of[0].c_str(), of[1].c_str()};
+	std::unique_ptr<HudPut> hud;
+	if (!hud_b.empty()) hud = std::make_unique<HudPut>(instance, phys, dev, w, h, format, hdr);
 
 	// In turns: a run through the frames alone (whole time) and one pass by pass, of each side. The history goes on over the seam between the last
 	// frame and the first; that frame is not counted. The first four runs warm up (FSR leaves optical flow out of its first ten frames).
@@ -562,6 +582,11 @@ int main(int argc, char** argv) {
 				FullBarrier(command);
 				vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, begin);
 				side[s].Run(frames[k], output, side[s].id == 0);
+				if (s == 1 && hud) {
+					FullBarrier(command);
+					hud->Look(command, frames[k].hud, hud_b == "moves" && k > 0);
+					hud->Put(command, frames[k].hud, output.image, 0.5f);
+				}
 				FullBarrier(command);
 				const uint32_t end = used++;
 				vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, queries, end);
@@ -594,6 +619,7 @@ int main(int argc, char** argv) {
 		}
 		if (loop % 20 == 5) std::fprintf(stderr, "clock %s Hz\n", Clock().c_str());
 	}
+	if (hud) std::printf("the HUD step: %s\n", hud->Counted().c_str());
 	std::printf("%-40s %10s %10s %8s   ms, median (p10-p90), n %zu\n", "pass, alone between barriers", label[0], label[1], "change", whole[0].size());
 	double total[2] {};
 	for (const auto& name: order) {

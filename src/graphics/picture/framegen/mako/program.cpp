@@ -51,6 +51,9 @@ public:
 	[[nodiscard]] bool Schedule() override;
 	void               RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) override;
 	void               Submitted(uint64_t tick) override { m_last_tick = std::max(m_last_tick, tick); }
+	void               SetHudMoves(bool on) override { // (it gets no picture without HUD)
+		if (!std::exchange(m_hud_moves, on) && on) std::fprintf(stderr, "[MAKO FG] KYTY_FRAMEGEN_HUD_MOVES: nothing to do: MAKO FG's own program gets no picture without HUD\n");
+	}
 
 	// The program makes the frame halfway only: the rest is not called.
 	[[nodiscard]] bool CanDynamic() const override { return false; }
@@ -71,6 +74,7 @@ private:
 	bool            m_linear    = false;
 	uint64_t        m_output    = 0; // the timeline value of the generated frame asked for last
 	uint64_t        m_last_tick = 0;
+	bool            m_hud_moves = false; // asked for
 	uint64_t        m_generated = 0, m_primed = 0, m_late = 0;
 	int             m_late_now  = 0; // answers since the last generated frame that was answered in time
 	AnswerWaits     m_waits;

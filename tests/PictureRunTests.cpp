@@ -137,6 +137,7 @@ constexpr Run::Emulator kEmulator {
     .sharpen_step        = [] { return g_sharpen.load(); },
     .set_sharpen_step    = [](int step, bool upscaler) { g_sharpen = step, g_filter_sharpens = !upscaler, InTheMiddle(); },
     .mako_variant        = [] { return 0u; },
+    .hud_moves           = [] { return false; },
     .wake_held           = [] {},
     .graphics_waits_for  = [](int) { return false; },
     .lend                = {.give = [](uint64_t, uint64_t) { g_own_there = false; return uint64_t {224} << 20u; }, // (14 of its blocks: PPSA26344's 253 MiB)

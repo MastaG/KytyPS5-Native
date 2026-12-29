@@ -37,7 +37,7 @@ bool ImportedGuides::Import(int fd, uint64_t size) {
 	vk::BufferCreateInfo info {};
 	info.pNext            = &external;
 	info.size             = size;
-	info.usage            = vk::BufferUsageFlagBits::eTransferSrc;
+	info.usage            = vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eStorageBuffer; // (copied from, and hud/ reads the motion vectors as they are)
 	info.sharingMode      = vk::SharingMode::eExclusive;
 	const auto new_buffer = g.device.createBuffer(info);
 	if (new_buffer.result != vk::Result::eSuccess) {
