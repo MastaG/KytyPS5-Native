@@ -5,8 +5,17 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/upscale/fsr31/frameRules.h"
 
+FfxErrorCode GetDeviceCapabilitiesVK(FfxInterface* backendInterface, FfxDeviceCapabilities* deviceCapabilities); // the Vulkan backend's (ffx_vk.cpp), in no header
+
 namespace Picture::Upscale::Fsr31 {
 namespace {
+
+// FidelityFX takes 16-bit shaders where the device has them; whether it is to is for Settings::half_precision to say.
+FfxErrorCode CapabilitiesWithoutHalf(FfxInterface* backend, FfxDeviceCapabilities* out) {
+	const FfxErrorCode error = GetDeviceCapabilitiesVK(backend, out);
+	out->fp16Supported       = false;
+	return error;
+}
 
 double MiB(uint64_t bytes) {
 	return static_cast<double>(bytes) / static_cast<double>(kMiB);
@@ -73,7 +82,10 @@ bool Context::MakeBackend() {
 	}
 	std::memset(scratch_.get(), 0, bytes);
 	ffx_device_ = {device_.Get(), device_.Physical(), device_.Loader()};
-	if (Did(ffxGetInterfaceVK(&backend_, ffxGetDeviceVK(&ffx_device_), scratch_.get(), bytes, FFX_FSR3UPSCALER_CONTEXT_COUNT))) return true;
+	if (Did(ffxGetInterfaceVK(&backend_, ffxGetDeviceVK(&ffx_device_), scratch_.get(), bytes, FFX_FSR3UPSCALER_CONTEXT_COUNT))) {
+		if (!half_) backend_.fpGetDeviceCapabilities = CapabilitiesWithoutHalf;
+		return true;
+	}
 	LogJson("{\"event\":\"fsr3_error\",\"what\":\"ffxGetInterfaceVK\"}");
 	return false;
 }
@@ -92,9 +104,9 @@ bool Context::Create(const Wire::WireLayout& layout) {
 	FfxEffectMemoryUsage memory {};
 	made_ = Did(e);
 	if (made_) ffxFsr3UpscalerContextGetGpuMemoryUsage(&context_, &memory);
-	LogJson("{\"event\":\"fsr3_context\",\"status\":%d,\"version\":\"%d.%d.%d\",\"flags\":\"0x%x\",\"max_render\":[%u,%u],\"output\":[%u,%u],"
+	LogJson("{\"event\":\"fsr3_context\",\"status\":%d,\"version\":\"%d.%d.%d\",\"flags\":\"0x%x\",\"fp16\":%d,\"max_render\":[%u,%u],\"output\":[%u,%u],"
 	        "\"memory_mib\":%.1f,\"aliasable_mib\":%.1f,\"ms\":%.1f}",
-	        static_cast<int>(e), FFX_FSR3UPSCALER_VERSION_MAJOR, FFX_FSR3UPSCALER_VERSION_MINOR, FFX_FSR3UPSCALER_VERSION_PATCH, d.flags,
+	        static_cast<int>(e), FFX_FSR3UPSCALER_VERSION_MAJOR, FFX_FSR3UPSCALER_VERSION_MINOR, FFX_FSR3UPSCALER_VERSION_PATCH, d.flags, half_ ? 1 : 0,
 	        d.maxRenderSize.width, d.maxRenderSize.height, d.maxUpscaleSize.width, d.maxUpscaleSize.height, MiB(memory.totalUsageInBytes),
 	        MiB(memory.aliasableUsageInBytes), (MonoSec() - began) * 1e3);
 	return made_;

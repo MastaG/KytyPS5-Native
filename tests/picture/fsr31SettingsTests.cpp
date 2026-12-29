@@ -19,6 +19,7 @@ Picture::Upscale::Fsr31::Settings With(std::map<std::string, std::string> variab
 PICTURE_TEST(Fsr31Settings) {
 	CHECK(!With({}).graphics_queue && With({}).timing_csv.empty());
 	CHECK(With({{"KYTY_FSR3_QUEUE", "graphics"}}).graphics_queue);
+	CHECK(With({{"KYTY_FSR3_FP16", "1"}}).half_precision && With({}).half_precision && With({{"KYTY_FSR3_FP16", ""}}).half_precision && !With({{"KYTY_FSR3_FP16", "0"}}).half_precision);
 	for (const char* other: {"", "compute", "graphic", "graphics1", "Graphics", "1"}) CHECK(!With({{"KYTY_FSR3_QUEUE", other}}).graphics_queue);
 	const auto csv = With({{"KYTY_FSR3_TIMING_CSV", "/tmp/a.csv"}});
 	CHECK(csv.timing_csv == "/tmp/a.csv" && !csv.graphics_queue && With({{"KYTY_FSR3_TIMING_CSV", ""}}).timing_csv.empty());

@@ -235,6 +235,10 @@ size_t ffxGetScratchMemorySizeVK(VkPhysicalDevice, size_t) {
 FfxDevice ffxGetDeviceVK(VkDeviceContext* device) {
 	return device;
 }
+FfxErrorCode GetDeviceCapabilitiesVK(FfxInterface*, FfxDeviceCapabilities* out) {
+	*out = {};
+	return FFX_OK;
+}
 FfxErrorCode ffxGetInterfaceVK(FfxInterface* backend, FfxDevice device, void* scratch, size_t bytes, size_t) {
 	backend->device = device;
 	CHECK(scratch != nullptr && bytes == g_board->scratch);
