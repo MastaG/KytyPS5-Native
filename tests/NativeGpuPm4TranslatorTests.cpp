@@ -8815,6 +8815,30 @@ void TestPassthroughSpans() {
 		}
 		Check(wb < inv && inv < ib2 && ib2 < pkts.size(), "gate: GL2 written back before it, invalidated after it, before the span");
 	}
+	{
+		// The same buffer without a gate of its own. As a part behind the gate of a part before it, its spans are hashed too, for the next buffer only; and
+		// where spans behind a gate are refused, it is.
+		Pm4Translator t;
+		TestOracle    o;
+		shadowing(t, o);
+		const auto checks = [](const auto& r) {
+			size_t n = 0;
+			for (const auto& seg: r.segments) n += seg.held ? 100u : seg.span_checks.size();
+			return n;
+		};
+		t.SetDirectBehindGate(true);
+		t.SetDirectSpans(spans, writes, waits, regs);
+		const auto behind = t.Translate(stream);
+		t.SetDirectSpans(spans, writes, waits, regs);
+		const auto after = t.Translate(stream);
+		Check(behind.ok && checks(behind) >= 2 && after.ok && checks(after) == 0, "a part behind a gate: its spans are checked when the gate opens");
+		Libs::Graphics::NativeGpu::DirectForms forms;
+		forms.held_spans = false;
+		t.SetDirectForms(forms);
+		t.SetDirectBehindGate(true);
+		t.SetDirectSpans(spans, writes, waits, regs);
+		Check(t.Translate(stream).direct_refused == DirectRefusal::Held, "a part behind a gate: refused where a held segment's spans are");
+	}
 	auto refused = [&](std::vector<DirectSpan> sp, std::vector<DirectWrite> wr, std::vector<DirectWait> wt, std::vector<DirectReg> rg,
 	                   DirectRefusal want, uint64_t unwritable, const char* what, bool display = false, bool after = false) {
 		Pm4Translator t;

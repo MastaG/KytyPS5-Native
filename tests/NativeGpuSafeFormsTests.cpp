@@ -1334,7 +1334,7 @@ void TestPlanParts() {
 		seed = seed * 1664525u + 1013904223u;
 		return (seed >> 8u) % n;
 	};
-	uint32_t parts = 0, jobs = 0, under = 0;
+	uint32_t parts = 0, jobs = 0, under = 0, behind = 0;
 	for (int round = 0; round < 300; round++) {
 		PlanScan   whole;
 		const auto body = [&](uint32_t count, bool calls) {
@@ -1386,6 +1386,8 @@ void TestPlanParts() {
 		bool turned     = false;
 		opt.part        = [&] { return rnd(3) == 0; };
 		if (round % 2 != 0) opt.turn = [&] { return turned = rnd(3) == 0; }; // (a job ends there)
+		opt.turn_gated = round % 4 == 1; // (also behind a gate)
+		bool       gate       = false; // one lies in a part before
 		bool       predicated = false; // whether the packets so far leave a predicate set
 		const auto follow     = [&](const SF::Plan& p) {
 			for (const SF::PlanItem& i: p.items) {
@@ -1428,9 +1430,12 @@ void TestPlanParts() {
 		for (;;) {
 			Check(scan.Result().plan.refuse == want.refuse, "parts: refused as the whole is");
 			add(scan.Result().plan, scan.Result(), &got_items, &got_regs, &got_waits, &got_forms);
+			Check(scan.Result().behind_gate == gate, "parts: one behind a gate says so");
+			behind += gate ? 1u : 0u;
 			for (const SF::PlanItem& i: scan.Result().plan.items) {
-				Check(!more || (i.kind != K::GateWait && i.kind != K::GateLod), "parts: nothing taken behind a gate");
+				gate = gate || i.kind == K::GateWait || i.kind == K::GateLod;
 			}
+			Check(!more || !gate || (opt.turn_gated && turned), "parts: none ends behind a gate but a job, where that is allowed");
 			if (!more) {
 				break;
 			}
@@ -1446,7 +1451,7 @@ void TestPlanParts() {
 		          scan.Result().plan.slot_pushed == want.slot_pushed,
 		      "parts: what they plan is what the whole does");
 	}
-	Check(parts > 300 && jobs > 100, "parts: buffers were taken in parts");
+	Check(parts > 300 && jobs > 100 && behind > 50, "parts: buffers were taken in parts, behind gates too");
 	Check(under == 0, "parts: no job ends under a predicate");
 }
 
