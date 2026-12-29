@@ -4,8 +4,8 @@
 Usage: kytyps5-link.py on | off | list [--decky] [--no-look]
 
 on     writes the switch, the list and the unit (kytylink.service, of the user's systemd), and starts it.
-off    removes the switch first, by which the service knows that it was switched off, then stops it and removes unit and
-       list. What stays is the pairing.
+off    removes the switch first, by which the service knows that it was switched off, then stops it and removes unit,
+       list and the small copies of the titles' pictures. What stays is the pairing.
 list   brings list and unit up to date when KytyLink is on, and starts the service when it is down. Else it removes what an
        "off" that was cut short has left.
 
@@ -27,6 +27,7 @@ import mmap
 import os
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import time
@@ -42,6 +43,7 @@ SHARE = os.path.join(os.environ.get("XDG_DATA_HOME") or os.path.join(HOME, ".loc
 SWITCH = os.path.join(CONFIG, "kytylink")
 FOLDER = os.path.join(CONFIG, "kytylink.d")
 TITLES = os.path.join(FOLDER, "titles.json")
+ART = os.path.join(os.environ.get("XDG_CACHE_HOME") or os.path.join(HOME, ".cache"), "KytyPS5-Native/link-art")  # (link_service/service.cpp)
 UNIT = "kytylink.service"
 UNITS = os.path.join(CONFIG_HOME, "systemd/user")
 UNIT_FILE = os.path.join(UNITS, UNIT)
@@ -190,7 +192,10 @@ def remove_unit():
 def remove_all():
     for path in (TITLES, TITLES + ".new", SWITCH + ".new"):
         remove(path)
-    remove_unit()
+    try:
+        remove_unit()
+    finally:
+        shutil.rmtree(ART, ignore_errors=True)  # after the service, which writes there
 
 
 # --- Steam's shortcuts ------------------------------------------------------------------------------------------------------

@@ -162,6 +162,7 @@ class Service(Case):
             self.assertEqual(os.stat(self.titles_file).st_mtime_ns, before)
             self.put(os.path.join(self.folder, "service.lock"), "")
             self.put(os.path.join(self.folder, "devices"), "KytyLink devices 1\nend\n")
+            self.put(os.path.join(self.home, ".cache/KytyPS5-Native/link-art/MADE00001.jpg"), "")  # the service's copies of the pictures
             self.assertEqual(self.run_it("off"), (0, "KytyLink: off"))
             # The switch goes first: by that the service knows.
             self.assertEqual(self.asked(), ["--user disable --now kytylink.service (switched off)", "--user daemon-reload (switched off)"])

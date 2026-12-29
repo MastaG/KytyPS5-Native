@@ -77,7 +77,7 @@ The menu's row says "Not running" with "Service is gone" for these ten seconds, 
 
 **The titles** are those of `kytylink.d/titles.json`, which the plugin keeps up to date; without it `--kytylink on` is said again when there are others. **Their pictures** are `icon0.png`, `pic0.png` and `pic2.png` of `sce_sys`, from the folder, the archive or the app overlay. `pic2.png` counts as a logo
 when what is in it is one compact block, by the rule that the plugin has for Steam's pictures. They are made small by the processor, one at a time and never while a title runs; the copies are in `~/.cache/KytyPS5-Native/link-art`, 256 MB
-at most. A PNG with more than 3840x2160 pixels, 32 MB or 8 bits for each colour counts as none.
+at most, and go when KytyLink is switched off. A PNG with more than 3840x2160 pixels, 32 MB or 8 bits for each colour counts as none.
 
 **A start** is what the player would do at the TV: the title's Steam entry when Steam is up, else the run script, with the title shown as without Steam. Either runs in a systemd unit of its own. It waits until the title before
 is put away and Steam is back, a minute and a half at most, and the screen that tells of a crash gives way to it. "On the screen" and "In the headset" count for that one start, whatever the title's VR setting says.
