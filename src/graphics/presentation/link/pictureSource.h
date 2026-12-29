@@ -104,7 +104,7 @@ private:
 	Slot*              Take(const KytyLink::PictureWanted& wanted, Graphics::MasterSemaphore& semaphore);
 	void               Begin(vk::CommandBuffer command, Slot& slot);
 	void               Finish(vk::CommandBuffer command, Slot& slot, Graphics::MasterSemaphore& semaphore);
-	void               NotSent(uint64_t number, const char* why) const; // for the frame marks' log (framegen/paceLog.h, X)
+	void               NotSent(uint64_t number, const char* why) const; // for FKAT's lines (framegen/paceLog.h, X)
 	bool               Rest(); // nothing uses the images any more
 	Served             MakeImages(const Kind& kind, std::string& why);
 	void               NoFullColour(const char* why); // for this app: it gets 4:2:0

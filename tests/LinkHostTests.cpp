@@ -18,7 +18,7 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/picture/control/cadenceSwitches.h"
 #include "graphics/presentation/vrr.h"
-#include "graphics/presentation/frameMarks.h"
+#include "graphics/presentation/fkat.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/headset.h"
 #include "graphics/presentation/headsetOverlay.h"
@@ -51,7 +51,7 @@
 #include "session/finder.h"
 #include "session/line.h"
 #include "session/linkService.h"
-#include "session/marksFile.h"
+#include "session/fkatFile.h"
 #include "transport/sleeper.h"
 
 #include <SDL3/SDL.h>
@@ -421,7 +421,7 @@ private:
 	std::thread                       m_thread;
 };
 
-// KYTY_FRAME_MARK's strip as Kyty draws it into each kind of picture, and read again from the pixels: without a stream.
+// KYTY_FKAT's marks as Kyty draws them into each kind of picture, and read again from the pixels: without a stream.
 void Marks(Gpu& gpu) {
 	CommandScheduler  scheduler(*gpu.renderer, gpu.graphics);
 	constexpr uint32_t W = 1920, H = 1080;
@@ -447,9 +447,10 @@ void Marks(Gpu& gpu) {
 		f.source_flags = flags;
 		f.Configure(gpu.graphics, {W, H}, format);
 		CHECK(f.image.usage & vk::ImageUsageFlagBits::eColorAttachment);
-		f.mark       = FrameMarks::OfTitle({W, H});
+		f.mark       = Fkat::OfTitle({W, H});
 		f.mark.shown = 300;
-		const PictureMark made {.frame = f.mark.frame + 1, .before = 1, .phase = 0.5f, .at_us = f.mark.at_us, .shown = 301};
+		const FkatMark made {.frame = f.mark.frame + 1, .before = 1, .phase = 0.5f, .at_us = f.mark.at_us, .shown = 301};
+		std::vector<uint8_t> before;
 		for (const bool generated: {false, true}) { // the second over the first, as over what a generator made of it
 			auto&      command = scheduler.BeginCommand();
 			const auto cmd     = command.Handle();
@@ -459,9 +460,9 @@ void Marks(Gpu& gpu) {
 			f.EnsureView(gpu.graphics);
 			f.Transit(cmd, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
 			if (!generated) {
-				FrameMarks::Draw(cmd, f.view, {{0, 0}, {W, H}}, flags, f.mark, FrameMarks::Part::Ground);
+				Fkat::Draw(cmd, f.view, {{0, 0}, {W, H}}, flags, f.mark, Fkat::Part::Ground);
 			}
-			FrameMarks::Draw(cmd, f.view, {{0, 0}, {W, H}}, flags, generated ? made : f.mark, FrameMarks::Part::Blocks);
+			Fkat::Draw(cmd, f.view, {{0, 0}, {W, H}}, flags, generated ? made : f.mark, Fkat::Part::Blocks);
 			f.Transit(cmd, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
 			vk::BufferImageCopy all {};
 			all.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
@@ -474,13 +475,30 @@ void Marks(Gpu& gpu) {
 				std::memcpy(&one, static_cast<const uint8_t*>(data) + size_t {i} * 4, 4);
 				green.push_back(static_cast<uint8_t>(flags == 0 ? one >> 8u : one >> 12u));
 			}
-			const KytyLink::MarkPlace place {.width = W, .height = H};
-			const auto                s = KytyLink::ReadFrameMark(place, {.bytes = green.data() + place.Whole().x, .stride = W});
-			CHECK(s.what == KytyLink::MarkSeen::What::Mark && s.mark.generated == generated && s.mark.frame == f.mark.frame + (generated ? 1 : 0) && s.mark.before == (generated ? 1 : 0));
+			const KytyLink::FkatPlace place {.width = W, .height = H};
+			const auto                s = KytyLink::ReadFkat(place, {.bytes = green.data() + place.Whole().x, .stride = W});
+			CHECK(s.what == KytyLink::FkatSeen::What::Read && s.mark.generated == generated && s.mark.frame == f.mark.frame + (generated ? 1 : 0) && s.mark.before == (generated ? 1 : 0));
 			CHECK(s.mark.phase == (generated ? 128 : 0) && s.mark.shown == (generated ? 45 : 44) && s.mark.at_us == static_cast<uint32_t>(f.mark.at_us) && s.black < 0.01f);
 			CHECK(std::abs(s.white - (flags == 0 ? 1.0f : 0.579f)) < 0.01f); // 200 nits
-			CHECK(s.bar && std::abs(s.bar_at - KytyLink::MarkBarAt(s.mark.at_us)) < 0.1f);
+			CHECK(s.bar && std::abs(s.bar_at - KytyLink::FkatBarAt(s.mark.at_us)) < 0.1f);
 			CHECK(std::abs(static_cast<int>(green[size_t {200} * W + 900]) - 102) <= 1); // nothing beside it
+			// The bar at the edge, and beside it the stripe in the picture's colour, violet for 300 and cyan for 301.
+			const auto edge   = KytyLink::ReadFkatEdge(place, {.bytes = green.data(), .stride = W}, s);
+			const auto stripe = place.EdgeColour();
+			const auto light  = KytyLink::FkatColour(generated ? 301 : 300)[1];
+			CHECK(edge.what == KytyLink::FkatEdge::What::Whole && edge.read == KytyLink::FKAT_SEGMENTS && edge.parts[0].generated == generated && edge.parts[0].shown == (generated ? 13 : 12));
+			for (const uint32_t y: {2u, H / 2, H - 2}) {
+				const int there = green[size_t {y} * W + stripe.x + stripe.width / 2];
+				CHECK(light == 0.0f ? there == 0 : flags == 0 ? std::abs(there - static_cast<int>(light * 255)) <= 1 : there > 64 && there < 150);
+				CHECK(std::abs(static_cast<int>(green[size_t {y} * W + stripe.x + stripe.width + 2]) - 102) <= 1);
+			}
+			if (generated) { // the lower part of the real one in it: torn, right there
+				std::copy(before.begin() + W * 700, before.end(), green.begin() + W * 700);
+				const auto torn = KytyLink::ReadFkatEdge(place, {.bytes = green.data(), .stride = W}, s);
+				CHECK(torn.what == KytyLink::FkatEdge::What::Torn && torn.count == 2 && torn.parts[0].generated && !torn.parts[1].generated && torn.parts[1].shown == 12);
+				CHECK(std::abs(torn.parts[1].from - 700.0f / H) < 0.022f);
+			}
+			before = green;
 		}
 		gpu.graphics.device.destroyImageView(f.view, nullptr);
 		gpu.graphics.DeleteImage(f.image);
@@ -578,18 +596,20 @@ public:
 		}
 		return false;
 	}
-	// Unpacked, and its strip read (KYTY_FRAME_MARK). Not by the stand-in, which has one pixel of many. One that cannot be unpacked is Broken.
-	KytyLink::MarkSeen Mark(const KytyLink::PictureToShow& p) {
+	// Unpacked, and its marks read (KYTY_FKAT). Not by the stand-in, which has one pixel of many. One that cannot be unpacked is Broken.
+	KytyLink::FkatSeen Mark(const KytyLink::PictureToShow& p, KytyLink::FkatEdge& edge) {
 		facts = p.facts;
-		const KytyLink::MarkPlace place {.width = facts.flat_width, .height = facts.flat_height};
+		const KytyLink::FkatPlace place {.width = facts.flat_width, .height = facts.flat_height};
 		if (m_device == nullptr || !place.Fits()) {
 			return {};
 		}
 		if (!Unpack(p)) {
-			return {.what = KytyLink::MarkSeen::What::Broken};
+			return {.what = KytyLink::FkatSeen::What::Broken};
 		}
 		const size_t one = facts.colour == KytyLink::Colour::Hdr10 ? 2 : 1;
-		return KytyLink::ReadFrameMark(place, {.bytes = m_y.data() + place.Whole().x * one, .stride = facts.coded_width * one, .wide = one == 2});
+		const auto   seen = KytyLink::ReadFkat(place, {.bytes = m_y.data() + place.Whole().x * one, .stride = facts.coded_width * one, .wide = one == 2});
+		edge              = KytyLink::ReadFkatEdge(place, {.bytes = m_y.data(), .stride = facts.coded_width * one, .wide = one == 2}, seen);
+		return seen;
 	}
 	// Unpacked, into a file that every viewer reads.
 	void Save(const KytyLink::PictureToShow& p, const std::string& file) {
@@ -2200,39 +2220,42 @@ private:
 	uint64_t    m_bytes = 0;
 };
 
-// Reads their strips, for the lines of `marks`.
-void ReadKept(App& app, Kept& kept, KytyLink::MarksFile& marks, const std::string& save = {}, uint32_t number = 0) {
-	int        read = 0, count = 0;
+// Reads their marks, for the lines of `marks`.
+void ReadKept(App& app, Kept& kept, KytyLink::FkatFile& marks, const std::string& save = {}, uint32_t number = 0) {
+	int        read = 0, count = 0, edges = 0, torn = 0;
 	const auto from = NowUs();
 	kept.Each([&](const KytyLink::PictureToShow& p) {
-		const auto seen = app.Mark(p);
-		marks.Mark(p.number, seen);
-		read += seen.what == KytyLink::MarkSeen::What::Mark ? 1 : 0;
+		KytyLink::FkatEdge edge;
+		const auto         seen = app.Mark(p, edge);
+		marks.Mark(p.number, seen, edge);
+		torn += edge.what == KytyLink::FkatEdge::What::Torn ? 1 : 0;
+		edges += edge.what == KytyLink::FkatEdge::What::Torn || edge.what == KytyLink::FkatEdge::What::Whole ? 1 : 0;
+		read += seen.what == KytyLink::FkatSeen::What::Read ? 1 : 0;
 		count++;
-		if (p.number == number && seen.what == KytyLink::MarkSeen::What::Mark) {
+		if (p.number == number && seen.what == KytyLink::FkatSeen::What::Read) {
 			app.Save(p, save);
 		}
 	});
-	std::printf("strips: %d read of %d pictures, in %.1f s\n", read, count, static_cast<double>(NowUs() - from) * 1e-6);
+	std::printf("strips: %d read of %d pictures, bars at the edge: %d, torn: %d, in %.1f s\n", read, count, edges, torn, static_cast<double>(NowUs() - from) * 1e-6);
 }
 
-// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr] [marks] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
+// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr] [fkat] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
 // second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little, and that sees the eyes look
 // straight ahead; "eyes-without-gaze": one without an eye tracker. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR; "rate": which has so many
-// refreshes a second, 60 if it is not said; "kbit": the player wants no more a second. "marks": for a title with KYTY_FRAME_MARK=1, FOLDER/marks.txt as the app writes it with --marks
-// (session/marksFile.h): the pictures are kept in FOLDER until the time is over, and their strips read then. Each line says what came.
+// refreshes a second, 60 if it is not said; "kbit": the player wants no more a second. "fkat": for a title with KYTY_FKAT=1, FOLDER/fkat.txt as the app writes it with --fkat
+// (session/fkatFile.h): the pictures are kept in FOLDER until the time is over, and their marks read then. Each line says what came.
 struct WatchWish {
-	bool     eyes = false, gaze = false, full = false, hdr = false, marks = false;
+	bool     eyes = false, gaze = false, full = false, hdr = false, fkat = false;
 	uint32_t rate = 60, width = 1920, height = 1080, kbit = 0;
 };
 int Watch(int seconds, const std::string& folder, int every, const WatchWish& wish) {
 	const bool eyes = wish.eyes, gaze = wish.gaze;
 	App        app;
 	app.can = {.width = eyes ? 0u : wish.width, .height = eyes ? 0u : wish.height, .rate = wish.rate * 1000, .hdr = wish.hdr, .full_colour = wish.full, .two_eyes = eyes, .ceiling_kbit = wish.kbit}; // (a headset takes the title's own size)
-	const std::unique_ptr<std::FILE, int (*)(std::FILE*)> marks_to {wish.marks ? std::fopen((folder + "/marks.txt").c_str(), "wb") : nullptr, [](std::FILE* f) { return f != nullptr ? std::fclose(f) : 0; }};
-	KytyLink::MarksFile                                   marks(marks_to.get());
+	const std::unique_ptr<std::FILE, int (*)(std::FILE*)> marks_to {wish.fkat ? std::fopen((folder + "/fkat.txt").c_str(), "wb") : nullptr, [](std::FILE* f) { return f != nullptr ? std::fclose(f) : 0; }};
+	KytyLink::FkatFile                                   marks(marks_to.get());
 	std::optional<Kept>                                   kept;
-	if (wish.marks) {
+	if (wish.fkat) {
 		CHECK(marks.Is());
 		kept.emplace(folder + "/pictures.bin");
 	}
@@ -2393,14 +2416,14 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 	return all != 0 ? 0 : 1;
 }
 
-// "link_host_tests read FOLDER [NUMBER]": the strips once more, of the pictures that a watch which ended early has left there; FOLDER/strips.txt is to be put behind its marks.txt. NUMBER: that picture
+// "link_host_tests read FOLDER [NUMBER]": the marks once more, of the pictures that a watch which ended early has left there; FOLDER/strips.txt is to be put behind its fkat.txt. NUMBER: that picture
 // goes to FOLDER/picture.ppm.
 int ReadAgain(const std::string& folder, uint32_t number) {
 	App        app;
 	Kept       kept(folder + "/pictures.bin", false);
 	std::FILE* to = std::fopen((folder + "/strips.txt").c_str(), "wb");
 	CHECK(to != nullptr);
-	KytyLink::MarksFile marks(to);
+	KytyLink::FkatFile marks(to);
 	ReadKept(app, kept, marks, folder + "/picture.ppm", number);
 	return std::fclose(to);
 }
@@ -2423,7 +2446,7 @@ int main(int argc, char** argv) {
 	}
 	if (argc > 3 && std::strcmp(argv[1], "watch") == 0) {
 		const auto has = [&](std::string_view word) { return argc > 5 && std::find(argv + 5, argv + argc, word) != argv + argc; };
-		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .full = has("full"), .hdr = has("hdr"), .marks = has("marks")};
+		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat")};
 		for (int i = 5; i < argc; i++) {
 			(void)(std::sscanf(argv[i], "rate=%u", &wish.rate) + std::sscanf(argv[i], "kbit=%u", &wish.kbit) + std::sscanf(argv[i], "size=%ux%u", &wish.width, &wish.height));
 		}
@@ -2440,8 +2463,8 @@ int main(int argc, char** argv) {
 	setenv("KYTY_KYTYLINK_PORT", std::to_string(FreePort()).c_str(), 1);
 	setenv("KYTY_KYTYLINK_TELLS_AT", ("127.0.0.1:" + std::to_string(FreePort())).c_str(), 1);
 	setenv("XDG_CONFIG_HOME", config.c_str(), 1);
-	setenv("KYTY_FRAME_MARK", "1", 1);
-	setenv("KYTY_FRAMEGEN_PACE_LOG", (config / "marks.txt").c_str(), 1);
+	setenv("KYTY_FKAT", "1", 1);
+	setenv("KYTY_FRAMEGEN_PACE_LOG", (config / "fkat.txt").c_str(), 1);
 	std::filesystem::create_directories(Link::Asked().folder);
 	std::filesystem::permissions(Link::Asked().folder, std::filesystem::perms::owner_all);
 	const auto secret = std::filesystem::path(Link::Asked().folder) / "secret"; // (the other way in, for the tests that are not about who may)
@@ -2481,12 +2504,12 @@ int main(int argc, char** argv) {
 	InTheHeadset(gpu);
 	ThePads(gpu);
 	EndWithoutTheGpu(gpu);
-	{ // the lines of KYTY_FRAME_MARK for all of these: what was taken was coded and given to be sent, or it is said why not
+	{ // the lines of KYTY_FKAT for all of these: what was taken was coded and given to be sent, or it is said why not
 		Picture::FrameGen::PaceLog& log = Picture::Control::ThePaceLog();
 		for (int i = 0; i < 300; i++) {
 			log.Words('Z', "0"); // (so that all is on the disk)
 		}
-		std::ifstream                file(config / "marks.txt");
+		std::ifstream                file(config / "fkat.txt");
 		std::map<std::string, int>   count;
 		std::set<std::string>        taken, over;
 		for (std::string line; std::getline(file, line);) {

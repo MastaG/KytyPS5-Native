@@ -12,9 +12,9 @@
 //  T <t>, C <vblanks> <kind>   the dynamic cadence, per vblank: its time, then the content time shown (0 a real frame, 1 a generated one, 2
 //          nothing new). Even motion is C rising by 1 per vblank.
 //
-// With KYTY_FRAME_MARK=1 (presentation/frameMarks.h) the file is there without the switch above, beside the title's log, and has these too, with or without frame generation, each with
+// With KYTY_FKAT=1 (presentation/fkat.h) the file is there without the switch above, beside the title's log, and has these too, with or without frame generation, each with
 // the time that it was written. ID stands for one picture that is put up:
-//  N <t> ID real|made FRAME BEFORE PHASE SHOWN FLIP   a picture is drawn to be put up: PictureMark. FLIP: PictureMark::at_us, in seconds
+//  N <t> ID real|made FRAME BEFORE PHASE SHOWN FLIP   a picture is drawn to be put up: FkatMark. FLIP: FkatMark::at_us, in seconds
 //  V <t> ID                         it was handed to the display (the call returned); again when it was drawn once more
 //  S <t> ID NUMBER taken            KytyLink takes it for the app, as its picture NUMBER (PictureFacts::frame)
 //  S <t> ID 0 spare|left-out|nobody|no-image   it does not: the app shows fewer; the network is busy, or there is no memory; no app; the coder has all images
@@ -33,7 +33,7 @@ namespace Picture::FrameGen {
 
 class PaceLog { // any thread
 public:
-	static constexpr uint64_t kLines = 400000, kMarkedLines = 2000000; // at most; the second with frame marks: an hour of 120 pictures a second
+	static constexpr uint64_t kLines = 400000, kFkatLines = 2000000; // at most; the second with FKAT: an hour of 120 pictures a second
 	static constexpr double   kFlushSec = 0.2; // so much of it at most is lost when the process ends without a word
 
 	explicit PaceLog(std::string path, uint64_t most = kLines): most_(most), path_(std::move(path)) {} // empty: off

@@ -205,7 +205,7 @@ PICTURE_TEST(PaceLogLines) {
 	CHECK(lines() == PaceLog::kLines); // and there is no other
 	std::filesystem::remove(path);
 	{
-		PaceLog few(path, 3); // from several threads (frame marks)
+		PaceLog few(path, 3); // from several threads (FKAT)
 		few.Words('N', "%d real %s", 7, "x");
 		std::thread other([&few] { few.Words('V', "%d", 7); });
 		other.join();
@@ -261,12 +261,12 @@ Picture::Control::PaceVariables    Pace(std::map<std::string, std::string> env) 
 }
 } // namespace
 
-PICTURE_TEST(FrameMarkSwitch) {
-	CHECK(!Pace({}).marks && !Pace({{"KYTY_FRAME_MARK", "0"}}).marks && !Pace({{"KYTY_FRAME_MARK", ""}}).marks && Pace({{"KYTY_FRAME_MARK", "1"}}).marks);
-	const std::string log = std::filesystem::temp_directory_path() / ("kyty-marks-" + std::to_string(::getpid()) + ".log");
-	CHECK(Picture::Control::MarksFileBeside(log).empty() && Picture::Control::MarksFileBeside("").empty() && Picture::Control::MarksFileBeside("/dev/null").empty() && Picture::Control::MarksFileBeside("pipe:[12]").empty());
+PICTURE_TEST(FkatSwitch) {
+	CHECK(!Pace({}).fkat && !Pace({{"KYTY_FKAT", "0"}}).fkat && !Pace({{"KYTY_FKAT", ""}}).fkat && Pace({{"KYTY_FKAT", "1"}}).fkat);
+	const std::string log = std::filesystem::temp_directory_path() / ("kyty-fkat-" + std::to_string(::getpid()) + ".log");
+	CHECK(Picture::Control::FkatFileBeside(log).empty() && Picture::Control::FkatFileBeside("").empty() && Picture::Control::FkatFileBeside("/dev/null").empty() && Picture::Control::FkatFileBeside("pipe:[12]").empty());
 	std::ofstream(log) << "x";
-	CHECK(Picture::Control::MarksFileBeside(log) == log.substr(0, log.size() - 4) + ".marks.txt");
+	CHECK(Picture::Control::FkatFileBeside(log) == log.substr(0, log.size() - 4) + ".fkat.txt");
 	std::filesystem::remove(log);
 }
 
@@ -296,7 +296,7 @@ PICTURE_TEST(PaceSwitches) {
 			CHECK(on("") && on("1") && !on("0") && !on("off"));
 		}
 		CHECK(is("PACE_LOG", "/a").log_file == "/a" && is("PACE_LOG", "/a").settings == PaceSettings {});
-		CHECK(!is("PACE_LOG", "/a").marks);
+		CHECK(!is("PACE_LOG", "/a").fkat);
 		const auto both = Pace({{"KYTY_FRAMEGEN_PACE", "1"}, {"KYTY_MAKO_FG_PACE", "0"}});
 		CHECK(both.settings.mode == PaceMode::Halfway && both.former.empty());
 		CHECK(Pace({{other + "PACE", ""}, {begins + "PACE", "0"}}).settings.mode == PaceMode::Off); // an empty one is not set

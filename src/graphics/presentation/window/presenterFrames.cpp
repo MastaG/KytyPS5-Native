@@ -220,7 +220,7 @@ void Presenter::Frame::Configure(GraphicContext& graphics, vk::Extent2D extent, 
 	if (storage) {
 		create.usage |= vk::ImageUsageFlagBits::eStorage;
 	}
-	if (FrameMarks::On()) {
+	if (Fkat::On()) {
 		create.usage |= vk::ImageUsageFlagBits::eColorAttachment;
 	}
 	create.sharingMode = vk::SharingMode::eExclusive;
