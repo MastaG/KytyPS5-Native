@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string_view>
 
@@ -48,6 +49,15 @@ public:
 
 	[[nodiscard]] bool PrepareFrame(vk::Extent2D extent, vk::Format format, uint32_t image_count);
 	void               Record(vk::CommandBuffer command, vk::ImageView target);
+	// The frame's contents where they are a small panel (at most an eighth of the display), else none: where they lie, and what they are as one number.
+	struct PanelFrame {
+		vk::Rect2D rect;
+		uint64_t   key = 0;
+	};
+	[[nodiscard]] std::optional<PanelFrame> PanelOf(vk::Extent2D display) const;
+	// In place of Record: that part alone, over nothing, into the corner of an image of its own, SHADER_READ_ONLY_OPTIMAL afterwards. In R16G16B16A16 for an
+	// HDR10 display, in its encoding.
+	void RecordPanel(vk::CommandBuffer command, vk::Image image, vk::ImageView view, const vk::Rect2D& rect, vk::Extent2D size, vk::Format format);
 	// After Record, outside of rendering: the same frame again, without what lies behind the menu, into the headset's
 	// picture. False when none is due or nothing changed; else the caller hands over the tick of its submission.
 	[[nodiscard]] bool RecordForHeadset(vk::CommandBuffer command, Vr::HeadsetOverlay& headset);

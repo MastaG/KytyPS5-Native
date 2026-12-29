@@ -105,7 +105,9 @@ public:
 	void     RecordPresentCommands(CommandBuffer& command, Presenter::Frame* source,
 	                               const Presenter::Layer& overlay, bool draw_system_overlay);
 	// The picture alone, by a compute pass; for the presenter's own queue. TakesPass: whether the display's images can be written so.
-	void RecordPresentPass(CommandBuffer& command, Presenter::Frame& source);
+	void RecordPresentPass(CommandBuffer& command, Presenter::Frame& source, const std::optional<OverlayPanel::Shown>& panel);
+	[[nodiscard]] SystemOverlay* Overlay() noexcept { return m_system_overlay.get(); }
+	[[nodiscard]] vk::Extent2D   Extent() const noexcept { return m_extent; }
 	[[nodiscard]] bool TakesPass() const noexcept { return m_storage; }
 	// `again`: the image already carries a submitted pass (drawn ahead, then its layers changed), which this one
 	// follows and replaces.
@@ -276,6 +278,7 @@ struct Presenter::Impl {
 	// KYTY_FKAT: which picture it is, into the frame itself, when it is first drawn to be put up, for the display or KytyLink's app: they are drawn in the order in which they are shown.
 	void     PutMark(CommandBuffer& command, Frame& frame);
 	uint64_t marks = 0; // so many were
+	std::unique_ptr<OverlayPanel> panel; // KYTY_PRESENT_QUEUE: the performance overlay
 	uint64_t pass_pictures = 0, drawn_pictures = 0; // pictures by the compute pass (KYTY_PRESENT_QUEUE), and drawn
 	void     NotePresented(const Frame* main); // (diagnostic, KYTY_PRESENT_SIG)
 
@@ -1011,14 +1014,14 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 	}
 }
 
-void Swapchain::RecordPresentPass(CommandBuffer& command, Presenter::Frame& source) {
+void Swapchain::RecordPresentPass(CommandBuffer& command, Presenter::Frame& source, const std::optional<OverlayPanel::Shown>& panel) {
 	if (m_present_pass == nullptr) m_present_pass = std::make_unique<PresentPass>(m_window.graphic_ctx);
 	source.EnsureView(m_window.graphic_ctx);
 	source.Transit(command.Handle(), vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	const auto rect = Config::StretchEnabled() ? vk::Rect2D {{0, 0}, m_extent} : FitAspect(source.image.extent, m_extent);
 	// As RecordPresentCommands and DrawLayer have it: a picture that needs no conversion is shown as it is.
 	const uint32_t flags = VideoOutSourceNeedsDraw(source.source_flags, m_hdr_active) ? (m_hdr_active ? 2u : 0u) | source.source_flags | 16u | HdrToSdrFlag() : 16u;
-	m_present_pass->Record(command.Handle(), source.view, m_images[m_image_index], m_image_views[m_image_index], m_extent, rect, flags);
+	m_present_pass->Record(command.Handle(), source.view, m_images[m_image_index], m_image_views[m_image_index], m_extent, rect, flags, panel);
 }
 
 uint64_t Swapchain::Submit(CommandScheduler& scheduler, bool again) {
@@ -2503,8 +2506,17 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 		return overlay_wanted && swapchain.PrepareSystemOverlay();
 	}();
 	// On the presenter's own queue a picture alone is a compute pass. What is drawn over it or from it takes the way over the graphics queue.
-	const bool pass    = present_scheduler.OwnQueue() && main != nullptr && swapchain.TakesPass() && !draw_system_overlay && layers[1].frame == nullptr &&
-	                     !PostFx::Active() && !Fkat::On() && !Link::TakesScreen();
+	bool pass = present_scheduler.OwnQueue() && main != nullptr && swapchain.TakesPass() && layers[1].frame == nullptr && !PostFx::Active() && !Fkat::On() &&
+	            !Link::TakesScreen();
+	std::optional<OverlayPanel::Shown> shown;
+	if (pass && draw_system_overlay) { // (the performance overlay alone; a menu, a notice or a headset's overlay is drawn)
+		pass = !GetSystemOverlayVisualState().active && Vr::OverlayElsewhere() == nullptr;
+		if (pass) {
+			if (panel == nullptr) panel = std::make_unique<OverlayPanel>(renderer, window.graphic_ctx);
+			pass = panel->Draw(*swapchain.Overlay(), present_scheduler, swapchain.Extent(), swapchain.HdrActive());
+		}
+		if (pass) shown = panel->Newest();
+	}
 	auto&      command = present_scheduler.BeginCommand(!pass);
 	(pass ? pass_pictures : drawn_pictures)++;
 	if (present_scheduler.OwnQueue() && (pass_pictures + drawn_pictures) % 3600 == 0) {
@@ -2521,15 +2533,16 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 		             what == DrawnFor::FrameGenAhead ? Link::Comes::Later : generates ? Link::Comes::Next : Link::Comes::Once);
 	}
 	if (pass) {
-		swapchain.RecordPresentPass(command, *main);
+		swapchain.RecordPresentPass(command, *main, shown);
 	} else {
 		swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
 	}
-	const auto headset     = draw_system_overlay ? Vr::OverlayElsewhere() : nullptr;
+	const auto headset     = draw_system_overlay && !pass ? Vr::OverlayElsewhere() : nullptr;
 	const bool for_headset = headset != nullptr && swapchain.RecordHeadsetOverlay(command, *headset);
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 2);
 	NativeGpu::ShadowYieldGfxRing();
 	const uint64_t tick = swapchain.Submit(present_scheduler, again);
+	if (shown) panel->Used(*shown, tick);
 	if (for_headset) {
 		headset->Submitted(present_scheduler.GetMasterSemaphore(), tick);
 	}

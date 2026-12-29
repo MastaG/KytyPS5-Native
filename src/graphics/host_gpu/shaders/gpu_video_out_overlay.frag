@@ -49,6 +49,7 @@ void main() {
 
 #ifdef PRESENT_PASS
 layout(binding = 1) uniform writeonly image2D target;
+layout(binding = 2) uniform sampler2D panel; // laid over it: premultiplied, in the target's encoding
 #else
 layout(location = 0) in vec2 uv;
 #endif
@@ -63,6 +64,7 @@ layout(push_constant) uniform AlphaControl {
 #endif
 #ifdef PRESENT_PASS
 	int left, top, width, height; // where the picture lies in the target
+	int panel_left, panel_top, panel_width, panel_height; // and the panel; no width: there is none
 #endif
 };
 #ifndef LINK_PICTURE
@@ -157,6 +159,11 @@ void main() {
 	if (all(greaterThanEqual(in_picture, ivec2(0))) && all(lessThan(in_picture, ivec2(width, height)))) {
 		uv = (vec2(in_picture) + 0.5) / vec2(width, height);
 		Colour();
+	}
+	const ivec2 in_panel = at - ivec2(panel_left, panel_top);
+	if (all(greaterThanEqual(in_panel, ivec2(0))) && all(lessThan(in_panel, ivec2(panel_width, panel_height)))) {
+		const vec4 over = texelFetch(panel, in_panel, 0);
+		color = over + color * (1.0 - over.a);
 	}
 	imageStore(target, at, color);
 }
