@@ -327,9 +327,10 @@ LANGUAGE_DEFAULT = os.path.join(CONFIG_DIR, "language-default")
 # "VR headset" row writes it too.
 VR_DIR = os.path.join(CONFIG_DIR, "vr")
 VR_MODES = ("off", "automatic")
-# KytyLink, for the whole system: "network", or no file for off. Until there is a service each game listens itself (the
-# wrapper's KYTY_KYTYLINK=1). "on" is this plugin's word of before, when it meant a link at 127.0.0.1 alone: off, for the
-# wrapper as well.
+# KytyLink, for the whole system: "network", or no file for off. "on" is this plugin's word of before, when it meant a link at
+# 127.0.0.1 alone: off, for the wrapper as well. The switch, the service that has the door while no game runs (a unit of the
+# player's systemd) and the list of titles that it shows belong to kytyps5-link.py beside the Kyty in use, which runs as the
+# player: root writes nothing of it. A Kyty without that program has no service: each of its games listens itself.
 KYTYLINK = os.path.join(CONFIG_DIR, "kytylink")
 KYTYLINK_LIBRARY = "libpyrowave-shared.so.1"  # the codec of its pictures, not in every Kyty (docs/VR.md)
 KYTYLINK_MARK = b"KytyLink: ready at "  # in the log of a Kyty that is built with it (link/host.cpp)
@@ -342,6 +343,15 @@ LINK_MOST = 64  # so many devices have room there
 LINK_NEW = "new-devices"  # the file that says whether new devices may ask for a code (link/pairing.cpp): "allowed" or "blocked". None: allowed
 LINK_FIRST = 1733011200  # December 2024, long before anybody was paired: a time before that is of a clock that was wrong (KytyLink's session/calendar.cpp)
 LINK_ANSWER = re.compile(r"(-|[0-9a-f]{64}) ([01]) (-?\d{1,9}) (.*)")  # a device in Kyty's answer: id, connected, days, name
+LINK_CODE = re.compile(r"\d{6}")
+LINK_SCRIPT = "kytyps5-link.py"
+LINK_UNIT = os.path.join(HOME, ".config/systemd/user/kytylink.service")
+LINK_TITLES = os.path.join(LINK_DIR, "titles.json")
+LINK_LOOKS_S = 10  # so often it is looked whether the list has to be written again
+LINK_LOOKS_MOST_S = 300  # and when that fails, ever later, so often at least
+LINK_ANSWERS_S = 5  # so soon a service that was just started answers
+LINK_WAITS_S = 5  # so long the front end's question for the code waits for something new
+LINK_LEAVES_S = 2  # so long after its last one it is still taken to be there
 LINK_DEVICE = re.compile(r"([0-9a-f]{64}) (\d{1,19}) (\d{1,19}) (.*)", re.DOTALL)  # key, paired, last there (seconds since 1970), name
 # The in-game menu's choices, ~/.config/KytyPS5-Native/menu/<title id>: KYTY_UPSCALER, KYTY_FRAMEGEN and
 # KYTY_FLIP_RATE lines Kyty writes when they are switched on its Upscaling page; the launch wrapper reads
@@ -666,9 +676,9 @@ def _image_plan(tid):
     # The plan is of the game that runs now: written since that Kyty began. What it says of a pause is true then, and over when no game runs.
     running = False
     if plan is not None:
-        rc, pid = _run("pgrep", "-o", "-x", "kyty_emulator")[:2]
-        if rc == 0 and pid.strip():
-            rc, seconds = _run("ps", "-o", "etimes=", "-p", pid.split()[0])[:2]
+        pids = _game_pids()
+        if pids:
+            rc, seconds = _run("ps", "-o", "etimes=", "-p", str(pids[0]))[:2]
             if rc == 0 and seconds.strip().isdigit():
                 running = mtime(os.path.join(PLAN_DIR, tid + ".json")) >= time.time() - int(seconds) - 1
     return {"plan": plan, "running": running, "values": values, "env_sets": {k: env[k] for k in IMAGE_KEYS if k in env and _env_pinned(env, k)},
@@ -1108,12 +1118,10 @@ def _hlx_dlss_start(popen=None):
     uid, gid = _ids()
     _mkdir_user(os.path.dirname(HLX_DLSS_LOG))
     _write_file(HLX_DLSS_STATUS, "title=HLX DLSS\nstate=running\npercent=-1\ntext=Starting...\nnote=\n")
-    env = {"HOME": HOME, "USER": USER, "LOGNAME": USER, "PATH": "/usr/local/bin:/usr/bin:/bin",
-           "XDG_RUNTIME_DIR": "/run/user/%d" % uid, "LANG": os.environ.get("LANG", "C.UTF-8")}
     log = open(HLX_DLSS_LOG, "a")
     try:
         (popen or subprocess.Popen)(["nice", "-n", "19", _hlx_dlss_script(), "--auto", "--status", HLX_DLSS_STATUS],
-                                    cwd=HOME, env=env, user=uid, group=gid, extra_groups=[], start_new_session=True,
+                                    cwd=HOME, env=_user_env(), user=uid, group=gid, extra_groups=[], start_new_session=True,
                                     stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     finally:
         log.close()
@@ -1511,8 +1519,29 @@ def _emulator():
     return _kyty()["emulator"]
 
 
+# What the same program does without a game: KytyLink's service, which is there all the time, and the questions of this plugin and kytyps5-link.py.
+KYTY_NO_GAME = (b"--link-service", b"--zar-cat", b"--supports-vr")
+
+
+def _game_pids():
+    """The processes of the Kyty that runs a game, the oldest first."""
+    found = []
+    for pid in map(int, filter(str.isdigit, os.listdir(PROC))):
+        try:
+            with open(os.path.join(PROC, str(pid), "comm"), "rb") as f:
+                if f.read() != b"kyty_emulator\n":
+                    continue
+            with open(os.path.join(PROC, str(pid), "cmdline"), "rb") as f:
+                words = f.read().split(b"\0")
+        except OSError:  # it has just ended
+            continue
+        if len(words) < 2 or words[1] not in KYTY_NO_GAME:
+            found.append(pid)
+    return sorted(found)
+
+
 def _game_running():
-    return _run("pgrep", "-x", "kyty_emulator")[0] == 0
+    return bool(_game_pids())
 
 
 def _channel():
@@ -2328,9 +2357,9 @@ class _LinkError(Exception):
     """Why something about the paired devices was not done, for the player."""
 
 
-def _link_ask(question):
-    """What the running Kyty answers; None when there is none with KytyLink on. The plugin is root and the folder the user's: it speaks to a socket
-    that lies there, and follows no link to another one."""
+def _link_connect():
+    """A connection to the Kyty that has the pairing, its service or a running game; None when there is none. The plugin is root and the folder the
+    user's: it speaks to a socket that lies there, and follows no link to another one."""
     folder = _link_folder()
     if folder is None:
         return None
@@ -2340,26 +2369,30 @@ def _link_ask(question):
         return None
     finally:
         os.close(folder)
-    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as s:
-        s.settimeout(3)
-        try:
-            if not stat.S_ISSOCK(os.fstat(at).st_mode):
-                raise _LinkError("kytylink.d/control is not Kyty's")
-            s.connect("/proc/self/fd/%d" % at)  # (the one that was looked at, whatever lies there by now)
-        except (FileNotFoundError, ConnectionRefusedError):
-            return None
-        finally:
-            os.close(at)
-        try:
-            s.send(question.encode())
-            text = s.recv(1 << 16).decode("utf-8", errors="replace")
-        except OSError:
-            text = ""
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    s.settimeout(3)
+    try:
+        if not stat.S_ISSOCK(os.fstat(at).st_mode):
+            raise _LinkError("kytylink.d/control is not Kyty's")
+        s.connect("/proc/self/fd/%d" % at)  # (the one that was looked at, whatever lies there by now)
+    except (FileNotFoundError, ConnectionRefusedError):
+        s.close()
+        return None
+    except BaseException:
+        s.close()
+        raise
+    finally:
+        os.close(at)
+    return s
+
+
+def _link_answer(text):
+    """What Kyty has said. What is not understood is left out: a game that was started before the plugin came is another Kyty."""
     lines = text.split("\n")
     if lines[0] != LINK_HEAD or lines[-2:] != ["end", ""]:
         raise _LinkError("Kyty does not answer")
-    # What is not understood is left out: a game that was started before the plugin came is another Kyty.
-    out = {"ok": True, "running": True, "may": None, "asks": None, "devices": [], "saved": True}
+    out = {"ok": True, "running": True, "may": None, "asks": None, "code": None, "devices": [], "saved": True}
+    watch_only = set()
     for line in lines[1:-2]:
         word, _, rest = line.partition(" ")
         if word == "error":
@@ -2368,12 +2401,32 @@ def _link_ask(question):
             out["may"] = rest
         elif word == "asks":
             out["asks"] = rest
+        elif word == "code" and LINK_CODE.fullmatch(rest):
+            out["code"] = rest
+        elif word == "watch-only":
+            watch_only.add(rest)
         elif word == "not-saved":
             out["saved"] = False
         elif word == "device" and (found := LINK_ANSWER.fullmatch(rest)):
             key, connected, days, name = found.groups()
             out["devices"].append({"id": "" if key == "-" else key, "name": name, "connected": connected == "1", "days": int(days)})
+    for d in out["devices"]:
+        d["starts"] = d["id"] not in watch_only
     return out
+
+
+def _link_ask(question):
+    """What Kyty answers; None when there is none with KytyLink on."""
+    s = _link_connect()
+    if s is None:
+        return None
+    with s:
+        try:
+            s.send(question.encode())
+            text = s.recv(1 << 16).decode("utf-8", errors="replace")
+        except OSError:
+            text = ""
+    return _link_answer(text)
 
 
 def _link_days(then):
@@ -2458,7 +2511,7 @@ def _link_write(folder, name, text):
 
 def _link_state():
     """Who is paired and whether new devices may ask: from the running Kyty, else from the file."""
-    out = {"ok": True, "running": False, "may": None, "asks": None, "devices": [], "saved": True}
+    out = {"ok": True, "running": False, "may": None, "asks": None, "code": None, "devices": [], "saved": True}
     try:
         now = _link_ask("list")
         if now:
@@ -2470,7 +2523,7 @@ def _link_state():
         try:
             out["may"] = _link_new(folder)
             for key, _, seen, name in sorted(_link_read(folder), key=lambda d: d[3]):
-                out["devices"].append({"id": key, "name": name, "connected": False, "days": _link_days(int(seen))})
+                out["devices"].append({"id": key, "name": name, "connected": False, "days": _link_days(int(seen)), "starts": None})
             if len(out["devices"]) >= LINK_MOST:
                 out["may"] = "full"
         finally:
@@ -2524,6 +2577,216 @@ def _link_allow(on):
         decky.logger.error("kytylink: new devices were to be %s: %s", word, e)
         raise _LinkError("Cannot be saved") from None
     return _link_state()
+
+
+def _link_starts(key, on):
+    """Whether this device may start and close games. Only Kyty changes that."""
+    if not re.fullmatch("[0-9a-f]{64}", key):
+        raise _LinkError("not a device")
+    return _link_ask("starts %s %s" % (key, "allowed" if on else "blocked"))
+
+
+class _LinkWatch:
+    """Who asks for a code, said at once: a connection to Kyty with "watch". Whoever has one promises that the player sees the code, and without anybody
+    Kyty lets no new device ask. So it is there only while Steam's side of the plugin asks for news, which it does all the time: with Steam gone nobody
+    would show it. The code is in no log."""
+
+    def __init__(self):
+        self.number = 1  # of what is known, another one at each change
+        self.asks = self.code = self.may = None
+        self.blocked = False  # new devices were blocked, and not from here: still to be said
+        self.waiting = 0
+        self.left = 0.0
+        self.why = ""
+        self.task = None
+        self.news = asyncio.Event()
+
+    def _set(self, now):
+        asks, code = (now["asks"], now["code"]) if now else (None, None)
+        if now and now["may"]:
+            blocked = now["may"] == "blocked" and self.may not in (None, "blocked")
+            self.may = now["may"]
+        else:
+            blocked = False
+        if (asks, code) != (self.asks, self.code) or blocked:
+            self.asks, self.code, self.blocked = asks, code, self.blocked or blocked
+            self.number += 1
+            self.news.set()
+
+    async def next(self, seen):
+        """For the front end: what there is, as soon as it is another than that with the number `seen`, else after a while."""
+        self.waiting += 1
+        try:
+            if self.task is None or self.task.done():
+                self.task = asyncio.get_running_loop().create_task(self._watch())
+            if seen == self.number:
+                self.news.clear()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self.news.wait(), LINK_WAITS_S)
+        finally:
+            self.waiting -= 1
+            self.left = time.monotonic()
+        blocked, self.blocked = self.blocked, False
+        return {"number": self.number, "asks": self.asks, "code": self.code, "blocked": blocked}
+
+    def _wanted(self):
+        return (self.waiting > 0 or time.monotonic() - self.left < LINK_LEAVES_S) and _kytylink_on()
+
+    async def _watch(self):
+        while self._wanted():
+            again = 1
+            try:
+                s = await asyncio.to_thread(_link_connect)
+                if s is not None:
+                    with s:
+                        await self._listen(s)
+                    self.why = ""
+            except (_LinkError, OSError) as e:
+                if isinstance(e, _LinkError):  # a game that was started before "watch" was there, for instance
+                    again = 10
+                if str(e) != self.why:  # (once, and not every ten seconds)
+                    self.why = str(e)
+                    decky.logger.error("kytylink: no codes: %s", e)
+            finally:
+                self._set(None)
+            until = time.monotonic() + again
+            while self._wanted() and time.monotonic() < until:
+                await asyncio.sleep(0.5)
+
+    async def _listen(self, s):
+        s.setblocking(False)
+        loop = asyncio.get_running_loop()
+        await loop.sock_sendall(s, b"watch")
+        while True:
+            packet = loop.create_task(loop.sock_recv(s, 1 << 16))
+            try:
+                while not packet.done():
+                    if not self._wanted():
+                        return
+                    await asyncio.wait({packet}, timeout=0.5)
+            finally:
+                if not packet.done():  # (it lets go of the socket before that is closed)
+                    packet.cancel()
+                    await asyncio.wait({packet})
+            data = packet.result()
+            if not data:
+                return  # it has ended
+            self._set(_link_answer(data.decode("utf-8", errors="replace")))
+
+    def end(self):
+        if self.task is not None:
+            self.task.cancel()
+
+
+_link_watch = _LinkWatch()
+
+
+def _user_env():
+    """For a program that runs as the player."""
+    run = "/run/user/%d" % _ids()[0]
+    return {"HOME": HOME, "USER": USER, "LOGNAME": USER, "PATH": "/usr/local/bin:/usr/bin:/bin", "XDG_RUNTIME_DIR": run,
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path=%s/bus" % run, "LANG": os.environ.get("LANG", "C.UTF-8")}
+
+
+def _as_user(*cmd, text="", timeout=None):
+    """Runs a program as the player, with his groups: (exit status, the last line that it said)."""
+    who = {}
+    if os.geteuid() == 0:
+        uid, gid = _ids()
+        who = {"user": uid, "group": gid, "extra_groups": os.getgrouplist(USER, gid)}
+    try:
+        p = subprocess.run(cmd, input=text, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, errors="replace", timeout=timeout, cwd="/",
+                           env=_user_env(), **who)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        decky.logger.error("%s: %s", " ".join(cmd), e)
+        return 1, str(e)
+    last = (p.stdout.strip().splitlines() or [""])[-1]
+    decky.logger.info("%s -> %d %s", " ".join(cmd), p.returncode, last)
+    return p.returncode, last
+
+
+def _link_script():
+    """What switches the service of the Kyty in use; None: that Kyty has none."""
+    k = _kyty()
+    path = os.path.join(PACKAGE_DIR if k.get("source") == "package" else k["dir"], LINK_SCRIPT)
+    return path if os.path.isfile(path) else None
+
+
+def _link_run(script, word, *more):
+    """kytyps5-link.py on, off or list, with what the plugin knows of the games."""
+    s = _load()
+    known = {"folder": s.get("games_dir") or os.path.join(HOME, "Games"),
+             "games": {t: {"appid": g.get("appid", 0), "keep_steam": bool(g.get("keep_steam"))} for t, g in s.get("games", {}).items()},
+             "shortcuts": s.get("shortcut_games", [])}
+    return _as_user("python3", script, word, "--decky", *more, text=json.dumps(known))
+
+
+def _link_clear():
+    """Removes the service of another Kyty than the one in use, which has none. The switch and the devices stay."""
+    if os.path.lexists(LINK_UNIT):
+        _as_user("systemctl", "--user", "disable", "--now", os.path.basename(LINK_UNIT), timeout=30)
+        _as_user("rm", "-f", "--", LINK_UNIT)
+        _as_user("systemctl", "--user", "daemon-reload", timeout=30)
+    if os.path.lexists(LINK_TITLES):
+        _as_user("rm", "-f", "--", LINK_TITLES)
+
+
+def _link_facts():
+    """(all that the unit and the list are made of, they themselves): when either is another one, they are looked at again. None: KytyLink is off, and
+    nothing of it is there."""
+    def stamp(path):
+        try:
+            st = os.lstat(path)
+        except OSError:
+            return None
+        return st.st_ino, st.st_size, st.st_mtime_ns
+    ours = [stamp(LINK_UNIT), stamp(LINK_TITLES)]
+    on = _kytylink_on()
+    if not on and ours == [None, None]:
+        return None
+    s = _load()
+    folder = s.get("games_dir") or os.path.join(HOME, "Games")
+    steam = sorted(glob.glob(os.path.join(glob.escape(HOME), ".local/share/Steam/userdata/*/config/shortcuts.vdf")))
+    return json.dumps([on, _link_script(), folder, s.get("games"), s.get("shortcut_games"),
+                       [stamp(p) for p in (os.path.join(folder, "."), _emulator(), *steam)]]), ours
+
+
+def _link_renew():
+    """The unit and the list as they have to be now. False: it did not work."""
+    script = _link_script()
+    if script:
+        return _link_run(script, "list")[0] == 0
+    _link_clear()
+    return True
+
+
+def _link_switch(on):
+    """KytyLink on or off, its service with it. Why not, for the player; "" when it was done."""
+    script = _link_script()
+    if script is None:
+        _audio_write(KYTYLINK, "network" if on else None)
+        _link_clear()
+        return ""
+    code, said = _link_run(script, "on" if on else "off", "--no-look")
+    if code != 0 or not on:
+        return "" if code == 0 else said or "failed"
+    until = time.monotonic() + LINK_ANSWERS_S
+    while not _link_answers():
+        if time.monotonic() > until:
+            return "Service not running"
+        time.sleep(0.2)
+    return ""
+
+
+def _link_answers():
+    try:
+        s = _link_connect()
+    except (_LinkError, OSError):
+        return False
+    if s is None:
+        return False
+    s.close()
+    return True
 
 
 def _vr_mode(tid):
@@ -3698,6 +3961,35 @@ class Plugin:
             decky.logger.exception("old standards")  # (tried again at the next start)
         loop = asyncio.get_event_loop()
         loop.create_task(self._repair_helper())
+        Plugin._link_task = loop.create_task(self._link_keep())
+
+    _link_task = None
+
+    async def _link_keep(self):
+        """KytyLink's list and unit follow the games, Steam's shortcuts and the Kyty in use; at the start they are looked at in any case, for a game may
+        have been played or Kyty renewed meanwhile. Not beside a game: afterwards. Decky may be there before the player's systemd: then it is tried again."""
+        done, gone, wait = None, False, LINK_LOOKS_S
+        while True:
+            again = LINK_LOOKS_S
+            try:
+                facts = await asyncio.to_thread(_link_facts)
+                if facts is None or await asyncio.to_thread(_game_running):
+                    done = None
+                elif facts != done:
+                    # A Kyty that is being replaced has none for a moment.
+                    if gone or await asyncio.to_thread(_link_script):
+                        gone = False
+                        if await asyncio.to_thread(_link_renew):
+                            # What came while it was at it is for the next time.
+                            done, wait = (facts[0], (await asyncio.to_thread(_link_facts) or facts)[1]), LINK_LOOKS_S
+                        else:
+                            done, wait = None, min(2 * wait, LINK_LOOKS_MOST_S)
+                            again = wait
+                    else:
+                        gone = True
+            except Exception:
+                decky.logger.exception("kytylink")
+            await asyncio.sleep(again)
 
     # One add-on scan at a time (it reads the whole executable).
     _addons_lock = None
@@ -3733,7 +4025,10 @@ class Plugin:
             decky.logger.info("root helper reinstalled (%d): %s", code, out)
 
     async def _unload(self):
-        pass
+        # KytyLink's service stays: Decky is stopped for a game, too.
+        if Plugin._link_task is not None:
+            Plugin._link_task.cancel()
+        _link_watch.end()
 
     # --- state ------------------------------------------------------------------------------------
 
@@ -3792,6 +4087,8 @@ class Plugin:
             "kytylink_supported": _wrapper_has('network) export KYTY_KYTYLINK='),
             "kytylink_built": await asyncio.to_thread(_binary_has, _emulator(), KYTYLINK_MARK),
             "kytylink_library": await asyncio.to_thread(_kytylink_library),
+            # Whether its service answers; None: this Kyty has none.
+            "kytylink_running": await asyncio.to_thread(_link_answers) if _link_script() else None,
             "ps5_apu": _ps5_apu(),
             "kernel": _kernel_status(),
             "game_running": _game_running(),
@@ -4491,13 +4788,13 @@ class Plugin:
         return {"ok": True}
 
     async def set_kytylink(self, on):
-        """KytyLink for the whole system. Off leaves no file."""
+        """KytyLink for the whole system, with its service. Off leaves the pairing alone."""
         try:
-            await asyncio.to_thread(_audio_write, KYTYLINK, "network" if on is True else None)
+            why = await asyncio.to_thread(_link_switch, on is True)
         except OSError as e:
-            decky.logger.exception("kytylink file")
-            return {"ok": False, "log": str(e)}
-        return {"ok": True}
+            decky.logger.exception("kytylink")
+            why = str(e)
+        return {"ok": False, "log": why} if why else {"ok": True}
 
     async def _link(self, work, *args):
         try:
@@ -4508,12 +4805,26 @@ class Plugin:
         return r or {"ok": False, "log": "KytyLink not running"}
 
     async def get_link(self):
-        """KytyLink's paired devices (_link_state)."""
-        return await asyncio.to_thread(_link_state)
+        """KytyLink's paired devices (_link_state). "service": this Kyty has one, and with it who may start games."""
+        out = await asyncio.to_thread(_link_state)
+        if out["asks"] is not None:
+            out["code"] = _link_watch.code  # (Kyty says it to one who watches alone)
+        out["service"] = _link_script() is not None
+        return out
+
+    async def link_watch(self, seen):
+        """Who asks for a code, for Steam's side of the plugin, wherever Steam is (_LinkWatch)."""
+        return await _link_watch.next(seen)
 
     async def link_allow(self, on):
         """Whether new devices may ask for a code."""
+        if on is not True:
+            _link_watch.may = "blocked"  # the player did it: that is no news
         return await self._link(_link_allow, on is True)
+
+    async def link_starts(self, device, on):
+        """Whether this device may start and close games."""
+        return await self._link(_link_starts, str(device), on is True)
 
     async def link_turn_away(self):
         return await self._link(_link_ask, "turn-away")
