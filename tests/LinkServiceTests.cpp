@@ -425,6 +425,7 @@ echo $$ >> "$T/emulators"
 while [ ! -f "$T/ends" ]; do sleep 0.05; done
 status=$(cat "$T/ends")
 rm -f "$T/ends"
+cat "$T/last-words" 2>/dev/null
 exit "$status"
 )SH",
 		    0755);
@@ -670,6 +671,24 @@ void NeverThere() {
 	CHECK(Within(2000, [&] { return (how = run.HasEnded(Id("MADE00005"), at += 100000)).has_value(); }) && how->why == RunEnd::Unknown); // one that was to go on, and does not
 }
 
+// What an app is told of an error is what the end screen says, and that never says where a file lies (docs/SECURITY.md of the library).
+void NoPlaces() {
+	Machine           m("places");
+	TitleRun          run(m.Where());
+	const ListedTitle title {.id = Id("MADE00001"), .path = m.game};
+	for (const auto& file: {m.game / "data/one two.bin", m.at / "home/.config/three.bin", fs::path("/mnt/a drive/three.bin")}) {
+		Put(m.at / "last-words", "--- Error ---\nCannot read '" + file.string() + "': no such file\n in /src/kyty/place.cpp:12\n");
+		CHECK(Within(8000, [&] { return Start(run, title) == RunAnswer::Accepted; }) && Within(5000, [&] { return m.Runs(); }));
+		Put(m.at / "ends", "65");
+		const auto        how  = EndedSoon(run, "MADE00001");
+		const std::string text = how ? how->text.data() : "";
+		CHECK(how && how->why == RunEnd::Crashed && text.starts_with("Kyty stopped: Cannot read '.../") && text.find(file.filename().string()) != std::string::npos);
+		for (const char* place: {"game\"", "/tmp", "home", "mnt", "drive", "data", "src"}) {
+			CHECK(text.find(place) == std::string::npos);
+		}
+	}
+}
+
 // ---- All of it, as a program of its own
 
 // An app that knows the secret, at the library.
@@ -879,6 +898,7 @@ int main() {
 	WithoutSteam();
 	WithSteam();
 	NeverThere();
+	NoPlaces();
 	AsAProgram();
 	std::printf("LinkServiceTests: ok\n");
 	return 0;
