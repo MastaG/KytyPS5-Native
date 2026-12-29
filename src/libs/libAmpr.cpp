@@ -1166,6 +1166,17 @@ static constexpr std::array<uint32_t,5> EncodeAprEvent(uint64_t eq,int32_t id,ui
         uint32_t(eq),uint32_t(id),uint32_t(data),uint32_t(data>>32u)};
 }
 
+// The answer to a record that was not appended: EBUSY when the buffer has no room for it, which tells a title to submit it and start another one (one that
+// gets EFAULT there drops the record and goes on, so a file it asked for is never read), EFAULT when the buffer cannot be used.
+static int RefusedAppendError(uint64_t command_buffer, uint64_t record_size) {
+	CommandBufferState state {};
+	if (TryGetCommandBufferState(command_buffer, &state) && state.buffer != 0 &&
+	    (record_size > state.size || state.write_offset > state.size - record_size)) {
+		return LibKernel::KERNEL_ERROR_EBUSY;
+	}
+	return LibKernel::KERNEL_ERROR_EFAULT;
+}
+
 static bool AppendReadFileRecord(uint64_t command_buffer, uint8_t opcode, uint32_t file_id,
                                  uint64_t destination, uint64_t size, uint64_t file_offset,
                                  uint64_t record_size) {
@@ -3426,10 +3437,11 @@ static int KYTY_SYSV_ABI AprCommandBufferReadFile(void*    command_buffer, uint6
 		return LibKernel::KERNEL_ERROR_EINVAL;
 	}
 
-	const auto append_ok = AppendReadFileRecord(reinterpret_cast<uint64_t>(command_buffer), 0x17,
-	                                            file_id, destination_addr, size, file_offset,
-	                                            AprReadFileRecordSize(file_offset));
-	return append_ok ? OK : LibKernel::KERNEL_ERROR_EFAULT;
+	const auto command_buffer_addr = reinterpret_cast<uint64_t>(command_buffer);
+	const auto record_size         = AprReadFileRecordSize(file_offset);
+	return AppendReadFileRecord(command_buffer_addr, 0x17, file_id, destination_addr, size, file_offset, record_size)
+	           ? OK
+	           : RefusedAppendError(command_buffer_addr, record_size);
 }
 
 static uint64_t AlignUp4(uint64_t value) {
@@ -3708,7 +3720,7 @@ static int AppendNoOpCommand(void* command_buffer, uint64_t size) {
 
 	return AdvanceCommandBuffer(reinterpret_cast<uint64_t>(command_buffer), AlignUp4(size))
 	           ? OK
-	           : LibKernel::KERNEL_ERROR_EFAULT;
+	           : RefusedAppendError(reinterpret_cast<uint64_t>(command_buffer), AlignUp4(size));
 }
 
 static int KYTY_SYSV_ABI CommandBufferWriteKernelEventQueue(void* command_buffer, uint64_t eq,
@@ -3722,7 +3734,7 @@ static int KYTY_SYSV_ABI CommandBufferWriteKernelEventQueue(void* command_buffer
 	return AppendKernelEventRecord(reinterpret_cast<uint64_t>(command_buffer), eq,
 	                               static_cast<int32_t>(id), data, (mode&0xffu)!=0)
 	           ? OK
-	           : LibKernel::KERNEL_ERROR_EFAULT;
+	           : RefusedAppendError(reinterpret_cast<uint64_t>(command_buffer), KERNEL_EVENT_RECORD_SIZE);
 }
 static int KYTY_SYSV_ABI CommandBufferWriteKernelEventQueueCompletion(void* command_buffer,uint64_t eq,
                                                                     uint64_t id,uint64_t data) {
@@ -3959,7 +3971,7 @@ static int KYTY_SYSV_ABI AprCommandBufferReadFileGather(void*    command_buffer,
 	                            state.gather_scatter_destination, size, file_offset,
 	                            AprReadGatherRecordSize(file_offset))
 	           ? OK
-	           : LibKernel::KERNEL_ERROR_EFAULT;
+	           : RefusedAppendError(command_buffer_addr, AprReadGatherRecordSize(file_offset));
 }
 
 static int KYTY_SYSV_ABI AprCommandBufferReadFileScatter(void* command_buffer, uint64_t, uint64_t,
@@ -3984,7 +3996,7 @@ static int KYTY_SYSV_ABI AprCommandBufferReadFileScatter(void* command_buffer, u
 	                            destination_addr, size, state.gather_scatter_file_offset,
 	                            READ_SCATTER_RECORD_SIZE)
 	           ? OK
-	           : LibKernel::KERNEL_ERROR_EFAULT;
+	           : RefusedAppendError(command_buffer_addr, READ_SCATTER_RECORD_SIZE);
 }
 
 static int KYTY_SYSV_ABI AprCommandBufferReadFileGatherScatter(void* command_buffer, uint64_t,
@@ -4012,7 +4024,7 @@ static int KYTY_SYSV_ABI AprCommandBufferReadFileGatherScatter(void* command_buf
 	                            destination_addr, size, file_offset,
 	                            AprReadGatherScatterRecordSize(file_offset))
 	           ? OK
-	           : LibKernel::KERNEL_ERROR_EFAULT;
+	           : RefusedAppendError(command_buffer_addr, AprReadGatherScatterRecordSize(file_offset));
 }
 
 static int KYTY_SYSV_ABI AprCommandBufferResetGatherScatterState(void* command_buffer, uint64_t,
@@ -4025,7 +4037,7 @@ static int KYTY_SYSV_ABI AprCommandBufferResetGatherScatterState(void* command_b
 
 	const auto command_buffer_addr = reinterpret_cast<uint64_t>(command_buffer);
 	if (!AdvanceCommandBuffer(command_buffer_addr, RESET_GATHER_SCATTER_SIZE,0x2fu)) {
-		return LibKernel::KERNEL_ERROR_EFAULT;
+		return RefusedAppendError(command_buffer_addr, RESET_GATHER_SCATTER_SIZE);
 	}
 
 	std::scoped_lock lock(g_command_buffer_mutex);
@@ -4046,7 +4058,7 @@ static int KYTY_SYSV_ABI AprCommandBufferMapBegin(void* command_buffer, uint64_t
     CommandBufferState::AmmMapCommand command {};
     command.kind=AmmCommandKind::MapAuto; command.va=va; command.size=size; command.type=type; command.prot=prot;
     if (!AppendCommandRecord(reinterpret_cast<uint64_t>(command_buffer),command,APR_MAP_BEGIN_RECORD_SIZE))
-        return LibKernel::KERNEL_ERROR_EFAULT;
+        return RefusedAppendError(reinterpret_cast<uint64_t>(command_buffer),APR_MAP_BEGIN_RECORD_SIZE);
     UpdateCommandBufferTypeFlags(reinterpret_cast<uint64_t>(command_buffer),APR_TYPE_MAP_ACTIVE,0);
 
     return OK;
@@ -4059,7 +4071,7 @@ static int KYTY_SYSV_ABI AprCommandBufferMapDirectBegin(void* command_buffer, ui
     CommandBufferState::AmmMapCommand command {};
     command.kind=AmmCommandKind::MapDirect; command.va=va; command.size=size; command.type=type; command.prot=prot; command.dmem_offset=dmem_offset;
     if (!AppendCommandRecord(reinterpret_cast<uint64_t>(command_buffer),command,APR_MAP_DIRECT_BEGIN_SIZE))
-        return LibKernel::KERNEL_ERROR_EFAULT;
+        return RefusedAppendError(reinterpret_cast<uint64_t>(command_buffer),APR_MAP_DIRECT_BEGIN_SIZE);
     UpdateCommandBufferTypeFlags(reinterpret_cast<uint64_t>(command_buffer),APR_TYPE_MAP_ACTIVE,0);
 
     return OK;
@@ -4081,8 +4093,8 @@ static int KYTY_SYSV_ABI AprCommandBufferMapEnd(void* command_buffer) {
 		return LibKernel::KERNEL_ERROR_EPERM;
 	}
 
-	if (AppendNoOpCommand(command_buffer, APR_MAP_END_RECORD_SIZE) != OK) {
-		return LibKernel::KERNEL_ERROR_EFAULT;
+	if (const int error = AppendNoOpCommand(command_buffer, APR_MAP_END_RECORD_SIZE); error != OK) {
+		return error;
 	}
 
 	UpdateCommandBufferTypeFlags(command_buffer_addr, 0, APR_TYPE_MAP_ACTIVE);
