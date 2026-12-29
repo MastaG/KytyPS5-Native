@@ -167,6 +167,32 @@ PICTURE_TEST(StartUpscaler) {
 	CHECK(s.choices == With(UpscalerKind::Fsr3, Preset::Quality, 10));
 }
 
+// "Upscale to" that is kept beside the game's own upscaler (I109): the start renders and shows what it does without it, and so does a change of the size. One of
+// Kyty's that is chosen then takes it.
+PICTURE_TEST(StartWithAnOutputForAnotherUpscaler) {
+	const Quiet      quiet;
+	const StartFacts titles[] = {Mapped(), {.sizing = {.at_start = true}}, {.sizing = {.at_start = true}, .written_level = 10}, {}};
+	const StartChoices asked[] = {{}, {.preset = Preset::Quality}, {.row = "fixed:1440"}, {.row = "scale:75"}, {.level = 5}};
+	for (const auto& facts: titles) {
+		for (auto choice: asked) {
+			choice.upscaler      = UpscalerKind::Game;
+			const auto without   = StartWith({}, choice, facts);
+			choice.output_h      = 1440;
+			auto       with      = StartWith({}, choice, facts);
+			CHECK(with.choices.output_h == 1440 && with.find_best == without.find_best && LevelTarget(with.choices) == Titles::kFullLines);
+			const ChangeFacts change {.sizing = facts.sizing, .written_level = facts.written_level, .best_level = 3};
+			for (const Size output: {Size {3840, 2160}, Size {2560, 1440}}) CHECK(TargetSize(with.choices, output) == output);
+			const auto taken = ChangeTo(with.choices, Change {.upscaler = UpscalerKind::HlxDlss}.Of(with.choices), change);
+			CHECK(taken.next.output_h == 1440 && LevelTarget(taken.next) == 1440);
+			for (const auto row: {RenderResolution::Choice {Kind::Fixed, 1080}, RenderResolution::Choice {Kind::Scale, 50}}) {
+				CHECK(WithRow(with.choices, row, change).level == WithRow(without.choices, row, change).level);
+			}
+			with.choices.output_h = without.choices.output_h;
+			CHECK(with.choices == without.choices);
+		}
+	}
+}
+
 PICTURE_TEST(StartSize) {
 	const Quiet quiet;
 	const auto  size = [](const StartChoices& asked, const StartFacts& facts) {

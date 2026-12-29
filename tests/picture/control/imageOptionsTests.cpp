@@ -140,6 +140,42 @@ PICTURE_TEST(OptionsPssrWithoutAPathIsOffForThatReason) {
 	auto with_path      = WithProfile();
 	with_path.pssr_path = true;
 	CHECK(Resolve(with_path, s, {}, {}).Row(RowKey::Source).selected == 1);
+	s.upscaler = UpscalerKind::Game; // (kept for one of Kyty's: shown, greyed)
+	CHECK(Resolve(with_path, s, {}, {}).Row(RowKey::Source).selected == 1);
+}
+
+// The menu file keeps a choice that only another one of the player's is in the way of, and drops what cannot be used here (I109).
+PICTURE_TEST(OptionsSayWhatNoOtherChoiceBringsBack) {
+	const auto unusable = [](const TitleCaps& c, const ImageSettings& s, RowKey k, const char* v) { return Option(c, s, k, v).unusable; };
+	auto       c        = WithProfile();
+	c.outputs_kyty      = {1440, 1080};
+	c.pssr_path         = true;
+	const ImageSettings game, kyty {.render_h = 1440, .upscaler = UpscalerKind::HlxDlss};
+	// Upscale to: the upscaler, or the render size.
+	CHECK(Why(c, game, RowKey::Output, "1440") == "not_with:upscaler=game" && unusable(c, game, RowKey::Output, "1440").empty());
+	CHECK(Why(c, kyty, RowKey::Output, "1080") == "below_render" && unusable(c, kyty, RowKey::Output, "1080").empty());
+	CHECK(unusable(c, game, RowKey::Output, "1800") == "no_hook" && unusable(c, kyty, RowKey::Output, "1440").empty());
+	// Image source: the upscaler, or MAKO FG's own program.
+	CHECK(Why(c, game, RowKey::Source, "pssr") == "not_with:upscaler=game" && unusable(c, game, RowKey::Source, "pssr").empty());
+	CHECK(unusable(WithProfile(), game, RowKey::Source, "pssr") == "no_hook");
+	const ImageSettings program {.upscaler = UpscalerKind::HlxDlss, .source = Source::Pssr, .framegen = FrameGenMode::Mako, .mako_kyty = false};
+	for (const auto& [row, option]: {std::pair(RowKey::Source, "pssr"), std::pair(RowKey::FrameGen, "mako"), std::pair(RowKey::FrameGen, "mako_dynamic"), std::pair(RowKey::MakoVariant, "program")}) {
+		CHECK(!Option(c, program, row, option).ok && unusable(c, program, row, option).empty());
+	}
+	// A file that is missing counts, though another choice is the reason shown.
+	auto without         = c;
+	without.mako_program = false;
+	CHECK(Why(without, program, RowKey::MakoVariant, "program") == "not_with:source=pssr" && unusable(without, program, RowKey::MakoVariant, "program") == "missing:mako_program");
+	without.hudless = false;
+	CHECK(Why(without, program, RowKey::MakoHudMask, "1") == "not_with_mako_program" && unusable(without, program, RowKey::MakoHudMask, "1") == "no_hook");
+	without.hudless = true;
+	CHECK(unusable(without, program, RowKey::MakoHudMask, "1").empty());
+	// An upscaler without its library, and without a profile: Standard is what the game's own runs with.
+	TitleCaps only;
+	only.pssr_path                                                    = true;
+	only.library_missing[static_cast<size_t>(UpscalerKind::HlxDlss)] = true;
+	CHECK(unusable(only, kyty, RowKey::Upscaler, "hlx_dlss_e") == "missing:hlx_dlss" && unusable(only, kyty, RowKey::Upscaler, "game").empty());
+	CHECK(Why(only, kyty, RowKey::Source, "standard") == "no_hook" && unusable(only, kyty, RowKey::Source, "standard").empty());
 }
 
 PICTURE_TEST(OptionsASmallerOutputShowsItsOwnMemory) {

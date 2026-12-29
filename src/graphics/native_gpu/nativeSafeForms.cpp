@@ -430,8 +430,8 @@ public:
 		while (!m_stack.empty()) {
 			Step<kWatch>();
 			const bool edge = std::exchange(m_edge, false), cut = std::exchange(m_cut, false);
-			if ((edge || cut) && (m_opt.part || m_opt.turn) && PlanOpen() && !m_cond_active && PartHolds() &&
-			    ((m_opt.turn && !m_predicated && m_opt.turn()) || (edge && m_opt.part && m_opt.part()))) {
+			if ((edge || cut) && (m_opt.part || m_opt.turn) && PlanOpen() && !m_cond_active && (!m_gated || m_opt.turn_gated) && PartHolds() &&
+			    ((m_opt.turn && !m_predicated && m_opt.turn()) || (edge && !m_gated && m_opt.part && m_opt.part()))) {
 				PlanFinish();
 				return true;
 			}
@@ -450,7 +450,8 @@ public:
 			}
 		}
 		m_res.Clear();
-		m_res.plan.built = true;
+		m_res.plan.built  = true;
+		m_res.behind_gate = m_gated;
 		m_nop_bodies.clear();
 		m_edge = m_cut = false;
 		for (Frame& f: m_stack) {
@@ -1502,10 +1503,10 @@ private:
 		}
 	}
 
-	// Go: an item of the plan runs something, and a buffer the walk is in has packets left. Not behind a gate: what is
-	// held on the CPU is checked again as the gate opens, with all that follows it in the buffer.
+	// Go: an item of the plan runs something, and a buffer the walk is in has packets left. (Behind a gate only for Options::turn_gated: what is
+	// held on the CPU is checked again as the gate opens.)
 	bool PartHolds() const {
-		return !m_gated && std::any_of(m_stack.begin(), m_stack.end(), [](const Frame& f) { return f.pos < f.w.size(); }) &&
+		return std::any_of(m_stack.begin(), m_stack.end(), [](const Frame& f) { return f.pos < f.w.size(); }) &&
 		       std::any_of(m_plan->items.rbegin(), m_plan->items.rend(),
 		                   [](const PlanItem& i) { return i.kind != Item::Call && i.kind != Item::Chain; });
 	}
@@ -3005,6 +3006,7 @@ void BufferResult::Clear() {
 	counts = {};
 	gpu_writes.clear();
 	dma_unsynced = false;
+	behind_gate  = false;
 	wd_unconfirmed = 0;
 	wd_ce          = 0;
 	dwords  = 0;

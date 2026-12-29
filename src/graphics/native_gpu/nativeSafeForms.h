@@ -552,6 +552,9 @@ struct Options {
 	// (ours) BufferScan: the same, asked first, but what is planned so far is to end its job, and the rest begins another. The registers and the CP's draw state
 	// are set anew there, a predicate is not: never inside a SET_PREDICATION's range. Asked behind a cut of the plan as well. Unset: never.
 	std::function<bool()> turn;
+	// (ours) `turn` is asked behind a gate too. What is planned there is checked again as the gate opens, like all that follows a gate in its own part:
+	// BufferResult::behind_gate tells of such a part.
+	bool turn_gated = false;
 	// (ours, sk-native-poc) Kyty NOPs our features act on become Item::Feature cuts (now: R_PSSR). Off: they stay in
 	// their segment (a plain NOP to the CP), as before.
 	bool kyty_features = false;
@@ -594,6 +597,8 @@ struct BufferResult {
 	// (ours, G69) The walk met a DMA_DATA without CP_SYNC: the copy can still be landing when a release or the job's
 	// fence after it fires (Pm4Translator's cp_dma_idle; a segment run as written hides the packet from its walk).
 	bool                                dma_unsynced = false;
+	// The part begins behind a gate of a part before it (Options::turn_gated): the CPU may write its segments until that gate opens.
+	bool                                behind_gate = false;
 	// (ours, G69) Memory WRITE_DATAs the walk met that the translator's walk would rewrite: without WR_CONFIRM (it sets
 	// the bit on the gfx ring) and with ENGINE_SEL the constant engine (it makes them the micro engine's). In a segment
 	// they run as the title wrote them, as on the PS5; counted so a title that has them is known.

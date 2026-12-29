@@ -842,7 +842,7 @@ struct Pm4Segment {
 		bool     met        = false; // memory met it when it was translated
 	};
 	std::vector<AuditWait>    audit_waits;
-	// SetDirectSpans (superkeka's passthrough): the spans this held segment calls, hashed when they were translated. The
+	// SetDirectSpans (superkeka's passthrough): the spans this held segment, or one behind its gate (SetDirectBehindGate), calls, hashed when they were translated. The
 	// CPU may write there until the gate opens: the backend hashes them again then, and a stretch that changed must not
 	// run (its calls become NOPs).
 	struct SpanCheck {
@@ -1631,6 +1631,9 @@ public:
 	// segment's end after a span then waits for the copies, as the walk does for one it sees (cp_dma_idle;
 	// KYTY_NATIVE_GPU_CP_DMA_IDLE=0 leaves it out there and here). For the next buffer only.
 	void SetDirectDmaUnsynced(bool on) { m_direct_dma_unsynced = on; }
+	// (ours) The next buffer's spans are a part behind a gate of a part before it (the scan's BufferResult::behind_gate): they are hashed for the check as
+	// the gate opens (Pm4Segment::span_checks), as those of a held segment are.
+	void SetDirectBehindGate(bool on) { m_direct_behind_gate = on; }
 	void SetDirectForms(const DirectForms& forms) { m_direct_forms = forms; }
 	// superkeka's direct session, for every buffer from the first on, the ones that go whole through the translator
 	// included: UCONFIG is never shadowed (kCpShadowEnablesDirect) and comes from the copy, SET in every head; the heads
@@ -2002,6 +2005,8 @@ private:
 	std::vector<SourcePiece>     m_source;
 	std::vector<DirectSpan>      m_direct_spans;  // SetDirectSpans, for the next buffer
 	bool                         m_direct_dma_unsynced = false; // SetDirectDmaUnsynced
+	bool                         m_direct_behind_gate  = false; // SetDirectBehindGate
+	bool                         m_gate_drop           = false; // the last buffer or part ended behind a gate with GL2 not dropped yet: the next one begins with it
 	std::vector<DirectWrite>     m_direct_writes;
 	std::vector<DirectWait>      m_direct_waits;
 	std::vector<DirectReg>       m_direct_regs;
