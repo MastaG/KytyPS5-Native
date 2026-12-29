@@ -2,6 +2,7 @@
 #include "graphics/picture/framegen/fidelityFxBytes.h"
 #include "graphics/picture/framegen/fsr3/memoryNeed.h"
 #include "graphics/picture/framegen/guideLayout.h"
+#include "graphics/picture/framegen/lsfg/memoryNeed.h"
 #include "graphics/picture/framegen/mako/memoryNeed.h"
 #include "graphics/picture/framegen/memoryNeed.h"
 #include "picture/check.h"
@@ -43,13 +44,14 @@ PICTURE_TEST(GeneratorMemory) {
 PICTURE_TEST(GeneratorMemoryOfAStart) {
 	using namespace FrameGen;
 	const auto ask = [](Choice choice, bool hud, bool program = false) {
-		return GeneratorAsk {.choice = choice, .program = program, .output = {3840, 2160}, .guides = kGuides, .without_hud = hud, .fsr3 = {}, .mako = {}};
+		return GeneratorAsk {.choice = choice, .program = program, .output = {3840, 2160}, .guides = kGuides, .without_hud = hud, .fsr3 = {}, .mako = {}, .lsfg = {}};
 	};
 	const uint64_t frame = ImageBytes({3840, 2160}, 4);
 	CHECK(GeneratorBytes(ask({}, true)) == 0);
 	CHECK(GeneratorBytes(ask({Maker::Fsr3}, true)) == frame + Fsr3::BytesFor({}, {3840, 2160}, kGuides, true, false));
 	CHECK(GeneratorBytes(ask({Maker::Fsr3, true}, false)) == 2 * frame + Fsr3::BytesFor({}, {3840, 2160}, kGuides, false, true));
 	CHECK(GeneratorBytes(ask({Maker::Mako}, false, true)) == frame + Mako::ProgramBytesFor({3840, 2160}));
+	CHECK(GeneratorBytes(ask({Maker::Lsfg}, true)) == frame + Lsfg::BytesFor({}, {3840, 2160}));
 	auto small                = ask({Maker::Fsr3}, true); // with the player's settings, not the usual ones
 	small.fsr3.working_height = 1080;
 	CHECK(GeneratorBytes(small) == frame + Fsr3::BytesFor(small.fsr3, {3840, 2160}, kGuides, true, false) && GeneratorBytes(small) != GeneratorBytes(ask({Maker::Fsr3}, true)));

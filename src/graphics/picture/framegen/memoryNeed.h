@@ -1,9 +1,10 @@
 // How much memory frame generation takes for a choice, beside its guide buffer: the question before a start needs all of it. What the generators
-// themselves take each says itself (fsr3/memoryNeed.h, mako/memoryNeed.h, held against what they then allocate by picture_generator_tests).
+// themselves take each says itself (fsr3/memoryNeed.h, mako/memoryNeed.h, lsfg/memoryNeed.h, held against what they then allocate by picture_generator_tests).
 #pragma once
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/framegen/fsr3/settings.h"
 #include "graphics/picture/framegen/generatorChoice.h"
+#include "graphics/picture/framegen/lsfg/settings.h"
 #include "graphics/picture/framegen/mako/settings.h"
 
 namespace Picture::FrameGen {
@@ -16,6 +17,7 @@ struct GeneratorAsk {
 	bool   without_hud = false; // the title's frames come without their HUD too
 	Fsr3::Settings        fsr3; // of the generator that is chosen; the others' do not matter
 	Mako::RuntimeSettings mako;
+	Lsfg::Settings        lsfg;
 };
 // The generator, and the frames that wait for it in the presenter's pool. Not counted: pipelines, and what the driver keeps beside an image.
 uint64_t GeneratorBytes(const GeneratorAsk& ask);

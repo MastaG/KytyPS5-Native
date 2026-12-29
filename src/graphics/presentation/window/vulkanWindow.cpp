@@ -19,6 +19,7 @@
 #include "graphics/presentation/window.h"
 #include "graphics/presentation/window/windowInternal.h"
 #include "graphics/native_gpu/renderNode.h"
+#include "graphics/picture/control/lsfgSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "kernel/memory.h"
 #include "libs/controller.h"
@@ -369,7 +370,9 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	}
 	// KYTY_FRAMEGEN=mako (picture/framegen/mako/timeline.h): the timeline semaphore shared with mako-fg-host. Not asked for otherwise.
 	// KYTY_FLIP_AHEAD_FENCE (nativeShadow.h): the title's job fence, imported as a semaphore for a flip queued ahead.
-	if ((Picture::Control::Mako::Selected() && graphics.dma_buf_import_enabled) || Libs::Graphics::NativeGpu::FlipAheadFenceOn()) {
+	// LSFG on this PC (picture/control/lsfgSwitches.h): the same semaphore, for its library.
+	const bool shared_timeline = Picture::Control::Mako::Selected() || Picture::Control::Lsfg::Offered();
+	if ((shared_timeline && graphics.dma_buf_import_enabled) || Libs::Graphics::NativeGpu::FlipAheadFenceOn()) {
 		graphics.external_semaphore_fd_enabled = add(VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
 	}
 #endif
@@ -430,6 +433,15 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	device_features.shaderInt64 = VK_TRUE;
 	device_features.shaderFloat64 =
 	    supported2.features.shaderFloat64 && float_controls.shaderSignedZeroInfNanPreserveFloat64;
+
+	// The model of LSFG runs on this device (picture/framegen/lsfg/backend.h).
+	if (Picture::Control::Lsfg::Offered()) {
+		features12.shaderFloat16                          = supported12.shaderFloat16;
+		device_features.shaderStorageImageExtendedFormats = supported2.features.shaderStorageImageExtendedFormats;
+	}
+	graphics.shader_float16_enabled                 = features12.shaderFloat16 == VK_TRUE;
+	graphics.storage_image_extended_formats_enabled = device_features.shaderStorageImageExtendedFormats == VK_TRUE;
+	graphics.robust_image_access2_enabled           = robustness2.robustImageAccess2 == VK_TRUE;
 
 	auto features13                = WindowContext::RequiredVulkan13Features();
 	features13.robustImageAccess   = supported13.robustImageAccess;

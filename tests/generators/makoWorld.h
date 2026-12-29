@@ -1,9 +1,10 @@
-// The presenter and the game as MAKO FG's two generators see them, for their tests: frames with their guides, over the fake device. The model
+// The presenter and the game as MAKO FG's two generators, and LSFG with their interface, see them, for their tests: frames with their guides, over the fake device. The model
 // files are stand-ins in the real files' formats, with nothing of MAKO FG in them; so is the program (standInProgram.h).
 #pragma once
 #include "generators/fakeVulkan.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/guideFrame.h"
+#include "graphics/picture/framegen/lsfg/generator.h"
 #include "graphics/picture/framegen/mako/generator.h"
 
 #include <atomic>
@@ -21,6 +22,7 @@ class CommandScheduler;
 namespace GeneratorTests {
 
 namespace Mako = Picture::FrameGen::Mako;
+namespace Lsfg = Picture::FrameGen::Lsfg;
 
 // The game's guide sets and the presenter's submissions, as a generator meets them: who has which set, and what the GPU has done.
 struct Books {
@@ -42,6 +44,7 @@ struct MakoWorld {
 	explicit MakoWorld(Mako::RuntimeSettings settings = {}, bool title_hudless = false, long fail_at = 0);
 	struct OwnProgram {};
 	explicit MakoWorld(OwnProgram, long fail_at = 0); // MAKO FG's own program in place of Kyty's runtime
+	MakoWorld(const Lsfg::Settings& settings, const Lsfg::Api* api, bool title_hudless = false, long fail_at = 0); // LSFG
 	~MakoWorld(); // the generator goes, and its program; every guide set has to be back
 
 	// ---- The game's next frame
@@ -80,7 +83,7 @@ private:
 
 	Libs::Graphics::GraphicContext   m_graphics;
 	Picture::FrameGen::Errands       m_errands {[] {}};
-	bool                             m_program = false; // MAKO FG's own, not Kyty's runtime
+	bool                             m_program = false; // it has a context, which the first real frame of a size opens: not Kyty's runtime
 	std::unique_ptr<Mako::Generator> m_generator;
 };
 

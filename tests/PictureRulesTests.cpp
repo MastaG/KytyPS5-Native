@@ -52,6 +52,7 @@ constexpr struct {
     {"framegen/fsr3/", "FidelityFX/"},
     {"framegen/mako/", "graphics/host_gpu/"},
     {"framegen/mako/", "FidelityFX/"},
+    {"framegen/lsfg/", "graphics/host_gpu/"},
     {"framegen/mako/", "common/childLauncher.h"},                   // starts MAKO FG's program
     {"adapters/pssr/", "graphics/guest_gpu/pssr.h"},                // the packet as libPsml writes it
     {"titles/", "loader/renderResolution.h"},                       // the render levels are the loader's

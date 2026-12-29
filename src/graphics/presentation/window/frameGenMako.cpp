@@ -7,6 +7,7 @@
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/window/frameGenDriver.h"
 #include "graphics/presentation/window/frameGenGuides.h"
+#include "graphics/presentation/window/frameGenMako.h"
 
 #include <algorithm>
 #include <utility>
@@ -34,7 +35,7 @@ Mako::FrameRef Output(const Presenter::Frame& f) {
 
 class MakoDriver final: public Driver {
 public:
-	explicit MakoDriver(const DriverParts& parts): parts_(parts), generator_(NewGenerator(parts)) {}
+	MakoDriver(const DriverParts& parts, std::unique_ptr<Mako::Generator> generator): parts_(parts), generator_(std::move(generator)) {}
 
 	[[nodiscard]] bool Failed() const override { return generator_->Failed(); } // (it logs the cause itself)
 	[[nodiscard]] bool Ready() const override { return generator_->Ready(); }
@@ -74,7 +75,7 @@ Driver::Between MakoDriver::Generate(Frame& real) {
 	const bool     recorded = generator_->RecordInput(input, Real(real), &in_submit);
 	const uint64_t read     = scheduler.Submit(in_submit);
 	generator_->Submitted(read);
-	real.present_tick = std::max(real.present_tick, read); // (the program and the output work on copies)
+	real.present_tick = std::max(real.present_tick, read); // (the program works on a copy, and so does the output, but for OutputReadsReal)
 	if (!recorded || !generator_->Schedule()) {
 		parts_.frames.Release(&generated);
 		return {.given = recorded && !generator_->Failed()}; // (the first frame of a history only fills it)
@@ -86,6 +87,7 @@ Driver::Between MakoDriver::Generate(Frame& real) {
 	generated.image.state  = {vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite, vk::ImageLayout::eGeneral};
 	generated.present_tick = scheduler.Submit(out_submit);
 	generator_->Submitted(generated.present_tick);
+	if (generator_->OutputReadsReal()) real.present_tick = std::max(real.present_tick, generated.present_tick);
 	return {.picture = &generated, .given = true};
 }
 
@@ -120,7 +122,10 @@ bool MakoDriver::GenerateAt(vk::CommandBuffer command, Frame& /*b: it reads its 
 } // namespace
 
 std::unique_ptr<Driver> MakeMakoDriver(const DriverParts& parts) {
-	return std::make_unique<MakoDriver>(parts);
+	return DriverOf(parts, NewGenerator(parts));
+}
+std::unique_ptr<Driver> DriverOf(const DriverParts& parts, std::unique_ptr<Mako::Generator> generator) {
+	return std::make_unique<MakoDriver>(parts, std::move(generator));
 }
 
 } // namespace Libs::Graphics::FrameGen

@@ -105,6 +105,7 @@ inline constexpr Option kOptions_framegen[] = {
     {"fsr3_dynamic", "fsr3_dynamic", "FSR 3.1.4 FG (dynamic 60)", "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. AMD FSR 3.1.4, run by Kyty.", ""},
     {"mako", "mako", "MAKO FG (2x)", "One computed frame between two real ones. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
     {"mako_dynamic", "mako_dynamic", "MAKO FG (dynamic 60)", "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
+    {"lsfg", "lsfg", "LSFG 3 (2x)", "One computed frame between two real ones, in any game. Lossless Scaling's frame generation, from your own copy of it.", "missing:lsfg"},
 };
 inline constexpr Option kOptions_output[] = {
     {"1080", "1080", "1080p", "A 1920 x 1080 picture.", ""},
@@ -152,7 +153,7 @@ inline constexpr Row kRows[] = {
     {"source", "Image source", nullptr, "graphics", "KYTY_IMAGE_SOURCE", "The picture data the upscaler works from.", kOptions_source, 2},
     {"sharpen", "Sharpening", nullptr, "graphics", "KYTY_SHARPEN", "Makes edges crisper.", kOptions_sharpen, 12},
     {"despeckle", "Despeckle", nullptr, "graphics", "KYTY_HLX_DESPECKLE", "Removes black specks and sparkle, mostly on water.", kOptions_despeckle, 3},
-    {"framegen", "Frame generation", nullptr, "graphics", "KYTY_FRAMEGEN", "Adds computed frames between the game's own, for smoother motion.", kOptions_framegen, 5},
+    {"framegen", "Frame generation", nullptr, "graphics", "KYTY_FRAMEGEN", "Adds computed frames between the game's own, for smoother motion.", kOptions_framegen, 6},
     {"output", "Upscale to", nullptr, "graphics", "KYTY_UPSCALE_OUTPUT", "The size the upscaler makes. Smaller is faster and uses less memory; it is then enlarged to fit the screen.", kOptions_output, 4},
     {"fps_cap", "Frame rate cap", nullptr, "display", "KYTY_FLIP_RATE", "The most frames per second the game may show. If a game's speed depends on its frame rate, it can run too fast above its own limit.", kOptions_fps_cap, 5},
     {"hlx_backend", "HLX DLSS backend", nullptr, "advanced", "KYTY_HLX_BACKEND", "How HLX DLSS runs.", kOptions_hlx_backend, 2},
@@ -178,6 +179,7 @@ inline constexpr Text kReasons[] = {
     {"missing:mako_package", "Not downloaded yet, 75 KB"},
     {"missing:mako_program", "Not downloaded yet, 22 MB"},
     {"not_with_mako_program", "Doesn't work with MAKO FG variant: Original MAKO FG program"},
+    {"missing:lsfg", "Needs Lossless Scaling from Steam and Kyty's LSFG library on this PC"},
     {"missing:mako_dynamic", "Not part of this version of Kyty"},
     {"missing:hlx_full", "Not part of the upscaler files on this PC"},
     {"missing:hlx_dlss", "Not set up yet. Kyty does it at the next game start: about 5 minutes, needs internet"},

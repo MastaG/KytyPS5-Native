@@ -6,6 +6,7 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/automaticStart.h"
 #include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/lsfgSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/control/optionValues.h"
 #include "graphics/picture/control/settings.h"
@@ -25,12 +26,13 @@ using Control::FrameGenName;
 using Control::UpscalerKind;
 using Control::UpscalerName;
 
-// MAKO FG chosen at the start needs no title profile, so it is here before Load, which may never be called.
+// MAKO FG or LSFG chosen at the start needs no title profile, so it is here before Load, which may never be called.
 Control::Choices First(const Control::Switches& switches) {
 	namespace MF = Control::Mako;
 	Control::Choices c;
 	c.despeckle = switches.despeckle.value_or(c.despeckle);
 	if (MF::Selected()) c.framegen = MF::DynamicSelected() ? FrameGenMode::MakoDynamic : FrameGenMode::Mako;
+	if (Control::Lsfg::Selected()) c.framegen = FrameGenMode::Lsfg;
 	return c;
 }
 } // namespace

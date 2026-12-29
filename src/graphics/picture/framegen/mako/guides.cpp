@@ -72,7 +72,7 @@ vk::Buffer Guides::Refresh(uint64_t last_tick, std::string* why) {
 	DestroyBuffer();
 	if (!Import(fd, size, why)) return nullptr;
 	m_generation = generation;
-	std::fprintf(stderr, "[MAKO FG] Kyty's runtime: guide buffer imported (%llu MiB)\n", static_cast<unsigned long long>(size >> 20u));
+	std::fprintf(stderr, "[frame generation] guide buffer imported (%llu MiB)\n", static_cast<unsigned long long>(size >> 20u));
 	return m_buffer;
 }
 

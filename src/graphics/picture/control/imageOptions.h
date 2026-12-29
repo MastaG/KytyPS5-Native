@@ -74,6 +74,7 @@ struct TitleCaps {
 	bool mako_at_start   = false; // MAKO FG was chosen at start: its program can run only then
 	bool mako_live       = false; // Kyty's MAKO runtime can start during play
 	bool mako_dynamic    = false; // and runs at the dynamic cadence
+	bool lsfg_live       = false; // LSFG can start during play
 
 	bool pro_mode_ok = false; // PS5 Pro mode starts a game on the native path (none yet)
 

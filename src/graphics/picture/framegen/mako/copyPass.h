@@ -18,12 +18,14 @@ public:
 	void In(VkCommandBuffer command, VkImageView real, const SharedImage& input, vk::Extent2D extent, bool linear) const;   // real: SHADER_READ_ONLY_OPTIMAL
 	void Out(VkCommandBuffer command, const SharedImage& output, VkImageView shown, vk::Extent2D extent, bool linear) const; // shown: GENERAL
 
+	// A shared image from the other device, and back to it. `access`: of the compute passes between the two; the first also orders them after all before it.
+	void FromProgram(VkCommandBuffer command, VkImage image, VkAccessFlags access) const;
+	void ToProgram(VkCommandBuffer command, VkImage image, VkAccessFlags access) const;
+
 private:
 	enum class Mode : int32_t { Plain = 0, ToEncoded = 1, ToLinear = 2 }; // makoCopy.comp
 
 	void Copy(VkCommandBuffer command, VkImageView from, VkImageLayout layout, VkImageView to, vk::Extent2D extent, Mode mode) const;
-	void FromProgram(VkCommandBuffer command, VkImage image, VkAccessFlags access) const;
-	void ToProgram(VkCommandBuffer command, VkImage image, VkAccessFlags access) const;
 
 	const VulkanFunctions& m_vk;
 	const VkDevice         m_device;

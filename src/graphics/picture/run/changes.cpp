@@ -11,6 +11,7 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/automaticStart.h"
 #include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/lsfgSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
@@ -111,7 +112,11 @@ bool Changes::StartFrameGen(FrameGenMode mode, unsigned choices) {
 }
 void Changes::SetFrameGenNow(FrameGenMode mode) {
 	namespace MF = Control::Mako; // (Selected: the device has the semaphore its own program needs)
-	if (mode != FrameGenMode::Off && !(IsMako(mode) ? MF::Selected() || (MF::LocalSelected() && choices_.Offered()) : choices_.Offered())) return;
+	const auto can = [&] {
+		if (mode == FrameGenMode::Lsfg) return Control::Lsfg::Offered();
+		return choices_.Offered() ? !IsMako(mode) || MF::Selected() || MF::LocalSelected() : IsMako(mode) && MF::Selected();
+	};
+	if (mode != FrameGenMode::Off && !can()) return;
 	if (const auto taken = Control::AtTitleCadence(mode, title_.Profile().framegen.dynamic_only); taken != mode) {
 		Choices::SayOnlyDynamic(std::exchange(mode, taken));
 	} else {

@@ -2,6 +2,7 @@
 //
 //   MakeProgram (program.cpp)  MAKO FG's own program
 //   MakeRuntime (runtime.cpp)  Kyty's runtime for MAKO FG's model
+// LSFG has the interface too (../lsfg/generator.h).
 //
 // Kyty frame generation, presenter side: MAKO FG (by Eugenio Segala, github.com/eugeniosegala/MAKO), a frame
 // interpolation model that runs in its own program, mako-fg-host. The user installs that program (binary-only,
@@ -65,6 +66,8 @@ public:
 	// Step 3, with `output` (storage usage, same extent) in GENERAL: records the generated frame into it and adds what the submission
 	// waits for to `submit`.
 	virtual void RecordOutput(vk::CommandBuffer command, const FrameRef& output, Libs::Graphics::SubmitInfo* submit) = 0;
+	// The picture of the last RecordInput is read once more by RecordOutput: it stays in SHADER_READ_ONLY_OPTIMAL until then, and in the pool until that is done.
+	[[nodiscard]] virtual bool OutputReadsReal() const { return false; }
 	// The presenter's tick of a submission that used the generator's images (they are freed only after it).
 	virtual void Submitted(uint64_t tick) = 0;
 

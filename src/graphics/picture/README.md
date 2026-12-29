@@ -190,7 +190,7 @@ What RECORD asks at every pass (`run/record.h`) takes no lock and reads nothing 
 thousands are such: `picture_cost_tests` counts it, for each way there is.
 While the Home menu's options are on the screen another reads once a second what memory there is for them (`run/menuRoom`).
 RECORD, MARK and PRESENT never wait, allocate GPU memory, read files or start programs; what a frame generator needs of that is an errand of its stage's
-thread (`framegen/errands.h`), and until it is over the game's frames are shown alone. PRESENT has five exceptions, all but the last for frame generation:
+thread (`framegen/errands.h`), and until it is over the game's frames are shown alone. PRESENT has six exceptions, all but the last for frame generation:
 
 - MAKO FG's images and FSR 3's for a smaller working size, and the import of the guide buffer. It makes them at the generator's first frame and once for each change
   of the frames' size or format, or of that buffer, and frees them then; what a generator has it frees at its end. Before that it waits for its last
@@ -199,6 +199,7 @@ thread (`framegen/errands.h`), and until it is over the game's frames are shown 
 - The answer of MAKO FG's program to each frame: 100 ms at most. After three late ones with no generated frame answered in time between them it asks no
   more (`mako/program.cpp`), nor when the waits, less one refresh of 60 Hz each, came to more than 0.4 s of the last ten (`mako/answerWaits.h`). A frame that the program has promised and never makes holds
   PRESENT's queue for 3.5 s (`mako/programLink.cpp`), and PRESENT with it, for it waits for a GPU that is more than three frames behind.
+- LSFG's last frame: 50 ms at most, on a GPU that is that far behind. Then the game's frame is shown alone (`lsfg/generator.cpp`).
 - When it makes MAKO FG's generator it asks the file system whether the program, or the model, is there (`MakoModel::HostPath`, `ModelFolder`). It opens no file.
 - The diagnostics, dumps and the pacing log, write their files on it.
 - At a fixed rate it asks the kernel at each vblank when the display had its last one (`presentation/displayVblank.cpp`): one ioctl on a card that is open, which

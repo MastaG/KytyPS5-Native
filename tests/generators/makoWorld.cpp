@@ -131,6 +131,12 @@ MakoWorld::MakoWorld(OwnProgram, long fail_at) {
 	m_generator   = Mako::MakeProgram(m_graphics, Scheduler(), m_errands, std::move(settings));
 }
 
+MakoWorld::MakoWorld(const Lsfg::Settings& settings, const Lsfg::Api* api, bool title_hudless, long fail_at): has_way(title_hudless) {
+	Begin(fail_at);
+	m_program   = true;
+	m_generator = Lsfg::Make(m_graphics, Scheduler(), m_errands, Guides(), [](const char* why) { g_world->unusable.emplace_back(why); }, settings, api);
+}
+
 MakoWorld::~MakoWorld() {
 	Drop();
 	StandInProgram::Leave();

@@ -81,6 +81,16 @@ PICTURE_TEST(OptionsMissingFilesTurnOffWhatNeedsThem) {
 	CHECK(Why(c, {}, RowKey::FrameGen, "mako_dynamic") == "missing:mako_dynamic");
 }
 
+// LSFG runs on any title once its files are there, but the device is made ready for it only at a start with them.
+PICTURE_TEST(OptionsLsfg) {
+	TitleCaps c;
+	CHECK(Why(c, {}, RowKey::FrameGen, "lsfg") == "missing:lsfg");
+	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Lsfg)] = true;
+	CHECK(Why(c, {}, RowKey::FrameGen, "lsfg") == "ok" && Option(c, {}, RowKey::FrameGen, "lsfg").when == When::NextStart);
+	c.lsfg_live = true;
+	CHECK(Option(c, {}, RowKey::FrameGen, "lsfg").when == When::Apply && Resolve(c, {}, {}, {}).Row(RowKey::FrameGen).visible);
+}
+
 // Without a profile the row shows for a generator that needs none, once its files are there.
 PICTURE_TEST(OptionsShowWhatNeedsNoProfile) {
 	TitleCaps c;
@@ -88,7 +98,7 @@ PICTURE_TEST(OptionsShowWhatNeedsNoProfile) {
 	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)] = true;
 	CHECK(Resolve(c, {}, {}, {}).Row(RowKey::FrameGen).visible);
 	c.files_there.fill(true);
-	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)] = false;
+	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)] = c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Lsfg)] = false;
 	CHECK(!Resolve(c, {}, {}, {}).Row(RowKey::FrameGen).visible);
 }
 

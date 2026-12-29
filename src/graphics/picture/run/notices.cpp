@@ -132,7 +132,7 @@ bool Notices::ToldWithoutWay() {
 }
 // Without a grant the stage says why (Guides). With one: a frame refused for its jitter has no guides either, whichever upscaler runs.
 void Notices::TellGuides() {
-	const bool        takes = guides_.Stage().Runs() && Guides::ReadsGuides(guides_.Chosen()) && !title_.Calibrating();
+	const bool        takes = guides_.Stage().Runs() && guides_.NeedsGuides() && !title_.Calibrating();
 	const std::string shown = Control::WhyNoGuides(emulator_.guides_missing(takes)), why = takes && frames_.JitterRefused() ? Control::kUnusable : shown;
 	Report("framegen_inputs", !why.empty() ? std::optional<Control::Shortfall>({FrameGenName(choices_.Now().framegen), "paused", why, true}) : std::nullopt);
 	Report("framegen_hud", Control::HudWithTheScene(hud_.Miss()));

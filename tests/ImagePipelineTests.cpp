@@ -292,10 +292,10 @@ void Ppsa38500Block() {
 	p               = R(cm, s);
 	CHECK(Ok(p, RowKey::FrameGen, "mako"));
 	CHECK(Shown(p, RowKey::MakoVariant) && Shown(p, RowKey::MakoHudMask) && Shown(p, RowKey::RealDrawAhead) && Shown(p, RowKey::RealPaceLead));
-	for (const auto mode: {FrameGenMode::Off, FrameGenMode::Fsr3, FrameGenMode::Fsr3Dynamic, FrameGenMode::Mako, FrameGenMode::MakoDynamic}) { // (whoever makes the frames of 2x)
+	for (const auto mode: {FrameGenMode::Off, FrameGenMode::Fsr3, FrameGenMode::Fsr3Dynamic, FrameGenMode::Mako, FrameGenMode::MakoDynamic, FrameGenMode::Lsfg}) { // (whoever makes the frames of 2x)
 		ImageSettings t = s;
 		t.framegen      = mode;
-		const bool two  = mode == FrameGenMode::Fsr3 || mode == FrameGenMode::Mako;
+		const bool two  = mode == FrameGenMode::Fsr3 || mode == FrameGenMode::Mako || mode == FrameGenMode::Lsfg;
 		CHECK(Shown(R(cm, t), RowKey::RealDrawAhead) == two && Shown(R(cm, t), RowKey::RealPaceLead) == two);
 	}
 	CHECK(p.Row(RowKey::MakoVariant).selected == 0); // Kyty on FSR 3 optical flow by default

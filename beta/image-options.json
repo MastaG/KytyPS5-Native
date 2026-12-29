@@ -269,6 +269,13 @@
           "label": "MAKO FG (dynamic 60)",
           "description": "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.",
           "missing": "missing:mako_package"
+        },
+        {
+          "key": "lsfg",
+          "value": "lsfg",
+          "label": "LSFG 3 (2x)",
+          "description": "One computed frame between two real ones, in any game. Lossless Scaling's frame generation, from your own copy of it.",
+          "missing": "missing:lsfg"
         }
       ]
     },
@@ -538,6 +545,10 @@
     {
       "code": "not_with_mako_program",
       "text": "Doesn't work with MAKO FG variant: Original MAKO FG program"
+    },
+    {
+      "code": "missing:lsfg",
+      "text": "Needs Lossless Scaling from Steam and Kyty's LSFG library on this PC"
     },
     {
       "code": "missing:mako_dynamic",

@@ -195,7 +195,7 @@ bool OneNeedsNoProfile(const TitleCaps& caps) {
 	return std::any_of(std::begin(FrameGen::kGenerators), std::end(FrameGen::kGenerators),
 	                   [&](const auto& d) { return d.maker != FrameGen::Maker::None && !d.needs_profile && FilesThere(caps, d); });
 }
-// A generator needs its files, and the profile's depth and motion; MAKO FG runs its own program on any title.
+// A generator needs its files, and the profile's depth and motion; MAKO FG runs its own program on any title, and LSFG runs on any.
 void FrameGenRow(const Ask& a, const OptionRoom& room, Plan& p) {
 	const auto& caps   = a.caps;
 	const auto& s      = a.want;
@@ -206,6 +206,7 @@ void FrameGenRow(const Ask& a, const OptionRoom& room, Plan& p) {
 	auto&       mako_d = Option(p, {RowKey::FrameGen, "mako_dynamic"});
 	// MAKO FG's own program shares a semaphore that the device asks for at start only.
 	mako.when = mako_d.when = caps.mako_at_start || caps.mako_live ? When::Apply : When::NextStart;
+	Option(p, {RowKey::FrameGen, "lsfg"}).when = caps.lsfg_live ? When::Apply : When::NextStart; // (and so does LSFG)
 
 	if (!caps.mako_dynamic) Off(mako_d, "missing:mako_dynamic");
 	for (const auto& m: FrameGen::kModes) {

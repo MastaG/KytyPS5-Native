@@ -7,6 +7,7 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/fsr3/generator.h"
+#include "graphics/picture/framegen/lsfg/generator.h"
 #include "graphics/picture/framegen/mako/generator.h"
 #include "graphics/picture/run/present.h"
 #include "graphics/presentation/earlyFrame.h"
@@ -370,6 +371,11 @@ struct Fake final: Generator {
 std::unique_ptr<Generator> MakeProgram(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, ProgramSettings) { return std::make_unique<Fake>(); }
 std::unique_ptr<Generator> MakeRuntime(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, TellUnusable, RuntimeSettings) { return std::make_unique<Fake>(); }
 } // namespace Picture::FrameGen::Mako
+namespace Picture::FrameGen::Lsfg {
+std::unique_ptr<Mako::Generator> Make(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, TellUnusable, Settings, const Api*) {
+	return std::make_unique<Mako::Fake>();
+}
+} // namespace Picture::FrameGen::Lsfg
 
 namespace {
 // ---- The presenter round it, as in swapchain.cpp ----
@@ -429,7 +435,7 @@ struct Side {
 	}
 };
 
-constexpr Choice kChoices[] = {{}, {Maker::Fsr3}, {Maker::Fsr3, true}, {Maker::Mako}, {Maker::Mako, true}};
+constexpr Choice kChoices[] = {{}, {Maker::Fsr3}, {Maker::Fsr3, true}, {Maker::Mako}, {Maker::Mako, true}, {Maker::Lsfg}};
 void             Begin(const char* name, int seed, const Choice& choice) {
 	g_case   = name;
 	g_seed   = seed;

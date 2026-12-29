@@ -18,7 +18,7 @@ void PlayFixed(Side& side, double interval, int frames, uint32_t hz) {
 // ---- Whatever happens: every frame of the game is shown once, in order, or was given up; nothing is lost, kept or freed twice ----
 // `latency`: of each submission, in seconds; below 0: any, up to a few milliseconds.
 void AnyDisplay(int seed, double latency = -1) {
-	Begin("AnyDisplay", seed, kChoices[seed % 5]);
+	Begin("AnyDisplay", seed, kChoices[seed % std::size(kChoices)]);
 	g.latency = latency;
 	Side         side({.mode = seed % 7 == 0 ? PaceMode::Off : PaceMode::Midway});
 	bool         vrr       = g.Chance(50);
@@ -35,7 +35,7 @@ void AnyDisplay(int seed, double latency = -1) {
 		flips.pop_front();
 	};
 	for (int step = 0; step < 1500; step++) {
-		if (g.Chance(rare)) g.Allow(kChoices[g.random() % 5]);
+		if (g.Chance(rare)) g.Allow(kChoices[g.random() % std::size(kChoices)]);
 		if (g.Chance(rare)) g.now += 0.3; // a stall
 		if (g.Chance(rare)) g.ready = !g.ready;
 		if (g.Chance(rare)) side.Clear();

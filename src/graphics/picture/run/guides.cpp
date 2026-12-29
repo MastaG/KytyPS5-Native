@@ -15,6 +15,7 @@
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/frameGenStatus.h"
 #include "graphics/picture/control/fsr3Settings.h"
+#include "graphics/picture/control/lsfgSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/switches.h"
@@ -54,7 +55,8 @@ FrameGen::Choice Guides::ChoiceOf(FrameGenMode mode) const {
 	return {m.maker, m.dynamic, IsMako(mode) ? emulator_.mako_variant() : 0u};
 }
 // (Kyty's runtime for MAKO FG's model, KYTY_MAKO_FG_VARIANT=flow or game, does.)
-bool Guides::ReadsGuides(const FrameGen::Choice& choice) {
+bool Guides::ReadsGuides(const FrameGen::Choice& choice) const {
+	if (Of(choice.maker).only_hudless) return Hud::HasWay(title_.Profile()) && Control::Lsfg::ReadSettings().hud.on;
 	return choice.maker != Maker::None && (choice.maker != Maker::Mako || Control::Mako::LocalSelected());
 }
 
@@ -90,6 +92,7 @@ FrameGen::Stage::Plan Guides::PlanFor(const FrameGen::Choice& choice, Size seen)
 	p.generator.without_hud = hud;
 	if (choice.maker == Maker::Fsr3) p.generator.fsr3 = Control::ReadFsr3Settings(); // (as the presenter will for the generator)
 	if (choice.maker == Maker::Mako && !p.generator.program) p.generator.mako = Control::Mako::ReadRuntimeSettings();
+	if (choice.maker == Maker::Lsfg) p.generator.lsfg = Control::Lsfg::ReadSettings();
 	if (hud && Hud::WaysFor(title, {.upscaler_draws = choices_.UpscalesAtLastPass(), .hdr = title_.LastPassIsHdr(), .display_copies = true}).hdr) {
 		p.more = Hud::BufferBytes(output); // (HdrHud's copy)
 	}

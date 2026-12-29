@@ -38,7 +38,9 @@ public:
 	// ---- The player's choice ----
 	[[nodiscard]] FrameGen::Choice ChoiceOf(Control::FrameGenMode mode) const;
 	[[nodiscard]] FrameGen::Choice Chosen() const { return ChoiceOf(choices_.Now().framegen); }
-	[[nodiscard]] static bool      ReadsGuides(const FrameGen::Choice& choice); // MAKO FG's own program reads none
+	[[nodiscard]] bool             ReadsGuides(const FrameGen::Choice& choice) const; // MAKO FG's own program reads none, LSFG a picture without the HUD
+	// It stands still without a frame's guides.
+	[[nodiscard]] bool NeedsGuides() const { return ReadsGuides(Chosen()) && !Of(Chosen().maker).only_hudless; }
 	// It works with PSSR's packets, whose depth and motion it takes: every one that reads guides does.
 	[[nodiscard]] bool ForPackets() const { return title_.PssrSession() && ReadsGuides(Chosen()); }
 	[[nodiscard]] bool WantsLiveFov() const { return ForPackets() && Of(Chosen().maker).live_fov; }
