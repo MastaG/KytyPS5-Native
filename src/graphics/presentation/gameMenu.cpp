@@ -56,6 +56,7 @@
 #include "graphics/picture/control/makoVariant.h"
 #include "common/emulatorConfig.h"
 #include "libs/controller.h"
+#include "libs/farPad.h"
 #include "libs/padProfiles.h"
 #include "libs/padShaping.h"
 #include "libs/steamGripHaptics.h"
@@ -1705,6 +1706,9 @@ std::string PictureLabel(PostFx::Value v) {
 	}
 	return buf;
 }
+
+// Whether the pad whose button is just being heard may end or restart the title (FarPad::MayLeave): for one that may not, Exit game and Restart game do nothing. Window thread.
+bool g_may_leave = true;
 
 void LeaveGame() {
 	SDL_Event quit {};
@@ -3713,12 +3717,12 @@ V2Page V2Build(const MenuState& state) {
 					r.next      = n > 0;
 					r.desc      = "The game closes and starts again with the choices marked \xe2\x86\xbb.";
 					r.activate  = [] {
-                        SetState({Page::ConfirmRestart, ConfirmCancel});
+                        if (g_may_leave) SetState({Page::ConfirmRestart, ConfirmCancel});
 					};
 				} else {
 					r.label    = "Exit game";
 					r.activate = [] {
-						SetState({Page::ConfirmExit, ConfirmCancel});
+						if (g_may_leave) SetState({Page::ConfirmExit, ConfirmCancel});
 					};
 				}
 				p.rows.push_back(std::move(r));
@@ -3760,6 +3764,7 @@ V2Page V2Build(const MenuState& state) {
 			}
 			p.prompts   = {{V2Icon::Cross, restart ? "Restart game" : "Exit game"}, {V2Icon::Circle, "Cancel"}};
 			p.on_accept = [restart] {
+				if (!g_may_leave) return;
 				SetState({});
 				if (restart) {
 					MarkUserRestart();
@@ -3893,6 +3898,7 @@ V2Page V2Build(const MenuState& state) {
 			p.header.emplace_back("Progress the game has not saved is lost.");
 			p.prompts   = {{V2Icon::Cross, "Restart game"}, {V2Icon::Circle, "Later"}};
 			p.on_accept = [] {
+				if (!g_may_leave) return;
 				SetState({});
 				MarkUserRestart();
 				LeaveGame();
@@ -4919,7 +4925,13 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			case SDL_GAMEPAD_BUTTON_DPAD_DOWN: return V2Navigate(1, 0, false, false);
 			case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return V2Navigate(0, -1, false, false);
 			case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return V2Navigate(0, 1, false, false);
-			case SDL_GAMEPAD_BUTTON_SOUTH: return V2Navigate(0, 0, true, false);
+			case SDL_GAMEPAD_BUTTON_SOUTH: {
+				const auto far = Libs::Controller::FarPads::Find(static_cast<int>(event.gbutton.which));
+				g_may_leave    = far == nullptr || far->MayLeave();
+				const bool took = V2Navigate(0, 0, true, false);
+				g_may_leave     = true;
+				return took;
+			}
 			case SDL_GAMEPAD_BUTTON_EAST: return V2Navigate(0, 0, false, true);
 			default: return GameMenuOpen();
 		}

@@ -600,6 +600,17 @@ void Host::TurnAway() {
 	}
 }
 
+bool Host::AppMayLeave() {
+	const auto device = m_session.Status().device;
+	if (!device) { // it knows the secret, or is just gone
+		return true;
+	}
+	if (const auto pairing = Own()) {
+		return pairing->MayStart(*device);
+	}
+	return m_at.MayStart(KytyLink::TextOf(*device).data());
+}
+
 NewDevices Host::New() const {
 	const auto      pairing = Own();
 	auto            now     = pairing != nullptr ? pairing->New() : m_at.New();

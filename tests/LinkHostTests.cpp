@@ -1661,12 +1661,14 @@ void InTheHeadset(Gpu& gpu) {
 }
 
 // The window's part (window/window.cpp): SDL's events, first to Kyty's menu.
+int  g_quits = 0; // so often was the title to end
 void Pump() {
 	for (SDL_Event e; SDL_PollEvent(&e);) {
 		if (ProcessGameMenuInput(e)) {
 			continue;
 		}
 		switch (e.type) {
+			case SDL_EVENT_QUIT: g_quits++; break;
 			case SDL_EVENT_GAMEPAD_ADDED:
 				if (SDL_OpenGamepad(e.gdevice.which) != nullptr) {
 					Controller::Connect(static_cast<int>(e.gdevice.which));
@@ -1857,6 +1859,46 @@ void ThePads(Gpu& gpu) {
 	});
 	look(100);
 	CHECK(!GameMenuOpen() && leaked == 0);
+	first.Set(PadButton::East, false);
+	first.Set(PadButton::Down, false);
+	first.Set(PadButton::LeftShoulder, false);
+	second.Set(PadButton::West, false);
+	pads.State(0, first);
+	pads.State(1, second);
+	look(100);
+	// Exit game, by the pad of a device that may not start and close titles: nothing. By the keyboard: yes.
+	const auto press = [&](PadButton button) {
+		for (const bool down: {true, false}) {
+			first.Set(button, down);
+			pads.State(0, first);
+			look(80);
+		}
+	};
+	const auto type = [](SDL_Keycode which) {
+		SDL_Event e {};
+		e.type    = SDL_EVENT_KEY_DOWN;
+		e.key.key = which;
+		return ProcessGameMenuInput(e);
+	};
+	const auto usual = Vr::g_app_may_leave.load();
+	CHECK(usual != nullptr && usual()); // (this app knows the secret)
+	for (const bool may: {false, true}) {
+		Vr::g_app_may_leave = may ? +[] { return true; } : +[] { return false; };
+		press(PadButton::Guide);
+		CHECK(GameMenuOpen());
+		press(PadButton::Up);    // the last row
+		press(PadButton::South); // asks
+		press(PadButton::South); // yes
+		CHECK(g_quits == (may ? 1 : 0) && GameMenuOpen() == !may);
+		if (!may) { // somebody at the TV has opened the question: that pad cannot answer it either
+			CHECK(type(SDLK_RETURN));
+			press(PadButton::South);
+			CHECK(g_quits == 0 && GameMenuOpen() && type(SDLK_RETURN) && !GameMenuOpen());
+			look(50);
+			CHECK(std::exchange(g_quits, 0) == 1);
+		}
+	}
+	Vr::g_app_may_leave = usual;
 	// The app goes, and its pads with it.
 	app.session.Disconnect();
 	CHECK(until([&] { return Controller::PadList(nullptr, 0) == 0 && !Pad(1).connected; }) && Controller::FarPads::g_pads.empty());

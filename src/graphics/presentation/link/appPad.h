@@ -56,6 +56,7 @@ public:
 	void                    WasRead() override;
 	[[nodiscard]] int       Seat() const override { return m_number + 1; }
 	[[nodiscard]] Facts     Now() const override;
+	[[nodiscard]] bool      MayLeave() const override;
 	bool                    Play(Port port, const void* source, std::span<const float> stereo, uint32_t rate) override;
 	[[nodiscard]] bool      HasMicrophone() const override { return Can(KytyLink::PAD_MICROPHONE); }
 	void                    Listen(bool on) override;

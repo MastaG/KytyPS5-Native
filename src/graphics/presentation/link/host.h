@@ -48,6 +48,7 @@ public:
 	[[nodiscard]] NewDevices                          New() const;
 	void                                              LetAsk(bool on);
 	void                                              TurnAway();
+	[[nodiscard]] bool                                AppMayLeave(); // FarPad::MayLeave, for the app that is there
 	[[nodiscard]] KytyLink::Address                   Door(size_t i) const { return m_session.Door(i); } // (a test)
 
 private:
@@ -58,6 +59,7 @@ private:
 		void Picture(Graphics::CommandBuffer& command, Graphics::Presenter::Frame* frame, bool flat, const Vr::DrawnFor& drawn) override { m_host.m_pictures.Eyes(command, frame, flat, drawn); }
 		void NoPictures() override { m_host.m_pictures.NoEyes(); }
 		void Shaken() override { m_host.News(); }
+		[[nodiscard]] bool MayLeave() override { return m_host.AppMayLeave(); }
 
 	private:
 		Host& m_host;
