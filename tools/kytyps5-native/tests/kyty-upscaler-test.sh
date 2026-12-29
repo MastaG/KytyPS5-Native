@@ -1,5 +1,5 @@
 #!/bin/bash
-# kytyps5-run.sh: FSR 3.1.4 (Kyty) gets what HLX gets at the profile's composite (kyty_upscaler: HLX or fsr3): title-defaults'
+# kytyps5-run.sh: FSR 3.1.6 (Kyty) gets what HLX gets at the profile's composite (kyty_upscaler: HLX or fsr3): title-defaults'
 # render preset and output, the shipped render preset patch, the HLX output sizes for the menu, and the HDR check (a
 # profile without an HDR composite keeps the game's own TAA). Runs the real script with a fake kyty_emulator that keeps
 # the environment it was started with, a test title (TEST00001), its title-defaults and a profile with a render preset
@@ -155,8 +155,8 @@ setup fsr3 0 KYTY_UPSCALE_PRESET=dynamic
 run
 check "quality patch" 'patch_is quality'
 check "no height for the menu: the profile has none" '[ -z "$(envv KYTY_MENU_GAME_LINES)" ]'
-check "said" 'envv KYTY_FALLBACKS | grep -q "^render|the game.s own size|1440p|FSR 3.1.4 (Kyty) needs one fixed size$"'
-check "notice, in words for a size" 'grep -q "1440p is used instead of the game.s own size: FSR 3.1.4 (Kyty) needs one fixed size\.$" "$T/emu-env"'
+check "said" 'envv KYTY_FALLBACKS | grep -q "^render|the game.s own size|1440p|FSR 3.1.6 (Kyty) needs one fixed size$"'
+check "notice, in words for a size" 'grep -q "1440p is used instead of the game.s own size: FSR 3.1.6 (Kyty) needs one fixed size\.$" "$T/emu-env"'
 rm -rf "$T"
 
 echo "== title-defaults game (unchanged)"
@@ -201,7 +201,7 @@ setup fsr3 1
 run
 check "HDR run" 'grep -q -- "--hdr" "$T/emu-env" 2> /dev/null || grep -q "no HDR composite" "$T/share/KytyPS5-Native/logs/$ID.log" 2> /dev/null'
 check "upscaler game" '[ "$(envv KYTY_UPSCALER)" = game ]'
-check "said" 'envv KYTY_FALLBACKS | grep -q "^upscaler|FSR 3.1.4 (Kyty)|Game.s own|Kyty.s upscalers work only without HDR in this game$"'
+check "said" 'envv KYTY_FALLBACKS | grep -q "^upscaler|FSR 3.1.6 (Kyty)|Game.s own|Kyty.s upscalers work only without HDR in this game$"'
 check "the cause in the log" 'grep -q "no HDR composite" "$T/share/KytyPS5-Native/logs/$ID.log"'
 rm -rf "$T"
 

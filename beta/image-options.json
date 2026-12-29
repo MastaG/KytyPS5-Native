@@ -77,8 +77,8 @@
         {
           "key": "fsr31",
           "value": "fsr3",
-          "label": "FSR 3.1.4 (Kyty)",
-          "description": "AMD FSR 3.1.4, run by Kyty itself."
+          "label": "FSR 3.1.6 (Kyty)",
+          "description": "AMD FSR 3.1.6, run by Kyty itself."
         },
         {
           "key": "fsr4_lite",
@@ -247,14 +247,14 @@
         {
           "key": "fsr3",
           "value": "fsr3",
-          "label": "FSR 3.1.4 FG (2x)",
-          "description": "One computed frame between two real ones. It rests while the game reaches the frame limit by itself. AMD FSR 3.1.4, run by Kyty."
+          "label": "FSR 3.1.6 FG (2x)",
+          "description": "One computed frame between two real ones. It rests while the game reaches the frame limit by itself. AMD FSR 3.1.6, run by Kyty."
         },
         {
           "key": "fsr3_dynamic",
           "value": "fsr3_dynamic",
-          "label": "FSR 3.1.4 FG (dynamic 60)",
-          "description": "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. AMD FSR 3.1.4, run by Kyty."
+          "label": "FSR 3.1.6 FG (dynamic 60)",
+          "description": "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. AMD FSR 3.1.6, run by Kyty."
         },
         {
           "key": "mako",

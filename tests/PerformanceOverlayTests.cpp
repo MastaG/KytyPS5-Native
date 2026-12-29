@@ -166,13 +166,13 @@ int main() {
 	{
 		Start(true);
 		Player p {.interval = [](int) { return 1000 / 40.0; }};
-		Picture::Control::ReportFallback("framegen_room", "FSR 3.1.4 FG (2x)", "paused", "Frame limit 30", true);
+		Picture::Control::ReportFallback("framegen_room", "FSR 3.1.6 FG (2x)", "paused", "Frame limit 30", true);
 		(void)p.Watch(5);
 		CHECK(g_text.ends_with(" ms| FG paused|") && g_text.find("shown") == std::string::npos);
-		Picture::Control::ReportFallback("framegen_room", "FSR 3.1.4 FG (2x)", "idle", "Frame limit 60 reached", true);
+		Picture::Control::ReportFallback("framegen_room", "FSR 3.1.6 FG (2x)", "idle", "Frame limit 60 reached", true);
 		(void)p.Watch(5);
 		CHECK(g_text.ends_with(" ms| FG idle|"));
-		Picture::Control::ReportFallback("framegen_room", "FSR 3.1.4 FG (2x)", "paused", "Frame limit 30", true);
+		Picture::Control::ReportFallback("framegen_room", "FSR 3.1.6 FG (2x)", "paused", "Frame limit 30", true);
 		Picture::Control::ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "why", true);
 		(void)p.Watch(5);
 		CHECK(g_text.ends_with(" ms| FG paused| Game's own upscaler|"));

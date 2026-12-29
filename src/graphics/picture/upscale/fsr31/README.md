@@ -1,6 +1,6 @@
 # Kyty's own FSR 3.1
 
-An upscaler as a server in this process: AMD FidelityFX's FSR 3.1.4 (3rdparty/fidelityfx, the SDK frame generation uses) on a thread and a Vulkan
+An upscaler as a server in this process: AMD FidelityFX's FSR 3.1.6 (3rdparty/fidelityfx, the SDK frame generation uses) on a thread and a Vulkan
 device of its own, without Wine. It speaks the messages of the HLX helper (`upscale/wire.h`), so a frame's way to it and back is the helper's: the
 images, which RADV exports as DMA-BUFs, are mapped for the game's rings by `upscale/sharedImages`, and the game waits at the same gate.
 Unlike the rest of `upscale/` it needs Vulkan and FidelityFX, so CMake compiles it only with `KYTY_NATIVE_UPSCALER`: into the emulator, and into

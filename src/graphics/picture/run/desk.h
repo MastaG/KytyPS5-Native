@@ -26,7 +26,7 @@ using Titles::PresetName;
 bool TitleSupported();
 bool CompositeSdrOnly(); // the profile's composite route has no HDR pass (Kyty's upscalers: SDR only)
 bool GameStretches();    // the game's own TAA keeps the render size; its last pass stretches the picture to the output
-bool FgDynamicOnly();    // the profile takes FSR 3.1.4 FG in the dynamic mode only (G37)
+bool FgDynamicOnly();    // the profile takes FSR 3.1.6 FG in the dynamic mode only (G37)
 // The game's PSSR packets are what upscales its picture: by the image source PSSR (loader/pssrUnlock.h), or in PS5 Pro mode where they are known.
 bool PssrRoute();
 
@@ -73,7 +73,7 @@ void                          ModeSizesChanged(); // the loader has changed the 
 
 // ---- The picture ----
 // The Sharpening row (PostFx::SharpenStep holds it): -1 Game, 0 Off, 1..10. A Kyty upscaler in use sharpens
-// with its own (FSR 3.1.4 (Kyty)'s RCAS, the HLX helper's FSR 4 / DLSS sharpening) and CAS is off; else CAS. Never both.
+// with its own (FSR 3.1.6 (Kyty)'s RCAS, the HLX helper's FSR 4 / DLSS sharpening) and CAS is off; else CAS. Never both.
 int  Sharpen();
 void SetSharpen(int step);
 // The composite route's clean-up of the title's scene before the upscaler (the menu file's KYTY_HLX_DESPECKLE at start): 0 off (the raw scene), 1 the

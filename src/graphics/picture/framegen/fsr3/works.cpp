@@ -35,7 +35,7 @@ bool Works::Make(const Wanted& wanted) {
 		check.Free();
 	}
 	for_ = wanted;
-	Report("FSR 3.1 frame interpolation %ux%u, depth and motion up to %ux%u, optical flow %ux%u, %s depth%s%s%s (FidelityFX SDK 1.1.4), made in %.0f ms\n",
+	Report("FSR 3.1 frame interpolation %ux%u, depth and motion up to %ux%u, optical flow %ux%u, %s depth%s%s%s (FidelityFX 3.1.6), made in %.0f ms\n",
 	       wanted.frame.width, wanted.frame.height, wanted.guides.width, wanted.guides.height, inputs.FlowExtent().width, inputs.FlowExtent().height,
 	       (wanted.depth & 1u) != 0 ? "inverted" : "usual", (wanted.depth & 2u) != 0 ? " to an infinite far plane" : "",
 	       ffx.Half() ? ", 16-bit colours" : settings_.half_precision ? ", 32-bit colours: this device has no 16-bit floats" : "",

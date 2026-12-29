@@ -365,10 +365,10 @@ std::string RenderChoiceName(const std::string& p) {
 //   graphics reset (a short pause). Scale is a percent of the scale the game started with (its own: 2560 x 1440 at the
 //   4K output, as on a PS5), Fixed a height at the output; both up to what its render memory plan takes (2560 x 1440
 //   at 4K: 728 MiB asserts above it; the ultra-quality preset's patch raises it). It has no graphics modes that change
-//   it. The same with HLX and FSR 3.1.4 (Kyty), live (RrWhich).
+//   it. The same with HLX and FSR 3.1.6 (Kyty), live (RrWhich).
 // - A mapped dynamic-resolution table (a title profile's render sizes): the level override (picture/run/choices.cpp). Scale is a percent of
 //   the best level the game's current graphics mode allows, Fixed a height; both upper limits (the mode can clamp
-//   them). Live with the game's own FSR3 at the 4K output; with HLX or FSR 3.1.4 (Kyty) for the next start: a level change
+//   them). Live with the game's own FSR3 at the 4K output; with HLX or FSR 3.1.6 (Kyty) for the next start: a level change
 //   restarts their helper, which sizes its textures and network for the render size.
 // - Wolverine 01.001.005 (loader/renderStepTable.h): the game's own fixed path holds a step of its resolution table
 //   against its DRS. Live with any upscaler. Scale is a percent of the current graphics mode's best step, Fixed a height

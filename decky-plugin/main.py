@@ -529,7 +529,7 @@ def _kyty_upscaler(v):
     return v != "game" and v in UPSCALERS
 
 
-# A kyty_emulator with FSR 3.1.4 (Kyty) holds the FSR 3.1 server's log event name; an older one does not know "fsr3".
+# A kyty_emulator with FSR 3.1.6 (Kyty) holds the FSR 3.1 server's log event name; an older one does not know "fsr3".
 FSR3_MARK = b"fsr3_context"
 # HLX FSR 4 Full (hlx_fsr4_full): a kyty_emulator that knows it holds its key; the wrapper unpacks it from the HelixSR
 # release's HelixSR Scaler folder (HLX_FULL_MEMBER, which a wrapper that does so names) into hlx/dlls/hlx-full. Offered
@@ -551,7 +551,7 @@ HLX_SKIP_WRAPPER_MARK = "def hlx_skip_guard("
 HLX_SKIP_RETRY_MARK = "def hlx_skip_retry("
 HLX_SKIP_BACKUPS = 3
 HLX_SKIP_BACKUP = re.compile(r"HLX_FSR_skip\.txt\.bak-\d{8}-\d{6}")
-# KYTY_UPSCALER_SHARPNESS (FSR 3.1.4 (Kyty) only): "off" or RCAS sharpness 0.0..1.0 in tenths, as Kyty's menu writes it;
+# KYTY_UPSCALER_SHARPNESS (FSR 3.1.6 (Kyty) only): "off" or RCAS sharpness 0.0..1.0 in tenths, as Kyty's menu writes it;
 # none: the game's own choice. The wrapper reads it from the menu file with the FSR 3.1 change.
 SHARPNESS = ("off",) + tuple(f"{i // 10}.{i % 10}" for i in range(11))
 SHARPNESS_WRAPPER_MARK = "'KYTY_UPSCALER_SHARPNESS'"
@@ -3057,7 +3057,7 @@ def _launch_settings(tid, version):
         "upscaler": menu.get("KYTY_UPSCALER") if menu.get("KYTY_UPSCALER") in UPSCALERS else "default",
         "upscaler_default": _upscaler_default(defaults, _image_plan(tid)["plan"]),
         "upscaler_supported": version in versions,
-        # FSR 3.1.4 (Kyty) is offered with a Kyty that has it, its sharpening with a wrapper that passes it.
+        # FSR 3.1.6 (Kyty) is offered with a Kyty that has it, its sharpening with a wrapper that passes it.
         "fsr3_supported": _binary_has(_emulator(), FSR3_MARK),
         # HLX FSR 4 Full with a Kyty, a wrapper and a HelixSR release that have it.
         "hlx_full_supported": _hlx_full_supported(),
@@ -4408,7 +4408,7 @@ class Plugin:
             return {"ok": False, "log": "not an image setting of a game"}
         # (the checks of the former set_upscaler: an upscaler the Kyty or HelixSR in use has)
         if key == "KYTY_UPSCALER" and value == "fsr3" and not await asyncio.to_thread(_binary_has, _emulator(), FSR3_MARK):
-            return {"ok": False, "log": "This Kyty has no FSR 3.1.4: update it in Setup"}
+            return {"ok": False, "log": "This Kyty has no FSR 3.1.6: update it in Setup"}
         if key == "KYTY_UPSCALER" and value == "hlx_fsr4_full" and not await asyncio.to_thread(_hlx_full_supported):
             return {"ok": False, "log": "HLX FSR 4.1.2 Full is not part of the upscaler files on this PC"}
         if key == "KYTY_UPSCALE_OUTPUT" and value == "":

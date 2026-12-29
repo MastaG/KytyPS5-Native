@@ -76,6 +76,7 @@
         return cbFI.fJitter;
     }
 
+    // kyty: SDK 2.4.0 tells the picture's rectangle from the one that is interpolated, and sets both alike; here they are one.
     FfxInt32x2 InterpolationRectBase()
     {
         return cbFI.interpolationRectBase;
@@ -84,6 +85,16 @@
     FfxInt32x2 InterpolationRectSize()
     {
         return cbFI.interpolationRectSize;
+    }
+
+    FfxInt32x2 ColorRectBase()
+    {
+        return InterpolationRectBase();
+    }
+
+    FfxInt32x2 ColorRectSize()
+    {
+        return InterpolationRectSize();
     }
 
     FfxFloat32x2 MotionVectorScale()

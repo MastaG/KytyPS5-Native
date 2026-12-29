@@ -31,7 +31,7 @@ PICTURE_TEST(StatusLineSaysTheHeightThatIsMade) {
 	const auto now  = [&](const OutputFacts& f) { return OutputNow(plan, s, f); };
 	CHECK(now({.made = 1440}) == 1440 && now({.made = 1440, .unused = true}) == 1440);
 	plan.output_h = now({.made = 1440});
-	CHECK(StatusLine(plan, c, s, {}).starts_with("Renders 1440p (PS5) \xe2\x86\x92 FSR 3.1.4 (Kyty) \xe2\x86\x92 1440p"));
+	CHECK(StatusLine(plan, c, s, {}).starts_with("Renders 1440p (PS5) \xe2\x86\x92 FSR 3.1.6 (Kyty) \xe2\x86\x92 1440p"));
 	// Before its first picture, or with another in its place, by what is known.
 	CHECK(now({}) == 1440 && now({.unused = true}) == 2160 && now({.stands_in = true, .made = 1440}) == 2160);
 	CHECK(now({.engine_writes = true, .unused = true}) == 1440);

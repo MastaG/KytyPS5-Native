@@ -71,7 +71,7 @@ inline constexpr Option kOptions_render[] = {
 };
 inline constexpr Option kOptions_upscaler[] = {
     {"game", "game", "Game's own", "As on a PS5.", ""},
-    {"fsr31", "fsr3", "FSR 3.1.4 (Kyty)", "AMD FSR 3.1.4, run by Kyty itself.", ""},
+    {"fsr31", "fsr3", "FSR 3.1.6 (Kyty)", "AMD FSR 3.1.6, run by Kyty itself.", ""},
     {"fsr4_lite", "hlx_fsr4", "HLX FSR 4.1.2 Lite", "AMD FSR 4, the faster version.", ""},
     {"fsr4_full", "hlx_fsr4_full", "HLX FSR 4.1.2 Full", "AMD FSR 4, the full version: sharper and slower than Lite.", "missing:hlx_full"},
     {"dlss", "hlx_dlss_e", "HLX DLSS (Model E)", "NVIDIA DLSS, Model E.", "missing:hlx_dlss"},
@@ -101,8 +101,8 @@ inline constexpr Option kOptions_despeckle[] = {
 };
 inline constexpr Option kOptions_framegen[] = {
     {"off", "off", "Off", "Only the game's own frames.", ""},
-    {"fsr3", "fsr3", "FSR 3.1.4 FG (2x)", "One computed frame between two real ones. It rests while the game reaches the frame limit by itself. AMD FSR 3.1.4, run by Kyty.", ""},
-    {"fsr3_dynamic", "fsr3_dynamic", "FSR 3.1.4 FG (dynamic 60)", "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. AMD FSR 3.1.4, run by Kyty.", ""},
+    {"fsr3", "fsr3", "FSR 3.1.6 FG (2x)", "One computed frame between two real ones. It rests while the game reaches the frame limit by itself. AMD FSR 3.1.6, run by Kyty.", ""},
+    {"fsr3_dynamic", "fsr3_dynamic", "FSR 3.1.6 FG (dynamic 60)", "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. AMD FSR 3.1.6, run by Kyty.", ""},
     {"mako", "mako", "MAKO FG (2x)", "One computed frame between two real ones. It rests while the game reaches the frame limit by itself. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
     {"mako_dynamic", "mako_dynamic", "MAKO FG (dynamic 60)", "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
 };
