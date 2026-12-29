@@ -40,7 +40,7 @@ using Gpu::SetId;
 bool Frames::LiveFovWanted() {
 	const bool on = live_fov_.Get([this] {
 		if (title_.Switches().pssr.live_fov) return true;
-		LogJson("{\"event\":\"pssr_live_fov\",\"on\":0,\"why\":\"KYTY_PSSR_FG_LIVE_FOV set: off, FSR 3.1.4 FG takes the "
+		LogJson("{\"event\":\"pssr_live_fov\",\"on\":0,\"why\":\"KYTY_PSSR_FG_LIVE_FOV set: off, FSR 3.1.6 FG takes the "
 		        "profile's field of view\"}");
 		return false;
 	});

@@ -66,7 +66,7 @@ std::string FrameGenText(const Plan& plan, const ImageSettings& s) {
 std::string FrameGenBrief(const Plan& plan, const ImageSettings& s) {
 	const std::string text = FrameGenText(plan, s);
 	const auto        from = text.find('('), to = text.find_first_of(" )", from);
-	return from == std::string::npos || to == std::string::npos ? text : text.substr(from + 1, to - from - 1); // "FSR 3.1.4 FG (dynamic 60)": "dynamic"
+	return from == std::string::npos || to == std::string::npos ? text : text.substr(from + 1, to - from - 1); // "FSR 3.1.6 FG (dynamic 60)": "dynamic"
 }
 
 std::string CapText(const ImageSettings& s, const DisplayState& disp) {

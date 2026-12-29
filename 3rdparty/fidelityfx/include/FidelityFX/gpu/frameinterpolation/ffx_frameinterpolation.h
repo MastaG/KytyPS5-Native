@@ -1,6 +1,6 @@
 // This file is part of the FidelityFX SDK.
 //
-// Copyright (C) 2024 Advanced Micro Devices, Inc.
+// Copyright (C) 2026 Advanced Micro Devices, Inc.
 // 
 // Permission is hereby granted, free of charge, to any person obtaining a copy
 // of this software and associated documentation files(the "Software"), to deal
@@ -66,7 +66,7 @@ InterpolationSourceColor SampleTextureBilinear(FfxBoolean isCurrent, FfxFloat32x
     FfxFloat32x4 fWeights = FfxFloat32x4(bilinearInfo.fWeights[0], bilinearInfo.fWeights[1], bilinearInfo.fWeights[2], bilinearInfo.fWeights[3]);
     for (FfxInt32 iCorner = 0; iCorner < 4; iCorner++)
     {
-        if (!IsInRect(bilinearInfo.iBasePos + bilinearInfo.iOffsets[iCorner], InterpolationRectBase(), InterpolationRectSize()))
+        if (!IsInRect(bilinearInfo.iBasePos + bilinearInfo.iOffsets[iCorner], ColorRectBase(), ColorRectSize()))
             fWeights[iCorner] = 0.0f;
     }
     const FfxFloat32 fSum = dot(fWeights, FfxFloat32x4(1.0f, 1.0f, 1.0f, 1.0f));
@@ -93,7 +93,7 @@ InterpolationSourceColor SampleTextureBilinear(FfxBoolean isCurrent, FfxFloat32x
         const FfxInt32x2 iOffset = bilinearInfo.iOffsets[iSampleIndex];
         const FfxInt32x2 iSamplePos = bilinearInfo.iBasePos + iOffset;
 
-        if (IsInRect(iSamplePos, InterpolationRectBase(), InterpolationRectSize()))
+        if (IsInRect(iSamplePos, ColorRectBase(), ColorRectSize()))
         {
             FfxFloat32 fWeight = bilinearInfo.fWeights[iSampleIndex];
 
@@ -123,22 +123,23 @@ void updateInPaintingWeight(inout FfxFloat32 fInPaintingWeight, FfxFloat32 fFact
 
 void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FFX_MIN16_F3 fInterpolatedColor, inout FfxFloat32 fInPaintingWeight)
 {
-    const FfxFloat32x2 fUvInInterpolationRect = (FfxFloat32x2(iPxPos - InterpolationRectBase()) + 0.5f) / InterpolationRectSize();
+    const FfxFloat32x2 fUvInUpscalerOutputSpace = (FfxFloat32x2(iPxPos - ColorRectBase()) + 0.5f) / ColorRectSize();
     const FfxFloat32x2 fUvInScreenSpace       = (FfxFloat32x2(iPxPos) + 0.5f) / DisplaySize();
-    const FfxFloat32x2 fLrUvInInterpolationRect = fUvInInterpolationRect * (FfxFloat32x2(RenderSize()) / GetMaxRenderSize());
+    const FfxFloat32x2 fLrUvInUpscalerOutputSpace = fUvInUpscalerOutputSpace * (FfxFloat32x2(RenderSize()) / GetMaxRenderSize());
 
-    const FfxFloat32x2 fUvLetterBoxScale = FfxFloat32x2(InterpolationRectSize()) / DisplaySize();
+    const FfxFloat32x2 fUvLetterBoxScale = FfxFloat32x2(ColorRectSize()) / DisplaySize();
 
+    // Result in wrong pixel coordinate get motion vector. 
     // game MV are top left aligned, the function scales them to render res UV
     VectorFieldEntry gameMv;
-    LoadInpaintedGameFieldMv(fUvInInterpolationRect, gameMv);
+    LoadInpaintedGameFieldMv(fUvInUpscalerOutputSpace, gameMv);
 
     // OF is done on the back buffers which already have black bars
     VectorFieldEntry ofMv;
     SampleOpticalFlowMotionVectorField(fUvInScreenSpace, ofMv);
 
     // Binarize disucclusion factor
-    FfxFloat32x2 fDisocclusionFactor = FfxFloat32x2(FFX_EQUAL(ffxSaturate(SampleDisocclusionMask(fLrUvInInterpolationRect).xy), FfxFloat32x2(1.0, 1.0)));
+    FfxFloat32x2 fDisocclusionFactor = FfxFloat32x2(FFX_EQUAL(ffxSaturate(SampleDisocclusionMask(fLrUvInUpscalerOutputSpace).xy), FfxFloat32x2(1.0, 1.0)));
 
     // kyty: the stored vectors are FSR's half vectors; at the generated frame's phase the source frames lie
     // KytyPrevScale() and KytyCurScale() of them away (both 1 at FSR's 0.5).
@@ -323,7 +324,7 @@ void computeInterpolatedColor(FfxUInt32x2 iPxPos, out FFX_MIN16_F3 fInterpolated
                     for (FfxInt32 iSide = 0; iSide < 2; iSide++)
                     {
                         const FfxFloat32x2 fMove = gameMv.fMotionVector * (iSide == 0 ? KytyPrevScale() : -KytyCurScale());
-                        const FfxFloat32x2 fUvS  = clamp(fUvInInterpolationRect + fMove + fOff * fStep, FfxFloat32x2(0.0f, 0.0f), FfxFloat32x2(0.999f, 0.999f));
+                        const FfxFloat32x2 fUvS  = clamp(fUvInUpscalerOutputSpace + fMove + fOff * fStep, FfxFloat32x2(0.0f, 0.0f), FfxFloat32x2(0.999f, 0.999f));
                         const FfxFloat32x2 fThereMv = LoadInpaintedGameFieldMvVec(fUvS);
                         const FfxFloat32x2 fThere = 2.0f * fThereMv * fUvLetterBoxScale * fDisp * (1080.0f / fDisp.y);
                         const FfxFloat32   fW     = ffxSaturate((length(fThere - fFull) - 0.35f * fMag) / (0.35f * fMag + 4.0f))
@@ -347,9 +348,14 @@ void computeFrameinterpolation(FfxInt32x2 iPxPos)
     FFX_MIN16_F3 fColor            = FFX_MIN16_F3(0, 0, 0);
     FfxFloat32   fInPaintingWeight = 0.0f;
 
-    if (IsInRect(iPxPos, InterpolationRectBase(), InterpolationRectSize()) == false || FrameIndexSinceLastReset() == 0)
+    if (IsInRect(iPxPos, InterpolationRectBase(), InterpolationRectSize()) == false)
     {
-        // if we just reset or we are out of the interpolation rect, copy the current back buffer and don't interpolate
+        // outside this rect copy from current backbuffer
+        fColor = FFX_MIN16_F3(LoadCurrentBackbuffer(iPxPos));
+    }
+    else if (FrameIndexSinceLastReset() == 0)
+    {
+        // if we just reset copy the current back buffer and don't interpolate
         fColor = FFX_MIN16_F3(LoadCurrentBackbuffer(iPxPos));
     }
     else

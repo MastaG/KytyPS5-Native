@@ -224,7 +224,7 @@ The only things you provide:
 
 - **Your games** (PS5 games you own, as extracted folders or `.zar` archives).
 - **Optionally, your Lossless Scaling** (from Steam), only if you want Lossless Scaling frame generation. Everything
-  else, including HLX FSR 4 upscaling and native FSR 3.1.4 frame generation, works without it.
+  else, including HLX FSR 4 upscaling and native FSR 3.1.6 frame generation, works without it.
 
 > [!IMPORTANT]
 > Unaffiliated with Sony Interactive Entertainment or PlayStation. No games, firmware, keys or saves are included.
@@ -408,7 +408,7 @@ The [tested games](#tested-games) start with their tested choice.
 | **Upscaler → Auto** | HLX FSR 4 once KytyPS5 has verified the game's upscaler inputs; the game's own otherwise. | Nothing. |
 | **Upscaler → Game** | The game's own upscaler. | Nothing. |
 | **Render preset** | Render resolution the upscaler starts from: DLAA, Ultra Quality, **Quality** (2560×1440 for 4K), Balanced, Performance, or Dynamic (the game's own). | |
-| **Native frame generation → FSR 3.1.4 FG** | KytyPS5's own FSR 3.1.4 frame generation (AMD FidelityFX SDK 1.1.4, with Kyty's fixes) from the game's depth and motion vectors. **Auto** turns it on below 50 FPS. | Free RAM (it pauses itself rather than run the game out of memory). |
+| **Native frame generation → FSR 3.1.6 FG** | KytyPS5's own FSR 3.1.6 frame generation (AMD FidelityFX, with Kyty's fixes) from the game's depth and motion vectors. **Auto** turns it on below 50 FPS. | Free RAM (it pauses itself rather than run the game out of memory). |
 | **Lossless Scaling FG → Fixed 2× / Adaptive 60 FPS** | Lossless Scaling frame generation through the bundled [MAKO Renderer](https://github.com/eugeniosegala/MAKO) 4.6.0. Replaces native frame generation for that launch. | **Your** Lossless Scaling. |
 
 Only one game upscaler interface is replaced; titles KytyPS5 has no verified route for keep their own upscaler, and
@@ -451,7 +451,7 @@ With the stock amdgpu, frame generation can still stay paused in the heaviest sc
 
 ### The streaming open-world title on CachyOS
 
-**Helix Performance + FSR 3.1.4 frame generation is the best-performing preset for that title on BC-250.** It renders at 1080p, upscales to 4K with Helix FSR 4, and interpolates using a 1440p working image. The CachyOS gameplay test measured about **30 rendered FPS and 60 displayed FPS** with FIFO and VRR. **Balanced and Quality have performance issues with frame generation enabled.** Balanced dipped to about 25–28 rendered FPS in the FIFO and VRR test. For either higher-resolution preset, turn off frame generation if you prefer steadier rendering.
+**Helix Performance + FSR 3.1.6 frame generation is the best-performing preset for that title on BC-250.** It renders at 1080p, upscales to 4K with Helix FSR 4, and interpolates using a 1440p working image. The CachyOS gameplay test measured about **30 rendered FPS and 60 displayed FPS** with FIFO and VRR. **Balanced and Quality have performance issues with frame generation enabled.** Balanced dipped to about 25–28 rendered FPS in the FIFO and VRR test. For either higher-resolution preset, turn off frame generation if you prefer steadier rendering.
 
 KytyPS5 automatically applies the tested profile for its version **01.002.001** when the executable matches. The frame generation fix captures depth and motion vectors during the game's TAA pass, before later passes reuse those buffers. Helix FSR 4 is bundled and sets itself up on first run. VRR depends on the active compositor and display.
 

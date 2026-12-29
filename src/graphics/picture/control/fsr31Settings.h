@@ -1,4 +1,4 @@
-// The switches of Kyty's own FSR 3.1 upscaler, KYTY_FSR3_QUEUE and KYTY_FSR3_TIMING_CSV, as its settings.
+// The switches of Kyty's own FSR 3.1 upscaler, KYTY_FSR3_QUEUE, KYTY_FSR3_FP16 and KYTY_FSR3_TIMING_CSV, as its settings.
 #pragma once
 #include "graphics/picture/upscale/fsr31/settings.h"
 

@@ -14,7 +14,8 @@ namespace Picture::Upscale::Fsr31 {
 
 class Context {
 public:
-	Context(const Device& device, Images& images): device_(device), images_(images) {}
+	// `half`: Settings::half_precision.
+	Context(const Device& device, Images& images, bool half): device_(device), images_(images), half_(half) {}
 	~Context() { Free(); } // the GPU must be idle
 	Context(const Context&)            = delete;
 	Context& operator=(const Context&) = delete;
@@ -39,6 +40,7 @@ private:
 
 	const Device&                      device_;
 	Images&                            images_;
+	const bool                         half_;
 	VkDeviceContext                    ffx_device_ {}; // the backend keeps its address
 	std::unique_ptr<void, AlignedFree> scratch_; // the backend's own memory
 	FfxInterface                       backend_ {};

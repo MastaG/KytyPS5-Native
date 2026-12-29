@@ -38,6 +38,7 @@ void setupFrameinterpolationResources(FfxInt32x2 iPxPos)
     }
 
     // Reset resources
+    // kyty: the vector fields are cleared here, in one pass with the rest; SDK 2.4.0 has four clear jobs for them.
     StoreGameMotionVectorFieldX(iPxPos, 0);
     StoreGameMotionVectorFieldY(iPxPos, 0);
 

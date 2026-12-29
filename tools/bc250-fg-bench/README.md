@@ -11,4 +11,6 @@ one process.
 - `hud_paste.py <dump dir> <out dir> [<out dir of moves>]`, after `--same --hud-b still` (and `moves`): FSR 3's own HUD (side a) against the one that the emulator's
   HUD step (`framegen/hud`, the shaders as they are) puts on its picture without one (side b): how many pixels differ, by how much, and where elements moved.
   After `--same` alone it is the control: on the BC-250 FSR 3 differs from itself in patches of the scene, on the same frames (its scattered writes come in no fixed order).
+- `up_bench <dump dir> <first n> <count> <render height> [--sharpen x] [--same] [--out dir]`: the same for Kyty's FSR 3.1 upscaler, 32-bit against half precision. The
+  render-size colour is made of the dumped picture.
 - `make_dump.py <dir>`: a made-up dump, to check on any Vulkan device that it all runs.

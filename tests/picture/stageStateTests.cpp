@@ -68,7 +68,7 @@ PICTURE_TEST(StageStatesHoldMemoryOnlyWithAGrant) { // from anywhere, by any eve
 PICTURE_TEST(StageStatesAsThePlayerReadsThem) {
 	using Picture::Control::FrameGenShortfalls;
 	using Picture::Control::FrameGenWaitsFor;
-	const auto rows = [](Machine m) { return FrameGenShortfalls(m, "FSR 3.1.4 FG (2x)", "it stopped by itself"); };
+	const auto rows = [](Machine m) { return FrameGenShortfalls(m, "FSR 3.1.6 FG (2x)", "it stopped by itself"); };
 	for (const S s: {S::Off, S::Starting, S::Running, S::Waiting}) CHECK(!rows({s}).failed && !rows({s}).waits); // as asked, or not for long
 	for (const S s: {S::Starting, S::Running}) {
 		const auto idle = rows({s, W::Frames});

@@ -7,7 +7,7 @@
 namespace Picture::FrameGen::Fsr3 {
 
 Works::Works(GraphicContext& graphics, const Settings& settings, std::shared_ptr<Health> health)
-    : settings_(settings), health_(std::move(health)), ffx(graphics, *health_, Fallbacks(settings_), settings_.half_precision, settings_.filtered_reads), inputs(graphics, settings_),
+    : settings_(settings), health_(std::move(health)), ffx(graphics, *health_, Fallbacks(settings_), settings_.half_precision, settings_.filtered_reads, settings_.fill_image), inputs(graphics, settings_),
       check(graphics, settings_.check_from_flow_copy) {}
 
 Works::~Works() {
@@ -35,7 +35,7 @@ bool Works::Make(const Wanted& wanted) {
 		check.Free();
 	}
 	for_ = wanted;
-	Report("FSR 3.1 frame interpolation %ux%u, depth and motion up to %ux%u, optical flow %ux%u, %s depth%s%s%s (FidelityFX SDK 1.1.4), made in %.0f ms\n",
+	Report("FSR 3.1 frame interpolation %ux%u, depth and motion up to %ux%u, optical flow %ux%u, %s depth%s%s%s (FidelityFX 3.1.6), made in %.0f ms\n",
 	       wanted.frame.width, wanted.frame.height, wanted.guides.width, wanted.guides.height, inputs.FlowExtent().width, inputs.FlowExtent().height,
 	       (wanted.depth & 1u) != 0 ? "inverted" : "usual", (wanted.depth & 2u) != 0 ? " to an infinite far plane" : "",
 	       ffx.Half() ? ", 16-bit colours" : settings_.half_precision ? ", 32-bit colours: this device has no 16-bit floats" : "",

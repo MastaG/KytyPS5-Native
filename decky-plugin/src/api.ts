@@ -146,7 +146,7 @@ export interface GameInfo {
   output_supported: boolean;
   outputs_hlx: string[];
   outputs_game: string[];
-  // FSR 3.1.4 (Kyty): offered with a Kyty that has it; its sharpening (KYTY_UPSCALER_SHARPNESS in the menu file,
+  // FSR 3.1.6 (Kyty): offered with a Kyty that has it; its sharpening (KYTY_UPSCALER_SHARPNESS in the menu file,
   // "default" when none: the game's choice, else off | 0.0 .. 1.0) with a wrapper that passes it.
   fsr3_supported: boolean;
   // HLX FSR 4 Full: offered with a Kyty, a wrapper and a HelixSR release that have it.

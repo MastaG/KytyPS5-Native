@@ -37,9 +37,12 @@ FI_OPTIONS = [(1 << 0, "FFX_FRAMEINTERPOLATION_OPTION_LOW_RES_MOTION_VECTORS"),
               (1 << 2, "FFX_FRAMEINTERPOLATION_OPTION_INVERTED_DEPTH")]
 HALF = "FFX_HALF" # FRAMEINTERPOLATION_SHADER_PERMUTATION_ALLOW_FP16
 READS = "KYTY_FI_FILTERED_READS" # KYTY_FRAMEINTERPOLATION_SHADER_PERMUTATION_FILTERED_READS
-FI_ALL_OPTIONS = [*FI_OPTIONS, (1 << 4, HALF), (1 << 5, READS)]
-HALF_PASSES = {"ffx_frameinterpolation_pass"}
+FILL = "KYTY_FI_FILL_IMAGE"  # KYTY_FRAMEINTERPOLATION_SHADER_PERMUTATION_FILL_IMAGE
+FI_ALL_OPTIONS = [*FI_OPTIONS, (1 << 4, HALF), (1 << 5, READS), (1 << 6, FILL)]
+# (Of the upscaler AMD has 16-bit code for its accumulate pass. That of its two pyramids is an empty stub: it reads zeros and stores nothing.)
+HALF_PASSES = {"ffx_frameinterpolation_pass", "ffx_fsr3upscaler_accumulate_pass"}
 READS_PASSES = {"ffx_frameinterpolation_pass"}
+FILL_PASSES = {"ffx_frameinterpolation_pass", "ffx_frameinterpolation_inpainting_pass", "ffx_frameinterpolation_compute_inpainting_pyramid_pass"}
 FI_BASE = ["-DFFX_FRAMEINTERPOLATION_OPTION_UPSAMPLE_SAMPLERS_USE_DATA_HALF=0",
            "-DFFX_FRAMEINTERPOLATION_OPTION_ACCUMULATE_SAMPLERS_USE_DATA_HALF=0",
            "-DFFX_FRAMEINTERPOLATION_OPTION_REPROJECT_SAMPLERS_USE_DATA_HALF=1",
@@ -79,6 +82,8 @@ FSR3_OPTIONS = [
     (1 << 4, "FFX_FSR3UPSCALER_OPTION_INVERTED_DEPTH"),
     (1 << 5, "FFX_FSR3UPSCALER_OPTION_APPLY_SHARPENING"),
 ]
+
+FSR3_ALL_OPTIONS = [*FSR3_OPTIONS, (1 << 7, HALF)]  # FSR3UPSCALER_SHADER_PERMUTATION_ALLOW_FP16
 
 FSR3_BASE = [
     "-DFFX_FSR3UPSCALER_OPTION_UPSAMPLE_SAMPLERS_USE_DATA_HALF=0",
@@ -228,6 +233,8 @@ def permutation_defines(source, options, base_defines, mask):
         values[HALF] = 0
     if source not in READS_PASSES:
         values.pop(READS, None)
+    if source not in FILL_PASSES:
+        values.pop(FILL, None)
     return [*base_defines, *(f"-D{define}={value}" for define, value in values.items())]
 
 
@@ -288,10 +295,10 @@ def main():
            "#include <cstring>", ""]
     precompile(glslang, sdk, [("frameinterpolation", FI_PASSES, FI_ALL_OPTIONS, FI_BASE),
                               ("opticalflow", OF_PASSES, OF_OPTIONS, []),
-                              ("fsr3upscaler", FSR3_PASSES, FSR3_OPTIONS, FSR3_BASE)])
+                              ("fsr3upscaler", FSR3_PASSES, FSR3_ALL_OPTIONS, FSR3_BASE)])
     fi = emit_effect(out, glslang, sdk, "frameinterpolation", "fi", FI_PASSES, FI_ALL_OPTIONS, FI_BASE)
     of = emit_effect(out, glslang, sdk, "opticalflow", "of", OF_PASSES, OF_OPTIONS, [])
-    fsr3 = emit_effect(out, glslang, sdk, "fsr3upscaler", "fsr3", FSR3_PASSES, FSR3_OPTIONS, FSR3_BASE)
+    fsr3 = emit_effect(out, glslang, sdk, "fsr3upscaler", "fsr3", FSR3_PASSES, FSR3_ALL_OPTIONS, FSR3_BASE)
     out.append('extern "C" {')
     emit_lookup(out, "frameInterpolationGetPermutationBlobByIndex", "FfxFrameInterpolationPass", fi,
                 FI_ALL_OPTIONS, " FfxBindStage,")
@@ -300,7 +307,7 @@ def main():
     emit_lookup(out, "opticalflowGetPermutationBlobByIndex", "FfxOpticalflowPass", of, OF_OPTIONS, "")
     out.append("FfxErrorCode opticalflowIsWave64(uint32_t, bool& isWave64) {\n"
                "    isWave64 = false;\n    return FFX_OK;\n}")
-    emit_lookup(out, "fsr3UpscalerGetPermutationBlobByIndex", "FfxFsr3UpscalerPass", fsr3, FSR3_OPTIONS, "")
+    emit_lookup(out, "fsr3UpscalerGetPermutationBlobByIndex", "FfxFsr3UpscalerPass", fsr3, FSR3_ALL_OPTIONS, "")
     out.append("FfxErrorCode fsr3UpscalerIsWave64(uint32_t, bool& isWave64) {\n"
                "    isWave64 = false;\n    return FFX_OK;\n}")
     out.append("}")

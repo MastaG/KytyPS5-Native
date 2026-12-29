@@ -129,7 +129,7 @@ uint32_t Upscaler::CreateFlags(uint32_t packet_flags) {
 	if (display_colours && title_.ExactInputs() != nullptr) {
 		// The display-referred scene is gamma-encoded; FidelityFX's LDR default is linear. FSR 4 (HLX FSR 4
 		// and Full) gets the perceptual-colour flag: PPSA38500's calibrated 0x79 becomes 0x158. DLSS (its LDR mode expects
-		// encoded colour already) and FSR 3.1.4 (Kyty) get 0x58, as without the switch. (David's 68c0ce0f5.)
+		// encoded colour already) and FSR 3.1.6 (Kyty) get 0x58, as without the switch. (David's 68c0ce0f5.)
 		flags = Upscale::DisplayFlags(flags, Upscale::Of(session_.Now().kind).told_encoded);
 	} else if (display_colours) {
 		flags &= ~(0x1u | 0x20u); // (display-referred scene: no HDR, no auto exposure)

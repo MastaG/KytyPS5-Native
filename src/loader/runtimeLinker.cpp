@@ -363,7 +363,7 @@ void LiveRenderScaleSetup(const Program* program) {
 		}
 		game = s0;
 		// The Render resolution rows' choice for this start (KYTY_RENDER_RESOLUTION from the menu file), with the game's
-		// own TAA only: an HLX or FSR 3.1.4 (Kyty) start sizes its upscaler for the render preset ("auto" switches to HLX).
+		// own TAA only: an HLX or FSR 3.1.6 (Kyty) start sizes its upscaler for the render preset ("auto" switches to HLX).
 		const char* rr = std::getenv("KYTY_RENDER_RESOLUTION");
 		const auto  c  = RenderResolution::Parse(rr);
 		if (c.kind == RenderResolution::Kind::Scale || c.kind == RenderResolution::Kind::Fixed) {

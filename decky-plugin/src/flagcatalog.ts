@@ -484,7 +484,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "live_render_scale_sync",
           },
           {
-            ...f("KYTY_UPSCALER_EXACT_INPUTS", "TAA-route inputs", "On", "With HLX FSR 4, HLX DLSS or FSR 3.1.4 (Kyty) and a render preset: the upscaler gets the game's own reactive mask (moving leaves and particles without motion vectors), the camera's near/far planes and field of view from the game instead of fixed values, and on the SDR picture FSR 4 is told it is gamma-encoded (0x158). Frames whose inputs fail stricter checks keep the game's TAA. From David's fork. Off: the cleared mask and fixed camera values used before. No effect on a version of the game whose inputs Kyty does not know", [
+            ...f("KYTY_UPSCALER_EXACT_INPUTS", "TAA-route inputs", "On", "With HLX FSR 4, HLX DLSS or FSR 3.1.6 (Kyty) and a render preset: the upscaler gets the game's own reactive mask (moving leaves and particles without motion vectors), the camera's near/far planes and field of view from the game instead of fixed values, and on the SDR picture FSR 4 is told it is gamma-encoded (0x158). Frames whose inputs fail stricter checks keep the game's TAA. From David's fork. Off: the cleared mask and fixed camera values used before. No effect on a version of the game whose inputs Kyty does not know", [
               ["1", "On"],
               ["0", "Off"],
             ]),
@@ -496,14 +496,14 @@ export const FLAG_TABS: FlagTab[] = [
         title: "PSSR (the PS5 Pro upscaler)",
         flags: [
           {
-            ...f("KYTY_PSSR_BASE", "PSSR inputs without Pro mode", "Off", "Experimental, on the game versions Kyty knows this path for (another version: the log says so and the game runs as without this row): the game takes its PS5 Pro PSSR path while keeping its PS5 graphics settings, and its own PSSR inputs (colour, depth, motion vectors, jitter) go to the upscaler chosen in the Upscaler row (HLX FSR 4, HLX DLSS, FSR 3.1.4 (Kyty)). No Pro mode and no extra memory. The render size: where the game has its own dynamic resolution, that, within the bounds the Render resolution rows set; otherwise the preset or the Render resolution row. Needs that upscaler at start, and frame generation off, FSR 3 or MAKO FG with a Kyty variant. Otherwise the game runs as without this row (the log says why). From David's fork", [
+            ...f("KYTY_PSSR_BASE", "PSSR inputs without Pro mode", "Off", "Experimental, on the game versions Kyty knows this path for (another version: the log says so and the game runs as without this row): the game takes its PS5 Pro PSSR path while keeping its PS5 graphics settings, and its own PSSR inputs (colour, depth, motion vectors, jitter) go to the upscaler chosen in the Upscaler row (HLX FSR 4, HLX DLSS, FSR 3.1.6 (Kyty)). No Pro mode and no extra memory. The render size: where the game has its own dynamic resolution, that, within the bounds the Render resolution rows set; otherwise the preset or the Render resolution row. Needs that upscaler at start, and frame generation off, FSR 3 or MAKO FG with a Kyty variant. Otherwise the game runs as without this row (the log says why). From David's fork", [
               ["1", "On"],
               ["0", "Off"],
             ]),
             needs: "pssr_base",
           },
           {
-            ...f("KYTY_PSSR_FG_LIVE_FOV", "PSSR route: FSR 3.1.4 FG camera from the game", "On", "On by default since 2026-12-18, acts only with the PSSR inputs row and FSR 3.1.4 frame generation: FSR 3.1.4 takes the vertical field of view from the game's own projection of each frame (when it matches the PSSR inputs) instead of a fixed placeholder. Near and far planes come from the PSSR inputs either way. Off: the fixed placeholder. From David's fork", [
+            ...f("KYTY_PSSR_FG_LIVE_FOV", "PSSR route: FSR 3.1.6 FG camera from the game", "On", "On by default since 2026-12-18, acts only with the PSSR inputs row and FSR 3.1.6 frame generation: FSR 3.1.6 takes the vertical field of view from the game's own projection of each frame (when it matches the PSSR inputs) instead of a fixed placeholder. Near and far planes come from the PSSR inputs either way. Off: the fixed placeholder. From David's fork", [
               ["0", "Off"],
             ]),
             needs: "pssr_live_fov",
@@ -528,7 +528,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "trinity",
           },
           {
-            ...f("KYTY_NATIVE_PSSR", "PSSR on the native GPU", "Off", "In Pro mode the game hands its upscale to PSSR (the PS5 Pro's upscaler); without this row nothing writes PSSR's picture on the native GPU path. Log: one line per kind of PSSR call with its inputs. Spatial: also a bicubic upscale of the game's picture into PSSR's output. HLX (offered for a game Kyty has a PSSR recipe for): the game's own colour, depth, motion vectors and jitter go to the upscaler chosen in the Upscaler row (HLX FSR 4, HLX DLSS, FSR 3.1.4 (Kyty)); calls it cannot take get the spatial upscale. From David's fork", [
+            ...f("KYTY_NATIVE_PSSR", "PSSR on the native GPU", "Off", "In Pro mode the game hands its upscale to PSSR (the PS5 Pro's upscaler); without this row nothing writes PSSR's picture on the native GPU path. Log: one line per kind of PSSR call with its inputs. Spatial: also a bicubic upscale of the game's picture into PSSR's output. HLX (offered for a game Kyty has a PSSR recipe for): the game's own colour, depth, motion vectors and jitter go to the upscaler chosen in the Upscaler row (HLX FSR 4, HLX DLSS, FSR 3.1.6 (Kyty)); calls it cannot take get the spatial upscale. From David's fork", [
               ["probe", "Log"],
               ["linear", "Spatial"],
               ["hlx-hdr", "HLX", "pssr_hlx"],
@@ -543,7 +543,7 @@ export const FLAG_TABS: FlagTab[] = [
             needs: "pssr_cb_sil",
           },
           {
-            ...f("KYTY_PSSR_TONEMAP_BRIDGE", "PSSR: DLSS tone bridge", "Off", "Experimental, on the HLX PSSR route with HLX DLSS only (does nothing with HLX FSR 4 or FSR 3.1.4 (Kyty)): the game's HDR picture is compressed with its own exposure before DLSS, DLSS runs in SDR mode, and the compression is undone exactly afterwards. Against white speckles DLSS leaves on thin bright edges such as wires against the sky. A large exposure change (more than 6x) restarts DLSS's history. Not yet checked on this machine. From David's fork", [
+            ...f("KYTY_PSSR_TONEMAP_BRIDGE", "PSSR: DLSS tone bridge", "Off", "Experimental, on the HLX PSSR route with HLX DLSS only (does nothing with HLX FSR 4 or FSR 3.1.6 (Kyty)): the game's HDR picture is compressed with its own exposure before DLSS, DLSS runs in SDR mode, and the compression is undone exactly afterwards. Against white speckles DLSS leaves on thin bright edges such as wires against the sky. A large exposure change (more than 6x) restarts DLSS's history. Not yet checked on this machine. From David's fork", [
               ["1", "On"],
               ["0", "Off"],
             ]),
@@ -676,7 +676,7 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_HLX_END_AT_BOUNDARY", "End the stream at the boundary", "Off", "With \"Start at the boundary\": the game's command stream ends right after the hand-off piece. Not measured here"),
           f("KYTY_HLX_EARLY_RELEASE", "Release the rest early", "Off", "The rest of the frame goes to the GPU as soon as the helper has its job, waiting there for it, instead of after the helper is done. Not measured here"),
           f("KYTY_HLX_RT", "Real-time hand-off thread", "Off", "Kyty's HLX hand-off thread (and the helper's Vulkan frame loop) at real-time priority 15. Not measured here"),
-          f("KYTY_FSR3_QUEUE", "FSR 3.1.4 (Kyty) on the graphics queue", "Compute queue", "FSR 3.1.4 (Kyty) runs on the graphics queue instead of a compute queue (where it does not wait behind the game)", [
+          f("KYTY_FSR3_QUEUE", "FSR 3.1.6 (Kyty) on the graphics queue", "Compute queue", "FSR 3.1.6 (Kyty) runs on the graphics queue instead of a compute queue (where it does not wait behind the game)", [
             ["graphics", "Graphics"],
           ]),
         ],

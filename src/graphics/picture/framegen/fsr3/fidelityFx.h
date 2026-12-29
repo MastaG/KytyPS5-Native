@@ -3,6 +3,7 @@
 #pragma once
 #include "graphics/picture/framegen/fsr3/images.h"
 #include "graphics/picture/framegen/fsr3/report.h"
+#include "graphics/picture/framegen/fsr3/settings.h"
 
 #include <FidelityFX/host/backends/vk/ffx_vk.h>
 #include <FidelityFX/host/ffx_frameinterpolation.h>
@@ -28,9 +29,10 @@ float MaxLuminance(Encoding e); // as FidelityFX is told
 class FidelityFx {
 public:
 	// `local`: Fallbacks(settings). `half`: with 16-bit floats (Settings::half_precision), if the device has them.
-	// `filtered_reads`: Settings::filtered_reads.
-	FidelityFx(GraphicContext& graphics, Health& health, std::array<float, 3> local, bool half, bool filtered_reads)
-	    : g(graphics), health(health), local(local), half(half && graphics.shader_float16_enabled), filtered_reads(filtered_reads) {}
+	// `filtered_reads`, `fill_image`: Settings'.
+	FidelityFx(GraphicContext& graphics, Health& health, std::array<float, 3> local, bool half, bool filtered_reads, Settings::FillImage fill_image)
+	    : g(graphics), health(health), local(local), half(half && graphics.shader_float16_enabled), filtered_reads(filtered_reads),
+	      fill_image(fill_image) {}
 
 	struct Sizes {
 		vk::Extent2D frame, guides, flow; // the guides': the largest there will be
@@ -69,6 +71,7 @@ private:
 	Health&                    health;
 	const std::array<float, 3> local;
 	const bool                 half, filtered_reads;
+	const Settings::FillImage  fill_image;
 
 	VkDeviceContext                          device_context {};
 	std::unique_ptr<uint8_t, AlignedFree>    scratch; // the backend's own memory

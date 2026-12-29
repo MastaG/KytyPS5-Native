@@ -1,5 +1,5 @@
-// FSR 3 frame generation on the presenter's own queue: AMD FidelityFX frame interpolation (SDK 1.1.4, MIT; Frame Interpolation 1.1.3 and
-// Optical Flow 1.1.2, the Vulkan backend built from 3rdparty/fidelityfx, whose scatter passes Kyty pre-aggregates in LDS for the BC-250).
+// FSR 3 frame generation on the presenter's own queue: AMD FidelityFX frame interpolation 3.1.6 and its optical flow (MIT), the Vulkan backend
+// built from 3rdparty/fidelityfx (KYTY.md there), whose scatter passes Kyty pre-aggregates in LDS for the BC-250.
 //
 // The game's depth and motion vectors come from the native GPU path, copied at the game's upscaling into a buffer shared with the presenter
 // (GuideSource::take); its camera from the same call. The colour is the real frame the presenter shows. Optical flow looks at a smaller picture.

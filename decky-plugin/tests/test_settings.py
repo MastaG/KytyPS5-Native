@@ -1850,7 +1850,7 @@ class ImagePipelineTest(unittest.TestCase):
                 with open(os.path.join(root, name), "w", encoding="utf-8") as f:
                     f.write(text.replace(old, new, 1))
             # One written by hand is found, and written anew.
-            for name, old, new in ((gen.RUN_SCRIPT, "'FSR 3.1.4 (Kyty)'", "'FSR 3'"), (gen.PLUGIN, '"mako_dynamic"', '"mako_60"'), (gen.HEADER, "FSR 3.1.4 FG (2x)", "FSR")):
+            for name, old, new in ((gen.RUN_SCRIPT, "'FSR 3.1.6 (Kyty)'", "'FSR 3'"), (gen.PLUGIN, '"mako_dynamic"', '"mako_60"'), (gen.HEADER, "FSR 3.1.6 FG (2x)", "FSR")):
                 change(name, old, new)
                 self.assertEqual(gen.main(["--check", root]), 1, name)
                 self.assertEqual((gen.main([root]), gen.main(["--check", root])), (0, 0), name)

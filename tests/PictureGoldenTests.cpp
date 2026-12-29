@@ -590,7 +590,7 @@ void NoProfile() {
 void MenuLooksOnce() { MenuLooks(); }
 void KytyUpscalerInPlay() {
 	MenuLooks();
-	Step("the player takes FSR 3.1.4 (Kyty)", [] { NU::ApplySettings({.upscaler = NU::UpscalerKind::Fsr3}); });
+	Step("the player takes FSR 3.1.6 (Kyty)", [] { NU::ApplySettings({.upscaler = NU::UpscalerKind::Fsr3}); });
 	MenuLooks();
 }
 void EngineTakesOutput() { // (loader/renderDrsBounds.h: an engine with an upscale target)

@@ -47,7 +47,7 @@ private:
 	Device           device_ {shortage_};
 	Images           images_ {device_};
 	GpuJob           job_ {device_};
-	Context          context_ {device_, images_};
+	Context          context_ {device_, images_, settings_.half_precision};
 };
 
 // Makes the images Kyty asks for and all that a frame needs but FidelityFX's context, and sends the images. A layout it cannot serve is refused.

@@ -205,11 +205,11 @@ void CatalogMatchesJson() {
 	}
 	// Decided labels (image-pipeline-design.md section 5).
 	CHECK(Eq(RowLabel(RowKey::Render), "Render resolution"));
-	CHECK(Eq(OptionLabel(RowKey::Upscaler, 0), "Game's own") && Eq(OptionLabel(RowKey::Upscaler, 1), "FSR 3.1.4 (Kyty)") &&
+	CHECK(Eq(OptionLabel(RowKey::Upscaler, 0), "Game's own") && Eq(OptionLabel(RowKey::Upscaler, 1), "FSR 3.1.6 (Kyty)") &&
 	      Eq(OptionLabel(RowKey::Upscaler, 2), "HLX FSR 4.1.2 Lite") && Eq(OptionLabel(RowKey::Upscaler, 3), "HLX FSR 4.1.2 Full") &&
 	      Eq(OptionLabel(RowKey::Upscaler, 4), "HLX DLSS (Model E)"));
 	CHECK(Eq(OptionLabel(RowKey::Source, 1), "PSSR (as on PS5 Pro)"));
-	CHECK(Eq(OptionLabel(RowKey::FrameGen, 1), "FSR 3.1.4 FG (2x)") && Eq(OptionLabel(RowKey::FrameGen, 2), "FSR 3.1.4 FG (dynamic 60)") &&
+	CHECK(Eq(OptionLabel(RowKey::FrameGen, 1), "FSR 3.1.6 FG (2x)") && Eq(OptionLabel(RowKey::FrameGen, 2), "FSR 3.1.6 FG (dynamic 60)") &&
 	      Eq(OptionLabel(RowKey::FrameGen, 3), "MAKO FG (2x)"));
 	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 2), "up to 60 frames") != nullptr);
 	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 3), "MAKO FG by Eugenio Segala") != nullptr);
@@ -337,7 +337,7 @@ void Ppsa38500Block() {
 	s.upscaler = UpscalerKind::Hlx;
 	CHECK(Ok(R(c, s), RowKey::Source, "pssr"));
 	s.source = Source::Pssr;
-	CHECK(Ok(R(c, s), RowKey::FrameGen, "fsr3")); // (choosing FSR 3.1.4 FG (2x) writes fsr3: fixed)
+	CHECK(Ok(R(c, s), RowKey::FrameGen, "fsr3")); // (choosing FSR 3.1.6 FG (2x) writes fsr3: fixed)
 	s.source   = Source::Standard;
 	s.upscaler = UpscalerKind::Fsr3;
 	s.framegen = FrameGenMode::Off;
@@ -961,12 +961,12 @@ void FallbackTextBlock() {
 	s.framegen = FrameGenMode::Fsr3;
 	Plan p     = Resolve(c, s, DisplayState {}, MemBudget {});
 	p.output_h = 1080;
-	CHECK(StatusLine(p, c, s, DisplayState {}).find("HLX FSR 4.1.2 Lite \xe2\x86\x92 1080p \xc2\xb7 FG FSR 3.1.4 FG (2x)") != std::string::npos);
+	CHECK(StatusLine(p, c, s, DisplayState {}).find("HLX FSR 4.1.2 Lite \xe2\x86\x92 1080p \xc2\xb7 FG FSR 3.1.6 FG (2x)") != std::string::npos);
 	p.fallbacks = {{"upscaler", "HLX FSR 4.1.2 Lite", "Plain scaling (softer)", "", "kyty", true}, pause};
 	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 PSSR \xe2\x86\x92 Plain scaling (softer) \xe2\x86\x92 1080p \xc2\xb7 FG paused") != std::string::npos);
 	p.fallbacks.push_back(failed);
 	CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 FG off") != std::string::npos);
-	for (const auto& one: {inputs, Fallback {"framegen_room", "FSR 3.1.4 FG (2x)", "paused", "Frame limit 30", "kyty", true}}) {
+	for (const auto& one: {inputs, Fallback {"framegen_room", "FSR 3.1.6 FG (2x)", "paused", "Frame limit 30", "kyty", true}}) {
 		p.fallbacks = {one};
 		CHECK(StatusLine(p, c, s, DisplayState {}).find("\xc2\xb7 FG paused") != std::string::npos && HeaderLine(p, c, s).ends_with("FG paused"));
 	}
@@ -1083,7 +1083,7 @@ void DynamicFgBlock() {
 	CHECK(!p.Row(RowKey::FrameGen).options[1].ok && p.Row(RowKey::FrameGen).options[1].reason == "dynamic_only");
 	CHECK(p.Row(RowKey::FrameGen).selected == 2 && p.Row(RowKey::FrameGen).options[2].ok);
 	CHECK(ReasonText("dynamic_only") == "This game supports only the dynamic mode");
-	CHECK(StatusLine(p, c, s, DisplayState {}).find("FG FSR 3.1.4 FG (dynamic 60)") != std::string::npos);
+	CHECK(StatusLine(p, c, s, DisplayState {}).find("FG FSR 3.1.6 FG (dynamic 60)") != std::string::npos);
 	TitleCaps g;
 	g.title_id  = "PPSA38500";
 	g.profile   = true;
@@ -1201,8 +1201,8 @@ void FallbackRevert() {
 	const auto fb = [](const char* row, const char* running) { return Fallback {row, "asked", running, "why", "kyty"}; };
 	CHECK(!FallbackLasting(fb("framegen", "paused")) && FallbackLasting(fb("framegen", "Off")) && FallbackLasting(fb("upscaler", "Game's own")));
 	CHECK(FallbackRow("framegen_pause") == RowKey::FrameGen && FallbackRow("framegen_inputs") == RowKey::FrameGen && FallbackRow("framegen_room") == RowKey::FrameGen);
-	const Fallback room {"framegen_room", "FSR 3.1.4 FG (2x)", "paused", "Frame limit 30", "kyty", true};
-	CHECK(FallbackText(room) == "FSR 3.1.4 FG (2x) is paused: Frame limit 30.");
+	const Fallback room {"framegen_room", "FSR 3.1.6 FG (2x)", "paused", "Frame limit 30", "kyty", true};
+	CHECK(FallbackText(room) == "FSR 3.1.6 FG (2x) is paused: Frame limit 30.");
 	// The row's word and the line below it, and what the overlay's line ends in.
 	const auto is = [](const Fallback& f, const char* word, const char* below) {
 		const auto s = RowStateOf(f);
@@ -1210,17 +1210,17 @@ void FallbackRevert() {
 	};
 	const Fallback up {"upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "it finds no 3D scene", "kyty", true}, starts {"upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "", "kyty", true};
 	const Fallback off {"framegen", "MAKO FG (2x)", "Off", "it could not start", "kyty"}, memory {"framegen_pause", "MAKO FG (2x)", "paused", "too little memory", "kyty", true};
-	const Fallback other {"framegen_cadence", "FSR 3.1.4 FG (2x)", "FSR 3.1.4 FG (dynamic 60)", "why", "kyty"}, hud {"framegen_hud", "", "The HUD moves", "why", "kyty"};
+	const Fallback other {"framegen_cadence", "FSR 3.1.6 FG (2x)", "FSR 3.1.6 FG (dynamic 60)", "why", "kyty"}, hud {"framegen_hud", "", "The HUD moves", "why", "kyty"};
 	CHECK(is(room, "paused", "Frame limit 30") && is(memory, "paused", "Too little memory") && is(off, "not running", "It could not start"));
-	CHECK(is(up, "paused", "Game's own") && is(starts, "starting", "Game's own") && is(other, "not running", "FSR 3.1.4 FG (dynamic 60)"));
+	CHECK(is(up, "paused", "Game's own") && is(starts, "starting", "Game's own") && is(other, "not running", "FSR 3.1.6 FG (dynamic 60)"));
 	using Marks = std::vector<OverlayMark>;
 	CHECK(OverlayMarks({}).empty() && OverlayMarks({hud}).empty() && OverlayMarks({{"output", "1440p", "4K", "why", "kyty"}}).empty());
-	CHECK(OverlayMarks({room}) == Marks {{"FG paused"}} && OverlayMarks({memory, off}) == Marks {{"FG off"}} && OverlayMarks({other}) == Marks {{"FSR 3.1.4 FG (dynamic 60)"}});
+	CHECK(OverlayMarks({room}) == Marks {{"FG paused"}} && OverlayMarks({memory, off}) == Marks {{"FG off"}} && OverlayMarks({other}) == Marks {{"FSR 3.1.6 FG (dynamic 60)"}});
 	CHECK(OverlayMarks({up, room}) == (Marks {{"FG paused"}, {"Game's own upscaler"}}));
 	CHECK(OverlayMarks({{"upscaler", "A", "Off", "why", "kyty"}}) == Marks {{"No upscaler"}} && OverlayMarks({{"upscaler", "A", "Plain scaling (softer)", "", "kyty", true}}) == Marks {{"Plain scaling (softer)"}});
-	const Fallback idle {"framegen_room", "FSR 3.1.4 FG (2x)", kFrameGenIdle, "Frame limit 60 reached", "kyty", true}; // no trouble: no dialog, no message
+	const Fallback idle {"framegen_room", "FSR 3.1.6 FG (2x)", kFrameGenIdle, "Frame limit 60 reached", "kyty", true}; // no trouble: no dialog, no message
 	CHECK(is(idle, "idle", "Frame limit 60 reached") && OverlayMarks({idle}) == (Marks {{"FG idle", false}}) && !FallbackLasting(idle) && !PauseIsNews(idle));
-	CHECK(FallbackText(idle) == "FSR 3.1.4 FG (2x) is idle: Frame limit 60 reached.");
+	CHECK(FallbackText(idle) == "FSR 3.1.6 FG (2x) is idle: Frame limit 60 reached.");
 	CHECK(FallbackOf({memory, off}, RowKey::FrameGen)->row == "framegen" && FallbackOf({off}, RowKey::Upscaler) == nullptr);
 	// One message for a pause that is news; none for what every start has, nor for the upscaler in a menu or on the map.
 	CHECK(PauseIsNews(room) && PauseIsNews(memory) && !PauseIsNews(up) && !PauseIsNews({"framegen_inputs", "MAKO FG (2x)", "paused", "why", "kyty", true}));

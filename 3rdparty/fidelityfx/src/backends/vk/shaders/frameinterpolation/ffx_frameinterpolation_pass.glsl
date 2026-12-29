@@ -39,6 +39,9 @@
 #define FFX_FRAMEINTERPOLATION_BIND_SRV_COUNTERS                                8
 
 #define FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT                                  9
+#if KYTY_FI_FILL_IMAGE
+#define FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_MASK                         11
+#endif
 
 #define FFX_FRAMEINTERPOLATION_BIND_CB_FRAMEINTERPOLATION                       10
 
