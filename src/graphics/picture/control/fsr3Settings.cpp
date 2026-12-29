@@ -64,6 +64,10 @@ Settings ParseFsr3Settings(Variable variable) {
 	s.working_height       = lines == 720 || lines == 1080 || lines == 1440 ? static_cast<uint32_t>(lines) : 0;
 	s.half_precision       = OnUnlessZero(variable("KYTY_FRAMEGEN_FP16"));
 	s.filtered_reads       = OnUnlessZero(variable("KYTY_FRAMEGEN_FILTERED_READS"));
+	const char* fill       = variable("KYTY_FRAMEGEN_FILL_IMAGE"); // 0: never; 1: in SDR too
+	s.fill_image           = fill == nullptr || (fill[0] != '0' && fill[0] != '1') ? Settings::FillImage::TenBit
+	                         : fill[0] == '1'                                       ? Settings::FillImage::Always
+	                                                                                : Settings::FillImage::Never;
 	ParseLocal(variable("KYTY_FRAMEGEN_LOCAL"), s);
 	s.edge     = OnUnlessZero(variable("KYTY_FRAMEGEN_EDGE"));
 	s.occluder = OnUnlessZero(variable("KYTY_FRAMEGEN_PG"));

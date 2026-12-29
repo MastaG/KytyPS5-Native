@@ -412,7 +412,17 @@ layout (set = 0, binding = 1000) uniform sampler s_LinearClamp;
     }
 #endif
 
-#ifdef FFX_FRAMEINTERPOLATION_BIND_SRV_OUTPUT
+#if defined(FFX_FRAMEINTERPOLATION_BIND_SRV_INPAINTING_MASK) && defined(FFX_FRAMEINTERPOLATION_BIND_SRV_OUTPUT)
+    // As in the SDK's HLSL: the inpainting weight in an image of its own, in place of the output's alpha, which has 2 bits in an HDR10 picture
+    // (KYTY_FFX_FRAMEINTERPOLATION_FILL_IMAGE).
+    layout (set = 0, binding = FFX_FRAMEINTERPOLATION_BIND_SRV_OUTPUT)           uniform texture2D  r_output;
+    layout (set = 0, binding = FFX_FRAMEINTERPOLATION_BIND_SRV_INPAINTING_MASK)  uniform texture2D  r_inpainting_mask;
+
+    FfxFloat32x4 LoadFrameInterpolationOutput(FFX_PARAMETER_IN FfxInt32x2 iPxInput)
+    {
+        return FfxFloat32x4(texelFetch(r_output, iPxInput, 0).rgb, texelFetch(r_inpainting_mask, iPxInput, 0).r);
+    }
+#elif defined(FFX_FRAMEINTERPOLATION_BIND_SRV_OUTPUT)
     layout (set = 0, binding = FFX_FRAMEINTERPOLATION_BIND_SRV_OUTPUT)  uniform texture2D  r_output;
 
     FfxFloat32x4 LoadFrameInterpolationOutput(FFX_PARAMETER_IN FfxInt32x2 iPxInput)
@@ -498,7 +508,21 @@ layout (set = 0, binding = 1000) uniform sampler s_LinearClamp;
 ///////////////////////////////////////////////
 // declare UAVs and UAV accessors
 ///////////////////////////////////////////////
-#ifdef FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT
+#if defined(FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_MASK) && defined(FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT)
+    layout(set = 0, binding = FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT /* app controlled format */)  uniform image2D    rw_output;
+    layout(set = 0, binding = FFX_FRAMEINTERPOLATION_BIND_UAV_INPAINTING_MASK, r8)                 uniform image2D    rw_inpainting_mask;
+
+    FfxFloat32x4 RWLoadFrameinterpolationOutput(FFX_PARAMETER_IN FfxInt32x2 iPxPos)
+    {
+        return FfxFloat32x4(imageLoad(rw_output, iPxPos).rgb, imageLoad(rw_inpainting_mask, iPxPos).r);
+    }
+
+    void StoreFrameinterpolationOutput(FFX_PARAMETER_IN FfxInt32x2 iPxPos, FFX_PARAMETER_IN FfxFloat32x4 val)
+    {
+        imageStore(rw_output, iPxPos, FfxFloat32x4(val.rgb, 1.0f));
+        imageStore(rw_inpainting_mask, iPxPos, FfxFloat32x4(val.a, 0.0f, 0.0f, 0.0f));
+    }
+#elif defined(FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT)
 	layout(set = 0, binding = FFX_FRAMEINTERPOLATION_BIND_UAV_OUTPUT /* app controlled format */)  uniform image2D    rw_output;
 
     FfxFloat32x4 RWLoadFrameinterpolationOutput(FFX_PARAMETER_IN FfxInt32x2 iPxPos)

@@ -35,6 +35,9 @@ struct Settings {
 	bool half_precision = true;
 	// That pass reads the pictures through the texture filter: 4 reads a pixel in place of 16 single ones blended by hand.
 	bool filtered_reads = true;
+	// How much of a place neither frame shows is filled in from around it, kept for each pixel in an image of its own, as in AMD's HLSL shaders, or
+	// in the picture's alpha. That has 4 steps in a 10-bit picture and as many as the image, 256, in an 8-bit one.
+	enum class FillImage : uint8_t { Never, TenBit, Always } fill_image = FillImage::TenBit;
 
 	// Where the generated frame falls back to the current one (FfxFrameInterpolationDispatchDescription::kytyLocal):
 	// where the two frames differ too much, from local_low to local_high of relative luma, at this strength (0: off);

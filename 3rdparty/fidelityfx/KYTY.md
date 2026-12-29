@@ -7,6 +7,7 @@ on 2026-12-29 by a three-way merge of the shader headers (1.1.4, ours, 2.4.0). T
 
 | Change of the SDK since 1.1.4 | Here |
 |---|---|
+| Frame interpolation: the inpainting weight in an image of its own (in the HLSL of 1.1.4 already), not in the output's alpha | Taken for 10-bit pictures, whose alpha has 2 bits (`KYTY_FFX_FRAMEINTERPOLATION_FILL_IMAGE`). An 8-bit alpha holds the same 256 steps, so there it is off unless asked for |
 | Upscaler: RCAS gives no negative values (3.1.5) | Taken (`fsr1/ffx_fsr1.h`) |
 | Upscaler: the FP16 read of the history takes the size of the frame before | Taken |
 | Frame interpolation: the picture's rectangle told from the interpolated one | Taken by name; the SDK sets both alike, and Kyty's is always the whole picture |

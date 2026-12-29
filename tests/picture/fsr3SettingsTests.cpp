@@ -47,6 +47,9 @@ PICTURE_TEST(Fsr3SettingsSwitches) {
 	CHECK(!With({{"EDGE", "0"}}).edge && !With({{"PG", "0"}}).occluder && !With({{"STEADY", "0"}}).steady);
 	CHECK(With({{"FP16", "1"}}).half_precision && !With({{"FP16", "0"}}).half_precision && With({{"FP16", ""}}).half_precision);
 	CHECK(With({{"FILTERED_READS", "1"}}).filtered_reads && !With({{"FILTERED_READS", "0"}}).filtered_reads && With({{"FILTERED_READS", ""}}).filtered_reads);
+	using Fill = Settings::FillImage;
+	CHECK(With({}).fill_image == Fill::TenBit && With({{"FILL_IMAGE", ""}}).fill_image == Fill::TenBit);
+	CHECK(With({{"FILL_IMAGE", "0"}}).fill_image == Fill::Never && With({{"FILL_IMAGE", "1"}}).fill_image == Fill::Always);
 	const auto chain = With({{"MV_CHECK_CHAIN", "1"}, {"FLOW_DIRECT", "1"}});
 	CHECK(chain.check_from_flow_copy && !chain.flow_from_frame); // the check then needs the copy
 	CHECK(!With({{"MV_CHECK_CHAIN", "0"}}).check_from_flow_copy && !With({{"MV_CHECK_CHAIN", ""}}).check_from_flow_copy);
