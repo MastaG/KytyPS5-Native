@@ -159,9 +159,13 @@ public:
 	[[nodiscard]] uint32_t Rate() const { return m_rate; }
 
 private:
+	// No more than the rate that is said goes out, so a title that makes a little more than one of them gets the next: of 61 a second with 60 said, one a second would be left out, and the
+	// one before it stays twice as long. That much more is only how a round begins and ends: a title that makes 60 comes to 59.7 to 60.4.
+	static constexpr uint32_t ABOUT = 700;
+
 	[[nodiscard]] static uint32_t Of(uint64_t per_1000_s) {
 		for (const uint32_t rate: {60000u, 72000u, 80000u, 90000u, 120000u, 144000u}) {
-			if (per_1000_s <= rate + 1500u) {
+			if (per_1000_s <= rate + ABOUT) {
 				return rate;
 			}
 		}

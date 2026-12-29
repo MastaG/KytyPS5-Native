@@ -133,6 +133,15 @@ void HowOften() {
 		PictureRate r;
 		CHECK(at(r, rate, 6, now) == 60000);
 	}
+	{ // a little more than a rate is the next one, for no more than the rate goes out; what a steady one of 60 is counted as is still 60, also when its pictures come some ms early or late
+		PictureRate little, steady;
+		CHECK(at(little, 61, 5, now) == 72000);
+		now += 10000000;
+		for (uint32_t i = 0; i < 6000; i++) {
+			now += 16667;
+			CHECK(steady.Step(now + (i * 7919u) % 13u * 500u) == 60000); // up to 6 ms
+		}
+	}
 	PictureRate r;
 	CHECK(at(r, 120, 1, now) == 60000 && at(r, 120, 2, now) == 120000);
 	CHECK(at(r, 60, 2.5, now) == 120000 && at(r, 60, 4, now) == 60000); // (a slow scene alone does not count)
