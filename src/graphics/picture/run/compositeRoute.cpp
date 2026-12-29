@@ -144,7 +144,7 @@ bool Frames::TakeLastPass(const Taa::Pass& draw, Composite::LastPass pass, Bound
 	const auto& picture = s->res[kOutput].t; // (the upscaler's own)
 	const Size  size    = s->n.output;
 	*replacement_ud     = Composite::WriteDrawInputs(page_.Page(), static_cast<uint32_t>(s->id % Gpu::kSlots), *in, title, picture, size);
-	// Frame generation's picture without UI is the upscaler's. (Not in HDR, where the scene is not encoded yet: HudPicture::HdrWanted.)
+	// Frame generation's picture without UI is the upscaler's, for a title whose UI is drawn by this same pass (else the display is copied after it).
 	hud_.CopyUpscaled(picture, s->id, scene.display_colours, out->after);
 	if (told_.last_pass() || s->id % 600 == 0) {
 		LogJson("{\"event\":\"hlx_composite\",\"invocation\":%llu,\"render\":[%u,%u],\"output\":[%u,%u],\"scene_va\":\"0x%llx\",\"sampled_va\":\"0x%llx\",\"user_data\":%u}",
