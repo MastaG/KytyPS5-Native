@@ -91,10 +91,10 @@ std::optional<Emulator::ModeSizes> ModeSizes(bool last_pass, bool start_plan) {
 }
 
 // ---- The presenter ----
-// KYTY_FRAMEGEN_HUD_MOVES=1 (live; off by default): in generated pictures the HUD elements that are tied to a place in the scene go with it, for a title whose
+// KYTY_FRAMEGEN_HUD_MOVES (live; on, 0 turns it off): in generated pictures the HUD elements that are tied to a place in the scene go with it, for a title whose
 // frames come without their HUD too.
 bool HudMoves() {
-	static const Common::Live::Int on("KYTY_FRAMEGEN_HUD_MOVES", 0);
+	static const Common::Live::Int on("KYTY_FRAMEGEN_HUD_MOVES", 1);
 	return on.Get() != 0;
 }
 } // namespace

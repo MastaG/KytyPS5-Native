@@ -1,4 +1,4 @@
-// HUD elements that go with the scene in generated pictures (KYTY_FRAMEGEN_HUD_MOVES, live, off by default): the one way for both generators.
+// HUD elements that go with the scene in generated pictures (KYTY_FRAMEGEN_HUD_MOVES, live, on; 0 turns it off): the one way for both generators.
 //
 // The generators make their pictures from the frames without HUD and put the HUD of the newer real frame on, unmoved. That is right for what stands on the
 // screen; an element that is tied to a place in the scene (a shop's sign at a door) stands in every generated picture where the next real one has it, and jumps
