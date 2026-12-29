@@ -1325,16 +1325,88 @@ void TooManyWrong() {
 	g_messages.clear();
 	p.Ask();
 	CHECK(p.CodeIsThere());
-	(static_cast<KytyLink::PairingScreen*>((KytyLink::PairingScreen*)&p.pairing))->Shut(); // (as the door's thread does)
+	const auto door = (KytyLink::PairingScreen*)&p.pairing; // (what its thread says)
+	const auto file = [&p] {
+		std::ifstream in(p.settings.folder + "/new-devices");
+		return std::string(std::istreambuf_iterator<char>(in), {});
+	};
+	CHECK(file().empty());
+	door->WrongCodes(37);
+	CHECK(file() == "allowed\nwrong 37\n" && Mode(p.settings.folder + "/new-devices") == 0600 && p.pairing.New().may == May::Allowed && Messages().empty()); // at once: the device has not heard it yet
+	door->WrongCodes(0);
+	CHECK(file() == "allowed\n");
+	door->WrongCodes(100);
+	door->Shut();
 	CHECK(p.pairing.New().may == May::Blocked && p.pairing.New().guessed && Messages() == "New devices|Blocked\n" && Within(1000, [&] { return p.pairing.New().code.empty(); }));
 	CHECK(AskKyty(p.settings.folder, "list") == "KytyLink 1\nnew blocked\nguessed\nend\n");
-	CHECK(Within(1000, [&] {
-		std::ifstream in(p.settings.folder + "/new-devices");
-		return std::string(std::istreambuf_iterator<char>(in), {}) == "blocked\n"; // also for the next title
-	}));
+	CHECK(file() == "blocked\nguessed\ntold\n" && AskKyty(p.settings.folder, "told").starts_with("KytyLink 1\nerror ")); // this title has told the player
 	p.Ask();
 	CHECK(p.IsRefused());
-	CHECK(AskKyty(p.settings.folder, "new allowed") == "KytyLink 1\nnew allowed\nend\n" && !p.pairing.New().guessed && Messages() == "New devices|Blocked\n");
+	CHECK(AskKyty(p.settings.folder, "new blocked") == "KytyLink 1\nnew blocked\nguessed\nend\n"); // that is no news
+	CHECK(AskKyty(p.settings.folder, "new allowed") == "KytyLink 1\nnew allowed\nend\n" && !p.pairing.New().guessed && file() == "allowed\n" && Messages() == "New devices|Blocked\n");
+}
+
+// The block and the count outlive the program; only the player's word ends them, and he is told once.
+void KeepsCount() {
+	using May = NewDevices::May;
+	namespace fs = std::filesystem;
+	const auto  settings = Alone("count");
+	const auto  file     = fs::path(settings.folder) / "new-devices";
+	std::string why;
+	const auto  has = [&file] {
+		std::ifstream in(file);
+		return std::string(std::istreambuf_iterator<char>(in), {});
+	};
+	const auto with = [&](const std::string& text, auto look) { // the next program, which finds this
+		{
+			std::ofstream(file, std::ios::trunc) << text;
+			fs::permissions(file, fs::perms::owner_read | fs::perms::owner_write);
+		}
+		Pairing p(settings, Pairing::For::Service);
+		CHECK(p.Begin("Kyty", why));
+		look(p);
+	};
+	{
+		Pairing p(settings, Pairing::For::Service);
+		CHECK(p.Begin("Kyty", why));
+	}
+	g_messages.clear();
+	with("allowed\nwrong 99\n", [&](Pairing& p) {
+		CHECK(p.New().may == May::Allowed && !p.Library().IsShut());
+		const auto door = (KytyLink::PairingScreen*)&p;
+		door->WrongCodes(100);
+		CHECK(has() == "blocked\nguessed\n");
+		door->Shut();
+	});
+	CHECK(has() == "blocked\nguessed\n" && Messages().empty()); // it has no screen
+	with(has(), [&](Pairing& p) {
+		CHECK(p.New().may == May::Blocked && p.New().guessed && p.Library().IsShut());
+		CHECK(AskKyty(settings.folder, "told") == "KytyLink 1\nnew blocked\nguessed\nend\n" && AskKyty(settings.folder, "told") == "KytyLink 1\nerror told already\nend\n" && has() == "blocked\nguessed\ntold\n");
+	});
+	with(has(), [&](Pairing& p) {
+		CHECK(p.New().guessed && p.Library().IsShut() && !p.Tell(why) && p.LetAsk(true, why) && !p.Library().IsShut() && p.New().may == May::Allowed && has() == "allowed\n");
+		CHECK(!p.Tell(why) && why == "nothing to tell");
+	});
+	with("allowed\nwrong 12\n", [&](Pairing& p) { CHECK(p.LetAsk(false, why) && has() == "blocked\n" && !p.New().guessed && p.LetAsk(true, why) && has() == "allowed\n"); });
+	for (const std::string& wrong: {std::string(), std::string("allowed"), std::string("allowed\nwrong 0\n"), std::string("allowed\nwrong 100\n"), std::string("allowed\nwrong 07\n"), std::string("allowed\nwrong 7"),
+	                                std::string("allowed\nwrong -1\n"), std::string("allowed\nguessed\n"), std::string("blocked\nwrong 7\n"), std::string("allowed\nwrong 7\nwrong 7\n"), std::string(5000, 'x')}) {
+		with(wrong, [&](Pairing& p) { CHECK(p.New().may == May::Blocked && has() == wrong && p.LetAsk(true, why) && has() == "allowed\n"); }); // of no use, and left as it is until he says so
+	}
+	for (const auto& asking: {Asking {.wrong = 1}, Asking {.wrong = 99}, Asking {.allowed = false, .guessed = true}}) {
+		CHECK(AskingFrom(TextOf(asking)) == asking);
+	}
+	// While it cannot be written it counts all the same, and is written as soon as it can be.
+	fs::remove(file);
+	fs::create_directories(file / "full");
+	{
+		Pairing p(settings, Pairing::For::Service);
+		CHECK(p.Begin("Kyty", why) && p.New().may == May::Blocked && !p.LetAsk(true, why) && why == "Cannot be saved");
+		((KytyLink::PairingScreen*)&p)->WrongCodes(100);
+		CHECK(p.New().guessed);
+		fs::remove_all(file);
+		CHECK(Within(3000, [&] { return has() == "blocked\nguessed\n"; }));
+	}
+	fs::remove_all(fs::path(settings.folder).parent_path());
 }
 
 // What `watch` says, and that a service without anybody who watches shows no code to anybody.
@@ -1366,7 +1438,7 @@ void Watched() {
 	CHECK(Within(3000, [&] { return (last = hear(one)).find("\ndevice ") != std::string::npos && last.find("asks") == std::string::npos; }));
 	CHECK(Control::Read(last, error)->devices == p.pairing.List());
 	p.Connect(); // that somebody has come is no word of the devices' thread's: it is seen within a second
-	CHECK(hear(one).find(" 1 0 Test app\n") != std::string::npos);
+	CHECK(Within(3000, [&] { return hear(one).find(" 1 0 Test app\n") != std::string::npos; }));
 
 	std::vector<int> others;
 	for (size_t i = 0; i < Control::MOST_WATCHERS; i++) {
@@ -1476,8 +1548,10 @@ void ATitleAtTheService() {
 	CHECK(at.MayStart(id) && devices.LetStart(id, false, why) && Within(2000, [&] { return !at.MayStart(id) && !at.List()[0].may_start; }) && !at.MayStart("x"));
 	at.LetAskSoon(false);
 	CHECK(Within(2000, [&] { return at.New().may == May::Blocked && devices.New().may == May::Blocked; }));
+	((KytyLink::PairingScreen&)devices).WrongCodes(100);
 	((KytyLink::PairingScreen&)devices).Shut();
 	CHECK(Within(2000, [&] { return at.New().guessed; }) && Within(1000, [] { return Messages() == "New devices|Blocked\n"; })); // on this title's screen
+	CHECK(!devices.Tell(why) && why == "told already"); // so nobody else tells him, a title that comes later neither
 	at.LetAskSoon(true);
 	CHECK(Within(2000, [&] { return at.New().may == May::Allowed && !at.New().guessed; }));
 	at.UnpairSoon(id);
@@ -1501,6 +1575,7 @@ void ATitleAtTheService() {
 int main() {
 	WhoMayStart();
 	TooManyWrong();
+	KeepsCount();
 	Watched();
 	ATitleAtTheService();
 	PadKinds();

@@ -26,6 +26,7 @@ constexpr int      LOOK_MS         = 200;     // until its first picture
 constexpr int      LOOK_LATER_MS   = 1000;
 
 constexpr std::string_view UNPAIR = "unpair ";
+constexpr char             TELL[] = "told";
 
 } // namespace
 
@@ -168,8 +169,8 @@ void AtService::Heard() {
 		g_code_shown = !m_state.now.code.empty();
 	}
 	Vr::g_link_revision++;
-	if (guessed) {
-		Graphics::NotifySystemMessage("New devices", "Blocked");
+	if (guessed) { // (the plugin may have told the player, or a title before this one)
+		Ask(TELL);
 	}
 }
 
@@ -214,7 +215,11 @@ void AtService::AskAll() {
 			}
 		}
 		Vr::g_link_revision++;
-		if (!state) {
+		if (question == TELL) {
+			if (state) {
+				Graphics::NotifySystemMessage("New devices", "Blocked");
+			}
+		} else if (!state) {
 			Log::WriteToConsoleAndLog(fmt::format("KytyLink: the service was asked '{}': {}\n", question.substr(0, question.find(' ')), error.empty() ? "no answer" : error));
 			if (question.starts_with("new ")) {
 				Graphics::NotifySystemMessage("New devices", "Cannot be saved");

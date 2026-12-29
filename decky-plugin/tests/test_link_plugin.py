@@ -240,26 +240,37 @@ class Plugin(Case):
         self.assertEqual(set(kyty.asked), {"watch", "list"})
 
     def test_new_devices_are_blocked_by_kyty(self):
-        """That is news; what the player did here is none."""
+        """The player is told once for each time that it comes, by whoever Kyty lets; that he blocks them himself is no news."""
         self.put(main.KYTYLINK, "network\n")
         kyty = self.control()
-        kyty.answers["new blocked"] = "new blocked\n"
+        guessed = "new blocked\nguessed\n"
+        kyty.answers["told"] = guessed
 
         async def go():
             now = await self.plugin.link_watch(0)
             while not kyty.watchers:
                 now = await self.plugin.link_watch(now["number"])
             await asyncio.sleep(0.2)
-            kyty.say("new blocked\n")
+            kyty.say(guessed)
             now = await self.plugin.link_watch(now["number"])
             self.assertTrue(now["blocked"])
+            kyty.say(guessed + "device %s 0 1 One\n" % A)
             self.assertFalse((await self.plugin.link_watch(now["number"]))["blocked"])  # once
             kyty.say("new allowed\n")
-            now = await self.plugin.link_watch(now["number"])
-            self.assertTrue((await self.plugin.link_allow(False))["ok"])
-            kyty.say("new blocked\n")
+            kyty.say("new blocked\n")  # by the player
             now = await self.plugin.link_watch(now["number"])
             self.assertFalse(now["blocked"])
+            self.assertEqual(kyty.asked.count("told"), 1)
+            # Steam starts anew, and with it the plugin: he was told, by this plugin or by a game.
+            kyty.answers["told"] = "error told already\n"
+            kyty.rest = guessed
+            main._link_watch = main._LinkWatch()
+            now = await self.plugin.link_watch(0)
+            for _ in range(2):
+                now = await self.plugin.link_watch(now["number"])
+                self.assertFalse(now["blocked"])
+            self.assertEqual(kyty.asked.count("told"), 2)
+            self.assertTrue((await self.plugin.get_link())["guessed"])
         asyncio.run(asyncio.wait_for(go(), 60))
 
     def test_a_game_that_does_not_know_watch(self):

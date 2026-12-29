@@ -13,7 +13,7 @@
 // and one answer, each one packet of text (SOCK_SEQPACKET). While no Kyty holds the folder's lock (pairing.h) the plugin takes it and changes the file itself. It is
 // KytyLink's service that has the lock when there is one (link_service/service.h), and a title asks it in the same way (atService.h).
 //
-//   list, new allowed, new blocked, turn-away, unpair <id>, starts <id> allowed, starts <id> blocked, watch
+//   list, new allowed, new blocked, turn-away, unpair <id>, starts <id> allowed, starts <id> blocked, watch, told
 //
 // The answer is what there is after it, never the code itself, which is on the TV alone:
 //
@@ -30,6 +30,9 @@
 //
 // `watch` keeps the connection: the answer comes at once, and again at each change, a packet each. Here alone, behind `asks`, is a line "code <six digits>": whoever says `watch`
 // promises to show the code to the player. MOST_WATCHERS at most.
+//
+// `told`: whoever sees `guessed` for the first time and has a screen asks this before he tells the player. One alone gets the usual answer, and tells him; for all others, and at every later start, it is
+// an error. So he reads it once for each time that it comes.
 namespace Libs::Link {
 class Pairing;
 } // namespace Libs::Link

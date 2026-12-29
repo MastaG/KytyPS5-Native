@@ -98,6 +98,8 @@ std::string Answer(Pairing& pairing, std::string_view question) {
 		(void)pairing.LetAsk(true, why);
 	} else if (question == "new blocked") {
 		(void)pairing.LetAsk(false, why);
+	} else if (question == "told") {
+		(void)pairing.Tell(why);
 	} else if (question == "turn-away") {
 		pairing.TurnAway();
 	} else if (question.starts_with(UNPAIR)) {

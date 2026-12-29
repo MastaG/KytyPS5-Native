@@ -381,11 +381,12 @@ export interface LinkedDevice {
   // Whether it may start and close games; null: not known, for Kyty does not answer.
   starts: boolean | null;
 }
-// running: Kyty's service or a game does, and answers. may: whether new devices may ask for a code; null: not known. saved: false while a device that was unpaired is still in Kyty's file, which cannot be written. asks: there is a code on the TV, for the device that calls itself so. code: the code, when it is known here. service: this Kyty has one. error: why the
+// running: Kyty's service or a game does, and answers. may: whether new devices may ask for a code; null: not known. guessed: Kyty has blocked them, after too many wrong codes. saved: false while a device that was unpaired is still in Kyty's file, which cannot be written. asks: there is a code on the TV, for the device that calls itself so. code: the code, when it is known here. service: this Kyty has one. error: why the
 // list cannot be read.
 export interface Link extends Result {
   running: boolean;
   may: "allowed" | "blocked" | "full" | null;
+  guessed: boolean;
   asks: string | null;
   code: string | null;
   service?: boolean;
@@ -398,7 +399,7 @@ export const linkAllow = callable<[on: boolean], Link>("link_allow");
 export const linkTurnAway = callable<[], Link>("link_turn_away");
 export const linkStarts = callable<[device: string, on: boolean], Link>("link_starts");
 // Who asks for a code. Answered at once when it is another than what had the number `seen`, else after some seconds: it is asked again and again, and
-// Kyty takes that for somebody who shows the code. blocked: Kyty has blocked new devices; it is said once.
+// Kyty takes that for somebody who shows the code. blocked: Kyty has blocked new devices after too many wrong codes; it is said once for each time.
 export interface LinkNews {
   number: number;
   asks: string | null;

@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <charconv>
 #include <cstring>
 #include <fcntl.h>
 #include <filesystem>
@@ -36,30 +37,31 @@ namespace {
 constexpr int SAVE_AGAIN_MS = 1000;
 constexpr int WATCH_MS      = 1000;
 
-// The file that says whether new devices may ask: one of these. The Decky plugin reads and writes it as well (main.py, LINK_NEW).
-constexpr char             NEW_DEVICES[] = "new-devices";
+constexpr char             NEW_DEVICES[] = "new-devices"; // Asking
 constexpr std::string_view ALLOWED       = "allowed\n";
+constexpr std::string_view WRONG         = "wrong ";
 constexpr std::string_view BLOCKED       = "blocked\n";
+constexpr std::string_view GUESSED       = "blocked\nguessed\n";
+constexpr std::string_view TOLD          = "blocked\nguessed\ntold\n";
 
 // The devices that may not start and close titles: the 64 digits of its key in a line for each. Without the file all may. The Decky plugin reads and writes it as well.
 constexpr char   WATCH_ONLY[]    = "watch-only";
 constexpr size_t MOST_WATCH_ONLY = 2 * KytyLink::KnownDevices::MAX; // with those that are not paired any more: the oldest of these go
 
 // Without the file they may. With one that is of no use they may not: it could have said so.
-bool MayAskByFile(const std::filesystem::path& file) {
-	std::array<uint8_t, 16> text {};
+Asking AskingByFile(const std::filesystem::path& file) {
+	std::array<uint8_t, 64> text {};
 	size_t                  size = 0;
 	KytyLink::Error         error;
 	const auto              is = KytyLink::ReadOwnFile(file, text, size, error);
-	const std::string_view  word(reinterpret_cast<const char*>(text.data()), size);
 	if (is == KytyLink::FileIs::NotThere) {
-		return true;
+		return {};
 	}
-	if (is != KytyLink::FileIs::Read || (word != ALLOWED && word != BLOCKED)) {
+	const auto asking = is == KytyLink::FileIs::Read ? AskingFrom({reinterpret_cast<const char*>(text.data()), size}) : std::nullopt;
+	if (!asking) {
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: new devices are blocked: {}: {}\n", file.string(), error.Any() ? error.Text() : "neither allowed nor blocked"));
-		return false;
 	}
-	return word == ALLOWED;
+	return asking.value_or(Asking {.allowed = false});
 }
 
 // Made when it is not there. With the lock; -1: `why` says it.
@@ -97,6 +99,27 @@ const char* Why(CodeGone why) {
 
 } // namespace
 
+std::string TextOf(const Asking& asking) {
+	if (asking.allowed) {
+		return std::string(ALLOWED) + (asking.wrong != 0 ? std::string(WRONG) + std::to_string(asking.wrong) + "\n" : "");
+	}
+	return std::string(!asking.guessed ? BLOCKED : asking.told ? TOLD : GUESSED);
+}
+
+std::optional<Asking> AskingFrom(std::string_view text) {
+	for (const Asking& one: {Asking {}, Asking {.allowed = false}, Asking {.allowed = false, .guessed = true}, Asking {.allowed = false, .guessed = true, .told = true}}) {
+		if (text == TextOf(one)) {
+			return one;
+		}
+	}
+	Asking asking;
+	if (const auto number = std::string(ALLOWED) + std::string(WRONG); text.starts_with(number)) {
+		(void)std::from_chars(text.data() + number.size(), text.data() + text.size(), asking.wrong);
+	}
+	// (that there is nothing else in it, no other spelling of the number and none that is out of place)
+	return asking.wrong != 0 && asking.wrong < KytyLink::PairingLimits::TOO_MANY_WRONG && text == TextOf(asking) ? std::optional(asking) : std::nullopt;
+}
+
 Pairing::Pairing(const Settings& settings, For whom, std::function<void()> right_changed)
     : m_settings(settings), m_for(whom), m_right_changed(std::move(right_changed)), m_wake(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {}
 
@@ -133,8 +156,9 @@ bool Pairing::Begin(const char* name, std::string& why) {
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the Decky plugin cannot ask while this title runs: {}\n", lack));
 	}
 	std::lock_guard lock(m_mutex);
-	m_let     = MayAskByFile(at / NEW_DEVICES);
-	m_guessed = false;
+	m_asking    = AskingByFile(at / NEW_DEVICES);
+	m_unwritten = false;
+	m_library.GoOnFrom(m_asking.guessed ? KytyLink::PairingLimits::TOO_MANY_WRONG : m_asking.wrong);
 	ReadWatchOnly();
 	m_runs   = true;
 	m_over   = false;
@@ -159,6 +183,9 @@ void Pairing::End() {
 	}
 	if (m_folder < 0) {
 		return;
+	}
+	if (m_unwritten && !Keep()) {
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: how many wrong codes there were is lost with this program: {} cannot be written\n", m_settings.folder));
 	}
 	if (!m_library.IsRemovalSaved() && !m_library.Save()) {
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: a device that was unpaired is still on the list in {}, which cannot be written: it is back with the next title\n", m_settings.folder));
@@ -203,6 +230,9 @@ void Pairing::Main() {
 		if (!m_library.IsRemovalSaved()) { // (the door's thread tries it, too, but there may be no session)
 			(void)m_library.Save();
 			wait_ms = m_library.IsRemovalSaved() ? -1 : SAVE_AGAIN_MS;
+		}
+		if (std::lock_guard use(m_use); m_unwritten && !Keep()) {
+			wait_ms = SAVE_AGAIN_MS;
 		}
 		{
 			std::lock_guard lock(m_mutex);
@@ -290,7 +320,7 @@ bool Pairing::IsFull() const {
 
 void Pairing::Changed() {
 	m_saved = m_library.IsRemovalSaved();
-	m_library.Allow(m_let && !IsFull() && (m_for == For::Title || m_watched != 0));
+	m_library.Allow(m_asking.allowed && !IsFull() && (m_for == For::Title || m_watched != 0));
 	g_code_shown = !m_code.empty();
 	Vr::g_link_revision++;
 	if (m_watched != 0) {
@@ -354,11 +384,11 @@ NewDevices Pairing::New() const {
 	const bool      full = IsFull();
 	std::lock_guard lock(m_mutex);
 	using May = NewDevices::May;
-	return {.may     = full ? May::Full : m_let ? May::Allowed : May::Blocked,
+	return {.may     = full ? May::Full : m_asking.allowed ? May::Allowed : May::Blocked,
 	        .code    = m_code,
 	        .device  = m_device,
 	        .unsaved = !m_library.IsRemovalSaved(),
-	        .guessed = m_guessed && !m_let};
+	        .guessed = m_asking.guessed};
 }
 
 void Pairing::LetAskSoon(bool on) {
@@ -378,20 +408,61 @@ bool Pairing::LetAsk(bool on, std::string& why) {
 		why = "KytyLink does not run";
 		return false;
 	}
-	const std::string_view word = on ? ALLOWED : BLOCKED;
-	KytyLink::Error        error;
-	if (!KytyLink::WriteOwnFile(std::filesystem::path(m_settings.folder) / NEW_DEVICES, {reinterpret_cast<const uint8_t*>(word.data()), word.size()}, true, error)) {
+	Asking next; // (allowed, and the count begins anew)
+	if (!on) {
+		std::lock_guard lock(m_mutex);
+		next         = m_asking;
+		next.allowed = false;
+	}
+	if (!Write(next)) {
 		why = "Cannot be saved";
-		Log::WriteToConsoleAndLog(fmt::format("KytyLink: new devices were to be {}: {}\n", on ? "allowed" : "blocked", error.Text()));
 		return false;
 	}
 	std::lock_guard lock(m_mutex);
-	m_let     = on;
-	m_guessed = m_guessed && !on;
+	m_asking    = next;
+	m_unwritten = false;
 	if (on) {
 		m_library.AllowAgain();
 	}
 	Changed();
+	return true;
+}
+
+bool Pairing::Write(const Asking& asking) {
+	const auto      text = TextOf(asking);
+	KytyLink::Error error;
+	if (!KytyLink::WriteOwnFile(std::filesystem::path(m_settings.folder) / NEW_DEVICES, {reinterpret_cast<const uint8_t*>(text.data()), text.size()}, true, error)) {
+		if (!m_unwritten) { // (once, and not each second)
+			Log::WriteToConsoleAndLog(fmt::format("KytyLink: whether new devices may ask was not written: {}\n", error.Text()));
+		}
+		return false;
+	}
+	return true;
+}
+
+bool Pairing::Keep() {
+	Asking now;
+	{
+		std::lock_guard lock(m_mutex);
+		now = m_asking;
+	}
+	m_unwritten = !Write(now);
+	return !m_unwritten;
+}
+
+bool Pairing::Tell(std::string& why) {
+	std::lock_guard use(m_use);
+	{
+		std::lock_guard lock(m_mutex);
+		if (m_folder < 0 || !m_asking.guessed || m_asking.told) {
+			why = m_asking.told ? "told already" : "nothing to tell";
+			return false;
+		}
+		m_asking.told = true;
+	}
+	if (!Keep()) {
+		Wake();
+	}
 	return true;
 }
 
@@ -488,9 +559,9 @@ void Pairing::TurnAway() {
 void Pairing::ShowCode(const char* code, const char* device, uint32_t /*seconds*/) {
 	std::lock_guard lock(m_mutex);
 	m_device = device;
-	m_code   = m_let ? code : ""; // (it was blocked in this moment)
+	m_code   = m_asking.allowed ? code : ""; // (it was blocked in this moment)
 	Changed(); // (when it may not, the library hears it by this, and takes the code back)
-	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' wants to be paired: {}\n", m_device, m_let ? "there is a code on the screen" : "but new devices are blocked"));
+	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' wants to be paired: {}\n", m_device, m_asking.allowed ? "there is a code on the screen" : "but new devices are blocked"));
 }
 
 void Pairing::TakeAway(CodeGone why) {
@@ -521,14 +592,26 @@ void Pairing::Unpaired(const KytyLink::KnownDevice& device) {
 	Wake(); // (it looks whether that is saved)
 }
 
-// Whoever guesses codes has had enough of them. It stays Blocked until the player says otherwise, also with the next title: m_thread writes it down.
+// The device that has typed it hears it after this: whoever guesses has no more tries by a program or a machine that ends in the right moment.
+void Pairing::WrongCodes(uint32_t in_a_row) {
+	std::lock_guard use(m_use);
+	{
+		std::lock_guard lock(m_mutex);
+		m_asking.wrong = in_a_row;
+		if (in_a_row >= KytyLink::PairingLimits::TOO_MANY_WRONG) {
+			m_asking = {.allowed = false, .guessed = true, .told = m_for == For::Title}; // (Shut)
+		}
+	}
+	if (m_folder >= 0 && !Keep()) {
+		Wake();
+	}
+}
+
+// Whoever guesses codes has had enough of them. It stays Blocked until the player says otherwise, also with the next title and after the machine was switched off.
 void Pairing::Shut() {
 	{
 		std::lock_guard lock(m_mutex);
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: new devices are blocked: {} wrong codes, and no right one among them\n", KytyLink::PairingLimits::TOO_MANY_WRONG));
-		m_let     = false;
-		m_guessed = true;
-		m_to_let  = false;
 		Changed();
 	}
 	Wake();

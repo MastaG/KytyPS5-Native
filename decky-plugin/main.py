@@ -340,7 +340,10 @@ LINK_DIR = os.path.join(CONFIG_DIR, "kytylink.d")
 LINK_HEAD = "KytyLink 1"  # of Kyty's answers
 LINK_DEVICES_HEAD = "KytyLink devices 1"  # of the file "devices" (KytyLink's transport/devices.cpp): then a line for each and "end"
 LINK_MOST = 64  # so many devices have room there
-LINK_NEW = "new-devices"  # the file that says whether new devices may ask for a code (link/pairing.cpp): "allowed" or "blocked". None: allowed
+LINK_NEW = "new-devices"  # the file that says whether new devices may ask for a code (link/pairing.h, Asking). None: allowed
+# Allowed, with the number of wrong codes since the last right one; or blocked, "guessed" when Kyty did it because there were too many of them, "told"
+# when the player has read that. Anything else counts as blocked. That he allows them again, and nothing else, sets the number back.
+LINK_NEW_TEXT = re.compile(rb"(allowed)\n(?:wrong [1-9][0-9]?\n)?|(blocked)\n(?:guessed\n(?:told\n)?)?")
 LINK_FIRST = 1733011200  # December 2024, long before anybody was paired: a time before that is of a clock that was wrong (KytyLink's session/calendar.cpp)
 LINK_ANSWER = re.compile(r"(-|[0-9a-f]{64}) ([01]) (-?\d{1,9}) (.*)")  # a device in Kyty's answer: id, connected, days, name
 LINK_CODE = re.compile(r"\d{6}")
@@ -2391,7 +2394,7 @@ def _link_answer(text):
     lines = text.split("\n")
     if lines[0] != LINK_HEAD or lines[-2:] != ["end", ""]:
         raise _LinkError("Kyty does not answer")
-    out = {"ok": True, "running": True, "may": None, "asks": None, "code": None, "devices": [], "saved": True}
+    out = {"ok": True, "running": True, "may": None, "guessed": False, "asks": None, "code": None, "devices": [], "saved": True}
     watch_only = set()
     for line in lines[1:-2]:
         word, _, rest = line.partition(" ")
@@ -2399,6 +2402,8 @@ def _link_answer(text):
             raise _LinkError(rest)
         if word == "new" and rest in ("allowed", "blocked", "full"):
             out["may"] = rest
+        elif word == "guessed":
+            out["guessed"] = True
         elif word == "asks":
             out["asks"] = rest
         elif word == "code" and LINK_CODE.fullmatch(rest):
@@ -2476,14 +2481,15 @@ def _link_new(folder):
     try:
         about = os.fstat(fd)
         own = stat.S_ISREG(about.st_mode) and about.st_uid == _ids()[0] and not about.st_mode & 0o077
-        text = os.read(fd, 16) if own else b""
+        text = os.read(fd, 64) if own else b""
     except OSError:
         text = b""
     finally:
         os.close(fd)
-    if text not in (b"allowed\n", b"blocked\n"):
+    found = LINK_NEW_TEXT.fullmatch(text)
+    if not found:
         decky.logger.error("kytylink: new devices are blocked: the file %s is of no use", LINK_NEW)
-    return "allowed" if text == b"allowed\n" else "blocked"
+    return "allowed" if found and found[1] else "blocked"
 
 
 def _link_lock(folder):
@@ -2511,7 +2517,7 @@ def _link_write(folder, name, text):
 
 def _link_state():
     """Who is paired and whether new devices may ask: from the running Kyty, else from the file."""
-    out = {"ok": True, "running": False, "may": None, "asks": None, "code": None, "devices": [], "saved": True}
+    out = {"ok": True, "running": False, "may": None, "guessed": False, "asks": None, "code": None, "devices": [], "saved": True}
     try:
         now = _link_ask("list")
         if now:
@@ -2570,7 +2576,8 @@ def _link_allow(on):
             os.fchown(folder, *_ids())
         try:
             _link_lock(folder)
-            _link_write(folder, LINK_NEW, word + "\n")
+            if on or _link_new(folder) != "blocked":  # (blocked already: why stays)
+                _link_write(folder, LINK_NEW, word + "\n")
         finally:
             os.close(folder)
     except OSError as e:
@@ -2593,21 +2600,28 @@ class _LinkWatch:
 
     def __init__(self):
         self.number = 1  # of what is known, another one at each change
-        self.asks = self.code = self.may = None
-        self.blocked = False  # new devices were blocked, and not from here: still to be said
+        self.asks = self.code = None
+        self.guessed = False  # Kyty has blocked new devices, as it said last
+        self.blocked = False  # and the player is to be told
         self.waiting = 0
         self.left = 0.0
         self.why = ""
         self.task = None
         self.news = asyncio.Event()
 
-    def _set(self, now):
+    async def _tells(self, now):
+        """Whether it is this plugin that tells the player of a block by Kyty: once for each time that it comes, not at each start of Steam, and not when
+        a game has done it. Kyty knows."""
+        new, self.guessed = now["guessed"] and not self.guessed, now["guessed"]
+        if not new:
+            return False
+        try:
+            return await asyncio.to_thread(_link_ask, "told") is not None
+        except (_LinkError, OSError):
+            return False
+
+    def _set(self, now, blocked=False):
         asks, code = (now["asks"], now["code"]) if now else (None, None)
-        if now and now["may"]:
-            blocked = now["may"] == "blocked" and self.may not in (None, "blocked")
-            self.may = now["may"]
-        else:
-            blocked = False
         if (asks, code) != (self.asks, self.code) or blocked:
             self.asks, self.code, self.blocked = asks, code, self.blocked or blocked
             self.number += 1
@@ -2671,7 +2685,10 @@ class _LinkWatch:
             data = packet.result()
             if not data:
                 return  # it has ended
-            self._set(_link_answer(data.decode("utf-8", errors="replace")))
+            now = _link_answer(data.decode("utf-8", errors="replace"))
+            self._set(now)  # (the code does not wait for that)
+            if await self._tells(now):
+                self._set(now, True)
 
     def end(self):
         if self.task is not None:
@@ -4818,8 +4835,6 @@ class Plugin:
 
     async def link_allow(self, on):
         """Whether new devices may ask for a code."""
-        if on is not True:
-            _link_watch.may = "blocked"  # the player did it: that is no news
         return await self._link(_link_allow, on is True)
 
     async def link_starts(self, device, on):

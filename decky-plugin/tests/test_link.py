@@ -99,6 +99,9 @@ class Link(unittest.TestCase):
                 self.assertEqual(f.read(), word + "\n")
             self.assertEqual(os.listdir(main.LINK_DIR), ["new-devices"])
         for text, mode, may in (("allowed\n", 0o600, "allowed"), ("blocked\n", 0o600, "blocked"),  # Kyty's own (tests/LinkTests.cpp)
+                                ("allowed\nwrong 37\n", 0o600, "allowed"), ("allowed\nwrong 99\n", 0o600, "allowed"), ("allowed\nwrong 100\n", 0o600, "blocked"),
+                                ("allowed\nwrong 0\n", 0o600, "blocked"), ("allowed\nguessed\n", 0o600, "blocked"),
+                                ("blocked\nguessed\n", 0o600, "blocked"), ("blocked\nguessed\ntold\n", 0o600, "blocked"),
                                 ("", 0o600, "blocked"), ("allowed", 0o600, "blocked"), ("allowed\n" * 9, 0o600, "blocked"), ("allowed\n", 0o620, "blocked")):
             with open(new, "w", encoding="utf-8") as f:
                 f.write(text)
@@ -134,7 +137,7 @@ class Link(unittest.TestCase):
         kyty.end()
 
     def test_nobody_was_ever_paired(self):
-        empty = {"ok": True, "running": False, "may": "allowed", "asks": None, "code": None, "devices": [], "saved": True}
+        empty = {"ok": True, "running": False, "may": "allowed", "guessed": False, "asks": None, "code": None, "devices": [], "saved": True}
         self.assertEqual(self.state(), {**empty, "service": False})
         self.assertEqual(self.unpair(A), empty)
         self.assertFalse(os.path.exists(main.LINK_DIR))
@@ -292,12 +295,33 @@ class Link(unittest.TestCase):
         self.assertEqual((self.allow(False)["may"], self.state()["may"]), ("blocked", "blocked"))
         self.assertEqual(self.unpair(A)["devices"], [])
 
+    def test_a_block_by_kyty_stays_its_own(self):
+        """Without a Kyty that answers: "blocked" by the player as well changes nothing, "allowed" sets back what was counted."""
+        self.write()
+        new = os.path.join(main.LINK_DIR, main.LINK_NEW)
+        def has(text=None):
+            if text is not None:
+                with open(os.open(new, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                    f.write(text)
+            with open(new) as f:
+                return f.read()
+        has("blocked\nguessed\ntold\n")
+        self.assertEqual(self.allow(False)["may"], "blocked")
+        self.assertEqual(has(), "blocked\nguessed\ntold\n")
+        self.assertEqual(self.allow(True)["may"], "allowed")
+        self.assertEqual(has(), "allowed\n")
+        has("allowed\nwrong 37\n")
+        self.allow(False)
+        self.assertEqual(has(), "blocked\n")
+
     def test_the_words_are_kytys(self):
         with open(os.path.join(KYTY, "control.cpp"), encoding="utf-8") as f:
             text = f.read()
         for word in ("list", "new allowed", "new blocked", "turn-away", "unpair "):
             self.assertIn('"%s"' % word, text)
         self.assertIn('"not-saved\\n"', text)
+        self.assertIn('"guessed\\n"', text)
+        self.assertIn('"told"', text)
         for word in ("new allowed", "new blocked", "new full"):
             self.assertIn('"%s\\n"' % word, text)
         for word in ("asks ", "device ", "error "):
