@@ -2,6 +2,7 @@
 
 #include "graphics/picture/framegen/fidelityFxBytes.h"
 #include "graphics/picture/framegen/fsr3/generatorRules.h"
+#include "graphics/picture/framegen/hud/memoryNeed.h"
 
 namespace Picture::FrameGen::Fsr3 {
 
@@ -14,6 +15,7 @@ uint64_t BytesFor(const Settings& settings, Size frame, Size guides, bool withou
 	bytes += 2 * ImageBytes(guides, 4);                                                                // FrameInputs: depth and motion
 	if (dynamic || !settings.flow_from_frame) bytes += ImageBytes(flow, 4);                             // its picture for optical flow
 	if (without_hud) bytes += 2 * ImageBytes(made, 4) + (shrunk ? ImageBytes(frame, 4) : 0);            // the frames without HUD
+	if (without_hud && settings.hud_moves) bytes += Hud::BytesFor(made);
 	if (dynamic ? settings.motion_check_dynamic : settings.motion_check) bytes += 3 * ImageBytes(guides, 4) + ImageBytes(guides, 1); // MotionCheck
 	if (shrunk) bytes += (dynamic ? 3 : 2) * ImageBytes(made, 4);                                       // WorkingSize
 	return bytes;

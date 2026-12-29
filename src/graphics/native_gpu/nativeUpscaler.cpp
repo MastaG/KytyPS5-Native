@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/liveFlags.h"
 #include "graphics/native_gpu/frameLedgerHooks.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/gemBacking.h"
@@ -88,6 +89,14 @@ std::optional<Emulator::ModeSizes> ModeSizes(bool last_pass, bool start_plan) {
 	if (!table.decided) return std::nullopt;
 	return Emulator::ModeSizes {Titles::LevelsWritten(last_pass, start_plan, table), table.width, table.height, table.cin_width, table.cin_height, table.live};
 }
+
+// ---- The presenter ----
+// KYTY_FRAMEGEN_HUD_MOVES=1 (live; off by default): in generated pictures the HUD elements that are tied to a place in the scene go with it, for a title whose
+// frames come without their HUD too.
+bool HudMoves() {
+	static const Common::Live::Int on("KYTY_FRAMEGEN_HUD_MOVES", 0);
+	return on.Get() != 0;
+}
 } // namespace
 
 // Constant-initialised: the run's objects are made from it while other files are initialised.
@@ -113,6 +122,7 @@ constexpr Emulator kEmulator {
     .sharpen_step       = Libs::Graphics::PostFx::SharpenStep,
     .set_sharpen_step   = Libs::Graphics::PostFx::SetSharpenStep,
     .mako_variant       = [] { return Picture::Control::MakoVariant::Epoch().load(std::memory_order_relaxed); },
+    .hud_moves          = HudMoves,
     .wake_held          = Libs::Graphics::NativeGpu::ShadowWakeHeld,
     .graphics_waits_for = Libs::Graphics::NativeGpu::ShadowSetGfxInFence,
     .lend =
@@ -253,6 +263,7 @@ void FgWorked() { g_run.guides.Stage().Worked(); }
 void FgWorks() { g_run.guides.Stage().Works(); }
 void FgBroke(const char* why) { g_run.guides.Stage().Broke(why); }
 void FgUnusable(const char* why) { g_run.guides.Stage().Unusable(why); }
+bool FgHudMoves() { return HudMoves(); }
 void FgLost(const FrameGen::Grant& grant) { g_run.guides.Stage().Lost(grant); }
 void FgFramesAre(Size size) { g_run.guides.Stage().FramesAre(size); }
 bool FgHasHudless() { return Adapters::Hud::HasWay(g_run.title.Profile()); }

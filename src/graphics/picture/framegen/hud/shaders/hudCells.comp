@@ -1,0 +1,116 @@
+#version 450
+// The cells joined to elements: cells with HUD, widened by one so that letters become words and faint edges belong to what they are the edge of, joined over all
+// eight neighbours. A union-find without repeated passes (every cell points to one of its element that comes earlier in the picture, in the end to the first), then
+// the elements numbered and summed up. Five steps with a barrier between them. Kyty's code, GPL-2.
+//
+//   glslangValidator -V --target-env vulkan1.2 --vn kHudCellsSpv -o hudCells.spv.h hudCells.comp
+#extension GL_GOOGLE_include_directive : require
+#include "hudMoves.glsl"
+layout(local_size_x = 8, local_size_y = 8) in; // cells
+#define KYTY_HUD_ACCESS coherent volatile
+#include "hudBuffer.glsl"
+
+const uint kOutside = 0x7fffffffu; // a label: no element
+const uint kSteps   = 4096;        // of a search. A line across the picture has 480 cells, and every search halves the way of the next
+
+bool HasHud(ivec2 c) { return InGrid(c) && (word[PackedAt(CellAt(c))] & kHud) != 0; }
+
+// The first cell that this one's label leads to.
+uint First(uint c) {
+	for (uint i = 0; i < kSteps; i++) {
+		const uint next = word[LabelAt(c)];
+		if (next == c) return c;
+		const uint after = word[LabelAt(next)];
+		if (after == next) return next;
+		atomicMin(word[LabelAt(c)], after);
+		c = after;
+	}
+	atomicOr(broken[pc.turn], 1u);
+	return c;
+}
+void Join(uint a, uint b) {
+	for (uint i = 0; i < kSteps; i++) {
+		a = First(a);
+		b = First(b);
+		if (a == b) return;
+		const uint later = max(a, b), earlier = min(a, b);
+		const uint had   = atomicMin(word[LabelAt(later)], earlier);
+		if (had == later) return;
+		a = had; // (another joined it to that one meanwhile)
+		b = earlier;
+	}
+	atomicOr(broken[pc.turn], 1u);
+}
+bool Inside(ivec2 c) { return InGrid(c) && word[LabelAt(CellAt(c))] != kOutside; }
+
+void main() {
+	const ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+	if (!InGrid(c)) return;
+	const uint i = CellAt(c);
+	if (pc.step == 0) { // where there is an element
+		bool hud = false;
+		for (int y = -1; y <= 1; y++) {
+			for (int x = -1; x <= 1; x++) hud = hud || HasHud(c + ivec2(x, y));
+		}
+		word[LabelAt(i)] = hud ? i : kOutside;
+		return;
+	}
+	if (pc.step == 4) { // the elements summed up, and the cells' last word
+		const uint label = word[LabelAt(i)];
+		uint       e     = kNone;
+		if (label != kOutside) e = ((label & kNumbered) != 0 ? label : word[LabelAt(label)]) & 0xffffu;
+		bool pasted = false;
+		for (int y = -1; y <= 1; y++) {
+			for (int x = -1; x <= 1; x++) pasted = pasted || (InGrid(c + ivec2(x, y)) && (word[PackedAt(CellAt(c + ivec2(x, y)))] & kPasted) != 0);
+		}
+		word[LabelAt(i)] = kNumbered | (pasted ? kPasted : 0u) | e;
+		const uint packed = word[PackedAt(i)];
+		if (e == kNone || (packed & kHud) == 0) return;
+		const uint at = pc.turn * kElements + e, n = packed & 127u, pixel_step = max(pc.cell / 8u, 1u);
+		atomicAdd(element[at].pixels, n);
+		atomicAdd(element[at].sum_x, uint(c.x) * pc.cell * n + pixel_step * ((packed >> 7u) & 511u));
+		atomicAdd(element[at].sum_y, uint(c.y) * pc.cell * n + pixel_step * ((packed >> 16u) & 511u));
+		const uint q = packed >> 25u; // left above, right above, left below, right below
+		atomicMin(element[at].left, 2u * uint(c.x) + ((q & 5u) != 0 ? 0u : 1u));
+		atomicMin(element[at].top, 2u * uint(c.y) + ((q & 3u) != 0 ? 0u : 1u));
+		atomicMax(element[at].right, 2u * uint(c.x) + ((q & 10u) != 0 ? 2u : 1u));
+		atomicMax(element[at].bottom, 2u * uint(c.y) + ((q & 12u) != 0 ? 2u : 1u));
+		atomicAdd(element[at].cells, 1u);
+		if ((packed & kVeiled) != 0) atomicAdd(element[at].veiled, 1u);
+		return;
+	}
+	if (word[LabelAt(i)] == kOutside) return;
+	if (pc.step == 1) { // to those before it. What the ones left out would join is joined by another cell
+		if (Inside(c + ivec2(0, -1))) {
+			Join(i, CellAt(c + ivec2(0, -1)));
+			return;
+		}
+		if (Inside(c + ivec2(-1, 0))) {
+			Join(i, CellAt(c + ivec2(-1, 0)));
+		} else if (Inside(c + ivec2(-1, -1))) {
+			Join(i, CellAt(c + ivec2(-1, -1)));
+		}
+		if (Inside(c + ivec2(1, -1))) Join(i, CellAt(c + ivec2(1, -1)));
+	} else if (pc.step == 2) {
+		const uint first = First(i);
+		if (first != i) atomicMin(word[LabelAt(i)], first);
+	} else if (pc.step == 3 && word[LabelAt(i)] == i) {
+		const uint e = atomicAdd(count[pc.turn], 1u);
+		word[LabelAt(i)] = kNumbered | min(e, kNone);
+		if (e >= kElements) {
+			word[LabelAt(i)] = kNumbered | kNone;
+			return;
+		}
+		const uint at = pc.turn * kElements + e;
+		element[at].first  = i;
+		element[at].pixels = element[at].sum_x = element[at].sum_y = 0;
+		element[at].left   = element[at].top = 0xffffffffu;
+		element[at].right  = element[at].bottom = 0;
+		element[at].cells  = element[at].veiled = 0;
+		element[at].verdict = kUnlike;
+		element[at].before  = kNone;
+		element[at].off     = 0.0;
+		element[at].slot    = kNone;
+		element[at].way     = vec2(0.0);
+	}
+}

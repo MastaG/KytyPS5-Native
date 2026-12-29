@@ -230,6 +230,7 @@ void     FgWorked() {}
 void     FgWorks() {}
 void     FgBroke(const char* why) { g.broke = why; }
 void     FgUnusable(const char* why) { g.broke = why; }
+bool     FgHudMoves() { return false; }
 void     FgLost(const Grant& grant) {
 	CHECK(g.generators == 1);
 	if (grant != g.grant) return;
@@ -314,6 +315,7 @@ struct Generator::Impl {
 Generator::Generator(GraphicContext&, const Setup&): m_impl(std::make_unique<Impl>()) {}
 Generator::~Generator() = default;
 void Generator::SetHdr(bool) {}
+void Generator::SetHudMoves(bool) {}
 bool Generator::Begin(vk::CommandBuffer, const Target& real) {
 	g.pair_to   = static_cast<double>(real.guides);
 	g.pair_from = g.pair_to - 1;
@@ -367,6 +369,7 @@ struct Fake final: Generator {
 	bool               Schedule() override { return !std::exchange(again, false) && !g.ended && !g.Chance(g.refuse); }
 	void               RecordOutput(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override { g.Made(0.5); }
 	void               Submitted(uint64_t) override {}
+	void               SetHudMoves(bool) override {}
 	[[nodiscard]] bool CanDynamic() const override { return true; }
 	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override {
 		CHECK(Ready());

@@ -1,0 +1,75 @@
+#version 450
+// The HUD of the newest real frame, cell by cell: where that frame differs from its picture without HUD. Per cell: how many pixels, where they lie, how bright
+// they are, and whether the generator takes HUD from the real frame here. Two limits: the generator's own says which pixel is pasted; an element is made only of
+// cells with enough pixels that differ by more than rounding does (in SDR three quarters of a picture were seen to differ by one step). An invocation a pixel,
+// a group for 8 x 8 of them: one cell, or four of the small ones, or of the largest every second pixel of every second row. (One invocation for a whole cell took
+// 5 ms at 4K: its neighbours in a wave are cells apart, and every read missed the cache.) Kyty's code, GPL-2.
+//
+//   glslangValidator -V --target-env vulkan1.2 --vn kHudMapSpv -o hudMap.spv.h hudMap.comp
+#extension GL_GOOGLE_include_directive : require
+#include "hudMoves.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+#define KYTY_HUD_ACCESS
+#include "hudBuffer.glsl"
+layout(binding = 1) uniform sampler2D u_real;
+layout(binding = 2) uniform sampler2D u_without_hud;
+
+// Of each cell of the group.
+shared uint s_pixels[4], s_sum_x[4], s_sum_y[4], s_quarters[4];
+shared uint s_bright[16];         // of its quarters, a pixel's 0 to 4095
+shared uint s_least[4], s_most[4]; // how bright the real frame is there against the scene, in 4096ths
+shared uint s_flags[4];
+const uint kSeesPaste = 1, kLighter = 2; // a pixel over the generator's limit; one of the HUD that is not darker than the scene
+
+float Brightest(vec3 c) { return max(c.r, max(c.g, c.b)); }
+
+void main() {
+	const uint  me    = gl_LocalInvocationIndex;
+	const uint  each  = max(pc.cell / 8u, 1u);              // pixels from one that is looked at to the next
+	const uint  cells = pc.cell == 4 ? 2u : 1u;             // a side of the group
+	const uint  side  = 8u / cells;                         // pixels looked at a side of a cell
+	const uvec2 at = gl_LocalInvocationID.xy, in_cell = at % side;
+	const uint  k = at.x / side + cells * (at.y / side); // of the group's cells
+	const ivec2 p = ivec2((gl_WorkGroupID.xy * 8u + at) * each);
+	if (me < 4) {
+		s_pixels[me] = s_sum_x[me] = s_sum_y[me] = s_quarters[me] = s_most[me] = 0;
+		s_least[me]  = 0xffffffffu;
+		s_flags[me]  = each > 1u ? kSeesPaste : 0u; // (of the pixels that are left out nobody knows)
+	}
+	if (me < 16) s_bright[me] = 0;
+	barrier();
+	if (p.x < pc.size.x && p.y < pc.size.y) {
+		const vec3  real = texelFetch(u_real, p, 0).rgb, bare = texelFetch(u_without_hud, p, 0).rgb;
+		const float d    = Brightest(abs(real - bare));
+		uint        flags = d > pc.lo ? kSeesPaste : 0u;
+		if (d > pc.strong) {
+			const uint quarter = in_cell.x * 2u / side + 2u * (in_cell.y * 2u / side);
+			atomicAdd(s_pixels[k], 1u);
+			atomicAdd(s_sum_x[k], in_cell.x);
+			atomicAdd(s_sum_y[k], in_cell.y);
+			atomicOr(s_quarters[k], 1u << quarter);
+			atomicAdd(s_bright[4u * k + quarter], uint((0.25 + 0.75 * Brightest(real)) * 4095.0 + 0.5)); // (a black element has a shape, too)
+			const uint share = uint(min(Brightest(real) / max(Brightest(bare), 1e-6), 1000.0) * 4096.0);
+			atomicMin(s_least[k], share);
+			atomicMax(s_most[k], share);
+			if (any(greaterThan(real, bare + 0.2 * pc.strong))) flags |= kLighter;
+		}
+		if ((flags & ~s_flags[k]) != 0) atomicOr(s_flags[k], flags);
+	}
+	barrier();
+	if (me >= cells * cells) return;
+	const ivec2 c = ivec2(gl_WorkGroupID.xy * cells + uvec2(me % cells, me / cells));
+	if (!InGrid(c)) return;
+	const uint i = CellAt(c), n = s_pixels[me];
+	const bool hud = n >= max(side * side / 16u, 2u);
+	if (n != 0 && !hud) atomicAdd(counts[kStray], 1);
+	vec4 shape = vec4(0.0);
+	if (hud) shape = vec4(s_bright[4u * me], s_bright[4u * me + 1u], s_bright[4u * me + 2u], s_bright[4u * me + 3u]) / (4095.0 * float(side * side / 4u));
+	word[ShapeAt(pc.turn, i)] = packUnorm4x8(shape);
+	uint packed = (s_flags[me] & kSeesPaste) != 0 ? kPasted : 0u;
+	if (hud) {
+		const bool veil = (s_flags[me] & kLighter) == 0 && s_most[me] - s_least[me] < 820u; // (a fifth: darkened by about one factor)
+		packed |= n | (s_sum_x[me] << 7u) | (s_sum_y[me] << 16u) | (s_quarters[me] << 25u) | kHud | (veil ? kVeiled : 0u);
+	}
+	word[PackedAt(i)] = packed;
+}

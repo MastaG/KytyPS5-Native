@@ -1,0 +1,96 @@
+#version 450
+// The HUD of the newest real frame on a picture generated without it at a time t between that frame and the one before. What does not move is put on as the
+// generator itself does it; an element that moves is put where it is at t, by whole pixels, so that nothing of it is filtered. Step 0, a cell each: which moving
+// elements touch it. Step 1, a pixel each. Kyty's code, GPL-2; the weights 1 to 3 are those of AMD FidelityFX's inpainting pass (MIT).
+//
+//   glslangValidator -V --target-env vulkan1.2 --vn kHudPutSdrSpv -o hudPutSdr.spv.h hudPut.comp
+//   glslangValidator -V --target-env vulkan1.2 -DHDR10 --vn kHudPutHdrSpv -o hudPutHdr.spv.h hudPut.comp
+#extension GL_GOOGLE_include_directive : require
+#include "hudMoves.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+#define KYTY_HUD_ACCESS
+#include "hudBuffer.glsl"
+layout(binding = 1) uniform sampler2D u_real;
+layout(binding = 2) uniform sampler2D u_without_hud;
+#ifdef HDR10
+layout(binding = 3, rgb10_a2) uniform image2D u_out;
+#else
+layout(binding = 3, rgba8) uniform image2D u_out;
+#endif
+
+float Brightest(vec3 c) { return max(c.r, max(c.g, c.b)); }
+float Diff(ivec2 q) {
+	q = clamp(q, ivec2(0), pc.size - 1);
+	return Brightest(abs(texelFetch(u_real, q, 0).rgb - texelFetch(u_without_hud, q, 0).rgb));
+}
+// FidelityFX's RawRGBToLinear.
+vec3 Linear(vec3 c) {
+	if (pc.weigh == 1) return mix(pow(c * (1.0 / 1.055) + 0.055 / 1.055, vec3(2.4)), c / 12.92, lessThan(c, vec3(0.04045)));
+	if (pc.weigh == 3) return c * 80.0 / pc.peak;
+	const vec3 p = pow(c, vec3(0.0126833));
+	return pow(clamp(p - 0.835938, 0.0, 1.0) / (18.8516 - 18.6875 * p), vec3(6.27739)) * (10000.0 / pc.peak);
+}
+// How much of the real frame there is at a pixel of it.
+float Weight(ivec2 p) {
+	if (pc.weigh == 0) {
+		float d = 0.0;
+		for (int y = -1; y <= 1; y++) {
+			for (int x = -1; x <= 1; x++) d = max(d, Diff(p + ivec2(x, y)));
+		}
+		return smoothstep(pc.lo, pc.hi, d);
+	}
+	const vec3 real = texelFetch(u_real, p, 0).rgb, bare = texelFetch(u_without_hud, p, 0).rgb;
+	if (!any(greaterThan(abs(bare - real), vec3(pc.lo)))) return 0.0;
+	const vec3 a = Linear(bare), b = Linear(real), most = max(a, b);
+	const vec3 alike = mix(min(a, b) / max(most, vec3(1e-30)), vec3(0.0), equal(most, vec3(0.0)));
+	return Brightest(clamp((1.0 - alike) / 0.1, 0.0, 1.0));
+}
+
+ivec2 Shift(uint slot) { return ivec2(floor((1.0 - pc.t) * element[pc.turn * kElements + mover[slot]].way + 0.5)); } // from a pixel to its place in the real frame
+uint  ElementAt(ivec2 p) { return word[LabelAt(CellAt(p / int(pc.cell)))] & 0xffffu; }
+
+void Touch() {
+	const ivec2 c = ivec2(gl_GlobalInvocationID.xy);
+	if (!InGrid(c)) return;
+	uint touched = 0;
+	for (uint slot = 0; slot < min(moving, kMoving); slot++) {
+		const Element e = element[pc.turn * kElements + mover[slot]];
+		const int     half_cell = int(pc.cell) / 2, cell = int(pc.cell);
+		const ivec2   from = ivec2(e.left, e.top) * half_cell - 2 * cell, to = ivec2(e.right, e.bottom) * half_cell + 2 * cell; // with the cells it was widened by
+		const ivec2   p = c * cell + Shift(slot);
+		if (all(greaterThan(p + cell, from)) && all(lessThan(p, to))) touched |= 1u << slot;
+	}
+	word[PackedAt(CellAt(c))] = touched;
+}
+
+void main() {
+	if (pc.step == 0) {
+		Touch();
+		return;
+	}
+	const ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+	if (p.x >= pc.size.x || p.y >= pc.size.y) return;
+	const uint cell = CellAt(p / int(pc.cell)), label = word[LabelAt(cell)], own = label & 0xffffu;
+	uint       touched = word[PackedAt(cell)];
+	if (touched == 0 && (label & kPasted) == 0) return;
+
+	// What moves lies under what does not.
+	float over = 0.0, still = 0.0;
+	vec4  moved = vec4(0.0);
+	for (uint i = 0; i < kMoving && touched != 0 && over == 0.0; i++) {
+		const uint slot = uint(findLSB(touched));
+		touched &= touched - 1u;
+		const ivec2 q = p + Shift(slot);
+		if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, pc.size)) || ElementAt(q) != mover[slot]) continue;
+		over = Weight(q);
+		if (over > 0.0) moved = texelFetch(u_real, q, 0);
+	}
+	const bool moves = own != kNone && element[pc.turn * kElements + own].slot != kNone;
+	if ((label & kPasted) != 0 && !moves) still = Weight(p);
+	if (over <= 0.0 && still <= 0.0) return;
+	vec4 c = imageLoad(u_out, p);
+	if (over > 0.0) c = mix(c, moved, over);
+	if (still > 0.0) c = mix(c, texelFetch(u_real, p, 0), still);
+	if (pc.weigh != 0) c.a = 1.0;
+	imageStore(u_out, p, c);
+}

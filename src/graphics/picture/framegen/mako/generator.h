@@ -68,6 +68,8 @@ public:
 	virtual void RecordOutput(vk::CommandBuffer command, const FrameRef& output, Libs::Graphics::SubmitInfo* submit) = 0;
 	// The presenter's tick of a submission that used the generator's images (they are freed only after it).
 	virtual void Submitted(uint64_t tick) = 0;
+	// Before each real frame: whether HUD elements go with the scene in the generated ones (hud/step.h).
+	virtual void SetHudMoves(bool on) = 0;
 
 	// The dynamic cadence, in place of steps 1 to 3, only of one that CanDynamic: guides are taken when a real frame is queued (TakeGuides,
 	// held until its pair is formed; GuideSource::release drops them), each real frame goes in once, in order (RecordInputDynamic consumes `guides`; null:

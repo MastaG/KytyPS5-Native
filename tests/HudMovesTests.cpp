@@ -1,0 +1,992 @@
+// The shaders of the HUD that goes with the scene (graphics/picture/framegen/hud), run on made-up pictures: on the software driver of the build image, or on any
+// other device there is. What must stay is held against makoHudPaste.comp to the bit; where an element goes is known, for it was drawn there.
+#include "graphics/host_gpu/graphicContext.h"
+#include "graphics/picture/framegen/hud/moves.h"
+#include "graphics/picture/framegen/mako/shaders/makoHudPasteHdr.spv.h"
+#include "graphics/picture/framegen/mako/shaders/makoHudPasteSdr.spv.h"
+#include "picture/check.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <utility>
+#include <vector>
+
+#include <dlfcn.h>
+
+VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
+
+namespace Hud = Picture::FrameGen::Hud;
+using Libs::Graphics::GraphicContext;
+using Picture::Size;
+
+namespace {
+
+// ---- A device, with the least of Vulkan that this needs
+
+struct Device {
+	GraphicContext    g;
+	vk::Instance      instance;
+	vk::CommandPool   pool;
+	vk::CommandBuffer command;
+	vk::QueryPool     queries;
+	float             tick_ns = 1;
+
+	Device();
+	void Run(const std::function<void(vk::CommandBuffer)>& record) {
+		CHECK(command.begin(vk::CommandBufferBeginInfo {.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit}) == vk::Result::eSuccess);
+		record(command);
+		CHECK(command.end() == vk::Result::eSuccess);
+		vk::SubmitInfo submit {};
+		submit.commandBufferCount = 1;
+		submit.pCommandBuffers    = &command;
+		CHECK(g.queue.submit(submit) == vk::Result::eSuccess && g.queue.waitIdle() == vk::Result::eSuccess);
+	}
+};
+
+Device& TheDevice() {
+	static auto& device = *new Device; // (never taken down: the driver may be gone first)
+	return device;
+}
+
+uint32_t MemoryType(uint32_t allowed, vk::MemoryPropertyFlags want) {
+	const auto& props = TheDevice().g.physical_device_memory_properties;
+	for (uint32_t i = 0; i < props.memoryTypeCount; i++) {
+		if ((allowed & (1u << i)) != 0 && (props.memoryTypes[i].propertyFlags & want) == want) return i;
+	}
+	CHECK(!"no such memory");
+	return 0;
+}
+
+Device::Device() {
+	void* library = ::dlopen("libvulkan.so.1", RTLD_NOW);
+	CHECK(library != nullptr);
+	auto& d = VULKAN_HPP_DEFAULT_DISPATCHER;
+	d.init(reinterpret_cast<PFN_vkGetInstanceProcAddr>(::dlsym(library, "vkGetInstanceProcAddr")));
+	const vk::ApplicationInfo app {.pApplicationName = "hud_moves_tests", .apiVersion = VK_API_VERSION_1_3};
+	vk::InstanceCreateInfo    info {};
+	info.pApplicationInfo = &app;
+	const auto made       = vk::createInstance(info);
+	CHECK(made.result == vk::Result::eSuccess);
+	instance = made.value;
+	d.init(instance);
+	const auto devices = instance.enumeratePhysicalDevices();
+	CHECK(devices.result == vk::Result::eSuccess && !devices.value.empty());
+	g.physical_device  = devices.value.front();
+	const auto props   = g.physical_device.getProperties();
+	tick_ns            = props.limits.timestampPeriod;
+	std::printf("on %s\n", props.deviceName.data());
+	g.physical_device_memory_properties = g.physical_device.getMemoryProperties();
+	const float                          first = 1.0f;
+	const vk::DeviceQueueCreateInfo      queue {.queueFamilyIndex = 0, .queueCount = 1, .pQueuePriorities = &first}; // (the first family has compute on every driver there is)
+	const char*                          push = VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
+	vk::PhysicalDeviceFeatures           features {};
+	features.shaderStorageImageExtendedFormats = VK_TRUE; // rgb10_a2
+	vk::PhysicalDeviceVulkan13Features more {};
+	more.synchronization2 = VK_TRUE;
+	vk::DeviceCreateInfo device {};
+	device.pNext                   = &more;
+	device.queueCreateInfoCount    = 1;
+	device.pQueueCreateInfos       = &queue;
+	device.enabledExtensionCount   = 1;
+	device.ppEnabledExtensionNames = &push;
+	device.pEnabledFeatures        = &features;
+	const auto new_device          = g.physical_device.createDevice(device);
+	CHECK(new_device.result == vk::Result::eSuccess);
+	g.device = new_device.value;
+	d.init(g.device);
+	g.queue           = g.device.getQueue(0, 0);
+	pool              = g.device.createCommandPool(vk::CommandPoolCreateInfo {.flags = vk::CommandPoolCreateFlagBits::eResetCommandBuffer}).value;
+	command           = g.device.allocateCommandBuffers(vk::CommandBufferAllocateInfo {.commandPool = pool, .level = vk::CommandBufferLevel::ePrimary, .commandBufferCount = 1}).value.front();
+	queries           = g.device.createQueryPool(vk::QueryPoolCreateInfo {.queryType = vk::QueryType::eTimestamp, .queryCount = 16}).value;
+}
+
+// ---- Pictures
+
+struct Colour {
+	int r = 0, g = 0, b = 0; // in steps of the format
+};
+struct Pixels {
+	Size                  size;
+	bool                  ten = false; // 10 bits a channel, else 8
+	std::vector<uint32_t> px;
+
+	Pixels(Size s, bool ten_bit): size(s), ten(ten_bit), px(size_t {s.w} * s.h) {}
+	int      Top() const { return ten ? 1023 : 255; }
+	uint32_t Pack(Colour c) const { return ten ? static_cast<uint32_t>(c.r | c.g << 10 | c.b << 20) | 3u << 30u : static_cast<uint32_t>(c.r | c.g << 8 | c.b << 16) | 255u << 24u; }
+	Colour   At(int x, int y) const {
+        const uint32_t v = px[static_cast<size_t>(y) * size.w + static_cast<size_t>(x)];
+        return ten ? Colour {static_cast<int>(v & 1023u), static_cast<int>(v >> 10u & 1023u), static_cast<int>(v >> 20u & 1023u)}
+		           : Colour {static_cast<int>(v & 255u), static_cast<int>(v >> 8u & 255u), static_cast<int>(v >> 16u & 255u)};
+	}
+	void Set(int x, int y, Colour c) { px[static_cast<size_t>(y) * size.w + static_cast<size_t>(x)] = Pack(c); }
+	bool Has(int x, int y) const { return x >= 0 && y >= 0 && x < static_cast<int>(size.w) && y < static_cast<int>(size.h); }
+};
+
+uint32_t Hash(uint32_t x, uint32_t y) {
+	uint32_t h = x * 374761393u + y * 668265263u + 1u;
+	h          = (h ^ (h >> 13u)) * 1274126177u;
+	return h ^ (h >> 16u);
+}
+// A scene with detail of about 24 pixels, that has gone `way` pixels to the right. Its colours from `low` to `high` of 255.
+Pixels Scene(Size size, bool ten, int way, int low = 40, int high = 170) {
+	Pixels p(size, ten);
+	const auto knot = [&](int x, int y, uint32_t c) { return static_cast<int>(Hash(static_cast<uint32_t>(x + 10000), static_cast<uint32_t>(y) * 3 + c) & 255u); };
+	for (int y = 0; y < static_cast<int>(size.h); y++) {
+		for (int x = 0; x < static_cast<int>(size.w); x++) {
+			const int sx = x - way + 24000, gx = sx / 24, gy = y / 24, fx = sx % 24, fy = y % 24;
+			int       c[3];
+			for (uint32_t i = 0; i < 3; i++) {
+				const int v = (knot(gx, gy, i) * (24 - fx) + knot(gx + 1, gy, i) * fx) * (24 - fy) + (knot(gx, gy + 1, i) * (24 - fx) + knot(gx + 1, gy + 1, i) * fx) * fy;
+				c[i]        = (low * 576 * 255 + v * (high - low)) / (576 * 255) * p.Top() / 255;
+			}
+			p.Set(x, y, {c[0], c[1], c[2]});
+		}
+	}
+	return p;
+}
+
+// Something drawn with a coverage of 0 to 1 at each of its pixels.
+using Shape = std::function<float(int x, int y, float (&rgb)[3])>;
+void Draw(Pixels& p, int left, int top, int w, int h, const Shape& shape) {
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			if (!p.Has(left + x, top + y)) continue;
+			float       rgb[3] {};
+			const float a    = shape(x, y, rgb);
+			const auto  was  = p.At(left + x, top + y);
+			const auto  over = [&](int below, float c) { return static_cast<int>(std::lround(static_cast<float>(below) * (1 - a) + c * a * static_cast<float>(p.Top()))); };
+			p.Set(left + x, top + y, {over(was.r, rgb[0]), over(was.g, rgb[1]), over(was.b, rgb[2])});
+		}
+	}
+}
+// A sign as games have them: a white square with a dark mark in it and a soft edge. `kind`: another mark.
+Shape Sign(int side, int kind, float opacity = 1) {
+	return [=](int x, int y, float (&rgb)[3]) {
+		const float dx = static_cast<float>(x) + 0.5f - static_cast<float>(side) / 2, dy = static_cast<float>(y) + 0.5f - static_cast<float>(side) / 2, half = static_cast<float>(side) / 2;
+		const float edge = std::clamp(half - std::max(std::fabs(dx), std::fabs(dy)), 0.0f, 2.0f) / 2;
+		const bool  mark = kind == 0 ? dx * dx + dy * dy < half * half / 4 : kind == 1 ? std::fabs(dx) + std::fabs(dy) < half / 2 : std::fabs(dx) < half / 5;
+		for (float& c: rgb) c = mark ? 0.1f : 0.9f;
+		return edge * opacity;
+	};
+}
+Shape Panel(float r, float g, float b, float opacity) {
+	return [=](int, int, float (&rgb)[3]) {
+		rgb[0] = r, rgb[1] = g, rgb[2] = b;
+		return opacity;
+	};
+}
+// A map: a frame, and roads in it that turn.
+Shape Map(int w, int h, float angle) {
+	return [=](int x, int y, float (&rgb)[3]) {
+		const float dx = static_cast<float>(x - w / 2), dy = static_cast<float>(y - h / 2);
+		const bool  frame = x < 4 || y < 4 || x >= w - 4 || y >= h - 4;
+		bool        road  = false;
+		for (int i = 0; i < 4; i++) road = road || std::fabs(dx * std::sin(angle + static_cast<float>(i) * 0.8f) - dy * std::cos(angle + static_cast<float>(i) * 0.8f)) < 5;
+		rgb[0] = frame || road ? 0.9f : 0.3f, rgb[1] = frame || road ? 0.9f : 0.5f, rgb[2] = frame || road ? 0.9f : 0.35f;
+		return 0.7f;
+	};
+}
+
+// ---- One pair of frames through the shaders
+
+class Image {
+public:
+	Image(Size size, bool ten): m_size(size) {
+		auto&               d = TheDevice();
+		vk::ImageCreateInfo info {};
+		info.imageType   = vk::ImageType::e2D;
+		info.format      = ten ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm;
+		info.extent      = vk::Extent3D {size.w, size.h, 1};
+		info.mipLevels   = 1;
+		info.arrayLayers = 1;
+		info.usage       = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
+		image            = d.g.device.createImage(info).value;
+		const auto needs = d.g.device.getImageMemoryRequirements(image);
+		m_memory         = d.g.device.allocateMemory(vk::MemoryAllocateInfo {.allocationSize = needs.size, .memoryTypeIndex = MemoryType(needs.memoryTypeBits, vk::MemoryPropertyFlagBits::eDeviceLocal)}).value;
+		CHECK(d.g.device.bindImageMemory(image, m_memory, 0) == vk::Result::eSuccess);
+		vk::ImageViewCreateInfo v {};
+		v.image            = image;
+		v.viewType         = vk::ImageViewType::e2D;
+		v.format           = info.format;
+		v.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+		view               = d.g.device.createImageView(v).value;
+	}
+	~Image() {
+		auto& device = TheDevice().g.device;
+		device.destroyImageView(view);
+		device.destroyImage(image);
+		device.freeMemory(m_memory);
+	}
+	Image(const Image&)            = delete;
+	Image& operator=(const Image&) = delete;
+
+	vk::BufferImageCopy Whole() const {
+		vk::BufferImageCopy r {};
+		r.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+		r.imageExtent      = vk::Extent3D {m_size.w, m_size.h, 1};
+		return r;
+	}
+	[[nodiscard]] Hud::Seen Seen() const { return {view, vk::ImageLayout::eGeneral}; }
+
+	vk::Image     image;
+	vk::ImageView view;
+
+private:
+	Size             m_size;
+	vk::DeviceMemory m_memory;
+};
+
+struct HostBuffer {
+	VkBuffer      buffer     = VK_NULL_HANDLE;
+	VmaAllocation allocation = nullptr;
+	void*         mapped     = nullptr;
+	explicit HostBuffer(uint64_t bytes) {
+		vk::BufferCreateInfo info {};
+		info.size  = bytes;
+		info.usage = vk::BufferUsageFlagBits::eTransferSrc | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eStorageBuffer;
+		VmaAllocationCreateInfo how {};
+		how.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
+		VmaAllocationInfo       made {};
+		CHECK(vmaCreateBuffer(nullptr, reinterpret_cast<const VkBufferCreateInfo*>(&info), &how, &buffer, &allocation, &made) == VK_SUCCESS);
+		mapped = made.pMappedData;
+	}
+	~HostBuffer() { vmaDestroyBuffer(nullptr, buffer, allocation); }
+	HostBuffer(const HostBuffer&)            = delete;
+	HostBuffer& operator=(const HostBuffer&) = delete;
+};
+
+void Everything(vk::CommandBuffer c) {
+	constexpr auto    kAll = vk::PipelineStageFlagBits::eAllCommands;
+	vk::MemoryBarrier b {.srcAccessMask = vk::AccessFlagBits::eMemoryWrite, .dstAccessMask = vk::AccessFlagBits::eMemoryRead | vk::AccessFlagBits::eMemoryWrite};
+	c.pipelineBarrier(kAll, kAll, {}, b, {}, {});
+}
+
+// makoHudPaste.comp as it is, by itself.
+class OldPaste {
+public:
+	explicit OldPaste(bool ten) {
+		auto& d = TheDevice().g.device;
+		m_sampler = d.createSampler(vk::SamplerCreateInfo {}).value;
+		using T   = vk::DescriptorType;
+		const std::array<vk::DescriptorSetLayoutBinding, 3> bindings {{{0, T::eStorageImage, 1, vk::ShaderStageFlagBits::eCompute, nullptr},
+		                                                               {1, T::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute, nullptr},
+		                                                               {2, T::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eCompute, nullptr}}};
+		m_set = d.createDescriptorSetLayout(vk::DescriptorSetLayoutCreateInfo {.flags = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR, .bindingCount = 3, .pBindings = bindings.data()}).value;
+		const vk::PushConstantRange push {vk::ShaderStageFlagBits::eCompute, 0, 16};
+		m_layout = d.createPipelineLayout(vk::PipelineLayoutCreateInfo {.setLayoutCount = 1, .pSetLayouts = &m_set, .pushConstantRangeCount = 1, .pPushConstantRanges = &push}).value;
+		const auto module = d.createShaderModule(vk::ShaderModuleCreateInfo {.codeSize = ten ? sizeof(kMakoHudPasteHdrSpv) : sizeof(kMakoHudPasteSdrSpv), .pCode = ten ? kMakoHudPasteHdrSpv : kMakoHudPasteSdrSpv}).value;
+		vk::ComputePipelineCreateInfo info {};
+		info.stage  = vk::PipelineShaderStageCreateInfo {.stage = vk::ShaderStageFlagBits::eCompute, .module = module, .pName = "main"};
+		info.layout = m_layout;
+		m_pipeline  = d.createComputePipeline(nullptr, info).value;
+		d.destroyShaderModule(module);
+	}
+	~OldPaste() {
+		auto& d = TheDevice().g.device;
+		d.destroyPipeline(m_pipeline);
+		d.destroyPipelineLayout(m_layout);
+		d.destroyDescriptorSetLayout(m_set);
+		d.destroySampler(m_sampler);
+	}
+	void Put(vk::CommandBuffer c, Size size, const Hud::Limits& limits, const Image& real, const Image& bare, const Image& out) const {
+		const struct {
+			int32_t w, h;
+			float   lo, hi;
+		} constants {static_cast<int32_t>(size.w), static_cast<int32_t>(size.h), limits.lo, limits.hi};
+		const std::array<vk::DescriptorImageInfo, 3> images {{{nullptr, out.view, vk::ImageLayout::eGeneral}, {m_sampler, real.view, vk::ImageLayout::eGeneral}, {m_sampler, bare.view, vk::ImageLayout::eGeneral}}};
+		std::array<vk::WriteDescriptorSet, 3>        writes {};
+		for (uint32_t i = 0; i < 3; i++) {
+			writes[i].dstBinding      = i;
+			writes[i].descriptorCount = 1;
+			writes[i].descriptorType  = i == 0 ? vk::DescriptorType::eStorageImage : vk::DescriptorType::eCombinedImageSampler;
+			writes[i].pImageInfo      = &images[i];
+		}
+		c.bindPipeline(vk::PipelineBindPoint::eCompute, m_pipeline);
+		c.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, m_layout, 0, writes);
+		c.pushConstants(m_layout, vk::ShaderStageFlagBits::eCompute, 0, sizeof(constants), &constants);
+		c.dispatch((size.w + 7) / 8, (size.h + 7) / 8, 1);
+	}
+
+private:
+	vk::Sampler             m_sampler;
+	vk::DescriptorSetLayout m_set;
+	vk::PipelineLayout      m_layout;
+	vk::Pipeline            m_pipeline;
+};
+
+Hud::Limits MakoLimits(bool ten) {
+	const float step = 1.0f / (ten ? 1023.0f : 255.0f);
+	return {.weigh = Hud::Limits::Weigh::Mako, .lo = 1.5f * step, .hi = 3 * step};
+}
+
+struct Frame {
+	Pixels real, bare;
+};
+struct Way {
+	float x = 0, y = 0;
+};
+// What the frames of a sequence give: they go through the shaders one after the other, and the pictures between the last two come out.
+class Run {
+public:
+	explicit Run(Size size, bool ten, std::optional<Hud::Limits> limits = {})
+	    : m_size(size), m_ten(ten), m_limits(limits.value_or(MakoLimits(ten))), m_moves(TheDevice().g), m_paste(ten), m_transfer(uint64_t {size.w} * size.h * 4), m_guides(kGuideBytes),
+	      m_real(size, ten), m_bare(size, ten), m_out(size, ten) {
+		CHECK(m_moves.Make({size}) == nullptr);
+		TheDevice().Run([&](vk::CommandBuffer c) {
+			for (const auto* i: {&m_real, &m_bare, &m_out}) {
+				vk::ImageMemoryBarrier b {};
+				b.dstAccessMask    = vk::AccessFlagBits::eMemoryWrite;
+				b.oldLayout        = vk::ImageLayout::eUndefined;
+				b.newLayout        = vk::ImageLayout::eGeneral;
+				b.image            = i->image;
+				b.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+				c.pipelineBarrier(vk::PipelineStageFlagBits::eAllCommands, vk::PipelineStageFlagBits::eAllCommands, {}, {}, {}, b);
+			}
+		});
+	}
+
+	// The scene's way at a place of the picture (0 to 1), in pixels.
+	std::function<Way(float x, float y)> scene = [](float, float) { return Way {}; };
+
+	void Look(const Frame& f, bool follows = true) {
+		Upload(f.real, m_real);
+		Upload(f.bare, m_bare);
+		auto* words = static_cast<uint32_t*>(m_guides.mapped);
+		for (uint32_t y = 0; y < kGuides.h; y++) {
+			for (uint32_t x = 0; x < kGuides.w; x++) {
+				const Way w = scene((static_cast<float>(x) + 0.5f) / static_cast<float>(kGuides.w), (static_cast<float>(y) + 0.5f) / static_cast<float>(kGuides.h));
+				// (previous = current + vector * scale, in pixels of the plane)
+				words[kOffset / 4 + y * kGuides.w + x] = Half(-w.x * static_cast<float>(kGuides.w) / static_cast<float>(m_size.w) / kScale) |
+				                                         static_cast<uint32_t>(Half(-w.y * static_cast<float>(kGuides.h) / static_cast<float>(m_size.h) / kScale)) << 16u;
+			}
+		}
+		m_constants      = Hud::ConstantsFor(m_size, m_ten, m_limits, {kOffset, kGuides.w, kGuides, {kScale, kScale}});
+		const auto pair  = m_pair.Looked(follows);
+		m_constants.turn = pair.turn;
+		m_before         = m_moves.Counted();
+		TheDevice().Run([&](vk::CommandBuffer c) {
+			m_moves.Look(c, m_constants, pair.follows, m_real.Seen(), m_bare.Seen(), m_guides.buffer);
+			Everything(c);
+		});
+	}
+	// The HUD of the frame looked at last on a picture made without it.
+	Pixels Put(const Pixels& generated, float t) {
+		Upload(generated, m_out);
+		auto constants = m_constants;
+		constants.t    = t;
+		TheDevice().Run([&](vk::CommandBuffer c) { m_moves.Put(c, constants, m_ten, m_real.Seen(), m_bare.Seen(), m_out.view); });
+		return Download(m_out);
+	}
+	Pixels PutAsBefore(const Pixels& generated) { // the generator's own way: MAKO FG's
+		Upload(generated, m_out);
+		TheDevice().Run([&](vk::CommandBuffer c) { m_paste.Put(c, m_size, m_limits, m_real, m_bare, m_out); });
+		return Download(m_out);
+	}
+	Hud::Counts Counted() const { // of the last pair
+		const auto now = m_moves.Counted();
+		Hud::Counts c;
+		std::array<uint32_t, 16> a {}, b {};
+		std::memcpy(a.data(), &now, sizeof(now));
+		std::memcpy(b.data(), &m_before, sizeof(now));
+		for (size_t i = 0; i < a.size(); i++) a[i] -= b[i];
+		std::memcpy(&c, a.data(), sizeof(c));
+		return c;
+	}
+
+	Hud::Moves&    Moves() { return m_moves; }
+	const Image&   Real() const { return m_real; }
+	const Image&   Bare() const { return m_bare; }
+	const Image&   Out() const { return m_out; }
+	vk::Buffer     Guides() const { return m_guides.buffer; }
+	Hud::Constants Constants() const { return m_constants; }
+	const OldPaste& Paste() const { return m_paste; }
+	const Hud::Limits& Limits() const { return m_limits; }
+
+private:
+	static constexpr Size     kGuides {480, 270};
+	static constexpr uint64_t kOffset = 4096, kGuideBytes = kOffset + uint64_t {480} * 270 * 4;
+	static constexpr float    kScale  = 0.5f;
+
+	static uint16_t Half(float v) {
+		if (std::fabs(v) < 6.2e-5f) return 0;
+		int         e = 0;
+		const float m = std::frexp(std::fabs(v), &e); // 0.5 to 1
+		const int   r = static_cast<int>(std::lround(m * 2048.0f)) + ((e + 13) << 10) ; // (a mantissa that rounds up carries on into the exponent)
+		return static_cast<uint16_t>((v < 0 ? 0x8000 : 0) | (r));
+	}
+	void Upload(const Pixels& p, const Image& to) {
+		std::memcpy(m_transfer.mapped, p.px.data(), p.px.size() * 4);
+		TheDevice().Run([&](vk::CommandBuffer c) {
+			Everything(c);
+			c.copyBufferToImage(m_transfer.buffer, to.image, vk::ImageLayout::eGeneral, to.Whole());
+			Everything(c);
+		});
+	}
+	Pixels Download(const Image& from) {
+		TheDevice().Run([&](vk::CommandBuffer c) {
+			Everything(c);
+			c.copyImageToBuffer(from.image, vk::ImageLayout::eGeneral, m_transfer.buffer, from.Whole());
+			Everything(c);
+		});
+		Pixels p(m_size, m_ten);
+		std::memcpy(p.px.data(), m_transfer.mapped, p.px.size() * 4);
+		return p;
+	}
+
+	const Size        m_size;
+	const bool        m_ten;
+	const Hud::Limits m_limits;
+	Hud::Moves        m_moves;
+	OldPaste          m_paste;
+	HostBuffer        m_transfer, m_guides;
+	Image             m_real, m_bare, m_out;
+	Hud::Constants    m_constants;
+	Hud::Pair         m_pair;
+	Hud::Counts       m_before;
+};
+
+struct Drawn {
+	int   x = 0, y = 0, w = 0, h = 0;
+	Shape shape;
+};
+Frame FrameOf(const Pixels& scene, const std::vector<Drawn>& hud) {
+	Frame f {scene, scene};
+	for (const auto& d: hud) Draw(f.real, d.x, d.y, d.w, d.h, d.shape);
+	return f;
+}
+size_t Differing(const Pixels& a, const Pixels& b) {
+	size_t n = 0;
+	for (size_t i = 0; i < a.px.size(); i++) n += a.px[i] != b.px[i];
+	return n;
+}
+constexpr std::array kPhases {1.0f / 3, 0.5f, 2.0f / 3};
+
+// Everything as without the switch, to the bit, at every phase.
+void AllAsBefore(Run& run, const Pixels& generated, const char* what) {
+	const Pixels before = run.PutAsBefore(generated);
+	for (const float t: kPhases) {
+		const size_t n = Differing(run.Put(generated, t), before);
+		if (n != 0) std::fprintf(stderr, "%s: %zu pixels are not as before (%s)\n", what, n, Hud::Text(run.Counted(), {}).c_str());
+		CHECK(n == 0);
+	}
+}
+// The element stands where it is at each phase, whole and at one place only: what is there is the real frame's, moved by whole pixels; everywhere else the picture
+// is as generated. `at` is its place in the newer frame.
+void StandsBetween(Run& run, const Frame& newer, const Pixels& generated, const std::vector<std::pair<Drawn, Way>>& moved) {
+	for (const float t: kPhases) {
+		const Pixels out = run.Put(generated, t);
+		Pixels       want = generated;
+		std::vector<uint8_t> loose(want.px.size()); // a soft edge, and one pixel round the element: not compared
+		for (const auto& [d, way]: moved) {
+			const int sx = static_cast<int>(std::lround((1 - t) * way.x)), sy = static_cast<int>(std::lround((1 - t) * way.y));
+			// (the way is measured: by a pixel at most it may be off)
+			int best = -1, bx = 0, by = 0;
+			for (int oy = -1; oy <= 1; oy++) {
+				for (int ox = -1; ox <= 1; ox++) {
+					int right = 0;
+					for (int y = 3; y < d.h - 3; y++) {
+						for (int x = 3; x < d.w - 3; x++) {
+							const int px = d.x + x - sx + ox, py = d.y + y - sy + oy;
+							right += out.Has(px, py) && out.px[static_cast<size_t>(py) * out.size.w + static_cast<size_t>(px)] == newer.real.px[static_cast<size_t>(d.y + y) * out.size.w + static_cast<size_t>(d.x + x)];
+						}
+					}
+					if (right > best) best = right, bx = ox, by = oy;
+				}
+			}
+			if (best != (d.h - 6) * (d.w - 6)) std::fprintf(stderr, "t %.2f: %d of %d pixels of the element at %d,%d are at its place (%s)\n", t, best, (d.h - 6) * (d.w - 6), d.x, d.y, Hud::Text(run.Counted(), {}).c_str());
+			CHECK(best == (d.h - 6) * (d.w - 6));
+			for (int y = -3; y < d.h + 3; y++) {
+				for (int x = -3; x < d.w + 3; x++) {
+					const int px = d.x + x - sx + bx, py = d.y + y - sy + by;
+					if (out.Has(px, py)) loose[static_cast<size_t>(py) * out.size.w + static_cast<size_t>(px)] = 1;
+				}
+			}
+		}
+		size_t elsewhere = 0;
+		for (size_t i = 0; i < out.px.size(); i++) elsewhere += loose[i] == 0 && out.px[i] != generated.px[i];
+		if (elsewhere != 0) std::fprintf(stderr, "t %.2f: %zu pixels besides are not the generated picture's\n", t, elsewhere);
+		CHECK(elsewhere == 0);
+	}
+}
+
+constexpr std::array<Size, 4> kSizes {Size {1280, 720}, Size {1920, 1080}, Size {2560, 1440}, Size {3840, 2160}};
+void EachKind(const std::function<void(Size size, bool ten, int unit)>& test) { // unit: pixels a 1080th of the height
+	for (const Size size: kSizes) {
+		for (const bool ten: {false, true}) test(size, ten, static_cast<int>(size.h) * 100 / 1080);
+	}
+}
+int Of(int px1080, int unit) { return px1080 * unit / 100; }
+
+} // namespace
+
+// The emulator's allocator, as far as it is used here.
+extern "C" {
+VkResult vmaCreateBuffer(VmaAllocator, const VkBufferCreateInfo* info, const VmaAllocationCreateInfo* how, VkBuffer* out, VmaAllocation* allocation, VmaAllocationInfo* made) {
+	auto&      d      = TheDevice().g.device;
+	const auto buffer = d.createBuffer(*reinterpret_cast<const vk::BufferCreateInfo*>(info)).value;
+	const auto needs  = d.getBufferMemoryRequirements(buffer);
+	using P           = vk::MemoryPropertyFlagBits;
+	const bool host   = (how->flags & VMA_ALLOCATION_CREATE_MAPPED_BIT) != 0;
+	const auto kind   = host ? P::eHostVisible | P::eHostCoherent : vk::MemoryPropertyFlags {P::eDeviceLocal};
+	const auto memory = d.allocateMemory(vk::MemoryAllocateInfo {.allocationSize = needs.size, .memoryTypeIndex = MemoryType(needs.memoryTypeBits, kind)}).value;
+	CHECK(d.bindBufferMemory(buffer, memory, 0) == vk::Result::eSuccess);
+	*made             = {};
+	if (host) made->pMappedData = d.mapMemory(memory, 0, VK_WHOLE_SIZE).value;
+	*out              = buffer;
+	*allocation       = reinterpret_cast<VmaAllocation>(static_cast<VkDeviceMemory>(memory));
+	return VK_SUCCESS;
+}
+void vmaDestroyBuffer(VmaAllocator, VkBuffer buffer, VmaAllocation allocation) {
+	auto& d = TheDevice().g.device;
+	d.destroyBuffer(buffer);
+	d.freeMemory(reinterpret_cast<VkDeviceMemory>(allocation));
+}
+}
+
+// ---- What stands still
+
+PICTURE_TEST(StillHudIsAsBefore) {
+	EachKind([](Size size, bool ten, int u) {
+		const int             way = Of(60, u);
+		const Pixels         a = Scene(size, ten, 0), b = Scene(size, ten, way), half = Scene(size, ten, way / 2);
+		const std::vector hud {Drawn {Of(40, u), Of(30, u), Of(160, u), Of(12, u), Panel(0.9f, 0.5f, 0.5f, 1)}, Drawn {Of(1700, u), Of(40, u), Of(30, u), Of(30, u), Sign(Of(30, u), 1)},
+		                           Drawn {Of(900, u), Of(500, u), Of(26, u), Of(26, u), Sign(Of(26, u), 0, 0.5f)}, Drawn {Of(300, u), Of(700, u), Of(200, u), Of(60, u), Panel(1, 1, 1, 0.1f)}};
+		Run run(size, ten);
+		run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
+		run.Look(FrameOf(a, hud));
+		run.Look(FrameOf(b, hud));
+		CHECK(run.Counted().still == hud.size() && run.Counted().moved == 0 && run.Counted().pairs == 1 && run.Counted().left == 0);
+		AllAsBefore(run, half, "a still HUD");
+	});
+}
+
+// A map whose inside turns with the camera, in a frame that stands.
+PICTURE_TEST(TurningMapIsAsBefore) {
+	EachKind([](Size size, bool ten, int u) {
+		const int way = Of(80, u), w = Of(320, u), h = Of(180, u);
+		Run       run(size, ten);
+		run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
+		for (const auto side: {std::pair {w, h}, std::pair {w * 2 / 3, h * 2 / 3}}) { // (the smaller one is not too large for an element)
+			run.Look(FrameOf(Scene(size, ten, 0), {{Of(40, u), Of(850, u), side.first, side.second, Map(side.first, side.second, 0.2f)}}), false);
+			run.Look(FrameOf(Scene(size, ten, way), {{Of(40, u), Of(850, u), side.first, side.second, Map(side.first, side.second, 0.45f)}}));
+			CHECK(run.Counted().moved == 0);
+			AllAsBefore(run, Scene(size, ten, way / 2), "a turning map");
+		}
+	});
+}
+
+// A dark panel that lets the scene through shows only where that is bright: spots, which go with the scene. They stay.
+PICTURE_TEST(DarkPanelIsAsBefore) {
+	EachKind([](Size size, bool ten, int u) {
+		const int  way   = Of(50, u);
+		const auto night = [&](int gone) {
+			Pixels p = Scene(size, ten, gone, 0, 1);
+			for (int i = 0; i < 60; i++) {
+				const int x = Of(static_cast<int>(Hash(static_cast<uint32_t>(i), 7) % 1800), u) + gone, y = Of(static_cast<int>(Hash(static_cast<uint32_t>(i), 9) % 1000), u), r = Of(12, u);
+				Draw(p, x, y, r, r, [r](int px, int py, float (&rgb)[3]) {
+					const float dx = static_cast<float>(px - r / 2), dy = static_cast<float>(py - r / 2);
+					for (float& c: rgb) c = 0.7f;
+					return std::clamp(1.2f - 2 * std::sqrt(dx * dx + dy * dy) / static_cast<float>(r), 0.0f, 1.0f);
+				});
+			}
+			return p;
+		};
+		const std::vector hud {Drawn {Of(500, u), Of(400, u), Of(700, u), Of(500, u), Panel(0, 0, 0, 0.5f)}};
+		Run               run(size, ten);
+		run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
+		run.Look(FrameOf(night(0), hud));
+		run.Look(FrameOf(night(way), hud));
+		CHECK(run.Counted().moved == 0 && run.Counted().veil > 0);
+		AllAsBefore(run, night(way / 2), "a dark panel");
+	});
+}
+
+// A row of alike marks, a compass say, that slides at a way of its own or stands while the camera turns: the scene's way tells nothing of it.
+PICTURE_TEST(RowOfAlikeIsAsBefore) {
+	EachKind([](Size size, bool ten, int u) {
+		const int way = Of(60, u), w = Of(8, u), h = Of(20, u);
+		Run       run(size, ten);
+		run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
+		for (const int spacing: {Of(24, u), Of(33, u), Of(39, u)}) {
+			for (const int slides: {0, way / 5, way / 3, way / 2, way - spacing, way - spacing + 1, way}) { // (with way - spacing the neighbour stands just where the scene's way leads)
+				const auto row = [&](int gone) {
+					std::vector<Drawn> marks;
+					for (int i = -10; i < 60; i++) {
+						const int x = Of(500, u) + i * spacing + gone;
+						if (x >= Of(500, u) && x < Of(1400, u)) marks.push_back({x, Of(60, u), w, h, Panel(0.95f, 0.95f, 0.95f, 0.9f)});
+					}
+					return marks;
+				};
+				run.Look(FrameOf(Scene(size, ten, 0), row(0)), false);
+				run.Look(FrameOf(Scene(size, ten, way), row(slides)));
+				CHECK(run.Counted().moved == 0);
+				AllAsBefore(run, Scene(size, ten, way / 2), "a row of alike marks");
+			}
+		}
+	});
+}
+
+// ---- What goes with the scene
+
+PICTURE_TEST(SignGoesWithTheScene) {
+	EachKind([](Size size, bool ten, int u) {
+		const int side = Of(26, u);
+		Run       run(size, ten);
+		for (const auto& [wx, wy]: {std::pair {Of(105, u), 0}, std::pair {-Of(31, u), Of(7, u)}, std::pair {Of(400, u), -Of(20, u)}, std::pair {5, 2}}) {
+			for (const float opacity: {1.0f, 0.7f}) {
+				run.scene = [&](float, float) { return Way {static_cast<float>(wx) + 2.5f, static_cast<float>(wy) - 1}; }; // (what stands behind it goes a little otherwise)
+				const Drawn   was {Of(700, u), Of(500, u), side, side, Sign(side, 0, opacity)}, now {was.x + wx, was.y + wy, side, side, was.shape};
+				const Drawn   still {Of(40, u), Of(30, u), Of(160, u), Of(12, u), Panel(0.9f, 0.5f, 0.5f, 1)};
+				const Pixels a = Scene(size, ten, 0), b = Scene(size, ten, wx), half = Scene(size, ten, wx / 2);
+				run.Look(FrameOf(a, {was}), false);
+				const Frame newer = FrameOf(b, {now});
+				run.Look(newer);
+				StandsBetween(run, newer, half, {{now, {static_cast<float>(wx), static_cast<float>(wy)}}});
+				CHECK(run.Counted().moved == 1);
+				// With a bar that stands: that one is as before to the bit.
+				run.Look(FrameOf(a, {was, still}), false);
+				run.Look(FrameOf(b, {now, still}));
+				CHECK(run.Counted().moved == 1 && run.Counted().still == 1);
+				const Pixels out = run.Put(half, 0.5f), before = run.PutAsBefore(half);
+				for (int y = still.y - 4; y < still.y + still.h + 4; y++) {
+					for (int x = still.x - 4; x < still.x + still.w + 4; x++) {
+						const size_t i = static_cast<size_t>(y) * size.w + static_cast<size_t>(x);
+						CHECK(out.px[i] == before.px[i]);
+					}
+				}
+			}
+		}
+	});
+}
+
+// The next pair of the same turn, and one after a frame that was not looked at, where there is nothing to hold it against.
+PICTURE_TEST(PairAfterPair) {
+	constexpr Size kSize {1920, 1080};
+	Run            run(kSize, true);
+	run.scene       = [](float, float) { return Way {40, 0}; };
+	const auto sign = [](int x) { return Drawn {x, 500, 26, 26, Sign(26, 0)}; };
+	for (int i = 0; i < 5; i++) {
+		const Frame f = FrameOf(Scene(kSize, true, i * 40), {sign(300 + i * 40)});
+		run.Look(f);
+		if (i != 0) StandsBetween(run, f, Scene(kSize, true, i * 40 - 20), {{sign(300 + i * 40), {40, 0}}});
+	}
+	run.Look(FrameOf(Scene(kSize, true, 200), {sign(500)}), false);
+	CHECK(run.Counted().pairs == 0);
+	AllAsBefore(run, Scene(kSize, true, 180), "a frame that does not follow");
+}
+
+// Two that pass each other, at the ways of what stands behind them.
+PICTURE_TEST(TwoThatCross) {
+	EachKind([](Size size, bool ten, int u) {
+		const int side = Of(26, u), near = Of(160, u), far = Of(40, u);
+		Run       run(size, ten);
+		// near goes from 700 to 860, far from 800 to 840, in the same row: they have changed places. (What is behind each at its place now goes its way.)
+		run.scene = [&](float x, float) { return Way {static_cast<float>(x > 0.445f ? near : far), 0}; };
+		const Drawn a0 {Of(700, u), Of(500, u), side, side, Sign(side, 0)}, b0 {Of(780, u), Of(500, u), side, side, Sign(side, 1)};
+		const Drawn a1 {a0.x + near, a0.y, side, side, a0.shape}, b1 {b0.x + far, b0.y, side, side, b0.shape};
+		const Frame newer = FrameOf(Scene(size, ten, far), {a1, b1});
+		if (a1.x - b1.x < side + 4 * static_cast<int>(Hud::GridFor(size).cell)) return; // (joined into one there: it is as before)
+		run.Look(FrameOf(Scene(size, ten, 0), {a0, b0}));
+		run.Look(newer);
+		CHECK(run.Counted().moved == 2);
+		const float   t   = 1.0f / 3; // where they do not cover each other
+		const Pixels gen = Scene(size, ten, far / 2), out = run.Put(gen, t);
+		for (const auto& [d, way]: {std::pair {a1, near}, std::pair {b1, far}}) {
+			const int shift = static_cast<int>(std::lround((1 - t) * static_cast<float>(way)));
+			int       right = 0, all = 0;
+			for (int ox = -1; ox <= 1; ox++) {
+				int n = 0;
+				all   = 0;
+				for (int y = 3; y < side - 3; y++) {
+					for (int x = 3; x < side - 3; x++, all++) n += out.At(d.x + x - shift + ox, d.y + y).g == newer.real.At(d.x + x, d.y + y).g;
+				}
+				right = std::max(right, n);
+			}
+			CHECK(right == all || std::abs(a1.x - near * 2 / 3 - (b1.x - far * 2 / 3)) < side + 2);
+		}
+	});
+}
+
+// ---- What cannot be matched
+
+PICTURE_TEST(NewAndGoneAreAsBefore) {
+	EachKind([](Size size, bool ten, int u) {
+		const int     side = Of(26, u), way = Of(70, u);
+		const Pixels a = Scene(size, ten, 0), b = Scene(size, ten, way), half = Scene(size, ten, way / 2);
+		Run           run(size, ten);
+		run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
+		const Drawn one {Of(700, u), Of(500, u), side, side, Sign(side, 0)}, other {Of(1500, u), Of(300, u), side, side, Sign(side, 0)}, wide {Of(770, u), Of(500, u), side * 2, side, Panel(1, 1, 1, 1)};
+		const std::array<std::pair<std::vector<Drawn>, std::vector<Drawn>>, 4> cases {{
+		    {{}, {one}},              // new
+		    {{one}, {}},              // gone
+		    {{one}, {other}},         // one gone, another come far off
+		    {{one}, {wide}},          // of another size where it should be
+		}};
+		for (const auto& [was, now]: cases) {
+			run.Look(FrameOf(a, was), false);
+			run.Look(FrameOf(b, now));
+			CHECK(run.Counted().moved == 0);
+			AllAsBefore(run, half, "new, gone or changed");
+		}
+	});
+}
+
+// One that fades is found or not; it is where it belongs then, or as before, and nowhere else.
+PICTURE_TEST(FadingOneGoesToItsPlaceOrStays) {
+	EachKind([](Size size, bool ten, int u) {
+		const int     side = Of(26, u), way = Of(70, u);
+		const Pixels  half = Scene(size, ten, way / 2);
+		Run           run(size, ten);
+		run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
+		for (const float opacity: {0.8f, 0.4f, 0.12f}) {
+			const Drawn was {Of(700, u), Of(500, u), side, side, Sign(side, 0)}, now {was.x + way, was.y, side, side, Sign(side, 0, opacity)};
+			const Frame newer = FrameOf(Scene(size, ten, way), {now});
+			run.Look(FrameOf(Scene(size, ten, 0), {was}), false);
+			run.Look(newer);
+			if (run.Counted().moved != 0) {
+				StandsBetween(run, newer, half, {{now, {static_cast<float>(way), 0}}});
+			} else {
+				AllAsBefore(run, half, "one that fades");
+			}
+			CHECK(run.Counted().moved == 1 || opacity < 0.5f);
+		}
+	});
+}
+
+PICTURE_TEST(AtTheEdgeIsAsBefore) {
+	constexpr Size kSize {1920, 1080};
+	Run            run(kSize, false);
+	run.scene = [](float, float) { return Way {60, 0}; };
+	run.Look(FrameOf(Scene(kSize, false, 0), {{-20, 500, 40, 40, Sign(40, 0)}}));
+	run.Look(FrameOf(Scene(kSize, false, 60), {{40, 500, 40, 40, Sign(40, 0)}}));
+	CHECK(run.Counted().moved == 0);
+	AllAsBefore(run, Scene(kSize, false, 30), "come in from the edge");
+}
+
+// ---- Rounding, and shapes that are hard
+
+// In SDR three quarters of a real picture differ from the one without HUD by one step. That makes no element.
+PICTURE_TEST(OneStepIsNoElement) {
+	for (const bool ten: {false, true}) {
+		constexpr Size kSize {1920, 1080};
+		Run            run(kSize, ten);
+		run.scene        = [](float, float) { return Way {40, 0}; };
+		const auto noisy = [&](Frame f) {
+			for (size_t i = 0; i < f.real.px.size(); i++) f.real.px[i] += Hash(static_cast<uint32_t>(i), 3) % 4 != 0 ? 1u : 0u; // (red; no scene comes near the top)
+			return f;
+		};
+		run.Look(noisy(FrameOf(Scene(kSize, ten, 0), {{600, 500, 26, 26, Sign(26, 0)}})));
+		run.Look(noisy(FrameOf(Scene(kSize, ten, 40), {{640, 500, 26, 26, Sign(26, 0)}})));
+		CHECK(run.Counted().moved == 1 && run.Counted().still + run.Counted().unlike == 0 && run.Counted().stray == 0);
+	}
+}
+
+// Shapes whose cells are joined over the longest ways: each is one element, found within the bounds.
+PICTURE_TEST(LongShapesAreOneElement) {
+	for (const Size size: {Size {1920, 1080}, Size {3840, 2160}}) {
+		const int  cell = static_cast<int>(Hud::GridFor(size).cell), w = static_cast<int>(size.w) / cell, h = static_cast<int>(size.h) / cell;
+		Run        run(size, true);
+		const Pixels scene = Scene(size, true, 0);
+		const auto cells    = [&](const std::function<bool(int x, int y)>& in) {
+            Frame f {scene, scene};
+            for (int y = 0; y < h * cell; y++) {
+				for (int x = 0; x < w * cell; x++) {
+					if (in(x / cell, y / cell)) f.real.Set(x, y, {900, 900, 900});
+				}
+			}
+            return f;
+		};
+		// A line that winds inwards, 1 cell wide with 3 between its turns (the cells are widened by one on each side).
+		std::vector<uint8_t> spiral(static_cast<size_t>(w) * static_cast<size_t>(h));
+		{
+			int x = 0, y = 0, dx = 1, dy = 0, left = 0, top = 0, right = w - 1, bottom = h - 1;
+			while (left <= right && top <= bottom) {
+				spiral[static_cast<size_t>(y * w + x)] = 1;
+				if (x + dx > right || x + dx < left || y + dy > bottom || y + dy < top) {
+					if (dx == 1) top += 4;
+					if (dy == 1) right -= 4;
+					if (dx == -1) bottom -= 4;
+					if (dy == -1) left += 4;
+					const int n = dx;
+					dx          = -dy;
+					dy          = n;
+				}
+				if (x + dx > right || x + dx < left || y + dy > bottom || y + dy < top) break;
+				x += dx;
+				y += dy;
+			}
+		}
+		const std::pair<const char*, std::function<bool(int, int)>> shapes[] {
+		    {"spiral", [&](int x, int y) { return spiral[static_cast<size_t>(y * w + x)] != 0; }},
+		    {"comb, its back below", [&](int x, int y) { return x % 4 == 0 || y == h - 1; }},
+		    {"comb, its back on the right", [&](int x, int y) { return y % 4 == 0 || x == w - 1; }},
+		    {"winding to and fro", [&](int x, int y) { return y % 4 == 0 || (y % 8 < 4 ? x == w - 1 : x == 0); }},
+		    {"everything", [](int, int) { return true; }},
+		};
+		for (const auto& [name, in]: shapes) {
+			run.Look(cells(in), false);
+			run.Look(cells(in));
+			const auto c = run.Counted();
+			if (c.still != 1 || c.left != 0) std::fprintf(stderr, "%s at %ux%u: %s\n", name, size.w, size.h, Hud::Text(c, {}).c_str());
+			CHECK(c.still == 1 && c.left == 0 && c.moved == 0);
+			AllAsBefore(run, scene, name);
+		}
+	}
+}
+
+// Many blobs at random: as many elements as a plain search finds.
+PICTURE_TEST(ElementsAreCountedRight) {
+	constexpr Size kSize {1920, 1080};
+	constexpr int  kW = 480, kH = 270;
+	Run            run(kSize, true);
+	const Pixels  scene = Scene(kSize, true, 0);
+	for (const uint32_t one_of: {300u, 60u, 25u}) {
+		std::vector<int> cells(kW * kH, 0);
+		Frame            f {scene, scene};
+		for (int y = 0; y < kH; y++) {
+			for (int x = 0; x < kW; x++) {
+				if (Hash(static_cast<uint32_t>(x), static_cast<uint32_t>(y) + 1000 * one_of) % one_of != 0) continue;
+				for (int i = 0; i < 16; i++) f.real.Set(x * 4 + i % 4, y * 4 + i / 4, {900, 900, 900});
+				for (int d = 0; d < 9; d++) {
+					const int nx = x + d % 3 - 1, ny = y + d / 3 - 1;
+					if (nx >= 0 && ny >= 0 && nx < kW && ny < kH) cells[static_cast<size_t>(ny * kW + nx)] = 1;
+				}
+			}
+		}
+		uint32_t         n = 0;
+		std::vector<int> open;
+		for (int i = 0; i < kW * kH; i++) {
+			if (cells[static_cast<size_t>(i)] != 1) continue;
+			n++;
+			open = {i};
+			cells[static_cast<size_t>(i)] = 2;
+			while (!open.empty()) {
+				const int at = open.back();
+				open.pop_back();
+				for (int d = 0; d < 9; d++) {
+					const int x = at % kW + d % 3 - 1, y = at / kW + d / 3 - 1;
+					if (x < 0 || y < 0 || x >= kW || y >= kH || cells[static_cast<size_t>(y * kW + x)] != 1) continue;
+					cells[static_cast<size_t>(y * kW + x)] = 2;
+					open.push_back(y * kW + x);
+				}
+			}
+		}
+		run.Look(f, false);
+		run.Look(f);
+		const auto c = run.Counted();
+		if (n > Hud::kElements ? c.left != 1 : c.still != n) std::fprintf(stderr, "one of %u: %u elements by hand; %s\n", one_of, n, Hud::Text(c, {}).c_str());
+		CHECK(n > Hud::kElements ? c.left == 1 && c.still == 0 : c.still == n && c.left == 0);
+		AllAsBefore(run, scene, "blobs");
+	}
+}
+
+// ---- FSR 3's way to weigh the HUD
+
+PICTURE_TEST(Fsr3sWeights) {
+	constexpr Size kSize {1280, 720};
+	using W = Hud::Limits::Weigh;
+	for (const W weigh: {W::Fsr3Srgb, W::Fsr3Pq, W::Fsr3Linear}) {
+		const bool  ten  = weigh == W::Fsr3Pq;
+		const float peak = weigh == W::Fsr3Pq ? 1000.0f : weigh == W::Fsr3Linear ? 80.0f : 1.0f;
+		Run         run(kSize, ten, Hud::Limits {.weigh = weigh, .lo = 0.0015f, .peak = peak});
+		const Pixels scene = Scene(kSize, ten, 0, 0, 170), gen = Scene(kSize, ten, 10, 0, 170);
+		const Frame   f     = FrameOf(scene, {{100, 100, 60, 60, Sign(60, 0)}, {300, 100, 200, 60, Panel(1, 1, 1, 0.03f)}, {600, 100, 200, 60, Panel(0, 0, 0, 0.1f)}});
+		run.Look(f, false);
+		run.Look(f);
+		CHECK(run.Counted().moved == 0);
+		const Pixels out  = run.Put(gen, 0.5f);
+		const auto    line = [&](int v) { // FidelityFX's RawRGBToLinear, by hand
+            const double c = static_cast<double>(v) / scene.Top();
+            if (weigh == W::Fsr3Srgb) return c < 0.04045 ? c / 12.92 : std::pow((c + 0.055) / 1.055, 2.4);
+            if (weigh == W::Fsr3Linear) return c;
+            const double p = std::pow(c, 0.0126833);
+            return std::pow(std::max(p - 0.835938, 0.0) / (18.8516 - 18.6875 * p), 6.27739) * 10000.0 / peak;
+		};
+		int most = 0, off = 0;
+		for (int y = 0; y < 200; y++) {
+			for (int x = 0; x < static_cast<int>(kSize.w); x++) {
+				const Colour s = f.bare.At(x, y), r = f.real.At(x, y), g = gen.At(x, y), o = out.At(x, y);
+				const std::array<std::array<int, 4>, 3> channels {{{s.r, r.r, g.r, o.r}, {s.g, r.g, g.g, o.g}, {s.b, r.b, g.b, o.b}}};
+				double w = 0;
+				bool   differs = false;
+				for (const auto& c: channels) differs = differs || std::abs(c[0] - c[1]) > 0.0015 * scene.Top();
+				for (const auto& c: channels) {
+					const double a = line(c[0]), b = line(c[1]), m = std::max(a, b);
+					w = std::max(w, std::clamp((1 - (m != 0 ? std::min(a, b) / m : 0)) / 0.1, 0.0, 1.0));
+				}
+				if (!differs) w = 0;
+				for (const auto& c: channels) {
+					const int d = std::abs(static_cast<int>(std::lround(c[2] * (1 - w) + c[1] * w)) - c[3]);
+					most        = std::max(most, d);
+					off += d != 0;
+				}
+			}
+		}
+		std::printf("  weigh %u: %d of %u channel values one step off\n", static_cast<unsigned>(weigh), off, 200 * kSize.w * 3);
+		CHECK(most <= 1 && off < 2000);
+	}
+}
+
+// ---- How long it takes, on a machine whose GPU counts
+
+// (On the software driver once, to see that it runs; the numbers are for a GPU: hud_moves_tests Time)
+PICTURE_TEST(TimeOfEachPart) {
+	constexpr Size kSize {3840, 2160};
+	auto&          d    = TheDevice();
+	const int      times = d.g.physical_device.getProperties().deviceType == vk::PhysicalDeviceType::eCpu ? 1 : 200;
+	const auto     sign = [](int x, int y) { return Drawn {x, y, 52, 52, Sign(52, 0)}; };
+	for (const bool full: {false, true}) {
+		Run run(kSize, true);
+		run.scene = [](float, float) { return Way {200, 0}; };
+		std::vector<Drawn> was, now;
+		for (int i = 0; i < (full ? 200 : 3); i++) { // with a map, bars and money as well
+			was.push_back(sign(300 + i % 20 * 150, 400 + i / 20 * 120 + i * i % 11 * 7));
+			now.push_back(sign(500 + i % 20 * 150, 400 + i / 20 * 120 + i * i % 11 * 7));
+		}
+		for (auto* hud: {&was, &now}) {
+			hud->push_back({64, 1760, 640, 360, Map(640, 360, hud == &was ? 0.1f : 0.2f)});
+			hud->push_back({64, 44, 344, 176, Panel(0.8f, 0.5f, 0.5f, 0.8f)});
+			hud->push_back({3472, 52, 300, 150, Panel(0.9f, 0.9f, 0.9f, 1)});
+		}
+		run.Look(FrameOf(Scene(kSize, true, 0), was));
+		run.Look(FrameOf(Scene(kSize, true, 200), now));
+		std::printf("%zu elements drawn: %s\n", now.size(), Hud::Text(run.Counted(), {}).c_str());
+		std::array<std::vector<double>, 4> ms;
+		auto                               constants = run.Constants();
+		for (int i = 0; i < times; i++) {
+			d.Run([&](vk::CommandBuffer c) {
+				c.resetQueryPool(d.queries, 0, 16);
+				uint32_t   q    = 0;
+				const auto mark = [&] {
+					Everything(c);
+					c.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, d.queries, q++);
+				};
+				mark();
+				constants.turn ^= 1u;
+				constants.t = 0.5f;
+				run.Moves().Look(c, constants, true, run.Real().Seen(), run.Bare().Seen(), run.Guides());
+				mark();
+				constants.turn ^= 1u;
+				run.Moves().Look(c, constants, false, run.Real().Seen(), run.Bare().Seen(), run.Guides());
+				mark();
+				run.Moves().Put(c, constants, true, run.Real().Seen(), run.Bare().Seen(), run.Out().view);
+				mark();
+				run.Paste().Put(c, kSize, run.Limits(), run.Real(), run.Bare(), run.Out());
+				mark();
+			});
+			std::array<uint64_t, 5> ticks {};
+			CHECK(d.g.device.getQueryPoolResults(d.queries, 0, 5, sizeof(ticks), ticks.data(), 8, vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWait) == vk::Result::eSuccess);
+			for (size_t k = 0; k < 4; k++) ms[k].push_back(static_cast<double>(ticks[k + 1] - ticks[k]) * d.tick_ns / 1e6);
+		}
+		const char* names[] {"Look, with a frame before", "Look, without", "Put", "makoHudPaste.comp"};
+		for (size_t k = 0; k < 4; k++) {
+			std::sort(ms[k].begin(), ms[k].end());
+			std::printf("  %-26s %.3f ms (median of %zu; 9 of 10 below %.3f)\n", names[k], ms[k][ms[k].size() / 2], ms[k].size(), ms[k][ms[k].size() * 9 / 10]);
+		}
+	}
+}

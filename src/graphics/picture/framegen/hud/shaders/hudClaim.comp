@@ -1,0 +1,53 @@
+#version 450
+// Of the elements that fit one of the frame before: two of them may claim the same one (step 0), and at most kMoving move, the first of the picture (steps 1 and 2).
+// Kyty's code, GPL-2.
+//
+//   glslangValidator -V --target-env vulkan1.2 --vn kHudClaimSpv -o hudClaim.spv.h hudClaim.comp
+#extension GL_GOOGLE_include_directive : require
+#include "hudMoves.glsl"
+layout(local_size_x = 64) in; // elements
+#define KYTY_HUD_ACCESS
+#include "hudBuffer.glsl"
+
+const float kNearer = 3.0; // times nearer to the scene's way than any other that claims the same: then it has it, else none
+
+void main() {
+	const uint e = gl_GlobalInvocationID.x, n = count[pc.turn], from = pc.turn * kElements;
+	if (pc.step == 0) {
+		if (e == 0) {
+			atomicAdd(counts[kPairs], 1);
+			if (broken[pc.turn] != 0 || n > kElements) atomicAdd(counts[kBroken], 1);
+		}
+		if (e >= n || n > kElements || broken[pc.turn] != 0 || element[from + e].verdict != kFits) return;
+		const float mine = max(element[from + e].off, 1.0);
+		bool        has  = true;
+		for (uint i = 0; i < n; i++) {
+			if (i != e && element[from + i].before == element[from + e].before && element[from + i].before != kNone && element[from + i].off < kNearer * mine) has = false;
+		}
+		element[from + e].slot = has ? 0 : kNone; // (the verdicts stay as they are: others still read them)
+		return;
+	}
+	if (e >= n || n > kElements || broken[pc.turn] != 0) return;
+	if (pc.step == 2) {
+		uint slot = kNone;
+		for (uint i = 0; i < min(moving, kMoving); i++) slot = mover[i] == e ? i : slot;
+		element[from + e].slot = slot;
+		return;
+	}
+	uint verdict = element[from + e].verdict;
+	if (verdict == kFits) {
+		verdict = kAlike;
+		if (element[from + e].slot != kNone) {
+			uint before = 0; // elements that move and come earlier in the picture
+			for (uint i = 0; i < n; i++) {
+				if (i != e && element[from + i].verdict == kFits && element[from + i].slot != kNone && element[from + i].first < element[from + e].first) before++;
+			}
+			verdict = before < kMoving ? kMoves : kMany;
+			if (verdict == kMoves) {
+				mover[before] = e;
+				atomicMax(moving, before + 1);
+			}
+		}
+	}
+	atomicAdd(counts[verdict], 1);
+}
