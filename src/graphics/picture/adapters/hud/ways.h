@@ -10,9 +10,11 @@
 //   replay     The game: the same, but the pass also maps tones and dithers ("replay_a2b10g10r10").
 //              Added: the pass is drawn once with an empty HUD and the display copied; the game's own draw then covers it.
 //   display    The game: the scene goes into the display, and the HUD over it afterwards ("rgba8_composite").
-//              Added: the display is copied between the two.
-//   upscaled   The game: any of these, but Kyty's upscaler works before the last pass, which then draws the upscaler's picture.
-//              Added: that picture is copied.
+//              Added: the display is copied between the two, whoever has made the scene.
+//   upscaled   The game: `scene` or `replay`, but Kyty's upscaler works before the last pass, which then draws the upscaler's picture.
+//              Added: that picture is copied, from before the pass. So it is the display's but for what the pass does to it: where it is smaller
+//              than the display, the pass's filter is missing. (A game with `display` had this way too: its pass scales with a Catmull-Rom filter
+//              and the copy was stretched bilinearly, which took the scene's edges for HUD.)
 //   hdr        The game: in HDR the HUD goes into the scene's image, and the last pass encodes that for the display ("rgba8_composite" with
 //              "hdr_ui_blend_shader_hashes").
 //              Added: the scene's image is copied before the HUD; the HUD's pass is drawn onto the copy with an empty HUD, for its dither;
@@ -52,8 +54,8 @@ inline Ways WaysFor(const TitleProfile& title, const Moment& now) {
 	return {
 	    .scene    = facts.way == Way::Scene,
 	    .replay   = facts.way == Way::Replay,
-	    .display  = copies && !now.upscaler_draws,
-	    .upscaled = now.upscaler_draws && !now.hdr, // (in HDR that picture is not encoded for a display yet)
+	    .display  = copies,
+	    .upscaled = now.upscaler_draws && !now.hdr && !copies, // (in HDR that picture is not encoded for a display yet)
 	    .hdr      = copies && now.hdr && hud_first,
 	};
 }

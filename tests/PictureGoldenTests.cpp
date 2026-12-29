@@ -1499,6 +1499,18 @@ void UiFreeDisplay() { // the display, copied between the game's composite and i
 		ShowCopy("copies the display", NU::FgHudlessDisplayCopy(d, ib), ib);
 	});
 }
+// The game's last pass scales the upscaler's 1440 lines for the display, with a filter of its own: the picture without UI is the display after it.
+void CompositeGuidesSmaller() {
+	CompositeGame g;
+	g.Start();
+	g.Play(61, "the guide buffer is asked for");
+	Starts();
+	g.Play(62, "guides, and no copy of the upscaler's picture");
+	Step("after the composite of frame 62", [&] {
+		std::vector<uint32_t> ib;
+		ShowCopy("copies the display", NU::FgHudlessDisplayWanted(g.draw.ps) && NU::FgHudlessDisplayCopy(Display(Hud::kChannelLayout8888), ib), ib);
+	});
+}
 // The upscaler loses its memory in play: the game's TAA is one in place then, and gives frame generation its guides.
 void CompositeWaitsWithGuides() {
 	CompositeGame g;
@@ -2204,6 +2216,7 @@ const std::vector<Case>& Cases() {
 		    {"composite_stops_meanwhile", "the upscaler is stopped under the last pass", table, With(planned, With(fsr3, guides)), CompositeStopsMeanwhile},
 		    {"composite_unread", "guest memory that cannot be read for a while", table, With(planned, fsr3), CompositeUnread},
 		    {"composite_guides", "with frame generation", table, With(planned, With(fsr3, guides)), CompositeGuides},
+		    {"composite_guides_1440", "with frame generation, the helper's picture at 1440 lines", table, With(planned, With(fsr3, With(guides, at_1440))), CompositeGuidesSmaller},
 		    {"composite_waits_guides", "the upscaler loses its memory in play, with frame generation", table, With(planned, With(fsr3, guides)), CompositeWaitsWithGuides},
 		    {"composite_guides_between", "a frame with guides alone among upscaled ones", table, With(planned, With(fsr3, guides)), CompositeGuidesBetween},
 		    {"composite_turns", "turns with the game's own upscaler", table, With(planned, With(fsr3, With(guides, {"KYTY_NATIVE_UPSCALER_AB=0.02"}))),

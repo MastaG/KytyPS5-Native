@@ -1,6 +1,7 @@
 // The shaders of the HUD that goes with the scene (graphics/picture/framegen/hud), run on made-up pictures: on the software driver of the build image, or on any
 // other device there is. What must stay is held against makoHudPaste.comp to the bit; where an element goes is known, for it was drawn there.
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/picture/adapters/hud/ways.h"
 #include "graphics/picture/framegen/hud/moves.h"
 #include "graphics/picture/framegen/mako/shaders/makoHudPasteHdr.spv.h"
 #include "graphics/picture/framegen/mako/shaders/makoHudPasteSdr.spv.h"
@@ -688,6 +689,69 @@ PICTURE_TEST(SignGoesWithTheScene) {
 			}
 		}
 	});
+}
+
+// An upscaler whose picture is smaller than the display, behind a title's last pass that scales it with a Catmull-Rom filter and puts the HUD on top. The picture
+// without HUD comes the way that title has (adapters/hud/ways.h): it must be scaled alike, or each edge of the scene is an element, and the sign is lost among them.
+struct Blocks { // a scene of hard edges, `way` pixels gone to the right
+	Size size;
+	int  way;
+	[[nodiscard]] int At(int x, int y, int channel) const {
+		x = std::clamp(x, 0, static_cast<int>(size.w) - 1) - way + 9000, y = std::clamp(y, 0, static_cast<int>(size.h) - 1);
+		return 40 + static_cast<int>(Hash(static_cast<uint32_t>(x / 9), static_cast<uint32_t>(y / 9) * 3 + static_cast<uint32_t>(channel)) % 130);
+	}
+};
+Pixels ScaledBy3To2(const Blocks& from, bool catmull_rom) {
+	Pixels p({from.size.w * 3 / 2, from.size.h * 3 / 2}, false);
+	std::array<std::array<float, 4>, 3> weight {}; // by the pixel's place in the pattern, of the 4 in a row round it
+	std::array<int, 3>                  first {};
+	for (int i = 0; i < 3; i++) {
+		const float at = (static_cast<float>(i) + 0.5f) / 1.5f - 0.5f, low = std::floor(at), f = at - low;
+		first[static_cast<size_t>(i)]  = static_cast<int>(low) - 1;
+		weight[static_cast<size_t>(i)] = catmull_rom ? std::array {f * (-0.5f + f * (1 - 0.5f * f)), 1 + f * f * (-2.5f + 1.5f * f), f * (0.5f + f * (2 - 1.5f * f)), f * f * (-0.5f + 0.5f * f)}
+		                                             : std::array {0.0f, 1 - f, f, 0.0f};
+	}
+	for (int y = 0; y < static_cast<int>(p.size.h); y++) {
+		for (int x = 0; x < static_cast<int>(p.size.w); x++) {
+			const size_t px = static_cast<size_t>(x % 3), py = static_cast<size_t>(y % 3);
+			int          c[3];
+			for (int i = 0; i < 3; i++) {
+				float sum = 0;
+				for (int k = 0; k < 16; k++) {
+					sum += weight[px][static_cast<size_t>(k % 4)] * weight[py][static_cast<size_t>(k / 4)] * static_cast<float>(from.At(x / 3 * 2 + first[px] + k % 4, y / 3 * 2 + first[py] + k / 4, i));
+				}
+				c[i] = std::clamp(static_cast<int>(std::lround(sum)), 0, 255);
+			}
+			p.Set(x, y, {c[0], c[1], c[2]});
+		}
+	}
+	return p;
+}
+PICTURE_TEST(SignBeforeAPictureThatIsScaledForTheDisplay) {
+	namespace Ways = Picture::Adapters::Hud;
+	Picture::Facts::TitleProfile title;
+	title.framegen.without_hud.emplace().way = Picture::Facts::WithoutHud::Way::Display;
+	const bool after_the_pass                = Ways::WaysFor(title, {.upscaler_draws = true}).display;
+	for (const Size small: {Size {1280, 720}, Size {2560, 1440}}) {
+		const Size size {small.w * 3 / 2, small.h * 3 / 2};
+		const int  u = static_cast<int>(size.h) * 100 / 1080, side = Of(26, u), way = Of(48, u) / 6 * 6;
+		const auto frame = [&](int gone, const Drawn& sign) {
+			const Blocks scene {small, gone * 2 / 3};
+			Frame        f {ScaledBy3To2(scene, true), ScaledBy3To2(scene, after_the_pass)};
+			Draw(f.real, sign.x, sign.y, sign.w, sign.h, sign.shape);
+			return f;
+		};
+		const Drawn was {Of(700, u), Of(500, u), side, side, Sign(side, 0)}, now {was.x + way, was.y, side, side, was.shape};
+		Run         run(size, false);
+		run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
+		run.Look(frame(0, was));
+		const Frame newer = frame(way, now);
+		run.Look(newer);
+		const auto c = run.Counted();
+		if (c.moved != 1 || c.stray != 0) std::fprintf(stderr, "%ux%u: %s\n", size.w, size.h, Hud::Text(c, {}).c_str());
+		CHECK(c.moved == 1 && c.still == 0 && c.unlike == 0 && c.stray == 0);
+		StandsBetween(run, newer, ScaledBy3To2({small, way / 3}, true), {{now, {static_cast<float>(way), 0}}});
+	}
 }
 
 // The next pair of the same turn, and one after a frame that was not looked at, where there is nothing to hold it against.
