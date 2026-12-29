@@ -14,7 +14,7 @@ Switches are environment variables (env file `~/.config/KytyPS5-Native/env/<titl
 |---|---|---|
 | The title's files are opened with `POSIX_FADV_RANDOM`: the page cache no longer reads ahead data the title never asks for (disk reads ~1.5x the title's before, ~1x after) | `KYTY_APR_FADVISE=random\|normal\|sequential` | random |
 | Reads of the submissions behind a queue's front are issued early; submissions that end in completion signals are passed too | `KYTY_APR_LOOKAHEAD=<n>` | 2 for every title |
-| A small read (1 MiB at most) of a listed title thread that waited too long behind the world streaming runs at once, when nothing before it touches the same memory; `_` stands for a space, `:8` is the wait in ms. Example for a video player: `KYTY_APR_LATE=Bink_IO:8`. A line `apr late:` counts them (huma0xB) | `KYTY_APR_LATE=<thread>[,<thread>][:<ms>]` | off |
+| A small read (1 MiB at most) of a listed title thread that waited too long behind the world streaming runs at once, when nothing before it touches the same memory; `_` stands for a space, `:8` is the wait in ms. Example for a video player: `KYTY_APR_LATE=Bink_IO:8`. A line `apr late:` counts them (huma0xB) | `KYTY_APR_LATE=<thread>[,<thread>][:<ms>]` | on for the open-world title |
 | A `.zar` read is one request to the disk past the page cache, unpacked in the title's memory instead of a buffer (`KYTY_ZAR_IN_PLACE=0`: into a buffer). Both live. About 40 % less CPU per 64 KiB read, measured outside a game (David) | `KYTY_ZAR_DIRECT=1` | off |
 | Only the reading threads there is work for are woken, not all eight for every command and piece (David) | `KYTY_APR_CREW=1` | off |
 | APR read-ahead into the page cache (Kim Hagen) | `KYTY_APR_READAHEAD_MB=32` | off |
@@ -26,14 +26,14 @@ Switches are environment variables (env file `~/.config/KytyPS5-Native/env/<titl
 
 | Change | Switch | Default |
 |---|---|---|
-| GPU mapping calls return at once; the wait moves to the next GPU submission. Better in play on the BC-250 | `KYTY_NATIVE_GPU_VA_DEFER=1` | on for the open-world title |
+| GPU mapping calls return at once; the wait moves to the next GPU submission. Better in play on the BC-250 | `KYTY_NATIVE_GPU_VA_DEFER=1` | off (on for the open-world title until 2026-12-29) |
 | Page-table updates use `AMDGPU_VM_EXPLICIT_SYNC` when the kernel has it (kernel 0030/0031): a remap no longer waits for all of the title's GPU work | probed at start | on |
 | On a kernel whose GEM_VA takes no explicit-sync flag, Valve's SteamOS 7.3 GEM_VA2 (amdgpu 3.66+): a mapping call's REPLACE and MAP ops go out as one ioctl with explicit sync. Only probed when the flag probe fails, so the BC-250 kernels never see it | `KYTY_NATIVE_GPU_VA2=0` turns it off | on where available |
 | superkeka's SafeForms scan beside the translator, read only (Vad's sk-native-poc) | `KYTY_NATIVE_GPU_SCAN_SHADOW=1` | off |
 | A ring's highest finished sequence answers `WAIT_CS` for every earlier one (Kim Hagen) | - | on |
 | GPU-only memory (type 11) as write-combined, unsnooped buffers. Dead end for this title: its watchdog asserts | `KYTY_NATIVE_GPU_GARLIC=1` | off |
 | Settings the PM4 translator read per draw and per submission (one ~170,000 times a second) are read once: ~4% of the translator thread | - | on |
-| Block buffers are made ahead by a thread of their own, so a new scene only maps them; `KYTY_GEM_SPARE_TOTAL` makes more while the title loads, until it holds that many. None is made with less than `KYTY_GEM_SPARE_MIN_MIB` (1000) available: with a high `vm.watermark_scale_factor` MemAvailable reads much lower, so lower it there (huma0xB) | `KYTY_GEM_SPARE_BLOCKS=<n>`, `KYTY_GEM_SPARE_TOTAL=<n>` | off |
+| Block buffers are made ahead by a thread of their own, so a new scene only maps them; `KYTY_GEM_SPARE_TOTAL` makes more while the title loads, until it holds that many. None is made with less than `KYTY_GEM_SPARE_MIN_MIB` (1000) available: with a high `vm.watermark_scale_factor` MemAvailable reads much lower, so lower it there (huma0xB) | `KYTY_GEM_SPARE_BLOCKS=<n>`, `KYTY_GEM_SPARE_TOTAL=<n>` | on for the open-world title (16, 640) |
 | GemBacking's lock with timing (`[gem-lock]` lines) | `KYTY_GEM_LOCK_STATS=1` | off, a plain mutex |
 | Look-ups of guest addresses keep their last ranges until a mapping changes, finished GPU writes are dropped once a frame (`2`: each kept range is compared with a fresh look-up, differences are logged) | `KYTY_NATIVE_GPU_KEEP_RANGES=0` turns it off | on; PPSA07631: 5 % less CPU on the submitting thread |
 | A `.zar` request that cuts blocks at its ends is one read of the drive instead of up to three in a row (zstd and LZ4 archives) | `KYTY_ZAR_ONE_READ=0` turns it off | on; PPSA07631: 36 % fewer reads, freezes after the first picture 5 to 11 % shorter |

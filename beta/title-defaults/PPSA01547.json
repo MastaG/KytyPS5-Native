@@ -8,7 +8,7 @@
     "KYTY_LIVE_RENDER_SCALE": "menu",
     "KYTY_DIRECT_MEMORY_MB": "12800",
     "KYTY_NATIVE_GPU_VA_EXPLICIT": "1",
-    "KYTY_NATIVE_GPU_VA_DEFER": "1",
+    "KYTY_NATIVE_GPU_VA_DEFER": "0",
     "KYTY_NATIVE_GPU_PRESPLIT_EXACT": "1",
     "KYTY_NATIVE_GPU_TYPED_BASE_ELISION": "1",
     "KYTY_APR_HOST_ARCHIVE": "1",
@@ -45,10 +45,34 @@
     "KYTY_GEM_LOCKFREE_READ": "1",
     "KYTY_NATIVE_GPU_PASSTHROUGH_PARTS": "2",
     "KYTY_NATIVE_GPU_EMIT_STOP": "1",
-    "KYTY_AUDIO_RT": "0"
+    "KYTY_AUDIO_RT": "1",
+    "KYTY_AMM_VA_BATCH": "1",
+    "KYTY_DMEM_WINMAP": "1",
+    "KYTY_GEM_SPARE_BLOCKS": "16",
+    "KYTY_GEM_SPARE_TOTAL": "640",
+    "KYTY_APR_LATE": "Bink_IO:8",
+    "KYTY_APR_POLL_US": "500",
+    "KYTY_APR_DIRECT": "2",
+    "KYTY_APR_WORKERS": "3",
+    "KYTY_SOUND_MEMORY": "1",
+    "KYTY_ACM_AHEAD": "1",
+    "KYTY_ACM_ASYNC": "1",
+    "KYTY_AUDIO_LINK_RT": "11",
+    "KYTY_AJM_WORKERS": "1",
+    "KYTY_AJM_YIELD": "3",
+    "KYTY_NATIVE_GPU_ACB_CUS_PER_SH": "6",
+    "KYTY_NATIVE_GPU_FRAMES_AHEAD": "2",
+    "KYTY_NATIVE_GPU_FLUSH_EACH": "1",
+    "KYTY_NATIVE_GPU_REGISTER_ONCE": "1",
+    "KYTY_WAIT_WAKE_AFTER_LOCK": "1"
   },
   "env_16cpu": {
     "KYTY_THREAD_LAYOUT": "1",
-    "KYTY_GUEST_CPU_THREADS": ""
+    "KYTY_GUEST_CPU_THREADS": "",
+    "KYTY_THREAD_RT": "1",
+    "KYTY_GPU_RT": "1",
+    "KYTY_APR_DEVICE_PRIO": "1",
+    "KYTY_HOST_CPUS": "0-11,13-15",
+    "KYTY_HOST_CPU_PINS": "kyty-gpu-work:15,kyty-amm:14,kyty-gpu-track:14,kyty_emulator:14,kyty-apr:0-11,kyty-zar:0-11,kyty-acm:0-7,kyty-acm-ahead:0-7,kyty-gem-spare:13,kyty-acb-xlate:14"
   }
 }
