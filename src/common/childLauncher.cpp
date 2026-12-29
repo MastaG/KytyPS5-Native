@@ -1,4 +1,5 @@
 #include "common/childLauncher.h"
+#include "common/gpuPriorityRight.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -289,6 +290,7 @@ void Start(int argc, char** argv) {
 	if (pid == 0) {
 		if (const pid_t launcher = fork(); launcher != 0) _exit(launcher < 0 ? 1 : 0);
 		prctl(PR_SET_NAME, "kyty-launch");
+		GpuPriorityRight::Drop();
 		// It ends when the emulator has gone, so that it can end the others: not by a signal to the emulator's group. And its
 		// children must be there for waitpid, also when SIGCHLD came ignored.
 		for (const int ignored: {SIGINT, SIGTERM, SIGHUP, SIGQUIT}) std::signal(ignored, SIG_IGN);

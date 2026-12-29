@@ -71,12 +71,13 @@ public:
 	// Before each real frame: whether HUD elements go with the scene in the generated ones (hud/step.h).
 	virtual void SetHudMoves(bool on) = 0;
 
+	// Records what a compute queue does not run (a blit).
+	[[nodiscard]] virtual bool NeedsGraphicsQueue() const { return true; }
+
 	// The dynamic cadence, in place of steps 1 to 3, only of one that CanDynamic: guides are taken when a real frame is queued (TakeGuides,
 	// held until its pair is formed; GuideSource::release drops them), each real frame goes in once, in order (RecordInputDynamic consumes `guides`; null:
 	// none), Schedule says whether the pair can be interpolated, and any number of frames at times t in (0, 1) may follow
 	// (RecordOutputAt, in the same or later command buffers) until the next input.
-	// Records what a compute queue does not run (a blit).
-	[[nodiscard]] virtual bool NeedsGraphicsQueue() const { return true; }
 	[[nodiscard]] virtual bool CanDynamic() const                                                                                              = 0;
 	[[nodiscard]] virtual bool TakeGuides(GuideFrame* out, uint64_t boundary)                                                     = 0;
 	[[nodiscard]] virtual bool RecordInputDynamic(vk::CommandBuffer command, const FrameRef& real, const GuideFrame* guides)      = 0;

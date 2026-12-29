@@ -22,6 +22,7 @@
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/presentation/window/copyRoute.h"
 #include "graphics/presentation/window/ownQueueWatch.h"
+#include "graphics/presentation/window/passTimes.h"
 #include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/presenterFrames.h"
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
@@ -871,6 +872,47 @@ public:
     return s_submit(s_real_queue, count, info, fence);
   }
 
+  // The stamps around a pass: nothing before the GPU has begun, the time it took afterwards, and nothing of a slot's last use.
+  void CheckPassTimes() {
+    constexpr const char *name = "PassTimes";
+    using State = OwnQueueWatch::Pass::State;
+    auto &gpu = m_runtime_context;
+    gpu.pass_times_enabled = m_pass_times;
+    if (!m_pass_times) {
+      std::printf("[host]    %-32s left out: no time stamps here\n", name);
+      return;
+    }
+    vk::SemaphoreTypeCreateInfo type{};
+    type.semaphoreType = vk::SemaphoreType::eTimeline;
+    vk::SemaphoreCreateInfo create{};
+    create.pNext = &type;
+    vk::Semaphore gate = nullptr;
+    RequireVk(name, "gate", m_device.createSemaphore(&create, nullptr, &gate), "vkCreateSemaphore");
+    {
+      PassTimes times(gpu);
+      CommandScheduler presenter(Renderer(), gpu);
+      for (const uint64_t number : {uint64_t{1}, uint64_t{1} + PassTimes::kSlots}) {
+        auto command = presenter.BeginCommand().Handle();
+        times.Begin(command, number);
+        times.End(command, number);
+        SubmitInfo waits;
+        waits.AddWait(gate, number);
+        const uint64_t tick = presenter.Submit(waits);
+        Require(name, "waits", times.Of(number).state == State::Waits, "a pass that has not begun has a time");
+        vk::SemaphoreSignalInfo open{};
+        open.semaphore = gate;
+        open.value = number;
+        RequireVk(name, "open the gate", m_device.signalSemaphore(&open), "vkSignalSemaphore");
+        presenter.Wait(tick);
+        const auto pass = times.Of(number);
+        Require(name, "done", pass.state == State::Done && pass.took >= 0 && pass.took < 1, "a pass that is done has no time, or a wrong one");
+      }
+      presenter.Shutdown();
+    }
+    m_device.destroySemaphore(gate, nullptr);
+    std::printf("[host]    %-32s ok\n", name);
+  }
+
   // Which family of queues shows the pictures, and which pictures go by the compute pass.
   static void CheckPresentQueueChoice() {
     constexpr const char *name = "PresentQueueChoice";
@@ -925,7 +967,7 @@ public:
         const double begins = std::max(now + waits, free);
         free = begins + takes;
         passes[++number] = {begins, free};
-        watch.Sent(number);
+        watch.Sent(number, now);
       }
     };
     OwnQueueWatch watch(0.025);
@@ -944,6 +986,14 @@ public:
       run(watch, 1, 0.03, 0, 0.005);
     }
     Require(name, "hitches", left == 0 && watch.Slow() > 0, "a hitch made it leave the own queue");
+    for (int i = 0; i < 5; i++) { // a slow one, ten seconds without a picture, and two slow ones from one hitch
+      run(watch, 0.03, 0.03, 0, 0.1);
+      now += 10;
+      run(watch, 0.06, 0.03, 0, 0.1);
+      now += 10;
+    }
+    Require(name, "across a pause", left == 0, "slow passes on both sides of a pause were taken for one row");
+    run(watch, 1, 0.03, 0, 0.005);
     run(watch, 4, 0.1, 0, 0.38);
     Require(name, "starved", left == 1 && back == 0 && watch.Away(), "a queue that starves is not left");
     run(watch, 50, 0.03, 0, 0.38);
@@ -952,7 +1002,15 @@ public:
     run(watch, 20, 0.03, 0, 0.005);
     Require(name, "returns", left == 1 && back == 1 && !watch.Away(), "it did not come back");
     run(watch, 2000, 0.1, 0, 0.38);
-    Require(name, "no to and fro", left == 3 && back == 2 && watch.Away(), "it does not settle");
+    Require(name, "no to and fro", left == 3 && back == 2 && watch.Away() && watch.ForGood(), "it does not settle");
+    OwnQueueWatch evening(0.025); // three bad moments, far apart
+    left = back = 0, free = now;
+    for (int i = 0; i < 3; i++) {
+      run(evening, 4, 0.1, 0, 0.38);
+      free = now;
+      run(evening, 1200, 0.1, 0, 0.005);
+    }
+    Require(name, "far apart", left == 3 && back == 3 && !evening.Away(), "moments that lie far apart add up");
     // One that is never done.
     OwnQueueWatch stuck(0.025);
     left = 0, free = now;
@@ -1116,6 +1174,7 @@ public:
 
     CheckOwnQueueWatch();
     CheckPresentQueueChoice();
+    CheckPassTimes();
     CopyRoute route;
     Require(name, "route", !route.OnGraphics(0) && route.OnGraphics(1), "a copy does not follow the presenter to the graphics queue");
     for (uint32_t i = 1; i < CopyRoute::kPictures; i++) Require(name, "route stays", route.OnGraphics(1), "the copy left the graphics queue at once");
@@ -3387,6 +3446,15 @@ private:
     Require("VulkanHarness", "dispatch", m_physical_device != nullptr,
             "no Vulkan graphics+compute device meeting the test requirements");
     m_physical_device.getMemoryProperties(&m_memory_properties);
+    vk::PhysicalDeviceVulkan12Features has12{};
+    vk::PhysicalDeviceFeatures2 has{.pNext = &has12};
+    m_physical_device.getFeatures2(&has);
+    u32 families = 0;
+    m_physical_device.getQueueFamilyProperties(&families, nullptr);
+    std::vector<vk::QueueFamilyProperties> family(families);
+    m_physical_device.getQueueFamilyProperties(&families, family.data());
+    m_pass_times = has12.hostQueryReset && family[m_queue_family].timestampValidBits != 0;
+    features12.hostQueryReset = m_pass_times;
     CreateDevice({.pNext = &features11, .enabledExtensionCount = 1,
                   .ppEnabledExtensionNames = &extension});
   }
@@ -3913,6 +3981,7 @@ private:
   vk::Queue m_queue = nullptr;
   vk::CommandPool m_command_pool = nullptr;
   u32 m_queue_family = 0;
+  bool m_pass_times = false; // time stamps that the CPU can reset
   vk::PhysicalDeviceMemoryProperties m_memory_properties{};
   GraphicContext m_runtime_context{};
   std::unique_ptr<RenderContext> m_renderer;

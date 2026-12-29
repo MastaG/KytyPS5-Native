@@ -21,7 +21,9 @@ public:
 	explicit OwnQueueWatch(double slow): m_slow_from(slow) {}
 
 	// The next pass was given to the own queue: they are numbered 1, 2, 3 ...
-	void Sent(uint64_t number) {
+	void Sent(uint64_t number, double now) {
+		if (m_sent.empty() && now - m_last_sent > kForSo) m_slow = 0; // (after a pause, what was slow before it says nothing any more)
+		m_last_sent = now;
 		if (m_sent.size() == kMost) m_sent.pop_front();
 		m_sent.push_back({number, 0});
 	}
@@ -48,11 +50,13 @@ public:
 		}
 		if (m_away) {
 			if (m_times > kBack.size() || now < m_back_at) return Change::None;
-			m_away = false;
-			m_slow = 0;
+			m_away  = false;
+			m_slow  = 0;
+			m_since = now;
 			m_sent.clear();
 			return Change::Returns;
 		}
+		if (m_times != 0 && now - m_since > kForgets) m_times = 0;
 		if (m_slow < kInARow || now - m_slow_since < kForSo) return Change::None;
 		m_away = true;
 		if (m_times < kBack.size()) m_back_at = now + kBack[m_times];
@@ -60,12 +64,14 @@ public:
 		return Change::Leaves;
 	}
 	[[nodiscard]] bool     Away() const { return m_away; }
+	[[nodiscard]] bool     ForGood() const { return m_away && m_times > kBack.size(); }
 	[[nodiscard]] uint64_t Slow() const { return m_slow_ever; } // passes, since the start
 
 	static constexpr size_t                kMost   = 32;
 	static constexpr uint32_t              kInARow = 3;
 	static constexpr double                kForSo  = 1.0;       // seconds without one in time: a single long job of the title's holds up several passes at once
 	static constexpr std::array<double, 2> kBack {60.0, 300.0}; // it is tried again after so long, and after the third time no more
+	static constexpr double                kForgets = 600.0;    // seconds without trouble, after which the times before do not count
 
 private:
 	struct One {
@@ -89,6 +95,8 @@ private:
 	uint64_t        m_slow_ever  = 0;
 	size_t          m_times      = 0; // so often it has left
 	double          m_back_at    = 0;
+	double          m_since      = 0; // the last return
+	double          m_last_sent  = 0;
 	bool            m_away       = false;
 };
 

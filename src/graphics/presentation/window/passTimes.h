@@ -4,7 +4,6 @@
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/presentation/window/ownQueueWatch.h"
 
-#include <array>
 #include <cstdint>
 
 namespace Libs::Graphics {
@@ -26,10 +25,9 @@ public:
 private:
 	bool Make();
 
-	GraphicContext&              m_graphics;
-	vk::QueryPool                m_pool = nullptr;
-	bool                         m_failed = false;
-	std::array<uint64_t, kSlots> m_before {}; // the slot's first stamp of its last use: it stands there until the GPU has begun with the new one
+	GraphicContext& m_graphics;
+	vk::QueryPool   m_pool     = nullptr;
+	bool            m_failed   = false;
 };
 
 } // namespace Libs::Graphics

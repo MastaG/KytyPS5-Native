@@ -12627,9 +12627,7 @@ private:
 	// hand over a part (SafeForms::Options::turn); the next part heads a chain of its own, which loads the registers from the CP's shadow.
 	static uint32_t TurnsWanted() {
 		static const Common::Live::Int parts("KYTY_FRAMEGEN_GPU_TURNS", -1);
-		if (NativeUpscaler::FrameGen() == NativeUpscaler::FrameGenMode::Off) return 0;
-		const int v = parts.Get();
-		return v >= 0 ? static_cast<uint32_t>(std::min(v, 64)) : g_presents_apart.load(std::memory_order_relaxed) ? 0u : 16u;
+		return TurnsFor(parts.Get(), NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off, g_presents_apart.load(std::memory_order_relaxed));
 	}
 	// KYTY_FRAMEGEN_GPU_TURNS_HELD (live; 1: with every generator, 0: never; else only with MAKO FG's own program): also what waits behind a piece held on the
 	// CPU, what is behind a gate, and the buffers that the translator takes in chunks. With an upscaler of HLX's the title's frame is held until the upscaled

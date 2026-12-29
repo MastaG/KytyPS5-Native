@@ -60,7 +60,7 @@ struct WindowContext {
 	Common::Mutex mutex;
 };
 
-// The word in the status line and the plan file when pictures do not go to the presenter's own queue (KYTY_PRESENT_QUEUE), or do again.
+// The word on the menu's Graphics page and in the plan file when pictures do not go to the presenter's own queue (KYTY_PRESENT_QUEUE), or do again.
 void SayOwnQueue(bool runs, const char* why);
 
 } // namespace Libs::Graphics

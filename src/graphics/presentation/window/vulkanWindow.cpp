@@ -1,3 +1,4 @@
+#include "common/gpuPriorityRight.h"
 #include "libs/hdrCalibrationStore.h"
 #include "common/assert.h"
 #include "common/common.h"
@@ -146,6 +147,12 @@ static uint32_t VulkanFindQueueFamily(vk::PhysicalDevice device, vk::SurfaceKHR 
 // KYTY_PRESENT_QUEUE (read once at the start; on, 0: off): the presenter has a compute queue of its own, if the device has one that can present.
 static bool PresentQueueAsked() {
 	const char* v = std::getenv("KYTY_PRESENT_QUEUE");
+	return v == nullptr || !(v[0] == '0' && v[1] == '\0');
+}
+
+// KYTY_PRESENT_QUEUE_HIGH=0: its queues are given no higher priority than any other.
+static bool HighPriorityAsked() {
+	const char* v = std::getenv("KYTY_PRESENT_QUEUE_HIGH");
 	return v == nullptr || !(v[0] == '0' && v[1] == '\0');
 }
 
@@ -417,6 +424,7 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 		supported.unlink<vk::PhysicalDeviceComputeShaderDerivativesFeaturesKHR>();
 	}
 	Vr::HeadsetExtensions(device_extensions, available_extensions, true);
+	const bool high_priority = graphics.present_queue_family != kNoQueueFamily && HighPriorityAsked() && add(VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME);
 	if (Libs::SystemService::HdrCalibration::Store::MetadataWanted()) {
 		(void)add(VK_EXT_HDR_METADATA_EXTENSION_NAME); // (swapchain.cpp sets it on an HDR10 swapchain)
 	}
@@ -426,6 +434,14 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	features12.shaderSharedInt64Atomics = supported12.shaderSharedInt64Atomics;
 	features12.shaderFloat16            = supported12.shaderFloat16; // (only shaders that ask for it change)
 	graphics.shader_float16_enabled     = supported12.shaderFloat16 == VK_TRUE;
+	if (graphics.present_queue_family != kNoQueueFamily && supported12.hostQueryReset == VK_TRUE) {
+		uint32_t count = 0;
+		physical_device.getQueueFamilyProperties(&count, nullptr);
+		std::vector<vk::QueueFamilyProperties> families(count);
+		physical_device.getQueueFamilyProperties(&count, families.data());
+		graphics.pass_times_enabled = families[graphics.present_queue_family].timestampValidBits != 0;
+		features12.hostQueryReset   = graphics.pass_times_enabled ? VK_TRUE : VK_FALSE;
+	}
 
 	vk::StructureChain<
 	    vk::PhysicalDeviceProperties2, vk::PhysicalDeviceFloatControlsProperties,
@@ -480,7 +496,7 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 
 	const float                     queue_priority = 1.0f;
 	const std::array                both_priorities {1.0f, 1.0f};
-	const std::array<vk::DeviceQueueCreateInfo, 2> queue_create_info {{
+	std::array<vk::DeviceQueueCreateInfo, 2> queue_create_info {{
 	    {.queueFamilyIndex = queue_family, .queueCount = 1, .pQueuePriorities = &queue_priority},
 	    {.queueFamilyIndex = graphics.present_queue_family, .queueCount = FlipQueueToo(graphics) ? 2u : 1u, .pQueuePriorities = both_priorities.data()}}};
 	const auto                 extension_count = static_cast<uint32_t>(device_extensions.size());
@@ -506,9 +522,22 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	if (!extended_dynamic_state) {
 		create.unlink<vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>();
 	}
+	// The presenter's queues ahead of the title's work on the compute units: beside a pass that fills them all a picture then takes 1 ms and not 177.
+	vk::DeviceQueueGlobalPriorityCreateInfo high {};
+	high.globalPriority = vk::QueueGlobalPriority::eHigh;
+	if (high_priority) queue_create_info[1].pNext = &high;
 	vk::Device device = nullptr;
-	RequireVulkanSuccess(physical_device.createDevice(&create.get(), nullptr, &device),
-	                     "vkCreateDevice");
+	vk::Result made   = vk::Result::eErrorUnknown;
+	Common::GpuPriorityRight::Run([&] { made = physical_device.createDevice(&create.get(), nullptr, &device); });
+	if (high_priority) {
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %s\n", made == vk::Result::eSuccess ? "at high priority"
+		             : "at normal priority: Kyty has no right to a higher one (CAP_SYS_NICE)");
+		if (made != vk::Result::eSuccess) {
+			queue_create_info[1].pNext = nullptr;
+			made                       = physical_device.createDevice(&create.get(), nullptr, &device);
+		}
+	}
+	RequireVulkanSuccess(made, "vkCreateDevice");
 #if defined(__linux__)
 	// KYTY_PRESENT_DCC_IMPORT / KYTY_PRESENT_DCC_COMPARE: the registration carve (videoOut.cpp) and the whole-block plain
 	// copies only pay off when this driver offers the DCC import modifier (RADV with patch 0008 and

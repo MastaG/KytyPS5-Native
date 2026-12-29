@@ -113,6 +113,9 @@ int main() {
 		Check(WhereJobEnds(false, true, true) == JobEnd::Stream && WhereJobEnds(false, true, false) == JobEnd::No, "not allowed: a held piece changes nothing");
 	}
 	{ // a title's frame of 180 edges is cut into about eight parts, wherever its flips come; and never when it is not wanted
+		using Libs::Graphics::NativeGpu::TurnsFor;
+		static_assert(TurnsFor(-1, true, false) == 16 && TurnsFor(-1, true, true) == 0 && TurnsFor(-1, false, false) == 0); // (cut only while a picture waits for the frame)
+		static_assert(TurnsFor(16, true, true) == 16 && TurnsFor(0, true, false) == 0 && TurnsFor(1000, true, false) == 64 && TurnsFor(16, false, false) == 0);
 		Libs::Graphics::NativeGpu::GpuTurns turns;
 		uint32_t                            flips = 5;
 		const auto                          work  = [&](uint32_t parts, int edges) {

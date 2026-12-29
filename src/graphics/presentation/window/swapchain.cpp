@@ -300,10 +300,12 @@ struct Presenter::Impl {
 	std::deque<Wanted>    wanted; // oldest first
 	CopyRoute             copy_route; // the renderer's mutex is held
 	OwnQueueWatch         own_queue {[] {
-		const char* v = std::getenv("KYTY_PRESENT_QUEUE_LATE_MS"); // (for tests; 25: with 0 every pass is slow, and the own queue is left after a second)
-		return v != nullptr ? std::strtod(v, nullptr) / 1e3 : 0.025;
+		const char* v = std::getenv("KYTY_PRESENT_QUEUE_SLOW_MS"); // (for tests; 25: with 0 every pass is slow, and the own queue is left after a second)
+		return v != nullptr && v[0] >= '0' && v[0] <= '9' ? std::strtod(v, nullptr) / 1e3 : 0.025;
 	}()};
-	void WatchOwnQueue();
+	void                       WatchOwnQueue();
+	[[nodiscard]] PictureNeeds NeedsOf(const Frame* main) const;
+	const char*                own_queue_word = nullptr; // why pictures do not go to the own queue, as the player was told
 	std::atomic<uint64_t> presented_overlay_revision {0};
 	std::atomic_bool      overlay_behind {false}; // the last picture had an older panel than the overlay's newest
 	std::atomic<double>   new_frame_time {0};     // Picture::MonoSec, of the last picture of the title's
@@ -444,7 +446,6 @@ void Swapchain::Create() {
 		} else {
 			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: the display's images (format %d) can't be written by a compute pass: every picture is drawn, on the "
 			             "graphics queue\n", static_cast<int>(m_format));
-			SayOwnQueue(false, "the display's pictures can't be written from another queue");
 		}
 	}
 	create_info.preTransform     = transform;
@@ -1981,9 +1982,9 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	                       info.pixel_format == vk::Format::eB8G8R8A8Srgb;
 	auto& maker = m_impl->renderer.GetCommandScheduler();
 	const bool with_draws = m_impl->copy_route.OnGraphics(m_impl->present_scheduler.Detours());
-	NativeGpu::ShadowPresentsApart(m_impl->present_scheduler.OwnQueue() && !with_draws); // (then no picture waits for the title's frame, and that need not be cut)
 	if (headset || !same_bits || Fkat::On() || with_draws) maker.NeedGraphics(); // (blits; marks are drawn)
 	frame->made_on_graphics = maker.RecordingFamily() == m_impl->window.graphic_ctx.queue_family;
+	NativeGpu::ShadowPresentsApart(m_impl->present_scheduler.OwnQueue() && !with_draws && !frame->made_on_graphics); // (then no picture waits for the title's frame: it need not be cut)
 	const Frame::Filling filling {*frame, maker};
 	if (same_bits && m_impl->display_convert != nullptr) { // frame generation is off again
 		m_impl->renderer.GetCommandScheduler().DeferOperation(
@@ -2541,18 +2542,27 @@ void SayOwnQueue(bool runs, const char* why) {
 void Presenter::Impl::WatchOwnQueue() {
 	if (!present_scheduler.OwnQueue()) return;
 	switch (own_queue.Look(Picture::MonoSec(), [&](uint64_t number) { return pass_times.Of(number); })) {
-		case OwnQueueWatch::Change::None: return;
+		case OwnQueueWatch::Change::None: break;
 		case OwnQueueWatch::Change::Leaves:
 			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures take too long on the own queue (the title leaves the compute units no room): they go over the graphics "
-			                     "queue for a while\n");
-			SayOwnQueue(false, Picture::Control::kNoRoomBeside);
+			                     "queue %s\n", own_queue.ForGood() ? "from now on" : "for a while");
 			break;
 		case OwnQueueWatch::Change::Returns:
 			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures go to the own queue again\n");
-			SayOwnQueue(true, "");
 			break;
 	}
-	present_scheduler.AllOverGraphics(own_queue.Away()); // (the generators' own work too; the copies follow: CopyRoute)
+	const char* const why = !swapchain.TakesPass() ? "the display's pictures can't be written from another queue" : own_queue.Away() ? Picture::Control::kNoRoomBeside : nullptr;
+	if (std::exchange(own_queue_word, why) != why) SayOwnQueue(why == nullptr, why);
+}
+
+PictureNeeds Presenter::Impl::NeedsOf(const Frame* main) const {
+	return {.own_queue    = present_scheduler.OwnQueue() && !own_queue.Away(),
+	        .storage      = swapchain.TakesPass(),
+	        .picture      = main != nullptr,
+	        .second_bus   = layers[1].frame != nullptr,
+	        .post_effects = PostFx::Active(),
+	        .marks        = Fkat::On(),
+	        .taken        = Link::TakesScreen()};
 }
 
 uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what) {
@@ -2564,13 +2574,7 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 		return overlay_wanted && swapchain.PrepareSystemOverlay();
 	}();
 	// On the presenter's own queue a picture alone is a compute pass. What is drawn over it or from it takes the way over the graphics queue.
-	bool pass = ByComputePass({.own_queue    = present_scheduler.OwnQueue() && !own_queue.Away(),
-	                           .storage      = swapchain.TakesPass(),
-	                           .picture      = main != nullptr,
-	                           .second_bus   = layers[1].frame != nullptr,
-	                           .post_effects = PostFx::Active(),
-	                           .marks        = Fkat::On(),
-	                           .taken        = Link::TakesScreen()});
+	bool pass = ByComputePass(NeedsOf(main));
 	std::optional<OverlayPanel::Shown> shown;
 	if (!draw_system_overlay && panel != nullptr) panel->Forget();
 	if (pass && draw_system_overlay) { // (the performance overlay alone; a menu, a notice or a headset's overlay is drawn)
@@ -2586,6 +2590,8 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 		}
 	}
 	overlay_behind.store(pass && draw_system_overlay && panel->Behind(), std::memory_order_release);
+	// While pictures are drawn a generator works on the graphics queue too: what is drawn waits for it, and nobody would notice if it starved on the own one.
+	present_scheduler.AllOverGraphics(!pass);
 	auto&      command = present_scheduler.BeginCommand(!pass);
 	(pass ? pass_pictures : drawn_pictures)++;
 	if (present_scheduler.OwnQueue() && (pass_pictures + drawn_pictures) % 3600 == 0) {
@@ -2619,7 +2625,7 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 	}
 	const uint64_t tick = swapchain.Submit(present_scheduler, again);
 	if (shown) panel->Used(*shown, tick);
-	if (pass) own_queue.Sent(pass_pictures);
+	if (pass) own_queue.Sent(pass_pictures, Picture::MonoSec());
 	if (for_headset) {
 		headset->Submitted(present_scheduler.GetMasterSemaphore(), tick);
 	}
@@ -2635,9 +2641,8 @@ void Presenter::Impl::RenderAhead(Frame& frame) {
 	// way through Present: which frame a vblank shows (a generated one, the real one a vblank later, Dynamic's ticks)
 	// is decided there, and images held ahead next to the ones frame generation acquires could exhaust the swapchain.
 	// The copy ahead (FlipQueue::PrepareAhead) still serves frame generation: it is the real frame it works from.
-	// (Nor on a queue of the presenter's own: drawing ahead is there to stand right behind the copy on the graphics queue. Here nothing of the title's is in the way at the
-	// vblank, and the picture would only wait longer in the display's image.)
-	if (FrameGen::Enabled() || framegen.HoldsReal() || present_scheduler.OwnQueue()) {
+	// (Nor a picture that goes by the compute pass: nothing of the title's is in its way at the vblank. One that is drawn has to stand right behind its copy, as ever.)
+	if (FrameGen::Enabled() || framegen.HoldsReal() || (ByComputePass(NeedsOf(&frame)) && !GetSystemOverlayVisualState().active)) {
 		return;
 	}
 	wanted.push_back({&frame, frame.serial});

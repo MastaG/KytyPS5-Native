@@ -54,7 +54,7 @@ struct OverlayMark {
 	bool        operator==(const OverlayMark&) const = default;
 };
 std::vector<OverlayMark> OverlayMarks(const std::vector<Fallback>& all);
-// The catalog row a fallback belongs to; RowKey::Count for one that no row of the menu chooses ("hdr", "present_mode", "framegen_hud").
+// The catalog row a fallback belongs to; RowKey::Count for one that no row of the menu chooses ("hdr", "present_mode", "framegen_hud", "present_queue").
 RowKey FallbackRow(const std::string& row);
 // The menu-file value of what runs, for the rows where it follows from the fallback's text: {true, value}. {false, ""}: not known here
 // (Upscaler: the caller knows the names).

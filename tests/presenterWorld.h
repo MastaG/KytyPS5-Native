@@ -288,7 +288,10 @@ void Frame::EnsureView(GraphicContext&) {}
 void Frame::WhenMade(CommandScheduler&) const { g.waited.insert(this); }
 
 // ---- The scheduler: a submission is done a while after it was made ----
-CommandBuffer&    CommandScheduler::BeginCommand(bool) { return reinterpret_cast<CommandBuffer&>(g_command); }
+CommandBuffer&    CommandScheduler::BeginCommand(bool graphics) {
+	CHECK(graphics); // (these generators blit)
+	return reinterpret_cast<CommandBuffer&>(g_command);
+}
 vk::CommandBuffer CommandBuffer::Handle() const { return vk::CommandBuffer(reinterpret_cast<VkCommandBuffer>(0x77)); }
 uint64_t          CommandScheduler::Submit(SubmitInfo) {
 	g.done[++g.tick] = g.now + (g.latency >= 0 ? g.latency + (++g.submissions % 2 == 0 ? g.swing : 0) : 0.001 + 1e-5 * (g.random() % 600));
