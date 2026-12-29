@@ -37,6 +37,7 @@
 #include <ctime>
 #include <thread>
 #include <memory>
+#include <chrono>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -840,6 +841,17 @@ public:
 			}
 			m_mover_cv.notify_all();
 			m_mover.join();
+		}
+		if (m_spare_thread.joinable()) {
+			{
+				std::lock_guard<std::mutex> lock(m_spare_lock);
+				m_spare_stop = true;
+			}
+			m_spare_cv.notify_all();
+			m_spare_thread.join();
+		}
+		for (auto& bo: m_spares) {
+			CloseBo(bo);
 		}
 		for (const auto& [vaddr, ext]: m_external) {
 			CloseExternal(vaddr, ext);
@@ -5609,6 +5621,143 @@ private:
 		m_mover_cv.wait(lock, [job] { return job->done; });
 	}
 
+	// KYTY_GEM_SPARE_BLOCKS=<n> (off by default, at most 64): block buffers made ahead by a thread of their own. A block
+	// becomes resident on the title's thread, under m_lock, and the kernel finds and zeroes its 16 MiB in GEM_CREATE; a
+	// scene that arrives makes a dozen in a row (PPSA38500: 14 in one 214 ms frame). With spares ready that thread only
+	// maps them. The spares hold memory the title does not use yet, so none is made with less than KYTY_GEM_SPARE_MIN_MIB
+	// (default 1000) available, and with 300 MiB less than that they are given back, one by one.
+	// KYTY_GEM_SPARE_TOTAL=<n> (off by default): while resident blocks and spares together are below n, the spares go past
+	// KYTY_GEM_SPARE_BLOCKS (at most 256): what the title will take anyway is made while it loads and memory is in one
+	// piece, not when a scene arrives and each block needs compaction (PPSA38500: about 640 blocks; the 16 spares ran out
+	// there, and the title's thread made the next one in 160 ms). Once the title has its n, KYTY_GEM_SPARE_BLOCKS holds.
+	static size_t SpareBlocks() {
+		static const size_t n = [] {
+			const char* v = std::getenv("KYTY_GEM_SPARE_BLOCKS");
+			return v != nullptr ? std::min<size_t>(std::strtoul(v, nullptr, 10), 64) : size_t {0};
+		}();
+		return n;
+	}
+
+	// (m_spare_lock held)
+	size_t SparesWanted() const {
+		static const size_t total = [] {
+			const char* v = std::getenv("KYTY_GEM_SPARE_TOTAL");
+			return v != nullptr ? static_cast<size_t>(std::strtoul(v, nullptr, 10)) : size_t {0};
+		}();
+		const size_t ahead = total > m_spare_resident ? total - m_spare_resident : 0;
+		return std::max(SpareBlocks(), std::min<size_t>(ahead, 256));
+	}
+
+	enum class SpareRoom { Make, Hold, GiveBack };
+
+	static SpareRoom SpareMemory() {
+		static const unsigned long long min_kb = [] {
+			const char* v = std::getenv("KYTY_GEM_SPARE_MIN_MIB");
+			return (v != nullptr ? std::strtoull(v, nullptr, 10) : 1000ull) << 10u;
+		}();
+		FILE* f = std::fopen("/proc/meminfo", "re");
+		if (f == nullptr) {
+			return SpareRoom::Hold;
+		}
+		char               line[128];
+		unsigned long long avail = 0;
+		while (std::fgets(line, sizeof(line), f) != nullptr && std::sscanf(line, "MemAvailable: %llu kB", &avail) != 1) {
+		}
+		std::fclose(f);
+		return avail >= min_kb ? SpareRoom::Make : avail + (300ull << 10u) < min_kb ? SpareRoom::GiveBack : SpareRoom::Hold;
+	}
+
+	// An always-valid buffer shares the VM's reservation, and GEM_CREATE holds it while the kernel finds and zeroes the
+	// pages: with memory in pieces that is direct compaction, 10-120 ms in which every GEM_VA and CS of the title waits
+	// (PPSA38500, a scene arriving: kyty-amm 118 of 156 ms in __ww_mutex_lock). So the pages are gathered first for an ordinary
+	// buffer, which has a reservation of its own, and given back: whole high-order pages the next GEM_CREATE takes at once.
+	void GatherPages() const {
+		union drm_amdgpu_gem_create c;
+		std::memset(&c, 0, sizeof(c));
+		c.in.bo_size   = BlockSize();
+		c.in.alignment = 2ull * 1024 * 1024;
+		c.in.domains   = AMDGPU_GEM_DOMAIN_GTT;
+		if (Ioctl(DRM_IOCTL_AMDGPU_GEM_CREATE, &c) == 0) {
+			struct drm_gem_close close_bo;
+			std::memset(&close_bo, 0, sizeof(close_bo));
+			close_bo.handle = c.out.handle;
+			Ioctl(DRM_IOCTL_GEM_CLOSE, &close_bo);
+		}
+	}
+
+	void SpareRun() {
+		pthread_setname_np(pthread_self(), "kyty-gem-spare");
+		// Made by whichever thread took the first block, an idle-class one perhaps: at that class a refill waits behind
+		// everything (PPSA38500: 229 ms for one block, with the spares used up meanwhile).
+		const struct sched_param normal {};
+		if (::sched_setscheduler(0, SCHED_OTHER, &normal) != 0) {
+			std::fprintf(stderr, "GemBacking: spare blocks: the thread keeps its scheduling class (%s)\n", std::strerror(errno));
+		}
+		std::unique_lock<std::mutex> lock(m_spare_lock);
+		size_t                       most = 0;
+		while (!m_spare_stop) {
+			lock.unlock();
+			const SpareRoom room = SpareMemory();
+			lock.lock();
+			if (room == SpareRoom::GiveBack && !m_spares.empty()) {
+				Bo bo = m_spares.back();
+				m_spares.pop_back();
+				lock.unlock();
+				CloseBo(bo);
+				std::fprintf(stderr, "GemBacking: a spare block is given back, memory is short\n");
+				std::this_thread::sleep_for(std::chrono::milliseconds(20));
+				lock.lock();
+				continue;
+			}
+			if (room != SpareRoom::Make || m_spares.size() >= SparesWanted()) {
+				m_spare_cv.wait_for(lock, std::chrono::seconds(1));
+				continue;
+			}
+			lock.unlock();
+			Bo         bo;
+			const auto begin = std::chrono::steady_clock::now();
+			GatherPages();
+			const auto gathered = std::chrono::steady_clock::now();
+			const bool made     = CreateBlockBo(BlockSize(), &bo);
+			const auto end      = std::chrono::steady_clock::now();
+			lock.lock();
+			if (!made) {
+				m_spare_cv.wait_for(lock, std::chrono::seconds(1));
+				continue;
+			}
+			m_spares.push_back(bo);
+			using MsF = std::chrono::duration<double, std::milli>;
+			if (MsF(end - begin).count() > 10.0 || m_spares.size() >= most + 32) {
+				most = std::max(most, m_spares.size());
+				std::fprintf(stderr, "GemBacking: spare block: pages gathered in %.2f ms, buffer made in %.2f ms, %zu ready, %zu resident\n",
+				             MsF(gathered - begin).count(), MsF(end - gathered).count(), m_spares.size(), m_spare_resident);
+			}
+		}
+	}
+
+	// A buffer made ahead, for a block of the ordinary kind; false when there is none (the caller makes it as before).
+	bool TakeSpareBo(uint64_t size, Bo* out) {
+		if (SpareBlocks() == 0 || size != BlockSize() || !AlwaysValidWanted() || m_kfd_memory) {
+			return false;
+		}
+		std::unique_lock<std::mutex> lock(m_spare_lock);
+		m_spare_resident = static_cast<size_t>(m_resident_bytes / BlockSize());
+		if (!m_spare_thread.joinable()) {
+			m_spare_thread = std::thread([this] { SpareRun(); });
+		}
+		const bool have = !m_spares.empty();
+		if (have) {
+			*out = m_spares.back();
+			m_spares.pop_back();
+		}
+		m_spare_cv.notify_all();
+		lock.unlock();
+		if (!have) {
+			GatherPages(); // the caller makes the block now: compaction, if any, before the VM's reservation is held
+		}
+		return have;
+	}
+
 	static uint64_t MapReserve() {
 		static const uint64_t reserve = [] {
 			const char* v = std::getenv("KYTY_NATIVE_GPU_MAP_RESERVE_MIB");
@@ -5659,7 +5808,8 @@ private:
 		}
 		Bo             bo;
 		const bool     wc = !exportable && GarlicWanted() && CoversRange(m_garlic, start, start + block.size);
-		if (!(exportable ? CreateBo(block.size, &bo) : CreateBlockBo(block.size, &bo, wc))) {
+		const bool     spare         = !exportable && !wc && TakeSpareBo(block.size, &bo);
+		if (!spare && !(exportable ? CreateBo(block.size, &bo) : CreateBlockBo(block.size, &bo, wc))) {
 			return false;
 		}
 		const uint64_t dip_made = dips ? Common::DipRecorder::Now() : 0;
@@ -6463,6 +6613,12 @@ private:
 	static inline std::atomic<uint32_t> s_promoting {0}; // blocks being moved right now
 	static inline std::atomic<uint32_t> s_mover_wants {0};    // moves waiting for direct writers, or running
 	static inline std::atomic<uint32_t> s_direct_writers {0}; // DirectWriteEnter without its Leave yet
+	size_t                        m_spare_resident = 0; // resident blocks, for SparesWanted (m_spare_lock)
+	std::thread                   m_spare_thread; // KYTY_GEM_SPARE_BLOCKS (TakeSpareBo)
+	std::mutex                    m_spare_lock;
+	std::condition_variable       m_spare_cv;
+	std::vector<Bo>               m_spares;
+	bool                          m_spare_stop = false;
 	std::thread                   m_mover;      // runs MoveBlock (see there)
 	std::mutex                    m_mover_lock;
 	std::condition_variable       m_mover_cv;
