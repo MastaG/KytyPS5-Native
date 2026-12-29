@@ -11,7 +11,8 @@ layout(local_size_x = 8, local_size_y = 8) in; // cells
 #include "hudBuffer.glsl"
 
 const uint kOutside = 0x7fffffffu; // a label: no element
-const uint kSteps   = 4096;        // of a search. A line across the picture has 480 cells, and every search halves the way of the next
+// Of a search. A line across the picture has 480 cells, and every search halves the way of the next. (Set to less by a test alone: hud_moves_tests)
+layout(constant_id = 0) const uint kSteps = 4096;
 
 bool HasHud(ivec2 c) { return InGrid(c) && (word[PackedAt(CellAt(c))] & kHud) != 0; }
 
@@ -59,6 +60,7 @@ void main() {
 		const uint label = word[LabelAt(i)];
 		uint       e     = kNone;
 		if (label != kOutside) e = ((label & kNumbered) != 0 ? label : word[LabelAt(label)]) & 0xffffu;
+		if (broken[pc.turn] != 0 || e >= kElements) e = kNone; // (after a search that came to its bound a label can lead to a cell without a number)
 		bool pasted = false;
 		for (int y = -1; y <= 1; y++) {
 			for (int x = -1; x <= 1; x++) pasted = pasted || (InGrid(c + ivec2(x, y)) && (word[PackedAt(CellAt(c + ivec2(x, y)))] & kPasted) != 0);

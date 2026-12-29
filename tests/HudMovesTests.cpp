@@ -13,6 +13,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -324,6 +325,31 @@ Hud::Limits MakoLimits(bool ten) {
 	return {.weigh = Hud::Limits::Weigh::Mako, .lo = 1.5f * step, .hi = 3 * step};
 }
 
+// While one lives, hudCells.comp is made with so few steps for its searches (its constant 0), that a shape of many cells comes to the bound.
+class FewSteps {
+public:
+	explicit FewSteps(uint32_t steps) {
+		TheDevice();
+		s_steps = steps;
+		s_make  = std::exchange(VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateComputePipelines, &Make);
+	}
+	~FewSteps() { VULKAN_HPP_DEFAULT_DISPATCHER.vkCreateComputePipelines = s_make; }
+	FewSteps(const FewSteps&)            = delete;
+	FewSteps& operator=(const FewSteps&) = delete;
+
+private:
+	static VKAPI_ATTR VkResult VKAPI_CALL Make(VkDevice device, VkPipelineCache cache, uint32_t count, const VkComputePipelineCreateInfo* infos, const VkAllocationCallbacks* allocator,
+	                                           VkPipeline* out) {
+		const VkSpecializationMapEntry           entry {.constantID = 0, .offset = 0, .size = sizeof(s_steps)};
+		const VkSpecializationInfo               steps {.mapEntryCount = 1, .pMapEntries = &entry, .dataSize = sizeof(s_steps), .pData = &s_steps};
+		std::vector<VkComputePipelineCreateInfo> with(infos, infos + count);
+		for (auto& info: with) info.stage.pSpecializationInfo = &steps; // (a shader without such a constant takes no notice)
+		return s_make(device, cache, count, with.data(), allocator, out);
+	}
+	static inline uint32_t                     s_steps = 0;
+	static inline PFN_vkCreateComputePipelines s_make  = nullptr;
+};
+
 struct Frame {
 	Pixels real, bare;
 };
@@ -477,8 +503,8 @@ void AllAsBefore(Run& run, const Pixels& generated, const char* what) {
 }
 // The element stands where it is at each phase, whole and at one place only: what is there is the real frame's, moved by whole pixels; everywhere else the picture
 // is as generated. `at` is its place in the newer frame.
-void StandsBetween(Run& run, const Frame& newer, const Pixels& generated, const std::vector<std::pair<Drawn, Way>>& moved) {
-	for (const float t: kPhases) {
+void StandsBetween(Run& run, const Frame& newer, const Pixels& generated, const std::vector<std::pair<Drawn, Way>>& moved, std::span<const float> phases = kPhases) {
+	for (const float t: phases) {
 		const Pixels out = run.Put(generated, t);
 		Pixels       want = generated;
 		std::vector<uint8_t> loose(want.px.size()); // a soft edge, and one pixel round the element: not compared
@@ -680,35 +706,81 @@ PICTURE_TEST(PairAfterPair) {
 	AllAsBefore(run, Scene(kSize, true, 180), "a frame that does not follow");
 }
 
-// Two that pass each other, at the ways of what stands behind them.
+// Several at once, each at the way of what stands behind it, beside a bar that stands and comes first in the picture; three of them look alike.
+PICTURE_TEST(SeveralGoTheirOwnWays) {
+	EachKind([](Size size, bool ten, int u) {
+		const int side = Of(26, u);
+		struct Mover {
+			int x, y, way_x, way_y, kind;
+		};
+		constexpr std::array<Mover, 5> kMovers {{{300, 300, 60, 0, 0}, {700, 420, 110, -12, 1}, {1100, 280, 35, 6, 0}, {1500, 640, -45, 10, 2}, {820, 760, 150, 0, 0}}};
+		const Drawn                        bar {Of(40, u), Of(30, u), Of(160, u), Of(30, u), Panel(0.9f, 0.5f, 0.5f, 1)};
+		std::vector<Drawn>                 was {bar}, now {bar};
+		std::vector<std::pair<Drawn, Way>> moved;
+		for (const Mover& m: kMovers) {
+			const int wx = Of(m.way_x, u), wy = Of(m.way_y, u);
+			was.push_back({Of(m.x, u), Of(m.y, u), side, side, Sign(side, m.kind)});
+			now.push_back({was.back().x + wx, was.back().y + wy, side, side, was.back().shape});
+			moved.push_back({now.back(), {static_cast<float>(wx), static_cast<float>(wy)}});
+		}
+		Run run(size, ten);
+		run.scene = [&](float x, float y) { // that of the nearest one
+			const auto far = [&](const std::pair<Drawn, Way>& m) {
+				return std::hypot(x * static_cast<float>(size.w) - static_cast<float>(m.first.x + side / 2), y * static_cast<float>(size.h) - static_cast<float>(m.first.y + side / 2));
+			};
+			return std::min_element(moved.begin(), moved.end(), [&](const auto& a, const auto& b) { return far(a) < far(b); })->second;
+		};
+		const Frame newer = FrameOf(Scene(size, ten, Of(60, u)), now);
+		run.Look(FrameOf(Scene(size, ten, 0), was));
+		run.Look(newer);
+		CHECK(run.Counted().moved == kMovers.size() && run.Counted().still == 1);
+		auto all = moved;
+		all.push_back({bar, {}});
+		StandsBetween(run, newer, Scene(size, ten, Of(30, u)), all);
+	});
+}
+
+// Two that pass each other, at the ways of what stands behind them: beside each other a third of the way on, one on the other half way, changed about after that.
 PICTURE_TEST(TwoThatCross) {
 	EachKind([](Size size, bool ten, int u) {
-		const int side = Of(26, u), near = Of(160, u), far = Of(40, u);
+		const int side = Of(26, u), near = Of(280, u), far = Of(40, u);
 		Run       run(size, ten);
-		// near goes from 700 to 860, far from 800 to 840, in the same row: they have changed places. (What is behind each at its place now goes its way.)
-		run.scene = [&](float x, float) { return Way {static_cast<float>(x > 0.445f ? near : far), 0}; };
-		const Drawn a0 {Of(700, u), Of(500, u), side, side, Sign(side, 0)}, b0 {Of(780, u), Of(500, u), side, side, Sign(side, 1)};
+		// near goes from 600 to 880, far from 720 to 760, in the same row. (What is behind each at its place now goes its way.)
+		run.scene = [&](float x, float) { return Way {static_cast<float>(x > 0.434f ? near : far), 0}; };
+		const Drawn a0 {Of(600, u), Of(500, u), side, side, Sign(side, 0)}, b0 {Of(720, u), Of(500, u), side, side, Sign(side, 1)};
 		const Drawn a1 {a0.x + near, a0.y, side, side, a0.shape}, b1 {b0.x + far, b0.y, side, side, b0.shape};
-		const Frame newer = FrameOf(Scene(size, ten, far), {a1, b1});
-		if (a1.x - b1.x < side + 4 * static_cast<int>(Hud::GridFor(size).cell)) return; // (joined into one there: it is as before)
+		const int   apart = side + 4 * static_cast<int>(Hud::GridFor(size).cell); // nearer, and they are one element
+		CHECK(b0.x - a0.x >= apart && a1.x - b1.x >= apart);
+		const Frame  newer = FrameOf(Scene(size, ten, far), {a1, b1});
+		const Pixels half  = Scene(size, ten, far / 2);
 		run.Look(FrameOf(Scene(size, ten, 0), {a0, b0}));
 		run.Look(newer);
 		CHECK(run.Counted().moved == 2);
-		const float   t   = 1.0f / 3; // where they do not cover each other
-		const Pixels gen = Scene(size, ten, far / 2), out = run.Put(gen, t);
-		for (const auto& [d, way]: {std::pair {a1, near}, std::pair {b1, far}}) {
-			const int shift = static_cast<int>(std::lround((1 - t) * static_cast<float>(way)));
-			int       right = 0, all = 0;
-			for (int ox = -1; ox <= 1; ox++) {
-				int n = 0;
-				all   = 0;
-				for (int y = 3; y < side - 3; y++) {
-					for (int x = 3; x < side - 3; x++, all++) n += out.At(d.x + x - shift + ox, d.y + y).g == newer.real.At(d.x + x, d.y + y).g;
-				}
-				right = std::max(right, n);
-			}
-			CHECK(right == all || std::abs(a1.x - near * 2 / 3 - (b1.x - far * 2 / 3)) < side + 2);
-		}
+		const Way a_way {static_cast<float>(near), 0}, b_way {static_cast<float>(far), 0};
+		StandsBetween(run, newer, half, {{a1, a_way}, {b1, b_way}}, std::array {1.0f / 3, 2.0f / 3});
+		StandsBetween(run, newer, half, {{b1, b_way}}, std::array {0.5f}); // the first of the picture lies above, and nothing of the other shows
+	});
+}
+
+// One of the frame before may be two of the newest: it is the one that is much nearer to the scene's way, and the other one stays; or none, if neither is.
+PICTURE_TEST(TwoThatClaimOne) {
+	EachKind([](Size size, bool ten, int u) {
+		const int side = Of(26, u), way = Of(160, u), off = Of(56, u), y = Of(500, u);
+		Run       run(size, ten);
+		run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
+		const auto   at   = [&](int left, int top) { return Drawn {left, top, side, side, Sign(side, 0)}; };
+		const Drawn  was  = at(Of(700, u), y);
+		const Pixels a = Scene(size, ten, 0), b = Scene(size, ten, way), half = Scene(size, ten, way / 2);
+		const Drawn  one = at(was.x + way, y), other = at(one.x + off, y);
+		const Frame  newer = FrameOf(b, {one, other});
+		run.Look(FrameOf(a, {was}), false);
+		run.Look(newer);
+		CHECK(run.Counted().moved == 1 && run.Counted().alike == 1);
+		StandsBetween(run, newer, half, {{one, {static_cast<float>(way), 0}}, {other, {}}});
+		run.Look(FrameOf(a, {was}), false);
+		run.Look(FrameOf(b, {at(was.x + way, y - off / 2), at(was.x + way, y + off / 2)}));
+		CHECK(run.Counted().moved == 0 && run.Counted().alike == 2);
+		AllAsBefore(run, half, "two that claim one alike");
 	});
 }
 
@@ -786,41 +858,47 @@ PICTURE_TEST(OneStepIsNoElement) {
 	}
 }
 
+// The picture's cells that `in` names, filled with a HUD's white.
+Frame CellsOf(const Pixels& scene, const std::function<bool(int x, int y)>& in) {
+	const Hud::Grid grid = Hud::GridFor(scene.size);
+	const int       cell = static_cast<int>(grid.cell);
+	Frame           f {scene, scene};
+	for (int y = 0; y < static_cast<int>(scene.size.h) / cell * cell; y++) {
+		for (int x = 0; x < static_cast<int>(scene.size.w) / cell * cell; x++) {
+			if (in(x / cell, y / cell)) f.real.Set(x, y, {scene.Top() * 9 / 10, scene.Top() * 9 / 10, scene.Top() * 9 / 10});
+		}
+	}
+	return f;
+}
+// A line that winds inwards, 1 cell wide with 3 between its turns (the cells are widened by one on each side).
+std::vector<uint8_t> Spiral(int w, int h) {
+	std::vector<uint8_t> cells(static_cast<size_t>(w) * static_cast<size_t>(h));
+	int                  x = 0, y = 0, dx = 1, dy = 0, left = 0, top = 0, right = w - 1, bottom = h - 1;
+	while (left <= right && top <= bottom) {
+		cells[static_cast<size_t>(y * w + x)] = 1;
+		if (x + dx > right || x + dx < left || y + dy > bottom || y + dy < top) {
+			if (dx == 1) top += 4;
+			if (dy == 1) right -= 4;
+			if (dx == -1) bottom -= 4;
+			if (dy == -1) left += 4;
+			const int n = dx;
+			dx          = -dy;
+			dy          = n;
+		}
+		if (x + dx > right || x + dx < left || y + dy > bottom || y + dy < top) break;
+		x += dx;
+		y += dy;
+	}
+	return cells;
+}
+
 // Shapes whose cells are joined over the longest ways: each is one element, found within the bounds.
 PICTURE_TEST(LongShapesAreOneElement) {
 	for (const Size size: {Size {1920, 1080}, Size {3840, 2160}}) {
-		const int  cell = static_cast<int>(Hud::GridFor(size).cell), w = static_cast<int>(size.w) / cell, h = static_cast<int>(size.h) / cell;
-		Run        run(size, true);
-		const Pixels scene = Scene(size, true, 0);
-		const auto cells    = [&](const std::function<bool(int x, int y)>& in) {
-            Frame f {scene, scene};
-            for (int y = 0; y < h * cell; y++) {
-				for (int x = 0; x < w * cell; x++) {
-					if (in(x / cell, y / cell)) f.real.Set(x, y, {900, 900, 900});
-				}
-			}
-            return f;
-		};
-		// A line that winds inwards, 1 cell wide with 3 between its turns (the cells are widened by one on each side).
-		std::vector<uint8_t> spiral(static_cast<size_t>(w) * static_cast<size_t>(h));
-		{
-			int x = 0, y = 0, dx = 1, dy = 0, left = 0, top = 0, right = w - 1, bottom = h - 1;
-			while (left <= right && top <= bottom) {
-				spiral[static_cast<size_t>(y * w + x)] = 1;
-				if (x + dx > right || x + dx < left || y + dy > bottom || y + dy < top) {
-					if (dx == 1) top += 4;
-					if (dy == 1) right -= 4;
-					if (dx == -1) bottom -= 4;
-					if (dy == -1) left += 4;
-					const int n = dx;
-					dx          = -dy;
-					dy          = n;
-				}
-				if (x + dx > right || x + dx < left || y + dy > bottom || y + dy < top) break;
-				x += dx;
-				y += dy;
-			}
-		}
+		const int    cell = static_cast<int>(Hud::GridFor(size).cell), w = static_cast<int>(size.w) / cell, h = static_cast<int>(size.h) / cell;
+		Run          run(size, true);
+		const Pixels scene  = Scene(size, true, 0);
+		const auto   spiral = Spiral(w, h);
 		const std::pair<const char*, std::function<bool(int, int)>> shapes[] {
 		    {"spiral", [&](int x, int y) { return spiral[static_cast<size_t>(y * w + x)] != 0; }},
 		    {"comb, its back below", [&](int x, int y) { return x % 4 == 0 || y == h - 1; }},
@@ -829,14 +907,36 @@ PICTURE_TEST(LongShapesAreOneElement) {
 		    {"everything", [](int, int) { return true; }},
 		};
 		for (const auto& [name, in]: shapes) {
-			run.Look(cells(in), false);
-			run.Look(cells(in));
+			run.Look(CellsOf(scene, in), false);
+			run.Look(CellsOf(scene, in));
 			const auto c = run.Counted();
 			if (c.still != 1 || c.left != 0) std::fprintf(stderr, "%s at %ux%u: %s\n", name, size.w, size.h, Hud::Text(c, {}).c_str());
 			CHECK(c.still == 1 && c.left == 0 && c.moved == 0);
 			AllAsBefore(run, scene, name);
 		}
 	}
+}
+
+// A search that comes to its bound (made small here): the pair is left as before, to the bit, and so is the next one, which has nothing to be held against.
+PICTURE_TEST(BoundOfASearchIsAsBefore) {
+	EachKind([](Size size, bool ten, int u) {
+		const int    cell = static_cast<int>(Hud::GridFor(size).cell), w = static_cast<int>(size.w) / cell, h = static_cast<int>(size.h) / cell, side = Of(26, u), way = Of(60, u);
+		const auto   spiral = Spiral(w, h);
+		const Pixels a = Scene(size, ten, 0), b = Scene(size, ten, way), half = Scene(size, ten, way / 2);
+		const Frame  winding = CellsOf(b, [&](int x, int y) { return spiral[static_cast<size_t>(y * w + x)] != 0; });
+		for (const uint32_t steps: {1u, 2u}) {
+			const FewSteps few(steps);
+			Run            run(size, ten);
+			run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
+			run.Look(FrameOf(a, {{Of(700, u), Of(500, u), side, side, Sign(side, 0)}}));
+			run.Look(winding);
+			CHECK(run.Counted().left == 1 && run.Counted().moved == 0);
+			AllAsBefore(run, half, "a search that came to its bound");
+			run.Look(FrameOf(a, {{Of(700, u), Of(500, u), side, side, Sign(side, 0)}}));
+			CHECK(run.Counted().moved == 0);
+			AllAsBefore(run, half, "the frame after it");
+		}
+	});
 }
 
 // Many blobs at random: as many elements as a plain search finds.
@@ -956,6 +1056,7 @@ PICTURE_TEST(TimeOfEachPart) {
 		run.Look(FrameOf(Scene(kSize, true, 0), was));
 		run.Look(FrameOf(Scene(kSize, true, 200), now));
 		std::printf("%zu elements drawn: %s\n", now.size(), Hud::Text(run.Counted(), {}).c_str());
+		CHECK(run.Counted().moved == (full ? Hud::kMoving : 3u));
 		std::array<std::vector<double>, 4> ms;
 		auto                               constants = run.Constants();
 		for (int i = 0; i < times; i++) {

@@ -85,7 +85,7 @@ void main() {
 		over = Weight(q);
 		if (over > 0.0) moved = texelFetch(u_real, q, 0);
 	}
-	const bool moves = own != kNone && element[pc.turn * kElements + own].slot != kNone;
+	const bool moves = own < kElements && element[pc.turn * kElements + own].slot != kNone;
 	if ((label & kPasted) != 0 && !moves) still = Weight(p);
 	if (over <= 0.0 && still <= 0.0) return;
 	vec4 c = imageLoad(u_out, p);
