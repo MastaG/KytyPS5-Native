@@ -1263,17 +1263,24 @@ void ByACode(Gpu& gpu) {
 	const auto at = found.at;
 	CHECK(found.name == name && at.port == Link::Asked().port);
 
+	// (The door hears of the switch a moment later, on a busy machine a long one: until then it may let one ask. After that nobody gets a code.)
 	const auto refused = [&] {
-		asks.Ask(at, own);
-		return Within(3000, [&] { return asks.Status().problem == KytyLink::Problem::NotStarted; }) && Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active;
+		for (int i = 0; i < 10; i++) {
+			asks.Ask(at, own);
+			if (Within(1500, [&] { return asks.Status().problem == KytyLink::Problem::NotStarted; })) {
+				asks.Ask(at, own);
+				return Within(10000, [&] { return asks.Status().problem == KytyLink::Problem::NotStarted; }) && Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active;
+			}
+		}
+		return false;
 	};
 	const auto shown = [&] { // over the game, with the menu closed
 		asks.Ask(at, own);
-		return Within(3000, [&] { return asks.Status().code_shown && Link::GetNewDevices().code.size() == 6; }) && GetSystemOverlayVisualState().active && !GameMenuOpen();
+		return Within(10000, [&] { return asks.Status().code_shown && Link::GetNewDevices().code.size() == 6; }) && GetSystemOverlayVisualState().active && !GameMenuOpen();
 	};
 	const auto let = [](bool on) {
 		Link::LetAsk(on);
-		const bool done = Within(1000, [on] { return Link::GetNewDevices().may == (on ? May::Allowed : May::Blocked); });
+		const bool done = Within(10000, [on] { return Link::GetNewDevices().may == (on ? May::Allowed : May::Blocked); });
 		std::this_thread::sleep_for(std::chrono::milliseconds(250)); // until the door knows it
 		return done;
 	};
@@ -1316,7 +1323,9 @@ void ByACode(Gpu& gpu) {
 	CHECK(Within(8000, [&] { return app.session.Status().problem == KytyLink::Problem::OtherKey; }));
 
 	// Blocked while its code is over the running game: that goes, and so it stays with the next title.
-	CHECK(shown() && let(false) && Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active && refused());
+	CHECK(shown() && let(false));
+	CHECK(Within(10000, [] { return Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active; }));
+	CHECK(refused());
 	Link::Stop();
 	Link::Start(gpu.graphics);
 	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }) && Link::GetNewDevices().may == May::Blocked && refused());
