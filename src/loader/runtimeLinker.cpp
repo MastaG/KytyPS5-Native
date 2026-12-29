@@ -948,8 +948,8 @@ bool TestModuleRelocationUsesWritableHostMapping() {
 	if (base == 0) {
 		return false;
 	}
-	Libs::LibKernel::Memory::SetProgramMemoryProtection(base, page_size,
-	                                                    Common::VirtualMemory::Mode::Read);
+	EXIT_IF(!Libs::LibKernel::Memory::SetProgramMemoryProtection(base, page_size,
+	                                                             Common::VirtualMemory::Mode::Read));
 
 	Libs::LibKernel::Memory::VirtualQueryInfo before {};
 	Libs::LibKernel::Memory::VirtualQueryInfo after {};
@@ -2730,8 +2730,8 @@ void RuntimeLinker::LoadProgramToMemory(Program* program) {
 			}
 
 			if (!skip_protect) {
-				Libs::LibKernel::Memory::SetProgramMemoryProtection(segment_addr,
-				                                                    segment_memory_size, mode);
+				EXIT_IF(!Libs::LibKernel::Memory::SetProgramMemoryProtection(segment_addr,
+				                                                             segment_memory_size, mode));
 
 				if (Common::VirtualMemory::IsExecute(mode)) {
 					Common::VirtualMemory::FlushInstructionCache(segment_addr, segment_memory_size);
