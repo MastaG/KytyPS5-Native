@@ -39,7 +39,7 @@ public:
 	explicit TitleRun(Places places): m_places(std::move(places)) {}
 
 	// TitlesHere's
-	KytyLink::RunAnswer                                Start(const ListedTitle& title, KytyLink::PlayOn on, KytyLink::LibraryText& text);
+	KytyLink::RunAnswer                                Start(const ListedTitle& title, KytyLink::PlayOn on, const KytyLink::TitleId& before, KytyLink::LibraryText& text);
 	std::optional<KytyLink::TitlesHere::Ended>         HasEnded(const KytyLink::TitleId& title, uint64_t now_us);
 	void                                               EndFromOutside(const KytyLink::TitleId& title, int process, uint64_t now_us);
 

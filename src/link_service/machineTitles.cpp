@@ -90,10 +90,10 @@ ArtLack MachineTitles::Art(const KytyLink::TitleId& title, KytyLink::ArtKind kin
 	return lack;
 }
 
-RunAnswer MachineTitles::Start(const KytyLink::TitleId& title, KytyLink::PlayOn on, KytyLink::LibraryText& text) {
+RunAnswer MachineTitles::Start(const KytyLink::TitleId& title, KytyLink::PlayOn on, const KytyLink::TitleId& before, KytyLink::LibraryText& text) {
 	(void)Look();
 	const auto* one = Find(title);
-	return one != nullptr ? m_run.Start(*one, on, text) : RunAnswer::NotListed;
+	return one != nullptr ? m_run.Start(*one, on, before, text) : RunAnswer::NotListed;
 }
 
 std::optional<KytyLink::TitlesHere::Ended> MachineTitles::HasEnded(const KytyLink::TitleId& title) {

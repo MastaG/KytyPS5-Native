@@ -1463,7 +1463,7 @@ public:
 	uint64_t             Revision() override { return 1; }
 	bool                 Titles(std::vector<KytyLink::TitleFacts>& titles) override { titles.clear(); return true; }
 	KytyLink::ArtLack    Art(const KytyLink::TitleId&, KytyLink::ArtKind, KytyLink::ArtSize, bool, bool, ArtCopy&) override { return KytyLink::ArtLack::NoArt; }
-	KytyLink::RunAnswer  Start(const KytyLink::TitleId&, KytyLink::PlayOn, KytyLink::LibraryText&) override { return KytyLink::RunAnswer::Failed; }
+	KytyLink::RunAnswer  Start(const KytyLink::TitleId&, KytyLink::PlayOn, const KytyLink::TitleId&, KytyLink::LibraryText&) override { return KytyLink::RunAnswer::Failed; }
 	std::optional<Ended> HasEnded(const KytyLink::TitleId&) override { return Ended {}; }
 	void                 EndFromOutside(const KytyLink::TitleId&, int) override {}
 	bool                 MayStart(const KytyLink::PublicKey&) override { return true; }

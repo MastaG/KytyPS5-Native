@@ -29,7 +29,7 @@ public:
 	uint64_t             Revision() override;
 	bool                 Titles(std::vector<KytyLink::TitleFacts>& titles) override;
 	KytyLink::ArtLack    Art(const KytyLink::TitleId& title, KytyLink::ArtKind kind, KytyLink::ArtSize size, bool jpeg, bool title_runs, ArtCopy& copy) override;
-	KytyLink::RunAnswer  Start(const KytyLink::TitleId& title, KytyLink::PlayOn on, KytyLink::LibraryText& text) override;
+	KytyLink::RunAnswer  Start(const KytyLink::TitleId& title, KytyLink::PlayOn on, const KytyLink::TitleId& before, KytyLink::LibraryText& text) override;
 	std::optional<Ended> HasEnded(const KytyLink::TitleId& title) override;
 	void                 EndFromOutside(const KytyLink::TitleId& title, int process) override;
 	bool                 MayStart(const KytyLink::PublicKey& device) override { return m_settings.may_start(device); }

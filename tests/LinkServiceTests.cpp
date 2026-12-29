@@ -499,7 +499,7 @@ std::string Machine::g_path;
 
 RunAnswer Start(TitleRun& run, const ListedTitle& title, PlayOn on = PlayOn::AsSet) {
 	KytyLink::LibraryText text;
-	return run.Start(title, on, text);
+	return run.Start(title, on, {}, text);
 }
 std::optional<KytyLink::TitlesHere::Ended> EndedSoon(TitleRun& run, const char* id, int ms = 3000) {
 	std::optional<KytyLink::TitlesHere::Ended> how;
@@ -522,7 +522,10 @@ void WithoutSteam() {
 	CHECK(!fs::exists(m.runtime / "kytyps5-next-start") && !run.HasEnded(title.id, NowUs()));
 	// While it runs nothing else starts, nor the same once more.
 	KytyLink::LibraryText text;
-	CHECK(run.Start(title, PlayOn::AsSet, text) == RunAnswer::Failed && std::string_view(text.data()) == "Another game runs" && Count(m.Said(), "systemd-run") == 1);
+	CHECK(run.Start(title, PlayOn::AsSet, Id("MADE00002"), text) == RunAnswer::Failed && std::string_view(text.data()) == "Another game runs" && Count(m.Said(), "systemd-run") == 1);
+	// But when this one has just said to the service that it ends, a start in its place waits until the program is gone.
+	CHECK(run.Start(title, PlayOn::AsSet, title.id, text) == RunAnswer::NotYet && Count(m.Said(), "systemd-run") == 1 && fs::exists(m.runtime / "kytyps5-next-start"));
+	fs::remove(m.runtime / "kytyps5-next-start");
 
 	// The player leaves it.
 	Put(m.at / "ends", "0");
@@ -578,7 +581,7 @@ void WithoutSteam() {
 	CHECK(Start(run, title) == RunAnswer::NoScreen);
 	Put(m.at / "screens/X0", "");
 	Put(m.at / "no-systemd", "");
-	CHECK(run.Start(title, PlayOn::InHeadset, text) == RunAnswer::Failed && std::string_view(text.data()) == "Cannot be started" && !fs::exists(m.runtime / "kytyps5-next-start"));
+	CHECK(run.Start(title, PlayOn::InHeadset, {}, text) == RunAnswer::Failed && std::string_view(text.data()) == "Cannot be started" && !fs::exists(m.runtime / "kytyps5-next-start"));
 }
 
 void WithSteam() {

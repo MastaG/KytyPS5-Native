@@ -163,14 +163,14 @@ void TitleRun::SayNext(const std::string& title, const char* word) const {
 	fs::rename(made, file, ignored);
 }
 
-RunAnswer TitleRun::Start(const ListedTitle& title, KytyLink::PlayOn on, KytyLink::LibraryText& text) {
+RunAnswer TitleRun::Start(const ListedTitle& title, KytyLink::PlayOn on, const KytyLink::TitleId& before, KytyLink::LibraryText& text) {
 	const std::string id = title.id.data();
 	std::error_code   error;
 	if (!fs::exists(title.path, error)) {
 		return RunAnswer::NoFiles;
 	}
 	if (const auto now = Now()) {
-		if (!now->ended) {
+		if (!now->ended && now->title != before.data()) { // (else it has said its last word to the service, and the script does not know it yet)
 			Say(text, "Another game runs");
 			return RunAnswer::Failed;
 		}
