@@ -5,6 +5,7 @@
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/busyTime.h"
 #include "graphics/native_gpu/gpuTurns.h"
+#include "graphics/picture/control/makoSwitches.h"
 #include "profileCounts.h"
 #include "graphics/native_gpu/frameLedgerStamp.h"
 #include "graphics/native_gpu/frameLedgerWriters.h"
@@ -2309,6 +2310,7 @@ public:
 	std::atomic<uint64_t>  m_after_flushes {0}; // and GL2 flushes asked for
 	const char* m_pt_take_why = "";
 	uint32_t    m_pt_state_logged = 0; // PassthroughTake's state refusals logged (4 at most)
+	bool        m_pt_behind_gate  = false; // ... (BufferResult::behind_gate)
 	bool        m_pt_dma_unsynced = false; // the layout PassthroughTake took last (BufferResult::dma_unsynced)
 	bool PassthroughTake(std::span<const uint32_t> guest, const uint32_t* stop, std::vector<uint32_t>* stream,
 	                     std::vector<SourcePiece>* sources, bool later = false) {
@@ -2351,6 +2353,7 @@ public:
 			return false;
 		}
 		m_pt_dma_unsynced = m_scan_shadow.TakenDmaUnsynced();
+		m_pt_behind_gate  = m_scan_shadow.TakenBehindGate();
 		if (GpuWordsOn() && m_gpu_words_asked) {
 			// A graphics buffer's releases are what a compute buffer's wait is released by, as often as the other way round.
 			NoteGpuWordsLocked(m_scan_shadow.TakenGpuWrites(), m_pt_spans);
@@ -2386,7 +2389,9 @@ public:
 		std::lock_guard<std::mutex> lock(m_mutex);
 		m_pt_pending = false;
 	}
-	// A held segment of a passthrough buffer, about to go to its ring now that its gate has opened (superkeka's
+	// Whether a stretch behind a gate changed before (CheckGateSpans): no part begins behind one any more.
+	[[nodiscard]] bool GateSpansChange() const { return m_pt_gate_refuse.load(std::memory_order_acquire); }
+	// A held segment of a passthrough buffer (or a part behind its gate), about to go to its ring now that its gate has opened (superkeka's
 	// CheckGateSpans): the stretches of the title's memory it calls are hashed again (Pm4Segment::span_checks). A changed
 	// one is not run: its calls in `ib` become NOPs, and from then on a buffer with spans behind a gate is refused. True: calls
 	// were taken out, their work is lost.
@@ -2641,7 +2646,7 @@ public:
 		}
 	}
 
-	void ScanShadowNote(std::span<const uint32_t> buf, bool acb, bool agr, std::function<bool()> part = {}, std::function<bool()> turn = {}) {
+	void ScanShadowNote(std::span<const uint32_t> buf, bool acb, bool agr, std::function<bool()> part = {}, std::function<bool()> turn = {}, bool turn_gated = false) {
 		// KYTY_NATIVE_GPU_KEEP_RANGES (live; on, 0 turns it off): look-ups of guest addresses keep their last ranges until a mapping changes (GpuMappingIndex::Lookup,
 		// ScanViews), and finished GPU writes are dropped once a frame instead of at nearly every scan. 2: each kept range is compared with a fresh one.
 		static const Common::Live::Int keep_ranges("KYTY_NATIVE_GPU_KEEP_RANGES", 1);
@@ -2721,7 +2726,7 @@ public:
 		const uint64_t dip_cpu0 = dips ? Common::DipRecorder::CpuNow() : 0;
 		m_scan_shadow.Scan(buf, acb, agr, read, acb ? 0u : reinterpret_cast<uint64_t>(t_scan_shadow_stop),
 		                   [this](uint64_t a) { return m_gem != nullptr && m_gem->IsGpuMapped(a); }, view, hook ? &hook : nullptr,
-		                   std::move(part), watch, std::move(turn));
+		                   std::move(part), watch, std::move(turn), turn_gated && !GateSpansChange());
 		if (dips) {
 			Common::DipRecorder::Add(Common::DipRecorder::Kind::Scan, dip0, buf.size(), acb ? 1 : 0, Common::DipRecorder::CpuNow() - dip_cpu0);
 		}
@@ -3076,6 +3081,7 @@ public:
 			}
 			tr.SetDirectSpans(std::move(m_pt_spans), std::move(m_pt_writes), std::move(m_pt_waits), std::move(m_pt_regs));
 			tr.SetDirectDmaUnsynced(m_pt_dma_unsynced);
+			tr.SetDirectBehindGate(m_pt_behind_gate);
 			if (Picture::LedgerOn()) {
 				Picture::TheFlipLedger().RunsAsWritten();
 			}
@@ -11784,6 +11790,7 @@ private:
 		bool                  cp_own = false; // CP shadowing: translated with shadow preambles (Pm4TranslateResult::cp_shadow)
 		std::vector<uint32_t> cp_resume;      // and, a streamed chunk's first piece, its resume
 		double                avail = 0.0;    // Job::avail of its buffer (the freeze bench)
+		bool                  ends_job = false; // KYTY_FRAMEGEN_GPU_TURNS_HELD: the job that takes it ends behind it (Pump)
 	};
 	struct Entry {
 		uint64_t              seq;
@@ -12629,6 +12636,41 @@ private:
 		static const Common::Live::Int parts("KYTY_FRAMEGEN_GPU_TURNS", 16);
 		return NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off ? static_cast<uint32_t>(std::clamp(parts.Get(), 0, 64)) : 0u;
 	}
+	// KYTY_FRAMEGEN_GPU_TURNS_HELD (live; 1: with every generator, 0: never; else only with MAKO FG's own program): also what waits behind a piece held on the
+	// CPU, what is behind a gate, and the buffers that the translator takes in chunks. With an upscaler of HLX's the title's frame is held until the upscaled
+	// picture of the last one is there, and went to the ring as one job then. The generators of Kyty's own process have made their picture by that time,
+	// and lose nearly a frame a second by such cuts; the program's comes later, and its copy waited for all of that job. The parts wait in the queue as ever; where one
+	// ends the job is noted at its last piece, and Pump ends it there.
+	static bool TurnsHeldOn() {
+		static const Common::Live::Int on("KYTY_FRAMEGEN_GPU_TURNS_HELD", -1);
+		const int v = on.Get();
+		return v == 0 || v == 1 ? v == 1 : Picture::Control::IsMako(NativeUpscaler::FrameGen()) && !Picture::Control::Mako::LocalSelected();
+	}
+	static bool AnyHeld(const std::deque<Piece>& queue) {
+		return std::any_of(queue.begin(), queue.end(), [](const Piece& p) { return p.seg.held; });
+	}
+	// What is in the batches goes to the GPU now, and an open stream ends with it: what follows is another job.
+	void EndJobHere() {
+		m_pump_cut = m_pump_cut || Shadow::Instance().StreamActive();
+		Shadow::Instance().StreamFinal();
+		Shadow::Instance().FlushBatch();
+		m_batch++;
+		m_last_cs.store(Shadow::Instance().TakeLastSeq(), std::memory_order_release);
+		g_stream_slices.fetch_add(1, std::memory_order_relaxed);
+	}
+	// The parts of a buffer that the translator takes in chunks (TranslateChunks): every chunk can be the last of a job, as its registers are whole or loaded.
+	// Its work is counted as the stream slices count it. False: nothing to do, or it is noted for Pump.
+	bool ChunkEndsJob(std::deque<Piece>& queue, uint32_t work) {
+		if (!TurnsHeldOn() || !m_flip_ahead.empty() || !Shadow::Instance().CpShadowLoadActive() ||
+		    !m_chunk_turns.Edge(TurnsWanted(), g_title_flips.load(std::memory_order_relaxed), work)) {
+			return false;
+		}
+		const JobEnd end       = WhereJobEnds(true, AnyHeld(queue), Shadow::Instance().StreamActive());
+		queue.back().ends_job = end == JobEnd::Piece;
+		return end == JobEnd::Stream;
+	}
+	bool     m_pump_cut = false; // EndJobHere ended an open stream: the chunks that follow in a buffer begin another
+	GpuTurns m_chunk_turns; // (a count of its own: its unit is another. A frame that goes both ways has up to twice as many parts)
 	GpuTurns m_turns;
 	bool     m_turn_due = false; // the part that the scan hands over now is to be the last of its chain
 	static bool FrameStreamOn() {
@@ -12875,9 +12917,15 @@ private:
 					break;
 				}
 				TranslateComputeAhead(job.queue);
-				if (std::exchange(m_turn_due, false) && m_flip_ahead.empty() && Shadow::Instance().CpShadowLoadActive() && Shadow::Instance().StreamActive()) {
-					Shadow::Instance().StreamFinal();
-					g_stream_slices.fetch_add(1, std::memory_order_relaxed);
+				if (std::exchange(m_turn_due, false) && m_flip_ahead.empty() && Shadow::Instance().CpShadowLoadActive()) {
+					switch (WhereJobEnds(TurnsHeldOn(), AnyHeld(queue), Shadow::Instance().StreamActive())) {
+						case JobEnd::No: break;
+						case JobEnd::Piece: queue.back().ends_job = true; break;
+						case JobEnd::Stream:
+							Shadow::Instance().StreamFinal();
+							g_stream_slices.fetch_add(1, std::memory_order_relaxed);
+							break;
+					}
 				}
 				PumpAndFlush(); // this part runs while the next is scanned
 				if (!Shadow::Instance().StreamActive()) {
@@ -13070,8 +13118,7 @@ private:
 				g_pt_parts_jobs.fetch_add(1, std::memory_order_relaxed);
 				m_turn_due = false; // (one that no part came of, as the buffer ended there)
 				turn = [&queue, this] {
-					m_turn_due = m_turns.Edge(TurnsWanted(), g_title_flips.load(std::memory_order_relaxed)) &&
-					             std::none_of(queue.begin(), queue.end(), [](const Piece& p) { return p.seg.held; });
+					m_turn_due = m_turns.Edge(TurnsWanted(), g_title_flips.load(std::memory_order_relaxed)) && (TurnsHeldOn() || !AnyHeld(queue));
 					return m_turn_due;
 				};
 				part = [&queue] {
@@ -13086,7 +13133,7 @@ private:
 					return dry;
 				};
 			}
-			Shadow::Instance().ScanShadowNote(whole, false, agr, std::move(part), std::move(turn));
+			Shadow::Instance().ScanShadowNote(whole, false, agr, std::move(part), std::move(turn), pt_parts && TurnsHeldOn());
 			t_scan_shadow_done = Shadow::ScanShadowOn();
 		}
 		std::string               why;
@@ -13284,9 +13331,11 @@ private:
 		double   slice_t0   = NowSecShadow();
 		uint64_t yield_seen = g_gfx_yield_seq.load(std::memory_order_acquire);
 		bool     slice_head = false; // this chunk heads the chain such a slice began: it gets its preamble
+		m_pump_cut = false;
 		for (size_t c = 0; c < chunks.size(); c++) {
 			const bool cut = std::exchange(m_chain_cut, false) && stream;
-			if (c > 0 && (sliced || slice || cut) && !Shadow::Instance().StreamActive() && queue.empty()) {
+			if (c > 0 && (sliced || slice || cut || (m_pump_cut && stream)) && !Shadow::Instance().StreamActive() && queue.empty()) {
+				m_pump_cut = false;
 				// The previous chunk ended a slice (StreamFinal): the rest of the DCB streams in a new chain, or the last
 				// chunk goes as a CS of its own when the DCB's chain is not kept open.
 				if (c + 1 < chunks.size() || keep_open) {
@@ -13351,10 +13400,12 @@ private:
 			if (compare_this) {
 				dump("chunkcmp_" + std::to_string(c) + ".bin", r.ib);
 			}
+			const uint32_t chunk_work = r.stats.draws + 4u * r.stats.dispatches;
 			slice_dw += ce - cb;
-			slice_work += r.stats.draws + 4u * r.stats.dispatches;
+			slice_work += chunk_work;
 			done->tail.insert(done->tail.end(), r.cpu_tail.begin(), r.cpu_tail.end());
 			PushPieces(r, c + 1 == chunks.size() ? done : nullptr, queue);
+			const bool turn = stream && ChunkEndsJob(queue, chunk_work);
 			if (c + 1 < chunks.size()) {
 				// Stream slices: the chain ends after this chunk (StreamFinal: the flush below ends it cleanly) once the slice
 				// is full or a present asked for the ring. This branch's switches first (not while a flip's release waits
@@ -13377,6 +13428,9 @@ private:
 					                        (m_slice_work != 0 && slice_work >= m_slice_work) ||
 					                        (m_slice_ms > 0.0 && (NowSecShadow() - slice_t0) * 1e3 >= m_slice_ms);
 					end_slice = yield_now || slice_full;
+				}
+				if (turn && !end_slice) {
+					end_slice = sliced = true;
 				}
 				if (end_slice) {
 					Shadow::Instance().StreamFinal();
@@ -13653,9 +13707,13 @@ private:
 					if (pieces.front().seg.held) {
 						TraceLabel(how == Release::Native ? 'G' : 'M', queue, pieces.front().seg.wait.addr, pieces.front().seg.wait.ref);
 					}
+					const bool ends_job = pieces.front().ends_job;
 					Emit(queue, pieces.front(), how);
 					pieces.pop_front();
 					progress = true;
+					if (ends_job && m_flip_ahead.empty()) {
+						EndJobHere();
+					}
 				}
 			}
 		}
@@ -13778,10 +13836,10 @@ private:
 	}
 
 	void Emit(uint32_t queue, Piece& p, Release how) {
+		if (!p.seg.span_checks.empty() && Shadow::Instance().CheckGateSpans(p.ib, p.seg)) { // (held, or behind the gate that has just opened)
+			Shadow::Instance().OnLeftOut(queue == kGuestAgrQueue ? 2 : IsGuestComputeQueue(queue) ? 1 : 0);
+		}
 		if (p.seg.held) {
-			if (!p.seg.span_checks.empty() && Shadow::Instance().CheckGateSpans(p.ib, p.seg)) {
-				Shadow::Instance().OnLeftOut(queue == kGuestAgrQueue ? 2 : IsGuestComputeQueue(queue) ? 1 : 0);
-			}
 			m_held--;
 			if (how == Release::Native) {
 				NopOut(p.ib, p.seg.barrier_dw, p.seg.barrier_len); // the write ahead in the ring satisfies the wait

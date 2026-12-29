@@ -517,6 +517,21 @@ if(LINUX)
 		add_dependencies(kyty_tests menu_headset_tests)
 	endif()
 
+	# What the menu writes for the next start: the real gameMenu.cpp with the real rules of its rows, linked in the same way.
+	add_executable(menu_choices_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MenuChoicesTests.cpp" ${kyty_image_options_src}
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/cadenceSwitches.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/makoSwitches.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/switches.cpp")
+	target_include_directories(menu_choices_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")
+	target_compile_definitions(menu_choices_tests PRIVATE KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
+	target_compile_options(menu_choices_tests PRIVATE -fno-pie)
+	target_link_options(menu_choices_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)
+	target_link_libraries(menu_choices_tests PRIVATE common imgui fmt::fmt Vulkan::Headers SDL3::SDL3-static nlohmann_json::nlohmann_json Threads::Threads)
+	if(BUILD_TESTING)
+		add_test(NAME menu_choices COMMAND $<TARGET_FILE:menu_choices_tests>)
+		add_dependencies(kyty_tests menu_choices_tests)
+	endif()
+
 	# The title's headset and its sources: the real headset.cpp and openxrHeadset.cpp with OpenXR's loader, linked in the same way.
 	add_library(headset_made_up_runtime SHARED EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HeadsetMadeUpRuntime.cpp")
 	set_target_properties(headset_made_up_runtime PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/headset")

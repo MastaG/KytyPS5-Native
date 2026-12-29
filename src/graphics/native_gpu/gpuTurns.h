@@ -11,17 +11,17 @@ namespace Libs::Graphics::NativeGpu {
 // flips, and these can come in clumps: so it is a mean, and a frame begins anywhere in the work.
 class GpuTurns {
 public:
-	// Called at every edge; `flips`: the title's flips so far. True: cut here, for about `parts` parts a frame, of as many edges each. Below 2 parts, or before
-	// the first frame is over: never.
-	bool Edge(uint32_t parts, uint32_t flips) {
+	// Called at every edge; `flips`: the title's flips so far; `work`: how much lies between this edge and the one before, in any unit (1: every edge counts the
+	// same). True: cut here, for about `parts` parts a frame, of as much work each. Below 2 parts, or before the first frame is over: never.
+	bool Edge(uint32_t parts, uint32_t flips, uint32_t work = 1) {
 		if (const uint32_t n = flips - std::exchange(flips_, flips); n != 0) {
-			const float a_frame = static_cast<float>(edges_) / static_cast<float>(n);
+			const float a_frame = static_cast<float>(work_) / static_cast<float>(n);
 			if (known_ == Known::Frame) mean_ = mean_ == 0 ? a_frame : mean_ + (a_frame - mean_) / 8;
 			known_ = known_ == Known::Nothing ? Known::Flip : Known::Frame; // (it began in the middle of a frame: what was up to the first flip is not a whole one)
-			edges_ = 0;
+			work_ = 0;
 		}
-		edges_++;
-		since_++;
+		work_ += work;
+		since_ += work;
 		if (parts < 2 || mean_ == 0 || static_cast<float>(since_) < mean_ / static_cast<float>(parts)) return false;
 		since_ = 0;
 		return true;
@@ -31,9 +31,21 @@ private:
 	enum class Known : uint8_t { Nothing, Flip, Frame };
 
 	Known    known_ = Known::Nothing;
-	uint32_t edges_ = 0, since_ = 0; // since the last flip; since the last cut
+	uint32_t work_ = 0, since_ = 0; // since the last flip; since the last cut
 	uint32_t flips_ = 0;
-	float    mean_  = 0;     // edges a frame
+	float    mean_  = 0;     // work a frame
 };
+
+// How a job ends behind the part that was just queued.
+enum class JobEnd : uint8_t {
+	No,     // not here
+	Stream, // the open stream ends with it: it goes out now
+	Piece,  // its last piece takes the note along, for whoever puts it out: it waits in the queue, behind a piece held on the CPU or being one
+};
+// `behind_held`: a job may end at a piece that waits (KYTY_FRAMEGEN_GPU_TURNS_HELD). Without it a held piece changes nothing, as before there was a note.
+constexpr JobEnd WhereJobEnds(bool behind_held, bool any_held, bool stream_open) {
+	if (behind_held && any_held) return JobEnd::Piece;
+	return stream_open ? JobEnd::Stream : JobEnd::No;
+}
 
 } // namespace Libs::Graphics::NativeGpu

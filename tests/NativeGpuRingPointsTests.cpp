@@ -106,6 +106,12 @@ int main() {
 		busy.End(22);
 		Check(busy.Total(30) == 5, "and again");
 	}
+	{ // where a job ends: a piece that waits keeps the note only where that is allowed; without, it is as if there were no such piece
+		using namespace Libs::Graphics::NativeGpu;
+		Check(WhereJobEnds(true, true, true) == JobEnd::Piece && WhereJobEnds(true, true, false) == JobEnd::Piece, "behind a held piece: noted at the piece");
+		Check(WhereJobEnds(true, false, true) == JobEnd::Stream && WhereJobEnds(true, false, false) == JobEnd::No, "with none held: the stream ends, if one is open");
+		Check(WhereJobEnds(false, true, true) == JobEnd::Stream && WhereJobEnds(false, true, false) == JobEnd::No, "not allowed: a held piece changes nothing");
+	}
 	{ // a title's frame of 180 edges is cut into about eight parts, wherever its flips come; and never when it is not wanted
 		Libs::Graphics::NativeGpu::GpuTurns turns;
 		uint32_t                            flips = 5;
@@ -122,6 +128,15 @@ int main() {
 		cuts = 0;
 		for (int i = 0; i < 100; i++) cuts += work(8, 60) + work(8, 60) + work(8, 420); // (flips in a clump: the same work)
 		Check(cuts >= 2100 && cuts <= 2700, "also when the flips come unevenly");
+		{ // edges of unlike work: a cut comes after as much of it, not after as many edges
+			Libs::Graphics::NativeGpu::GpuTurns uneven;
+			uint32_t                            n = 0, heavy = 0;
+			for (uint32_t f = 0; f < 50; f++) {
+				for (int i = 0; i < 40; i++) n += uneven.Edge(8, f, 1) ? 1u : 0u;
+				for (int i = 0; i < 8; i++) heavy += uneven.Edge(8, f, 100) ? 1u : 0u;
+			}
+			Check(n <= 50 && heavy >= 150, "a frame's heavy part has most of the cuts"); // (two of its edges are as much as a part)
+		}
 		Check(work(0, 180) == 0 && work(1, 180) == 0, "a frame that is not to be cut is not");
 		flips += 3; // (work of four frames at once)
 		Check(work(8, 720) <= 40, "flips that come together count each");
