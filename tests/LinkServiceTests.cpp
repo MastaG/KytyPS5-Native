@@ -624,10 +624,12 @@ void WithSteam() {
 	Put(m.at / "steam-7", other.string());
 	CHECK(Within(8000, [&] { return Start(run, title) == RunAnswer::Accepted; }) && Within(5000, [&] { return m.Runs(); }));
 	Put(m.runtime / "kytyps5-next-start", "MADE00002 set " + std::to_string(time(nullptr)) + "\n"); // (as a second service would, for the test's sake)
+	Put(m.stub / "rm", "#!/bin/bash\n[[ $* != *kytyps5-next-start* ]] || sleep 0.5\nPATH=${PATH#*:} exec rm \"$@\"\n", 0755); // on a busy machine: what the script says last is still last
 	TitleRun second(m.Where());
 	CHECK(RunProgram({"systemd-run", "--", "steam", "steam://rungameid/7"}, 2000) == 0 && Within(5000, [&] { return fs::exists(m.share / "data/.ended-MADE00002"); }));
 	CHECK(TextIn(m.share / "data/.ended-MADE00002").find("why=not-started\ntext=Another game runs\n") != std::string::npos && m.Runs());
 	CHECK(!fs::exists(m.runtime / "kytyps5-next-start")); // it was for this start, and not for the next one, which may be the player's at the TV
+	fs::remove(m.stub / "rm");
 	const auto lost = EndedSoon(second, "MADE00002");
 	CHECK(lost && lost->why == RunEnd::NotStarted && std::string_view(lost->text.data()) == "Another game runs");
 	Put(m.at / "ends", "0");

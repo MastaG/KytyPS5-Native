@@ -332,9 +332,10 @@ if [ -z "${KYTYPS5_RESTARTS:-}" ] || [ ! -e /proc/self/fd/9 ]; then
 fi
 if ! flock -n 9; then
 	echo "== $(date) $GAME: another game is running" >> "$LOG"
-	[ "$(sed -n 's/^title=//p' "$SHARE/.running-title" 2>/dev/null)" = "$TITLE" ] || ended_by 1 not-started 'Another game runs'
 	next_says 0
 	next_is_over
+	# (last: whoever hears it may ask for this game again at once, and what is said of that start has to stay)
+	[ "$(sed -n 's/^title=//p' "$SHARE/.running-title" 2>/dev/null)" = "$TITLE" ] || ended_by 1 not-started 'Another game runs'
 	exit 1
 fi
 

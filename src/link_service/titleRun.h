@@ -14,7 +14,8 @@
 //
 //   <share>/.running-title     beside the script's lock: title=, pid= and began= (of the script), unit=, shell= (the parent of the emulator), state= runs or ended. It counts for as long as that
 //                              process is there. `ended`: the title has ended, and the script still shows how, plays a video or brings Steam back
-//   <share>/data/.ended-<id>   how the last run ended: status=, why=, text=. Gone while the title runs
+//   <share>/data/.ended-<id>   how the last run ended: status=, why=, text=. Gone while the title runs. The script says it after it has taken
+//                              kytyps5-next-start away, so that this is never the next start's
 //   <runtime>/kytyps5-next-start   from here: "<id> <word> <seconds since 1970>". `screen`, `headset`, `set` (as the player has set it): how this title is to be started, once and for
 //                                  three minutes. `waits`: a title waits, and the end screen gives way; said again each second, and good for ten. The script of that title
 //                                  takes it away, also when another one runs already
