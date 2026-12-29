@@ -50,6 +50,7 @@ public:
 	bool Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame& guides, bool follows) override;
 	bool GenerateAt(vk::CommandBuffer command, Frame& b, Frame& generated, float phase) override;
 	[[nodiscard]] bool InTwo() const override { return generator_->InTwo(); }
+	[[nodiscard]] bool WantsEveryPair() const override { return generator_->WantsEveryPair(); }
 	void               AddTo(SubmitInfo* submit) override { generator_->AddTo(submit); }
 	void               Submitted(uint64_t tick) override { generator_->Submitted(tick); }
 

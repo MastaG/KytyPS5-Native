@@ -76,6 +76,7 @@ public:
 	[[nodiscard]] bool RecordInputDynamic(vk::CommandBuffer command, const FrameRef& real, const GuideFrame* guides) override;
 	[[nodiscard]] bool RecordOutputAt(vk::CommandBuffer command, const FrameRef& output, float t) override;
 	[[nodiscard]] bool InTwo() const override { return true; } // (the program works between the two)
+	[[nodiscard]] bool WantsEveryPair() const override { return true; } // (a history begins with a frame alone: no picture for the whole next pair)
 	void               AddTo(SubmitInfo* submit) override { *submit = std::exchange(m_submit, {}); }
 
 private:

@@ -18,7 +18,7 @@ void PlayFixed(Side& side, double interval, int frames, uint32_t hz) {
 // ---- Whatever happens: every frame of the game is shown once, in order, or was given up; nothing is lost, kept or freed twice ----
 // `latency`: of each submission, in seconds; below 0: any, up to a few milliseconds.
 void AnyDisplay(int seed, double latency = -1) {
-	Begin("AnyDisplay", seed, kChoices[seed % 5]);
+	Begin("AnyDisplay", seed, kChoices[static_cast<size_t>(seed) % std::size(kChoices)]);
 	g.latency = latency;
 	Side         side({.mode = seed % 7 == 0 ? PaceMode::Off : PaceMode::Midway});
 	bool         vrr       = g.Chance(50);
@@ -35,7 +35,7 @@ void AnyDisplay(int seed, double latency = -1) {
 		flips.pop_front();
 	};
 	for (int step = 0; step < 1500; step++) {
-		if (g.Chance(rare)) g.Allow(kChoices[g.random() % 5]);
+		if (g.Chance(rare)) g.Allow(kChoices[g.random() % std::size(kChoices)]);
 		if (g.Chance(rare)) g.now += 0.3; // a stall
 		if (g.Chance(rare)) g.ready = !g.ready;
 		if (g.Chance(rare)) side.Clear();
@@ -583,6 +583,27 @@ void NothingAcrossAGap() {
 	}
 }
 
+// ---- Frames that come close together: a generator that wants every pair gets those too that no vblank saw, in order, and starts over once only ----
+void EveryPair() {
+	int starts[2] {}, made[2] {};
+	for (const bool every: {false, true}) {
+		Begin("EveryPair", every ? 1 : 0, {every ? Maker::Helix : Maker::Mako, true});
+		Side side;
+		for (int i = 0; i < 240; i++) { // four vblanks with a frame on the first, and two at once before the third
+			g.now += 1.0 / 60;
+			if (i % 4 == 0 || i % 4 == 2) side.Flip(side.NewFrame());
+			if (i % 4 == 2) side.Flip(side.NewFrame());
+			(void)side.framegen.Vblank();
+		}
+		starts[every ? 1 : 0] = g.resets;
+		made[every ? 1 : 0]   = g.shown_generated;
+		g.Allow({});
+		side.Flip(side.NewFrame()); // (it checks that no guides are out)
+		side.Clear();
+	}
+	CHECK(starts[0] > 10 && starts[1] == 1 && made[1] >= made[0]);
+}
+
 // ---- A pair that is not taken keeps no guides ----
 void PairThatIsNotTaken() {
 	Begin("PairThatIsNotTaken", 0, {Maker::Mako, true});
@@ -794,6 +815,7 @@ int main() {
 	DisplayThatStopsFollowing();
 	GeneratorThatMakesNothing();
 	NothingAcrossAGap();
+	EveryPair();
 	PairThatIsNotTaken();
 	GrantThatEnds();
 	GeneratorThatEnds();

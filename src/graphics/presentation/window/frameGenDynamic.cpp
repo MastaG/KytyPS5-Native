@@ -46,16 +46,14 @@ bool DynamicFrameGen::Vblank() {
 	if (m_queue.empty()) return false;
 	m_common.generators.Retire();
 	const auto due = m_cadence.Now(Picture::Control::DynamicClockSmooth(), Picture::Control::DynamicEveryReal());
+	GivePassed(due.passed);
 	DropOldest(due.passed);
 
-	const auto as_pair = [](const Waiting& w) {
-		return Picture::FrameGen::PairFrame {w.frame->serial, FrameGen::LookOf(*w.frame), w.has_guides};
-	};
 	Waiting&      a         = m_queue[0];
 	Waiting*      b         = m_queue.size() >= 2 ? &m_queue[1] : nullptr;
 	const bool    generator = m_common.generators.WorksDynamic();
-	const auto    first     = as_pair(a);
-	const auto    second    = b != nullptr ? as_pair(*b) : Picture::FrameGen::PairFrame {};
+	const auto    first     = AsPair(a);
+	const auto    second    = b != nullptr ? AsPair(*b) : Picture::FrameGen::PairFrame {};
 	const Pairing pair      = m_chain.Judge(generator, first, b != nullptr ? &second : nullptr);
 	counts.no_guides += pair == Pairing::NoGuides ? 1 : 0;
 
@@ -89,6 +87,22 @@ bool DynamicFrameGen::Vblank() {
 		generated = nullptr;
 	}
 	return ShowDue(due, generated);
+}
+
+Picture::FrameGen::PairFrame DynamicFrameGen::AsPair(const Waiting& w) {
+	return {w.frame->serial, FrameGen::LookOf(*w.frame), w.has_guides};
+}
+// Two frames that come within a vblank or so of each other can both be due before a vblank has seen them as a pair.
+void DynamicFrameGen::GivePassed(size_t passed) {
+	if (!m_common.generators.WorksDynamic() || !m_common.generators.Get()->WantsEveryPair()) return;
+	for (size_t i = 0; i < passed && i + 1 < m_queue.size(); i++) {
+		Waiting &  a = m_queue[i], &b = m_queue[i + 1];
+		const auto first = AsPair(a), second = AsPair(b);
+		const auto pair  = m_chain.Judge(true, first, &second);
+		if (!MustBeGiven(pair)) continue;
+		(void)Give(m_common.host.scheduler.BeginCommand().Handle(), a, b, pair == Pairing::Follows);
+		Submit(*a.frame, *b.frame, nullptr);
+	}
 }
 
 bool DynamicFrameGen::ShowDue(const Picture::FrameGen::DynamicCadence::Shows& due, Frame* generated) {

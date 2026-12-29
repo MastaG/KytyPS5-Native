@@ -57,6 +57,8 @@ public:
 	virtual bool GenerateAt(vk::CommandBuffer command, Frame& b, Frame& generated, float phase) = 0;
 	// Whether the command buffer that Give recorded into is submitted before GenerateAt records into another, and what the submission of either waits for and signals.
 	[[nodiscard]] virtual bool InTwo() const { return false; }
+	// Pairs that no vblank shows the time between are given to it all the same.
+	[[nodiscard]] virtual bool WantsEveryPair() const { return false; }
 	virtual void               AddTo(SubmitInfo* /*submit*/) {}
 	// The submission of such a command buffer, whatever was recorded.
 	virtual void Submitted(uint64_t tick) = 0;

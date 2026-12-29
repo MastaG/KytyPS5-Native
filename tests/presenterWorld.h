@@ -5,8 +5,12 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/picture/base/base.h"
+#include "common/childLauncher.h"
+#include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/fsr3/generator.h"
+#include "graphics/picture/framegen/helix/generator.h"
 #include "graphics/picture/framegen/mako/generator.h"
 #include "graphics/picture/run/present.h"
 #include "graphics/presentation/earlyFrame.h"
@@ -354,6 +358,8 @@ void Generator::DumpWrite() {}
 } // namespace Picture::FrameGen::Fsr3
 namespace Picture::FrameGen::Mako {
 struct Fake final: Generator {
+	explicit Fake(bool as_helix = false): helix(as_helix) {}
+	const bool helix; // it stands for HelixSR's, which wants every pair and has its input submitted before its pictures
 	Counted counted;
 	bool    reset = true;
 	[[nodiscard]] bool Failed() const override { return g.ended; }
@@ -371,6 +377,8 @@ struct Fake final: Generator {
 	void               Submitted(uint64_t) override {}
 	void               SetHudMoves(bool) override {}
 	[[nodiscard]] bool CanDynamic() const override { return true; }
+	[[nodiscard]] bool WantsEveryPair() const override { return helix; }
+	[[nodiscard]] bool InTwo() const override { return helix; }
 	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override {
 		CHECK(Ready());
 		return GuidesOf(out, boundary);
@@ -394,6 +402,18 @@ struct Fake final: Generator {
 std::unique_ptr<Generator> MakeProgram(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, ProgramSettings) { return std::make_unique<Fake>(); }
 std::unique_ptr<Generator> MakeRuntime(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, TellUnusable, RuntimeSettings) { return std::make_unique<Fake>(); }
 } // namespace Picture::FrameGen::Mako
+namespace Picture::FrameGen::Helix {
+std::unique_ptr<Mako::Generator> MakeGenerator(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, void (*)(), Settings) { return std::make_unique<Mako::Fake>(true); }
+} // namespace Picture::FrameGen::Helix
+namespace Picture::Control {
+bool                      HelixFullSize() { return false; }
+FrameGen::Helix::Settings ReadHelixSettings(const std::vector<std::string>&) { return {}; }
+void                      ReportFallback(const std::string&, const std::string&, const std::string&, const std::string&, bool) {}
+void                      ClearFallback(const std::string&) {}
+} // namespace Picture::Control
+namespace Common::ChildLauncher {
+std::vector<std::string> Environment() { return {}; }
+} // namespace Common::ChildLauncher
 
 namespace {
 // ---- The presenter round it, as in swapchain.cpp ----
@@ -462,7 +482,7 @@ struct Side {
 	}
 };
 
-constexpr Choice kChoices[] = {{}, {Maker::Fsr3}, {Maker::Fsr3, true}, {Maker::Mako}, {Maker::Mako, true}};
+constexpr Choice kChoices[] = {{}, {Maker::Fsr3}, {Maker::Fsr3, true}, {Maker::Mako}, {Maker::Mako, true}, {Maker::Helix}, {Maker::Helix, true}};
 void             Begin(const char* name, int seed, const Choice& choice) {
 	g_case   = name;
 	g_seed   = seed;
