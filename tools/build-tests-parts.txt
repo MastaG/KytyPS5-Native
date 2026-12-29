@@ -1,0 +1,4 @@
+# Tests that the build script starts in parts side by side: name, number of parts. The program takes k/n and ends with "<word>: <ran> of <all> ok".
+# These wait for real time: more parts cost no processor. (A third word moves a test to a lane: side, waits or quiet.)
+picture_run_tests 25
+picture_generator_tests 4

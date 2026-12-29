@@ -22,7 +22,9 @@ class Game(unittest.TestCase):
     def test_what_is_a_game(self):
         """KytyLink's service is the same program and there all the time: the plugin is installed beside it."""
         d = load()
-        self.assertIs(d.game_running(), False)
+        self.assertIn(d.game_running(), (True, False))  # (this machine's own: other work on it may be a Kyty)
+        with tempfile.TemporaryDirectory() as d.PROC:
+            self.assertIs(d.game_running(), False)
         with tempfile.TemporaryDirectory() as d.PROC:
             def process(pid, name, *words):
                 os.makedirs(os.path.join(d.PROC, pid), exist_ok=True)
