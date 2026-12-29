@@ -30,11 +30,13 @@ at the new one some seconds later, or as soon as the connected app has gone. Pic
   SDR, or the app's window its screen, the pictures follow without a new connection. It takes a quarter more bits. Made smaller, it is the light that is averaged, so that glints stay
   as bright. All other apps get SDR: made as for an SDR TV (white at 203 nits, levels for gamma 2.2) unless the player sets it otherwise at the app, without the effects of the
   Picture tab. Both eyes of a title in VR are SDR. **Not looked at on an HDR screen yet**, and not run on the BC-250's GPU.
-- **Full colour** (4:4:4), when the player sets it at the app: colour at every pixel, so that coloured text and thin lines are sharp. Without it, the default, pictures are coded in
+- **Full colour** (4:4:4), on by default at the app: colour at every pixel, so that coloured text and thin lines are sharp. Without it pictures are coded in
   4:2:0, with colour at half the size each way. It takes half as many bits again, 1.5 a pixel in SDR and 1.875 in HDR: with that brightness is as good as before (measured with made-up
-  pictures, in the library's `tests/full-colour.cpp`), and more of the graphics card's time and memory. It counts from the next picture on. Both eyes of a title in VR stay in 4:2:0, and so does a picture of more than
-  18.9 million pixels. Without memory for it the app gets 4:2:0 at the same size and says so; only then smaller pictures are tried. The next connection tries again. **What it costs on the
-  BC-250's GPU is not measured yet.** The log says which it is ("pictures of 1920x1080, in 4:4:4").
+  pictures, in the library's `tests/full-colour.cpp`), and more of the graphics card's time and memory. With too few bits it looks worse than 4:2:0, so that goes out instead when the
+  app's Bitrate leaves less than a quarter more than 4:2:0 takes, or the network does not carry it. That is found out without showing it: each connection begins in 4:2:0, whose pictures go out as fast as those
+  in 4:4:4 would, and after about a second 4:4:4 follows, or not. The next try is after a minute, then ever more rarely, up to every ten, and at once when the player changes Full colour or Bitrate. Both eyes of a title in VR stay in 4:2:0, and so does a picture of more than
+  18.9 million pixels. Without memory for it the app gets 4:2:0 at the same size and says so; only then smaller pictures are tried. The next connection tries again. On the BC-250, 1920x1080 with 60 a
+  second (one run): coding 2.7 ms and not 2.3, waiting included, and 186 Mbit/s and not 124. The log says which it is ("pictures of 1920x1080, in 4:4:4"), and once why an app gets 4:2:0 that wants more.
 - **How bright the app's screen goes** takes the place of what "Adjust HDR" saved for the TV, as long as the title is seen there in HDR: games ask for it (`sceSystemServiceGetHdrToneMapLuminance`) and
   draw their picture for such a screen. The app has it from Windows; on Linux it says nothing, and then the TV's values stay. `KYTY_HDR_*_NITS` go before it, nothing of it is saved, and when the
   app goes or the title is SDR, the TV's values are back. Many games ask only when they start: an app that is there by then counts from the first time on, one that comes later may come too late

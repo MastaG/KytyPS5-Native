@@ -27,7 +27,20 @@ namespace HdrCal = Libs::SystemService::HdrCalibration;
 namespace {
 
 constexpr int LISTEN_AGAIN_MS = 3000; // the network may come up later than the title, or the title before may still be ending. Or an address is gone for a moment
+constexpr uint64_t LOOK_US    = 1000000; // at why it is not in full colour
 constexpr int SEND_AWAY_MS    = 5000; // an app that comes back at once although there can be no pictures for it
+
+// Why an app that wants full colour gets 4:2:0, for the log; null: nothing to be said, or PictureSource says it.
+const char* WhyHalf(KytyLink::HalfColour why) {
+	switch (why) {
+		case KytyLink::HalfColour::Bitrate: return "the bitrate that is set there is too low for it";
+		case KytyLink::HalfColour::Network: return "the network is too slow for it. It is tried again from time to time";
+		case KytyLink::HalfColour::Room: return "the app has no memory for such large pictures";
+		case KytyLink::HalfColour::Size: return "the picture is too large for it";
+		case KytyLink::HalfColour::Eyes: return "both eyes always go out so";
+		default: return nullptr;
+	}
+}
 
 std::string AddressName(const KytyLink::Address& address) {
 	return KytyLink::AddressText(address).data();
@@ -394,6 +407,8 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	auto        served = PictureSource::Served::Nothing;
 	bool        sdr    = m_pictures.TitleIsSdr();
 	uint32_t    given  = 0;
+	uint64_t    look   = 0;
+	auto        half   = KytyLink::HalfColour::No; // the last reason that was said
 	TellTitle();
 	while (!gone()) {
 		if (const bool now = m_pictures.TitleIsSdr(); now != std::exchange(sdr, now)) {
@@ -408,6 +423,15 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 			if (const bool on = heard(); on != Audio::Headphones::g_headset) {
 				Audio::Headphones::SetHeadset(on);
 			}
+		}
+		if (const auto now = KytyLink::NowUs(); now >= look) {
+			look                = now + LOOK_US;
+			const auto reason   = m_session.Status().half_colour;
+			const char* const w = WhyHalf(reason);
+			if (w != nullptr && reason != half) {
+				Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' gets 4:2:0: {}\n", name, w));
+			}
+			half = w != nullptr || reason == KytyLink::HalfColour::No ? reason : half; // (once, and not again after each try)
 		}
 		served = m_pictures.Serve(why);
 		if (served == PictureSource::Served::CannotCode || served == PictureSource::Served::NoRoom) {

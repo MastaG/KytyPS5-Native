@@ -1287,9 +1287,7 @@ void InFullColour(Gpu& gpu) {
 		CHECK(app.Until([&] { return is(false); }));
 		*app.room = 1280 * 720; // enough for 4:2:0
 		app.session.Wish({.full_colour = true});
-		std::this_thread::sleep_for(std::chrono::milliseconds(300)); // (it is agreed on, tried and taken back)
-		CHECK(app.Until([&] { return is(false); }));
-		for (int i = 0; i < 60; i++) {
+		for (const auto until = NowUs() + 3000000; NowUs() < until;) { // (after a second or so it is agreed on, tried and taken back)
 			CHECK(app.Next() && is(false));
 		}
 		CHECK(app.IsConnected() && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1);
@@ -1297,7 +1295,8 @@ void InFullColour(Gpu& gpu) {
 		*app.fails_full     = true;
 		app.can.full_colour = true;
 		app.Connect();
-		CHECK(app.Until([&] { return is(false); }) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1);
+		CHECK(Within(6000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full; }));
+		CHECK(Within(3000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1; }) && app.Until([&] { return is(false); }));
 		*app.fails_full = false;
 		CHECK(app.Next() && is(false) && app.IsConnected());
 	}
