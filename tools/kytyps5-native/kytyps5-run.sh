@@ -409,7 +409,7 @@ if [ "$KEEP_STEAM" = 0 ] && [ -z "${KYTYPS5_DETACHED:-}" ] && can_unload; then
 	exec systemd-run --user --collect --quiet --unit="$unit" -p "$swap" -p OOMPolicy=continue -E KYTYPS5_DETACHED=1 -E DISPLAY="$DISPLAY" \
 		-E KYTYPS5_ROOT_DISPLAY="$KYTYPS5_ROOT_DISPLAY" -E HOME="$HOME" "${session_args[@]}" "$0" "$@"
 fi
-rm -f "$SHARE/data/.ended-$TITLE"
+rm -f "$SHARE/data/.ended-$TITLE" "$RUNTIME/kytyps5-stopped" # (the second: of a run whose script was ended before it could take it away)
 running_is runs
 trap 'stopped; exit 143' TERM INT HUP
 # On the screen or in a headset, for this one start, whatever is set for the game. It stays through a restart from the Home menu.

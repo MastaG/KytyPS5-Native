@@ -638,6 +638,14 @@ void EndedAsItComes() {
 	run.EndFromOutside(title.id, -1, NowUs());
 	how = EndedSoon(run, "MADE00001");
 	CHECK(how && how->why == RunEnd::Stopped && Within(10000, [&] { return m.IsEmpty(); }) && Count(m.Said(), "\nemulator") == count);
+	// The player starts it at the TV after that, and it crashes: that is shown, though the script before had no time to take the service's word away.
+	fs::remove(m.stub / "mv");
+	fs::remove(m.at / "hangs");
+	Put(m.runtime / "kytyps5-stopped", "MADE00001\n");
+	CHECK(RunProgram({"systemd-run", "-E", "KYTYPS5_DETACHED=1", "-E", "KYTYPS5_SERIES_STEAM_DOWN=1", "--", (m.bin / "kytyps5-run.sh").string(), m.game.string()}, 2000) == 0);
+	CHECK(Within(10000, [&] { return Count(m.Said(), "\nemulator") == count + 1 && m.Runs(); }));
+	Put(m.at / "ends", "139");
+	CHECK(Within(10000, [&] { return m.Said().find("screen [It crashed (SIGSEGV)]") != std::string::npos; }));
 }
 
 void WithSteam() {
