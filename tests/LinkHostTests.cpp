@@ -22,6 +22,7 @@
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/headsetShared.h"
 #include "graphics/presentation/link/coder.h"
+#include "graphics/presentation/link/control.h"
 #include "graphics/presentation/link/host.h"
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/linkedDevices.h"
@@ -1198,6 +1199,16 @@ void ByACode(Gpu& gpu) {
 	Link::Start(gpu.graphics);
 	connect();
 	CHECK(app.Until([&] { return FourColours(app); }) && Link::LinkedDevices()[0].connected);
+	// When it may not start and close titles it has no say in who gets in: it does not see the code of a new one either.
+	for (const bool may: {false, true}) {
+		CHECK(Link::Overlay()->End().SeesCodes() == !may);
+		const auto  said = "starts " + list[0].id + (may ? " allowed" : " blocked");
+		std::string answer(4096, '\0');
+		const int   asks_it = Link::Control::Call(Link::Asked().folder);
+		CHECK(asks_it >= 0 && send(asks_it, said.data(), said.size(), 0) > 0 && recv(asks_it, answer.data(), answer.size(), 0) > 0);
+		(void)close(asks_it);
+		CHECK(Link::Overlay()->End().SeesCodes() == may);
+	}
 	Link::Unpair(list[0].id);
 	CHECK(Link::LinkedDevices().empty()); // (at once)
 	CHECK(Within(3000, [&] { return app.session.Status().problem == KytyLink::Problem::Unpaired; }));

@@ -5517,6 +5517,7 @@ void DrawCodeCard(const std::string& code, const std::string& device, float top,
 	const float  f_desc = 48.0f * s, f_small = 40.0f * s, f_code = 150.0f * s;
 	const ImU32  c_text = IM_COL32(236, 238, 244, 255), c_grey = IM_COL32(160, 166, 180, 255);
 	auto*        draw   = ImGui::GetForegroundDrawList();
+	const TvOnly mark(draw); // (OverlayEnd::SeesCodes)
 	ImFont*      font   = g_menu_font != nullptr ? g_menu_font : ImGui::GetFont();
 	const float  pad = 56.0f * s, gap = 18.0f * s, middle = 40.0f * s, band = 104.0f * s, round = 28.0f * s;
 	const float  tw = 156.0f * s, th = 200.0f * s; // a tile for each digit

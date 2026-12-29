@@ -562,6 +562,20 @@ static void ForTheTvOnly() {
 	CHECK(pattern[2] == 7 * 4 && pattern[5] == 0 && pattern[3] == 0);
 	const auto none = frame([] { ImGui::GetBackgroundDrawList()->AddRectFilled({0.0f, 0.0f}, {1920.0f, 1080.0f}, IM_COL32(0, 0, 0, 150)); });
 	CHECK(none[1] == 4 && none[4] == 4); // (nothing is left of the frame before; what is not marked stays)
+	// The code of a new device, all of its card: for an app whose device has no say in who gets in. What lies over it otherwise stays, and so does what is behind.
+	ImGui::NewFrame();
+	TvOnly::NewFrame();
+	auto* const front = ImGui::GetForegroundDrawList();
+	auto* const back  = ImGui::GetBackgroundDrawList();
+	const auto  seen  = [](const ImDrawList* list) { return std::count_if(list->VtxBuffer.begin(), list->VtxBuffer.end(), [](const ImDrawVert& v) { return (v.col & IM_COL32_A_MASK) != 0; }); };
+	front->AddRectFilled({10.0f, 10.0f}, {20.0f, 20.0f}, IM_COL32_WHITE);
+	DimBehind(back, {1920.0f, 1080.0f}, 160);
+	const auto before = seen(front), behind = seen(back);
+	DrawCodeCard("123456", "Phone", 50.0f, {1920, 1080});
+	CHECK(before > 0 && seen(front) > before + 100);
+	TvOnly::TakeOut(*front);
+	CHECK(seen(front) == before && seen(back) == behind && behind > 0);
+	ImGui::EndFrame();
 }
 
 // What the player sees of pairing. The code stands in tiles of its own, and nothing that a device calls itself gets there or looks like it.
