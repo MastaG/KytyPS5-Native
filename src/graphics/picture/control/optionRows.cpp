@@ -109,6 +109,10 @@ std::string ReasonText(const std::string& code) {
 	return row == RowKey::Count ? code : Fill(Fill(CatalogText(kind), "{row}", RowLabel(row)), "{value}", LabelOf(row, option));
 }
 
+bool OfAnotherChoice(const std::string& code) {
+	return code.starts_with("needs:") || code.starts_with("not_with:") || code == "not_with_mako_program" || code == "below_render";
+}
+
 const char* WhenKey(When w) {
 	return w == When::Live ? "live" : w == When::Apply ? "apply" : "next_start";
 }

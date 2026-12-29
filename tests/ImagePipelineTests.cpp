@@ -354,8 +354,13 @@ void Ppsa38500Block() {
 	p        = R(c, s);
 	CHECK(Shown(p, RowKey::Source) && p.Row(RowKey::Source).selected == 0);
 	CHECK(Ok(p, RowKey::Source, "standard") && Why(p, RowKey::Source, "pssr") == "not_with:upscaler=game");
-	s.source = Source::Pssr; // (a line left from a Kyty upscaler: still Standard with the game's own)
-	CHECK(R(c, s).Row(RowKey::Source).selected == 0);
+	s.source = Source::Pssr; // (kept from a Kyty upscaler: shown, greyed, and not in the way of the game's own, which runs)
+	CHECK(R(c, s).Row(RowKey::Source).selected == 1 && Why(R(c, s), RowKey::Source, "pssr") == "not_with:upscaler=game" && Ok(R(c, s), RowKey::Upscaler, "game"));
+	{ // (in a start that runs on the route nothing else writes the picture)
+		TitleCaps open = c;
+		open.pssr_runs = true;
+		CHECK(Why(R(open, s), RowKey::Upscaler, "game") == "not_with:source=pssr");
+	}
 	s.source = Source::Standard;
 	CHECK(!Shown(p, RowKey::Despeckle));
 	CHECK(Why(p, RowKey::Output, "1080") == "not_with:upscaler=game");

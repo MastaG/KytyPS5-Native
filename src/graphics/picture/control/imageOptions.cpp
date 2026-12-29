@@ -69,6 +69,7 @@ OptionState& Option(Plan& p, Named o) {
 	return p.Row(o.row).options[o.index];
 }
 void Off(OptionState& o, std::string reason) {
+	if (o.unusable.empty() && !OfAnotherChoice(reason)) o.unusable = reason;
 	if (!o.ok) return; // the first reason found is the one shown
 	o.ok     = false;
 	o.reason = std::move(reason);
@@ -149,8 +150,9 @@ void RenderRows(const Ask& a, Plan& p) {
 void UpscalerOption(const Ask& a, const OptionRoom& room, UpscalerKind u, OptionState& o) {
 	const auto& caps = a.caps;
 	if (u == UpscalerKind::Game) {
-		// PSSR feeds Kyty's upscalers only (pssrUnlockInstall.h). With pssr_only the next start simply leaves it off.
-		if (a.pssr && caps.pssr_path && !a.pssr_only) Off(o, NotWith(RowKey::Source, "pssr"));
+		// PSSR feeds Kyty's upscalers only (pssrUnlockInstall.h). With pssr_only the next start simply leaves it off. Beside the game's own upscaler it is
+		// kept and not used (the run script), so it is in the way only where this start runs on it.
+		if (a.pssr && caps.pssr_path && !a.pssr_only && (a.kyty || caps.pssr_runs)) Off(o, NotWith(RowKey::Source, "pssr"));
 		return;
 	}
 	if (Upscale::Of(u).server == Upscale::Server::Helper && !caps.hlx_missing.empty()) Off(o, caps.hlx_missing);
@@ -171,11 +173,15 @@ void UpscalerRow(const Ask& a, const OptionRoom& room, Plan& p) {
 	if (a.pssr_only) Option(p, {RowKey::Upscaler, "game"}).when = When::NextStart; // (nothing else writes the picture there)
 }
 
-// With the game's own upscaler the row stays, on Standard, and PSSR says why it is greyed.
+// With the game's own upscaler the row stays. PSSR that was chosen before is still shown then, greyed, and says why.
 void SourceRow(const Ask& a, Plan& p) {
 	const auto& s = a.want;
-	SetRow(p, RowKey::Source, a.caps.pssr_path, When::NextStart, a.on_pssr ? 1 : 0);
-	if (a.pssr_only && a.kyty) Off(Option(p, {RowKey::Source, "standard"}), "no_hook");
+	SetRow(p, RowKey::Source, a.caps.pssr_path, When::NextStart, a.caps.pssr_path && a.pssr ? 1 : 0);
+	if (a.pssr_only && a.kyty) {
+		auto& standard = Option(p, {RowKey::Source, "standard"});
+		Off(standard, "no_hook");
+		standard.unusable.clear(); // (with the game's own upscaler it is what runs)
+	}
 	auto& o = Option(p, {RowKey::Source, "pssr"});
 	// Of frame generation only MAKO FG's own program is in the way (pssrUnlockInstall.h). Its other variants need a profile: without one
 	// frame generation has to be off.
