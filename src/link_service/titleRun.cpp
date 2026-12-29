@@ -12,6 +12,7 @@
 #include <ctime>
 #include <fcntl.h>
 #include <fstream>
+#include <map>
 #include <poll.h>
 #include <string_view>
 #include <sys/stat.h>
@@ -28,7 +29,8 @@ using KytyLink::RunEnd;
 
 namespace {
 
-constexpr uint64_t UNIT_US = 2000000; // between two questions to systemd
+constexpr uint64_t UNIT_US  = 2000000; // between two questions to systemd
+constexpr uint64_t QUIET_US = 3000000; // nobody has asked for so long how a title has ended: now it is about its next run
 
 constexpr int COMMAND_MS   = 10000; // systemd answers at once, but for a machine that is short of memory
 constexpr int LISTENS_MS   = 3000;  // a title that is to end may still put things in order
@@ -221,14 +223,13 @@ RunAnswer TitleRun::Start(const ListedTitle& title, KytyLink::PlayOn on, const K
 	m_started    = id;
 	m_started_us = KytyLink::NowUs();
 	m_ended.clear();
-	m_asked.erase(id);
+	m_asked = {};
 	return RunAnswer::Accepted;
 }
 
 std::optional<KytyLink::TitlesHere::Ended> TitleRun::HasEnded(const KytyLink::TitleId& title, uint64_t now_us) {
 	const std::string id      = title.data();
 	const bool        ours    = m_started == id;
-	const auto        asked   = m_asked.try_emplace(id, now_us).first->second;
 	const auto        file    = m_places.share / "data" / (".ended-" + id);
 	const auto        is_over = [&](RunEnd why, const std::string& text = {}) {
 		KytyLink::TitlesHere::Ended how {.why = why};
@@ -238,9 +239,13 @@ std::optional<KytyLink::TitlesHere::Ended> TitleRun::HasEnded(const KytyLink::Ti
 			NoNext(id); // (its script has it, or never came)
 		}
 		m_ended.clear();
-		m_asked.clear();
+		m_asked = {};
 		return how;
 	};
+	if (m_asked.title != id || now_us > m_asked.last_us + QUIET_US) {
+		m_asked = {.title = id, .since_us = now_us};
+	}
+	m_asked.last_us = now_us;
 	// (one that is older is of a run before this one, which had no script)
 	if (const auto age = AgeOf(file); age && (ours || *age < 60)) {
 		auto words = ReadWords(file);
@@ -264,7 +269,7 @@ std::optional<KytyLink::TitlesHere::Ended> TitleRun::HasEnded(const KytyLink::Ti
 		return std::nullopt;
 	}
 	if (!ours) {
-		return now_us >= asked + GOES_US ? std::optional(is_over(RunEnd::Unknown)) : std::nullopt;
+		return now_us >= m_asked.since_us + UNSAID_US ? std::optional(is_over(RunEnd::Unknown)) : std::nullopt;
 	}
 	if (now) { // somebody was quicker with another one
 		return is_over(RunEnd::NotStarted, "Another game runs");

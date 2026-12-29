@@ -6,7 +6,6 @@
 
 #include <cstdint>
 #include <filesystem>
-#include <map>
 #include <optional>
 #include <string>
 
@@ -36,6 +35,9 @@ class TitleRun {
 public:
 	static constexpr uint64_t GOES_US = 5000000;  // so long after the service has asked for it the script may take to say how a title ended
 	static constexpr uint64_t KILL_US = 15000000; // and so long one that was ended from outside to be gone
+	// So long one is looked for that this has not started and whose script says nothing. Longer than the service asks about one that is gone without a word, which is a crash.
+	static constexpr uint64_t UNSAID_US = 6000000;
+	static_assert(UNSAID_US > KytyLink::LinkService::ENDS_US);
 
 	explicit TitleRun(Places places): m_places(std::move(places)) {}
 
@@ -66,7 +68,11 @@ private:
 	uint64_t                        m_unit_us = 0; // systemd is not asked about it before that
 	std::string                     m_ended;    // from outside
 	uint64_t                        m_ended_us = 0;
-	std::map<std::string, uint64_t> m_asked; // since when HasEnded is asked about it, for one that this has not started
+	struct Asked {
+		std::string title;
+		uint64_t    since_us = 0, last_us = 0;
+	};
+	Asked                           m_asked; // HasEnded: about one run after the other, some times in a second
 };
 
 } // namespace Libs::LinkService

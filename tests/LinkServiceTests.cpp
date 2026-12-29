@@ -657,9 +657,17 @@ void NeverThere() {
 	CHECK(Start(run, by_steam) == RunAnswer::Accepted && !run.HasEnded(title.id, NowUs() + 100000000));
 	how = run.HasEnded(title.id, NowUs() + 121000000);
 	CHECK(how && how->why == RunEnd::NotStarted);
-	// One that somebody else has started, and whose script left nothing.
+	// One that runs without the script, and is gone without a word: the service takes that for a crash, and asks no more. That has to be so each time.
 	const uint64_t now = NowUs();
-	CHECK(!run.HasEnded(Id("MADE00005"), now) && run.HasEnded(Id("MADE00005"), now + TitleRun::GOES_US)->why == RunEnd::Unknown);
+	uint64_t       at  = now;
+	for (; at < now + KytyLink::LinkService::ENDS_US + 100000; at += 100000) {
+		CHECK(!run.HasEnded(Id("MADE00005"), at));
+	}
+	const uint64_t again = at + 60000000;
+	for (at = again; at < again + KytyLink::LinkService::ENDS_US + 100000; at += 100000) {
+		CHECK(!run.HasEnded(Id("MADE00005"), at));
+	}
+	CHECK(Within(2000, [&] { return (how = run.HasEnded(Id("MADE00005"), at += 100000)).has_value(); }) && how->why == RunEnd::Unknown); // one that was to go on, and does not
 }
 
 // ---- All of it, as a program of its own
