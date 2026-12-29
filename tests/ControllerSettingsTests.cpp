@@ -1598,6 +1598,63 @@ void TestSenseControllersCombined() {
 	Config::Load(Config::ConfigOptions {});
 }
 
+// A headset's controllers with Menu on the right one and View on the left one: a title that has the Sense controllers gets Options for either, as long as it is held.
+void TestViewIsOptions() {
+	constexpr int         left = PAD_HANDLE_VR_LEFT, right = PAD_HANDLE_VR_LEFT + 1;
+	Config::ConfigOptions options;
+	options.vr_enabled = true;
+	Config::Load(options);
+	{
+		Controller controller;
+		const int  user = Config::GetUserId();
+		Check(PadOpen(user, 3, 0, nullptr) == left && PadOpen(user, 4, 0, nullptr) == right, "the Sense controllers' ports did not open");
+		Vr::headset_state = Vr::HeadsetState::Worn;
+		auto& [l, r]      = Vr::headset_hands;
+		l = r       = {};
+		l.connected = r.connected = true;
+		l.has       = Vr::VR_BUTTON_VIEW;
+		r.has       = Vr::VR_BUTTON_MENU;
+		// What the title reads of the pair, `after` ms later; and Options is a button of the right controller alone.
+		const auto read = [&](uint64_t after) {
+			now += after;
+			std::array<uint8_t, 128> pair {};
+			std::array<uint8_t, 104> one {};
+			uint32_t                 buttons = 0, own = 0;
+			Check(PadVrControllerReadCombinedState(left, right, reinterpret_cast<PadVrControllerCombinedState*>(pair.data())) == OK &&
+			          PadVrControllerReadState(left, reinterpret_cast<PadVrControllerData*>(one.data())) == OK,
+			      "the Sense controllers could not be read");
+			std::memcpy(&buttons, pair.data(), sizeof(buttons));
+			std::memcpy(&own, one.data(), sizeof(own));
+			Check((own & PAD_BUTTON_OPTIONS) == 0, "the left Sense controller has an Options button");
+			return buttons;
+		};
+		Check(read(10) == 0, "Sense controllers at rest");
+		l.buttons = Vr::VR_BUTTON_VIEW;
+		Check(read(10) == 0 && read(100) == PAD_BUTTON_OPTIONS && read(5000) == PAD_BUTTON_OPTIONS, "View held is not Options held");
+		l.buttons = 0;
+		Check(read(10) == 0, "Options stayed after View was let go");
+		r.buttons = Vr::VR_BUTTON_MENU;
+		l.menu    = true; // (SenseButtons)
+		Check(read(10) == 0 && read(100) == PAD_BUTTON_OPTIONS, "Menu is not Options any more");
+		r.buttons = 0;
+		l.menu    = false;
+		Check(read(10) == 0, "Options stayed after Menu was let go");
+		// Together they open Kyty's menu, and the title gets neither.
+		l.buttons = Vr::VR_BUTTON_VIEW;
+		Check(read(10) == 0, "View reached the title before it was known to be alone");
+		r.buttons = Vr::VR_BUTTON_MENU;
+		l.menu    = true;
+		Check(read(30) == 0 && read(200) == 0, "Menu and View together are Options");
+		l.buttons = r.buttons = 0;
+		l.menu                = false;
+		Check(read(10) == 0 && read(200) == 0, "Menu and View came out when they were let go");
+		Check(PadClose(left) == OK && PadClose(right) == OK, "the ports did not close");
+	}
+	Vr::headset_hands[0] = Vr::headset_hands[1] = {};
+	Vr::headset_state    = Vr::HeadsetState::Absent;
+	Config::Load(Config::ConfigOptions {});
+}
+
 } // namespace
 
 #ifdef KYTY_PAD_PLAYERS_TESTS
@@ -2355,6 +2412,7 @@ int main() {
 	TestVrControllerInformation();
 	TestSenseControllersComeWithTheHeadset();
 	TestSenseControllersCombined();
+	TestViewIsOptions();
 	Config::Shutdown();
 	return 0;
 }
