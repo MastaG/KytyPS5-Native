@@ -1993,6 +1993,18 @@ struct SystemOverlay::Impl {
 		return true;
 	}
 
+	// The backend frees a texture that was in no picture for some pictures. With a presenter that does not wait for the graphics queue a panel can still stand there which
+	// reads it: that is waited for (it happens when the characters of a new size come). queue_mutex is held.
+	void BeforeTexturesGo(const ImDrawData& data) {
+		if (graphics.present_queue == nullptr || data.Textures == nullptr) return;
+		for (const ImTextureData* texture: *data.Textures) {
+			if (texture->Status == ImTextureStatus_WantDestroy && texture->UnusedFrames >= 2) { // (gone at three or more: the images of the display)
+				RequireVulkanSuccess(graphics.queue.waitIdle(), "wait for the overlay's panels");
+				return;
+			}
+		}
+	}
+
 	void Record(vk::CommandBuffer command, vk::ImageView target) {
 		for (const auto& image: splash_dds) {
 			if (image) {
@@ -2014,6 +2026,7 @@ struct SystemOverlay::Impl {
 		command.beginRendering(rendering);
 		{
 			Common::LockGuard queue_lock(graphics.queue_mutex);
+			BeforeTexturesGo(*ImGui::GetDrawData());
 			ImGui_ImplVulkan_RenderDrawData(ImGui::GetDrawData(),
 			                                static_cast<VkCommandBuffer>(command));
 		}
@@ -2129,6 +2142,7 @@ struct SystemOverlay::Impl {
 		auto* data = ImGui::GetDrawData();
 		if (data->Textures != nullptr) { // (as the backend does when it draws: these are its own)
 			Common::LockGuard queue_lock(graphics.queue_mutex);
+			BeforeTexturesGo(*data);
 			for (ImTextureData* texture: *data->Textures) {
 				if (texture->Status != ImTextureStatus_OK) ImGui_ImplVulkan_UpdateTexture(texture);
 			}

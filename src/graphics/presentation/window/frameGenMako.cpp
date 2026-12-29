@@ -74,7 +74,8 @@ Driver::Between MakoDriver::Generate(Frame& real) {
 	real.Transit(input, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	SubmitInfo     in_submit;
 	const bool     recorded = generator_->RecordInput(input, Real(real), &in_submit);
-	const uint64_t read     = scheduler.Submit(in_submit);
+	real.WhenMade(scheduler);
+	const uint64_t read = scheduler.Submit(in_submit);
 	generator_->Submitted(read);
 	real.present_tick = std::max(real.present_tick, read); // (the program and the output work on copies)
 	if (!recorded || !generator_->Schedule()) {

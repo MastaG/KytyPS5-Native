@@ -44,9 +44,15 @@ struct GraphicContext {
 	vk::Queue                          present_queue        = nullptr;
 	std::array<uint32_t, 2>            both_queue_families {}; // set with present_queue
 	// Another one of that family, for the copies of the title's display buffers (KYTY_PRESENT_QUEUE_FLIPS=0: none). Not the presenter's: such a copy waits in its queue
-	// until the title's frame is done, and what the presenter puts out meanwhile must not wait behind it.
+	// until the title's frame is done, and what the presenter puts out meanwhile must not wait behind it. A copy that is queued ahead of its flip is ordered by the fence of
+	// the title's job (KYTY_FLIP_AHEAD_FENCE), any other by the flip's interrupt: nothing else holds it back, the kernel does not for every display buffer.
 	Common::Mutex                      flip_queue_mutex;
 	vk::Queue                          flip_queue = nullptr;
+	// All queues at once: for a shutdown.
+	void WaitIdle() {
+		Common::LockGuard graphics(queue_mutex), presents(present_queue_mutex), flips(flip_queue_mutex); // (nobody else holds two of them)
+		(void)device.waitIdle();
+	}
 	// An image that both queues use, by turns.
 	void ShareWithPresentQueue(vk::ImageCreateInfo& create) const {
 		if (present_queue == nullptr) return;

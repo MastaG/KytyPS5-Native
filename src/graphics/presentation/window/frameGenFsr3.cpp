@@ -100,6 +100,7 @@ Driver::Between Fsr3Driver::Generate(Frame& real) {
 		generated->image.state = {vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite, vk::ImageLayout::eGeneral};
 	}
 	// (Submitted even when nothing was generated: the recorded transitions are the frames' tracked state.)
+	real.WhenMade(parts_.scheduler);
 	const uint64_t tick = parts_.scheduler.Submit();
 	Submitted(tick);
 	real.present_tick = std::max(real.present_tick, tick); // read by this submission

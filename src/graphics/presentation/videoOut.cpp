@@ -2045,7 +2045,8 @@ bool VideoOutDriver::Impl::OverlayFrameReady() {
 	if (ask) {
 		auto&      presenter = m_presenter;
 		const bool queued    = m_renderer.GetGpu().SubmitHostTask(
-		    [&presenter, info, video_out_format](Graphics::CommandBuffer& command) -> void* {
+		    [&presenter, &scheduler = m_renderer.GetCommandScheduler(), info, video_out_format](Graphics::CommandBuffer& command) -> void* {
+			    scheduler.NeedGraphics(); // (ahead of the title's next job on that queue, which may draw into the buffer)
 			    return &presenter.PrepareFrame(command, info, video_out_format, Graphics::HeadsetPicture::None);
 		    },
 		    [&presenter, slot = m_overlay_copy, serial](void* frame) {
@@ -2309,6 +2310,7 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 		video_out_format = eyes.pixel_format;
 	}
 	if (headset && (special || black)) {
+		buffer.GetContext().GetCommandScheduler().NeedGraphics(); // (black is drawn)
 		Vr::ShowInHeadset(buffer, nullptr, false); // (without this the headset keeps the last picture)
 	}
 	if (black) {

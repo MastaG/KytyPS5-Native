@@ -7,6 +7,7 @@
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/host_gpu/renderer/masterSemaphore.h"
 
+#include <atomic>
 #include <condition_variable>
 #include <memory>
 #include <mutex>
@@ -35,6 +36,11 @@ public:
 	void NeedGraphics();
 	[[nodiscard]] bool     OwnQueue() const noexcept { return m_detour_pool != nullptr; } // not the graphics queue
 	[[nodiscard]] uint32_t QueueFamily() const noexcept { return m_family; }
+	// Of the queue that will run what is being recorded: another one on a detour.
+	[[nodiscard]] uint32_t RecordingFamily() const noexcept;
+	[[nodiscard]] uint64_t Detours() const noexcept { return m_detours.load(std::memory_order_relaxed); } // so far; any thread
+	// The next submission here waits on the GPU for what `other` has submitted, up to `tick`. For two schedulers with one queue its order is enough: nothing happens.
+	void After(CommandScheduler& other, uint64_t tick);
 	uint64_t       Submit(SubmitInfo submit = {});
 	// Deferred callbacks can observe an externally owned drain, but cannot initiate shutdown:
 	// the priority runner cannot join itself.
@@ -107,6 +113,9 @@ private:
 	vk::Semaphore                m_detour_done = nullptr; // a time line: the tick whose detour is over
 	bool                         m_on_detour   = false;   // what is being recorded goes that way
 	uint64_t                     m_last_detour = 0;       // the tick of the last one that did
+	std::atomic<uint64_t>        m_detours {0};
+	vk::Semaphore                m_after       = nullptr; // After: the other's time line, and how far
+	uint64_t                     m_after_tick  = 0;
 	CommandBuffer                m_command;
 	bool                         m_active = false; // Begin has been called
 	std::queue<PendingOperation> m_pending_operations;

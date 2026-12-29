@@ -6,7 +6,8 @@
 namespace Libs::Graphics {
 namespace {
 
-constexpr uint32_t kStep = 64; // the images' sizes: a number with one digit more needs no other image
+constexpr auto     kRetry = std::chrono::seconds(5);
+constexpr uint32_t kStep  = 64; // the images' sizes: a number with one digit more needs no other image
 
 uint32_t RoundedUp(uint32_t n) {
 	return (n + kStep - 1) / kStep * kStep;
@@ -47,42 +48,66 @@ bool OverlayPanel::Fit(Slot& slot, vk::Extent2D size, vk::Format format) {
 	view.viewType         = vk::ImageViewType::e2D;
 	view.format           = format;
 	view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-	return m_graphics.device.createImageView(&view, nullptr, &slot.view) == vk::Result::eSuccess;
+	if (m_graphics.device.createImageView(&view, nullptr, &slot.view) == vk::Result::eSuccess) return true;
+	Free(slot);
+	return false;
 }
 
 bool OverlayPanel::Draw(SystemOverlay& overlay, CommandScheduler& presenter, vk::Extent2D display, bool hdr) {
-	if (m_failed) return false;
+	const auto now    = std::chrono::steady_clock::now();
+	const bool failed = m_failed.time_since_epoch().count() != 0;
+	if (failed && now - m_failed < kRetry) return false;
 	const auto frame = overlay.PanelOf(display);
 	if (!frame) return false;
 	const vk::Format format = hdr ? vk::Format::eR16G16B16A16Sfloat : vk::Format::eR8G8B8A8Unorm; // (the display's 10-bit format has 2 bits of alpha)
-	const uint64_t   key    = frame->key * 2 + (hdr ? 1 : 0);
+	const uint64_t   key    = (frame->key ^ (uint64_t {display.width} << 32u | display.height)) * 2 + (hdr ? 1 : 0);
+	m_waits                 = false;
 	if (key == m_key) return true;
-	Slot* free = nullptr;
+	const Slot* const newest = NewestSlot(display, hdr); // (it is shown until a later one is done, however many of those wait for the title's frame)
+	Slot*             free   = nullptr;
 	for (auto& slot: m_slots) {
-		const bool newest = slot.turn == m_turn && m_turn != 0;
-		if (!newest && m_scheduler.IsFree(slot.drawn) && presenter.IsFree(slot.read) && (free == nullptr || slot.turn < free->turn)) free = &slot;
+		if (&slot != newest && m_scheduler.IsFree(slot.drawn) && presenter.IsFree(slot.read) && (free == nullptr || slot.turn < free->turn)) free = &slot;
 	}
-	if (free == nullptr) return true; // (the next picture tries again)
+	if (free == nullptr) {
+		m_waits = true;
+		return true; // (the next picture tries again)
+	}
 	if (!Fit(*free, frame->rect.extent, format)) {
-		std::fprintf(stderr, "presenter: no memory for the performance overlay's own image (%ux%u): it is drawn with each picture\n", frame->rect.extent.width,
-		             frame->rect.extent.height);
-		m_failed = true;
+		if (!failed) {
+			std::fprintf(stderr, "presenter: no memory for the performance overlay's own image (%ux%u): it is drawn with each picture for now\n", frame->rect.extent.width,
+			             frame->rect.extent.height);
+		}
+		m_failed = now;
 		return false;
 	}
+	m_failed = {};
 	const auto command = m_scheduler.BeginCommand().Handle();
 	overlay.RecordPanel(command, free->image.image, free->view, frame->rect, {free->image.extent.width, free->image.extent.height}, format);
 	free->drawn = m_scheduler.Submit();
-	free->rect  = frame->rect;
-	free->turn  = ++m_turn;
+	free->rect    = frame->rect;
+	free->display = display;
+	free->hdr     = hdr;
+	free->turn    = ++m_turn;
 	m_key       = key;
 	return true;
 }
 
-std::optional<OverlayPanel::Shown> OverlayPanel::Newest() {
+OverlayPanel::Slot* OverlayPanel::NewestSlot(vk::Extent2D display, bool hdr) {
 	Slot* newest = nullptr;
 	for (auto& slot: m_slots) {
-		if (slot.drawn != 0 && m_scheduler.IsFree(slot.drawn) && (newest == nullptr || slot.turn > newest->turn)) newest = &slot;
+		if (slot.turn > m_forgotten && slot.display == display && slot.hdr == hdr && m_scheduler.IsFree(slot.drawn) && (newest == nullptr || slot.turn > newest->turn)) {
+			newest = &slot;
+		}
 	}
+	return newest;
+}
+
+bool OverlayPanel::Behind() {
+	return m_waits || std::ranges::any_of(m_slots, [&](const Slot& slot) { return slot.turn != 0 && slot.turn == m_turn && !m_scheduler.IsFree(slot.drawn); });
+}
+
+std::optional<OverlayPanel::Shown> OverlayPanel::Newest(vk::Extent2D display, bool hdr) {
+	Slot* const newest = NewestSlot(display, hdr);
 	if (newest == nullptr) return std::nullopt;
 	return Shown {newest->view, newest->rect, static_cast<size_t>(newest - m_slots.data())};
 }

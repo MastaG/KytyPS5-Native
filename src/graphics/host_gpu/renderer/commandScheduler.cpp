@@ -220,10 +220,11 @@ void CommandScheduler::Wait(uint64_t tick) {
 		// A stream-buffer wrap can wait while a draw is being prepared through a reference to
 		// Current(). The wrapper stays stable while its pooled Vulkan buffer is retired. Deferred
 		// resources are released only at the next GPU operation boundary.
+		const bool detour         = m_on_detour; // (what is still to come needs the graphics queue as well)
 		const auto submitted_tick = Submit();
 		EXIT_IF(submitted_tick != tick);
 		m_master.Wait(tick);
-		BeginNext();
+		BeginCommand(detour);
 	} else {
 		m_master.Wait(tick);
 	}
@@ -419,8 +420,20 @@ void CommandScheduler::NeedGraphics() {
 	BeginCommand(true);
 }
 
+uint32_t CommandScheduler::RecordingFamily() const noexcept {
+	return m_on_detour ? m_graphics.queue_family : m_family;
+}
+
+void CommandScheduler::After(CommandScheduler& other, uint64_t tick) {
+	if (m_queue == other.m_queue || tick <= m_after_tick || other.IsFree(tick)) return;
+	EXIT_IF(m_after != nullptr && m_after != other.m_master.Handle()); // (one other at a time)
+	m_after      = other.m_master.Handle();
+	m_after_tick = tick;
+}
+
 uint64_t CommandScheduler::Submit(SubmitInfo submit) {
 	EXIT_IF(m_command.IsInvalid());
+	if (const auto after = std::exchange(m_after, nullptr); after != nullptr) submit.AddWait(after, std::exchange(m_after_tick, 0));
 
 	m_command.End();
 	auto buffer = m_command.m_buffer;
@@ -436,6 +449,7 @@ uint64_t CommandScheduler::Submit(SubmitInfo submit) {
 		// the way over both queues, and the title's frame would get in between: the second of two such submissions for a picture then came a frame late.
 		if (std::exchange(m_last_detour, tick) != tick - 1) detour.AddWait(m_master.Handle(), tick - 1);
 		detour.AddSignal(m_detour_done, tick);
+		m_detours.fetch_add(1, std::memory_order_relaxed);
 		{
 			Common::LockGuard lock(m_graphics.queue_mutex);
 			Send(m_graphics.queue, detour, buffer, tick);

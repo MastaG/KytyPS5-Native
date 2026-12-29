@@ -164,10 +164,14 @@ static uint32_t FindPresentQueueFamily(vk::PhysicalDevice device, vk::SurfaceKHR
 	return static_cast<uint32_t>(-1);
 }
 
-// KYTY_PRESENT_QUEUE_FLIPS=0: the copies of the title's display buffers stay on the graphics queue.
+// KYTY_PRESENT_QUEUE_FLIPS=0: the copies of the title's display buffers stay on the graphics queue. So they do without KYTY_FLIP_AHEAD_FENCE: one that is queued ahead has
+// that queue's order alone then.
 static bool FlipQueueToo(const GraphicContext& graphics) {
 	const char* v = std::getenv("KYTY_PRESENT_QUEUE_FLIPS");
-	if (graphics.present_queue_family == static_cast<uint32_t>(-1) || (v != nullptr && v[0] == '0' && v[1] == '\0')) return false;
+	if (graphics.present_queue_family == static_cast<uint32_t>(-1) || (v != nullptr && v[0] == '0' && v[1] == '\0') ||
+	    !Libs::Graphics::NativeGpu::FlipAheadFenceOn()) {
+		return false;
+	}
 	uint32_t count = 0;
 	graphics.physical_device.getQueueFamilyProperties(&count, nullptr);
 	std::vector<vk::QueueFamilyProperties> families(count);

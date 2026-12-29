@@ -172,6 +172,8 @@ bool DynamicFrameGen::Generate(vk::CommandBuffer command, Frame& b, Frame& gener
 }
 
 void DynamicFrameGen::Submit(Frame& a, Frame& b, Frame* generated) {
+	a.WhenMade(m_common.host.scheduler);
+	b.WhenMade(m_common.host.scheduler);
 	const uint64_t tick = m_common.host.scheduler.Submit();
 	m_common.generators.Get()->Submitted(tick);
 	a.present_tick = std::max(a.present_tick, tick); // read by this submission
