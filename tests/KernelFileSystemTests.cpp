@@ -2128,6 +2128,26 @@ void CheckAmprOrdering(Loader::SymbolDatabase &symbols, uint32_t file_id) {
             "bounded write preserves all sixty-four literal bits");
     }
   }
+  {
+    // A title fills a buffer until it is told EBUSY, submits it and starts another one: a read with any other answer is lost to it.
+    reset(1, 48);
+    auto *full = buffers[0].header.data();
+    std::array<std::array<char, 3>, 3> output {};
+    const auto read = [&](size_t i) { return read_file(full, 0, 0, file_id, output[i].data(), 3, 0); };
+    const bool two = read(0) == OK && read(1) == OK;
+    const auto used = offset(full);
+    Check(two && used == 40, "two reads fit a buffer of 48 bytes");
+    Check(read(2) == Libs::LibKernel::KERNEL_ERROR_EBUSY && offset(full) == used, "a read that finds the buffer full is told so and leaves it as it was");
+    Check(write_event(full, 1, 2, 3, 0, 0) == Libs::LibKernel::KERNEL_ERROR_EBUSY && offset(full) == used, "so is an event record");
+    Result result {1234, 5678};
+    uint32_t submission = 0;
+    Check(submit_apr(full, 3, &result, &submission) == OK && wait_apr(submission) == OK && result.result == OK && output[0] == output[1] &&
+              output[0] != output[2],
+          "the reads before it are done");
+    reset(1, 48);
+    Check(read(2) == OK && submit_apr(full, 3, &result, &submission) == OK && wait_apr(submission) == OK && result.result == OK && output[0] == output[2],
+          "the refused read is done from the next buffer");
+  }
   reset(1, 768);
   std::array<std::array<char, 3>, 16> batch_output {};
   std::array<uint64_t, 16> batch_fences {};
