@@ -68,6 +68,18 @@ int KYTY_SYSV_ABI PlayGoDialogGetResult(void* result);
 
 } // namespace PlayGoDialog
 
+namespace VrSetupDialog {
+
+int KYTY_SYSV_ABI VrSetupDialogInitialize();
+int KYTY_SYSV_ABI VrSetupDialogTerminate();
+int KYTY_SYSV_ABI VrSetupDialogOpen(const void* param);
+int KYTY_SYSV_ABI VrSetupDialogClose();
+int KYTY_SYSV_ABI VrSetupDialogUpdateStatus();
+int KYTY_SYSV_ABI VrSetupDialogGetStatus();
+int KYTY_SYSV_ABI VrSetupDialogGetResult(void* result);
+
+} // namespace VrSetupDialog
+
 namespace MsgDialog {
 
 int KYTY_SYSV_ABI MsgDialogInitialize();

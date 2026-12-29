@@ -4,6 +4,8 @@
 #include "emulator.h"
 #include "graphics/native_gpu/nativeOnly.h"
 #include "graphics/native_gpu/nativeShadow.h"
+#include "graphics/presentation/link/link.h"
+#include "libs/hdrCalibrationStore.h"
 #include "graphics/presentation/vrInput.h"
 #include "kernel/fileSystem.h"
 #include "libs/errno.h"
@@ -69,17 +71,25 @@ int LoadExec(const char* path, const char* const argv[]) {
 	std::string        relaunched_entry = relaunched + "1";
 	const std::string  unplugged        = std::string(Libs::Vr::UnpluggedVariable) + "=";
 	std::string        unplugged_entry  = unplugged + "1";
+	const std::string  app_screen       = std::string(Libs::SystemService::HdrCalibration::Store::AppVariable) + "=";
+	const std::string  app_values       = Libs::SystemService::HdrCalibration::Store::AppForNext(); // (before the app is let go)
+	std::string        app_screen_entry = app_screen + app_values;
 	std::vector<char*> environment;
 	for (char** variable = environ; variable != nullptr && *variable != nullptr; ++variable) {
-		if (!std::string_view(*variable).starts_with(relaunched) && !std::string_view(*variable).starts_with(unplugged)) {
+		if (!std::string_view(*variable).starts_with(relaunched) && !std::string_view(*variable).starts_with(unplugged) &&
+		    !std::string_view(*variable).starts_with(app_screen)) {
 			environment.push_back(*variable);
 		}
 	}
 	environment.push_back(relaunched_entry.data());
-	if (Config::VrEnabled() && !Libs::Vr::OpenXrSwitchedOn()) {
+	if (Config::VrEnabled() && !Libs::Vr::HeadsetSwitchedOn()) {
 		environment.push_back(unplugged_entry.data());
 	}
+	if (!app_values.empty()) {
+		environment.push_back(app_screen_entry.data());
+	}
 	environment.push_back(nullptr);
+	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, true); // (while the GPU still works: what it was given for an app is done first)
 	// The title's native GPU work ends here, as at exit; the new program starts with idle rings.
 	Libs::Graphics::NativeGpu::ShadowStopGpu("exec");
 	if (close_range(3, ~0u, CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC) == 0) {

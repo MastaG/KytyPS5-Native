@@ -57,9 +57,10 @@ export interface State {
   // The console language for every game: "steam" (Steam's language, through the shortcut) or one of Kyty's codes.
   language: string;
   // KytyLink, the link to Kyty's headset app, for the whole system. kytylink_supported: the launch wrapper in use knows it.
-  // kytylink_library: Kyty finds the codec it needs.
+  // kytylink_built: this Kyty is built with it. kytylink_library: Kyty finds the codec it needs.
   kytylink: boolean;
   kytylink_supported: boolean;
+  kytylink_built: boolean;
   kytylink_library: boolean;
   kernel: { items: KernelItem[]; method: "files" | "rpm-ostree" | "limine" | "unsupported"; ours: boolean; reboot: boolean; all_ok: boolean };
   game_running: boolean;
@@ -113,9 +114,8 @@ export interface GameInfo {
   language: string;
   // The game finds a VR headset when one comes: "automatic" or "off". vr_title: the game supports VR, only then the row is shown
   // (null: its executable was not looked at yet, findHeadset does; true as well when an older Kyty cannot say it).
-  // vr_supported: the launch wrapper in use knows the setting. vr_link: KytyLink is on, or the env file has a KYTY_VR_LINK; without either no headset comes.
+  // vr_supported: the launch wrapper in use knows the setting.
   vr: string;
-  vr_link: boolean;
   vr_title: boolean | null;
   vr_supported: boolean;
   // The in-game menu's file (menu/<title id>): "default" when it holds none, else game | hlx_fsr4 | hlx_dlss_e |
@@ -369,6 +369,28 @@ export const setAudio = callable<[titleId: string, mode: string], Result>("set_a
 export const setAudioDefault = callable<[mode: string], Result>("set_audio_default");
 export const setLanguage = callable<[titleId: string, code: string], Result>("set_language");
 export const setKytyLink = callable<[on: boolean], Result>("set_kytylink");
+// A device that is paired with this machine by KytyLink. id "": it is connected by the secret file and not paired. days: so many midnights ago it was
+// there; -1: not known.
+export interface LinkedDevice {
+  id: string;
+  name: string;
+  connected: boolean;
+  days: number;
+}
+// running: a game does, and answers. may: whether new devices may ask for a code; null: not known. saved: false while a device that was unpaired is still in Kyty's file, which cannot be written. asks: there is a code on the TV, for the device that calls itself so. error: why the
+// list cannot be read.
+export interface Link extends Result {
+  running: boolean;
+  may: "allowed" | "blocked" | "full" | null;
+  asks: string | null;
+  devices: LinkedDevice[];
+  saved: boolean;
+  error?: string;
+}
+export const getLink = callable<[], Link>("get_link");
+export const linkAllow = callable<[on: boolean], Link>("link_allow");
+export const linkTurnAway = callable<[], Link>("link_turn_away");
+export const linkUnpair = callable<[device: string], Link>("link_unpair");
 export const setVr = callable<[titleId: string, mode: string], Result>("set_vr");
 export const findHeadset = callable<[titleId: string], Result & { uses?: boolean }>("find_headset");
 export const setLanguageDefault = callable<[code: string], Result>("set_language_default");

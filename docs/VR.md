@@ -1,14 +1,17 @@
 # VR
 
-A title made for the PS VR2 is played in a headset at another PC: Kyty sends the pictures over the home network to its
-headset app, which shows them through OpenXR (SteamVR). Tried with one title, PPSA01317, one PC and one headset.
+A title made for the PS VR2 is played in a headset. Tried with one title, PPSA01317, and one headset at another PC: Kyty sent the
+pictures over the home network to an app there, which showed them through OpenXR (SteamVR).
 
 ## What works
 
 - Both eyes in 3D with the headset's own lenses, foveated pictures included; flat menus and films on a screen in the room.
+- What a title lays over its 3D picture: flat panels in front of the eyes (texts, menus, effects) and a second 3D picture.
+  They become part of the picture that goes to the headset. The panels are taken to be fixed to the head.
 - Head and eyes, the middle and forward direction of the room, headset put on, taken off and unplugged.
-- The headset's controllers: as Sense controllers for a title that opens those, else both together as player 1's pad.
-  Vibration, and the haptic sound as vibration.
+- The headset's controllers: as Sense controllers for a title that opens those, else both together as one pad like others, with
+  its row in Controllers, its own settings and mapping. Player 1 plays with it or with the pad that was used before it, by
+  turns: whichever was pressed last. Vibration, and the haptic sound as vibration.
 - Sound in the headset, the TV silent meanwhile (a row in the menu keeps both).
 - Kyty's menu, messages, and a title's dialogs and keyboard in the headset, worked with its controllers. Menu and View
   together open the menu (without View: Menu and a press of the left stick).
@@ -20,28 +23,37 @@ headset app, which shows them through OpenXR (SteamVR). Tried with one title, PP
 - **On the BC-250 with the headset app, but without a headset:** the head and the buttons were made up. Kyty's menu, opened,
   moved through and closed over a flat picture and in a race, one run each; the headset taken off and put on again; the app
   ended and started again. The menu, too, was on a build before this one.
-- **In tests only:** a title's dialogs and keyboard, messages, headset and controllers unplugged in the menu, and what the title gets of a button that is
-  held while the menu closes, the app starts or the link stalls.
+- **In tests only:** the layers over a 3D picture; a title's dialogs and keyboard, messages, headset and controllers unplugged in the menu, and what
+  the title gets of a button that is held while the menu closes, the app starts or the link stalls.
 - **Not at all:** a title that opens Sense controllers, a second title, a second kind of headset.
 
 ## Turning it on
 
-1. Decky plugin, its side panel: **KytyLink** on. Off by default, for the whole system.
-2. On the PC: the headset app.
+There is nothing to turn on for a title: with **VR headset: Automatic**, the default, one that supports VR plays in the headset when
+one is there, wherever it comes from, else on the TV. The first that comes has the title until it goes. **Off**, on the
+title's page in the plugin or in Kyty's menu, Console, keeps it on the TV. The row in the menu says the headset's name or
+"No headset". It counts from the title's next start, but in one that a headset can come to the menu does it at once: Off unplugs
+the headset and its controllers, Automatic plugs them in again. With `--vr` in a launcher's own arguments an Off is for that run only.
 
-A title that supports VR then plays in the headset when one comes, else on the TV. **VR headset: Off**, on the title's page in
-the plugin or in Kyty's menu, Console, keeps it on the TV; the default is Automatic. Both switches count from the title's next
-start, but in the menu of a title that was started for a headset the row does it at once: Off unplugs the headset and
-its controllers, Automatic plugs them in again. With `--vr` in a launcher's own arguments an Off is for that run only.
+### Where a headset comes from
 
-A title supports VR when its executable names the headset's library, `libSceHmd2`, among the modules it needs
-(`kyty_emulator --supports-vr <title>` says so). Any other runs as with KytyLink off. One with the library only in a module
+| From | What it takes | State |
+| --- | --- | --- |
+| Another device, by KytyLink | the plugin's **KytyLink** on ([KYTYLINK.md](KYTYLINK.md)), and its app | the app has no headset's face yet |
+| Another PC, by the headset app before KytyLink | KytyLink off, and `KYTY_VR_LINK=1` in the title's env file ([below](#the-headset-app)) | what was tried |
+| This machine, by its OpenXR runtime | `KYTY_OPENXR=1` in the title's env file, or `--vr` by hand | never tried here |
+
+The runtime on this machine is not looked for without that word: the question loads its library, and SteamVR's starts SteamVR, for a
+title that only happens to know VR. When none of the three is open, a title that supports VR runs as with Off: nothing listens or looks, and
+the title is told what it is told without VR. In the code they stand side by side behind one interface
+(`src/graphics/presentation/headsetSource.h`); a further one is written there and named in `headset.cpp`.
+
+### Which title supports VR
+
+One whose executable names the headset's library, `libSceHmd2`, among the modules it needs (`kyty_emulator --supports-vr <title>` says so).
+For any other `--vr-auto`, which the run script passes, does nothing. One with the library only in a module
 of its own is not found: it has the row in the menu, on Off, and Automatic there makes it look for a headset. A title that
 goes on with a second executable keeps what the first had, an unplugged headset included.
-
-The menu's Console tab then says what the link does: "Ready", "Connected: ..." or "Not running", with the reason
-(the port is taken, or the library below is missing). In Controllers there are the stick dead zone and the triggers of the
-headset's controllers.
 
 ## The library
 
@@ -61,7 +73,8 @@ Copied into the build folder before `cmake --install`, it goes into the package 
 
 ## The headset app
 
-`tools/headset-app`, built on its own (its `CMakeLists.txt` says what it needs) and from the same commit as Kyty. Kyty
+The one before KytyLink, which goes when KytyLink's app has a headset's face: `tools/headset-app`, built on its own (its `CMakeLists.txt` says what it needs) and from the same commit as Kyty.
+With `KYTY_VR_LINK=1` and KytyLink off, Kyty waits for it; the menu's row "KytyLink" says what became of that. Kyty
 listens on 127.0.0.1 only, so the app comes through a tunnel, which also decides who may:
 
 ```sh
@@ -75,9 +88,10 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 
 | Switch | What |
 | --- | --- |
-| `KYTY_VR_LINK=<port>` | the link's port; `1`: 5290, `0`: a headset at the BC-250 itself, through OpenXR. With the title's row on Automatic it counts whatever KytyLink says; with Off nothing does |
-| `KYTY_OPENXR=0` | no headset at the BC-250 itself |
-| `KYTY_VR_OVERLAY=0` | Kyty's menu and dialogs on the TV only, for the pads of the BC-250 |
+| `KYTY_VR_LINK=<port>` | with KytyLink off: waits for the headset app before KytyLink; `1`: port 5290 |
+| `KYTY_OPENXR=1`, `0` | looks for a headset at this machine, or never does. Without it only `--vr` by hand does |
+| `KYTY_VR_OVERLAY=0` | Kyty's menu and dialogs on the TV only, for the controllers of the BC-250 |
+| `KYTY_VR_LAYERS=0` | of a title's picture only the lowest layer: no panels, no second 3D picture. `room` (test): the panels are fixed to the room and not to the head |
 | `KYTY_VR_VIRTUAL=1` | test: `--vr` without any headset counts as one that is worn; player 1's pad is its controllers |
 | `KYTY_VR_TEST_GAZE=<x>,<y>` or `sweep` | test: stands in for an eye tracker |
 | `KYTY_VR_TRACE=1` | test: the pictures' layers and times in the log |
@@ -89,4 +103,4 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 - 10 bits and HDR; the 90 Hz mode of a title; poses for the time a picture is shown.
 - The Sense controllers' trigger effects and finger touch; the microphone.
 - A picture for the TV: it shows the title's squeezed eyes meanwhile.
-- A headset at the BC-250 itself was never tried here, and gets no vibration.
+- A headset at the machine itself was never tried here, and gets no vibration and no menu.

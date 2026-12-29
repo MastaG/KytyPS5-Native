@@ -103,10 +103,11 @@ FrameGen::GuideFrame NumbersOf(const CapturedFrame& frame, const TitleProfile& t
 	return f;
 }
 
-void GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, unsigned& next_table, bool compute_ring, Gpu::Words& out) {
+GuideCopy::Took GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, unsigned& next_table, bool compute_ring, Gpu::Words& out) {
 	if (!Readable(frame, needs.title)) {
 		LogUnreadable(frame);
-		return;
+		const Resource &depth = frame.res[kDepth], &motion = frame.res[kMotion];
+		return depth.present && motion.present && Gpu::Plain2DShape(depth.t) && Gpu::Plain2DShape(motion.t) ? Took::NotTaken : Took::NotThisOne;
 	}
 	const auto&    layout  = images_.Layout();
 	const Size     full    = SizeOf(frame, kDepth);
@@ -114,10 +115,10 @@ void GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, un
 	const Size     reduced = FrameGen::Reduced(full, factor);
 	if (reduced.w > layout.plane.w || reduced.h > layout.plane.h || SizeOf(frame, kMotion) != full || next_table + 2 > Gpu::kTablesPerSlot) {
 		LogSizes(frame);
-		return;
+		return Took::NotThisOne;
 	}
 	const int set = images_.sets.Reserve(frame.id);
-	if (set < 0) return;
+	if (set < 0) return Took::NotThisOne;
 
 	const uint32_t entry = slot * Gpu::kTablesPerSlot + next_table;
 	next_table += 2;
@@ -135,6 +136,7 @@ void GuideCopy::Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, un
 	const FrameGen::LuminancePlanes luminance = needs.luminance ? EmitLuminance(frame, set, factor, compute_ring, out) : FrameGen::LuminancePlanes {};
 	images_.sets.Record(NumbersOf(frame, needs.title, layout, set, factor), luminance);
 	frame.fg_set = set;
+	return Took::Copied;
 }
 
 // The colour input's luminance at the size of the guides, the output's at its own reduction: a TAA that upscales has a larger output.

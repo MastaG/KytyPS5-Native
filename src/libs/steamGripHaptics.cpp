@@ -1,5 +1,6 @@
 #include "libs/steamGripHaptics.h"
 
+#include "libs/farPad.h"
 #include "libs/padProfiles.h"
 
 #include <SDL3/SDL.h>
@@ -525,7 +526,7 @@ void StopLocked(std::unique_ptr<Grip>& g) { // caller holds g_mutex
 } // namespace
 
 bool Claims(int controller) {
-	if (!Enabled() || controller < 0) {
+	if (!Enabled() || controller < 0 || FarPads::Find(controller) != nullptr) {
 		return false;
 	}
 	std::lock_guard lock(g_mutex);
@@ -602,7 +603,7 @@ bool SpeakerEnabled(int controller) {
 }
 
 bool Supported(int controller) {
-	if (!Enabled() || controller < 0) {
+	if (!Enabled() || controller < 0 || FarPads::Find(controller) != nullptr) {
 		return false;
 	}
 	const auto     id      = static_cast<SDL_JoystickID>(controller);

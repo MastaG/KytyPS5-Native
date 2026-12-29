@@ -18,6 +18,7 @@
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/framegen/roleImages.h"
 #include "graphics/picture/framegen/stage.h"
+#include "graphics/picture/framegen/unusableFrames.h"
 #include "graphics/picture/gpu/emit.h"
 #include "graphics/picture/gpu/lateBuffer.h"
 #include "graphics/picture/run/choices.h"
@@ -78,9 +79,10 @@ private:
 	Choices&        choices_;
 	const Emulator& emulator_;
 
-	FrameGen::RoleImages images_;
-	Adapters::GuideCopy  copy_;
-	FrameGen::Stage      stage_;
+	FrameGen::RoleImages     images_;
+	Adapters::GuideCopy      copy_;
+	FrameGen::UnusableGuides not_taken_; // (RECORD alone)
+	FrameGen::Stage          stage_;
 	std::atomic<unsigned> changes_ {0}; // of the stage's state that have not been told yet; not 0: a thread is at it
 	std::atomic<uint32_t> packet_flags_ {Upscale::kInverted};
 	FirstFew             misses_ {12};

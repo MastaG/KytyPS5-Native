@@ -7,6 +7,7 @@
 #include "graphics/presentation/window/frameGenSetting.h"
 #include "graphics/presentation/window/presenterFrames.h"
 
+#include <algorithm>
 #include <atomic>
 
 namespace Libs::Graphics::FrameGen {
@@ -31,9 +32,9 @@ double GameHeld() {
 void HoldGame(double seconds) {
 	g_game_held.store(seconds, std::memory_order_relaxed);
 }
-void NoteGameFrame(double ready, double taken, double least) {
-	static Picture::FrameGen::GameWork work; // (the present thread alone)
-	g_game_work.store(work.Frame(ready, taken, least), std::memory_order_relaxed);
+void NoteGameFrame(double busy, double least) {
+	static double before = 0; // (the present thread alone)
+	g_game_work.store(busy > 0 ? std::max(busy - std::exchange(before, busy), least) : 0, std::memory_order_relaxed);
 }
 double GameWork() {
 	return g_game_work.load(std::memory_order_relaxed);

@@ -45,6 +45,19 @@ InterpolationSourceColor SampleTextureBilinear(FfxBoolean isCurrent, FfxFloat32x
     InterpolationSourceColor result = NewInterpolationSourceColor();
 
     FfxFloat32x2 fReprojectedUv = fUv + fMotionVector;
+#if KYTY_FI_FILTERED_READS
+    // kyty: one read through the texture filter in place of four and a blend by hand. Only where the interpolation rectangle is the whole picture,
+    // as Kyty has it: there the filter's repeated edge pixel is what the four weights, without those outside and brought to a sum of 1, come to.
+    // The filter's weights have 8 bits. As before, a position with none of its four pixels inside gives nothing.
+    const FfxFloat32x2 fPx    = fReprojectedUv * FfxFloat32x2(texSize) - FfxFloat32x2(0.5f, 0.5f);
+    const FfxBoolean  bInside = fPx.x > -1.0f && fPx.y > -1.0f && fPx.x < FfxFloat32(texSize.x) && fPx.y < FfxFloat32(texSize.y);
+    if (bInside)
+    {
+        result.fRaw = FFX_MIN16_F3(isCurrent ? SampleCurrentBackbuffer(fReprojectedUv) : SamplePreviousBackbuffer(fReprojectedUv));
+        result.fBilinearWeightSum = FFX_MIN16_F(1.0f);
+    }
+    return result;
+#else
     BilinearSamplingData bilinearInfo = GetBilinearSamplingData(fReprojectedUv, texSize);
 
 #if FFX_HALF
@@ -100,6 +113,7 @@ InterpolationSourceColor SampleTextureBilinear(FfxBoolean isCurrent, FfxFloat32x
 #endif
 
     return result;
+#endif // KYTY_FI_FILTERED_READS
 }
 
 void updateInPaintingWeight(inout FfxFloat32 fInPaintingWeight, FfxFloat32 fFactor)

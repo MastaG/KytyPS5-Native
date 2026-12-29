@@ -86,6 +86,13 @@ Why trampolines: an INDIRECT_BUFFER packet carries the size of its target, and t
 known only once it is translated. The chain at the end of chunk n-1 goes to a fixed 8-dword
 trampoline, and the trampoline, written when chunk n is ready, carries the exact size.
 
+A flip's own passes (the copy of its frame, `KYTY_FLIP_AHEAD`) are queued behind the job that holds its release, so the
+chain with that release has to end before the next buffer goes into it. Where a buffer ends the worker sees to that. A
+release that was held until its label came goes out later, with the first part of the next buffer, and a buffer cut at a
+REWIND keeps its chain: there `FlipsAhead` ends the chain, once no translated graphics piece waits any more. What follows
+begins a chain of its own with a preamble. At most one such end a flip. `KYTY_FLIP_AHEAD_CUT=0` leaves the chain open:
+the copy then goes at the flip's interrupt, behind the next frame's work (PPSA38500: 116 of 3310 flips, some 25 ms).
+
 ### Rules that keep it from hanging
 
 Each was a hang before it was a rule.

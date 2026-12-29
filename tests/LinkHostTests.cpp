@@ -1,0 +1,2053 @@
+// KytyLink's end as the emulator has it (graphics/presentation/link), without a title: made-up frames go the way that a title's go, on any Vulkan device, also one
+// made of software, and the library's own app is on the other side of this machine's loopback. What it is shown is unpacked again and looked at.
+// PyroWave's coder does not run on a device made of software, so a stand-in lies beside this test (LinkStandInCodec.cpp). With PyroWave's own library in its place, on a
+// graphics card, the same is tried with that. Without a device that shares its memory it says that it is skipped, and does not pass.
+//
+// "link_host_tests serve [seconds]" is a title of four coloured fields for any app of KytyLink's, on this or another machine, with the switches of the environment and the
+// secret file (docs/KYTYLINK.md): it says where it listens and waits. It wants PyroWave's own library beside it. "watch" is
+// the other end of a real title: Watch, below.
+#include "LinkStandInCodec.h"
+#include "common/debugCounters.h"
+#include "common/emulatorConfig.h"
+#include "common/logging/log.h"
+#include "common/subsystems.h"
+#include "common/threads.h"
+#include "graphics/host_gpu/graphicContext.h"
+#include "graphics/host_gpu/renderer/commandBuffer.h"
+#include "graphics/host_gpu/renderer/commandScheduler.h"
+#include "graphics/host_gpu/renderer/renderContext.h"
+#include "graphics/presentation/vrr.h"
+#include "graphics/presentation/gameMenu.h"
+#include "graphics/presentation/headset.h"
+#include "graphics/presentation/headsetOverlay.h"
+#include "graphics/presentation/headsetShared.h"
+#include "graphics/presentation/link/coder.h"
+#include "graphics/presentation/link/host.h"
+#include "graphics/presentation/link/link.h"
+#include "graphics/presentation/link/linkedDevices.h"
+#include "graphics/presentation/link/secret.h"
+#include "graphics/presentation/link/settings.h"
+#include "graphics/presentation/linkFigures.h"
+#include "graphics/presentation/postFx.h"
+#include "graphics/presentation/systemOverlay.h"
+#include "graphics/presentation/vrInput.h"
+#include "graphics/presentation/window/hostInput.h"
+#include "graphics/presentation/window/presenterFrames.h"
+#include "libs/controller.h"
+#include "libs/dualSenseHaptics.h"
+#include "libs/farPad.h"
+#include "libs/hdrCalibrationStore.h"
+#include "libs/hmd2Picture.h"
+#include "libs/padData.h"
+#include "libs/padPorts.h"
+#include "libs/padProfiles.h"
+#include "session/appPairing.h"
+#include "session/appSession.h"
+#include "session/finder.h"
+#include "transport/sleeper.h"
+
+#include <SDL3/SDL.h>
+#include <algorithm>
+#include <cmath>
+#include <sstream>
+#include <fstream>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <pyrowave/pyrowave.h>
+#include <string>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <thread>
+#include <unistd.h>
+#include <utility>
+#include <vector>
+
+using namespace Libs;
+using namespace Libs::Graphics;
+using KytyLink::NowUs;
+
+namespace {
+
+#define CHECK(x)                                                                                                       \
+	do {                                                                                                               \
+		if (!(x)) {                                                                                                    \
+			std::printf("LinkHostTests.cpp:%d: failed: %s\n", __LINE__, #x);                                           \
+			std::fflush(stdout);                                                                                       \
+			std::_Exit(1);                                                                                             \
+		}                                                                                                              \
+	} while (false)
+
+bool Within(int ms, const std::function<bool()>& is) {
+	for (const auto end = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < end;) {
+		if (is()) {
+			return true;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	return is();
+}
+
+int Threads() {
+	int count = 0;
+	for ([[maybe_unused]] const auto& one: std::filesystem::directory_iterator("/proc/self/task")) {
+		count++;
+	}
+	return count;
+}
+
+// When those that are ending have ended.
+int SettledThreads() {
+	int count = Threads();
+	for (int same = 0; same < 50; same++) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(2));
+		if (const int now = Threads(); now != count) {
+			count = now;
+			same  = 0;
+		}
+	}
+	return count;
+}
+
+// The build script and ctest know a test without a device by this (~/kyty-build.sh, SKIP_RETURN_CODE): it is no pass.
+void NothingToTest(const char* why) {
+	std::printf("LinkHostTests: skipped: %s: no Vulkan graphics+compute device meeting the test requirements\n", why);
+	std::fflush(stdout);
+	std::_Exit(134);
+}
+
+// A device as the window makes one, as far as this needs it.
+struct Gpu {
+	GraphicContext                 graphics;
+	std::unique_ptr<RenderContext> renderer;
+
+	Gpu() {
+		static vk::detail::DynamicLoader loader;
+		VULKAN_HPP_DEFAULT_DISPATCHER.init(loader.getProcAddress<PFN_vkGetInstanceProcAddr>("vkGetInstanceProcAddr"));
+		vk::ApplicationInfo app {};
+		app.apiVersion = VK_API_VERSION_1_3;
+		vk::InstanceCreateInfo instance {};
+		instance.pApplicationInfo = &app;
+		CHECK(vk::createInstance(&instance, nullptr, &graphics.instance) == vk::Result::eSuccess);
+		VULKAN_HPP_DEFAULT_DISPATCHER.init(graphics.instance);
+		const auto  devices    = graphics.instance.enumeratePhysicalDevices();
+		const char* wanted[]   = {VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME};
+		for (const auto& device: devices.value) {
+			const auto has = device.enumerateDeviceExtensionProperties();
+			if (std::ranges::all_of(wanted, [&](const char* name) { return std::ranges::any_of(has.value, [name](const auto& e) { return std::strcmp(e.extensionName.data(), name) == 0; }); })) {
+				graphics.physical_device = device;
+				break;
+			}
+		}
+		if (graphics.physical_device == nullptr) {
+			NothingToTest("no Vulkan device that shares its memory");
+		}
+		graphics.physical_device.getProperties(&graphics.physical_device_properties);
+		graphics.physical_device.getMemoryProperties(&graphics.physical_device_memory_properties);
+		graphics.queue_family = 0; // (graphics and compute, on every driver there is)
+		vk::PhysicalDeviceVulkan13Features features13 {.synchronization2 = true, .dynamicRendering = true};
+		vk::PhysicalDeviceVulkan12Features features12 {.pNext = &features13, .timelineSemaphore = true, .bufferDeviceAddress = true};
+		float                              priority = 1.0f;
+		vk::DeviceQueueCreateInfo          queue {};
+		queue.queueCount       = 1;
+		queue.pQueuePriorities = &priority;
+		vk::DeviceCreateInfo create {.pNext = &features12};
+		create.queueCreateInfoCount    = 1;
+		create.pQueueCreateInfos       = &queue;
+		create.enabledExtensionCount   = 2;
+		create.ppEnabledExtensionNames = wanted;
+		CHECK(graphics.physical_device.createDevice(&create, nullptr, &graphics.device) == vk::Result::eSuccess);
+		VULKAN_HPP_DEFAULT_DISPATCHER.init(graphics.device);
+		graphics.device.getQueue(0, 0, &graphics.queue);
+		VmaVulkanFunctions functions {};
+		functions.vkGetInstanceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr;
+		functions.vkGetDeviceProcAddr   = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
+		VmaAllocatorCreateInfo allocator {};
+		allocator.instance         = graphics.instance;
+		allocator.physicalDevice   = graphics.physical_device;
+		allocator.device           = graphics.device;
+		allocator.pVulkanFunctions = &functions;
+		allocator.vulkanApiVersion = VK_API_VERSION_1_3;
+		CHECK(vmaCreateAllocator(&allocator, &graphics.allocator) == VK_SUCCESS);
+		renderer = std::make_unique<RenderContext>(graphics);
+	}
+};
+
+using Colour = std::array<float, 4>;
+
+// Frames as the presenter has them: four fields of one colour each, the upper left one first, which change places when it is turned.
+class Title {
+public:
+	explicit Title(Gpu& gpu): m_gpu(gpu) {}
+
+	std::atomic_bool generates {false}; // two pictures for each frame of the title's
+	std::atomic_bool screen {true}, eyes {false}, flat_eyes {false}, over {false}, hdr {false}, still {false}; // still: the last frame is only drawn when it is asked for
+	std::atomic<const std::array<Colour, 4>*> fields {nullptr}; // others, for HDR
+	std::atomic_bool lines {false}, blank {false}; // in HDR: one bright row in three over the whole picture; or black, as while a title loads
+	std::atomic<uint32_t> width {1920}, height {1080};
+	std::shared_ptr<const Hmd2::SpreadTables> tables;
+	std::atomic<uint64_t> longest_us {0}, drawn {0};
+	std::atomic<uint32_t> rate {60};
+
+	void Begin() {
+		m_run    = true;
+		m_thread = std::thread([this] { Main(); });
+	}
+	void End() {
+		m_run = false;
+		m_thread.join();
+		m_present->Wait(m_last);
+		for (auto* frames: {&m_frames, &m_pairs}) {
+			for (auto& f: *frames) {
+				Free(f);
+			}
+		}
+		Free(m_over);
+		m_present.reset();
+	}
+
+private:
+	void Free(Presenter::Frame& f) {
+		m_gpu.graphics.device.destroyImageView(f.view, nullptr);
+		f.view = nullptr;
+		if (f.image.image != nullptr) {
+			m_gpu.graphics.DeleteImage(f.image);
+		}
+	}
+	void Paint(CommandBuffer& command, Presenter::Frame& f, uint32_t w, uint32_t h, vk::Format format, const std::array<Colour, 4>& colours) {
+		if (f.image.image != nullptr && (f.image.extent.width != w || f.image.extent.height != h || f.image.format != format)) {
+			m_present->Wait(m_last);
+		}
+		f.Configure(m_gpu.graphics, {w, h}, format);
+		f.Transit(command.Handle(), vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite);
+		// (a small picture of four pixels, made larger)
+		vk::ImageCreateInfo info {};
+		if (m_small.image == nullptr) {
+			info.imageType   = vk::ImageType::e2D;
+			info.format      = vk::Format::eR32G32B32A32Sfloat;
+			info.extent      = vk::Extent3D {1, 1, 1};
+			info.mipLevels   = 1;
+			info.arrayLayers = 1;
+			info.samples     = vk::SampleCountFlagBits::e1;
+			info.usage       = vk::ImageUsageFlagBits::eTransferDst | vk::ImageUsageFlagBits::eTransferSrc;
+			CHECK(m_gpu.graphics.CreateImage(info, m_small));
+		}
+		const auto cmd  = command.Handle();
+		const auto turn = [&](vk::ImageLayout from, vk::ImageLayout to) {
+			vk::ImageMemoryBarrier2 b {};
+			b.srcStageMask = b.dstStageMask = vk::PipelineStageFlagBits2::eTransfer;
+			b.srcAccessMask = b.dstAccessMask = vk::AccessFlagBits2::eTransferWrite | vk::AccessFlagBits2::eTransferRead;
+			b.oldLayout                       = from;
+			b.newLayout                       = to;
+			b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			b.image                                       = m_small.image;
+			b.subresourceRange                            = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+			vk::DependencyInfo d {};
+			d.imageMemoryBarrierCount = 1;
+			d.pImageMemoryBarriers    = &b;
+			cmd.pipelineBarrier2(d);
+		};
+		for (int i = 0; i < 4; i++) {
+			const auto&               c = colours[static_cast<size_t>(i)];
+			vk::ClearColorValue       clear {};
+			vk::ImageSubresourceRange all {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+			std::copy(c.begin(), c.end(), clear.float32.begin());
+			turn(vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal);
+			cmd.clearColorImage(m_small.image, vk::ImageLayout::eTransferDstOptimal, &clear, 1, &all);
+			turn(vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eTransferSrcOptimal);
+			vk::ImageBlit blit {};
+			blit.srcSubresource = blit.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+			blit.srcOffsets[1]                        = vk::Offset3D {1, 1, 1};
+			const auto x = static_cast<int32_t>(w / 2), y = static_cast<int32_t>(h / 2);
+			blit.dstOffsets[0] = vk::Offset3D {i % 2 * x, i / 2 * y, 0};
+			blit.dstOffsets[1] = vk::Offset3D {i % 2 == 0 ? x : static_cast<int32_t>(w), i / 2 == 0 ? y : static_cast<int32_t>(h), 1};
+			cmd.blitImage(m_small.image, vk::ImageLayout::eTransferSrcOptimal, f.image.image, vk::ImageLayout::eTransferDstOptimal, 1, &blit, vk::Filter::eNearest);
+		}
+	}
+	// The first of each three in the one colour, the others in the other.
+	void Rows(CommandBuffer& command, Presenter::Frame& f, const Colour& first, const Colour& others) {
+		const auto                cmd = command.Handle();
+		vk::ImageSubresourceRange all {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+		std::vector<vk::ImageBlit> rows;
+		for (uint32_t y = 0; y < f.image.extent.height; y += 3) {
+			vk::ImageBlit blit {};
+			blit.srcSubresource = blit.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+			blit.srcOffsets[1]                        = vk::Offset3D {1, 1, 1};
+			blit.dstOffsets[0]                        = vk::Offset3D {0, static_cast<int32_t>(y), 0};
+			blit.dstOffsets[1]                        = vk::Offset3D {static_cast<int32_t>(f.image.extent.width), static_cast<int32_t>(y + 1), 1};
+			rows.push_back(blit);
+		}
+		const auto wait = [&](vk::Image image, vk::ImageLayout from, vk::ImageLayout to) {
+			vk::ImageMemoryBarrier2 b {};
+			b.srcStageMask = b.dstStageMask = vk::PipelineStageFlagBits2::eTransfer;
+			b.srcAccessMask = b.dstAccessMask = vk::AccessFlagBits2::eTransferWrite | vk::AccessFlagBits2::eTransferRead;
+			b.oldLayout                       = from;
+			b.newLayout                       = to;
+			b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+			b.image                                       = image;
+			b.subresourceRange                            = all;
+			vk::DependencyInfo d {};
+			d.imageMemoryBarrierCount = 1;
+			d.pImageMemoryBarriers    = &b;
+			cmd.pipelineBarrier2(d);
+		};
+		constexpr auto      TO = vk::ImageLayout::eTransferDstOptimal;
+		vk::ClearColorValue clear {};
+		wait(f.image.image, TO, TO);
+		std::copy(others.begin(), others.end(), clear.float32.begin());
+		cmd.clearColorImage(f.image.image, TO, &clear, 1, &all);
+		wait(f.image.image, TO, TO);
+		std::copy(first.begin(), first.end(), clear.float32.begin());
+		wait(m_small.image, vk::ImageLayout::eUndefined, TO);
+		cmd.clearColorImage(m_small.image, TO, &clear, 1, &all);
+		wait(m_small.image, TO, vk::ImageLayout::eTransferSrcOptimal);
+		cmd.blitImage(m_small.image, vk::ImageLayout::eTransferSrcOptimal, f.image.image, TO, static_cast<uint32_t>(rows.size()), rows.data(), vk::Filter::eNearest);
+	}
+	// As frame generation at 2x does it: the picture between two frames goes to the display, the title's frame after it is drawn now, too, and shown half an interval
+	// later. That frame has the lower number.
+	void Two(uint64_t& serial, uint64_t at, KytyLink::Sleeper& sleeper, const std::array<Colour, 4>& colours) {
+		auto& real = m_frames[serial % m_frames.size()];
+		auto& made = m_frames[(serial + 1) % m_frames.size()];
+		real.serial = ++serial;
+		made.serial = ++serial;
+		auto&                  command = m_present->BeginCommand();
+		const Presenter::Layer none {nullptr, 1, true};
+		for (auto* f: {&made, &real}) {
+			f->source_flags = 0;
+			f->blank        = false;
+			Paint(command, *f, width, height, vk::Format::eR8G8B8A8Unorm, colours);
+			Link::Screen(command, *m_present, *f, none, f == &made ? Link::Comes::Next : Link::Comes::Later);
+		}
+		m_last = real.present_tick = made.present_tick = m_present->Submit();
+		Link::Shown(made.serial);
+		sleeper.Until(at + 500000 / rate);
+		// Drawn once more at its time, as when the overlay has changed: the app has it already, if it was there by then.
+		Link::Screen(m_present->BeginCommand(), *m_present, real, none, Link::Comes::Next);
+		m_last = real.present_tick = m_present->Submit();
+		Link::Shown(real.serial);
+		drawn += 2;
+		m_present->Wait(m_last);
+	}
+	void Main() {
+		static constexpr std::array<Colour, 4> SDR {Colour {0.8f, 0.2f, 0.2f, 1}, Colour {0.2f, 0.7f, 0.2f, 1}, Colour {0.2f, 0.2f, 0.8f, 1}, Colour {0.5f, 0.5f, 0.5f, 1}};
+		static constexpr std::array<Colour, 4> PQ {Colour {0.5f, 0.5f, 0.5f, 1}, Colour {0.0f, 0.0f, 0.0f, 1}, Colour {0.4f, 0.4f, 0.4f, 1}, Colour {0.3f, 0.3f, 0.3f, 1}};
+		// (premultiplied: half of white over the lower right quarter)
+		static constexpr std::array<Colour, 4> OVER {Colour {}, Colour {}, Colour {}, Colour {0.5f, 0.5f, 0.5f, 0.5f}};
+		KytyLink::Sleeper                      sleeper;
+		uint64_t                               serial = 0;
+		for (uint64_t at = NowUs(); m_run; at += 1000000 / rate) {
+			sleeper.Until(at);
+			if (still && !Link::AsksForScreen()) {
+				continue;
+			}
+			if (generates) {
+				Two(serial, at, sleeper, SDR);
+				continue;
+			}
+			const bool wide = eyes && !flat_eyes;
+			auto&      f    = m_frames[serial % m_frames.size()];
+			if (!still) {
+				f.serial = ++serial;
+			}
+			f.source_flags = hdr ? 4u : 0u;
+			const auto format = hdr ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm;
+			uint64_t   took   = 0;
+			if (eyes) { // by the commands that copy the title's pictures
+				auto& scheduler = m_gpu.renderer->GetCommandScheduler();
+				auto& command   = scheduler.BeginCommand();
+				auto& pair      = m_pairs[serial % m_pairs.size()];
+				Paint(command, pair, wide ? 2 * width : width.load(), height, vk::Format::eR8G8B8A8Unorm, SDR);
+				const auto before = NowUs();
+				Vr::PictureHead(Vr::ReadHead(), std::nullopt, wide ? tables : nullptr);
+				Vr::ShowInHeadset(command, &pair, flat_eyes);
+				took = NowUs() - before;
+				scheduler.Wait(scheduler.Submit());
+			}
+			auto& command = m_present->BeginCommand();
+			const auto* const own = fields.load();
+			Paint(command, f, width, height, format, !hdr ? SDR : own != nullptr ? *own : PQ);
+			f.blank = blank;
+			if (blank) {
+				f.source_flags = 0;
+			}
+			if (lines) {
+				Rows(command, f, {0.75f, 0.75f, 0.75f, 1}, {0.2f, 0.2f, 0.2f, 1});
+			}
+			const auto before = NowUs();
+			if (screen) {
+				Presenter::Layer layer {nullptr, 1, true};
+				if (over) {
+					Paint(command, m_over, 64, 64, vk::Format::eR8G8B8A8Unorm, OVER);
+					layer.frame = &m_over;
+				}
+				Link::Screen(command, *m_present, f, layer);
+				if (serial % 10 == 0) { // drawn twice, as when the overlay changed: the app gets it once
+					Link::Screen(command, *m_present, f, layer);
+				}
+			}
+			longest_us = std::max(longest_us.load(), NowUs() - before + took);
+			m_last = f.present_tick = m_present->Submit();
+			drawn++;
+			m_present->Wait(f.present_tick > 2 ? f.present_tick - 2 : 0); // (a frame is painted again after three)
+		}
+	}
+
+	Gpu&                              m_gpu;
+	std::unique_ptr<CommandScheduler> m_present = std::make_unique<CommandScheduler>(*m_gpu.renderer, m_gpu.graphics);
+	std::array<Presenter::Frame, 4>   m_frames, m_pairs;
+	Presenter::Frame                  m_over;
+	VulkanImage                       m_small;
+	uint64_t                          m_last = 0; // tick
+	std::atomic_bool                  m_run {false};
+	std::thread                       m_thread;
+};
+
+// The app: the library's own session, and PyroWave to unpack what comes.
+class App {
+public:
+	KytyLink::AppSession    session {"Test app"};
+	KytyLink::SessionSecret secret;
+	KytyLink::PlayerCan     can {.width = 1280, .height = 800};
+
+	App() {
+		std::string why;
+		CHECK(Link::ReadSecret(Link::Asked(), secret, why) && secret.Is());
+		void* library = dlopen((std::filesystem::read_symlink("/proc/self/exe").parent_path() / "libpyrowave-shared.so.1").c_str(), RTLD_NOW | RTLD_LOCAL);
+		CHECK(library != nullptr);
+		if (dlsym(library, "pyrowave_stand_in") != nullptr) {
+			room = static_cast<uint64_t*>(dlsym(library, "pyrowave_stand_in_room"));
+			takes_ms = static_cast<std::atomic<uint32_t>*>(dlsym(library, "pyrowave_stand_in_takes_ms"));
+			refuses  = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_refuses"));
+			opened   = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_opened"));
+			fails_full = static_cast<std::atomic<bool>*>(dlsym(library, "pyrowave_stand_in_fails_full"));
+			CHECK(room != nullptr && takes_ms != nullptr && refuses != nullptr && opened != nullptr && fails_full != nullptr);
+			return;
+		}
+#define FIND(name)                                                                                                     \
+	name = reinterpret_cast<decltype(name)>(dlsym(library, "pyrowave_" #name));                                         \
+	CHECK(name != nullptr)
+		FIND(create_default_device);
+		FIND(decoder_create);
+		FIND(decoder_clear);
+		FIND(decoder_push_packet);
+		FIND(decoder_decode_is_ready);
+		FIND(decoder_decode_cpu_buffer_synchronous);
+		FIND(decoder_destroy);
+#undef FIND
+		// (KYTY_TEST_DECODER_DRIVER: a Vulkan driver's file for unpacking alone. The BC-250 packs right and unpacks wrong, so there it is Mesa's driver for the processor.)
+		const char*       driver = std::getenv("KYTY_TEST_DECODER_DRIVER");
+		const char*       had    = std::getenv("VK_DRIVER_FILES");
+		const std::string before = had != nullptr ? had : "";
+		if (driver != nullptr) {
+			setenv("VK_DRIVER_FILES", driver, 1);
+		}
+		CHECK(create_default_device(&m_device) == PYROWAVE_SUCCESS);
+		if (driver != nullptr) {
+			had != nullptr ? setenv("VK_DRIVER_FILES", before.c_str(), 1) : unsetenv("VK_DRIVER_FILES");
+		}
+	}
+	void Connect() {
+		KytyLink::Address at = KytyLink::Address::Loopback(KytyLink::Family::V4, Link::Asked().port);
+		session.Connect(at, secret, can);
+	}
+	[[nodiscard]] bool HasDecoder() const { return m_device != nullptr; } // PyroWave's own, not the stand-in
+	// The stand-in's: it has memory for pictures of so many pixels, and takes so long for each.
+	uint64_t*              room     = nullptr;
+	std::atomic<uint32_t>* takes_ms = nullptr;
+	std::atomic<int>*      refuses  = nullptr; // LinkStandInCodec.cpp
+	std::atomic<int>*      opened   = nullptr;
+	std::atomic<bool>*     fails_full = nullptr;
+	bool IsConnected() { return session.Status().link == KytyLink::LinkStep::Connected; }
+
+	KytyLink::PictureFacts facts; // of the last one
+	std::vector<uint16_t>  tables;
+	int                    pictures = 0, holes = 0;
+	size_t                 bytes = 0, packets = 0;
+
+	// The next picture, unpacked. False: none came within that time.
+	bool Next(int ms = 5000) {
+		for (const auto until = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < until;) {
+			session.Player().Wait(NowUs() + 5000);
+			const auto* p = session.Player().TakePicture(NowUs(), NowUs() + 16000);
+			if (p == nullptr) {
+				continue;
+			}
+			pictures++;
+			holes += p->missing != 0;
+			facts   = p->facts;
+			bytes   = 0;
+			packets = p->packets.size();
+			tables.clear();
+			for (size_t i = 0; i < facts.Tables(); i++) {
+				tables.push_back(KytyLink::TablePlace(p->tables, i));
+			}
+			for (const auto& packet: p->packets) {
+				bytes += packet.size();
+			}
+			Unpack(*p);
+			return true;
+		}
+		return false;
+	}
+	// Unpacked, into a file that every viewer reads.
+	void Save(const KytyLink::PictureToShow& p, const std::string& file) {
+		facts = p.facts;
+		Unpack(p);
+		std::vector<uint8_t> rgb;
+		rgb.reserve(size_t {facts.coded_width} * facts.coded_height * 3);
+		for (uint32_t y = 0; y < facts.coded_height; y++) {
+			for (uint32_t x = 0; x < facts.coded_width; x++) {
+				const auto c = At(x, y);
+				for (size_t i = 0; i < 3; i++) {
+					rgb.push_back(static_cast<uint8_t>(std::clamp(c[i], 0.0f, 1.0f) * 255.0f + 0.5f));
+				}
+			}
+		}
+		if (std::FILE* to = std::fopen(file.c_str(), "wb"); to != nullptr) {
+			std::fprintf(to, "P6 %u %u 255\n", facts.coded_width, facts.coded_height);
+			(void)std::fwrite(rgb.data(), 1, rgb.size(), to);
+			std::fclose(to);
+		}
+		// Where each pixel of an even picture lies in it, 65535 being its far edge: the left eye's columns and rows, then the right one's.
+		if (std::FILE* to = facts.Tables() != 0 ? std::fopen((file + ".tables").c_str(), "wb") : nullptr; to != nullptr) {
+			std::fprintf(to, "%u %u\n", facts.columns, facts.rows);
+			for (size_t i = 0; i < facts.Tables(); i++) {
+				std::fprintf(to, "%u\n", KytyLink::TablePlace(p.tables, i));
+			}
+			std::fclose(to);
+		}
+	}
+	// Until one is as it should be.
+	bool Until(const std::function<bool()>& is, int ms = 8000) {
+		for (const auto until = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < until;) {
+			if (Next(1000) && is()) {
+				return true;
+			}
+		}
+		std::printf("the last one: %ux%u coded, %ux%u flat, %ux%u an eye, colours", facts.coded_width, facts.coded_height, facts.flat_width, facts.flat_height, facts.eye_width, facts.eye_height);
+		for (int i = 0; i < 4; i++) {
+			const auto c = At(i);
+			std::printf(" (%.2f %.2f %.2f)", c[0], c[1], c[2]);
+		}
+		std::printf(", %d pictures\n", pictures);
+		return false;
+	}
+	// In the middle of each of the four fields.
+	[[nodiscard]] Colour At(int field) const {
+		const uint32_t w = facts.flat_width != 0 ? facts.flat_width : 2 * facts.eye_width, h = facts.flat_height != 0 ? facts.flat_height : facts.eye_height;
+		return At(w * static_cast<uint32_t>(1 + field % 2 * 2) / 4, h * static_cast<uint32_t>(1 + field / 2 * 2) / 4);
+	}
+	[[nodiscard]] Colour At(uint32_t x, uint32_t y) const {
+		if (x >= facts.coded_width || y >= facts.coded_height || m_y.empty()) {
+			return {};
+		}
+		if (m_device == nullptr) {
+			const size_t at = (size_t {y / m_step} * ((facts.coded_width + m_step - 1) / m_step) + x / m_step) * 4;
+			if (facts.colour == KytyLink::Colour::Hdr10) {
+				uint32_t all = 0;
+				std::memcpy(&all, &m_y[at], sizeof(all));
+				return {static_cast<float>(all & 0x3ffu) / 1023.0f, static_cast<float>(all >> 10u & 0x3ffu) / 1023.0f, static_cast<float>(all >> 20u & 0x3ffu) / 1023.0f, 1.0f};
+			}
+			return {static_cast<float>(m_y[at]) / 255.0f, static_cast<float>(m_y[at + 1]) / 255.0f, static_cast<float>(m_y[at + 2]) / 255.0f, 1.0f};
+		}
+		const size_t less = KytyLink::IsFullColour(facts.codec) ? 1 : 2, in_colour = size_t {y / less} * (facts.coded_width / less) + x / less;
+		if (facts.colour == KytyLink::Colour::Hdr10) {
+			const auto  wide = [](const std::vector<uint8_t>& plane, size_t i) { return static_cast<float>(plane[i * 2] | plane[i * 2 + 1] << 8u) / 65535.0f; };
+			const float n = wide(m_y, size_t {y} * facts.coded_width + x), cb = wide(m_cb, in_colour) - 0.5f, cr = wide(m_cr, in_colour) - 0.5f, r = n + 1.4746f * cr, b = n + 1.8814f * cb;
+			return {r, (n - 0.2627f * r - 0.0593f * b) / 0.678f, b, 1.0f};
+		}
+		const float l = static_cast<float>(m_y[size_t {y} * facts.coded_width + x]) / 255.0f;
+		const auto  c = [&](const std::vector<uint8_t>& plane) { return (static_cast<float>(plane[in_colour]) - 127.5f) / 255.0f; };
+		const float cb = c(m_cb), cr = c(m_cr), r = l + 1.5748f * cr, b = l + 1.8556f * cb;
+		return {r, (l - 0.2126f * r - 0.0722f * b) / 0.7152f, b, 1.0f};
+	}
+
+private:
+	void Unpack(const KytyLink::PictureToShow& p) {
+		if (facts.coded_width == 0) {
+			return;
+		}
+		if (m_device == nullptr) {
+			for (const auto& packet: p.packets) {
+				StandIn::Place place;
+				if (packet.empty()) {
+					continue; // (a hole: what was there before stays)
+				}
+				CHECK(packet.size() >= sizeof(place));
+				std::memcpy(&place, packet.data(), sizeof(place));
+				CHECK(place.magic == StandIn::MAGIC && (place.full != 0) == KytyLink::IsFullColour(facts.codec) && packet.size() == sizeof(place) + size_t {place.count} * 4);
+				m_step         = place.step;
+				const auto all = StandIn::Count(facts.coded_width, facts.coded_height, m_step);
+				CHECK(place.first + place.count <= all);
+				m_y.resize(size_t {all} * 4);
+				std::memcpy(m_y.data() + size_t {place.first} * 4, packet.data() + sizeof(place), size_t {place.count} * 4);
+			}
+			return;
+		}
+		const bool                         full    = KytyLink::IsFullColour(facts.codec);
+		pyrowave_decoder                   decoder = nullptr;
+		const pyrowave_decoder_create_info info {m_device, static_cast<int>(facts.coded_width), static_cast<int>(facts.coded_height), full ? PYROWAVE_CHROMA_SUBSAMPLING_444 : PYROWAVE_CHROMA_SUBSAMPLING_420, false};
+		CHECK(decoder_create(&info, &decoder) == PYROWAVE_SUCCESS);
+		for (const auto& packet: p.packets) {
+			CHECK(packet.empty() || decoder_push_packet(decoder, packet.data(), packet.size()) == PYROWAVE_SUCCESS);
+		}
+		CHECK(decoder_decode_is_ready(decoder, true));
+		const bool   hdr = facts.colour == KytyLink::Colour::Hdr10; // two bytes each
+		const size_t w = facts.coded_width, h = facts.coded_height, one = hdr ? 2 : 1, less = full ? 1 : 2;
+		m_y.resize(w * h * one);
+		m_cb.resize(w / less * (h / less) * one);
+		m_cr.resize(w / less * (h / less) * one);
+		pyrowave_cpu_buffer to {};
+		to.data[0] = m_y.data();
+		to.data[1] = m_cb.data();
+		to.data[2] = m_cr.data();
+		for (size_t i = 0; i < 3; i++) {
+			to.row_stride_in_bytes[i] = (i == 0 ? w : w / less) * one;
+			to.plane_size_in_bytes[i] = (i == 0 ? w * h : w / less * (h / less)) * one;
+		}
+		to.width  = static_cast<int>(w);
+		to.height = static_cast<int>(h);
+		to.format = full ? (hdr ? PYROWAVE_CPU_BUFFER_FORMAT_YUV444P16 : PYROWAVE_CPU_BUFFER_FORMAT_YUV444P) : (hdr ? PYROWAVE_CPU_BUFFER_FORMAT_YUV420P16 : PYROWAVE_CPU_BUFFER_FORMAT_YUV420P);
+		CHECK(decoder_decode_cpu_buffer_synchronous(decoder, &to) == PYROWAVE_SUCCESS);
+		decoder_destroy(decoder);
+	}
+
+	decltype(&::pyrowave_create_default_device)                 create_default_device                 = nullptr;
+	decltype(&::pyrowave_decoder_create)                        decoder_create                        = nullptr;
+	decltype(&::pyrowave_decoder_clear)                         decoder_clear                         = nullptr;
+	decltype(&::pyrowave_decoder_push_packet)                   decoder_push_packet                   = nullptr;
+	decltype(&::pyrowave_decoder_decode_is_ready)               decoder_decode_is_ready               = nullptr;
+	decltype(&::pyrowave_decoder_decode_cpu_buffer_synchronous) decoder_decode_cpu_buffer_synchronous = nullptr;
+	decltype(&::pyrowave_decoder_destroy)                       decoder_destroy                       = nullptr;
+	pyrowave_device      m_device = nullptr; // null: the stand-in, whose places are in m_y
+	uint32_t             m_step   = 8;
+	std::vector<uint8_t> m_y, m_cb, m_cr;
+};
+
+bool Near(const Colour& a, const Colour& b, float by = 0.05f) {
+	return std::abs(a[0] - b[0]) < by && std::abs(a[1] - b[1]) < by && std::abs(a[2] - b[2]) < by;
+}
+
+bool FourColours(const App& app) {
+	return Near(app.At(0), {0.8f, 0.2f, 0.2f}) && Near(app.At(1), {0.2f, 0.7f, 0.2f}) && Near(app.At(2), {0.2f, 0.2f, 0.8f}) && Near(app.At(3), {0.5f, 0.5f, 0.5f});
+}
+
+// PQ and light, reckoned here once more.
+double PqOf(double nits) {
+	const double p = std::pow(std::clamp(nits / 10000, 0.0, 1.0), 2610.0 / 16384);
+	return std::pow((3424.0 / 4096 + 2413.0 / 128 * p) / (1 + 2392.0 / 128 * p), 2523.0 / 32);
+}
+double NitsOf(double pq) {
+	const double p = std::pow(std::clamp(pq, 0.0, 1.0), 32.0 / 2523);
+	return 10000 * std::pow(std::max(p - 3424.0 / 4096, 0.0) / (2413.0 / 128 - 2392.0 / 128 * p), 16384.0 / 2610);
+}
+Colour Grey(double v) {
+	return {static_cast<float>(v), static_cast<float>(v), static_cast<float>(v), 1.0f};
+}
+// The title's four greys in PQ as they are, or as an SDR screen gets them; and its SDR colours on an HDR screen, of which the grey is enough to know them.
+bool FourInPq(const App& app) {
+	return app.facts.colour == KytyLink::Colour::Hdr10 && Near(app.At(0), Grey(0.5), 0.003f) && Near(app.At(1), Grey(0), 0.003f) && Near(app.At(2), Grey(0.4), 0.003f) && Near(app.At(3), Grey(0.3), 0.003f);
+}
+bool FourMadeSdr(const App& app) {
+	const auto of = [](double pq) { return Grey(std::pow(NitsOf(pq) / 203, 1 / 2.2)); };
+	return app.facts.colour == KytyLink::Colour::Sdr709 && Near(app.At(0), of(0.5), 0.02f) && Near(app.At(1), Grey(0), 0.02f) && Near(app.At(2), of(0.4), 0.02f) && Near(app.At(3), of(0.3), 0.02f);
+}
+bool SdrMadePq(const App& app) {
+	return app.facts.colour == KytyLink::Colour::Hdr10 && Near(app.At(3), Grey(PqOf(250 * std::pow((0.5 + 0.055) / 1.055, 2.4))), 0.006f);
+}
+
+// An app whose screen shows HDR gets an HDR title as it is, and SDR when the title or its screen has only that. Whatever changes, no picture says another colour than it has.
+void InHdr(Gpu& gpu) {
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.hdr = true;
+	title.Begin();
+	App app;
+	app.can.hdr = true;
+	app.Connect();
+	const auto right = [&] {
+		const bool is = FourInPq(app) || FourMadeSdr(app) || SdrMadePq(app) || (app.facts.colour == KytyLink::Colour::Sdr709 && FourColours(app));
+		if (!is) {
+			std::printf("a picture that says %s:", app.facts.colour == KytyLink::Colour::Hdr10 ? "HDR" : "SDR");
+			for (int i = 0; i < 4; i++) {
+				std::printf(" (%.3f %.3f %.3f)", app.At(i)[0], app.At(i)[1], app.At(i)[2]);
+			}
+			std::printf("\n");
+		}
+		return is;
+	};
+	const auto until = [&](const std::function<bool()>& is) {
+		return app.Until([&] {
+			CHECK(right());
+			return is();
+		});
+	};
+	CHECK(until([&] { return FourInPq(app); }));
+	CHECK(app.facts.flat_width == 1280 && app.facts.flat_height == 720 && app.session.Status().agreed.colour == KytyLink::Colour::Hdr10);
+	CHECK(app.session.Status().agreed.picture_bytes == 1280 * 720 / 8 * 5 / 4);
+	for (int i = 0; i < 30; i++) {
+		CHECK(app.Next() && FourInPq(app));
+	}
+	title.over = true; // half of white over it: SDR's white has 250 nits, as on an HDR TV
+	CHECK(app.Until([&] { return Near(app.At(3), Grey(0.5 * PqOf(250) + 0.5 * 0.3), 0.004f) && Near(app.At(0), Grey(0.5), 0.003f); }));
+	title.over = false;
+	CHECK(app.Until([&] { return FourInPq(app); }));
+
+	for (int i = 0; i < 5; i++) { // the title changes, and then the app's screen
+		title.hdr = false;
+		CHECK(until([&] { return app.facts.colour == KytyLink::Colour::Sdr709 && FourColours(app); }));
+		title.hdr = true;
+		CHECK(until([&] { return FourInPq(app); }));
+		app.session.Wish({.hdr = false});
+		CHECK(until([&] { return FourMadeSdr(app); }));
+		app.session.Wish({.hdr = true});
+		CHECK(until([&] { return FourInPq(app); }));
+	}
+	CHECK(app.IsConnected() && Link::Status().kind == Vr::LinkStatus::Kind::Connected);
+	title.blank = true; // black while something loads is no other colour
+	for (int i = 0; i < 40; i++) {
+		CHECK(app.Next() && app.facts.colour == KytyLink::Colour::Hdr10);
+	}
+	title.blank = false;
+	CHECK(app.Until([&] { return FourInPq(app); }));
+
+	PostFx::Set(PostFx::Value::Brightness, 50); // the Picture tab's effects are for PQ here
+	CHECK(app.Until([&] { return app.facts.colour == KytyLink::Colour::Hdr10 && app.At(0)[0] < 0.48f && app.At(0)[0] > app.At(2)[0] + 0.03f && app.At(2)[0] > app.At(3)[0] + 0.03f; }));
+	PostFx::Reset();
+	CHECK(app.Until([&] { return FourInPq(app); }));
+
+	// Smaller: fine bright lines keep their light.
+	title.width  = 960;
+	title.height = 540;
+	title.lines  = true;
+	app.can      = {.width = 320, .height = 180, .hdr = true};
+	app.Connect();
+	const auto mean = Grey(PqOf((NitsOf(0.75) + 2 * NitsOf(0.2)) / 3));
+	CHECK(app.Until([&] { return app.facts.flat_width == 320 && Near(app.At(0), mean, 0.005f) && Near(app.At(1), mean, 0.005f) && Near(app.At(2), mean, 0.005f) && Near(app.At(3), mean, 0.005f); }));
+	title.lines = false;
+
+	// Eyes are SDR, whatever the TV gets meanwhile.
+	Config::SetVrEnabled(true);
+	title.width  = 960;
+	title.height = 1000;
+	title.eyes   = true;
+	app.session.HasHeadset(false);
+	app.can = {.hdr = true, .two_eyes = true};
+	app.Connect();
+	CHECK(app.Until([&] { return app.facts.eye_width == 960 && app.facts.colour == KytyLink::Colour::Sdr709 && FourColours(app); }));
+	app.session.Disconnect();
+	Link::Stop();
+	title.End();
+	Config::SetVrEnabled(false);
+}
+
+// How brightness gives way, reckoned here once more: 1 is white.
+double Shoulder(double x, double knee, double most) {
+	const double over = (x - knee) / (1 - knee), white = (most - knee) / (1 - knee);
+	return x <= knee ? x : knee + (1 - knee) * over * (1 + over / (white * white)) / (1 + over);
+}
+double Tone(double x, const KytyLink::SdrLook& look) {
+	const double white = look.white_nits;
+	if (look.tone == KytyLink::ToneMapping::Contrast) {
+		const auto more = [](double v) { return v <= 0 ? 0 : 0.18 * std::pow(v / 0.18, 1.1); };
+		return Shoulder(more(x), 0.9, more(10000 / white));
+	}
+	if (look.tone == KytyLink::ToneMapping::Highlights) { // ITU-R BT.2390, 5.4.1, from 4000 nits
+		const double top = PqOf(4000), most = PqOf(white) / top, knee = 1.5 * most - 0.5, e = std::min(PqOf(x * white) / top, 1.0), t = (e - knee) / (1 - knee);
+		return e < knee ? x : NitsOf(((2 * t * t * t - 3 * t * t + 1) * knee + (t * t * t - 2 * t * t + t) * (1 - knee) + (3 * t * t - 2 * t * t * t) * most) * top) / white;
+	}
+	return Shoulder(x, 0.75, 10000 / white);
+}
+Colour MadeSdr(const Colour& pq, const KytyLink::SdrLook& look) {
+	const double          r = NitsOf(pq[0]) / look.white_nits, g = NitsOf(pq[1]) / look.white_nits, b = NitsOf(pq[2]) / look.white_nits;
+	std::array<double, 3> c {1.660491 * r - 0.587641 * g - 0.072850 * b, -0.124550 * r + 1.132900 * g - 0.008349 * b, -0.018151 * r - 0.100579 * g + 1.118730 * b};
+	for (double& one: c) {
+		one = std::max(one, 0.0);
+	}
+	// Natural goes by luminance, the others by the strongest of the three, so that a bright colour stays what it is.
+	const double by = look.tone == KytyLink::ToneMapping::Natural ? 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2] : std::max({c[0], c[1], c[2]});
+	Colour       out {0, 0, 0, 1};
+	for (size_t i = 0; i < 3; i++) {
+		out[i] = static_cast<float>(std::pow(std::clamp(by > 0 ? c[i] * Tone(by, look) / by : 0, 0.0, 1.0), 1 / 2.2));
+	}
+	return out;
+}
+
+// What the player at the app sets: from the next picture on, in the same connection, and also when the title stands still.
+void ByThePlayersWish(Gpu& gpu) {
+	using KytyLink::SdrLook;
+	using KytyLink::ToneMapping;
+	const auto                                       grey   = [](double nits) { return Grey(std::round(PqOf(nits) * 1023) / 1023); };
+	const auto                                       colour = [](float r, float g, float b) { return Colour {std::round(r * 1023) / 1023, std::round(g * 1023) / 1023, std::round(b * 1023) / 1023, 1}; }; // (as the title's image has it)
+	const std::array<const std::array<Colour, 4>, 3> scenes = {std::array {grey(0), grey(0.1), grey(1), grey(10)}, std::array {grey(100), grey(203), grey(1000), grey(4000)},
+	                                                           std::array {colour(0.75f, 0.6f, 0.45f), colour(0.68f, 0.2f, 0.15f), colour(0.25f, 0.63f, 0.3f), colour(0.4f, 0.45f, 0.8f)}};
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.hdr = true;
+	title.Begin();
+	App app;
+	app.can.look = {250, ToneMapping::Highlights}; // said at once when it connects
+	app.Connect();
+	const auto is = [&](const std::array<Colour, 4>& scene, const SdrLook& look) {
+		for (int i = 0; i < 4; i++) {
+			if (!Near(app.At(i), MadeSdr(scene[static_cast<size_t>(i)], look), 1.6f / 255)) {
+				return false;
+			}
+		}
+		return app.facts.colour == KytyLink::Colour::Sdr709;
+	};
+	title.fields = &scenes[1];
+	CHECK(app.Until([&] { return is(scenes[1], app.can.look); }) && app.session.Status().agreed.title_hdr == true);
+	for (const auto& scene: scenes) {
+		title.fields = &scene;
+		for (const uint32_t white: {203u, 100u, 300u, 143u}) {
+			for (const auto tone: {ToneMapping::Natural, ToneMapping::Highlights, ToneMapping::Contrast}) {
+				const SdrLook look {white, tone};
+				app.session.Wish({.look = look});
+				if (!app.Until([&] { return is(scene, look); })) {
+					for (const auto& c: scene) {
+						const auto want = MadeSdr(c, look);
+						std::printf(" wanted (%.3f %.3f %.3f)", want[0], want[1], want[2]);
+					}
+					std::printf(" with white at %u nits, tone %d\n", white, static_cast<int>(tone));
+					CHECK(!"what was wished");
+				}
+			}
+		}
+	}
+	// The three do not differ in the middle, and in what is bright they do.
+	const auto bright = [&](double nits, ToneMapping tone) { return MadeSdr(grey(nits), {203, tone})[0] * 255; };
+	CHECK(std::abs(bright(36.5, ToneMapping::Highlights) - bright(36.5, ToneMapping::Natural)) < 1 && std::abs(bright(36.5, ToneMapping::Contrast) - bright(36.5, ToneMapping::Natural)) < 1);
+	CHECK(bright(203, ToneMapping::Highlights) < bright(203, ToneMapping::Natural) - 20 && bright(203, ToneMapping::Contrast) > bright(203, ToneMapping::Natural) + 8);
+
+	// It stands still: seen at once all the same, and not only when the last picture goes out again.
+	title.still = true;
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	const auto before = NowUs();
+	app.session.Wish({.look = {120, ToneMapping::Contrast}});
+	CHECK(app.Until([&] { return is(scenes[2], {120, ToneMapping::Contrast}); }) && NowUs() - before < 700000);
+	title.still = false;
+	// The ceiling: fewer bytes, and here also only every second picture.
+	app.session.Wish({.ceiling_kbit = 5000, .look = {120, ToneMapping::Contrast}});
+	CHECK(app.Until([&] { return app.bytes <= 5000000 / 8 / 30; }) && app.session.Status().agreed.rate == 30000 && is(scenes[2], {120, ToneMapping::Contrast}));
+	title.hdr = false; // its own colours, whatever is set
+	CHECK(app.Until([&] { return FourColours(app); }) && Within(1000, [&] { return app.session.Status().agreed.title_hdr == false; }));
+	Link::Stop();
+	title.End();
+}
+
+// The title keeps to the app's screen while it is seen there in HDR, and the app is told what the title was given.
+void TheAppsScreen(Gpu& gpu) {
+	namespace Store = SystemService::HdrCalibration::Store;
+	using Store::From;
+	const SystemService::HdrCalibration::Luminance here {.peak = 1500.0f, .frame = 800.0f, .min = 0.01f, .set = true};
+	const auto                                     asks = [&] { // as sceSystemServiceGetHdrToneMapLuminance does it
+		const auto answer = Store::AnswerNow(here);
+		(void)Store::Give(answer.l);
+		return answer;
+	};
+	const auto is = [&](From from, float peak) {
+		return Within(2000, [&] {
+			const auto answer = Store::AnswerNow(here);
+			return answer.from == from && answer.l.peak == peak;
+		});
+	};
+	const auto told = [](App& app, float peak) { return Within(2000, [&] { return app.session.Status().agreed.title_light && app.session.Status().agreed.title_light->Peak() == peak; }); };
+	Link::Start(gpu.graphics);
+	CHECK(is(From::Start, 1500));
+	App app;
+	app.can.hdr   = true;
+	app.can.light = KytyLink::LightOfNits(600, 300, 0.05f);
+	app.Connect(); // before the title's first picture: it asks when it starts
+	CHECK(is(From::App, 600) && !app.session.Status().agreed.title_light);
+	CHECK(asks().l.frame == 300 && told(app, 600));
+	Title title(gpu);
+	title.hdr = true;
+	title.Begin();
+	CHECK(app.Until([&] { return FourInPq(app); }) && is(From::App, 600));
+	app.session.Wish({.hdr = true, .light = KytyLink::LightOfNits(800, 400, 0.05f)}); // the window goes to another screen
+	CHECK(is(From::App, 800) && asks().l.min == 0.05f && told(app, 800));
+	title.hdr = false; // SDR runs, and then HDR again
+	CHECK(is(From::Start, 1500));
+	title.hdr = true;
+	CHECK(is(From::App, 800));
+	app.session.Wish({.hdr = true, .light = KytyLink::ScreenLight {.peak = 5, .frame = 6, .least = 7}}); // nonsense: nothing is said
+	CHECK(is(From::Start, 1500));
+	app.session.Wish({.hdr = true, .light = app.can.light});
+	CHECK(is(From::App, 600));
+	app.session.Wish({.light = app.can.light}); // no HDR for this app any more
+	CHECK(is(From::Start, 1500) && asks().from == From::Start && told(app, 1500));
+	app.session.Wish({.hdr = true, .light = app.can.light});
+	CHECK(is(From::App, 600));
+	// How many pictures a second it wants is a limit for the title while it is there.
+	CHECK(VideoOut::Vrr::g_app_hz == (app.can.rate + 500) / 1000);
+	auto slower = app.can;
+	slower.rate = 40000;
+	app.session.Wish(slower);
+	CHECK(Within(3000, [] { return VideoOut::Vrr::g_app_hz == 40; }));
+	app.session.Disconnect();
+	CHECK(is(From::Start, 1500) && VideoOut::Vrr::g_app_hz == 0);
+	// One that has HDR and says nothing of its screen, as on Linux.
+	app.can.light.reset();
+	app.Connect();
+	CHECK(app.Until([&] { return FourInPq(app); }) && Store::AnswerNow(here).from == From::Start);
+	app.session.Disconnect();
+	Link::Stop();
+	title.End();
+	CHECK(is(From::Start, 1500));
+}
+
+// Somebody has the port, as the title before may still have it: said, and tried again.
+void ThePortIsTaken(Gpu& gpu) {
+	const int         fd = socket(AF_INET, SOCK_STREAM, 0);
+	sockaddr_in       at {};
+	at.sin_family      = AF_INET;
+	at.sin_port        = htons(Link::Asked().port);
+	at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK(bind(fd, reinterpret_cast<const sockaddr*>(&at), sizeof(at)) == 0 && listen(fd, 1) == 0);
+	Link::Start(gpu.graphics);
+	const auto status = Link::Status();
+	CHECK(status.kind == Vr::LinkStatus::Kind::NotRunning && status.text == "Port " + std::to_string(Link::Asked().port));
+	close(fd);
+	CHECK(Within(6000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+	Link::Stop();
+	Link::Start(gpu.graphics); // and an end while it waits to try again
+	Link::Stop();
+}
+
+// What cannot get better while the title runs is said by its name, and nothing waits for it.
+void NeverWorks(Gpu& gpu) {
+	using Kind       = Vr::LinkStatus::Kind;
+	const int alone  = SettledThreads();
+	auto      broken = Link::Asked();
+	broken.wrong     = "KYTY_KYTYLINK_PORT=80x: no port from 1024 to 65535";
+	{
+		Link::Host host(gpu.graphics, broken);
+		CHECK(host.Status().kind == Kind::NotRunning && host.Status().text == "Wrong KYTY_KYTYLINK_PORT" && Threads() == alone);
+	}
+	broken    = Link::Asked();
+	broken.at = "home";
+	{
+		Link::Host host(gpu.graphics, broken);
+		CHECK(host.Status().kind == Kind::NotRunning && host.Status().text == "Wrong KYTY_KYTYLINK_AT" && Threads() == alone);
+	}
+	namespace fs      = std::filesystem;
+	const auto beside = fs::read_symlink("/proc/self/exe").parent_path() / "libpyrowave-shared.so.1", away = beside.parent_path() / "away";
+	std::string why;
+	fs::rename(beside, away);
+	if (!Link::Coder::IsThere(why)) { // (else the system has one)
+		Link::Host host(gpu.graphics, Link::Asked());
+		CHECK(host.Status().kind == Kind::NotRunning && host.Status().text == "No PyroWave" && Threads() == alone);
+	}
+	fs::rename(away, beside);
+}
+
+void Flat(Gpu& gpu) {
+	const int alone = SettledThreads();
+	Link::Start(gpu.graphics);
+	CHECK(Link::Status().kind == Vr::LinkStatus::Kind::Ready);
+	if (const int more = SettledThreads() - alone; more != 3) { // one listens, one says where, one has the devices
+		std::printf("%d threads more while nobody is there\n", more);
+		CHECK(!"three");
+	}
+	Title title(gpu);
+	title.Begin();
+	CHECK(Within(5000, [&] { return title.drawn > 60; }));
+	int nobody = SettledThreads();
+	CHECK(!Link::TakesScreen() && !Link::AsksForScreen() && Link::Overlay() == nullptr && title.longest_us < 5000);
+
+	App app;
+	app.Connect();
+	CHECK(app.Until([&] { return app.facts.flat_width == 1280 && FourColours(app); }));
+	CHECK(app.facts.flat_height == 720 && app.facts.eye_width == 0 && app.facts.colour == KytyLink::Colour::Sdr709); // smaller, in its own shape
+	CHECK(app.packets > 10 && app.bytes <= 1280 * 720 / 8 + 4096); // many packets, and no more than one bit a pixel
+	CHECK(Link::TakesScreen() && Link::Status().kind == Vr::LinkStatus::Kind::Connected && Link::Status().text == "Test app" && Link::Overlay() != nullptr);
+	uint64_t last = app.facts.frame;
+	for (int i = 0; i < 60; i++) { // each one once, in order
+		CHECK(app.Next() && app.facts.frame > last);
+		last = app.facts.frame;
+	}
+	title.over = true; // the title's second port
+	CHECK(app.Until([&] { return Near(app.At(3), {0.75f, 0.75f, 0.75f}) && Near(app.At(0), {0.8f, 0.2f, 0.2f}); }));
+	title.over = false;
+	title.width = 3840; // another size of the title's
+	title.height = 2160;
+	CHECK(app.Until([&] { return app.facts.flat_width == 1280 && app.facts.flat_height == 720 && FourColours(app); }));
+	title.width  = 960;
+	title.height = 540;
+	CHECK(app.Until([&] { return app.facts.flat_width == 960 && app.facts.flat_height == 540 && FourColours(app); })); // never larger than it is
+	title.width  = 1920;
+	title.height = 1080;
+	title.hdr    = true; // PQ: half of its values is 92 nits, and an SDR screen has that brighter than half
+	CHECK(app.Until([&] {
+		const auto a = app.At(0), b = app.At(1), c = app.At(2), d = app.At(3);
+		return app.facts.flat_width == 1280 && Near(b, {0, 0, 0}) && a[0] > c[0] + 0.05f && c[0] > d[0] + 0.05f && a[0] > 0.55f && a[0] < 1.0f && std::abs(a[0] - a[2]) < 0.03f;
+	}));
+	title.hdr = false;
+	CHECK(app.Until([&] { return FourColours(app); }));
+
+	// The title stands still: an app that comes then is shown the picture that is there.
+	title.still = true;
+	app.session.Disconnect();
+	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+	if (app.HasDecoder()) { // (its device keeps threads of its own from the first picture on: here only what comes and goes after that counts)
+		nobody = std::max(nobody, SettledThreads() - 2);
+	}
+	CHECK(Within(5000, [&] { return Threads() <= nobody + 2; })); // (two are the app's own, that wait for its end)
+	app.Connect();
+	CHECK(app.Until([&] { return FourColours(app); }));
+	title.still = false;
+
+	// It comes and goes, and nothing is left of it.
+	for (int i = 0; i < 8; i++) {
+		app.session.Disconnect();
+		CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+		app.can.width = i % 2 == 0 ? 640 : 1920;
+		app.Connect();
+		CHECK(app.Until([&] { return app.facts.flat_width == (i % 2 == 0 ? 640u : 1422u) && FourColours(app); }));
+	}
+	// Another one is told that it is taken, and the first goes on.
+	{
+		App second;
+		second.Connect();
+		CHECK(Within(8000, [&] { return second.session.Status().problem != KytyLink::Problem::None; }));
+		CHECK(app.Next() && app.IsConnected());
+	}
+	CHECK(title.longest_us < 100000);
+	std::printf("LinkHostTests: the longest that a frame of the title's took more: %.2f ms (on this device)\n", static_cast<double>(title.longest_us) / 1000.0);
+
+	// The title goes on with its next program, and the app is there again by itself.
+	CHECK(Link::StopWithin(Link::LEAVE_MS, true));
+	Link::Start(gpu.graphics);
+	CHECK(app.Until([&] { return FourColours(app); }) && app.IsConnected());
+	// The title ends while all of it runs; the app hears why. Then it starts again.
+	CHECK(Link::StopWithin(Link::LEAVE_MS, false));
+	CHECK(Within(3000, [&] { return !app.IsConnected(); }) && app.session.Status().problem == KytyLink::Problem::Ended);
+	CHECK(!Link::TakesScreen() && Link::Overlay() == nullptr);
+	const uint64_t before = title.drawn; // (its threads may come to their end later)
+	CHECK(Within(2000, [&] { return title.drawn > before + 5; }));
+	title.End();
+	Link::Stop();
+}
+
+// A device that is new here: it finds this machine, gets in by a code on the TV and then by its key, until the menu unpairs it.
+// How the title is seen at the app, as the performance overlay is told (linkFigures.h): there while the app is, right in what was arranged, and gone with it.
+// Frame generation: the app gets the picture that is made and the title's frame, in the order and at the time in which the display does.
+void MadeOnes(Gpu& gpu) {
+	Link::Start(gpu.graphics);
+	Title painter(gpu);
+	painter.rate      = 30;
+	painter.generates = true;
+	painter.Begin();
+	App app;
+	app.can = {.width = 640, .height = 360};
+	app.Connect();
+	CHECK(app.Until([&] { return app.pictures > 20; }));
+	int            close = 0, count = 0;
+	uint64_t       last  = 0;
+	const uint64_t begin = NowUs();
+	const int      drawn = painter.drawn;
+	while (NowUs() < begin + 2000000) {
+		if (app.Next(100)) {
+			const auto now = NowUs();
+			close += last != 0 && now - last < 6000 ? 1 : 0;
+			last = now;
+			count++;
+		}
+	}
+	const int all = painter.drawn - drawn;
+	std::printf("frame generation: %d of %d pictures came, %d right behind another one\n", count, all, close);
+	CHECK(count * 10 >= all * 9 && close * 10 <= count);
+	painter.generates = false;
+	CHECK(app.Until([&, before = app.pictures] { return app.pictures > before + 10; })); // and the title's frames alone go on
+	app.session.Disconnect();
+	Link::Stop();
+	painter.End();
+}
+
+void AsItIsSeen(Gpu& gpu) {
+	CHECK(!Link::GetFigures());
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.Begin();
+	CHECK(Within(5000, [&] { return title.drawn > 30; }) && !Link::GetFigures());
+	App app;
+	app.can = {.width = 640, .height = 360};
+	app.session.Player().Refreshes(16667);
+	app.Connect();
+	CHECK(app.Until([&] { return app.facts.flat_width == 640; }));
+	CHECK(Link::GetFigures());
+	// Shown a moment after each came.
+	const auto shows = [&](const std::function<bool(const Link::Figures&)>& is, int ms = 6000) {
+		for (const auto until = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < until;) {
+			app.session.Player().Wait(NowUs() + 5000);
+			if (const auto* p = app.session.Player().TakePicture(NowUs(), NowUs() + 16667); p != nullptr) {
+				std::this_thread::sleep_for(std::chrono::milliseconds(3));
+				app.session.Player().Shown(p->number, NowUs());
+			}
+			if (const auto f = Link::GetFigures(); f && is(*f)) {
+				return true;
+			}
+		}
+		return false;
+	};
+	Link::Figures seen;
+	const auto    all = [&](const Link::Figures& f) {
+        seen = f;
+        return f.app_says && f.encode && f.network && f.display && f.total && f.shown > 10 && f.quality != 0;
+	};
+	CHECK(shows(all));
+	std::printf("LinkHostTests: encode %.1f ms, network %.1f, display %.1f, total %.1f; %u kbit/s, quality %u %%, %u shown, not coded %llu, left out %llu, lost %llu, late %llu (on this device)\n",
+	            seen.encode->middle_us / 1000.0, seen.network->middle_us / 1000.0, seen.display->middle_us / 1000.0, seen.total->middle_us / 1000.0, seen.kbit, seen.quality, seen.shown,
+	            static_cast<unsigned long long>(seen.dropped.uncoded), static_cast<unsigned long long>(seen.dropped.left_out), static_cast<unsigned long long>(seen.dropped.lost),
+	            static_cast<unsigned long long>(seen.dropped.late));
+	CHECK(seen.display->middle_us >= 3000 && seen.display->middle_us < 30000 && seen.encode->worst_us >= seen.encode->middle_us && seen.width == 640 && seen.height == 360 && !seen.headset && !seen.input);
+	CHECK(seen.total->middle_us > seen.network->middle_us && seen.total->worst_us >= seen.encode->middle_us + 3000);
+	if (app.takes_ms != nullptr) { // a coder that takes two and a half pictures' time: what it does not get to is counted, and as its fault
+		*app.takes_ms = 40;
+		CHECK(shows([&](const Link::Figures& f) { return all(f) && f.dropped.uncoded >= 20 && f.encode->middle_us >= 40000 && f.dropped.lost + f.dropped.late < f.dropped.uncoded; }));
+		CHECK(seen.dropped_in_all.uncoded >= seen.dropped.uncoded);
+		*app.takes_ms = 0;
+	}
+	title.rate = 120; // more than the app shows: no fault
+	CHECK(shows([&](const Link::Figures& f) { return f.spare > 30 && f.spare_in_all >= f.spare; }, 12000));
+	title.still = true; // the picture that stands still goes out now and then, and none is missed
+	CHECK(shows([&](const Link::Figures& f) { return f.shown <= 2 && f.dropped.All() == 0 && f.spare == 0 && f.longest_gap_us > 500000; }, 12000));
+	app.session.Disconnect();
+	CHECK(Within(3000, [] { return !Link::GetFigures(); }));
+	Link::Stop();
+	CHECK(!Link::GetFigures());
+	title.End();
+}
+
+void ByACode(Gpu& gpu) {
+	using May = Link::NewDevices::May;
+	App                 app;
+	KytyLink::DeviceKey own;
+	KytyLink::Error     error;
+	const auto          key = [] {
+        SDL_Event e {};
+        e.type    = SDL_EVENT_KEY_DOWN;
+        e.key.key = SDLK_F10;
+        return e;
+	};
+	KytyLink::AppPairing asks("Test app");
+	KytyLink::Finder     finder;
+	const int            alone = SettledThreads();
+	CHECK(own.Make(error) && Link::LinkedDevices().empty());
+	Link::Start(gpu.graphics);
+	KytyLink::FinderSettings where;
+	CHECK(KytyLink::ReadAddress(Link::Asked().tells_at.c_str(), where.only) && finder.Begin(where, error));
+	CHECK(Within(5000, [&] { return finder.Found().size() == 1; }));
+	const auto found = finder.Found()[0];
+	finder.End();
+	std::array<char, 64> name {};
+	(void)gethostname(name.data(), name.size() - 1);
+	const auto at = found.at;
+	CHECK(found.name == name && at.port == Link::Asked().port);
+
+	const auto refused = [&] {
+		asks.Ask(at, own);
+		return Within(3000, [&] { return asks.Status().problem == KytyLink::Problem::NotStarted; }) && Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active;
+	};
+	const auto shown = [&] { // over the game, with the menu closed
+		asks.Ask(at, own);
+		return Within(3000, [&] { return asks.Status().code_shown && Link::GetNewDevices().code.size() == 6; }) && GetSystemOverlayVisualState().active && !GameMenuOpen();
+	};
+	const auto let = [](bool on) {
+		Link::LetAsk(on);
+		const bool done = Within(1000, [on] { return Link::GetNewDevices().may == (on ? May::Allowed : May::Blocked); });
+		std::this_thread::sleep_for(std::chrono::milliseconds(250)); // until the door knows it
+		return done;
+	};
+	// The app asks, and nobody has done anything here before.
+	CHECK(shown() && Link::GetNewDevices().may == May::Allowed && Link::GetNewDevices().device == "Test app");
+	auto wrong = Link::GetNewDevices().code;
+	wrong[0]   = wrong[0] == '9' ? '0' : static_cast<char>(wrong[0] + 1);
+	asks.Send(wrong);
+	CHECK(Within(3000, [&] { return asks.Status().wrong_codes == 1 && asks.Status().code_shown && !Link::GetNewDevices().code.empty(); }) && Link::LinkedDevices().empty());
+	asks.Send(Link::GetNewDevices().code);
+	CHECK(Within(3000, [&] { return asks.Status().paired; }) && Within(1000, [&] { return !GetSystemOverlayVisualState().active && Link::GetNewDevices().may == May::Allowed; }));
+
+	Title title(gpu);
+	title.Begin();
+	const auto connect = [&] { app.session.Connect(at, {own, asks.Status().host}, app.can); };
+	connect();
+	CHECK(app.Until([&] { return FourColours(app); }));
+	auto list = Link::LinkedDevices();
+	CHECK(list.size() == 1 && list[0].name == "Test app" && list[0].connected && !list[0].id.empty());
+	app.session.Disconnect();
+	CHECK(Within(3000, [] { return !Link::LinkedDevices()[0].connected; }) && Link::LinkedDevices()[0].days == 0);
+	Link::Stop(); // the next title knows it
+	Link::Start(gpu.graphics);
+	connect();
+	CHECK(app.Until([&] { return FourColours(app); }) && Link::LinkedDevices()[0].connected);
+	Link::Unpair(list[0].id);
+	CHECK(Link::LinkedDevices().empty()); // (at once)
+	CHECK(Within(3000, [&] { return app.session.Status().problem == KytyLink::Problem::Unpaired; }));
+	connect();
+	CHECK(Within(8000, [&] { return app.session.Status().problem == KytyLink::Problem::OtherKey; }));
+
+	// Blocked while its code is over the running game: that goes, and so it stays with the next title.
+	CHECK(shown() && let(false) && Link::GetNewDevices().code.empty() && !GetSystemOverlayVisualState().active && refused());
+	Link::Stop();
+	Link::Start(gpu.graphics);
+	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }) && Link::GetNewDevices().may == May::Blocked && refused());
+
+	// The button that opens the menu: with a code on the TV it is about that.
+	CHECK(let(true) && shown() && ProcessGameMenuInput(key()) && GameMenuOpen());
+	SDL_Event cross {};
+	cross.type           = SDL_EVENT_GAMEPAD_BUTTON_DOWN;
+	cross.gbutton.button = SDL_GAMEPAD_BUTTON_SOUTH;
+	cross.gbutton.down   = true;
+	CHECK(ProcessGameMenuInput(cross) && !GameMenuOpen());
+	CHECK(Within(1000, [&] { return Link::GetNewDevices().code.empty(); }) && Within(3000, [&] { return std::strcmp(asks.Status().note, "Turned away") == 0; }));
+
+	// One with the secret is on the list while it is there, and cannot be unpaired.
+	app.Connect();
+	CHECK(app.Until([&] { return FourColours(app); }) && Link::GetNewDevices().secret);
+	list = Link::LinkedDevices();
+	CHECK(list.size() == 1 && list[0].name == "Test app" && list[0].id.empty() && list[0].connected);
+	app.session.Disconnect();
+	CHECK(Within(3000, [] { return Link::LinkedDevices().empty(); }));
+	Link::Stop();
+	title.End();
+	asks.Stop();
+	CHECK(Within(5000, [&] { return Threads() <= alone + 3; })); // (the app's own wait for its end)
+}
+
+// There is no memory for the pictures that an app wants, much smaller ones than the title's: it gets still smaller ones, or it goes.
+void NoRoom(Gpu& gpu) {
+	App app;
+	if (app.room == nullptr) {
+		return; // (PyroWave's own has room)
+	}
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.Begin();
+	*app.room = 150 * 150;
+	app.can   = {.width = 320, .height = 180};
+	app.Connect();
+	CHECK(app.Until([&] { return FourColours(app); }) && app.facts.flat_width >= 120 && app.facts.flat_width <= 180);
+	CHECK(app.IsConnected());
+	app.session.Disconnect();
+	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+	*app.room         = UINT64_MAX; // that one got its pictures, so the next one does not wait as after one that was sent away
+	const auto before = NowUs();
+	app.Connect();
+	CHECK(app.Until([&] { return FourColours(app); }) && NowUs() - before < 3500000);
+	app.session.Disconnect();
+	CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+	*app.room = 0;
+	app.Connect();
+	CHECK(Within(8000, [&] { return app.session.Status().problem != KytyLink::Problem::None; }));
+	CHECK(Within(3000, [&] { return !Link::TakesScreen() && !Link::AsksForScreen(); }) && app.session.Status().problem == KytyLink::Problem::NoMemory);
+	app.session.Disconnect();
+	*app.room = UINT64_MAX;
+	Link::Stop();
+	title.End();
+}
+
+// Colour at every pixel, for an app that asks for it: SDR and HDR, and at any time. Without memory for it 4:2:0, at the size that was asked for.
+void InFullColour(Gpu& gpu) {
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.Begin();
+	App app;
+	app.Connect();
+	const auto is = [&](bool full, bool hdr = false) { // (what a picture says and what was coded are looked at with each one that is unpacked)
+		return KytyLink::IsFullColour(app.facts.codec) == full && (hdr ? FourInPq(app) : FourColours(app)) && app.facts.flat_width == 1280 && app.facts.flat_height == 720;
+	};
+	CHECK(app.Until([&] { return is(false); }) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1);
+	for (int i = 0; i < 3; i++) {
+		app.session.Wish({.full_colour = true});
+		CHECK(app.Until([&] { return is(true); }) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full);
+		CHECK(app.session.Status().agreed.picture_bytes == 1280 * 720 / 8 * 3 / 2);
+		app.session.Wish({});
+		CHECK(app.Until([&] { return is(false); }));
+	}
+	title.hdr = true;
+	app.session.Wish({.hdr = true, .full_colour = true});
+	CHECK(app.Until([&] { return is(true, true); }) && app.session.Status().agreed.picture_bytes == 1280 * 720 / 8 * 5 / 4 * 3 / 2);
+	for (int i = 0; i < 30; i++) {
+		CHECK(app.Next() && is(true, true));
+	}
+	title.hdr = false;
+	CHECK(app.Until([&] { return is(true); }) && app.IsConnected());
+	if (app.room != nullptr) {
+		app.session.Wish({});
+		CHECK(app.Until([&] { return is(false); }));
+		*app.room = 1280 * 720; // enough for 4:2:0
+		app.session.Wish({.full_colour = true});
+		for (const auto until = NowUs() + 3000000; NowUs() < until;) { // (after a second or so it is agreed on, tried and taken back)
+			CHECK(app.Next() && is(false));
+		}
+		CHECK(app.IsConnected() && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1);
+		*app.room = UINT64_MAX; // the next connection tries again; and there PyroWave cannot do it only when the first picture comes
+		*app.fails_full     = true;
+		app.can.full_colour = true;
+		app.Connect();
+		CHECK(Within(6000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full; }));
+		CHECK(Within(3000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1; }) && app.Until([&] { return is(false); }));
+		*app.fails_full = false;
+		CHECK(app.Next() && is(false) && app.IsConnected());
+	}
+	app.can.full_colour = true;
+	app.Connect();
+	CHECK(app.Until([&] { return is(true); }));
+	app.session.Disconnect();
+	Link::Stop();
+	title.End();
+}
+
+// PyroWave takes no image: that is not said to be the memory, no descriptor is left open, and none is closed that is another's by now.
+void TakesNone(Gpu& gpu) {
+	App app;
+	if (app.refuses == nullptr) {
+		return;
+	}
+	const auto files = [] { return std::distance(std::filesystem::directory_iterator("/proc/self/fd"), std::filesystem::directory_iterator()); };
+	Link::Coder               coder(gpu.graphics);
+	VulkanImage               images[Link::Coder::SLOTS];
+	const Link::Coder::Images all {&images[0], &images[1], &images[2], &images[3]};
+	std::string               why;
+	*app.refuses = 1;
+	CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot); // (its device is there from now on)
+	const auto before = files();
+	for (int i = 0; i < 4; i++) {
+		*app.refuses = 1;
+		why.clear();
+		CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot && why == "PyroWave takes no pictures" && files() == before);
+		*app.refuses = 2;
+		CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot);
+		CHECK(fcntl(*app.opened, F_GETFD) >= 0 && files() == before + 1);
+		::close(*app.opened);
+	}
+	*app.refuses = 0;
+	CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Yes);
+	coder.Close(all);
+}
+
+// What the effects of the Picture tab hold on the GPU, by the formats that only they have here; and there may be no memory for it.
+std::atomic_int            g_effect_views {0};
+std::atomic_bool           g_no_effect_views {false};
+PFN_vkCreateImageView      g_create_view  = nullptr;
+PFN_vkDestroyImageView     g_destroy_view = nullptr;
+std::mutex                 g_views_mutex;
+std::vector<VkImageView>   g_views;
+VKAPI_ATTR VkResult VKAPI_CALL CreateView(VkDevice device, const VkImageViewCreateInfo* info, const VkAllocationCallbacks* with, VkImageView* view) {
+	const bool effects = info->format == VK_FORMAT_R16G16B16A16_SFLOAT || info->format == VK_FORMAT_R16G16B16A16_UNORM;
+	if (effects && g_no_effect_views) {
+		return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+	}
+	const VkResult result = g_create_view(device, info, with, view);
+	if (effects && result == VK_SUCCESS) {
+		std::lock_guard lock(g_views_mutex);
+		g_views.push_back(*view);
+		g_effect_views++;
+	}
+	return result;
+}
+VKAPI_ATTR void VKAPI_CALL DestroyView(VkDevice device, VkImageView view, const VkAllocationCallbacks* with) {
+	{
+		std::lock_guard lock(g_views_mutex);
+		g_effect_views -= static_cast<int>(std::erase(g_views, view));
+	}
+	g_destroy_view(device, view, with);
+}
+
+// The Picture tab's effects are in the app's picture, too, and go with the app. Without memory for them it gets the picture as it is, and the title goes on.
+void Effects(Gpu& gpu) {
+	using PostFx::Value;
+	auto& d        = VULKAN_HPP_DEFAULT_DISPATCHER;
+	g_create_view  = std::exchange(d.vkCreateImageView, CreateView);
+	g_destroy_view = std::exchange(d.vkDestroyImageView, DestroyView);
+	PostFx::Set(Value::Deband, 2);
+	PostFx::Set(Value::Sharpen, 50);
+	PostFx::Set(Value::Saturation, 0);
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.Begin();
+	App        app;
+	const auto grey = [&] {
+		const auto red = app.At(0);
+		return std::abs(red[0] - red[1]) < 0.05f && std::abs(red[1] - red[2]) < 0.05f && red[0] > 0.2f;
+	};
+	for (const bool memory: {true, false, true}) {
+		g_no_effect_views = !memory;
+		app.Connect();
+		CHECK(app.Until([&] { return memory ? grey() : FourColours(app); }));
+		CHECK((g_effect_views > 0) == memory);
+		app.session.Disconnect();
+		CHECK(Within(5000, [] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }) && Within(3000, [] { return g_effect_views == 0; }));
+	}
+	Link::Stop();
+	title.End();
+	PostFx::Reset();
+	d.vkCreateImageView  = g_create_view;
+	d.vkDestroyImageView = g_destroy_view;
+}
+
+void InTheHeadset(Gpu& gpu) {
+	Config::SetVrEnabled(true);
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.Begin();
+	App app;
+	app.session.HasHeadset(true);
+	app.can = {.two_eyes = true};
+	app.Connect();
+	CHECK(app.Until([&] { return app.facts.flat_width == 1920 && FourColours(app); })); // before VR: the TV's picture, hung in the room
+	CHECK(Vr::HeadsetThere() && Vr::HeadsetNow() == Vr::HeadsetState::NotWorn && Vr::HeadsetVibrates() && Vr::HeadsetSpreadsOut() && Vr::HeadsetName() == "Test app");
+
+	KytyLink::HeadsetState state {.number = 41, .worn = true, .head = KytyLink::Pose {.position = {0.1f, 0.2f, 0.3f}}, .gaze = std::array {0.0f, 0.6f, -0.8f},
+	                              .lenses = KytyLink::Lenses {1.2f, 0.9f, 1.0f, 1.1f, 0.032f}};
+	state.hands[0] = state.hands[1] = KytyLink::Pose {};
+	KytyLink::PadDescription about {.pad = 3, .can = KytyLink::PAD_HAPTICS};
+	std::strcpy(about.profile.data(), "/interaction_profiles/oculus/touch_controller");
+	app.session.Pads().Describe(about);
+	KytyLink::PadState pad;
+	pad.Set(KytyLink::PadButton::East, true);
+	const auto say = [&] {
+		state.number++;
+		app.session.Headset(state);
+		app.session.Pads().State(3, pad);
+	};
+	say();
+	CHECK(Within(2000, [&] { return Vr::HeadsetNow() == Vr::HeadsetState::Worn && Vr::ReadController(0).connected && Vr::ReadController(1).connected; }));
+	CHECK(Vr::ReadController(1).buttons == 0); // it was held before anybody saw it
+	pad.Set(KytyLink::PadButton::East, false);
+	say();
+	CHECK(Within(2000, [&] { return Vr::ReadHead().state == state.number; }));
+	pad.Set(KytyLink::PadButton::East, true);
+	say();
+	CHECK(Within(2000, [&] { return Vr::ReadController(1).secondary; }));
+	const auto head = Vr::ReadHead();
+	CHECK(head.pose.valid && head.pose.position[1] == 0.2f && std::abs(head.optics.out - 1.2f) < 1e-4f && std::abs(Vr::ReadGaze().direction[1] - 0.6f) < 1e-4f);
+
+	// Both eyes, squeezed, with the head they were drawn for.
+	auto tables = std::make_shared<Hmd2::SpreadTables>();
+	for (size_t eye = 0; eye < 2; eye++) {
+		for (int i = 0; i < 1000; i++) {
+			tables->columns[eye].push_back(static_cast<float>(i) / 1000.0f);
+		}
+		tables->rows[eye].assign(900, eye == 0 ? 0.25f : 1.0f);
+	}
+	title.tables = tables;
+	title.width  = 960;
+	title.height = 1000;
+	title.eyes   = true;
+	std::atomic_bool talks {true};
+	std::thread      talker([&] { // as the headset shows its pictures
+        while (talks) {
+            say();
+            std::this_thread::sleep_for(std::chrono::milliseconds(11));
+        }
+	});
+	CHECK(app.Until([&] { return app.facts.eye_width == 960 && app.facts.eye_height == 1000 && FourColours(app); }));
+	CHECK(app.facts.columns == 1000 && app.facts.rows == 900 && app.tables.size() == 3800 && app.tables[500] == 32768 && app.tables[1000] == 16384 && app.tables[2900] == 65535);
+	CHECK(app.facts.head && app.facts.head->position[1] == 0.2f && app.facts.headset_state > 41 && app.facts.lenses && std::abs(app.facts.lenses->in - 0.9f) < 1e-4f);
+	CHECK(!Link::TakesScreen()); // the TV's picture is nobody's concern now
+	for (int i = 0; i < 30; i++) {
+		CHECK(app.Next() && app.facts.eye_width == 960); // none of them
+	}
+	Link::Figures vr; // the headset's own pictures, and how old the head was in the title's
+	CHECK(Within(5000, [&] {
+		if (const auto* p = app.session.Player().TakePicture(NowUs(), NowUs() + 11000); p != nullptr) {
+			app.session.Player().Shown(p->number, NowUs());
+		}
+		vr = Link::GetFigures().value_or(Link::Figures {});
+		return vr.headset && vr.headset->pose && vr.headset->per_second > 30;
+	}));
+	CHECK(vr.headset->per_second < 100 && vr.headset->pose->middle_us > 1000 && vr.headset->pose->middle_us < 1000000 && vr.width == 1920 && vr.height == 1000);
+	title.flat_eyes = true; // a menu of the title's in the headset: one picture for both
+	CHECK(app.Until([&] { return app.facts.flat_width == 960 && app.facts.flat_height == 1000 && app.facts.columns == 0; }));
+	title.flat_eyes = false;
+	CHECK(app.Until([&] { return app.facts.eye_width == 960; }));
+
+	// The controllers shake, and stop with the headset taken off.
+	Vr::VibrateSound({0.5f, 160.0f}, {0.25f, 80.0f});
+	KytyLink::PadEffects effects;
+	CHECK(Within(2000, [&] {
+		Vr::VibrateSound({0.5f, 160.0f}, {0.25f, 80.0f});
+		return app.session.Pads().TakeEffects(3, effects) && effects.haptics[0].strength == 0.5f && effects.haptics[0].hz == 160.0f && effects.haptics[1].strength == 0.25f;
+	}));
+	CHECK(Within(2000, [&] { return app.session.Pads().TakeEffects(3, effects) && effects.haptics[0].strength == 0.0f; }));
+
+	const uint32_t before = Vr::Recentred();
+	app.session.Recentre();
+	CHECK(Within(2000, [&] { return Vr::Recentred() == before + 1; }));
+
+	// The headset is switched off in the menu, then on.
+	Vr::SwitchHeadset(false);
+	CHECK(app.Until([&] { return app.facts.flat_width == 960; }) && Vr::HeadsetNow() == Vr::HeadsetState::Absent);
+	Vr::SwitchHeadset(true);
+	CHECK(app.Until([&] { return app.facts.eye_width == 960; }));
+
+	// The title leaves VR.
+	title.eyes = false;
+	Vr::HeadsetShowsNothing();
+	CHECK(app.Until([&] { return app.facts.flat_width == 960 && app.facts.eye_width == 0; }));
+	title.eyes = true;
+	CHECK(app.Until([&] { return app.facts.eye_width == 960; }));
+
+	// The headset sleeps, and nothing comes from it any more.
+	talks = false;
+	talker.join();
+	CHECK(Within(3000, [&] { return Vr::HeadsetNow() == Vr::HeadsetState::NotWorn && !Vr::ReadController(1).connected; }));
+	app.session.Disconnect();
+	CHECK(Within(5000, [&] { return !Vr::HeadsetThere() && Vr::HeadsetNow() == Vr::HeadsetState::Absent && Vr::HeadsetName().empty(); }));
+	// The title goes on in VR while nobody is there, and ends.
+	std::this_thread::sleep_for(std::chrono::milliseconds(100));
+	Link::Stop();
+	title.End();
+	Config::SetVrEnabled(false);
+}
+
+// The window's part (window/window.cpp): SDL's events, first to Kyty's menu.
+void Pump() {
+	for (SDL_Event e; SDL_PollEvent(&e);) {
+		if (ProcessGameMenuInput(e)) {
+			continue;
+		}
+		switch (e.type) {
+			case SDL_EVENT_GAMEPAD_ADDED:
+				if (SDL_OpenGamepad(e.gdevice.which) != nullptr) {
+					Controller::Connect(static_cast<int>(e.gdevice.which));
+				}
+				break;
+			case SDL_EVENT_GAMEPAD_REMOVED:
+				HostInputDisconnectGamepad(static_cast<int>(e.gdevice.which));
+				Controller::Disconnect(static_cast<int>(e.gdevice.which));
+				SDL_CloseGamepad(SDL_GetGamepadFromID(e.gdevice.which));
+				break;
+			case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+			case SDL_EVENT_GAMEPAD_BUTTON_UP: HostInputPadButton(static_cast<int>(e.gbutton.which), e.gbutton.button, e.gbutton.down); break;
+			case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+				const int  id = static_cast<int>(e.gaxis.which);
+				const auto a  = static_cast<SDL_GamepadAxis>(e.gaxis.axis);
+				if (a == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || a == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+					HostInputPadTrigger(id, a == SDL_GAMEPAD_AXIS_LEFT_TRIGGER, Controller::controller_get_trigger(e.gaxis.value));
+				} else {
+					Controller::SetAxis(id, static_cast<Controller::Axis>(a), Controller::controller_get_axis(SDL_JOYSTICK_AXIS_MIN, SDL_JOYSTICK_AXIS_MAX, e.gaxis.value));
+				}
+				break;
+			}
+			case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
+			case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
+			case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
+				Controller::SetGamepadTouchPad(static_cast<int>(e.gtouchpad.which), 1, e.gtouchpad.touchpad, e.gtouchpad.finger, e.type != SDL_EVENT_GAMEPAD_TOUCHPAD_UP, e.gtouchpad.x, e.gtouchpad.y);
+				break;
+			case SDL_EVENT_GAMEPAD_SENSOR_UPDATE:
+				Controller::SetSensor(static_cast<int>(e.gsensor.which), e.gsensor.sensor == SDL_SENSOR_ACCEL ? Controller::Sensor::Accel : Controller::Sensor::Gyro, e.gsensor.data,
+				                      e.gsensor.sensor_timestamp / 1000);
+				break;
+			default: break;
+		}
+	}
+}
+
+Controller::PadData Pad(int handle) {
+	Controller::PadData data {};
+	CHECK(Controller::PadReadState(handle, &data) == 0);
+	return data;
+}
+
+// The app's pads as a title has them, with the real controllers' part of Kyty and its menu, and no title.
+void ThePads(Gpu& gpu) {
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+	CHECK(SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_AUDIO));
+	setenv("KYTY_PAD_PROFILES", (std::filesystem::temp_directory_path() / ("link-host-pads-" + std::to_string(getpid()))).c_str(), 1);
+	Config::ConfigOptions options;
+	options.printf_direction = Config::LogDirection::Silent;
+	options.vr_enabled       = true;
+	options.keyboard_player  = 2; // (else player 1 is connected without a pad)
+	Config::Load(options);
+	Controller::Initialize();
+	const int user = Config::GetUserId();
+	CHECK(Controller::PadInit() == 0 && Controller::PadOpen(user, 0, 0, nullptr) == 1);
+	const auto until = [](const std::function<bool()>& is, int ms = 3000) {
+		return Within(ms, [&] {
+			Pump();
+			return is();
+		});
+	};
+	Link::Start(gpu.graphics);
+	App   app;
+	auto& pads = app.session.Pads();
+	app.Connect();
+	CHECK(until([&] { return app.IsConnected(); }) && !Pad(1).connected);
+
+	using namespace KytyLink;
+	PadDescription sense {.pad = 0, .maker = 0x054c, .product = 0x0ce6, .type = SDL_GAMEPAD_TYPE_PS5,
+	                      .can = PAD_TOUCHPAD | PAD_GYRO | PAD_TRIGGER_EFFECTS | PAD_HAPTICS | PAD_LIGHT_BAR | PAD_BATTERY | PAD_MOTORS | PAD_WAVEFORM | PAD_SPEAKER};
+	std::strcpy(sense.name.data(), "DualSense");
+	PadDescription xbox {.pad = 1, .maker = 0x045e, .product = 0x0b12, .type = SDL_GAMEPAD_TYPE_XBOXONE, .can = PAD_HAPTICS | PAD_MOTORS};
+	std::strcpy(xbox.name.data(), "Xbox pad");
+	pads.Describe(sense);
+	pads.Describe(xbox);
+	PadState first, second;
+	first.battery = PadState::Battery {.percent = 55};
+	pads.State(0, first);
+	pads.State(1, second);
+	Controller::PadEntry list[8];
+	CHECK(until([&] { return Controller::PadList(list, 8) == 2 && Pad(1).connected && list[0].battery + list[1].battery == 54; }));
+	const auto& his = std::strcmp(list[0].name, "DualSense") == 0 ? list[0] : list[1];
+	const auto& her = &his == &list[0] ? list[1] : list[0];
+	const int   ds = his.id, xb = her.id;
+	CHECK(his.way == Controller::PadEntry::Way::App && std::strcmp(her.name, "Xbox pad") == 0 && Controller::PadProfiles::PadKind(ds) == "dualsense" && Controller::PadProfiles::PadKind(xb) == "xbox");
+	// Whichever is pressed first is player 1; the other one joins.
+	first.Set(PadButton::South, true);
+	pads.State(0, first);
+	CHECK(until([&] { return Pad(1).buttons == Controller::PAD_BUTTON_CROSS && Controller::PadPlayer(ds) == 0; }));
+	CHECK(Controller::ActiveControllerHasPadSpeakerPort() && Controller::ActiveControllerHasVibrationPort());
+	// How long a press takes to the title: only while the overlay asks for it.
+	const auto pressed = [&](bool down) {
+		first.Set(PadButton::South, down);
+		pads.State(0, first);
+		CHECK(until([&] { return (Pad(1).buttons == Controller::PAD_BUTTON_CROSS) == down; }));
+	};
+	CHECK(!until([] { return Link::GetFigures()->input.has_value(); }, 1500));
+	Common::DebugCounters::SetEnabled(true);
+	pressed(false);
+	pressed(true);
+	CHECK(until([] { return Link::GetFigures()->input.has_value(); }));
+	std::printf("LinkHostTests: a press is with the title after %.1f ms, %.1f at worst\n", Link::GetFigures()->input->middle_us / 1000.0, Link::GetFigures()->input->worst_us / 1000.0);
+	CHECK(Link::GetFigures()->input->worst_us < 200000);
+	Common::DebugCounters::SetEnabled(false);
+	const int player3 = Config::GetPlayerUserId(2);
+	CHECK(Controller::PadJoin(xb, 2) && Controller::PadOpen(player3, 0, 0, nullptr) == 3);
+	first.Set(PadButton::South, false);
+	first.SetTouch(1, true, 32768, 65535);
+	first.triggers[1] = 32767;
+	second.Set(PadButton::East, true);
+	second.sticks[0] = 32767;
+	pads.State(0, first);
+	pads.State(1, second);
+	CHECK(until([&] { return Pad(1).analog_buttons_r2 == 255 && Pad(1).touch_data.touch_num == 1 && Pad(1).buttons == Controller::PAD_BUTTON_R2; }));
+	CHECK(Pad(1).touch_data.touch[0].x == 960 && Pad(1).touch_data.touch[0].y == 1080);
+	CHECK(until([&] { return Pad(3).buttons == Controller::PAD_BUTTON_CIRCLE && Pad(3).left_stick_x == 255 && Pad(3).connected; }) && Pad(1).left_stick_x < 130);
+	// What a title sets goes to the pad that it belongs to.
+	struct Two {
+		uint8_t large, small;
+	};
+	const Two     one {255, 0}, three {0, 255};
+	const uint8_t light[4] {10, 20, 30, 0};
+	CHECK(Controller::PadSetVibration(1, reinterpret_cast<const Controller::PadVibrationParam*>(&one)) == 0 && Controller::PadSetVibration(3, reinterpret_cast<const Controller::PadVibrationParam*>(&three)) == 0);
+	CHECK(Controller::PadSetLightBar(1, reinterpret_cast<const Controller::PadLightBarParam*>(light)) == 0);
+	std::array<uint8_t, 120> trigger {}; // PadTriggerEffectParam: both of them, resistance from the first place on
+	trigger[0] = 3;
+	trigger[8] = trigger[64] = 1;
+	trigger[17] = trigger[73] = 8;
+	CHECK(Controller::PadSetTriggerEffect(1, reinterpret_cast<const Controller::PadTriggerEffectParam*>(trigger.data())) == 0);
+	PadEffects does[2];
+	const auto back = [&](const std::function<bool()>& is) {
+		return until([&] {
+			while (pads.TakeEffects(0, does[0]) || pads.TakeEffects(1, does[1])) {}
+			return is();
+		});
+	};
+	CHECK(back([&] { return does[0].low_motor == 65535 && does[0].high_motor == 0 && does[1].low_motor == 0 && does[1].high_motor == 65535 && does[0].light && (*does[0].light)[1] == 20; }));
+	CHECK(back([&] { return does[0].triggers[0].bytes[0] == 0x21 && does[0].triggers[1].bytes[0] == 0x21 && !does[1].light && does[1].triggers[0].size == 0; }));
+	auto*              port = Controller::DualSenseHaptics::Open(48000, false);
+	std::vector<float> tone(512, 0.5f);
+	const int          full[2] {32768, 32768};
+	size_t             waves = 0;
+	for (int i = 0; i < 60; i++) {
+		CHECK(Controller::DualSenseHaptics::Queue(port, ds, tone.data(), 256, 2, true, full) == 5333);
+		for (const auto end = NowUs() + 5333; NowUs() < end;) {
+			PadSoundPiece piece;
+			waves += pads.TakeSound(0, PadSound::Waveform, NowUs(), piece) ? 1 : 0;
+			CHECK(!pads.TakeSound(1, PadSound::Waveform, NowUs(), piece));
+			Pump();
+			std::this_thread::sleep_for(std::chrono::microseconds(500));
+		}
+	}
+	CHECK(waves > 30);
+	Controller::DualSenseHaptics::Close(port);
+	// Its speaker goes; the title is told.
+	sense.can &= ~PAD_SPEAKER;
+	pads.Describe(sense);
+	CHECK(until([] { return !Controller::ActiveControllerHasPadSpeakerPort(); }) && Controller::PadPlayer(ds) == 0);
+	// Share and Options: Kyty's menu, and none of what is pressed there gets to the title.
+	first         = {.presses = first.presses};
+	second.Set(PadButton::East, false);
+	second.sticks = {};
+	pads.State(0, first);
+	pads.State(1, second);
+	CHECK(until([&] { return Pad(1).buttons == 0 && Pad(3).buttons == 0; }));
+	first.Set(PadButton::Guide, true);
+	pads.State(0, first);
+	CHECK(until([] { return GameMenuOpen(); }));
+	first.Set(PadButton::Guide, false);
+	first.Set(PadButton::Down, true);
+	first.Set(PadButton::LeftShoulder, true);
+	second.Set(PadButton::West, true);
+	pads.State(0, first);
+	pads.State(1, second);
+	uint32_t   leaked = 0;
+	const auto look   = [&](int ms) {
+        (void)until([&] {
+            leaked |= Pad(1).buttons | Pad(3).buttons;
+            return false;
+        }, ms);
+	};
+	look(100);
+	first.Set(PadButton::East, true); // it closes the menu
+	pads.State(0, first);
+	(void)until([&] {
+		leaked |= Pad(1).buttons | Pad(3).buttons;
+		return !GameMenuOpen();
+	});
+	look(100);
+	CHECK(!GameMenuOpen() && leaked == 0);
+	// The app goes, and its pads with it.
+	app.session.Disconnect();
+	CHECK(until([&] { return Controller::PadList(nullptr, 0) == 0 && !Pad(1).connected; }) && Controller::FarPads::g_pads.empty());
+
+	// A headset's controllers, in a title that has them as an ordinary pad.
+	app.session.HasHeadset(false);
+	app.Connect();
+	CHECK(until([&] { return app.IsConnected(); }));
+	HeadsetState headset {.number = 1, .worn = true, .head = Pose {}, .hands = {Pose {}, Pose {}}};
+	PadDescription touch {.pad = 4, .can = PAD_HAPTICS};
+	std::strcpy(touch.profile.data(), "/interaction_profiles/valve/frame_controller_valve");
+	pads.Describe(touch);
+	PadState   hands;
+	uint64_t   said = 0;
+	const auto with = [&](const std::function<bool()>& is, int ms = 3000) { // (it talks all the time, as a headset does)
+		return until([&] {
+			if (NowUs() - said > 10000) {
+				said = NowUs();
+				headset.number++;
+				app.session.Headset(headset);
+				pads.State(4, hands);
+			}
+			return is();
+		}, ms);
+	};
+	CHECK(with([] { return Pad(1).connected && Controller::HeadsetPadId() > 0; }) && Controller::PadProfiles::PadKind(Controller::HeadsetPadId()) == "headset");
+	Common::DebugCounters::SetEnabled(true);
+	CHECK(!Link::GetFigures()->input);
+	hands.Set(PadButton::South, true);
+	hands.sticks[3] = -32768;
+	CHECK(with([] { return Pad(1).buttons == Controller::PAD_BUTTON_CROSS && Pad(1).right_stick_y == 0; }));
+	CHECK(Controller::PadSetVibration(1, reinterpret_cast<const Controller::PadVibrationParam*>(&one)) == 0);
+	CHECK(with([] { (void)Pad(1); return Link::GetFigures()->input.has_value(); }) && Link::GetFigures()->input->worst_us < 200000);
+	Common::DebugCounters::SetEnabled(false);
+	PadEffects shakes;
+	CHECK(with([&] {
+		while (pads.TakeEffects(4, shakes)) {}
+		return shakes.haptics[0].strength == 1.0f && shakes.haptics[1].strength == 0.0f;
+	}));
+	hands.Set(PadButton::South, false);
+	hands.sticks = {};
+	CHECK(with([] { return Pad(1).buttons == 0; }));
+	// View and Menu, one a moment after the other: the menu, and the title gets neither.
+	leaked            = 0;
+	const auto listen = [&](const std::function<bool()>& is, int ms) {
+		return with([&] {
+			leaked |= Pad(1).buttons;
+			return is();
+		}, ms);
+	};
+	hands.Set(PadButton::Back, true);
+	(void)listen([] { return false; }, 30);
+	hands.Set(PadButton::Start, true);
+	CHECK(listen([] { return GameMenuOpen(); }, 2000));
+	hands.Set(PadButton::Start, false);
+	hands.Set(PadButton::South, false);
+	(void)listen([] { return false; }, 100);
+	hands.Set(PadButton::Back, false);
+	hands.Set(PadButton::East, true);
+	CHECK(listen([] { return !GameMenuOpen(); }, 2000));
+	(void)listen([] { return false; }, 150);
+	CHECK(leaked == 0);
+	hands.Set(PadButton::East, false);
+	(void)listen([] { return false; }, 50);
+	hands.Set(PadButton::East, true);
+	CHECK(with([] { return Pad(1).buttons == Controller::PAD_BUTTON_CIRCLE; })); // pressed anew it counts
+	// The title opens the Sense controllers: they are those, and nobody's ordinary pad.
+	CHECK(Controller::PadOpen(user, 3, 0, nullptr) > 0 && Controller::PadOpen(user, 4, 0, nullptr) > 0);
+	hands.Set(PadButton::North, true);
+	CHECK(with([] { return Vr::ReadController(0).secondary || Vr::ReadController(1).secondary; }));
+	CHECK(!with([] { return Pad(1).connected || Pad(1).buttons != 0; }, 100));
+	CHECK(Controller::PadPlayer(Controller::HeadsetPadId()) == 0);
+	app.session.Disconnect();
+	CHECK(until([] { return Controller::HeadsetPadId() == -1 && Controller::PadList(nullptr, 0) == 0; }));
+	Link::Stop();
+	Pump();
+	Controller::Shutdown();
+	SDL_Quit();
+	Config::SetVrEnabled(false);
+}
+
+// The title ends while the GPU does not get on with an app's picture: the app is told all the same, and Kyty does not wait for ever. The last of all, for that end is
+// still under way then.
+void EndWithoutTheGpu(Gpu& gpu) {
+	App app;
+	if (app.takes_ms == nullptr) {
+		return;
+	}
+	Link::Start(gpu.graphics);
+	static Title title(gpu); // (its images stay, too)
+	title.Begin();
+	app.Connect();
+	CHECK(app.Until([&] { return FourColours(app); }));
+	*app.takes_ms = 5000;
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	const auto before = NowUs();
+	CHECK(!Link::StopWithin(1000, false) && NowUs() - before < 2000000);
+	CHECK(app.session.Status().problem == KytyLink::Problem::Ended);
+}
+
+int Serve(Gpu& gpu, int seconds) {
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.Begin();
+	for (int i = 0; seconds == 0 || i < seconds; i++) {
+		std::this_thread::sleep_for(std::chrono::seconds(1));
+	}
+	Link::Stop();
+	title.End();
+	return 0;
+}
+
+uint16_t FreePort() {
+	const int   fd = socket(AF_INET, SOCK_STREAM, 0);
+	sockaddr_in at {};
+	socklen_t   size = sizeof(at);
+	at.sin_family    = AF_INET;
+	at.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+	CHECK(bind(fd, reinterpret_cast<const sockaddr*>(&at), sizeof(at)) == 0 && getsockname(fd, reinterpret_cast<sockaddr*>(&at), &size) == 0);
+	close(fd);
+	return ntohs(at.sin_port);
+}
+
+// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
+// second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little, and that sees the eyes look
+// straight ahead; "eyes-without-gaze": one without an eye tracker. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR. Each line says what came.
+int Watch(int seconds, const std::string& folder, int every, bool eyes, bool gaze, bool full, bool hdr) {
+	App app;
+	app.can = {.width = eyes ? 0u : 1920u, .height = eyes ? 0u : 1080u, .hdr = hdr, .full_colour = full, .two_eyes = eyes}; // (a headset takes the title's own size)
+	if (eyes) {
+		app.session.HasHeadset(gaze);
+	}
+	app.Connect();
+	std::atomic_bool   talks {eyes}, looks {gaze};
+	std::atomic<float> look_x {0.0f}, look_y {0.0f}; // tangents: to the right, up
+	std::thread      talker([&] {
+        KytyLink::HeadsetState state {.worn = true, .head = KytyLink::Pose {}, .lenses = KytyLink::Lenses {1.2f, 0.9f, 1.1f, 1.1f, 0.032f}};
+        while (talks) {
+            const float turn    = 0.1f * std::sin(static_cast<float>(NowUs() % 10000000) * 6.2831853e-7f); // to each side in ten seconds
+            state.head          = KytyLink::Pose {};
+            state.head->orientation[1] = std::sin(turn / 2);
+            state.head->orientation[3] = std::cos(turn / 2);
+            state.hands         = {KytyLink::Pose {.position = {-0.2f, -0.3f, -0.4f}}, KytyLink::Pose {.position = {0.2f, -0.3f, -0.4f}}};
+            state.gaze.reset();
+            if (looks) {
+                const float x = look_x, y = look_y, length = std::sqrt(x * x + y * y + 1.0f);
+                state.gaze = std::array {x / length, y / length, -1.0f / length};
+            }
+            state.number++;
+            app.session.Headset(state);
+            std::this_thread::sleep_for(std::chrono::microseconds(11111));
+        }
+    });
+	// What is written into FOLDER/press while it runs, a line each: a button of a DualSense, or after "h:" of the headset's controllers, held for some ms; or "save"; or "gaze X Y",
+	// where the eyes look (tangents to the right and up), and "gaze" alone when they are not seen.
+	auto&                 pads = app.session.Pads();
+	std::atomic_bool      save {false};
+	KytyLink::PadDescription sense {.pad = 0, .maker = 0x054c, .product = 0x0ce6, .type = SDL_GAMEPAD_TYPE_PS5, .can = KytyLink::PAD_TOUCHPAD | KytyLink::PAD_GYRO | KytyLink::PAD_HAPTICS};
+	std::strcpy(sense.name.data(), "DualSense");
+	KytyLink::PadDescription hands {.pad = 3, .can = KytyLink::PAD_HAPTICS};
+	std::strcpy(hands.profile.data(), "/interaction_profiles/oculus/touch_controller");
+	std::atomic_bool presses {true};
+	std::thread      presser([&] {
+        static constexpr const char* NAMES[] = {"south", "east", "west", "north", "back", "guide", "start", "l3", "r3", "l1", "r1", "up", "down", "left", "right"};
+        KytyLink::PadState           state[2];
+        std::streamoff               read = 0;
+        uint32_t                     connection = 0;
+        while (presses) {
+            if (const uint32_t now = pads.Connection(); now != connection) { // (a new one knows no pad)
+                connection = now;
+                state[0] = state[1] = {};
+                pads.Describe(sense);
+                if (eyes) {
+                    pads.Describe(hands);
+                }
+            }
+            for (int i = 0; i < 2; i++) {
+                if (i == 0 || eyes) {
+                    pads.State(static_cast<uint8_t>(i * 3), state[i]);
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            std::ifstream file(folder + "/press");
+            file.seekg(read);
+            std::string line;
+            if (!file || !std::getline(file, line) || file.eof()) { // (a line that is not whole yet)
+                continue;
+            }
+            read = file.tellg();
+            std::istringstream words(line);
+            std::string        word;
+            int                ms = 100;
+            words >> word >> ms;
+            if (word == "save") {
+                save = true;
+                continue;
+            }
+            if (word == "gaze") { // two tangents, or nothing: the eyes are not seen
+                float              x = 0.0f, y = 0.0f;
+                std::istringstream where(line.substr(word.size()));
+                looks  = static_cast<bool>(where >> x >> y);
+                look_x = x;
+                look_y = y;
+                continue;
+            }
+            const size_t which = word.starts_with("h:") ? 1 : 0;
+            word               = word.substr(which * 2);
+            for (size_t b = 0; b < std::size(NAMES); b++) {
+                if (word == NAMES[b]) {
+                    for (const bool down: {true, false}) {
+                        state[which].Set(static_cast<KytyLink::PadButton>(b), down);
+                        pads.State(static_cast<uint8_t>(which * 3), state[which]);
+                        std::this_thread::sleep_for(std::chrono::milliseconds(down ? ms : 50));
+                    }
+                }
+            }
+        }
+    });
+	const auto start = NowUs();
+	auto       draw  = start + static_cast<uint64_t>(every) * 1000000;
+	int        all = 0, saved = 0;
+	for (int second = 1; second <= seconds; second++) {
+		int      pictures = 0, holes = 0, sounds = 0;
+		size_t   bytes = 0;
+		uint64_t code_us = 0, code_most = 0, last = 0, gap = 0;
+		while (NowUs() < start + static_cast<uint64_t>(second) * 1000000) {
+			app.session.Player().Wait(NowUs() + 2000);
+			KytyLink::SoundToPlay piece;
+			while (app.session.Player().TakeSound(NowUs(), piece)) {
+				sounds++;
+			}
+			const auto* p = app.session.Player().TakePicture(NowUs(), NowUs() + 16000);
+			if (p == nullptr) {
+				continue;
+			}
+			const auto now = NowUs();
+			gap            = last != 0 ? std::max(gap, now - last) : gap;
+			last           = now;
+			pictures++;
+			holes += p->missing != 0;
+			code_us += p->facts.code_us;
+			code_most = std::max<uint64_t>(code_most, p->facts.code_us);
+			for (const auto& packet: p->packets) {
+				bytes += packet.size();
+			}
+			app.facts = p->facts;
+			if ((every != 0 && now >= draw) || save.exchange(false)) {
+				draw = now + static_cast<uint64_t>(every) * 1000000;
+				app.Save(*p, folder + "/" + std::to_string(second) + ".ppm");
+				saved++;
+				last = 0; // (that took its time)
+			}
+		}
+		all += pictures;
+		const auto status = app.session.Status();
+		const auto each   = static_cast<double>(std::max(pictures, 1));
+		std::printf("%d s: link %d problem %d, %d pictures (%d with holes) in %s%s, %ux%u flat %ux%u an eye %u+%u tables, %.1f Mbit/s, coding %.2f ms (most %.2f), longest gap %.1f ms, %d pieces of sound\n", second,
+		            static_cast<int>(status.link), static_cast<int>(status.problem), pictures, holes, KytyLink::IsFullColour(app.facts.codec) ? "4:4:4" : "4:2:0",
+		            app.facts.colour == KytyLink::Colour::Hdr10 ? " HDR" : "", app.facts.flat_width, app.facts.flat_height, app.facts.eye_width, app.facts.eye_height, app.facts.columns,
+		            app.facts.rows, static_cast<double>(bytes) * 8e-6, static_cast<double>(code_us) / each / 1000.0, static_cast<double>(code_most) / 1000.0, static_cast<double>(gap) / 1000.0, sounds);
+		std::fflush(stdout);
+		if (!app.IsConnected() && second % 15 == 0) { // (the title is still starting)
+			app.Connect();
+		}
+	}
+	talks = false;
+	presses = false;
+	presser.join();
+	talker.join();
+	std::printf("watched: %d pictures, %d saved\n", all, saved);
+	app.session.Disconnect();
+	return all != 0 ? 0 : 1;
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+	static Common::Subsystems subsystems;
+	Common::InitializeThreads();
+	subsystems.Initialize<Config::Lifecycle>();
+	Config::ConfigOptions options;
+	options.printf_direction = Config::LogDirection::Silent;
+	Config::Load(options);
+	subsystems.Initialize<Log::Lifecycle>();
+
+	if (argc > 1 && std::strcmp(argv[1], "serve") == 0) {
+		setenv("KYTY_KYTYLINK", "1", 1);
+		static Gpu gpu; // (the emulator's own threads have no end here)
+		std::_Exit(Serve(gpu, argc > 2 ? std::atoi(argv[2]) : 0));
+	}
+	if (argc > 3 && std::strcmp(argv[1], "watch") == 0) {
+		const auto has = [&](std::string_view word) { return argc > 5 && std::find(argv + 5, argv + argc, word) != argv + argc; };
+		std::_Exit(Watch(std::atoi(argv[2]), argv[3], argc > 4 ? std::atoi(argv[4]) : 0, has("eyes") || has("eyes-without-gaze"), has("eyes"), has("full"), has("hdr")));
+	}
+	const auto config = std::filesystem::temp_directory_path() / ("link-host-tests-" + std::to_string(getpid()));
+	setenv("KYTY_KYTYLINK", "1", 1);
+	setenv("KYTY_KYTYLINK_AT", "127.0.0.1", 1);
+	setenv("KYTY_KYTYLINK_PORT", std::to_string(FreePort()).c_str(), 1);
+	setenv("KYTY_KYTYLINK_TELLS_AT", ("127.0.0.1:" + std::to_string(FreePort())).c_str(), 1);
+	setenv("XDG_CONFIG_HOME", config.c_str(), 1);
+	std::filesystem::create_directories(Link::Asked().folder);
+	std::filesystem::permissions(Link::Asked().folder, std::filesystem::perms::owner_all);
+	const auto secret = std::filesystem::path(Link::Asked().folder) / "secret"; // (the other way in, for the tests that are not about who may)
+	std::ofstream(secret) << std::string(64, 'a') << "\n";
+	std::filesystem::permissions(secret, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+	std::string why;
+	if (!Link::Coder::IsThere(why)) {
+		std::printf("LinkHostTests: %s\n", why.c_str());
+		CHECK(!"the stand-in lies beside the test");
+	}
+	Gpu gpu;
+	NeverWorks(gpu); // (before the codec is loaded)
+	{
+		Link::Coder           coder(gpu.graphics);
+		VulkanImage           images[Link::Coder::SLOTS];
+		const Link::Coder::Images all {&images[0], &images[1], &images[2], &images[3]};
+		const auto            made = coder.Make(256, 256, false, false, all, why);
+		coder.Close(all);
+		if (made != Link::Coder::Made::Yes) {
+			NothingToTest(why.c_str());
+		}
+	}
+	ThePortIsTaken(gpu);
+	Flat(gpu);
+	AsItIsSeen(gpu);
+	MadeOnes(gpu);
+	ByACode(gpu);
+	InFullColour(gpu);
+	NoRoom(gpu);
+	TakesNone(gpu);
+	Effects(gpu);
+	InHdr(gpu);
+	ByThePlayersWish(gpu);
+	TheAppsScreen(gpu);
+	InTheHeadset(gpu);
+	ThePads(gpu);
+	EndWithoutTheGpu(gpu);
+	std::filesystem::remove_all(config);
+	std::printf("LinkHostTests: ok\n");
+	std::fflush(stdout);
+	std::_Exit(0); // (the emulator's own threads have no end here)
+}

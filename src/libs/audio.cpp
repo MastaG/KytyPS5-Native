@@ -15,6 +15,7 @@
 #include "libs/controller.h"
 #include "libs/dualSenseHaptics.h"
 #include "libs/errno.h"
+#include "libs/farPad.h"
 #include "libs/libs.h"
 
 #include <SDL3/SDL.h>
@@ -24,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <magic_enum.hpp>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -208,7 +210,7 @@ public:
 	uint32_t AudioOutOutputs(OutputParam* params, uint32_t num, bool blocking = true);
 	bool     AudioOutGetStatus(Id handle, int* type, int* channels_num);
 
-	Id       AudioInOpen(uint32_t samples_num, uint32_t freq, Format format, bool asynchronous);
+	Id       AudioInOpen(int user_id, uint32_t samples_num, uint32_t freq, Format format, bool asynchronous);
 	int      AudioInClose(Id handle);
 	int      AudioInGetSilentState(Id handle);
 	int      AudioInInput(Id handle, void* dest);
@@ -247,7 +249,13 @@ private:
 		uint64_t          last_input_time = 0;
 		SDL_AudioStream*  stream          = nullptr;
 		SDL_AudioDeviceID device          = 0;
+		int               user_id         = 0;
+		Format            format          = Format::Unknown;
+		SDL_AudioStream*  from_pad        = nullptr; // no device's: what the player's pad hears, made into the title's format. From the first time it may on
 	};
+	// The microphone of the player's pad, when that is one of an app's and it may be heard. A device that was chosen (--mic) comes first.
+	static std::shared_ptr<Controller::FarPad> PadThatHears(const PortIn& port);
+	static void HearPad(Controller::FarPad& pad, SDL_AudioStream* into);
 
 	PortIn* GetAudioInPort(Id handle); // Caller holds m_mutex.
 
@@ -808,7 +816,7 @@ uint32_t Audio::AudioOutOutputs(OutputParam* params, uint32_t num, bool blocking
 			    static_cast<uint32_t>(port.channels_num), FormatIsFloat(port.format), port.volume,
 			    gain, params[i].gains);
 			controller_uses_bluetooth =
-			    Controller::DualSenseHaptics::UsesBluetooth(port.haptics);
+			    Controller::DualSenseHaptics::HasOwnSender(port.haptics);
 		}
 		if (controller_queued_us == 0) {
 			// No DualSense took it (e.g. it was unplugged); a pad speaker port plays on the main
@@ -918,7 +926,19 @@ void Audio::CloseSdlDevice(PortIn* port) {
 	}
 }
 
-Audio::Id Audio::AudioInOpen(uint32_t samples_num, uint32_t freq, Format format, bool asynchronous) {
+std::shared_ptr<Controller::FarPad> Audio::PadThatHears(const PortIn& port) {
+	auto pad = port.stream == nullptr ? Controller::FarPads::Find(Controller::GetActiveControllerIdForUser(port.user_id)) : nullptr;
+	return pad != nullptr && pad->HasMicrophone() ? pad : nullptr;
+}
+
+void Audio::HearPad(Controller::FarPad& pad, SDL_AudioStream* into) {
+	std::array<int16_t, 4096> heard;
+	if (const size_t count = pad.Hear(heard); count != 0) {
+		(void)SDL_PutAudioStreamData(into, heard.data(), static_cast<int>(count * sizeof(int16_t)));
+	}
+}
+
+Audio::Id Audio::AudioInOpen(int user_id, uint32_t samples_num, uint32_t freq, Format format, bool asynchronous) {
 	Common::LockGuard lock(m_mutex);
 
 	for (int id = 0; id < IN_PORTS_MAX; id++) {
@@ -934,6 +954,8 @@ Audio::Id Audio::AudioInOpen(uint32_t samples_num, uint32_t freq, Format format,
 			if (format == Format::Signed16bitStereo || format == Format::FloatStereo) {
 				port.bytes_per_frame *= 2;
 			}
+			port.user_id = user_id;
+			port.format  = format;
 			OpenSdlDevice(&port, format);
 
 			return Id::Create(id);
@@ -961,6 +983,7 @@ int Audio::AudioInClose(Id handle) {
 		return AUDIO_IN_ERROR_BUSY;
 	}
 	CloseSdlDevice(port);
+	SDL_DestroyAudioStream(port->from_pad);
 	*port = {};
 	return OK;
 }
@@ -971,14 +994,15 @@ int Audio::AudioInGetSilentState(Id handle) {
 	if (port == nullptr) {
 		return AUDIO_IN_ERROR_INVALID_HANDLE;
 	}
-	if (port->stream == nullptr || !RecordingDevicePresent(port->device)) {
+	if (PadThatHears(*port) == nullptr && (port->stream == nullptr || !RecordingDevicePresent(port->device))) {
 		return AUDIO_IN_SILENT_STATE_DEVICE_NONE;
 	}
 	return 0;
 }
 
 int Audio::AudioInInput(Id handle, void* dest) {
-	PortIn snapshot;
+	PortIn                              snapshot;
+	std::shared_ptr<Controller::FarPad> pad;
 	{
 		Common::LockGuard lock(m_mutex);
 		auto*             port = GetAudioInPort(handle);
@@ -989,7 +1013,13 @@ int Audio::AudioInInput(Id handle, void* dest) {
 			return AUDIO_IN_ERROR_BUSY;
 		}
 		port->busy = true;
-		snapshot   = *port;
+		pad        = dest != nullptr ? PadThatHears(*port) : nullptr;
+		if (pad != nullptr && port->from_pad == nullptr) {
+			const SDL_AudioSpec pads {SDL_AUDIO_S16, 1, 48000};
+			const SDL_AudioSpec title {SdlFormat(port->format), static_cast<int>(port->bytes_per_frame / BytesPerSample(port->format)), static_cast<int>(port->freq)};
+			port->from_pad = SDL_CreateAudioStream(&pads, &title);
+		}
+		snapshot = *port;
 	}
 	bool failed = snapshot.stream != nullptr && dest != nullptr &&
 	              (!RecordingDevicePresent(snapshot.device) ||
@@ -1006,6 +1036,14 @@ int Audio::AudioInInput(Id handle, void* dest) {
 		const auto next = snapshot.last_input_time + block_time;
 		if (next > now) {
 			wait_time = next - now;
+		}
+	}
+	if (pad != nullptr) { // (its pieces come evenly, and one that nobody takes in time is lost)
+		pad->Listen(true);
+		HearPad(*pad, snapshot.from_pad);
+		for (constexpr uint64_t OFTEN = 4000; wait_time > OFTEN; wait_time -= OFTEN) {
+			Common::Thread::SleepMicro(OFTEN);
+			HearPad(*pad, snapshot.from_pad);
 		}
 	}
 	Common::Thread::SleepMicro(wait_time);
@@ -1041,6 +1079,11 @@ int Audio::AudioInInput(Id handle, void* dest) {
 		}
 		if (snapshot.stream == nullptr || failed || timed_out) {
 			std::memset(dest, 0, frames * snapshot.bytes_per_frame);
+		}
+		if (pad != nullptr) { // the silence stays where nothing has come
+			const int block = static_cast<int>(frames * snapshot.bytes_per_frame);
+			while (SDL_GetAudioStreamAvailable(snapshot.from_pad) > block * 5 && SDL_GetAudioStreamData(snapshot.from_pad, dest, block) > 0) {} // (the title is slower)
+			(void)SDL_GetAudioStreamData(snapshot.from_pad, dest, block);
 		}
 	} else if (snapshot.stream != nullptr) {
 		SDL_PauseAudioStreamDevice(snapshot.stream);
@@ -1333,7 +1376,7 @@ static int OpenPort(int user_id, int type, int index, uint32_t len, uint32_t fre
 
 	EXIT_IF(g_audio == nullptr);
 
-	auto id = g_audio->AudioInOpen(len, freq, format, asynchronous);
+	auto id = g_audio->AudioInOpen(user_id, len, freq, format, asynchronous);
 
 	if (!id.IsValid()) {
 		return AUDIO_IN_ERROR_PORT_FULL;

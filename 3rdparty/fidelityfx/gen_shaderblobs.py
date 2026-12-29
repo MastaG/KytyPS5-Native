@@ -36,8 +36,10 @@ FI_OPTIONS = [(1 << 0, "FFX_FRAMEINTERPOLATION_OPTION_LOW_RES_MOTION_VECTORS"),
               (1 << 1, "FFX_FRAMEINTERPOLATION_OPTION_JITTER_MOTION_VECTORS"),
               (1 << 2, "FFX_FRAMEINTERPOLATION_OPTION_INVERTED_DEPTH")]
 HALF = "FFX_HALF" # FRAMEINTERPOLATION_SHADER_PERMUTATION_ALLOW_FP16
-FI_ALL_OPTIONS = [*FI_OPTIONS, (1 << 4, HALF)]
+READS = "KYTY_FI_FILTERED_READS" # KYTY_FRAMEINTERPOLATION_SHADER_PERMUTATION_FILTERED_READS
+FI_ALL_OPTIONS = [*FI_OPTIONS, (1 << 4, HALF), (1 << 5, READS)]
 HALF_PASSES = {"ffx_frameinterpolation_pass"}
+READS_PASSES = {"ffx_frameinterpolation_pass"}
 FI_BASE = ["-DFFX_FRAMEINTERPOLATION_OPTION_UPSAMPLE_SAMPLERS_USE_DATA_HALF=0",
            "-DFFX_FRAMEINTERPOLATION_OPTION_ACCUMULATE_SAMPLERS_USE_DATA_HALF=0",
            "-DFFX_FRAMEINTERPOLATION_OPTION_REPROJECT_SAMPLERS_USE_DATA_HALF=1",
@@ -224,6 +226,8 @@ def permutation_defines(source, options, base_defines, mask):
     values = {define: (mask >> bit) & 1 for bit, (_, define) in enumerate(options)}
     if source not in HALF_PASSES:
         values[HALF] = 0
+    if source not in READS_PASSES:
+        values.pop(READS, None)
     return [*base_defines, *(f"-D{define}={value}" for define, value in values.items())]
 
 

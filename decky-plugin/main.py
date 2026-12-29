@@ -5,6 +5,7 @@ import asyncio
 import base64
 import collections
 import contextlib
+import datetime
 import glob
 import fcntl
 import hashlib
@@ -15,7 +16,9 @@ import os
 import re
 import shutil
 import signal
+import socket
 import ssl
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -319,15 +322,27 @@ AUDIO_DIR = os.path.join(CONFIG_DIR, "audio")
 # file, and the one for every game. Without either the wrapper takes Steam's language from the shortcut.
 LANGUAGE_DIR = os.path.join(CONFIG_DIR, "language")
 LANGUAGE_DEFAULT = os.path.join(CONFIG_DIR, "language-default")
-# Whether a game finds a VR headset when one comes (the wrapper's --vr and KYTY_VR_LINK), vr/<title id>: "automatic" or
+# Whether a game finds a VR headset when one comes (the wrapper's --vr), vr/<title id>: "automatic" or
 # "off"; no file is automatic for a game that supports VR, "on" is what automatic was called before. The Home menu's
 # "VR headset" row writes it too.
 VR_DIR = os.path.join(CONFIG_DIR, "vr")
 VR_MODES = ("off", "automatic")
-# KytyLink, for the whole system: "on", or no file for off. Until there is a service the wrapper opens the link with a game
-# whose VR headset row is not off.
+# KytyLink, for the whole system: "network", or no file for off. Until there is a service each game listens itself (the
+# wrapper's KYTY_KYTYLINK=1). "on" is this plugin's word of before, when it meant a link at 127.0.0.1 alone: off, for the
+# wrapper as well.
 KYTYLINK = os.path.join(CONFIG_DIR, "kytylink")
 KYTYLINK_LIBRARY = "libpyrowave-shared.so.1"  # the codec of its pictures, not in every Kyty (docs/VR.md)
+KYTYLINK_MARK = b"KytyLink: ready at "  # in the log of a Kyty that is built with it (link/host.cpp)
+# Who is paired (Kyty's graphics/presentation/link/pairing.h). Kyty makes the folder. Whoever writes in it holds a lock on it (flock), for as long as
+# a game runs that is Kyty, which then answers at the socket "control" (link/control.h); else it is this plugin, for a moment.
+LINK_DIR = os.path.join(CONFIG_DIR, "kytylink.d")
+LINK_HEAD = "KytyLink 1"  # of Kyty's answers
+LINK_DEVICES_HEAD = "KytyLink devices 1"  # of the file "devices" (KytyLink's transport/devices.cpp): then a line for each and "end"
+LINK_MOST = 64  # so many devices have room there
+LINK_NEW = "new-devices"  # the file that says whether new devices may ask for a code (link/pairing.cpp): "allowed" or "blocked". None: allowed
+LINK_FIRST = 1733011200  # December 2024, long before anybody was paired: a time before that is of a clock that was wrong (KytyLink's session/calendar.cpp)
+LINK_ANSWER = re.compile(r"(-|[0-9a-f]{64}) ([01]) (-?\d{1,9}) (.*)")  # a device in Kyty's answer: id, connected, days, name
+LINK_DEVICE = re.compile(r"([0-9a-f]{64}) (\d{1,19}) (\d{1,19}) (.*)", re.DOTALL)  # key, paired, last there (seconds since 1970), name
 # The in-game menu's choices, ~/.config/KytyPS5-Native/menu/<title id>: KYTY_UPSCALER, KYTY_FRAMEGEN and
 # KYTY_FLIP_RATE lines Kyty writes when they are switched on its Upscaling page; the launch wrapper reads
 # them at the next start, over the game's title-defaults and under its env file. The game page sets the
@@ -1206,7 +1221,7 @@ _has_cache = {}
 
 def _binary_has(path, needle):
     """Whether the program at `path` holds the bytes `needle` (a log format only a newer Kyty has); read once per
-    size and time of the file, at most 8 entries kept."""
+    size and time of the file, at most 64 entries kept."""
     try:
         st = os.stat(path)
     except OSError:
@@ -1225,7 +1240,7 @@ def _binary_has(path, needle):
                     tail = chunk[-len(needle):]
         except OSError:
             return False
-        if len(_has_cache) >= 8:
+        if len(_has_cache) >= 64:  # (there are some 45 needles; with 8 kept each page read the program again for each of them)
             _has_cache.clear()
         _has_cache[key] = found
     return _has_cache[key]
@@ -2294,7 +2309,7 @@ def _word_read(path, words):
 
 
 def _kytylink_on():
-    return _word_read(KYTYLINK, ("on",)) is not None
+    return _word_read(KYTYLINK, ("network",)) is not None
 
 
 def _kytylink_library():
@@ -2309,9 +2324,206 @@ def _kytylink_library():
     return any(line.split(" ", 1)[0] == KYTYLINK_LIBRARY for line in map(str.strip, listed.splitlines()))
 
 
-def _vr_link(tid):
-    """Whether the wrapper lets this game look for a headset: KytyLink, or a KYTY_VR_LINK of the env files, which wins over it."""
-    return _kytylink_on() or any(_keys_read(p).get("KYTY_VR_LINK") for p in (os.path.join(ENV_DIR, tid), ENV_DEFAULT))
+class _LinkError(Exception):
+    """Why something about the paired devices was not done, for the player."""
+
+
+def _link_ask(question):
+    """What the running Kyty answers; None when there is none with KytyLink on. The plugin is root and the folder the user's: it speaks to a socket
+    that lies there, and follows no link to another one."""
+    folder = _link_folder()
+    if folder is None:
+        return None
+    try:
+        at = os.open("control", os.O_PATH | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        return None
+    finally:
+        os.close(folder)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET) as s:
+        s.settimeout(3)
+        try:
+            if not stat.S_ISSOCK(os.fstat(at).st_mode):
+                raise _LinkError("kytylink.d/control is not Kyty's")
+            s.connect("/proc/self/fd/%d" % at)  # (the one that was looked at, whatever lies there by now)
+        except (FileNotFoundError, ConnectionRefusedError):
+            return None
+        finally:
+            os.close(at)
+        try:
+            s.send(question.encode())
+            text = s.recv(1 << 16).decode("utf-8", errors="replace")
+        except OSError:
+            text = ""
+    lines = text.split("\n")
+    if lines[0] != LINK_HEAD or lines[-2:] != ["end", ""]:
+        raise _LinkError("Kyty does not answer")
+    # What is not understood is left out: a game that was started before the plugin came is another Kyty.
+    out = {"ok": True, "running": True, "may": None, "asks": None, "devices": [], "saved": True}
+    for line in lines[1:-2]:
+        word, _, rest = line.partition(" ")
+        if word == "error":
+            raise _LinkError(rest)
+        if word == "new" and rest in ("allowed", "blocked", "full"):
+            out["may"] = rest
+        elif word == "asks":
+            out["asks"] = rest
+        elif word == "not-saved":
+            out["saved"] = False
+        elif word == "device" and (found := LINK_ANSWER.fullmatch(rest)):
+            key, connected, days, name = found.groups()
+            out["devices"].append({"id": "" if key == "-" else key, "name": name, "connected": connected == "1", "days": int(days)})
+    return out
+
+
+def _link_days(then):
+    """So many midnights ago; -1: not known, because the clock was wrong then or is now."""
+    try:
+        days = (datetime.date.today() - datetime.date.fromtimestamp(then)).days
+    except (OverflowError, OSError, ValueError):
+        return -1
+    return days if min(then, time.time()) >= LINK_FIRST and days >= 0 else -1
+
+
+def _link_read(folder):
+    """The lines of the file "devices" in the folder with this descriptor, as (key, paired, seen, name)."""
+    try:
+        fd = os.open("devices", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        return []
+    with os.fdopen(fd, "rb") as f:
+        data = f.read(1 << 16)
+    try:
+        lines = data.decode("utf-8").split("\n")
+    except UnicodeDecodeError:
+        lines = [""]
+    found = [LINK_DEVICE.fullmatch(line) for line in lines[1:-2]]
+    if lines[0] != LINK_DEVICES_HEAD or lines[-2:] != ["end", ""] or not all(found):
+        raise _LinkError("the list of devices is damaged")
+    return [m.groups() for m in found]
+
+
+def _link_folder():
+    """The folder's descriptor; None when there is none."""
+    try:
+        return os.open(LINK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+
+
+def _link_new(folder):
+    """Whether new devices may ask, by the file in the folder with this descriptor. One that Kyty would not trust, or with something else in it, is "blocked"."""
+    try:
+        fd = os.open(LINK_NEW, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=folder)
+    except FileNotFoundError:
+        return "allowed"
+    except OSError as e:
+        decky.logger.error("kytylink: new devices are blocked: %s", e)
+        return "blocked"
+    try:
+        about = os.fstat(fd)
+        own = stat.S_ISREG(about.st_mode) and about.st_uid == _ids()[0] and not about.st_mode & 0o077
+        text = os.read(fd, 16) if own else b""
+    except OSError:
+        text = b""
+    finally:
+        os.close(fd)
+    if text not in (b"allowed\n", b"blocked\n"):
+        decky.logger.error("kytylink: new devices are blocked: the file %s is of no use", LINK_NEW)
+    return "allowed" if text == b"allowed\n" else "blocked"
+
+
+def _link_lock(folder):
+    """Until the folder is closed."""
+    try:
+        fcntl.flock(folder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:  # a game is starting or ending
+        raise _LinkError("Kyty is busy: try again") from None
+
+
+def _link_write(folder, name, text):
+    """As Kyty writes it: whole or not at all, and for the user alone, or Kyty does not trust it. With the folder's lock."""
+    new = name + ".new"
+    with contextlib.suppress(FileNotFoundError):
+        os.remove(new, dir_fd=folder)
+    fd = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600, dir_fd=folder)
+    with os.fdopen(fd, "wb") as f:
+        os.fchown(f.fileno(), *_ids())
+        f.write(text.encode("utf-8"))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(new, name, src_dir_fd=folder, dst_dir_fd=folder)
+    os.fsync(folder)
+
+
+def _link_state():
+    """Who is paired and whether new devices may ask: from the running Kyty, else from the file."""
+    out = {"ok": True, "running": False, "may": None, "asks": None, "devices": [], "saved": True}
+    try:
+        now = _link_ask("list")
+        if now:
+            return now
+        folder = _link_folder()
+        if folder is None:
+            out["may"] = "allowed"
+            return out
+        try:
+            out["may"] = _link_new(folder)
+            for key, _, seen, name in sorted(_link_read(folder), key=lambda d: d[3]):
+                out["devices"].append({"id": key, "name": name, "connected": False, "days": _link_days(int(seen))})
+            if len(out["devices"]) >= LINK_MOST:
+                out["may"] = "full"
+        finally:
+            os.close(folder)
+    except (_LinkError, OSError) as e:
+        decky.logger.error("kytylink devices: %s", e)
+        out["error"] = str(e)
+    return out
+
+
+def _link_unpair(key):
+    """By the running Kyty, which ends the device's connection as well; else in the file, with the folder's lock."""
+    if not re.fullmatch("[0-9a-f]{64}", key):
+        raise _LinkError("not a device")
+    now = _link_ask("unpair " + key)
+    if now:
+        return now
+    folder = _link_folder()
+    if folder is None:
+        return _link_state()
+    try:
+        _link_lock(folder)
+        devices = _link_read(folder)
+        left = [d for d in devices if d[0] != key]
+        if len(left) != len(devices):
+            _link_write(folder, "devices", "".join(line + "\n" for line in [LINK_DEVICES_HEAD, *(" ".join(d) for d in left), "end"]))
+    finally:
+        os.close(folder)  # (and with it the lock)
+    return _link_state()
+
+
+def _link_allow(on):
+    """New devices may ask for a code, or not: by the running Kyty, else in the file."""
+    word = "allowed" if on else "blocked"
+    now = _link_ask("new " + word)
+    if now:
+        return now
+    try:
+        folder = _link_folder()
+        if folder is None:  # no Kyty has made it yet
+            _mkdir_user(os.path.dirname(LINK_DIR))
+            os.mkdir(LINK_DIR, 0o700)
+            folder = os.open(LINK_DIR, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+            os.fchown(folder, *_ids())
+        try:
+            _link_lock(folder)
+            _link_write(folder, LINK_NEW, word + "\n")
+        finally:
+            os.close(folder)
+    except OSError as e:
+        decky.logger.error("kytylink: new devices were to be %s: %s", word, e)
+        raise _LinkError("Cannot be saved") from None
+    return _link_state()
 
 
 def _vr_mode(tid):
@@ -3577,7 +3789,8 @@ class Plugin:
             "audio": _audio_read(AUDIO_DEFAULT) or "auto",
             "language": _word_read(LANGUAGE_DEFAULT, TROPHY_LOCALES) or "steam",
             "kytylink": _kytylink_on(),
-            "kytylink_supported": _wrapper_has('"$CONFIG/kytylink"'),
+            "kytylink_supported": _wrapper_has('network) export KYTY_KYTYLINK='),
+            "kytylink_built": await asyncio.to_thread(_binary_has, _emulator(), KYTYLINK_MARK),
             "kytylink_library": await asyncio.to_thread(_kytylink_library),
             "ps5_apu": _ps5_apu(),
             "kernel": _kernel_status(),
@@ -4026,7 +4239,7 @@ class Plugin:
             "language": _word_read(os.path.join(LANGUAGE_DIR, title_id), TROPHY_LOCALES) or "global",
             # The VR headset row: shown for a game that supports VR (None: find_headset looks), with a wrapper that reads it.
             "vr": _vr_mode(title_id) or "automatic",
-            "vr_link": _vr_link(title_id),
+
             "vr_title": _vr_title(s, title_id, g["path"]),
             "vr_supported": _wrapper_has('--vr-auto'),
             **_launch_settings(title_id, param.get("contentVersion") or ""),
@@ -4280,11 +4493,33 @@ class Plugin:
     async def set_kytylink(self, on):
         """KytyLink for the whole system. Off leaves no file."""
         try:
-            await asyncio.to_thread(_audio_write, KYTYLINK, "on" if on is True else None)
+            await asyncio.to_thread(_audio_write, KYTYLINK, "network" if on is True else None)
         except OSError as e:
             decky.logger.exception("kytylink file")
             return {"ok": False, "log": str(e)}
         return {"ok": True}
+
+    async def _link(self, work, *args):
+        try:
+            r = await asyncio.to_thread(work, *args)
+        except (_LinkError, OSError) as e:
+            decky.logger.error("kytylink: %s", e)
+            return {"ok": False, "log": str(e)}
+        return r or {"ok": False, "log": "KytyLink not running"}
+
+    async def get_link(self):
+        """KytyLink's paired devices (_link_state)."""
+        return await asyncio.to_thread(_link_state)
+
+    async def link_allow(self, on):
+        """Whether new devices may ask for a code."""
+        return await self._link(_link_allow, on is True)
+
+    async def link_turn_away(self):
+        return await self._link(_link_ask, "turn-away")
+
+    async def link_unpair(self, device):
+        return await self._link(_link_unpair, str(device))
 
     async def find_headset(self, title_id):
         """Whether this game supports VR: its page asks once per executable, which Kyty reads for it."""

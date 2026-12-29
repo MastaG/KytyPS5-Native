@@ -20,6 +20,13 @@ export const openControllers = () => {
   Navigation.CloseSideMenus();
 };
 
+// The devices that are paired by KytyLink.
+export const LINK_PAGE = `${PAGE}-link`;
+export const openLink = () => {
+  Navigation.Navigate(LINK_PAGE);
+  Navigation.CloseSideMenus();
+};
+
 export const openFlags = (titleId = "") => {
   Navigation.Navigate(`${PAGE}-flags${titleId ? `/${titleId}` : ""}`);
   Navigation.CloseSideMenus();

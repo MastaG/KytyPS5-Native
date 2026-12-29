@@ -77,7 +77,6 @@ struct World {
 	int      rooms = 0;                     // how often that changed
 	FrameGenHost::Room told = FrameGenHost::Room::There; // ... and what it is
 	double   work = 0;                      // how long the game's last frame took, as FrameGen::NoteGameFrame has it
-	Picture::FrameGen::GameWork works;
 	double   hold = 0;                      // how long each of the game's frames has to stand, in seconds (FrameGenHost::hold)
 	int      holds = 0;                     // how often that changed
 	bool     room = true;                   // what the player was told: the display has refreshes for a second picture
@@ -461,10 +460,11 @@ struct Game {
 	size_t                     buffers = 2; // so many of its frames wait at most
 
 	std::deque<Frame*>  flips;
-	std::deque<double>  ready; // when each of them was done
 	std::vector<double> began; // the moment that each of its frames shows
 	double              finished = 0, waited_until = 0;
 	double              least = 0; // between two of its flips, by its rate
+	double              done = 0, noted = 0; // how long the GPU was at its frames that are done; ... in all, at its last flip
+	[[nodiscard]] double Busy() const { return done + (began.empty() ? 0 : std::max(std::min(g.now, finished) - began.back(), 0.0)); }
 	void Start() {
 		began.push_back(g.now);
 		finished = g.now + interval(0);
@@ -475,15 +475,15 @@ struct Game {
 	void Work(Side& side) { // it goes on with the next frame as soon as there is a buffer for it
 		while (Made() < frames && flips.size() < buffers && g.now >= finished) {
 			flips.push_back(&side.NewFrame());
+			done += finished - began.back();
 			began.push_back(std::max(finished, waited_until));
-			ready.push_back(finished);
 			finished = began.back() + interval(Made());
 		}
 	}
 	Frame& Take() {
 		Frame& f = *flips.front();
-		g.work = g.works.Frame(ready.front(), g.now, least);
-		ready.pop_front();
+		const double busy = Busy();
+		g.work            = std::max(busy - std::exchange(noted, busy), least);
 		if (flips.size() == buffers) waited_until = g.now;
 		flips.pop_front();
 		return f;

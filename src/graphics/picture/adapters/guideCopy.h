@@ -35,10 +35,14 @@ public:
 	};
 	GuideCopy(const Gpu::ControlPage& page, FrameGen::RoleImages& images): page_(page), images_(images) {}
 
-	// RECORD, with the images Ready. Adds the copy to `out` and notes the set in `frame`; without a set nothing was added: the images are not of
-	// the expected kind or size (said in the log a few times), or no set is free. The descriptors take two of the frame's own tables: `slot` is
-	// the frame's, `next_table` the first one free, moved on.
-	void Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, unsigned& next_table, bool compute_ring, Gpu::Words& out);
+	enum class Took : uint8_t {
+		Copied,
+		NotThisOne, // it has none, as in a menu, or not of one size; or no set is free
+		NotTaken,   // the game's depth and motion are there, but of a kind that the programs do not take
+	};
+	// RECORD, with the images Ready. Adds the copy to `out` and notes the set in `frame`; without a set nothing was added (said in the log a few
+	// times). The descriptors take two of the frame's own tables: `slot` is the frame's, `next_table` the first one free, moved on.
+	Took Emit(CapturedFrame& frame, const Needs& needs, uint32_t slot, unsigned& next_table, bool compute_ring, Gpu::Words& out);
 
 	// The frame worker, once the GPU has made the copies of `set`: what a calibration takes from them. Nothing: they have no luminance.
 	[[nodiscard]] std::optional<Calibration::PictureSample> Sample(int set);

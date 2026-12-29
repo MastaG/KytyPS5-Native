@@ -610,7 +610,7 @@ public:
     };
 
     // Black, 100-nit and 250-nit gray, then a color; every source alpha is zero. Flags:
-    // premultiplied (1), HDR target (2), PQ source (4), linear source (8), opaque main bus (16).
+    // premultiplied (1), HDR target (2), PQ source (4), linear source (8), opaque main bus (16), the former HDR to SDR (32).
     const auto pq = [](u32 r, u32 g, u32 b) { return r | (g << 10u) | (b << 20u); };
     auto pq_source = CreateImage2D(
         name, 4, 1, vk::Format::eA2B10G10R10UnormPack32, vk::ImageUsageFlagBits::eSampled,
@@ -618,8 +618,24 @@ public:
         vk::ImageLayout::eShaderReadOnlyOptimal);
     Require(name, "PQ source",
             pixelsMatch(render(pq_source, 4u | 16u),
+                        {0xff000000u, 0xffb9b9b9u, 0xfff5f5f5u, 0xff79a2f9u}),
+            "PQ pixels were not converted to opaque SDR");
+    Require(name, "PQ source, the former way",
+            pixelsMatch(render(pq_source, 4u | 16u | 32u),
                         {0xff000000u, 0xffaaaaaau, 0xfff0f0f0u, 0xff6e95e3u}),
             "PQ pixels were not converted to opaque sRGB");
+    // Shadows, 0.09, 0.50, 1.62, 5.46 nits.
+    auto dark_source = CreateImage2D(
+        name, 4, 1, vk::Format::eA2B10G10R10UnormPack32, vk::ImageUsageFlagBits::eSampled,
+        {pq(60, 60, 60), pq(120, 120, 120), pq(180, 180, 180), pq(260, 260, 260)}, 1, vk::ImageLayout::eShaderReadOnlyOptimal);
+    Require(name, "dark PQ source",
+            pixelsMatch(render(dark_source, 4u | 16u),
+                        {0xff070707u, 0xff111111u, 0xff1c1c1cu, 0xff313131u}),
+            "dark PQ pixels do not have the levels of a gamma 2.2 screen");
+    Require(name, "dark PQ source, the former way",
+            pixelsMatch(render(dark_source, 4u | 16u | 32u),
+                        {0xff010101u, 0xff070707u, 0xff131313u, 0xff292929u}),
+            "dark PQ pixels were not converted as before");
     // Half-float nits: 0, 100, 250 and (150, 90, 40).
     auto nit_source = CreateImage2D(
         name, 4, 1, vk::Format::eR16G16B16A16Sfloat, vk::ImageUsageFlagBits::eSampled,
@@ -627,8 +643,8 @@ public:
         vk::ImageLayout::eShaderReadOnlyOptimal);
     Require(name, "linear source",
             pixelsMatch(render(nit_source, 4u | 8u | 16u),
-                        {0xff000000u, 0xffaaaaaau, 0xfff0f0f0u, 0xff669ce4u}),
-            "linear-nit pixels were not converted to opaque sRGB");
+                        {0xff000000u, 0xffb9b9b9u, 0xfff5f5f5u, 0xff70aaf9u}),
+            "linear-nit pixels were not converted to opaque SDR");
     Require(name, "linear-nit HDR target",
             pixelsMatch(render(nit_source, 2u | 4u | 8u | 16u),
                         {0xff000000u, 0xff828282u, 0xff9a9a9au, 0xff6b7f8cu}),
@@ -658,6 +674,7 @@ public:
             "premultiplied PQ pixels above alpha did not saturate to SDR white");
 
     DestroyImage(&bright_pq_source);
+    DestroyImage(&dark_source);
     DestroyImage(&sdr_source);
     DestroyImage(&nit_source);
     DestroyImage(&pq_source);
@@ -5228,14 +5245,20 @@ void CheckHmd2() {
     const void *option;
   } picture{&layer, 1, nullptr};
   Hmd2::ReprojectionPicture shown;
+  // Of a buffer that was registered without a picture.
+  const auto take = [](int32_t index, int64_t flip_arg,
+                       Hmd2::ReprojectionPicture &out) {
+    out = Hmd2::TakeFlipPicture(index, flip_arg, {});
+    return out.count != 0;
+  };
   Require(name, "picture of a flip",
           set_picture(2, 7, nullptr, nullptr) == -1972240376 && // 0x8a720008
               set_picture(2, 7, &picture, nullptr) == 0 &&
-              !Hmd2::TakeFlipPicture(1, 7, shown) &&
-              Hmd2::TakeFlipPicture(2, 7, shown) && shown.count == 1 &&
+              !take(1, 7, shown) &&
+              take(2, 7, shown) && shown.count == 1 &&
               shown.width == 3840 && shown.height == 2160 &&
               shown.textures[0] == layer.texture &&
-              !Hmd2::TakeFlipPicture(2, 7, shown),
+              !take(2, 7, shown),
           "the flip did not get the picture the title gave for it");
   // Foveated eyes: their tables are read at the flip, unless the title has given the memory back meanwhile.
   constexpr uint64_t table_bytes = 0x10000;
@@ -5262,7 +5285,7 @@ void CheckHmd2() {
   foveated.layers = &eyes;
   Require(name, "foveation tables",
           set_picture(2, 8, &foveated, nullptr) == 0 &&
-              Hmd2::TakeFlipPicture(2, 8, shown) && shown.count == 2 &&
+              take(2, 8, shown) && shown.count == 2 &&
               shown.spread != nullptr && shown.spread->rows[1].size() == 64,
           "the flip did not get its tables");
   // Memory that only the GPU may read and the CPU write is readable for Kyty, as every title's buffers are.
@@ -5282,14 +5305,267 @@ void CheckHmd2() {
   gpu_foveated.layers = &gpu_eyes;
   Require(name, "foveation tables in the GPU's memory",
           set_picture(2, 10, &gpu_foveated, nullptr) == 0 &&
-              Hmd2::TakeFlipPicture(2, 10, shown) && shown.spread != nullptr,
+              take(2, 10, shown) && shown.spread != nullptr,
           "tables in memory with protection 0x32 were not read");
   Require(name, "foveation tables that are gone",
           set_picture(2, 9, &foveated, nullptr) == 0 &&
               LibKernel::Memory::FreeGuestMemory(tables, table_bytes) &&
-              Hmd2::TakeFlipPicture(2, 9, shown) && shown.count == 2 &&
+              take(2, 9, shown) && shown.count == 2 &&
               shown.spread == nullptr,
           "tables were read from memory that is not mapped");
+  // Pictures without textures of their own, as PPSA01556 gives them: those the
+  // buffer was registered with, for the head and the field of view said here.
+  const uint64_t eye_tables = LibKernel::Memory::AllocateRuntimeMemory(
+      0, table_bytes, Common::VirtualMemory::Mode::ReadWrite, "tables");
+  Require(name, "table memory", eye_tables != 0, "no memory for the tables");
+  for (int i = 0; i < 64; i++) {
+    reinterpret_cast<float *>(eye_tables)[i] = static_cast<float>(i) / 63.0f;
+  }
+  Hmd2::SceHmd2ReprojectionSourceVr3d own{};
+  own.layerType = 0x10;
+  own.foveated = 1;
+  for (int eye = 0; eye < 2; eye++) { // side by side in one texture
+    std::copy(layer.texture.begin(), layer.texture.end(), own.textures[eye]);
+    for (auto &table : own.spread[eye].textures) {
+      std::copy_n(eyes.spread[0].textures[0], 8, table);
+      table[0] = static_cast<uint32_t>(eye_tables >> 8u);
+      table[1] = (table[1] & ~0xffu) | static_cast<uint32_t>((eye_tables >> 40u) & 0xffu);
+    }
+  }
+  std::array<Hmd2::SceHmd2ReprojectionSource, 2> sources{};
+  std::memcpy(&sources[0], &own, sizeof(own));
+  sources[1].layerType = 0x11; // (another layer of the same buffer)
+  const struct {
+    const void *sources;
+    uint32_t count;
+  } buffer{sources.data(), 2};
+  Hmd2::ReprojectionPicture registered;
+  Require(name, "registered eyes",
+          Hmd2::GetRegisteredPicture(&buffer, registered) &&
+              registered.count == 1 && registered.stereo &&
+              registered.spread_from.has_value() && !registered.spread,
+          "the buffer's eyes or their tables were not found");
+  const auto set_param =
+      reinterpret_cast<int(KYTY_SYSV_ABI *)(int32_t, int64_t, const void *,
+                                            const void *)>(func("xMo9ENEu2E0"));
+  std::array<Hmd2::SceHmd2ReprojectionParamVr3d, 2> said{};
+  said[0].layerType = 0x10;
+  const float fov[2][4] = {{1.4f, 0.9f, 1.2f, 1.1f}, {0.9f, 1.4f, 1.2f, 1.1f}};
+  std::memcpy(said[0].fov, fov, sizeof(fov));
+  said[1].layerType = 0x11;
+  auto params = picture;
+  params.layers = said.data();
+  params.count = 2;
+  Vr::HeadReading head;
+  head.state = 77;
+  Hmd2::KeepHead(20, head, true);
+  head.state = 78; // for the time of the eyes' last look: not drawn with
+  Hmd2::KeepHead(20, head, false);
+  head.state = 79;
+  Hmd2::KeepHead(21, head, false); // (nothing better is known for this one)
+  Require(name, "arguments of the parameters",
+          set_param(0, 20, nullptr, nullptr) == -1972240376 && // 0x8a720008
+              set_param(0, 20, &params, &params) == -1972240375,
+          "a missing or an unknown argument was taken");
+  Require(name, "registered eyes with parameters",
+          set_param(0, 20, &params, nullptr) == 0 &&
+              set_param(1, 21, &params, nullptr) == 0,
+          "the parameters were refused");
+  shown = Hmd2::TakeFlipPicture(0, 20, registered);
+  Require(name, "head and field of view",
+          shown.count == 1 && shown.textures[0] == layer.texture &&
+              shown.head && shown.head->state == 77 && shown.drawn &&
+              shown.drawn->out == 1.4f && shown.drawn->bottom == 1.1f &&
+              shown.spread != nullptr && shown.spread->columns[1].size() == 64,
+          "the flip lost what the title said about it");
+  shown = Hmd2::TakeFlipPicture(1, 21, registered);
+  Require(name, "the only head known", shown.head && shown.head->state == 79,
+          "a reading for a time that has passed was thrown away");
+  shown = Hmd2::TakeFlipPicture(0, 20, registered);
+  Require(name, "parameters of another flip",
+          shown.count == 1 && !shown.head && !shown.drawn,
+          "a flip got what the title said about an earlier one");
+  // The layers over the picture: a panel in the buffer, shown when it is named,
+  // as long as its memory is there and KYTY_VR_LAYERS is not 0.
+  constexpr uint64_t panel_bytes = 0x100000;
+  const uint64_t panel_memory = LibKernel::Memory::AllocateRuntimeMemory(
+      0, panel_bytes + 0x10000, Common::VirtualMemory::Mode::ReadWrite, "panel");
+  const uint64_t panel_at = (panel_memory + 0xffffu) & ~uint64_t{0xffff};
+  Require(name, "panel memory", panel_memory != 0, "no memory for the panel");
+  const std::array<uint32_t, 8> panel_texture{
+      static_cast<uint32_t>(panel_at >> 8u),
+      static_cast<uint32_t>((panel_at >> 40u) & 0xffu) | (56u << 20u) | (3u << 30u),
+      (255u >> 2u) | (255u << 14u), 0x91b00fac, 0, 0x00700000, 0, 0};
+  std::copy(panel_texture.begin(), panel_texture.end(), sources[1].data);
+  Hmd2::SceHmd2ReprojectionParamPanel panel{};
+  panel.layerType = 0x11;
+  panel.source = 1;
+  panel.part[0] = panel.part[1] = 256;
+  panel.blend = 1;
+  panel.metres[0] = panel.metres[1] = 2.0f;
+  panel.position[2] = -2.0f;
+  panel.orientation[3] = 1.0f;
+  std::memcpy(static_cast<void *>(&said[1]), &panel, sizeof(panel));
+  const auto flip = [&](int64_t flip_arg) {
+    Hmd2::ReprojectionPicture all;
+    return Hmd2::GetRegisteredPicture(&buffer, all) &&
+                   set_param(0, flip_arg, &params, nullptr) == 0
+               ? Hmd2::TakeFlipPicture(0, flip_arg, all)
+               : Hmd2::ReprojectionPicture{};
+  };
+  shown = flip(30);
+  Require(name, "a panel over the picture",
+          shown.count == 1 && shown.layer_count == 1 &&
+              shown.layers[0].type == 0x11 && shown.layers[0].bytes == 256 * 256 * 4 &&
+              shown.layers[0].textures[1] == panel_texture &&
+              shown.layers[0].metres[0] == 2.0f && shown.layers[0].blend == 1 &&
+              shown.layers[0].pose.position[2] == -2.0f,
+          "the flip did not get the panel");
+  Hmd2::ReprojectionPicture unnamed;
+  Require(name, "a panel that is not named",
+          Hmd2::GetRegisteredPicture(&buffer, unnamed) && unnamed.layer_count == 1 &&
+              Hmd2::TakeFlipPicture(0, 31, unnamed).layer_count == 0,
+          "a panel was shown without being named");
+  // Fixed to the room it comes nearer with the head, and stays where it is
+  // when the head turns.
+  said[0].position[2] = -0.5f;
+  said[0].orientation[3] = 1.0f;
+  ::setenv("KYTY_VR_LAYERS", "room", 1);
+  shown = flip(32);
+  ::unsetenv("KYTY_VR_LAYERS");
+  const auto still = flip(33);
+  Require(name, "a panel in the room",
+          shown.layer_count == 1 && shown.layers[0].pose.position[2] == -1.5f &&
+              still.layer_count == 1 && still.layers[0].pose.position[2] == -2.0f,
+          "the head's place was counted wrongly");
+  ::setenv("KYTY_VR_LAYERS", "0", 1);
+  Hmd2::ReprojectionPicture off;
+  const bool registered_off = Hmd2::GetRegisteredPicture(&buffer, off);
+  shown = flip(34);
+  ::unsetenv("KYTY_VR_LAYERS");
+  Require(name, "KYTY_VR_LAYERS=0",
+          registered_off && off.layer_count == 0 && shown.count == 1 && shown.layer_count == 0,
+          "layers were shown though they are turned off");
+  // More layers than there can be, and one of an unknown type.
+  std::array<Hmd2::SceHmd2ReprojectionParamVr3d, 9> many{};
+  many[0] = said[0];
+  std::fill(many.begin() + 1, many.end(), said[1]);
+  many[1].layerType = 0x7f;
+  params.layers = many.data();
+  params.count = 9;
+  shown = flip(35);
+  Require(name, "too many layers", shown.count == 1 && shown.layer_count == 3,
+          "not the known ones of the first five were shown");
+  params.count = 2;
+  params.layers = said.data();
+  LibKernel::Memory::FreeGuestMemory(panel_memory, panel_bytes + 0x10000);
+  shown = flip(36);
+  Require(name, "a panel whose memory is gone",
+          shown.count == 1 && shown.layer_count == 0,
+          "a panel is shown from memory that is not mapped");
+  LibKernel::Memory::FreeGuestMemory(eye_tables, table_bytes);
+  std::printf("[host]    %-32s ok\n", name);
+}
+
+// The headset library as PPSA01556 starts it, call by call, when it goes into
+// VR, and as it leaves it: the second start is like the first one. Its work
+// memory is given back in between, so nothing of Kyty's may lie in it.
+void CheckHmd2Rounds() {
+  constexpr const char *name = "Hmd2 rounds";
+  constexpr int not_initialized = -1972240382;    // 0x8a720002
+  constexpr int handle_invalid = -1972240381;     // 0x8a720003
+  constexpr int parameter_null = -1972240376;     // 0x8a720008
+  constexpr int no_reprojection = Hmd2::ERROR_REPROJECTION_NOT_INITIALIZED;
+  ::setenv("KYTY_VR_VIRTUAL", "1", 1); // a worn headset nobody has
+  Config::Load({.vr_enabled = true});
+  Loader::SymbolDatabase hmd2;
+  Libs::InitHmd2_1(&hmd2);
+  const auto func = [&](const char *nid) {
+    return hmd2.FindByNid(nid, Loader::SymbolType::Func)->vaddr;
+  };
+  const auto call = [&](const char *nid) {
+    return reinterpret_cast<int(KYTY_SYSV_ABI *)()>(func(nid))();
+  };
+  const auto call_with = [&](const char *nid, const void *param) {
+    return reinterpret_cast<int(KYTY_SYSV_ABI *)(const void *)>(func(nid))(
+        param);
+  };
+  const auto size = [&](const char *nid) {
+    return reinterpret_cast<SizeAlign(KYTY_SYSV_ABI *)()>(func(nid))();
+  };
+  const auto field_of_view =
+      reinterpret_cast<int(KYTY_SYSV_ABI *)(int32_t, float *)>(
+          func("E+b+c1Idyew"));
+  const auto enable =
+      reinterpret_cast<int(KYTY_SYSV_ABI *)(uint64_t)>(func("VVvFh51o20s"));
+  const auto set_timing =
+      reinterpret_cast<int(KYTY_SYSV_ABI *)(int32_t)>(func("FkQX7rjFomk"));
+  const auto open = reinterpret_cast<int(KYTY_SYSV_ABI *)(
+      int32_t, int32_t, int32_t, const void *)>(func("f3kPeoTZnIE"));
+  constexpr const char *initialize = "c812oYs7Vsc", *terminate = "QU2M1pPNbaY",
+                       *start = "C0rPwER-yxg", *end = "4Q11W4M2h5Q",
+                       *disable = "wj1kOyNF4vM", *mirror = "Qx7SkcgAzok",
+                       *no_mirror = "asilo8VNGvg";
+  float fov[4]{};
+  Require(name, "before the start",
+          call(terminate) == not_initialized && call(end) == no_reprojection &&
+              call(no_mirror) == no_reprojection &&
+              call_with(mirror, nullptr) == no_reprojection &&
+              field_of_view(0x0f000001, fov) == not_initialized,
+          "something ended that had not begun");
+  const std::array<uint64_t, 2> plain{};
+  for (int round = 0; round < 3; round++) {
+    if (round != 1) { // (the second time the title keeps the library)
+      Require(name, "initialize", call_with(initialize, plain.data()) == 0,
+              "the library does not start again");
+    }
+    for (const char *nid : {"U-CnbmeyYaA", "-C2nkoEYOnU", "Pb1d+j-bBSc",
+                            "wEO+gMHs9NU"}) {
+      const auto [bytes, align] = size(nid);
+      Require(name, "size", bytes != 0 && std::has_single_bit(align),
+              "a size no memory can be allocated for");
+    }
+    std::vector<uint8_t> work(64, 0xa5), display(64, 0xa5);
+    std::array<uint64_t, 9> param{reinterpret_cast<uint64_t>(work.data()),
+                                  reinterpret_cast<uint64_t>(display.data()),
+                                  0x1fff00000100, 0, 1};
+    Require(name, "start",
+            call_with(start, param.data()) == 0 && !Hmd2::InVrMode() &&
+                enable(0x2000f) == 0 && Hmd2::InVrMode() &&
+                set_timing(3000) == 0,
+            "VR mode does not start");
+    const int handle = open(Config::GetUserId(), 0, 0, nullptr);
+    std::fill(std::begin(fov), std::end(fov), 0.0f);
+    Require(name, "field of view",
+            handle > 0 && field_of_view(handle, fov) == 0 && fov[0] > 0.3f &&
+                fov[1] > 0.3f && fov[2] > 0.3f && fov[3] > 0.3f &&
+                field_of_view(handle, nullptr) == parameter_null &&
+                field_of_view(handle + 1, fov) == handle_invalid,
+            "the field of view by handle is not the headset's");
+    const std::array<const void *, 2> mirrored{work.data(), display.data()},
+        half{work.data(), nullptr};
+    Require(name, "mirroring",
+            call_with(mirror, mirrored.data()) == 0 && call(no_mirror) == 0 &&
+                call_with(mirror, nullptr) == parameter_null &&
+                call_with(mirror, half.data()) == parameter_null,
+            "the TV's picture was not taken or left as the title asks");
+    // PPSA01556 leaves VR mode first; one that does not is out of it, too.
+    Require(name, "end",
+            (round == 2 || call(disable) == 0) && call(end) == 0 &&
+                !Hmd2::InVrMode() && call(end) == no_reprojection &&
+                call(disable) == no_reprojection &&
+                enable(0x2000f) == no_reprojection,
+            "reprojection does not end");
+    Require(name, "the title's memory",
+            std::all_of(work.begin(), work.end(),
+                        [](uint8_t b) { return b == 0xa5; }),
+            "something of Kyty's lies in memory the title frees");
+    if (round != 0) {
+      Require(name, "terminate",
+              call(terminate) == 0 && call(terminate) == not_initialized,
+              "the library does not end");
+    }
+  }
   std::printf("[host]    %-32s ok\n", name);
 }
 
@@ -5683,6 +5959,7 @@ int main(int argc, char **argv) {
     } else if (selector == "--flip-only") {
       CheckPm4Flip();
     } else if (selector == "--hmd2-only") {
+      CheckHmd2Rounds();
       CheckHmd2();
     } else if (selector == "--flip-rate-only") {
       CheckFlipRate();
@@ -5738,6 +6015,7 @@ int main(int argc, char **argv) {
     std::printf("HostGpuTests: window checks skipped, no video device: %s\n",
                 SDL_GetError());
   }
+  CheckHmd2Rounds();
   CheckHmd2(); // (changes the configuration: last)
   std::printf("HostGpuTests: all cases passed\n");
   return 0;

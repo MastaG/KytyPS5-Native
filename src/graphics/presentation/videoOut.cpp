@@ -29,8 +29,10 @@
 #include "graphics/presentation/renderDoc.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vblankStamp.h"
+#include "graphics/presentation/headsetPanels.h"
+#include "graphics/presentation/link/link.h"
+#include "graphics/presentation/headset.h"
 #include "graphics/presentation/heldFlips.h"
-#include "graphics/presentation/openxrHeadset.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenSetting.h"
 #include "graphics/presentation/window/directPresent.h"
@@ -1101,7 +1103,7 @@ static void AddNativeDisplayCopy(const BufferAttributeGroup& group, const VideoO
 // asks for; without a headset, and for all others, it is the texture's.
 static vk::Extent2D HeadsetEyeSize(const Hmd2::ReprojectionPicture& picture) {
 	if (picture.spread != nullptr) {
-		if (const auto wanted = Vr::OpenXrEyeSize(); wanted.width != 0 && wanted.height != 0) {
+		if (const auto wanted = Vr::HeadsetEyeSize(); wanted.width != 0 && wanted.height != 0) {
 			return wanted;
 		}
 	}
@@ -1136,6 +1138,13 @@ static uint64_t HeadsetMapSize(const Hmd2::ReprojectionPicture& picture) {
 	return picture.spread != nullptr ? HeadsetMapRoom(picture) : 0;
 }
 
+// Behind the map: what the GPU has to know of the layers over the picture (NativeEyePicture::layers_at), and the room for that. None for a picture
+// without any.
+static uint64_t HeadsetLayersRoom(const Hmd2::ReprojectionPicture& picture) {
+	const auto eye = HeadsetEyeSize(picture);
+	return picture.stereo && picture.layer_count != 0 ? 256 + Graphics::NativeGpu::EyeLayersRoom(eye.width * picture.count / 2, eye.height) : 0;
+}
+
 // The bytes a picture's plain copy takes, without its map; 0 for a picture that cannot be shown.
 static uint64_t HeadsetPixelsSize(const Hmd2::ReprojectionPicture& picture) {
 	Graphics::VideoOutPixelFormatInfo format {};
@@ -1157,13 +1166,14 @@ static uint64_t HeadsetPixelsSize(const Hmd2::ReprojectionPicture& picture) {
 // outgrown stays below twice what it has.
 static void ReserveHeadsetPlain(int index, const Hmd2::ReprojectionPicture& picture) {
 	constexpr uint64_t align = 65536;
-	uint64_t           size  = HeadsetPixelsSize(picture) + HeadsetMapRoom(picture);
+	uint64_t           size  = HeadsetPixelsSize(picture) + HeadsetMapRoom(picture) + HeadsetLayersRoom(picture);
 	if (picture.spread_from && picture.spread == nullptr) {
 		// Whether its tables can be used is only known at the flip: room for both sizes.
 		static const auto any    = std::make_shared<const Hmd2::SpreadTables>();
 		auto              spread = picture;
 		spread.spread            = any;
-		size                     = std::max(size, HeadsetPixelsSize(spread) + HeadsetMapRoom(spread));
+		spread                   = Hmd2::SeparateEyes(std::move(spread));
+		size                     = std::max(size, HeadsetPixelsSize(spread) + HeadsetMapRoom(spread) + HeadsetLayersRoom(spread));
 	}
 	auto& plain = g_headset_plains[static_cast<size_t>(index)];
 	{
@@ -1189,10 +1199,66 @@ void ReserveHeadsetPicture(int index, const Hmd2::ReprojectionPicture& picture) 
 	}
 }
 
-// The picture of a headset flip as plain pixels, both eyes in one image: `info` describes it. The title's textures stay as
-// they are, with their DCC, and are read as it describes them (NativeGpu::ShadowCopyEyes), as the console's reprojection
+// Where the pixels of a headset picture look, for the layers over it: the title's foveation as it was read, whether the picture stays squeezed by
+// it, and the lenses it was drawn for.
+struct HeadsetView {
+	std::shared_ptr<const Hmd2::SpreadTables> tables;
+	bool                                      squeezed = false;
+	Vr::VrOptics                              optics;
+};
+
+static std::vector<Graphics::NativeGpu::EyePixelPlace> HeadsetPixels(const HeadsetView& view, uint32_t eye_width, uint32_t eye_height) {
+	std::vector<Graphics::NativeGpu::EyePixelPlace> places;
+	std::vector<Vr::EyePixel>                       pixels;
+	places.reserve(2 * (size_t {eye_width} + eye_height));
+	const auto& o    = view.optics;
+	const auto  line = [&](std::span<const float> table, uint32_t count, float from, float to) {
+        pixels.resize(count);
+        Vr::EyePixels(table, view.squeezed, from, to, pixels);
+        for (const auto& pixel: pixels) {
+            places.push_back({pixel.tangent, pixel.width, pixel.place});
+        }
+	};
+	for (size_t eye = 0; eye < 2; eye++) {
+		const std::span<const float> none;
+		line(view.tables != nullptr ? view.tables->columns[eye] : none, eye_width, eye == 0 ? -o.out : -o.in, eye == 0 ? o.in : o.out);
+		line(view.tables != nullptr ? view.tables->rows[eye] : none, eye_height, o.top, -o.bottom);
+	}
+	return places;
+}
+
+// A picture's layers for the GPU, each eye's texture and the way from the eye's pixels into it.
+static std::vector<Graphics::NativeGpu::NativeEyeLayer> HeadsetLayers(const Hmd2::ReprojectionPicture& picture, float eye_offset_m) {
+	std::vector<Graphics::NativeGpu::NativeEyeLayer> out;
+	for (uint32_t i = 0; i < picture.layer_count; i++) {
+		const auto&                        layer = picture.layers[i];
+		Graphics::NativeGpu::NativeEyeLayer to;
+		to.width  = layer.width;
+		to.height = layer.height;
+		to.bytes  = layer.bytes;
+		to.blend  = static_cast<Graphics::NativeGpu::EyeLayerBlend>(layer.blend);
+		to.in_eye = layer.type == Hmd2::REPROJECTION_LAYER_TYPE_VR3D;
+		for (size_t eye = 0; eye < 2; eye++) {
+			auto& e   = to.eyes[eye];
+			e.texture = layer.textures[eye];
+			if (((e.texture[1] >> 20u) & 0x1ffu) == static_cast<uint32_t>(Graphics::Prospero::BufferFormat::k8_8_8_8Srgb)) { // (as the eyes: the values as they lie in memory)
+				e.texture[1] = (e.texture[1] & ~(0x1ffu << 20u)) | (static_cast<uint32_t>(Graphics::Prospero::BufferFormat::k8_8_8_8UNorm) << 20u);
+			}
+			e.part           = layer.part[eye];
+			const auto  w    = static_cast<float>(layer.width), h = static_cast<float>(layer.height);
+			const Vr::TexturePart part {static_cast<float>(e.part[0]) / w, static_cast<float>(e.part[1]) / h, static_cast<float>(e.part[2]) / w, static_cast<float>(e.part[3]) / h};
+			e.map = to.in_eye ? Vr::MapInEye(part)
+			                  : Vr::MapPanel(layer.metres, layer.pose.position, layer.pose.orientation, eye == 0 ? -eye_offset_m : eye_offset_m, part);
+		}
+		out.push_back(to);
+	}
+	return out;
+}
+
+// The picture of a headset flip as plain pixels, both eyes in one image, with the layers the title gives over it: `info` describes it. The title's
+// textures stay as they are, with their DCC, and are read as it describes them (NativeGpu::ShadowCopyEyes), as the console's reprojection
 // reads them. False when the picture cannot be made, with the reason in the log.
-static bool ComposeHeadsetPicture(int index, const Hmd2::ReprojectionPicture& picture, Graphics::ImageInfo& info) {
+static bool ComposeHeadsetPicture(int index, const Hmd2::ReprojectionPicture& picture, const HeadsetView& view, Graphics::ImageInfo& info) {
 	const char*                 why = nullptr;
 	std::lock_guard<std::mutex> lock(g_headset_plain_mutex);
 	const auto&                 plain = g_headset_plains[static_cast<size_t>(index)];
@@ -1234,7 +1300,16 @@ static bool ComposeHeadsetPicture(int index, const Hmd2::ReprojectionPicture& pi
 		eyes.plain.height    = info.extent.height;
 		eyes.plain.format    = format;
 		eyes.plain.tile_mode = static_cast<uint32_t>(info.tile_mode);
-		why                  = Graphics::NativeGpu::ShadowCopyEyes(eyes);
+		std::vector<Graphics::NativeGpu::NativeEyeLayer> layers;
+		std::vector<Graphics::NativeGpu::EyePixelPlace>  places;
+		if (picture.stereo && picture.layer_count != 0) {
+			layers         = HeadsetLayers(picture, view.optics.eye_offset_m);
+			places         = HeadsetPixels(view, info.extent.width / 2, info.extent.height);
+			eyes.layers    = layers;
+			eyes.places    = places;
+			eyes.layers_at = (plain.address + pixels + HeadsetMapSize(picture) + 255u) & ~uint64_t {255u};
+		}
+		why = Graphics::NativeGpu::ShadowCopyEyes(eyes);
 	}
 	// Said at each change of what is shown, at most 64 times a run.
 	static std::string told;
@@ -1775,7 +1850,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 				             presented ? 1 : 0, presented ? submit : 0.0, presented ? ready : 0.0);
 			}
 			m_vrr_skip_serial = for_flip && !presented ? m_flip_queue.VrrSerial() : ~uint64_t {0};
-			if (!presented && m_presenter.NeedsSystemOverlayRefresh() && OverlayFrameReady()) {
+			if (!presented && (m_presenter.NeedsSystemOverlayRefresh() || Link::AsksForScreen()) && OverlayFrameReady()) {
 				if (!m_presenter.PresentLastFrame()) {
 					m_presenter.Present(m_presenter.PrepareBlankFrame(width, height, true));
 				}
@@ -1812,7 +1887,7 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 		const FixedVblank      vblank = VblankAt(std::chrono::duration<double>(frame_begin.time_since_epoch()).count(), std::chrono::duration<double>(period).count(), refreshes,
 		                                         Vrr::PictureHz(), known ? &display : nullptr, Vrr::ByDisplay());
 		bool presented = AtFixedVblank(m_presenter, vblank, [this] { return m_flip_queue.Flip(); });
-		if (!presented && m_presenter.NeedsSystemOverlayRefresh() && OverlayFrameReady()) {
+		if (!presented && (m_presenter.NeedsSystemOverlayRefresh() || Link::AsksForScreen()) && OverlayFrameReady()) {
 			if (!m_presenter.PresentLastFrame()) {
 				m_presenter.Present(m_presenter.PrepareBlankFrame(width, height, true));
 			}
@@ -1930,7 +2005,7 @@ bool VideoOutDriver::Impl::OverlayFrameReady() {
 	}
 	auto&               main    = m_video_out_ctx[1]; // VIDEO_OUT_BUSES[0], the main bus
 	const double        now     = DirectNow();
-	const bool          overlay = Graphics::GetSystemOverlayVisualState().active;
+	const bool          overlay = Graphics::GetSystemOverlayVisualState().active || Link::AsksForScreen();
 	uint64_t            serial  = 0;
 	bool                direct  = false;
 	Graphics::ImageInfo info;
@@ -2217,21 +2292,23 @@ bool FlipQueue::Prepare(uint64_t request_id, Graphics::CommandBuffer& buffer) {
 	bool                        black   = false;
 	if (headset && !special) {
 		// What this flip shows, not what the buffer was registered as: the title describes it anew for each flip.
-		Hmd2::ReprojectionPicture eyes;
-		if (!Hmd2::TakeFlipPicture(index, flip_arg, eyes)) {
-			eyes = registered_picture;
+		auto eyes = Hmd2::TakeFlipPicture(index, flip_arg, registered_picture);
+		HeadsetView view;
+		if (eyes.layer_count != 0) {
+			view = {eyes.spread, Vr::HeadsetSpreadsOut(), Vr::ShownFor(eyes.head, Vr::ReadHead(), eyes.drawn).optics};
 		}
 		std::shared_ptr<const Hmd2::SpreadTables> tables; // for the headset's end, which then gets the eyes as they are
-		if (Vr::OpenXrSpreadsOut()) {
+		if (Vr::HeadsetSpreadsOut()) {
 			tables.swap(eyes.spread);
 		}
-		black            = !ComposeHeadsetPicture(index, eyes, source_info); // (waits for the GPU: not under the port's lock)
+		eyes = Hmd2::SeparateEyes(std::move(eyes));
+		black            = !ComposeHeadsetPicture(index, eyes, view, source_info); // (waits for the GPU: not under the port's lock)
 		picture          = eyes.stereo ? Graphics::HeadsetPicture::SideBySide : Graphics::HeadsetPicture::Flat;
-		Vr::OpenXrPictureHead(eyes.head, eyes.drawn, std::move(tables));
+		Vr::PictureHead(eyes.head, eyes.drawn, std::move(tables));
 		video_out_format = eyes.pixel_format;
 	}
 	if (headset && (special || black)) {
-		Vr::OpenXrQueueBlack(buffer); // (without this the headset keeps the last picture)
+		Vr::ShowInHeadset(buffer, nullptr, false); // (without this the headset keeps the last picture)
 	}
 	if (black) {
 		frame = &m_presenter.PrepareBlankFrame(m_width, m_height, true, &buffer);
@@ -2390,6 +2467,9 @@ bool FlipQueue::PrepareAhead(uint32_t ctx, Graphics::CommandBuffer& buffer) {
 
 void FlipQueue::DrawAhead() {
 	if (auto* frame = std::exchange(m_ahead_draw, nullptr); frame != nullptr) {
+		if (Link::TakesScreen()) { // first: its app shows a frame as soon as it can, the display some frames later
+			m_presenter.Stream(*frame);
+		}
 		m_presenter.RenderAhead(*frame);
 	}
 }
@@ -2404,8 +2484,17 @@ void FlipQueue::Complete(uint64_t request_id) {
 		m_mutex.Unlock();
 		return;
 	}
-	auto request = std::find_if(m_requests.begin(), m_requests.end(),
-	                            [request_id](const auto& r) { return r.id == request_id; });
+	const auto by_id   = [request_id](const auto& r) { return r.id == request_id; };
+	auto       request = std::find_if(m_requests.begin(), m_requests.end(), by_id);
+	if (request != m_requests.end() && request->frame != nullptr && request->cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN && Link::TakesScreen()) {
+		// KytyLink's app gets the title's frames that were not queued ahead (DrawAhead) here: each is finished, and they come in the title's order. When and
+		// in which order they are drawn for the display is another matter. (Not ready yet, the frame stays this one's while the lock is open, also when it is cancelled meanwhile.)
+		auto* frame = request->frame;
+		m_mutex.Unlock();
+		m_presenter.Stream(*frame);
+		m_mutex.Lock();
+		request = std::find_if(m_requests.begin(), m_requests.end(), by_id);
+	}
 	if (request != m_requests.end()) {
 		request->state      = RequestState::Ready;
 		request->ready_time = DirectNow();
@@ -2750,12 +2839,12 @@ bool FlipQueue::FlipGroup(bool vrr, double now, const VideoOutConfig* except, co
 		}
 	}
 	if (due) {
-		if (requests[0].cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
+		if (Graphics::FrameGen::Enabled() && requests[0].cfg->bus == VIDEO_OUT_BUS_TYPE_MAIN) {
 			auto& tv = *requests[0].cfg;
 			tv.mutex.Lock();
 			const double least = std::max(static_cast<double>(FlipRateOf(tv) + 1) / PortVblankHz(tv), VideoOutFlipRateOverride() == Vrr::CAP_40 ? Vrr::CAP_40_FRAME : 0.0);
 			tv.mutex.Unlock();
-			Graphics::FrameGen::NoteGameFrame(requests[0].ready_time, vrr ? now : DirectNow(), least);
+			Graphics::FrameGen::NoteGameFrame(Graphics::NativeGpu::ShadowGfxBusySeconds(), least);
 		}
 		if (hidden != nullptr) {
 			m_presenter.Discard(*hidden);
@@ -2910,14 +2999,14 @@ void FlipQueue::MaybeClearLabelLocked(VideoOutConfig& cfg, int index, uint64_t e
 	std::atomic_ref<uint64_t>(cfg.labels[index]).store(0, std::memory_order_release);
 }
 
-// Whether the system overlay or a debug path needs Kyty's presenter for this flip. On the PS5 the
+// Whether the system overlay, an app of KytyLink's or a debug path needs Kyty's presenter for this flip. On the PS5 the
 // system software draws its UI on a display plane of its own; here Kyty's presenter draws it into
 // the frame, so while it is visible the frame is a Vulkan copy.
 static bool DirectBlockedByHost(Graphics::Presenter& presenter) {
 	// DirectPresentWanted() is false too while a flip dump is wanted (KYTY_NATIVE_GPU_DUMP_FLIPS, a
 	// pending "dump N" on the control socket): dumps run in ShadowOnFlip, at the Vulkan path's preparation.
 	return !Graphics::NativeGpu::DirectPresentWanted() || Graphics::GetSystemOverlayVisualState().active ||
-	       Graphics::PerformanceOverlayEnabled() || presenter.HdrSwapchainEverUsed();
+	       Graphics::PerformanceOverlayEnabled() || presenter.HdrSwapchainEverUsed() || Link::TakesScreen();
 }
 
 bool FlipQueue::TryDirect(uint64_t request_id, bool complete_follows) {

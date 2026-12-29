@@ -7,6 +7,8 @@
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/presentation/frameRate.h"
 #include "graphics/presentation/gameMenu.h"
+#include "graphics/presentation/linkFigures.h"
+#include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenSetting.h"
 #include "imgui.h"
@@ -26,6 +28,7 @@
 #include <span>
 #include <stop_token>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 #include <cstdlib>
@@ -153,6 +156,9 @@ struct Snapshot {
 	size_t                                                     history_count = 0;
 	Clock::time_point                                          sample_time {};
 	LibKernel::Memory::DebugStats                              guest_memory;
+	std::optional<Link::Figures>                               link; // KytyLink's app; none: nobody is connected
+	Link::Limit                                                limit = Link::Limit::None;
+	uint64_t                                                   link_revision = 0;
 };
 
 std::mutex            g_frame_mutex;
@@ -449,6 +455,18 @@ std::string HitchActivity(const Hitch& hitch) {
 	return text.empty() ? "no clear activity" : text;
 }
 
+// Once a second, and only while a view that shows them is up.
+void RefreshLink(Snapshot& shown) {
+	static Link::LimitRule rule;
+	const bool             had = shown.link.has_value();
+	shown.link_revision        = Vr::g_link_revision.load(std::memory_order_acquire);
+	shown.link                 = GpuLoadWanted() ? Link::GetFigures() : std::nullopt;
+	if (!had) {
+		rule = {};
+	}
+	shown.limit = shown.link ? rule.Step(*shown.link, shown.fps, Config::GetVblankFrequency()) : Link::Limit::None;
+}
+
 void Refresh(Snapshot& shown, const GraphicContext& graphics, Clock::time_point now,
              uint64_t generation) {
 	const double seconds = shown.sample_time == Clock::time_point {}
@@ -487,6 +505,7 @@ void Refresh(Snapshot& shown, const GraphicContext& graphics, Clock::time_point 
 	if (g_details.load(std::memory_order_acquire)) {
 		shown.guest_memory = LibKernel::Memory::GetDebugStats();
 	}
+	RefreshLink(shown);
 }
 
 void DrawFramesAndCpu(const Snapshot& shown, vk::Extent2D extent) {
@@ -752,6 +771,144 @@ void FpsText(const Snapshot& shown) {
 	}
 }
 
+// ---- KytyLink's app: how the title is seen there (linkFigures.h has what each of them is). Only what is a fault has a colour.
+
+std::string Ms(const std::optional<Link::Times>& t) {
+	return t ? Fmt("%.0f ms", t->middle_us / 1000.0) : std::string("-");
+}
+
+// The parts of a picture's way are short: with a tenth.
+std::string MsWithTenth(const std::optional<Link::Times>& t, bool worst = false) {
+	return !t ? std::string("-") : worst ? Fmt("%.1f ms   worst %.1f", t->middle_us / 1000.0, t->worst_us / 1000.0) : Fmt("%.1f ms", t->middle_us / 1000.0);
+}
+
+std::string Mbit(const Link::Figures& f) {
+	return Fmt("%.0f Mbit/s", f.kbit / 1000.0);
+}
+
+unsigned long long Count(uint64_t n) {
+	return static_cast<unsigned long long>(n);
+}
+
+using Fault = std::optional<ImU32>;
+
+// Presses and pictures that take longer than this are felt by most.
+Fault DelayFault(const std::optional<Link::Times>& t) {
+	return !t || t->middle_us < 50000 ? Fault {} : Fault {t->middle_us < 100000 ? MEDIUM : BAD};
+}
+
+Fault CountFault(uint64_t count) { // in one second
+	return count == 0 ? Fault {} : Fault {count < 5 ? MEDIUM : BAD};
+}
+
+Fault QualityFault(const Link::Figures& f) {
+	return f.quality == 0 || f.quality >= Link::LimitRule::FULL ? Fault {} : Fault {f.quality >= 50 ? MEDIUM : BAD};
+}
+
+// One that the title did not make itself: longer than two of its frames, and than its longest one.
+Fault GapFault(const Snapshot& shown) {
+	const double ms = shown.link->longest_gap_us / 1000.0;
+	return shown.fps <= 0.0 || ms < shown.frame_ms * 1.8 || ms < shown.max_frame_ms * 1.3 ? Fault {} : Fault {ms < 50.0 ? MEDIUM : BAD};
+}
+
+Fault LimitFault(Link::Limit limit) {
+	return limit == Link::Limit::None ? Fault {} : Fault {MEDIUM};
+}
+
+std::string LimitText(Link::Limit limit) {
+	return limit == Link::Limit::None ? "-" : Link::LimitName(limit);
+}
+
+// More of a row's value, with a colour of its own.
+void RowMore(const std::string& value, Fault fault) {
+	ImGui::SameLine(0.0f, ImGui::GetFontSize() * 0.8f);
+	if (fault) {
+		ImGui::TextColored(Color(*fault), "%s", value.c_str());
+	} else {
+		ImGui::TextUnformatted(value.c_str());
+	}
+}
+
+void LinkCompactRow(const Snapshot& shown) {
+	const auto& f = *shown.link;
+	Row("Link", Ms(f.total), DelayFault(f.total));
+	RowMore(Mbit(f), {});
+	if (const auto dropped = f.dropped.All(); dropped != 0) {
+		RowMore(Fmt("%llu dropped", Count(dropped)), CountFault(dropped));
+	}
+	if (shown.limit != Link::Limit::None) {
+		RowMore(Link::LimitName(shown.limit), LimitFault(shown.limit));
+	}
+}
+
+void DrawLinkFull(const Snapshot& shown) {
+	const auto& f = *shown.link;
+	if (!BeginSection("KytyLink")) {
+		return;
+	}
+	Row("Input", MsWithTenth(f.input), DelayFault(f.input));
+	Row("Encode", MsWithTenth(f.encode));
+	Row("Network", MsWithTenth(f.network));
+	Row("Display", MsWithTenth(f.display));
+	Row("Total", MsWithTenth(f.total), DelayFault(f.total));
+	Row("Bitrate", Mbit(f));
+	Row("Quality", f.quality != 0 ? Fmt("%u%%", f.quality) : std::string("-"), QualityFault(f));
+	Row("Dropped", Fmt("%llu", Count(f.dropped.All())), CountFault(f.dropped.All()));
+	Row("Longest gap", f.longest_gap_us != 0 ? Fmt("%.0f ms", f.longest_gap_us / 1000.0) : std::string("-"), GapFault(shown));
+	if (f.sound_gaps != 0) {
+		Row("Sound gaps", Fmt("%u", f.sound_gaps), BAD);
+	}
+	if (f.headset) {
+		Row("Head pose", MsWithTenth(f.headset->pose));
+		Row("Headset", Fmt("%u FPS, game %.0f", f.headset->per_second, shown.fps));
+	}
+	Row("Limit", LimitText(shown.limit), LimitFault(shown.limit));
+	ImGui::EndTable();
+}
+
+void DrawLinkDetails(const Snapshot& shown) {
+	const auto& f = *shown.link;
+	const auto& d = f.dropped;
+	const auto& a = f.dropped_in_all;
+	if (!BeginSection("KytyLink")) {
+		return;
+	}
+	Row("Input", MsWithTenth(f.input, true), DelayFault(f.input));
+	Row("Encode", MsWithTenth(f.encode, true));
+	Row("Network", MsWithTenth(f.network, true));
+	Row("Display", MsWithTenth(f.display, true));
+	Row("Total", MsWithTenth(f.total, true), DelayFault(f.total));
+	Row("Picture", Fmt("%ux%u  %u/s shown", f.width, f.height, f.shown));
+	Row("Bitrate", Mbit(f));
+	if (f.quality != 0) {
+		RowMore(Fmt("quality %u%%", f.quality), QualityFault(f));
+	}
+	// (in lines that are no wider than the rows around it)
+	for (std::string_view rest = f.reason.data(); !rest.empty();) {
+		constexpr size_t WIDTH = 40;
+		const size_t     blank = rest.size() > WIDTH ? rest.rfind(' ', WIDTH) : std::string_view::npos;
+		const size_t     size  = rest.size() <= WIDTH ? rest.size() : blank == std::string_view::npos || blank == 0 ? WIDTH : blank;
+		ImGui::TextDisabled("  %.*s", static_cast<int>(size), rest.data());
+		rest.remove_prefix(std::min(size + (rest.size() > size && rest[size] == ' ' ? 1 : 0), rest.size()));
+	}
+	const auto drop = [](const char* label, uint64_t now, uint64_t in_all) { Row(label, Fmt("%llu/s  (%llu total)", Count(now), Count(in_all)), CountFault(now)); };
+	drop("Dropped", d.All(), a.All());
+	drop("  not coded", d.uncoded, a.uncoded);
+	drop("  left out", d.left_out, a.left_out);
+	drop("  lost", d.lost, a.lost);
+	drop("  late", d.late, a.late);
+	Row("Above its rate", Fmt("%u/s  (%llu total)", f.spare, Count(f.spare_in_all)));
+	Row("Damaged", Fmt("%u/s", f.damaged), CountFault(f.damaged));
+	Row("Longest gap", f.longest_gap_us != 0 ? Fmt("%.1f ms", f.longest_gap_us / 1000.0) : std::string("-"), GapFault(shown));
+	Row("Sound gaps", Fmt("%u/s", f.sound_gaps), f.sound_gaps != 0 ? Fault {BAD} : Fault {});
+	if (f.headset) {
+		Row("Head pose", MsWithTenth(f.headset->pose, true));
+		Row("Headset", Fmt("%u FPS, game %.0f", f.headset->per_second, shown.fps));
+	}
+	Row("Limit", LimitText(shown.limit), LimitFault(shown.limit));
+	ImGui::EndTable();
+}
+
 // A label in grey and its value, on the line so far.
 void BarItem(const char* label, const std::string& value, std::optional<ImU32> color = std::nullopt) {
 	ImGui::SameLine(0.0f, ImGui::GetFontSize() * 0.9f);
@@ -776,6 +933,12 @@ void DrawBar(const Snapshot& shown) {
 	        host.gpu_percent ? std::optional(LevelColor(*host.gpu_percent, 80, 95)) : std::nullopt);
 	if (host.system_memory_used && host.system_memory_total) {
 		BarItem("RAM", GiB(*host.system_memory_used) + " / " + GiB(*host.system_memory_total) + " GB");
+	}
+	if (shown.link) {
+		BarItem("Link", Ms(shown.link->total), DelayFault(shown.link->total));
+		if (shown.limit != Link::Limit::None) {
+			RowMore(Link::LimitName(shown.limit), LimitFault(shown.limit));
+		}
 	}
 	BarItem("", ClockText());
 }
@@ -819,6 +982,9 @@ void DrawCompact(const Snapshot& shown, float scale) {
 		               (host.swap_used && *host.swap_used > 0 ? "   swap " + GiB(*host.swap_used) + " GB" : std::string()));
 	}
 	Row("Emulator", Bytes(host.process_memory));
+	if (shown.link) {
+		LinkCompactRow(shown);
+	}
 	ImGui::EndTable();
 }
 
@@ -846,6 +1012,9 @@ void DrawFull(const Snapshot& shown, float scale) {
 		               : std::string("n/a"));
 		Row("Memory", Bytes(shown.host.process_memory));
 		ImGui::EndTable();
+	}
+	if (shown.link) {
+		DrawLinkFull(shown);
 	}
 }
 
@@ -1060,9 +1229,15 @@ float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent
 		Refresh(shown, graphics, now, generation);
 	}
 
+	if (shown.link && shown.link_revision != Vr::g_link_revision.load(std::memory_order_acquire)) { // an app came or went, or a device was paired
+		shown.link_revision = Vr::g_link_revision.load(std::memory_order_acquire);
+		shown.link          = Link::GetFigures();
+	}
+
 	// Sizes for 1080p, scaled with the output height (up to 2x at 4K); the developer panel, three columns wide, stays
 	// within 1.5x.
-	const float scale = std::clamp(static_cast<float>(extent.height) / 1080.0f, 0.75f, details ? 1.5f : 2.0f);
+	// (Full is the tallest: with all of KytyLink's rows it fits 720 lines only a little smaller than the others)
+	const float scale = std::clamp(static_cast<float>(extent.height) / 1080.0f, view >= 3 && !details ? 0.70f : 0.75f, details ? 1.5f : 2.0f);
 	const float font  = (details ? 13.0f : view <= 1 ? 17.0f : 15.0f) * scale;
 	ImGui::SetNextWindowPos({static_cast<float>(extent.width) - 16.0f * scale, 16.0f * scale}, ImGuiCond_Always, {1.0f, 0.0f});
 	ImGui::SetNextWindowBgAlpha(details ? 0.82f : 0.70f);
@@ -1089,6 +1264,9 @@ float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent
 				DrawFramesAndCpu(shown, extent);
 				ImGui::TableNextColumn();
 				DrawGpu(shown, graphics);
+				if (shown.link) {
+					DrawLinkDetails(shown);
+				}
 				ImGui::TableNextColumn();
 				DrawMemoryAndIo(shown);
 				ImGui::EndTable();

@@ -150,7 +150,9 @@ PostFxPass::PostFxPass(GraphicContext& graphics): m_graphics(graphics) {
 	sampler.addressModeU = vk::SamplerAddressMode::eClampToEdge;
 	sampler.addressModeV = vk::SamplerAddressMode::eClampToEdge;
 	sampler.addressModeW = vk::SamplerAddressMode::eClampToEdge;
-	RequireVulkanSuccess(device.createSampler(&sampler, nullptr, &m_sampler), "create post-processing sampler");
+	if (device.createSampler(&sampler, nullptr, &m_sampler) != vk::Result::eSuccess) {
+		return;
+	}
 	const std::array<vk::DescriptorSetLayoutBinding, 2> bindings {
 	    vk::DescriptorSetLayoutBinding {0, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment},
 	    vk::DescriptorSetLayoutBinding {1, vk::DescriptorType::eCombinedImageSampler, 1, vk::ShaderStageFlagBits::eFragment}};
@@ -158,16 +160,20 @@ PostFxPass::PostFxPass(GraphicContext& graphics): m_graphics(graphics) {
 	descriptors.flags        = vk::DescriptorSetLayoutCreateFlagBits::ePushDescriptorKHR;
 	descriptors.bindingCount = static_cast<uint32_t>(bindings.size());
 	descriptors.pBindings    = bindings.data();
-	RequireVulkanSuccess(device.createDescriptorSetLayout(&descriptors, nullptr, &m_set_layout),
-	                     "create post-processing descriptor layout");
+	if (device.createDescriptorSetLayout(&descriptors, nullptr, &m_set_layout) != vk::Result::eSuccess) {
+		return;
+	}
 	const vk::PushConstantRange  push {vk::ShaderStageFlagBits::eFragment, 0, sizeof(Push)};
 	vk::PipelineLayoutCreateInfo layout {};
 	layout.setLayoutCount         = 1;
 	layout.pSetLayouts            = &m_set_layout;
 	layout.pushConstantRangeCount = 1;
 	layout.pPushConstantRanges    = &push;
-	RequireVulkanSuccess(device.createPipelineLayout(&layout, nullptr, &m_layout), "create post-processing pipeline layout");
+	if (device.createPipelineLayout(&layout, nullptr, &m_layout) != vk::Result::eSuccess) {
+		return;
+	}
 	m_copy_pipe = PipelineFor(kCopyFormat);
+	m_right     = m_copy_pipe != nullptr;
 	if (Stats()) {
 		vk::QueryPoolCreateInfo queries {};
 		queries.queryType  = vk::QueryType::eTimestamp;
@@ -249,15 +255,17 @@ vk::Pipeline PostFxPass::PipelineFor(vk::Format format) {
 	create.pDynamicState       = &dynamic;
 	create.layout              = m_layout;
 	vk::Pipeline pipeline      = nullptr;
-	RequireVulkanSuccess(device.createGraphicsPipelines(nullptr, 1, &create, nullptr, &pipeline), "create post-processing pipeline");
+	if (device.createGraphicsPipelines(nullptr, 1, &create, nullptr, &pipeline) != vk::Result::eSuccess) {
+		pipeline = nullptr;
+	}
 	device.destroyShaderModule(fragment, nullptr);
 	device.destroyShaderModule(vertex, nullptr);
 	return pipeline;
 }
 
-void PostFxPass::EnsureCopy(vk::Extent2D extent) {
-	if (m_copy.image != nullptr && m_copy.extent.width == extent.width && m_copy.extent.height == extent.height) {
-		return;
+bool PostFxPass::EnsureCopy(vk::Extent2D extent) {
+	if (m_copy_view != nullptr && m_copy.extent.width == extent.width && m_copy.extent.height == extent.height) {
+		return true;
 	}
 	if (m_copy.image != nullptr) { // the frame size changed: the last frames may still read the old copy
 		WaitIdle();
@@ -277,21 +285,25 @@ void PostFxPass::EnsureCopy(vk::Extent2D extent) {
 	create.sharingMode   = vk::SharingMode::eExclusive;
 	create.samples       = vk::SampleCountFlagBits::e1;
 	if (!m_graphics.CreateImage(create, m_copy)) {
-		EXIT("failed to allocate the post-processing copy %ux%u\n", extent.width, extent.height);
+		m_copy.image = nullptr;
+		return false;
 	}
 	vk::ImageViewCreateInfo view {};
 	view.image            = m_copy.image;
 	view.viewType         = vk::ImageViewType::e2D;
 	view.format           = kCopyFormat;
 	view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-	RequireVulkanSuccess(m_graphics.device.createImageView(&view, nullptr, &m_copy_view), "create post-processing copy view");
+	return m_graphics.device.createImageView(&view, nullptr, &m_copy_view) == vk::Result::eSuccess;
 }
 
 // The LUT, once: the .cube file when one is named and readable, else a 1^3 stand-in (the shader always has an image to
-// bind). Its upload goes into this frame's commands; the staging buffer stays until the pass goes.
-void PostFxPass::EnsureLut(vk::CommandBuffer command) {
-	if (m_lut_state != 0) {
-		return;
+// bind). The staging buffer stays until the pass goes.
+bool PostFxPass::MakeLut() {
+	if (m_lut_state != Lut::No) {
+		return true;
+	}
+	if (m_lut.image != nullptr) {
+		return false; // (it could not be completed before)
 	}
 	Cube cube;
 	if (const auto& path = PostFx::LutPath(); !path.empty()) {
@@ -326,17 +338,17 @@ void PostFxPass::EnsureLut(vk::CommandBuffer command) {
 	create.sharingMode   = vk::SharingMode::eExclusive;
 	create.samples       = vk::SampleCountFlagBits::e1;
 	if (!m_graphics.CreateImage(create, m_lut)) {
-		EXIT("failed to allocate the post-processing LUT %u^3\n", m_lut_n);
+		m_lut.image = nullptr;
+		return false;
 	}
 	vk::ImageViewCreateInfo view {};
 	view.image            = m_lut.image;
 	view.viewType         = vk::ImageViewType::e3D;
 	view.format           = kLutFormat;
 	view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-	RequireVulkanSuccess(m_graphics.device.createImageView(&view, nullptr, &m_lut_view), "create post-processing LUT view");
-	ImageBarrier(command, m_lut.image, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
-	             vk::PipelineStageFlagBits2::eNone, vk::AccessFlagBits2::eNone, vk::PipelineStageFlagBits2::eTransfer,
-	             vk::AccessFlagBits2::eTransferWrite);
+	if (m_graphics.device.createImageView(&view, nullptr, &m_lut_view) != vk::Result::eSuccess) {
+		return false;
+	}
 	if (m_have_lut) {
 		auto                 device = m_graphics.device;
 		const vk::DeviceSize size   = cube.rgba.size() * sizeof(uint16_t);
@@ -344,7 +356,9 @@ void PostFxPass::EnsureLut(vk::CommandBuffer command) {
 		buffer.size        = size;
 		buffer.usage       = vk::BufferUsageFlagBits::eTransferSrc;
 		buffer.sharingMode = vk::SharingMode::eExclusive;
-		RequireVulkanSuccess(device.createBuffer(&buffer, nullptr, &m_staging), "create post-processing LUT staging buffer");
+		if (device.createBuffer(&buffer, nullptr, &m_staging) != vk::Result::eSuccess) {
+			return false;
+		}
 		vk::MemoryRequirements req {};
 		device.getBufferMemoryRequirements(m_staging, &req);
 		const auto&    props = m_graphics.physical_device_memory_properties;
@@ -359,12 +373,27 @@ void PostFxPass::EnsureLut(vk::CommandBuffer command) {
 		vk::MemoryAllocateInfo allocate {};
 		allocate.allocationSize  = req.size;
 		allocate.memoryTypeIndex = type;
-		RequireVulkanSuccess(device.allocateMemory(&allocate, nullptr, &m_staging_memory), "allocate post-processing LUT staging");
-		RequireVulkanSuccess(device.bindBufferMemory(m_staging, m_staging_memory, 0), "bind post-processing LUT staging");
-		void* mapped = nullptr;
-		RequireVulkanSuccess(device.mapMemory(m_staging_memory, 0, size, {}, &mapped), "map post-processing LUT staging");
+		void* mapped             = nullptr;
+		if (device.allocateMemory(&allocate, nullptr, &m_staging_memory) != vk::Result::eSuccess ||
+		    device.bindBufferMemory(m_staging, m_staging_memory, 0) != vk::Result::eSuccess ||
+		    device.mapMemory(m_staging_memory, 0, size, {}, &mapped) != vk::Result::eSuccess) {
+			return false;
+		}
 		std::memcpy(mapped, cube.rgba.data(), size);
 		device.unmapMemory(m_staging_memory);
+	}
+	m_lut_state = Lut::Made;
+	return true;
+}
+
+void PostFxPass::UploadLut(vk::CommandBuffer command) {
+	if (m_lut_state == Lut::There) {
+		return;
+	}
+	ImageBarrier(command, m_lut.image, vk::ImageLayout::eUndefined, vk::ImageLayout::eTransferDstOptimal,
+	             vk::PipelineStageFlagBits2::eNone, vk::AccessFlagBits2::eNone, vk::PipelineStageFlagBits2::eTransfer,
+	             vk::AccessFlagBits2::eTransferWrite);
+	if (m_have_lut) {
 		vk::BufferImageCopy copy {};
 		copy.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
 		copy.imageExtent      = vk::Extent3D {m_lut_n, m_lut_n, m_lut_n};
@@ -377,7 +406,7 @@ void PostFxPass::EnsureLut(vk::CommandBuffer command) {
 	ImageBarrier(command, m_lut.image, vk::ImageLayout::eTransferDstOptimal, vk::ImageLayout::eShaderReadOnlyOptimal,
 	             vk::PipelineStageFlagBits2::eTransfer, vk::AccessFlagBits2::eTransferWrite,
 	             vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderSampledRead);
-	m_lut_state = m_have_lut ? 1 : -1;
+	m_lut_state = Lut::There;
 }
 
 // The timestamps of the slot this frame reuses, written kStatSlots frames ago (skipped while not available yet).
@@ -401,19 +430,23 @@ void PostFxPass::ReadStats() {
 	}
 }
 
-void PostFxPass::Record(vk::CommandBuffer command, vk::ImageView source, vk::Extent2D source_extent, bool hdr, vk::ImageView target,
+bool PostFxPass::Record(vk::CommandBuffer command, vk::ImageView source, vk::Extent2D source_extent, bool hdr, vk::ImageView target,
                         vk::Format target_format, vk::Extent2D target_extent, const vk::Rect2D& rect) {
 	using PostFx::Get;
 	using PostFx::Value;
-	if (target_format != m_target_fmt) {
+	const int sharpen = Get(Value::Sharpen), deband = Get(Value::Deband);
+	if (m_right && target_format != m_target_fmt) {
 		if (m_target_pipe != nullptr) {
 			WaitIdle();
 			m_graphics.device.destroyPipeline(m_target_pipe, nullptr);
 		}
 		m_target_pipe = PipelineFor(target_format);
-		m_target_fmt  = target_format;
+		m_target_fmt  = m_target_pipe != nullptr ? target_format : vk::Format::eUndefined;
 	}
-	EnsureLut(command);
+	if (!m_right || m_target_pipe == nullptr || !MakeLut() || (deband > 0 && sharpen > 0 && !EnsureCopy(source_extent))) {
+		return false;
+	}
+	UploadLut(command);
 	const uint32_t slot = m_frame % kStatSlots;
 	if (m_queries != nullptr) {
 		ReadStats();
@@ -421,7 +454,6 @@ void PostFxPass::Record(vk::CommandBuffer command, vk::ImageView source, vk::Ext
 		command.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, m_queries, slot * 2);
 	}
 
-	const int sharpen = Get(Value::Sharpen), deband = Get(Value::Deband);
 	const int lut_mix = m_have_lut ? Get(Value::LutMix) : 0;
 	const bool colour = Get(Value::Saturation) != 100 || Get(Value::Vibrance) != 0 || Get(Value::Contrast) != 100 ||
 	                    Get(Value::Gamma) != 100 || Get(Value::Brightness) != 100;
@@ -487,7 +519,6 @@ void PostFxPass::Record(vk::CommandBuffer command, vk::ImageView source, vk::Ext
 	                 (deband > 0 || colour || lut_mix > 0 ? kDither : 0u);
 	vk::ImageView from  = source;
 	if (deband > 0 && sharpen > 0) { // debanding first, into the copy: sharpening reads its neighbours from there
-		EnsureCopy(source_extent);
 		ImageBarrier(command, m_copy.image, vk::ImageLayout::eUndefined, vk::ImageLayout::eColorAttachmentOptimal,
 		             vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eNone,
 		             vk::PipelineStageFlagBits2::eColorAttachmentOutput, vk::AccessFlagBits2::eColorAttachmentWrite);
@@ -505,6 +536,7 @@ void PostFxPass::Record(vk::CommandBuffer command, vk::ImageView source, vk::Ext
 		command.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, m_queries, slot * 2 + 1);
 		m_written |= 1u << slot;
 	}
+	return true;
 }
 
 } // namespace Libs::Graphics

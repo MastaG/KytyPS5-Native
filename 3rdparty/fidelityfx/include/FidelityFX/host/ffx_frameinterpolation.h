@@ -108,6 +108,7 @@ typedef enum FfxFrameInterpolationInitializationFlagBits {
     FFX_FRAMEINTERPOLATION_ENABLE_JITTER_MOTION_VECTORS             = (1<<5),
     FFX_FRAMEINTERPOLATION_ENABLE_ASYNC_SUPPORT                     = (1<<6),
     FFX_FRAMEINTERPOLATION_ENABLE_DEBUG_CHECKING                    = (1<<7), ///< A bit indicating that the runtime should check some API values and report issues.
+    KYTY_FFX_FRAMEINTERPOLATION_FILTERED_READS                      = (1<<16), ///< kyty: the main pass reads the pictures through the texture filter. Only with an interpolation rectangle of the whole picture.
 } FfxFrameInterpolationInitializationFlagBits;
 
 /// A structure encapsulating the parameters required to initialize

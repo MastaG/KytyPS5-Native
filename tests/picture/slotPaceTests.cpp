@@ -215,6 +215,21 @@ PICTURE_TEST(GameHeldAtHalf) {
 		(void)play(h, 0.015, 0.015, GameHold::kLongestWait + 5);
 		for (int i = 0; i < 100; i++) CHECK(play(h, kShortest, 0.015, 0.1) == Does::Idle);
 	}
+	{ // far too slow by the GPU's work, or that is not known: let go once in minutes, and ever less often. It is seen at once where the work gets less
+		for (const double work: {0.025, 0.0}) {
+			GameHold h;
+			int      tries = 0;
+			Does     was   = Does::Makes;
+			for (int i = 0; i < 18000; i++) { // half an hour
+				const Does does = play(h, 0.025, work, 0.1);
+				CHECK(does != Does::Idle && (tries > 0 || i > 1500 || does == Does::Makes));
+				tries += does == Does::Looks && was == Does::Makes ? 1 : 0;
+				was = does;
+			}
+			CHECK(tries >= 3 && tries <= 4); // after 160 s, 320 s, 640 s
+			CHECK(play(h, kShortest, 0.012, 15) == Does::Idle);
+		}
+	}
 	GameHold h; // another limit is seen anew; too low a one holds nothing; no picture for a second neither
 	(void)play(h, 0.025, 0.025, 2);
 	CHECK(h.Flip(now, 1.0 / 120, 0.025) == Does::Makes && h.Frame(1.0 / 120) == 0);

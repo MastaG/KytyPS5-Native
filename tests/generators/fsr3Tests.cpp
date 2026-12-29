@@ -213,6 +213,7 @@ PICTURE_TEST(Fsr3HalfPrecision) {
 		for (const bool has: {false, true}) {
 			Fsr3::Settings settings;
 			settings.half_precision = asked;
+			settings.filtered_reads = has; // (it goes with either)
 			{
 				Fsr3World w(settings, 0, has);
 				CHECK(!w.Fixed() && w.Fixed() && w.Fixed() && !w.off);

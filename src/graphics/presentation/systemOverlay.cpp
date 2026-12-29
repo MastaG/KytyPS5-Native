@@ -12,6 +12,7 @@
 #include "graphics/presentation/ddsImage.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/headsetOverlay.h"
+#include "graphics/presentation/link/linkedDevices.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/tvOnly.h"
 #include "graphics/presentation/window/hostInput.h"
@@ -767,7 +768,7 @@ SystemOverlayVisualState GetSystemOverlayVisualState() noexcept {
 	const bool splash        = g_splash_active.load(std::memory_order_acquire);
 	const auto cursor        = GetHostInputTouchPadVisualState();
 	return {core.active || dialog.active || system.active || trophy_active || splash ||
-	            cursor.enabled || GameMenuOpen(),
+	            cursor.enabled || GameMenuOpen() || Link::g_code_shown.load(std::memory_order_relaxed),
 	        core.revision + dialog.revision + system.revision + (trophy_active ? 1u : 0u) +
 	            (splash ? 2u : 0u) + static_cast<decltype(core.revision)>(cursor.revision) +
 	            PerformanceOverlayRevision() + GameMenuRevision()};
@@ -1938,7 +1939,7 @@ struct SystemOverlay::Impl {
 		if (!has_overlay && !g_trophy_notification_active.load(std::memory_order_acquire) &&
 		    !g_splash_active.load(std::memory_order_acquire) &&
 		    !GetHostInputTouchPadVisualState().enabled && !PerformanceOverlayEnabled() && !GameMenuOpen() &&
-		    !GameMenuWantsFrame()) {
+		    !GameMenuWantsFrame() && !Link::g_code_shown.load(std::memory_order_relaxed)) {
 			return false;
 		}
 		const auto prepared_session = snapshot.session;
@@ -1982,6 +1983,11 @@ struct SystemOverlay::Impl {
 		DrawTrophyNotification(frame_extent, now, performance_bottom);
 		DrawTouchPadCursor(GetHostInputTouchPadVisualState());
 		DrawGameMenu(frame_extent);
+		if (Link::g_code_shown.load(std::memory_order_relaxed)) {
+			if (const auto now = Link::GetNewDevices(); !now.code.empty()) {
+				DrawCodeCard(now.code, now.device, std::max(static_cast<float>(frame_extent.height) * 0.05f, performance_bottom + 12.0f), frame_extent);
+			}
+		}
 		ImGui::Render();
 		extent = frame_extent;
 		return true;
@@ -2064,11 +2070,11 @@ struct SystemOverlay::Impl {
 			headset.Nothing();
 			return false;
 		}
-		const auto target = headset.Begin(Vr::OverlaySizeFor(extent.width, extent.height));
+		const auto target = headset.Begin(Vr::OverlaySizeFor(extent.width, extent.height, headset.End().MostWidth()));
 		if (!target) {
 			return false;
 		}
-		if (auto* background = static_cast<const ImGuiViewportP*>(ImGui::GetMainViewport())->BgFgDrawLists[0]; background != nullptr) {
+		if (auto* background = static_cast<const ImGuiViewportP*>(ImGui::GetMainViewport())->BgFgDrawLists[0]; background != nullptr && headset.End().InRoom()) {
 			TvOnly::TakeOut(*background); // (the TV's frame is recorded; nobody reads this draw data after us)
 		}
 		if (!headset.Fresh(DrawKey(*data), Libs::Controller::HeadsetPadsHeld())) {

@@ -168,6 +168,15 @@ if (CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 12.0.0)
 endif()
 
 option(KYTY_BUILD_LAUNCHER "Build Qt launcher" ON)
+# KytyLink (graphics/presentation/link): a title on another device in the home network. OFF, or without its library: a Kyty that has none of it and says so when it
+# is asked for (link/linkOff.cpp).
+# TO DO, with the library's first push: 3rdparty/kytylink becomes a submodule, https://git.positron.app/Etisare/KytyLink.git, in .gitmodules and pinned to the commit
+# this was built with, as the others there. Until then it is an untracked copy of the library's main (git archive), and a fresh clone of Kyty has none.
+option(KYTY_KYTYLINK "Build KytyLink's end" ON)
+if(KYTY_KYTYLINK AND NOT EXISTS "${KYTY_THIRD_PARTY_DIR}/kytylink/CMakeLists.txt")
+	message(WARNING "3rdparty/kytylink is not there: this Kyty is built WITHOUT KytyLink. See docs/KYTYLINK.md, Building. -DKYTY_KYTYLINK=OFF if that is meant.")
+	set(KYTY_KYTYLINK OFF)
+endif()
 
 config_compiler_and_linker()
 
@@ -203,6 +212,8 @@ file(GLOB kyty_emulator_src CONFIGURE_DEPENDS
 	"${KYTY_SOURCE_DIR}/graphics/shader/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/*.h"
+	"${KYTY_SOURCE_DIR}/graphics/presentation/link/*.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/presentation/link/*.h"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/window/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/window/*.h"
 	"${KYTY_SOURCE_DIR}/kernel/*.cpp"
@@ -217,6 +228,14 @@ list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/picture/run/[^/]*\\.cpp$"
 list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/picture/framegen/fsr3/[^/]*\\.(cpp|h)$")
 list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/memoryNeed.cpp")
 list(REMOVE_ITEM kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeUpscaler.cpp")
+
+# What link/link.h offers is in linkOff.cpp for a build without KytyLink, and in the others with it.
+if(KYTY_KYTYLINK)
+	list(REMOVE_ITEM kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/presentation/link/linkOff.cpp")
+else()
+	list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/presentation/link/")
+	list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/presentation/link/linkOff.cpp")
+endif()
 
 find_program(KYTY_GLSLANG_VALIDATOR NAMES glslangValidator glslang REQUIRED)
 set(gpu_tiler_shader_dir "${KYTY_SOURCE_DIR}/graphics/host_gpu/shaders")
@@ -275,6 +294,7 @@ endfunction()
 add_gpu_blit_shader(gpu_blit_fs_triangle gpu_blit_fs_triangle.vert)
 add_gpu_blit_shader(gpu_video_out_overlay gpu_video_out_overlay.frag)
 add_gpu_blit_shader(gpu_imgui_hdr gpu_video_out_overlay.frag -DIMGUI_HDR=1)
+add_gpu_blit_shader(gpu_link_picture gpu_video_out_overlay.frag -DLINK_PICTURE=1) # the same for KytyLink's app (presentation/link/picturePass.h)
 add_gpu_blit_shader(gpu_postfx gpu_postfx.frag) # post-processing of the final frame (presentation/postFx.h)
 # At SPIR-V 1.6 glslang declares a task shader's workgroup size with LocalSizeId, which needs maintenance4.
 list(APPEND kyty_emulator_src ${gpu_blit_shader_headers})
@@ -286,6 +306,9 @@ list(APPEND kyty_emulator_src
 list(REMOVE_DUPLICATES kyty_emulator_src)
 
 set(kyty_emulator_link_libraries common Vulkan::Headers SDL3::SDL3-static imgui xxhash FFmpeg::ffmpeg fmt::fmt nlohmann_json::nlohmann_json LibAtrac9 kyty_git_version Zydis::Zydis xbyak::xbyak opus OpenXR::openxr_loader libzstd_static)
+if(KYTY_KYTYLINK)
+	list(APPEND kyty_emulator_link_libraries kytylink_host)
+endif()
 
 # Linux system libraries.
 if(LINUX)
@@ -454,6 +477,14 @@ add_executable(headset_picture_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/Headset
 target_link_libraries(headset_picture_tests common fmt::fmt Vulkan::Headers)
 target_include_directories(headset_picture_tests PRIVATE ${inc_headers})
 
+add_executable(headset_gamepad_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HeadsetGamepadTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/presentation/headsetGamepad.cpp" "${KYTY_SOURCE_DIR}/libs/virtualPad.cpp")
+target_link_libraries(headset_gamepad_tests common fmt::fmt Vulkan::Headers SDL3::SDL3-static)
+target_include_directories(headset_gamepad_tests PRIVATE ${inc_headers})
+
+add_executable(eye_layers_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/EyeLayersTests.cpp")
+target_include_directories(eye_layers_tests PRIVATE ${inc_headers})
+
 add_executable(overlay_code_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayCodeTests.cpp")
 target_include_directories(overlay_code_tests PRIVATE ${inc_headers})
 
@@ -464,6 +495,30 @@ target_include_directories(headset_overlay_tests PRIVATE ${inc_headers})
 add_executable(headset_link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HeadsetLinkTests.cpp")
 target_link_libraries(headset_link_tests common fmt::fmt Vulkan::Headers Threads::Threads)
 target_include_directories(headset_link_tests PRIVATE ${inc_headers})
+
+add_executable(link_off_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkOffTests.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/link/linkOff.cpp") # in every build
+target_link_libraries(link_off_tests fmt::fmt Vulkan::Headers)
+target_include_directories(link_off_tests PRIVATE ${inc_headers})
+
+if(KYTY_KYTYLINK)
+	# The app's end of the library, which only these two have a use for.
+	set(kytylink_dir "${KYTY_THIRD_PARTY_DIR}/kytylink")
+	add_library(kytylink_test_app STATIC EXCLUDE_FROM_ALL "${kytylink_dir}/session/appPairing.cpp" "${kytylink_dir}/session/appSession.cpp"
+		"${kytylink_dir}/session/bell.cpp" "${kytylink_dir}/session/evenness.cpp" "${kytylink_dir}/session/feed.cpp" "${kytylink_dir}/session/finder.cpp" "${kytylink_dir}/session/padsEnd.cpp")
+	target_link_libraries(kytylink_test_app PUBLIC kytylink_host PRIVATE sodium)
+	add_executable(link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkTests.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/appPad.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/control.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/devices.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/hands.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/homeAddress.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/overlayEnd.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/pairing.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/secret.cpp"
+		"${KYTY_SOURCE_DIR}/libs/virtualPad.cpp")
+	target_link_libraries(link_tests kytylink_test_app common fmt::fmt Vulkan::Headers SDL3::SDL3-static)
+	target_include_directories(link_tests PRIVATE ${inc_headers})
+endif()
 
 add_executable(video_out_vrr_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/VideoOutVrrTests.cpp"
@@ -608,6 +663,10 @@ target_compile_definitions(pad_players_tests PRIVATE KYTY_PAD_PLAYERS_TESTS)
 target_link_libraries(pad_players_tests common fmt::fmt SDL3::SDL3-static nlohmann_json::nlohmann_json)
 target_include_directories(pad_players_tests PRIVATE ${inc_headers})
 
+add_executable(virtual_pad_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/VirtualPadTests.cpp" "${KYTY_SOURCE_DIR}/libs/virtualPad.cpp")
+target_link_libraries(virtual_pad_tests common fmt::fmt SDL3::SDL3-static)
+target_include_directories(virtual_pad_tests PRIVATE ${inc_headers})
+
 add_executable(host_input_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HostInputTests.cpp")
 target_link_libraries(host_input_tests common fmt::fmt SDL3::SDL3-static nlohmann_json::nlohmann_json)
 target_include_directories(host_input_tests PRIVATE ${inc_headers})
@@ -668,6 +727,15 @@ add_executable(playgo_dialog_tests EXCLUDE_FROM_ALL
 )
 target_link_libraries(playgo_dialog_tests common fmt::fmt)
 target_include_directories(playgo_dialog_tests PRIVATE ${inc_headers})
+
+add_executable(vr_setup_dialog_tests EXCLUDE_FROM_ALL
+	"${KYTY_TESTS_DIR}/VrSetupDialogTests.cpp"
+	"${KYTY_SOURCE_DIR}/libs/dialog.cpp"
+	"${KYTY_SOURCE_DIR}/libs/vrSetupDialog.cpp"
+	"${KYTY_SOURCE_DIR}/libs/saveDataDialog.cpp"
+)
+target_link_libraries(vr_setup_dialog_tests common fmt::fmt)
+target_include_directories(vr_setup_dialog_tests PRIVATE ${inc_headers})
 
 add_executable(np_session_signaling_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NpSessionSignalingTests.cpp"
@@ -824,6 +892,19 @@ target_include_directories(guest_signal_dispatch_block_tests PRIVATE ${inc_heade
 
 # The scheduler, the stream buffer, the detiler, the command processor's waits and flips, on a harness of their own (any Vulkan device will do).
 add_kyty_full_emulator_test(host_gpu_tests "${KYTY_TESTS_DIR}/HostGpuTests.cpp")
+if(KYTY_KYTYLINK)
+	add_kyty_full_emulator_test(link_host_tests "${KYTY_TESTS_DIR}/LinkHostTests.cpp") # KytyLink's end with an app and without a title
+	target_link_libraries(link_host_tests kytylink_test_app)
+	# In a folder of their own, where Kyty looks for PyroWave's library: beside the program.
+	add_library(link_stand_in_codec SHARED EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkStandInCodec.cpp")
+	target_link_libraries(link_stand_in_codec PRIVATE Vulkan::Headers ${CMAKE_DL_LIBS})
+	target_include_directories(link_stand_in_codec PRIVATE ${inc_headers})
+	target_compile_options(link_stand_in_codec PRIVATE -fvisibility=hidden)
+	set_target_properties(link_stand_in_codec PROPERTIES OUTPUT_NAME pyrowave-shared VERSION 1 SOVERSION 1 INTERPROCEDURAL_OPTIMIZATION OFF
+		LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link_host")
+	set_target_properties(link_host_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link_host")
+	add_dependencies(link_host_tests link_stand_in_codec)
+endif()
 # superkeka 77c6e3d54: the words of the KYTY_AGC_WORDS=1 builders (libs/agcWords.cpp).
 add_kyty_full_emulator_test(agc_hle_words_tests "${KYTY_TESTS_DIR}/AgcHleWordsTests.cpp")
 # libs/agc.cpp's builders against words a PS5 wrote, and the queue numbers of the submit calls.
@@ -898,6 +979,7 @@ if(BUILD_TESTING)
 	add_test(NAME pad_glyphs COMMAND $<TARGET_FILE:pad_glyphs_tests>)
 	add_test(NAME game_restart COMMAND $<TARGET_FILE:game_restart_tests>)
 	add_test(NAME headset_picture COMMAND $<TARGET_FILE:headset_picture_tests>)
+	add_test(NAME eye_layers COMMAND $<TARGET_FILE:eye_layers_tests>)
 	add_test(NAME overlay_code COMMAND $<TARGET_FILE:overlay_code_tests>)
 	add_test(NAME headset_overlay COMMAND $<TARGET_FILE:headset_overlay_tests>)
 	add_test(NAME headset_link COMMAND $<TARGET_FILE:headset_link_tests>)
@@ -960,6 +1042,7 @@ if(BUILD_TESTING)
 	add_test(NAME msg_dialog COMMAND $<TARGET_FILE:msg_dialog_tests>)
 	add_test(NAME link_tables COMMAND $<TARGET_FILE:link_tables_tests>)
 	add_test(NAME playgo_dialog COMMAND $<TARGET_FILE:playgo_dialog_tests>)
+	add_test(NAME vr_setup_dialog COMMAND $<TARGET_FILE:vr_setup_dialog_tests>)
 	add_test(NAME np_session_signaling COMMAND $<TARGET_FILE:np_session_signaling_tests>)
 	add_test(NAME http_uri_parse COMMAND $<TARGET_FILE:http_uri_parse_tests>)
 	add_test(NAME libc_environment COMMAND $<TARGET_FILE:libc_environment_tests>)
@@ -1007,6 +1090,7 @@ if(BUILD_TESTING)
 		pad_glyphs_tests
 		game_restart_tests
 		headset_picture_tests
+		eye_layers_tests
 		overlay_code_tests
 		headset_overlay_tests
 		headset_link_tests
@@ -1049,6 +1133,7 @@ if(BUILD_TESTING)
 		msg_dialog_tests
 		link_tables_tests
 		playgo_dialog_tests
+		vr_setup_dialog_tests
 		np_session_signaling_tests
 		http_uri_parse_tests
 		libc_environment_tests
@@ -1071,6 +1156,14 @@ if(BUILD_TESTING)
 	endif()
 	if(TARGET game_patch_tests)
 		add_dependencies(kyty_tests game_patch_tests)
+	endif()
+	add_test(NAME link_off COMMAND $<TARGET_FILE:link_off_tests>)
+	add_dependencies(kyty_tests link_off_tests)
+	if(TARGET link_tests)
+		add_test(NAME link COMMAND $<TARGET_FILE:link_tests>)
+		add_test(NAME link_host COMMAND $<TARGET_FILE:link_host_tests>)
+		set_tests_properties(link_host PROPERTIES SKIP_RETURN_CODE 134)
+		add_dependencies(kyty_tests link_tests link_host_tests)
 	endif()
 	if(TARGET guest_signal_dispatch_block_tests)
 		add_dependencies(kyty_tests guest_signal_dispatch_block_tests)

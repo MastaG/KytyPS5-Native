@@ -15,6 +15,7 @@
 #include "common/threads.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/exitVideo.h"
+#include "graphics/presentation/link/link.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window.h"
@@ -167,15 +168,15 @@ static void MountAppOverlay(const std::filesystem::path& app0_dir, const std::fi
 	}
 }
 
-// Whether this start may have a headset. The executable the title was started with says it: a second one (LoadExec) goes
-// on with what the first had, and with the headset unplugged if it was.
+// Whether this start may have a headset: one is wanted and may come. Where none can come from the title runs as without VR, to the last call. The executable the
+// title was started with says whether it supports VR: a second one (LoadExec) goes on with what the first had, and with the headset unplugged if it was.
 static void StartVr(const Config::ConfigOptions& cfg, const std::filesystem::path& title, bool second) {
-	Config::SetVrEnabled(Loader::VrForStart(cfg, title));
-	if (second && (cfg.vr_enabled || cfg.vr_if_supported)) {
+	Config::SetVrEnabled(Libs::Vr::HeadsetMayCome() && Loader::VrForStart(cfg, title)); // (in this order: with nothing of VR open the executable is not read for it)
+	if (second && (cfg.vr_enabled || cfg.vr_if_supported)) { // (also when no headset can come: the menu's row says it of the title, and this executable may not name the library)
 		Loader::SetTitleSupportsVr(Loader::SupportsVr(title).value_or(false));
 	}
 	if (Config::VrEnabled() && std::getenv(Libs::Vr::UnpluggedVariable) != nullptr) {
-		Libs::Vr::OpenXrSwitch(false);
+		Libs::Vr::SwitchHeadset(false);
 	}
 }
 
@@ -237,6 +238,7 @@ static void Execute(const std::filesystem::path& game_patch) {
 	Libs::Graphics::WindowRun();
 	// 0, or after Restart game in the in-game menu the launch wrapper's restart status (it starts the game again).
 	const int status = Libs::Graphics::GameExitStatus();
+	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, status != 0);
 	if (status != 0) {
 		Log::WriteToConsoleAndLog(
 		    fmt::format("Restart game: exit status {}, the launch wrapper starts the game again\n", status));

@@ -496,6 +496,22 @@ if(LINUX)
 		add_dependencies(kyty_tests menu_headset_tests)
 	endif()
 
+	# The title's headset and its sources: the real headset.cpp and openxrHeadset.cpp with OpenXR's loader, linked in the same way.
+	add_library(headset_made_up_runtime SHARED EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HeadsetMadeUpRuntime.cpp")
+	set_target_properties(headset_made_up_runtime PROPERTIES INTERPROCEDURAL_OPTIMIZATION OFF LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/headset")
+	add_executable(headset_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HeadsetTests.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/headset.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/openxrHeadset.cpp")
+	set_target_properties(headset_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/headset")
+	target_include_directories(headset_tests PRIVATE ${inc_headers})
+	target_compile_options(headset_tests PRIVATE -fno-pie)
+	target_link_options(headset_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)
+	target_link_libraries(headset_tests PRIVATE common fmt::fmt Vulkan::Headers SDL3::SDL3-static OpenXR::openxr_loader Threads::Threads)
+	add_dependencies(headset_tests headset_made_up_runtime)
+	if(BUILD_TESTING)
+		add_test(NAME headset COMMAND $<TARGET_FILE:headset_tests>)
+		add_dependencies(kyty_tests headset_tests)
+	endif()
+
 	# Which start has a headset, and what a title's second executable keeps of it: the real main.cpp, emulator.cpp and loadExec.cpp, linked in the same way.
 	add_executable(vr_start_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/VrStartTests.cpp" "${KYTY_SOURCE_DIR}/emulator.cpp" "${KYTY_SOURCE_DIR}/loader/loadExec.cpp"
 		"${KYTY_SOURCE_DIR}/loader/elf.cpp" "${KYTY_SOURCE_DIR}/loader/vrSupport.cpp")
@@ -518,6 +534,18 @@ if(LINUX)
 	if(BUILD_TESTING)
 		add_test(NAME performance_overlay COMMAND $<TARGET_FILE:performance_overlay_tests>)
 		add_dependencies(kyty_tests performance_overlay_tests)
+	endif()
+
+	# KytyLink's figures there, drawn by the real ImGui.
+	add_executable(performance_overlay_link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PerformanceOverlayLinkTests.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/fallbackStore.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp")
+	target_include_directories(performance_overlay_link_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")
+	target_compile_options(performance_overlay_link_tests PRIVATE -fno-pie)
+	target_link_options(performance_overlay_link_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)
+	target_link_libraries(performance_overlay_link_tests PRIVATE common imgui fmt::fmt Vulkan::Headers SDL3::SDL3-static Threads::Threads)
+	if(BUILD_TESTING)
+		add_test(NAME performance_overlay_link COMMAND $<TARGET_FILE:performance_overlay_link_tests>)
+		add_dependencies(kyty_tests performance_overlay_link_tests)
 	endif()
 
 	# Three programs over one world (tests/presenterWorld.h): what may happen, how even the pictures are, and what becomes of an uneven game.

@@ -1,0 +1,187 @@
+# KytyLink
+
+Shows a running title on another device in the home network and plays it from there: the finished picture for a screen, or both eyes for a headset when the
+title is in VR, with its sound and Kyty's menu. It is one of the ways a title gets a headset, and VR does not need it ([VR.md](VR.md)). The TV goes on. The app and the way the two talk are a project of their own,
+[KytyLink](https://git.positron.app/Etisare/KytyLink) (MIT); Kyty has the host's end of it for every title, with or without VR.
+
+**Not tried with a title, an app in a window or a second machine yet.** Made-up frames were shown to the library's own app on one machine, by the test
+`link_host_tests`, which also pairs it by a code. The app's controllers were made up there, too: none in a hand has played through it.
+
+## Turning it on
+
+Decky plugin, its side panel: **KytyLink** on; it counts from the next start of a title. Whoever had the switch on before this version finds it off: it meant a link at this machine
+alone then, and now it opens a port in the home network. Off, the default, nothing of it is there: no port, no thread, no memory. On,
+and nobody there: three threads that sleep (one listens, one answers apps that look for this machine, one has the list of devices). The menu's Console tab says "Ready",
+"Connected: ..." or "Not running" with the reason.
+
+Pictures are coded by PyroWave, which Kyty's build does not make: [VR.md, The library](VR.md#the-library).
+
+**Who may connect**: devices that are paired ([Pairing](#pairing)). Everything between the two is encrypted; what others in the network can see and do is in the library's
+[SECURITY.md](https://git.positron.app/Etisare/KytyLink/src/branch/main/docs/SECURITY.md).
+
+**Where Kyty listens**: TCP port 47800, at the machine's addresses in the home network only (192.168..., 10..., 172.16 to 31..., fd..., fe80...), and never at one that the internet can
+reach. Of several network cards it takes the one that leads out of the house. When such an address goes or comes while a title runs (another network, a new lease of the router), Kyty listens
+at the new one some seconds later, or as soon as the connected app has gone. Pictures go by UDP from a port that is there only while an app is.
+
+## What is sent
+
+- The picture as the TV gets it, without Kyty's overlay, at the size that the app asks for and never larger than it is. Never more than the app or the network takes: then pictures are smaller in bytes, or left out.
+- **HDR**: an app whose screen shows HDR gets an HDR title's picture as it is, 10 bits in PQ, with the effects of the Picture tab as on an HDR TV. When the title changes between HDR and
+  SDR, or the app's window its screen, the pictures follow without a new connection. It takes a quarter more bits. Made smaller, it is the light that is averaged, so that glints stay
+  as bright. All other apps get SDR: made as for an SDR TV (white at 203 nits, levels for gamma 2.2) unless the player sets it otherwise at the app, without the effects of the
+  Picture tab. Both eyes of a title in VR are SDR. **Not looked at on an HDR screen yet**, and not run on the BC-250's GPU.
+- **Full colour** (4:4:4), on by default at the app: colour at every pixel, so that coloured text and thin lines are sharp. Without it pictures are coded in
+  4:2:0, with colour at half the size each way. It takes half as many bits again, 1.5 a pixel in SDR and 1.875 in HDR: with that brightness is as good as before (measured with made-up
+  pictures, in the library's `tests/full-colour.cpp`), and more of the graphics card's time and memory. With too few bits it looks worse than 4:2:0, so that goes out instead when the
+  app's Bitrate leaves less than a quarter more than 4:2:0 takes, or the network does not carry it. That is found out without showing it: each connection begins in 4:2:0, whose pictures go out as fast as those
+  in 4:4:4 would, and after about a second 4:4:4 follows, or not. The next try is after a minute, then ever more rarely, up to every ten, and at once when the player changes Full colour or Bitrate. Both eyes of a title in VR stay in 4:2:0, and so does a picture of more than
+  18.9 million pixels. Without memory for it the app gets 4:2:0 at the same size and says so; only then smaller pictures are tried. The next connection tries again. On the BC-250, 1920x1080 with 60 a
+  second (one run): coding 2.7 ms and not 2.3, waiting included, and 186 Mbit/s and not 124. The log says which it is ("pictures of 1920x1080, in 4:4:4"), and once why an app gets 4:2:0 that wants more.
+- **How bright the app's screen goes** takes the place of what "Adjust HDR" saved for the TV, as long as the title is seen there in HDR: games ask for it (`sceSystemServiceGetHdrToneMapLuminance`) and
+  draw their picture for such a screen. The app has it from Windows; on Linux it says nothing, and then the TV's values stay. `KYTY_HDR_*_NITS` go before it, nothing of it is saved, and when the
+  app goes or the title is SDR, the TV's values are back. Many games ask only when they start: an app that is there by then counts from the first time on, one that comes later may come too late
+  until the next start. The app is told what the title was given last, and tells its screen (HDR metadata).
+- **What the player sets at the app** counts from the next picture on, without a new connection, for that app alone; the TV stays as it is, with `KYTY_HDR_TO_SDR`.
+  **Bitrate**: a ceiling for all that is sent for the pictures but what was lost and is sent again. Where it would leave less than a tenth of a bit for a pixel, every second picture is
+  sent, or every third: 3840x2160 with 50 Mbit/s is 30 a second. For SDR that is made of an HDR title: **Brightness**, from 100 to 300 nits for SDR's white, and **Tone mapping**.
+  Natural is the TV's. Highlights gives way from 40 nits on (ITU-R BT.2390's curve for 4000 nits), so that there is more to see in what is bright. Contrast gives way from 0.9 of white
+  on, with a tenth more contrast around middle grey. Both go by the strongest of red, green and blue, so that a bright colour does not become
+  another one. Middle grey is the same in all three.
+- While an app is shown the TV's picture, flips do not go to the display directly (`KYTY_DIRECT_PRESENT`), because Kyty has to have them.
+- The sound; this machine is silent meanwhile unless **TV sound** says otherwise. With a headset: while it is worn.
+- Kyty's menu, messages, a title's dialogs and keyboard, over the picture.
+- When there is no memory for the pictures, smaller ones are tried, then the app is sent away. The title goes on. The effects of the Picture tab are left out
+  when there is none for them.
+- That the title has ended. When it is restarted from the menu or goes on with its next program, the app looks for it again for half a minute.
+
+## Controllers
+
+Each controller of the app is one of Kyty's, as if it was plugged in here: with its own kind, name, buttons, touchpad, gyro and battery, a row in the
+menu's Controllers, and the settings and the mapping of its kind. The first one that is used is player 1 when nobody plays yet; else it joins with its PS button.
+Back to it go vibration, light and trigger effects, and, where the app says that the controller can play them, the haptics of a DualSense as they are and its
+speaker. Without that, haptics become vibration, and the speaker is heard with the game. Its microphone is off unless the game listens and the app allows it.
+
+After a lost connection each player has the controller back that it had. A headset's two controllers: [VR.md](VR.md).
+
+Not carried: the brightness of a DualSense's player lights. While another window than Kyty's has the BC-250's keyboard, presses do nothing, as with a
+controller that is plugged in.
+
+## On the performance overlay
+
+While an app is connected Kyty's performance overlay (F2, or Monitoring in the menu) says how the game is seen there. On the TV and in the app, with or without VR. Without an app there
+is not a word of it, nor in the view that has the frame rate only. Bar: `Link 16 ms`, and the word of Limit when there is one. Compact: one line. Full: a group of its own.
+Developer details (Shift+F2): all of it, with the worst values and what the app dropped by cause. Only what is a fault has a colour.
+
+Times are those in the middle of the last second. "-" is: not known, or nothing of it happened.
+
+| Row | From | To | Without |
+| --- | --- | --- | --- |
+| Input | the app hears of a press or a stick's move | the game reads its controller | the controller's own delay, and what the game makes of it. A press that comes sooner after another one than a game could notice waits for its turn (at most some 50 ms), and that is not in it. After five seconds without a press: "-" |
+| Encode | the graphics card has finished the game's picture | the picture is coded | what the game needed for it |
+| Network | the picture's first piece is due | the last one it needs is there, also when it had to be sent again | pictures that never became whole. Pieces are spread over about two thirds of a picture's time on purpose, so at 60 pictures a second some 10 ms of it are no fault of the network |
+| Display | the picture is whole in the app | it is handed to the screen or the headset | the screen's own delay, and the time the graphics card draws after that. Pictures with holes |
+| Total | as Encode | as Display | the same. The app measures it as one, and it is not the sum of the others |
+
+**Do they add up?** Encode, Network and Display do, to within 1 or 2 ms (measured on one machine). What is left: the middle of a sum is not the sum of the middles; Network and Display leave out pictures with
+holes and Total does not; and the two machines' clocks are compared by messages there and back, as if both ways took equally long. Input is not a part of Total: from a press to the picture
+that shows it are Input, the game's own time, and Total.
+
+| Row | What |
+| --- | --- |
+| Bitrate | of pictures, with what was sent twice or again. Without sound and controllers |
+| Quality | bytes that a picture may have, of what its size asks for: 100% is one bit a pixel, in HDR a quarter more, in full colour half as much again. It falls when the network is slow, or when there is no memory in the app or here. That a picture looks worse to the eye it does not say |
+| Dropped | pictures of the game's in the last second that were not shown. Details have the causes: **not coded** (this machine's graphics card did not get to it before the next one came), **left out** (the network was still busy, or there was no memory), **lost** (on the way, or not enough of it came in time), **late** (whole in the app, but the next one took its place, and a refresh of the screen went by without a new picture) |
+| Above its rate | the app's screen shows fewer pictures than the game makes. Not in Dropped, for nothing is wrong. Nor is a picture that the game did not make |
+| Damaged | shown with holes in its fine parts. Not in Dropped |
+| Longest gap | between two pictures that were shown one after the other: a stutter. It has a colour when it is longer than the game's own longest frame |
+| Sound gaps | how often a piece of 2.5 ms was not there in time. Only when there were any. Without what the device's own sound system does |
+| Head pose | VR: from asking the headset where the head is to handing it the picture that was drawn for that. The headset turns the picture by what the head did since |
+| Headset | VR: pictures that the headset shows, and what the game makes. The headset fills in the difference |
+| Limit | what keeps it from being smooth: **Game** (it is slower than its own rate, or this machine is too busy to code), **Network** or **Device** |
+
+**Limit** is counted each second in pictures: for Game those missing from its own rate, and not coded; for Network left out and lost; for Device late. Quality under 95% counts as one more for
+whoever is the reason. The one with the most in the last five seconds is the word, from three pictures on; another one needs half as many again to take its place, and it goes after five seconds
+in which none has cost anything. A game's own rate is the display's or a half, a third or a quarter of it, the next one above what it makes: so a game that is meant for 60 and
+makes steadily 30 is not told from one of 30.
+
+Not told apart: a page or menu of the app's over the game, or its window hidden, for a second or more, is not a gap.
+
+How it gets there: the app tells its part (Display, Total, Dropped, the gaps and VR) once a second in a message of its own, and with each controller's state when it heard of the press. An app or
+a Kyty that does not know of either skips it: then these rows have "-", and Dropped has only what is known here. What it costs without the overlay: 8 bytes in each controller's datagram, and
+some numbers counted for each picture. How the game reads its controllers is looked at only while the overlay is on.
+
+`performance_overlay_link_tests <folder>` writes pictures of all views there, without a GPU.
+
+## Pairing
+
+1. In the app, choose this machine; it finds it by itself. A code of six digits comes on the TV, over the game and also when the menu is closed. In a headset it is there as well.
+2. Type it in the app. From then on that device gets in by itself.
+
+The menu has the rest: Settings, Console, KytyLink opens **Linked devices**.
+
+**New devices** there is "Allowed" or "Blocked". Blocked, no new device can bring up a code, and one that is on the TV goes. Paired devices get in all the same. It is kept, for
+all titles. If it cannot be saved the TV says "New devices, Cannot be saved", and it stays as it was.
+
+**After five wrong codes** the device that typed them gets none for a while. It is a minute the first time, then two, four, eight and ten; a right code, or an hour without a wrong one, and
+it is a minute again. Its app says how long; the TV says nothing. All other devices can be paired meanwhile, and "New devices" can be changed at any time. A code is good for two minutes and
+one try; after a wrong one the app gets the next one.
+
+**After twenty wrong codes in all**, from whichever devices, there is one new code a minute at most, until an hour has passed without a wrong one. So nobody can guess by having many
+addresses. An app that has to wait asks again by itself.
+
+**The name under the code is what the device calls itself**, and a stranger can call himself anything. So it has a place of its own, away from the digits, with 24 characters and three
+digits at most. If it is not your device: the PS button (or Share and Options together, F10; Menu and View in a headset), **Turn away**; in "Linked devices" it is the last row while a code is there, and asks first. That device is then not heard for ten
+minutes. New devices stay allowed, and the same one could ask again by another address, which nobody can tell from another device. If it does, choose **Block new devices** there: that turns
+it away and sets New devices to Blocked.
+
+**Linked devices** has the one that is connected first, and when each of the others was there last. Cross unpairs one after a question: its connection ends, and it does not get in again
+without a new code. A device can unpair this machine from its end, too; then it goes from the list. There is room for 64; then "New devices" says "List full". "Unpair not saved": the file cannot be written now, for
+instance because the disk is full. The device does not get in, Kyty tries again, and only if the title ends before that works it is back with the next one. A new device is
+not paired then: "Not paired, Cannot be saved" on the TV.
+
+The **Decky plugin** has the same list with Unpair, New devices and Turn away: side panel, **Linked devices**, which is there while KytyLink is on. While no game runs it reads and
+changes the files itself. While one runs it asks Kyty.
+
+**The files** are in `~/.config/KytyPS5-Native/kytylink.d`, a folder that only you can read: `key`, by which paired devices know this machine (without it they all have to be paired
+again), `devices`, and `new-devices` with the word `allowed` or `blocked`. Without that file new devices are allowed; with anything else in it they are blocked, and the log
+says so. One program at a time writes them, the one that holds a lock on the folder (`flock`): the running Kyty, else the plugin for a moment. `control` is the
+socket at which Kyty answers the plugin (`link/control.h`), and only while a game runs. The code is never written to a file, a log or that socket.
+
+**Being found**: Kyty answers questions of the home network (multicast DNS, UDP port 5353) with this machine's name, the port and a mark of its key, in the networks where it listens
+and nowhere else. It works beside a program that does the same for the system. A router or a firewall may keep the question away; then the address has to be typed in the app.
+
+### Without pairing, for tests
+
+Who has a copy of a secret gets in as well. Kyty makes none: it reads the file that `KYTY_KYTYLINK_SECRET` names, else `kytylink.d/secret` if somebody has put one there.
+"Linked devices" then says "Secret file in use", and one that came in by it is on the list while it is there and cannot be unpaired. It is as good as a key: remove the file when the test is
+over.
+
+```
+(umask 077; openssl rand -hex 32 > ~/.config/KytyPS5-Native/kytylink.d/secret)
+kytylink --secret FILE --connect ADDRESS      # on the other device
+```
+
+## Switches (the game's env file)
+
+| Switch | What |
+| --- | --- |
+| `KYTY_KYTYLINK=0`, `1` | off or on for this title, whatever the system's switch says |
+| `KYTY_KYTYLINK_SOUND=0` | the sound stays at the BC-250 |
+| `KYTY_KYTYLINK_MENU=0` | Kyty's menu and dialogs on the TV only, for the BC-250's own controllers |
+| `KYTY_KYTYLINK_EYES=0` | a headset is shown the TV's picture, also in VR |
+| `KYTY_KYTYLINK_HDR=0` | an app gets SDR of an HDR title, also when its screen shows HDR |
+| `KYTY_KYTYLINK_COLOUR=0` | an app gets 4:2:0 also when its player wants full colour |
+| `KYTY_KYTYLINK_RATE=0` | the frame rate that an app wants (its screen's, or what is set there) is no limit for the title |
+| `KYTY_KYTYLINK_PADS=0` | the app's controllers, a headset's too, do nothing |
+| `KYTY_KYTYLINK_PORT=<port>` | another port, 1024 to 65535; anything else and KytyLink does not run, "Wrong KYTY_KYTYLINK_PORT" |
+| `KYTY_KYTYLINK_AT=<address>` | test: listens there and nowhere else, for instance at `127.0.0.1`, and is not to be found |
+| `KYTY_KYTYLINK_TELLS_AT=<address:port>` | test: answers there, and nowhere else, those who look for this machine |
+| `KYTY_KYTYLINK_SECRET=<file>` | test: who has a copy of this file gets in without being paired |
+
+## Building
+
+The library is taken from `3rdparty/kytylink`, which is not a submodule yet: `git clone https://git.positron.app/Etisare/KytyLink.git 3rdparty/kytylink`. Without it CMake warns,
+and Kyty is built without KytyLink, as with `-DKYTY_KYTYLINK=OFF`. It is otherwise the same. Then the plugin's switch is greyed ("Not in this Kyty"), and with `KYTY_KYTYLINK=1` the menu
+says "Not running", "Not in this build", and the log as well.
+`link_off_tests` are for such a build.
+`link_tests` need no GPU, and pair a device without one; `menu_headset_tests <folder>` draws the menu's pages and the code there; `virtual_pad_tests` and `headset_gamepad_tests` are about the controllers without the library; `link_host_tests` run on any Vulkan device, also one of software, with a stand-in for PyroWave, whose coder needs a graphics card.

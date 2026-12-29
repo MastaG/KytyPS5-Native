@@ -260,22 +260,6 @@ bool SendGamepadEffect(SDL_Gamepad* pad, const void* data, int size) {
 }
 } // namespace Fake
 
-#include "graphics/presentation/vrInput.h"
-
-// No headset here: its controllers are not connected.
-namespace Libs::Vr {
-VrControllerInput OpenXrGetController(int) {
-	return {};
-}
-HandTouch headset_felt[2];
-int       headset_sounds = 0;
-void OpenXrVibrateSound(const HandTouch& left, const HandTouch& right) {
-	headset_felt[0] = left;
-	headset_felt[1] = right;
-	headset_sounds++;
-}
-} // namespace Libs::Vr
-
 #define SDL_GetTicks                Fake::GetTicks
 #define SDL_InitSubSystem           Fake::InitSubSystem
 #define SDL_QuitSubSystem           Fake::QuitSubSystem
@@ -340,9 +324,12 @@ void OpenXrVibrateSound(const HandTouch& left, const HandTouch& right) {
 #undef SDL_GetGamepadConnectionState
 
 namespace Libs::Controller {
-bool headset_in_use = false;
-bool HeadsetPadsInUse() {
-	return headset_in_use;
+bool sense_in_use = false;
+bool SenseInUse() {
+	return sense_in_use;
+}
+int HeadsetPadId() {
+	return 77;
 }
 int GetActiveControllerId() {
 	return active_controller;
@@ -471,34 +458,123 @@ void TestFormatsAndVolume() {
 	ExpectPcm({0, 0, 0.1f, 0.2f, 0, 0, 0.3f, 0.4f});
 }
 
-// The headset's controllers are in the player's hands: they get what the sound feels like, the pad on the table silence at the
-// same pace, and each port goes on with its own sound.
-void TestHeadsetFeelsTheSound() {
+// A pad that is not plugged in here (libs/farPad.h).
+struct Far final: Libs::Controller::FarPad {
+	std::vector<float>   vibration, speaker;
+	bool                 can_speak = true, microphone = false;
+	std::vector<int16_t> hears;
+	int                  listens = 0;
+
+	Libs::Controller::FarPadState Look() override { return {}; }
+	void                          Motors(uint16_t, uint16_t) override {}
+	bool                          Play(Port port, const void* source, std::span<const float> stereo, uint32_t rate) override {
+        Check(source != nullptr && rate == 48000, "a far pad is not told what it gets");
+        if (port == Port::Speaker && !can_speak) {
+            return false;
+        }
+        auto& to = port == Port::Speaker ? speaker : vibration;
+        to.insert(to.end(), stereo.begin(), stereo.end());
+        return true;
+	}
+	bool   HasMicrophone() const override { return microphone; }
+	void   Listen(bool on) override { listens += on ? 1 : 0; }
+	size_t Hear(std::span<int16_t> room) override {
+        const size_t count = std::min(room.size(), hears.size());
+        std::copy_n(hears.begin(), count, room.begin());
+        hears.erase(hears.begin(), hears.begin() + static_cast<std::ptrdiff_t>(count));
+        return count;
+	}
+};
+struct Plugged {
+	std::shared_ptr<Far> pad = std::make_shared<Far>();
+	int                  id;
+	explicit Plugged(int id): id(id) { Libs::Controller::FarPads::Add(id, pad); }
+	~Plugged() { Libs::Controller::FarPads::Remove(id); }
+};
+
+// The headset's Sense controllers are in the player's hands: they get the title's sound, the pad on the table silence at the same pace.
+void TestSenseControllersGetTheSound() {
 	Fixture f;
-	auto    port = Open(), other = Open();
-	Libs::Controller::headset_in_use = true;
-	std::array<float, 512> tone {}, silence {};
-	for (size_t i = 0; i < 256; i++) {
-		tone[i * 2] = std::sin(6.2831853f * 200.0f * static_cast<float>(i) / 48000.0f);
-	}
-	const auto& felt = Libs::Vr::headset_felt;
-	for (int i = 0; i < 4; i++) {
-		Queue(port, tone.data(), 256);
-		Check(felt[0].strength > 0.4f && felt[1].strength == 0.0f, "the headset's controllers do not feel the title's sound on its side");
-		Queue(other, silence.data(), 256);
-		Check(felt[0].strength == 0.0f && felt[1].strength == 0.0f, "one port's sound is felt in another's");
-	}
-	Check(Libs::Vr::headset_sounds == 8 && !streams.empty(), "a piece was left out, or the pad's output did not go on");
+	Plugged headset(77);
+	auto    port = Open();
+	Libs::Controller::sense_in_use = true;
+	std::array<float, 512> tone {};
+	tone.fill(0.5f);
+	const std::array half {16384, 32768};
+	Queue(port, tone.data(), 256, 2, true, half.data());
+	const auto& got = headset.pad->vibration;
+	Check(got.size() == 512 && got[0] == 0.25f && got[1] == 0.5f, "the headset's controllers do not get the title's sound");
 	std::array<float, 256 * 4> pulled {};
-	Check(SDL_GetAudioStreamData(streams.front(), pulled.data(), sizeof(pulled)) == sizeof(pulled), "the pad gets no sound at its pace");
+	Check(!streams.empty() && SDL_GetAudioStreamData(streams.front(), pulled.data(), sizeof(pulled)) == sizeof(pulled), "the pad gets no sound at its pace");
 	Check(std::all_of(pulled.begin(), pulled.end(), [](float v) { return v == 0.0f; }), "the pad on the table shakes as well");
 	// The speaker is not felt.
 	auto speaker = Open(true);
 	Queue(speaker, tone.data(), 256);
-	Check(Libs::Vr::headset_sounds == 8, "the pad speaker's sound went to the headset's controllers");
-	Libs::Controller::headset_in_use = false;
+	Check(got.size() == 512 && headset.pad->speaker.empty(), "the pad speaker's sound went to the headset's controllers");
+	Libs::Controller::sense_in_use = false;
 	Queue(port, tone.data(), 256);
-	Check(Libs::Vr::headset_sounds == 8, "the headset's controllers shake while the player has the pad");
+	Check(got.size() == 512, "the headset's controllers shake while the player has the pad");
+}
+
+void TestFarPad() {
+	Fixture f;
+	Plugged far(9);
+	auto    port = Open(), speaker = Open(true);
+	const auto play = [&](const Port& to, const void* data, uint32_t frames, uint32_t channels, bool is_float, const float* gains = nullptr) {
+		return Haptics::Queue(to.get(), 9, data, frames, channels, is_float, unity.data(), 0.5f, gains);
+	};
+	std::array<float, 512> tone {};
+	tone.fill(0.5f);
+	Check(play(port, tone.data(), 256, 2, true) == 5333 && far.pad->vibration.size() == 512 && far.pad->vibration[7] == 0.25f && Haptics::HasOwnSender(port.get()), "a far pad did not get its haptics");
+	const std::array<int16_t, 4> mono {16384, -16384, 0, 8192};
+	const std::array             gains {0.5f, 1.0f};
+	far.pad->vibration.clear();
+	Check(play(port, mono.data(), 4, 1, false, gains.data()) == 83 && far.pad->vibration == std::vector<float>({0.125f, 0.125f, -0.125f, -0.125f, 0, 0, 0.0625f, 0.0625f}), "one channel, whole numbers and gains");
+	Check(play(speaker, tone.data(), 256, 2, true) == 5333 && far.pad->speaker.size() == 512, "a far pad did not get its speaker's sound");
+	std::vector<float> longer(48000 * 2, 1.0f); // more than is kept: the newest
+	longer[48000 * 2 - 1] = 0.5f;
+	far.pad->vibration.clear();
+	(void)play(port, longer.data(), 48000, 2, true);
+	Check(far.pad->vibration.size() == 3840 * 2 && far.pad->vibration.back() == 0.25f, "a long block");
+	far.pad->can_speak = false;
+	Check(play(speaker, tone.data(), 256, 2, true) == 0 && !Haptics::HasOwnSender(speaker.get()), "a speaker that is not there kept the sound from the machine's");
+	Check(streams.empty() && opens == 0 && rumble_calls == 0, "a far pad's sound went to this machine's");
+	Check(!Haptics::SetVibration(9, 100, 100), "a far pad's motors were taken for a DualSense's of this machine");
+}
+
+// The microphone of the player's pad, for a title at 16000 a second.
+void TestFarMicrophone() {
+	Fixture f;
+	Plugged far(9);
+	Config::Initialize(); // (no microphone of this machine was chosen)
+	active_controller = 9;
+	Libs::Audio::Audio audio;
+	using Format     = Libs::Audio::AudioInternal::Format;
+	const auto handle = audio.AudioInOpen(1, 256, 16000, Format::Signed16bitMono, false);
+	std::array<int16_t, 256> got {};
+	const auto               read = [&] {
+        got.fill(99);
+        Check(audio.AudioInInput(handle, got.data()) == 256, "a block of the microphone is not whole");
+        return std::abs(got[250]);
+	};
+	Check(audio.AudioInGetSilentState(handle) != 0 && read() == 0 && far.pad->listens == 0, "a microphone that may not be heard was listened to");
+	far.pad->microphone = true;
+	Check(audio.AudioInGetSilentState(handle) == 0 && read() == 0 && far.pad->listens == 1, "a title that listens is not told to the pad");
+	int most = 0;
+	for (int i = 0; i < 20; i++) {
+		far.pad->hears.assign(768, 8000);
+		most = read();
+	}
+	Check(std::abs(most - 8000) < 100, "the title does not hear the pad");
+	for (int i = 0; i < 20; i++) { // twice as fast as the title takes it: the newest counts
+		far.pad->hears.assign(1536, static_cast<int16_t>(i < 5 ? 8000 : -8000));
+		(void)read();
+	}
+	Check(std::abs(got[250] + 8000) < 100, "what the pad hears piles up");
+	far.pad->microphone = false;
+	Check(read() == 0, "the player took the microphone away, and the title hears it");
+	Check(audio.AudioInInput(handle, nullptr) == 0 && audio.AudioInClose(handle) == 0, "the microphone's port did not close");
+	Config::Shutdown();
 }
 
 void TestDiscoveryAndHotplug() {
@@ -589,16 +665,16 @@ void TestRumbleFallbackSwitch() {
 		wireless = hid_available = bluetooth;
 		auto port = Open();
 		Queue(port, pcm.data());
-		Check(bluetooth ? Haptics::UsesBluetooth(port.get()) : streams.size() == 1,
+		Check(bluetooth ? Haptics::HasOwnSender(port.get()) : streams.size() == 1,
 		      "DualSense transport did not open before fallback");
 		Haptics::Queue(port.get(), 2, pcm.data(), 2, 2, true, unity.data());
-		Check(streams.empty() && !Haptics::UsesBluetooth(port.get()) &&
+		Check(streams.empty() && !Haptics::HasOwnSender(port.get()) &&
 		          (!bluetooth || hid_closes == 1),
 		      "switching to rumble retained the DualSense transport");
 		Check(pad_rumble[2].large == 65535 && pad_rumble[2].small == 65535,
 		      "switching from DualSense did not start rumble fallback");
 		Queue(port, pcm.data());
-		Check(bluetooth ? Haptics::UsesBluetooth(port.get()) && hid_opens == 2
+		Check(bluetooth ? Haptics::HasOwnSender(port.get()) && hid_opens == 2
 		                : streams.size() == 1 && opens == 2,
 		      "switching back delayed reopening the DualSense transport");
 	}
@@ -923,7 +999,7 @@ void TestBluetoothFormatsAndRoutingFailure() {
 	wireless = hid_available = fail_effect = true;
 	auto speaker                           = Open(true);
 	Check(Haptics::Queue(speaker.get(), 1, pcm.data(), 2, 2, true, unity.data()) == 0 &&
-	          !Haptics::UsesBluetooth(speaker.get()) && hid_closes == 1 && effects[1].empty(),
+	          !Haptics::HasOwnSender(speaker.get()) && hid_closes == 1 && effects[1].empty(),
 	      "failed Bluetooth speaker routing leaked a session or suppressed fallback");
 	fail_effect = false;
 	now += 2001;
@@ -1432,7 +1508,9 @@ int main() {
 	TestBluetoothAudioSpeakerRouting();
 	TestAudioDefaultResumeFailure();
 	TestFormatsAndVolume();
-	TestHeadsetFeelsTheSound();
+	TestSenseControllersGetTheSound();
+	TestFarPad();
+	TestFarMicrophone();
 	TestDiscoveryAndHotplug();
 	TestRumbleFallbackGains();
 	TestRumbleFallbackSwitch();

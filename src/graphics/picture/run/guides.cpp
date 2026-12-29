@@ -118,7 +118,12 @@ void Guides::Emit(Adapters::CapturedFrame& frame, uint32_t slot, unsigned& table
 	                                        .lines          = Lines(IsMako(choices_.Now().framegen)),
 	                                        .depth_inverted = (DepthFlags() & Adapters::kDepthInverted) != 0,
 	                                        .luminance      = title_.Calibrating()};
-	copy_.Emit(frame, needs, slot, table, compute_ring, out);
+	// (no generator is made without guides, so none could say it: the player would have a frame generation that is on, and nothing of it)
+	switch (copy_.Emit(frame, needs, slot, table, compute_ring, out)) {
+		case Adapters::GuideCopy::Took::Copied: not_taken_.Over(); break;
+		case Adapters::GuideCopy::Took::NotTaken: not_taken_.Another([this](const char* why) { stage_.Unusable(why); }); break;
+		case Adapters::GuideCopy::Took::NotThisOne: break;
+	}
 }
 void Guides::Withdraw(int set, uint64_t frame) {
 	images_.sets.Drop(set);

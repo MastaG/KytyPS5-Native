@@ -22,7 +22,8 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/headsetOverlay.h"
-#include "graphics/presentation/openxrHeadset.h"
+#include "graphics/presentation/link/link.h"
+#include "graphics/presentation/headset.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
@@ -261,7 +262,9 @@ struct Presenter::Impl {
 	// and never a later flip's image before an earlier one's.
 	void DrawWanted();
 	// Draws the layers (`main` in place of the main one's frame) into the swapchain's current image.
-	uint64_t Draw(Frame* main, bool overlay_wanted, bool again);
+	// TitleAhead, FrameGenAhead: before its vblank.
+	enum class DrawnFor : uint8_t { Now, TitleAhead, FrameGenAhead };
+	uint64_t Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what = DrawnFor::Now);
 	void     NotePresented(const Frame* main); // (diagnostic, KYTY_PRESENT_SIG)
 
 	RenderContext&        renderer;
@@ -780,7 +783,7 @@ void Swapchain::DrawLayer(vk::CommandBuffer command, const Presenter::Layer& lay
 	command.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, m_overlay_layout, 0, 1, &write);
 	// The main bus ignores alpha.
 	const uint32_t flags = (layer.premultiplied_alpha ? 1u : 0u) | (m_hdr_active ? 2u : 0u) |
-	                       frame.source_flags | (layer.bus == 0 ? 16u : 0u);
+	                       frame.source_flags | (layer.bus == 0 ? 16u : 0u) | HdrToSdrFlag();
 	command.pushConstants(m_overlay_layout, vk::ShaderStageFlagBits::eFragment, 0,
 	                      sizeof(flags), &flags);
 	command.bindPipeline(vk::PipelineBindPoint::eGraphics, m_overlay_pipeline);
@@ -938,8 +941,10 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 				             source->image.extent.height, static_cast<int>(source->image.format), m_extent.width, m_extent.height,
 				             m_hdr_active ? " HDR10" : "");
 			}
-			m_postfx->Record(vk_command, source->view, {source->image.extent.width, source->image.extent.height},
-			                 (source->source_flags & 4u) != 0, m_image_views[m_image_index], m_format, m_extent, game_rect);
+			if (!m_postfx->Record(vk_command, source->view, {source->image.extent.width, source->image.extent.height},
+			                      (source->source_flags & 4u) != 0, m_image_views[m_image_index], m_format, m_extent, game_rect)) {
+				EXIT("no memory for the post-processing of %ux%u\n", source->image.extent.width, source->image.extent.height);
+			}
 			if (draw_overlay || draw_system_overlay) {
 				attachment_barrier();
 			}
@@ -2020,7 +2025,7 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 			if (headset) {
 				// The frame holds the raw display-encoded pixels the headset needs.
 				frame->Transit(buffer.Handle(), vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
-				Vr::OpenXrQueueEyeSource(buffer, frame->image, picture == HeadsetPicture::Flat);
+				Vr::ShowInHeadset(buffer, frame, picture == HeadsetPicture::Flat);
 			}
 			return *frame;
 		}
@@ -2036,7 +2041,7 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	black.float32[3] = 1.0f;
 	frame->Clear(buffer, black);
 	if (headset) {
-		Vr::OpenXrQueueBlack(buffer);
+		Vr::ShowInHeadset(buffer, nullptr, false);
 	}
 	return *frame;
 }
@@ -2236,6 +2241,9 @@ void Presenter::Impl::Present() {
 			continue;
 		}
 		NotePresented(layers[0].frame);
+		if (layers[0].frame != nullptr) {
+			Link::Shown(layers[0].frame->serial);
+		}
 
 		presented_overlay_revision.store(overlay_visual.revision, std::memory_order_release);
 		window.loop.presented_frames.fetch_add(1, std::memory_order_relaxed);
@@ -2435,7 +2443,7 @@ void Presenter::Impl::NotePresented(const Frame* main) {
 	PresentSig::Get().Handed(window.graphic_ctx, present_scheduler, main);
 }
 
-uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
+uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what) {
 	// present_mutex owns the prepared frames and this scheduler. Only queue submission
 	// is shared with rendering, and it has its own queue_mutex.
 	auto&      command             = present_scheduler.BeginCommand();
@@ -2447,8 +2455,13 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again) {
 	}();
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 1);
 	PresentSig::Get().Record(window.graphic_ctx, command.Handle(), main); // (diagnostic, KYTY_PRESENT_SIG)
+	if (main != nullptr && what != DrawnFor::TitleAhead) { // (what the title's GPU work made has come by Stream; ahead of its time it would be out of order)
+		const bool generates = FrameGen::Enabled() || framegen.HoldsReal();
+		Link::Screen(command, present_scheduler, *main, layers[1],
+		             what == DrawnFor::FrameGenAhead ? Link::Comes::Later : generates ? Link::Comes::Next : Link::Comes::Once);
+	}
 	swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
-	const auto headset     = draw_system_overlay ? Vr::OpenXrOverlay() : nullptr;
+	const auto headset     = draw_system_overlay ? Vr::OverlayElsewhere() : nullptr;
 	const bool for_headset = headset != nullptr && swapchain.RecordHeadsetOverlay(command, *headset);
 	PresentGpuTimes::Get().Mark(command.Handle(), ts, 2);
 	NativeGpu::ShadowYieldGfxRing();
@@ -2512,7 +2525,7 @@ void Presenter::Impl::DrawWanted() {
 			}
 		}
 		const bool overlay_wanted = PerformanceOverlayEnabled();
-		const auto tick           = Draw(&frame, overlay_wanted, again);
+		const auto tick           = Draw(&frame, overlay_wanted, again, DrawnFor::TitleAhead);
 		frame.present_tick        = tick;
 		if (layers[1].frame != nullptr) {
 			layers[1].frame->present_tick = tick;
@@ -2521,6 +2534,17 @@ void Presenter::Impl::DrawWanted() {
 		                 layers[1].frame != nullptr ? layers[1].frame->serial : 0, overlay_wanted, visual.revision});
 		wanted.pop_front();
 	}
+}
+
+void Presenter::Stream(Frame& frame) {
+	if (FrameGen::Enabled()) return; // (then the app gets what the display gets: Draw)
+	Common::LockGuard lock(m_impl->present_mutex);
+	if (m_impl->framegen.HoldsReal() || frame.streamed == frame.serial) return;
+	frame.streamed = frame.serial;
+	auto& command = m_impl->present_scheduler.BeginCommand();
+	Link::Screen(command, m_impl->present_scheduler, frame, m_impl->layers[1]);
+	NativeGpu::ShadowYieldGfxRing();
+	frame.present_tick = m_impl->present_scheduler.Submit();
 }
 
 void Presenter::RenderAhead(Frame& frame) {
@@ -2661,7 +2685,7 @@ void Presenter::Impl::DrawRealAhead(Frame& real) {
 		}
 		if (ok) {
 			const bool overlay_wanted = PerformanceOverlayEnabled();
-			const auto tick           = Draw(&real, overlay_wanted, again);
+			const auto tick           = Draw(&real, overlay_wanted, again, DrawnFor::FrameGenAhead);
 			real.present_tick         = tick;
 			if (layers[1].frame != nullptr) {
 				layers[1].frame->present_tick = tick;

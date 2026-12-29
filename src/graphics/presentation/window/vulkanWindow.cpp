@@ -12,7 +12,8 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/native_gpu/nativeShadow.h"
-#include "graphics/presentation/openxrHeadset.h"
+#include "graphics/presentation/link/link.h"
+#include "graphics/presentation/headset.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/videoOut.h"
@@ -161,7 +162,7 @@ static void VulkanFindPhysicalDevice(vk::Instance instance, vk::SurfaceKHR surfa
 			LOGF("Vulkan GPU index %d is unavailable; selecting automatically\n",
 			     Config::GetGpuIndex());
 		}
-	} else if (vk::PhysicalDevice headset; Vr::OpenXrPhysicalDevice(instance, headset)) {
+	} else if (vk::PhysicalDevice headset; Vr::HeadsetGpu(instance, headset)) {
 		devices = {headset}; // The headset runtime renders on this GPU.
 	}
 
@@ -380,7 +381,7 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	if (!add(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME)) {
 		supported.unlink<vk::PhysicalDeviceComputeShaderDerivativesFeaturesKHR>();
 	}
-	Vr::OpenXrAppendExtensions(device_extensions, available_extensions, true);
+	Vr::HeadsetExtensions(device_extensions, available_extensions, true);
 	if (Libs::SystemService::HdrCalibration::Store::MetadataWanted()) {
 		(void)add(VK_EXT_HDR_METADATA_EXTENSION_NAME); // (swapchain.cpp sets it on an HDR10 swapchain)
 	}
@@ -667,11 +668,11 @@ void WindowContext::CreateVulkan() {
 	}
 	VULKAN_HPP_DEFAULT_DISPATCHER.init(get_instance_proc_addr);
 
-	Vr::OpenXrInit();
+	Vr::HeadsetInit();
 
 	VulkanExtensions r;
 	VulkanGetExtensions(r);
-	Vr::OpenXrAppendExtensions(r.required_extensions, r.available_extensions, false);
+	Vr::HeadsetExtensions(r.required_extensions, r.available_extensions, false);
 	VulkanCheckInstanceVersion();
 
 	const vk::ApplicationInfo app_info {.pApplicationName   = "Kyty",
@@ -755,7 +756,8 @@ void WindowContext::CreateVulkan() {
 	render_context = std::make_unique<RenderContext>(graphic_ctx);
 	LibKernel::Memory::InstallGpuResources(render_context.get());
 	presenter = std::make_unique<Presenter>(*this);
-	Vr::OpenXrStartSession(graphic_ctx);
+	Vr::HeadsetStart(graphic_ctx);
+	Link::Start(graphic_ctx);
 }
 
 void WindowContext::RefreshSurfaceCapabilities() {
@@ -778,7 +780,8 @@ void WindowContext::RecreateSurface() {
 }
 
 WindowContext::~WindowContext() {
-	Vr::OpenXrShutdown();
+	Link::Stop();
+	Vr::HeadsetStop();
 	ShutdownSystemOverlayInput();
 	presenter.reset();
 	LibKernel::Memory::InstallGpuResources(nullptr);

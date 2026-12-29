@@ -1,3 +1,4 @@
+#include "graphics/native_gpu/busyTime.h"
 #include "graphics/native_gpu/ringPoints.h"
 
 #include <array>
@@ -91,6 +92,19 @@ void TestAgainstOneList() {
 
 int main() {
 	TestAgainstOneList();
+	{ // how long a ring was at work: from the first thing to do until none is left, however many came in between
+		Libs::Graphics::NativeGpu::BusyTime busy;
+		Check(busy.Total(5) == 0, "nothing was done yet");
+		busy.Begin(10);
+		busy.Begin(11);
+		Check(busy.Total(12) == 2, "it is at work, since the first");
+		busy.End(14);
+		busy.End(15);
+		Check(busy.Total(20) == 4, "it rests");
+		busy.Begin(21);
+		busy.End(22);
+		Check(busy.Total(30) == 5, "and again");
+	}
 	std::puts("NativeGpuRingPointsTests: passed");
 	return 0;
 }

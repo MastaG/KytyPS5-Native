@@ -37,12 +37,14 @@
 #include "graphics/picture/adapters/writerChoice.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/frameGenStatus.h"
 #include "graphics/picture/control/imageOptions.h"
 #include "graphics/picture/control/settings.h"
 #include "graphics/picture/control/stagedRows.h"
 #include "graphics/picture/control/upscalerStatus.h"
 #include "graphics/picture/framegen/generators.h"
 #include "graphics/picture/framegen/stageState.h"
+#include "graphics/picture/framegen/unusableFrames.h"
 #include "graphics/picture/gpu/controlLayout.h"
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/ledger/missingGuides.h"
@@ -1402,6 +1404,7 @@ struct AnyRoute {
 	Run::GameRun& run;
 	Packets       packets {.run = run};
 	uint64_t      sent = 0, after = 0, guides = 0, resets = 0, follows = 0; // (frame generation begins anew at a number that is left out)
+	std::function<void(Adapters::CapturedFrame&)> change = {}; // of a frame of its TAA
 
 	static Run::GameRun& New(Way way) {
 		const std::string profile = std::string(KYTY_TITLE_PROFILES) + (way == Way::InPlace ? "/PPSA01341-01.007.000-d499226cdc4b.json" : "/PPSA38500-01.002.001-4a8b2d1dc72d.json");
@@ -1430,6 +1433,7 @@ struct AnyRoute {
 			auto s           = std::make_shared<Adapters::CapturedFrame>(TaaFrame());
 			s->packet        = 0x9000 + ++sent;
 			s->shader        = 7;
+			if (change) change(*s);
 			s->n.jitter[0]   = 0;
 			s->for_last_pass = run.choices.UpscalesAtLastPass();
 			CHECK(s->for_last_pass == (way == Way::LastPass));
@@ -1521,6 +1525,30 @@ PICTURE_TEST(RunGuidesBesideAWaitingUpscaler) {
 		}
 	}
 	g_pssr = false;
+}
+
+// A game whose motion image is of a kind that the programs do not take: no generator is ever made, so none says it. The player reads it all the same, and no word of it
+// for frames that have none, as in a menu.
+PICTURE_TEST(RunGuidesOfAnotherKind) {
+	using FrameGen::Why;
+	auto&      run   = AnyRoute::New(AnyRoute::Way::InPlace);
+	auto&      stage = run.guides.Stage();
+	AnyRoute   game {.way = AnyRoute::Way::InPlace, .run = run};
+	const auto why = [&] { return stage.Now().why == Why::Frames ? stage.Trouble() : std::string(); };
+	run.changes.Apply({.upscaler = UpscalerKind::Game});
+	run.changes.SetFrameGen(FrameGenMode::Fsr3);
+	CHECK(game.Until([&] { return stage.Runs(); }));
+	game.change = [](Adapters::CapturedFrame& s) { s.res[Adapters::kMotion].present = false; };
+	game.guides = 0;
+	(void)game.Until([&] { return !why().empty(); }, 4000);
+	CHECK(game.guides == 0 && why().empty() && stage.Runs());
+	game.change = [](Adapters::CapturedFrame& s) { s.res[Adapters::kMotion].t = Gpu::LinearTexture(0x4300000000ull, 2560, 1440, 65); }; // 32_32_FLOAT
+	CHECK(game.Until([&] { return !why().empty(); }));
+	CHECK(game.guides == 0 && stage.Runs() && Control::FrameGenShortfalls(stage.Now(), "FG", stage.Trouble()).waits->why == FrameGen::kGuidesNotUsable);
+	game.change = {}; // and it is over with the first frames that can be read
+	CHECK(game.Until([&] { return stage.Now().why == Why::None; }) && game.guides > 0);
+	run.changes.SetFrameGen(FrameGenMode::Off);
+	Leaves(run);
 }
 
 // Without the guard nobody looks for room, so a packet's upscaler that its server has refused for memory does not wait: neither the log nor the row says that it does.
