@@ -525,7 +525,8 @@ public:
 			refuses  = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_refuses"));
 			opened   = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_opened"));
 			fails_full = static_cast<std::atomic<bool>*>(dlsym(library, "pyrowave_stand_in_fails_full"));
-			CHECK(room != nullptr && takes_ms != nullptr && refuses != nullptr && opened != nullptr && fails_full != nullptr);
+			full_coders = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_full"));
+			CHECK(room != nullptr && takes_ms != nullptr && refuses != nullptr && opened != nullptr && fails_full != nullptr && full_coders != nullptr);
 			return;
 		}
 #define FIND(name)                                                                                                     \
@@ -562,6 +563,7 @@ public:
 	std::atomic<int>*      refuses  = nullptr; // LinkStandInCodec.cpp
 	std::atomic<int>*      opened   = nullptr;
 	std::atomic<bool>*     fails_full = nullptr;
+	std::atomic<int>*      full_coders = nullptr;
 	bool IsConnected() { return session.Status().link == KytyLink::LinkStep::Connected; }
 
 	KytyLink::PictureFacts facts; // of the last one
@@ -1584,6 +1586,9 @@ void InFullColour(Gpu& gpu) {
 		app.Connect();
 		CHECK(Within(6000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full; }));
 		CHECK(Within(3000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1; }) && app.Until([&] { return is(false); }));
+		// It could again from here on, and stays as it is. Only when the coder for 4:4:4 is gone: pictures that were drawn for it before the two agreed anew still go to it, and may come
+		// (feed.h: what was right before stays so, for what is on its way). The one in 4:2:0 above may be from before all that.
+		CHECK(Within(3000, [&] { return *app.full_coders == 0; }));
 		*app.fails_full = false;
 		CHECK(app.Next() && is(false) && app.IsConnected());
 	}
