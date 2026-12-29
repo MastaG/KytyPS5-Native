@@ -416,6 +416,25 @@ if(LINUX)
 	endif()
 endif()
 
+# The QSSR library as a file (picture/upscale/qssr/library.h): what is taken for a known build, and the copy that Kyty keeps. Made-up files only.
+if(LINUX)
+	add_executable(picture_qssr_library_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/PictureQssrLibraryTests.cpp"
+		"${KYTY_TESTS_DIR}/picture/main.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/qssr/library.cpp"
+		"${KYTY_SOURCE_DIR}/loader/selfImage.cpp"
+	)
+	target_include_directories(picture_qssr_library_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+	target_link_libraries(picture_qssr_library_tests PRIVATE common ZArchive::zarchive nlohmann_json::nlohmann_json Threads::Threads)
+	target_compile_definitions(picture_qssr_library_tests PRIVATE KYTY_QSSR_KNOWN_BUILDS="${CMAKE_CURRENT_SOURCE_DIR}/beta/qssr/known-builds.json")
+
+	if(BUILD_TESTING)
+		add_test(NAME picture_qssr_library COMMAND $<TARGET_FILE:picture_qssr_library_tests>)
+		add_dependencies(kyty_tests picture_qssr_library_tests)
+	endif()
+endif()
+
 # The rules of the picture path's source (src/graphics/picture/README.md), checked on the files themselves.
 add_executable(picture_rules_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PictureRulesTests.cpp")
 target_compile_definitions(picture_rules_tests PRIVATE

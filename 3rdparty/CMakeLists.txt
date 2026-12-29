@@ -167,7 +167,7 @@ add_library(zarchive STATIC
 	"${zarchive_source_SOURCE_DIR}/src/sha_256.c"
 )
 add_library(ZArchive::zarchive ALIAS zarchive)
-target_include_directories(zarchive SYSTEM PUBLIC "${zarchive_source_SOURCE_DIR}/include")
+target_include_directories(zarchive SYSTEM PUBLIC "${zarchive_source_SOURCE_DIR}/include" "${zarchive_source_SOURCE_DIR}/src") # src: sha_256.h
 target_include_directories(zarchive PRIVATE "${zstd_SOURCE_DIR}/lib")
 target_link_libraries(zarchive PRIVATE libzstd_static)
 if(KYTY_ZARCHIVE_LZ4)
