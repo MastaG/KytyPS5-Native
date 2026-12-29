@@ -8,4 +8,6 @@ one process.
 - `fg_bench <dump dir> <first n> <count> [--hdr 0|1] [--depth flags] [--loops n] [--out dir] [--same]`: on the BC-250, only with the box to itself
   (`kyty-queue`). `--depth`: 1 inverted, 2 to an infinite far plane, as the generator's log line says. `--same`: 32-bit on both sides, the noise.
 - `compare.py <dump dir> <out dir> [--png]`: how far the two sides' pictures differ, and the 32-bit one from the game's own.
+- `hud_paste.py <dump dir> <out dir>`, after `--same --bare-b`: FSR 3's own HUD (side a) against the HUD put on its picture without one (side b) by the formula
+  that `framegen/hud` uses: how many pixels differ, and by how much.
 - `make_dump.py <dir>`: a made-up dump, to check on any Vulkan device that it all runs.
