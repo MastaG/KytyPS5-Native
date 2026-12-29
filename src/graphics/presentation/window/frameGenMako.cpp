@@ -87,6 +87,7 @@ Driver::Between MakoDriver::Generate(Frame& real) {
 	SubmitInfo out_submit;
 	generator_->RecordOutput(output, Output(generated), &out_submit);
 	generated.image.state  = {vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite, vk::ImageLayout::eGeneral};
+	generated.WhenMade(scheduler); // (thrown away unshown as a real one, its copy can still be under way)
 	generated.present_tick = scheduler.Submit(out_submit);
 	generator_->Submitted(generated.present_tick);
 	return {.picture = &generated, .given = true};

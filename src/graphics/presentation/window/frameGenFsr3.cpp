@@ -101,6 +101,7 @@ Driver::Between Fsr3Driver::Generate(Frame& real) {
 	}
 	// (Submitted even when nothing was generated: the recorded transitions are the frames' tracked state.)
 	real.WhenMade(parts_.scheduler);
+	if (generated != nullptr) generated->WhenMade(parts_.scheduler); // (thrown away unshown as a real one, its copy can still be under way)
 	const uint64_t tick = parts_.scheduler.Submit();
 	Submitted(tick);
 	real.present_tick = std::max(real.present_tick, tick); // read by this submission

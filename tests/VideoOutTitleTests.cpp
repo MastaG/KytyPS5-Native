@@ -306,6 +306,8 @@ void ImageInfo::UpdateSize() {
 }
 void GuestGpu::Wake() {}
 GuestGpu& RenderContext::GetGpu() const { return *reinterpret_cast<GuestGpu*>(g_nothing); }
+int  g_graphics_asked = 0;
+void CommandScheduler::NeedGraphics() { g_graphics_asked++; }
 namespace FrameGen {
 bool   Enabled() { return g->framegen; }
 double g_held = 0;
@@ -1040,6 +1042,7 @@ void HeadsetFlips() {
 		Graphics::NativeGpu::g_copy_fails = "a test";
 		flip();
 		CHECK(Vr::g_black == 1 && Graphics::g_headset_frame == Graphics::HeadsetPicture::None);
+		CHECK(Graphics::g_graphics_asked == 1); // (black is drawn: not on a compute queue)
 		Graphics::NativeGpu::g_copy_fails = nullptr;
 		CHECK(g_driver->State().Close(port));
 		Vr::g_eye_size = {};

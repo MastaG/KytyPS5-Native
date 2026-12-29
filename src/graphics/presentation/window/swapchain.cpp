@@ -2125,8 +2125,11 @@ Presenter::Frame& Presenter::PrepareBlankFrame(uint32_t width, uint32_t height, 
 	frame->source_flags = 0;
 	frame->blank        = true;
 	frame->fg_boundary  = 0;
-	frame->made_tick    = producer != nullptr ? m_impl->renderer.GetCommandScheduler().CurrentTick() : 0;
-	frame->made_on_graphics = producer != nullptr && m_impl->renderer.GetCommandScheduler().RecordingFamily() == m_impl->window.graphic_ctx.queue_family;
+	if (producer != nullptr) {
+		auto& maker             = m_impl->renderer.GetCommandScheduler();
+		frame->made_tick        = maker.CurrentTick();
+		frame->made_on_graphics = maker.RecordingFamily() == m_impl->window.graphic_ctx.queue_family;
+	}
 	frame->Configure(m_impl->window.graphic_ctx, {width, height}, format);
 	vk::ClearColorValue clear {};
 	clear.float32[3] = opaque ? 1.0f : 0.0f;
@@ -2136,6 +2139,7 @@ Presenter::Frame& Presenter::PrepareBlankFrame(uint32_t width, uint32_t height, 
 	} else {
 		Common::LockGuard lock(m_impl->present_mutex);
 		auto& command = m_impl->present_scheduler.BeginCommand();
+		frame->WhenMade(m_impl->present_scheduler); // (thrown away unshown, its last copy can still be under way)
 		frame->Clear(command, clear);
 		frame->present_tick = m_impl->present_scheduler.Submit();
 	}
@@ -2541,6 +2545,10 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 			pass = panel->Draw(*swapchain.Overlay(), present_scheduler, swapchain.Extent(), swapchain.HdrActive());
 		}
 		if (pass) shown = panel->Newest(swapchain.Extent(), swapchain.HdrActive());
+		if (!shown && panel != nullptr) { // (after a menu, and in the first moment: drawn with the picture until there is a panel, so that it neither goes nor shows what was)
+			if (!pass) panel->Forget();
+			pass = false;
+		}
 	}
 	overlay_behind.store(pass && draw_system_overlay && panel->Behind(), std::memory_order_release);
 	auto&      command = present_scheduler.BeginCommand(!pass);

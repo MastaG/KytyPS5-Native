@@ -31,7 +31,7 @@ FramePool::FramePool(WindowContext& window, CommandScheduler& scheduler)
 // On the CPU, until the render context's scheduler has filled the frame (what is still being recorded is not waited for).
 static void WaitUntilMade(CommandScheduler& reader, const Presenter::Frame& frame) {
 	auto& maker = reader.Context().GetCommandScheduler();
-	if (maker.OwnQueue() && frame.made_tick < maker.CurrentTick()) maker.GetMasterSemaphore().Wait(frame.made_tick);
+	if ((reader.OwnQueue() || maker.OwnQueue()) && frame.made_tick < maker.CurrentTick()) maker.GetMasterSemaphore().Wait(frame.made_tick);
 }
 
 void Presenter::Frame::WhenMade(CommandScheduler& reader) const {

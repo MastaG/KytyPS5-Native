@@ -1168,6 +1168,7 @@ struct SystemOverlay::Impl {
 		// that the backend has not destroyed yet, a few frames). The backend's minimum (8) ran out at the fifth icon and
 		// its error check ends the process; 64 leaves room. (A descriptor is a few dozen bytes.)
 		info.DescriptorPoolSize           = 64;
+		backend_images                    = static_cast<int>(image_count);
 		info.MinImageCount                = image_count;
 		info.ImageCount                   = image_count;
 		info.UseDynamicRendering          = true;
@@ -1998,7 +1999,7 @@ struct SystemOverlay::Impl {
 	void BeforeTexturesGo(const ImDrawData& data) {
 		if (graphics.present_queue == nullptr || data.Textures == nullptr) return;
 		for (const ImTextureData* texture: *data.Textures) {
-			if (texture->Status == ImTextureStatus_WantDestroy && texture->UnusedFrames >= 2) { // (gone at three or more: the images of the display)
+			if (texture->Status == ImTextureStatus_WantDestroy && texture->UnusedFrames >= backend_images) { // (as the backend has it)
 				RequireVulkanSuccess(graphics.queue.waitIdle(), "wait for the overlay's panels");
 				return;
 			}
@@ -2318,6 +2319,7 @@ struct SystemOverlay::Impl {
 	ImGuiContext*                         panel_context      = nullptr; // EnsurePanelBackend
 	vk::Format                            panel_format       = vk::Format::eUndefined;
 	bool                                  vulkan_initialized = false;
+	int                                   backend_images     = 0; // what it was begun with
 	bool                                  shift              = false;
 	bool                                  symbol_mode        = false;
 	bool                                  focus_pending      = true;
