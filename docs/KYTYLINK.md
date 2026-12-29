@@ -9,9 +9,10 @@ title is in VR, with its sound and Kyty's menu. It is one of the ways a title ge
 
 ## Turning it on
 
-Decky plugin, its side panel: **KytyLink** on; it counts from the next start of a title. Whoever had the switch on before this version finds it off: it meant a link at this machine
+Decky plugin, its side panel: **KytyLink** on; it counts from the next start of a title. Without the plugin: `kytyps5-run.sh --kytylink on` and `off`, or the same with the AppImage. Whoever had the switch on before this version finds it off: it meant a link at this machine
 alone then, and now it opens a port in the home network. Off, the default, nothing of it is there: no port, no thread, no memory. On,
-and nobody there: three threads that sleep (one listens, one answers apps that look for this machine, one has the list of devices). The menu's Console tab says "Ready",
+and nobody there: four threads that sleep (one listens, one answers apps that look for this machine, one has the list of devices, one looks every two seconds for
+[the service](#the-service)). The menu's Console tab says "Ready",
 "Connected: ..." or "Not running" with the reason.
 
 Pictures are coded by PyroWave, which Kyty's build does not make: [VR.md, The library](VR.md#the-library).
@@ -65,6 +66,36 @@ After a lost connection each player has the controller back that it had. A heads
 
 Not carried: the brightness of a DualSense's player lights. While another window than Kyty's has the BC-250's keyboard, presses do nothing, as with a
 controller that is plugged in.
+
+## The service
+
+With it the app shows this machine's titles with their own pictures, also when none runs, and starts and closes them. It is a small program of its own, `kyty_emulator --link-service`, which
+the same switch brings: a unit of the user's, `kytylink.service`, made and removed by `kytyps5-link.py` beside Kyty. Its process is called `KytyLink`, so that nobody takes it for a title that runs. Who does what, and what the two and the app say to each other, is in the library's
+[SERVICE.md](https://git.positron.app/Etisare/KytyLink/src/branch/main/docs/SERVICE.md). Kyty's part is in `src/link_service/` and `src/graphics/presentation/link/atService.h`.
+
+**While the service is there it has the door**, is found, pairs devices and keeps their list. A title that starts finds it before it opens a door of its own, and gets each app from it; a title that runs already
+lets go of its door, and the app that is there notices nothing. When the service is gone the title goes on, and has its own door again after ten seconds. Without the service all is as in the rest of this page.
+The menu's row says "Not running" with "Service is gone" for these ten seconds, "Switched off", or "Service not ready" when another program has the port.
+
+**The titles** are those of `kytylink.d/titles.json`, which the plugin keeps up to date; without it `--kytylink on` is said again when there are others. **Their pictures** are `icon0.png`, `pic0.png` and `pic2.png` of `sce_sys`, from the folder, the archive or the app overlay. `pic2.png` counts as a logo
+when what is in it is one compact block, by the rule that the plugin has for Steam's pictures. They are made small by the processor, one at a time and never while a title runs; the copies are in `~/.cache/KytyPS5-Native/link-art`, 256 MB
+at most, and go when KytyLink is switched off. A PNG with more than 3840x2160 pixels, 32 MB or 8 bits for each colour counts as none.
+
+**A start** is what the player would do at the TV: the title's Steam entry when Steam is up, else the run script, with the title shown as without Steam. Either runs in a systemd unit of its own. It waits until the title before
+is put away and Steam is back, a minute and a half at most, and the screen that tells of a crash gives way to it. "On the screen" and "In the headset" count for that one start, whatever the title's VR setting says.
+
+**Closing** from another device: the TV says "Closing" with the device's name, and two seconds later the title ends as by the menu's Exit game. Nobody there has to agree. A title that does not
+answer can be ended from outside; then nothing is shown of it.
+
+**Who may**: every paired device, until "Can start games" is switched off for it in the plugin (`kytylink.d/watch-only`). Such a device still sees and plays, but Exit game and Restart game in Kyty's menu do nothing for its
+controllers, nor does the menu's page of linked devices open for them. The code of a new device is not
+in its picture: by it its owner could let in a second device, which may. Unpaired and paired again it has not got the right back.
+
+| File | What |
+| --- | --- |
+| `kytylink.d/title`, `kytylink.d/service.lock` | the socket where titles find the service, and the lock that makes it the only one |
+| `~/.local/share/KytyPS5-Native/.running-title`, `data/.ended-<title id>` | the run script's word on which title runs and how one ended (`src/link_service/titleRun.h`) |
+| `kytyps5-next-start`, `kytyps5-steam-back`, `kytyps5-stopped` in `$XDG_RUNTIME_DIR` | the same: what the next start is to be, that Steam is being brought back, and which title was ended from outside |
 
 ## On the performance overlay
 
@@ -126,6 +157,9 @@ all titles. If it cannot be saved the TV says "New devices, Cannot be saved", an
 it is a minute again. Its app says how long; the TV says nothing. All other devices can be paired meanwhile, and "New devices" can be changed at any time. A code is good for two minutes and
 one try; after a wrong one the app gets the next one.
 
+**After a hundred wrong codes in a row**, however long that took and from whichever devices, without a right one among them, New devices is set to "Blocked" by itself, and the TV or Steam says so, once. It stays until somebody allows them again,
+here or in the plugin, also when the machine was switched off meanwhile; and the count before that goes on in the same way. Paired devices notice nothing.
+
 **After twenty wrong codes in all**, from whichever devices, there is one new code a minute at most, until an hour has passed without a wrong one. So nobody can guess by having many
 addresses. An app that has to wait asks again by itself.
 
@@ -143,9 +177,10 @@ The **Decky plugin** has the same list with Unpair, New devices and Turn away: s
 changes the files itself. While one runs it asks Kyty.
 
 **The files** are in `~/.config/KytyPS5-Native/kytylink.d`, a folder that only you can read: `key`, by which paired devices know this machine (without it they all have to be paired
-again), `devices`, and `new-devices` with the word `allowed` or `blocked`. Without that file new devices are allowed; with anything else in it they are blocked, and the log
-says so. One program at a time writes them, the one that holds a lock on the folder (`flock`): the running Kyty, else the plugin for a moment. `control` is the
-socket at which Kyty answers the plugin (`link/control.h`), and only while a game runs. The code is never written to a file, a log or that socket.
+again), `devices`, `watch-only` (above), and `new-devices` with the word `allowed` or `blocked` and what Kyty has counted (`link/pairing.h`). Without that file new devices are allowed; with anything else in it they are blocked, and the log
+says so. One program at a time writes them, the one that holds a lock on the folder (`flock`): the service, else the running Kyty, else the plugin for a moment. `control` is the
+socket at which that one answers the plugin (`link/control.h`). The code is never written to a file or a log, and over that socket it goes only to who has said that he shows it (`watch`): the running title and
+the plugin, when the service has the devices.
 
 **Being found**: Kyty answers questions of the home network (multicast DNS, UDP port 5353) with this machine's name, the port and a mark of its key, in the networks where it listens
 and nowhere else. It works beside a program that does the same for the system. A router or a firewall may keep the question away; then the address has to be typed in the app.
@@ -173,6 +208,7 @@ kytylink --secret FILE --connect ADDRESS      # on the other device
 | `KYTY_KYTYLINK_COLOUR=0` | an app gets 4:2:0 also when its player wants full colour |
 | `KYTY_KYTYLINK_RATE=0` | the frame rate that an app wants (its screen's, or what is set there) is no limit for the title |
 | `KYTY_KYTYLINK_PADS=0` | the app's controllers, a headset's too, do nothing |
+| `KYTY_KYTYLINK_SERVICE=0` | the title does not look for the service |
 | `KYTY_KYTYLINK_PORT=<port>` | another port, 1024 to 65535; anything else and KytyLink does not run, "Wrong KYTY_KYTYLINK_PORT" |
 | `KYTY_KYTYLINK_AT=<address>` | test: listens there and nowhere else, for instance at `127.0.0.1`, and is not to be found |
 | `KYTY_KYTYLINK_TELLS_AT=<address:port>` | test: answers there, and nowhere else, those who look for this machine |
@@ -186,4 +222,4 @@ The library is taken from `3rdparty/kytylink`, which is not a submodule yet: `gi
 and Kyty is built without KytyLink, as with `-DKYTY_KYTYLINK=OFF`. It is otherwise the same. Then the plugin's switch is greyed ("Not in this Kyty"), and with `KYTY_KYTYLINK=1` the menu
 says "Not running", "Not in this build", and the log as well.
 `link_off_tests` are for such a build.
-`link_tests` need no GPU, and pair a device without one; `menu_headset_tests <folder>` draws the menu's pages and the code there; `virtual_pad_tests` and `headset_gamepad_tests` are about the controllers without the library; `link_host_tests` run on any Vulkan device, also one of software, with a stand-in for PyroWave, whose coder needs a graphics card.
+`link_tests` need no GPU, and pair a device without one; `link_service_tests` have a program in the place of the emulator, of Steam and of systemd, and the real run script; `menu_headset_tests <folder>` draws the menu's pages and the code there; `virtual_pad_tests` and `headset_gamepad_tests` are about the controllers without the library; `link_host_tests` run on any Vulkan device, also one of software, with a stand-in for PyroWave, whose coder needs a graphics card.

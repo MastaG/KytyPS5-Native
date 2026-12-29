@@ -14,6 +14,9 @@ struct LinkedDevice {
 	std::string name; // it chose that itself
 	bool        connected = false;
 	int         days      = -1; // so many midnights ago it was there; 0: today, below that: not known
+	bool        may_start = true; // start and close titles from there, and end the title in Kyty's menu. It plays all the same
+
+	bool operator==(const LinkedDevice&) const = default;
 };
 
 // The one that is connected first, then the others by name.
@@ -30,6 +33,9 @@ struct NewDevices {
 	std::string device;      // what the one that asked for it calls itself. A stranger can call himself anything
 	bool        secret  = false; // who has the secret file gets in, too
 	bool        unsaved = false; // a device that was unpaired is still in the file, which cannot be written now: it would be back with the next start
+	bool        guessed = false; // Blocked by itself, for there were too many wrong codes (KytyLink::HostPairing)
+
+	bool operator==(const NewDevices&) const = default;
 };
 [[nodiscard]] NewDevices GetNewDevices();
 // New devices may ask for a code, from now on and with every title, or not any more: then one that is on the TV goes. The file is written by another thread; when that

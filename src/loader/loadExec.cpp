@@ -5,6 +5,7 @@
 #include "graphics/native_gpu/nativeOnly.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/presentation/link/link.h"
+#include "graphics/presentation/link/settings.h"
 #include "libs/hdrCalibrationStore.h"
 #include "graphics/presentation/vrInput.h"
 #include "kernel/fileSystem.h"
@@ -74,14 +75,19 @@ int LoadExec(const char* path, const char* const argv[]) {
 	const std::string  app_screen       = std::string(Libs::SystemService::HdrCalibration::Store::AppVariable) + "=";
 	const std::string  app_values       = Libs::SystemService::HdrCalibration::Store::AppForNext(); // (before the app is let go)
 	std::string        app_screen_entry = app_screen + app_values;
+	std::string        goes_on_entry    = std::string(Libs::Link::GOES_ON) + "=1"; // (KytyLink's service hears by it that this is the same title still)
+	const std::string  goes_on          = goes_on_entry.substr(0, goes_on_entry.size() - 1);
 	std::vector<char*> environment;
 	for (char** variable = environ; variable != nullptr && *variable != nullptr; ++variable) {
 		if (!std::string_view(*variable).starts_with(relaunched) && !std::string_view(*variable).starts_with(unplugged) &&
-		    !std::string_view(*variable).starts_with(app_screen)) {
+		    !std::string_view(*variable).starts_with(app_screen) && !std::string_view(*variable).starts_with(goes_on)) {
 			environment.push_back(*variable);
 		}
 	}
 	environment.push_back(relaunched_entry.data());
+	if (Libs::Link::On()) {
+		environment.push_back(goes_on_entry.data());
+	}
 	if (Config::VrEnabled() && !Libs::Vr::HeadsetSwitchedOn()) {
 		environment.push_back(unplugged_entry.data());
 	}

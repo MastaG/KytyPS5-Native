@@ -1,6 +1,8 @@
 #include "graphics/presentation/link/host.h"
 
 #include "common/logging/log.h"
+#include "common/emulatorConfig.h"
+#include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/headsetShared.h"
 #include "graphics/presentation/link/homeAddress.h"
@@ -10,6 +12,8 @@
 #include "graphics/presentation/vrr.h"
 #include "libs/audioHeadphones.h"
 #include "libs/hdrCalibrationStore.h"
+#include "loader/systemContent.h"
+#include "protocol/text.h"
 #include "transport/sleeper.h"
 
 #include <algorithm>
@@ -42,6 +46,20 @@ const char* WhyHalf(KytyLink::HalfColour why) {
 	}
 }
 
+KytyLink::Attach TitleHere(bool goes_on) {
+	KytyLink::Attach title {.goes_on = goes_on};
+	std::string      id, name;
+	Loader::SystemContentParamSfoGetString("TITLE_ID", &id);
+	Loader::SystemContentParamSfoGetString("TITLE", &name);
+	id.copy(title.title.data(), title.title.size() - 1);
+	if (!KytyLink::IsTitleId(title.title)) { // (a program that somebody has made himself)
+		title.title = {};
+		std::string_view("UNKNOWN").copy(title.title.data(), title.title.size() - 1);
+	}
+	(void)KytyLink::PlainText({reinterpret_cast<const uint8_t*>(name.data()), name.size()}, title.name);
+	return title;
+}
+
 std::string AddressName(const KytyLink::Address& address) {
 	return KytyLink::AddressText(address).data();
 }
@@ -49,13 +67,18 @@ std::string AddressName(const KytyLink::Address& address) {
 } // namespace
 
 Host::Host(Graphics::GraphicContext& graphics, Settings settings)
-    : m_graphics(graphics), m_settings(std::move(settings)), m_pairing(m_settings), m_pictures(graphics, m_session, m_settings), m_watch(m_settings.at.empty() ? WatchHome() : -1) {
-	if (m_watch >= 0) {
-		m_pairing.AlsoWaitFor(m_watch, [this] { HomeNews(); });
-	} else if (m_settings.at.empty()) {
+    : m_graphics(graphics), m_settings(std::move(settings)),
+      m_at(m_settings, TitleHere(m_settings.goes_on), {.settle = [this](AtService::State) { return Settle(); }, .now = [this] { return GoesOn(); }, .leave = [] { Graphics::ExitGame(); }}),
+      m_pictures(graphics, m_session, m_settings), m_watch(m_settings.at.empty() ? WatchHome() : -1) {
+	if (m_watch < 0 && m_settings.at.empty()) {
 		Log::WriteToConsoleAndLog("KytyLink: another address of this machine is not noticed before the next title: the system does not say it\n");
 	}
-	Lack lack;
+	m_at.Begin();
+	if (IsAtService()) { // (its thread does the rest: Settle)
+		return;
+	}
+	Lack            lack;
+	std::lock_guard doors(m_door_mutex);
 	if (Listen(lack)) {
 		Say({});
 		return;
@@ -77,17 +100,15 @@ Host::~Host() {
 
 void Host::End(bool goes_on) {
 	VideoOut::Vrr::g_app_hz = 0;
-	bool listening = false;
 	{
 		std::lock_guard lock(m_mutex);
 		if (std::exchange(m_over, true)) {
 			return;
 		}
-		listening = m_listening;
 	}
 	m_wake.notify_all();
 	m_pictures.Wake();
-	if (listening) { // first of all, for the worker may have to wait for the GPU
+	if (std::lock_guard doors(m_door_mutex); std::exchange(m_begun, false)) { // first of all, for the worker may have to wait for the GPU
 		KytyLink::Close word {.reason = KytyLink::CloseReason::TitleEnded};
 		if (goes_on) { // (the protocol has no word for it. After this one an app tries again, as after a lost connection, but at once)
 			word.reason = KytyLink::CloseReason::Broken;
@@ -98,9 +119,12 @@ void Host::End(bool goes_on) {
 	if (m_worker.joinable()) { // (nobody begins another one now)
 		m_worker.join();
 	}
-	m_session.End(); // it may just have begun to listen
 	m_announcer.End();
-	m_pairing.End();
+	{
+		std::lock_guard doors(m_door_mutex);
+		DropPairing();
+	}
+	m_at.End({.why = goes_on ? KytyLink::RunEnd::Unknown : KytyLink::RunEnd::Quit, .goes_on = goes_on});
 	m_pictures.End();
 }
 
@@ -115,33 +139,56 @@ bool Host::Listen(Lack& lack) {
 		return false;
 	}
 	KytyLink::HostSettings settings;
-	settings.doors = m_settings.at.empty() ? HomeAddresses(m_settings.port) : OnlyAt(m_settings.at, m_settings.port);
-	if (!m_settings.at.empty() && settings.doors == decltype(settings.doors) {}) {
-		lack = {"Wrong KYTY_KYTYLINK_AT", "KYTY_KYTYLINK_AT=" + m_settings.at + ": no address", true};
-		return false;
-	}
-	if (settings.doors[0].family == KytyLink::Family::None && settings.doors[1].family == KytyLink::Family::None) {
-		lack = {"No home network", "this machine has no address in a home network"};
-		return false;
-	}
 	(void)gethostname(settings.name.data(), settings.name.size() - 1);
-	if (!m_pairing.Begin(settings.name.data(), lack.log)) {
-		lack.menu = "Files unusable";
-		return false;
-	}
-	if (!ReadSecret(m_settings, settings.secret, lack.log)) {
+	settings.service      = &m_at.Library();
+	settings.tell         = Told;
+	settings.tell_context = this;
+	const bool at_service = IsAtService();
+	if (std::string none; !ReadSecret(m_settings, settings.secret, at_service ? none : lack.log) && !at_service) {
 		lack.menu = "Secret file unusable";
 		return false;
 	}
-	settings.pairing      = &m_pairing.Library();
-	settings.tell         = Told;
-	settings.tell_context = this;
+	std::shared_ptr<Pairing> pairing;
+	if (!at_service) {
+		settings.doors = m_settings.at.empty() ? HomeAddresses(m_settings.port) : OnlyAt(m_settings.at, m_settings.port);
+		if (!m_settings.at.empty() && settings.doors == decltype(settings.doors) {}) {
+			lack = {"Wrong KYTY_KYTYLINK_AT", "KYTY_KYTYLINK_AT=" + m_settings.at + ": no address", true};
+			return false;
+		}
+		if (settings.doors[0].family == KytyLink::Family::None && settings.doors[1].family == KytyLink::Family::None) {
+			lack = {"No home network", "this machine has no address in a home network"};
+			return false;
+		}
+		if (pairing = Own(); pairing == nullptr) {
+			pairing = std::make_shared<Pairing>(m_settings);
+			if (m_watch >= 0) {
+				pairing->AlsoWaitFor(m_watch, [this] { HomeNews(); });
+			}
+			if (!pairing->Begin(settings.name.data(), lack.log)) {
+				lack.menu = "Files unusable";
+				return false;
+			}
+			{
+				std::lock_guard lock(m_mutex);
+				pairing->BySecret(m_by_secret);
+			}
+			std::lock_guard lock(m_pairing_mutex);
+			m_pairing = pairing;
+		}
+		settings.pairing = &pairing->Library();
+	}
 	KytyLink::Error error;
-	if (!m_session.Begin(settings, m_pictures.Offer(), error)) {
+	if (!(m_begun ? m_session.Listen(settings.doors, settings.pairing, error) : m_session.Begin(settings, m_pictures.Offer(), error))) {
 		lack = {fmt::format("Port {}", m_settings.port), error.Text()};
 		return false;
 	}
-	SayWhere(settings.name.data());
+	m_begun = true;
+	if (at_service) {
+		m_announcer.End();
+		DropPairing();
+	} else {
+		SayWhere(settings.name.data());
+	}
 	std::lock_guard lock(m_mutex);
 	m_listening = true;
 	m_doors     = settings.doors;
@@ -149,11 +196,60 @@ bool Host::Listen(Lack& lack) {
 	return true;
 }
 
+// The app that is there stays: only the doors are others.
+bool Host::Settle() {
+	std::lock_guard doors(m_door_mutex);
+	{
+		std::lock_guard lock(m_mutex);
+		if (m_over) {
+			return true;
+		}
+	}
+	if (IsAtService() && Own() == nullptr && m_begun) {
+		return true; // (it has none already. It was gone for a moment)
+	}
+	m_announcer.End();
+	Lack       lack;
+	const bool listens = Listen(lack);
+	if (!listens) {
+		std::lock_guard lock(m_mutex);
+		m_listening = false;
+	}
+	Say(lack);
+	return listens || lack.lasts;
+}
+
+void Host::DropPairing() {
+	std::shared_ptr<Pairing> gone;
+	{
+		std::lock_guard lock(m_pairing_mutex);
+		gone.swap(m_pairing);
+	}
+	if (gone != nullptr) {
+		gone->End();
+	}
+}
+
+std::shared_ptr<Pairing> Host::Own() const {
+	std::lock_guard lock(m_pairing_mutex);
+	return m_pairing;
+}
+
+KytyLink::TitleNow Host::GoesOn() {
+	static const bool asked = [] { // (the run script's: this start is for a headset)
+		const char* on = std::getenv("KYTYPS5_PLAY_ON");
+		return on != nullptr && std::string_view(on) == "headset";
+	}();
+	const bool      headset = Config::VrEnabled() && (asked || !Vr::HeadsetName().empty());
+	std::lock_guard lock(m_mutex);
+	return {.step = Vr::g_title_draws ? KytyLink::RunStep::Running : KytyLink::RunStep::Loading, .takes_app = m_listening && !m_over, .headset = headset};
+}
+
 void Host::HomeNews() {
 	TakeHomeNews(m_watch);
 	std::unique_lock lock(m_mutex);
 	const auto       doors = m_doors;
-	if (!m_listening) { // (then the worker looks anyway)
+	if (!m_listening || IsAtService()) { // (then the worker looks anyway, or it is not ours to know)
 		return;
 	}
 	lock.unlock();
@@ -168,8 +264,13 @@ void Host::HomeNews() {
 }
 
 void Host::ListenAnew() {
+	std::lock_guard door(m_door_mutex);
 	{
 		std::unique_lock lock(m_mutex);
+		if (m_listening && IsAtService()) {
+			m_moved = false;
+			return;
+		}
 		if (m_over || m_connection != 0) { // (whoever is connected stays: his address may be the one that is still there, and else he is lost soon)
 			return;
 		}
@@ -185,12 +286,13 @@ void Host::ListenAnew() {
 				m_moved = true;
 				return;
 			}
-			m_listening = false; // from here on End leaves the session to this thread
+			m_listening = false;
 			lock.unlock();
 			Log::WriteToConsoleAndLog("KytyLink: this machine has other addresses in the home network now\n");
 			KytyLink::Close word {.reason = KytyLink::CloseReason::Broken}; // for one that has come just now: it tries again
 			std::string_view("Another address").copy(word.text.data(), word.text.size() - 1);
 			m_session.End(word);
+			m_begun = false;
 			m_announcer.End();
 		}
 	}
@@ -200,7 +302,7 @@ void Host::ListenAnew() {
 }
 
 void Host::SayWhere(const char* name) {
-	KytyLink::AnnouncerSettings settings {.key = m_pairing.Library().Shown(), .doors = {m_session.Door(0), m_session.Door(1)}};
+	KytyLink::AnnouncerSettings settings {.key = Own()->Library().Shown(), .doors = {m_session.Door(0), m_session.Door(1)}};
 	KytyLink::Error             error;
 	std::string_view(name).copy(settings.name.data(), settings.name.size() - 1);
 	settings.port = settings.doors[settings.doors[0].family != KytyLink::Family::None ? 0 : 1].port; // (it is the same)
@@ -237,7 +339,7 @@ void Host::Say(const Lack& lack) {
 			at += (at.empty() ? "" : " and ") + AddressName(door);
 		}
 	}
-	Log::WriteToConsoleAndLog(fmt::format("KytyLink: ready at {}\n", at));
+	Log::WriteToConsoleAndLog(at.empty() ? std::string("KytyLink: ready at the service\n") : fmt::format("KytyLink: ready at {}\n", at));
 }
 
 Vr::LinkStatus Host::Status() {
@@ -246,7 +348,20 @@ Vr::LinkStatus Host::Status() {
 	if (!m_lack.log.empty()) {
 		return {Kind::NotRunning, m_lack.menu};
 	}
-	return m_connection != 0 ? Vr::LinkStatus {Kind::Connected, m_app} : Vr::LinkStatus {Kind::Ready, {}};
+	if (m_connection != 0) {
+		return {Kind::Connected, m_app};
+	}
+	switch (m_at.Now()) {
+		case AtService::State::Alone: break;
+		case AtService::State::Attached:
+			if (!m_at.HasDoor()) {
+				return {Kind::NotRunning, "Service not ready"};
+			}
+			break;
+		case AtService::State::Waits: return {Kind::NotRunning, "Service is gone"};
+		case AtService::State::Off: return {Kind::NotRunning, "Switched off"};
+	}
+	return {Kind::Ready, {}};
 }
 
 std::optional<Figures> Host::Seen() {
@@ -306,7 +421,10 @@ void Host::AppNews() {
 		std::lock_guard lock(m_mutex);
 		m_connection = status.connection;
 		m_app        = Vr::LinkAppName(status.app.name.data());
-		m_pairing.BySecret(m_connection == 0 || status.device ? "" : m_app.empty() ? "No name" : m_app);
+		m_by_secret  = m_connection == 0 || status.device ? "" : m_app.empty() ? "No name" : m_app;
+		if (const auto pairing = Own()) {
+			pairing->BySecret(m_by_secret);
+		}
 		if (m_connection != 0 && !m_over) {
 			BeginWork();
 		}
@@ -468,8 +586,58 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	}
 }
 
+// ---- The menu's
+
+std::vector<LinkedDevice> Host::Linked() const {
+	if (const auto pairing = Own()) {
+		return pairing->List();
+	}
+	auto            list = m_at.List();
+	std::lock_guard lock(m_mutex);
+	if (!m_by_secret.empty()) {
+		list.insert(list.begin(), {.id = {}, .name = m_by_secret, .connected = true, .days = 0});
+	}
+	return list;
+}
+
+void Host::Unpair(const std::string& id) {
+	if (const auto pairing = Own()) {
+		pairing->UnpairSoon(id);
+	} else {
+		m_at.UnpairSoon(id);
+	}
+}
+
+void Host::LetAsk(bool on) {
+	if (const auto pairing = Own()) {
+		pairing->LetAskSoon(on);
+	} else {
+		m_at.LetAskSoon(on);
+	}
+}
+
+void Host::TurnAway() {
+	if (const auto pairing = Own()) {
+		pairing->TurnAway();
+	} else {
+		m_at.TurnAway();
+	}
+}
+
+bool Host::AppMayLeave() {
+	const auto device = m_session.Status().device;
+	if (!device) { // it knows the secret, or is just gone
+		return true;
+	}
+	if (const auto pairing = Own()) {
+		return pairing->MayStart(*device);
+	}
+	return m_at.MayStart(KytyLink::TextOf(*device).data());
+}
+
 NewDevices Host::New() const {
-	auto            now = m_pairing.New();
+	const auto      pairing = Own();
+	auto            now     = pairing != nullptr ? pairing->New() : m_at.New();
 	std::lock_guard lock(m_mutex);
 	now.secret = m_secret;
 	return now;

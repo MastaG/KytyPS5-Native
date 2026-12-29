@@ -59,6 +59,8 @@ public:
 		int  battery       = -1;    // percent, -1: not known
 	};
 	[[nodiscard]] virtual Facts Now() const { return {}; }
+	// Whether it may end or restart the title in Kyty's menu, and say there which devices get in. Its player may be one who was only let in to play. Window thread.
+	[[nodiscard]] virtual bool MayLeave() const { return true; }
 	enum class Port { Vibration, Speaker };
 	// A piece of what a title plays on it: left and right by turns, with all strengths in it. False: it cannot. `source`: which of the title's ports it is
 	// from, only to tell them apart (libs/padMix.h).

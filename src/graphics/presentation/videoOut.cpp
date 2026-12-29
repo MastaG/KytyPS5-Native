@@ -31,6 +31,7 @@
 #include "graphics/presentation/vblankStamp.h"
 #include "graphics/presentation/headsetPanels.h"
 #include "graphics/presentation/link/link.h"
+#include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/headset.h"
 #include "graphics/presentation/heldFlips.h"
 #include "graphics/presentation/vrr.h"
@@ -2860,6 +2861,7 @@ bool FlipQueue::FlipGroup(bool vrr, double now, const VideoOutConfig* except, co
 		}
 		if (requests[0].cfg->bus == 0) {
 			Graphics::PerformanceOverlayRecordFlip(m_width, m_height);
+			Vr::g_title_draws.store(true, std::memory_order_relaxed);
 		}
 	}
 
@@ -3297,6 +3299,7 @@ void FlipQueue::OnDirectComplete(uint64_t token, uint64_t msc, uint64_t ust_us, 
 	}
 	if (main) {
 		Graphics::PerformanceOverlayRecordFlip(width, height);
+		Vr::g_title_draws.store(true, std::memory_order_relaxed);
 	}
 	Graphics::NativeGpu::ShadowOnDirectFlip();
 	if (mode == Graphics::DirectCompleteMode::Flip) {

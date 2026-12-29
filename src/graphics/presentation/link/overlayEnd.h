@@ -2,6 +2,7 @@
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_OVERLAYEND_H_
 
 #include "graphics/presentation/headsetOverlay.h"
+#include "graphics/presentation/linkStatus.h"
 #include "session/hostSession.h"
 
 #include <atomic>
@@ -22,6 +23,11 @@ public:
 	void Forget() override { m_sent = {}; }
 	[[nodiscard]] bool     InRoom() const override { return m_room; }
 	[[nodiscard]] uint32_t MostWidth() const override { return m_room ? Vr::MOST_OVERLAY_WIDTH : 2560; } // (a window can show more; its memory is there only while something is open)
+	// Not one whose device may not start and close titles: whoever has it could let in another device of his by the code, and that one may.
+	[[nodiscard]] bool SeesCodes() const override {
+		const auto may = Vr::g_app_may_leave.load();
+		return may == nullptr || may();
+	}
 
 private:
 	KytyLink::OverlayTaken Set(const KytyLink::OverlayPicture& picture);

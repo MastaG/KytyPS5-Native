@@ -24,12 +24,15 @@
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/headsetShared.h"
 #include "graphics/presentation/link/coder.h"
+#include "graphics/presentation/link/control.h"
 #include "graphics/presentation/link/host.h"
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/linkedDevices.h"
+#include "graphics/presentation/link/pairing.h"
 #include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/settings.h"
 #include "graphics/presentation/linkFigures.h"
+#include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
@@ -46,6 +49,8 @@
 #include "session/appPairing.h"
 #include "session/appSession.h"
 #include "session/finder.h"
+#include "session/line.h"
+#include "session/linkService.h"
 #include "session/marksFile.h"
 #include "transport/sleeper.h"
 
@@ -544,6 +549,7 @@ public:
 	KytyLink::PictureFacts facts; // of the last one
 	std::vector<uint16_t>  tables;
 	int                    pictures = 0, holes = 0;
+	uint32_t               missing = 0; // pieces, of the last one
 	size_t                 bytes = 0, packets = 0;
 
 	// The next picture, unpacked. False: none came within that time.
@@ -555,7 +561,8 @@ public:
 				continue;
 			}
 			pictures++;
-			holes += p->missing != 0;
+			missing = p->missing;
+			holes += missing != 0;
 			facts   = p->facts;
 			bytes   = 0;
 			packets = p->packets.size();
@@ -783,16 +790,16 @@ void InHdr(Gpu& gpu) {
 		return is;
 	};
 	const auto until = [&](const std::function<bool()>& is) {
-		return app.Until([&] {
-			CHECK(right());
-			return is();
+		return app.Until([&] { // (where pieces are missing the stand-in keeps the picture before, whose colours are others)
+			CHECK(app.missing != 0 || right());
+			return app.missing == 0 && is();
 		});
 	};
 	CHECK(until([&] { return FourInPq(app); }));
 	CHECK(app.facts.flat_width == 1280 && app.facts.flat_height == 720 && app.session.Status().agreed.colour == KytyLink::Colour::Hdr10);
 	CHECK(app.session.Status().agreed.picture_bytes == 1280 * 720 / 8 * 5 / 4);
 	for (int i = 0; i < 30; i++) {
-		CHECK(app.Next() && FourInPq(app));
+		CHECK(app.Next() && (app.missing != 0 || FourInPq(app)));
 	}
 	title.over = true; // half of white over it: SDR's white has 250 nits, as on an HDR TV
 	CHECK(app.Until([&] { return Near(app.At(3), Grey(0.5 * PqOf(250) + 0.5 * 0.3), 0.004f) && Near(app.At(0), Grey(0.5), 0.003f); }));
@@ -1026,23 +1033,27 @@ void NeverWorks(Gpu& gpu) {
 	using Kind       = Vr::LinkStatus::Kind;
 	const int alone  = SettledThreads();
 	auto      broken = Link::Asked();
+	broken.service   = false; // (else a thread looks for one)
 	broken.wrong     = "KYTY_KYTYLINK_PORT=80x: no port from 1024 to 65535";
 	{
 		Link::Host host(gpu.graphics, broken);
 		CHECK(host.Status().kind == Kind::NotRunning && host.Status().text == "Wrong KYTY_KYTYLINK_PORT" && Threads() == alone);
 	}
-	broken    = Link::Asked();
-	broken.at = "home";
+	broken         = Link::Asked();
+	broken.service = false;
+	broken.at      = "home";
 	{
 		Link::Host host(gpu.graphics, broken);
 		CHECK(host.Status().kind == Kind::NotRunning && host.Status().text == "Wrong KYTY_KYTYLINK_AT" && Threads() == alone);
 	}
+	broken            = Link::Asked();
+	broken.service    = false;
 	namespace fs      = std::filesystem;
 	const auto beside = fs::read_symlink("/proc/self/exe").parent_path() / "libpyrowave-shared.so.1", away = beside.parent_path() / "away";
 	std::string why;
 	fs::rename(beside, away);
 	if (!Link::Coder::IsThere(why)) { // (else the system has one)
-		Link::Host host(gpu.graphics, Link::Asked());
+		Link::Host host(gpu.graphics, broken);
 		CHECK(host.Status().kind == Kind::NotRunning && host.Status().text == "No PyroWave" && Threads() == alone);
 	}
 	fs::rename(away, beside);
@@ -1052,9 +1063,9 @@ void Flat(Gpu& gpu) {
 	const int alone = SettledThreads();
 	Link::Start(gpu.graphics);
 	CHECK(Link::Status().kind == Vr::LinkStatus::Kind::Ready);
-	if (const int more = SettledThreads() - alone; more != 3) { // one listens, one says where, one has the devices
+	if (const int more = SettledThreads() - alone; more != 4) { // one listens, one says where, one has the devices, one looks for the service
 		std::printf("%d threads more while nobody is there\n", more);
-		CHECK(!"three");
+		CHECK(!"four");
 	}
 	Title title(gpu);
 	title.Begin();
@@ -1288,6 +1299,16 @@ void ByACode(Gpu& gpu) {
 	Link::Start(gpu.graphics);
 	connect();
 	CHECK(app.Until([&] { return FourColours(app); }) && Link::LinkedDevices()[0].connected);
+	// When it may not start and close titles it has no say in who gets in: it does not see the code of a new one either.
+	for (const bool may: {false, true}) {
+		CHECK(Link::Overlay()->End().SeesCodes() == !may);
+		const auto  said = "starts " + list[0].id + (may ? " allowed" : " blocked");
+		std::string answer(4096, '\0');
+		const int   asks_it = Link::Control::Call(Link::Asked().folder);
+		CHECK(asks_it >= 0 && send(asks_it, said.data(), said.size(), 0) > 0 && recv(asks_it, answer.data(), answer.size(), 0) > 0);
+		(void)close(asks_it);
+		CHECK(Link::Overlay()->End().SeesCodes() == may);
+	}
 	Link::Unpair(list[0].id);
 	CHECK(Link::LinkedDevices().empty()); // (at once)
 	CHECK(Within(3000, [&] { return app.session.Status().problem == KytyLink::Problem::Unpaired; }));
@@ -1320,6 +1341,145 @@ void ByACode(Gpu& gpu) {
 	title.End();
 	asks.Stop();
 	CHECK(Within(5000, [&] { return Threads() <= alone + 3; })); // (the app's own wait for its end)
+}
+
+// KytyLink's service, in this program: the door is there, and what an app wants of the library.
+class Service final: public KytyLink::TitlesHere {
+public:
+	KytyLink::LinkService service;
+	Link::Pairing         pairing {Link::Asked(), Link::Pairing::For::Service};
+
+	uint64_t Revision() override { return 1; }
+	bool     Titles(std::vector<KytyLink::TitleFacts>& titles) override {
+        titles.clear();
+        return true;
+	}
+	KytyLink::ArtLack    Art(const KytyLink::TitleId&, KytyLink::ArtKind, KytyLink::ArtSize, bool, bool, ArtCopy&) override { return KytyLink::ArtLack::NoArt; }
+	KytyLink::RunAnswer  Start(const KytyLink::TitleId&, KytyLink::PlayOn, const KytyLink::TitleId&, KytyLink::LibraryText&) override { return KytyLink::RunAnswer::Failed; }
+	std::optional<Ended> HasEnded(const KytyLink::TitleId&) override { return Ended {}; }
+	void                 EndFromOutside(const KytyLink::TitleId&, int) override {}
+	bool                 MayStart(const KytyLink::PublicKey& device) override { return pairing.MayStart(device); }
+	void                 Log(const char*) override {}
+
+	// In the order of the real one (link_service/service.cpp).
+	void Begin() {
+		KytyLink::ServiceSettings settings {.titles = this, .socket = std::filesystem::path(Link::Asked().folder) / "title"};
+		std::string               why;
+		KytyLink::Error           error;
+		CHECK(Link::ReadSecret(Link::Asked(), settings.secret, why) && service.Begin(settings, error));
+		CHECK(Within(6000, [&] { // as soon as the title has let go of them
+			return pairing.Begin("Kyty", why) && service.Listen({KytyLink::Address::Loopback(KytyLink::Family::V4, Link::Asked().port), {}}, &pairing.Library(), error);
+		}));
+	}
+	void End(bool off) {
+		service.End(off);
+		pairing.End();
+	}
+};
+
+// Closes the title over the library, as a device in another room does.
+void CloseFromAfar(uint32_t run) {
+	App                                          any;
+	KytyLink::Line                               line;
+	KytyLink::Error                              error;
+	KytyLink::TcpSocket                          socket;
+	std::array<uint8_t, KytyLink::MAX_CONTROL>   out {};
+	const auto                                   say = [&](size_t size) { return line.Say(std::span<const uint8_t>(out).first(size)); };
+	CHECK(socket.Connect(KytyLink::Address::Loopback(KytyLink::Family::V4, Link::Asked().port), NowUs() + 2000000, error) && line.Begin(std::move(socket), KytyLink::Introduction {any.secret}, NowUs() + 2000000, error));
+	CHECK(say(KytyLink::WriteEnter({.instance = {7}}, out)) && say(KytyLink::WriteCloseAsk({.number = 1, .run = run}, out)));
+	KytyLink::RunReply reply;
+	CHECK(Within(5000, [&] {
+		std::span<const uint8_t> message;
+		return line.Hear(NowUs() + 50000, message) == KytyLink::Line::Got::Message && KytyLink::ReadRunReply(message, reply);
+	}));
+	CHECK(reply.what == KytyLink::RunAnswer::Accepted);
+	line.Finish({});
+}
+
+// The service comes, goes, comes back and is switched off, while an app sees the title and without one.
+void AtTheService(Gpu& gpu) {
+	using Kind      = Vr::LinkStatus::Kind;
+	using May       = Link::NewDevices::May;
+	const int alone = SettledThreads();
+	App       app;
+	Title     title(gpu);
+	Link::Start(gpu.graphics);
+	title.Begin();
+	app.Connect(); // by the title's own door
+	CHECK(app.Until([&] { return FourColours(app); }));
+	{
+		Service service;
+		service.Begin(); // the title has let go of the port and the files, and the app sees nothing of it
+		CHECK(app.Until([&] { return service.service.Status().now.takes_app && FourColours(app); }) && app.IsConnected() && Link::Status().kind == Kind::Connected);
+		CHECK(app.session.Status().connection == 1);
+		CHECK(Within(3000, [&] { return Link::LinkedDevices().size() == 1 && Link::LinkedDevices()[0].name == "Test app" && Link::GetNewDevices().may == May::Allowed; }));
+		app.session.Disconnect();
+		CHECK(Within(5000, [] { return Link::Status().kind == Kind::Ready; }));
+		app.Connect(); // by the service's: handed on
+		CHECK(app.Until([&] { return FourColours(app); }) && Link::Status().kind == Kind::Connected);
+		Link::LetAsk(false);
+		CHECK(Within(2000, [&] { return service.pairing.New().may == May::Blocked && Link::GetNewDevices().may == May::Blocked; }));
+		Link::LetAsk(true);
+		CHECK(Within(2000, [&] { return service.pairing.New().may == May::Allowed; }));
+
+		service.End(false); // gone for a moment: the pictures go on
+		CHECK(Within(3000, [] { return Link::GetNewDevices().may == May::Allowed; }));
+		uint64_t frames = 0;
+		for (const auto end = NowUs() + 2000000; NowUs() < end;) {
+			CHECK(app.Next());
+			frames++;
+		}
+		CHECK(frames > 20);
+		service.Begin();
+		CHECK(app.Until([&] { return service.service.Status().now.takes_app; }) && app.IsConnected());
+		service.End(false);
+	}
+	// It does not come back: after ten seconds the title has its own door again, and the app is still there.
+	CHECK(app.Until([&] {
+		const int there = Link::Control::Call(Link::Asked().folder); // whoever has the files answers there
+		(void)close(there);
+		return there >= 0;
+	}, 15000));
+	CHECK(app.IsConnected() && FourColours(app));
+	app.session.Disconnect();
+	CHECK(Within(5000, [] { return Link::Status().kind == Kind::Ready; }));
+	app.Connect();
+	CHECK(app.Until([&] { return FourColours(app); }));
+	app.session.Disconnect();
+
+	// Closed from afar: the TV says so, and then the title gets what the menu's Exit game gives it.
+	Service service;
+	service.Begin();
+	CHECK(Within(5000, [&] { return service.service.Status().now.takes_app; }) && service.service.Status().now.step == KytyLink::RunStep::Loading);
+	Vr::g_title_draws = true;
+	CHECK(Within(3000, [&] { return service.service.Status().now.step == KytyLink::RunStep::Running; }));
+	CHECK(SDL_InitSubSystem(SDL_INIT_EVENTS));
+	const auto quits = [] {
+		bool quit = false;
+		for (SDL_Event e; SDL_PollEvent(&e);) {
+			quit = quit || e.type == SDL_EVENT_QUIT;
+		}
+		return quit;
+	};
+	(void)quits();
+	const auto asked = NowUs();
+	CloseFromAfar(service.service.Status().now.run);
+	CHECK(Within(1000, [&] { return service.service.Status().now.step == KytyLink::RunStep::Closing; }) && Within(1000, [] { return GetSystemOverlayVisualState().active; }));
+	CHECK(Within(4000, quits) && NowUs() - asked > 1500000);
+	Link::Stop();
+	CHECK(Within(3000, [&] { return service.service.Status().now.step == KytyLink::RunStep::Nothing; }) && service.service.Status().now.last->why == KytyLink::RunEnd::Asked);
+	Vr::g_title_draws = false;
+
+	// Switched off while an app is there.
+	Link::Start(gpu.graphics);
+	app.Connect();
+	CHECK(app.Until([&] { return FourColours(app); }));
+	service.End(true);
+	CHECK(Within(3000, [&] { return !app.IsConnected(); }) && Within(3000, [] { return Link::Status().kind == Kind::NotRunning && Link::Status().text == "Switched off"; }));
+	Link::Stop();
+	title.End();
+	SDL_QuitSubSystem(SDL_INIT_EVENTS);
+	CHECK(Within(5000, [&] { return Threads() <= alone + 3; }));
 }
 
 // There is no memory for the pictures that an app wants, much smaller ones than the title's: it gets still smaller ones, or it goes.
@@ -1611,12 +1771,14 @@ void InTheHeadset(Gpu& gpu) {
 }
 
 // The window's part (window/window.cpp): SDL's events, first to Kyty's menu.
+int  g_quits = 0; // so often was the title to end
 void Pump() {
 	for (SDL_Event e; SDL_PollEvent(&e);) {
 		if (ProcessGameMenuInput(e)) {
 			continue;
 		}
 		switch (e.type) {
+			case SDL_EVENT_QUIT: g_quits++; break;
 			case SDL_EVENT_GAMEPAD_ADDED:
 				if (SDL_OpenGamepad(e.gdevice.which) != nullptr) {
 					Controller::Connect(static_cast<int>(e.gdevice.which));
@@ -1807,6 +1969,46 @@ void ThePads(Gpu& gpu) {
 	});
 	look(100);
 	CHECK(!GameMenuOpen() && leaked == 0);
+	first.Set(PadButton::East, false);
+	first.Set(PadButton::Down, false);
+	first.Set(PadButton::LeftShoulder, false);
+	second.Set(PadButton::West, false);
+	pads.State(0, first);
+	pads.State(1, second);
+	look(100);
+	// Exit game, by the pad of a device that may not start and close titles: nothing. By the keyboard: yes.
+	const auto press = [&](PadButton button) {
+		for (const bool down: {true, false}) {
+			first.Set(button, down);
+			pads.State(0, first);
+			look(80);
+		}
+	};
+	const auto type = [](SDL_Keycode which) {
+		SDL_Event e {};
+		e.type    = SDL_EVENT_KEY_DOWN;
+		e.key.key = which;
+		return ProcessGameMenuInput(e);
+	};
+	const auto usual = Vr::g_app_may_leave.load();
+	CHECK(usual != nullptr && usual()); // (this app knows the secret)
+	for (const bool may: {false, true}) {
+		Vr::g_app_may_leave = may ? +[] { return true; } : +[] { return false; };
+		press(PadButton::Guide);
+		CHECK(GameMenuOpen());
+		press(PadButton::Up);    // the last row
+		press(PadButton::South); // asks
+		press(PadButton::South); // yes
+		CHECK(g_quits == (may ? 1 : 0) && GameMenuOpen() == !may);
+		if (!may) { // somebody at the TV has opened the question: that pad cannot answer it either
+			CHECK(type(SDLK_RETURN));
+			press(PadButton::South);
+			CHECK(g_quits == 0 && GameMenuOpen() && type(SDLK_RETURN) && !GameMenuOpen());
+			look(50);
+			CHECK(std::exchange(g_quits, 0) == 1);
+		}
+	}
+	Vr::g_app_may_leave = usual;
 	// The app goes, and its pads with it.
 	app.session.Disconnect();
 	CHECK(until([&] { return Controller::PadList(nullptr, 0) == 0 && !Pad(1).connected; }) && Controller::FarPads::g_pads.empty());
@@ -2259,6 +2461,7 @@ int main(int argc, char** argv) {
 	AsItIsSeen(gpu);
 	MadeOnes(gpu);
 	ByACode(gpu);
+	AtTheService(gpu);
 	InFullColour(gpu);
 	NoRoom(gpu);
 	TakesNone(gpu);
