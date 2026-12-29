@@ -592,6 +592,18 @@ void WithoutSteam() {
 	(void)kill(bystander, SIGKILL);
 	(void)waitpid(bystander, nullptr, 0);
 
+	// Its unit is stopped, by a test's runner or by hand: no crash, and known by the script's word.
+	const auto stop = [] { return RunProgram({"systemctl", "--user", "stop", "kytyps5-MADE00001"}, 2000) == 0; };
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(5000, [&] { return Count(m.Said(), "\nemulator") == 6 && m.Runs() && m.ScriptIs("runs"); }) && stop());
+	how = EndedSoon(run, "MADE00001");
+	CHECK(how && how->why == RunEnd::Stopped && Within(5000, [&] { return m.IsEmpty(); }));
+	// While the end screen is there: it has crashed all the same.
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(5000, [&] { return Count(m.Said(), "\nemulator") == 7 && m.Runs(); }));
+	Put(m.at / "ends", "139");
+	CHECK(Within(10000, [&] { return m.ScriptIs("ended"); }) && stop() && Within(5000, [&] { return m.IsEmpty(); }));
+	how = EndedSoon(run, "MADE00001");
+	CHECK(how && how->why == RunEnd::Crashed);
+
 	// Its files are away, nobody is signed in, systemd does not want to.
 	CHECK(Start(run, {.id = Id("MADE00002"), .path = m.at / "games/away"}) == RunAnswer::NoFiles);
 	fs::remove(m.at / "screens/X0");

@@ -191,7 +191,12 @@ running_is() { # <runs | ended>
 		mv "$SHARE/.running-title.new" "$SHARE/.running-title"
 }
 ended_by() { # <status> <quit | stopped | crashed | memory | not-started> [a few words for the player]
-	printf 'status=%s\nwhy=%s\ntext=%s\n' "$1" "$2" "${3:-}" > "$SHARE/data/.ended-$TITLE.new" && mv "$SHARE/data/.ended-$TITLE.new" "$SHARE/data/.ended-$TITLE"
+	printf 'status=%s\nwhy=%s\ntext=%s\n' "$1" "$2" "${3:-}" > "$SHARE/data/.ended-$TITLE.new" && mv "$SHARE/data/.ended-$TITLE.new" "$SHARE/data/.ended-$TITLE" && HAS_SAID=1
+}
+HAS_SAID=
+# This script is told to end (its unit is stopped, or a test ends its run), mostly with the game. How that has ended before stays said.
+stopped() {
+	[ -n "$HAS_SAID" ] || ended_by 143 stopped
 }
 # What KytyLink's service says of the next start: next_id and next_word. Whether that was not longer ago than so many seconds.
 next_says() { # <seconds>
@@ -406,6 +411,7 @@ if [ "$KEEP_STEAM" = 0 ] && [ -z "${KYTYPS5_DETACHED:-}" ] && can_unload; then
 fi
 rm -f "$SHARE/data/.ended-$TITLE"
 running_is runs
+trap 'stopped; exit 143' TERM INT HUP
 # On the screen or in a headset, for this one start, whatever is set for the game. It stays through a restart from the Home menu.
 PLAY_ON=${KYTYPS5_PLAY_ON:-}
 if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
@@ -499,7 +505,7 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 	}
 	trap restore_steam EXIT
 	# A stop sends SIGTERM, on which bash may skip the EXIT trap: restore there too.
-	trap 'trap - EXIT; ended_by 143 stopped; restore_steam; exit 143' TERM INT HUP
+	trap 'trap - EXIT; stopped; restore_steam; exit 143' TERM INT HUP
 	# A restart: Steam, mangoapp and Decky's plugins are down already (the traps above bring them back at the end).
 	if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
 		# Steam stopped while it is still starting hangs in its stop: let it have been up for 20 s first.
