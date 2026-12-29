@@ -30,8 +30,9 @@ vec3 Linear(vec3 c) {
 	const vec3 p = pow(c, vec3(0.0126833));
 	return pow(clamp(p - 0.835938, 0.0, 1.0) / (18.8516 - 18.6875 * p), vec3(6.27739)) * (10000.0 / pc.peak);
 }
-// How much of the real frame there is at a pixel of it.
-float Weight(ivec2 p) {
+// How much of the real frame there is at a pixel of it. `least`: the difference from which one is HUD with FSR 3's weights, whose own limit takes in rounding: in SDR
+// most pixels of a scene are a step off, and none of these may lie on an element that moves, or go with it. (MAKO FG's limits are above that.)
+float Weight(ivec2 p, float least) {
 	if (pc.weigh == 0) {
 		float d = 0.0;
 		for (int y = -1; y <= 1; y++) {
@@ -40,7 +41,7 @@ float Weight(ivec2 p) {
 		return smoothstep(pc.lo, pc.hi, d);
 	}
 	const vec3 real = texelFetch(u_real, p, 0).rgb, bare = texelFetch(u_without_hud, p, 0).rgb;
-	if (!any(greaterThan(abs(bare - real), vec3(pc.lo)))) return 0.0;
+	if (!any(greaterThan(abs(bare - real), vec3(least)))) return 0.0;
 	const vec3 a = Linear(bare), b = Linear(real), most = max(a, b);
 	const vec3 alike = mix(min(a, b) / max(most, vec3(1e-30)), vec3(0.0), equal(most, vec3(0.0)));
 	return Brightest(clamp((1.0 - alike) / 0.1, 0.0, 1.0));
@@ -82,11 +83,11 @@ void main() {
 		touched &= touched - 1u;
 		const ivec2 q = p + Shift(slot);
 		if (any(lessThan(q, ivec2(0))) || any(greaterThanEqual(q, pc.size)) || ElementAt(q) != mover[slot]) continue;
-		over = Weight(q);
+		over = Weight(q, max(pc.lo, pc.strong));
 		if (over > 0.0) moved = texelFetch(u_real, q, 0);
 	}
 	const bool moves = own < kElements && element[pc.turn * kElements + own].slot != kNone;
-	if ((label & kPasted) != 0 && !moves) still = Weight(p);
+	if ((label & kPasted) != 0 && !moves) still = Weight(p, over > 0.0 ? max(pc.lo, pc.strong) : pc.lo);
 	if (over <= 0.0 && still <= 0.0) return;
 	vec4 c = imageLoad(u_out, p);
 	if (over > 0.0) c = mix(c, moved, over);

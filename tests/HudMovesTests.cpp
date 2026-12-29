@@ -1032,6 +1032,46 @@ PICTURE_TEST(Fsr3sWeights) {
 	}
 }
 
+// FSR 3 takes the real frame's pixel already where that differs from the one without HUD by a step, as most of an SDR picture does. An element that moves is whole all the
+// same: no such pixel of the scene lies on it, and it carries none along.
+PICTURE_TEST(MovedOneIsWholeInRounding) {
+	using W = Hud::Limits::Weigh;
+	EachKind([](Size size, bool ten, int u) {
+		const int  side = Of(26, u), way = Of(70, u), margin = 3 * static_cast<int>(Hud::GridFor(size).cell);
+		const auto noisy = [](Frame f) {
+			for (size_t i = 0; i < f.real.px.size(); i++) f.real.px[i] += Hash(static_cast<uint32_t>(i), 3) % 4 != 0 ? 0x00000001u << (f.real.ten ? 10u : 8u) : 0u; // (green; no scene comes near the top)
+			return f;
+		};
+		// (In HDR a step is below FSR 3's limit: a smaller one here, for the other shader.)
+		Run run(size, ten, Hud::Limits {.weigh = ten ? W::Fsr3Pq : W::Fsr3Srgb, .lo = ten ? 0.0005f : 0.0015f, .peak = ten ? 1000.0f : 1.0f});
+		run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
+		const Drawn  was {Of(700, u), Of(500, u), side, side, Sign(side, 0)}, now {was.x + way, was.y, side, side, was.shape};
+		const Frame  newer = noisy(FrameOf(Scene(size, ten, way, 5, 60), {now}));
+		const Pixels half  = Scene(size, ten, way / 2, 5, 60);
+		run.Look(noisy(FrameOf(Scene(size, ten, 0, 5, 60), {was})), false);
+		run.Look(newer);
+		CHECK(run.Counted().moved == 1);
+		for (const float t: kPhases) {
+			const Pixels out = run.Put(half, t);
+			const int    x0  = now.x - static_cast<int>(std::lround((1 - t) * static_cast<float>(way)));
+			int          right = 0, carried = 0;
+			for (int ox = -1; ox <= 1; ox++) { // (the way is measured: by a pixel at most it may be off)
+				int n = 0;
+				for (int y = 3; y < side - 3; y++) {
+					for (int x = 3; x < side - 3; x++) n += out.At(x0 + x + ox, now.y + y).b == newer.real.At(now.x + x, now.y + y).b && out.At(x0 + x + ox, now.y + y).g == newer.real.At(now.x + x, now.y + y).g;
+				}
+				right = std::max(right, n);
+			}
+			// Where it stands in the newer frame there is the generated scene, none of the pixels of its cells.
+			for (int y = 0; y < side; y++) {
+				for (int x = std::max(0, x0 + side + margin - now.x); x < side; x++) carried += out.px[static_cast<size_t>(now.y + y) * size.w + static_cast<size_t>(now.x + x)] != half.px[static_cast<size_t>(now.y + y) * size.w + static_cast<size_t>(now.x + x)];
+			}
+			if (right != (side - 6) * (side - 6) || carried != 0) std::fprintf(stderr, "%ux%u, t %.2f: %d of %d pixels of the sign are the real frame's; %d others where it was\n", size.w, size.h, t, right, (side - 6) * (side - 6), carried);
+			CHECK(right == (side - 6) * (side - 6) && carried == 0);
+		}
+	});
+}
+
 // ---- How long it takes, on a machine whose GPU counts
 
 // (On the software driver once, to see that it runs; the numbers are for a GPU: hud_moves_tests Time)
