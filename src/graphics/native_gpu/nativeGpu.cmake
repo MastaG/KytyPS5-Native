@@ -289,6 +289,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-decky.py" DESTINATION .)
 	# KytyLink's switch, for the plugin and for kytyps5-run.sh --kytylink: beside the Kyty whose service it starts.
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-link.py" DESTINATION .)
+	# KytyLink's port in the firewall: for install-helper.sh, the plugin (which has its own copy) and the player.
+	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytylink-firewall.sh" DESTINATION .)
 endif()
 
 add_executable(native_gpu_integer_patcher_tests EXCLUDE_FROM_ALL

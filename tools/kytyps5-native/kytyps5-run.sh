@@ -125,6 +125,10 @@ if [ "${1:-}" = --kytylink ]; then
 	case ${2:-} in
 	on) # Whether a game supports VR takes some seconds for each: that is looked for afterwards, in a unit of its own.
 		python3 "$HERE/kytyps5-link.py" on --no-look || exit
+		firewall=$HERE/kytylink-firewall.sh
+		if [ -f "$firewall" ] && ! said=$(sh "$firewall" status 2>&1); then
+			echo "$said. To open it: sudo sh ${firewall@Q} open"
+		fi
 		systemd-run --user --collect --quiet python3 "$HERE/kytyps5-link.py" list ;;
 	off) exec python3 "$HERE/kytyps5-link.py" off ;;
 	*) echo "Usage: $0 --kytylink on | off" >&2; exit 2 ;;

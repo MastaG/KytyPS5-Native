@@ -348,6 +348,7 @@ LINK_FIRST = 1733011200  # December 2024, long before anybody was paired: a time
 LINK_ANSWER = re.compile(r"(-|[0-9a-f]{64}) ([01]) (-?\d{1,9}) (.*)")  # a device in Kyty's answer: id, connected, days, name
 LINK_CODE = re.compile(r"\d{6}")
 LINK_SCRIPT = "kytyps5-link.py"
+LINK_FIREWALL = os.path.join(decky.DECKY_PLUGIN_DIR, "kytylink-firewall.sh")  # its port in the firewall. Runs as root: the plugin's own copy, not a Kyty's
 LINK_UNIT = os.path.join(HOME, ".config/systemd/user/kytylink.service")
 LINK_TITLES = os.path.join(LINK_DIR, "titles.json")
 LINK_LOOKS_S = 10  # so often it is looked whether the list has to be written again
@@ -2795,6 +2796,19 @@ def _link_switch(on):
     return ""
 
 
+def _link_turn(on):
+    """The switch, and the port in the firewall with it: open while KytyLink is on. Why not, for the player; "" when all was done."""
+    why = _link_switch(on)
+    if _kytylink_on() != on:
+        return why
+    try:
+        code = _run("sh", LINK_FIREWALL, "open" if on else "close")[0]
+    except OSError as e:
+        decky.logger.error("%s: %s", LINK_FIREWALL, e)
+        code = 1
+    return why or ("" if code == 0 else "Firewall: port not opened" if on else "Firewall: port not closed")
+
+
 def _link_answers():
     try:
         s = _link_connect()
@@ -4805,9 +4819,9 @@ class Plugin:
         return {"ok": True}
 
     async def set_kytylink(self, on):
-        """KytyLink for the whole system, with its service. Off leaves the pairing alone."""
+        """KytyLink for the whole system, with its service and its port in the firewall. Off leaves the pairing alone."""
         try:
-            why = await asyncio.to_thread(_link_switch, on is True)
+            why = await asyncio.to_thread(_link_turn, on is True)
         except OSError as e:
             decky.logger.exception("kytylink")
             why = str(e)
