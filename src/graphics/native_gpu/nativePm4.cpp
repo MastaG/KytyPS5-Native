@@ -4555,6 +4555,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	const std::vector<DirectReg>  dregs   = std::move(m_direct_regs);
 	m_direct_spans.clear();
 	const bool direct_dma_unsynced = std::exchange(m_direct_dma_unsynced, false);
+	const bool direct_behind_gate  = std::exchange(m_direct_behind_gate, false);
 	m_direct_writes.clear();
 	m_direct_waits.clear();
 	m_direct_regs.clear();
@@ -7563,7 +7564,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 			if (const DirectRefusal why = keep_span(sp); why != DirectRefusal::None) {
 				return why;
 			}
-			if (segs.back().held && !m_direct_forms.held_spans) {
+			if ((segs.back().held || direct_behind_gate) && !m_direct_forms.held_spans) {
 				return DirectRefusal::Held;
 			}
 			if (irq_pending) {
@@ -7581,7 +7582,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					body.insert(body.end(), kDropGl2.begin(), kDropGl2.end());
 					gate_inv = false;
 				}
-				if (segs.back().held) {
+				if (segs.back().held || direct_behind_gate) {
 					const auto n = static_cast<uint32_t>((to - from) / 4u);
 					segs.back().span_checks.push_back({from, n, SpanHash(reinterpret_cast<const uint32_t*>(from), n)});
 					stats.passthrough_gate_spans++;
