@@ -9,6 +9,7 @@
 #include "common/threads.h"
 #include "gpu_blit_shaders/gpu_blit_fs_triangle_spv.h"
 #include "gpu_blit_shaders/gpu_video_out_overlay_spv.h"
+#include "graphics/presentation/window/copyRoute.h"
 #include "graphics/presentation/window/presentPass.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
@@ -293,14 +294,7 @@ struct Presenter::Impl {
 	std::array<Layer, 2>  layers {};
 	std::deque<Ahead>     ahead; // oldest first; every frame in it is shown before those in `wanted`
 	std::deque<Wanted>    wanted; // oldest first
-	// The presenter made a detour over the graphics queue in one of the last pictures. The renderer's mutex is held.
-	bool CopyOnGraphics() {
-		static constexpr uint32_t kPictures = 30;
-		if (const auto now = present_scheduler.Detours(); std::exchange(detours_seen, now) != now) copies_on_graphics = kPictures;
-		return copies_on_graphics != 0 && copies_on_graphics-- != 0;
-	}
-	uint64_t              detours_seen       = 0;
-	uint32_t              copies_on_graphics = 0;
+	CopyRoute             copy_route; // the renderer's mutex is held
 	std::atomic<uint64_t> presented_overlay_revision {0};
 	std::atomic_bool      overlay_behind {false}; // the last picture had an older panel than the overlay's newest
 	std::atomic<double>   new_frame_time {0};     // Picture::MonoSec, of the last picture of the title's
@@ -1976,11 +1970,15 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	const bool same_bits = frame_format == info.pixel_format || info.pixel_format == vk::Format::eR8G8B8A8Srgb ||
 	                       info.pixel_format == vk::Format::eB8G8R8A8Srgb;
 	auto& maker = m_impl->renderer.GetCommandScheduler();
-	// (blits; marks are drawn. And where the presenter draws or generates on the graphics queue, the copy belongs there too, right behind the title's frame: from another
-	// queue it comes when the title's next frame has that one, and the presenter's work waits behind it.)
-	if (headset || !same_bits || Fkat::On() || m_impl->CopyOnGraphics()) maker.NeedGraphics();
-	frame->made_tick        = maker.CurrentTick();
+	const bool with_draws = m_impl->copy_route.OnGraphics(m_impl->present_scheduler.Detours());
+	NativeGpu::ShadowPresentsApart(m_impl->present_scheduler.OwnQueue() && !with_draws); // (then no picture waits for the title's frame, and that need not be cut)
+	if (headset || !same_bits || Fkat::On() || with_draws) maker.NeedGraphics(); // (blits; marks are drawn)
 	frame->made_on_graphics = maker.RecordingFamily() == m_impl->window.graphic_ctx.queue_family;
+	const struct Made { // (at every way out: what is recorded here can make the scheduler submit in between)
+		Frame&            frame;
+		CommandScheduler& maker;
+		~Made() { frame.made_tick = maker.CurrentTick(); }
+	} made {*frame, maker};
 	if (same_bits && m_impl->display_convert != nullptr) { // frame generation is off again
 		m_impl->renderer.GetCommandScheduler().DeferOperation(
 		    [&graphics = m_impl->window.graphic_ctx, old = std::move(m_impl->display_convert)]() mutable { FreeFrame(graphics, *old); });
@@ -2596,7 +2594,8 @@ void Presenter::Impl::RenderAhead(Frame& frame) {
 	// way through Present: which frame a vblank shows (a generated one, the real one a vblank later, Dynamic's ticks)
 	// is decided there, and images held ahead next to the ones frame generation acquires could exhaust the swapchain.
 	// The copy ahead (FlipQueue::PrepareAhead) still serves frame generation: it is the real frame it works from.
-	// (Nor on a queue of the presenter's own: the copy that fills the frame is still on the graphics queue, and that order is what drawing ahead lives by.)
+	// (Nor on a queue of the presenter's own: drawing ahead is there to stand right behind the copy on the graphics queue. Here nothing of the title's is in the way at the
+	// vblank, and the picture would only wait longer in the display's image.)
 	if (FrameGen::Enabled() || framegen.HoldsReal() || present_scheduler.OwnQueue()) {
 		return;
 	}
@@ -2662,7 +2661,10 @@ void Presenter::Stream(Frame& frame) {
 	Link::Screen(command, m_impl->present_scheduler, frame, m_impl->layers[1]);
 	NativeGpu::ShadowYieldGfxRing();
 	frame.WhenMade(m_impl->present_scheduler);
+	auto* const over = m_impl->layers[1].frame;
+	if (over != nullptr) over->WhenMade(m_impl->present_scheduler);
 	frame.present_tick = m_impl->present_scheduler.Submit();
+	if (over != nullptr) over->present_tick = std::max(over->present_tick, frame.present_tick);
 }
 
 void Presenter::RenderAhead(Frame& frame) {

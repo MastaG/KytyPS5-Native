@@ -291,6 +291,8 @@ void ShadowRewindSet(const uint32_t* cmd);
 // present CS is about to be queued on gfx_0.0.0: lets an open native stream end cleanly at the
 // next chunk boundary instead of trapping the present copy behind the rest of the frame.
 void ShadowYieldGfxRing();
+// All that the presenter does for a picture runs beside the title's frame, on a compute queue (KYTY_PRESENT_QUEUE), or not, or not now.
+void ShadowPresentsApart(bool apart);
 
 // Stops the title's native GPU work where it stands before the process goes (the game menu's exit,
 // exec, a fatal error; SIGTERM, SIGINT and SIGHUP do it themselves), as the PS5 kernel stops a title's

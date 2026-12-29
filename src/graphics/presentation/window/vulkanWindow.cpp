@@ -801,7 +801,12 @@ void WindowContext::CreateVulkan() {
 	if (PresentQueueAsked()) {
 		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %s\n", graphic_ctx.present_queue != nullptr
 		             ? "pictures for the display go to a compute queue of their own; what needs draws makes a detour over the graphics queue"
-		             : "asked for, not there: the device has no compute queue that can present");
+		             : "asked for, not there: the device has no compute queue that can present; everything stays on the graphics queue");
+		if (graphic_ctx.present_queue != nullptr) {
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE_FLIPS: the copies of the display buffers go %s\n", graphic_ctx.flip_queue != nullptr
+			             ? "to another one"
+			             : "over the graphics queue (=0, KYTY_FLIP_AHEAD_FENCE=0, or the device has only one compute queue)");
+		}
 	}
 
 	if (!graphic_ctx.CreateAllocator()) {

@@ -20,6 +20,8 @@
 #include "graphics/guest_gpu/pm4.h"
 #include "graphics/guest_gpu/tile.h"
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/presentation/window/copyRoute.h"
+#include "graphics/presentation/window/presenterFrames.h"
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
@@ -843,6 +845,145 @@ public:
             reentrant == 2 && concurrent_completed.load(),
             "shutdown lost reentrant or concurrent deferred work");
     std::printf("[host]    %-32s ok\n", "SchedulerTimeline");
+  }
+
+  // KYTY_PRESENT_QUEUE: what waits for what when a scheduler has a queue of its own. The device here can have one queue: the two others are names that the
+  // recorder below puts on the real one, in the order in which they come.
+  struct Sent {
+    vk::Queue queue;
+    bool commands = false;
+    std::vector<std::pair<VkSemaphore, uint64_t>> waits, signals;
+  };
+  static inline std::vector<Sent> s_sent;
+  static inline PFN_vkQueueSubmit s_submit = nullptr;
+  static inline VkQueue s_real_queue = nullptr;
+  static VKAPI_ATTR VkResult VKAPI_CALL RecordSubmit(VkQueue queue, uint32_t count, const VkSubmitInfo *info, VkFence fence) {
+    const auto *values = static_cast<const VkTimelineSemaphoreSubmitInfo *>(info->pNext);
+    Sent sent;
+    sent.queue = queue;
+    sent.commands = info->commandBufferCount != 0;
+    for (uint32_t i = 0; i < info->waitSemaphoreCount; i++) sent.waits.emplace_back(info->pWaitSemaphores[i], values->pWaitSemaphoreValues[i]);
+    for (uint32_t i = 0; i < info->signalSemaphoreCount; i++) sent.signals.emplace_back(info->pSignalSemaphores[i], values->pSignalSemaphoreValues[i]);
+    s_sent.push_back(std::move(sent));
+    return s_submit(s_real_queue, count, info, fence);
+  }
+
+  void CheckSchedulerQueues() {
+    constexpr const char *name = "SchedulerQueues";
+    EnsureRuntimeContext();
+    auto &gpu = m_runtime_context;
+    const vk::Queue graphics = gpu.queue, shows(reinterpret_cast<VkQueue>(uintptr_t{0x1000})), copies(reinterpret_cast<VkQueue>(uintptr_t{0x2000}));
+    gpu.present_queue = shows;
+    gpu.flip_queue = copies;
+    gpu.present_queue_family = gpu.queue_family;
+    s_real_queue = m_queue;
+    s_submit = std::exchange(VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueSubmit, &RecordSubmit);
+    s_sent.clear();
+    using Waits = std::vector<std::pair<VkSemaphore, uint64_t>>;
+
+    vk::SemaphoreTypeCreateInfo type{};
+    type.semaphoreType = vk::SemaphoreType::eTimeline;
+    vk::SemaphoreCreateInfo create{};
+    create.pNext = &type;
+    vk::Semaphore gate = nullptr; // the title's frame
+    RequireVk(name, "gate", m_device.createSemaphore(&create, nullptr, &gate), "vkCreateSemaphore");
+    {
+      RenderContext context(gpu);
+      CommandScheduler &maker = context.GetCommandScheduler();
+      CommandScheduler presenter(context, gpu, CommandScheduler::Work::Presents);
+      const VkSemaphore made = maker.GetMasterSemaphore().Handle(), shown = presenter.GetMasterSemaphore().Handle();
+      Require(name, "queues", maker.OwnQueue() && presenter.OwnQueue(), "a scheduler did not take the queue that was there for it");
+
+      // A copy that waits for the title's frame, and the next one, still being recorded.
+      maker.Begin();
+      (void)maker.Current().Handle();
+      SubmitInfo behind_title;
+      behind_title.AddWait(gate, 1);
+      const uint64_t copy = maker.CurrentTick();
+      maker.Flush(behind_title);
+      Require(name, "copy", s_sent.size() == 1 && s_sent[0].queue == copies && s_sent[0].signals == Waits{{made, copy}}, "the copy is not on its own queue");
+
+      // A pass that reads the frame waits for the copy, once and for the latest it was told of.
+      Presenter::Frame frame, older;
+      frame.made_tick = copy;
+      older.made_tick = 0;
+      presenter.BeginCommand();
+      frame.WhenMade(presenter);
+      older.WhenMade(presenter);
+      const uint64_t pass = presenter.Submit();
+      Require(name, "pass", s_sent.size() == 2 && s_sent[1].queue == shows && s_sent[1].commands && s_sent[1].waits == Waits{{made, copy}} &&
+              s_sent[1].signals == Waits{{shown, pass}}, "a pass does not wait for the copy it reads");
+      presenter.BeginCommand();
+      const uint64_t second = presenter.Submit();
+      Require(name, "own order", second == pass + 1 && s_sent[2].waits.empty(), "a wait was carried over to the next submission");
+
+      // A detour: the graphics queue runs it behind all before it, and an empty submission takes its place and gives the caller's signal.
+      vk::Semaphore ready = nullptr;
+      RequireVk(name, "ready", m_device.createSemaphore(&create, nullptr, &ready), "vkCreateSemaphore");
+      SubmitInfo with_signal;
+      with_signal.AddSignal(ready, 1);
+      presenter.BeginCommand(true);
+      frame.WhenMade(presenter);
+      const uint64_t detour = presenter.Submit(with_signal);
+      Require(name, "detour", s_sent.size() == 5 && s_sent[3].queue == graphics && s_sent[3].commands && s_sent[3].signals.size() == 1 &&
+              s_sent[3].waits == Waits{{made, copy}, {shown, detour - 1}}, "a detour does not wait for what was before it");
+      const auto over = s_sent[3].signals[0];
+      Require(name, "place", s_sent[4].queue == shows && !s_sent[4].commands && s_sent[4].waits == Waits{over} && over.second == detour &&
+              s_sent[4].signals == Waits{{ready, 1}, {shown, detour}}, "nothing takes the detour's place on the scheduler's queue");
+
+      // Right behind it another: that queue's order is enough. A frame that was filled on that queue is not waited for either.
+      frame.made_on_graphics = true;
+      presenter.BeginCommand(true);
+      frame.WhenMade(presenter);
+      (void)presenter.Submit();
+      Require(name, "second detour", s_sent.size() == 7 && s_sent[5].queue == graphics && s_sent[5].waits.empty(), "two detours in a row are pulled apart");
+      // With a pass in between it waits for that one.
+      presenter.BeginCommand();
+      const uint64_t between = presenter.Submit();
+      presenter.BeginCommand(true);
+      (void)presenter.Submit();
+      Require(name, "detour after a pass", s_sent.size() == 10 && s_sent[8].queue == graphics && s_sent[8].waits == Waits{{shown, between}},
+              "a detour went ahead of a pass before it");
+      Require(name, "detours", presenter.Detours() == 3, "the detours are not counted");
+
+      // For a scheduler that is always open: what was recorded goes ahead, what follows goes over the graphics queue, also after a wait in between.
+      (void)maker.Current().Handle();
+      const uint64_t before = maker.CurrentTick();
+      maker.NeedGraphics();
+      Require(name, "asked", maker.CurrentTick() == before + 1 && s_sent.size() == 11 && s_sent[10].queue == copies, "what came before was not sent ahead");
+      vk::SemaphoreSignalInfo open{};
+      open.semaphore = gate;
+      open.value = 1;
+      RequireVk(name, "open the gate", m_device.signalSemaphore(&open), "vkSignalSemaphore");
+      (void)maker.Current().Handle();
+      maker.Wait(maker.CurrentTick());
+      (void)maker.Current().Handle();
+      maker.Flush();
+      Require(name, "after a wait", s_sent.size() == 15 && s_sent[11].queue == graphics && s_sent[13].queue == graphics, "a wait in between ended the detour");
+      maker.Finish();
+
+      // What is done is not waited for.
+      frame.made_on_graphics = false;
+      s_sent.clear();
+      presenter.BeginCommand();
+      frame.WhenMade(presenter);
+      (void)presenter.Submit();
+      Require(name, "done", s_sent.size() == 1 && s_sent[0].waits.empty(), "a copy that is done is waited for");
+      presenter.Shutdown();
+      maker.Shutdown();
+      m_device.destroySemaphore(ready, nullptr);
+    }
+    VULKAN_HPP_DEFAULT_DISPATCHER.vkQueueSubmit = s_submit;
+    gpu.present_queue = nullptr;
+    gpu.flip_queue = nullptr;
+    gpu.present_queue_family = static_cast<uint32_t>(-1);
+    m_device.destroySemaphore(gate, nullptr);
+
+    CopyRoute route;
+    Require(name, "route", !route.OnGraphics(0) && route.OnGraphics(1), "a copy does not follow the presenter to the graphics queue");
+    for (uint32_t i = 1; i < CopyRoute::kPictures; i++) Require(name, "route stays", route.OnGraphics(1), "the copy left the graphics queue at once");
+    Require(name, "route back", !route.OnGraphics(1) && route.OnGraphics(2), "the copy does not go back, or not there again");
+    std::printf("[host]    %-32s ok\n", name);
   }
 
   void CheckGpuMappedRangeLifecycle() {
@@ -5911,6 +6052,7 @@ int main(int argc, char **argv) {
       CheckShaderFusion();
     } else if (selector == "--scheduler-only") {
       VulkanHarness().CheckSchedulerTimeline();
+      VulkanHarness().CheckSchedulerQueues();
     } else if (selector == "--host-image-allocation-only") {
       VulkanHarness().CheckHostImageAllocation();
     } else if (selector == "--video-out-only") {
@@ -5997,6 +6139,7 @@ int main(int argc, char **argv) {
     CheckPm4MemSemaphore(renderer);
     CheckPm4RewindResume(renderer);
     vulkan.CheckSchedulerTimeline();
+    vulkan.CheckSchedulerQueues();
     vulkan.CheckHostImageAllocation();
     vulkan.CheckVideoOutHdr10ToSdr();
     vulkan.CheckGpuMappedRangeLifecycle();

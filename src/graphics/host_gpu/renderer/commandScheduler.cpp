@@ -427,6 +427,7 @@ uint32_t CommandScheduler::RecordingFamily() const noexcept {
 void CommandScheduler::After(CommandScheduler& other, uint64_t tick) {
 	if (m_queue == other.m_queue || tick <= m_after_tick || other.IsFree(tick)) return;
 	EXIT_IF(m_after != nullptr && m_after != other.m_master.Handle()); // (one other at a time)
+	EXIT_IF(tick >= other.CurrentTick());                              // (not submitted yet: the queue would stand, for good if the other waits for this one)
 	m_after      = other.m_master.Handle();
 	m_after_tick = tick;
 }
