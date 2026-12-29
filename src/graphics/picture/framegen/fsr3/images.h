@@ -62,7 +62,7 @@ void Barrier(vk::CommandBuffer command, vk::Image image, vk::ImageLayout from, v
 void Barrier(vk::CommandBuffer command, vk::Buffer buffer, Use before, Use after); // the whole buffer
 
 // The whole of `from` (TRANSFER_SRC_OPTIMAL) scaled to the whole of `to` (TRANSFER_DST_OPTIMAL), linear filter.
-void Blit(vk::CommandBuffer command, vk::Image from, vk::Extent2D from_size, vk::Image to, vk::Extent2D to_size);
+void Blit(vk::CommandBuffer command, vk::Image from, vk::Extent2D from_size, vk::Image to, vk::Extent2D to_size, vk::Filter filter = vk::Filter::eLinear);
 void CopyPlane(vk::CommandBuffer command, vk::Buffer from, const GuidePlane& plane, const OwnedImage& to); // TRANSFER_DST_OPTIMAL
 
 } // namespace Picture::FrameGen::Fsr3

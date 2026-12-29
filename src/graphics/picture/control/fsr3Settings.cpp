@@ -66,6 +66,8 @@ Settings ParseFsr3Settings(Variable variable) {
 	s.edge     = OnUnlessZero(variable("KYTY_FRAMEGEN_EDGE"));
 	s.occluder = OnUnlessZero(variable("KYTY_FRAMEGEN_PG"));
 	s.steady   = OnUnlessZero(variable("KYTY_FRAMEGEN_STEADY"));
+	const char* exact = variable("KYTY_FRAMEGEN_WORKING_EXACT");
+	s.working_exact   = exact != nullptr && exact[0] == '1';
 	s.dump     = ParseDump(variable);
 	return s;
 }

@@ -34,7 +34,7 @@ struct Generator::Impl {
 		            auto made = std::make_unique<Works>(graphics, settings, shared);
 		            return made->Make(wanted) ? std::move(made) : nullptr;
 	            }),
-	      working(graphics, how.settings.working_height, health), imported(graphics, setup.front.guides, health), held(how.front.guides.release),
+	      working(graphics, how.settings.working_height, how.settings.working_exact, health), imported(graphics, setup.front.guides, health), held(how.front.guides.release),
 	      dump(graphics, how.settings.dump, how.started) {}
 	~Impl();
 

@@ -103,12 +103,12 @@ void Barrier(vk::CommandBuffer command, vk::Buffer buffer, Use before, Use after
 	command.pipelineBarrier2(d);
 }
 
-void Blit(vk::CommandBuffer command, vk::Image from, vk::Extent2D from_size, vk::Image to, vk::Extent2D to_size) {
+void Blit(vk::CommandBuffer command, vk::Image from, vk::Extent2D from_size, vk::Image to, vk::Extent2D to_size, vk::Filter filter) {
 	vk::ImageBlit b {};
 	b.srcSubresource = b.dstSubresource = kColor;
 	b.srcOffsets[1]                     = Corner(from_size);
 	b.dstOffsets[1]                     = Corner(to_size);
-	command.blitImage(from, vk::ImageLayout::eTransferSrcOptimal, to, vk::ImageLayout::eTransferDstOptimal, b, vk::Filter::eLinear);
+	command.blitImage(from, vk::ImageLayout::eTransferSrcOptimal, to, vk::ImageLayout::eTransferDstOptimal, b, filter);
 }
 
 void CopyPlane(vk::CommandBuffer command, vk::Buffer from, const GuidePlane& plane, const OwnedImage& to) {

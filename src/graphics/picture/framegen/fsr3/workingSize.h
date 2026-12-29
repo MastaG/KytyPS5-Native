@@ -8,7 +8,7 @@ namespace Picture::FrameGen::Fsr3 {
 
 class WorkingSize {
 public:
-	WorkingSize(GraphicContext& graphics, uint32_t height, Health& health): g(graphics), height(height), health(health) {}
+	WorkingSize(GraphicContext& graphics, uint32_t height, bool exact, Health& health): g(graphics), height(height), exact(exact), health(health) {}
 
 	bool Takes(const Target& frame) const; // whether this frame is one to scale
 	bool Made() const { return current || previous || output; }
@@ -28,6 +28,7 @@ private:
 
 	GraphicContext& g;
 	const uint32_t  height; // 0: never
+	const bool      exact;  // a whole-number scale back up copies each pixel as a block
 	Health&         health;
 	OwnedImage      current, previous, output;
 };

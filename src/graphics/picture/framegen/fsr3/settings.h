@@ -29,6 +29,7 @@ struct Settings {
 	bool check_from_flow_copy = false;
 	// Frames higher than this are generated at this height and scaled back up: 720, 1080 or 1440; 0: at their own size.
 	uint32_t working_height = 0;
+	bool working_exact = false; // KYTY_FRAMEGEN_WORKING_EXACT=1: scaled back up by whole pixels where the sizes allow it
 
 	// Where the generated frame falls back to the current one (FfxFrameInterpolationDispatchDescription::kytyLocal):
 	// where the two frames differ too much, from local_low to local_high of relative luma, at this strength (0: off);
