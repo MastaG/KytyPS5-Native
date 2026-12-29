@@ -531,6 +531,7 @@ IMAGE_ROWS = {
     "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
     "KYTY_FLIP_RATE": ("title", "0", "40", "1", "2"),
     "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
+    "KYTY_HELIXSR_FG_SIZE": ("half", "full"),
     "KYTY_MAKO_FG_VARIANT": ("flow", "game", "program"),
     "KYTY_FRAMEGEN_DRAW_AHEAD": ("1", "0"),
     "KYTY_MAKO_FG_HUD_MASK": ("1", "0"),
@@ -552,6 +553,7 @@ FSR3_MARK = b"fsr3_context"
 # release's HelixSR Scaler folder (HLX_FULL_MEMBER, which a wrapper that does so names) into hlx/dlls/hlx-full. Offered
 # with both, when that DLL is there or the release the wrapper unpacks from has it.
 HLX_FULL_MARK = b"hlx_fsr4_full"
+HELIXSR_FG_MARK = b"helixsr_dynamic"  # a kyty_emulator that reads KYTY_FRAMEGEN=helixsr and helixsr_dynamic
 HLX_FULL_WRAPPER_MARK = "HLX FSR 4 Full/ffx/"
 HLX_FULL_MEMBER = "helixsr-scaler/OptiScaler/custom/HLX FSR 4 Full/ffx/amd_fidelityfx_upscaler_dx12.dll"
 HLX_FULL_DLL = os.path.join(SHARE, "hlx/dlls/hlx-full/amd_fidelityfx_upscaler_dx12.dll")
@@ -709,7 +711,7 @@ def _title_rates(tid, env):
 # What Kyty starts a row with when nothing sets its key.
 IMAGE_KYTY_DEFAULTS = {
     "KYTY_UPSCALER": "game", "KYTY_IMAGE_SOURCE": "standard", "KYTY_SHARPEN": "game", "KYTY_HLX_DESPECKLE": "1", "KYTY_FRAMEGEN": "off",
-    "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12",
+    "KYTY_UPSCALE_OUTPUT": "", "KYTY_FLIP_RATE": "title", "KYTY_HLX_BACKEND": "d3d12", "KYTY_HELIXSR_FG_SIZE": "half",
     "KYTY_MAKO_FG_VARIANT": "flow", "KYTY_FRAMEGEN_DRAW_AHEAD": "1", "KYTY_MAKO_FG_HUD_MASK": "1", "KYTY_FRAMEGEN_PACE_LEAD": "1",
 }
 
@@ -4750,6 +4752,8 @@ class Plugin:
         # (the checks of the former set_upscaler: an upscaler the Kyty or HelixSR in use has)
         if key == "KYTY_UPSCALER" and value == "fsr3" and not await asyncio.to_thread(_binary_has, _emulator(), FSR3_MARK):
             return {"ok": False, "log": "This Kyty has no FSR 3.1.6: update it in Setup"}
+        if key == "KYTY_FRAMEGEN" and value.startswith("helixsr") and not await asyncio.to_thread(_binary_has, _emulator(), HELIXSR_FG_MARK):
+            return {"ok": False, "log": "This Kyty has no HelixSR FG: update it in Setup"}
         if key == "KYTY_UPSCALER" and value == "hlx_fsr4_full" and not await asyncio.to_thread(_hlx_full_supported):
             return {"ok": False, "log": "HLX FSR 4.1.2 Full is not part of the upscaler files on this PC"}
         if key == "KYTY_UPSCALE_OUTPUT" and value == "":

@@ -196,7 +196,7 @@ void CatalogMatchesJson() {
 	CHECK(j["preset_heights"].size() == std::size(C::kPresetHeights));
 	// The resolver's rows are the catalog's, in its order; every option value of the upscaler row is one the engine reads.
 	const char* names[] = {"render", "render_value", "lowest", "upscaler", "source", "sharpen", "despeckle", "framegen",
-	                       "output", "fps_cap", "hlx_backend", "mako_variant", "real_draw_ahead", "mako_hud_mask",
+	                       "output", "fps_cap", "hlx_backend", "helix_size", "mako_variant", "real_draw_ahead", "mako_hud_mask",
 	                       "real_pace_lead", "pro_mode"};
 	CHECK(std::size(names) == static_cast<size_t>(kRowCount));
 	for (int k = 0; k < kRowCount; k++) CHECK(std::strcmp(RowName(static_cast<RowKey>(k)), names[k]) == 0);
@@ -1157,12 +1157,26 @@ void HelixBlock() {
 	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Helix)] = true;
 	p = Resolve(c, s, DisplayState {}, MemBudget {});
 	CHECK(Ok(p, RowKey::FrameGen, "helixsr") && O(p, RowKey::FrameGen, "helixsr").when == When::Apply);
+	// The size of its pictures: a row of HelixSR's alone, live, and greyed without the folder that Full needs.
+	CHECK(!Shown(p, RowKey::HelixSize));
+	s.framegen = FrameGenMode::HelixDynamic;
+	p          = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Shown(p, RowKey::HelixSize) && p.Row(RowKey::HelixSize).selected == 0 && Why(p, RowKey::HelixSize, "full") == "missing:helixsr");
+	c.helix_full_there = true;
+	s.helix_full       = true;
+	p                  = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Ok(p, RowKey::HelixSize, "full") && p.Row(RowKey::HelixSize).selected == 1 && O(p, RowKey::HelixSize, "full").when == When::Live);
+	CHECK(FallbackRunningValue({"helix_size", "Full size", "Half size", "x", "kyty"}).second == "half");
+	CHECK((FallbackRow("helix_size") == RowKey::HelixSize && FrameGenLines({"", "", "", "", "full"}) == MenuLines {{"KYTY_HELIXSR_FG_SIZE", "full"}}));
 	c.fg_dynamic_only = true;
 	p                 = Resolve(c, s, DisplayState {}, MemBudget {});
 	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "dynamic_only" && Ok(p, RowKey::FrameGen, "helixsr_dynamic") && AtTitleCadence(FrameGenMode::Helix, true) == FrameGenMode::HelixDynamic);
 	c.fg_dynamic_only = false;
 	c.fg_guides       = false;
 	p                 = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "no_hook");
+	c.files_there.fill(false); // (nobody looked for them on such a title: it is not what is missing)
+	p = Resolve(c, s, DisplayState {}, MemBudget {});
 	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "no_hook");
 }
 

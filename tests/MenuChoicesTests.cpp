@@ -340,6 +340,20 @@ static void SizeOfTheEngine() {
 }
 
 // Without a profile Kyty's upscalers run on the PSSR route alone, and MAKO FG's own program only without them: the run script starts without it.
+// Every key has one line, however often the file is written.
+static void OneLineAKey() {
+	Write("KYTY_UPSCALER=fsr3\nKYTY_FRAMEGEN=mako\nKYTY_MAKO_FG_HUD_MASK=0\nKYTY_HELIXSR_FG_SIZE=full\n");
+	Start({{"KYTY_UPSCALER", "fsr3"}, {"KYTY_FRAMEGEN", "mako"}});
+	for (int i = 0; i < 3; i++) SaveMenuChoice();
+	std::ifstream file(g_file);
+	int           sizes = 0, masks = 0;
+	for (std::string line; std::getline(file, line);) {
+		sizes += line == "KYTY_HELIXSR_FG_SIZE=full" ? 1 : 0;
+		masks += line == "KYTY_MAKO_FG_HUD_MASK=0" ? 1 : 0;
+	}
+	CHECK(sizes == 1 && masks == 1);
+}
+
 static void WithoutAProfile() {
 	g_run.profile = false;
 	g_run.program = "/mako-fg-host";
@@ -384,6 +398,7 @@ int main(int argc, char**) {
 		Libs::Graphics::ImageSource();
 		Libs::Graphics::MakoProgram();
 		Libs::Graphics::SizeOfTheEngine();
+		Libs::Graphics::OneLineAKey();
 		const int without = std::system(("exec '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' without-a-profile").c_str());
 		CHECK(without == 0);
 	}

@@ -131,6 +131,7 @@ RowKey FallbackRow(const std::string& row) {
 	if (row == "render") return RowKey::Render;
 	if (row == "output") return RowKey::Output;
 	if (row == "hlx_backend") return RowKey::HlxBackend;
+	if (row == "helix_size") return RowKey::HelixSize;
 	return RowKey::Count;
 }
 
@@ -139,6 +140,7 @@ std::pair<bool, std::string> FallbackRunningValue(const Fallback& f) {
 	switch (FallbackRow(f.row)) {
 		case RowKey::Source: return starts("Standard") ? std::pair<bool, std::string> {true, "standard"} : std::pair<bool, std::string> {};
 		case RowKey::Output: return starts("4K") ? std::pair<bool, std::string> {true, ""} : std::pair<bool, std::string> {};
+		case RowKey::HelixSize: return starts("Half") ? std::pair<bool, std::string> {true, "half"} : std::pair<bool, std::string> {};
 		case RowKey::HlxBackend: return starts("D3D12") ? std::pair<bool, std::string> {true, "d3d12"} : std::pair<bool, std::string> {};
 		case RowKey::FrameGen:
 			if (f.running == "Off") return {true, "off"};

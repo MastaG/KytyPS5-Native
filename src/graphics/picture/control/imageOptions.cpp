@@ -215,7 +215,7 @@ void FrameGenRow(const Ask& a, const OptionRoom& room, Plan& p) {
 
 	if (!caps.mako_dynamic) Off(mako_d, "missing:mako_dynamic");
 	for (const auto& m: FrameGen::kModes) {
-		if (FilesThere(caps, Of(m.maker))) continue;
+		if (FilesThere(caps, Of(m.maker)) || (Of(m.maker).needs_profile && !guides)) continue; // (without a profile nobody looked for them: "no_hook", below)
 		const bool helper = m.maker == FrameGen::Maker::Helix && !caps.hlx_missing.empty(); // (the upscalers' helper runs it, and says what it lacks)
 		Off(r.options[static_cast<size_t>(m.mode)], helper ? caps.hlx_missing : OptionMissing(RowKey::FrameGen, static_cast<int>(m.mode)));
 	}
@@ -289,10 +289,12 @@ void OpenRows(const Ask& a, Plan& p) {
 	    {RowKey::Despeckle, caps.profile && caps.despeckle_route && a.kyty, When::Live, std::clamp(s.despeckle, 0, 2)},
 	    {RowKey::FpsCap, true, When::Live, CapOption(s.fps_cap)},
 	    {RowKey::HlxBackend, caps.profile && caps.hlx_backend_row, When::NextStart, s.hlx_vulkan ? 1 : 0},
+	    {RowKey::HelixSize, IsHelix(s.framegen), When::Live, s.helix_full ? 1 : 0},
 	    {RowKey::RealDrawAhead, fixed_2x, When::NextStart, s.real_draw_ahead ? 0 : 1},
 	    {RowKey::RealPaceLead, fixed_2x, When::NextStart, s.real_pace_lead ? 0 : 1},
 	};
 	for (const auto& r: rows) SetRow(p, r.row, r.visible, r.when, r.selected);
+	if (!caps.helix_full_there) Off(Option(p, {RowKey::HelixSize, "full"}), OptionMissing(RowKey::HelixSize, OptionIndex(RowKey::HelixSize, "full")));
 	// (the menu and the plugin leave this one out where it is off, unless it is the chosen one)
 	if (!Offers40(a.disp) && !(a.disp.refresh_hz >= 119 && s.fps_cap == kCap40)) Off(Option(p, {RowKey::FpsCap, "40"}), "no_40");
 }

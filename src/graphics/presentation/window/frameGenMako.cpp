@@ -5,6 +5,7 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/framegen/helix/generator.h"
 #include "graphics/picture/framegen/mako/generator.h"
 #include "graphics/presentation/makoModel.h"
@@ -35,7 +36,7 @@ Mako::FrameRef Output(const Presenter::Frame& f) {
 	return {f.view, ExtentOf(f), f.IsHdr(), f.IsLinear(), f.image.format, 0, f.image.image};
 }
 
-class MakoDriver final: public Driver {
+class MakoDriver: public Driver {
 public:
 	MakoDriver(const DriverParts& parts, std::unique_ptr<Mako::Generator> generator): parts_(parts), generator_(std::move(generator)) {}
 
@@ -123,15 +124,33 @@ bool MakoDriver::GenerateAt(vk::CommandBuffer command, Frame& /*b: it reads its 
 	return generator_->RecordOutputAt(command, Output(generated), phase);
 }
 
+// HelixSR's frame generation has MAKO FG's two submissions: only what makes the picture is another. What became of the size asked for is said as long as it runs.
+void TellHelixSize(bool full, uint32_t made, uint32_t frame) {
+	if (!full || made >= frame) return;
+	const char* const runs = made == 0 ? "a size that is not known" : "Half size";
+	Picture::Control::ReportFallback("helix_size", "Full size", runs, made == 0 ? "HelixSR's log does not say it" : "this HelixSR release does not take the setting");
+}
+Picture::FrameGen::Helix::Settings HelixSettings() {
+	auto settings    = Picture::Control::ReadHelixSettings(Common::ChildLauncher::Environment());
+	settings.made_at = TellHelixSize;
+	Picture::Control::ClearFallback("helix_size");
+	if (Picture::Control::HelixFullSize() && !settings.full) Picture::Control::ReportFallback("helix_size", "Full size", "Half size", "its files are missing on this PC");
+	return settings;
+}
+class HelixDriver final: public MakoDriver {
+public:
+	explicit HelixDriver(const DriverParts& parts)
+	    : MakoDriver(parts, Picture::FrameGen::Helix::MakeGenerator(parts.graphics, parts.scheduler, parts.errands, kGuides, NativeUpscaler::FgWorks, HelixSettings())) {}
+	~HelixDriver() override { Picture::Control::ClearFallback("helix_size"); }
+};
+
 } // namespace
 
 std::unique_ptr<Driver> MakeMakoDriver(const DriverParts& parts) {
 	return std::make_unique<MakoDriver>(parts, NewGenerator(parts));
 }
-// HelixSR's frame generation has MAKO FG's two submissions: only what makes the picture is another.
 std::unique_ptr<Driver> MakeHelixDriver(const DriverParts& parts) {
-	return std::make_unique<MakoDriver>(
-	    parts, Picture::FrameGen::Helix::MakeGenerator(parts.graphics, parts.scheduler, parts.errands, kGuides, NativeUpscaler::FgWorks, Picture::Control::ReadHelixSettings(Common::ChildLauncher::Environment())));
+	return std::make_unique<HelixDriver>(parts);
 }
 
 } // namespace Libs::Graphics::FrameGen

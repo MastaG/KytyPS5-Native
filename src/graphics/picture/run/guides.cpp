@@ -51,7 +51,7 @@ Guides::Guides(Title& title, Choices& choices, OwnPage& page, const Emulator& em
 
 FrameGen::Choice Guides::ChoiceOf(FrameGenMode mode) const {
 	const auto& m = Of(mode);
-	return {m.maker, m.dynamic, IsMako(mode) ? emulator_.mako_variant() : 0u};
+	return {m.maker, m.dynamic, IsMako(mode) ? emulator_.mako_variant() : Control::IsHelix(mode) ? emulator_.helix_size() : 0u};
 }
 // (Kyty's runtime for MAKO FG's model, KYTY_MAKO_FG_VARIANT=flow or game, does.)
 bool Guides::ReadsGuides(const FrameGen::Choice& choice) {

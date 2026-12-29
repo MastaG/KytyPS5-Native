@@ -21,6 +21,7 @@
 #include "graphics/picture/adapters/hud/ways.h"
 #include "graphics/picture/base/ownedFd.h"
 #include "graphics/picture/control/frameGenStatus.h"
+#include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/makoVariant.h"
 #include "graphics/picture/framegen/stage.h"
 #include "graphics/picture/framegen/stageState.h"
@@ -122,6 +123,7 @@ constexpr Emulator kEmulator {
     .sharpen_step       = Libs::Graphics::PostFx::SharpenStep,
     .set_sharpen_step   = Libs::Graphics::PostFx::SetSharpenStep,
     .mako_variant       = [] { return Picture::Control::MakoVariant::Epoch().load(std::memory_order_relaxed); },
+    .helix_size         = Picture::Control::HelixSizeEpoch,
     .hud_moves          = HudMoves,
     .wake_held          = Libs::Graphics::NativeGpu::ShadowWakeHeld,
     .graphics_waits_for = Libs::Graphics::NativeGpu::ShadowSetGfxInFence,

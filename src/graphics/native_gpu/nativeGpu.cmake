@@ -504,6 +504,7 @@ if(LINUX)
 	# What the menu writes for the next start: the real gameMenu.cpp with the real rules of its rows, linked in the same way.
 	add_executable(menu_choices_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MenuChoicesTests.cpp" ${kyty_image_options_src}
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/cadenceSwitches.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/helixSwitches.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/makoSwitches.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/switches.cpp")
 	target_include_directories(menu_choices_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")

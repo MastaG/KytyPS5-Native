@@ -380,6 +380,28 @@
       ]
     },
     {
+      "key": "helix_size",
+      "label": "HelixSR FG picture size",
+      "group": "advanced",
+      "menu_key": "KYTY_HELIXSR_FG_SIZE",
+      "description": "The size HelixSR makes its frames at before they are shown.",
+      "options": [
+        {
+          "key": "half",
+          "value": "half",
+          "label": "Half (default)",
+          "description": "The least GPU work; softer in motion."
+        },
+        {
+          "key": "full",
+          "value": "full",
+          "label": "Full",
+          "description": "Nearly as sharp as FSR 3's frames, for almost twice the GPU work of Half.",
+          "missing": "missing:helixsr"
+        }
+      ]
+    },
+    {
       "key": "mako_variant",
       "label": "MAKO FG variant",
       "group": "advanced",

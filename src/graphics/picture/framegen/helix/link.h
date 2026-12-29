@@ -3,7 +3,7 @@
 //
 // The program owns the shared images. One timeline semaphore of Kyty's orders the work: PRESENT's submission signals `input` when a frame's images are written, a
 // thread here waits for that, has the program make the picture, and signals `input` + 1. It signals that also when the program has failed or gone, so that
-// no submission waits for ever.
+// no submission waits for ever: the one picture that was being waited for then shows what its image held before.
 #pragma once
 #include "common/childLauncher.h"
 #include "graphics/host_gpu/graphicContext.h"
@@ -35,7 +35,7 @@ class Link final: public std::enable_shared_from_this<Link> {
 public:
 	struct Kind { // of frames, for which the program is started
 		vk::Extent2D extent {}, planes {};
-		bool         hdr = false, inverted = false;
+		bool         hdr = false, ten_bit = false, inverted = false; // ten_bit: A2B10G10R10, with or without PQ
 		bool         operator==(const Kind&) const = default;
 	};
 	Link(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, Errands& errands, Settings settings)
@@ -77,7 +77,7 @@ private:
 
 	void Work();
 	bool Make(const Job& job); // one picture, by the program
-	bool AwaitInput(uint64_t input);
+	VkResult AwaitInput(uint64_t input);
 	void Signal(uint64_t value);
 
 	Libs::Graphics::GraphicContext&   m_graphics;
@@ -105,6 +105,7 @@ private:
 	bool                    m_stop = false;
 	std::thread             m_worker;
 	uint64_t                m_made = 0; // the worker's
+	bool                    m_told = false;
 };
 
 } // namespace Picture::FrameGen::Helix

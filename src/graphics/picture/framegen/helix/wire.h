@@ -10,14 +10,16 @@ namespace Picture::FrameGen::Helix::Wire {
 
 constexpr uint32_t kOpenMagic = 0x314f4648u, kFrameMagic = 0x31464648u, kDoneMagic = 0x31444648u; // "HFO1", "HFF1", "HFD1"
 
+constexpr uint32_t kLooksForSize = 600; // so many pictures long the server looks for the size they are made at (Done)
+
 // The shared images. Real, NoHud and Output are of the frame's size and format, Depth is R32_FLOAT and Motion R16G16_FLOAT.
 enum Image : uint32_t { kReal, kNoHud, kDepth, kMotion, kOutput, kImages };
 
 struct Open {
-	uint32_t magic, hdr; // hdr: BT.2100 PQ in A2B10G10R10; else R8G8B8A8, sRGB-encoded
+	uint32_t magic, hdr; // hdr: BT.2100 PQ; else sRGB-encoded
 	uint32_t w, h;       // of the frames
 	uint32_t gw, gh;     // the largest planes of depth and motion
-	uint32_t depth_inverted, pad;
+	uint32_t depth_inverted, ten_bit; // ten_bit: the pictures are A2B10G10R10 (with PQ always); else R8G8B8A8
 };
 struct Opened {
 	uint32_t magic;
@@ -38,7 +40,8 @@ struct Done {
 	int32_t  status;
 	uint64_t id;
 	float    gpu_ms, cpu_ms;
+	uint32_t made_w, made_h; // the size the library makes its pictures at, as its log says; 0: not known (yet)
 };
-static_assert(sizeof(Open) == 32 && sizeof(Opened) == 144 && sizeof(Frame) == 80 && sizeof(Done) == 24);
+static_assert(sizeof(Open) == 32 && sizeof(Opened) == 144 && sizeof(Frame) == 80 && sizeof(Done) == 32);
 
 } // namespace Picture::FrameGen::Helix::Wire

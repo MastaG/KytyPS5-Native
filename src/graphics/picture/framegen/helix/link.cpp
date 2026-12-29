@@ -27,10 +27,10 @@ bool Readable(int socket, int ms) {
 	return r > 0;
 }
 
-VkFormat FormatOf(Wire::Image image, bool hdr) {
+VkFormat FormatOf(Wire::Image image, bool ten_bit) {
 	if (image == Wire::kDepth) return VK_FORMAT_R32_SFLOAT;
 	if (image == Wire::kMotion) return VK_FORMAT_R16G16_SFLOAT;
-	return hdr ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM;
+	return ten_bit ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM;
 }
 
 int32_t DeviceLocalType(const vk::PhysicalDeviceMemoryProperties& memory, uint32_t allowed) {
@@ -121,7 +121,7 @@ bool Link::Connect(const Kind& kind, std::string* why) {
 		if (MonoSec() >= m_until) *why = "the program does not answer";
 		return false;
 	}
-	const Wire::Open open {Wire::kOpenMagic, kind.hdr ? 1u : 0u, kind.extent.width, kind.extent.height, kind.planes.width, kind.planes.height, kind.inverted ? 1u : 0u, 0};
+	const Wire::Open open {Wire::kOpenMagic, kind.hdr ? 1u : 0u, kind.extent.width, kind.extent.height, kind.planes.width, kind.planes.height, kind.inverted ? 1u : 0u, kind.ten_bit ? 1u : 0u};
 	if (send(s.Get(), &open, sizeof(open), MSG_NOSIGNAL) != static_cast<ssize_t>(sizeof(open))) {
 		*why = "the program went at the first message";
 		return false;
@@ -140,7 +140,7 @@ bool Link::Import(Wire::Image which, const Kind& kind, uint64_t bytes, int fd) {
 	VkImageCreateInfo info {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
 	info.pNext       = &shared;
 	info.imageType   = VK_IMAGE_TYPE_2D;
-	info.format      = FormatOf(which, kind.hdr);
+	info.format      = FormatOf(which, kind.ten_bit);
 	info.extent      = {size.width, size.height, 1};
 	info.mipLevels   = 1;
 	info.arrayLayers = 1;
@@ -224,7 +224,7 @@ bool Link::StepOpen(const Kind& kind) {
 	m_kind   = kind;
 	m_stop   = false;
 	m_worker = std::thread([this] { Work(); });
-	std::fprintf(stderr, "[HelixSR FG] ready: %ux%u %s, depth and motion %ux%u\n", kind.extent.width, kind.extent.height, kind.hdr ? "HDR10 PQ" : "SDR 8-bit", kind.planes.width,
+	std::fprintf(stderr, "[HelixSR FG] ready: %ux%u %s, depth and motion %ux%u\n", kind.extent.width, kind.extent.height, kind.hdr ? "HDR10 PQ" : kind.ten_bit ? "SDR 10-bit" : "SDR 8-bit", kind.planes.width,
 	             kind.planes.height);
 	m_ready.store(true, std::memory_order_release);
 	return true;
@@ -267,14 +267,14 @@ bool Link::StepEnd(uint64_t last_tick) {
 
 // ---- The worker
 
-bool Link::AwaitInput(uint64_t input) { // false: the device is lost
+VkResult Link::AwaitInput(uint64_t input) {
 	VkSemaphoreWaitInfo wait {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
 	wait.semaphoreCount = 1;
 	wait.pSemaphores    = &m_timeline;
 	wait.pValues        = &input;
 	VkResult r          = VK_TIMEOUT;
 	while (r == VK_TIMEOUT) r = m_vk.vkWaitSemaphores(m_device, &wait, 100'000'000);
-	return r == VK_SUCCESS;
+	return r;
 }
 
 void Link::Signal(uint64_t value) {
@@ -290,6 +290,10 @@ bool Link::Make(const Job& job) {
 	if (!Readable(m_socket.Get(), kPictureMs)) return false;
 	if (recv(m_socket.Get(), &done, sizeof(done), 0) != static_cast<ssize_t>(sizeof(done))) return false;
 	if (done.magic != Wire::kDoneMagic || done.status != 0 || done.id != job.frame.id) return false;
+	if ((done.made_w != 0 || m_made > Wire::kLooksForSize) && !m_leaving.load() && !std::exchange(m_told, true)) {
+		std::fprintf(stderr, "[HelixSR FG] pictures made at %ux%u (0x0: not known; %s size asked for)\n", done.made_w, done.made_h, m_settings.full ? "full" : "half");
+		if (m_settings.made_at != nullptr) m_settings.made_at(m_settings.full, done.made_w, m_kind.extent.width);
+	}
 	if (++m_made <= 3 || m_made % 1800 == 0) {
 		std::fprintf(stderr, "[HelixSR FG] picture %llu: GPU %.2f ms, with the program %.2f ms\n", static_cast<unsigned long long>(m_made), static_cast<double>(done.gpu_ms),
 		             static_cast<double>(done.cpu_ms));
@@ -307,7 +311,9 @@ void Link::Work() {
 			job = m_jobs.front();
 			m_jobs.pop_front();
 		}
-		if (!AwaitInput(job.input)) return Fail("the device is lost");
+		const VkResult there = AwaitInput(job.input);
+		if (there == VK_ERROR_DEVICE_LOST) return Fail("the device is lost"); // (nobody waits for a signal then)
+		if (there != VK_SUCCESS) Fail("the wait for a frame's images failed");
 		if (!Failed() && !Make(job)) Fail("the program made no picture in time, or has ended (its log: " + m_settings.log + ")");
 		Signal(job.input + 1);
 	}

@@ -35,6 +35,8 @@ void CopyPlane(vk::CommandBuffer command, vk::Buffer from, const GuidePlane& pla
 	command.copyBufferToImage(from, static_cast<vk::Image>(to.image), vk::ImageLayout::eGeneral, 1, &region);
 }
 
+constexpr vk::Format kTenBit = vk::Format::eA2B10G10R10UnormPack32;
+
 class Helix final: public Mako::Generator {
 public:
 	Helix(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& guides, void (*works)(), Settings settings)
@@ -100,6 +102,7 @@ private:
 	bool        m_linear    = false;
 	bool        m_taken     = true;  // the program was sent the last frame
 	bool        m_dynamic   = false;
+	bool        m_no_hud    = false; // the last frame came with a picture without HUD
 	uint64_t    m_said = 0, m_done = 0; // the timeline's last values: of a submission here, and of the program, through with what it was asked for
 	SubmitInfo  m_submit;               // the dynamic cadence: for the next submission
 	uint64_t    m_last_tick = 0, m_frames = 0;
@@ -128,7 +131,8 @@ void Helix::Copy(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& r
 
 // Whether Kyty puts the HUD on the picture that comes: then HelixSR is to make one without. As MAKO FG's runtime (mako/runtime.cpp).
 bool Helix::LookAtHud(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& real, const GuideFrame& guides) {
-	const auto format = real.hdr ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm;
+	const bool ten_bit = real.format == kTenBit;
+	const auto format  = ten_bit ? kTenBit : vk::Format::eR8G8B8A8Unorm;
 	if (!m_hud.Wanted() || m_linear || real.format != format) { // (its shaders write into the presenter's frame as it is)
 		m_hud.Skip();
 		return false;
@@ -141,7 +145,7 @@ bool Helix::LookAtHud(vk::CommandBuffer command, vk::Buffer buffer, const FrameR
 	            .without_hud = Shared(Wire::kNoHud),
 	            .guides      = buffer,
 	            .motion      = {guides.motion.offset, guides.motion.pitch, {guides.motion.width, guides.motion.height}, {guides.mv_scale[0], guides.mv_scale[1]}},
-	            .limits      = {.weigh = Hud::Limits::Weigh::Mako, .lo = usual.PasteLo(real.hdr), .hi = usual.PasteHi(real.hdr)}},
+	            .limits      = {.weigh = Hud::Limits::Weigh::Mako, .lo = usual.PasteLo(ten_bit), .hi = usual.PasteHi(ten_bit)}},
 	           !m_fresh && !guides.reset);
 	return m_hud.Follows();
 }
@@ -166,13 +170,14 @@ bool Helix::Input(vk::CommandBuffer command, const FrameRef& real, const GuideFr
 		if (!why.empty()) m_link->Fail(why);
 		return Refuse(guides);
 	}
-	const Link::Kind kind {real.extent, {guides.capacity_w, guides.capacity_h}, real.hdr, m_guides.TitleDepthInverted()};
+	const Link::Kind kind {real.extent, {guides.capacity_w, guides.capacity_h}, real.hdr, real.format == kTenBit, m_guides.TitleDepthInverted()};
 	if (!m_link->IsFor(kind)) {
 		m_link->Open(kind, m_last_tick);
 		return Refuse(guides);
 	}
 	const bool no_hud = guides.hudless_ok && vk::Extent2D {guides.hudless.width, guides.hudless.height} == real.extent && guides.hudless.pitch >= guides.hudless.width;
 	m_linear          = real.linear && !real.hdr;
+	if (std::exchange(m_no_hud, no_hud) != no_hud) Reset(); // (nothing is made between a scene with the HUD in it and one without)
 	Copy(command, buffer, real, guides, no_hud);
 	bool own_hud = false;
 	if (no_hud) {

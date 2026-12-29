@@ -206,7 +206,7 @@ struct Library {
 		for (const char* n: {"Height", "DLSSG.Height"}) p.I(n, o.h);
 		p.I("CreationNodeMask", 1);
 		p.I("VisibilityNodeMask", 1);
-		p.I("DLSSG.BackbufferFormat", o.hdr ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM);
+		p.I("DLSSG.BackbufferFormat", o.ten_bit ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM);
 		p.I("DLSSG.InternalWidth", o.gw);
 		p.I("DLSSG.InternalHeight", o.gh);
 		p.I("DLSSG.DynamicResolution", 1);
@@ -266,6 +266,28 @@ struct Library {
 	}
 };
 
+// The size its pictures are made at is not among the parameters: the library's log, next to it, has it with every picture it writes of.
+static std::string LogOf(const char* library_path) {
+	std::string at = library_path;
+	if (at.size() < 3 || at[1] != ':') return {};
+	at = at.substr(2, at.find_last_of("\\/") - 1) + "helixsr_fg.log"; // (Z: is the root)
+	std::replace(at.begin(), at.end(), '\\', '/');
+	return at;
+}
+static void MadeAt(const std::string& log, uint32_t* w, uint32_t* h) {
+	FILE* f = fopen(log.c_str(), "rb");
+	if (f == nullptr) return;
+	static char text[32768 + 1];
+	fseek(f, 0, SEEK_END);
+	fseek(f, std::max(0L, ftell(f) - 32768), SEEK_SET);
+	text[fread(text, 1, 32768, f)] = 0;
+	fclose(f);
+	uint32_t now[2];
+	for (const char* q = text; (q = strstr(q, "HelixSR FG frame ")) != nullptr; q++) { // (the last one; there are others with these words)
+		if (sscanf(q, "HelixSR FG frame %*u: colour %ux%u", &now[0], &now[1]) == 2) *w = now[0], *h = now[1];
+	}
+}
+
 // ---- Kyty ----
 static int Listen(const char* path) {
 	const int   listener = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
@@ -275,7 +297,10 @@ static int Listen(const char* path) {
 	unlink(path);
 	if (bind(listener, (sockaddr*)&at, sizeof(at)) || listen(listener, 1)) return -1;
 	printf("HLX_FG listening %s\n", path);
-	const int s = accept(listener, nullptr, nullptr);
+	int s;
+	do {
+		s = accept(listener, nullptr, nullptr);
+	} while (s < 0 && errno == EINTR);
 	close(listener);
 	unlink(path);
 	return s;
@@ -323,9 +348,9 @@ static std::string MakeImages(Gpu& gpu, const Wire::Open& o, ID3D12Resource** im
 		d.DepthOrArraySize = 1;
 		d.MipLevels        = 1;
 		d.SampleDesc.Count = 1;
-		d.Format           = i == Wire::kDepth ? DXGI_FORMAT_R32_FLOAT : i == Wire::kMotion ? DXGI_FORMAT_R16G16_FLOAT : o.hdr ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
+		d.Format           = i == Wire::kDepth ? DXGI_FORMAT_R32_FLOAT : i == Wire::kMotion ? DXGI_FORMAT_R16G16_FLOAT : o.ten_bit ? DXGI_FORMAT_R10G10B10A2_UNORM : DXGI_FORMAT_R8G8B8A8_UNORM;
 		d.Flags            = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS;
-		const VkFormat f   = i == Wire::kDepth ? VK_FORMAT_R32_SFLOAT : i == Wire::kMotion ? VK_FORMAT_R16G16_SFLOAT : o.hdr ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM;
+		const VkFormat f   = i == Wire::kDepth ? VK_FORMAT_R32_SFLOAT : i == Wire::kMotion ? VK_FORMAT_R16G16_SFLOAT : o.ten_bit ? VK_FORMAT_A2B10G10R10_UNORM_PACK32 : VK_FORMAT_R8G8B8A8_UNORM;
 		if (FAILED(gpu.device->CreateCommittedResource(&own, D3D12_HEAP_FLAG_SHARED, &d, D3D12_RESOURCE_STATE_COMMON, nullptr, IID_PPV_ARGS(&images[i])))) return "no memory for the shared images";
 		HANDLE h {};
 		if (FAILED(gpu.device->CreateSharedHandle(images[i], nullptr, GENERIC_ALL, nullptr, &h))) return "an image could not be shared";
@@ -345,7 +370,7 @@ int HlxFrameGen(const char* library_path) {
 	if (s < 0) return 4;
 	Wire::Open o {};
 	if (!Receive(s, &o, sizeof(o)) || o.magic != Wire::kOpenMagic) return printf("HLX_FG FAIL open\n"), 5;
-	printf("HLX_FG open %ux%u hdr=%u planes %ux%u inverted=%u\n", o.w, o.h, o.hdr, o.gw, o.gh, o.depth_inverted);
+	printf("HLX_FG open %ux%u hdr=%u ten_bit=%u planes %ux%u inverted=%u\n", o.w, o.h, o.hdr, o.ten_bit, o.gw, o.gh, o.depth_inverted);
 
 	static Gpu      gpu;
 	static Library  library;
@@ -354,6 +379,8 @@ int HlxFrameGen(const char* library_path) {
 	Wire::Opened    opened {Wire::kOpenMagic, 0, {}, {}};
 	std::string     why = gpu.Make() ? "" : "no BC-250";
 	if (why.empty()) why = MakeImages(gpu, o, images, fds, opened.bytes);
+	const std::string log = LogOf(library_path);
+	unlink(log.c_str()); // (what an earlier process wrote is no answer)
 	if (why.empty()) why = library.Open(library_path, gpu, o);
 	opened.status = why.empty() ? 0 : -1;
 	snprintf(opened.why, sizeof(opened.why), "%s", why.c_str());
@@ -361,10 +388,12 @@ int HlxFrameGen(const char* library_path) {
 	if (!Send(s, &opened, sizeof(opened), why.empty() ? fds : nullptr) || !why.empty()) return 7;
 	for (const int fd: fds) close(fd);
 
+	uint32_t    size[2] {};
+	bool        sized = false;
 	Wire::Frame f {};
 	for (uint64_t n = 0; Receive(s, &f, sizeof(f)) && f.magic == Wire::kFrameMagic; n++) {
 		const double t0 = Now();
-		Wire::Done   done {Wire::kDoneMagic, 0, f.id, 0, 0};
+		Wire::Done   done {Wire::kDoneMagic, 0, f.id, 0, 0, 0, 0};
 		const auto   make = [&](uint32_t count, uint32_t index) {
 			float ms = 0;
 			gpu.Begin();
@@ -377,7 +406,11 @@ int HlxFrameGen(const char* library_path) {
 		bool ok = f.first == 0 || f.index == 1 || make(std::max(f.count, 1u), 1);
 		if (ok && f.count != 0) ok = make(f.count, f.index);
 		done.status = ok ? 0 : -1;
-		done.cpu_ms         = float(Now() - t0);
+		done.cpu_ms = float(Now() - t0);
+		if (!sized && n % 30 == 2 && n < Wire::kLooksForSize) MadeAt(log, &size[0], &size[1]);
+		if (!sized && size[0] != 0) printf("HLX_FG pictures made at %ux%u\n", size[0], size[1]);
+		sized       = size[0] != 0;
+		done.made_w = size[0], done.made_h = size[1];
 		if (n < 4 || n % 600 == 0 || done.status != 0)
 			printf("HLX_FG frame %llu reset=%u no_hud=%u own_hud=%u first=%u picture %u of %u planes %ux%u status=%d gpu=%.3f cpu=%.3f ms\n", (unsigned long long)f.id, f.reset, f.no_hud, f.own_hud, f.first, f.index, f.count, f.gw, f.gh, done.status, done.gpu_ms, done.cpu_ms);
 		if (!Send(s, &done, sizeof(done), nullptr) || done.status != 0) break;
