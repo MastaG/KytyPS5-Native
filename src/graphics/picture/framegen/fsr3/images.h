@@ -17,7 +17,7 @@ struct Target {
 	vk::ImageUsageFlags usage {};
 	uint64_t            guides = 0; // a real frame: the boundary whose guides are its own (0: unknown, the newest; kNoGuides: it has none)
 	bool                linear = false; // normalized linear SDR input to optical flow and interpolation
-	vk::Rect2D          marked;         // a real frame: what lies there belongs to its scene, though the game's picture without HUD does not have it (KYTY_FRAME_MARK); empty: nothing
+	vk::Rect2D          marked;         // a real frame: what lies there belongs to its scene, though the game's picture without HUD does not have it (KYTY_FKAT); empty: nothing
 };
 
 // An image of Kyty's own, with the layout it was last left in.

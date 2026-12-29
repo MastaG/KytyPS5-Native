@@ -4,7 +4,7 @@
 #include "common/threads.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/picture/framegen/spareFrames.h"
-#include "graphics/presentation/frameMarks.h"
+#include "graphics/presentation/fkat.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/window/displaySource.h"
 
@@ -28,7 +28,7 @@ struct Presenter::Frame {
 	// Changes each time the frame leaves the pool: tells a prepared frame from a later one in the same object.
 	uint64_t      serial       = 0;
 	uint64_t      streamed     = 0; // the serial with which KytyLink's app has had it
-	PictureMark     mark;             // KYTY_FRAME_MARK
+	FkatMark     mark;             // KYTY_FKAT
 
 	[[nodiscard]] bool IsHdr() const { return (source_flags & 4u) != 0; }
 	[[nodiscard]] bool IsLinear() const { return (source_flags & 8u) != 0; }

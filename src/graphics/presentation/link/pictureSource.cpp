@@ -6,7 +6,7 @@
 #include "graphics/host_gpu/renderer/masterSemaphore.h"
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/picture/control/cadenceSwitches.h"
-#include "graphics/presentation/frameMarks.h"
+#include "graphics/presentation/fkat.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/window/postFxPass.h"
 #include "graphics/presentation/window/presenterFrames.h"
@@ -81,7 +81,7 @@ Coder::Images PictureSource::Images() {
 }
 
 void PictureSource::NotSent(uint64_t number, const char* why) const {
-	if (FrameMarks::On()) {
+	if (Fkat::On()) {
 		Picture::Control::ThePaceLog().Words('X', "%" PRIu64 " %s", number, why);
 	}
 }
@@ -187,7 +187,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 			lock.unlock();
 			if (other) {
 				Say();
-				if (FrameMarks::On()) {
+				if (Fkat::On()) {
 					Picture::Control::ThePaceLog().Words('H', "%u", rate);
 				}
 			}
@@ -264,7 +264,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 		m_pass->Draw(cmd, &source, slot->view, m_made.size, shown, false);
 		if (main.mark.Is()) { // (once more, over what the title laid on the picture)
 			drawn_so_far();
-			FrameMarks::Draw(cmd, slot->view, {{0, 0}, {shown.width, shown.height}}, hdr ? 4u : 0u, main.mark, FrameMarks::Part::Blocks);
+			Fkat::Draw(cmd, slot->view, {{0, 0}, {shown.width, shown.height}}, hdr ? 4u : 0u, main.mark, Fkat::Part::Blocks);
 		}
 	}
 	slot->facts.flat_width  = shown.width;
@@ -575,7 +575,7 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 			m_sent_at          = now;
 			KytyLink::Replaced replaced;
 			const auto         sent = m_session.SendPicture(now, slot.wanted, slot.facts, slot.tables, coded, &replaced);
-			if (FrameMarks::On()) {
+			if (Fkat::On()) {
 				if (sent == KytyLink::PictureSent::Yes) {
 					Picture::Control::ThePaceLog().Words('K', "%" PRIu64 " %zu %.6f %.3f %.3f", slot.facts.frame, coded.bytes.size(), static_cast<double>(slot.ready_us) * 1e-6,
 					                                     static_cast<double>(begun - looked) * 1e-3, static_cast<double>(now - begun) * 1e-3);

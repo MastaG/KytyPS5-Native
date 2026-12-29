@@ -182,7 +182,7 @@ void Show() { // the layers reach the display
 	if (const auto c = g.content.find(serial); c != g.content.end()) {
 		if (c->second < g.on_screen - 1e-6) g.back++; // an older moment of the game than the one before
 		g.on_screen = c->second;
-		const PictureMark& mark = g.layers[0].frame->mark; // (KYTY_FRAME_MARK: what the picture says of itself is what it shows)
+		const FkatMark& mark = g.layers[0].frame->mark; // (KYTY_FKAT: what the picture says of itself is what it shows)
 		CHECK(mark.IsGenerated() == (mark.Is() && g.generated.contains(serial)));
 		if (mark.Is()) {
 			const double before = mark.IsGenerated() ? 1.0 - static_cast<double>(mark.phase) : 0;
