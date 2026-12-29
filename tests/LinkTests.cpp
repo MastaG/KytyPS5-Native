@@ -1248,9 +1248,145 @@ void ThePluginAsks() {
 	CHECK(ask("list").empty() && !std::filesystem::exists(p.settings.folder + "/control"));
 }
 
+// Which devices may start and close titles: kept by their keys, whoever is paired.
+void WhoMayStart() {
+	namespace fs = std::filesystem;
+	const auto settings = Alone("starts");
+	const auto file     = fs::path(settings.folder) / "watch-only";
+	const auto text     = [&file] {
+        std::ifstream in(file);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+	};
+	KytyLink::DeviceKey one, two;
+	KytyLink::Error     error;
+	std::string         why;
+	CHECK(one.Make(error) && two.Make(error));
+	const std::string a = KytyLink::TextOf(one.Shown()).data(), b = KytyLink::TextOf(two.Shown()).data();
+	{
+		Pairing p(settings);
+		CHECK(p.Begin("Kyty", why));
+		p.End();
+		KytyLink::KnownDevices known;
+		CHECK(known.Add(one.Shown(), std::string_view("One"), 1700000000, error) && known.Add(two.Shown(), std::string_view("Two"), 1700000000, error) && known.Store(fs::path(settings.folder) / "devices", error));
+	}
+	int told = 0;
+	{
+		Pairing p(settings, Pairing::For::Title, [&told] { told++; });
+		CHECK(p.Begin("Kyty", why) && p.MayStart(one.Shown()) && p.MayStart(two.Shown()) && p.List()[0].may_start && !fs::exists(file));
+		const auto ask = [&](const std::string& question) { return AskKyty(settings.folder, question); };
+		CHECK(ask("list").find("watch-only") == std::string::npos);
+		const auto said = ask("starts " + a + " blocked");
+		CHECK(said.starts_with("KytyLink 1\nnew allowed\ndevice " + a + " 0 ") && said.ends_with("Two\nwatch-only " + a + "\nend\n") && told == 1);
+		CHECK(!p.MayStart(one.Shown()) && p.MayStart(two.Shown()) && text() == a + "\n" && Mode(file) == 0600);
+		CHECK(ask("starts " + a + " blocked").ends_with("watch-only " + a + "\nend\n") && text() == a + "\n"); // (once)
+		CHECK(ask("starts " + b + " blocked").ends_with("watch-only " + a + "\nwatch-only " + b + "\nend\n"));
+		CHECK(ask("starts " + b + " allowed").ends_with("watch-only " + a + "\nend\n") && p.MayStart(two.Shown()) && told == 4);
+		for (const auto& wrong: {"starts x allowed", "starts  blocked", "starts blocked", "starts"}) {
+			CHECK(ask(wrong).find("\nerror ") != std::string::npos);
+		}
+		// Unpaired, it is on no list, and has not got the right back when it is paired again.
+		CHECK(p.Unpair(a, why) && ask("list").find(a) == std::string::npos && !p.MayStart(one.Shown()) && text() == a + "\n");
+	}
+	const auto next = [&](const KytyLink::DeviceKey& device) {
+		Pairing p(settings);
+		CHECK(p.Begin("Kyty", why));
+		return p.MayStart(device.Shown());
+	};
+	CHECK(!next(one) && next(two));
+	for (const std::string& wrong: {a, a + "\nx\n", std::string("x\n"), a + "\n\n"}) { // of no use: nobody may
+		std::ofstream(file, std::ios::trunc) << wrong;
+		CHECK(!next(two));
+	}
+	{
+		Pairing p(settings);
+		CHECK(p.Begin("Kyty", why) && !p.List()[0].may_start && p.LetStart(b, true, why) && p.MayStart(two.Shown()));
+	}
+	CHECK(next(two));
+	fs::permissions(file, fs::perms::others_read, fs::perm_options::add);
+	CHECK(!next(two));
+	fs::remove(file);
+	fs::create_directories(file / "full");
+	{
+		Pairing p(settings);
+		CHECK(p.Begin("Kyty", why) && !p.MayStart(two.Shown()));
+		CHECK(!p.LetStart(b, true, why) && why == "Cannot be saved" && !p.MayStart(two.Shown()));
+	}
+	fs::remove_all(fs::path(settings.folder).parent_path());
+}
+
+// After too many wrong codes the library says so once (KytyLink::PairingLimits has the rule, and its own tests).
+void TooManyWrong() {
+	using May = NewDevices::May;
+	Paired p(Alone("guessed"));
+	g_messages.clear();
+	p.Ask();
+	CHECK(p.CodeIsThere());
+	(static_cast<KytyLink::PairingScreen*>((KytyLink::PairingScreen*)&p.pairing))->Shut(); // (as the door's thread does)
+	CHECK(p.pairing.New().may == May::Blocked && p.pairing.New().guessed && Messages() == "New devices|Blocked\n" && Within(1000, [&] { return p.pairing.New().code.empty(); }));
+	CHECK(AskKyty(p.settings.folder, "list") == "KytyLink 1\nnew blocked\nguessed\nend\n");
+	CHECK(Within(1000, [&] {
+		std::ifstream in(p.settings.folder + "/new-devices");
+		return std::string(std::istreambuf_iterator<char>(in), {}) == "blocked\n"; // also for the next title
+	}));
+	p.Ask();
+	CHECK(p.IsRefused());
+	CHECK(AskKyty(p.settings.folder, "new allowed") == "KytyLink 1\nnew allowed\nend\n" && !p.pairing.New().guessed && Messages() == "New devices|Blocked\n");
+}
+
+// What `watch` says, and that a service without anybody who watches shows no code to anybody.
+void Watched() {
+	namespace fs = std::filesystem;
+	Paired            p(Alone("watch"));
+	std::vector<char> room(65536);
+	const auto        hear = [&](int fd) {
+		const ssize_t got = recv(fd, room.data(), room.size(), 0);
+		return std::string(room.data(), static_cast<size_t>(std::max<ssize_t>(got, 0)));
+	};
+	const auto watch = [&] {
+		const int fd = Control::Call(p.settings.folder);
+		CHECK(fd >= 0 && send(fd, "watch", 5, MSG_NOSIGNAL) == 5);
+		return fd;
+	};
+	const int one = watch();
+	CHECK(hear(one) == "KytyLink 1\nnew allowed\nend\n");
+	p.Ask();
+	CHECK(p.CodeIsThere());
+	const auto code = p.pairing.New().code;
+	CHECK(hear(one) == "KytyLink 1\nnew allowed\nasks Test app\ncode " + code + "\nend\n" && AskKyty(p.settings.folder, "list").find(code) == std::string::npos);
+	std::string error;
+	const auto  state = Control::Read("KytyLink 1\nnew allowed\nasks Test app\ncode " + code + "\nlater words\nend\n", error);
+	CHECK(state && state->now.code == code && state->now.device == "Test app" && state->devices.empty());
+	p.asks.Send(code);
+	CHECK(Within(3000, [&] { return p.asks.Status().paired; }));
+	std::string last;
+	CHECK(Within(3000, [&] { return (last = hear(one)).find("\ndevice ") != std::string::npos && last.find("asks") == std::string::npos; }));
+	CHECK(Control::Read(last, error)->devices == p.pairing.List());
+	p.Connect(); // that somebody has come is no word of the devices' thread's: it is seen within a second
+	CHECK(hear(one).find(" 1 0 Test app\n") != std::string::npos);
+
+	std::vector<int> others;
+	for (size_t i = 0; i < Control::MOST_WATCHERS; i++) {
+		others.push_back(watch());
+	}
+	CHECK(!hear(others[0]).empty() && !hear(others[Control::MOST_WATCHERS - 2]).empty() && hear(others.back()).empty()); // one too many
+	for (const int fd: others) {
+		close(fd);
+	}
+	close(one);
+	for (const auto* wrong: {"", "KytyLink 2\nend\n", "KytyLink 1\nnew allowed\n", "KytyLink 1\nerror so it is\nend\n"}) {
+		CHECK(!Control::Read(wrong, error));
+	}
+	CHECK(error == "so it is");
+	const auto odd = Control::Read("KytyLink 1\nnew full\ndevice\ndevice x\ndevice - 1 -1 A  B \nwatch-only\nnot-saved\nguessed\nend\n", error);
+	CHECK(odd && odd->devices.size() == 1 && odd->devices[0].id.empty() && odd->devices[0].name == "A  B " && odd->devices[0].days == -1 && odd->now.may == NewDevices::May::Full && odd->now.unsaved && odd->now.guessed);
+}
+
 } // namespace
 
 int main() {
+	WhoMayStart();
+	TooManyWrong();
+	Watched();
 	PadKinds();
 	Pieces();
 	Mixed();

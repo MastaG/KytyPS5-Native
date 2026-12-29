@@ -6,6 +6,7 @@
 #include "graphics/presentation/link/settings.h"
 #include "session/hostPairing.h"
 
+#include <atomic>
 #include <cstdint>
 #include <functional>
 #include <mutex>
@@ -20,10 +21,15 @@ namespace Libs::Link {
 // ask, what the menu and the TV show of it, and that one program at a time has the files: whoever writes them holds a lock on their folder (flock). While this one
 // does, the Decky plugin asks here (control.h) and leaves them alone.
 //
+// The same in KytyLink's service (link_service/service.h), which has the files instead of the titles when it is there. It has no screen: whoever watches it by the socket shows the code
+// (control.h, `watch`), and while nobody does no new device may ask.
+//
 // Any thread. The library's door calls the PairingScreen half, which only notes what is to be seen: the overlay draws it with the next frame.
 class Pairing final: private KytyLink::PairingScreen {
 public:
-	explicit Pairing(const Settings& settings);
+	// `right_changed`: in the service: a device may start titles, or may not any more. Called by m_thread, after a word of whoever may say it.
+	enum class For : uint8_t { Title, Service };
+	explicit Pairing(const Settings& settings, For whom = For::Title, std::function<void()> right_changed = {});
 	~Pairing();
 	KYTY_CLASS_NO_COPY(Pairing);
 
@@ -48,19 +54,30 @@ public:
 	// m_thread does it, and says it on the TV when it could not.
 	void                                    LetAskSoon(bool on);
 	void                                    TurnAway();
+	// Whether this device may start and close titles: it may until somebody has said otherwise. Kept by its key also when it is unpaired, so that it has not got the right back when it is
+	// paired again.
+	[[nodiscard]] bool                      MayStart(const KytyLink::PublicKey& device) const;
+	// Writes the file, as Unpair does.
+	bool                                    LetStart(const std::string& id, bool on, std::string& why);
 
 private:
 	void ShowCode(const char* code, const char* device, uint32_t seconds) override;
 	void TakeAway(KytyLink::CodeGone why) override;
 	void Paired(const KytyLink::KnownDevice& device) override;
 	void Unpaired(const KytyLink::KnownDevice& device) override;
+	void Shut() override;
 
-	void               Changed();     // with m_mutex: the library, the overlay and the menu hear of it
+	void               Changed();     // with m_mutex: the library, the overlay, the menu and whoever watches hear of it
+	void               Notice(const char* title, const char* text) const;
+	void               TellWatchers(); // m_thread
+	void               ReadWatchOnly(); // with m_mutex
 	[[nodiscard]] bool IsFull() const;
 	void               Wake() const;
 	void               Main();        // m_thread: what the plugin asks, what the menu wants written, and AlsoWaitFor
 
 	const Settings        m_settings;
+	const For                   m_for;
+	const std::function<void()> m_right_changed;
 	KytyLink::HostPairing m_library;
 
 	std::mutex m_use;         // for the files: as long as one is changed, and until they are given up
@@ -68,7 +85,10 @@ private:
 
 	mutable std::mutex m_mutex; // for these
 	bool               m_let     = false; // new devices may ask: what the file says
+	bool               m_guessed = false; // NewDevices::guessed
 	std::string        m_code, m_device, m_by_secret;
+	std::vector<std::string> m_watch_only; // by their ids: MayStart
+	bool               m_nobody_starts = false; // the file with these is of no use
 	bool               m_saved = true; // as of the last Changed
 	bool               m_runs  = false; // m_thread
 	bool               m_over  = false;
@@ -80,6 +100,13 @@ private:
 	int                   m_also = -1; // AlsoWaitFor
 	std::function<void()> m_then;
 	std::thread m_thread;
+
+	struct Watcher {
+		int         fd = -1;
+		std::string said; // the last
+	};
+	std::vector<Watcher> m_watchers; // m_thread's
+	std::atomic<size_t>  m_watched {0}; // so many
 };
 
 } // namespace Libs::Link

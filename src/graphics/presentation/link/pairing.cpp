@@ -21,6 +21,7 @@
 #include <string_view>
 #include <sys/eventfd.h>
 #include <sys/file.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <system_error>
 #include <unistd.h>
@@ -33,11 +34,16 @@ using KytyLink::CodeGone;
 namespace {
 
 constexpr int SAVE_AGAIN_MS = 1000;
+constexpr int WATCH_MS      = 1000;
 
 // The file that says whether new devices may ask: one of these. The Decky plugin reads and writes it as well (main.py, LINK_NEW).
 constexpr char             NEW_DEVICES[] = "new-devices";
 constexpr std::string_view ALLOWED       = "allowed\n";
 constexpr std::string_view BLOCKED       = "blocked\n";
+
+// The devices that may not start and close titles: the 64 digits of its key in a line for each. Without the file all may. The Decky plugin reads and writes it as well.
+constexpr char   WATCH_ONLY[]    = "watch-only";
+constexpr size_t MOST_WATCH_ONLY = 2 * KytyLink::KnownDevices::MAX; // with those that are not paired any more: the oldest of these go
 
 // Without the file they may. With one that is of no use they may not: it could have said so.
 bool MayAskByFile(const std::filesystem::path& file) {
@@ -91,7 +97,8 @@ const char* Why(CodeGone why) {
 
 } // namespace
 
-Pairing::Pairing(const Settings& settings): m_settings(settings), m_wake(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {}
+Pairing::Pairing(const Settings& settings, For whom, std::function<void()> right_changed)
+    : m_settings(settings), m_for(whom), m_right_changed(std::move(right_changed)), m_wake(eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK)) {}
 
 Pairing::~Pairing() {
 	End();
@@ -126,8 +133,11 @@ bool Pairing::Begin(const char* name, std::string& why) {
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the Decky plugin cannot ask while this title runs: {}\n", lack));
 	}
 	std::lock_guard lock(m_mutex);
-	m_let    = MayAskByFile(at / NEW_DEVICES);
+	m_let     = MayAskByFile(at / NEW_DEVICES);
+	m_guessed = false;
+	ReadWatchOnly();
 	m_runs   = true;
+	m_over   = false;
 	m_thread = std::thread([this] { Main(); });
 	Changed();
 	return true;
@@ -143,6 +153,10 @@ void Pairing::End() {
 		m_thread.join();
 	}
 	std::lock_guard use(m_use);
+	{
+		std::lock_guard lock(m_mutex);
+		m_runs = false;
+	}
 	if (m_folder < 0) {
 		return;
 	}
@@ -184,7 +198,7 @@ void Pairing::Main() {
 			let = std::exchange(m_to_let, std::nullopt);
 		}
 		if (std::string ignored; let && !LetAsk(*let, ignored)) {
-			Graphics::NotifySystemMessage("New devices", "Cannot be saved");
+			Notice("New devices", "Cannot be saved");
 		}
 		if (!m_library.IsRemovalSaved()) { // (the door's thread tries it, too, but there may be no session)
 			(void)m_library.Save();
@@ -196,22 +210,77 @@ void Pairing::Main() {
 				continue; // it has come meanwhile
 			}
 			if (m_over) {
-				return;
+				break;
 			}
 			if (m_library.IsRemovalSaved() != m_saved) { // the disk has room, or has none any more
 				Changed();
 			}
 		}
-		std::array<pollfd, 3> on {pollfd {m_wake, POLLIN, 0}, pollfd {m_control, POLLIN, 0}, pollfd {m_also, POLLIN, 0}}; // (one that is -1 is left out)
-		(void)poll(on.data(), on.size(), wait_ms);
+		if (!m_watchers.empty()) {
+			TellWatchers();
+			wait_ms = WATCH_MS; // (that a device has come or gone nobody says here)
+		}
+		std::array<pollfd, 3 + Control::MOST_WATCHERS> on {pollfd {m_wake, POLLIN, 0}, pollfd {m_control, POLLIN, 0}, pollfd {m_also, POLLIN, 0}}; // (one that is -1 is left out)
+		const size_t                                   watched = m_watchers.size();
+		for (size_t i = 0; i < watched; i++) {
+			on[3 + i] = {m_watchers[i].fd, POLLIN, 0};
+		}
+		(void)poll(on.data(), 3 + watched, wait_ms);
 		eventfd_t ignored = 0;
 		(void)eventfd_read(m_wake, &ignored);
+		for (size_t i = watched; i-- > 0;) {
+			std::array<char, 16> none;
+			if (on[3 + i].revents != 0 && recv(m_watchers[i].fd, none.data(), none.size(), MSG_DONTWAIT) <= 0) {
+				close(m_watchers[i].fd);
+				m_watchers.erase(m_watchers.begin() + static_cast<std::ptrdiff_t>(i));
+			}
+		}
 		if (on[1].revents != 0) {
-			Control::Serve(m_control, *this);
+			if (const int fd = Control::Serve(m_control, *this); fd >= 0 && m_watchers.size() < Control::MOST_WATCHERS) {
+				m_watchers.push_back({fd, {}});
+			} else if (fd >= 0) {
+				close(fd);
+			}
+		}
+		if (m_watchers.size() != m_watched) {
+			std::lock_guard lock(m_mutex);
+			m_watched = m_watchers.size();
+			Changed();
 		}
 		if (on[2].revents != 0) {
 			m_then();
 		}
+	}
+	for (const auto& watcher: m_watchers) {
+		close(watcher.fd);
+	}
+	m_watchers.clear();
+	m_watched = 0;
+}
+
+void Pairing::TellWatchers() {
+	const auto text = Control::TextOf({List(), New()}, true);
+	for (size_t i = m_watchers.size(); i-- > 0;) {
+		auto& watcher = m_watchers[i];
+		if (watcher.said == text) {
+			continue;
+		}
+		watcher.said = text;
+		if (send(watcher.fd, text.data(), text.size(), MSG_NOSIGNAL | MSG_DONTWAIT) < 0) { // (it has not read what was said before: it may come again)
+			close(watcher.fd);
+			m_watchers.erase(m_watchers.begin() + static_cast<std::ptrdiff_t>(i));
+		}
+	}
+	if (m_watchers.size() != m_watched) {
+		std::lock_guard lock(m_mutex);
+		m_watched = m_watchers.size();
+		Changed();
+	}
+}
+
+void Pairing::Notice(const char* title, const char* text) const {
+	if (m_for == For::Title) { // (else whoever has asked for it says so on the screen that it has)
+		Graphics::NotifySystemMessage(title, text);
 	}
 }
 
@@ -221,9 +290,12 @@ bool Pairing::IsFull() const {
 
 void Pairing::Changed() {
 	m_saved = m_library.IsRemovalSaved();
-	m_library.Allow(m_let && !IsFull());
+	m_library.Allow(m_let && !IsFull() && (m_for == For::Title || m_watched != 0));
 	g_code_shown = !m_code.empty();
 	Vr::g_link_revision++;
+	if (m_watched != 0) {
+		Wake();
+	}
 }
 
 // ---- The menu's, the plugin's and the overlay's
@@ -238,6 +310,9 @@ std::vector<LinkedDevice> Pairing::List() const {
 	std::lock_guard lock(m_mutex);
 	auto            list = ListOf(devices, m_by_secret, KytyLink::WallSeconds());
 	std::erase_if(list, [this](const LinkedDevice& d) { return std::find(m_to_unpair.begin(), m_to_unpair.end(), d.id) != m_to_unpair.end(); });
+	for (auto& device: list) {
+		device.may_start = device.id.empty() || (!m_nobody_starts && std::find(m_watch_only.begin(), m_watch_only.end(), device.id) == m_watch_only.end());
+	}
 	return list;
 }
 
@@ -282,7 +357,8 @@ NewDevices Pairing::New() const {
 	return {.may     = full ? May::Full : m_let ? May::Allowed : May::Blocked,
 	        .code    = m_code,
 	        .device  = m_device,
-	        .unsaved = !m_library.IsRemovalSaved()};
+	        .unsaved = !m_library.IsRemovalSaved(),
+	        .guessed = m_guessed && !m_let};
 }
 
 void Pairing::LetAskSoon(bool on) {
@@ -310,8 +386,93 @@ bool Pairing::LetAsk(bool on, std::string& why) {
 		return false;
 	}
 	std::lock_guard lock(m_mutex);
-	m_let = on;
+	m_let     = on;
+	m_guessed = m_guessed && !on;
+	if (on) {
+		m_library.AllowAgain();
+	}
 	Changed();
+	return true;
+}
+
+// ---- Who may start titles
+
+void Pairing::ReadWatchOnly() {
+	std::vector<uint8_t> room(size_t {64} * 1024);
+	size_t               size = 0;
+	KytyLink::Error      error;
+	const auto           is = KytyLink::ReadOwnFile(std::filesystem::path(m_settings.folder) / WATCH_ONLY, room, size, error);
+	m_watch_only.clear();
+	m_nobody_starts = is == KytyLink::FileIs::Unusable;
+	for (std::string_view text(reinterpret_cast<const char*>(room.data()), is == KytyLink::FileIs::Read ? size : 0); !text.empty() && !m_nobody_starts;) {
+		const auto          end = text.find('\n');
+		KytyLink::PublicKey key;
+		m_nobody_starts = end == text.npos || !KytyLink::ReadKey(text.substr(0, end), key);
+		if (!m_nobody_starts) {
+			m_watch_only.emplace_back(text.substr(0, end));
+			text.remove_prefix(end + 1);
+		}
+	}
+	if (m_nobody_starts) {
+		m_watch_only.clear();
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: no device may start titles: {}/{}: {}\n", m_settings.folder, WATCH_ONLY, error.Any() ? error.Text() : "damaged"));
+	}
+}
+
+bool Pairing::MayStart(const KytyLink::PublicKey& device) const {
+	const std::string id = KytyLink::TextOf(device).data();
+	std::lock_guard   lock(m_mutex);
+	return !m_nobody_starts && std::find(m_watch_only.begin(), m_watch_only.end(), id) == m_watch_only.end();
+}
+
+bool Pairing::LetStart(const std::string& id, bool on, std::string& why) {
+	const auto               devices = m_library.Devices();
+	const auto               known   = [&devices](const std::string& one) { return std::any_of(devices.begin(), devices.end(), [&one](const auto& d) { return one == KytyLink::TextOf(d.key).data(); }); };
+	std::lock_guard          use(m_use);
+	std::vector<std::string> now;
+	if (m_folder < 0) {
+		why = "KytyLink does not run";
+		return false;
+	}
+	if (!known(id)) {
+		why = "it is not on the list";
+		return false;
+	}
+	{
+		std::lock_guard lock(m_mutex);
+		now = m_watch_only;
+		if (m_nobody_starts) { // the file was of no use: so it stays for all others
+			for (const auto& device: devices) {
+				now.emplace_back(KytyLink::TextOf(device.key).data());
+			}
+		}
+	}
+	std::erase(now, id);
+	if (!on) {
+		now.push_back(id);
+	}
+	for (auto it = now.begin(); now.size() > MOST_WATCH_ONLY && it != now.end();) {
+		it = known(*it) ? it + 1 : now.erase(it);
+	}
+	std::string text;
+	for (const auto& one: now) {
+		text += one + "\n";
+	}
+	KytyLink::Error error;
+	if (!KytyLink::WriteOwnFile(std::filesystem::path(m_settings.folder) / WATCH_ONLY, {reinterpret_cast<const uint8_t*>(text.data()), text.size()}, true, error)) {
+		why = "Cannot be saved";
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: which devices may start titles was not written: {}\n", error.Text()));
+		return false;
+	}
+	{
+		std::lock_guard lock(m_mutex);
+		m_watch_only    = std::move(now);
+		m_nobody_starts = false;
+		Changed();
+	}
+	if (m_right_changed) {
+		m_right_changed();
+	}
 	return true;
 }
 
@@ -341,7 +502,7 @@ void Pairing::TakeAway(CodeGone why) {
 		Changed();
 	}
 	if (why == CodeGone::NotSaved) {
-		Graphics::NotifySystemMessage("Not paired", "Cannot be saved");
+		Notice("Not paired", "Cannot be saved");
 	}
 }
 
@@ -358,6 +519,20 @@ void Pairing::Unpaired(const KytyLink::KnownDevice& device) {
 		Changed();
 	}
 	Wake(); // (it looks whether that is saved)
+}
+
+// Whoever guesses codes has had enough of them. It stays Blocked until the player says otherwise, also with the next title: m_thread writes it down.
+void Pairing::Shut() {
+	{
+		std::lock_guard lock(m_mutex);
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: new devices are blocked: {} wrong codes, and no right one among them\n", KytyLink::PairingLimits::TOO_MANY_WRONG));
+		m_let     = false;
+		m_guessed = true;
+		m_to_let  = false;
+		Changed();
+	}
+	Wake();
+	Notice("New devices", "Blocked");
 }
 
 } // namespace Libs::Link
