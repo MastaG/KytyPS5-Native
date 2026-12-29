@@ -446,21 +446,28 @@ exit "$status"
 		g_failed = [] {};
 		Sweep();
 	}
-	void Sweep() const { // whatever is still there: all of it has the folder in its words or environment
+	[[nodiscard]] std::vector<int> Left() const { // whatever is still there: all of it has the folder in its environment
+		std::vector<int> all;
+		for (const auto& one: fs::directory_iterator("/proc")) {
+			const int process = std::atoi(one.path().filename().c_str());
+			if (process > 1 && process != getpid() && TextIn(one.path() / "environ").find(at.string()) != std::string::npos && BeganAt(process) != 0) {
+				all.push_back(process);
+			}
+		}
+		return all;
+	}
+	void Sweep() const {
 		if (steam > 0) {
 			(void)kill(steam, SIGKILL);
 			(void)waitpid(steam, nullptr, 0);
 		}
 		for (int again = 0; again < 20; again++) {
-			bool any = false;
-			for (const auto& one: fs::directory_iterator("/proc")) {
-				const int process = std::atoi(one.path().filename().c_str());
-				if (process > 1 && process != getpid() && TextIn(one.path() / "environ").find(at.string()) != std::string::npos && BeganAt(process) != 0) {
-					any = kill(process, SIGKILL) == 0 || any;
-				}
-			}
-			if (!any) {
+			const auto left = Left();
+			if (left.empty()) {
 				break;
+			}
+			for (const int process: left) {
+				(void)kill(process, SIGKILL);
 			}
 			std::this_thread::sleep_for(std::chrono::milliseconds(20));
 		}
@@ -494,6 +501,7 @@ exit "$status"
 		return text.find(std::string("state=") + state) != std::string::npos && pid != std::string::npos && BeganAt(std::atoi(text.c_str() + pid + 4)) != 0;
 	}
 	[[nodiscard]] bool IsPutAway() const { return !ScriptIs("runs") && !ScriptIs("ended"); }
+	[[nodiscard]] bool IsEmpty() const { return Left().empty() && IsPutAway(); } // (one that is about to end has no environment any more, and is still the script that runs)
 	static std::string g_path;
 };
 std::string Machine::g_path;
@@ -591,6 +599,33 @@ void WithoutSteam() {
 	Put(m.at / "screens/X0", "");
 	Put(m.at / "no-systemd", "");
 	CHECK(run.Start(title, PlayOn::InHeadset, {}, text) == RunAnswer::Failed && std::string_view(text.data()) == "Cannot be started" && !fs::exists(m.runtime / "kytyps5-next-start"));
+}
+
+// Ended from outside just when it comes to the emulator, on a machine that is so busy that the script's word on its shell takes a second.
+void EndedAsItComes() {
+	Machine           m("comes");
+	TitleRun          run(m.Where());
+	const ListedTitle title {.id = Id("MADE00001"), .path = m.game};
+	CHECK(ChildrenOf(0).empty()); // (the system's first process would be one, and be told to end)
+	Put(m.stub / "mv", "#!/bin/bash\n! grep -qs '^shell=[0-9]' \"$1\" || sleep 1\nPATH=${PATH#*:} exec mv \"$@\"\n", 0755);
+	Put(m.at / "hangs", "");
+	// The emulator is there: then its shell is known, and it is found.
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(10000, [&] { return m.Runs(); }));
+	run.EndFromOutside(title.id, -1, NowUs());
+	CHECK(!m.Runs());
+	auto how = EndedSoon(run, "MADE00001");
+	CHECK(how && how->why == RunEnd::Stopped && Within(10000, [&] { return m.IsEmpty(); }));
+	// The shell is there and has not said so yet: no emulator comes after it.
+	const auto count = Count(m.Said(), "\nemulator");
+	const auto says  = [&] {
+        const auto text  = TextIn(m.share / ".running-title.new");
+        const auto shell = text.find("\nshell=");
+        return shell != std::string::npos && text[shell + 7] != '\n';
+	};
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(10000, says));
+	run.EndFromOutside(title.id, -1, NowUs());
+	how = EndedSoon(run, "MADE00001");
+	CHECK(how && how->why == RunEnd::Stopped && Within(10000, [&] { return m.IsEmpty(); }) && Count(m.Said(), "\nemulator") == count);
 }
 
 void WithSteam() {
@@ -898,6 +933,7 @@ int main() {
 	Pictures();
 	Art();
 	WithoutSteam();
+	EndedAsItComes();
 	WithSteam();
 	NeverThere();
 	NoPlaces();

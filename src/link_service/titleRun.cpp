@@ -90,13 +90,36 @@ bool IsGone(int process, int within_ms) {
 	return poll(&wait, 1, within_ms) == 1;
 }
 
-// First so that it can hear it, then for good.
-void EndProcess(int process) {
-	(void)syscall(SYS_pidfd_send_signal, process, SIGTERM, nullptr, 0);
-	if (!IsGone(process, LISTENS_MS)) {
-		(void)syscall(SYS_pidfd_send_signal, process, SIGKILL, nullptr, 0);
-		(void)IsGone(process, GONE_MS);
+// First so that they can hear it, all at once, then for good.
+void EndProcesses(const std::vector<int>& processes) {
+	for (const int process: processes) {
+		(void)syscall(SYS_pidfd_send_signal, process, SIGTERM, nullptr, 0);
 	}
+	const uint64_t until = KytyLink::NowUs() + LISTENS_MS * 1000;
+	for (const int process: processes) {
+		const uint64_t now = KytyLink::NowUs();
+		if (!IsGone(process, now < until ? static_cast<int>((until - now) / 1000) : 0)) {
+			(void)syscall(SYS_pidfd_send_signal, process, SIGKILL, nullptr, 0);
+			(void)IsGone(process, GONE_MS);
+		}
+	}
+}
+
+// Those that this one has started, and itself when `began` says which it is. False: there is none.
+bool EndChildren(int process, uint64_t began = 0) {
+	std::vector<int> held;
+	for (const int child: ChildrenOf(process)) {
+		held.push_back(Hold(child, BeganAt(child)));
+	}
+	if (began != 0) {
+		held.push_back(Hold(process, began));
+	}
+	std::erase(held, -1);
+	EndProcesses(held);
+	for (const int fd: held) {
+		close(fd);
+	}
+	return !held.empty();
 }
 
 // systemd puts the environment's values in place of $NAME in a program's words, and $$ is a $.
@@ -293,26 +316,18 @@ void TitleRun::EndFromOutside(const KytyLink::TitleId& title, int process, uint6
 		std::ofstream(m_places.runtime / "kytyps5-stopped", std::ios::trunc) << id << '\n';
 	}
 	if (process >= 0) {
-		EndProcess(process);
+		EndProcesses({process});
 	}
 	if (its && !now->ended) {
-		bool there = process >= 0;
-		for (const int child: ChildrenOf(now->shell)) { // (the emulator. It may have replaced itself by the title's next program, and is the same process then)
-			if (const int fd = Hold(child, BeganAt(child)); fd >= 0) {
-				EndProcess(fd);
-				close(fd);
-				there = true;
-			}
-		}
-		if (there) { // The script puts things in order: it brings Steam back.
+		// (the emulator. It may have replaced itself by the title's next program, and is the same process then)
+		if (EndChildren(now->shell) || process >= 0) { // The script puts things in order: it brings Steam back.
 			return;
 		}
 		// It has not come to the emulator yet. All of a unit hears it at once, and the script can still bring Steam back.
 		if (!now->unit.empty()) {
 			(void)RunProgram({"systemctl", "--user", "stop", "--no-block", now->unit}, COMMAND_MS);
-		} else if (const int fd = Hold(now->process, now->began); fd >= 0) {
-			EndProcess(fd);
-			close(fd);
+		} else { // (its children, too: one of them is the shell that is about to start the emulator, and would do so without it)
+			(void)EndChildren(now->process, now->began);
 		}
 	} else if (!its && m_started == id && !m_unit.empty()) {
 		(void)RunProgram({"systemctl", "--user", "stop", "--no-block", m_unit}, COMMAND_MS);
