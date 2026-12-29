@@ -2391,14 +2391,28 @@ void ReadKept(App& app, Kept& kept, KytyLink::FkatFile& marks, const std::string
 	std::printf("strips: %d read of %d pictures, bars at the edge: %d, torn: %d, in %.1f s\n", read, count, edges, torn, static_cast<double>(NowUs() - from) * 1e-6);
 }
 
-// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr] [fkat] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
+// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr] [fkat] [still] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
 // second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little, and that sees the eyes look
 // straight ahead; "eyes-without-gaze": one without an eye tracker. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR; "rate": which has so many
-// refreshes a second, 60 if it is not said; "kbit": the player wants no more a second. "fkat": for a title with KYTY_FKAT=1, FOLDER/fkat.txt as the app writes it with --fkat
+// refreshes a second, 60 if it is not said; "still": the head does not turn; "kbit": the player wants no more a second. "fkat": for a title with KYTY_FKAT=1, FOLDER/fkat.txt as the app writes it with --fkat
 // (session/fkatFile.h): the pictures are kept in FOLDER until the time is over, and their marks read then. Each line says what came.
 struct WatchWish {
-	bool     eyes = false, gaze = false, full = false, hdr = false, fkat = false;
+	bool     eyes = false, gaze = false, full = false, hdr = false, fkat = false, still = false;
 	uint32_t rate = 60, width = 1920, height = 1080, kbit = 0;
+};
+// Both hands at one height and distance (the right one's place; the left one's is its mirror image) and turned alike.
+struct WatchHands {
+	float    pitch = 0.0f, yaw = 0.0f, roll = 0.0f; // degrees; positive: up, to the left, the top to the left. Rolled first, then pitched, then turned
+	float    x = 0.2f, y = -0.3f, z = -0.4f;
+	uint64_t since = 0; // the first HeadsetState with them
+
+	[[nodiscard]] KytyLink::Pose Pose(bool right) const {
+		const auto                 half = [](float degrees) { return std::array {std::sin(degrees * 0.00872664626f), std::cos(degrees * 0.00872664626f)}; };
+		const auto [sp, cp]             = half(pitch);
+		const auto [sy, cy]             = half(yaw);
+		const auto [sr, cr]             = half(roll);
+		return {.orientation = {cy * sp * cr + sy * cp * sr, sy * cp * cr - cy * sp * sr, cy * cp * sr - sy * sp * cr, cy * cp * cr + sy * sp * sr}, .position = {right ? x : -x, y, z}};
+	}
 };
 int Watch(int seconds, const std::string& folder, int every, const WatchWish& wish) {
 	const bool eyes = wish.eyes, gaze = wish.gaze;
@@ -2417,28 +2431,36 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 	app.Connect();
 	std::atomic_bool   talks {eyes}, looks {gaze};
 	std::atomic<float> look_x {0.0f}, look_y {0.0f}; // tangents: to the right, up
+	std::mutex         hold;
+	WatchHands         held; // under hold
 	std::thread      talker([&] {
         KytyLink::HeadsetState state {.worn = true, .head = KytyLink::Pose {}, .lenses = KytyLink::Lenses {1.2f, 0.9f, 1.1f, 1.1f, 0.032f}};
         while (talks) {
-            const float turn    = 0.1f * std::sin(static_cast<float>(NowUs() % 10000000) * 6.2831853e-7f); // to each side in ten seconds
+            const float turn    = wish.still ? 0.0f : 0.1f * std::sin(static_cast<float>(NowUs() % 10000000) * 6.2831853e-7f); // to each side in ten seconds
             state.head          = KytyLink::Pose {};
             state.head->orientation[1] = std::sin(turn / 2);
             state.head->orientation[3] = std::cos(turn / 2);
-            state.hands         = {KytyLink::Pose {.position = {-0.2f, -0.3f, -0.4f}}, KytyLink::Pose {.position = {0.2f, -0.3f, -0.4f}}};
             state.gaze.reset();
             if (looks) {
                 const float x = look_x, y = look_y, length = std::sqrt(x * x + y * y + 1.0f);
                 state.gaze = std::array {x / length, y / length, -1.0f / length};
             }
             state.number++;
+            {
+                const std::scoped_lock lock {hold};
+                held.since  = held.since != 0 ? held.since : state.number;
+                state.hands = {held.Pose(false), held.Pose(true)};
+            }
             app.session.Headset(state);
             std::this_thread::sleep_for(std::chrono::microseconds(11111));
         }
     });
 	// What is written into FOLDER/press while it runs, a line each: a button of a DualSense, or after "h:" of the headset's controllers, held for some ms; or "save"; or "gaze X Y",
-	// where the eyes look (tangents to the right and up), and "gaze" alone when they are not seen.
+	// where the eyes look (tangents to the right and up), and "gaze" alone when they are not seen; or "hands PITCH YAW ROLL [X Y Z]" (WatchHands; the place stays if it is not said);
+	// or "picture NAME": FOLDER/NAME.ppm, and FOLDER/NAME.ppm.facts with what it was drawn for. "h:l2" and "h:r2" are the triggers.
 	auto&                 pads = app.session.Pads();
 	std::atomic_bool      save {false};
+	std::string           name; // of the next picture, under hold
 	KytyLink::PadDescription sense {.pad = 0, .maker = 0x054c, .product = 0x0ce6, .type = SDL_GAMEPAD_TYPE_PS5, .can = KytyLink::PAD_TOUCHPAD | KytyLink::PAD_GYRO | KytyLink::PAD_HAPTICS};
 	std::strcpy(sense.name.data(), "DualSense");
 	KytyLink::PadDescription hands {.pad = 3, .can = KytyLink::PAD_HAPTICS};
@@ -2487,8 +2509,37 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
                 look_y = y;
                 continue;
             }
+            if (word == "hands") {
+                const std::scoped_lock lock {hold};
+                WatchHands             next = held;
+                std::istringstream     what(line.substr(word.size()));
+                if (what >> next.pitch >> next.yaw >> next.roll) {
+                    if (float x = 0.0f, y = 0.0f, z = 0.0f; what >> x >> y >> z) {
+                        next.x = x;
+                        next.y = y;
+                        next.z = z;
+                    }
+                    next.since = 0;
+                    held       = next;
+                }
+                continue;
+            }
+            if (word == "picture") {
+                const std::scoped_lock lock {hold};
+                std::istringstream(line.substr(word.size())) >> name;
+                continue;
+            }
             const size_t which = word.starts_with("h:") ? 1 : 0;
             word               = word.substr(which * 2);
+            if (word == "l2" || word == "r2") {
+                auto& trigger = state[which].triggers[word == "r2" ? 1 : 0];
+                for (const uint16_t pulled: {uint16_t {32767}, uint16_t {0}}) {
+                    trigger = pulled;
+                    pads.State(static_cast<uint8_t>(which * 3), state[which]);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(pulled != 0 ? ms : 50));
+                }
+                continue;
+            }
             for (size_t b = 0; b < std::size(NAMES); b++) {
                 if (word == NAMES[b]) {
                     for (const bool down: {true, false}) {
@@ -2533,6 +2584,32 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 				bytes += packet.size();
 			}
 			app.facts = p->facts;
+			std::string named;
+			WatchHands  with;
+			{
+				const std::scoped_lock lock {hold};
+				if (!name.empty() && held.since != 0 && (p->facts.eye_width == 0 || p->facts.headset_state >= held.since)) { // (drawn for the hands as they are now)
+					named = std::exchange(name, {});
+					with  = held;
+				}
+			}
+			if (!named.empty()) {
+				app.Save(*p, folder + "/" + named + ".ppm");
+				std::ofstream to(folder + "/" + named + ".ppm.facts");
+				const auto    head   = p->facts.head.value_or(KytyLink::Pose {});
+				const auto    lenses = p->facts.lenses.value_or(KytyLink::Lenses {});
+				to << "state " << p->facts.headset_state << " since " << with.since << "\nhead " << p->facts.head.has_value();
+				for (const float v: head.orientation) {
+					to << ' ' << v;
+				}
+				for (const float v: head.position) {
+					to << ' ' << v;
+				}
+				to << "\nlenses " << lenses.out << ' ' << lenses.in << ' ' << lenses.top << ' ' << lenses.bottom << ' ' << lenses.eye_offset_m << "\neye " << p->facts.eye_width << ' ' << p->facts.eye_height
+				   << " flat " << p->facts.flat_width << ' ' << p->facts.flat_height << "\nhands " << with.pitch << ' ' << with.yaw << ' ' << with.roll << ' ' << with.x << ' ' << with.y << ' ' << with.z << '\n';
+				saved++;
+				last = 0;
+			}
 			if ((every != 0 && now >= draw) || save.exchange(false)) {
 				draw = now + static_cast<uint64_t>(every) * 1000000;
 				app.Save(*p, folder + "/" + std::to_string(second) + ".ppm");
@@ -2598,7 +2675,7 @@ int main(int argc, char** argv) {
 	}
 	if (argc > 3 && std::strcmp(argv[1], "watch") == 0) {
 		const auto has = [&](std::string_view word) { return argc > 5 && std::find(argv + 5, argv + argc, word) != argv + argc; };
-		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat")};
+		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat"), .still = has("still")};
 		for (int i = 5; i < argc; i++) {
 			(void)(std::sscanf(argv[i], "rate=%u", &wish.rate) + std::sscanf(argv[i], "kbit=%u", &wish.kbit) + std::sscanf(argv[i], "size=%ux%u", &wish.width, &wish.height));
 		}
