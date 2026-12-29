@@ -3,6 +3,7 @@
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/picture/framegen/helix/link.h"
+#include "graphics/picture/framegen/hud/step.h"
 #include "graphics/picture/framegen/mako/guides.h"
 
 #include <algorithm>
@@ -36,26 +37,36 @@ void CopyPlane(vk::CommandBuffer command, vk::Buffer from, const GuidePlane& pla
 class Helix final: public Mako::Generator {
 public:
 	Helix(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& guides, void (*works)(), Settings settings)
-	    : m_guides(graphics, scheduler, guides), m_works(works), m_link(std::make_shared<Link>(graphics, scheduler, errands, std::move(settings))) {
+	    : m_scheduler(scheduler), m_guides(graphics, scheduler, guides), m_hud(graphics, errands, [&scheduler](uint64_t tick) { return scheduler.IsFree(tick); }), m_works(works),
+	      m_link(std::make_shared<Link>(graphics, scheduler, errands, std::move(settings))) {
 		m_link->Start();
 	}
 	~Helix() override {
-		m_guides.GiveBackAll(); // (waits for the last copies out of the buffer)
+		if (m_last_tick != 0) m_scheduler.Wait(m_last_tick);
+		m_hud.Free();
+		m_guides.GiveBackAll();
 		m_guides.DestroyBuffer();
 		m_link->End(m_last_tick);
 	}
 
 	[[nodiscard]] bool Failed() const override { return m_link->Failed(); }
 	[[nodiscard]] bool Ready() const override { return m_link->Ready(); }
-	void               Reset() override { m_fresh = true; }
+	void               Reset() override {
+		m_fresh = true;
+		m_hud.Skip();
+	}
 	[[nodiscard]] bool RecordInput(vk::CommandBuffer command, const FrameRef& real, SubmitInfo* submit) override;
 	[[nodiscard]] bool Schedule() override;
 	void               RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) override;
 	void               Submitted(uint64_t tick) override {
 		m_last_tick = std::max(m_last_tick, tick);
 		m_guides.Submitted(tick);
+		m_hud.Submitted(tick);
 	}
-	void SetHudMoves(bool /*on*/) override {} // (HelixSR puts the HUD on itself)
+	void SetHudMoves(bool on) override {
+		m_hud.Want(on && !Failed());
+		if (m_hud.Wanted() && !m_guides.TitleHasHudless()) m_hud.Cannot("nothing to do: this title's profile names no picture without HUD");
+	}
 
 	// Halfway only: the rest is not called.
 	[[nodiscard]] bool CanDynamic() const override { return false; }
@@ -66,12 +77,16 @@ public:
 private:
 	bool Refuse(const GuideFrame& guides) {
 		m_guides.Drop(guides);
-		m_fresh = true;
+		Reset();
 		return false;
 	}
 	void Copy(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& real, const GuideFrame& guides, bool no_hud);
+	bool LookAtHud(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& real, const GuideFrame& guides);
+	[[nodiscard]] Hud::Image Shared(Wire::Image image) const { return {static_cast<vk::Image>(m_link->Image(image).image), vk::ImageLayout::eGeneral}; }
 
+	CommandScheduler&           m_scheduler;
 	Mako::Guides                m_guides;
+	Hud::Step                   m_hud; // elements of the HUD that go with the scene
 	void                        (*const m_works)();
 	const std::shared_ptr<Link> m_link; // shared with its errands, the last of which ends it
 
@@ -90,8 +105,37 @@ void Helix::Copy(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& r
 	CopyPlane(command, buffer, guides.motion, m_link->Image(Wire::kMotion));
 	if (no_hud) CopyPlane(command, buffer, guides.hudless, m_link->Image(Wire::kNoHud));
 	m_link->Copies().In(static_cast<VkCommandBuffer>(command), static_cast<VkImageView>(real.view), m_link->Image(Wire::kReal), real.extent, m_linear);
+	if (no_hud && real.marked.extent.width != 0) { // it belongs to the scene, though the picture without HUD does not have it: else it would stand still
+		vk::ImageCopy region {};
+		region.srcSubresource = region.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+		region.srcOffset = region.dstOffset = vk::Offset3D {real.marked.offset.x, real.marked.offset.y, 0};
+		region.extent                       = vk::Extent3D {real.marked.extent.width, real.marked.extent.height, 1};
+		Between(command, vk::PipelineStageFlagBits::eTransfer | vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eTransferWrite | vk::AccessFlagBits::eShaderWrite,
+		        vk::PipelineStageFlagBits::eTransfer, vk::AccessFlagBits::eTransferRead | vk::AccessFlagBits::eTransferWrite);
+		command.copyImage(Shared(Wire::kReal).image, vk::ImageLayout::eGeneral, Shared(Wire::kNoHud).image, vk::ImageLayout::eGeneral, 1, &region);
+	}
 	Between(command, vk::PipelineStageFlagBits::eTransfer | vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eTransferWrite | vk::AccessFlagBits::eShaderWrite,
 	        vk::PipelineStageFlagBits::eAllCommands, vk::AccessFlagBits::eMemoryRead);
+}
+
+// Whether Kyty puts the HUD on the picture that comes: then HelixSR is to make one without. As MAKO FG's runtime (mako/runtime.cpp).
+bool Helix::LookAtHud(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& real, const GuideFrame& guides) {
+	const auto format = real.hdr ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm;
+	if (!m_hud.Wanted() || m_linear || real.format != format) { // (its shaders write into the presenter's frame as it is)
+		m_hud.Skip();
+		return false;
+	}
+	const Mako::HudSettings usual;
+	m_hud.Look(command,
+	           {.size        = {real.extent.width, real.extent.height},
+	            .format      = format,
+	            .real        = Shared(Wire::kReal),
+	            .without_hud = Shared(Wire::kNoHud),
+	            .guides      = buffer,
+	            .motion      = {guides.motion.offset, guides.motion.pitch, {guides.motion.width, guides.motion.height}, {guides.mv_scale[0], guides.mv_scale[1]}},
+	            .limits      = {.weigh = Hud::Limits::Weigh::Mako, .lo = usual.PasteLo(real.hdr), .hi = usual.PasteHi(real.hdr)}},
+	           !m_fresh && !guides.reset);
+	return m_hud.Follows();
 }
 
 bool Helix::RecordInput(vk::CommandBuffer command, const FrameRef& real, SubmitInfo* submit) {
@@ -99,7 +143,7 @@ bool Helix::RecordInput(vk::CommandBuffer command, const FrameRef& real, SubmitI
 	m_guides.GiveBackDone();
 	GuideFrame guides {};
 	if (real.guides == kNoGuides || !m_guides.Take(real.guides, &guides)) {
-		m_fresh = true;
+		Reset();
 		return false;
 	}
 	std::string      why;
@@ -116,9 +160,15 @@ bool Helix::RecordInput(vk::CommandBuffer command, const FrameRef& real, SubmitI
 	const bool no_hud = guides.hudless_ok && vk::Extent2D {guides.hudless.width, guides.hudless.height} == real.extent && guides.hudless.pitch >= guides.hudless.width;
 	m_linear          = real.linear && !real.hdr;
 	Copy(command, buffer, real, guides, no_hud);
+	bool own_hud = false;
+	if (no_hud) {
+		own_hud = LookAtHud(command, buffer, real, guides);
+	} else {
+		m_hud.Skip();
+	}
 	m_guides.Read(guides, false);
 
-	m_frame       = {Wire::kFrameMagic, std::exchange(m_fresh, false) || guides.reset ? 1u : 0u, ++m_frames, guides.motion.width, guides.motion.height, no_hud ? 1u : 0u, 0};
+	m_frame       = {Wire::kFrameMagic, std::exchange(m_fresh, false) || guides.reset ? 1u : 0u, ++m_frames, guides.motion.width, guides.motion.height, no_hud ? 1u : 0u, own_hud ? 1u : 0u};
 	std::copy_n(guides.mv_scale, 2, m_frame.mv_scale);
 	std::copy_n(guides.jitter, 2, m_frame.jitter);
 	m_frame.near_plane = guides.near_plane;
@@ -141,6 +191,11 @@ bool Helix::Schedule() {
 
 void Helix::RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) {
 	m_link->Copies().Out(static_cast<VkCommandBuffer>(command), m_link->Image(Wire::kOutput), static_cast<VkImageView>(output.view), output.extent, m_linear);
+	if (m_frame.own_hud != 0 && m_hud.Takes(Shared(Wire::kReal), Shared(Wire::kNoHud), output.image)) {
+		Between(command, vk::PipelineStageFlagBits::eComputeShader, vk::AccessFlagBits::eShaderWrite, vk::PipelineStageFlagBits::eComputeShader,
+		        vk::AccessFlagBits::eShaderRead | vk::AccessFlagBits::eShaderWrite);
+		m_hud.Put(command, 0.5f);
+	}
 	submit->AddWait(m_link->Timeline(), m_done, vk::PipelineStageFlagBits::eComputeShader);
 }
 

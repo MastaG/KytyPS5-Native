@@ -63,6 +63,6 @@ struct DriverParts {
 };
 std::unique_ptr<Driver> MakeFsr3Driver(const DriverParts& parts); // null in a build without the upscaler
 std::unique_ptr<Driver> MakeMakoDriver(const DriverParts& parts);
-std::unique_ptr<Driver> MakeHelixDriver(const DriverParts& parts); // (KYTY_FRAMEGEN_HELIXSR)
+std::unique_ptr<Driver> MakeHelixDriver(const DriverParts& parts);
 
 } // namespace Libs::Graphics::FrameGen

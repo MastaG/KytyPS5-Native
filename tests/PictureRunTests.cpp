@@ -383,7 +383,7 @@ PICTURE_TEST(RunGeneratorsOnPackets) {
 			run.choices.Change([&](Control::Choices& c) { c.framegen = m.mode; });
 			CHECK(run.guides.Chosen().maker == m.maker && run.guides.Chosen().dynamic == m.dynamic);
 			CHECK(run.guides.ForPackets() == (pssr && m.maker != FrameGen::Maker::None));
-			CHECK(run.guides.WantsLiveFov() == (pssr && m.maker == FrameGen::Maker::Fsr3));
+			CHECK(run.guides.WantsLiveFov() == (pssr && (m.maker == FrameGen::Maker::Fsr3 || m.maker == FrameGen::Maker::Helix)));
 		}
 	}
 	g_pssr = false;

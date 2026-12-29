@@ -874,7 +874,7 @@ def hlx_full_setup(archive, release, dlls):
     except (OSError, KeyError, zipfile.BadZipFile) as e:
         print('kytyps5-run: HLX FSR 4 Full not set up (%s); HLX FSR 4 stays available' % e, file=sys.stderr)
 
-# HelixSR's frame generation (KYTY_FRAMEGEN_HELIXSR=1, a trial): its library and settings file out of the same release, into dlls/hlx-fg. A settings file the
+# HelixSR's frame generation (KYTY_FRAMEGEN=helixsr): its library and settings file out of the same release, into dlls/hlx-fg. A settings file the
 # player changed is kept.
 HLX_FG = 'helixsr-scaler/OptiScaler/custom/HelixSR-FG/dlssg/'
 def hlx_fg_setup(archive, release, dlls):
@@ -942,7 +942,7 @@ def hlx_setup():
         hlx_why[:] = [('HLX could not be set up (%s)' % e, 'missing:hlx_helper')]
         return False
     hlx_full_setup(zips[-1], release, os.path.join(home, 'dlls/hlx-full'))
-    if E.get('KYTY_FRAMEGEN_HELIXSR') == '1': hlx_fg_setup(zips[-1], release, os.path.join(home, 'dlls/hlx-fg'))
+    hlx_fg_setup(zips[-1], release, os.path.join(home, 'dlls/hlx-fg'))
     # The helper's Wine prefix, made once before the game starts: Kyty waits 40 s for the helper, less than a first
     # prefix takes beside a loading game.
     prefix = os.path.join(home, 'wine-prefix')

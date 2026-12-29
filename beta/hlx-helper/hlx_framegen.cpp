@@ -127,7 +127,10 @@ struct Gpu {
 		if (!adapter) return false;
 		Check(D3D12CreateDevice(adapter, D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&device)), "device");
 		D3D12_COMMAND_QUEUE_DESC q {};
-		q.Type = D3D12_COMMAND_LIST_TYPE_DIRECT;
+		// A compute queue: its work runs beside the title's, whose frame holds the one graphics ring for 20 ms and more. KYTY_HLX_FG_QUEUE=direct: on that ring.
+		const char* ring = getenv("KYTY_HLX_FG_QUEUE");
+		q.Type           = ring != nullptr && strcmp(ring, "direct") == 0 ? D3D12_COMMAND_LIST_TYPE_DIRECT : D3D12_COMMAND_LIST_TYPE_COMPUTE;
+		printf("HLX_FG queue %s\n", q.Type == D3D12_COMMAND_LIST_TYPE_DIRECT ? "direct" : "compute");
 		Check(device->CreateCommandQueue(&q, IID_PPV_ARGS(&queue)), "queue");
 		Check(device->CreateCommandAllocator(q.Type, IID_PPV_ARGS(&allocator)), "allocator");
 		Check(device->CreateCommandList(0, q.Type, allocator, nullptr, IID_PPV_ARGS(&list)), "list");
@@ -252,7 +255,7 @@ struct Library {
 		for (const char* n: {"DLSSG.MVecsSubrectHeight", "DLSSG.DepthSubrectHeight"}) p.I(n, f.gh);
 		p.I("DLSSG.Reset", f.reset);
 		p.I("DLSSG.BackbufferFrameID", (long long)f.id);
-		p.P("DLSSG.Backbuffer", images[Wire::kReal]);
+		p.P("DLSSG.Backbuffer", images[f.no_hud && f.own_hud ? Wire::kNoHud : Wire::kReal]);
 		p.P("DLSSG.HUDLess", images[f.no_hud ? Wire::kNoHud : Wire::kReal]);
 		p.P("DLSSG.Depth", images[Wire::kDepth]);
 		p.P("DLSSG.MVecs", images[Wire::kMotion]);
@@ -366,7 +369,7 @@ int HlxFrameGen(const char* library_path) {
 		done.status         = recorded && ran ? 0 : -1;
 		done.cpu_ms         = float(Now() - t0);
 		if (n < 4 || n % 600 == 0 || done.status != 0)
-			printf("HLX_FG frame %llu reset=%u no_hud=%u planes %ux%u status=%d gpu=%.3f cpu=%.3f ms\n", (unsigned long long)f.id, f.reset, f.no_hud, f.gw, f.gh, done.status, done.gpu_ms, done.cpu_ms);
+			printf("HLX_FG frame %llu reset=%u no_hud=%u own_hud=%u planes %ux%u status=%d gpu=%.3f cpu=%.3f ms\n", (unsigned long long)f.id, f.reset, f.no_hud, f.own_hud, f.gw, f.gh, done.status, done.gpu_ms, done.cpu_ms);
 		if (!Send(s, &done, sizeof(done), nullptr) || done.status != 0) break;
 	}
 	printf("HLX_FG exit\n");

@@ -26,7 +26,7 @@ struct Opened {
 struct Frame {
 	uint32_t magic, reset; // reset: nothing of the frames before belongs to this one, so no picture comes of it
 	uint64_t id;
-	uint32_t gw, gh, no_hud, pad; // of this frame's planes; no_hud: NoHud is this frame's
+	uint32_t gw, gh, no_hud, own_hud; // of this frame's planes; no_hud: NoHud is this frame's; own_hud: the picture is to have no HUD, Kyty puts it on
 	float    mv_scale[2], jitter[2]; // motion times this is in pixels of its plane
 	float    near_plane, far_plane, fov_y, frame_ms;
 };

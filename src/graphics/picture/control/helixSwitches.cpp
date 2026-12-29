@@ -18,9 +18,8 @@ bool Readable(const std::string& path) {
 
 } // namespace
 
-bool HelixFrameGenAsked() {
-	static const bool asked = Value("KYTY_FRAMEGEN_HELIXSR") == "1";
-	return asked;
+bool HelixFrameGenThere() {
+	return ReadHelixSettings({}).missing.empty();
 }
 
 Picture::FrameGen::Helix::Settings ReadHelixSettings(const std::vector<std::string>& environment) {

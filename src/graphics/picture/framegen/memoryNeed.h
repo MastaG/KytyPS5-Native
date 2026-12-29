@@ -10,10 +10,10 @@ namespace Picture::FrameGen {
 
 struct GeneratorAsk {
 	Choice choice;
-	bool   helix   = false;     // HelixSR's in the place of FSR 3's
 	bool   program = false;     // MAKO FG's own program, not Kyty's runtime for its model
 	Size   output {};           // of the pictures
 	Size   guides {};           // the largest plane of depth and motion; 0 x 0: it reads none
+	bool   hud_moves = false;   // HUD elements go with the scene (Helix; the others have it in their settings)
 	bool   without_hud = false; // the title's frames come without their HUD too
 	Fsr3::Settings        fsr3; // of the generator that is chosen; the others' do not matter
 	Mako::RuntimeSettings mako;

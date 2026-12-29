@@ -52,6 +52,7 @@
 #include "graphics/presentation/videoOut.h"
 #include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/vrr.h"
+#include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/control/makoVariant.h"
 #include "common/emulatorConfig.h"
@@ -883,6 +884,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	c.fg_guides           = c.profile; // (the menu offers FSR 3 on every title with a profile)
 	c.hudless             = FgHasHudless();
 	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Mako)] = MakoPackage();
+	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Helix)] = Picture::Control::HelixFrameGenThere();
 	c.mako_program        = !MakoModel::HostPath().empty();
 	c.mako_at_start       = Picture::Control::Mako::Selected();
 	c.mako_live           = Picture::Control::Mako::LocalSelected() && c.profile; // (SetFrameGen's rule: G67)

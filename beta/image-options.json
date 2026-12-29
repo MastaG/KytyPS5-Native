@@ -257,6 +257,13 @@
           "description": "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. AMD FSR 3.1.6, run by Kyty."
         },
         {
+          "key": "helixsr",
+          "value": "helixsr",
+          "label": "HelixSR FG (2x)",
+          "description": "One computed frame between two real ones, made at half the size: softer than FSR 3's, for less GPU work. It rests while the game reaches the frame limit by itself. HelixSR by lonewolf0622, run by Kyty.",
+          "missing": "missing:helixsr"
+        },
+        {
           "key": "mako",
           "value": "mako",
           "label": "MAKO FG (2x)",

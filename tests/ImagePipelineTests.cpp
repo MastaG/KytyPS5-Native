@@ -210,10 +210,11 @@ void CatalogMatchesJson() {
 	      Eq(OptionLabel(RowKey::Upscaler, 4), "HLX DLSS (Model E)"));
 	CHECK(Eq(OptionLabel(RowKey::Source, 1), "PSSR (as on PS5 Pro)"));
 	CHECK(Eq(OptionLabel(RowKey::FrameGen, 1), "FSR 3.1.6 FG (2x)") && Eq(OptionLabel(RowKey::FrameGen, 2), "FSR 3.1.6 FG (dynamic 60)") &&
-	      Eq(OptionLabel(RowKey::FrameGen, 3), "MAKO FG (2x)"));
+	      Eq(OptionLabel(RowKey::FrameGen, 3), "HelixSR FG (2x)") &&
+	      Eq(OptionLabel(RowKey::FrameGen, 4), "MAKO FG (2x)"));
 	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 2), "up to 60 frames") != nullptr);
-	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 3), "MAKO FG by Eugenio Segala") != nullptr);
-	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 3), "https://creativecommons.org/licenses/by-nc/4.0/") != nullptr);
+	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 4), "MAKO FG by Eugenio Segala") != nullptr);
+	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 4), "https://creativecommons.org/licenses/by-nc/4.0/") != nullptr);
 	CHECK(OptionCount(RowKey::Sharpen) == 12 && Eq(OptionLabel(RowKey::Sharpen, 0), "Game") && Eq(OptionLabel(RowKey::Sharpen, 1), "Off"));
 	CHECK(Eq(OptionLabel(RowKey::Despeckle, 2), "Specks and glints"));
 }
@@ -1112,25 +1113,48 @@ void MakoDynamicBlock() {
 	MakoPackage(c) = true;
 	ImageSettings s;
 	Plan p = Resolve(c, s, DisplayState {}, MemBudget {});
-	CHECK(!p.Row(RowKey::FrameGen).options[4].ok && p.Row(RowKey::FrameGen).options[4].reason == "missing:mako_dynamic");
+	CHECK(!O(p, RowKey::FrameGen, "mako_dynamic").ok && O(p, RowKey::FrameGen, "mako_dynamic").reason == "missing:mako_dynamic");
 	CHECK(ReasonText("missing:mako_dynamic") == "Not part of this version of Kyty");
 	c.mako_dynamic = true;
 	p              = Resolve(c, s, DisplayState {}, MemBudget {});
-	CHECK(p.Row(RowKey::FrameGen).options[4].ok && p.Row(RowKey::FrameGen).options[4].when == When::NextStart);
+	CHECK(O(p, RowKey::FrameGen, "mako_dynamic").ok && O(p, RowKey::FrameGen, "mako_dynamic").when == When::NextStart);
 	c.mako_at_start = true;
 	s.framegen      = FrameGenMode::MakoDynamic;
 	p               = Resolve(c, s, DisplayState {}, MemBudget {});
-	CHECK(p.Row(RowKey::FrameGen).selected == 4 && p.Row(RowKey::FrameGen).options[4].when == When::Apply);
+	CHECK(p.Row(RowKey::FrameGen).selected == OptionIndex(RowKey::FrameGen, "mako_dynamic") && O(p, RowKey::FrameGen, "mako_dynamic").when == When::Apply);
 	CHECK(p.Row(RowKey::MakoVariant).visible && p.Row(RowKey::MakoHudMask).visible);
 	CHECK(!p.Row(RowKey::RealDrawAhead).visible && !p.Row(RowKey::RealPaceLead).visible);
 	CHECK(!p.Row(RowKey::MakoVariant).options[2].ok);
 	s.mako_kyty = false;
 	p           = Resolve(c, s, DisplayState {}, MemBudget {});
-	CHECK(!p.Row(RowKey::FrameGen).options[4].ok && p.Row(RowKey::FrameGen).options[4].reason == "not_with_mako_program");
+	CHECK(!O(p, RowKey::FrameGen, "mako_dynamic").ok && O(p, RowKey::FrameGen, "mako_dynamic").reason == "not_with_mako_program");
 	c.fg_guides = false;
 	s.mako_kyty = true;
 	p           = Resolve(c, s, DisplayState {}, MemBudget {});
-	CHECK(!p.Row(RowKey::FrameGen).options[4].ok);
+	CHECK(!O(p, RowKey::FrameGen, "mako_dynamic").ok);
+}
+
+// HelixSR's frame generation: 2x only, with files that do not come with Kyty and the profile's guides.
+void HelixBlock() {
+	using namespace Picture::Control;
+	CHECK(FrameGenOfKey("helixsr") == FrameGenMode::Helix && Eq(FrameGenKey(FrameGenMode::Helix), "helixsr") && IsDouble(FrameGenMode::Helix));
+	TitleCaps c;
+	c.title_id  = "TEST00001";
+	c.profile   = true;
+	c.fg_guides = true;
+	ImageSettings s;
+	Plan p = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "missing:helixsr" && ReasonText("missing:helixsr") == "Its files are missing on this PC" && Ok(p, RowKey::FrameGen, "fsr3"));
+	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Helix)] = true;
+	p = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Ok(p, RowKey::FrameGen, "helixsr") && O(p, RowKey::FrameGen, "helixsr").when == When::Apply);
+	c.fg_dynamic_only = true;
+	p                 = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "dynamic_only" && AtTitleCadence(FrameGenMode::Helix, true) == FrameGenMode::Off);
+	c.fg_dynamic_only = false;
+	c.fg_guides       = false;
+	p                 = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "no_hook");
 }
 
 // A profile shipped for a title ID it was not checked on (game.untested_title_ids: gaps.md G18, G29): usable, marked.
@@ -1245,6 +1269,7 @@ int main() {
 	CatalogMatchesJson();
 	DynamicFgBlock();
 	MakoDynamicBlock();
+	HelixBlock();
 	PssrOnlyTitle();
 	GreyBeforehandBlock();
 	Ppsa38500Block();

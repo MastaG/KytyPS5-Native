@@ -83,7 +83,7 @@ bool Link::IsOver(const std::string& why) {
 bool Link::StepStart() {
 	if (m_leaving.load()) return true;
 	if (m_settings.command.empty()) return IsOver(m_settings.missing);
-	if (const char* missing = m_vk.Load(m_device)) return IsOver(std::string("missing Vulkan function ") + missing);
+	if (const char* missing = m_vk.Load(m_device, false)) return IsOver(std::string("missing Vulkan function ") + missing);
 	if (!m_copy.Create()) return IsOver("the copy pass could not be created");
 	VkSemaphoreTypeCreateInfo type {VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO};
 	type.semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE;

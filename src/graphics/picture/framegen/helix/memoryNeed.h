@@ -6,6 +6,6 @@
 
 namespace Picture::FrameGen::Helix {
 
-uint64_t BytesFor(Size frame, Size guides);
+uint64_t BytesFor(Size frame, Size guides, bool hud_moves);
 
 } // namespace Picture::FrameGen::Helix

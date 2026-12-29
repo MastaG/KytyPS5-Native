@@ -12628,7 +12628,7 @@ private:
 		static const Common::Live::Int parts("KYTY_FRAMEGEN_GPU_TURNS", 16);
 		return NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off ? static_cast<uint32_t>(std::clamp(parts.Get(), 0, 64)) : 0u;
 	}
-	// KYTY_FRAMEGEN_GPU_TURNS_HELD (live; 1: with every generator, 0: never; else only with MAKO FG's own program): also what waits behind a piece held on the
+	// KYTY_FRAMEGEN_GPU_TURNS_HELD (live; 1: with every generator, 0: never; else only with one in a program of its own, MAKO FG's or HelixSR's): also what waits behind a piece held on the
 	// CPU, what is behind a gate, and the buffers that the translator takes in chunks. With an upscaler of HLX's the title's frame is held until the upscaled
 	// picture of the last one is there, and went to the ring as one job then. The generators of Kyty's own process have made their picture by that time,
 	// and lose nearly a frame a second by such cuts; the program's comes later, and its copy waited for all of that job. The parts wait in the queue as ever; where one
@@ -12636,7 +12636,8 @@ private:
 	static bool TurnsHeldOn() {
 		static const Common::Live::Int on("KYTY_FRAMEGEN_GPU_TURNS_HELD", -1);
 		const int v = on.Get();
-		return v == 0 || v == 1 ? v == 1 : Picture::Control::IsMako(NativeUpscaler::FrameGen()) && !Picture::Control::Mako::LocalSelected();
+		if (v == 0 || v == 1) return v == 1;
+		return Picture::Control::IsMako(NativeUpscaler::FrameGen()) ? !Picture::Control::Mako::LocalSelected() : Picture::Control::IsHelix(NativeUpscaler::FrameGen());
 	}
 	static bool AnyHeld(const std::deque<Piece>& queue) {
 		return std::any_of(queue.begin(), queue.end(), [](const Piece& p) { return p.seg.held; });
