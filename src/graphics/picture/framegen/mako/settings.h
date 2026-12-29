@@ -44,6 +44,7 @@ struct RuntimeSettings {
 	bool         optical_flow       = true;  // the motion is measured between the frames; false: the title's motion vectors
 	bool         optical_flow_asked = false; // chosen by the player, not only the default: a build without it says so
 	HudSettings  hud;
+	bool         hud_moves = false; // HUD elements go with the scene, for the memory it takes (Generator::SetHudMoves turns it on)
 	DumpSettings dump;
 	bool         latency_log = false; // print how long each part takes on the GPU (passTimes.h)
 };

@@ -23,6 +23,7 @@ FfxResource WriteResource(const Target& frame, const wchar_t* name); // GENERAL
 struct Encoding {
 	bool pq = false, linear = false;
 };
+float MaxLuminance(Encoding e); // as FidelityFX is told
 
 class FidelityFx {
 public:

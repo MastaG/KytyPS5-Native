@@ -43,6 +43,7 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "common/liveFlags.h"
 #include "common/childLauncher.h"
 #include "graphics/native_gpu/gemBacking.h"
 #include "graphics/native_gpu/nativeShaderPatches.h"
@@ -1003,6 +1004,8 @@ inline void MakeWorld() {
 	g_made_up = true;
 	std::thread([] { Die("a thread runs"); }).detach();
 	if (std::exchange(g_threads, 0) != 1) Die("a thread of this test is not caught");
+	(void)Common::Live::Generation(); // (the first switch that is read during play starts the watch over their file, whoever asks: not a case's thread)
+	g_threads = 0;
 	if (std::chrono::steady_clock::now().time_since_epoch() != std::chrono::nanoseconds(g_now_ns) || Picture::MonoSec() != static_cast<double>(g_now_ns) / 1e9) {
 		Die("a clock of this machine reaches the test");
 	}

@@ -15,7 +15,7 @@ TID = "PPSA00001"
 
 
 class Vr(unittest.TestCase):
-    NAMES = ("_ids", "CONFIG_DIR", "VR_DIR", "KYTYLINK", "PAD_DIR", "ENV_DIR", "ENV_DEFAULT", "SETTINGS", "_emulator", "_games", "_kyty")
+    NAMES = ("_ids", "CONFIG_DIR", "VR_DIR", "KYTYLINK", "LINK_FIREWALL", "PAD_DIR", "ENV_DIR", "ENV_DEFAULT", "SETTINGS", "_emulator", "_games", "_kyty")
 
     def setUp(self):
         self.dir = tempfile.mkdtemp(dir=TMP)
@@ -24,6 +24,7 @@ class Vr(unittest.TestCase):
         main.CONFIG_DIR = os.path.join(self.dir, "config")
         main.VR_DIR = os.path.join(main.CONFIG_DIR, "vr")
         main.KYTYLINK = os.path.join(main.CONFIG_DIR, "kytylink")
+        main.LINK_FIREWALL = os.devnull  # (sh does nothing with it)
         main.PAD_DIR = os.path.join(main.CONFIG_DIR, "controllers")
         main.ENV_DIR = os.path.join(main.CONFIG_DIR, "env")
         main.ENV_DEFAULT = os.path.join(main.CONFIG_DIR, "env-default")

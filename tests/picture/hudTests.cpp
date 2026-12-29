@@ -113,12 +113,13 @@ PICTURE_TEST(HudWaysOfATitle) {
 	for (const Moment& m: {now, upscaled, hdr, both}) CHECK((WaysFor(none, m) == Ways {}));
 	CHECK((WaysFor(scene, now) == Ways {.scene = true}) && (WaysFor(scene, upscaled) == Ways {.scene = true, .upscaled = true}));
 	CHECK((WaysFor(replay, now) == Ways {.replay = true}) && (WaysFor(replay, hdr) == Ways {.replay = true}));
-	CHECK((WaysFor(display, now) == Ways {.display = true}) && (WaysFor(display, upscaled) == Ways {.upscaled = true}));
-	CHECK((WaysFor(display, hdr) == Ways {.display = true, .hdr = true}) && (WaysFor(display, both) == Ways {.hdr = true}));
+	// The display is copied after the pass whoever has made the scene: the upscaler's picture from before it lacks the pass's own filter and rounding.
+	CHECK((WaysFor(display, now) == Ways {.display = true}) && (WaysFor(display, upscaled) == Ways {.display = true}));
+	CHECK((WaysFor(display, hdr) == Ways {.display = true, .hdr = true}) && (WaysFor(display, both) == Ways {.display = true, .hdr = true}));
 
 	TitleProfile hud_after = display; // in HDR too, its HUD goes over the display
 	hud_after.framegen.without_hud->hdr_hud_passes.clear();
-	CHECK((WaysFor(hud_after, hdr) == Ways {.display = true}) && (WaysFor(hud_after, both) == Ways {}));
+	CHECK((WaysFor(hud_after, hdr) == Ways {.display = true}) && (WaysFor(hud_after, both) == Ways {.display = true}));
 	TitleProfile no_hdr_pass = display;
 	no_hdr_pass.framegen.without_hud->hdr_composites.clear();
 	CHECK((WaysFor(no_hdr_pass, hdr) == Ways {.display = true}));

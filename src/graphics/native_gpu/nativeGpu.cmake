@@ -289,6 +289,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-decky.py" DESTINATION .)
 	# KytyLink's switch, for the plugin and for kytyps5-run.sh --kytylink: beside the Kyty whose service it starts.
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-link.py" DESTINATION .)
+	# KytyLink's port in the firewall: for install-helper.sh, the plugin (which has its own copy) and the player.
+	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytylink-firewall.sh" DESTINATION .)
 endif()
 
 add_executable(native_gpu_integer_patcher_tests EXCLUDE_FROM_ALL
@@ -350,6 +352,7 @@ list(APPEND picture_tests_src ${framegen_need_src}
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/protocol.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/dumpFormat.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/framegen/hud/rules.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/connection.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/frameTimes.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/host.cpp"

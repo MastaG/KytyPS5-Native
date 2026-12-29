@@ -77,7 +77,7 @@ class Plugin(Case):
     def setUp(self):
         super().setUp()
         saved = {n: getattr(main, n) for n in ("_ids", "_kyty", "_user_env", "HOME", "CONFIG_DIR", "KYTYLINK", "LINK_DIR", "LINK_UNIT", "LINK_TITLES", "_link_watch",
-                                               "LINK_WAITS_S", "LINK_LEAVES_S", "LINK_ANSWERS_S", "LINK_LOOKS_S", "PROC", "SETTINGS", "_load")}
+                                               "LINK_WAITS_S", "LINK_LEAVES_S", "LINK_ANSWERS_S", "LINK_LOOKS_S", "PROC", "SETTINGS", "_load", "LINK_FIREWALL")}
         self.addCleanup(lambda: [setattr(main, n, v) for n, v in saved.items()])
         main._ids = lambda: (os.getuid(), os.getgid())
         main._kyty = lambda: {"source": "plugin", "dir": self.kyty, "emulator": os.path.join(self.kyty, "kyty_emulator")}
@@ -88,6 +88,8 @@ class Plugin(Case):
         main.SETTINGS = os.path.join(self.dir, "settings.json")
         main.PROC = os.path.join(self.dir, "proc")
         os.makedirs(main.PROC)
+        main.LINK_FIREWALL = os.path.join(self.dir, "firewall.sh")
+        self.program(main.LINK_FIREWALL, 'echo "$@" >> "%s/firewall"; [ ! -e "%s/firewall-broken" ]\n' % (self.dir, self.dir))
         self.settings(games_dir=self.games)
         main._link_watch = main._LinkWatch()
         self.plugin = main.Plugin()
@@ -118,6 +120,31 @@ class Plugin(Case):
         self.assertEqual(self.files(), [".config/KytyPS5-Native/kytylink.d/control"])
         self.put(os.path.join(self.bin, "broken"), "")
         self.assertEqual(asyncio.run(self.plugin.set_kytylink(True)), {"ok": False, "log": "Service: Failed to connect to bus: No medium found"})
+
+    def firewall(self):
+        try:
+            with open(os.path.join(self.dir, "firewall")) as f:
+                return f.read().split()
+        except FileNotFoundError:
+            return []
+
+    def test_the_firewall_follows_the_switch(self):
+        self.control()
+        for on in (True, False):
+            self.assertEqual(asyncio.run(self.plugin.set_kytylink(on)), {"ok": True})
+        self.assertEqual(self.firewall(), ["open", "close"])
+        self.put(os.path.join(self.dir, "firewall-broken"), "")
+        self.assertEqual(asyncio.run(self.plugin.set_kytylink(True)), {"ok": False, "log": "Firewall: port not opened"})
+        self.assertTrue(main._kytylink_on())  # the rest is done
+        self.assertEqual(asyncio.run(self.plugin.set_kytylink(False)), {"ok": False, "log": "Firewall: port not closed"})
+        self.assertFalse(main._kytylink_on())
+        os.remove(os.path.join(self.dir, "firewall-broken"))
+        self.program(self.script, "raise SystemExit('no')\n")  # KytyLink stays off: nothing is opened
+        self.assertEqual(asyncio.run(self.plugin.set_kytylink(True)), {"ok": False, "log": "no"})
+        self.assertEqual(self.firewall(), ["open", "close"] * 2)
+        os.remove(self.script)  # a Kyty without the service: its games listen themselves
+        self.assertEqual(asyncio.run(self.plugin.set_kytylink(True)), {"ok": True})
+        self.assertEqual(self.firewall(), ["open", "close"] * 2 + ["open"])
 
     def test_a_kyty_without_the_service(self):
         """The switch alone, as before; and one that is put back removes the unit of the newer one."""

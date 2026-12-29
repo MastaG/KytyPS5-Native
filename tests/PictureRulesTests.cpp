@@ -50,6 +50,7 @@ constexpr struct {
     {"upscale/fsr31/", "FidelityFX/"},
     {"framegen/fsr3/", "graphics/host_gpu/"},
     {"framegen/fsr3/", "FidelityFX/"},
+    {"framegen/hud/", "graphics/host_gpu/"},
     {"framegen/mako/", "graphics/host_gpu/"},
     {"framegen/mako/", "FidelityFX/"},
     {"framegen/mako/", "common/childLauncher.h"},                   // starts MAKO FG's program

@@ -1,11 +1,12 @@
 import { ButtonItem, Field, PanelSection, PanelSectionRow, ToggleField, staticClasses } from "@decky/ui";
 import { definePlugin, routerHook } from "@decky/api";
 import { FaPlaystation } from "react-icons/fa";
-import { getShortcuts, setKytyLink, toast, usePlugin } from "./api";
+import { getShortcuts, setKytyLink, setSteamFrameLimit, toast, usePlugin } from "./api";
 import { watchAddons } from "./addons";
 import { ControllersPage } from "./controllers";
 import { FlagsPage } from "./flags";
 import { GamePage } from "./game";
+import { watchFrameLimit } from "./framelimit";
 import { patchGameInfo } from "./gameinfo";
 import { LinkPage, watchLink } from "./link";
 import { patchLibraryMenu, setMenuGames } from "./menu";
@@ -13,6 +14,7 @@ import { showTrophies, trophiesInSteam } from "./trophies";
 import { Page } from "./page";
 import { CONTROLLERS_PAGE, FLAGS_PAGE, GAME_PAGE, LINK_PAGE, PAGE_ROUTE, openLink, openPage } from "./routes";
 import { kytyFrom, kytyReplaced, kytyVersion, modeText, setupNeeds } from "./setup";
+import { onLaunch } from "./steamui";
 
 // The side panel, the plugin's main page: which Kyty runs, what needs doing (each opens the Setup tab), KytyLink, and the way
 // to the plugin's full page. A game's settings are on its own page; the panel is not there during a game, as
@@ -98,14 +100,15 @@ function Content() {
 }
 
 export default definePlugin(() => {
-  // Nothing runs on its own but the question for KytyLink's code: shortcuts are made when the plugin's panel or page is opened, a game's
-  // add-ons are looked for when its shortcut is opened or launched. The library's menu only needs the
-  // shortcuts the settings know.
+  // Nothing runs on its own but the question for KytyLink's code and the look at Steam's frame limit: shortcuts are made when the
+  // plugin's panel or page is opened, a game's add-ons are looked for when its shortcut is opened or launched. The library's menu
+  // only needs the shortcuts the settings know.
   getShortcuts()
     .then(setMenuGames)
     .catch((e) => console.error("KytyPS5-Native shortcuts", e));
   const stopAddons = watchAddons();
   const stopLink = watchLink();
+  const stopFrameLimit = watchFrameLimit(setSteamFrameLimit, onLaunch);
   trophiesInSteam()
     .then(showTrophies)
     .catch((e) => console.error("KytyPS5-Native trophies", e));
@@ -124,6 +127,7 @@ export default definePlugin(() => {
     onDismount() {
       stopAddons();
       stopLink();
+      stopFrameLimit();
       showTrophies(false);
       unpatchMenu();
       unpatchGameInfo();

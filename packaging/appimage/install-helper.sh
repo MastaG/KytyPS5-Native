@@ -5,6 +5,8 @@
 # group membership stays). It also turns zswap's shrinker off (/etc/tmpfiles.d/kytyps5-zswap.conf): with it on, zswap
 # writes cold pages out to the swap device in the background, and the emulator's threads then wait on the disk for
 # them while a game streams. --remove takes that away too.
+# And it opens KytyLink's port in the firewall for the home network (kytylink-firewall.sh); --remove closes it. When that fails it says so,
+# and all else is done.
 set -eu
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
 user= remove=
@@ -18,6 +20,7 @@ done
 unit=/etc/systemd/system/kyty-lodhw.service
 zswap_conf=/etc/tmpfiles.d/kytyps5-zswap.conf
 zswap_param=/sys/module/zswap/parameters/shrinker_enabled
+dir=$(dirname "$(readlink -f "$0")")
 # SteamOS keeps /usr read-only and replaces it on updates: the helper goes under /var there. Fedora Atomic
 # (Bazzite) has /usr/local as /var/usrlocal, which stays.
 bin=/usr/local/bin
@@ -35,10 +38,10 @@ if [ -n "$remove" ]; then
 		rm -f "$zswap_conf"
 		echo "$zswap_conf removed (zswap's shrinker comes back with the next boot)"
 	fi
+	sh "$dir/kytylink-firewall.sh" close || true
 	exit 0
 fi
 getent group render >/dev/null || { echo "this system has no group 'render'" >&2; exit 1; }
-dir=$(dirname "$(readlink -f "$0")")
 install -Dm755 "$dir/kyty-lodhw" "$bin/kyty-lodhw"
 command -v restorecon >/dev/null 2>&1 && restorecon "$bin/kyty-lodhw" 2>/dev/null || true
 sed "s|@BIN@|$bin|g" "$dir/kyty-lodhw.service" > "$unit"
@@ -65,3 +68,4 @@ if [ -e "$zswap_param" ]; then
 	echo N > "$zswap_param" 2>/dev/null || true
 	echo "zswap shrinker off: $zswap_conf (now and at every boot)"
 fi
+sh "$dir/kytylink-firewall.sh" open || true

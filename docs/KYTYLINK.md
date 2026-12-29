@@ -15,6 +15,9 @@ and nobody there: four threads that sleep (one listens, one answers apps that lo
 [the service](#the-service)). The menu's Console tab says "Ready",
 "Connected: ..." or "Not running" with the reason.
 
+**The firewall** has to let the home network in. The plugin's switch sees to it, on and off, and so does the AppImage's `--install-helper` (`--remove-helper` takes it back), or
+`install-helper.sh` of a release. `--kytylink on` cannot, for it does not run as root: when it is needed it says the command, `sudo sh .../kytylink-firewall.sh open`. More: [The firewall](#the-firewall).
+
 Pictures are coded by PyroWave, which Kyty's build does not make: [VR.md, The library](VR.md#the-library).
 
 **Who may connect**: devices that are paired ([Pairing](#pairing)). Everything between the two is encrypted; what others in the network can see and do is in the library's
@@ -96,6 +99,23 @@ in its picture: by it its owner could let in a second device, which may. Unpaire
 | `kytylink.d/title`, `kytylink.d/service.lock` | the socket where titles find the service, and the lock that makes it the only one |
 | `~/.local/share/KytyPS5-Native/.running-title`, `data/.ended-<title id>` | the run script's word on which title runs and how one ended (`src/link_service/titleRun.h`) |
 | `kytyps5-next-start`, `kytyps5-steam-back`, `kytyps5-stopped` in `$XDG_RUNTIME_DIR` | the same: what the next start is to be, that Steam is being brought back, and which title was ended from outside |
+
+## The firewall
+
+`kytylink-firewall.sh open`, `close` or `status`, beside Kyty (`tools/kytyps5-native/`), is what all the others call. It knows ufw and firewalld and changes the one that is active, but switches none on or
+off. Without an active one nothing is changed, also by `close`: rules that were made before it was switched off stay in its files.
+
+| | Rules |
+| --- | --- |
+| From | 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, fe80::/10, fc00::/7; nowhere else |
+| To | TCP 47800, and UDP 5353 where the firewall does not let multicast DNS in anyway: ufw does, firewalld in zones with the service `mdns` |
+| ufw | with the comment `KytyLink` |
+| firewalld | rich rules with the priority 4780, by which they are known again, in the zone of each network card that leads out of the house. They come after the zone's own, so what you forbid there stays forbidden. A card that gets another zone later needs `open` again |
+
+They stay after a reboot, and after an update of the system: on SteamOS `/etc/atomic-update.conf.d/kytylink-firewall.conf` says that they are to be kept. `close` removes these alone, not a rule of yours for
+the same port. For [another port](#switches-the-games-env-file): `open 50000`. Pictures need no rule. Rules that you made by hand for KytyLink before can go: `sudo ufw delete allow 47800/tcp`, for one.
+
+ufw shows its rules to root only. So `--doctor` and `--kytylink on` can only say that it is on, not whether KytyLink is let in.
 
 ## On the performance overlay
 
@@ -183,7 +203,7 @@ socket at which that one answers the plugin (`link/control.h`). The code is neve
 the plugin, when the service has the devices.
 
 **Being found**: Kyty answers questions of the home network (multicast DNS, UDP port 5353) with this machine's name, the port and a mark of its key, in the networks where it listens
-and nowhere else. It works beside a program that does the same for the system. A router or a firewall may keep the question away; then the address has to be typed in the app.
+and nowhere else. It works beside a program that does the same for the system. A router, or a firewall that is not [open for it](#the-firewall), may keep the question away; then the address has to be typed in the app.
 
 ### Without pairing, for tests
 

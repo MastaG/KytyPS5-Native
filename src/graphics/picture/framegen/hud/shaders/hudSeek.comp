@@ -1,0 +1,138 @@
+#version 450
+// For each element of the newest real frame, one group an element (step 1), which ones of the frame before may be it: those of about its size, the nearest to the
+// scene's way first. The title's motion vectors say what that way is; step 0 finds it over the whole picture. hudMatch.comp then looks at the pixels.
+// Kyty's code, GPL-2.
+//
+//   glslangValidator -V --target-env vulkan1.2 --vn kHudSeekSpv -o hudSeek.spv.h hudSeek.comp
+#extension GL_GOOGLE_include_directive : require
+#include "hudMoves.glsl"
+layout(local_size_x = 64) in;
+#define KYTY_HUD_ACCESS
+#include "hudBuffer.glsl"
+layout(std430, binding = 4) readonly buffer Guides {
+	uint guide[];
+};
+
+const uint  kLeast    = 16;   // HUD pixels
+const uint  kVeilOf8  = 6;    // eighths of the cells, from which it is a veil: a dark panel shows as spots where the scene behind it is bright, and those go with the scene
+const float kSidesOff = 0.12; // of a side, and a quarter of a cell: the most by which two boxes of the same differ
+const float kFewer    = 0.75, kMore = 1.33; // HUD pixels, against the other's
+// Of the picture's width (or height):
+const float kWide = 1.0 / 4.0, kHigh = 1.0 / 8.0; // the largest marker with its words: a map or a panel is higher
+const float kFar  = 1.0 / 4.0;                    // the longest way between two frames
+
+shared vec2 s_way[64];
+shared vec2 s_middle;
+shared uint s_key[kTried + 1];
+shared uint s_found, s_neighbour;
+
+vec2 WayAt(vec2 place) { // of the scene at a place of the picture (0 to 1)
+	const ivec2 at = clamp(ivec2(place * vec2(pc.motion_size)), ivec2(0), pc.motion_size - 1);
+	const vec2  v  = unpackHalf2x16(guide[pc.motion + uint(at.y) * pc.motion_row + uint(at.x)]) * pc.motion_way;
+	return any(isnan(v)) || any(isinf(v)) ? vec2(0.0) : v;
+}
+// s_middle: the middle one of the 64 of s_way, for each axis alone.
+void Middle() {
+	const uint me = gl_LocalInvocationIndex;
+	uvec2      before = uvec2(0);
+	for (uint i = 0; i < 64; i++) {
+		const vec2 other = s_way[i], mine = s_way[me];
+		before += uvec2(other.x < mine.x || (other.x == mine.x && i < me), other.y < mine.y || (other.y == mine.y && i < me));
+	}
+	if (before.x == 32) s_middle.x = s_way[me].x;
+	if (before.y == 32) s_middle.y = s_way[me].y;
+}
+
+// Whether two are of about one size.
+bool Alike(Element a, Element b) {
+	const vec2  sides = vec2(a.right - a.left, a.bottom - a.top), others = vec2(b.right - b.left, b.bottom - b.top); // in quarters of cells
+	const float more  = float(b.pixels) / float(max(a.pixels, 1));
+	return all(lessThanEqual(abs(others - sides), sides * kSidesOff + 1.0)) && more > kFewer && more < kMore;
+}
+bool AtEdge(uvec4 box) { return box.x < 2 || box.y < 2 || int(box.z) > 2 * pc.grid.x - 2 || int(box.w) > 2 * pc.grid.y - 2; }
+
+void main() {
+	const uint me = gl_LocalInvocationIndex;
+	if (pc.step == 0) {
+		s_way[me] = WayAt((vec2(me & 7u, me >> 3u) + 0.5) / 8.0);
+		barrier();
+		Middle();
+		barrier();
+		if (me == 0) scene_way = s_middle;
+		return;
+	}
+	const uint e = gl_WorkGroupID.x;
+	if (e >= count[pc.turn] || count[pc.turn] > kElements || broken[pc.turn] != 0) return;
+	const uint    at  = pc.turn * kElements + e;
+	const Element now = element[at];
+	const uvec4   box = uvec4(now.left, now.top, now.right, now.bottom);
+	const vec2    sides = vec2(box.zw - box.xy) * float(pc.cell) * 0.5, size = vec2(pc.size), place = Place(now);
+	const uint    others = count[pc.turn ^ 1u] <= kElements && broken[pc.turn ^ 1u] == 0 ? count[pc.turn ^ 1u] : 0;
+	uint          verdict = kUnlike;
+	if (now.pixels == 0 || others == 0) {
+		// (nothing to look for, or nowhere)
+	} else if (sides.x > size.x * kWide || sides.y > size.y * kHigh) {
+		verdict = kLarge;
+	} else if (AtEdge(box)) {
+		verdict = kEdge;
+	} else if (now.veiled * 8 > now.cells * kVeilOf8) {
+		verdict = kVeil;
+	} else if (now.pixels >= kLeast) {
+		verdict = kFits; // so far
+	}
+	const bool look = verdict == kFits;
+
+	if (me == 0) {
+		for (uint i = 0; i <= kTried; i++) s_key[i] = kNoKey;
+		s_found     = 0;
+		s_neighbour = kNoKey;
+	}
+	s_way[me] = look ? WayAt((vec2(box.xy) * float(pc.cell) * 0.5 + sides * (vec2(me & 7u, me >> 3u) + 0.5) / 8.0) / size) : vec2(0.0);
+	barrier();
+	if (look) Middle();
+	barrier();
+
+	// Those of about its size in the frame before. A key: how far its way is from the scene's (behind the element, or over the picture), then its number.
+	const float so_near = max(size.x * kStandsIn, 1.5);
+	uint        mine[8];
+	uint        n = 0;
+	for (uint i = me; look && i < others; i += 64) {
+		const Element was = element[(pc.turn ^ 1u) * kElements + i];
+		const vec2    way = place - Place(was);
+		if (!Alike(now, was) || length(way) > size.x * kFar || AtEdge(uvec4(was.left, was.top, was.right, was.bottom))) continue;
+		if (length(way) <= so_near) atomicOr(s_found, kStands);
+		mine[n++] = Key(min(distance(way, s_middle), distance(way, scene_way)), i);
+	}
+	for (uint rank = 0; rank <= kTried; rank++) {
+		const uint after = rank == 0 ? 0 : s_key[rank - 1];
+		barrier();
+		uint best = kNoKey;
+		for (uint i = 0; i < n; i++) {
+			if ((rank == 0 || mine[i] > after) && mine[i] < best) best = mine[i];
+		}
+		if (after != kNoKey) atomicMin(s_key[rank], best);
+		barrier();
+	}
+
+	// Its nearest neighbour of about its size in this frame, and whether there is a third as far on the other side, or as far again behind that one.
+	uint nearest = kNoKey;
+	for (uint i = me; look && i < count[pc.turn]; i += 64) {
+		const Element o = element[pc.turn * kElements + i];
+		if (i != e && Alike(now, o)) nearest = min(nearest, Key(distance(Place(o), place), i));
+	}
+	atomicMin(s_neighbour, nearest);
+	barrier();
+	if (s_neighbour != kNoKey) {
+		const vec2 to = Place(element[pc.turn * kElements + NumberOf(s_neighbour)]) - place;
+		for (uint i = me; i < count[pc.turn]; i += 64) {
+			const Element o = element[pc.turn * kElements + i];
+			const vec2    v = Place(o) - place;
+			if (i != e && min(distance(v, -to), distance(v, 2.0 * to)) <= so_near && Alike(now, o)) atomicOr(s_found, kInRow);
+		}
+	}
+	barrier();
+	if (me != 0) return;
+	element[at].verdict = verdict;
+	for (uint i = 0; i <= kTried; i++) sought[e].key[i] = s_key[i];
+	sought[e].found = s_found;
+}

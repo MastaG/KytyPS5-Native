@@ -298,6 +298,7 @@ export const pcUndo = callable<[], Result>("pc_undo");
 export const setGamesDir = callable<[path: string], void>("set_games_dir");
 export const setHdr = callable<[on: boolean], Result>("set_hdr");
 export const setUserName = callable<[mode: string, name?: string], Result & { name?: string }>("set_user_name");
+export const setSteamFrameLimit = callable<[limit: number | null], Result>("set_steam_frame_limit");
 export const setPluginKeep = callable<[name: string, keep: boolean], Result>("set_plugin_keep");
 const setArtVersion = callable<[version: number], void>("set_art_version");
 export const getGame = callable<[titleId: string], GameInfo | null>("get_game");

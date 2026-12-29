@@ -9746,9 +9746,9 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					body.insert(body.end(), dcb.begin() + dw, dcb.begin() + dw + size);
 				}
 #if defined(KYTY_ENABLE_EXPERIMENTAL_NATIVE_UPSCALER) && defined(__linux__)
-				// The title's own scene composite, into the 8_8_8_8 display it blends its UI onto afterwards, while HLX's
-				// composite route is not the one drawing it (the game's dynamic resolution): once this draw has run the
-				// target holds this frame's scene without UI, so copy it as the frame generation HUD-less frame.
+				// The title's scene composite, into the 8_8_8_8 display it blends its UI onto afterwards, with its own scene or
+				// with the upscaler's picture: once this draw has run the target holds this frame's scene without UI, scaled
+				// and rounded as the title does it, so copy it as the frame generation HUD-less frame.
 				if (!skipped && !m_compute_ring && !cond.active && body_count >= 1 && bptr[0] == 3 &&
 				    NativeUpscaler::FgHudlessDisplayWanted(raster_ps) && labels && inserts()) {
 					const auto target = Picture::Adapters::Hud::DisplayTargetOf([&](uint32_t off) { return reg(cx, off); });
