@@ -475,6 +475,7 @@ public:
 	KytyLink::PictureFacts facts; // of the last one
 	std::vector<uint16_t>  tables;
 	int                    pictures = 0, holes = 0;
+	uint32_t               missing = 0; // pieces, of the last one
 	size_t                 bytes = 0, packets = 0;
 
 	// The next picture, unpacked. False: none came within that time.
@@ -486,7 +487,8 @@ public:
 				continue;
 			}
 			pictures++;
-			holes += p->missing != 0;
+			missing = p->missing;
+			holes += missing != 0;
 			facts   = p->facts;
 			bytes   = 0;
 			packets = p->packets.size();
@@ -690,16 +692,16 @@ void InHdr(Gpu& gpu) {
 		return is;
 	};
 	const auto until = [&](const std::function<bool()>& is) {
-		return app.Until([&] {
-			CHECK(right());
-			return is();
+		return app.Until([&] { // (where pieces are missing the stand-in keeps the picture before, whose colours are others)
+			CHECK(app.missing != 0 || right());
+			return app.missing == 0 && is();
 		});
 	};
 	CHECK(until([&] { return FourInPq(app); }));
 	CHECK(app.facts.flat_width == 1280 && app.facts.flat_height == 720 && app.session.Status().agreed.colour == KytyLink::Colour::Hdr10);
 	CHECK(app.session.Status().agreed.picture_bytes == 1280 * 720 / 8 * 5 / 4);
 	for (int i = 0; i < 30; i++) {
-		CHECK(app.Next() && FourInPq(app));
+		CHECK(app.Next() && (app.missing != 0 || FourInPq(app)));
 	}
 	title.over = true; // half of white over it: SDR's white has 250 nits, as on an HDR TV
 	CHECK(app.Until([&] { return Near(app.At(3), Grey(0.5 * PqOf(250) + 0.5 * 0.3), 0.004f) && Near(app.At(0), Grey(0.5), 0.003f); }));
