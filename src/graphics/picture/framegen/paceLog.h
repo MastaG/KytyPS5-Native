@@ -34,6 +34,7 @@ namespace Picture::FrameGen {
 class PaceLog { // any thread
 public:
 	static constexpr uint64_t kLines = 400000, kMarkedLines = 2000000; // at most; the second with frame marks: an hour of 120 pictures a second
+	static constexpr double   kFlushSec = 0.2; // so much of it at most is lost when the process ends without a word
 
 	explicit PaceLog(std::string path, uint64_t most = kLines): most_(most), path_(std::move(path)) {} // empty: off
 	~PaceLog();
@@ -45,6 +46,8 @@ public:
 	void Line(char kind, double value, int extra);
 	// "<kind> <now> <the rest>"
 	[[gnu::format(printf, 3, 4)]] void Words(char kind, const char* format, ...);
+	// All that is written goes to the disk when the process ends by quick_exit, as a title does that is left, with the lines that still come until it is gone. For one log at most, which is never freed.
+	void KeepToTheEnd();
 	[[nodiscard]] bool Wanted() {
 		std::lock_guard lock(mutex_);
 		return file_ != nullptr || !path_.empty();
@@ -52,13 +55,16 @@ public:
 
 private:
 	bool Open();
-	void Written();
+	void Written(double now);
+	void End();
 
 	const uint64_t most_;
 	std::mutex     mutex_; // for all below
 	std::string path_;
 	std::FILE*  file_  = nullptr;
 	uint64_t    lines_ = 0;
+	double      flushed_ = 0;     // when; seconds of CLOCK_MONOTONIC
+	bool        ending_  = false; // each line is flushed
 };
 
 } // namespace Picture::FrameGen

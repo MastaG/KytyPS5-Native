@@ -95,7 +95,11 @@ std::string PaceLogFile() {
 }
 
 FrameGen::PaceLog& ThePaceLog() {
-	static auto* const log = new FrameGen::PaceLog(PaceLogFile(), Pace().marks ? FrameGen::PaceLog::kMarkedLines : FrameGen::PaceLog::kLines);
+	static auto* const log = [] {
+		auto* const l = new FrameGen::PaceLog(PaceLogFile(), Pace().marks ? FrameGen::PaceLog::kMarkedLines : FrameGen::PaceLog::kLines);
+		if (l->Wanted()) l->KeepToTheEnd();
+		return l;
+	}();
 	return *log;
 }
 
