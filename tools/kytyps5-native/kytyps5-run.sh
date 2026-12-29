@@ -43,6 +43,9 @@
 # the global one, and both over Steam's language (--console-language in the shortcut). The plugin writes them.
 # ~/.config/KytyPS5-Native/hdr/<title id> holds on or off: the game's HDR, over the plugin's switch for all
 # games ($CONFIG/sdr). The plugin's game page writes it.
+# ~/.config/KytyPS5-Native/steam-frame-limit holds the frame limit that is set in Steam, in frames a second, 0 for none
+# (without the file it is not known, or not switched on). The plugin writes it, from Steam's own settings. A game that runs
+# without Steam gets it (steam_frame_limit below).
 # ~/.config/KytyPS5-Native/kytylink holds network or nothing: KytyLink, by which another device in the home network shows a
 # game and plays it, for the whole system (KYTY_KYTYLINK=1 for every game; a KYTY_KYTYLINK of the env file stays). No file:
 # off. The plugin's side panel writes it, or --kytylink, by kytyps5-link.py beside this script, which also brings KytyLink's service and its
@@ -446,6 +449,26 @@ stop_session_steam() {
 	# With its owner gone, the wrapper honours it for five minutes and then starts Steam again.
 	return 1
 }
+# gamescope's frame limit (GAMESCOPE_FPS_LIMIT on its root window, 0: none) as the player has set it in Steam. Seen on 2026-12-29, on one
+# box: 3.6 s after Steam's start the property became 60 and stayed so, while Steam's own settings and its Performance page said 120. Kyty
+# goes by the property, so at 60 frame generation 2x had 30 real frames. Nothing is put back afterwards: the property is written anew after Steam's start.
+steam_frame_limit() {
+	local want is
+	want=$(head -1 "$CONFIG/steam-frame-limit" 2>/dev/null | tr -d '[:space:]')
+	[[ $want =~ ^(0|[1-9][0-9]{0,3})$ ]] || return 0
+	is=$(DISPLAY=$ROOT_DISPLAY timeout 5 xprop -root GAMESCOPE_FPS_LIMIT 2>/dev/null)
+	case $is in
+	*' = '*) is=${is##* = } ;;
+	*'not found'* | *'no such atom'*) is=0 ;; # (never set: no limit)
+	*) return 0 ;; # (no xprop, or no display)
+	esac
+	[ "$is" != "$want" ] || return 0
+	if DISPLAY=$ROOT_DISPLAY timeout 5 xprop -root -f GAMESCOPE_FPS_LIMIT 32c -set GAMESCOPE_FPS_LIMIT "$want" 2>/dev/null; then
+		echo "== $(date) frame limit: from $is to $want, as set in Steam (0: none)" >> "$LOG"
+	else
+		echo "== $(date) frame limit: left at $is, $want as set in Steam could not be set" >> "$LOG"
+	fi
+}
 # KYTYPS5_SERIES_STEAM_DOWN=1 (with KYTYPS5_DETACHED=1): a test series unloaded Steam once (series-steam.sh) and
 # brings it back itself: show the game as without Steam, but leave Steam and Decky alone here.
 if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; then
@@ -496,6 +519,7 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 		# kytyps5-decky.py) and come back when the game is left. Steam is stopped by now, so no frontend
 		# holds Decky's websocket.
 		timeout 90 python3 "$HERE/kytyps5-decky.py" disable >> "$LOG" 2>&1
+		steam_frame_limit
 	fi
 fi
 

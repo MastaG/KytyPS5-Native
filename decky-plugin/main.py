@@ -332,6 +332,9 @@ VR_MODES = ("off", "automatic")
 # player's systemd) and the list of titles that it shows belong to kytyps5-link.py beside the Kyty in use, which runs as the
 # player: root writes nothing of it. A Kyty without that program has no service: each of its games listens itself.
 KYTYLINK = os.path.join(CONFIG_DIR, "kytylink")
+# The frame limit that is set in Steam, in frames a second, 0 for none; no file: not known, or not switched on. The launch wrapper gives it
+# to gamescope for a game that runs without Steam.
+STEAM_FRAME_LIMIT = os.path.join(CONFIG_DIR, "steam-frame-limit")
 KYTYLINK_LIBRARY = "libpyrowave-shared.so.1"  # the codec of its pictures, not in every Kyty (docs/VR.md)
 KYTYLINK_MARK = b"KytyLink: ready at "  # in the log of a Kyty that is built with it (link/host.cpp)
 # Who is paired (Kyty's graphics/presentation/link/pairing.h). Kyty makes the folder. Whoever writes in it holds a lock on it (flock), for as long as
@@ -2326,6 +2329,12 @@ def _audio_write(path, mode):
     _write_file(path, mode + "\n")
 
 
+def _frame_limit_write(limit):
+    """The file the wrapper reads; none when limit is None. One that says so already stays as it is."""
+    if limit is None or _read(STEAM_FRAME_LIMIT) != str(limit):
+        _audio_write(STEAM_FRAME_LIMIT, None if limit is None else str(limit))
+
+
 def _title_ok(tid):
     """A title id that names a file in one of the wrapper's folders, never a path."""
     return bool(tid) and os.path.basename(tid) == tid and tid not in (".", "..")
@@ -4061,6 +4070,10 @@ class Plugin:
             Plugin._link_task.cancel()
         _link_watch.end()
 
+    async def _uninstall(self):
+        # Nobody would keep it up to date.
+        await asyncio.to_thread(_frame_limit_write, None)
+
     # --- state ------------------------------------------------------------------------------------
 
     async def get_state(self):
@@ -5223,6 +5236,17 @@ class Plugin:
         except OSError as e:
             decky.logger.error("hdr: %s", e)
             return {"ok": False, "log": str(e)}
+
+    async def set_steam_frame_limit(self, limit):
+        """The frame limit that is set in Steam: 0 for none, None when it is not known or not switched on."""
+        if limit is not None and (type(limit) is not int or not 0 <= limit <= 9999):
+            return {"ok": False, "log": "not a frame limit"}
+        try:
+            await asyncio.to_thread(_frame_limit_write, limit)
+        except OSError as e:
+            decky.logger.exception("frame limit file")
+            return {"ok": False, "log": str(e)}
+        return {"ok": True}
 
     async def set_user_name(self, mode, name=None):
         """The PS5 user name games see: Kyty's own, the Steam name, or a typed one (`name`; without it the one
