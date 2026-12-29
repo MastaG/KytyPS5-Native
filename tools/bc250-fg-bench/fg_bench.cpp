@@ -4,6 +4,7 @@
 // fg_bench <dump dir> <first n> <count> [--loops N] [--hdr 0|1] [--depth FLAGS] [--out DIR] [--divisor D] [--same] [--a SIDE] [--b SIDE] [--stats [--code DIR]]
 //   --a, --b: what each side runs: "32-bit", "half", "reads" (the main pass reads through the texture filter) or "half+reads". Its pictures are
 //   full-*.raw (a) and half-*.raw (b).
+//   --local-a, --local-b: a side's fallbacks to the current frame (Side::local; default 15, all of them).
 //   --same: both sides alike (how far two equal sides differ: the noise).
 #include <FidelityFX/host/backends/vk/ffx_vk.h>
 #include <FidelityFX/host/ffx_frameinterpolation.h>
@@ -311,7 +312,8 @@ struct Side {
 		CHECK(b.fpCreateResource(&b, &r.dilatedMotionVectors, shared, &dmotion));
 		CHECK(b.fpCreateResource(&b, &r.reconstructedPrevNearestDepth, shared, &pdepth));
 	}
-	// As fsr3/generator.cpp's Record: fixed 2x, optical flow on the frame itself, every fallback on.
+	float local = 15.0f; // the fallbacks to the current frame: 1 where the frames differ, + 2 at the border, + 4 at a still occluder, + 8 the steadier mask
+	// As fsr3/generator.cpp's Record: fixed 2x, optical flow on the frame itself.
 	void Run(const Frame& f, const Image& output, bool reset) {
 		const auto  list = ffxGetCommandListVK(command);
 		const auto& j    = f.j;
@@ -371,7 +373,7 @@ struct Side {
 		d.dilatedDepth                    = b.fpGetResource(&b, ddepth);
 		d.dilatedMotionVectors            = b.fpGetResource(&b, dmotion);
 		d.reconstructedPrevDepth          = b.fpGetResource(&b, pdepth);
-		d.kytyLocal[0] = 15.0f, d.kytyLocal[1] = 0.10f, d.kytyLocal[2] = 0.30f;
+		d.kytyLocal[0] = local, d.kytyLocal[1] = 0.10f, d.kytyLocal[2] = 0.30f;
 		CHECK(ffxFrameInterpolationDispatch(&fi, &d));
 		id++;
 	}
@@ -399,12 +401,14 @@ int main(int argc, char** argv) {
 	int               loops = 40;
 	bool              hdr = true;
 	std::string       of[2] = {"32-bit", "half"}; // what each side runs
+	float             local[2] = {15.0f, 15.0f};
 	uint32_t          depth = 3, divisor = 2;
 	std::string       out;
 	for (int i = 4; i < argc; i++) {
 		const std::string a = argv[i];
 		if (a == "--same") of[1] = of[0];
 		else if (i + 1 < argc && (a == "--a" || a == "--b")) of[a == "--b"] = argv[++i];
+		else if (i + 1 < argc && (a == "--local-a" || a == "--local-b")) local[a == "--local-b"] = std::strtof(argv[++i], nullptr);
 		else if (a == "--stats") stats = true;
 		else if (i + 1 < argc && a == "--code") code_dir = argv[++i];
 		else if (i + 1 < argc && a == "--loops") loops = std::atoi(argv[++i]);
@@ -537,7 +541,7 @@ int main(int argc, char** argv) {
 	Buffer back = MakeBuffer(static_cast<VkDeviceSize>(w) * h * 4);
 
 	static Side side[2];
-	for (int s = 0; s < 2; s++) side[s].Make(half(s), reads(s), w, h, gw, gh, divisor, format, hdr, depth);
+	for (int s = 0; s < 2; s++) side[s].Make(half(s), reads(s), w, h, gw, gh, divisor, format, hdr, depth), side[s].local = local[s];
 	const char* label[2] = {of[0].c_str(), of[1].c_str()};
 
 	// In turns: a run through the frames alone (whole time) and one pass by pass, of each side. The history goes on over the seam between the last
