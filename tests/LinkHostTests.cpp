@@ -566,26 +566,28 @@ public:
 			for (const auto& packet: p->packets) {
 				bytes += packet.size();
 			}
-			Unpack(*p);
+			CHECK(Unpack(*p));
 			return true;
 		}
 		return false;
 	}
-	// Unpacked, and its strip read (KYTY_FRAME_MARK). Not by the stand-in, which has one pixel of many.
+	// Unpacked, and its strip read (KYTY_FRAME_MARK). Not by the stand-in, which has one pixel of many. One that cannot be unpacked is Broken.
 	KytyLink::MarkSeen Mark(const KytyLink::PictureToShow& p) {
 		facts = p.facts;
 		const KytyLink::MarkPlace place {.width = facts.flat_width, .height = facts.flat_height};
 		if (m_device == nullptr || !place.Fits()) {
 			return {};
 		}
-		Unpack(p);
+		if (!Unpack(p)) {
+			return {.what = KytyLink::MarkSeen::What::Broken};
+		}
 		const size_t one = facts.colour == KytyLink::Colour::Hdr10 ? 2 : 1;
 		return KytyLink::ReadFrameMark(place, {.bytes = m_y.data() + place.Whole().x * one, .stride = facts.coded_width * one, .wide = one == 2});
 	}
 	// Unpacked, into a file that every viewer reads.
 	void Save(const KytyLink::PictureToShow& p, const std::string& file) {
 		facts = p.facts;
-		Unpack(p);
+		CHECK(Unpack(p));
 		std::vector<uint8_t> rgb;
 		rgb.reserve(size_t {facts.coded_width} * facts.coded_height * 3);
 		for (uint32_t y = 0; y < facts.coded_height; y++) {
@@ -656,9 +658,10 @@ public:
 	}
 
 private:
-	void Unpack(const KytyLink::PictureToShow& p) {
+	// False: PyroWave does not take it for a whole picture.
+	bool Unpack(const KytyLink::PictureToShow& p) {
 		if (facts.coded_width == 0) {
-			return;
+			return true;
 		}
 		if (m_device == nullptr) {
 			for (const auto& packet: p.packets) {
@@ -675,7 +678,7 @@ private:
 				m_y.resize(size_t {all} * 4);
 				std::memcpy(m_y.data() + size_t {place.first} * 4, packet.data() + sizeof(place), size_t {place.count} * 4);
 			}
-			return;
+			return true;
 		}
 		const bool full = KytyLink::IsFullColour(facts.codec);
 		if (m_decoder == nullptr || m_unpacks.coded_width != facts.coded_width || m_unpacks.coded_height != facts.coded_height || m_unpacks.codec != facts.codec) {
@@ -690,7 +693,9 @@ private:
 		for (const auto& packet: p.packets) {
 			CHECK(packet.empty() || decoder_push_packet(m_decoder, packet.data(), packet.size()) == PYROWAVE_SUCCESS);
 		}
-		CHECK(decoder_decode_is_ready(m_decoder, true));
+		if (!decoder_decode_is_ready(m_decoder, true)) {
+			return false;
+		}
 		const bool   hdr = facts.colour == KytyLink::Colour::Hdr10; // two bytes each
 		const size_t w = facts.coded_width, h = facts.coded_height, one = hdr ? 2 : 1, less = full ? 1 : 2;
 		m_y.resize(w * h * one);
@@ -708,6 +713,7 @@ private:
 		to.height = static_cast<int>(h);
 		to.format = full ? (hdr ? PYROWAVE_CPU_BUFFER_FORMAT_YUV444P16 : PYROWAVE_CPU_BUFFER_FORMAT_YUV444P) : (hdr ? PYROWAVE_CPU_BUFFER_FORMAT_YUV420P16 : PYROWAVE_CPU_BUFFER_FORMAT_YUV420P);
 		CHECK(decoder_decode_cpu_buffer_synchronous(m_decoder, &to) == PYROWAVE_SUCCESS);
+		return true;
 	}
 
 	decltype(&::pyrowave_create_default_device)                 create_default_device                 = nullptr;
@@ -1929,10 +1935,12 @@ class Kept {
 public:
 	static constexpr uint64_t MOST = 3ull << 30u;
 
-	explicit Kept(std::string path): m_path(std::move(path)), m_file(std::fopen(m_path.c_str(), "w+b")) { CHECK(m_file != nullptr); }
+	explicit Kept(std::string path, bool anew = true): m_path(std::move(path)), m_anew(anew), m_file(std::fopen(m_path.c_str(), anew ? "w+b" : "rb")) { CHECK(m_file != nullptr); }
 	~Kept() {
 		std::fclose(m_file);
-		std::filesystem::remove(m_path);
+		if (m_anew) {
+			std::filesystem::remove(m_path);
+		}
 	}
 	KYTY_CLASS_NO_COPY(Kept);
 
@@ -1976,9 +1984,26 @@ private:
 	static_assert(std::is_trivially_copyable_v<Head>);
 
 	std::string m_path;
+	const bool  m_anew;
 	std::FILE*  m_file;
 	uint64_t    m_bytes = 0;
 };
+
+// Reads their strips, for the lines of `marks`.
+void ReadKept(App& app, Kept& kept, KytyLink::MarksFile& marks, const std::string& save = {}, uint32_t number = 0) {
+	int        read = 0, count = 0;
+	const auto from = NowUs();
+	kept.Each([&](const KytyLink::PictureToShow& p) {
+		const auto seen = app.Mark(p);
+		marks.Mark(p.number, seen);
+		read += seen.what == KytyLink::MarkSeen::What::Mark ? 1 : 0;
+		count++;
+		if (p.number == number && seen.what == KytyLink::MarkSeen::What::Mark) {
+			app.Save(p, save);
+		}
+	});
+	std::printf("strips: %d read of %d pictures, in %.1f s\n", read, count, static_cast<double>(NowUs() - from) * 1e-6);
+}
 
 // "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr] [marks] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
 // second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little, and that sees the eyes look
@@ -2150,18 +2175,23 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 	std::fflush(stdout);
 	app.session.Disconnect();
 	if (kept) {
-		int        read = 0, count = 0;
-		const auto from = NowUs();
-		kept->Each([&](const KytyLink::PictureToShow& p) {
-			const auto seen = app.Mark(p);
-			marks.Mark(p.number, seen);
-			read += seen.what == KytyLink::MarkSeen::What::Mark ? 1 : 0;
-			count++;
-		});
-		std::printf("strips: %d read of %d pictures, in %.1f s\n", read, count, static_cast<double>(NowUs() - from) * 1e-6);
+		std::fflush(marks_to.get()); // (what was seen of the title is not to depend on what follows)
+		ReadKept(app, *kept, marks);
 		kept.reset();
 	}
 	return all != 0 ? 0 : 1;
+}
+
+// "link_host_tests read FOLDER [NUMBER]": the strips once more, of the pictures that a watch which ended early has left there; FOLDER/strips.txt is to be put behind its marks.txt. NUMBER: that picture
+// goes to FOLDER/picture.ppm.
+int ReadAgain(const std::string& folder, uint32_t number) {
+	App        app;
+	Kept       kept(folder + "/pictures.bin", false);
+	std::FILE* to = std::fopen((folder + "/strips.txt").c_str(), "wb");
+	CHECK(to != nullptr);
+	KytyLink::MarksFile marks(to);
+	ReadKept(app, kept, marks, folder + "/picture.ppm", number);
+	return std::fclose(to);
 }
 
 } // namespace
@@ -2189,6 +2219,9 @@ int main(int argc, char** argv) {
 		const int code = Watch(std::atoi(argv[2]), argv[3], argc > 4 ? std::atoi(argv[4]) : 0, wish);
 		std::fflush(stdout);
 		std::_Exit(code);
+	}
+	if (argc > 2 && std::strcmp(argv[1], "read") == 0) {
+		std::_Exit(ReadAgain(argv[2], argc > 3 ? static_cast<uint32_t>(std::atoi(argv[3])) : 0));
 	}
 	const auto config = std::filesystem::temp_directory_path() / ("link-host-tests-" + std::to_string(getpid()));
 	setenv("KYTY_KYTYLINK", "1", 1);

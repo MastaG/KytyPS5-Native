@@ -17,7 +17,7 @@ which are missing, repeated or late, how long each stays, and what a frame gener
   (of the title's flip, as the frame is copied; of a generated picture, when it is put up); a checksum. It is drawn where a picture is put up, over what a generator made there, and once more over Kyty's menu.
 - **Where a missing picture went**: spare (the app shows fewer), left out (the network), no free image, passed over (the coder was behind), replaced, crowded (the title was uneven), or sent and not shown.
 - **The bar under the blocks** is drawn into the title's own frames only, before the generator has them, and moves at a steady rate, 30 blocks a second. Where it is in a generated picture says of which
-  moment that is: half way between its neighbours at phase 0.5. Two bars or a wide one: the generator laid the two frames over each other.
+  moment that is: half way between its neighbours at phase 0.5. Two bars or a wide one: the generator laid the two frames over each other. FSR 3 dynamic does that with it (PPSA38500, 92 % of the pictures).
 - **From the title's flip to the app's screen.** The clocks of two machines are compared by the messages there and back that the connection has anyway. That is right to within half of the
   shortest way there and back (0.1 to 0.3 ms on a cable, some ms on Wi-Fi), and the script says how much it was.
 
@@ -27,7 +27,8 @@ which are missing, repeated or late, how long each stays, and what a frame gener
 - The bar has no motion vectors and no depth: only the optical flow sees it. It shows that the generator moves things to the right moment, not that it does so for what the game says moves,
   and nothing about edges, what comes from behind, or the HUD.
 - "From the flip" begins when Kyty copies the frame. What the title and its GPU work needed before that is not in it, nor is the controller.
-- What a generator leaves out of its work is not tested: FSR 3 takes the HUD from the later frame where a title's picture comes without HUD. Kyty puts the strip into that picture as well, so it counts as a part of the scene.
+- What a generator leaves out of its work is not tested. FSR 3 and MAKO FG take the HUD from the later frame where a title's picture comes without HUD; Kyty puts the strip into that picture as well,
+  so that it counts as a part of the scene. A phase of 1.0 for every picture means that this did not happen.
 - The strip covers 30 % of the width and 5.6 % of the height, and a generator sees it: do not judge the picture near it. No strip in a headset, in pictures under 480 pixels wide, or in a build without KytyLink.
 
 **Size of the blocks**: 1/160 of the picture's width, 8 pixels at 1280x720. Tried on the BC-250 with noise of 3840x2160 made smaller and coded by PyroWave, 6 pictures of each kind, SDR and HDR (`mark_sizes` of

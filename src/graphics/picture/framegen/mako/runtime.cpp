@@ -125,6 +125,7 @@ private:
 
 	uint64_t m_last_tick = 0;
 	uint64_t m_generated = 0, m_without_guides = 0, m_retimed = 0;
+	vk::Rect2D m_marked; // the last frame's
 	uint64_t m_hudless = 0, m_not_hudless = 0, m_stale_hud = 0; // real frames of a title with a picture without HUD
 };
 
@@ -207,6 +208,7 @@ bool Runtime::Schedule() {
 // `given`: the guides of the dynamic cadence, taken before (null: none); at 2x they are taken here.
 bool Runtime::Input(vk::CommandBuffer command, const FrameRef& real, bool dynamic, const GuideFrame* given) {
 	m_can_retime = false;
+	m_marked     = real.marked;
 	m_guides.NextFrame(m_last_tick);
 	if (!Ready() || !Takes(real) || !EnsureTargets(real)) {
 		if (given != nullptr) m_guides.Drop(*given);
@@ -384,6 +386,14 @@ bool Runtime::TakeHudless(vk::CommandBuffer command, const Passes::Sets& sets, c
 		uint32_t   packed10;
 	} constants {Screen(), static_cast<uint32_t>(f.hudless.offset / 4), f.hudless.pitch, Hdr() ? 1u : 0u};
 	m_passes.Record(command, sets, Pass::Hudless, {Passes::Whole(m_guides.Buffer()), Passes::Storage(m_images.View(image))}, constants, ScreenGroups());
+	if (m_marked.extent.width != 0) { // (else HUD, and put back out of the newest frame)
+		vk::ImageCopy marked = whole;
+		marked.srcOffset = marked.dstOffset = vk::Offset3D {m_marked.offset.x, m_marked.offset.y, 0};
+		marked.extent                       = vk::Extent3D {m_marked.extent.width, m_marked.extent.height, 1};
+		PassBarrier(command);
+		command.copyImage(m_images.Image(2), vk::ImageLayout::eGeneral, m_images.Image(image), vk::ImageLayout::eGeneral, marked);
+		PassBarrier(command);
+	}
 	m_hudless++;
 	return true;
 }
