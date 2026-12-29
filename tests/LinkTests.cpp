@@ -1594,10 +1594,10 @@ constexpr SideBySide::Case<void (*)()> CASES[] = {
 
 int main(int argc, char** argv) {
 	int         code = 0;
-	const auto* mine = SideBySide::Mine(argc, argv, CASES, 16, code);
+	const auto* mine = argc < 2 ? nullptr : SideBySide::Mine(argv[1], std::span(CASES), code);
 	if (mine != nullptr) {
 		mine->run();
-	} else if (code == 0) {
+	} else if (argc < 2 && (code = SideBySide::All(std::span(CASES), 16)) == 0) {
 		std::printf("LinkTests: ok\n");
 	}
 	return code;

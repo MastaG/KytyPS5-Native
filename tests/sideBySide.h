@@ -10,9 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <iterator>
-#include <optional>
-#include <string>
+#include <span>
 #include <sys/prctl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -32,18 +30,18 @@ inline double Seconds() {
 
 // All cases by this program once more for each, `most` at a time. What the program ends with: 0, or as the first one that failed.
 template <typename Run, size_t N>
-int All(const Case<Run> (&cases)[N], size_t most) {
+int All(std::span<const Case<Run>, N> cases, size_t most) {
 	struct One {
 		pid_t      process = 0;
 		std::FILE* said    = nullptr;
 		double     from    = 0;
 	};
-	One    ones[N];
+	std::vector<One> ones(cases.size());
 	size_t next = 0, over = 0, ok = 0;
 	int    code = 0;
 	std::fflush(stdout);
-	while (over < N) {
-		for (; next < N && next - over < most; next++) {
+	while (over < cases.size()) {
+		for (; next < cases.size() && next - over < most; next++) {
 			auto& one   = ones[next];
 			one.said    = std::tmpfile();
 			one.from    = Seconds();
@@ -62,8 +60,8 @@ int All(const Case<Run> (&cases)[N], size_t most) {
 		}
 		int        status = 0;
 		const auto gone   = waitpid(-1, &status, 0);
-		const auto it     = std::find_if(ones, ones + next, [&](const One& one) { return one.process == gone; });
-		if (gone <= 0 || it == ones + next) {
+		const auto it     = std::find_if(ones.begin(), ones.begin() + static_cast<ptrdiff_t>(next), [&](const One& one) { return one.process == gone; });
+		if (gone <= 0 || it == ones.begin() + static_cast<ptrdiff_t>(next)) {
 			continue;
 		}
 		over++;
@@ -74,32 +72,28 @@ int All(const Case<Run> (&cases)[N], size_t most) {
 			(void)std::fwrite(some, 1, got, stdout);
 		}
 		std::fclose(it->said);
-		std::printf("%s %s, %.1f s\n", its == 0 ? "ok  " : "FAIL", cases[it - ones].name, Seconds() - it->from);
+		std::printf("%s %s, %.1f s\n", its == 0 ? "ok  " : "FAIL", cases[static_cast<size_t>(it - ones.begin())].name, Seconds() - it->from);
 		std::fflush(stdout);
 		ok += its == 0 ? 1 : 0;
 		code = code != 0 ? code : its;
 	}
-	std::printf("%zu of %zu cases ok\n", ok, N);
+	std::printf("%zu of %zu cases ok\n", ok, cases.size());
 	return code;
 }
 
-// The one that this process is for. Null: it is done, and `code` is what the program ends with.
+// The one that this process is for, by the program's first word. Null: there is none, and `code` is what the program ends with.
 template <typename Run, size_t N>
-const Case<Run>* Mine(int argc, char** argv, const Case<Run> (&cases)[N], size_t most, int& code) {
-	if (argc < 2) {
-		code = All(cases, most);
-		return nullptr;
-	}
-	const bool list = std::strcmp(argv[1], "list") == 0;
+const Case<Run>* Mine(const char* word, std::span<const Case<Run>, N> cases, int& code) {
+	const bool list = std::strcmp(word, "list") == 0;
 	for (const auto& one: cases) {
 		if (list) {
 			std::printf("%s\n", one.name);
-		} else if (std::strcmp(argv[1], one.name) == 0) {
+		} else if (std::strcmp(word, one.name) == 0) {
 			return &one;
 		}
 	}
 	if (!list) {
-		std::printf("%s: there is no such case\n", argv[1]);
+		std::printf("%s: there is no such case\n", word);
 	}
 	code = list ? 0 : 2;
 	return nullptr;
