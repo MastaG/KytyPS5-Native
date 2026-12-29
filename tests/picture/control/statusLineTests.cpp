@@ -41,6 +41,11 @@ PICTURE_TEST(StatusLineSaysTheHeightThatIsMade) {
 	s.output   = 0;
 	plan       = Resolve(c, s, {}, {});
 	CHECK(now({.screen_1080 = true}) == 1080 && now({.made = 1440}) == 2160); // (Kyty's last picture is no longer shown)
+	// A size that is kept for one of Kyty's upscalers (I109): the picture is the game's, whatever it writes.
+	c.output_h = 1440;
+	s.output   = 1080;
+	plan       = Resolve(c, s, {}, {});
+	CHECK(now({}) == 1440 && now({.unused = true}) == 1440 && PictureLine(plan, c, s).ends_with("\xe2\x86\x92 1440p"));
 }
 
 PICTURE_TEST(StatusLineMemoryOfNothing) {

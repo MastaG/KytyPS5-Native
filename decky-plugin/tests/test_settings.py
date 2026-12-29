@@ -1951,6 +1951,13 @@ class ImagePipelineTest(unittest.TestCase):
             # Output 4K is a 2160 line (over a title default's output, G41); "default" removes the line
             self.assertTrue(run(p.set_image_option(tid, "KYTY_UPSCALE_OUTPUT", ""))["ok"])
             self.assertEqual(main._keys_read(os.path.join(main.MENU_DIR, tid)).get("KYTY_UPSCALE_OUTPUT"), "2160")
+            # Another upscaler and back leaves the size as it was chosen, and the page has it all the while (I109)
+            self.assertTrue(run(p.set_image_option(tid, "KYTY_UPSCALE_OUTPUT", "1440"))["ok"])
+            for up in ("game", "hlx_dlss_e"):
+                self.assertTrue(run(p.set_image_option(tid, "KYTY_UPSCALER", up))["ok"])
+                values = run(p.get_image_plan(tid))["values"]
+                self.assertEqual((values["KYTY_UPSCALER"], values["KYTY_UPSCALE_OUTPUT"]), (up, "1440"))
+            self.assertTrue(run(p.set_image_option(tid, "KYTY_UPSCALER", "default"))["ok"])
             self.assertTrue(run(p.set_image_option(tid, "KYTY_UPSCALE_OUTPUT", "default"))["ok"])
             self.assertIsNone(main._keys_read(os.path.join(main.MENU_DIR, tid)).get("KYTY_UPSCALE_OUTPUT"))
         finally:

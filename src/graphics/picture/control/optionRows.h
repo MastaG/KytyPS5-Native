@@ -61,5 +61,7 @@ const char* WhenKey(When w); // as in the plan file
 //   memory_instead:<row>=<value>   what runs now does not run either until then
 // The hint for a code ("Works only with Upscaler: Game's own"); an unknown code is returned as it is.
 std::string ReasonText(const std::string& code);
+// Whether the reason is another choice of the player's (needs, not_with, a size below the render size): the option comes back with a change there.
+bool        OfAnotherChoice(const std::string& code);
 
 } // namespace Picture::Control

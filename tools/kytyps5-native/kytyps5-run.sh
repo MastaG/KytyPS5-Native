@@ -818,11 +818,40 @@ def pssr_route():
     print('kytyps5-run: %s cannot be read: no PSSR route' % path, file=sys.stderr)
     return None
 _route = pssr_route()
-if _route is not None and (E.get('KYTY_IMAGE_SOURCE') == 'pssr' or (_route and kyty_upscaler(E.get('KYTY_UPSCALER', '')))):
+defaults = None
+for d in (os.path.join(here, 'title-defaults'), '/usr/share/kytyps5-native/title-defaults'):
+    path = os.path.join(d, title + '.json')
+    defaults = load(path)
+    if defaults is None and os.path.exists(path):
+        print('kytyps5-run: %s is not readable JSON: this title runs without its defaults' % path, file=sys.stderr)
+    if defaults is not None: break
+if defaults is None: defaults = {}  # (a title with a profile or a PSSR route and no file: the helper is set up for it below too)
+# A choice that another one of the player's is in the way of stays in the menu file and does nothing at this start (I109): the
+# Home menu greys it with the reason, so nothing is told here, and it is back once the other choice allows it.
+# - PSSR beside the game's own upscaler: the route feeds Kyty's upscalers only.
+# - MAKO FG's own program beside the dynamic cadence, or on the route where Kyty's runtime can take its place (a profile gives it
+#   depth and motion): Kyty's runtime. Without a profile (_route is True) the program goes with the game's own upscaler only: MAKO FG is off.
+# - An output below 4K that only the game's own upscaler takes: at KYTY_VIDEO_OUT_RESOLUTION below.
+# Lines of the menu file only: one from the env file is not kept anywhere the player sees it, so what runs instead is told as before.
+def start_of(key, default): return E.get(key) or (defaults.get(default) if isinstance(defaults, dict) else '') or ''
+on_kytys = kyty_upscaler(start_of('KYTY_UPSCALER', 'upscaler'))
+on_route = _route is not None and on_kytys and (_route or E.get('KYTY_IMAGE_SOURCE') == 'pssr')
+def unused(name, runs, why):
+    print('kytyps5-run: %s=%s is kept and not used: %s' % (name, E.get(name), why), file=sys.stderr)
+    if runs is not None: export(name, runs, force=True)
+if on_route:
     export('KYTY_PSSR_BASE', '1')
+elif E.get('KYTY_IMAGE_SOURCE') == 'pssr' and _route is not None:
+    unused('KYTY_IMAGE_SOURCE', None, "it goes with Kyty's upscalers")
 elif E.get('KYTY_IMAGE_SOURCE') == 'pssr':
     fallback('source', 'PSSR (as on PS5 Pro)', 'Standard', "it isn't available for this version of the game",
              'no PSSR route for %s %s' % (title, version or '?'))
+if E.get('KYTY_MAKO_FG_VARIANT') == 'program':
+    fg = start_of('KYTY_FRAMEGEN', 'framegen')
+    if fg == 'mako' and on_route and _route:
+        if 'KYTY_FRAMEGEN' in menu_set: unused('KYTY_FRAMEGEN', 'off', "MAKO FG's own program goes with the game's own upscaler here")
+    elif 'KYTY_MAKO_FG_VARIANT' in menu_set and (fg == 'mako_dynamic' or (fg == 'mako' and on_route)):
+        unused('KYTY_MAKO_FG_VARIANT', 'flow', 'the program has no dynamic cadence' if fg == 'mako_dynamic' else 'the program does not go with PSSR')
 _exe = []
 def executable():  # the game's eboot.bin (read once, only when needed)
     if not _exe:
@@ -1128,14 +1157,6 @@ if stock_kernel:
           '(KYTY_NATIVE_GPU_VA_DEFER=0, KYTY_NATIVE_GPU_CHUNK=off; the env file overrides them)', file=sys.stderr)
     for k, v in (('KYTY_NATIVE_GPU_VA_DEFER', '0'), ('KYTY_NATIVE_GPU_CHUNK', 'off')): export(k, v)
 
-defaults = None
-for d in (os.path.join(here, 'title-defaults'), '/usr/share/kytyps5-native/title-defaults'):
-    path = os.path.join(d, title + '.json')
-    defaults = load(path)
-    if defaults is None and os.path.exists(path):
-        print('kytyps5-run: %s is not readable JSON: this title runs without its defaults' % path, file=sys.stderr)
-    if defaults is not None: break
-if defaults is None: defaults = {}  # (a title with a profile or a PSSR route and no file: the helper is set up for it below too)
 if isinstance(defaults, dict):
     for k, v in (defaults.get('env') or {}).items(): export(k, v)
     # env_16cpu: only on a host with 16 or more CPUs for Kyty (an 8-core BC-250). A layout that keeps CPUs for Kyty's own
@@ -1385,8 +1406,11 @@ elif out_h == '1080' and '1080' in out_game and not hlx_run:
         export('KYTY_VIDEO_OUT_RESOLUTION', '1080', force=True)
         print('kytyps5-run: output 1080p (the player\'s, the game\'s own upscaler)', file=sys.stderr)
 elif out_h == '1080' and out_h not in out_kyty:  # (else it is Kyty's upscaler's, or waits for one)
-    fallback('output', '1080p', '4K', "it works only with Upscaler: Game's own" if '1080' in out_game else 'it is not available for this game')
-    export('KYTY_UPSCALE_OUTPUT', '', force=True)
+    if '1080' in out_game and 'KYTY_UPSCALE_OUTPUT' in menu_set:
+        unused('KYTY_UPSCALE_OUTPUT', '', "it goes with the game's own upscaler")
+    else:
+        fallback('output', '1080p', '4K', "it works only with Upscaler: Game's own" if '1080' in out_game else 'it is not available for this game')
+        export('KYTY_UPSCALE_OUTPUT', '', force=True)
 # E1: HDR asked for and not given (the shell part above)
 if E.get('HDR_FB'): fallback('hdr', 'HDR', 'SDR', E['HDR_FB'], E.get('HDR_FB_DETAIL', ''))
 export('KYTY_FALLBACKS', ';'.join(FALLBACKS), force=True)  # (also empty: no stale list from the caller's environment)

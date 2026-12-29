@@ -3,6 +3,7 @@
 // chosen, or the reason why not (the codes: optionRows.h).
 //
 // A row whose options make no sense in a state is hidden. An option that another row blocks stays, greyed, and its reason names that row.
+// One that is off for nothing but other choices (OptionState::unusable is empty) is kept in the menu file and does nothing until they allow it.
 // An option that can be chosen may carry a note, a code from the same list ("untested": the upscaler profile was not checked on this title ID).
 //
 // It decides what the Home menu and Decky's game page offer, not what runs: the engine applies rules of its own (nativeUpscaler.cpp,
@@ -146,6 +147,7 @@ struct OptionState {
 	std::string note;      // a code on an option that is ok: shown with it, does not grey it
 	int         mib  = -1; // what Kyty adds in all with this option (MiB); -1: nothing of its own, or a part is not measured
 	When        when = When::Live;
+	std::string unusable;  // why no other choice of the player's brings it back (a code), whatever `reason` says; empty: one does, or it is ok
 };
 struct Value { // a step of a row whose options are the title's (render_value, lowest): the caller fills them in
 	std::string value, label;
