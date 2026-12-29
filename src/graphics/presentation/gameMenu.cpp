@@ -5231,6 +5231,7 @@ void FallbackNoticeTick() {
 			tell(key);
 			if (f.row == "hdr" && f.source == "kyty") NotifySystemMessage("HDR changed", IP::FallbackText(f)); // (the start's: the run script said it)
 			if (f.row == "framegen_hud") NotifySystemMessage("Frame generation", IP::FallbackText(f));
+			if (f.row == "present_queue" && f.why == IP::kNoRoomBeside) NotifySystemMessage("Frame pacing", IP::FallbackText(f));
 			continue;
 		}
 		still.emplace_back(key, since);

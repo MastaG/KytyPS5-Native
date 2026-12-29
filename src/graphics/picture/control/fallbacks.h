@@ -11,7 +11,7 @@
 namespace Picture::Control {
 
 struct Fallback {
-	std::string row;            // the catalog's row key ("upscaler", "render", ...), a part of one ("framegen_pause"), or "hdr", "present_mode", "framegen_hud"
+	std::string row;            // the catalog's row key ("upscaler", "render", ...), a part of one ("framegen_pause"), or "hdr", "present_mode", "framegen_hud", "present_queue"
 	std::string asked, running; // as the player reads them ("HLX FSR 4.1.2 Full", "Game's own"); `asked` empty: `running` says all of it, as a sentence
 	std::string why;            // as text for the player, without a final full stop
 	std::string source;         // "start" (found by the run script) or "kyty" (reported while running)
@@ -20,6 +20,8 @@ struct Fallback {
 constexpr size_t kMaxFallbacks = 16;
 // `running` of a frame generation with nothing to do: the game's own frames fill the display. Nothing is wrong, unlike "paused".
 inline constexpr const char* kFrameGenIdle = "idle";
+// `why` of the row "present_queue" when Kyty's own GPU queue had to be left while the title runs (the player has just seen it stutter: there is a notice).
+inline constexpr const char* kNoRoomBeside = "the game leaves no room beside its own work";
 
 // The run script's KYTY_FALLBACKS: entries "row|asked|running|why" separated by ';' (it keeps '|' and ';' out of the fields).
 // Malformed entries are skipped; at most kMaxFallbacks; source "start".

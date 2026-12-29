@@ -60,6 +60,9 @@ struct WindowContext {
 	Common::Mutex mutex;
 };
 
+// The word in the status line and the plan file when pictures do not go to the presenter's own queue (KYTY_PRESENT_QUEUE), or do again.
+void SayOwnQueue(bool runs, const char* why);
+
 } // namespace Libs::Graphics
 
 #endif // EMULATOR_SRC_GRAPHICS_PRESENTATION_WINDOW_WINDOWINTERNAL_H_

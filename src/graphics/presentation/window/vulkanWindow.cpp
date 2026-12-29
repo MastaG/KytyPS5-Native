@@ -142,10 +142,10 @@ static uint32_t VulkanFindQueueFamily(vk::PhysicalDevice device, vk::SurfaceKHR 
 	return static_cast<uint32_t>(-1);
 }
 
-// KYTY_PRESENT_QUEUE=1 (read once at the start; off): the presenter has a compute queue of its own, if the device has one that can present.
+// KYTY_PRESENT_QUEUE (read once at the start; on, 0: off): the presenter has a compute queue of its own, if the device has one that can present.
 static bool PresentQueueAsked() {
 	const char* v = std::getenv("KYTY_PRESENT_QUEUE");
-	return v != nullptr && v[0] == '1' && v[1] == '\0';
+	return v == nullptr || !(v[0] == '0' && v[1] == '\0');
 }
 
 static uint32_t FindPresentQueueFamily(vk::PhysicalDevice device, vk::SurfaceKHR surface) {
@@ -799,6 +799,7 @@ void WindowContext::CreateVulkan() {
 		if (FlipQueueToo(graphic_ctx)) graphic_ctx.device.getQueue(graphic_ctx.present_queue_family, 1, &graphic_ctx.flip_queue);
 	}
 	if (PresentQueueAsked()) {
+		if (graphic_ctx.present_queue == nullptr) SayOwnQueue(false, "the graphics driver has no other queue that can show pictures");
 		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %s\n", graphic_ctx.present_queue != nullptr
 		             ? "pictures for the display go to a compute queue of their own; what needs draws makes a detour over the graphics queue"
 		             : "asked for, not there: the device has no compute queue that can present; everything stays on the graphics queue");

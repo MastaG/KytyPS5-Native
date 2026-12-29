@@ -21,6 +21,7 @@
 #include "graphics/guest_gpu/tile.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/presentation/window/copyRoute.h"
+#include "graphics/presentation/window/ownQueueWatch.h"
 #include "graphics/presentation/window/presenterFrames.h"
 #include "graphics/host_gpu/renderer/cache/streamBuffer.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
@@ -43,6 +44,7 @@
 #include "libs/hmd2Picture.h"
 #include "loader/symbolDatabase.h"
 
+#include <map>
 #include <vulkan/vulkan_format_traits.hpp>
 
 #include <algorithm>
@@ -868,6 +870,51 @@ public:
     return s_submit(s_real_queue, count, info, fence);
   }
 
+  // When the presenter leaves its own queue, and when it comes back. Pictures 30 ms apart, each done `takes` after it was sent.
+  static void CheckOwnQueueWatch() {
+    constexpr const char *name = "OwnQueueWatch";
+    using Change = OwnQueueWatch::Change;
+    double now = 0;
+    uint64_t tick = 0;
+    std::map<uint64_t, double> done;
+    int left = 0, back = 0;
+    const auto run = [&](OwnQueueWatch &watch, double seconds, double takes) {
+      for (const double end = now + seconds; now < end; now += 0.03) {
+        const auto change = watch.Look(now, [&](uint64_t t) { return done[t] <= now; });
+        left += change == Change::Leaves ? 1 : 0;
+        back += change == Change::Returns ? 1 : 0;
+        if (!watch.Away()) {
+          done[++tick] = now + takes;
+          watch.Sent(tick, now);
+        }
+      }
+    };
+    OwnQueueWatch watch(0.1);
+    run(watch, 60, 0.09);
+    Require(name, "in time", left == 0, "the own queue was left without a reason");
+    now += 5; // a title that loads shows nothing
+    run(watch, 0.03, 0.01);
+    for (int i = 0; i < 20; i++) { // one late picture now and then
+      run(watch, 0.03, 0.2);
+      now += 0.3;
+      run(watch, 1, 0.01);
+    }
+    Require(name, "single late ones", left == 0, "a pause or a single late picture made it leave the own queue");
+    run(watch, 3, 0.38);
+    Require(name, "starved", left == 1 && back == 0 && watch.Away(), "a queue that starves is not left");
+    run(watch, 50, 0.38);
+    Require(name, "stays", left == 1 && back == 0, "it came back at once");
+    run(watch, 20, 0.01);
+    Require(name, "returns", left == 1 && back == 1 && !watch.Away(), "it did not come back");
+    run(watch, 2000, 0.38);
+    Require(name, "no to and fro", left == 3 && back == 2 && watch.Away(), "it does not settle");
+    OwnQueueWatch at_once(0); // KYTY_PRESENT_QUEUE_LATE_MS=0
+    left = 0;
+    run(at_once, 1, 0.05);
+    Require(name, "for a test", left == 1, "it cannot be made to leave");
+    std::printf("[host]    %-32s ok\n", name);
+  }
+
   void CheckSchedulerQueues() {
     constexpr const char *name = "SchedulerQueues";
     EnsureRuntimeContext();
@@ -969,6 +1016,17 @@ public:
       frame.WhenMade(presenter);
       (void)presenter.Submit();
       Require(name, "done", s_sent.size() == 1 && s_sent[0].waits.empty(), "a copy that is done is waited for");
+
+      // The own queue starves: everything makes the detour, also what never asked for the graphics queue; and back.
+      s_sent.clear();
+      presenter.AllOverGraphics(true);
+      presenter.BeginCommand();
+      (void)presenter.Submit();
+      presenter.AllOverGraphics(false);
+      presenter.BeginCommand();
+      (void)presenter.Submit();
+      Require(name, "all over graphics", s_sent.size() == 3 && s_sent[0].queue == graphics && s_sent[0].commands && !s_sent[1].commands && s_sent[2].queue == shows && s_sent[2].commands,
+              "the way over the graphics queue is not taken for all, or not left again");
       presenter.Shutdown();
       maker.Shutdown();
       m_device.destroySemaphore(ready, nullptr);
@@ -979,6 +1037,7 @@ public:
     gpu.present_queue_family = static_cast<uint32_t>(-1);
     m_device.destroySemaphore(gate, nullptr);
 
+    CheckOwnQueueWatch();
     CopyRoute route;
     Require(name, "route", !route.OnGraphics(0) && route.OnGraphics(1), "a copy does not follow the presenter to the graphics queue");
     for (uint32_t i = 1; i < CopyRoute::kPictures; i++) Require(name, "route stays", route.OnGraphics(1), "the copy left the graphics queue at once");

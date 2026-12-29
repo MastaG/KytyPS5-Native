@@ -378,7 +378,8 @@ CommandBuffer& CommandScheduler::Current() {
 
 CommandBuffer& CommandScheduler::BeginCommand(bool graphics) {
 	EXIT_IF(!m_command.IsInvalid());
-	m_on_detour        = graphics && m_detour_pool != nullptr;
+	m_on_detour        = (graphics || m_all_over_graphics) && m_detour_pool != nullptr;
+	m_recording_family = m_on_detour ? m_graphics.queue_family : m_family;
 	m_command.m_buffer = (m_on_detour ? *m_detour_pool : m_command_pool).Commit();
 	m_command.Begin();
 	return m_command;
@@ -418,10 +419,6 @@ void CommandScheduler::NeedGraphics() {
 		m_command.m_buffer = nullptr;
 	}
 	BeginCommand(true);
-}
-
-uint32_t CommandScheduler::RecordingFamily() const noexcept {
-	return m_on_detour ? m_graphics.queue_family : m_family;
 }
 
 void CommandScheduler::After(CommandScheduler& other, uint64_t tick) {

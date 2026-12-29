@@ -10,6 +10,7 @@
 #include "gpu_blit_shaders/gpu_blit_fs_triangle_spv.h"
 #include "gpu_blit_shaders/gpu_video_out_overlay_spv.h"
 #include "graphics/presentation/window/copyRoute.h"
+#include "graphics/presentation/window/ownQueueWatch.h"
 #include "graphics/presentation/window/presentPass.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
@@ -295,6 +296,11 @@ struct Presenter::Impl {
 	std::deque<Ahead>     ahead; // oldest first; every frame in it is shown before those in `wanted`
 	std::deque<Wanted>    wanted; // oldest first
 	CopyRoute             copy_route; // the renderer's mutex is held
+	OwnQueueWatch         own_queue {[] {
+		const char* v = std::getenv("KYTY_PRESENT_QUEUE_LATE_MS"); // (for tests; 100: with 0 every picture is late, and the own queue is left at once)
+		return v != nullptr ? std::strtod(v, nullptr) / 1e3 : 0.1;
+	}()};
+	void WatchOwnQueue();
 	std::atomic<uint64_t> presented_overlay_revision {0};
 	std::atomic_bool      overlay_behind {false}; // the last picture had an older panel than the overlay's newest
 	std::atomic<double>   new_frame_time {0};     // Picture::MonoSec, of the last picture of the title's
@@ -435,6 +441,7 @@ void Swapchain::Create() {
 		} else {
 			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: the display's images (format %d) can't be written by a compute pass: every picture is drawn, on the "
 			             "graphics queue\n", static_cast<int>(m_format));
+			SayOwnQueue(false, "the display's pictures can't be written from another queue");
 		}
 	}
 	create_info.preTransform     = transform;
@@ -2524,7 +2531,33 @@ void Presenter::Impl::NotePresented(const Frame* main) {
 	PresentSig::Get().Handed(window.graphic_ctx, present_scheduler, main);
 }
 
+void SayOwnQueue(bool runs, const char* why) {
+	if (runs) {
+		Picture::Control::ClearFallback("present_queue");
+	} else {
+		Picture::Control::ReportFallback("present_queue", "A GPU queue of Kyty's own", "the game's", why);
+	}
+}
+
+void Presenter::Impl::WatchOwnQueue() {
+	if (!present_scheduler.OwnQueue()) return;
+	switch (own_queue.Look(Picture::MonoSec(), [&](uint64_t tick) { return present_scheduler.IsFree(tick); })) {
+		case OwnQueueWatch::Change::None: return;
+		case OwnQueueWatch::Change::Leaves:
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures wait too long on the own queue (the title leaves the compute units no room): they go over the graphics "
+			                     "queue for a while\n");
+			SayOwnQueue(false, Picture::Control::kNoRoomBeside);
+			break;
+		case OwnQueueWatch::Change::Returns:
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures go to the own queue again\n");
+			SayOwnQueue(true, "");
+			break;
+	}
+	present_scheduler.AllOverGraphics(own_queue.Away()); // (the generators' own work too; the copies follow: CopyRoute)
+}
+
 uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what) {
+	WatchOwnQueue();
 	// present_mutex owns the prepared frames and this scheduler. Only queue submission
 	// is shared with rendering, and it has its own queue_mutex.
 	const bool draw_system_overlay = [&] {
@@ -2532,7 +2565,7 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 		return overlay_wanted && swapchain.PrepareSystemOverlay();
 	}();
 	// On the presenter's own queue a picture alone is a compute pass. What is drawn over it or from it takes the way over the graphics queue.
-	bool pass = present_scheduler.OwnQueue() && main != nullptr && swapchain.TakesPass() && layers[1].frame == nullptr && !PostFx::Active() && !Fkat::On() &&
+	bool pass = present_scheduler.OwnQueue() && !own_queue.Away() && main != nullptr && swapchain.TakesPass() && layers[1].frame == nullptr && !PostFx::Active() && !Fkat::On() &&
 	            !Link::TakesScreen();
 	std::optional<OverlayPanel::Shown> shown;
 	if (!draw_system_overlay && panel != nullptr) panel->Forget();
@@ -2579,6 +2612,7 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 	}
 	const uint64_t tick = swapchain.Submit(present_scheduler, again);
 	if (shown) panel->Used(*shown, tick);
+	if (pass) own_queue.Sent(tick, Picture::MonoSec());
 	if (for_headset) {
 		headset->Submitted(present_scheduler.GetMasterSemaphore(), tick);
 	}

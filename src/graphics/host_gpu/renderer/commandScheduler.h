@@ -37,7 +37,9 @@ public:
 	[[nodiscard]] bool     OwnQueue() const noexcept { return m_detour_pool != nullptr; } // not the graphics queue
 	[[nodiscard]] uint32_t QueueFamily() const noexcept { return m_family; }
 	// Of the queue that will run what is being recorded: another one on a detour.
-	[[nodiscard]] uint32_t RecordingFamily() const noexcept;
+	[[nodiscard]] uint32_t RecordingFamily() const noexcept { return m_recording_family; }
+	// Everything makes the detour from the next command buffer on, or what asks for it alone.
+	void AllOverGraphics(bool all) noexcept { m_all_over_graphics = all; }
 	[[nodiscard]] uint64_t Detours() const noexcept { return m_detours.load(std::memory_order_relaxed); } // so far; any thread
 	// The next submission here waits on the GPU for what `other` has submitted, up to `tick`. For two schedulers with one queue its order is enough: nothing happens.
 	void After(CommandScheduler& other, uint64_t tick);
@@ -112,6 +114,8 @@ private:
 	std::unique_ptr<CommandPool> m_detour_pool;           // of the graphics queue; only with a queue of its own
 	vk::Semaphore                m_detour_done = nullptr; // a time line: the tick whose detour is over
 	bool                         m_on_detour   = false;   // what is being recorded goes that way
+	bool                         m_all_over_graphics = false;
+	uint32_t                     m_recording_family  = m_family;
 	uint64_t                     m_last_detour = 0;       // the tick of the last one that did
 	std::atomic<uint64_t>        m_detours {0};
 	vk::Semaphore                m_after       = nullptr; // After: the other's time line, and how far

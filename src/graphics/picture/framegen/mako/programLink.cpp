@@ -13,7 +13,7 @@ namespace Picture::FrameGen::Mako {
 using Protocol::Encoding;
 
 ProgramLink::ProgramLink(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, Errands& errands, ProgramSettings settings)
-    : m_graphics(graphics), m_scheduler(scheduler), m_errands(errands), m_settings(std::move(settings)), m_copy(m_vk, m_device, scheduler.QueueFamily()),
+    : m_graphics(graphics), m_scheduler(scheduler), m_errands(errands), m_settings(std::move(settings)), m_copy(m_vk, m_device),
       m_latency([this](uint64_t value, uint64_t ns) { return Failed() ? Timeline::Wait::Gone : m_timeline.WaitFor(value, ns); }) {}
 
 void ProgramLink::Fail(const std::string& why) {
