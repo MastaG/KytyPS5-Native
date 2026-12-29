@@ -86,7 +86,7 @@ private:
 	}
 	void Copy(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& real, const GuideFrame& guides, bool no_hud);
 	bool Input(vk::CommandBuffer command, const FrameRef& real, const GuideFrame& guides, SubmitInfo* submit);
-	void Ask(const Moment& moment);
+	void Ask(const Order& order);
 	void Output(vk::CommandBuffer command, const FrameRef& output, float t, SubmitInfo* submit);
 	bool LookAtHud(vk::CommandBuffer command, vk::Buffer buffer, const FrameRef& real, const GuideFrame& guides);
 	[[nodiscard]] Hud::Image Shared(Wire::Image image) const { return {static_cast<vk::Image>(m_link->Image(image).image), vk::ImageLayout::eGeneral}; }
@@ -100,7 +100,7 @@ private:
 	Wire::Frame m_frame {};
 	bool        m_fresh     = true; // the next frame begins a history
 	bool        m_linear    = false;
-	bool        m_taken     = true;  // the program was sent the last frame
+	Pair        m_pair; // what the program was asked for since the last frame
 	bool        m_dynamic   = false;
 	bool        m_no_hud    = false; // the last frame came with a picture without HUD
 	uint64_t    m_said = 0, m_done = 0; // the timeline's last values: of a submission here, and of the program, through with what it was asked for
@@ -198,22 +198,22 @@ bool Helix::Input(vk::CommandBuffer command, const FrameRef& real, const GuideFr
 	if (m_done != 0) submit->AddWait(m_link->Timeline(), m_done); // the program is through with the images
 	m_said = std::max(m_said, m_done) + 1;
 	submit->AddSignal(m_link->Timeline(), m_said);
-	m_taken = false;
+	m_pair.Begin();
 	return true;
 }
 
 // After the submission that signals m_said, or before it: the program is told once the GPU is there.
-void Helix::Ask(const Moment& moment) {
-	m_frame.first = std::exchange(m_taken, true) ? 0 : 1;
-	m_frame.count = moment.count;
-	m_frame.index = moment.index;
+void Helix::Ask(const Order& order) {
+	m_frame.before = order.before;
+	m_frame.count  = order.moment.count;
+	m_frame.index  = order.moment.index;
 	m_link->Ask(m_said, m_frame);
 	m_done = m_said + 1;
 }
 
 bool Helix::Schedule() {
 	if (m_dynamic) return !Failed();
-	Ask(kHalfway); // (always: the next frame waits for what follows it)
+	Ask(m_pair.Rest()); // (halfway; always: the next frame waits for what follows it)
 	if (m_frame.reset != 0 || Failed()) return false;
 	m_works();
 	return true;
@@ -238,15 +238,16 @@ bool Helix::RecordInputDynamic(vk::CommandBuffer command, const FrameRef& real, 
 	if (guides == nullptr) return true; // the first of a history, without depth and motion: the history begins with the one after it, which has them
 	if (!Ready()) return Refuse(*guides);
 	m_guides.GiveBackDone();
-	if (!m_taken && !m_fresh) Ask({}); // no picture was asked for before the last frame, and the library has to have it all the same
+	if (const Order rest = m_fresh ? Order {} : m_pair.Rest(); rest != Order {}) Ask(rest); // (into the image of the pictures that are shown: the last one was copied)
 	return Input(command, real, *guides, &m_submit);
 }
 
 bool Helix::RecordOutputAt(vk::CommandBuffer command, const FrameRef& output, float t) {
-	const Moment moment = MomentNear(t);
-	if (m_frame.reset != 0 || moment == Moment {} || Failed()) return false;
-	Ask(moment);
-	Output(command, output, moment.At(), &m_submit);
+	if (m_frame.reset != 0 || Failed()) return false;
+	const Order order = m_pair.For(t);
+	if (order == Order {}) return false;
+	Ask(order);
+	Output(command, output, order.moment.At(), &m_submit);
 	m_said = m_done + 1;
 	m_submit.AddSignal(m_link->Timeline(), m_said); // before that the program makes no other picture in the place of this one
 	m_works();

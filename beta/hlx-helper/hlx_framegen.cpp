@@ -402,9 +402,7 @@ int HlxFrameGen(const char* library_path) {
 			done.gpu_ms += ms;
 			return recorded && ran;
 		};
-		// The library takes a real frame in only with its first picture (wire.h).
-		bool ok = f.first == 0 || f.index == 1 || make(std::max(f.count, 1u), 1);
-		if (ok && f.count != 0) ok = make(f.count, f.index);
+		const bool ok = (f.before == 0 || make(f.before, 1)) && make(f.count, f.index);
 		done.status = ok ? 0 : -1;
 		done.cpu_ms = float(Now() - t0);
 		if (!sized && n % 30 == 2 && n < Wire::kLooksForSize) MadeAt(log, &size[0], &size[1]);
@@ -412,7 +410,7 @@ int HlxFrameGen(const char* library_path) {
 		sized       = size[0] != 0;
 		done.made_w = size[0], done.made_h = size[1];
 		if (n < 4 || n % 600 == 0 || done.status != 0)
-			printf("HLX_FG frame %llu reset=%u no_hud=%u own_hud=%u first=%u picture %u of %u planes %ux%u status=%d gpu=%.3f cpu=%.3f ms\n", (unsigned long long)f.id, f.reset, f.no_hud, f.own_hud, f.first, f.index, f.count, f.gw, f.gh, done.status, done.gpu_ms, done.cpu_ms);
+			printf("HLX_FG frame %llu reset=%u no_hud=%u own_hud=%u before=%u picture %u of %u planes %ux%u status=%d gpu=%.3f cpu=%.3f ms\n", (unsigned long long)f.id, f.reset, f.no_hud, f.own_hud, f.before, f.index, f.count, f.gw, f.gh, done.status, done.gpu_ms, done.cpu_ms);
 		if (!Send(s, &done, sizeof(done), nullptr) || done.status != 0) break;
 	}
 	printf("HLX_FG exit\n");

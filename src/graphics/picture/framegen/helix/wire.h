@@ -1,8 +1,7 @@
 // The messages between Kyty and its helper in the mode for frame generation (beta/hlx-helper/hlx_framegen.cpp, a Windows build, which includes this file).
 //  A SOCK_SEQPACKET socket. Kyty sends an Open; the server answers with an Opened and kImages descriptors (SCM_RIGHTS), in the order of
 // Image. Then a Frame for each picture, once the images it is made of are written, and the server answers with a Done when the picture is.
-// The library takes a real frame in only when it is asked for the first of the pictures before it (seen on 2026-12-29: without that every later picture is made of
-// older frames). So the server makes that one first where Kyty asks for another, and Kyty sends a Frame without a picture for a real frame that had none.
+// Which pictures the library is asked for, and in which order, Kyty decides (moments.h): some of them are for the library alone, and nobody sees them.
 #pragma once
 #include <cstdint>
 
@@ -33,7 +32,7 @@ struct Frame {
 	uint32_t gw, gh, no_hud, own_hud; // of this frame's planes; no_hud: NoHud is this frame's; own_hud: the picture is to have no HUD, Kyty puts it on
 	float    mv_scale[2], jitter[2]; // motion times this is in pixels of its plane
 	float    near_plane, far_plane, fov_y, frame_ms;
-	uint32_t first, count, index, pad; // first: the first Frame of this real frame; the `index`th of `count` pictures (moments.h), or no count: none
+	uint32_t before, count, index, pad; // the first of `before` pictures (0: none), then the `index`th of `count` into the output
 };
 struct Done {
 	uint32_t magic;
