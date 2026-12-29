@@ -1,6 +1,7 @@
 // What KytyLink's end decides without a GPU (graphics/presentation/link): switches, sizes, speed, where it listens, its secret, who is paired and may ask, the headset's
 // controllers, and the menu on its way to an app of the library's own, over this machine's loopback.
 #include "graphics/presentation/link/appPad.h"
+#include "graphics/presentation/link/atService.h"
 #include "graphics/presentation/link/control.h"
 #include "graphics/presentation/link/devices.h"
 #include "graphics/presentation/link/headset.h"
@@ -17,6 +18,7 @@
 #include "session/appSession.h"
 #include "session/calendar.h"
 #include "session/hostSession.h"
+#include "session/linkService.h"
 #include "transport/sleeper.h"
 
 #include <SDL3/SDL.h>
@@ -85,7 +87,9 @@ void Switches() {
 	CHECK(s.on && !s.sound && !s.menu && !s.eyes && !s.pads && !s.hdr && !s.rate && !s.colour && s.port == 50000 && s.folder == "/c/KytyPS5-Native/kytylink.d");
 	CHECK(s.secret.empty() && s.tells_at.empty());
 	s = with({{"KYTY_KYTYLINK_SECRET", "/a/b"}, {"KYTY_KYTYLINK_TELLS_AT", "127.0.0.1:5"}});
-	CHECK(s.secret == "/a/b" && s.tells_at == "127.0.0.1:5");
+	CHECK(s.secret == "/a/b" && s.tells_at == "127.0.0.1:5" && s.service && !s.goes_on);
+	s = with({{"KYTY_KYTYLINK_SERVICE", "0"}, {"KYTY_KYTYLINK_GOES_ON", "1"}});
+	CHECK(!s.service && s.goes_on);
 	for (const char* port: {"80", "70000", "x", "50000x"}) { // none that it could have
 		CHECK(with({{"KYTY_KYTYLINK_PORT", port}}).wrong == std::string("KYTY_KYTYLINK_PORT=") + port + ": no port from 1024 to 65535");
 	}
@@ -1381,12 +1385,124 @@ void Watched() {
 	CHECK(odd && odd->devices.size() == 1 && odd->devices[0].id.empty() && odd->devices[0].name == "A  B " && odd->devices[0].days == -1 && odd->now.may == NewDevices::May::Full && odd->now.unsaved && odd->now.guessed);
 }
 
+// A title and the service: the service's own parts from the library, and a list with nothing in it.
+class NoTitles final: public KytyLink::TitlesHere {
+public:
+	uint64_t             Revision() override { return 1; }
+	bool                 Titles(std::vector<KytyLink::TitleFacts>& titles) override { titles.clear(); return true; }
+	KytyLink::ArtLack    Art(const KytyLink::TitleId&, KytyLink::ArtKind, KytyLink::ArtSize, bool, bool, ArtCopy&) override { return KytyLink::ArtLack::NoArt; }
+	KytyLink::RunAnswer  Start(const KytyLink::TitleId&, KytyLink::PlayOn, KytyLink::LibraryText&) override { return KytyLink::RunAnswer::Failed; }
+	std::optional<Ended> HasEnded(const KytyLink::TitleId&) override { return Ended {}; }
+	void                 EndFromOutside(const KytyLink::TitleId&, int) override {}
+	bool                 MayStart(const KytyLink::PublicKey&) override { return true; }
+	void                 Log(const char*) override {}
+};
+
+void ATitleAtTheService() {
+	using State = AtService::State;
+	using May   = NewDevices::May;
+	const auto  settings = Alone("service");
+	std::string why;
+	std::atomic<int>                   settled {0}, left {0};
+	std::atomic<State>                 as {State::Off};
+	std::atomic<bool>                  refuses {true};
+	std::atomic<KytyLink::RunStep>     step {KytyLink::RunStep::Loading};
+	KytyLink::Attach                   here;
+	std::strcpy(here.title.data(), "MADE00001");
+	const auto calls = [&]() -> AtService::Calls {
+		return {.settle = [&](State state) { settled++; as = state; return !refuses.exchange(false); },
+		        .now    = [&] { return KytyLink::TitleNow {.step = step, .takes_app = true}; },
+		        .leave  = [&] { left++; }};
+	};
+	{ // no service: nothing of it is there but the library's thread
+		AtService at(settings, here, calls());
+		at.Begin();
+		std::this_thread::sleep_for(std::chrono::milliseconds(300));
+		CHECK(at.Now() == State::Alone && settled == 0 && at.List().empty());
+	}
+	auto off    = settings;
+	off.service = false;
+
+	Pairing                  devices(settings, Pairing::For::Service);
+	NoTitles                 titles;
+	KytyLink::LinkService    service;
+	KytyLink::Error          error;
+	KytyLink::DeviceKey      own;
+	KytyLink::AppPairing     asks("Test app");
+	const auto               begin = [&] {
+		KytyLink::ServiceSettings s {.titles = &titles, .socket = std::filesystem::path(settings.folder) / "title"};
+		CHECK(service.Begin(s, error));
+	};
+	CHECK(own.Make(error) && devices.Begin("Kyty", why));
+	begin();
+	const uint16_t port = [] { // a free one
+		KytyLink::HostSession   some;
+		KytyLink::SessionSecret secret;
+		KytyLink::Error         none;
+		CHECK(secret.Set(std::array<uint8_t, KytyLink::KEY_BYTES> {1}, none));
+		KytyLink::HostSettings s {.secret = secret};
+		s.doors[0] = KytyLink::Address::Loopback(KytyLink::Family::V4, 0);
+		CHECK(some.Begin(s, {.width = 640, .height = 360}, none));
+		return some.Door(0).port;
+	}();
+	const auto door = KytyLink::Address::Loopback(KytyLink::Family::V4, port);
+	CHECK(service.Listen({door, {}}, &devices.Library(), error));
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	asks.Ask(door, own); // nobody is there to show a code
+	CHECK(Within(3000, [&] { return asks.Status().problem == KytyLink::Problem::NotStarted; }) && devices.New().may == May::Allowed);
+	{
+		AtService none(off, here, calls());
+		none.Begin();
+		CHECK(none.Now() == State::Alone);
+	}
+
+	g_messages.clear();
+	AtService at(settings, here, calls());
+	at.Begin();
+	CHECK(at.Now() == State::Attached && at.HasDoor()); // (with its first look)
+	CHECK(Within(6000, [&] { return settled == 2; }) && as == State::Attached); // (asked again, because it could not at first)
+	CHECK(Within(3000, [&] { return at.New().may == May::Allowed; }) && at.List().empty());
+	CHECK(Within(3000, [&] { return service.Status().now.step == KytyLink::RunStep::Loading && service.Status().now.takes_app; }));
+	step = KytyLink::RunStep::Running;
+	CHECK(Within(3000, [&] { return service.Status().now.step == KytyLink::RunStep::Running; }));
+
+	// The code is on this title's screen, and goes when it is turned away or typed.
+	std::this_thread::sleep_for(std::chrono::milliseconds(250));
+	asks.Ask(door, own);
+	CHECK(Within(3000, [&] { return asks.Status().code_shown && !at.New().code.empty() && at.New().device == "Test app"; }) && g_code_shown && at.New().code == devices.New().code);
+	asks.Send(at.New().code);
+	CHECK(Within(3000, [&] { return asks.Status().paired && at.List().size() == 1 && at.New().code.empty(); }) && !g_code_shown);
+	const auto id = at.List()[0].id;
+	CHECK(at.MayStart(id) && devices.LetStart(id, false, why) && Within(2000, [&] { return !at.MayStart(id) && !at.List()[0].may_start; }) && !at.MayStart("x"));
+	at.LetAskSoon(false);
+	CHECK(Within(2000, [&] { return at.New().may == May::Blocked && devices.New().may == May::Blocked; }));
+	((KytyLink::PairingScreen&)devices).Shut();
+	CHECK(Within(2000, [&] { return at.New().guessed; }) && Within(1000, [] { return Messages() == "New devices|Blocked\n"; })); // on this title's screen
+	at.LetAskSoon(true);
+	CHECK(Within(2000, [&] { return at.New().may == May::Allowed && !at.New().guessed; }));
+	at.UnpairSoon(id);
+	CHECK(at.List().empty() && Within(2000, [&] { return devices.List().empty(); }));
+
+	// The service is gone for a moment, and back; then it is switched off.
+	service.End(false);
+	CHECK(Within(2000, [&] { return as == State::Waits; }) && at.Now() == State::Waits);
+	begin();
+	CHECK(Within(3000, [&] { return as == State::Attached; }) && !at.HasDoor());
+	CHECK(service.Listen({door, {}}, &devices.Library(), error) && Within(2000, [&] { return at.HasDoor(); }));
+	service.End(true);
+	CHECK(Within(2000, [&] { return as == State::Off; }) && left == 0);
+	at.End({.why = KytyLink::RunEnd::Quit});
+	devices.End();
+	std::filesystem::remove_all(std::filesystem::path(settings.folder).parent_path());
+}
+
 } // namespace
 
 int main() {
 	WhoMayStart();
 	TooManyWrong();
 	Watched();
+	ATitleAtTheService();
 	PadKinds();
 	Pieces();
 	Mixed();

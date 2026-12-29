@@ -11,7 +11,7 @@
 
 // How the Decky plugin works the running Kyty's list of devices: a socket in KytyLink's folder, which only this user and root can reach. A connection is one question
 // and one answer, each one packet of text (SOCK_SEQPACKET). While no Kyty holds the folder's lock (pairing.h) the plugin takes it and changes the file itself. It is
-// KytyLink's service that has the lock when there is one (link_service/service.h).
+// KytyLink's service that has the lock when there is one (link_service/service.h), and a title asks it in the same way (atService.h).
 //
 //   list, new allowed, new blocked, turn-away, unpair <id>, starts <id> allowed, starts <id> blocked, watch
 //

@@ -1,6 +1,7 @@
 #ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HOST_H_
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HOST_H_
 
+#include "graphics/presentation/link/atService.h"
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/pads.h"
 #include "graphics/presentation/link/pairing.h"
@@ -22,9 +23,11 @@
 
 namespace Libs::Link {
 
-// The emulator's end of KytyLink, from the start of the title to its end. While nobody is there it has no memory of the GPU's and three threads that sleep: the
-// session's listens and says when an app has come, the announcer's answers apps that look for this machine, and that of the devices waits for the plugin (Pairing)
-// and for another address of this machine. Then one more serves that app (Work) until it is gone, or listens at the new address.
+// The emulator's end of KytyLink, from the start of the title to its end. While nobody is there it has no memory of the GPU's and four threads that sleep: the
+// session's listens and says when an app has come, the announcer's answers apps that look for this machine, that of the devices waits for the plugin (Pairing)
+// and for another address of this machine, and one looks for the service. Then one more serves that app (Work) until it is gone, or listens at the new address.
+//
+// With the service (AtService) the doors, the announcer and the devices are that one's, and here is none of them. It may come and go while an app is there, which notices nothing of it.
 class Host {
 public:
 	Host(Graphics::GraphicContext& graphics, Settings settings);
@@ -40,11 +43,11 @@ public:
 	[[nodiscard]] PictureSource&                      Pictures() { return m_pictures; }
 	[[nodiscard]] std::shared_ptr<Vr::HeadsetOverlay> Overlay();
 
-	[[nodiscard]] std::vector<LinkedDevice>           Linked() const { return m_pairing.List(); }
-	void                                              Unpair(const std::string& id) { m_pairing.UnpairSoon(id); }
+	[[nodiscard]] std::vector<LinkedDevice>           Linked() const;
+	void                                              Unpair(const std::string& id);
 	[[nodiscard]] NewDevices                          New() const;
-	void                                              LetAsk(bool on) { m_pairing.LetAskSoon(on); }
-	void                                              TurnAway() { m_pairing.TurnAway(); }
+	void                                              LetAsk(bool on);
+	void                                              TurnAway();
 	[[nodiscard]] KytyLink::Address                   Door(size_t i) const { return m_session.Door(i); } // (a test)
 
 private:
@@ -69,7 +72,12 @@ private:
 		std::string menu, log;
 		bool        lasts = false; // as long as the title runs, so it is not tried again
 	};
-	bool Listen(Lack& lack);
+	bool Listen(Lack& lack);         // with m_door_mutex. At the service that is without doors
+	bool Settle();                   // AtService's thread: the service has come or is gone. False: it does not listen yet
+	[[nodiscard]] bool IsAtService() const { return m_at.Now() != AtService::State::Alone; }
+	[[nodiscard]] std::shared_ptr<Pairing> Own() const; // null: the service has the devices
+	void DropPairing();              // with m_door_mutex, and the session does not use it any more
+	[[nodiscard]] KytyLink::TitleNow GoesOn();
 	void ListenAnew();               // m_worker: when that did not work, or its addresses are gone
 	void SayWhere(const char* name); // for apps that look for it
 	void HomeNews();                 // the devices' thread: a card or an address of this machine has come, gone or changed
@@ -82,8 +90,12 @@ private:
 
 	Graphics::GraphicContext& m_graphics;
 	const Settings            m_settings;
-	Pairing                   m_pairing; // longer than the session
+	AtService                 m_at;      // this and m_pairing longer than the session
+	mutable std::mutex        m_pairing_mutex; // for this
+	std::shared_ptr<Pairing>  m_pairing;
 	KytyLink::HostSession     m_session;
+	std::mutex                m_door_mutex; // before m_mutex: for whoever begins the session, ends it or gives it other doors
+	bool                      m_begun = false; // with m_door_mutex: the session has
 	KytyLink::Announcer       m_announcer;
 	PictureSource             m_pictures;
 	Headsets                  m_headsets {*this};
@@ -99,6 +111,7 @@ private:
 	bool                    m_secret     = false; // one who has it gets in
 	uint32_t                m_connection = 0; // HostStatus::connection
 	std::string             m_app;            // its name
+	std::string             m_by_secret;      // the same when it has come by the secret
 	Lack                    m_lack;
 	const int               m_watch; // WatchHome; -1: none
 

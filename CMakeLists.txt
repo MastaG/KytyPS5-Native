@@ -508,6 +508,7 @@ if(KYTY_KYTYLINK)
 	target_link_libraries(kytylink_test_app PUBLIC kytylink_host PRIVATE sodium)
 	add_executable(link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkTests.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/appPad.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/atService.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/control.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/devices.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/hands.cpp"

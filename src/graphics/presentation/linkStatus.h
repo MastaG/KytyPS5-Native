@@ -41,6 +41,8 @@ struct LinkStatus {
 [[nodiscard]] LinkStatus GetLinkStatus();
 // Goes up when the status changes, for the menu.
 inline std::atomic<uint64_t> g_link_revision {0};
+// The title has shown its first picture (videoOut.cpp).
+inline std::atomic<bool> g_title_draws {false};
 
 // An app's name as the menu can show it: one line, not too long.
 [[nodiscard]] inline std::string LinkAppName(const char* name) {

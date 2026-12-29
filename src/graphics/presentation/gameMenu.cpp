@@ -5347,6 +5347,11 @@ ImFont* GameMenuFont() noexcept {
 	return g_menu_font;
 }
 
+void ExitGame() {
+	MarkUserExit();
+	LeaveGame();
+}
+
 const RunningTitleInfo& RunningTitle() noexcept {
 	static RunningTitleInfo info;
 	if (!info.id.empty()) {
