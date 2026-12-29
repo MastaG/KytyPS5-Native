@@ -211,10 +211,10 @@ void CatalogMatchesJson() {
 	CHECK(Eq(OptionLabel(RowKey::Source, 1), "PSSR (as on PS5 Pro)"));
 	CHECK(Eq(OptionLabel(RowKey::FrameGen, 1), "FSR 3.1.6 FG (2x)") && Eq(OptionLabel(RowKey::FrameGen, 2), "FSR 3.1.6 FG (dynamic 60)") &&
 	      Eq(OptionLabel(RowKey::FrameGen, 3), "HelixSR FG (2x)") &&
-	      Eq(OptionLabel(RowKey::FrameGen, 4), "MAKO FG (2x)"));
+	      Eq(OptionLabel(RowKey::FrameGen, 4), "HelixSR FG (dynamic 60)") && Eq(OptionLabel(RowKey::FrameGen, 5), "MAKO FG (2x)"));
 	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 2), "up to 60 frames") != nullptr);
-	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 4), "MAKO FG by Eugenio Segala") != nullptr);
-	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 4), "https://creativecommons.org/licenses/by-nc/4.0/") != nullptr);
+	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 5), "MAKO FG by Eugenio Segala") != nullptr);
+	CHECK(std::strstr(OptionDescription(RowKey::FrameGen, 5), "https://creativecommons.org/licenses/by-nc/4.0/") != nullptr);
 	CHECK(OptionCount(RowKey::Sharpen) == 12 && Eq(OptionLabel(RowKey::Sharpen, 0), "Game") && Eq(OptionLabel(RowKey::Sharpen, 1), "Off"));
 	CHECK(Eq(OptionLabel(RowKey::Despeckle, 2), "Specks and glints"));
 }
@@ -1134,7 +1134,7 @@ void MakoDynamicBlock() {
 	CHECK(!O(p, RowKey::FrameGen, "mako_dynamic").ok);
 }
 
-// HelixSR's frame generation: 2x only, with files that do not come with Kyty and the profile's guides.
+// HelixSR's frame generation, with files that do not come with Kyty and the profile's guides.
 void HelixBlock() {
 	using namespace Picture::Control;
 	CHECK(FrameGenOfKey("helixsr") == FrameGenMode::Helix && Eq(FrameGenKey(FrameGenMode::Helix), "helixsr") && IsDouble(FrameGenMode::Helix));
@@ -1145,12 +1145,16 @@ void HelixBlock() {
 	ImageSettings s;
 	Plan p = Resolve(c, s, DisplayState {}, MemBudget {});
 	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "missing:helixsr" && ReasonText("missing:helixsr") == "Its files are missing on this PC" && Ok(p, RowKey::FrameGen, "fsr3"));
+	c.hlx_missing = "missing:proton"; // (what the helper lacks is said, not that a file is missing)
+	p             = Resolve(c, s, DisplayState {}, MemBudget {});
+	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "missing:proton" && Why(p, RowKey::FrameGen, "helixsr_dynamic") == "missing:proton");
+	c.hlx_missing.clear();
 	c.files_there[static_cast<size_t>(Picture::FrameGen::Maker::Helix)] = true;
 	p = Resolve(c, s, DisplayState {}, MemBudget {});
 	CHECK(Ok(p, RowKey::FrameGen, "helixsr") && O(p, RowKey::FrameGen, "helixsr").when == When::Apply);
 	c.fg_dynamic_only = true;
 	p                 = Resolve(c, s, DisplayState {}, MemBudget {});
-	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "dynamic_only" && AtTitleCadence(FrameGenMode::Helix, true) == FrameGenMode::Off);
+	CHECK(Why(p, RowKey::FrameGen, "helixsr") == "dynamic_only" && Ok(p, RowKey::FrameGen, "helixsr_dynamic") && AtTitleCadence(FrameGenMode::Helix, true) == FrameGenMode::HelixDynamic);
 	c.fg_dynamic_only = false;
 	c.fg_guides       = false;
 	p                 = Resolve(c, s, DisplayState {}, MemBudget {});

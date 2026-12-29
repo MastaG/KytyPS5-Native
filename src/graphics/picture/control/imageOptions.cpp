@@ -209,7 +209,9 @@ void FrameGenRow(const Ask& a, const OptionRoom& room, Plan& p) {
 
 	if (!caps.mako_dynamic) Off(mako_d, "missing:mako_dynamic");
 	for (const auto& m: FrameGen::kModes) {
-		if (!FilesThere(caps, Of(m.maker))) Off(r.options[static_cast<size_t>(m.mode)], OptionMissing(RowKey::FrameGen, static_cast<int>(m.mode)));
+		if (FilesThere(caps, Of(m.maker))) continue;
+		const bool helper = m.maker == FrameGen::Maker::Helix && !caps.hlx_missing.empty(); // (the upscalers' helper runs it, and says what it lacks)
+		Off(r.options[static_cast<size_t>(m.mode)], helper ? caps.hlx_missing : OptionMissing(RowKey::FrameGen, static_cast<int>(m.mode)));
 	}
 	if (a.on_pssr && !s.mako_kyty) Off(mako, a.pssr_only ? Needs(RowKey::Upscaler, "game") : "not_with_mako_program");
 	if (!guides) Off(mako_d, "no_hook");

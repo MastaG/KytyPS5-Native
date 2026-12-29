@@ -8,6 +8,10 @@
 #include <cstdint>
 #include <memory>
 
+namespace Libs::Graphics {
+struct SubmitInfo;
+} // namespace Libs::Graphics
+
 namespace Libs::Graphics::FrameGen {
 
 // A generator reads frames through a sampler, and a blank one shows nothing of the game.
@@ -51,6 +55,9 @@ public:
 	virtual bool Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame& guides, bool follows) = 0;
 	// The picture at `phase` between them into `generated`, which is in the layout for it. False: not one to show.
 	virtual bool GenerateAt(vk::CommandBuffer command, Frame& b, Frame& generated, float phase) = 0;
+	// Whether the command buffer that Give recorded into is submitted before GenerateAt records into another, and what the submission of either waits for and signals.
+	[[nodiscard]] virtual bool InTwo() const { return false; }
+	virtual void               AddTo(SubmitInfo* /*submit*/) {}
 	// The submission of such a command buffer, whatever was recorded.
 	virtual void Submitted(uint64_t tick) = 0;
 };

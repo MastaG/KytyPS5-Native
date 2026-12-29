@@ -48,7 +48,9 @@ public:
 	bool TakeGuides(Picture::FrameGen::GuideFrame* out, uint64_t boundary) override { return generator_->TakeGuides(out, boundary); }
 	bool Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame& guides, bool follows) override;
 	bool GenerateAt(vk::CommandBuffer command, Frame& b, Frame& generated, float phase) override;
-	void Submitted(uint64_t tick) override { generator_->Submitted(tick); }
+	[[nodiscard]] bool InTwo() const override { return generator_->InTwo(); }
+	void               AddTo(SubmitInfo* submit) override { generator_->AddTo(submit); }
+	void               Submitted(uint64_t tick) override { generator_->Submitted(tick); }
 
 private:
 	const DriverParts                      parts_;
@@ -118,8 +120,7 @@ bool MakoDriver::Give(vk::CommandBuffer command, Frame& a, Frame& b, const Pictu
 bool MakoDriver::GenerateAt(vk::CommandBuffer command, Frame& /*b: it reads its own copies of the pair*/, Frame& generated, float phase) {
 	generated.EnsureView(parts_.graphics);
 	if (!CanBeOutput(generated)) return false;
-	generator_->RecordOutputAt(command, Output(generated), phase);
-	return true;
+	return generator_->RecordOutputAt(command, Output(generated), phase);
 }
 
 } // namespace

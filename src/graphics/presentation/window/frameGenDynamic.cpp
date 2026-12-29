@@ -73,6 +73,10 @@ bool DynamicFrameGen::Vblank() {
 	Frame* generated = nullptr;
 	bool   made      = false;
 	if (held && due.generate) {
+		if (command && m_common.generators.Get()->InTwo()) {
+			Submit(*a.frame, *b->frame, nullptr);
+			command = nullptr;
+		}
 		if (!command) command = m_common.host.scheduler.BeginCommand().Handle();
 		generated = &FrameGen::NewGenerated(m_common.host.graphics, m_common.host.frames, *b->frame);
 		made      = Generate(command, *b->frame, *generated, due.phase);
@@ -172,7 +176,9 @@ bool DynamicFrameGen::Generate(vk::CommandBuffer command, Frame& b, Frame& gener
 }
 
 void DynamicFrameGen::Submit(Frame& a, Frame& b, Frame* generated) {
-	const uint64_t tick = m_common.host.scheduler.Submit();
+	SubmitInfo with;
+	m_common.generators.Get()->AddTo(&with);
+	const uint64_t tick = m_common.host.scheduler.Submit(with);
 	m_common.generators.Get()->Submitted(tick);
 	a.present_tick = std::max(a.present_tick, tick); // read by this submission
 	b.present_tick = std::max(b.present_tick, tick);

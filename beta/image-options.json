@@ -264,6 +264,13 @@
           "missing": "missing:helixsr"
         },
         {
+          "key": "helixsr_dynamic",
+          "value": "helixsr_dynamic",
+          "label": "HelixSR FG (dynamic 60)",
+          "description": "Fills up to 60 frames a second with computed ones, made at half the size: softer than FSR 3's. Motion is less even than with 2x. HelixSR by lonewolf0622, run by Kyty.",
+          "missing": "missing:helixsr"
+        },
+        {
           "key": "mako",
           "value": "mako",
           "label": "MAKO FG (2x)",

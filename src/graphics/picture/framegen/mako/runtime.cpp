@@ -62,7 +62,10 @@ public:
 	[[nodiscard]] bool RecordInputDynamic(vk::CommandBuffer command, const FrameRef& real, const GuideFrame* guides) override {
 		return Input(command, real, true, guides);
 	}
-	void RecordOutputAt(vk::CommandBuffer command, const FrameRef& output, float t) override { Output(command, output, t); }
+	[[nodiscard]] bool RecordOutputAt(vk::CommandBuffer command, const FrameRef& output, float t) override {
+		Output(command, output, t);
+		return true;
+	}
 
 private:
 	bool        Fail(const std::string& why); // answers false

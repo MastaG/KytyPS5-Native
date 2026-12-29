@@ -210,7 +210,7 @@ struct Library {
 		p.I("DLSSG.InternalWidth", o.gw);
 		p.I("DLSSG.InternalHeight", o.gh);
 		p.I("DLSSG.DynamicResolution", 1);
-		p.I("DLSSG.MultiFrameCount", 1);
+		p.I("DLSSG.MultiFrameCount", 5); // the most that is asked for
 		gpu.Begin();
 		const int made = create(gpu.list, kFrameGeneration, &params, &feature);
 		if (!gpu.Run(nullptr) || made != kOk) return "the library makes no frame generation";
@@ -236,7 +236,7 @@ struct Library {
 		return {};
 	}
 
-	bool Record(ID3D12GraphicsCommandList* list, ID3D12Resource* const* images, const Wire::Open& o, const Wire::Frame& f) {
+	bool Record(ID3D12GraphicsCommandList* list, ID3D12Resource* const* images, const Wire::Open& o, const Wire::Frame& f, uint32_t count, uint32_t index) {
 		auto&        p     = params;
 		const bool   fov   = std::isfinite(f.fov_y) && f.fov_y > 0.01f && f.fov_y < 3.1f;
 		const float  angle = fov ? f.fov_y : 1.0f, y = 1 / std::tan(angle / 2), x = y * o.h / o.w;
@@ -253,6 +253,8 @@ struct Library {
 		p.F("DLSSG.MvecScaleY", f.mv_scale[1]);
 		for (const char* n: {"DLSSG.MVecsSubrectWidth", "DLSSG.DepthSubrectWidth"}) p.I(n, f.gw);
 		for (const char* n: {"DLSSG.MVecsSubrectHeight", "DLSSG.DepthSubrectHeight"}) p.I(n, f.gh);
+		p.I("DLSSG.MultiFrameCount", count);
+		p.I("DLSSG.MultiFrameIndex", index);
 		p.I("DLSSG.Reset", f.reset);
 		p.I("DLSSG.BackbufferFrameID", (long long)f.id);
 		p.P("DLSSG.Backbuffer", images[f.no_hud && f.own_hud ? Wire::kNoHud : Wire::kReal]);
@@ -363,13 +365,21 @@ int HlxFrameGen(const char* library_path) {
 	for (uint64_t n = 0; Receive(s, &f, sizeof(f)) && f.magic == Wire::kFrameMagic; n++) {
 		const double t0 = Now();
 		Wire::Done   done {Wire::kDoneMagic, 0, f.id, 0, 0};
-		gpu.Begin();
-		const bool recorded = library.Record(gpu.list, images, o, f);
-		const bool ran      = gpu.Run(&done.gpu_ms);
-		done.status         = recorded && ran ? 0 : -1;
+		const auto   make = [&](uint32_t count, uint32_t index) {
+			float ms = 0;
+			gpu.Begin();
+			const bool recorded = library.Record(gpu.list, images, o, f, count, index);
+			const bool ran      = gpu.Run(&ms);
+			done.gpu_ms += ms;
+			return recorded && ran;
+		};
+		// The library takes a real frame in only with its first picture (wire.h).
+		bool ok = f.first == 0 || f.index == 1 || make(std::max(f.count, 1u), 1);
+		if (ok && f.count != 0) ok = make(f.count, f.index);
+		done.status = ok ? 0 : -1;
 		done.cpu_ms         = float(Now() - t0);
 		if (n < 4 || n % 600 == 0 || done.status != 0)
-			printf("HLX_FG frame %llu reset=%u no_hud=%u own_hud=%u planes %ux%u status=%d gpu=%.3f cpu=%.3f ms\n", (unsigned long long)f.id, f.reset, f.no_hud, f.own_hud, f.gw, f.gh, done.status, done.gpu_ms, done.cpu_ms);
+			printf("HLX_FG frame %llu reset=%u no_hud=%u own_hud=%u first=%u picture %u of %u planes %ux%u status=%d gpu=%.3f cpu=%.3f ms\n", (unsigned long long)f.id, f.reset, f.no_hud, f.own_hud, f.first, f.index, f.count, f.gw, f.gh, done.status, done.gpu_ms, done.cpu_ms);
 		if (!Send(s, &done, sizeof(done), nullptr) || done.status != 0) break;
 	}
 	printf("HLX_FG exit\n");

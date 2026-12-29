@@ -78,7 +78,12 @@ public:
 	[[nodiscard]] virtual bool CanDynamic() const                                                                                              = 0;
 	[[nodiscard]] virtual bool TakeGuides(GuideFrame* out, uint64_t boundary)                                                     = 0;
 	[[nodiscard]] virtual bool RecordInputDynamic(vk::CommandBuffer command, const FrameRef& real, const GuideFrame* guides)      = 0;
-	virtual void               RecordOutputAt(vk::CommandBuffer command, const FrameRef& output, float t)                                      = 0;
+	// False: no picture to show there (nothing recorded).
+	[[nodiscard]] virtual bool RecordOutputAt(vk::CommandBuffer command, const FrameRef& output, float t) = 0;
+	// Whether the submission with the input has to be made before RecordOutputAt records (into another command buffer), and what the submission of the
+	// command buffer recorded into last waits for and signals. For one whose pictures are made elsewhere.
+	[[nodiscard]] virtual bool InTwo() const { return false; }
+	virtual void               AddTo(Libs::Graphics::SubmitInfo* /*submit*/) {}
 };
 
 // MAKO FG's own program. It needs only the two real frames and the time between them: no depth, motion vectors or HUD-less frame, so

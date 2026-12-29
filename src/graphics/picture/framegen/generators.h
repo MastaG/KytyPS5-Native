@@ -36,6 +36,7 @@ enum class Mode : uint8_t {
 	Fsr3,
 	Fsr3Dynamic,
 	Helix,
+	HelixDynamic,
 	Mako,
 	MakoDynamic,
 	Count
@@ -50,7 +51,8 @@ inline constexpr ModeDescription kModes[] = {
     {Mode::Off, "off"},
     {Mode::Fsr3, "fsr3", Maker::Fsr3},
     {Mode::Fsr3Dynamic, "fsr3_dynamic", Maker::Fsr3, true},
-    {Mode::Helix, "helixsr", Maker::Helix}, // (it makes the picture halfway only)
+    {Mode::Helix, "helixsr", Maker::Helix},
+    {Mode::HelixDynamic, "helixsr_dynamic", Maker::Helix, true},
     {Mode::Mako, "mako", Maker::Mako},
     {Mode::MakoDynamic, "mako_dynamic", Maker::Mako, true},
 };
