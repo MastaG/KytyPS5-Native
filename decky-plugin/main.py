@@ -666,9 +666,9 @@ def _image_plan(tid):
     # The plan is of the game that runs now: written since that Kyty began. What it says of a pause is true then, and over when no game runs.
     running = False
     if plan is not None:
-        rc, pid = _run("pgrep", "-o", "-x", "kyty_emulator")[:2]
-        if rc == 0 and pid.strip():
-            rc, seconds = _run("ps", "-o", "etimes=", "-p", pid.split()[0])[:2]
+        pids = _game_pids()
+        if pids:
+            rc, seconds = _run("ps", "-o", "etimes=", "-p", str(pids[0]))[:2]
             if rc == 0 and seconds.strip().isdigit():
                 running = mtime(os.path.join(PLAN_DIR, tid + ".json")) >= time.time() - int(seconds) - 1
     return {"plan": plan, "running": running, "values": values, "env_sets": {k: env[k] for k in IMAGE_KEYS if k in env and _env_pinned(env, k)},
@@ -1511,8 +1511,29 @@ def _emulator():
     return _kyty()["emulator"]
 
 
+# What the same program does without a game: KytyLink's service, which is there all the time, and the questions of this plugin and kytyps5-link.py.
+KYTY_NO_GAME = (b"--link-service", b"--zar-cat", b"--supports-vr")
+
+
+def _game_pids():
+    """The processes of the Kyty that runs a game, the oldest first."""
+    found = []
+    for pid in map(int, filter(str.isdigit, os.listdir(PROC))):
+        try:
+            with open(os.path.join(PROC, str(pid), "comm"), "rb") as f:
+                if f.read() != b"kyty_emulator\n":
+                    continue
+            with open(os.path.join(PROC, str(pid), "cmdline"), "rb") as f:
+                words = f.read().split(b"\0")
+        except OSError:  # it has just ended
+            continue
+        if len(words) < 2 or words[1] not in KYTY_NO_GAME:
+            found.append(pid)
+    return sorted(found)
+
+
 def _game_running():
-    return _run("pgrep", "-x", "kyty_emulator")[0] == 0
+    return bool(_game_pids())
 
 
 def _channel():

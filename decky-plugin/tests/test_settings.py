@@ -1716,12 +1716,13 @@ class RegionTest(unittest.TestCase):
         self.assertIn("f.waits !== true", page)  # (what only waited is over when the game is)
         self.assertIn("info.stale", page)
         # A pause is said while the game of the plan runs: a plan written since that Kyty began.
-        runs = {"pgrep": (1, "")}
-        saved = main._run
-        self.addCleanup(setattr, main, "_run", saved)
-        main._run = lambda *a, **k: runs.get(a[0], (1, ""))
+        pids = []
+        for name in ("_run", "_game_pids"):
+            self.addCleanup(setattr, main, name, getattr(main, name))
+        main._run = lambda *a, **k: (0, "   60\n") if a == ("ps", "-o", "etimes=", "-p", "4242") else (1, "")
+        main._game_pids = lambda: pids
         self.assertFalse(main._image_plan(tid)["running"])
-        runs.update(pgrep=(0, "4242\n"), ps=(0, "   60\n"))
+        pids += [4242, 5000]
         self.assertFalse(main._image_plan(tid)["running"])  # (the plan is from 1970: another game runs)
         os.utime(plan)
         self.assertTrue(main._image_plan(tid)["running"])
