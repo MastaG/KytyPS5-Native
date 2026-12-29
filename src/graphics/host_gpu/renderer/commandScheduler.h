@@ -18,9 +18,10 @@ namespace Libs::Graphics {
 
 class CommandScheduler {
 public:
-	// `presents`: on the presenter's own queue, if the device has one (GraphicContext::present_queue). What needs the graphics queue then makes a detour
+	// On the queue that is asked for, if the device has it (GraphicContext::present_queue, flip_queue), else the graphics queue. What needs that one makes a detour
 	// (BeginCommand), in the order in which it was submitted, and all of it on this scheduler's one time line.
-	CommandScheduler(RenderContext& context, GraphicContext& graphics, bool presents = false);
+	enum class Work : uint8_t { Graphics, Presents, Flips };
+	CommandScheduler(RenderContext& context, GraphicContext& graphics, Work work = Work::Graphics);
 	~CommandScheduler();
 	KYTY_CLASS_NO_COPY(CommandScheduler);
 
@@ -30,6 +31,8 @@ public:
 	void           Finish();
 	// `graphics`: draws, blits and the like will be recorded, which a compute queue cannot run. On the graphics queue it makes no difference.
 	CommandBuffer& BeginCommand(bool graphics = false);
+	// For a scheduler that always has a command buffer open (Begin): what follows needs the graphics queue. What was recorded so far goes ahead of it.
+	void NeedGraphics();
 	[[nodiscard]] bool     OwnQueue() const noexcept { return m_detour_pool != nullptr; } // not the graphics queue
 	[[nodiscard]] uint32_t QueueFamily() const noexcept { return m_family; }
 	uint64_t       Submit(SubmitInfo submit = {});

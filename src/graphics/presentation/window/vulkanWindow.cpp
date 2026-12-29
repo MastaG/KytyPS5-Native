@@ -164,6 +164,17 @@ static uint32_t FindPresentQueueFamily(vk::PhysicalDevice device, vk::SurfaceKHR
 	return static_cast<uint32_t>(-1);
 }
 
+// KYTY_PRESENT_QUEUE_FLIPS=0: the copies of the title's display buffers stay on the graphics queue.
+static bool FlipQueueToo(const GraphicContext& graphics) {
+	const char* v = std::getenv("KYTY_PRESENT_QUEUE_FLIPS");
+	if (graphics.present_queue_family == static_cast<uint32_t>(-1) || (v != nullptr && v[0] == '0' && v[1] == '\0')) return false;
+	uint32_t count = 0;
+	graphics.physical_device.getQueueFamilyProperties(&count, nullptr);
+	std::vector<vk::QueueFamilyProperties> families(count);
+	graphics.physical_device.getQueueFamilyProperties(&count, families.data());
+	return families[graphics.present_queue_family].queueCount >= 2;
+}
+
 // On failure out_device is null and out_rejections says why each device was skipped.
 // NOLINTNEXTLINE(readability-function-cognitive-complexity)
 static void VulkanFindPhysicalDevice(vk::Instance instance, vk::SurfaceKHR surface,
@@ -468,9 +479,10 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	     robust_buffer_access ? "robustBufferAccess2" : "shader checks");
 
 	const float                     queue_priority = 1.0f;
+	const std::array                both_priorities {1.0f, 1.0f};
 	const std::array<vk::DeviceQueueCreateInfo, 2> queue_create_info {{
 	    {.queueFamilyIndex = queue_family, .queueCount = 1, .pQueuePriorities = &queue_priority},
-	    {.queueFamilyIndex = graphics.present_queue_family, .queueCount = 1, .pQueuePriorities = &queue_priority}}};
+	    {.queueFamilyIndex = graphics.present_queue_family, .queueCount = FlipQueueToo(graphics) ? 2u : 1u, .pQueuePriorities = both_priorities.data()}}};
 	const auto                 extension_count = static_cast<uint32_t>(device_extensions.size());
 	const vk::DeviceCreateInfo create_info {.queueCreateInfoCount    = graphics.present_queue_family != static_cast<uint32_t>(-1) ? 2u : 1u,
 	                                        .pQueueCreateInfos       = queue_create_info.data(),
@@ -780,6 +792,7 @@ void WindowContext::CreateVulkan() {
 		graphic_ctx.device.getQueue(graphic_ctx.present_queue_family, 0, &graphic_ctx.present_queue);
 		EXIT_IF(graphic_ctx.present_queue == nullptr);
 		graphic_ctx.both_queue_families = {graphic_ctx.queue_family, graphic_ctx.present_queue_family};
+		if (FlipQueueToo(graphic_ctx)) graphic_ctx.device.getQueue(graphic_ctx.present_queue_family, 1, &graphic_ctx.flip_queue);
 	}
 	if (PresentQueueAsked()) {
 		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %s\n", graphic_ctx.present_queue != nullptr
@@ -832,6 +845,7 @@ WindowContext::~WindowContext() {
 		graphic_ctx.device = nullptr;
 		graphic_ctx.queue  = nullptr;
 		graphic_ctx.present_queue = nullptr;
+		graphic_ctx.flip_queue    = nullptr;
 	}
 	if (surface != nullptr) {
 		graphic_ctx.instance.destroySurfaceKHR(surface, nullptr);

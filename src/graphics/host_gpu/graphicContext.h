@@ -43,6 +43,10 @@ struct GraphicContext {
 	uint32_t                           present_queue_family = static_cast<uint32_t>(-1);
 	vk::Queue                          present_queue        = nullptr;
 	std::array<uint32_t, 2>            both_queue_families {}; // set with present_queue
+	// Another one of that family, for the copies of the title's display buffers (KYTY_PRESENT_QUEUE_FLIPS=0: none). Not the presenter's: such a copy waits in its queue
+	// until the title's frame is done, and what the presenter puts out meanwhile must not wait behind it.
+	Common::Mutex                      flip_queue_mutex;
+	vk::Queue                          flip_queue = nullptr;
 	// An image that both queues use, by turns.
 	void ShareWithPresentQueue(vk::ImageCreateInfo& create) const {
 		if (present_queue == nullptr) return;

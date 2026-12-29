@@ -20,6 +20,7 @@ struct Presenter::Frame {
 	VulkanImage   image;
 	vk::ImageView view         = nullptr;
 	uint64_t      present_tick = 0;
+	uint64_t      made_tick    = 0; // the render context's scheduler's: what fills it
 	uint64_t      last_acquire = 0; // the pool's acquisition count when this frame was last handed out
 	bool          busy         = false;
 	uint32_t      source_flags = 0;

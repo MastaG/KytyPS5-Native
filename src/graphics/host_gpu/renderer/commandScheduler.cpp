@@ -100,10 +100,16 @@ bool CommandScheduler::InDeferredOperation() noexcept {
 	return g_deferred_callback_scheduler != nullptr;
 }
 
-CommandScheduler::CommandScheduler(RenderContext& context, GraphicContext& graphics, bool presents)
-    : m_master(graphics), m_context(context), m_graphics(graphics),
-      m_queue(presents && graphics.present_queue != nullptr ? graphics.present_queue : graphics.queue),
-      m_queue_mutex(m_queue == graphics.queue ? &graphics.queue_mutex : &graphics.present_queue_mutex),
+namespace {
+vk::Queue QueueFor(const GraphicContext& graphics, CommandScheduler::Work work) {
+	const vk::Queue own = work == CommandScheduler::Work::Presents ? graphics.present_queue : work == CommandScheduler::Work::Flips ? graphics.flip_queue : nullptr;
+	return own != nullptr ? own : graphics.queue;
+}
+} // namespace
+
+CommandScheduler::CommandScheduler(RenderContext& context, GraphicContext& graphics, Work work)
+    : m_master(graphics), m_context(context), m_graphics(graphics), m_queue(QueueFor(graphics, work)),
+      m_queue_mutex(m_queue == graphics.queue ? &graphics.queue_mutex : work == Work::Flips ? &graphics.flip_queue_mutex : &graphics.present_queue_mutex),
       m_family(m_queue == graphics.queue ? graphics.queue_family : graphics.present_queue_family),
       m_command_pool(graphics, m_master, m_family), m_command(*this),
       m_priority_thread([this](std::stop_token stop) { PriorityOperationsThread(stop); }) {
@@ -399,6 +405,18 @@ void CommandScheduler::Send(vk::Queue queue, const SubmitInfo& submit, vk::Comma
 	if (result != vk::Result::eSuccess) {
 		EXIT("vkQueueSubmit failed: %s, tick=%" PRIu64 "\n", vk::to_string(result).c_str(), tick);
 	}
+}
+
+void CommandScheduler::NeedGraphics() {
+	if (!OwnQueue() || m_on_detour) return;
+	CheckActive();
+	if (m_command.Used()) {
+		Submit();
+	} else { // (its buffer goes back unsubmitted: the pool gives it out again once this tick is over)
+		m_command.End();
+		m_command.m_buffer = nullptr;
+	}
+	BeginCommand(true);
 }
 
 uint64_t CommandScheduler::Submit(SubmitInfo submit) {

@@ -198,7 +198,7 @@ static void TellHold(double seconds) {
 struct Presenter::Impl {
 	explicit Impl(WindowContext& owner)
 	    : renderer(*owner.render_context), window(owner), swapchain(owner),
-	      present_scheduler(renderer, owner.graphic_ctx, true), frames(owner, present_scheduler),
+	      present_scheduler(renderer, owner.graphic_ctx, CommandScheduler::Work::Presents), frames(owner, present_scheduler),
 	      display(owner.graphic_ctx, renderer.GetCommandScheduler()) {
 		swapchain.Create();
 		frames.Initialize(swapchain.ImageCount(), swapchain.Format());
@@ -1964,6 +1964,8 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	// (the sRGB views map to UNORM of the same layout; the frame generation's A2R10G10B10 swap needs the blit).
 	const bool same_bits = frame_format == info.pixel_format || info.pixel_format == vk::Format::eR8G8B8A8Srgb ||
 	                       info.pixel_format == vk::Format::eB8G8R8A8Srgb;
+	if (headset || !same_bits || Fkat::On()) m_impl->renderer.GetCommandScheduler().NeedGraphics(); // (blits; marks are drawn)
+	frame->made_tick = m_impl->renderer.GetCommandScheduler().CurrentTick();
 	if (same_bits && m_impl->display_convert != nullptr) { // frame generation is off again
 		m_impl->renderer.GetCommandScheduler().DeferOperation(
 		    [&graphics = m_impl->window.graphic_ctx, old = std::move(m_impl->display_convert)]() mutable { FreeFrame(graphics, *old); });
@@ -1984,7 +1986,7 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 			}
 			frame->Configure(m_impl->window.graphic_ctx, {info.extent.width, info.extent.height}, frame_format);
 			m_impl->display.Idle();
-			frame->CopyFromDcc(buffer, source, {info.extent.width, info.extent.height}, m_impl->window.graphic_ctx.queue_family);
+			frame->CopyFromDcc(buffer, source, {info.extent.width, info.extent.height}, m_impl->renderer.GetCommandScheduler().QueueFamily());
 			PresentGpuTimes::Get().Mark(buffer.Handle(), ts, 1); // the one copy is reported as the "detile" part
 			PresentGpuTimes::Get().Mark(buffer.Handle(), ts, 2);
 			if (NativeGpu::ShadowDisplayImported(info.data.address, d.dcc, true)) {
@@ -2623,7 +2625,11 @@ void Presenter::Stream(Frame& frame) {
 	m_impl->PutMark(command, frame);
 	Link::Screen(command, m_impl->present_scheduler, frame, m_impl->layers[1]);
 	NativeGpu::ShadowYieldGfxRing();
-	frame.present_tick = m_impl->present_scheduler.Submit();
+	SubmitInfo submit;
+	if (auto& flips = m_impl->renderer.GetCommandScheduler(); flips.OwnQueue() && !flips.IsFree(frame.made_tick)) {
+		submit.AddWait(flips.GetMasterSemaphore().Handle(), frame.made_tick); // (its copy is on another queue, perhaps still under way)
+	}
+	frame.present_tick = m_impl->present_scheduler.Submit(submit);
 }
 
 void Presenter::RenderAhead(Frame& frame) {
