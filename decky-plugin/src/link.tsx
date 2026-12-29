@@ -1,14 +1,90 @@
-// The devices that KytyLink's apps are paired as: who may connect, "Unpair", and "New devices": whether they may ask for a code. While a game runs it answers,
-// and the code is on the TV; else the backend has both from their files.
-import { DialogControlsSection, DialogControlsSectionHeader, Field, ToggleField } from "@decky/ui";
-import { useEffect, useRef, useState } from "react";
-import { Link, LinkedDevice, getLink, linkAllow, linkTurnAway, linkUnpair, toast } from "./api";
+// The devices that KytyLink's apps are paired as: who may connect, "Unpair", who may start games, and "New devices": whether they may ask for a code.
+// Kyty's service answers, or a game that runs; else the backend has it from their files. And the code itself, wherever Steam is (watchLink).
+import {
+  DialogButton,
+  DialogControlsSection,
+  DialogControlsSectionHeader,
+  Field,
+  Focusable,
+  ModalRoot,
+  Router,
+  ShowModalResult,
+  ToggleField,
+  showModal,
+} from "@decky/ui";
+import { toaster } from "@decky/api";
+import { Fragment, useEffect, useRef, useState } from "react";
+import { Link, LinkedDevice, getLink, linkAllow, linkStarts, linkTurnAway, linkUnpair, linkWatch, toast } from "./api";
 import { Screen, Scroll } from "./page";
+import { openLink } from "./routes";
 import { Action, confirm } from "./setup";
 
 export const seenText = (d: LinkedDevice) =>
   d.connected ? "Connected" : d.days < 0 ? "-" : d.days === 0 ? "Today" : d.days === 1 ? "Yesterday" : `${d.days} days ago`;
 const nameOf = (name: string) => name || "No name";
+const spaced = (code: string) => `${code.slice(0, 3)} ${code.slice(3)}`;
+
+// The code has a place and a look of its own: the name under it is what the device calls itself, and it could be digits as well.
+function CodeModal({ code, name, closeModal }: { code: string; name: string; closeModal?: () => void }) {
+  const end = (work: () => Promise<Link>) => {
+    closeModal?.();
+    work()
+      .then((r) => r.ok || toast(r.log || "failed", "KytyLink"))
+      .catch((e) => toast(String(e), "KytyLink"));
+  };
+  return (
+    <ModalRoot onCancel={closeModal} closeModal={closeModal}>
+      <div style={{ textAlign: "center" }}>
+        <div>KytyLink</div>
+        <div style={{ fontSize: "4em", lineHeight: 1.4, fontWeight: "bold", fontVariantNumeric: "tabular-nums" }}>{spaced(code)}</div>
+        <div style={{ opacity: 0.7, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{name}</div>
+      </div>
+      <Focusable style={{ display: "flex", gap: "0.5em", marginTop: "1.5em" }}>
+        <DialogButton onClick={closeModal}>Close</DialogButton>
+        <DialogButton onClick={() => end(linkTurnAway)}>Turn away</DialogButton>
+        <DialogButton onClick={() => end(() => linkAllow(false))}>Block new devices</DialogButton>
+      </Focusable>
+    </ModalRoot>
+  );
+}
+
+// Shows each code for as long as it counts, and says when Kyty has blocked new devices. As long as it asks, Kyty knows that there is somebody who does.
+// Returns what ends it.
+export function watchLink(): () => void {
+  let on = true;
+  let seen = 0;
+  let shown = "";
+  let modal: ShowModalResult | undefined;
+  const show = (code: string, name: string) => {
+    const what = code && `${code} ${name}`;
+    if (what === shown) return;
+    shown = what;
+    modal?.Close();
+    modal = code ? showModal(<CodeModal code={code} name={name} />) : undefined;
+    // Steam's pages are behind a game.
+    if (code && Router.MainRunningApp) toaster.toast({ title: `KytyLink: ${spaced(code)}`, body: name, duration: 20000, critical: true, onClick: openLink });
+  };
+  const ask = async () => {
+    while (on) {
+      try {
+        const now = await linkWatch(seen);
+        if (!on) return;
+        seen = now.number;
+        show(now.code ?? "", nameOf(now.asks ?? ""));
+        if (now.blocked) toast("New devices: Blocked", "KytyLink");
+      } catch (e) {
+        show("", "");
+        console.error("KytyPS5-Native: KytyLink", e);
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
+  };
+  ask();
+  return () => {
+    on = false;
+    show("", "");
+  };
+}
 
 const MAY = { allowed: "Allowed", blocked: "Blocked", full: "List full" };
 
@@ -24,7 +100,7 @@ export function LinkRows({ link, busy, act }: { link: Link; busy: boolean; act: 
           onChange={(on) => act(() => linkAllow(on))}
         />
         {link.asks !== null && (
-          <Action label="Code on the TV" description={nameOf(link.asks)} button="Turn away" disabled={busy} onClick={() => act(linkTurnAway)} />
+          <Action label={link.code ? `Code ${spaced(link.code)}` : "Code on the TV"} description={nameOf(link.asks)} button="Turn away" disabled={busy} onClick={() => act(linkTurnAway)} />
         )}
       </DialogControlsSection>
       <DialogControlsSection>
@@ -37,14 +113,24 @@ export function LinkRows({ link, busy, act }: { link: Link; busy: boolean; act: 
         )}
         {link.devices.map((d) =>
           d.id ? (
-            <Action
-              key={d.id}
-              label={nameOf(d.name)}
-              description={seenText(d)}
-              button="Unpair"
-              disabled={busy}
-              onClick={() => confirm("Unpair?", nameOf(d.name), "Unpair", () => act(() => linkUnpair(d.id)))}
-            />
+            <Fragment key={d.id}>
+              <Action
+                label={nameOf(d.name)}
+                description={seenText(d)}
+                button="Unpair"
+                disabled={busy}
+                onClick={() => confirm("Unpair?", nameOf(d.name), "Unpair", () => act(() => linkUnpair(d.id)))}
+              />
+              {link.service && (
+                <ToggleField
+                  label="Can start games"
+                  indentLevel={1}
+                  checked={d.starts === true}
+                  disabled={busy || d.starts === null}
+                  onChange={(on) => act(() => linkStarts(d.id, on))}
+                />
+              )}
+            </Fragment>
           ) : (
             <Field key="secret" label={nameOf(d.name)} description="Connected by the secret file" focusable />
           ),

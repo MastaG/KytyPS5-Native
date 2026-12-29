@@ -343,12 +343,15 @@ LINK_MOST = 64  # so many devices have room there
 LINK_NEW = "new-devices"  # the file that says whether new devices may ask for a code (link/pairing.cpp): "allowed" or "blocked". None: allowed
 LINK_FIRST = 1733011200  # December 2024, long before anybody was paired: a time before that is of a clock that was wrong (KytyLink's session/calendar.cpp)
 LINK_ANSWER = re.compile(r"(-|[0-9a-f]{64}) ([01]) (-?\d{1,9}) (.*)")  # a device in Kyty's answer: id, connected, days, name
+LINK_CODE = re.compile(r"\d{6}")
 LINK_SCRIPT = "kytyps5-link.py"
 LINK_UNIT = os.path.join(HOME, ".config/systemd/user/kytylink.service")
 LINK_TITLES = os.path.join(LINK_DIR, "titles.json")
 LINK_LOOKS_S = 10  # so often it is looked whether the list has to be written again
 LINK_LOOKS_MOST_S = 300  # and when that fails, ever later, so often at least
 LINK_ANSWERS_S = 5  # so soon a service that was just started answers
+LINK_WAITS_S = 5  # so long the front end's question for the code waits for something new
+LINK_LEAVES_S = 2  # so long after its last one it is still taken to be there
 LINK_DEVICE = re.compile(r"([0-9a-f]{64}) (\d{1,19}) (\d{1,19}) (.*)", re.DOTALL)  # key, paired, last there (seconds since 1970), name
 # The in-game menu's choices, ~/.config/KytyPS5-Native/menu/<title id>: KYTY_UPSCALER, KYTY_FRAMEGEN and
 # KYTY_FLIP_RATE lines Kyty writes when they are switched on its Upscaling page; the launch wrapper reads
@@ -2388,7 +2391,8 @@ def _link_answer(text):
     lines = text.split("\n")
     if lines[0] != LINK_HEAD or lines[-2:] != ["end", ""]:
         raise _LinkError("Kyty does not answer")
-    out = {"ok": True, "running": True, "may": None, "asks": None, "devices": [], "saved": True}
+    out = {"ok": True, "running": True, "may": None, "asks": None, "code": None, "devices": [], "saved": True}
+    watch_only = set()
     for line in lines[1:-2]:
         word, _, rest = line.partition(" ")
         if word == "error":
@@ -2397,11 +2401,17 @@ def _link_answer(text):
             out["may"] = rest
         elif word == "asks":
             out["asks"] = rest
+        elif word == "code" and LINK_CODE.fullmatch(rest):
+            out["code"] = rest
+        elif word == "watch-only":
+            watch_only.add(rest)
         elif word == "not-saved":
             out["saved"] = False
         elif word == "device" and (found := LINK_ANSWER.fullmatch(rest)):
             key, connected, days, name = found.groups()
             out["devices"].append({"id": "" if key == "-" else key, "name": name, "connected": connected == "1", "days": int(days)})
+    for d in out["devices"]:
+        d["starts"] = d["id"] not in watch_only
     return out
 
 
@@ -2501,7 +2511,7 @@ def _link_write(folder, name, text):
 
 def _link_state():
     """Who is paired and whether new devices may ask: from the running Kyty, else from the file."""
-    out = {"ok": True, "running": False, "may": None, "asks": None, "devices": [], "saved": True}
+    out = {"ok": True, "running": False, "may": None, "asks": None, "code": None, "devices": [], "saved": True}
     try:
         now = _link_ask("list")
         if now:
@@ -2513,7 +2523,7 @@ def _link_state():
         try:
             out["may"] = _link_new(folder)
             for key, _, seen, name in sorted(_link_read(folder), key=lambda d: d[3]):
-                out["devices"].append({"id": key, "name": name, "connected": False, "days": _link_days(int(seen))})
+                out["devices"].append({"id": key, "name": name, "connected": False, "days": _link_days(int(seen)), "starts": None})
             if len(out["devices"]) >= LINK_MOST:
                 out["may"] = "full"
         finally:
@@ -2567,6 +2577,108 @@ def _link_allow(on):
         decky.logger.error("kytylink: new devices were to be %s: %s", word, e)
         raise _LinkError("Cannot be saved") from None
     return _link_state()
+
+
+def _link_starts(key, on):
+    """Whether this device may start and close games. Only Kyty changes that."""
+    if not re.fullmatch("[0-9a-f]{64}", key):
+        raise _LinkError("not a device")
+    return _link_ask("starts %s %s" % (key, "allowed" if on else "blocked"))
+
+
+class _LinkWatch:
+    """Who asks for a code, said at once: a connection to Kyty with "watch". Whoever has one promises that the player sees the code, and without anybody
+    Kyty lets no new device ask. So it is there only while Steam's side of the plugin asks for news, which it does all the time: with Steam gone nobody
+    would show it. The code is in no log."""
+
+    def __init__(self):
+        self.number = 1  # of what is known, another one at each change
+        self.asks = self.code = self.may = None
+        self.blocked = False  # new devices were blocked, and not from here: still to be said
+        self.waiting = 0
+        self.left = 0.0
+        self.why = ""
+        self.task = None
+        self.news = asyncio.Event()
+
+    def _set(self, now):
+        asks, code = (now["asks"], now["code"]) if now else (None, None)
+        if now and now["may"]:
+            blocked = now["may"] == "blocked" and self.may not in (None, "blocked")
+            self.may = now["may"]
+        else:
+            blocked = False
+        if (asks, code) != (self.asks, self.code) or blocked:
+            self.asks, self.code, self.blocked = asks, code, self.blocked or blocked
+            self.number += 1
+            self.news.set()
+
+    async def next(self, seen):
+        """For the front end: what there is, as soon as it is another than that with the number `seen`, else after a while."""
+        self.waiting += 1
+        try:
+            if self.task is None or self.task.done():
+                self.task = asyncio.get_running_loop().create_task(self._watch())
+            if seen == self.number:
+                self.news.clear()
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self.news.wait(), LINK_WAITS_S)
+        finally:
+            self.waiting -= 1
+            self.left = time.monotonic()
+        blocked, self.blocked = self.blocked, False
+        return {"number": self.number, "asks": self.asks, "code": self.code, "blocked": blocked}
+
+    def _wanted(self):
+        return (self.waiting > 0 or time.monotonic() - self.left < LINK_LEAVES_S) and _kytylink_on()
+
+    async def _watch(self):
+        while self._wanted():
+            again = 1
+            try:
+                s = await asyncio.to_thread(_link_connect)
+                if s is not None:
+                    with s:
+                        await self._listen(s)
+                    self.why = ""
+            except (_LinkError, OSError) as e:
+                if isinstance(e, _LinkError):  # a game that was started before "watch" was there, for instance
+                    again = 10
+                if str(e) != self.why:  # (once, and not every ten seconds)
+                    self.why = str(e)
+                    decky.logger.error("kytylink: no codes: %s", e)
+            finally:
+                self._set(None)
+            until = time.monotonic() + again
+            while self._wanted() and time.monotonic() < until:
+                await asyncio.sleep(0.5)
+
+    async def _listen(self, s):
+        s.setblocking(False)
+        loop = asyncio.get_running_loop()
+        await loop.sock_sendall(s, b"watch")
+        while True:
+            packet = loop.create_task(loop.sock_recv(s, 1 << 16))
+            try:
+                while not packet.done():
+                    if not self._wanted():
+                        return
+                    await asyncio.wait({packet}, timeout=0.5)
+            finally:
+                if not packet.done():  # (it lets go of the socket before that is closed)
+                    packet.cancel()
+                    await asyncio.wait({packet})
+            data = packet.result()
+            if not data:
+                return  # it has ended
+            self._set(_link_answer(data.decode("utf-8", errors="replace")))
+
+    def end(self):
+        if self.task is not None:
+            self.task.cancel()
+
+
+_link_watch = _LinkWatch()
 
 
 def _user_env():
@@ -3916,6 +4028,7 @@ class Plugin:
         # KytyLink's service stays: Decky is stopped for a game, too.
         if Plugin._link_task is not None:
             Plugin._link_task.cancel()
+        _link_watch.end()
 
     # --- state ------------------------------------------------------------------------------------
 
@@ -4692,12 +4805,26 @@ class Plugin:
         return r or {"ok": False, "log": "KytyLink not running"}
 
     async def get_link(self):
-        """KytyLink's paired devices (_link_state)."""
-        return await asyncio.to_thread(_link_state)
+        """KytyLink's paired devices (_link_state). "service": this Kyty has one, and with it who may start games."""
+        out = await asyncio.to_thread(_link_state)
+        if out["asks"] is not None:
+            out["code"] = _link_watch.code  # (Kyty says it to one who watches alone)
+        out["service"] = _link_script() is not None
+        return out
+
+    async def link_watch(self, seen):
+        """Who asks for a code, for Steam's side of the plugin, wherever Steam is (_LinkWatch)."""
+        return await _link_watch.next(seen)
 
     async def link_allow(self, on):
         """Whether new devices may ask for a code."""
+        if on is not True:
+            _link_watch.may = "blocked"  # the player did it: that is no news
         return await self._link(_link_allow, on is True)
+
+    async def link_starts(self, device, on):
+        """Whether this device may start and close games."""
+        return await self._link(_link_starts, str(device), on is True)
 
     async def link_turn_away(self):
         return await self._link(_link_ask, "turn-away")

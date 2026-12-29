@@ -7,7 +7,7 @@ import { ControllersPage } from "./controllers";
 import { FlagsPage } from "./flags";
 import { GamePage } from "./game";
 import { patchGameInfo } from "./gameinfo";
-import { LinkPage } from "./link";
+import { LinkPage, watchLink } from "./link";
 import { patchLibraryMenu, setMenuGames } from "./menu";
 import { showTrophies, trophiesInSteam } from "./trophies";
 import { Page } from "./page";
@@ -98,13 +98,14 @@ function Content() {
 }
 
 export default definePlugin(() => {
-  // Nothing runs on its own: shortcuts are made when the plugin's panel or page is opened, a game's
+  // Nothing runs on its own but the question for KytyLink's code: shortcuts are made when the plugin's panel or page is opened, a game's
   // add-ons are looked for when its shortcut is opened or launched. The library's menu only needs the
   // shortcuts the settings know.
   getShortcuts()
     .then(setMenuGames)
     .catch((e) => console.error("KytyPS5-Native shortcuts", e));
   const stopAddons = watchAddons();
+  const stopLink = watchLink();
   trophiesInSteam()
     .then(showTrophies)
     .catch((e) => console.error("KytyPS5-Native trophies", e));
@@ -122,6 +123,7 @@ export default definePlugin(() => {
     icon: <FaPlaystation />,
     onDismount() {
       stopAddons();
+      stopLink();
       showTrophies(false);
       unpatchMenu();
       unpatchGameInfo();

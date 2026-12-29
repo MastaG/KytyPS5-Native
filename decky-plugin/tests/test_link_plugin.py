@@ -11,8 +11,10 @@ import threading
 import time
 import unittest
 
-from test_link_service import Case
+from test_link_service import Case, REPO
 from test_trophies import TMP, main
+
+A, B = "0a" * 32, "0b" * 32
 
 
 class Control:
@@ -74,19 +76,20 @@ class Control:
 class Plugin(Case):
     def setUp(self):
         super().setUp()
-        saved = {n: getattr(main, n) for n in ("_ids", "_kyty", "_user_env", "HOME", "CONFIG_DIR", "KYTYLINK", "LINK_DIR", "LINK_UNIT", "LINK_TITLES",
-                                               "LINK_ANSWERS_S", "LINK_LOOKS_S", "PROC", "SETTINGS", "_load")}
+        saved = {n: getattr(main, n) for n in ("_ids", "_kyty", "_user_env", "HOME", "CONFIG_DIR", "KYTYLINK", "LINK_DIR", "LINK_UNIT", "LINK_TITLES", "_link_watch",
+                                               "LINK_WAITS_S", "LINK_LEAVES_S", "LINK_ANSWERS_S", "LINK_LOOKS_S", "PROC", "SETTINGS", "_load")}
         self.addCleanup(lambda: [setattr(main, n, v) for n, v in saved.items()])
         main._ids = lambda: (os.getuid(), os.getgid())
         main._kyty = lambda: {"source": "plugin", "dir": self.kyty, "emulator": os.path.join(self.kyty, "kyty_emulator")}
         main._user_env = lambda: self.env
         main.HOME, main.CONFIG_DIR, main.KYTYLINK = self.home, self.config, os.path.join(self.config, "kytylink")
         main.LINK_DIR, main.LINK_UNIT, main.LINK_TITLES = self.folder, self.unit, self.titles_file
-        main.LINK_ANSWERS_S, main.LINK_LOOKS_S = 0.5, 0.1
+        main.LINK_WAITS_S, main.LINK_LEAVES_S, main.LINK_ANSWERS_S, main.LINK_LOOKS_S = 1, 0.3, 0.5, 0.1
         main.SETTINGS = os.path.join(self.dir, "settings.json")
         main.PROC = os.path.join(self.dir, "proc")
         os.makedirs(main.PROC)
         self.settings(games_dir=self.games)
+        main._link_watch = main._LinkWatch()
         self.plugin = main.Plugin()
 
     def settings(self, **s):
@@ -187,6 +190,103 @@ class Plugin(Case):
         self.put(os.path.join(main.PROC, "9", "comm"), "other\n")
         self.assertEqual(main._game_pids(), [30])
 
+    def test_the_code_wherever_steam_is(self):
+        self.put(main.KYTYLINK, "network\n")
+        kyty = self.control()
+
+        async def go():
+            ask = self.plugin.link_watch
+            first = await ask(0)
+            self.assertEqual((first["asks"], first["code"], first["blocked"]), (None, None, False))
+            waiting = asyncio.create_task(ask(first["number"]))
+            while not kyty.watchers:
+                await asyncio.sleep(0.02)
+            kyty.say("new allowed\nasks Tablet 9\ncode 012345\n")
+            since = time.monotonic()
+            now = await waiting
+            self.assertLess(time.monotonic() - since, 0.5)
+            self.assertEqual((now["asks"], now["code"]), ("Tablet 9", "012345"))
+            kyty.answers["list"] = "new allowed\nasks Tablet 9\n"
+            self.assertEqual((await self.plugin.get_link())["code"], "012345")
+            same = await ask(now["number"])  # nothing new: the same, after a while
+            self.assertEqual(same, now)
+            kyty.say("new allowed\n")
+            gone = await ask(now["number"])
+            self.assertEqual((gone["asks"], gone["code"]), (None, None))
+            kyty.say("new allowed\nasks Tablet\ncode 12345x\n")  # no code
+            self.assertIsNone((await ask(gone["number"]))["code"])
+            kyty.say("new allowed\nasks Tablet\ncode 111111\n")
+            now = await ask(0)
+            while now["code"] != "111111":
+                now = await ask(now["number"])
+            # The service dies: its code counts no more. It is back: watched again.
+            kyty.end()
+            self.assertIsNone((await ask(now["number"]))["code"])
+            again = self.control()
+            while not again.watchers:
+                now = await ask(now["number"])
+            # Steam is gone: nobody would show a code, so nobody watches.
+            again.lost.clear()
+            await asyncio.sleep(1.5)
+            self.assertEqual(again.watchers, [])
+            now = await ask(0)
+            now = await ask(now["number"])
+            self.assertEqual(len(again.watchers), 1)
+            os.remove(main.KYTYLINK)  # switched off
+            while again.watchers:
+                await ask(0)
+                await asyncio.sleep(0.05)
+        asyncio.run(asyncio.wait_for(go(), 60))
+        self.assertEqual(set(kyty.asked), {"watch", "list"})
+
+    def test_new_devices_are_blocked_by_kyty(self):
+        """That is news; what the player did here is none."""
+        self.put(main.KYTYLINK, "network\n")
+        kyty = self.control()
+        kyty.answers["new blocked"] = "new blocked\n"
+
+        async def go():
+            now = await self.plugin.link_watch(0)
+            while not kyty.watchers:
+                now = await self.plugin.link_watch(now["number"])
+            await asyncio.sleep(0.2)
+            kyty.say("new blocked\n")
+            now = await self.plugin.link_watch(now["number"])
+            self.assertTrue(now["blocked"])
+            self.assertFalse((await self.plugin.link_watch(now["number"]))["blocked"])  # once
+            kyty.say("new allowed\n")
+            now = await self.plugin.link_watch(now["number"])
+            self.assertTrue((await self.plugin.link_allow(False))["ok"])
+            kyty.say("new blocked\n")
+            now = await self.plugin.link_watch(now["number"])
+            self.assertFalse(now["blocked"])
+        asyncio.run(asyncio.wait_for(go(), 60))
+
+    def test_a_game_that_does_not_know_watch(self):
+        self.put(main.KYTYLINK, "network\n")
+        kyty = self.control()
+        kyty.answers["watch"] = "error not a question\n"
+
+        async def go():
+            for _ in range(3):
+                self.assertIsNone((await self.plugin.link_watch(1))["code"])
+        asyncio.run(go())
+        self.assertEqual(kyty.asked, ["watch"])  # not again and again
+
+    def test_who_may_start_games(self):
+        kyty = self.control()
+        kyty.rest = "new allowed\ndevice %s 1 0 One\ndevice %s 0 3 Two\nwatch-only %s\n" % (A, B, B)
+        s = asyncio.run(self.plugin.get_link())
+        self.assertEqual(([d["starts"] for d in s["devices"]], s["service"]), ([True, False], True))
+        for on, word in ((True, "allowed"), (False, "blocked")):
+            self.assertTrue(asyncio.run(self.plugin.link_starts(B, on))["ok"])
+            self.assertEqual(kyty.asked[-1], "starts %s %s" % (B, word))
+        self.assertEqual(asyncio.run(self.plugin.link_starts("x\nnew allowed", True)), {"ok": False, "log": "not a device"})
+        kyty.end()
+        self.assertEqual(asyncio.run(self.plugin.link_starts(B, True)), {"ok": False, "log": "KytyLink not running"})
+        self.put(os.path.join(self.folder, "devices"), "KytyLink devices 1\n%s 1 2 One\nend\n" % A)
+        self.assertIsNone(asyncio.run(self.plugin.get_link())["devices"][0]["starts"])
+
     @unittest.skipUnless(os.geteuid() == 0, "needs root, as Decky has it")
     def test_root_writes_nothing(self):
         """All of it is the player's, and nothing was root's for a moment: a folder that root alone could write in stays empty."""
@@ -210,6 +310,19 @@ class Plugin(Case):
         os.chmod(self.config, 0o755)
         self.assertFalse(asyncio.run(self.plugin.set_kytylink(True))["ok"])
         self.assertEqual(self.files(), [])
+
+
+class FrontEnd(unittest.TestCase):
+    def read(self, name):
+        with open(os.path.join(REPO, "decky-plugin", "src", name), encoding="utf-8") as f:
+            return f.read()
+
+    def test_the_front_end(self):
+        index, link = self.read("index.tsx"), self.read("link.tsx")
+        self.assertIn("const stopLink = watchLink();", index)
+        self.assertIn("stopLink();", index[index.index("onDismount"):])
+        self.assertIn('label="Can start games"', link)
+        self.assertIn('"New devices: Blocked"', link)
 
 
 if __name__ == "__main__":
