@@ -1,6 +1,7 @@
 #include "graphics/presentation/window/frameGen.h"
 
 #include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/gameHold.h"
@@ -16,7 +17,7 @@ namespace {
 std::unique_ptr<Driver> MakeDriver(Maker maker, const DriverParts& parts) {
 	switch (maker) {
 		case Maker::None: break;
-		case Maker::Fsr3: return MakeFsr3Driver(parts);
+		case Maker::Fsr3: return Picture::Control::HelixFrameGenAsked() ? MakeHelixDriver(parts) : MakeFsr3Driver(parts);
 		case Maker::Mako: return MakeMakoDriver(parts);
 	}
 	return nullptr;
@@ -87,6 +88,10 @@ bool Generators::Ready(const Grant& grant) {
 	if (m_grant != grant) {
 		if (grant.choice.maker == Maker::Mako && grant.choice.dynamic && !Picture::Control::Mako::LocalSelected()) {
 			NativeUpscaler::FgBroke("MAKO FG's own program has no dynamic mode. Choose another MAKO FG variant for it");
+			return false;
+		}
+		if (grant.choice.maker == Maker::Fsr3 && grant.choice.dynamic && Picture::Control::HelixFrameGenAsked()) {
+			NativeUpscaler::FgBroke("HelixSR's frame generation (KYTY_FRAMEGEN_HELIXSR) has no dynamic mode in Kyty. Choose 2x");
 			return false;
 		}
 		if (!NativeUpscaler::FgHold(grant)) return false;

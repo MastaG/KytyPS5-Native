@@ -10,6 +10,7 @@ namespace Picture::FrameGen {
 
 struct GeneratorAsk {
 	Choice choice;
+	bool   helix   = false;     // HelixSR's in the place of FSR 3's
 	bool   program = false;     // MAKO FG's own program, not Kyty's runtime for its model
 	Size   output {};           // of the pictures
 	Size   guides {};           // the largest plane of depth and motion; 0 x 0: it reads none

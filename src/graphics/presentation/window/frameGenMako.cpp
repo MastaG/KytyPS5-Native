@@ -1,8 +1,11 @@
 // MAKO FG by Eugenio Segala (picture/framegen/mako: its own program, or Kyty's runtime for its model) as the presenter drives it.
+#include "common/childLauncher.h"
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
+#include "graphics/picture/framegen/helix/generator.h"
 #include "graphics/picture/framegen/mako/generator.h"
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/window/frameGenDriver.h"
@@ -34,7 +37,7 @@ Mako::FrameRef Output(const Presenter::Frame& f) {
 
 class MakoDriver final: public Driver {
 public:
-	explicit MakoDriver(const DriverParts& parts): parts_(parts), generator_(NewGenerator(parts)) {}
+	MakoDriver(const DriverParts& parts, std::unique_ptr<Mako::Generator> generator): parts_(parts), generator_(std::move(generator)) {}
 
 	[[nodiscard]] bool Failed() const override { return generator_->Failed(); } // (it logs the cause itself)
 	[[nodiscard]] bool Ready() const override { return generator_->Ready(); }
@@ -122,7 +125,12 @@ bool MakoDriver::GenerateAt(vk::CommandBuffer command, Frame& /*b: it reads its 
 } // namespace
 
 std::unique_ptr<Driver> MakeMakoDriver(const DriverParts& parts) {
-	return std::make_unique<MakoDriver>(parts);
+	return std::make_unique<MakoDriver>(parts, NewGenerator(parts));
+}
+// HelixSR's frame generation has MAKO FG's two submissions: only what makes the picture is another.
+std::unique_ptr<Driver> MakeHelixDriver(const DriverParts& parts) {
+	return std::make_unique<MakoDriver>(
+	    parts, Picture::FrameGen::Helix::MakeGenerator(parts.graphics, parts.scheduler, parts.errands, kGuides, NativeUpscaler::FgWorks, Picture::Control::ReadHelixSettings(Common::ChildLauncher::Environment())));
 }
 
 } // namespace Libs::Graphics::FrameGen

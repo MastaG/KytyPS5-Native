@@ -874,6 +874,27 @@ def hlx_full_setup(archive, release, dlls):
     except (OSError, KeyError, zipfile.BadZipFile) as e:
         print('kytyps5-run: HLX FSR 4 Full not set up (%s); HLX FSR 4 stays available' % e, file=sys.stderr)
 
+# HelixSR's frame generation (KYTY_FRAMEGEN_HELIXSR=1, a trial): its library and settings file out of the same release, into dlls/hlx-fg. A settings file the
+# player changed is kept.
+HLX_FG = 'helixsr-scaler/OptiScaler/custom/HelixSR-FG/dlssg/'
+def hlx_fg_setup(archive, release, dlls):
+    stamp = os.path.join(dlls, '.release')
+    try:
+        if os.path.exists(stamp) and open(stamp).read().strip() == release: return
+        with zipfile.ZipFile(archive) as z:
+            names = set(z.namelist())
+            src, ini_src = ('%s/%s%s' % (release, HLX_FG, f) for f in ('nvngx_dlssg.dll', 'helixsr.ini'))
+            if src not in names: return
+            os.makedirs(dlls, exist_ok=True)
+            dll, ini = os.path.join(dlls, 'nvngx_dlssg.dll'), os.path.join(dlls, 'helixsr.ini')
+            with open(dll + '.new', 'wb') as d: d.write(z.read(src))
+            os.replace(dll + '.new', dll)
+            if ini_src in names and not os.path.exists(ini):
+                with open(ini, 'wb') as d: d.write(z.read(ini_src))
+        with open(stamp, 'w') as f: f.write(release + '\n')
+    except (OSError, KeyError, zipfile.BadZipFile) as e:
+        print("kytyps5-run: HelixSR's frame generation not set up (%s)" % e, file=sys.stderr)
+
 # HLX home: the helper, the FSR 4 DLL out of the HelixSR release, Proton 11.0.
 hlx_why = []  # (why hlx_setup failed, for the fallback line)
 def hlx_setup():
@@ -921,6 +942,7 @@ def hlx_setup():
         hlx_why[:] = [('HLX could not be set up (%s)' % e, 'missing:hlx_helper')]
         return False
     hlx_full_setup(zips[-1], release, os.path.join(home, 'dlls/hlx-full'))
+    if E.get('KYTY_FRAMEGEN_HELIXSR') == '1': hlx_fg_setup(zips[-1], release, os.path.join(home, 'dlls/hlx-fg'))
     # The helper's Wine prefix, made once before the game starts: Kyty waits 40 s for the helper, less than a first
     # prefix takes beside a loading game.
     prefix = os.path.join(home, 'wine-prefix')

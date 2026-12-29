@@ -14,6 +14,7 @@
 #include "graphics/picture/adapters/hud/ways.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/frameGenStatus.h"
+#include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/fsr3Settings.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/control/settings.h"
@@ -85,6 +86,7 @@ FrameGen::Stage::Plan Guides::PlanFor(const FrameGen::Choice& choice, Size seen)
 	if (choice.maker == Maker::None || ReadsGuides(choice)) p.guides = AskFor(choice.maker == Maker::Mako, output);
 	if (choice.maker == Maker::None) p.guides->without_hud = {}; // (a calibration looks at the planes alone)
 	p.generator.choice      = choice;
+	p.generator.helix       = choice.maker == Maker::Fsr3 && Control::HelixFrameGenAsked();
 	p.generator.program     = choice.maker == Maker::Mako && !local;
 	p.generator.output      = output;
 	p.generator.without_hud = hud;
