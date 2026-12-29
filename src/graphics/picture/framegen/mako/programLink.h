@@ -45,8 +45,8 @@ public:
 	[[nodiscard]] bool IsFor(vk::Extent2D extent, Protocol::Encoding encoding) const {
 		return m_context.IsOpen() && extent == m_extent && encoding == m_encoding;
 	}
-	void RecordIn(VkCommandBuffer command, VkImageView real, uint32_t input, bool linear) { m_copy.In(command, m_scheduler.RecordingFamily(), real, m_images[input], m_extent, linear); }
-	void RecordOut(VkCommandBuffer command, VkImageView shown, bool linear) { m_copy.Out(command, m_scheduler.RecordingFamily(), m_images[kOutput], shown, m_extent, linear); }
+	void RecordIn(VkCommandBuffer command, VkImageView real, uint32_t input, bool linear);
+	void RecordOut(VkCommandBuffer command, VkImageView shown, bool linear);
 	Channel&    Context() { return m_context; }
 	Timeline&   Shared() { return m_timeline; }
 	LatencyLog& Latency() { return m_latency; }

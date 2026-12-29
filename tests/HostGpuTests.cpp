@@ -870,47 +870,65 @@ public:
     return s_submit(s_real_queue, count, info, fence);
   }
 
-  // When the presenter leaves its own queue, and when it comes back. Pictures 30 ms apart, each done `takes` after it was sent.
+  // When the presenter leaves its own queue, and when it comes back. A pass begins once what it waits for is there, and takes its time then.
   static void CheckOwnQueueWatch() {
     constexpr const char *name = "OwnQueueWatch";
     using Change = OwnQueueWatch::Change;
-    double now = 0;
-    uint64_t tick = 0;
-    std::map<uint64_t, double> done;
+    using Pass = OwnQueueWatch::Pass;
+    struct Times { double begins, ends; };
+    double now = 0, free = 0; // free: when the queue is done with the last one
+    uint64_t number = 0;
+    std::map<uint64_t, Times> passes;
     int left = 0, back = 0;
-    const auto run = [&](OwnQueueWatch &watch, double seconds, double takes) {
-      for (const double end = now + seconds; now < end; now += 0.03) {
-        const auto change = watch.Look(now, [&](uint64_t t) { return done[t] <= now; });
+    // For so many seconds a picture every `apart`, whose copy or image comes `waits` later, and whose pass takes `takes`.
+    const auto run = [&](OwnQueueWatch &watch, double seconds, double apart, double waits, double takes) {
+      for (const double end = now + seconds; now < end; now += apart) {
+        const auto change = watch.Look(now, [&](uint64_t n) {
+          const Times &t = passes[n];
+          return now < t.begins ? Pass{Pass::State::Waits, 0} : now < t.ends ? Pass{Pass::State::Runs, 0} : Pass{Pass::State::Done, t.ends - t.begins};
+        });
         left += change == Change::Leaves ? 1 : 0;
         back += change == Change::Returns ? 1 : 0;
-        if (!watch.Away()) {
-          done[++tick] = now + takes;
-          watch.Sent(tick, now);
-        }
+        if (watch.Away()) continue;
+        const double begins = std::max(now + waits, free);
+        free = begins + takes;
+        passes[++number] = {begins, free};
+        watch.Sent(number);
       }
     };
-    OwnQueueWatch watch(0.1);
-    run(watch, 60, 0.09);
-    Require(name, "in time", left == 0, "the own queue was left without a reason");
-    now += 5; // a title that loads shows nothing
-    run(watch, 0.03, 0.01);
-    for (int i = 0; i < 20; i++) { // one late picture now and then
-      run(watch, 0.03, 0.2);
-      now += 0.3;
-      run(watch, 1, 0.01);
+    OwnQueueWatch watch(0.025);
+    run(watch, 60, 0.03, 0, 0.005);
+    Require(name, "in time", left == 0 && watch.Slow() == 0, "a queue that is well was left");
+    run(watch, 10, 0.15, 0.14, 0.005); // the title's frames, and so the copies, take 140 ms
+    run(watch, 5, 0.03, 0.5, 0.002);   // the display holds its images
+    Require(name, "what it waits for", left == 0 && watch.Slow() == 0, "a late copy or a held image counts as the queue's fault");
+    now += 1; // Kyty stands for a second with pictures on the way
+    run(watch, 1, 0.03, 0, 0.005);
+    now += 30; // a title that loads shows nothing
+    run(watch, 1, 0.03, 0, 0.005);
+    Require(name, "pauses", left == 0 && watch.Slow() == 0, "a pause counts as the queue's fault");
+    for (int i = 0; i < 20; i++) { // one long job of the title's holds up a few passes, again and again
+      run(watch, 0.1, 0.03, 0, 0.15);
+      run(watch, 1, 0.03, 0, 0.005);
     }
-    Require(name, "single late ones", left == 0, "a pause or a single late picture made it leave the own queue");
-    run(watch, 3, 0.38);
+    Require(name, "hitches", left == 0 && watch.Slow() > 0, "a hitch made it leave the own queue");
+    run(watch, 4, 0.1, 0, 0.38);
     Require(name, "starved", left == 1 && back == 0 && watch.Away(), "a queue that starves is not left");
-    run(watch, 50, 0.38);
+    run(watch, 50, 0.03, 0, 0.38);
     Require(name, "stays", left == 1 && back == 0, "it came back at once");
-    run(watch, 20, 0.01);
+    free = now;
+    run(watch, 20, 0.03, 0, 0.005);
     Require(name, "returns", left == 1 && back == 1 && !watch.Away(), "it did not come back");
-    run(watch, 2000, 0.38);
+    run(watch, 2000, 0.1, 0, 0.38);
     Require(name, "no to and fro", left == 3 && back == 2 && watch.Away(), "it does not settle");
+    // One that is never done.
+    OwnQueueWatch stuck(0.025);
+    left = 0, free = now;
+    run(stuck, 0.1, 0.03, 0, 1e9);
+    Require(name, "one stuck pass", left == 0 && stuck.Slow() == 1, "one pass was counted more than once");
     OwnQueueWatch at_once(0); // KYTY_PRESENT_QUEUE_LATE_MS=0
-    left = 0;
-    run(at_once, 1, 0.05);
+    left = 0, free = now;
+    run(at_once, 3, 0.03, 0, 0.005);
     Require(name, "for a test", left == 1, "it cannot be made to leave");
     std::printf("[host]    %-32s ok\n", name);
   }

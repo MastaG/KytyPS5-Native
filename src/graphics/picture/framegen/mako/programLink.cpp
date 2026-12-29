@@ -185,4 +185,12 @@ bool ProgramLink::StepEnd(uint64_t last_tick) {
 	return true;
 }
 
+void ProgramLink::RecordIn(VkCommandBuffer command, VkImageView real, uint32_t input, bool linear) {
+	m_copy.In(command, m_scheduler.RecordingFamily(), real, m_images[input], m_extent, linear);
+}
+
+void ProgramLink::RecordOut(VkCommandBuffer command, VkImageView shown, bool linear) {
+	m_copy.Out(command, m_scheduler.RecordingFamily(), m_images[kOutput], shown, m_extent, linear);
+}
+
 } // namespace Picture::FrameGen::Mako

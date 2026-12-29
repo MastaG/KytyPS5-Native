@@ -1,7 +1,9 @@
-// Whether the presenter's own compute queue (KYTY_PRESENT_QUEUE) still brings its pictures in time. A title that leaves the compute units no room starves what lies on
+// Whether the presenter's own compute queue (KYTY_PRESENT_QUEUE) still gets its share of the GPU. A title that leaves the compute units no room starves what lies on
 // another queue: a pass of 1.5 ms then took 380 ms beside a made-up load of that kind. Its pictures go over the graphics queue for a while, in turn with the title's work.
+// Judged by the pass's own time on the GPU, behind all that it waits for: a title that stutters, a copy or an image of the display that comes late is no reason.
 #pragma once
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 
@@ -10,55 +12,84 @@ namespace Libs::Graphics {
 class OwnQueueWatch {
 public:
 	enum class Change : uint8_t { None, Leaves, Returns };
+	struct Pass {
+		enum class State : uint8_t { Waits, Runs, Done };
+		State  state = State::Waits;
+		double took  = 0; // seconds, of one that is done
+	};
 
-	explicit OwnQueueWatch(double late): m_late_after(late) {}
+	explicit OwnQueueWatch(double slow): m_slow_from(slow) {}
 
-	// A picture was given to the own queue, in seconds of a clock that only goes on.
-	void Sent(uint64_t tick, double now) {
-		if (m_sent.size() < kMost) m_sent.push_back({tick, now});
+	// The next pass was given to the own queue: they are numbered 1, 2, 3 ...
+	void Sent(uint64_t number) {
+		if (m_sent.size() == kMost) m_sent.pop_front();
+		m_sent.push_back({number, 0});
 	}
-	// Before each picture. `done(tick)`: the GPU is done with that one. Only one that is seen waiting counts as late: when nobody has looked for a while, one that is done
-	// may have been done long ago.
-	template <class Done>
-	[[nodiscard]] Change Look(double now, Done&& done) {
-		while (!m_sent.empty() && done(m_sent.front().tick)) {
-			if (now - m_sent.front().at <= m_late_after) m_late = 0;
-			m_sent.pop_front();
+	// Before each picture, in seconds of a clock that only goes on. `of(number)`: that pass as the GPU has it now.
+	template <class Of>
+	[[nodiscard]] Change Look(double now, Of&& of) {
+		while (!m_sent.empty()) {
+			One&       first = m_sent.front();
+			const Pass pass  = of(first.number);
+			if (pass.state == Pass::State::Done) {
+				if (first.number != m_counted) Count(now, pass.took > m_slow_from);
+				m_sent.pop_front();
+				continue;
+			}
+			// One that is not done is judged by when it was first seen at work, and once.
+			if (pass.state == Pass::State::Runs) {
+				if (first.runs_since == 0) first.runs_since = now;
+				if (now - first.runs_since > m_slow_from && first.number != m_counted) {
+					m_counted = first.number;
+					Count(now, true);
+				}
+			}
+			break;
 		}
 		if (m_away) {
 			if (m_times > kBack.size() || now < m_back_at) return Change::None;
 			m_away = false;
-			m_late = 0;
+			m_slow = 0;
 			m_sent.clear();
 			return Change::Returns;
 		}
-		if (m_sent.empty() || now - m_sent.front().at <= m_late_after || m_sent.front().tick == m_counted) return Change::None;
-		m_counted = m_sent.front().tick;
-		if (++m_late < kInARow) return Change::None;
+		if (m_slow < kInARow || now - m_slow_since < kForSo) return Change::None;
 		m_away = true;
 		if (m_times < kBack.size()) m_back_at = now + kBack[m_times];
 		m_times++;
 		return Change::Leaves;
 	}
-	[[nodiscard]] bool Away() const { return m_away; }
+	[[nodiscard]] bool     Away() const { return m_away; }
+	[[nodiscard]] uint64_t Slow() const { return m_slow_ever; } // passes, since the start
 
+	static constexpr size_t                kMost   = 32;
 	static constexpr uint32_t              kInARow = 3;
+	static constexpr double                kForSo  = 1.0;       // seconds without one in time: a single long job of the title's holds up several passes at once
 	static constexpr std::array<double, 2> kBack {60.0, 300.0}; // it is tried again after so long, and after the third time no more
 
 private:
 	struct One {
-		uint64_t tick = 0;
-		double   at   = 0;
+		uint64_t number     = 0;
+		double   runs_since = 0;
 	};
-	static constexpr size_t kMost = 32;
+	void Count(double now, bool slow) {
+		if (!slow) {
+			m_slow = 0;
+			return;
+		}
+		if (m_slow++ == 0) m_slow_since = now;
+		m_slow_ever++;
+	}
 
-	const double    m_late_after;
+	const double    m_slow_from;
 	std::deque<One> m_sent;
-	uint64_t        m_counted = 0; // the last one that was late
-	uint32_t        m_late    = 0; // so many of them in a row
-	size_t          m_times   = 0; // so often it has left
-	double          m_back_at = 0;
-	bool            m_away    = false;
+	uint64_t        m_counted    = 0; // the last one that was counted before it was done
+	uint32_t        m_slow       = 0; // so many in a row
+	double          m_slow_since = 0;
+	uint64_t        m_slow_ever  = 0;
+	size_t          m_times      = 0; // so often it has left
+	double          m_back_at    = 0;
+	bool            m_away       = false;
 };
 
 } // namespace Libs::Graphics

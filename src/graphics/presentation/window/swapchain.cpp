@@ -11,6 +11,7 @@
 #include "gpu_blit_shaders/gpu_video_out_overlay_spv.h"
 #include "graphics/presentation/window/copyRoute.h"
 #include "graphics/presentation/window/ownQueueWatch.h"
+#include "graphics/presentation/window/passTimes.h"
 #include "graphics/presentation/window/presentPass.h"
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
@@ -286,6 +287,7 @@ struct Presenter::Impl {
 
 	RenderContext&        renderer;
 	WindowContext&        window;
+	PassTimes             pass_times {window.graphic_ctx}; // (goes after the scheduler)
 	Swapchain             swapchain;
 	CommandScheduler      present_scheduler;
 	FramePool             frames;
@@ -297,8 +299,8 @@ struct Presenter::Impl {
 	std::deque<Wanted>    wanted; // oldest first
 	CopyRoute             copy_route; // the renderer's mutex is held
 	OwnQueueWatch         own_queue {[] {
-		const char* v = std::getenv("KYTY_PRESENT_QUEUE_LATE_MS"); // (for tests; 100: with 0 every picture is late, and the own queue is left at once)
-		return v != nullptr ? std::strtod(v, nullptr) / 1e3 : 0.1;
+		const char* v = std::getenv("KYTY_PRESENT_QUEUE_LATE_MS"); // (for tests; 25: with 0 every pass is slow, and the own queue is left after a second)
+		return v != nullptr ? std::strtod(v, nullptr) / 1e3 : 0.025;
 	}()};
 	void WatchOwnQueue();
 	std::atomic<uint64_t> presented_overlay_revision {0};
@@ -2541,10 +2543,10 @@ void SayOwnQueue(bool runs, const char* why) {
 
 void Presenter::Impl::WatchOwnQueue() {
 	if (!present_scheduler.OwnQueue()) return;
-	switch (own_queue.Look(Picture::MonoSec(), [&](uint64_t tick) { return present_scheduler.IsFree(tick); })) {
+	switch (own_queue.Look(Picture::MonoSec(), [&](uint64_t number) { return pass_times.Of(number); })) {
 		case OwnQueueWatch::Change::None: return;
 		case OwnQueueWatch::Change::Leaves:
-			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures wait too long on the own queue (the title leaves the compute units no room): they go over the graphics "
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures take too long on the own queue (the title leaves the compute units no room): they go over the graphics "
 			                     "queue for a while\n");
 			SayOwnQueue(false, Picture::Control::kNoRoomBeside);
 			break;
@@ -2585,7 +2587,8 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 	auto&      command = present_scheduler.BeginCommand(!pass);
 	(pass ? pass_pictures : drawn_pictures)++;
 	if (present_scheduler.OwnQueue() && (pass_pictures + drawn_pictures) % 3600 == 0) {
-		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %" PRIu64 " pictures by the compute pass, %" PRIu64 " drawn on the graphics queue\n", pass_pictures, drawn_pictures);
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %" PRIu64 " pictures by the compute pass (%" PRIu64 " slow), %" PRIu64 " drawn on the graphics queue\n", pass_pictures, own_queue.Slow(),
+		             drawn_pictures);
 	}
 	const uint32_t ts = PresentGpuTimes::On() ? PresentGpuTimes::Get().Begin(window.graphic_ctx, command.Handle(), 1)
 	                                          : PresentGpuTimes::kNone;
@@ -2599,7 +2602,9 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 		             what == DrawnFor::FrameGenAhead ? Link::Comes::Later : generates ? Link::Comes::Next : Link::Comes::Once);
 	}
 	if (pass) {
+		pass_times.Begin(command.Handle(), pass_pictures);
 		swapchain.RecordPresentPass(command, *main, shown);
+		pass_times.End(command.Handle(), pass_pictures);
 	} else {
 		swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
 	}
@@ -2612,7 +2617,7 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 	}
 	const uint64_t tick = swapchain.Submit(present_scheduler, again);
 	if (shown) panel->Used(*shown, tick);
-	if (pass) own_queue.Sent(tick, Picture::MonoSec());
+	if (pass) own_queue.Sent(pass_pictures);
 	if (for_headset) {
 		headset->Submitted(present_scheduler.GetMasterSemaphore(), tick);
 	}
