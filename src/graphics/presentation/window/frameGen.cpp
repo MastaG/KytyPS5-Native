@@ -1,6 +1,7 @@
 #include "graphics/presentation/window/frameGen.h"
 
 #include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/gameHold.h"
@@ -88,6 +89,10 @@ bool Generators::Ready(const Grant& grant) {
 	if (m_grant != grant) {
 		if (grant.choice.maker == Maker::Mako && grant.choice.dynamic && !Picture::Control::Mako::LocalSelected()) {
 			NativeUpscaler::FgBroke("MAKO FG's own program has no dynamic mode. Choose another MAKO FG variant for it");
+			return false;
+		}
+		if (const char* const missing = grant.choice.maker == Maker::Helix ? Picture::Control::HelixMissing() : ""; missing[0] != '\0') {
+			NativeUpscaler::FgBroke(missing);
 			return false;
 		}
 		if (!NativeUpscaler::FgHold(grant)) return false;

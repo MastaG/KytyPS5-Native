@@ -11,6 +11,7 @@
 namespace Picture::Control {
 
 bool                               HelixFrameGenThere(); // looks for the files
+const char*                        HelixMissing();       // what of them is not there, for the player; "": nothing
 bool                               HelixFullSizeThere(); // likewise
 // Any thread. The row changes it during play and counts HelixSizeEpoch up: another number is another choice for frame generation's stage, as with MakoVariant::Epoch.
 bool                               HelixFullSize();

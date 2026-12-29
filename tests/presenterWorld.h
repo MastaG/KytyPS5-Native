@@ -407,6 +407,7 @@ std::unique_ptr<Mako::Generator> MakeGenerator(GraphicContext&, Libs::Graphics::
 } // namespace Picture::FrameGen::Helix
 namespace Picture::Control {
 bool                      HelixFullSize() { return false; }
+const char*               HelixMissing() { return ""; }
 FrameGen::Helix::Settings ReadHelixSettings(const std::vector<std::string>&) { return {}; }
 void                      ReportFallback(const std::string&, const std::string&, const std::string&, const std::string&, bool) {}
 void                      ClearFallback(const std::string&) {}
