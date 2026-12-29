@@ -19,6 +19,7 @@
 #include <memory>
 #include <optional>
 #include <poll.h>
+#include <pthread.h>
 #include <string>
 #include <sys/resource.h>
 #include <sys/signalfd.h>
@@ -228,6 +229,7 @@ int Service::Run() {
 } // namespace
 
 int Main() {
+	(void)pthread_setname_np(pthread_self(), "KytyLink"); // no game: whoever looks for one by the program's name does not find this
 	// For signalfd, and before there is a thread.
 	sigset_t ends;
 	sigemptyset(&ends);

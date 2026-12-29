@@ -786,6 +786,7 @@ void AsAProgram() {
 	CHECK(KytyLink::ReadSecretFile(keys / "secret", secret, error));
 	const auto at = KytyLink::Address::Loopback(KytyLink::Family::V4, port);
 	CHECK(Within(5000, [&] { return TextIn(log).find("the service is ready at 127.0.0.1:" + std::to_string(port)) != std::string::npos; }));
+	CHECK(TextIn("/proc/" + std::to_string(service.id) + "/comm") == "KytyLink\n"); // whoever looks for a game by the program's name does not find it
 	const long alone = service.Kb("VmRSS:");
 	{
 		App app;

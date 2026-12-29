@@ -18,6 +18,26 @@ def load():
     return module
 
 
+class Game(unittest.TestCase):
+    def test_what_is_a_game(self):
+        """KytyLink's service is the same program and there all the time: the plugin is installed beside it."""
+        d = load()
+        self.assertIs(d.game_running(), False)
+        with tempfile.TemporaryDirectory() as d.PROC:
+            def process(pid, name, *words):
+                os.makedirs(os.path.join(d.PROC, pid), exist_ok=True)
+                for file, text in (("comm", name + "\n"), ("cmdline", "\0".join(("/k/kyty_emulator", *words, "")))):
+                    with open(os.path.join(d.PROC, pid, file), "w") as f:
+                        f.write(text)
+            os.mkdir(os.path.join(d.PROC, "8"))  # it has just ended
+            process("9", "bash", "--game", "x")
+            for pid, words in (("10", ["--link-service"]), ("11", ["--zar-cat", "a", "b"]), ("12", ["--supports-vr", "a"])):
+                process(pid, "kyty_emulator", *words)
+            self.assertFalse(d.game_running())
+            process("13", "kyty_emulator", "--game", "x")
+            self.assertTrue(d.game_running())
+
+
 class Left(unittest.TestCase):
     """The unit's group is a file of this test's own, its systemctl kill sends the signal to what is in it."""
 
