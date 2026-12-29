@@ -56,9 +56,11 @@ function Content() {
               ? "Needs a newer Kyty"
               : !state.kytylink_built
                 ? "Not in this Kyty"
-                : state.kytylink_library
-                  ? "Stream to the KytyLink app"
-                  : "libpyrowave-shared.so.1 is missing"
+                : !state.kytylink_library
+                  ? "libpyrowave-shared.so.1 is missing"
+                  : state.kytylink && state.kytylink_running === false
+                    ? "Not running"
+                    : "Stream to the KytyLink app"
           }
           checked={state.kytylink}
           // Without KytyLink in this Kyty or its codec it can still be switched off.

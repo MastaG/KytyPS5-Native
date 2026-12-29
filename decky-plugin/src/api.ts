@@ -57,11 +57,13 @@ export interface State {
   // The console language for every game: "steam" (Steam's language, through the shortcut) or one of Kyty's codes.
   language: string;
   // KytyLink, the link to Kyty's headset app, for the whole system. kytylink_supported: the launch wrapper in use knows it.
-  // kytylink_built: this Kyty is built with it. kytylink_library: Kyty finds the codec it needs.
+  // kytylink_built: this Kyty is built with it. kytylink_library: Kyty finds the codec it needs. kytylink_running: its service
+  // answers; null: this Kyty has none, and each game has KytyLink for itself.
   kytylink: boolean;
   kytylink_supported: boolean;
   kytylink_built: boolean;
   kytylink_library: boolean;
+  kytylink_running: boolean | null;
   kernel: { items: KernelItem[]; method: "files" | "rpm-ostree" | "limine" | "unsupported"; ours: boolean; reboot: boolean; all_ok: boolean };
   game_running: boolean;
 }
