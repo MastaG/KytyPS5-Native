@@ -343,11 +343,11 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 	if ((guard_ || late) && !first && !RuleIsDue()) return;
 	if (WaitsForLate(seen)) return;
 	if (plan.generator.program && errands_.HasLeft()) return hold(Why::LastRun); // (it has that memory, and a second one that hangs would have as much)
-	after_late_ &= seen.choice == late_choice_; // (the same chosen again meanwhile is no larger than it was)
+	after_late_ &= seen.choice == late_choice_ && plan.generator.program; // (chosen again meanwhile it is no larger than it was; of others no end was measured)
 	Need need = NeedOf(plan, after_late_);
 	if (IsThere(images_.State()) && Suits(plan)) need.guides = 0; // (it is there)
 	const auto now = hooks_.memory();
-	if (const Why why = WhyNot(first || after_late_, now, need.All()); why != Why::None) {
+	if (const Why why = WhyNot(first || late || after_late_, now, need.All()); why != Why::None) {
 		// (what it waited for is over but for the last seconds: no other reason for the player to read)
 		const bool nearly = (why == Why::Settling || why == Why::Pressure) && MonoSec() - other_until_ < kNearlySec;
 		if (nearly && !OfMemory(seen.machine.why)) return;

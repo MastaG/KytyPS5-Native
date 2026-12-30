@@ -654,6 +654,28 @@ PICTURE_TEST(StageLateInAFullGame) {
 		w.Look(60 * kLooksASecond);
 		CHECK(w.Is(State::Paused, Why::Memory));
 	}
+	{
+		World      w; // of a generator that is no such program nobody knows what its end gives back: its full count, and the margin once it was refused
+		const long need = World::NeedOf(kFsr3);
+		w.Choose(kFsr3);
+		w.Look(3);
+		w.stage.Lost(w.made, Ended::Late);
+		w.Look(3);
+		w.free = need + Memory::kKeepMiB - 1;
+		w.Look(12 * kLooksASecond);
+		CHECK(w.Is(State::Paused, Why::Memory));
+		w.free = need + Memory::kKeepMiB + Memory::ReturnRule::kFrameGen.margin_mib - 1;
+		w.Look(60 * kLooksASecond);
+		CHECK(w.Is(State::Paused, Why::Memory));
+		w.free++;
+		w.Look(6 * kLooksASecond);
+		CHECK(w.Is(State::Running));
+		w.stage.Lost(w.made, Ended::Late);
+		w.Look(3);
+		w.free = need + Memory::kKeepMiB; // (asked for the first time, it needs no margin)
+		w.Look(22 * kLooksASecond);
+		CHECK(w.Is(State::Running));
+	}
 	World w; // another one has nothing to do with it, and then the program's own next start is a first one
 	late_in_a_full_game(w);
 	w.free = 5000;

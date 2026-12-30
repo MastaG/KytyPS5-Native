@@ -91,7 +91,7 @@ public:
 	// This grant's generator has ended and makes no picture any more: it has failed now. The player reads whether it stopped or never started, the
 	// grant is over, and with it goes the generator, at the next Allowed; nobody makes it again before the player chooses. One that was Late is
 	// paused instead, and started again after a while: 5 s, which each run shorter than a minute doubles, up to 80 s. One of a minute leaves it as it is, and
-	// each further minute halves it again (memory/returnRule.h). It was not told to go for lack of memory, so it is asked for no more than
+	// each further minute halves it again (memory/returnRule.h). MAKO FG's program was not told to go for lack of memory, so it is asked for no more than
 	// its end gives back (mako/memoryNeed.h) and what any first start leaves, until it has started. One that Refused has failed for the frames there are: others
 	// get another try (FramesAre).
 	void Lost(const Grant& grant, Ended how = Ended::ForGood);
