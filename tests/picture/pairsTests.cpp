@@ -263,6 +263,7 @@ Picture::Control::PaceVariables    Pace(std::map<std::string, std::string> env) 
 
 PICTURE_TEST(FkatSwitch) {
 	CHECK(!Pace({}).fkat && !Pace({{"KYTY_FKAT", "0"}}).fkat && !Pace({{"KYTY_FKAT", ""}}).fkat && Pace({{"KYTY_FKAT", "1"}}).fkat);
+	CHECK(!Pace({{"KYTY_FKAT", "1"}}).fkat_pass && !Pace({{"KYTY_FKAT_PASS", "0"}}).fkat_pass && Pace({{"KYTY_FKAT_PASS", "1"}}).fkat_pass);
 	const std::string log = std::filesystem::temp_directory_path() / ("kyty-fkat-" + std::to_string(::getpid()) + ".log");
 	CHECK(Picture::Control::FkatFileBeside(log).empty() && Picture::Control::FkatFileBeside("").empty() && Picture::Control::FkatFileBeside("/dev/null").empty() && Picture::Control::FkatFileBeside("pipe:[12]").empty());
 	std::ofstream(log) << "x";

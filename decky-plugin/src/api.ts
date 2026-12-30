@@ -3,7 +3,7 @@
 import { callable, toaster } from "@decky/api";
 import { useEffect, useState } from "react";
 import { setMenuGames } from "./menu";
-import { ART_VERSION, Game, languageChanged, needsSync, syncAll, syncGame } from "./shortcuts";
+import { artVersion, Game, languageChanged, needsSync, syncAll, syncGame } from "./shortcuts";
 import { kytyShortcuts } from "./steamapps";
 
 export interface KernelItem {
@@ -41,6 +41,8 @@ export interface State {
   games_dir: string;
   games_dir_state: "ok" | "empty" | "missing";
   art_version: number;
+  // The Kyty in use makes PNGs of the games' DDS pictures.
+  makes_pictures: boolean;
   ps5_apu: boolean;
   games: Game[];
   gone: Record<string, { appid: number; own?: boolean }>;
@@ -156,7 +158,7 @@ export interface GameInfo {
   // The composite route's despeckle filter (KYTY_HLX_DESPECKLE in the menu file): "0", "2" or "default" (1).
   despeckle_supported: boolean;
   despeckle: string;
-  // What the game's own upscaler is, from its upscaler profile: "TAA", "FSR3", or "" (not known).
+  // What the game's own upscaler is, as Kyty names it: "TAA", "FSR 3", ..., or "" (not known).
   upscaler_game_kind: string;
   // Post-processing: the wrapper reads KYTY_POSTFX_* from the menu file; those lines, the env file's pinned ones (which
   // win), its unpinned ones without a menu line (what the game starts with), a LUT file.
@@ -188,7 +190,7 @@ export interface GameInfo {
   rr_floors: number[];
   rr_game_floor: number;
   preset_versions: string[];
-  // KYTY_FLIP_RATE in the menu file: "default" when none, else title | 0 | 40 | 1 | 2.
+  // KYTY_FLIP_RATE in the menu file: "default" when none, else title | unlocked | 0 | 40 | 1 | 2.
   flip_rate: string;
   flip_rate_default: string;
   // The refresh rate the game runs at (its own, else the global one), for the cap's fps; 0: the screen's.
@@ -355,9 +357,11 @@ export const setPostfx = callable<[titleId: string, key: string | null, value: n
 export type PlanOption = { value: string; ok: boolean; reason: string; hint: string; note?: string; note_text?: string; mib: number | null; when: string };
 export type PlanRow = { key: string; visible: boolean; when: string; selected: string | null; reason: string; options: PlanOption[] };
 // A choice that did not run as asked (G47): the row, what was asked, what runs, why; "start" from the launch wrapper,
-// "kyty" from the emulator; text is Kyty's own sentence for it; waits: it ended by itself (missing in an older plan file).
-export type PlanFallback = { row: string; asked: string; running: string; why: string; source: string; text: string; waits?: boolean };
-export type ImagePlan = { schema: string; title: string; status: string; memory: { line: string; budget_mib?: number | null }; rows: PlanRow[]; fallbacks?: PlanFallback[] };
+// "kyty" from the emulator; text is Kyty's own sentence for it; waits: it ended by itself. state: "off", "paused", "not_needed" or
+// "starting"; value: the menu file's value of what ran ("off": nothing); code: fallback_reasons of the catalog.
+export type PlanFallback = { row: string; asked: string; running: string; why: string; source: string; text: string; waits: boolean; state: string; value?: string; code: string };
+// keeps_speed: the game keeps its speed at any frame rate (missing in an older plan file).
+export type ImagePlan = { schema: string; title: string; keeps_speed?: boolean; status: string; memory: { line: string; budget_mib?: number | null }; rows: PlanRow[]; fallbacks?: PlanFallback[] };
 // running: the plan is of the game that runs now.
 // title_rates: the refresh rates the game can get (Hz): one, or 60 and 120 where it may have a 120 Hz mode.
 export type ImagePlanInfo = { plan: ImagePlan | null; values: Record<string, string>; env_sets: Record<string, string>; env_starts?: Record<string, string>; defaults: Record<string, string>; stale?: boolean; running?: boolean; title_rates: number[] };
@@ -384,7 +388,7 @@ export interface LinkedDevice {
   // Whether it may start and close games; null: not known, for Kyty does not answer.
   starts: boolean | null;
 }
-// running: Kyty's service or a game does, and answers. may: whether new devices may ask for a code; null: not known. guessed: Kyty has blocked them, after too many wrong codes. saved: false while a device that was unpaired is still in Kyty's file, which cannot be written. asks: there is a code on the TV, for the device that calls itself so. code: the code, when it is known here. service: this Kyty has one. error: why the
+// running: Kyty's service or a game does, and answers. may: whether new devices may ask for a code; null: not known. guessed: Kyty has blocked them, after too many wrong codes. saved: false while a device that was unpaired is still in Kyty's file, which cannot be written. asks: there is a code on the TV, for the device that calls itself so. code: the code, when it is known here. service: this Kyty has one. steam: whether the apps have the entry "Steam", Gaming Mode as a whole; null: this Kyty has none. error: why the
 // list cannot be read.
 export interface Link extends Result {
   running: boolean;
@@ -393,6 +397,9 @@ export interface Link extends Result {
   asks: string | null;
   code: string | null;
   service?: boolean;
+  steam?: boolean | null;
+  // The device that sees the entry "Steam" now, by its name; "": it has none.
+  seen_by?: string | null;
   devices: LinkedDevice[];
   saved: boolean;
   error?: string;
@@ -407,9 +414,12 @@ export interface LinkNews {
   number: number;
   asks: string | null;
   code: string | null;
+  // As in Link.
+  seen_by: string | null;
   blocked: boolean;
 }
 export const linkWatch = callable<[seen: number], LinkNews>("link_watch");
+export const linkSteam = callable<[on: boolean], Link>("link_steam");
 export const linkUnpair = callable<[device: string], Link>("link_unpair");
 export const setVr = callable<[titleId: string, mode: string], Result>("set_vr");
 export const findHeadset = callable<[titleId: string], Result & { uses?: boolean }>("find_headset");
@@ -448,6 +458,7 @@ export interface PadProfiles {
   game_running: boolean;
   // The Kyty in use has the light brightness, the stick dead zone and the triggers' start and end.
   shaping: boolean;
+  hands: boolean; // the Kyty in use has the settings that only a headset's controllers have
 }
 export const getControllers = callable<[], PadProfiles>("get_controllers");
 export const setController = callable<[kind: string, key: string, value: string | null], Result>("set_controller");
@@ -468,6 +479,7 @@ export interface GamePads {
   game_strengths: boolean;
   // As in PadProfiles.
   shaping: boolean;
+  hands: boolean; // the Kyty in use has the settings that only a headset's controllers have
 }
 export const getGameControllers = callable<[titleId: string], GamePads | null>(
   "get_game_controllers",
@@ -525,24 +537,27 @@ export async function updatePlugin(release: Release) {
   toast(r.ok ? "Updated, Decky restarts" : r.log || "failed");
 }
 
-// One game's Steam shortcut, made (or updated, its artwork made again) now: the games list's "Add to Steam".
+// One game's Steam shortcut, made (or updated, with the artwork it has none of) now: the games list's "Add to Steam".
 // Returns the shortcut's app id.
 export async function addToSteam(titleId: string): Promise<number> {
   const s = await getState();
   if (!s.kyty_installed) throw new Error("Kyty is not installed");
   const g = s.games.find((x) => x.title_id === titleId);
   if (!g) throw new Error("The game is not in the games folder any more");
-  return syncGame(g, s.runner, s.kyty_dir, true);
+  return syncGame(g, s.runner, s.kyty_dir, artVersion(s.makes_pictures), true);
 }
+
+// Artwork for all of them takes memory and time: not beside a game.
+const wantsArt = (s: State) => s.art_version < artVersion(s.makes_pictures) && !s.game_running;
 
 let syncRunning = false;
 async function sync(s: State) {
   if (syncRunning) return;
   syncRunning = true;
   try {
-    const redoArt = s.art_version !== ART_VERSION;
-    await syncAll(s.games, s.gone, s.runner, s.kyty_dir, redoArt);
-    if (redoArt) await setArtVersion(ART_VERSION);
+    const redoArt = wantsArt(s);
+    await syncAll(s.games, s.gone, s.runner, s.kyty_dir, artVersion(s.makes_pictures), redoArt);
+    if (redoArt) await setArtVersion(artVersion(s.makes_pictures));
   } catch (e) {
     console.error("KytyPS5-Native sync", e);
   }
@@ -550,7 +565,7 @@ async function sync(s: State) {
 }
 
 const wantsSync = async (s: State) =>
-  s.kyty_installed && (needsSync(s.games, s.gone) || s.art_version !== ART_VERSION || (await languageChanged()));
+  s.kyty_installed && (needsSync(s.games, s.gone) || wantsArt(s) || (await languageChanged()));
 
 export const getShortcuts = callable<[], { title_id: string; appid: number }[]>("get_shortcuts");
 

@@ -50,7 +50,7 @@ struct HelperSwitches {
 	bool                    realtime      = false; // KYTY_HLX_RT=1: the thread that hands frames over runs SCHED_FIFO
 	bool                    vulkan        = false; // KYTYPS5_HLX_BACKEND, KYTY_HLX_BACKEND=vulkan: HLX DLSS without vkd3d
 	bool                    fit_images    = true;  // KYTY_UPSCALER_FIT=0: images as large as the title may need, not as the frame needs
-	bool                    patient       = false; // KYTY_HLX_PATIENCE=1: an upscaler whose program lives does not end at its first late answer, and comes back when it was given up
+	bool                    patient       = true;  // KYTY_HLX_PATIENCE=0: an upscaler ends at its first late answer, also when its program lives, and does not come back
 	bool                    room_guard    = true;  // KYTY_HLX_MEMORY_GUARD=0: an upscaler starts even where it does not fit, and stays when the system runs short
 };
 

@@ -170,8 +170,8 @@ endif()
 option(KYTY_BUILD_LAUNCHER "Build Qt launcher" ON)
 # KytyLink (graphics/presentation/link): a title on another device in the home network. OFF, or without its library: a Kyty that has none of it and says so when it
 # is asked for (link/linkOff.cpp).
-# TO DO, with the library's first push: 3rdparty/kytylink becomes a submodule, https://git.positron.app/Etisare/KytyLink.git, in .gitmodules and pinned to the commit
-# this was built with, as the others there. Until then it is an untracked copy of the library's main (git archive), and a fresh clone of Kyty has none.
+# The library is the submodule 3rdparty/kytylink, pinned to the commit this is built with: `git submodule update --init` brings it. A commit of it is pushed
+# before one of Kyty's points to it.
 option(KYTY_KYTYLINK "Build KytyLink's end" ON)
 if(KYTY_KYTYLINK AND NOT EXISTS "${KYTY_THIRD_PARTY_DIR}/kytylink/CMakeLists.txt")
 	message(WARNING "3rdparty/kytylink is not there: this Kyty is built WITHOUT KytyLink. See docs/KYTYLINK.md, Building. -DKYTY_KYTYLINK=OFF if that is meant.")
@@ -239,6 +239,29 @@ else()
 	list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/presentation/link/")
 	list(FILTER kyty_emulator_src EXCLUDE REGEX "/link_service/.*\\.cpp$")
 	list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/presentation/link/linkOff.cpp" "${KYTY_SOURCE_DIR}/link_service/serviceOff.cpp")
+	# These need nothing of the library's, and --zar-cat makes pictures with them for the Decky plugin.
+	list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/link_service/bc7.cpp" "${KYTY_SOURCE_DIR}/link_service/gamePicture.cpp" "${KYTY_SOURCE_DIR}/link_service/smallPicture.cpp")
+endif()
+
+# Gaming Mode for KytyLink's entry "Steam" (link_steam/). PipeWire's library is loaded when it is needed; its headers have to be here, and xcb (for stillScreen.h). Without them Kyty is built without the entry
+# (steamOff.cpp), and says so when it is switched on.
+find_path(KYTY_PIPEWIRE_HEADERS pipewire/pipewire.h PATH_SUFFIXES pipewire-0.3)
+find_path(KYTY_SPA_HEADERS spa/param/video/format-utils.h PATH_SUFFIXES spa-0.2)
+find_path(KYTY_XCB_HEADERS xcb/xcb.h)
+find_library(KYTY_XCB_LIBRARY xcb)
+if(KYTY_KYTYLINK AND KYTY_PIPEWIRE_HEADERS AND KYTY_SPA_HEADERS AND KYTY_XCB_HEADERS AND KYTY_XCB_LIBRARY)
+	set(KYTY_LINK_STEAM ON)
+	file(GLOB link_steam_src CONFIGURE_DEPENDS "${KYTY_SOURCE_DIR}/link_steam/*.cpp")
+	list(REMOVE_ITEM link_steam_src "${KYTY_SOURCE_DIR}/link_steam/steamOff.cpp")
+	set_source_files_properties(${link_steam_src} PROPERTIES COMPILE_OPTIONS "-isystem${KYTY_PIPEWIRE_HEADERS};-isystem${KYTY_SPA_HEADERS}")
+	list(APPEND kyty_emulator_src ${link_steam_src})
+else()
+	set(KYTY_LINK_STEAM OFF)
+	list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/link_steam/steamOff.cpp")
+	if(KYTY_KYTYLINK)
+		message(STATUS "PipeWire's headers or xcb were not found: KytyLink is built without the entry \"Steam\"")
+		list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/link_steam/busySign.cpp")
+	endif()
 endif()
 
 find_program(KYTY_GLSLANG_VALIDATOR NAMES glslangValidator glslang REQUIRED)
@@ -299,7 +322,9 @@ add_gpu_blit_shader(gpu_blit_fs_triangle gpu_blit_fs_triangle.vert)
 add_gpu_blit_shader(gpu_video_out_overlay gpu_video_out_overlay.frag)
 add_gpu_blit_shader(gpu_imgui_hdr gpu_video_out_overlay.frag -DIMGUI_HDR=1)
 add_gpu_blit_shader(gpu_link_picture gpu_video_out_overlay.frag -DLINK_PICTURE=1) # the same for KytyLink's app (presentation/link/picturePass.h)
+add_gpu_blit_shader(gpu_link_pass gpu_video_out_overlay.frag -S comp -DLINK_PICTURE=1 -DLINK_PASS=1) # that one as a compute pass (presentation/link/pictureCompute.h)
 add_gpu_blit_shader(gpu_video_out_present gpu_video_out_overlay.frag -S comp -DPRESENT_PASS=1) # the same as a compute pass (presentation/window/presentPass.h)
+add_gpu_blit_shader(gpu_fkat_fill gpu_fkat_fill.comp) # KYTY_FKAT's marks (presentation/window/markPass.h)
 add_gpu_blit_shader(gpu_postfx gpu_postfx.frag) # post-processing of the final frame (presentation/postFx.h)
 # At SPIR-V 1.6 glslang declares a task shader's workgroup size with LocalSizeId, which needs maintenance4.
 list(APPEND kyty_emulator_src ${gpu_blit_shader_headers})
@@ -313,6 +338,9 @@ list(REMOVE_DUPLICATES kyty_emulator_src)
 set(kyty_emulator_link_libraries common Vulkan::Headers SDL3::SDL3-static imgui xxhash FFmpeg::ffmpeg fmt::fmt nlohmann_json::nlohmann_json LibAtrac9 kyty_git_version Zydis::Zydis xbyak::xbyak opus OpenXR::openxr_loader libzstd_static)
 if(KYTY_KYTYLINK)
 	list(APPEND kyty_emulator_link_libraries kytylink_host)
+endif()
+if(KYTY_LINK_STEAM)
+	list(APPEND kyty_emulator_link_libraries ${KYTY_XCB_LIBRARY})
 endif()
 
 # Linux system libraries.
@@ -493,6 +521,27 @@ target_include_directories(eye_layers_tests PRIVATE ${inc_headers})
 add_executable(overlay_code_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayCodeTests.cpp")
 target_include_directories(overlay_code_tests PRIVATE ${inc_headers})
 
+add_executable(overlay_rules_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayRulesTests.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/presentation/overlayLayout.cpp")
+target_compile_definitions(overlay_rules_tests PRIVATE KYTY_OVERLAY_RECORDINGS="${KYTY_TESTS_DIR}/data/overlay-recordings.txt")
+target_include_directories(overlay_rules_tests PRIVATE ${inc_headers})
+
+add_executable(overlay_states_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayStatesTests.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayStates.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/control/upscalerStatus.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/frameGenStatus.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/picture/titles/ownUpscaler.cpp")
+target_include_directories(overlay_states_tests PRIVATE ${inc_headers})
+target_link_libraries(overlay_states_tests PRIVATE nlohmann_json::nlohmann_json)
+target_compile_definitions(overlay_states_tests PRIVATE KYTY_TITLE_DEFAULTS="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-defaults")
+
+# The same overlay painted by the real ImGui, on the processor.
+add_executable(overlay_picture_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayPictureTests.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/presentation/overlayLayout.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayPaint.cpp")
+target_compile_definitions(overlay_picture_tests PRIVATE KYTY_OVERLAY_RECORDINGS="${KYTY_TESTS_DIR}/data/overlay-recordings.txt")
+target_include_directories(overlay_picture_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")
+target_link_libraries(overlay_picture_tests PRIVATE imgui SDL3::SDL3-static)
+
 add_executable(headset_overlay_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HeadsetOverlayTests.cpp")
 target_link_libraries(headset_overlay_tests common fmt::fmt Vulkan::Headers Threads::Threads)
 target_include_directories(headset_overlay_tests PRIVATE ${inc_headers})
@@ -534,10 +583,24 @@ if(KYTY_KYTYLINK)
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/homeAddress.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/pairing.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/secret.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/presentation/link/setupThere.cpp")
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/setupThere.cpp" "${KYTY_SOURCE_DIR}/link_steam/busySign.cpp")
 	target_link_libraries(link_service_tests kytylink_host common fmt::fmt Vulkan::Headers nlohmann_json::nlohmann_json)
 	target_include_directories(link_service_tests PRIVATE ${inc_headers})
 	target_compile_definitions(link_service_tests PRIVATE LINK_SERVICE_RUN_SCRIPT="${PROJECT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-run.sh")
+endif()
+
+if(KYTY_LINK_STEAM)
+	add_executable(link_steam_pad_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkSteamPadTests.cpp" "${KYTY_SOURCE_DIR}/link_steam/steamPad.cpp")
+	target_link_libraries(link_steam_pad_tests kytylink_host)
+	target_include_directories(link_steam_pad_tests PRIVATE ${inc_headers})
+	find_library(KYTY_PIPEWIRE_LIBRARY pipewire-0.3) # for the made-up gamescope of the tests
+	if(KYTY_PIPEWIRE_LIBRARY)
+		add_executable(link_steam_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkSteamTests.cpp" "${KYTY_SOURCE_DIR}/link_steam/busySign.cpp" "${KYTY_SOURCE_DIR}/link_steam/capture.cpp"
+			"${KYTY_SOURCE_DIR}/link_steam/pipewireLibrary.cpp" "${KYTY_SOURCE_DIR}/link_steam/stillScreen.cpp")
+		target_link_libraries(link_steam_tests ${KYTY_PIPEWIRE_LIBRARY} ${KYTY_XCB_LIBRARY} ${CMAKE_DL_LIBS} Threads::Threads)
+		target_include_directories(link_steam_tests PRIVATE ${inc_headers})
+		target_include_directories(link_steam_tests SYSTEM PRIVATE "${KYTY_PIPEWIRE_HEADERS}" "${KYTY_SPA_HEADERS}")
+	endif()
 endif()
 
 add_executable(video_out_vrr_tests EXCLUDE_FROM_ALL
@@ -635,7 +698,7 @@ set(kyty_image_options_src
 )
 add_executable(image_pipeline_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/ImagePipelineTests.cpp" ${kyty_image_options_src})
 target_link_libraries(image_pipeline_tests nlohmann_json::nlohmann_json)
-target_include_directories(image_pipeline_tests PRIVATE ${inc_headers})
+target_include_directories(image_pipeline_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
 target_compile_definitions(image_pipeline_tests PRIVATE KYTY_IMAGE_OPTIONS_JSON="${CMAKE_CURRENT_SOURCE_DIR}/beta/image-options.json"
 	KYTY_TITLE_PROFILES="${CMAKE_CURRENT_SOURCE_DIR}/beta/title-profiles")
 file(GLOB picture_control_tests_src CONFIGURE_DEPENDS "${KYTY_TESTS_DIR}/picture/control/*.cpp")
@@ -924,6 +987,13 @@ if(KYTY_KYTYLINK)
 		LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link_host")
 	set_target_properties(link_host_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link_host")
 	add_dependencies(link_host_tests link_stand_in_codec)
+	if(TARGET link_steam_tests) # the entry "Steam" from one end to the other
+		add_kyty_full_emulator_test(link_steam_entry_tests "${KYTY_TESTS_DIR}/LinkSteamEntryTests.cpp")
+		target_link_libraries(link_steam_entry_tests kytylink_test_app ${KYTY_PIPEWIRE_LIBRARY})
+		target_include_directories(link_steam_entry_tests SYSTEM PRIVATE "${KYTY_PIPEWIRE_HEADERS}" "${KYTY_SPA_HEADERS}")
+		set_target_properties(link_steam_entry_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/link_host")
+		add_dependencies(link_steam_entry_tests link_stand_in_codec)
+	endif()
 endif()
 # superkeka 77c6e3d54: the words of the KYTY_AGC_WORDS=1 builders (libs/agcWords.cpp).
 add_kyty_full_emulator_test(agc_hle_words_tests "${KYTY_TESTS_DIR}/AgcHleWordsTests.cpp")
@@ -1013,6 +1083,9 @@ if(BUILD_TESTING)
 	add_test(NAME headset_picture COMMAND $<TARGET_FILE:headset_picture_tests>)
 	add_test(NAME eye_layers COMMAND $<TARGET_FILE:eye_layers_tests>)
 	add_test(NAME overlay_code COMMAND $<TARGET_FILE:overlay_code_tests>)
+	add_test(NAME overlay_rules COMMAND $<TARGET_FILE:overlay_rules_tests>)
+	add_test(NAME overlay_picture COMMAND $<TARGET_FILE:overlay_picture_tests>)
+	add_test(NAME overlay_states COMMAND $<TARGET_FILE:overlay_states_tests>)
 	add_test(NAME headset_overlay COMMAND $<TARGET_FILE:headset_overlay_tests>)
 	add_test(NAME headset_link COMMAND $<TARGET_FILE:headset_link_tests>)
 	add_test(NAME video_out_vrr COMMAND $<TARGET_FILE:video_out_vrr_tests>)
@@ -1127,6 +1200,9 @@ if(BUILD_TESTING)
 		headset_picture_tests
 		eye_layers_tests
 		overlay_code_tests
+		overlay_rules_tests
+		overlay_picture_tests
+		overlay_states_tests
 		headset_overlay_tests
 		headset_link_tests
 		video_out_vrr_tests
@@ -1200,6 +1276,15 @@ if(BUILD_TESTING)
 	if(TARGET link_tests)
 		add_test(NAME link COMMAND $<TARGET_FILE:link_tests>)
 		add_test(NAME link_host COMMAND $<TARGET_FILE:link_host_tests>)
+		if(TARGET link_steam_tests)
+			add_test(NAME link_steam COMMAND $<TARGET_FILE:link_steam_tests>)
+			add_test(NAME link_steam_pad COMMAND $<TARGET_FILE:link_steam_pad_tests>)
+			add_test(NAME link_steam_entry_1 COMMAND $<TARGET_FILE:link_steam_entry_tests> 1/3)
+			add_test(NAME link_steam_entry_2 COMMAND $<TARGET_FILE:link_steam_entry_tests> 2/3)
+			add_test(NAME link_steam_entry_3 COMMAND $<TARGET_FILE:link_steam_entry_tests> 3/3)
+			set_tests_properties(link_steam link_steam_entry_1 link_steam_entry_2 link_steam_entry_3 PROPERTIES SKIP_RETURN_CODE 134)
+			add_dependencies(kyty_tests link_steam_tests link_steam_pad_tests link_steam_entry_tests)
+		endif()
 		set_tests_properties(link_host PROPERTIES SKIP_RETURN_CODE 134)
 		add_dependencies(kyty_tests link_tests link_host_tests)
 	endif()
@@ -1291,6 +1376,21 @@ if(LINUX)
 	if(BUILD_TESTING)
 		add_test(NAME hud_moves COMMAND $<TARGET_FILE:hud_moves_tests>)
 		add_dependencies(kyty_tests hud_moves_tests)
+	endif()
+endif()
+# The compute pass that scales FSR 3's pictures on a queue without blits, held against the blit on the software driver.
+if(LINUX)
+	add_executable(fsr3_scaler_tests EXCLUDE_FROM_ALL
+		"${KYTY_TESTS_DIR}/Fsr3ScalerTests.cpp"
+		"${KYTY_TESTS_DIR}/picture/main.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/images.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/report.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fsr3/scaler.cpp")
+	target_include_directories(fsr3_scaler_tests PRIVATE ${inc_headers} "${KYTY_TESTS_DIR}")
+	target_link_libraries(fsr3_scaler_tests PRIVATE fmt::fmt Vulkan::Headers Threads::Threads ${CMAKE_DL_LIBS})
+	if(BUILD_TESTING)
+		add_test(NAME fsr3_scaler COMMAND $<TARGET_FILE:fsr3_scaler_tests>)
+		add_dependencies(kyty_tests fsr3_scaler_tests)
 	endif()
 endif()
 # BC-250 fork, release packages: link against the libm of an older distribution (a directory holding its libm.so,

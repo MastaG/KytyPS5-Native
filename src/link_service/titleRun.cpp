@@ -1,6 +1,7 @@
 #include "link_service/titleRun.h"
 
 #include "link_service/program.h"
+#include "link_steam/steamProcess.h"
 #include "transport/sleeper.h"
 
 #include <algorithm>
@@ -161,24 +162,28 @@ std::optional<TitleRun::Running> TitleRun::Now() const {
 	             .process = Number<int>(words["pid"]),
 	             .began   = Number<uint64_t>(words["began"]),
 	             .shell   = Number<int>(words["shell"]),
-	             .ended   = words["state"] == "ended"};
+	             .ended   = words["state"] == "ended",
+	             .alone   = words["link"] == "0"};
 	if (now.title.empty() || now.began == 0 || BeganAt(now.process) != now.began) {
 		return std::nullopt;
 	}
 	return now;
 }
 
+std::optional<TitleRun::Seen> TitleRun::Runs() const {
+	const auto now = Now();
+	if (!now) {
+		return std::nullopt;
+	}
+	std::error_code ignored; // (the script says how it has ended a moment before it says that it has, and has put the last one's word away long before it knows `alone`)
+	return Seen {.title = now->title, .ended = now->ended, .alone = now->alone && !fs::exists(m_places.share / "data" / (".ended-" + now->title), ignored)};
+}
+
 TitleRun::Steam TitleRun::SteamIs() const {
 	if (const auto age = AgeOf(m_places.runtime / "kytyps5-steam-back"); age && *age < STEAM_BACK_S) {
 		return Steam::Coming;
 	}
-	std::string text;
-	std::ifstream(m_places.home / ".steam" / "steam.pid") >> text;
-	const int  process = Number<int>(text);
-	const auto began   = BeganAt(process);
-	std::string name;
-	std::ifstream("/proc/" + std::to_string(process) + "/comm") >> name;
-	if (began != 0 && name.starts_with("steam")) {
+	if (const auto began = BeganAt(LinkSteam::SteamProcess(m_places.home)); began != 0) {
 		return RunsFor(began) >= m_places.steam_settles_s ? Steam::Up : Steam::Coming;
 	}
 	// It is not there. When the session is one that starts it, it is on its way: from the start of the machine, or out of a title.

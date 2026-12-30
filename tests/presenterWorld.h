@@ -29,6 +29,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -51,6 +52,7 @@ using Picture::FrameGen::Grant;
 using Picture::FrameGen::Maker;
 using Picture::FrameGen::PaceMode;
 using Picture::FrameGen::PaceSettings;
+using Picture::FrameGen::Trouble;
 
 namespace {
 std::string g_case;
@@ -71,6 +73,9 @@ struct World {
 	std::vector<const Frame*>           recorded; // those that the commands of the next submission use
 	std::map<const Frame*, uint64_t>    used;     // the last submission that uses a frame
 	std::set<const Frame*>              waited;   // those that the next submission waits for (Frame::WhenMade)
+	std::set<uint64_t>                  named;    // the submissions that it names (CommandScheduler::Needs)
+	bool                                names = false; // it waits for those alone
+	static inline int                   behind = 0; // of all cases: frames that something had touched before
 	std::vector<Frame*>                 free;
 	uint64_t                            serial = 0, tick = 0;
 	std::map<uint64_t, double>          done; // when the GPU has finished a submission
@@ -84,15 +89,17 @@ struct World {
 	bool     menu  = false;                 // Kyty's menu is open
 	FrameGenHost::Room told = FrameGenHost::Room::There; // ... and what it is
 	double   work = 0;                      // how long the game's last frame took, as FrameGen::NoteGameFrame has it
+	double   vblank = 0;                    // between two of the title's vblanks, in seconds (FrameGenHost::vblank)
 	double   hold = 0;                      // how long each of the game's frames has to stand, in seconds (FrameGenHost::hold)
 	int      holds = 0;                     // how often that changed
+	int finished = 0; // times the presenter was told that a generated picture is done
 	bool     room = true;                   // what the player was told: the display has refreshes for a second picture
 	bool     ended = false;                 // MAKO FG's generator, by itself
 	bool     ready = true;                  // MAKO FG's generator is there, not still starting
 	bool     no_first = false;              // MAKO FG's generator does not take the first frame of a pair that follows no other
 	int      losses = 0;                    // how often the stage was told
-	bool     only_late = false, lost_late = false; // it ended for that; the stage was told so
-	std::string broke;                      // why nothing comes, as the stage is told
+	Picture::FrameGen::Ended ends = Picture::FrameGen::Ended::ForGood, lost = Picture::FrameGen::Ended::ForGood; // how it ended; what the stage was told
+	Picture::FrameGen::Trouble broke {};    // why nothing comes, as the stage is told
 	int      spare_frames = 0;              // how often the pool was told that frame generation has begun, and not that it has ended
 	std::vector<Picture::Size> sizes;       // of the shown frames, as the stage is told
 	Picture::Size              largest;     // that it has room for; 0 x 0: any
@@ -156,12 +163,13 @@ struct World {
 	int                 asked = 0, copied = 0, waits = 0; // pictures asked of it, and put into a frame; how often the present thread stood still for it
 	int                 ends_at = 0; // the picture that it ends at; 0: none
 	bool                recording = false; // a command buffer is open
+	bool                own = false;       // the presenter has a queue of its own, and FSR 3 and MAKO FG are made for it
 
 	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
 	void Allow(const Choice& c) { grant = c.maker == Maker::None ? Grant {} : Grant {c, ++grants, &g_errands}; }
 };
 World g;
-alignas(64) char g_scheduler[sizeof(CommandScheduler)], g_command[sizeof(CommandBuffer)], g_pool[sizeof(FramePool)]; // (named, never looked into)
+alignas(64) char g_scheduler[sizeof(CommandScheduler)], g_command[sizeof(CommandBuffer)], g_pool[sizeof(FramePool)]; // (named, never looked into but for CommandScheduler::OwnQueue: Begin)
 FramePool&       Pool() { return reinterpret_cast<FramePool&>(g_pool); }
 
 // A picture goes to the display: that takes the present thread a moment, more when its image is still to be drawn, and it waits for an image while
@@ -241,14 +249,14 @@ void FgLetGo() {
 }
 void     FgWorked() {}
 void     FgWorks() {}
-void     FgBroke(const char* why) { g.broke = why; }
-void     FgUnusable(Picture::FrameGen::Unfit what) { g.broke = Words(what); }
-bool     FgHudMoves() { return false; }
-void     FgLost(const Grant& grant, bool only_late) {
+void     FgBroke(Picture::FrameGen::Trouble why) { g.broke = why; }
+void     FgUnusable(Picture::FrameGen::Unfit what) { g.broke = TroubleOf(what); }
+Picture::FrameGen::Hud::Wish FgHudMoves() { return Picture::FrameGen::Hud::Wish::Off; }
+void     FgLost(const Grant& grant, Picture::FrameGen::Ended how) {
 	CHECK(g.generators == 1);
 	if (grant != g.grant) return;
 	g.losses++;
-	g.lost_late = only_late;
+	g.lost  = how;
 	g.grant = {};
 }
 void     FgFramesAre(Picture::Size size) {
@@ -265,6 +273,8 @@ namespace Libs::Graphics::MakoModel {
 std::string HostPath() { return "/host"; }
 std::string HostPackage() { return "/package"; }
 } // namespace Libs::Graphics::MakoModel
+
+void Common::DbgExitIfHandler(char const* what, char const* file, int line) { Fail(file, line, what); }
 
 // ---- The pool: an object goes round and comes back as another frame ----
 Frame* FramePool::Acquire(vk::Extent2D, vk::Format) {
@@ -301,9 +311,12 @@ void Frame::EnsureView(GraphicContext&) {}
 void Frame::WhenMade(CommandScheduler&) const { g.waited.insert(this); }
 
 // ---- The scheduler: a submission is done a while after it was made ----
-CommandBuffer&    CommandScheduler::BeginCommand(bool graphics) {
-	CHECK(graphics != g.helix); // (the others blit)
+CommandBuffer&    CommandScheduler::BeginCommand(bool graphics, Behind behind) {
+	CHECK(graphics == (!g.helix && !g.own)); // (what blits, and FSR 3 and MAKO FG where they are not made for the own queue)
+	CHECK((behind == Behind::Named) == graphics); // (whose own images both queues use waits for all: it would have to name them, too)
 	CHECK(!std::exchange(g.recording, true));
+	g.names = behind == Behind::Named;
+	g.named.clear();
 	return reinterpret_cast<CommandBuffer&>(g_command);
 }
 vk::CommandBuffer CommandBuffer::Handle() const { return vk::CommandBuffer(reinterpret_cast<VkCommandBuffer>(0x77)); }
@@ -312,11 +325,17 @@ uint64_t          CommandScheduler::Submit(SubmitInfo) {
 	g.done[++g.tick] = g.now + (g.latency >= 0 ? g.latency + (++g.submissions % 2 == 0 ? g.swing : 0) : 0.001 + 1e-5 * (g.random() % 600));
 	for (const Frame* f: std::exchange(g.recorded, {})) {
 		CHECK(g.waited.contains(f)); // (its copy can still be under way on another queue)
+		if (g.used.contains(f) && g.used[f] == g.tick) continue; // (once for each)
+		// What touched it last, a pass for the display it may be, is said to be needed: also to read it, for that may change its layout.
+		CHECK(!g.used.contains(f) || f->present_tick >= g.used[f]);
+		CHECK(!g.names || f->present_tick == 0 || g.named.contains(f->present_tick));
+		World::behind += g.names && f->present_tick != 0 ? 1 : 0;
 		g.used[f] = g.tick;
 	}
 	g.waited.clear();
 	return g.tick;
 }
+void CommandScheduler::Needs(uint64_t t) { g.named.insert(t); }
 void CommandScheduler::Wait(uint64_t t) { g.now = std::max(g.now, g.done[t]); }
 bool CommandScheduler::IsFree(uint64_t t) { return !g.done.contains(t) || g.done[t] <= g.now; }
 
@@ -339,7 +358,7 @@ struct Generator::Impl {
 Generator::Generator(GraphicContext&, const Setup&): m_impl(std::make_unique<Impl>()) {}
 Generator::~Generator() = default;
 void Generator::SetHdr(bool) {}
-void Generator::SetHudMoves(bool) {}
+void Generator::SetHudMoves(Picture::FrameGen::Hud::Wish) {}
 bool Generator::Begin(vk::CommandBuffer, const Target& real) {
 	g.pair_to   = static_cast<double>(real.guides);
 	g.pair_from = g.pair_to - 1;
@@ -380,8 +399,9 @@ namespace Picture::FrameGen::Mako {
 struct Fake final: Generator {
 	Counted counted;
 	bool    reset = true;
+	[[nodiscard]] bool NeedsGraphicsQueue() const override { return !g.own; }
 	[[nodiscard]] bool Failed() const override { return g.ended; }
-	[[nodiscard]] bool OnlyLate() const override { return g.only_late; }
+	[[nodiscard]] Ended HowEnded() const override { return g.ends; }
 	[[nodiscard]] bool Ready() const override { return g.ready && !g.ended; }
 	bool               again = false;
 	void               Reset() override { reset = again = true; }
@@ -394,7 +414,7 @@ struct Fake final: Generator {
 	bool               Schedule() override { return !std::exchange(again, false) && !g.ended && !g.Chance(g.refuse); }
 	void               RecordOutput(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override { g.Made(0.5); }
 	void               Submitted(uint64_t) override {}
-	void               SetHudMoves(bool) override {}
+	void               SetHudMoves(Picture::FrameGen::Hud::Wish) override {}
 	[[nodiscard]] bool CanDynamic() const override { return true; }
 	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override {
 		CHECK(Ready());
@@ -433,12 +453,13 @@ struct Fake final: Generator { // it checks the order that helix/generator.h ask
 	void     Asks(const Order& order) { ready = std::max({ready, g.done[input], g.now}) + (order.before != 0 ? 2 : 1) * g.program; }
 
 	[[nodiscard]] bool Failed() const override { return g.ended; }
+	[[nodiscard]] Ended HowEnded() const override { return g.ends; }
 	[[nodiscard]] bool Ready() const override {
 		reset |= !g.ready; // (its program starts anew: what it had is gone)
 		return g.ready && !g.ended;
 	}
 	void               Reset() override { reset = true; }
-	void               SetHudMoves(bool) override {}
+	void               SetHudMoves(Picture::FrameGen::Hud::Wish) override {}
 	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override { return Ready() && GuidesOf(out, boundary); }
 	bool               Give(vk::CommandBuffer, const FrameRef& real, const GuideFrame& guides, SubmitInfo*) override {
 		CHECK(!coming && g.recording);
@@ -493,9 +514,9 @@ std::unique_ptr<Generator> MakeGenerator(GraphicContext&, Libs::Graphics::Comman
 } // namespace Picture::FrameGen::Helix
 namespace Picture::Control {
 bool                      HelixFullSize() { return false; }
-const char*               HelixMissing() { return ""; }
+FrameGen::Trouble         HelixMissing() { return FrameGen::Trouble::None; }
 FrameGen::Helix::Settings ReadHelixSettings(const std::vector<std::string>&) { return {}; }
-void                      ReportFallback(const std::string&, const std::string&, const std::string&, const std::string&, bool, bool) {}
+void                      ReportFallback(const std::string&, const Shortfall&) {}
 void                      ClearFallback(const std::string&) {}
 } // namespace Picture::Control
 namespace Common::ChildLauncher {
@@ -533,8 +554,10 @@ struct Side {
 		                                 g.hold = seconds;
 		                                 g.holds++;
 	                                 },
+	                             .vblank = [] { return g.vblank; },
 	                             .work = [] { return g.work; },
-	                             .menu = [] { return g.menu; }}};
+	                             .menu = [] { return g.menu; },
+	                             .finished = [](double at) { g.finished += at <= g.now + 1e-9 ? 1 : 0; }}};
 	uint64_t          boundary = 0;
 	vk::Extent2D      size {1280, 720};
 	uint32_t          flags = 0; // of the game's frames: 4 is HDR (PQ)
@@ -576,6 +599,8 @@ void             Begin(const char* name, int seed, const Choice& choice) {
 	g_seed   = seed;
 	g        = World {};
 	g.random.seed(static_cast<unsigned>(seed));
+	g.own = seed % 2 != 0;
+	std::memset(g_scheduler, g.own ? 0xff : 0, sizeof(g_scheduler)); // (all that OwnQueue asks is whether a pointer in it is null)
 	g.Allow(choice);
 }
 
@@ -635,6 +660,7 @@ struct Pictures {
 
 // A display that follows the flips. The title gets `vblank_hz` vblanks a second at most, and gamescope shows `limit` pictures (0: all).
 void PlayVrr(Side& side, Game& game, uint32_t vblank_hz, uint32_t display_hz, uint32_t limit = 0) {
+	g.vblank    = 1.0 / vblank_hz;
 	auto timing = Libs::VideoOut::Vrr::MakeTiming(vblank_hz, Libs::VideoOut::Vrr::PictureHz(display_hz, g_told_of_limits && g_by_display ? limit : 0, true));
 	g.screen          = {.shortest = 1.0 / (limit != 0 ? limit : display_hz), .newest = g.screen.newest};
 	Pictures pictures {side.framegen};
@@ -673,6 +699,7 @@ struct FixedRate {
 };
 void PlayFixed(Side& side, Game& game, const FixedRate& rate) {
 	const double refresh = 1.0 / rate.display_hz, period = 1.0 / rate.vblank_hz + rate.off;
+	g.vblank             = period;
 	if (g.screen.refresh == 0) g.screen = {.refresh = refresh, .phase = g.now + 0.75 * refresh, .newest = g.screen.newest};
 	const Libs::VideoOut::DisplayVblank::Reading display {g.screen.phase, g.screen.refresh}; // (its own vblanks, whatever is shown at them)
 	if (rate.limit != 0) g.screen.refresh = refresh * (rate.display_hz / rate.limit);

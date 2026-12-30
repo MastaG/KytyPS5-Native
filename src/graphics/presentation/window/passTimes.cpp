@@ -18,11 +18,11 @@ bool PassTimes::Make() {
 	return !m_failed;
 }
 
-void PassTimes::Begin(vk::CommandBuffer command, uint64_t number) {
+void PassTimes::Begin(vk::CommandBuffer command, uint64_t number, bool behind) {
 	if (!Make()) return;
 	const auto slot = static_cast<uint32_t>(number % kSlots);
 	m_graphics.device.resetQueryPool(m_pool, slot * 2, 2); // (the GPU has long been done with its last use)
-	command.writeTimestamp2(vk::PipelineStageFlagBits2::eTopOfPipe, m_pool, slot * 2);
+	command.writeTimestamp2(behind ? vk::PipelineStageFlagBits2::eAllCommands : vk::PipelineStageFlagBits2::eTopOfPipe, m_pool, slot * 2);
 }
 
 void PassTimes::End(vk::CommandBuffer command, uint64_t number) {

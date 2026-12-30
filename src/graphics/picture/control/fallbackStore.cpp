@@ -11,19 +11,20 @@ auto FindRow(std::vector<Fallback>& all, const std::string& row) {
 }
 } // namespace
 
-void FallbackStore::Report(const std::string& row, const std::string& asked, const std::string& running, const std::string& why, bool waits, bool keeps) {
+void FallbackStore::Report(Fallback f) {
+	f.source = "kyty";
 	{
 		std::scoped_lock lock(m_mutex);
-		if (const auto it = FindRow(m_all, row); it != m_all.end()) {
-			if (it->asked == asked && it->running == running && it->why == why && it->waits == waits && it->keeps == keeps) return;
+		if (const auto it = FindRow(m_all, f.row); it != m_all.end()) {
+			if (*it == f) return;
 			m_all.erase(it);
 		}
 		if (m_all.size() >= kMaxFallbacks) m_all.erase(m_all.begin());
-		m_all.push_back({row, asked, running, why, "kyty", waits, keeps});
+		m_all.push_back(f);
 		m_revision++;
 	}
-	std::fprintf(stderr, "[image] fallback %s: asked %s, running %s%s%s%s\n", row.c_str(), asked.c_str(), running.c_str(),
-	             why.empty() ? "" : ": ", why.c_str(), waits ? " (waits)" : "");
+	std::fprintf(stderr, "[image] fallback %s: asked %s, running %s%s%s (%s)\n", f.row.c_str(), f.asked.c_str(), f.running.empty() ? "nothing" : f.running.c_str(),
+	             f.why.empty() ? "" : ": ", f.why.c_str(), StateKey(f.state));
 }
 
 void FallbackStore::Clear(const std::string& row) {
@@ -51,8 +52,8 @@ FallbackStore& RunningFallbacks() {
 	static FallbackStore& store = *new FallbackStore;
 	return store;
 }
-void ReportFallback(const std::string& row, const std::string& asked, const std::string& running, const std::string& why, bool waits, bool keeps) {
-	RunningFallbacks().Report(row, asked, running, why, waits, keeps);
+void ReportFallback(const std::string& row, const Shortfall& s) {
+	RunningFallbacks().Report(AsFallback(row, s));
 }
 void ClearFallback(const std::string& row) {
 	RunningFallbacks().Clear(row);

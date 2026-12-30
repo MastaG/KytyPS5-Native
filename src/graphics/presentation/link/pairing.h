@@ -39,6 +39,9 @@ struct Asking {
 [[nodiscard]] std::string           TextOf(const Asking& asking);
 [[nodiscard]] std::optional<Asking> AskingFrom(std::string_view text); // nothing: it is of no use
 
+// Whether this device may start titles, by the file in KytyLink's folder: for a program that has not got the files. Who has them asks Pairing::MayStart.
+[[nodiscard]] bool MayStart(const std::string& folder, const KytyLink::PublicKey& device);
+
 // Who may connect: the devices that are paired, and new ones, which get in by a code on the TV. The library does it (session/hostPairing.h); here is whether new ones may
 // ask, what the menu and the TV show of it, and that one program at a time has the files: whoever writes them holds a lock on their folder (flock). While this one
 // does, the Decky plugin asks here (control.h) and leaves them alone.

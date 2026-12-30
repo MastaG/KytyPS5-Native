@@ -57,7 +57,11 @@ void main() {
 		return;
 	}
 	if (pc.step == 4) { // the elements summed up, and the cells' last word
-		const uint label = word[LabelAt(i)];
+		if (i == 0 && broken[pc.turn] == 0 && count[pc.turn] <= kElements) { // (more: the pair is left as it is)
+			of_elements.x = count[pc.turn];
+			of_claims.x   = (count[pc.turn] + 63u) / 64u;
+		}
+		const uint label = of_hud.x != 0 ? word[LabelAt(i)] : kOutside; // (without HUD the steps before may not have run: the labels are an older frame's)
 		uint       e     = kNone;
 		if (label != kOutside) e = ((label & kNumbered) != 0 ? label : word[LabelAt(label)]) & 0xffffu;
 		if (broken[pc.turn] != 0 || e >= kElements) e = kNone; // (after a search that came to its bound a label can lead to a cell without a number)

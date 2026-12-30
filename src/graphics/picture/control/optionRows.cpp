@@ -55,6 +55,9 @@ const char* OptionLabel(RowKey k, int i) {
 const char* OptionDescription(RowKey k, int i) {
 	return i >= 0 && i < OptionCount(k) ? CatRow(k).options[i].description : "";
 }
+const char* OptionKeepsSpeed(RowKey k, int i) {
+	return i >= 0 && i < OptionCount(k) ? CatRow(k).options[i].keeps_speed : "";
+}
 const char* OptionMissing(RowKey k, int i) {
 	return i >= 0 && i < OptionCount(k) ? CatRow(k).options[i].missing : "";
 }
@@ -101,6 +104,7 @@ std::string ReasonText(const std::string& code) {
 	const auto        colon = code.find(':');
 	const std::string kind = code.substr(0, colon), rest = code.substr(colon + 1); // (without a colon both are the whole code)
 	if (kind == "memory_waits" || kind == "memory_size") return Fill(CatalogText(kind), "{mib}", rest.starts_with('+') ? rest.substr(1) : rest);
+	if (kind == "unlocked_limit") return Fill(CatalogText(kind), "{fps}", rest);
 	if (kind == "memory_fits") return Fill(CatalogText(kind), "{way}", WayText(rest));
 	if (kind != "needs" && kind != "not_with" && kind != "memory_instead") return CatalogText(code);
 	const auto        eq  = rest.find('=');

@@ -8,6 +8,7 @@
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/guideFrame.h"
 #include "graphics/picture/framegen/helix/settings.h"
+#include "graphics/picture/framegen/hud/rules.h"
 #include "graphics/picture/framegen/mako/generator.h"
 #include "graphics/picture/framegen/unusableFrames.h"
 
@@ -24,9 +25,10 @@ public:
 	virtual ~Generator() = default;
 
 	[[nodiscard]] virtual bool Failed() const = 0; // for good; it logs the cause itself
+	[[nodiscard]] virtual Ended HowEnded() const = 0; // it has Failed: Late, if its program gave no answer in time and is to be tried again (Settings::patient)
 	[[nodiscard]] virtual bool Ready() const  = 0; // false: it is not there yet, or has failed
 	virtual void               Reset()        = 0; // the next frame begins a new history
-	virtual void               SetHudMoves(bool on) = 0; // before each real frame
+	virtual void               SetHudMoves(Hud::Wish wish) = 0; // before each real frame
 
 	// A real frame's guides, as it arrives; they are held until the frame is given, or go back by GuideSource::release.
 	[[nodiscard]] virtual bool TakeGuides(GuideFrame* out, uint64_t boundary) = 0;

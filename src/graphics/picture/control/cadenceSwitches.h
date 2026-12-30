@@ -17,6 +17,8 @@
 //                                                         while the display has no refresh for a second picture. Nothing with KYTY_FRAMEGEN_PACE=0
 //   KYTY_FRAMEGEN_PACE_LOG=<file>                         framegen/paceLog.h (diagnostic)
 //   KYTY_FKAT=1                                           presentation/fkat.h (diagnostic): the same file, and without the switch above one beside this process's log
+//   KYTY_FKAT_PASS=1                                      its marks by a compute pass, so that a marked picture goes the way of one without marks (window/markPass.h); unset or 0: they
+//                                                         are drawn, and each picture goes over the graphics queue
 // All of them but KYTY_FRAMEGEN_HOLD began with KYTY_MAKO_FG_ while MAKO FG alone was paced. The former names still work where the new one is not set.
 #pragma once
 #include "graphics/picture/framegen/paceLog.h"
@@ -36,6 +38,7 @@ namespace Picture::Control {
 [[nodiscard]] std::string            PaceLogFile(); // empty: none
 [[nodiscard]] FrameGen::PaceLog&     ThePaceLog();  // which is that file: one for the process, and never freed, for several threads write into it
 [[nodiscard]] bool                   FkatAsked();
+[[nodiscard]] bool                   FkatByPass();
 // Beside the log that this process writes its messages to: "<folder>/<name>.log" gives "<folder>/<name>.fkat.txt". Empty: that is no file.
 [[nodiscard]] std::string            FkatFileBeside(const std::string& log);
 
@@ -44,7 +47,7 @@ namespace Picture::Control {
 struct PaceVariables {
 	FrameGen::PaceSettings settings;
 	std::string            log_file, former;
-	bool                   fkat  = false;
+	bool                   fkat  = false, fkat_pass = false;
 };
 [[nodiscard]] PaceVariables PaceVariablesFrom(const char* (*env)(const char* name));
 

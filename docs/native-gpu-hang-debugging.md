@@ -17,8 +17,8 @@ native shadow: ring slot 1 stands at 2999 (first point 3001) for 24 s: it neithe
 native shadow: ring slot 1 submission 600 TIMED OUT ...
 ```
 
-With `KYTY_NATIVE_GPU_RING_WAITS=1` a line that ends in `it waits for the title at 0x..., no limit` is no hang of the ring: it stands
-at a wait for a label of the title's, and Kyty lets it. When the title does not go on either, look for who writes that label.
+A line that ends in `it waits for the title at 0x..., no limit` is no hang of the ring: it stands
+at a wait for a label of the title's, and Kyty lets it (not with `KYTY_NATIVE_GPU_RING_WAITS=0`). When the title does not go on either, look for who writes that label.
 `its next work has not been submitted yet (...)` comes every minute while Kyty itself holds the work, and says what holds it.
 
 Slot 0 is the gfx ring; slot n > 0 is amdgpu compute ring n - 1 (ACBs with

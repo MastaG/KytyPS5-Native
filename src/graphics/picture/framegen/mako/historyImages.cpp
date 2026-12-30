@@ -18,6 +18,7 @@ const char* HistoryImages::Create(vk::Extent2D extent, vk::Format format, bool w
 		info.usage         = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc |
 		             vk::ImageUsageFlagBits::eTransferDst; // (dst: the real frame into image 2)
 		info.sharingMode = vk::SharingMode::eExclusive;
+		if (m_both_queues) m_graphics.ShareWithPresentQueue(info);
 		info.samples     = vk::SampleCountFlagBits::e1;
 		if (!m_graphics.CreateImage(info, out.image)) return "history images";
 		vk::ImageViewCreateInfo view {};

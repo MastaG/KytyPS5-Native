@@ -13,12 +13,9 @@ const float kNearer = 3.0; // times nearer to the scene's way than any other tha
 
 void main() {
 	const uint e = gl_GlobalInvocationID.x, n = count[pc.turn], from = pc.turn * kElements;
+	if (e >= n || n > kElements || broken[pc.turn] != 0) return;
 	if (pc.step == 0) {
-		if (e == 0) {
-			atomicAdd(counts[kPairs], 1);
-			if (broken[pc.turn] != 0 || n > kElements) atomicAdd(counts[kBroken], 1);
-		}
-		if (e >= n || n > kElements || broken[pc.turn] != 0 || element[from + e].verdict != kFits) return;
+		if (element[from + e].verdict != kFits) return;
 		const float mine = max(element[from + e].off, 1.0);
 		bool        has  = true;
 		for (uint i = 0; i < n; i++) {
@@ -27,7 +24,6 @@ void main() {
 		element[from + e].slot = has ? 0 : kNone; // (the verdicts stay as they are: others still read them)
 		return;
 	}
-	if (e >= n || n > kElements || broken[pc.turn] != 0) return;
 	if (pc.step == 2) {
 		uint slot = kNone;
 		for (uint i = 0; i < min(moving, kMoving); i++) slot = mover[i] == e ? i : slot;

@@ -32,7 +32,7 @@ struct OwnImage {
 	Libs::Graphics::VulkanImage image;
 	VkImageCreateInfo           info {};
 
-	bool Create(Libs::Graphics::GraphicContext& graphics, vk::Format format, Size size, vk::ImageUsageFlags usage) {
+	bool Create(Libs::Graphics::GraphicContext& graphics, vk::Format format, Size size, vk::ImageUsageFlags usage, bool both_queues) {
 		vk::ImageCreateInfo ci {};
 		ci.imageType     = vk::ImageType::e2D;
 		ci.extent        = vk::Extent3D {size.w, size.h, 1};
@@ -44,7 +44,8 @@ struct OwnImage {
 		ci.usage         = usage;
 		ci.sharingMode   = vk::SharingMode::eExclusive;
 		ci.samples       = vk::SampleCountFlagBits::e1;
-		info             = static_cast<const VkImageCreateInfo&>(ci);
+		info             = static_cast<const VkImageCreateInfo&>(ci); // (for FidelityFX, which does not ask who shares it)
+		if (both_queues) graphics.ShareWithPresentQueue(ci);
 		return graphics.CreateImage(ci, image);
 	}
 	// As a FidelityFX resource in the state it is in (read: SHADER_READ_ONLY_OPTIMAL; written: GENERAL).
@@ -84,15 +85,17 @@ struct OpticalFlow::Context {
 		Size       measured;
 		vk::Format format = vk::Format::eUndefined;
 	};
-	explicit Context(Libs::Graphics::GraphicContext& g): graphics(g) {}
+	Context(Libs::Graphics::GraphicContext& g, bool both_queues): graphics(g), both_queues(both_queues) {}
 	~Context();
 	Context(const Context&)            = delete;
 	Context& operator=(const Context&) = delete;
 
 	[[nodiscard]] const char* Make(const Wanted& wanted); // null: made; else what could not be
+	[[nodiscard]] bool        MakeColorView();
 	[[nodiscard]] bool        Serves(const Wanted& w) const { return w.measured == measured && w.format == format; }
 
 	Libs::Graphics::GraphicContext&                graphics;
+	const bool                                     both_queues;
 	VkDeviceContext                                device {};
 	std::unique_ptr<uint8_t, decltype(&std::free)> scratch {nullptr, &std::free}; // the backend's own
 	FfxInterface                                   backend {};
@@ -102,13 +105,26 @@ struct OpticalFlow::Context {
 	Size                                           measured, grid;
 	vk::Format                                     format = vk::Format::eUndefined;
 	OwnImage                                       color, vectors, scene_change; // the frame at half size; the result
+	vk::ImageView                                  color_view = nullptr;        // both queues: for the pass that scales
 };
 
 OpticalFlow::Context::~Context() {
 	if (created) ffxOpticalflowContextDestroy(&flow);
+	if (color_view) graphics.device.destroyImageView(color_view);
 	for (auto* i: {&color, &vectors, &scene_change}) {
 		if (i->image.image) graphics.DeleteImage(i->image);
 	}
+}
+
+bool OpticalFlow::Context::MakeColorView() {
+	vk::ImageViewCreateInfo view {};
+	view.image            = color.image.image;
+	view.viewType         = vk::ImageViewType::e2D;
+	view.format           = format;
+	view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+	const auto made       = graphics.device.createImageView(view);
+	if (made.result == vk::Result::eSuccess) color_view = made.value;
+	return made.result == vk::Result::eSuccess;
 }
 
 const char* OpticalFlow::Context::Make(const Wanted& wanted) {
@@ -116,6 +132,10 @@ const char* OpticalFlow::Context::Make(const Wanted& wanted) {
 	device.vkDevice         = static_cast<VkDevice>(graphics.device);
 	device.vkPhysicalDevice = static_cast<VkPhysicalDevice>(graphics.physical_device);
 	device.vkDeviceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
+	if (both_queues && graphics.present_queue != nullptr) {
+		device.kytySharedFamilies    = graphics.both_queue_families.data();
+		device.kytySharedFamilyCount = static_cast<uint32_t>(graphics.both_queue_families.size());
+	}
 	const size_t size       = (ffxGetScratchMemorySizeVK(device.vkPhysicalDevice, 1) + 63u) & ~size_t {63};
 	scratch.reset(static_cast<uint8_t*>(std::aligned_alloc(64, size)));
 	if (!scratch) return "no memory for the FidelityFX backend";
@@ -129,11 +149,11 @@ const char* OpticalFlow::Context::Make(const Wanted& wanted) {
 	measured              = wanted.measured;
 	format                = wanted.format;
 	grid                  = VectorGrid(measured);
-	constexpr auto kInput = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+	const auto input      = vk::ImageUsageFlagBits::eSampled | (both_queues ? vk::ImageUsageFlagBits::eStorage : vk::ImageUsageFlagBits::eTransferDst);
 	constexpr auto kOutput =
 	    vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
-	if (!color.Create(graphics, format, measured, kInput) || !vectors.Create(graphics, vk::Format::eR16G16Sint, grid, kOutput) ||
-	    !scene_change.Create(graphics, vk::Format::eR32Uint, {3, 1}, kOutput)) {
+	if (!color.Create(graphics, format, measured, input, both_queues) || (both_queues && !MakeColorView()) || !vectors.Create(graphics, vk::Format::eR16G16Sint, grid, kOutput, both_queues) ||
+	    !scene_change.Create(graphics, vk::Format::eR32Uint, {3, 1}, kOutput, both_queues)) {
 		return "its images could not be created";
 	}
 	std::fprintf(stderr,
@@ -144,9 +164,9 @@ const char* OpticalFlow::Context::Make(const Wanted& wanted) {
 }
 
 struct OpticalFlow::Making {
-	Making(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, Errands& errands)
-	    : context(errands, [&scheduler](uint64_t tick) { return scheduler.IsFree(tick); }, [&graphics, why = why](const Context::Wanted& wanted) {
-		      auto        made   = std::make_unique<Context>(graphics);
+	Making(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, Errands& errands, bool both_queues)
+	    : context(errands, [&scheduler](uint64_t tick) { return scheduler.IsFree(tick); }, [&graphics, both_queues, why = why](const Context::Wanted& wanted) {
+		      auto        made   = std::make_unique<Context>(graphics, both_queues);
 		      const char* failed = made->Make(wanted);
 		      why->store(failed);
 		      return failed == nullptr ? std::move(made) : nullptr;
@@ -160,8 +180,8 @@ bool OpticalFlow::Built() {
 	return true;
 }
 
-OpticalFlow::OpticalFlow(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, Errands& errands, bool asked)
-    : m_asked(asked), m_making(std::make_unique<Making>(graphics, scheduler, errands)) {}
+OpticalFlow::OpticalFlow(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, Errands& errands, bool asked, bool both_queues)
+    : m_asked(asked), m_both_queues(both_queues), m_making(std::make_unique<Making>(graphics, scheduler, errands, both_queues)) {}
 
 OpticalFlow::~OpticalFlow() = default;
 
@@ -183,20 +203,26 @@ void OpticalFlow::Destroy() {
 }
 
 // The frame, scaled to the measured size.
-void OpticalFlow::TakeFrame(vk::CommandBuffer command, const Frame& frame) {
+void OpticalFlow::TakeFrame(vk::CommandBuffer command, const Passes& passes, const Passes::Sets& sets, const Frame& frame) {
 	constexpr auto kAll  = vk::PipelineStageFlagBits::eAllCommands;
 	constexpr auto kNone = vk::ImageLayout::eUndefined, kRead = vk::ImageLayout::eShaderReadOnlyOptimal, kCopied = vk::ImageLayout::eTransferDstOptimal;
-	auto&          o = Now();
-	const std::array<vk::ImageMemoryBarrier, 3> before {Move(o.color, o.fresh ? kNone : kRead, kCopied), Move(o.vectors, kNone, vk::ImageLayout::eGeneral),
+	const auto     written = m_both_queues ? vk::ImageLayout::eGeneral : kCopied;
+	auto&          o       = Now();
+	const std::array<vk::ImageMemoryBarrier, 3> before {Move(o.color, o.fresh ? kNone : kRead, written), Move(o.vectors, kNone, vk::ImageLayout::eGeneral),
 	                                                    Move(o.scene_change, kNone, vk::ImageLayout::eGeneral)};
 	command.pipelineBarrier(kAll, kAll, {}, {}, {}, vk::ArrayProxy<const vk::ImageMemoryBarrier>(o.fresh ? 3 : 1, before.data()));
-	vk::ImageBlit scale {};
-	scale.srcSubresource = kWhole;
-	scale.srcOffsets[1]  = vk::Offset3D {static_cast<int32_t>(frame.extent.width), static_cast<int32_t>(frame.extent.height), 1};
-	scale.dstSubresource = kWhole;
-	scale.dstOffsets[1]  = vk::Offset3D {static_cast<int32_t>(o.measured.w), static_cast<int32_t>(o.measured.h), 1};
-	command.blitImage(frame.image, vk::ImageLayout::eGeneral, o.color.image.image, kCopied, scale, vk::Filter::eLinear);
-	command.pipelineBarrier(kAll, kAll, {}, {}, {}, Move(o.color, kCopied, kRead));
+	const vk::Offset3D measured {static_cast<int32_t>(o.measured.w), static_cast<int32_t>(o.measured.h), 1};
+	if (m_both_queues) {
+		const std::array<int32_t, 2> constants {measured.x, measured.y};
+		passes.Record(command, sets, Pass::Scale, {passes.Filtered(frame.view), Passes::Storage(o.color_view)}, constants, Passes::Tiles8(o.measured.w, o.measured.h));
+	} else {
+		vk::ImageBlit scale {};
+		scale.srcSubresource = scale.dstSubresource = kWhole;
+		scale.srcOffsets[1]                         = vk::Offset3D {static_cast<int32_t>(frame.extent.width), static_cast<int32_t>(frame.extent.height), 1};
+		scale.dstOffsets[1]                         = measured;
+		command.blitImage(frame.image, vk::ImageLayout::eGeneral, o.color.image.image, kCopied, scale, vk::Filter::eLinear);
+	}
+	command.pipelineBarrier(kAll, kAll, {}, {}, {}, Move(o.color, written, kRead));
 	o.fresh = false;
 }
 
@@ -213,10 +239,10 @@ bool OpticalFlow::Measure(vk::CommandBuffer command, bool hdr) {
 	return ffxOpticalflowContextDispatch(&o.flow, &d) == FFX_OK;
 }
 
-bool OpticalFlow::Record(vk::CommandBuffer command, const Frame& frame, uint64_t last_tick, vk::Buffer tensor, FlowConstants* flow) {
+bool OpticalFlow::Record(vk::CommandBuffer command, const Passes& passes, const Passes::Sets& sets, const Frame& frame, uint64_t last_tick, vk::Buffer tensor, FlowConstants* flow) {
 	if (!Ensure(frame, last_tick)) return false;
 	FullBarrier(command); // the frame: written by the copy or the HUD-less pass
-	TakeFrame(command, frame);
+	TakeFrame(command, passes, sets, frame);
 	if (!Measure(command, frame.format == vk::Format::eA2B10G10R10UnormPack32)) return Fail("the optical-flow dispatch failed");
 	const bool first = !m_has_frame;
 	m_has_frame      = true;
@@ -241,9 +267,10 @@ struct OpticalFlow::Making {};
 bool OpticalFlow::Built() {
 	return false;
 }
-OpticalFlow::OpticalFlow(Libs::Graphics::GraphicContext& /*graphics*/, Libs::Graphics::CommandScheduler& /*scheduler*/, Errands& /*errands*/, bool asked): m_asked(asked) {}
+OpticalFlow::OpticalFlow(Libs::Graphics::GraphicContext& /*graphics*/, Libs::Graphics::CommandScheduler& /*scheduler*/, Errands& /*errands*/, bool asked, bool both_queues)
+    : m_asked(asked), m_both_queues(both_queues) {}
 OpticalFlow::~OpticalFlow() = default;
-bool OpticalFlow::Record(vk::CommandBuffer /*command*/, const Frame& /*frame*/, uint64_t /*last_tick*/, vk::Buffer /*tensor*/, FlowConstants* /*flow*/) {
+bool OpticalFlow::Record(vk::CommandBuffer /*command*/, const Passes& /*passes*/, const Passes::Sets& /*sets*/, const Frame& /*frame*/, uint64_t /*last_tick*/, vk::Buffer /*tensor*/, FlowConstants* /*flow*/) {
 	return Fail("this build has no FidelityFX SDK (KYTY_NATIVE_UPSCALER off)");
 }
 void OpticalFlow::Destroy() {}

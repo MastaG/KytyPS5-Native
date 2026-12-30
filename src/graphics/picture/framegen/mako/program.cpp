@@ -6,7 +6,8 @@
 //      the real frame follows at the next one (as FSR 3's 2x, presentation/window/frameGenFixed.cpp).
 // The program is started, given a context for the frames' size and ended by the stage's thread (programLink.h); meanwhile the game's frames are
 // shown alone. So they are when an answer to 2. takes longer than PRESENT waits for one. If it refuses or ends, frame generation stays off; also if it
-// holds the game's frames up or hangs, but for KYTY_MAKO_FG_PATIENCE=1: then the stage starts another after a while (OnlyLate). Only when it has ended or hangs is the timeline signalled from here, so that no presenter submission waits for ever.
+// holds the game's frames up or hangs, and the stage starts another after a while (not with KYTY_MAKO_FG_PATIENCE=0), and one
+// that refused the size of the game's frames is tried again when they have another (HowEnded). Only when it has ended or hangs is the timeline signalled from here, so that no presenter submission waits for ever.
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/picture/base/base.h"
@@ -46,14 +47,15 @@ public:
 
 	[[nodiscard]] bool NeedsGraphicsQueue() const override { return false; } // (two compute passes)
 	[[nodiscard]] bool Failed() const override { return m_link->Failed(); }
-	[[nodiscard]] bool OnlyLate() const override { return m_link->OnlyLate(); }
+	[[nodiscard]] Ended HowEnded() const override { return m_link->HowEnded(); }
 	[[nodiscard]] bool Ready() const override { return m_link->Ready(); }
 	void               Reset() override { m_turns.Break(); }
 	[[nodiscard]] bool RecordInput(vk::CommandBuffer command, const FrameRef& real, SubmitInfo* submit) override;
 	[[nodiscard]] bool Schedule() override;
 	void               RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) override;
 	void               Submitted(uint64_t tick) override { m_last_tick = std::max(m_last_tick, tick); }
-	void               SetHudMoves(bool on) override { // (it gets no picture without HUD)
+	void               SetHudMoves(Hud::Wish wish) override { // (it gets no picture without HUD)
+		const bool on = wish != Hud::Wish::Off;
 		if (!std::exchange(m_hud_moves, on) && on) std::fprintf(stderr, "[MAKO FG] KYTY_FRAMEGEN_HUD_MOVES: nothing to do: MAKO FG's own program gets no picture without HUD\n");
 	}
 
@@ -126,7 +128,7 @@ bool Program::Ask() {
 	if (m_waits.TooMuch(now) && answer != Channel::Answer::Gone && reply.failed == 0) {
 		m_late += answer == Channel::Answer::NotYet ? 1 : 0;
 		m_link->Fail("mako-fg-host holds the game's frames up: " + std::to_string(std::lround(m_waits.Held(now) * 1e3)) + " ms of the last " +
-		             std::to_string(AnswerWaits::kWindowSec) + " s", true);
+		             std::to_string(AnswerWaits::kWindowSec) + " s", Ended::Late);
 		return false;
 	}
 	if (answer == Channel::Answer::There && reply.failed == 0) {
@@ -150,7 +152,7 @@ bool Program::StoodStill(double since, double now) {
 // The stage's thread waits on, and the next frame it is ready for starts a new history.
 void Program::Late(bool counts) {
 	m_late++;
-	if (counts && ++m_late_now == kMostLate) return m_link->Fail("mako-fg-host takes longer than " + std::to_string(kPatienceMs) + " ms to take a frame", true);
+	if (counts && ++m_late_now == kMostLate) return m_link->Fail("mako-fg-host takes longer than " + std::to_string(kPatienceMs) + " ms to take a frame", Ended::Late);
 	m_link->AwaitAnswer(m_turns.Taken());
 	m_turns.Break();
 }

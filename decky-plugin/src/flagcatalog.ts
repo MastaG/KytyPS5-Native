@@ -266,6 +266,46 @@ export const FLAG_TABS: FlagTab[] = [
             ["0", "Off"],
           ]),
           {
+            ...f("KYTY_OVERLAY_NEW", "New performance overlay", "On", "With five levels: FPS, Line, Bar, Panel, Full. It names hitches and uneven frame generation, shows the machine and KytyLink, and warns by colour only at a limit of the machine. Off: the former one. Which level is shown, if any, is the row below", [
+              ["0", "Off"],
+            ]),
+            needs: "overlay_new",
+          },
+          {
+            ...f("KYTY_OVERLAY_LEVEL", "Performance overlay", "Off", "For the new performance overlay. What the Home menu, F2 and Shift+F2 choose is kept here, for every game and the next start", [
+              ["off", "Off"],
+              ["fps", "FPS"],
+              ["line", "Line"],
+              ["bar", "Bar"],
+              ["panel", "Panel"],
+              ["full", "Full"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
+          {
+            ...f("KYTY_OVERLAY_POSITION", "Performance overlay position", "Top-left", "For the new performance overlay: where on the screen it is. The Home menu has the same choice while the overlay is shown", [
+              ["top_center", "Top-center"],
+              ["top_right", "Top-right"],
+              ["bottom_right", "Bottom-right"],
+              ["bottom_center", "Bottom-center"],
+              ["bottom_left", "Bottom-left"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
+          {
+            ...f("KYTY_OVERLAY_SCALE", "Performance overlay scale", "100 %", "For the new performance overlay: its size. When large, it leaves out what has no room. The Home menu has the same choice while the overlay is shown", [
+              ["75", "75 %"],
+              ["125", "125 %"],
+              ["150", "150 %"],
+              ["175", "175 %"],
+              ["200", "200 %"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
+          {
             ...f("KYTY_FALLBACK_TICK", "Notices while no menu is open", "On", "On by default: when an image option stops running as set (for example the upscaler stops by itself), the notice comes up within a quarter of a second, also while no menu or overlay is drawn. Own thread: the same, checked from a thread of its own so that nothing of it runs while a frame is shown (being measured). Off: it waits until a menu or overlay is next shown", [
               ["2", "Own thread"],
               ["0", "Off"],
@@ -654,6 +694,9 @@ export const FLAG_TABS: FlagTab[] = [
               ["full", "Full"],
             ]),
           },
+          f("KYTY_HLX_FG_ONE_COPY", "HelixSR FG saves memory", "On", "HelixSR keeps each picture once, not twice: about 100 MB less at 4K. Its frames are slightly less exact. Off: as before", [
+            ["0", "Off"],
+          ]),
           {
             ...f("KYTY_HLX_BACKEND", "HLX DLSS backend", "D3D12", "Vulkan: HLX DLSS through HelixSR's own Vulkan kernels instead of D3D12 on vkd3d-proton; HLX FSR 4 stays on D3D12. The next start builds those kernels once (about 25 minutes on a BC-250)", [
               ["vulkan", "Vulkan"],

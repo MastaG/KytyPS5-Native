@@ -27,7 +27,7 @@ bool TitleSupported();
 bool CompositeSdrOnly(); // the profile's composite route has no HDR pass (Kyty's upscalers: SDR only)
 bool GameStretches();    // the game's own TAA keeps the render size; its last pass stretches the picture to the output
 bool FgDynamicOnly();    // the profile takes FSR 3.1.6 FG in the dynamic mode only (G37)
-// The game's PSSR packets are what upscales its picture: by the image source PSSR (loader/pssrUnlock.h), or in PS5 Pro mode where they are known.
+// The game's PSSR packets are what upscales its picture: by the Upscaling mode PS5 Pro (loader/pssrUnlock.h), or in PS5 Pro mode where they are known.
 bool PssrRoute();
 
 // ---- The upscaler ----
@@ -89,10 +89,8 @@ bool GameSharpens();
 // ---- Frame generation (its choice: present.h, FrameGen) ----
 // FSR 3 needs the title's profile, and so does MAKO FG in Kyty's runtime; MAKO FG's own program needs none, but the device it was chosen for at the
 // start. Another choice is ignored.
-void        SetFrameGen(FrameGenMode m);
-// Why frame generation waits (memory, the upscaler starts first), as a fallback's `why`; else empty.
-std::string FrameGenStatus();
-int         FrameGenCostMiB(FrameGenMode m); // the memory a start asks for, all of it, for frames as they are now; -1: not known. Any thread
+void SetFrameGen(FrameGenMode m);
+int  FrameGenCostMiB(FrameGenMode m); // the memory a start asks for, all of it, for frames as they are now; -1: not known. Any thread
 
 // ---- Memory ----
 // What there is for the options that would start now. While the menu is open it asks for each of its pictures: that keeps the figures fresh (menuRoom.h).

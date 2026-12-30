@@ -1,8 +1,10 @@
 // Between the emulator and one game's run through graphics/picture/: what the run and the modules below it need of the emulator, the one run there is, and its
 // answers to the five headers of picture/run/, in their order. nativeUpscalerOff.cpp has the same functions for a build without the upscaler.
+#include "common/shippedFile.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -31,6 +33,7 @@
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/gameRun.h"
 #include "graphics/picture/run/written.h"
+#include "graphics/picture/titles/ownUpscaler.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/sharedImages.h"
 #include "graphics/presentation/postFx.h"
@@ -94,9 +97,10 @@ std::optional<Emulator::ModeSizes> ModeSizes(bool last_pass, bool start_plan) {
 // ---- The presenter ----
 // KYTY_FRAMEGEN_HUD_MOVES (live; on, 0 turns it off): in generated pictures the HUD elements that are tied to a place in the scene go with it, for a title whose
 // frames come without their HUD too.
-bool HudMoves() {
-	static const Common::Live::Int on("KYTY_FRAMEGEN_HUD_MOVES", 1);
-	return on.Get() != 0;
+// KYTY_FRAMEGEN_HUD_SKIP (live; on, 0 turns it off): the GPU does that work only where there is HUD. The pictures are the same.
+FrameGen::Hud::Wish HudMoves() {
+	static const Common::Live::Int on("KYTY_FRAMEGEN_HUD_MOVES", 1), skip("KYTY_FRAMEGEN_HUD_SKIP", 1);
+	return FrameGen::Hud::WishFor(on.Get() != 0, skip.Get() != 0);
 }
 } // namespace
 
@@ -258,15 +262,27 @@ void FgNoteFlip(int index) {
 // ---- run/present.h: VideoOut and the presenter ----
 FrameGenMode FrameGen() { return g_run.choices.Now().framegen; }
 bool FrameGenRuns() { return g_run.guides.Stage().Now() == FrameGen::Machine {FrameGen::State::Running}; }
+FrameGen::Machine FrameGenNow() { return g_run.guides.Stage().Now(); }
+float UpscalerMs() { return g_run.upscaler.LastMs(); }
+std::string GameUpscalerLabel() {
+	static const std::string said = [] { // (asked for by the menu and the overlay: the title runs)
+		const auto  file = Common::TitleDefaultsFile(kEmulator.title_id());
+		std::string problem;
+		auto        name = Titles::ReadOwnUpscaler(file, &problem);
+		if (!problem.empty()) std::fprintf(stderr, "%s: %s\n", file.c_str(), problem.c_str());
+		return name;
+	}();
+	return Titles::OwnUpscalerLabel(Titles::FindOwnUpscaler(g_run.title.Profile(), g_run.title.PssrRoute()), said);
+}
 FrameGen::Grant FgAllowed() { return g_run.guides.Stage().Allowed(g_run.guides.Chosen()); }
 bool FgHold(const FrameGen::Grant& grant) { return g_run.guides.Stage().Hold(grant); }
 void FgLetGo() { g_run.guides.Stage().LetGo(); }
 void FgWorked() { g_run.guides.Stage().Worked(); }
 void FgWorks() { g_run.guides.Stage().Works(); }
-void FgBroke(const char* why) { g_run.guides.Stage().Broke(why); }
+void FgBroke(FrameGen::Trouble why) { g_run.guides.Stage().Broke(why); }
 void FgUnusable(FrameGen::Unfit what) { g_run.guides.Stage().Unusable(what); }
-bool FgHudMoves() { return HudMoves(); }
-void FgLost(const FrameGen::Grant& grant, bool only_late) { g_run.guides.Stage().Lost(grant, only_late); }
+FrameGen::Hud::Wish FgHudMoves() { return HudMoves(); }
+void FgLost(const FrameGen::Grant& grant, FrameGen::Ended how) { g_run.guides.Stage().Lost(grant, how); }
 void FgFramesAre(Size size) { g_run.guides.Stage().FramesAre(size); }
 bool FgHasHudless() { return Adapters::Hud::HasWay(g_run.title.Profile()); }
 uint32_t FgDepthFlags() { return g_run.guides.DepthFlags(); }
@@ -323,7 +339,6 @@ void SetDespeckle(int mode) { g_run.changes.SetDespeckle(mode); }
 bool DespeckleApplies(UpscalerKind u) { return u != UpscalerKind::Game && g_run.title.Profile().LastPassHasTable(); }
 bool GameSharpens() { return g_run.title.Profile().fsr3.has_value(); }
 void SetFrameGen(FrameGenMode m) { g_run.changes.SetFrameGen(m); }
-std::string FrameGenStatus() { return Control::FrameGenWaitsFor(g_run.guides.Stage().Now()); }
 int FrameGenCostMiB(FrameGenMode m) { return static_cast<int>(g_run.guides.Stage().CostMiB(g_run.guides.ChoiceOf(m))); }
 Control::MemBudget MenuBudget(const Control::ImageSettings* staged) { return g_run.menu_room.Now(staged); }
 bool UpscalerFitsItsImages() { return g_run.upscaler.Fits(); }

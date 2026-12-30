@@ -7,7 +7,10 @@
 #include "MenuPicture.h"
 #include "libs/farPad.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <unistd.h>
@@ -34,7 +37,14 @@ bool        HeadsetPadsUsedLast() { return g_used_last; }
 namespace PadProfiles {
 static std::string g_title;
 const std::string& Title() { return g_title; }
-std::string        PadKind(int id) { return id == 7 ? "headset" : "dualsense"; }
+std::string        PadKind(int id) { return id == 7 ? "headset-touch_controller" : "dualsense"; }
+bool               IsHeadset(std::string_view kind) { return kind.starts_with("headset"); }
+static int         g_grip = -1, g_shipped_grip = -1, g_angle = -1;
+int                StrengthPercentIn(int, Strength s, bool title) { return !title && s == Strength::Grip ? g_grip : !title && s == Strength::HandAngle ? g_angle : -1; }
+int                ShippedStrength(int, Strength s) { return s == Strength::Grip ? g_shipped_grip : -1; }
+int                StrengthPercent(int id, Strength s) { return StrengthPercentIn(id, s, false); }
+bool               HasMapping(int) { return false; }
+std::string        KindLabel(std::string_view) { return "Touch controllers"; }
 } // namespace PadProfiles
 // One of this machine, one of an app's, and a headset's controllers.
 static bool               g_sense = false;
@@ -62,12 +72,15 @@ MenuButtons PadMenuButtons(int id) { return id == 7 ? MenuButtons {"Menu + View"
 bool PadVrPortsOpen() { return g_sense; }
 void PadUsed(int) {}
 int  PadPlayer(int id) { return g_player[id]; }
+static int g_watches = 0; // the pad of somebody who only watches, until it joins
+bool       PadWatches(int id) { return id == g_watches && g_player[id] < 0; }
 int  NextPlayer() { return 1; }
 bool PadJoin(int id, int player) {
 	for (auto& [other, has]: g_player) has = has == player ? -1 : has;
 	g_player[id] = player;
 	return true;
 }
+float GetSettingScale(Setting) { return 1.0f; }
 } // namespace Libs::Controller
 
 static std::vector<Libs::Link::LinkedDevice> g_devices;
@@ -116,9 +129,10 @@ void       SwitchHeadset(bool on) { g_plugged = on; }
 bool       HeadsetSwitchedOn() { return g_plugged; }
 bool       HeadsetMayCome() { return g_may_come; }
 std::string HeadsetName() { return g_headset; }
+static VrControllerInput g_right;
 VrControllerInput ReadController(int hand) {
-	VrControllerInput in;
-	in.connected = hand == 1;
+	VrControllerInput in = hand == 1 ? g_right : VrControllerInput {};
+	in.connected         = hand == 1;
 	return in;
 }
 } // namespace Libs::Vr
@@ -563,6 +577,152 @@ static void WhoPlays() {
 	SDL_Quit();
 }
 
+// Whoever only watches at his app has the question of who plays on his pad, and nothing of anybody else's.
+static void TheWatchersPad() {
+	constexpr int  HERE = 5, THERE = 6; // as PadList
+	constexpr auto CROSS = SDL_GAMEPAD_BUTTON_SOUTH, CIRCLE = SDL_GAMEPAD_BUTTON_EAST;
+	const auto     was  = Controller::g_player;
+	const auto     asks = [] { return !Button(THERE, SDL_GAMEPAD_BUTTON_BACK, true, 600000) && Button(THERE, SDL_GAMEPAD_BUTTON_START, true, 600010) && GetState().page == Page::PadJoin && GetState().pad == THERE; };
+	const auto     lets = [] {
+		(void)Button(THERE, SDL_GAMEPAD_BUTTON_BACK, false, 600100);
+		(void)Button(THERE, SDL_GAMEPAD_BUTTON_START, false, 600110);
+	};
+	Controller::g_watches = THERE;
+	for (const bool joins: {true, false}) { // also where every pad is a player, this one is none until he says so
+		Controller::g_joins = joins;
+		g_presses.erase(THERE);
+		(void)std::exchange(g_message, {});
+		Press(THERE, CROSS, 590000);
+		CHECK(std::exchange(g_message, {}) == "There (KytyLink) has no player|View + Menu: play with it");
+		Press(THERE, CIRCLE, 595000); // once a minute
+		CHECK(g_message.empty());
+		CHECK(asks());
+		lets();
+		Press(THERE, CROSS, 601000);
+		CHECK(!GameMenuOpen() && Controller::g_player[THERE] == 0);
+		// From now on the menu is his as anybody's.
+		SetState({Page::ConfirmLeave});
+		Press(THERE, CIRCLE, 603000);
+		CHECK(!GameMenuOpen());
+		Controller::g_player = was;
+	}
+	Controller::g_joins = true;
+	// A menu that somebody else has open: he moves nothing in it, and does not close it.
+	SetState({Page::Main});
+	const auto before = GetState();
+	for (const auto button: {SDL_GAMEPAD_BUTTON_DPAD_DOWN, CROSS, SDL_GAMEPAD_BUTTON_WEST, CIRCLE}) {
+		CHECK(Button(THERE, button, true, 610000) && GetState().page == before.page && GetState().selected == before.selected);
+		(void)Button(THERE, button, false, 610040);
+	}
+	// His PS button asks who plays, and the menu is there again after it. Over a question that waits for an answer it does nothing.
+	CHECK(Button(THERE, SDL_GAMEPAD_BUTTON_GUIDE, true, 611000) && GetState().page == Page::PadJoin && GetState().pad == THERE);
+	(void)Button(THERE, SDL_GAMEPAD_BUTTON_GUIDE, false, 611040);
+	Press(THERE, CIRCLE, 612000);
+	CHECK(GetState().page == Page::Main);
+	SetState({Page::ConfirmLeave});
+	Press(THERE, SDL_GAMEPAD_BUTTON_GUIDE, 613000);
+	CHECK(GetState().page == Page::ConfirmLeave);
+	SetState({});
+	// What another player holds down in it is let go on his pad alone: an arrow that repeats, and Triangle for a row's reset.
+	CHECK(SDL_Init(SDL_INIT_EVENTS));
+	SetState(V2SettingsState(static_cast<int>(V2Tab::Controllers)));
+	for (const bool watched: {false, true}) { // (also when he only watches from the middle of it on)
+		Controller::g_watches = watched ? 0 : THERE;
+		(void)Button(HERE, SDL_GAMEPAD_BUTTON_DPAD_DOWN, true, 614000);
+		(void)Button(HERE, SDL_GAMEPAD_BUTTON_NORTH, true, 614010);
+		CHECK(g_held.load() != 0 && g_reset_since.load() != 0);
+		if (watched) {
+			Controller::g_watches      = HERE;
+			Controller::g_player[HERE] = -1;
+		} else {
+			for (const auto button: {SDL_GAMEPAD_BUTTON_DPAD_DOWN, SDL_GAMEPAD_BUTTON_NORTH}) Press(THERE, button, 614100);
+			CHECK(g_held.load() != 0 && g_reset_since.load() != 0);
+		}
+		(void)Button(HERE, SDL_GAMEPAD_BUTTON_DPAD_DOWN, false, 614200);
+		(void)Button(HERE, SDL_GAMEPAD_BUTTON_NORTH, false, 614210);
+		CHECK(g_held.load() == 0 && g_reset_since.load() == 0);
+	}
+	Controller::g_player  = was;
+	Controller::g_watches = THERE;
+	SetState({});
+	SDL_Quit();
+	// Nor the question of another pad, which any player can take away.
+	Controller::g_player[HERE] = -1;
+	(void)Button(HERE, SDL_GAMEPAD_BUTTON_BACK, true, 620000);
+	CHECK(Button(HERE, SDL_GAMEPAD_BUTTON_START, true, 620010) && GetState().pad == HERE);
+	CHECK(Button(THERE, CIRCLE, true, 620020) && GetState().page == Page::PadJoin && GetState().pad == HERE);
+	(void)Button(THERE, CIRCLE, false, 620030);
+	Controller::g_watches = 0;
+	CHECK(Button(THERE, CIRCLE, true, 620040) && !GameMenuOpen());
+	(void)Button(THERE, CIRCLE, false, 620050);
+	Unplug(HERE);
+	// His own, taken away by somebody else or closed by itself, does not come again at once: it holds back everybody's input. One line says so. He may cancel it himself and ask again.
+	Controller::g_watches = THERE;
+	Controller::g_player  = was;
+	CHECK(SDL_Init(SDL_INIT_EVENTS));
+	const auto ask = [](uint64_t at) {
+		CHECK(Button(THERE, SDL_GAMEPAD_BUTTON_GUIDE, true, at));
+		(void)Button(THERE, SDL_GAMEPAD_BUTTON_GUIDE, false, at + 40);
+		return GetState().page == Page::PadJoin;
+	};
+	const auto key = [](SDL_Keycode code, uint64_t at_ms) {
+		for (const bool down: {true, false}) {
+			SDL_Event e {};
+			e.type             = down ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+			e.common.timestamp = at_ms * 1000000;
+			e.key.key          = code;
+			e.key.scancode     = SDL_GetScancodeFromKey(code, nullptr);
+			e.key.down         = down;
+			CHECK(ProcessGameMenuInput(e));
+		}
+	};
+	uint64_t at = 700000;
+	for (const int way: {0, 1, 2, 3, 4}) {
+		if (way == 4) { // by the clock's time
+			g_presses.erase(THERE);
+			at = SDL_GetTicks();
+		}
+		(void)std::exchange(g_message, {});
+		CHECK(ask(at));
+		uint64_t over = at + 5000;
+		switch (way) {
+			case 0: Press(HERE, CIRCLE, over); break;
+			case 1: Press(HERE, SDL_GAMEPAD_BUTTON_GUIDE, over); break;
+			case 2: key(SDLK_ESCAPE, over); break;
+			case 3: key(SDLK_F10, over); break;
+			default:
+				JoinTimeout();
+				over = SDL_GetTicks();
+				break;
+		}
+		CHECK(!GameMenuOpen() && g_message.empty());
+		for (const uint64_t after: {1000, 30000, 59000}) {
+			CHECK(!ask(over + after) && !GameMenuOpen());
+			CHECK(std::exchange(g_message, {}) == (after == 1000 ? "Who plays?|Kyty asks again in a minute" : ""));
+		}
+		CHECK(ask(over + 61000));
+		Press(THERE, CIRCLE, over + 62000);
+		CHECK(ask(over + 63000));
+		Press(THERE, CIRCLE, over + 64000);
+		at += 200000;
+	}
+	// Beside a player's pad that Steam may have made of it, his question waits a moment as anybody's does (CopyOfAPlayersPad), and then it comes.
+	Controller::g_joins  = false;
+	Controller::g_steams = HERE;
+	(void)Button(HERE, SDL_GAMEPAD_BUTTON_LEFT_STICK, false, at); // (it is there)
+	SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+	CHECK(!ask(at) && !GameMenuOpen());
+	SDL_Event waited {};
+	CHECK(SDL_WaitEventTimeout(&waited, 10000) && ProcessGameMenuInput(waited) && GetState().page == Page::PadJoin && GetState().pad == THERE);
+	Press(THERE, CIRCLE, at + 1000);
+	Controller::g_joins  = true;
+	Controller::g_steams = 0;
+	SDL_Quit();
+	Controller::g_watches = 0;
+	Unplug(THERE);
+	Controller::g_player = was;
+}
+
 // A pad that no player has is used: one line, by that pad's names for the buttons, and nothing else happens.
 static void NobodysPad() {
 	constexpr int  HERE = 5, THERE = 6, HANDS = 7; // as PadList
@@ -875,6 +1035,17 @@ static void PadWithoutTheRight() {
 }
 
 // A pad that is not plugged in here is a row like others.
+static V2Row PadRowOf(const char* label) {
+	V2Page page;
+	V2PadRows(page, {.page = Page::Pad, .pad = 7, .all_games = false});
+	for (auto& r: page.rows) {
+		if (r.label == label) {
+			return std::move(r);
+		}
+	}
+	return {};
+}
+
 static void ControllerRows() {
 	V2Page p;
 	V2ControllerRows(p, {});
@@ -887,9 +1058,39 @@ static void ControllerRows() {
 	V2ControllerRows(p, {});
 	CHECK(p.rows[2].desc == "As Sense controllers." && p.rows[1].desc != "As Sense controllers.");
 	using R = std::vector<PadRow>;
-	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Vibration, PadRow::Mapping, PadRow::Back}) && (PadPageRows(99) == R {PadRow::Back}));
+	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Vibration, PadRow::Grip, PadRow::Mapping, PadRow::Back}) && (PadPageRows(99) == R {PadRow::Back}));
+	CHECK((PadPageRows(5) == R {PadRow::Player, PadRow::Vibration, PadRow::Triggers, PadRow::Speaker, PadRow::Mapping, PadRow::Back})); // no pad of this machine has them
 	Controller::PadProfiles::g_title = "PPSA00001";
-	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Scope, PadRow::Vibration, PadRow::Mapping, PadRow::Back}));
+	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Scope, PadRow::Vibration, PadRow::Grip, PadRow::Mapping, PadRow::Back}));
+	// How the grip gives L1 and R1: a row that does nothing with these controllers is grey and says why.
+	using namespace Controller::PadProfiles;
+	const auto row = PadRowOf;
+	CHECK(row("Grip").value == "Default (Light)" && !row("Grip").greyed);
+	g_grip = 1;
+	CHECK(row("Grip").value == "All games: Firm" && row("Grip").greyed && row("Grip").desc.starts_with("Light is used"));
+	Vr::g_right.stages = true;
+	CHECK(!row("Grip").greyed);
+	g_grip = 2;
+	CHECK(row("Grip").value == "All games: Off" && row("Grip").greyed && row("Grip").desc.starts_with("Light is used"));
+	Vr::g_right.has = Vr::VR_BUTTON_BUMPER;
+	CHECK(!row("Grip").greyed);
+	g_shipped_grip = 0;
+	CHECK(row("Grip").value == "Game default: Light");
+	CHECK(row("Angle").label.empty()); // (it is there only where it does something: Pointing)
+}
+
+// A start of its own without KYTY_VR_HAND_POSE=0, which is read once: the row Angle.
+static void Pointing() {
+	using namespace Controller::PadProfiles;
+	using R = std::vector<PadRow>;
+	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Vibration, PadRow::Grip, PadRow::HandAngle, PadRow::Mapping, PadRow::Back}));
+	CHECK((PadPageRows(5) == R {PadRow::Player, PadRow::Vibration, PadRow::Triggers, PadRow::Speaker, PadRow::Mapping, PadRow::Back}));
+	CHECK(PadRowOf("Angle").value == "Default (0)" && PadRowOf("Angle").greyed && PadRowOf("Angle").desc == "No effect: the headset does not tell where they point.");
+	Vr::g_right.points = true;
+	g_angle            = 29;
+	CHECK(PadRowOf("Angle").value == "-1 degree" && !PadRowOf("Angle").greyed);
+	g_angle = 35;
+	CHECK(PadRowOf("Angle").value == "+5 degrees");
 }
 
 // The headset's controllers have A, B, X and Y: the hints name those as soon as they were used last, and only then.
@@ -962,7 +1163,7 @@ static void ForTheTvOnly() {
 	front->AddRectFilled({10.0f, 10.0f}, {20.0f, 20.0f}, IM_COL32_WHITE);
 	DimBehind(back, {1920.0f, 1080.0f}, 160);
 	const auto before = seen(front), behind = seen(back);
-	DrawCodeCard("123456", "Phone", 50.0f, {1920, 1080});
+	DrawCodeCard("123456", "Phone", PerformanceOverlayEdges {}, {1920, 1080});
 	CHECK(before > 0 && seen(front) > before + 100);
 	TvOnly::TakeOut(*front);
 	CHECK(seen(front) == before && seen(back) == behind && behind > 0);
@@ -983,7 +1184,7 @@ static void Pictures(const char* folder) {
 			TvOnly::NewFrame();
 			const vk::Extent2D extent {static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
 			DrawGameMenu(extent);
-			if (!g_new.code.empty()) DrawCodeCard(g_new.code, g_new.device, static_cast<float>(h) * 0.05f, extent);
+			if (!g_new.code.empty()) DrawCodeCard(g_new.code, g_new.device, PerformanceOverlayEdges {}, extent);
 			ImGui::Render();
 			if (i == 0) MenuPicture textures(1, 1, 0);
 		}
@@ -1061,6 +1262,11 @@ static void Pictures(const char* folder) {
 
 int main(int argc, char** argv) {
 	Config::Initialize();
+	if (argc > 1 && std::strcmp(argv[1], "pointing") == 0) {
+		Libs::Graphics::Pointing();
+		_exit(0);
+	}
+	setenv("KYTY_VR_HAND_POSE", "0", 1);
 	Libs::Graphics::Menu();
 	Libs::Graphics::VrHeadsetRow();
 	Libs::Graphics::ConsoleTab();
@@ -1071,11 +1277,14 @@ int main(int argc, char** argv) {
 	Libs::Graphics::WhoPlays();
 	Libs::Graphics::NobodysPad();
 	Libs::Graphics::CopyOfAPlayersPad();
+	Libs::Graphics::TheWatchersPad();
 	Libs::Graphics::PadWithoutTheRight();
 	Libs::Graphics::ControllerRows();
 	Libs::Graphics::ButtonNames();
 	Libs::Graphics::ForTheTvOnly();
 	Libs::Graphics::Pictures(argc > 1 ? argv[1] : nullptr);
+	std::fflush(stdout);
+	CHECK(std::system(("KYTY_VR_HAND_POSE= '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' pointing").c_str()) == 0);
 	std::puts("menu headset tests passed");
 	std::fflush(stdout);
 	_exit(0);

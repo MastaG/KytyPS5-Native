@@ -3,6 +3,7 @@
 // pictures of the full size. KYTY_HELIXSR_FG_SIZE=half | full (the row "HelixSR FG picture size"; half by default).
 #pragma once
 #include "graphics/picture/framegen/helix/settings.h"
+#include "graphics/picture/framegen/unusableFrames.h"
 
 #include <cstdint>
 #include <string>
@@ -11,12 +12,13 @@
 namespace Picture::Control {
 
 bool                               HelixFrameGenThere(); // looks for the files
-const char*                        HelixMissing();       // what of them is not there, for the player; "": nothing
+Picture::FrameGen::Trouble         HelixMissing();       // what of them is not there; None: nothing
 bool                               HelixFullSizeThere(); // likewise
 // Any thread. The row changes it during play and counts HelixSizeEpoch up: another number is another choice for frame generation's stage, as with MakoVariant::Epoch.
 bool                               HelixFullSize();
 void                               SetHelixFullSize(bool full);
 uint32_t                           HelixSizeEpoch();
+bool                               HelixOneCopy(); // KYTY_HLX_FG_ONE_COPY=0: not (Settings::one_copy)
 Picture::FrameGen::Helix::Settings ReadHelixSettings(const std::vector<std::string>& environment); // Kyty's own, NAME=value, which the program gets too
 
 } // namespace Picture::Control

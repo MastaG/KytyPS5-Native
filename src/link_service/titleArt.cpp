@@ -28,8 +28,11 @@ using KytyLink::ArtSize;
 
 namespace {
 
-// Under sce_sys, by ArtKind less 1. The third is what a PS5 draws over the second: the title's name in many.
-constexpr std::array<const char*, KytyLink::ART_KINDS> NAMES {"sce_sys/icon0.png", "sce_sys/pic0.png", "sce_sys/pic2.png"};
+// By ArtKind less 1. The third is what a PS5 draws over the second, and over the fourth while the title starts: its name in many.
+constexpr auto NAMES = std::to_array<const char*>({"sce_sys/icon0", "sce_sys/pic0", "sce_sys/pic2", "sce_sys/pic1"});
+static_assert(NAMES.size() == KytyLink::ART_KINDS);
+constexpr auto ENDINGS = std::to_array<const char*>({".png", ".dds"}); // the first one that is there counts; many titles have some only as the second
+constexpr size_t LAYER = static_cast<size_t>(ArtKind::Logo) - 1;
 
 struct Root {
 	fs::path host; // what lies on the disk: the folder or the archive
@@ -42,16 +45,30 @@ Root RootOf(const ListedTitle& title) {
 	return {title.path, archive ? Common::MakeArchivePath(title.path) : title.path, archive};
 }
 
-// One of the title's files, or of what lies over them. Empty: there is none.
-fs::path FileOf(const Root& root, const ListedTitle& title, const char* name, bool& over) {
-	if (Common::AppOverlaySwitch() != 0) {
-		if (auto file = Common::AppOverlayFile(Common::AppOverlayDir(root.at, title.id.data()), name); !file.empty()) {
-			over = true;
-			return file;
+struct OwnFile {
+	fs::path file; // empty: there is none
+	size_t   ending = 0;
+	bool     over   = false; // it is not the title's own, but lies over its files
+};
+// As the title would see its files: what lies over them is among them, so a PNG of its own goes before a DDS from there.
+OwnFile OwnFileOf(const Root& root, const ListedTitle& title, size_t index) {
+	const auto over = Common::AppOverlaySwitch() != 0 ? Common::AppOverlayDir(root.at, title.id.data()) : fs::path();
+	for (size_t ending = 0; ending < ENDINGS.size(); ending++) {
+		const auto name = std::string(NAMES[index]) + ENDINGS[ending];
+		if (auto file = Common::AppOverlayFile(over, name); !file.empty()) {
+			return {std::move(file), ending, true};
+		}
+		if (auto file = root.at / name; Common::File::IsFileExisting(file)) {
+			return {std::move(file), ending, false};
 		}
 	}
-	const auto at = root.at / name;
-	return Common::File::IsFileExisting(at) ? at : fs::path();
+	return {};
+}
+
+// `mark`: of the file, or of the archive that it is in, which is the same for all that is in there. So which file it is has to be in it as well; and that a layer is sent whole, for before that
+// (2026-12-30) it was cut out, and those copies are of no use to an app.
+uint64_t StampOf(uint64_t mark, size_t index, size_t ending) {
+	return Mixed(mark, (index + 1) | ending << 8u | (index == LAYER ? 1u << 16u : 0u)) | 1u;
 }
 
 std::string Start(const ListedTitle& title, ArtKind kind, ArtSize size, uint64_t stamp) {
@@ -94,9 +111,8 @@ std::array<uint64_t, KytyLink::ART_KINDS> TitleArt::Stamps(const ListedTitle& ti
 		open = Common::OpenArchive(root.host);
 	}
 	for (size_t i = 0; i < stamps.size(); i++) {
-		bool over = false;
-		if (const auto own = FileOf(root, title, NAMES[i], over); !own.empty()) {
-			stamps[i] = Mixed(MarkOfFile(root.archive && !over ? root.host : own), i + 1) | 1u;
+		if (const auto own = OwnFileOf(root, title, i); !own.file.empty()) {
+			stamps[i] = StampOf(MarkOfFile(root.archive && !own.over ? root.host : own.file), i, own.ending);
 		}
 	}
 	if (m_known.size() >= 2 * KytyLink::MOST_TITLES) { // (paths of lists that were before)
@@ -185,14 +201,15 @@ ArtLack TitleArt::Get(const ListedTitle& title, ArtKind kind, ArtSize size, bool
 	SmallPicture made;
 	bool         is = false;
 	{
-		bool         over = false;
-		const auto   own  = FileOf(RootOf(title), title, NAMES[index], over);
+		const auto   own = OwnFileOf(RootOf(title), title, index).file;
 		Common::File file;
 		if (own.empty() || !file.Open(own, Common::File::Mode::Read)) {
 			why = own.string() + " cannot be opened";
 			return ArtLack::ArtLater;
 		}
-		if (file.Size() <= MOST_PICTURE_BYTES) {
+		if (file.Size() > MOST_PICTURE_BYTES) {
+			why = "too many bytes";
+		} else {
 			const PictureSize within = kind == ArtKind::Icon ? (size == ArtSize::Small ? PictureSize {256, 256} : PictureSize {512, 512})
 			                                                 : (size == ArtSize::Small ? PictureSize {1280, 720} : PictureSize {1920, 1080});
 			is = MakeSmall(
@@ -201,9 +218,12 @@ ArtLack TitleArt::Get(const ListedTitle& title, ArtKind kind, ArtSize size, bool
 				    file.Read(into, static_cast<uint32_t>(most), &got);
 				    return size_t {got};
 			    },
-			    within, kind == ArtKind::Logo ? Kept::Logo : Kept::Whole, jpeg, KytyLink::MOST_ART_BYTES, made);
+			    within, index == LAYER ? Is::Layer : Is::Picture, jpeg, KytyLink::MOST_ART_BYTES, made, why);
 		}
 		file.Close();
+		if (!why.empty()) {
+			why = own.string() + " is not shown: " + why;
+		}
 	}
 	(void)malloc_trim(0); // (some 70 MB of it were needed for this moment)
 	std::error_code error;

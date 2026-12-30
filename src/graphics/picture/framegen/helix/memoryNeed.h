@@ -6,6 +6,7 @@
 
 namespace Picture::FrameGen::Helix {
 
-uint64_t BytesFor(Size frame, Size guides, bool hud_moves);
+// `one_copy`: its program is told to keep each of its pictures once (Settings::one_copy).
+uint64_t BytesFor(Size frame, Size guides, bool hud_moves, bool one_copy);
 
 } // namespace Picture::FrameGen::Helix

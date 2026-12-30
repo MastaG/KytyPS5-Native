@@ -90,6 +90,8 @@ typedef struct VkDeviceContext {
     VkDevice                vkDevice;           /// The Vulkan device
     VkPhysicalDevice        vkPhysicalDevice;   /// The Vulkan physical device
     PFN_vkGetDeviceProcAddr vkDeviceProcAddr;   /// The device's function address table
+    const uint32_t*         kytySharedFamilies; /// kyty: queue families that use its images and buffers by turns (concurrent sharing); NULL: one (exclusive)
+    uint32_t                kytySharedFamilyCount;
 } VkDeviceContext;
 
 /// Create a <c><i>FfxDevice</i></c> from a <c><i>VkDevice</i></c>.

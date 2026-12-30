@@ -3,6 +3,7 @@
 // Each upscaling of a title's own, with any upscaler, also leaves the frame's depth and motion vectors in a buffer of Kyty's, which the presenter imports
 // as a DMA-BUF (framegen/roleImages.h, adapters/guideCopy.h). The presenter takes the set of the frame it shows and gives it back when it has read it.
 #pragma once
+#include <string>
 
 #include <cstdint>
 
@@ -10,6 +11,8 @@
 #include "graphics/picture/control/optionValues.h"
 #include "graphics/picture/framegen/generatorChoice.h"
 #include "graphics/picture/framegen/guideFrame.h"
+#include "graphics/picture/framegen/hud/rules.h"
+#include "graphics/picture/framegen/stageState.h"
 #include "graphics/picture/framegen/unusableFrames.h"
 
 namespace Picture::Run {
@@ -19,6 +22,9 @@ using FgFrame = FrameGen::GuideFrame;
 
 FrameGenMode FrameGen(); // the player's choice, whether it runs or not. Any thread
 bool         FrameGenRuns(); // it makes pictures now. Any thread
+FrameGen::Machine FrameGenNow(); // or what it waits for. Any thread
+float             UpscalerMs();  // what the last picture of Kyty's upscaler took on the GPU, its own work alone; 0: none yet. It stays when the upscaler rests
+std::string       GameUpscalerLabel(); // Titles::OwnUpscalerLabel of the running title
 
 // ---- What may run now, and what becomes of it: FrameGen::Stage's functions of these names. The player's choice is read here, once a call ----
 FrameGen::Grant FgAllowed();
@@ -26,10 +32,10 @@ bool            FgHold(const FrameGen::Grant& grant);
 void            FgLetGo();
 void            FgWorked();
 void            FgWorks();
-void            FgBroke(const char* why);
+void            FgBroke(FrameGen::Trouble why);
 void            FgUnusable(FrameGen::Unfit what);
-bool            FgHudMoves(); // HUD elements go with the scene in generated pictures (framegen/hud/step.h); before each real frame
-void            FgLost(const FrameGen::Grant& grant, bool only_late); // ... and its generator has ended by itself
+FrameGen::Hud::Wish FgHudMoves(); // HUD elements go with the scene in generated pictures (framegen/hud/step.h); before each real frame
+void            FgLost(const FrameGen::Grant& grant, FrameGen::Ended how); // ... and its generator has ended by itself
 void            FgFramesAre(Size size);
 
 // ---- The guides ----
