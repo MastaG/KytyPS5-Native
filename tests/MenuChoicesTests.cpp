@@ -35,6 +35,7 @@ static struct Run {
 	bool                           profile  = true;
 	bool                           on_pssr  = false;
 	bool                           hudless  = true;
+	std::string                    own_upscaler; // "TAA (game)"; empty: not known
 	std::string                    title = "PPSA38500", version = "01.002.001";
 	Loader::RenderDrsBounds::Info  bounds;
 	int                            sent_output = -1; // to an engine that takes it itself
@@ -50,6 +51,7 @@ namespace Picture::Run {
 bool         TitleSupported() { return g_run.profile; }
 bool         CompositeSdrOnly() { return false; }
 bool         GameStretches() { return false; }
+std::string  GameUpscalerLabel() { return g_run.own_upscaler; }
 bool         FgDynamicOnly() { return false; }
 bool         FgHasHudless() { return g_run.hudless; }
 bool         PssrRoute() { return g_run.on_pssr; }
@@ -91,6 +93,13 @@ void               MarkUserRestart() { g_run.restarted++; }
 static std::string g_message;
 static int         g_messages = 0;
 void               NotifySystemMessage(std::string_view title, std::string_view text) { g_message = std::string(title) + "|" + std::string(text), g_messages++; }
+static int                    g_overlay_percent = 100;
+static OverlayRules::Position g_overlay_at      = OverlayRules::Position::TopLeft;
+int                           PerformanceOverlayScale() noexcept { return g_overlay_percent; }
+void                          KeepPerformanceOverlay() {}
+void                          SetPerformanceOverlayScale(int percent) noexcept { g_overlay_percent = percent; }
+OverlayRules::Position        PerformanceOverlayPosition() noexcept { return g_overlay_at; }
+void                          SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept { g_overlay_at = position; }
 namespace MakoModel {
 bool        Available() { return false; }
 bool        Installed() { return true; }
@@ -268,6 +277,71 @@ static void AnotherUpscalerAndBack() {
 	Apply();
 	Close();
 	CHECK(g_run.settings.output_h == 1800 && Has("KYTY_UPSCALE_OUTPUT=1800"));
+}
+
+// The title's own upscaler is said by what it is, where that is known, and what the file gets stays the same.
+static void NameOfTheGamesOwn() {
+	const std::string general = IP::OptionLabel(RowKey::Upscaler, 0);
+	const auto        header  = [] {
+        V2Page p;
+        V2GraphicsRows(p, {Page::Settings});
+        std::string all;
+        for (const auto& l: p.header) all += l + "\n";
+        return all;
+	};
+	for (const std::string own: {"", "TAA (game)"}) {
+		const std::string name = own.empty() ? general : own;
+		g_run.own_upscaler     = own;
+		Write("KYTY_UPSCALER=game\n");
+		Start({{"KYTY_UPSCALER", "game"}});
+		Open();
+		CHECK(Row(RowKey::Upscaler).value == name && header().find(" " + (own.empty() ? "game's upscaler" : own) + " ") != std::string::npos);
+		Choose(RowKey::Upscaler, "fsr3"); // (chosen and not applied: what runs is named beside it)
+		CHECK(Row(RowKey::Upscaler).value == IP::OptionLabel(RowKey::Upscaler, Shown(RowKey::Upscaler)));
+		CHECK(Row(RowKey::Upscaler).desc.find("Now: " + name + ". ") != std::string::npos);
+		Apply();
+		CHECK(header().find(name) == std::string::npos);
+		Choose(RowKey::Upscaler, "game");
+		CHECK(Row(RowKey::Upscaler).value == name);
+		Apply();
+		Close();
+		CHECK(Has("KYTY_UPSCALER=game") && g_message.empty());
+	}
+	g_run.own_upscaler.clear();
+}
+
+// Where the performance overlay is and how large: for every game, with no line for what is usual.
+static void OverlayForEveryGame() {
+	const auto file = g_file.parent_path().parent_path() / "env-default";
+	const auto text = [&file] {
+		std::ifstream in(file);
+		return std::string {std::istreambuf_iterator<char>(in), {}};
+	};
+	const auto row = [](void (*add)(V2Page&)) {
+		V2Page p;
+		add(p);
+		return p.rows.at(0);
+	};
+	std::ofstream(file) << "KYTY_MENU_PAUSE=0\n";
+	auto position = row(V2OverlayPositionRow), scale = row(V2OverlayScaleRow);
+	CHECK(position.value == "Top-left" && !position.can_left && position.can_right && scale.value == "100 %" && scale.can_left && scale.can_right);
+	position.step(1);
+	scale.step(1);
+	position = row(V2OverlayPositionRow), scale = row(V2OverlayScaleRow);
+	CHECK(position.value == "Top-center" && scale.value == "125 %" && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_center\nKYTY_OVERLAY_SCALE=125\n");
+	for (int i = 0; i < 9; i++) row(V2OverlayPositionRow).step(1), row(V2OverlayScaleRow).step(1);
+	position = row(V2OverlayPositionRow), scale = row(V2OverlayScaleRow);
+	CHECK(position.value == "Bottom-left" && position.can_left && !position.can_right && scale.value == "200 %" && !scale.can_right);
+	position.reset();
+	scale.reset();
+	CHECK(row(V2OverlayPositionRow).value == "Top-left" && row(V2OverlayScaleRow).value == "100 %" && text() == "KYTY_MENU_PAUSE=0\n");
+	// The game's own settings file has one: the other games keep theirs.
+	setenv("KYTY_EVERY_GAME_OVERRIDDEN", "KYTY_OVERLAY_SCALE", 1);
+	row(V2OverlayScaleRow).step(-1);
+	row(V2OverlayPositionRow).step(1);
+	CHECK(g_overlay_percent == 75 && row(V2OverlayScaleRow).desc.starts_with("This game starts with its own scale") && text() == "KYTY_MENU_PAUSE=0\nKYTY_OVERLAY_POSITION=top_center\n");
+	unsetenv("KYTY_EVERY_GAME_OVERRIDDEN");
+	std::filesystem::remove(file);
 }
 
 static void NoLineStaysNone() {
@@ -788,6 +862,7 @@ int main(int argc, char** argv) {
 	g_file = root / "menu" / g_run.title;
 	setenv("KYTY_MENU_SETTINGS", g_file.c_str(), 1);
 	setenv("KYTY_TITLE_PROFILES_DIR", KYTY_TITLE_PROFILES, 1);
+	setenv("KYTY_OVERLAY_NEW", "1", 1);
 	if (pictures) {
 		Libs::Graphics::Pictures(argv[2]);
 	} else if (plain) {
@@ -796,6 +871,8 @@ int main(int argc, char** argv) {
 		Libs::Graphics::WithoutAProfile();
 	} else {
 		Libs::Graphics::AnotherUpscalerAndBack();
+		Libs::Graphics::NameOfTheGamesOwn();
+		Libs::Graphics::OverlayForEveryGame();
 		Libs::Graphics::NoLineStaysNone();
 		Libs::Graphics::WhatCannotBeUsed();
 		Libs::Graphics::ImageSource();

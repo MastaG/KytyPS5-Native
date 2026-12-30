@@ -156,7 +156,7 @@ export interface GameInfo {
   // The composite route's despeckle filter (KYTY_HLX_DESPECKLE in the menu file): "0", "2" or "default" (1).
   despeckle_supported: boolean;
   despeckle: string;
-  // What the game's own upscaler is, from its upscaler profile: "TAA", "FSR3", or "" (not known).
+  // What the game's own upscaler is, as Kyty names it: "TAA", "FSR 3", ..., or "" (not known).
   upscaler_game_kind: string;
   // Post-processing: the wrapper reads KYTY_POSTFX_* from the menu file; those lines, the env file's pinned ones (which
   // win), its unpinned ones without a menu line (what the game starts with), a LUT file.

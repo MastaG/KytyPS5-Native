@@ -304,6 +304,7 @@ double FixedFrameGen::PendingIn(double min_frame) {
 		m_generated_at = now;
 		m_pace.Done(now, m_common.host.pace.mode == Picture::FrameGen::PaceMode::Midway);
 		m_common.log.Line('D', now);
+		m_common.host.finished(now);
 		m_common.log.Line('W', m_pace.Wait() * 1000.0);
 	}
 	return std::min(m_pace.In(now, m_common.host.pace.lead), look);

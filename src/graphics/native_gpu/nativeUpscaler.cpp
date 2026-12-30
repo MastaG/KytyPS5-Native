@@ -1,5 +1,6 @@
 // Between the emulator and one game's run through graphics/picture/: what the run and the modules below it need of the emulator, the one run there is, and its
 // answers to the five headers of picture/run/, in their order. nativeUpscalerOff.cpp has the same functions for a build without the upscaler.
+#include "common/shippedFile.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 
 #include <algorithm>
@@ -31,6 +32,7 @@
 #include "graphics/picture/run/emulator.h"
 #include "graphics/picture/run/gameRun.h"
 #include "graphics/picture/run/written.h"
+#include "graphics/picture/titles/ownUpscaler.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "graphics/picture/upscale/sharedImages.h"
 #include "graphics/presentation/postFx.h"
@@ -258,6 +260,18 @@ void FgNoteFlip(int index) {
 // ---- run/present.h: VideoOut and the presenter ----
 FrameGenMode FrameGen() { return g_run.choices.Now().framegen; }
 bool FrameGenRuns() { return g_run.guides.Stage().Now() == FrameGen::Machine {FrameGen::State::Running}; }
+FrameGen::Machine FrameGenNow() { return g_run.guides.Stage().Now(); }
+float UpscalerMs() { return g_run.upscaler.LastMs(); }
+std::string GameUpscalerLabel() {
+	static const std::string said = [] { // (asked for by the menu and the overlay: the title runs)
+		const auto  file = Common::TitleDefaultsFile(kEmulator.title_id());
+		std::string problem;
+		auto        name = Titles::ReadOwnUpscaler(file, &problem);
+		if (!problem.empty()) std::fprintf(stderr, "%s: %s\n", file.c_str(), problem.c_str());
+		return name;
+	}();
+	return Titles::OwnUpscalerLabel(Titles::FindOwnUpscaler(g_run.title.Profile(), g_run.title.PssrRoute()), said);
+}
 FrameGen::Grant FgAllowed() { return g_run.guides.Stage().Allowed(g_run.guides.Chosen()); }
 bool FgHold(const FrameGen::Grant& grant) { return g_run.guides.Stage().Hold(grant); }
 void FgLetGo() { g_run.guides.Stage().LetGo(); }

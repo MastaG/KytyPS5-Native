@@ -43,6 +43,7 @@ struct TitleCaps {
 	bool        despeckle_route    = false; // the clean-up of black specks applies (NativeUpscaler::DespeckleApplies)
 	bool        own_fsr3           = false; // the game upscales with FSR 3 of its own, and tells it how much to sharpen (NativeUpscaler::GameSharpens)
 	bool        own_stretches      = false; // the game's own TAA does not upscale: its last pass stretches the picture (NativeUpscaler::GameStretches)
+	std::string own_upscaler;               // the name of the game's own: "TAA (game)" (NativeUpscaler::GameUpscalerLabel); empty: not known
 	bool        sdr_composite_only = false; // Kyty's upscalers have no HDR pass here (upscale_composite.hdr)
 	std::array<bool, static_cast<size_t>(UpscalerKind::Count)> library_missing {}; // by upscaler: its own is not on this PC (Upscale::LibraryMissing)
 	bool        built_at_start     = false; // one of them that is built on this PC (Upscale::Library::BuiltHere) is so at the next start of the game, once it is chosen

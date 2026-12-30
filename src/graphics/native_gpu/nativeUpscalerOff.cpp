@@ -77,6 +77,9 @@ void FgNoteFlip(int) {}
 // ---- run/present.h: VideoOut and the presenter ----
 FrameGenMode FrameGen() { return FrameGenMode::Off; }
 bool FrameGenRuns() { return false; }
+FrameGen::Machine FrameGenNow() { return {}; }
+float UpscalerMs() { return 0; }
+std::string GameUpscalerLabel() { return ""; }
 FrameGen::Grant FgAllowed() { return {}; }
 bool FgHold(const FrameGen::Grant&) { return false; }
 void FgLetGo() {}

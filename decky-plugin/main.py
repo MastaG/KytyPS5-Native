@@ -158,6 +158,8 @@ PRESENT_DCC_IMPORT_MARK = b"the presenter's driver does not offer the DCC import
 STOP_SKIP_KFD_MARK = b"stop: KFD queues left to process exit"
 # Builds where fallbacks are ticked without an overlay unless KYTY_FALLBACK_TICK=0 (gameMenu.cpp GameMenuIdleTick).
 FALLBACK_TICK_MARK = b"game menu: KYTY_FALLBACK_TICK=0: "
+# Builds with the second performance overlay (presentation/overlayLive.h).
+OVERLAY_NEW_MARK = b"performance overlay: the new one (KYTY_OVERLAY_NEW=1)"
 # A kyty_emulator with the controller-glyph switch (KYTY_PAD_GLYPHS, loader/padGlyphs.h) names it in a log line. It acts
 # only for a title with a recipe there (Ppsa38500V01002001 in padGlyphs.cpp); the row is shown only for those titles.
 PAD_GLYPHS_MARK = b"KYTY_PAD_GLYPHS="
@@ -3071,9 +3073,8 @@ def _upscaler_versions(tid, render_presets=False):
     return sorted(v for v in versions if v)
 
 
-# The game's own upscaler by the profile's runtime adapter, as Kyty names it (nativeUpscaler.cpp UpscalerName,
-# picture/titles/profileReader.cpp): the TAA adapters, else the FSR3 one.
-_UPSCALER_ADAPTERS = {"taa_paths_v1": "TAA", "taa_static_v1": "TAA", "ffx_agc_fsr3upscaler_v1": "FSR3"}
+# The game's own upscaler by the profile's runtime adapter, as Kyty names it (picture/titles/ownUpscaler.cpp): the TAA adapters, else the FSR3 one.
+_UPSCALER_ADAPTERS = {"taa_paths_v1": "TAA", "taa_static_v1": "TAA", "ffx_agc_fsr3upscaler_v1": "FSR 3"}
 
 
 def _profile_path(tid, version):
@@ -3147,9 +3148,12 @@ def _resolution_offer(size_facts, defaults, fixed, env):
 
 
 def _upscaler_kind(tid, version):
-    """What the game's own upscaler is ("TAA", "FSR3"), from the upscaler profile Kyty would load for this title
+    """What the game's own upscaler is ("TAA", "FSR 3"): "own_upscaler" of its title-defaults file, else from the upscaler profile Kyty would load for this title
     and version (the env file's KYTY_UPSCALER_PROFILE in the user's config, else the shipped title-profiles the
     wrapper picks from); "" when there is none or the profiles found disagree."""
+    said = _title_defaults(tid).get("own_upscaler")
+    if isinstance(said, str) and re.fullmatch(r"[ -~]{1,12}", said):
+        return said
     named = _keys_read(os.path.join(ENV_DIR, tid)).get("KYTY_UPSCALER_PROFILE", "")
     paths = [named] if named and _in_config(named) else []
     if not paths:
@@ -3334,7 +3338,7 @@ def _flags(tid):
                      "present_dcc_import": _binary_has(_emulator(), PRESENT_DCC_IMPORT_MARK),
                      "present_import_gtt": _binary_has(_emulator(), PRESENT_IMPORT_GTT_MARK),
                      "stop_skip_kfd": _binary_has(_emulator(), STOP_SKIP_KFD_MARK),
-                     "fallback_tick": _binary_has(_emulator(), FALLBACK_TICK_MARK),
+                     "fallback_tick": _binary_has(_emulator(), FALLBACK_TICK_MARK), "overlay_new": _binary_has(_emulator(), OVERLAY_NEW_MARK),
                      "hlx_skip_guard": _wrapper_has(HLX_SKIP_WRAPPER_MARK),
                      "hlx_skip_retry": _wrapper_has(HLX_SKIP_RETRY_MARK),
                      "oom_adj": _wrapper_has(OOM_ADJ_WRAPPER_MARK),
@@ -3516,7 +3520,7 @@ def _launch_settings(tid, version):
         # The despeckle row: a title whose profile names its final composite, with a wrapper that passes the line.
         "despeckle_supported": _wrapper_has(DESPECKLE_WRAPPER_MARK) and _has_composite(tid, version),
         "despeckle": menu.get("KYTY_HLX_DESPECKLE") if menu.get("KYTY_HLX_DESPECKLE") in DESPECKLE else "default",
-        # "TAA" or "FSR3": what the game's own upscaler ("Game default") is, as Kyty's Home menu shows it.
+        # "TAA", "FSR 3", ...: what the game's own upscaler is, as Kyty's Home menu names it; "" when not known.
         "upscaler_game_kind": _upscaler_kind(tid, version),
         "upscaler_versions": versions,
         "flip_rate": menu.get("KYTY_FLIP_RATE") if menu.get("KYTY_FLIP_RATE") in FLIP_RATES else "default",

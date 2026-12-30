@@ -42,6 +42,9 @@ const defaultLabel = (row: CatRow, value: string) => optionLabel(row, value).rep
 const inFps = (row: CatRow, rates: number[]): CatRow =>
   row.key !== "fps_cap" || rates.length !== 1 ? row
     : ({ ...row, options: row.options.map((o) => (o.value === "title" || o.value === "40" ? o : { ...o, label: `${Math.round(rates[0] / (Number(o.value) + 1))} fps` })) } as CatRow);
+// The Upscaler row with the game's own said by what it is, "TAA (game)", as in the Home menu.
+const withGames = (row: CatRow, name: string): CatRow =>
+  row.key !== "upscaler" || !name ? row : ({ ...row, options: row.options.map((o) => (o.value === "game" ? { ...o, label: `${name} (game)` } : o)) } as CatRow);
 // What the plan's fallbacks call a row that is not in the catalog.
 const FALLBACK_NAMES: Record<string, string> = { hdr: "HDR", present_mode: "Present mode", present_priority: "Frame pacing", present_queue: "Frame pacing" };
 const fallbackName = (row: string) =>
@@ -64,6 +67,7 @@ const fallbackText = (f: PlanFallback) => {
 export function ImagePipelineSection(props: {
   titleId: string;
   name: string;
+  gameUpscaler: string; // LaunchSettings.upscaler_game_kind
   renderRows: ReactNode; // the Render resolution rows (the game page's own, as before)
   toast: (text: string, title: string) => void;
   written: (key: string) => void; // a row's value was written (the menu key)
@@ -132,6 +136,13 @@ export function ImagePipelineSection(props: {
     setInfo(await getImagePlan(titleId)); // (another row's default can depend on this one)
     props.written(row.menu_key);
   };
+  // What a row uses without a line: the backend's defaults, but PSSR where a Kyty upscaler runs on nothing else (the plan greys Standard).
+  const defaultOf = (row: CatRow) =>
+    row.key === "source" && planRow(row.key)?.options.find((o) => o.value === "standard")?.ok === false ? "pssr" : info.defaults[row.menu_key] ?? "";
+  // (with PSSR as the source the game has no upscaler of its own to name)
+  const source = catalog.rows.find((r) => r.key === "source");
+  const chosenSource = source && (info.env_sets[source.menu_key] ?? info.values[source.menu_key] ?? defaultOf(source));
+  const gameUpscaler = chosenSource === "pssr" ? "" : props.gameUpscaler;
   const item = (row: CatRow) => {
     const pr = planRow(row.key);
     const env = info.env_sets[row.menu_key];
@@ -145,9 +156,7 @@ export function ImagePipelineSection(props: {
     const asShown = (v: string) => (noGame && v === "game" ? "off" : v);
     const selected = raw === "default" ? undefined : optionOf(row, asShown(raw));
     const value = selected?.value ?? raw;
-    // Without a line: the backend's defaults, but PSSR where a Kyty upscaler runs on nothing else (the plan greys Standard).
-    const def =
-      row.key === "source" && pr?.options.find((o) => o.value === "standard")?.ok === false ? "pssr" : asShown(info.defaults[row.menu_key] ?? "");
+    const def = asShown(defaultOf(row));
     const opts = [
       { data: "default", label: `Default: ${defaultLabel(row, def)}` },
       // (40 fps: only where Kyty said at the game's last start that the screen can show it, or where it is chosen)
@@ -191,7 +200,7 @@ export function ImagePipelineSection(props: {
     catalog.rows
       // (Pro console mode is not listed here: it is a switch on the Flags page)
       .filter((r) => r.group === group && r.options.length > 0 && r.menu_key !== "KYTY_RENDER_RESOLUTION" && r.menu_key !== "KYTYPS5_TRINITY" && shown(r.key))
-      .map((r) => item(inFps(r, info.title_rates)));
+      .map((r) => item(withGames(inFps(r, info.title_rates), gameUpscaler)));
   const advanced = rows("advanced");
   return (
     <>

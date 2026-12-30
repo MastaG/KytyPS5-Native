@@ -4,11 +4,14 @@
 #include "common/emulatorConfig.h"
 #include "common/hostStats.h"
 #include "graphics/host_gpu/graphicContext.h"
+#include "graphics/picture/base/base.h"
 #include "graphics/picture/control/fallbackStore.h"
 #include "graphics/presentation/frameRate.h"
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/linkFigures.h"
 #include "graphics/presentation/linkStatus.h"
+#include "graphics/presentation/menuEveryGame.h"
+#include "graphics/presentation/overlayLive.h"
 #include "graphics/presentation/vrr.h"
 #include "graphics/presentation/window/frameGenSetting.h"
 #include "imgui.h"
@@ -177,6 +180,12 @@ uint64_t                    g_host_generation = 0;
 std::condition_variable_any g_sampler_wait;
 std::jthread                g_sampler;
 
+// The same for the overlay of KYTY_OVERLAY_NEW=1: its OverlayRules::Level, never Off. Without a choice the panel, as `g_view` has it.
+std::atomic<int> g_level {static_cast<int>(OverlayRules::Level::Panel)};
+std::atomic<int> g_scale {100};
+std::atomic<OverlayRules::Position> g_position {OverlayRules::Position::TopLeft};
+constexpr int    FULL = static_cast<int>(OverlayRules::Level::Full);
+
 // The sampler reads the GPU's busy counters (the GRBM status register) only while a view that shows them is up.
 bool GpuLoadWanted() {
 	return g_view.load(std::memory_order_acquire) >= 1 || g_details.load(std::memory_order_acquire);
@@ -192,6 +201,15 @@ void SetView(int view) {
 }
 
 void SetOverlayEnabled(bool enabled) {
+	if (OverlayLive::Chosen()) {
+		if (enabled) {
+			Common::DebugCounters::SetEnabled(true); // (before Begin: what it starts goes on for as long as this is set)
+			OverlayLive::Begin();
+		} else {
+			Common::DebugCounters::SetEnabled(false);
+		}
+		return;
+	}
 	{
 		std::scoped_lock lock(g_host_mutex);
 		if (enabled) {
@@ -1110,17 +1128,33 @@ void StatusShmFlip() {
 
 } // namespace
 
-void PerformanceOverlayRecordPresent() noexcept {
+void PerformanceOverlayRecordPresent(double at, std::optional<OverlayRules::PictureKind> picture, bool hdr) noexcept {
 	if (!Common::DebugCounters::Enabled()) {
+		return;
+	}
+	if (OverlayLive::Chosen()) {
+		if (picture) {
+			OverlayLive::Presented(at, *picture, hdr);
+		}
 		return;
 	}
 	std::scoped_lock lock(g_frame_mutex);
 	g_frames.present_rate.Count(Clock::now());
 }
 
+void PerformanceOverlayRecordFinished(double at) noexcept {
+	if (Common::DebugCounters::Enabled() && OverlayLive::Chosen()) {
+		OverlayLive::Finished(at);
+	}
+}
+
 void PerformanceOverlayRecordFlip(uint32_t guest_width, uint32_t guest_height) noexcept {
 	StatusShmFlip();
 	if (!Common::DebugCounters::Enabled()) {
+		return;
+	}
+	if (OverlayLive::Chosen()) {
+		OverlayLive::Flipped(Picture::MonoSec());
 		return;
 	}
 	std::scoped_lock lock(g_frame_mutex);
@@ -1133,12 +1167,47 @@ bool PerformanceOverlayEnabled() noexcept {
 	return Common::DebugCounters::Enabled();
 }
 
+void KeepPerformanceOverlay() {
+	if (!OverlayLive::Chosen() || MenuEveryGame::Overridden(std::getenv("KYTY_EVERY_GAME_OVERRIDDEN"), "KYTY_OVERLAY_LEVEL")) {
+		return;
+	}
+	// While it is off, a second line has the level that F2 brings back: none for the panel, which it is without one.
+	const auto file  = MenuEveryGame::FileFor(std::getenv("KYTY_MENU_SETTINGS"));
+	const int  level = g_level.load(std::memory_order_acquire);
+	const bool shown = PerformanceOverlayMode() > 0;
+	const auto key   = OverlayRules::LevelKey(static_cast<OverlayRules::Level>(level));
+	if (!MenuEveryGame::SetValue(file, "KYTY_OVERLAY_LEVEL", shown ? key : "") ||
+	    !MenuEveryGame::SetValue(file, "KYTY_OVERLAY_F2", shown || level == static_cast<int>(OverlayRules::Level::Panel) ? "" : key)) {
+		static std::atomic<bool> told {false};
+		if (!told.exchange(true)) {
+			std::fprintf(stderr, "performance overlay: its level is not kept: no file for every game\n");
+		}
+	}
+}
+
 void TogglePerformanceOverlay() noexcept {
 	SetOverlayEnabled(!Common::DebugCounters::Enabled());
+	KeepPerformanceOverlay();
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
 void TogglePerformanceOverlayDetails() noexcept {
+	if (OverlayLive::Chosen()) { // the full panel, and back to the level of before
+		static std::atomic<int>  before {static_cast<int>(OverlayRules::Level::Panel)};
+		static std::atomic<bool> hidden {false};
+		if (const int now = PerformanceOverlayMode(); now != FULL) {
+			before.store(g_level.load(std::memory_order_acquire));
+			hidden.store(now == 0);
+			SetPerformanceOverlayMode(FULL);
+		} else {
+			SetPerformanceOverlayMode(before.load());
+			if (hidden.exchange(false)) { // (F2 then shows that level)
+				SetPerformanceOverlayMode(0);
+			}
+		}
+		KeepPerformanceOverlay();
+		return;
+	}
 	if (Common::DebugCounters::Enabled()) {
 		{
 			std::scoped_lock lock(g_host_mutex);
@@ -1157,11 +1226,34 @@ int PerformanceOverlayMode() noexcept {
 	if (!Common::DebugCounters::Enabled()) {
 		return 0;
 	}
-	return g_view.load(std::memory_order_acquire) + 1;
+	return OverlayLive::Chosen() ? g_level.load(std::memory_order_acquire) : g_view.load(std::memory_order_acquire) + 1;
+}
+
+int PerformanceOverlayModes() noexcept {
+	return OverlayLive::Chosen() ? FULL + 1 : 5;
+}
+
+void StartPerformanceOverlay() noexcept {
+	if (!OverlayLive::Chosen()) {
+		return;
+	}
+	g_scale.store(OverlayRules::ScaleOfKey(std::getenv("KYTY_OVERLAY_SCALE")), std::memory_order_release);
+	g_position.store(OverlayRules::PositionOfKey(std::getenv("KYTY_OVERLAY_POSITION")), std::memory_order_release);
+	const int level = OverlayRules::LevelOfKey(std::getenv("KYTY_OVERLAY_LEVEL"));
+	if (const int shown = level > 0 ? level : OverlayRules::LevelOfKey(std::getenv("KYTY_OVERLAY_F2")); shown > 0) {
+		g_level.store(shown, std::memory_order_release);
+	}
+	if (level > 0 || Common::DebugCounters::Enabled()) { // (--perf-overlay)
+		SetOverlayEnabled(true);
+	}
 }
 
 void SetPerformanceOverlayMode(int mode) noexcept {
-	if (mode > 0) {
+	if (OverlayLive::Chosen()) {
+		if (mode > 0) {
+			g_level.store(std::min(mode, FULL), std::memory_order_release);
+		}
+	} else if (mode > 0) {
 		SetView(std::clamp(mode - 1, 0, 3));
 	}
 	if ((mode != 0) != Common::DebugCounters::Enabled()) {
@@ -1170,13 +1262,39 @@ void SetPerformanceOverlayMode(int mode) noexcept {
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
 }
 
+int PerformanceOverlayScale() noexcept {
+	return g_scale.load(std::memory_order_acquire);
+}
+
+void SetPerformanceOverlayScale(int percent) noexcept {
+	g_scale.store(percent, std::memory_order_release);
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+OverlayRules::Position PerformanceOverlayPosition() noexcept {
+	return g_position.load(std::memory_order_acquire);
+}
+
+void SetPerformanceOverlayPosition(OverlayRules::Position position) noexcept {
+	g_position.store(position, std::memory_order_release);
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
 uint64_t PerformanceOverlayRevision() noexcept {
 	return g_revision.load(std::memory_order_acquire);
 }
 
-float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent) {
+void PerformanceOverlayRepaint() noexcept {
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+PerformanceOverlayEdges DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent) {
 	if (!PerformanceOverlayEnabled()) {
-		return 0.0f;
+		return {};
+	}
+	if (OverlayLive::Chosen()) {
+		const auto corner = OverlayLive::Draw(extent, static_cast<OverlayRules::Level>(g_level.load(std::memory_order_acquire)), PerformanceOverlayScale(), PerformanceOverlayPosition());
+		return {corner.right, corner.bottom};
 	}
 	EnsureSampler();
 
@@ -1283,11 +1401,11 @@ float DrawPerformanceOverlay(const GraphicContext& graphics, vk::Extent2D extent
 			DrawFull(shown, scale);
 		}
 	}
-	const float bottom = ImGui::GetWindowPos().y + ImGui::GetWindowSize().y;
+	const PerformanceOverlayEdges edges {static_cast<float>(extent.width), ImGui::GetWindowPos().y + ImGui::GetWindowSize().y}; // (at the right edge: above all that is there)
 	ImGui::End();
 	ImGui::PopStyleVar(5);
 	ImGui::PopFont();
-	return bottom;
+	return edges;
 }
 
 } // namespace Libs::Graphics

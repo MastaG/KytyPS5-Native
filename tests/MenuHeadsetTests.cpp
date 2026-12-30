@@ -962,7 +962,7 @@ static void ForTheTvOnly() {
 	front->AddRectFilled({10.0f, 10.0f}, {20.0f, 20.0f}, IM_COL32_WHITE);
 	DimBehind(back, {1920.0f, 1080.0f}, 160);
 	const auto before = seen(front), behind = seen(back);
-	DrawCodeCard("123456", "Phone", 50.0f, {1920, 1080});
+	DrawCodeCard("123456", "Phone", PerformanceOverlayEdges {}, {1920, 1080});
 	CHECK(before > 0 && seen(front) > before + 100);
 	TvOnly::TakeOut(*front);
 	CHECK(seen(front) == before && seen(back) == behind && behind > 0);
@@ -983,7 +983,7 @@ static void Pictures(const char* folder) {
 			TvOnly::NewFrame();
 			const vk::Extent2D extent {static_cast<uint32_t>(w), static_cast<uint32_t>(h)};
 			DrawGameMenu(extent);
-			if (!g_new.code.empty()) DrawCodeCard(g_new.code, g_new.device, static_cast<float>(h) * 0.05f, extent);
+			if (!g_new.code.empty()) DrawCodeCard(g_new.code, g_new.device, PerformanceOverlayEdges {}, extent);
 			ImGui::Render();
 			if (i == 0) MenuPicture textures(1, 1, 0);
 		}

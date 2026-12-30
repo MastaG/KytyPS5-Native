@@ -48,6 +48,7 @@
 #include "loader/runtimeLinker.h"
 #include "loader/systemContent.h"
 #include "loader/timeStep.h"
+#include "graphics/presentation/overlayStates.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/postFx.h"
 #include "graphics/presentation/videoOut.h"
@@ -950,6 +951,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	c.vulkan_built        = DlssFacts().vulkan_built;
 	if (const char* m = std::getenv("KYTY_HLX_MISSING")) c.hlx_missing = m; // (run script: HLX not set up; G47)
 	c.own_stretches       = GameStretches();
+	c.own_upscaler        = GameUpscalerLabel();
 	c.sdr_composite_only  = CompositeSdrOnly();
 	c.hlx_backend_row     = HlxBackendOffered();
 	c.preset_rows         = v.backend == RrBackend::None && RenderChoices().size() > 1; // (the preset patches: G15)
@@ -1390,6 +1392,10 @@ void SetCheatMessage(std::string message) {
 }
 
 const char* MonitoringLabel(int mode) {
+	if (OverlayLive::Chosen()) {
+		constexpr const char* NAMES[] = {"Off", "FPS", "Line", "Bar", "Panel", "Full"};
+		return NAMES[std::clamp(mode, 0, 5)];
+	}
 	switch (mode) {
 		case 1: return "FPS";
 		case 2: return "Bar";
@@ -1399,9 +1405,31 @@ const char* MonitoringLabel(int mode) {
 	}
 }
 
+bool OwnMonitoring(const char* key = "KYTY_OVERLAY_LEVEL") { // this game's env file has a level (scale, position) of its own
+	return OverlayLive::Chosen() && MenuEveryGame::Overridden(std::getenv("KYTY_EVERY_GAME_OVERRIDDEN"), key);
+}
+
 void StepMonitoring(int step) {
-	SetPerformanceOverlayMode((PerformanceOverlayMode() + step + 5) % 5);
+	const int modes = PerformanceOverlayModes();
+	SetPerformanceOverlayMode((PerformanceOverlayMode() + step + modes) % modes);
+	KeepPerformanceOverlay();
 	g_revision.fetch_add(1, std::memory_order_acq_rel);
+}
+
+// Kept for every game as the level is; no line for the usual one.
+void KeepOverlay(const char* key, const std::string& value) {
+	g_revision.fetch_add(1, std::memory_order_acq_rel);
+	if (!OwnMonitoring(key) && !MenuEveryGame::SetValue(MenuEveryGame::FileFor(std::getenv("KYTY_MENU_SETTINGS")), key, value)) {
+		std::fprintf(stderr, "game menu: %s is not kept: no file for every game\n", key);
+	}
+}
+void SetOverlayScale(int percent) {
+	SetPerformanceOverlayScale(percent);
+	KeepOverlay("KYTY_OVERLAY_SCALE", percent == 100 ? "" : std::to_string(percent));
+}
+void SetOverlayPosition(OverlayRules::Position position) {
+	SetPerformanceOverlayPosition(position);
+	KeepOverlay("KYTY_OVERLAY_POSITION", position == OverlayRules::Position::TopLeft ? "" : OverlayRules::PositionKey(position));
 }
 
 // "The game's own" flip rate chosen in the menu (or KYTY_FLIP_RATE=title at start, which is how the menu file keeps
@@ -2575,9 +2603,11 @@ std::shared_ptr<const LibNpTrophy2::TrophyList> V2TrophiesNow() {
 	return cached;
 }
 
-enum class V2Main : uint8_t { Resume, Overlay, Settings, Trophies, Restart, Exit };
+enum class V2Main : uint8_t { Resume, Overlay, OverlayPosition, OverlayScale, Settings, Trophies, Restart, Exit };
 std::vector<V2Main> V2MainRows() {
-	std::vector<V2Main> m {V2Main::Resume, V2Main::Overlay, V2Main::Settings};
+	std::vector<V2Main> m {V2Main::Resume, V2Main::Overlay};
+	if (OverlayLive::Chosen() && PerformanceOverlayEnabled()) m.insert(m.end(), {V2Main::OverlayPosition, V2Main::OverlayScale});
+	m.push_back(V2Main::Settings);
 	if (V2TrophiesNow()) m.push_back(V2Main::Trophies);
 	if (RestartExitCode() != 0) m.push_back(V2Main::Restart);
 	m.push_back(V2Main::Exit);
@@ -2793,7 +2823,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	const auto push = [&p](V2Row r) { p.rows.push_back(std::move(r)); };
 	// "Now: ..." names what runs, not only what is chosen; nothing while that waits or is not known ("").
 	const auto now_text = [](const std::string& now) { return now.empty() ? std::string() : "Now: " + now + ". "; };
-	const auto running  = [&im](RowKey k, int chosen) { return IP::RunningName(im.plan_run.fallbacks, k, IP::OptionLabel(k, chosen)); };
+	const auto running  = [&im](RowKey k, int chosen) { return IP::UpscalerNamed(IP::RunningName(im.plan_run.fallbacks, k, IP::OptionLabel(k, chosen)), im.caps); };
 	// A staged option: what runs now, and that Square applies it (a greyed one is not applied: its reason follows).
 	const auto staged_text = [&im, now_text](RowKey k, const std::string& now, int sel) {
 		return now_text(now) + (V2Opt(im.plan, k, sel).ok ? std::string(kIconSquare) + " applies. " : std::string());
@@ -2930,6 +2960,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	}
 	if (shown(RowKey::Upscaler)) {
 		V2Row r  = cat_row(RowKey::Upscaler, static_cast<int>(im.want.upscaler));
+		r.value  = IP::UpscalerNamed(std::move(r.value), im.caps);
 		r.staged = st.up;
 		if (st.up) r.desc = staged_text(RowKey::Upscaler, running(RowKey::Upscaler, static_cast<int>(im.now.upscaler)), static_cast<int>(im.want.upscaler)) + r.desc;
 		state_of(r, RowKey::Upscaler);
@@ -3465,10 +3496,41 @@ void V2OverlayRows(V2Page& p) {
 	r.label     = "Performance overlay";
 	r.value     = MonitoringLabel(mode);
 	r.can_left  = mode > 0;
-	r.can_right = mode < 4;
-	r.desc      = "Bar: one line with CPU, GPU, memory and the time. Compact: also a frame-time graph. Full: everything.";
+	r.can_right = mode < PerformanceOverlayModes() - 1;
+	r.desc      = OwnMonitoring() ? "This game starts with its own level (Decky, Flags). A change here lasts until it is closed."
+	              : OverlayLive::Chosen() ? "Line: what runs. Bar: the machine too. Panel: with a graph. Full: everything."
+	                                    : "Bar: one line with CPU, GPU, memory and the time. Compact: also a frame-time graph. Full: everything.";
 	r.step      = [](int d) { StepMonitoring(d); };
-	r.reset     = [] { SetPerformanceOverlayMode(0); g_revision.fetch_add(1, std::memory_order_acq_rel); };
+	r.reset     = [] { SetPerformanceOverlayMode(0); KeepPerformanceOverlay(); g_revision.fetch_add(1, std::memory_order_acq_rel); };
+	p.rows.push_back(std::move(r));
+}
+
+void V2OverlayPositionRow(V2Page& p) {
+	constexpr const char* NAMES[] = {"Top-left", "Top-center", "Top-right", "Bottom-right", "Bottom-center", "Bottom-left"};
+	const int             at      = static_cast<int>(PerformanceOverlayPosition());
+	V2Row                 r;
+	r.label     = "Performance overlay position";
+	r.value     = NAMES[at];
+	r.can_left  = at > 0;
+	r.can_right = at < OverlayRules::POSITIONS - 1;
+	r.desc      = OwnMonitoring("KYTY_OVERLAY_POSITION") ? "This game starts with its own position (Decky, Flags). A change here lasts until it is closed." : "Where on the screen the overlay is.";
+	r.step      = [at](int d) { SetOverlayPosition(static_cast<OverlayRules::Position>(std::clamp(at + (d < 0 ? -1 : 1), 0, OverlayRules::POSITIONS - 1))); };
+	r.reset     = [] { SetOverlayPosition(OverlayRules::Position::TopLeft); };
+	p.rows.push_back(std::move(r));
+}
+
+void V2OverlayScaleRow(V2Page& p) {
+	const auto& all = OverlayRules::SCALES;
+	const int   at  = static_cast<int>(std::find(all.begin(), all.end(), PerformanceOverlayScale()) - all.begin()), last = static_cast<int>(all.size()) - 1;
+	V2Row       r;
+	r.label     = "Performance overlay scale";
+	r.value     = std::to_string(PerformanceOverlayScale()) + " %";
+	r.can_left  = at > 0;
+	r.can_right = at < last;
+	r.desc      = OwnMonitoring("KYTY_OVERLAY_SCALE") ? "This game starts with its own scale (Decky, Flags). A change here lasts until it is closed."
+	                                                  : "The overlay's size. When large, it leaves out what has no room.";
+	r.step      = [at, last](int d) { SetOverlayScale(OverlayRules::SCALES[static_cast<size_t>(std::clamp(at + (d < 0 ? -1 : 1), 0, last))]); };
+	r.reset     = [] { SetOverlayScale(100); };
 	p.rows.push_back(std::move(r));
 }
 
@@ -4085,6 +4147,14 @@ V2Page V2Build(const MenuState& state) {
 			for (const V2Main m: V2MainRows()) {
 				if (m == V2Main::Overlay) { // Left / Right from the first page, as before the rework
 					V2OverlayRows(p);
+					continue;
+				}
+				if (m == V2Main::OverlayPosition) {
+					V2OverlayPositionRow(p);
+					continue;
+				}
+				if (m == V2Main::OverlayScale) {
+					V2OverlayScaleRow(p);
 					continue;
 				}
 				V2Row r;
@@ -5671,6 +5741,34 @@ void FallbackNoticeTick() {
 }
 std::mutex  g_picture_line_mutex;
 std::string g_picture_line;
+std::optional<OverlayLive::PictureNow> g_overlay_picture;
+
+OverlayLive::PictureNow PictureOf(const V2Image& now) {
+	const bool offered  = now.caps.profile || now.caps.PssrOnly(); // (as UpscalerText has it)
+	const auto asked    = offered ? now.run.upscaler : Picture::Upscale::Kind::Game;
+	const auto fallback = IP::FallbackOf(now.plan_run.fallbacks, IP::RowKey::Upscaler);
+	OverlayLive::PictureNow p;
+	p.render_h = now.run.render_h > 0 ? now.run.render_h : std::max(now.caps.ps5_h, 0);
+	p.up_to    = now.caps.backend == IP::Backend::Table || now.caps.backend == IP::Backend::Step || now.caps.backend == IP::Backend::Bounds;
+	p.upscaler = OverlayRules::UpscalerThatRuns(asked, fallback);
+	p.output_h = now.plan_run.output_h;
+	p.feature  = OverlayRules::UpscalerFeature(asked, fallback);
+	return p;
+}
+
+// For the overlay of KYTY_OVERLAY_NEW=1 while it is shown: once a second, and at once when something stops or starts.
+void OverlayPictureTick(std::chrono::steady_clock::time_point now) {
+	if (!OverlayLive::Chosen() || !PerformanceOverlayEnabled()) return;
+	static std::chrono::steady_clock::time_point last {};
+	static uint64_t                              seen     = 0;
+	const uint64_t                               revision = IP::RunningFallbacks().Revision();
+	if (revision == seen && now - last < std::chrono::seconds(1)) return;
+	seen       = revision;
+	last       = now;
+	auto parts = PictureOf(V2ImageNow(false)); // (this moment's)
+	std::scoped_lock lock(g_picture_line_mutex);
+	g_overlay_picture = std::move(parts);
+}
 
 void PlanFileTick() {
 	using Clock = std::chrono::steady_clock;
@@ -5678,6 +5776,7 @@ void PlanFileTick() {
 	static std::string       written; // the last content (without its time)
 	const auto               now = Clock::now();
 	if (first == Clock::time_point {}) first = now;
+	OverlayPictureTick(now);
 	const bool dirty = g_plan_dirty.exchange(false);
 	if (!dirty && (now - first < std::chrono::seconds(10) || now - last < std::chrono::seconds(5))) return;
 	last                 = now;
@@ -5756,6 +5855,11 @@ void TickCostNote(TickCost& c, const uint64_t t[4]) noexcept {
 std::string GamePictureLine() {
 	std::scoped_lock lock(g_picture_line_mutex);
 	return g_picture_line;
+}
+
+std::optional<OverlayLive::PictureNow> GameOverlayPicture() {
+	std::scoped_lock lock(g_picture_line_mutex);
+	return g_overlay_picture;
 }
 
 void GameMenuIdleTick() noexcept {
@@ -5965,7 +6069,7 @@ int DrawSaveListCard(const std::string& title, const std::vector<SaveCardRow>& r
 	return hovered;
 }
 
-void DrawCodeCard(const std::string& code, const std::string& device, float top, vk::Extent2D extent) {
+void DrawCodeCard(const std::string& code, const std::string& device, const PerformanceOverlayEdges& performance, vk::Extent2D extent) {
 	const float  s      = std::max(static_cast<float>(extent.height) / 2160.0f, 0.3f); // sizes for 4K, as in V2DrawCard
 	const float  f_desc = 48.0f * s, f_small = 40.0f * s, f_code = 150.0f * s;
 	const ImU32  c_text = IM_COL32(236, 238, 244, 255), c_grey = IM_COL32(160, 166, 180, 255);
@@ -5978,7 +6082,8 @@ void DrawCodeCard(const std::string& code, const std::string& device, float top,
 	const float  cw     = 2.0f * pad + digits * tw + (digits - 2.0f) * gap + middle;
 	const float  ch     = pad + f_desc + 28.0f * s + th + pad + band;
 	const float  room   = static_cast<float>(extent.width) - g_panel_right; // beside the menu's list, where there is room for it
-	const ImVec2 c0(room >= cw ? g_panel_right + (room - cw) * 0.5f : static_cast<float>(extent.width) - cw, top), c1(c0.x + cw, c0.y + ch);
+	const float  left = room >= cw ? g_panel_right + (room - cw) * 0.5f : static_cast<float>(extent.width) - cw;
+	const ImVec2 c0(left, std::max(static_cast<float>(extent.height) * 0.05f, performance.Above(left) + 12.0f)), c1(c0.x + cw, c0.y + ch);
 	V2PanelShadow(draw, c0, c1, round, s);
 	draw->AddRectFilled(c0, c1, IM_COL32(22, 25, 33, 255), round);
 	draw->AddText(font, f_desc, {c0.x + pad, c0.y + pad}, c_grey, "Pair device");

@@ -328,7 +328,8 @@ struct Presenter::Impl {
 	                                 .room       = TellRoom,
 	                                 .hold       = TellHold,
 	                                 .work       = FrameGen::GameWork,
-	                                 .menu       = GameMenuOpen}};
+	                                 .menu       = GameMenuOpen,
+	                                 .finished   = PerformanceOverlayRecordFinished}};
 	// Last, so it is destroyed first: its event thread stops before anything else goes.
 	std::unique_ptr<DirectPresenter> direct;
 };
@@ -1952,7 +1953,9 @@ static DccCompare& GetDccCompare() {
 	return c;
 }
 
-Presenter::Presenter(WindowContext& window): m_impl(std::make_unique<Impl>(window)) {}
+Presenter::Presenter(WindowContext& window): m_impl(std::make_unique<Impl>(window)) {
+	StartPerformanceOverlay();
+}
 
 static void FreeFrame(GraphicContext& graphics, Presenter::Frame& frame) {
 	graphics.device.destroyImageView(frame.view, nullptr);
@@ -2350,12 +2353,17 @@ void Presenter::Impl::Present() {
 			Link::Shown(layers[0].frame->serial);
 		}
 
-		if (layers[0].frame != nullptr && std::exchange(new_frame_serial, layers[0].frame->serial) != layers[0].frame->serial) {
-			new_frame_time.store(Picture::MonoSec(), std::memory_order_release);
+		const double presented_at = Picture::MonoSec();
+		const bool   is_new       = layers[0].frame != nullptr && std::exchange(new_frame_serial, layers[0].frame->serial) != layers[0].frame->serial;
+		if (is_new) {
+			new_frame_time.store(presented_at, std::memory_order_release);
 		}
 		presented_overlay_revision.store(overlay_visual.revision, std::memory_order_release);
 		window.loop.presented_frames.fetch_add(1, std::memory_order_relaxed);
-		PerformanceOverlayRecordPresent();
+		// (a blank frame stands for a display that the title has given nothing yet)
+		using OverlayRules::PictureKind;
+		PerformanceOverlayRecordPresent(presented_at, is_new && !layers[0].frame->blank ? std::optional(layers[0].frame->generated ? PictureKind::Generated : PictureKind::Real) : std::nullopt,
+		                                layers[0].frame != nullptr && layers[0].frame->IsHdr());
 		DrawWanted();
 		return;
 	}
