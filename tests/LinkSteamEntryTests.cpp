@@ -288,6 +288,19 @@ double Part(const std::vector<int16_t>& heard, size_t side, double hz) {
 	return 2 * std::sqrt(re * re + im * im) / static_cast<double>(frames);
 }
 
+// Where a tone does not go on as it was: from sample to sample it is known what comes next.
+void SayJumps(const std::vector<int16_t>& heard, size_t side, double hz, const std::vector<uint32_t>& pieces) {
+	const double turn = 2 * std::cos(2 * M_PI * hz / 48000.0);
+	for (size_t i = 2, said = 0; i < heard.size() / 2 && said < 8; i++) {
+		const double next = turn * heard[(i - 1) * 2 + side] - heard[(i - 2) * 2 + side];
+		if (std::fabs(next - heard[i * 2 + side]) > 40) {
+			const size_t at = i * pieces.size() / (heard.size() / 2);
+			std::printf("  %.0f Hz does not go on at sample %zu, in piece %u, %d where %.0f was to come\n", hz, i, pieces[at], heard[i * 2 + side], next);
+			said++;
+		}
+	}
+}
+
 // What the machine plays is heard at the app, each side on its own, without gaps, and only as long as somebody looks.
 void Sound(World& world) {
 	Scene       scene(world, "sound");
@@ -298,6 +311,8 @@ void Sound(World& world) {
 		std::vector<int16_t>    heard;
 		KytyLink::SoundToPlay   piece;
 		uint32_t                missing = 0;
+		std::vector<uint32_t>   pieces;
+		uint32_t                settles = 100; // a quarter of a second
 		CHECK(viewer.Next(8000));
 		CHECK(Within(8000, [&] { // a second of it, from where it is loud
 			while (viewer.session.Player().TakeSound(NowUs(), piece)) {
@@ -307,14 +322,22 @@ void Sound(World& world) {
 				if (heard.empty() && std::abs(static_cast<int>(samples[0])) + std::abs(static_cast<int>(samples[count / 2])) < 1000) {
 					continue;
 				}
+				if (settles != 0) { // the sides are linked one after the other here, and at first PipeWire may give one of them a turn of 1024 samples late
+					settles--;
+					continue;
+				}
 				missing += heard.empty() ? 0 : piece.missing;
 				heard.insert(heard.end(), samples, samples + count);
+				pieces.push_back(piece.number);
 			}
 			return heard.size() >= 48000 * 2;
 		}));
 		heard.resize(48000 * 2);
 		const double left = Part(heard, 0, LEFT_HZ), right = Part(heard, 1, RIGHT_HZ);
 		std::printf("  left %.3f, right %.3f, the other's %.4f and %.4f, %u pieces missing\n", left, right, Part(heard, 0, RIGHT_HZ), Part(heard, 1, LEFT_HZ), missing);
+		pieces.resize(heard.size() / 2 / 120);
+		SayJumps(heard, 0, LEFT_HZ, pieces);
+		SayJumps(heard, 1, RIGHT_HZ, pieces);
 		CHECK(std::fabs(left - 0.5) < 0.02 && std::fabs(right - 0.25) < 0.02 && Part(heard, 0, RIGHT_HZ) < 0.01 && Part(heard, 1, LEFT_HZ) < 0.01 && missing == 0);
 	}
 	CHECK(Within(1500, [&] { return !world.IsHeard(); }));
