@@ -215,6 +215,7 @@ public:
 	KytyLink::HostPairing pairing;
 	KytyLink::LinkService service;
 	uint16_t              port = 0;
+	std::atomic<bool>     sleeps = true; // gamescope's node may be put to sleep. Until then it has not got its buffers back
 	pid_t                 gamescope = -1, entry = -1;
 	const fs::path        screen, pads, busy, choice, may_not;
 
@@ -237,7 +238,7 @@ public:
 				(void)world.JoinSoundIfThere();
 				const auto log = Read(screen);
 				rests          = log.ends_with("rests\n") ? (rests != 0 ? rests : NowUs()) : 0;
-				if (rests != 0 && NowUs() - rests > 1000000) {
+				if (rests != 0 && sleeps && NowUs() - rests > 1000000) {
 					world.Suspend();
 					rests = NowUs() + 3600000000ull;
 				}
@@ -329,7 +330,10 @@ void ThereAndBack(World& world) {
 	}
 	CHECK(Within(1500, [&] { return scene.Rests(); })); // paused at once, and closed soon after
 	CHECK(Within(500, [&] { return Read(scene.pads).find("gone") != std::string::npos && !scene.IsSeen(); }));
-	CHECK(world.IsTaken() && Within(8000, [&] { return !world.IsTaken(); }) && scene.service.Status().now.step == RunStep::Running);
+	CHECK(Within(3000, [&] { return scene.Times("taken-at-rest") != 0; })); // gamescope is put to sleep and has its buffers back,
+	CHECK(world.IsTaken());                                                 // and who is back soon still finds the capture open
+	CHECK(Within(8000, [&] { return !world.IsTaken(); }));
+	CHECK(scene.service.Status().now.step == RunStep::Running);
 	CHECK(scene.Times("taken-while-it-flows") == 0);
 
 	Viewer again(scene.port, 320, 180); // a smaller window, and a pad from the first moment on: the sign is there before it (HasEndedWell)
@@ -447,20 +451,23 @@ void TitleComes(World& world) {
 	viewer.session.Pads().State(0, {});
 	CHECK(Within(3000, [&] { return Read(scene.pads).find("made") != std::string::npos; }));
 	const bool draws     = scene.Drawers() != 0;
+	scene.sleeps         = false; // or the capture may close, as it should, before a slow machine has looked at the order
 	const auto began     = NowUs();
 	scene.machine.begins = "MADE00001";
 	CHECK(Within(400, [&] { return Read(scene.pads).find("gone") != std::string::npos; })); // (the program itself is there for more than a second yet)
 	std::printf("  pads gone after %.0f ms\n", static_cast<double>(NowUs() - began) / 1000.0);
 	CHECK(Within(500, [&] { return scene.Rests(); }));
+	CHECK(!draws || Within(2000, [&] { return scene.Drawers() == 0; })); // the memory is the title's at once,
+	CHECK(world.IsTaken());                                              // and does not wait for gamescope, which has not got its buffers back
+	scene.sleeps = true;
 	CHECK(Within(3000, [&] { return !viewer.IsConnected(); }));
 	const auto now = scene.service.Status().now;
 	CHECK(now.step == RunStep::Starting && std::strcmp(now.title.data(), "MADE00001") == 0 && !now.last);
-	CHECK(!draws || (Within(2000, [&] { return scene.Drawers() == 0; }) && world.IsTaken())); // the memory is the title's at once, and does not wait for gamescope
 	scene.HasEndedWell();
 }
 
 // A screen on which nothing moves: this gamescope, as the real one, makes a picture of it for the first one who looks, and never again. Everybody gets one: who is back before the capture has closed,
-// and who comes after that.
+// with gamescope's buffers there or gone, and who comes after that.
 void StandsStill(World& world) {
 	Scene      scene(world, "still", {"still"});
 	const auto sees = [&] {
@@ -468,7 +475,11 @@ void StandsStill(World& world) {
 		return viewer.Next(5000) && Within(3000, [&] { return viewer.ShowsTheScreen() || (viewer.Next() && false); });
 	};
 	CHECK(sees());
-	CHECK(Within(1500, [&] { return scene.Rests(); }) && world.IsTaken());
+	CHECK(Within(1500, [&] { return scene.Rests(); }));
+	CHECK(world.IsTaken());
+	CHECK(sees());
+	CHECK(Within(4000, [&] { return scene.Times("taken-at-rest") != 0; }));
+	CHECK(world.IsTaken());
 	CHECK(sees());
 	CHECK(Within(9000, [&] { return !world.IsTaken(); }));
 	CHECK(sees());

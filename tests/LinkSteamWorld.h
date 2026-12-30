@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <csignal>
@@ -331,7 +332,7 @@ public:
 	// gamescope's node is put to sleep: what is agreed on goes, and its buffers with it.
 	void Suspend() const {
 		if (const auto id = Node("gamescope"); !id.empty()) {
-			(void)Wait(Start({"pw-cli", "send-command", id, "Suspend"}));
+			(void)Wait(Start({"pw-cli", "send-command", id, "Suspend", "{}"})); // (without the last it only writes how it is used, and gives 0)
 		}
 	}
 	// The same for the sound: left to left, right to right.
@@ -354,16 +355,21 @@ public:
 
 private:
 	[[nodiscard]] std::string Ask(const char* what) const {
-		const auto file = folder / "ports";
-		(void)Wait(Start({"pw-link", "-I", what}, file.c_str()));
-		return Read(file);
+		return Said({"pw-link", "-I", what});
+	}
+	// What a program writes. Into a file of its own each time: a test asks while its session program does.
+	[[nodiscard]] std::string Said(const std::vector<std::string>& words) const {
+		static std::atomic<int> number {0};
+		const auto              file = folder / ("said." + std::to_string(number++));
+		(void)Wait(Start(words, file.c_str()));
+		auto text = Read(file);
+		fs::remove(file);
+		return text;
 	}
 	pid_t m_server = -1;
 	[[nodiscard]] int Nodes() const { return Count(Ask("-o"), "gamescope:"); }
 	[[nodiscard]] std::string Node(const std::string& name) const {
-		const auto file = folder / "nodes";
-		(void)Wait(Start({"pw-cli", "ls", "Node"}, file.c_str()));
-		std::istringstream lines(Read(file));
+		std::istringstream lines(Said({"pw-cli", "ls", "Node"}));
 		std::string        id;
 		for (std::string line; std::getline(lines, line);) {
 			if (line.find("\tid ") != std::string::npos) {
