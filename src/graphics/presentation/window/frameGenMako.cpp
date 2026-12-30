@@ -53,6 +53,7 @@ public:
 	[[nodiscard]] bool InTwo() const override { return generator_->InTwo(); }
 	[[nodiscard]] bool WantsEveryPair() const override { return generator_->WantsEveryPair(); }
 	void               AddTo(SubmitInfo* submit) override { generator_->AddTo(submit); }
+	void               AwaitPicture(uint64_t tick) override { generator_->AwaitPicture(tick); }
 	void               Submitted(uint64_t tick) override { generator_->Submitted(tick); }
 
 private:

@@ -148,6 +148,8 @@ struct World {
 	int                 back      = 0;     // how often that went back
 	bool                no_output = false; // FSR 3 makes none
 	uint64_t            ahead   = 0; // the frame whose image is drawn already
+	bool                signals = false; // the generator ends its pictures with a signal from a thread (HelixSR's): each is waited for before it is put up
+	uint64_t            awaited = 0, last_up = 0; // the submission that was waited for; the number of the last picture that was put up
 
 	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
 	void Allow(const Choice& c) { grant = c.maker == Maker::None ? Grant {} : Grant {c, ++grants, &g_errands}; }
@@ -176,6 +178,7 @@ void HandOver(const Frame& f) {
 }
 void Show() { // the layers reach the display
 	g.pictures++;
+	if (const Frame& up = *g.layers[0].frame; std::exchange(g.last_up, up.serial) != up.serial && g.signals && g.generated.contains(up.serial)) CHECK(g.awaited == up.present_tick);
 	if (g.screen.On()) HandOver(*g.layers[0].frame);
 	for (auto& layer: g.layers) {
 		if (layer.frame == nullptr) continue;
@@ -367,7 +370,8 @@ void Generator::DumpWrite() {}
 } // namespace Picture::FrameGen::Fsr3
 namespace Picture::FrameGen::Mako {
 struct Fake final: Generator {
-	explicit Fake(bool as_helix = false): helix(as_helix) {}
+	explicit Fake(bool as_helix = false): helix(as_helix) { g.signals = helix; }
+	~Fake() override { g.signals = false; }
 	const bool helix; // it stands for HelixSR's, which wants every pair and has its input submitted before its pictures
 	Counted counted;
 	bool    reset = true;
@@ -388,6 +392,9 @@ struct Fake final: Generator {
 	[[nodiscard]] bool CanDynamic() const override { return true; }
 	[[nodiscard]] bool WantsEveryPair() const override { return helix; }
 	[[nodiscard]] bool InTwo() const override { return helix; }
+	void               AwaitPicture(uint64_t tick) override {
+		if (helix) g.now = std::max(g.now, g.done[g.awaited = tick]);
+	}
 	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override {
 		CHECK(Ready());
 		return GuidesOf(out, boundary);

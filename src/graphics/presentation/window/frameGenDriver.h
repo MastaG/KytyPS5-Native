@@ -62,6 +62,9 @@ public:
 	// Pairs that no vblank shows the time between are given to it all the same.
 	[[nodiscard]] virtual bool WantsEveryPair() const { return false; }
 	virtual void               AddTo(SubmitInfo* /*submit*/) {}
+	// Before a generated picture is handed to the display (`tick`: its present_tick): a present may not wait on the GPU for what depends on a signal that nobody has
+	// submitted yet. For one whose pictures end with a signal that this process gives from a thread: it returns when that has been given.
+	virtual void AwaitPicture(uint64_t /*tick*/) {}
 	// The submission of such a command buffer, whatever was recorded.
 	virtual void Submitted(uint64_t tick) = 0;
 };

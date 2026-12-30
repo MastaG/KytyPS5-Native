@@ -63,6 +63,7 @@ bool FrameGenSlots::ShowDue(bool any) {
 	const Waiting w = m_waiting.front();
 	m_waiting.pop_front();
 	m_shown = slot;
+	if (w.generated) m_common.AwaitPicture(*w.frame);
 	m_common.PutUp(*w.frame);
 	m_common.CountShown(w.generated);
 	const double now = MonoSec();

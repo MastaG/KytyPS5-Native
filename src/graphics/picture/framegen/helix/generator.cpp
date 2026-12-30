@@ -66,6 +66,7 @@ public:
 	void               RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) override;
 	void               Submitted(uint64_t tick) override {
 		m_last_tick = std::max(m_last_tick, tick);
+		if (std::exchange(m_awaits, false)) m_pictures[m_picture++ % m_pictures.size()] = {tick, m_done};
 		m_guides.Submitted(tick);
 		m_hud.Submitted(tick);
 	}
@@ -81,6 +82,7 @@ public:
 	[[nodiscard]] bool InTwo() const override { return true; } // (the program works between the two)
 	[[nodiscard]] bool WantsEveryPair() const override { return true; } // (a history begins with a frame alone: no picture for the whole next pair)
 	void               AddTo(SubmitInfo* submit) override { *submit = std::exchange(m_submit, {}); }
+	void               AwaitPicture(uint64_t tick) override;
 
 private:
 	bool Refuse(const GuideFrame& guides) {
@@ -110,6 +112,12 @@ private:
 	bool        m_dynamic   = false;
 	bool        m_no_hud    = false; // the last frame came with a picture without HUD
 	uint64_t    m_said = 0, m_done = 0; // the timeline's last values: of a submission here, and of the program, through with what it was asked for
+	bool        m_awaits = false; // the next submission waits for m_done
+	struct Awaited {
+		uint64_t tick = 0, done = 0; // the submission that waits, and the value it waits for
+	};
+	std::array<Awaited, 8> m_pictures {}; // the last ones: more than can wait for the display
+	size_t                 m_picture = 0;
 	SubmitInfo  m_submit;               // the dynamic cadence: for the next submission
 	uint64_t    m_last_tick = 0, m_frames = 0;
 };
@@ -258,6 +266,16 @@ void Helix::Output(vk::CommandBuffer command, const FrameRef& output, float t, S
 		Hand(command, Goes::ToProgram, {Wire::kReal, Wire::kNoHud});
 	}
 	submit->AddWait(m_link->Timeline(), m_done, vk::PipelineStageFlagBits::eComputeShader);
+	m_awaits = true;
+}
+
+// (A picture's own submission is the last of these up to its present_tick, also where that is by now the one that drew it for the display.)
+void Helix::AwaitPicture(uint64_t tick) {
+	uint64_t done = 0;
+	for (const auto& picture: m_pictures) {
+		if (picture.tick <= tick) done = std::max(done, picture.done);
+	}
+	if (done != 0) (void)m_link->Await(done);
 }
 
 void Helix::RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* submit) {

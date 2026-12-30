@@ -55,6 +55,7 @@ public:
 	[[nodiscard]] vk::Semaphore      Timeline() const { return static_cast<vk::Semaphore>(m_timeline); }
 	[[nodiscard]] const Mako::SharedImage& Image(Wire::Image image) const { return m_images[image]; }
 	const Mako::CopyPass&            Copies() const { return m_copy; }
+	VkResult                         Await(uint64_t value); // on the CPU, until the timeline has it: also after a failure it gets there, but for a lost device
 	void                             Ask(uint64_t input, const Wire::Frame& frame); // the submission that signals `input` has been made
 
 private:
@@ -77,7 +78,6 @@ private:
 
 	void Work();
 	bool Make(const Job& job); // one picture, by the program
-	VkResult AwaitInput(uint64_t input);
 	void Signal(uint64_t value);
 
 	Libs::Graphics::GraphicContext&   m_graphics;

@@ -125,6 +125,7 @@ FixedFrameGen::Frame* FixedFrameGen::Generate(Frame& real) {
 }
 
 void FixedFrameGen::ShowGenerated(Frame& generated, Frame& real) {
+	m_common.AwaitPicture(generated);
 	m_common.PutUp(generated);
 	m_common.CountShown(true);
 	m_real = &real;

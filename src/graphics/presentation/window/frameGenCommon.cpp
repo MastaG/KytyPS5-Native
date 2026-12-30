@@ -18,6 +18,10 @@ void FrameGenCommon::PutUp(Presenter::Frame& frame) {
 	host.present();
 }
 
+void FrameGenCommon::AwaitPicture(const Presenter::Frame& generated) {
+	if (auto* const driver = generators.Get(); driver != nullptr) driver->AwaitPicture(generated.present_tick); // (one that has gone has waited for its pictures)
+}
+
 void FrameGenCommon::CountShown(bool generated) {
 	if (generated) NativeUpscaler::FgWorked();
 	const std::string text = counts.Shown(generated, Picture::MonoSec());

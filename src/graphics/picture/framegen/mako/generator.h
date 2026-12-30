@@ -86,6 +86,9 @@ public:
 	// Whether the submission with the input has to be made before RecordOutputAt records (into another command buffer), and what the submission of the
 	// command buffer recorded into last waits for and signals. For one whose pictures are made elsewhere.
 	[[nodiscard]] virtual bool InTwo() const { return false; }
+	// Returns when the last picture that a submission up to `tick` waits for has been signalled, by one that signals from a thread here (a present may not depend on a signal
+	// that is still to come).
+	virtual void AwaitPicture(uint64_t /*tick*/) {}
 	// Whether it is given the pairs too that the cadence passes by (two frames that come close together): for one that loses more than a picture when it starts over.
 	[[nodiscard]] virtual bool WantsEveryPair() const { return false; }
 	virtual void               AddTo(Libs::Graphics::SubmitInfo* /*submit*/) {}

@@ -267,11 +267,11 @@ bool Link::StepEnd(uint64_t last_tick) {
 
 // ---- The worker
 
-VkResult Link::AwaitInput(uint64_t input) {
+VkResult Link::Await(uint64_t value) {
 	VkSemaphoreWaitInfo wait {VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO};
 	wait.semaphoreCount = 1;
 	wait.pSemaphores    = &m_timeline;
-	wait.pValues        = &input;
+	wait.pValues        = &value;
 	VkResult r          = VK_TIMEOUT;
 	while (r == VK_TIMEOUT) r = m_vk.vkWaitSemaphores(m_device, &wait, 100'000'000);
 	return r;
@@ -311,7 +311,7 @@ void Link::Work() {
 			job = m_jobs.front();
 			m_jobs.pop_front();
 		}
-		const VkResult there = AwaitInput(job.input);
+		const VkResult there = Await(job.input);
 		if (there == VK_ERROR_DEVICE_LOST) return Fail("the device is lost"); // (nobody waits for a signal then)
 		if (there != VK_SUCCESS) Fail("the wait for a frame's images failed");
 		if (!Failed() && !Make(job)) Fail("the program made no picture in time, or has ended (its log: " + m_settings.log + ")");
