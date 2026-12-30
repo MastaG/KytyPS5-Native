@@ -39,6 +39,7 @@
 #include "graphics/presentation/window/hostInput.h"
 #include "graphics/presentation/window/presenterFrames.h"
 #include "libs/controller.h"
+#include "libs/headsetPad.h"
 #include "libs/dualSenseHaptics.h"
 #include "libs/farPad.h"
 #include "libs/hdrCalibrationStore.h"
@@ -68,6 +69,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <iomanip>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -2122,6 +2124,27 @@ void ThePads(Gpu& gpu) {
 	CHECK(Controller::PadOpen(user, 3, 0, nullptr) > 0 && Controller::PadOpen(user, 4, 0, nullptr) > 0);
 	hands.Set(PadButton::North, true);
 	CHECK(with([] { return Vr::ReadController(0).secondary || Vr::ReadController(1).secondary; }));
+	// What a newer app says of each hand comes to the title: buttons by the hand that has them, a finger, the grip and its second stage, and that they point.
+	hands.Set(PadButton::North, false);
+	touch.hand_buttons  = {1u << static_cast<uint32_t>(PadButton::LeftShoulder), 1u << static_cast<uint32_t>(PadButton::South) | 1u << static_cast<uint32_t>(PadButton::West)};
+	touch.hand_feels    = {PART_STICK, PART_A};
+	touch.hand_grips    = {GripKind::TwoStages, GripKind::Value};
+	hands.felt          = {PART_STICK, 0};
+	hands.grips         = {9830, 0};
+	hands.second_stages = {32767, 0};
+	headset.aims[0]     = Pose {.orientation = {-0.6f, 0, 0, 0.8f}};
+	pads.Describe(touch);
+	CHECK(with([] {
+		const auto left = Vr::ReadController(0), right = Vr::ReadController(1);
+		return left.felt == Vr::VR_PART_STICK && left.stages && left.second == 1.0f && std::abs(left.squeeze - 0.3f) < 0.001f && left.points && left.has == Vr::VR_BUTTON_BUMPER &&
+		       right.has == (Vr::VR_BUTTON_A | Vr::VR_BUTTON_X) && !right.stages && !right.points && left.pose.orientation[3] == 1.0f; // (the rule for the pose is off)
+	}));
+	const auto senses = [] { return Controller::HeadsetControllers(); };
+	CHECK(with([&] { return senses().fingers[0].touch == (Controller::PAD_BUTTON_L3 | Controller::PAD_BUTTON_L1) && !senses().hand[0].shoulder; })); // (pulled, and not far enough for L1)
+	hands.felt = {};
+	hands.grips = {};
+	hands.second_stages = {};
+	CHECK(with([&] { return senses().fingers[0].touch == 0 && Vr::ReadController(0).felt == 0; }));
 	CHECK(!with([] { return Pad(1).connected || Pad(1).buttons != 0; }, 100));
 	CHECK(Controller::PadPlayer(Controller::HeadsetPadId()) == 0);
 	app.session.Disconnect();
@@ -2403,13 +2426,13 @@ void ReadKept(App& app, Kept& kept, KytyLink::FkatFile& marks, const std::string
 	std::printf("strips: %d read of %d pictures, bars at the edge: %d, torn: %d, in %.1f s\n", read, count, edges, torn, static_cast<double>(NowUs() - from) * 1e-6);
 }
 
-// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr] [fkat] [still] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
+// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr] [fkat] [still] [fingers] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
 // second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little, and that sees the eyes look
 // straight ahead; "eyes-without-gaze": one without an eye tracker. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR; "rate": which has so many
-// refreshes a second, 60 if it is not said; "still": the head does not turn; "kbit": the player wants no more a second. "fkat": for a title with KYTY_FKAT=1, FOLDER/fkat.txt as the app writes it with --fkat
+// refreshes a second, 60 if it is not said; "still": the head does not turn; "fingers": its controllers are a Steam Frame's and say all that those of a newer app say of each hand; "kbit": the player wants no more a second. "fkat": for a title with KYTY_FKAT=1, FOLDER/fkat.txt as the app writes it with --fkat
 // (session/fkatFile.h): the pictures are kept in FOLDER until the time is over, and their marks read then. Each line says what came.
 struct WatchWish {
-	bool     eyes = false, gaze = false, full = false, hdr = false, fkat = false, still = false;
+	bool     eyes = false, gaze = false, full = false, hdr = false, fkat = false, still = false, fingers = false;
 	uint32_t rate = 60, width = 1920, height = 1080, kbit = 0;
 };
 // Both hands at one height and distance (the right one's place; the left one's is its mirror image) and turned alike.
@@ -2417,6 +2440,7 @@ struct WatchHands {
 	float    pitch = 0.0f, yaw = 0.0f, roll = 0.0f; // degrees; positive: up, to the left, the top to the left. Rolled first, then pitched, then turned
 	float    x = 0.2f, y = -0.3f, z = -0.4f;
 	uint64_t since = 0; // the first HeadsetState with them
+	std::optional<float> aim; // so many degrees below that they point, about the hand's own side to side; none: not told
 
 	[[nodiscard]] KytyLink::Pose Pose(bool right) const {
 		const auto                 half = [](float degrees) { return std::array {std::sin(degrees * 0.00872664626f), std::cos(degrees * 0.00872664626f)}; };
@@ -2424,6 +2448,15 @@ struct WatchHands {
 		const auto [sy, cy]             = half(yaw);
 		const auto [sr, cr]             = half(roll);
 		return {.orientation = {cy * sp * cr + sy * cp * sr, sy * cp * cr - cy * sp * sr, cy * cp * sr - sy * sp * cr, cy * cp * cr + sy * sp * sr}, .position = {right ? x : -x, y, z}};
+	}
+	[[nodiscard]] std::optional<KytyLink::Pose> Aim(bool right) const {
+		if (!aim) {
+			return std::nullopt;
+		}
+		const auto  grip = Pose(right);
+		const auto& [x1, y1, z1, w1] = grip.orientation;
+		const float s = std::sin(-*aim * 0.00872664626f), c = std::cos(-*aim * 0.00872664626f);
+		return KytyLink::Pose {.orientation = {x1 * c + w1 * s, y1 * c + z1 * s, z1 * c - y1 * s, w1 * c - x1 * s}, .position = grip.position};
 	}
 };
 int Watch(int seconds, const std::string& folder, int every, const WatchWish& wish) {
@@ -2462,6 +2495,7 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
                 const std::scoped_lock lock {hold};
                 held.since  = held.since != 0 ? held.since : state.number;
                 state.hands = {held.Pose(false), held.Pose(true)};
+                state.aims  = {held.Aim(false), held.Aim(true)};
             }
             app.session.Headset(state);
             std::this_thread::sleep_for(std::chrono::microseconds(11111));
@@ -2470,6 +2504,8 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 	// What is written into FOLDER/press while it runs, a line each: a button of a DualSense, or after "h:" of the headset's controllers, held for some ms; or "save"; or "gaze X Y",
 	// where the eyes look (tangents to the right and up), and "gaze" alone when they are not seen; or "hands PITCH YAW ROLL [X Y Z]" (WatchHands; the place stays if it is not said);
 	// or "picture NAME": FOLDER/NAME.ppm, and FOLDER/NAME.ppm.facts with what it was drawn for. "h:l2" and "h:r2" are the triggers.
+	// Of the headset's controllers alone, until the next such line: "aim DEGREES", how far below the grip they point, and "aim" when they do not tell; "felt LEFT RIGHT", the parts with
+	// a finger on them (HandPart, 0x...); "grip LEFT RIGHT SECOND_LEFT SECOND_RIGHT", 0 to 1; "near L2 R2 L1 R1", 0 to 255.
 	auto&                 pads = app.session.Pads();
 	std::atomic_bool      save {false};
 	std::string           name; // of the next picture, under hold
@@ -2477,6 +2513,14 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 	std::strcpy(sense.name.data(), "DualSense");
 	KytyLink::PadDescription hands {.pad = 3, .can = KytyLink::PAD_HAPTICS};
 	std::strcpy(hands.profile.data(), "/interaction_profiles/oculus/touch_controller");
+	if (wish.fingers) {
+		using enum KytyLink::PadButton;
+		const auto bits = [](auto... of) { return ((1u << static_cast<uint32_t>(of)) | ...); };
+		std::strcpy(hands.profile.data(), "/interaction_profiles/valve/frame_controller_valve");
+		hands.hand_buttons = {bits(Up, Down, Left, Right, Back, LeftShoulder, LeftStick), bits(South, East, West, North, Start, RightShoulder, RightStick)};
+		hands.hand_feels   = {0x2f0fu, 0x10ffu};
+		hands.hand_grips   = {KytyLink::GripKind::TwoStages, KytyLink::GripKind::TwoStages};
+	}
 	std::atomic_bool presses {true};
 	std::thread      presser([&] {
         static constexpr const char* NAMES[] = {"south", "east", "west", "north", "back", "guide", "start", "l3", "r3", "l1", "r1", "up", "down", "left", "right"};
@@ -2534,6 +2578,32 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
                     next.since = 0;
                     held       = next;
                 }
+                continue;
+            }
+            std::istringstream what(line.substr(word.size()));
+            if (word == "aim") {
+                const std::scoped_lock lock {hold};
+                float                  below = 0.0f;
+                held.aim   = what >> below ? std::optional(below) : std::nullopt;
+                held.since = 0;
+                continue;
+            }
+            if (word == "felt") {
+                what >> std::setbase(0) >> state[1].felt[0] >> state[1].felt[1];
+                continue;
+            }
+            if (word == "grip") {
+                float v[4] {};
+                what >> v[0] >> v[1] >> v[2] >> v[3];
+                for (size_t i = 0; i < 4; i++) {
+                    (i < 2 ? state[1].grips : state[1].second_stages)[i % 2] = static_cast<uint16_t>(std::clamp(v[i], 0.0f, 1.0f) * 32767.0f);
+                }
+                continue;
+            }
+            if (word == "near") {
+                unsigned v[4] {};
+                what >> v[0] >> v[1] >> v[2] >> v[3];
+                state[1].nearness = std::array {static_cast<uint8_t>(v[0]), static_cast<uint8_t>(v[1]), static_cast<uint8_t>(v[2]), static_cast<uint8_t>(v[3])};
                 continue;
             }
             if (word == "picture") {
@@ -2687,7 +2757,7 @@ int main(int argc, char** argv) {
 	}
 	if (argc > 3 && std::strcmp(argv[1], "watch") == 0) {
 		const auto has = [&](std::string_view word) { return argc > 5 && std::find(argv + 5, argv + argc, word) != argv + argc; };
-		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat"), .still = has("still")};
+		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat"), .still = has("still"), .fingers = has("fingers")};
 		for (int i = 5; i < argc; i++) {
 			(void)(std::sscanf(argv[i], "rate=%u", &wish.rate) + std::sscanf(argv[i], "kbit=%u", &wish.kbit) + std::sscanf(argv[i], "size=%ux%u", &wish.width, &wish.height));
 		}
