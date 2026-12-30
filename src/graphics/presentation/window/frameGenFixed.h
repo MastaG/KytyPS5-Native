@@ -68,6 +68,7 @@ private:
 	double                           m_held = 0; // as told
 	Picture::FrameGen::RoomForTwo    m_room; // without the hold
 	FrameGenHost::Room               m_told = FrameGenHost::Room::There;
+	double                           m_menu_until = 0; // so long the game's speed is not that of play: Kyty's menu is open, or was a moment ago
 	bool                             m_makes = true; // pictures, since the last flip
 	double                           m_none_for = 0; // ... the display's shortest frame that there is none for
 	double                           m_shortest       = 0;

@@ -21,6 +21,29 @@ template <class Presents>
 	return kNoQueueFamily;
 }
 
+// KYTY_PRESENT_QUEUE_HIGH=1: the queue asks for a higher priority than any other. Off: it keeps pictures coming beside work that fills all compute units, but the same pass took
+// 0.8 ms in place of 0.2 there with PPSA21564, for a reason not known, and the generated pictures were ready 3 ms later. kytyps5-run.sh and Decky's plugin read it the same way.
+[[nodiscard]] inline bool HighPriorityAsked(const char* value) {
+	return value != nullptr && value[0] != '\0' && !(value[0] == '0' && value[1] == '\0');
+}
+
+// Why the presenter runs at normal priority though a higher one was asked for, as text for the player's notice; null: none was asked for, or it has it.
+struct HighPriority {
+	bool       asked   = false; // HighPriorityAsked
+	bool       own     = false; // KYTY_PRESENT_QUEUE is on
+	bool       queue   = false; // the device has a queue for it
+	bool       offered = false; // the driver knows VK_KHR_global_priority
+	vk::Result made    = vk::Result::eSuccess; // the device with it
+};
+[[nodiscard]] inline const char* NoHighPriority(const HighPriority& h) {
+	if (!h.asked) return nullptr;
+	if (!h.own) return "KYTY_PRESENT_QUEUE=0 leaves the pictures on the game's queue";
+	if (!h.queue) return "this GPU has no queue for the pictures alone";
+	if (!h.offered) return "the driver does not offer it";
+	if (h.made == vk::Result::eErrorNotPermitted) return "Kyty has no right to it";
+	return h.made == vk::Result::eSuccess ? nullptr : "the driver refused it";
+}
+
 // What one picture needs. By the compute pass goes a picture alone, with the performance overlay's panel at most; the rest is drawn, on the graphics queue.
 struct PictureNeeds {
 	bool own_queue  = false; // the presenter has one, and has not left it (OwnQueueWatch)

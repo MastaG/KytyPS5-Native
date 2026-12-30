@@ -22,8 +22,8 @@ class Game(unittest.TestCase):
     def test_what_is_a_game(self):
         """KytyLink's service is the same program and there all the time: the plugin is installed beside it."""
         d = load()
-        self.assertIs(d.game_running(), False)
-        with tempfile.TemporaryDirectory() as d.PROC:
+        with tempfile.TemporaryDirectory() as d.PROC:  # (not the machine's own: an emulator may run there)
+            self.assertIs(d.game_running(), False)
             def process(pid, name, *words):
                 os.makedirs(os.path.join(d.PROC, pid), exist_ok=True)
                 for file, text in (("comm", name + "\n"), ("cmdline", "\0".join(("/k/kyty_emulator", *words, "")))):

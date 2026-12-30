@@ -36,8 +36,27 @@ ok "without the starter" "$(as "$G" "/usr/local/bin/right use")" "others none, c
 setcap -r $T
 ok "the right is withheld" "$(setpriv --bounding-set=-sys_nice sh /p/kyty-gpu-right.sh install player | sed 's/.*: //')" "Kyty runs at normal GPU priority"
 useradd -M -g player one; useradd -M -g player two
-ok "not for a group of several" "$(sh /p/kyty-gpu-right.sh install player)$(ls $T 2>/dev/null)" "kyty-gpu-right: others are in the group player too: Kyty runs at normal GPU priority"
+sh /p/kyty-gpu-right.sh install player >/dev/null 2>&1; W="kyty-gpu-right: others are in the group player too"
+ok "a group of several: somebody else's is left" "$(sh /p/kyty-gpu-right.sh install player; echo $?)$(ls $T)" "$W: not set up again, but the one that is there works and is left: $T
+0$T"
+ok "a group of several: the caller's own goes" "$(sh /p/kyty-gpu-right.sh install player $T; echo $?)$(ls $T 2>/dev/null)" "$W: Kyty runs at normal GPU priority
+3"
 userdel two; sh /p/kyty-gpu-right.sh install player >/dev/null; ok "for one alone" "$(stat -c %a $T)" 750
-sh /p/kyty-gpu-right.sh remove; ok "removed" "$(ls $T 2>/dev/null)" ""
+ok "removed" "$(sh /p/kyty-gpu-right.sh remove)$(ls $T 2>/dev/null)" "kyty-gpu-right removed: $T"
+# Both install-helper.sh, with nothing of systemd's: the starter on request alone, and one that is there left as it is without it.
+printf '#!/bin/sh\nexit 0\n' > /usr/local/bin/systemctl; chmod 755 /usr/local/bin/systemctl; getent group render >/dev/null || groupadd render
+for h in packaging/appimage tools/bc250-lodhw; do
+	cp /r/$h/install-helper.sh /r/$h/kyty-lodhw.service /r/tools/kytyps5-native/kytylink-firewall.sh /p/; echo x > /p/kyty-lodhw
+	who=; [ $h != packaging/appimage ] || who="--user one"
+	run() { SUDO_GID=$G $as_if sh /p/install-helper.sh $who "$@" >/tmp/said 2>&1; }; as_if=
+	run; ok "$h: not asked for" "$?$(ls $T 2>/dev/null)" 0
+	run --gpu-priority; ok "$h: asked for" "$? $(stat -c %u:%g:%a $T)" "0 0:$G:750"
+	echo old > $T; run; ok "$h: an older one is left alone" "$?$(cat $T)" 0old
+	run --gpu-priority; ok "$h: and replaced on request" "$?$(getcap $T | sed 's/.* //')" 0cap_sys_nice=p
+	for i in 1 2; do as_if="setpriv --bounding-set=-sys_nice"; run --gpu-priority; ok "$h: refused ($i), the helper is set up, the reason comes last" \
+		"$?$(ls /etc/systemd/system/kyty-lodhw.service)$(tail -1 /tmp/said | grep -o "^--gpu-priority: .*the right here")" \
+		"0/etc/systemd/system/kyty-lodhw.service--gpu-priority: kyty-gpu-right: installed as $T, but a program started by it does not get the right here"; done; as_if=
+	run --remove; ok "$h: gone with the helper" "$?$(ls $T 2>/dev/null)" 0
+done
 mkdir $T; sh /p/kyty-gpu-right.sh install player 2>/dev/null; ok "a folder in its place" "$?$(ls $T)" 1; rmdir $T
 exit $bad

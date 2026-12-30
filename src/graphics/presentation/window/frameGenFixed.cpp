@@ -91,8 +91,14 @@ bool FixedFrameGen::Room() {
 		room                  = m_room.Flip(m_pace.Interval(), shortest, m_follows) ? Told::There : Told::Full;
 	}
 	const bool other = m_shortest != std::exchange(m_none_for, m_shortest);
-	const Told was   = std::exchange(m_told, room);
-	if (room != was || (room != Told::There && other)) m_common.host.room(room); // (another frame limit: the reason names it)
+	// A game that Kyty's menu has paused fills the display by itself. The player who looks at the menu wants to know how it runs in play: what was so before stays
+	// on the row, and only a game that still fills the display when it goes on is said to.
+	constexpr double kAfterMenuSec = 2; // (thirty frames decide: a second and a half at 20 fps)
+	const double     now           = m_pace.LastFlip();
+	if (m_common.host.menu()) m_menu_until = now + kAfterMenuSec;
+	const Told tell = room == Told::Full && now < m_menu_until ? m_told : room;
+	const Told was  = std::exchange(m_told, tell);
+	if (tell != was || (tell != Told::There && other)) m_common.host.room(tell); // (another frame limit: the reason names it)
 	const bool makes = room == Told::There && !looks;
 	if (makes != std::exchange(m_makes, makes)) ResetGenerators(); // (what they have is of a frame long ago when they go on)
 	return makes;

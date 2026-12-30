@@ -108,6 +108,22 @@ for status in 0 139 65; do
 	rm -rf "$T"
 done
 
+echo "== test runs: no end screen, the reason is in the log all the same"
+for how in KYTYPS5_END_SCREEN=0 KYTYPS5_SERIES_STEAM_DOWN=1; do
+	setup 139 0
+	start "$how"
+	finish
+	check "$how: no screen" '! grep -q "^notice" "$T/calls"'
+	check "$how: the reason is logged" 'grep -qF "ended unexpectedly: It crashed (SIGSEGV)" "$L" && grep -q "end screen not shown" "$L"'
+	check "$how: one start, and nothing left behind" '[ "$(runs)" = 1 ] && [ -z "$(ls "$S"/data/.end-notice-* 2>/dev/null)" ]'
+	rm -rf "$T"
+done
+setup 139 0
+start KYTYPS5_SERIES_STEAM_DOWN=1 KYTYPS5_END_SCREEN=1
+finish
+check "a series that asks for the screen gets it" 'grep -q "^notice It crashed" "$T/calls"'
+rm -rf "$T"
+
 echo "== Kyty ends the game itself (72) and says why; without a reason nothing is shown"
 setup 72 0
 echo "no access to a node" > "$T/notice"

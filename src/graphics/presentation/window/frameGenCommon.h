@@ -30,6 +30,7 @@ struct FrameGenHost {
 	std::function<void(Room)>              room;
 	std::function<void(double)>            hold; // each of the game's frames is to stand so long at least, in seconds; 0: as short as it likes
 	std::function<double()>                work; // how long the GPU was at the game's work for its last flip, in seconds; 0: not known
+	std::function<bool()>                  menu; // Kyty's menu is open: the game may be paused, and is quicker then than in play
 };
 
 struct FrameGenCommon {

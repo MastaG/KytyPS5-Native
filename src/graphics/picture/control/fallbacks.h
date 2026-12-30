@@ -11,7 +11,7 @@
 namespace Picture::Control {
 
 struct Fallback {
-	std::string row;            // the catalog's row key ("upscaler", "render", ...), a part of one ("framegen_pause"), or "hdr", "present_mode", "framegen_hud", "present_queue"
+	std::string row;            // the catalog's row key ("upscaler", "render", ...), a part of one ("framegen_pause"), or "hdr", "present_mode", "framegen_hud", "present_queue", "present_priority"
 	std::string asked, running; // as the player reads them ("HLX FSR 4.1.2 Full", "Game's own"); `asked` empty: `running` says all of it, as a sentence
 	std::string why;            // as text for the player, without a final full stop
 	std::string source;         // "start" (found by the run script) or "kyty" (reported while running)
@@ -56,8 +56,10 @@ struct OverlayMark {
 	bool        operator==(const OverlayMark&) const = default;
 };
 std::vector<OverlayMark> OverlayMarks(const std::vector<Fallback>& all);
-// The catalog row a fallback belongs to; RowKey::Count for one that no row of the menu chooses ("hdr", "present_mode", "framegen_hud", "present_queue").
+// The catalog row a fallback belongs to; RowKey::Count for one that no row of the menu chooses ("hdr", "present_mode", "framegen_hud", "present_queue", "present_priority").
 RowKey FallbackRow(const std::string& row);
+// The title of the short notice that tells of one without a row in the menu; null: it gets none (the start's HDR: the run script said it).
+const char* NoticeTitle(const Fallback& f);
 // The menu-file value of what runs, for the rows where it follows from the fallback's text: {true, value}. {false, ""}: not known here
 // (Upscaler: the caller knows the names).
 std::pair<bool, std::string> FallbackRunningValue(const Fallback& f);

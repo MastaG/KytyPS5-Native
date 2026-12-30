@@ -945,6 +945,21 @@ public:
             drawn(&PictureNeeds::second_bus, true) && drawn(&PictureNeeds::post_effects, true) && drawn(&PictureNeeds::marks, true) && drawn(&PictureNeeds::taken, true),
             "a picture that needs draws goes by the compute pass");
 
+    // KYTY_PRESENT_QUEUE_HIGH: asked for with the switch on alone, as kytyps5-run.sh reads it (decky-plugin/tests/test_gpu_right.py), and why it is not had.
+    Require(name, "priority", !HighPriorityAsked(nullptr) && !HighPriorityAsked("") && !HighPriorityAsked("0") && HighPriorityAsked("1"), "high priority is asked for with the switch off, or not with it on");
+    const auto why = [](HighPriority h) { const char *w = NoHighPriority(h); return std::string(w != nullptr ? w : ""); };
+    const HighPriority had {.asked = true, .own = true, .queue = true, .offered = true};
+    HighPriority off = had, no_own = had, no_queue = had, not_offered = had, no_right = had, refused = had;
+    off.asked = false, off.made = vk::Result::eErrorNotPermitted;
+    no_own.own = no_own.queue = no_own.offered = false;
+    no_queue.queue = no_queue.offered = false;
+    not_offered.offered = false;
+    no_right.made = vk::Result::eErrorNotPermitted;
+    refused.made = vk::Result::eErrorInitializationFailed;
+    Require(name, "priority had or not asked for", why(had).empty() && why(off).empty() && why({}).empty(), "a notice though nothing is wrong");
+    Require(name, "priority not had", why(no_own).starts_with("KYTY_PRESENT_QUEUE=0 ") && why(no_queue).starts_with("this GPU ") && why(not_offered) == "the driver does not offer it" &&
+            why(no_right) == "Kyty has no right to it" && why(refused) == "the driver refused it", "the player is not told why, or told something else");
+
     // The copy of the display buffer. 0x80208 is a compression that the texture unit reads, 0x48 one that it does not (PPSA12544).
     Require(name, "a plain copy", !CopyOnGraphics({}, nullptr), "a plain copy goes over the graphics queue");
     for (bool CopyNeeds::*what : {&CopyNeeds::headset, &CopyNeeds::other_bits, &CopyNeeds::marks, &CopyNeeds::follows}) {
