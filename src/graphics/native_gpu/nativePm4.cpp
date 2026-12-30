@@ -616,6 +616,10 @@ static bool MecGuestWaitOk(uint32_t control) {
 	return AcbWaitsVerbatim() && GuestWaitControlOk(control) && ((control >> 8u) & 0x3u) == 0u;
 }
 
+bool NativeIbRangeFits(size_t total, uint32_t dw, uint32_t size) {
+	return total <= UINT32_MAX && dw <= total && size <= total - dw;
+}
+
 bool ValidateNativeIb(std::span<const uint32_t> ib, bool lod_stats, uint32_t* bad_dw, NativeIbKind kind) {
 	const bool compute = kind == NativeIbKind::Compute;
 	uint32_t dw = 0;
@@ -631,7 +635,7 @@ bool ValidateNativeIb(std::span<const uint32_t> ib, bool lod_stats, uint32_t* ba
 			return bad();
 		}
 		const uint32_t size = PacketSizeDw(header);
-		if (dw + size > ib.size()) {
+		if (!NativeIbRangeFits(ib.size(), dw, size)) {
 			return bad();
 		}
 		const uint32_t* b = ib.data() + dw + 1;

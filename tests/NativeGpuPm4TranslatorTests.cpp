@@ -29,6 +29,10 @@ using Libs::Graphics::NativeGpu::Pm4Translator;
 using Libs::Graphics::NativeGpu::RingWaitRelease;
 using Libs::Graphics::NativeGpu::WriteLodUsageReport;
 
+namespace Libs::Graphics::NativeGpu {
+bool NativeIbRangeFits(size_t total, uint32_t dw, uint32_t size);
+} // namespace Libs::Graphics::NativeGpu
+
 namespace {
 
 void Check(bool value, const char* message) {
@@ -1547,6 +1551,14 @@ void TestLabelsWait64() {
 	Check(rs.segments.size() == 2 && rs.segments[1].wait_len == 7, "a held 64-bit wait carries its 32-bit form");
 }
 
+void TestNativeIbBounds() {
+	using Libs::Graphics::NativeGpu::NativeIbRangeFits;
+	Check(NativeIbRangeFits(UINT32_MAX, 0xfffffffeu, 1u), "one dword fits at the last IB offset");
+	Check(!NativeIbRangeFits(UINT32_MAX, 0xfffffffeu, 2u), "a two-dword packet must not wrap its end to zero");
+	Check(!NativeIbRangeFits(size_t{UINT32_MAX} + 1u, 0xfffffffeu, 2u), "even in a larger span the IB cursor must not wrap");
+	Check(!NativeIbRangeFits(8u, 9u, 1u), "an offset beyond the IB cannot leave room for a packet");
+}
+
 void TestValidateNativeIb() {
 	using Libs::Graphics::NativeGpu::ValidateNativeIb;
 	// Everything the native-labels translator emits passes.
@@ -2495,6 +2507,7 @@ int main() {
 	TestLabelsCpuTail();
 	TestLabelWriteCovers();
 	TestLabelsWait64();
+	TestNativeIbBounds();
 	TestValidateNativeIb();
 	TestComputeRingPackets();
 	TestComputeRingPlainHeaders();
