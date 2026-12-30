@@ -199,7 +199,7 @@ struct Gpu {
 		std::vector<vk::QueueFamilyProperties> about(families);
 		graphics.physical_device.getQueueFamilyProperties(&families, about.data());
 		const uint32_t second = PresentQueueFamily(std::span<const vk::QueueFamilyProperties>(about), [](uint32_t) { return true; });
-		own_queue             = second != kNoQueueFamily;
+		own_queue             = second != kNoQueueFamily && std::getenv("KYTY_TEST_ONE_QUEUE") == nullptr; // (to tell a fault of the pass from one between the queues)
 		std::array queues {queue, queue};
 		queues[1].queueFamilyIndex     = second;
 		create.queueCreateInfoCount    = own_queue ? 2 : 1;
@@ -269,7 +269,7 @@ public:
 private:
 	// What was painted goes ahead on the graphics queue, and what follows is recorded for the presenter's own, if there is one: as the presenter does it for a picture that needs no draws.
 	CommandBuffer& Apart(CommandBuffer& command) {
-		if (!m_present->OwnQueue() || !Link::TakesByPass() || over) {
+		if (!m_present->OwnQueue() || !Link::TakesByPass() || over || PostFx::Active()) { // (the effects are drawn: the presenter's NeedsOf)
 			return command;
 		}
 		m_last = m_present->Submit();
@@ -661,7 +661,8 @@ void MarksByPass(Gpu& gpu) {
 					f[i].source_flags = kind.flags;
 					f[i].Configure(gpu.graphics, {w, h}, kind.format);
 					CHECK((f[i].image.usage & vk::ImageUsageFlagBits::eColorAttachment) && (f[i].image.usage & vk::ImageUsageFlagBits::eStorage));
-					f[i].Clear(command, vk::ClearColorValue {std::array {0.4f, 0.3f, 0.2f, 1.0f}});
+					// (values that no rounding is in doubt about: 0.3 is 76.5 of 255, which one queue of the BC-250 clears to 76 and the other to 77)
+					f[i].Clear(command, vk::ClearColorValue {std::array {0.4f, 0.6f, 0.2f, 1.0f}});
 					f[i].EnsureView(gpu.graphics);
 					for (const auto part: {Fkat::Part::Ground, Fkat::Part::Blocks}) {
 						if (i == 0) {
@@ -739,6 +740,7 @@ void PictureByPass(Gpu& gpu) {
 	uint64_t           values = 0, others = 0;
 	int                most[2] = {}, pictures = 0; // [10 bits]
 	uint64_t           other_side = 0; // (differences that this does not explain)
+	uint64_t           higher     = 0; // drawn: with a draw's colour cut to 16-bit floats on its way to the image, as AMD's GPUs have it, there is none
 	uint32_t           seed = 1;
 	for (const bool hdr: {false, true}) {
 		Link::PicturePass draws(gpu.graphics, hdr);
@@ -849,6 +851,7 @@ void PictureByPass(Gpu& gpu) {
 							const int      d    = std::abs(static_cast<int>(a >> by & ((1u << bits) - 1u)) - static_cast<int>(b >> by & ((1u << bits) - 1u)));
 							differ += d != 0 ? 1 : 0;
 							other_side += d != 0 && hdr && (b >> by & 1023u) >= 512u != (a >> by & 1023u) > (b >> by & 1023u) ? 1 : 0;
+							higher += (a >> by & ((1u << bits) - 1u)) > (b >> by & ((1u << bits) - 1u)) ? 1 : 0;
 							if (d > here) {
 								here = d;
 								at   = i;
@@ -872,9 +875,10 @@ void PictureByPass(Gpu& gpu) {
 			gpu.graphics.DeleteImage(frame.image);
 		}
 	}
-	std::printf("the app's picture: %d pictures, drawn and by the pass%s: of 8 bits they differ by %d at most, of 10 bits by %d (%llu of %llu values, %llu not by the driver's rounding)\n", pictures, presents.OwnQueue() ? " on a queue of its own" : "", most[0], most[1],
-	            static_cast<unsigned long long>(others), static_cast<unsigned long long>(values), static_cast<unsigned long long>(other_side));
-	CHECK(most[0] == 0 && most[1] <= 1 && other_side == 0);
+	std::printf("the app's picture: %d pictures, drawn and by the pass%s: of 8 bits they differ by %d at most, of 10 bits by %d (%llu of %llu values, %llu not by the driver's rounding, %llu higher when drawn)\n", pictures, presents.OwnQueue() ? " on a queue of its own" : "", most[0], most[1],
+	            static_cast<unsigned long long>(others), static_cast<unsigned long long>(values), static_cast<unsigned long long>(other_side), static_cast<unsigned long long>(higher));
+	// Mesa's driver for the processor cuts 10 bits only; a GPU that has 16-bit floats between shader and image, both: then what is drawn is lower or the same, and the pass has the right value.
+	CHECK((most[0] == 0 && most[1] <= 1 && other_side == 0) || (gpu.own_queue && most[0] <= 1 && most[1] <= 1 && higher == 0));
 }
 
 // The app: the library's own session, and PyroWave to unpack what comes.
@@ -1024,7 +1028,21 @@ public:
 			std::printf(" (%.2f %.2f %.2f)", c[0], c[1], c[2]);
 		}
 		std::printf(", %d pictures\n", pictures);
+		Say();
 		return false;
+	}
+	// All that is known of the last one, for a case that fails.
+	void Say() const {
+		std::printf("frame %llu, codec %d, colour %d, %zu bytes in %zu packets, %u pieces missing\n", static_cast<unsigned long long>(facts.frame), static_cast<int>(facts.codec), static_cast<int>(facts.colour), bytes,
+		            packets, missing);
+		const uint32_t w = facts.flat_width != 0 ? facts.flat_width : 2 * facts.eye_width, h = facts.flat_height != 0 ? facts.flat_height : facts.eye_height;
+		for (uint32_t y = 0; y < 6; y++) {
+			for (uint32_t x = 0; x < 8; x++) {
+				const auto c = At(w * (2 * x + 1) / 16, h * (2 * y + 1) / 12);
+				std::printf(" %4.0f/%4.0f/%4.0f", c[0] * 1000, c[1] * 1000, c[2] * 1000);
+			}
+			std::printf("\n");
+		}
 	}
 	// In the middle of each of the four fields.
 	[[nodiscard]] Colour At(int field) const {
@@ -1080,7 +1098,7 @@ private:
 			return true;
 		}
 		const bool full = KytyLink::IsFullColour(facts.codec);
-		if (m_decoder == nullptr || m_unpacks.coded_width != facts.coded_width || m_unpacks.coded_height != facts.coded_height || m_unpacks.codec != facts.codec) {
+		if (m_decoder == nullptr || m_unpacks.coded_width != facts.coded_width || m_unpacks.coded_height != facts.coded_height || m_unpacks.codec != facts.codec || m_unpacks.colour != facts.colour) { // (the library's decoder keeps what it made for the first picture's kind of numbers, of 8 bits or 16)
 			if (m_decoder != nullptr) {
 				decoder_destroy(std::exchange(m_decoder, nullptr));
 			}
@@ -1178,6 +1196,7 @@ void InHdr(Gpu& gpu) {
 				std::printf(" (%.3f %.3f %.3f)", app.At(i)[0], app.At(i)[1], app.At(i)[2]);
 			}
 			std::printf("\n");
+			app.Say();
 		}
 		return is;
 	};
