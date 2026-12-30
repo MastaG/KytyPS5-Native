@@ -1450,7 +1450,7 @@ public:
 	}
 	KytyLink::ArtLack    Art(const KytyLink::TitleId&, KytyLink::ArtKind, KytyLink::ArtSize, bool, bool, ArtCopy&) override { return KytyLink::ArtLack::NoArt; }
 	KytyLink::RunAnswer  Start(const KytyLink::TitleId&, KytyLink::PlayOn, const KytyLink::TitleId&, KytyLink::LibraryText&) override { return KytyLink::RunAnswer::Failed; }
-	std::optional<Ended> HasEnded(const KytyLink::TitleId&) override { return Ended {}; }
+	std::optional<Ended> HasEnded(const KytyLink::TitleId&) override { return Ended {.why = KytyLink::RunEnd::NotStarted}; } // (which no title says of itself)
 	void                 EndFromOutside(const KytyLink::TitleId&, int) override {}
 	bool                 MayStart(const KytyLink::PublicKey& device) override { return pairing.MayStart(device); }
 	void                 Log(const char*) override {}
