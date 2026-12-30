@@ -207,6 +207,7 @@ void MachineRows(Rows& rows, const Judge& judge, const Figures& f, Level level) 
 	rows.Fact("GPU", Tint::Gpu, {{Degrees(f.gpu_celsius), TintOf(f.heat)}, {f.gpu_mhz && (hot || level == Level::Full) ? Text("%.0f MHz", *f.gpu_mhz) : "", hot ? Tint::Hot : Tint::Text}});
 	rows.Fact("CPU", Tint::Cpu, {{Percent(f.cpu_percent), Tint::Text}, {Degrees(f.cpu_celsius), Tint::Text}});
 	rows.Fact("Free", Tint::Free, {{Free(f), TintOf(f.memory)}});
+	rows.Fact("Drive", Tint::Dim, {{f.read_mb ? Text("%.0f MB/s", *f.read_mb) : "", Tint::Text}, {f.read_mb_most && *f.read_mb_most >= 1 ? Text("peak %.0f", *f.read_mb_most) : "", Tint::Dim}}, 1.1f);
 	rows.Fact("Stall", Tint::Free, {{f.stall_percent >= 1 ? Percent(f.stall_percent) : "", f.memory == Warn::Hot ? Tint::Hot : Tint::Text}}, 5.5f);
 }
 
@@ -222,10 +223,14 @@ void PictureRows(Rows& rows, const Figures& f) {
 		}
 		rows.Fact("Picture", Tint::Upscaler, text);
 	}
+	const bool        runs = upscaler.state == State::AsAsked || upscaler.state == State::Instead;
+	const std::string took = runs && f.upscaler_ms > 0 ? Text("%.1f ms", f.upscaler_ms) : std::string();
 	if (upscaler.state != State::AsAsked) {
-		rows.Fact("Upscaler", Tint::Upscaler, StateText(upscaler));
+		rows.Fact("Upscaler", Tint::Upscaler, {{StateText(upscaler), Tint::Text}, {took, Tint::Text}});
 	} else if (f.picture && f.picture->upscaler.empty()) {
 		rows.Fact("Upscaler", Tint::Upscaler, "game's own");
+	} else if (!took.empty()) { // (its name stands in the row above, too: this one goes when there is no room)
+		rows.Fact("Upscaler", Tint::Upscaler, {{f.picture ? f.picture->upscaler : upscaler.name, Tint::Text}, {took, Tint::Text}}, 1);
 	}
 	rows.Fact("FG", Tint::Upscaler, f.running.frame_generation.name.empty() ? "off" : (f.generator.empty() ? "" : f.generator + " ") + StateText(f.running.frame_generation));
 }
@@ -275,9 +280,9 @@ void DeveloperRows(Rows& rows, const Judge& judge, const Figures& f) {
 	if (!frames.empty()) {
 		const auto at = frames.begin() + static_cast<ptrdiff_t>(std::min(frames.size() - 1, frames.size() * 95 / 100));
 		std::nth_element(frames.begin(), at, frames.end());
-		rows.Fact("Frames", Tint::Fps, Text("95 %% under %.1f ms", static_cast<double>(*at)), 3);
+		rows.Fact("Frames", Tint::Fps, Text("95 %% under %.1f ms", static_cast<double>(*at)), 1.5f);
 	}
-	rows.Fact("Long", Tint::Fps, late != 0 ? Text("%.1f %%", 100.0 * late / all) : "", 2);
+	rows.Fact("Long", Tint::Fps, late != 0 ? Text("%.1f %%", 100.0 * late / all) : "", 1.55f);
 	rows.Next();
 	rows.Fact("Busiest", Tint::Cpu, f.busiest_thread ? Percent(f.busiest_thread) + " of a core" : "", 1.2f);
 	rows.Next();

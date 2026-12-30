@@ -20,6 +20,7 @@
 #include "imgui.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -113,6 +114,11 @@ public:
 		f.cpu_celsius    = host.cpu_temp_c;
 		f.busiest_thread = host.busiest_threads.empty() ? std::nullopt : std::optional(host.busiest_threads[0].cpu_percent);
 		f.stall_percent  = host.memory_full_stall_percent.value_or(0);
+		if (host.disk_read_per_s) {
+			f.read_mb      = *host.disk_read_per_s / 1e6;
+			m_read[m_reads++ % m_read.size()] = *f.read_mb;
+			f.read_mb_most = std::ranges::max(m_read);
+		}
 		if (host.system_memory_total && host.system_memory_used) {
 			f.free_bytes = *host.system_memory_total - std::min(*host.system_memory_total, *host.system_memory_used);
 		}
@@ -158,6 +164,7 @@ private:
 		f.generator                = ShortName(Picture::FrameGen::Of(chosen).maker);
 		if (const auto picture = GameOverlayPicture()) {
 			f.running.upscaler = picture->feature;
+			f.upscaler_ms      = picture->upscaler.empty() ? 0 : static_cast<double>(NativeUpscaler::UpscalerMs());
 			f.picture          = Figures::Picture {picture->render_h, picture->up_to, picture->upscaler, picture->output_h};
 		}
 	}
@@ -166,6 +173,8 @@ private:
 	Common::HostStatsSampler          m_host;
 	GpuWork                           m_gpu;
 	Heat                              m_heat;
+	std::array<double, 10>            m_read {}; // a second each
+	size_t                            m_reads = 0;
 	Link::LimitRule                   m_link;
 	bool                              m_had_link = false;
 };
@@ -259,13 +268,9 @@ void OfNow(Figures& f, bool hdr) {
 } // namespace
 
 void Begin() {
-	auto&               fed = TheFed();
-	static std::jthread looker([] {
-		std::fprintf(stderr, "performance overlay: the new one (KYTY_OVERLAY_NEW=1)\n"); // (the Decky plugin looks for this text)
-		return Look;
-	}());
-	std::scoped_lock    lock(g_begin);
 	{
+		auto&            fed = TheFed();
+		std::scoped_lock lock(g_begin);
 		std::scoped_lock fed_lock(fed.mutex);
 		fed.judge            = Judge();
 		fed.began            = Picture::MonoSec();
@@ -275,9 +280,13 @@ void Begin() {
 		fed.drawn               = 0;
 		fed.flips               = 0;
 		fed.figures             = {};
+		g_begun++;
 	}
-	g_begun++;
 	g_wake.notify_all();
+	static std::jthread looker([] {
+		std::fprintf(stderr, "performance overlay: the new one (KYTY_OVERLAY_NEW=1)\n"); // (the Decky plugin looks for this text)
+		return Look;
+	}());
 }
 
 void Presented(double at, PictureKind kind, bool hdr) {

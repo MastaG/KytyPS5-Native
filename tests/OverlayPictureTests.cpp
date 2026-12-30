@@ -46,11 +46,14 @@ Figures Usual(const Series& s) {
 	f.frame_ms       = ms;
 	f.gpu_ms         = ms * 0.93;
 	f.picture        = Figures::Picture {1440, true, "FSR 4 Lite", 2160};
+	f.upscaler_ms    = 2.4;
 	f.running        = {As("FSR 4"), {}};
 	f.generator      = "FSR 3.1";
 	f.gpu_celsius    = 78;
 	f.gpu_mhz        = 1963;
 	f.cpu_percent    = 58;
+	f.read_mb        = 412;
+	f.read_mb_most   = 1840;
 	f.cpu_celsius    = 77;
 	f.busiest_thread = s.machine.busiest_thread;
 	f.free_bytes     = 2458ull << 20;
@@ -97,6 +100,7 @@ std::vector<Case> Cases() {
 	add("smooth", "smooth60");
 	add("gpu_limited", "gpu_limited").figures.running = {};
 	cases.back().figures.picture                       = Figures::Picture {1440, true, "", 2160};
+	cases.back().figures.upscaler_ms                   = 0;
 	const Running dlss {As("DLSS"), As("2x")};
 	add("fg_even", "fg_even").figures.running     = dlss;
 	add("fg_uneven", "fg_uneven").figures.running = dlss;

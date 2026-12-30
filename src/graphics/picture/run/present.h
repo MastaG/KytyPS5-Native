@@ -20,6 +20,7 @@ using FgFrame = FrameGen::GuideFrame;
 FrameGenMode FrameGen(); // the player's choice, whether it runs or not. Any thread
 bool         FrameGenRuns(); // it makes pictures now. Any thread
 FrameGen::Machine FrameGenNow(); // or what it waits for. Any thread
+float             UpscalerMs();  // what the last picture of Kyty's upscaler took on the GPU, its own work alone; 0: none yet. It stays when the upscaler rests
 
 // ---- What may run now, and what becomes of it: FrameGen::Stage's functions of these names. The player's choice is read here, once a call ----
 FrameGen::Grant FgAllowed();

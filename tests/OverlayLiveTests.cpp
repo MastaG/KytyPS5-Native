@@ -38,6 +38,7 @@ HostStats HostStatsSampler::Sample() {
 	s.gpu_percent = 80, s.gpu_temp_c = 78, s.gpu_clock_mhz = 1963, s.cpu_temp_c = 77, s.system_cpu_percent = 58;
 	s.system_memory_total = 16ull << 30, s.system_memory_used = 14ull << 30;
 	s.busiest_threads.push_back({"x", 61});
+	s.disk_read_per_s = g_samples == 1 ? 9e8 : 3e8; // (the first is the most)
 	return s;
 }
 void HostStatsSampler::SetGpuLoadWanted(bool) {}
@@ -69,6 +70,7 @@ std::optional<Figures> GetFigures() {
 namespace Picture::Run {
 Control::FrameGenMode FrameGen() { return Control::FrameGenMode::Fsr3; }
 FrameGen::Machine     FrameGenNow() { return {FrameGen::State::Running}; }
+float                 UpscalerMs() { return 2.4F; }
 } // namespace Picture::Run
 namespace Libs::Graphics {
 std::optional<OverlayRules::Heat::Limits> AskGovernor() { return OverlayRules::Heat::Limits {90, 85, 1963}; }
@@ -143,6 +145,12 @@ int main() {
 	const auto bar = ImGui::GetDrawData()->TotalVtxCount;
 	(void)draw();
 	CHECK(ImGui::GetDrawData()->TotalVtxCount == bar); // (between two refreshes it is the same)
+
+	{
+		std::scoped_lock lock(OverlayLive::TheFed().mutex);
+		const auto&      f = OverlayLive::TheFed().figures;
+		CHECK(f.read_mb == 300 && f.read_mb_most == 900 && f.upscaler_ms > 2.3 && f.upscaler_ms < 2.5);
+	}
 
 	// An app comes; the menu is opened, and that the title stands then is no trouble.
 	g_link = g_menu = true;

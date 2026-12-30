@@ -29,6 +29,7 @@ struct Figures {
 		int         output_h = 0;
 	};
 	std::optional<Picture> picture;
+	double                 upscaler_ms = 0; // a frame, on the GPU, its own work alone; 0: not known, or none of Kyty's runs
 
 	std::string            generator; // of the generated pictures: "MAKO"; before the name in `running`
 
@@ -37,6 +38,7 @@ struct Figures {
 	Warn                  heat = Warn::None; // the GPU's
 	std::optional<uint64_t> free_bytes;
 	double                stall_percent = 0;
+	std::optional<double> read_mb, read_mb_most; // megabytes a second Kyty had a drive read, whichever the title is on (nothing that was in memory already): now, and the most of ten seconds
 	Warn                  memory = Warn::None;
 
 	std::optional<Libs::Link::Figures> link;
