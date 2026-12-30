@@ -2367,6 +2367,17 @@ void TheChosenPlayer(Gpu& gpu) {
 	CHECK(until([] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; })); // nor anything to watch: the picture follows a head
 	come(0);
 	CHECK(until([&] { return app.session.Status().problem == Problem::Busy; }) && std::strcmp(app.session.Status().note.data(), "VR game") == 0);
+	for (const uint8_t player: {uint8_t {0}, uint8_t {2}}) { // nor later, and until he has gone he is who he was
+		CHECK(until([] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+		id = -1;
+		come(1);
+		CHECK(there(0));
+		app.session.Wish({.width = app.can.width, .height = app.can.height, .player = player});
+		CHECK(until([&] {
+			CHECK(!Controller::PadWatches(id) && Controller::PadPlayer(id) <= 0);
+			return app.session.Status().problem == Problem::Busy;
+		}) && std::strcmp(app.session.Status().note.data(), "VR game") == 0);
+	}
 	Config::SetVrEnabled(false);
 	Link::Stop();
 	here->plug.Unplug();

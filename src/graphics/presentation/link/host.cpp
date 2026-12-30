@@ -422,7 +422,9 @@ void Host::AppNews() {
 	const auto status = m_session.Status();
 	{
 		std::lock_guard lock(m_mutex);
-		Choose(status);
+		if (!HasNoPlace(status)) {
+			Choose(status);
+		}
 		m_connection = status.connection;
 		m_app        = Vr::LinkAppName(status.app.name.data());
 		m_by_secret  = m_connection == 0 || status.device ? "" : m_app.empty() ? "No name" : m_app;
@@ -433,6 +435,9 @@ void Host::AppNews() {
 			BeginWork();
 		}
 	}
+	if (HasNoPlace(status)) { // (it ends, whatever it was before)
+		SendAway("VR game");
+	}
 	TellTitle();
 	const uint32_t hz = status.connection != 0 && !status.app.head && m_settings.rate && !Watches() ? (status.app.rate + 500) / 1000 : 0; // (59.94 is 60)
 	if (hz != VideoOut::Vrr::g_app_hz.exchange(hz) && hz != 0) {
@@ -441,6 +446,11 @@ void Host::AppNews() {
 	m_wake.notify_all();
 	m_pictures.Refresh();
 	Vr::g_link_revision++;
+}
+
+// In VR there is one player, and nothing for others to watch. The app is not offered either, but its player may have chosen before the title was in VR.
+bool Host::HasNoPlace(const KytyLink::HostStatus& status) {
+	return status.connection != 0 && status.app.player != 1 && Config::VrEnabled();
 }
 
 // An app that comes back after a lost connection has not chosen again, and its pads have what they had (libs/controller.cpp). One that had left has.
@@ -533,8 +543,10 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' connected: {}x{}{}, {} pictures a second{}{}{}\n", name, status.agreed.width, status.agreed.height,
 	                                      status.agreed.eyes ? " for both eyes" : "", status.agreed.rate / 1000, status.agreed.sound ? ", sound" : "", app.head ? ", a headset" : "", app.player == 0 ? ", to watch" : ""));
 	Vr::g_link_revision++;
-	if (app.player != 1 && Config::VrEnabled()) { // (it is not offered there)
-		SendAway("VR game");
+	if (HasNoPlace(status)) { // it has been sent away (AppNews): no pictures and pads for it, only its end
+		std::unique_lock lock(m_mutex);
+		m_wake.wait(lock, [&] { return m_over || m_connection != status.connection; });
+		return;
 	}
 	m_pictures.Open(status.connection, app, status.agreed);
 	{
