@@ -1,0 +1,52 @@
+#ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_OVERLAYLIVE_H_
+#define EMULATOR_SRC_GRAPHICS_PRESENTATION_OVERLAYLIVE_H_
+
+#include "graphics/host_gpu/vulkanCommon.h"
+#include "graphics/presentation/overlayRules.h"
+
+#include <cstdlib>
+#include <string>
+
+struct ImFont;
+
+// The performance overlay by overlayRules.h, overlayLayout.h and overlayPaint.h, fed while a title runs. It stands in the place of the former one in
+// performanceOverlay.cpp, which stays the door to both; KYTY_OVERLAY_NEW=0 (read once) brings that one back.
+namespace Libs::Graphics::OverlayLive {
+
+[[nodiscard]] inline bool Chosen() noexcept { // (in the header: test programs link the door alone)
+	static const bool chosen = [] {
+		const char* e = std::getenv("KYTY_OVERLAY_NEW");
+		return e == nullptr || e[0] != '0';
+	}();
+	return chosen;
+}
+
+// It is shown, after a time in which it was not and nothing was counted.
+void Begin();
+// A picture was given to the display at `at` (Picture::MonoSec, the presenter's own). Not for one that is only shown again.
+void Presented(double at, OverlayRules::PictureKind kind, bool hdr);
+// The generated one that was given last was finished by the GPU at `at`, for a pacing that gives it away before: the display has it from then on, not from when it was given.
+void Finished(double at);
+void Flipped(double at); // the title gave a frame
+
+// The narrow font that the design was measured with. Without it the menu's is used, and everything is a tenth wider.
+void AddFont();
+
+struct Corner {
+	float right = 0, bottom = 0;
+};
+// Between ImGui::NewFrame() and Render(), on the present thread. The lower right corner of what is drawn at the top of the display; at the bottom: 0.
+Corner Draw(vk::Extent2D extent, OverlayRules::Level level, int percent, OverlayRules::Position position); // `percent`: one of OverlayRules::SCALES
+
+// What gameMenu.cpp knows of the picture.
+struct PictureNow {
+	int                   render_h = 0; // 0: not known
+	bool                  up_to    = false;
+	std::string           upscaler;
+	int                   output_h = 0;
+	OverlayRules::Feature feature;
+};
+
+} // namespace Libs::Graphics::OverlayLive
+
+#endif // EMULATOR_SRC_GRAPHICS_PRESENTATION_OVERLAYLIVE_H_

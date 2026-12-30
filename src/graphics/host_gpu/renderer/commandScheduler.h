@@ -31,16 +31,27 @@ public:
 	void           Flush(SubmitInfo& submit);
 	void           Finish();
 	// `graphics`: draws, blits and the like will be recorded, which a compute queue cannot run. On the graphics queue it makes no difference.
-	CommandBuffer& BeginCommand(bool graphics = false);
+	CommandBuffer& BeginCommand(bool graphics = false) { return BeginCommand(graphics, Behind::All); }
+	// What a detour waits for on the scheduler's own queue. All: whatever was submitted here before it. Named: only the submissions that were named with Needs while it was recorded, once
+	// DetoursWaitForNamed is on; whoever asks for it names one for everything that both queues touch.
+	enum class Behind : uint8_t { All, Named };
+	CommandBuffer& BeginCommand(bool graphics, Behind behind);
+	// What is being recorded touches something that the submission `tick` touched last. To read it on both sides counts too: either may have changed an image's layout.
+	void Needs(uint64_t tick);
+	void DetoursWaitForNamed(bool on) noexcept { m_named_only = on; }
 	// For a scheduler that always has a command buffer open (Begin): what follows needs the graphics queue. What was recorded so far goes ahead of it.
 	void NeedGraphics();
+	// After BeginCommand, instead of Submit: nothing was recorded, and nothing is submitted. False: something was.
+	[[nodiscard]] bool DropUnused();
 	[[nodiscard]] bool     OwnQueue() const noexcept { return m_detour_pool != nullptr; } // not the graphics queue
 	[[nodiscard]] uint32_t QueueFamily() const noexcept { return m_family; }
 	// Of the queue that will run what is being recorded: another one on a detour.
 	[[nodiscard]] uint32_t RecordingFamily() const noexcept { return m_recording_family; }
 	// Everything makes the detour from the next command buffer on, or what asks for it alone.
 	void AllOverGraphics(bool all) noexcept { m_all_over_graphics = all; }
+	[[nodiscard]] bool AllGoesOverGraphics() const noexcept { return m_all_over_graphics; }
 	[[nodiscard]] uint64_t Detours() const noexcept { return m_detours.load(std::memory_order_relaxed); } // so far; any thread
+	[[nodiscard]] uint64_t DetoursThatWaited() const noexcept { return m_detours_waited.load(std::memory_order_relaxed); } // ... for the own queue
 	// The next submission here waits on the GPU for what `other` has submitted, up to `tick`. For two schedulers with one queue its order is enough: nothing happens.
 	void After(CommandScheduler& other, uint64_t tick);
 	uint64_t       Submit(SubmitInfo submit = {});
@@ -99,6 +110,8 @@ private:
 	};
 
 	void BeginNext();
+	[[nodiscard]] uint64_t DetourWaitsFor();
+	[[nodiscard]] bool     WasDetour(uint64_t tick) const;
 	void Send(vk::Queue queue, const SubmitInfo& submit, vk::CommandBuffer buffer, uint64_t tick);
 	void PriorityOperationsThread(std::stop_token stop);
 	void QueueOperation(Common::UniqueFunction<void>&& operation, bool priority, bool presentation = false);
@@ -116,8 +129,13 @@ private:
 	bool                         m_on_detour   = false;   // what is being recorded goes that way
 	bool                         m_all_over_graphics = false;
 	uint32_t                     m_recording_family  = m_family;
-	uint64_t                     m_last_detour = 0;       // the tick of the last one that did
-	std::atomic<uint64_t>        m_detours {0};
+	uint64_t                     m_last_own       = 0;    // the tick of the last submission whose commands the own queue runs
+	uint64_t                     m_graphics_after = 0;    // what the graphics queue runs from now on comes after the own queue's submissions up to this tick
+	uint64_t                     m_detour_ticks   = 0;    // bit n: the submission before the last n ones was a detour
+	Behind                       m_behind         = Behind::All;
+	bool                         m_named_only     = false;
+	uint64_t                     m_needs          = 0;    // Needs: the latest
+	std::atomic<uint64_t>        m_detours {0}, m_detours_waited {0};
 	vk::Semaphore                m_after       = nullptr; // After: the other's time line, and how far
 	uint64_t                     m_after_tick  = 0;
 	CommandBuffer                m_command;

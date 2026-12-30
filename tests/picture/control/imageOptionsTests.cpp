@@ -155,7 +155,7 @@ PICTURE_TEST(OptionsSayWhatNoOtherChoiceBringsBack) {
 	CHECK(Why(c, game, RowKey::Output, "1440") == "not_with:upscaler=game" && unusable(c, game, RowKey::Output, "1440").empty());
 	CHECK(Why(c, kyty, RowKey::Output, "1080") == "below_render" && unusable(c, kyty, RowKey::Output, "1080").empty());
 	CHECK(unusable(c, game, RowKey::Output, "1800") == "no_hook" && unusable(c, kyty, RowKey::Output, "1440").empty());
-	// Image source: the upscaler, or MAKO FG's own program.
+	// Upscaling mode: the upscaler, or MAKO FG's own program.
 	CHECK(Why(c, game, RowKey::Source, "pssr") == "not_with:upscaler=game" && unusable(c, game, RowKey::Source, "pssr").empty());
 	CHECK(unusable(WithProfile(), game, RowKey::Source, "pssr") == "no_hook");
 	const ImageSettings program {.upscaler = UpscalerKind::HlxDlss, .source = Source::Pssr, .framegen = FrameGenMode::Mako, .mako_kyty = false};

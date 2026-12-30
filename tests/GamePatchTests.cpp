@@ -230,6 +230,30 @@ void TestLeftOutStaysChosen(Game& game) {
 	CHECK(kept.find("Here\n") == std::string::npos && kept.find("Gone\n") != std::string::npos && kept.find("Older\n") != std::string::npos);
 }
 
+// Expect: the bytes a line replaces, else the whole patch is left out. Switch: a variable of the environment that leaves it out at 0.
+void TestExpectAndSwitch(Game& game) {
+	const auto file = [](const char* more, const char* expect, const char* switch_name) {
+		return std::string(R"(<Patch><TitleID><ID>PPSA00001</ID></TitleID><Metadata Name="One" Note="What it does" AppVer="01.000.000" AppElf="eboot.bin")") + switch_name +
+		       "><PatchList><Line Type=\"bytes\" Address=\"0x404100\" Value=\"01020304\"" + more + "/><Line Type=\"bytes\" Address=\"0x400500\" Value=\"b80300000090\"" + expect +
+		       "/></PatchList></Metadata></Patch>";
+	};
+	const char *right = R"( Expect="48 8b 05 7a 02 71")", *zeros = R"( Expect="00000000")", *by = R"( Switch="KYTY_TEST_PATCH")";
+	std::ofstream(game.File("patch.xml.enabled")) << "One\n";
+	CHECK(game.Apply(file(zeros, right, ""), "patch.xml") && Applied() && game.Has(kOnce, kNew) && game.Has(kZeroData, {1, 2, 3, 4}));
+	CHECK(Patch::ListCheats()[0].note == "What it does");
+	CHECK(game.Apply(file(zeros, R"( Expect="488b057a0272")", ""), "patch.xml") && game.Untouched() && Refused().find("Another version") != std::string::npos);
+	CHECK(game.Apply(file(R"( Expect="00000001")", right, ""), "patch.xml") && game.Untouched() && !Refused().empty());
+	CHECK(!game.Apply(file(zeros, R"( Expect="488b")", ""), "patch.xml") && game.Untouched()); // (a mistake in the file)
+	CHECK(!game.Apply(file(zeros, right, R"( Switch="HOME")"), "patch.xml") && game.Untouched());
+	for (const char* value: {"0", "1", ""}) {
+		setenv("KYTY_TEST_PATCH", value, 1);
+		CHECK(game.Apply(file(zeros, right, by), "patch.xml"));
+		CHECK(std::string(value) == "0" ? game.Untouched() && Refused().find("KYTY_TEST_PATCH=0") != std::string::npos : Applied());
+	}
+	unsetenv("KYTY_TEST_PATCH");
+	CHECK(game.Apply(file(zeros, right, by), "patch.xml") && Applied());
+}
+
 } // namespace
 
 int main() {
@@ -242,6 +266,7 @@ int main() {
 		TestExactPlace(game);
 		TestOtherRegions(game);
 		TestLeftOutStaysChosen(game);
+		TestExpectAndSwitch(game);
 	}
 	std::printf(g_failures == 0 ? "game_patch_tests: ok\n" : "game_patch_tests: %d failed\n", g_failures);
 	return g_failures == 0 ? 0 : 1;

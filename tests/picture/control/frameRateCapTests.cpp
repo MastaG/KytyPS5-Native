@@ -24,6 +24,21 @@ std::string Described(int cap, FrameGenMode framegen, const DisplayState& disp) 
 	s.framegen = framegen;
 	return CapDescription(s, disp);
 }
+DisplayState With(Unlocked unlocked, int hz = 60, int pictures_hz = 120) {
+	DisplayState disp = At(hz);
+	disp.unlocked     = unlocked;
+	disp.pictures_hz  = pictures_hz;
+	return disp;
+}
+// The option Unlocked as the menu and the plan file have it: its reason or note, in words.
+std::string Said(int cap, const DisplayState& disp) {
+	ImageSettings s;
+	s.fps_cap        = cap;
+	const Plan  plan = Resolve({}, s, disp, {});
+	const auto& o    = plan.Row(RowKey::FpsCap).options[static_cast<size_t>(CapOption(kCapUnlocked))];
+	CHECK(o.ok ? o.reason.empty() : o.note.empty() && !o.reason.empty());
+	return (o.ok ? "ok: " : "off: ") + ReasonText(o.ok ? o.note : o.reason);
+}
 std::string Status(int cap, const DisplayState& disp) {
 	ImageSettings s;
 	s.fps_cap              = cap;
@@ -68,13 +83,13 @@ PICTURE_TEST(FrameRateCapSaysThatTheGameKeepsItsSpeed) {
 	DisplayState disp = At(60, 1);
 	CHECK(Described(0, FrameGenMode::Off, disp).find("too fast") != std::string::npos);
 	disp.keeps_speed = true;
-	const std::string kept = "The most frames per second the game may show. It keeps its normal speed above its own limit.";
+	const std::string kept = "The most frames a second.";
 	for (int cap = 0; cap <= kCap40; cap++) CHECK(Described(cap, FrameGenMode::Off, disp) == kept);
 	CHECK(Described(-1, FrameGenMode::Off, disp) == "The limit the game sets itself.");
 }
 
 PICTURE_TEST(FrameRateCapKeepsItsValues) { // a menu file from before means the same
-	const std::pair<const char*, int> values[] = {{"title", -1}, {"0", 0}, {"40", kCap40}, {"1", 1}, {"2", 2}};
+	const std::pair<const char*, int> values[] = {{"title", -1}, {"unlocked", kCapUnlocked}, {"0", 0}, {"40", kCap40}, {"1", 1}, {"2", 2}};
 	for (const auto& [value, cap]: values) {
 		CHECK(OptionIndex(RowKey::FpsCap, value) == CapOption(cap) && CapAt(CapOption(cap)) == cap);
 		CHECK(std::string(OptionValue(RowKey::FpsCap, CapOption(cap))) == value);
@@ -111,9 +126,75 @@ PICTURE_TEST(FrameRateCapOffers40WhereTheScreenCanShowIt) {
 	for (const int cap: {-1, 0, kCap40}) CHECK(!option(cap, At(60)).ok && option(cap, At(60)).reason == "no_40");
 }
 
+PICTURE_TEST(UnlockedSaysWhatHoldsIt) {
+	// Chosen, and not chosen: what the row says, and what the option has with it.
+	const struct {
+		DisplayState disp;
+		std::string  label, chosen, open;
+	} cases[] = {
+	    {With(Unlocked::Acts), "Unlocked", "ok: ", "ok: "},
+	    {With(Unlocked::Screen, 60, 60), "Unlocked (now 60 fps)", "off: Needs a 120 Hz screen", "off: Needs a 120 Hz screen"},
+	    {With(Unlocked::Screen, 60, 90), "Unlocked (now 60 fps)", "off: Needs a 120 Hz screen", "off: Needs a 120 Hz screen"},
+	    {With(Unlocked::Output), "Unlocked (now 60 fps)", "off: Needs 120 Hz: Decky, Settings", "off: Needs 120 Hz: Decky, Settings"},
+	    {With(Unlocked::FrameLimit, 60, 60), "Unlocked (now 60 fps)", "ok: 60 fps with a frame limit", "ok: 60 fps with a frame limit"},
+	    {With(Unlocked::FrameLimit, 60, 72), "Unlocked (now 60 fps)", "ok: 60 fps with a frame limit", "ok: 60 fps with a frame limit"}, // (60 on a fixed 144 Hz screen)
+	    {With(Unlocked::FrameLimit, 60, 40), "Unlocked (now 40 fps)", "ok: 40 fps with a frame limit", "ok: 40 fps with a frame limit"},
+	    {With(Unlocked::FlipGroup), "Unlocked (now 60 fps)", "ok: 60 fps with a second picture", "ok: 60 fps with a second picture"},
+	    {With(Unlocked::FrameGen), "Unlocked (now 60 fps)", "ok: 60 fps with frame generation", "ok: 60 fps with frame generation"},
+	    {With(Unlocked::OwnRate, 120), "120 fps", "ok: ", "off: The game already runs at up to 120 fps"},
+	    {With(Unlocked::OwnRate, 119), "120 fps", "ok: ", "off: The game already runs at up to 120 fps"},
+	    {{}, "Unlocked", "off: Needs a 120 Hz screen", "off: Needs a 120 Hz screen"}, // (nothing known yet)
+	};
+	for (const auto& c: cases) {
+		CHECK(CapLabel(kCapUnlocked, c.disp) == c.label && Said(kCapUnlocked, c.disp) == c.chosen);
+		for (const int other: {-1, 0, 1}) CHECK(Said(other, c.disp) == c.open);
+		// A choice where the screen can do it, whatever holds it now; and one that is kept is stepped away from, to its neighbours.
+		const bool offered = c.open.starts_with("ok");
+		CHECK(OffersUnlocked(c.disp) == offered);
+		CHECK(StepCap(-1, 1, c.disp) == (offered ? kCapUnlocked : 0) && StepCap(0, -1, c.disp) == (offered ? kCapUnlocked : -1));
+		CHECK(StepCap(kCapUnlocked, 1, c.disp) == 0 && StepCap(kCapUnlocked, -1, c.disp) == -1);
+		CHECK(Status(kCapUnlocked, c.disp) == (c.label == "120 fps" ? "cap " : "cap: ") + c.label);
+	}
+}
+
+PICTURE_TEST(UnlockedHasItsPlaceInTheRow) {
+	DisplayState disp = With(Unlocked::Acts);
+	disp.takes_40     = true;
+	std::string all;
+	int         cap = -1;
+	do {
+		all += CapLabel(cap, disp) + ", ";
+		cap = StepCap(cap, 1, disp);
+	} while (cap != -1);
+	CHECK(all == "Game, Unlocked, 60 fps, 40 fps, 30 fps, 20 fps, ");
+}
+
+PICTURE_TEST(UnlockedSaysWhatItDoesToTheSpeed) {
+	const std::string some = "Up to 120 fps. Some games stay at 60, some run too fast.", kept = "Up to 120 fps. The game keeps its normal speed.";
+	for (const auto unlocked: {Unlocked::Acts, Unlocked::Screen, Unlocked::Output, Unlocked::FrameLimit, Unlocked::FlipGroup, Unlocked::FrameGen}) {
+		DisplayState disp = With(unlocked);
+		// Held: its reason stands alone.
+		const bool acts = unlocked == Unlocked::Acts;
+		CHECK(UnlockedHeldBy(disp).empty() == acts);
+		CHECK(Described(kCapUnlocked, FrameGenMode::Off, disp) == (acts ? some : ""));
+		disp.keeps_speed = true;
+		CHECK(Described(kCapUnlocked, FrameGenMode::Off, disp) == (acts ? kept : ""));
+	}
+	// In the game's own 120 Hz mode it is what the option above 60 is.
+	for (const bool keeps: {false, true}) {
+		DisplayState disp = With(Unlocked::OwnRate, 120);
+		disp.keeps_speed  = keeps;
+		CHECK(Described(kCapUnlocked, FrameGenMode::Off, disp) == Described(0, FrameGenMode::Off, disp));
+	}
+	// Held by frame generation without the pacing, the game waits as with a cap of 60.
+	DisplayState held = With(Unlocked::FrameGen);
+	held.game_waits   = true;
+	CHECK(Described(kCapUnlocked, FrameGenMode::Fsr3, held) == "With 2x the game draws at most 30.");
+}
+
 PICTURE_TEST(FrameRateCapSaysWhatTwoTimesLeavesOfIt) {
 	const std::string row = RowDescription(RowKey::FpsCap), own = "The limit the game sets itself.";
-	const std::string half = " With frame generation at 2x the game itself draws at most ";
+	const std::string half = " With 2x the game draws at most ";
 	for (const auto mode: {FrameGenMode::Fsr3, FrameGenMode::Mako}) {
 		// The pictures are paced: the game draws as often as the cap says, and what the screen has no refresh for is a computed one.
 		CHECK(Described(0, mode, At(60)) == row && Described(0, mode, At(120)) == row && Described(-1, mode, At(60, 0)) == own);
@@ -140,7 +221,7 @@ PICTURE_TEST(CatalogCountsNothingInRefreshes) {
 	};
 	for (const auto& r: Catalog::kRows) {
 		CHECK(plain(r.label) && plain(r.description));
-		for (int i = 0; i < r.option_count; i++) CHECK(plain(r.options[i].label) && plain(r.options[i].description));
+		for (int i = 0; i < r.option_count; i++) CHECK(plain(r.options[i].label) && plain(r.options[i].description) && plain(r.options[i].keeps_speed));
 	}
 	for (const auto& r: Catalog::kReasons) CHECK(plain(r.text));
 }

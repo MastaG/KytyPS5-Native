@@ -460,8 +460,9 @@ void FrameLimit() {
 		const uint32_t low = choice.dynamic ? 40 : 30;
 		for (const uint32_t limit: {low, 0u, low}) {
 			Game game {.interval = [](int) { return 1.0 / 30; }, .frames = 200};
-			const int before = g.shown_generated;
+			const int before = g.shown_generated, finished = g.finished;
 			PlayVrr(side, game, 60, 120, limit);
+			if (!choice.dynamic) CHECK(std::abs((g.finished - finished) - (g.shown_generated - before)) <= 2); // (each one that was shown, for the overlay's times)
 			CHECK(g.room == (limit == 0) && (g.shown_generated - before > 150) == (limit == 0) && (choice.dynamic || limit == 0 || g.told == FrameGenHost::Room::Full)); // (30 frames of 30 at 2x)
 		}
 		const int told = g.rooms;
@@ -474,6 +475,39 @@ void FrameLimit() {
 		CHECK(g.room && g.hold == 0); // (of nothing that runs)
 		side.Clear();
 	}
+}
+
+// ---- The dynamic cadence stops where the display takes fewer pictures than the title has vblanks. Not for a vblank that comes early, as the first one may
+// after those that followed the game's flips, and no longer than it is so ----
+void RoomForEveryVblank() {
+	Begin("RoomForEveryVblank", 0, {Maker::Fsr3, true});
+	g.latency = 0.0055;
+	Side       side;
+	const auto play = [&](double vblank, double shortest, double first, int vblanks) { // the game: 30 frames a second
+		g.vblank         = vblank;
+		const int before = g.shown_generated;
+		double    flip   = g.now;
+		for (int i = 0; i < vblanks; i++) {
+			if (g.now >= flip - 1e-9) {
+				side.Flip(side.NewFrame());
+				flip += 1.0 / 30;
+			}
+			const double next = g.now + (i == 0 ? first : vblank);
+			(void)side.framegen.Vblank();
+			for (double in = side.framegen.PendingIn(shortest); g.now + in < next; in = side.framegen.PendingIn(shortest)) {
+				g.now += std::max(in, 0.0);
+				(void)side.framegen.ShowPending();
+			}
+			g.now = std::max(g.now, next);
+			if (i == 0) side.Flip(side.NewFrame()); // (while only the early one is known)
+		}
+		return g.shown_generated - before;
+	};
+	constexpr double k120 = 1.0 / 120, k60 = 1.0 / 60;
+	CHECK(play(k120, k120, 0.003, 240) > 60 && g.room && g.rooms == 0);
+	CHECK(play(k120, k60, k120, 240) < 10 && !g.room && g.rooms == 1); // (a frame limit of 60)
+	CHECK(play(k60, k60, k60, 120) > 30 && g.room);                    // the title goes to 60 vblanks under it
+	side.Clear();
 }
 
 // ---- KYTY_DISPLAY_PACE=0: every picture goes out when it did before Kyty knew of the limit, and of a display's refreshes beside the title's vblanks ----
@@ -593,6 +627,7 @@ int main() {
 	RefusedAndResting();
 	BesideTheVblanks();
 	FrameLimit();
+	RoomForEveryVblank();
 	NotByTheDisplay();
 	HdrIsAsEven();
 	HdrChangesInPlay();

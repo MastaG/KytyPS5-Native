@@ -8,7 +8,7 @@ namespace Picture::FrameGen::Mako {
 
 class HistoryImages {
 public:
-	explicit HistoryImages(Libs::Graphics::GraphicContext& graphics): m_graphics(graphics) {}
+	HistoryImages(Libs::Graphics::GraphicContext& graphics, bool both_queues): m_graphics(graphics), m_both_queues(both_queues) {} // (as GpuBuffer's)
 
 	const char* Create(vk::Extent2D extent, vk::Format format, bool with_image2); // null: made; else what could not be
 	void        Destroy();                                                       // the GPU is done with them
@@ -24,6 +24,7 @@ private:
 		vk::ImageView               view = nullptr;
 	};
 	Libs::Graphics::GraphicContext& m_graphics;
+	const bool                      m_both_queues;
 	std::array<Entry, 3>            m_images {};
 	bool                            m_prepared = false;
 };

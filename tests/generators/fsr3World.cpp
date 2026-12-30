@@ -42,7 +42,7 @@ void Release(int /*set*/) {
 }
 int BufferFd(uint64_t* size, uint64_t* generation) {
 	*size       = 64u << 20u;
-	*generation = 1;
+	*generation = g_world->guide_buffer;
 	return ::open("/dev/null", O_RDONLY | O_CLOEXEC);
 }
 
@@ -56,6 +56,7 @@ Fsr3World::Fsr3World(Fsr3::Settings settings, long fail_at, bool has_half) {
 	FakeVulkan::Restart(fail_at);
 	FakeVulkan::Prepare(m_graphics);
 	if (has_half) FakeVulkan::HasHalf(m_graphics);
+	if (settings.own_queue) FakeVulkan::HasOwnQueue(m_graphics);
 	m_setup.settings    = std::move(settings);
 	m_setup.frames_told = &m_frames_told;
 	m_setup.errands     = &m_errands;
@@ -66,9 +67,9 @@ Fsr3World::Fsr3World(Fsr3::Settings settings, long fail_at, bool has_half) {
 	                                       .buffer_fd   = BufferFd,
 	                                       .depth_flags = [] { return g_world->depth_flags; },
 	                                       .has_hudless = [] { return g_world->title_hudless; }},
-	                       .running     = [] { g_world->off = false, g_world->why.clear(), g_world->told_running++; },
-	                       .off         = [](const char* why) { g_world->off = true, g_world->why = why, g_world->told_off++; },
-	                       .unusable    = [](Picture::FrameGen::Unfit what) { g_world->why = Words(what), g_world->told_unusable++; }};
+	                       .running     = [] { g_world->off = false, g_world->why = {}, g_world->told_running++; },
+	                       .off         = [](Picture::FrameGen::Trouble why) { g_world->off = true, g_world->why = why, g_world->told_off++; },
+	                       .unusable    = [](Picture::FrameGen::Unfit what) { g_world->why = TroubleOf(what), g_world->told_unusable++; }};
 	Remake();
 }
 

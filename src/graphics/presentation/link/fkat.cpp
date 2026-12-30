@@ -5,6 +5,7 @@
 #include "protocol/fkat.h"
 #include "transport/sleeper.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
@@ -24,7 +25,9 @@ float Pq(float nits) {
 // Of SDR's 0 to 1, as the display has it. Of the stripe's colours the ends are 0 and 1, and what lies between is only to look different.
 float Level(uint32_t source_flags, float light) {
 	const bool pq = (source_flags & 4u) != 0, linear = (source_flags & 8u) != 0;
-	return !pq ? light : linear ? WHITE_NITS * light : light == 0 ? 0 : Pq(WHITE_NITS * light); // (linear HDR is in nits: gpu_video_out_overlay.frag)
+	if (!pq) return light;
+	if (linear) return WHITE_NITS * light; // (in nits: gpu_video_out_overlay.frag)
+	return light == 0 ? 0 : std::round(Pq(WHITE_NITS * light) * 1023.0f) / 1023.0f; // (a number that 10 bits have: what lies between two of them a draw and a compute pass round each in its own way)
 }
 
 } // namespace
@@ -53,36 +56,59 @@ FkatMark OfTitle(vk::Extent2D size) {
 	return mark;
 }
 
-void Draw(vk::CommandBuffer command, vk::ImageView image, vk::Rect2D where, uint32_t source_flags, const FkatMark& mark, Part part) {
+Fills FillsOf(vk::Rect2D where, uint32_t source_flags, const FkatMark& mark, Part part) {
 	using KytyLink::FkatPlace;
+	static_assert(KytyLink::FKAT_AREAS + KytyLink::FKAT_EDGE_AREAS + 4 <= Fills::MOST);
+	Fills           fills;
+	uint32_t        count = 0;
 	const FkatPlace place {.width = where.extent.width, .height = where.extent.height};
 	if (!place.Fits()) {
-		return;
+		return fills;
 	}
-	const auto rect = [&](const FkatPlace::Area& a) {
-		return vk::ClearRect {vk::Rect2D {{where.offset.x + static_cast<int32_t>(a.x), where.offset.y + static_cast<int32_t>(a.y)}, {a.width, a.height}}, 0, 1};
+	const auto put = [&](const FkatPlace::Area& a) {
+		fills.rects[count++] = vk::Rect2D {{where.offset.x + static_cast<int32_t>(a.x), where.offset.y + static_cast<int32_t>(a.y)}, {a.width, a.height}};
 	};
-	std::array<vk::ClearRect, KytyLink::FKAT_AREAS + KytyLink::FKAT_EDGE_AREAS> white;
-	size_t                                                                      count  = 0;
-	const std::array                                                            black  = {rect(part == Part::Ground ? place.Whole() : place.Blocks()), rect(place.Edge())};
-	const auto                                                                  stripe = rect(place.EdgeColour());
+	const auto step = [&](const std::array<float, 3>& light) { // all that were put since the last one
+		auto& s = fills.steps[fills.step_count];
+		s.from  = fills.step_count == 0 ? 0 : fills.steps[fills.step_count - 1].from + fills.steps[fills.step_count - 1].count;
+		s.count = count - s.from;
+		s.colour = {Level(source_flags, light[0]), Level(source_flags, light[1]), Level(source_flags, light[2]), 1.0f};
+		fills.step_count++;
+	};
 	if (part == Part::Ground) {
-		white[count++] = rect(KytyLink::FkatBar(place, static_cast<uint32_t>(mark.at_us)));
-	} else {
-		const KytyLink::FkatMark says {.generated = mark.IsGenerated(),
-		                                .frame     = mark.frame & ((1u << KytyLink::FKAT_FRAME_BITS) - 1u),
-		                                .before    = static_cast<uint8_t>(std::min(mark.before, 15u)),
-		                                .phase     = static_cast<uint8_t>(std::lround(std::min(mark.phase * 256.0f, 255.0f))),
-		                                .shown     = static_cast<uint8_t>(mark.shown),
-		                                .at_us     = static_cast<uint32_t>(mark.at_us)};
-		std::array<FkatPlace::Area, KytyLink::FKAT_AREAS> areas;
-		for (const size_t all = KytyLink::FkatBlocks(place, says, areas); count < all; count++) {
-			white[count] = rect(areas[count]);
-		}
-		std::array<FkatPlace::Area, KytyLink::FKAT_EDGE_AREAS> edge;
-		for (size_t i = 0, all = KytyLink::FkatEdgeBlocks(place, says, edge); i < all; i++) {
-			white[count++] = rect(edge[i]);
-		}
+		put(place.Whole());
+		step({0, 0, 0});
+		put(KytyLink::FkatBar(place, static_cast<uint32_t>(mark.at_us)));
+		step({1, 1, 1});
+		return fills;
+	}
+	put(place.Blocks());
+	put(place.Edge());
+	step({0, 0, 0});
+	const KytyLink::FkatMark says {.generated = mark.IsGenerated(),
+	                                .frame     = mark.frame & ((1u << KytyLink::FKAT_FRAME_BITS) - 1u),
+	                                .before    = static_cast<uint8_t>(std::min(mark.before, 15u)),
+	                                .phase     = static_cast<uint8_t>(std::lround(std::min(mark.phase * 256.0f, 255.0f))),
+	                                .shown     = static_cast<uint8_t>(mark.shown),
+	                                .at_us     = static_cast<uint32_t>(mark.at_us)};
+	std::array<FkatPlace::Area, KytyLink::FKAT_AREAS>      areas;
+	std::array<FkatPlace::Area, KytyLink::FKAT_EDGE_AREAS> edge;
+	for (size_t i = 0, all = KytyLink::FkatBlocks(place, says, areas); i < all; i++) {
+		put(areas[i]);
+	}
+	for (size_t i = 0, all = KytyLink::FkatEdgeBlocks(place, says, edge); i < all; i++) {
+		put(edge[i]);
+	}
+	step({1, 1, 1});
+	put(place.EdgeColour());
+	step(KytyLink::FkatColour(static_cast<uint32_t>(mark.shown)));
+	return fills;
+}
+
+void Draw(vk::CommandBuffer command, vk::ImageView image, vk::Rect2D where, uint32_t source_flags, const FkatMark& mark, Part part) {
+	const Fills fills = FillsOf(where, source_flags, mark, part);
+	if (fills.step_count == 0) {
+		return;
 	}
 	vk::RenderingAttachmentInfo attachment {};
 	attachment.imageView   = image;
@@ -94,20 +120,14 @@ void Draw(vk::CommandBuffer command, vk::ImageView image, vk::Rect2D where, uint
 	rendering.layerCount           = 1;
 	rendering.colorAttachmentCount = 1;
 	rendering.pColorAttachments    = &attachment;
-	vk::ClearAttachment clear {};
-	clear.aspectMask                  = vk::ImageAspectFlagBits::eColor;
-	clear.clearValue.color.float32[3] = 1.0f;
 	command.beginRendering(&rendering);
-	const auto fill = [&](const std::array<float, 3>& colour, uint32_t rects, const vk::ClearRect* which) {
-		for (size_t i = 0; i < 3; i++) {
-			clear.clearValue.color.float32[i] = Level(source_flags, colour[i]);
-		}
-		command.clearAttachments(1, &clear, rects, which);
-	};
-	fill({0, 0, 0}, part == Part::Ground ? 1 : 2, black.data());
-	fill({1, 1, 1}, static_cast<uint32_t>(count), white.data());
-	if (part == Part::Blocks) {
-		fill(KytyLink::FkatColour(static_cast<uint32_t>(mark.shown)), 1, &stripe);
+	for (const auto& step: std::span(fills.steps).first(fills.step_count)) {
+		vk::ClearAttachment clear {};
+		clear.aspectMask = vk::ImageAspectFlagBits::eColor;
+		std::copy(step.colour.begin(), step.colour.end(), clear.clearValue.color.float32.begin());
+		std::array<vk::ClearRect, Fills::MOST> rects;
+		std::ranges::transform(fills.Of(step), rects.begin(), [](const vk::Rect2D& r) { return vk::ClearRect {r, 0, 1}; });
+		command.clearAttachments(1, &clear, step.count, rects.data());
 	}
 	command.endRendering();
 }

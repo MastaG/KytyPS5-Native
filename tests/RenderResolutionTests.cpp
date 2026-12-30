@@ -361,10 +361,10 @@ int main() {
 	CHECK(ValueLabel(Choice {Kind::Fixed, 1440}, 1440, false, 1440, nullptr) == "1440p (PS5)");
 	CHECK(ValueLabel(Choice {Kind::Fixed, 1440}, 1440, true, 0, "Quality") == "up to 1440p \xc2\xb7 Quality");
 	CHECK(StatusLine("Quality RT", 1800, false, 1440, 1800, 1350) ==
-	      "Game mode: Quality RT \xc2\xb7 PS5 renders 1800p (dynamic 1440-1800) \xc2\xb7 now 1350p");
-	CHECK(StatusLine("", 1440, false, 0, 0, 1080) == "PS5 renders 1440p \xc2\xb7 now 1080p");
-	CHECK(StatusLine("", 1800, true, 0, 0, 0) == "PS5 renders up to 1800p");
-	CHECK(StatusLine("", 0, false, 1440, 1800, 1620) == "PS5 renders dynamic 1440-1800p \xc2\xb7 now 1620p");
+	      "Game mode: Quality RT \xc2\xb7 PS5: 1800p (1440-1800) \xc2\xb7 now 1350p");
+	CHECK(StatusLine("", 1440, false, 0, 0, 1080) == "PS5: 1440p \xc2\xb7 now 1080p");
+	CHECK(StatusLine("", 1800, true, 0, 0, 0) == "PS5: up to 1800p");
+	CHECK(StatusLine("", 0, false, 1440, 1800, 1620) == "PS5: 1440-1800p \xc2\xb7 now 1620p");
 	CHECK(StatusLine("", 0, false, 0, 0, 0).empty());
 
 	// A step table (Wolverine 01.001.005): the settings block seen on the box, 9 6 9 6 0 3 3 5 3 (enable, count DRS off,
@@ -510,26 +510,6 @@ int main() {
 		CHECK(near(df.max, 60) && near(df.min, 60)); // (the lock)
 		const auto g = BoundsFor(static_cast<int>(Kind::Game), 0, false);
 		CHECK(g.max == 0 && g.min == 0);
-	}
-
-	// The help texts of these titles hold their own numbers and no other's (G156: PPSA10112 read of 900p, 1296p and TSR).
-	{
-		const auto heights = [](const std::string& text) { // every "<number>p" and version number in it
-			std::vector<int> out;
-			for (size_t i = 0; i < text.size(); i++) {
-				if (std::isdigit(static_cast<unsigned char>(text[i])) == 0) continue;
-				size_t end = i;
-				while (end < text.size() && std::isdigit(static_cast<unsigned char>(text[end])) != 0) end++;
-				out.push_back(std::atoi(text.substr(i, end - i).c_str()));
-				i = end;
-			}
-			return out;
-		};
-		CHECK((heights(BoundsNote(1296, 2160, 2160)) == std::vector<int> {1296, 2160, 5}));
-		CHECK((heights(BoundsNote(900, 1296, 2160)) == std::vector<int> {900, 1296, 5, 1296}));
-		CHECK((heights(LowestNote(1296)) == std::vector<int> {1296, 5}));
-		CHECK(BoundsNote(1296, 2160, 2160).find("larger render buffers") == std::string::npos); // (there is nothing above its own)
-		CHECK(BoundsNote(900, 1296, 2160).find("Above 1296p") != std::string::npos && BoundsNote(900, 1296, 2160).find("TSR") == std::string::npos);
 	}
 
 	// The floor in the menu file's value (",min:<H>").

@@ -908,6 +908,28 @@ void ComeBack() {
 	CHECK(hands[0].buttons == VR_BUTTON_X && hands[0].primary && hands[1].buttons == 0 && !hands[1].primary);
 }
 
+// The grip that a hand rests on is not held until it is pressed, and the cross of the left hand has both of its buttons twice.
+void RestingAndCross() {
+	using namespace Libs::Vr;
+	VrControllerInput in;
+	in.squeeze = 0.35f;
+	in.felt    = VR_PART_GRIP | VR_PART_TRIGGER | VR_PART_A;
+	CHECK(HandPressed(in) == 0); // (nor is a finger that rests somewhere a press)
+	in.second = 1.0f;
+	CHECK(HandPressed(in) == HAND_SQUEEZE);
+	HandWithout(in, HAND_SQUEEZE);
+	CHECK(in.second == 0.0f && in.squeeze == 0.0f && in.felt != 0);
+	in.squeeze = 0.45f;
+	CHECK(HandPressed(in) == HAND_SQUEEZE);
+	for (const auto& [button, lower]: {std::pair {VR_BUTTON_LEFT, true}, std::pair {VR_BUTTON_DOWN, true}, std::pair {VR_BUTTON_X, true}, std::pair {VR_BUTTON_UP, false},
+	                                   std::pair {VR_BUTTON_RIGHT, false}, std::pair {VR_BUTTON_Y, false}}) {
+		VrControllerInput hands[2];
+		hands[button == VR_BUTTON_X || button == VR_BUTTON_Y ? 1 : 0].buttons = button;
+		SenseButtons(hands);
+		CHECK(hands[0].primary == lower && hands[0].secondary == !lower && !hands[1].primary && !hands[1].secondary);
+	}
+}
+
 // Menu and View: together they are Kyty's, alone the title's, a little later.
 void MenuAndView() {
 	using namespace Libs::Vr;
@@ -1043,6 +1065,7 @@ void LinkWords() {
 
 int main() {
 	ComeBack();
+	RestingAndCross();
 	MenuAndView();
 	HandShape();
 	LinkWords();

@@ -14,6 +14,7 @@ uint64_t GeneratorBytes(const GeneratorAsk& ask) {
 		case Maker::Helix: return waiting + Helix::BytesFor(ask.output, ask.guides, ask.hud_moves && ask.without_hud, ask.one_copy);
 		case Maker::Fsr3: return waiting + Fsr3::BytesFor(ask.fsr3, ask.output, ask.guides, ask.without_hud, ask.choice.dynamic);
 		case Maker::Mako:
+			if (ask.program && ask.again) return waiting + Mako::ProgramAgainBytesFor(ask.output); // (the presenter's pool frees those soon after an end)
 			return waiting + (ask.program ? Mako::ProgramBytesFor(ask.output) : Mako::RuntimeBytesFor(ask.mako, ask.output, ask.guides, ask.without_hud));
 	}
 	return 0;

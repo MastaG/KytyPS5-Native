@@ -13,6 +13,7 @@ class PauseRule {
 public:
 	using Wait = ReturnRule::Wait;
 
+	void Starts() { pressure_.Reset(); } // (how short the last run was in the end is nothing of this one's)
 	// It runs. True: it has to give its memory back now.
 	bool MustPause(const SystemMemory& now);
 	// It waits, after a pause, a refusal or another's start: what still for, None: it may take `need` MiB.

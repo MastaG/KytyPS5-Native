@@ -52,7 +52,7 @@ int32_t DeviceLocalType(const vk::PhysicalDeviceMemoryProperties& memory, uint32
 void Link::Fail(const std::string& why, bool late) {
 	Over none = Over::No;
 	if (!m_over.compare_exchange_strong(none, late && m_settings.patient ? Over::Late : Over::Failed)) return;
-	std::fprintf(stderr, "[HelixSR FG] %s: %s\n", OnlyLate() ? "given up for now" : "off", why.c_str());
+	std::fprintf(stderr, "[HelixSR FG] %s: %s\n", HowEnded() == Ended::Late ? "given up for now" : "off", why.c_str());
 }
 
 // ---- PRESENT

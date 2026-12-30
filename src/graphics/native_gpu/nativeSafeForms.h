@@ -230,7 +230,7 @@ struct PlanItem {
 	uint32_t dw        = 0; // dwords it puts into the stream (see Item)
 	uint32_t packet_dw = 0; // the packet(s) it stands for in guest memory (a segment: dw)
 	uint32_t detail    = 0; // the packet's first body dword (a wait's or IB's control, RELEASE_MEM's dword 2, CLEAR_STATE's command)
-	uint32_t ctx       = 0; // Interrupt: the context id (RELEASE_MEM dword 7); Context: kSlotEmpty for a pop with nothing pushed
+	uint32_t ctx       = 0; // Interrupt: the context id (RELEASE_MEM dword 7); Context: kSlotEmpty for a pop with nothing pushed; WaitUntilSafe: the dwords of its group, itself included
 	Item     kind      = Item::Segment;
 	uint8_t  op        = 0; // the packet's opcode (the COND_EXEC's range: the packet that made the cut)
 	bool     cond      = false; // the cut is a COND_EXEC with all of its range (the cut packet sits inside it)
@@ -555,6 +555,9 @@ struct Options {
 	// (ours) `turn` is asked behind a gate too. What is planned there is checked again as the gate opens, like all that follows a gate in its own part:
 	// BufferResult::behind_gate tells of such a part.
 	bool turn_gated = false;
+	// (ours) A part is taken only once it has something that runs, and a buffer's first only once it has a segment: its layout has no span without one, and
+	// the translator then takes the whole buffer. A REWIND that is valid runs nothing. Off: any item but a call or a chain counted, that REWIND too.
+	bool part_runs = false;
 	// (ours, sk-native-poc) Kyty NOPs our features act on become Item::Feature cuts (now: R_PSSR). Off: they stay in
 	// their segment (a plain NOP to the CP), as before.
 	bool kyty_features = false;

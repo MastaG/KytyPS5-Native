@@ -114,7 +114,7 @@ Leave out `amdgpu.bc250_cc_write_mode=3` on a kernel without the BC-250 patch, o
   [docs/BC250-CHANGES.md](docs/BC250-CHANGES.md) for the switches). Tested games also get defaults of their own
   (`title-defaults`). Every game starts with its own upscaler (TAA) and without frame generation. The in-game menu
   (PS / HOME button) chooses the upscaler (HLX FSR 4 / DLSS only for the tested games, which have a profile), frame
-  generation and the frame rate cap (60, 30 or 20 fps, or the game's own) per game, live; the choice sticks for the next
+  generation and the frame rate cap (60, 30 or 20 fps, or the game's own; on a 120 Hz screen also Unlocked: up to 120) per game, live; the choice sticks for the next
   start. A new upscaler's render resolution needs a restart of the game.
 - **Patches**: PS Patch System `.xml` files go in `~/.config/KytyPS5-Native/patches/<title id>.xml`; turn them on in
   the in-game menu.
@@ -448,7 +448,7 @@ runs takes memory from upscaling and frame generation:
 - **Native frame generation** needs about 320 MB free and pauses itself below that (`"why":"memory"` in the log),
   resuming when memory is available again.
 - **Upscaling** (HLX and FSR 3.1) gives its memory back when the system runs short, and does not start where there is too little.
-  The game goes on with its own upscaler, the menu says "too little memory. It starts by itself", and Kyty's starts
+  The game goes on with its own upscaler, the menu says "paused" and "Needs memory", and Kyty's starts
   as soon as there has been room for it for some seconds: 10 at first, longer after each time that it did not last.
 
 So for the best results play in **PS5 Minimal Mode** (or Steam Game Mode), not in a desktop with other apps open.

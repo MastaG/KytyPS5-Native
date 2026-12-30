@@ -10,19 +10,7 @@ namespace Libs::Link {
 
 using namespace Libs::Graphics;
 
-namespace {
-
-struct Push { // as in the shader
-	uint32_t flags  = 0;
-	uint32_t taps_x = 1, taps_y = 1;
-	float    step_x = 0.0f, step_y = 0.0f;
-	float    sdr_white = 0.0f;
-	uint32_t tone      = 0;
-};
-
-} // namespace
-
-PicturePass::PicturePass(GraphicContext& graphics, bool hdr): m_graphics(graphics), m_hdr(hdr) {
+PicturePass::PicturePass(GraphicContext& graphics, bool hdr, bool fine): m_graphics(graphics), m_hdr(hdr), m_fine(fine) {
 	const auto            device = graphics.device;
 	bool                  ok     = true; // (without memory for it the app goes, and the title stays)
 	vk::SamplerCreateInfo sampler {};
@@ -38,7 +26,7 @@ PicturePass::PicturePass(GraphicContext& graphics, bool hdr): m_graphics(graphic
 	set.bindingCount = 1;
 	set.pBindings    = &binding;
 	ok = ok && device.createDescriptorSetLayout(&set, nullptr, &m_set) == vk::Result::eSuccess;
-	const vk::PushConstantRange  push {vk::ShaderStageFlagBits::eFragment, 0, sizeof(Push)};
+	const vk::PushConstantRange  push {vk::ShaderStageFlagBits::eFragment, 0, sizeof(PictureValues)};
 	vk::PipelineLayoutCreateInfo layout {};
 	layout.setLayoutCount         = 1;
 	layout.pSetLayouts            = &m_set;
@@ -81,7 +69,7 @@ PicturePass::PicturePass(GraphicContext& graphics, bool hdr): m_graphics(graphic
 	vk::PipelineDynamicStateCreateInfo dynamic {};
 	dynamic.dynamicStateCount = static_cast<uint32_t>(dynamic_states.size());
 	dynamic.pDynamicStates    = dynamic_states.data();
-	const vk::Format                format = Coder::Format(hdr);
+	const vk::Format                format = Coder::Format(hdr, fine);
 	vk::PipelineRenderingCreateInfo rendering {};
 	rendering.colorAttachmentCount    = 1;
 	rendering.pColorAttachmentFormats = &format;
@@ -132,13 +120,7 @@ void PicturePass::Draw(vk::CommandBuffer command, const Source* source, vk::Imag
 		write.descriptorType  = vk::DescriptorType::eCombinedImageSampler;
 		write.pImageInfo      = &image;
 		command.pushDescriptorSetKHR(vk::PipelineBindPoint::eGraphics, m_layout, 0, 1, &write);
-		const Push push {.flags  = source->flags | (m_hdr ? 2u : 0u), // (KYTY_HDR_TO_SDR is for the TV)
-		                 .taps_x = Taps(source->size.width, shown.width),
-		                 .taps_y = Taps(source->size.height, shown.height),
-		                 .step_x = 1.0f / static_cast<float>(shown.width),
-		                 .step_y = 1.0f / static_cast<float>(shown.height),
-		                 .sdr_white = static_cast<float>(source->look.white_nits),
-		                 .tone      = static_cast<uint32_t>(source->look.tone)};
+		const PictureValues push = ValuesOf(*source, m_hdr, shown);
 		command.pushConstants(m_layout, vk::ShaderStageFlagBits::eFragment, 0, sizeof(push), &push);
 		command.bindPipeline(vk::PipelineBindPoint::eGraphics, m_pipeline);
 		const vk::Viewport viewport {0.0f, 0.0f, static_cast<float>(shown.width), static_cast<float>(shown.height), 0.0f, 1.0f};

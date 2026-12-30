@@ -56,7 +56,7 @@ public:
 	}
 
 	[[nodiscard]] bool Failed() const override { return m_link->Failed(); }
-	[[nodiscard]] bool OnlyLate() const override { return m_link->OnlyLate(); }
+	[[nodiscard]] Ended HowEnded() const override { return m_link->HowEnded(); }
 	[[nodiscard]] bool Ready() const override { return m_link->Ready(); }
 	void               Reset() override {
 		m_fresh = true;

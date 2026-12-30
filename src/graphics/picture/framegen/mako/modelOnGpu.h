@@ -20,8 +20,8 @@ namespace Picture::FrameGen::Mako {
 class ModelOnGpu {
 public:
 	// `folder`: of the model's files. `use`: what the runtime does with it, for the log line that credits the model.
-	ModelOnGpu(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, std::string folder, std::string use)
-	    : passes(graphics, scheduler), m_graphics(graphics), m_folder(std::move(folder)), m_use(std::move(use)) {}
+	ModelOnGpu(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, std::string folder, std::string use, bool both_queues)
+	    : passes(graphics, scheduler, both_queues), m_graphics(graphics), m_folder(std::move(folder)), m_use(std::move(use)), m_both_queues(both_queues) {}
 
 	void Make();  // the stage's thread, once. What fails is said in the log
 	void Leave(); // PRESENT: it is not needed any more, made or not, and the GPU is done with it
@@ -40,6 +40,7 @@ private:
 
 	Libs::Graphics::GraphicContext& m_graphics;
 	const std::string               m_folder, m_use;
+	const bool                      m_both_queues;
 	std::atomic<State>              m_state {State::Making};
 };
 

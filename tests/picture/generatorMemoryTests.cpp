@@ -37,7 +37,7 @@ PICTURE_TEST(GeneratorMemory) {
 	const FrameGen::Mako::RuntimeSettings mako;
 	CHECK(MiB(RuntimeBytesFor(mako, {3840, 2160}, kGuides, true)) == 178 && MiB(RuntimeBytesFor(mako, {3840, 2160}, kGuides, false)) == 146);
 	CHECK(MiB(RuntimeBytesFor(mako, {2560, 1440}, kGuides, true)) == 113);
-	CHECK(MiB(FrameGen::Mako::ProgramBytesFor({3840, 2160})) == 435);
+	CHECK(MiB(FrameGen::Mako::ProgramBytesFor({3840, 2160})) == 435 && MiB(FrameGen::Mako::ProgramAgainBytesFor({3840, 2160})) == 295);
 }
 
 // HelixSR's program as it was measured on the board without a game (2026-12-30): its GPU buffers with the pictures it shares, and the pages of its processes. The
@@ -69,6 +69,11 @@ PICTURE_TEST(GeneratorMemoryOfAStart) {
 	auto helix     = ask({Maker::Helix}, true);
 	helix.one_copy = true;
 	CHECK(GeneratorBytes(ask({Maker::Helix}, true)) - GeneratorBytes(helix) == 103ull << 20u);
+	for (const auto& [choice, program]: {std::pair {Choice {Maker::Mako}, true}, {Choice {Maker::Mako}, false}, {Choice {Maker::Fsr3}, false}}) {
+		auto again  = ask(choice, true, program); // after an end of the same: another figure for the program alone
+		again.again = true;
+		CHECK(GeneratorBytes(again) == (program ? frame + Mako::ProgramAgainBytesFor({3840, 2160}) : GeneratorBytes(ask(choice, true, program))));
+	}
 	auto small                = ask({Maker::Fsr3}, true); // with the player's settings, not the usual ones
 	small.fsr3.working_height = 1080;
 	CHECK(GeneratorBytes(small) == frame + Fsr3::BytesFor(small.fsr3, {3840, 2160}, kGuides, true, false) && GeneratorBytes(small) != GeneratorBytes(ask({Maker::Fsr3}, true)));

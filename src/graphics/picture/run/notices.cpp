@@ -30,6 +30,7 @@
 namespace Picture::Run {
 
 namespace {
+using Control::Because;
 using Control::FrameGenName;
 using Control::UpscalerKind;
 using Control::UpscalerName;
@@ -92,10 +93,10 @@ void Notices::SharpenWith(bool title_stands_in) {
 	if (!title_stands_in) choices_.PassSharpenOn();
 	LogJson("{\"event\":\"sharpen\",\"follows\":\"%s\"}", title_stands_in ? "the title's own upscaler (CAS)" : "Kyty's upscaler");
 }
-// Why Kyty has no way into this title. Null: it has one, or the title's own FSR 3 has yet to run and show whether the profile is its.
-const char* Notices::NoProfile() const {
-	if (!title_.Profile().usable) return title_.Profile().path.empty() ? Control::kNoProfile : Control::kProfileUnusable;
-	return title_.Running() == Title::Code::Other ? Control::kProfileOfOther : nullptr;
+// Why Kyty has no way into this title. None: it has one, or the title's own FSR 3 has yet to run and show whether the profile is its.
+Because Notices::NoProfile() const {
+	if (!title_.Profile().usable) return title_.Profile().path.empty() ? Because::NoProfile : Because::ProfileUnusable;
+	return title_.Running() == Title::Code::Other ? Because::ProfileOfOther : Because::None;
 }
 Control::WayIn Notices::WayInto() {
 	const bool deciding = emulator_.pssr_undecided();
@@ -105,8 +106,8 @@ Control::WayIn Notices::WayInto() {
 
 std::string Notices::Line() {
 	if (const auto way = WayInto(); way != Control::WayIn::There) {
-		const char* why = way == Control::WayIn::None ? NoProfile() : nullptr;
-		return why != nullptr ? Control::WithoutProfile(title_.Switches().start, choices_.Now().framegen, why).status : "";
+		const Because why = way == Control::WayIn::None ? NoProfile() : Because::None;
+		return why != Because::None ? Control::WithoutProfile(title_.Switches().start, choices_.Now().framegen, why).status : "";
 	}
 	const auto now  = choices_.Now();
 	const auto out  = choices_.LastOutput();
@@ -123,8 +124,8 @@ std::string Notices::Line() {
 bool Notices::ToldWithoutWay() {
 	const auto way = WayInto();
 	if (way == Control::WayIn::There) return false;
-	const char* why = way == Control::WayIn::None ? NoProfile() : nullptr;
-	if (why == nullptr) return true; // (nobody can say yet)
+	const Because why = way == Control::WayIn::None ? NoProfile() : Because::None;
+	if (why == Because::None) return true; // (nobody can say yet)
 	const auto missing = Control::WithoutProfile(title_.Switches().start, choices_.Now().framegen, why);
 	if (missing.upscaler) Report("upscaler", missing.upscaler);
 	if (missing.framegen) Report("framegen", missing.framegen);
@@ -133,8 +134,9 @@ bool Notices::ToldWithoutWay() {
 // Without a grant the stage says why (Guides). With one: a frame refused for its jitter has no guides either, whichever upscaler runs.
 void Notices::TellGuides() {
 	const bool        takes = guides_.Stage().Runs() && Guides::ReadsGuides(guides_.Chosen()) && !title_.Calibrating();
-	const std::string shown = Control::WhyNoGuides(emulator_.guides_missing(takes)), why = takes && frames_.JitterRefused() ? Control::kUnusable : shown;
-	Report("framegen_inputs", !why.empty() ? std::optional<Control::Shortfall>({FrameGenName(choices_.Now().framegen), "paused", why, true}) : std::nullopt);
+	const Because     shown = Control::WhyNoGuides(emulator_.guides_missing(takes)), why = takes && frames_.JitterRefused() ? Because::SceneUnusable : shown;
+	const Control::Shortfall row {.asked = FrameGenName(choices_.Now().framegen), .why = {why}, .state = Control::FallbackState::Paused};
+	Report("framegen_inputs", why != Because::None ? std::optional(row) : std::nullopt);
 	Report("framegen_hud", Control::HudWithTheScene(hud_.Miss()));
 }
 void Notices::TellBackend() { // (a helper that does not say what it serves on is not reported)
@@ -180,7 +182,7 @@ void Notices::Tick() {
 	const auto state = Control::UpscalerState(facts);
 	Report("upscaler", Control::UpscalerRow(state, changes_.Refused(), facts));
 	LogIdle(!facts.pssr && facts.idle_seconds >= Control::kLastsSeconds);
-	SharpenWith(state.running == UpscalerName(UpscalerKind::Game) && !state.starting && !state.between); // (between: the next scene's picture is Kyty's at once)
+	SharpenWith(state.runs.value == Control::UpscalerKey(UpscalerKind::Game) && !state.starting && !state.between); // (between: the next scene's picture is Kyty's at once)
 }
 
 } // namespace Picture::Run

@@ -3,7 +3,9 @@
 #include "common/logging/log.h"
 #include "graphics/presentation/headsetGamepad.h"
 #include "graphics/presentation/headsetShared.h"
+#include "libs/controller.h"
 #include "libs/padPorts.h"
+#include "libs/padProfiles.h"
 #include "transport/sleeper.h"
 
 #include <algorithm>
@@ -31,9 +33,10 @@ void Headset::Look() {
 	// Its controllers: the first pad that is described by a profile.
 	KytyLink::HostPad     pad;
 	Vr::VrControllerInput hands[2];
+	const int             up     = Controller::PadProfiles::HandAngle(Controller::HeadsetPadId());
 	uint8_t               number = m_with_controllers ? 0 : KytyLink::MAX_PADS;
 	for (; number < KytyLink::MAX_PADS; number++) {
-		if (m_pads.Look(now, number, pad) && m_hands.Step(now / 1000, pad, headset.state, hands)) {
+		if (m_pads.Look(now, number, pad) && m_hands.Step(now / 1000, pad, headset.state, hands, Vr::TheHandPoseRule(), static_cast<float>(up))) {
 			break;
 		}
 	}
@@ -42,11 +45,19 @@ void Headset::Look() {
 		m_hands.Gone();
 	} else if (pad.described != m_described) {
 		m_described = pad.described;
-		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the headset's controllers: {} ({})\n", pad.about.name.data(), ProfileName(pad)));
+		const auto& about = pad.about;
+		const auto  grips = [&about](size_t hand) {
+			using enum KytyLink::GripKind;
+			return about.hand_grips[hand] == TwoStages ? "two stages" : about.hand_grips[hand] == Value ? "a pull" : about.hand_grips[hand] == Click ? "a press" : "not said";
+		};
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the headset's controllers: {} ({}), buttons {:#x} and {:#x}, feel fingers at {:#x} and {:#x}, grips: {}, {}\n", about.name.data(), ProfileName(pad),
+		                                      about.hand_buttons[0], about.hand_buttons[1], about.hand_feels[0], about.hand_feels[1], grips(0), grips(1)));
 	}
-	auto&    g       = Vr::Shared();
-	uint32_t read    = 0;
-	uint64_t read_us = 0;
+	auto&             g       = Vr::Shared();
+	const std::string kind    = controllers ? ProfileName(pad) : std::string {};
+	bool              others  = false;
+	uint32_t          read    = 0;
+	uint64_t          read_us = 0;
 	{
 		const auto&     s = headset.state;
 		std::lock_guard lock(g.input_mutex);
@@ -69,6 +80,8 @@ void Headset::Look() {
 		m_first     = false;
 		g.input[0]  = hands[0];
 		g.input[1]  = hands[1];
+		others      = controllers && kind != g.hands_kind;
+		g.hands_kind = kind;
 		read        = g.read;
 		read_us     = g.read_us;
 		g.heard     = controllers ? pad.heard_us : 0;
@@ -76,6 +89,9 @@ void Headset::Look() {
 		Vr::SenseButtons(g.input);
 		g.input[0].at_ms = g.input[1].at_ms = g.clock.Step(g.state_ms);
 		Controller::g_headset_vibration_port.store(hands[0].connected || hands[1].connected, std::memory_order_relaxed);
+	}
+	if (others) { // (the pad may be there already, with the settings of those before)
+		Controller::HeadsetHandsChanged();
 	}
 	if (controllers && read != m_read) { // (it changes here alone what there is to read: none is missed)
 		m_read = read;

@@ -52,10 +52,10 @@ PICTURE_TEST(MissingGuidesOnlyWhileWanted) { // frame generation off or paused, 
 }
 
 PICTURE_TEST(MissingGuidesInWords) { // one sentence for each reason, that fits behind "FSR 3 is waiting: "
-	CHECK(Control::WhyNoGuides(NoGuides::None).empty());
+	CHECK(Control::WhyNoGuides(NoGuides::None) == Control::Because::None);
 	std::set<std::string> all;
 	for (size_t i = 1; i <= static_cast<size_t>(NoGuides::NoNumber); i++) {
-		const std::string why = Control::WhyNoGuides(static_cast<NoGuides>(i));
+		const std::string why = Control::WhyText({Control::WhyNoGuides(static_cast<NoGuides>(i))});
 		CHECK(!why.empty() && why.back() != '.' && why.find('_') == std::string::npos && why.size() < 80);
 		all.insert(why);
 	}

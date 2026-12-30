@@ -19,8 +19,8 @@ class Sound {
 public:
 	static constexpr int RATE = 48000;
 
-	// `heard`: whether it is played there now. While it is not, this machine plays it.
-	Sound(std::function<bool()> heard, std::function<void(std::span<const uint8_t>)> send): m_heard(std::move(heard)), m_send(std::move(send)) {
+	// `heard`: whether it is played there now. While it is not, this machine plays it, and with `beside` it does in any case.
+	Sound(std::function<bool()> heard, std::function<bool()> beside, std::function<void(std::span<const uint8_t>)> send): m_heard(std::move(heard)), m_beside(std::move(beside)), m_send(std::move(send)) {
 		Audio::Tap::Listen([this](std::span<const float> stereo, int rate) { return Take(stereo, rate); });
 	}
 	~Sound() {
@@ -44,7 +44,7 @@ private:
 			return false;
 		}
 		m_send({reinterpret_cast<const uint8_t*>(m_samples.data()), m_samples.size() * sizeof(int16_t)});
-		return true;
+		return !m_beside();
 	}
 	bool Convert(std::span<const float> stereo, int rate) {
 		if (m_other == nullptr || m_rate != rate) {
@@ -62,7 +62,7 @@ private:
 		return true;
 	}
 
-	std::function<bool()>                         m_heard;
+	std::function<bool()>                         m_heard, m_beside;
 	std::function<void(std::span<const uint8_t>)> m_send;
 	std::vector<int16_t>                          m_samples;
 	SDL_AudioStream*                              m_other = nullptr; // for a device of another rate

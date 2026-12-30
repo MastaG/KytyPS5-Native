@@ -199,7 +199,7 @@ struct World {
 		Until([&] { return errands.Empty(); });
 		CHECK(FakeVulkan::Living() == 0 && FakeVulkan::Broken().empty());
 	}
-	[[nodiscard]] int End() const { return !link->Failed() ? 0 : link->OnlyLate() ? 2 : 1; } // 0: none; 1: for good; 2: only late
+	[[nodiscard]] int End() const { return !link->Failed() ? 0 : link->HowEnded() == Picture::FrameGen::Ended::Late ? 2 : 1; } // 0: none; 1: for good; 2: only late
 };
 
 } // namespace

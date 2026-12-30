@@ -105,7 +105,7 @@ void Guides::Tell() {
 	unsigned told = 0;
 	do {
 		told            = changes_.load();
-		const auto rows = Control::FrameGenShortfalls(stage_.Now(), FrameGenName(choices_.Now().framegen), stage_.Trouble());
+		const auto rows = Control::FrameGenShortfalls(stage_.Now(), FrameGenName(choices_.Now().framegen), stage_.Told());
 		Report("framegen", rows.failed);
 		Report("framegen_pause", rows.waits);
 	} while (!changes_.compare_exchange_strong(told, 0));

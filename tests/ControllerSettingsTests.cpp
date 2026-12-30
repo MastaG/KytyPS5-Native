@@ -183,6 +183,12 @@ void VibrateHand(int hand, float strength) {
 	headset_shake[hand] = strength;
 }
 bool headset_vibrates = false;
+std::string first_press; // as which kind of controller the title got one
+void        TitleGotPresses(const char* as, uint32_t buttons) {
+	if (buttons != 0) {
+		first_press = as;
+	}
+}
 bool HeadsetVibrates() {
 	return headset_vibrates;
 }
@@ -297,7 +303,7 @@ struct Plugged {
 // The app itself, around its pads: its connection has ended when this goes.
 struct App {
 	App() = default;
-	~App() { AppPlayer(0); }
+	~App() { AppPlayer(0, 0); }
 	App(const App&)            = delete;
 	App& operator=(const App&) = delete;
 };
@@ -765,6 +771,14 @@ void TestChosenPlaceAmongAll() {
 		App app;
 		Plugged far(3, {}, 1, FarPad::Choice {2, 2});
 		Check(far.pad->refused == 1 && PadPlayer(1) == 0 && PadPlayer(2) == 1, "all: player 2 lost its place to the app");
+	}
+	{
+		App     app;
+		Plugged far(3, {}, 1, FarPad::Choice {FarPad::WATCHES, 4});
+		SetButton(3, PAD_BUTTON_CROSS, true);
+		Connect(4);
+		Check(PadPlayer(3) == -1 && PadPlayer(4) == 2 && PadPlayer(1) == 0, "all: a watcher's pad is a player");
+		Disconnect(4);
 	}
 	Disconnect(2);
 	App app;
@@ -1593,6 +1607,243 @@ void TestSenseControllersComeWithTheHeadset() {
 	Config::Load(Config::ConfigOptions {});
 }
 
+// Where fingers are on a Sense controller, and how its L1 and R1 come from the grip, for a title that reads them.
+void TestSenseFingers() {
+	using Profiles = PadProfiles::Strength;
+	constexpr int left = PAD_HANDLE_VR_LEFT, right = PAD_HANDLE_VR_LEFT + 1;
+	ProfileFolder         folder("controller_settings_fingers");
+	Config::ConfigOptions options;
+	options.vr_enabled = true;
+	Config::Load(options);
+	Controller controller;
+	Check(PadOpen(Config::GetUserId(), 3, 0, nullptr) == left && PadOpen(Config::GetUserId(), 4, 0, nullptr) == right, "the ports did not open");
+	struct Hands final: FarPad {
+		FarPadState Look() override { return {}; }
+		void        Motors(uint16_t, uint16_t) override {}
+		Facts       Now() const override { return {.headset = true}; }
+		std::string HandsKind() const override { return kind; }
+		std::string kind = "frame_controller_valve";
+	};
+	const auto far = std::make_shared<Hands>();
+	HeadsetHandsChanged(); // (none is there yet)
+	FarPads::Add(5, far);
+	Connect(5);
+	Check(PadProfiles::PadKind(5) == "headset-frame_controller_valve", "the headset's controllers have not the kind they say");
+	Vr::headset_state = Vr::HeadsetState::Worn;
+	auto& [l, r]      = Vr::headset_hands;
+	struct Got {
+		uint32_t               buttons, touch;
+		std::array<uint8_t, 4> near_by;
+		bool                   operator==(const Got&) const = default;
+	};
+	// Both ways of reading have to say the same.
+	const auto read = [&] {
+		std::array<uint8_t, 128> pair;
+		pair.fill(0xff);
+		Got got {}, one[2];
+		for (int hand = 0; hand < 2; hand++) {
+			std::array<uint8_t, 104> bytes;
+			bytes.fill(0xff);
+			Check(PadVrControllerReadState(left + hand, reinterpret_cast<PadVrControllerData*>(bytes.data())) == OK, "one controller could not be read");
+			std::memcpy(&one[hand].buttons, bytes.data(), 4);
+			std::memcpy(&one[hand].touch, bytes.data() + 12, 4);
+			std::memcpy(one[hand].near_by.data(), bytes.data() + 16, 4);
+		}
+		Check(PadVrControllerReadCombinedState(left, right, reinterpret_cast<PadVrControllerCombinedState*>(pair.data())) == OK, "the pair could not be read");
+		std::memcpy(&got.buttons, pair.data(), 4);
+		std::memcpy(&got.touch, pair.data() + 16, 4);
+		std::memcpy(got.near_by.data(), pair.data() + 20, 4);
+		Check((one[0].touch & one[1].touch) == 0 && (one[0].touch | one[1].touch) == got.touch && one[0].near_by == std::array<uint8_t, 4> {got.near_by[0], 0, got.near_by[2], 0} &&
+		          one[1].near_by == std::array<uint8_t, 4> {0, got.near_by[1], 0, got.near_by[3]},
+		      "one controller says something else than the pair");
+		return got;
+	};
+	const auto rest = [&] {
+		l = r       = {};
+		l.connected = r.connected = true;
+		l.has = r.has = Vr::VR_BUTTON_BUMPER;
+		l.stages = r.stages = true;
+		l.feels = r.feels = 0xffffu;
+		(void)read();
+	};
+	// Each part alone. On the right hand X and Y are the right thumb; the bumper, Menu and View are nothing that a Sense controller feels.
+	struct Part {
+		uint32_t part, on_left, on_right;
+	};
+	for (const Part& p: {Part {Vr::VR_PART_TRIGGER, 0x100, 0x200}, Part {Vr::VR_PART_GRIP, 0x400, 0x800}, Part {Vr::VR_PART_BUMPER, 0, 0}, Part {Vr::VR_PART_STICK, 0x2, 0x4},
+	                     Part {Vr::VR_PART_A, 0x8000, 0x4000}, Part {Vr::VR_PART_B, 0x1000, 0x2000}, Part {Vr::VR_PART_X, 0x8000, 0x4000}, Part {Vr::VR_PART_Y, 0x1000, 0x2000},
+	                     Part {Vr::VR_PART_UP, 0x1000, 0x2000}, Part {Vr::VR_PART_DOWN, 0x8000, 0x4000}, Part {Vr::VR_PART_LEFT, 0x8000, 0x4000}, Part {Vr::VR_PART_RIGHT, 0x1000, 0x2000},
+	                     Part {Vr::VR_PART_MENU, 0, 0}, Part {Vr::VR_PART_VIEW, 0, 0}, Part {Vr::VR_PART_THUMB_REST, 0x8000, 0x4000}, Part {Vr::VR_PART_TRACKPAD, 0x8000, 0x4000}}) {
+		const auto near_by = [&p](size_t hand) {
+			std::array<uint8_t, 4> bytes {};
+			bytes[hand]     = p.part == Vr::VR_PART_GRIP ? 255 : 0;
+			bytes[2 + hand] = p.part == Vr::VR_PART_TRIGGER ? 255 : 0;
+			return bytes;
+		};
+		rest();
+		l.felt = p.part;
+		Check(read() == Got {0, p.on_left, near_by(0)}, "a finger on the left controller is somewhere else, or presses");
+		l.felt = 0;
+		r.felt = p.part;
+		Check(read() == Got {0, p.on_right, near_by(1)}, "a finger on the right controller is somewhere else, or presses");
+	}
+	// What is pressed is touched, also by controllers that feel nothing.
+	rest();
+	l.feels = r.feels = 0;
+	l.primary = r.secondary = r.stick_click = true;
+	l.trigger                               = 0.04f;
+	Check(read() == Got {0x8000 | 0x2000 | 0x4, 0x8000 | 0x2000 | 0x4, {}}, "a press is no touch");
+	l.primary = r.secondary = r.stick_click = false;
+	l.trigger                               = 0.05f;
+	r.squeeze                               = 0.06f;
+	Check(read() == Got {0, 0x100 | 0x800, {0, 255, 255, 0}}, "a pull is no touch");
+	l.trigger = r.squeeze = 0.03f;
+	Check(read().touch == (0x100 | 0x800), "a pull that is not over yet ended");
+	l.trigger = r.squeeze = 0.01f;
+	Check(read().touch == 0, "a pull that is over goes on");
+	l.stick_x = 0.5f;
+	Check(read().touch == 0x2, "a stick that is pushed has no thumb on it");
+	l.feels = 0xffffu;
+	Check(read().touch == 0, "the stick's own sensor does not decide");
+	// How near a finger is, where they tell it.
+	rest();
+	l.near_grip = 10, l.near_trigger = 20, r.near_grip = 30, r.near_trigger = 40;
+	Check(read() == Got {0, 0, {10, 30, 20, 40}}, "how near a finger is went to another place");
+	r.felt = Vr::VR_PART_TRIGGER;
+	Check(read().near_by == std::array<uint8_t, 4> {10, 30, 20, 255}, "a finger that is on it is only near");
+	// The grip, light: from the half on, until 0.4. The bumper beside it.
+	rest();
+	const auto r1 = [&](float pull, float second = 0.0f) {
+		r.squeeze = pull;
+		r.second  = second;
+		return (read().buttons & 0x800) != 0;
+	};
+	Check(!r1(0.5f) && r1(0.51f) && r1(0.41f) && !r1(0.4f) && !r1(0.45f), "a light grip has other marks");
+	r.buttons = Vr::VR_BUTTON_BUMPER;
+	Check(r1(0.0f) && read().touch == 0x800, "the bumper is no R1");
+	r.has = 0;
+	Check(!r1(0.3f) && r1(0.6f), "a grip that stands in for the bumper counts by its press and not by its pull");
+	// Firm: by the second stage alone; without one it is light.
+	PadProfiles::SetStrengthPercent(5, Profiles::Grip, 1);
+	rest();
+	Check(!r1(1.0f) && r1(1.0f, 1.0f) && !r1(1.0f, 0.0f) && read().touch == 0x800, "a firm grip");
+	r.stages = false;
+	Check(r1(1.0f) && !r1(0.0f), "a firm grip without a second stage is not light");
+	// Off: the bumper alone; without one it is light.
+	PadProfiles::SetStrengthPercent(5, Profiles::Grip, 2);
+	rest();
+	Check(!r1(1.0f, 1.0f), "a grip that is off");
+	r.buttons = Vr::VR_BUTTON_BUMPER;
+	Check(r1(0.0f), "the bumper went with the grip");
+	r.buttons = r.has = 0;
+	Check(r1(1.0f) && !r1(0.0f), "off without a bumper is not light");
+	PadProfiles::SetStrengthPercent(5, Profiles::Grip, -1);
+	// Under the menu nothing is touched; after it a finger is there at once, and a grip that was held waits.
+	rest();
+	r.felt    = Vr::VR_PART_A | Vr::VR_PART_GRIP;
+	r.squeeze = 0.8f;
+	Check(read().touch == (0x4000 | 0x800) && read().buttons == 0x800, "before the menu");
+	HoldHeadsetPads(1, true);
+	Check(read() == Got {}, "a finger was felt under the menu");
+	HoldHeadsetPads(1, false);
+	Check(read() == Got {0, 0x4000 | 0x800, {0, 255, 0, 0}}, "after the menu");
+	Check(!r1(0.35f) && r1(0.6f), "a hand that rests on the grip kept it from the title after the menu");
+	// One that goes away takes its fingers with it, and leaves the other its own.
+	l.felt = Vr::VR_PART_STICK;
+	r      = {};
+	Check(read() == Got {0, 0x2, {}}, "a controller that is gone is still touched");
+	rest();
+	r.felt       = 0xffffu;
+	g_vr_fingers = false;
+	Check(read() == Got {}, "KYTY_VR_FINGERS=0 tells fingers");
+	g_vr_fingers = true;
+	Vr::first_press.clear();
+	r.primary = true;
+	(void)read();
+	Check(Vr::first_press == "Sense controllers", "the first press was not noted");
+	// The player takes others in his hands: the same pad, with the settings of their kind.
+	rest();
+	PadProfiles::SetStrengthPercent(5, Profiles::Grip, 2);
+	Check(!r1(1.0f), "off for the first kind");
+	far->kind = "touch_controller";
+	HeadsetHandsChanged();
+	Check(HeadsetPadId() == 5 && PadProfiles::PadKind(5) == "headset-touch_controller" && r1(1.0f), "other controllers have the settings of those before");
+	far->kind = "frame_controller_valve";
+	HeadsetHandsChanged();
+	(void)r1(0.0f);
+	Check(!r1(1.0f), "the first ones have lost theirs");
+	Disconnect(5);
+	FarPads::Remove(5);
+	Check(PadClose(left) == OK && PadClose(right) == OK, "the ports did not close");
+	l = r             = {};
+	Vr::headset_state = Vr::HeadsetState::Absent;
+	Config::Load(Config::ConfigOptions {});
+}
+
+// Each kind of a headset's controllers has settings of its own, which begin with those of all of them; and a game's defaults.
+void TestHeadsetProfiles() {
+	namespace Profiles = PadProfiles;
+	using S            = Profiles::Strength;
+	ProfileFolder folder("controller_settings_kinds");
+	const auto    read = [&](const char* name) {
+		std::ifstream in(folder.dir + "/" + name);
+		return std::string(std::istreambuf_iterator<char>(in), {});
+	};
+	setenv("KYTY_MENU_SETTINGS", "/nonexistent/menu/PPSA07631", 1);
+	std::ofstream(folder.dir + "/headset") << "vibration=30\nmap.South=Circle\nPPSA07631.hand_angle=-30\n";
+	Profiles::ResetForTests();
+	Profiles::NoteHeadset(7, "touch_controller");
+	Profiles::NoteHeadset(8, "frame_controller_valve");
+	Profiles::NoteHeadset(9, "../steam"); // (what another machine says does not become a path)
+	Profiles::NoteHeadset(10);
+	Check(Profiles::PadKind(7) == "headset-touch_controller" && Profiles::PadKind(9) == "headset" && Profiles::PadKind(10) == "headset" && Profiles::IsHeadset("headset") &&
+	          !Profiles::IsHeadset("headsets") && Profiles::KindLabel("headset-frame_controller_valve") == "Steam Frame controllers",
+	      "the kinds");
+	Check(Profiles::KindLabel("headset") == "VR controllers" && Profiles::KindLabel("headset-touch_controller_plus") == "Touch Plus controllers" &&
+	          Profiles::KindLabel("headset-touch_controller_quest_2") == "VR controllers (touch controller quest 2)",
+	      "the kinds' names");
+	Check(Profiles::StrengthPercent(7, S::Vibration) == 30 && Profiles::Target(8, "South") == "Circle" && Profiles::HandAngle(7) == -30, "a kind does not begin with the lines of all");
+	Profiles::SetStrengthPercent(7, S::Vibration, 60);
+	Profiles::SetStrengthPercentIn(7, S::HandAngle, true, 35);
+	Profiles::SetStrengthPercentIn(7, S::HandAngle, false, 99);
+	Check(Profiles::HandAngle(7) == 5 && Profiles::HandAngle(8) == -30 && Profiles::StrengthPercent(8, S::Vibration) == 30 && read("headset").starts_with("vibration=30\n"), "a kind changed another one");
+	Check(read("headset-touch_controller").find("\nPPSA07631.hand_angle=5\n") != std::string::npos && read("headset-touch_controller").find("\nhand_angle=30\n") != std::string::npos,
+	      "the angle is not written in degrees, or not kept in its bounds");
+	Profiles::ResetForTests();
+	Profiles::NoteHeadset(7, "touch_controller");
+	Check(Profiles::HandAngle(7) == 5 && Profiles::StrengthPercent(7, S::Vibration) == 60, "a kind's own file was not read again");
+	// The game's defaults: under this game's line, over the line for every game. The kind's own block, else the one for all of them.
+	setenv("KYTY_TITLE_DEFAULTS_DIR", folder.dir.c_str(), 1);
+	std::ofstream(folder.dir + "/PPSA07631.json") << R"({"controllers": {"headset": {"grip": 1, "hand_angle": -5, "trigger_start": 20, "South": "Cross"}, "dualsense": {"vibration": 10, "South": "Cross"},
+		"headset-frame_controller_valve": {"grip": 2, "hand_angle": "7"}}})";
+	std::ofstream(folder.dir + "/headset-touch_controller") << "grip=0\n";
+	std::ofstream(folder.dir + "/headset-frame_controller_valve") << "PPSA07631.grip=0\n";
+	Profiles::ResetForTests();
+	Profiles::NoteHeadset(7, "touch_controller");
+	Profiles::NoteHeadset(8, "frame_controller_valve");
+	Check(Profiles::StrengthPercent(7, S::Grip) == 1 && Profiles::ShippedStrength(7, S::Grip) == 1 && Profiles::HandAngle(7) == -5 && Profiles::StrengthPercent(7, S::TriggerStart) == -1 &&
+	          Profiles::ShippedTarget(7, "South") == "Cross",
+	      "the game's defaults for all kinds");
+	Check(Profiles::StrengthPercent(8, S::Grip) == 0 && Profiles::ShippedStrength(8, S::Grip) == 2 && Profiles::HandAngle(8) == 0 && Profiles::ShippedTarget(8, "South").empty(),
+	      "the game's defaults for one kind, or the player's line under them");
+	unsetenv("KYTY_TITLE_DEFAULTS_DIR");
+	// (a pad's strengths are the player's: the game's defaults have no say in them)
+	Check(Profiles::ShippedStrength(7, S::TriggerStart) == -1, "the game's defaults set another strength");
+	setenv("KYTY_TITLE_DEFAULTS_DIR", folder.dir.c_str(), 1);
+	std::ofstream(folder.dir + "/dualsense") << "vibration=70\n";
+	Profiles::NotePad(12, 0x054c, 0x0ce6, SDL_GAMEPAD_TYPE_PS5);
+	Check(Profiles::StrengthPercent(12, S::Vibration) == 70 && Profiles::ShippedStrength(12, S::Vibration) == -1 && Profiles::ShippedTarget(12, "South") == "Cross",
+	      "a DualSense has not the strength its player set");
+	unsetenv("KYTY_TITLE_DEFAULTS_DIR");
+	// The same again is nothing new; another kind is, for whoever keeps a pad's mapping.
+	const auto revision = Profiles::Revision();
+	Profiles::NoteHeadset(8, "frame_controller_valve");
+	Profiles::NoteHeadset(11, "touch_controller");
+	Check(Profiles::Revision() == revision, "a pad that is as it was changed something");
+	Profiles::NoteHeadset(8, "touch_controller");
+	Check(Profiles::Revision() != revision && Profiles::ShippedTarget(8, "South") == "Cross", "a pad of another kind keeps its mapping");
+}
+
 // Both Sense controllers read at once, and shaken one by one, as PPSA01556 does.
 void TestSenseControllersCombined() {
 	constexpr int left = PAD_HANDLE_VR_LEFT, right = PAD_HANDLE_VR_LEFT + 1;
@@ -1648,7 +1899,8 @@ void TestSenseControllersCombined() {
 			Check(bytes[4] == 0 && bytes[5] == 128 && bytes[8] == 128 && bytes[9] == 0 && bytes[12] == 255 && bytes[13] == 0, "the sticks and triggers of the pair");
 			Check(at(72, 0.0f) == 0.5f && at(88, 0.0f) == 0.25f && at(84, 0.0f) == 1.0f, "the directions of the pair");
 			Check(bytes[112] == 1 && bytes[113] == 1 && bytes[114] != 0 && bytes[115] != 0 && at(120, uint64_t {}) == now * 1000, "the pair is not connected");
-			Check(at(16, uint64_t {}) == 0 && at(104, uint64_t {}) == 0 && at(116, uint32_t {}) == 0, "bytes that say nothing are not 0");
+			Check(at(16, uint32_t {}) == (0x1000 | 0x100 | 0x2 | 0x4000 | 0x800 | 0x4) && at(20, uint32_t {}) == 0x00ffff00, "what is pressed has no finger on it");
+			Check(at(104, uint64_t {}) == 0 && at(116, uint32_t {}) == 0, "bytes that say nothing are not 0");
 			r.connected = false;
 			Check(PadVrControllerReadCombinedState(left, right, state) == OK && bytes[112] == 1, "one controller alone");
 			r.connected = true;
@@ -3008,7 +3260,7 @@ static void WhileTheAppsPadIsAway() {
 	Check(IsOne(1), "the machine's pad did not get its place back from the app's last pad");
 	{ // The connection is given up before the window's thread hears that its pads were pulled out: they are nobody's at once.
 		Plugged first(3, {}, 1, Choice {1, 44}), second(4, {}, 2, Choice {1, 44});
-		AppPlayer(0);
+		AppPlayer(0, 0);
 		Check(IsOne(1) && PadPlayer(3) == -1 && PadPlayer(4) == -1 && !PlayerOneIsApps(), "the pads of an app that has gone keep the place");
 		SetButton(3, PAD_BUTTON_CROSS, true); // (what SDL had in its queue still)
 		Check(IsOne(1) && PadPlayer(3) == -1, "a pad of an app that has gone took the place");
@@ -3019,7 +3271,7 @@ static void WhileTheAppsPadIsAway() {
 		{
 			Plugged hands(5, {.headset = true}, -1, Choice {1, 45});
 		}
-		AppPlayer(2);
+		AppPlayer(2, 46);
 		Check(IsOne(1), "the machine's pad did not get its place back when the app chose player 2 without a pad");
 		Plugged hands(5, {.headset = true}, -1, Choice {2, 46});
 		Check(IsOne(1) && PadPlayer(5) == 1, "the headset's controllers are not player 2");
@@ -3041,7 +3293,7 @@ static void WhileTheAppsPadIsAway() {
 	}
 	{ // Both in a moment: the second one's pads come behind the end of the first one's.
 		auto first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 49});
-		AppPlayer(0);
+		AppPlayer(0, 0);
 		first.reset();
 		App     app;
 		Plugged second(4, {}, 1, Choice {1, 50});
@@ -3052,9 +3304,9 @@ static void WhileTheAppsPadIsAway() {
 		App app;
 		{
 			auto first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 51});
-			AppPlayer(0);
+			AppPlayer(0, 0);
 			auto second = pad_first ? std::make_unique<Plugged>(4, FarPad::Facts {}, 1, Choice {1, 52}) : nullptr;
-			AppPlayer(1);
+			AppPlayer(1, 52);
 			first.reset();
 			Check(IsOne(pad_first ? 4 : 1), "the end of the first app's pads changed something for the second one");
 			if (pad_first) {
@@ -3062,21 +3314,322 @@ static void WhileTheAppsPadIsAway() {
 				Check(!IsOne(1) && PlayerOneIsApps(), "the second app lost the place with the first one's end");
 			}
 		}
-		AppPlayer(0);
+		AppPlayer(0, 0);
 		Check(IsOne(1) && !PlayerOneIsApps(), "the machine's pad did not get its place back from the second app");
 		{ // And one that is player 2, without a pad.
 			auto first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 53});
 			if (pad_first) {
-				AppPlayer(0);
-				AppPlayer(2);
+				AppPlayer(0, 0);
+				AppPlayer(2, 54);
 				first.reset();
 			} else {
 				first.reset();
-				AppPlayer(0);
-				AppPlayer(2);
+				AppPlayer(0, 0);
+				AppPlayer(2, 54);
 			}
 			Check(IsOne(1) && !PlayerOneIsApps(), "an app's end was lost with the next one's choice");
 		}
+	}
+}
+
+// A pad of the app that is player 1 because that was chosen on it itself: whoever had the place gets it back when the app goes, all the same.
+static void AnAppsPadThatJoins() {
+	using Choice = FarPad::Choice;
+	::Controller controller;
+	Press(1);
+	Check(PadAssign(1, 0), "pad 1 could not be put on player 1");
+	{
+		App     app;
+		Plugged first(3, {}, 1, Choice {2, 51});
+		Check(PadPlayer(3) == 1 && PadJoin(3, 0) && IsOne(3) && PadPlayer(1) == 1, "the app's pad did not change places with player 1");
+		Check(PadJoin(3, 1) && IsOne(1) && PadPlayer(3) == 1, "the two did not change back");
+	}
+	Check(IsOne(1), "player 1 changed when the app went");
+	PlayerLeave(1);
+	{
+		App     app;
+		Plugged first(3, {}, 1, Choice {1, 52});
+		Check(PadJoin(1, 0) && IsOne(1) && PadJoin(3, 0) && IsOne(3) && PadPlayer(1) == -1, "the app's pad could not take the place back");
+	}
+	Check(IsOne(1) && IsPinned(1), "whoever gave way to a pad that joined did not get his place back when the app went");
+}
+
+// "Watch" at the app: its pads are there and are nobody's, whatever is pressed on them.
+static void WhoeverOnlyWatches() {
+	using Choice             = FarPad::Choice;
+	constexpr int WATCHES    = FarPad::WATCHES;
+	const auto    everything = [](int id) {
+        Press(id);
+        for (const auto axis: {Axis::LeftX, Axis::RightY, Axis::TriggerRight}) {
+            SetAxis(id, axis, axis == Axis::TriggerRight ? 0 : 128);
+            SetAxis(id, axis, 255);
+        }
+        SetButton(id, PAD_BUTTON_CIRCLE, true); // and stays so
+        SetTouchPad(id, 0, true, 0.5f, 0.5f, false);
+	};
+	{ // The machine's pad plays on, and nothing of the watcher's gets to the title.
+		::Controller controller;
+		Press(1);
+		SetButton(1, PAD_BUTTON_CROSS, true);
+		{
+			App app;
+			Plugged first(3, {}, 1, Choice {WATCHES, 61}), second(4, {}, 2, Choice {WATCHES, 61});
+			for (const int id: {3, 4}) {
+				everything(id);
+				Check(IsOne(1) && PadPlayer(id) == -1 && PadWatches(id) && Joined(false), "a watcher's pad has a player, or took a place");
+				Check(Held().buttons == PAD_BUTTON_CROSS && Held().left_stick_x == 128 && Held().touch_data.touch_num == 0 && first.pad->refused == 0, "a watcher's press or stick reached the title");
+			}
+			Check(!PadWatches(1), "the machine's pad watches");
+		}
+		Check(IsOne(1) && Held().buttons == PAD_BUTTON_CROSS, "player 1 noticed that the watcher went");
+	}
+	{ // Not even a place that nobody has, nor that of a pad that was never used, which a first press takes otherwise.
+		::Controller controller;
+		App     app;
+		Plugged first(3, {}, 1, Choice {WATCHES, 62});
+		everything(3);
+		Check(IsOne(1) && PadPlayer(3) == -1, "a watcher took the place of a pad that was never used");
+		Disconnect(1);
+		everything(3);
+		Check(PadPlayer(3) == -1 && GetActiveControllerId() == HOST_INPUT_CONTROLLER_ID, "a watcher took a place that nobody has");
+		Connect(2);
+		Check(IsOne(2), "a pad that is switched on at the machine did not get the free place beside a watcher");
+	}
+	{ // He joins on his pad, and is a player then as any other; the app stays, and he watches again by choosing that.
+		::Controller controller;
+		Press(1);
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {WATCHES, 63}), second(4, {}, 2, Choice {WATCHES, 63});
+			SetAxis(3, Axis::LeftX, 0);
+			Check(PadJoin(3, 1) && IsOne(1) && PadPlayer(3) == 1 && Joined(true) && !PadWatches(3), "a watcher could not join as player 2");
+			everything(4); // his other pad still watches
+			Check(PadWatches(4) && PadPlayer(4) == -1, "all pads of the app play when one of them has joined");
+			PlayerLeave(1);
+			everything(3);
+			Check(IsOne(1) && PadPlayer(3) == -1 && Joined(false) && PadWatches(3), "a watcher who had joined and left does not watch again");
+			Check(PadJoin(3, 1) && !PadWatches(3), "he could not join a second time");
+			const auto watch = [&](uint32_t number) {
+				first.pad->choice = second.pad->choice = {WATCHES, number};
+				AppPlayer(WATCHES, number);
+				PadChosen();
+				Check(IsOne(1) && PadPlayer(3) == -1 && PadPlayer(4) == -1 && Joined(false) && PadWatches(3), "a player who only watches from now on kept a place");
+				everything(3);
+				Check(IsOne(1), "he took it back with a press");
+			Check(PadWatches(4), "one of his pads does not watch");
+			};
+			watch(64);
+			SetAxis(3, Axis::LeftX, 0);
+			Check(PadJoin(3, 0) && IsOne(3) && PadPlayer(1) == -1 && Held().left_stick_x == 0, "a watcher could not join as player 1, or not with what he holds");
+			Disconnect(3); // a battery is empty: his place waits for this one, and is not his other pad's, which watches
+			Disconnect(4);
+			Connect(4);
+			everything(4);
+			Check(PadPlayer(4) == -1 && PadWatches(4) && PlayerOneIsApps(), "a pad that watches took the place of the one that had joined");
+			Connect(3);
+			Check(IsOne(3) && !PadWatches(3), "the pad that had joined did not get its place back");
+			Disconnect(4); // (they came in this order)
+			Connect(4);
+			watch(71);
+			first.pad->choice = second.pad->choice = {1, 72};
+			PadChosen();
+			Check(IsOne(3) && !PadWatches(3) && !PadWatches(4), "a watcher who chose Play is not player 1");
+		}
+		Check(IsOne(1), "the machine's pad did not get its place back when the app went");
+	}
+	{ // Both of the app's pads play, one of them beside player 1's: from now on neither does.
+		::Controller controller;
+		Press(1);
+		App     app;
+		Plugged first(3, {}, 1, Choice {1, 66}), second(4, {}, 2, Choice {1, 66});
+		Check(PadJoin(4, 2) && IsOne(3) && Joined(false, true), "two pads of the app do not play");
+		first.pad->choice = second.pad->choice = {WATCHES, 67};
+		PadChosen();
+		Check(IsOne(1) && PadPlayer(3) == -1 && PadPlayer(4) == -1 && Joined(false), "one of the watcher's pads still plays");
+	}
+	{ // A lost connection: he goes on watching, or playing if he had joined.
+		::Controller controller;
+		Press(1);
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {WATCHES, 68});
+		}
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {WATCHES, 68});
+			everything(3);
+			Check(IsOne(1) && PadPlayer(3) == -1, "a watcher who is back plays");
+			Check(PadJoin(3, 0) && IsOne(3), "a watcher who is back could not join");
+		}
+		Check(IsOne(1), "the machine's pad did not get its place back from a watcher who had joined");
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {WATCHES, 68}), second(4, {}, 2, Choice {WATCHES, 68});
+			Check(IsOne(3) && PadPlayer(4) == -1, "a watcher who had joined does not play when he is back");
+		}
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {WATCHES, 69});
+			Check(IsOne(1) && PadPlayer(3) == -1, "who chose to watch has the place that he had before");
+		}
+	}
+	for (const bool off: {false, true}) { // His second pad was player 2. It is not again when he is back and only watches, nor when it is switched on after he has chosen that.
+		::Controller controller;
+		Press(1);
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {1, 73}), second(4, {}, 2, Choice {1, 73});
+			Check(PadJoin(4, 1) && IsOne(3) && Joined(true), "the app's second pad is not player 2");
+		}
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {off ? 1 : WATCHES, off ? 73u : 74u});
+			if (off) {
+				Check(IsOne(3) && Joined(true), "player 2's place does not wait for his pad");
+				first.pad->choice = {WATCHES, 74};
+				PadChosen();
+			}
+			Check(IsOne(1) && Joined(false), "the place of a pad that is away stays taken, though its player only watches");
+			Plugged second(4, {}, 2, Choice {WATCHES, 74});
+			everything(4);
+			Check(IsOne(1) && PadPlayer(4) == -1 && PadWatches(4) && Joined(false), "a watcher's second pad is player 2 again");
+		}
+	}
+	{ // Player 2's place has somebody else by now: he keeps it.
+		::Controller controller;
+		Press(1);
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {1, 75}), second(4, {}, 2, Choice {1, 75});
+			Check(PadJoin(4, 1), "the app's second pad is not player 2");
+		}
+		Connect(2);
+		Check(PadJoin(2, 1), "a pad of the machine could not become player 2");
+		App     app;
+		Plugged first(3, {}, 1, Choice {WATCHES, 76}), second(4, {}, 2, Choice {WATCHES, 76});
+		Check(IsOne(1) && PadPlayer(2) == 1 && Joined(true) && PadPlayer(4) == -1, "who watches took player 2 from somebody at the machine");
+		Disconnect(2);
+	}
+	for (const bool back: {false, true}) { // He was player 2, and watches from now on with all his pads switched off, beside the app or while its connection was lost: he is that no more, at once.
+		::Controller controller;
+		Press(1);
+		auto app    = std::make_unique<App>();
+		auto first  = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {2, 77});
+		auto second = std::make_unique<Plugged>(4, FarPad::Facts {}, 2, Choice {2, 77});
+		Check(PadPlayer(3) == 1 && PadJoin(4, 2) && Joined(true, true), "the app's pads are not players 2 and 3");
+		first.reset();
+		second.reset();
+		if (back) {
+			app = nullptr;
+			app = std::make_unique<App>();
+			AppPlayer(2, 77);
+		}
+		Check(Joined(true, true), "the places do not wait for the pads");
+		AppPlayer(WATCHES, 78);
+		PadChosen();
+		Check(IsOne(1) && Joined(false, false), "who watches keeps the places of his pads that are off");
+		first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {WATCHES, 78});
+		everything(3);
+		Check(PadPlayer(3) == -1 && PadWatches(3) && Joined(false), "the pad of a watcher is a player when it is back");
+		// He joins, his connection is lost, and he is back without a pad: the same choice takes nothing from him.
+		Check(PadJoin(3, 1), "a watcher could not join");
+		app = nullptr;
+		app = std::make_unique<App>();
+		first.reset();
+		AppPlayer(WATCHES, 78);
+		PadChosen();
+		Check(Joined(true), "a lost connection took his place from who had joined");
+		first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {WATCHES, 78});
+		Check(PadPlayer(3) == 1, "he does not have it back");
+	}
+	for (const bool same: {true, false}) { // Player 2 chooses Play with his pad off: he is not both. When it is another app that comes, the place still waits.
+		::Controller controller;
+		Press(1);
+		auto app = std::make_unique<App>();
+		AppPlayer(2, 81);
+		{
+			Plugged first(3, {}, 1, Choice {2, 81});
+			Check(PadPlayer(3) == 1, "the app is not player 2");
+		}
+		if (!same) {
+			app = nullptr;
+			app = std::make_unique<App>();
+		}
+		AppPlayer(1, 82);
+		PadChosen();
+		Check(IsOne(1) && Joined(!same), same ? "who chose Play with his pad off is player 2 as well" : "another app took player 2's place from whoever is away");
+		Plugged first(3, {}, 1, Choice {1, 82});
+		Check(IsOne(3) && Joined(!same), "who chose Play with his pad off is not player 1 alone with it");
+	}
+	{ // Player 1 with his pad off: whoever gave way has the place.
+		::Controller controller;
+		Press(1);
+		App app;
+		{
+			Plugged first(3, {}, 1, Choice {1, 79});
+			Check(IsOne(3), "the app is not player 1");
+		}
+		AppPlayer(WATCHES, 80);
+		Check(IsOne(1) && !PlayerOneIsApps(), "the machine's pad did not get its place back from a watcher whose pad is off");
+	}
+	{ // His controllers in the headset, on a screen there: the same.
+		::Controller controller;
+		Press(1);
+		const uint64_t revision = PadRouterRevision();
+		App            app;
+		Plugged        hands(5, {.headset = true}, -1, Choice {WATCHES, 70});
+		const uint64_t came = PadRouterRevision();
+		everything(5);
+		Check(IsOne(1) && PadPlayer(5) == -1 && came != revision && PadRouterRevision() == came && !HeadsetPadsUsedLast(), "the watcher's hands took a turn, or changed the names of the buttons");
+		Press(1);
+		Check(IsOne(1), "player 1 is out of turn");
+	}
+}
+
+// What the app is told of itself: the player that it is now, whatever has made it so.
+static void WhichPlayerTheAppIs() {
+	using Choice          = FarPad::Choice;
+	constexpr int WATCHES = FarPad::WATCHES;
+	::Controller  controller;
+	Press(1);
+	{ // Before its first pad it is what was chosen; then what that pad is.
+		App app;
+		Check(AppPlays(1, 90) == 1 && AppPlays(2, 90) == 2 && AppPlays(WATCHES, 90) == 0, "an app without a pad is not what was chosen");
+		auto first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 90});
+		Check(AppPlays(1, 90) == 1, "the app is not player 1");
+		first.reset();
+		Check(AppPlays(1, 90) == 1, "the app is not player 1 while its pad is off");
+		first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 90});
+		Check(PadJoin(1, 0) && AppPlays(1, 90) == 0, "the app is still player 1 when somebody at the machine has taken the place");
+		Check(PadJoin(3, 1) && AppPlays(1, 90) == 2, "the app is not player 2 when its pad has joined as that");
+		first.reset();
+		Check(AppPlays(1, 90) == 2, "the app is not player 2 while its pad is off");
+		PlayerLeave(1);
+		Check(AppPlays(1, 90) == 0, "the app is still player 2 when that one was made to leave");
+	}
+	{ // One that watches: a pad joins, changes places, is made to leave.
+		App     app;
+		Plugged first(3, {}, 1, Choice {WATCHES, 91}), second(4, {}, 2, Choice {WATCHES, 91});
+		Check(AppPlays(WATCHES, 91) == 0, "a watcher is a player");
+		Check(PadJoin(4, 1) && AppPlays(WATCHES, 91) == 2, "a watcher whose second pad has joined is not player 2");
+		Check(PadJoin(4, 0) && AppPlays(WATCHES, 91) == 1, "a watcher whose pad has taken player 1's place is not that");
+		Check(PadAssign(1, 0) && AppPlays(WATCHES, 91) == 2, "he has not changed places with player 1");
+		Check(PadJoin(3, 2) && PadJoin(4, 1) && AppPlays(WATCHES, 91) == 2, "with two players he is not the first of them");
+		PlayerLeave(1);
+		Check(AppPlays(WATCHES, 91) == 3, "with the first one gone he is not the other");
+		PlayerLeave(2);
+		Check(AppPlays(WATCHES, 91) == 0, "he is still a player");
+	}
+	{ // Its connection is lost and there again, and its pads are not yet: it gets back what it had, and that is what it is.
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {1, 92});
+			Check(IsOne(3), "the app is not player 1");
+		}
+		App app;
+		Check(IsOne(1) && AppPlays(1, 92) == 1, "an app that is back is not what it will be with its first pad");
+		Plugged first(3, {}, 1, Choice {1, 92});
+		Check(IsOne(3) && AppPlays(1, 92) == 1, "an app that is back is not what it was");
 	}
 }
 
@@ -3302,6 +3855,9 @@ int main() {
 	TheAppsPadsAndALostConnection();
 	BetweenTheAppsPads();
 	WhileTheAppsPadIsAway();
+	AnAppsPadThatJoins();
+	WhoeverOnlyWatches();
+	WhichPlayerTheAppIs();
 	HeadsetTakesTurns();
 	AHeadsetAndTheChoice();
 	Config::Shutdown();
@@ -3340,6 +3896,8 @@ int main() {
 	TestVrControllerInformation();
 	TestSenseControllersComeWithTheHeadset();
 	TestSenseControllersCombined();
+	TestSenseFingers();
+	TestHeadsetProfiles();
 	TestViewIsOptions();
 	TestOptionsHeldAsksForReset();
 	TestOptionsReadByTwoThreads();

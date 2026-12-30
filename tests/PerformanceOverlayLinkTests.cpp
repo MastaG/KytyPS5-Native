@@ -206,6 +206,7 @@ Figures Endless() {
 
 int main(int argc, char** argv) {
 	setvbuf(stdout, nullptr, _IOLBF, 0);
+	setenv("KYTY_OVERLAY_NEW", "0", 1); // the former overlay; the new one has overlay_live_tests
 	const std::string folder = argc > 1 ? argv[1] : "";
 	static Common::Subsystems subsystems;
 	Common::InitializeThreads();

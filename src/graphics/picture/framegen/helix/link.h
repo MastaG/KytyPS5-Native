@@ -15,6 +15,7 @@
 #include "graphics/picture/framegen/mako/copyPass.h"
 #include "graphics/picture/framegen/mako/sharedImage.h"
 #include "graphics/picture/framegen/mako/vulkanFunctions.h"
+#include "graphics/picture/framegen/unusableFrames.h"
 
 #include <array>
 #include <atomic>
@@ -44,7 +45,7 @@ public:
 
 	[[nodiscard]] bool Ready() const { return m_ready.load(std::memory_order_acquire) && !Failed(); }
 	[[nodiscard]] bool Failed() const { return m_over.load() != Over::No; }
-	[[nodiscard]] bool OnlyLate() const { return m_over.load() == Over::Late; } // it has Failed for no more than that: another program may be started after a while
+	[[nodiscard]] Ended HowEnded() const { return m_over.load() == Over::Late ? Ended::Late : Ended::ForGood; } // it has Failed: what that says about another program
 	void               Fail(const std::string& why, bool late = false); // any thread; the first one is told and counts
 
 	// ---- PRESENT. `last_tick`: its last submission that uses the images

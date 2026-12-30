@@ -41,7 +41,7 @@ Picture::FrameGen::GuideSource    Guides(); // of the world's game
 struct MakoWorld {
 	explicit MakoWorld(Mako::RuntimeSettings settings = {}, bool title_hudless = false, long fail_at = 0);
 	struct OwnProgram {
-		bool patient = false; // KYTY_MAKO_FG_PATIENCE
+		bool patient = false; // as with KYTY_MAKO_FG_PATIENCE=0
 	};
 	explicit MakoWorld(OwnProgram, long fail_at = 0); // MAKO FG's own program in place of Kyty's runtime
 	~MakoWorld(); // the generator goes, and its program; every guide set has to be back
@@ -53,7 +53,7 @@ struct MakoWorld {
 	bool         has_way    = false;                 // the title has such pictures (as the runtime was made for)
 	bool         hud_moves  = false;                 // the player's switch: HUD elements go with the scene
 
-	std::vector<std::string> unusable; // what it told of frames that it can make nothing from
+	std::vector<Picture::FrameGen::Unfit> unusable; // what it told of frames that it can make nothing from
 
 	bool Fixed();                     // one real frame at 2x. True: a generated one to show
 	bool Dynamic(float phase = 0.5f); // one at the dynamic cadence, with one picture between it and the one before
@@ -78,7 +78,7 @@ struct MakoWorld {
 private:
 	void           Begin(long fail_at);
 	bool           Flip();
-	Mako::FrameRef Frame();
+	Mako::FrameRef Frame(bool generated = false);
 	void           Submit(const Libs::Graphics::SubmitInfo& submit);
 
 	Libs::Graphics::GraphicContext   m_graphics;
