@@ -5,6 +5,7 @@
 #include <cstring>
 #include <ctime>
 #include <fcntl.h>
+#include <functional>
 #include <sha_256.h> // ZArchive's
 #include <string_view>
 #include <sys/file.h>
@@ -498,8 +499,12 @@ Loaded Store::Load() const {
 			out.library = CheckedLibrary {std::move(copy.bytes), build};
 			const Json  state = ReadState(folder);
 			const Json* entry = EntryOf(state, build.checksum);
-			const Json* passed = entry != nullptr ? JGet(entry, "dispatch_checked") : nullptr;
-			out.dispatch_rule = passed != nullptr && passed->is_number_unsigned() ? passed->get<uint32_t>() : 0; // (a yes from before the rule had a number is `true`)
+			const auto  rule  = [&](const char* key) {
+				const Json* passed = entry != nullptr ? JGet(entry, key) : nullptr;
+				return passed != nullptr && passed->is_number_unsigned() ? passed->get<uint32_t>() : 0; // (a yes from before the rule had a number is `true`)
+			};
+			out.dispatch_rule = rule("dispatch_checked");
+			out.resize_rule   = rule("resize_checked");
 			return out;
 		}
 		out.state = Is::Unusable;
@@ -508,11 +513,18 @@ Loaded Store::Load() const {
 	return out;
 }
 
-std::string Store::KeepContextSizes(const std::string& checksum, const ContextSizes& asked) const {
-	const auto build = std::ranges::find(builds_, checksum, &KnownBuild::checksum);
-	if (build == builds_.end()) return "no build that Kyty knows has that checksum";
+namespace {
+// "looked" in a copy's entry: which Kyty has looked, by which rules, how often it has begun, and whether it got to an answer.
+Json LookedBy(const std::string& kyty, uint32_t tries, bool done) {
+	return {{"kyty", kyty}, {"rules", {kDispatchRule, kResizeRule}}, {"tries", tries}, {"done", done}};
+}
+
+// `change` gets the entry of the copy of that checksum, which has to be there and whole; false: nothing is written. Empty: done.
+std::string ChangeEntry(const fs::path& in, const std::vector<KnownBuild>& builds, const std::string& checksum, const std::function<bool(Json&)>& change) {
+	const auto build = std::ranges::find(builds, checksum, &KnownBuild::checksum);
+	if (build == builds.end()) return "no build that Kyty knows has that checksum";
 	Folder folder;
-	if (auto error = folder.Open(folder_, false); !error.empty()) return error;
+	if (auto error = folder.Open(in, false); !error.empty()) return error;
 	if (folder.Missing()) return "there is no stored copy";
 	if (auto error = folder.Lock(); !error.empty()) return error;
 	if (CopyRead copy = ReadCopy(folder, *build); !copy.reason.empty()) return copy.reason;
@@ -520,12 +532,55 @@ std::string Store::KeepContextSizes(const std::string& checksum, const ContextSi
 	Json        state = ReadState(folder);
 	const Json* entry = EntryOf(state, checksum);
 	Json        with  = entry != nullptr ? *entry : Json {{"checksum", build->checksum}, {"build", build->build_text}};
-	Json        list  = Json::array();
-	for (const auto& s: asked.sizes) list.push_back({{"width", s.output.w}, {"height", s.output.h}, {"bytes", s.bytes}});
-	with["dispatch_checked"] = asked.dispatch_rule;
-	with["context"] = {{"color_space", asked.color_space}, {"profile", asked.profile}, {"kyty", asked.kyty}, {"sizes", std::move(list)}};
+	if (!change(with)) return {};
 	PutEntry(&state, checksum, std::move(with), folder.Copies());
 	return WriteState(folder, &state);
+}
+} // namespace
+
+std::string Store::KeepContextSizes(const std::string& checksum, const ContextSizes& asked) const {
+	return ChangeEntry(folder_, builds_, checksum, [&](Json& with) {
+		Json list = Json::array();
+		for (const auto& s: asked.sizes) list.push_back({{"width", s.output.w}, {"height", s.output.h}, {"bytes", s.bytes}});
+		with["dispatch_checked"] = asked.dispatch_rule;
+		with["resize_checked"]   = asked.resize_rule;
+		with["looked"]           = LookedBy(asked.kyty, 0, true);
+		with["context"] = {{"color_space", asked.color_space}, {"profile", asked.profile}, {"kyty", asked.kyty}, {"sizes", std::move(list)}};
+		return true;
+	});
+}
+
+std::string Store::KeepResizeRule(const std::string& checksum, const std::string& kyty, uint32_t rule) const {
+	return ChangeEntry(folder_, builds_, checksum, [&](Json& with) {
+		with["resize_checked"] = rule;
+		with["looked"]         = LookedBy(kyty, 0, true);
+		return true;
+	});
+}
+
+Store::Look Store::BeginLook(const std::string& kyty, std::string* error) const {
+	const Loaded copy = Load();
+	if (!copy.library) {
+		*error = copy.reason;
+		return copy.state == Loaded::State::NoCopy ? Look::No : Look::Unknown;
+	}
+	if (copy.dispatch_rule == kDispatchRule && copy.resize_rule == kResizeRule) return Look::No;
+	bool wanted = false;
+	*error      = ChangeEntry(folder_, builds_, copy.library->build.checksum, [&](Json& with) {
+		const Json* looked = JGet(&with, "looked");
+		const Json  now    = LookedBy(kyty, 0, false);
+		uint64_t    tries  = 0;
+		if (looked != nullptr && looked->is_object() && JStr(JGet(looked, "kyty")) == kyty && JGet(looked, "rules") != nullptr && *JGet(looked, "rules") == now["rules"]) {
+			const Json* const done = JGet(looked, "done");
+			if (done != nullptr && done->is_boolean() && done->get<bool>()) return false;
+			(void)JU64(JGet(looked, "tries"), &tries);
+			if (tries >= kMostTries) return false;
+		}
+		wanted         = true;
+		with["looked"] = LookedBy(kyty, static_cast<uint32_t>(tries) + 1, false);
+		return true;
+	});
+	return !error->empty() ? Look::Unknown : wanted ? Look::Yes : Look::No;
 }
 
 std::optional<RunMark> Store::LastMark() const {

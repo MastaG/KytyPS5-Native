@@ -78,7 +78,14 @@ struct Loaded {
 	std::optional<CheckedLibrary> library; // when Ready
 	std::string                   reason;  // Unusable: why. Ready: not empty when a better copy was passed over
 	uint32_t                      dispatch_rule = 0; // Ready: what ContextSizes::dispatch_rule was the last time
+	uint32_t                      resize_rule   = 0; // the same of ContextSizes::resize_rule
 };
+
+// The rule by which LookAtDispatch (dispatchLook.h) says yes; the store keeps the number with the yes, and the host takes no other. Raise it when the rule changes.
+// 1: a bare `true`, without what the GPU writes, at one size and in one color space.
+inline constexpr uint32_t kDispatchRule = 2;
+// The same for contexts whose network makes less than the output: a number of its own, so that a copy without this yes still runs the other ways.
+inline constexpr uint32_t kResizeRule = 1;
 
 struct ContextSize {
 	Size     output;
@@ -91,6 +98,7 @@ struct ContextSizes {
 	std::vector<ContextSize> sizes;
 	uint32_t                 dispatch_rule = 0; // a dispatch does what the host takes for granted, by the rule of this number (kDispatchRule, dispatchLook.h); 0: it does not. It is
 	                                            // the library's: another Kyty with the same rule need not ask again
+	uint32_t                 resize_rule = 0;   // the same for contexts whose pictures the library resizes itself (kResizeRule)
 };
 
 // Which game had QSSR running, and since when. It is written before the library's code runs and taken away when QSSR has stopped or the game has ended in
@@ -114,6 +122,14 @@ public:
 
 	// Writes them to the copy of that checksum, which has to be there and whole. Empty: done; else what went wrong.
 	[[nodiscard]] std::string KeepContextSizes(const std::string& checksum, const ContextSizes& asked) const;
+	// Of these answers the one about its own resizing alone; the others stay as they are.
+	[[nodiscard]] std::string KeepResizeRule(const std::string& checksum, const std::string& kyty, uint32_t rule) const;
+
+	// Whether Kyty has to look at the best copy by itself (lookByItself.h): a yes is missing, and this build of Kyty (`kyty`) has not looked by the rules of today. Each
+	// Yes counts as a try, and there are kMostTries: a look that ends the program that makes it is not made at each start of a game.
+	enum class Look { No, Yes, Unknown };
+	static constexpr uint32_t kMostTries = 3;
+	[[nodiscard]] Look BeginLook(const std::string& kyty, std::string* error) const; // Unknown: `error` says why
 
 	// The mark of a run. Mark returns only when it is on the disk; empty: done, else what went wrong. Like the rest it is one for the folder: two games at a
 	// time with QSSR are not told apart.

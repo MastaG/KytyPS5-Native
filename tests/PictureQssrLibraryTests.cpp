@@ -451,6 +451,15 @@ PICTURE_TEST(QssrContextSizes) {
 	CHECK(kept("\"width\": 2560") && kept("\"height\": 2160") && kept("\"bytes\": 5000000000"));
 	CHECK(kept("\"color_space\": 1") && kept("\"kyty\": \"abc123\"") && kept("game start"));
 	CHECK(!store.KeepContextSizes(std::string(64, 'a'), asked).empty());
+	const auto rules = [&](uint32_t dispatch, uint32_t resize) { // two answers, each for itself
+		auto both          = asked;
+		both.dispatch_rule = dispatch, both.resize_rule = resize;
+		CHECK(store.KeepContextSizes(build.checksum, both).empty());
+		return store.Load().dispatch_rule == dispatch && store.Load().resize_rule == resize;
+	};
+	CHECK(rules(2, 1) && rules(2, 0) && rules(0, 0));
+	CHECK(rules(2, 0) && store.KeepResizeRule(build.checksum, "abc123", 1).empty() && store.Load().dispatch_rule == 2 && store.Load().resize_rule == 1);
+	CHECK(kept("\"bytes\": 5000000000"));
 	WriteFile(place.Copy(build), {1}); // a copy that is made good again keeps them: they are the build's
 	CHECK(!store.KeepContextSizes(build.checksum, asked).empty());
 	CHECK(store.TakeFrom(game, How::GameStart).step == Step::Stored && kept("\"bytes\": 5000000000"));
@@ -458,6 +467,29 @@ PICTURE_TEST(QssrContextSizes) {
 	fs::remove(place.Folder() / "state.json");
 	fs::remove_all(game);
 	CHECK(store.KeepContextSizes(build.checksum, asked).empty() && kept("\"bytes\": 5000000000") && kept(build.checksum.c_str()));
+}
+// Whether Kyty has to look by itself: once for each Kyty, and no more than so many tries without an answer.
+PICTURE_TEST(QssrLookOfItsOwn) {
+	using Look = Store::Look;
+	const Place place;
+	const Bytes library = Library();
+	const auto  build   = BuildOf(library);
+	const Store store(place.Folder(), {build});
+	std::string error;
+	const auto  look = [&](const char* kyty) { return store.BeginLook(kyty, &error); };
+	CHECK(look("a") == Look::No && error.empty() && !fs::exists(place.Folder())); // no copy
+	CHECK(store.TakeFrom(Game(place, "game", library), How::GameStart).step == Step::Stored);
+	for (uint32_t i = 0; i < Store::kMostTries; i++) CHECK(look("a") == Look::Yes);
+	CHECK(look("a") == Look::No && look("b") == Look::Yes);
+	ContextSizes no {1, 0, "b", {}};
+	CHECK(store.KeepContextSizes(build.checksum, no).empty() && look("b") == Look::No && look("a") == Look::Yes);
+	no.dispatch_rule = kDispatchRule;
+	CHECK(store.KeepContextSizes(build.checksum, no).empty() && look("b") == Look::No && look("a") == Look::Yes); // one yes of two
+	CHECK(store.KeepResizeRule(build.checksum, "a", kResizeRule).empty() && look("a") == Look::No && look("b") == Look::No && look("c") == Look::No);
+	WriteText(place.Folder() / "state.json", R"({"copies":[{"checksum":")" + build.checksum + R"(","looked":{"kyty":"a","rules":[2],"done":true}}]})"); // by other rules
+	CHECK(look("a") == Look::Yes);
+	WriteFile(place.Copy(build), {1});
+	CHECK(look("a") == Look::Unknown && !error.empty());
 }
 PICTURE_TEST(QssrMarkOfARun) {
 	const Place    place;

@@ -442,9 +442,9 @@ std::pair<int, std::string> Said(const Run& run) { // the answer, and what was w
 	return {answer, text};
 }
 // What the look says of the fake dispatch as it should be: the same at each size and in each color space.
-std::string LookedAt() {
+std::string LookedAt(std::initializer_list<const char*> sizes = {"1920x1080", "2560x1440", "3200x1800", "3840x2160"}) {
 	std::string all;
-	for (const char* size: {"1920x1080", "2560x1440", "3200x1800", "3840x2160"}) {
+	for (const char* size: sizes) {
 		for (const char* space: {"0", "1"}) {
 			for (const char* line: {
 			         "picture 1, a new history: taken, 12288 words; bytes of the context that changed: 3 in 1 places, from byte 1088770 to 1088775",
@@ -497,6 +497,7 @@ TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	                             "context for 3840x2160: 8294400 bytes (7.9 MiB), alignment 65536, one block\n"
 	                             "weights: read in place: no, the library copies them (32 of 32 pieces are in a context as well)\n" +
 	                             LookedAt() +
+	                             "its own resizing: it lacks the functions for that\n"
 	                             "end: done\nanswers in state.json: kept\n";
 	for (int turn = 0; turn < 20; turn++) EXPECT_EQ(check(), std::pair(0, expected)); // (it leaves nothing behind that a next start minds)
 	std::ifstream     state(place.root / "qssr" / "state.json");
@@ -520,7 +521,7 @@ TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	EXPECT_NE(names.second.find(" on, and byte 1088768 of the object's\n1920x1080, color space 0: the numbers of a picture are in its commands alone: no\n"), std::string::npos) << names.second;
 	EXPECT_EQ(names.first, 1);
 	EXPECT_EQ(takes.first, 1);
-	EXPECT_NE(takes.second.find("3840x2160, color space 1: picture 1, a new history: failed: an image does not suit it (0x8a8a000b)\nend: done\n"), std::string::npos) << takes.second;
+	EXPECT_NE(takes.second.find("3840x2160, color space 1: picture 1, a new history: failed: an image does not suit it (0x8a8a000b)\nits own resizing: not looked at\nend: done\n"), std::string::npos) << takes.second;
 
 	// One that takes back a label in the context, which only the GPU sets: a picture that is recorded ahead would wait without an end.
 	TheFake().now     = Fake::ResetsLabel;
@@ -566,6 +567,102 @@ TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	const auto damaged = check();
 	EXPECT_EQ(damaged.first, 1);
 	EXPECT_EQ(damaged.second, "library: failed: the stored copy of 1.2.3.4 build 5: the file is too short\n");
+}
+
+// A library that has the longer calls is looked at in them too, and that yes or no is one of its own: a no leaves the resizing to Kyty, and QSSR runs.
+TEST(QssrCheck, LooksAtItsOwnResizing) {
+	const Place place;
+	MadeUp      m    = Usual();
+	m.constants      = Weights();
+	const Bytes file = m.ResizesItself().File();
+	KnownBuild  build = Recognise(file, {}).build;
+	build.build_text = "1.2.3.4 build 5", build.weights_at = MadeUp::kReadOnly, build.weights_bytes = 0x1000;
+	const Store store(place.root / "qssr", {build});
+	std::ofstream(place.root / "game" / kLibraryName, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
+	ASSERT_EQ(store.TakeFrom(place.root / "game", How::GameStart).step, Taken::Step::Stored);
+	const auto check = [&] { return Said([&](std::FILE* out) { return Check(store, Functions(), &Libs::Graphics::NativeGpu::WalkCall, "abc123", out); }); };
+	TheFake()        = {};
+
+	const auto good = check();
+	EXPECT_EQ(good.first, 0);
+	const std::string expected = LookedAt() + "context for 3840x2160 from 1920x1080: 2335744 bytes (2.2 MiB)\n"
+	                                          "context for 3840x2160 from 2560x1440: 3948544 bytes (3.8 MiB)\n"
+	                                          "context for 3840x2160 from 3200x1800: 6022144 bytes (5.7 MiB)\n" +
+	                             LookedAt({"3840x2160 from 1920x1080", "3840x2160 from 2560x1440", "3840x2160 from 3200x1800"}) + "its own resizing: yes\nend: done\n";
+	EXPECT_NE(good.second.find(expected), std::string::npos) << good.second;
+	EXPECT_EQ(store.Load().dispatch_rule, kDispatchRule);
+	EXPECT_EQ(store.Load().resize_rule, kResizeRule);
+
+	const auto no = [&](const char* says) {
+		const auto is = check();
+		EXPECT_EQ(is.first, 1);
+		EXPECT_NE(is.second.find(says), std::string::npos) << is.second;
+		EXPECT_NE(is.second.find("its own resizing: no\n"), std::string::npos) << is.second;
+		EXPECT_EQ(store.Load().dispatch_rule, kDispatchRule) << "the rest is as it was";
+		EXPECT_EQ(store.Load().resize_rule, 0u);
+		TheFake() = {};
+	};
+	TheFake().now = Fake::KeepsNumbers, TheFake().only_in = FakeResizing({2560, 1440}); // with one of the networks alone
+	no("3840x2160 from 2560x1440, color space 0: the numbers of a picture are in its commands alone: no\n");
+	TheFake().refuses_size = true;
+	no("context for 3840x2160 from 1920x1080: failed: a value is out of its range (0x8a8a000d)\n");
+	TheFake().refuses_create = true;
+	no("3840x2160 from 1920x1080, color space 0: dispatch: failed: it made no context: it has too little room (0x8a8a0008)\n");
+
+	// Kyty's own look at a copy with the first yes: at the resizing alone, and that yes stays whatever comes of it.
+	const auto missing = [&] { return Said([&](std::FILE* out) { return Check(store, Functions(), &Libs::Graphics::NativeGpu::WalkCall, "abc123", out, true); }); };
+	auto       rest    = missing();
+	EXPECT_EQ(rest.first, 0);
+	EXPECT_EQ(rest.second.find("\n1920x1080, color space 0: "), std::string::npos) << rest.second;
+	EXPECT_NE(rest.second.find("its own resizing: yes\nend: done\nanswers in state.json: kept\n"), std::string::npos) << rest.second;
+	EXPECT_EQ(store.Load().dispatch_rule, kDispatchRule);
+	EXPECT_EQ(store.Load().resize_rule, kResizeRule);
+	TheFake().now = Fake::Refuses;
+	EXPECT_EQ(missing().first, 1);
+	EXPECT_EQ(store.Load().dispatch_rule, kDispatchRule);
+	EXPECT_EQ(store.Load().resize_rule, 0u);
+	TheFake() = {};
+
+	TheFake().now = Fake::Refuses; // nothing works: these are not even called
+	EXPECT_EQ(check().first, 1);
+	EXPECT_EQ(TheFake().sizes + TheFake().creates, 0);
+	EXPECT_EQ(store.Load().dispatch_rule + store.Load().resize_rule, 0u);
+	TheFake() = {};
+	rest = missing(); // without the first yes everything is looked at
+	EXPECT_EQ(rest.first, 0);
+	EXPECT_NE(rest.second.find(expected), std::string::npos) << rest.second;
+	EXPECT_EQ(store.Load().dispatch_rule, kDispatchRule);
+}
+
+// The longer calls get checked numbers only, and a library without them is not asked.
+TEST(QssrModule, AsksForANetworkOfItsOwnSize) {
+	TheFake()         = {};
+	const auto loaded = Module::Load(Checked(Usual().ResizesItself()), Functions());
+	ASSERT_NE(loaded.module, nullptr) << loaded.error;
+	EXPECT_TRUE(loaded.module->ResizesItself());
+	const auto ask = [&](Picture::Size network, Picture::Size output = {3840, 2160}) { return loaded.module->AskContextNeed(output, 1, 0, network); };
+	for (const Picture::Size bad: {Picture::Size {2564, 1440}, {2560, 1441}, {3848, 2160}, {2560, 0}, {0, 8}}) {
+		EXPECT_EQ(ask(bad).error, "it cannot make a picture of this size") << bad.w << "x" << bad.h;
+	}
+	EXPECT_NE(ask({1920, 1080}, {1920, 1084}).error, "");
+	EXPECT_EQ(TheFake().sizes, 0);
+	EXPECT_EQ(ask({2560, 1440}).bytes, FakeResizing({2560, 1440}));
+	EXPECT_EQ(TheFake().asked.width, 3840);
+	EXPECT_EQ(TheFake().asked.height, 2160);
+	EXPECT_EQ(TheFake().asked.color_space, 1u);
+	EXPECT_EQ(TheFake().more.network_width, 2560);
+	EXPECT_EQ(TheFake().more.network_height, 1440);
+	EXPECT_EQ(TheFake().more.filter, -1);
+	EXPECT_NE(loaded.module->MakeContext({3840, 2160}, 0, 0, 0, 0, {2564, 1440}).error, "");
+	EXPECT_EQ(TheFake().creates, 0);
+}
+TEST(QssrModule, OneWithoutTheLongerCallsDoesWithout) {
+	TheFake()         = {};
+	const auto loaded = Module::Load(Checked(Usual()), Functions());
+	ASSERT_NE(loaded.module, nullptr) << loaded.error;
+	EXPECT_FALSE(loaded.module->ResizesItself());
+	EXPECT_EQ(loaded.module->AskContextNeed({3840, 2160}, 0, 0, {2560, 1440}).error, "it lacks the functions for that");
+	EXPECT_EQ(loaded.module->AskContextNeed({3840, 2160}, 0, 0).error, "");
 }
 
 // Its messages say what is wrong, but they are the library's text: no line of the log has them.

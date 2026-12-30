@@ -1,0 +1,25 @@
+// Kyty's own look at a stored copy of the QSSR library, once, so that nobody has to call `kyty_emulator --qssr-check`.
+//
+// At the start of a game, behind the one that takes its library, on a thread that nothing waits for. The look itself is made by another process, this program once
+// more, at the lowest priority: Sony's code then runs for the first time where a crash of it, or its few hundred MiB, are not the game's. It ends with the game. Until
+// its answer is in the store the host does without (host.h). It is made when a yes is missing, and again by another build of Kyty or another rule (Store::BeginLook).
+#pragma once
+#include <functional>
+#include <string>
+
+#include "graphics/picture/upscale/qssr/library.h"
+
+namespace Picture::Upscale::Qssr {
+
+// The word behind --qssr-check with which that process is started (Check's `missing`).
+inline constexpr const char* kMissingOnly = "missing";
+
+// One line of the log when a look was made, or could not be. `run` makes it and waits; not empty: why there was none. `kyty`: this build. `available_mib`: of memory, now.
+void LookByItself(const Store& store, const std::string& kyty, long available_mib, const std::function<std::string()>& run);
+// `run` for a game: `program`, which is Kyty's own, as another process, two minutes at most.
+std::string LookInAnotherProcess(const std::string& program);
+// That process, about itself, before it does anything: the last to get the processor and the first to go when memory runs out, under a name of its own (tools take a
+// process with the program's name for a game).
+void BecomeTheLook();
+
+} // namespace Picture::Upscale::Qssr

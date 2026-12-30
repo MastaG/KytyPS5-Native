@@ -29,7 +29,7 @@ void ShaderCreated(uint64_t code);
 // buffer cursor where its DISPATCH_DIRECT goes. The four jobs of a game's own FSR 3 are read here.
 void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet);
 // With KYTY_QSSR=1, once: a game that brings a build of the QSSR library that Kyty knows leaves a copy with Kyty (upscale/qssr/library.h). `game`: its folder or the
-// root of its archive. Returns at once.
+// root of its archive. Then Kyty's look at the best copy, where that is still to be made (upscale/qssr/lookByItself.h). Returns at once.
 void TakeQssr(const std::filesystem::path& game);
 // For Emulator::qssr: QSSR beside the running title, from the copy that Kyty has (upscale/qssr/host.h). It loads nothing yet. `title`: its id, for the mark of the run.
 Upscale::InFrame* MakeQssr(std::string title);
@@ -41,6 +41,7 @@ void EndsWithTheGpuIdle();
 
 // kyty_emulator --qssr-check, without a game running (upscale/qssr/check.h). It writes to stdout; the answer is the program's.
 // `functions`: Kyty's (Libs::InitAll). `walk`: the translator's look at commands (native_gpu/libraryCall.h).
-int CheckQssr(const Loader::SymbolDatabase& functions, Gpu::CallWalk walk);
+// `missing`: only what the copy has no yes for.
+int CheckQssr(const Loader::SymbolDatabase& functions, Gpu::CallWalk walk, bool missing);
 
 } // namespace Picture::Run

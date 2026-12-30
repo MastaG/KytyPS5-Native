@@ -12,6 +12,7 @@ namespace Picture::Upscale::Qssr {
 namespace {
 
 constexpr Size     kOutputs[]  = {{1920, 1080}, {2560, 1440}, {3200, 1800}, {3840, 2160}}; // those of "Upscale to"
+constexpr Size     kFull       = {3840, 2160}, kNetworks[] = {{1920, 1080}, {2560, 1440}, {3200, 1800}}; // where the library resizes itself
 constexpr uint32_t kColorSpace = 0, kProfile = 0;
 
 int Failed(std::FILE* out, const char* what, const std::string& why) {
@@ -33,6 +34,17 @@ bool AskSizes(const Module& module, std::FILE* out, std::vector<ContextSize>* si
 		sizes->push_back({output, need.bytes});
 	}
 	return sizes->size() == std::size(kOutputs);
+}
+
+// Its own resizing: the memory, each size with its line, and the look. False: the host does without it.
+bool LookAtItsResizing(const Module& module, Gpu::CallWalk walk, std::FILE* out) {
+	for (const Size network: kNetworks) {
+		const ContextNeed need = module.AskContextNeed(kFull, kColorSpace, kProfile, network);
+		const std::string what = "context for 3840x2160 from " + std::to_string(network.w) + "x" + std::to_string(network.h);
+		if (!need.error.empty()) return Failed(out, what.c_str(), need.error) == 0;
+		std::fprintf(out, "%s: %llu bytes (%.1f MiB)\n", what.c_str(), static_cast<unsigned long long>(need.bytes), static_cast<double>(need.bytes) / static_cast<double>(kMiB));
+	}
+	return LookAtResizing(module, kFull, kNetworks, walk, out);
 }
 
 bool SayWeights(const Module& module, std::FILE* out) {
@@ -57,7 +69,7 @@ const char* Name(Taken::Step step) {
 	return "failed";
 }
 
-int Check(const Store& store, const Loader::SymbolDatabase& functions, Gpu::CallWalk walk, const char* kyty, std::FILE* out) {
+int Check(const Store& store, const Loader::SymbolDatabase& functions, Gpu::CallWalk walk, const char* kyty, std::FILE* out, bool missing) {
 	const Loaded copy = store.Load();
 	if (copy.state == Loaded::State::NoCopy) {
 		std::fprintf(out, "skipped: no copy\n");
@@ -74,16 +86,31 @@ int Check(const Store& store, const Loader::SymbolDatabase& functions, Gpu::Call
 	for (const std::string& code: loaded.unanswered) std::fprintf(out, " %s", code.c_str());
 	std::fprintf(out, "\n");
 
+	const auto kept = [&](const std::string& error) { // whether the answers are in state.json
+		loaded.module.reset();
+		std::fprintf(out, "end: done\n");
+		if (!error.empty()) return Failed(out, "answers in state.json", error) == 0;
+		std::fprintf(out, "answers in state.json: kept\n");
+		return true;
+	};
+	const auto resizing = [&](bool may) { // its line, and whether nothing is wrong
+		const bool can = may && loaded.module->ResizesItself(), yes = can && LookAtItsResizing(*loaded.module, walk, out);
+		std::fprintf(out, "its own resizing: %s\n", yes ? "yes" : can ? "no" : may ? "it lacks the functions for that" : "not looked at");
+		return std::pair {yes ? kResizeRule : 0u, yes == can};
+	};
+	if (missing && copy.dispatch_rule == kDispatchRule) {
+		const auto [rule, well] = resizing(true);
+		return kept(store.KeepResizeRule(build.checksum, kyty, rule)) && well ? 0 : 1;
+	}
+
 	ContextSizes answers {kColorSpace, kProfile, kyty, {}};
 	const bool   asked = AskSizes(*loaded.module, out, &answers.sizes), looked = SayWeights(*loaded.module, out);
 	const bool as_it_should = LookAtDispatch(*loaded.module, kOutputs, walk, out);
 	answers.dispatch_rule   = as_it_should ? kDispatchRule : 0;
-	loaded.module.reset();
-	std::fprintf(out, "end: done\n");
+	const auto [rule, well] = resizing(as_it_should); // (what the plain calls get wrong these would too)
+	answers.resize_rule     = rule;
 	// (a no is kept too: an earlier yes would let it run)
-	if (const std::string error = store.KeepContextSizes(build.checksum, answers); !error.empty()) return Failed(out, "answers in state.json", error);
-	std::fprintf(out, "answers in state.json: kept\n");
-	return asked && looked && as_it_should ? 0 : 1;
+	return kept(store.KeepContextSizes(build.checksum, answers)) && asked && looked && as_it_should && well ? 0 : 1;
 }
 
 } // namespace Picture::Upscale::Qssr

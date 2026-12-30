@@ -82,9 +82,14 @@ std::string OutputTrouble(Size output) {
 	return fits ? "" : "it cannot make a picture of this size";
 }
 
-std::string Trouble(const Inputs& in, Size output) {
+std::string NetworkTrouble(Size network, Size output) {
+	if (std::string wrong = OutputTrouble(output); !wrong.empty()) return wrong;
+	return OutputTrouble(network.w <= output.w && network.h <= output.h ? network : Size {});
+}
+
+std::string Trouble(const Inputs& in, Size output, Size network) {
 	const Size r = in.render;
-	if (r.w == 0 || r.h == 0 || r.w > output.w || r.h > output.h) return "the picture is larger than the output, or empty";
+	if (r.w == 0 || r.h == 0 || r.w > network.w || r.h > network.h) return "the picture is larger than the output, or empty";
 	if (r.w * kMostScale < output.w || r.h * kMostScale < output.h) return "the picture is smaller than a fifth of the output";
 	if (std::string wrong = NumberTrouble(in); !wrong.empty()) return wrong;
 	return ImageTrouble(in, output);

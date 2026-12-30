@@ -536,7 +536,10 @@ static int Main(int argc, char* argv[]) {
 	}
 	InitializeThreads();
 	if (argc == 2 && std::string_view(argv[1]) == "--qssr-check") {
-		return CheckQssr();
+		return CheckQssr(false);
+	}
+	if (argc == 3 && std::string_view(argv[1]) == "--qssr-check" && std::string_view(argv[2]) == "missing") { // (Kyty calls this one by itself)
+		return CheckQssr(true);
 	}
 
 	RunOptions options;

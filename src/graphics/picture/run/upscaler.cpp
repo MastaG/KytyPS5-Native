@@ -314,10 +314,18 @@ bool Upscaler::SetUpInFrame(const CapturedFrame& s) {
 		const bool there = MakeRoom(s);
 		return game_ends_ ? "the game ends" : there ? "" : "there is too little memory for it";
 	};
-	if (!session_.StartInFrame({.output = s.n.output, .color_space = s.pssr_color_space, .although = title_.Switches().qssr.again}, room)) return false;
+	const int  full = static_cast<int>(s.n.output.h), lines = Control::TargetLines(choices_.Now(), full); // ("Upscale to")
+	const auto& qssr = title_.Switches().qssr;
+	if (!session_.StartInFrame({.output         = s.n.output,
+	                            .color_space    = s.pssr_color_space,
+	                            .although       = qssr.again,
+	                            .makes          = lines < full ? Upscale::AtLines(s.n.output, static_cast<uint32_t>(lines)) : Size {},
+	                            .format         = Gpu::FormatOf(s.res[kOutput].t),
+	                            .resizes_itself = qssr.resize == Control::QssrResize::Own},
+	                           room)) {
+		return false;
+	}
 	BeginHistory();
-	const int full = static_cast<int>(s.n.output.h), asked = Control::TargetLines(choices_.Now(), full);
-	if (asked != full) LogJson("{\"event\":\"in_frame_output\",\"asked\":%d,\"makes\":%d,\"why\":\"it writes the game's own output, and has no smaller one yet\"}", asked, full);
 	return true;
 }
 void Upscaler::GameEnds() {

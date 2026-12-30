@@ -62,6 +62,11 @@ struct ImageLayout {
 
 ImageLayout Plan(const LayoutFacts& facts, const Fit& fit);
 
+// A height of the output at the output's own shape.
+constexpr Size AtLines(Size output, uint32_t lines) {
+	return {output.h != 0 ? static_cast<uint32_t>(static_cast<uint64_t>(output.w) * lines / output.h) : lines * 16u / 9u, lines};
+}
+
 // Counts the frames a layout was too small for, and says when to start again with a larger one. A layout only grows; after the second growth
 // the next one is the largest there is, so that a game that keeps moving cannot restart the upscaler without end.
 class FitPolicy {

@@ -270,7 +270,7 @@ static void Execute(const std::filesystem::path& game_patch) {
 	std::quick_exit(status);
 }
 
-int CheckQssr() {
+int CheckQssr(bool missing) {
 	Common::Subsystems subsystems;
 	subsystems.Initialize<Config::Lifecycle>();
 	Config::ConfigOptions silent; // (the answer is on stdout: no log of calls between its lines)
@@ -283,7 +283,7 @@ int CheckQssr() {
 	Libs::Graphics::ShaderInit(); // (a part of the start of Graphics: the library makes its shaders known when it starts)
 	Loader::SymbolDatabase functions;
 	Libs::InitAll(&functions);
-	return NativeUpscaler::CheckQssr(functions, &Libs::Graphics::NativeGpu::WalkCall);
+	return NativeUpscaler::CheckQssr(functions, &Libs::Graphics::NativeGpu::WalkCall, missing);
 }
 
 void Run(const RunOptions& options) {

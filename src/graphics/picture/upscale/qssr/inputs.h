@@ -20,8 +20,11 @@ inline constexpr uint32_t kMostScale          = 5; // of each side
 
 // Whether there can be a context for this output; empty: yes.
 std::string OutputTrouble(Size output);
-// Why a context for `output` cannot take this picture; empty: it can.
-std::string Trouble(const Inputs& in, Size output);
+// The same for one whose network makes `network`, and a filter of the library's the output from it.
+std::string NetworkTrouble(Size network, Size output);
+// Why a context for `output`, with such a network, cannot take this picture; empty: it can.
+std::string Trouble(const Inputs& in, Size output, Size network);
+inline std::string Trouble(const Inputs& in, Size output) { return Trouble(in, output, output); }
 
 // What the library reads. It points into `in`, which has to stay until the call is over.
 Libs::LibPsml::Mfsr2::DispatchParameters ParametersOf(const Inputs& in, bool reset);

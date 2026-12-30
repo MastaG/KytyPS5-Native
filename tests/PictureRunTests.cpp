@@ -1492,6 +1492,8 @@ struct MadeUpInFrame final: Upscale::InFrame {
 		std::lock_guard lock(mutex);
 		runs = true, pictures = 0;
 		reach = {.writes = {{0x7000000000, 0x1000}}, .library = {{0x7100000000, 0x1000}}};
+		leaves = {.size = ask.makes == Size {} ? ask.output : ask.makes};
+		if (leaves.size != ask.output && !ask.resizes_itself) leaves.in_image = true, leaves.image = Gpu::TiledTexture(0x7200000000, leaves.size, ask.format);
 		return {};
 	}
 	Upscale::Recorded Record(const Upscale::InFramePicture& picture, uint64_t frame, bool reset) override {
@@ -1522,6 +1524,7 @@ struct MadeUpInFrame final: Upscale::InFrame {
 		return true;
 	}
 	const Upscale::Reach& MayTouch() const override { return reach; }
+	const Upscale::Makes& Leaves() const override { return leaves; }
 	size_t                Owed() {
         std::lock_guard lock(mutex);
         return owed.size();
@@ -1535,6 +1538,7 @@ struct MadeUpInFrame final: Upscale::InFrame {
 	std::map<uint64_t, Commands> owed;
 	std::vector<uint64_t>        ran_, never;
 	Upscale::Reach               reach;
+	Upscale::Makes               leaves;
 	Upscale::InFramePicture      last;
 	Ask                          asked;
 	std::string                  refuses;
@@ -1632,6 +1636,42 @@ PICTURE_TEST(RunInFrameTakesThePackets) {
 	CHECK(g.Take().call == nullptr && g.Reason() == "own");
 	g.game.Passes(last);
 	CHECK(Soon([&] { return g.Session().Off(); }) && g.upscaler.stops == 1 && g.run.upscaler.MadeLines() == 0);
+}
+
+// "Upscale to" below the output: it is asked for that size, and what it leaves in an image of Kyty's is stretched behind the call. One that writes the game's output
+// itself needs nothing behind it. A new choice in play starts it again.
+PICTURE_TEST(RunInFrameMakesASmallerPicture) {
+	for (const bool itself: {false, true}) {
+		InFrameGame g({{"KYTY_UPSCALE_OUTPUT", "1440"}, {"KYTY_QSSR_RESIZE", itself ? "own" : "kyty"}});
+		CHECK(g.Runs());
+		const auto& asked = g.upscaler.asked;
+		CHECK(asked.output == Size(3840, 2160) && asked.makes == Size(2560, 1440) && asked.format == 36 && asked.resizes_itself == itself);
+		const auto out = g.Take();
+		CHECK(out.call != nullptr && out.after.empty() && !out.call->instead.empty() && out.call->behind.empty() == itself);
+		CHECK(g.run.upscaler.MadeLines() == 1440);
+		CHECK(std::ranges::equal(g.upscaler.last.output, Gpu::LinearTexture(0x5000000000ull, 3840, 2160, 36).fields)); // (the game's, in both)
+		if (!itself) {
+			// The same program as plain scaling, with a table of its own in the frame's slot.
+			CHECK(out.call->behind.size() == out.call->instead.size() && out.call->behind != out.call->instead);
+			const auto  at    = [&](const std::vector<uint32_t>& words) { // the table's address: the first two of the user data
+                const auto set = std::ranges::find(words, 0x240u);
+                return set[1] | (static_cast<uint64_t>(set[2]) << 32u);
+			};
+			const auto& page  = g.run.page.Page();
+			const auto  first = page.TableVa({Gpu::SetId::Slot, static_cast<uint32_t>(out.retire_id % Gpu::kSlots) * Gpu::kTablesPerSlot});
+			CHECK(at(out.call->instead) >= first && at(out.call->behind) == at(out.call->instead) + page.TableVa({Gpu::SetId::Slot, 2}) - page.TableVa({Gpu::SetId::Slot, 0}));
+		}
+		g.game.Passes(out);
+
+		const int starts = g.upscaler.starts;
+		g.run.changes.Apply({.upscaler = UpscalerKind::Qssr, .output_h = 2160});
+		CHECK(g.game.Until([&] { return g.upscaler.starts > starts && g.Session().Running(); }) && g.upscaler.asked.makes == Size {});
+		const auto whole = g.Take();
+		CHECK(whole.call != nullptr && whole.call->behind.empty() && g.run.upscaler.MadeLines() == 2160);
+		g.game.Passes(whole);
+	}
+	InFrameGame unset({{"KYTY_UPSCALE_OUTPUT", "1080"}});
+	CHECK(unset.Runs() && unset.upscaler.asked.makes == Size(1920, 1080) && unset.upscaler.asked.resizes_itself);
 }
 
 // A stop comes while it writes its commands: it says that it does not run any more, and the picture is scaled plainly.

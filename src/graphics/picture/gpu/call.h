@@ -47,6 +47,7 @@ struct Call {
 	std::vector<Memory>   writes;     // where its commands may write, and wait for what they wrote, beside the buffer itself, in which labels lie: what the upscaler keeps
 	std::vector<Memory>   library;    // where the register tables it loads and the programs it starts may lie
 	std::vector<uint32_t> instead;    // Refused: these commands in its place (they set no register outside kTouchedSh); may be empty
+	std::vector<uint32_t> behind;     // Taken: these follow it, of the same kind, once its work is done and visible; may be empty
 	CallAnswer            answer;     // the translator's, on its thread, before the hook's caller asks for anything else
 };
 

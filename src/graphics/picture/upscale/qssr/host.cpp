@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "common/alignment.h"
+#include "graphics/picture/gpu/image.h"
 #include "graphics/picture/upscale/qssr/dispatchLook.h"
 #include "libs/agcWords.h"
 
@@ -38,7 +39,7 @@ std::string Host::Start(const Ask& ask, const std::function<std::string(uint64_t
 }
 
 std::string Host::Begin(const Ask& ask, const std::function<std::string(uint64_t bytes)>& room) {
-	if (std::string wrong = OutputTrouble(ask.output); !wrong.empty()) return wrong;
+	if (std::string wrong = ask.makes == Size {} ? OutputTrouble(ask.output) : NetworkTrouble(ask.makes, ask.output); !wrong.empty()) return wrong;
 	if (Libs::Graphics::AgcWords::On() && Libs::Graphics::AgcWords::Gen5::AgcRegisterDefaultsVersion() == UINT32_MAX) {
 		return "the game has not begun to draw yet";
 	}
@@ -53,7 +54,7 @@ std::string Host::Begin(const Ask& ask, const std::function<std::string(uint64_t
 std::string Host::LoadLibrary() {
 	const Loaded copy = store_.Load();
 	if (!copy.library) return copy.state == Loaded::State::NoCopy ? "there is no copy of it" : copy.reason;
-	if (copy.dispatch_rule != kDispatchRule) return "this copy has not passed its check yet (kyty_emulator --qssr-check)";
+	if (copy.dispatch_rule != kDispatchRule) return "this copy has not passed its check yet (Kyty makes it by itself at the start of a game; by hand: kyty_emulator --qssr-check)";
 	auto loaded = Module::Load(*copy.library, functions_);
 	if (loaded.module == nullptr) return std::move(loaded.error);
 	if (for_whom_ == Block::For::Gpu) {
@@ -61,27 +62,69 @@ std::string Host::LoadLibrary() {
 			if (!Block::GpuSees(r.from, r.to - r.from)) return "the GPU cannot read the library where it is";
 		}
 	}
-	module_ = std::move(loaded.module);
+	module_      = std::move(loaded.module);
+	checksum_    = copy.library->build.checksum;
+	resize_rule_ = copy.resize_rule;
 	return {};
 }
 
-std::string Host::MakeContext(const Ask& ask, const std::function<std::string(uint64_t bytes)>& room) {
-	const ContextNeed need = module_->AskContextNeed(ask.output, ask.color_space, kProfile);
-	if (!need.error.empty()) return need.error;
-	const uint64_t context = Common::AlignUp(need.bytes, kCommandAlignment), all = context + CommandBuffers::kCount * uint64_t {kCommandBytes};
-	const uint64_t alignment = std::max(need.alignment, kCommandAlignment);
-	if (std::string wrong = room(Block::Most(all, alignment, for_whom_)); !wrong.empty()) return wrong;
+std::string Host::MakeContext(const Ask& ask, const Room& room) {
+	const bool smaller = ask.makes != Size {} && ask.makes != ask.output;
+	const Size makes   = smaller ? ask.makes : ask.output;
+	// Both are asked, whichever is taken: the line is there to compare them. (The question is the processor's alone.)
+	const ContextNeed plain = module_->AskContextNeed(makes, ask.color_space, kProfile);
+	ContextNeed       own;
+	if (smaller) {
+		if (resize_rule_ != kResizeRule) { // (Kyty's own look may have come to its end since the library was loaded)
+			if (const Loaded copy = store_.Load(); copy.library && copy.library->build.checksum == checksum_) resize_rule_ = copy.resize_rule;
+		}
+		own = resize_rule_ == kResizeRule ? module_->AskContextNeed(ask.output, ask.color_space, kProfile, makes)
+		                                  : ContextNeed {.error = "this copy has not passed its check for its own resizing (Kyty makes it by itself at the start of a game; by hand: kyty_emulator --qssr-check)"};
+	}
+	Way         way = !smaller ? Way::Whole : ask.resizes_itself ? Way::Own : Way::Kyty;
+	std::string why = own.error; // there is no way "own"
+	if (way == Way::Own) {
+		const Refusal refusal = MakeContext(ask, way, own, room);
+		if (!refusal.why.empty() && !refusal.library) return refusal.why;
+		if (why = refusal.why; !why.empty()) way = Way::Kyty;
+	}
+	if (way != Way::Own) {
+		if (const Refusal refusal = MakeContext(ask, way, plain, room); !refusal.why.empty()) return refusal.why;
+	}
+	static constexpr const char* kNames[] = {"whole", "own", "kyty"};
+	const auto                   name     = [](Way w) { return kNames[static_cast<size_t>(w)]; };
+	const auto                   n        = [](uint64_t bytes) { return static_cast<unsigned long long>(bytes); };
+	const uint64_t               image    = way == Way::Kyty ? Gpu::TiledBytes(makes, Gpu::FormatOf(leaves_.image)) : 0;
+	LogJson("{\"event\":\"qssr_resize\",\"way\":\"%s\",\"asked\":\"%s\",\"network\":[%u,%u],\"output\":[%u,%u],\"context_bytes_own\":%llu,\"context_bytes_kyty\":%llu,"
+	        "\"image_bytes\":%llu,\"image_format\":%u,\"not_own\":\"%s\"}",
+	        name(way), name(!smaller ? Way::Whole : ask.resizes_itself ? Way::Own : Way::Kyty), makes.w, makes.h, ask.output.w, ask.output.h, n(own.bytes), n(plain.bytes),
+	        n(image), image != 0 ? Gpu::FormatOf(leaves_.image) : 0u, why.c_str());
+	return {};
+}
+
+// One block: the context, the commands, and for Way::Kyty the image.
+Host::Refusal Host::MakeContext(const Ask& ask, Way way, const ContextNeed& need, const Room& room) {
+	if (!need.error.empty()) return {need.error, true};
+	const Size     makes    = way == Way::Whole ? ask.output : ask.makes, output = way == Way::Kyty ? makes : ask.output;
+	const uint32_t format   = Gpu::HasColours(ask.format) ? ask.format : Gpu::kRgba16f; // (one that the library writes and Kyty's program reads)
+	const uint64_t image    = way == Way::Kyty ? Gpu::TiledBytes(makes, format) : 0;
+	const uint64_t context  = Common::AlignUp(need.bytes, kCommandAlignment), commands_end = context + CommandBuffers::kCount * uint64_t {kCommandBytes};
+	const uint64_t image_at = Common::AlignUp(commands_end, Gpu::kTileBytes), all = image != 0 ? image_at + image : commands_end;
+	const uint64_t alignment = std::max({need.alignment, kCommandAlignment, image != 0 ? Gpu::kTileBytes : 1});
+	if (std::string wrong = room(Block::Most(all, alignment, for_whom_)); !wrong.empty()) return {std::move(wrong)};
 
 	auto taken = Block::Take(all, alignment, for_whom_, "qssr");
-	if (taken.block == nullptr) return std::move(taken.error);
+	if (taken.block == nullptr) return {std::move(taken.error)};
 	const uint64_t at   = taken.block->At();
-	auto           made = module_->MakeContext(ask.output, ask.color_space, kProfile, at, need.bytes);
-	if (made.context == nullptr) return std::move(made.error);
+	auto           made = module_->MakeContext(output, ask.color_space, kProfile, at, need.bytes, way == Way::Own ? makes : Size {});
+	if (made.context == nullptr) return {std::move(made.error), true};
 
 	context_  = made.context;
 	memory_   = std::move(taken.block);
 	commands_ = at + context;
-	output_   = ask.output;
+	output_   = output;
+	leaves_   = {.size = makes, .in_image = image != 0};
+	if (image != 0) leaves_.image = Gpu::TiledTexture(at + image_at, makes, format);
 	reach_    = {.writes = {{at, need.bytes}}, .library = {}};
 	for (const auto& r: module_->Data()) reach_.library.push_back({r.from, r.to - r.from});
 	return {};
@@ -106,7 +149,8 @@ void Host::LetGo() {
 	} else if (context != nullptr) {
 		module_->ForgetContext();
 	}
-	reach_ = {};
+	reach_  = {};
+	leaves_ = {};
 	memory_.reset();
 }
 
@@ -147,7 +191,9 @@ Recorded Host::Record(const Inputs& in, uint64_t frame, bool reset) {
 
 Recorded Host::RecordInto(CommandBuffers::Buffer* buffer, const Inputs& in, bool reset) {
 	using Answer = Recorded::Answer;
-	if (std::string wrong = Trouble(in, output_); !wrong.empty()) return {.answer = Answer::Refused, .error = std::move(wrong)};
+	Inputs mine = in;
+	if (leaves_.in_image) std::ranges::copy(leaves_.image.fields, mine.output.begin());
+	if (std::string wrong = Trouble(mine, output_, leaves_.size); !wrong.empty()) return {.answer = Answer::Refused, .error = std::move(wrong)};
 	if (const auto here = std::this_thread::get_id(); here != thread_) { // (the question costs an allocation: not for each picture)
 		thread_         = here;
 		thread_trouble_ = Module::ThreadTrouble();
@@ -156,7 +202,7 @@ Recorded Host::RecordInto(CommandBuffers::Buffer* buffer, const Inputs& in, bool
 
 	bool          asked_for_room = false;
 	CommandBuffer into           = EmptyCommandBuffer(commands_ + buffers_.OffsetOf(*buffer), &asked_for_room);
-	auto          done           = module_->Dispatch(context_, &into, ParametersOf(in, reset));
+	auto          done           = module_->Dispatch(context_, &into, ParametersOf(mine, reset));
 	if (done.answer == Dispatched::Answer::Broken || asked_for_room) {
 		broken_ = asked_for_room ? "it wanted more room for its commands than it ever does" : std::move(done.error);
 		phase_.store(Phase::Broken);

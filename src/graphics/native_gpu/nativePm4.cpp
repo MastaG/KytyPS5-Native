@@ -7327,12 +7327,15 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	};
 	// What follows a boundary's work: `after` and its marks, and the title's registers.
 	auto emit_boundary_end = [&](const NativeUpscaler::Boundary& upscaler) {
-		if (!upscaler.after.empty()) {
-			body.insert(body.end(), upscaler.after.begin(), upscaler.after.end());
+		const auto insert = [&](const std::vector<uint32_t>& work) {
+			if (work.empty()) return;
+			body.insert(body.end(), work.begin(), work.end());
 			body.push_back(Pkt3(IT_EVENT_WRITE, 1, m_compute_ring));
 			body.push_back((4u << 8u) | 7u);
 			emit_barrier_raw(true);
-		}
+		};
+		if (upscaler.call != nullptr && upscaler.call->answer.kind == Picture::Gpu::CallAnswer::Kind::Taken) insert(upscaler.call->behind);
+		insert(upscaler.after);
 		(void)emit_stamp_words(); // (KYTY_FRAME_LEDGER=stamp: the picture is made, and what follows reads it)
 		// (KYTY_NATIVE_PSSR=hlx-hdr) The unpack above is the last GPU read of HLX's output: its tables and the helper's imports
 		// stay until this point passes (NativeUpscaler::OutputComplete).

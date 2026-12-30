@@ -13,4 +13,4 @@ and runs its code, so a build that is not listed here is refused. No part of the
 | `may_stay_unanswered` | import codes that may have no function behind them, because the build was seen to do without. Any other import without one refuses the load |
 
 A build is added after it has run on the BC-250. For one that is not listed Kyty's log has its build text and the first 12 digits of its checksum; the
-whole checksum is calculated from one's own file, as above. `kyty_emulator --qssr-check` shows whether Kyty can run it.
+whole checksum is calculated from one's own file, as above. `kyty_emulator --qssr-check` shows whether Kyty can run it; Kyty makes the same check by itself when a game starts and the copy has no yes yet.

@@ -39,7 +39,9 @@ inline constexpr const char* kUnmap   = "cQke9UuBQOk";
 inline constexpr const char* kCreate  = "TYJO30eBgDU";
 inline constexpr const char* kRelease = "SRRwSchoJ8Q";
 inline constexpr const char* kDispatch = "PZazHznDmRk";
-inline constexpr const char* kFakeDispatch = "FakeDispat1"; // (not the console's: found in Functions() alone)
+inline constexpr const char* kSizeMore = "uRTsFXYzZDM";
+inline constexpr const char* kCreateMore = "BUEzu5r4sfE";
+inline constexpr const char* kFakeDispatch = "FakeDispat1", *kFakeSizeMore = "FakeSizeMo1", *kFakeCreateMore = "FakeCreate1"; // (not the console's: found in Functions() alone)
 
 template <class T>
 void Put(Bytes& to, const T& value) {
@@ -108,6 +110,15 @@ public:
 		Export(kRelease).Enter();
 		if (gives_back) Code({0x48, 0x8b, 0x37, 0x48, 0x81, 0xef}).Word(kObject).Call(kUnmap); // mov rsi, [rdi]; sub rdi, kObject
 		return Leave(0).Jumps(kDispatch, kFakeDispatch);
+	}
+
+	// The two longer calls, for contexts that resize their pictures themselves (after MakesContexts). The second asks the test's function and goes on in the plain one.
+	MadeUp& ResizesItself() {
+		const auto create = std::ranges::find(exports_, std::string(kCreate), &Name::code);
+		return Jumps(kSizeMore, kFakeSizeMore)
+		    .Export(kCreateMore)
+		    .Code({0x57, 0x56, 0x52}).Call(kFakeCreateMore).Code({0x5a, 0x5e, 0x5f}) // push rdi, rsi, rdx; call; pop them
+		    .Code({0x85, 0xc0, 0x74, 0x01, 0xc3, 0xe9}).To(create->at);              // test eax, eax; je over the ret; jmp the plain one
 	}
 
 	// ---- Tables ----
@@ -256,12 +267,18 @@ struct Fake {
 	int  calls = 0;
 	bool reset = false; // of the last call
 	Libs::LibPsml::Mfsr2::DispatchParameters last {};
+	// Of the longer calls.
+	bool refuses_size = false, refuses_create = false;
+	int  sizes = 0, creates = 0;
+	Libs::LibPsml::Mfsr2::ContextParameters asked {}; // the last call's
+	Libs::LibPsml::Mfsr2::ContextExtension  more {};
 };
 inline Fake& TheFake() {
 	static Fake fake;
 	return fake;
 }
 constexpr uint64_t kFakeContext = 1920 * 1080; // its bytes at that size (AnswersSize)
+constexpr uint64_t FakeResizing(Picture::Size network) { return uint64_t {network.w} * network.h + 0x40000; } // of one that resizes to any output
 constexpr uint64_t kFakeImages = 0x10000, kFakeNotes = 0x9d00, kFakeBehind = 0x20000; // an image, from the beginning; what it keeps for itself and what is behind that, from the object on
 constexpr uint32_t kFakeMark = 0xc0de0000, kFakeLabel = 10, kFakeHead = 12; // (+ 1: a reset) in the words that say nothing; of the commands, where the label is, and how many the first NOP has
 struct FakeObject {
@@ -320,11 +337,26 @@ inline int KYTY_SYSV_ABI FakeDispatch(void* context, CommandBuffer* into, const 
 	return 0;
 }
 
+inline int KYTY_SYSV_ABI FakeSizeMore(Libs::LibPsml::MemoryRequirements* need, const Libs::LibPsml::Mfsr2::ContextParameters* p, const Libs::LibPsml::Mfsr2::ContextExtension* more) {
+	Fake& f = TheFake();
+	f.sizes++, f.asked = *p, f.more = *more;
+	if (f.refuses_size) return static_cast<int>(0x8a8a000du);
+	*need = {FakeResizing({more->network_width, more->network_height}), 0x10000, 1};
+	return 0;
+}
+inline int KYTY_SYSV_ABI FakeCreateMore(void** /*context*/, const Libs::LibPsml::Mfsr2::ContextParameters* p, const Libs::LibPsml::Mfsr2::ContextExtension* more) {
+	Fake& f = TheFake();
+	f.creates++, f.asked = *p, f.more = *more;
+	return f.refuses_create ? static_cast<int>(0x8a8a0008u) : 0;
+}
+
 // Kyty's functions, as far as a made-up library needs any.
 inline const SymbolDatabase& Functions() {
 	static const SymbolDatabase* const functions = [] {
 		auto* const d = new SymbolDatabase;
 		d->Add({kFakeDispatch, "MadeUp", 1, "MadeUp", 1, 1, SymbolType::Func}, reinterpret_cast<uint64_t>(&FakeDispatch));
+		d->Add({kFakeSizeMore, "MadeUp", 1, "MadeUp", 1, 1, SymbolType::Func}, reinterpret_cast<uint64_t>(&FakeSizeMore));
+		d->Add({kFakeCreateMore, "MadeUp", 1, "MadeUp", 1, 1, SymbolType::Func}, reinterpret_cast<uint64_t>(&FakeCreateMore));
 		return d;
 	}();
 	return *functions;

@@ -46,7 +46,7 @@ private:
 	std::shared_ptr<Gpu::Call> last_; // the translator has not been asked about it
 	uint64_t                   last_frame_ = 0;
 	uint32_t                   last_run_   = 0; // Upscale::Machine::generation
-	Size                       last_render_;
+	Size                       last_render_, last_makes_;
 	std::vector<uint64_t>      withdrawn_; // thrown away, and not made again yet
 	std::vector<uint64_t>      given_up_;  // their end is not known. As many as there are slots at most (Pssr::OutputSlots)
 	Upscale::RefusedInARow     in_a_row_;

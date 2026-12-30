@@ -97,7 +97,7 @@ public:
 		return there != nullptr ? *there : nullptr;
 	}
 	[[nodiscard]] bool MadeInFrame(const Adapters::CapturedFrame& s) const { return PacketOutput() == s.n.output && color_space_.load() == s.pssr_color_space; }
-	void               CalledInFrame() { made_lines_ = static_cast<int>(PacketOutput().h); } // a picture of it is in the game's commands
+	void               CalledInFrame(Size picture) { made_lines_ = static_cast<int>(picture.h); } // one that it made is in the game's commands
 	void               GameEnds(); // run/start.h, as the next
 	void               EndsWithTheGpuIdle();
 

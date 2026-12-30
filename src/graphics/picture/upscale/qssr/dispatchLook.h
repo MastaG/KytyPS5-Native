@@ -10,13 +10,10 @@
 
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/gpu/call.h"
+#include "graphics/picture/upscale/qssr/library.h"
 #include "graphics/picture/upscale/qssr/module.h"
 
 namespace Picture::Upscale::Qssr {
-
-// The rule by which LookAtDispatch says yes; the store keeps the number with the yes, and the host takes no other. Raise it when the rule changes.
-// 1: a bare `true`, without what the GPU writes, at one size and in one color space.
-inline constexpr uint32_t kDispatchRule = 2;
 
 struct Difference { // of two pieces of memory of one size
 	uint64_t    bytes = 0, places = 0; // that differ; a place ends where 16 bytes and more are alike
@@ -34,5 +31,7 @@ uint64_t LowestNamed(std::span<const uint8_t> commands, uint64_t at, uint64_t by
 // that the translator takes (`walk`, which also says what they write), or the numbers of a picture are not where the host takes them to be. Then the host does not
 // start (host.h).
 bool LookAtDispatch(const Module& module, std::span<const Size> outputs, Gpu::CallWalk walk, std::FILE* out);
+// The same for contexts for `output` with each of these networks. False: the host leaves the resizing to Kyty.
+bool LookAtResizing(const Module& module, Size output, std::span<const Size> networks, Gpu::CallWalk walk, std::FILE* out);
 
 } // namespace Picture::Upscale::Qssr

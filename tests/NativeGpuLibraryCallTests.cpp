@@ -24,7 +24,7 @@ namespace {
 using Words = std::vector<uint32_t>;
 
 constexpr uint64_t kTracker = 0x400000fff410ull, kFence = 0x2000001000ull, kShadow = 0x400000800000ull, kStamps = 0x400000001000ull;
-constexpr uint64_t kTitleProgram = 0x7654300, kInstead = 0x999900, kGuides = 0x888800, kRetire = 77;
+constexpr uint64_t kTitleProgram = 0x7654300, kInstead = 0x999900, kBehind = 0x777700, kGuides = 0x888800, kRetire = 77;
 constexpr uint32_t kFlipMarker = 0x68750777u; // in a NOP of the title's it is a flip
 
 void Check(bool ok, const std::string& what) {
@@ -106,6 +106,7 @@ std::shared_ptr<Call> MakeCall(const Words& w) {
 	call->writes  = {{Va(g_context), sizeof(g_context)}};
 	call->library = {{Va(g_library), sizeof(g_library)}};
 	call->instead = Cat({Sh(0x20c, {Lo(kInstead >> 8u), 0}), Dispatch(50)});
+	call->behind  = Cat({Sh(0x20c, {Lo(kBehind >> 8u), 0}), Sh(0x240, {7, 7, 7, 7, 7}), Dispatch(70)});
 	return call;
 }
 
@@ -438,6 +439,9 @@ void Goes(const Machine& m, const std::string& name) {
 	Check(first >= 3 && m.steps[first - 3].kind == Machine::Drain && m.steps[first - 2].kind == Machine::Barrier && m.steps[first - 1].kind == Machine::Drain, // (its own)
 	      name + ": the title's work is done and visible before it");
 	Check(last + 2 < m.steps.size() && m.steps[last + 1].kind == Machine::Drain && m.steps[last + 2].kind == Machine::Barrier, name + ": it is done and visible behind it");
+	const auto behind = static_cast<size_t>(std::ranges::find_if(m.steps, [](const Machine::Step& s) { return s.kind == Machine::Group && s.at == kBehind; }) - m.steps.begin());
+	Check(Count(m, kBehind) == 1 && behind > last + 2 && behind + 2 < m.steps.size() && m.steps[behind + 1].kind == Machine::Drain && m.steps[behind + 2].kind == Machine::Barrier,
+	      name + ": what follows it comes then, once, and is done and visible before the title goes on");
 }
 
 void TestPlaces(Way way, bool fast, bool split) {
@@ -488,7 +492,7 @@ void TestRefusedInFrame() {
         Ask(call);
         title.Frame(front, true, back);
         Check(call->answer.kind == CallAnswer::Kind::Refused && std::string(call->answer.reason) == reason, call->answer.Text());
-        Check(std::ranges::none_of(title.cp.steps, OfLibrary) && Count(title.cp, kInstead) == 1, std::string(reason) + ": the other commands in its place");
+        Check(std::ranges::none_of(title.cp.steps, OfLibrary) && Count(title.cp, kInstead) == 1 && Count(title.cp, kBehind) == 0, std::string(reason) + ": the other commands in its place, and nothing behind it");
         Check(TitleRegisters(title.cp.regs) && title.cp.steps.back().groups == 9, std::string(reason) + ": the title goes on");
 	};
 	for (const Way way: kWays) {
@@ -549,7 +553,7 @@ void TestFrameByFrame() {
 				title.Frame(front, true, back);
 				Check((call->answer.kind == CallAnswer::Kind::Refused) == (i == wrong), name + ": " + call->answer.Text());
 				const auto work = std::ranges::count_if(title.cp.steps, OfLibrary);
-				Check(work == (i == wrong ? 0 : i == 1 ? 2 : 1) && Count(title.cp, kInstead) == (i == wrong ? 1u : 0u), name + ": its work, or what stands in for it");
+				Check(work == (i == wrong ? 0 : i == 1 ? 2 : 1) && Count(title.cp, kInstead) == (i == wrong ? 1u : 0u) && Count(title.cp, kBehind) == (i == wrong ? 0u : 1u), name + ": its work, or what stands in for it");
 				Check(TitleRegisters(title.cp.regs) && TitleRegisters(title.cp.steps.back().regs) && title.cp.steps.back().groups == 9, name + ": the title goes on");
 			}
 		}

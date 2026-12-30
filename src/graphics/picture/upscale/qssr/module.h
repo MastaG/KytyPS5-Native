@@ -58,15 +58,18 @@ public:
 	Module(const Module&)            = delete;
 	Module& operator=(const Module&) = delete;
 
-	// What a context takes. `color_space` and `profile` as in the game's own parameters (libs/mfsr2Parameters.h).
-	[[nodiscard]] ContextNeed AskContextNeed(Size output, uint32_t color_space, uint32_t profile) const;
+	// What a context takes. `color_space` and `profile` as in the game's own parameters (libs/mfsr2Parameters.h). `network`: what the network makes, which a filter of
+	// the library's takes to `output` (ResizesItself); without it the network makes the output, and the plain calls are used.
+	[[nodiscard]] ContextNeed AskContextNeed(Size output, uint32_t color_space, uint32_t profile, Size network = {}) const;
+	// Whether this library has the calls for a `network` size.
+	[[nodiscard]] bool ResizesItself() const { return context_size_more_ != 0 && create_more_ != 0; }
 
 	// Makes a context in `bytes` at `at`, as AskContextNeed wants them and all zero. The processor alone does it. Null: `error` says why, and nobody has the memory.
 	struct Made {
 		void*       context = nullptr;
 		std::string error;
 	};
-	[[nodiscard]] Made MakeContext(Size output, uint32_t color_space, uint32_t profile, uint64_t at, uint64_t bytes) const;
+	[[nodiscard]] Made MakeContext(Size output, uint32_t color_space, uint32_t profile, uint64_t at, uint64_t bytes, Size network = {}) const;
 	// The library lets go of it. Whatever comes of it (empty: all is well), nobody has the memory afterwards.
 	[[nodiscard]] std::string EndContext(void* context) const;
 	// The same without a call of the library, when it is Broken: a context has nothing but its memory.
@@ -93,6 +96,7 @@ private:
 	bool                                   answered_ = false; // importTable's answers are for this one
 	const uint64_t                         weights_at_, weights_bytes_; // in the module
 	uint64_t                               init_ = 0, context_size_ = 0, create_ = 0, release_ = 0, dispatch_ = 0; // its functions
+	uint64_t                               context_size_more_ = 0, create_more_ = 0; // the two that take a ContextExtension; 0: it has none
 };
 
 } // namespace Picture::Upscale::Qssr

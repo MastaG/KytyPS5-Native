@@ -63,6 +63,7 @@ QssrSwitches ReadQssr(const Variables& v) {
 	s.on    = v.On("KYTY_QSSR");
 	s.store = v.NotOff("KYTY_QSSR_STORE");
 	s.pssr  = v.NotOff("KYTY_QSSR_PSSR");
+	if (v.TextOr("KYTY_QSSR_RESIZE", "") == "kyty") s.resize = QssrResize::Kyty;
 	s.again = v.TextOr("KYTY_QSSR_AGAIN", "");
 	if (const auto data = v.TextOr("XDG_DATA_HOME", ""); data.starts_with('/')) { // (one that is not absolute counts as not set: the XDG rule)
 		s.folder = data + "/KytyPS5-Native/qssr";

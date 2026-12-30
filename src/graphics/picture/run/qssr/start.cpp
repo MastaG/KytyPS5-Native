@@ -11,9 +11,11 @@
 #include "common/singleton.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/switches.h"
+#include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/upscale/qssr/check.h"
 #include "graphics/picture/upscale/qssr/host.h"
 #include "graphics/picture/upscale/qssr/library.h"
+#include "graphics/picture/upscale/qssr/lookByItself.h"
 #include "kytyGitVersion.h"
 #include "loader/runtimeLinker.h"
 
@@ -32,10 +34,18 @@ void TakeAndLog(const fs::path& game, const std::string& folder) {
 		LogJson("{\"event\":\"qssr_store\",\"step\":\"failed\",\"reason\":\"%s\"}", known.error.c_str());
 		return;
 	}
-	const auto taken = Qssr::Store(folder, std::move(known.builds)).TakeFrom(game, Qssr::How::GameStart);
-	if (taken.step == Qssr::Taken::Step::NotThere) return; // (as nearly every game)
-	LogJson("{\"event\":\"qssr_store\",\"step\":\"%s\",\"build\":\"%s\",\"reason\":\"%s\"}", Qssr::Name(taken.step), taken.found.build.build_text.c_str(),
-	        taken.reason.c_str());
+	const Qssr::Store store(folder, std::move(known.builds));
+	const auto        taken = store.TakeFrom(game, Qssr::How::GameStart);
+	if (taken.step != Qssr::Taken::Step::NotThere) { // (as nearly every game)
+		LogJson("{\"event\":\"qssr_store\",\"step\":\"%s\",\"build\":\"%s\",\"reason\":\"%s\"}", Qssr::Name(taken.step), taken.found.build.build_text.c_str(),
+		        taken.reason.c_str());
+	}
+	// The best copy, whichever game it came with.
+	Qssr::LookByItself(store, KYTY_GIT_HASH, Memory::ReadSystemMemory(false).available, [] {
+		std::error_code ec;
+		const auto      self = fs::read_symlink("/proc/self/exe", ec);
+		return ec ? std::string("Kyty does not find its own program") : Qssr::LookInAnotherProcess(self.string());
+	});
 }
 } // namespace
 
@@ -53,7 +63,8 @@ Upscale::InFrame* MakeQssr(std::string title) {
 	                      std::move(title));
 }
 // It is asked for in so many words, so KYTY_QSSR does not matter; the store's own switch does.
-int CheckQssr(const Loader::SymbolDatabase& functions, Gpu::CallWalk walk) {
+int CheckQssr(const Loader::SymbolDatabase& functions, Gpu::CallWalk walk, bool missing) {
+	if (missing) Qssr::BecomeTheLook();
 	const auto qssr = Control::QssrOfThisProcess();
 	if (!qssr.store) {
 		std::puts("skipped: the store is off (KYTY_QSSR_STORE=0)");
@@ -64,7 +75,7 @@ int CheckQssr(const Loader::SymbolDatabase& functions, Gpu::CallWalk walk) {
 		std::printf("failed: %s\n", known.error.c_str());
 		return 1;
 	}
-	return Qssr::Check(Qssr::Store(qssr.folder, std::move(known.builds)), functions, walk, KYTY_GIT_HASH, stdout);
+	return Qssr::Check(Qssr::Store(qssr.folder, std::move(known.builds)), functions, walk, KYTY_GIT_HASH, stdout, missing);
 }
 
 } // namespace Picture::Run

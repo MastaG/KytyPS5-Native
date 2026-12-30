@@ -26,8 +26,9 @@ void CallsInFrame::LastAnswered() {
 	in_a_row_.Taken();
 	if (std::exchange(told_run_, last_run_) == last_run_) return;
 	const Size output = upscaler_.PacketOutput();
-	LogJson("{\"event\":\"in_frame_runs\",\"upscaler\":\"%s\",\"invocation\":%llu,\"render\":[%u,%u],\"output\":[%u,%u]}",
-	        Control::UpscalerName(upscaler_.Session().Now().kind), static_cast<unsigned long long>(last_frame_), last_render_.w, last_render_.h, output.w, output.h);
+	LogJson("{\"event\":\"in_frame_runs\",\"upscaler\":\"%s\",\"invocation\":%llu,\"render\":[%u,%u],\"makes\":[%u,%u],\"output\":[%u,%u]}",
+	        Control::UpscalerName(upscaler_.Session().Now().kind), static_cast<unsigned long long>(last_frame_), last_render_.w, last_render_.h, last_makes_.w,
+	        last_makes_.h, output.w, output.h);
 }
 
 void CallsInFrame::Refused(const std::string& why) {
@@ -44,11 +45,12 @@ Adapters::Pssr::Reason CallsInFrame::Take(const Upscale::Recorded& recorded, uin
 	auto& server = *upscaler_.InFrame();
 	if (recorded.answer == Answer::Ready) {
 		const auto& reach = server.MayTouch();
-		*call = std::make_shared<Gpu::Call>(Gpu::Call {.va = recorded.address, .dwords = recorded.dwords, .writes = reach.writes, .library = reach.library, .instead = {}, .answer = {}});
+		*call = std::make_shared<Gpu::Call>(Gpu::Call {.va = recorded.address, .dwords = recorded.dwords, .writes = reach.writes, .library = reach.library, .instead = {}, .behind = {}, .answer = {}});
 		last_        = *call;
 		last_frame_  = frame;
 		last_run_    = upscaler_.Session().Now().generation;
 		last_render_ = render;
+		last_makes_  = server.Leaves().size;
 		Count(ms);
 		return Reason::None;
 	}

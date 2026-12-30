@@ -21,10 +21,6 @@ constexpr Size Bounded(Size s) {
 constexpr bool IsMask(Role r) {
 	return r == Role::Reactive || r == Role::Composition;
 }
-// A height of the output at the output's own shape.
-constexpr Size AtLines(Size output, uint32_t lines) {
-	return {output.h != 0 ? static_cast<uint32_t>(static_cast<uint64_t>(output.w) * lines / output.h) : lines * 16u / 9u, lines};
-}
 
 class Planner {
 public:

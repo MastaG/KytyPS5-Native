@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -21,6 +22,8 @@
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/upscale/qssr/dispatchLook.h"
 #include "graphics/picture/upscale/qssr/host.h"
+#include "graphics/picture/upscale/qssr/lookByItself.h"
+#include "common/childLauncher.h"
 #include "libs/agcWords.h"
 #include "PictureQssrMadeUp.h"
 
@@ -70,7 +73,7 @@ protected:
 		if (Libs::Graphics::AgcWords::On()) {
 			ASSERT_EQ(Libs::Graphics::AgcWords::Gen5::AgcInit(nullptr, 11), 0); // the title begins to draw
 		}
-		const Bytes file = Usual().File();
+		const Bytes file = Usual().ResizesItself().File();
 		KnownBuild  build = Recognise(file, {}).build;
 		build.build_text = "1.2.3.4 build 5";
 		store_.emplace(place_.root / "qssr", std::vector {build});
@@ -78,8 +81,8 @@ protected:
 		ASSERT_EQ(store_->TakeFrom(place_.root / "game", How::GameStart).step, Taken::Step::Stored);
 		Checked(true);
 	}
-	void Checked(bool yes) { // as --qssr-check leaves it
-		ASSERT_EQ(store_->KeepContextSizes(store_->Load().library->build.checksum, {.kyty = "abc123", .sizes = {}, .dispatch_rule = yes ? kDispatchRule : 0}), "");
+	void Checked(bool yes, uint32_t resize = kResizeRule) { // as --qssr-check leaves it
+		ASSERT_EQ(store_->KeepContextSizes(store_->Load().library->build.checksum, {.kyty = "abc123", .sizes = {}, .dispatch_rule = yes ? kDispatchRule : 0, .resize_rule = resize}), "");
 	}
 	void TearDown() override {
 		if (host_) EndAll();
@@ -298,7 +301,7 @@ TEST_F(QssrHost, AStartWithoutWhatItNeeds) {
 // None of its code runs before the look at its dispatch has been as it should be.
 TEST_F(QssrHost, ACopyThatIsNotCheckedDoesNotRun) {
 	Checked(false);
-	const std::string why = "this copy has not passed its check yet (kyty_emulator --qssr-check)";
+	const std::string why = "this copy has not passed its check yet (Kyty makes it by itself at the start of a game; by hand: kyty_emulator --qssr-check)";
 	EXPECT_EQ(New().Start({.output = kOutput}, RoomForAll), why);
 	EXPECT_FALSE(store_->LastMark());
 	std::filesystem::remove(place_.root / "qssr" / "state.json");
@@ -319,7 +322,7 @@ TEST_F(QssrHost, AYesByAnotherRuleIsNone) {
 		return New().Start({.output = kOutput}, RoomForAll);
 	};
 	for (const std::string& other: {std::string("true"), std::string("1"), std::to_string(kDispatchRule + 1), std::string("\"2\"")}) {
-		EXPECT_EQ(start(other), "this copy has not passed its check yet (kyty_emulator --qssr-check)") << other;
+		EXPECT_EQ(start(other), "this copy has not passed its check yet (Kyty makes it by itself at the start of a game; by hand: kyty_emulator --qssr-check)") << other;
 	}
 	EXPECT_EQ(start(std::to_string(kDispatchRule)), "");
 }
@@ -381,6 +384,259 @@ TEST_F(QssrHost, StopsUnderAStreamOfPictures) {
 		EXPECT_EQ(host.Owed(), 0u);
 		ASSERT_EQ(host.Start({.output = kOutput}, RoomForAll), "");
 	}
+}
+
+// ---- "Upscale to" below the output ----
+constexpr Size kFull = {3840, 2160}, kLess = {2560, 1440};
+Inputs ToFull() {
+	return With([](Inputs& in) { in.output = Image(1, kFull, 36); });
+}
+Host::Ask Smaller(bool itself, uint32_t format = 36) {
+	return {.output = kFull, .makes = kLess, .format = format, .resizes_itself = itself};
+}
+Size OutputOf(const Libs::LibPsml::Mfsr2::ContextParameters& p) {
+	return {p.width, p.height};
+}
+std::string LineOf(const char* event) { // the last one
+	const std::string begins = std::string("{\"event\":\"") + event + "\"";
+	const auto        at     = std::find_if(Lines().rbegin(), Lines().rend(), [&](const std::string& l) { return l.find(begins) != std::string::npos; });
+	return at != Lines().rend() ? *at : "";
+}
+bool Has(const std::string& line, const std::string& what) {
+	return line.find(what) != std::string::npos;
+}
+
+// The library's own: a context for the game's output whose network makes less, and the picture goes into the game's image.
+TEST_F(QssrHost, ItsOwnResizing) {
+	Logged   logged;
+	Host&    host  = New();
+	uint64_t asked = 0;
+	ASSERT_EQ(host.Start(Smaller(true), [&](uint64_t bytes) { asked = bytes; return std::string(); }), "");
+	const auto& f = TheFake();
+	EXPECT_EQ(f.creates, 1);
+	EXPECT_EQ(OutputOf(f.asked), kFull);
+	EXPECT_EQ((Size {f.more.network_width, f.more.network_height}), kLess);
+	EXPECT_EQ(std::vector<int64_t>({f.more.version, f.more.filter, f.more.own_exposure, f.more.memory_outside}), std::vector<int64_t>({4, -1, 1, 0})) << "all else as the plain calls have it";
+	EXPECT_EQ(f.more.weights, nullptr);
+	EXPECT_EQ(asked, FakeResizing(kLess) + 0x10000 + 8 * 0x10000) << "no image of Kyty's";
+	EXPECT_FALSE(host.Leaves().in_image);
+	EXPECT_EQ(host.Leaves().size, kLess);
+	const std::string line = LineOf("qssr_resize");
+	EXPECT_TRUE(Has(line, R"("way":"own","asked":"own","network":[2560,1440],"output":[3840,2160])")) << line;
+	EXPECT_TRUE(Has(line, "\"context_bytes_own\":" + std::to_string(FakeResizing(kLess)) + ",\"context_bytes_kyty\":3686400,\"image_bytes\":0")) << line;
+	EXPECT_TRUE(Has(line, R"("not_own":"")")) << line;
+
+	const Inputs in = ToFull();
+	EXPECT_EQ(host.Record(in, 1, false).answer, Answer::Ready);
+	EXPECT_EQ(f.last.width, 1280u);
+	// The picture is not above what the network makes, and not under a fifth of the output.
+	const auto why = [&](Size render) {
+		Inputs other = in;
+		other.render = render, other.color = Image(2, kFull, 71), other.motion = Image(3, kFull, 29), other.depth = Image(4, kFull, 22);
+		const Recorded r = host.Record(other, 2, false);
+		host.Passed(2, true);
+		return r.error;
+	};
+	EXPECT_EQ(why(kLess), "");
+	EXPECT_EQ(why({2568, 1440}), "the picture is larger than the output, or empty");
+	EXPECT_EQ(why({768, 432}), "");
+	EXPECT_EQ(why({760, 432}), "the picture is smaller than a fifth of the output");
+	Inputs small = in;
+	small.output = Image(1, kLess, 36);
+	EXPECT_EQ(host.Record(small, 3, false).error, "the output image is too small");
+}
+
+// Kyty's: the library makes the smaller picture as its output, in an image of Kyty's. It is what an unset switch gets.
+TEST_F(QssrHost, ResizingLeftToKyty) {
+	for (const auto& [format, is, bytes]: {std::tuple {36u, 36u, 240ull << 16u}, {50u, 50u, 240ull << 16u}, {71u, 71u, 460ull << 16u}, {56u, 71u, 460ull << 16u}}) {
+		Logged   logged;
+		Host&    host  = New();
+		uint64_t asked = 0;
+		ASSERT_EQ(host.Start(Smaller(false, format), [&](uint64_t b) { asked = b; return std::string(); }), "");
+		EXPECT_EQ(TheFake().creates, 0);
+		const auto& leaves = host.Leaves();
+		ASSERT_TRUE(leaves.in_image);
+		EXPECT_EQ(leaves.size, kLess);
+		EXPECT_EQ(Picture::Gpu::SizeOf(leaves.image), kLess);
+		EXPECT_EQ(Picture::Gpu::FormatOf(leaves.image), is);
+		EXPECT_EQ(static_cast<uint32_t>(leaves.image.TileMode()), 27u);
+		EXPECT_FALSE(leaves.image.MetaCompress());
+		const uint64_t at = leaves.image.Base40(), context = host.MayTouch().writes[0].va;
+		EXPECT_EQ(at % 0x10000, 0u);
+		const std::string line = LineOf("qssr_resize");
+		EXPECT_TRUE(Has(line, R"("way":"kyty","asked":"kyty","network":[2560,1440],"output":[3840,2160])")) << line;
+		EXPECT_TRUE(Has(line, "\"context_bytes_own\":" + std::to_string(FakeResizing(kLess)) + ",\"context_bytes_kyty\":3686400,\"image_bytes\":" + std::to_string(bytes) + ",")) << line;
+
+		const Inputs   in    = ToFull();
+		const Recorded first = host.Record(in, 1, false);
+		ASSERT_EQ(first.answer, Answer::Ready) << first.error;
+		EXPECT_GE(at, first.address + 8 * 0x10000) << "it is behind all of the commands";
+		EXPECT_EQ(asked, at + bytes - context + 0x10000) << "and in the memory that was asked for, to its end";
+		*reinterpret_cast<volatile uint8_t*>(at + bytes - 1) = 1;
+		EXPECT_EQ(host.Record(in, 1, false).address, first.address) << "a frame is known by the game's picture";
+		EXPECT_EQ(host.MayTouch().writes.size(), 1u) << "no command writes there, only programs do";
+		EndAll();
+		EXPECT_FALSE(host.Leaves().in_image);
+	}
+}
+TEST_F(QssrHost, KytysImageIsTheLibrarysOutput) {
+	Host& host = New();
+	ASSERT_EQ(host.Start(Smaller(false), RoomForAll), "");
+	Inputs                in = ToFull();
+	in.output                = {}; // (the game's image is the caller's matter)
+	EXPECT_EQ(host.Record(in, 1, false).answer, Answer::Ready);
+	in.render = {2568, 1440};
+	EXPECT_EQ(host.Record(in, 2, false).error, "the picture is larger than the output, or empty");
+	in        = ToFull();
+	in.color  = Inputs::Image {};
+	std::copy(std::begin(host.Leaves().image.fields), std::end(host.Leaves().image.fields), in.color.begin());
+	EXPECT_EQ(host.Record(in, 3, false).error, "the colour image is the output as well");
+}
+
+// Whatever keeps the library from its own, the other way is taken, and the line says why.
+TEST_F(QssrHost, WithoutItsOwnResizingItIsKytys) {
+	const auto line = [&](bool itself) {
+		Logged logged;
+		Host&  host = New();
+		EXPECT_EQ(host.Start(Smaller(itself), RoomForAll), "");
+		EXPECT_TRUE(host.Leaves().in_image);
+		EXPECT_EQ(host.Record(ToFull(), 1, false).answer, Answer::Ready);
+		const std::string is = LineOf("qssr_resize");
+		EXPECT_TRUE(Has(is, itself ? R"("way":"kyty","asked":"own")" : R"("way":"kyty","asked":"kyty")")) << is;
+		EndAll();
+		return is;
+	};
+	TheFake().refuses_size = true;
+	std::string is         = line(true);
+	EXPECT_TRUE(Has(is, R"("context_bytes_own":0,)") && Has(is, "\"not_own\":\"a value is out of its range (0x8a8a000d)\"")) << is;
+	TheFake().refuses_size   = false;
+	TheFake().refuses_create = true;
+	is                       = line(true);
+	EXPECT_TRUE(Has(is, "\"not_own\":\"it made no context: it has too little room (0x8a8a0008)\"")) << is;
+	TheFake() = {};
+	// Without its check none of these calls is made, in neither way.
+	for (const uint32_t rule: {0u, kResizeRule + 1}) {
+		Checked(true, rule);
+		for (const bool itself: {true, false}) {
+			is = line(itself);
+			EXPECT_TRUE(Has(is, "\"not_own\":\"this copy has not passed its check for its own resizing (Kyty makes it by itself at the start of a game; by hand: kyty_emulator --qssr-check)\"")) << is;
+		}
+	}
+	EXPECT_EQ(TheFake().sizes + TheFake().creates, 0);
+}
+// The look that Kyty makes by itself ends while a game runs: the next start goes the library's way, with the library loaded all the time.
+TEST_F(QssrHost, AYesThatComesLaterCountsAtTheNextStart) {
+	Checked(true, 0);
+	Logged logged;
+	Host&  host = New();
+	ASSERT_EQ(host.Start(Smaller(true), RoomForAll), "");
+	EXPECT_TRUE(host.Leaves().in_image);
+	EndAll();
+	Checked(true);
+	ASSERT_EQ(host.Start(Smaller(true), RoomForAll), "");
+	EXPECT_FALSE(host.Leaves().in_image);
+	EXPECT_TRUE(Has(LineOf("qssr_resize"), R"("way":"own","asked":"own")")) << LineOf("qssr_resize");
+}
+
+// ---- The look that Kyty makes by itself ----
+TEST_F(QssrHost, KytyLooksByItselfOnce) {
+	const std::string checksum = store_->Load().library->build.checksum;
+	int               runs     = 0;
+	const auto        look     = [&](const std::string& kyty, const std::function<std::string()>& run, long available = 8000) { // the line of the log; empty: none
+        Logged logged;
+        runs = 0;
+        LookByItself(*store_, kyty, available, [&] { return runs++, run(); });
+        return LineOf("qssr_look");
+	};
+	const auto dies = [] { return std::string("its process was ended by signal 11"); };
+	const auto says = [&](uint32_t rule) { return [this, checksum, rule] { return store_->KeepResizeRule(checksum, "abc123", rule); }; };
+	EXPECT_EQ(look("abc123", dies), "");
+	EXPECT_EQ(runs, 0) << "both yeses are there";
+
+	Checked(true, 0); // a no by this Kyty: it stays one, until another Kyty looks
+	EXPECT_EQ(look("abc123", dies), "");
+	EXPECT_EQ(runs, 0);
+	std::string is = look("another", dies, 1000);
+	EXPECT_TRUE(Has(is, "\"step\":\"put off\"")) << is;
+	EXPECT_EQ(runs, 0);
+	for (uint32_t i = 0; i < Store::kMostTries; i++) {
+		is = look("another", dies);
+		EXPECT_TRUE(Has(is, "\"step\":\"failed\",\"why\":\"its process was ended by signal 11\"") && Has(is, "\"dispatch\":1,\"own_resizing\":0}")) << is;
+		EXPECT_EQ(runs, 1);
+	}
+	EXPECT_EQ(look("another", dies), "");
+	EXPECT_EQ(runs, 0) << "it has ended its process often enough";
+	is = look("abc123", says(kResizeRule));
+	EXPECT_TRUE(Has(is, "\"step\":\"done\",\"why\":\"\"") && Has(is, "\"dispatch\":1,\"own_resizing\":1}")) << is;
+	EXPECT_EQ(look("another", dies), "");
+	EXPECT_EQ(runs, 0);
+
+	// A copy from before there was such a look, or one just taken out of a game.
+	std::filesystem::remove(place_.root / "qssr" / "state.json");
+	is = look("abc123", says(0));
+	EXPECT_TRUE(Has(is, "\"step\":\"done\"") && Has(is, "\"dispatch\":0,\"own_resizing\":0}")) << is;
+	EXPECT_EQ(look("abc123", says(0)), "");
+	EXPECT_EQ(runs, 0);
+	std::filesystem::remove_all(place_.root / "qssr");
+	EXPECT_EQ(look("abc123", dies), "") << "no copy, nothing to look at";
+	EXPECT_EQ(runs, 0);
+}
+TEST(QssrLook, IsAnotherProcess) {
+	Common::ChildLauncher::Start(0, nullptr);
+	const Place place;
+	const auto  program = [&](const std::string& body) {
+        const auto path = place.root / "program";
+        std::ofstream(path, std::ios::trunc) << "#!/bin/sh\n" << body << "\n";
+        std::filesystem::permissions(path, std::filesystem::perms::owner_all);
+        return LookInAnotherProcess(path.string());
+	};
+	EXPECT_EQ(program("echo \"$*\" > " + (place.root / "words").string() + "; exit 1"), ""); // (a no is an answer)
+	std::string words;
+	std::getline(std::ifstream(place.root / "words"), words);
+	EXPECT_EQ(words, "--qssr-check missing");
+	EXPECT_EQ(program("kill -9 $$"), "its process was ended by signal 9");
+	EXPECT_EQ(LookInAnotherProcess((place.root / "none").string()).rfind("its process could not be started: ", 0), 0u);
+}
+
+// Too little memory is no refusal of the library's: the start waits for memory, as any other.
+TEST_F(QssrHost, WithoutRoomThereIsNoOtherWay) {
+	Host& host = New();
+	int   asks = 0;
+	EXPECT_EQ(host.Start(Smaller(true), [&](uint64_t) { return asks++, std::string("no room"); }), "no room");
+	EXPECT_EQ(asks, 1);
+	EXPECT_EQ(host.Now(), Phase::Off);
+}
+TEST_F(QssrHost, SmallerSizesThatCannotBe) {
+	Host& host = New();
+	for (const bool itself: {true, false}) {
+		for (const Size bad: {Size {2561, 1440}, {2560, 1444}, {3840, 2168}, {0, 1440}}) {
+			auto ask  = Smaller(itself);
+			ask.makes = bad;
+			EXPECT_EQ(host.Start(ask, RoomForAll), "it cannot make a picture of this size") << bad.w << "x" << bad.h;
+		}
+		auto larger   = Smaller(itself);
+		larger.output = {1920, 1080};
+		EXPECT_EQ(host.Start(larger, RoomForAll), "it cannot make a picture of this size");
+	}
+	// All of the output is neither way, whatever the switch says.
+	Logged logged;
+	auto   whole = Smaller(true);
+	whole.makes  = kFull;
+	EXPECT_EQ(host.Start(whole, RoomForAll), "");
+	EXPECT_FALSE(host.Leaves().in_image);
+	EXPECT_EQ(host.Leaves().size, kFull);
+	EXPECT_EQ(TheFake().sizes + TheFake().creates, 0) << "the plain calls, as ever";
+	EXPECT_TRUE(Has(LineOf("qssr_resize"), R"("way":"whole","asked":"whole","network":[3840,2160],"output":[3840,2160],"context_bytes_own":0,"context_bytes_kyty":8294400,"image_bytes":0)"))
+	    << LineOf("qssr_resize");
+}
+TEST(OwnImage, TilesThatCoverIt) {
+	using Picture::Gpu::TiledBytes;
+	EXPECT_EQ(TiledBytes({2560, 1440}, 50), 15ull << 20u);
+	EXPECT_EQ(TiledBytes({2560, 1440}, 71), 20ull * 23 << 16u);
+	EXPECT_EQ(TiledBytes({128, 128}, 36), 1ull << 16u);
+	EXPECT_EQ(TiledBytes({129, 128}, 36), 2ull << 16u);
+	EXPECT_EQ(TiledBytes({128, 65}, 71), 2ull << 16u);
+	EXPECT_EQ(TiledBytes({128, 128}, 1), 0u);
 }
 
 // ---- What it takes ----

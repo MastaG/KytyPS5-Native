@@ -132,7 +132,7 @@ Pssr::Reason Frames::CallInFrame(const AskedInFrame& asked, std::shared_ptr<Gpu:
 	if (reason != Pssr::Reason::None) return reason;
 	packets_.HandedOver(asked.step);
 	choices_.OutputIs(upscaler_.PacketOutput());
-	upscaler_.CalledInFrame();
+	upscaler_.CalledInFrame(upscaler_.InFrame()->Leaves().size);
 	return reason;
 }
 // Of a packet that is scaled plainly, or upscaled without a gate: its depth, motion, jitter and camera say the same of the scene whoever makes the picture. (Plain
@@ -180,6 +180,7 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 	AskedInFrame                 asked;
 	Reason                       reason = p.verdict.LinearReady() ? Reason::Probe : Reason::Unsafe;
 	std::optional<Gpu::TableRef> plain; // plain scaling writes the output, with this table
+	std::optional<Gpu::TableRef> behind; // the same of what an upscaler in the game's frame leaves in an image of Kyty's
 	if (p.verdict.LinearReady() && mode != Pssr::Mode::Probe) {
 		if (!packets_ready_) {
 			reason = Reason::NoControl;
@@ -206,6 +207,7 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 					packet_outputs_.Scaled(id);
 					FrameTables at {page_.Page(), static_cast<uint32_t>(id % kSlots), place.compute_ring};
 					plain = at.Take(2);
+					if (asked.frame != 0) behind = at.Take(2);
 					if (sound) InsertPacketGuides(p, s, at, out);
 				}
 			}
@@ -218,6 +220,11 @@ bool Frames::TakePacket(uint64_t packet, const uint32_t* body, uint32_t count, c
 		const Size        size = Gpu::SizeOf(output);
 		EmitPlainScale(out->call != nullptr ? out->call->instead : out->before, at, *plain, colour,
 		               {.jitter = {p.r.jitter[0], p.r.jitter[1]}, .render = {p.r.width, p.r.height}, .output = size}, output, size);
+		if (out->call != nullptr && behind) {
+			const auto& leaves = upscaler_.InFrame()->Leaves(); // (its picture is owed: they stay)
+			const Size  to     = upscaler_.PacketOutput();      // (what the upscaler would write itself)
+			if (leaves.in_image) EmitPlainScale(out->call->behind, at, *behind, leaves.image, {.render = leaves.size, .output = to}, output, to);
+		}
 	}
 	const Outcome outcome = reason == Reason::None ? Outcome::Upscaled : plain ? Outcome::Plain : Outcome::None;
 	packets_.Done(p, outcome, reason, mode, MonoSec());

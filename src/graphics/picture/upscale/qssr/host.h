@@ -12,6 +12,12 @@
 //   - a buffer that the GPU has not run may be called again as it is (Record with the same frame);
 //   - after a picture that never ran, or that was refused, the next one begins a new history.
 //
+// A picture smaller than the game's output (Ask::makes) has two ways, and each start writes a line that says which it is (qssr_resize):
+//   - "own": the network makes that size inside the context, and a filter of the library's writes the game's output. What is asked for unless KYTY_QSSR_RESIZE=kyty,
+//     and only with a copy that has passed a check for it (kResizeRule, lookByItself.h). When the library refuses it, the other way is taken, and the line says why;
+//   - "kyty": the library makes that size as its output, in an image of Kyty's own behind the commands (Leaves), and the caller stretches it. One image is enough: the
+//     graphics ring runs the pictures one after the other, each with its stretching.
+//
 // Threads: as inFrame.h says. There is no lock: a picture is owed from before the host looks whether it still runs until Passed, and Stop gives nothing back while
 // one is owed.
 #pragma once
@@ -50,6 +56,7 @@ public:
 	[[nodiscard]] bool         Stop() override;
 	void                       EndsWithTheGpuIdle() override { ClearMark(); }
 	[[nodiscard]] const Reach& MayTouch() const override { return reach_; }
+	[[nodiscard]] const Makes& Leaves() const override { return leaves_; }
 
 	[[nodiscard]] Phase    Now() const { return phase_.load(); }
 	[[nodiscard]] uint32_t Owed() const { return buffers_.Owed(); }
@@ -57,7 +64,14 @@ public:
 private:
 	std::string Begin(const Ask& ask, const std::function<std::string(uint64_t bytes)>& room);
 	std::string LoadLibrary();
-	std::string MakeContext(const Ask& ask, const std::function<std::string(uint64_t bytes)>& room);
+	using Room = std::function<std::string(uint64_t bytes)>;
+	enum class Way : uint8_t { Whole, Own, Kyty }; // to the output: at once, or by one of the two above
+	struct Refusal {
+		std::string why;            // empty: it is made
+		bool        library = false; // by the library itself: the other way may do
+	};
+	std::string MakeContext(const Ask& ask, const Room& room);
+	Refusal     MakeContext(const Ask& ask, Way way, const ContextNeed& need, const Room& room);
 	Recorded    RecordInto(CommandBuffers::Buffer* buffer, const Inputs& in, bool reset);
 	Recorded    Ready(const CommandBuffers::Buffer& buffer) const;
 	void        LetGo();
@@ -76,8 +90,11 @@ private:
 	std::unique_ptr<Block>  memory_; // the context, and behind it the commands
 	uint64_t                commands_ = 0;
 	void*                   context_  = nullptr;
-	Size                    output_;
+	Size                    output_; // the context's
 	Reach                   reach_;
+	Makes                   leaves_;
+	std::string             checksum_;        // of the loaded copy
+	uint32_t                resize_rule_ = 0; // of that (Loaded::resize_rule)
 
 	// RECORD's.
 	CommandBuffers    buffers_; // (its owners' numbers: any thread)

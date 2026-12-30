@@ -160,6 +160,9 @@ PICTURE_TEST(SwitchesOfQssr) {
 	CHECK(folder({{"XDG_DATA_HOME", "/d"}, {"HOME", "/h"}}) == "/d/KytyPS5-Native/qssr");
 	CHECK(folder({{"XDG_DATA_HOME", "d"}, {"HOME", "/h"}}) == "/h/.local/share/KytyPS5-Native/qssr" && folder({{"HOME", "/h"}}) == folder({{"XDG_DATA_HOME", ""}, {"HOME", "/h"}}));
 	CHECK(folder({}).empty() && folder({{"HOME", ""}}).empty());
+	const auto resize = [](const char* text) { return Read({{"KYTY_QSSR_RESIZE", text}}).qssr.resize; };
+	CHECK(Read({}).qssr.resize == QssrResize::Own && resize("kyty") == QssrResize::Kyty);
+	for (const char* its_own: {"own", "", "0", "Kyty"}) CHECK(resize(its_own) == QssrResize::Own);
 }
 
 PICTURE_TEST(SwitchesWithNumbers) {

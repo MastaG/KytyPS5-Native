@@ -18,6 +18,7 @@
 
 namespace Picture::Upscale::Qssr {
 namespace {
+using Libs::LibPsml::Mfsr2::ContextExtension;
 using Libs::LibPsml::Mfsr2::ContextParameters;
 using Libs::LibPsml::Mfsr2::DispatchParameters;
 
@@ -27,6 +28,9 @@ constexpr const char* kContextSize = "+f2lu7RLR8w";
 constexpr const char* kCreate      = "TYJO30eBgDU";
 constexpr const char* kRelease     = "SRRwSchoJ8Q";
 constexpr const char* kDispatch    = "PZazHznDmRk";
+// Two of the longer ones, which no game that Kyty knows calls. A context that they make takes the plain dispatch.
+constexpr const char* kContextSizeMore = "uRTsFXYzZDM";
+constexpr const char* kCreateMore      = "BUEzu5r4sfE";
 
 constexpr uint64_t kStackNeeded  = 256u << 10; // (the size query takes about 44 KiB)
 constexpr uint64_t kMostContext  = 1ull << 30; // an answer above it is none: the memory that contexts come from ends there
@@ -80,6 +84,14 @@ ContextParameters ParametersOf(Size output, uint32_t color_space, uint32_t profi
 	return p;
 }
 
+// The plain calls' values, but for the size of the network.
+ContextExtension ExtensionOf(Size network) {
+	ContextExtension e = ContextExtension::Plain();
+	e.network_width    = static_cast<uint16_t>(network.w);
+	e.network_height   = static_cast<uint16_t>(network.h);
+	return e;
+}
+
 using Bytes = std::span<const uint8_t>;
 
 // Pieces from all over the weights, and how many of them are somewhere in `where`. The library may write some in another order or scaled, so not every piece of
@@ -128,6 +140,8 @@ std::string Module::Begin(const std::string& build) {
 	create_       = code_->Function(kCreate);
 	release_      = code_->Function(kRelease);
 	dispatch_     = code_->Function(kDispatch);
+	context_size_more_ = code_->Function(kContextSizeMore);
+	create_more_       = code_->Function(kCreateMore);
 	if (init_ == 0 || context_size_ == 0 || create_ == 0 || release_ == 0 || dispatch_ == 0) return "it lacks one of the functions that Kyty calls";
 	if (std::string wrong = ThreadTrouble(); !wrong.empty()) return wrong;
 	answered_ = AnswerFor(*code_);
@@ -167,19 +181,23 @@ std::string Module::ThreadTrouble() {
 	return end != 0 && here > end && here - end >= kStackNeeded ? "" : "this thread has too little stack for it";
 }
 
-ContextNeed Module::AskContextNeed(Size output, uint32_t color_space, uint32_t profile) const {
+ContextNeed Module::AskContextNeed(Size output, uint32_t color_space, uint32_t profile, Size network) const {
 	const auto refused = [](std::string why) { return ContextNeed {.error = std::move(why)}; };
-	if (std::string wrong = OutputTrouble(output); !wrong.empty()) return refused(std::move(wrong));
+	const bool resizes = network != Size {};
+	if (std::string wrong = resizes ? NetworkTrouble(network, output) : OutputTrouble(output); !wrong.empty()) return refused(std::move(wrong));
+	if (resizes && !ResizesItself()) return refused("it lacks the functions for that");
 	if (color_space >= kColorSpaces || profile != 0) return refused("there is no such color space or profile");
 	if (std::string wrong = ThreadTrouble(); !wrong.empty()) return refused(std::move(wrong));
 
 	const ContextParameters           parameters = ParametersOf(output, color_space, profile);
+	const ContextExtension            more       = ExtensionOf(network);
 	Libs::LibPsml::MemoryRequirements need {};
 	int                               code = 0;
 	{
 		using Function = KYTY_SYSV_ABI int (*)(Libs::LibPsml::MemoryRequirements*, const ContextParameters*);
+		using Longer   = KYTY_SYSV_ABI int (*)(Libs::LibPsml::MemoryRequirements*, const ContextParameters*, const ContextExtension*);
 		const GuestNumbers numbers;
-		code = reinterpret_cast<Function>(context_size_)(&need, &parameters);
+		code = resizes ? reinterpret_cast<Longer>(context_size_more_)(&need, &parameters, &more) : reinterpret_cast<Function>(context_size_)(&need, &parameters);
 	}
 	if (const ImportNotes notes = TakeNotes(); !notes.trouble.empty()) return refused(Joined(notes.trouble));
 	if (code != 0) return refused(Meaning(code));
@@ -190,9 +208,12 @@ ContextNeed Module::AskContextNeed(Size output, uint32_t color_space, uint32_t p
 	return {need.block_size, need.alignment, {}};
 }
 
-Module::Made Module::MakeContext(Size output, uint32_t color_space, uint32_t profile, uint64_t at, uint64_t bytes) const {
+Module::Made Module::MakeContext(Size output, uint32_t color_space, uint32_t profile, uint64_t at, uint64_t bytes, Size network) const {
+	const bool resizes = network != Size {};
+	if (resizes && (!ResizesItself() || !NetworkTrouble(network, output).empty())) return {nullptr, "it was not asked for its memory first"};
 	const Libs::LibPsml::DirectMemoryBlock given   = {0, bytes}; // (where it is in direct memory: nowhere, the mapping gets the block)
 	ContextParameters                      asked   = ParametersOf(output, color_space, profile);
+	const ContextExtension                 more    = ExtensionOf(network);
 	void*                                  context = nullptr;
 	int                                    code    = 0;
 	asked.blocks      = &given;
@@ -200,7 +221,8 @@ Module::Made Module::MakeContext(Size output, uint32_t color_space, uint32_t pro
 	LendBlock(at, bytes);
 	{
 		const GuestNumbers numbers;
-		code = reinterpret_cast<KYTY_SYSV_ABI int (*)(void**, const ContextParameters*)>(create_)(&context, &asked);
+		code = resizes ? reinterpret_cast<KYTY_SYSV_ABI int (*)(void**, const ContextParameters*, const ContextExtension*)>(create_more_)(&context, &asked, &more)
+		               : reinterpret_cast<KYTY_SYSV_ABI int (*)(void**, const ContextParameters*)>(create_)(&context, &asked);
 	}
 	std::string wrong;
 	if (const ImportNotes notes = TakeNotes(); !notes.trouble.empty()) {

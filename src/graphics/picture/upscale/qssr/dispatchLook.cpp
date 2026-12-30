@@ -31,8 +31,8 @@ Inputs::Image MadeUpImage(uint64_t number, Size size, uint32_t format) { // (an 
 Size RenderOf(Size output) { // two thirds a side, or a little less
 	return {output.w * 2 / 3 / 8 * 8, output.h * 2 / 3 / 8 * 8};
 }
-Inputs MadeUpPicture(Size output) {
-	const Size render = RenderOf(output);
+Inputs MadeUpPicture(Size output, Size network) {
+	const Size render = RenderOf(network);
 	Inputs     in;
 	in.output         = MadeUpImage(1, output, Gpu::kRgba16f);
 	in.color          = MadeUpImage(2, render, Gpu::kRgba16f);
@@ -46,8 +46,8 @@ Inputs MadeUpPicture(Size output) {
 	return in;
 }
 // Everything that a picture says is another here, and what the first has not is given.
-Inputs AnotherPicture(Size output) {
-	const Size         render = RenderOf(output), smaller = {output.w * 3 / 5, output.h * 3 / 5};
+Inputs AnotherPicture(Size output, Size network) {
+	const Size         render = RenderOf(network), smaller = {network.w * 3 / 5, network.h * 3 / 5};
 	constexpr uint32_t kR8 = 1; // (the mask's format, the number of the T#)
 	Inputs             in;
 	in.output        = MadeUpImage(5, output, Gpu::kRgba16f);
@@ -97,9 +97,10 @@ void Write(const Gpu::CallWrite& w) {
 
 class Look {
 public:
-	Look(const Module& module, Size output, uint32_t color_space, Gpu::CallWalk walk, std::FILE* out)
-	    : module_(module), output_(output), color_space_(color_space), walk_(walk), out_(out),
-	      where_(std::to_string(output.w) + "x" + std::to_string(output.h) + ", color space " + std::to_string(color_space) + ": ") {}
+	Look(const Module& module, Size output, Size network, uint32_t color_space, Gpu::CallWalk walk, std::FILE* out) // `network`: Module::AskContextNeed's
+	    : module_(module), output_(output), network_(network), color_space_(color_space), walk_(walk), out_(out),
+	      where_(std::to_string(output.w) + "x" + std::to_string(output.h) +
+	             (network != Size {} ? " from " + std::to_string(network.w) + "x" + std::to_string(network.h) : std::string()) + ", color space " + std::to_string(color_space) + ": ") {}
 	~Look() {
 		if (context_ != nullptr) (void)module_.EndContext(context_);
 	}
@@ -117,17 +118,18 @@ private:
 		std::fprintf(out_, "%s%s: failed: %s\n", where_.c_str(), what, why.c_str());
 		return false;
 	}
+	Size                     Network() const { return network_ != Size {} ? network_ : output_; }
 	std::span<const uint8_t> Context() const { return At(memory_->At(), memory_->Bytes()); }
 
 	bool Begin() {
-		const ContextNeed need = module_.AskContextNeed(output_, color_space_, kProfile);
+		const ContextNeed need = module_.AskContextNeed(output_, color_space_, kProfile, network_);
 		if (!need.error.empty()) return Failed("dispatch", need.error);
 		auto memory   = Block::Take(need.bytes, need.alignment, Block::For::Processor, "qssr context");
 		auto commands = Block::Take(kCommandBytes, kCommandAlignment, Block::For::Processor, "qssr commands");
 		if (memory.block == nullptr || commands.block == nullptr) return Failed("dispatch", memory.error + commands.error);
 		memory_   = std::move(memory.block);
 		commands_ = std::move(commands.block);
-		auto made = module_.MakeContext(output_, color_space_, kProfile, memory_->At(), need.bytes);
+		auto made = module_.MakeContext(output_, color_space_, kProfile, memory_->At(), need.bytes, network_);
 		context_  = made.context;
 		return context_ != nullptr || Failed("dispatch", made.error);
 	}
@@ -148,7 +150,7 @@ private:
 
 	// Leaves the context and the command buffer as the GPU would once it has run them, as far as commands write there. (What programs write, into the images, is not known.)
 	bool RunWrites(const char* name, const Bytes& commands) {
-		Gpu::Call call {.va = commands_->At(), .dwords = kDispatchDwords, .writes = {{memory_->At(), memory_->Bytes()}}, .library = {}, .instead = {}, .answer = {}};
+		Gpu::Call call {.va = commands_->At(), .dwords = kDispatchDwords, .writes = {{memory_->At(), memory_->Bytes()}}, .library = {}, .instead = {}, .behind = {}, .answer = {}};
 		for (const auto& r: module_.Data()) call.library.push_back({r.from, r.to - r.from});
 		std::vector<uint32_t>       words(kDispatchDwords);
 		std::vector<Gpu::CallWrite> writes; // (they can point into the words)
@@ -186,7 +188,7 @@ private:
 	}
 
 	bool SamePlaceSameCommands() {
-		const Inputs picture = MadeUpPicture(output_), other = AnotherPicture(output_);
+		const Inputs picture = MadeUpPicture(output_, Network()), other = AnotherPicture(output_, Network());
 		const struct {
 			const char*   name;
 			const Inputs& in;
@@ -247,7 +249,7 @@ private:
 	// let the wrong ones through.)
 	bool Numbers() {
 		constexpr float kEndless = std::numeric_limits<float>::infinity(), kNoNumber = std::numeric_limits<float>::quiet_NaN();
-		Inputs          endless = MadeUpPicture(output_), sharp = endless, no_jitter = endless, no_near = endless, no_far = endless;
+		Inputs          endless = MadeUpPicture(output_, Network()), sharp = endless, no_jitter = endless, no_near = endless, no_far = endless;
 		endless.far_plane   = kEndless;
 		sharp.sharpen       = true;
 		sharp.sharpness     = 0.5f;
@@ -276,7 +278,7 @@ private:
 	}
 
 	const Module&          module_;
-	const Size             output_;
+	const Size             output_, network_;
 	const uint32_t         color_space_;
 	const Gpu::CallWalk    walk_;
 	std::FILE* const       out_;
@@ -320,7 +322,14 @@ uint64_t LowestNamed(std::span<const uint8_t> commands, uint64_t at, uint64_t by
 bool LookAtDispatch(const Module& module, std::span<const Size> outputs, Gpu::CallWalk walk, std::FILE* out) {
 	bool all = true; // (after a no the others are looked at too: which of them it is says more)
 	for (const Size output: outputs) {
-		for (uint32_t color_space = 0; color_space < kColorSpaces; color_space++) all = Look(module, output, color_space, walk, out).Run() && all;
+		for (uint32_t color_space = 0; color_space < kColorSpaces; color_space++) all = Look(module, output, {}, color_space, walk, out).Run() && all;
+	}
+	return all;
+}
+bool LookAtResizing(const Module& module, Size output, std::span<const Size> networks, Gpu::CallWalk walk, std::FILE* out) {
+	bool all = true;
+	for (const Size network: networks) {
+		for (uint32_t color_space = 0; color_space < kColorSpaces; color_space++) all = Look(module, output, network, color_space, walk, out).Run() && all;
 	}
 	return all;
 }
