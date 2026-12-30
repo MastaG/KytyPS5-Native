@@ -11,8 +11,9 @@
 
 namespace Libs::Link {
 
-Pads::Pads(KytyLink::HostPads& pads, Vr::HeadsetSource* headset, const std::string& name, bool controllers, uint32_t connection, const PlayerChoice& chosen, std::function<void()> no_place)
-    : m_pads(pads), m_controllers(controllers), m_connection(connection), m_chosen(chosen), m_no_place(std::move(no_place)) {
+Pads::Pads(KytyLink::HostPads& pads, Vr::HeadsetSource* headset, const std::string& name, bool controllers, uint32_t connection, const PlayerChoice& chosen, std::function<void()> no_place,
+           std::function<void(int player)> plays)
+    : m_pads(pads), m_controllers(controllers), m_connection(connection), m_chosen(chosen), m_no_place(std::move(no_place)), m_plays(std::move(plays)) {
 	if (headset != nullptr) {
 		m_headset.emplace(*headset, pads, name, controllers);
 	}
@@ -94,6 +95,9 @@ void Pads::Look() {
 		seat.plugged   = pad.plugged;
 		seat.described = pad.described;
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: controller {} is the app's: {} ({:04x}:{:04x})\n", seat.plug.Id(), Vr::LinkAppName(kind.name.c_str()), kind.vendor, kind.product));
+	}
+	if (ours) {
+		m_plays(Controller::AppPlays(choice.player, choice.number));
 	}
 }
 

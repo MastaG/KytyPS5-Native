@@ -28,6 +28,7 @@
 #include "graphics/presentation/link/host.h"
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/linkedDevices.h"
+#include "graphics/presentation/link/pads.h"
 #include "graphics/presentation/link/pairing.h"
 #include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/settings.h"
@@ -2545,6 +2546,12 @@ void TheChosenPlayer(Gpu& gpu) {
 	CHECK(Controller::PadJoin(id, 0) && Controller::PadPlayer(one) == -1);
 	lost();
 	CHECK(there(0) && !Controller::PadWatches(id) && Controller::PadPlayer(one) == -1);
+	// The app is told what he has become.
+	const auto is    = [&](uint8_t player) { return until([&] { return app.session.Status().player == player; }); };
+	CHECK(is(1));
+	CHECK(Controller::PadJoin(id, 1) && is(2));
+	Controller::PlayerLeave(1);
+	CHECK(is(0) && Controller::PadJoin(id, 1) && is(2));
 	gone();
 	// Player 1 takes his place back while the app is there, and keeps it when that goes. "Play" once more is the newer word.
 	come(1);
@@ -2566,6 +2573,20 @@ void TheChosenPlayer(Gpu& gpu) {
 	pads.Gone(1); // and the app goes without it
 	CHECK(until([&] { return Controller::PadPlayer(id) == -1; }));
 	gone();
+	// He was player 2, his pad is off, and he leaves. Whoever comes next, at once, is player 1; player 2's place waits, for it was not that one's to give up.
+	for (int i = 0; i < 5; i++) {
+		come(2);
+		CHECK(there(1) && is(2));
+		pads.Gone(1);
+		CHECK(until([&] { return Controller::PadList(nullptr, 0) == 1; }));
+		app.session.Disconnect();
+		app.can.player = 1;
+		app.Connect();
+		CHECK(until([&] { return app.IsConnected(); }) && is(1) && Controller::HasPlayerJoined(1));
+		app.session.Disconnect();
+		CHECK(until([] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }) && Controller::HasPlayerJoined(1));
+		id = -1;
+	}
 	// As player 2, and then somebody else is that: the app hears it.
 	come(2);
 	CHECK(there(1) && Controller::PadPlayer(one) == 0);
@@ -2596,6 +2617,17 @@ void TheChosenPlayer(Gpu& gpu) {
 	}
 	Config::SetVrEnabled(false);
 	Link::Stop();
+	{ // For a moment the next app is there and the one before has not ended: that one leaves the next one's choice alone.
+		Link::PlayerChoice chosen;
+		KytyLink::HostPads none;
+		std::atomic<int>   first {-1}, looks {0};
+		chosen.Is(2, true, 1);
+		Link::Pads before(none, nullptr, "Test app", true, 1, chosen, [] {}, [&](int player) { first = player; });
+		CHECK(until([&] { return first == 2; }));
+		chosen.Is(1, true, 2);
+		Link::Pads next(none, nullptr, "Test app", true, 2, chosen, [] {}, [&](int player) { looks += player == 1 ? 1 : 0; });
+		CHECK(until([&] { return looks >= 4; }) && first == 2); // (each of them looks ten times a second)
+	}
 	here->plug.Unplug();
 	Pump();
 	Controller::Shutdown();

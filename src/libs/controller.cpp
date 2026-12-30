@@ -412,6 +412,14 @@ static bool PadIsPinned(int id) {
 static std::map<int, int> g_seats;
 static std::map<int, int> g_seat_players;
 
+// Whether that player's pad would get the place back.
+static bool PlaceWaits(int player) {
+	const bool keyboard = g_keyboard_player != 0 && player == static_cast<int>(g_keyboard_player) - 1;
+	const bool taken    = std::any_of(g_pad_players.begin(), g_pad_players.end(), [player](const auto& p) { return p.second == player; });
+	const bool left     = PadsJoin() && player != 0 && !g_joined[static_cast<size_t>(player)].load(std::memory_order_relaxed);
+	return !(keyboard || taken || left);
+}
+
 // The player whose pad this one was, when the place is still free; -1: none.
 static int SeatPlayer(int seat) {
 	const auto it = g_seat_players.find(seat);
@@ -419,15 +427,8 @@ static int SeatPlayer(int seat) {
 		return -1;
 	}
 	const int player = it->second;
-	if (player < 0) {
-		g_seat_players.erase(it);
-		return -1;
-	}
-	const bool keyboard = g_keyboard_player != 0 && player == static_cast<int>(g_keyboard_player) - 1;
-	const bool taken    = std::any_of(g_pad_players.begin(), g_pad_players.end(), [player](const auto& p) { return p.second == player; });
-	const bool left     = PadsJoin() && player != 0 && !g_joined[static_cast<size_t>(player)].load(std::memory_order_relaxed);
 	g_seat_players.erase(it);
-	return keyboard || taken || left ? -1 : player;
+	return player >= 0 && PlaceWaits(player) ? player : -1;
 }
 
 // Whoever is at the app has given up what his pads had: none gets its place back later, and those of the pads that are away are free. Caller holds g_router_mutex.
@@ -1983,6 +1984,24 @@ void AppPlayer(int player, uint32_t choice) {
 		GiveBackPlayerOne();
 		RefreshPlayers(PadsJoin());
 	}
+}
+
+int AppPlays(int player, uint32_t choice) {
+	Common::LockGuard lock(g_router_mutex);
+	if (choice != g_choice || (g_pads_chosen.empty() && g_seat_players.empty())) {
+		return std::max(player, 0); // no pad of his has come since
+	}
+	if (g_first_is_apps) {
+		return 1;
+	}
+	int first = Config::MAX_PLAYERS;
+	for (const auto& [id, its]: g_pad_players) {
+		first = its >= 0 && PadIsChosen(id) ? std::min(first, its) : first;
+	}
+	for (const auto& [seat, its]: g_seat_players) { // (player 1's place he gets from whoever has it, as SeatFarPad says)
+		first = its >= 0 && (PlaceWaits(its) || (its == 0 && player == 1 && !g_taken_back)) ? std::min(first, its) : first;
+	}
+	return first < Config::MAX_PLAYERS ? first + 1 : 0;
 }
 
 bool PlayerOneIsApps() {

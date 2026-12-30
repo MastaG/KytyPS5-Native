@@ -3342,6 +3342,53 @@ static void WhoeverOnlyWatches() {
 	}
 }
 
+// What the app is told of itself: the player that it is now, whatever has made it so.
+static void WhichPlayerTheAppIs() {
+	using Choice          = FarPad::Choice;
+	constexpr int WATCHES = FarPad::WATCHES;
+	::Controller  controller;
+	Press(1);
+	{ // Before its first pad it is what was chosen; then what that pad is.
+		App app;
+		Check(AppPlays(1, 90) == 1 && AppPlays(2, 90) == 2 && AppPlays(WATCHES, 90) == 0, "an app without a pad is not what was chosen");
+		auto first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 90});
+		Check(AppPlays(1, 90) == 1, "the app is not player 1");
+		first.reset();
+		Check(AppPlays(1, 90) == 1, "the app is not player 1 while its pad is off");
+		first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 90});
+		Check(PadJoin(1, 0) && AppPlays(1, 90) == 0, "the app is still player 1 when somebody at the machine has taken the place");
+		Check(PadJoin(3, 1) && AppPlays(1, 90) == 2, "the app is not player 2 when its pad has joined as that");
+		first.reset();
+		Check(AppPlays(1, 90) == 2, "the app is not player 2 while its pad is off");
+		PlayerLeave(1);
+		Check(AppPlays(1, 90) == 0, "the app is still player 2 when that one was made to leave");
+	}
+	{ // One that watches: a pad joins, changes places, is made to leave.
+		App     app;
+		Plugged first(3, {}, 1, Choice {WATCHES, 91}), second(4, {}, 2, Choice {WATCHES, 91});
+		Check(AppPlays(WATCHES, 91) == 0, "a watcher is a player");
+		Check(PadJoin(4, 1) && AppPlays(WATCHES, 91) == 2, "a watcher whose second pad has joined is not player 2");
+		Check(PadJoin(4, 0) && AppPlays(WATCHES, 91) == 1, "a watcher whose pad has taken player 1's place is not that");
+		Check(PadAssign(1, 0) && AppPlays(WATCHES, 91) == 2, "he has not changed places with player 1");
+		Check(PadJoin(3, 2) && PadJoin(4, 1) && AppPlays(WATCHES, 91) == 2, "with two players he is not the first of them");
+		PlayerLeave(1);
+		Check(AppPlays(WATCHES, 91) == 3, "with the first one gone he is not the other");
+		PlayerLeave(2);
+		Check(AppPlays(WATCHES, 91) == 0, "he is still a player");
+	}
+	{ // Its connection is lost and there again, and its pads are not yet: it gets back what it had, and that is what it is.
+		{
+			App     app;
+			Plugged first(3, {}, 1, Choice {1, 92});
+			Check(IsOne(3), "the app is not player 1");
+		}
+		App app;
+		Check(IsOne(1) && AppPlays(1, 92) == 1, "an app that is back is not what it will be with its first pad");
+		Plugged first(3, {}, 1, Choice {1, 92});
+		Check(IsOne(3) && AppPlays(1, 92) == 1, "an app that is back is not what it was");
+	}
+}
+
 // The app is in a headset. A title in VR: its controllers have no choice, and are player 1's by turns. Another one: the choice counts for them, too.
 static void AHeadsetAndTheChoice() {
 	using Choice = FarPad::Choice;
@@ -3566,6 +3613,7 @@ int main() {
 	WhileTheAppsPadIsAway();
 	AnAppsPadThatJoins();
 	WhoeverOnlyWatches();
+	WhichPlayerTheAppIs();
 	HeadsetTakesTurns();
 	AHeadsetAndTheChoice();
 	Config::Shutdown();
