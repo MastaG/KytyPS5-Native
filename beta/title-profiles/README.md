@@ -237,7 +237,7 @@ wrong is not used, and the log names the field (`[pssr-base]`). Before anything 
 | `code_bytes`, `image_bytes` | the size of its first segment, the code, in the file; the size that the image has at least |
 | `compares`, `soc` | the `cmp byte [soc], 1` that choose PSSR, and the byte they read; Kyty changes the 1 to 0. Not needed with `patches` |
 | `patches` | `at`, and the bytes there `from` and `to`, at most 8, as many as there were. Not needed with `compares` |
-| `jitter_order` | patches like those above that give the game's jitters another order, for `KYTY_PSSR_JITTER_ORDER=1`; where the bytes differ the game's order stays and the log says so. Not needed |
+| `jitter_order` | patches like those above that give the game's jitters another order (`KYTY_PSSR_JITTER_ORDER=0` leaves the game's own); where the bytes differ the game's order stays and the log says so. Not needed |
 | `unchanged` | `at` and `bytes`: code around them that has to be as in the file, or another patch is in the way |
 | `render_size` | `"scale_load"`: Kyty sets the render size; `"game"`: the game's dynamic resolution does |
 | `scale_load` | with `"scale_load"`: where the PSSR path loads its render scale (`at`), and where Kyty's own load goes on (`resume`) |

@@ -144,11 +144,11 @@ inline void MaxRenderNow(uint32_t* w, uint32_t* h) {
 	}
 }
 
-// KYTY_PSSR_JITTER_ORDER=1 (off by default, being tried): the title's jitters in the order of its file's "jitter_order". What stands in the
-// way leaves the title's own order, the route itself is not touched by it.
+// The title's jitters in the order of its file's "jitter_order", where it has one; KYTY_PSSR_JITTER_ORDER=0 leaves the title's own. What
+// stands in the way leaves it as well: the route itself is not touched by it.
 inline bool JitterOrderWanted() {
 	const char* v = std::getenv("KYTY_PSSR_JITTER_ORDER");
-	return v != nullptr && std::strcmp(v, "1") == 0;
+	return v == nullptr || std::strcmp(v, "0") != 0;
 }
 
 // Returns false only when the launch must stop (a write began and its flush failed).
@@ -252,14 +252,14 @@ inline bool Install(Program* p) {
 	if (!t->title_render_size && !ScaleLoad(reinterpret_cast<uint64_t>(&g_scale), t->scale_site, t->scale_resume, &load)) {
 		return refuse("the scale load cannot reach its resume point");
 	}
-	bool new_order = JitterOrderWanted();
+	bool new_order = !t->jitter_order.empty() && JitterOrderWanted();
 	if (new_order) {
-		const char* why = t->jitter_order.empty() ? "its file has none" : nullptr;
+		const char* why = nullptr;
 		for (const auto& pt: t->jitter_order) {
 			if (!PatchMatches(text + pt.rva, pt) || !same_as_file(pt.rva, pt.len)) why = "the game's code is another one there";
 		}
 		new_order = why == nullptr;
-		std::fprintf(stderr, "[pssr-base] KYTY_PSSR_JITTER_ORDER=1: %s%s\n", new_order ? "the jitters come in the new order" : "the game's own order stays: ",
+		std::fprintf(stderr, "[pssr-base] jitter order: %s%s\n", new_order ? "the route's (KYTY_PSSR_JITTER_ORDER=0 leaves the game's own)" : "the game's own order stays: ",
 		             new_order ? "" : why);
 	}
 	// Writes: none above this line.
