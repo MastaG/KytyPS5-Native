@@ -87,6 +87,16 @@ public:
 	explicit Viewer(uint16_t port, uint32_t width = 640, uint32_t height = 360, const KytyLink::Introduction& by = Secret()) {
 		session.Connect(KytyLink::Address::Loopback(KytyLink::Family::V4, port), by, {.width = width, .height = height, .most_packets = 4000});
 	}
+	// A pad as early as there can be one: what is said of it before there is a connection goes nowhere.
+	bool Plug(uint8_t number) {
+		const auto until = NowUs() + 3000000;
+		while (!IsConnected() && NowUs() < until) {
+			std::this_thread::sleep_for(std::chrono::microseconds(200));
+		}
+		session.Pads().Describe({.pad = number, .maker = 0x054c, .product = 0x0ce6, .can = KytyLink::PAD_MOTORS | KytyLink::PAD_HAPTICS});
+		session.Pads().State(number, {});
+		return IsConnected();
+	}
 	bool Next(int ms = 5000) {
 		for (const auto until = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < until;) {
 			session.Player().Wait(NowUs() + 5000);
@@ -313,8 +323,7 @@ void ThereAndBack(World& world) {
 	CHECK(scene.Times("taken-while-it-flows") == 0);
 
 	Viewer again(scene.port, 320, 180); // a smaller window, and a pad from the first moment on: the sign is there before it (HasEndedWell)
-	again.session.Pads().Describe(Pad(0));
-	again.session.Pads().State(0, {});
+	CHECK(again.Plug(0));
 	CHECK(again.Next(8000) && Within(5000, [&] { return again.Next() && again.ShowsTheScreen(); }) && again.facts.flat_width == 320 && again.facts.flat_height == 180);
 	CHECK(Within(1000, [&] { return Count(Read(scene.pads), "made") == 2; }));
 	kill(scene.entry, SIGTERM);
@@ -461,8 +470,7 @@ void Unannounced(World& world) {
 	Scene scene(world, "unannounced");
 	fs::create_directory(scene.busy.string() + ".seen");
 	Viewer viewer(scene.port);
-	viewer.session.Pads().Describe(Pad(0));
-	viewer.session.Pads().State(0, {});
+	(void)viewer.Plug(0); // (it may be sent away before that)
 	CHECK(!viewer.Next(1500));
 	scene.HasEndedWell();
 	scene.HasSaid(RunEnd::Stopped, "Not announced");
