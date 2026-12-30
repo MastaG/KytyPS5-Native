@@ -58,6 +58,7 @@ private:
 	bool               Unpaired(); // no picture before this frame; false
 	void               NoPicture();
 	[[nodiscard]] bool Holds() const { return m_common.host.pace.On() && m_common.host.pace.hold && m_shortest > 0; }
+	[[nodiscard]] double WouldStand() const { return Holds() && Picture::FrameGen::GameHold::Fits(m_shortest) ? 2 * m_shortest : 0; } // each of the game's frames, held for pictures
 	void               TellHold(); // for how long the game's frames stand now, when that has changed
 	[[nodiscard]] bool Room();
 	void               ResetGenerators();
@@ -83,6 +84,12 @@ private:
 	double                           m_unseen_from = 0;          // ... its flip
 	double                           m_try_at = 0;               // while it is too slow: when the next picture is made to see whether it still is
 	int                              m_tries  = 0;               // ... and how many frames it may take for that
+	// The same with the game held as it is for pictures: let go, it can fill the GPU, and the program waits behind the game's next frame. For a second at first, and again after
+	// a wait that doubles.
+	static constexpr double          kHeldTry = 1, kHeldWait = 2, kLongestHeldWait = 160;
+	bool                             m_behind    = false;        // since the last picture
+	double                           m_held_from = 0;
+	double                           m_held_wait = kHeldWait;
 	double                           m_generated_at   = 0;       // when that was handed over; from when it is seen done, that time
 	bool                             m_follows = false; // the display follows the flips: PendingIn is asked, not Tick
 	bool                             m_tell_shortest = false; // the shortest wait has changed

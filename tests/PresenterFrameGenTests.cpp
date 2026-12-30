@@ -717,6 +717,40 @@ void ProgramThatIsTooSlow() {
 	}
 }
 
+// ---- A game that is held at half the display's rate for its pictures (gameHold.h) is let go when none come, and faster then: the program is judged by the held game ----
+void ProgramThatIsFastEnoughForAHeldGame() {
+	Begin("ProgramThatIsFastEnoughForAHeldGame", 0, {Maker::Helix});
+	g.latency = 0.001;
+	Side       side;
+	const auto play = [&](double program, int frames) {
+		g.program        = program;
+		const int before = g.shown_generated;
+		PlayVrr(side, [](int) { return 1 / 45.0; }, frames, 60);
+		return g.shown_generated - before;
+	};
+	CHECK(play(0.016, 200) > 150 && g.hold > 0);
+	(void)play(0.060, 400);
+	CHECK(play(0.060, 200) <= 4 && g.hold == 0);
+	(void)play(0.016, 400);
+	CHECK(play(0.016, 200) > 150 && g.hold > 0);
+	// Let go, the game fills the GPU, and the program waits behind its next frame: fast enough for the held one alone (PPSA38500, the helper on the graphics queue).
+	const auto beside = [&](int frames, double held) {
+		const int before = g.shown_generated;
+		int       holds  = 0;
+		PlayVrr(side, [&](int) { g.program = g.hold > 0 ? held : 0.040, holds += g.hold > 0 ? 1 : 0; return 1 / 45.0; }, frames, 60);
+		return std::pair {g.shown_generated - before, holds};
+	};
+	(void)play(0.060, 400); // something else for a while
+	(void)beside(1200, 0.012);
+	CHECK(beside(200, 0.012).first > 150 && g.hold > 0);
+	(void)beside(1200, 0.045); // and one that is too slow for that as well does not keep the game held
+	const auto [shown, holds] = beside(4000, 0.045);
+	CHECK(shown <= 100 && holds < 400);
+	g.Allow({});
+	side.Flip(side.NewFrame());
+	side.Clear();
+}
+
 // ---- Its program ends in the middle of a picture: that one is never shown, though the program says that it is through with it, and the game's frame behind it is ----
 void ProgramThatEndsAtAPicture() {
 	for (const bool dynamic: {false, true}) {
@@ -987,6 +1021,7 @@ int main() {
 	EveryPair();
 	PicturesThatCome();
 	ProgramThatIsTooSlow();
+	ProgramThatIsFastEnoughForAHeldGame();
 	ProgramThatEndsAtAPicture();
 	DelayThatBecomesShorter();
 	PairThatIsNotTaken();
