@@ -30,6 +30,7 @@ PICTURE_TEST(MakoRuntimeSettings) { // the switches are read once; the variant i
 	setenv("KYTY_MAKO_FG_DUMP_FRAMES", "5", 1);
 	CHECK(Switches::ReadRuntimeSettings().dump.frames == 7);
 	unsetenv("KYTY_MAKO_FG_DUMP_FRAMES");
+	CHECK(Switches::ReadRuntimeSettings().own_queue);
 	const auto now = MV::Current();
 	MV::SetCurrent(MV::Kind::Game);
 	CHECK(!Switches::ReadRuntimeSettings().optical_flow && Switches::LocalSelected());
@@ -67,6 +68,15 @@ PICTURE_TEST(MakoProgramSwitches) {
 	CHECK(!s.host_named && s.latency_log && s.patient); // an empty variable is an unset one
 	g_env = {{"KYTY_MAKO_FG_PATIENCE", "0"}};
 	CHECK(!Switches::ProgramSettingsFrom(Env).patient);
+}
+
+PICTURE_TEST(MakoOwnQueueSwitch) { // on unless it is 0
+	const auto with = [](const char* value) {
+		g_env = {{"KYTY_MAKO_FG_OWN_QUEUE", value}};
+		return Switches::OwnQueueFrom(Env);
+	};
+	g_env = {};
+	CHECK(Switches::OwnQueueFrom(Env) && with("1") && with("") && !with("0"));
 }
 
 PICTURE_TEST(MakoHudSwitches) {

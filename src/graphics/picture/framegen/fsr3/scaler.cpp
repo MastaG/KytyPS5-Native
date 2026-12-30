@@ -1,6 +1,6 @@
 #include "graphics/picture/framegen/fsr3/scaler.h"
 
-#include "graphics/picture/framegen/fsr3/fgScale.spv.h"
+#include "graphics/picture/framegen/fgScale.spv.h"
 
 #include <array>
 

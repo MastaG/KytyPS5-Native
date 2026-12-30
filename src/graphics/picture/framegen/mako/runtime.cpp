@@ -56,6 +56,7 @@ public:
 	void               RecordOutput(vk::CommandBuffer command, const FrameRef& output, SubmitInfo* /*submit*/) override { Output(command, output, 0.5f); }
 	void               Submitted(uint64_t tick) override;
 	void               SetHudMoves(bool on) override;
+	[[nodiscard]] bool NeedsGraphicsQueue() const override { return !m_settings.own_queue; }
 
 	[[nodiscard]] bool CanDynamic() const override { return true; }
 	[[nodiscard]] bool TakeGuides(GuideFrame* out, uint64_t boundary) override { return Ready() && m_guides.Take(boundary, out); }
@@ -110,10 +111,10 @@ private:
 	OpticalFlow                       m_optical_flow;
 	PassTimes                         m_times {m_graphics, m_settings.latency_log};
 	Hud::Step                         m_hud; // the elements of the HUD
-	Dump                              m_dump {m_graphics, m_scheduler, m_settings.dump, m_settings.hud.on};
+	Dump                              m_dump {m_graphics, m_scheduler, m_settings.dump, m_settings.hud.on, m_settings.own_queue};
 
 	History       m_history;
-	HistoryImages m_images {m_graphics};
+	HistoryImages m_images {m_graphics, m_settings.own_queue};
 	GpuBuffer     m_mask; // of the HUD, as MAKO FG's compositor reads it: zeros from its making on, for the HUD is put back instead (Paste)
 	GpuBuffer     m_flow; // the flow tensor
 	vk::Extent2D  m_extent {};
@@ -142,8 +143,8 @@ bool Runtime::Fail(const std::string& why) {
 
 Runtime::Runtime(GraphicContext& graphics, CommandScheduler& scheduler, Errands& errands, const GuideSource& source, TellUnusable unusable, RuntimeSettings settings)
     : m_graphics(graphics), m_scheduler(scheduler), m_unusable(unusable), m_settings(std::move(settings)), m_guides(graphics, scheduler, source),
-      m_model(std::make_shared<ModelOnGpu>(graphics, scheduler, m_settings.model_dir, Use())), m_passes(m_model->passes),
-      m_optical_flow(graphics, scheduler, errands, m_settings.optical_flow_asked), m_hud(graphics, errands, [&scheduler](uint64_t tick) { return scheduler.IsFree(tick); }) {
+      m_model(std::make_shared<ModelOnGpu>(graphics, scheduler, m_settings.model_dir, Use(), m_settings.own_queue)), m_passes(m_model->passes),
+      m_optical_flow(graphics, scheduler, errands, m_settings.optical_flow_asked, m_settings.own_queue), m_hud(graphics, errands, [&scheduler](uint64_t tick) { return scheduler.IsFree(tick); }) {
 	errands.Add([model = m_model] {
 		model->Make();
 		return true;
@@ -295,7 +296,8 @@ bool Runtime::EnsureTargets(const FrameRef& real) {
 	m_extent = real.extent;
 	m_format = real.format;
 	if (const char* what = m_images.Create(m_extent, m_format, HudlessSource())) return Fail(what);
-	if (!m_mask.Create(m_graphics, MaskBytes({m_extent.width, m_extent.height}), vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst, false)) {
+	if (!m_mask.Create(m_graphics, MaskBytes({m_extent.width, m_extent.height}), vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst, false,
+	                   m_settings.own_queue)) {
 		return Fail("mask buffer");
 	}
 	m_clear = true;
@@ -344,7 +346,7 @@ bool Runtime::EnsureFlow(Size guides) {
 	if (m_flow.buffer && m_flow.size >= need) return true;
 	if (m_last_tick != 0) m_scheduler.Wait(m_last_tick);
 	m_flow.Destroy(m_graphics);
-	if (m_flow.Create(m_graphics, need, vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst, false)) return true;
+	if (m_flow.Create(m_graphics, need, vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst, false, m_settings.own_queue)) return true;
 	return Fail("flow buffer");
 }
 
@@ -373,8 +375,8 @@ bool Runtime::MakeFlow(vk::CommandBuffer command, const Passes::Sets& sets, cons
 	const bool without_hud = m_images.Has(2) && TakeHudless(command, sets, f);
 	if (without_hud) m_times.Mark(command, "picture without HUD");
 	if (measure) {
-		const OpticalFlow::Frame picture {m_images.Image(m_history.Older()), m_extent, m_format};
-		m_optical_flow.Record(command, picture, m_last_tick, m_flow.buffer, &m_flow_made); // (else the title's motion stays)
+		const OpticalFlow::Frame picture {m_images.Image(m_history.Older()), m_images.View(m_history.Older()), m_extent, m_format};
+		m_optical_flow.Record(command, m_passes, sets, picture, m_last_tick, m_flow.buffer, &m_flow_made); // (else the title's motion stays)
 		m_times.Mark(command, "optical flow");
 		m_passes.RecordFlow(command, sets, m_flow_made);
 		m_times.Mark(command, "flow tensor");

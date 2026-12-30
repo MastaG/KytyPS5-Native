@@ -119,6 +119,7 @@ void MakoWorld::Begin(long fail_at) {
 MakoWorld::MakoWorld(Mako::RuntimeSettings settings, bool title_hudless, long fail_at): has_way(title_hudless) {
 	Begin(fail_at);
 	settings.model_dir = Folder();
+	if (settings.own_queue) FakeVulkan::HasOwnQueue(m_graphics);
 	m_generator        = Mako::MakeRuntime(m_graphics, Scheduler(), m_errands, Guides(), [](Picture::FrameGen::Unfit what) { g_world->unusable.push_back(what); }, std::move(settings));
 }
 
