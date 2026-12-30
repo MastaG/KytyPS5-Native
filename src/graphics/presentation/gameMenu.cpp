@@ -79,6 +79,7 @@
 #include <filesystem>
 #include <functional>
 #include <ctime>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -110,7 +111,7 @@ enum class Page : uint8_t { Closed, Main, Pad, PadMapping, ConfirmExit, ConfirmR
                             MakoProgramAsk,            // menu V2: MAKO FG's own program: its terms, then the download
                             FallbackAsk,               // menu V2: a lasting fallback, set back to what runs (FallbackNoticeTick)
                             HdrAdjust,                 // menu V2: the Adjust HDR page (V2HdrRows)
-                            PadJoin,                   // menu V2: the PS button of a pad without a player (V2PadJoin)
+                            PadJoin,                   // menu V2: Share + Options or the PS button of a pad without a player (JoinAsk)
                             LinkedDevices,             // menu V2: who may connect by KytyLink (V2LinkedDeviceRows)
                             UnpairAsk,                 // menu V2: "Unpair?" for one of them (MenuState::device)
                             TurnAwayAsk };             // menu V2: there is a code on the TV: turn away the device that asked for it?
@@ -160,9 +161,17 @@ std::atomic<uint64_t> g_revision {0};
 std::atomic<bool>     g_plan_dirty {false}; // the plan file: write at the next overlay frame (PlanFileTick)
 std::string g_cheat_message;
 
-// Window thread only: Share and Options held, for the combination.
-bool g_back_down  = false;
-bool g_start_down = false;
+constexpr uint32_t PadBit(SDL_GamepadButton button) { return 1u << static_cast<uint32_t>(button); }
+constexpr uint32_t kShareOptions = PadBit(SDL_GAMEPAD_BUTTON_BACK) | PadBit(SDL_GAMEPAD_BUTTON_START); // together: the menu, or the question of who plays
+// What is pressed on each pad, by SDL's id, from its first press until it is unplugged. Window thread only.
+struct PadPresses {
+	uint32_t held  = 0; // PadBit
+	uint32_t alone = 0; // those meant for the game while no player had the pad (NotePress)
+	// SDL's time, in ns; 0: not known, never.
+	uint64_t came = 0, pressed = 0, told = 0;
+	uint64_t deaf_until = 0; // its question has closed by itself (JoinClose): what is pressed was meant for that
+};
+std::map<int, PadPresses> g_presses;
 
 std::atomic<int>  g_pad_sync {0};         // menu V2: 1 the menu opened, 2 it closed (TakeGameMenuPadSync)
 std::atomic<bool> g_save_pending {false}; // menu V2: a menu-file change waits for the menu to close
@@ -1123,6 +1132,25 @@ const Libs::Controller::PadEntry* FindPad(const PadRows& rows, int id) {
 	return nullptr;
 }
 
+// A pad's name in one line. An app's says so: there may be one like it at this machine.
+std::string PadLabel(const Libs::Controller::PadEntry& e) {
+	std::string name = e.name;
+	if (constexpr std::string_view more = " Wireless Controller"; name.starts_with("DualSense") && name.ends_with(more)) {
+		name.resize(name.size() - more.size());
+	}
+	return e.way == Libs::Controller::PadEntry::Way::App ? name + " (KytyLink)" : name;
+}
+
+// Whose place it is that a pad gets as player 1. Empty: nobody's. Sense controllers have it too, and keep it.
+std::string PlayerOneNow(const PadRows& rows) {
+	if (Libs::Controller::KeyboardPlayerSetting() == 1) return "Keyboard";
+	for (int i = 0; i < rows.n; i++) {
+		const auto& e = rows.pads[static_cast<size_t>(i)];
+		if (e.player == 0 && !(e.way == Libs::Controller::PadEntry::Way::Headset && Libs::Controller::PadVrPortsOpen())) return PadLabel(e);
+	}
+	return Libs::Controller::PlayerOneIsApps() ? "KytyLink" : ""; // (the place waits for a pad of the app)
+}
+
 // The settings of any kind of controller that has the part.
 void PadPartRows(int id, std::vector<PadRow>* rows) {
 	auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
@@ -2040,10 +2068,123 @@ bool LeavePrompt(const MenuState& from, MenuState to) {
 // staged rows the leave prompt comes first; on the leave prompt it discards (nothing staged ran in the game) and closes.
 MenuState g_join_back; // where the question of a pad that joins goes back to (Closed, or the menu's page). Window thread.
 
+// That question closes by itself, for it holds back everybody's input, and the pad may be one that nobody holds.
+constexpr int      kJoinTick    = -3; // user.code, beside kKeepTick
+constexpr uint64_t kJoinSeconds = 20;
+SDL_TimerID        g_join_timer    = 0; // window thread, as the next
+uint64_t           g_join_until_ns = 0;
+
+Uint32 JoinTick(void* /*userdata*/, SDL_TimerID /*timer*/, Uint32 /*interval*/) {
+	SDL_Event e {};
+	e.type      = g_repeat_event;
+	e.user.code = kJoinTick;
+	SDL_PushEvent(&e);
+	return 1000; // (until it is closed: SDL's queue may have been full)
+}
+
+void JoinTimerStop() {
+	if (g_join_timer != 0) {
+		SDL_RemoveTimer(g_join_timer);
+		g_join_timer = 0;
+	}
+}
+
+void JoinClose() {
+	JoinTimerStop();
+	HoldStop(); // (a held arrow is not for the row beneath)
+	SetState(g_join_back);
+}
+
+// Nobody has answered. Somebody may be about to: what the pad presses in the next moment, and until all of it is let go, does nothing to the menu's page that is there again.
+void JoinTimeout() {
+	constexpr uint64_t kLateNs = 400000000ull; // as kUnaskedGuardNs
+	if (const auto it = g_presses.find(GetState().pad); it != g_presses.end()) {
+		it->second.deaf_until = SDL_GetTicksNS() + kLateNs;
+	}
+	JoinClose();
+}
+
+// The player that a pad can join as, beside player 1; -1: none.
+int JoinNext() { return Config::VrEnabled() ? -1 : Libs::Controller::NextPlayer(); } // (in VR there is one player)
+
+// Whether there is no place at all: the keyboard has player 1 to itself (F8), and there is no other.
+bool JoinNowhere() { return Libs::Controller::KeyboardPlayerSetting() == 1 && JoinNext() < 0; }
+
+// ---- A pad that no player has does nothing in the game. Whoever presses something on it is told so in one line, with the way to play with it; nothing else comes of it.
+constexpr uint64_t kPadSettles = 1000000000ull;  // what is held or said while a pad comes is no press of somebody's
+constexpr uint64_t kCopyComes  = 100000000ull;   // Steam's pad says what the real one does so much later at most, or the other way round
+constexpr uint64_t kTellAgain  = 60000000000ull;
+
+// At each press, before the menu takes it. Started from Steam, Kyty may see a pad twice: itself, and the one that Steam makes of it. Then one of the two has no player, or
+// neither has, but nobody is left out: one line at most, by the name of whichever said the press first. (For Share and Options, too, either of the two may ask first, and the question is that one's.)
+void NotePress(int pad, SDL_GamepadButton button, uint64_t now) {
+	auto& mine       = g_presses[pad];
+	mine.pressed     = now;
+	const bool plays = Libs::Controller::PadPlayer(pad) >= 0;
+	bool       copy  = false;
+	for (auto& [id, other]: g_presses) {
+		const uint64_t apart = now > other.pressed ? now - other.pressed : other.pressed - now;
+		if (id == pad || other.pressed == 0 || apart > kCopyComes || Libs::Controller::PadIsSteams(id) == Libs::Controller::PadIsSteams(pad)) {
+			continue;
+		}
+		copy = true;
+		if (plays) {
+			other.alone = 0;
+		}
+	}
+	if (!plays && !copy && !GameMenuOpen() && now - mine.came > kPadSettles) {
+		mine.alone |= PadBit(button);
+	}
+}
+
+// The line comes when the button is let go: by then Share and Options have asked their question if they were pressed together, and a copy has shown itself as one.
+void TellNoPlayer(int pad, SDL_GamepadButton button, uint64_t now) {
+	auto& mine = g_presses[pad];
+	if ((mine.alone & PadBit(button)) == 0) {
+		return;
+	}
+	mine.alone &= ~PadBit(button);
+	if (GameMenuOpen() || !Libs::Controller::PadsJoin() || Libs::Controller::PadPlayer(pad) >= 0 || (mine.told != 0 && now - mine.told < kTellAgain) || JoinNowhere()) {
+		return;
+	}
+	mine.told           = now;
+	const PadRows rows  = ReadPadRows();
+	const auto*   e     = FindPad(rows, pad);
+	const bool    hands = e != nullptr && e->way == Libs::Controller::PadEntry::Way::Headset;
+	const auto    by    = Libs::Controller::PadMenuButtons(pad);
+	const auto&   press = !by.pair.empty() ? by.pair : by.alone;
+	NotifyOutsideMenu((e != nullptr ? PadLabel(*e) : "Controller") + (hands ? " have no player" : " has no player"),
+	                  !press.empty() ? press + ": play with it" : "Kyty's menu, Controllers: its player"); // (that one opens by another pad or F10)
+}
+
+void JoinAsk(int pad, uint64_t now) {
+	if (JoinNowhere()) { // a question with Cancel alone would only hold back everybody's input
+		if (auto& told = g_presses[pad].told; told == 0 || now - told >= kTellAgain) {
+			told = now;
+			NotifyOutsideMenu("Keyboard is player 1", "F8 on it: another player");
+		}
+		return;
+	}
+	g_presses[pad].told = now; // (the question says it too, and its two buttons are still to be let go)
+	g_join_back = GetState();
+	JoinTimerStop();
+	if (g_repeat_event == 0) {
+		g_repeat_event = SDL_RegisterEvents(1);
+	}
+	if (g_repeat_event != 0) {
+		g_join_until_ns = SDL_GetTicksNS() + kJoinSeconds * 1000000000ull;
+		g_join_timer    = SDL_AddTimer(static_cast<Uint32>(kJoinSeconds * 1000), JoinTick, nullptr);
+	}
+	MenuState s;
+	s.page = Page::PadJoin;
+	s.pad  = pad;
+	SetState(s);
+}
+
 void CloseMenu() {
 	const MenuState state = GetState();
 	if (state.page == Page::PadJoin) {
-		SetState(g_join_back);
+		JoinClose();
 		return;
 	}
 	if (state.page == Page::ConfirmKeep) {
@@ -2879,7 +3020,16 @@ void V2ControllerRows(V2Page& p, const MenuState& state) {
 		r.activate = [player] { Libs::Controller::PlayerLeave(player); };
 		p.rows.push_back(std::move(r));
 	}
-	if (Libs::Controller::PadsJoin()) p.status.emplace_back("Another controller joins with its PS button.");
+	if (Libs::Controller::PadsJoin()) {
+		Libs::Controller::MenuButtons by;
+		for (int i = rows.n - 1; i >= 0; i--) { // the first one that could
+			if (const auto& e = rows.pads[static_cast<size_t>(i)]; e.player < 0) {
+				if (auto its = Libs::Controller::PadMenuButtons(e.id); !its.pair.empty() || !its.alone.empty()) by = std::move(its);
+			}
+		}
+		const std::string press = by.pair.empty() ? "its " + by.alone : by.alone.empty() ? by.pair : by.pair + ", or its " + by.alone;
+		p.status.push_back("Another controller joins with " + press + ".");
+	}
 	V2PadPromptsRow(p);
 }
 
@@ -3910,10 +4060,11 @@ V2Page V2Build(const MenuState& state) {
 		case Page::PadJoin: {
 			const PadRows rows = ReadPadRows();
 			const auto*   pad  = FindPad(rows, state.pad);
-			const int     next = Libs::Controller::NextPlayer();
+			const int     next = JoinNext();
 			p.card             = true;
 			p.title            = "Who plays with this controller?";
-			if (pad != nullptr) p.header.emplace_back(pad->name);
+			if (pad != nullptr) p.header.push_back(PadLabel(*pad));
+			if (const auto has = PlayerOneNow(rows); !has.empty()) p.header.push_back("Player 1 now: " + has);
 			const auto button = [&p](std::string label, std::function<void()> press) {
 				V2Row r;
 				r.label    = std::move(label);
@@ -3924,16 +4075,16 @@ V2Page V2Build(const MenuState& state) {
 			if (Libs::Controller::KeyboardPlayerSetting() != 1) { // (the keyboard's own otherwise)
 				button("Player 1", [id] {
 					(void)Libs::Controller::PadJoin(id, 0);
-					SetState(g_join_back);
+					JoinClose();
 				});
 			}
 			if (next > 0) { // one whose controller is off goes on; else a new one
 				button("Player " + std::to_string(next + 1), [id, next] {
 					(void)Libs::Controller::PadJoin(id, next);
-					SetState(g_join_back);
+					JoinClose();
 				});
 			}
-			button("Cancel", [] { SetState(g_join_back); });
+			button("Cancel", [] { JoinClose(); });
 			break;
 		}
 		case Page::AskRestart: {
@@ -4032,7 +4183,7 @@ void V2Back(const MenuState& state) {
 			SetState(V2SettingsState(static_cast<int>(V2Tab::Graphics)));
 			break;
 		case Page::FallbackAsk: SetState(g_fb_back); break;
-		case Page::PadJoin: SetState(g_join_back); break;
+		case Page::PadJoin: JoinClose(); break;
 		case Page::ConfirmExit: SetState(V2MainState(V2Main::Exit)); break;
 		case Page::ConfirmRestart: SetState(V2MainState(V2Main::Restart)); break;
 		case Page::ConfirmKeep: KeepResolve(false); break;
@@ -4862,6 +5013,14 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		}
 		return true;
 	}
+	if (g_repeat_event != 0 && event.type == g_repeat_event && event.user.code == kJoinTick) {
+		if (GetState().page != Page::PadJoin) {
+			JoinTimerStop();
+		} else if (SDL_GetTicksNS() >= g_join_until_ns) { // (not one that came late, from a question before)
+			JoinTimeout();
+		}
+		return true;
+	}
 	if (g_repeat_event != 0 && event.type == g_repeat_event && event.user.code == kResetTick) { // Triangle held 0.5 s
 		V2ResetFire(event);
 		return true;
@@ -4878,16 +5037,21 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			default: return true;
 		}
 	}
+	if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
+		g_presses[static_cast<int>(event.gdevice.which)] = {.came = event.common.timestamp};
+	} else if (event.type == SDL_EVENT_GAMEPAD_REMOVED) {
+		g_presses.erase(static_cast<int>(event.gdevice.which));
+	}
 	// The question of a pad that joins is that pad's to answer, and goes with it. The others and the keyboard can only take
 	// it away (Circle, PS; Escape, F10): it holds back everybody's input.
 	if (const MenuState st = GetState(); st.page == Page::PadJoin) {
 		if (event.type == SDL_EVENT_GAMEPAD_REMOVED && static_cast<int>(event.gdevice.which) == st.pad) {
-			SetState(g_join_back);
+			JoinClose();
 			return false;
 		}
 		if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && static_cast<int>(event.gbutton.which) != st.pad) {
 			if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST || event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
-				SetState(g_join_back);
+				JoinClose();
 			}
 			return true;
 		}
@@ -4903,13 +5067,11 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		return true;
 	}
 	if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || event.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
-		const bool down   = event.gbutton.down;
-		const auto button = static_cast<SDL_GamepadButton>(event.gbutton.button);
-		if (button == SDL_GAMEPAD_BUTTON_BACK) {
-			g_back_down = down;
-		} else if (button == SDL_GAMEPAD_BUTTON_START) {
-			g_start_down = down;
-		}
+		const bool down    = event.gbutton.down;
+		const auto button  = static_cast<SDL_GamepadButton>(event.gbutton.button);
+		const int  pad     = static_cast<int>(event.gbutton.which);
+		auto&      presses = g_presses[pad];
+		presses.held       = down ? presses.held | PadBit(button) : presses.held & ~PadBit(button);
 		if (!down && g_held.load() == static_cast<int>(button) + 1) {
 			HoldStop();
 		}
@@ -4917,24 +5079,26 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			V2ResetCancel(); // (released before 0.5 s: no reset)
 		}
 		if (!down) {
+			TellNoPlayer(pad, button, event.common.timestamp);
 			return false; // releases go on to the game: nothing stays held there
 		}
-		Libs::Controller::PadUsed(static_cast<int>(event.gbutton.which));
-		const AsPad as(static_cast<int>(event.gbutton.which));
-		const bool  combination = (button == SDL_GAMEPAD_BUTTON_BACK && g_start_down) ||
-		                          (button == SDL_GAMEPAD_BUTTON_START && g_back_down);
+		if (presses.deaf_until != 0) {
+			if (event.common.timestamp < presses.deaf_until || presses.held != PadBit(button)) {
+				return true;
+			}
+			presses.deaf_until = 0;
+		}
+		Libs::Controller::PadUsed(pad);
+		NotePress(pad, button, event.common.timestamp);
+		const AsPad as(pad);
+		const bool  combination = (PadBit(button) & kShareOptions) != 0 && (presses.held & kShareOptions) == kShareOptions;
 		if (button == SDL_GAMEPAD_BUTTON_GUIDE || combination) {
-			const int pad = static_cast<int>(event.gbutton.which);
 			const MenuState now = GetState();
 			if (now.page != Page::PadJoin && Libs::Controller::PadsJoin() && Libs::Controller::PadPlayer(pad) < 0) {
 				if (now.page != Page::Closed && now.page != Page::Main && now.page != Page::Settings) {
 					return true; // (a question or a page of its own is open: not this pad's to close)
 				}
-				g_join_back = now;
-				MenuState s;
-				s.page = Page::PadJoin;
-				s.pad  = pad;
-				SetState(s);
+				JoinAsk(pad, event.common.timestamp);
 				return true;
 			}
 			if (GameMenuOpen()) {
@@ -5385,6 +5549,12 @@ bool GameMenuWantsFrame() noexcept {
 
 std::unique_ptr<ImTextureData> DecodeMenuIcon(const std::vector<std::byte>& png, int px) {
 	return V2DecodeIcon(png, px);
+}
+
+void GameMenuMissesPad(int pad) {
+	if (const auto it = g_presses.find(pad); it != g_presses.end()) {
+		it->second.held = it->second.alone = 0;
+	}
 }
 
 bool GameMenuOpen() noexcept {

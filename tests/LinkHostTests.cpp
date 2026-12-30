@@ -150,6 +150,13 @@ struct Gpu {
 		app.apiVersion = VK_API_VERSION_1_3;
 		vk::InstanceCreateInfo instance {};
 		instance.pApplicationInfo = &app;
+		// (the window's overlay looks up what it could need of a surface too)
+		const char* surface = VK_KHR_SURFACE_EXTENSION_NAME;
+		const auto  offers  = vk::enumerateInstanceExtensionProperties();
+		if (std::ranges::any_of(offers.value, [surface](const auto& e) { return std::strcmp(e.extensionName.data(), surface) == 0; })) {
+			instance.enabledExtensionCount   = 1;
+			instance.ppEnabledExtensionNames = &surface;
+		}
 		CHECK(vk::createInstance(&instance, nullptr, &graphics.instance) == vk::Result::eSuccess);
 		VULKAN_HPP_DEFAULT_DISPATCHER.init(graphics.instance);
 		const auto  devices    = graphics.instance.enumeratePhysicalDevices();
@@ -1515,6 +1522,7 @@ void AtTheService(Gpu& gpu) {
 		CHECK(Within(COMES, [] { return Link::Status().kind == Kind::Ready; }));
 		app.Connect(); // by the service's: handed on
 		CHECK(app.Until([&] { return FourColours(app); }) && Link::Status().kind == Kind::Connected);
+		CHECK(service.service.Status().now.second == KytyLink::PlaceTwo::Free); // (Taken: TheChosenPlayer has the pads for it)
 		Link::LetAsk(false);
 		CHECK(Within(COMES, [&] { return service.pairing.New().may == May::Blocked && Link::GetNewDevices().may == May::Blocked; }));
 		Link::LetAsk(true);
@@ -2006,9 +2014,31 @@ void InTheHeadset(Gpu& gpu) {
 
 // The window's part (window/window.cpp): SDL's events, first to Kyty's menu.
 int  g_quits = 0; // so often was the title to end
+void PumpAxis(int id, SDL_GamepadAxis a, Sint16 value) {
+	if (a == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || a == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+		HostInputPadTrigger(id, a == SDL_GAMEPAD_AXIS_LEFT_TRIGGER, Controller::controller_get_trigger(value));
+	} else {
+		Controller::SetAxis(id, static_cast<Controller::Axis>(a), Controller::controller_get_axis(SDL_JOYSTICK_AXIS_MIN, SDL_JOYSTICK_AXIS_MAX, value));
+	}
+}
 void Pump() {
 	for (SDL_Event e; SDL_PollEvent(&e);) {
-		if (ProcessGameMenuInput(e)) {
+		const bool took = ProcessGameMenuInput(e);
+		if (const int sync = TakeGameMenuPadSync(); sync == 1) { // (SyncPadsForMenu)
+			Controller::ResetInputState();
+		} else if (sync != 0) {
+			int             n   = 0;
+			SDL_JoystickID* ids = SDL_GetGamepads(&n);
+			for (int i = 0; i < n; i++) {
+				for (int a = 0; a < SDL_GAMEPAD_AXIS_COUNT; a++) {
+					if (auto* pad = SDL_GetGamepadFromID(ids[i]); pad != nullptr) {
+						PumpAxis(static_cast<int>(ids[i]), static_cast<SDL_GamepadAxis>(a), SDL_GetGamepadAxis(pad, static_cast<SDL_GamepadAxis>(a)));
+					}
+				}
+			}
+			SDL_free(ids);
+		}
+		if (took) {
 			continue;
 		}
 		switch (e.type) {
@@ -2025,16 +2055,7 @@ void Pump() {
 				break;
 			case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
 			case SDL_EVENT_GAMEPAD_BUTTON_UP: HostInputPadButton(static_cast<int>(e.gbutton.which), e.gbutton.button, e.gbutton.down); break;
-			case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
-				const int  id = static_cast<int>(e.gaxis.which);
-				const auto a  = static_cast<SDL_GamepadAxis>(e.gaxis.axis);
-				if (a == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || a == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
-					HostInputPadTrigger(id, a == SDL_GAMEPAD_AXIS_LEFT_TRIGGER, Controller::controller_get_trigger(e.gaxis.value));
-				} else {
-					Controller::SetAxis(id, static_cast<Controller::Axis>(a), Controller::controller_get_axis(SDL_JOYSTICK_AXIS_MIN, SDL_JOYSTICK_AXIS_MAX, e.gaxis.value));
-				}
-				break;
-			}
+			case SDL_EVENT_GAMEPAD_AXIS_MOTION: PumpAxis(static_cast<int>(e.gaxis.which), static_cast<SDL_GamepadAxis>(e.gaxis.axis), e.gaxis.value); break;
 			case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
 			case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
 			case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
@@ -2322,6 +2343,349 @@ void ThePads(Gpu& gpu) {
 	Controller::Shutdown();
 	SDL_Quit();
 	Config::SetVrEnabled(false);
+}
+
+// A pad of this machine, but for its cable.
+struct Here final: Controller::FarPad {
+	std::mutex              mutex;
+	Controller::FarPadState state;
+	Controller::VirtualPad  plug;
+
+	Controller::FarPadState Look() override {
+		std::lock_guard lock(mutex);
+		return state;
+	}
+	void Motors(uint16_t, uint16_t) override {}
+	void Hold(SDL_GamepadButton button, bool down) {
+		std::lock_guard lock(mutex);
+		state.held = down ? state.held | 1u << button : state.held & ~(1u << button);
+		state.presses[button] += down ? 1 : 0;
+	}
+};
+
+// Which player the one at the app is: as he has chosen there, in a title that is not in VR, with somebody at this machine.
+void TheChosenPlayer(Gpu& gpu) {
+	using namespace KytyLink;
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+	CHECK(SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_AUDIO));
+	setenv("KYTY_PAD_PROFILES", (std::filesystem::temp_directory_path() / ("link-host-pads-" + std::to_string(getpid()))).c_str(), 1);
+	Config::ConfigOptions options;
+	options.printf_direction = Config::LogDirection::Silent;
+	options.keyboard_player  = 4; // (else player 1 is connected without a pad)
+	Config::Load(options);
+	Controller::Initialize();
+	const int user = Config::GetUserId();
+	CHECK(Controller::PadInit() == 0 && Controller::PadOpen(user, 0, 0, nullptr) == 1);
+	const auto until = [](const std::function<bool()>& is, int ms = COMES) {
+		return Within(ms, [&] {
+			Pump();
+			return is();
+		});
+	};
+	auto  here = std::make_shared<Here>(), other = std::make_shared<Here>();
+	Controller::VirtualPadKind kind {.name = "Here"};
+	kind.buttons = (1u << SDL_GAMEPAD_BUTTON_MISC1) - 1;
+	CHECK(here->plug.Plug(kind, here) && until([&] { return Controller::PadPlayer(here->plug.Id()) == 0; }));
+	{
+		std::lock_guard lock(here->mutex);
+		here->state.sticks[0] = -32768; // it is played
+	}
+	CHECK(until([] { return Pad(1).left_stick_x == 0; }));
+
+	Link::Start(gpu.graphics);
+	App            app;
+	auto&          pads = app.session.Pads();
+	PadDescription xbox {.pad = 1, .maker = 0x045e, .product = 0x0b12, .type = SDL_GAMEPAD_TYPE_XBOXONE, .can = PAD_MOTORS};
+	std::strcpy(xbox.name.data(), "Xbox pad");
+	PadState   state;
+	int        id   = -1; // of the app's pad
+	const auto come = [&](uint8_t player) {
+		app.can.player = player;
+		app.Connect();
+		CHECK(until([&] { return app.IsConnected(); }));
+		pads.Describe(xbox);
+		pads.State(1, state);
+	};
+	const auto there = [&](int player) {
+		return until([&] {
+			Controller::PadEntry list[8];
+			const int            n = Controller::PadList(list, 8);
+			for (int i = 0; i < n; i++) {
+				id = std::strcmp(list[i].name, "Xbox pad") == 0 ? list[i].id : id;
+			}
+			return id >= 0 && Controller::PadPlayer(id) == player;
+		});
+	};
+	const auto gone = [&] {
+		app.session.Disconnect();
+		CHECK(until([&] { return Controller::PadPlayer(id) == -1 && Link::Status().kind == Vr::LinkStatus::Kind::Ready && Controller::PadPlayer(here->plug.Id()) == 0; }));
+		id = -1;
+	};
+	const int one = here->plug.Id();
+	// "Play", which is also what an app says that knows no other: nothing has to be pressed. (A stick is held when it comes.)
+	state.sticks[0] = 32767;
+	come(1);
+	CHECK(there(0) && Controller::PadPlayer(one) == -1 && until([] { return Pad(1).left_stick_x == 255; }));
+	here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, true);
+	CHECK(!until([] { return Pad(1).buttons != 0; }, 150));
+	// Another choice while it is there.
+	app.session.Wish({.width = app.can.width, .height = app.can.height, .player = 2});
+	CHECK(there(1) && Controller::PadPlayer(one) == 0 && Pad(1).buttons == Controller::PAD_BUTTON_CROSS && Pad(1).left_stick_x == 0); // as it is held
+	app.session.Wish(app.can);
+	CHECK(there(0) && Controller::PadPlayer(one) == -1 && !Controller::HasPlayerJoined(1));
+	// The menu closes with the app's pad held: the stick is with the title again, and the button that closed it is not.
+	const auto press = [&](PadButton button, bool down) {
+		state.Set(button, down);
+		pads.State(1, state);
+	};
+	press(PadButton::Guide, true);
+	CHECK(until([] { return GameMenuOpen() && Pad(1).left_stick_x == 128; }));
+	press(PadButton::Guide, false);
+	press(PadButton::East, true);
+	CHECK(until([] { return !GameMenuOpen() && Pad(1).left_stick_x == 255; }) && !until([] { return Pad(1).buttons != 0; }, 150));
+	press(PadButton::East, false);
+	CHECK(!until([] { return Pad(1).buttons != 0; }, 100));
+	press(PadButton::East, true);
+	CHECK(until([] { return Pad(1).buttons == Controller::PAD_BUTTON_CIRCLE; }));
+	press(PadButton::East, false);
+	gone();
+	CHECK(Controller::PadPlayer(one) == 0 && Pad(1).left_stick_x == 0 && Pad(1).buttons == 0); // (its button was held through the menu)
+	here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, false);
+	CHECK(!until([] { return Pad(1).buttons != 0; }, 100));
+	here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, true);
+	CHECK(until([] { return Pad(1).buttons == Controller::PAD_BUTTON_CROSS; }));
+	here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, false);
+	// Player 1 takes his place back while the app is there, and keeps it when that goes. "Play" once more is the newer word.
+	come(1);
+	CHECK(there(0) && Controller::PadJoin(one, 0) && Controller::PadPlayer(id) == -1);
+	gone();
+	CHECK(Controller::PadPlayer(one) == 0);
+	come(1);
+	CHECK(there(0) && Controller::PadPlayer(one) == -1);
+	gone();
+	// Its pad goes and comes while the app stays, as with an empty battery: the place waits for it.
+	come(1);
+	CHECK(there(0));
+	pads.Gone(1);
+	CHECK(until([&] { return Controller::PadPlayer(id) == -1 && !Pad(1).buttons; }) && !until([&] { return Controller::PadPlayer(one) != -1; }, 300));
+	pads.Describe(xbox);
+	pads.State(1, state);
+	id = -1;
+	CHECK(there(0) && Controller::PadPlayer(one) == -1);
+	pads.Gone(1); // and the app goes without it
+	CHECK(until([&] { return Controller::PadPlayer(id) == -1; }));
+	gone();
+	// As player 2, and then somebody else is that: the app hears it.
+	come(2);
+	CHECK(there(1) && Controller::PadPlayer(one) == 0);
+	gone();
+	CHECK(other->plug.Plug(kind, other) && until([&] { return Controller::PadPlayer(other->plug.Id()) == 1; })); // (it takes the place whose pad is off)
+	come(2);
+	CHECK(until([&] { return app.session.Status().problem == Problem::Busy; }) && std::strcmp(app.session.Status().note.data(), "Player 2 taken") == 0);
+	CHECK(until([&] { return Controller::PadList(nullptr, 0) == 2; }) && Controller::PadPlayer(one) == 0 && Controller::PadPlayer(other->plug.Id()) == 1);
+	// In VR there is no player 2.
+	CHECK(until([] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+	Config::SetVrEnabled(true);
+	other->plug.Unplug();
+	come(2);
+	CHECK(until([&] { return app.session.Status().problem == Problem::Busy; }) && std::strcmp(app.session.Status().note.data(), "VR game") == 0);
+	Config::SetVrEnabled(false);
+	Link::Stop();
+	here->plug.Unplug();
+	Pump();
+	Controller::Shutdown();
+	SDL_Quit();
+}
+
+// Kyty's overlay as the window draws it, and what of it the app has got.
+class Drawn {
+public:
+	explicit Drawn(Gpu& gpu): m_gpu(gpu), m_overlay(gpu.graphics), m_present(*gpu.renderer, gpu.graphics) {}
+	~Drawn() {
+		m_present.Wait(m_last);
+		m_overlay.ReleaseVulkan();
+		m_gpu.graphics.device.destroyImageView(m_frame.view, nullptr);
+		m_gpu.graphics.DeleteImage(m_frame.image);
+	}
+	void Once(App& app) {
+		constexpr vk::Extent2D SIZE {1280, 720};
+		constexpr vk::Format   FORMAT = vk::Format::eR8G8B8A8Unorm;
+		if (m_overlay.PrepareFrame(SIZE, FORMAT, 2)) {
+			auto&      command = m_present.BeginCommand();
+			const auto far     = Link::Overlay();
+			m_frame.Configure(m_gpu.graphics, SIZE, FORMAT);
+			m_frame.EnsureView(m_gpu.graphics);
+			m_frame.Transit(command.Handle(), vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentWrite);
+			m_overlay.Record(command.Handle(), m_frame.view);
+			const bool draws = far != nullptr && m_overlay.RecordForHeadset(command.Handle(), *far);
+			m_last           = m_present.Submit();
+			if (draws) {
+				far->Submitted(m_present.GetMasterSemaphore(), m_last);
+			}
+			m_present.Wait(m_last);
+		}
+		std::vector<uint8_t> room(size_t {SIZE.width} * SIZE.height * 4);
+		for (KytyLink::OverlayChange c; app.session.Player().TakeOverlay(room, c); m_has = c) {
+			m_seen.resize(size_t {c.width} * c.height * 4);
+			for (uint32_t y = 0; y < c.part_height; y++) {
+				std::memcpy(m_seen.data() + ((size_t {c.y} + y) * c.width + c.x) * 4, room.data() + size_t {y} * c.part_width * 4, size_t {c.part_width} * 4);
+			}
+		}
+	}
+	// Whether there is something in that part of the picture, in hundredths of it.
+	[[nodiscard]] bool Has(uint32_t x0, uint32_t y0, uint32_t x1, uint32_t y1) const {
+		for (uint32_t y = m_has.height * y0 / 100; y < m_has.height * y1 / 100; y++) {
+			for (uint32_t x = m_has.width * x0 / 100; x < m_has.width * x1 / 100; x++) {
+				if (m_seen[(size_t {y} * m_has.width + x) * 4 + 3] > 200) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+	[[nodiscard]] bool TakesPads() const { return m_has.width != 0 && m_has.wants_input; }
+	// Over one colour, into a file that every viewer reads.
+	void Save(const char* folder, const char* name) const {
+		if (folder == nullptr) {
+			return;
+		}
+		std::FILE* to = std::fopen((std::filesystem::path(folder) / name).c_str(), "wb");
+		CHECK(to != nullptr);
+		std::fprintf(to, "P6 %u %u 255\n", m_has.width, m_has.height);
+		constexpr std::array<uint32_t, 3> GROUND {70, 96, 120};
+		for (size_t i = 0; i < m_seen.size(); i += 4) {
+			for (size_t c = 0; c < 3; c++) {
+				(void)std::fputc(static_cast<int>(std::min(255u, m_seen[i + c] + GROUND[c] * (255u - m_seen[i + 3]) / 255u)), to);
+			}
+		}
+		std::fclose(to);
+	}
+
+private:
+	Gpu&                    m_gpu;
+	SystemOverlay           m_overlay;
+	CommandScheduler        m_present;
+	Presenter::Frame        m_frame;
+	uint64_t                m_last = 0;
+	KytyLink::OverlayChange m_has;
+	std::vector<uint8_t>    m_seen;
+};
+
+// Whoever plays at the app is player 1, also while his pad is away, and somebody takes the pad of this machine: he is told how he gets to play, is asked, and does. Then the other one,
+// with the same press on the app's pad, which is back. Both see it in the app's picture too.
+// LINK_HOST_TESTS_PICTURES=FOLDER: the line and the question are kept there as the app got them.
+void AnotherPlays(Gpu& gpu) {
+	using namespace KytyLink;
+	const char* const folder = std::getenv("LINK_HOST_TESTS_PICTURES");
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+	setenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD", "1", 1); // as Steam does for what it starts
+	CHECK(SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_AUDIO));
+	setenv("KYTY_PAD_PROFILES", (std::filesystem::temp_directory_path() / ("link-host-pads-" + std::to_string(getpid()))).c_str(), 1);
+	Config::ConfigOptions options;
+	options.printf_direction = Config::LogDirection::Silent;
+	Config::Load(options);
+	Controller::Initialize();
+	CHECK(Controller::PadInit() == 0 && Controller::PadOpen(Config::GetUserId(), 0, 0, nullptr) == 1);
+	const auto until = [](const std::function<bool()>& is, int ms = COMES) {
+		return Within(ms, [&] {
+			Pump();
+			return is();
+		});
+	};
+	auto                       here = std::make_shared<Here>(), copy = std::make_shared<Here>();
+	Controller::VirtualPadKind kind {.name = "DualSense Wireless Controller"};
+	kind.vendor  = 0x054c;
+	kind.product = 0x0ce6;
+	kind.type    = SDL_GAMEPAD_TYPE_PS5;
+	CHECK(here->plug.Plug(kind, here) && until([&] { return Controller::PadPlayer(here->plug.Id()) == 0; }));
+	const int one = here->plug.Id();
+	{ // one that Steam made, by SDL's own word for it
+		kind.vendor  = 0x28de;
+		kind.product = 0x11ff;
+		CHECK(copy->plug.Plug(kind, copy) && until([] { return Controller::PadList(nullptr, 0) == 2; }));
+		CHECK(Controller::PadIsSteams(copy->plug.Id()) && !Controller::PadIsSteams(one) && !Controller::PadIsSteams(9999));
+		copy->plug.Unplug();
+		CHECK(until([] { return Controller::PadList(nullptr, 0) == 1; }));
+	}
+	CHECK(Controller::PadMenuButtons(one).pair == "Share + Options");
+
+	Link::Start(gpu.graphics);
+	App            app;
+	Drawn          drawn(gpu);
+	CHECK(Within(60000, [&] { // (what the tests before had to say was never drawn)
+		drawn.Once(app);
+		return !GetSystemOverlayVisualState().active;
+	}));
+	auto&          pads = app.session.Pads();
+	PadDescription steam {.pad = 1, .maker = 0x28de, .product = 0x1142, .type = SDL_GAMEPAD_TYPE_STANDARD};
+	std::strcpy(steam.name.data(), "Steam Controller");
+	PadState state;
+	app.Connect();
+	CHECK(until([&] { return app.IsConnected(); }));
+	pads.Describe(steam);
+	pads.State(1, state);
+	CHECK(until([&] { return Controller::PadPlayer(one) == -1; }));
+	Controller::PadEntry list[4];
+	CHECK(Controller::PadList(list, 4) == 2 && list[1].player == 0);
+	int id = list[1].id;
+	CHECK(Controller::PadMenuButtons(id).pair == "View + Menu" && !GetSystemOverlayVisualState().active);
+	pads.Gone(1);
+	CHECK(until([] { return Controller::PadList(nullptr, 0) == 1; }) && Controller::PlayerOneIsApps());
+	const auto sees = [&](const std::function<bool()>& is) {
+		return until([&] {
+			drawn.Once(app);
+			return is();
+		});
+	};
+	const auto press = [&](SDL_GamepadButton button) {
+		for (const bool down: {true, false}) {
+			here->Hold(button, down);
+			(void)until([] { return false; }, 60);
+		}
+	};
+	// The line, at the top on the right. (One a second after the pad has come counts.)
+	CHECK(until([&] {
+		press(SDL_GAMEPAD_BUTTON_SOUTH);
+		return GetSystemOverlayVisualState().active;
+	}));
+	CHECK(sees([&] { return drawn.Has(60, 5, 95, 20); }) && !drawn.TakesPads() && !GameMenuOpen() && Controller::PadPlayer(one) == -1);
+	(void)sees([from = NowUs()] { return NowUs() - from > 500000; }); // (it slides in)
+	drawn.Save(folder, "line.ppm");
+	// Share and Options on it, and Cross on "Player 1".
+	here->Hold(SDL_GAMEPAD_BUTTON_BACK, true);
+	here->Hold(SDL_GAMEPAD_BUTTON_START, true);
+	CHECK(until([] { return GameMenuOpen(); }) && sees([&] { return drawn.TakesPads() && drawn.Has(40, 40, 60, 60); }));
+	CHECK(!drawn.Has(60, 5, 95, 20)); // the line has said its word
+	drawn.Save(folder, "question.ppm");
+	here->Hold(SDL_GAMEPAD_BUTTON_BACK, false);
+	here->Hold(SDL_GAMEPAD_BUTTON_START, false);
+	(void)until([] { return false; }, 60);
+	press(SDL_GAMEPAD_BUTTON_SOUTH);
+	CHECK(!GameMenuOpen() && Controller::PadPlayer(one) == 0 && !Controller::PlayerOneIsApps());
+	// The same from the app's room.
+	pads.Describe(steam);
+	pads.State(1, state);
+	CHECK(until([] { return Controller::PadList(nullptr, 0) == 2; }) && Controller::PadList(list, 4) == 2 && list[0].player == 0 && list[1].player == -1);
+	id = list[1].id;
+	const auto hold = [&](PadButton button, bool down) {
+		state.Set(button, down);
+		pads.State(1, state);
+	};
+	hold(PadButton::Back, true);
+	hold(PadButton::Start, true);
+	CHECK(until([] { return GameMenuOpen(); }) && sees([&] { return drawn.TakesPads(); }));
+	hold(PadButton::Back, false);
+	hold(PadButton::Start, false);
+	(void)until([] { return false; }, 60);
+	hold(PadButton::South, true);
+	CHECK(until([&] { return !GameMenuOpen() && Controller::PadPlayer(id) == 0 && Controller::PadPlayer(one) == -1; }));
+	app.session.Disconnect();
+	Link::Stop();
+	here->plug.Unplug();
+	Pump();
+	Controller::Shutdown();
+	SDL_Quit();
+	unsetenv("SDL_GAMECONTROLLER_ALLOW_STEAM_VIRTUAL_GAMEPAD");
 }
 
 // The title ends while the GPU does not get on with an app's picture: the app is told all the same, and Kyty does not wait for ever. The last of all, for that end is
@@ -2671,7 +3035,7 @@ void TheLines(const std::filesystem::path& folder) {
 constexpr SideBySide::Case<void (*)(Gpu&)> CASES[] = { // in three groups: QUIET. In each the longest first
 	CASE(NeverWorks), CASE(InFullColour), CASE(NoFullColour), CASE(ThePads), CASE(AtTheService), CASE(ClosedFromAfar), CASE(ByACode),
 	CASE(ThePortIsTaken), CASE(TheServiceStaysAway), CASE(Flat), CASE(AsItIsSeen), CASE(InTheHeadset), CASE(InHdr), CASE(MadeOnes),
-	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks)};
+	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(TheChosenPlayer), CASE(AnotherPlays)};
 #undef CASE
 // NeverWorks takes the codec's library away for a while: nobody beside it. Then those who want full colour, for which the library measures the way of each picture, and a thread that waits
 // for a processor is a slow network to it: beside them only cases that mostly wait. Then those who paint much.

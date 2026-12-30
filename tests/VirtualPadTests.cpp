@@ -232,6 +232,32 @@ void WhatItDoes() {
 	SDL_CloseGamepad(is);
 }
 
+// A stick or a trigger that is held already when the pad comes is said like any other movement; one that rests is not.
+void WhatIsHeldWhenItComes() {
+	auto       pad = std::make_shared<MadeUp>();
+	VirtualPad virtual_pad;
+	pad->now.sticks   = {-32768, 32767, 9000, 0};
+	pad->now.triggers = {16384, 32767};
+	CHECK(virtual_pad.Plug(DualSense(), pad));
+	auto*              is   = Open(virtual_pad.Id());
+	std::array<int, 6> said = {}, times = {};
+	const auto         hear = [&](int ms) {
+        for (const auto& e: Events(ms)) {
+            if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+                said[e.gaxis.axis] = e.gaxis.value;
+                times[e.gaxis.axis]++;
+            }
+        }
+	};
+	hear(20);
+	CHECK((said == std::array {-32768, 32767, 9000, 0, 16384, 32767}) && times[3] <= 1);
+	pad->now.sticks   = {};
+	pad->now.triggers = {};
+	hear(20);
+	CHECK((said == std::array<int, 6> {}));
+	SDL_CloseGamepad(is);
+}
+
 } // namespace
 
 int main() {
@@ -244,6 +270,7 @@ int main() {
 	CHECK(SDL_Init(SDL_INIT_GAMEPAD));
 	WhatItIs();
 	WhatItDoes();
+	WhatIsHeldWhenItComes();
 	const char* hint = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
 	CHECK(hint != nullptr && std::strcmp(hint, "0x054c/0x0ce6,0x7777/0x0001") == 0); // (it holds for the others as before)
 	SDL_Quit();

@@ -160,6 +160,17 @@ bool HeadsetMayLeave() {
 	return source == nullptr || source->MayLeave();
 }
 
+Controller::FarPad::Choice HeadsetChosen() {
+	auto* source = g_source.load();
+	return source != nullptr ? source->Chosen() : Controller::FarPad::Choice {};
+}
+
+void HeadsetNoPlace() {
+	if (auto* source = g_source.load(); source != nullptr) {
+		source->NoPlace();
+	}
+}
+
 HeadsetShake::Hands ControllersShake(const HeadsetSource& source) {
 	std::lock_guard lock(g.input_mutex);
 	return g.shake.Now(g_source == &source && WornLocked(), NowMs());
