@@ -1149,16 +1149,11 @@ void Locked() {
 void NoRoomOnTheDisk() {
 	namespace fs = std::filesystem;
 	Paired     p(Alone("disk"));
-	const auto list = fs::path(p.settings.folder) / "devices", aside = fs::path(p.settings.folder) / "aside";
-	const auto full = [&](bool on) {
+	const auto list = fs::path(p.settings.folder) / "devices";
+	const auto full = [&](bool on) { // (the old list is not put back: Kyty writes the whole of it, and may do so as soon as there is room)
+		fs::remove_all(list);
 		if (on) {
-			std::error_code none;
-			fs::rename(list, aside, none);
 			fs::create_directories(list / "full");
-		} else {
-			fs::remove_all(list);
-			std::error_code none;
-			fs::rename(aside, list, none);
 		}
 	};
 	const auto pair = [&] {
