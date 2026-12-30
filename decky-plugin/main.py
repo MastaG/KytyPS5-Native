@@ -357,6 +357,7 @@ LINK_TITLES = os.path.join(LINK_DIR, "titles.json")
 # The entry "Steam" in the library of KytyLink's apps: Gaming Mode as a whole, for every paired device. "on", or no file for off; the service reads it (Kyty's
 # link_service/steamHere.h). A Kyty that was built without it does not have the name of its program (link_steam/steamProgram.cpp).
 LINK_STEAM = os.path.join(CONFIG_DIR, "kytylink-steam")
+LINK_SEEN = "/run/user/%d/kytylink-steam.seen"  # a device sees it now (link_steam/seenSign.h)
 LINK_STEAM_MARK = b"KytyLinkSteam"
 LINK_LOOKS_S = 10  # so often it is looked whether the list has to be written again
 LINK_LOOKS_MOST_S = 300  # and when that fails, ever later, so often at least
@@ -2605,6 +2606,31 @@ def _link_steam():
     return _word_read(LINK_STEAM, ("on",)) is not None if _binary_has(_emulator(), LINK_STEAM_MARK) else None
 
 
+def _link_seen():
+    """The id of the device that sees the entry "Steam" now, "-" for one without; None: nobody does. The file counts only while its writer has the lock."""
+    try:
+        fd = os.open(LINK_SEEN % _ids()[0], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    except OSError:
+        return None
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            return None
+        except BlockingIOError:
+            word = os.read(fd, 80).decode("ascii", errors="replace").strip()
+        return word if re.fullmatch("-|[0-9a-f]{64}", word) else None  # (else: it is just being written)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+
+
+def _link_seen_by(devices):
+    """The same by its name; "" for one that is not in the list, or has none."""
+    key = _link_seen()
+    return None if key is None else next((d["name"] for d in devices if d["id"] == key.strip("-")), "")
+
+
 def _link_steam_turn(on):
     if on and not _binary_has(_emulator(), LINK_STEAM_MARK):
         raise _LinkError("Not in this Kyty")
@@ -2627,6 +2653,8 @@ class _LinkWatch:
     def __init__(self):
         self.number = 1  # of what is known, another one at each change
         self.asks = self.code = None
+        self.devices = []
+        self.seen_by = None  # the device that sees the entry "Steam", by its name
         self.guessed = False  # Kyty has blocked new devices, as it said last
         self.blocked = False  # and the player is to be told
         self.waiting = 0
@@ -2648,8 +2676,10 @@ class _LinkWatch:
 
     def _set(self, now, blocked=False):
         asks, code = (now["asks"], now["code"]) if now else (None, None)
-        if (asks, code) != (self.asks, self.code) or blocked:
-            self.asks, self.code, self.blocked = asks, code, self.blocked or blocked
+        self.devices = now["devices"] if now else []
+        seen_by = _link_seen_by(self.devices) if now else None
+        if (asks, code, seen_by) != (self.asks, self.code, self.seen_by) or blocked:
+            self.asks, self.code, self.seen_by, self.blocked = asks, code, seen_by, self.blocked or blocked
             self.number += 1
             self.news.set()
 
@@ -2667,7 +2697,7 @@ class _LinkWatch:
             self.waiting -= 1
             self.left = time.monotonic()
         blocked, self.blocked = self.blocked, False
-        return {"number": self.number, "asks": self.asks, "code": self.code, "blocked": blocked}
+        return {"number": self.number, "asks": self.asks, "code": self.code, "seen_by": self.seen_by, "blocked": blocked}
 
     def _wanted(self):
         return (self.waiting > 0 or time.monotonic() - self.left < LINK_LEAVES_S) and _kytylink_on()
@@ -2697,6 +2727,7 @@ class _LinkWatch:
         s.setblocking(False)
         loop = asyncio.get_running_loop()
         await loop.sock_sendall(s, b"watch")
+        now = None
         while True:
             packet = loop.create_task(loop.sock_recv(s, 1 << 16))
             try:
@@ -2704,6 +2735,8 @@ class _LinkWatch:
                     if not self._wanted():
                         return
                     await asyncio.wait({packet}, timeout=0.5)
+                    if now is not None and _link_seen_by(self.devices) != self.seen_by:
+                        self._set(now)
             finally:
                 if not packet.done():  # (it lets go of the socket before that is closed)
                     packet.cancel()
@@ -4871,6 +4904,7 @@ class Plugin:
             out["code"] = _link_watch.code  # (Kyty says it to one who watches alone)
         out["service"] = _link_script() is not None
         out["steam"] = await asyncio.to_thread(_link_steam)
+        out["seen_by"] = _link_seen_by(out["devices"])
         return out
 
     async def link_steam(self, on):

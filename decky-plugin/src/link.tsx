@@ -55,6 +55,24 @@ export function watchLink(): () => void {
   let seen = 0;
   let shown = "";
   let modal: ShowModalResult | undefined;
+  // Whoever sits here is told who sees Steam, also over a game. One that is back at once had lost its network, and has not left.
+  let watcher: string | null = null;
+  let left: ReturnType<typeof setTimeout> | undefined;
+  const watched = (name: string | null) => {
+    clearTimeout(left);
+    left = undefined;
+    if (name === watcher) return;
+    const say = (who: string, what: string) => toast(`${nameOf(who)}: ${what}`, "KytyLink: Steam");
+    if (name !== null) {
+      say(name, "Connected");
+      watcher = name;
+    } else {
+      left = setTimeout(() => {
+        if (watcher !== null) say(watcher, "Disconnected");
+        watcher = null;
+      }, 5000);
+    }
+  };
   const show = (code: string, name: string) => {
     const what = code && `${code} ${name}`;
     if (what === shown) return;
@@ -71,6 +89,7 @@ export function watchLink(): () => void {
         if (!on) return;
         seen = now.number;
         show(now.code ?? "", nameOf(now.asks ?? ""));
+        watched(now.seen_by);
         if (now.blocked) toast("New devices: Blocked", "KytyLink");
       } catch (e) {
         show("", "");
@@ -82,6 +101,7 @@ export function watchLink(): () => void {
   ask();
   return () => {
     on = false;
+    clearTimeout(left);
     show("", "");
   };
 }
@@ -105,7 +125,7 @@ export function LinkRows({ link, busy, act }: { link: Link; busy: boolean; act: 
         {link.service && (
           <ToggleField
             label="Steam"
-            description={link.steam === null ? "Not in this Kyty" : "Full control of Steam"}
+            description={link.steam === null ? "Not in this Kyty" : typeof link.seen_by === "string" ? `Connected: ${nameOf(link.seen_by)}` : "Full control of Steam"}
             checked={link.steam === true}
             disabled={busy || typeof link.steam !== "boolean"}
             onChange={(on) => act(() => linkSteam(on))}

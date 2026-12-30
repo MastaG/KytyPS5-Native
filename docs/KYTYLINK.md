@@ -113,6 +113,7 @@ It is a program of its own, `kyty_emulator --link-steam` (`src/link_steam/`), wh
 - **The PS button** is Steam's there: its menu, and Steam's own combinations. The app's panel opens as always by Share with both shoulder buttons held. In a title of Kyty the PS button is Kyty's menu.
 - **Controllers** become Xbox 360 controllers of this machine, made by uinput, four at most, with vibration. Steam uses the layout for that kind. Not carried: gyro, touchpad, trigger effects, and a headset's own controllers.
 - **A title of Kyty** that is started there takes over: its own stream is the better one. As soon as its run script begins, the controllers above are unplugged, for the title would take them for further players, and the entry ends. The app sees the title starting.
+- **Whoever sits at the machine is told**: the plugin says "Connected" and "Disconnected" with the device's name, over a game as well, and its page has the name for as long as somebody is there. Without the plugin nothing says it.
 - **Steam has to run**, in Gaming Mode. While a title of Kyty runs Steam is mostly unloaded, and the entry says "Another game runs".
 
 **gamescope can crash when a program that takes its picture goes in the wrong moment** (up to 3.17.4, its [issue 2641](https://github.com/ValveSoftware/gamescope/issues/2641)), and the game goes with it. So nothing is taken while nobody looks, and whatever ends the looking,

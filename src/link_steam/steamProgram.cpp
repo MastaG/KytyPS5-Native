@@ -37,6 +37,7 @@ int Main() {
 	SteamEntry::Settings settings {.socket = std::filesystem::path(asked.folder) / "title",
 	                               .busy   = word("KYTY_KYTYLINK_BUSY").empty() ? BusyFile(runtime) : std::filesystem::path(word("KYTY_KYTYLINK_BUSY")),
 	                               .name   = name,
+	                               .seen   = SeenSign::FileIn(runtime),
 	                               .pads   = asked.pads ? AppPads::Maker(SteamPad::Make) : AppPads::Maker([] { return nullptr; }),
 	                               .sound  = asked.sound,
 	                               .hdr    = asked.hdr,

@@ -7,6 +7,7 @@
 #include "link_steam/menuOverStill.h"
 #include "link_steam/screenCoder.h"
 #include "link_steam/screenSound.h"
+#include "link_steam/seenSign.h"
 #include "link_steam/steamProgram.h"
 #include "session/hostSession.h"
 #include "session/titleAtService.h"
@@ -39,6 +40,7 @@ public:
 		KytyLink::SessionSecret secret = {}; // for tests
 		std::string             name;        // this machine's
 		AppPads::Maker          pads;
+		std::filesystem::path   seen;        // seenSign.h
 		std::string             gamescope;   // what "gamescope --version" says (menuOverStill.h)
 		bool                    sound = true, hdr = true, colour = true;
 	};
@@ -81,6 +83,7 @@ private:
 	ScreenCoder                     m_coder;
 	ScreenSound                     m_sound;
 	MenuOverStill                   m_menu; // a stopgap
+	SeenSign                        m_seen;
 	bool                            m_open = false, m_looks = false;
 	uint32_t                        m_connection = 0;
 	uint64_t                        m_away_at = 0, m_checked_at = 0;

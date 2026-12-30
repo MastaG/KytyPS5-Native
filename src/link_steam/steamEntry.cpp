@@ -25,7 +25,7 @@ constexpr uint32_t MOST_FAILED = 3;       // pictures in a row
 
 } // namespace
 
-SteamEntry::SteamEntry(Settings settings): m_settings(std::move(settings)) {
+SteamEntry::SteamEntry(Settings settings): m_settings(std::move(settings)), m_seen(m_settings.seen) {
 	m_offer = {.width = 1920, .height = 1080, .full_colour = m_settings.colour}; // until gamescope has said its size
 	if (!m_settings.sound) {
 		m_offer.sound.reset();
@@ -170,6 +170,9 @@ void SteamEntry::Look(uint64_t now_us) {
 	if (m_settings.sound && m_session.Status().agreed.sound && !m_sound.Begin([this](std::span<const uint8_t> samples) { m_session.SendSound(samples); })) {
 		Say("without sound");
 	}
+	if (const auto device = m_session.Status().device; !m_seen.By(device ? KytyLink::TextOf(*device).data() : "")) {
+		Say("the machine cannot be told that it is seen");
+	}
 	Say("an app sees it");
 }
 
@@ -191,6 +194,7 @@ void SteamEntry::LookAway(uint64_t now_us) {
 	m_sound.End();
 	m_owed    = false;
 	m_away_at = now_us;
+	m_seen.End();
 	Say("nobody sees it any more");
 }
 

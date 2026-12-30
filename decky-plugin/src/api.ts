@@ -392,6 +392,8 @@ export interface Link extends Result {
   code: string | null;
   service?: boolean;
   steam?: boolean | null;
+  // The device that sees the entry "Steam" now, by its name; "": it has none.
+  seen_by?: string | null;
   devices: LinkedDevice[];
   saved: boolean;
   error?: string;
@@ -406,6 +408,8 @@ export interface LinkNews {
   number: number;
   asks: string | null;
   code: string | null;
+  // As in Link.
+  seen_by: string | null;
   blocked: boolean;
 }
 export const linkWatch = callable<[seen: number], LinkNews>("link_watch");

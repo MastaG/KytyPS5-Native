@@ -138,11 +138,11 @@ class Link(unittest.TestCase):
 
     def test_nobody_was_ever_paired(self):
         empty = {"ok": True, "running": False, "may": "allowed", "guessed": False, "asks": None, "code": None, "devices": [], "saved": True}
-        self.assertEqual(self.state(), {**empty, "service": False, "steam": None})
+        self.assertEqual(self.state(), {**empty, "service": False, "steam": None, "seen_by": None})
         self.assertEqual(self.unpair(A), empty)
         self.assertFalse(os.path.exists(main.LINK_DIR))
         os.mkdir(main.LINK_DIR)
-        self.assertEqual(self.state(), {**empty, "service": False, "steam": None})
+        self.assertEqual(self.state(), {**empty, "service": False, "steam": None, "seen_by": None})
 
     def test_the_list_without_a_game(self):
         now = int(time.time())

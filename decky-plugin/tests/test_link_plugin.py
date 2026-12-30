@@ -2,6 +2,7 @@
 
     python3 -m unittest discover -s decky-plugin/tests"""
 import asyncio
+import fcntl
 import json
 import os
 import pwd
@@ -78,7 +79,7 @@ class Plugin(Case):
     def setUp(self):
         super().setUp()
         saved = {n: getattr(main, n) for n in ("_ids", "_kyty", "_user_env", "HOME", "CONFIG_DIR", "KYTYLINK", "LINK_DIR", "LINK_UNIT", "LINK_TITLES", "_link_watch",
-                                               "LINK_WAITS_S", "LINK_LEAVES_S", "LINK_ANSWERS_S", "LINK_LOOKS_S", "PROC", "SETTINGS", "_load", "LINK_FIREWALL")}
+                                               "LINK_WAITS_S", "LINK_LEAVES_S", "LINK_ANSWERS_S", "LINK_LOOKS_S", "PROC", "SETTINGS", "_load", "LINK_FIREWALL", "LINK_SEEN")}
         self.addCleanup(lambda: [setattr(main, n, v) for n, v in saved.items()])
         main._ids = lambda: (os.getuid(), os.getgid())
         main._kyty = lambda: {"source": "plugin", "dir": self.kyty, "emulator": os.path.join(self.kyty, "kyty_emulator")}
@@ -329,6 +330,45 @@ class Plugin(Case):
             self.assertIs(asyncio.run(self.plugin.get_link())["steam"], True)
             self.assertIs(asyncio.run(self.plugin.link_steam("yes"))["steam"], False)  # nothing but True switches it on
             self.assertFalse(os.path.lexists(main.LINK_STEAM))
+
+    def test_who_sees_steam(self):
+        """By the entry's file, as long as somebody holds its lock; said to Steam's side at once, and gone with the holder."""
+        self.put(main.KYTYLINK, "network\n")
+        main.LINK_SEEN = os.path.join(self.dir, "%d.seen")
+        path = main.LINK_SEEN % main._ids()[0]
+        kyty = self.control()
+        kyty.rest = "new allowed\ndevice %s 1 0 One\ndevice - 1 0 Two\n" % A
+        seen = lambda: asyncio.run(self.plugin.get_link())["seen_by"]
+        self.assertIsNone(seen())
+        self.put(path, A + "\n")
+        self.assertIsNone(seen())  # nobody holds it: what a crash has left
+        with open(path) as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.assertEqual(seen(), "One")
+            self.put(path, "-\n")
+            self.assertEqual(seen(), "Two")
+            self.put(path, B + "\n")
+            self.assertEqual(seen(), "")  # one that the list does not have
+            self.put(path, "x" * 64)
+            self.assertIsNone(seen())
+        self.put(path, A + "\n")
+
+        async def go():
+            now = await self.plugin.link_watch(0)
+            while not kyty.watchers:
+                now = await self.plugin.link_watch(now["number"])
+            kyty.say("new allowed\ndevice %s 1 0 One\n" % A)
+            await asyncio.sleep(0.3)
+            now = await self.plugin.link_watch(0)
+            self.assertIsNone(now["seen_by"])
+            with open(path) as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                since = time.monotonic()
+                now = await self.plugin.link_watch(now["number"])
+                self.assertEqual(now["seen_by"], "One")
+                self.assertLess(time.monotonic() - since, 0.9)
+            self.assertIsNone((await self.plugin.link_watch(now["number"]))["seen_by"])
+        asyncio.run(asyncio.wait_for(go(), 30))
 
     def test_who_may_start_games(self):
         kyty = self.control()

@@ -61,7 +61,7 @@ int Entry(char** words) {
 	sigaddset(&ends, SIGTERM);
 	(void)pthread_sigmask(SIG_BLOCK, &ends, nullptr);
 	std::FILE* const     pads = std::fopen(words[2], "a");
-	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .secret = Secret(), .name = "Machine", .pads = [pads] { return std::make_unique<PadInFile>(pads); }};
+	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .secret = Secret(), .name = "Machine", .pads = [pads] { return std::make_unique<PadInFile>(pads); }, .seen = std::string(words[1]) + ".seen"};
 	return std::make_unique<SteamEntry>(std::move(settings))->Run(signalfd(-1, &ends, SFD_CLOEXEC)) ? 0 : 1;
 }
 
@@ -213,6 +213,7 @@ public:
 		CHECK(Within(5000, [&] { return service.Status().now.takes_app; }));
 	}
 	[[nodiscard]] int  Times(const char* word) const { return Count(Read(screen), word); }
+	[[nodiscard]] bool IsSeen() const { return IsBusy(busy.string() + ".seen") && Read(busy.string() + ".seen") == "-\n"; } // (the viewer comes by the secret)
 	[[nodiscard]] bool Rests() const { return Read(screen).ends_with("rests\n") || Read(screen).ends_with("taken-at-rest\n"); }
 	// It has ended by itself, and has left gamescope as it has to.
 	void HasEndedWell(int ms = 9000) {
@@ -239,12 +240,13 @@ KytyLink::PadDescription Pad(uint8_t number) {
 // The screen as it is, the pads both ways, and nothing of either once the player has gone; he is back, and then it is told to end while pictures flow.
 void ThereAndBack(World& world) {
 	Scene scene(world, "there");
-	CHECK(!world.IsTaken() && scene.Times("agreed") == 0); // nobody looks yet
+	CHECK(!world.IsTaken() && scene.Times("agreed") == 0 && !scene.IsSeen()); // nobody looks yet
 	{
 		Viewer viewer(scene.port);
 		CHECK(viewer.Next(8000) && Within(5000, [&] { return viewer.Next() && viewer.ShowsTheScreen(); }));
 		CHECK(viewer.facts.flat_width == 640 && viewer.facts.flat_height == 360 && viewer.facts.colour == KytyLink::Colour::Sdr709);
 		const int before = viewer.pictures;
+		CHECK(scene.IsSeen());
 		CHECK(Within(3000, [&] { return viewer.Next() && viewer.pictures > before + 30; }) && viewer.ShowsTheScreen());
 
 		KytyLink::PadState state;
@@ -262,7 +264,7 @@ void ThereAndBack(World& world) {
 		CHECK(Read(scene.pads).find("gone") == std::string::npos);
 	}
 	CHECK(Within(1500, [&] { return scene.Rests(); })); // paused at once, and closed soon after
-	CHECK(Within(500, [&] { return Read(scene.pads).find("gone") != std::string::npos; }));
+	CHECK(Within(500, [&] { return Read(scene.pads).find("gone") != std::string::npos && !scene.IsSeen(); }));
 	CHECK(world.IsTaken() && Within(8000, [&] { return !world.IsTaken(); }) && scene.service.Status().now.step == RunStep::Running);
 	CHECK(scene.Times("taken-while-it-flows") == 0);
 
