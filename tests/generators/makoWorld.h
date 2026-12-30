@@ -41,7 +41,7 @@ Picture::FrameGen::GuideSource    Guides(); // of the world's game
 struct MakoWorld {
 	explicit MakoWorld(Mako::RuntimeSettings settings = {}, bool title_hudless = false, long fail_at = 0);
 	struct OwnProgram {
-		bool patient = false; // KYTY_MAKO_FG_PATIENCE
+		bool patient = false; // as with KYTY_MAKO_FG_PATIENCE=0
 	};
 	explicit MakoWorld(OwnProgram, long fail_at = 0); // MAKO FG's own program in place of Kyty's runtime
 	~MakoWorld(); // the generator goes, and its program; every guide set has to be back

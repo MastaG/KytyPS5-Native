@@ -409,7 +409,7 @@ PICTURE_TEST(MakoProgramCrawls) {
 	CHECK(!quick_enough.failed && quick_enough.made == 39);
 }
 
-// Which ends say nothing against another try, with KYTY_MAKO_FG_PATIENCE. Without it none does.
+// Which ends say nothing against another try, and that with KYTY_MAKO_FG_PATIENCE=0 none does.
 PICTURE_TEST(MakoProgramOnlyLate) {
 	const auto ends = [](StandInProgram::Behaviour how, bool patient) { // 0: not; 1: for good; 2: only late; 3: it refused the size
 		StandInProgram::Prepare(std::move(how));

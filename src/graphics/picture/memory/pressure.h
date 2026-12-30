@@ -56,7 +56,7 @@ private:
 // with a stall of 0 to 2.5 % in 15 of 18 such readings on the board, and a program that crashes meanwhile has a fault of its own. (What was late is judged by
 // what the machine did during its wait: common/standstill.h.)
 //
-// Without `asks_for_a_stall` the dip alone says it: the rule without KYTY_HLX_PATIENCE.
+// Without `asks_for_a_stall` the dip alone says it: the rule of KYTY_HLX_PATIENCE=0.
 class LackOfMemory {
 public:
 	explicit LackOfMemory(bool asks_for_a_stall): asks_for_a_stall_(asks_for_a_stall) {}

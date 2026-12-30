@@ -69,7 +69,7 @@ Picture::FrameGen::Mako::ProgramSettings ProgramSettingsFrom(Environment env) {
 	}
 	const char* latency = Set(env, "KYTY_MAKO_FG_LATENCY");
 	s.latency_log       = latency != nullptr && latency[0] == '1';
-	s.patient           = Is(env, "KYTY_MAKO_FG_PATIENCE", "1");
+	s.patient           = !Is(env, "KYTY_MAKO_FG_PATIENCE", "0");
 	return s;
 }
 
