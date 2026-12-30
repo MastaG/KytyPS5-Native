@@ -32,7 +32,7 @@ setup() {
 T=$T C=$C S=$S
 EMU
 	cat >> "$T/bin/kyty_emulator" <<'EMU'
-if [ "${1:-}" = --play-video ]; then echo "video $(basename "$2")" >> "$T/calls"; exit 0; fi
+if [ "${1:-}" = --play-video ]; then echo "video $(basename "$2")" >> "$T/calls"; [ -f "$T/video" ] && sleep "$(cat "$T/video")" && echo "video over" >> "$T/calls"; exit 0; fi
 if [ "${1:-}" = --progress-screen ]; then echo "notice $(sed -n 's/^text=//p' "$2")" >> "$T/calls"; cp "$2" "$T/notice-shown"; sed -n 's/^log=/log /p; s/^note=/why /p' "$2" >> "$T/calls"
 	n=$(grep -c '^notice ' "$T/calls"); exit "$(sed -n "${n}p" "$T/answers" 2>/dev/null || echo 0)"; fi
 [ "${1:-}" = --zar-cat ] && exit 1
@@ -153,6 +153,36 @@ for status in 139 0; do
 	check "status $status after the player left from the menu: a quit" '[ "$RC" = 143 ] && grep -qx why=quit "$S/data/.ended-TEST00001"'
 	rm -rf "$T"
 done
+setup 0
+start
+for _ in $(seq 100); do grep -qs "^== exit=" "$L" && break; sleep 0.05; done
+kill -TERM "$PID"
+finish
+check "status 0 without the menu: nobody knows, as without the stop" '[ "$RC" = 143 ] && grep -qx why=unknown "$S/data/.ended-TEST00001"'
+rm -rf "$T"
+echo "== the player leaves from the menu, the game crashes, and the exit video is long"
+for stop in no yes; do
+	setup 139 0
+	touch "$T/leaves" "$C/exit.webm"
+	echo 9 > "$T/video"
+	start
+	for _ in $(seq 100); do grep -qs "^== exit=" "$L" && break; sleep 0.05; done
+	from=$EPOCHREALTIME
+	[ $stop = no ] || kill -TERM "$PID"
+	for _ in $(seq 100); do [ -e "$S/data/.ended-TEST00001" ] && break; sleep 0.05; done
+	took=$(((${EPOCHREALTIME/./} - ${from/./}) / 1000))
+	check "stopped then: $stop: a quit, said while it plays, in less than 3 s ($took ms)" 'grep -qx why=quit "$S/data/.ended-TEST00001" && ! grep -q "^video over" "$T/calls" && [ $took -lt 3000 ]'
+	finish
+	[ $stop = yes ] || check "and the video is played to its end" 'grep -q "^video over" "$T/calls" && [ "$(runs)" = 1 ]'
+	rm -rf "$T"
+done
+echo "== the player leaves from the menu, and the game is ended from outside then"
+setup 143 0
+touch "$T/leaves"
+start
+finish
+check "a quit, with the words" 'grep -qx why=quit "$S/data/.ended-TEST00001" && grep -qx "text=Ended from outside (status 143)" "$S/data/.ended-TEST00001"'
+rm -rf "$T"
 echo "== KytyLink's service ends the game just when it restarts, and says so right behind the script's own look"
 setup 75 0
 mkdir "$T/run"

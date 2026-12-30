@@ -205,7 +205,7 @@ stopped() {
 		[ -n "$EMU_STATUS" ] || { wait "$RUN_SHELL"; EMU_STATUS=$?; }
 		has_left && LEFT=1
 		case $LEFT$EMU_STATUS in
-		?"$RESTART_STATUS" | 00 | 0129 | 0130 | 0143) ;; # (it may have been told the same, a moment before)
+		?"$RESTART_STATUS" | 0129 | 0130 | 0143) ;; # (it may have been told the same, a moment before)
 		*)
 			end_reason "$EMU_STATUS" "$LEFT"
 			say_ended "$EMU_STATUS" "$LEFT"
@@ -1540,6 +1540,7 @@ rm -f "$MARKER" "$VIDEO_FLAG" "$END_NOTICE"
 # (0), Restart game, a stop from outside (HUP, INT, TERM), a player who had already left from the Home menu, and exit 70
 # without a reason of Kyty's: that is a GPU that did not come free, and the screen needs the GPU.
 status_words() { # <exit status>
+	case $1 in 129 | 130 | 137 | 143) echo "Ended from outside (status $1)"; return ;; esac
 	if [ "$1" -gt 128 ] && [ "$1" -lt 193 ]; then echo "It crashed (SIG$(kill -l $(($1 - 128)) 2>/dev/null))"; else echo "It ended with the error status $1"; fi
 }
 end_reason() { # <exit status> <1: the player left from the menu>
@@ -1569,7 +1570,7 @@ end_reason() { # <exit status> <1: the player left from the menu>
 			title="Kyty can't find this game." face=missing note='Is its drive connected?' again='Try again'
 		fi
 		text=${refused:-Not started (status $1)} ;;
-	137*) text='Ended from outside (status 137)'
+	137*) text=$(status_words "$1")
 		if [ "$(oom_kills)" -gt "$OOM_KILLS" ]; then
 			title='Memory ran out, so your game was closed.' face=memory
 			note='Lower the render resolution in the Decky plugin.'
@@ -1586,14 +1587,14 @@ end_reason() { # <exit status> <1: the player left from the menu>
 	printf '%s\n' "$where" > "$LAST_END"
 	printf 'title=%s\nstate=ended\ntext=%s\nnote=%s\nagain=%s\nface=%s\n' "$title" "$text" "$note" "$again" "$face" > "$END_NOTICE"
 }
-# The same for KytyLink's service. Nothing for Restart game: the game goes on. "quit" is only for a player who left from the menu, for an app says nothing about it then; when it crashed after
+# The same for KytyLink's service. Nothing for Restart game: the game goes on. "quit" is only for a player who left from the menu, for an app says nothing about it then; when it did not end well after
 # that, the words are for the service's log. The status 0 alone does not tell who ended it (Kyty itself says so to the service when it was the game).
 say_ended() { # <exit status> <1: the player left from the menu>
 	local why=crashed text
 	text=$(sed -n 's/^text=//p' "$END_NOTICE" 2>/dev/null | head -1)
 	case $1 in "$RESTART_STATUS") return 0 ;; 0) why=unknown ;; 129 | 130 | 137 | 143) why=stopped ;; esac
 	if [ "$2" = 1 ]; then
-		[ "$why" = crashed ] && text=${text:-$(status_words "$1")}
+		[ "$1" = 0 ] || text=${text:-$(status_words "$1")}
 		why=quit
 	fi
 	grep -qx 'face=memory' "$END_NOTICE" 2>/dev/null && why=memory
@@ -1932,12 +1933,13 @@ while kill -0 $EMUPID 2>/dev/null; do
 done
 wait $EMUPID
 EMU_STATUS=$?
-wait $WATCH
-[ $? = 10 ] || [ -e "$MARKER" ] && LEFT=1 || LEFT=0 # (the exit video's watcher saw the player leave)
+has_left && LEFT=1
 [ "$EMU_STATUS" = "$RESTART_STATUS" ] && is_unwanted && EMU_STATUS=143 # (both in one moment: it does not go on)
 end_reason "$EMU_STATUS" "$LEFT"
 say_ended "$EMU_STATUS" "$LEFT"
 running_is ended
+# Only now: of a title that has not said itself how it ends KytyLink's service asks for five seconds, and takes it for crashed then. The exit video may be longer.
+wait $WATCH
 end_notice "$EMU_STATUS"
 keep_flips
 # Restart game from the Home menu (see the top), or Cross on the screen above: once more as started, unless 3 restarts happened in the last 60 s.
