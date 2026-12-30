@@ -25,8 +25,9 @@ enum class PictureKind : uint8_t { Real, Generated };
 enum class Level : uint8_t { Off, Fps, Line, Bar, Panel, Full };
 [[nodiscard]] const char* LevelKey(Level level); // in files: "off", "fps", "line", ...
 [[nodiscard]] int         LevelOfKey(const char* key); // -1: null, or none of them
-// How large it is drawn, in percent of the design's size.
-inline constexpr std::array SCALES {50, 75, 100, 125, 150, 175, 200};
+// How large it is drawn, in percent. 100 is three quarters of the design's size on a screen, and all of it in a headset, where a picture has fewer pixels for a degree.
+inline constexpr std::array SCALES {75, 100, 125, 150, 175, 200};
+[[nodiscard]] constexpr float SizeOf(int percent, bool headset) { return static_cast<float>(percent) / 100 * (headset ? 1.0f : 0.75f); }
 [[nodiscard]] int ScaleOfKey(const char* key); // "125"; null, or none of them: 100
 // Where on the display it is: Steam's six, in its order.
 enum class Position : uint8_t { TopLeft, TopCenter, TopRight, BottomRight, BottomCenter, BottomLeft };

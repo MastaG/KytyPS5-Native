@@ -195,7 +195,7 @@ Painting Compose(const Judge& judge, const Figures& figures, Level level, const 
 		if (row.kind == Row::Kind::Graph) {
 			const bool apart = row.apart;
 			painting.in_rows = MakeGraph(judge, 0, GRAPH_HEIGHT, apart); // (its lines, whose names stand before it)
-			painting.in_rows = MakeGraph(judge, a.width - 2 * Arranged::PAD - Axis(painting.in_rows.lines_ms, measure), GRAPH_HEIGHT, apart);
+			painting.in_rows = MakeGraph(judge, a.TextRight() - a.TextLeft() - Axis(painting.in_rows.lines_ms, measure), GRAPH_HEIGHT, apart);
 		}
 	}
 	return painting;
@@ -205,12 +205,12 @@ ImVec2 Paint(ImDrawList* draw, const Painting& painting, ImFont* font, float sca
 	const Painter p(draw, font, scale);
 	const auto&   a = painting.arranged;
 	p.Panel(a);
-	const float left = a.x + Arranged::PAD + painting.off.x, right = a.x + a.width - Arranged::PAD + painting.off.x;
-	PaintHead(p, painting, left, a.y + BASELINE_HEAD + painting.off.y);
+	const float left = a.TextLeft() + painting.off.x, right = a.TextRight() + painting.off.x;
+	PaintHead(p, painting, left, a.TextTop() + BASELINE_HEAD + painting.off.y);
 	if (!a.rows.empty() && !a.corner.empty()) {
-		p.TextTo(a.corner, a.x + a.width - Arranged::PAD, a.y + 25, Arranged::ROW_SIZE, ColorOf(Tint::Dim));
+		p.TextTo(a.corner, a.TextRight(), a.TextTop() + 25, Arranged::ROW_SIZE, ColorOf(Tint::Dim));
 	}
-	float y = a.y + Arranged::HEAD_HEIGHT + 2 + painting.off.y;
+	float y = a.TextTop() + Arranged::HEAD_HEIGHT + 2 + painting.off.y;
 	for (const auto& row: a.rows) {
 		PaintRow(p, painting, row, left, right, y);
 		y += a.HeightOf(row);

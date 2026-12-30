@@ -99,6 +99,7 @@ struct Arranged {
 	static constexpr float SIGN = HEAD_SIZE * 0.7f, RULE = 14, GRAPH_WIDTH = 150, GRAPH_HEIGHT = 23; // in the head
 	static constexpr float SHADOW = 6, SHADOW_DOWN = 2; // around it, and so much further down
 	static constexpr float VALUE_GAP = 13; // between two values of a row
+	static constexpr float EDGE = 6; // more between the text and an edge of the display: text right at the bezel is hard to read. The block itself stays at the edge
 
 	std::vector<Group> head;
 	std::vector<Row>   rows;
@@ -110,6 +111,10 @@ struct Arranged {
 	float              pitch  = 33; // from one row to the next
 	float              values = 0;  // from the left of the text to the rows' values
 
+	// Where the text begins and ends, and what is above the first line.
+	[[nodiscard]] float TextLeft() const { return x + PAD + (left ? EDGE : 0); }
+	[[nodiscard]] float TextRight() const { return x + width - PAD - (right ? EDGE : 0); }
+	[[nodiscard]] float TextTop() const { return y + (top ? EDGE : 0); }
 	[[nodiscard]] float HeightOf(const Row& row) const;
 	[[nodiscard]] float Area() const; // with its shadow, as far as that is on the display
 };

@@ -141,7 +141,7 @@ constexpr std::array LEVELS {std::pair {Level::Fps, "1-fps"}, std::pair {Level::
 
 void Draw(const Case& c, Level level, const char* mode, int width, int height, const std::string& folder, int percent = 100, bool painted = true, Position position = Position::TopLeft, bool marks = false) {
 	const std::string of      = c.name + " " + mode + " " + std::to_string(height) + " " + std::to_string(percent) + " % " + PositionKey(position) + (marks ? " fkat" : "");
-	const float       larger  = static_cast<float>(percent) / 100;
+	const float       larger  = SizeOf(percent, c.figures.link && c.figures.link->headset);
 	const float       whole   = std::min(static_cast<float>(width) / 1920, static_cast<float>(height) / 1080);
 	const float       scale   = whole * larger;
 	const auto        measure = [scale](std::string_view text, float size) { return TextWidth(g_font, text, size * scale) / scale; };
@@ -170,6 +170,10 @@ void Draw(const Case& c, Level level, const char* mode, int width, int height, c
 	CHECK(std::abs((bottom ? static_cast<float>(height) - corner.y : a.y * scale) - in_y) <= (in_y > 0 ? 1.5f : 0.5f), of);
 	CHECK(a.left == (!right && !center && in_x == 0) && a.right == (right && !headset) && a.top == (!bottom && in_y == 0) && a.bottom == (bottom && !headset), of);
 	CHECK(a.round == (headset ? 14.0f : 6.0f), of);
+	// The block is at the edge, and its text keeps a little more from it than from a side that is free.
+	CHECK(std::abs(a.TextLeft() - a.x - Arranged::PAD - (a.left ? Arranged::EDGE : 0)) < 0.01f && std::abs(a.x + a.width - a.TextRight() - Arranged::PAD - (a.right ? Arranged::EDGE : 0)) < 0.01f, of);
+	CHECK(!a.rows.empty() || std::abs(a.height - Arranged::HEAD_HEIGHT - (a.top || a.bottom ? Arranged::EDGE : 0)) < 0.01f, of);
+	CHECK(!a.rows.empty() || std::abs(a.TextRight() - a.TextLeft() - WidthOf(a.head, measure)) <= 1.01f, of);
 	CHECK(corner.x <= static_cast<float>(width) && corner.y <= static_cast<float>(height), of);
 	CHECK(high.x <= corner.x + Arranged::SHADOW * scale + 1.5f && high.y <= corner.y + (Arranged::SHADOW + Arranged::SHADOW_DOWN) * scale + 1.5f, of);
 	CHECK(w * h * static_cast<float>(LargestPart(larger)) <= static_cast<float>(width) * static_cast<float>(height), of);
@@ -235,17 +239,17 @@ int main(int argc, char** argv) {
 					const bool shown    = !g_wide && (level == Level::Bar || level == Level::Full) && (c.name == "fg_uneven" || c.name == "headset_weak" || c.name == "link");
 					Draw(c, level, mode, 1920, 1080, shown ? folder : "", 100, shown, position);
 					for (const auto& [width, height]: {std::pair {3840, 2160}, {1280, 800}, {3440, 1440}, {1366, 768}}) {
-						for (const int percent: {50, 100, 150, 200}) Draw(c, level, mode, width, height, "", percent, false, position);
+						for (const int percent: {75, 100, 150, 200}) Draw(c, level, mode, width, height, "", percent, false, position);
 					}
 				}
 				for (int i = 0; i < POSITIONS; i++) { // beside FKAT's marks
 					const auto position = static_cast<Position>(i);
 					Draw(c, level, mode, 1920, 1080, c.name == "fg_uneven" && level == Level::Bar && i == 0 && !g_wide ? folder : "", 100, c.name == "fg_uneven" && level == Level::Bar && i == 0 && !g_wide, position, true);
-					for (const int percent: {50, 200}) Draw(c, level, mode, 3840, 2160, "", percent, false, position, true);
+					for (const int percent: {75, 200}) Draw(c, level, mode, 3840, 2160, "", percent, false, position, true);
 				}
 				for (const int percent: SCALES) {
 					if (percent == 100) continue;
-					const bool shown = !g_wide && (percent == 50 || percent == 150 || percent == 200) && (c.name == "fg_uneven" || c.name == "headset_weak"); // (the others are measured: painting takes the time)
+					const bool shown = !g_wide && (percent == 75 || percent == 150 || percent == 200) && (c.name == "fg_uneven" || c.name == "headset_weak"); // (the others are measured: painting takes the time)
 					Draw(c, level, mode, 1920, 1080, shown ? folder : "", percent, shown);
 				}
 			}

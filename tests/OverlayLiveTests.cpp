@@ -160,10 +160,10 @@ int main() {
 
 	// Another scale is there with the next picture, not with the next refresh.
 	const auto asked = PerformanceOverlayRevision();
-	SetPerformanceOverlayScale(50);
+	SetPerformanceOverlayScale(200);
 	CHECK(PerformanceOverlayRevision() > asked);
-	const auto half = draw();
-	CHECK(PerformanceOverlayScale() == 50 && std::abs(half.right - corner.right / 2) < 25 && half.bottom * 2 < corner.bottom + 3);
+	const auto twice = draw();
+	CHECK(PerformanceOverlayScale() == 200 && twice.right > corner.right && std::abs(twice.bottom - corner.bottom * 2) < 3);
 	SetPerformanceOverlayScale(100);
 	SetPerformanceOverlayPosition(OverlayRules::Position::TopRight);
 	const auto over = draw(); // (what else is in that corner goes below it)
@@ -173,7 +173,7 @@ int main() {
 	SetPerformanceOverlayPosition(OverlayRules::Position::TopLeft);
 	g_fkat = true; // (its marks are over the overlay)
 	SetPerformanceOverlayPosition(OverlayRules::Position::TopRight);
-	CHECK(draw().bottom == over.bottom + 60);
+	CHECK(std::abs(draw().bottom - (over.bottom + 60 - OverlayRules::Arranged::EDGE * OverlayRules::SizeOf(100, false))) <= 1);
 	g_fkat = false;
 	SetPerformanceOverlayPosition(OverlayRules::Position::TopLeft);
 	CHECK(draw().bottom == over.bottom);

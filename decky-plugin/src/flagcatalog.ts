@@ -294,7 +294,6 @@ export const FLAG_TABS: FlagTab[] = [
           },
           {
             ...f("KYTY_OVERLAY_SCALE", "Performance overlay scale", "100 %", "For the new performance overlay: its size. When large, it leaves out what has no room. The Home menu has the same choice while the overlay is shown", [
-              ["50", "50 %"],
               ["75", "75 %"],
               ["125", "125 %"],
               ["150", "150 %"],
