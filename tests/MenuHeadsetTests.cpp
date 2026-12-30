@@ -39,13 +39,16 @@ std::string        PadKind(int id) { return id == 7 ? "headset" : "dualsense"; }
 // One of this machine, one of an app's, and a headset's controllers.
 static bool               g_sense = false;
 static std::map<int, int> g_player {{5, 0}, {6, -1}, {7, 1}};
+static std::map<int, std::string> g_name {{5, "Here"}, {6, "There"}};
 int                       PadList(PadEntry* out, int) {
-    out[0] = {.id = 5, .player = g_player[5], .pinned = false, .way = PadEntry::Way::Wireless, .battery = 30, .name = "Here"};
-    out[1] = {.id = 6, .player = g_player[6], .pinned = false, .way = PadEntry::Way::App, .battery = 80, .name = "There"};
+    out[0] = {.id = 5, .player = g_player[5], .pinned = false, .way = PadEntry::Way::Wireless, .battery = 30, .name = {}};
+    out[1] = {.id = 6, .player = g_player[6], .pinned = false, .way = PadEntry::Way::App, .battery = 80, .name = {}};
+    for (int i: {0, 1}) std::snprintf(out[i].name, sizeof(out[i].name), "%s", g_name[out[i].id].c_str());
     out[2] = {.id = 7, .player = g_player[7], .pinned = false, .way = PadEntry::Way::Headset, .battery = -1, .name = "VR controllers"};
     return 3;
 }
-int  KeyboardPlayerSetting() { return 0; }
+static int g_keyboard = 0;
+int  KeyboardPlayerSetting() { return g_keyboard; }
 bool HasPlayerJoined(int player) { return player < 2; }
 bool IsPlayerConnected(int) { return true; }
 bool PadsJoin() { return true; }
@@ -53,6 +56,11 @@ bool PadVrPortsOpen() { return g_sense; }
 void PadUsed(int) {}
 int  PadPlayer(int id) { return g_player[id]; }
 int  NextPlayer() { return 1; }
+bool PadJoin(int id, int player) {
+	for (auto& [other, has]: g_player) has = has == player ? -1 : has;
+	g_player[id] = player;
+	return true;
+}
 } // namespace Libs::Controller
 
 static std::vector<Libs::Link::LinkedDevice> g_devices;
@@ -442,6 +450,70 @@ static void ShareAndOptions() {
 	}
 }
 
+// "Who plays with this controller?": whose place it is, no second player in VR, and it does not stay for ever.
+static void WhoPlays() {
+	constexpr int HERE = 5, THERE = 6; // as PadList
+	const auto    ask  = [](int pad) {
+		(void)Button(pad, SDL_GAMEPAD_BUTTON_BACK, true);
+		CHECK(Button(pad, SDL_GAMEPAD_BUTTON_START, true) && GetState().page == Page::PadJoin && GetState().pad == pad);
+		(void)Button(pad, SDL_GAMEPAD_BUTTON_BACK, false);
+		(void)Button(pad, SDL_GAMEPAD_BUTTON_START, false);
+		return V2Build(GetState());
+	};
+	const auto labels = [](const V2Page& p) {
+		std::vector<std::string> all;
+		for (const auto& r: p.rows) all.push_back(r.label);
+		return all;
+	};
+	using Lines = std::vector<std::string>;
+	auto p      = ask(THERE);
+	CHECK(p.header == (Lines {"There (KytyLink)", "Player 1 now: Here"}) && labels(p) == (Lines {"Player 1", "Player 2", "Cancel"}));
+	Press(THERE, SDL_GAMEPAD_BUTTON_SOUTH);
+	CHECK(!GameMenuOpen() && g_join_timer == 0 && Controller::g_player[THERE] == 0 && Controller::g_player[HERE] == -1);
+	Controller::g_name[HERE] = Controller::g_name[THERE] = "DualSense Wireless Controller";
+	CHECK(ask(HERE).header == (Lines {"DualSense", "Player 1 now: DualSense (KytyLink)"}));
+	Press(HERE, SDL_GAMEPAD_BUTTON_SOUTH);
+	Controller::g_name = {{HERE, "Here"}, {THERE, "There"}};
+	Controller::g_keyboard = 1; // to itself
+	p                      = ask(THERE);
+	CHECK(p.header == (Lines {"There (KytyLink)", "Player 1 now: Keyboard"}) && labels(p) == (Lines {"Player 2", "Cancel"}));
+	Press(THERE, SDL_GAMEPAD_BUTTON_EAST);
+	Controller::g_keyboard = 0;
+	// The headset's Sense controllers are player 1 beside a pad, and give up nothing for it.
+	Controller::g_player[HERE] = -1;
+	Controller::g_player[7]    = 0;
+	CHECK(ask(THERE).header.back() == "Player 1 now: VR controllers");
+	Controller::g_sense = true;
+	CHECK(V2Build(GetState()).header == Lines {"There (KytyLink)"});
+	Controller::g_sense = false;
+	Press(THERE, SDL_GAMEPAD_BUTTON_EAST);
+	Controller::g_player = {{HERE, 0}, {THERE, -1}, {7, 1}};
+
+	Config::ConfigOptions options;
+	options.vr_enabled = true;
+	Config::Load(options);
+	CHECK(labels(ask(THERE)) == (Lines {"Player 1", "Cancel"}));
+	Press(THERE, SDL_GAMEPAD_BUTTON_EAST);
+	Config::Load({});
+
+	// After 20 seconds it closes, and what was open before is there again.
+	CHECK(SDL_Init(SDL_INIT_EVENTS));
+	for (const Page before: {Page::Closed, Page::Main}) {
+		SetState({before});
+		(void)ask(THERE);
+		CHECK(g_join_timer != 0 && g_join_until_ns > SDL_GetTicksNS() + 19000000000ull && g_join_until_ns <= SDL_GetTicksNS() + 20000000000ull);
+		SDL_FlushEvents(SDL_EVENT_FIRST, SDL_EVENT_LAST);
+		CHECK(JoinTick(nullptr, 0, 0) == 1000);
+		SDL_Event tick {};
+		CHECK(SDL_PollEvent(&tick) && ProcessGameMenuInput(tick) && GetState().page == Page::PadJoin); // (too early: from a question before)
+		g_join_until_ns = SDL_GetTicksNS();
+		CHECK(ProcessGameMenuInput(tick) && GetState().page == before && g_join_timer == 0 && Controller::g_player[THERE] == -1);
+		CHECK(ProcessGameMenuInput(tick) && GetState().page == before);
+	}
+	SetState({});
+	SDL_Quit();
+}
+
 // The pad of a device that may not end the title in this menu (FarPad::MayLeave) has no say in who else gets in either.
 static void PadWithoutTheRight() {
 	using May = Libs::Link::NewDevices::May;
@@ -676,6 +748,22 @@ static void Pictures(const char* folder) {
 	g_devices = {};
 	g_link    = {};
 	unsetenv("KYTY_KYTYLINK");
+
+	// The question of a pad that joins, with whose place it is.
+	const auto was        = std::pair {Controller::g_player, Controller::g_name};
+	Controller::g_player  = {{5, -1}, {6, 0}, {7, -1}};
+	Controller::g_name    = {{5, "DualSense Wireless Controller"}, {6, "Steam Controller"}};
+	MenuState who {Page::PadJoin};
+	who.pad               = 5;
+	for (const auto& [w, h]: {std::pair {1920, 1080}, std::pair {1280, 800}}) {
+		const auto flat = picture(w, h, who, "who-plays");
+		Config::ConfigOptions options;
+		options.vr_enabled = true;
+		Config::Load(options);
+		CHECK(picture(w, h, who, "who-plays-vr").pixels != flat.pixels);
+		Config::Load({});
+	}
+	std::tie(Controller::g_player, Controller::g_name) = was;
 }
 } // namespace Libs::Graphics
 
@@ -688,6 +776,7 @@ int main(int argc, char** argv) {
 	Libs::Graphics::LinkedDevicesPage();
 	Libs::Graphics::NewDevicesRow();
 	Libs::Graphics::ShareAndOptions();
+	Libs::Graphics::WhoPlays();
 	Libs::Graphics::PadWithoutTheRight();
 	Libs::Graphics::ControllerRows();
 	Libs::Graphics::ButtonNames();
