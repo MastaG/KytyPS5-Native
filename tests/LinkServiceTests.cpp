@@ -420,7 +420,8 @@ esac
 		Put(stub / "sleep", "#!/bin/sh\nexec /usr/bin/sleep \"${1}e-1\"\n", 0755); // the script's clock: it waits for a tenth of the time
 		Put(bin / "kyty_emulator", head + R"SH(
 case $1 in
---zar-cat | --play-video) exit 1 ;;
+--zar-cat) exit 1 ;;
+--play-video) exec /usr/bin/sleep "$(cat "$T/video")" ;;
 --progress-screen)
 	say screen "$(sed -n 's/^text=//p' "$2")"
 	exec /usr/bin/sleep 600 ;; # (much longer than COMES: it goes when it gives way, and not by itself)
@@ -433,6 +434,7 @@ echo $$ >> "$T/emulators"
 while [ ! -f "$T/ends" ]; do /usr/bin/sleep 0.05; done
 status=$(cat "$T/ends")
 rm -f "$T/ends"
+[ -f "$T/leaves" ] && rm -f "$T/leaves" && touch "$KYTY_EXIT_MARKER" && /usr/bin/sleep 0.3
 cat "$T/last-words" 2>/dev/null
 exit "$status"
 )SH",
@@ -545,6 +547,7 @@ void WithoutSteam() {
 	fs::remove(m.runtime / "kytyps5-next-start");
 
 	// The player leaves it.
+	Put(m.at / "leaves", "");
 	Put(m.at / "ends", "0");
 	auto how = EndedSoon(run, "MADE00001");
 	CHECK(how && how->why == RunEnd::Quit && Within(COMES, [&] { return m.IsPutAway(); }));
@@ -583,7 +586,8 @@ void WithoutSteam() {
 	}
 	const int emulator = m.Emulator();
 	Put(m.at / "ends", "0");
-	CHECK(EndedSoon(run, "MADE00001") && Within(COMES, [&] { return m.IsPutAway(); }));
+	how = EndedSoon(run, "MADE00001");
+	CHECK(how && how->why == RunEnd::Unknown && Within(COMES, [&] { return m.IsPutAway(); })); // (it does not say who wanted that)
 	CHECK(BeganAt(emulator) == 0);
 	Put(m.at / "hangs", "");
 	CHECK(Start(run, title) == RunAnswer::Accepted && Within(COMES, [&] { return Count(m.Said(), "\nemulator") == 5 && m.Runs(); }));
@@ -793,7 +797,8 @@ void WithSteam() {
 	const auto lost = EndedSoon(second, "MADE00002");
 	CHECK(lost && lost->why == RunEnd::NotStarted && std::string_view(lost->text.data()) == "Another game runs");
 	Put(m.at / "ends", "0");
-	CHECK(EndedSoon(run, "MADE00001"));
+	const auto last = EndedSoon(run, "MADE00001");
+	CHECK(last && last->why == RunEnd::Unknown);
 }
 
 // It never comes to the emulator, or the script never begins.
@@ -960,33 +965,55 @@ struct Program {
 	}
 };
 
-void AsAProgram() {
-	Machine        m("program");
-	const auto     port = FreePort();
-	const fs::path keys = m.config / "kytylink.d", log = m.at / "service.log";
-	const auto     icon = Png(512, 512, 3, [](int, int) { return std::array<uint8_t, 4> {66, 0, 0, 255}; });
-	Put(m.game / "sce_sys/icon0.png", icon);
-	Put(m.config / "kytylink", "network\n");
-	Put(keys / "secret", std::string(64, 'a') + "\n");
-	(void)chmod(keys.c_str(), 0700);
-	const auto entry = [](const std::string& id, const fs::path& path) { return R"({"id": ")" + id + R"(", "name": "Game )" + id + R"(", "path": ")" + path.string() + "\"}"; };
-	fs::path   plain = m.at / "games/plain";
-	fs::copy(m.game, plain, fs::copy_options::recursive);
-	Put(keys / "titles.json", R"({"version": 1, "titles": [)" + entry("MADE00001", plain) + "," + entry("MADE00002", m.at / "games/away") + "]}");
-	setenv("KYTY_KYTYLINK_AT", "127.0.0.1", 1);
-	setenv("KYTY_KYTYLINK_PORT", std::to_string(port).c_str(), 1);
-	setenv("KYTY_KYTYLINK_RUN", (m.bin / "kytyps5-run.sh").c_str(), 1);
-
-	std::error_code ignored; // (a screen for the service, which looks where they are)
-	fs::create_directories("/tmp/.X11-unix", ignored);
-	const fs::path screen = "/tmp/.X11-unix/X" + std::to_string(getpid());
-	Put(screen, "");
-	Program service(log);
+// The service as it runs beside the games, with a machine of its own.
+struct Serving {
+	Machine                 m;
+	const uint16_t          port = FreePort();
+	const fs::path          keys = m.config / "kytylink.d", log = m.at / "service.log", screen = "/tmp/.X11-unix/X" + std::to_string(getpid());
+	const KytyLink::Address at   = KytyLink::Address::Loopback(KytyLink::Family::V4, port);
+	std::optional<Program>  service;
 	KytyLink::Error         error;
 	KytyLink::SessionSecret secret;
-	CHECK(KytyLink::ReadSecretFile(keys / "secret", secret, error));
-	const auto at = KytyLink::Address::Loopback(KytyLink::Family::V4, port);
-	CHECK(Within(COMES, [&] { return TextIn(log).find("the service is ready at 127.0.0.1:" + std::to_string(port)) != std::string::npos; }));
+
+	explicit Serving(const char* name): m(name) {
+		const auto icon = Png(512, 512, 3, [](int, int) { return std::array<uint8_t, 4> {66, 0, 0, 255}; });
+		Put(m.game / "sce_sys/icon0.png", icon);
+		Put(m.config / "kytylink", "network\n");
+		Put(keys / "secret", std::string(64, 'a') + "\n");
+		(void)chmod(keys.c_str(), 0700);
+		const auto entry = [](const std::string& id, const fs::path& path) { return R"({"id": ")" + id + R"(", "name": "Game )" + id + R"(", "path": ")" + path.string() + "\"}"; };
+		fs::path   plain = m.at / "games/plain";
+		fs::copy(m.game, plain, fs::copy_options::recursive);
+		Put(keys / "titles.json", R"({"version": 1, "titles": [)" + entry("MADE00001", plain) + "," + entry("MADE00002", m.at / "games/away") + "]}");
+		setenv("KYTY_KYTYLINK_AT", "127.0.0.1", 1);
+		setenv("KYTY_KYTYLINK_PORT", std::to_string(port).c_str(), 1);
+		setenv("KYTY_KYTYLINK_RUN", (m.bin / "kytyps5-run.sh").c_str(), 1);
+		std::error_code ignored; // (a screen for the service, which looks where they are)
+		fs::create_directories("/tmp/.X11-unix", ignored);
+		Put(screen, "");
+		service.emplace(log);
+		CHECK(KytyLink::ReadSecretFile(keys / "secret", secret, error));
+		CHECK(Within(COMES, [&] { return TextIn(log).find("the service is ready at 127.0.0.1:" + std::to_string(port)) != std::string::npos; }));
+	}
+	~Serving() {
+		std::error_code ignored;
+		fs::remove(screen, ignored);
+		unsetenv("KYTY_KYTYLINK_AT");
+		unsetenv("KYTY_KYTYLINK_PORT");
+	}
+	Serving(const Serving&)            = delete;
+	Serving& operator=(const Serving&) = delete;
+};
+
+void AsAProgram() {
+	Serving         s("program");
+	Machine&        m       = s.m;
+	Program&        service = *s.service;
+	const auto&     keys    = s.keys;
+	const auto&     log     = s.log;
+	const auto&     at      = s.at;
+	const auto&     secret  = s.secret;
+	KytyLink::Error error;
 	CHECK(TextIn("/proc/" + std::to_string(service.id) + "/comm") == "KytyLink\n"); // whoever looks for a game by the program's name does not find it
 	const long alone = service.Kb("VmRSS:");
 	{
@@ -1044,14 +1071,62 @@ void AsAProgram() {
 	CHECK(app.Until(COMES, [&] { return app.over; }) && app.line.Word().reason == KytyLink::CloseReason::Left && std::string_view(app.line.Word().text.data()) == "Switched off");
 	CHECK(BeganAt(service.id) != 0 && service.End() == 0);
 	CHECK(!fs::exists(keys / "control") && fs::exists(keys / "service.lock"));
-	fs::remove(screen);
-	unsetenv("KYTY_KYTYLINK_AT");
-	unsetenv("KYTY_KYTYLINK_PORT");
+}
+
+// Its player leaves a title by the menu, and it crashes after that: the app hears of a quit, and the log of the crash.
+void LeftAndCrashed() {
+	Serving                           s("left");
+	Machine&                          m = s.m;
+	KytyLink::Error                   error;
+	const KytyLink::AtServiceSettings there {.socket = s.keys / "title", .attach = {.title = Id("MADE00001")}};
+	App                               app;
+	CHECK(app.Enter(s.at, s.secret) && app.Until(COMES, [&] { return app.of == 2 && app.titles.size() == 2 && app.now.may_start; }));
+
+	// One of which no script ever says how it ended. The log waits for that no longer when there is another title.
+	KytyLink::TitleAtService other;
+	CHECK(other.Begin({.socket = s.keys / "title", .attach = {.title = Id("MADE00005")}}, error));
+	other.Say({.step = RunStep::Running, .takes_app = true});
+	CHECK(app.Until(COMES, [&] { return app.now.step == RunStep::Running; }));
+	app.Until(2500, [] { return false; }); // (the service looks every two seconds)
+	other.End({.why = RunEnd::Quit});
+	CHECK(app.Until(COMES, [&] { return app.now.step == RunStep::Nothing; }));
+
+	// First the title says itself that it was a quit. Then it cannot any more, and it is the script's word, by its real clock: that comes before the service takes the title for crashed, though
+	// the exit video is longer than that.
+	const std::string crash = "MADE00001 went wrong while it was quitting: It crashed (SIGSEGV)";
+	for (const bool says: {true, false}) {
+		if (!says) {
+			Put(m.stub / "sleep", "#!/bin/sh\nexec /usr/bin/sleep \"$1\"\n", 0755);
+			Put(m.config / "exit.webm", "");
+			Put(m.at / "video", "8");
+		}
+		bool starts = false;
+		for (int i = 0; i < 20 && !starts; i++) { // (not in the first seconds after an end)
+			app.reply.reset();
+			starts = app.Start("MADE00001") && app.Until(1000, [&] { return app.reply.has_value(); }) && app.reply->what == RunAnswer::Accepted;
+			app.Until(starts ? 0 : 500, [] { return false; });
+		}
+		CHECK(starts && app.Until(COMES, [&] { return m.Runs(); }));
+		{
+			KytyLink::TitleAtService again;
+			CHECK(again.Begin(there, error));
+			again.Say({.step = RunStep::Running, .takes_app = true});
+			CHECK(app.Until(COMES, [&] { return app.now.step == RunStep::Running; }));
+			app.Until(2500, [] { return false; });
+			Put(m.at / "leaves", "");
+			Put(m.at / "ends", "139");
+			if (says) {
+				again.End({.why = RunEnd::Quit});
+			}
+		}
+		CHECK(app.Until(COMES, [&] { return app.now.step == RunStep::Nothing; }) && app.now.last && app.now.last->why == RunEnd::Quit && app.now.last->text[0] == '\0');
+		CHECK(Within(COMES, [&] { return Count(TextIn(s.log), crash) == (says ? 1 : 2); }));
+	}
 }
 
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)()> CASES[] = {
-	CASE(WithoutSteam), CASE(EndedAsItComes), CASE(AsAProgram), CASE(EndedAtARestart), CASE(EndedBeforeItComes), CASE(NoPlaces), CASE(WithSteam), CASE(AShellThatStays),
+	CASE(WithoutSteam), CASE(EndedAsItComes), CASE(AsAProgram), CASE(LeftAndCrashed), CASE(EndedAtARestart), CASE(EndedBeforeItComes), CASE(NoPlaces), CASE(WithSteam), CASE(AShellThatStays),
 	CASE(ThoseThatGo), CASE(Pictures), CASE(NeverThere), CASE(Art), CASE(TheList)};
 #undef CASE
 

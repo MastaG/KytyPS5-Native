@@ -56,7 +56,9 @@ at the new one some seconds later, or as soon as the connected app has gone. Pic
 - Kyty's menu, messages, a title's dialogs and keyboard, over the picture.
 - When there is no memory for the pictures, smaller ones are tried, then the app is sent away. The title goes on. The effects of the Picture tab are left out
   when there is none for them.
-- That the title has ended. When it is restarted from the menu or goes on with its next program, the app looks for it again for half a minute.
+- That the title has ended. When it is restarted from the menu or goes on with its next program, the app looks for it again for half a minute. By the service it also hears how: only when the player
+  left by the menu, or the title ended itself without an error after its first picture, does Kyty say that the player did it, and then the app is silent. A title that
+  ends itself before that has given up, and the app says that it ended. An older Kyty says it of some ends from outside as well: the app and Kyty belong to the same version
 
 ## Controllers
 

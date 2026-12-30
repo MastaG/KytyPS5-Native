@@ -28,6 +28,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -1150,15 +1151,23 @@ void NoRoomOnTheDisk() {
 	namespace fs = std::filesystem;
 	Paired     p(Alone("disk"));
 	const auto list = fs::path(p.settings.folder) / "devices", aside = fs::path(p.settings.folder) / "aside";
+	// A folder in the list's place, and the old list there again. Each in one step: Kyty may save as soon as there is room, and that must not be undone here.
+	const auto change = [&] {
+		if (fs::exists(list)) {
+			CHECK(renameat2(AT_FDCWD, aside.c_str(), AT_FDCWD, list.c_str(), RENAME_EXCHANGE) == 0);
+		} else {
+			fs::rename(aside, list); // (there is none at first)
+		}
+	};
 	const auto full = [&](bool on) {
 		if (on) {
-			std::error_code none;
-			fs::rename(list, aside, none);
-			fs::create_directories(list / "full");
+			fs::create_directories(aside / "full");
+			change();
+		} else if (fs::exists(aside)) {
+			change();
+			fs::remove_all(aside);
 		} else {
 			fs::remove_all(list);
-			std::error_code none;
-			fs::rename(aside, list, none);
 		}
 	};
 	const auto pair = [&] {

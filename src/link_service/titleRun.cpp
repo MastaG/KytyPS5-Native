@@ -304,7 +304,7 @@ std::optional<KytyLink::TitlesHere::Ended> TitleRun::HasEnded(const KytyLink::Ti
 		               : why == "not-started" ? RunEnd::NotStarted
 		               : why == "stopped"     ? RunEnd::Stopped
 		                                      : RunEnd::Unknown,
-		               words["text"]);
+		               why == "quit" ? "" : words["text"]); // (what went wrong after that is for the log: AfterQuit)
 	}
 	const auto now = Now();
 	if (m_ended == id && (!now || now->title != id || now_us >= m_ended_us + KILL_US)) {
@@ -325,6 +325,11 @@ std::optional<KytyLink::TitlesHere::Ended> TitleRun::HasEnded(const KytyLink::Ti
 		gone = RunProgram({"systemctl", "--user", "is-active", "--quiet", m_unit}, COMMAND_MS) > 0;
 	}
 	return gone ? std::optional(is_over(RunEnd::NotStarted)) : std::nullopt;
+}
+
+std::optional<std::string> TitleRun::AfterQuit(const std::string& id) const {
+	auto words = ReadWords(m_places.share / "data" / (".ended-" + id));
+	return words["why"].empty() ? std::nullopt : std::optional(words["why"] == "quit" ? words["text"] : std::string());
 }
 
 void TitleRun::EndFromOutside(const KytyLink::TitleId& title, int process, uint64_t now_us) {

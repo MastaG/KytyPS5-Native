@@ -1179,11 +1179,11 @@ void Flat(Gpu& gpu) {
 	std::printf("LinkHostTests: the longest that a frame of the title's took more: %.2f ms (on this device)\n", static_cast<double>(title.longest_us) / 1000.0);
 
 	// The title goes on with its next program, and the app is there again by itself.
-	CHECK(Link::StopWithin(COMES, true));
+	CHECK(Link::StopWithin(COMES, Link::Ends::GoesOn));
 	Link::Start(gpu.graphics);
 	CHECK(app.Until([&] { return FourColours(app); }) && app.IsConnected());
 	// The title ends while all of it runs; the app hears why. Then it starts again.
-	CHECK(Link::StopWithin(COMES, false));
+	CHECK(Link::StopWithin(COMES, Link::Ends::Quit));
 	CHECK(Within(COMES, [&] { return !app.IsConnected(); }) && app.session.Status().problem == KytyLink::Problem::Ended);
 	CHECK(!Link::TakesScreen() && Link::Overlay() == nullptr);
 	const uint64_t before = title.drawn; // (its threads may come to their end later)
@@ -1460,7 +1460,7 @@ public:
 	}
 	KytyLink::ArtLack    Art(const KytyLink::TitleId&, KytyLink::ArtKind, KytyLink::ArtSize, bool, bool, ArtCopy&) override { return KytyLink::ArtLack::NoArt; }
 	KytyLink::RunAnswer  Start(const KytyLink::TitleId&, KytyLink::PlayOn, const KytyLink::TitleId&, KytyLink::LibraryText&) override { return KytyLink::RunAnswer::Failed; }
-	std::optional<Ended> HasEnded(const KytyLink::TitleId&) override { return Ended {}; }
+	std::optional<Ended> HasEnded(const KytyLink::TitleId&) override { return Ended {.why = KytyLink::RunEnd::NotStarted}; } // (which no title says of itself)
 	void                 EndFromOutside(const KytyLink::TitleId&, int) override {}
 	bool                 MayStart(const KytyLink::PublicKey& device) override { return pairing.MayStart(device); }
 	void                 Log(const char*) override {}
@@ -1609,6 +1609,16 @@ void ClosedFromAfar(Gpu& gpu) {
 	Link::Stop();
 	CHECK(Within(COMES, [&] { return service.service.Status().now.step == KytyLink::RunStep::Nothing; }) && service.service.Status().now.last->why == KytyLink::RunEnd::Asked);
 	Vr::g_title_draws = false;
+
+	// How it ends is what the service hears, and only its player's own end is a quit.
+	for (const auto& [how, why]: {std::pair {Link::Ends::Quit, KytyLink::RunEnd::Quit}, {Link::Ends::Outside, KytyLink::RunEnd::Stopped}, {Link::Ends::Failed, KytyLink::RunEnd::Crashed}, {Link::Ends::NotKnown, KytyLink::RunEnd::Unknown}}) {
+		Link::Start(gpu.graphics);
+		CHECK(Within(COMES, [&] { return service.service.Status().now.takes_app; }));
+		const uint32_t run = service.service.Status().now.run;
+		CHECK(Link::StopWithin(COMES, how) && Within(COMES, [&] { return service.service.Status().now.step == KytyLink::RunStep::Nothing; }));
+		const auto last = service.service.Status().now.last;
+		CHECK(last && last->run == run && last->why == why);
+	}
 
 	// Switched off while an app is there.
 	Link::Start(gpu.graphics);
@@ -2703,7 +2713,7 @@ void EndWithoutTheGpu(Gpu& gpu) {
 	*app.takes_ms = 5000;
 	std::this_thread::sleep_for(std::chrono::milliseconds(200));
 	const auto before = NowUs();
-	CHECK(!Link::StopWithin(1000, false) && NowUs() - before < 2000000);
+	CHECK(!Link::StopWithin(1000, Link::Ends::Quit) && NowUs() - before < 2000000);
 	CHECK(app.session.Status().problem == KytyLink::Problem::Ended);
 }
 
