@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <csignal>
 #include <cstdio>
 #include <cstdlib>
@@ -90,8 +91,9 @@ bool Within(int ms, const std::function<bool()>& is) {
 }
 
 std::string TextIn(const fs::path& file) {
-	std::ifstream in(file);
-	return std::string(std::istreambuf_iterator<char>(in), {});
+	std::ostringstream text;
+	text << std::ifstream(file).rdbuf(); // (which takes it for the end when the process of a file in /proc has gone meanwhile)
+	return text.str();
 }
 void Put(const fs::path& file, const std::string& text, unsigned mode = 0600) {
 	fs::create_directories(file.parent_path());
@@ -704,6 +706,30 @@ void EndedAtARestart() {
 	CHECK(ends(2));
 }
 
+// Processes that go while they are looked at, between the opening of their file and the reading: they are not there, and that is all.
+void ThoseThatGo() {
+	std::atomic_bool over {false};
+	std::atomic_int  last {0};
+	std::thread      comes([&] {
+        while (!over) {
+            const pid_t process = fork();
+            if (process == 0) {
+                _exit(0);
+            }
+            last = process;
+            (void)waitpid(process, nullptr, 0);
+        }
+    });
+	int there = 0;
+	for (const auto until = NowUs() + 1500000; NowUs() < until;) {
+		there += BeganAt(last) != 0 ? 1 : 0;
+	}
+	over = true;
+	comes.join();
+	std::printf("%d times it was there\n", there);
+	CHECK(BeganAt(getpid()) != 0 && BeganAt(last) == 0);
+}
+
 // Ended from outside, and the script's shell does not go: after five seconds, and no later, the whole unit is told to.
 void AShellThatStays() {
 	Machine           m("stays");
@@ -1026,7 +1052,7 @@ void AsAProgram() {
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)()> CASES[] = {
 	CASE(WithoutSteam), CASE(EndedAsItComes), CASE(AsAProgram), CASE(EndedAtARestart), CASE(EndedBeforeItComes), CASE(NoPlaces), CASE(WithSteam), CASE(AShellThatStays),
-	CASE(Pictures), CASE(NeverThere), CASE(Art), CASE(TheList)};
+	CASE(ThoseThatGo), CASE(Pictures), CASE(NeverThere), CASE(Art), CASE(TheList)};
 #undef CASE
 
 } // namespace
