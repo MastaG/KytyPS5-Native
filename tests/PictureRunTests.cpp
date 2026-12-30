@@ -360,13 +360,13 @@ PICTURE_TEST(RunTellsTheCadenceOfTheTitle) {
 	std::filesystem::remove(file);
 }
 
-// HLX DLSS is not built on this PC yet: the player reads that it comes at the next start, before any packet was tried.
+// HLX DLSS is not built on this PC yet: the player reads that, before any packet was tried.
 PICTURE_TEST(RunTellsWhatIsNotBuiltYet) {
 	const auto told = [](const char* upscaler) {
 		auto& run = NewRun({{"KYTY_NATIVE_PSSR", "hlx-hdr"}, {"KYTY_HLX_HOME", "/nonexistent"}, {"KYTY_HLX_PROTON", "/nonexistent"}, {"KYTY_UPSCALER", upscaler}});
 		run.notices.Tick();
 		for (const auto& f: Control::RunningFallbacks().All()) {
-			if (f.row == "upscaler" && f.why.find("at the next game start") != std::string::npos) return f.asked;
+			if (f.row == "upscaler" && f.why.find("it is not set up on this PC yet") != std::string::npos) return f.asked;
 		}
 		return std::string();
 	};
