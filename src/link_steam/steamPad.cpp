@@ -1,10 +1,15 @@
 #include "link_steam/steamPad.h"
 
+#include "link_steam/steamProcess.h"
+#include "transport/sleeper.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <fcntl.h>
+#include <filesystem>
 #include <linux/uinput.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
@@ -15,6 +20,8 @@ namespace Libs::LinkSteam {
 using KytyLink::PadButton;
 
 namespace {
+
+namespace fs = std::filesystem;
 
 constexpr int MOST_EFFECTS = 16;
 
@@ -35,6 +42,17 @@ constexpr std::array<Axis, 8> AXES = {{{ABS_X, -32768, 32767, 16, 128},
                                        {ABS_HAT0Y, -1, 1, 0, 0}}};
 
 } // namespace
+
+bool HasOpen(int process, const std::string& file) {
+	std::error_code error;
+	for (fs::directory_iterator it("/proc/" + std::to_string(process) + "/fd", error), end; !error && it != end; it.increment(error)) {
+		std::error_code closed; // (meanwhile)
+		if (fs::read_symlink(it->path(), closed) == file) {
+			return true;
+		}
+	}
+	return false;
+}
 
 void PadSteps::Take(const KytyLink::PadState& now) {
 	for (size_t i = 0; i < m_buttons.size(); i++) {
@@ -145,12 +163,37 @@ std::unique_ptr<PadOut> SteamPad::Make() {
 		close(device);
 		return nullptr;
 	}
-	return std::unique_ptr<PadOut>(new SteamPad(device));
+	std::array<char, 64> name {};
+	std::string          file;
+	if (ioctl(device, UI_GET_SYSNAME(name.size() - 1), name.data()) >= 0) {
+		std::error_code error;
+		for (fs::directory_iterator it(fs::path("/sys/devices/virtual/input") / name.data(), error), end; !error && it != end; it.increment(error)) {
+			if (const auto is = it->path().filename().string(); is.starts_with("event")) {
+				file = "/dev/input/" + is;
+			}
+		}
+	}
+	if (file.empty()) {
+		std::fprintf(stderr, "KytyLink: Steam: whether it reads a controller is not known: a first press may be lost\n");
+	}
+	return std::unique_ptr<PadOut>(new SteamPad(device, std::move(file)));
 }
+
+SteamPad::SteamPad(int device, std::string file): m_device(device), m_file(std::move(file)), m_reader(KytyLink::NowUs()) {}
 
 SteamPad::~SteamPad() {
 	(void)ioctl(m_device, UI_DEV_DESTROY);
 	close(m_device);
+}
+
+bool SteamPad::IsRead(uint64_t now_us) {
+	if (m_reader) {
+		const char* const home = std::getenv("HOME");
+		if (m_reader->IsThere(!m_file.empty() && home != nullptr && HasOpen(SteamProcess(home), m_file), now_us)) {
+			m_reader.reset();
+		}
+	}
+	return !m_reader;
 }
 
 void SteamPad::Send(const std::vector<PadSteps::Event>& events) {

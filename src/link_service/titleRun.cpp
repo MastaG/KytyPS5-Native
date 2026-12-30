@@ -1,6 +1,7 @@
 #include "link_service/titleRun.h"
 
 #include "link_service/program.h"
+#include "link_steam/steamProcess.h"
 #include "transport/sleeper.h"
 
 #include <algorithm>
@@ -182,13 +183,7 @@ TitleRun::Steam TitleRun::SteamIs() const {
 	if (const auto age = AgeOf(m_places.runtime / "kytyps5-steam-back"); age && *age < STEAM_BACK_S) {
 		return Steam::Coming;
 	}
-	std::string text;
-	std::ifstream(m_places.home / ".steam" / "steam.pid") >> text;
-	const int  process = Number<int>(text);
-	const auto began   = BeganAt(process);
-	std::string name;
-	std::ifstream("/proc/" + std::to_string(process) + "/comm") >> name;
-	if (began != 0 && name.starts_with("steam")) {
+	if (const auto began = BeganAt(LinkSteam::SteamProcess(m_places.home)); began != 0) {
 		return RunsFor(began) >= m_places.steam_settles_s ? Steam::Up : Steam::Coming;
 	}
 	// It is not there. When the session is one that starts it, it is on its way: from the start of the machine, or out of a title.

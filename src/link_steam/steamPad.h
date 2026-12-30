@@ -9,6 +9,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace Libs::LinkSteam {
@@ -68,10 +69,30 @@ private:
 	uint32_t           m_gain = 0xffff;
 };
 
+// Whether Steam reads a pad that has just come: what is pressed before that nobody hears. That somebody has it open does not say so, for others look at a new pad as well, and before Steam does.
+class PadReader {
+public:
+	static constexpr uint64_t STAYS_US = 100000;  // it has it for so long: Steam then knows what it is
+	static constexpr uint64_t WAITS_US = 2000000; // it does not come: then it is as it is
+
+	explicit PadReader(uint64_t made_us): m_made_us(made_us) {}
+	bool IsThere(bool has_it, uint64_t now_us) {
+		m_since_us = !has_it ? std::nullopt : m_since_us ? m_since_us : now_us;
+		return (m_since_us && now_us >= *m_since_us + STAYS_US) || now_us >= m_made_us + WAITS_US;
+	}
+
+private:
+	uint64_t                m_made_us;
+	std::optional<uint64_t> m_since_us;
+};
+[[nodiscard]] bool HasOpen(int process, const std::string& file); // a process of this user's
+
 // Where a pad goes: a device of this machine's, or a test's.
 class PadOut {
 public:
 	virtual ~PadOut() = default; // it is unplugged
+	// Whether what is sent is heard already. Until then nothing is sent, and what is pressed is kept. Once it is so it stays so.
+	virtual bool              IsRead(uint64_t /*now_us*/) { return true; }
 	virtual void              Send(const std::vector<PadSteps::Event>& events) = 0;
 	// What games have asked for since the last call; then what the motors are to do now.
 	virtual PadRumble::Motors Hear(uint64_t now_us) = 0;
@@ -88,14 +109,17 @@ public:
 	SteamPad(const SteamPad&)            = delete;
 	SteamPad& operator=(const SteamPad&) = delete;
 
+	bool              IsRead(uint64_t now_us) override;
 	void              Send(const std::vector<PadSteps::Event>& events) override;
 	PadRumble::Motors Hear(uint64_t now_us) override;
 	[[nodiscard]] int Handle() const override { return m_device; }
 
 private:
-	explicit SteamPad(int device): m_device(device) {}
+	SteamPad(int device, std::string file);
 
-	const int m_device;
+	const int                m_device;
+	const std::string        m_file;   // as others open it; empty: it is not known
+	std::optional<PadReader> m_reader; // until it is there
 	PadRumble m_rumble;
 };
 

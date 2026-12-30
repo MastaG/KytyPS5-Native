@@ -39,9 +39,13 @@ KytyLink::SessionSecret Secret() {
 class PadInFile final: public PadOut {
 public:
 	explicit PadInFile(std::FILE* to): m_to(to) { Line("made"); }
+	bool IsRead(uint64_t now_us) override { return now_us >= m_read_us; }
 	~PadInFile() override { Line("gone"); }
 	void Send(const std::vector<PadSteps::Event>& events) override {
 		for (const auto& e: events) {
+			if (NowUs() < m_read_us) {
+				continue; // nobody hears it
+			}
 			Line(("event " + std::to_string(e.type) + " " + std::to_string(e.code) + " " + std::to_string(e.value)).c_str());
 		}
 	}
@@ -53,7 +57,8 @@ private:
 		std::fprintf(m_to, "%llu %s\n", static_cast<unsigned long long>(NowUs()), what);
 		std::fflush(m_to);
 	}
-	std::FILE* m_to;
+	std::FILE*     m_to;
+	const uint64_t m_read_us = NowUs() + 300000; // as with Steam, which needs a moment
 };
 
 int Entry(char** words) {
@@ -94,7 +99,12 @@ public:
 			std::this_thread::sleep_for(std::chrono::microseconds(200));
 		}
 		session.Pads().Describe({.pad = number, .maker = 0x054c, .product = 0x0ce6, .can = KytyLink::PAD_MOTORS | KytyLink::PAD_HAPTICS});
-		session.Pads().State(number, {});
+		// It comes with a press, as an app's keyboard does; that is over before anybody has it.
+		KytyLink::PadState state;
+		state.Set(KytyLink::PadButton::Guide, true);
+		session.Pads().State(number, state);
+		state.Set(KytyLink::PadButton::Guide, false);
+		session.Pads().State(number, state);
 		return IsConnected();
 	}
 	bool Next(int ms = 5000) {
@@ -326,6 +336,7 @@ void ThereAndBack(World& world) {
 	CHECK(again.Plug(0));
 	CHECK(again.Next(8000) && Within(5000, [&] { return again.Next() && again.ShowsTheScreen(); }) && again.facts.flat_width == 320 && again.facts.flat_height == 180);
 	CHECK(Within(1000, [&] { return Count(Read(scene.pads), "made") == 2; }));
+	CHECK(Within(1000, [&] { return Count(Read(scene.pads), "event 1 316 1") == 2 && Count(Read(scene.pads), "event 1 316 0") == 2; })); // the press that it came with
 	kill(scene.entry, SIGTERM);
 	scene.HasEndedWell();
 	CHECK(Within(3000, [&] { return !again.IsConnected(); }));

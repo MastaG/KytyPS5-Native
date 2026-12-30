@@ -16,6 +16,7 @@ using KytyLink::NowUs;
 
 namespace {
 
+constexpr uint64_t READ_US  = 10000;  // between two looks whether Steam reads a new one
 constexpr uint64_t LOOKS_US = 100000; // also without news: a pad that says nothing any more lets go of everything, and a vibration has its end
 
 } // namespace
@@ -76,12 +77,15 @@ uint64_t AppPads::Step(uint64_t now_us) {
 			continue;
 		}
 		one->steps.Take(pad.state);
-		one->out->Send(one->steps.Step(now_us));
-		m_pads.WasRead(now_us, number, pad.heard_us);
+		const bool read = one->out->IsRead(now_us);
+		if (read) {
+			one->out->Send(one->steps.Step(now_us));
+			m_pads.WasRead(now_us, number, pad.heard_us);
+		}
 		if (const auto motors = one->out->Hear(now_us); motors != std::exchange(one->motors, motors)) {
 			(void)m_pads.SetEffects(now_us, number, {.low_motor = motors.low, .high_motor = motors.high});
 		}
-		due = std::min(due, one->steps.Due());
+		due = std::min(due, read ? one->steps.Due() : now_us + READ_US);
 	}
 	return due;
 }

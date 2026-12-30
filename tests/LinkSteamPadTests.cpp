@@ -135,6 +135,21 @@ void Rumble() {
 	CHECK(rumble.Now(T + 25 * MS) == Motors {});
 }
 
+// Others look at a new pad first, and Steam may let go of it once more. Only what it has kept for a while it reads; when it does not come nobody waits for ever.
+void Reader() {
+	PadReader steam(T);
+	CHECK(!steam.IsThere(false, T + 10 * MS) && !steam.IsThere(true, T + 500 * MS) && !steam.IsThere(true, T + 599 * MS));
+	CHECK(!steam.IsThere(false, T + 650 * MS) && !steam.IsThere(true, T + 700 * MS) && !steam.IsThere(true, T + 799 * MS) && steam.IsThere(true, T + 800 * MS));
+	PadReader nobody(T);
+	CHECK(!nobody.IsThere(false, T + 1999 * MS) && nobody.IsThere(false, T + 2000 * MS));
+	char      name[] = "/tmp/link-steam-pad-tests.XXXXXX";
+	const int file   = mkstemp(name);
+	CHECK(file >= 0 && HasOpen(getpid(), name) && !HasOpen(1, name) && !HasOpen(0, name));
+	close(file);
+	CHECK(!HasOpen(getpid(), name));
+	unlink(name);
+}
+
 // By hand, or in a job on a machine that allows it: the kernel has the pad, a press arrives, a game's vibration comes back, and the pad is gone at the end.
 int Device() {
 	const auto find = [] {
@@ -196,6 +211,7 @@ int main(int count, char** words) {
 	Missed();
 	Axes();
 	Rumble();
+	Reader();
 	std::printf("LinkSteamPadTests: all passed\n");
 	return 0;
 }
