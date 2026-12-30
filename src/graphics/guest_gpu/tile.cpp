@@ -329,9 +329,14 @@ bool TileGetTiledTextureLayout(const TileSurfaceDescription& description, TileSu
 	if (!TileGetTextureBlockLayout(description.format, description.tile_mode, volume, texture)) {
 		return false;
 	}
-	const auto& block   = texture.block;
-	const auto  width0  = (description.width + texture.texel_width - 1u) / texture.texel_width;
-	const auto  height0 = (description.height + texture.texel_height - 1u) / texture.texel_height;
+	const auto& block = texture.block;
+	// Texture elements are 1x1 or 4x4. Keep the same unsigned rounding for large dimensions.
+	const auto elements = [](uint32_t extent, uint32_t unit) {
+		const auto rounded = extent + unit - 1u;
+		return std::has_single_bit(unit) ? rounded >> std::countr_zero(unit) : rounded / unit;
+	};
+	const auto width0  = elements(description.width, texture.texel_width);
+	const auto height0 = elements(description.height, texture.texel_height);
 
 	TileSurfaceLayout result {};
 	result.description      = description;
@@ -354,14 +359,19 @@ bool TileGetTiledTextureLayout(const TileSurfaceDescription& description, TileSu
 		}
 	}
 
+	const bool power_of_two = std::has_single_bit(block.block_width) && std::has_single_bit(block.block_height);
+	const auto width_mask   = block.block_width - 1u;
+	const auto height_mask  = block.block_height - 1u;
 	for (uint32_t level = 0; level < result.first_tail_level; ++level) {
 		auto& mip = result.mips[level];
 		mip.width = std::max(
 		    ((description.width >> level) + texture.texel_width - 1u) / texture.texel_width, 1u);
 		mip.height = std::max(
 		    ((description.height >> level) + texture.texel_height - 1u) / texture.texel_height, 1u);
-		mip.padded_width  = Common::AlignUp(std::max(ShiftCeil(width0, level), 1u), block.block_width);
-		mip.padded_height = Common::AlignUp(std::max(ShiftCeil(height0, level), 1u), block.block_height);
+		const auto w      = std::max(ShiftCeil(width0, level), 1u);
+		const auto h      = std::max(ShiftCeil(height0, level), 1u);
+		mip.padded_width  = power_of_two ? (w + width_mask) & ~width_mask : Common::AlignUp(w, block.block_width);
+		mip.padded_height = power_of_two ? (h + height_mask) & ~height_mask : Common::AlignUp(h, block.block_height);
 		mip.size = static_cast<uint64_t>(block.block_depth) * mip.padded_width * mip.padded_height *
 		           block.bytes_per_element;
 		result.block_slice_size += mip.size;
