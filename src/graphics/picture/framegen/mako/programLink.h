@@ -45,8 +45,8 @@ public:
 	[[nodiscard]] bool IsFor(vk::Extent2D extent, Protocol::Encoding encoding) const {
 		return m_context.IsOpen() && extent == m_extent && encoding == m_encoding;
 	}
-	void RecordIn(VkCommandBuffer command, VkImageView real, uint32_t input, bool linear) { m_copy.In(command, real, m_images[input], m_extent, linear); }
-	void RecordOut(VkCommandBuffer command, VkImageView shown, bool linear) { m_copy.Out(command, m_images[kOutput], shown, m_extent, linear); }
+	void RecordIn(VkCommandBuffer command, VkImageView real, uint32_t input, bool linear);
+	void RecordOut(VkCommandBuffer command, VkImageView shown, bool linear);
 	Channel&    Context() { return m_context; }
 	Timeline&   Shared() { return m_timeline; }
 	LatencyLog& Latency() { return m_latency; }
@@ -78,7 +78,7 @@ private:
 	std::atomic<bool> m_leaving {false}; // PRESENT has let go of it: what is under way is not worth going on with
 
 	VulkanFunctions            m_vk;
-	CopyPass                   m_copy {m_vk, m_device, m_graphics.queue_family};
+	CopyPass                   m_copy;
 	Channel                    m_context; // one at a time, made anew only when the frames' size or encoding changes
 	std::array<SharedImage, 3> m_images;
 	Timeline                   m_timeline {m_vk, m_device};

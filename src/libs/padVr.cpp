@@ -5,13 +5,17 @@
 #include "libs/controller.h"
 #include "libs/errno.h"
 #include "libs/headsetPad.h"
+#include "libs/hmd2.h"
 #include "libs/libs.h"
 #include "libs/padData.h"
+#include "libs/systemService.h"
 
 #include <algorithm>
 #include <atomic>
 #include <cstddef>
+#include <cstdlib>
 #include <cstring>
+#include <mutex>
 
 // With --vr only: the PS VR2 Sense controller ports. The headset's controllers drive them. Without a headset, and while the link's
 // headset does not have them, they are not connected, as on a PS5 (controller.cpp, SenseAbsent); with a headset that is not the link's each hand reads
@@ -132,6 +136,57 @@ int PadVrClose(int handle) {
 	return hand >= 0 && g_open[hand].exchange(false) ? OK : PAD_ERROR_INVALID_HANDLE;
 }
 
+// KYTY_VR_RESET_HOLD=0: the title is never asked.
+static bool AsksForReset() {
+	static const bool on = [] {
+		const char* e = std::getenv("KYTY_VR_RESET_HOLD");
+		return e == nullptr || std::strcmp(e, "0") != 0;
+	}();
+	return on;
+}
+
+void PadVrWatchOptions(OptionsOf which, bool down) {
+	// Taken from PPSA01556, which opens its pause menu when Options is let go within 60 frames of a sixtieth: a console's own time is not known.
+	constexpr uint64_t HOLD_US = 1000000;
+	// So long after a reading nobody knows whether the button was let go meanwhile (a title that loads does not read).
+	constexpr uint64_t GAP_US = 250000;
+	struct Source {
+		bool     down  = false;
+		uint64_t since = 0, read = 0;
+	};
+	static std::mutex mutex;
+	static Source     sources[2];
+	static bool       asked = false; // for this hold: a pad that stands for the pair, or a second button, is no other one
+
+	down = down && AsksForReset() && Hmd2::InVrMode();
+	std::lock_guard lock(mutex);
+	const uint64_t  now = LibKernel::KernelGetProcessTime(); // (not before the lock: another thread's reading would be later than this one)
+	for (auto& source: sources) {
+		if (source.down && now - source.read > GAP_US) {
+			source = {};
+		}
+	}
+	auto& source = sources[static_cast<size_t>(which)];
+	if (!down) {
+		source = {};
+	}
+	if (!sources[0].down && !sources[1].down) {
+		asked = false;
+	}
+	if (!down) {
+		return;
+	}
+	if (!source.down) {
+		source = {.down = true, .since = now};
+	}
+	source.read = now;
+	if (!asked && now - source.since >= HOLD_US) {
+		asked = true;
+		Log::WriteToConsoleAndLog("VR: Options was held: the title is asked to reset the view\n");
+		SystemService::NotifyEvent(SystemService::SYSTEM_SERVICE_EVENT_RESET_VR_POSITION);
+	}
+}
+
 static uint8_t ToByte(float value) {
 	return static_cast<uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
 }
@@ -185,6 +240,9 @@ int KYTY_SYSV_ABI PadVrControllerReadState(int handle, PadVrControllerData* data
 		}
 		data->connected = true;
 		data->timestamp = LibKernel::KernelGetProcessTime();
+	}
+	if (hand == 1) {
+		PadVrWatchOptions(OptionsOf::Sense, (data->buttons & PAD_BUTTON_OPTIONS) != 0);
 	}
 	if (!g_told_connected[hand].exchange(data->connected) && data->connected) {
 		g_arrivals[hand]++;

@@ -62,7 +62,7 @@ bool DynamicFrameGen::Vblank() {
 	vk::CommandBuffer command = nullptr;
 	bool              held    = pair == Pairing::Held;
 	if (MustBeGiven(pair)) {
-		command = m_common.host.scheduler.BeginCommand().Handle();
+		command = m_common.host.scheduler.BeginCommand(true).Handle();
 		held    = Give(command, a, *b, pair == Pairing::Follows);
 	}
 	if (due.between) {
@@ -73,7 +73,7 @@ bool DynamicFrameGen::Vblank() {
 	Frame* generated = nullptr;
 	bool   made      = false;
 	if (held && due.generate) {
-		if (!command) command = m_common.host.scheduler.BeginCommand().Handle();
+		if (!command) command = m_common.host.scheduler.BeginCommand(true).Handle();
 		generated = &FrameGen::NewGenerated(m_common.host.graphics, m_common.host.frames, *b->frame);
 		made      = Generate(command, *b->frame, *generated, due.phase);
 		generated->mark = FkatMark::Between(a.frame->mark, b->frame->mark, due.phase);
@@ -172,6 +172,9 @@ bool DynamicFrameGen::Generate(vk::CommandBuffer command, Frame& b, Frame& gener
 }
 
 void DynamicFrameGen::Submit(Frame& a, Frame& b, Frame* generated) {
+	a.WhenMade(m_common.host.scheduler);
+	b.WhenMade(m_common.host.scheduler);
+	if (generated != nullptr) generated->WhenMade(m_common.host.scheduler);
 	const uint64_t tick = m_common.host.scheduler.Submit();
 	m_common.generators.Get()->Submitted(tick);
 	a.present_tick = std::max(a.present_tick, tick); // read by this submission

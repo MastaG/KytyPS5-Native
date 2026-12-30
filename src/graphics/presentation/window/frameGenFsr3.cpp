@@ -79,7 +79,7 @@ Driver::Between Fsr3Driver::Generate(Frame& real) {
 	}
 	generator_.SetHdr(real.IsHdr());
 	generator_.SetHudMoves(NativeUpscaler::FgHudMoves());
-	const vk::CommandBuffer command = parts_.scheduler.BeginCommand().Handle();
+	const vk::CommandBuffer command = parts_.scheduler.BeginCommand(true).Handle();
 	// (KYTY_PRESENT_GPU_TIMES) Frame generation's own GPU time: its inputs (Begin) and its interpolation (Record), the
 	// diagnostic dump's copies left out. A frame Begin refuses leaves its record incomplete: counted as skipped.
 	auto&          times  = PresentGpuTimes::Get();
@@ -100,6 +100,8 @@ Driver::Between Fsr3Driver::Generate(Frame& real) {
 		generated->image.state = {vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite, vk::ImageLayout::eGeneral};
 	}
 	// (Submitted even when nothing was generated: the recorded transitions are the frames' tracked state.)
+	real.WhenMade(parts_.scheduler);
+	if (generated != nullptr) generated->WhenMade(parts_.scheduler); // (thrown away unshown as a real one, its copy can still be under way)
 	const uint64_t tick = parts_.scheduler.Submit();
 	Submitted(tick);
 	real.present_tick = std::max(real.present_tick, tick); // read by this submission

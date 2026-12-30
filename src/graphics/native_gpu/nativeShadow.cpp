@@ -143,6 +143,7 @@ std::atomic<uint64_t> g_rewind_stops {0}, g_rewind_stop_us {0}, g_rewind_stop_ma
 std::atomic<const uint32_t*> g_rewind_waited {nullptr};
 std::atomic<uint64_t>        g_rewind_hle_wakes {0};
 std::atomic<uint64_t> g_rewind_deep_stops {0}; // RewindStop::deep splits
+static std::atomic<bool> g_presents_apart {false};
 // Lock-free hint from presentation (ShadowYieldGfxRing) and slice counters for FLIP_STATS.
 std::atomic<uint64_t> g_gfx_yield_seq {0};
 // The title's flips (ShadowFlipStats): what the title's GPU work of a frame is counted by (GpuTurns).
@@ -198,7 +199,7 @@ static bool RewindStreamOn() {
 	static const Common::Live::Int on("KYTY_NATIVE_GPU_REWIND_STREAM", 1);
 	return on.Get() != 0;
 }
-// With KYTY_FLIP_AHEAD (FlipAheadEnabled: live, default 1) a flip's copy (and, without frame
+// With KYTY_FLIP_AHEAD (FlipAheadEnabled: live, default 0) a flip's copy (and, without frame
 // generation, its swapchain image) is queued by the pipeline's worker right after the buffer that ends in the flip's
 // release (FlipsAhead); 0: at the flip's interrupt, as before superkeka's 5163fbeb. The worker waits for the GPU
 // thread to queue them (up to 8 ms each): with KYTY_LOG_STREAMING_TIMING=1 (live) the wait is timed and live.log has
@@ -12612,12 +12613,12 @@ private:
 	// chunk; the compute buffers go meanwhile; then the scan goes on. The parts after the first carry on in the same IB:
 	// no preamble. A part that cannot be laid out or translated once earlier ones run: the translator takes the buffer from
 	// there on (PartRest; KYTY_NATIVE_GPU_PARTS_REST=0: off), else the rest of it is dropped and counted (parts_dropped).
-	// KYTY_FRAMEGEN_GPU_TURNS=<parts> (live; 16; 0: the frame is not cut): with frame generation the title's frame goes to the graphics ring in about so
+	// KYTY_FRAMEGEN_GPU_TURNS=<parts> (live; 0: the frame is not cut; unset: 16, and not cut while no picture waits for it, ShadowPresentsApart): with frame generation the title's frame goes to the graphics ring in about so
 	// many jobs, so that a generated picture waits for a part of it and not for all of it (gpuTurns.h). It is cut where the passthrough scan can
 	// hand over a part (SafeForms::Options::turn); the next part heads a chain of its own, which loads the registers from the CP's shadow.
 	static uint32_t TurnsWanted() {
-		static const Common::Live::Int parts("KYTY_FRAMEGEN_GPU_TURNS", 16);
-		return NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off ? static_cast<uint32_t>(std::clamp(parts.Get(), 0, 64)) : 0u;
+		static const Common::Live::Int parts("KYTY_FRAMEGEN_GPU_TURNS", -1);
+		return TurnsFor(parts.Get(), NativeUpscaler::FrameGen() != NativeUpscaler::FrameGenMode::Off, g_presents_apart.load(std::memory_order_relaxed));
 	}
 	// KYTY_FRAMEGEN_GPU_TURNS_HELD (live; 1: with every generator, 0: never; else only with MAKO FG's own program): also what waits behind a piece held on the
 	// CPU, what is behind a gate, and the buffers that the translator takes in chunks. With an upscaler of HLX's the title's frame is held until the upscaled
@@ -14824,6 +14825,10 @@ void ShadowSetTessellationRings(uint64_t tf_ring_base, uint32_t tf_ring_bytes, u
 	// VGT_HS_OFFCHIP_PARAM: OFFCHIP_BUFFERING [8:0], OFFCHIP_GRANULARITY [10:9].
 	const auto param = static_cast<uint32_t>((offchip_buffering & 0x1ffu) | ((offchip_granularity & 0x3u) << 9u));
 	SetTessellationRings(tf_ring_base, tf_ring_bytes, param);
+}
+
+void ShadowPresentsApart(bool apart) {
+	g_presents_apart.store(apart, std::memory_order_relaxed);
 }
 
 void ShadowYieldGfxRing() {
