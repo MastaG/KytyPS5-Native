@@ -6369,8 +6369,12 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 	// the writer of what it waits for only once it has seen that interrupt (My First Gran Turismo
 	// stopped when its interrupts waited for the end of a segment its own wait held up).
 	bool irq_pending = false; // an interrupt point is queued: store the points before the next GPU work
+	// The dispatches (and the title's own spans, which may hold some) that a point lies behind.
+	const auto    work_so_far = [&] { return stats.dispatches + stats.passthrough_spans; };
+	uint32_t      pointed     = work_so_far();
 	// The points queued so far go to the segment, with the sequence packet they share.
 	const auto hand_points = [&](uint32_t dw) {
+		pointed = work_so_far();
 		auto& points = segs.back().points;
 		if (points.empty()) {
 			points.reserve(queued_points.size()); // (most segments get theirs at once)
@@ -6389,6 +6393,16 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 		const uint32_t dw = static_cast<uint32_t>(body.size()) + 5u;
 		EmitRelease32(body, m_tracker_va, 0u, m_compute_ring, TrackerEventCntl());
 		hand_points(dw);
+	};
+	// Before a wait that the GPU runs (SetPointsBeforeWaits).
+	auto points_before_wait = [&]() {
+		if (m_points_before_waits && m_compute_ring && queued_points.empty() && work_so_far() != pointed) {
+			TrackerPoint done;
+			done.kind   = TrackerPoint::Kind::Passed;
+			done.silent = true; // (alone in its packet: nothing else is queued)
+			tracker_point(std::move(done));
+		}
+		flush_points();
 	};
 	// The write-backs of the releases left as written whose wait, now behind, did not take them off.
 	auto late_write_backs = [&](uint32_t at) {
@@ -7123,7 +7137,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				plan = LabelOracle::Plan::Split;
 			}
 			if (plan == LabelOracle::Plan::Native) {
-				flush_points();
+				points_before_wait();
 			}
 			const bool timed = plan == LabelOracle::Plan::Native && m_time_pairs != 0;
 			const uint64_t wait_pair = timed ? m_time_wait_va + 16ull * (m_time_waits % m_time_pairs) : 0u;
@@ -7160,6 +7174,7 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 					EmitClockCopy(body, after_pair, m_compute_ring);
 				}
 				segs.back().gpu_waits.push_back(w);
+				segs.back().gpu_waits.back().next_point = static_cast<uint32_t>(segs.back().points.size());
 				guard_after_wait(!pfp);
 			}
 			if (timed) {
@@ -7826,13 +7841,14 @@ Pm4TranslateResult Pm4Translator::TranslateImpl(std::span<const uint32_t> dcb) {
 				if (lib_here) (void)lib_marks(dwt.va, dwt.va + 4ull * dwt.dw); // (the library's first or last command may be a wait)
 				// The wait as the walk runs a native one: the points so far stored first, the wrap, the title's packet
 				// as written, the exit guard, the wrap's end; a stop releases it.
-				flush_points();
+				points_before_wait();
 				if (wait_wrap) {
 					wait_off();
 				}
 				const auto* packet = reinterpret_cast<const uint32_t*>(dwt.va);
 				body.insert(body.end(), packet, packet + dwt.dw);
 				segs.back().gpu_waits.push_back(dwt.w);
+				segs.back().gpu_waits.back().next_point = static_cast<uint32_t>(segs.back().points.size());
 				guard_after_wait(!dwt.w.pfp);
 				if (wait_wrap) {
 					wait_on(!dwt.w.pfp && !gfx_guards);

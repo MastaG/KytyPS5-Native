@@ -13,6 +13,8 @@
 #include "kernel/pthread.h"
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/link/link.h"
+#include "graphics/presentation/link/titleExit.h"
+#include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/window.h"
 #include "libs/agc.h"
 #include "libs/audio.h"
@@ -25,6 +27,7 @@
 #include "loader/symbolDatabase.h"
 #include "loader/systemContent.h"
 
+#include <array>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -43,7 +46,23 @@
 		}                                                                                                              \
 	} while (false)
 
+#define CHECK_ALL(x)                                                                                                   \
+	do {                                                                                                               \
+		if (!(x)) {                                                                                                    \
+			std::printf("VrStartTests.cpp:%d: failed: \"%s\"\n", __LINE__, g_all.c_str());                             \
+			std::fflush(stdout);                                                                                       \
+			_exit(1);                                                                                                  \
+		}                                                                                                              \
+	} while (false)
+
 static std::string g_title = "not told";
+// What exit destroys.
+static const struct Static {
+	~Static() {
+		std::puts("[what is static goes]");
+		std::fflush(stdout);
+	}
+} g_static;
 static bool        g_plugged = true;
 
 // Reached before the controllers.
@@ -65,6 +84,10 @@ void Initialize() {}
 namespace Picture::Run {
 void ReadTitleFiles() {}
 void TakeQssr(const std::filesystem::path&) {}
+void GameEnds() {
+	std::puts("[the upscaler ends]");
+	std::fflush(stdout);
+}
 } // namespace Picture::Run
 namespace Loader {
 void SetTitleSupportsVr(bool supports) { g_title = supports ? "yes" : "no"; }
@@ -90,9 +113,11 @@ namespace Libs::Link {
 bool On() {
 	return false;
 }
-bool StopWithin(int ms, bool goes_on) {
-	std::printf("[the app is told within %d ms: the title %s]\n", ms, goes_on ? "goes on" : "ends");
-	return true;
+bool StopWithin(int ms, Ends how) {
+	constexpr std::array HOW = {"is over", "goes on", "was left", "was ended from outside", "failed"};
+	std::printf("[the app is told within %d ms: the title %s]\n", ms, HOW[static_cast<size_t>(how)]);
+	std::fflush(stdout);
+	return std::getenv("TEST_SLOW") == nullptr;
 }
 } // namespace Libs::Link
 
@@ -107,7 +132,19 @@ void Initialize() {}
 namespace Libs::Graphics {
 void Initialize() {}
 void EmergencyShutdown() { NativeGpu::ShadowStopGpu("exit"); }
-void WindowRun() { std::puts("[the window closes]"); }
+void WindowRun() {
+	for (const char* const name: {"TEST_EXIT", "TEST_EXIT_LATER"}) { // the title calls exit, before its first picture or after it
+		if (const char* status = std::getenv(name); status != nullptr) {
+			if (std::strcmp(name, "TEST_EXIT_LATER") == 0) {
+				Vr::TitleDraws();
+				Vr::g_title_drew_ms -= 61000;
+			}
+			std::exit(std::atoi(status));
+		}
+	}
+	std::puts("[the window closes]");
+}
+bool UserLeft() { return std::getenv("TEST_LEFT") != nullptr; }
 int  GameExitStatus() { return std::getenv("TEST_RESTART") != nullptr ? 75 : 0; }
 } // namespace Libs::Graphics
 namespace Loader {
@@ -118,6 +155,7 @@ RuntimeLinker::RuntimeLinker()  = default;
 RuntimeLinker::~RuntimeLinker() = default;
 Program* RuntimeLinker::LoadProgram(const std::filesystem::path&) { return nullptr; }
 void     RuntimeLinker::Execute(const std::filesystem::path&) {}
+void     RuntimeLinker::Clear() {}
 } // namespace Loader
 namespace Libs {
 void InitAll(Loader::SymbolDatabase*) {}
@@ -127,6 +165,10 @@ void InitAll(Loader::SymbolDatabase*) {}
 // the title goes on with it; -: does neither. e, r: it ends.
 namespace Libs::Controller {
 void EmergencyShutdown() {}
+int64_t SincePressMs() {
+	const char* const since = std::getenv("TEST_PRESSED");
+	return since != nullptr ? std::atoll(since) : -1;
+}
 void Initialize() {
 	std::printf("[vr=%d plugged=%d title=%s]", Config::VrEnabled() ? 1 : 0, g_plugged ? 1 : 0, g_title.c_str());
 	std::fflush(stdout);
@@ -256,17 +298,59 @@ int main(int argc, char** argv) {
 		}
 		return true;
 	};
-	for (const auto& [steps, words]: {std::pair<const char*, std::vector<const char*>> {"e", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title ends]", "[the GPU stops]"}},
-	                                  {"r", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title goes on]", "[the GPU stops]"}},
-	                                  {"-e", {"[vr=", "[the app is told within 1500 ms: the title goes on]", "[the GPU stops]", "[vr=", "[the window closes]", "[the app is told within 1500 ms: the title ends]", "[the GPU stops]"}}}) {
-		steps[0] == 'r' ? setenv("TEST_RESTART", "1", 1) : unsetenv("TEST_RESTART"); // Restart game
+	struct Way {
+		const char*              steps;
+		const char*              variable; // Exit game, Restart game, or the title's own end
+		const char*              value;
+		std::vector<const char*> words;
+	};
+	for (const auto& [steps, variable, value, words]: {Way {"e", "TEST_LEFT", "1", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title was left]", "[the upscaler ends]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_NONE", "1", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title was ended from outside]", "[the upscaler ends]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_EXIT", "0", {"[vr=", "[the app is told within 1500 ms: the title is over]", "[the upscaler ends]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_EXIT_LATER", "0", {"[vr=", "[the app is told within 1500 ms: the title is over]", "[the upscaler ends]", "[the GPU stops]", "[what is static goes]"}},
+	                                                   Way {"e", "TEST_EXIT_LATER", "3", {"[vr=", "[the app is told within 1500 ms: the title failed]", "[the upscaler ends]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_EXIT", "3", {"[vr=", "[the app is told within 1500 ms: the title failed]", "[the upscaler ends]", "[the GPU stops]"}},
+	                                                   Way {"r", "TEST_RESTART", "1", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title goes on]", "[the upscaler ends]", "[the GPU stops]"}},
+	                                                   Way {"-e", "TEST_LEFT", "1", {"[vr=", "[the app is told within 1500 ms: the title goes on]", "[the upscaler ends]", "[the GPU stops]", "[vr=", "[the window closes]", "[the app is told within 1500 ms: the title was left]", "[the upscaler ends]", "[the GPU stops]"}}}) {
+		setenv(variable, value, 1);
 		(void)Started("", steps);
+		unsetenv(variable);
 		if (!in_order(words)) {
 			std::printf("VrStartTests.cpp:%d: failed: \"%s\"\n", __LINE__, g_all.c_str());
 			std::fflush(stdout);
 			_exit(1);
 		}
 	}
+
+	// The title calls exit. The rule itself: through its logos, out of its own menu, nobody there, by Kyty's menu at any time, and an error.
+	using Libs::Link::Ends;
+	constexpr auto how_it_ended = [](int status, bool left, int64_t picture_ms, int64_t press_ms) { return Libs::Link::HowItEnded({status, left, picture_ms, press_ms}).how; };
+	static_assert(how_it_ended(0, false, 8000, 500) == Ends::NotKnown && how_it_ended(0, false, 59999, 500) == Ends::NotKnown);
+	static_assert(how_it_ended(0, false, 600000, 1500) == Ends::Quit && how_it_ended(0, false, 60000, 30000) == Ends::Quit);
+	static_assert(how_it_ended(0, false, 600000, 30001) == Ends::NotKnown && how_it_ended(0, false, 600000, -1) == Ends::NotKnown);
+	static_assert(how_it_ended(0, true, 3000, -1) == Ends::Quit && how_it_ended(0, true, -1, -1) == Ends::Quit);
+	static_assert(how_it_ended(3, false, 600000, 1500) == Ends::Failed && how_it_ended(3, false, -1, -1) == Ends::Failed);
+	static_assert(how_it_ended(0, false, -1, 500) == Ends::NotKnown);
+	// And what it is given.
+	struct Exit {
+		const char *variable, *status, *pressed, *left, *how;
+	};
+	for (const auto& [variable, status, pressed, left, how]: {Exit {"TEST_EXIT_LATER", "0", "29000", nullptr, "was left"}, Exit {"TEST_EXIT_LATER", "0", "31000", nullptr, "is over"},
+	                                                          Exit {"TEST_EXIT", "0", "100", nullptr, "is over"}, Exit {"TEST_EXIT_LATER", "3", "100", nullptr, "failed"}, Exit {"TEST_EXIT", "0", nullptr, "1", "was left"}}) {
+		setenv(variable, status, 1);
+		if (pressed != nullptr) setenv("TEST_PRESSED", pressed, 1);
+		if (left != nullptr) setenv("TEST_LEFT", left, 1);
+		(void)Started("", "e");
+		for (const char* const name: {variable, "TEST_PRESSED", "TEST_LEFT"}) unsetenv(name);
+		CHECK_ALL(g_all.find(std::string("the title ") + how + "]") != std::string::npos);
+	}
+	// KytyLink is not done in time: its threads go on, so nothing is destroyed under them, and the GPU stops all the same.
+	setenv("TEST_SLOW", "1", 1);
+	setenv("TEST_EXIT_LATER", "0", 1);
+	(void)Started("", "e");
+	CHECK_ALL(in_order({"[the app is told within", "[the upscaler ends]", "[the GPU stops]"}) && g_all.find("[what is static goes]") == std::string::npos);
+	unsetenv("TEST_EXIT_LATER");
+	unsetenv("TEST_SLOW");
 
 	std::filesystem::remove_all(g_dir);
 	std::puts("vr start tests passed");

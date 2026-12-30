@@ -14,7 +14,8 @@ public:
 	~PassTimes(); // the GPU is done with it
 	KYTY_CLASS_NO_COPY(PassTimes);
 
-	void Begin(vk::CommandBuffer command, uint64_t number); // `number`: 1, 2, 3 ...
+	// `number`: 1, 2, 3 ... `behind`: something else is recorded in front of it in these commands (KYTY_FKAT's marks): the time starts when that is done, for it is not the pass's.
+	void Begin(vk::CommandBuffer command, uint64_t number, bool behind = false);
 	void End(vk::CommandBuffer command, uint64_t number);
 	// Of one of the last kSlots.
 	[[nodiscard]] OwnQueueWatch::Pass Of(uint64_t number);

@@ -20,6 +20,7 @@
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/guideFrame.h"
+#include "graphics/picture/framegen/hud/rules.h"
 #include "graphics/picture/framegen/mako/settings.h"
 #include "graphics/picture/framegen/unusableFrames.h"
 
@@ -52,6 +53,8 @@ public:
 
 	// It could not start or was lost: no frame generation until the presenter makes a new one.
 	[[nodiscard]] virtual bool Failed() const = 0;
+	// ... and what that says about another one.
+	[[nodiscard]] virtual Ended HowEnded() const { return Ended::ForGood; }
 	// False: it is not there yet, or has failed. It is given no frame then, and asked for none.
 	[[nodiscard]] virtual bool Ready() const = 0;
 	// The next frame starts a new history (a pause, an unusable frame): it is not interpolated with the one before.
@@ -69,7 +72,7 @@ public:
 	// The presenter's tick of a submission that used the generator's images (they are freed only after it).
 	virtual void Submitted(uint64_t tick) = 0;
 	// Before each real frame: whether HUD elements go with the scene in the generated ones (hud/step.h).
-	virtual void SetHudMoves(bool on) = 0;
+	virtual void SetHudMoves(Hud::Wish wish) = 0;
 
 	// Records what a compute queue does not run (a blit).
 	[[nodiscard]] virtual bool NeedsGraphicsQueue() const { return true; }

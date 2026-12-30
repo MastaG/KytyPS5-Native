@@ -77,6 +77,27 @@ const TRIGGER_WAY: Setting[] = [
     opts: pct(100, 95, 90, 85, 80, 70, 60, 50),
   },
 ];
+// A headset's controllers (Kyty's headsetPad.h GripUse).
+const GRIP: Setting = {
+  key: "grip",
+  label: "Grip",
+  desc: "L1 and R1 in VR games. Light: pulled. Firm: pressed on. Off: only the bumpers. Where the controllers cannot do it, Light",
+  unset: "Default (Light)",
+  opts: [
+    ["0", "Light"],
+    ["1", "Firm"],
+    ["2", "Off"],
+  ],
+};
+const degrees = (...v: number[]): [string, string][] => v.map((x) => [`${x}`, `${x > 0 ? "+" : ""}${x} degrees`]);
+const ANGLE: Setting = {
+  key: "hand_angle",
+  label: "Angle",
+  desc: "Where the hands point in VR games: more is higher",
+  unset: "Default (0)",
+  opts: degrees(-30, -25, -20, -15, -10, -5, 0, 5, 10, 15, 20, 25, 30),
+};
+const isHeadset = (kind: string) => kind === "headset" || kind.startsWith("headset-");
 // The rows of the Home menu's controller page, by kind, with its names.
 export const SETTINGS: Record<string, Setting[]> = {
   steam: [
@@ -129,9 +150,10 @@ const partsOf = (kind: string, values: Record<string, string>): Setting[] => [
   STICK_ZONE,
   ...(kind.startsWith("usb-057e-") ? [] : TRIGGER_WAY),
 ];
-// shaping: the Kyty in use has the settings of partsOf. values: every line of the kind that is shown.
-export const settingsOf = (kind: string, shaping: boolean, values: Record<string, string>) => [
+// shaping: the Kyty in use has the settings of partsOf; hands: those of a headset's controllers. values: every line of the kind that is shown.
+export const settingsOf = (kind: string, shaping: boolean, hands: boolean, values: Record<string, string>) => [
   ...(SETTINGS[kind] ?? [VIBRATION("Vibration strength")]),
+  ...(hands && isHeadset(kind) ? [GRIP, ANGLE] : []),
   ...(shaping ? partsOf(kind, values) : []),
 ];
 // A value that is not an option (set by hand): as the file has it, or for a shown scale the percent shown.
@@ -141,9 +163,35 @@ export const optionsWith = (s: Setting, value: string): [string, string][] =>
   value && !s.opts.some(([v]) => v === value) ? [...s.opts, [value, `${handName(s, value)} (set by hand)`]] : s.opts;
 export const valueName = (s: Setting, value: string) => s.opts.find(([v]) => v === value)?.[1] ?? handName(s, value);
 
+// The names are Kyty's (padProfiles.cpp KindLabel).
 export const kindName = (kind: string) =>
-  ({ steam: "Steam Controllers", dualsense: "DualSense controllers", xbox: "Xbox controllers", headset: "VR controllers" })[kind] ??
+  ({
+    steam: "Steam Controllers",
+    dualsense: "DualSense controllers",
+    xbox: "Xbox controllers",
+    headset: "VR controllers",
+    "headset-frame_controller_valve": "Steam Frame controllers",
+    "headset-touch_controller": "Touch controllers",
+    "headset-touch_controller_plus": "Touch Plus controllers",
+    "headset-vive_controller": "Vive wands",
+    "headset-index_controller": "Index controllers",
+    "headset-motion_controller": "Windows Mixed Reality controllers",
+    "headset-mixed_reality_controller": "HP Reverb G2 controllers",
+    "headset-pico_neo3_controller": "Pico Neo 3 controllers",
+    "headset-pico4_controller": "Pico 4 controllers",
+    "headset-pico_ultra_controller_bd": "Pico 4 Ultra controllers",
+  })[kind] ??
+  (isHeadset(kind) ? `VR controllers (${kind.slice(8).replace(/_/g, " ")})` : undefined) ??
   `USB controller ${kind.slice(4).replace("-", ":")}`;
+
+// Under "VR controllers", which are all kinds without a file of their own: those that have one, "" when none has.
+export const withTheirOwn = (kind: string, kinds: string[]) =>
+  kind === "headset"
+    ? kinds
+        .filter((k) => k !== kind && isHeadset(k))
+        .map(kindName)
+        .join(", ")
+    : "";
 
 export function ControllersPage() {
   const [data, setData] = useState<PadProfiles | null>(null);
@@ -160,6 +208,7 @@ export function ControllersPage() {
       </Screen>
     );
 
+  const kinds = data.profiles.map((p) => p.kind);
   const change = async (kind: string, key: string, value: string | null) => {
     setData((d) =>
       d && {
@@ -196,7 +245,10 @@ export function ControllersPage() {
         {data.profiles.map((p) => (
           <DialogControlsSection key={p.kind}>
             <DialogControlsSectionHeader>{kindName(p.kind)}</DialogControlsSectionHeader>
-            {settingsOf(p.kind, data.shaping, p.values).map((s) => {
+            {withTheirOwn(p.kind, kinds) && (
+              <Field label="These have their own settings" description={withTheirOwn(p.kind, kinds)} focusable />
+            )}
+            {settingsOf(p.kind, data.shaping, data.hands, p.values).map((s) => {
               const value = p.values[s.key] ?? "";
               const opts = optionsWith(s, value);
               return (

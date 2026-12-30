@@ -35,7 +35,7 @@ using Control::UpscalerName;
 
 Changes::Changes(Title& title, Choices& choices, Guides& guides, Upscaler& upscaler, Frames& frames, const Emulator& emulator)
     : title_(title), choices_(choices), guides_(guides), upscaler_(upscaler), frames_(frames), emulator_(emulator) {
-	if (const auto& start = title.Switches().start; start.refused_why != nullptr) refusal_.Set(start.refused, start.refused_why);
+	if (const auto& start = title.Switches().start; start.refused_why.code != Control::Because::None) refusal_.Set(start.refused, start.refused_why);
 }
 
 bool Changes::Available(UpscalerKind upscaler) const {
@@ -57,7 +57,7 @@ void Changes::ApplyNow(const Control::Change& asked) {
 	const auto seen = choices_.Now();
 	const auto in   = asked.Of(seen);
 	if (!Available(in.upscaler)) { // (the menu does not offer it then)
-		refusal_.Set(in.upscaler, Control::kNotInTheFiles);
+		refusal_.Set(in.upscaler, {Control::Because::NotInFiles});
 		LogJson("{\"event\":\"settings\",\"refused\":\"%s\",\"why\":\"missing\"}", UpscalerName(in.upscaler));
 		return;
 	}

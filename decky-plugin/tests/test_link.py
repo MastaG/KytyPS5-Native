@@ -138,11 +138,11 @@ class Link(unittest.TestCase):
 
     def test_nobody_was_ever_paired(self):
         empty = {"ok": True, "running": False, "may": "allowed", "guessed": False, "asks": None, "code": None, "devices": [], "saved": True}
-        self.assertEqual(self.state(), {**empty, "service": False})
+        self.assertEqual(self.state(), {**empty, "service": False, "steam": None, "seen_by": None})
         self.assertEqual(self.unpair(A), empty)
         self.assertFalse(os.path.exists(main.LINK_DIR))
         os.mkdir(main.LINK_DIR)
-        self.assertEqual(self.state(), {**empty, "service": False})
+        self.assertEqual(self.state(), {**empty, "service": False, "steam": None, "seen_by": None})
 
     def test_the_list_without_a_game(self):
         now = int(time.time())
@@ -333,10 +333,26 @@ class Link(unittest.TestCase):
         for word in ('"%s"' % main.LINK_NEW, '"allowed\\n"', '"blocked\\n"'):
             self.assertIn(word, text)
 
+    def test_the_entry_steam_is_kytys(self):
+        """Switch, program and argument by the names that Kyty has for them."""
+        src = os.path.join(HERE, "..", "..", "src")
+        with open(os.path.join(src, "link_steam/entrySwitch.h"), encoding="utf-8") as f:
+            self.assertIn('/ "%s"' % os.path.basename(main.LINK_STEAM), f.read())
+        with open(os.path.join(src, "link_service/steamHere.cpp"), encoding="utf-8") as f:
+            self.assertIn('"%s"' % main.LINK_STEAM_UNIT, f.read())
+        with open(os.path.join(src, "link_steam/steamProgram.cpp"), encoding="utf-8") as f:
+            self.assertIn('"%s"' % main.LINK_STEAM_MARK.decode(), f.read())
+        with open(os.path.join(src, "link_steam/steamOff.cpp"), encoding="utf-8") as f:
+            self.assertNotIn(main.LINK_STEAM_MARK.decode(), f.read())
+        with open(os.path.join(src, "main.cpp"), encoding="utf-8") as f:
+            text = f.read()
+        for word in main.KYTY_NO_GAME:
+            self.assertIn('== "%s"' % word.decode(), text)
+
     def test_the_page_calls_what_there_is(self):
         with open(os.path.join(HERE, "..", "src", "api.ts"), encoding="utf-8") as f:
             names = re.findall(r'"(get_link|link_\w+)"', f.read())
-        self.assertEqual(names, ["get_link", "link_allow", "link_turn_away", "link_starts", "link_watch", "link_unpair"])
+        self.assertEqual(names, ["get_link", "link_allow", "link_turn_away", "link_starts", "link_watch", "link_steam", "link_unpair"])
         for name in names:
             self.assertTrue(callable(getattr(self.plugin, name)))
 

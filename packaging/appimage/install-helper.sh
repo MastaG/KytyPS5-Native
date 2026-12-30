@@ -5,15 +5,17 @@
 # group membership stays). It also turns zswap's shrinker off (/etc/tmpfiles.d/kytyps5-zswap.conf): with it on, zswap
 # writes cold pages out to the swap device in the background, and the emulator's threads then wait on the disk for
 # them while a game streams. --remove takes that away too.
+# --gpu-priority also sets up kyty-gpu-right, for KYTY_PRESENT_QUEUE_HIGH=1; without it a starter that is there is left alone. --remove takes it away.
 # And it opens KytyLink's port in the firewall for the home network (kytylink-firewall.sh); --remove closes it. When that fails it says so,
 # and all else is done.
 set -eu
 [ "$(id -u)" = 0 ] || { echo "run as root" >&2; exit 1; }
-user= remove=
+user= remove= priority= refused=
 while [ $# -gt 0 ]; do
 	case $1 in
 	--user) user=${2:-}; shift 2 ;;
 	--remove) remove=1; shift ;;
+	--gpu-priority) priority=1; shift ;;
 	*) echo "unknown option $1" >&2; exit 2 ;;
 	esac
 done
@@ -46,8 +48,10 @@ getent group render >/dev/null || { echo "this system has no group 'render'" >&2
 install -Dm755 "$dir/kyty-lodhw" "$bin/kyty-lodhw"
 command -v restorecon >/dev/null 2>&1 && restorecon "$bin/kyty-lodhw" 2>/dev/null || true
 # The starter is for the player's own group, not for all in the group render: it can give any program a higher priority.
-player=${user:-$(id -nu "${PKEXEC_UID:-${SUDO_UID:-0}}")}
-sh "$dir/kyty-gpu-right.sh" install "$(id -g "$player")" || true
+if [ -n "$priority" ]; then
+	player=${user:-$(id -nu "${PKEXEC_UID:-${SUDO_UID:-0}}")}
+	refused=$(sh "$dir/kyty-gpu-right.sh" install "$(id -g "$player")" 2>&1) && { echo "$refused"; refused=; } # (it does not keep the helper from being set up)
+fi
 sed "s|@BIN@|$bin|g" "$dir/kyty-lodhw.service" > "$unit"
 chmod 644 "$unit"
 systemctl daemon-reload
@@ -73,3 +77,4 @@ if [ -e "$zswap_param" ]; then
 	echo "zswap shrinker off: $zswap_conf (now and at every boot)"
 fi
 sh "$dir/kytylink-firewall.sh" open || true
+[ -z "$refused" ] || echo "--gpu-priority: $refused"

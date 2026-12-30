@@ -36,8 +36,8 @@ private:
 // Its way back is a start of seconds, and the picture changes twice (memory/returnRule.h), so it asks for more than one look at next to nothing, and a stall alone
 // does not end it: that is an average of 10 s, which stays high after a standstill when the memory is there again, and none above 3 was ever logged to set a mark by.
 //
-// A frame that its server is late with ends it sooner, after 0.5 s (upscale/helperLink.h, kFrameMs). Whichever comes first, it is one end, for lack of memory
-// (upscale/session.h, NoteShort).
+// A frame that its server is late with, for lack of memory, ends it sooner, after 0.5 s (upscale/helperLink.h, kFrameMs). Whichever comes first, it is one end
+// (upscale/session.h, NoteMemory).
 class SecondPressure {
 public:
 	static constexpr int kForTheFirst = 20; // checks: 5 s
@@ -49,6 +49,29 @@ private:
 	Pressure pressure_ {kGoneChecks};
 	bool     first_held_ = false;
 	int      waits_      = 0; // checks since the first one had to go
+};
+
+// Whether what fails now, without having been late, fails for lack of memory: less than the margin was available within the last second, and memory was waited for
+// then. Not at the moment itself: a program that has just died has given its memory back already. Not by the dip alone either: titles dip under the margin and run on,
+// with a stall of 0 to 2.5 % in 15 of 18 such readings on the board, and a program that crashes meanwhile has a fault of its own. (What was late is judged by
+// what the machine did during its wait: common/standstill.h.)
+//
+// Without `asks_for_a_stall` the dip alone says it: the rule of KYTY_HLX_PATIENCE=0.
+class LackOfMemory {
+public:
+	explicit LackOfMemory(bool asks_for_a_stall): asks_for_a_stall_(asks_for_a_stall) {}
+
+	static constexpr double kLatelySec = 1.0;  // the longest wait for a frame, 0.5 s, and from one look at the memory to the next, 0.25 s
+	static constexpr double kShare     = 0.05; // of the time from one look to the next, stalled: 3 % is usual in a game that runs well ...
+	static constexpr double kLeastMs   = 10.0; // ... and so much of it, for two looks can come close together
+
+	void               Look(const SystemMemory& now, double at); // s
+	[[nodiscard]] bool Lately(double at) const { return at - short_at_ <= kLatelySec && (!asks_for_a_stall_ || at - stalled_at_ <= kLatelySec); }
+
+private:
+	const bool asks_for_a_stall_;
+	double short_at_ = -1e9, stalled_at_ = -1e9;
+	double looked_at_ = 0, stalled_ms_ = -1; // the last look, and the sum then
 };
 
 } // namespace Picture::Memory

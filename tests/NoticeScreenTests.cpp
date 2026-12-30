@@ -1,7 +1,8 @@
-// The full-screen notice (presentation/noticeScreen.h) and its QR code.
+// The full-screen notice (presentation/noticeScreen.h), its QR code, and the presses that stop a setup (presentation/setupPrompt.h).
 //   notice_screen_tests [folder]   also writes the pictures it draws there (BMP)
 #include "graphics/presentation/noticeScreen.h"
 #include "graphics/presentation/qrCode.h"
+#include "graphics/presentation/setupPrompt.h"
 
 #include <SDL3/SDL.h>
 #include <cstdint>
@@ -95,8 +96,64 @@ void File() {
 	Check(s.report.size() == 2 && s.report[1] == "two" && s.flags.size() == 1 && s.flags[0] == "X=1", "report and flag lines");
 	Check(!ReadNotice("/nonexistent").present, "no file");
 	std::ofstream(path) << "state=running\npercent=-1\n";
-	Check(ReadNotice(path.c_str()).percent == -1, "a setup without a percentage yet");
+	Check(ReadNotice(path.c_str()).percent == -1 && ReadNotice(path.c_str()).left.empty(), "a setup without a percentage yet");
+	std::ofstream(path) << "state=running\npercent=30\nleft=about 4 minutes left\n";
+	Check(ReadNotice(path.c_str()).left == "about 4 minutes left", "the time left");
 	std::remove(path.c_str());
+}
+
+// Seconds on the prompt's clock.
+constexpr uint64_t At(double s) { return static_cast<uint64_t>(s * 1e9); }
+
+void StopTakesTwoPresses() {
+	using P          = SetupPrompt::Press;
+	const auto ready = [](bool steam = false) {
+		SetupPrompt p(steam);
+		p.Runs(true);
+		p.Shown(At(10));
+		p.PadCame(At(10), 1);
+		return p;
+	};
+	{
+		SetupPrompt p(false);
+		Check(p.Shows() == NoticePrompt::None && !p.Pressed(At(5), 1, P::No) && p.Shows() == NoticePrompt::None, "nothing before a setup shows");
+	}
+	auto p = ready();
+	Check(p.Shows() == NoticePrompt::Cancel, "the prompt");
+	Check(!p.Pressed(At(10.5), 1, P::No) && p.Shows() == NoticePrompt::Cancel, "a press of the first second is not for it");
+	Check(!p.Pressed(At(12), 1, P::Yes) && p.Shows() == NoticePrompt::Cancel, "Cross alone does nothing");
+	Check(!p.Pressed(At(13), 1, P::No) && p.Shows() == NoticePrompt::Question, "Circle alone only asks");
+	Check(!p.Pressed(At(13.2), 1, P::Yes) && p.Shows() == NoticePrompt::Question, "a Cross in the same moment is no answer");
+	Check(!p.Pressed(At(14), 1, P::No) && p.Shows() == NoticePrompt::Cancel, "Circle goes on");
+	Check(!p.Pressed(At(15), 1, P::Yes) && p.Shows() == NoticePrompt::Cancel, "and the question is gone");
+	Check(!p.Pressed(At(16), SetupPrompt::kKeyboard, P::No) && p.Pressed(At(17), SetupPrompt::kKeyboard, P::Yes) && p.Shows() == NoticePrompt::Stopping, "the keyboard: asked, stopped");
+	Check(!p.Pressed(At(18), 1, P::No) && !p.Pressed(At(19), 1, P::Yes) && p.Shows() == NoticePrompt::Stopping, "it is stopped once");
+	p.Failed();
+	Check(p.Shows() == NoticePrompt::Cancel, "a stop that could not be passed on can be tried again");
+
+	p = ready();
+	p.Pressed(At(12), 1, P::No);
+	p.PadWent(1);
+	Check(p.Shows() == NoticePrompt::Question, "a pad that goes away answers nothing");
+	p.PadCame(At(20), 2);
+	Check(!p.Pressed(At(20), 2, P::Yes) && p.Shows() == NoticePrompt::Question, "nor does a button held while a pad comes");
+	Check(p.Pressed(At(21.5), 2, P::Yes), "the other pad answers");
+
+	p = ready();
+	p.Pressed(At(12), 1, P::No);
+	p.Runs(false);
+	Check(p.Shows() == NoticePrompt::None && !p.Pressed(At(13), 1, P::Yes), "it ended while the question was open: nothing to stop");
+
+	p = ready(true);
+	p.Pressed(At(12), 1, P::No);
+	p.Pressed(At(13), 1, P::Steam);
+	Check(p.Shows() == NoticePrompt::Cancel, "Steam's menu opens: the question goes");
+	for (int i = 0; i < 4; i++) Check(!p.Pressed(At(15 + 3 * i), 1, i % 2 == 0 ? P::No : P::Yes) && p.Shows() == NoticePrompt::Cancel, "what is pressed in Steam's menu is not for it");
+	Check(!p.Pressed(At(30), 1, P::No) && p.Shows() == NoticePrompt::Question, "later it asks again");
+	p = ready();
+	p.Pressed(At(12), 1, P::Steam);
+	p.Pressed(At(13), 1, P::No);
+	Check(p.Shows() == NoticePrompt::Question, "without Steam the PS button opens nothing");
 }
 
 struct Box {
@@ -162,11 +219,57 @@ void Picture(int w, int h, const char* folder) {
 		s         = {};
 		s.present = true;
 		s.title   = "Setting up HLX DLSS (one time)";
-		s.text    = "Compiling the network: 12 of 40";
-		s.note    = "The game starts by itself when it is done.";
+		s.text    = "shaders 160/389";
+		s.note    = "This happens once. The game starts by itself when it is done.";
 		s.percent = 30;
+		// What is drawn between two heights, in hundredths of the picture's width from its top, left of the percentage.
+		const auto rows = [&](float from, float to) { return Drawn(target, px(left), px(top + from * u), px(left + 68 * u), px(top + to * u)); };
+		const auto inside = [&](const char* what) {
+			const Box b = Drawn(target, 0, 0, w, h);
+			Check(b.x0 >= px(left + 7.9f * u) && b.x1 <= px(left + 92.1f * u) + 1 && b.y0 >= px(top + 4.5f * u) && b.y1 <= px(top + 51.4f * u) + 1, std::string("margins: ") + what);
+		};
+		screen.Draw(s, 0, NoticePrompt::Cancel);
+		save("setup-no-time");
+		inside("without a time");
+		const float bar = 34.8f; // (one line each of headline and step)
+		Check(rows(bar + 1.2f, bar + 4.6f).x1 < 0, "no time, no words for it");
+		s.left = "about 3 minutes left";
+		screen.Draw(s, 0, NoticePrompt::Cancel);
+		save("setup-running");
+		inside("with a time");
+		Check(rows(bar + 1.2f, bar + 4.6f).x1 > px(left + 20 * u), "the time below the bar");
+		s.title = "Building HLX DLSS for Vulkan (one time)"; // (two lines)
+		screen.Draw(s, 0, NoticePrompt::Cancel);
+		save("setup-long");
+		inside("a long headline");
+		s.title = "Setting up HLX DLSS (one time)";
+		screen.Draw(s, 0, NoticePrompt::Question);
+		save("setup-question");
+		inside("the question");
+		const Box ask = rows(42, 48);
+		Check(ask.x0 < px(left + 9 * u) && ask.x1 > px(left + 20 * u), "both answers");
+		Check(rows(bar + 1.2f, bar + 4.6f).x1 > px(left + 20 * u), "the time stays while it asks");
+		// Another pad's letters, and the keyboard's keys.
+		for (const auto& [name, keys]: {std::pair<const char*, NoticeKeys> {"setup-question-letters", {"A", "B"}}, {"setup-question-keyboard", {"Enter", "Esc"}}}) {
+			screen.Draw(s, 0, NoticePrompt::Question, keys);
+			save(name);
+			inside(name);
+			const Box other = rows(42, 48);
+			Check(other.x1 >= ask.x1 - px(u) && (keys.yes.size() == 1 || other.x1 > ask.x1 + px(2 * u)), std::string("the prompts: ") + name);
+		}
+		screen.Draw(s, 0, NoticePrompt::Stopping);
+		save("setup-stopping");
+		Check(rows(42, 48).x1 < 0, "nothing to press while it stops");
+		s         = {};
+		s.present = true;
+		s.state   = "cancelled";
+		s.title   = "HLX DLSS is not set up";
+		s.text    = "Stopped. It is tried again at the next game start.";
+		s.note    = "The game starts now without it.";
 		screen.Draw(s, 0);
-		save("setup");
+		save("setup-stopped");
+		inside("stopped");
+		Check(rows(bar + 1.5f, 52).x1 < 0, "no bar and no prompts after it");
 	}
 	SDL_DestroyRenderer(renderer);
 	SDL_DestroySurface(target);
@@ -178,6 +281,7 @@ int main(int argc, char** argv) {
 	QrLikeAnotherEncoder();
 	Report();
 	File();
+	StopTakesTwoPresses();
 	for (const auto& [w, h]: {std::pair {1920, 1080}, {1280, 800}, {3840, 2160}}) Picture(w, h, argc > 1 ? argv[1] : nullptr);
 	std::printf("NoticeScreenTests: ok\n");
 	return 0;

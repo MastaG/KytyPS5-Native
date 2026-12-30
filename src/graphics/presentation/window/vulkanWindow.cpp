@@ -22,6 +22,7 @@
 #include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/windowInternal.h"
 #include "graphics/native_gpu/renderNode.h"
+#include "graphics/picture/control/fallbackStore.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "kernel/memory.h"
 #include "libs/controller.h"
@@ -147,12 +148,6 @@ static uint32_t VulkanFindQueueFamily(vk::PhysicalDevice device, vk::SurfaceKHR 
 // KYTY_PRESENT_QUEUE (read once at the start; on, 0: off): the presenter has a compute queue of its own, if the device has one that can present.
 static bool PresentQueueAsked() {
 	const char* v = std::getenv("KYTY_PRESENT_QUEUE");
-	return v == nullptr || !(v[0] == '0' && v[1] == '\0');
-}
-
-// KYTY_PRESENT_QUEUE_HIGH=0: its queues are given no higher priority than any other.
-static bool HighPriorityAsked() {
-	const char* v = std::getenv("KYTY_PRESENT_QUEUE_HIGH");
 	return v == nullptr || !(v[0] == '0' && v[1] == '\0');
 }
 
@@ -424,7 +419,9 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 		supported.unlink<vk::PhysicalDeviceComputeShaderDerivativesFeaturesKHR>();
 	}
 	Vr::HeadsetExtensions(device_extensions, available_extensions, true);
-	const bool high_priority = graphics.present_queue_family != kNoQueueFamily && HighPriorityAsked() && add(VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME);
+	HighPriority high_state {.asked = HighPriorityAsked(std::getenv("KYTY_PRESENT_QUEUE_HIGH")), .own = PresentQueueAsked(), .queue = graphics.present_queue_family != kNoQueueFamily};
+	high_state.offered       = high_state.asked && high_state.queue && add(VK_KHR_GLOBAL_PRIORITY_EXTENSION_NAME);
+	const bool high_priority = high_state.offered;
 	if (Libs::SystemService::HdrCalibration::Store::MetadataWanted()) {
 		(void)add(VK_EXT_HDR_METADATA_EXTENSION_NAME); // (swapchain.cpp sets it on an HDR10 swapchain)
 	}
@@ -522,7 +519,7 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	if (!extended_dynamic_state) {
 		create.unlink<vk::PhysicalDeviceExtendedDynamicStateFeaturesEXT>();
 	}
-	// The presenter's queues ahead of the title's work on the compute units: beside a pass that fills them all a picture then takes 1 ms and not 177.
+	// The presenter's queues ahead of the title's work on the compute units: beside a made-up pass that fills them all a picture then took 1 ms and not 177.
 	vk::DeviceQueueGlobalPriorityCreateInfo high {};
 	high.globalPriority = vk::QueueGlobalPriority::eHigh;
 	if (high_priority) queue_create_info[1].pNext = &high;
@@ -534,6 +531,7 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: the right to a higher priority is given up: %s it\n", has.c_str());
 	}
 	if (high_priority) {
+		high_state.made = made;
 		if (made == vk::Result::eSuccess) {
 			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: at high priority\n");
 		} else {
@@ -542,6 +540,9 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 			queue_create_info[1].pNext = nullptr;
 			made                       = physical_device.createDevice(&create.get(), nullptr, &device);
 		}
+	}
+	if (const auto why = NoHighPriority(high_state); why != Picture::Control::Because::None) {
+		Picture::Control::ReportFallback("present_priority", {.asked = "High GPU priority", .runs = {"normal", "normal priority"}, .why = {why}});
 	}
 	RequireVulkanSuccess(made, "vkCreateDevice");
 #if defined(__linux__)

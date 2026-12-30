@@ -13,6 +13,8 @@
 #include "graphics/presentation/gameMenu.h"
 #include "graphics/presentation/headsetOverlay.h"
 #include "graphics/presentation/link/linkedDevices.h"
+#include "graphics/presentation/overlayLive.h"
+#include "graphics/presentation/overlayLayout.h"
 #include "graphics/presentation/performanceOverlay.h"
 #include "graphics/presentation/tvOnly.h"
 #include "graphics/presentation/window/hostInput.h"
@@ -253,6 +255,7 @@ struct TrophyNotification {
 	int32_t                grade;
 	std::vector<std::byte> icon_png;
 	std::string            subtitle; // a system message's own; empty: "trophy earned"
+	bool                   outside_menu = false; // NotifyOutsideMenu
 };
 std::mutex                     g_trophy_notification_mutex;
 std::deque<TrophyNotification> g_trophy_notifications;
@@ -816,7 +819,7 @@ bool ProcessSystemOverlayInput(const SDL_Event& event) {
 	const bool     controller_event = event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
 	                                  event.type == SDL_EVENT_GAMEPAD_BUTTON_UP ||
 	                                  event.type == SDL_EVENT_GAMEPAD_AXIS_MOTION;
-	if (controller_event && !g_input_controller) {
+	if (controller_event && (!g_input_controller || Controller::PadWatches(static_cast<int>(event.gdevice.which)))) { // (a dialog of the title is for whoever plays it)
 		return false;
 	}
 	const bool keyboard_event = event.type == SDL_EVENT_TEXT_INPUT || event.type == SDL_EVENT_TEXT_EDITING ||
@@ -929,6 +932,12 @@ void NotifySystemMessage(std::string_view title, std::string_view text) {
 	g_trophy_notification_active.store(true, std::memory_order_release);
 }
 
+void NotifyOutsideMenu(std::string_view title, std::string_view text) {
+	std::scoped_lock lock(g_trophy_notification_mutex);
+	g_trophy_notifications.push_back({std::string(title), 0, {}, std::string(text), true});
+	g_trophy_notification_active.store(true, std::memory_order_release);
+}
+
 struct SystemOverlay::Impl {
 	enum class TouchParticleIcon : uint8_t { Square, Triangle, Cross, Circle };
 
@@ -991,6 +1000,9 @@ struct SystemOverlay::Impl {
 		io.BackendPlatformName = "Kyty system overlay input";
 		AddSystemFontFallbacks(io);
 		AddGameMenuFont(io);
+		if (OverlayLive::Chosen()) {
+			OverlayLive::AddFont();
+		}
 		ImGui::StyleColorsDark();
 		auto& style          = ImGui::GetStyle();
 		style.WindowRounding = 10.0f;
@@ -1797,7 +1809,7 @@ struct SystemOverlay::Impl {
 		}
 	}
 
-	void DrawTrophyNotification(vk::Extent2D frame_extent, Clock::time_point now, float min_top) {
+	void DrawTrophyNotification(vk::Extent2D frame_extent, Clock::time_point now, const PerformanceOverlayEdges& performance) {
 		std::erase_if(retired_trophy_images, [](const auto& texture) {
 			if (texture->Status != ImTextureStatus_Destroyed) {
 				return false;
@@ -1805,6 +1817,13 @@ struct SystemOverlay::Impl {
 			ImGui::UnregisterUserTexture(texture.get());
 			return true;
 		});
+		if (GameMenuOpen()) {
+			std::scoped_lock lock(g_trophy_notification_mutex);
+			std::erase_if(g_trophy_notifications, [](const auto& waiting) { return waiting.outside_menu; });
+			if (trophy_notification && trophy_notification->outside_menu) { // (it has no picture)
+				trophy_notification.reset();
+			}
+		}
 		const float TOAST_LIFETIME = static_cast<float>(Config::GetTrophyDurationSeconds());
 		if (trophy_notification &&
 		    std::chrono::duration<float>(now - trophy_notification_born).count() >=
@@ -1870,7 +1889,7 @@ struct SystemOverlay::Impl {
 		const float  slide    = (1.0f - fade_in) * (width + 24.0f);
 		const float  margin = static_cast<float>(frame_extent.height) * 0.05f; // (the menu's 5 %)
 		const ImVec2 top_left {static_cast<float>(frame_extent.width) - margin - width + slide,
-		                       std::max(margin, min_top + 12.0f)};
+		                       std::max(margin, performance.Above(static_cast<float>(frame_extent.width) - margin - width) + 12.0f)};
 		const ImVec2 bottom_right {top_left.x + width, top_left.y + height};
 		auto*        draw = ImGui::GetForegroundDrawList();
 		const auto   fade = [alpha](int r, int g, int b, int a) {
@@ -1972,7 +1991,7 @@ struct SystemOverlay::Impl {
 		ImGui::NewFrame();
 		TvOnly::NewFrame();
 		DrawSplash(frame_extent);
-		const float performance_bottom = DrawPerformanceOverlay(graphics, frame_extent);
+		const auto performance = DrawPerformanceOverlay(graphics, frame_extent);
 		GetOverlaySnapshot(&snapshot);
 		if (has_overlay && snapshot.session == prepared_session) {
 			if (snapshot.session.kind == OverlayKind::Dialog) {
@@ -1981,12 +2000,12 @@ struct SystemOverlay::Impl {
 				DrawIme(snapshot.ime, frame_extent);
 			}
 		}
-		DrawTrophyNotification(frame_extent, now, performance_bottom);
+		DrawTrophyNotification(frame_extent, now, performance);
 		DrawTouchPadCursor(GetHostInputTouchPadVisualState());
 		DrawGameMenu(frame_extent);
 		if (Link::g_code_shown.load(std::memory_order_relaxed)) {
 			if (const auto now = Link::GetNewDevices(); !now.code.empty()) {
-				DrawCodeCard(now.code, now.device, std::max(static_cast<float>(frame_extent.height) * 0.05f, performance_bottom + 12.0f), frame_extent);
+				DrawCodeCard(now.code, now.device, performance, frame_extent);
 			}
 		}
 		ImGui::Render();
@@ -2135,11 +2154,12 @@ struct SystemOverlay::Impl {
 		const auto bottom = static_cast<int32_t>(std::min(static_cast<float>(display.height), std::ceil(high.y)));
 		if (right <= left || bottom <= top) return std::nullopt;
 		const vk::Rect2D rect {{left, top}, {static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top)}};
-		if (uint64_t {rect.extent.width} * rect.extent.height * 8 > uint64_t {display.width} * display.height) {
+		const int part = OverlayRules::LargestPart(static_cast<float>(PerformanceOverlayScale()) / 100);
+		if (uint64_t {rect.extent.width} * rect.extent.height * static_cast<uint64_t>(part) > uint64_t {display.width} * display.height) {
 			static bool said = false;
 			if (!std::exchange(said, true)) {
-				std::fprintf(stderr, "system overlay: %ux%u of %ux%u is more than an eighth: it is drawn into the picture, on the graphics queue, not laid over it from an image of its own\n",
-				             rect.extent.width, rect.extent.height, display.width, display.height);
+				std::fprintf(stderr, "system overlay: %ux%u of %ux%u is more than one part in %d: it is drawn into the picture, on the graphics queue, not laid over it from an image of its own\n",
+				             rect.extent.width, rect.extent.height, display.width, display.height, part);
 			}
 			return std::nullopt;
 		}

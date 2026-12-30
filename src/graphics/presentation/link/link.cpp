@@ -40,14 +40,14 @@ void Stop() {
 	}
 }
 
-bool StopWithin(int ms, bool goes_on) {
+bool StopWithin(int ms, Ends how) {
 	auto* host = g_host.load();
 	if (host == nullptr) {
 		return true;
 	}
 	const auto done = std::make_shared<std::binary_semaphore>(0);
-	std::thread([host, done, goes_on] {
-		host->End(goes_on);
+	std::thread([host, done, how] {
+		host->End(how);
 		done->release();
 	}).detach();
 	return done->try_acquire_for(std::chrono::milliseconds(ms));
@@ -78,6 +78,15 @@ void Shown(uint64_t serial) {
 bool TakesScreen() {
 	auto* host = g_host.load();
 	return host != nullptr && host->Pictures().TakesScreen();
+}
+
+bool TakesByPass() {
+	auto* host = g_host.load();
+	return host != nullptr && host->Pictures().ByPass();
+}
+
+ScreenWays GetScreenWays() {
+	return PictureSource::Ways();
 }
 
 bool AsksForScreen() {

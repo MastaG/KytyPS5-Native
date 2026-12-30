@@ -1,11 +1,14 @@
 #ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_GAMEMENU_H_
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_GAMEMENU_H_
 
+#include "graphics/presentation/overlayLive.h"
+#include "graphics/presentation/performanceOverlay.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -26,6 +29,8 @@ void ExitGame();
 // always go on to the game, so nothing stays held there while the menu is open.
 bool ProcessGameMenuInput(const SDL_Event& event);
 
+// Window thread. The menu does not get this pad's buttons for now: nothing counts as held on it any more, for its release would not be heard.
+void                   GameMenuMissesPad(int pad);
 [[nodiscard]] bool     GameMenuOpen() noexcept;
 // Window thread, after ProcessGameMenuInput: 1 the menu has just opened (the game is to see every pad at
 // rest), 2 it has just closed (the game is to see the sticks and triggers as they are now), 0 nothing to do. Once each.
@@ -45,6 +50,8 @@ struct RunningTitleInfo {
 [[nodiscard]] const RunningTitleInfo& RunningTitle() noexcept;
 // What the game renders at, what upscales it and to what, as it runs now (PictureLine): the performance overlay's line. Kept by GameMenuTick; empty until known. Any thread.
 [[nodiscard]] std::string GamePictureLine();
+// The same in parts, for the new overlay (overlayLive.h). Nothing until known. Any thread.
+[[nodiscard]] std::optional<OverlayLive::PictureNow> GameOverlayPicture();
 // The local time as HH:MM.
 [[nodiscard]] std::string ClockNow();
 // Present thread: the overlay is to draw a frame although nothing shows (the menu just closed and its trophy icons
@@ -89,7 +96,7 @@ int DrawSaveListCard(const std::string& title, const std::vector<SaveCardRow>& r
 
 // The code that a new device has to type (link/linkedDevices.h), over the game and over the menu: in tiles of its own at the top, away from `device`, the name that this
 // device gives itself.
-void DrawCodeCard(const std::string& code, const std::string& device, float top, vk::Extent2D extent);
+void DrawCodeCard(const std::string& code, const std::string& device, const PerformanceOverlayEdges& performance, vk::Extent2D extent); // below the overlay where they would meet
 
 // Present thread, between ImGui::NewFrame() and ImGui::Render().
 void DrawGameMenu(vk::Extent2D extent);

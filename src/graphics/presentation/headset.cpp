@@ -141,6 +141,7 @@ void HeadsetGone(HeadsetSource& source) {
 		g.worn      = false;
 		g.come_back = {};
 		g.input[0] = g.input[1] = {};
+		g.hands_kind.clear();
 		g.head                  = {};
 		g.gaze                  = {};
 		g.shake                 = {}; // (one that comes back must not shake with what the title set before)
@@ -158,6 +159,17 @@ bool HeadsetWorn(const HeadsetSource& source) {
 bool HeadsetMayLeave() {
 	auto* source = g_source.load(); // (never freed)
 	return source == nullptr || source->MayLeave();
+}
+
+Controller::FarPad::Choice HeadsetChosen() {
+	auto* source = g_source.load();
+	return source != nullptr ? source->Chosen() : Controller::FarPad::Choice {};
+}
+
+void HeadsetNoPlace() {
+	if (auto* source = g_source.load(); source != nullptr) {
+		source->NoPlace();
+	}
 }
 
 HeadsetShake::Hands ControllersShake(const HeadsetSource& source) {
@@ -186,7 +198,7 @@ void KeepLenses() {
 		std::lock_guard lock(g.input_mutex);
 		now = g.optics;
 	}
-	static LensFile file(LensesPath()); // (the link's thread only)
+	static auto& file = *new LensFile(LensesPath()); // (the link's thread only, which may still run while exit destroys what is static)
 	file.Keep(now, NowMs());
 }
 
@@ -376,6 +388,14 @@ VrPose OriginInStage() {
 	}
 	std::lock_guard lock(g.input_mutex);
 	return g.origin_in_stage;
+}
+
+void TitleGotPresses(const char* as, uint32_t buttons) {
+	static std::atomic<uint64_t> told {0};
+	const uint64_t               now = g_headset_revision.load(std::memory_order_relaxed) + 1;
+	if (buttons != 0 && told.load(std::memory_order_relaxed) != now && told.exchange(now) != now) {
+		Log::WriteToConsoleAndLog(fmt::format("headset: the first press of its controllers has reached the title, as {} ({:#x})\n", as, buttons));
+	}
 }
 
 VrControllerInput ReadController(int hand) {

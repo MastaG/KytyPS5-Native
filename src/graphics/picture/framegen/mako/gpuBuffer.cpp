@@ -2,11 +2,12 @@
 
 namespace Picture::FrameGen::Mako {
 
-bool GpuBuffer::Create(const Libs::Graphics::GraphicContext& graphics, vk::DeviceSize bytes, vk::BufferUsageFlags usage, bool host_visible) {
+bool GpuBuffer::Create(const Libs::Graphics::GraphicContext& graphics, vk::DeviceSize bytes, vk::BufferUsageFlags usage, bool host_visible, bool both_queues) {
 	vk::BufferCreateInfo info {};
 	info.size        = bytes;
 	info.usage       = usage;
 	info.sharingMode = vk::SharingMode::eExclusive;
+	if (both_queues) graphics.ShareWithPresentQueue(info);
 	VmaAllocationCreateInfo where {};
 	where.usage = host_visible ? VMA_MEMORY_USAGE_AUTO_PREFER_HOST : VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
 	if (host_visible) where.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT | VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT;

@@ -34,7 +34,7 @@ public:
 
 private:
 	Control::UpscalerFacts      Facts();
-	[[nodiscard]] const char*   NoProfile() const;
+	[[nodiscard]] Control::Because NoProfile() const;
 	Control::WayIn              WayInto();
 	bool                        ToldWithoutWay(); // Kyty has no way into this title: the player is told
 	void                        TellGuides();

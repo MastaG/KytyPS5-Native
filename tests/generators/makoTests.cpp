@@ -4,9 +4,11 @@
 #include "graphics/picture/framegen/mako/motion.h"
 #include "picture/check.h"
 
+#include <array>
 #include <cstdio>
 #include <cstring>
 #include <optional>
+#include <vector>
 
 using GeneratorTests::MakoWorld;
 namespace Mako = Picture::FrameGen::Mako;
@@ -64,7 +66,7 @@ PICTURE_TEST(MakoTellsOfAFormat) {
 		};
 		CHECK(!next(kUsual) && next(kUsual) && w.unusable.empty());
 		const long made = FakeVulkan::LastImage();
-		for (size_t i = 1; i <= 3; i++) CHECK(!next(kOdd) && !w.Get().Failed() && w.unusable.size() == i && w.unusable.back() == "it can't use this game's picture format");
+		for (size_t i = 1; i <= 3; i++) CHECK(!next(kOdd) && !w.Get().Failed() && w.unusable.size() == i && w.unusable.back() == Picture::FrameGen::Unfit::Format);
 		CHECK(!next(kUsual) && next(kUsual) && next(kUsual) && FakeVulkan::LastImage() == made && w.unusable.size() == 3);
 		CheckRules();
 	}
@@ -74,24 +76,26 @@ PICTURE_TEST(MakoTellsOfUnusableGuides) { // when it lasts
 	CHECK(!w.Fixed() && w.Fixed());
 	w.guides = {4, 4};
 	for (int i = 0; i < 119; i++) CHECK(!w.Fixed() && w.unusable.empty());
-	CHECK(!w.Fixed() && !w.Fixed() && w.unusable.size() == 2 && w.unusable.back() == "this game's depth and motion can't be used");
+	CHECK(!w.Fixed() && !w.Fixed() && w.unusable.size() == 2 && w.unusable.back() == Picture::FrameGen::Unfit::Guides);
 	w.guides = {1280, 720};
 	CHECK(w.Fixed() && w.Fixed() && !w.Get().Failed() && w.unusable.size() == 2);
 }
 
 // Whatever fails at the start leaves nothing when the generator goes. Without optical flow the title's motion does, so not every failure is one.
 // (Up to optical flow's last image: FidelityFX does not check the views it makes at each dispatch.)
-PICTURE_TEST(MakoFailedStartLeavesNothing) {
-	long calls = 0;
+static void FailEach(bool own_queue) {
+	Mako::RuntimeSettings settings;
+	settings.own_queue = own_queue;
+	long calls         = 0;
 	{
-		MakoWorld w({}, true);
+		MakoWorld w(settings, true);
 		CHECK(!w.Fixed() && w.Fixed());
 		calls = FakeVulkan::LastImage();
 	}
 	CHECK(calls > 400);
 	for (long at = 1; at <= calls; at++) {
 		{
-			MakoWorld w({}, true, at);
+			MakoWorld w(settings, true, at);
 			const auto held = [&] { return w.Get().Failed() && FakeVulkan::Living() != 0; };
 			CHECK(!held()); // one that failed holds nothing while the presenter keeps it: when it is made, it gives it no frame ...
 			(void)w.Fixed();
@@ -101,6 +105,65 @@ PICTURE_TEST(MakoFailedStartLeavesNothing) {
 		if (FakeVulkan::Living() != 0) std::fprintf(stderr, "failing call %ld of %ld leaves %s\n", at, calls, FakeVulkan::Inventory().c_str());
 		CHECK(FakeVulkan::Living() == 0);
 		CheckRules();
+	}
+}
+PICTURE_TEST(MakoFailedStartLeavesNothing) {
+	FailEach(false);
+}
+PICTURE_TEST(MakoFailedStartOnItsOwnQueue) {
+	FailEach(true);
+}
+
+// On the presenter's own queue, which has no blit and where everything belongs to both queues: the same frames are made. The pass that scales runs once a real
+// frame, for the size optical flow measures. On the graphics queue it is not even made.
+PICTURE_TEST(MakoOnAComputeQueue) {
+	const auto scaled_to = [] { // (two numbers are pushed for the pass that scales alone)
+		std::vector<std::array<int32_t, 2>> sizes;
+		for (const auto& push: FakeVulkan::TakePushes()) {
+			std::array<int32_t, 2> size {};
+			if (push.constants.size() != sizeof(size)) continue;
+			std::memcpy(size.data(), push.constants.data(), sizeof(size));
+			const auto w = static_cast<uint32_t>(size[0]), h = static_cast<uint32_t>(size[1]);
+			CHECK(push.x == (w + 7) / 8 && push.y == (h + 7) / 8);
+			const std::vector<FakeVulkan::Push::Image> halved {{w * 2, h * 2, true}, {w, h, false}};
+			CHECK(push.images == halved); // (the frame, filtered, into its half)
+			sizes.push_back(size);
+		}
+		return sizes;
+	};
+	using Sizes = std::vector<std::array<int32_t, 2>>;
+	for (const bool own_queue: {false, true}) {
+		for (const bool dynamic: {false, true}) {
+			for (const auto format: {vk::Format::eA2B10G10R10UnormPack32, vk::Format::eR8G8B8A8Unorm}) {
+				for (const bool hudless: {false, true}) {
+					{
+						Mako::RuntimeSettings settings;
+						settings.own_queue = own_queue;
+						MakoWorld w(settings, hudless);
+						w.format        = format;
+						w.hud_moves     = hudless;
+						const auto next = [&] { return dynamic ? w.Dynamic(0.3f) : w.Fixed(); };
+						CHECK(!next() && next() && w.Get().NeedsGraphicsQueue() == !own_queue);
+						CHECK(FakeVulkan::Living("Pipeline") >= (own_queue ? 9 : 8));
+						(void)FakeVulkan::TakePushes();
+						(void)FakeVulkan::TakeScaled();
+						const Sizes wanted = own_queue ? Sizes {{1920, 1080}} : Sizes {};
+						for (int i = 0; i < 3; i++) {
+							CHECK(next());
+							CHECK(scaled_to() == wanted);
+							CHECK(FakeVulkan::TakeScaled().size() == (own_queue ? 0u : 1u));
+						}
+						w.size = {2560, 1440};
+						w.Pause();
+						CHECK(!next() && next() && next() && !w.Get().Failed());
+						const auto sizes = scaled_to();
+						CHECK(sizes.empty() == !own_queue && (sizes.empty() || (sizes.back()[0] == 1280 && sizes.back()[1] == 720)));
+					}
+					CheckRules();
+					CHECK(FakeVulkan::Living() == 0);
+				}
+			}
+		}
 	}
 }
 
@@ -125,7 +188,7 @@ PICTURE_TEST(MakoLeftWhileItStarts) {
 		FakeVulkan::Restart();
 		Libs::Graphics::GraphicContext graphics;
 		FakeVulkan::Prepare(graphics);
-		Mako::ModelOnGpu model(graphics, GeneratorTests::Scheduler(), MakoWorld::Folder(), "");
+		Mako::ModelOnGpu model(graphics, GeneratorTests::Scheduler(), MakoWorld::Folder(), "", false);
 		if (when == 0) model.Leave();
 		if (when == 1) {
 			FakeVulkan::AtCall(12, [&] { // (it is still being made there, so nothing is freed here)

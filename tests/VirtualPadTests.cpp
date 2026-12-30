@@ -232,6 +232,71 @@ void WhatItDoes() {
 	SDL_CloseGamepad(is);
 }
 
+// A stick or a trigger that is held already when the pad comes is said like any other movement; one that rests is not.
+void WhatIsHeldWhenItComes() {
+	auto       pad = std::make_shared<MadeUp>();
+	VirtualPad virtual_pad;
+	pad->now.sticks   = {-32768, 32767, 9000, 0};
+	pad->now.triggers = {16384, 32767};
+	CHECK(virtual_pad.Plug(DualSense(), pad));
+	auto*              is   = Open(virtual_pad.Id());
+	std::array<int, 6> said = {}, times = {};
+	const auto         hear = [&](int ms) {
+        for (const auto& e: Events(ms)) {
+            if (e.type == SDL_EVENT_GAMEPAD_AXIS_MOTION) {
+                said[e.gaxis.axis] = e.gaxis.value;
+                times[e.gaxis.axis]++;
+            }
+        }
+	};
+	hear(20);
+	CHECK((said == std::array {-32768, 32767, 9000, 0, 16384, 32767}) && times[3] <= 1);
+	pad->now.sticks   = {};
+	pad->now.triggers = {};
+	hear(20);
+	CHECK((said == std::array<int, 6> {}));
+	SDL_CloseGamepad(is);
+}
+
+// The press for which a pad came, an app's keyboard for one: it is there before SDL has opened the pad.
+void TheFirstPress() {
+	const auto held = [](SDL_GamepadButton b, bool fresh, int late_ms = 0) { // held when it comes, and let go later
+		auto       pad = std::make_shared<MadeUp>();
+		VirtualPad virtual_pad;
+		pad->Press(b, true);
+		CHECK(virtual_pad.Plug(DualSense(), pad, fresh));
+		std::this_thread::sleep_for(std::chrono::milliseconds(late_ms));
+		auto*      is   = Open(virtual_pad.Id());
+		const auto down = Of(Events(60), b);
+		pad->Press(b, false);
+		const auto up = Of(Events(b == SDL_GAMEPAD_BUTTON_GUIDE ? 300 : 60), b); // (SDL holds its end back for a quarter of a second)
+		SDL_CloseGamepad(is);
+		return down == Turns {1, 0} && up == Turns {0, 1};
+	};
+	CHECK(held(SDL_GAMEPAD_BUTTON_GUIDE, true) && held(SDL_GAMEPAD_BUTTON_START, false) && held(SDL_GAMEPAD_BUTTON_START, true, 1100));
+	const auto over = [](bool fresh, int late_ms) { // let go before it was opened
+		auto       pad = std::make_shared<MadeUp>();
+		VirtualPad virtual_pad;
+		pad->Press(SDL_GAMEPAD_BUTTON_START, true);
+		pad->now.touches[0].count = 1;
+		CHECK(virtual_pad.Plug(DualSense(), pad, fresh));
+		pad->Press(SDL_GAMEPAD_BUTTON_START, false);
+		std::this_thread::sleep_for(std::chrono::milliseconds(late_ms));
+		auto* is      = Open(virtual_pad.Id());
+		int   touched = 0;
+		const auto all = Events(130);
+		for (const auto& e: all) {
+			touched += e.type == SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN ? 1 : 0;
+		}
+		SDL_CloseGamepad(is);
+		CHECK(touched == (Of(all, SDL_GAMEPAD_BUTTON_START) == Turns {1, 1} ? 1 : 0));
+		return Of(all, SDL_GAMEPAD_BUTTON_START);
+	};
+	CHECK((over(true, 0) == Turns {1, 1}));
+	CHECK((over(false, 0) == Turns {})); // it was there before, under another id: those are old
+	CHECK((over(true, 1100) == Turns {})); // nobody waits for it any more
+}
+
 } // namespace
 
 int main() {
@@ -244,6 +309,8 @@ int main() {
 	CHECK(SDL_Init(SDL_INIT_GAMEPAD));
 	WhatItIs();
 	WhatItDoes();
+	WhatIsHeldWhenItComes();
+	TheFirstPress();
 	const char* hint = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
 	CHECK(hint != nullptr && std::strcmp(hint, "0x054c/0x0ce6,0x7777/0x0001") == 0); // (it holds for the others as before)
 	SDL_Quit();

@@ -25,7 +25,7 @@ VkDevice         dev;
 struct HudPut::Impl {
 	Libs::Graphics::GraphicContext   g;
 	vk::Format                       format;
-	bool                             pq;
+	bool                             pq, skip;
 	Picture::Size                    size;
 	Hud::Moves                       moves {g};
 	Hud::Pair                        pair;
@@ -46,7 +46,7 @@ struct HudPut::Impl {
 	}
 };
 
-HudPut::HudPut(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device, uint32_t w, uint32_t h, VkFormat format, bool pq) {
+HudPut::HudPut(VkInstance instance, VkPhysicalDevice physical_device, VkDevice device, uint32_t w, uint32_t h, VkFormat format, bool pq, bool skip) {
 	phys = physical_device, dev = device;
 	auto& d = VULKAN_HPP_DEFAULT_DISPATCHER;
 	d.init(&vkGetInstanceProcAddr);
@@ -55,6 +55,7 @@ HudPut::HudPut(VkInstance instance, VkPhysicalDevice physical_device, VkDevice d
 	m_impl           = std::make_unique<Impl>();
 	m_impl->format   = static_cast<vk::Format>(format);
 	m_impl->pq       = pq;
+	m_impl->skip     = skip;
 	m_impl->size     = {w, h};
 	m_impl->g.device = device;
 	if (const char* why = m_impl->moves.Make({m_impl->size}); why != nullptr) {
@@ -73,12 +74,12 @@ void HudPut::Look(VkCommandBuffer command, const Frame& f, bool follows) {
 	i.constants      = Hud::ConstantsFor(i.size, i.format == vk::Format::eA2B10G10R10UnormPack32, limits, {0, f.vectors_w, {f.vectors_w, f.vectors_h}, {f.vectors_scale[0], f.vectors_scale[1]}});
 	const auto pair  = i.pair.Looked(follows);
 	i.constants.turn = pair.turn;
-	i.moves.Look(command, i.constants, pair.follows, i.See(f.real, vk::ImageLayout::eShaderReadOnlyOptimal), i.See(f.without_hud, vk::ImageLayout::eShaderReadOnlyOptimal), f.vectors);
+	i.moves.Look(command, i.constants, pair.follows, i.skip, i.See(f.real, vk::ImageLayout::eShaderReadOnlyOptimal), i.See(f.without_hud, vk::ImageLayout::eShaderReadOnlyOptimal), f.vectors);
 }
 void HudPut::Put(VkCommandBuffer command, const Frame& f, VkImage out, float t) {
 	auto& i       = *m_impl;
 	i.constants.t = t;
-	i.moves.Put(command, i.constants, i.format == vk::Format::eA2B10G10R10UnormPack32, i.See(f.real, vk::ImageLayout::eShaderReadOnlyOptimal),
+	i.moves.Put(command, i.constants, i.format == vk::Format::eA2B10G10R10UnormPack32, i.skip, i.See(f.real, vk::ImageLayout::eShaderReadOnlyOptimal),
 	            i.See(f.without_hud, vk::ImageLayout::eShaderReadOnlyOptimal), i.See(out, vk::ImageLayout::eGeneral).view);
 }
 std::string HudPut::Counted() const { return Hud::Text(m_impl->moves.Counted(), {}); }

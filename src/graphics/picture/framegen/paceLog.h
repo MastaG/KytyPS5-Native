@@ -6,11 +6,13 @@
 //  W <ms>  the real frame's wait from D
 //  (At a fixed refresh rate: F, D, and G and R when each picture was handed over.)
 //  B <ms>  how long the GPU was at the game's work for this flip (fixed 2x that may hold the game)
+//  L <ms>  the game's frames are held for so long from here on; 0: they are not (fixed 2x)
 //  Q <t>   the present thread took the real frame (before the call)
 //  R <t>   the real frame presented (the call returned), followed by 1 on time or 0 early
 //  P <t>   without frame generation: a frame of the game's was handed over. The lines of every 5 seconds tell of these too then.
 //  T <t>, C <vblanks> <kind>   the dynamic cadence, per vblank: its time, then the content time shown (0 a real frame, 1 a generated one, 2
 //          nothing new). Even motion is C rising by 1 per vblank.
+//  A <t> 0|1   from now on frame generation on the graphics queue waits for all that the presenter's own queue was given, or for the pictures it touches alone (KYTY_PRESENT_DETOUR_NEEDS)
 //
 // With KYTY_FKAT=1 (presentation/fkat.h) the file is there without the switch above, beside the title's log, and has these too, with or without frame generation, each with
 // the time that it was written. ID stands for one picture that is put up:
@@ -20,7 +22,8 @@
 //  S <t> ID 0 spare|left-out|nobody|no-image   it does not: the app shows fewer; the network is busy, or there is no memory; no app; the coder has all images
 //  K <t> NUMBER BYTES READY WAITED CODED   it was coded and given to be sent. READY: when the GPU had drawn it, as far as it is known, WAITED, CODED: ms for the GPU and in the coder
 //  X <t> NUMBER passed|replaced|crowded|network|failed|no-room|gone   it was taken, and does not go out: the coder was behind; its real frame never came to the display, or came sooner; the next one
-//                                   took its place, because the title was uneven, or because the network was busy; it could not be coded; no memory; the app is gone
+//                                   took its place, because the title was uneven, or because the network was busy; it could not be coded; no memory; the app is gone, or gets
+//                                   pictures of another size or kind now
 //  H <t> RATE                       so many pictures in 1000 s does KytyLink say that the title makes
 #pragma once
 #include <cstdint>

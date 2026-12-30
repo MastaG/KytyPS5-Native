@@ -29,10 +29,18 @@ namespace Libs::Link {
 // Once the device is there; and before it goes, with the threads that draw at an end.
 void Start(Graphics::GraphicContext& graphics);
 void Stop();
+// How the title ends, as far as Kyty knows it. An app says nothing about Quit, so that is only for what the player did: in Kyty's menu, or in the title's own (titleExit.h).
+enum class Ends : uint8_t {
+	NotKnown,
+	GoesOn, // with its next program, or once more
+	Quit,
+	Outside, // a signal, or its window was closed
+	Failed
+};
 // The same where the process ends or becomes the title's next program and no destructor runs. The app hears that the title has ended, or that it goes on: then it
-// looks for it again for half a minute. It takes so long at the most, for some of it waits for the GPU. False: it was not done by then, and goes on while the caller
-// leaves.
-bool StopWithin(int ms, bool goes_on);
+// looks for it again for half a minute. KytyLink's service hears how. It takes so long at the most, for some of it waits for the GPU. False: it was not done by then, and goes on while the caller
+// leaves, which then must not destroy anything (no exit).
+bool StopWithin(int ms, Ends how);
 inline constexpr int LEAVE_MS = 1500;
 
 [[nodiscard]] Vr::LinkStatus Status(); // for the menu
@@ -46,6 +54,14 @@ void Screen(Graphics::CommandBuffer& command, Graphics::CommandScheduler& schedu
 void Shown(uint64_t serial);
 // An app gets its pictures there: a flip that goes to the display directly would miss it.
 [[nodiscard]] bool TakesScreen();
+// And it needs no draws for that, so Screen can record into a compute queue's commands, for a picture with nothing laid over it and without effects.
+[[nodiscard]] bool TakesByPass();
+// What became of the TV's pictures that came here for an app, since the start: made by the compute pass, drawn, or neither, because the commands were for a queue that does not draw and the pass
+// could not do it either. One that the app did not want is in none of them. Any thread.
+struct ScreenWays {
+	uint64_t by_pass = 0, drawn = 0, refused = 0;
+};
+[[nodiscard]] ScreenWays GetScreenWays();
 // It has not got the last one: it is to be drawn once more.
 [[nodiscard]] bool AsksForScreen();
 

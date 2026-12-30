@@ -22,7 +22,11 @@ class HeadsetGamepad final: public Controller::FarPad {
 public:
 	Controller::FarPadState Look() override {
 		VrControllerInput hands[2] {ReadController(0), ReadController(1)};
-		return m_hands.Step(HeadsetNowMs(), hands, Controller::HeadsetPadsHeld(), HeadsetHasMenu());
+		const auto        state = m_hands.Step(HeadsetNowMs(), hands, Controller::HeadsetPadsHeld(), HeadsetHasMenu());
+		if (!Controller::HeadsetPadsHeld() && !Controller::PadVrPortsOpen()) {
+			TitleGotPresses("a pad", state.held);
+		}
+		return state;
 	}
 	void Motors(uint16_t low, uint16_t high) override {
 		VibrateHand(0, static_cast<float>(low) / 65535.0f);
@@ -43,7 +47,16 @@ public:
 		// (of those that are known, only Valve's have View)
 		return {.headset = true, .steam_buttons = ((g.input[0].has | g.input[1].has) & VR_BUTTON_VIEW) != 0};
 	}
-	[[nodiscard]] bool MayLeave() const override { return HeadsetMayLeave(); }
+	[[nodiscard]] std::string HandsKind() const override {
+		auto&           g = Shared();
+		std::lock_guard lock(g.input_mutex);
+		return g.hands_kind;
+	}
+	[[nodiscard]] bool   MayLeave() const override { return HeadsetMayLeave(); }
+	[[nodiscard]] Choice Chosen() const override { return HeadsetChosen(); }
+	void                 NoPlace() override { HeadsetNoPlace(); }
+	// (they go whenever nobody holds them for some seconds. Where no place was chosen they take turns with another pad, and are new each time)
+	[[nodiscard]] int Seat() const override { return Chosen().player != 0 ? SEAT : 0; }
 	// They take vibrations of a strength and a frequency, no sound: each piece of it becomes one a hand.
 	bool Play(Port port, const void* source, std::span<const float> piece, uint32_t rate) override {
 		if (port != Port::Vibration) {
@@ -70,6 +83,8 @@ public:
 	}
 
 private:
+	static constexpr int SEAT = -1; // no app's pad has it
+
 	HandsAsPad         m_hands; // the thread that reads the pads
 	std::mutex         m_shape_mutex; // for these
 	Controller::PadMix m_mix;

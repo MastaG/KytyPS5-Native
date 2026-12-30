@@ -111,6 +111,7 @@ endif()
 # sk-native-poc: the scan runs beside the translator only (KYTY_NATIVE_GPU_SCAN_SHADOW).
 add_executable(native_gpu_safe_forms_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuSafeFormsTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePassthrough.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
@@ -243,11 +244,12 @@ if(BUILD_TESTING)
 	add_dependencies(kyty_tests native_gpu_library_call_tests)
 endif()
 
-# Hang watchdog decisions (nativeWatch.h): header-only and pure, so it runs everywhere.
+# Hang watchdog decisions (nativeWatch.h, ringWatch.h, the stream's chain in nativeStreamFlush.h): pure, so it runs everywhere.
 add_executable(native_gpu_watch_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuWatchTests.cpp"
 )
 target_include_directories(native_gpu_watch_tests PRIVATE ${inc_headers})
+target_link_libraries(native_gpu_watch_tests PRIVATE Threads::Threads)
 
 if(BUILD_TESTING)
 	add_test(NAME native_gpu_watch COMMAND $<TARGET_FILE:native_gpu_watch_tests>)
@@ -326,6 +328,8 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-session.sh" DESTINATION .)
 	# HLX DLSS, once per PC (kytyps5-native / the AppImage --setup-helix-dlss)
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-setup-helix-dlss.sh" DESTINATION .)
+	# Called by it: its progress and the time left, for the screen and the Decky plugin.
+	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-setup-progress.py" DESTINATION .)
 	# Called by it for HelixSR's Vulkan kernels: builds the five its Linux DXC crashes on through spirv-opt.
 	install(PROGRAMS "${CMAKE_CURRENT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-dxc-vk" DESTINATION .)
 	# Called by it: turns the Decky plugins off while the game runs and back on after.
@@ -374,6 +378,7 @@ endif()
 file(GLOB picture_tests_src CONFIGURE_DEPENDS
 	"${KYTY_TESTS_DIR}/picture/*.cpp"
 	"${KYTY_SOURCE_DIR}/common/childLauncher.cpp"
+	"${KYTY_SOURCE_DIR}/common/standstill.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/base/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/gpu/*.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/memory/*.cpp"
@@ -424,6 +429,7 @@ if(LINUX)
 	add_executable(fsr31_server_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/Fsr31ServerTests.cpp"
 		"${KYTY_TESTS_DIR}/picture/main.cpp"
+		"${KYTY_SOURCE_DIR}/common/standstill.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/helperLink.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/upscale/fsr31/connection.cpp"
@@ -480,7 +486,7 @@ if(LINUX)
 		"${KYTY_SOURCE_DIR}/graphics/picture/*/*.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/adapters/*/*.cpp")
 	list(FILTER picture_golden_src EXCLUDE REGEX "/memory/systemMemory\.cpp$")
-	list(APPEND picture_golden_src ${framegen_need_src} "${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp")
+	list(APPEND picture_golden_src ${framegen_need_src} "${KYTY_SOURCE_DIR}/graphics/picture/framegen/mako/motion.cpp" "${KYTY_SOURCE_DIR}/common/standstill.cpp")
 	add_executable(picture_golden_tests EXCLUDE_FROM_ALL
 		"${KYTY_TESTS_DIR}/PictureGoldenTests.cpp"
 		${picture_golden_src}
@@ -565,7 +571,9 @@ if(LINUX)
 
 	# What the menu writes for the next start: the real gameMenu.cpp with the real rules of its rows, linked in the same way.
 	add_executable(menu_choices_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MenuChoicesTests.cpp" ${kyty_image_options_src}
+		"${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/cadenceSwitches.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/helixSwitches.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/makoSwitches.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/switches.cpp")
 	target_include_directories(menu_choices_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")
@@ -576,6 +584,21 @@ if(LINUX)
 	if(BUILD_TESTING)
 		add_test(NAME menu_choices COMMAND $<TARGET_FILE:menu_choices_tests>)
 		add_dependencies(kyty_tests menu_choices_tests)
+	endif()
+
+	# The shipped patches from their files to their rows in the menu: the real gamePatch.cpp and gameMenu.cpp, linked in the same way.
+	add_executable(menu_patches_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/MenuPatchesTests.cpp"
+		"${KYTY_SOURCE_DIR}/loader/elf.cpp"
+		"${KYTY_SOURCE_DIR}/loader/gamePatch.cpp"
+		"${KYTY_SOURCE_DIR}/loader/timer.cpp")
+	target_include_directories(menu_patches_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")
+	target_compile_definitions(menu_patches_tests PRIVATE KYTY_PATCH_DIR="${CMAKE_CURRENT_SOURCE_DIR}/beta/patches")
+	target_compile_options(menu_patches_tests PRIVATE -fno-pie)
+	target_link_options(menu_patches_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)
+	target_link_libraries(menu_patches_tests PRIVATE common imgui fmt::fmt Vulkan::Headers SDL3::SDL3-static nlohmann_json::nlohmann_json Zydis::Zydis Threads::Threads)
+	if(BUILD_TESTING)
+		add_test(NAME menu_patches COMMAND $<TARGET_FILE:menu_patches_tests>)
+		add_dependencies(kyty_tests menu_patches_tests)
 	endif()
 
 	# The title's headset and its sources: the real headset.cpp and openxrHeadset.cpp with OpenXR's loader, linked in the same way.
@@ -606,7 +629,7 @@ if(LINUX)
 		add_dependencies(kyty_tests vr_start_tests)
 	endif()
 
-	# The frame rate that the performance overlay shows: the real performanceOverlay.cpp, linked in the same way.
+	# The frame rate that the former performance overlay shows (KYTY_OVERLAY_NEW=0): the real performanceOverlay.cpp, linked in the same way.
 	add_executable(performance_overlay_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/PerformanceOverlayTests.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/fallbackStore.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp")
 	target_include_directories(performance_overlay_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui") # (its headers: the test catches the text itself)
@@ -616,6 +639,20 @@ if(LINUX)
 	if(BUILD_TESTING)
 		add_test(NAME performance_overlay COMMAND $<TARGET_FILE:performance_overlay_tests>)
 		add_dependencies(kyty_tests performance_overlay_tests)
+	endif()
+
+	# The new one (overlayLive.h), fed from threads as in Kyty.
+	add_executable(overlay_live_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayLiveTests.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayLayout.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayPaint.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/overlayStates.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbackStore.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp")
+	target_include_directories(overlay_live_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")
+	target_compile_options(overlay_live_tests PRIVATE -fno-pie)
+	target_link_options(overlay_live_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)
+	target_link_libraries(overlay_live_tests PRIVATE imgui fmt::fmt Vulkan::Headers Threads::Threads)
+	if(BUILD_TESTING)
+		add_test(NAME overlay_live COMMAND $<TARGET_FILE:overlay_live_tests>)
+		add_dependencies(kyty_tests overlay_live_tests)
 	endif()
 
 	# KytyLink's figures there, drawn by the real ImGui.

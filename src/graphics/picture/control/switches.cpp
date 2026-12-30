@@ -72,22 +72,23 @@ QssrSwitches ReadQssr(const Variables& v) {
 	return s;
 }
 
-// Why a switch does not allow this upscaler; null: none is against it.
-const char* NotAllowed(const Variables& v, UpscalerKind upscaler) {
-	if (upscaler != UpscalerKind::Qssr) return nullptr;
+// Why a switch does not allow this upscaler; None: none is against it.
+Cause NotAllowed(const Variables& v, UpscalerKind upscaler) {
+	if (upscaler != UpscalerKind::Qssr) return {};
 	const auto qssr = ReadQssr(v);
-	return !qssr.on      ? "it is still a test, and KYTY_QSSR=1 is not set"
-	       : !qssr.store ? "Kyty's copy of it is turned off (KYTY_QSSR_STORE=0)"
-	       : !qssr.pssr  ? "it is turned off for PSSR (KYTY_QSSR_PSSR=0), and works with nothing else yet"
-	                     : nullptr;
+	if (!qssr.on) return {Because::StillATest, "KYTY_QSSR=1"};
+	if (!qssr.store) return {Because::OffBy, "KYTY_QSSR_STORE=0"};
+	if (!qssr.pssr) return {Because::OffBy, "KYTY_QSSR_PSSR=0"}; // (it works with nothing else yet)
+	return {};
 }
 
 StartChoices ReadStart(const Variables& v, Mode mode) {
 	StartChoices s;
 	const auto   allowed = [&](UpscalerKind upscaler) {
-        const char* why = NotAllowed(v, upscaler);
-        if (why != nullptr) s.refused = upscaler, s.refused_why = why;
-        return why == nullptr;
+        const Cause why     = NotAllowed(v, upscaler);
+        const bool  refuses = why.code != Because::None;
+        if (refuses) s.refused = upscaler, s.refused_why = why;
+        return !refuses;
 	};
 	if (const auto key = v.Text("KYTY_UPSCALER")) {
 		const auto asked = UpscalerOfKey(*key); // (auto: the game's own, at first)
@@ -146,6 +147,7 @@ HelperSwitches ReadHelper(const Variables& v) {
 	s.realtime      = v.On("KYTY_HLX_RT");
 	s.vulkan        = OnVulkan(v);
 	s.fit_images    = v.NotOff("KYTY_UPSCALER_FIT");
+	s.patient       = v.NotOff("KYTY_HLX_PATIENCE");
 	s.room_guard    = v.NotOff("KYTY_HLX_MEMORY_GUARD");
 	return s;
 }
@@ -265,7 +267,7 @@ UpscalerKind StartUpscalerOfThisProcess() { return ReadStart(Variables(OfThisPro
 Switches ReadSwitches() {
 	Switches s = ReadSwitches(OfThisProcess);
 	if (s.unknown_mode) std::fprintf(stderr, "[native upscaler] unknown KYTY_NATIVE_UPSCALER=%s: off\n", s.unknown_mode->c_str());
-	if (s.start.refused_why != nullptr) std::fprintf(stderr, "[native upscaler] %s is not used: %s\n", UpscalerName(s.start.refused), s.start.refused_why);
+	if (s.start.refused_why.code != Because::None) std::fprintf(stderr, "[native upscaler] %s is not used: %s\n", UpscalerName(s.start.refused), WhyText(s.start.refused_why).c_str());
 	return s;
 }
 

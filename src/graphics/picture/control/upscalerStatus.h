@@ -13,29 +13,12 @@
 
 namespace Picture::Control {
 
-// Reasons more than one place gives. All texts are shown as "X isn't running. Using Y instead: <why>."
-inline constexpr const char* kPlainScaling   = "Plain scaling (softer)"; // where there is no upscaler of the game's to go back to
-inline constexpr const char* kNotInTheFiles  = "it is not part of the upscaler files on this PC";
-inline constexpr const char* kWaitsForMemory = "too little memory. It starts by itself"; // (short: with the longest name one line above the menu's rows)
-inline constexpr const char* kUnusable       = "it can't use the picture of this scene";
-inline constexpr const char* kFirstScene     = "it starts with the game's first 3D scene";
-inline constexpr const char* kNoSceneNow     = "it finds no 3D scene in the game's picture now";
-inline constexpr const char* kLearnsPicture  = "Kyty is learning this game's picture, about a minute of play";
-inline constexpr const char* kPacketsUnknown = "Kyty hasn't learned this game's PSSR picture yet";
-inline constexpr const char* kSizeMoves      = "it is built for one render size, and the game keeps changing it";
-inline constexpr const char* kNewSize        = "it is being built again for another render size";
-inline constexpr const char* kOldProfile     = "its upscaler profile is from an older Kyty";
+inline constexpr const char* kPlainScaling = "Plain scaling (softer)"; // the name of kPlain
 
 inline constexpr double kLastsSeconds = 5.0; // less than this without the upscaler is not worth a word
 
-// Why frame generation stands still when the shown pictures have no frame it knows; empty: they have one. A `why` for a Shortfall that waits.
-std::string WhyNoGuides(NoGuides why);
-
-// One row of the menu that does not run as asked.
-struct Shortfall {
-	std::string asked, running, why;
-	bool        waits = false; // it ends by itself, or at the next start
-};
+// Why frame generation stands still when the shown pictures have no frame it knows; None: they have one. For a Shortfall that is Paused.
+Because WhyNoGuides(NoGuides why);
 
 // What the upscaler's state is made of.
 struct UpscalerFacts {
@@ -46,7 +29,7 @@ struct UpscalerFacts {
 	bool frame_failed   = false;
 	bool start_failed   = false;
 	bool no_memory      = false; // what failed did so for memory
-	bool waits_for_room = false; // and it starts again by itself when there is enough (Upscale::Phase::Waiting)
+	bool waits_for_room = false; // and it starts again by itself, when there is enough memory or, where it was late, after a while (Upscale::Phase::Waiting)
 	bool gpu_stuck      = false; // no upscaler can start any more before the game is started again (upscale/session.h, GpuStuckTwice)
 	bool files_missing  = false;
 	std::string why_not;           // an upscaler that works in the game's frame: why it failed, in its own words
@@ -84,19 +67,19 @@ struct UpscalerFacts {
 struct UpscalerAnswer: Shortfall {
 	bool               starting = false; // it has not run yet
 	bool               between  = false; // it can run, and there is nothing for it at the moment
-	[[nodiscard]] bool AsAsked() const { return running.empty(); }
+	[[nodiscard]] bool AsAsked() const { return runs.name.empty(); }
 };
 UpscalerAnswer UpscalerState(const UpscalerFacts& facts);
 
 // The row's report for `between`. It says what goes on now, and nothing about the run as a whole: the plan file, which is read after the game, leaves it out.
-inline bool BetweenScenes(const Fallback& f) { return f.waits && f.row == "upscaler" && f.why == kNoSceneNow; }
+inline bool BetweenScenes(const Fallback& f) { return f.state == FallbackState::Paused && f.row == "upscaler" && f.code == Because::NoScene; }
 
 // The upscaler a change of the settings did not take. Held until another one is taken or the player has been told.
 class Refusal { // any thread
 public:
-	void                                   Set(UpscalerKind upscaler, const char* why);
+	void                                   Set(UpscalerKind upscaler, Cause why);
 	void                                   Forget();
-	[[nodiscard]] std::optional<Shortfall> Get() const; // `running` is left to the caller
+	[[nodiscard]] std::optional<Shortfall> Get() const; // `runs` is left to the caller
 
 private:
 	mutable std::mutex       mutex_;
@@ -110,9 +93,7 @@ std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::opt
 std::optional<Shortfall> BackendRow(UpscalerKind upscaler, bool vulkan_asked, bool on_d3d12);
 
 // A title without a profile (facts/titleProfile.h) has none of the upscaler's rows, so nothing there can say what is missing. These do.
-inline constexpr const char* kNoProfile      = "there is no upscaler profile for this version of the game";
-inline constexpr const char* kProfileUnusable = "Kyty can't use its upscaler profile";
-inline constexpr const char* kProfileOfOther = "its upscaler profile is for another version of the game";
+// Why: Because::NoProfile, ProfileUnusable or ProfileOfOther.
 // How Kyty gets at a game's frames: by its profile, or by its own PSSR calls, which need none. Those are opened when the game's code is in place,
 // and before that nobody can say whether they will be (loader/pssrUnlock.h).
 enum class PssrWay : uint8_t { None, NotKnownYet, Open };
@@ -127,7 +108,7 @@ struct NotOffered {
 	std::string              status;             // the menu's line
 };
 // `why`: one of the three. `framegen`: what runs; MAKO FG's own program needs no profile.
-NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, const char* why);
+NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, Because why);
 
 // The menu's lines under the settings: what no row says.
 struct StatusFacts {

@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <vector>
 
@@ -41,10 +42,35 @@ private:
 	std::vector<uint8_t>  m_room; // less than a piece of it between two calls
 };
 
+// Which player an app's own has chosen to be, for its pads and its headset's controllers. Any thread.
+class PlayerChoice {
+public:
+	using Choice = Controller::FarPad::Choice;
+	// `anew`: chosen once more, though it may be the same one. `connection`: of the app (HostStatus).
+	void Is(int player, bool anew, uint32_t connection) {
+		m_connection   = connection; // (first: see Connection)
+		const auto now = Now();
+		if (anew || now.player != player) {
+			m_now = uint64_t {now.number + 1} << 32u | static_cast<uint32_t>(player);
+		}
+	}
+	[[nodiscard]] Choice Now() const {
+		const uint64_t now = m_now;
+		return {.player = static_cast<int>(now & UINT32_MAX), .number = static_cast<uint32_t>(now >> 32u)};
+	}
+	// Whose it is. Asked after Now(), it is that one's or a later one's: so a choice of the next app is never taken for one of the app before.
+	[[nodiscard]] uint32_t Connection() const { return m_connection; }
+
+private:
+	std::atomic<uint64_t> m_now {0}; // one thread writes, this and the next
+	std::atomic<uint32_t> m_connection {0};
+};
+
 // One of an app's pads as Kyty's (libs/farPad.h). It is there for as long as the app's is plugged in.
 class AppPad final: public Controller::FarPad {
 public:
-	AppPad(KytyLink::HostPads& pads, uint8_t number, const KytyLink::HostPad& pad);
+	// `chosen`: stays longer. `no_place`: any thread.
+	AppPad(KytyLink::HostPads& pads, uint8_t number, const KytyLink::HostPad& pad, const PlayerChoice* chosen = nullptr, std::function<void()> no_place = {});
 
 	void Is(const KytyLink::PadDescription& about); // said again: it can do something else now
 	void Over();                                    // its number may be another pad's from here on: whoever still has this one gets nothing done
@@ -57,6 +83,8 @@ public:
 	[[nodiscard]] int       Seat() const override { return m_number + 1; }
 	[[nodiscard]] Facts     Now() const override;
 	[[nodiscard]] bool      MayLeave() const override;
+	[[nodiscard]] Choice    Chosen() const override { return m_chosen != nullptr ? m_chosen->Now() : Choice {}; }
+	void                    NoPlace() override;
 	bool                    Play(Port port, const void* source, std::span<const float> stereo, uint32_t rate) override;
 	[[nodiscard]] bool      HasMicrophone() const override { return Can(KytyLink::PAD_MICROPHONE); }
 	void                    Listen(bool on) override;
@@ -71,6 +99,8 @@ private:
 	KytyLink::HostPads&   m_pads;
 	const uint8_t         m_number;
 	const uint32_t        m_plugged; // HostPad::plugged: a pad that got the same number has another
+	const PlayerChoice*   m_chosen;
+	std::function<void()> m_no_place;
 	std::atomic<uint32_t> m_can;
 	std::atomic<int>      m_battery {-1};
 	std::atomic<uint32_t> m_heard {0}, m_read {0}; // HostPad::heard_us of the last look, and of what the title has read

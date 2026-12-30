@@ -34,13 +34,13 @@ const char* ModelOnGpu::TryMake(std::string* why) {
 	             model->origin.c_str(), m_use.c_str());
 	if (const char* what = passes.Create(*model)) return what;
 	if (!UploadWeights(model->weights)) return "weights buffer";
-	if (!camera.Create(m_graphics, 2048, vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst, false)) return "parameter buffer";
+	if (!camera.Create(m_graphics, 2048, vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferDst, false, m_both_queues)) return "parameter buffer";
 	return nullptr;
 }
 
 bool ModelOnGpu::UploadWeights(const std::vector<float>& values) {
 	constexpr size_t kBytes = (kWeights + 1) * sizeof(float); // (one zero behind them)
-	if (!weights.Create(m_graphics, kBytes, vk::BufferUsageFlagBits::eStorageBuffer, true) || weights.mapped == nullptr) return false;
+	if (!weights.Create(m_graphics, kBytes, vk::BufferUsageFlagBits::eStorageBuffer, true, m_both_queues) || weights.mapped == nullptr) return false;
 	std::memset(weights.mapped, 0, kBytes);
 	std::memcpy(weights.mapped, values.data(), kWeights * sizeof(float));
 	(void)vmaFlushAllocation(m_graphics.allocator, weights.allocation, 0, VK_WHOLE_SIZE);

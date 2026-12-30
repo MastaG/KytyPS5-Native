@@ -12,6 +12,7 @@ namespace {
 constexpr int AXES    = SDL_GAMEPAD_AXIS_COUNT;
 constexpr int BUTTONS = SDL_GAMEPAD_BUTTON_COUNT;
 static_assert(BUTTONS <= 32);
+constexpr uint64_t WAITED_FOR_US = 1000000; // for a press that long ago nobody waits any more, if SDL opens the pad as late as that
 
 // SDL makes 0 to 32767 of a trigger's axis, which goes from end to end, and cuts what is left over off: so the next whole number up.
 Sint16 TriggerAxis(uint16_t pull) {
@@ -46,15 +47,21 @@ struct VirtualPad::Plugged {
 	std::shared_ptr<FarPad>         pad;
 	SDL_JoystickID                  id = 0;
 	bool                            touchpad = false, motion = false;
-	bool                            looked = false;
+	int                             looks = 0; // so many of the first two
 	std::array<uint8_t, 32>         presses {}; // as of the last look
 	std::array<uint8_t, 2>          touches {};
 	std::array<ShownPress, BUTTONS> buttons;
 	std::array<ShownPress, 2>       fingers;
 	uint64_t                        moved_us = 0;
+	const uint64_t                  made_us  = Now();
 
+	static uint64_t Now() { return SDL_GetTicksNS() / 1000 + 1000000; } // (so that nothing is too soon after the start)
 	static void Update(void* self) { static_cast<Plugged*>(self)->Look(); }
 	void        Look();
+	void        AreOld(const FarPadState& state) {
+        presses = state.presses;
+        touches = {state.touches[0].count, state.touches[1].count};
+	}
 };
 
 void VirtualPad::Plugged::Look() {
@@ -63,28 +70,33 @@ void VirtualPad::Plugged::Look() {
 		return;
 	}
 	const auto     state = pad->Look();
-	const uint64_t now   = SDL_GetTicksNS() / 1000 + 1000000; // (so that nothing is too soon after the start)
-	if (!std::exchange(looked, true)) {
-		presses = state.presses; // (it may have been there before under another id)
-		touches = {state.touches[0].count, state.touches[1].count};
+	const uint64_t now   = Now();
+	if (looks == 0 && now - made_us > WAITED_FOR_US) {
+		AreOld(state);
 	}
-	for (int b = 0; b < BUTTONS; b++) {
+	// SDL looks once while it opens the pad, before there is a gamepad that could say what is pressed: so buttons and fingers begin after the two looks at rest, as the axes do.
+	const bool rests = looks < 2;
+	for (int b = 0; !rests && b < BUTTONS; b++) {
 		const auto i = static_cast<size_t>(b);
 		SDL_SetJoystickVirtualButton(joystick, b, buttons[i].Step(now, (state.held >> i & 1u) != 0, static_cast<uint8_t>(state.presses[i] - presses[i])));
 	}
-	presses = state.presses;
+	// SDL takes the first value of an axis for its place of rest, and says nothing of it; of an axis that begins at its end, a trigger's, also the second, if that is near the middle
+	// (SDL_SendJoystickAxis). So what is held when the pad comes is said after two looks at rest, the second one a hair away, which is no pull yet.
 	for (int a = 0; a < 4; a++) {
-		SDL_SetJoystickVirtualAxis(joystick, a, state.sticks[static_cast<size_t>(a)]);
+		SDL_SetJoystickVirtualAxis(joystick, a, rests ? Sint16 {0} : state.sticks[static_cast<size_t>(a)]);
 	}
 	for (int t = 0; t < 2; t++) {
-		SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER + t, TriggerAxis(state.triggers[static_cast<size_t>(t)]));
+		SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER + t, rests ? static_cast<Sint16>(SDL_JOYSTICK_AXIS_MIN + looks) : TriggerAxis(state.triggers[static_cast<size_t>(t)]));
 	}
-	for (int f = 0; touchpad && f < 2; f++) {
+	looks += rests ? 1 : 0;
+	for (int f = 0; !rests && touchpad && f < 2; f++) {
 		const auto  i    = static_cast<size_t>(f);
 		const auto& at   = state.touches[i];
 		const bool  down = fingers[i].Step(now, at.down, static_cast<uint8_t>(at.count - touches[i]));
 		SDL_SetJoystickVirtualTouchpad(joystick, 0, f, down, at.x, at.y, down ? 1.0f : 0.0f);
-		touches[i] = at.count;
+	}
+	if (!rests) {
+		AreOld(state);
 	}
 	if (motion && state.motion && state.motion->at_us != moved_us) {
 		moved_us = state.motion->at_us;
@@ -100,7 +112,7 @@ VirtualPad::~VirtualPad() {
 	Unplug();
 }
 
-bool VirtualPad::Plug(const VirtualPadKind& kind, std::shared_ptr<FarPad> pad) {
+bool VirtualPad::Plug(const VirtualPadKind& kind, std::shared_ptr<FarPad> pad, bool fresh) {
 	Unplug();
 	if (SDL_WasInit(SDL_INIT_GAMEPAD) == 0) {
 		return false;
@@ -146,6 +158,9 @@ bool VirtualPad::Plug(const VirtualPadKind& kind, std::shared_ptr<FarPad> pad) {
 	}
 
 	SDL_LockJoysticks(); // (until it is complete: the window's thread opens it as soon as it hears of it)
+	if (!fresh) {
+		plugged->AreOld(pad->Look());
+	}
 	// Steam has SDL leave out all pads of the kinds that it looks after itself. It does not know this one.
 	constexpr const char* LEFT_OUT[] = {SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT};
 	for (const char* hint: LEFT_OUT) {

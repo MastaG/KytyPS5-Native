@@ -536,9 +536,8 @@ static void SyncPadsForMenu(bool opened, double time_s) {
 	SDL_free(ids);
 }
 
-// Where Kyty's menu and dialogs are on the TV only (KYTY_VR_OVERLAY=0, KYTY_KYTYLINK_MENU=0), pads that are not plugged in here have nothing to do with them:
-// whoever holds one could not see what took the presses.
-static bool SkipsTheMenu(const SDL_Event& event) {
+// The pad whose input this is; none: -1.
+static int PadOf(const SDL_Event& event) {
 	switch (event.type) {
 		case SDL_EVENT_GAMEPAD_AXIS_MOTION:
 		case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
@@ -546,11 +545,15 @@ static bool SkipsTheMenu(const SDL_Event& event) {
 		case SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN:
 		case SDL_EVENT_GAMEPAD_TOUCHPAD_MOTION:
 		case SDL_EVENT_GAMEPAD_TOUCHPAD_UP:
-		case SDL_EVENT_GAMEPAD_SENSOR_UPDATE: break;
-		default: return false;
+		case SDL_EVENT_GAMEPAD_SENSOR_UPDATE: return static_cast<int>(event.gdevice.which); // (all of these begin alike)
+		default: return -1;
 	}
-	// (all of these begin alike)
-	return Controller::FarPads::Find(static_cast<int>(event.gdevice.which)) != nullptr && !Vr::HeadsetHasMenu();
+}
+
+// Where Kyty's menu and dialogs are on the TV only (KYTY_VR_OVERLAY=0, KYTY_KYTYLINK_MENU=0), pads that are not plugged in here have nothing to do with them:
+// whoever holds one could not see what took the presses.
+static bool SkipsTheMenu(int pad) {
+	return pad >= 0 && Controller::FarPads::Find(pad) != nullptr && !Vr::HeadsetHasMenu();
 }
 
 void WindowContext::ProcessEvent(double time_s) {
@@ -588,8 +591,12 @@ void WindowContext::ProcessEvent(double time_s) {
 			default: break;
 		}
 	}
-	const bool to_title  = SkipsTheMenu(*event);
+	const int  pad       = PadOf(*event);
+	const bool to_title  = SkipsTheMenu(pad);
 	const bool menu_took = !to_title && ProcessGameMenuInput(*event);
+	if (to_title) {
+		GameMenuMissesPad(pad);
+	}
 	if (const int sync = TakeGameMenuPadSync(); sync != 0) {
 		SyncPadsForMenu(sync == 1, time_s);
 	}

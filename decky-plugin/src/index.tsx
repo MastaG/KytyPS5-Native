@@ -1,6 +1,5 @@
 import { ButtonItem, Field, PanelSection, PanelSectionRow, ToggleField, staticClasses } from "@decky/ui";
 import { definePlugin, routerHook } from "@decky/api";
-import { FaPlaystation } from "react-icons/fa";
 import { getShortcuts, setKytyLink, setSteamFrameLimit, toast, usePlugin } from "./api";
 import { watchAddons } from "./addons";
 import { ControllersPage } from "./controllers";
@@ -8,7 +7,7 @@ import { FlagsPage } from "./flags";
 import { GamePage } from "./game";
 import { watchFrameLimit } from "./framelimit";
 import { patchGameInfo } from "./gameinfo";
-import { LinkPage, watchLink } from "./link";
+import { LinkIcon, LinkPage, WatcherRow, watchLink } from "./link";
 import { patchLibraryMenu, setMenuGames } from "./menu";
 import { showTrophies, trophiesInSteam } from "./trophies";
 import { Page } from "./page";
@@ -26,6 +25,7 @@ function Content() {
 
   return (
     <PanelSection>
+      <WatcherRow />
       <PanelSectionRow>
         {/* All in the description: a value beside the label squeezed the text into a narrow column, and a
             long version ran past the panel's edge. */}
@@ -123,7 +123,7 @@ export default definePlugin(() => {
     name: "KytyPS5-Native",
     titleView: <div className={staticClasses.Title}>KytyPS5-Native</div>,
     content: <Content />,
-    icon: <FaPlaystation />,
+    icon: <LinkIcon />,
     onDismount() {
       stopAddons();
       stopLink();

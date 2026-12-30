@@ -1,6 +1,7 @@
 #ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HOST_H_
 #define EMULATOR_SRC_GRAPHICS_PRESENTATION_LINK_HOST_H_
 
+#include "common/emulatorConfig.h"
 #include "graphics/presentation/link/atService.h"
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/pads.h"
@@ -35,8 +36,8 @@ public:
 	KYTY_CLASS_NO_COPY(Host);
 
 	// Tells the app that the title has ended, and gives back all there is: before the device goes. The other calls do nothing any more, whoever still makes them.
-	// `goes_on`: with its next program, or once more, so that the app is to come again.
-	void End(bool goes_on = false);
+	// GoesOn: the app is to come again.
+	void End(Ends how = Ends::NotKnown);
 
 	[[nodiscard]] Vr::LinkStatus                      Status();
 	[[nodiscard]] std::optional<Figures>              Seen(); // GetFigures
@@ -60,6 +61,9 @@ private:
 		void NoPictures() override { m_host.m_pictures.NoEyes(); }
 		void Shaken() override { m_host.News(); }
 		[[nodiscard]] bool MayLeave() override { return m_host.AppMayLeave(); }
+		// In a title in VR who wears the headset is player 1, with its controllers or the pad beside them.
+		[[nodiscard]] Controller::FarPad::Choice Chosen() override { return Config::VrEnabled() ? Controller::FarPad::Choice {} : m_host.m_chosen.Now(); }
+		void                                     NoPlace() override { m_host.SendAway(TAKEN); }
 
 	private:
 		Host& m_host;
@@ -86,6 +90,12 @@ private:
 	void BeginWork();                // with m_mutex: m_worker, if it does not run
 	void Work();                     // m_worker: listens when that is to be done, and serves an app
 	void Serve(const KytyLink::HostStatus& status);
+	static constexpr const char* TAKEN = "Player 2 taken";
+	void SendAway(const char* why); // for the player there. It may come again
+	// The app's player only looks on: then all is for whoever plays here, the sound, the TV's HDR, as many pictures as the TV shows.
+	[[nodiscard]] bool Watches() const { return m_chosen.Now().player == Controller::FarPad::WATCHES; }
+	static bool HasNoPlace(const KytyLink::HostStatus& status);
+	void Choose(const KytyLink::HostStatus& status); // with m_mutex: which player the app's is
 	void Say(const Lack& lack); // empty: there is one
 	void TellTitle(); // whether it is to keep to the app's screen
 	bool Pause(int ms);               // false: it is over
@@ -112,6 +122,10 @@ private:
 	std::array<KytyLink::Address, 2> m_doors = {}; // where it listens
 	bool                    m_secret     = false; // one who has it gets in
 	uint32_t                m_connection = 0; // HostStatus::connection
+	KytyLink::AppInstance   m_instance   = {}; // of the last app
+	uint32_t                m_choice     = 0;  // and which of its player's choices the last one was (AppCan::choice)
+	bool                    m_left       = false; // it went because it or this end wanted that; else its connection was lost, and it is back soon
+	PlayerChoice            m_chosen;             // (any thread reads it)
 	std::string             m_app;            // its name
 	std::string             m_by_secret;      // the same when it has come by the secret
 	Lack                    m_lack;

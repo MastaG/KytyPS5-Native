@@ -77,7 +77,8 @@ Upscaler::Upscaler(Title& title, Choices& choices, Guides& guides, OwnPage& page
                 .images_gone = [this] { ImagesGone(); },
                 .memory_back = [this](long mib, bool short_of_memory) { BroughtBack(mib, short_of_memory); },
                 .wake_worker = std::move(wake_worker),
-                .looks_for_room = title.Switches().helper.room_guard},
+                .looks_for_room = title.Switches().helper.room_guard,
+                .patient        = title.Switches().helper.patient},
                pipelining_),
       fit_(title.Switches().helper.fit_images), game_memory_(emulator.lend) {
 	staging_.Keep(); // (nothing here knows when the GPU has read it for the last time)
@@ -400,7 +401,7 @@ bool Upscaler::Look() {
 	using Upscale::Phase;
 	const auto run = session_.Now();
 	if (run.generation != watched_.run) {
-		if (run.kind != watched_.kind) watched_.back = Memory::ReturnRule(Memory::ReturnRule::kUpscaler);
+		if (run.kind != watched_.kind) watched_.back = watched_.late = Memory::ReturnRule(Memory::ReturnRule::kUpscaler);
 		watched_.run      = run.generation;
 		watched_.kind     = run.kind;
 		watched_.pressure = {};
@@ -417,42 +418,44 @@ bool Upscaler::Look() {
 		case Phase::Running:
 		case Phase::Building: break;
 	}
-	const bool reads_on = tier_.Look(MonoSec()); // which shader set it has taken: that is in a file too
+	(void)tier_.Look(MonoSec()); // which shader set it has taken: that is in a file too
+	if (run.phase == Phase::Running) watched_.back.Runs(), watched_.late.Runs();
 	if (guards) LookAtTheRun(run);
-	return guards || reads_on || run.phase == Phase::Starting;
+	return true; // (also without the guard: it may be late, and is to come back then)
 }
 // Too little is left for it: it gives its memory back. The game's own upscaler takes over, or plain scaling where that has no memory.
 void Upscaler::LookAtTheRun(const Upscale::Machine& run) {
 	const auto now = Memory::ReadSystemMemory(true);
-	if (Memory::Pressure::BelowMargin(now.available)) session_.NoteShort();
+	session_.NoteMemory(now);
 	if (run.phase == Upscale::Phase::Starting) return; // (it is not interrupted)
-	if (run.phase == Upscale::Phase::Running) watched_.back.Runs();
 	const bool frames = guides_.Stage().Holds();
 	if (!watched_.pressure.TooMuch(now, frames) || !session_.GiveWay(run.generation)) return;
 	LogJson("{\"event\":\"upscaler_gives_way\",\"available_mib\":%ld,\"swappable_mib\":%ld,\"stall\":%.1f,\"gpu_mib\":%ld,\"framegen_holds\":%d}", now.available,
 	        now.swappable, now.stall, now.gpu, frames ? 1 : 0);
 }
 // It was refused its memory, or has lost it. There is to be room for what it took when it last ran, with what a start gives back; then the next frame starts it,
-// and that start looks once more (MakeRoom).
+// and that start looks once more (MakeRoom). One that was only late waits for its time to pass, by a count of its own, whatever memory there is or is waited for:
+// that was not its fault, and whether there is room its start sees.
 bool Upscaler::LookForItsReturn(const Upscale::Machine& run) {
 	constexpr double kToldSec = 60.0;
 	constexpr int    kSoon    = 40; // checks: 10 s. What frame generation could take now it would soon have to give back
 	using Wait                = Memory::ReturnRule::Wait;
 	const auto [render_h, output_h] = LinesFor(watched_.frame); // (by the choices of now: the player may have taken a smaller picture)
-	const long need = std::max(0L, NeedMiB(run.kind, render_h, output_h)), back = game_memory_.MiB() + guides_.Stage().HeldMiB();
+	const long need = run.no_room ? std::max(0L, NeedMiB(run.kind, render_h, output_h)) : 0, back = game_memory_.MiB() + guides_.Stage().HeldMiB();
+	auto&      rule = run.no_room ? watched_.back : watched_.late;
 	if (!std::exchange(watched_.lost, true)) {
-		watched_.back.Lost(need);
+		rule.Lost(need);
 		watched_.told = 0;
 	}
 	const auto now  = Memory::ReadSystemMemory(true);
-	const auto wait = watched_.back.StillWaits(now, need, back);
+	const auto wait = rule.StillWaits(run.no_room ? now : Memory::SystemMemory {}, need, back); // (nothing known: nothing in the way)
 	const auto log  = [&](const char* event) {
 		LogJson("{\"event\":\"%s\",\"upscaler\":\"%s\",\"why\":\"%s\",\"calm_s\":%.0f,\"need_mib\":%ld,\"given_back_mib\":%ld,\"available_mib\":%ld,"
 		        "\"stall\":%.1f,\"gpu_mib\":%ld,\"gpu_limit_mib\":%ld}",
-		        event, UpscalerName(run.kind), Memory::Name(wait), watched_.back.CalmSec(), need, back, now.available, now.stall, now.gpu, now.gpu_limit);
+		        event, UpscalerName(run.kind), Memory::Name(wait), rule.CalmSec(), need, back, now.available, now.stall, now.gpu, now.gpu_limit);
 	};
 	if (wait != Wait::None) {
-		soon_.store(wait == Wait::Settling && watched_.back.ChecksLeft() <= kSoon ? run.generation : 0, std::memory_order_release);
+		soon_.store(wait == Wait::Settling && rule.ChecksLeft() <= kSoon ? run.generation : 0, std::memory_order_release);
 		if (watched_.told == 0 || MonoSec() - watched_.told >= kToldSec) {
 			watched_.told = MonoSec();
 			log("upscaler_waits");

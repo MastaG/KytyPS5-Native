@@ -42,12 +42,12 @@ RR::Choice Fixed(int height) { return {RR::Kind::Fixed, height}; }
 } // namespace
 
 PICTURE_TEST(OptionRoomWords) {
-	CHECK(ReasonText("memory_waits:+430") == "430 MB short right now: it waits, and starts by itself once there is room");
-	CHECK(ReasonText("memory_size:+177") == "The upscaler is 177 MB short at this size right now: it waits, and starts by itself once there is room");
+	CHECK(ReasonText("memory_waits:+430") == "430 MB short: starts when there is room");
+	CHECK(ReasonText("memory_size:+177") == "177 MB short at this size: starts when there is room");
 	CHECK(ReasonText("memory_fits:output=1440") == "Fits with Upscale to 1440p");
 	CHECK(ReasonText("memory_fits:output=1440,render=1080") == "Fits with Upscale to 1440p and Render resolution 1080p");
-	CHECK(ReasonText("memory_instead:upscaler=fsr3") == "Until then FSR 3.1.6 (Kyty) does not run either");
-	CHECK(ReasonText("needs:output=game") == "Works only with Upscale to: 4K" && ReasonText("needs:nothing=game") == "needs:nothing=game");
+	CHECK(ReasonText("memory_instead:upscaler=fsr3") == "Until then FSR 3.1.6 (Kyty) is off too");
+	CHECK(ReasonText("needs:output=game") == "Needs Upscale to: 4K" && ReasonText("needs:nothing=game") == "needs:nothing=game");
 }
 
 // The size of the next start is known where its row fixes it. (FSR 3.1 from 1440 lines: 444 to 4K, 334 to 1440; HLX FSR 4 600 and 477, from 1080 to 4K 571, to 1440 449;

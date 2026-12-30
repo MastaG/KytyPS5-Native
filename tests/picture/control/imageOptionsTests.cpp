@@ -155,7 +155,7 @@ PICTURE_TEST(OptionsSayWhatNoOtherChoiceBringsBack) {
 	CHECK(Why(c, game, RowKey::Output, "1440") == "not_with:upscaler=game" && unusable(c, game, RowKey::Output, "1440").empty());
 	CHECK(Why(c, kyty, RowKey::Output, "1080") == "below_render" && unusable(c, kyty, RowKey::Output, "1080").empty());
 	CHECK(unusable(c, game, RowKey::Output, "1800") == "no_hook" && unusable(c, kyty, RowKey::Output, "1440").empty());
-	// Image source: the upscaler, or MAKO FG's own program.
+	// Upscaling mode: the upscaler, or MAKO FG's own program.
 	CHECK(Why(c, game, RowKey::Source, "pssr") == "not_with:upscaler=game" && unusable(c, game, RowKey::Source, "pssr").empty());
 	CHECK(unusable(WithProfile(), game, RowKey::Source, "pssr") == "no_hook");
 	const ImageSettings program {.upscaler = UpscalerKind::HlxDlss, .source = Source::Pssr, .framegen = FrameGenMode::Mako, .mako_kyty = false};
@@ -175,6 +175,25 @@ PICTURE_TEST(OptionsSayWhatNoOtherChoiceBringsBack) {
 	only.pssr_path                                                    = true;
 	only.library_missing[static_cast<size_t>(UpscalerKind::HlxDlss)] = true;
 	CHECK(unusable(only, kyty, RowKey::Upscaler, "hlx_dlss_e") == "missing:hlx_dlss" && unusable(only, kyty, RowKey::Upscaler, "game").empty());
+	// HLX DLSS is built on this PC, by a start of the game: with one that can, it is there to be chosen for it. So is what it needs on Vulkan.
+	auto builds           = c;
+	builds.library_missing = only.library_missing;
+	builds.hlx_backend_row = true;
+	builds.vulkan_built    = false;
+	for (const char* why: {"", "missing:dlss_setup", "missing:dlss_space"}) {
+		builds.not_built_why = why;
+		const std::string code = *why != '\0' ? why : "missing:hlx_dlss";
+		CHECK(unusable(builds, game, RowKey::Upscaler, "hlx_dlss_e") == code && unusable(builds, game, RowKey::HlxBackend, "vulkan") == code && ReasonText(code) != code);
+	}
+	builds.built_at_start = true;
+	for (const auto& s: {game, kyty}) {
+		const auto dlss = Option(builds, s, RowKey::Upscaler, "hlx_dlss_e"), vulkan = Option(builds, s, RowKey::HlxBackend, "vulkan");
+		CHECK(dlss.ok && dlss.when == When::NextStart && dlss.note == "setup_at_start" && vulkan.ok && vulkan.note == "setup_at_start");
+		CHECK(Option(builds, s, RowKey::Upscaler, "hlx_fsr4").when == When::Apply && Option(builds, s, RowKey::HlxBackend, "d3d12").note.empty());
+	}
+	builds.library_missing[static_cast<size_t>(UpscalerKind::HlxFull)] = true; // (that one no start brings)
+	CHECK(unusable(builds, game, RowKey::Upscaler, "hlx_fsr4_full") == "missing:hlx_full");
+	CHECK(Option(c, game, RowKey::Upscaler, "hlx_dlss_e").when == When::Apply && Option(c, game, RowKey::Upscaler, "hlx_dlss_e").note.empty());
 	CHECK(Why(only, kyty, RowKey::Source, "standard") == "no_hook" && unusable(only, kyty, RowKey::Source, "standard").empty());
 }
 

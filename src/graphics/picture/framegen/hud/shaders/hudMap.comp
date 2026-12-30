@@ -72,4 +72,8 @@ void main() {
 		packed |= n | (s_sum_x[me] << 7u) | (s_sum_y[me] << 16u) | (s_quarters[me] << 25u) | kHud | (veil ? kVeiled : 0u);
 	}
 	word[PackedAt(i)] = packed;
+	// What the later passes run for. (Looked at before: a thousand cells would write the same.)
+	const uint groups = (uint(pc.grid.x) + 7u) / 8u;
+	if (packed != 0 && of_cells.x == 0) atomicMax(of_cells.x, groups);
+	if (hud && of_hud.x == 0) atomicMax(of_hud.x, groups);
 }

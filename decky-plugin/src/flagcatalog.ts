@@ -225,6 +225,10 @@ export const FLAG_TABS: FlagTab[] = [
             ["always", "Every game"],
           ]),
           f("KYTY_NATIVE_GPU_EXPORT_EXPLICIT_SYNC", "Explicit sync on display buffers", "Off", "Buffers the presenter imports skip the kernel's implicit fences. Ignored with flip ahead; risk of a torn or stale image. Not measured"),
+          {
+            ...f("KYTY_PRESENT_QUEUE_HIGH", "High GPU priority for Kyty's pictures", "Off", "The queue that brings pictures to the display goes ahead of the game's work. It helps when the game fills the whole GPU and pictures come late, and can cost pictures otherwise: with frame generation, generated ones were ready 3 ms later in one game. While it is on for a game a small starter is installed (kyty-gpu-right), with which your own programs can ask for a GPU queue of high priority"),
+            needs: "present_queue_high",
+          },
           f("KYTY_VO_KEEP_DCC", "Keep compression on re-registered buffers", "Off", "A video-out buffer registered again keeps its DCC state"),
           {
             ...f("KYTY_PRESENT_TILED_IMPORT", "Tiled import of display buffers", "On", "Native mode (on by default since 2026-12-17): the game's display buffer is carved into one VRAM buffer and shown as a tiled Vulkan image, one copy into the frame instead of a detile pass. Present passes 0.84 -> 0.36 ms a flip at 1080p and at 4K (2+2 and 1+1 runs); same picture. Smoke clean on 8 titles (2026-12-17). Under gamescope 3.17.0 frames came less even; not seen with 3.17.1. Buffers that are compressed (DCC) are left to the DCC import row", [
@@ -261,6 +265,46 @@ export const FLAG_TABS: FlagTab[] = [
           f("KYTY_MENU_PAUSE", "Pause in menu", "On", "While the Home menu is open the game is told the system's menu covers it, as on a console. A game that checks this pauses itself and goes on when the menu closes; one that does not check keeps running. Online games usually keep running by design. The Home menu has the same choice (Settings, Console), where it takes effect at once; both change the same setting for every game, and a value on a game's own page wins for that game", [
             ["0", "Off"],
           ]),
+          {
+            ...f("KYTY_OVERLAY_NEW", "New performance overlay", "On", "With five levels: FPS, Line, Bar, Panel, Full. It names hitches and uneven frame generation, shows the machine and KytyLink, and warns by colour only at a limit of the machine. Off: the former one. Which level is shown, if any, is the row below", [
+              ["0", "Off"],
+            ]),
+            needs: "overlay_new",
+          },
+          {
+            ...f("KYTY_OVERLAY_LEVEL", "Performance overlay", "Off", "For the new performance overlay. What the Home menu, F2 and Shift+F2 choose is kept here, for every game and the next start", [
+              ["off", "Off"],
+              ["fps", "FPS"],
+              ["line", "Line"],
+              ["bar", "Bar"],
+              ["panel", "Panel"],
+              ["full", "Full"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
+          {
+            ...f("KYTY_OVERLAY_POSITION", "Performance overlay position", "Top-left", "For the new performance overlay: where on the screen it is. The Home menu has the same choice while the overlay is shown", [
+              ["top_center", "Top-center"],
+              ["top_right", "Top-right"],
+              ["bottom_right", "Bottom-right"],
+              ["bottom_center", "Bottom-center"],
+              ["bottom_left", "Bottom-left"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
+          {
+            ...f("KYTY_OVERLAY_SCALE", "Performance overlay scale", "100 %", "For the new performance overlay: its size. When large, it leaves out what has no room. The Home menu has the same choice while the overlay is shown", [
+              ["75", "75 %"],
+              ["125", "125 %"],
+              ["150", "150 %"],
+              ["175", "175 %"],
+              ["200", "200 %"],
+            ]),
+            needs: "overlay_new",
+            with: "KYTY_OVERLAY_NEW",
+          },
           {
             ...f("KYTY_FALLBACK_TICK", "Notices while no menu is open", "On", "On by default: when an image option stops running as set (for example the upscaler stops by itself), the notice comes up within a quarter of a second, also while no menu or overlay is drawn. Own thread: the same, checked from a thread of its own so that nothing of it runs while a frame is shown (being measured). Off: it waits until a menu or overlay is next shown", [
               ["2", "Own thread"],
@@ -390,7 +434,7 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "Controllers",
         flags: [
-          f("KYTY_PAD_PLAYERS", "More than one controller", "Join", "Join: a second controller plays only after its PS button and Player 2, as on a PS5, so a game that counts players starts solo. All: every connected controller is a player", [
+          f("KYTY_PAD_PLAYERS", "More than one controller", "Join", "Join: a second controller plays only after Share + Options (or its PS button) and Player 2, as on a PS5, so a game that counts players starts solo. All: every connected controller is a player", [
             ["join", "Join"],
             ["all", "All"],
           ]),
@@ -645,6 +689,14 @@ export const FLAG_TABS: FlagTab[] = [
       {
         title: "HLX helper",
         flags: [
+          {
+            ...f("KYTY_HELIXSR_FG_SIZE", "HelixSR FG picture size", "Half", "The size HelixSR makes its frames at. Full: nearly as sharp as FSR 3's frames, for more GPU work", [
+              ["full", "Full"],
+            ]),
+          },
+          f("KYTY_HLX_FG_ONE_COPY", "HelixSR FG saves memory", "On", "HelixSR keeps each picture once, not twice: about 100 MB less at 4K. Its frames are slightly less exact. Off: as before", [
+            ["0", "Off"],
+          ]),
           {
             ...f("KYTY_HLX_BACKEND", "HLX DLSS backend", "D3D12", "Vulkan: HLX DLSS through HelixSR's own Vulkan kernels instead of D3D12 on vkd3d-proton; HLX FSR 4 stays on D3D12. The next start builds those kernels once (about 25 minutes on a BC-250)", [
               ["vulkan", "Vulkan"],

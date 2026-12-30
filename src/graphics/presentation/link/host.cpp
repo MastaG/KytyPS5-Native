@@ -11,6 +11,7 @@
 #include "graphics/presentation/link/sound.h"
 #include "graphics/presentation/vrr.h"
 #include "libs/audioHeadphones.h"
+#include "libs/controller.h"
 #include "libs/hdrCalibrationStore.h"
 #include "loader/systemContent.h"
 #include "protocol/text.h"
@@ -64,6 +65,19 @@ std::string AddressName(const KytyLink::Address& address) {
 	return KytyLink::AddressText(address).data();
 }
 
+// For the service.
+KytyLink::Ending EndingOf(Ends how) {
+	using KytyLink::RunEnd;
+	switch (how) {
+		case Ends::NotKnown: break;
+		case Ends::GoesOn: return {.goes_on = true};
+		case Ends::Quit: return {.why = RunEnd::Quit};
+		case Ends::Outside: return {.why = RunEnd::Stopped};
+		case Ends::Failed: return {.why = RunEnd::Crashed};
+	}
+	return {.why = RunEnd::Unknown};
+}
+
 } // namespace
 
 Host::Host(Graphics::GraphicContext& graphics, Settings settings)
@@ -98,7 +112,7 @@ Host::~Host() {
 	}
 }
 
-void Host::End(bool goes_on) {
+void Host::End(Ends how) {
 	VideoOut::Vrr::g_app_hz = 0;
 	{
 		std::lock_guard lock(m_mutex);
@@ -110,7 +124,7 @@ void Host::End(bool goes_on) {
 	m_pictures.Wake();
 	if (std::lock_guard doors(m_door_mutex); std::exchange(m_begun, false)) { // first of all, for the worker may have to wait for the GPU
 		KytyLink::Close word {.reason = KytyLink::CloseReason::TitleEnded};
-		if (goes_on) { // (the protocol has no word for it. After this one an app tries again, as after a lost connection, but at once)
+		if (how == Ends::GoesOn) { // (the protocol has no word for it. After this one an app tries again, as after a lost connection, but at once)
 			word.reason = KytyLink::CloseReason::Broken;
 			std::string_view("The title goes on").copy(word.text.data(), word.text.size() - 1);
 		}
@@ -124,7 +138,7 @@ void Host::End(bool goes_on) {
 		std::lock_guard doors(m_door_mutex);
 		DropPairing();
 	}
-	m_at.End({.why = goes_on ? KytyLink::RunEnd::Unknown : KytyLink::RunEnd::Quit, .goes_on = goes_on});
+	m_at.End(EndingOf(how));
 	m_pictures.End();
 }
 
@@ -140,6 +154,7 @@ bool Host::Listen(Lack& lack) {
 	}
 	KytyLink::HostSettings settings;
 	(void)gethostname(settings.name.data(), settings.name.size() - 1);
+	settings.players      = {.last = m_settings.pads ? uint8_t {2} : uint8_t {1}, .watch = m_settings.pads};
 	settings.service      = &m_at.Library();
 	settings.tell         = Told;
 	settings.tell_context = this;
@@ -241,8 +256,9 @@ KytyLink::TitleNow Host::GoesOn() {
 		return on != nullptr && std::string_view(on) == "headset";
 	}();
 	const bool      headset = Config::VrEnabled() && (asked || !Vr::HeadsetName().empty());
+	const auto      second  = !m_settings.pads ? KytyLink::PlaceTwo::NotOffered : Config::VrEnabled() ? KytyLink::PlaceTwo::InVr : Controller::IsPlayerConnected(1) ? KytyLink::PlaceTwo::Taken : KytyLink::PlaceTwo::Free;
 	std::lock_guard lock(m_mutex);
-	return {.step = Vr::g_title_draws ? KytyLink::RunStep::Running : KytyLink::RunStep::Loading, .takes_app = m_listening && !m_over, .headset = headset};
+	return {.step = Vr::g_title_draws ? KytyLink::RunStep::Running : KytyLink::RunStep::Loading, .takes_app = m_listening && !m_over, .headset = headset, .second = second, .watch = m_settings.pads};
 }
 
 void Host::HomeNews() {
@@ -386,6 +402,7 @@ std::optional<Figures> Host::Seen() {
 	f.spare_in_all   = status.in_all.spare;
 	f.width          = status.agreed.width;
 	f.height         = status.agreed.height;
+	f.slow_for_full  = status.half_colour == KytyLink::HalfColour::Network;
 	if (const auto& says = status.app_says) {
 		f.app_says       = true;
 		f.display        = times(says->display);
@@ -419,6 +436,9 @@ void Host::AppNews() {
 	const auto status = m_session.Status();
 	{
 		std::lock_guard lock(m_mutex);
+		if (!HasNoPlace(status)) {
+			Choose(status);
+		}
 		m_connection = status.connection;
 		m_app        = Vr::LinkAppName(status.app.name.data());
 		m_by_secret  = m_connection == 0 || status.device ? "" : m_app.empty() ? "No name" : m_app;
@@ -429,8 +449,11 @@ void Host::AppNews() {
 			BeginWork();
 		}
 	}
+	if (HasNoPlace(status)) { // (it ends, whatever it was before)
+		SendAway("VR game");
+	}
 	TellTitle();
-	const uint32_t hz = status.connection != 0 && !status.app.head && m_settings.rate ? (status.app.rate + 500) / 1000 : 0; // (59.94 is 60)
+	const uint32_t hz = status.connection != 0 && !status.app.head && m_settings.rate && !Watches() ? (status.app.rate + 500) / 1000 : 0; // (59.94 is 60)
 	if (hz != VideoOut::Vrr::g_app_hz.exchange(hz) && hz != 0) {
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the app wants {} pictures a second at most\n", hz));
 	}
@@ -439,13 +462,40 @@ void Host::AppNews() {
 	Vr::g_link_revision++;
 }
 
+// In VR there is one player, and nothing for others to watch. The app is not offered either, but its player may have chosen before the title was in VR.
+bool Host::HasNoPlace(const KytyLink::HostStatus& status) {
+	return status.connection != 0 && status.app.player != 1 && Config::VrEnabled();
+}
+
+// An app that comes back after a lost connection has not chosen again, and its pads have what they had (libs/controller.cpp). One that had left has.
+void Host::Choose(const KytyLink::HostStatus& status) {
+	using Reason = KytyLink::CloseReason;
+	if (status.connection == 0) {
+		const auto& last = status.last; // (after Broken it tries again by itself, as after no word at all)
+		m_left           = last.reason != Reason::Broken && (last.reason != Reason::Other || last.text[0] != '\0');
+		return;
+	}
+	const auto& app     = status.app;
+	const bool  another = status.connection != m_connection && (std::exchange(m_left, false) || app.instance == KytyLink::AppInstance {} || app.instance != m_instance);
+	const bool  again   = std::exchange(m_choice, app.choice) != app.choice; // the same one, perhaps, though a pad has joined or was made to leave since
+	m_instance          = app.instance;
+	m_chosen.Is(app.player != 0 ? app.player : Controller::FarPad::WATCHES, another || again, status.connection);
+}
+
+void Host::SendAway(const char* why) {
+	KytyLink::Close word {.reason = KytyLink::CloseReason::Busy};
+	std::string_view(why).copy(word.text.data(), word.text.size() - 1);
+	Log::WriteToConsoleAndLog(fmt::format("KytyLink: the app is sent away: {}\n", why));
+	m_session.SendAway(word);
+}
+
 // The title is to keep to the app's screen while that shows it in HDR, in place of what was adjusted for the TV. Before the title's first picture nobody knows what it will
 // be: then the app's screen counts as well, for that is when most titles ask, and only once.
 void Host::TellTitle() {
 	std::lock_guard lock(m_title_mutex);
 	const auto      status = m_session.Status();
 	const auto&     light  = status.app.light;
-	const bool      counts = status.connection != 0 && status.app.hdr && m_settings.hdr && light && !m_pictures.TitleIsSdr();
+	const bool      counts = status.connection != 0 && !Watches() && status.app.hdr && m_settings.hdr && light && !m_pictures.TitleIsSdr();
 	HdrCal::Store::SetApp(counts ? std::optional(HdrCal::Luminance {.peak = light->Peak(), .frame = light->Frame(), .min = light->Least(), .set = true}) : std::nullopt);
 }
 
@@ -505,13 +555,19 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 		return m_over || m_connection != number;
 	};
 	const std::string name = Vr::LinkAppName(app.name.data());
-	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' connected: {}x{}{}, {} pictures a second{}{}\n", name, status.agreed.width, status.agreed.height,
-	                                      status.agreed.eyes ? " for both eyes" : "", status.agreed.rate / 1000, status.agreed.sound ? ", sound" : "", app.head ? ", a headset" : ""));
+	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' connected: {}x{}{}, {} pictures a second{}{}{}\n", name, status.agreed.width, status.agreed.height,
+	                                      status.agreed.eyes ? " for both eyes" : "", status.agreed.rate / 1000, status.agreed.sound ? ", sound" : "", app.head ? ", a headset" : "", app.player == 0 ? ", to watch" : ""));
 	Vr::g_link_revision++;
+	if (HasNoPlace(status)) { // it has been sent away (AppNews): no pictures and pads for it, only its end
+		std::unique_lock lock(m_mutex);
+		m_wake.wait(lock, [&] { return m_over || m_connection != status.connection; });
+		return;
+	}
 	m_pictures.Open(status.connection, app, status.agreed);
 	{
 		std::shared_ptr<Vr::HeadsetOverlay> overlay = m_settings.menu && (!app.head || Vr::HeadsetHasMenu()) ? std::make_shared<Vr::HeadsetOverlay>(m_graphics, std::make_unique<OverlayEnd>(m_session, app.head)) : nullptr;
-		std::unique_ptr<Pads>               pads = std::make_unique<Pads>(m_session.Pads(), app.head ? &m_headsets : nullptr, name, m_settings.pads);
+		std::unique_ptr<Pads>               pads = std::make_unique<Pads>(m_session.Pads(), app.head ? &m_headsets : nullptr, name, m_settings.pads, status.connection, m_chosen, [this] { SendAway(TAKEN); },
+		                                                                             [this](int player) { m_session.AppIs(static_cast<uint8_t>(player)); });
 		std::lock_guard                     lock(m_parts_mutex);
 		m_overlay = std::move(overlay);
 		m_pads    = std::move(pads);
@@ -519,7 +575,7 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	std::optional<Sound> sound;
 	const auto           heard = [this, head = app.head] { return !head || Vr::HeadsetWorn(m_headsets); };
 	if (status.agreed.sound) {
-		sound.emplace(heard, [this](std::span<const uint8_t> samples) { m_session.SendSound(samples); });
+		sound.emplace(heard, [this] { return Watches(); }, [this](std::span<const uint8_t> samples) { m_session.SendSound(samples); });
 	}
 	std::string why;
 	auto        served = PictureSource::Served::Nothing;
@@ -538,7 +594,7 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 			m_pictures.Say();
 		}
 		if (sound && app.head) { // (a title that asks is told headphones)
-			if (const bool on = heard(); on != Audio::Headphones::g_headset) {
+			if (const bool on = heard() && !Watches(); on != Audio::Headphones::g_headset) {
 				Audio::Headphones::SetHeadset(on);
 			}
 		}
@@ -576,6 +632,7 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 		overlay->Stop();
 	}
 	pads.reset();
+	Controller::AppPlayer(0, 0);
 	m_pictures.Close();
 	TellTitle();
 	Vr::g_link_revision++;

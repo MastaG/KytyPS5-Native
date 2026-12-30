@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <string>
 
+#include "common/standstill.h"
+
 namespace Picture::Memory {
 namespace {
 // The whole of a small /proc or /sys file; empty when it cannot be read.
@@ -64,6 +66,7 @@ SystemMemory ParseSystemMemory(std::string_view meminfo, std::string_view self_s
 	m.swap_free         = MiBOfKiB(meminfo, "SwapFree:", -1);
 	m.swappable         = std::max(0L, std::min(m.swap_free, anon - own_anon));
 	Find(pressure, "full avg10=", &m.stall);
+	if (const auto us = Common::FullStallUs(pressure)) m.stalled_ms = static_cast<double>(*us) / 1e3;
 	return m;
 }
 

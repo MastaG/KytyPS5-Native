@@ -29,8 +29,14 @@ constexpr double kHalfInSec = 0.25;
 const char* RunsName(uint32_t runs) {
 	return runs == Wire::kRunsVulkan ? "vulkan" : runs == Wire::kRunsD3d12 ? "d3d12" : "unknown";
 }
+// What a server that was late with a frame gets to show that it goes on, its network being built: a frame's time and the rest of the late one's. Not the time of a
+// start: nobody takes its memory from it meanwhile (Event::GiveWay), and the watch itself needs three seconds of too little to do so.
+constexpr int kCatchUpMs = 2000;
 double Ms(double from, double to) {
 	return (to - from) * 1e3;
+}
+bool WaitedForMemory(const Common::Standstill& stood_still, double waited_ms) { // mostly
+	return Common::Standstill {.full_stall_ms = stood_still.full_stall_ms}.Explains(waited_ms);
 }
 long CameBack(const Memory::SystemMemory& before, const Memory::SystemMemory& after) { // MiB, with what had been swapped out
 	return after.available - before.available + std::max(0L, after.swap_free - before.swap_free);
@@ -78,6 +84,8 @@ bool Session::RoomAgain(uint32_t run) {
 
 void Session::NewAttempt() {
 	(void)Tell(Event::NewAttempt);
+	std::lock_guard lock(mutex_);
+	late_times_ = 0;
 }
 
 void Session::RefuseForMemory() {
@@ -88,10 +96,55 @@ void Session::FrameOk() {
 	served_.fetch_add(1);
 }
 
-void Session::FrameFailed(bool no_room) {
-	const bool ends_it = Tell(Event::FrameFailed) == Act::CloseAdmission; // (not one more of a run that is over)
-	if (no_room || (ends_it && ShortLately())) RefuseForMemory();
+void Session::NoteMemory(const Memory::SystemMemory& now) {
+	std::lock_guard lock(mutex_);
+	lack_.Look(now, MonoSec());
+}
+bool Session::ShortLately() const {
+	std::lock_guard lock(mutex_);
+	return lack_.Lately(MonoSec());
+}
+
+void Session::FrameFailed(const FrameAnswer& answer) {
+	const bool for_memory = answer.NoRoom() || (parts_.patient && WaitedForMemory(answer.stood_still, answer.waited_ms)) || ShortLately();
+	const bool late       = parts_.patient && answer.end == FrameEnd::Timeout;
+	const bool too_often  = late && !for_memory && LateTooOften(answer);
+	const bool of_a_late  = behind_ && answer.end == FrameEnd::Refused; // (the word on it, from a server whose own limit is over too)
 	served_.store(0);
+	if (late) behind_ = true;
+	if (late && !for_memory && !too_often) {
+		AskBuild(trial_); // (nothing during a stop, or while one is asked for already)
+		return;
+	}
+	const bool ends_it = Tell(Event::FrameFailed) == Act::CloseAdmission; // (not one more of a run that is over)
+	if (answer.NoRoom() || (ends_it && for_memory)) {
+		RefuseForMemory();
+	} else if (ends_it && (too_often || of_a_late)) {
+		(void)Tell(Event::Late);
+	}
+}
+
+// Counts it, unless the machine stood still.
+bool Session::LateTooOften(const FrameAnswer& answer) {
+	if (answer.stood_still.Explains(answer.waited_ms)) return false;
+	const double    now = MonoSec();
+	std::lock_guard lock(mutex_);
+	late_times_ = now - late_at_ <= kLateSpanSec ? late_times_ + 1 : 1;
+	late_at_    = now;
+	if (late_times_ < kMostLate) return false;
+	late_times_ = 0; // (the next run has its own three)
+	return true;
+}
+
+// Of a start or a build whose server lives and has not answered in all the time that it had. That is no proof that it never will: it comes back by itself, after a
+// longer and longer time (Memory::ReturnRule), and the player's choice stays.
+void Session::NoteLate(bool for_memory) {
+	if (!parts_.patient) return;
+	if (for_memory || ShortLately()) {
+		RefuseForMemory();
+	} else {
+		(void)Tell(Event::Late);
+	}
 }
 
 HelperLink* Session::Link() {
@@ -99,6 +152,13 @@ HelperLink* Session::Link() {
 }
 
 // ---- Start ----
+
+// Whether a server that has not answered its trial is waited for once more as long: when the machine stood still for most of the time that it had.
+bool Session::OnceMore(const FrameAnswer& trial) const {
+	if (!parts_.patient) return false;
+	LogJson("{\"event\":\"hlx_late\",\"ms\":%.0f,\"stall_ms\":%.0f,\"late_ms\":%.0f}", trial.waited_ms, trial.stood_still.full_stall_ms, trial.stood_still.late_ms);
+	return trial.stood_still.Explains(trial.waited_ms) && !Now().stop_asked;
+}
 
 bool Session::Start(const std::function<Kind()>& chosen, std::function<bool()> work) {
 	const Kind kind = chosen();
@@ -141,6 +201,7 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	a.reached      = socket || a.end.known;
 	if (!socket) return std::nullopt;
 	link_                 = std::make_unique<HelperLink>(std::move(socket), a.kind);
+	behind_               = false;
 	const uint32_t   flags = plan.create_flags();
 	const Pipelining asks  = plan.pipelining && Of(a.kind).server != Server::Here ? pipelining_ : Pipelining {}; // (Kyty's own server knows none of it)
 
@@ -149,6 +210,7 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 	const double replied   = MonoSec();
 	if (answer.end == LayoutEnd::Send || answer.end == LayoutEnd::Receive || answer.end == LayoutEnd::Closed) a.ends_ms = kEndingMs;
 	if (answer.NoRoom()) RefuseForMemory();
+	if (answer.end == LayoutEnd::Timeout) NoteLate();
 	if (answer.end == LayoutEnd::Send) {
 		a.Failed(Name(answer.end), answer.err);
 		return std::nullopt;
@@ -177,18 +239,28 @@ std::optional<SharedImages::Textures> Session::TryConnect(const StartPlan& plan,
 
 // The server builds its network for the first frame it gets, and where that is for one size for the first in another. That was one of the game's, which stood still
 // meanwhile: 0.2 to 0.4 s, up to 3.9 s in a busy system.
+//
+// 15 s are over soon where the machine stands still (PPSA03671, 2026-12-25: 15.2 s, with 244 MiB available): OnceMore. It is the same trial, for a second one would
+// only stand behind it.
 bool Session::TryOut(const FrameNumbers& numbers, int limit_ms, const char* what, int* ends_ms) {
-	const Kind        kind = Now().kind;
-	const FrameAnswer t    = link_->Trial(numbers, limit_ms);
+	const Kind  kind = Now().kind;
+	FrameAnswer t    = link_->Trial(numbers, limit_ms);
+	trial_           = numbers;
+	if (t.end == FrameEnd::Timeout) {
+		const bool goes = behind_ && WaitedForMemory(t.stood_still, t.waited_ms); // (one that ran, for lack of memory: FrameFailed)
+		if (OnceMore(t) && !goes) t = link_->AwaitTrial(limit_ms);
+	}
 	if (t.end == FrameEnd::Ok) {
 		if (Of(kind).per_size) built_for_.store(NetworkSize {numbers.render, numbers.output}.Packed(), std::memory_order_release);
 		LogJson("{\"event\":\"hlx_trial\",\"backend\":%d,\"ms\":%.0f,\"gpu_ms\":%.1f,\"render\":[%u,%u],\"output\":[%u,%u]}", static_cast<int>(Of(kind).backend),
 		        t.waited_ms, static_cast<double>(t.gpu_ms), numbers.render.w, numbers.render.h, numbers.output.w, numbers.output.h);
 		return true;
 	}
-	LogJson("{\"event\":\"%s\",\"why\":\"trial_%s\",\"errno\":%d,\"status\":%d,\"ms\":%.0f,\"limit_ms\":%d}", what, Name(t.end), t.err, t.status, t.waited_ms,
-	        t.limit_ms);
+	LogJson("{\"event\":\"%s\",\"why\":\"trial_%s\",\"errno\":%d,\"status\":%d,\"ms\":%.0f,\"limit_ms\":%d,\"stall_ms\":%.0f,\"late_ms\":%.0f}", what, Name(t.end), t.err,
+	        t.status, t.waited_ms, t.limit_ms, t.stood_still.full_stall_ms, t.stood_still.late_ms);
 	if (t.NoRoom()) RefuseForMemory();
+	if (t.end == FrameEnd::Timeout) NoteLate(WaitedForMemory(t.stood_still, t.waited_ms));
+	if (t.end == FrameEnd::Refused && behind_) (void)Tell(Event::Late); // (as in FrameFailed)
 	// One that is late gets the time to finish what it builds: HLX FSR 4 leaves out for good the shader set at which it was once killed (hlxSkipNote.h).
 	*ends_ms = t.end == FrameEnd::Timeout ? static_cast<int>(kEndSec * 1e3) : kEndingMs;
 	return false;
@@ -211,6 +283,7 @@ OwnedFd Session::Reach(Attempt& a) {
 	}
 	int     err    = 0;
 	OwnedFd socket = ConnectToHelper(at, ours ? &child_ : nullptr, kConnectSec, &err, &a.end);
+	if (!socket && ours && !a.end.known && err != ENAMETOOLONG) NoteLate(); // (somebody else's socket may have nobody behind it)
 	if (a.end.known && EndedForMemory(a.end.status)) RefuseForMemory();
 	if (!socket) a.Failed(a.end.known ? "exited" : err == ENAMETOOLONG ? "socket_path_too_long" : "connect_timeout", err);
 	return socket;
@@ -313,9 +386,14 @@ void Session::BuildWhenServed(const std::function<ImageUse()>& use) {
 
 void Session::Build(const FrameNumbers& numbers) {
 	int        ends_ms = 0; // (a stop gives it as long as it can take)
-	const bool done    = TryOut(numbers, trial_ms_, "hlx_build_failed", &ends_ms);
-	if (done) parts_.network_new();
-	if (!done && ShortLately()) RefuseForMemory();
+	const bool built   = !Of(Now().kind).per_size || BuiltFor() == NetworkSize {numbers.render, numbers.output};
+	const bool done    = TryOut(numbers, behind_ && built ? std::min(trial_ms_, kCatchUpMs) : trial_ms_, "hlx_build_failed", &ends_ms);
+	if (done) {
+		parts_.network_new();
+		behind_ = false;
+	} else if (ShortLately()) {
+		RefuseForMemory();
+	}
 	at_work_.store(false, std::memory_order_release); // (before the word that lets the worker, and the frames, go on)
 	(void)Tell(done ? Event::BuildDone : Event::BuildFailed);
 }

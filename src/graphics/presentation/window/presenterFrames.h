@@ -20,12 +20,14 @@ struct Presenter::Frame {
 	VulkanImage   image;
 	vk::ImageView view         = nullptr;
 	uint64_t      present_tick = 0;
+	uint64_t      coming       = 0; // a generated picture that its generator has still to put in (FrameGen::Driver::Bring): its number there. It is neither drawn nor shown until then
 	uint64_t      made_tick    = 0; // the render context's scheduler's: what fills it
 	bool          made_on_graphics = false; // on the graphics queue
 	uint64_t      last_acquire = 0; // the pool's acquisition count when this frame was last handed out
 	bool          busy         = false;
 	uint32_t      source_flags = 0;
 	bool          blank        = false;
+	bool          generated    = false; // by frame generation, between two of the title's
 	uint64_t      fg_boundary  = 0; // frame generation: the boundary whose guides are this frame's (SetFrameGuides)
 	// Changes each time the frame leaves the pool: tells a prepared frame from a later one in the same object.
 	uint64_t      serial       = 0;

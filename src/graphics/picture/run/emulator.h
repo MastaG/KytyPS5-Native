@@ -10,6 +10,7 @@
 #include "graphics/picture/adapters/capturedFrame.h"
 #include "graphics/picture/adapters/pssr/packetCheck.h"
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/framegen/hud/rules.h"
 #include "graphics/picture/gpu/controlPage.h"
 #include "graphics/picture/ledger/missingGuides.h"
 #include "graphics/picture/memory/lentMemory.h"
@@ -42,7 +43,8 @@ struct Emulator {
 	int (*sharpen_step)()                              = nullptr; // the Sharpening row: -1 the game's, 0 off, 1 to 10
 	void (*set_sharpen_step)(int step, bool upscaler)  = nullptr; // `upscaler`: that sharpens, and the filter after the picture is off
 	uint32_t (*mako_variant)()                         = nullptr; // counts the changes of the row that says which MAKO FG runs
-	bool (*hud_moves)()                                = nullptr; // generated pictures have HUD elements go with the scene (framegen/hud/step.h); can change in play
+	uint32_t (*helix_size)()                           = nullptr; // ... of the one with the size of HelixSR's pictures
+	FrameGen::Hud::Wish (*hud_moves)()                 = nullptr; // generated pictures have HUD elements go with the scene (framegen/hud/step.h); can change in play
 
 	// ---- The translator and the memory ----
 	void (*wake_held)()                   = nullptr; // look at the gates again (Upscale::FrameWorker::Hooks, as the next)

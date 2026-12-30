@@ -4,6 +4,7 @@
 // it never sees a new upscaler with the old render size.
 #pragma once
 #include "graphics/picture/base/base.h"
+#include "graphics/picture/control/fallbacks.h"
 #include "graphics/picture/control/optionValues.h"
 #include "graphics/picture/titles/renderSize.h"
 #include "loader/renderResolution.h"
@@ -88,9 +89,9 @@ private:
 // What the menu file and the environment ask for. Not set: the choice stays as it is.
 struct StartChoices {
 	std::optional<UpscalerKind> upscaler {};
-	// It was asked for, and a switch does not allow it: the game's own is `upscaler` then. Null: none was refused.
+	// It was asked for, and a switch does not allow it: the game's own is `upscaler` then. Because::None: none was refused.
 	UpscalerKind                refused     = UpscalerKind::Game;
-	const char*                 refused_why = nullptr;
+	Cause                       refused_why {};
 	bool                        automatic          = false; // the game's own until its input is proven, then `automatic_upscaler`
 	UpscalerKind                automatic_upscaler = UpscalerKind::Hlx; // (only with `automatic`)
 	std::optional<int>          output_h {};

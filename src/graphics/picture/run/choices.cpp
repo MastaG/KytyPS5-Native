@@ -121,8 +121,7 @@ void Choices::PassSharpenOn() {
 	        UpscalerName(up), !kyty && step > 0 ? step * 10 : 0);
 }
 void Choices::SayOnlyDynamic(FrameGenMode asked) {
-	Control::ReportFallback("framegen_cadence", FrameGenName(asked), FrameGenName(ModeOf(Of(asked).maker, true)),
-	                        "this game supports only the dynamic mode");
+	Control::ReportFallback("framegen_cadence", {.asked = FrameGenName(asked), .runs = Control::RunsAs(ModeOf(Of(asked).maker, true)), .why = {Control::Because::DynamicOnly}});
 }
 
 Control::ChangeFacts Choices::Facts() const {

@@ -6,6 +6,7 @@
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/linkedDevices.h"
 #include "graphics/presentation/link/settings.h"
+#include "graphics/presentation/link/setupThere.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -21,6 +22,7 @@ bool On() {
 	return told;
 }
 FkatMark OfTitle(vk::Extent2D) { return {}; }
+Fills FillsOf(vk::Rect2D, uint32_t, const FkatMark&, Part) { return {}; }
 void Draw(vk::CommandBuffer, vk::ImageView, vk::Rect2D, uint32_t, const FkatMark&, Part) {}
 
 } // namespace Libs::Graphics::Fkat
@@ -34,11 +36,13 @@ void Start(Graphics::GraphicContext&) {
 	}
 }
 void Stop() {}
-bool StopWithin(int, bool) { return true; }
+bool StopWithin(int, Ends) { return true; }
 Vr::LinkStatus Status() { return Asked().on ? Vr::LinkStatus {Vr::LinkStatus::Kind::NotRunning, "Not in this build"} : Vr::LinkStatus {}; }
 void Screen(Graphics::CommandBuffer&, Graphics::CommandScheduler&, Graphics::Presenter::Frame&, const Graphics::Presenter::Layer&, Comes) {}
 void Shown(uint64_t) {}
 bool TakesScreen() { return false; }
+bool TakesByPass() { return false; }
+ScreenWays GetScreenWays() { return {}; }
 bool AsksForScreen() { return false; }
 std::vector<LinkedDevice> LinkedDevices() { return {}; }
 void Unpair(const std::string&) {}
@@ -47,5 +51,9 @@ void LetAsk(bool) {}
 void TurnAway() {}
 std::shared_ptr<Vr::HeadsetOverlay> Overlay() { return nullptr; }
 std::optional<Figures> GetFigures() { return std::nullopt; }
+struct SetupThere::Inside {};
+SetupThere::SetupThere(const char*) {}
+SetupThere::~SetupThere() = default;
+bool SetupThere::Asked() { return false; }
 
 } // namespace Libs::Link

@@ -17,6 +17,8 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/link/link.h"
+#include "graphics/presentation/link/titleExit.h"
+#include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window.h"
@@ -75,6 +77,21 @@ static void KytyClose() {
 	LOGF("done!\n");
 
 	Common::Subsystems::EmergencyShutdownActive();
+}
+
+// The title has called exit: on the thread that did, before KytyClose.
+static void TitleExits(int status, void* /*context*/) {
+	const auto [how, because] = Libs::Link::HowItEnded({status, Libs::Graphics::UserLeft(), Libs::Vr::SinceFirstPictureMs(), Libs::Controller::SincePressMs()});
+	Log::WriteToConsoleAndLog(fmt::format("The title has ended itself (status {}): {}, for {}\n", status, how == Libs::Link::Ends::Quit ? "its player's wish" : "not known as its player's wish", because));
+	const bool stopped = Libs::Link::StopWithin(Libs::Link::LEAVE_MS, how);
+	NativeUpscaler::GameEnds();
+	if (stopped) {
+		return;
+	}
+	// Its threads still run, and use what exit destroys next: who plays with which pad, the app's screen, the lenses. So nothing is destroyed.
+	KytyClose();
+	std::fflush(nullptr);
+	std::_Exit(status);
 }
 
 static void MountOrCreateDir(const std::filesystem::path& dir, const std::string& point) {
@@ -241,7 +258,9 @@ static void Execute(const std::filesystem::path& game_patch) {
 	Libs::Graphics::WindowRun();
 	// 0, or after Restart game in the in-game menu the launch wrapper's restart status (it starts the game again).
 	const int status = Libs::Graphics::GameExitStatus();
-	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, status != 0);
+	// (the window's loop ends by the menu, by a signal that SDL takes, or because the window was closed)
+	using Libs::Link::Ends;
+	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, status != 0 ? Ends::GoesOn : Libs::Graphics::UserLeft() ? Ends::Quit : Ends::Outside);
 	NativeUpscaler::GameEnds();
 	if (status != 0) {
 		Log::WriteToConsoleAndLog(
@@ -310,6 +329,8 @@ void Run(const RunOptions& options) {
 	ProfileCounts::Start(title_id);
 
 	int ok = atexit(KytyClose);
+	EXIT_NOT_IMPLEMENTED(ok != 0);
+	ok = on_exit(TitleExits, nullptr);
 	EXIT_NOT_IMPLEMENTED(ok != 0);
 
 	// Guest threads are still running, so skip KytyClose() and only flush emergency state.

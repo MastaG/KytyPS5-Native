@@ -22,6 +22,8 @@ float         shaken[2] = {};
 HandTouch     felt[2];
 int           sounds = 0;
 bool          may_leave = true;
+int           refused   = 0;
+Libs::Controller::FarPad::Choice chosen; // at the app
 } // namespace
 
 namespace Libs::Vr {
@@ -51,10 +53,26 @@ void VibrateSound(const HandTouch& left, const HandTouch& right) {
 bool HeadsetMayLeave() {
 	return may_leave;
 }
+Libs::Controller::FarPad::Choice HeadsetChosen() {
+	return chosen;
+}
+std::string presses; // that reached the title, as what
+void        TitleGotPresses(const char* as, uint32_t buttons) {
+	if (buttons != 0) {
+		presses = as;
+	}
+}
+void HeadsetNoPlace() {
+	refused++;
+}
 } // namespace Libs::Vr
 namespace Libs::Controller {
 bool HeadsetPadsHeld() {
 	return held;
+}
+bool sense = false; // the title has them as Sense controllers
+bool PadVrPortsOpen() {
+	return sense;
 }
 } // namespace Libs::Controller
 
@@ -233,6 +251,11 @@ void Plugged() {
 	const int  id  = FarPads::g_pads.begin()->first;
 	const auto far = FarPads::Find(id);
 	CHECK(far->Now().headset && !far->Now().steam_buttons && !far->Now().speaker);
+	CHECK(far->Chosen().player == 0 && far->Seat() == 0);
+	chosen = {.player = 2, .number = 1};
+	far->NoPlace();
+	CHECK(far->Chosen().player == 2 && far->Seat() != 0 && refused == 1);
+	chosen = {};
 	CHECK(far->MayLeave() && !(may_leave = false) && !far->MayLeave() && (may_leave = true)); // (as its source says)
 	auto* pad = SDL_OpenGamepad(static_cast<SDL_JoystickID>(id));
 	CHECK(pad != nullptr && std::string(SDL_GetGamepadName(pad)) == "VR controllers" && SDL_GetNumGamepadTouchpads(pad) == 0);
@@ -242,6 +265,21 @@ void Plugged() {
 		shared.input[0].buttons = left;
 		shared.input[1].buttons = right;
 	};
+	// What is pressed reaches the title as a pad: not while a menu has it, nor in a title that has them as Sense controllers.
+	put(0, VR_BUTTON_A);
+	(void)far->Look();
+	CHECK(presses == "a pad");
+	for (bool* const not_the_titles: {&held, &Libs::Controller::sense}) {
+		*not_the_titles = true;
+		presses.clear();
+		(void)far->Look();
+		CHECK(presses.empty());
+		*not_the_titles = false;
+	}
+	(void)far->Look();
+	CHECK(presses == "a pad");
+	put(0, 0);
+	(void)Events(30);
 	// Menu and View together, as the window's thread sees it: PS once, and never one of the two.
 	shared.input[0].connected = true;
 	shared.input[0].has       = VR_BUTTON_VIEW;

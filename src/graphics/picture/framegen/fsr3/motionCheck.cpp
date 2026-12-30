@@ -25,10 +25,10 @@ bool MotionCheck::Make(vk::Format format, const OwnedImage& motion, const OwnedI
 
 bool MotionCheck::MakeImages(vk::Format format, const OwnedImage& motion, const OwnedImage& depth) {
 	const vk::Extent2D size    = depth.Extent();
-	const auto         copied  = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst;
+	const auto         copied  = vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferDst | (queues == Queues::Any ? vk::ImageUsageFlagBits::eStorage : vk::ImageUsageFlags {});
 	const auto         written = vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled;
-	if (!MakeImage(g, small[0], format, size, copied) || !MakeImage(g, small[1], format, size, copied) ||
-	    !MakeImage(g, mask, vk::Format::eR8Unorm, size, written) || !MakeImage(g, offsets, vk::Format::eR16G16Sfloat, size, written)) {
+	if (!MakeImage(g, small[0], format, size, copied, queues) || !MakeImage(g, small[1], format, size, copied, queues) ||
+	    !MakeImage(g, mask, vk::Format::eR8Unorm, size, written, queues) || !MakeImage(g, offsets, vk::Format::eR16G16Sfloat, size, written, queues)) {
 		return false;
 	}
 	small_view[0] = MakeView(g, small[0]);
@@ -160,22 +160,22 @@ void MotionCheck::Free() {
 }
 
 // The frame at the guides' size, into this turn's image.
-void MotionCheck::CopyFrame(vk::CommandBuffer command, const Target& frame, vk::Extent2D size, const OwnedImage& flow_color) {
+void MotionCheck::CopyFrame(vk::CommandBuffer command, const Target& frame, vk::Extent2D size, const OwnedImage& flow_color, Scaler& scaler) {
 	const vk::Image    to   = small[pair.Current()].Get();
 	const vk::Extent2D flow = flow_color.Extent();
 	Barrier(command, to, L::eUndefined, L::eTransferDstOptimal, kShaderRead, kCopyWrite);
 	if (from_flow_copy && flow.width >= size.width && flow.height >= size.height) {
 		const Use copied_or_read {vk::PipelineStageFlagBits2::eTransfer | vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eTransferWrite};
 		Barrier(command, flow_color.Get(), L::eShaderReadOnlyOptimal, L::eTransferSrcOptimal, copied_or_read, kCopyRead);
-		Blit(command, flow_color.Get(), flow, to, size);
+		scaler.Scale(command, flow_color.Get(), flow, to, size, frame.format);
 		Barrier(command, flow_color.Get(), L::eTransferSrcOptimal, L::eShaderReadOnlyOptimal, kCopyRead, kShaderRead);
 	} else {
-		Blit(command, frame.image, frame.extent, to, size);
+		scaler.Scale(command, frame.image, frame.extent, to, size, frame.format);
 	}
 	Barrier(command, to, L::eTransferDstOptimal, L::eShaderReadOnlyOptimal, kCopyWrite, kShaderRead);
 }
 
-void MotionCheck::Record(vk::CommandBuffer command, const Target& frame, const Guides& guides, const OwnedImage& motion, const OwnedImage& flow_color) {
+void MotionCheck::Record(vk::CommandBuffer command, const Target& frame, const Guides& guides, const OwnedImage& motion, const OwnedImage& flow_color, Scaler& scaler) {
 	if (!made) return;
 	CheckNumbers numbers {};
 	numbers.mv_scale[0] = guides.mv_scale[0];
@@ -184,7 +184,7 @@ void MotionCheck::Record(vk::CommandBuffer command, const Target& frame, const G
 	numbers.size[1]     = static_cast<int32_t>(guides.depth.height);
 	numbers.prev_valid  = pair.Follows(guides.seq) ? 1 : 0;
 
-	CopyFrame(command, frame, {guides.depth.width, guides.depth.height}, flow_color);
+	CopyFrame(command, frame, {guides.depth.width, guides.depth.height}, flow_color, scaler);
 	Barrier(command, motion.Get(), L::eShaderReadOnlyOptimal, L::eGeneral, kShaderRead, kShaderReadWrite);
 	Barrier(command, mask.Get(), L::eUndefined, L::eGeneral, kShaderRead, kShaderWrite);
 	Barrier(command, offsets.Get(), L::eUndefined, L::eGeneral, kShaderRead, kShaderWrite);

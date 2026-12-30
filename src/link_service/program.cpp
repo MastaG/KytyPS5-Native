@@ -9,11 +9,11 @@
 #include <csignal>
 #include <fcntl.h>
 #include <filesystem>
-#include <fstream>
 #include <iterator>
 #include <poll.h>
 #include <spawn.h>
 #include <sstream>
+#include <string_view>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -26,13 +26,22 @@ constexpr size_t MOST_SAID = 65536;
 
 // /proc/<process>/stat behind the name, which can have anything in it.
 bool ReadStat(int process, std::vector<std::string>& fields) {
-	std::ifstream     in("/proc/" + std::to_string(process) + "/stat");
-	const std::string text(std::istreambuf_iterator<char>(in), {});
-	const auto        name = text.rfind(')');
-	if (name == std::string::npos) {
+	const int fd = open(("/proc/" + std::to_string(process) + "/stat").c_str(), O_RDONLY | O_CLOEXEC);
+	if (fd < 0) {
 		return false;
 	}
-	std::istringstream rest(text.substr(name + 1));
+	std::array<char, 2048> all; // (it comes in one piece)
+	const ssize_t          got = read(fd, all.data(), all.size());
+	close(fd);
+	if (got <= 0) { // (it went after the file was opened. An std::ifstream's buffer throws then)
+		return false;
+	}
+	const std::string_view text(all.data(), static_cast<size_t>(got));
+	const auto             name = text.rfind(')');
+	if (name == std::string_view::npos) {
+		return false;
+	}
+	std::istringstream rest(std::string(text.substr(name + 1)));
 	fields.assign(std::istream_iterator<std::string>(rest), {});
 	return fields.size() > 19;
 }
@@ -113,6 +122,9 @@ uint64_t BeganAt(int process) {
 std::vector<int> ChildrenOf(int process) {
 	std::vector<int> all;
 	std::error_code  error;
+	if (process <= 0) { // (0 is the parent of the system's first process)
+		return all;
+	}
 	for (std::filesystem::directory_iterator it("/proc", error), end; !error && it != end; it.increment(error)) {
 		const auto name   = it->path().filename().string();
 		int        number = 0;

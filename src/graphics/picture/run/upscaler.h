@@ -114,7 +114,8 @@ public:
 	Memory::Room       RoomFor(Control::UpscalerKind upscaler, int render_h, int output_h, long given_back) const;
 	[[nodiscard]] long         HoldsMiB() const { return Upscale::IsUp(session_.Now()) ? holds_mib_.load() : 0; } // the one that runs, as its start asked for it
 	[[nodiscard]] Memory::Took LastTook(Control::UpscalerKind upscaler) const { return took_[static_cast<size_t>(upscaler)].load(); }
-	// Whether `run`, the session's now, waits for memory and starts by itself. Never without the guard: nobody looks for room then (LookForItsReturn).
+	// Whether `run`, the session's now, waits and starts by itself: for memory (Machine::no_room; never without the guard), or, where it was late, for a while
+	// (LookForItsReturn).
 	[[nodiscard]] static bool WaitsForRoom(const Upscale::Machine& run) { return run.phase == Upscale::Phase::Waiting; }
 	// Whether it waits so and may start again within seconds (memory/order.h).
 	[[nodiscard]] bool ComesSoon(const Upscale::Machine& run) const {
@@ -206,6 +207,7 @@ private:
 		Upscale::Kind           kind = Upscale::Kind::Game;
 		Memory::SecondPressure  pressure;                               // of this run
 		Memory::ReturnRule      back {Memory::ReturnRule::kUpscaler}; // of all runs of this upscaler
+		Memory::ReturnRule      late {Memory::ReturnRule::kUpscaler}; // the same for those that ended because they were late: time alone
 		bool                    lost = false;                           // the rule knows that this run is
 		double                  told = 0;                               // the last log line of its wait
 	};

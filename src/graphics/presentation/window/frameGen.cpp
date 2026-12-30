@@ -1,6 +1,7 @@
 #include "graphics/presentation/window/frameGen.h"
 
 #include "graphics/native_gpu/nativeUpscaler.h"
+#include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/control/makoSwitches.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/gameHold.h"
@@ -17,6 +18,7 @@ std::unique_ptr<Driver> MakeDriver(Maker maker, const DriverParts& parts) {
 	switch (maker) {
 		case Maker::None: break;
 		case Maker::Fsr3: return MakeFsr3Driver(parts);
+		case Maker::Helix: return MakeHelixDriver(parts);
 		case Maker::Mako: return MakeMakoDriver(parts);
 	}
 	return nullptr;
@@ -61,13 +63,14 @@ Presenter::Frame& NewGenerated(GraphicContext& graphics, FramePool& frames, cons
 	Presenter::Frame&  f      = *frames.Acquire(extent, real.image.format);
 	f.source_flags            = real.source_flags;
 	f.blank                   = false;
+	f.generated               = true;
 	f.fg_boundary             = 0;
 	f.Configure(graphics, extent, real.image.format);
 	return f;
 }
 
 void Generators::TellLost() const {
-	if (m_driver != nullptr && m_driver->Failed()) NativeUpscaler::FgLost(m_grant);
+	if (m_driver != nullptr && m_driver->Failed()) NativeUpscaler::FgLost(m_grant, m_driver->HowEnded());
 }
 
 void Generators::KeepOnly(const Grant& grant) {
@@ -86,7 +89,11 @@ Generators::~Generators() {
 bool Generators::Ready(const Grant& grant) {
 	if (m_grant != grant) {
 		if (grant.choice.maker == Maker::Mako && grant.choice.dynamic && !Picture::Control::Mako::LocalSelected()) {
-			NativeUpscaler::FgBroke("MAKO FG's own program has no dynamic mode. Choose another MAKO FG variant for it");
+			NativeUpscaler::FgBroke(Picture::FrameGen::Trouble::OnlyDouble);
+			return false;
+		}
+		if (const auto missing = grant.choice.maker == Maker::Helix ? Picture::Control::HelixMissing() : Picture::FrameGen::Trouble::None; missing != Picture::FrameGen::Trouble::None) {
+			NativeUpscaler::FgBroke(missing);
 			return false;
 		}
 		if (!NativeUpscaler::FgHold(grant)) return false;

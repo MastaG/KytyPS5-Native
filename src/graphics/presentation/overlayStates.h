@@ -1,0 +1,42 @@
+#ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_OVERLAYSTATES_H_
+#define EMULATOR_SRC_GRAPHICS_PRESENTATION_OVERLAYSTATES_H_
+
+#include "graphics/picture/control/fallbacks.h"
+#include "graphics/picture/framegen/generators.h"
+#include "graphics/picture/framegen/stageState.h"
+#include "graphics/picture/upscale/upscalers.h"
+#include "graphics/presentation/overlayRules.h"
+
+#include <string>
+
+// How the upscaler and the frame generation run beside what was asked for, as the performance overlay names it: in a few words. The
+// reasons are the menu's (Fallback::brief); one that is only a sentence of the run script's, without a code, is left out.
+namespace Libs::Graphics::OverlayRules {
+
+[[nodiscard]] const char* ShortName(Picture::Upscale::Kind upscaler); // "FSR 4"; the game's own: empty
+[[nodiscard]] const char* LongName(Picture::Upscale::Kind upscaler);  // "FSR 4 Lite"
+[[nodiscard]] const char* ShortName(Picture::FrameGen::Maker maker);  // "MAKO"
+
+// `fallback`: the row's, null when it runs as asked.
+[[nodiscard]] Feature UpscalerFeature(Picture::Upscale::Kind asked, const Picture::Control::Fallback* fallback);
+// The upscaler that runs, by its long name; empty: the game's own, or none.
+[[nodiscard]] std::string UpscalerThatRuns(Picture::Upscale::Kind asked, const Picture::Control::Fallback* fallback);
+
+// The title's own, while none of Kyty's is chosen: its `label` (Titles::OwnUpscalerLabel), "Game" when that is not known. "plain scaling" where the
+// title has none to go back to: its picture comes by PSSR packets (`pssr`), or the row's `fallback` says so.
+[[nodiscard]] std::string GameUpscalerText(const std::string& label, bool pssr, const Picture::Control::Fallback* fallback);
+
+struct FrameGenFacts {
+	Picture::FrameGen::Mode    chosen = Picture::FrameGen::Mode::Off;
+	Picture::FrameGen::Machine now;
+	const Picture::Control::Fallback* row     = nullptr; // "framegen": it failed, or the title has no way in
+	const Picture::Control::Fallback* cadence = nullptr; // "framegen_cadence": the title takes the other one only
+	const Picture::Control::Fallback* pause   = nullptr; // "framegen_pause"
+	const Picture::Control::Fallback* inputs  = nullptr; // "framegen_inputs": it runs, and the frames do not suit it
+	const Picture::Control::Fallback* room    = nullptr; // "framegen_room": the display has no refresh for generated pictures
+};
+[[nodiscard]] Feature FrameGenFeature(const FrameGenFacts& facts);
+
+} // namespace Libs::Graphics::OverlayRules
+
+#endif // EMULATOR_SRC_GRAPHICS_PRESENTATION_OVERLAYSTATES_H_
