@@ -285,6 +285,7 @@ private:
 		int         after_put       = 0; // queued bytes before the last put, plus what it put
 		uint64_t    taken_time      = 0; // when the device was last seen taking audio
 		uint64_t    cushion_time    = 0; // when the queue last started at its cushion
+		uint64_t    put_time        = 0; // when the last block went in
 		uint32_t    index           = 0; // its place in m_out_ports
 		ClockRatio  clock_ratio;         // off: the stream plays as it comes
 		uint32_t    clock_hz        = 0; // the rate the stream is taken at now; 0: never set
@@ -660,6 +661,11 @@ bool Audio::QueueSdlAudio(PortOut* port, const void* data, bool blocking, float 
 		if ((port->queue_primed || !blocking) && queued >= 0) {
 			Counts::Level(port->index, static_cast<uint32_t>(queued / frame_size));
 		}
+		// A push that does not wait has no cushion and starts nothing over: an empty queue is a gap in the sound, and is only counted. After a second
+		// without a push the title has paused.
+		if (!blocking && queued == 0 && port->put_time != 0 && now - port->put_time < 1000000) {
+			Counts::Add(Counts::g_empty);
+		}
 		if (port->taken_time == 0 || queued < port->after_put) {
 			port->taken_time = now;
 		}
@@ -720,6 +726,7 @@ bool Audio::QueueSdlAudio(PortOut* port, const void* data, bool blocking, float 
 	}
 	// What the device takes while the block goes in counts too: the queue it would hold without it.
 	port->after_put = queued + static_cast<int>(prepared_size);
+	port->put_time  = LibKernel::KernelGetProcessTime();
 	if (blocking && !port->queue_primed &&
 	    SDL_GetAudioStreamQueued(port->stream) >= static_cast<int>(min_queued_size)) {
 		port->queue_primed = true;

@@ -934,6 +934,34 @@ void TestWithoutTheRatio() {
 	Check(reason(false, false, 6000000).find("faster than the host's") != std::string::npos, "a fast title's clock is not named");
 }
 
+// The same without the ratio: the device takes 0.19 % more than comes, and the gaps are counted. With it there are none, and a pause is none either.
+void TestGapsOfPushesThatDoNotWait() {
+	namespace Counts = Libs::Audio::Counts;
+	const auto gaps = [](double rate) {
+		Fixture f;
+		title_rate      = rate;
+		device_speed    = 1.0 / kTitleRate;
+		const auto port = f.Open();
+		for (int i = 0; i < 6; i++) {
+			f.Output(port, false);
+		}
+		const auto start = now;
+		const auto empty = Counts::g_empty.load();
+		for (uint64_t i = 1; i <= 33750; i++) { // three minutes
+			now = start + i * 256 * 1000000 / 48000;
+			f.Output(port, false);
+		}
+		const auto counted = Counts::g_empty - empty;
+		now += 5000000;
+		f.Output(port, false);
+		Check(Counts::g_empty - empty == counted, "a pause was counted as a gap");
+		return counted;
+	};
+	const auto without = gaps(1.0), with = gaps(kTitleRate);
+	std::printf("  gaps in three minutes: %llu without the ratio, %llu with it\n", static_cast<unsigned long long>(without), static_cast<unsigned long long>(with));
+	Check(without > 0 && with == 0, "the gaps of a push that does not wait");
+}
+
 void TestTheReportSaysWhy() {
 	namespace Counts = Libs::Audio::Counts;
 	Counts::NoLevel(3);
@@ -1076,6 +1104,7 @@ void ClockTests(const char* only) {
 	    {"devices_crystal", TestTheDevicesOwnCrystal},
 	    {"uneven_blocks", TestUnevenBlocks},
 	    {"pushes_that_do_not_wait", TestPushesThatDoNotWait},
+	    {"gaps_of_pushes_that_do_not_wait", TestGapsOfPushesThatDoNotWait},
 	    {"broken_device", TestBrokenDeviceStillRestarts},
 	    {"switch_off", TestWithoutTheRatio},
 	    {"report", TestTheReportSaysWhy},

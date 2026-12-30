@@ -10,6 +10,7 @@
 
 // Whether a game's sound runs dry, counted always and said once a minute in live.log while sound is put out: the output queue of a port ran empty under a
 // guest that was late (underruns), the queue of a guest that was on time started over (restarts: it was dry, the device had stopped, or it had a backlog),
+// the queue of a title whose pushes do not wait (AudioOut2) was found empty by the next push (that is a gap in the sound; nothing starts over there),
 // and, of the title's own looks at an AudioOut2 queue (sceAudioOut2ContextGetQueueLevel), how many found nothing in it. Two runs of the same scene can be
 // compared by these. With them each port's lowest queue level of the minute: how it moves over many minutes is the difference that is left between the
 // title's clock and the device's (1 ppm is 2.9 frames a minute at 48 kHz). Where the two are close the level also swings by up to a block, slowly, as the
@@ -21,6 +22,7 @@ inline std::atomic<uint64_t> g_underruns {0};
 inline std::atomic<uint64_t> g_dry {0};
 inline std::atomic<uint64_t> g_stalled {0};
 inline std::atomic<uint64_t> g_backlog {0};
+inline std::atomic<uint64_t> g_empty {0};
 inline std::atomic<uint64_t> g_level_asks {0};
 inline std::atomic<uint64_t> g_level_empty {0};
 inline std::atomic<uint64_t> g_advance_full {0}; // Advances refused at a full queue (KYTY_AUDIO2_PUSH_WAIT_SLOT=1)
@@ -56,12 +58,12 @@ inline bool Report(uint64_t now_us) {
 	if (next != 0 && now_us < next) return false;
 	if (!g_next_report.compare_exchange_strong(next, now_us + kReportEvery, std::memory_order_relaxed) || next == 0) return false;
 	const auto get = [](const std::atomic<uint64_t>& v) { return static_cast<unsigned long long>(v.load(std::memory_order_relaxed)); };
-	char       line[768];
+	char       line[1024];
 	const auto dry = get(g_dry), stalled = get(g_stalled), backlog = get(g_backlog);
 	int        used = std::snprintf(line, sizeof(line),
 	                                "[audio] so far: %llu underruns, %llu queue restarts (%llu dry, %llu stalled, %llu backlog); AudioOut2 queue level asked %llu times, "
-	                                "%llu at 0; %llu advances refused at a full queue",
-	                                get(g_underruns), dry + stalled + backlog, dry, stalled, backlog, get(g_level_asks), get(g_level_empty), get(g_advance_full));
+	                                "%llu at 0; %llu advances refused at a full queue; %llu pushes that do not wait found it empty",
+	                                get(g_underruns), dry + stalled + backlog, dry, stalled, backlog, get(g_level_asks), get(g_level_empty), get(g_advance_full), get(g_empty));
 	if (const auto clock = g_clock.load(std::memory_order_relaxed); clock != Clock::Unknown && used > 0 && static_cast<size_t>(used) < sizeof(line)) {
 		used += std::snprintf(line + used, sizeof(line) - static_cast<size_t>(used), "; title's clock %+.1f ppm against the host's, %s", g_clock_ppm.load(std::memory_order_relaxed),
 		                      clock == Clock::Followed    ? "the sound follows it"
