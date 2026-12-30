@@ -511,6 +511,7 @@ if(KYTY_KYTYLINK)
 		"${kytylink_dir}/session/bell.cpp" "${kytylink_dir}/session/evenness.cpp" "${kytylink_dir}/session/feed.cpp" "${kytylink_dir}/session/finder.cpp"
 		"${kytylink_dir}/session/fkatFile.cpp" "${kytylink_dir}/session/padsEnd.cpp")
 	target_link_libraries(kytylink_test_app PUBLIC kytylink_host PRIVATE sodium)
+	target_compile_definitions(kytylink_test_app PUBLIC KYTYLINK_USUAL_MBIT=0) # (what its own CMakeLists gives an app)
 	add_executable(link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkTests.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/appPad.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/atService.cpp"
