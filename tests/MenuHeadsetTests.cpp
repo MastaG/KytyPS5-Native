@@ -61,6 +61,8 @@ std::string PadMenuButtons(int id) { return id == 7 ? "Menu + View" : id == 6 ? 
 bool PadVrPortsOpen() { return g_sense; }
 void PadUsed(int) {}
 int  PadPlayer(int id) { return g_player[id]; }
+static int g_watches = 0; // the pad of somebody who only watches
+bool       PadWatches(int id) { return id == g_watches; }
 int  NextPlayer() { return 1; }
 bool PadJoin(int id, int player) {
 	for (auto& [other, has]: g_player) has = has == player ? -1 : has;
@@ -531,6 +533,52 @@ static void WhoPlays() {
 	SDL_Quit();
 }
 
+// Whoever only watches at his app has the question of who plays on his pad, and nothing of anybody else's.
+static void TheWatchersPad() {
+	constexpr int  HERE = 5, THERE = 6; // as PadList
+	constexpr auto CROSS = SDL_GAMEPAD_BUTTON_SOUTH, CIRCLE = SDL_GAMEPAD_BUTTON_EAST;
+	const auto     was  = Controller::g_player;
+	const auto     asks = [] { return !Button(THERE, SDL_GAMEPAD_BUTTON_BACK, true, 600000) && Button(THERE, SDL_GAMEPAD_BUTTON_START, true, 600010) && GetState().page == Page::PadJoin && GetState().pad == THERE; };
+	const auto     lets = [] {
+		(void)Button(THERE, SDL_GAMEPAD_BUTTON_BACK, false, 600100);
+		(void)Button(THERE, SDL_GAMEPAD_BUTTON_START, false, 600110);
+	};
+	Controller::g_watches = THERE;
+	for (const bool joins: {true, false}) { // also where every pad is a player, this one is none until he says so
+		Controller::g_joins = joins;
+		g_presses.erase(THERE);
+		(void)std::exchange(g_message, {});
+		Press(THERE, CROSS, 590000);
+		CHECK(std::exchange(g_message, {}) == "There (KytyLink) has no player|View + Menu: play with it");
+		CHECK(asks());
+		lets();
+		Press(THERE, CROSS, 601000);
+		CHECK(!GameMenuOpen() && Controller::g_player[THERE] == 0);
+		Controller::g_player = was;
+	}
+	Controller::g_joins = true;
+	// A menu that somebody else has open: he moves nothing in it, and does not close it.
+	SetState({Page::Main});
+	const auto before = GetState();
+	for (const auto button: {SDL_GAMEPAD_BUTTON_DPAD_DOWN, CROSS, SDL_GAMEPAD_BUTTON_WEST, CIRCLE}) {
+		CHECK(Button(THERE, button, true, 610000) && GetState().page == before.page && GetState().selected == before.selected);
+		(void)Button(THERE, button, false, 610040);
+	}
+	SetState({});
+	// Nor the question of another pad, which any player can take away.
+	Controller::g_player[HERE] = -1;
+	(void)Button(HERE, SDL_GAMEPAD_BUTTON_BACK, true, 620000);
+	CHECK(Button(HERE, SDL_GAMEPAD_BUTTON_START, true, 620010) && GetState().pad == HERE);
+	CHECK(Button(THERE, CIRCLE, true, 620020) && GetState().page == Page::PadJoin && GetState().pad == HERE);
+	(void)Button(THERE, CIRCLE, false, 620030);
+	Controller::g_watches = 0;
+	CHECK(Button(THERE, CIRCLE, true, 620040) && !GameMenuOpen());
+	(void)Button(THERE, CIRCLE, false, 620050);
+	Unplug(HERE);
+	Unplug(THERE);
+	Controller::g_player = was;
+}
+
 // A pad that no player has is used: one line, by that pad's names for the buttons, and nothing else happens.
 static void NobodysPad() {
 	constexpr int  HERE = 5, THERE = 6, HANDS = 7; // as PadList
@@ -924,6 +972,7 @@ int main(int argc, char** argv) {
 	Libs::Graphics::ShareAndOptions();
 	Libs::Graphics::WhoPlays();
 	Libs::Graphics::NobodysPad();
+	Libs::Graphics::TheWatchersPad();
 	Libs::Graphics::PadWithoutTheRight();
 	Libs::Graphics::ControllerRows();
 	Libs::Graphics::ButtonNames();

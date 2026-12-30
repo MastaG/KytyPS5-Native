@@ -2130,7 +2130,7 @@ void TellNoPlayer(int pad, SDL_GamepadButton button, uint64_t now) {
 		return;
 	}
 	mine.alone &= ~PadBit(button);
-	if (GameMenuOpen() || !Libs::Controller::PadsJoin() || Libs::Controller::PadPlayer(pad) >= 0 || (mine.told != 0 && now - mine.told < kTellAgain) ||
+	if (GameMenuOpen() || !(Libs::Controller::PadsJoin() || Libs::Controller::PadWatches(pad)) || Libs::Controller::PadPlayer(pad) >= 0 || (mine.told != 0 && now - mine.told < kTellAgain) ||
 	    (Libs::Controller::KeyboardPlayerSetting() == 1 && JoinNext() < 0)) { // (no place at all)
 		return;
 	}
@@ -5023,6 +5023,9 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			return false;
 		}
 		if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && static_cast<int>(event.gbutton.which) != st.pad) {
+			if (Libs::Controller::PadWatches(static_cast<int>(event.gbutton.which))) {
+				return true;
+			}
 			if (event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST || event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE) {
 				JoinClose();
 			}
@@ -5059,9 +5062,10 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		NotePress(pad, button, event.common.timestamp);
 		const AsPad as(pad);
 		const bool  combination = (PadBit(button) & kShareOptions) != 0 && (presses.held & kShareOptions) == kShareOptions;
+		const bool  watches     = Libs::Controller::PadWatches(pad);
 		if (button == SDL_GAMEPAD_BUTTON_GUIDE || combination) {
 			const MenuState now = GetState();
-			if (now.page != Page::PadJoin && Libs::Controller::PadsJoin() && Libs::Controller::PadPlayer(pad) < 0) {
+			if (now.page != Page::PadJoin && (Libs::Controller::PadsJoin() || watches) && Libs::Controller::PadPlayer(pad) < 0) {
 				if (now.page != Page::Closed && now.page != Page::Main && now.page != Page::Settings) {
 					return true; // (a question or a page of its own is open: not this pad's to close)
 				}
@@ -5076,6 +5080,9 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 				SetState(V2FirstPage());
 			}
 			return true;
+		}
+		if (const MenuState st = GetState(); watches && !(st.page == Page::PadJoin && st.pad == pad)) {
+			return GameMenuOpen(); // (somebody else's menu: the question of who plays is all that he has here)
 		}
 		if (button == SDL_GAMEPAD_BUTTON_WEST && GameMenuOpen()) { // Square: Apply the page's staged rows
 			if (const MenuState st = GetState(); st.page == Page::Settings && StagedNow().Count() > 0) {
