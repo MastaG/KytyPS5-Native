@@ -2864,7 +2864,7 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 		app.session.HasHeadset(gaze);
 	}
 	app.Connect();
-	std::atomic_bool   talks {eyes}, looks {gaze};
+	std::atomic_bool   talks {eyes}, looks {gaze}, worn {true};
 	std::atomic<float> look_x {0.0f}, look_y {0.0f}; // tangents: to the right, up
 	std::atomic<float> turned {0.0f};                // the head, to the left
 	std::thread      talker([&] {
@@ -2880,13 +2880,15 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
                 const float x = look_x, y = look_y, length = std::sqrt(x * x + y * y + 1.0f);
                 state.gaze = std::array {x / length, y / length, -1.0f / length};
             }
+            state.worn = worn;
             state.number++;
             app.session.Headset(state);
             std::this_thread::sleep_for(std::chrono::microseconds(11111));
         }
     });
 	// What is written into FOLDER/press while it runs, a line each: a button of a DualSense, or after "h:" of the headset's controllers, held for some ms; or "save"; or "gaze X Y",
-	// where the eyes look (tangents to the right and up), and "gaze" alone when they are not seen; or "turn DEGREES", where the head looks, to the left.
+	// where the eyes look (tangents to the right and up), and "gaze" alone when they are not seen; or "turn DEGREES", where the head looks, to the left;
+	// or "worn 0" and "worn 1": the headset is taken off and put on again.
 	auto&                 pads = app.session.Pads();
 	std::atomic_bool      save {false};
 	KytyLink::PadDescription sense {.pad = 0, .maker = 0x054c, .product = 0x0ce6, .type = SDL_GAMEPAD_TYPE_PS5, .can = KytyLink::PAD_TOUCHPAD | KytyLink::PAD_GYRO | KytyLink::PAD_HAPTICS};
@@ -2935,6 +2937,10 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
                 looks  = static_cast<bool>(where >> x >> y);
                 look_x = x;
                 look_y = y;
+                continue;
+            }
+            if (word == "worn") {
+                worn = line != "worn 0";
                 continue;
             }
             if (word == "turn") {
