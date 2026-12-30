@@ -581,7 +581,7 @@ void HandsOfANewerApp() {
 
 void WhatIsHeard() {
 	namespace Tap = Libs::Audio::Tap;
-	bool                 heard = true;
+	bool                 heard = true, beside = false;
 	std::vector<int16_t> sent;
 	const auto           play = [&](int rate, size_t frames) { // one period of the machine's; what is left for its speakers
 		const SDL_AudioSpec spec {SDL_AUDIO_F32, 2, rate};
@@ -593,7 +593,7 @@ void WhatIsHeard() {
 		return period;
 	};
 	{
-		Sound sound([&] { return heard; }, [&](std::span<const uint8_t> samples) {
+		Sound sound([&] { return heard; }, [&] { return beside; }, [&](std::span<const uint8_t> samples) {
 			const auto* first = reinterpret_cast<const int16_t*>(samples.data());
 			sent.insert(sent.end(), first, first + samples.size() / 2);
 		});
@@ -604,6 +604,10 @@ void WhatIsHeard() {
 		Tap::PlayHereToo(true);
 		CHECK(play(48000, 512)[0] == 0.5f && sent.size() == 2048);
 		Tap::PlayHereToo(false);
+		beside = true; // somebody only watches there: whoever plays here goes on hearing it
+		CHECK(play(48000, 512)[0] == 0.5f && sent.size() == 3072);
+		beside = false;
+		sent.resize(2048);
 		heard = false; // the headset is taken off
 		CHECK(play(48000, 512)[1] == -0.25f && sent.size() == 2048);
 		heard = true;

@@ -165,9 +165,14 @@ uint64_t PadRouterRevision();
 void PadPartsChanged();
 // Whoever plays with far pads has chosen another player (FarPad::Chosen): the one that had the place goes there.
 void PadChosen();
-// The app's player is 1 or 2 now, also while none of its pads is there; 0: the app has gone, or its connection was given up, and its pads end with it. Any thread. Until then
-// player 1's place is the app's if it was that, and whoever gave way has to wait or to ask for it.
-void AppPlayer(int player);
+// Whether whoever has pad `id` only watches at his app: then it has nothing to do with a menu or a dialog here either, but to ask for a player.
+[[nodiscard]] bool PadWatches(int id);
+// The app's player is 1 or 2 now, or watches (FarPad::WATCHES), also while none of its pads is there; 0: the app has gone, or its connection was given up, and its pads end with it. Any thread. Until then
+// player 1's place is the app's if it was that, and whoever gave way has to wait or to ask for it. `choice`: its number (FarPad::Choice), the same again after a lost connection.
+void AppPlayer(int player, uint32_t choice);
+// Which player the app is now that has chosen this (as above): the first one that one of its pads has or gets back when it is there again, 1 and up; 0: none. Before a pad of its has come: what
+// was chosen. Any thread.
+[[nodiscard]] int AppPlays(int player, uint32_t choice);
 // Whether it is the app's now, with a pad there or without one.
 [[nodiscard]] bool PlayerOneIsApps();
 // The pad that a headset's two controllers are together, -1 without one. It is player 1's by turns with the pad that had the place before: whichever was used last.

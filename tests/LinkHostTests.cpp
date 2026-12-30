@@ -28,6 +28,7 @@
 #include "graphics/presentation/link/host.h"
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/linkedDevices.h"
+#include "graphics/presentation/link/pads.h"
 #include "graphics/presentation/link/pairing.h"
 #include "graphics/presentation/link/pictureCompute.h"
 #include "graphics/presentation/link/picturePass.h"
@@ -44,6 +45,7 @@
 #include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/presenterFrames.h"
 #include "libs/controller.h"
+#include "libs/dialog.h"
 #include "libs/headsetPad.h"
 #include "libs/dualSenseHaptics.h"
 #include "libs/farPad.h"
@@ -1429,6 +1431,13 @@ void TheAppsScreen(Gpu& gpu) {
 	slower.rate = 40000;
 	app.session.Wish(slower);
 	CHECK(Within(COMES, [] { return VideoOut::Vrr::g_app_hz == 40; }));
+	// But for one who only watches: this machine's TV is the one that is played at.
+	slower.player = 0;
+	app.session.Wish(slower);
+	CHECK(is(From::Start, 1500) && Within(COMES, [] { return VideoOut::Vrr::g_app_hz == 0; }));
+	slower.player = 1;
+	app.session.Wish(slower);
+	CHECK(is(From::App, 600) && Within(COMES, [] { return VideoOut::Vrr::g_app_hz == 40; }));
 	app.session.Disconnect();
 	CHECK(is(From::Start, 1500) && VideoOut::Vrr::g_app_hz == 0);
 	// One that has HDR and says nothing of its screen, as on Linux.
@@ -2466,7 +2475,8 @@ void InTheHeadset(Gpu& gpu) {
 }
 
 // The window's part (window/window.cpp): SDL's events, first to Kyty's menu.
-int  g_quits = 0; // so often was the title to end
+int  g_quits       = 0; // so often was the title to end
+int  g_dialog_took = 0; // presses that a dialog of the title's got
 void PumpAxis(int id, SDL_GamepadAxis a, Sint16 value) {
 	if (a == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || a == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
 		HostInputPadTrigger(id, a == SDL_GAMEPAD_AXIS_LEFT_TRIGGER, Controller::controller_get_trigger(value));
@@ -2492,6 +2502,10 @@ void Pump() {
 			SDL_free(ids);
 		}
 		if (took) {
+			continue;
+		}
+		if (ProcessSystemOverlayInput(e)) {
+			g_dialog_took += e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN ? 1 : 0;
 			continue;
 		}
 		switch (e.type) {
@@ -2851,6 +2865,22 @@ struct Here final: Controller::FarPad {
 	}
 };
 
+// The app's end of its connection to that port breaks off, as when a network goes: neither end has said a word.
+bool CutAt(uint16_t port) {
+	bool cut = false;
+	for (const auto& entry: std::filesystem::directory_iterator("/proc/self/fd")) {
+		const int        fd = std::atoi(entry.path().filename().c_str());
+		sockaddr_storage to {};
+		socklen_t        size = sizeof(to);
+		if (getpeername(fd, reinterpret_cast<sockaddr*>(&to), &size) != 0) {
+			continue;
+		}
+		const uint16_t at = to.ss_family == AF_INET ? reinterpret_cast<const sockaddr_in&>(to).sin_port : to.ss_family == AF_INET6 ? reinterpret_cast<const sockaddr_in6&>(to).sin6_port : uint16_t {0};
+		cut               = (ntohs(at) == port && shutdown(fd, SHUT_RDWR) == 0) || cut;
+	}
+	return cut;
+}
+
 // Which player the one at the app is: as he has chosen there, in a title that is not in VR, with somebody at this machine.
 void TheChosenPlayer(Gpu& gpu) {
 	using namespace KytyLink;
@@ -2921,6 +2951,19 @@ void TheChosenPlayer(Gpu& gpu) {
 	CHECK(there(1) && Controller::PadPlayer(one) == 0 && Pad(1).buttons == Controller::PAD_BUTTON_CROSS && Pad(1).left_stick_x == 0); // as it is held
 	app.session.Wish(app.can);
 	CHECK(there(0) && Controller::PadPlayer(one) == -1 && !Controller::HasPlayerJoined(1));
+	// He only watches from now on: the pad of this machine has what it had, and hears nothing of the stick and the presses there. Then he plays again.
+	CHECK(app.session.Status().problem == Problem::None);
+	const auto pressed = [&](PadButton button, bool down) {
+		state.Set(button, down);
+		pads.State(1, state);
+	};
+	app.session.Wish({.width = app.can.width, .height = app.can.height, .player = 0});
+	CHECK(there(-1) && Controller::PadPlayer(one) == 0 && Controller::PadWatches(id) && !Controller::HasPlayerJoined(1));
+	pressed(PadButton::East, true);
+	CHECK(!until([&] { return Pad(1).buttons != Controller::PAD_BUTTON_CROSS || Pad(1).left_stick_x != 0 || Controller::PadPlayer(id) != -1; }, 200));
+	pressed(PadButton::East, false);
+	app.session.Wish(app.can);
+	CHECK(there(0) && Controller::PadPlayer(one) == -1 && !Controller::PadWatches(id));
 	// The menu closes with the app's pad held: the stick is with the title again, and the button that closed it is not.
 	const auto press = [&](PadButton button, bool down) {
 		state.Set(button, down);
@@ -2943,6 +2986,62 @@ void TheChosenPlayer(Gpu& gpu) {
 	here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, true);
 	CHECK(until([] { return Pad(1).buttons == Controller::PAD_BUTTON_CROSS; }));
 	here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, false);
+	// "Watch" from the start: whoever plays here goes on.
+	come(0);
+	CHECK(there(-1) && Controller::PadPlayer(one) == 0 && Pad(1).left_stick_x == 0);
+	{ // A dialog of the title's is for whoever plays it.
+		CHECK(SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy") && SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1") && SDL_InitSubSystem(SDL_INIT_VIDEO)); // (its window has no focus)
+		SDL_Window* const window = SDL_CreateWindow("LinkHostTests", 64, 64, SDL_WINDOW_HIDDEN);
+		CHECK(window != nullptr);
+		InitializeSystemOverlayInput(window);
+		namespace Shown = Dialog::SystemDialog;
+		Shown::HostNotice("A title", "says something");
+		Pump();
+		pressed(PadButton::South, true);
+		CHECK(!until([] { return g_dialog_took != 0; }, 200));
+		pressed(PadButton::South, false);
+		here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, true);
+		CHECK(until([] { return g_dialog_took == 1; }));
+		here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, false);
+		CHECK(!until([] { return g_dialog_took != 1; }, 50));
+		Shown::HostSnapshot notice;
+		CHECK(Shown::GetHostSnapshot(&notice) && Shown::HostClose(notice.generation));
+		ShutdownSystemOverlayInput();
+		SDL_DestroyWindow(window);
+		SDL_QuitSubSystem(SDL_INIT_VIDEO);
+	}
+	// The connection is lost without a word, and the app is back by itself: he still watches, and once he has joined he still plays.
+	const auto lost = [&] {
+		const auto was = std::exchange(id, -1);
+		const auto old = app.session.Status().connection;
+		CHECK(CutAt(Link::Asked().port));
+		CHECK(until([&] { return app.IsConnected() && app.session.Status().connection != old && Controller::PadPlayer(was) == -1; }));
+		pads.Describe(xbox);
+		pads.State(1, state);
+	};
+	lost();
+	CHECK(there(-1) && Controller::PadWatches(id) && Controller::PadPlayer(one) == 0);
+	CHECK(Controller::PadJoin(id, 0) && Controller::PadPlayer(one) == -1);
+	lost();
+	CHECK(there(0) && !Controller::PadWatches(id) && Controller::PadPlayer(one) == -1);
+	// The app is told what he has become, and he watches again by choosing that once more. With his pad off, too: then the place that it had is free at once.
+	const auto is    = [&](uint8_t player) { return until([&] { return app.session.Status().player == player; }); };
+	const auto watch = [&](uint32_t choice) { app.session.Wish({.width = app.can.width, .height = app.can.height, .player = 0, .choice = choice}); };
+	CHECK(is(1));
+	watch(1);
+	CHECK(there(-1) && Controller::PadPlayer(one) == 0 && is(0));
+	CHECK(Controller::PadJoin(id, 1) && is(2));
+	Controller::PlayerLeave(1);
+	CHECK(is(0) && Controller::PadJoin(id, 1) && is(2));
+	pads.Gone(1);
+	CHECK(until([&] { return Controller::PadList(nullptr, 0) == 1; }) && Controller::HasPlayerJoined(1) && is(2));
+	watch(2);
+	CHECK(until([] { return !Controller::HasPlayerJoined(1); }) && is(0) && Controller::PadPlayer(one) == 0);
+	pads.Describe(xbox);
+	pads.State(1, state);
+	id = -1;
+	CHECK(there(-1) && Controller::PadWatches(id));
+	gone();
 	// Player 1 takes his place back while the app is there, and keeps it when that goes. "Play" once more is the newer word.
 	come(1);
 	CHECK(there(0) && Controller::PadJoin(one, 0) && Controller::PadPlayer(id) == -1);
@@ -2963,6 +3062,20 @@ void TheChosenPlayer(Gpu& gpu) {
 	pads.Gone(1); // and the app goes without it
 	CHECK(until([&] { return Controller::PadPlayer(id) == -1; }));
 	gone();
+	// He was player 2, his pad is off, and he leaves. Whoever comes next, at once, is player 1; player 2's place waits, for it was not that one's to give up.
+	for (int i = 0; i < 5; i++) {
+		come(2);
+		CHECK(there(1) && is(2));
+		pads.Gone(1);
+		CHECK(until([&] { return Controller::PadList(nullptr, 0) == 1; }));
+		app.session.Disconnect();
+		app.can.player = 1;
+		app.Connect();
+		CHECK(until([&] { return app.IsConnected(); }) && is(1) && Controller::HasPlayerJoined(1));
+		app.session.Disconnect();
+		CHECK(until([] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }) && Controller::HasPlayerJoined(1));
+		id = -1;
+	}
 	// As player 2, and then somebody else is that: the app hears it.
 	come(2);
 	CHECK(there(1) && Controller::PadPlayer(one) == 0);
@@ -2977,8 +3090,33 @@ void TheChosenPlayer(Gpu& gpu) {
 	other->plug.Unplug();
 	come(2);
 	CHECK(until([&] { return app.session.Status().problem == Problem::Busy; }) && std::strcmp(app.session.Status().note.data(), "VR game") == 0);
+	CHECK(until([] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; })); // nor anything to watch: the picture follows a head
+	come(0);
+	CHECK(until([&] { return app.session.Status().problem == Problem::Busy; }) && std::strcmp(app.session.Status().note.data(), "VR game") == 0);
+	for (const uint8_t player: {uint8_t {0}, uint8_t {2}}) { // nor later, and until he has gone he is who he was
+		CHECK(until([] { return Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+		id = -1;
+		come(1);
+		CHECK(there(0));
+		app.session.Wish({.width = app.can.width, .height = app.can.height, .player = player});
+		CHECK(until([&] {
+			CHECK(!Controller::PadWatches(id) && Controller::PadPlayer(id) <= 0);
+			return app.session.Status().problem == Problem::Busy;
+		}) && std::strcmp(app.session.Status().note.data(), "VR game") == 0);
+	}
 	Config::SetVrEnabled(false);
 	Link::Stop();
+	{ // For a moment the next app is there and the one before has not ended: that one leaves the next one's choice alone.
+		Link::PlayerChoice chosen;
+		KytyLink::HostPads none;
+		std::atomic<int>   first {-1}, looks {0};
+		chosen.Is(2, true, 1);
+		Link::Pads before(none, nullptr, "Test app", true, 1, chosen, [] {}, [&](int player) { first = player; });
+		CHECK(until([&] { return first == 2; }));
+		chosen.Is(1, true, 2);
+		Link::Pads next(none, nullptr, "Test app", true, 2, chosen, [] {}, [&](int player) { looks += player == 1 ? 1 : 0; });
+		CHECK(until([&] { return looks >= 4; }) && first == 2); // (each of them looks ten times a second)
+	}
 	here->plug.Unplug();
 	Pump();
 	Controller::Shutdown();

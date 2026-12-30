@@ -177,6 +177,7 @@ struct PadPresses {
 	uint64_t came = 0, pressed = 0, told = 0;
 	uint64_t opens = 0; // Share and Options, or the PS button
 	uint64_t deaf_until = 0; // its question has closed by itself (JoinClose): what is pressed was meant for that
+	uint64_t unanswered = 0; // its last question was closed otherwise than on it, at that time
 };
 std::map<int, PadPresses> g_presses;
 
@@ -1960,6 +1961,7 @@ void AnswerLeave(int answer) {
 // held one stops at the first and last row); Left / Right only where a value clamps (Post-processing), never on a row
 // whose step restarts or resizes something.
 std::atomic<int>      g_held {0}; // the SDL_GamepadButton held + 1, 0 none
+int                   g_held_on = 0; // the pad that holds it: another one's release is not its. Window thread
 std::atomic<uint64_t> g_held_since_ns {0};
 Uint32                g_repeat_event = 0; // window thread
 SDL_TimerID           g_repeat_timer = 0; // window thread
@@ -1976,7 +1978,7 @@ Uint32 RepeatTick(void* /*userdata*/, SDL_TimerID /*timer*/, Uint32 /*interval*/
 	return (SDL_GetTicksNS() - g_held_since_ns.load()) >= 1500000000ull ? 62 : 125;
 }
 
-void HoldStart(SDL_GamepadButton button) {
+void HoldStart(int pad, SDL_GamepadButton button) {
 	if (g_repeat_event == 0) {
 		g_repeat_event = SDL_RegisterEvents(1);
 		if (g_repeat_event == 0) {
@@ -1986,6 +1988,7 @@ void HoldStart(SDL_GamepadButton button) {
 	HoldStop();
 	g_held_since_ns.store(SDL_GetTicksNS());
 	g_held.store(static_cast<int>(button) + 1);
+	g_held_on      = pad;
 	g_repeat_timer = SDL_AddTimer(400, RepeatTick, nullptr);
 }
 
@@ -2236,12 +2239,22 @@ void JoinClose() {
 	SetState(g_join_back);
 }
 
+// Its question was not answered on that pad: somebody else has taken it away, or nobody has come. It does not get another at once (JoinAsk).
+void JoinUnanswered(int pad, uint64_t now) {
+	if (const auto it = g_presses.find(pad); it != g_presses.end()) {
+		it->second.unanswered = now;
+	}
+}
+
 // Nobody has answered. Somebody may be about to: what the pad presses in the next moment, and until all of it is let go, does nothing to the menu's page that is there again.
 void JoinTimeout() {
 	constexpr uint64_t kLateNs = 400000000ull; // as kUnaskedGuardNs
-	if (const auto it = g_presses.find(GetState().pad); it != g_presses.end()) {
-		it->second.deaf_until = SDL_GetTicksNS() + kLateNs;
+	const uint64_t     now     = SDL_GetTicksNS();
+	const int          pad     = GetState().pad;
+	if (const auto it = g_presses.find(pad); it != g_presses.end()) {
+		it->second.deaf_until = now + kLateNs;
 	}
+	JoinUnanswered(pad, now);
 	JoinClose();
 }
 
@@ -2288,7 +2301,8 @@ void TellNoPlayer(int pad, SDL_GamepadButton button, uint64_t now) {
 		return;
 	}
 	mine.alone &= ~PadBit(button);
-	if (GameMenuOpen() || !Libs::Controller::PadsJoin() || Libs::Controller::PadPlayer(pad) >= 0 || (mine.told != 0 && now - mine.told < kTellAgain) || JoinNowhere()) {
+	if (GameMenuOpen() || !(Libs::Controller::PadsJoin() || Libs::Controller::PadWatches(pad)) || Libs::Controller::PadPlayer(pad) >= 0 ||
+	    (mine.told != 0 && now - mine.told < kTellAgain) || JoinNowhere()) {
 		return;
 	}
 	mine.told           = now;
@@ -2309,7 +2323,16 @@ void JoinAsk(int pad, uint64_t now) {
 		}
 		return;
 	}
-	g_presses[pad].told = now; // (the question says it too, and its two buttons are still to be let go)
+	auto& mine = g_presses[pad];
+	if (mine.unanswered != 0 && now - mine.unanswered < kTellAgain) { // it holds back everybody's input for up to kJoinSeconds, and may be asked by one who has no part in the game
+		if (mine.told < mine.unanswered) {
+			mine.told = now;
+			NotifyOutsideMenu("Who plays?", "Kyty asks again in a minute");
+		}
+		return;
+	}
+	mine.told       = now; // (the question says it too, and its two buttons are still to be let go)
+	mine.unanswered = 0;
 	g_join_back = GetState();
 	JoinTimerStop();
 	if (g_repeat_event == 0) {
@@ -2348,10 +2371,13 @@ Uint32 CopyTick(void* /*userdata*/, SDL_TimerID /*timer*/, Uint32 interval) {
 	return SDL_PushEvent(&e) ? 0 : interval;
 }
 
+// A pad without a player that can get one by the question: any where pads join, and that of somebody who only watches everywhere.
+bool CanJoin(int pad) { return (Libs::Controller::PadsJoin() || Libs::Controller::PadWatches(pad)) && Libs::Controller::PadPlayer(pad) < 0; }
+
 // Whether the question may come now: not over one that is open, or a page of its own.
 bool JoinMayAsk(int pad) {
 	const Page page = GetState().page;
-	return (page == Page::Closed || page == Page::Main || page == Page::Settings) && Libs::Controller::PadsJoin() && Libs::Controller::PadPlayer(pad) < 0;
+	return (page == Page::Closed || page == Page::Main || page == Page::Settings) && CanJoin(pad);
 }
 
 void JoinPress(int pad, uint64_t now) {
@@ -4675,7 +4701,9 @@ bool V2LeftRightRepeats(const MenuState& state) {
 // release before it bumps the token, so the tick does nothing.
 constexpr int         kResetTick    = -2;
 std::atomic<uint32_t> g_reset_token {0};
-SDL_TimerID           g_reset_timer = 0; // window thread
+SDL_TimerID           g_reset_timer = 0; // window thread, as the next
+constexpr int         kKeyboard     = -1;
+int                   g_reset_on    = kKeyboard; // the pad on which it is held
 constexpr uint64_t    kResetHoldNs  = 500000000ull;
 std::atomic<uint64_t> g_reset_since {0}; // SDL_GetTicksNS at the press while the hold runs, else 0 (the ring around Triangle)
 
@@ -4687,16 +4715,21 @@ Uint32 ResetTick(void* userdata, SDL_TimerID /*timer*/, Uint32 /*interval*/) {
 	SDL_PushEvent(&e);
 	return 0;
 }
-void V2ResetArm() {
+void V2ResetArm(int pad) {
 	if (g_repeat_event == 0) g_repeat_event = SDL_RegisterEvents(1);
 	if (g_repeat_event == 0) return;
 	if (g_reset_timer != 0) SDL_RemoveTimer(g_reset_timer);
+	g_reset_on           = pad;
 	const uint32_t token = g_reset_token.fetch_add(1) + 1;
 	g_reset_timer        = SDL_AddTimer(static_cast<Uint32>(kResetHoldNs / 1000000ull), ResetTick,
 	                                    reinterpret_cast<void*>(static_cast<uintptr_t>(token)));
 	g_reset_since.store(SDL_GetTicksNS(), std::memory_order_release);
 }
-void V2ResetCancel() {
+// It was let go on that pad before its time: no reset.
+void V2ResetCancel(int pad) {
+	if (pad != g_reset_on) {
+		return;
+	}
 	g_reset_token.fetch_add(1);
 	g_reset_since.store(0, std::memory_order_release);
 	if (g_reset_timer != 0) {
@@ -5439,16 +5472,23 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			return false;
 		}
 		if (event.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && static_cast<int>(event.gbutton.which) != st.pad) {
-			const int  pad    = static_cast<int>(event.gbutton.which);
+			const int pad = static_cast<int>(event.gbutton.which);
+			if (Libs::Controller::PadWatches(pad)) {
+				return true;
+			}
 			const bool guide  = event.gbutton.button == SDL_GAMEPAD_BUTTON_GUIDE;
 			const bool copies = guide && MayBeCopy(st.pad, pad) && Together(event.common.timestamp, g_presses[st.pad].opens); // of the press that has asked
 			if (!copies && (guide || event.gbutton.button == SDL_GAMEPAD_BUTTON_EAST)) {
+				JoinUnanswered(st.pad, event.common.timestamp);
 				JoinClose();
 			}
 			return true;
 		}
-		if (event.type == SDL_EVENT_KEY_DOWN && event.key.key != SDLK_ESCAPE && event.key.key != SDLK_F10) {
-			return true;
+		if (event.type == SDL_EVENT_KEY_DOWN) {
+			if (event.key.repeat || (event.key.key != SDLK_ESCAPE && event.key.key != SDLK_F10)) {
+				return true;
+			}
+			JoinUnanswered(st.pad, event.common.timestamp);
 		}
 	}
 	// menu V2: the touch pad and the motion sensors are the menu's too while it is open (the game had them at rest
@@ -5464,11 +5504,11 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		const int  pad     = static_cast<int>(event.gbutton.which);
 		auto&      presses = g_presses[pad];
 		presses.held       = down ? presses.held | PadBit(button) : presses.held & ~PadBit(button);
-		if (!down && g_held.load() == static_cast<int>(button) + 1) {
+		if (!down && g_held.load() == static_cast<int>(button) + 1 && g_held_on == pad) {
 			HoldStop();
 		}
 		if (!down && button == SDL_GAMEPAD_BUTTON_NORTH) {
-			V2ResetCancel(); // (released before 0.5 s: no reset)
+			V2ResetCancel(pad);
 		}
 		if (!down) {
 			TellNoPlayer(pad, button, event.common.timestamp);
@@ -5484,9 +5524,10 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 		NotePress(pad, button, event.common.timestamp);
 		const AsPad as(pad);
 		const bool  combination = (PadBit(button) & kShareOptions) != 0 && (presses.held & kShareOptions) == kShareOptions;
+		const bool  watches     = Libs::Controller::PadWatches(pad);
 		if (button == SDL_GAMEPAD_BUTTON_GUIDE || combination) {
 			presses.opens = event.common.timestamp;
-			if (GetState().page != Page::PadJoin && Libs::Controller::PadsJoin() && Libs::Controller::PadPlayer(pad) < 0) {
+			if (GetState().page != Page::PadJoin && CanJoin(pad)) {
 				JoinPress(pad, event.common.timestamp);
 				return true;
 			}
@@ -5501,6 +5542,9 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 			}
 			return true;
 		}
+		if (const MenuState st = GetState(); watches && !(st.page == Page::PadJoin && st.pad == pad)) {
+			return GameMenuOpen(); // (somebody else's menu: the question of who plays is all that he has here)
+		}
 		if (button == SDL_GAMEPAD_BUTTON_WEST && GameMenuOpen()) { // Square: Apply the page's staged rows
 			if (const MenuState st = GetState(); st.page == Page::Settings && StagedNow().Count() > 0) {
 				ApplyStaged(st);
@@ -5513,14 +5557,14 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 				return true;
 			}
 			if (button == SDL_GAMEPAD_BUTTON_NORTH) {
-				V2ResetArm();
+				V2ResetArm(pad);
 				return true;
 			}
 		}
 		if (GameMenuOpen() &&
 		    (button == SDL_GAMEPAD_BUTTON_DPAD_UP || button == SDL_GAMEPAD_BUTTON_DPAD_DOWN ||
 		     ((button == SDL_GAMEPAD_BUTTON_DPAD_LEFT || button == SDL_GAMEPAD_BUTTON_DPAD_RIGHT) && V2LeftRightRepeats(GetState())))) {
-			HoldStart(button); // (before the step: the step may leave the page, the repeat then checks the page again)
+			HoldStart(pad, button); // (before the step: the step may leave the page, the repeat then checks the page again)
 		}
 		switch (button) {
 			case SDL_GAMEPAD_BUTTON_DPAD_UP: return V2Navigate(-1, 0, false, false);
@@ -5539,7 +5583,7 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 	// (Yotei opened its own pause menu from the Enter/arrow releases of a menu session).
 	static std::array<bool, SDL_SCANCODE_COUNT> taken {};
 	if (event.type == SDL_EVENT_KEY_UP && event.key.key == SDLK_R) {
-		V2ResetCancel();
+		V2ResetCancel(kKeyboard);
 	}
 	if (event.type == SDL_EVENT_KEY_UP && event.key.scancode < SDL_SCANCODE_COUNT && taken[event.key.scancode]) {
 		taken[event.key.scancode] = false;
@@ -5587,7 +5631,7 @@ bool ProcessGameMenuInput(const SDL_Event& event) {
 				if (!repeat) V2TabStep(event.key.key == SDLK_Q ? -1 : 1);
 				return true;
 			case SDLK_R:
-				if (!repeat) V2ResetArm();
+				if (!repeat) V2ResetArm(kKeyboard);
 				return true;
 			default: return true;
 		}

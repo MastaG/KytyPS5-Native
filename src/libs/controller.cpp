@@ -309,10 +309,17 @@ static int g_gave_way = NO_PAD;
 // Player 1's place is the app's, with a pad there now or without one: hands go down for a while, and batteries are empty at any time. Nobody at this machine gets it by a press then, only
 // by asking for it (PadPut), or when the app has gone (AppPlayer). Caller holds g_router_mutex, as for the next one.
 static bool g_first_is_apps = false;
+static std::atomic<bool> g_watches {false}; // whoever is at the app only looks on (Watches), until he chooses something else there. Read without the lock too
+static bool g_app_is_here   = false; // it has said what it chose since its connection began (AppPlayer)
 static bool g_taken_back    = false; // somebody at this machine has asked for player 1's place since the last choice at the app
 
 static bool PadIsChosen(int id) {
 	return std::find(g_pads_chosen.begin(), g_pads_chosen.end(), id) != g_pads_chosen.end();
+}
+
+// A pad whose player only looks on: each of his that has not joined. Caller holds g_router_mutex.
+static bool Watches(int id) {
+	return g_watches && PadIsChosen(id) && std::any_of(g_pad_players.begin(), g_pad_players.end(), [id](const auto& p) { return p.first == id && p.second < 0; });
 }
 
 // Pads that have been used (see ClaimPlayerOneIfSilent). Caller holds g_router_mutex.
@@ -405,6 +412,14 @@ static bool PadIsPinned(int id) {
 static std::map<int, int> g_seats;
 static std::map<int, int> g_seat_players;
 
+// Whether that player's pad would get the place back.
+static bool PlaceWaits(int player) {
+	const bool keyboard = g_keyboard_player != 0 && player == static_cast<int>(g_keyboard_player) - 1;
+	const bool taken    = std::any_of(g_pad_players.begin(), g_pad_players.end(), [player](const auto& p) { return p.second == player; });
+	const bool left     = PadsJoin() && player != 0 && !g_joined[static_cast<size_t>(player)].load(std::memory_order_relaxed);
+	return !(keyboard || taken || left);
+}
+
 // The player whose pad this one was, when the place is still free; -1: none.
 static int SeatPlayer(int seat) {
 	const auto it = g_seat_players.find(seat);
@@ -412,15 +427,18 @@ static int SeatPlayer(int seat) {
 		return -1;
 	}
 	const int player = it->second;
-	if (player < 0) {
-		g_seat_players.erase(it);
-		return -1;
-	}
-	const bool keyboard = g_keyboard_player != 0 && player == static_cast<int>(g_keyboard_player) - 1;
-	const bool taken    = std::any_of(g_pad_players.begin(), g_pad_players.end(), [player](const auto& p) { return p.second == player; });
-	const bool left     = PadsJoin() && player != 0 && !g_joined[static_cast<size_t>(player)].load(std::memory_order_relaxed);
 	g_seat_players.erase(it);
-	return keyboard || taken || left ? -1 : player;
+	return player >= 0 && PlaceWaits(player) ? player : -1;
+}
+
+// Whoever is at the app has given up what his pads had: none gets its place back later, and those of the pads that are away are free. Caller holds g_router_mutex.
+static void ForgetSeats() {
+	for (const auto& [seat, player]: g_seat_players) {
+		if (player > 0 && std::none_of(g_pad_players.begin(), g_pad_players.end(), [player = player](const auto& p) { return p.second == player; })) {
+			g_joined[static_cast<size_t>(player)].store(false, std::memory_order_relaxed);
+		}
+	}
+	g_seat_players.clear();
 }
 
 // Every structure keyed by a pad drops it when it disconnects: SDL gives a reconnected pad a new id.
@@ -864,6 +882,8 @@ void EmergencyShutdown() {
 	g_pads_chosen.clear();
 	g_gave_way      = NO_PAD;
 	g_first_is_apps = g_taken_back = false;
+	g_watches                      = false;
+	g_app_is_here                  = false;
 	g_seats.clear();
 	g_seat_players.clear();
 	g_pushed_out     = {NO_PAD, 0};
@@ -1635,7 +1655,7 @@ static void RefreshPlayers(bool carry_output, int switched_on) {
 		}
 	}
 	for (auto& [id, player]: g_pad_players) {
-		if (player >= 0 || (PadsJoin() && id != switched_on) || IsSense(id)) {
+		if (player >= 0 || (PadsJoin() && id != switched_on) || IsSense(id) || Watches(id)) {
 			continue;
 		}
 		const auto free = std::find(taken.begin(), taken.end(), false);
@@ -1764,25 +1784,31 @@ static bool SeatFarPad(int id, int seat, const FarPad::Choice& choice) {
 		mine = seat != 0 ? SeatPlayer(seat) : -1;
 		return true;
 	}
-	const int  player = choice.player - 1;
-	const bool alone  = g_pads_chosen.empty();
+	const bool alone = g_pads_chosen.empty();
 	g_pads_chosen.push_back(id); // removed in PadForget
 	if (std::exchange(g_choice, choice.number) != choice.number) {
 		g_seat_players.erase(seat); // the choice is newer than the place it had
 		g_taken_back = false;
+		g_watches    = choice.player == FarPad::WATCHES;
+		if (g_watches) {
+			ForgetSeats();
+		}
 	}
+	// (who watches has asked for no place, but this pad may have joined before it went)
+	const bool watches = choice.player == FarPad::WATCHES;
+	const int  player  = watches ? 0 : choice.player - 1;
 	// The app's first one, or the one that had the place and is back: it may be somebody else's meanwhile. Or any of them, while the place is the app's and has no pad: it is the same player.
 	const auto before = g_seat_players.find(seat);
 	const auto holder = PadOf(player);
 	const bool ours   = holder != g_pad_players.end() && PadIsChosen(holder->first);
-	const bool waits  = player == 0 && g_first_is_apps && holder == g_pad_players.end();
-	const bool had    = (before != g_seat_players.end() ? before->second == player : alone) && !(player == 0 && g_taken_back);
+	const bool waits  = player == 0 && !watches && g_first_is_apps && holder == g_pad_players.end();
+	const bool had    = (before != g_seat_players.end() ? before->second == player : alone && !watches) && !(player == 0 && g_taken_back);
 	if (!ours && (waits || had)) {
 		g_seat_players.erase(seat);
 		return GiveChosen(id, player);
 	}
 	mine = SeatPlayer(seat);
-	if (mine < 0 && player == 0 && g_first_is_apps && holder != g_pad_players.end() && holder->first == g_headset_pad && g_beside_headset == NO_PAD) {
+	if (mine < 0 && player == 0 && !watches && g_first_is_apps && holder != g_pad_players.end() && holder->first == g_headset_pad && g_beside_headset == NO_PAD) {
 		g_beside_headset = id; // whoever wears it takes this one in his hands as well
 	}
 	return true;
@@ -1838,6 +1864,30 @@ void Connect(int id) {
 	}
 }
 
+// He only looks on from now on: whoever gave way to him goes on, and his pads have no player. Caller holds g_router_mutex, and refreshes the players.
+static void AppWatches() {
+	ForgetSeats();
+	for (auto& [id, player]: g_pad_players) {
+		if (PadIsChosen(id) && player >= 0) {
+			g_joined[static_cast<size_t>(player)].store(false, std::memory_order_relaxed); // (player 1's is not asked for)
+			player = -1;
+		}
+	}
+	if (std::exchange(g_first_is_apps, false) && PadOf(0) == g_pad_players.end()) {
+		g_beside_headset = NO_PAD;
+		GiveBackPlayerOne();
+	}
+	std::fprintf(stderr, "pad: the app only watches, and its controllers have no player\n");
+}
+
+bool PadWatches(int id) {
+	if (!g_watches) { // (asked with every event of every pad)
+		return false;
+	}
+	Common::LockGuard lock(g_router_mutex);
+	return Watches(id);
+}
+
 void HeadsetHandsChanged() {
 	Common::LockGuard lock(g_router_mutex); // (as in Connect: whichever of the two is later asks for the kind later)
 	if (const auto far = FarPads::Find(g_headset_pad); far != nullptr) {
@@ -1858,7 +1908,13 @@ void PadChosen() {
 			return;
 		}
 		g_taken_back = false;
-		int id       = g_pads_chosen.front();
+		g_watches    = choice.player == FarPad::WATCHES;
+		if (g_watches) {
+			AppWatches();
+			RefreshPlayers(true);
+			return;
+		}
+		int id = g_pads_chosen.front();
 		for (const int other: {1, 0}) { // the one that has a place that can be chosen, player 1's before all
 			if (const auto pad = PadOf(other); pad != g_pad_players.end() && PadIsChosen(pad->first)) {
 				id = pad->first;
@@ -1888,7 +1944,7 @@ static void TakeOut(int id) {
 	PadForget(id);
 }
 
-void AppPlayer(int player) {
+void AppPlayer(int player, uint32_t choice) {
 	Common::LockGuard lock(g_router_mutex);
 	if (player == 0) {
 		// Its pads have been pulled out, and the window's thread may hear of that only later, when another app has pads here already. So they end now, and that one inherits nothing
@@ -1898,6 +1954,7 @@ void AppPlayer(int player) {
 		for (const int id: gone) {
 			TakeOut(id);
 		}
+		g_app_is_here    = false;
 		g_first_is_apps  = false;
 		const auto first = PadOf(0);
 		if (g_gave_way != NO_PAD && first == g_pad_players.end() && !KeyboardOwnsPlayerOne()) {
@@ -1911,10 +1968,47 @@ void AppPlayer(int player) {
 		}
 		return;
 	}
-	if (player != 1 && g_pads_chosen.empty() && std::exchange(g_first_is_apps, false) && PadOf(0) == g_pad_players.end()) { // (with a pad there PadChosen does it)
+	const bool was_here = std::exchange(g_app_is_here, true);
+	if (!g_pads_chosen.empty()) {
+		return; // (PadChosen does it)
+	}
+	const bool places = g_first_is_apps || !g_seat_players.empty(); // that wait for its pads
+	if (player == FarPad::WATCHES) {
+		if (std::exchange(g_choice, choice) != choice) { // (the same: its connection was lost, and he keeps them)
+			g_taken_back = false;
+			g_watches    = true;
+			AppWatches();
+			if (places) {
+				RefreshPlayers(PadsJoin());
+			}
+		}
+	} else if (player == 1) {
+		if (was_here && places && !g_first_is_apps) { // he was another one until now. (At first it may be another app than the one whose places wait: those stay.)
+			ForgetSeats();
+			RefreshPlayers(PadsJoin());
+		}
+	} else if (std::exchange(g_first_is_apps, false) && PadOf(0) == g_pad_players.end()) {
 		GiveBackPlayerOne();
 		RefreshPlayers(PadsJoin());
 	}
+}
+
+int AppPlays(int player, uint32_t choice) {
+	Common::LockGuard lock(g_router_mutex);
+	if (choice != g_choice || (g_pads_chosen.empty() && g_seat_players.empty())) {
+		return std::max(player, 0); // no pad of his has come since
+	}
+	if (g_first_is_apps) {
+		return 1;
+	}
+	int first = Config::MAX_PLAYERS;
+	for (const auto& [id, its]: g_pad_players) {
+		first = its >= 0 && PadIsChosen(id) ? std::min(first, its) : first;
+	}
+	for (const auto& [seat, its]: g_seat_players) { // (player 1's place he gets from whoever has it, as SeatFarPad says)
+		first = its >= 0 && (PlaceWaits(its) || (its == 0 && player == 1 && !g_taken_back)) ? std::min(first, its) : first;
+	}
+	return first < Config::MAX_PLAYERS ? first + 1 : 0;
 }
 
 bool PlayerOneIsApps() {
@@ -1961,7 +2055,7 @@ void CycleKeyboardPlayer() {
 // player 1: the first pad used while player 1's pad has stayed silent takes player 1 over. Caller holds g_router_mutex.
 // (g_pads_heard is declared with the router state; a pad leaves it when it disconnects.)
 static void ClaimPlayerOneIfSilent(int id) {
-	if (id == HOST_INPUT_CONTROLLER_ID || IsSense(id)) {
+	if (id == HOST_INPUT_CONTROLLER_ID || IsSense(id) || Watches(id)) {
 		return;
 	}
 	const bool first_use = g_pads_heard.insert(id).second;
@@ -2017,6 +2111,9 @@ static bool AxisUsed(int id, Axis axis, int value) {
 }
 
 void PadUsed(int id) {
+	if (PadWatches(id)) {
+		return;
+	}
 	const bool headset = id == g_headset_pad;
 	NoteLastPad(headset);
 	if (headset) {
@@ -2066,7 +2163,7 @@ void SetAxis(int id, Axis axis, int value) {
 		held->axes[static_cast<size_t>(axis)] = value;
 	}
 	const bool headset = id == g_headset_pad;
-	const bool used    = (PadsJoin() || g_headset_pad != NO_PAD) && id != HOST_INPUT_CONTROLLER_ID && AxisUsed(id, axis, value);
+	const bool used    = (PadsJoin() || g_headset_pad != NO_PAD) && id != HOST_INPUT_CONTROLLER_ID && !Watches(id) && AxisUsed(id, axis, value);
 	if (used) {
 		NoteLastPad(headset);
 		if (headset) {
@@ -2370,6 +2467,8 @@ static bool PadPut(int id, int player) {
 		return false;
 	}
 	if (self->second != player) {
+		const auto had = PadOf(0);
+		const int  one = had != g_pad_players.end() ? had->first : NO_PAD; // player 1's pad until now
 		for (auto& other: g_pad_players) {
 			if (other.first != id && other.second == player) {
 				other.second = self->second; // a swap; -1 (waiting) when this pad had no player
@@ -2388,6 +2487,8 @@ static bool PadPut(int id, int player) {
 				g_gave_way      = NO_PAD;
 				g_first_is_apps = false;
 				g_taken_back    = true;
+			} else if (one != NO_PAD && !PadIsChosen(one) && one != g_headset_pad) {
+				g_gave_way = one; // to the app, though it was chosen on its pad: he has the place again when that goes
 			}
 		}
 	}
