@@ -41,8 +41,8 @@ int Main() {
 	                               .choice = SwitchIn(std::filesystem::path(asked.folder).parent_path()),
 	                               .may_start = [folder = asked.folder](const KytyLink::PublicKey& device) { return Link::MayStart(folder, device); },
 	                               .name   = name,
+	                               .pads   = asked.pads ? AppPads::Maker(SteamPad::Make) : AppPads::Maker(),
 	                               .seen   = SeenSign::FileIn(runtime),
-	                               .pads   = asked.pads ? AppPads::Maker(SteamPad::Make) : AppPads::Maker([] { return nullptr; }),
 	                               .sound  = asked.sound,
 	                               .hdr    = asked.hdr,
 	                               .colour = asked.colour};

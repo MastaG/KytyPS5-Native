@@ -82,7 +82,7 @@ public:
 // A pad of this machine's, made by uinput, which Steam takes for an Xbox 360 pad: the kind that it knows without asking the player anything. It is there from Make to its end.
 class SteamPad final: public PadOut {
 public:
-	// Null: it cannot be made.
+	// Null: it cannot be made, and the log says why.
 	static std::unique_ptr<PadOut> Make();
 	~SteamPad() override;
 	SteamPad(const SteamPad&)            = delete;

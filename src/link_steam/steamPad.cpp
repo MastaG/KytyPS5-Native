@@ -122,6 +122,7 @@ PadRumble::Motors PadRumble::Now(uint64_t now_us) const {
 std::unique_ptr<PadOut> SteamPad::Make() {
 	const int device = open("/dev/uinput", O_RDWR | O_NONBLOCK | O_CLOEXEC); // (Steam's own rules for udev let the user who is signed in have it)
 	if (device < 0) {
+		std::fprintf(stderr, "KytyLink: Steam: no controllers: /dev/uinput: %s\n", std::strerror(errno));
 		return nullptr;
 	}
 	uinput_setup what {};
@@ -140,6 +141,7 @@ std::unique_ptr<PadOut> SteamPad::Make() {
 		good          = good && ioctl(device, UI_ABS_SETUP, &setup) == 0;
 	}
 	if (!good || ioctl(device, UI_DEV_SETUP, &what) != 0 || ioctl(device, UI_DEV_CREATE) != 0) {
+		std::fprintf(stderr, "KytyLink: Steam: no controllers: uinput does not make one: %s\n", std::strerror(errno));
 		close(device);
 		return nullptr;
 	}

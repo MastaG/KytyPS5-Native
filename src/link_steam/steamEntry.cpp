@@ -137,6 +137,8 @@ bool SteamEntry::Open() {
 		Say(why.c_str());
 		m_over = Over {KytyLink::RunEnd::Stopped, why};
 		m_capture.End();
+	} else if (m_pads != nullptr && m_pads->HasFailed()) { // (the log says why)
+		m_over = Over {KytyLink::RunEnd::Stopped, "No controllers"};
 		return false;
 	}
 	m_open = true;

@@ -67,9 +67,10 @@ uint64_t AppPads::Step(uint64_t now_us) {
 			one.emplace();
 			one->plugged = pad.plugged;
 		}
-		if (!one->tried && std::ranges::count_if(m_all, [](const auto& o) { return o && o->out != nullptr; }) < static_cast<std::ptrdiff_t>(MOST)) {
+		if (m_maker && !one->tried && std::ranges::count_if(m_all, [](const auto& o) { return o && o->out != nullptr; }) < static_cast<std::ptrdiff_t>(MOST)) {
 			one->tried = true;
 			one->out   = m_maker();
+			m_failed   = m_failed || one->out == nullptr;
 		}
 		if (one->out == nullptr) {
 			continue;

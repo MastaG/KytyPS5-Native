@@ -29,12 +29,13 @@ public:
 	static constexpr size_t MOST = 4; // Steam and most games have places for so many
 
 	using Maker = std::function<std::unique_ptr<PadOut>()>;
-	AppPads(KytyLink::HostPads& pads, Maker maker);
+	AppPads(KytyLink::HostPads& pads, Maker maker); // no maker: there are to be none
 	~AppPads();
 	AppPads(const AppPads&)            = delete;
 	AppPads& operator=(const AppPads&) = delete;
 
-	void News(); // any thread: KytyLink::HostNews::Input
+	void               News(); // any thread: KytyLink::HostNews::Input
+	[[nodiscard]] bool HasFailed() const { return m_failed; } // the app has a pad, and this machine did not let one be made
 
 private:
 	void     Main();
@@ -44,9 +45,9 @@ private:
 	const Maker                                           m_maker;
 	const int                                             m_wake; // eventfd
 	std::array<std::optional<OnePad>, KytyLink::MAX_PADS> m_all;
-	std::atomic_bool                                      m_over {false
-};
-	std::thread                                         m_thread;
+	std::atomic_bool                                      m_over {false};
+	std::atomic_bool                                      m_failed {false};
+	std::thread                                           m_thread;
 };
 
 } // namespace Libs::LinkSteam

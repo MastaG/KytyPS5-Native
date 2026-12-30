@@ -447,6 +447,19 @@ void Unannounced(World& world) {
 	CHECK(scene.Times("agreed") == 0 && Read(scene.pads).empty() && std::strcmp(viewer.session.Status().note.data(), "Not announced") == 0);
 }
 
+// This machine lets nobody make a pad: said, and not a screen where no button does anything.
+void NoPads(World& world) {
+	Scene scene(world, "nopads");
+	std::ofstream(scene.busy.string() + ".no-pads") << "";
+	Viewer viewer(scene.port);
+	CHECK(viewer.Next(8000) && !Within(700, [&] { return !viewer.Next(100); })); // (nobody has asked for one yet)
+	viewer.session.Pads().Describe(Pad(0));
+	viewer.session.Pads().State(0, {});
+	CHECK(Within(1500, [&] { return !viewer.IsConnected(); }));
+	scene.HasEndedWell();
+	scene.HasSaid(RunEnd::Stopped, "No controllers");
+}
+
 // The machine is busy: one that runs ends and says why, and one that is begun then takes nothing at all.
 void Busy(World& world) {
 	Scene  scene(world, "busy");
@@ -598,6 +611,7 @@ int main(int count, char** words) {
 	run("switched off", SwitchedOff);
 	run("who may", WhoMay);
 	run("unannounced", Unannounced);
+	run("no pads", NoPads);
 	world.End();
 	std::printf("LinkSteamEntryTests: all passed\n");
 	return 0;
