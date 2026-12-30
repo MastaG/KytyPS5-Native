@@ -398,6 +398,37 @@ void FrameLimit() {
 		CHECK(g.holds >= 5 && g.holds <= 13);
 		CHECK(play([](int i) { return i % 2 == 0 ? 1.0 / 62 : 1.0 / 48; }, 6000).second <= 2);     // near the edge
 	}
+	// Kyty's menu pauses the game, which reaches the limit then: the row goes on saying how it runs in play (I123). What was so before the menu stays, and a game
+	// that reaches the limit in play as well is said to, a little later.
+	for (const bool vrr: {true, false}) {
+		for (const bool hold: {true, false}) {
+			Begin("InTheMenu", (vrr ? 1 : 0) + (hold ? 2 : 0), {Maker::Fsr3});
+			g.latency = 0.0055;
+			Side       side({.hold = hold});
+			const auto play = [&](bool menu, double fps, int frames) { // what is told at the end, and how often that changed
+				const int before = g.rooms;
+				g.menu           = menu;
+				Game game {.interval = [fps](int) { return 1 / fps; }, .frames = frames};
+				if (vrr) {
+					PlayVrr(side, game, 60, 60);
+				} else {
+					PlayFixed(side, game, {});
+				}
+				return std::pair {g.told, g.rooms - before};
+			};
+			using Told      = FrameGenHost::Room;
+			const double in_play = hold ? 40 : 25; // (without the hold 2x wants twice its rate to fit)
+			CHECK(play(false, in_play, 200) == (std::pair {Told::There, 0}));
+			CHECK(play(true, 70, 1500) == (std::pair {Told::There, 0}));
+			CHECK(play(false, in_play, 400) == (std::pair {Told::There, 0}));
+			CHECK(play(true, 70, 1500) == (std::pair {Told::There, 0}));
+			CHECK(play(false, 70, 600) == (std::pair {Told::Full, 1}));
+			CHECK(play(true, 70, 600) == (std::pair {Told::Full, 0})); // (as in play)
+			CHECK(play(false, in_play, 1500) == (std::pair {Told::There, 1}));
+			g.menu = false;
+			side.Clear();
+		}
+	}
 	// What makes no pictures is not held: a menu, a film. And it is again when they are back.
 	for (const bool vrr: {true, false}) {
 		Begin("HeldAtHalf", 1, {Maker::Fsr3});

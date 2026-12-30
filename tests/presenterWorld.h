@@ -76,6 +76,7 @@ struct World {
 	int      generators = 0, made = 0, refuse = 0 /* percent of the frames a generator refuses */;
 	bool     held = false, revoked = false; // revoked: the grant ends between being read and a generator being made
 	int      rooms = 0;                     // how often that changed
+	bool     menu  = false;                 // Kyty's menu is open
 	FrameGenHost::Room told = FrameGenHost::Room::There; // ... and what it is
 	double   work = 0;                      // how long the game's last frame took, as FrameGen::NoteGameFrame has it
 	double   hold = 0;                      // how long each of the game's frames has to stand, in seconds (FrameGenHost::hold)
@@ -432,7 +433,8 @@ struct Side {
 		                                 g.hold = seconds;
 		                                 g.holds++;
 	                                 },
-	                             .work = [] { return g.work; }}};
+	                             .work = [] { return g.work; },
+	                             .menu = [] { return g.menu; }}};
 	uint64_t          boundary = 0;
 	vk::Extent2D      size {1280, 720};
 	uint32_t          flags = 0; // of the game's frames: 4 is HDR (PQ)
