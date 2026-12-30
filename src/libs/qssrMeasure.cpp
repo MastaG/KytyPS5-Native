@@ -82,6 +82,9 @@ struct State {
 	Dispatch                           smallest, largest;   // of the latter, by their render size
 	std::array<Kinds, 2>               kinds; // of a plain dispatch, of a reset
 	std::atomic<uint32_t>              context_lines {0};
+	std::array<std::array<float, 2>, 96> jitters;    // of the first dispatches of a window, in the title's order
+	uint32_t                           jitter_n = 0; // (one at another render size starts them again)
+	uint32_t                           jitter_w = 0, jitter_h = 0;
 	volatile uint64_t*                 stamps = nullptr;
 };
 State& The() {
@@ -192,6 +195,12 @@ int KYTY_SYSV_ABI RunDispatch(const void* context, CommandBuffer* commands, cons
 	std::lock_guard lock(s.mutex);
 	s.cpu[s.cpu_now].Add(static_cast<float>((now - t0) * 1e3));
 	s.calls++;
+	if (code == 0 && params != nullptr) {
+		if (d.width != s.jitter_w || d.height != s.jitter_h) s.jitter_n = 0;
+		s.jitter_w = d.width;
+		s.jitter_h = d.height;
+		if (s.jitter_n < s.jitters.size()) s.jitters[s.jitter_n++] = {params->jitter[0], params->jitter[1]};
+	}
 	if (code != 0) {
 		s.refused++;
 	} else if (!follow) {
@@ -328,6 +337,7 @@ void LogWindow(State& s, double seconds, TimeWindow& gpu, double mhz) {
 	uint32_t    calls = 0, refused = 0, unread = 0, more = 0;
 	Dispatch    smallest, largest;
 	TimeWindow* cpu = nullptr;
+	std::string jitters;
 	{
 		std::lock_guard lock(s.mutex);
 		cpu = &s.cpu[s.cpu_now];
@@ -339,7 +349,15 @@ void LogWindow(State& s, double seconds, TimeWindow& gpu, double mhz) {
 		smallest = s.smallest;
 		largest  = s.largest;
 		s.shown  = 0;
+		if (s.jitter_n != 0) jitters = std::to_string(s.jitter_w) + "x" + std::to_string(s.jitter_h) + ":";
+		for (uint32_t i = 0; i < s.jitter_n; i++) {
+			char text[40];
+			std::snprintf(text, sizeof(text), " %.5f,%.5f", static_cast<double>(s.jitters[i][0]), static_cast<double>(s.jitters[i][1]));
+			jitters += text;
+		}
+		s.jitter_n = 0;
 	}
+	if (!jitters.empty()) std::fprintf(stderr, "qssr measure: %.1f s: jitter of dispatches in a row, render %s\n", seconds, jitters.c_str());
 	const auto        c = cpu->Take(), g = gpu.Take();
 	const std::string without = TakeWithoutTime(unread);
 	if (more != 0) {
