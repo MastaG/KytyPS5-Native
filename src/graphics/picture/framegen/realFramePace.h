@@ -69,6 +69,20 @@ public:
 		wait_ = std::max(free_ - now, 1e-6);
 	}
 
+	// ---- A generated picture that comes later, from a program of its own (frameGenDriver.h, PicturesCome) ----
+	// How long the real frame can still leave it: until its own time, the usual one for a picture and the wait behind it, or the last moment that a picture is worth showing at.
+	[[nodiscard]] double Leaves(double now) const { return flip_ + (latency_ > 0 ? std::min(latency_ + wait_, Latest()) : Latest()) - now; }
+	// A picture that nobody saw was made in so long, or was not made in it.
+	void Took(double seconds) {
+		if (interval_ == 0) return;
+		const double took = std::clamp(seconds, 0.001, 0.1);
+		latency_          = latency_ == 0 ? took : 0.5 * (latency_ + took);
+	}
+	// They take longer than the game leaves them. (Over when they are a tenth below that.)
+	[[nodiscard]] bool TooSlow() {
+		return too_slow_ = interval_ > 0 && latency_ > (too_slow_ ? 0.9 : 1.0) * Latest();
+	}
+
 	// The frames have another look from here on (HDR, a size): what was learned of the time they take is not theirs.
 	void Another() {
 		latency_ = lead_ = 0;
@@ -88,6 +102,8 @@ public:
 
 private:
 	[[nodiscard]] double Bounded(double wait) const;
+	// After a flip. The real frame has to be out when the next flip comes, and the display shows the picture before it for a while: half its shortest frame at least.
+	[[nodiscard]] double Latest() const { return interval_ > 0 ? std::max(interval_ - 0.5 * shortest_, 0.5 * interval_) : 0.025; }
 
 	double flip_     = 0; // the last flip
 	LateFrame late_frame_;
@@ -102,6 +118,7 @@ private:
 	bool   first_    = false; // the next one shown tells the lead at once
 	double free_     = 0; // when the display can show another picture
 	double shortest_ = 0.0084;
+	bool   too_slow_ = false;
 };
 
 } // namespace Picture::FrameGen

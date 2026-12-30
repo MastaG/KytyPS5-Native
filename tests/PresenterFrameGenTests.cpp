@@ -624,10 +624,11 @@ void PicturesThatCome() {
 	struct Case {
 		bool   dynamic, vrr;
 		double program;
-		bool   in_time; // it is through before its picture's turn, and before the next frame
+		bool   no_wait; // the present thread stands still for it at no time: never at 2x; at the dynamic cadence where the program is through before the next frame
 	};
 	for (const Case& c: {Case {true, false, 0.006, true}, Case {true, true, 0.006, true}, Case {false, false, 0.006, true}, Case {true, false, 0.013, true}, Case {true, false, 0.03, false},
-	                     Case {false, false, 0.03, false}, Case {true, true, 1.0, false}}) {
+	                     Case {false, false, 0.03, true}, Case {true, true, 1.0, false}, Case {false, true, 0.006, true}, Case {false, true, 0.03, true}, Case {false, false, 0.05, true},
+	                     Case {false, true, 0.05, true}, Case {false, true, 1.0, true}, Case {false, false, 1.0, true}}) {
 		Begin("PicturesThatCome", static_cast<int>(c.program * 1000) + (c.dynamic ? 1000 : 0) + (c.vrr ? 2000 : 0), {Maker::Helix, c.dynamic});
 		g.latency = 0.001;
 		g.program = 0.001; // (it starts: until its time is known a picture is shown when it is there)
@@ -644,8 +645,8 @@ void PicturesThatCome() {
 		play(60);
 		const int waits = g.waits, copied = g.copied;
 		play(120);
-		if (c.program < 1) CHECK(g.copied > copied + 60);
-		if (c.in_time) CHECK(g.waits == waits);
+		if (c.program < 0.03 || (c.program < 0.05 && !(c.vrr && !c.dynamic))) CHECK(g.copied > copied + 60);
+		if (c.no_wait) CHECK(g.waits == waits);
 		g.Allow({}); // (one can still be on its way)
 		side.Flip(side.NewFrame());
 		side.Clear();
@@ -663,6 +664,84 @@ void PicturesThatCome() {
 		}
 		CHECK(g.losses == 1 && g.generators == 0 && g.sets.empty() && g.asked > 5);
 		side.Clear();
+	}
+}
+
+// ---- 2x with VRR and a program that is slow: the game's frames do not wait for it, and the player reads why no picture comes ----
+void ProgramThatIsTooSlow() {
+	struct Case {
+		double interval, hz, program;
+		bool   shown; // there is time for its pictures
+	};
+	for (const Case& c: {Case {1 / 30.0, 120, 0.008, true}, Case {1 / 30.0, 120, 0.022, true}, Case {1 / 30.0, 120, 0.032, false}, Case {1 / 30.0, 120, 0.045, false}, Case {1 / 30.0, 120, 1.0, false},
+	                     Case {1 / 60.0, 165, 0.010, true}, Case {1 / 60.0, 165, 0.016, false}, Case {1 / 60.0, 165, 0.030, false}}) {
+		Begin("ProgramThatIsTooSlow", static_cast<int>(c.program * 1000 + 100 / c.interval), {Maker::Helix});
+		g.latency = 0.001;
+		g.program = 0.004;
+		Side       side;
+		const auto play = [&](double program, int frames) { // the longest that one of the game's frames was behind its flip, any and one without a picture; how many pictures were shown
+			g.program            = program;
+			const int    before  = g.shown_generated;
+			const size_t from    = g.handed.size();
+			g.broke.clear();
+			PlayVrr(side, [&](int) { return c.interval; }, frames, c.hz);
+			double longest = 0, alone = 0;
+			for (size_t i = from; i < g.handed.size(); i++) {
+				const auto& h = g.handed[i];
+				if (h.generated) continue;
+				const double behind = h.at - g.taken[static_cast<uint64_t>(g.content[h.serial])];
+				longest             = std::max(longest, behind);
+				if (i > 0 && !g.handed[i - 1].generated) alone = std::max(alone, behind);
+			}
+			return std::array {longest, alone, static_cast<double>(g.shown_generated - before)};
+		};
+		CHECK(play(0.004, 200)[2] > 180 && g.broke.empty());
+		const double first = play(c.program, 100)[1]; // (it learns how long they take)
+		if (!c.shown) CHECK(first < c.interval - 0.5 / c.hz + 0.0013); // one that is late costs its real frame no more than the time that this one would have had (and what looking and drawing take)
+		const int  waits = g.waits;
+		const auto [longest, alone, shown] = play(c.program, 400);
+		CHECK(g.waits == waits && std::max(longest, alone) < c.interval + 0.001);
+		if (c.shown) {
+			CHECK(shown > 380 && g.broke.empty());
+		} else {
+			CHECK(shown <= 4 && g.broke == Picture::FrameGen::kTooSlow);
+			int late = 0; // the game's frames go out at their flips, but for one picture a second that is made to see whether it is still so
+			for (size_t i = g.handed.size() - 300; i < g.handed.size(); i++) late += g.handed[i].at - g.taken[static_cast<uint64_t>(g.content[g.handed[i].serial])] > 0.002 ? 1 : 0;
+			CHECK(late <= 300 * c.interval + 2);
+		}
+		(void)play(0.004, static_cast<int>(8 / c.interval)); // it is fast again
+		CHECK(play(0.004, 200)[2] > 180 && g.broke.empty());
+		g.Allow({});
+		side.Flip(side.NewFrame());
+		side.Clear();
+	}
+}
+
+// ---- Its program ends in the middle of a picture: that one is never shown, though the program says that it is through with it, and the game's frame behind it is ----
+void ProgramThatEndsAtAPicture() {
+	for (const bool dynamic: {false, true}) {
+		for (const bool vrr: {false, true}) {
+			for (const PaceMode mode: {PaceMode::Midway, PaceMode::Off}) {
+				Begin("ProgramThatEndsAtAPicture", (dynamic ? 1 : 0) + (vrr ? 2 : 0) + (mode == PaceMode::Off ? 4 : 0), {Maker::Helix, dynamic});
+				g.latency = 0.001;
+				g.program = 0.008;
+				Side       side {{.mode = mode}};
+				const auto play = [&](int frames) {
+					if (vrr) {
+						PlayVrr(side, [](int) { return 1 / 30.0; }, frames, 120);
+					} else {
+						PlayFixed(side, 1 / 30.0, frames, 60);
+					}
+				};
+				play(40);
+				CHECK(g.shown_generated > 20);
+				g.ends_at = g.asked + 1; // (HelixSR's stand-in checks that nothing is copied after that, and Show that no frame without its picture is shown)
+				const size_t before = g.shown.size();
+				play(40);
+				CHECK(g.ended && g.losses == 1 && g.generators == 0 && g.sets.empty() && g.shown.size() >= before + 37);
+				side.Clear();
+			}
+		}
 	}
 }
 
@@ -879,6 +958,8 @@ int main() {
 	NothingAcrossAGap();
 	EveryPair();
 	PicturesThatCome();
+	ProgramThatIsTooSlow();
+	ProgramThatEndsAtAPicture();
 	PairThatIsNotTaken();
 	GrantThatEnds();
 	GeneratorThatEnds();

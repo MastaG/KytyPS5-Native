@@ -4,6 +4,7 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/control/cadenceSwitches.h"
+#include "graphics/picture/framegen/unusableFrames.h"
 
 #include <cstdio>
 #include <utility>
@@ -14,15 +15,25 @@ FrameGenCommon::FrameGenCommon(FrameGenHost presenter)
     : host(std::move(presenter)), generators(host.graphics, host.scheduler, host.frames), log(Picture::Control::ThePaceLog()) {}
 
 void FrameGenCommon::PutUp(Presenter::Frame& frame) {
-	if (frame.coming != 0) (void)Bring(true);
 	if (host.main.frame != nullptr && host.main.frame != &frame) Release(host.main.frame);
 	host.main = {&frame, 0, false};
 	host.present();
 }
 
 void FrameGenCommon::Release(Presenter::Frame* frame) {
-	if (frame->coming != 0) generators.Get()->Forget(*frame); // (its generator is there: one that goes brings its picture first)
+	if (auto* const driver = generators.Get(); frame->coming != 0 && driver != nullptr) driver->Forget(*frame);
+	frame->coming = 0;
 	host.frames.Release(frame);
+}
+
+void FrameGenCommon::TooLate(Presenter::Frame* frame) {
+	const bool came = !StillComing(*frame);
+	Release(frame);
+	if (!came) TellTooSlow();
+}
+
+void FrameGenCommon::TellTooSlow() {
+	if (const auto* const driver = generators.Get(); driver != nullptr && !driver->Failed()) NativeUpscaler::FgUnusable(Picture::FrameGen::kTooSlow);
 }
 
 bool FrameGenCommon::Bring(bool wait) {

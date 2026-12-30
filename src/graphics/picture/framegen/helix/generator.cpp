@@ -109,6 +109,7 @@ private:
 	Hud::Step                   m_hud; // elements of the HUD that go with the scene
 	void                        (*const m_works)();
 	const TellUnusable          m_unusable;
+	bool                        m_told_works = false;
 	const std::shared_ptr<Link> m_link; // shared with its errands, the last of which ends it
 
 	Wire::Frame m_frame {};
@@ -258,11 +259,12 @@ bool Helix::Ask(float t) {
 	Tell(order);
 	m_coming = true;
 	m_at     = order.moment.At();
-	m_works();
+	if (!std::exchange(m_told_works, true)) m_works();
 	return true;
 }
 
 bool Helix::There(bool wait) {
+	if (m_done == 0) return true; // (nothing yet)
 	if (wait) (void)m_link->Await(m_done);
 	return wait || m_link->Reached(m_done);
 }

@@ -152,6 +152,7 @@ struct World {
 	bool                helix     = false; // HelixSR's generator is there: a program of its own makes the pictures
 	double              program   = 0.006; // seconds it needs for one
 	int                 asked = 0, copied = 0, waits = 0; // pictures asked of it, and put into a frame; how often the present thread stood still for it
+	int                 ends_at = 0; // the picture that it ends at; 0: none
 	bool                recording = false; // a command buffer is open
 
 	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
@@ -460,10 +461,11 @@ struct Fake final: Generator { // it checks the order that helix/generator.h ask
 		g.Made(static_cast<double>(t));
 		g.asked++;
 		Asks(order);
+		g.ended |= g.asked == g.ends_at;
 		return coming = true;
 	}
 	bool There(bool wait) override {
-		CHECK(coming);
+		if (g.ended) return true; // (a program that ends says so at once)
 		if (wait && ready > g.now) {
 			g.now = ready;
 			g.waits++;
@@ -471,7 +473,7 @@ struct Fake final: Generator { // it checks the order that helix/generator.h ask
 		return ready <= g.now;
 	}
 	void Copy(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override {
-		CHECK(coming && ready <= g.now && g.recording);
+		CHECK(coming && ready <= g.now && g.recording && !g.ended); // (a program that has ended has made none)
 		coming = false;
 		g.copied++;
 	}

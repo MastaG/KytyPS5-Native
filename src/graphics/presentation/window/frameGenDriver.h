@@ -47,6 +47,7 @@ public:
 	struct Between {
 		Frame* picture = nullptr; // between `real` and the frame before it, submitted (its present_tick); null: none
 		bool   given   = false;   // `real` was given to the generator all the same: a flip that waits for its picture waits for this one too
+		bool   behind  = false;   // it was not: the generator is still busy with the last one, and nobody waits for it
 	};
 	virtual Between Generate(Frame& real) = 0;
 
@@ -70,7 +71,8 @@ public:
 	[[nodiscard]] virtual bool PicturesCome() const { return false; }
 	// At the dynamic cadence, in place of GenerateAt: after the pair's submission, and with no command buffer open.
 	virtual bool Ask(Frame& /*generated*/, float /*phase*/) { return false; }
-	// Puts the picture in if it is there; `wait`: waits for it. With no command buffer open. True: it is still being made.
+	// Puts the picture in if it is there; `wait`: waits for it. With no command buffer open. True: it is still being made. False: it is in, or there will be none, because the
+	// program has ended: the frame keeps its number then.
 	virtual bool Bring(bool /*wait*/) { return false; }
 	// `generated` goes back to the pool: nothing is put into it.
 	virtual void Forget(Frame& /*generated*/) {}

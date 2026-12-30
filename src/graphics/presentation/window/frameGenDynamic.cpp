@@ -156,7 +156,7 @@ bool DynamicFrameGen::ShowLater() {
 		if (m_later.size() < 2 || !due(m_later[1])) return false;
 		Frame* const late = m_later.front().frame;
 		m_later.pop_front();
-		GiveBack(late);
+		m_common.TooLate(late);
 	}
 	const Later next = m_later.front();
 	m_later.pop_front();

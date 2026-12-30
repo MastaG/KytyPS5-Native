@@ -9,6 +9,7 @@ using TellUnusable = void (*)(const char* why);
 // The player's words.
 inline constexpr const char* kFormatNotTaken  = "it can't use this game's picture format";
 inline constexpr const char* kGuidesNotUsable = "this game's depth and motion can't be used";
+inline constexpr const char* kTooSlow         = "it can't keep up"; // its pictures come too late to be shown
 
 // Guides that cannot be used are usual at a loading screen: told only from so many in a row on.
 class UnusableGuides {

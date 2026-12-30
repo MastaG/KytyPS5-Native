@@ -45,7 +45,7 @@ void FrameGenSlots::Alone(Frame& real, double interval) {
 	// (With a flip in nearly every refresh those that wait would never catch up: the older ones are not shown then.)
 	const size_t may_wait = interval > 0 && interval < 1.5 * m_pace.Period() ? 0 : 1;
 	while (m_waiting.size() > may_wait) {
-		m_common.Release(m_waiting.front().frame);
+		m_common.TooLate(m_waiting.front().frame);
 		m_waiting.pop_front();
 	}
 	const int64_t last = m_waiting.empty() ? m_shown : m_waiting.back().slot;
@@ -57,7 +57,7 @@ bool FrameGenSlots::ShowDue(bool any) {
 	const int64_t slot = m_pace.Slot(MonoSec());
 	if (m_waiting.empty() || (!any && (m_waiting.front().slot > slot || m_shown >= slot))) return false;
 	while (m_waiting.size() > 1 && m_waiting.front().generated && m_waiting[1].slot <= slot) { // its turn is over
-		m_common.Release(m_waiting.front().frame);
+		m_common.TooLate(m_waiting.front().frame);
 		m_waiting.pop_front();
 	}
 	if (m_common.StillComing(*m_waiting.front().frame)) { // (In asks again, until its turn is over)

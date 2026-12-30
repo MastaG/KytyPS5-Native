@@ -85,7 +85,10 @@ bool HelixDriver::Give(vk::CommandBuffer command, Frame& /*a*/, Frame& b, const 
 }
 
 Driver::Between HelixDriver::Generate(Frame& real) {
-	(void)Bring(true);
+	if (Bring(false) || !m_generator->There(false)) { // (a frame that is left out ends the history)
+		m_generator->Reset();
+		return {.behind = true};
+	}
 	Picture::FrameGen::GuideFrame guides {};
 	if (!CanBeInput(real) || real.fg_boundary == Picture::FrameGen::kNoGuides || !m_generator->TakeGuides(&guides, real.fg_boundary)) {
 		m_generator->Reset();
@@ -122,7 +125,7 @@ bool HelixDriver::Bring(bool wait) {
 	if (!m_asked) return false;
 	if (!m_generator->There(wait)) return true;
 	m_asked = false;
-	if (Frame* const f = std::exchange(m_picture, nullptr); f != nullptr) {
+	if (Frame* const f = std::exchange(m_picture, nullptr); f != nullptr && !m_generator->Failed()) { // (a program that ends says that it is through, too)
 		auto&                   scheduler = m_parts.scheduler;
 		const vk::CommandBuffer command   = scheduler.BeginCommand(false).Handle();
 		f->Transit(command, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);

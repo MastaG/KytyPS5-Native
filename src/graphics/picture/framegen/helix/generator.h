@@ -35,7 +35,7 @@ public:
 	[[nodiscard]] virtual bool Give(vk::CommandBuffer command, const FrameRef& real, const GuideFrame& guides, Libs::Graphics::SubmitInfo* submit) = 0;
 	// After that submission: asks for the picture at `t`, 0 the frame before and 1 this one. False: there is none to be had.
 	[[nodiscard]] virtual bool Ask(float t) = 0;
-	// Whether the program is through with it. `wait`: it is on return (a program that hangs is given up after a second).
+	// Whether the program is through with all it was asked for. `wait`: it is on return (a program that hangs is given up after a second). When it has Failed there is no picture.
 	[[nodiscard]] virtual bool There(bool wait) = 0;
 	// Then: records it into `output`, in GENERAL, and adds what the submission signals.
 	virtual void Copy(vk::CommandBuffer command, const FrameRef& output, Libs::Graphics::SubmitInfo* submit) = 0;
@@ -46,7 +46,7 @@ public:
 	virtual void Submitted(uint64_t tick) = 0;
 };
 
-// `works`: a picture is being made. `unusable`: none can be made from these frames, and why.
+// `works`: once, when the first picture is being made. `unusable`: none can be made from these frames, and why.
 [[nodiscard]] std::unique_ptr<Generator> MakeGenerator(Libs::Graphics::GraphicContext& graphics, Libs::Graphics::CommandScheduler& scheduler, Errands& errands, const GuideSource& guides,
                                                        void (*works)(), TellUnusable unusable, Settings settings);
 

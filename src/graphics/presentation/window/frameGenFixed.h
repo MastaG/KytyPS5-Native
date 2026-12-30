@@ -51,7 +51,10 @@ private:
 	// picture could not be made.
 	[[nodiscard]] bool GameWaits() const { return !m_follows && !m_common.host.pace.On(); }
 	void ShowGenerated(Frame& generated);
-	void DropComing();
+	// Pictures that come later (FrameGen::Driver::PicturesCome): the real frame does not wait for one that is late.
+	void DropComing(bool late);
+	void NotSeen(Frame& generated); // it goes back; how long it takes is looked at all the same
+	bool LeftBehind(Frame& real);   // the program is too slow for this game: false, as Unpaired
 	bool               Unpaired(); // no picture before this frame; false
 	void               NoPicture();
 	[[nodiscard]] bool Holds() const { return m_common.host.pace.On() && m_common.host.pace.hold && m_shortest > 0; }
@@ -76,6 +79,10 @@ private:
 	Frame*                           m_real           = nullptr; // while m_cadence.HoldsReal()
 	FrameGenCommon::Made             m_generated;                // the picture it waits behind
 	Frame*                           m_coming = nullptr;         // ... while that is still being made (FrameGenCommon::StillComing)
+	FrameGenCommon::Made             m_unseen;                   // one of those that nobody waits for any more, while the program is at it
+	double                           m_unseen_from = 0;          // ... its flip
+	double                           m_try_at = 0;               // while it is too slow: when the next picture is made to see whether it still is
+	int                              m_tries  = 0;               // ... and how many frames it may take for that
 	double                           m_generated_at   = 0;       // when that was handed over; from when it is seen done, that time
 	bool                             m_follows = false; // the display follows the flips: PendingIn is asked, not Tick
 	bool                             m_tell_shortest = false; // the shortest wait has changed
