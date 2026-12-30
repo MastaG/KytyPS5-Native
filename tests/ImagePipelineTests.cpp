@@ -1041,7 +1041,7 @@ void GreyBeforehandBlock() {
 		const Plan  pd = Resolve(c, s, DisplayState {}, MemBudget {});
 		const auto& d  = pd.Row(RowKey::Upscaler).options;
 		CHECK(d[2].ok && d[3].ok && !d[4].ok && d[4].reason == "missing:hlx_dlss");
-		CHECK(ReasonText("missing:hlx_dlss").find("at the next game start") != std::string::npos);
+		CHECK(ReasonText("missing:hlx_dlss").find("from Steam") != std::string::npos);
 	}
 	dlss          = false;
 	c.hlx_missing = "missing:proton";

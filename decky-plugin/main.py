@@ -4786,6 +4786,12 @@ class Plugin:
             value = "2160"  # 4K as a line: a title default's output (Demon's Souls 1440) would apply without one (G41)
         try:
             menu_file = os.path.join(MENU_DIR, title_id)
+            if key == "KYTY_UPSCALER":  # what runs for as long as HLX DLSS is not built (kytyps5-run.sh); Kyty's menu writes the same line
+                before = _keys_read(menu_file).get("KYTY_UPSCALER")
+                if value != "hlx_dlss_e":
+                    await asyncio.to_thread(_keys_write, menu_file, "KYTY_UPSCALER_BEFORE", None)
+                elif before in UPSCALERS and before != value and not os.path.isfile(HLX_DLSS_DLL):
+                    await asyncio.to_thread(_keys_write, menu_file, "KYTY_UPSCALER_BEFORE", before)
             await asyncio.to_thread(_keys_write, menu_file, key,
                                     None if value in ("default", "") else value)
             if key in FLAG_FORMER:  # (both names for one release, for a player who goes back to an older Kyty: menuFile.h, FrameGenLines)

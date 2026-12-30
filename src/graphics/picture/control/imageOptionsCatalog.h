@@ -121,7 +121,7 @@ inline constexpr Option kOptions_fps_cap[] = {
 };
 inline constexpr Option kOptions_hlx_backend[] = {
     {"d3d12", "d3d12", "D3D12 (default, faster)", "The faster one.", ""},
-    {"vulkan", "vulkan", "Vulkan", "The first start with it takes about 25 minutes longer, once.", ""},
+    {"vulkan", "vulkan", "Vulkan", "Built on this PC once, before the game starts.", ""},
 };
 inline constexpr Option kOptions_mako_variant[] = {
     {"flow", "flow", "Kyty + FSR 3 optical flow (default)", "Measured in the picture (AMD FidelityFX optical flow). Shadows and dust are followed too.", ""},
@@ -180,7 +180,10 @@ inline constexpr Text kReasons[] = {
     {"not_with_mako_program", "Doesn't work with MAKO FG variant: Original MAKO FG program"},
     {"missing:mako_dynamic", "Not part of this version of Kyty"},
     {"missing:hlx_full", "Not part of the upscaler files on this PC"},
-    {"missing:hlx_dlss", "Not set up yet. Kyty does it at the next game start: about 5 minutes, needs internet"},
+    {"missing:hlx_dlss", "Not set up yet. Start the game from Steam or Kyty's launcher: then Kyty can do it"},
+    {"missing:dlss_setup", "Not set up, and this Kyty has no set-up for it"},
+    {"missing:dlss_space", "Not set up yet: there is too little free space on this PC's drive"},
+    {"setup_at_start", "Set up at the next game start"},
     {"missing:hlx_helper", "Its files are missing on this PC"},
     {"missing:helixsr", "Its files are missing on this PC"},
     {"missing:proton", "Needs Proton 11.0: install it from Steam"},

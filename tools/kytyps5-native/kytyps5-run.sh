@@ -1431,6 +1431,22 @@ try:
     with open(os.path.join(share, 'hlx', 'helper', 'hlx_server.exe.so'), 'rb') as f: hlx_vk = b'HLX_SERVER backend vulkan' in f.read()
 except OSError: hlx_vk = False
 export('KYTY_MENU_HLX_VULKAN', ('built' if hlx_vk_built else '1') if hlx_vk else '', force=True)
+# What a start could still build of HLX DLSS, for the menu's question (src/graphics/presentation/dlssSetup.h): how long it takes, in the words
+# of the set-up's own clock, or why it cannot. Nothing: all is built.
+def dlss_setup():
+    script = next((p for p in (os.path.join(here, 'kytyps5-setup-helix-dlss.sh'), '/usr/lib/kytyps5-native/kytyps5-setup-helix-dlss.sh') if os.access(p, os.X_OK)), None)
+    if script is None: return 'missing:dlss_setup'
+    # (HelixSR's release 0.6 GB unpacked, its tools 1 GB, once; then the shaders and the DLL)
+    there = glob.glob(os.path.join(share, 'helixsr-release/*/helixsr-setup.sh')) and os.path.isdir(os.path.join(os.path.dirname(share), 'HelixSR/dxc-win'))
+    try:
+        if shutil.disk_usage(share).free < (500 << 20 if there else 2 << 30): return 'missing:dlss_space'
+    except OSError: pass
+    try:
+        words = subprocess.run([sys.executable, os.path.join(os.path.dirname(script), 'kytyps5-setup-progress.py'), '--words', os.path.join(share, 'hlx/dlss-setup-times')],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=10).stdout.strip()
+    except (OSError, subprocess.SubprocessError): words = ''
+    return (words or '|') + ('|auto' if E.get('KYTYPS5_HLX_DLSS_AUTO') != '0' else '')
+export('KYTY_MENU_DLSS_SETUP', '' if dlss_built and (hlx_vk_built or not hlx_vk) else dlss_setup(), force=True)
 # The player's output resolution with the game's own upscaler: the title is told of a 1080p output
 # (KYTY_VIDEO_OUT_RESOLUTION, videoOut.cpp) and sizes its frame for it. Only for a title checked at 1080; the env file's
 # KYTY_VIDEO_OUT_RESOLUTION wins. With HLX the emulator reads KYTY_UPSCALE_OUTPUT itself (KYTY_OUTPUTS; 2160 = 4K).

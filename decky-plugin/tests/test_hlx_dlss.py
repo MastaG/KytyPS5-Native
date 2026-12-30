@@ -4,6 +4,7 @@ stops. No set-up is
 run: stand-ins for Popen, the script and kill.
 
     python3 -m unittest discover -s decky-plugin/tests"""
+import asyncio
 import os
 import shutil
 import signal
@@ -170,6 +171,20 @@ class HlxDlss(unittest.TestCase):
             p.kill()
             p.wait()
         self.assertFalse(main._hlx_dlss_status()["running"])
+
+    def test_choosing_it_keeps_what_ran_before(self):
+        menus, main.MENU_DIR = main.MENU_DIR, os.path.join(self.tmp, "menu")
+        self.addCleanup(setattr, main, "MENU_DIR", menus)
+        os.makedirs(main.MENU_DIR)
+        p, menu = main.Plugin(), os.path.join(main.MENU_DIR, "PPSA00001")
+        choose = lambda v: self.assertTrue(asyncio.run(p.set_image_option("PPSA00001", "KYTY_UPSCALER", v))["ok"])
+        choose("hlx_fsr4")
+        choose("hlx_dlss_e")
+        self.assertEqual(main._keys_read(menu), {"KYTY_UPSCALER": "hlx_dlss_e", "KYTY_UPSCALER_BEFORE": "hlx_fsr4"})
+        choose("hlx_dlss_e")
+        self.assertEqual(main._keys_read(menu)["KYTY_UPSCALER_BEFORE"], "hlx_fsr4")
+        choose("game")
+        self.assertEqual(main._keys_read(menu), {"KYTY_UPSCALER": "game"})
 
     def test_cancel_leaves_the_words_to_the_script(self):
         said, left = self.cancel("def stop(*a):\n    h.kill(); h.wait()\n    open(sys.argv[2], 'w').write('state=cancelled\\ntext=its own\\n')\n"

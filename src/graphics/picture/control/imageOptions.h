@@ -44,6 +44,9 @@ struct TitleCaps {
 	bool        own_stretches      = false; // the game's own TAA does not upscale: its last pass stretches the picture (NativeUpscaler::GameStretches)
 	bool        sdr_composite_only = false; // Kyty's upscalers have no HDR pass here (upscale_composite.hdr)
 	std::array<bool, static_cast<size_t>(UpscalerKind::Count)> library_missing {}; // by upscaler: its own is not on this PC (Upscale::LibraryMissing)
+	bool        built_at_start     = false; // one of them that is built on this PC (Upscale::Library::BuiltHere) is so at the next start of the game, once it is chosen
+	std::string not_built_why;              // not so: the reason code; "": that its files are missing
+	bool        vulkan_built       = true;  // what it needs on Vulkan is there too
 	std::string hlx_missing;                // HLX could not be set up: the run script's reason code
 	bool        hlx_backend_row    = false; // the HLX helper has its Vulkan route
 

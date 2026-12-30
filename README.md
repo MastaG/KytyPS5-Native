@@ -421,6 +421,8 @@ NVIDIA's work: they stay on your PC and must not be shared.
 - **Before a game starts:** KytyPS5 does it by itself, on a full screen with the time left. Circle, then Cross stops it; the
   game starts without it. If it was stopped or failed, the next start tries again (a rebuild for Vulkan that failed by itself: a
   day later). `KYTYPS5_HLX_DLSS_AUTO=0` in the environment file: only once you have chosen HLX DLSS.
+- **From a running game:** choose HLX DLSS in the Home menu. It offers to restart the game and set it up first. If that does not
+  come about, HLX DLSS stays your choice, the upscaler you used before runs, and the row says why.
 - **From the Decky plugin:** Setup tab, with no game running.
 - **In a terminal**, with HelixSR's questions; when it lists PC games at the end, press **Enter** on an empty line, for KytyPS5
   does not need HelixSR in any PC game:

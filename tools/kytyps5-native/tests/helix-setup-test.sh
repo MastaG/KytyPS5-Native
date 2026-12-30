@@ -391,6 +391,24 @@ ends
 check "nothing known of before: the game's own runs, the choice stays" '[ "$(cat "$M")" = KYTY_UPSCALER=hlx_dlss_e ] && [ "$(envv KYTY_UPSCALER)" = game ]'
 rm -rf "$T"
 
+echo "== what the menu is told"
+with ':' game fails
+ends
+check "how long, and that it comes by itself" '[ "$(envv KYTY_MENU_DLSS_SETUP)" = "about 5 minutes|about 25 minutes|auto" ]'
+rm -rf "$T"
+with 'mkdir -p "$S/hlx"; echo "shaders 560" > "$S/hlx/dlss-setup-times"' game fails KYTYPS5_HLX_DLSS_AUTO=0
+ends
+check "the last time on this PC" '[ "$(envv KYTY_MENU_DLSS_SETUP)" = "about 10 minutes|about 50 minutes" ]'
+rm -rf "$T"
+with 'rm "$T/bin/kytyps5-setup-helix-dlss.sh"' game ok
+ends
+check "no set-up in this Kyty" '[ -e /usr/lib/kytyps5-native/kytyps5-setup-helix-dlss.sh ] || [ "$(envv KYTY_MENU_DLSS_SETUP)" = missing:dlss_setup ]'
+rm -rf "$T"
+with "$BUILT" game ok
+ends
+check "all built: nothing" 'grep -qx KYTY_MENU_DLSS_SETUP= "$T/emu-env" && [ ! -e "$T/runs" ]'
+rm -rf "$T"
+
 echo "== the game waits for the set-up that the Decky plugin runs"
 with ':' game waits KYTYPS5_HLX_DLSS_AUTO=0
 ends
