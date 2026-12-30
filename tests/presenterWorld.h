@@ -89,6 +89,7 @@ struct World {
 	bool     menu  = false;                 // Kyty's menu is open
 	FrameGenHost::Room told = FrameGenHost::Room::There; // ... and what it is
 	double   work = 0;                      // how long the game's last frame took, as FrameGen::NoteGameFrame has it
+	double   vblank = 0;                    // between two of the title's vblanks, in seconds (FrameGenHost::vblank)
 	double   hold = 0;                      // how long each of the game's frames has to stand, in seconds (FrameGenHost::hold)
 	int      holds = 0;                     // how often that changed
 	int finished = 0; // times the presenter was told that a generated picture is done
@@ -553,6 +554,7 @@ struct Side {
 		                                 g.hold = seconds;
 		                                 g.holds++;
 	                                 },
+	                             .vblank = [] { return g.vblank; },
 	                             .work = [] { return g.work; },
 	                             .menu = [] { return g.menu; },
 	                             .finished = [](double at) { g.finished += at <= g.now + 1e-9 ? 1 : 0; }}};
@@ -658,6 +660,7 @@ struct Pictures {
 
 // A display that follows the flips. The title gets `vblank_hz` vblanks a second at most, and gamescope shows `limit` pictures (0: all).
 void PlayVrr(Side& side, Game& game, uint32_t vblank_hz, uint32_t display_hz, uint32_t limit = 0) {
+	g.vblank    = 1.0 / vblank_hz;
 	auto timing = Libs::VideoOut::Vrr::MakeTiming(vblank_hz, Libs::VideoOut::Vrr::PictureHz(display_hz, g_told_of_limits && g_by_display ? limit : 0, true));
 	g.screen          = {.shortest = 1.0 / (limit != 0 ? limit : display_hz), .newest = g.screen.newest};
 	Pictures pictures {side.framegen};
@@ -696,6 +699,7 @@ struct FixedRate {
 };
 void PlayFixed(Side& side, Game& game, const FixedRate& rate) {
 	const double refresh = 1.0 / rate.display_hz, period = 1.0 / rate.vblank_hz + rate.off;
+	g.vblank             = period;
 	if (g.screen.refresh == 0) g.screen = {.refresh = refresh, .phase = g.now + 0.75 * refresh, .newest = g.screen.newest};
 	const Libs::VideoOut::DisplayVblank::Reading display {g.screen.phase, g.screen.refresh}; // (its own vblanks, whatever is shown at them)
 	if (rate.limit != 0) g.screen.refresh = refresh * (rate.display_hz / rate.limit);
