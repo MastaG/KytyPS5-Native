@@ -2,11 +2,15 @@
 #define EMULATOR_SRC_LIBS_HEADSETPAD_H_
 
 #include "graphics/presentation/vrInput.h"
+#include "libs/controller.h"
 #include "libs/padShaping.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
+#include <cstring>
 
 // A headset's controllers for a title that opens the Sense controllers' ports (padVr.cpp). For all others they are a pad: graphics/presentation/headsetGamepad.h.
 namespace Libs::Controller {
@@ -29,9 +33,66 @@ inline void ShapeHand(Vr::VrControllerInput& hand, int zone, int start, int end)
 	}
 }
 
+// KYTY_VR_FINGERS=0: a title hears nothing of fingers that rest on the controllers, as before.
+inline std::atomic_bool g_vr_fingers {[] {
+	const char* v = std::getenv("KYTY_VR_FINGERS");
+	return v == nullptr || std::strcmp(v, "0") != 0;
+}()};
+
+// One Sense controller made of what a headset's controller tells: its shoulder button, and where fingers are on it. A Sense controller knows a finger on
+// Square, Triangle, Cross, Circle, the stick, L2 / R2 and L1 / R1, where the middle finger is, and nothing of the others.
+class SenseHand {
+public:
+	struct Fingers {
+		uint32_t touch   = 0; // as a title gets them: the bits of the buttons
+		uint8_t  grip    = 0; // how near the finger is, 255: on it
+		uint8_t  trigger = 0;
+	};
+
+	// L1 or R1: the grip, pulled half of the way, or a bumper. For each reading of the title, as Feel.
+	bool Shoulder(const Vr::VrControllerInput& in) {
+		m_gripped = in.squeeze > (m_gripped ? GRIP_OFF : GRIP_ON);
+		return m_gripped || (in.buttons & in.has & Vr::VR_BUTTON_BUMPER) != 0;
+	}
+
+	// `in` has its shoulder, and nothing of it is shaped yet. What is pressed or pulled is touched, whatever the sensor says. Where there is no sensor only that
+	// counts: no finger is made up.
+	Fingers Feel(const Vr::VrControllerInput& in, int hand) {
+		using namespace Vr;
+		m_trigger         = in.trigger >= (m_trigger ? PULL_OFF : PULL_ON);
+		m_grip            = in.squeeze >= (m_grip ? PULL_OFF : PULL_ON);
+		const auto felt   = [&in](uint32_t parts) { return (in.felt & parts) != 0; };
+		const bool pushed = (in.feels & VR_PART_STICK) == 0 && std::max(std::abs(in.stick_x), std::abs(in.stick_y)) > PUSHED;
+		// By the hand that has it: X and Y may be pressed for the other controller's Square and Triangle, but it is this thumb that rests there. A thumb on a rest or a
+		// trackpad is down, which a title can only be told by a button. A finger on the bumper is none on the grip.
+		const bool lower   = felt(VR_PART_A | VR_PART_X | VR_PART_LEFT | VR_PART_DOWN | VR_PART_THUMB_REST | VR_PART_TRACKPAD);
+		const bool upper   = felt(VR_PART_B | VR_PART_Y | VR_PART_UP | VR_PART_RIGHT);
+		const bool trigger = m_trigger || felt(VR_PART_TRIGGER);
+		const bool grip    = m_grip || in.shoulder || felt(VR_PART_GRIP);
+		Fingers    out;
+		const auto put = [&](bool is, uint32_t left, uint32_t right) { out.touch |= is ? (hand == 0 ? left : right) : 0u; };
+		put(lower || in.primary, PAD_BUTTON_SQUARE, PAD_BUTTON_CROSS);
+		put(upper || in.secondary, PAD_BUTTON_TRIANGLE, PAD_BUTTON_CIRCLE);
+		put(in.stick_click || pushed || felt(VR_PART_STICK), PAD_BUTTON_L3, PAD_BUTTON_R3);
+		put(trigger, PAD_BUTTON_L2, PAD_BUTTON_R2);
+		put(grip, PAD_BUTTON_L1, PAD_BUTTON_R1);
+		out.trigger = trigger ? 255 : in.near_trigger;
+		out.grip    = grip ? 255 : in.near_grip;
+		return out;
+	}
+
+private:
+	static constexpr float GRIP_ON = 0.5f, GRIP_OFF = 0.4f;
+	static constexpr float PULL_ON = 0.05f, PULL_OFF = 0.02f; // SteamVR's marks for the same thing
+	static constexpr float PUSHED  = 0.25f;
+
+	bool m_gripped = false, m_trigger = false, m_grip = false;
+};
+
 // The left and the right one (controller.cpp).
 struct HeadsetHands {
 	Vr::VrControllerInput hand[2];
+	SenseHand::Fingers    fingers[2];
 };
 [[nodiscard]] HeadsetHands HeadsetControllers();
 

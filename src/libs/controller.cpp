@@ -2653,6 +2653,7 @@ static std::atomic<uint32_t> g_headset_held {0}; // HoldHeadsetPads
 static std::mutex            g_headset_mutex;    // changes of g_headset_held, _waiting, _menu; nothing is waited for under it
 static uint32_t              g_headset_waiting[2] {}; // what was pressed under the menu and was not let go since
 static Vr::MenuPresses       g_headset_menu;
+static SenseHand             g_headset_sense[2];
 
 void HoldHeadsetPads(uint32_t who, bool on) {
 	if (on && !Vr::HeadsetHasMenu()) {
@@ -2704,7 +2705,12 @@ HeadsetHands HeadsetControllers() {
 			g_headset_waiting[i] = off;
 			Vr::HandWithout(in, off);
 			if (held) {
-				in.stick_x = in.stick_y = in.trigger = in.squeeze = 0.0f;
+				in.stick_x = in.stick_y = in.trigger = in.squeeze = in.second = 0.0f;
+				in.felt = in.near_trigger = in.near_grip = 0;
+			}
+			in.shoulder = g_headset_sense[i].Shoulder(in);
+			if (g_vr_fingers.load(std::memory_order_relaxed)) {
+				hands.fingers[i] = g_headset_sense[i].Feel(in, i);
 			}
 		}
 		if (!held && Vr::HeadsetHasMenu()) { // (else the two open nothing)

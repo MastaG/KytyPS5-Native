@@ -190,6 +190,14 @@ enum VrButton : uint32_t {
 	VR_BUTTON_BUMPER = 1u << 8u, VR_BUTTON_MENU = 1u << 9u, VR_BUTTON_VIEW = 1u << 10u, VR_BUTTON_STICK = 1u << 11u
 };
 
+// The parts of a headset controller that can feel a finger which only rests on them (KytyLink's HandPart has the same values).
+enum VrPart : uint32_t {
+	VR_PART_TRIGGER = 1u << 0u, VR_PART_GRIP = 1u << 1u, VR_PART_BUMPER = 1u << 2u, VR_PART_STICK = 1u << 3u,
+	VR_PART_A = 1u << 4u, VR_PART_B = 1u << 5u, VR_PART_X = 1u << 6u, VR_PART_Y = 1u << 7u,
+	VR_PART_UP = 1u << 8u, VR_PART_DOWN = 1u << 9u, VR_PART_LEFT = 1u << 10u, VR_PART_RIGHT = 1u << 11u,
+	VR_PART_MENU = 1u << 12u, VR_PART_VIEW = 1u << 13u, VR_PART_THUMB_REST = 1u << 14u, VR_PART_TRACKPAD = 1u << 15u
+};
+
 // One headset controller. Sticks are -1..1 with +y up, the trigger and squeeze 0..1.
 struct VrControllerInput {
 	bool   connected = false;
@@ -203,7 +211,14 @@ struct VrControllerInput {
 	bool   stick_click = false;
 	bool   menu        = false;
 	uint32_t buttons   = 0; // VrButton: all of them, for a title that gets a pad (headsetGamepad.h)
-	uint32_t has       = 0; // VrButton: those it has at all, as far as that is known
+	uint32_t has       = 0; // VrButton: those it has at all, as far as that is known. A grip that stands in for the bumper presses that one without having it
+	bool     stages    = false; // the grip can be pressed on beyond its pull,
+	float    second    = 0.0f;  // and is, 0..1
+	uint32_t feels     = 0;     // VrPart: those that feel a finger; without it only presses and pulls are known
+	uint32_t felt      = 0;     // VrPart: those that have one on them now. It is never a press
+	uint8_t  near_trigger = 0;  // how near one is, 255: on it; 0 also: not known
+	uint8_t  near_grip    = 0;
+	bool     shoulder  = false; // L1 or R1 of a title with Sense controllers (HeadsetControllers)
 	uint64_t at_ms     = 0; // the headset's time of this state (HeadsetClock), the same for both
 };
 

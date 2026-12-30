@@ -425,6 +425,43 @@ void Controllers() {
 	CHECK(!PoseOf({}).valid && PoseOf(KytyLink::Pose {}).valid && ProfileName(pad) == "frame_controller_valve");
 }
 
+// What a newer app says of each hand: its buttons, fingers and grips.
+void HandsOfANewerApp() {
+	using namespace KytyLink;
+	namespace Vr   = Libs::Vr;
+	const auto bit = [](auto... buttons) { return ((1u << static_cast<uint32_t>(buttons)) | ...); };
+	Vr::VrControllerInput out[2];
+	HeadsetState          headset;
+	// The left one of one kind, the right one of another, which has no bumper: its grip stands in for it.
+	HostPad pad {.plugged = 1};
+	std::strcpy(pad.about.profile.data(), "/interaction_profiles/oculus/touch_controller");
+	pad.about.hand_buttons = {bit(PadButton::Up, PadButton::Back, PadButton::LeftShoulder, PadButton::LeftStick), bit(PadButton::South, PadButton::West, PadButton::Start, PadButton::RightStick)};
+	pad.about.hand_feels   = {PART_GRIP | PART_UP, PART_A};
+	pad.about.hand_grips   = {GripKind::TwoStages, GripKind::Value};
+	headset.hands          = {Pose {}, Pose {}};
+	Hands hands;
+	CHECK(hands.Step(1000, pad, headset, out) && hands.Step(1050, pad, headset, out) && out[0].connected && out[1].connected);
+	CHECK(out[0].has == (Vr::VR_BUTTON_UP | Vr::VR_BUTTON_VIEW | Vr::VR_BUTTON_BUMPER | Vr::VR_BUTTON_STICK) && out[1].has == (Vr::VR_BUTTON_A | Vr::VR_BUTTON_X | Vr::VR_BUTTON_MENU | Vr::VR_BUTTON_STICK));
+	CHECK(out[0].stages && !out[1].stages && out[0].feels == (Vr::VR_PART_GRIP | Vr::VR_PART_UP) && out[1].feels == Vr::VR_PART_A);
+	pad.state.Set(PadButton::West, true);
+	pad.state.Set(PadButton::LeftShoulder, true);
+	pad.state.Set(PadButton::RightShoulder, true);
+	pad.state.grips         = {3277, 13107};
+	pad.state.second_stages = {32767, 0};
+	pad.state.felt          = {PART_GRIP, PART_A};
+	pad.state.nearness      = std::array<uint8_t, 4> {1, 2, 3, 4};
+	CHECK(hands.Step(1060, pad, headset, out));
+	CHECK(out[0].buttons == Vr::VR_BUTTON_BUMPER && out[1].buttons == (Vr::VR_BUTTON_X | Vr::VR_BUTTON_BUMPER)); // (an ordinary pad has both as its shoulders)
+	CHECK(std::abs(out[0].squeeze - 0.1f) < 0.001f && std::abs(out[1].squeeze - 0.4f) < 0.001f && out[0].second == 1.0f && out[1].second == 0.0f); // the bumper is no pull
+	CHECK(out[0].felt == Vr::VR_PART_GRIP && out[1].felt == Vr::VR_PART_A && out[0].near_trigger == 1 && out[1].near_trigger == 2 && out[0].near_grip == 3 && out[1].near_grip == 4);
+	pad.about.hand_grips = {GripKind::TwoStages, GripKind::Click}; // one that says only that it is pressed: all of the way
+	CHECK(hands.Step(1070, pad, headset, out) && out[1].squeeze == 1.0f);
+	// A finger alone does not keep a controller there that nobody sees.
+	pad.state     = {.presses = pad.state.presses, .felt = {PART_GRIP, 0}};
+	headset.hands = {};
+	CHECK(hands.Step(7000, pad, headset, out) && !out[0].connected && out[0].felt == 0 && !out[1].connected);
+}
+
 void WhatIsHeard() {
 	namespace Tap = Libs::Audio::Tap;
 	bool                 heard = true;
@@ -1609,6 +1646,7 @@ int main() {
 	Secret();
 	WhoIsToBlame();
 	Controllers();
+	HandsOfANewerApp();
 	WhatIsHeard();
 	Menu();
 	PadOfTheApp();
