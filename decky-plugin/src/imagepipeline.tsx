@@ -51,10 +51,14 @@ const pauseOf = (row: string, all: PlanFallback[] | undefined) =>
   (all || []).find((f) => (f.waits === true || f.running === "paused") && f.why && (f.row === row || f.row.startsWith(`${row}_`)));
 const fallbackText = (f: PlanFallback) => {
   if (!f.asked || !f.running) return f.text;
+  // (the option "Game" within a sentence)
+  const games = catalog.rows.find((r) => r.key === "upscaler")?.options[0].label;
+  const said = (name: string, as: string) => (f.row === "upscaler" && name === games ? as : name);
+  const asked = said(f.asked, "The game's upscaler");
   const why = f.why ? `: ${f.why}.` : ".";
   // (a size does not "run")
   if (f.row === "render" || f.row === "output") return `${f.running[0].toUpperCase()}${f.running.slice(1)} was used instead of ${f.asked}${why}`;
-  return f.running === "Off" ? `${f.asked} wasn't running${why}` : `${f.asked} wasn't running. Kyty used ${f.running} instead${why}`;
+  return f.running === "Off" ? `${asked} wasn't running${why}` : `${asked} wasn't running. Kyty used ${said(f.running, "the game's upscaler")} instead${why}`;
 };
 
 export function ImagePipelineSection(props: {

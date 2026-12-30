@@ -71,7 +71,7 @@
         {
           "key": "game",
           "value": "game",
-          "label": "Game's own",
+          "label": "Game",
           "description": "As on a PS5."
         },
         {
@@ -329,7 +329,7 @@
         {
           "key": "game",
           "value": "title",
-          "label": "Game's own",
+          "label": "Game",
           "description": "The limit the game sets itself."
         },
         {

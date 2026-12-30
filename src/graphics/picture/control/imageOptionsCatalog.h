@@ -70,7 +70,7 @@ inline constexpr Option kOptions_render[] = {
     {"fixed", "fixed", "Fixed", "One height in every mode. The next row sets it.", ""},
 };
 inline constexpr Option kOptions_upscaler[] = {
-    {"game", "game", "Game's own", "As on a PS5.", ""},
+    {"game", "game", "Game", "As on a PS5.", ""},
     {"fsr31", "fsr3", "FSR 3.1.6 (Kyty)", "AMD FSR 3.1.6, run by Kyty itself.", ""},
     {"fsr4_lite", "hlx_fsr4", "HLX FSR 4.1.2 Lite", "AMD FSR 4, the faster version.", ""},
     {"fsr4_full", "hlx_fsr4_full", "HLX FSR 4.1.2 Full", "AMD FSR 4, the full version: sharper and slower than Lite.", "missing:hlx_full"},
@@ -115,7 +115,7 @@ inline constexpr Option kOptions_output[] = {
     {"game", "", "4K", "The full 4K picture: the largest and the slowest.", ""},
 };
 inline constexpr Option kOptions_fps_cap[] = {
-    {"game", "title", "Game's own", "The limit the game sets itself.", ""},
+    {"game", "title", "Game", "The limit the game sets itself.", ""},
     {"1x", "0", "60 fps (120 in 120 Hz mode)", "", ""},
     {"40", "40", "40 fps", "", ""},
     {"2x", "1", "30 fps (60 in 120 Hz mode)", "", ""},

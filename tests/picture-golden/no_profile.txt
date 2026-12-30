@@ -5,7 +5,7 @@ title PPSA26344 02.002.000
 
 [the menu looks]
   the menu's line: Kyty's upscalers don't work here: there is no upscaler profile for this version of the game.
-  upscaler: FSR 3.1.6 (Kyty), runs Game's own: there is no upscaler profile for this version of the game
+  upscaler: FSR 3.1.6 (Kyty), runs Game: there is no upscaler profile for this version of the game
   framegen: FSR 3.1.6 FG (2x), runs Off: there is no upscaler profile for this version of the game
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
@@ -14,7 +14,7 @@ title PPSA26344 02.002.000
 
 [the menu looks]
   the menu's line: Kyty's upscalers don't work here: there is no upscaler profile for this version of the game.
-  upscaler: FSR 3.1.6 (Kyty), runs Game's own: there is no upscaler profile for this version of the game
+  upscaler: FSR 3.1.6 (Kyty), runs Game: there is no upscaler profile for this version of the game
   framegen: FSR 3.1.6 FG (2x), runs Off: there is no upscaler profile for this version of the game
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0

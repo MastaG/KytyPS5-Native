@@ -68,7 +68,7 @@ export function GraphicsTab({ game }: { game: GameInfo }) {
               .map((d) => {
                 const st = g.status[d.id];
                 const value = g.values[d.id];
-                const own = st?.original ? `Game's own (${st.original})` : "Game's own";
+                const own = st?.original ? `Game (${st.original})` : "Game";
                 const notes = [d.desc];
                 if (st?.effective && value !== undefined) notes.push(`last run: ${st.effective}`);
                 if (st?.overwritten_by_game) notes.push("the game set its own value again in the last run");
