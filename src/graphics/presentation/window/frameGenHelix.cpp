@@ -41,7 +41,7 @@ struct SizeNotice { // it ends after the generator, which can still report until
 class HelixDriver final: SizeNotice, public Driver {
 public:
 	explicit HelixDriver(const DriverParts& parts)
-	    : m_parts(parts), m_generator(Helix::MakeGenerator(parts.graphics, parts.scheduler, parts.errands, kGuides, NativeUpscaler::FgWorks, NativeUpscaler::FgUnusable, ReadSettings())) {}
+	    : Driver(parts.scheduler), m_parts(parts), m_generator(Helix::MakeGenerator(parts.graphics, parts.scheduler, parts.errands, kGuides, NativeUpscaler::FgWorks, NativeUpscaler::FgUnusable, ReadSettings())) {}
 	~HelixDriver() override { // (its frame can still wait for the display)
 		m_ends = false;
 		(void)Bring(true);
@@ -60,13 +60,15 @@ public:
 	bool Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame& guides, bool follows) override;
 	bool GenerateAt(vk::CommandBuffer /*command*/, Frame& /*b*/, Frame& /*generated*/, float /*phase*/) override { return false; } // (Ask)
 	void AddTo(SubmitInfo* submit) override { *submit = std::exchange(m_submit, {}); }
-	void Submitted(uint64_t tick) override { m_generator->Submitted(tick); }
 
 	bool               Ask(Frame& generated, float phase) override;
 	bool               Bring(bool wait) override;
 	void               Forget(Frame& generated) override;
 	[[nodiscard]] bool IsMade(uint64_t number) override;
 	void               EndPair() override;
+
+protected:
+	void Sent(uint64_t tick) override { m_generator->Submitted(tick); }
 
 private:
 	const DriverParts                       m_parts;
@@ -84,6 +86,7 @@ bool HelixDriver::Give(vk::CommandBuffer command, Frame& /*a*/, Frame& b, const 
 	m_generator->SetHudMoves(NativeUpscaler::FgHudMoves());
 	if (!follows) m_generator->Reset();
 	b.EnsureView(m_parts.graphics);
+	Use(b); // (the program works on copies)
 	b.Transit(command, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	return m_generator->Give(command, Real(b), guides, &m_submit) && !m_generator->Failed();
 }
@@ -103,9 +106,7 @@ Driver::Between HelixDriver::Generate(Frame& real) {
 	SubmitInfo     submit;
 	AddTo(&submit);
 	real.WhenMade(scheduler);
-	const uint64_t read = scheduler.Submit(submit);
-	m_generator->Submitted(read);
-	real.present_tick = std::max(real.present_tick, read); // (the program works on copies)
+	Submitted(scheduler.Submit(submit));
 	if (!given) return {};
 	Frame& generated = NewGenerated(m_parts.graphics, m_parts.frames, real);
 	if (Ask(generated, 0.5f)) return {.picture = &generated, .given = true};
@@ -132,14 +133,15 @@ bool HelixDriver::Bring(bool wait) {
 	if (Frame* const f = std::exchange(m_picture, nullptr); f != nullptr && !m_generator->Failed()) { // (a program that ends says that it is through, too)
 		auto&                   scheduler = m_parts.scheduler;
 		const vk::CommandBuffer command   = scheduler.BeginCommand(false).Handle();
+		Use(*f);
 		f->Transit(command, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);
 		SubmitInfo submit;
 		m_generator->Copy(command, Output(*f), &submit);
 		f->image.state = {vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eMemoryWrite, vk::ImageLayout::eGeneral};
 		f->WhenMade(scheduler); // (thrown away unshown as a real one, its copy can still be under way)
-		f->present_tick = m_copied = scheduler.Submit(submit);
-		f->coming                  = 0;
-		m_generator->Submitted(m_copied);
+		m_copied = scheduler.Submit(submit);
+		Submitted(m_copied);
+		f->coming = 0;
 	} else {
 		m_generator->Drop();
 	}

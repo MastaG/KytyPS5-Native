@@ -29,6 +29,8 @@
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/linkedDevices.h"
 #include "graphics/presentation/link/pairing.h"
+#include "graphics/presentation/link/pictureCompute.h"
+#include "graphics/presentation/link/picturePass.h"
 #include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/settings.h"
 #include "graphics/presentation/linkFigures.h"
@@ -37,6 +39,9 @@
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window/hostInput.h"
+#include "graphics/presentation/window/frameGenDriver.h"
+#include "graphics/presentation/window/markPass.h"
+#include "graphics/presentation/window/presentQueue.h"
 #include "graphics/presentation/window/presenterFrames.h"
 #include "libs/controller.h"
 #include "libs/headsetPad.h"
@@ -76,6 +81,7 @@
 #include <mutex>
 #include <pyrowave/pyrowave.h>
 #include <set>
+#include <span>
 #include <string>
 #include <sys/socket.h>
 #include <netinet/in.h>
@@ -144,6 +150,8 @@ void NothingToTest(const char* why) {
 struct Gpu {
 	GraphicContext                 graphics;
 	std::unique_ptr<RenderContext> renderer;
+	bool                           writes_without_format = false; // by a compute shader
+	bool                           own_queue             = false; // the driver has a family that computes and does not draw: the presenter's, as in Kyty (not the one for the processor)
 
 	Gpu() {
 		static vk::detail::DynamicLoader loader;
@@ -182,14 +190,32 @@ struct Gpu {
 		vk::DeviceQueueCreateInfo          queue {};
 		queue.queueCount       = 1;
 		queue.pQueuePriorities = &priority;
+		vk::PhysicalDeviceFeatures supported {}, features {};
+		graphics.physical_device.getFeatures(&supported);
+		features.shaderStorageImageWriteWithoutFormat = supported.shaderStorageImageWriteWithoutFormat;
+		writes_without_format                         = supported.shaderStorageImageWriteWithoutFormat == VK_TRUE;
 		vk::DeviceCreateInfo create {.pNext = &features12};
-		create.queueCreateInfoCount    = 1;
-		create.pQueueCreateInfos       = &queue;
+		create.pEnabledFeatures = &features;
+		uint32_t families = 0;
+		graphics.physical_device.getQueueFamilyProperties(&families, nullptr);
+		std::vector<vk::QueueFamilyProperties> about(families);
+		graphics.physical_device.getQueueFamilyProperties(&families, about.data());
+		const uint32_t second = PresentQueueFamily(std::span<const vk::QueueFamilyProperties>(about), [](uint32_t) { return true; });
+		own_queue             = second != kNoQueueFamily && std::getenv("KYTY_TEST_ONE_QUEUE") == nullptr; // (to tell a fault of the pass from one between the queues)
+		std::array queues {queue, queue};
+		queues[1].queueFamilyIndex     = second;
+		create.queueCreateInfoCount    = own_queue ? 2 : 1;
+		create.pQueueCreateInfos       = queues.data();
 		create.enabledExtensionCount   = 2;
 		create.ppEnabledExtensionNames = wanted;
 		CHECK(graphics.physical_device.createDevice(&create, nullptr, &graphics.device) == vk::Result::eSuccess);
 		VULKAN_HPP_DEFAULT_DISPATCHER.init(graphics.device);
 		graphics.device.getQueue(0, 0, &graphics.queue);
+		if (own_queue) {
+			graphics.device.getQueue(second, 0, &graphics.present_queue);
+			graphics.present_queue_family = second;
+			graphics.both_queue_families  = {0, second};
+		}
 		VmaVulkanFunctions functions {};
 		functions.vkGetInstanceProcAddr = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetInstanceProcAddr;
 		functions.vkGetDeviceProcAddr   = VULKAN_HPP_DEFAULT_DISPATCHER.vkGetDeviceProcAddr;
@@ -243,6 +269,14 @@ public:
 	}
 
 private:
+	// What was painted goes ahead on the graphics queue, and what follows is recorded for the presenter's own, if there is one: as the presenter does it for a picture that needs no draws.
+	CommandBuffer& Apart(CommandBuffer& command) {
+		if (!m_present->OwnQueue() || !Link::TakesByPass() || over || PostFx::Active()) { // (the effects are drawn: the presenter's NeedsOf)
+			return command;
+		}
+		m_last = m_present->Submit();
+		return m_present->BeginCommand();
+	}
 	void Free(Presenter::Frame& f) {
 		m_gpu.graphics.device.destroyImageView(f.view, nullptr);
 		f.view = nullptr;
@@ -346,19 +380,22 @@ private:
 		auto& made = m_frames[(serial + 1) % m_frames.size()];
 		real.serial = ++serial;
 		made.serial = ++serial;
-		auto&                  command = m_present->BeginCommand();
+		auto&                  command = m_present->BeginCommand(true);
 		const Presenter::Layer none {nullptr, 1, true};
 		for (auto* f: {&made, &real}) {
 			f->source_flags = 0;
 			f->blank        = false;
 			Paint(command, *f, width, height, vk::Format::eR8G8B8A8Unorm, colours);
-			Link::Screen(command, *m_present, *f, none, f == &made ? Link::Comes::Next : Link::Comes::Later);
+		}
+		auto& stream = Apart(command);
+		for (auto* f: {&made, &real}) {
+			Link::Screen(stream, *m_present, *f, none, f == &made ? Link::Comes::Next : Link::Comes::Later);
 		}
 		m_last = real.present_tick = made.present_tick = m_present->Submit();
 		Link::Shown(made.serial);
 		sleeper.Until(at + 500000 / rate);
 		// Drawn once more at its time, as when the overlay has changed: the app has it already, if it was there by then.
-		Link::Screen(m_present->BeginCommand(), *m_present, real, none, Link::Comes::Next);
+		Link::Screen(m_present->BeginCommand(!Link::TakesByPass()), *m_present, real, none, Link::Comes::Next);
 		m_last = real.present_tick = m_present->Submit();
 		Link::Shown(real.serial);
 		drawn += 2;
@@ -401,7 +438,7 @@ private:
 				took = NowUs() - before;
 				scheduler.Wait(scheduler.Submit());
 			}
-			auto& command = m_present->BeginCommand();
+			auto& command = m_present->BeginCommand(true);
 			const auto* const own = fields.load();
 			Paint(command, f, width, height, format, !hdr ? SDR : own != nullptr ? *own : PQ);
 			f.blank = blank;
@@ -418,9 +455,10 @@ private:
 					Paint(command, m_over, 64, 64, vk::Format::eR8G8B8A8Unorm, OVER);
 					layer.frame = &m_over;
 				}
-				Link::Screen(command, *m_present, f, layer);
+				auto& stream = layer.frame != nullptr ? command : Apart(command);
+				Link::Screen(stream, *m_present, f, layer);
 				if (serial % 10 == 0) { // drawn twice, as when the overlay changed: the app gets it once
-					Link::Screen(command, *m_present, f, layer);
+					Link::Screen(stream, *m_present, f, layer);
 				}
 			}
 			longest_us = std::max(longest_us.load(), NowUs() - before + took);
@@ -431,7 +469,7 @@ private:
 	}
 
 	Gpu&                              m_gpu;
-	std::unique_ptr<CommandScheduler> m_present = std::make_unique<CommandScheduler>(*m_gpu.renderer, m_gpu.graphics);
+	std::unique_ptr<CommandScheduler> m_present = std::make_unique<CommandScheduler>(*m_gpu.renderer, m_gpu.graphics, CommandScheduler::Work::Presents);
 	std::array<Presenter::Frame, 4>   m_frames, m_pairs;
 	Presenter::Frame                  m_over;
 	VulkanImage                       m_small;
@@ -524,6 +562,325 @@ void Marks(Gpu& gpu) {
 	}
 	device.destroyBuffer(seen, nullptr);
 	device.freeMemory(memory, nullptr);
+}
+
+// Pictures as the processor reads and writes them, a few beside each other: each in a place of its own of one buffer.
+class Pixels {
+public:
+	Pixels(Gpu& gpu, vk::DeviceSize each, uint32_t count): m_gpu(gpu), m_each(each) {
+		const auto             device = gpu.graphics.device;
+		vk::BufferCreateInfo   buffer {};
+		vk::MemoryAllocateInfo allocate {};
+		buffer.size  = each * count;
+		buffer.usage = vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eTransferSrc;
+		gpu.graphics.ShareWithPresentQueue(buffer);
+		CHECK(device.createBuffer(&buffer, nullptr, &m_buffer) == vk::Result::eSuccess);
+		const auto     need = device.getBufferMemoryRequirements(m_buffer);
+		const auto&    has  = gpu.graphics.physical_device_memory_properties;
+		constexpr auto LIKE = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+		uint32_t       best = has.memoryTypeCount;
+		for (uint32_t i = 0; i < has.memoryTypeCount; i++) { // (cached where there is such: the processor reads all of it)
+			const auto flags = has.memoryTypes[i].propertyFlags;
+			if ((need.memoryTypeBits >> i & 1u) != 0 && (flags & LIKE) == LIKE && (best == has.memoryTypeCount || (flags & vk::MemoryPropertyFlagBits::eHostCached))) {
+				best = i;
+			}
+		}
+		CHECK(best < has.memoryTypeCount);
+		allocate.memoryTypeIndex = best;
+		allocate.allocationSize  = need.size;
+		void* data               = nullptr;
+		CHECK(device.allocateMemory(&allocate, nullptr, &m_memory) == vk::Result::eSuccess && device.bindBufferMemory(m_buffer, m_memory, 0) == vk::Result::eSuccess);
+		CHECK(device.mapMemory(m_memory, 0, VK_WHOLE_SIZE, {}, &data) == vk::Result::eSuccess);
+		m_data = static_cast<uint8_t*>(data);
+	}
+	~Pixels() {
+		m_gpu.graphics.device.destroyBuffer(m_buffer, nullptr);
+		m_gpu.graphics.device.freeMemory(m_memory, nullptr);
+	}
+	KYTY_CLASS_NO_COPY(Pixels);
+
+	// From an image in eTransferSrcOptimal, or in eGeneral.
+	void Take(vk::CommandBuffer command, vk::Image image, vk::ImageLayout layout, uint32_t width, uint32_t height, uint32_t place) const {
+		vk::BufferImageCopy all {};
+		all.bufferOffset     = place * m_each;
+		all.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+		all.imageExtent      = vk::Extent3D {width, height, 1};
+		command.copyImageToBuffer(image, layout, m_buffer, 1, &all);
+	}
+	// Into an image in eTransferDstOptimal.
+	void Put(vk::CommandBuffer command, vk::Image image, uint32_t width, uint32_t height, uint32_t place) const {
+		vk::BufferImageCopy all {};
+		all.bufferOffset     = place * m_each;
+		all.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+		all.imageExtent      = vk::Extent3D {width, height, 1};
+		command.copyBufferToImage(m_buffer, image, vk::ImageLayout::eTransferDstOptimal, 1, &all);
+	}
+	[[nodiscard]] uint8_t* Of(uint32_t place) const { return m_data + place * m_each; }
+
+private:
+	Gpu&             m_gpu;
+	vk::DeviceSize   m_each;
+	vk::Buffer       m_buffer;
+	vk::DeviceMemory m_memory;
+	uint8_t*         m_data = nullptr;
+};
+
+// KYTY_FKAT's marks by the compute pass (KYTY_FKAT_PASS) against the draws: every bit of the picture is the same, in each format that a frame has, for each of the stripe's colours.
+void MarksByPass(Gpu& gpu) {
+	setenv("KYTY_FKAT_PASS", "1", 1); // (before it is asked for: this case is a process of its own)
+	CHECK(MarkPass::Wanted());
+	const MarkPass   pass(gpu.graphics);
+	CommandScheduler scheduler(*gpu.renderer, gpu.graphics), presents(*gpu.renderer, gpu.graphics, CommandScheduler::Work::Presents); // (the pass on a queue that draws nothing, where there is one)
+	const Pixels     pixels(gpu, vk::DeviceSize {3840} * 2160 * 8, 2);
+	using Format = vk::Format;
+	struct Kind {
+		Format   format;
+		uint32_t flags, bytes;
+	};
+	int pictures = 0;
+	for (const Kind& kind: {Kind {Format::eR8G8B8A8Unorm, 0, 4}, {Format::eB8G8R8A8Unorm, 0, 4}, {Format::eA2B10G10R10UnormPack32, 4, 4}, {Format::eA2B10G10R10UnormPack32, 0, 4},
+	                        {Format::eA2R10G10B10UnormPack32, 4, 4}, {Format::eR16G16B16A16Sfloat, 12, 8}, {Format::eR16G16B16A16Sfloat, 0, 8}}) {
+		if (!gpu.writes_without_format || !MarkPass::Takes(gpu.graphics, kind.format)) {
+			std::printf("format %d: no compute pass writes it here\n", static_cast<int>(kind.format));
+			continue;
+		}
+		const std::pair<uint32_t, uint32_t> sizes[] = {{1920, 1080}, {1366, 768}, {3840, 2160}, {490, 270}, {320, 180}};
+		for (size_t n = 0; n < (kind.format == Format::eR8G8B8A8Unorm ? std::size(sizes) : 2); n++) {
+			const auto [w, h] = sizes[n];
+			for (uint32_t colour = 0; colour < (n == 0 ? 16u : 1u); colour++) {
+				std::array<Presenter::Frame, 2> f;
+				FkatMark                        mark = Fkat::OfTitle({w, h});
+				mark.shown                           = 0x5a0 + colour;
+				if (colour % 2 != 0) {
+					mark.before = 1, mark.phase = 0.37f;
+				}
+				// (as in a letterbox too: some of the picture lies outside)
+				const vk::Rect2D where = colour % 4 == 3 ? vk::Rect2D {{0, 60}, {w, h - 120}} : vk::Rect2D {{0, 0}, {w, h}};
+				for (size_t i = 0; i < 2; i++) {
+					auto&      queue   = i == 0 ? scheduler : presents;
+					auto&      command = queue.BeginCommand();
+					const auto cmd     = command.Handle();
+					f[i].source_flags = kind.flags;
+					f[i].Configure(gpu.graphics, {w, h}, kind.format);
+					CHECK((f[i].image.usage & vk::ImageUsageFlagBits::eColorAttachment) && (f[i].image.usage & vk::ImageUsageFlagBits::eStorage));
+					// (values that no rounding is in doubt about: 0.3 is 76.5 of 255, which one queue of the BC-250 clears to 76 and the other to 77)
+					f[i].Clear(command, vk::ClearColorValue {std::array {0.4f, 0.6f, 0.2f, 1.0f}});
+					f[i].EnsureView(gpu.graphics);
+					for (const auto part: {Fkat::Part::Ground, Fkat::Part::Blocks}) {
+						if (i == 0) {
+							f[i].Transit(cmd, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
+							Fkat::Draw(cmd, f[i].view, where, kind.flags, mark, part);
+						} else {
+							f[i].Transit(cmd, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite);
+							pass.Record(cmd, f[i].view, Fkat::FillsOf(where, kind.flags, mark, part));
+						}
+					}
+					f[i].Transit(cmd, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
+					pixels.Take(cmd, f[i].image.image, vk::ImageLayout::eTransferSrcOptimal, w, h, static_cast<uint32_t>(i));
+					queue.Wait(queue.Submit());
+				}
+				const size_t size = size_t {w} * h * kind.bytes;
+				if (std::memcmp(pixels.Of(0), pixels.Of(1), size) != 0) {
+					size_t at = 0, others = 0;
+					for (size_t i = size; i-- > 0;) {
+						if (pixels.Of(0)[i] != pixels.Of(1)[i]) {
+							at = i, others++;
+						}
+					}
+					std::printf("format %d, flags %u, %ux%u, stripe %u: %zu bytes differ, the first at %zu,%zu: drawn %u, by the pass %u\n", static_cast<int>(kind.format), kind.flags, w, h, colour, others,
+					            at / kind.bytes % w, at / kind.bytes / w, pixels.Of(0)[at], pixels.Of(1)[at]);
+					CHECK(!"the marks are the same");
+				}
+				// (and there are some, but in a picture too small for them)
+				const auto fills = Fkat::FillsOf(where, kind.flags, mark, Fkat::Part::Blocks);
+				CHECK((fills.step_count == 3) == (w >= 480));
+				pictures++;
+				for (auto& one: f) {
+					gpu.graphics.device.destroyImageView(one.view, nullptr);
+					gpu.graphics.DeleteImage(one.image);
+				}
+			}
+		}
+	}
+	std::printf("marks: %d pictures, drawn and by the pass%s: the same\n", pictures, presents.OwnQueue() ? " on a queue of its own" : "");
+}
+
+// Half a float, of a number from 0 to 65504: rounded down.
+uint16_t HalfOf(float v) {
+	if (v < 6.103515625e-5f) {
+		return static_cast<uint16_t>(v * 16777216.0f);
+	}
+	uint32_t bits = 0;
+	std::memcpy(&bits, &v, 4);
+	return static_cast<uint16_t>((bits >> 13u) - (112u << 10u));
+}
+
+// The app's picture by the compute pass (KYTY_KYTYLINK_PASS) against the draws: of a picture in which each pixel is another colour, in each of the title's formats and for each kind of picture an
+// app gets, as large as the title's, smaller and beside a black edge. Both have the same shader and the same values; that of 4:2:0 or 4:4:4 PyroWave makes of either.
+// 8 bits: every value is the same. 10 bits: one step at most. The driver for the processor makes 16 bits of a drawn colour first and cuts them to 10: below the middle that comes out up to one step
+// too low, above it too high. What a shader stores it rounds to the nearest.
+void PictureByPass(Gpu& gpu) {
+	CommandScheduler scheduler(*gpu.renderer, gpu.graphics), presents(*gpu.renderer, gpu.graphics, CommandScheduler::Work::Presents); // (as in MarksByPass)
+	const Pixels     pixels(gpu, vk::DeviceSize {1920} * 1080 * 8, 3);
+	using Format = vk::Format;
+	using KytyLink::ToneMapping;
+	struct Source {
+		Format      format;
+		uint32_t    flags;
+		const char* name;
+	};
+	struct Target {
+		Link::Size whole, shown;
+	};
+	if (!gpu.writes_without_format || !Link::PictureCompute::Takes(gpu.graphics, Link::Coder::Format(false)) || !Link::PictureCompute::Takes(gpu.graphics, Link::Coder::Format(true))) {
+		std::printf("no compute pass writes the app's pictures here\n");
+		return;
+	}
+	const Link::PictureCompute compute(gpu.graphics);
+	CHECK(compute.IsRight());
+	constexpr uint32_t W = 1920, H = 1080;
+	uint64_t           values = 0, others = 0;
+	int                most[2] = {}, pictures = 0; // [10 bits]
+	uint64_t           other_side = 0; // (differences that this does not explain)
+	uint64_t           higher     = 0; // drawn: with a draw's colour cut to 16-bit floats on its way to the image, as AMD's GPUs have it, there is none
+	uint32_t           seed = 1;
+	for (const bool hdr: {false, true}) {
+		Link::PicturePass draws(gpu.graphics, hdr);
+		CHECK(draws.IsRight());
+		for (const Source& source: {Source {Format::eR8G8B8A8Unorm, 0, "SDR"}, {Format::eB8G8R8A8Unorm, 0, "SDR, blue first"}, {Format::eA2B10G10R10UnormPack32, 4, "PQ"},
+		                            {Format::eR16G16B16A16Sfloat, 12, "linear HDR"}, {Format::eR16G16B16A16Sfloat, 8, "linear SDR"}}) {
+			Presenter::Frame frame;
+			frame.source_flags = source.flags;
+			frame.Configure(gpu.graphics, {W, H}, source.format);
+			frame.EnsureView(gpu.graphics);
+			// Every pixel of its own, but neighbours are alike as in a picture; and FKAT's marks in it.
+			const bool half = source.format == Format::eR16G16B16A16Sfloat;
+			for (size_t i = 0; i < size_t {W} * H; i++) {
+				seed                 = seed * 1664525 + 1013904223;
+				const uint32_t x     = static_cast<uint32_t>(i % W), y = static_cast<uint32_t>(i / W), noise = seed >> 24u;
+				const uint32_t c[3] = {std::min(x * 960 / W + noise / 4, 1023u), std::min(y * 960 / H + noise / 4, 1023u), std::min((x + y) * 960 / (W + H) + noise / 4, 1023u)};
+				if (half) {
+					uint16_t* const out = reinterpret_cast<uint16_t*>(pixels.Of(0)) + i * 4;
+					for (int k = 0; k < 3; k++) { // up to 1, or to 1000 nits
+						out[k] = HalfOf(static_cast<float>(c[k]) / 1023.0f * (source.flags == 12 ? 1000.0f : 1.0f));
+					}
+					out[3] = HalfOf(1.0f);
+				} else {
+					const uint32_t one = source.flags == 4 ? c[0] | c[1] << 10u | c[2] << 20u | 3u << 30u : c[0] >> 2u | c[1] >> 2u << 8u | c[2] >> 2u << 16u | 255u << 24u;
+					std::memcpy(pixels.Of(0) + i * 4, &one, 4);
+				}
+			}
+			bool first = true;
+			for (const Target& target: {Target {{W, H}, {W, H}}, {{1280, 800}, {1280, 720}}, {{640, 360}, {640, 360}}, {{1366, 768}, {1364, 768}}}) {
+				for (const auto tone: {ToneMapping::Natural, ToneMapping::Highlights, ToneMapping::Contrast}) {
+					if (tone != ToneMapping::Natural && (hdr || (source.flags & 4u) == 0 || target.whole.width != 640)) {
+						continue; // (it is for SDR made of PQ)
+					}
+					auto&      command = scheduler.BeginCommand();
+					auto       cmd     = command.Handle();
+					if (std::exchange(first, false)) {
+						frame.Transit(cmd, vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite);
+						pixels.Put(cmd, frame.image.image, W, H, 0);
+						const FkatMark mark {.frame = 5, .at_us = 123456, .shown = 7};
+						for (const auto part: {Fkat::Part::Ground, Fkat::Part::Blocks}) {
+							frame.Transit(cmd, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
+							Fkat::Draw(cmd, frame.view, {{0, 0}, {W, H}}, source.flags, mark, part);
+						}
+					}
+					frame.Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
+					const Link::PictureToMake picture {frame.view, {W, H}, source.flags | 16u, {203, tone}};
+					std::array<VulkanImage, 2>   images;
+					std::array<vk::ImageView, 2> views;
+					for (size_t i = 0; i < 2; i++) { // drawn, by the pass
+						if (i == 1) {
+							scheduler.Wait(scheduler.Submit());
+							cmd = presents.BeginCommand().Handle();
+						}
+						vk::ImageCreateInfo info {};
+						info.imageType   = vk::ImageType::e2D;
+						info.format      = Link::Coder::Format(hdr);
+						info.extent      = vk::Extent3D {target.whole.width, target.whole.height, 1};
+						info.mipLevels   = 1;
+						info.arrayLayers = 1;
+						info.samples     = vk::SampleCountFlagBits::e1;
+						info.usage       = vk::ImageUsageFlagBits::eColorAttachment | vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc;
+						CHECK(gpu.graphics.CreateImage(info, images[i]));
+						vk::ImageViewCreateInfo view {};
+						view.image            = images[i].image;
+						view.viewType         = vk::ImageViewType::e2D;
+						view.format           = info.format;
+						view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+						CHECK(gpu.graphics.device.createImageView(&view, nullptr, &views[i]) == vk::Result::eSuccess);
+						const auto turn = [&](vk::ImageLayout from, vk::ImageLayout to) {
+							vk::ImageMemoryBarrier2 b {};
+							b.srcStageMask = b.dstStageMask = vk::PipelineStageFlagBits2::eAllCommands;
+							b.srcAccessMask                 = vk::AccessFlagBits2::eMemoryWrite;
+							b.dstAccessMask                 = vk::AccessFlagBits2::eMemoryRead | vk::AccessFlagBits2::eMemoryWrite;
+							b.oldLayout                     = from;
+							b.newLayout                     = to;
+							b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+							b.image                                       = images[i].image;
+							b.subresourceRange                            = view.subresourceRange;
+							vk::DependencyInfo d {};
+							d.imageMemoryBarrierCount = 1;
+							d.pImageMemoryBarriers    = &b;
+							cmd.pipelineBarrier2(d);
+						};
+						const auto works = i == 0 ? vk::ImageLayout::eColorAttachmentOptimal : vk::ImageLayout::eGeneral;
+						turn(vk::ImageLayout::eUndefined, works);
+						if (i == 0) {
+							draws.Draw(cmd, &picture, views[i], target.whole, target.shown, true);
+						} else {
+							compute.Record(cmd, picture, views[i], target.whole, target.shown, hdr);
+						}
+						turn(works, vk::ImageLayout::eTransferSrcOptimal);
+						pixels.Take(cmd, images[i].image, vk::ImageLayout::eTransferSrcOptimal, target.whole.width, target.whole.height, static_cast<uint32_t>(i + 1));
+					}
+					presents.Wait(presents.Submit());
+					int    here = 0;
+					size_t at = 0, differ = 0;
+					for (size_t i = 0; i < size_t {target.whole.width} * target.whole.height; i++) {
+						uint32_t a = 0, b = 0;
+						std::memcpy(&a, pixels.Of(1) + i * 4, 4);
+						std::memcpy(&b, pixels.Of(2) + i * 4, 4);
+						if (const bool outside = i % target.whole.width >= target.shown.width || i / target.whole.width >= target.shown.height; outside) {
+							CHECK(a == b && b == (hdr ? 3u << 30u : 255u << 24u)); // black
+							continue;
+						}
+						values += 3;
+						for (uint32_t k = 0; a != b && k < 4; k++) {
+							const uint32_t bits = hdr ? (k == 3 ? 2u : 10u) : 8u, by = k * (hdr ? 10u : 8u);
+							const int      d    = std::abs(static_cast<int>(a >> by & ((1u << bits) - 1u)) - static_cast<int>(b >> by & ((1u << bits) - 1u)));
+							differ += d != 0 ? 1 : 0;
+							other_side += d != 0 && hdr && (b >> by & 1023u) >= 512u != (a >> by & 1023u) > (b >> by & 1023u) ? 1 : 0;
+							higher += (a >> by & ((1u << bits) - 1u)) > (b >> by & ((1u << bits) - 1u)) ? 1 : 0;
+							if (d > here) {
+								here = d;
+								at   = i;
+							}
+						}
+					}
+					others += differ;
+					most[hdr] = std::max(most[hdr], here);
+					pictures++;
+					if (here > (hdr ? 1 : 0)) {
+						std::printf("%s to %s, %ux%u of %ux%u, tone %d: %zu values differ, by %d at most (at %zu,%zu)\n", source.name, hdr ? "HDR, 10 bits" : "SDR, 8 bits", target.shown.width, target.shown.height,
+						            target.whole.width, target.whole.height, static_cast<int>(tone), differ, here, at % target.whole.width, at / target.whole.width);
+					}
+					for (size_t i = 0; i < 2; i++) {
+						gpu.graphics.device.destroyImageView(views[i], nullptr);
+						gpu.graphics.DeleteImage(images[i]);
+					}
+				}
+			}
+			gpu.graphics.device.destroyImageView(frame.view, nullptr);
+			gpu.graphics.DeleteImage(frame.image);
+		}
+	}
+	std::printf("the app's picture: %d pictures, drawn and by the pass%s: of 8 bits they differ by %d at most, of 10 bits by %d (%llu of %llu values, %llu not by the driver's rounding, %llu higher when drawn)\n", pictures, presents.OwnQueue() ? " on a queue of its own" : "", most[0], most[1],
+	            static_cast<unsigned long long>(others), static_cast<unsigned long long>(values), static_cast<unsigned long long>(other_side), static_cast<unsigned long long>(higher));
+	// Mesa's driver for the processor cuts 10 bits only; a GPU that has 16-bit floats between shader and image, both: then what is drawn is lower or the same, and the pass has the right value.
+	CHECK((most[0] == 0 && most[1] <= 1 && other_side == 0) || (gpu.own_queue && most[0] <= 1 && most[1] <= 1 && higher == 0));
 }
 
 // The app: the library's own session, and PyroWave to unpack what comes.
@@ -673,7 +1030,21 @@ public:
 			std::printf(" (%.2f %.2f %.2f)", c[0], c[1], c[2]);
 		}
 		std::printf(", %d pictures\n", pictures);
+		Say();
 		return false;
+	}
+	// All that is known of the last one, for a case that fails.
+	void Say() const {
+		std::printf("frame %llu, codec %d, colour %d, %zu bytes in %zu packets, %u pieces missing\n", static_cast<unsigned long long>(facts.frame), static_cast<int>(facts.codec), static_cast<int>(facts.colour), bytes,
+		            packets, missing);
+		const uint32_t w = facts.flat_width != 0 ? facts.flat_width : 2 * facts.eye_width, h = facts.flat_height != 0 ? facts.flat_height : facts.eye_height;
+		for (uint32_t y = 0; y < 6; y++) {
+			for (uint32_t x = 0; x < 8; x++) {
+				const auto c = At(w * (2 * x + 1) / 16, h * (2 * y + 1) / 12);
+				std::printf(" %4.0f/%4.0f/%4.0f", c[0] * 1000, c[1] * 1000, c[2] * 1000);
+			}
+			std::printf("\n");
+		}
 	}
 	// In the middle of each of the four fields.
 	[[nodiscard]] Colour At(int field) const {
@@ -729,7 +1100,7 @@ private:
 			return true;
 		}
 		const bool full = KytyLink::IsFullColour(facts.codec);
-		if (m_decoder == nullptr || m_unpacks.coded_width != facts.coded_width || m_unpacks.coded_height != facts.coded_height || m_unpacks.codec != facts.codec) {
+		if (m_decoder == nullptr || m_unpacks.coded_width != facts.coded_width || m_unpacks.coded_height != facts.coded_height || m_unpacks.codec != facts.codec || m_unpacks.colour != facts.colour) { // (the library's decoder keeps what it made for the first picture's kind of numbers, of 8 bits or 16)
 			if (m_decoder != nullptr) {
 				decoder_destroy(std::exchange(m_decoder, nullptr));
 			}
@@ -827,6 +1198,7 @@ void InHdr(Gpu& gpu) {
 				std::printf(" (%.3f %.3f %.3f)", app.At(i)[0], app.At(i)[1], app.At(i)[2]);
 			}
 			std::printf("\n");
+			app.Say();
 		}
 		return is;
 	};
@@ -1126,6 +1498,7 @@ void Flat(Gpu& gpu) {
 	CHECK(app.facts.flat_height == 720 && app.facts.eye_width == 0 && app.facts.colour == KytyLink::Colour::Sdr709); // smaller, in its own shape
 	CHECK(app.packets > 10 && app.bytes <= 1280 * 720 / 8 + 4096); // many packets, and no more than one bit a pixel
 	CHECK(Link::TakesScreen() && Link::Status().kind == Vr::LinkStatus::Kind::Connected && Link::Status().text == "Test app" && Link::Overlay() != nullptr);
+	CHECK(Link::TakesByPass() == Link::Asked().by_pass);
 	uint64_t last = app.facts.frame;
 	for (int i = 0; i < 60; i++) { // each one once, in order
 		CHECK(app.Next() && app.facts.frame > last);
@@ -1187,7 +1560,7 @@ void Flat(Gpu& gpu) {
 	// The title ends while all of it runs; the app hears why. Then it starts again.
 	CHECK(Link::StopWithin(COMES, Link::Ends::Quit));
 	CHECK(Within(COMES, [&] { return !app.IsConnected(); }) && app.session.Status().problem == KytyLink::Problem::Ended);
-	CHECK(!Link::TakesScreen() && Link::Overlay() == nullptr);
+	CHECK(!Link::TakesScreen() && !Link::TakesByPass() && Link::Overlay() == nullptr);
 	const uint64_t before = title.drawn; // (its threads may come to their end later)
 	CHECK(Within(COMES, [&] { return title.drawn > before + 5; }));
 	title.End();
@@ -3225,15 +3598,155 @@ void TheLines(const std::filesystem::path& folder) {
 	CHECK(open < 100); // (those that were under way when an app went)
 }
 
+// The same with the app's pictures by the compute pass: main turns KYTY_KYTYLINK_PASS on for a case with such a name, before anybody asks for the settings.
+template <void (*CASE)(Gpu&)>
+void ByPass(Gpu& gpu) {
+	CHECK(Link::Asked().by_pass);
+	CASE(gpu);
+	const auto ways = Link::GetScreenWays();
+	std::printf("the app's pictures: %llu by the pass%s, %llu drawn, %llu refused\n", (unsigned long long)ways.by_pass, gpu.own_queue ? " on a queue of its own" : "", (unsigned long long)ways.drawn, (unsigned long long)ways.refused);
+	CHECK(ways.by_pass > 30 && ways.by_pass > ways.drawn && (gpu.own_queue || ways.refused == 0));
+	CHECK(CASE != Flat || ways.drawn > 0); // (with the title's second port over it)
+}
+// A generator that needs the graphics queue, as FSR 3 and Kyty's MAKO do, beside the presenter's passes on its own queue: each made picture is the frame before on the left and the new one on
+// the right. The passes put marks into both and read them, so the frame before has them by the time the generator reads it, in another layout than it was left in. With and without
+// KYTY_PRESENT_DETOUR_NEEDS. On the driver for the processor the right pictures alone say little: this is a case for Vulkan's validation layer, too, with checks between submissions.
+// KYTY_TEST_LEAVE_OUT_A_NEED=1: the generator does not say that it reads the frame before. The layer has to report that; if it does not, its silence means nothing.
+void ByTurns(Gpu& gpu) {
+	setenv("KYTY_FKAT_PASS", "1", 1);
+	constexpr uint32_t W = 640, H = 360, N = 4;
+	constexpr auto     FORMAT = vk::Format::eR8G8B8A8Unorm;
+	if (!gpu.writes_without_format || !MarkPass::Takes(gpu.graphics, FORMAT)) {
+		std::printf("no compute pass writes marks here\n");
+		return;
+	}
+	struct Halves final: FrameGen::Driver {
+		Halves(CommandScheduler& scheduler, bool all): Driver(scheduler), says_all(all) {}
+		const bool says_all;
+		void       Reset() override {}
+		Between    Generate(Frame&) override { return {}; }
+		bool       TakeGuides(Picture::FrameGen::GuideFrame*, uint64_t) override { return false; }
+		bool       Give(vk::CommandBuffer command, Frame& a, Frame& b, const Picture::FrameGen::GuideFrame&, bool) override {
+			if (says_all) {
+				Use(a);
+			}
+			Use(b);
+			for (auto* f: {&a, &b}) {
+				f->Transit(command, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
+			}
+			from = {&a, &b};
+			return true;
+		}
+		bool GenerateAt(vk::CommandBuffer command, Frame&, Frame& generated, float) override {
+			for (int32_t i = 0; i < 2; i++) {
+				vk::ImageCopy half {};
+				half.srcSubresource = half.dstSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+				half.srcOffset = half.dstOffset = vk::Offset3D {i * static_cast<int32_t>(W / 2), 0, 0};
+				half.extent                     = vk::Extent3D {W / 2, H, 1};
+				command.copyImage(from[static_cast<size_t>(i)]->image.image, vk::ImageLayout::eTransferSrcOptimal, generated.image.image, vk::ImageLayout::eTransferDstOptimal, half);
+			}
+			return true;
+		}
+		[[nodiscard]] CommandScheduler::Behind Behind() const override { return CommandScheduler::Behind::Named; }
+		void                                   Sent(uint64_t) override {}
+		std::array<Frame*, 2>                  from {};
+	};
+	const MarkPass pass(gpu.graphics);
+	const Pixels   pixels(gpu, vk::DeviceSize {W} * H * 4, 2 * N);
+	const auto     colour = [](uint64_t n) { return std::array {static_cast<uint8_t>(n * 51 % 256), static_cast<uint8_t>(255 - n * 17 % 256), static_cast<uint8_t>(n % 5 * 51), uint8_t {255}}; };
+	const auto     at     = [&](uint32_t place, uint32_t x, uint32_t y) {
+        std::array<uint8_t, 4> is {};
+        std::memcpy(is.data(), pixels.Of(place) + (size_t {y} * W + x) * 4, 4);
+        return is;
+	};
+	for (const bool named: {false, true}) {
+		CommandScheduler presents(*gpu.renderer, gpu.graphics, CommandScheduler::Work::Presents), maker(*gpu.renderer, gpu.graphics);
+		presents.DetoursWaitForNamed(named);
+		const bool                      whole = std::getenv("KYTY_TEST_LEAVE_OUT_A_NEED") == nullptr;
+		Halves                          halves(presents, whole);
+		std::array<Presenter::Frame, N> reals, mades;
+		std::array<uint64_t, N>         filled {};
+		uint64_t                        shown = 0;
+		// (outside the marks: their strip is at the top, their bar at the left edge, the small bar of the title's own below the strip)
+		const auto look = [&](uint64_t n) {
+			const auto place = static_cast<uint32_t>(n % N);
+			CHECK(at(place, W / 2 - 9, H - 9) == colour(n - 1) && at(place, W - 9, H - 9) == colour(n));
+			CHECK(at(N + place, W / 2 - 9, H - 9) == colour(n) && at(N + place, W - 9, H - 9) == colour(n));
+		};
+		// By a pass: marks into it, and then it is read, as the display's pass and the app's do.
+		const auto show = [&](Presenter::Frame& f, uint32_t place, uint64_t made) {
+			auto&      command = presents.BeginCommand();
+			const auto cmd     = command.Handle();
+			f.EnsureView(gpu.graphics);
+			f.Transit(cmd, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite);
+			f.mark       = Fkat::OfTitle({W, H});
+			f.mark.shown = ++shown;
+			pass.Record(cmd, f.view, Fkat::FillsOf({{0, 0}, {W, H}}, 0, f.mark, Fkat::Part::Blocks));
+			f.Transit(cmd, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eTransferRead);
+			pixels.Take(cmd, f.image.image, vk::ImageLayout::eGeneral, W, H, place);
+			f.Transit(cmd, vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
+			presents.After(maker, made); // (as Frame::WhenMade, which knows the title's scheduler only)
+			f.present_tick = presents.Submit();
+		};
+		constexpr uint64_t PICTURES = 48;
+		for (uint64_t n = 1; n <= PICTURES; n++) {
+			const auto place = static_cast<uint32_t>(n % N);
+			auto &     real = reals[place], &made = mades[place];
+			// The pool's rule: what was in the frame before is over.
+			presents.Wait(std::max(real.present_tick, made.present_tick));
+			maker.Wait(filled[place]);
+			if (n > N + 1) {
+				look(n - N);
+			}
+			auto& fill = maker.BeginCommand();
+			real.Configure(gpu.graphics, {W, H}, FORMAT);
+			const auto c = colour(n);
+			real.Clear(fill, vk::ClearColorValue {std::array {static_cast<float>(c[0]) / 255, static_cast<float>(c[1]) / 255, static_cast<float>(c[2]) / 255, 1.0f}});
+			filled[place] = maker.Submit();
+			if (n == 1) {
+				show(real, N + place, filled[place]);
+				continue;
+			}
+			auto&      command = presents.BeginCommand(true, halves.Behind());
+			const auto cmd     = command.Handle();
+			made.Configure(gpu.graphics, {W, H}, FORMAT);
+			halves.Use(made);
+			made.Transit(cmd, vk::ImageLayout::eTransferDstOptimal, vk::AccessFlagBits2::eTransferWrite);
+			auto& before = reals[(n - 1) % N];
+			CHECK(halves.Give(cmd, before, real, {}, true) && halves.GenerateAt(cmd, real, made, 0.5f));
+			halves.Submitted(presents.Submit());
+			CHECK(!whole || (made.present_tick == before.present_tick && before.present_tick == real.present_tick));
+			show(made, place, 0); // (by the generator, on this scheduler)
+			show(real, N + place, filled[place]);
+		}
+		presents.Wait(presents.CurrentTick() - 1);
+		maker.Wait(maker.CurrentTick() - 1);
+		look(PICTURES);
+		CHECK(presents.OwnQueue() == gpu.own_queue && presents.Detours() == (gpu.own_queue ? PICTURES - 1 : 0));
+		std::printf("by turns, %s: %llu pictures made on the graphics queue, %llu of them behind a pass%s\n", named ? "needs" : "all", static_cast<unsigned long long>(presents.Detours()),
+		            static_cast<unsigned long long>(presents.DetoursThatWaited()), gpu.own_queue ? "" : " (there is no other queue here)");
+		for (auto* frames: {&reals, &mades}) {
+			for (auto& f: *frames) {
+				gpu.graphics.device.destroyImageView(f.view, nullptr);
+				if (f.image.image != nullptr) {
+					gpu.graphics.DeleteImage(f.image);
+				}
+			}
+		}
+	}
+}
+
+constexpr auto FlatByPass = ByPass<Flat>, InHdrByPass = ByPass<InHdr>, InFullColourByPass = ByPass<InFullColour>;
+
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)(Gpu&)> CASES[] = { // in three groups: QUIET. In each the longest first
-	CASE(NeverWorks), CASE(InFullColour), CASE(NoFullColour), CASE(ThePads), CASE(AtTheService), CASE(ClosedFromAfar), CASE(ByACode),
+	CASE(NeverWorks), CASE(InFullColour), CASE(InFullColourByPass), CASE(NoFullColour), CASE(ThePads), CASE(AtTheService), CASE(ClosedFromAfar), CASE(ByACode),
 	CASE(ThePortIsTaken), CASE(TheServiceStaysAway), CASE(Flat), CASE(AsItIsSeen), CASE(InTheHeadset), CASE(InHdr), CASE(MadeOnes),
-	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(TheChosenPlayer), CASE(AnotherPlays)};
+	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(MarksByPass), CASE(PictureByPass), CASE(ByTurns), CASE(FlatByPass), CASE(InHdrByPass), CASE(TheChosenPlayer), CASE(AnotherPlays)};
 #undef CASE
 // NeverWorks takes the codec's library away for a while: nobody beside it. Then those who want full colour, for which the library measures the way of each picture, and a thread that waits
 // for a processor is a slow network to it: beside them only cases that mostly wait. Then those who paint much.
-constexpr size_t QUIET = 7;
+constexpr size_t QUIET = 8;
 
 } // namespace
 
@@ -3291,6 +3804,7 @@ int main(int argc, char** argv) {
 	setenv("KYTY_KYTYLINK_TELLS_AT", ("127.0.0.1:" + std::to_string(OwnPort(1))).c_str(), 1);
 	setenv("XDG_CONFIG_HOME", config.c_str(), 1);
 	setenv("KYTY_FKAT", "1", 1);
+	setenv("KYTY_KYTYLINK_PASS", std::string_view(mine->name).ends_with("ByPass") ? "1" : "0", 1);
 	setenv("KYTY_FRAMEGEN_PACE_LOG", ((lines != nullptr ? std::filesystem::path(lines) / mine->name : config / "fkat").string() + ".txt").c_str(), 1);
 	std::filesystem::create_directories(Link::Asked().folder);
 	std::filesystem::permissions(Link::Asked().folder, std::filesystem::perms::owner_all);
@@ -3314,6 +3828,10 @@ int main(int argc, char** argv) {
 		}
 	}
 	mine->run(gpu);
+	if (!Link::Asked().by_pass) { // the draws alone, and with a picture for an app there were some
+		const auto ways = Link::GetScreenWays();
+		CHECK(ways.by_pass == 0 && ways.refused == 0 && (ways.drawn > 30 || (mine->run != Flat && mine->run != InHdr && mine->run != InFullColour)));
+	}
 	auto& log = Picture::Control::ThePaceLog();
 	for (int i = 0; i < 300; i++) {
 		log.Words('Z', "0"); // (so that all is on the disk)

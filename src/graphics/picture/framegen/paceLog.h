@@ -12,6 +12,7 @@
 //  P <t>   without frame generation: a frame of the game's was handed over. The lines of every 5 seconds tell of these too then.
 //  T <t>, C <vblanks> <kind>   the dynamic cadence, per vblank: its time, then the content time shown (0 a real frame, 1 a generated one, 2
 //          nothing new). Even motion is C rising by 1 per vblank.
+//  A <t> 0|1   from now on frame generation on the graphics queue waits for all that the presenter's own queue was given, or for the pictures it touches alone (KYTY_PRESENT_DETOUR_NEEDS)
 //
 // With KYTY_FKAT=1 (presentation/fkat.h) the file is there without the switch above, beside the title's log, and has these too, with or without frame generation, each with
 // the time that it was written. ID stands for one picture that is put up:

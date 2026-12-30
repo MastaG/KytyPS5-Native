@@ -1120,5 +1120,6 @@ int main() {
 	FramesOfAnotherSize();
 	VblanksBeforeTheDynamicCadence();
 	CHECK(World::marked_generated > 100000 && World::unmarked < World::marked_generated / 100);
+	CHECK(World::behind > 100000); // (a generator was given frames that something had touched)
 	std::printf("PresenterFrameGenTests: ok\n");
 }

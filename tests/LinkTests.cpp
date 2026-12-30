@@ -87,8 +87,8 @@ void Switches() {
 	CHECK(!with({}).on && !with({{"KYTY_KYTYLINK", "0"}}).on && !with({{"KYTY_KYTYLINK", ""}}).on && !with({{"KYTY_KYTYLINK", "yes"}}).on);
 	auto s = with({{"KYTY_KYTYLINK", "1"}, {"HOME", "/home/x"}});
 	CHECK(s.on && s.sound && s.menu && s.eyes && s.pads && s.hdr && s.port == 47800 && s.at.empty() && s.folder == "/home/x/.config/KytyPS5-Native/kytylink.d");
-	s = with({{"KYTY_KYTYLINK", "1"}, {"KYTY_KYTYLINK_SOUND", "0"}, {"KYTY_KYTYLINK_MENU", "0"}, {"KYTY_KYTYLINK_EYES", "0"}, {"KYTY_KYTYLINK_PADS", "0"}, {"KYTY_KYTYLINK_HDR", "0"}, {"KYTY_KYTYLINK_RATE", "0"}, {"KYTY_KYTYLINK_COLOUR", "0"}, {"KYTY_KYTYLINK_PORT", "50000"}, {"XDG_CONFIG_HOME", "/c"}});
-	CHECK(s.on && !s.sound && !s.menu && !s.eyes && !s.pads && !s.hdr && !s.rate && !s.colour && s.port == 50000 && s.folder == "/c/KytyPS5-Native/kytylink.d");
+	s = with({{"KYTY_KYTYLINK", "1"}, {"KYTY_KYTYLINK_SOUND", "0"}, {"KYTY_KYTYLINK_MENU", "0"}, {"KYTY_KYTYLINK_EYES", "0"}, {"KYTY_KYTYLINK_PADS", "0"}, {"KYTY_KYTYLINK_HDR", "0"}, {"KYTY_KYTYLINK_RATE", "0"}, {"KYTY_KYTYLINK_COLOUR", "0"}, {"KYTY_KYTYLINK_PASS", "1"}, {"KYTY_KYTYLINK_PORT", "50000"}, {"XDG_CONFIG_HOME", "/c"}});
+	CHECK(s.on && !s.sound && !s.menu && !s.eyes && !s.pads && !s.hdr && !s.rate && !s.colour && s.by_pass && s.port == 50000 && s.folder == "/c/KytyPS5-Native/kytylink.d");
 	CHECK(s.secret.empty() && s.tells_at.empty());
 	s = with({{"KYTY_KYTYLINK_SECRET", "/a/b"}, {"KYTY_KYTYLINK_TELLS_AT", "127.0.0.1:5"}});
 	CHECK(s.secret == "/a/b" && s.tells_at == "127.0.0.1:5" && s.service && !s.goes_on);

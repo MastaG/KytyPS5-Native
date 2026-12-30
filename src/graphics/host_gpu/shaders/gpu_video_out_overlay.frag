@@ -1,7 +1,8 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 
-#ifdef PRESENT_PASS // (a compute shader: presentation/window/presentPass.h)
+#if defined(PRESENT_PASS) || defined(LINK_PASS) // (compute shaders: presentation/window/presentPass.h, presentation/link/pictureCompute.h)
+#define COMPUTE_PASS
 layout(local_size_x = 8, local_size_y = 8) in;
 vec4 color;
 vec2 uv;
@@ -48,8 +49,12 @@ void main() {
 #include "gpu_video_out_hdr10_to_sdr.inc"
 
 #ifdef PRESENT_PASS
-layout(binding = 1) uniform writeonly image2D target;
 layout(binding = 2) uniform sampler2D panel; // laid over it: premultiplied, in the target's encoding
+#endif
+#ifdef COMPUTE_PASS
+layout(binding = 1) uniform writeonly image2D target;
+#elif defined(LINK_PICTURE)
+vec2 uv;
 #else
 layout(location = 0) in vec2 uv;
 #endif
@@ -61,6 +66,9 @@ layout(push_constant) uniform AlphaControl {
 	float step_x, step_y; // one pixel of the target, in the source's coordinates
 	float sdr_white;      // for SDR made of PQ: gpu_video_out_hdr10_to_sdr.inc
 	uint  tone;
+#endif
+#ifdef LINK_PASS
+	int width, height; // the picture's, in the target's upper left corner
 #endif
 #ifdef PRESENT_PASS
 	int left, top, width, height; // where the picture lies in the target
@@ -117,10 +125,13 @@ vec4 Sampled() {
 #endif
 }
 
-#ifdef PRESENT_PASS
+#ifdef COMPUTE_PASS
 void Colour() {
 #else
 void main() {
+#endif
+#if defined(LINK_PICTURE) && !defined(COMPUTE_PASS)
+	uv = gl_FragCoord.xy * vec2(step_x, step_y); // the picture lies in the upper left corner. Reckoned as in the compute pass: what the rasteriser gives is a ten-thousandth of a pixel beside it
 #endif
 	const uint HDR_TARGET = 2u;
 	const uint PQ_SOURCE = 4u;
@@ -164,6 +175,20 @@ void main() {
 	if (all(greaterThanEqual(in_panel, ivec2(0))) && all(lessThan(in_panel, ivec2(panel_width, panel_height)))) {
 		const vec4 over = texelFetch(panel, in_panel, 0);
 		color = over + color * (1.0 - over.a);
+	}
+	imageStore(target, at, color);
+}
+#endif
+#ifdef LINK_PASS
+void main() {
+	const ivec2 at = ivec2(gl_GlobalInvocationID.xy);
+	if (any(greaterThanEqual(at, imageSize(target)))) {
+		return;
+	}
+	color = vec4(0.0, 0.0, 0.0, 1.0);
+	if (all(lessThan(at, ivec2(width, height)))) {
+		uv = (vec2(at) + 0.5) * vec2(step_x, step_y);
+		Colour();
 	}
 	imageStore(target, at, color);
 }

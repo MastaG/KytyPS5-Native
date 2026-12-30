@@ -95,7 +95,8 @@ bool DynamicFrameGen::Vblank() {
 
 vk::CommandBuffer DynamicFrameGen::Begin() {
 	(void)m_common.Bring(true); // (the last pair's picture is through with what the next pair is written into)
-	return m_common.host.scheduler.BeginCommand(m_common.generators.Get()->NeedsGraphicsQueue()).Handle();
+	const auto& driver = *m_common.generators.Get();
+	return m_common.host.scheduler.BeginCommand(driver.NeedsGraphicsQueue(), driver.Behind()).Handle();
 }
 
 Picture::FrameGen::PairFrame DynamicFrameGen::AsPair(const Waiting& w) {
@@ -206,6 +207,7 @@ bool DynamicFrameGen::Give(vk::CommandBuffer command, Waiting& a, Waiting& b, bo
 }
 
 bool DynamicFrameGen::Generate(vk::CommandBuffer command, Frame& b, Frame& generated, float phase) {
+	m_common.generators.Get()->Use(generated);
 	generated.Transit(command, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderWrite);
 	const bool made       = m_common.generators.Get()->GenerateAt(command, b, generated, phase);
 	generated.image.state = {vk::PipelineStageFlagBits2::eAllCommands, vk::AccessFlagBits2::eMemoryWrite, vk::ImageLayout::eGeneral};
@@ -218,11 +220,7 @@ void DynamicFrameGen::Submit(Frame& a, Frame& b, Frame* generated) {
 	if (generated != nullptr) generated->WhenMade(m_common.host.scheduler);
 	SubmitInfo with;
 	m_common.generators.Get()->AddTo(&with);
-	const uint64_t tick = m_common.host.scheduler.Submit(with);
-	m_common.generators.Get()->Submitted(tick);
-	a.present_tick = std::max(a.present_tick, tick); // read by this submission
-	b.present_tick = std::max(b.present_tick, tick);
-	if (generated != nullptr) generated->present_tick = tick;
+	m_common.generators.Get()->Submitted(m_common.host.scheduler.Submit(with));
 }
 
 void DynamicFrameGen::Show(Frame& frame) {
