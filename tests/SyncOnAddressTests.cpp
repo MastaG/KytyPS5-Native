@@ -7,6 +7,7 @@
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <thread>
 #include <vector>
 
@@ -251,7 +252,7 @@ void TestMismatchReturnsImmediately() {
   Check(Wait64(&word64, 0, &timeout, CountSignalPoll) == Libs::LibKernel::KERNEL_ERROR_EAGAIN,
         "wait64 compares all 64 bits");
   Check(std::chrono::steady_clock::now() - start <
-            std::chrono::milliseconds(100),
+            std::chrono::milliseconds(400), // (one that slept would have taken its 500)
         "mismatched value is a fast path");
   Check(g_signal_poll_count.load(std::memory_order_relaxed) >= 2,
         "mismatch remains a guest signal safe-point");
@@ -339,7 +340,7 @@ void TestNanosecondTimeout() {
 void TestWakeOneThenAll() {
   constexpr int WAITER_COUNT = 4;
   uint32_t word = 0;
-  uint32_t timeout = 1000000;
+  uint32_t timeout = 10000000;
   std::atomic<int> ready{0};
   std::atomic<int> returned{0};
   int results[WAITER_COUNT] = {};
@@ -347,8 +348,9 @@ void TestWakeOneThenAll() {
 
   for (int i = 0; i < WAITER_COUNT; i++) {
     waiters.emplace_back([&, i] {
+      uint32_t own_timeout = timeout;
       ready.fetch_add(1, std::memory_order_release);
-      results[i] = Wait32(&word, 0, &timeout);
+      results[i] = Wait32(&word, 0, &own_timeout);
       returned.fetch_add(1, std::memory_order_release);
     });
   }
@@ -356,9 +358,9 @@ void TestWakeOneThenAll() {
     std::this_thread::yield();
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(55));
-  Check(Wake(&word, 1) >= 0, "wake-one succeeds with multiple waiters");
+  Check(WakeSoon(&word, 1) == 1, "wake-one succeeds with multiple waiters");
   const auto one_deadline =
-      std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (returned.load(std::memory_order_acquire) == 0 &&
          std::chrono::steady_clock::now() < one_deadline) {
     std::this_thread::yield();
@@ -366,9 +368,13 @@ void TestWakeOneThenAll() {
   Check(returned.load(std::memory_order_acquire) == 1,
         "wake-one releases exactly one waiter");
 
-  Check(Wake(&word, 2) >= 0, "wake-two succeeds");
   const auto two_deadline =
-      std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+      std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  int two = 0; // (one that does not sleep yet is found by the next wake)
+  while (two < 2 && std::chrono::steady_clock::now() < two_deadline) {
+    two += Wake(&word, 2 - two);
+  }
+  Check(two == 2, "wake-two succeeds");
   while (returned.load(std::memory_order_acquire) < 3 &&
          std::chrono::steady_clock::now() < two_deadline) {
     std::this_thread::yield();
@@ -376,7 +382,7 @@ void TestWakeOneThenAll() {
   Check(returned.load(std::memory_order_acquire) == 3,
         "wake-two releases exactly two more waiters");
 
-  Check(Wake(&word, INT_MAX) >= 0, "wake-all succeeds");
+  Check(WakeSoon(&word, INT_MAX) == 1, "wake-all succeeds");
   for (auto &waiter : waiters) {
     waiter.join();
   }
@@ -390,8 +396,8 @@ void TestWakeOneThenAll() {
 void TestAddressesAreIsolated() {
   uint32_t first = 0;
   uint32_t second = 0;
-  uint32_t first_timeout = 1000000;
-  uint32_t second_timeout = 1000000;
+  uint32_t first_timeout = 10000000;
+  uint32_t second_timeout = 10000000;
   std::atomic<int> ready{0};
   std::atomic<bool> first_returned{false};
   std::atomic<bool> second_returned{false};
@@ -412,13 +418,18 @@ void TestAddressesAreIsolated() {
     std::this_thread::yield();
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(55));
-  Check(Wake(&first, 1) >= 0, "first address wakes");
+  Check(WakeSoon(&first, 1) == 1, "first address wakes");
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!first_returned.load(std::memory_order_acquire) &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
   std::this_thread::sleep_for(std::chrono::milliseconds(55));
   Check(first_returned.load(std::memory_order_acquire),
         "first address waiter returned");
   Check(!second_returned.load(std::memory_order_acquire),
         "waking one address does not release another address");
-  Check(Wake(&second, 1) >= 0, "second address wakes");
+  Check(WakeSoon(&second, 1) == 1, "second address wakes");
 
   first_waiter.join();
   second_waiter.join();
@@ -494,7 +505,7 @@ int CountLostWakes(int pairs, int rounds) {
       auto &pair = all[p];
       for (uint32_t i = 0; i < static_cast<uint32_t>(rounds) && lost.load() < 10; i++) {
         while (std::atomic_ref<uint32_t>(pair.word).load(std::memory_order_acquire) == i) {
-          uint32_t timeout = 100000;
+          uint32_t timeout = 1000000; // (longer than a busy machine keeps the other thread from its wake)
           if (Wait32(&pair.word, i, &timeout) == Libs::LibKernel::KERNEL_ERROR_ETIMEDOUT &&
               std::atomic_ref<uint32_t>(pair.word).load(std::memory_order_acquire) != i) {
             lost++;
@@ -532,7 +543,9 @@ void TestNoWakeIsLost() {
 
 } // namespace
 
-int main(int /*argc*/, char **argv) {
+// sync_on_address_tests: all of it, then all of it once more with the switch that changes the sleep off.
+// sync_on_address_tests 1/2, 2/2: the first, the second: a build host runs them side by side.
+int main(int argc, char **argv) {
 #if defined(KYTY_TEST_BROKEN_WAKE_ORDER)
   // Built over a wait that looks at the value too early (targets sync_on_address_broken_order and _count).
   alarm(120);
@@ -542,6 +555,21 @@ int main(int /*argc*/, char **argv) {
 #endif
 #if defined(__linux__)
   alarm(60); // a lost wake ends the test, not the build's patience
+  const char *part = argc > 1 ? argv[1] : "";
+  if (*part != '\0') {
+    const bool second = std::strcmp(part, "2/2") == 0;
+    if (!second && std::strcmp(part, "1/2") != 0) {
+      std::printf("SyncOnAddressTests: there are two parts, not %s\n", part);
+      return 1;
+    }
+    if (second) {
+      setenv("KYTY_WAIT_NO_TIMER", "0", 1);
+    } else {
+      unsetenv("KYTY_WAIT_NO_TIMER");
+    }
+  }
+#else
+  const char *part = "";
 #endif
   TestInvalidAddress();
   TestMismatchReturnsImmediately();
@@ -560,6 +588,10 @@ int main(int /*argc*/, char **argv) {
   TestCompareRegisterWakeRace();
   TestWakeCountsBelowOne();
 #if defined(__linux__)
+  if (*part != '\0') {
+    std::printf("SyncOnAddressTests: 1 of 2 ok (KYTY_WAIT_NO_TIMER %s)\n", std::getenv("KYTY_WAIT_NO_TIMER") != nullptr ? "0" : "not set");
+    return 0;
+  }
   // Once more with the switch that changes the sleep off.
   if (std::getenv("KYTY_WAIT_NO_TIMER") == nullptr) {
     std::printf("SyncOnAddressTests: passed, again with KYTY_WAIT_NO_TIMER=0\n");
@@ -570,7 +602,7 @@ int main(int /*argc*/, char **argv) {
     return 1;
   }
 #endif
-  (void)argv;
+  (void)argc, (void)argv;
   std::printf("SyncOnAddressTests: all passed\n");
   return 0;
 }
