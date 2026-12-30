@@ -2614,6 +2614,33 @@ void AnotherPlays(Gpu& gpu) {
 		kind.product = 0x11ff;
 		CHECK(copy->plug.Plug(kind, copy) && until([] { return Controller::PadList(nullptr, 0) == 2; }));
 		CHECK(Controller::PadIsSteams(copy->plug.Id()) && !Controller::PadIsSteams(one) && !Controller::PadIsSteams(9999));
+		// Share and Options on a pad come from the one that Steam made of it as well, whichever is first: the menu opens once, closes once, and nobody is asked who plays.
+		uint64_t   at    = SDL_GetTicksNS() + 10000000000ull; // (the pads have settled)
+		const auto pairs = [&](int pad, bool down) {
+			for (const auto button: {SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START}) {
+				SDL_Event e {};
+				e.type             = down ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
+				e.common.timestamp = at += 1000000;
+				e.gbutton.which    = static_cast<SDL_JoystickID>(pad);
+				e.gbutton.button   = button;
+				e.gbutton.down     = down;
+				(void)Graphics::ProcessGameMenuInput(e);
+			}
+		};
+		for (const auto& [first, second]: {std::pair {one, copy->plug.Id()}, std::pair {copy->plug.Id(), one}}) {
+			for (const bool opens: {true, false}) {
+				pairs(first, true);
+				CHECK(GameMenuOpen() == (first == one ? opens : !opens));
+				at += 80000000;
+				pairs(second, true);
+				CHECK(GameMenuOpen() == opens);
+				pairs(first, false);
+				pairs(second, false);
+				(void)until([] { return false; }, 200); // (the question would come after 100 ms)
+				CHECK(GameMenuOpen() == opens);
+				at += 1000000000;
+			}
+		}
 		copy->plug.Unplug();
 		CHECK(until([] { return Controller::PadList(nullptr, 0) == 1; }));
 	}
