@@ -101,13 +101,14 @@ private:
 	struct Kind {
 		Size size;
 		bool hdr  = false;
+		bool fine = false; // SDR with 10 bits a colour
 		bool full = false; // coded in 4:4:4
 
 		bool operator==(const Kind&) const = default;
 	};
 
 	[[nodiscard]] bool EyesNow() const;
-	Slot*              Take(const KytyLink::PictureWanted& wanted, Graphics::MasterSemaphore& semaphore);
+	Slot*              Take(const KytyLink::PictureWanted& wanted, bool fine, Graphics::MasterSemaphore& semaphore);
 	void               Begin(vk::CommandBuffer command, Slot& slot, bool by_pass = false);
 	void               Finish(vk::CommandBuffer command, Slot& slot, Graphics::CommandScheduler& scheduler, bool by_pass = false);
 	void               NotSent(uint64_t number, const char* why) const; // for FKAT's lines (framegen/paceLog.h, X)
@@ -158,6 +159,7 @@ private:
 	Kind                    m_made;      // the images
 	Kind                    m_need;      // others are wanted
 	Kind                    m_refused;   // there was no memory for these
+	bool                    m_no_fine = false; // nor for 10 bits a colour: this app gets 8
 	uint64_t                m_screen_done = 0; // Frame::serial of the last one that was taken
 	uint64_t                m_screen_asked = 0; // and of the last one that was offered
 	uint64_t                m_number = 0;

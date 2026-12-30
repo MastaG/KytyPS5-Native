@@ -73,7 +73,6 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <filesystem>
-#include <fstream>
 #include <functional>
 #include <iomanip>
 #include <map>
@@ -238,6 +237,8 @@ public:
 	explicit Title(Gpu& gpu): m_gpu(gpu) {}
 
 	std::atomic_bool generates {false}; // two pictures for each frame of the title's
+	std::atomic_bool fine_screen {false}; // the picture for a screen is, too
+	std::atomic_bool fine_eyes {false}; // drawn with 10 bits a colour: four dark greys that 8 bits cannot tell apart
 	std::atomic_bool screen {true}, eyes {false}, flat_eyes {false}, over {false}, hdr {false}, still {false}; // still: the last frame is only drawn when it is asked for
 	std::atomic<const std::array<Colour, 4>*> fields {nullptr}; // others, for HDR
 	std::atomic_bool lines {false}, blank {false}; // in HDR: one bright row in three over the whole picture; or black, as while a title loads
@@ -404,6 +405,7 @@ private:
 	void Main() {
 		static constexpr std::array<Colour, 4> SDR {Colour {0.8f, 0.2f, 0.2f, 1}, Colour {0.2f, 0.7f, 0.2f, 1}, Colour {0.2f, 0.2f, 0.8f, 1}, Colour {0.5f, 0.5f, 0.5f, 1}};
 		static constexpr std::array<Colour, 4> PQ {Colour {0.5f, 0.5f, 0.5f, 1}, Colour {0.0f, 0.0f, 0.0f, 1}, Colour {0.4f, 0.4f, 0.4f, 1}, Colour {0.3f, 0.3f, 0.3f, 1}};
+		static constexpr std::array<Colour, 4> DARK {Colour {101 / 1023.0f, 101 / 1023.0f, 101 / 1023.0f, 1}, Colour {102 / 1023.0f, 102 / 1023.0f, 102 / 1023.0f, 1}, Colour {103 / 1023.0f, 103 / 1023.0f, 103 / 1023.0f, 1}, Colour {104 / 1023.0f, 104 / 1023.0f, 104 / 1023.0f, 1}};
 		// (premultiplied: half of white over the lower right quarter)
 		static constexpr std::array<Colour, 4> OVER {Colour {}, Colour {}, Colour {}, Colour {0.5f, 0.5f, 0.5f, 0.5f}};
 		KytyLink::Sleeper                      sleeper;
@@ -425,13 +427,13 @@ private:
 			}
 			f.source_flags = hdr ? 4u : 0u;
 			f.mark         = {.frame = static_cast<uint32_t>(serial), .shown = serial};
-			const auto format = hdr ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm;
+			const auto format = hdr || fine_screen ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm;
 			uint64_t   took   = 0;
 			if (eyes) { // by the commands that copy the title's pictures
 				auto& scheduler = m_gpu.renderer->GetCommandScheduler();
 				auto& command   = scheduler.BeginCommand();
 				auto& pair      = m_pairs[serial % m_pairs.size()];
-				Paint(command, pair, wide ? 2 * width : width.load(), height, vk::Format::eR8G8B8A8Unorm, SDR);
+				Paint(command, pair, wide ? 2 * width : width.load(), height, fine_eyes ? vk::Format::eA2B10G10R10UnormPack32 : vk::Format::eR8G8B8A8Unorm, fine_eyes ? DARK : SDR);
 				const auto before = NowUs();
 				Vr::PictureHead(Vr::ReadHead(), std::nullopt, wide ? tables : nullptr);
 				Vr::ShowInHeadset(command, &pair, flat_eyes);
@@ -732,7 +734,7 @@ void PictureByPass(Gpu& gpu) {
 	struct Target {
 		Link::Size whole, shown;
 	};
-	if (!gpu.writes_without_format || !Link::PictureCompute::Takes(gpu.graphics, Link::Coder::Format(false)) || !Link::PictureCompute::Takes(gpu.graphics, Link::Coder::Format(true))) {
+	if (!gpu.writes_without_format || !Link::PictureCompute::Takes(gpu.graphics, Link::Coder::Format(false, false)) || !Link::PictureCompute::Takes(gpu.graphics, Link::Coder::Format(true, false))) {
 		std::printf("no compute pass writes the app's pictures here\n");
 		return;
 	}
@@ -745,7 +747,7 @@ void PictureByPass(Gpu& gpu) {
 	uint64_t           higher     = 0; // drawn: with a draw's colour cut to 16-bit floats on its way to the image, as AMD's GPUs have it, there is none
 	uint32_t           seed = 1;
 	for (const bool hdr: {false, true}) {
-		Link::PicturePass draws(gpu.graphics, hdr);
+		Link::PicturePass draws(gpu.graphics, hdr, false);
 		CHECK(draws.IsRight());
 		for (const Source& source: {Source {Format::eR8G8B8A8Unorm, 0, "SDR"}, {Format::eB8G8R8A8Unorm, 0, "SDR, blue first"}, {Format::eA2B10G10R10UnormPack32, 4, "PQ"},
 		                            {Format::eR16G16B16A16Sfloat, 12, "linear HDR"}, {Format::eR16G16B16A16Sfloat, 8, "linear SDR"}}) {
@@ -798,7 +800,7 @@ void PictureByPass(Gpu& gpu) {
 						}
 						vk::ImageCreateInfo info {};
 						info.imageType   = vk::ImageType::e2D;
-						info.format      = Link::Coder::Format(hdr);
+						info.format      = Link::Coder::Format(hdr, false);
 						info.extent      = vk::Extent3D {target.whole.width, target.whole.height, 1};
 						info.mipLevels   = 1;
 						info.arrayLayers = 1;
@@ -901,8 +903,10 @@ public:
 			refuses  = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_refuses"));
 			opened   = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_opened"));
 			fails_full = static_cast<std::atomic<bool>*>(dlsym(library, "pyrowave_stand_in_fails_full"));
+			fails_fine = static_cast<std::atomic<bool>*>(dlsym(library, "pyrowave_stand_in_fails_fine"));
+			encoders = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_encoders"));
 			full_coders = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_full"));
-			CHECK(room != nullptr && takes_ms != nullptr && refuses != nullptr && opened != nullptr && fails_full != nullptr && full_coders != nullptr);
+			CHECK(room != nullptr && takes_ms != nullptr && refuses != nullptr && opened != nullptr && fails_full != nullptr && full_coders != nullptr && fails_fine != nullptr && encoders != nullptr);
 			return;
 		}
 #define FIND(name)                                                                                                     \
@@ -939,6 +943,8 @@ public:
 	std::atomic<int>*      refuses  = nullptr; // LinkStandInCodec.cpp
 	std::atomic<int>*      opened   = nullptr;
 	std::atomic<bool>*     fails_full = nullptr;
+	std::atomic<bool>*     fails_fine = nullptr;
+	std::atomic<int>*      encoders = nullptr;
 	std::atomic<int>*      full_coders = nullptr;
 	bool IsConnected() { return session.Status().link == KytyLink::LinkStep::Connected; }
 
@@ -1051,13 +1057,14 @@ public:
 		const uint32_t w = facts.flat_width != 0 ? facts.flat_width : 2 * facts.eye_width, h = facts.flat_height != 0 ? facts.flat_height : facts.eye_height;
 		return At(w * static_cast<uint32_t>(1 + field % 2 * 2) / 4, h * static_cast<uint32_t>(1 + field / 2 * 2) / 4);
 	}
+	[[nodiscard]] bool IsWide() const { return facts.colour == KytyLink::Colour::Hdr10 || facts.bits > KytyLink::USUAL_BITS; } // its planes have 16 bits
 	[[nodiscard]] Colour At(uint32_t x, uint32_t y) const {
 		if (x >= facts.coded_width || y >= facts.coded_height || m_y.empty()) {
 			return {};
 		}
 		if (m_device == nullptr) {
 			const size_t at = (size_t {y / m_step} * ((facts.coded_width + m_step - 1) / m_step) + x / m_step) * 4;
-			if (facts.colour == KytyLink::Colour::Hdr10) {
+			if (IsWide()) {
 				uint32_t all = 0;
 				std::memcpy(&all, &m_y[at], sizeof(all));
 				return {static_cast<float>(all & 0x3ffu) / 1023.0f, static_cast<float>(all >> 10u & 0x3ffu) / 1023.0f, static_cast<float>(all >> 20u & 0x3ffu) / 1023.0f, 1.0f};
@@ -1065,8 +1072,12 @@ public:
 			return {static_cast<float>(m_y[at]) / 255.0f, static_cast<float>(m_y[at + 1]) / 255.0f, static_cast<float>(m_y[at + 2]) / 255.0f, 1.0f};
 		}
 		const size_t less = KytyLink::IsFullColour(facts.codec) ? 1 : 2, in_colour = size_t {y / less} * (facts.coded_width / less) + x / less;
+		const auto   wide = [](const std::vector<uint8_t>& plane, size_t i) { return static_cast<float>(plane[i * 2] | plane[i * 2 + 1] << 8u) / 65535.0f; };
+		if (facts.colour == KytyLink::Colour::Sdr709 && IsWide()) {
+			const float n = wide(m_y, size_t {y} * facts.coded_width + x), cb = wide(m_cb, in_colour) - 0.5f, cr = wide(m_cr, in_colour) - 0.5f, r = n + 1.5748f * cr, b = n + 1.8556f * cb;
+			return {r, (n - 0.2126f * r - 0.0722f * b) / 0.7152f, b, 1.0f};
+		}
 		if (facts.colour == KytyLink::Colour::Hdr10) {
-			const auto  wide = [](const std::vector<uint8_t>& plane, size_t i) { return static_cast<float>(plane[i * 2] | plane[i * 2 + 1] << 8u) / 65535.0f; };
 			const float n = wide(m_y, size_t {y} * facts.coded_width + x), cb = wide(m_cb, in_colour) - 0.5f, cr = wide(m_cr, in_colour) - 0.5f, r = n + 1.4746f * cr, b = n + 1.8814f * cb;
 			return {r, (n - 0.2627f * r - 0.0593f * b) / 0.678f, b, 1.0f};
 		}
@@ -1090,7 +1101,8 @@ private:
 				}
 				CHECK(packet.size() >= sizeof(place));
 				std::memcpy(&place, packet.data(), sizeof(place));
-				CHECK(place.magic == StandIn::MAGIC && (place.full != 0) == KytyLink::IsFullColour(facts.codec) && packet.size() == sizeof(place) + size_t {place.count} * 4);
+				CHECK(place.magic == StandIn::MAGIC && (place.full & 1u) == (KytyLink::IsFullColour(facts.codec) ? 1u : 0u) &&
+				      (place.full & 2u) == (facts.colour == KytyLink::Colour::Hdr10 ? 2u : 0u) && packet.size() == sizeof(place) + size_t {place.count} * 4);
 				m_step         = place.step;
 				const auto all = StandIn::Count(facts.coded_width, facts.coded_height, m_step);
 				CHECK(place.first + place.count <= all);
@@ -1115,7 +1127,7 @@ private:
 		if (!decoder_decode_is_ready(m_decoder, true)) {
 			return false;
 		}
-		const bool   hdr = facts.colour == KytyLink::Colour::Hdr10; // two bytes each
+		const bool   hdr = IsWide(); // two bytes each
 		const size_t w = facts.coded_width, h = facts.coded_height, one = hdr ? 2 : 1, less = full ? 1 : 2;
 		m_y.resize(w * h * one);
 		m_cb.resize(w / less * (h / less) * one);
@@ -1522,6 +1534,13 @@ void Flat(Gpu& gpu) {
 	}));
 	title.hdr = false;
 	CHECK(app.Until([&] { return FourColours(app); }));
+	const int coders = app.encoders != nullptr ? app.encoders->load() : 0;
+	title.fine_screen = true; // an SDR picture with 10 bits a colour: a screen gets it with 8, as ever, and by the same coder
+	for (int i = 0; i < 60; i++) {
+		CHECK(app.Next() && app.facts.bits == 8 && app.facts.colour == KytyLink::Colour::Sdr709 && FourColours(app));
+	}
+	CHECK(app.encoders == nullptr || *app.encoders == coders);
+	title.fine_screen = false;
 
 	// The title stands still: an app that comes then is shown the picture that is there.
 	title.still = true;
@@ -2204,19 +2223,19 @@ void TakesNone(Gpu& gpu) {
 	const Link::Coder::Images all {&images[0], &images[1], &images[2], &images[3]};
 	std::string               why;
 	*app.refuses = 1;
-	CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot); // (its device is there from now on)
+	CHECK(coder.Make(256, 256, false, false, false, all, why) == Link::Coder::Made::Cannot); // (its device is there from now on)
 	const auto before = files();
 	for (int i = 0; i < 4; i++) {
 		*app.refuses = 1;
 		why.clear();
-		CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot && why == "PyroWave takes no pictures" && files() == before);
+		CHECK(coder.Make(256, 256, false, false, false, all, why) == Link::Coder::Made::Cannot && why == "PyroWave takes no pictures" && files() == before);
 		*app.refuses = 2;
-		CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot);
+		CHECK(coder.Make(256, 256, false, false, false, all, why) == Link::Coder::Made::Cannot);
 		CHECK(fcntl(*app.opened, F_GETFD) >= 0 && files() == before + 1);
 		::close(*app.opened);
 	}
 	*app.refuses = 0;
-	CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Yes);
+	CHECK(coder.Make(256, 256, false, false, false, all, why) == Link::Coder::Made::Yes);
 	coder.Close(all);
 }
 
@@ -2357,6 +2376,55 @@ void InTheHeadset(Gpu& gpu) {
 	CHECK(app.Until([&] { return app.facts.flat_width == 960 && app.facts.flat_height == 1000 && app.facts.columns == 0; }));
 	title.flat_eyes = false;
 	CHECK(app.Until([&] { return app.facts.eye_width == 960; }));
+
+	// A title that draws its eyes with 10 bits a colour: the app gets four greys apart of which 8 bits would make two. A coder that cannot do it goes on with 8.
+	const auto greys = [&] {
+		bool all = app.facts.bits == 10 && app.facts.colour == KytyLink::Colour::Sdr709 && app.facts.eye_width == 960;
+		for (int i = 0; i < 4; i++) {
+			all = all && Near(app.At(i), Grey((101 + i) / 1023.0), 0.4f / 1023.0f);
+		}
+		return all;
+	};
+	// But for an app that has not said that it can take them, which gets 8, and for a screen.
+	const auto dark = [&] { return app.facts.eye_width == 960 && std::abs(app.At(0)[1] - 25 / 255.0f) < 1e-3f && std::abs(app.At(3)[1] - 26 / 255.0f) < 1e-3f; };
+	const int  made = app.encoders != nullptr ? app.encoders->load() : 0;
+	title.fine_eyes = true;
+	CHECK(app.Until(dark));
+	for (int i = 0; i < 30; i++) {
+		CHECK(app.Next() && app.facts.bits == 8 && dark());
+	}
+	CHECK(app.encoders == nullptr || *app.encoders == made);
+	app.can.fine = true;
+	app.session.Wish(app.can);
+	CHECK(app.Until(greys));
+	title.flat_eyes = true;
+	CHECK(app.Until([&] { return app.facts.flat_width == 960 && app.facts.bits == 10; }));
+	title.flat_eyes = false;
+	CHECK(app.Until(greys));
+	// It goes and comes again, with 10 bits and with 8: a coder is made for what is agreed on first, a screen's picture, and one for the eyes. 10 bits cost no third one.
+	for (const bool fine: {true, false}) {
+		title.fine_eyes = fine;
+		CHECK(app.Until([&] { return fine ? greys() : app.facts.eye_width == 960 && app.facts.bits == 8 && FourColours(app); }));
+		if (app.encoders == nullptr) {
+			continue;
+		}
+		app.session.Disconnect();
+		CHECK(Within(5000, [&] { return !app.IsConnected() && !Vr::HeadsetThere(); }));
+		const int before = *app.encoders;
+		app.Connect();
+		CHECK(app.Until([&] { return fine ? greys() : app.facts.eye_width == 960 && app.facts.bits == 8 && FourColours(app); }));
+		std::printf("%d coders made for a connection of a title with %d bits\n", *app.encoders - before, fine ? 10 : 8);
+		CHECK(*app.encoders - before == 2);
+		app.session.Pads().Describe(about); // (an app tells it with each connection)
+	}
+	if (app.fails_fine != nullptr) {
+		*app.fails_fine = true;
+		title.fine_eyes = true;
+		CHECK(app.Until([&] { return app.facts.bits == 8 && std::abs(app.At(0)[1] - 25 / 255.0f) < 1e-3f; }) && app.IsConnected());
+		*app.fails_fine = false;
+		title.fine_eyes = false;
+		CHECK(app.Until([&] { return FourColours(app); }));
+	}
 
 	// The controllers shake, and stop with the headset taken off.
 	Vr::VibrateSound({0.5f, 160.0f}, {0.25f, 80.0f});
@@ -3154,9 +3222,19 @@ void EndWithoutTheGpu(Gpu& gpu) {
 	CHECK(app.session.Status().problem == KytyLink::Problem::Ended);
 }
 
-int Serve(Gpu& gpu, int seconds) {
+// "link_host_tests serve SECONDS [eyes]": a made-up title for such an app, on the screen, or "eyes": drawn for both eyes with 10 bits a colour.
+int Serve(Gpu& gpu, int seconds, bool eyes) {
+	if (eyes) {
+		Config::SetVrEnabled(true);
+	}
 	Link::Start(gpu.graphics);
 	Title title(gpu);
+	if (eyes) {
+		title.width     = 960;
+		title.height    = 1000;
+		title.fine_eyes = true;
+		title.eyes      = true;
+	}
 	title.Begin();
 	for (int i = 0; seconds == 0 || i < seconds; i++) {
 		std::this_thread::sleep_for(std::chrono::seconds(1));
@@ -3250,13 +3328,13 @@ void ReadKept(App& app, Kept& kept, KytyLink::FkatFile& marks, const std::string
 	std::printf("strips: %d read of %d pictures, bars at the edge: %d, torn: %d, in %.1f s\n", read, count, edges, torn, static_cast<double>(NowUs() - from) * 1e-6);
 }
 
-// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [full] [hdr] [fkat] [still] [fingers] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
+// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [fine] [full] [hdr] [fkat] [still] [fingers] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
 // second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little, and that sees the eyes look
-// straight ahead; "eyes-without-gaze": one without an eye tracker. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR; "rate": which has so many
+// straight ahead; "eyes-without-gaze": one without an eye tracker. "fine": it can show more than 8 bits a colour. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR; "rate": which has so many
 // refreshes a second, 60 if it is not said; "still": the head does not turn; "fingers": its controllers are a Steam Frame's and say all that those of a newer app say of each hand; "kbit": the player wants no more a second. "fkat": for a title with KYTY_FKAT=1, FOLDER/fkat.txt as the app writes it with --fkat
 // (session/fkatFile.h): the pictures are kept in FOLDER until the time is over, and their marks read then. Each line says what came.
 struct WatchWish {
-	bool     eyes = false, gaze = false, full = false, hdr = false, fkat = false, still = false, fingers = false;
+	bool     eyes = false, gaze = false, fine = false, full = false, hdr = false, fkat = false, still = false, fingers = false;
 	uint32_t rate = 60, width = 1920, height = 1080, kbit = 0;
 };
 // Both hands at one height and distance (the right one's place; the left one's is its mirror image) and turned alike.
@@ -3286,7 +3364,7 @@ struct WatchHands {
 int Watch(int seconds, const std::string& folder, int every, const WatchWish& wish) {
 	const bool eyes = wish.eyes, gaze = wish.gaze;
 	App        app;
-	app.can = {.width = eyes ? 0u : wish.width, .height = eyes ? 0u : wish.height, .rate = wish.rate * 1000, .hdr = wish.hdr, .full_colour = wish.full, .two_eyes = eyes, .ceiling_kbit = wish.kbit}; // (a headset takes the title's own size)
+	app.can = {.width = eyes ? 0u : wish.width, .height = eyes ? 0u : wish.height, .rate = wish.rate * 1000, .hdr = wish.hdr, .full_colour = wish.full, .two_eyes = eyes, .fine = wish.fine, .ceiling_kbit = wish.kbit}; // (a headset takes the title's own size)
 	const std::unique_ptr<std::FILE, int (*)(std::FILE*)> marks_to {wish.fkat ? std::fopen((folder + "/fkat.txt").c_str(), "wb") : nullptr, [](std::FILE* f) { return f != nullptr ? std::fclose(f) : 0; }};
 	KytyLink::FkatFile                                   marks(marks_to.get());
 	std::optional<Kept>                                   kept;
@@ -3537,7 +3615,7 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 		marks.Agreed(status.agreed, NowUs());
 		std::printf("%d s: link %d problem %d, %d pictures (%d with holes) in %s%s, %ux%u flat %ux%u an eye %u+%u tables, %.1f Mbit/s, coding %.2f ms (most %.2f), longest gap %.1f ms, %d pieces of sound\n", second,
 		            static_cast<int>(status.link), static_cast<int>(status.problem), pictures, holes, KytyLink::IsFullColour(app.facts.codec) ? "4:4:4" : "4:2:0",
-		            app.facts.colour == KytyLink::Colour::Hdr10 ? " HDR" : "", app.facts.flat_width, app.facts.flat_height, app.facts.eye_width, app.facts.eye_height, app.facts.columns,
+		            app.facts.colour == KytyLink::Colour::Hdr10 ? " HDR" : app.facts.bits > KytyLink::USUAL_BITS ? " with 10 bits" : "", app.facts.flat_width, app.facts.flat_height, app.facts.eye_width, app.facts.eye_height, app.facts.columns,
 		            app.facts.rows, static_cast<double>(bytes) * 8e-6, static_cast<double>(code_us) / each / 1000.0, static_cast<double>(code_most) / 1000.0, static_cast<double>(gap) / 1000.0, sounds);
 		std::fflush(stdout);
 		if (!app.IsConnected() && second % 15 == 0) { // (the title is still starting)
@@ -3762,11 +3840,11 @@ int main(int argc, char** argv) {
 	if (argc > 1 && std::strcmp(argv[1], "serve") == 0) {
 		setenv("KYTY_KYTYLINK", "1", 1);
 		static Gpu gpu; // (the emulator's own threads have no end here)
-		std::_Exit(Serve(gpu, argc > 2 ? std::atoi(argv[2]) : 0));
+		std::_Exit(Serve(gpu, argc > 2 ? std::atoi(argv[2]) : 0, argc > 3 && std::strcmp(argv[3], "eyes") == 0));
 	}
 	if (argc > 3 && std::strcmp(argv[1], "watch") == 0) {
 		const auto has = [&](std::string_view word) { return argc > 5 && std::find(argv + 5, argv + argc, word) != argv + argc; };
-		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat"), .still = has("still"), .fingers = has("fingers")};
+		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .fine = has("fine"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat"), .still = has("still"), .fingers = has("fingers")};
 		for (int i = 5; i < argc; i++) {
 			(void)(std::sscanf(argv[i], "rate=%u", &wish.rate) + std::sscanf(argv[i], "kbit=%u", &wish.kbit) + std::sscanf(argv[i], "size=%ux%u", &wish.width, &wish.height));
 		}
@@ -3799,6 +3877,7 @@ int main(int argc, char** argv) {
 	}
 	const char* const lines = std::getenv("LINK_HOST_TESTS_LINES");
 	setenv("KYTY_KYTYLINK", "1", 1);
+	setenv("KYTY_KYTYLINK_BITS", "10", 1);
 	setenv("KYTY_KYTYLINK_AT", "127.0.0.1", 1);
 	setenv("KYTY_KYTYLINK_PORT", std::to_string(OwnPort(0)).c_str(), 1);
 	setenv("KYTY_KYTYLINK_TELLS_AT", ("127.0.0.1:" + std::to_string(OwnPort(1))).c_str(), 1);
@@ -3821,7 +3900,7 @@ int main(int argc, char** argv) {
 		Link::Coder           coder(gpu.graphics);
 		VulkanImage           images[Link::Coder::SLOTS];
 		const Link::Coder::Images all {&images[0], &images[1], &images[2], &images[3]};
-		const auto            made = coder.Make(256, 256, false, false, all, why);
+		const auto            made = coder.Make(256, 256, false, false, false, all, why);
 		coder.Close(all);
 		if (made != Link::Coder::Made::Yes) {
 			NothingToTest(why.c_str());

@@ -34,6 +34,11 @@ constexpr uint64_t READY_US = 200; // WaitFor looks each 100: a shorter one says
 
 constexpr uint32_t MOST_FAILED = 3;
 
+// More than 8 bits a colour.
+bool HasFineColour(vk::Format format) {
+	return format == vk::Format::eA2B10G10R10UnormPack32 || format == vk::Format::eA2R10G10B10UnormPack32 || format == vk::Format::eR16G16B16A16Sfloat;
+}
+
 void Turn(vk::CommandBuffer command, vk::Image image, vk::ImageLayout from, vk::ImageLayout to, vk::AccessFlags2 before, vk::AccessFlags2 after, uint32_t from_family = VK_QUEUE_FAMILY_IGNORED,
           uint32_t to_family = VK_QUEUE_FAMILY_IGNORED) {
 	vk::ImageMemoryBarrier2 barrier {};
@@ -117,7 +122,7 @@ bool PictureSource::AsksForScreen() const {
 KytyLink::HostOffer PictureSource::Offer() {
 	std::lock_guard     lock(m_offer_mutex);
 	const auto          screen = RoundedUp(m_most.Of(m_screen, false), false), eyes = RoundedUp(m_most.Of(m_eyes, true), true);
-	// (the pictures for a headset are made with 8 bits, in SDR: docs/VR.md)
+	// (the pictures for a headset are SDR, whatever bits a colour they have: docs/VR.md)
 	const bool          title_hdr = m_screen_hdr && m_eyes == Size {}, hdr = m_settings.hdr && title_hdr;
 	KytyLink::HostOffer offer {.width = screen.width, .height = screen.height, .eyes_width = eyes.width, .eyes_height = eyes.height,
 	                           .colour = hdr ? KytyLink::Colour::Hdr10 : KytyLink::Colour::Sdr709, .title_hdr = title_hdr,
@@ -139,8 +144,9 @@ void PictureSource::Say() {
 // ---- The threads that draw
 
 // A free image of the size and colour that is wanted; null: not now.
-PictureSource::Slot* PictureSource::Take(const KytyLink::PictureWanted& wanted, MasterSemaphore& semaphore) {
-	const Kind kind {{wanted.width, wanted.height}, wanted.colour == KytyLink::Colour::Hdr10, KytyLink::IsFullColour(wanted.codec)};
+PictureSource::Slot* PictureSource::Take(const KytyLink::PictureWanted& wanted, bool fine, MasterSemaphore& semaphore) {
+	const bool hdr = wanted.colour == KytyLink::Colour::Hdr10;
+	const Kind kind {{wanted.width, wanted.height}, hdr, fine && !hdr && !m_no_fine, KytyLink::IsFullColour(wanted.codec)};
 	if (m_made != kind) {
 		if (m_need != kind && m_refused != kind) {
 			m_need = kind;
@@ -167,6 +173,7 @@ PictureSource::Slot* PictureSource::Take(const KytyLink::PictureWanted& wanted, 
 		slot.facts.colour       = wanted.colour;
 		slot.facts.coded_width  = m_made.size.width;
 		slot.facts.coded_height = m_made.size.height;
+		slot.facts.bits         = m_made.fine ? 10 : 8;
 		return &slot;
 	}
 	m_missed++; // (all are with the coder or on their way to it)
@@ -244,7 +251,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 		return;
 	}
 	const auto wanted = m_session.NextPicture(now, main.serial == std::exchange(m_screen_asked, main.serial));
-	Slot*      slot   = wanted.connection != 0 ? Take(wanted, scheduler.GetMasterSemaphore()) : nullptr;
+	Slot*      slot   = wanted.connection != 0 ? Take(wanted, false, scheduler.GetMasterSemaphore()) : nullptr; // (a screen gets 8 bits, as from the display)
 	if (main.mark.Is()) {
 		static constexpr const char* WHY[] = {"no-image", "nobody", "spare", "left-out"}; // by KytyLink::NotWanted
 		Picture::Control::ThePaceLog().Words('S', "%" PRIu64 " %" PRIu64 " %s", main.serial, slot != nullptr ? slot->facts.frame : 0, slot != nullptr ? "taken" : WHY[static_cast<size_t>(wanted.why)]);
@@ -285,7 +292,7 @@ void PictureSource::Screen(CommandBuffer& command, CommandScheduler& scheduler, 
 		}
 		m_pass->Draw(cmd, nullptr, slot->view, m_made.size, shown, true);
 		drawn_so_far();
-		drawn = m_postfx->Record(cmd, main.view, {from.width, from.height}, hdr, slot->view, Coder::Format(hdr), {m_made.size.width, m_made.size.height}, {{0, 0}, {shown.width, shown.height}});
+		drawn = m_postfx->Record(cmd, main.view, {from.width, from.height}, hdr, slot->view, Coder::Format(hdr, false), {m_made.size.width, m_made.size.height}, {{0, 0}, {shown.width, shown.height}});
 		if (!drawn) {
 			m_effects = false;
 			Log::WriteToConsoleAndLog("KytyLink: no memory for the effects of the Picture tab: the app gets its pictures without\n");
@@ -374,7 +381,9 @@ void PictureSource::Eyes(CommandBuffer& command, Presenter::Frame* frame, bool f
 		return;
 	}
 	auto& scheduler = command.GetContext().GetCommandScheduler();
-	Slot* slot      = Take(wanted, scheduler.GetMasterSemaphore());
+	// A title draws the eyes with more than 8 bits a colour. (Black has none of its own: what is there stays.)
+	const bool fine = m_settings.fine && wanted.fine && (frame != nullptr ? HasFineColour(frame->image.format) : m_made.fine);
+	Slot*      slot = Take(wanted, fine, scheduler.GetMasterSemaphore());
 	if (slot == nullptr) {
 		return;
 	}
@@ -482,8 +491,8 @@ PictureSource::Served PictureSource::MakeImages(const Kind& kind, std::string& w
 	if (!Rest()) {
 		return Served::Nothing; // (it is wanted again)
 	}
-	if (m_pass == nullptr || m_pass->Hdr() != kind.hdr) { // (nobody draws with these now: there are no images)
-		auto            pass = std::make_unique<PicturePass>(m_graphics, kind.hdr);
+	if (m_pass == nullptr || m_pass->Hdr() != kind.hdr || m_pass->Fine() != kind.fine) { // (nobody draws with these now: there are no images)
+		auto            pass = std::make_unique<PicturePass>(m_graphics, kind.hdr, kind.fine);
 		std::lock_guard lock(m_mutex);
 		m_postfx.reset();
 		m_pass.swap(pass);
@@ -494,7 +503,7 @@ PictureSource::Served PictureSource::MakeImages(const Kind& kind, std::string& w
 	}
 	FreeViews();
 	std::string lack; // (`why` is for the app that goes: smaller ones may do)
-	const auto  made = m_coder.Make(size.width, size.height, kind.hdr, kind.full, Images(), lack);
+	const auto  made = m_coder.Make(size.width, size.height, kind.hdr, kind.fine, kind.full, Images(), lack);
 	if (made == Coder::Made::Cannot) {
 		why = lack;
 		return Served::CannotCode;
@@ -504,12 +513,12 @@ PictureSource::Served PictureSource::MakeImages(const Kind& kind, std::string& w
 		vk::ImageViewCreateInfo view {};
 		view.image            = m_slots[i].image.image;
 		view.viewType         = vk::ImageViewType::e2D;
-		view.format           = Coder::Format(kind.hdr);
+		view.format           = Coder::Format(kind.hdr, kind.fine);
 		view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
 		ok                    = m_graphics.device.createImageView(&view, nullptr, &m_slots[i].view) == vk::Result::eSuccess;
 	}
 	if (ok) {
-		LOGF("KytyLink: pictures of %ux%u%s in %s\n", size.width, size.height, kind.hdr ? " in HDR," : ",", kind.full ? "4:4:4" : "4:2:0");
+		LOGF("KytyLink: pictures of %ux%u%s in %s\n", size.width, size.height, kind.hdr ? " in HDR," : kind.fine ? " with 10 bits a colour," : ",", kind.full ? "4:4:4" : "4:2:0");
 	}
 	{
 		std::lock_guard lock(m_mutex), offered(m_offer_mutex);
@@ -517,6 +526,11 @@ PictureSource::Served PictureSource::MakeImages(const Kind& kind, std::string& w
 			m_made = kind;
 			m_ask.Wish();
 			m_most.Made();
+			return Served::Nothing;
+		}
+		if (kind.fine) { // (the coder's planes are twice as large with it)
+			m_no_fine = true; // (under m_mutex)
+			LOGF("KytyLink: no memory for 10 bits a colour: the app gets 8\n");
 			return Served::Nothing;
 		}
 		m_refused = kind;
@@ -545,7 +559,7 @@ void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const
 	m_two_eyes                           = app.two_eyes && m_settings.eyes;
 	m_eyes_at                            = 0;
 	if (m_settings.by_pass && m_compute == nullptr) { // (nobody draws for an app yet)
-		if (PictureCompute::Takes(m_graphics, Coder::Format(false)) && PictureCompute::Takes(m_graphics, Coder::Format(true))) {
+		if (PictureCompute::Takes(m_graphics, Coder::Format(false, false)) && PictureCompute::Takes(m_graphics, Coder::Format(true, false))) {
 			auto            compute = std::make_unique<PictureCompute>(m_graphics);
 			std::lock_guard lock(m_mutex);
 			if (compute->IsRight()) {
@@ -562,8 +576,9 @@ void PictureSource::Open(uint32_t connection, const KytyLink::AppCan& app, const
 		std::lock_guard lock(m_mutex), offered(m_offer_mutex);
 		m_most        = {};
 		m_no_full     = false;
+		m_no_fine     = false;
 		m_refused     = {};
-		m_need        = {{agreed.width, agreed.height}, agreed.colour == KytyLink::Colour::Hdr10, KytyLink::IsFullColour(agreed.codec)};
+		m_need        = {{agreed.width, agreed.height}, agreed.colour == KytyLink::Colour::Hdr10, false, KytyLink::IsFullColour(agreed.codec)};
 		m_screen_done = m_screen_asked = 0;
 		m_effects     = true;
 		m_open        = true;
@@ -671,6 +686,13 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 	if (m_failed >= MOST_FAILED && KytyLink::IsFullColour(slot.wanted.codec)) { // (PyroWave takes a part of its memory with the first picture)
 		m_failed = 0;
 		NoFullColour("PyroWave fails");
+		return Served::Nothing;
+	}
+	if (m_failed >= MOST_FAILED && slot.facts.bits > KytyLink::USUAL_BITS) { // (likewise: its planes are twice as large)
+		m_failed = 0;
+		LOGF("KytyLink: PyroWave fails with 10 bits a colour: the app gets 8\n");
+		std::lock_guard lock(m_mutex);
+		m_no_fine = true;
 		return Served::Nothing;
 	}
 	if (m_failed >= MOST_FAILED) {
