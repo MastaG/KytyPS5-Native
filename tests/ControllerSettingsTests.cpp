@@ -80,6 +80,10 @@ bool SetGamepadLED(SDL_Gamepad* pad, Uint8 r, Uint8 g, Uint8 b) {
 	lights_sent++;
 	return true;
 }
+std::array<bool, SDL_GAMEPAD_BUTTON_COUNT> lacks {};
+bool GamepadHasButton(SDL_Gamepad*, SDL_GamepadButton button) {
+	return !lacks[static_cast<size_t>(button)];
+}
 bool GamepadHasSensor(SDL_Gamepad*, SDL_SensorType) {
 	return false;
 }
@@ -117,6 +121,7 @@ bool GetBooleanProperty(SDL_PropertiesID pad, const char* name, bool) {
 #define SDL_SendGamepadEffect       Fake::SendGamepadEffect
 #define SDL_SetGamepadLED           Fake::SetGamepadLED
 #define SDL_GamepadHasSensor        Fake::GamepadHasSensor
+#define SDL_GamepadHasButton        Fake::GamepadHasButton
 #define SDL_SetGamepadSensorEnabled Fake::SetGamepadSensorEnabled
 #define SDL_CloseGamepad            Fake::CloseGamepad
 #define SDL_Delay                   Fake::Delay
@@ -136,6 +141,7 @@ bool GetBooleanProperty(SDL_PropertiesID pad, const char* name, bool) {
 #undef SDL_SendGamepadEffect
 #undef SDL_SetGamepadLED
 #undef SDL_GamepadHasSensor
+#undef SDL_GamepadHasButton
 #undef SDL_SetGamepadSensorEnabled
 #undef SDL_CloseGamepad
 #undef SDL_Delay
@@ -2011,22 +2017,42 @@ void TestJoinAndLeave() {
 	Check(HasPlayerJoined(0) && PadPlayer(1) == 0, "player 1 left");
 }
 
-// What the two buttons are called that open Kyty's menu, or its question of who plays.
+// What the buttons are called that open Kyty's menu, or its question of who plays.
 void TestMenuButtonNames() {
 	Controller controller;
-	const auto was = fake_type;
-	for (const auto& [type, name]: {std::pair {SDL_GAMEPAD_TYPE_PS5, "Share + Options"}, std::pair {SDL_GAMEPAD_TYPE_PS4, "Share + Options"}, std::pair {SDL_GAMEPAD_TYPE_PS3, "Select + Start"},
-	                                std::pair {SDL_GAMEPAD_TYPE_STANDARD, "View + Menu"}, std::pair {SDL_GAMEPAD_TYPE_XBOX360, "View + Menu"}, std::pair {SDL_GAMEPAD_TYPE_XBOXONE, "View + Menu"},
-	                                std::pair {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, "Minus + Plus"}, std::pair {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR, "Minus + Plus"},
-	                                std::pair {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT, "Capture"}, std::pair {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT, "Home"}}) {
-		fake_type = type;
-		Check(PadMenuButtons(1) == name, name);
+	const auto was   = fake_type;
+	const auto named = [](int id, const char* pair, const char* alone) {
+		const auto has = PadMenuButtons(id);
+		Check(has.pair == pair && has.alone == alone, (std::string("not ") + pair + " and " + alone + ", but " + has.pair + " and " + has.alone).c_str());
+	};
+	struct Kind {
+		SDL_GamepadType                type;
+		const char *                   pair, *alone;
+		std::vector<SDL_GamepadButton> lacks;
+	};
+	constexpr auto BACK = SDL_GAMEPAD_BUTTON_BACK, START = SDL_GAMEPAD_BUTTON_START, GUIDE = SDL_GAMEPAD_BUTTON_GUIDE;
+	for (const Kind& kind: {Kind {SDL_GAMEPAD_TYPE_PS5, "Share + Options", "PS button", {}}, Kind {SDL_GAMEPAD_TYPE_PS4, "Share + Options", "PS button", {}},
+	                        Kind {SDL_GAMEPAD_TYPE_PS3, "Select + Start", "PS button", {}}, Kind {SDL_GAMEPAD_TYPE_XBOX360, "View + Menu", "Xbox button", {}},
+	                        Kind {SDL_GAMEPAD_TYPE_XBOXONE, "View + Menu", "Xbox button", {}}, Kind {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, "Minus + Plus", "Home button", {}},
+	                        Kind {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR, "Minus + Plus", "Home button", {}}, Kind {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT, "", "Capture button", {BACK}},
+	                        Kind {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT, "", "Home button", {BACK}}, Kind {SDL_GAMEPAD_TYPE_GAMECUBE, "", "Home button", {BACK}},
+	                        Kind {SDL_GAMEPAD_TYPE_GAMECUBE, "", "", {BACK, GUIDE}}, Kind {SDL_GAMEPAD_TYPE_STANDARD, "Select + Start", "Home button", {}},
+	                        Kind {SDL_GAMEPAD_TYPE_STANDARD, "Select + Start", "", {GUIDE}}, Kind {SDL_GAMEPAD_TYPE_STANDARD, "", "Home button", {START}}}) {
+		fake_type   = kind.type;
+		Fake::lacks = {};
+		for (const auto button: kind.lacks) Fake::lacks[static_cast<size_t>(button)] = true;
+		named(1, kind.pair, kind.alone);
 	}
-	fake_type = was;
+	Fake::lacks = {};
+	fake_type   = SDL_GAMEPAD_TYPE_STANDARD;
+	pad_ids[1]  = {0x28de, 0x1304};
+	named(1, "View + Menu", "Steam button");
+	pad_ids[1] = {};
+	fake_type  = was;
 	const Plugged hands(3, {.headset = true});
-	Check(PadMenuButtons(3) == "Menu + left stick pressed", "a headset's controllers without View have it");
+	named(3, "Menu + left stick pressed", "");
 	Vr::headset_hands[0].has = Vr::VR_BUTTON_VIEW;
-	Check(PadMenuButtons(3) == "Menu + View" && PadMenuButtons(1) == "Share + Options", "a headset's View has no name");
+	named(3, "Menu + View", "");
 	Vr::headset_hands[0] = {};
 }
 

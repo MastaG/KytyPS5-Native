@@ -2245,21 +2245,37 @@ int PadPlayer(int id) {
 	return self != g_pad_players.end() ? self->second : -1;
 }
 
-std::string PadMenuButtons(int id) {
+MenuButtons PadMenuButtons(int id) {
 	if (id == g_headset_pad) { // (Vr::OpensMenu)
-		return ((Vr::ReadController(0).has | Vr::ReadController(1).has) & Vr::VR_BUTTON_VIEW) != 0 ? "Menu + View" : "Menu + left stick pressed";
+		return {((Vr::ReadController(0).has | Vr::ReadController(1).has) & Vr::VR_BUTTON_VIEW) != 0 ? "Menu + View" : "Menu + left stick pressed", ""};
 	}
-	auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
+	auto*       pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
+	MenuButtons has {"Select + Start", "Home button"}; // of a pad that SDL knows nothing more of
 	switch (pad != nullptr ? SDL_GetGamepadType(pad) : SDL_GAMEPAD_TYPE_UNKNOWN) {
-		case SDL_GAMEPAD_TYPE_PS3: return "Select + Start";
+		case SDL_GAMEPAD_TYPE_PS3: has.alone = "PS button"; break;
 		case SDL_GAMEPAD_TYPE_PS4:
-		case SDL_GAMEPAD_TYPE_PS5: return "Share + Options";
+		case SDL_GAMEPAD_TYPE_PS5: has = {}; break;
+		case SDL_GAMEPAD_TYPE_XBOX360: // (most that say so are later ones, or Steam's)
+		case SDL_GAMEPAD_TYPE_XBOXONE: has = {"View + Menu", "Xbox button"}; break;
 		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
-		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return "Minus + Plus";
-		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT: return "Capture"; // (what SDL has as its PS button)
-		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: return "Home";
-		default: return "View + Menu"; // Valve's, and an Xbox pad's, whose names most others have
+		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: has.pair = "Minus + Plus"; break;
+		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT: has = {"Minus + Plus", "Capture button"}; break; // (what SDL has as its PS button)
+		default:
+			if (pad != nullptr && SDL_GetGamepadVendor(pad) == 0x28de) {
+				has = {"View + Menu", "Steam button"};
+			}
+			break;
 	}
+	if (pad != nullptr) { // a single Joy-Con has one of the two, a GameCube pad Start alone, or that and Home
+		if (!SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_BACK) || !SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_START)) {
+			has.pair.clear();
+		}
+		if (!SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_GUIDE)) {
+			has.alone.clear();
+		}
+	}
+	return has;
 }
 
 bool PadIsSteams(int id) {
