@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <dlfcn.h>
+#include <malloc.h>
 
 VULKAN_HPP_DEFAULT_DISPATCH_LOADER_DYNAMIC_STORAGE
 
@@ -51,7 +52,9 @@ struct Device {
 };
 
 Device& TheDevice() {
-	static auto& device = *new Device; // (never taken down: the driver may be gone first)
+	// The pictures come and go by the hundred, up to 32 MiB each: malloc keeps their memory, else the kernel clears new pages for each one.
+	[[maybe_unused]] static const int kept = mallopt(M_MMAP_MAX, 0) + mallopt(M_TRIM_THRESHOLD, 1 << 30);
+	static auto&                      device = *new Device; // (never taken down: the driver may be gone first)
 	return device;
 }
 
@@ -138,14 +141,18 @@ uint32_t Hash(uint32_t x, uint32_t y) {
 Pixels Scene(Size size, bool ten, int way, int low = 40, int high = 170) {
 	Pixels p(size, ten);
 	const auto knot = [&](int x, int y, uint32_t c) { return static_cast<int>(Hash(static_cast<uint32_t>(x + 10000), static_cast<uint32_t>(y) * 3 + c) & 255u); };
+	const int  w = static_cast<int>(size.w), first = (24000 - way) / 24, knots = (w - 1 - way + 24000) / 24 - first + 2;
+	std::vector<std::array<int, 3>> row(static_cast<size_t>(knots)); // the knots of a row, at its place between two rows of them
 	for (int y = 0; y < static_cast<int>(size.h); y++) {
-		for (int x = 0; x < static_cast<int>(size.w); x++) {
-			const int sx = x - way + 24000, gx = sx / 24, gy = y / 24, fx = sx % 24, fy = y % 24;
-			int       c[3];
-			for (uint32_t i = 0; i < 3; i++) {
-				const int v = (knot(gx, gy, i) * (24 - fx) + knot(gx + 1, gy, i) * fx) * (24 - fy) + (knot(gx, gy + 1, i) * (24 - fx) + knot(gx + 1, gy + 1, i) * fx) * fy;
-				c[i]        = (low * 576 * 255 + v * (high - low)) / (576 * 255) * p.Top() / 255;
-			}
+		const int gy = y / 24, fy = y % 24;
+		for (int k = 0; k < knots; k++) {
+			for (uint32_t i = 0; i < 3; i++) row[static_cast<size_t>(k)][i] = knot(first + k, gy, i) * (24 - fy) + knot(first + k, gy + 1, i) * fy;
+		}
+		for (int x = 0; x < w; x++) {
+			const int   sx = x - way + 24000, fx = sx % 24;
+			const auto &l = row[static_cast<size_t>(sx / 24 - first)], &r = row[static_cast<size_t>(sx / 24 - first + 1)];
+			int         c[3];
+			for (uint32_t i = 0; i < 3; i++) c[i] = (low * 576 * 255 + (l[i] * (24 - fx) + r[i] * fx) * (high - low)) / (576 * 255) * p.Top() / 255;
 			p.Set(x, y, {c[0], c[1], c[2]});
 		}
 	}
@@ -542,10 +549,12 @@ void StandsBetween(Run& run, const Frame& newer, const Pixels& generated, const 
 }
 
 constexpr std::array<Size, 4> kSizes {Size {1280, 720}, Size {1920, 1080}, Size {2560, 1440}, Size {3840, 2160}};
-void EachKind(const std::function<void(Size size, bool ten, int unit)>& test) { // unit: pixels a 1080th of the height
-	for (const Size size: kSizes) {
-		for (const bool ten: {false, true}) test(size, ten, static_cast<int>(size.h) * 100 / 1080);
-	}
+using KindTest = std::function<void(Size size, bool ten, int unit)>; // unit: pixels a 1080th of the height
+void EachSize(bool ten, const KindTest& test) {
+	for (const Size size: kSizes) test(size, ten, static_cast<int>(size.h) * 100 / 1080);
+}
+void EachKind(const KindTest& test) {
+	for (const bool ten: {false, true}) EachSize(ten, test);
 }
 int Of(int px1080, int unit) { return px1080 * unit / 100; }
 
@@ -595,14 +604,15 @@ PICTURE_TEST(StillHudIsAsBefore) {
 // A map whose inside turns with the camera, in a frame that stands.
 PICTURE_TEST(TurningMapIsAsBefore) {
 	EachKind([](Size size, bool ten, int u) {
-		const int way = Of(80, u), w = Of(320, u), h = Of(180, u);
-		Run       run(size, ten);
+		const int    way = Of(80, u), w = Of(320, u), h = Of(180, u);
+		const Pixels a = Scene(size, ten, 0), b = Scene(size, ten, way), half = Scene(size, ten, way / 2);
+		Run          run(size, ten);
 		run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
 		for (const auto side: {std::pair {w, h}, std::pair {w * 2 / 3, h * 2 / 3}}) { // (the smaller one is not too large for an element)
-			run.Look(FrameOf(Scene(size, ten, 0), {{Of(40, u), Of(850, u), side.first, side.second, Map(side.first, side.second, 0.2f)}}), false);
-			run.Look(FrameOf(Scene(size, ten, way), {{Of(40, u), Of(850, u), side.first, side.second, Map(side.first, side.second, 0.45f)}}));
+			run.Look(FrameOf(a, {{Of(40, u), Of(850, u), side.first, side.second, Map(side.first, side.second, 0.2f)}}), false);
+			run.Look(FrameOf(b, {{Of(40, u), Of(850, u), side.first, side.second, Map(side.first, side.second, 0.45f)}}));
 			CHECK(run.Counted().moved == 0);
-			AllAsBefore(run, Scene(size, ten, way / 2), "a turning map");
+			AllAsBefore(run, half, "a turning map");
 		}
 	});
 }
@@ -634,10 +644,12 @@ PICTURE_TEST(DarkPanelIsAsBefore) {
 }
 
 // A row of alike marks, a compass say, that slides at a way of its own or stands while the camera turns: the scene's way tells nothing of it.
-PICTURE_TEST(RowOfAlikeIsAsBefore) {
-	EachKind([](Size size, bool ten, int u) {
-		const int way = Of(60, u), w = Of(8, u), h = Of(20, u);
-		Run       run(size, ten);
+// (A case for each format: it is the longest one here, and parts of this program run side by side.)
+static void RowOfAlike(bool ten_bit) {
+	EachSize(ten_bit, [](Size size, bool ten, int u) {
+		const int    way = Of(60, u), w = Of(8, u), h = Of(20, u);
+		const Pixels a = Scene(size, ten, 0), b = Scene(size, ten, way), half = Scene(size, ten, way / 2);
+		Run          run(size, ten);
 		run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
 		for (const int spacing: {Of(24, u), Of(33, u), Of(39, u)}) {
 			for (const int slides: {0, way / 5, way / 3, way / 2, way - spacing, way - spacing + 1, way}) { // (with way - spacing the neighbour stands just where the scene's way leads)
@@ -649,27 +661,30 @@ PICTURE_TEST(RowOfAlikeIsAsBefore) {
 					}
 					return marks;
 				};
-				run.Look(FrameOf(Scene(size, ten, 0), row(0)), false);
-				run.Look(FrameOf(Scene(size, ten, way), row(slides)));
+				run.Look(FrameOf(a, row(0)), false);
+				run.Look(FrameOf(b, row(slides)));
 				CHECK(run.Counted().moved == 0);
-				AllAsBefore(run, Scene(size, ten, way / 2), "a row of alike marks");
+				AllAsBefore(run, half, "a row of alike marks");
 			}
 		}
 	});
 }
+PICTURE_TEST(RowOfAlikeIsAsBefore) { RowOfAlike(false); }
+PICTURE_TEST(RowOfAlikeIsAsBeforeIn10Bits) { RowOfAlike(true); }
 
 // ---- What goes with the scene
 
-PICTURE_TEST(SignGoesWithTheScene) {
-	EachKind([](Size size, bool ten, int u) {
-		const int side = Of(26, u);
-		Run       run(size, ten);
+static void SignGoes(bool ten_bit) {
+	EachSize(ten_bit, [](Size size, bool ten, int u) {
+		const int    side = Of(26, u);
+		const Pixels a    = Scene(size, ten, 0);
+		Run          run(size, ten);
 		for (const auto& [wx, wy]: {std::pair {Of(105, u), 0}, std::pair {-Of(31, u), Of(7, u)}, std::pair {Of(400, u), -Of(20, u)}, std::pair {5, 2}}) {
+			const Pixels b = Scene(size, ten, wx), half = Scene(size, ten, wx / 2);
 			for (const float opacity: {1.0f, 0.7f}) {
 				run.scene = [&](float, float) { return Way {static_cast<float>(wx) + 2.5f, static_cast<float>(wy) - 1}; }; // (what stands behind it goes a little otherwise)
 				const Drawn   was {Of(700, u), Of(500, u), side, side, Sign(side, 0, opacity)}, now {was.x + wx, was.y + wy, side, side, was.shape};
 				const Drawn   still {Of(40, u), Of(30, u), Of(160, u), Of(12, u), Panel(0.9f, 0.5f, 0.5f, 1)};
-				const Pixels a = Scene(size, ten, 0), b = Scene(size, ten, wx), half = Scene(size, ten, wx / 2);
 				run.Look(FrameOf(a, {was}), false);
 				const Frame newer = FrameOf(b, {now});
 				run.Look(newer);
@@ -690,6 +705,8 @@ PICTURE_TEST(SignGoesWithTheScene) {
 		}
 	});
 }
+PICTURE_TEST(SignGoesWithTheScene) { SignGoes(false); }
+PICTURE_TEST(SignGoesWithTheSceneIn10Bits) { SignGoes(true); }
 
 // An upscaler whose picture is smaller than the display, behind a title's last pass that scales it with a Catmull-Rom filter and puts the HUD on top. The picture
 // without HUD comes the way that title has (adapters/hud/ways.h): it must be scaled alike, or each edge of the scene is an element, and the sign is lost among them.
@@ -711,17 +728,24 @@ Pixels ScaledBy3To2(const Blocks& from, bool catmull_rom) {
 		weight[static_cast<size_t>(i)] = catmull_rom ? std::array {f * (-0.5f + f * (1 - 0.5f * f)), 1 + f * f * (-2.5f + 1.5f * f), f * (0.5f + f * (2 - 1.5f * f)), f * f * (-0.5f + 0.5f * f)}
 		                                             : std::array {0.0f, 1 - f, f, 0.0f};
 	}
+	constexpr int                     kRound = 4; // pixels round the picture that the filter may ask for
+	const int                         row = static_cast<int>(from.size.w) + 2 * kRound;
+	std::vector<std::array<float, 3>> small(static_cast<size_t>(row) * (from.size.h + 2 * kRound));
+	const auto                        at = [&](int x, int y) -> auto& { return small[static_cast<size_t>(y + kRound) * static_cast<size_t>(row) + static_cast<size_t>(x + kRound)]; };
+	for (int y = -kRound; y < static_cast<int>(from.size.h) + kRound; y++) {
+		for (int x = -kRound; x < static_cast<int>(from.size.w) + kRound; x++) at(x, y) = {static_cast<float>(from.At(x, y, 0)), static_cast<float>(from.At(x, y, 1)), static_cast<float>(from.At(x, y, 2))};
+	}
 	for (int y = 0; y < static_cast<int>(p.size.h); y++) {
 		for (int x = 0; x < static_cast<int>(p.size.w); x++) {
-			const size_t px = static_cast<size_t>(x % 3), py = static_cast<size_t>(y % 3);
-			int          c[3];
-			for (int i = 0; i < 3; i++) {
-				float sum = 0;
-				for (int k = 0; k < 16; k++) {
-					sum += weight[px][static_cast<size_t>(k % 4)] * weight[py][static_cast<size_t>(k / 4)] * static_cast<float>(from.At(x / 3 * 2 + first[px] + k % 4, y / 3 * 2 + first[py] + k / 4, i));
-				}
-				c[i] = std::clamp(static_cast<int>(std::lround(sum)), 0, 255);
+			const size_t         px = static_cast<size_t>(x % 3), py = static_cast<size_t>(y % 3);
+			std::array<float, 3> sum {};
+			for (int k = 0; k < 16; k++) {
+				const float w = weight[px][static_cast<size_t>(k % 4)] * weight[py][static_cast<size_t>(k / 4)];
+				const auto& v = at(x / 3 * 2 + first[px] + k % 4, y / 3 * 2 + first[py] + k / 4);
+				for (size_t i = 0; i < 3; i++) sum[i] += w * v[i];
 			}
+			int c[3];
+			for (size_t i = 0; i < 3; i++) c[i] = std::clamp(static_cast<int>(std::lround(sum[i])), 0, 255);
 			p.Set(x, y, {c[0], c[1], c[2]});
 		}
 	}
@@ -876,13 +900,13 @@ PICTURE_TEST(NewAndGoneAreAsBefore) {
 PICTURE_TEST(FadingOneGoesToItsPlaceOrStays) {
 	EachKind([](Size size, bool ten, int u) {
 		const int     side = Of(26, u), way = Of(70, u);
-		const Pixels  half = Scene(size, ten, way / 2);
+		const Pixels  a = Scene(size, ten, 0), b = Scene(size, ten, way), half = Scene(size, ten, way / 2);
 		Run           run(size, ten);
 		run.scene = [&](float, float) { return Way {static_cast<float>(way), 0}; };
 		for (const float opacity: {0.8f, 0.4f, 0.12f}) {
 			const Drawn was {Of(700, u), Of(500, u), side, side, Sign(side, 0)}, now {was.x + way, was.y, side, side, Sign(side, 0, opacity)};
-			const Frame newer = FrameOf(Scene(size, ten, way), {now});
-			run.Look(FrameOf(Scene(size, ten, 0), {was}), false);
+			const Frame newer = FrameOf(b, {now});
+			run.Look(FrameOf(a, {was}), false);
 			run.Look(newer);
 			if (run.Counted().moved != 0) {
 				StandsBetween(run, newer, half, {{now, {static_cast<float>(way), 0}}});
