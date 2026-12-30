@@ -1475,7 +1475,7 @@ void SaveMenuChoiceNow() {
 		}
 		if (flip_line) {
 			if (const int flip = VideoOut::VideoOutFlipRateOverride(); flip >= 0) {
-				std::fprintf(f, "KYTY_FLIP_RATE=%s\n", IP::OptionValue(IP::RowKey::FpsCap, IP::CapOption(flip)));
+				std::fprintf(f, "KYTY_FLIP_RATE=%s\n", flip == IP::kCapUnlocked ? "unlocked" : IP::OptionValue(IP::RowKey::FpsCap, IP::CapOption(flip)));
 			} else if (g_flip_rate_title) {
 				std::fprintf(f, "KYTY_FLIP_RATE=title\n");
 			}

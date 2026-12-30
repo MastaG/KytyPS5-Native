@@ -11,6 +11,8 @@ namespace Picture::Control {
 int CapFps(int refresh_hz, int cap);
 // 40 frames a second: 25 ms by time, not by refreshes (Vrr::CAP_40, `KYTY_FLIP_RATE=40`).
 inline constexpr int kCap40 = 3;
+// Up to 120 beside the title's 60 vblanks (Vrr::CAP_UNLOCKED, `KYTY_FLIP_RATE=unlocked`). No option of the row yet: it is named, saved as it is, and stepped away from.
+inline constexpr int kCapUnlocked = 4;
 // The row's option for a cap, and the cap of an option: the options go down in frames, the numbers do not.
 int CapOption(int cap);
 int CapAt(int option);

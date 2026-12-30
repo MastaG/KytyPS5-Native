@@ -96,7 +96,7 @@ struct ImageSettings {
 	int      despeckle  = 1;  // 0 off, 1 specks, 2 specks and glints
 	FrameGenMode framegen   = FrameGenMode::Off;
 	int      output     = 0;  // 0 the title's, 1800, 1440, 1080
-	int      fps_cap    = -1; // -1 the game's, 0 every refresh, 1 every 2nd, 2 every 3rd, 3 (kCap40) 40 frames a second
+	int      fps_cap    = -1; // -1 the game's, 0 every refresh, 1 every 2nd, 2 every 3rd, 3 (kCap40) 40 frames a second, 4 (kCapUnlocked) up to 120
 	bool     hlx_vulkan = false;
 
 	bool mako_kyty       = true; // Kyty's runtime (false: MAKO FG's own program)

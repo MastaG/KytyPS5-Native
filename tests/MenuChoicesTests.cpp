@@ -417,6 +417,24 @@ static void CapWithoutAnUpscaler() {
 	Close();
 	CHECK(g_run.flip == -1 && Has("KYTY_FLIP_RATE=title") && !HasKey("KYTY_UPSCALER") && !HasKey("KYTY_FRAMEGEN"));
 }
+
+// Unlocked, which is no option of the row yet: a file that has it keeps it, the row names it, and a step leaves it.
+static void UnlockedInTheFile() {
+	Write("KYTY_UPSCALER=game\nKYTY_FLIP_RATE=unlocked\n");
+	Start({{"KYTY_UPSCALER", "game"}});
+	g_run.flip = IP::kCapUnlocked;
+	Open();
+	CHECK(Row(RowKey::FpsCap).value == "Unlocked" && Row(RowKey::FpsCap).desc.find("The limit the game sets itself") == std::string::npos);
+	SaveMenuChoice();
+	Close();
+	CHECK(Has("KYTY_FLIP_RATE=unlocked"));
+	Open();
+	V2StepImage(RowKey::FpsCap, 1);
+	SaveMenuChoice();
+	Close();
+	CHECK(g_run.flip == 0 && Has("KYTY_FLIP_RATE=0"));
+	g_run.flip = -1;
+}
 } // namespace Libs::Graphics
 
 // (one title a process: RunningTitle keeps the first)
@@ -445,6 +463,7 @@ int main(int argc, char** argv) {
 			const int without = std::system(("exec '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' " + which).c_str());
 			CHECK(without == 0);
 		}
+		Libs::Graphics::UnlockedInTheFile();
 	}
 	std::filesystem::remove_all(root);
 	std::puts("menu choices tests passed");

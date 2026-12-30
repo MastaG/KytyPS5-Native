@@ -72,6 +72,8 @@ struct VrrFlip {
 struct VrrVblank {
 	double at = 0, scheduled = 0;
 	bool   for_flip = false;
+	bool   vblank   = true;  // false: a flip between two steady vblanks, which is none of them
+	bool   steady   = false; // Vrr::Timing::steady: `scheduled` is what the next vblank is counted from
 };
 // `next_flip`: asked again after every step. `wait`: until then, or until something changes; false: the thread is to end.
 template <class Pictures, class NextFlip, class Now, class Wait>
@@ -84,14 +86,15 @@ template <class Pictures, class NextFlip, class Now, class Wait>
 		const double  due  = dynamic ? std::numeric_limits<double>::infinity() : flip.due;
 		const double  next = Vrr::NextVblank(last, due, flip.pending && !dynamic, timing);
 		const double  t    = now();
-		if (t >= next) return {t, next, due <= next};
+		if (timing.steady && t < next && t >= due) return {t, std::max(due, last), true, false, true};
+		if (t >= next) return {t, next, due <= (timing.steady ? t : next), true, timing.steady};
 		// Frame generation's paced 2x: the real frame behind a generated one, at its time, between flips; not a vblank for the title. (Infinite otherwise.)
 		const double in = pictures.PendingFrameIn(timing.min_frame);
 		if (in <= 0) {
 			(void)pictures.PresentPendingFrame();
 			continue;
 		}
-		if (!wait(std::min(next, t + in))) return {t, next, due <= next};
+		if (!wait(std::min({next, t + in, timing.steady ? due : next}))) return {t, next, due <= next};
 	}
 }
 

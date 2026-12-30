@@ -159,6 +159,36 @@ void TestFlipDue() {
 	Check(Near(Vrr::FlipDue(0.0, 1, fast), 2.0 / 120.0), "flip rate on a faster output");
 }
 
+void TestUnlocked() {
+	using enum Vrr::Unlocked;
+	// A 120 Hz screen with VRR, nothing in the way; then one thing at a time.
+	const Vrr::UnlockedAsk vrr {.title_hz = 60, .output_hz = 120, .display_hz = 120, .vrr = true, .pictures_hz = 120};
+	auto                   fixed = vrr;
+	fixed.vrr                    = false;
+	const auto with = [](Vrr::UnlockedAsk a, auto&& change) {
+		change(a);
+		return Vrr::UnlockedActs(a);
+	};
+	for (const auto& a: {vrr, fixed}) {
+		Check(Vrr::UnlockedActs(a) == Acts, "Unlocked acts on a 120 Hz screen");
+		Check(with(a, [](auto& x) { x.display_hz = 144, x.pictures_hz = 144; }) == Acts && with(a, [](auto& x) { x.display_hz = x.output_hz = 119, x.pictures_hz = 119; }) == Acts, "119 and 144 too");
+		Check(with(a, [](auto& x) { x.title_hz = 120; }) == OwnHighRate, "not in the title's own 120 Hz mode, nor beside a headset's port");
+		Check(with(a, [](auto& x) { x.flip_group = true; }) == FlipGroup, "not while another port's flips go out with the TV's");
+		Check(with(a, [](auto& x) { x.output_hz = 60; }) == Screen, "not with a rate of 60 set by hand");
+		for (const uint32_t hz: {0u, 50u, 60u, 90u, 118u}) Check(with(a, [hz](auto& x) { x.display_hz = hz, x.pictures_hz = hz, x.output_hz = 60; }) == Screen, "not on a slower screen, or one not known");
+		Check(with(a, [](auto& x) { x.frame_generation = true; }) == FrameGeneration, "not with frame generation");
+		for (const double hz: {30.0, 40.0, 60.0}) Check(with(a, [hz](auto& x) { x.pictures_hz = hz; }) == FrameLimit, "not with a frame limit of 60 or less");
+	}
+	Check(with(vrr, [](auto& x) { x.pictures_hz = 90; }) == Acts && with(fixed, [](auto& x) { x.pictures_hz = 90; }) == FrameLimit, "a limit between: with VRR alone");
+	Check(with(fixed, [](auto& x) { x.display_hz = 144, x.pictures_hz = 72; }) == FrameLimit, "a limit of 60 on a fixed 144 Hz screen");
+	for (const uint32_t hz: {60u, 90u, 120u}) Check(Vrr::FlipRateOfCap(Vrr::CAP_UNLOCKED, hz, true) == 0 && Vrr::FlipRateOfCap(Vrr::CAP_UNLOCKED, hz, false) == 0, "else every vblank");
+	// Its vblanks: a period after the last, whatever is flipped or waits.
+	auto t   = Vrr::MakeTiming(60, 120);
+	t.steady = true;
+	for (const double due: {0.0, 0.004, 0.012, INF}) Check(Near(Vrr::NextVblank(0.0, due, true, t), 1.0 / 60) && Near(Vrr::NextVblank(0.0, due, false, t), 1.0 / 60), "steady vblanks");
+	Check(Vrr::SteadyVblank(5.0, 5.0001) == 5.0 && Vrr::SteadyVblank(5.0, 5.09) == 5.0 && Vrr::SteadyVblank(5.0, 5.2) == 5.2, "counted from the due time, unless the process stood still");
+}
+
 void TestNextVblank() {
 	const auto t = Vrr::MakeTiming(60, 60);
 	// Nothing to show: one period, as at a fixed rate; a pending flip holds it to the lowest refresh.
@@ -409,6 +439,7 @@ int main() {
 	TestStamps();
 	TestRefreshes();
 	TestFlipDue();
+	TestUnlocked();
 	TestNextVblank();
 	TestTitles();
 	TestDisplayVblank();

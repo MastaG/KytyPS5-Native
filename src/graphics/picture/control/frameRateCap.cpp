@@ -43,6 +43,7 @@ int CapFps(int refresh_hz, int cap) {
 }
 
 std::string CapLabel(int cap, const DisplayState& disp) {
+	if (cap == kCapUnlocked) return "Unlocked";
 	const std::string words = OptionLabel(RowKey::FpsCap, CapOption(cap));
 	const int         fps   = CapFps(disp.refresh_hz, cap < 0 ? disp.own_cap : cap);
 	if (Lacks40(cap, disp)) return words + " (now " + std::to_string(CapFps(disp.refresh_hz, disp.refresh_hz > 80 ? 2 : 1)) + " fps)";
@@ -51,7 +52,7 @@ std::string CapLabel(int cap, const DisplayState& disp) {
 }
 
 std::string CapDescription(const ImageSettings& s, const DisplayState& disp) {
-	std::string text = OptionDescription(RowKey::FpsCap, CapOption(s.fps_cap));
+	std::string text = s.fps_cap == kCapUnlocked ? "" : OptionDescription(RowKey::FpsCap, CapOption(s.fps_cap));
 	if (text.empty()) {
 		text = disp.keeps_speed ? "The most frames per second the game may show. It keeps its normal speed above its own limit." : RowDescription(RowKey::FpsCap);
 	}

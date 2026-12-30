@@ -547,15 +547,19 @@ public:
 	Graphics::Presenter&     GetPresenter() const noexcept { return m_presenter; }
 	bool                     IsHdrSupported() const noexcept { return m_presenter.IsHdrSupported(); }
 
-	void VblankBegin();
+	// `between`: this tick of the thread lies between two vblanks of the titles' (Unlocked at a fixed rate), and is none of any port's.
+	void VblankBegin(bool between = false);
 	void VblankEnd(double due, double period);
+	// The present thread, once a round, with what it takes Vrr::Active for in it: whether Unlocked acts (g_unlocked). Says so when that changes.
+	bool LookAtUnlocked(bool vrr);
+	// KYTY_LOG_FLIPS=1: the TV's vblanks and flips a second, every 600 vblanks.
+	void LogRates();
 	// The present thread, once a vblank: a change of what titles are told of VRR (Vrr::TitleSees) sends its event on every open port.
 	void TellVrrChange();
 	void PresentThread(std::stop_token token);
-	// VRR: waits for the vblank after one at monotonic second `last_vblank` (Vrr::NextVblank) and
-	// returns its time; `for_flip` tells whether it comes for a flip rather than one period after the last.
-	// Returns when the vblank came (now); `scheduled` is when it was due.
-	double VrrWaitForVblank(std::stop_token& token, double last_vblank, bool& for_flip, double& scheduled);
+	// VRR: waits for the vblank after one at monotonic second `last_vblank` (Vrr::NextVblank). `at`: when it came (now); `scheduled`: when it was due;
+	// `for_flip`: it comes for a flip rather than one period after the last. With steady vblanks also for a flip between two of them.
+	VrrVblank VrrWaitForVblank(std::stop_token& token, double last_vblank);
 
 	const uint32_t width; // The output size of every port.
 	const uint32_t height;
@@ -591,6 +595,10 @@ private:
 	uint64_t                     m_overlay_shown_serial = 0;
 	uint64_t                     m_vrr_skip_serial      = ~uint64_t {0}; // see VrrWaitForVblank
 	bool                         m_vrr_told             = false;         // see TellVrrChange
+	struct { // LogRates: from where it counts
+		double   since   = 0; // 0: not yet
+		uint64_t vblanks = 0, flips = 0;
+	} m_rates;
 	std::jthread             m_present_thread;
 };
 
@@ -796,21 +804,32 @@ static int DeleteVideoOutEvent(int handle, EventQueue::KernelEqueue eq, VideoOut
 	return result == LibKernel::KERNEL_ERROR_ENOENT ? OK : result;
 }
 
-// KYTY_FLIP_RATE=0|1|2|40 overrides the title's rate (0: a flip at every vblank, 1: every second, 2: every third; 40: 25 ms, Vrr::CAP_40);
+// KYTY_FLIP_RATE=0|1|2|40|unlocked overrides the title's rate (0: a flip at every vblank, 1: every second, 2: every third; 40: 25 ms, Vrr::CAP_40;
+// unlocked: up to 120 a second beside the title's 60 vblanks, Vrr::CAP_UNLOCKED, where the screen can: else as 0);
 // anything else leaves the title's own. A title that caps itself at 30 fps (rate 1) on a host with room for more then
 // flips up to the vblank frequency; a title whose own timing follows its frame rate may then run fast. The in-game
 // menu (Upscaling page) switches it while the game runs: VideoOutSetFlipRateOverride.
 static std::atomic<int> g_flip_rate_override {[] {
 	const char* v = std::getenv("KYTY_FLIP_RATE");
 	if (v != nullptr && std::string_view(v) == "40") return Vrr::CAP_40;
+	if (v != nullptr && std::string_view(v) == "unlocked") return Vrr::CAP_UNLOCKED;
 	return v != nullptr && v[0] >= '0' && v[0] <= '2' && v[1] == '\0' ? v[0] - '0' : -1;
 }()};
 
 // The flip rate that holds for a port, whether its title ever asks for one or not: the override, else the title's, else every vblank.
 static uint32_t TitleVblankHzNow();
 static uint32_t PortVblankHz(const VideoOutConfig& cfg);
-static int      FlipRateOf(const VideoOutConfig& cfg) {
+
+// Whether Unlocked acts (Vrr::UnlockedActs), as the present thread found it at its last round (LookAtUnlocked): one answer for all that times flips.
+static std::atomic<Vrr::Unlocked> g_unlocked {Vrr::Unlocked::NotChosen};
+// Only the TV's port is freed.
+static bool UnlockedFor(const VideoOutConfig& cfg) {
+	return cfg.bus == VIDEO_OUT_BUS_TYPE_MAIN && g_unlocked.load(std::memory_order_relaxed) == Vrr::Unlocked::Acts;
+}
+
+static int FlipRateOf(const VideoOutConfig& cfg) {
 	const int forced = VideoOutFlipRateOverride();
+	if (forced == Vrr::CAP_UNLOCKED) return Vrr::FlipRateOfCap(forced, 0, false);
 	if (forced == Vrr::CAP_40) return Vrr::FlipRateOfCap(forced, PortVblankHz(cfg), Vrr::Takes40(Vrr::Active(), Vrr::DisplayHz()));
 	return forced >= 0 ? forced : std::max(cfg.title_flip_rate, 0);
 }
@@ -823,6 +842,7 @@ static double HeldVblanks(const VideoOutConfig& cfg) {
 // A flip is due once FlipRateOf + 1 vblanks have passed since the last flip, so a late frame flips
 // at the next vblank.
 static bool IsFlipDueLocked(const VideoOutConfig& cfg) {
+	if (UnlockedFor(cfg)) return true; // (at every tick, 120 a second)
 	const auto interval = static_cast<uint64_t>(FlipRateOf(cfg)) + 1;
 	if (!cfg.on_vblank) {
 		return false;
@@ -901,6 +921,10 @@ static Vrr::Timing VrrTimingNow() {
 	auto timing = Vrr::MakeTiming(TitleVblankHzNow(), Vrr::PictureHz());
 	timing.cap  = VideoOutFlipRateOverride() == Vrr::CAP_40 ? Vrr::CAP_40_FRAME : 0.0;
 	timing.hold = Graphics::FrameGen::GameHeld();
+	if (g_unlocked.load(std::memory_order_relaxed) == Vrr::Unlocked::Acts) {
+		timing.steady = true;
+		timing.cap    = Vrr::CAP_UNLOCKED_FRAME;
+	}
 	return timing;
 }
 
@@ -909,6 +933,7 @@ static Vrr::Timing VrrTimingNow() {
 static double VrrFlipDue(const VideoOutConfig& cfg, Vrr::Timing timing) {
 	timing.period = 1.0 / static_cast<double>(PortVblankHz(cfg));
 	if (cfg.bus != VIDEO_OUT_BUS_TYPE_MAIN) timing.hold = 0;
+	else if (timing.steady) timing.period = 0; // (Unlocked: the cap and the display's highest refresh alone)
 	return Vrr::FlipDue(cfg.vrr_flip_time, FlipRateOf(cfg), timing);
 }
 
@@ -1650,14 +1675,14 @@ static GuestTimes TimesAt(double at, GuestTimes& last) {
 	return last;
 }
 
-void VideoOutDriver::Impl::VblankBegin() {
+void VideoOutDriver::Impl::VblankBegin(bool between) {
 	Common::LockGuard lock(m_mutex);
 
 	for (int i = 1; i < VIDEO_OUT_NUM_MAX; i++) {
 		auto& ctx = m_video_out_ctx[i];
 		if (ctx.opened) {
 			ctx.mutex.Lock();
-			ctx.on_vblank = ctx.ticks++ % Vrr::TicksPerVblank(TitleVblankHzNow(), PortVblankHz(ctx)) == 0;
+			ctx.on_vblank = !between && ctx.ticks++ % Vrr::TicksPerVblank(TitleVblankHzNow(), PortVblankHz(ctx)) == 0;
 			if (ctx.on_vblank) {
 				TriggerVideoOutEvents(ctx, VideoOutEventKind::PreVblankStart,
 				                      reinterpret_cast<void*>(++ctx.pre_vblanks));
@@ -1665,6 +1690,54 @@ void VideoOutDriver::Impl::VblankBegin() {
 			ctx.mutex.Unlock();
 		}
 	}
+}
+
+bool VideoOutDriver::Impl::LookAtUnlocked(bool vrr) {
+	const bool chosen = VideoOutFlipRateOverride() == Vrr::CAP_UNLOCKED;
+	const auto before = g_unlocked.load(std::memory_order_relaxed);
+	if (!chosen && before == Vrr::Unlocked::NotChosen) {
+		return false;
+	}
+	bool flip_group = false;
+	if (chosen) {
+		static_assert(VIDEO_OUT_BUSES[0] == VIDEO_OUT_BUS_TYPE_MAIN);
+		Common::LockGuard lock(m_mutex); // (master and slave_count change under it alone)
+		const auto&       tv = m_video_out_ctx[1];
+		flip_group           = tv.opened && (tv.master != nullptr || tv.slave_count != 0);
+	}
+	const double pictures = Vrr::PictureHz();
+	const auto   now      = !chosen ? Vrr::Unlocked::NotChosen
+	                                : Vrr::UnlockedActs({.title_hz         = TitleVblankHzNow(),
+	                                                     .flip_group       = flip_group,
+	                                                     .output_hz        = OutputHzNow(),
+	                                                     .display_hz       = Vrr::DisplayHz(),
+	                                                     .frame_generation = Graphics::FrameGen::Enabled(),
+	                                                     .vrr              = vrr,
+	                                                     .pictures_hz      = pictures});
+	if (now == before) {
+		return now == Vrr::Unlocked::Acts;
+	}
+	g_unlocked.store(now, std::memory_order_relaxed);
+	static uint32_t said = 0; // (this thread alone; the first 200 changes of a run, as of the title's flip rate)
+	if (said < 200) {
+		const char* more = ++said == 200 ? "; further changes are not logged" : "";
+		if (now == Vrr::Unlocked::Acts) {
+			std::fprintf(stderr, "video out: Unlocked acts: up to %.0f flips a second beside the title's %u vblanks (%s)%s\n",
+			             std::min(1.0 / Vrr::CAP_UNLOCKED_FRAME, pictures), TitleVblankHzNow(), vrr ? "VRR" : "at a fixed rate", more);
+		} else {
+			const char* why = "";
+			switch (now) {
+				case Vrr::Unlocked::OwnHighRate: why = "the title has 120 vblanks a second itself, or a headset's port has"; break;
+				case Vrr::Unlocked::FlipGroup: why = "another port's flips go out with the TV's"; break;
+				case Vrr::Unlocked::Screen: why = "the output or the screen is not at 120 Hz"; break;
+				case Vrr::Unlocked::FrameGeneration: why = "frame generation is on"; break;
+				case Vrr::Unlocked::FrameLimit: why = "a frame limit is set"; break;
+				default: why = "it is no longer chosen"; break;
+			}
+			std::fprintf(stderr, "video out: Unlocked does not act: %s%s%s\n", why, chosen ? "; a flip at every vblank, as with a cap of 60" : "", more);
+		}
+	}
+	return now == Vrr::Unlocked::Acts;
 }
 
 void VideoOutDriver::Impl::TellVrrChange() {
@@ -1689,6 +1762,7 @@ void VideoOutDriver::Impl::TellVrrChange() {
 static double ShortestFrame(const VideoOutConfig& cfg) {
 	const uint32_t hz = PortVblankHz(cfg);
 	if (hz == 0 || (VideoOutFlipRateOverride() < 0 && cfg.title_flip_rate < 0)) return 0.0;
+	if (UnlockedFor(cfg)) return std::max(Vrr::CAP_UNLOCKED_FRAME, Vrr::MakeTiming(hz, Vrr::PictureHz()).min_frame);
 	const double vblanks = static_cast<double>(FlipRateOf(cfg) + 1) / static_cast<double>(hz);
 	return VideoOutFlipRateOverride() == Vrr::CAP_40 ? std::max(vblanks, Vrr::CAP_40_FRAME) : vblanks;
 }
@@ -1728,8 +1802,7 @@ void VideoOutDriver::Impl::VblankEnd(double due, double period) {
 
 static double DirectNow();
 
-double VideoOutDriver::Impl::VrrWaitForVblank(std::stop_token& token, double last_vblank, bool& for_flip,
-                                              double& scheduled) {
+VrrVblank VideoOutDriver::Impl::VrrWaitForVblank(std::stop_token& token, double last_vblank) {
 	const auto timing = VrrTimingNow();
 	uint64_t   serial = 0;
 	const auto next_flip = [&] {
@@ -1744,10 +1817,7 @@ double VideoOutDriver::Impl::VrrWaitForVblank(std::stop_token& token, double las
 		if (!token.stop_requested()) m_flip_queue.VrrWait(serial, until);
 		return !token.stop_requested();
 	};
-	const VrrVblank vblank = WaitForVrrVblank(m_presenter, timing, last_vblank, next_flip, DirectNow, wait);
-	for_flip               = vblank.for_flip;
-	scheduled              = vblank.scheduled;
-	return vblank.at;
+	return WaitForVrrVblank(m_presenter, timing, last_vblank, next_flip, DirectNow, wait);
 }
 
 void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
@@ -1759,6 +1829,8 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 	std::chrono::nanoseconds total_wait {};
 	bool                     vrr             = false;
 	double                   vrr_last_vblank = 0;
+	// Unlocked at a fixed rate: the thread ticks twice a vblank, and the titles have every second tick (`between`: the next one is none of theirs).
+	bool halves = false, between = false;
 	// KYTY_VRR_ANCHOR's lateness line (VrrAnchorMode): this thread's counts since the last line.
 	uint32_t vrr_n = 0, vrr_over = 0, vrr_anchored = 0;
 	double   vrr_late_sum = 0, vrr_late_max = 0;
@@ -1780,31 +1852,38 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 				hz         = hz_now;
 				period     = Clock::duration(std::chrono::seconds(1)) / hz;
 				total_wait = {};
+				between    = false;
 			}
 			last_output = output;
 		}
 		TellVrrChange();
+		const bool vrr_now  = Vrr::Active();
+		const bool unlocked = LookAtUnlocked(vrr_now);
 		// VRR (Vrr::Active): the vblank comes when a flip is ready and due, or one period after the
 		// last (longer while a flip is pending, up to the display's lowest refresh).
 		// It follows gamescope's VRR as it turns on and off; either way the next vblank comes at once.
-		if (const bool vrr_now = Vrr::Active(); vrr_now != vrr) {
+		if (vrr_now != vrr) {
 			vrr               = vrr_now;
 			total_wait        = {};
+			between           = false;
 			vrr_last_vblank   = DirectNow();
 			m_vrr_skip_serial = ~uint64_t {0};
 			std::fprintf(stderr, "video out: vblanks %s\n",
 			             vrr ? "follow the flips (VRR)" : "at a fixed rate");
 		}
 		if (vrr) {
-			bool         for_flip  = false;
-			double       scheduled = 0;
-			const double now       = VrrWaitForVblank(token, vrr_last_vblank, for_flip, scheduled);
+			const VrrVblank came      = VrrWaitForVblank(token, vrr_last_vblank);
+			const double    now       = came.at;
+			const double    scheduled = came.scheduled;
+			const bool      for_flip  = came.for_flip;
 			if (token.stop_requested()) {
 				break;
 			}
 			const double late   = now - scheduled;
-			const bool   anchor = VrrAnchorMode() == 1 && late >= 0 && late < kVrrAnchorMax;
-			const double at     = anchor ? scheduled : now; // the time the next vblank and flip are counted from
+			const bool   anchor = !came.steady && VrrAnchorMode() == 1 && late >= 0 && late < kVrrAnchorMax;
+			// The time the next vblank and flip are counted from. Steady vblanks (Unlocked) from when they were due, flips then from when they go out.
+			const double at      = came.steady ? (came.vblank ? Vrr::SteadyVblank(scheduled, now) : now) : anchor ? scheduled : now;
+			const double flip_at = came.steady ? now : at;
 			if (VrrAnchorMode() >= 0) {
 				vrr_n++;
 				vrr_late_sum += std::max(late, 0.0);
@@ -1821,16 +1900,18 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 					vrr_late_sum = vrr_late_max = 0;
 				}
 			}
-			vrr_last_vblank = at;
 			m_flip_queue.AtVblank(at, std::chrono::duration<double>(period).count());
-			VblankBegin();
+			if (came.vblank) {
+				vrr_last_vblank = at;
+				VblankBegin();
+			}
 			// A direct flip held back until it is due goes to the display at its vblank.
 			bool presented = m_flip_queue.PumpDirect();
-			presented |= m_flip_queue.Flip(true, at);
+			presented |= m_flip_queue.Flip(true, flip_at);
 			// Frame generation, as on the fixed-rate path below: at the dynamic cadence this vblank's image; at 2x nothing is shown here, but
 			// what has to go for lack of memory goes, though the game does not flip.
-			presented = m_presenter.FrameGenTick() || presented;
-			// KYTY_VRR_TRACE=<file> (diagnostic, read once): one CSV row per VRR vblank: when the thread woke, when the
+			if (came.vblank) presented = m_presenter.FrameGenTick() || presented;
+			// KYTY_VRR_TRACE=<file> (diagnostic, read once): one CSV row per VRR vblank, and per flip between two steady ones: when the thread woke, when the
 			// vblank was scheduled, the time it counts from, whether it came for a flip and showed one, and for a shown
 			// flip when the title submitted it and when its frame was done. Buffered, closed at exit; ~60 rows a second.
 			static FILE* vrr_trace = [] {
@@ -1851,21 +1932,36 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 				             presented ? 1 : 0, presented ? submit : 0.0, presented ? ready : 0.0);
 			}
 			m_vrr_skip_serial = for_flip && !presented ? m_flip_queue.VrrSerial() : ~uint64_t {0};
+			if (!came.vblank) {
+				continue;
+			}
 			if (!presented && (m_presenter.NeedsSystemOverlayRefresh() || Link::AsksForScreen()) && OverlayFrameReady()) {
 				if (!m_presenter.PresentLastFrame()) {
 					m_presenter.Present(m_presenter.PrepareBlankFrame(width, height, true));
 				}
 			}
 			VblankEnd(at, std::chrono::duration<double>(period).count());
+			LogRates();
 			MaintainDirect();
 			continue;
 		}
+		if (unlocked != halves) { // The vblanks keep their beat: a tick between the last one and the next begins, or is left out.
+			halves = unlocked;
+			if (!halves) {
+				total_wait += between ? std::chrono::nanoseconds(period / 2) : std::chrono::nanoseconds {};
+				between = false;
+			} else if (total_wait > period / 2) {
+				total_wait -= period / 2;
+				between = true;
+			}
+		}
+		const auto beat = halves ? period / 2 : period; // from one tick of the thread to the next
 		const auto sleep_begin = Clock::now();
 		// Without it a plain frame may go out one refresh before the vblank of its flip, where a vblank lasts several (earlyFrame.h).
 		const bool        early_on  = Picture::Control::ReadPaceSettings().mode != Picture::FrameGen::PaceMode::Off;
-		const int         refreshes = Vrr::RefreshesPerVblank(hz, Vrr::PictureHz());
-		const auto        refresh   = std::chrono::duration_cast<std::chrono::nanoseconds>(period) / refreshes;
-		const bool        early     = early_on && refreshes > 1 && !Graphics::FrameGen::Enabled() && !Vrr::InUseOnDisplay();
+		const int         refreshes = Vrr::RefreshesPerVblank(halves ? 2 * hz : hz, Vrr::PictureHz());
+		const auto        refresh   = std::chrono::duration_cast<std::chrono::nanoseconds>(beat) / refreshes;
+		const bool        early     = early_on && !halves && refreshes > 1 && !Graphics::FrameGen::Enabled() && !Vrr::InUseOnDisplay();
 		WaitForFixedVblank(m_presenter, [&] { return std::chrono::nanoseconds(total_wait - (Clock::now() - sleep_begin)); }, refresh, early,
 		                   [this] { m_flip_queue.ShowEarly(); },
 		                   [&token](std::chrono::nanoseconds time) {
@@ -1880,15 +1976,15 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 		const double due       = std::chrono::duration<double>((sleep_begin + total_wait).time_since_epoch()).count(); // (behind sleep_begin when it is late)
 		total_wait -= frame_begin - sleep_begin;
 
-		m_flip_queue.AtVblank(due, std::chrono::duration<double>(period).count());
-		VblankBegin();
+		m_flip_queue.AtVblank(due, std::chrono::duration<double>(beat).count());
+		VblankBegin(between);
 		const uint32_t shown_hz = Vrr::DisplayHz();
 		DisplayVblank::Reading display;
 		const bool             known  = Graphics::FrameGen::Enabled() && !Vrr::InUseOnDisplay() && DisplayVblank::Read(&display);
-		const FixedVblank      vblank = VblankAt(std::chrono::duration<double>(frame_begin.time_since_epoch()).count(), std::chrono::duration<double>(period).count(), refreshes,
+		const FixedVblank      vblank = VblankAt(std::chrono::duration<double>(frame_begin.time_since_epoch()).count(), std::chrono::duration<double>(beat).count(), refreshes,
 		                                         Vrr::PictureHz(), known ? &display : nullptr, Vrr::ByDisplay());
 		bool presented = AtFixedVblank(m_presenter, vblank, [this] { return m_flip_queue.Flip(); });
-		if (!presented && (m_presenter.NeedsSystemOverlayRefresh() || Link::AsksForScreen()) && OverlayFrameReady()) {
+		if (!presented && !between && (m_presenter.NeedsSystemOverlayRefresh() || Link::AsksForScreen()) && OverlayFrameReady()) {
 			if (!m_presenter.PresentLastFrame()) {
 				m_presenter.Present(m_presenter.PrepareBlankFrame(width, height, true));
 			}
@@ -1906,17 +2002,21 @@ void VideoOutDriver::Impl::PresentThread(std::stop_token token) {
 				m_presenter.Present(m_presenter.PrepareBlankFrame(width, height, true));
 			}
 		}
-		VblankEnd(due, std::chrono::duration<double>(period).count());
+		if (!between) {
+			VblankEnd(due, std::chrono::duration<double>(period).count());
+			LogRates();
+		}
 		MaintainDirect();
+		between = halves && !between;
 
-		total_wait += period - (Clock::now() - frame_begin);
+		total_wait += beat - (Clock::now() - frame_begin);
 		// A tick that came on time keeps its lead to the display's vblank (DisplayVblank); one that is
 		// catching up says nothing about the timer's phase.
 		if (const auto follow = DisplayVblank::Chosen(); follow.follow && on_time) {
 			DisplayVblank::Reading display;
 			const bool             read = DisplayVblank::Read(&display);
 			const double           tick = std::chrono::duration<double>(frame_begin.time_since_epoch()).count();
-			const double step = DisplayVblank::Step(tick, std::chrono::duration<double>(period).count(), read ? &display : nullptr, Vrr::InUseOnDisplay(), shown_hz, follow.lead);
+			const double step = DisplayVblank::Step(tick, std::chrono::duration<double>(beat).count(), read ? &display : nullptr, Vrr::InUseOnDisplay(), shown_hz, follow.lead);
 			total_wait += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::duration<double>(step));
 		}
 		if (total_wait.count() < 0) {
@@ -1934,6 +2034,39 @@ static bool LogFlips() {
 		return v != nullptr && v[0] == '1';
 	}();
 	return on;
+}
+
+void VideoOutDriver::Impl::LogRates() {
+	if (!LogFlips()) {
+		return;
+	}
+	uint64_t vblanks = 0, flips = 0;
+	{
+		static_assert(VIDEO_OUT_BUSES[0] == VIDEO_OUT_BUS_TYPE_MAIN);
+		Common::LockGuard lock(m_mutex);
+		auto&             tv = m_video_out_ctx[1];
+		Common::LockGuard tv_lock(tv.mutex);
+		if (!tv.opened) {
+			m_rates.since = 0;
+			return;
+		}
+		vblanks = tv.vblank_status.count;
+		flips   = tv.flip_status.count;
+	}
+	const double now = DirectNow();
+	const bool   on  = m_rates.since != 0 && vblanks >= m_rates.vblanks && flips >= m_rates.flips; // (else it was opened again)
+	if (on && vblanks - m_rates.vblanks < 600) {
+		return;
+	}
+	if (on) {
+		const double seconds = now - m_rates.since;
+		std::fprintf(stderr, "video out: %" PRIu64 " vblanks in %.3f s: %.2f a second; %" PRIu64 " flips: %.2f a second%s\n", vblanks - m_rates.vblanks, seconds,
+		             static_cast<double>(vblanks - m_rates.vblanks) / seconds, flips - m_rates.flips, static_cast<double>(flips - m_rates.flips) / seconds,
+		             g_unlocked.load(std::memory_order_relaxed) == Vrr::Unlocked::Acts ? " (Unlocked acts)" : "");
+	}
+	m_rates.since   = now;
+	m_rates.vblanks = vblanks;
+	m_rates.flips   = flips;
 }
 
 // Milliseconds on the monotonic clock, for the flip log's timeline.
@@ -3509,7 +3642,7 @@ int VideoOutFlipRateOverride() {
 }
 
 void VideoOutSetFlipRateOverride(int rate) {
-	rate = rate >= 0 && rate <= Vrr::CAP_40 ? rate : -1;
+	rate = rate >= 0 && rate <= Vrr::CAP_UNLOCKED ? rate : -1;
 	g_flip_rate_override.store(rate, std::memory_order_release);
 	if (LogFlips()) {
 		std::fprintf(stderr, "flip [%.2f]: rate %d (menu; the title asked for %d)\n", FlipLogMs(), rate, VideoOutTitleFlipRate());
