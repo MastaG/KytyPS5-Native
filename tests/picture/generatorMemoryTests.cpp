@@ -2,6 +2,7 @@
 #include "graphics/picture/framegen/fidelityFxBytes.h"
 #include "graphics/picture/framegen/fsr3/memoryNeed.h"
 #include "graphics/picture/framegen/guideLayout.h"
+#include "graphics/picture/framegen/helix/memoryNeed.h"
 #include "graphics/picture/framegen/mako/memoryNeed.h"
 #include "graphics/picture/framegen/memoryNeed.h"
 #include "picture/check.h"
@@ -39,6 +40,21 @@ PICTURE_TEST(GeneratorMemory) {
 	CHECK(MiB(FrameGen::Mako::ProgramBytesFor({3840, 2160})) == 435);
 }
 
+// HelixSR's program as it was measured on the board without a game (2026-12-30): its GPU buffers with the pictures it shares, and the pages of its processes. The
+// question has to be for no less, or the kernel ends something for lack of memory; and for little more, or a start is refused that fits.
+PICTURE_TEST(HelixMemory) {
+	struct Measured {
+		Size frame;
+		bool one_copy;
+		int  buffers, processes; // MiB, the most of half and full size
+	};
+	for (const Measured& m: {Measured {{3840, 2160}, false, 506, 103}, {{2560, 1440}, false, 350, 101}, {{1920, 1080}, false, 299, 99}, {{3840, 2160}, true, 403, 97},
+	                         {{2560, 1440}, true, 301, 97}, {{1920, 1080}, true, 267, 99}}) {
+		const int asked = MiB(FrameGen::Helix::BytesFor(m.frame, {1282, 720}, false, m.one_copy)), taken = m.buffers + m.processes;
+		CHECK(asked >= taken && asked <= taken + 15);
+	}
+}
+
 // What the stage asks for: the generator, and the frames that wait for it.
 PICTURE_TEST(GeneratorMemoryOfAStart) {
 	using namespace FrameGen;
@@ -50,6 +66,9 @@ PICTURE_TEST(GeneratorMemoryOfAStart) {
 	CHECK(GeneratorBytes(ask({Maker::Fsr3}, true)) == frame + Fsr3::BytesFor({}, {3840, 2160}, kGuides, true, false));
 	CHECK(GeneratorBytes(ask({Maker::Fsr3, true}, false)) == 2 * frame + Fsr3::BytesFor({}, {3840, 2160}, kGuides, false, true));
 	CHECK(GeneratorBytes(ask({Maker::Mako}, false, true)) == frame + Mako::ProgramBytesFor({3840, 2160}));
+	auto helix     = ask({Maker::Helix}, true);
+	helix.one_copy = true;
+	CHECK(GeneratorBytes(ask({Maker::Helix}, true)) - GeneratorBytes(helix) == 103ull << 20u);
 	auto small                = ask({Maker::Fsr3}, true); // with the player's settings, not the usual ones
 	small.fsr3.working_height = 1080;
 	CHECK(GeneratorBytes(small) == frame + Fsr3::BytesFor(small.fsr3, {3840, 2160}, kGuides, true, false) && GeneratorBytes(small) != GeneratorBytes(ask({Maker::Fsr3}, true)));

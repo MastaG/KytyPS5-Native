@@ -14,6 +14,7 @@ struct GeneratorAsk {
 	Size   output {};           // of the pictures
 	Size   guides {};           // the largest plane of depth and motion; 0 x 0: it reads none
 	bool   hud_moves = false;   // HUD elements go with the scene (Helix; the others have it in their settings)
+	bool   one_copy = false;    // HelixSR's program keeps its pictures once (Helix::Settings::one_copy)
 	bool   without_hud = false; // the title's frames come without their HUD too
 	Fsr3::Settings        fsr3; // of the generator that is chosen; the others' do not matter
 	Mako::RuntimeSettings mako;

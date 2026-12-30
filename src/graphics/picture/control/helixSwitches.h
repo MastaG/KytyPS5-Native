@@ -17,6 +17,7 @@ bool                               HelixFullSizeThere(); // likewise
 bool                               HelixFullSize();
 void                               SetHelixFullSize(bool full);
 uint32_t                           HelixSizeEpoch();
+bool                               HelixOneCopy(); // KYTY_HLX_FG_ONE_COPY=0: not (Settings::one_copy)
 Picture::FrameGen::Helix::Settings ReadHelixSettings(const std::vector<std::string>& environment); // Kyty's own, NAME=value, which the program gets too
 
 } // namespace Picture::Control
