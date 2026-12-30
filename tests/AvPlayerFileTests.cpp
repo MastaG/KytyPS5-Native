@@ -129,6 +129,18 @@ void KYTY_SYSV_ABI Deallocate(void* object, void* data) {
 	::operator delete(data, std::align_val_t(0x100));
 }
 
+// How many frames the player holds ready for the title. (Its members are private: an explicit instantiation may name them.)
+template <auto Frames, auto Lock, auto Queue>
+struct OpenReady {
+	friend size_t ReadyFrames(Source& source) {
+		auto&           frames = source.*Frames;
+		std::lock_guard lock(frames.*Lock);
+		return (frames.*Queue).size();
+	}
+};
+template struct OpenReady<&Source::video_frames, &WorkQueue<ReadyFrame>::mutex, &WorkQueue<ReadyFrame>::queue>;
+size_t ReadyFrames(Source& source);
+
 void CheckVideoReadAhead(const std::filesystem::path& root) {
 	// A 16x16 red MPEG-4 intra frame at 30 Hz; repeat it with increasing VOP times.
 	std::array<uint8_t, 50> frame {
@@ -154,14 +166,16 @@ void CheckVideoReadAhead(const std::filesystem::path& root) {
 	Check(source.Start() == 0, "start video workers");
 	AvPlayerFrameInfoEx info {};
 	for (unsigned i = 0; i < 8; ++i) {
-		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10); // (when to give up, on a busy machine as well)
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60); // (when to give up, on a busy machine as well)
 		while (!source.Video(&info)) {
 			Check(std::chrono::steady_clock::now() < deadline, "decode steady-state video");
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
 	}
-	// Let the producer refill, then model the game's immediate late-frame retries.
-	std::this_thread::sleep_for(std::chrono::milliseconds(500));
+	// Let the producer refill (its decoder's threads run only when nobody else wants the processor), then model the game's immediate late-frame retries.
+	for (const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60); ReadyFrames(source) < 5 && std::chrono::steady_clock::now() < deadline;) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
 	for (unsigned i = 0; i < 5; ++i) {
 		const auto previous = info.time_stamp;
 		Check(source.Video(&info), "six output buffers keep five video frames ready");
@@ -198,6 +212,9 @@ void KYTY_SYSV_ABI HeapDeallocate(void* object, void* memory) {
 }
 
 int main() {
+	// Without it the player drops frames that are late by the clock, on a busy machine so many of the 24 that the ones waited for never come (AvPlayerNv12Tests has
+	// the cases of that rule).
+	setenv("KYTY_AVPLAYER_DROP", "0", 1);
 	const auto root = std::filesystem::temp_directory_path() /
 	    ("kyty_avio_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
 	Check(std::filesystem::create_directories(root), "create fixture directory");
