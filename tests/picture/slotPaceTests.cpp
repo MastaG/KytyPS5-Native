@@ -242,6 +242,73 @@ PICTURE_TEST(GameHeldAtHalf) {
 	CHECK(none.Frame(kShortest) == 0);
 }
 
+// A stutter is not a slow game. `Own`: how long the game's n-th frame takes by itself, in shortest frames; at a fixed rate the flips come at vblanks.
+PICTURE_TEST(GameHeldForItsRateNotForAStutter) {
+	using Picture::FrameGen::GameHold;
+	struct Seen {
+		double held = 0, longest = 0; // seconds: in all, and at a stretch
+		int    looks = 0;
+	};
+	const auto play = [](double hz, bool fixed, double seconds, auto own) {
+		GameHold     h;
+		Seen         seen;
+		const double shortest = 1 / hz;
+		double       ready = 0, flip = 0, since = 0; // in shortest frames
+		bool         looked = false;
+		for (int n = 0; flip < seconds * hz; n++) {
+			const double held = h.Frame(shortest) / shortest, before = flip, work = own(n, flip * shortest);
+			ready = std::max(ready, flip - 1) + work; // (one finished frame can wait in line)
+			flip  = std::max(ready, flip + std::max(held, 1.0));
+			if (fixed) flip = std::ceil(flip - 0.05);
+			const bool looks = h.Flip(100 + flip * shortest, shortest, 0.9 * std::min(work, 2.0) * shortest) == GameHold::Does::Looks;
+			h.Frame(shortest) > 0 || !looks ? h.Made() : h.None();
+			seen.looks += looks && !looked ? 1 : 0;
+			looked = looks;
+			seen.held += held > 0 ? (flip - before) * shortest : 0;
+			since        = held > 0 ? since + (flip - before) * shortest : 0;
+			seen.longest = std::max(seen.longest, since);
+		}
+		return seen;
+	};
+	for (const double hz: {60.0, 120.0}) {
+		for (const bool fixed: {true, false}) {
+			// It stays quiet: a game at the display's rate, with one gap, short or long; one every 8 s; a few slow frames together; and near its rate.
+			for (const double gap: {0.110, 0.200, 2.0}) CHECK(play(hz, fixed, 60, [&](int n, double) { return n == 1000 ? gap * hz : 1.02; }).held == 0);
+			CHECK(play(hz, fixed, 300, [&](int n, double) { return n % static_cast<int>(8 * hz) == 200 ? 0.2 * hz : 1.0; }).held == 0);
+			CHECK(play(hz, fixed, 60, [](int n, double) { return n >= 1000 && n < 1010 ? 3.0 : 1.0; }).held == 0);
+			CHECK(play(hz, fixed, 60, [](int, double) { return 60 / 55.0; }).held == 0);
+			// It still holds: 48, 45, 40 and 30 of 60, by itself or with a stutter now and then (which does not end the hold either).
+			for (const double of60: {48.0, 45.0, 40.0, 30.0}) {
+				for (const int every: {1 << 30, 400}) {
+					const Seen seen = play(hz, fixed, 300, [&](int n, double) { return n % every == every - 1 ? 0.2 * hz : 60 / of60; });
+					CHECK(seen.held > 285 && seen.looks >= 1 && seen.looks <= 5);
+				}
+			}
+			// One that swings between 60 and 45 of 60, 20 s each: held through the slow halves, and still let go to see.
+			const Seen swings = play(hz, fixed, 400, [](int, double at) { return static_cast<int>(at / 20) % 2 == 0 ? 0.9 : 60 / 45.0; });
+			CHECK(swings.held > 195 && swings.looks >= 2 && swings.longest <= GameHold::kLongestWait + 1);
+			// Fast, then slow for good: held within 1.5 s, but for the looks.
+			CHECK(play(hz, fixed, 200, [](int, double at) { return at < 50 ? 0.9 : 60 / 45.0; }).held > 140);
+		}
+	}
+	// A stutter in the second in which a held game is let go to see does not hide that it has become fast enough.
+	GameHold h;
+	double   now  = 100;
+	const auto flips = [&](double took, int n) {
+		auto does = GameHold::Does::Makes;
+		for (; n > 0; n--) {
+			does = h.Flip(now += std::max(took, h.Frame(1.0 / 60)), 1.0 / 60, 0.014);
+			does == GameHold::Does::Makes ? h.Made() : h.None();
+		}
+		return does;
+	};
+	CHECK(flips(0.022, 60) == GameHold::Does::Makes && h.Frame(1.0 / 60) > 0);
+	while (flips(1.0 / 60, 1) != GameHold::Does::Looks) CHECK(now < 115);
+	(void)flips(1.0 / 60, 10);
+	(void)flips(0.250, 1);
+	for (int i = 0; i < 600; i++) CHECK(flips(1.0 / 60, 1) != GameHold::Does::Makes);
+}
+
 PICTURE_TEST(HeldFlipsKeepTheirMean) {
 	using Libs::VideoOut::HeldFlips;
 	const auto flips = [](HeldFlips& h, uint64_t& at, double frame, int vblanks, int late = 1) { // `late`: only every so many vblanks has one ready
