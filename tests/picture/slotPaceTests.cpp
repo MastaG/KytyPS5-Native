@@ -413,3 +413,22 @@ PICTURE_TEST(HeldTryOfAFullGpu) {
 		CHECK(!next(good) && !next(wait - 0.1) && next(0.2));
 	}
 }
+
+// Game frames that are slower than the held ones do not cost the program its try: a few end nothing, and many end it without a longer wait.
+PICTURE_TEST(HeldTryOfASlowerGame) {
+	using Picture::FrameGen::HeldTry;
+	HeldTry    t;
+	double     now   = 100;
+	uint64_t   count = 0;
+	const auto flip  = [&](bool helps) { return now += 0.036, t.Flip(now, ++count, helps, 0.026); };
+	CHECK(!flip(false) && flip(true));
+	for (int i = 1; i < HeldTry::kOut; i++) CHECK(flip(false));
+	CHECK(flip(true) && t.Took(now, true, now) == HeldTry::Says::Nothing && t.Took(now, true, now) == HeldTry::Says::Fast);
+	t = {};
+	for (int times = 0; times < 4; times++) {
+		CHECK(flip(true));
+		for (int i = 1; i < HeldTry::kOut; i++) CHECK(flip(false));
+		CHECK(!flip(false) && !flip(true));
+		now += HeldTry::kWait;
+	}
+}

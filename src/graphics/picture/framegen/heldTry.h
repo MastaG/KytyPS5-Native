@@ -19,6 +19,7 @@ public:
 	static constexpr double kFree = 0.95;
 	static constexpr int    kAgree  = 2;  // pictures in a row that say the same
 	static constexpr int    kLongest = 75; // flips, if they never do, or the GPU does not get free: that takes long only with a game that is hardly faster than the held one, and loses little
+	static constexpr int    kOut     = 6;  // flips in a row that were slower than the held game's: no try (a loading screen). One of those alone is not held up by it, and ends nothing
 	static constexpr double kWait = 2, kLongestWait = 160; // seconds to the next one, twice as long each time
 	// Pictures that were in time for so long are back for good. Too slow again before that, the program is at the limit: the game is let go at once, and the waits go on growing,
 	// or it would be held and let go every few seconds.
@@ -40,7 +41,12 @@ public:
 			}
 		}
 		const bool next = count == std::exchange(count_, count) + 1;
-		if (on_ && (!helps || ++held_ >= kLongest)) End(now);
+		out_ = helps ? 0 : out_ + 1;
+		if (on_ && out_ >= kOut) { // (nothing was learned: the waits do not grow for it)
+			on_ = false;
+			at_ = now + kWait;
+		}
+		if (on_ && ++held_ >= kLongest) End(now);
 		if (!on_ && helps && now >= at_) {
 			on_   = true;
 			held_ = 0;
@@ -91,6 +97,7 @@ private:
 	bool     on_     = false;
 	double   back_ = 0, at_ = 0, wait_ = kWait;
 	uint64_t count_ = 0;
+	int      out_  = 0;
 	int      held_ = 0, flips_ = 0, slow_ = 0, fast_ = 0; // flips of this try, and since it began (anew)
 	double   from_ = 0, sure_ = 0; // frames from here on count; ... also when they are late
 	double   flip_ = 0;            // the last flip
