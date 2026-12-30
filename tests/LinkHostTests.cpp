@@ -2212,7 +2212,7 @@ void TheChosenPlayer(Gpu& gpu) {
 	};
 	const auto gone = [&] {
 		app.session.Disconnect();
-		CHECK(until([&] { return Controller::PadPlayer(id) == -1 && Link::Status().kind == Vr::LinkStatus::Kind::Ready; }));
+		CHECK(until([&] { return Controller::PadPlayer(id) == -1 && Link::Status().kind == Vr::LinkStatus::Kind::Ready && Controller::PadPlayer(here->plug.Id()) == 0; }));
 		id = -1;
 	};
 	const int one = here->plug.Id();
@@ -2256,6 +2256,18 @@ void TheChosenPlayer(Gpu& gpu) {
 	CHECK(Controller::PadPlayer(one) == 0);
 	come(1);
 	CHECK(there(0) && Controller::PadPlayer(one) == -1);
+	gone();
+	// Its pad goes and comes while the app stays, as with an empty battery: the place waits for it.
+	come(1);
+	CHECK(there(0));
+	pads.Gone(1);
+	CHECK(until([&] { return Controller::PadPlayer(id) == -1 && !Pad(1).buttons; }) && !until([&] { return Controller::PadPlayer(one) != -1; }, 300));
+	pads.Describe(xbox);
+	pads.State(1, state);
+	id = -1;
+	CHECK(there(0) && Controller::PadPlayer(one) == -1);
+	pads.Gone(1); // and the app goes without it
+	CHECK(until([&] { return Controller::PadPlayer(id) == -1; }));
 	gone();
 	// As player 2, and then somebody else is that: the app hears it.
 	come(2);

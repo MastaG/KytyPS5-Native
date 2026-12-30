@@ -604,6 +604,7 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 		overlay->Stop();
 	}
 	pads.reset();
+	Controller::AppPlayer(0);
 	m_pictures.Close();
 	TellTitle();
 	Vr::g_link_revision++;

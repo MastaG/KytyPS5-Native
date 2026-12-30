@@ -262,6 +262,14 @@ struct Plugged {
 	}
 };
 
+// The app itself, around its pads: its connection has ended when this goes.
+struct App {
+	App() = default;
+	~App() { AppPlayer(0); }
+	App(const App&)            = delete;
+	App& operator=(const App&) = delete;
+};
+
 DualSenseEffects LastEffect() {
 	Check(!effects.empty(), "missing trigger output");
 	DualSenseEffects effect {};
@@ -716,15 +724,18 @@ void TestChosenPlaceAmongAll() {
 	Controller controller;
 	Connect(2);
 	{
+		App app;
 		Plugged far(3, {}, 1, FarPad::Choice {1, 1});
 		Check(PadPlayer(3) == 0 && PadPlayer(1) == 2 && PadPlayer(2) == 1 && far.pad->refused == 0, "all: the app's pad is not player 1, or the one that gave way is no player");
 	}
 	Check(PadPlayer(1) == 0 && PadPlayer(2) == 1, "all: the pad that gave way is not player 1 again");
 	{
+		App app;
 		Plugged far(3, {}, 1, FarPad::Choice {2, 2});
 		Check(far.pad->refused == 1 && PadPlayer(1) == 0 && PadPlayer(2) == 1, "all: player 2 lost its place to the app");
 	}
 	Disconnect(2);
+	App app;
 	Plugged far(3, {}, 1, FarPad::Choice {2, 3});
 	Check(far.pad->refused == 0 && PadPlayer(1) == 0 && PadPlayer(3) == 1, "all: the app's pad is not player 2");
 }
@@ -2378,6 +2389,7 @@ static void PlayAtTheApp() {
 		Press(1);
 		SetAxis(1, Axis::LeftX, 0);
 		{
+			App app;
 			Plugged far(3, {}, 1, Choice {1, 1});
 			Check(IsOne(3) && PadPlayer(1) == -1 && Held().left_stick_x == 128, "the app's pad is not player 1 as soon as it comes");
 			Press(1);
@@ -2394,6 +2406,7 @@ static void PlayAtTheApp() {
 		::Controller controller;
 		Press(1);
 		{
+			App app;
 			Plugged far(3, {}, 1, Choice {1, 2});
 			Check(PadJoin(1, 0) && IsOne(1) && PadPlayer(3) == -1, "the PS button did not give the machine's pad its place back");
 			Press(3);
@@ -2401,6 +2414,7 @@ static void PlayAtTheApp() {
 		}
 		Check(IsOne(1), "player 1 changed with a pad that was nobody's");
 		{
+			App app;
 			Plugged far(3, {}, 1, Choice {1, 3});
 			Check(PadJoin(1, 1) && IsOne(3), "the pad that gave way could not be player 2");
 		}
@@ -2411,6 +2425,7 @@ static void PlayAtTheApp() {
 		Connect(2);
 		Check(PadAssign(1, 0), "pad 1 could not be put on player 1");
 		{
+			App app;
 			Plugged far(3, {}, 1, Choice {1, 4});
 			Check(IsOne(3), "a pad put there in the menu did not give way");
 		}
@@ -2421,6 +2436,7 @@ static void PlayAtTheApp() {
 		::Controller controller;
 		Press(1);
 		{
+			App app;
 			Plugged far(3, {}, 1, Choice {1, 5});
 			Disconnect(1);
 			Connect(2);
@@ -2436,6 +2452,7 @@ static void PlayAtTheApp() {
 		::Controller controller;
 		Disconnect(1);
 		{
+			App app;
 			Plugged far(3, {}, 1, Choice {1, 6});
 			Check(IsOne(3), "the app's pad did not take the free place");
 			Connect(2);
@@ -2452,10 +2469,12 @@ static void PlayAtTheApp() {
 		{
 			::Controller controller;
 			{
+				App app;
 				Plugged far(3, {}, 1, Choice {1, 7});
 				Check(IsOne(3) && KeyboardPlayerSetting() == 0, "the keyboard did not give way");
 			}
 			Check(KeyboardPlayerSetting() == 1 && PadPlayer(1) == -1 && GetActiveControllerId() == HOST_INPUT_CONTROLLER_ID, "the keyboard is not player 1 again");
+			App app;
 			Plugged far(3, {}, 1, Choice {1, 8});
 			CycleKeyboardPlayer(); // chosen at the machine: it stays so
 			Disconnect(3);
@@ -2467,6 +2486,7 @@ static void PlayAtTheApp() {
 		::Controller controller;
 		Press(1);
 		ResetInputState();
+		App app;
 		Plugged far(3, {}, 1, Choice {1, 9});
 		Check(IsOne(3) && Held().buttons == 0, "the app's pad is not player 1 under the menu"); // (its Cross goes down in the menu: that gets nowhere here)
 		SetAxis(3, Axis::LeftX, 0);
@@ -2486,6 +2506,7 @@ static void PlayAsTwoAtTheApp() {
 		Press(1);
 		SetButton(1, PAD_BUTTON_CROSS, true);
 		{
+			App app;
 			Plugged far(3, {}, 1, Choice {2, 11});
 			Check(IsOne(1) && PadPlayer(3) == 1 && Joined(true) && far.pad->refused == 0 && Held().buttons == PAD_BUTTON_CROSS, "the app's pad is not player 2, or player 1 noticed it");
 			// Player 1 after all: the place at the machine is taken, and player 2 has left.
@@ -2506,6 +2527,7 @@ static void PlayAsTwoAtTheApp() {
 		Connect(2);
 		Press(1);
 		Check(PadJoin(2, 1), "pad 2 did not join");
+		App app;
 		Plugged far(3, {}, 1, Choice {2, 14});
 		Check(far.pad->refused == 1 && PadPlayer(3) == -1 && IsOne(1) && PadPlayer(2) == 1, "the app's pad was not refused, or somebody lost his place");
 		far.pad->choice = {1, 15};
@@ -2520,6 +2542,7 @@ static void PlayAsTwoAtTheApp() {
 		Connect(2);
 		Check(PadJoin(2, 1), "pad 2 did not join");
 		Disconnect(1);
+		App app;
 		Plugged far(3, {}, 1, Choice {2, 17});
 		Check(far.pad->refused == 1 && PadPlayer(3) == -1, "a refused pad got player 1's place");
 	}
@@ -2530,11 +2553,13 @@ static void PlayAsTwoAtTheApp() {
 		Check(PadJoin(2, 1), "pad 2 did not join");
 		Disconnect(2);
 		{
+			App app;
 			Plugged far(3, {}, 1, Choice {2, 18});
 			Check(PadPlayer(3) == 1 && far.pad->refused == 0, "the place of a player whose controller is off was not given");
 		}
 		CycleKeyboardPlayer();
 		CycleKeyboardPlayer();
+		App app;
 		Plugged far(3, {}, 1, Choice {2, 19});
 		Check(far.pad->refused == 1 && IsPlayerConnected(1), "the app's pad took the keyboard's place");
 	}
@@ -2546,6 +2571,7 @@ static void TheAppsPadsAndALostConnection() {
 	::Controller controller;
 	Press(1);
 	{
+		App app;
 		Plugged first(3, {}, 1, Choice {1, 21}), second(4, {}, 2, Choice {1, 21});
 		Press(4);
 		Check(IsOne(3) && PadPlayer(4) == -1, "a second pad of the app got a place without its PS button");
@@ -2553,15 +2579,18 @@ static void TheAppsPadsAndALostConnection() {
 	}
 	Check(IsOne(1), "the machine's pad did not get its place back");
 	{ // Back after a lost connection: each has what it had.
+		App app;
 		Plugged first(3, {}, 1, Choice {1, 21}), second(4, {}, 2, Choice {1, 21});
 		Check(IsOne(3) && PadPlayer(4) == 2 && PadPlayer(1) == -1, "the app's pads did not come back to their places");
 		Check(PadJoin(1, 0) && PadPlayer(3) == -1, "the machine's pad could not come back");
 	}
 	{ // Somebody at the machine had taken the place back with his PS button: a lost connection is no new choice.
+		App app;
 		Plugged first(3, {}, 1, Choice {1, 21});
 		Check(IsOne(1) && PadPlayer(3) == -1, "a lost connection took player 1 away from the machine once more");
 	}
 	{ // But "Play" is.
+		App app;
 		Plugged first(3, {}, 1, Choice {1, 22});
 		Check(IsOne(3), "the app was not player 1 when it had chosen again");
 		first.pad->choice = {2, 23};
@@ -2569,12 +2598,14 @@ static void TheAppsPadsAndALostConnection() {
 		Check(PadPlayer(3) == 1 && IsOne(1), "the app did not become player 2");
 	}
 	{
+		App app;
 		Plugged first(3, {}, 1, Choice {2, 23});
 		Check(PadPlayer(3) == 1 && first.pad->refused == 0, "player 2 lost its place with the connection");
 	}
 	{ // Somebody has it by the time the app is back.
 		Connect(2);
 		Check(PadJoin(2, 1), "pad 2 did not join");
+		App app;
 		Plugged first(3, {}, 1, Choice {2, 23});
 		Check(first.pad->refused == 1 && PadPlayer(3) == -1 && PadPlayer(2) == 1, "the app was not told that its place is taken");
 	}
@@ -2588,11 +2619,13 @@ static void BetweenTheAppsPads() {
 	for (const bool in_menu: {false, true}) {
 		const uint32_t number = in_menu ? 25 : 24;
 		{
+			App app;
 			Plugged first(3, {}, 1, Choice {1, number}), second(4, {}, 2, Choice {1, number});
 			Check(IsOne(3) && (in_menu ? PadAssign(4, 0) : PadJoin(4, 0)) && IsOne(4) && PadPlayer(3) == -1 && PadPlayer(1) == -1, "the app's second pad did not become player 1");
 		}
 		Check(IsOne(1), "the machine's pad did not get its place back from the app's second pad");
 		{ // A lost connection in between: the second one is player 1 again, and the place is owed as before.
+			App app;
 			Plugged first(3, {}, 1, Choice {1, number}), second(4, {}, 2, Choice {1, number});
 			Check(IsOne(4) && PadPlayer(3) == -1, "the app's second pad is not player 1 again after a lost connection");
 			first.pad->choice = second.pad->choice = {2, number + 10};
@@ -2602,12 +2635,111 @@ static void BetweenTheAppsPads() {
 		}
 	}
 	{ // Two of the app's change places, and then somebody at the machine takes the first one: nothing is owed any more.
+		App app;
 		Plugged first(3, {}, 1, Choice {1, 26}), second(4, {}, 2, Choice {1, 26});
 		Connect(2);
 		Check(PadJoin(4, 2) && PadAssign(3, 2) && IsOne(4) && PadPlayer(3) == 2, "two pads of the app did not change places");
 		Check(PadJoin(2, 0) && IsOne(2) && PadPlayer(1) == -1, "pad 2 did not become player 1");
 	}
 	Check(IsOne(2) && PadPlayer(1) == -1, "player 1 changed when the app went, though it had not been its own any more");
+}
+
+// The place is the app's for as long as that is there, whether its pad is or not: a headset's controllers go when nobody holds them for some seconds, and a battery is empty at any time.
+static void WhileTheAppsPadIsAway() {
+	using Choice = FarPad::Choice;
+	::Controller controller;
+	Press(1);
+	SetAxis(1, Axis::LeftX, 0); // it lies on its stick
+	const auto silent = [] {
+		Press(1);
+		return PadPlayer(1) == -1 && GetActiveControllerId() == HOST_INPUT_CONTROLLER_ID && Held().left_stick_x == 128;
+	};
+	{ // Hands down for some seconds, and up again.
+		App app;
+		for (int i = 0; i < 2; i++) {
+			{
+				Plugged hands(5, {.headset = true}, -1, Choice {1, 41});
+				Check(IsOne(5) && PadPlayer(1) == -1, "the headset's controllers are not player 1 when they come (again)");
+			}
+			Check(silent(), "the machine's pad is player 1 while the app's hands are down, or with a press");
+		}
+		Connect(2);
+		Press(2);
+		Check(PadPlayer(2) == -1 && silent(), "a pad that is switched on at the machine took the place of the app's hands");
+		Disconnect(2);
+	}
+	Check(IsOne(1) && Held().left_stick_x == 0, "the machine's pad did not get its place back when the app went without a pad");
+	{ // Its PS button brings it back all the same, and then the place is not the app's any more.
+		App app;
+		{
+			Plugged hands(5, {.headset = true}, -1, Choice {1, 42});
+		}
+		Check(PadJoin(1, 0) && IsOne(1), "the PS button did not bring the machine's pad back while the app's was away");
+		Plugged hands(5, {.headset = true}, -1, Choice {1, 42}), pad(3, {}, 1, Choice {1, 42});
+		Press(5);
+		Press(3);
+		Check(IsOne(1), "the app's pads took the place back from somebody who had asked for it");
+	}
+	Check(IsOne(1), "player 1 changed with an app that was not it any more");
+	{ // The pad dies. Another one of the app is the same player: one that comes, or one that was there and is pressed.
+		App app;
+		{
+			Plugged first(3, {}, 1, Choice {1, 43});
+		}
+		Check(silent(), "the machine's pad took the place of a pad that died");
+		{
+			Plugged second(4, {}, 2, Choice {1, 43});
+			Check(IsOne(4), "another pad of the app did not get the place when it came");
+		}
+		auto    first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 43});
+		Plugged third(2, {}, 3, Choice {1, 43});
+		Check(IsOne(3) && PadPlayer(2) == -1, "the app's pad is not player 1 when it is back");
+		first.reset();
+		Check(silent(), "the machine's pad was quicker than the app's");
+		Press(2);
+		Check(IsOne(2), "another pad of the app did not get the place by a press");
+	}
+	Check(IsOne(1), "the machine's pad did not get its place back from the app's last pad");
+	{ // The connection is given up before its pads are pulled out here, as it happens when an app vanishes: they go first.
+		Plugged first(3, {}, 1, Choice {1, 44}), second(4, {}, 2, Choice {1, 44});
+		AppPlayer(0);
+		Check(IsOne(3), "the app's pad lost the place before it went");
+	}
+	Check(IsOne(1), "the machine's pad did not get its place back from an app that vanished");
+	{ // It is player 2 from now on, with its hands down.
+		App app;
+		{
+			Plugged hands(5, {.headset = true}, -1, Choice {1, 45});
+		}
+		AppPlayer(2);
+		Check(IsOne(1), "the machine's pad did not get its place back when the app chose player 2 without a pad");
+		Plugged hands(5, {.headset = true}, -1, Choice {2, 46});
+		Check(IsOne(1) && PadPlayer(5) == 1, "the headset's controllers are not player 2");
+	}
+	PlayerLeave(1);
+	{ // One app after the other, the first one without its pad at the end.
+		{
+			App app;
+			Plugged first(3, {}, 1, Choice {1, 47});
+			Disconnect(3);
+		}
+		Check(IsOne(1), "the machine's pad did not get its place back between two apps");
+		{
+			App app;
+			Plugged first(4, {}, 1, Choice {1, 48});
+			Check(IsOne(4) && PadPlayer(1) == -1, "the second app is not player 1");
+		}
+		Check(IsOne(1), "the machine's pad did not get its place back from the second app");
+	}
+	{ // Both in a moment: the second one's pads come behind the end of the first one's.
+		auto first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 49});
+		AppPlayer(0);
+		first.reset();
+		App     app;
+		Plugged second(4, {}, 1, Choice {1, 50});
+		Check(IsOne(4), "the second app is not player 1 behind the first one");
+	}
+	Check(IsOne(1), "the machine's pad did not get its place back from two apps in a row");
 }
 
 // The app is in a headset. A title in VR: its controllers have no choice, and are player 1's by turns. Another one: the choice counts for them, too.
@@ -2621,6 +2753,7 @@ static void AHeadsetAndTheChoice() {
 		::Controller controller;
 		Press(1);
 		{
+			App app;
 			Plugged headset(5, {.headset = true});
 			Press(5);
 			Plugged pad(3, {}, 1, Choice {1, 31});
@@ -2634,6 +2767,7 @@ static void AHeadsetAndTheChoice() {
 		}
 		Check(IsOne(1), "the machine's pad did not get its place back when headset and pad had gone");
 		{
+			App app;
 			Plugged pad(3, {}, 1, Choice {1, 32}); // the other order
 			Plugged headset(5, {.headset = true});
 			Check(IsOne(3), "the app's pad is not player 1 in VR");
@@ -2646,6 +2780,7 @@ static void AHeadsetAndTheChoice() {
 		::Controller controller;
 		Press(1);
 		{
+			App app;
 			Plugged headset(5, {.headset = true}, -1, Choice {1, 33});
 			Check(IsOne(5) && PadPlayer(1) == -1, "the headset's controllers are not player 1 as soon as they come");
 			Press(1);
@@ -2667,6 +2802,7 @@ static void AHeadsetAndTheChoice() {
 	{
 		::Controller controller;
 		Press(1);
+		App app;
 		Plugged headset(5, {.headset = true}, -1, Choice {2, 34});
 		Press(5);
 		Check(PadPlayer(5) == 1 && IsOne(1), "the headset's controllers are not player 2 as chosen");
@@ -2821,6 +2957,7 @@ int main() {
 	PlayAsTwoAtTheApp();
 	TheAppsPadsAndALostConnection();
 	BetweenTheAppsPads();
+	WhileTheAppsPadIsAway();
 	HeadsetTakesTurns();
 	AHeadsetAndTheChoice();
 	Config::Shutdown();
