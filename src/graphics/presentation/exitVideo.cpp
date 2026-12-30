@@ -282,7 +282,13 @@ void MarkGamescopeWindow(SDL_Window* window) {
 #endif
 }
 
+namespace {
+std::atomic<bool> g_user_exit {false};
+std::atomic<bool> g_user_restart {false};
+} // namespace
+
 void MarkUserExit() {
+	g_user_exit.store(true, std::memory_order_release);
 	if (const char* marker = std::getenv("KYTY_EXIT_MARKER"); marker != nullptr && *marker != '\0') {
 		if (std::FILE* file = std::fopen(marker, "w"); file != nullptr) {
 			std::fclose(file);
@@ -290,9 +296,9 @@ void MarkUserExit() {
 	}
 }
 
-namespace {
-std::atomic<bool> g_user_restart {false};
-} // namespace
+bool UserLeft() {
+	return g_user_exit.load(std::memory_order_acquire);
+}
 
 int RestartExitCode() {
 	static const int code = ParseRestartExitCode(std::getenv("KYTY_RESTART_EXIT_CODE"));

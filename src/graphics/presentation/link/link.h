@@ -29,10 +29,18 @@ namespace Libs::Link {
 // Once the device is there; and before it goes, with the threads that draw at an end.
 void Start(Graphics::GraphicContext& graphics);
 void Stop();
+// How the title ends, as far as Kyty knows it. An app says nothing about Quit, so that is only for what the player did: in Kyty's menu, or the title has ended itself without an error.
+enum class Ends : uint8_t {
+	NotKnown,
+	GoesOn, // with its next program, or once more
+	Quit,
+	Outside, // a signal, or its window was closed
+	Failed
+};
 // The same where the process ends or becomes the title's next program and no destructor runs. The app hears that the title has ended, or that it goes on: then it
-// looks for it again for half a minute. It takes so long at the most, for some of it waits for the GPU. False: it was not done by then, and goes on while the caller
+// looks for it again for half a minute. KytyLink's service hears how. It takes so long at the most, for some of it waits for the GPU. False: it was not done by then, and goes on while the caller
 // leaves.
-bool StopWithin(int ms, bool goes_on);
+bool StopWithin(int ms, Ends how);
 inline constexpr int LEAVE_MS = 1500;
 
 [[nodiscard]] Vr::LinkStatus Status(); // for the menu

@@ -34,7 +34,7 @@ void Start(Graphics::GraphicContext&) {
 	}
 }
 void Stop() {}
-bool StopWithin(int, bool) { return true; }
+bool StopWithin(int, Ends) { return true; }
 Vr::LinkStatus Status() { return Asked().on ? Vr::LinkStatus {Vr::LinkStatus::Kind::NotRunning, "Not in this build"} : Vr::LinkStatus {}; }
 void Screen(Graphics::CommandBuffer&, Graphics::CommandScheduler&, Graphics::Presenter::Frame&, const Graphics::Presenter::Layer&, Comes) {}
 void Shown(uint64_t) {}

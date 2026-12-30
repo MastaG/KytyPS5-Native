@@ -12,6 +12,8 @@ int PlayExitVideo(const char* path);
 // Called when the user leaves the game from the in-game menu: creates the file named by KYTY_EXIT_MARKER,
 // so the wrapper can start the exit video at once. Nothing without the variable.
 void MarkUserExit();
+// It was called.
+bool UserLeft();
 
 // Restart game (the in-game menu): the launch wrapper names the exit status it starts the game again on in
 // KYTY_RESTART_EXIT_CODE (kytyps5-run.sh gives 75). This parses it: 0 when the variable is missing or holds no usable

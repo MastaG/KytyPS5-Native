@@ -76,6 +76,11 @@ static void KytyClose() {
 	Common::Subsystems::EmergencyShutdownActive();
 }
 
+// The title has called exit: on the thread that did, before KytyClose.
+static void TitleExits(int status, void* /*context*/) {
+	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, status == 0 ? Libs::Link::Ends::Quit : Libs::Link::Ends::Failed);
+}
+
 static void MountOrCreateDir(const std::filesystem::path& dir, const std::string& point) {
 	if (!Common::File::IsDirectoryExisting(dir)) {
 		Common::File::CreateDirectories(dir);
@@ -240,7 +245,9 @@ static void Execute(const std::filesystem::path& game_patch) {
 	Libs::Graphics::WindowRun();
 	// 0, or after Restart game in the in-game menu the launch wrapper's restart status (it starts the game again).
 	const int status = Libs::Graphics::GameExitStatus();
-	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, status != 0);
+	// (the window's loop ends by the menu, by a signal that SDL takes, or because the window was closed)
+	using Libs::Link::Ends;
+	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, status != 0 ? Ends::GoesOn : Libs::Graphics::UserLeft() ? Ends::Quit : Ends::Outside);
 	if (status != 0) {
 		Log::WriteToConsoleAndLog(
 		    fmt::format("Restart game: exit status {}, the launch wrapper starts the game again\n", status));
@@ -308,6 +315,8 @@ void Run(const RunOptions& options) {
 	ProfileCounts::Start(title_id);
 
 	int ok = atexit(KytyClose);
+	EXIT_NOT_IMPLEMENTED(ok != 0);
+	ok = on_exit(TitleExits, nullptr);
 	EXIT_NOT_IMPLEMENTED(ok != 0);
 
 	// Guest threads are still running, so skip KytyClose() and only flush emergency state.

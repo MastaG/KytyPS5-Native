@@ -1154,11 +1154,11 @@ void Flat(Gpu& gpu) {
 	std::printf("LinkHostTests: the longest that a frame of the title's took more: %.2f ms (on this device)\n", static_cast<double>(title.longest_us) / 1000.0);
 
 	// The title goes on with its next program, and the app is there again by itself.
-	CHECK(Link::StopWithin(Link::LEAVE_MS, true));
+	CHECK(Link::StopWithin(Link::LEAVE_MS, Link::Ends::GoesOn));
 	Link::Start(gpu.graphics);
 	CHECK(app.Until([&] { return FourColours(app); }) && app.IsConnected());
 	// The title ends while all of it runs; the app hears why. Then it starts again.
-	CHECK(Link::StopWithin(Link::LEAVE_MS, false));
+	CHECK(Link::StopWithin(Link::LEAVE_MS, Link::Ends::Quit));
 	CHECK(Within(3000, [&] { return !app.IsConnected(); }) && app.session.Status().problem == KytyLink::Problem::Ended);
 	CHECK(!Link::TakesScreen() && Link::Overlay() == nullptr);
 	const uint64_t before = title.drawn; // (its threads may come to their end later)
@@ -2134,7 +2134,7 @@ void EndWithoutTheGpu(Gpu& gpu) {
 	*app.takes_ms = 5000;
 	std::this_thread::sleep_for(std::chrono::milliseconds(200));
 	const auto before = NowUs();
-	CHECK(!Link::StopWithin(1000, false) && NowUs() - before < 2000000);
+	CHECK(!Link::StopWithin(1000, Link::Ends::Quit) && NowUs() - before < 2000000);
 	CHECK(app.session.Status().problem == KytyLink::Problem::Ended);
 }
 
