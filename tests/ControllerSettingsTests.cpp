@@ -80,6 +80,10 @@ bool SetGamepadLED(SDL_Gamepad* pad, Uint8 r, Uint8 g, Uint8 b) {
 	lights_sent++;
 	return true;
 }
+std::array<bool, SDL_GAMEPAD_BUTTON_COUNT> lacks {};
+bool GamepadHasButton(SDL_Gamepad*, SDL_GamepadButton button) {
+	return !lacks[static_cast<size_t>(button)];
+}
 bool GamepadHasSensor(SDL_Gamepad*, SDL_SensorType) {
 	return false;
 }
@@ -117,6 +121,7 @@ bool GetBooleanProperty(SDL_PropertiesID pad, const char* name, bool) {
 #define SDL_SendGamepadEffect       Fake::SendGamepadEffect
 #define SDL_SetGamepadLED           Fake::SetGamepadLED
 #define SDL_GamepadHasSensor        Fake::GamepadHasSensor
+#define SDL_GamepadHasButton        Fake::GamepadHasButton
 #define SDL_SetGamepadSensorEnabled Fake::SetGamepadSensorEnabled
 #define SDL_CloseGamepad            Fake::CloseGamepad
 #define SDL_Delay                   Fake::Delay
@@ -136,6 +141,7 @@ bool GetBooleanProperty(SDL_PropertiesID pad, const char* name, bool) {
 #undef SDL_SendGamepadEffect
 #undef SDL_SetGamepadLED
 #undef SDL_GamepadHasSensor
+#undef SDL_GamepadHasButton
 #undef SDL_SetGamepadSensorEnabled
 #undef SDL_CloseGamepad
 #undef SDL_Delay
@@ -2019,22 +2025,42 @@ void TestJoinAndLeave() {
 	Check(HasPlayerJoined(0) && PadPlayer(1) == 0, "player 1 left");
 }
 
-// What the two buttons are called that open Kyty's menu, or its question of who plays.
+// What the buttons are called that open Kyty's menu, or its question of who plays.
 void TestMenuButtonNames() {
 	Controller controller;
-	const auto was = fake_type;
-	for (const auto& [type, name]: {std::pair {SDL_GAMEPAD_TYPE_PS5, "Share + Options"}, std::pair {SDL_GAMEPAD_TYPE_PS4, "Share + Options"}, std::pair {SDL_GAMEPAD_TYPE_PS3, "Select + Start"},
-	                                std::pair {SDL_GAMEPAD_TYPE_STANDARD, "View + Menu"}, std::pair {SDL_GAMEPAD_TYPE_XBOX360, "View + Menu"}, std::pair {SDL_GAMEPAD_TYPE_XBOXONE, "View + Menu"},
-	                                std::pair {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, "Minus + Plus"}, std::pair {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR, "Minus + Plus"},
-	                                std::pair {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT, "Capture"}, std::pair {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT, "Home"}}) {
-		fake_type = type;
-		Check(PadMenuButtons(1) == name, name);
+	const auto was   = fake_type;
+	const auto named = [](int id, const char* pair, const char* alone) {
+		const auto has = PadMenuButtons(id);
+		Check(has.pair == pair && has.alone == alone, (std::string("not ") + pair + " and " + alone + ", but " + has.pair + " and " + has.alone).c_str());
+	};
+	struct Kind {
+		SDL_GamepadType                type;
+		const char *                   pair, *alone;
+		std::vector<SDL_GamepadButton> lacks;
+	};
+	constexpr auto BACK = SDL_GAMEPAD_BUTTON_BACK, START = SDL_GAMEPAD_BUTTON_START, GUIDE = SDL_GAMEPAD_BUTTON_GUIDE;
+	for (const Kind& kind: {Kind {SDL_GAMEPAD_TYPE_PS5, "Share + Options", "PS button", {}}, Kind {SDL_GAMEPAD_TYPE_PS4, "Share + Options", "PS button", {}},
+	                        Kind {SDL_GAMEPAD_TYPE_PS3, "Select + Start", "PS button", {}}, Kind {SDL_GAMEPAD_TYPE_XBOX360, "View + Menu", "Xbox button", {}},
+	                        Kind {SDL_GAMEPAD_TYPE_XBOXONE, "View + Menu", "Xbox button", {}}, Kind {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO, "Minus + Plus", "Home button", {}},
+	                        Kind {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR, "Minus + Plus", "Home button", {}}, Kind {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT, "", "Capture button", {BACK}},
+	                        Kind {SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT, "", "Home button", {BACK}}, Kind {SDL_GAMEPAD_TYPE_GAMECUBE, "", "Home button", {BACK}},
+	                        Kind {SDL_GAMEPAD_TYPE_GAMECUBE, "", "", {BACK, GUIDE}}, Kind {SDL_GAMEPAD_TYPE_STANDARD, "Select + Start", "Home button", {}},
+	                        Kind {SDL_GAMEPAD_TYPE_STANDARD, "Select + Start", "", {GUIDE}}, Kind {SDL_GAMEPAD_TYPE_STANDARD, "", "Home button", {START}}}) {
+		fake_type   = kind.type;
+		Fake::lacks = {};
+		for (const auto button: kind.lacks) Fake::lacks[static_cast<size_t>(button)] = true;
+		named(1, kind.pair, kind.alone);
 	}
-	fake_type = was;
+	Fake::lacks = {};
+	fake_type   = SDL_GAMEPAD_TYPE_STANDARD;
+	pad_ids[1]  = {0x28de, 0x1304};
+	named(1, "View + Menu", "Steam button");
+	pad_ids[1] = {};
+	fake_type  = was;
 	const Plugged hands(3, {.headset = true});
-	Check(PadMenuButtons(3) == "Menu + left stick pressed", "a headset's controllers without View have it");
+	named(3, "Menu + left stick pressed", "");
 	Vr::headset_hands[0].has = Vr::VR_BUTTON_VIEW;
-	Check(PadMenuButtons(3) == "Menu + View" && PadMenuButtons(1) == "Share + Options", "a headset's View has no name");
+	named(3, "Menu + View", "");
 	Vr::headset_hands[0] = {};
 }
 
@@ -2962,10 +2988,12 @@ static void WhileTheAppsPadIsAway() {
 		Check(IsOne(2), "another pad of the app did not get the place by a press");
 	}
 	Check(IsOne(1), "the machine's pad did not get its place back from the app's last pad");
-	{ // The connection is given up before its pads are pulled out here, as it happens when an app vanishes: they go first.
+	{ // The connection is given up before the window's thread hears that its pads were pulled out: they are nobody's at once.
 		Plugged first(3, {}, 1, Choice {1, 44}), second(4, {}, 2, Choice {1, 44});
 		AppPlayer(0);
-		Check(IsOne(3), "the app's pad lost the place before it went");
+		Check(IsOne(1) && PadPlayer(3) == -1 && PadPlayer(4) == -1 && !PlayerOneIsApps(), "the pads of an app that has gone keep the place");
+		SetButton(3, PAD_BUTTON_CROSS, true); // (what SDL had in its queue still)
+		Check(IsOne(1) && PadPlayer(3) == -1, "a pad of an app that has gone took the place");
 	}
 	Check(IsOne(1), "the machine's pad did not get its place back from an app that vanished");
 	{ // It is player 2 from now on, with its hands down.
@@ -3002,6 +3030,36 @@ static void WhileTheAppsPadIsAway() {
 		Check(IsOne(4), "the second app is not player 1 behind the first one");
 	}
 	Check(IsOne(1), "the machine's pad did not get its place back from two apps in a row");
+	for (const bool pad_first: {true, false}) { // The second app is there before the window's thread hears of the first one's pads, with a pad or with its word alone.
+		App app;
+		{
+			auto first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 51});
+			AppPlayer(0);
+			auto second = pad_first ? std::make_unique<Plugged>(4, FarPad::Facts {}, 1, Choice {1, 52}) : nullptr;
+			AppPlayer(1);
+			first.reset();
+			Check(IsOne(pad_first ? 4 : 1), "the end of the first app's pads changed something for the second one");
+			if (pad_first) {
+				second.reset(); // an empty battery: the app is still there
+				Check(!IsOne(1) && PlayerOneIsApps(), "the second app lost the place with the first one's end");
+			}
+		}
+		AppPlayer(0);
+		Check(IsOne(1) && !PlayerOneIsApps(), "the machine's pad did not get its place back from the second app");
+		{ // And one that is player 2, without a pad.
+			auto first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 53});
+			if (pad_first) {
+				AppPlayer(0);
+				AppPlayer(2);
+				first.reset();
+			} else {
+				first.reset();
+				AppPlayer(0);
+				AppPlayer(2);
+			}
+			Check(IsOne(1) && !PlayerOneIsApps(), "an app's end was lost with the next one's choice");
+		}
+	}
 }
 
 // A pad of the app that is player 1 because that was chosen on it itself: whoever had the place gets it back when the app goes, all the same.

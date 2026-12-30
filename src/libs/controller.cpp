@@ -305,9 +305,8 @@ static uint32_t         g_choice = 0;
 // Who gave way to them as player 1 and gets the place back: a pad, or HOST_INPUT_CONTROLLER_ID for a keyboard that had it to itself. Caller holds g_router_mutex.
 static int g_gave_way = NO_PAD;
 // Player 1's place is the app's, with a pad there now or without one: hands go down for a while, and batteries are empty at any time. Nobody at this machine gets it by a press then, only
-// by asking for it (PadPut), or when the app has gone (AppPlayer). Caller holds g_router_mutex, as for the next two.
+// by asking for it (PadPut), or when the app has gone (AppPlayer). Caller holds g_router_mutex, as for the next one.
 static bool g_first_is_apps = false;
-static bool g_app_gone      = false; // its connection has ended, and the last of its pads has not been pulled out yet
 static bool g_watches       = false; // whoever is at the app only looks on: until he chooses something else there, or one of his pads joins
 static bool g_taken_back    = false; // somebody at this machine has asked for player 1's place since the last choice at the app
 
@@ -863,7 +862,7 @@ void EmergencyShutdown() {
 	g_pads_pinned.clear();
 	g_pads_chosen.clear();
 	g_gave_way      = NO_PAD;
-	g_first_is_apps = g_app_gone = g_watches = g_taken_back = false;
+	g_first_is_apps = g_watches = g_taken_back = false;
 	g_seats.clear();
 	g_seat_players.clear();
 	g_pushed_out     = {NO_PAD, 0};
@@ -1800,6 +1799,9 @@ void Connect(int id) {
 		                [id](const auto& pad) { return pad.first == id; })) {
 			return;
 		}
+		if (far != nullptr && FarPads::Find(id) != far) {
+			return; // it has been pulled out since, and its app may have gone (AppPlayer): nobody would take the place from it again
+		}
 		g_pad_players.emplace_back(id, -1);
 		if (far != nullptr && far->Now().headset) {
 			g_headset_pad = id;
@@ -1890,43 +1892,8 @@ void PadChosen() {
 	far->NoPlace();
 }
 
-// The app has gone, and so have its pads. True: whoever gave way to it is player 1 again. Caller holds g_router_mutex, and refreshes the players.
-static bool AppHasGone() {
-	g_app_gone = g_first_is_apps = false;
-	const auto first             = PadOf(0);
-	if (g_gave_way != NO_PAD && first == g_pad_players.end() && !KeyboardOwnsPlayerOne()) {
-		GiveBackPlayerOne();
-		return true;
-	}
-	if (first == g_pad_players.end() || first->first != g_headset_pad) { // (else it goes when that one does)
-		g_gave_way = NO_PAD;
-	}
-	return false;
-}
-
-void AppPlayer(int player) {
-	Common::LockGuard lock(g_router_mutex);
-	bool              gives_back = false;
-	if (!g_pads_chosen.empty()) { // (PadChosen has another choice, Disconnect the last of them)
-		g_app_gone = player == 0;
-	} else if (player == 0) {
-		gives_back = AppHasGone();
-	} else if (player != 1 && std::exchange(g_first_is_apps, false) && PadOf(0) == g_pad_players.end()) {
-		GiveBackPlayerOne();
-		gives_back = true;
-	}
-	if (gives_back) {
-		RefreshPlayers(PadsJoin());
-	}
-}
-
-bool PlayerOneIsApps() {
-	Common::LockGuard lock(g_router_mutex);
-	return g_first_is_apps;
-}
-
-void Disconnect(int id) {
-	Common::LockGuard lock(g_router_mutex);
+// The pad is not there any more. Caller holds g_router_mutex, and refreshes the players.
+static void TakeOut(int id) {
 	if (const auto seat = g_seats.find(id); seat != g_seats.end()) {
 		for (const auto& [pad, player]: g_pad_players) {
 			if (pad == id) {
@@ -1939,9 +1906,45 @@ void Disconnect(int id) {
 	}
 	std::erase_if(g_pad_players, [id](const auto& pad) { return pad.first == id; });
 	PadForget(id);
-	if (g_app_gone && g_pads_chosen.empty()) {
-		(void)AppHasGone();
+}
+
+void AppPlayer(int player) {
+	Common::LockGuard lock(g_router_mutex);
+	if (player == 0) {
+		// Its pads have been pulled out, and the window's thread may hear of that only later, when another app has pads here already. So they end now, and that one inherits nothing
+		// of this one's end; Disconnect finds nothing of them.
+		const auto gone    = g_pads_chosen;
+		bool       changes = !gone.empty();
+		for (const int id: gone) {
+			TakeOut(id);
+		}
+		g_first_is_apps  = false;
+		const auto first = PadOf(0);
+		if (g_gave_way != NO_PAD && first == g_pad_players.end() && !KeyboardOwnsPlayerOne()) {
+			GiveBackPlayerOne();
+			changes = true;
+		} else if (first == g_pad_players.end() || first->first != g_headset_pad) { // (else it goes when that one does)
+			g_gave_way = NO_PAD;
+		}
+		if (changes) {
+			RefreshPlayers(PadsJoin());
+		}
+		return;
 	}
+	if (player != 1 && g_pads_chosen.empty() && std::exchange(g_first_is_apps, false) && PadOf(0) == g_pad_players.end()) { // (with a pad there PadChosen does it)
+		GiveBackPlayerOne();
+		RefreshPlayers(PadsJoin());
+	}
+}
+
+bool PlayerOneIsApps() {
+	Common::LockGuard lock(g_router_mutex);
+	return g_first_is_apps;
+}
+
+void Disconnect(int id) {
+	Common::LockGuard lock(g_router_mutex);
+	TakeOut(id);
 	PadProfiles::ForgetPad(id);
 	SteamGrip::Forget(id);
 	RefreshPlayers(PadsJoin());
@@ -2274,21 +2277,37 @@ int PadPlayer(int id) {
 	return self != g_pad_players.end() ? self->second : -1;
 }
 
-std::string PadMenuButtons(int id) {
+MenuButtons PadMenuButtons(int id) {
 	if (id == g_headset_pad) { // (Vr::OpensMenu)
-		return ((Vr::ReadController(0).has | Vr::ReadController(1).has) & Vr::VR_BUTTON_VIEW) != 0 ? "Menu + View" : "Menu + left stick pressed";
+		return {((Vr::ReadController(0).has | Vr::ReadController(1).has) & Vr::VR_BUTTON_VIEW) != 0 ? "Menu + View" : "Menu + left stick pressed", ""};
 	}
-	auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
+	auto*       pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id));
+	MenuButtons has {"Select + Start", "Home button"}; // of a pad that SDL knows nothing more of
 	switch (pad != nullptr ? SDL_GetGamepadType(pad) : SDL_GAMEPAD_TYPE_UNKNOWN) {
-		case SDL_GAMEPAD_TYPE_PS3: return "Select + Start";
+		case SDL_GAMEPAD_TYPE_PS3: has.alone = "PS button"; break;
 		case SDL_GAMEPAD_TYPE_PS4:
-		case SDL_GAMEPAD_TYPE_PS5: return "Share + Options";
+		case SDL_GAMEPAD_TYPE_PS5: has = {}; break;
+		case SDL_GAMEPAD_TYPE_XBOX360: // (most that say so are later ones, or Steam's)
+		case SDL_GAMEPAD_TYPE_XBOXONE: has = {"View + Menu", "Xbox button"}; break;
 		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_PRO:
-		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: return "Minus + Plus";
-		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT: return "Capture"; // (what SDL has as its PS button)
-		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT: return "Home";
-		default: return "View + Menu"; // Valve's, and an Xbox pad's, whose names most others have
+		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_RIGHT:
+		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_PAIR: has.pair = "Minus + Plus"; break;
+		case SDL_GAMEPAD_TYPE_NINTENDO_SWITCH_JOYCON_LEFT: has = {"Minus + Plus", "Capture button"}; break; // (what SDL has as its PS button)
+		default:
+			if (pad != nullptr && SDL_GetGamepadVendor(pad) == 0x28de) {
+				has = {"View + Menu", "Steam button"};
+			}
+			break;
 	}
+	if (pad != nullptr) { // a single Joy-Con has one of the two, a GameCube pad Start alone, or that and Home
+		if (!SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_BACK) || !SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_START)) {
+			has.pair.clear();
+		}
+		if (!SDL_GamepadHasButton(pad, SDL_GAMEPAD_BUTTON_GUIDE)) {
+			has.alone.clear();
+		}
+	}
+	return has;
 }
 
 bool PadIsSteams(int id) {

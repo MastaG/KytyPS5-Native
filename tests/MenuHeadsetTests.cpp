@@ -57,7 +57,8 @@ static bool g_joins = true;
 bool PadsJoin() { return g_joins; }
 static int  g_steams = 0; // the pad that Steam made
 bool        PadIsSteams(int id) { return id == g_steams; }
-std::string PadMenuButtons(int id) { return id == 7 ? "Menu + View" : id == 6 ? "View + Menu" : "Share + Options"; }
+static MenuButtons g_there {"View + Menu", "Xbox button"};
+MenuButtons PadMenuButtons(int id) { return id == 7 ? MenuButtons {"Menu + View", ""} : id == 6 ? g_there : MenuButtons {}; }
 bool PadVrPortsOpen() { return g_sense; }
 void PadUsed(int) {}
 int  PadPlayer(int id) { return g_player[id]; }
@@ -92,6 +93,7 @@ namespace DeckyBundle {
 bool Available() { return false; }
 } // namespace DeckyBundle
 void NotifySystemMessage(std::string_view title, std::string_view text) { g_message = std::string(title) + "|" + std::string(text); }
+void NotifyOutsideMenu(std::string_view title, std::string_view text) { NotifySystemMessage(title, text); }
 } // namespace Libs::Graphics
 
 static bool                 g_uses_one = false;
@@ -469,6 +471,7 @@ static void ShareAndOptions() {
 static void WhoPlays() {
 	constexpr int HERE = 5, THERE = 6; // as PadList
 	const auto    ask  = [](int pad) {
+		g_presses.erase(pad); // (as one that has just come)
 		(void)Button(pad, SDL_GAMEPAD_BUTTON_BACK, true);
 		CHECK(Button(pad, SDL_GAMEPAD_BUTTON_START, true) && GetState().page == Page::PadJoin && GetState().pad == pad);
 		(void)Button(pad, SDL_GAMEPAD_BUTTON_BACK, false);
@@ -529,7 +532,36 @@ static void WhoPlays() {
 		CHECK(ProcessGameMenuInput(tick) && GetState().page == before && g_join_timer == 0 && Controller::g_player[THERE] == -1);
 		CHECK(ProcessGameMenuInput(tick) && GetState().page == before);
 	}
+	// The answer comes a moment too late: it is nobody's, and does nothing to the page beneath. What is held then counts once all is let go.
+	for (const bool holds: {false, true}) {
+		SetState(V2SettingsState(static_cast<int>(V2Tab::Controllers)));
+		(void)ask(THERE);
+		const uint64_t now = SDL_GetTicks();
+		if (holds) (void)Button(THERE, SDL_GAMEPAD_BUTTON_DPAD_DOWN, true, now);
+		g_join_until_ns = 0;
+		SDL_Event tick {};
+		tick.type      = g_repeat_event;
+		tick.user.code = kJoinTick;
+		CHECK(ProcessGameMenuInput(tick) && GetState().page == Page::Settings && g_held.load() == 0);
+		CHECK(Button(THERE, SDL_GAMEPAD_BUTTON_SOUTH, true, now + 100) && GetState().page == Page::Settings);
+		CHECK(Button(THERE, SDL_GAMEPAD_BUTTON_EAST, true, now + 1500) && GetState().page == Page::Settings); // Cross is still down
+		(void)Button(THERE, SDL_GAMEPAD_BUTTON_EAST, false, now + 1550);
+		(void)Button(THERE, SDL_GAMEPAD_BUTTON_SOUTH, false, now + 1600);
+		if (holds) {
+			CHECK(Button(THERE, SDL_GAMEPAD_BUTTON_SOUTH, true, now + 1650) && GetState().page == Page::Settings);
+			(void)Button(THERE, SDL_GAMEPAD_BUTTON_SOUTH, false, now + 1660);
+			(void)Button(THERE, SDL_GAMEPAD_BUTTON_DPAD_DOWN, false, now + 1700);
+		}
+		CHECK(Button(THERE, SDL_GAMEPAD_BUTTON_SOUTH, true, now + 1800) && GetState().page == Page::Pad);
+		(void)Button(THERE, SDL_GAMEPAD_BUTTON_SOUTH, false, now + 1900);
+	}
 	SetState({});
+	// Its presses go past the menu for a while, and with them the word that Share was let go.
+	(void)Button(THERE, SDL_GAMEPAD_BUTTON_BACK, true);
+	GameMenuMissesPad(THERE);
+	GameMenuMissesPad(99);
+	CHECK(!Button(THERE, SDL_GAMEPAD_BUTTON_START, true) && !GameMenuOpen());
+	(void)Button(THERE, SDL_GAMEPAD_BUTTON_START, false);
 	SDL_Quit();
 }
 
@@ -672,7 +704,20 @@ static void NobodysPad() {
 		Press(THERE, CROSS, 620500);
 		CHECK(told() == line);
 	}
-	Controller::g_steams = 0;
+	Controller::g_steams       = THERE; // neither of the two has a player: one line, by the name of the first
+	Controller::g_player[HERE] = -1;
+	for (const bool here_first: {true, false}) {
+		const uint64_t at = here_first ? 640000 : 800000;
+		(void)Button(here_first ? HERE : THERE, CROSS, true, at);
+		(void)Button(here_first ? THERE : HERE, CROSS, true, at + 15);
+		(void)Button(HERE, CROSS, false, at + 80);
+		const auto one = told();
+		(void)Button(THERE, CROSS, false, at + 90);
+		const auto two = told();
+		CHECK(one == (here_first ? "Here has no player|Share + Options: play with it" : "") && two == (here_first ? "" : line));
+	}
+	Controller::g_player[HERE] = 0;
+	Controller::g_steams       = 0;
 	plug(THERE, 1000);
 	Press(HERE, CROSS, 630000); // two that are pressed at the same time by two people
 	Press(THERE, CROSS, 630010);
@@ -685,6 +730,15 @@ static void NobodysPad() {
 	Controller::g_keyboard = 1;
 	Press(THERE, CROSS, 700000);
 	CHECK(told().empty());
+	for (const uint64_t at: {701000, 702000}) { // asked for, there is no question with Cancel alone: one line, once a minute as well
+		CHECK(!Button(THERE, SHARE, true, at) && Button(THERE, OPTIONS, true, at + 10) && !GameMenuOpen());
+		(void)Button(THERE, SHARE, false, at + 100);
+		(void)Button(THERE, OPTIONS, false, at + 110);
+		CHECK(told() == (at == 701000 ? "Keyboard is player 1|F8 on it: another player" : ""));
+	}
+	CHECK(Button(THERE, SDL_GAMEPAD_BUTTON_GUIDE, true, 770000) && !GameMenuOpen() && told() == "Keyboard is player 1|F8 on it: another player");
+	(void)Button(THERE, SDL_GAMEPAD_BUTTON_GUIDE, false, 770100);
+	plug(THERE, 1000);
 	Controller::g_keyboard = 0;
 	Config::Load({});
 	Controller::g_joins = false;
@@ -693,10 +747,24 @@ static void NobodysPad() {
 	Controller::g_joins = true;
 	Press(THERE, CROSS, 720000);
 	CHECK(told() == line);
+	const auto its = Controller::g_there;
+	const auto way = [](Controller::MenuButtons by) {
+		Controller::g_there = std::move(by);
+		V2Page p;
+		V2ControllerRows(p, {});
+		CHECK(p.status.size() == 1);
+		return p.status[0];
+	};
+	CHECK(way(its) == "Another controller joins with View + Menu, or its Xbox button." && way({"Select + Start", ""}) == "Another controller joins with Select + Start.");
+	CHECK(way({"", ""}) == "Another controller joins with Share + Options, or its PS button."); // (it is not that one)
+	Press(THERE, CROSS, 790000);
+	CHECK(told() == "There (KytyLink) has no player|Kyty's menu, Controllers: its player");
+	CHECK(way({"", "Home button"}) == "Another controller joins with its Home button.");
+	Press(THERE, CROSS, 860000);
+	CHECK(told() == "There (KytyLink) has no player|Home button: play with it");
+	Controller::g_there = its;
 
 	V2Page p;
-	V2ControllerRows(p, {});
-	CHECK(p.status == std::vector<std::string> {"Another controller joins with View + Menu, or its PS button."});
 	Controller::g_player[THERE] = 2;
 	p                           = {};
 	V2ControllerRows(p, {});

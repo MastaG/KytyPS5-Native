@@ -137,8 +137,12 @@ void PadUsed(int id);
 int PadPlayer(int id);
 // The player a pad that joins now would become: one whose pad is off, else a new one; -1 when all have a pad.
 int NextPlayer();
-// The two buttons of pad `id` that open Kyty's menu together, by what is written on it: "Share + Options". For a pad that has not both of them, the one that opens it alone.
-std::string PadMenuButtons(int id);
+// What opens Kyty's menu on pad `id`, by what is written on it. Empty: it has not got that.
+struct MenuButtons {
+	std::string pair  = "Share + Options"; // together
+	std::string alone = "PS button";
+};
+MenuButtons PadMenuButtons(int id);
 // Whether pad `id` is one that Steam makes of a real pad, which may be there as well.
 bool PadIsSteams(int id);
 // Pad `id` becomes `player` (0-based), as was chosen on it itself (Share and Options together, or its PS button): as PadAssign, but not pinned.
@@ -161,7 +165,7 @@ void PadPartsChanged();
 void PadChosen();
 // Whether whoever has pad `id` only watches at his app: then it has nothing to do with a menu or a dialog here either, but to ask for a player.
 [[nodiscard]] bool PadWatches(int id);
-// The app's player is 1 or 2 now, or watches (FarPad::WATCHES), also while none of its pads is there; 0: the app has gone, or its connection was given up. Any thread, before or behind the end of its pads. Until then
+// The app's player is 1 or 2 now, or watches (FarPad::WATCHES), also while none of its pads is there; 0: the app has gone, or its connection was given up, and its pads end with it. Any thread. Until then
 // player 1's place is the app's if it was that, and whoever gave way has to wait or to ask for it.
 void AppPlayer(int player);
 // Whether it is the app's now, with a pad there or without one.

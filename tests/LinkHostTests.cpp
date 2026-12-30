@@ -2418,11 +2418,15 @@ void AnotherPlays(Gpu& gpu, const char* folder) {
 		copy->plug.Unplug();
 		CHECK(until([] { return Controller::PadList(nullptr, 0) == 1; }));
 	}
-	CHECK(Controller::PadMenuButtons(one) == "Share + Options");
+	CHECK(Controller::PadMenuButtons(one).pair == "Share + Options");
 
 	Link::Start(gpu.graphics);
 	App            app;
 	Drawn          drawn(gpu);
+	CHECK(Within(60000, [&] { // (what the tests before had to say was never drawn)
+		drawn.Once(app);
+		return !GetSystemOverlayVisualState().active;
+	}));
 	auto&          pads = app.session.Pads();
 	PadDescription steam {.pad = 1, .maker = 0x28de, .product = 0x1142, .type = SDL_GAMEPAD_TYPE_STANDARD};
 	std::strcpy(steam.name.data(), "Steam Controller");
@@ -2435,7 +2439,7 @@ void AnotherPlays(Gpu& gpu, const char* folder) {
 	Controller::PadEntry list[4];
 	CHECK(Controller::PadList(list, 4) == 2 && list[1].player == 0);
 	int id = list[1].id;
-	CHECK(Controller::PadMenuButtons(id) == "View + Menu" && !GetSystemOverlayVisualState().active);
+	CHECK(Controller::PadMenuButtons(id).pair == "View + Menu" && !GetSystemOverlayVisualState().active);
 	pads.Gone(1);
 	CHECK(until([] { return Controller::PadList(nullptr, 0) == 1; }) && Controller::PlayerOneIsApps());
 	const auto sees = [&](const std::function<bool()>& is) {
@@ -2462,6 +2466,7 @@ void AnotherPlays(Gpu& gpu, const char* folder) {
 	here->Hold(SDL_GAMEPAD_BUTTON_BACK, true);
 	here->Hold(SDL_GAMEPAD_BUTTON_START, true);
 	CHECK(until([] { return GameMenuOpen(); }) && sees([&] { return drawn.TakesPads() && drawn.Has(40, 40, 60, 60); }));
+	CHECK(!drawn.Has(60, 5, 95, 20)); // the line has said its word
 	drawn.Save(folder, "question.ppm");
 	here->Hold(SDL_GAMEPAD_BUTTON_BACK, false);
 	here->Hold(SDL_GAMEPAD_BUTTON_START, false);
