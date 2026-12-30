@@ -1705,28 +1705,30 @@ void VideoOutDriver::Impl::VblankBegin(bool between) {
 	}
 }
 
+// What decides whether Unlocked acts, but for a flip master.
+static Vrr::UnlockedAsk UnlockedAskNow(bool vrr) {
+	return {.title_hz         = TitleVblankHzNow(),
+	        .output_hz        = OutputHzNow(),
+	        .display_hz       = Vrr::DisplayHz(),
+	        .frame_generation = Graphics::FrameGen::Enabled(),
+	        .vrr              = vrr,
+	        .pictures_hz      = Vrr::PictureHz()};
+}
+
 bool VideoOutDriver::Impl::LookAtUnlocked(bool vrr) {
 	const bool chosen = VideoOutFlipRateOverride() == Vrr::CAP_UNLOCKED;
 	const auto before = g_unlocked.load(std::memory_order_relaxed);
 	if (!chosen && before == Vrr::Unlocked::NotChosen) {
 		return false;
 	}
-	bool flip_group = false;
+	Vrr::UnlockedAsk ask = UnlockedAskNow(vrr);
 	if (chosen) {
 		static_assert(VIDEO_OUT_BUSES[0] == VIDEO_OUT_BUS_TYPE_MAIN);
 		Common::LockGuard lock(m_mutex); // (master and slave_count change under it alone)
 		const auto&       tv = m_video_out_ctx[1];
-		flip_group           = tv.opened && (tv.master != nullptr || tv.slave_count != 0);
+		ask.flip_group       = tv.opened && (tv.master != nullptr || tv.slave_count != 0);
 	}
-	const double pictures = Vrr::PictureHz();
-	const auto   now      = !chosen ? Vrr::Unlocked::NotChosen
-	                                : Vrr::UnlockedActs({.title_hz         = TitleVblankHzNow(),
-	                                                     .flip_group       = flip_group,
-	                                                     .output_hz        = OutputHzNow(),
-	                                                     .display_hz       = Vrr::DisplayHz(),
-	                                                     .frame_generation = Graphics::FrameGen::Enabled(),
-	                                                     .vrr              = vrr,
-	                                                     .pictures_hz      = pictures});
+	const auto now = !chosen ? Vrr::Unlocked::NotChosen : Vrr::UnlockedActs(ask);
 	if (now == before) {
 		return now == Vrr::Unlocked::Acts;
 	}
@@ -1736,13 +1738,14 @@ bool VideoOutDriver::Impl::LookAtUnlocked(bool vrr) {
 		const char* more = ++said == 200 ? "; further changes are not logged" : "";
 		if (now == Vrr::Unlocked::Acts) {
 			std::fprintf(stderr, "video out: Unlocked acts: up to %.0f flips a second beside the title's %u vblanks (%s)%s\n",
-			             std::min(1.0 / Vrr::CAP_UNLOCKED_FRAME, pictures), TitleVblankHzNow(), vrr ? "VRR" : "at a fixed rate", more);
+			             std::min(1.0 / Vrr::CAP_UNLOCKED_FRAME, ask.pictures_hz), ask.title_hz, vrr ? "VRR" : "at a fixed rate", more);
 		} else {
 			const char* why = "";
 			switch (now) {
 				case Vrr::Unlocked::OwnHighRate: why = "the title has 120 vblanks a second itself, or a headset's port has"; break;
 				case Vrr::Unlocked::FlipGroup: why = "another port's flips go out with the TV's"; break;
-				case Vrr::Unlocked::Screen: why = "the output or the screen is not at 120 Hz"; break;
+				case Vrr::Unlocked::Screen: why = "the screen is not at 120 Hz, or its rate is not known"; break;
+				case Vrr::Unlocked::OutputRate: why = "the title's output is set to less than 120 Hz"; break;
 				case Vrr::Unlocked::FrameGeneration: why = "frame generation is on"; break;
 				case Vrr::Unlocked::FrameLimit: why = "a frame limit is set"; break;
 				default: why = "it is no longer chosen"; break;
@@ -3704,6 +3707,12 @@ void VideoOutSetFlipRateOverride(int rate) {
 	if (LogFlips()) {
 		std::fprintf(stderr, "flip [%.2f]: rate %d (menu; the title asked for %d)\n", FlipLogMs(), rate, VideoOutTitleFlipRate());
 	}
+}
+
+Vrr::Unlocked VideoOutUnlocked() {
+	// Chosen: what the flips go by. Else, and until the present thread has looked, what it would find.
+	const auto now = g_unlocked.load(std::memory_order_relaxed);
+	return now != Vrr::Unlocked::NotChosen ? now : Vrr::UnlockedActs(UnlockedAskNow(Vrr::Active()));
 }
 
 int VideoOutTitleFlipRate() {

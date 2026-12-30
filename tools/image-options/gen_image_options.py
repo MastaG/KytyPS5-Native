@@ -105,6 +105,7 @@ def generate(cat):
     w("\tconst char* label;")
     w("\tconst char* description;")
     w("\tconst char* missing; // the reason when its own files are not on this PC; \"\": it has none of its own")
+    w("\tconst char* keeps_speed = \"\"; // the description for a game that keeps its speed at any frame rate; \"\": the same one")
     w("};")
     w("struct Row {")
     w("\tconst char*   key;")
@@ -158,7 +159,8 @@ def generate(cat):
             continue
         w("inline constexpr Option kOptions_%s[] = {" % ident(r["key"]))
         for o in r["options"]:
-            w("    {%s, %s, %s, %s, %s}," % (cstr(o["key"]), cstr(o["value"]), cstr(o["label"]), cstr(o.get("description", "")), cstr(o.get("missing", ""))))
+            keeps = ", " + cstr(o["description_keeps_speed"]) if o.get("description_keeps_speed") else ""
+            w("    {%s, %s, %s, %s, %s%s}," % (cstr(o["key"]), cstr(o["value"]), cstr(o["label"]), cstr(o.get("description", "")), cstr(o.get("missing", "")), keeps))
         w("};")
     w("inline constexpr Row kRows[] = {")
     for r in cat["rows"]:

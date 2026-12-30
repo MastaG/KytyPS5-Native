@@ -77,7 +77,7 @@ std::string FallbackJson(const Fallback& f) {
 std::string PlanJson(const Plan& plan, const TitleCaps& caps, const ImageSettings& s, const DisplayState& disp, long long written,
                      const std::string* status) {
 	return "{\"schema\": \"kyty-image-plan\", \"version\": 1, \"title\": " + Json(caps.title_id) + ", \"written\": " + std::to_string(written) +
-	       ", \"hdr\": " + Json(disp.hdr) + ", \"backend\": " + Json(BackendName(caps.backend)) + ", \"status\": " +
+	       ", \"hdr\": " + Json(disp.hdr) + ", \"keeps_speed\": " + Json(disp.keeps_speed) + ", \"backend\": " + Json(BackendName(caps.backend)) + ", \"status\": " +
 	       Json(status != nullptr ? *status : StatusLine(plan, caps, s, disp)) + ", \"memory\": " + MemoryJson(plan) + ", \"rows\": " +
 	       List(plan.rows.size(), [&](size_t i) { return RowJson(static_cast<RowKey>(i), plan.rows[i]); }) + ", \"fallbacks\": " +
 	       List(std::min(plan.fallbacks.size(), kMaxFallbacks), [&](size_t i) { return FallbackJson(plan.fallbacks[i]); }) + "}\n";

@@ -188,7 +188,7 @@ export interface GameInfo {
   rr_floors: number[];
   rr_game_floor: number;
   preset_versions: string[];
-  // KYTY_FLIP_RATE in the menu file: "default" when none, else title | 0 | 40 | 1 | 2.
+  // KYTY_FLIP_RATE in the menu file: "default" when none, else title | unlocked | 0 | 40 | 1 | 2.
   flip_rate: string;
   flip_rate_default: string;
   // The refresh rate the game runs at (its own, else the global one), for the cap's fps; 0: the screen's.
@@ -357,7 +357,8 @@ export type PlanRow = { key: string; visible: boolean; when: string; selected: s
 // A choice that did not run as asked (G47): the row, what was asked, what runs, why; "start" from the launch wrapper,
 // "kyty" from the emulator; text is Kyty's own sentence for it; waits: it ended by itself (missing in an older plan file).
 export type PlanFallback = { row: string; asked: string; running: string; why: string; source: string; text: string; waits?: boolean };
-export type ImagePlan = { schema: string; title: string; status: string; memory: { line: string; budget_mib?: number | null }; rows: PlanRow[]; fallbacks?: PlanFallback[] };
+// keeps_speed: the game keeps its speed at any frame rate (missing in an older plan file).
+export type ImagePlan = { schema: string; title: string; keeps_speed?: boolean; status: string; memory: { line: string; budget_mib?: number | null }; rows: PlanRow[]; fallbacks?: PlanFallback[] };
 // running: the plan is of the game that runs now.
 // title_rates: the refresh rates the game can get (Hz): one, or 60 and 120 where it may have a 120 Hz mode.
 export type ImagePlanInfo = { plan: ImagePlan | null; values: Record<string, string>; env_sets: Record<string, string>; env_starts?: Record<string, string>; defaults: Record<string, string>; stale?: boolean; running?: boolean; title_rates: number[] };

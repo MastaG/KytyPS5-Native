@@ -15,6 +15,7 @@ struct Option {
 	const char* label;
 	const char* description;
 	const char* missing; // the reason when its own files are not on this PC; "": it has none of its own
+	const char* keeps_speed = ""; // the description for a game that keeps its speed at any frame rate; "": the same one
 };
 struct Row {
 	const char*   key;
@@ -116,6 +117,7 @@ inline constexpr Option kOptions_output[] = {
 };
 inline constexpr Option kOptions_fps_cap[] = {
     {"game", "title", "Game", "The limit the game sets itself.", ""},
+    {"unlocked", "unlocked", "Unlocked", "Up to 120 fps. Some games stay at 60, some run too fast.", "", "Up to 120 fps. The game keeps its normal speed."},
     {"1x", "0", "60 fps (120 in 120 Hz mode)", "", ""},
     {"40", "40", "40 fps", "", ""},
     {"2x", "1", "30 fps (60 in 120 Hz mode)", "", ""},
@@ -160,7 +162,7 @@ inline constexpr Row kRows[] = {
     {"despeckle", "Despeckle", nullptr, "graphics", "KYTY_HLX_DESPECKLE", "Removes black specks and sparkle, mostly on water.", kOptions_despeckle, 3},
     {"framegen", "Frame generation", nullptr, "graphics", "KYTY_FRAMEGEN", "Adds computed frames between the game's own, for smoother motion.", kOptions_framegen, 7},
     {"output", "Upscale to", nullptr, "graphics", "KYTY_UPSCALE_OUTPUT", "The size the upscaler makes. Smaller is faster and uses less memory; it is then enlarged to fit the screen.", kOptions_output, 4},
-    {"fps_cap", "Frame rate cap", nullptr, "display", "KYTY_FLIP_RATE", "The most frames per second the game may show. If a game's speed depends on its frame rate, it can run too fast above its own limit.", kOptions_fps_cap, 5},
+    {"fps_cap", "Frame rate cap", nullptr, "display", "KYTY_FLIP_RATE", "The most frames per second the game may show. If a game's speed depends on its frame rate, it can run too fast above its own limit.", kOptions_fps_cap, 6},
     {"hlx_backend", "HLX DLSS backend", nullptr, "advanced", "KYTY_HLX_BACKEND", "How HLX DLSS runs.", kOptions_hlx_backend, 2},
     {"helix_size", "HelixSR FG picture size", nullptr, "advanced", "KYTY_HELIXSR_FG_SIZE", "The size HelixSR makes its frames at before they are shown.", kOptions_helix_size, 2},
     {"mako_variant", "MAKO FG variant", nullptr, "advanced", "KYTY_MAKO_FG_VARIANT", "How MAKO FG (by Eugenio Segala) finds the motion between two frames.", kOptions_mako_variant, 3},
@@ -171,6 +173,12 @@ inline constexpr Row kRows[] = {
 };
 inline constexpr Text kReasons[] = {
     {"no_40", "Needs a 120 Hz VRR screen"},
+    {"unlocked_screen", "Needs a 120 Hz screen"},
+    {"unlocked_output", "Needs 120 Hz for this game, set in Decky, Settings"},
+    {"unlocked_own", "The game already runs at up to 120 fps"},
+    {"unlocked_limit", "{fps} fps with a frame limit"},
+    {"unlocked_group", "60 fps with a second picture"},
+    {"unlocked_framegen", "60 fps with frame generation"},
     {"no_hook", "Not available for this game"},
     {"other_version", "Not available for this version of the game"},
     {"memory_waits", "{mib} MB short right now: it waits, and starts by itself once there is room"},

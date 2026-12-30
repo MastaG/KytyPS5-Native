@@ -2,6 +2,7 @@ import { DialogButton, DialogControlsSection, DialogControlsSectionHeader, Dropd
 import { ReactNode, useEffect, useState } from "react";
 import catalog from "./imageOptions.json"; // (beta/image-options.json, copied by tools/image-options/gen_image_options.py)
 import { getImagePlan, ImagePlanInfo, MAKO_LICENSE_URL, PlanFallback, PlanOption, PlanRow, Result, setImageOption } from "./api";
+import { capLabel, capOffered } from "./framecap";
 import { askMakoDownload, MakoWhat, makoStatus } from "./setup";
 
 // The game page's image pipeline rows (image-pipeline-design.md section 7): the same rows, groups, labels and
@@ -37,11 +38,10 @@ export const isKytyUpscaler = (value: string): boolean =>
 const optionLabel = (row: CatRow, value: string) => optionOf(row, value)?.label ?? value;
 // The same for the "Default: ..." entry, where a label's own "(default)" would say it twice.
 const defaultLabel = (row: CatRow, value: string) => optionLabel(row, value).replace(" (default)", "").replace("(default, ", "(");
-// The Frame rate cap (its values are refreshes a frame stays on screen, less one) in fps, where the game can get one rate only. Where it can get
-// two, the catalog's labels name both.
+// The Frame rate cap in fps, where the game can get one rate only. Where it can get two, the catalog's labels name both.
 const inFps = (row: CatRow, rates: number[]): CatRow =>
   row.key !== "fps_cap" || rates.length !== 1 ? row
-    : ({ ...row, options: row.options.map((o) => (o.value === "title" || o.value === "40" ? o : { ...o, label: `${Math.round(rates[0] / (Number(o.value) + 1))} fps` })) } as CatRow);
+    : ({ ...row, options: row.options.map((o) => ({ ...o, label: capLabel(o.value, o.label, rates[0]) })) } as CatRow);
 // What the plan's fallbacks call a row that is not in the catalog.
 const FALLBACK_NAMES: Record<string, string> = { hdr: "HDR", present_mode: "Present mode" };
 const fallbackName = (row: string) =>
@@ -146,8 +146,7 @@ export function ImagePipelineSection(props: {
       row.key === "source" && pr?.options.find((o) => o.value === "standard")?.ok === false ? "pssr" : info.defaults[row.menu_key] ?? "";
     const opts = [
       { data: "default", label: `Default: ${defaultLabel(row, def)}` },
-      // (40 fps: only where Kyty said at the game's last start that the screen can show it, or where it is chosen)
-      ...row.options.filter((o) => row.key !== "fps_cap" || o.value !== "40" || value === "40" || !!pr?.options.find((x) => x.value === "40")?.ok).map((o) => {
+      ...row.options.filter((o) => row.key !== "fps_cap" || capOffered(o.value, value, !!pr?.options.find((x) => x.value === o.value)?.ok)).map((o) => {
         const po = pr?.options.find((x) => x.value === o.value);
         // The reason is in the toast when it is chosen. A usable option with a note (a profile not checked on this copy)
         // keeps the note in its label.
@@ -166,7 +165,7 @@ export function ImagePipelineSection(props: {
       reason ? `${reasonText(reason)}.` : po && greyed(po) ? `${po.hint || reasonText(po.reason)}.` : "",
       po?.note ? `${po.note_text || reasonText(po.note)}.` : "",
       row.description,
-      selected?.description,
+      (plan?.keeps_speed && selected && "description_keeps_speed" in selected && selected.description_keeps_speed) || selected?.description,
       env !== undefined ? `Fixed for this game in its settings file: ${optionLabel(row, env)}.`
         : start !== undefined ? `Until you choose here, the game starts with ${optionLabel(row, start)}.` : "",
     ].filter(Boolean).join(" ");

@@ -71,7 +71,7 @@ constexpr bool   Takes40(bool vrr, uint32_t display_hz) {
 // its flips alone then draws more; one that waits for vblanks, or counts them, stays at 60 and at its speed. (With 120 vblanks for all it would run at twice that.)
 constexpr int    CAP_UNLOCKED       = 4;
 constexpr double CAP_UNLOCKED_FRAME = 1.0 / 120.0;
-enum class Unlocked { NotChosen, Acts, OwnHighRate, FlipGroup, Screen, FrameGeneration, FrameLimit }; // ... or what is in the way
+enum class Unlocked { NotChosen, Acts, OwnHighRate, Screen, OutputRate, FrameLimit, FlipGroup, FrameGeneration }; // ... or what is in the way
 struct UnlockedAsk {
 	uint32_t title_hz         = 0; // TitleVblankHz: 120 in a title's own 120 Hz mode, and beside a headset's port
 	bool     flip_group       = false; // another port's flips go out with the TV's (sceVideoOutSetFlipMaster): that port would leave its vblanks too
@@ -85,14 +85,16 @@ struct UnlockedAsk {
 // title's own output mode and ports, what gamescope or the window system says of the screen, and choices of the player's. What reads as a 120 Hz screen and is none: a limit
 // nobody tells Kyty of (a desktop's own, or gamescope's with KYTY_DISPLAY_PACE=0). The pictures then wait in line, which holds the title back, and its vblanks
 // are 60 all the same. VideoOutVrrTests has the table, VideoOutTitleTests that a title is told nothing else where it stays quiet.
+// Of several the first is the one the player is told: the screen before what is chosen, and a frame limit before the rest, as it can leave less than 60.
 constexpr Unlocked UnlockedActs(const UnlockedAsk& ask) {
 	if (ask.title_hz >= HIGH_RATE_HZ) return Unlocked::OwnHighRate;
-	if (ask.flip_group) return Unlocked::FlipGroup;
-	if (ask.output_hz < HIGH_RATE_HZ || ask.display_hz < HIGH_RATE_HZ) return Unlocked::Screen;
-	if (ask.frame_generation) return Unlocked::FrameGeneration;
+	if (ask.display_hz < HIGH_RATE_HZ) return Unlocked::Screen;
+	if (ask.output_hz < HIGH_RATE_HZ) return Unlocked::OutputRate;
 	// With VRR any time above a 60th of a second gains; at a fixed rate pictures are taken at 120 ticks a second, and all of them have to get through.
 	const bool room = ask.vrr ? ask.pictures_hz > DEFAULT_RATE_HZ : ask.pictures_hz >= HIGH_RATE_HZ;
-	return room ? Unlocked::Acts : Unlocked::FrameLimit;
+	if (!room) return Unlocked::FrameLimit;
+	if (ask.flip_group) return Unlocked::FlipGroup;
+	return ask.frame_generation ? Unlocked::FrameGeneration : Unlocked::Acts;
 }
 // Steady vblanks are counted from when they were due, so that the thread's lateness does not add up. One that comes later than this (the process stood still) is
 // where the count begins again: what was missed is not made up for in a burst.

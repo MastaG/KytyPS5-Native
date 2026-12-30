@@ -114,6 +114,17 @@ struct ImageSettings {
 	unsigned env_set  = 0; // the rows the env file sets (EnvSetRows): greyed, it wins
 };
 
+// What the cap "Unlocked" comes to now, chosen or not: up to 120 beside the title's 60 vblanks, or what is in the way (Vrr::UnlockedActs).
+enum class Unlocked : uint8_t {
+	Screen,     // no 120 Hz screen, or not known
+	Output,     // the title's output is set to a lower rate by hand
+	OwnRate,    // the title has 120 vblanks itself, or beside a headset's port
+	FrameLimit, // (from here on the screen can do it)
+	FlipGroup,  // another port's flips go out with the TV's
+	FrameGen,
+	Acts
+};
+
 // The display, and what the title has asked of it so far: both change during play.
 struct DisplayState {
 	bool hdr        = false;
@@ -124,6 +135,8 @@ struct DisplayState {
 	// The game's time step follows the cap (loader/timeStep.h): no cap makes it run too fast.
 	bool keeps_speed = false;
 	bool takes_40    = false; // the screen can show 40 frames a second evenly though the title's vblanks cannot count them (Vrr::Takes40)
+	Unlocked unlocked    = Unlocked::Screen;
+	int      pictures_hz = 0; // the most pictures a second that get to the screen, with a frame limit (Vrr::PictureHz); 0: not known
 };
 
 // What the game leaves for Kyty's additions now. Not a number of the game: it changes with the scene, the settings and the system beside it, so it has

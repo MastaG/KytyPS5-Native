@@ -855,9 +855,11 @@ void Unlocked() {
 	for (const double told: ninety.frame_told) CHECK(std::abs(told - 1.0 / 90) < 1e-9);
 	// Where it cannot act the title is told, and shown, what a cap of 60 gives, to the nanosecond: a 60 or 90 Hz screen, one that is not known, a limit, frame
 	// generation, a headset's port beside the TV's, one whose flips go out with the TV's.
-	for (const auto& [name, w]: {std::pair {"Unlocked on a 60 Hz screen", World {.display_hz = 60}}, {"Unlocked on a 90 Hz screen", World {.display_hz = 90}}, {"Unlocked: a limit of 60", World {.limit = 60}},
-	                             {"Unlocked: a limit of 40", World {.limit = 40}}, {"Unlocked: frame generation", World {.framegen = true}}, {"Unlocked: a headset's port", World {.rate = -2}},
-	                             {"Unlocked: a second port with the TV's", World {.group = true}}}) {
+	using Is = Vrr::Unlocked;
+	for (const auto& [name, w, why]: {std::tuple {"Unlocked on a 60 Hz screen", World {.display_hz = 60}, Is::Screen}, {"Unlocked on a 90 Hz screen", World {.display_hz = 90}, Is::Screen},
+	                                  {"Unlocked: a limit of 60", World {.limit = 60}, Is::FrameLimit}, {"Unlocked: a limit of 40", World {.limit = 40}, Is::FrameLimit},
+	                                  {"Unlocked: frame generation", World {.framegen = true}, Is::FrameGeneration}, {"Unlocked: a headset's port", World {.rate = -2}, Is::OwnHighRate},
+	                                  {"Unlocked: a second port with the TV's", World {.group = true}, Is::FlipGroup}}) {
 		for (const bool vrr: {true, false}) {
 			for (const bool fast: {true, false}) {
 				World chosen     = w;
@@ -872,10 +874,15 @@ void Unlocked() {
 					chosen.cap     = 0;
 					chosen.at[100] = [] { VideoOutSetFlipRateOverride(Vrr::CAP_UNLOCKED); };
 				}
+				// The menu's row is told the same reason, chosen or not (of the second port only while it is chosen).
+				int asked        = 0;
+				chosen.at[1500]  = [&asked, why] { asked += VideoOutUnlocked() == why ? 1 : 0; };
+				sixty.at[1500]   = [&asked, why] { asked += VideoOutUnlocked() == (why == Is::FlipGroup ? Is::Acts : why) ? 1 : 0; };
 				g_case           = name;
 				g_high_rate_ports = beside ? 1 : 0;
 				const World a = Play(chosen, PaceMode::Midway), b = Play(sixty, PaceMode::Midway);
 				g_high_rate_ports = 0;
+				CHECK(asked == 2);
 				SameTold(name, a, b);
 				CHECK(a.shown.size() == b.shown.size());
 				for (const World* run: {&a, &b}) { // (how many there are depends on when the driver is taken down)

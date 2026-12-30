@@ -862,6 +862,20 @@ bool FrameGenRowOn(const NextStart& n, int i) {
 	const char* e = FrameGenStart(i);
 	return e == nullptr || e[0] == '\0' || e[0] == '1';
 }
+IP::Unlocked UnlockedNow() {
+	using enum VideoOut::Vrr::Unlocked;
+	switch (VideoOut::VideoOutUnlocked()) {
+		case Acts: return IP::Unlocked::Acts;
+		case OwnHighRate: return IP::Unlocked::OwnRate;
+		case OutputRate: return IP::Unlocked::Output;
+		case FrameLimit: return IP::Unlocked::FrameLimit;
+		case FlipGroup: return IP::Unlocked::FlipGroup;
+		case FrameGeneration: return IP::Unlocked::FrameGen;
+		case Screen:
+		case NotChosen: break;
+	}
+	return IP::Unlocked::Screen;
+}
 // The Frame rate cap is said in frames a second of the rate the title has now, so this is read for every picture of the menu.
 IP::DisplayState DisplayNow() {
 	return {.hdr        = PresentationHdr(), // (the presenter's swapchain: HDR10 or SDR; G38)
@@ -869,7 +883,9 @@ IP::DisplayState DisplayNow() {
 	        .own_cap    = VideoOut::VideoOutTitleFlipRate(),
 	        .game_waits = !VideoOut::Vrr::Active() && !Picture::Control::ReadPaceSettings().On(),
 	        .keeps_speed = Loader::TimeStep::Active(),
-	        .takes_40 = VideoOut::Vrr::Takes40(VideoOut::Vrr::Active(), VideoOut::Vrr::DisplayHz())};
+	        .takes_40 = VideoOut::Vrr::Takes40(VideoOut::Vrr::Active(), VideoOut::Vrr::DisplayHz()),
+	        .unlocked    = UnlockedNow(),
+	        .pictures_hz = static_cast<int>(std::lround(VideoOut::Vrr::PictureHz()))};
 }
 struct V2Image {
 	IP::TitleCaps     caps;
@@ -1545,7 +1561,7 @@ void SaveMenuChoiceNow() {
 		}
 		if (flip_line) {
 			if (const int flip = VideoOut::VideoOutFlipRateOverride(); flip >= 0) {
-				std::fprintf(f, "KYTY_FLIP_RATE=%s\n", flip == IP::kCapUnlocked ? "unlocked" : IP::OptionValue(IP::RowKey::FpsCap, IP::CapOption(flip)));
+				std::fprintf(f, "KYTY_FLIP_RATE=%s\n", IP::OptionValue(IP::RowKey::FpsCap, IP::CapOption(flip)));
 			} else if (g_flip_rate_title) {
 				std::fprintf(f, "KYTY_FLIP_RATE=title\n");
 			}
