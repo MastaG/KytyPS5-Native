@@ -15,6 +15,7 @@
 #include "common/threads.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/exitVideo.h"
+#include "graphics/presentation/gameMenuPlan.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window.h"
@@ -64,6 +65,7 @@ static void PrintSystemInfo() {
 }
 
 static void KytyClose() {
+	Libs::Graphics::StopGameMenuPlan();
 	auto* rt = Common::Singleton<Loader::RuntimeLinker>::Instance();
 
 	rt->Clear();
@@ -235,6 +237,7 @@ static void Execute(const std::filesystem::path& game_patch) {
 		Common::Singleton<Loader::RuntimeLinker>::Instance()->Execute(game_patch);
 	}).detach();
 	Libs::Graphics::WindowRun();
+	Libs::Graphics::StopGameMenuPlan();
 	// 0, or after Restart game in the in-game menu the launch wrapper's restart status (it starts the game again).
 	const int status = Libs::Graphics::GameExitStatus();
 	if (status != 0) {

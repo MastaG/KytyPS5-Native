@@ -1,4 +1,5 @@
 #include "graphics/presentation/gameMenu.h"
+#include "graphics/presentation/gameMenuPlan.h"
 #include "common/liveFlags.h"
 #include "graphics/presentation/menuLanguage.h"
 #include "graphics/presentation/menuPause.h"
@@ -150,7 +151,7 @@ std::mutex            g_mutex;
 MenuState             g_state;
 std::atomic<bool>     g_open {false};
 std::atomic<uint64_t> g_revision {0};
-std::atomic<bool>     g_plan_dirty {false}; // the plan file: write at the next overlay frame (PlanFileTick)
+std::atomic<bool>     g_plan_dirty {false}; // request a plan refresh on the next tick
 std::string g_cheat_message;
 
 // Window thread only: Share and Options held, for the combination.
@@ -243,7 +244,7 @@ bool ScreenOf1080() {
 	return StartOutputHeight() == 1080 && told != nullptr && told[0] != '\0';
 }
 
-// Window thread; the menu file's player choices, read once.
+// The menu file's player choices, read once; return a snapshot for the menu or the plan worker.
 NextStart NextStartChoice() {
 	std::scoped_lock lock(g_next_mutex);
 	if (!g_next.loaded) {
@@ -577,9 +578,9 @@ RrShown RrDefaultChoice(const RrView& v) {
 	}
 	return s;
 }
-RrShown RrShownChoice(const RrView& v) {
+RrShown RrShownChoice(const RrView& v, const NextStart& next = NextStartChoice()) {
 	RrShown s;
-	s.c = RR::Parse(NextStartChoice().render.c_str());
+	s.c = RR::Parse(next.render.c_str());
 	return s.c.kind != RR::Kind::Default ? s : RrDefaultChoice(v);
 }
 
@@ -766,9 +767,8 @@ bool HlxBackendOffered() {
 	return NativeUpscaler::TitleSupported() && v != nullptr && v[0] != '\0';
 }
 
-std::string HlxBackendNext() { // "vulkan", or anything else (D3D12)
-	const NextStart next = NextStartChoice();
-	const char*     v    = std::getenv("KYTY_HLX_BACKEND");
+std::string HlxBackendNext(const NextStart& next = NextStartChoice()) { // "vulkan", or anything else (D3D12)
+	const char* v = std::getenv("KYTY_HLX_BACKEND");
 	return !next.hlx_backend.empty() ? next.hlx_backend : v != nullptr ? v : "";
 }
 
@@ -844,14 +844,32 @@ std::vector<IP::Fallback> FallbacksNow() {
 	return IP::MergeFallbacks(start, IP::RunningFallbacks().All());
 }
 
+// Only a plan refresh samples these clocks. The tick takes independent maxima once per log window.
+struct PlanTimer {
+	enum Phase { Probe, Resolve, Serialize, Write, Count };
+	static inline std::atomic<uint64_t> maxima[Count] {};
+	uint64_t last = SDL_GetTicksNS(), elapsed[Count] {};
+
+	void End(Phase phase) {
+		const auto now = SDL_GetTicksNS();
+		elapsed[phase] += now - last;
+		last = now;
+	}
+	~PlanTimer() {
+		for (size_t i = 0; i < std::size(elapsed); ++i) {
+			auto prev = maxima[i].load();
+			while (prev < elapsed[i] && !maxima[i].compare_exchange_weak(prev, elapsed[i])) {}
+		}
+	}
+};
+
 // `staged` false: without the staged choices, which may never be applied (the plan file).
-V2Image V2ImageNow(bool staged = true) {
+V2Image V2ImageNow(bool staged = true, const RunningTitleInfo& t = RunningTitle(), PlanTimer* timer = nullptr) {
 	using namespace NativeUpscaler;
 	V2Image          im;
 	const RrView     v    = RrViewNow();
 	const Staged     st   = staged ? StagedNow() : Staged {};
 	const NextStart  next = NextStartChoice();
-	const auto&      t    = RunningTitle();
 	auto&            c    = im.caps;
 	c.title_id            = t.id;
 	c.backend             = static_cast<IP::Backend>(static_cast<int>(v.backend)); // (the same order)
@@ -907,12 +925,13 @@ V2Image V2ImageNow(bool staged = true) {
 	n.env_set             = IP::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")); // (greyed: pinned in the env file, KYTYPS5_PIN; G21)
 	// A row the env file sets shows the env file's value (G62); the menu file's line stays as it is.
 	const auto env_row    = [&](IP::RowKey k, const char* key) { return IP::EnvRowValue(n.env_set, k, std::getenv(key)); };
-	n.render              = RrShownChoice(v).c;
+	const auto shown      = RrShownChoice(v, next);
+	n.render              = shown.c;
 	if (const char* e = env_row(IP::RowKey::Render, "KYTY_RENDER_RESOLUTION")) n.render = RR::Parse(e);
 	// (Game, with bounds of the engine's: the most its dynamic resolution goes to, which is what an upscaler is laid out for)
 	const auto size_of    = [&v](const RR::Choice& c) { return v.backend == RrBackend::Bounds ? RrCeilingHeight(v, c) : RrHeight(v, c); };
 	n.render_h            = v.backend != RrBackend::None ? size_of(n.render) : 0;
-	n.render_follows      = v.backend == RrBackend::Table && RrShownChoice(v).title_default && env_row(IP::RowKey::Render, "KYTY_RENDER_RESOLUTION") == nullptr;
+	n.render_follows      = v.backend == RrBackend::Table && shown.title_default && env_row(IP::RowKey::Render, "KYTY_RENDER_RESOLUTION") == nullptr;
 	if (v.backend == RrBackend::Live && v.live && v.now_h > 0) n.render_h = v.now_h; // the size the title renders at now: with a Kyty upscaler, its startup preset's (G39)
 	if (c.preset_rows) { // the next start's preset as Fixed at its height (none, or dynamic: the game's own)
 		const int h = PresetHeightOf(next.preset);
@@ -936,7 +955,7 @@ V2Image V2ImageNow(bool staged = true) {
 	if (c.output_apply && n.upscaler != UpscalerKind::Game) n.output = CurrentSettings().output_h; // (what it makes now)
 	n.fps_cap             = VideoOut::VideoOutFlipRateOverride();
 	const char* hb_env    = env_row(IP::RowKey::HlxBackend, "KYTY_HLX_BACKEND");
-	n.hlx_vulkan          = (hb_env != nullptr ? std::string(hb_env) : HlxBackendNext()) == "vulkan";
+	n.hlx_vulkan          = (hb_env != nullptr ? std::string(hb_env) : HlxBackendNext(next)) == "vulkan";
 	if (const char* tr = std::getenv("KYTYPS5_TRINITY")) n.pro_mode = std::strcmp(tr, "1") == 0; // (this start's; G28)
 	n.mako_kyty       = MakoKind(next) != MakoVariant::Kind::Program;
 	n.real_draw_ahead = FrameGenRowOn(next, 1);
@@ -965,6 +984,7 @@ V2Image V2ImageNow(bool staged = true) {
 		im.want.framegen = IP::FrameGenOfKey(next.framegen);
 	}
 	const auto room = staged ? MenuBudget() : IP::MemBudget {.fit = UpscalerFitsItsImages()}; // (the plan file is read when the game is gone, and its memory with it)
+	if (timer != nullptr) timer->End(PlanTimer::Probe);
 	im.plan_now = IP::Resolve(c, n, im.disp, room);
 	im.plan     = IP::Resolve(c, im.want, im.disp, st.rr ? MenuBudget(&im.want) : room);
 	// What runs: the source and the output size are this start's (an output the engine takes live: the one it writes at
@@ -1944,7 +1964,7 @@ void ApplyStaged(MenuState after) {
 	if (g_repeat_event != 0) {
 		g_keep_timer = SDL_AddTimer(1000, KeepTick, nullptr);
 	}
-	g_plan_dirty.store(true); // (the plan file: at the next overlay frame)
+	g_plan_dirty.store(true); // request a plan refresh on the next tick
 	std::fprintf(stderr, "game menu: applied%s%s%s%s%s; keep or revert within %llu s\n", k.before.up ? " upscaler" : "", st.fg ? " frame-generation" : "",
 	             st.rr ? " render-resolution" : "", st.mv ? " mako-variant" : "", k.before.out ? " output" : "",
 	             static_cast<unsigned long long>(kKeepSeconds));
@@ -5069,29 +5089,133 @@ void FallbackNoticeTick() {
 	std::fprintf(stderr, "game menu: fallback dialog: %s: %s\n", ready->row.c_str(), IP::FallbackText(*ready).c_str());
 	SetState({Page::FallbackAsk});
 }
-void PlanFileTick() {
-	using Clock = std::chrono::steady_clock;
-	static Clock::time_point first {}, last {};
-	static std::string       written; // the last content (without its time)
-	const auto               now = Clock::now();
-	if (first == Clock::time_point {}) first = now;
-	const bool dirty = g_plan_dirty.exchange(false);
-	if (!dirty && (now - first < std::chrono::seconds(10) || now - last < std::chrono::seconds(5))) return;
-	last                 = now;
-	const auto&       t  = RunningTitle();
-	const std::string to = PlanPath(t.id);
-	if (to.empty()) return;
-	const V2Image     im      = V2ImageNow(false);
-	const std::string status  = IP::StatusLine(im.plan_run, im.caps, im.run, im.disp); // (what ran: Decky shows it after the game)
-	const std::string content = IP::PlanJson(im.plan, im.caps, im.want, im.disp, 0, &status);
+
+namespace {
+// One publisher owns the success cache and the .new file. Time both JSON passes, but not
+// directory creation, fopen, fputs, close or rename, as serialization.
+template <typename Json>
+void PublishPlan(const std::string& to, std::string& written, PlanTimer& timer, Json json) {
+	const std::string content = json(0);
+	timer.End(PlanTimer::Serialize);
 	if (content == written) return;
 	std::error_code ec;
 	std::filesystem::create_directories(std::filesystem::path(to).parent_path(), ec);
 	const std::string tmp = to + ".new";
 	if (FILE* f = std::fopen(tmp.c_str(), "w")) {
-		std::fputs(IP::PlanJson(im.plan, im.caps, im.want, im.disp, static_cast<long long>(std::time(nullptr)), &status).c_str(), f);
+		timer.End(PlanTimer::Write);
+		const std::string dated = json(static_cast<long long>(std::time(nullptr)));
+		timer.End(PlanTimer::Serialize);
+		std::fputs(dated.c_str(), f);
 		if (std::fclose(f) == 0 && std::rename(tmp.c_str(), to.c_str()) == 0) written = content;
 	}
+	timer.End(PlanTimer::Write);
+}
+
+// The tick mutex serializes producers. Nothing on the background path waits for the reader,
+// even while it is probing files. Closing and Pending share a word so join drains every accepted post.
+template <typename Refresh>
+class PlanWorker {
+public:
+	using Clock = std::chrono::steady_clock;
+	explicit PlanWorker(Refresh refresh): m_refresh(refresh) {}
+
+	void Start() {
+		const char* e = std::getenv("KYTY_GAME_MENU_BG_PLAN");
+		if (e != nullptr && std::strcmp(e, "0") == 0) return;
+		const int err = pthread_create(&m_thread, nullptr, [](void* self) -> void* {
+			pthread_setname_np(pthread_self(), "kyty-menu-plan");
+			static_cast<PlanWorker*>(self)->Run();
+			return nullptr;
+		}, this);
+		m_background = err == 0;
+		if (err != 0) std::fprintf(stderr, "game menu: plan thread creation failed (%d), using synchronous refresh\n", err);
+	}
+
+	bool Superseded() const { return m_background && (m_flags.load() & Pending); }
+
+	bool Tick(Clock::time_point now) {
+		if (m_first == Clock::time_point {}) m_first = now;
+		const bool dirty = g_plan_dirty.exchange(false);
+		if (!dirty && (now - m_first < std::chrono::seconds(10) || now - m_last < std::chrono::seconds(5))) return false;
+		m_last     = now;
+		auto state = m_flags.load();
+		do {
+			if (state & Closing) return false;
+		} while (!m_flags.compare_exchange_weak(state, state | Pending)); // publish even a coalesced update
+		if (m_background) {
+			if (!(state & Pending)) m_flags.notify_one();
+		} else {
+			m_refresh(false);
+			m_flags.fetch_and(~Pending);
+			m_flags.notify_one();
+		}
+		return true;
+	}
+
+	void Stop() {
+		std::call_once(m_stop, [this] {
+			m_flags.fetch_or(Closing);
+			if (m_background) {
+				m_flags.notify_one();
+				pthread_join(m_thread, nullptr);
+			} else {
+				m_flags.wait(Closing | Pending); // an in-flight synchronous refresh
+			}
+		});
+	}
+
+private:
+	void Run() {
+		for (;;) {
+			// Consume before sampling: a change during a slow pass buys exactly one more pass.
+			const auto state = m_flags.fetch_and(~Pending);
+			if (state & Pending) m_refresh(true);
+			if (state & Closing) return;
+			if (!(state & Pending)) m_flags.wait(0);
+		}
+	}
+
+	static constexpr unsigned Pending = 1, Closing = 2;
+	Refresh                   m_refresh;
+	Clock::time_point         m_first {}, m_last {};
+	std::atomic<unsigned>     m_flags {0};
+	std::once_flag            m_stop;
+	pthread_t                 m_thread {};
+	bool                      m_background = false; // fixed before VideoOut starts
+};
+
+void RefreshPlan(bool background);
+PlanWorker g_plan_worker(RefreshPlan);
+
+void RefreshPlan(bool background) {
+	static std::string written; // the last content (without its time)
+	PlanTimer          timer;
+	// RunningTitle's lazy strings belong to the presenter. Read the locked PSF directly on the worker.
+	RunningTitleInfo title;
+	if (background) {
+		Loader::SystemContentParamSfoGetString("APP_VER", &title.version);
+		Loader::SystemContentParamSfoGetString("TITLE_ID", &title.id);
+	}
+	const auto&       t  = background ? title : RunningTitle();
+	const std::string to = PlanPath(t.id);
+	if (to.empty()) {
+		timer.End(PlanTimer::Probe);
+		return;
+	}
+	const V2Image im = V2ImageNow(false, t, &timer);
+	timer.End(PlanTimer::Resolve);
+	if (g_plan_worker.Superseded()) return; // resample rather than publishing a known stale snapshot
+	const std::string status = IP::StatusLine(im.plan_run, im.caps, im.run, im.disp); // what ran, not what was requested
+	PublishPlan(to, written, timer, [&](long long time) { return IP::PlanJson(im.plan, im.caps, im.want, im.disp, time, &status); });
+}
+} // namespace
+
+void StartGameMenuPlan() noexcept {
+	g_plan_worker.Start();
+}
+
+void StopGameMenuPlan() noexcept {
+	g_plan_worker.Stop();
 }
 
 namespace {
@@ -5113,8 +5237,8 @@ int IdleTickMode() noexcept {
 	return mode;
 }
 
-// The cost of GameMenuTick (under its mutex): one line per 10 s when a tick took 2 ms or more, or every 10 s with
-// KYTY_FALLBACK_TICK_LOG=1. Parts: the upscaler's fallback check, the notice, the plan file.
+// The cost of GameMenuTick (under its mutex): one line per 10 s when a tick or refresh phase took 2 ms or more, or always with
+// KYTY_FALLBACK_TICK_LOG=1. Parts: the upscaler's fallback check, the notice, the plan request.
 struct TickCost {
 	uint64_t since = 0, sum = 0, max = 0, part_max[3] = {0, 0, 0};
 	unsigned n = 0;
@@ -5131,14 +5255,22 @@ void TickCostNote(TickCost& c, const uint64_t t[4]) noexcept {
 	c.max  = std::max(c.max, all);
 	for (int i = 0; i < 3; i++) c.part_max[i] = std::max(c.part_max[i], t[i + 1] - t[i]);
 	if (t[3] - c.since < 10000000000ull) return;
-	if (always || c.max >= 2000000ull) {
+	uint64_t plan[PlanTimer::Count];
+	for (size_t i = 0; i < std::size(plan); ++i) plan[i] = PlanTimer::maxima[i].exchange(0);
+	const auto longest = *std::max_element(std::begin(plan), std::end(plan));
+	if (always || c.max >= 2000000ull || longest >= 2000000ull) {
 		const int   mode  = IdleTickMode();
 		const auto  ms    = [](uint64_t ns) { return static_cast<double>(ns) / 1e6; };
+		char detail[160] {};
+		if (longest != 0) {
+			std::snprintf(detail, sizeof(detail), "; plan max ms (probe %.3f, resolve %.3f, serialize %.3f, write/rename %.3f)",
+			              ms(plan[PlanTimer::Probe]), ms(plan[PlanTimer::Resolve]), ms(plan[PlanTimer::Serialize]), ms(plan[PlanTimer::Write]));
+		}
 		std::fprintf(stderr,
-		             "game menu: tick: %u in %.1f s, mean %.3f ms, max %.3f ms (fallback check %.3f, notice %.3f, plan file %.3f), %s\n",
+		             "game menu: tick: %u in %.1f s, mean %.3f ms, max %.3f ms (fallback check %.3f, notice %.3f, plan request %.3f), %s%s\n",
 		             c.n, ms(t[3] - c.since) / 1000.0, ms(c.sum) / c.n, ms(c.max), ms(c.part_max[0]), ms(c.part_max[1]),
 		             ms(c.part_max[2]),
-		             mode == 2 ? "own thread" : mode == 1 ? "frame path and overlay frames" : "overlay frames only");
+		             mode == 2 ? "own thread" : mode == 1 ? "frame path and overlay frames" : "overlay frames only", detail);
 	}
 	c = {};
 }
@@ -5180,7 +5312,7 @@ void GameMenuTick() noexcept {
 	t[1] = SDL_GetTicksNS();
 	FallbackNoticeTick();
 	t[2] = SDL_GetTicksNS();
-	PlanFileTick();
+	g_plan_worker.Tick(std::chrono::steady_clock::now());
 	t[3] = SDL_GetTicksNS();
 	TickCostNote(cost, t);
 }

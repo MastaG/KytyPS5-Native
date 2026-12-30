@@ -4,6 +4,7 @@
 #include "graphics/presentation/gameMenu.cpp"
 
 #include <fstream>
+#include <semaphore>
 #include <unistd.h>
 
 #define CHECK(x)                                                                                                       \
@@ -46,6 +47,85 @@ bool       OpenXrSwitchedOn() { return g_plugged; }
 } // namespace Libs::Vr
 
 namespace Libs::Graphics {
+// The presenter must be able to leave while even an unchanged plan is still being probed.
+static void PlanFile() {
+	using namespace std::chrono_literals;
+	const auto first  = std::chrono::steady_clock::time_point {} + 1s;
+	char       root[] = "/tmp/kyty-menu-plan-XXXXXX";
+	CHECK(::mkdtemp(root));
+	const std::string path    = std::string(root) + "/plan.json";
+	std::string       written = R"({"choice":1,"time":0})";
+	std::ofstream(path) << R"({"choice":1,"time":7})";
+
+	unsetenv("KYTY_GAME_MENU_BG_PLAN");
+	std::binary_semaphore probing(0), resume(0);
+	std::timed_mutex      present;
+	std::atomic<int>      choice {1}, calls {0}, writes {0};
+	PlanWorker worker([&](bool) {
+		const int current = choice.load();
+		if (++calls == 1) {
+			probing.release();
+			CHECK(resume.try_acquire_for(10s));
+		}
+		PlanTimer timer;
+		PublishPlan(path, written, timer, [&](long long time) {
+			if (time != 0) ++writes;
+			return R"({"choice":)" + std::to_string(current) + R"(,"time":)" + std::to_string(time) + "}";
+		});
+	});
+	CHECK(!GameMenuOpen());
+	worker.Start();
+	CHECK(!worker.Tick(first));
+	CHECK(!worker.Tick(first + 10s - 1ns));
+	std::thread presenter([&] {
+		std::lock_guard lock(present);
+		CHECK(worker.Tick(first + 10s));
+	});
+	CHECK(probing.try_acquire_for(5s));
+	const bool returned = present.try_lock_for(5s);
+	if (returned) present.unlock();
+	else resume.release(); // also unblock the reader on a synchronous regression
+
+	presenter.join();
+	CHECK(returned);
+	CHECK(!worker.Tick(first + 11s));
+	for (int i = 2; i <= 4; ++i) {
+		choice       = i;
+		g_plan_dirty = true;
+		CHECK(worker.Tick(first + 12s));
+	}
+	CHECK(calls == 1);
+	resume.release();
+	worker.Stop(); // drain the single outstanding request and join
+	worker.Stop();
+	CHECK(!worker.Tick(first + 17s));
+	CHECK(calls == 2 && writes == 1);
+	long long   time  = 0;
+	int         value = 0;
+	std::string json;
+	std::getline(std::ifstream(path), json);
+	CHECK(std::sscanf(json.c_str(), R"({"choice":%d,"time":%lld})", &value, &time) == 2 && value == 4 && time > 0);
+	CHECK(!std::filesystem::exists(path + ".new"));
+	std::filesystem::remove_all(root);
+
+	setenv("KYTY_GAME_MENU_BG_PLAN", "0", 1);
+	const auto caller = std::this_thread::get_id();
+	int        sync = 0;
+	PlanWorker rollback([&](bool) {
+		CHECK(std::this_thread::get_id() == caller);
+		++sync;
+	});
+	rollback.Start();
+	g_plan_dirty = true;
+	CHECK(rollback.Tick(first) && sync == 1);
+	CHECK(!rollback.Tick(first + 9s));
+	CHECK(rollback.Tick(first + 10s) && sync == 2);
+	CHECK(!rollback.Tick(first + 15s - 1ns));
+	CHECK(rollback.Tick(first + 15s) && sync == 3);
+	rollback.Stop();
+	unsetenv("KYTY_GAME_MENU_BG_PLAN");
+}
+
 static void Menu() {
 	// The one dialog that opens by itself (FallbackNoticeTick), with no event before or after it.
 	SetState({Page::FallbackAsk});
@@ -284,6 +364,7 @@ static void ForTheTvOnly() {
 
 int main() {
 	Config::Initialize();
+	Libs::Graphics::PlanFile();
 	Libs::Graphics::Menu();
 	Libs::Graphics::VrHeadsetRow();
 	Libs::Graphics::ConsoleTab();

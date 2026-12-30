@@ -7,6 +7,7 @@
 #include "common/stringUtils.h"
 #include "common/threads.h"
 #include "graphics/host_gpu/hostMemory.h"
+#include "graphics/presentation/gameMenuPlan.h"
 #include "kernel/pthread.h"
 #include "libs/errno.h"
 #include "libs/guestPrintf.h"
@@ -106,6 +107,7 @@ const char** GetArgv() {
 static KYTY_SYSV_ABI void exit(int code) {
 	PRINT_NAME();
 
+	Libs::Graphics::StopGameMenuPlan(); // before exit runs static destructors
 	::exit(code);
 }
 

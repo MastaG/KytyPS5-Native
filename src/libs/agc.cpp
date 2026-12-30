@@ -21,6 +21,7 @@
 #include "graphics/host_gpu/renderer/sync.h"
 #include "graphics/native_gpu/nativeShadow.h"
 #include "graphics/native_gpu/nativeShaderPatches.h"
+#include "graphics/presentation/gameMenuPlan.h"
 #include "graphics/presentation/presenter.h"
 #include "graphics/presentation/renderDoc.h"
 #include "graphics/presentation/videoOut.h"
@@ -111,6 +112,7 @@ void Initialize() {
 	auto width  = Config::GetScreenWidth();
 	auto height = Config::GetScreenHeight();
 
+	StartGameMenuPlan();
 	auto& presenter = WindowInit(width, height);
 	auto& video_out = VideoOut::VideoOutInit(width, height, presenter);
 	g_renderer      = &presenter.Renderer();
@@ -134,6 +136,7 @@ void Initialize() {
 
 void Shutdown() {
 	EXIT_IF(g_renderer == nullptr);
+	StopGameMenuPlan();
 	g_renderer->ShutdownGpu();
 	Gen5Driver::ReleaseDmem();
 	VideoOut::VideoOutShutdown();

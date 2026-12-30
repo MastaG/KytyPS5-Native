@@ -10,6 +10,7 @@
 #include "common/singleton.h"
 #include "common/stringUtils.h"
 #include "common/threads.h"
+#include "graphics/presentation/gameMenuPlan.h"
 #include "kernel/barrier.h"
 #include "kernel/eventFlag.h"
 #include "kernel/eventQueue.h"
@@ -1811,6 +1812,7 @@ static void KYTY_SYSV_ABI KernelDebugRaiseException(int /*c1*/, int /*c2*/) {
 static void KYTY_SYSV_ABI exit(int code) {
 	PRINT_NAME();
 
+	Libs::Graphics::StopGameMenuPlan(); // before exit runs static destructors
 	::exit(code);
 }
 
