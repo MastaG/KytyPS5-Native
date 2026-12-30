@@ -67,18 +67,18 @@ RunAnswer SteamHere::Start(KytyLink::LibraryText& text) const {
 		return RunAnswer::NotListed;
 	}
 	if (LinkSteam::IsBusy(m_settings.busy)) {
-		return no("System is busy");
+		return no("System busy");
 	}
 	if (const auto now = m_run.Runs()) { // a title without KytyLink, or one that has ended and is being put away
 		return now->ended ? RunAnswer::NotYet : no("Another game runs");
 	}
 	switch (m_run.SteamIs()) {
 		case TitleRun::Steam::Coming: return RunAnswer::NotYet;
-		case TitleRun::Steam::Down: return no("Steam is not running");
+		case TitleRun::Steam::Down: return no("No Steam");
 		case TitleRun::Steam::Up: break;
 	}
 	if (!IsInGamingMode()) {
-		return no("Not in Gaming Mode");
+		return no("Desktop mode");
 	}
 	if (RunProgram({"systemctl", "--user", "--quiet", "is-active", UNIT}, COMMAND_MS) == 0) { // the one before leaves gamescope just now: that takes some seconds
 		return RunAnswer::NotYet;

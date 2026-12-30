@@ -30,7 +30,7 @@ std::string BesideTheEmulator() {
 Coder::Made Failed(const char* what, vk::Result result, std::string& why) {
 	Log::WriteToConsoleAndLog(fmt::format("KytyLink: {}: Vulkan says {}\n", what, static_cast<int>(result)));
 	const bool memory = result == vk::Result::eErrorOutOfDeviceMemory || result == vk::Result::eErrorOutOfHostMemory || result == vk::Result::eErrorTooManyObjects;
-	why               = memory ? "No memory for the pictures" : "The pictures cannot be made";
+	why               = memory ? "No memory" : "No pictures";
 	return memory ? Coder::Made::NoRoom : Coder::Made::Cannot;
 }
 
@@ -118,7 +118,7 @@ Coder::Made Coder::Make(uint32_t width, uint32_t height, bool hdr, bool full, co
 	}
 	if (made == Made::Yes && m->library.encoder_create(&create, &m->encoder) != PYROWAVE_SUCCESS) {
 		m->encoder = nullptr;
-		why        = "No memory for the coder"; // (it has one word for all that fails there, and all that it does is to take memory)
+		why        = "No memory"; // (it has one word for all that fails there, and all that it does is to take memory)
 		made       = Made::NoRoom;
 	}
 	if (made != Made::Yes) {
@@ -200,7 +200,7 @@ Coder::Made Coder::MakeImage(int slot, uint32_t width, uint32_t height, Graphics
 			close(fd);
 		}
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: PyroWave does not take an image of {}x{}: {}\n", width, height, static_cast<int>(said)));
-		why = "PyroWave takes no pictures"; // (not the memory: it is there already, and shared)
+		why = "No pictures"; // (not the memory: it is there already, and shared)
 		return Made::Cannot;
 	}
 	return Made::Yes;

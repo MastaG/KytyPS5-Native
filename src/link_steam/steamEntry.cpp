@@ -134,7 +134,7 @@ bool SteamEntry::IsOver(int end, uint64_t now_us) {
 	} else if (poll(&wait, 1, 0) > 0) {
 		m_over = Over {};
 	} else if (IsBusy(m_settings.busy)) {
-		m_over = Over {KytyLink::RunEnd::Stopped, "System is busy"};
+		m_over = Over {KytyLink::RunEnd::Stopped, "System busy"};
 	} else if (m_service.Now() != KytyLink::TitleAtService::State::Attached) { // it is gone or switched off: nobody could see who looks, or end it
 		m_over = Over {KytyLink::RunEnd::Stopped, "Connection lost"};
 	} else if (m_pads != nullptr && m_pads->HasFailed()) { // (the log says why)
@@ -186,7 +186,7 @@ void SteamEntry::Look(uint64_t now_us) {
 		return;
 	}
 	if (IsBusy(m_settings.busy)) {
-		m_over = Over {KytyLink::RunEnd::Stopped, "System is busy"};
+		m_over = Over {KytyLink::RunEnd::Stopped, "System busy"};
 		return;
 	}
 	if (const auto device = m_session.Status().device; device && !m_settings.may_start(*device)) { // the service has asked that as well, before it handed the device on
@@ -281,7 +281,7 @@ void SteamEntry::Serve(uint64_t now_us) {
 		Offer({m_capture.Width(), m_capture.Height(), m_capture.IsHdr()});
 	}
 	if (const auto state = m_capture.Now(); state == Capture::State::Lost) {
-		m_over = Over {KytyLink::RunEnd::Stopped, "Not in Gaming Mode"};
+		m_over = Over {KytyLink::RunEnd::Stopped, "No screen"};
 		return;
 	} else if (state != Capture::State::There) {
 		Anew();
@@ -317,7 +317,7 @@ void SteamEntry::Serve(uint64_t now_us) {
 		KytyLink::Close word {.reason = done == ScreenCoder::Done::NoRoom ? KytyLink::CloseReason::NoRoom : KytyLink::CloseReason::Other};
 		KytyLink::SetText(word.text, why.c_str());
 		m_session.SendAway(word);
-		m_over = Over {KytyLink::RunEnd::Stopped, done == ScreenCoder::Done::NoRoom ? "No memory" : "No pictures"};
+		m_over = Over {KytyLink::RunEnd::Stopped, why};
 	}
 }
 

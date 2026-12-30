@@ -444,7 +444,7 @@ PictureSource::Served PictureSource::MakeImages(const Kind& kind, std::string& w
 		m_pass.swap(pass);
 	}
 	if (!m_pass->IsRight()) {
-		why = "No memory for the pictures";
+		why = "No memory";
 		return Served::NoRoom;
 	}
 	FreeViews();
@@ -476,7 +476,7 @@ PictureSource::Served PictureSource::MakeImages(const Kind& kind, std::string& w
 		}
 		m_refused = kind;
 		if (!kind.full && !m_most.Refused(size)) {
-			why = lack.empty() ? "No memory for the pictures" : lack;
+			why = lack.empty() ? "No memory" : lack;
 			return Served::NoRoom;
 		}
 	}
@@ -615,7 +615,7 @@ PictureSource::Served PictureSource::Serve(std::string& why) {
 		return Served::Nothing;
 	}
 	if (m_failed >= MOST_FAILED) {
-		why = "The pictures cannot be coded";
+		why = "No pictures";
 		return Served::CannotCode;
 	}
 	return ok ? Served::Yes : Served::Nothing;

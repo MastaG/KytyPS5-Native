@@ -511,7 +511,7 @@ void Busy(World& world) {
 	const pid_t holder = Start({world.self, "holder", scene.busy.string()});
 	CHECK(Within(1500, [&] { return scene.Rests(); }));
 	scene.HasEndedWell();
-	CHECK(Within(2000, [&] { const auto now = scene.service.Status().now; return now.last && std::strcmp(now.last->text.data(), "System is busy") == 0; }));
+	scene.HasSaid(RunEnd::Stopped, "System busy");
 
 	const int agreed = scene.Times("agreed"), flows = scene.Times("flows");
 	scene.entry      = Start({world.self, "entry", (world.folder / "title").string(), scene.busy.string(), scene.pads.string()});
@@ -598,7 +598,8 @@ void NothingThere(World& world) {
 	int status = 0;
 	CHECK(Within(3000, [&] { return waitpid(scene.entry, &status, WNOHANG) == scene.entry; }) && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 	scene.entry = -1;
-	CHECK(Within(2000, [&] { const auto now = scene.service.Status().now; return now.last && std::strcmp(now.last->text.data(), "Not in Gaming Mode") == 0; }));
+	scene.HasSaid(RunEnd::Stopped, "No screen");
+	CHECK(Wait(Start({"env", "VK_DRIVER_FILES=/nowhere", "VK_ICD_FILENAMES=/nowhere", world.self, "blind"})) == 0);
 }
 
 } // namespace
@@ -615,6 +616,11 @@ int main(int count, char** words) {
 	}
 	if (count == 4 && std::strcmp(words[1], "viewer") == 0) {
 		return LonelyViewer(static_cast<uint16_t>(std::atoi(words[2])), words[3]);
+	}
+	if (count == 2 && std::strcmp(words[1], "blind") == 0) { // without a graphics card
+		ScreenCoder coder;
+		std::string why;
+		return !coder.Begin(why) && why == "No graphics" ? 0 : 1;
 	}
 	if (count == 3 && std::strcmp(words[1], "holder") == 0) {
 		return flock(open(words[2], O_RDONLY | O_CLOEXEC), LOCK_EX) == 0 ? pause() : 1;

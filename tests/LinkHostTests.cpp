@@ -1834,7 +1834,7 @@ void TakesNone(Gpu& gpu) {
 	for (int i = 0; i < 4; i++) {
 		*app.refuses = 1;
 		why.clear();
-		CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot && why == "PyroWave takes no pictures" && files() == before);
+		CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot && why == "No pictures" && files() == before);
 		*app.refuses = 2;
 		CHECK(coder.Make(256, 256, false, false, all, why) == Link::Coder::Made::Cannot);
 		CHECK(fcntl(*app.opened, F_GETFD) >= 0 && files() == before + 1);

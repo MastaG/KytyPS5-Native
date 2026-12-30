@@ -850,9 +850,9 @@ void TheEntrySteam() {
 	Put(m.at / "steam-is", "active\n");
 	CHECK(steam.Start(text) == RunAnswer::NotYet); // Steam is on its way
 	fs::remove(m.at / "steam-is");
-	CHECK(failed("Steam is not running"));
+	CHECK(failed("No Steam"));
 	m.SteamUp();
-	CHECK(failed("Not in Gaming Mode"));
+	CHECK(failed("Desktop mode"));
 	const auto  away = steam.Mark();
 	const int   door = socket(AF_UNIX, SOCK_STREAM, 0);
 	sockaddr_un at {.sun_family = AF_UNIX, .sun_path = {}};
@@ -862,7 +862,7 @@ void TheEntrySteam() {
 
 	Put(busy, "");
 	const int sign = open(busy.c_str(), O_RDONLY | O_CLOEXEC);
-	CHECK(flock(sign, LOCK_EX) == 0 && failed("System is busy") && m.Said().find("systemd-run") == std::string::npos);
+	CHECK(flock(sign, LOCK_EX) == 0 && failed("System busy") && m.Said().find("systemd-run") == std::string::npos);
 	close(sign);
 
 	setenv("KYTY_KYTYLINK_SOUND", "0", 1);

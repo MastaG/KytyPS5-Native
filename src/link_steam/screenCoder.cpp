@@ -51,7 +51,7 @@ vk::ImageMemoryBarrier2 Turn(vk::Image image, vk::ImageLayout from, vk::ImageLay
 } // namespace
 
 bool ScreenCoder::MakeDevice(std::string& why) {
-	why = "No graphics card for it";
+	why = "No graphics";
 	static vk::detail::DynamicLoader loader;
 	if (!loader.success()) {
 		return false;
@@ -242,7 +242,7 @@ ScreenCoder::Done ScreenCoder::MakeTarget(const Kind& kind, std::string& why) {
 	}
 	if (!m_pass->IsRight()) {
 		m_pass.reset();
-		why = "No memory for the pictures";
+		why = "No memory";
 		return Done::NoRoom;
 	}
 	if (const auto made = m_coder->Make(kind.width, kind.height, kind.hdr, kind.full, {&m_image}, why); made != Coder::Made::Yes) {
@@ -252,7 +252,7 @@ ScreenCoder::Done ScreenCoder::MakeTarget(const Kind& kind, std::string& why) {
 	if (m_graphics.device.createImageView(&view, nullptr, &m_view) != vk::Result::eSuccess) {
 		m_view = nullptr;
 		FreeTarget();
-		why = "No memory for the pictures";
+		why = "No memory";
 		return Done::NoRoom;
 	}
 	m_made = kind;
@@ -289,12 +289,14 @@ ScreenCoder::Done ScreenCoder::Code(const Capture::Picture& picture, const KytyL
 	}
 	const auto* from = Import(picture);
 	if (from == nullptr) {
-		why = "gamescope's pictures cannot be read";
+		Log::WriteToConsoleAndLog("KytyLink: Steam: gamescope's pictures cannot be read\n");
+		why = "No pictures";
 		return Done::Cannot;
 	}
 	const Size shown = Link::FitInside({picture.width, picture.height}, {kind.width, kind.height}, false);
 	if (!Draw(*from, picture, wanted, shown) || !m_coder->Code(0, wanted.bytes, wanted.most_packet, coded)) {
-		why = "The pictures cannot be coded";
+		Log::WriteToConsoleAndLog("KytyLink: Steam: the pictures cannot be coded\n");
+		why = "No pictures";
 		return Done::Cannot;
 	}
 	facts              = {};

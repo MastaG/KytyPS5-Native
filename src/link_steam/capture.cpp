@@ -264,7 +264,7 @@ bool Capture::Inside::Find(std::string& why) {
 		pw->proxy_destroy(std::exchange(node, nullptr));
 	}
 	pw->thread_loop_unlock(loop);
-	why = "Not in Gaming Mode";
+	why = "No screen";
 	const std::lock_guard lock(mutex);
 	return said && size.width != 0 && size.height != 0;
 }

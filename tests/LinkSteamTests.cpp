@@ -108,7 +108,7 @@ void Hdr(World& world) {
 void OldestAndLost(World& world) {
 	Capture     capture;
 	std::string why;
-	CHECK(!capture.Begin(why) && why == "Not in Gaming Mode");
+	CHECK(!capture.Begin(why) && why == "No screen");
 	const pid_t session = world.Gamescope("session"), nested = world.Gamescope("nested");
 	CHECK(capture.Begin(why));
 	capture.Want(true);
