@@ -77,7 +77,7 @@ struct Loaded {
 	State                         state = State::NoCopy;
 	std::optional<CheckedLibrary> library; // when Ready
 	std::string                   reason;  // Unusable: why. Ready: not empty when a better copy was passed over
-	bool                          dispatch_checked = false; // Ready: what ContextSizes::dispatch_checked was the last time
+	uint32_t                      dispatch_rule = 0; // Ready: what ContextSizes::dispatch_rule was the last time
 };
 
 struct ContextSize {
@@ -89,7 +89,8 @@ struct ContextSizes {
 	uint32_t                 color_space = 0, profile = 0;
 	std::string              kyty; // the build that asked
 	std::vector<ContextSize> sizes;
-	bool                     dispatch_checked = false; // a dispatch does what the host takes for granted (dispatchLook.h). It is the library's: another Kyty need not ask again
+	uint32_t                 dispatch_rule = 0; // a dispatch does what the host takes for granted, by the rule of this number (kDispatchRule, dispatchLook.h); 0: it does not. It is
+	                                            // the library's: another Kyty with the same rule need not ask again
 };
 
 // Which game had QSSR running, and since when. It is written before the library's code runs and taken away when QSSR has stopped or the game has ended in

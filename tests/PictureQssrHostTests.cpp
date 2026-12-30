@@ -5,7 +5,9 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <optional>
 #include <string>
@@ -77,7 +79,7 @@ protected:
 		Checked(true);
 	}
 	void Checked(bool yes) { // as --qssr-check leaves it
-		ASSERT_EQ(store_->KeepContextSizes(store_->Load().library->build.checksum, {.kyty = "abc123", .sizes = {}, .dispatch_checked = yes}), "");
+		ASSERT_EQ(store_->KeepContextSizes(store_->Load().library->build.checksum, {.kyty = "abc123", .sizes = {}, .dispatch_rule = yes ? kDispatchRule : 0}), "");
 	}
 	void TearDown() override {
 		if (host_) EndAll();
@@ -120,8 +122,8 @@ TEST_F(QssrHost, RunsAPictureAndStops) {
 	EXPECT_EQ(first.dwords, 12288u);
 	EXPECT_EQ(first.address % 256, 0u);
 	const auto* const words = reinterpret_cast<const uint32_t*>(first.address);
-	EXPECT_EQ(words[0], 0xc0de0001u);
-	EXPECT_EQ(words[first.dwords - 1], 0xc0de0001u);
+	EXPECT_EQ(words[1], kFakeMark + 1);
+	EXPECT_EQ(words[first.dwords - 1], kFakeMark + 1);
 	EXPECT_EQ(words[first.dwords], 0u) << "past its end";
 	EXPECT_EQ(TheFake().last.width, 1280u);
 	EXPECT_EQ(TheFake().last.flags, 1u);
@@ -144,7 +146,7 @@ TEST_F(QssrHost, RunsAPictureAndStops) {
 
 	EXPECT_FALSE(host.Stop()) << "the GPU may still read them";
 	EXPECT_EQ(host.Record(Good(), 4, false).answer, Answer::NotRunning);
-	EXPECT_EQ(words[0], 0xc0de0001u);
+	EXPECT_EQ(words[1], kFakeMark + 1);
 	EXPECT_TRUE(store_->LastMark()) << "a hang now would be a bad end";
 	host.Passed(1, true);
 	host.Passed(3, true);
@@ -195,6 +197,26 @@ TEST_F(QssrHost, EightBuffersAndThenBusy) {
 	const Recorded next = host.Record(Good(), 10, false);
 	EXPECT_EQ(next.answer, Answer::Ready);
 	EXPECT_TRUE(next.reset) << "frame 9 is missing";
+}
+
+// A label among the commands has its value once the GPU has run them. The next picture in that buffer must not find it, or its wait passes at once.
+TEST_F(QssrHost, ABufferThatIsUsedAgainIsZero) {
+	Host&      host  = Running();
+	const auto label = [](const Recorded& r) { return reinterpret_cast<uint64_t*>(r.address + kFakeLabel * sizeof(uint32_t)); };
+	for (uint64_t frame = 1; frame <= 8; frame++) {
+		const Recorded r = host.Record(Good(), frame, false);
+		ASSERT_EQ(r.answer, Answer::Ready) << r.error;
+		EXPECT_EQ(*label(r), 0u);
+		*label(r) = 1; // (as the GPU)
+	}
+	for (uint64_t frame = 1; frame <= 8; frame++) host.Passed(frame, true);
+	const Recorded ninth = host.Record(Good(), 9, false);
+	ASSERT_EQ(ninth.answer, Answer::Ready) << ninth.error;
+	EXPECT_EQ(*label(ninth), 0u) << "it has the value of a picture before";
+	*label(ninth) = 1;
+	const Recorded again = host.Record(Good(), 9, false);
+	EXPECT_EQ(again.address, ninth.address);
+	EXPECT_EQ(*label(again), 1u) << "commands that the GPU may be running were touched";
 }
 
 TEST_F(QssrHost, ARefusedPictureIsOnlyThat) {
@@ -285,6 +307,23 @@ TEST_F(QssrHost, ACopyThatIsNotCheckedDoesNotRun) {
 	EXPECT_EQ(host_->Start({.output = kOutput}, RoomForAll), "");
 }
 
+// A yes by another rule is none: the bare `true` of the first one, or another number.
+TEST_F(QssrHost, AYesByAnotherRuleIsNone) {
+	const auto        file = place_.root / "qssr" / "state.json";
+	std::ifstream     in(file);
+	const std::string kept {std::istreambuf_iterator<char>(in), {}}, name = "\"dispatch_checked\": ", now = name + std::to_string(kDispatchRule);
+	const size_t      at = kept.find(now);
+	ASSERT_NE(at, std::string::npos) << kept;
+	const auto start = [&](const std::string& value) {
+		std::ofstream(file, std::ios::trunc) << std::string(kept).replace(at, now.size(), name + value);
+		return New().Start({.output = kOutput}, RoomForAll);
+	};
+	for (const std::string& other: {std::string("true"), std::string("1"), std::to_string(kDispatchRule + 1), std::string("\"2\"")}) {
+		EXPECT_EQ(start(other), "this copy has not passed its check yet (kyty_emulator --qssr-check)") << other;
+	}
+	EXPECT_EQ(start(std::to_string(kDispatchRule)), "");
+}
+
 // A signal ends the process once the GPU is idle: whatever was still owed, the next run starts.
 TEST_F(QssrHost, ASignalWithAnIdleGpuIsAnEndInOrder) {
 	Host& host = Running();
@@ -319,7 +358,7 @@ TEST_F(QssrHost, StopsUnderAStreamOfPictures) {
 				const Recorded r = host.Record(Good(), frame, false);
 				if (r.answer == Answer::NotRunning) break;
 				if (r.answer == Answer::Ready) {
-					bad += *reinterpret_cast<const uint32_t*>(r.address) >> 16u != 0xc0deu ? 1 : 0;
+					bad += reinterpret_cast<const uint32_t*>(r.address)[1] >> 1u != kFakeMark >> 1u ? 1 : 0;
 					ready++;
 				} else if (r.answer != Answer::Busy) {
 					bad++;

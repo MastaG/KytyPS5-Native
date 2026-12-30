@@ -23,7 +23,8 @@ struct CallCheck {
 
 inline constexpr uint32_t kCallMostWords = 1u << 14u; // (QSSR's have 12288)
 
-inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::Call& call) {
+// `writes`: gets what the commands write into memory (CallWrite); without it nothing is noted.
+inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::Call& call, std::vector<Picture::Gpu::CallWrite>* writes = nullptr) {
 	using Picture::Gpu::CallAnswer;
 	using Picture::Gpu::Memory;
 	// NUM_THREAD, the program, RSRC1 and RSRC2: a dispatch without all of them would run with the title's. RSRC3, SHADER_CHKSUM and USER_DATA_0..4 may be set too.
@@ -40,6 +41,9 @@ inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::
 	const auto refuse = [&](const char* why) {
 		r.answer = {.kind = CallAnswer::Kind::Refused, .reason = why, .at_packet = true, .packet = packet, .dword = dw, .op = op};
 		return r;
+	};
+	const auto note = [&](uint64_t va, uint64_t bytes, const void* from, uint64_t each) {
+		if (writes != nullptr) writes->push_back({va, bytes, from, each});
 	};
 	const auto set = [&](uint32_t reg, uint32_t value) {
 		if (std::ranges::find(kNeeded, reg) == std::end(kNeeded) && std::ranges::find(kMay, reg) == std::end(kMay)) return false;
@@ -101,6 +105,7 @@ inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::
 				if (data > 2u || ((b[1] >> 16u) & 3u) > 1u) return refuse("an end mark that writes something other than a number");
 				if ((b[2] & (4u * data - 1u)) != 0 || !Memory::Holds(own, va(2), 4ull * data)) return refuse("it writes outside of its memory");
 				written.push_back({va(2), data == 2u ? va(4) : b[4], true, true, data == 2u});
+				note(va(2), 4ull * data, b + 4, 4ull * data);
 				break;
 			}
 			case 0x93u: { // WAIT_REG_MEM_64
@@ -127,6 +132,7 @@ inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::
 				if (n < 4u || (to != 1u && to != 2u && to != 5u) || (b[0] & ~0x6100f00u) != 0) return refuse("a write in a form that is not known");
 				const uint32_t count = n - 3u;
 				if ((b[1] & 3u) != 0 || !Memory::Holds(own, va(1), 4ull * count)) return refuse("it writes outside of its memory");
+				note(va(1), 4ull * count, b + 3, 4ull * count);
 				if (count == 2u && (b[1] & 7u) == 0) { // (one label, as the translator takes it)
 					written.push_back({va(1), va(3), true, true, true});
 				} else if (count <= 2u) {
@@ -144,7 +150,10 @@ inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::
 					return refuse("a copy in a form that is not known");
 				}
 				if (!Memory::Holds(own, va(3), bytes)) return refuse("it writes outside of its memory");
-				if (from != 2u && !Memory::Holds(own, va(1), bytes) && !Memory::Holds(call.library, va(1), bytes)) return refuse("it copies from memory that is not its own");
+				const bool copies_own = from != 2u && Memory::Holds(own, va(1), bytes);
+				if (from != 2u && !copies_own && !Memory::Holds(call.library, va(1), bytes)) return refuse("it copies from memory that is not its own");
+				if (from == 2u) note(va(3), bytes, b + 1, 4); // (one word again and again)
+				else note(va(3), bytes, copies_own ? nullptr : reinterpret_cast<const void*>(va(1)), bytes); // (its own memory the GPU may have written before)
 				// (a label it goes over: what is there then nobody knows here)
 				std::erase_if(written, [&](const LabelWrite& w) { return w.addr < va(3) + bytes && va(3) < w.addr + 8u; });
 				break;
@@ -158,6 +167,11 @@ inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::
 		r.answer = {.kind = CallAnswer::Kind::Taken};
 	}
 	return r;
+}
+
+// CheckCall as a Picture::Gpu::CallWalk.
+inline Picture::Gpu::CallAnswer WalkCall(std::span<const uint32_t> words, const Picture::Gpu::Call& call, std::vector<Picture::Gpu::CallWrite>* writes) {
+	return CheckCall(words, call, writes).answer;
 }
 
 } // namespace Libs::Graphics::NativeGpu

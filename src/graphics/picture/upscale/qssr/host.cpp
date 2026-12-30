@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "common/alignment.h"
+#include "graphics/picture/upscale/qssr/dispatchLook.h"
 #include "libs/agcWords.h"
 
 namespace Picture::Upscale::Qssr {
@@ -52,7 +53,7 @@ std::string Host::Begin(const Ask& ask, const std::function<std::string(uint64_t
 std::string Host::LoadLibrary() {
 	const Loaded copy = store_.Load();
 	if (!copy.library) return copy.state == Loaded::State::NoCopy ? "there is no copy of it" : copy.reason;
-	if (!copy.dispatch_checked) return "this copy has not passed its check yet (kyty_emulator --qssr-check)";
+	if (copy.dispatch_rule != kDispatchRule) return "this copy has not passed its check yet (kyty_emulator --qssr-check)";
 	auto loaded = Module::Load(*copy.library, functions_);
 	if (loaded.module == nullptr) return std::move(loaded.error);
 	if (for_whom_ == Block::For::Gpu) {

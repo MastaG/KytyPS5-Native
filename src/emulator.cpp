@@ -13,6 +13,7 @@
 #include "common/subsystems.h"
 #include "common/systemInfo.h"
 #include "common/threads.h"
+#include "graphics/native_gpu/libraryCall.h"
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/link/link.h"
@@ -263,7 +264,7 @@ int CheckQssr() {
 	Libs::Graphics::ShaderInit(); // (a part of the start of Graphics: the library makes its shaders known when it starts)
 	Loader::SymbolDatabase functions;
 	Libs::InitAll(&functions);
-	return NativeUpscaler::CheckQssr(functions);
+	return NativeUpscaler::CheckQssr(functions, &Libs::Graphics::NativeGpu::WalkCall);
 }
 
 void Run(const RunOptions& options) {

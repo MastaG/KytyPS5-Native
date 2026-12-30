@@ -30,8 +30,10 @@
 #include "common/singleton.h"
 #include "common/subsystems.h"
 #include "common/threads.h"
+#include "graphics/native_gpu/libraryCall.h"
 #include "graphics/picture/base/base.h"
 #include "graphics/picture/upscale/qssr/check.h"
+#include "graphics/picture/upscale/qssr/dispatchLook.h"
 #include "graphics/picture/upscale/qssr/host.h"
 #include "graphics/picture/upscale/qssr/importTable.h"
 #include "graphics/picture/upscale/qssr/library.h"
@@ -439,6 +441,33 @@ std::pair<int, std::string> Said(const Run& run) { // the answer, and what was w
 	std::fclose(out);
 	return {answer, text};
 }
+// What the look says of the fake dispatch as it should be: the same at each size and in each color space.
+std::string LookedAt() {
+	std::string all;
+	for (const char* size: {"1920x1080", "2560x1440", "3200x1800", "3840x2160"}) {
+		for (const char* space: {"0", "1"}) {
+			for (const char* line: {
+			         "picture 1, a new history: taken, 12288 words; bytes of the context that changed: 3 in 1 places, from byte 1088770 to 1088775",
+			         "picture 2, like the first: taken, 12288 words; bytes of the context that changed: 0",
+			         "picture 3, another in everything: taken, 12288 words; bytes of the context that changed: 4 in 1 places, from byte 1088770 to 1088775",
+			         "picture 4, like the second: taken, 12288 words; bytes of the context that changed: 4 in 1 places, from byte 1088770 to 1088775",
+			         "commands of 2 and 3: 12239 bytes differ; of 2 and 4: 0; the context after 2 and after 4: 0",
+			         "places of the context that the commands write: 1",
+			         "the library's object begins at byte 1048576 of the context; the processor writes from byte 1088770 to 1088775; the commands name it from byte 65536 on, but not "
+			         "the object up to there",
+			         "the numbers of a picture are in its commands alone: yes",
+			         "an endless far plane: taken",
+			         "its own sharpening: taken",
+			         "a jitter that is no number: refused, a value is out of its range (0x8a8a000d)",
+			         "an endless near plane: refused, a value is out of its range (0x8a8a000d)",
+			         "a far plane that is no number: refused, a value is out of its range (0x8a8a000d)",
+			     }) {
+				all += std::string(size) + ", color space " + space + ": " + line + "\n";
+			}
+		}
+	}
+	return all;
+}
 TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	const Place place;
 	MadeUp      m;
@@ -454,7 +483,7 @@ TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	build.weights_at          = MadeUp::kReadOnly;
 	build.weights_bytes       = 0x1000;
 	const Store store(place.root / "qssr", {build});
-	const auto  check = [&] { return Said([&](std::FILE* out) { return Check(store, Functions(), "abc123", out); }); };
+	const auto  check = [&] { return Said([&](std::FILE* out) { return Check(store, Functions(), &Libs::Graphics::NativeGpu::WalkCall, "abc123", out); }); };
 
 	EXPECT_EQ(check(), std::pair(0, std::string("skipped: no copy\n")));
 	std::ofstream(place.root / "game" / kLibraryName, std::ios::binary).write(reinterpret_cast<const char*>(file.data()), static_cast<std::streamsize>(file.size()));
@@ -466,19 +495,8 @@ TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	                             "context for 2560x1440: 3686400 bytes (3.5 MiB), alignment 65536, one block\n"
 	                             "context for 3200x1800: 5760000 bytes (5.5 MiB), alignment 65536, one block\n"
 	                             "context for 3840x2160: 8294400 bytes (7.9 MiB), alignment 65536, one block\n"
-	                             "weights: read in place: no, the library copies them (32 of 32 pieces are in a context as well)\n"
-	                             "picture 1, a new history: taken, 12288 words; bytes of the context that changed: 3 in 1 places, from byte 1088770 to 1088775\n"
-	                             "picture 2, like the first: taken, 12288 words; bytes of the context that changed: 0\n"
-	                             "picture 3, another in everything: taken, 12288 words; bytes of the context that changed: 4 in 1 places, from byte 1088770 to 1088775\n"
-	                             "picture 4, like the second: taken, 12288 words; bytes of the context that changed: 4 in 1 places, from byte 1088770 to 1088775\n"
-	                             "commands of 2 and 3: 12286 bytes differ; of 2 and 4: 0; the context after 2 and after 4: 0\n"
-	                             "the library's object begins at byte 1048576 of the context; the processor writes from byte 1088770 to 1088775; the commands name it from byte 65536 on, but not the "
-	                             "object up to there\n"
-	                             "the numbers of a picture are in its commands alone: yes\n"
-	                             "an endless far plane: taken\nits own sharpening: taken\n"
-	                             "a jitter that is no number: refused, a value is out of its range (0x8a8a000d)\n"
-	                             "an endless near plane: refused, a value is out of its range (0x8a8a000d)\n"
-	                             "a far plane that is no number: refused, a value is out of its range (0x8a8a000d)\n"
+	                             "weights: read in place: no, the library copies them (32 of 32 pieces are in a context as well)\n" +
+	                             LookedAt() +
 	                             "end: done\nanswers in state.json: kept\n";
 	for (int turn = 0; turn < 20; turn++) EXPECT_EQ(check(), std::pair(0, expected)); // (it leaves nothing behind that a next start minds)
 	std::ifstream     state(place.root / "qssr" / "state.json");
@@ -488,10 +506,10 @@ TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	EXPECT_EQ(kept.find("SECRET"), std::string::npos);
 
 	// A library that keeps the numbers of a picture where the next one writes, one that lets the GPU read its notes, and one that takes nothing: said, and kept as a no.
-	EXPECT_TRUE(store.Load().dispatch_checked);
+	EXPECT_EQ(store.Load().dispatch_rule, kDispatchRule);
 	TheFake().now    = Fake::KeepsNumbers;
 	const auto keeps = check();
-	EXPECT_FALSE(store.Load().dispatch_checked) << "an earlier yes counts no more";
+	EXPECT_EQ(store.Load().dispatch_rule, 0u) << "an earlier yes counts no more";
 	TheFake().now    = Fake::NamesNotes;
 	const auto names = check();
 	TheFake().now    = Fake::Refuses;
@@ -499,17 +517,45 @@ TEST(QssrCheck, TakesLoadsMeasuresAndKeeps) {
 	TheFake().now    = Fake::Right;
 	EXPECT_EQ(keeps.first, 1);
 	EXPECT_NE(keeps.second.find("the numbers of a picture are in its commands alone: no\n"), std::string::npos) << keeps.second;
-	EXPECT_NE(names.second.find(" on, and byte 1088768 of the object's\nthe numbers of a picture are in its commands alone: no\n"), std::string::npos) << names.second;
+	EXPECT_NE(names.second.find(" on, and byte 1088768 of the object's\n1920x1080, color space 0: the numbers of a picture are in its commands alone: no\n"), std::string::npos) << names.second;
 	EXPECT_EQ(names.first, 1);
 	EXPECT_EQ(takes.first, 1);
-	EXPECT_NE(takes.second.find("picture 1, a new history: failed: an image does not suit it (0x8a8a000b)\nend: done\n"), std::string::npos) << takes.second;
+	EXPECT_NE(takes.second.find("3840x2160, color space 1: picture 1, a new history: failed: an image does not suit it (0x8a8a000b)\nend: done\n"), std::string::npos) << takes.second;
+
+	// One that takes back a label in the context, which only the GPU sets: a picture that is recorded ahead would wait without an end.
+	TheFake().now     = Fake::ResetsLabel;
+	const auto resets = check();
+	EXPECT_EQ(resets.first, 1);
+	EXPECT_NE(resets.second.find("1920x1080, color space 0: picture 2, like the first: taken, 12288 words; bytes of the context that changed: 1 in 1 places, from byte 1179649 to 1179649\n"),
+	          std::string::npos) << resets.second;
+	EXPECT_NE(resets.second.find("1920x1080, color space 0: the numbers of a picture are in its commands alone: no\n"), std::string::npos) << resets.second;
+	EXPECT_EQ(store.Load().dispatch_rule, 0u);
+	// One whose commands the translator would refuse: what they write is not known.
+	TheFake().now    = Fake::Draws;
+	const auto draws = check();
+	EXPECT_EQ(draws.first, 1);
+	EXPECT_NE(draws.second.find("picture 1, a new history: failed: the translator would not take its commands: refused: a kind of command that is not allowed"), std::string::npos)
+	    << draws.second;
+	// One that is wrong at one size alone: a no for all.
+	TheFake().now     = Fake::ResetsLabel;
+	TheFake().only_in = 3840 * 2160;
+	const auto large  = check();
+	TheFake()         = {};
+	EXPECT_EQ(large.first, 1);
+	EXPECT_EQ(store.Load().dispatch_rule, 0u);
+	for (const char* good: {"1920x1080, color space 0", "1920x1080, color space 1", "3200x1800, color space 1"}) {
+		EXPECT_NE(large.second.find(std::string(good) + ": the numbers of a picture are in its commands alone: yes\n"), std::string::npos) << large.second;
+	}
+	for (const char* wrong: {"3840x2160, color space 0", "3840x2160, color space 1"}) {
+		EXPECT_NE(large.second.find(std::string(wrong) + ": the numbers of a picture are in its commands alone: no\n"), std::string::npos) << large.second;
+	}
 
 	// The game has gone, and state.json with it: the copy alone is enough.
 	std::filesystem::remove_all(place.root / "game");
 	std::filesystem::remove(place.root / "qssr" / "state.json");
-	EXPECT_FALSE(store.Load().dispatch_checked);
+	EXPECT_EQ(store.Load().dispatch_rule, 0u);
 	EXPECT_EQ(check(), std::pair(0, expected));
-	EXPECT_TRUE(store.Load().dispatch_checked);
+	EXPECT_EQ(store.Load().dispatch_rule, kDispatchRule);
 
 	std::ofstream(place.root / "qssr" / (build.checksum.substr(0, 12) + ".prx"), std::ios::binary | std::ios::trunc) << "cut";
 	const auto damaged = check();

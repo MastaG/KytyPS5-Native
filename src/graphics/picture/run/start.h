@@ -5,6 +5,8 @@
 #include <filesystem>
 #include <string>
 
+#include "graphics/picture/gpu/call.h"
+
 namespace Loader {
 class SymbolDatabase;
 }
@@ -38,6 +40,7 @@ void GameEnds();
 void EndsWithTheGpuIdle();
 
 // kyty_emulator --qssr-check, without a game running (upscale/qssr/check.h). It writes to stdout; the answer is the program's.
-int CheckQssr(const Loader::SymbolDatabase& functions); // Kyty's (Libs::InitAll)
+// `functions`: Kyty's (Libs::InitAll). `walk`: the translator's look at commands (native_gpu/libraryCall.h).
+int CheckQssr(const Loader::SymbolDatabase& functions, Gpu::CallWalk walk);
 
 } // namespace Picture::Run

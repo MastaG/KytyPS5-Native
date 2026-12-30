@@ -3,6 +3,7 @@
 #pragma once
 #include <cstdint>
 #include <cstdio>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -44,5 +45,15 @@ struct Call {
 	std::vector<uint32_t> instead;    // Refused: these commands in its place (they set no register outside kTouchedSh); may be empty
 	CallAnswer            answer;     // the translator's, on its thread, before the hook's caller asks for anything else
 };
+
+// One write of a call's commands into memory, as the GPU does it when it runs them.
+struct CallWrite {
+	uint64_t    va = 0, bytes = 0;
+	const void* from = nullptr; // what stands there afterwards: these `each` bytes, again and again to the end. Null: nobody can say it beforehand
+	uint64_t    each = 0;
+};
+// The translator's look at the words of a call (native_gpu/libraryCall.h), for who has no translator: its answer, and where they write, in their order. `from` can
+// point into `words`.
+using CallWalk = CallAnswer (*)(std::span<const uint32_t> words, const Call& call, std::vector<CallWrite>* writes);
 
 } // namespace Picture::Gpu

@@ -1,6 +1,7 @@
 #include "graphics/picture/upscale/qssr/commandBuffers.h"
 
 #include <algorithm>
+#include <cstring>
 
 namespace Picture::Upscale::Qssr {
 namespace {
@@ -13,6 +14,7 @@ bool KYTY_SYSV_ABI NoMoreRoom(CommandBuffer* /*buffer*/, uint32_t /*dwords*/, vo
 CommandBuffer EmptyCommandBuffer(uint64_t at, bool* asked) {
 	auto* const from = reinterpret_cast<uint32_t*>(at);
 	auto* const to   = from + kCommandBytes / sizeof(uint32_t);
+	std::memset(from, 0, kCommandBytes);
 	return {.bottom = from, .top = to, .up = from, .down = to, .more_room = &NoMoreRoom, .user = asked, .reserved = 0};
 }
 

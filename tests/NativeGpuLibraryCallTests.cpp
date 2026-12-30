@@ -216,6 +216,27 @@ void TestRefused() {
 	Check(CheckCall(w, *MakeCall(w)).answer.Text() == "refused: it writes outside of its memory (packet 2, kind 0x49, at dword 10)", "how it reads");
 }
 
+// What the commands write, for who has to know what the GPU leaves (WalkCall).
+void TestWrites() {
+	const uint64_t kept = Va(g_context), table = Va(g_library);
+	const auto     copy = [&](uint64_t from) { return Words {Pkt(0x50, 6), (1u << 31u) | (3u << 29u) | (3u << 20u), Lo(from), Hi(from), Lo(kept), Hi(kept), 64}; };
+	Words          fill = Fill(kept, 4096);
+	fill[2]             = 7;
+	const Words w = Cat({Program0(), Dispatch(), Release(Label(), 3), {Pkt(0x49, 7), 0x528u, 0, 0, 0, 0, 0, 0}, Write(kept + 8, {1, 2, 3}), fill, copy(table), copy(kept + 64)});
+	std::vector<Picture::Gpu::CallWrite> writes;
+	const auto                           answer = WalkCall(w, *MakeCall(w), &writes);
+	Check(answer.kind == CallAnswer::Kind::Taken && writes.size() == 5, "five writes, and the end mark without a number is none: " + answer.Text());
+	const auto is = [&](size_t i, uint64_t va, uint64_t bytes, uint64_t each, const Words& from) {
+		const auto& got = writes[i];
+		return got.va == va && got.bytes == bytes && got.each == each && got.from != nullptr && std::memcmp(got.from, from.data(), 4 * from.size()) == 0;
+	};
+	Check(is(0, Label(), 8, 8, {3, 0}), "a label");
+	Check(is(1, kept + 8, 12, 12, {1, 2, 3}), "a write of three words");
+	Check(is(2, kept, 4096, 4, {7}), "a fill: one word again and again");
+	Check(is(3, kept, 64, 64, {0x207, 8}), "a copy of the library's");
+	Check(writes[4].va == kept && writes[4].bytes == 64 && writes[4].from == nullptr, "a copy of its own memory: nobody knows");
+}
+
 // ---- In the title's frame
 
 constexpr uint32_t kRegs[] = {0x204, 0x205, 0x206, 0x207, 0x208, 0x209, 0x20c, 0x20d, 0x212, 0x213, 0x215, 0x228, 0x22a, 0x240, 0x241, 0x242, 0x243, 0x244, 0x245, 0x246, 0x24f};
@@ -570,6 +591,7 @@ int main(int argc, char** argv) {
 	Check(std::system(("KYTY_NATIVE_GPU_WAIT_FUNCTIONS=345 '" + std::string(argv[0]) + "' held-waits").c_str()) == 0, "waits that are held");
 	TestAllowed();
 	TestRefused();
+	TestWrites();
 	for (const Way way: kWays) {
 		for (const bool fast: {false, true}) {
 			for (const bool split: {false, true}) TestPlaces(way, fast, split);

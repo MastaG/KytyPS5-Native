@@ -26,7 +26,7 @@ inline constexpr uint32_t kCommandBytes        = 64u << 10;    // of a buffer
 inline constexpr uint64_t kCommandAlignment    = 256;
 static_assert(kCommandBytes >= kDispatchDwords * sizeof(uint32_t) && kCommandBytes % kCommandAlignment == 0);
 
-// An empty buffer at `at`. It never gets more room; `*asked` becomes true when somebody wanted some.
+// An empty buffer at `at`, all of it zero: labels lie among the commands, and one that still has the value of the picture before would let a wait pass at once. It never gets more room; `*asked` becomes true when somebody wanted some.
 CommandBuffer EmptyCommandBuffer(uint64_t at, bool* asked);
 
 // Which picture has which buffer. RECORD claims them; Release may come from any thread. A buffer is looked for by its picture alone, and there is no lock.

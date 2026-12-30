@@ -89,20 +89,24 @@ public:
 		    .Code({0x31, 0xc0, 0xc3});
 	}
 
-	// Contexts of 1920x1080: a mapping of the size that it is given, with the context kObject behind its beginning, and with `copies` the read-only data in it.
+	// Contexts: a mapping of the size that it is given, with the context kObject behind its beginning, and with `copies` the read-only data in it. The object begins
+	// with that size and the address of the read-only data (FakeObject).
 	static constexpr uint32_t kObject = 0x100000;
 	MadeUp& MakesContexts(bool copies = true, bool gives_back = true) {
 		Export(kCreate)
 		    .Code({0x53, 0x48, 0x83, 0xec, 0x10, 0x48, 0x89, 0xfb})             // push rbx; sub rsp, 16; mov rbx, rdi
 		    .Code({0x48, 0x8b, 0x46, 0x10, 0x48, 0x8b, 0x70, 0x08, 0x4c, 0x8b, 0x00}) // mov rax, [rsi + 0x10]; mov rsi, [rax + 8]; mov r8, [rax]
 		    .Code({0x48, 0xc7, 0x04, 0x24, 0, 0, 0, 0, 0x48, 0x89, 0xe7})       // mov qword [rsp], 0; mov rdi, rsp
+		    .Code({0x48, 0x89, 0x74, 0x24, 0x08})                              // mov [rsp + 8], rsi
 		    .Code({0xba}).Word(0x32).Code({0x31, 0xc9, 0x41, 0xb9}).Word(0x10000).Call(kMap)
-		    .Code({0x85, 0xc0, 0x75, copies ? 30 : 16})                        // test eax, eax; jne the end
-		    .Code({0x48, 0x8b, 0x3c, 0x24, 0x48, 0x8d, 0x87}).Word(kObject).Code({0x48, 0x89, 0x03}); // mov rdi, [rsp]; lea rax, [rdi + kObject]; mov [rbx], rax
+		    .Code({0x85, 0xc0, 0x75, copies ? 49 : 35})                        // test eax, eax; jne the end
+		    .Code({0x48, 0x8b, 0x3c, 0x24, 0x48, 0x8d, 0x87}).Word(kObject).Code({0x48, 0x89, 0x03}) // mov rdi, [rsp]; lea rax, [rdi + kObject]; mov [rbx], rax
+		    .Code({0x48, 0x8b, 0x54, 0x24, 0x08, 0x48, 0x89, 0x10})            // mov rdx, [rsp + 8]; mov [rax], rdx
+		    .Code({0x48, 0x8d, 0x15}).To(kReadOnly).Code({0x48, 0x89, 0x50, 0x08}); // lea rdx, [kReadOnly]; mov [rax + 8], rdx
 		if (copies) Code({0x48, 0x8d, 0x35}).To(kReadOnly).Code({0xb9}).Word(0x1000).Code({0xf3, 0xa4}); // lea rsi, [kReadOnly]; mov ecx, 0x1000; rep movsb
 		Code({0x31, 0xc0, 0x48, 0x83, 0xc4, 0x10, 0x5b, 0xc3});                 // xor eax, eax; the end: add rsp, 16; pop rbx; ret
 		Export(kRelease).Enter();
-		if (gives_back) Code({0x48, 0x81, 0xef}).Word(kObject).Code({0xbe}).Word(1920 * 1080).Call(kUnmap); // sub rdi, kObject; mov esi, the size
+		if (gives_back) Code({0x48, 0x8b, 0x37, 0x48, 0x81, 0xef}).Word(kObject).Call(kUnmap); // mov rsi, [rdi]; sub rdi, kObject
 		return Leave(0).Jumps(kDispatch, kFakeDispatch);
 	}
 
@@ -244,9 +248,11 @@ inline F Own(const char* code) {
 
 // ---- The functions behind the exports ----
 // The dispatch as the real one is to its caller: it refuses numbers that are none, writes its 12,288 words with the picture's numbers in them, and notes the
-// jitter in its object, which lies between the images and other memory that the commands name. `now` is what it does differently.
+// jitter in its object, which lies between the images and other memory that the commands name. The words are commands that the translator takes: the numbers in a
+// NOP, a dispatch, a label in that NOP that is written and waited for, one in the context that the GPU alone writes. `now` is what it does differently.
 struct Fake {
-	enum Way { Right, Refuses, WritesTooFew, WantsRoom, WantsMemory, KeepsNumbers, NamesNotes } now = Right;
+	enum Way { Right, Refuses, WritesTooFew, WantsRoom, WantsMemory, KeepsNumbers, NamesNotes, ResetsLabel, Draws } now = Right;
+	uint64_t only_in = 0; // not 0: with contexts of this many bytes alone
 	int  calls = 0;
 	bool reset = false; // of the last call
 	Libs::LibPsml::Mfsr2::DispatchParameters last {};
@@ -255,8 +261,28 @@ inline Fake& TheFake() {
 	static Fake fake;
 	return fake;
 }
-constexpr uint64_t kFakeContext = 1920 * 1080; // its bytes (MakesContexts)
+constexpr uint64_t kFakeContext = 1920 * 1080; // its bytes at that size (AnswersSize)
 constexpr uint64_t kFakeImages = 0x10000, kFakeNotes = 0x9d00, kFakeBehind = 0x20000; // an image, from the beginning; what it keeps for itself and what is behind that, from the object on
+constexpr uint32_t kFakeMark = 0xc0de0000, kFakeLabel = 10, kFakeHead = 12; // (+ 1: a reset) in the words that say nothing; of the commands, where the label is, and how many the first NOP has
+struct FakeObject {
+	uint64_t bytes, read_only;
+};
+
+// The commands between the first NOP and the last. (Its numbers are 0x100: a small one, as a high half, makes an address of the number before it, a few GiB up, where the context can be.)
+inline uint32_t* FakeCommands(uint32_t* at, uint64_t program, uint64_t label, uint64_t kept) {
+	const auto add     = [&at](uint32_t kind, std::initializer_list<uint32_t> body) {
+		*at++ = 3u << 30u | (static_cast<uint32_t>(body.size()) - 1u) << 16u | kind << 8u;
+		at    = std::copy(body.begin(), body.end(), at);
+	};
+	const auto lo      = [](uint64_t v) { return static_cast<uint32_t>(v); };
+	const auto hi      = [](uint64_t v) { return static_cast<uint32_t>(v >> 32u); };
+	const auto release = [&](uint64_t to) { add(0x49, {0x06200514, 2u << 29u | 1u << 16u, lo(to), hi(to), 0x100, 0, 0}); };
+	add(0x76, {0x207, 0x100, 0x100, 0x100}), add(0x76, {0x20c, lo(program >> 8u), hi(program >> 8u)}), add(0x76, {0x212, 0x100, 0x100});
+	add(0x15, {0x100, 0x100, 0x100, 0x8041});
+	release(label), add(0x93, {0x06000013, lo(label), hi(label), 0x100, 0, ~0u, ~0u, 0x19});
+	release(kept);
+	return at;
+}
 
 inline int KYTY_SYSV_ABI FakeDispatch(void* context, CommandBuffer* into, const Libs::LibPsml::Mfsr2::DispatchParameters* p) {
 	const auto finite = Own<int (KYTY_SYSV_ABI*)(float)>("Q8pvJimUWis"), infinite = Own<int (KYTY_SYSV_ABI*)(float)>("rDMyAf1Jhug");
@@ -264,22 +290,31 @@ inline int KYTY_SYSV_ABI FakeDispatch(void* context, CommandBuffer* into, const 
 	f.calls++;
 	f.reset = p->reset != 0;
 	f.last  = *p;
-	if (f.now == Fake::Refuses) return static_cast<int>(0x8a8a000bu);
+	const auto& object = *static_cast<const FakeObject*>(context);
+	const auto  now    = f.only_in == 0 || f.only_in == object.bytes ? f.now : Fake::Right;
+	if (now == Fake::Refuses) return static_cast<int>(0x8a8a000bu);
 	if (finite(p->jitter[0]) == 0 || finite(p->depth_range[0]) == 0) return static_cast<int>(0x8a8a000du);
 	if (finite(p->depth_range[1]) == 0 && infinite(p->depth_range[1]) == 0) return static_cast<int>(0x8a8a000du);
-	if (f.now == Fake::WantsRoom) return into->more_room(into, 1u << 20u, into->user) ? 0 : static_cast<int>(0x8a8a0008u);
-	if (f.now == Fake::WantsMemory) {
+	if (now == Fake::WantsRoom) return into->more_room(into, 1u << 20u, into->user) ? 0 : static_cast<int>(0x8a8a0008u);
+	if (now == Fake::WantsMemory) {
 		void* at = nullptr;
 		(void)Own<int (KYTY_SYSV_ABI*)(void**, size_t, int, int, int64_t, size_t)>(kMap)(&at, 0x4000, 0, 0, 0, 0);
 	}
-	const uint32_t words = f.now == Fake::WritesTooFew ? kDispatchDwords - 1 : kDispatchDwords;
-	std::fill_n(into->up, words, 0xc0de0000u + p->reset);
+	const uint32_t  words = now == Fake::WritesTooFew ? kDispatchDwords - 1 : kDispatchDwords, mark = kFakeMark + p->reset;
+	uint32_t* const first = into->up;
+	uint8_t* const  kept  = static_cast<uint8_t*>(context) + kFakeBehind; // a label
+	first[0] = 3u << 30u | (kFakeHead - 2u) << 16u | 0x10u << 8u;
+	std::fill(first + 1, first + kFakeLabel, mark); // (the label it leaves as it finds it)
+	uint32_t* const end = FakeCommands(first + kFakeHead, object.read_only, reinterpret_cast<uint64_t>(first + kFakeLabel), reinterpret_cast<uint64_t>(kept));
+	std::fill(end, first + words, mark);
+	*end = 3u << 30u | static_cast<uint32_t>(first + words - end - 2) << 16u | (now == Fake::Draws ? 0x2du : 0x10u) << 8u;
 	auto* const    note  = static_cast<uint8_t*>(context) + kFakeNotes;
 	uint8_t* const image = static_cast<uint8_t*>(context) - MadeUp::kObject + kFakeImages;
-	const uint64_t named[] = {reinterpret_cast<uint64_t>(image) >> 8u, reinterpret_cast<uint64_t>(context) + kFakeBehind, reinterpret_cast<uint64_t>(note)};
-	std::memcpy(into->up + 4, named, f.now == Fake::NamesNotes ? 24 : 16);
-	if (f.now == Fake::KeepsNumbers) std::memcpy(image, &p->jitter, 48); // (where the GPU would read them, and the next picture writes over them)
-	else std::memcpy(into->up + 1, &p->jitter, sizeof(p->jitter));
+	const uint64_t named[] = {reinterpret_cast<uint64_t>(image) >> 8u, reinterpret_cast<uint64_t>(kept), reinterpret_cast<uint64_t>(note)};
+	std::memcpy(first + 4, named, now == Fake::NamesNotes ? 24 : 16);
+	if (now == Fake::ResetsLabel) std::memset(kept, 0, 8);
+	if (now == Fake::KeepsNumbers) std::memcpy(image, &p->jitter, 48); // (where the GPU would read them, and the next picture writes over them)
+	else std::memcpy(first + 2, &p->jitter, sizeof(p->jitter));
 	std::memcpy(note, &p->jitter, sizeof(p->jitter));
 	into->up += words;
 	return 0;

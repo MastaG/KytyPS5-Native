@@ -8,7 +8,7 @@
 //
 // What a picture's commands need is in its buffer: the numbers of the picture lie there and not where the GPU looks in the context, so any number of recorded
 // buffers may wait for the GPU, in the order in which they were recorded. That is the library's doing: `kyty_emulator --qssr-check` looks whether it holds
-// (dispatchLook.h), the store keeps the answer, and there is no start with a copy for which it is not a yes. The history is in the context's images, written by the GPU alone. Hence:
+// (dispatchLook.h), the store keeps the answer, and there is no start with a copy for which it is not a yes by the rule of today. The history is in the context's images, written by the GPU alone. Hence:
 //   - a buffer that the GPU has not run may be called again as it is (Record with the same frame);
 //   - after a picture that never ran, or that was refused, the next one begins a new history.
 //

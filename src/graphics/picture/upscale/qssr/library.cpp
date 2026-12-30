@@ -499,7 +499,7 @@ Loaded Store::Load() const {
 			const Json  state = ReadState(folder);
 			const Json* entry = EntryOf(state, build.checksum);
 			const Json* passed = entry != nullptr ? JGet(entry, "dispatch_checked") : nullptr;
-			out.dispatch_checked = passed != nullptr && passed->is_boolean() && passed->get<bool>();
+			out.dispatch_rule = passed != nullptr && passed->is_number_unsigned() ? passed->get<uint32_t>() : 0; // (a yes from before the rule had a number is `true`)
 			return out;
 		}
 		out.state = Is::Unusable;
@@ -522,7 +522,7 @@ std::string Store::KeepContextSizes(const std::string& checksum, const ContextSi
 	Json        with  = entry != nullptr ? *entry : Json {{"checksum", build->checksum}, {"build", build->build_text}};
 	Json        list  = Json::array();
 	for (const auto& s: asked.sizes) list.push_back({{"width", s.output.w}, {"height", s.output.h}, {"bytes", s.bytes}});
-	with["dispatch_checked"] = asked.dispatch_checked;
+	with["dispatch_checked"] = asked.dispatch_rule;
 	with["context"] = {{"color_space", asked.color_space}, {"profile", asked.profile}, {"kyty", asked.kyty}, {"sizes", std::move(list)}};
 	PutEntry(&state, checksum, std::move(with), folder.Copies());
 	return WriteState(folder, &state);

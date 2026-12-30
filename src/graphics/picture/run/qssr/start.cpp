@@ -53,7 +53,7 @@ Upscale::InFrame* MakeQssr(std::string title) {
 	                      std::move(title));
 }
 // It is asked for in so many words, so KYTY_QSSR does not matter; the store's own switch does.
-int CheckQssr(const Loader::SymbolDatabase& functions) {
+int CheckQssr(const Loader::SymbolDatabase& functions, Gpu::CallWalk walk) {
 	const auto qssr = Control::QssrOfThisProcess();
 	if (!qssr.store) {
 		std::puts("skipped: the store is off (KYTY_QSSR_STORE=0)");
@@ -64,7 +64,7 @@ int CheckQssr(const Loader::SymbolDatabase& functions) {
 		std::printf("failed: %s\n", known.error.c_str());
 		return 1;
 	}
-	return Qssr::Check(Qssr::Store(qssr.folder, std::move(known.builds)), functions, KYTY_GIT_HASH, stdout);
+	return Qssr::Check(Qssr::Store(qssr.folder, std::move(known.builds)), functions, walk, KYTY_GIT_HASH, stdout);
 }
 
 } // namespace Picture::Run

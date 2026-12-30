@@ -57,7 +57,7 @@ const char* Name(Taken::Step step) {
 	return "failed";
 }
 
-int Check(const Store& store, const Loader::SymbolDatabase& functions, const char* kyty, std::FILE* out) {
+int Check(const Store& store, const Loader::SymbolDatabase& functions, Gpu::CallWalk walk, const char* kyty, std::FILE* out) {
 	const Loaded copy = store.Load();
 	if (copy.state == Loaded::State::NoCopy) {
 		std::fprintf(out, "skipped: no copy\n");
@@ -76,13 +76,14 @@ int Check(const Store& store, const Loader::SymbolDatabase& functions, const cha
 
 	ContextSizes answers {kColorSpace, kProfile, kyty, {}};
 	const bool   asked = AskSizes(*loaded.module, out, &answers.sizes), looked = SayWeights(*loaded.module, out);
-	answers.dispatch_checked = LookAtDispatch(*loaded.module, out);
+	const bool as_it_should = LookAtDispatch(*loaded.module, kOutputs, walk, out);
+	answers.dispatch_rule   = as_it_should ? kDispatchRule : 0;
 	loaded.module.reset();
 	std::fprintf(out, "end: done\n");
 	// (a no is kept too: an earlier yes would let it run)
 	if (const std::string error = store.KeepContextSizes(build.checksum, answers); !error.empty()) return Failed(out, "answers in state.json", error);
 	std::fprintf(out, "answers in state.json: kept\n");
-	return asked && looked && answers.dispatch_checked ? 0 : 1;
+	return asked && looked && as_it_should ? 0 : 1;
 }
 
 } // namespace Picture::Upscale::Qssr

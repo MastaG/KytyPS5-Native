@@ -21,6 +21,8 @@
 
 namespace Picture::Upscale::Qssr {
 
+inline constexpr uint32_t kColorSpaces = 2; // that a context can have: 0 and 1
+
 struct ContextNeed { // one block of memory for a context
 	uint64_t    bytes = 0, alignment = 0;
 	std::string error; // not empty: there are no numbers

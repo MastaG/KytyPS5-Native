@@ -30,7 +30,6 @@ constexpr const char* kDispatch    = "PZazHznDmRk";
 
 constexpr uint64_t kStackNeeded  = 256u << 10; // (the size query takes about 44 KiB)
 constexpr uint64_t kMostContext  = 1ull << 30; // an answer above it is none: the memory that contexts come from ends there
-constexpr uint32_t kColorSpaces  = 2;
 
 // The settings under which the title's code runs, for as long as this lives.
 class GuestNumbers {
