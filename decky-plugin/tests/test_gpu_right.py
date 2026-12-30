@@ -1,5 +1,5 @@
 """kyty-gpu-right: its installer (tools/bc250-gpu-right/kyty-gpu-right.sh) with made-up root tools, which keep owner, mode and capability in a folder, and the plugin,
-which runs it at its start. Nothing of this machine's is changed.
+which runs it when the player asks for it (KYTY_PRESENT_QUEUE_HIGH). Nothing of this machine's is changed.
 
     python3 -m unittest discover -s decky-plugin/tests"""
 import os
@@ -76,8 +76,26 @@ class Installer(unittest.TestCase):
         with open(os.path.join(self.d, "state", "withheld"), "w"):
             pass
         code, said = self.run_it("install", "1000")
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 3)
         self.assertIn("normal GPU priority", said)
+        before = os.stat(self.there).st_ino
+        self.assertEqual(self.run_it("install", "1000"), (3, said))  # (said each time, not only when it was put there)
+        self.assertEqual(self.run_it("check", "1000"), (3, said))
+        self.assertEqual(os.stat(self.there).st_ino, before)
+        os.remove(os.path.join(self.d, "state", "withheld"))
+        self.assertEqual(self.run_it("install", "1000"), (0, ""))
+        self.assertEqual(self.run_it("check", "1000"), (0, ""))
+
+    def test_check_changes_nothing(self):
+        self.assertEqual(self.run_it("check", "1000"), (3, "kyty-gpu-right: not installed\n"))
+        self.assertFalse(os.path.exists(self.there))
+        self.run_it("install", "1000")
+        with open(self.there, "a") as f:
+            f.write("!")
+        self.assertEqual(self.run_it("check", "1000")[0], 0)  # (an older one works, too)
+        self.assertFalse(self.right())
+        os.remove(os.path.join(self.d, "tools", "setpriv"))
+        self.assertEqual(self.run_it("check", "1000"), (0, ""))
 
     def test_not_checked(self):
         os.remove(os.path.join(self.d, "tools", "setpriv"))
@@ -94,7 +112,7 @@ class Installer(unittest.TestCase):
                     f.write(text + "\n")
                 code, said = self.run_it("install", "1000")
                 os.remove(path)
-                self.assertEqual((code, os.path.exists(self.there)), (0, not others))
+                self.assertEqual((code, os.path.exists(self.there)), (3 if others else 0, not others))
                 self.assertEqual("others are in the group" in said, others)
 
     def test_put_right(self):
@@ -124,18 +142,18 @@ class Installer(unittest.TestCase):
         os.chmod(self.there, 0o755)  # (so that it is looked at again)
         with open(os.path.join(self.d, "state", "nocaps"), "w"):
             pass
-        self.assertEqual(self.run_it("install", "1000")[0], 0)
+        self.assertEqual(self.run_it("install", "1000")[0], 3)
         self.assertEqual(os.listdir(os.path.join(self.d, "bin")), [])
 
     def test_without_setcap(self):
         os.remove(os.path.join(self.d, "tools", "setcap"))
-        self.assertEqual(self.run_it("install", "1000")[0], 0)
+        self.assertEqual(self.run_it("install", "1000")[0], 3)
         self.assertEqual(os.listdir(os.path.join(self.d, "bin")), [])
 
     def test_nothing_beside_it(self):
         os.remove(self.brought)
         code, said = self.run_it("install", "1000")
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 3)
         self.assertIn("nothing installed", said)
         self.assertEqual(os.listdir(os.path.join(self.d, "bin")), [])
 
@@ -152,7 +170,7 @@ class Installer(unittest.TestCase):
         self.assertEqual(os.listdir(self.there), [])
 
     def test_not_for_root(self):
-        self.assertEqual(self.run_it("install", "0")[0], 0)
+        self.assertEqual(self.run_it("install", "0")[0], 3)
         self.assertEqual(os.listdir(os.path.join(self.d, "bin")), [])
 
     def test_removed(self):
@@ -173,13 +191,49 @@ class Sources(unittest.TestCase):
             main = f.read()
         self.assertRegex(main, r'GPU_RIGHT = os\.path\.join\(decky\.DECKY_PLUGIN_DIR, "kyty-gpu-right\.sh"\)')
         self.assertEqual(len(re.findall(r"kyty-gpu-right\.sh", main)), 1)
-        self.assertIn("await asyncio.to_thread(_gpu_right)", main)
         places = re.search(r"GPU_RIGHT_AT = \(([^)]*)\)", main).group(1).replace('"', "").replace(",", "")
         with open(os.path.join(REPO, "tools", "kytyps5-native", "kytyps5-run.sh"), encoding="utf-8") as f:
             self.assertIn(f"for a in {places}; do", f.read())
         for script in ("tools/bc250-lodhw/install-helper.sh", "packaging/appimage/install-helper.sh"):
             with open(os.path.join(REPO, script), encoding="utf-8") as f:
-                self.assertNotIn("KYTY_HELPER_FILES/kyty-gpu-right", f.read())
+                text = f.read()
+                self.assertNotIn("KYTY_HELPER_FILES/kyty-gpu-right", text)
+                self.assertEqual(len(re.findall(r"--gpu-priority\b(?=\)| \])", text)), 1)  # (what that does: tools/bc250-gpu-right/test/run.sh)
+
+
+class RunScript(unittest.TestCase):
+    """The part of kytyps5-run.sh that chooses the starter, with folders of this test's."""
+
+    def start(self, starter, **env):
+        with open(os.path.join(REPO, "tools", "kytyps5-native", "kytyps5-run.sh"), encoding="utf-8") as f:
+            text = f.read()
+        begin = text.index("\tRIGHT=()\n")
+        text = text[begin:text.index("\n", text.index("export KYTY_GPU_RIGHT=", begin))]
+        places = re.search(r"for a in ([^;]*); do", text).group(1)
+        with tempfile.TemporaryDirectory() as d:
+            emu, there, asked = (os.path.join(d, n) for n in ("emu", "kyty-gpu-right", "asked"))
+            with open(emu, "w") as f:
+                f.write("KYTY_GPU_RIGHT")
+            if starter is not None:
+                with open(there, "w") as f:
+                    f.write("#!/bin/sh\necho >> '%s'\n%s\n" % (asked, starter))
+                os.chmod(there, 0o755)
+            r = subprocess.run(["bash", "-uc", text.replace(places, "/nowhere '%s'" % d) + '\necho "${#RIGHT[@]} ${KYTY_GPU_RIGHT:-none}"'],
+                               env=dict({"PATH": os.environ["PATH"], "EMU": emu, "KYTY_GPU_RIGHT": "/left/over"}, **env), capture_output=True, text=True)
+            self.assertEqual((r.returncode, r.stderr), (0, ""))
+            return r.stdout.strip().replace(d, "D"), os.path.exists(asked)
+
+    def test_off(self):
+        for env in ({}, {"KYTY_PRESENT_QUEUE_HIGH": ""}, {"KYTY_PRESENT_QUEUE_HIGH": "0"}, {"KYTY_PRESENT_QUEUE_HIGH": "1", "KYTY_PRESENT_QUEUE": "0"}):
+            with self.subTest(env=env):
+                self.assertEqual(self.start("exit 0", **env), ("0 none", False))  # (the starter is not even tried)
+
+    def test_on(self):
+        self.assertEqual(self.start("exit 0", KYTY_PRESENT_QUEUE_HIGH="1"), ("1 D/kyty-gpu-right", True))
+
+    def test_on_without_a_starter_that_works(self):
+        self.assertEqual(self.start(None, KYTY_PRESENT_QUEUE_HIGH="1"), ("0 none", False))
+        self.assertEqual(self.start("exit 126", KYTY_PRESENT_QUEUE_HIGH="1"), ("0 none", True))
 
 
 if __name__ == "__main__":

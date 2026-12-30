@@ -354,6 +354,7 @@ LINK_ANSWER = re.compile(r"(-|[0-9a-f]{64}) ([01]) (-?\d{1,9}) (.*)")  # a devic
 LINK_CODE = re.compile(r"\d{6}")
 LINK_SCRIPT = "kytyps5-link.py"
 GPU_RIGHT = os.path.join(decky.DECKY_PLUGIN_DIR, "kyty-gpu-right.sh")  # the starter with the right to a GPU queue of high priority. As root: the plugin's own copy, not a Kyty's
+GPU_PRIORITY = "KYTY_PRESENT_QUEUE_HIGH"  # the switch the starter is for
 GPU_RIGHT_AT = ("/usr/local/bin", "/var/usrlocal/bin", "/var/lib/kyty-lodhw")  # where it is installed: kytyps5-run.sh looks there
 LINK_FIREWALL = os.path.join(decky.DECKY_PLUGIN_DIR, "kytylink-firewall.sh")  # its port in the firewall. Runs as root: the plugin's own copy, not a Kyty's
 LINK_UNIT = os.path.join(HOME, ".config/systemd/user/kytylink.service")
@@ -1461,8 +1462,9 @@ def _pc_checks():
     helper = os.path.exists(HELPER_SOCKET)
     files = _helper_files()
     add("helper", "GPU helper (kyty-lodhw)", "ok" if helper else "warn",
-        "Running" + (". Your programs may ask for a GPU queue of high priority (kyty-gpu-right); Kyty does when it starts"
-                     if any(os.path.isfile(os.path.join(d, "kyty-gpu-right")) for d in GPU_RIGHT_AT) else "") if helper else
+        "Running" + (". Your programs may ask for a GPU queue of high priority (kyty-gpu-right). Kyty does with KYTY_PRESENT_QUEUE_HIGH=1 only: "
+                     "it helps beside work that fills the whole GPU and can cost pictures otherwise"
+                     if _gpu_right_there() else "") if helper else
         "Not running: LOD statistics, KFD TLB flushes, GFXOFF off while a game runs" +
         ("" if files else ". This Kyty has no copy: the AppImage's --install-helper installs it"),
         "auto" if files else "hand")
@@ -1500,12 +1502,102 @@ def _pc_helper(remove=False):
     return p.returncode, (p.stdout + p.stderr).strip()[-300:]
 
 
+_gpu_right_why = ""  # why the starter could not be set up, as said at the last try
+
+
+def _on(value):
+    """Whether a switch that is off by default is on, as Kyty and kytyps5-run.sh read it."""
+    return value not in (None, "", "0")
+
+
+def _gpu_right_wanted():
+    """The player has GPU_PRIORITY on, for every game or for one."""
+    games = [p for p in glob.glob(os.path.join(ENV_DIR, "*")) if re.fullmatch(r"[A-Za-z0-9_-]+", os.path.basename(p))]  # (not a copy put aside)
+    return any(_on(_keys_read(path).get(GPU_PRIORITY)) for path in [ENV_DEFAULT] + games)
+
+
+def _gpu_right_shipped():
+    """A title's defaults have it on: not a reason to install it unasked, but one to keep the one that is there."""
+    tids = {os.path.basename(p)[:-5] for d in _wrapper_dirs("title-defaults") for p in glob.glob(os.path.join(d, "*.json"))}
+    envs = [_title_defaults(tid).get("env") for tid in tids]
+    return any(_on(env.get(GPU_PRIORITY)) for env in envs if isinstance(env, dict))
+
+
+def _gpu_right_mark():
+    """Which file the starter is: another one put in its place by somebody else has another mark. None: there is none."""
+    for d in GPU_RIGHT_AT:
+        try:
+            s = os.stat(os.path.join(d, "kyty-gpu-right"))
+            return [s.st_ino, s.st_mtime_ns]
+        except OSError:
+            pass
+    return None
+
+
+def _gpu_right_ours():
+    mark = _gpu_right_mark()
+    return mark is not None and _load().get("gpu_right") == mark
+
+
+def _gpu_right_there():
+    return any(os.path.isfile(os.path.join(d, "kyty-gpu-right")) for d in GPU_RIGHT_AT)
+
+
+def _gpu_right_said(code, out, otherwise):
+    """The script's answer as text for the row; "": all is well."""
+    if code == 0:
+        return ""
+    return (out.splitlines() or [otherwise])[-1].removeprefix("kyty-gpu-right: ").removesuffix(": Kyty runs at normal GPU priority")
+
+
 def _gpu_right():
-    """The starter as it should be, for the player's group: the script leaves it alone when it is, and puts it right after an update of
-    the system or of this plugin."""
-    if not _ps5_apu() or not os.path.exists(GPU_RIGHT) or not os.path.exists(HELPER_UNIT):  # (it comes and goes with the root helper)
-        return 0, ""
-    return _run("sh", GPU_RIGHT, "install", str(_ids()[1]))
+    """Sets the starter up for the player's group, on request alone (GPU_PRIORITY): the script leaves it alone when it is as it should be, and puts it right after an
+    update of the system or of this plugin. Why it could not, or "". Settings "gpu_right": _gpu_right_mark() of the one this plugin brought, "removed" when the player had it taken
+    away with the helper (pc_undo); a starter that somebody else set up (install-helper.sh --gpu-priority) is none of these and is not taken away."""
+    global _gpu_right_why
+    if not _ps5_apu():
+        why = "this GPU is not the PS5's"
+    elif not os.path.exists(GPU_RIGHT):
+        why = "this plugin came without the starter for it"
+    else:
+        ours = _gpu_right_ours() or not _gpu_right_there()
+        why = _gpu_right_said(*_run("sh", GPU_RIGHT, "install", str(_ids()[1])), "the starter for it could not be installed")
+        with _settings() as s:
+            s.pop("gpu_right", None)
+            if ours and _gpu_right_there():
+                s["gpu_right"] = _gpu_right_mark()
+    _gpu_right_why = why
+    return why
+
+
+def _gpu_right_keep():
+    """The starter follows its switch: set up or put right while that is on, and one that this plugin brought taken away when it is not."""
+    if _gpu_right_wanted():
+        if _load().get("gpu_right") != "removed":
+            _gpu_right()
+    elif _gpu_right_ours() and not _gpu_right_shipped():
+        _gpu_right_remove()
+
+
+def _gpu_right_remove():
+    if os.path.exists(GPU_RIGHT):
+        _run("sh", GPU_RIGHT, "remove")
+    with _settings() as s:
+        s.pop("gpu_right", None)
+
+
+def _gpu_right_note(env):
+    """What the row of GPU_PRIORITY says for a game that starts with the switches `env`: "", or why it runs at normal priority all the same. Looked at each time:
+    another than this plugin may have put it right, or taken it away."""
+    if not _on(env.get(GPU_PRIORITY)):
+        return ""
+    if env.get("KYTY_PRESENT_QUEUE") == "0":
+        return "KYTY_PRESENT_QUEUE=0 leaves the pictures on the game's own queue"
+    if not _gpu_right_there():
+        return _gpu_right_why or "the starter for it is not installed. Set this to Off and to On again"
+    if not os.path.exists(GPU_RIGHT):
+        return ""  # (nothing to look with: Kyty itself says it when it has no right)
+    return _gpu_right_said(*_run("sh", GPU_RIGHT, "check", str(_ids()[1])), "the starter for it does not work")
 
 
 def _helper_missing():
@@ -3220,7 +3312,8 @@ def _flags(tid):
                      "trinity": _wrapper_has(TRINITY_WRAPPER_MARK),
                      "mako_fg": _binary_has(_emulator(), MAKO_FG_MARK), "fg_pace": _binary_has(_emulator(), FG_PACE_MARK),
                      "fg_hold": _binary_has(_emulator(), FG_HOLD_MARK),
-                     "fg_dynamic_real": _binary_has(_emulator(), FG_DYNAMIC_REAL_MARK)},
+                     "fg_dynamic_real": _binary_has(_emulator(), FG_DYNAMIC_REAL_MARK),
+                     "present_queue_high": _binary_has(_emulator(), GPU_PRIORITY.encode())},
         # HLX FSR 4's skip list (the Upscaler tab's row while there is one).
         "hlx_skip": _hlx_skip(),
         # What a row needs of the screen (flagcatalog.ts "screen"): false greys it out; None (not known) does not.
@@ -3237,6 +3330,8 @@ def _flags(tid):
         out["game"] = _flag_values(_keys_read(os.path.join(ENV_DIR, tid)))
         env = _title_defaults(tid).get("env")
         out["title_defaults"] = _flag_values(env if isinstance(env, dict) else {})
+    # Why a switch that is on does nothing; "": it is off, or it works.
+    out["not_working"] = {GPU_PRIORITY: _gpu_right_note({**out["global"], **out.get("title_defaults", {}), **out.get("game", {})})}
     return out
 
 
@@ -4078,9 +4173,7 @@ class Plugin:
         if await asyncio.to_thread(_helper_missing):
             code, out = await asyncio.to_thread(_install_helper)
             decky.logger.info("root helper reinstalled (%d): %s", code, out)
-        code, out = await asyncio.to_thread(_gpu_right)
-        if code != 0 or out:
-            decky.logger.info("kyty-gpu-right (%d): %s", code, out)
+        await asyncio.to_thread(_gpu_right_keep)
 
     async def _unload(self):
         # KytyLink's service stays: Decky is stopped for a game, too.
@@ -4091,8 +4184,9 @@ class Plugin:
     async def _uninstall(self):
         # Nobody would keep it up to date.
         await asyncio.to_thread(_frame_limit_write, None)
-        if os.path.exists(GPU_RIGHT):
-            await asyncio.to_thread(_run, "sh", GPU_RIGHT, "remove")
+        # (Decky does this when it updates the plugin, too: the next start brings the starter back while its switch is on.)
+        if _gpu_right_ours():
+            await asyncio.to_thread(_gpu_right_remove)
 
     # --- state ------------------------------------------------------------------------------------
 
@@ -4534,6 +4628,7 @@ class Plugin:
                         raise OSError(out)
                     with _settings() as s:
                         s["helper_removed"] = True
+                        s["gpu_right"] = "removed"  # (the script took it away as well)
                     log.append("GPU helper removed")
             except OSError as e:
                 left.append(key)
@@ -5076,6 +5171,10 @@ class Plugin:
         except OSError as e:
             decky.logger.exception("env file")
             return {"ok": False, "log": str(e)}
+        if name == GPU_PRIORITY:
+            why = await asyncio.to_thread(_gpu_right if _on(value) else _gpu_right_keep)
+            if why:
+                return {"ok": True, "log": "Games run at normal GPU priority: " + why}
         return {"ok": True}
 
     async def set_audio_default(self, mode):

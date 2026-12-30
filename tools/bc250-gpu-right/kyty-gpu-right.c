@@ -7,6 +7,10 @@
 // The capability allows more than the queue: real-time scheduling, and to change priority, processors and I/O class of any process, root's too. Whoever may run this file
 // can have that for any program of theirs, enough to bring the machine to a stand. So it is for the group of the player alone (mode 0750).
 //
+// Kyty is started by it with KYTY_PRESENT_QUEUE_HIGH=1 only (kytyps5-run.sh). High priority helps beside work that fills all compute units (a made-up load: a picture done
+// after 1 ms in place of 177) and can cost pictures otherwise (PPSA21564 with frame generation, two pairs of runs, high against normal: generated picture ready after 7.7 and
+// 7.3 ms against 4.5 and 4.5, real ones too early 25 and 24 % against 4 and 4 %, shown 118.8 and 118.0 a second against 119.5 and 119.8).
+//
 // No C library: the start-up code of one takes LD_LIBRARY_PATH and others out of the environment of a program with a file capability, and Kyty would start without them.
 //   cc -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-pie -no-pie -o kyty-gpu-right kyty-gpu-right.c
 #include <linux/capability.h>
