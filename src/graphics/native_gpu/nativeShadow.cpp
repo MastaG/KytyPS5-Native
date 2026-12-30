@@ -16161,6 +16161,39 @@ void ShadowOnFlip(uint64_t address, uint64_t size, uint32_t width, uint32_t heig
 							}
 						}
 					}
+					// KYTY_NATIVE_GPU_DUMP_UD_BUFFERS=ADDR[,ADDR...]: for draws with these pixel shaders, the first 256 bytes of
+					// the constant buffer whose descriptor each user-data pointer leads to (untyped, at most 4 KiB).
+					static const std::set<uint64_t> buffers_ps = [] {
+						std::set<uint64_t> r;
+						const char*        v = std::getenv("KYTY_NATIVE_GPU_DUMP_UD_BUFFERS");
+						for (const char* p = v != nullptr ? v : ""; *p != '\0';) {
+							char* end = nullptr;
+							r.insert(std::strtoull(p, &end, 0));
+							if (end == p) {
+								break;
+							}
+							p = (*end == ',') ? end + 1 : end;
+						}
+						return r;
+					}();
+					if (buffers_ps.contains(d.ps)) {
+						for (uint32_t i = 0; i + 1 < 16; i += 2) {
+							const uint64_t a    = (static_cast<uint64_t>(d.ud[i + 1]) << 32u) | d.ud[i];
+							uint32_t       v[4] = {};
+							if (a < 0x1000000000ull || a >= 0x11000000000ull || (a & 3u) != 0 ||
+							    Shadow::Instance().ReadGuest(a, v, sizeof(v)) != sizeof(v)) {
+								continue;
+							}
+							const uint64_t base   = v[0] | (static_cast<uint64_t>(v[1] & 0xffffu) << 32u);
+							const uint64_t stride = (v[1] >> 16u) & 0x3fffu;
+							const uint64_t bytes  = static_cast<uint64_t>(v[2]) * std::max<uint64_t>(stride, 1);
+							if (base < 0x1000000000ull || (base & 3u) != 0 || bytes == 0 || bytes > 4096 || (v[3] >> 30u) != 0) {
+								continue;
+							}
+							std::fprintf(f, "  buffer of pair %u, %llu bytes\n", i, static_cast<unsigned long long>(bytes));
+							hex(base, std::min<uint64_t>(bytes, 256) & ~3ull);
+						}
+					}
 					const std::pair<uint64_t, uint32_t> key {d.ps, d.ud_hash};
 					if (std::find(seen.begin(), seen.end(), key) != seen.end()) {
 						continue;
