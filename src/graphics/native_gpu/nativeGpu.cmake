@@ -111,6 +111,7 @@ endif()
 # sk-native-poc: the scan runs beside the translator only (KYTY_NATIVE_GPU_SCAN_SHADOW).
 add_executable(native_gpu_safe_forms_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/NativeGpuSafeFormsTests.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePassthrough.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativeSafeForms.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/native_gpu/nativePm4.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/picture/control/ledgerSwitch.cpp"
