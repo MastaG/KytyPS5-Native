@@ -30,11 +30,19 @@ struct Object {
 	VkFormat          format = VK_FORMAT_UNDEFINED; // (undefined: any view is right)
 	VkImageUsageFlags usage  = ~0u;
 	VkImage           seen   = VK_NULL_HANDLE; // a view's image
+	bool              linear = false;          // a sampler's filter
 
 	std::unique_ptr<std::vector<char>> mapped;
 };
+struct BoundImage {
+	VkDescriptorType      type;
+	VkDescriptorImageInfo info;
+};
+using BoundImages = std::map<std::pair<uint32_t, uint32_t>, BoundImage>; // by binding and element
 struct Device {
 	std::map<uint64_t, Object> objects;
+	std::map<uint64_t, BoundImages> sets;
+	std::vector<uint64_t>      bound; // the sets the next dispatch uses
 	uint64_t                   next  = 0x1000;
 	long                       calls = 0, fail_at = 0, last_image = 0;
 	long                       then_at = 0;
@@ -162,7 +170,14 @@ VkResult CreateImageView(VkDevice, const VkImageViewCreateInfo* info, const VkAl
 void DestroyImageView(VkDevice, VkImageView handle, const VkAllocationCallbacks*) {
 	Destroy("ImageView", handle);
 }
-MAKER(Sampler, VkSamplerCreateInfo, VkSampler)
+VkResult CreateSampler(VkDevice, const VkSamplerCreateInfo* info, const VkAllocationCallbacks*, VkSampler* out) {
+	Object o;
+	o.linear = info->magFilter == VK_FILTER_LINEAR && info->minFilter == VK_FILTER_LINEAR;
+	return Make("Sampler", out, std::move(o));
+}
+void DestroySampler(VkDevice, VkSampler handle, const VkAllocationCallbacks*) {
+	Destroy("Sampler", handle);
+}
 VkResult CreateShaderModule(VkDevice, const VkShaderModuleCreateInfo* info, const VkAllocationCallbacks*, VkShaderModule* out) {
 	const auto word = [&](size_t i) { return info->pCode[i]; };
 	for (size_t i = 5, n = info->codeSize / 4; i < n && (word(i) & 0xffffu) == 17; i += word(i) >> 16u) { // OpCapability, all at its start
@@ -266,7 +281,15 @@ VkResult AllocateDescriptorSets(VkDevice, const VkDescriptorSetAllocateInfo* inf
 VkResult FreeDescriptorSets(VkDevice, VkDescriptorPool, uint32_t, const VkDescriptorSet*) {
 	return VK_SUCCESS;
 }
-void     UpdateDescriptorSets(VkDevice, uint32_t, const VkWriteDescriptorSet*, uint32_t, const VkCopyDescriptorSet*) {}
+void UpdateDescriptorSets(VkDevice, uint32_t n, const VkWriteDescriptorSet* writes, uint32_t, const VkCopyDescriptorSet*) {
+	for (uint32_t i = 0; i < n; i++) {
+		const auto& w     = writes[i];
+		const bool  image = w.descriptorType == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE || w.descriptorType == VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE ||
+		                   w.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+		if (!image || w.pImageInfo == nullptr) continue;
+		for (uint32_t k = 0; k < w.descriptorCount; k++) g.sets[Id(w.dstSet)][{w.dstBinding, w.dstArrayElement + k}] = {w.descriptorType, w.pImageInfo[k]};
+	}
+}
 VkResult QueueWaitIdle(VkQueue queue) {
 	g.own_queue_waits += queue == kOwnQueue ? 1 : 0;
 	return VK_SUCCESS;
@@ -357,8 +380,12 @@ void CmdFillBuffer(VkCommandBuffer, VkBuffer, VkDeviceSize, VkDeviceSize, uint32
 void CmdBindPipeline(VkCommandBuffer, VkPipelineBindPoint, VkPipeline pipeline) {
 	(void)Find("Pipeline", pipeline);
 }
-void CmdBindDescriptorSets(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t, const VkDescriptorSet*, uint32_t, const uint32_t*) {}
+void CmdBindDescriptorSets(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t n, const VkDescriptorSet* sets, uint32_t, const uint32_t*) {
+	g.bound.clear();
+	for (uint32_t i = 0; i < n; i++) g.bound.push_back(Id(sets[i]));
+}
 void CmdPushDescriptorSetKHR(VkCommandBuffer, VkPipelineBindPoint, VkPipelineLayout, uint32_t, uint32_t n, const VkWriteDescriptorSet* writes) {
+	g.bound.clear();
 	for (uint32_t i = 0; i < n; i++) {
 		if (writes[i].pImageInfo == nullptr) continue;
 		const Object* view = Find("ImageView", writes[i].pImageInfo->imageView);
@@ -370,7 +397,26 @@ void CmdPushConstants(VkCommandBuffer, VkPipelineLayout, VkShaderStageFlags, uin
 	g.constants.assign(p, p + bytes);
 }
 void CmdDispatch(VkCommandBuffer, uint32_t x, uint32_t y, uint32_t) {
-	g.pushes.push_back({std::exchange(g.constants, {}), x, y});
+	Push push {std::exchange(g.constants, {}), x, y};
+	for (const uint64_t set: g.bound) { // what the dispatch reads and writes, as it is now
+		for (const auto& [at, b]: g.sets[set]) {
+			if (b.info.imageView == VK_NULL_HANDLE) { // (FidelityFX fills what a shader leaves unused with nothing, in no layout)
+				if (b.info.imageLayout != VK_IMAGE_LAYOUT_UNDEFINED) Break("a binding without its view");
+				continue;
+			}
+			const Object* view  = Find("ImageView", b.info.imageView);
+			const Object* image = view != nullptr ? Find("Image", view->seen) : nullptr;
+			if (image == nullptr) continue;
+			const bool written = b.type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
+			// (One to read that nothing was ever written to can be bound: FSR 3's check of the motion has the frame before the first one there, and tells its shader.)
+			if (written || image->layout != VK_IMAGE_LAYOUT_UNDEFINED) Use("a bound image", view->seen, b.info.imageLayout, 1, 1);
+			const auto needed = written ? VK_IMAGE_USAGE_STORAGE_BIT : VK_IMAGE_USAGE_SAMPLED_BIT;
+			if ((image->usage & needed) == 0) Break("an image made for 0x%x is bound for 0x%x", image->usage, needed);
+			const Object* sampler = b.type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER ? Find("Sampler", b.info.sampler) : nullptr;
+			push.images.push_back({image->extent.width, image->extent.height, sampler != nullptr && sampler->linear});
+		}
+	}
+	g.pushes.push_back(std::move(push));
 }
 void CmdDispatchIndirect(VkCommandBuffer, VkBuffer, VkDeviceSize) {}
 

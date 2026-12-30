@@ -123,7 +123,10 @@ PICTURE_TEST(MakoOnAComputeQueue) {
 			std::array<int32_t, 2> size {};
 			if (push.constants.size() != sizeof(size)) continue;
 			std::memcpy(size.data(), push.constants.data(), sizeof(size));
-			CHECK(push.x == static_cast<uint32_t>(size[0] + 7) / 8 && push.y == static_cast<uint32_t>(size[1] + 7) / 8);
+			const auto w = static_cast<uint32_t>(size[0]), h = static_cast<uint32_t>(size[1]);
+			CHECK(push.x == (w + 7) / 8 && push.y == (h + 7) / 8);
+			const std::vector<FakeVulkan::Push::Image> halved {{w * 2, h * 2, true}, {w, h, false}};
+			CHECK(push.images == halved); // (the frame, filtered, into its half)
 			sizes.push_back(size);
 		}
 		return sizes;

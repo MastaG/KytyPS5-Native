@@ -91,6 +91,7 @@ struct OpticalFlow::Context {
 	Context& operator=(const Context&) = delete;
 
 	[[nodiscard]] const char* Make(const Wanted& wanted); // null: made; else what could not be
+	[[nodiscard]] bool        MakeColorView();
 	[[nodiscard]] bool        Serves(const Wanted& w) const { return w.measured == measured && w.format == format; }
 
 	Libs::Graphics::GraphicContext&                graphics;
@@ -113,6 +114,17 @@ OpticalFlow::Context::~Context() {
 	for (auto* i: {&color, &vectors, &scene_change}) {
 		if (i->image.image) graphics.DeleteImage(i->image);
 	}
+}
+
+bool OpticalFlow::Context::MakeColorView() {
+	vk::ImageViewCreateInfo view {};
+	view.image            = color.image.image;
+	view.viewType         = vk::ImageViewType::e2D;
+	view.format           = format;
+	view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
+	const auto made       = graphics.device.createImageView(view);
+	if (made.result == vk::Result::eSuccess) color_view = made.value;
+	return made.result == vk::Result::eSuccess;
 }
 
 const char* OpticalFlow::Context::Make(const Wanted& wanted) {
@@ -140,19 +152,9 @@ const char* OpticalFlow::Context::Make(const Wanted& wanted) {
 	const auto input      = vk::ImageUsageFlagBits::eSampled | (both_queues ? vk::ImageUsageFlagBits::eStorage : vk::ImageUsageFlagBits::eTransferDst);
 	constexpr auto kOutput =
 	    vk::ImageUsageFlagBits::eStorage | vk::ImageUsageFlagBits::eSampled | vk::ImageUsageFlagBits::eTransferSrc | vk::ImageUsageFlagBits::eTransferDst;
-	if (!color.Create(graphics, format, measured, input, both_queues) || !vectors.Create(graphics, vk::Format::eR16G16Sint, grid, kOutput, both_queues) ||
+	if (!color.Create(graphics, format, measured, input, both_queues) || (both_queues && !MakeColorView()) || !vectors.Create(graphics, vk::Format::eR16G16Sint, grid, kOutput, both_queues) ||
 	    !scene_change.Create(graphics, vk::Format::eR32Uint, {3, 1}, kOutput, both_queues)) {
 		return "its images could not be created";
-	}
-	if (both_queues) {
-		vk::ImageViewCreateInfo view {};
-		view.image            = color.image.image;
-		view.viewType         = vk::ImageViewType::e2D;
-		view.format           = format;
-		view.subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1};
-		const auto made       = graphics.device.createImageView(view);
-		if (made.result != vk::Result::eSuccess) return "no view of its picture";
-		color_view = made.value;
 	}
 	std::fprintf(stderr,
 	             "[MAKO FG] motion: FSR 3 optical flow (KYTY_MAKO_FG_VARIANT=flow, the default; FidelityFX optical flow, AMD, MIT) at %ux%u, %ux%u vectors, "

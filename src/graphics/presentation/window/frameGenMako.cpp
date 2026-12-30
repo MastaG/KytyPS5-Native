@@ -25,6 +25,10 @@ std::unique_ptr<Mako::Generator> NewGenerator(const DriverParts& parts) {
 		if (settings.own_queue) {
 			settings.own_queue = parts.scheduler.OwnQueue();
 			std::fprintf(stderr, "[frame generation] MAKO FG goes to %s\n", settings.own_queue ? "Kyty's own queue" : "the graphics queue: Kyty has none of its own");
+			if (settings.own_queue && settings.latency_log && !parts.graphics.pass_times_enabled) {
+				settings.latency_log = false;
+				std::fprintf(stderr, "[frame generation] KYTY_MAKO_FG_LATENCY: Kyty's own queue has no time stamps, MAKO FG's parts are not timed\n");
+			}
 		}
 		return Mako::MakeRuntime(parts.graphics, parts.scheduler, parts.errands, kGuides, NativeUpscaler::FgUnusable, std::move(settings));
 	}

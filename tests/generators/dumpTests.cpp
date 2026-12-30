@@ -92,10 +92,11 @@ PICTURE_TEST(Fsr3DumpsWithoutHudAtItsSize) {
 	for (const bool own_queue: {false, true}) DumpsWithoutHud(own_queue);
 }
 
-PICTURE_TEST(MakoDumpsKeepTheirFiles) {
+void MakoDumps(bool own_queue) {
 	const Folder                         folder;
 	Picture::FrameGen::Mako::RuntimeSettings settings;
-	settings.dump = {.dir = folder.path, .at = {0.0}, .frames = 1};
+	settings.dump      = {.dir = folder.path, .at = {0.0}, .frames = 1};
+	settings.own_queue = own_queue;
 	for (int life = 0; life < 2; life++) {
 		MakoWorld w(settings);
 		w.size   = {320, 180};
@@ -105,6 +106,11 @@ PICTURE_TEST(MakoDumpsKeepTheirFiles) {
 	CHECK(folder.Text("mako-000.txt") == "frame 320 180 format 64 flow 64 64 t 0.5 hud 1 holdout 0\n");
 	CHECK(folder.Text("mako-001.txt") == folder.Text("mako-000.txt") && !fs::exists(folder.path + "/mako-002.txt"));
 	CHECK(fs::file_size(folder.path + "/mako-001-gen.raw") == 320u * 180 * 4 && fs::file_size(folder.path + "/mako-001-flow.raw") == 64u * 64 * 32);
+	for (const auto& b: FakeVulkan::Broken()) std::fprintf(stderr, "%s\n", b.c_str());
+	CHECK(FakeVulkan::Broken().empty());
+}
+PICTURE_TEST(MakoDumpsKeepTheirFiles) {
+	for (const bool own_queue: {false, true}) MakoDumps(own_queue);
 }
 
 // At the dynamic cadence a frame lies anywhere between its two.
