@@ -2,6 +2,7 @@
 
 #include "common/logging/log.h"
 #include "link_steam/busySign.h"
+#include "link_steam/entrySwitch.h"
 #include "session/line.h"
 #include "transport/sleeper.h"
 
@@ -116,7 +117,9 @@ bool SteamEntry::IsOver(int end, uint64_t now_us) {
 	}
 	m_checked_at = now_us;
 	pollfd wait {end, POLLIN, 0};
-	if (poll(&wait, 1, 0) > 0) {
+	if (!IsSwitchedOn(m_settings.choice)) { // first: who switches it off ends this program as well, and the player is to know which of the two it was
+		m_over = Over {KytyLink::RunEnd::Stopped, "Switched off"};
+	} else if (poll(&wait, 1, 0) > 0) {
 		m_over = Over {};
 	} else if (IsBusy(m_settings.busy)) {
 		m_over = Over {KytyLink::RunEnd::Stopped, "System is busy"};
@@ -149,7 +152,11 @@ void SteamEntry::Close() {
 }
 
 void SteamEntry::Look(uint64_t now_us) {
-	if (IsBusy(m_settings.busy)) { // before anything of the screen is taken
+	if (!IsSwitchedOn(m_settings.choice)) { // before anything of the screen is taken, and so with all that is asked here
+		m_over = Over {KytyLink::RunEnd::Stopped, "Switched off"};
+		return;
+	}
+	if (IsBusy(m_settings.busy)) {
 		m_over = Over {KytyLink::RunEnd::Stopped, "System is busy"};
 		return;
 	}

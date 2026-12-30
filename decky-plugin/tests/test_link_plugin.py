@@ -327,8 +327,14 @@ class Plugin(Case):
             with open(main.LINK_STEAM) as f:
                 self.assertEqual(f.read(), "on\n")
             self.assertIs(asyncio.run(self.plugin.get_link())["steam"], True)
-            self.assertIs(asyncio.run(self.plugin.link_steam("yes"))["steam"], False)  # nothing but True switches it on
-            self.assertFalse(os.path.lexists(main.LINK_STEAM))
+            told = []
+            with mock.patch.object(main, "_as_user", lambda *cmd, **more: told.append((cmd, os.path.lexists(main.LINK_STEAM))) or (0, "")):
+                self.assertIs(asyncio.run(self.plugin.link_steam(True))["steam"], True)
+                self.assertEqual(told, [])
+                self.assertIs(asyncio.run(self.plugin.link_steam("yes"))["steam"], False)  # nothing but True switches it on
+                self.assertFalse(os.path.lexists(main.LINK_STEAM))
+                # Whoever is in there goes: the program finds the file gone, and after that is told to end.
+                self.assertEqual(told, [(("systemctl", "--user", "--no-block", "stop", "kytylink-steam.service"), False)])
 
     def test_who_sees_steam(self):
         """By the entry's file, as long as somebody holds its lock; said to Steam's side at once, and gone with the holder."""

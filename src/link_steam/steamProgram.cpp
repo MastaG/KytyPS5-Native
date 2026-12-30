@@ -4,6 +4,7 @@
 #include "graphics/presentation/link/settings.h"
 #include "link_service/program.h"
 #include "link_steam/busySign.h"
+#include "link_steam/entrySwitch.h"
 #include "link_steam/steamEntry.h"
 
 #include <csignal>
@@ -36,6 +37,7 @@ int Main() {
 	(void)gethostname(name, sizeof(name) - 1);
 	SteamEntry::Settings settings {.socket = std::filesystem::path(asked.folder) / "title",
 	                               .busy   = word("KYTY_KYTYLINK_BUSY").empty() ? BusyFile(runtime) : std::filesystem::path(word("KYTY_KYTYLINK_BUSY")),
+	                               .choice = SwitchIn(std::filesystem::path(asked.folder).parent_path()),
 	                               .name   = name,
 	                               .seen   = SeenSign::FileIn(runtime),
 	                               .pads   = asked.pads ? AppPads::Maker(SteamPad::Make) : AppPads::Maker([] { return nullptr; }),

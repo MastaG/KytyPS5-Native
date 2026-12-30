@@ -2,11 +2,11 @@
 
 #include "link_service/program.h"
 #include "link_steam/busySign.h"
+#include "link_steam/entrySwitch.h"
 #include "link_steam/steamProgram.h"
 #include "session/line.h"
 
 #include <cstring>
-#include <fstream>
 #include <string>
 #include <string_view>
 #include <unistd.h>
@@ -35,9 +35,7 @@ bool SteamHere::Is(const KytyLink::TitleId& title) {
 }
 
 bool SteamHere::IsOn() const {
-	std::string word;
-	std::ifstream(m_settings.choice) >> word;
-	return word == "on" && LinkSteam::IsInThisBuild();
+	return LinkSteam::IsInThisBuild() && LinkSteam::IsSwitchedOn(m_settings.choice);
 }
 
 // Its socket for programs beside the ones that it shows. That there are pictures only the entry's program can find out.

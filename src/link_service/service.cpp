@@ -7,6 +7,7 @@
 #include "graphics/presentation/link/settings.h"
 #include "link_service/machineTitles.h"
 #include "link_steam/busySign.h"
+#include "link_steam/entrySwitch.h"
 #include "session/announcer.h"
 #include "session/linkService.h"
 #include "transport/sleeper.h"
@@ -92,7 +93,7 @@ MachineTitles::Settings Service::Machine() {
 	                      .runtime = runtime.empty() ? "/run/user/" + std::to_string(getuid()) : runtime,
 	                      .home    = home},
 	        .may_start = [this](const KytyLink::PublicKey& device) { return m_pairing.MayStart(device); },
-	        .steam     = {.choice  = fs::path(m_settings.folder).parent_path() / "kytylink-steam",
+	        .steam     = {.choice  = LinkSteam::SwitchIn(fs::path(m_settings.folder).parent_path()),
 	                      .program = m_program,
 	                      .busy    = Env("KYTY_KYTYLINK_BUSY").empty() ? LinkSteam::BusyFile(runtime.empty() ? "/run/user/" + std::to_string(getuid()) : runtime) : fs::path(Env("KYTY_KYTYLINK_BUSY"))}};
 }

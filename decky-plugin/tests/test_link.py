@@ -336,8 +336,10 @@ class Link(unittest.TestCase):
     def test_the_entry_steam_is_kytys(self):
         """Switch, program and argument by the names that Kyty has for them."""
         src = os.path.join(HERE, "..", "..", "src")
-        with open(os.path.join(src, "link_service/service.cpp"), encoding="utf-8") as f:
+        with open(os.path.join(src, "link_steam/entrySwitch.h"), encoding="utf-8") as f:
             self.assertIn('/ "%s"' % os.path.basename(main.LINK_STEAM), f.read())
+        with open(os.path.join(src, "link_service/steamHere.cpp"), encoding="utf-8") as f:
+            self.assertIn('"%s"' % main.LINK_STEAM_UNIT, f.read())
         with open(os.path.join(src, "link_steam/steamProgram.cpp"), encoding="utf-8") as f:
             self.assertIn('"%s"' % main.LINK_STEAM_MARK.decode(), f.read())
         with open(os.path.join(src, "link_steam/steamOff.cpp"), encoding="utf-8") as f:

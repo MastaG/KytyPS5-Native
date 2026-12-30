@@ -362,6 +362,7 @@ LINK_TITLES = os.path.join(LINK_DIR, "titles.json")
 LINK_STEAM = os.path.join(CONFIG_DIR, "kytylink-steam")
 LINK_SEEN = "/run/user/%d/kytylink-steam.seen"  # a device sees it now (link_steam/seenSign.h)
 LINK_STEAM_MARK = b"KytyLinkSteam"
+LINK_STEAM_UNIT = "kytylink-steam.service"
 LINK_LOOKS_S = 10  # so often it is looked whether the list has to be written again
 LINK_LOOKS_MOST_S = 300  # and when that fails, ever later, so often at least
 LINK_ANSWERS_S = 5  # so soon a service that was just started answers
@@ -2779,6 +2780,8 @@ def _link_steam_turn(on):
     if on and not _binary_has(_emulator(), LINK_STEAM_MARK):
         raise _LinkError("Not in this Kyty")
     _audio_write(LINK_STEAM, "on" if on else None)
+    if not on:  # who is in there is sent out by the program itself, which looks at that file. This is for one that does not get to it
+        _as_user("systemctl", "--user", "--no-block", "stop", LINK_STEAM_UNIT, timeout=30)
     return {**_link_state(), "steam": _link_steam()}
 
 

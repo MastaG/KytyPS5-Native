@@ -61,7 +61,7 @@ int Entry(char** words) {
 	sigaddset(&ends, SIGTERM);
 	(void)pthread_sigmask(SIG_BLOCK, &ends, nullptr);
 	std::FILE* const     pads = std::fopen(words[2], "a");
-	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .secret = Secret(), .name = "Machine", .pads = [pads] { return std::make_unique<PadInFile>(pads); }, .seen = std::string(words[1]) + ".seen"};
+	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .choice = std::string(words[1]) + ".choice", .secret = Secret(), .name = "Machine", .pads = [pads] { return std::make_unique<PadInFile>(pads); }, .seen = std::string(words[1]) + ".seen"};
 	return std::make_unique<SteamEntry>(std::move(settings))->Run(signalfd(-1, &ends, SFD_CLOEXEC)) ? 0 : 1;
 }
 
@@ -175,9 +175,10 @@ public:
 	KytyLink::LinkService service;
 	uint16_t              port = 0;
 	pid_t                 gamescope = -1, entry = -1;
-	const fs::path        screen, pads, busy;
+	const fs::path        screen, pads, busy, choice;
 
-	Scene(World& w, const std::string& name, bool begins = true): world(w), screen(w.folder / (name + ".screen")), pads(w.folder / (name + ".pads")), busy(w.folder / (name + ".busy")) {
+	Scene(World& w, const std::string& name, bool begins = true): world(w), screen(w.folder / (name + ".screen")), pads(w.folder / (name + ".pads")), busy(w.folder / (name + ".busy")), choice(busy.string() + ".choice") {
+		std::ofstream(choice) << "on\n";
 		KytyLink::Error error;
 		gamescope = world.Gamescope((name + ".screen").c_str());
 		CHECK(service.Begin({.secret = Secret(), .titles = &machine, .socket = world.folder / "title"}, error));
@@ -422,6 +423,33 @@ void Busy(World& world) {
 	End(late);
 }
 
+// The machine's switch is turned off while somebody looks: he is out at once, and hears why. The same when nobody looks, and who comes then sees nothing.
+void SwitchedOff(World& world) {
+	Scene      scene(world, "off");
+	const auto ends = [&] {
+		scene.HasEndedWell();
+		CHECK(Within(2000, [&] { const auto now = scene.service.Status().now; return now.last && now.last->why == RunEnd::Stopped && std::strcmp(now.last->text.data(), "Switched off") == 0; }));
+	};
+	{
+		Viewer viewer(scene.port);
+		CHECK(viewer.Next(8000));
+		viewer.session.Pads().Describe(Pad(0));
+		viewer.session.Pads().State(0, {});
+		CHECK(Within(3000, [&] { return Read(scene.pads).find("made") != std::string::npos; }));
+		fs::remove(scene.choice); // as the plugin does it
+		CHECK(Within(1000, [&] { return scene.Rests() && Read(scene.pads).find("gone") != std::string::npos && !scene.IsSeen(); }) && Within(1000, [&] { return !viewer.IsConnected(); }));
+		ends();
+	}
+	std::ofstream(scene.choice) << "on\n";
+	scene.Begin();
+	std::this_thread::sleep_for(std::chrono::milliseconds(600));
+	const int flows = scene.Times("flows");
+	std::ofstream(scene.choice) << "off\n"; // any other word is off, too
+	Viewer late(scene.port);
+	CHECK(!late.Next(1500) && scene.Times("flows") == flows);
+	ends();
+}
+
 // gamescope goes: that is said, and nobody waits for anything. Without a service, or beside a title, there is no entry.
 void NothingThere(World& world) {
 	Scene  scene(world, "gone");
@@ -485,6 +513,7 @@ int main(int count, char** words) {
 	run("title", TitleComes);
 	run("busy", Busy);
 	run("nothing there", NothingThere);
+	run("switched off", SwitchedOff);
 	world.End();
 	std::printf("LinkSteamEntryTests: all passed\n");
 	return 0;

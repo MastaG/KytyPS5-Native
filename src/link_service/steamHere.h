@@ -12,11 +12,11 @@ namespace Libs::LinkService {
 
 // The entry "Steam" of the library as the service knows it: whether it is offered, its start and its end. What it shows is another program's (link_steam/steamEntry.h), which this begins.
 //
-// It is offered when the machine's switch is on, which the Decky plugin writes, off by default: who is paired has all of Steam by it, the shop included.
+// It is offered when the machine's switch is on (link_steam/entrySwitch.h), off by default.
 class SteamHere {
 public:
 	struct Settings {
-		std::filesystem::path choice;  // the switch: a file with the word "on"
+		std::filesystem::path choice;  // the switch
 		std::filesystem::path program; // Kyty
 		std::filesystem::path busy;    // the machine's sign (link_steam/busySign.h)
 	};

@@ -25,9 +25,10 @@ namespace Libs::LinkSteam {
 // The entry "Steam" of KytyLink's library while it runs: Gaming Mode's screen for one app at a time, with the machine's sound and the app's pads. To the service it is a title that yields
 // (docs/SERVICE.md of the library, "The system's own screen").
 //
-// Two rules:
+// Three rules:
 //   - Nothing of the screen is taken while nobody looks. Whatever ends the looking - the player leaves, the app vanishes, the network goes, the service ends, a title comes, somebody ends this
 //     program - goes the same way: the pads are unplugged at once, the capture pauses, and closes only when gamescope has its pictures back (capture.h).
+//   - It is there only while the machine's switch is on (entrySwitch.h), also for an app that is there already.
 //   - It does not run beside a measurement: while the machine gives the sign that it is busy (busySign.h) it takes nothing, and ends.
 class SteamEntry {
 public:
@@ -37,6 +38,7 @@ public:
 	struct Settings {
 		std::filesystem::path   socket;      // where titles attach at the service
 		std::filesystem::path   busy;        // the machine's sign
+		std::filesystem::path   choice;      // the machine's switch (entrySwitch.h)
 		KytyLink::SessionSecret secret = {}; // for tests
 		std::string             name;        // this machine's
 		AppPads::Maker          pads;
