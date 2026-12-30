@@ -211,7 +211,7 @@ void CatalogMatchesJson() {
 	CHECK(Eq(OptionLabel(RowKey::Upscaler, 0), "Game") && Eq(OptionLabel(RowKey::Upscaler, 1), "FSR 3.1.6 (Kyty)") &&
 	      Eq(OptionLabel(RowKey::Upscaler, 2), "HLX FSR 4.1.2 Lite") && Eq(OptionLabel(RowKey::Upscaler, 3), "HLX FSR 4.1.2 Full") &&
 	      Eq(OptionLabel(RowKey::Upscaler, 4), "HLX DLSS (Model E)"));
-	CHECK(Eq(OptionLabel(RowKey::Source, 1), "PSSR (as on PS5 Pro)"));
+	CHECK(Eq(OptionLabel(RowKey::Source, 1), "PS5 Pro"));
 	CHECK(Eq(OptionLabel(RowKey::FrameGen, 1), "FSR 3.1.6 FG (2x)") && Eq(OptionLabel(RowKey::FrameGen, 2), "FSR 3.1.6 FG (dynamic 60)") &&
 	      Eq(OptionLabel(RowKey::FrameGen, 3), "HelixSR FG (2x)") &&
 	      Eq(OptionLabel(RowKey::FrameGen, 4), "HelixSR FG (dynamic 60)") && Eq(OptionLabel(RowKey::FrameGen, 5), "MAKO FG (2x)"));
@@ -279,7 +279,7 @@ void Ppsa38500Block() {
 	s.source = Source::Pssr;
 	p        = R(c, s);
 	CHECK(Ok(p, RowKey::FrameGen, "fsr3"));
-	CHECK(ReasonText("not_with:source=pssr") == "Not with Image source: PSSR (as on PS5 Pro)");
+	CHECK(ReasonText("not_with:source=pssr") == "Not with Upscaling mode: PS5 Pro");
 	CHECK(Ok(p, RowKey::Output, "1440") && Ok(p, RowKey::Output, "1800"));
 	CHECK(Why(p, RowKey::Upscaler, "game") == "not_with:source=pssr");
 	CHECK(Ok(p, RowKey::FrameGen, "off"));
@@ -353,7 +353,7 @@ void Ppsa38500Block() {
 	s.output = 1440;
 	p        = R(c, s);
 	CHECK(p.output_h == 1440);
-	// The game's upscaler: Image source shown on Standard with PSSR greyed; no despeckle; the outputs below 4K greyed.
+	// The game's upscaler: Upscaling mode shown on PS5 with PS5 Pro greyed; no despeckle; the outputs below 4K greyed.
 	s        = ImageSettings {};
 	p        = R(c, s);
 	CHECK(Shown(p, RowKey::Source) && p.Row(RowKey::Source).selected == 0);
@@ -957,9 +957,9 @@ void FallbackBlock() {
 	c.pssr_path = true;
 	p           = Resolve(c, ps, DisplayState {}, MemBudget {});
 	CHECK(StatusLine(p, c, ps, DisplayState {}).find("PSSR") != std::string::npos);
-	p.fallbacks = ParseFallbacks("source|PSSR (as on PS5 Pro)|Standard|Pro console mode is on|off|standard|pro_mode");
+	p.fallbacks = ParseFallbacks("source|PS5 Pro|PS5|Pro console mode is on|off|standard|pro_mode");
 	CHECK(StatusLine(p, c, ps, DisplayState {}).find("PSSR") == std::string::npos);
-	CHECK(FallbackLines(p.fallbacks, no_row)[0] == "Standard, not PSSR (as on PS5 Pro): Pro mode is on");
+	CHECK(FallbackLines(p.fallbacks, no_row)[0] == "PS5, not PS5 Pro: Pro mode is on");
 }
 
 // What the player reads of a fallback, and what the status line makes of it.
@@ -1037,7 +1037,7 @@ void FallbackTextBlock() {
 }
 
 // A title with a PSSR route and no upscaler profile (PPSA07631 01.005.002, 2026-12-20): Kyty's upscalers run only on the
-// route, so the Upscaler row shows, a Kyty upscaler means Image source PSSR (Standard greyed), the sizes of Upscale to
+// route, so the Upscaler row shows, a Kyty upscaler means Upscaling mode PS5 Pro (PS5 greyed), the sizes of Upscale to
 // run on the route, all from the next start.
 void PssrOnlyTitle() {
 	using namespace Picture::Control;

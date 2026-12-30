@@ -155,8 +155,8 @@ inline bool Install(Program* p) {
 	using Picture::Control::Because;
 	const auto refuse = [](const char* why, const char* detail = "", Because said = Because::OtherVersion) {
 		std::fprintf(stderr, "[pssr-base] not installed: %s%s (the title runs as without KYTY_PSSR_BASE)\n", why, detail);
-		// The Image source row's fallback (gaps.md G47 D2)
-		Picture::Control::ReportFallback("source", {.asked = "PSSR (as on PS5 Pro)", .runs = {"standard", "Standard"}, .why = {said}});
+		// The Upscaling mode row's fallback (gaps.md G47 D2)
+		Picture::Control::ReportFallback("source", {.asked = "PS5 Pro", .runs = {"standard", "PS5"}, .why = {said}});
 		return true;
 	};
 	if (p == nullptr || !p->elf || p->elf->IsShared() || p->file_name.filename() != "eboot.bin") return refuse("no executable");

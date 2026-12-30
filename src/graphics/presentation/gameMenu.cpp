@@ -2695,7 +2695,7 @@ MenuState V2MainState(V2Main which) {
 // ---- the Graphics tab: the Upscaling page's rows ----
 // The Graphics tab (image-pipeline-design.md sections 3-7; it replaced the former rows on 2026-12-18): a memory line (a
 // title with a known budget), what runs and what does not run as asked at the top, then the Graphics group in frame order (Render resolution, its value, Lowest, Upscaler,
-// Image source, Sharpening, Despeckle, Frame generation), Display (Output, Frame rate cap) and Advanced. Which rows
+// Upscaling mode, Sharpening, Despeckle, Frame generation), Display (Output, Frame rate cap) and Advanced. Which rows
 // show, when each change takes effect and which options are greyed with what reason come from Picture::Control::Resolve;
 // labels and descriptions from the catalog (beta/image-options.json). Staged rows (Apply), next-start rows (↻) and the
 // keep / revert prompt as before.

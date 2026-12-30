@@ -78,8 +78,8 @@ inline constexpr Option kOptions_upscaler[] = {
     {"dlss", "hlx_dlss_e", "HLX DLSS (Model E)", "NVIDIA DLSS, Model E.", "missing:hlx_dlss"},
 };
 inline constexpr Option kOptions_source[] = {
-    {"taa", "standard", "Standard", "As on a PS5.", ""},
-    {"pssr", "pssr", "PSSR (as on PS5 Pro)", "As on a PS5 Pro. Needs one of Kyty's upscalers.", ""},
+    {"taa", "standard", "PS5", "The game's usual picture.", ""},
+    {"pssr", "pssr", "PS5 Pro", "The game's PSSR picture. Needs one of Kyty's upscalers.", ""},
 };
 inline constexpr Option kOptions_sharpen[] = {
     {"game", "game", "Game", "As the game does it.", ""},
@@ -157,7 +157,7 @@ inline constexpr Row kRows[] = {
     {"render_value", "Scale", "Height", "graphics", "KYTY_RENDER_RESOLUTION", "Smaller: faster, softer.", nullptr, 0},
     {"lowest", "Lowest", nullptr, "graphics", "KYTY_RENDER_RESOLUTION", "The smallest size in heavy scenes.", nullptr, 0},
     {"upscaler", "Upscaler", nullptr, "graphics", "KYTY_UPSCALER", "Makes the full picture from a smaller one.", kOptions_upscaler, 5},
-    {"source", "Image source", nullptr, "graphics", "KYTY_IMAGE_SOURCE", "What the upscaler works from.", kOptions_source, 2},
+    {"source", "Upscaling mode", nullptr, "graphics", "KYTY_IMAGE_SOURCE", "Graphics settings stay as on PS5.", kOptions_source, 2},
     {"sharpen", "Sharpening", nullptr, "graphics", "KYTY_SHARPEN", "Makes edges crisper.", kOptions_sharpen, 12},
     {"despeckle", "Despeckle", nullptr, "graphics", "KYTY_HLX_DESPECKLE", "Removes black specks and sparkle, mostly on water.", kOptions_despeckle, 3},
     {"framegen", "Frame generation", nullptr, "graphics", "KYTY_FRAMEGEN", "Adds frames between the game's own: smoother motion.", kOptions_framegen, 7},

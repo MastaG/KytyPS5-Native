@@ -806,7 +806,7 @@ def fallback(row, asked, runs, code, detail='', waits=False, x='', more=''):
     if len(FALLBACKS) == 16: return
     FALLBACKS.append('|'.join(clean(f) for f in (row, asked, runs[1], why, 'paused' if waits else 'off', runs[0], code)))
     # "Upscaler: Game" / "Not HLX FSR 4.1.2 Lite: files missing"; one that comes by itself: "Upscaler" / "HLX DLSS (Model E) paused: set-up stopped"
-    label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Upscale to', 'source': 'Image source', 'hdr': 'HDR',
+    label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Upscale to', 'source': 'Upscaling mode', 'hdr': 'HDR',
              'render': 'Render resolution', 'hlx_backend': 'HLX DLSS backend'}.get(row, row.replace('_', ' ').capitalize())
     # (HDR's title is its row; and without a set-up nothing comes by itself, though the choice stays)
     NOTICES.append((label, 'SDR, not HDR: ' + brief) if row == 'hdr' else (label, '%s paused: %s' % (asked, brief)) if waits and code not in ('set_up_off', 'no_set_up') else ('%s: %s' % (label, runs[1][:1].upper() + runs[1][1:]), 'Not %s: %s' % (asked, brief)))
@@ -875,7 +875,7 @@ lut = os.path.join(config, 'lut', title + '.cube')
 if os.path.isfile(lut): export('KYTY_POSTFX_LUT', lut)
 try: version = json.loads(sys.argv[1]).get('contentVersion', '')
 except ValueError: version = ''
-# Image source PSSR (the menu's and Decky's row, KYTY_IMAGE_SOURCE=pssr): the PSSR route for a title that has one
+# Upscaling mode PS5 Pro (the menu's and Decky's row, KYTY_IMAGE_SOURCE=pssr): the PSSR route for a title that has one
 # (its file is there: loader/pssrUnlockFile.h). Kyty checks the rest at start (pssrUnlockInstall.h) and logs why
 # it refuses. An env file's KYTY_PSSR_BASE wins.
 # Another region's ID of a title Kyty's features are keyed by (beta/image-options.json "region_of"; the Decky tests check
@@ -947,7 +947,7 @@ if on_route:
 elif E.get('KYTY_IMAGE_SOURCE') == 'pssr' and _route is not None:
     unused('KYTY_IMAGE_SOURCE', None, "it goes with Kyty's upscalers")
 elif E.get('KYTY_IMAGE_SOURCE') == 'pssr':
-    fallback('source', 'PSSR (as on PS5 Pro)', ('standard', 'Standard'), 'other_version',
+    fallback('source', 'PS5 Pro', ('standard', 'PS5'), 'other_version',
              'no PSSR route for %s %s' % (title, version or '?'))
 if E.get('KYTY_MAKO_FG_VARIANT') == 'program':
     fg = start_of('KYTY_FRAMEGEN', 'framegen')

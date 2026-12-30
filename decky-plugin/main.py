@@ -729,7 +729,7 @@ IMAGE_KYTY_DEFAULTS = {
 def _image_defaults(menu, env, defaults, plan):
     """What a start without a line in the menu file uses for each image row, taken in the launch wrapper's order (as its
     export(): the first value of a name stays): the env file's unpinned lines, the title defaults, env-default, Kyty's own.
-    The title's output size counts only with one of Kyty's upscalers, its PSSR one only with the PSSR image source: so it
+    The title's output size counts only with one of Kyty's upscalers, its PSSR one only with the Upscaling mode PS5 Pro: so it
     depends on what those two rows start with (menu file, else their default)."""
     out = {}
 

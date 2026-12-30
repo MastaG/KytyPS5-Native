@@ -104,22 +104,22 @@
     },
     {
       "key": "source",
-      "label": "Image source",
+      "label": "Upscaling mode",
       "group": "graphics",
       "menu_key": "KYTY_IMAGE_SOURCE",
-      "description": "What the upscaler works from.",
+      "description": "Graphics settings stay as on PS5.",
       "options": [
         {
           "key": "taa",
           "value": "standard",
-          "label": "Standard",
-          "description": "As on a PS5."
+          "label": "PS5",
+          "description": "The game's usual picture."
         },
         {
           "key": "pssr",
           "value": "pssr",
-          "label": "PSSR (as on PS5 Pro)",
-          "description": "As on a PS5 Pro. Needs one of Kyty's upscalers."
+          "label": "PS5 Pro",
+          "description": "The game's PSSR picture. Needs one of Kyty's upscalers."
         }
       ]
     },
@@ -723,12 +723,12 @@
     {
       "code": "pssr_not_with_framegen",
       "short": "not with this FG",
-      "text": "The chosen Frame generation does not work with PSSR. Choose another"
+      "text": "The chosen Frame generation does not work with Upscaling mode PS5 Pro. Choose another"
     },
     {
       "code": "pssr_without_upscaler",
-      "short": "not with PSSR",
-      "text": "With PSSR the game has no upscaler of its own. Choose another"
+      "short": "not with PS5 Pro",
+      "text": "With Upscaling mode PS5 Pro the game has no upscaler of its own. Choose another"
     },
     {
       "code": "pssr_unknown",

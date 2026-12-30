@@ -27,7 +27,7 @@ bool TitleSupported();
 bool CompositeSdrOnly(); // the profile's composite route has no HDR pass (Kyty's upscalers: SDR only)
 bool GameStretches();    // the game's own TAA keeps the render size; its last pass stretches the picture to the output
 bool FgDynamicOnly();    // the profile takes FSR 3.1.6 FG in the dynamic mode only (G37)
-// The game's PSSR packets are what upscales its picture: by the image source PSSR (loader/pssrUnlock.h), or in PS5 Pro mode where they are known.
+// The game's PSSR packets are what upscales its picture: by the Upscaling mode PS5 Pro (loader/pssrUnlock.h), or in PS5 Pro mode where they are known.
 bool PssrRoute();
 
 // ---- The upscaler ----
