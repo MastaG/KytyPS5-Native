@@ -1780,9 +1780,9 @@ oom_adj() {
 	fi
 	# KYTYPS5_LOG=0 (the env file): Kyty's own output is dropped and its diagnostics that cost time are off (the GEM
 	# lock statistics, the page-table journal); this log keeps the start and exit lines.
-	# kyty-gpu-right (install-helper.sh) starts Kyty with the right to a GPU queue of high priority, which Kyty uses once at its start and gives up.
+	# KYTY_PRESENT_QUEUE_HIGH=1: kyty-gpu-right (install-helper.sh --gpu-priority, or the Decky plugin) starts Kyty with the right to a GPU queue of high priority, which Kyty uses once at its start and gives up.
 	RIGHT=()
-	if [ "${KYTY_PRESENT_QUEUE:-1}" != 0 ] && [ "${KYTY_PRESENT_QUEUE_HIGH:-1}" != 0 ] && [ "${EMU:0:1}" = / ] &&
+	if [ "${KYTY_PRESENT_QUEUE:-1}" != 0 ] && [ "${KYTY_PRESENT_QUEUE_HIGH:-0}" != 0 ] && [ "${EMU:0:1}" = / ] &&
 		grep -qaF KYTY_GPU_RIGHT "$EMU"; then # (an emulator from before it would keep the right, and the title's code with it)
 		for a in /usr/local/bin /var/usrlocal/bin /var/lib/kyty-lodhw; do
 			# (Tried first: a starter that does not work must not keep the game from starting.)

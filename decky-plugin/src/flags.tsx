@@ -37,12 +37,14 @@ function inherited(flag: Flag, flags: Flags, game: boolean): string {
   return `Default: ${flag.def}`;
 }
 
-// Whether the switch this one goes with is on: what the game starts with, in the order inherited() gives.
-function withOn(flag: Flag, flags: Flags, game: boolean): boolean {
-  if (!flag.with) return true;
-  const all = flags.global[flag.with];
-  return (game ? flags.game?.[flag.with] ?? flags.title_defaults?.[flag.with] ?? all : all) === "1";
+// What the game starts with, in the order inherited() gives; undefined: Kyty's own default.
+function startsWith(name: string, flags: Flags, game: boolean): string | undefined {
+  const all = flags.global[name];
+  return game ? flags.game?.[name] ?? flags.title_defaults?.[name] ?? all : all;
 }
+
+// Whether the switch this one goes with is on.
+const withOn = (flag: Flag, flags: Flags, game: boolean) => !flag.with || startsWith(flag.with, flags, game) === "1";
 
 // HLX FSR 4's skip list (HelixSR's HLX_FSR_skip.txt, one for every game): shown in the Upscaler tab while there is one,
 // with a wrapper that knows it. Clearing moves the file aside; the plugin refuses it while a game runs.
@@ -77,10 +79,11 @@ function Row(props: { flag: Flag; flags: Flags; titleId: string; disabled: boole
   const opts: Opt[] = value && !offered.some(([v]) => v === value) ? [...offered, [value, labelOf(flag, value) === value ? `${value} (set by hand)` : labelOf(flag, value)]] : offered;
   const td = game ? flags.title_defaults?.[flag.name] : undefined;
   const lacking = flag.screen && flags.screen?.[flag.screen] === false ? SCREEN_NEEDS[flag.screen] : "";
+  const why = flags.not_working?.[flag.name];
   return (
     <DropdownItem
       label={flag.label}
-      description={`${lacking && `${lacking}. `}${flag.desc}.${game ? "" : appliesTo(flag, flags)} ${flag.name}`}
+      description={`${lacking && `${lacking}. `}${why ? `Not working: ${why}. ` : ""}${flag.desc}.${game ? "" : appliesTo(flag, flags)} ${flag.name}`}
       rgOptions={[
         { data: "", label: inherited(flag, flags, game) },
         ...opts.map(([data, label]) => ({ data, label: data === td ? `${label} (this game's default)` : label })),
@@ -128,10 +131,8 @@ export function FlagsPage() {
       return game ? { ...f, game: next } : { ...f, global: next };
     });
     const r = await setFlag(titleId, key, value);
-    if (!r.ok) {
-      toast(r.log || "failed");
-      load();
-    }
+    if (!r.ok || r.log) toast(r.log || "failed");
+    if (!r.ok || flags.not_working?.[key] !== undefined) load();
   };
 
   return (
