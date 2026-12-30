@@ -156,7 +156,7 @@ export interface GameInfo {
   // The composite route's despeckle filter (KYTY_HLX_DESPECKLE in the menu file): "0", "2" or "default" (1).
   despeckle_supported: boolean;
   despeckle: string;
-  // What the game's own upscaler is, from its upscaler profile: "TAA", "FSR3", or "" (not known).
+  // What the game's own upscaler is, as Kyty names it: "TAA", "FSR 3", ..., or "" (not known).
   upscaler_game_kind: string;
   // Post-processing: the wrapper reads KYTY_POSTFX_* from the menu file; those lines, the env file's pinned ones (which
   // win), its unpinned ones without a menu line (what the game starts with), a LUT file.
@@ -188,7 +188,7 @@ export interface GameInfo {
   rr_floors: number[];
   rr_game_floor: number;
   preset_versions: string[];
-  // KYTY_FLIP_RATE in the menu file: "default" when none, else title | 0 | 40 | 1 | 2.
+  // KYTY_FLIP_RATE in the menu file: "default" when none, else title | unlocked | 0 | 40 | 1 | 2.
   flip_rate: string;
   flip_rate_default: string;
   // The refresh rate the game runs at (its own, else the global one), for the cap's fps; 0: the screen's.
@@ -268,6 +268,8 @@ export interface HlxDlss {
   job: "" | "running" | "done" | "failed" | "cancelled" | "stopped";
   percent: number;
   text: string;
+  left: string; // "about 4 minutes left"; "": not known
+  takes: string; // "about 5 minutes", all of it; "": not known
   time: string;
   why: string;
 }
@@ -353,9 +355,11 @@ export const setPostfx = callable<[titleId: string, key: string | null, value: n
 export type PlanOption = { value: string; ok: boolean; reason: string; hint: string; note?: string; note_text?: string; mib: number | null; when: string };
 export type PlanRow = { key: string; visible: boolean; when: string; selected: string | null; reason: string; options: PlanOption[] };
 // A choice that did not run as asked (G47): the row, what was asked, what runs, why; "start" from the launch wrapper,
-// "kyty" from the emulator; text is Kyty's own sentence for it; waits: it ended by itself (missing in an older plan file).
-export type PlanFallback = { row: string; asked: string; running: string; why: string; source: string; text: string; waits?: boolean };
-export type ImagePlan = { schema: string; title: string; status: string; memory: { line: string; budget_mib?: number | null }; rows: PlanRow[]; fallbacks?: PlanFallback[] };
+// "kyty" from the emulator; text is Kyty's own sentence for it; waits: it ended by itself. state: "off", "paused", "not_needed" or
+// "starting"; value: the menu file's value of what ran ("off": nothing); code: fallback_reasons of the catalog.
+export type PlanFallback = { row: string; asked: string; running: string; why: string; source: string; text: string; waits: boolean; state: string; value?: string; code: string };
+// keeps_speed: the game keeps its speed at any frame rate (missing in an older plan file).
+export type ImagePlan = { schema: string; title: string; keeps_speed?: boolean; status: string; memory: { line: string; budget_mib?: number | null }; rows: PlanRow[]; fallbacks?: PlanFallback[] };
 // running: the plan is of the game that runs now.
 // title_rates: the refresh rates the game can get (Hz): one, or 60 and 120 where it may have a 120 Hz mode.
 export type ImagePlanInfo = { plan: ImagePlan | null; values: Record<string, string>; env_sets: Record<string, string>; env_starts?: Record<string, string>; defaults: Record<string, string>; stale?: boolean; running?: boolean; title_rates: number[] };
@@ -446,6 +450,7 @@ export interface PadProfiles {
   game_running: boolean;
   // The Kyty in use has the light brightness, the stick dead zone and the triggers' start and end.
   shaping: boolean;
+  hands: boolean; // the Kyty in use has the settings that only a headset's controllers have
 }
 export const getControllers = callable<[], PadProfiles>("get_controllers");
 export const setController = callable<[kind: string, key: string, value: string | null], Result>("set_controller");
@@ -466,6 +471,7 @@ export interface GamePads {
   game_strengths: boolean;
   // As in PadProfiles.
   shaping: boolean;
+  hands: boolean; // the Kyty in use has the settings that only a headset's controllers have
 }
 export const getGameControllers = callable<[titleId: string], GamePads | null>(
   "get_game_controllers",

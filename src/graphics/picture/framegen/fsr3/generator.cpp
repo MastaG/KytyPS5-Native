@@ -4,6 +4,7 @@
 #include "graphics/picture/framegen/fsr3/generatorRules.h"
 #include "graphics/picture/framegen/fsr3/heldGuides.h"
 #include "graphics/picture/framegen/fsr3/importedGuides.h"
+#include "graphics/picture/framegen/fsr3/scaler.h"
 #include "graphics/picture/framegen/fsr3/workingSize.h"
 #include "graphics/picture/framegen/fsr3/works.h"
 #include "graphics/picture/framegen/hud/step.h"
@@ -30,13 +31,14 @@ bool Taken(const Target& real) {
 struct Generator::Impl {
 	Impl(GraphicContext& graphics, const Setup& how)
 	    : g(graphics), setup(how), shared_health(std::make_shared<Health>(how.front.off)), health(*shared_health),
+	      queues(how.settings.own_queue ? Queues::Any : Queues::Graphics), scaler(graphics, queues, health, how.passed),
 	      works(*how.errands, how.passed,
 	            [&graphics, settings = how.settings, shared = shared_health](const Works::Wanted& wanted) {
 		            auto made = std::make_unique<Works>(graphics, settings, shared);
 		            return made->Make(wanted) ? std::move(made) : nullptr;
 	            }),
-	      working(graphics, how.settings.working_height, health), imported(graphics, setup.front.guides, health), held(how.front.guides.release),
-	      hud(graphics, *how.errands, how.passed), dump(graphics, how.settings.dump, how.started) {}
+	      working(graphics, how.settings.working_height, health, queues, scaler), imported(graphics, setup.front.guides, health, queues), held(how.front.guides.release),
+	      hud(graphics, *how.errands, how.passed), dump(graphics, how.settings.dump, how.started, queues) {}
 	~Impl();
 
 	// Frames of the size the generator works at.
@@ -60,6 +62,8 @@ struct Generator::Impl {
 	const Setup     setup;
 	const std::shared_ptr<Health> shared_health;
 	Health&         health;
+	const Queues    queues;
+	Scaler          scaler;
 	MadeAside<Works> works;
 	WorkingSize     working;
 	ImportedGuides  imported;
@@ -90,10 +94,11 @@ Generator::Impl::~Impl() {
 }
 
 void Generator::Impl::FreeAll() {
-	if (works.Now() != nullptr || imported.Buffer() || working.Made()) WaitIdle(g);
+	if (works.Now() != nullptr || imported.Buffer() || working.Made() || scaler.Made()) WaitIdle(g, queues);
 	works.Free();
 	hud.Free();
 	working.Free();
+	scaler.Free();
 	imported.Free();
 	held.ReleaseAll();
 	dump.Free();
@@ -133,7 +138,7 @@ bool Generator::Impl::Ready(const Target& real, const Guides& f, bool dynamic) {
 
 // In the log once for each format and size: such frames are shown without generated ones.
 void Generator::Impl::TellNotTaken(const Target& real) {
-	setup.front.unusable(kFormatNotTaken);
+	setup.front.unusable(Unfit::Format);
 	if (real.format == told_format && real.extent == told_size) return;
 	told_format = real.format;
 	told_size   = real.extent;
@@ -202,8 +207,8 @@ bool Generator::Impl::Begin(vk::CommandBuffer command, const Target& real) {
 	held.Recorded(f.set);
 	auto& inputs = works.Now()->inputs;
 	auto& check  = works.Now()->check;
-	inputs.Copy(command, imported.Buffer(), real, f, !setup.settings.flow_from_frame);
-	check.Record(command, inputs.Source(real), f, inputs.Motion(), inputs.FlowCopy());
+	inputs.Copy(command, imported.Buffer(), real, f, !setup.settings.flow_from_frame, scaler);
+	check.Record(command, inputs.Source(real), f, inputs.Motion(), inputs.FlowCopy(), scaler);
 	inputs.ReleaseWithoutHud(command, kShaderRead);
 	LookAtHud(command, real, f, !reset);
 	return true;
@@ -259,8 +264,8 @@ bool Generator::Impl::Advance(vk::CommandBuffer command, const Target* prev, con
 	auto& inputs = works.Now()->inputs;
 	auto& check  = works.Now()->check;
 	inputs.NextFrame();
-	inputs.Copy(command, imported.Buffer(), real, f, true);
-	check.Record(command, inputs.Source(real), f, inputs.Motion(), inputs.FlowCopy());
+	inputs.Copy(command, imported.Buffer(), real, f, true, scaler);
+	check.Record(command, inputs.Source(real), f, inputs.Motion(), inputs.FlowCopy(), scaler);
 	inputs.ReleaseWithoutHud(command, kAnyRead);
 	const bool follows = prev != nullptr && !pair_reset && !reset;
 	LookAtHud(command, real, f, follows);
@@ -330,7 +335,7 @@ bool Generator::Record(vk::CommandBuffer command, const Target& real, const Targ
 	Target small {}, generated {};
 	if (!i.working.Open(command, real, output, &small, &generated) || !i.Record(command, small, generated)) return false;
 	i.working.Close(command, output);
-	return true;
+	return !i.health.Failed(); // (else nothing was scaled into it)
 }
 
 bool Generator::TakeGuides(Guides* out, uint64_t boundary) {
@@ -362,13 +367,14 @@ bool Generator::Generate(vk::CommandBuffer command, const Target& real, const Ta
 	Target small {}, generated {};
 	if (!i.working.Open(command, real, output, &small, &generated) || !i.Generate(command, small, generated, phase)) return false;
 	i.working.Close(command, output);
-	return true;
+	return !i.health.Failed(); // (else nothing was scaled into it)
 }
 
 void Generator::Submitted(uint64_t tick) {
 	auto& i = *m_impl;
 	i.held.Submitted(tick);
 	i.hud.Submitted(tick);
+	i.scaler.Submitted(tick);
 	i.last_tick = tick;
 	// After a failure nothing is generated any more, and the presenter keeps the generator until the stage has given up on it (2 s). What it
 	// held goes now: not earlier, for the submission may use it.

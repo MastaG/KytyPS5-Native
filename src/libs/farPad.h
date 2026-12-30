@@ -10,6 +10,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 
 namespace Libs::Controller {
 
@@ -59,6 +60,8 @@ public:
 		int  battery       = -1;    // percent, -1: not known
 	};
 	[[nodiscard]] virtual Facts Now() const { return {}; }
+	// Of a headset's controllers which ones they are, as OpenXR calls them ("touch_controller"); empty: not known.
+	[[nodiscard]] virtual std::string HandsKind() const { return {}; }
 	// Whether it may end or restart the title in Kyty's menu, and say there which devices get in. Its player may be one who was only let in to play. Window thread.
 	[[nodiscard]] virtual bool MayLeave() const { return true; }
 	// Which player it is to be, as whoever plays with it has chosen where he is: 1 or 2, and his first pad has that place from the moment it comes. 0: none was chosen, and it joins like

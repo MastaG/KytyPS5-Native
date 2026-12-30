@@ -7,6 +7,7 @@
 #include "graphics/presentation/makoModel.h"
 #include "graphics/presentation/window/frameGenDriver.h"
 #include "graphics/presentation/window/frameGenGuides.h"
+#include "graphics/presentation/window/frameGenRefs.h"
 
 #include <algorithm>
 #include <utility>
@@ -25,18 +26,12 @@ std::unique_ptr<Mako::Generator> NewGenerator(const DriverParts& parts) {
 	return Mako::MakeProgram(parts.graphics, parts.scheduler, parts.errands, std::move(settings));
 }
 
-Mako::FrameRef Real(const Presenter::Frame& f) {
-	return {f.view, ExtentOf(f), f.IsHdr(), f.IsLinear(), f.image.format, f.fg_boundary, nullptr, f.mark.area};
-}
-Mako::FrameRef Output(const Presenter::Frame& f) {
-	return {f.view, ExtentOf(f), f.IsHdr(), f.IsLinear(), f.image.format, 0, f.image.image};
-}
-
 class MakoDriver final: public Driver {
 public:
 	explicit MakoDriver(const DriverParts& parts): Driver(parts.scheduler), parts_(parts), generator_(NewGenerator(parts)) {}
 
 	[[nodiscard]] bool Failed() const override { return generator_->Failed(); } // (it logs the cause itself)
+	[[nodiscard]] Picture::FrameGen::Ended HowEnded() const override { return generator_->HowEnded(); }
 	[[nodiscard]] bool Ready() const override { return generator_->Ready(); }
 	[[nodiscard]] bool CanDynamic() const override { return generator_->CanDynamic(); }
 	void               Reset() override { generator_->Reset(); }

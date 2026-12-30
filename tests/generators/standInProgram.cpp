@@ -115,7 +115,10 @@ private:
 		m_requests++;
 		CHECK(request.op == Op::Schedule);
 		if (g_behaviour.mute == Mute::Frame) return;
-		if (m_requests == g_behaviour.refuse_at) return Answer(m_context, Refusal("no frame"));
+		if (m_requests == g_behaviour.refuse_at) {
+			if (g_behaviour.before_answer) g_behaviour.before_answer(m_requests, request.count == 0);
+			return Answer(m_context, Refusal("no frame"));
+		}
 		if (m_requests == g_behaviour.end_at) {
 			Close(m_control);
 			if (!g_behaviour.then_answer) return;
@@ -138,8 +141,8 @@ private:
 	// Kyty sends no more. It may be waiting for this end, or have closed its own.
 	void CloseContext() {
 		if (g_behaviour.slow_to_close) {
-			pollfd p {m_context, 0, 0}; // (POLLHUP alone: both ways are closed)
-			m_kyty_waited = poll(&p, 1, kPatienceMs) == 0;
+			std::array<pollfd, 2> p {pollfd {m_context, 0, 0}, pollfd {g_end_fd, POLLIN, 0}}; // (POLLHUP alone: both ways are closed)
+			m_kyty_waited = poll(p.data(), p.size(), kPatienceMs) == 0;
 		}
 		Close(m_context);
 	}

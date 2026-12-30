@@ -96,6 +96,8 @@ void Disconnect(int id);
 void CycleKeyboardPlayer();
 void SetButton(int id, uint32_t button, bool down);
 void SetAxis(int id, Axis axis, int value);
+// How long ago somebody pressed a button that went to the title: on a pad that a player has, the keyboard in place of one, or a headset's controllers. Not what Kyty's menu took. -1: nobody did.
+int64_t SincePressMs();
 void SetRightStick(int id, int x, int y);
 // A host input controller touch also presses the touch pad button unless click is false.
 void SetTouchPad(int id, int finger, bool down, float x, float y, bool click = true);
@@ -170,6 +172,8 @@ void AppPlayer(int player);
 [[nodiscard]] bool PlayerOneIsApps();
 // The pad that a headset's two controllers are together, -1 without one. It is player 1's by turns with the pad that had the place before: whichever was used last.
 [[nodiscard]] int HeadsetPadId();
+// Its controllers are others now, on the same pad (FarPad::HandsKind): they get the profile of their own kind. Not under the headset's input_mutex.
+void HeadsetHandsChanged();
 
 enum class Setting { SpeakerVolume, VibrationIntensity, TriggerEffectIntensity };
 

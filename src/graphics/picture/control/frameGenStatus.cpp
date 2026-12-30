@@ -2,54 +2,74 @@
 
 namespace Picture::Control {
 
-namespace {
-constexpr const char* kUpscalerFirst = "the upscaler starts first";
-constexpr const char* kLastRun       = "the images of its last run are still in use";
-} // namespace
-
 bool PauseIsNews(const Fallback& f) {
-	if (f.running == kFrameGenIdle) return false;
+	if (f.state == FallbackState::NotNeeded) return false;
 	if (f.row == "framegen_room") return true;
 	if (f.row != "framegen_pause") return false;
-	for (const char* usual: {kFirstScene, kUnusable, kUpscalerFirst, kLearnsPicture, kLastRun}) {
-		if (f.why == usual) return false;
+	switch (f.code) {
+		case Because::None:
+		case Because::FirstScene:
+		case Because::SceneUnusable:
+		case Because::UpscalerFirst:
+		case Because::Learning:
+		case Because::LastRun: return false;
+		default: return true;
 	}
-	return !f.why.empty();
 }
 
-const char* FrameGenWaitsFor(const Picture::FrameGen::Machine& now) {
+Because BecauseOf(Picture::FrameGen::Trouble trouble) {
+	using Picture::FrameGen::Trouble;
+	switch (trouble) {
+		case Trouble::None: break;
+		case Trouble::Format: return Because::PictureFormat;
+		case Trouble::Guides: return Because::GameGuides;
+		case Trouble::TooSlow: return Because::FramesLate;
+		case Trouble::Stopped: return Because::Stopped;
+		case Trouble::NoStart: return Because::NoStart;
+		case Trouble::NotThisSize: return Because::NotThisSize;
+		case Trouble::OnlyDouble: return Because::NoDynamic;
+		case Trouble::NoFiles: return Because::FramegenFiles;
+		case Trouble::NoProton: return Because::FramegenProton;
+	}
+	return Because::None;
+}
+
+Because FrameGenWaitsFor(const Picture::FrameGen::Machine& now) {
 	using Picture::FrameGen::Why;
-	if (!Picture::FrameGen::Asks(now.state)) return "";
+	if (!Picture::FrameGen::Asks(now.state)) return Because::None;
 	switch (now.why) {
 		case Why::None: break;
-		case Why::Frame: return kFirstScene;
-		case Why::Unusable: return kUnusable;
-		case Why::Upscaler: return kUpscalerFirst;
-		case Why::Measuring: return kLearnsPicture;
+		case Why::Frame: return Because::FirstScene;
+		case Why::Unusable: return Because::SceneUnusable;
+		case Why::Upscaler: return Because::UpscalerFirst;
+		case Why::Measuring: return Because::Learning;
 		case Why::Memory:
 		case Why::GpuWindow: // (the same memory on this board)
 		case Why::Pressure:
-		case Why::Settling: return kWaitsForMemory;
-		case Why::Stuck: return "frame generation got stuck twice. Restart the game to use it again";
-		case Why::LastRun: return kLastRun;
-		case Why::Frames: break; // (the generator's words)
+		case Why::Settling: return Because::Memory;
+		case Why::Stuck: return Because::FramegenStuck;
+		case Why::LastRun: return Because::LastRun;
+		case Why::Late: return Because::NoAnswer;
+		case Why::Format: return Because::PictureFormat;
+		case Why::Frames:
+		case Why::TooSlow: break; // (Stage::Told)
 	}
-	return "";
+	return Because::None;
 }
 
-FrameGenRows FrameGenShortfalls(const Picture::FrameGen::Machine& now, const std::string& asked, const std::string& trouble) {
+FrameGenRows FrameGenShortfalls(const Picture::FrameGen::Machine& now, const std::string& asked, Picture::FrameGen::Trouble trouble) {
+	using Picture::FrameGen::State;
+	using Picture::FrameGen::Why;
 	FrameGenRows rows;
-	if (now.state == Picture::FrameGen::State::Failed) rows.failed = Shortfall {.asked = asked, .running = "Off", .why = trouble};
-	const bool frames = Picture::FrameGen::MayRun(now.state) && now.why == Picture::FrameGen::Why::Frames;
-	if (const std::string why = frames ? trouble : FrameGenWaitsFor(now); !why.empty()) rows.waits = Shortfall {.asked = asked, .running = "paused", .why = why, .waits = true};
+	if (now.state == State::Failed) rows.failed = Shortfall {.asked = asked, .runs = RunsAs(FrameGenMode::Off), .why = {BecauseOf(trouble)}, .keeps = now.why == Why::Frames};
+	const bool unfit = Picture::FrameGen::MayRun(now.state) && (now.why == Why::Frames || now.why == Why::TooSlow);
+	if (const auto why = unfit ? BecauseOf(trouble) : FrameGenWaitsFor(now); why != Because::None) rows.waits = Shortfall {.asked = asked, .why = {why}, .state = FallbackState::Paused};
 	return rows;
 }
 
 std::optional<Shortfall> HudWithTheScene(HudMiss miss) {
 	if (miss == HudMiss::None) return std::nullopt;
-	return Shortfall {.asked   = "",
-	                  .running = "The HUD can move with the scene in generated frames",
-	                  .why     = miss == HudMiss::NoMemory ? "there was not enough memory to keep it apart" : "this version of the game draws it in a way Kyty doesn't know"};
+	return Shortfall {.runs = {.name = "The HUD may move"}, .why = {miss == HudMiss::NoMemory ? Because::HudNoMemory : Because::HudUnknown}};
 }
 
 } // namespace Picture::Control

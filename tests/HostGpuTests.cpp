@@ -1096,7 +1096,8 @@ public:
 
     // KYTY_PRESENT_QUEUE_HIGH: asked for with the switch on alone, as kytyps5-run.sh reads it (decky-plugin/tests/test_gpu_right.py), and why it is not had.
     Require(name, "priority", !HighPriorityAsked(nullptr) && !HighPriorityAsked("") && !HighPriorityAsked("0") && HighPriorityAsked("1"), "high priority is asked for with the switch off, or not with it on");
-    const auto why = [](HighPriority h) { const char *w = NoHighPriority(h); return std::string(w != nullptr ? w : ""); };
+    using Picture::Control::Because;
+    const auto why = [](const HighPriority &h) { return NoHighPriority(h); };
     const HighPriority had {.asked = true, .own = true, .queue = true, .offered = true};
     HighPriority off = had, no_own = had, no_queue = had, not_offered = had, no_right = had, refused = had;
     off.asked = false, off.made = vk::Result::eErrorNotPermitted;
@@ -1105,9 +1106,9 @@ public:
     not_offered.offered = false;
     no_right.made = vk::Result::eErrorNotPermitted;
     refused.made = vk::Result::eErrorInitializationFailed;
-    Require(name, "priority had or not asked for", why(had).empty() && why(off).empty() && why({}).empty(), "a notice though nothing is wrong");
-    Require(name, "priority not had", why(no_own).starts_with("KYTY_PRESENT_QUEUE=0 ") && why(no_queue).starts_with("this GPU ") && why(not_offered) == "the driver does not offer it" &&
-            why(no_right) == "Kyty has no right to it" && why(refused) == "the driver refused it", "the player is not told why, or told something else");
+    Require(name, "priority had or not asked for", why(had) == Because::None && why(off) == Because::None && why({}) == Because::None, "a notice though nothing is wrong");
+    Require(name, "priority not had", why(no_own) == Because::GameQueue && why(no_queue) == Because::NoQueue && why(not_offered) == Because::NotOffered &&
+            why(no_right) == Because::NoRight && why(refused) == Because::DriverRefused, "the player is not told why, or told something else");
 
     // The copy of the display buffer. 0x80208 is a compression that the texture unit reads, 0x48 one that it does not (PPSA12544).
     Require(name, "a plain copy", !CopyOnGraphics({}, nullptr), "a plain copy goes over the graphics queue");

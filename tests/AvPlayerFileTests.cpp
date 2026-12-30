@@ -1,4 +1,17 @@
+#include "common/timer.h"
+
+#include <atomic>
+
+// The host's clock as the player sees it stands still until a test moves it.
+namespace Common {
+std::atomic<uint64_t> host_ns {5000000000};
+uint64_t              TestSteadyNs() {
+	return host_ns;
+}
+} // namespace Common
+#define SteadyNs TestSteadyNs
 #include "libs/avPlayer.cpp"
+#undef SteadyNs
 #include "common/archive.h"
 #include "ArchiveTestFixture.h"
 
@@ -24,6 +37,10 @@ int KYTY_SYSV_ABI PthreadJoin(Pthread thread, void**) {
 	thread->thread.join();
 	delete thread;
 	return 0;
+}
+// The title's clock as on a BC-250.
+double KernelTitleClockRate() {
+	return 3194.03 / 3200.0;
 }
 namespace FileSystem {
 std::filesystem::path GetRealFilename(const std::string& path) {
@@ -129,6 +146,18 @@ void KYTY_SYSV_ABI Deallocate(void* object, void* data) {
 	::operator delete(data, std::align_val_t(0x100));
 }
 
+// How many frames the player holds ready for the title. (Its members are private: an explicit instantiation may name them.)
+template <auto Frames, auto Lock, auto Queue>
+struct OpenReady {
+	friend size_t ReadyFrames(Source& source) {
+		auto&           frames = source.*Frames;
+		std::lock_guard lock(frames.*Lock);
+		return (frames.*Queue).size();
+	}
+};
+template struct OpenReady<&Source::video_frames, &WorkQueue<ReadyFrame>::mutex, &WorkQueue<ReadyFrame>::queue>;
+size_t ReadyFrames(Source& source);
+
 void CheckVideoReadAhead(const std::filesystem::path& root) {
 	// A 16x16 red MPEG-4 intra frame at 30 Hz; repeat it with increasing VOP times.
 	std::array<uint8_t, 50> frame {
@@ -154,14 +183,16 @@ void CheckVideoReadAhead(const std::filesystem::path& root) {
 	Check(source.Start() == 0, "start video workers");
 	AvPlayerFrameInfoEx info {};
 	for (unsigned i = 0; i < 8; ++i) {
-		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60); // (when to give up, on a busy machine as well)
 		while (!source.Video(&info)) {
 			Check(std::chrono::steady_clock::now() < deadline, "decode steady-state video");
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
 	}
-	// Let the producer refill, then model the game's immediate late-frame retries.
-	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	// Let the producer refill (its decoder's threads run only when nobody else wants the processor), then model the game's immediate late-frame retries.
+	for (const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60); ReadyFrames(source) < 5 && std::chrono::steady_clock::now() < deadline;) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
 	for (unsigned i = 0; i < 5; ++i) {
 		const auto previous = info.time_stamp;
 		Check(source.Video(&info), "six output buffers keep five video frames ready");
@@ -179,6 +210,49 @@ void CheckVideoReadAhead(const std::filesystem::path& root) {
 	      "restart preserves output until the next successful video get");
 	Check(source.Stop() == 0 && memory.allocations == memory.deallocations,
 	      "stop releases all video buffers");
+}
+// A film whose sound nobody takes from the player goes at the pace of the title's clock: a frame is due when that one gets there. The file is
+// CheckVideoReadAhead's: 24 frames, 30 a second.
+void CheckFilmFollowsTheTitlesClock() {
+	const uint64_t start = Common::host_ns;
+	const auto     host  = [start](double ms) { Common::host_ns = start + static_cast<uint64_t>(ms * 1e6); };
+	VideoMemory memory;
+	const AvPlayerMemAllocator allocator {&memory, Allocate, Deallocate, Allocate, Deallocate};
+	Source source(allocator, {}, {}, 6, false, 0);
+	Check(source.Init("/app0/movie.m4v", AvPlayerSourceFileMp4) == 0 && source.Start() == 0, "start the film");
+	host(1.5);
+	std::this_thread::sleep_for(std::chrono::milliseconds(300)); // (the frames are ready long before)
+	Check(source.CurrentTime() == 1, "the film's time is not the title's");
+	AvPlayerFrameInfoEx info {};
+	const auto take = [&] {
+		int  frames = 0;
+		bool any    = true;
+		while (any) {
+			any = false;
+			for (int i = 0; i < 40 && !any; i++) { // (a frame that is due may still be decoded)
+				any = source.Video(&info);
+				if (!any) {
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+				}
+			}
+			frames += any ? 1 : 0;
+		}
+		return frames;
+	};
+	Check(take() <= 1 && (info.data == nullptr || info.time_stamp <= 1), "a frame was shown before the title's clock got there");
+	host(400.9); // 400.2 of the title
+	Check(take() >= 1 && info.time_stamp <= 400 && info.time_stamp >= 366, "the frames due at 400 ms of the title's time");
+	Check(source.Pause() == 0, "pause");
+	host(1400.9);
+	Check(source.CurrentTime() == 400, "a paused film's time went on");
+	source.Resume();
+	host(1000 + 60000); // 60 s of the host are 59,888 ms of the title
+	Check(source.CurrentTime() == 59888, "a film does not go at the pace of the title's clock");
+	host(1000 + 60112.7);
+	Check(source.CurrentTime() == 60000, "a minute of the title is not a minute of the film");
+	host(0); // (never before its start)
+	Check(source.CurrentTime() == 0, "a clock that went back");
+	Check(source.Stop() == 0, "stop the film");
 }
 void* KYTY_SYSV_ABI HeapAllocate(void* object, uint32_t, uint32_t size) {
 	auto& heap = *static_cast<GuestHeap*>(object);
@@ -198,6 +272,9 @@ void KYTY_SYSV_ABI HeapDeallocate(void* object, void* memory) {
 }
 
 int main() {
+	// Without it the player drops frames that are late by the clock, on a busy machine so many of the 24 that the ones waited for never come (AvPlayerNv12Tests has
+	// the cases of that rule).
+	setenv("KYTY_AVPLAYER_DROP", "0", 1);
 	const auto root = std::filesystem::temp_directory_path() /
 	    ("kyty_avio_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
 	Check(std::filesystem::create_directories(root), "create fixture directory");
@@ -256,6 +333,7 @@ int main() {
 	}
 	content_root = root;
 	CheckVideoReadAhead(root);
+	CheckFilmFollowsTheTitlesClock();
 	std::error_code error;
 	std::filesystem::remove_all(root, error);
 	Check(!error, "release all archive handles");

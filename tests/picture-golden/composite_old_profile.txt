@@ -155,7 +155,7 @@ title PPSA38500 01.002.001
   log: {"event":"hlx_composite","invocation":1,"render":[2560,1440],"output":[3840,2160],"scene_va":"0x730000000","sampled_va":"0x640050000000","user_data":2}
 
 [the menu looks]
-  the menu's line: This game's upscaler profile is from an older Kyty, so parts of the upscaler are missing. Update all of Kyty's files together.
+  the menu's line: Old upscaler profile: update all of Kyty
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 0, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160

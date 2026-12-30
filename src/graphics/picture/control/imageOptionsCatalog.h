@@ -15,6 +15,7 @@ struct Option {
 	const char* label;
 	const char* description;
 	const char* missing; // the reason when its own files are not on this PC; "": it has none of its own
+	const char* keeps_speed = ""; // the description for a game that keeps its speed at any frame rate; "": the same one
 };
 struct Row {
 	const char*   key;
@@ -66,19 +67,19 @@ inline constexpr Group kGroups[] = {
 };
 inline constexpr Option kOptions_render[] = {
     {"game", "game", "Game", "As on a PS5.", ""},
-    {"scale", "scale", "Scale", "A share of the PS5 size. The next row sets it.", ""},
-    {"fixed", "fixed", "Fixed", "One height in every mode. The next row sets it.", ""},
+    {"scale", "scale", "Scale", "A share of the PS5 size.", ""},
+    {"fixed", "fixed", "Fixed", "One height in every mode.", ""},
 };
 inline constexpr Option kOptions_upscaler[] = {
-    {"game", "game", "Game's own", "As on a PS5.", ""},
-    {"fsr31", "fsr3", "FSR 3.1.6 (Kyty)", "AMD FSR 3.1.6, run by Kyty itself.", ""},
-    {"fsr4_lite", "hlx_fsr4", "HLX FSR 4.1.2 Lite", "AMD FSR 4, the faster version.", ""},
-    {"fsr4_full", "hlx_fsr4_full", "HLX FSR 4.1.2 Full", "AMD FSR 4, the full version: sharper and slower than Lite.", "missing:hlx_full"},
+    {"game", "game", "Game", "As on a PS5.", ""},
+    {"fsr31", "fsr3", "FSR 3.1.6 (Kyty)", "AMD FSR 3.1.6.", ""},
+    {"fsr4_lite", "hlx_fsr4", "HLX FSR 4.1.2 Lite", "AMD FSR 4, faster than Full.", ""},
+    {"fsr4_full", "hlx_fsr4_full", "HLX FSR 4.1.2 Full", "AMD FSR 4: sharper, slower than Lite.", "missing:hlx_full"},
     {"dlss", "hlx_dlss_e", "HLX DLSS (Model E)", "NVIDIA DLSS, Model E.", "missing:hlx_dlss"},
 };
 inline constexpr Option kOptions_source[] = {
     {"taa", "standard", "Standard", "As on a PS5.", ""},
-    {"pssr", "pssr", "PSSR (as on PS5 Pro)", "As on a PS5 Pro. The upscaler chosen above runs on it; the game has none of its own here.", ""},
+    {"pssr", "pssr", "PSSR (as on PS5 Pro)", "As on a PS5 Pro. Needs one of Kyty's upscalers.", ""},
 };
 inline constexpr Option kOptions_sharpen[] = {
     {"game", "game", "Game", "As the game does it.", ""},
@@ -101,19 +102,22 @@ inline constexpr Option kOptions_despeckle[] = {
 };
 inline constexpr Option kOptions_framegen[] = {
     {"off", "off", "Off", "Only the game's own frames.", ""},
-    {"fsr3", "fsr3", "FSR 3.1.6 FG (2x)", "One computed frame between two real ones. It rests while the game reaches the frame limit by itself. AMD FSR 3.1.6, run by Kyty.", ""},
-    {"fsr3_dynamic", "fsr3_dynamic", "FSR 3.1.6 FG (dynamic 60)", "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. AMD FSR 3.1.6, run by Kyty.", ""},
-    {"mako", "mako", "MAKO FG (2x)", "One computed frame between two real ones. It rests while the game reaches the frame limit by itself. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
-    {"mako_dynamic", "mako_dynamic", "MAKO FG (dynamic 60)", "Fills up to 60 frames a second with computed ones. Motion is less even than with 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
+    {"fsr3", "fsr3", "FSR 3.1.6 FG (2x)", "One added frame between two of the game's. AMD FSR 3.1.6.", ""},
+    {"fsr3_dynamic", "fsr3_dynamic", "FSR 3.1.6 FG (dynamic 60)", "Fills up to 60 a second. Less even than 2x. AMD FSR 3.1.6.", ""},
+    {"helixsr", "helixsr", "HelixSR FG (2x)", "One added frame between two of the game's: softer than FSR 3's, less GPU work. HelixSR by lonewolf0622.", "missing:helixsr"},
+    {"helixsr_dynamic", "helixsr_dynamic", "HelixSR FG (dynamic 60)", "Fills up to 60 a second. Less even than 2x, softer than FSR 3's. HelixSR by lonewolf0622.", "missing:helixsr"},
+    {"mako", "mako", "MAKO FG (2x)", "One added frame between two of the game's. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
+    {"mako_dynamic", "mako_dynamic", "MAKO FG (dynamic 60)", "Fills up to 60 a second. Less even than 2x. MAKO FG by Eugenio Segala, CC BY-NC 4.0 (https://creativecommons.org/licenses/by-nc/4.0/), non-commercial.", "missing:mako_package"},
 };
 inline constexpr Option kOptions_output[] = {
     {"1080", "1080", "1080p", "A 1920 x 1080 picture.", ""},
     {"1440", "1440", "1440p", "A 2560 x 1440 picture.", ""},
     {"1800", "1800", "1800p", "A 3200 x 1800 picture.", ""},
-    {"game", "", "4K", "The full 4K picture: the largest and the slowest.", ""},
+    {"game", "", "4K", "The largest and slowest.", ""},
 };
 inline constexpr Option kOptions_fps_cap[] = {
-    {"game", "title", "Game's own", "The limit the game sets itself.", ""},
+    {"game", "title", "Game", "The limit the game sets itself.", ""},
+    {"unlocked", "unlocked", "Unlocked", "Up to 120 fps. Some games stay at 60, some run too fast.", "", "Up to 120 fps. The game keeps its normal speed."},
     {"1x", "0", "60 fps (120 in 120 Hz mode)", "", ""},
     {"40", "40", "40 fps", "", ""},
     {"2x", "1", "30 fps (60 in 120 Hz mode)", "", ""},
@@ -121,16 +125,20 @@ inline constexpr Option kOptions_fps_cap[] = {
 };
 inline constexpr Option kOptions_hlx_backend[] = {
     {"d3d12", "d3d12", "D3D12 (default, faster)", "The faster one.", ""},
-    {"vulkan", "vulkan", "Vulkan", "The first start with it takes about 25 minutes longer, once.", ""},
+    {"vulkan", "vulkan", "Vulkan", "Built on this PC once, before the game starts.", ""},
+};
+inline constexpr Option kOptions_helix_size[] = {
+    {"half", "half", "Half (default)", "The least GPU work; softer in motion.", ""},
+    {"full", "full", "Full", "Nearly as sharp as FSR 3's frames. More GPU work.", "missing:helixsr"},
 };
 inline constexpr Option kOptions_mako_variant[] = {
-    {"flow", "flow", "Kyty + FSR 3 optical flow (default)", "Measured in the picture (AMD FidelityFX optical flow). Shadows and dust are followed too.", ""},
-    {"game", "game", "Kyty + game motion vectors", "From the game's own motion data. Shadows and dust can leave trails.", ""},
-    {"program", "program", "Original MAKO FG program", "MAKO FG's own program does all of it and uses more memory.", "missing:mako_program"},
+    {"flow", "flow", "Kyty + FSR 3 optical flow (default)", "Measured in the picture (AMD optical flow). Follows shadows and dust too.", ""},
+    {"game", "game", "Kyty + game motion vectors", "The game's motion data. Shadows and dust can trail.", ""},
+    {"program", "program", "Original MAKO FG program", "MAKO FG's own program. Uses more memory.", "missing:mako_program"},
 };
 inline constexpr Option kOptions_real_draw_ahead[] = {
     {"on", "1", "On", "Evener motion.", ""},
-    {"off", "0", "Off", "The real frame can appear late.", ""},
+    {"off", "0", "Off", "The game's frame can be late.", ""},
 };
 inline constexpr Option kOptions_mako_hud_mask[] = {
     {"on", "1", "On", "The HUD stays in place.", ""},
@@ -145,49 +153,59 @@ inline constexpr Option kOptions_pro_mode[] = {
     {"on", "1", "On", "As on a PS5 Pro.", ""},
 };
 inline constexpr Row kRows[] = {
-    {"render", "Render resolution", nullptr, "graphics", "KYTY_RENDER_RESOLUTION", "How big the game draws its picture. Game: as on a PS5. Scale: a share of that. Fixed: one height.", kOptions_render, 3},
-    {"render_value", "Scale", "Height", "graphics", "KYTY_RENDER_RESOLUTION", "Smaller runs faster and looks softer.", nullptr, 0},
-    {"lowest", "Lowest", nullptr, "graphics", "KYTY_RENDER_RESOLUTION", "The smallest size the game may drop to in a heavy scene. Never above the upper limit.", nullptr, 0},
-    {"upscaler", "Upscaler", nullptr, "graphics", "KYTY_UPSCALER", "Builds the final picture from the smaller one the game draws.", kOptions_upscaler, 5},
-    {"source", "Image source", nullptr, "graphics", "KYTY_IMAGE_SOURCE", "The picture data the upscaler works from.", kOptions_source, 2},
+    {"render", "Render resolution", nullptr, "graphics", "KYTY_RENDER_RESOLUTION", "The size the game draws at. Scale: a share of the PS5's.", kOptions_render, 3},
+    {"render_value", "Scale", "Height", "graphics", "KYTY_RENDER_RESOLUTION", "Smaller: faster, softer.", nullptr, 0},
+    {"lowest", "Lowest", nullptr, "graphics", "KYTY_RENDER_RESOLUTION", "The smallest size in heavy scenes.", nullptr, 0},
+    {"upscaler", "Upscaler", nullptr, "graphics", "KYTY_UPSCALER", "Makes the full picture from a smaller one.", kOptions_upscaler, 5},
+    {"source", "Image source", nullptr, "graphics", "KYTY_IMAGE_SOURCE", "What the upscaler works from.", kOptions_source, 2},
     {"sharpen", "Sharpening", nullptr, "graphics", "KYTY_SHARPEN", "Makes edges crisper.", kOptions_sharpen, 12},
     {"despeckle", "Despeckle", nullptr, "graphics", "KYTY_HLX_DESPECKLE", "Removes black specks and sparkle, mostly on water.", kOptions_despeckle, 3},
-    {"framegen", "Frame generation", nullptr, "graphics", "KYTY_FRAMEGEN", "Adds computed frames between the game's own, for smoother motion.", kOptions_framegen, 5},
-    {"output", "Upscale to", nullptr, "graphics", "KYTY_UPSCALE_OUTPUT", "The size the upscaler makes. Smaller is faster and uses less memory; it is then enlarged to fit the screen.", kOptions_output, 4},
-    {"fps_cap", "Frame rate cap", nullptr, "display", "KYTY_FLIP_RATE", "The most frames per second the game may show. If a game's speed depends on its frame rate, it can run too fast above its own limit.", kOptions_fps_cap, 5},
+    {"framegen", "Frame generation", nullptr, "graphics", "KYTY_FRAMEGEN", "Adds frames between the game's own: smoother motion.", kOptions_framegen, 7},
+    {"output", "Upscale to", nullptr, "graphics", "KYTY_UPSCALE_OUTPUT", "The size the upscaler makes. Smaller: faster, less memory.", kOptions_output, 4},
+    {"fps_cap", "Frame rate cap", nullptr, "display", "KYTY_FLIP_RATE", "The most frames a second. Above its own limit a game can run too fast.", kOptions_fps_cap, 6},
     {"hlx_backend", "HLX DLSS backend", nullptr, "advanced", "KYTY_HLX_BACKEND", "How HLX DLSS runs.", kOptions_hlx_backend, 2},
-    {"mako_variant", "MAKO FG variant", nullptr, "advanced", "KYTY_MAKO_FG_VARIANT", "How MAKO FG (by Eugenio Segala) finds the motion between two frames.", kOptions_mako_variant, 3},
-    {"real_draw_ahead", "Real frame drawn ahead", nullptr, "advanced", "KYTY_FRAMEGEN_DRAW_AHEAD", "For frame generation at 2x: prepares the real frame early, so it appears on time.", kOptions_real_draw_ahead, 2},
-    {"mako_hud_mask", "MAKO FG HUD mask", nullptr, "advanced", "KYTY_MAKO_FG_HUD_MASK", "Keeps the game's HUD out of the added frames.", kOptions_mako_hud_mask, 2},
-    {"real_pace_lead", "Real frame pacing lead", nullptr, "advanced", "KYTY_FRAMEGEN_PACE_LEAD", "For frame generation at 2x on a VRR screen: shows the real frame a little earlier when it tends to be late.", kOptions_real_pace_lead, 2},
-    {"pro_mode", "Pro console mode", nullptr, "advanced", "KYTYPS5_TRINITY", "Runs the game as on a PS5 Pro, if the game supports it.", kOptions_pro_mode, 2},
+    {"helix_size", "HelixSR FG picture size", nullptr, "advanced", "KYTY_HELIXSR_FG_SIZE", "The size HelixSR makes its frames at.", kOptions_helix_size, 2},
+    {"mako_variant", "MAKO FG variant", nullptr, "advanced", "KYTY_MAKO_FG_VARIANT", "How MAKO FG (by Eugenio Segala) finds motion.", kOptions_mako_variant, 3},
+    {"real_draw_ahead", "Real frame drawn ahead", nullptr, "advanced", "KYTY_FRAMEGEN_DRAW_AHEAD", "2x: prepares the game's frame early, so it is on time.", kOptions_real_draw_ahead, 2},
+    {"mako_hud_mask", "MAKO FG HUD mask", nullptr, "advanced", "KYTY_MAKO_FG_HUD_MASK", "Keeps the HUD out of added frames.", kOptions_mako_hud_mask, 2},
+    {"real_pace_lead", "Real frame pacing lead", nullptr, "advanced", "KYTY_FRAMEGEN_PACE_LEAD", "2x on VRR: shows a late game frame a little earlier.", kOptions_real_pace_lead, 2},
+    {"pro_mode", "Pro console mode", nullptr, "advanced", "KYTYPS5_TRINITY", "As on a PS5 Pro, if the game supports it.", kOptions_pro_mode, 2},
 };
 inline constexpr Text kReasons[] = {
     {"no_40", "Needs a 120 Hz VRR screen"},
-    {"no_hook", "Not available for this game"},
-    {"other_version", "Not available for this version of the game"},
-    {"memory_waits", "{mib} MB short right now: it waits, and starts by itself once there is room"},
-    {"memory_size", "The upscaler is {mib} MB short at this size right now: it waits, and starts by itself once there is room"},
+    {"unlocked_screen", "Needs a 120 Hz screen"},
+    {"unlocked_output", "Needs 120 Hz: Decky, Settings"},
+    {"unlocked_own", "The game already runs at up to 120 fps"},
+    {"unlocked_limit", "{fps} fps with a frame limit"},
+    {"unlocked_group", "60 fps with a second picture"},
+    {"unlocked_framegen", "60 fps with frame generation"},
+    {"no_hook", "Not in this game"},
+    {"other_version", "Not in this version of the game"},
+    {"memory_waits", "{mib} MB short: starts when there is room"},
+    {"memory_size", "{mib} MB short at this size: starts when there is room"},
     {"memory_fits", "Fits with {way}"},
-    {"memory_instead", "Until then {value} does not run either"},
-    {"needs", "Works only with {row}: {value}"},
-    {"not_with", "Doesn't work with {row}: {value}"},
-    {"hdr_only", "Works only with HDR. HDR for this game is set in Decky, Settings"},
-    {"sdr_only", "Works only without HDR. HDR for this game is set in Decky, Settings"},
+    {"memory_instead", "Until then {value} is off too"},
+    {"needs", "Needs {row}: {value}"},
+    {"not_with", "Not with {row}: {value}"},
+    {"hdr_only", "Needs HDR: Decky, Settings"},
+    {"sdr_only", "Only without HDR: Decky, Settings"},
     {"untested", "Not tested with this game yet"},
-    {"missing:mako_package", "Not downloaded yet, 75 KB"},
-    {"missing:mako_program", "Not downloaded yet, 22 MB"},
-    {"not_with_mako_program", "Doesn't work with MAKO FG variant: Original MAKO FG program"},
-    {"missing:mako_dynamic", "Not part of this version of Kyty"},
-    {"missing:hlx_full", "Not part of the upscaler files on this PC"},
-    {"missing:hlx_dlss", "Not set up yet. Kyty does it at the next game start: about 5 minutes, needs internet"},
+    {"missing:mako_package", "Not downloaded (75 KB)"},
+    {"missing:mako_program", "Not downloaded (22 MB)"},
+    {"not_with_mako_program", "Not with the Original MAKO FG program"},
+    {"missing:mako_dynamic", "Not in this version of Kyty"},
+    {"missing:hlx_full", "Not in the upscaler files on this PC"},
+    {"missing:hlx_dlss", "Not set up: start the game from Steam or Kyty's launcher"},
+    {"missing:dlss_setup", "Not set up, and this Kyty has no set-up for it"},
+    {"missing:dlss_space", "Not set up: too little free space on this PC"},
+    {"setup_at_start", "Set up at the next start"},
     {"missing:hlx_helper", "Its files are missing on this PC"},
     {"missing:helixsr", "Its files are missing on this PC"},
-    {"missing:proton", "Needs Proton 11.0: install it from Steam"},
-    {"below_render", "Smaller than Render resolution: lower that first"},
-    {"set_by_env", "Fixed for this game in its settings file"},
-    {"dynamic_only", "This game supports only the dynamic mode"},
-    {"start_once", "Start the game once: then Kyty knows what it supports"},
+    {"missing:proton", "Install Proton 11.0 from Steam"},
+    {"below_render", "Lower Render resolution first"},
+    {"set_by_env", "Fixed in this game's settings file"},
+    {"dynamic_only", "Only dynamic in this game"},
+    {"start_once", "Start the game once first"},
     {"pro_unchecked", "PS5 Pro mode does not work yet"},
 };
 inline constexpr Text kWhen[] = {

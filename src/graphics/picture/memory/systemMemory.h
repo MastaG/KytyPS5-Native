@@ -16,6 +16,7 @@ struct SystemMemory {
 	double stall     = 0;
 	long   gpu = -1, gpu_limit = -1;
 	long   swap_free = -1; // to see what a program that ends had in swap
+	double stalled_ms = -1; // the same "full" as a sum since the machine's start, up to this moment: `stall` is up to 2 s old
 };
 
 SystemMemory ReadSystemMemory(bool with_gpu);

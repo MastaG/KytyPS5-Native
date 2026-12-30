@@ -32,6 +32,7 @@
 // rings; the translator's PSSR hook sends each boundary it puts in (address, its values of the registers the boundary
 // sets back) through g_scan_site_sink, matched by address. The `pssr cut:` part of the features line counts both sides.
 
+#include "common/liveFlags.h"
 #include "graphics/native_gpu/gpuMappingIndex.h"
 #include "graphics/native_gpu/nativePassthrough.h"
 #include "graphics/native_gpu/nativePathParts.h"
@@ -189,6 +190,10 @@ public:
 			opt.part    = [this] { return m_part_fn && m_part_fn(); };
 			opt.turn    = std::move(turn); // (SafeForms::Options::turn)
 			opt.turn_gated = turn_gated;
+			// KYTY_NATIVE_GPU_PASSTHROUGH_PART_RUNS=0 (live) turns it off: no part without something that runs (SafeForms::Options::part_runs). Without it
+			// a graphics buffer that begins with a REWIND, cut at its first chain, had an empty first part, and all of it went to the translator (I110).
+			static const Common::Live::Int part_runs("KYTY_NATIVE_GPU_PASSTHROUGH_PART_RUNS", 1);
+			opt.part_runs = part_runs.Get() != 0;
 			m_part_open = m_parts.Begin(va, static_cast<uint32_t>(buf.size()), std::move(opt));
 			m_res       = m_parts.Result();
 			if (!m_part_open) {

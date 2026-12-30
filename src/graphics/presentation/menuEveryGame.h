@@ -33,10 +33,9 @@ constexpr size_t kMaxBytes = 1u << 20; // (the run script reads no more of the f
 	return eq != std::string::npos && line[eq] == '=';
 }
 
-// Writes NAME=1 or NAME=0 when `on` differs from Kyty's own default (`def`) and takes the name's lines out when it is the
-// default, keeping every other line as it is.
+// Writes NAME=`value`, or takes the name's lines out when it is empty, keeping every other line as it is.
 // False: no file path, the file is too large, or it could not be written.
-inline bool Set(const std::filesystem::path& file, const char* name, bool on, bool def) {
+inline bool SetValue(const std::filesystem::path& file, const char* name, const std::string& value) {
 	if (file.empty()) return false;
 	std::vector<std::string> lines;
 	if (std::FILE* f = std::fopen(file.c_str(), "r"); f != nullptr) {
@@ -55,7 +54,7 @@ inline bool Set(const std::filesystem::path& file, const char* name, bool on, bo
 			at = end + 1;
 		}
 	}
-	if (on != def) lines.push_back(std::string(name) + (on ? "=1" : "=0"));
+	if (!value.empty()) lines.push_back(std::string(name) + "=" + value);
 	std::error_code             ec;
 	const std::filesystem::path tmp = file.string() + ".menu-tmp";
 	std::FILE*                  f   = std::fopen(tmp.c_str(), "w");
@@ -68,6 +67,11 @@ inline bool Set(const std::filesystem::path& file, const char* name, bool on, bo
 	}
 	std::filesystem::rename(tmp, file, ec);
 	return !ec;
+}
+
+// NAME=1 or NAME=0 when `on` differs from Kyty's own default (`def`), no line when it is the default.
+inline bool Set(const std::filesystem::path& file, const char* name, bool on, bool def) {
+	return SetValue(file, name, on == def ? "" : on ? "1" : "0");
 }
 
 // True when `name` is in the comma-separated list (KYTY_EVERY_GAME_OVERRIDDEN).

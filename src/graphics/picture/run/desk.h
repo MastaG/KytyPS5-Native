@@ -83,14 +83,14 @@ void SetDespeckle(int mode);
 // Whether Despeckle does anything with upscaler `u`: an upscaler other than the title's own, on a title whose profile
 // names its final composite (PPSA38500).
 bool DespeckleApplies(UpscalerKind u);
+// The title has FSR 3 of its own, whose sharpening a Kyty upscaler does in its place (Sharpening: Game).
+bool GameSharpens();
 
 // ---- Frame generation (its choice: present.h, FrameGen) ----
 // FSR 3 needs the title's profile, and so does MAKO FG in Kyty's runtime; MAKO FG's own program needs none, but the device it was chosen for at the
 // start. Another choice is ignored.
-void        SetFrameGen(FrameGenMode m);
-// Why frame generation waits (memory, the upscaler starts first), as a fallback's `why`; else empty.
-std::string FrameGenStatus();
-int         FrameGenCostMiB(FrameGenMode m); // the memory a start asks for, all of it, for frames as they are now; -1: not known. Any thread
+void SetFrameGen(FrameGenMode m);
+int  FrameGenCostMiB(FrameGenMode m); // the memory a start asks for, all of it, for frames as they are now; -1: not known. Any thread
 
 // ---- Memory ----
 // What there is for the options that would start now. While the menu is open it asks for each of its pictures: that keeps the figures fresh (menuRoom.h).

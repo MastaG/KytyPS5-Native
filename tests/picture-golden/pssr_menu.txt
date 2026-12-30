@@ -6,7 +6,7 @@ title PPSA38500 01.002.001, Pro mode
 
 [the menu looks]
   the menu's line: 
-  upscaler: FSR 3.1.6 (Kyty), runs no upscaler yet: it starts with the game's first 3D scene
+  upscaler: FSR 3.1.6 (Kyty), runs no upscaler yet: It starts with the first 3D scene
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 0, stop asked 0, game's FSR 3 memory 0, new history next 1, level -1, output 0x0
@@ -151,8 +151,8 @@ title PPSA38500 01.002.001, Pro mode
   helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level -1, output 3840x2160
   frames waiting:; in flight: 2; gates open for:
   PSSR: upscaled 1, plain 1, unwritten 0; plain since 0 ms, last reason starting; unwritten for 0 ms; output still read by: 2, plain by:
-  log: {"event":"sharpen","step":-1,"to":"game","upscaler":"Game's own","cas":0}
-  log: {"event":"settings","upscaler":"Game's own","preset":"Dynamic (game)","level":-1,"output_h":0,"sharpness":-1}
+  log: {"event":"sharpen","step":-1,"to":"game","upscaler":"Game","cas":0}
+  log: {"event":"settings","upscaler":"Game","preset":"Dynamic (game)","level":-1,"output_h":0,"sharpness":-1}
 
 [plain scaling for eight seconds]
   control page:
@@ -163,7 +163,7 @@ title PPSA38500 01.002.001, Pro mode
 
 [the menu looks]
   the menu's line: 
-  upscaler: Game's own, runs Plain scaling (softer): with PSSR the game has no upscaler of its own. Choose another Upscaler
+  upscaler: Game, runs Plain scaling (softer): With PSSR the game has no upscaler of its own. Choose another
   control page:
   asked for: start no, stop no, the game's FSR 3 memory back no; the helper's images count as in use from now: no; threads 0
   helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level -1, output 3840x2160

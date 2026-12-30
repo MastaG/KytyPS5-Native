@@ -107,7 +107,7 @@ struct Player {
 				if (Reading r; g_text != before && std::sscanf(g_text.c_str(), "%lf FPS|%*[^|]| %lf shown", &r.fps, &r.shown) >= 1) out.push_back(r);
 				before = g_text;
 				g_now += part - drawn;
-				PerformanceOverlayRecordPresent();
+				PerformanceOverlayRecordPresent(0, OverlayRules::PictureKind::Real, false);
 			}
 			PerformanceOverlayRecordFlip(1920, 1080);
 		}
@@ -166,19 +166,21 @@ int main() {
 	{
 		Start(true);
 		Player p {.interval = [](int) { return 1000 / 40.0; }};
-		Picture::Control::ReportFallback("framegen_room", "FSR 3.1.6 FG (2x)", "paused", "Frame limit 30", true);
+		using namespace Picture::Control;
+		const auto room = [](FallbackState state, Because why) { ReportFallback("framegen_room", {.asked = "FSR 3.1.6 FG (2x)", .why = {why, "30"}, .state = state}); };
+		room(FallbackState::Paused, Because::Limit);
 		(void)p.Watch(5);
-		CHECK(g_text.ends_with(" ms| FG paused|") && g_text.find("shown") == std::string::npos);
-		Picture::Control::ReportFallback("framegen_room", "FSR 3.1.6 FG (2x)", "idle", "Frame limit 60 reached", true);
+		CHECK(g_text.ends_with(" ms| FG paused: limit 30|") && g_text.find("shown") == std::string::npos);
+		room(FallbackState::NotNeeded, Because::LimitReached);
 		(void)p.Watch(5);
-		CHECK(g_text.ends_with(" ms| FG idle|"));
-		Picture::Control::ReportFallback("framegen_room", "FSR 3.1.6 FG (2x)", "paused", "Frame limit 30", true);
-		Picture::Control::ReportFallback("upscaler", "HLX FSR 4.1.2 Lite", "Game's own", "why", true);
+		CHECK(g_text.ends_with(" ms| FG not needed|"));
+		room(FallbackState::Paused, Because::Limit);
+		ReportFallback("upscaler", {.asked = "HLX FSR 4.1.2 Lite", .runs = {"game", "Game"}, .why = {Because::Memory}, .state = FallbackState::Paused});
 		(void)p.Watch(5);
-		CHECK(g_text.ends_with(" ms| FG paused| Game's own upscaler|"));
+		CHECK(g_text.ends_with(" ms| FG paused: limit 30| Upscaler paused: needs memory|"));
 		Picture::Control::ClearFallback("framegen_room");
 		(void)p.Watch(5);
-		CHECK(g_text.find("shown (FG)| Game's own upscaler|") != std::string::npos);
+		CHECK(g_text.find("shown (FG)| Upscaler paused: needs memory|") != std::string::npos);
 		Picture::Control::ClearFallback("upscaler");
 		(void)p.Watch(5);
 		CHECK(g_text.ends_with("shown (FG)|"));

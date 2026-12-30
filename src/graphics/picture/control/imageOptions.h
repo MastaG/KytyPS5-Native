@@ -41,9 +41,14 @@ struct TitleCaps {
 	bool        profile            = false;
 	bool        profile_untested   = false; // not checked on this title ID (another region's copy)
 	bool        despeckle_route    = false; // the clean-up of black specks applies (NativeUpscaler::DespeckleApplies)
+	bool        own_fsr3           = false; // the game upscales with FSR 3 of its own, and tells it how much to sharpen (NativeUpscaler::GameSharpens)
 	bool        own_stretches      = false; // the game's own TAA does not upscale: its last pass stretches the picture (NativeUpscaler::GameStretches)
+	std::string own_upscaler;               // the name of the game's own: "TAA (game)" (NativeUpscaler::GameUpscalerLabel); empty: not known
 	bool        sdr_composite_only = false; // Kyty's upscalers have no HDR pass here (upscale_composite.hdr)
 	std::array<bool, static_cast<size_t>(UpscalerKind::Count)> library_missing {}; // by upscaler: its own is not on this PC (Upscale::LibraryMissing)
+	bool        built_at_start     = false; // one of them that is built on this PC (Upscale::Library::BuiltHere) is so at the next start of the game, once it is chosen
+	std::string not_built_why;              // not so: the reason code; "": that its files are missing
+	bool        vulkan_built       = true;  // what it needs on Vulkan is there too
 	std::string hlx_missing;                // HLX could not be set up: the run script's reason code
 	bool        hlx_backend_row    = false; // the HLX helper has its Vulkan route
 
@@ -71,6 +76,7 @@ struct TitleCaps {
 	}();
 	// By generator: the files of its own (FrameGen::Description::own_files) are on this PC. One that nobody has looked for counts as missing.
 	std::array<bool, std::size(FrameGen::kGenerators)> files_there {};
+	bool helix_full_there = false; // so is what HelixSR needs for pictures of the full size
 	bool mako_program    = false; // MAKO FG's own program is on this PC
 	bool mako_at_start   = false; // MAKO FG was chosen at start: its program can run only then
 	bool mako_live       = false; // Kyty's MAKO runtime can start during play
@@ -96,8 +102,9 @@ struct ImageSettings {
 	int      despeckle  = 1;  // 0 off, 1 specks, 2 specks and glints
 	FrameGenMode framegen   = FrameGenMode::Off;
 	int      output     = 0;  // 0 the title's, 1800, 1440, 1080
-	int      fps_cap    = -1; // -1 the game's, 0 every refresh, 1 every 2nd, 2 every 3rd, 3 (kCap40) 40 frames a second
+	int      fps_cap    = -1; // -1 the game's, 0 every refresh, 1 every 2nd, 2 every 3rd, 3 (kCap40) 40 frames a second, 4 (kCapUnlocked) up to 120
 	bool     hlx_vulkan = false;
+	bool     helix_full = false; // HelixSR makes its pictures at the frame's size, not at half of it
 
 	bool mako_kyty       = true; // Kyty's runtime (false: MAKO FG's own program)
 	bool mako_flow       = true; // with it: FSR 3 optical flow (false: the title's motion vectors)
@@ -107,6 +114,17 @@ struct ImageSettings {
 
 	bool     pro_mode = false;
 	unsigned env_set  = 0; // the rows the env file sets (EnvSetRows): greyed, it wins
+};
+
+// What the cap "Unlocked" comes to now, chosen or not: up to 120 beside the title's 60 vblanks, or what is in the way (Vrr::UnlockedActs).
+enum class Unlocked : uint8_t {
+	Screen,     // no 120 Hz screen, or not known
+	Output,     // the title's output is set to a lower rate by hand
+	OwnRate,    // the title has 120 vblanks itself, or beside a headset's port
+	FrameLimit, // (from here on the screen can do it)
+	FlipGroup,  // another port's flips go out with the TV's
+	FrameGen,
+	Acts
 };
 
 // The display, and what the title has asked of it so far: both change during play.
@@ -119,6 +137,8 @@ struct DisplayState {
 	// The game's time step follows the cap (loader/timeStep.h): no cap makes it run too fast.
 	bool keeps_speed = false;
 	bool takes_40    = false; // the screen can show 40 frames a second evenly though the title's vblanks cannot count them (Vrr::Takes40)
+	Unlocked unlocked    = Unlocked::Screen;
+	int      pictures_hz = 0; // the most pictures a second that get to the screen, with a frame limit (Vrr::PictureHz); 0: not known
 };
 
 // What the game leaves for Kyty's additions now. Not a number of the game: it changes with the scene, the settings and the system beside it, so it has

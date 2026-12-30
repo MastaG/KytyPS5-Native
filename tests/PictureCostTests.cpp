@@ -5,6 +5,7 @@
 // one with nothing in it: some games submit a hundred short ones a frame, and what a scan sets up comes with each.
 //   picture_cost_tests            every way
 //   picture_cost_tests <way>      this one
+//   picture_cost_tests k/n        the k-th of n parts, every n-th way: a build host runs the parts side by side
 #include "PictureGoldenHarness.h"
 
 #include <bitset>
@@ -291,16 +292,21 @@ int Run(const Way& way) {
 } // namespace
 
 int main(int argc, char** argv) {
-	bool good = true;
+	unsigned   part = 0, parts = 0, at = 0, ran = 0, bad = 0;
+	char       end   = 0;
+	const bool split = argc == 2 && std::sscanf(argv[1], "%u/%u%c", &part, &parts, &end) == 2;
+	if (split && (part == 0 || part > parts)) Die("there is no such part");
 	for (const Way& way: kWays) {
 		if (argc == 3 && std::strcmp(argv[2], way.name) == 0) std::_Exit(Run(way));
-		if (argc > 1 && std::strcmp(argv[1], way.name) != 0) continue;
+		if (split ? at++ % parts != part - 1 : argc > 1 && std::strcmp(argv[1], way.name) != 0) continue;
 		const pid_t child = ::fork();
 		if (child == 0) Start(way);
 		int status = 0;
 		::waitpid(child, &status, 0);
 		if (!WIFEXITED(status) || WEXITSTATUS(status) > 1) std::printf("%s: did not end\n", way.name);
-		good = good && status == 0;
+		ran++;
+		bad += status == 0 ? 0 : 1;
 	}
-	return good ? 0 : 1;
+	std::printf("picture_cost_tests: %u of %zu ok\n", ran - bad, std::size(kWays));
+	return bad == 0 && ran != 0 ? 0 : 1;
 }

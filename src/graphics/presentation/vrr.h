@@ -19,7 +19,8 @@ struct Timing {
 	double min_vblank = 0; // the shortest gap between two vblanks
 	double max_hold   = 0; // the longest gap while a flip is pending (the display's lowest refresh)
 	double hold       = 0; // the shortest time between two flips of the TV's port while frame generation at 2x holds the game (FrameGen::GameHeld); 0: none
-	double cap        = 0; // the shortest time between two flips that the player allows, where vblanks cannot say it (CAP_40); 0: none
+	double cap        = 0; // the shortest time between two flips that the player allows, where vblanks cannot say it (CAP_40, CAP_UNLOCKED); 0: none
+	bool   steady     = false; // Unlocked acts: the vblanks stay a period apart whatever is flipped, and the TV's port flips between them too
 };
 
 // The PS5's VRR range is 48 to 120 Hz; two vblanks are at least a millisecond apart.
@@ -66,9 +67,45 @@ constexpr double CAP_40_FRAME = 1.0 / 40.0;
 constexpr bool   Takes40(bool vrr, uint32_t display_hz) {
 	return vrr && display_hz >= HIGH_RATE_HZ;
 }
+// The player's "Unlocked" (KYTY_FLIP_RATE=unlocked): the TV's port may flip up to 120 times a second while the title keeps its 60 vblanks. A title that waits for
+// its flips alone then draws more; one that waits for vblanks, or counts them, stays at 60 and at its speed. (With 120 vblanks for all it would run at twice that.)
+constexpr int    CAP_UNLOCKED       = 4;
+constexpr double CAP_UNLOCKED_FRAME = 1.0 / 120.0;
+enum class Unlocked { NotChosen, Acts, OwnHighRate, Screen, OutputRate, FrameLimit, FlipGroup, FrameGeneration }; // ... or what is in the way
+struct UnlockedAsk {
+	uint32_t title_hz         = 0; // TitleVblankHz: 120 in a title's own 120 Hz mode, and beside a headset's port
+	bool     flip_group       = false; // another port's flips go out with the TV's (sceVideoOutSetFlipMaster): that port would leave its vblanks too
+	uint32_t output_hz        = 0; // OutputHz: 60 with a rate of 60 set by hand
+	uint32_t display_hz       = 0; // DisplayHz; 0: not known
+	bool     frame_generation = false; // FrameGen::Enabled
+	bool     vrr              = false; // Active
+	double   pictures_hz      = 0;     // PictureHz: with gamescope's frame limit and the one of KytyLink's app
+};
+// Whether it acts, once it was chosen. Where it does not, the title gets what a cap of 60 (0) gives it. Nothing is guessed from the game's behaviour: these are the
+// title's own output mode and ports, what gamescope or the window system says of the screen, and choices of the player's. What reads as a 120 Hz screen and is none: a limit
+// nobody tells Kyty of (a desktop's own, or gamescope's with KYTY_DISPLAY_PACE=0). The pictures then wait in line, which holds the title back, and its vblanks
+// are 60 all the same. VideoOutVrrTests has the table, VideoOutTitleTests that a title is told nothing else where it stays quiet.
+// Of several the first is the one the player is told: the screen before what is chosen, and a frame limit before the rest, as it can leave less than 60.
+constexpr Unlocked UnlockedActs(const UnlockedAsk& ask) {
+	if (ask.title_hz >= HIGH_RATE_HZ) return Unlocked::OwnHighRate;
+	if (ask.display_hz < HIGH_RATE_HZ) return Unlocked::Screen;
+	if (ask.output_hz < HIGH_RATE_HZ) return Unlocked::OutputRate;
+	// With VRR any time above a 60th of a second gains; at a fixed rate pictures are taken at 120 ticks a second, and all of them have to get through.
+	const bool room = ask.vrr ? ask.pictures_hz > DEFAULT_RATE_HZ : ask.pictures_hz >= HIGH_RATE_HZ;
+	if (!room) return Unlocked::FrameLimit;
+	if (ask.flip_group) return Unlocked::FlipGroup;
+	return ask.frame_generation ? Unlocked::FrameGeneration : Unlocked::Acts;
+}
+// Steady vblanks are counted from when they were due, so that the thread's lateness does not add up. One that comes later than this (the process stood still) is
+// where the count begins again: what was missed is not made up for in a burst.
+constexpr double STEADY_MOST_BEHIND = 0.1;
+constexpr double SteadyVblank(double due, double now) {
+	return now - due > STEADY_MOST_BEHIND ? now : due;
+}
 // The flip rate that stands for a cap: itself, or for CAP_40 none (0) where time holds it. Elsewhere the most frames in whole vblanks that are no more
 // than 40: every third of 120 (the title's 120 Hz mode, 40 a second), every second of 60 (30).
 constexpr int FlipRateOfCap(int cap, uint32_t vblank_hz, bool takes_40) {
+	if (cap == CAP_UNLOCKED) return 0; // (every vblank: what holds where Unlocked does not act)
 	if (cap != CAP_40) return cap;
 	if (takes_40 && vblank_hz < HIGH_RATE_HZ) return 0;
 	return vblank_hz <= 40 ? 0 : static_cast<int>((vblank_hz + 39) / 40) - 1;
@@ -122,7 +159,9 @@ inline double FlipDue(double last_flip, int flip_rate, const Timing& t) {
 // large value when none is): then, but not sooner than min_vblank after the last vblank. Otherwise one
 // period after the last vblank, as at a fixed rate; while a flip is pending (the title asked for it and
 // its frame is not done) the output waits for it up to the display's lowest refresh.
+// Steady vblanks come one period after the last whatever is flipped.
 inline double NextVblank(double last_vblank, double flip_due, bool flip_pending, const Timing& t) {
+	if (t.steady) return last_vblank + t.period;
 	const double idle = last_vblank + (flip_pending ? std::max(t.period, t.max_hold) : t.period);
 	return std::min(idle, std::max(flip_due, last_vblank + t.min_vblank));
 }

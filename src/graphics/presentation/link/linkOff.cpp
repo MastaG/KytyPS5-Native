@@ -6,6 +6,7 @@
 #include "graphics/presentation/link/link.h"
 #include "graphics/presentation/link/linkedDevices.h"
 #include "graphics/presentation/link/settings.h"
+#include "graphics/presentation/link/setupThere.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -50,5 +51,9 @@ void LetAsk(bool) {}
 void TurnAway() {}
 std::shared_ptr<Vr::HeadsetOverlay> Overlay() { return nullptr; }
 std::optional<Figures> GetFigures() { return std::nullopt; }
+struct SetupThere::Inside {};
+SetupThere::SetupThere(const char*) {}
+SetupThere::~SetupThere() = default;
+bool SetupThere::Asked() { return false; }
 
 } // namespace Libs::Link

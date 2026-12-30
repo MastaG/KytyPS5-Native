@@ -52,6 +52,8 @@ public:
 
 	// It could not start or was lost: no frame generation until the presenter makes a new one.
 	[[nodiscard]] virtual bool Failed() const = 0;
+	// ... and what that says about another one.
+	[[nodiscard]] virtual Ended HowEnded() const { return Ended::ForGood; }
 	// False: it is not there yet, or has failed. It is given no frame then, and asked for none.
 	[[nodiscard]] virtual bool Ready() const = 0;
 	// The next frame starts a new history (a pause, an unusable frame): it is not interpolated with the one before.

@@ -46,6 +46,7 @@ private:
 		Frame*  frame     = nullptr;
 		bool    generated = false;
 		int64_t slot      = 0;
+		bool    to_draw   = false; // ahead of its time, once it has come
 	};
 	// No more wait than this: each keeps 32 MiB at 4K.
 	static constexpr size_t kMost = 4;
@@ -56,7 +57,7 @@ private:
 	Picture::FrameGen::SlotPace m_pace;
 	std::deque<Waiting>         m_waiting; // the next one first
 	int64_t                     m_shown = -1;   // the last one that a picture was handed over in
-	uint64_t                    m_tick  = 0;    // the submission of the last generated picture
+	FrameGenCommon::Made        m_made;         // the last generated picture
 	double                      m_flip  = 0;    // its flip
 	bool                        m_seen  = true; // it is done
 };
