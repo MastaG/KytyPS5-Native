@@ -1205,7 +1205,8 @@ PICTURE_TEST(RunGivesUpASilentServer) {
 
 // It stood still with the whole machine, for which memory was short though 244 MiB are left: the player reads that it waits, his choice stays, and it comes back.
 PICTURE_TEST(RunWaitsAfterAStandstill) {
-	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}}, "PPSA01341");
+	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""},
+	                        {"KYTY_HLX_PATIENCE", "1"}}, "PPSA01341");
 	auto& session = run.upscaler.Session();
 	Proves(run);
 	Starts(run);

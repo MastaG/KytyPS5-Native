@@ -63,7 +63,8 @@ public:
 		// Whether somebody looks for room for a run that ended for lack of memory (RoomAgain). If not it has failed as any other (Machine::waits). One that was only
 		// late comes back in any case.
 		bool looks_for_room = true;
-		// A server that lives and is late is waited for (FrameFailed, TryOut), and one given up comes back. If not its first late answer ends the run for good.
+		// A server that lives and is late is waited for (FrameFailed, TryOut), and one given up comes back; whether it was for lack of memory is told by how long
+		// memory was waited for. If not, its first late answer ends the run, for good unless the system was just seen short of memory, whatever was waited for.
 		bool patient = false;
 	};
 	Session(const Parts& parts, const Pipelining& pipelining): parts_(parts), pipelining_(pipelining), machine_ {.waits = parts.looks_for_room} {}
@@ -175,7 +176,7 @@ private:
 	mutable std::mutex mutex_; // for these
 	Machine            machine_;
 	Runs               runs_;
-	Memory::LackOfMemory lack_;
+	Memory::LackOfMemory lack_ {parts_.patient};
 	int                late_times_ = 0; // frames, by FrameFailed's count
 	double             late_at_    = -1e9;
 	std::atomic<Phase> phase_ {Phase::Off}; // machine_'s, for those who ask at each command. What a phase promises is there before it is set.

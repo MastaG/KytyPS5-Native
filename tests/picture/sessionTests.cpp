@@ -467,6 +467,23 @@ PICTURE_TEST(RunLateServerEndsItself) {
 	}
 }
 
+// KYTY_HLX_PATIENCE off: a run ends for lack of memory when less than the margin was available, whatever was waited for, and not for what was waited for alone.
+PICTURE_TEST(RunWithoutPatienceAsksForTheDipAlone) {
+	for (const bool dip: {true, false}) {
+		for (const FrameAnswer& answer: {Late(), Late({.full_stall_ms = 400}), Refused()}) {
+			FakeSession m({}, {}, false, false);
+			CHECK(m.Start());
+			m.session.NoteMemory({.available = 500, .stalled_ms = 100});
+			m.session.NoteMemory({.available = dip ? 40 : 500, .stalled_ms = 100});
+			m.session.FrameFailed(answer);
+			CHECK(m.session.Now().no_room == dip);
+			g_now += 2;
+			m.session.StopWhenDrained(kNothingOwed);
+			CHECK(Is(m.session, dip ? Phase::Waiting : Phase::Failed, FailedAt::Frame));
+		}
+	}
+}
+
 PICTURE_TEST(RunWithoutPatience) { // KYTY_HLX_PATIENCE
 	FakeSession f({}, {}, false, false);
 	f.trial_ms = 50;

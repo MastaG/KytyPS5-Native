@@ -106,7 +106,7 @@ bool Session::ShortLately() const {
 }
 
 void Session::FrameFailed(const FrameAnswer& answer) {
-	const bool for_memory = answer.NoRoom() || WaitedForMemory(answer.stood_still, answer.waited_ms) || ShortLately();
+	const bool for_memory = answer.NoRoom() || (parts_.patient && WaitedForMemory(answer.stood_still, answer.waited_ms)) || ShortLately();
 	const bool late       = parts_.patient && answer.end == FrameEnd::Timeout;
 	const bool too_often  = late && !for_memory && LateTooOften(answer);
 	const bool of_a_late  = behind_ && answer.end == FrameEnd::Refused; // (the word on it, from a server whose own limit is over too)

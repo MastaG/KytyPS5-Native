@@ -60,8 +60,8 @@ PICTURE_TEST(PressureSecond) {
 // Whether what fails now does so for lack of memory. `stalled_ms`: in which all waited for memory, since the machine's start.
 PICTURE_TEST(PressureExplainsAFailure) {
 	const auto has = [](long available, double stalled_ms) { return SystemMemory {.available = available, .stalled_ms = stalled_ms}; };
-	const auto plays = [&](long available, double stall_a_look) { // two seconds of a game with looks four times a second, then a failure at the last one
-		LackOfMemory l;
+	const auto plays = [&](long available, double stall_a_look, bool asks = true) { // two seconds of a game with looks four times a second, then a failure at the last one
+		LackOfMemory l(asks);
 		double       at = 100, stalled = 5000;
 		for (int i = 0; i < 8; i++) l.Look(has(500, stalled += 7), at += 0.25); // (3 % is usual)
 		for (int i = 0; i < 8; i++) l.Look(has(available, stalled += stall_a_look), at += 0.25);
@@ -69,9 +69,10 @@ PICTURE_TEST(PressureExplainsAFailure) {
 	};
 	CHECK(plays(40, 100));
 	CHECK(!plays(40, 7) && !plays(40, 0)); // a dip that hurts nobody: who fails now has another reason
+	CHECK(plays(40, 7, false) && plays(63, 0, false) && !plays(64, 100, false)); // KYTY_HLX_PATIENCE off: the dip alone
 	CHECK(!plays(64, 100) && plays(63, 100)); // memory is there, whatever was waited for it: the wait itself is judged by common/standstill.h
 
-	LackOfMemory l;
+	LackOfMemory l(true);
 	l.Look(has(500, 1000), 100);
 	l.Look(has(40, 1200), 100.25);
 	l.Look(has(600, 1200), 100.5); // (what has died has given its memory back)
@@ -80,11 +81,11 @@ PICTURE_TEST(PressureExplainsAFailure) {
 	l.Look(has(40, 1210), 200.005);
 	CHECK(!l.Lately(200.005));
 
-	LackOfMemory first; // nobody knows what went before: the dip has to do, as with a kernel that does not say it
+	LackOfMemory first(true); // nobody knows what went before: the dip has to do, as with a kernel that does not say it
 	CHECK(!first.Lately(0));
 	first.Look(has(40, 1000), 100);
 	CHECK(first.Lately(100));
-	LackOfMemory old;
+	LackOfMemory old(true);
 	for (double at = 100; at < 102; at += 0.25) old.Look(has(at < 101 ? 500 : 40, -1), at);
 	CHECK(old.Lately(101.75));
 }
