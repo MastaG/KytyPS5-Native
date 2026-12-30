@@ -32,6 +32,7 @@ fi
 if [ -n "$remove" ]; then
 	systemctl disable --now kyty-lodhw.service 2>/dev/null || true
 	rm -f "$unit" /usr/local/bin/kyty-lodhw /var/usrlocal/bin/kyty-lodhw /var/lib/kyty-lodhw/kyty-lodhw
+	sh "$dir/kyty-gpu-right.sh" remove || true
 	systemctl daemon-reload
 	echo "kyty-lodhw removed"
 	if [ -e "$zswap_conf" ]; then
@@ -44,6 +45,9 @@ fi
 getent group render >/dev/null || { echo "this system has no group 'render'" >&2; exit 1; }
 install -Dm755 "$dir/kyty-lodhw" "$bin/kyty-lodhw"
 command -v restorecon >/dev/null 2>&1 && restorecon "$bin/kyty-lodhw" 2>/dev/null || true
+# The starter is for the player's own group, not for all in the group render: it can give any program a higher priority.
+player=${user:-$(id -nu "${PKEXEC_UID:-${SUDO_UID:-0}}")}
+sh "$dir/kyty-gpu-right.sh" install "$(id -g "$player")" || true
 sed "s|@BIN@|$bin|g" "$dir/kyty-lodhw.service" > "$unit"
 chmod 644 "$unit"
 systemctl daemon-reload

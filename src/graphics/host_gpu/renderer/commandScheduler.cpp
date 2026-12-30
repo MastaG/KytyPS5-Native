@@ -4,6 +4,7 @@
 #include "common/debugCounters.h"
 #include "graphics/host_gpu/graphicContext.h"
 
+#include <utility>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -36,11 +37,11 @@ static size_t CountPresentation(const CommandScheduler* scheduler) {
     return it==g_presentation_counts.end()?0:it->second;
 }
 
-CommandScheduler::CommandPool::CommandPool(GraphicContext& graphics, MasterSemaphore& master)
+CommandScheduler::CommandPool::CommandPool(GraphicContext& graphics, MasterSemaphore& master, uint32_t family)
     : m_graphics(graphics), m_master(master) {
-	EXIT_IF(graphics.queue_family == static_cast<uint32_t>(-1));
+	EXIT_IF(family == static_cast<uint32_t>(-1));
 	vk::CommandPoolCreateInfo create {};
-	create.queueFamilyIndex = graphics.queue_family;
+	create.queueFamilyIndex = family;
 	create.flags            = vk::CommandPoolCreateFlagBits::eTransient |
 	                          vk::CommandPoolCreateFlagBits::eResetCommandBuffer;
 	const auto result       = graphics.device.createCommandPool(&create, nullptr, &m_pool);
@@ -99,13 +100,31 @@ bool CommandScheduler::InDeferredOperation() noexcept {
 	return g_deferred_callback_scheduler != nullptr;
 }
 
-CommandScheduler::CommandScheduler(RenderContext& context, GraphicContext& graphics)
-    : m_master(graphics), m_context(context), m_graphics(graphics),
-      m_command_pool(graphics, m_master), m_command(*this),
-      m_priority_thread([this](std::stop_token stop) { PriorityOperationsThread(stop); }) {}
+namespace {
+vk::Queue QueueFor(const GraphicContext& graphics, CommandScheduler::Work work) {
+	const vk::Queue own = work == CommandScheduler::Work::Presents ? graphics.present_queue : work == CommandScheduler::Work::Flips ? graphics.flip_queue : nullptr;
+	return own != nullptr ? own : graphics.queue;
+}
+} // namespace
+
+CommandScheduler::CommandScheduler(RenderContext& context, GraphicContext& graphics, Work work)
+    : m_master(graphics), m_context(context), m_graphics(graphics), m_queue(QueueFor(graphics, work)),
+      m_queue_mutex(m_queue == graphics.queue ? &graphics.queue_mutex : work == Work::Flips ? &graphics.flip_queue_mutex : &graphics.present_queue_mutex),
+      m_family(m_queue == graphics.queue ? graphics.queue_family : graphics.present_queue_family),
+      m_command_pool(graphics, m_master, m_family), m_command(*this),
+      m_priority_thread([this](std::stop_token stop) { PriorityOperationsThread(stop); }) {
+	if (m_queue == graphics.queue) return;
+	m_detour_pool = std::make_unique<CommandPool>(graphics, m_master, graphics.queue_family);
+	vk::SemaphoreTypeCreateInfo type {};
+	type.semaphoreType = vk::SemaphoreType::eTimeline;
+	vk::SemaphoreCreateInfo create {};
+	create.pNext = &type;
+	EXIT_IF(graphics.device.createSemaphore(&create, nullptr, &m_detour_done) != vk::Result::eSuccess);
+}
 
 CommandScheduler::~CommandScheduler() {
 	Shutdown();
+	if (m_detour_done != nullptr) m_graphics.device.destroySemaphore(m_detour_done, nullptr);
 }
 
 void CommandScheduler::Shutdown() {
@@ -201,10 +220,11 @@ void CommandScheduler::Wait(uint64_t tick) {
 		// A stream-buffer wrap can wait while a draw is being prepared through a reference to
 		// Current(). The wrapper stays stable while its pooled Vulkan buffer is retired. Deferred
 		// resources are released only at the next GPU operation boundary.
+		const bool detour         = m_on_detour; // (what is still to come needs the graphics queue as well)
 		const auto submitted_tick = Submit();
 		EXIT_IF(submitted_tick != tick);
 		m_master.Wait(tick);
-		BeginNext();
+		BeginCommand(detour);
 	} else {
 		m_master.Wait(tick);
 	}
@@ -356,50 +376,92 @@ CommandBuffer& CommandScheduler::Current() {
 	return m_command;
 }
 
-CommandBuffer& CommandScheduler::BeginCommand() {
+CommandBuffer& CommandScheduler::BeginCommand(bool graphics) {
 	EXIT_IF(!m_command.IsInvalid());
-	m_command.m_buffer = m_command_pool.Commit();
+	m_on_detour        = (graphics || m_all_over_graphics) && m_detour_pool != nullptr;
+	m_recording_family = m_on_detour ? m_graphics.queue_family : m_family;
+	m_command.m_buffer = (m_on_detour ? *m_detour_pool : m_command_pool).Commit();
 	m_command.Begin();
 	return m_command;
 }
 
-uint64_t CommandScheduler::Submit(SubmitInfo submit) {
-	EXIT_IF(m_command.IsInvalid());
+void CommandScheduler::Send(vk::Queue queue, const SubmitInfo& submit, vk::CommandBuffer buffer, uint64_t tick) {
+	vk::TimelineSemaphoreSubmitInfo timeline_info {};
+	timeline_info.waitSemaphoreValueCount   = submit.num_wait_semaphores;
+	timeline_info.pWaitSemaphoreValues      = submit.wait_ticks.data();
+	timeline_info.signalSemaphoreValueCount = submit.num_signal_semaphores;
+	timeline_info.pSignalSemaphoreValues    = submit.signal_ticks.data();
 
-	m_command.End();
-	const auto buffer   = m_command.m_buffer;
-	auto&      graphics = m_graphics;
-	EXIT_IF(graphics.queue == nullptr);
+	vk::SubmitInfo submit_info {};
+	submit_info.pNext                = &timeline_info;
+	submit_info.waitSemaphoreCount   = submit.num_wait_semaphores;
+	submit_info.pWaitSemaphores      = submit.wait_semaphores.data();
+	submit_info.pWaitDstStageMask    = submit.wait_stages.data();
+	submit_info.commandBufferCount   = buffer != nullptr ? 1 : 0;
+	submit_info.pCommandBuffers      = &buffer;
+	submit_info.signalSemaphoreCount = submit.num_signal_semaphores;
+	submit_info.pSignalSemaphores    = submit.signal_semaphores.data();
 
-	vk::Result result;
-	uint64_t   tick;
-	{
-		Common::LockGuard lock(graphics.queue_mutex);
-		tick = m_master.NextTick();
-		submit.AddSignal(m_master.Handle(), tick);
-
-		vk::TimelineSemaphoreSubmitInfo timeline_info {};
-		timeline_info.waitSemaphoreValueCount   = submit.num_wait_semaphores;
-		timeline_info.pWaitSemaphoreValues      = submit.wait_ticks.data();
-		timeline_info.signalSemaphoreValueCount = submit.num_signal_semaphores;
-		timeline_info.pSignalSemaphoreValues    = submit.signal_ticks.data();
-
-		vk::SubmitInfo submit_info {};
-		submit_info.pNext                = &timeline_info;
-		submit_info.waitSemaphoreCount   = submit.num_wait_semaphores;
-		submit_info.pWaitSemaphores      = submit.wait_semaphores.data();
-		submit_info.pWaitDstStageMask    = submit.wait_stages.data();
-		submit_info.commandBufferCount   = 1;
-		submit_info.pCommandBuffers      = &buffer;
-		submit_info.signalSemaphoreCount = submit.num_signal_semaphores;
-		submit_info.pSignalSemaphores    = submit.signal_semaphores.data();
-
-		result = graphics.queue.submit(1, &submit_info, nullptr);
-	}
+	const auto result = queue.submit(1, &submit_info, nullptr);
 	Common::DebugCounters::Add(Common::DebugCounters::Counter::QueueSubmits);
-
 	if (result != vk::Result::eSuccess) {
 		EXIT("vkQueueSubmit failed: %s, tick=%" PRIu64 "\n", vk::to_string(result).c_str(), tick);
+	}
+}
+
+void CommandScheduler::NeedGraphics() {
+	if (!OwnQueue() || m_on_detour) return;
+	CheckActive();
+	if (m_command.Used()) {
+		Submit();
+	} else { // (its buffer goes back unsubmitted: the pool gives it out again once this tick is over)
+		m_command.End();
+		m_command.m_buffer = nullptr;
+	}
+	BeginCommand(true);
+}
+
+void CommandScheduler::After(CommandScheduler& other, uint64_t tick) {
+	if (m_queue == other.m_queue || tick <= m_after_tick || other.IsFree(tick)) return;
+	EXIT_IF(m_after != nullptr && m_after != other.m_master.Handle()); // (one other at a time)
+	EXIT_IF(tick >= other.CurrentTick());                              // (not submitted yet: the queue would stand, for good if the other waits for this one)
+	m_after      = other.m_master.Handle();
+	m_after_tick = tick;
+}
+
+uint64_t CommandScheduler::Submit(SubmitInfo submit) {
+	EXIT_IF(m_command.IsInvalid());
+	if (const auto after = std::exchange(m_after, nullptr); after != nullptr) submit.AddWait(after, std::exchange(m_after_tick, 0));
+
+	m_command.End();
+	auto buffer = m_command.m_buffer;
+	EXIT_IF(m_queue == nullptr);
+	uint64_t tick;
+	if (std::exchange(m_on_detour, false)) {
+		// The graphics queue runs it, behind all that this scheduler was given before; and a submission without commands takes its place on the
+		// scheduler's own queue: what comes after it waits for it, and its tick comes in its turn. (One thread submits here at a time.)
+		tick = m_master.NextTick();
+		SubmitInfo detour = submit;
+		detour.num_signal_semaphores = 0;
+		// Right behind another detour the graphics queue's own order is enough, and that one waited for all before it. Waiting for the tick all the same would take
+		// the way over both queues, and the title's frame would get in between: the second of two such submissions for a picture then came a frame late.
+		if (std::exchange(m_last_detour, tick) != tick - 1) detour.AddWait(m_master.Handle(), tick - 1);
+		detour.AddSignal(m_detour_done, tick);
+		m_detours.fetch_add(1, std::memory_order_relaxed);
+		{
+			Common::LockGuard lock(m_graphics.queue_mutex);
+			Send(m_graphics.queue, detour, buffer, tick);
+		}
+		submit.num_wait_semaphores = 0;
+		submit.AddWait(m_detour_done, tick);
+		submit.AddSignal(m_master.Handle(), tick);
+		Common::LockGuard lock(*m_queue_mutex);
+		Send(m_queue, submit, nullptr, tick);
+	} else {
+		Common::LockGuard lock(*m_queue_mutex);
+		tick = m_master.NextTick();
+		submit.AddSignal(m_master.Handle(), tick);
+		Send(m_queue, submit, buffer, tick);
 	}
 
 	m_command.m_buffer = nullptr;
