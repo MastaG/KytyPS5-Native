@@ -1,0 +1,12 @@
+{
+	"schema": "kyty-qssr-builds",
+	"builds": [
+		{
+			"checksum": "42f01418659a6e0861555e60ceb14ce3c3b07daae47ff468a7fd104d24947aa9",
+			"build": "15.0.0.0 build 80",
+			"rank": 1,
+			"weights": {"at": 495056, "bytes": 211520},
+			"may_stay_unanswered": ["ICkECTBxrMw", "8Kly1JrJUlw", "BYcSvEsINWU", "N7M3+N-sBCw", "gQkqkLttcpw", "pxx-GoOSdw4", "zARR5aCmkoY"]
+		}
+	]
+}

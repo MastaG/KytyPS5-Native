@@ -2,6 +2,11 @@
 #pragma once
 
 #include <cstdint>
+#include <filesystem>
+
+namespace Loader {
+class SymbolDatabase;
+}
 
 namespace Picture::Run {
 
@@ -16,5 +21,11 @@ void ShaderCreated(uint64_t code);
 // From AgcCbDispatch, on the thread that calls it: `pc` its return address, `frame` its frame address, `packet` the guest command
 // buffer cursor where its DISPATCH_DIRECT goes. The four jobs of a game's own FSR 3 are read here.
 void CaptureHost(uint64_t pc, uint64_t frame, uint64_t packet);
+// With KYTY_QSSR=1, once: a game that brings a build of the QSSR library that Kyty knows leaves a copy with Kyty (upscale/qssr/library.h). `game`: its folder or the
+// root of its archive. Returns at once.
+void TakeQssr(const std::filesystem::path& game);
+
+// kyty_emulator --qssr-check, without a game running (upscale/qssr/check.h). It writes to stdout; the answer is the program's.
+int CheckQssr(const Loader::SymbolDatabase& functions); // Kyty's (Libs::InitAll)
 
 } // namespace Picture::Run

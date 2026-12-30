@@ -20,6 +20,8 @@ struct RunOptions {
 };
 
 void Run(const RunOptions& options);
+// kyty_emulator --qssr-check: Kyty's functions and the guest's memory for the QSSR library, and nothing else: no title, no window, no GPU.
+int CheckQssr();
 int LoadExec(const char* path, const char* const argv[]);
 
 } // namespace Emulator

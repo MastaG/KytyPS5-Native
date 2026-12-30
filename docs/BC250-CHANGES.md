@@ -46,6 +46,7 @@ Switches are environment variables (env file `~/.config/KytyPS5-Native/env/<titl
 
 | Change | Notes |
 |---|---|
+| QSSR, Sony's upscaler for the PS5, from a game of the player's (its first step: nothing is upscaled with it yet). A game that brings a build of the library that Kyty knows leaves a copy in `~/.local/share/KytyPS5-Native/qssr` when it starts; `kyty_emulator --qssr-check` loads the copy without a game and says how much memory a context takes. Kyty ships no part of the library | Off. `KYTY_QSSR=1` turns it on, `KYTY_QSSR_STORE=0` the copy off |
 | Upscaler profiles: `kytyps5-run.sh` picks a tested profile and its title defaults by itself; a TAA profile for the open-world title (`beta/title-profiles/`, also its US/EU and JP ids) | game TAA, HLX (FSR 4 / HelixSR), FSR 3 FG |
 | Merged the beta fork's main through `b37cf543`: HLX profile, render presets as eboot patches (quality 1440p->4K, balanced 1296p, performance 1080p); the run script sets up HLX (HelixSR zip, helper, Proton) by itself | |
 | HDR: a title's HDR final composite (`upscale_composite.hdr`; the open-world title's from Vad). The final pass the title actually draws picks the variant. In HDR a profile with only an SDR composite keeps the game's TAA | |
