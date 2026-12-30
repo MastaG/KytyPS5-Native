@@ -393,6 +393,7 @@ struct Machine {
 		fs::copy_file(LINK_SERVICE_RUN_SCRIPT, bin / "kytyps5-run.sh");
 		(void)chmod((bin / "kytyps5-run.sh").c_str(), 0755);
 		Put(bin / "kytyps5-decky.py", "import sys\n");
+		Put(config / "kytylink", "network\n");
 		Game(game, "MADE00001");
 		const std::string head = "#!/bin/bash\nT='" + at.string() + "'\nsay() { local w line=$1; shift; for w in \"$@\"; do line+=\" [$w]\"; done; echo \"$line\" >> \"$T/said\"; }\n";
 		// systemd: what it is to run is no child of who asks.
@@ -643,6 +644,22 @@ void WithoutSteam() {
 	Put(m.at / "screens/X0", "");
 	Put(m.at / "no-systemd", "");
 	CHECK(run.Start(title, PlayOn::InHeadset, {}, text) == RunAnswer::Failed && std::string_view(text.data()) == "Cannot be started" && !fs::exists(m.runtime / "kytyps5-next-start"));
+}
+
+// A title that takes no part in KytyLink, by its own settings: it runs at the TV, and whoever waits for it at an app is told so at once.
+void OnlyAtTheMachine() {
+	Machine           m("only");
+	TitleRun          run(m.Where());
+	const ListedTitle title {.id = Id("MADE00001"), .path = m.game};
+	Put(m.config / "env/MADE00001", "KYTY_KYTYLINK=0\n");
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(COMES, [&] { return m.Runs(); }));
+	const auto how = run.HasEnded(title.id, NowUs());
+	CHECK(how && how->why == RunEnd::NotStarted && std::string_view(how->text.data()) == "TV only" && m.Runs());
+	CHECK(run.Runs() && !run.Runs()->ended); // it runs all the same, and nothing else starts
+	KytyLink::LibraryText text;
+	CHECK(run.Start(title, PlayOn::AsSet, {}, text) == RunAnswer::Failed && std::string_view(text.data()) == "Another game runs");
+	Put(m.at / "ends", "0");
+	CHECK(Within(COMES, [&] { return m.IsPutAway(); }));
 }
 
 // Ended from outside just when it comes to the emulator, on a machine that is so busy that the script's word on its shell takes a second.
@@ -1219,7 +1236,7 @@ void LeftAndCrashed() {
 
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)()> CASES[] = {
-	CASE(WithoutSteam), CASE(EndedAsItComes), CASE(AsAProgram), CASE(LeftAndCrashed), CASE(EndedAtARestart), CASE(EndedBeforeItComes), CASE(NoPlaces), CASE(WithSteam), CASE(TheEntrySteam), CASE(AShellThatStays),
+	CASE(WithoutSteam), CASE(EndedAsItComes), CASE(AsAProgram), CASE(LeftAndCrashed), CASE(EndedAtARestart), CASE(EndedBeforeItComes), CASE(NoPlaces), CASE(WithSteam), CASE(TheEntrySteam), CASE(OnlyAtTheMachine), CASE(AShellThatStays),
 	CASE(ThoseThatGo), CASE(Pictures), CASE(NeverThere), CASE(Art), CASE(TheList)};
 #undef CASE
 

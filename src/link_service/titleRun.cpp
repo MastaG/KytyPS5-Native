@@ -161,7 +161,8 @@ std::optional<TitleRun::Running> TitleRun::Now() const {
 	             .process = Number<int>(words["pid"]),
 	             .began   = Number<uint64_t>(words["began"]),
 	             .shell   = Number<int>(words["shell"]),
-	             .ended   = words["state"] == "ended"};
+	             .ended   = words["state"] == "ended",
+	             .alone   = words["link"] == "0"};
 	if (now.title.empty() || now.began == 0 || BeganAt(now.process) != now.began) {
 		return std::nullopt;
 	}
@@ -316,7 +317,7 @@ std::optional<KytyLink::TitlesHere::Ended> TitleRun::HasEnded(const KytyLink::Ti
 		return is_over(RunEnd::Stopped);
 	}
 	if (now && now->title == id) {
-		return std::nullopt;
+		return now->alone && !now->ended ? std::optional(is_over(RunEnd::NotStarted, "TV only")) : std::nullopt; // (it runs: for the service it has not begun, and nobody waits for it)
 	}
 	if (!ours) {
 		return now_us >= m_asked.since_us + UNSAID_US ? std::optional(is_over(RunEnd::Unknown)) : std::nullopt;

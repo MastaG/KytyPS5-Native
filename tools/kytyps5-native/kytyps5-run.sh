@@ -180,14 +180,14 @@ mkdir -p "$SHARE/data" "$SHARE/logs"
 LOG=$SHARE/logs/$TITLE.log
 RUNTIME=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 NEXT=$RUNTIME/kytyps5-next-start
-RUN_SHELL= EMU_STATUS= WATCH= LEFT=0
+RUN_SHELL= RUN_LINK= EMU_STATUS= WATCH= LEFT=0
 # Beside the lock: which game this is, by which process and unit, and whether it runs or has ended and is still being put away.
 running_is() { # <runs | ended>
 	local fields unit
 	fields=$(cat /proc/$$/stat 2>/dev/null)
 	read -r -a fields <<< "${fields##*) }" # (from the third on: the 22nd is when it began)
 	unit=$(sed -n 's|.*/\(kytyps5-[^/]*\)\.service$|\1|p' /proc/self/cgroup 2>/dev/null | head -1)
-	printf 'title=%s\npid=%s\nbegan=%s\nunit=%s\nshell=%s\nstate=%s\n' "$TITLE" "$$" "${fields[19]:-0}" "$unit" "$RUN_SHELL" "$1" > "$SHARE/.running-title.new" &&
+	printf 'title=%s\npid=%s\nbegan=%s\nunit=%s\nshell=%s\nlink=%s\nstate=%s\n' "$TITLE" "$$" "${fields[19]:-0}" "$unit" "$RUN_SHELL" "$RUN_LINK" "$1" > "$SHARE/.running-title.new" &&
 		mv "$SHARE/.running-title.new" "$SHARE/.running-title"
 }
 ended_by() { # <status> <quit | stopped | crashed | memory | not-started | unknown> [a few words for the player]
@@ -2087,8 +2087,11 @@ oom_adj() {
 		;;
 	*) EXTRA_ARGS+=(--vr-auto) ;;
 	esac
-	# KytyLink's service ends the game as this shell's child: it has to know the shell before there is one.
+	# KytyLink's service ends the game as this shell's child: it has to know the shell before there is one. And whether the
+	# game will come to it at all.
 	RUN_SHELL=$BASHPID
+	RUN_LINK=0
+	[ "${KYTY_KYTYLINK:-}" != 1 ] || RUN_LINK=1
 	running_is runs
 	is_unwanted && exit 143
 	if [ "${KYTYPS5_LOG:-1}" = 0 ]; then
