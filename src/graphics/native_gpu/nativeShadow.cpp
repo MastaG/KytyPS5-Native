@@ -7889,7 +7889,8 @@ private:
 	//   KYTY_NATIVE_GPU_WATCH_GFX_MS      T1, clamp(0.3 x amdgpu's gfx lockup_timeout, 500, 1500)
 	//   KYTY_NATIVE_GPU_WATCH_STREAM_MS   T1s, 3000
 	//   KYTY_NATIVE_GPU_WATCH_STREAM_END  0 (default) | 1: at T1s the title is stopped | the chain ends and the title goes on
-	//   KYTY_NATIVE_GPU_WATCH_STANDSTILL  0 (default) | 1: time in which this thread did not run is not counted as a stall
+	//   KYTY_NATIVE_GPU_WATCH_STANDSTILL  0 (default) | 1: time in which this thread did not run is not counted as a stall (with amdgpu.gpu_recovery
+	//                                     other than 0: only for as long as a stop is still done before amdgpu's timer)
 	//   KYTY_NATIVE_GPU_WATCH_MARGIN_MS   1000: the stop has to be done this long before amdgpu's timer
 	//   KYTY_NATIVE_GPU_WATCH_L1_MS       300: L1's time before L2
 	//   KYTY_NATIVE_GPU_WATCH_FAULT       exit (default) | log
@@ -7948,6 +7949,7 @@ private:
 		m_watch_cfg.stream_end = m_watch_mode == WatchMode::On && EnvIs("KYTY_NATIVE_GPU_WATCH_STREAM_END", "1");
 		m_watch_cfg.chain_ms   = m_stream_max_s * 1e3;
 		m_watch_cfg.standstill = EnvIs("KYTY_NATIVE_GPU_WATCH_STANDSTILL", "1");
+		m_watch_cfg.recovery   = AmdgpuParam("gpu_recovery") != 0; // (-1: by the kind of GPU, or it cannot be read)
 		std::fprintf(stderr,
 		             "native watch: amdgpu gfx timeout %lld ms; on a GPU failure %s; watchdog %s (stall %.0f ms, stream park %.0f ms, margin "
 		             "%.0f ms, faults %s, wave kill %s); stream heads end after %.0f ms; a late CPU %s, a standstill of Kyty %s, a compute queue at "
@@ -7960,7 +7962,7 @@ private:
 		                                                : "on",
 		             m_watch_cfg.gfx_ms, m_watch_cfg.stream_ms, m_watch_cfg.margin_ms, m_watch_fault_exit ? "stop" : "logged",
 		             m_watch_sqkill ? "on" : "off", m_stream_max_s * 1e3, m_watch_cfg.stream_end ? "ends its chain" : "ends the title",
-		             m_watch_cfg.standstill ? "is not counted" : "counts as a stall", RingWaitsOn() ? "has no limit" : "counts as stuck");
+		             !m_watch_cfg.standstill ? "counts as a stall" : m_watch_cfg.recovery ? "is not counted until amdgpu's reset is near" : "is not counted", RingWaitsOn() ? "has no limit" : "counts as stuck");
 		// Sync mode's Disable deletes the submitter, and the sync path sees every job's end itself.
 		if (m_watch_mode == WatchMode::Off) {
 			return;

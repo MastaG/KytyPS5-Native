@@ -436,6 +436,49 @@ void TestStandstill() {
 	Check(r.Feed(s) == WatchTrigger::GfxStall, "KYTY_NATIVE_GPU_WATCH_STANDSTILL=0");
 }
 
+// Where amdgpu's timer resets the GPU, no standstill may take a hang past it: the stop begins while it still has its time, wherever in the job's life nobody
+// watched and for however long, unless the standstill itself outlasted that. Where it resets nothing a hang gets all of T1 watched.
+void TestStandstillAndRecovery() {
+	for (const int64_t t: {2000, 5000, 10000}) {
+		for (const bool recovery: {true, false}) {
+			for (double from = 20; from < static_cast<double>(t); from += 180) {
+				for (const double lasts: {100.0, 1000.0, 4000.0, 9000.0}) {
+					WatchConfig c = EndingConfig(t);
+					c.recovery    = recovery;
+					WatchDecider d(c), before([&] { WatchConfig off = c; off.standstill = false; return off; }());
+					double       at = -1, at_before = -1;
+					for (double now = 0, planned = 0; at < 0 || at_before < 0; planned = now + 20, now = now < from && planned >= from ? planned + lasts : planned) {
+						WatchSample s = Sample(now, true, 0, 1);
+						s.planned_ms  = planned;
+						at            = at < 0 && d.Feed(s) == WatchTrigger::GfxStall ? now : at;
+						at_before     = at_before < 0 && before.Feed(s) == WatchTrigger::GfxStall ? now : at_before;
+						Check(now < 60000, "found");
+					}
+					Check(at >= at_before, "never sooner than without the switch");
+					if (!recovery) {
+						Check(at >= c.gfx_ms && at <= c.gfx_ms + lasts + 20.0, "all of T1 watched");
+						continue;
+					}
+					const double last = static_cast<double>(t) - c.margin_ms - (t > 4000 ? 1000.0 : 0.0);
+					Check(d.LatestMs() == last && at <= std::max(at_before, last + 20.0), "in time for the stop, or as soon as without the switch");
+				}
+			}
+		}
+	}
+	// A chain that ended just before that moment still has its grace: what was not watched is not taken for the CP's.
+	WatchDecider d(EndingConfig());
+	WatchSample  s = Parked(0, 5);
+	(void)d.Feed(s);
+	double at = 0;
+	s.now_ms  = 4900; // (4880 ms of it not watched)
+	s.planned_ms = 20;
+	Check(d.Feed(s) == WatchTrigger::StandstillLog, "parked meanwhile");
+	Check(Poll(d, 4920, 9000, [](double) { return Parked(0, 5); }, &at) == WatchTrigger::StreamEnd && at == 7880.0, "the chain ends");
+	Check(Poll(d, 7900, 9000, [](double) { return Parked(0, 5, false); }, &at) == WatchTrigger::StreamStall && at == 8140.0, "and the CP has 250 ms to take it");
+	WatchConfig none = EndingConfig(-1);
+	Check(std::isinf(WatchDecider(none).LatestMs()), "no timer: no such moment");
+}
+
 // The stop has time for the wave kill, however late in its job's life a hang is found: with amdgpu.gpu_recovery=0 nothing else frees the ring.
 void TestStopHasTime() {
 	const auto found = [](int64_t t, double since) {
@@ -816,6 +859,7 @@ int main() {
 	TestChainEndsBeforeAmdgpusTimer();
 	TestHangBehindAnEndedChain();
 	TestStandstill();
+	TestStandstillAndRecovery();
 	TestStopHasTime();
 	TestDoneWordAfterEveryEnd();
 	TestHangInTheNewestChunk();

@@ -71,6 +71,10 @@ struct WatchConfig {
 	// whose threads may owe the GPU what it waits for, did not run then either. Only that is asked, not the kernel's count of
 	// waiting for memory: a GPU that hangs stops most of the title's threads, and then one that swaps is enough to raise it.
 	bool   standstill = false;
+	// What is not counted must not take a hang past amdgpu's timer where that resets the GPU (amdgpu.gpu_recovery other than 0, or
+	// not known): the BC-250 does not come back from it. So from the last moment at which a stop still has its time, all of the
+	// stall counts (LatestMs), as without the switch. With 0 the timer resets nothing, and what comes late is only late.
+	bool   recovery = true;
 
 	// T1's default: 30% of amdgpu's timeout, between 0.5 and 1.5 s. The audit (PR-9) saw gfx waits up to 54 ms and
 	// jobs up to 69 ms, so 1.5 s is a 20x margin; 1.5 s also leaves the stop 2.5 s of a 5 s timeout.
@@ -176,14 +180,15 @@ public:
 		if (m_c.standstill && s.planned_ms > 0.0) {
 			m_missed = std::min(whole, m_missed + std::max(0.0, s.now_ms - s.planned_ms));
 		}
-		const double stalled = whole - m_missed;
+		const double watched = whole - m_missed;
+		const double stalled = m_c.recovery && s.now_ms >= LatestMs() ? whole : watched;
 		if (s.stream_parked && m_c.stream_end) {
 			// The worker is late, not the GPU. The chain ends before amdgpu's timer for its job does, whatever held the worker
 			// up; asked again if the chain is still there.
 			const bool due = stalled >= m_c.stream_ms || (m_c.chain_ms > 0.0 && s.now_ms - s.gfx_start_ms >= m_c.chain_ms);
-			if (due && (!m_ended || stalled - m_ended_at >= m_c.grace_ms)) {
+			if (due && (!m_ended || watched - m_ended_at >= m_c.grace_ms)) {
 				m_ended    = true;
-				m_ended_at = stalled;
+				m_ended_at = watched;
 				return WatchTrigger::StreamEnd;
 			}
 		}
@@ -198,7 +203,7 @@ public:
 		}
 		if (m_ended) {
 			// The CP was given the end of its chain and takes it at once, unless it hangs in what lies before.
-			return stalled >= m_c.gfx_ms && stalled - m_ended_at >= m_c.grace_ms ? WatchTrigger::StreamStall : WatchTrigger::None;
+			return stalled >= m_c.gfx_ms && watched - m_ended_at >= m_c.grace_ms ? WatchTrigger::StreamStall : WatchTrigger::None;
 		}
 		// In the last chunk it may hang, or stand at a wait of the title's for what the CPU gives it. Which of the two is not
 		// known, so it has as long as a parked one.
@@ -225,9 +230,11 @@ public:
 	// timer resets nothing, it only gives the job's fence an error (amdgpu_job_timedout), so waves that nobody kills keep the
 	// ring for good. A timeout of 4 s or less never had the time: there only a stop that begins too late gets it.
 	[[nodiscard]] double StopByMs(double now) const {
-		const double by = DeadlineMs(), least = m_c.t_gfx_ms > 4000 ? kKillMs : 0.0;
-		return m_c.t_gfx_ms < 0 || by - now <= least ? now + 2000.0 : by;
+		const double by = DeadlineMs();
+		return m_c.t_gfx_ms < 0 || by - now <= LeastMs() ? now + 2000.0 : by;
 	}
+	// The last moment at which a stop that begins is done by DeadlineMs. Infinite without a timeout.
+	[[nodiscard]] double LatestMs() const { return DeadlineMs() - LeastMs(); }
 	[[nodiscard]] double LastProgressMs() const { return m_t_progress; }
 	[[nodiscard]] double StartMs() const { return m_start; }
 	[[nodiscard]] double MissedMs() const { return m_counting ? m_missed : 0.0; } // of the present stall, not watched and not counted
@@ -237,6 +244,7 @@ public:
 private:
 	static constexpr double kKillMs = 1000.0; // L1's time (KYTY_NATIVE_GPU_WATCH_L1_MS), and what Shadow::StopAndExit wants left for L2
 
+	[[nodiscard]] double LeastMs() const { return m_c.t_gfx_ms > 4000 ? kKillMs : 0.0; }
 	// (Every look is a little late. That alone, summed up, is no standstill.)
 	bool TellStandstill(double whole, double limit) {
 		if (whole < limit || m_missed <= m_c.poll_ms || m_told) {
@@ -259,7 +267,7 @@ private:
 	bool                    m_counting = false;
 	bool                    m_told     = false; // StandstillLog was given for this stall
 	bool                    m_ended    = false; // StreamEnd was
-	double                  m_ended_at = 0.0;   // so far into it
+	double                  m_ended_at = 0.0;   // so far into it, watched
 	double                  m_start    = 0.0;
 	std::array<uint32_t, 3> m_progress {};
 	double                  m_t_progress    = 0.0;
