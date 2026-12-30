@@ -208,6 +208,11 @@ int KernelEqueuePrivate::WaitForEvents(KernelEvent* ev, int num, uint32_t micros
 	return 0;
 }
 
+// A persistent user event stays ready for every waiter.
+static bool PersistentUserLevel(const KernelEqueueEvent& event) {
+	return event.triggered && event.event.filter == KERNEL_EVFILT_USER && (event.event.flags & (EV_CLEAR | EV_ONESHOT)) == 0;
+}
+
 int KernelEqueuePrivate::AddEvent(const KernelEqueueEvent& event) {
 	Common::LockGuard lock(m_mutex);
 
@@ -218,6 +223,8 @@ int KernelEqueuePrivate::AddEvent(const KernelEqueueEvent& event) {
 	                       [ident = event.event.ident, filter = event.event.filter](const auto& e) {
 		                       return e.event.ident == ident && e.event.filter == filter;
 	                       });
+	// Every sleeper must recompute its deadline: the first to wake may time out before the timer.
+	const bool timer_changed = event.deadline_ns != 0 && (it == m_events.end() || it->deadline_ns != event.deadline_ns);
 	if (it != m_events.end()) {
 		TriggerExpiredTimers(MonotonicTimeNs());
 		it->deadline_ns = event.deadline_ns;
@@ -227,10 +234,14 @@ int KernelEqueuePrivate::AddEvent(const KernelEqueueEvent& event) {
 			pending.udata = event.event.udata;
 		}
 	} else {
-		m_events.push_back(event);
+		it = m_events.insert(m_events.end(), event);
 	}
 
-	m_cond_var.Signal();
+	if (timer_changed || PersistentUserLevel(*it)) {
+		m_cond_var.SignalAll();
+	} else {
+		m_cond_var.Signal();
+	}
 	return OK;
 }
 
@@ -252,7 +263,11 @@ int KernelEqueuePrivate::TriggerEvent(uintptr_t ident, int16_t filter, void* tri
 			event.triggered = true;
 		}
 
-		m_cond_var.Signal();
+		if (PersistentUserLevel(event)) {
+			m_cond_var.SignalAll();
+		} else {
+			m_cond_var.Signal();
+		}
 
 		return OK;
 	}

@@ -11,6 +11,13 @@
 #include <thread>
 #include <vector>
 
+#ifdef __linux__
+#include <fstream>
+#include <string>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
+
 namespace {
 
 namespace EventQueue = Libs::LibKernel::EventQueue;
@@ -67,6 +74,85 @@ void TestLevelUserEventDelivery() {
 	      "retriggered edge clears after delivery");
 	Check(EventQueue::KernelDeleteEqueue(queue) == OK, "delete user event queue");
 }
+
+#ifdef __linux__
+// Wait until the thread is actually asleep, not just about to enter KernelWaitEqueue.
+std::thread StartBlocked(auto wait) {
+	std::atomic<pid_t> tid {0};
+	std::thread thread([&tid, wait] {
+		tid = gettid();
+		wait();
+	});
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+	while (std::chrono::steady_clock::now() < end) {
+		long number = -1;
+		if (tid != 0 && std::ifstream("/proc/self/task/" + std::to_string(tid.load()) + "/syscall") >> number &&
+		    number == SYS_futex) {
+			return thread;
+		}
+		std::this_thread::yield();
+	}
+	Check(false, "waiter reached its futex");
+	return thread;
+}
+
+void TestLevelEventWakesEveryWaiter() {
+	EventQueue::KernelEqueue queue = EventQueue::KERNEL_EQUEUE_INVALID;
+	Check(EventQueue::KernelCreateEqueue(&queue, "level-waiters") == OK &&
+	          EventQueue::KernelAddUserEvent(queue, 1) == OK,
+	      "create a queue with a level user event");
+	std::atomic<int> woken {0};
+	auto             wait = [&] {
+		EventQueue::KernelEvent event {};
+		int                     out = 0;
+		if (EventQueue::KernelWaitEqueue(queue, &event, 1, &out, nullptr) == OK && out == 1 && event.ident == 1) {
+			woken++;
+		}
+	};
+	auto first  = StartBlocked(wait);
+	auto second = StartBlocked(wait);
+	Check(EventQueue::KernelTriggerUserEvent(queue, 1, nullptr) == OK, "trigger the level event");
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+	while (woken < 2 && std::chrono::steady_clock::now() < deadline) {
+		std::this_thread::yield();
+	}
+	Check(woken == 2, "one trigger of a level event wakes every waiter");
+	first.join();
+	second.join();
+	Check(EventQueue::KernelDeleteEqueue(queue) == OK, "delete the level-waiters queue");
+}
+
+// Two indefinite waiters plus a periodic timer catch single-notification wakes regardless of scheduler pick.
+void TestTimerWakesIndefiniteWaiter(bool update) {
+	EventQueue::KernelEqueue queue {};
+	Check(EventQueue::KernelCreateEqueue(&queue, "timer-waiters") == OK, "create timer waiters queue");
+	if (update) {
+		Check(EventQueue::KernelAddTimerEvent(queue, 7, 10'000'000, nullptr) == OK, "schedule distant periodic timer");
+	}
+	std::atomic<int> delivered {0};
+	const auto       wait_for_timer = [&] {
+		EventQueue::KernelEvent event {};
+		int                     out = 0;
+		Check(EventQueue::KernelWaitEqueue(queue, &event, 1, &out, nullptr) == OK && out == 1 &&
+		          event.ident == 7 && event.filter == EventQueue::KERNEL_EVFILT_TIMER && event.data >= 1,
+		      "indefinite wait returns the periodic timer");
+		delivered.fetch_add(1, std::memory_order_acq_rel);
+	};
+	auto first  = StartBlocked(wait_for_timer);
+	auto second = StartBlocked(wait_for_timer);
+	Check(EventQueue::KernelAddTimerEvent(queue, 7, 50'000, nullptr) == OK, "insert or advance periodic deadline");
+	const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+	while (delivered.load(std::memory_order_acquire) < 2 && std::chrono::steady_clock::now() < end) {
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	Check(delivered.load(std::memory_order_acquire) == 2,
+	      "both indefinite waiters learned of the timer deadline without another signal");
+	first.join();
+	second.join();
+	Check(EventQueue::KernelDeleteEvent(queue, 7, EventQueue::KERNEL_EVFILT_TIMER) == OK, "delete periodic timer");
+	Check(EventQueue::KernelDeleteEqueue(queue) == OK, "delete timer waiters queue");
+}
+#endif
 
 void TestPeriodicTimerEvents() {
 	using namespace std::chrono_literals;
@@ -542,6 +628,11 @@ void TestConcurrentDelete() {
 
 int main() {
 	TestLevelUserEventDelivery();
+#ifdef __linux__
+	TestLevelEventWakesEveryWaiter();
+	TestTimerWakesIndefiniteWaiter(false);
+	TestTimerWakesIndefiniteWaiter(true);
+#endif
 	TestPeriodicTimerEvents();
 	TestDuplicateAddPreservesEventState();
 	TestCallbackStateOutlivesPort();
