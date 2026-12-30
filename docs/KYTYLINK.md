@@ -245,3 +245,4 @@ and Kyty is built without KytyLink, as with `-DKYTY_KYTYLINK=OFF`. It is otherwi
 says "Not running", "Not in this build", and the log as well.
 `link_off_tests` are for such a build.
 `link_tests` need no GPU, and pair a device without one; `link_service_tests` have a program in the place of the emulator, of Steam and of systemd, and the real run script; `menu_headset_tests <folder>` draws the menu's pages and the code there; `virtual_pad_tests` and `headset_gamepad_tests` are about the controllers without the library; `link_host_tests` run on any Vulkan device, also one of software, with a stand-in for PyroWave, whose coder needs a graphics card.
+`link_tests`, `link_service_tests` and `link_host_tests` run their cases side by side, each in a process of its own; with the name of a case they run that one, and `list` says the names.

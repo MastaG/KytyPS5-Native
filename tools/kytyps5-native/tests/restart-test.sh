@@ -286,7 +286,7 @@ check "Steam brought back once" '[ "$(grep -c "^systemd-run" "$T/stubs")" = 1 ]'
 check "no second start" '[ "$(runs)" = 1 ]'
 rm -rf "$T"
 
-echo "== Steam running (no trap): SIGTERM from Steam while the game runs, the game then exits with 75"
+echo "== Steam running: SIGTERM from Steam while the game runs, the game then exits with 75"
 setup 75 0
 echo 4 > "$T/sleep"
 start
@@ -296,6 +296,7 @@ kill -TERM "$SCRIPT"
 finish
 sleep 5
 check "script ended by the signal" '[ "$RC" = 143 ]'
+check "which it says" 'grep -qx why=stopped "$S/data/.ended-TEST00001"'
 check "no second start" '[ "$(runs)" = 1 ]'
 rm -rf "$T"
 

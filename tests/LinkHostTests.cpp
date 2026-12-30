@@ -52,6 +52,7 @@
 #include "session/line.h"
 #include "session/linkService.h"
 #include "session/fkatFile.h"
+#include "sideBySide.h"
 #include "transport/sleeper.h"
 
 #include <SDL3/SDL.h>
@@ -207,6 +208,11 @@ public:
 	std::atomic<uint64_t> longest_us {0}, drawn {0};
 	std::atomic<uint32_t> rate {60};
 
+	// For a case that is not about the size: a ninth of the pixels to paint, on a processor that has no graphics card to do it.
+	void Small() {
+		width  = 640;
+		height = 360;
+	}
 	void Begin() {
 		m_run    = true;
 		m_thread = std::thread([this] { Main(); });
@@ -355,6 +361,7 @@ private:
 		uint64_t                               serial = 0;
 		for (uint64_t at = NowUs(); m_run; at += 1000000 / rate) {
 			sleeper.Until(at);
+			at = std::max(at, NowUs() - 1000000 / rate); // (held up, it goes on from there, as a title does, and does not make up for it by more pictures than its rate)
 			if (still && !Link::AsksForScreen()) {
 				continue;
 			}
@@ -525,7 +532,8 @@ public:
 			refuses  = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_refuses"));
 			opened   = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_opened"));
 			fails_full = static_cast<std::atomic<bool>*>(dlsym(library, "pyrowave_stand_in_fails_full"));
-			CHECK(room != nullptr && takes_ms != nullptr && refuses != nullptr && opened != nullptr && fails_full != nullptr);
+			full_coders = static_cast<std::atomic<int>*>(dlsym(library, "pyrowave_stand_in_full"));
+			CHECK(room != nullptr && takes_ms != nullptr && refuses != nullptr && opened != nullptr && fails_full != nullptr && full_coders != nullptr);
 			return;
 		}
 #define FIND(name)                                                                                                     \
@@ -562,6 +570,7 @@ public:
 	std::atomic<int>*      refuses  = nullptr; // LinkStandInCodec.cpp
 	std::atomic<int>*      opened   = nullptr;
 	std::atomic<bool>*     fails_full = nullptr;
+	std::atomic<int>*      full_coders = nullptr;
 	bool IsConnected() { return session.Status().link == KytyLink::LinkStep::Connected; }
 
 	KytyLink::PictureFacts facts; // of the last one
@@ -818,6 +827,7 @@ void InHdr(Gpu& gpu) {
 	CHECK(until([&] { return FourInPq(app); }));
 	CHECK(app.facts.flat_width == 1280 && app.facts.flat_height == 720 && app.session.Status().agreed.colour == KytyLink::Colour::Hdr10);
 	CHECK(app.session.Status().agreed.picture_bytes == 1280 * 720 / 8 * 5 / 4);
+	title.Small();
 	for (int i = 0; i < 30; i++) {
 		CHECK(app.Next() && (app.missing != 0 || FourInPq(app)));
 	}
@@ -917,6 +927,7 @@ void ByThePlayersWish(Gpu& gpu) {
 	Link::Start(gpu.graphics);
 	Title title(gpu);
 	title.hdr = true;
+	title.Small();
 	title.Begin();
 	App app;
 	app.can.look = {250, ToneMapping::Highlights}; // said at once when it connects
@@ -961,6 +972,9 @@ void ByThePlayersWish(Gpu& gpu) {
 	CHECK(app.Until([&] { return is(scenes[2], {120, ToneMapping::Contrast}); }) && NowUs() - before < 700000);
 	title.still = false;
 	// The ceiling: fewer bytes, and here also only every second picture.
+	title.width  = 1920;
+	title.height = 1080;
+	CHECK(app.Until([&] { return app.facts.flat_width == 1280; }));
 	app.session.Wish({.ceiling_kbit = 5000, .look = {120, ToneMapping::Contrast}});
 	CHECK(app.Until([&] { return app.bytes <= 5000000 / 8 / 30; }) && app.session.Status().agreed.rate == 30000 && is(scenes[2], {120, ToneMapping::Contrast}));
 	title.hdr = false; // its own colours, whatever is set
@@ -996,6 +1010,7 @@ void TheAppsScreen(Gpu& gpu) {
 	CHECK(asks().l.frame == 300 && told(app, 600));
 	Title title(gpu);
 	title.hdr = true;
+	title.Small();
 	title.Begin();
 	CHECK(app.Until([&] { return FourInPq(app); }) && is(From::App, 600));
 	app.session.Wish({.hdr = true, .light = KytyLink::LightOfNits(800, 400, 0.05f)}); // the window goes to another screen
@@ -1175,6 +1190,7 @@ void MadeOnes(Gpu& gpu) {
 	Title painter(gpu);
 	painter.rate      = 30;
 	painter.generates = true;
+	painter.Small();
 	painter.Begin();
 	App app;
 	app.can = {.width = 640, .height = 360};
@@ -1206,6 +1222,7 @@ void AsItIsSeen(Gpu& gpu) {
 	CHECK(!Link::GetFigures());
 	Link::Start(gpu.graphics);
 	Title title(gpu);
+	title.Small();
 	title.Begin();
 	CHECK(Within(5000, [&] { return title.drawn > 30; }) && !Link::GetFigures());
 	App app;
@@ -1433,6 +1450,7 @@ void AtTheService(Gpu& gpu) {
 	App       app;
 	Title     title(gpu);
 	Link::Start(gpu.graphics);
+	title.Small();
 	title.Begin();
 	app.Connect(); // by the title's own door
 	CHECK(app.Until([&] { return FourColours(app); }));
@@ -1461,9 +1479,27 @@ void AtTheService(Gpu& gpu) {
 		CHECK(frames > 20);
 		service.Begin();
 		CHECK(app.Until([&] { return service.service.Status().now.takes_app; }) && app.IsConnected());
-		service.End(false);
 	}
-	// It does not come back: after ten seconds the title has its own door again, and the app is still there.
+	app.session.Disconnect();
+	Link::Stop();
+	title.End();
+	CHECK(Within(5000, [&] { return Threads() <= alone + 3; }));
+}
+
+// It is gone and does not come back: after ten seconds (the library's) the title has its own door again, and the app is still there.
+void TheServiceStaysAway(Gpu& gpu) {
+	using Kind      = Vr::LinkStatus::Kind;
+	const int alone = SettledThreads();
+	App       app;
+	Title     title(gpu);
+	Service   service;
+	service.Begin();
+	Link::Start(gpu.graphics);
+	title.Small();
+	title.Begin();
+	app.Connect();
+	CHECK(app.Until([&] { return service.service.Status().now.takes_app && FourColours(app); }));
+	service.End(false);
 	CHECK(app.Until([&] {
 		const int there = Link::Control::Call(Link::Asked().folder); // whoever has the files answers there
 		(void)close(there);
@@ -1475,10 +1511,26 @@ void AtTheService(Gpu& gpu) {
 	app.Connect();
 	CHECK(app.Until([&] { return FourColours(app); }));
 	app.session.Disconnect();
+	// And there it is after all: the title gives the door and the files back.
+	service.Begin();
+	CHECK(Within(5000, [&] { return service.service.Status().now.takes_app; }));
+	Link::Stop();
+	service.End(false);
+	title.End();
+	CHECK(Within(5000, [&] { return Threads() <= alone + 3; }));
+}
 
-	// Closed from afar: the TV says so, and then the title gets what the menu's Exit game gives it.
+// Closed from afar: the TV says so, and then the title gets what the menu's Exit game gives it. And the service is switched off while an app is there.
+void ClosedFromAfar(Gpu& gpu) {
+	using Kind      = Vr::LinkStatus::Kind;
+	const int alone = SettledThreads();
+	App       app;
+	Title     title(gpu);
+	title.Small();
+	title.Begin();
 	Service service;
 	service.Begin();
+	Link::Start(gpu.graphics);
 	CHECK(Within(5000, [&] { return service.service.Status().now.takes_app; }) && service.service.Status().now.step == KytyLink::RunStep::Loading);
 	Vr::g_title_draws = true;
 	CHECK(Within(3000, [&] { return service.service.Status().now.step == KytyLink::RunStep::Running; }));
@@ -1529,6 +1581,7 @@ void NoRoom(Gpu& gpu) {
 	}
 	Link::Start(gpu.graphics);
 	Title title(gpu);
+	title.Small();
 	title.Begin();
 	*app.room = 150 * 150;
 	app.can   = {.width = 320, .height = 180};
@@ -1553,50 +1606,75 @@ void NoRoom(Gpu& gpu) {
 	title.End();
 }
 
+bool IsFull(const App& app, bool full, bool hdr = false) { // (what a picture says and what was coded are looked at with each one that is unpacked)
+	return KytyLink::IsFullColour(app.facts.codec) == full && (hdr ? FourInPq(app) : FourColours(app)) && app.facts.flat_width == 960 && app.facts.flat_height == 540;
+}
+
 // Colour at every pixel, for an app that asks for it: SDR and HDR, and at any time. Without memory for it 4:2:0, at the size that was asked for.
 void InFullColour(Gpu& gpu) {
 	Link::Start(gpu.graphics);
 	Title title(gpu);
+	title.width  = 960; // (smaller ones the stand-in makes so few bytes of that the library learns nothing about the network by them)
+	title.height = 540;
 	title.Begin();
 	App app;
 	app.Connect();
-	const auto is = [&](bool full, bool hdr = false) { // (what a picture says and what was coded are looked at with each one that is unpacked)
-		return KytyLink::IsFullColour(app.facts.codec) == full && (hdr ? FourInPq(app) : FourColours(app)) && app.facts.flat_width == 1280 && app.facts.flat_height == 720;
-	};
+	const auto is = [&](bool full, bool hdr = false) { return IsFull(app, full, hdr); };
 	CHECK(app.Until([&] { return is(false); }) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1);
 	for (int i = 0; i < 3; i++) {
 		app.session.Wish({.full_colour = true});
 		CHECK(app.Until([&] { return is(true); }) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full);
-		CHECK(app.session.Status().agreed.picture_bytes == 1280 * 720 / 8 * 3 / 2);
+		CHECK(app.session.Status().agreed.picture_bytes == 960 * 540 / 8 * 3 / 2);
 		app.session.Wish({});
 		CHECK(app.Until([&] { return is(false); }));
 	}
 	title.hdr = true;
 	app.session.Wish({.hdr = true, .full_colour = true});
-	CHECK(app.Until([&] { return is(true, true); }) && app.session.Status().agreed.picture_bytes == 1280 * 720 / 8 * 5 / 4 * 3 / 2);
+	CHECK(app.Until([&] { return is(true, true); }) && app.session.Status().agreed.picture_bytes == 960 * 540 / 8 * 5 / 4 * 3 / 2);
 	for (int i = 0; i < 30; i++) {
 		CHECK(app.Next() && is(true, true));
 	}
 	title.hdr = false;
 	CHECK(app.Until([&] { return is(true); }) && app.IsConnected());
-	if (app.room != nullptr) {
-		app.session.Wish({});
-		CHECK(app.Until([&] { return is(false); }));
-		*app.room = 1280 * 720; // enough for 4:2:0
-		app.session.Wish({.full_colour = true});
-		for (const auto until = NowUs() + 3000000; NowUs() < until;) { // (after a second or so it is agreed on, tried and taken back)
-			CHECK(app.Next() && is(false));
-		}
-		CHECK(app.IsConnected() && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1);
-		*app.room = UINT64_MAX; // the next connection tries again; and there PyroWave cannot do it only when the first picture comes
-		*app.fails_full     = true;
-		app.can.full_colour = true;
-		app.Connect();
-		CHECK(Within(6000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full; }));
-		CHECK(Within(3000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1; }) && app.Until([&] { return is(false); }));
-		*app.fails_full = false;
-		CHECK(app.Next() && is(false) && app.IsConnected());
+	app.can.full_colour = true;
+	app.Connect();
+	CHECK(app.Until([&] { return is(true); }));
+	app.session.Disconnect();
+	Link::Stop();
+	title.End();
+}
+
+// There is no memory for it, and then PyroWave cannot do it.
+void NoFullColour(Gpu& gpu) {
+	App app;
+	if (app.room == nullptr) {
+		return; // (PyroWave's own can)
 	}
+	Link::Start(gpu.graphics);
+	Title title(gpu);
+	title.width  = 960; // (smaller ones the stand-in makes so few bytes of that the library learns nothing about the network by them)
+	title.height = 540;
+	title.Begin();
+	app.Connect();
+	const auto is = [&](bool full) { return IsFull(app, full); };
+	CHECK(app.Until([&] { return is(false); }));
+	*app.room = 960 * 540; // enough for 4:2:0
+	app.session.Wish({.full_colour = true});
+	for (const auto until = NowUs() + 3000000; NowUs() < until;) { // (after a second or so it is agreed on, tried and taken back)
+		CHECK(app.Next() && is(false));
+	}
+	CHECK(app.IsConnected() && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1);
+	*app.room = UINT64_MAX; // the next connection tries again; and there PyroWave cannot do it only when the first picture comes
+	*app.fails_full     = true;
+	app.can.full_colour = true;
+	app.Connect();
+	CHECK(Within(6000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full; }));
+	CHECK(Within(3000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1; }) && app.Until([&] { return is(false); }));
+	// It could again from here on, and stays as it is. Only when the coder for 4:4:4 is gone: pictures that were drawn for it before the two agreed anew still go to it, and may come
+	// (feed.h: what was right before stays so, for what is on its way). The one in 4:2:0 above may be from before all that.
+	CHECK(Within(3000, [&] { return *app.full_coders == 0; }));
+	*app.fails_full = false;
+	CHECK(app.Next() && is(false) && app.IsConnected());
 	app.can.full_colour = true;
 	app.Connect();
 	CHECK(app.Until([&] { return is(true); }));
@@ -1672,6 +1750,7 @@ void Effects(Gpu& gpu) {
 	PostFx::Set(Value::Saturation, 0);
 	Link::Start(gpu.graphics);
 	Title title(gpu);
+	title.Small();
 	title.Begin();
 	App        app;
 	const auto grey = [&] {
@@ -2438,6 +2517,43 @@ int ReadAgain(const std::string& folder, uint32_t number) {
 	return std::fclose(to);
 }
 
+// The lines of KYTY_FKAT for all cases, each in a file of its own: what was taken was coded and given to be sent, or it is said why not.
+void TheLines(const std::filesystem::path& folder) {
+	std::map<std::string, int> count;
+	int                        open = 0;
+	for (const auto& one: std::filesystem::directory_iterator(folder)) {
+		std::ifstream         file(one.path());
+		std::set<std::string> taken, over;
+		for (std::string line; std::getline(file, line);) {
+			std::istringstream words(line);
+			std::string        kind, at, first, second, what;
+			words >> kind >> at >> first >> second >> what;
+			count[kind + (kind == "S" ? what : "")]++;
+			if (kind == "S" && what == "taken") {
+				taken.insert(second);
+			} else if (kind == "K" || kind == "X") {
+				over.insert(first);
+			}
+		}
+		for (const auto& number: taken) {
+			open += over.contains(number) ? 0 : 1;
+		}
+	}
+	std::printf("lines of the marks: %d taken, %d spare, %d coded, %d not sent\n", count["Staken"], count["Sspare"], count["K"], count["X"]);
+	CHECK(count["Staken"] > 100 && count["K"] > 100 && count["H"] > 0);
+	CHECK(open < 100); // (those that were under way when an app went)
+}
+
+#define CASE(name) {#name, name}
+constexpr SideBySide::Case<void (*)(Gpu&)> CASES[] = { // in three groups: QUIET. In each the longest first
+	CASE(NeverWorks), CASE(InFullColour), CASE(NoFullColour), CASE(ThePads), CASE(AtTheService), CASE(ClosedFromAfar), CASE(ByACode),
+	CASE(ThePortIsTaken), CASE(TheServiceStaysAway), CASE(Flat), CASE(AsItIsSeen), CASE(InTheHeadset), CASE(InHdr), CASE(MadeOnes),
+	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks)};
+#undef CASE
+// NeverWorks takes the codec's library away for a while: nobody beside it. Then those who want full colour, for which the library measures the way of each picture, and a thread that waits
+// for a processor is a slow network to it: beside them only cases that mostly wait. Then those who paint much.
+constexpr size_t QUIET = 7;
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -2468,13 +2584,33 @@ int main(int argc, char** argv) {
 		std::_Exit(ReadAgain(argv[2], argc > 3 ? static_cast<uint32_t>(std::atoi(argv[3])) : 0));
 	}
 	const auto config = std::filesystem::temp_directory_path() / ("link-host-tests-" + std::to_string(getpid()));
+	int        code   = 0;
+	if (argc < 2) {
+		setenv("LINK_HOST_TESTS_LINES", config.c_str(), 1);
+		setenv("LP_NUM_THREADS", "2", 0); // (the driver for the processor takes one for each of its cores, and here are several such drivers)
+		std::filesystem::create_directories(config);
+		for (const auto& group: {std::span(CASES).first(1), std::span(CASES).subspan(1, QUIET), std::span(CASES).subspan(1 + QUIET)}) {
+			code = code != 0 ? code : SideBySide::All(group);
+		}
+		if (code == 0) {
+			TheLines(config);
+			std::printf("LinkHostTests: ok\n");
+		}
+		std::filesystem::remove_all(config);
+		return code;
+	}
+	const auto* const mine = SideBySide::Mine(argv[1], std::span(CASES), code);
+	if (mine == nullptr) {
+		return code;
+	}
+	const char* const lines = std::getenv("LINK_HOST_TESTS_LINES");
 	setenv("KYTY_KYTYLINK", "1", 1);
 	setenv("KYTY_KYTYLINK_AT", "127.0.0.1", 1);
 	setenv("KYTY_KYTYLINK_PORT", std::to_string(FreePort()).c_str(), 1);
 	setenv("KYTY_KYTYLINK_TELLS_AT", ("127.0.0.1:" + std::to_string(FreePort())).c_str(), 1);
 	setenv("XDG_CONFIG_HOME", config.c_str(), 1);
 	setenv("KYTY_FKAT", "1", 1);
-	setenv("KYTY_FRAMEGEN_PACE_LOG", (config / "fkat.txt").c_str(), 1);
+	setenv("KYTY_FRAMEGEN_PACE_LOG", ((lines != nullptr ? std::filesystem::path(lines) / mine->name : config / "fkat").string() + ".txt").c_str(), 1);
 	std::filesystem::create_directories(Link::Asked().folder);
 	std::filesystem::permissions(Link::Asked().folder, std::filesystem::perms::owner_all);
 	const auto secret = std::filesystem::path(Link::Asked().folder) / "secret"; // (the other way in, for the tests that are not about who may)
@@ -2486,8 +2622,7 @@ int main(int argc, char** argv) {
 		CHECK(!"the stand-in lies beside the test");
 	}
 	Gpu gpu;
-	NeverWorks(gpu); // (before the codec is loaded)
-	{
+	if (mine->run != NeverWorks) { // (which is about a codec that was not loaded before)
 		Link::Coder           coder(gpu.graphics);
 		VulkanImage           images[Link::Coder::SLOTS];
 		const Link::Coder::Images all {&images[0], &images[1], &images[2], &images[3]};
@@ -2497,52 +2632,12 @@ int main(int argc, char** argv) {
 			NothingToTest(why.c_str());
 		}
 	}
-	Marks(gpu);
-	ThePortIsTaken(gpu);
-	Flat(gpu);
-	AsItIsSeen(gpu);
-	MadeOnes(gpu);
-	ByACode(gpu);
-	AtTheService(gpu);
-	InFullColour(gpu);
-	NoRoom(gpu);
-	TakesNone(gpu);
-	Effects(gpu);
-	InHdr(gpu);
-	ByThePlayersWish(gpu);
-	TheAppsScreen(gpu);
-	InTheHeadset(gpu);
-	ThePads(gpu);
-	EndWithoutTheGpu(gpu);
-	{ // the lines of KYTY_FKAT for all of these: what was taken was coded and given to be sent, or it is said why not
-		Picture::FrameGen::PaceLog& log = Picture::Control::ThePaceLog();
-		for (int i = 0; i < 300; i++) {
-			log.Words('Z', "0"); // (so that all is on the disk)
-		}
-		std::ifstream                file(config / "fkat.txt");
-		std::map<std::string, int>   count;
-		std::set<std::string>        taken, over;
-		for (std::string line; std::getline(file, line);) {
-			std::istringstream words(line);
-			std::string        kind, at, first, second, what;
-			words >> kind >> at >> first >> second >> what;
-			count[kind + (kind == "S" ? what : "")]++;
-			if (kind == "S" && what == "taken") {
-				taken.insert(second);
-			} else if (kind == "K" || kind == "X") {
-				over.insert(first);
-			}
-		}
-		std::printf("lines of the marks: %d taken, %d spare, %d coded, %d not sent\n", count["Staken"], count["Sspare"], count["K"], count["X"]);
-		CHECK(count["Staken"] > 100 && count["K"] > 100 && count["H"] > 0);
-		int open = 0;
-		for (const auto& number: taken) {
-			open += over.contains(number) ? 0 : 1;
-		}
-		CHECK(open < 100); // (those that were under way when an app went)
+	mine->run(gpu);
+	auto& log = Picture::Control::ThePaceLog();
+	for (int i = 0; i < 300; i++) {
+		log.Words('Z', "0"); // (so that all is on the disk)
 	}
 	std::filesystem::remove_all(config);
-	std::printf("LinkHostTests: ok\n");
 	std::fflush(stdout);
 	std::_Exit(0); // (the emulator's own threads have no end here)
 }

@@ -180,7 +180,7 @@ mkdir -p "$SHARE/data" "$SHARE/logs"
 LOG=$SHARE/logs/$TITLE.log
 RUNTIME=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 NEXT=$RUNTIME/kytyps5-next-start
-RUN_SHELL=
+RUN_SHELL= EMU_STATUS= LEFT=0
 # Beside the lock: which game this is, by which process and unit, and whether it runs or has ended and is still being put away.
 running_is() { # <runs | ended>
 	local fields unit
@@ -191,7 +191,24 @@ running_is() { # <runs | ended>
 		mv "$SHARE/.running-title.new" "$SHARE/.running-title"
 }
 ended_by() { # <status> <quit | stopped | crashed | memory | not-started | unknown> [a few words for the player]
-	printf 'status=%s\nwhy=%s\ntext=%s\n' "$1" "$2" "${3:-}" > "$SHARE/data/.ended-$TITLE.new" && mv "$SHARE/data/.ended-$TITLE.new" "$SHARE/data/.ended-$TITLE"
+	printf 'status=%s\nwhy=%s\ntext=%s\n' "$1" "$2" "${3:-}" > "$SHARE/data/.ended-$TITLE.new" && mv "$SHARE/data/.ended-$TITLE.new" "$SHARE/data/.ended-$TITLE" && HAS_SAID=1
+}
+HAS_SAID=
+# This script is told to end (its unit is stopped, or a test ends its run), mostly with the game. How that has ended before stays said, and is
+# said now when the game has crashed since this script looked last.
+stopped() {
+	[ -z "$HAS_SAID" ] || return
+	if [ -n "$RUN_SHELL" ] && ! kill -0 "$RUN_SHELL" 2>/dev/null; then
+		[ -n "$EMU_STATUS" ] || { wait "$RUN_SHELL"; EMU_STATUS=$?; }
+		case $EMU_STATUS in
+		0 | "$RESTART_STATUS" | 129 | 130 | 143) ;; # (it may have been told the same, a moment before)
+		*)
+			end_reason "$EMU_STATUS" "$LEFT"
+			say_ended "$EMU_STATUS" "$LEFT"
+			return ;;
+		esac
+	fi
+	ended_by 143 stopped
 }
 # What KytyLink's service says of the next start: next_id and next_word. Whether that was not longer ago than so many seconds.
 next_says() { # <seconds>
@@ -199,6 +216,8 @@ next_says() { # <seconds>
 	next_id='' next_word=''
 	[ -f "$NEXT" ] && read -r next_id next_word at < "$NEXT" && [[ $at =~ ^[0-9]+$ ]] && [ $((EPOCHSECONDS - at)) -lt "$1" ]
 }
+# KytyLink's service has ended this game from outside: no emulator is to come any more.
+is_unwanted() { [ "$(cat "$RUNTIME/kytyps5-stopped" 2>/dev/null)" = "$TITLE" ]; }
 # It was for one start of this game.
 next_is_over() {
 	[ "$next_id" != "$TITLE" ] || rm -f "$NEXT"
@@ -332,9 +351,10 @@ if [ -z "${KYTYPS5_RESTARTS:-}" ] || [ ! -e /proc/self/fd/9 ]; then
 fi
 if ! flock -n 9; then
 	echo "== $(date) $GAME: another game is running" >> "$LOG"
-	[ "$(sed -n 's/^title=//p' "$SHARE/.running-title" 2>/dev/null)" = "$TITLE" ] || ended_by 1 not-started 'Another game runs'
 	next_says 0
 	next_is_over
+	# (last: whoever hears it may ask for this game again at once, and what is said of that start has to stay)
+	[ "$(sed -n 's/^title=//p' "$SHARE/.running-title" 2>/dev/null)" = "$TITLE" ] || ended_by 1 not-started 'Another game runs'
 	exit 1
 fi
 
@@ -404,7 +424,9 @@ if [ "$KEEP_STEAM" = 0 ] && [ -z "${KYTYPS5_DETACHED:-}" ] && can_unload; then
 		-E KYTYPS5_ROOT_DISPLAY="$KYTYPS5_ROOT_DISPLAY" -E HOME="$HOME" "${session_args[@]}" "$0" "$@"
 fi
 rm -f "$SHARE/data/.ended-$TITLE"
+[ -n "${KYTYPS5_RESTARTS:-}" ] || rm -f "$RUNTIME/kytyps5-stopped" # (of a run whose script was ended before it could take it away)
 running_is runs
+trap 'stopped; exit 143' TERM INT HUP
 # On the screen or in a headset, for this one start, whatever is set for the game. It stays through a restart from the Home menu.
 PLAY_ON=${KYTYPS5_PLAY_ON:-}
 if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
@@ -498,7 +520,7 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 	}
 	trap restore_steam EXIT
 	# A stop sends SIGTERM, on which bash may skip the EXIT trap: restore there too.
-	trap 'trap - EXIT; ended_by 143 stopped; restore_steam; exit 143' TERM INT HUP
+	trap 'trap - EXIT; stopped; restore_steam; exit 143' TERM INT HUP
 	# A restart: Steam, mangoapp and Decky's plugins are down already (the traps above bring them back at the end).
 	if [ -z "${KYTYPS5_RESTARTS:-}" ]; then
 		# Steam stopped while it is still starting hangs in its stop: let it have been up for 20 s first.
@@ -521,6 +543,12 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 		timeout 90 python3 "$HERE/kytyps5-decky.py" disable >> "$LOG" 2>&1
 		steam_frame_limit
 	fi
+fi
+# (between the two emulators of a restart there was none that the service could end)
+if is_unwanted; then
+	rm -f "$RUNTIME/kytyps5-stopped"
+	stopped
+	exit 143
 fi
 
 # The window is fullscreen at the connected display's native mode, so the swapchain matches the screen.
@@ -1514,7 +1542,7 @@ end_reason() { # <exit status> <1: the player left from the menu>
 	local title='Your game ran into a problem and had to close.' face=crash text where refused
 	local note="Anything you hadn't saved is lost." again='Start again'
 	KYTYS_REASON=0
-	if [ "$(cat "$RUNTIME/kytyps5-stopped" 2>/dev/null)" = "$TITLE" ]; then # by KytyLink's service: whoever wanted it knows
+	if is_unwanted; then # by KytyLink's service: whoever wanted it knows
 		rm -f "$RUNTIME/kytyps5-stopped" "$END_NOTICE"
 		return 0
 	fi
@@ -1854,6 +1882,10 @@ oom_adj() {
 		;;
 	*) EXTRA_ARGS+=(--vr-auto) ;;
 	esac
+	# KytyLink's service ends the game as this shell's child: it has to know the shell before there is one.
+	RUN_SHELL=$BASHPID
+	running_is runs
+	is_unwanted && exit 143
 	if [ "${KYTYPS5_LOG:-1}" = 0 ]; then
 		EXTRA_ARGS+=(--printf-direction Silent)
 		export KYTY_GEM_LOCK_STATS=${KYTY_GEM_LOCK_STATS:-0} KYTY_NATIVE_GPU_VA_JOURNAL=${KYTY_NATIVE_GPU_VA_JOURNAL:-0}
@@ -1868,8 +1900,7 @@ oom_adj() {
 	exit $rc # this block runs in a subshell: its status is Kyty's (wait below)
 } >> "$LOG" 2>&1 &
 EMUPID=$!
-RUN_SHELL=$EMUPID
-running_is runs
+RUN_SHELL=$EMUPID # (which has said so itself, above)
 # The exit video starts as soon as the user leaves from the menu, while the game shuts down.
 ( while :; do
 	[ -e "$MARKER" ] && { play_video "$CONFIG/exit.webm"; rm -f "$MARKER"; exit 10; }
@@ -1887,6 +1918,7 @@ wait $EMUPID
 EMU_STATUS=$?
 wait $WATCH
 [ $? = 10 ] || [ -e "$MARKER" ] && LEFT=1 || LEFT=0 # (the exit video's watcher saw the player leave)
+[ "$EMU_STATUS" = "$RESTART_STATUS" ] && is_unwanted && EMU_STATUS=143 # (both in one moment: it does not go on)
 end_reason "$EMU_STATUS" "$LEFT"
 say_ended "$EMU_STATUS" "$LEFT"
 running_is ended

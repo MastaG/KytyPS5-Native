@@ -19,6 +19,7 @@
 #include "session/calendar.h"
 #include "session/hostSession.h"
 #include "session/linkService.h"
+#include "sideBySide.h"
 #include "transport/sleeper.h"
 
 #include <SDL3/SDL.h>
@@ -1581,39 +1582,23 @@ void ATitleAtTheService() {
 	std::filesystem::remove_all(std::filesystem::path(settings.folder).parent_path());
 }
 
+#define CASE(name) {#name, name}
+constexpr SideBySide::Case<void (*)()> CASES[] = {
+	CASE(PadThatGoes), CASE(PadOfTheApp), CASE(WhoeverListensLast), CASE(NoRoomOnTheDisk), CASE(ATitleAtTheService), CASE(Locked), CASE(Watched),
+	CASE(PairedByACode), CASE(ThePluginAsks), CASE(WhoMayStart), CASE(TooManyWrong), CASE(KeepsCount), CASE(PadKinds), CASE(Pieces), CASE(Mixed),
+	CASE(WhoIsPaired), CASE(AllowedOrBlocked), CASE(TurnedAway), CASE(WhoseFiles), CASE(Switches), CASE(HowLarge), CASE(HowOften), CASE(InTurn),
+	CASE(AskedAgain), CASE(Where), CASE(Secret), CASE(WhoIsToBlame), CASE(Controllers), CASE(WhatIsHeard), CASE(Menu)};
+#undef CASE
+
 } // namespace
 
-int main() {
-	WhoMayStart();
-	TooManyWrong();
-	KeepsCount();
-	Watched();
-	ATitleAtTheService();
-	PadKinds();
-	Pieces();
-	Mixed();
-	WhoIsPaired();
-	PairedByACode();
-	AllowedOrBlocked();
-	TurnedAway();
-	Locked();
-	NoRoomOnTheDisk();
-	WhoseFiles();
-	ThePluginAsks();
-	Switches();
-	HowLarge();
-	HowOften();
-	InTurn();
-	AskedAgain();
-	Where();
-	Secret();
-	WhoIsToBlame();
-	Controllers();
-	WhatIsHeard();
-	Menu();
-	PadOfTheApp();
-	PadThatGoes();
-	WhoeverListensLast();
-	std::printf("LinkTests: ok\n");
-	return 0;
+int main(int argc, char** argv) {
+	int         code = 0;
+	const auto* mine = argc < 2 ? nullptr : SideBySide::Mine(argv[1], std::span(CASES), code);
+	if (mine != nullptr) {
+		mine->run();
+	} else if (argc < 2 && (code = SideBySide::All(std::span(CASES))) == 0) {
+		std::printf("LinkTests: ok\n");
+	}
+	return code;
 }

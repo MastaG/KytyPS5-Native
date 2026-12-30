@@ -12,6 +12,7 @@
 #include "session/line.h"
 #include "session/secretFile.h"
 #include "session/titleAtService.h"
+#include "sideBySide.h"
 #include "transport/sleeper.h"
 
 #include <algorithm>
@@ -411,6 +412,7 @@ esac
 		    0755);
 		Put(stub / "steam", head + "say steam \"$@\"\nexec \"$T/bin/kytyps5-run.sh\" \"$(cat \"$T/steam-${1##*/}\")\" --keep-steam\n", 0755);
 		Put(stub / "xprop", "#!/bin/sh\n", 0755);
+		Put(stub / "sleep", "#!/bin/sh\nexec /usr/bin/sleep \"${1}e-1\"\n", 0755); // the script's clock: it waits for a tenth of the time
 		Put(bin / "kyty_emulator", head + R"SH(
 case $1 in
 --zar-cat | --play-video) exit 1 ;;
@@ -422,7 +424,8 @@ say emulator "$@"
 echo "play_on=$KYTYPS5_PLAY_ON vr=$KYTY_VR_SETTING detached=$KYTYPS5_DETACHED series=$KYTYPS5_SERIES_STEAM_DOWN goes_on=$KYTY_KYTYLINK_GOES_ON" >> "$T/said"
 echo $$ >> "$T/emulators"
 [ -f "$T/hangs" ] && trap '' TERM
-while [ ! -f "$T/ends" ]; do sleep 0.05; done
+[ -f "$T/restarts" ] && trap 'exit 75' TERM && echo restarts >> "$T/said"
+while [ ! -f "$T/ends" ]; do /usr/bin/sleep 0.05; done
 status=$(cat "$T/ends")
 rm -f "$T/ends"
 [ -f "$T/leaves" ] && rm -f "$T/leaves" && touch "$KYTY_EXIT_MARKER" && sleep 0.3
@@ -447,21 +450,28 @@ exit "$status"
 		g_failed = [] {};
 		Sweep();
 	}
-	void Sweep() const { // whatever is still there: all of it has the folder in its words or environment
+	[[nodiscard]] std::vector<int> Left() const { // whatever is still there: all of it has the folder in its environment
+		std::vector<int> all;
+		for (const auto& one: fs::directory_iterator("/proc")) {
+			const int process = std::atoi(one.path().filename().c_str());
+			if (process > 1 && process != getpid() && TextIn(one.path() / "environ").find(at.string()) != std::string::npos && BeganAt(process) != 0) {
+				all.push_back(process);
+			}
+		}
+		return all;
+	}
+	void Sweep() const {
 		if (steam > 0) {
 			(void)kill(steam, SIGKILL);
 			(void)waitpid(steam, nullptr, 0);
 		}
 		for (int again = 0; again < 20; again++) {
-			bool any = false;
-			for (const auto& one: fs::directory_iterator("/proc")) {
-				const int process = std::atoi(one.path().filename().c_str());
-				if (process > 1 && process != getpid() && TextIn(one.path() / "environ").find(at.string()) != std::string::npos && BeganAt(process) != 0) {
-					any = kill(process, SIGKILL) == 0 || any;
-				}
-			}
-			if (!any) {
+			const auto left = Left();
+			if (left.empty()) {
 				break;
+			}
+			for (const int process: left) {
+				(void)kill(process, SIGKILL);
 			}
 			std::this_thread::sleep_for(std::chrono::milliseconds(20));
 		}
@@ -495,6 +505,7 @@ exit "$status"
 		return text.find(std::string("state=") + state) != std::string::npos && pid != std::string::npos && BeganAt(std::atoi(text.c_str() + pid + 4)) != 0;
 	}
 	[[nodiscard]] bool IsPutAway() const { return !ScriptIs("runs") && !ScriptIs("ended"); }
+	[[nodiscard]] bool IsEmpty() const { return Left().empty() && IsPutAway(); } // (one that is about to end has no environment any more, and is still the script that runs)
 	static std::string g_path;
 };
 std::string Machine::g_path;
@@ -553,7 +564,7 @@ void WithoutSteam() {
 	const auto next = m.runtime / "kytyps5-next-start";
 	for (const auto& words: {"MADE00002 screen " + std::to_string(time(nullptr)), "MADE00002 waits " + std::to_string(time(nullptr) - 60)}) {
 		Put(next, words + "\n");
-		std::this_thread::sleep_for(std::chrono::milliseconds(1200)); // (it looks twice in a second)
+		std::this_thread::sleep_for(std::chrono::milliseconds(300)); // (it looks each half second, by its clock)
 		CHECK(m.ScriptIs("ended") && fs::exists(next));
 	}
 	fs::remove(next);
@@ -586,6 +597,28 @@ void WithoutSteam() {
 	(void)kill(bystander, SIGKILL);
 	(void)waitpid(bystander, nullptr, 0);
 
+	// Its unit is stopped, by a test's runner or by hand: no crash, and known by the script's word.
+	const auto stop = [] { return RunProgram({"systemctl", "--user", "stop", "kytyps5-MADE00001"}, 2000) == 0; };
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(5000, [&] { return Count(m.Said(), "\nemulator") == 6 && m.Runs() && m.ScriptIs("runs"); }) && stop());
+	how = EndedSoon(run, "MADE00001");
+	CHECK(how && how->why == RunEnd::Stopped && Within(5000, [&] { return m.IsEmpty(); }));
+	// While the end screen is there: it has crashed all the same.
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(5000, [&] { return Count(m.Said(), "\nemulator") == 7 && m.Runs(); }));
+	Put(m.at / "ends", "139");
+	CHECK(Within(10000, [&] { return m.ScriptIs("ended"); }) && stop() && Within(5000, [&] { return m.IsEmpty(); }));
+	how = EndedSoon(run, "MADE00001");
+	CHECK(how && how->why == RunEnd::Crashed);
+	// It has crashed, and the script, which looks every two seconds, does not know it yet: a crash as well.
+	const auto quick = TextIn(m.stub / "sleep");
+	Put(m.stub / "sleep", "#!/bin/sh\nexec /usr/bin/sleep 20\n", 0755);
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(5000, [&] { return Count(m.Said(), "\nemulator") == 8 && m.Runs(); }));
+	const auto shell = TextIn(m.share / ".running-title");
+	Put(m.at / "ends", "139");
+	CHECK(Within(5000, [&] { return BeganAt(std::atoi(shell.c_str() + shell.find("shell=") + 6)) == 0; }) && m.ScriptIs("runs") && stop());
+	how = EndedSoon(run, "MADE00001");
+	CHECK(how && how->why == RunEnd::Crashed && std::string_view(how->text.data()) == "It crashed (SIGSEGV)" && Within(5000, [&] { return m.IsEmpty(); }));
+	Put(m.stub / "sleep", quick, 0755);
+
 	// Its files are away, nobody is signed in, systemd does not want to.
 	CHECK(Start(run, {.id = Id("MADE00002"), .path = m.at / "games/away"}) == RunAnswer::NoFiles);
 	fs::remove(m.at / "screens/X0");
@@ -593,6 +626,82 @@ void WithoutSteam() {
 	Put(m.at / "screens/X0", "");
 	Put(m.at / "no-systemd", "");
 	CHECK(run.Start(title, PlayOn::InHeadset, {}, text) == RunAnswer::Failed && std::string_view(text.data()) == "Cannot be started" && !fs::exists(m.runtime / "kytyps5-next-start"));
+}
+
+// Ended from outside just when it comes to the emulator, on a machine that is so busy that the script's word on its shell takes a second.
+void EndedAsItComes() {
+	Machine           m("comes");
+	TitleRun          run(m.Where());
+	const ListedTitle title {.id = Id("MADE00001"), .path = m.game};
+	CHECK(ChildrenOf(0).empty()); // (the system's first process would be one, and be told to end)
+	Put(m.stub / "mv", "#!/bin/bash\n! grep -qs '^shell=[0-9]' \"$1\" || /usr/bin/sleep 1\nPATH=${PATH#*:} exec mv \"$@\"\n", 0755);
+	Put(m.at / "hangs", "");
+	// The emulator is there: then its shell is known, and it is found.
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(10000, [&] { return m.Runs(); }));
+	run.EndFromOutside(title.id, -1, NowUs());
+	CHECK(!m.Runs());
+	auto how = EndedSoon(run, "MADE00001");
+	CHECK(how && how->why == RunEnd::Stopped && Within(10000, [&] { return m.IsEmpty(); }));
+}
+
+// The same a moment sooner, when there is no emulator yet.
+void EndedBeforeItComes() {
+	Machine           m("before");
+	TitleRun          run(m.Where());
+	const ListedTitle title {.id = Id("MADE00001"), .path = m.game};
+	// The shell is there and has not said so yet: no emulator comes after it.
+	Put(m.stub / "mv", "#!/bin/bash\n! grep -qs '^shell=[0-9]' \"$1\" || /usr/bin/sleep 1\nPATH=${PATH#*:} exec mv \"$@\"\n", 0755);
+	const auto says  = [&] {
+        const auto text  = TextIn(m.share / ".running-title.new");
+        const auto shell = text.find("\nshell=");
+        return shell != std::string::npos && text[shell + 7] != '\n';
+	};
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(10000, says));
+	run.EndFromOutside(title.id, -1, NowUs());
+	auto how = EndedSoon(run, "MADE00001");
+	CHECK(how && how->why == RunEnd::Stopped && Within(10000, [&] { return m.IsEmpty(); }) && Count(m.Said(), "\nemulator") == 0);
+	// It has said so, and is about to start the emulator: none comes either.
+	Put(m.stub / "mv", "#!/bin/bash\ngrep -qs '^shell=[0-9]' \"$1\" && says=1\nPATH=${PATH#*:} mv \"$@\"\n[ -z \"$says\" ] || /usr/bin/sleep 1\n", 0755);
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(10000, [&] {
+		const auto text  = TextIn(m.share / ".running-title");
+		const auto shell = text.find("\nshell=");
+		return m.ScriptIs("runs") && shell != std::string::npos && text[shell + 7] != '\n';
+	}));
+	run.EndFromOutside(title.id, -1, NowUs());
+	how = EndedSoon(run, "MADE00001");
+	CHECK(how && how->why == RunEnd::Stopped && Within(10000, [&] { return m.IsEmpty(); }) && Count(m.Said(), "\nemulator") == 0);
+	// The player starts it at the TV after that, and it crashes: that is shown, though the script before had no time to take the service's word away.
+	fs::remove(m.stub / "mv");
+	Put(m.runtime / "kytyps5-stopped", "MADE00001\n");
+	CHECK(RunProgram({"systemd-run", "-E", "KYTYPS5_DETACHED=1", "-E", "KYTYPS5_SERIES_STEAM_DOWN=1", "--", (m.bin / "kytyps5-run.sh").string(), m.game.string()}, 2000) == 0);
+	CHECK(Within(10000, [&] { return Count(m.Said(), "\nemulator") == 1 && m.Runs(); }));
+	Put(m.at / "ends", "139");
+	CHECK(Within(10000, [&] { return m.Said().find("screen [It crashed (SIGSEGV)]") != std::string::npos; }));
+}
+
+// Ended from outside while it is restarted from the menu: there is no emulator then, and none comes.
+void EndedAtARestart() {
+	Machine           m("restart");
+	TitleRun          run(m.Where());
+	const ListedTitle title {.id = Id("MADE00001"), .path = m.game};
+	const auto        ends = [&](size_t emulators) {
+        const auto how = EndedSoon(run, "MADE00001");
+        return how && how->why == RunEnd::Stopped && Within(10000, [&] { return m.IsEmpty(); }) && Count(m.Said(), "\nemulator") == emulators;
+	};
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(10000, [&] { return m.Runs() && m.ScriptIs("runs"); }));
+	// Between the two: the script takes a second until it says that it runs again.
+	Put(m.stub / "mv", "#!/bin/bash\n! grep -qs '^state=runs' \"$1\" || /usr/bin/sleep 1\nPATH=${PATH#*:} exec mv \"$@\"\n", 0755);
+	Put(m.at / "ends", "75");
+	CHECK(Within(10000, [&] { return m.ScriptIs("ended"); }));
+	run.EndFromOutside(title.id, -1, NowUs());
+	CHECK(ends(1));
+	fs::remove(m.stub / "mv");
+	// In the same moment: it is told to end, and what it ends with is a restart.
+	Put(m.at / "restarts", "");
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(10000, [&] { return Count(m.Said(), "\nemulator") == 2 && m.Runs() && m.ScriptIs("runs"); }));
+	CHECK(Within(5000, [&] { return m.Said().ends_with("restarts\n"); }));
+	run.EndFromOutside(title.id, -1, NowUs());
+	CHECK(ends(2));
 }
 
 void WithSteam() {
@@ -626,10 +735,12 @@ void WithSteam() {
 	Put(m.at / "steam-7", other.string());
 	CHECK(Within(8000, [&] { return Start(run, title) == RunAnswer::Accepted; }) && Within(5000, [&] { return m.Runs(); }));
 	Put(m.runtime / "kytyps5-next-start", "MADE00002 set " + std::to_string(time(nullptr)) + "\n"); // (as a second service would, for the test's sake)
+	Put(m.stub / "rm", "#!/bin/bash\n[[ $* != *kytyps5-next-start* ]] || /usr/bin/sleep 0.5\nPATH=${PATH#*:} exec rm \"$@\"\n", 0755); // on a busy machine: what the script says last is still last
 	TitleRun second(m.Where());
 	CHECK(RunProgram({"systemd-run", "--", "steam", "steam://rungameid/7"}, 2000) == 0 && Within(5000, [&] { return fs::exists(m.share / "data/.ended-MADE00002"); }));
 	CHECK(TextIn(m.share / "data/.ended-MADE00002").find("why=not-started\ntext=Another game runs\n") != std::string::npos && m.Runs());
 	CHECK(!fs::exists(m.runtime / "kytyps5-next-start")); // it was for this start, and not for the next one, which may be the player's at the TV
+	fs::remove(m.stub / "rm");
 	const auto lost = EndedSoon(second, "MADE00002");
 	CHECK(lost && lost->why == RunEnd::NotStarted && std::string_view(lost->text.data()) == "Another game runs");
 	Put(m.at / "ends", "0");
@@ -780,7 +891,7 @@ struct Program {
 		if (id == 0) {
 			std::freopen(log.c_str(), "a", stdout);
 			std::setvbuf(stdout, nullptr, _IOLBF, 0);
-			std::exit(Main());
+			std::exit(Main(1000000));
 		}
 	}
 	~Program() { (void)End(SIGKILL); }
@@ -908,19 +1019,23 @@ void AsAProgram() {
 	unsetenv("KYTY_KYTYLINK_PORT");
 }
 
+#define CASE(name) {#name, name}
+constexpr SideBySide::Case<void (*)()> CASES[] = {
+	CASE(WithoutSteam), CASE(EndedAsItComes), CASE(AsAProgram), CASE(EndedAtARestart), CASE(EndedBeforeItComes), CASE(NoPlaces), CASE(WithSteam),
+	CASE(Pictures), CASE(NeverThere), CASE(Art), CASE(TheList)};
+#undef CASE
+
 } // namespace
 
-int main() {
-	Machine::g_path = std::getenv("PATH");
-	std::setvbuf(stdout, nullptr, _IOLBF, 0);
-	TheList();
-	Pictures();
-	Art();
-	WithoutSteam();
-	WithSteam();
-	NeverThere();
-	NoPlaces();
-	AsAProgram();
-	std::printf("LinkServiceTests: ok\n");
-	return 0;
+int main(int argc, char** argv) {
+	int         code = 0;
+	const auto* mine = argc < 2 ? nullptr : SideBySide::Mine(argv[1], std::span(CASES), code);
+	if (mine != nullptr) {
+		Machine::g_path = std::getenv("PATH");
+		std::setvbuf(stdout, nullptr, _IOLBF, 0);
+		mine->run();
+	} else if (argc < 2 && (code = SideBySide::All(std::span(CASES))) == 0) {
+		std::printf("LinkServiceTests: ok\n");
+	}
+	return code;
 }

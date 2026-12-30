@@ -113,6 +113,9 @@ uint64_t BeganAt(int process) {
 std::vector<int> ChildrenOf(int process) {
 	std::vector<int> all;
 	std::error_code  error;
+	if (process <= 0) { // (0 is the parent of the system's first process)
+		return all;
+	}
 	for (std::filesystem::directory_iterator it("/proc", error), end; !error && it != end; it.increment(error)) {
 		const auto name   = it->path().filename().string();
 		int        number = 0;

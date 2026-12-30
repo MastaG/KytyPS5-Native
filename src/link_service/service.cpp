@@ -45,9 +45,11 @@ std::string Env(const char* name) {
 // The service from its start to its end. One thread of its own, the program's first; the library's and that of the devices come with it.
 class Service {
 public:
-	Service()
+	explicit Service(uint64_t closes_us)
 	    : m_settings(Link::Asked()), m_program(fs::read_symlink("/proc/self/exe", m_ignored)), m_built(MarkOfFile("/proc/self/exe")),
-	      m_pairing(m_settings, Link::Pairing::For::Service, [this] { m_service.RightsChanged(); }), m_titles(Machine()) {}
+	      m_pairing(m_settings, Link::Pairing::For::Service, [this] { m_service.RightsChanged(); }), m_titles(Machine()) {
+		m_times.closes_us = closes_us != 0 ? closes_us : m_times.closes_us;
+	}
 
 	int Run();
 
@@ -64,6 +66,7 @@ private:
 
 	std::error_code                  m_ignored;
 	const Link::Settings             m_settings;
+	KytyLink::ServiceTimes           m_times;
 	const fs::path                   m_program;
 	const uint64_t                   m_built;
 	Link::Pairing                    m_pairing; // these two longer than the service
@@ -167,7 +170,7 @@ bool Service::Step() {
 	std::string     lack;
 	KytyLink::Error error;
 	if (!m_begun) {
-		KytyLink::ServiceSettings settings {.titles = &m_titles, .socket = fs::path(m_settings.folder) / "title"};
+		KytyLink::ServiceSettings settings {.titles = &m_titles, .socket = fs::path(m_settings.folder) / "title", .times = m_times};
 		std::error_code           ignored;
 		fs::create_directories(fs::path(m_settings.folder).parent_path(), ignored);
 		(void)mkdir(m_settings.folder.c_str(), 0700);
@@ -245,7 +248,7 @@ int Service::Run() {
 
 } // namespace
 
-int Main() {
+int Main(uint64_t closes_us) {
 	(void)pthread_setname_np(pthread_self(), "KytyLink"); // no game: whoever looks for one by the program's name does not find this
 	// For signalfd, and before there is a thread.
 	sigset_t ends;
@@ -257,7 +260,7 @@ int Main() {
 		std::fprintf(stderr, "KytyLink: %s\n", settings.wrong.c_str());
 		return 1;
 	}
-	const auto service = std::make_unique<Service>();
+	const auto service = std::make_unique<Service>(closes_us);
 	return service->Run();
 }
 
