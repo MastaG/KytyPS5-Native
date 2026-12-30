@@ -19,6 +19,7 @@
 #include "graphics/native_gpu/renderNode.h"
 #include "kernel/memory.h"
 #include "kernel/syncOnAddress.h"
+#include "kernel/titleClock.h"
 #include "kernel/waitSlot.h"
 #include "libs/errno.h"
 #include "libs/hostZone.h"
@@ -287,17 +288,14 @@ static uint64_t KernelHostTscFrequency() {
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		KernelHostTsc();
 
-		const auto host_start = Common::SteadyNs();
-		const auto tsc_start  = KernelHostTsc();
+		// (each end the tightest of a few reads: a thread that lost its CPU for 1 ms between the two clocks made the rate a percent wrong, and with that
+		// the GPU's rate below was refused as well)
+		const auto wall_start = ReadClocks(KernelHostTsc, Common::SteadyNs);
 		std::this_thread::sleep_for(std::chrono::milliseconds(100));
-		const auto host_end = Common::SteadyNs();
-		const auto tsc_end  = KernelHostTsc();
+		const auto freq = static_cast<uint64_t>(MeasureTsc(wall_start, ReadClocks(KernelHostTsc, Common::SteadyNs)).hz);
 
-		const auto freq = static_cast<uint64_t>(static_cast<long double>(tsc_end - tsc_start) *
-		                                        static_cast<long double>(NANOS_PER_SEC) /
-		                                        static_cast<long double>(host_end - host_start));
 		static constexpr uint64_t ROUND_TO = 100000;
-		const uint64_t            wall     = (freq + ROUND_TO / 2) / ROUND_TO * ROUND_TO;
+		const uint64_t            wall     = std::max<uint64_t>((freq + ROUND_TO / 2) / ROUND_TO, 1) * ROUND_TO;
 #if KYTY_TSC_GPU_LOCK_SUPPORTED
 		if (const uint64_t locked = TscFrequencyFromGpuClock(wall); locked != 0) {
 			return locked;
