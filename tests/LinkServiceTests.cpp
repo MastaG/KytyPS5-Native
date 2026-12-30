@@ -860,6 +860,25 @@ void AsAProgram() {
 		CHECK(app.Close(app.now.run) && Within(2000, [&] { return title.Asked(who); }));
 		title.End({.why = RunEnd::Quit});
 		CHECK(app.Until(3000, [&] { return app.now.step == RunStep::Nothing && app.now.last->why == RunEnd::Asked; }));
+
+		// Its player leaves it, and it crashes after that: the app hears of a quit, and the log of the crash.
+		bool starts = false;
+		for (int i = 0; i < 20 && !starts; i++) { // (not in the first seconds after an end)
+			app.reply.reset();
+			starts = app.Start("MADE00001") && app.Until(1000, [&] { return app.reply.has_value(); }) && app.reply->what == RunAnswer::Accepted;
+			app.Until(starts ? 0 : 500, [] { return false; });
+		}
+		CHECK(starts && app.Until(20000, [&] { return m.Runs(); }));
+		KytyLink::TitleAtService again;
+		CHECK(again.Begin(there, error));
+		again.Say({.step = RunStep::Running, .takes_app = true});
+		CHECK(app.Until(3000, [&] { return app.now.step == RunStep::Running; }));
+		app.Until(2500, [] { return false; }); // (the service looks every two seconds)
+		again.End({.why = RunEnd::Quit});
+		Put(m.at / "leaves", "");
+		Put(m.at / "ends", "139");
+		CHECK(app.Until(3000, [&] { return app.now.step == RunStep::Nothing && app.now.last->why == RunEnd::Quit; }));
+		CHECK(Within(10000, [&] { return TextIn(log).find("MADE00001 went wrong while it was quitting: It crashed (SIGSEGV)") != std::string::npos; }));
 	}
 	const long after = service.Kb("VmRSS:");
 	std::printf("the service has %ld MB, and after an app was there %ld MB (at most %ld MB)\n", alone / 1024, after / 1024, service.Kb("VmHWM:") / 1024);

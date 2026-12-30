@@ -282,6 +282,11 @@ std::optional<KytyLink::TitlesHere::Ended> TitleRun::HasEnded(const KytyLink::Ti
 	return gone ? std::optional(is_over(RunEnd::NotStarted)) : std::nullopt;
 }
 
+std::optional<std::string> TitleRun::AfterQuit(const std::string& id) const {
+	auto words = ReadWords(m_places.share / "data" / (".ended-" + id));
+	return words["why"].empty() ? std::nullopt : std::optional(words["why"] == "quit" ? words["text"] : std::string());
+}
+
 void TitleRun::EndFromOutside(const KytyLink::TitleId& title, int process, uint64_t now_us) {
 	const std::string id = title.data();
 	m_ended              = id;

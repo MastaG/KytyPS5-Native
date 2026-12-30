@@ -60,6 +60,7 @@ private:
 	void                                  SayWhere();
 	void                                  End(bool off);
 	void                                  Lacks(const std::string& what);
+	void                                  LookAfterQuit();
 
 	std::error_code                  m_ignored;
 	const Link::Settings             m_settings;
@@ -73,6 +74,7 @@ private:
 	bool                             m_begun = false, m_listens = false;
 	std::array<KytyLink::Address, 2> m_doors {};
 	std::string                      m_lack; // as the log has it
+	std::string                      m_follows; // the title whose script is to say how it ended
 };
 
 MachineTitles::Settings Service::Machine() {
@@ -91,6 +93,20 @@ MachineTitles::Settings Service::Machine() {
 void Service::Lacks(const std::string& what) {
 	if (what != std::exchange(m_lack, what) && !what.empty()) {
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the service waits: {}\n", what));
+	}
+}
+
+// A title that crashes after its player has left it: nobody is told, here or on the screen, for he is done with it. But the log knows.
+void Service::LookAfterQuit() {
+	if (const auto how = m_follows.empty() ? std::nullopt : m_titles.AfterQuit(m_follows)) {
+		if (!how->empty()) {
+			Log::WriteToConsoleAndLog(fmt::format("KytyLink: {} went wrong while it was quitting: {}\n", m_follows, *how));
+		}
+		m_follows.clear();
+	}
+	// (What is still there of the run before goes when the script begins.)
+	if (const auto now = m_service.Status().now; m_follows.empty() && now.step != KytyLink::RunStep::Nothing && !m_titles.AfterQuit(now.title.data())) {
+		m_follows = now.title.data();
 	}
 }
 
@@ -201,6 +217,7 @@ int Service::Run() {
 			End(true);
 		}
 		const bool complete = !on || Step();
+		LookAfterQuit();
 		if (m_begun && IsReplaced()) {
 			using KytyLink::RunStep;
 			if (const auto step = m_service.Status().now.step; step != RunStep::Starting && step != RunStep::Closing && step != RunStep::NoAnswer) {

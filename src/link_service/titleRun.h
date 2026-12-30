@@ -14,7 +14,7 @@
 //
 //   <share>/.running-title     beside the script's lock: title=, pid= and began= (of the script), unit=, shell= (the parent of the emulator), state= runs or ended. It counts for as long as that
 //                              process is there. `ended`: the title has ended, and the script still shows how, plays a video or brings Steam back
-//   <share>/data/.ended-<id>   how the last run ended: status=, why=, text=. Gone while the title runs
+//   <share>/data/.ended-<id>   how the last run ended: status=, why=, text= (with quit: how it crashed after that). Gone while the title runs
 //   <runtime>/kytyps5-next-start   from here: "<id> <word> <seconds since 1970>". `screen`, `headset`, `set` (as the player has set it): how this title is to be started, once and for
 //                                  three minutes. `waits`: a title waits, and the end screen gives way; said again each second, and good for ten. The script of that title
 //                                  takes it away, also when another one runs already
@@ -45,6 +45,9 @@ public:
 	KytyLink::RunAnswer                                Start(const ListedTitle& title, KytyLink::PlayOn on, const KytyLink::TitleId& before, KytyLink::LibraryText& text);
 	std::optional<KytyLink::TitlesHere::Ended>         HasEnded(const KytyLink::TitleId& title, uint64_t now_us);
 	void                                               EndFromOutside(const KytyLink::TitleId& title, int process, uint64_t now_us);
+
+	// Any thread. The script's last word on a title that its player had left: how it crashed after that; empty: it did not. None: it has not said it yet.
+	[[nodiscard]] std::optional<std::string>           AfterQuit(const std::string& id) const;
 
 private:
 	struct Running {
