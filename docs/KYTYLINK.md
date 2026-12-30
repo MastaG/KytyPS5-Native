@@ -260,7 +260,7 @@ kytylink --secret FILE --connect ADDRESS      # on the other device
 | `KYTY_KYTYLINK_HDR=0` | an app gets SDR of an HDR title, also when its screen shows HDR |
 | `KYTY_KYTYLINK_COLOUR=0` | an app gets 4:2:0 also when its player wants full colour |
 | `KYTY_KYTYLINK_PASS=1` | the TV's picture is made ready for the app by a compute pass, and an app no longer sends the TV's pictures over the graphics queue (`KYTY_PRESENT_QUEUE`); without it, and with effects of the Picture tab or a second picture of the title's over the first, they are drawn |
-| `KYTY_KYTYLINK_BITS=10` | a headset whose app can take it gets 10 bits a colour when the title draws its eyes so, and not 8 |
+| `KYTY_KYTYLINK_BITS=8` | a headset gets 8 bits a colour, also when the title draws its eyes with 10 and the app can take them |
 | `KYTY_KYTYLINK_RATE=0` | the frame rate that an app wants (its screen's, or what is set there) is no limit for the title |
 | `KYTY_KYTYLINK_PADS=0` | the app's controllers, a headset's too, do nothing |
 | `KYTY_KYTYLINK_SERVICE=0` | the title does not look for the service |

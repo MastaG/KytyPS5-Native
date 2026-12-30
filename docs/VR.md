@@ -97,7 +97,7 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 | `KYTY_OPENXR=1`, `0` | looks for a headset at this machine, or never does. Without it only `--vr` by hand does |
 | `KYTY_VR_OVERLAY=0` | Kyty's menu and dialogs on the TV only, for the controllers of the BC-250 |
 | `KYTY_VR_FINGERS=0` | a title with Sense controllers does not learn where fingers rest on them |
-| `KYTY_VR_HAND_POSE=1` | such a title gets the hands turned to where the controllers point, and the setting Angle on top. Without it: as they are held. `<up>,<left>,<over>,<x>,<y>,<z>` (test): turned and moved by that |
+| `KYTY_VR_HAND_POSE=0` | such a title gets the hands as they are held. Without it: turned to where the controllers point, and the setting Angle on top. `<up>,<left>,<over>,<x>,<y>,<z>` (test): turned and moved by that |
 | `KYTY_VR_RESET_HOLD=0` | Options held for a second does not ask the title to reset the view |
 | `KYTY_VR_LAYERS=0` | of a title's picture only the lowest layer: no panels, no second 3D picture. `room` (test): the panels are fixed to the room and not to the head |
 | `KYTY_VR_VIRTUAL=1` | test: `--vr` without any headset counts as one that is worn; player 1's pad is its controllers |
