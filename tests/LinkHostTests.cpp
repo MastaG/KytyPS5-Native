@@ -4049,13 +4049,111 @@ void ByTurns(Gpu& gpu) {
 	}
 }
 
+// With it go the pads of that app alone: for the title they are at rest and taken, as all are behind Kyty's Home menu.
+void TheirMenuHasThePads(Gpu& gpu) {
+	using namespace KytyLink;
+	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
+	CHECK(SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_AUDIO));
+	setenv("KYTY_PAD_PROFILES", (std::filesystem::temp_directory_path() / ("link-host-pads-" + std::to_string(getpid()))).c_str(), 1);
+	Config::ConfigOptions options;
+	options.printf_direction = Config::LogDirection::Silent;
+	options.keyboard_player  = 4; // (else player 1 is connected without a pad)
+	Config::Load(options);
+	Controller::Initialize();
+	CHECK(Controller::PadInit() == 0 && Controller::PadOpen(Config::GetUserId(), 0, 0, nullptr) == 1 && Controller::PadOpen(Config::GetPlayerUserId(1), 0, 0, nullptr) == 2);
+	const auto until = [](const std::function<bool()>& is, int ms = COMES) {
+		return Within(ms, [&] {
+			Pump();
+			return is();
+		});
+	};
+	constexpr uint32_t TAKEN = Controller::PAD_BUTTON_INTERCEPTED, CROSS = Controller::PAD_BUTTON_CROSS, CIRCLE = Controller::PAD_BUTTON_CIRCLE;
+	const auto         reads = [](int player, uint32_t buttons, int stick) { // by both ways that a title has
+        Controller::PadData all[64] {};
+        const int           n  = Controller::PadRead(player, all, 64);
+        const auto          is = Pad(player);
+        CHECK(n > 0 && ((all[n - 1].buttons ^ is.buttons) & TAKEN) == 0);
+        return is.connected && is.buttons == buttons && std::abs(is.left_stick_x - stick) <= 1; // (SDL's middle is 127, that of a pad nobody has touched 128)
+	};
+	auto                       here = std::make_shared<Here>();
+	Controller::VirtualPadKind kind {.name = "Here"};
+	kind.buttons = (1u << SDL_GAMEPAD_BUTTON_MISC1) - 1;
+	CHECK(here->plug.Plug(kind, here) && until([&] { return Controller::PadPlayer(here->plug.Id()) == 0; }));
+
+	Link::Start(gpu.graphics);
+	App app;
+	app.can.player = 2;
+	app.Connect();
+	CHECK(until([&] { return app.IsConnected(); }));
+	auto&          pads = app.session.Pads();
+	PadDescription xbox {.pad = 1, .maker = 0x045e, .product = 0x0b12, .type = SDL_GAMEPAD_TYPE_XBOXONE, .can = PAD_MOTORS};
+	std::strcpy(xbox.name.data(), "Xbox pad");
+	PadState   state;
+	const auto press = [&](PadButton button, bool down) {
+		state.Set(button, down);
+		pads.State(1, state);
+	};
+	const auto plug = [&] {
+		state.presses = {};
+		pads.Describe(xbox);
+		pads.State(1, state);
+	};
+	state.sticks[0] = 32767;
+	press(PadButton::South, true);
+	plug();
+	CHECK(until([&] { return reads(2, CROSS, 255); }) && reads(1, 0, 128));
+	// An app that goes on saying what is held. The other player is at the TV, and his presses count.
+	app.session.Covered(true);
+	CHECK(until([&] { return reads(2, TAKEN, 128); }));
+	here->Hold(SDL_GAMEPAD_BUTTON_SOUTH, true);
+	press(PadButton::East, true);
+	CHECK(until([&] { return reads(1, CROSS, 128); }) && !until([&] { return !reads(2, TAKEN, 128); }, 150));
+	// The switch is the Home menu's, and counts at once. Without it the presses are the menu's all the same.
+	MenuPause::Set(false);
+	CHECK(reads(2, 0, 128) && reads(1, CROSS, 128));
+	MenuPause::Set(true);
+	CHECK(reads(2, TAKEN, 128));
+	// Both are still held when it closes: the stick is with the title again, and a button when it is pressed anew.
+	app.session.Covered(false);
+	CHECK(until([&] { return reads(2, 0, 255); }) && !until([&] { return !reads(2, 0, 255); }, 150));
+	press(PadButton::East, false);
+	press(PadButton::South, false);
+	CHECK(!until([&] { return !reads(2, 0, 255); }, 50));
+	press(PadButton::East, true);
+	CHECK(until([&] { return reads(2, CIRCLE, 255); }));
+	// The connection is lost without a word, and the menu is closed when the app is back.
+	app.session.Covered(true);
+	CHECK(until([&] { return reads(2, TAKEN, 128); }));
+	const auto old = app.session.Status().connection;
+	CHECK(CutAt(Link::Asked().port));
+	app.session.Covered(false);
+	CHECK(until([&] { return Pad(2).buttons == 0 && !Pad(2).connected; }) && reads(1, CROSS, 128));
+	CHECK(until([&] {
+		const auto now = app.session.Status().connection;
+		return app.IsConnected() && now != 0 && now != old;
+	}));
+	press(PadButton::East, false);
+	plug();
+	CHECK(until([&] { return reads(2, 0, 255); }));
+	// It leaves while the menu is open. The pad that plays on in its place is not taken.
+	app.session.Covered(true);
+	CHECK(until([&] { return reads(2, TAKEN, 128); }));
+	app.session.Disconnect();
+	CHECK(until([&] { return Pad(2).buttons == 0 && !Pad(2).connected; }) && Controller::PadJoin(here->plug.Id(), 1) && until([&] { return Pad(2).connected; }) && (Pad(2).buttons & TAKEN) == 0);
+	Link::Stop();
+	here->plug.Unplug();
+	Pump();
+	Controller::Shutdown();
+	SDL_Quit();
+}
+
 constexpr auto FlatByPass = ByPass<Flat>, InHdrByPass = ByPass<InHdr>, InFullColourByPass = ByPass<InFullColour>;
 
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)(Gpu&)> CASES[] = { // in three groups: QUIET. In each the longest first
 	CASE(NeverWorks), CASE(InFullColour), CASE(InFullColourByPass), CASE(NoFullColour), CASE(ThePads), CASE(AtTheService), CASE(ClosedFromAfar), CASE(ByACode),
 	CASE(ThePortIsTaken), CASE(TheServiceStaysAway), CASE(Flat), CASE(AsItIsSeen), CASE(InTheHeadset), CASE(InHdr), CASE(MadeOnes),
-	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(MarksByPass), CASE(PictureByPass), CASE(ByTurns), CASE(FlatByPass), CASE(InHdrByPass), CASE(TheChosenPlayer), CASE(AnotherPlays), CASE(TheirMenu)};
+	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(MarksByPass), CASE(PictureByPass), CASE(ByTurns), CASE(FlatByPass), CASE(InHdrByPass), CASE(TheChosenPlayer), CASE(AnotherPlays), CASE(TheirMenu), CASE(TheirMenuHasThePads)};
 #undef CASE
 // NeverWorks takes the codec's library away for a while: nobody beside it. Then those who want full colour, for which the library measures the way of each picture, and a thread that waits
 // for a processor is a slow network to it: beside them only cases that mostly wait. Then those who paint much.

@@ -232,6 +232,64 @@ void WhatItDoes() {
 	SDL_CloseGamepad(is);
 }
 
+// A menu of its player's system has the pad (FarPadState::taken): it rests, whatever is done on it. Afterwards what is held is held, but for the buttons: those count from the next press.
+void WhenItIsTaken() {
+	auto       pad = std::make_shared<MadeUp>();
+	VirtualPad virtual_pad;
+	CHECK(virtual_pad.Plug(DualSense(), pad));
+	auto* is = Open(virtual_pad.Id());
+	SDL_SetGamepadSensorEnabled(is, SDL_SENSOR_GYRO, true);
+	(void)Events(20);
+	const auto turned = [](const std::vector<SDL_Event>& events) {
+		std::vector<float> out;
+		for (const auto& e: events) {
+			if (e.type == SDL_EVENT_GAMEPAD_SENSOR_UPDATE && e.gsensor.sensor == SDL_SENSOR_GYRO) {
+				out.push_back(e.gsensor.data[0]);
+			}
+		}
+		return out;
+	};
+	const auto finger = [&] {
+		bool down = false;
+		return SDL_GetGamepadTouchpadFinger(is, 0, 0, &down, nullptr, nullptr, nullptr) && down;
+	};
+	pad->Press(SDL_GAMEPAD_BUTTON_SOUTH, true);
+	pad->now.sticks[0]   = 32767;
+	pad->now.triggers[1] = 32767;
+	pad->now.touches[0]  = {.down = true, .count = 1, .x = 0.5f, .y = 0.5f};
+	pad->now.motion      = FarPadState::Motion {.at_us = 1000, .gyro = {1, 0, 0}, .acceleration = {0, 9.5f, 0}};
+	CHECK(turned(Events(50)) == std::vector {1.0f} && SDL_GetGamepadButton(is, SDL_GAMEPAD_BUTTON_SOUTH) && finger());
+	for (int i = 0; i < 3; i++) { // (two of them are still to be shown when it is taken)
+		pad->Press(SDL_GAMEPAD_BUTTON_NORTH, true);
+		pad->Press(SDL_GAMEPAD_BUTTON_NORTH, false);
+	}
+	(void)Events(5);
+	pad->now.taken = true;
+	CHECK(turned(Events(10)) == std::vector {0.0f}); // (once)
+	const auto rests = [&] {
+		return !SDL_GetGamepadButton(is, SDL_GAMEPAD_BUTTON_SOUTH) && !SDL_GetGamepadButton(is, SDL_GAMEPAD_BUTTON_NORTH) && !finger() && SDL_GetGamepadAxis(is, SDL_GAMEPAD_AXIS_LEFTX) == 0 &&
+		       SDL_GetGamepadAxis(is, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) == 0;
+	};
+	CHECK(rests());
+	pad->Press(SDL_GAMEPAD_BUTTON_WEST, true);
+	pad->Press(SDL_GAMEPAD_BUTTON_WEST, false);
+	pad->Press(SDL_GAMEPAD_BUTTON_EAST, true);
+	pad->now.motion->at_us = 2000;
+	const auto none = [](const std::vector<SDL_Event>& events) { return std::none_of(events.begin(), events.end(), [](const SDL_Event& e) { return e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN; }); };
+	const auto over = Events(100);
+	CHECK(none(over) && turned(over).empty() && rests());
+	// It is the title's again, with two buttons held.
+	pad->now.taken         = false;
+	pad->now.motion->at_us = 3000;
+	const auto after       = Events(100);
+	CHECK(none(after) && turned(after) == std::vector {1.0f} && finger() && SDL_GetGamepadAxis(is, SDL_GAMEPAD_AXIS_LEFTX) == 32767 && SDL_GetGamepadAxis(is, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) == 32767);
+	pad->Press(SDL_GAMEPAD_BUTTON_EAST, false);
+	CHECK(none(Events(50)));
+	pad->Press(SDL_GAMEPAD_BUTTON_EAST, true);
+	CHECK((Of(Events(50), SDL_GAMEPAD_BUTTON_EAST) == Turns {1, 0}));
+	SDL_CloseGamepad(is);
+}
+
 // A stick or a trigger that is held already when the pad comes is said like any other movement; one that rests is not.
 void WhatIsHeldWhenItComes() {
 	auto       pad = std::make_shared<MadeUp>();
@@ -310,6 +368,7 @@ int main() {
 	WhatItIs();
 	WhatItDoes();
 	WhatIsHeldWhenItComes();
+	WhenItIsTaken();
 	TheFirstPress();
 	const char* hint = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
 	CHECK(hint != nullptr && std::strcmp(hint, "0x054c/0x0ce6,0x7777/0x0001") == 0); // (it holds for the others as before)

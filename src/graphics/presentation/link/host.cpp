@@ -438,7 +438,7 @@ void Host::Told(void* self, KytyLink::HostNews what) {
 void Host::CoverNews(const KytyLink::HostStatus& status) {
 	if (status.covered != Graphics::MenuPause::g_covered_there.exchange(status.covered)) {
 		const char* const told = Graphics::MenuPause::On() ? "" : ". The title is not told: that is switched off";
-		Common::Live::Stat(fmt::format("[menu] pause with a menu at the app: {}{}", status.covered ? "a menu of its system lies over the title" : "nothing lies over the title any more", told).c_str());
+		Common::Live::Stat(fmt::format("[menu] pause with a menu at the app: {}{}", status.covered ? "a menu of its system lies over the title and has its controllers" : "nothing lies over the title any more", told).c_str());
 	}
 }
 

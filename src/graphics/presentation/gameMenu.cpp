@@ -4063,8 +4063,8 @@ void V2ConsoleRows(V2Page& p) {
 	r.value     = on ? "On" : "Off";
 	r.can_left  = on;
 	r.can_right = !on;
-	r.desc      = "While this menu is open the game is told the console's menu covers it, as on a PS5. A game that checks "
-	              "this pauses itself.";
+	r.desc      = "While this menu or Steam's in KytyLink is open, the game is told so, as on a PS5. A game that checks this "
+	              "pauses itself.";
 	r.step      = [on](int d) { SetMenuPauseRow(d > 0 ? true : d < 0 ? false : !on); };
 	r.activate  = [on] { SetMenuPauseRow(!on); };
 	r.reset     = [] { SetMenuPauseRow(MenuPause::kDefault); };

@@ -7,7 +7,8 @@
 // The "Pause in menu" row (BC250 gaps.md G93): while Kyty's Home menu is up the title is told the
 // system UI covers it (libSystemService) and that its controller was taken (window.cpp marks the pad samples), as a
 // console does while its own menu is up. A title that checks either pauses itself; nothing is frozen by Kyty.
-// It is told the same while a menu of the system lies over it at an app of KytyLink's (Covers), but its controller stays its own.
+// It is told the same while a menu of the system lies over it at an app of KytyLink's (Covers), and there of that app's
+// controllers alone (AppPad::Intercepted).
 // On unless KYTY_MENU_PAUSE=0 at start; the Home menu's row (Console tab) changes it while the game runs and keeps the
 // choice for every game (menuEveryGame.h). Header only: the libs and the window read it without a link dependency.
 namespace Libs::Graphics::MenuPause {
