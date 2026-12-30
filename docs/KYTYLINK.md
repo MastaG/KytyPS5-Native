@@ -12,8 +12,8 @@ title is in VR, with its sound and Kyty's menu. It is one of the ways a title ge
   8 minutes in a window started from Steam. In the first evening the title's own pace, the text and the angle of the controllers were not good; what was changed since has not been in a headset yet.
 - PPSA01317 in VR with the headset app before this one ([VR.md](VR.md#the-headset-app)).
 
-**Not tried**: a Quest, a Mac, a PS VR2 on a PC, HDR in a headset, and two players through the app. The sign "Weak network" came up often on the Steam Frame, though few pictures were lost there
-(0.1 to 0.8 of a hundred); why is not known yet. Everything else here was run with made-up frames and controllers by the tests, `link_host_tests` above all, on the BC-250's GPU as well.
+**Not tried**: a Quest, a Mac, a PS VR2 on a PC, HDR in a headset, and two players through the app. The sign "Weak network" compares
+the rate with the one that was asked for. On the Steam Frame that is close to what its Wi-Fi carries, so the sign can show while the picture runs well (0.1 to 0.8 of a hundred pictures were lost). Everything else here was run with made-up frames and controllers by the tests, `link_host_tests` above all, on the BC-250's GPU as well.
 
 ## Turning it on
 
