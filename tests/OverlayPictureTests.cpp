@@ -120,6 +120,8 @@ std::vector<Case> Cases() {
 	Connect(add("headset", "smooth60"), false, true);
 	Connect(add("headset_weak", "smooth60"), true, true);
 	cases.back().figures.running = dlss;
+	Connect(add("headset_reasons", "hard_case"), true, true);
+	cases.back().figures.running = {As("FSR 4", State::Paused, "restart the game"), As("2x", State::Paused, "can't use picture")};
 	// Nobody knows anything of the machine.
 	auto& bare   = add("nothing_known", "smooth60");
 	bare.figures = {};
@@ -184,7 +186,7 @@ int main(int argc, char** argv) {
 	io.IniFilename  = nullptr;
 	io.LogFilename  = nullptr;
 	io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
-	// The narrow font, and the menu's, a tenth wider, which stands in for it. A computer that has only one of them tests that.
+	// The narrow font; the menu's, a tenth wider, which stands in for it; and ImGui's own, wider still. The first two only where the computer has them.
 	const auto first = [&io](const char* name) -> ImFont* {
 		for (const char* where: {"/usr/share/fonts/TTF/", "/usr/share/fonts/truetype/dejavu/"}) {
 			if (const std::string path = std::string(where) + name; std::filesystem::exists(path)) return io.Fonts->AddFontFromFileTTF(path.c_str());
@@ -192,14 +194,13 @@ int main(int argc, char** argv) {
 		return nullptr;
 	};
 	ImFont* const narrow = first("DejaVuSansCondensed.ttf");
-	ImFont*       wide   = first("DejaVuSans.ttf");
-	if (narrow == nullptr && wide == nullptr) wide = io.Fonts->AddFontDefault(); // (the build's container has neither: ImGui's own, wider still)
+	ImFont* const wide   = first("DejaVuSans.ttf");
 	const auto    cases  = Cases();
-	for (ImFont* font: {narrow != nullptr ? narrow : wide, narrow != nullptr ? wide : nullptr}) {
+	for (ImFont* font: {narrow, wide, io.Fonts->AddFontDefault()}) {
 		if (font == nullptr) continue;
-		std::printf("  %s\n", font == narrow ? "narrow" : "wide");
+		std::printf("  %s\n", font == narrow ? "narrow" : font == wide ? "wide" : "wider");
 		g_font = font;
-		g_wide = font == wide;
+		g_wide = font != narrow;
 		for (const auto& c: cases) {
 			for (const auto& [level, mode]: LEVELS) {
 				for (const auto& [width, height]: {std::pair {1920, 1080}, {3840, 2160}, {1280, 720}}) {

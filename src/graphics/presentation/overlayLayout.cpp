@@ -355,6 +355,15 @@ std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level,
 	if (!parts.empty()) {
 		head.push_back(TailGroup(parts));
 	}
+	const auto shorten = [&](float most) { // the last resort, reasons first, then what is not as asked: a trouble and a weak link come before it, and the panels have it all
+		for (size_t i = parts.size(); i > 0 && wide(most); i--) {
+			parts[i - 1].text.resize(std::min(parts[i - 1].text.size(), parts[i - 1].text.find(": ")));
+			head[static_cast<size_t>(tail)] = TailGroup(parts);
+		}
+		if (!parts.empty() && wide(most)) {
+			head.erase(head.begin() + tail);
+		}
+	};
 	if (level == Level::Line) {
 		AddLink(head, judge, figures, level);
 		if (figures.heat == Warn::Hot) {
@@ -370,10 +379,7 @@ std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level,
 		if (wide(LINE_MOST) && judge.Now()) {
 			head[1] = TroubleGroup(TroubleText(judge.Now(), false));
 		}
-		for (size_t i = parts.size(); i > 0 && wide(LINE_MOST); i--) { // the last resort: the panels have the reasons
-			parts[i - 1].text.resize(std::min(parts[i - 1].text.size(), parts[i - 1].text.find(": ")));
-			head[static_cast<size_t>(tail)] = TailGroup(parts);
-		}
+		shorten(LINE_MOST);
 		return head;
 	}
 
@@ -391,9 +397,11 @@ std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level,
 	if (!f.clock.empty()) {
 		head.push_back(One(Words(f.clock, Tint::Dim), 1));
 	}
-	for (int turn = 1; turn <= 3 && wide(f.link && f.link->headset ? BAR_MOST_HEADSET : BAR_MOST); turn++) {
+	const float most = f.link && f.link->headset ? BAR_MOST_HEADSET : BAR_MOST;
+	for (int turn = 1; turn <= 3 && wide(most); turn++) {
 		std::erase_if(head, [turn](const Group& g) { return g.goes == turn; });
 	}
+	shorten(most);
 	return head;
 }
 
