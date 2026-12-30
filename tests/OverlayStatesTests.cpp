@@ -96,16 +96,11 @@ int main() {
 	{ // The title's own, by its profile, by its title-defaults file, or not known.
 		namespace PT = Picture::Titles;
 		Picture::Facts::TitleProfile profile;
-		bool                         proven = true;
-		const auto                   text = [&](const char* said = "", bool pssr = false, const PC::Fallback* row = nullptr) { return GameUpscalerText(PT::FindOwnUpscaler(profile, proven, pssr), said, row); };
+		const auto                   text = [&profile](const char* said = "", bool pssr = false, const PC::Fallback* row = nullptr) { return GameUpscalerText(PT::FindOwnUpscaler(profile, pssr), said, row); };
 		Expect("no profile", text(), "Game");
 		Expect("no profile, but a word", text("TSR"), "TSR (game)");
 		profile.taa.emplace();
 		Expect("a TAA", text(), "TAA (game)");
-		proven = false;
-		Expect("a TAA that did not come by", text(), "Game");
-		Expect("the file's word needs no proof", text("TSR"), "TSR (game)");
-		proven = true;
 		Expect("the file's word wins", text("TSR"), "TSR (game)");
 		Expect("PSSR has the picture", text("TSR", true), "plain scaling");
 		const PC::Fallback lent {.row = "upscaler", .asked = "", .running = PC::kPlainScaling, .why = "", .source = ""};
