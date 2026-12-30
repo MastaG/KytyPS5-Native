@@ -12,6 +12,9 @@
 #include <vector>
 
 #if defined(__linux__)
+#include <csignal>
+#include <ctime>
+#include <sys/syscall.h>
 #include <unistd.h>
 #endif
 
@@ -23,7 +26,34 @@ using Libs::LibKernel::SyncOnAddress::Wake;
 
 std::atomic<int> g_signal_poll_count{0};
 
+// What has been done so far: each check, and now and then the rounds of a race. The alarm looks at it.
+std::atomic<unsigned> g_steps{0};
+std::atomic<const char *> g_last{"the start"};
+
+#if defined(__linux__)
+// A lost wake ends the test, not the build's patience: 30 seconds in which nothing was done, or five minutes in all. A busy machine may
+// take its time for the rounds of the races.
+constexpr unsigned STANDSTILL_SECONDS = 30;
+void OnAlarm(int) {
+  static unsigned seen = 0;
+  static unsigned alarms = 0;
+  const unsigned now = g_steps.load(std::memory_order_relaxed);
+  if (now == seen || ++alarms >= 300 / STANDSTILL_SECONDS) {
+    const char *const what = now == seen ? "SyncOnAddressTests: stands still after: " : "SyncOnAddressTests: the time is up after: ";
+    const char *const last = g_last.load(std::memory_order_relaxed);
+    (void)!write(2, what, std::strlen(what));
+    (void)!write(2, last, std::strlen(last));
+    (void)!write(2, "\n", 1);
+    _exit(1);
+  }
+  seen = now;
+  alarm(STANDSTILL_SECONDS);
+}
+#endif
+
 void Check(bool value, const char *text) {
+  g_steps.fetch_add(1, std::memory_order_relaxed);
+  g_last.store(text, std::memory_order_relaxed);
   if (!value) {
     std::fprintf(stderr, "SyncOnAddressTests: failed: %s\n", text);
     std::abort();
@@ -69,6 +99,48 @@ template <typename Wait> struct Waiter {
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(30));
   }
+};
+
+// A waiting thread, seen from outside. Once it was in the futex call of its wait, whose word is on its own stack, it is in the queue, also between two slices
+// of its sleep, until a wake or its timeout: from then on a single wake has to find it.
+class Sleeper {
+public:
+  void IsThisThread() {
+#if defined(__linux__)
+    m_stack = reinterpret_cast<uintptr_t>(__builtin_frame_address(0));
+    m_tid.store(static_cast<int>(syscall(SYS_gettid)), std::memory_order_release);
+#endif
+  }
+  void UntilAsleep() const {
+#if defined(__linux__)
+    while (!Asleep()) { // (the alarm ends it)
+      std::this_thread::sleep_for(std::chrono::microseconds(100));
+    }
+#else
+    std::this_thread::sleep_for(std::chrono::milliseconds(55));
+#endif
+  }
+
+private:
+#if defined(__linux__)
+  bool Asleep() const {
+    const int tid = m_tid.load(std::memory_order_acquire);
+    char name[64];
+    std::snprintf(name, sizeof(name), "/proc/self/task/%d/syscall", tid);
+    std::FILE *file = tid != 0 ? std::fopen(name, "r") : nullptr;
+    if (file == nullptr) {
+      return false;
+    }
+    long number = -1;
+    unsigned long long word = 0;
+    const bool in_call = std::fscanf(file, "%ld 0x%llx", &number, &word) == 2; // ("running" when in none)
+    std::fclose(file);
+    const uint64_t apart = word > m_stack ? word - m_stack : m_stack - word;
+    return in_call && number == SYS_futex && apart < 64 * 1024;
+  }
+#endif
+  uintptr_t m_stack = 0; // written before m_tid
+  std::atomic<int> m_tid{0};
 };
 
 // A wake of waiters that end only by one: again until it finds somebody, as a thread may not sleep yet.
@@ -215,27 +287,19 @@ void TestStoredWord() {
 
 void TestWakeCountsWaiters() {
   uint32_t         word = 0;
-  std::atomic<int> sleeping {0};
+  Sleeper          sleepers[3];
   std::thread      waiters[3];
-  for (auto& t: waiters) {
-    t = std::thread([&] {
-      sleeping.fetch_add(1);
-      uint32_t timeout = 5000000;
+  for (int i = 0; i < 3; i++) {
+    waiters[i] = std::thread([&, i] {
+      sleepers[i].IsThisThread();
+      uint32_t timeout = 20000000;
       (void)Wait32(&word, 0, &timeout);
     });
   }
-  while (sleeping.load() != 3) {
-    std::this_thread::yield();
+  for (const auto& sleeper: sleepers) {
+    sleeper.UntilAsleep();
   }
-  std::this_thread::sleep_for(std::chrono::milliseconds(55));
-  // The value stays, so a waiter ends only by a wake: the counts add up to the waiters. One between
-  // two slices of its sleep is counted by the next wake.
-  int        woken    = 0;
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(4);
-  while (woken < 3 && std::chrono::steady_clock::now() < deadline) {
-    woken += Wake(&word, INT_MAX);
-  }
-  Check(woken == 3, "wake says how many it woke");
+  Check(Wake(&word, INT_MAX) == 3, "wake says how many it woke");
   for (auto& t: waiters) {
     t.join();
   }
@@ -340,8 +404,8 @@ void TestNanosecondTimeout() {
 void TestWakeOneThenAll() {
   constexpr int WAITER_COUNT = 4;
   uint32_t word = 0;
-  uint32_t timeout = 10000000;
-  std::atomic<int> ready{0};
+  uint32_t timeout = 20000000;
+  Sleeper sleepers[WAITER_COUNT];
   std::atomic<int> returned{0};
   int results[WAITER_COUNT] = {};
   std::vector<std::thread> waiters;
@@ -349,16 +413,16 @@ void TestWakeOneThenAll() {
   for (int i = 0; i < WAITER_COUNT; i++) {
     waiters.emplace_back([&, i] {
       uint32_t own_timeout = timeout;
-      ready.fetch_add(1, std::memory_order_release);
+      sleepers[i].IsThisThread();
       results[i] = Wait32(&word, 0, &own_timeout);
       returned.fetch_add(1, std::memory_order_release);
     });
   }
-  while (ready.load(std::memory_order_acquire) != WAITER_COUNT) {
-    std::this_thread::yield();
+  for (const auto &sleeper : sleepers) {
+    sleeper.UntilAsleep();
   }
-  std::this_thread::sleep_for(std::chrono::milliseconds(55));
-  Check(WakeSoon(&word, 1) == 1, "wake-one succeeds with multiple waiters");
+  // One call each: a wake that stops too early is seen by what it returns, and by who is still there.
+  Check(Wake(&word, 1) == 1, "wake-one succeeds with multiple waiters");
   const auto one_deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (returned.load(std::memory_order_acquire) == 0 &&
@@ -370,11 +434,7 @@ void TestWakeOneThenAll() {
 
   const auto two_deadline =
       std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  int two = 0; // (one that does not sleep yet is found by the next wake)
-  while (two < 2 && std::chrono::steady_clock::now() < two_deadline) {
-    two += Wake(&word, 2 - two);
-  }
-  Check(two == 2, "wake-two succeeds");
+  Check(Wake(&word, 2) == 2, "wake-two succeeds");
   while (returned.load(std::memory_order_acquire) < 3 &&
          std::chrono::steady_clock::now() < two_deadline) {
     std::this_thread::yield();
@@ -382,7 +442,7 @@ void TestWakeOneThenAll() {
   Check(returned.load(std::memory_order_acquire) == 3,
         "wake-two releases exactly two more waiters");
 
-  Check(WakeSoon(&word, INT_MAX) == 1, "wake-all succeeds");
+  Check(Wake(&word, INT_MAX) == 1, "wake-all succeeds");
   for (auto &waiter : waiters) {
     waiter.join();
   }
@@ -512,6 +572,9 @@ int CountLostWakes(int pairs, int rounds) {
           }
         }
         pair.answer.store(i + 1, std::memory_order_release);
+        if (i % 1024 == 0) {
+          g_steps.fetch_add(1, std::memory_order_relaxed);
+        }
       }
     });
     threads.emplace_back([&, p] {
@@ -554,7 +617,8 @@ int main(int argc, char **argv) {
   return lost != 0 ? 0 : 1;
 #endif
 #if defined(__linux__)
-  alarm(60); // a lost wake ends the test, not the build's patience
+  (void)std::signal(SIGALRM, OnAlarm);
+  alarm(STANDSTILL_SECONDS);
   const char *part = argc > 1 ? argv[1] : "";
   if (*part != '\0') {
     const bool second = std::strcmp(part, "2/2") == 0;
@@ -589,7 +653,7 @@ int main(int argc, char **argv) {
   TestWakeCountsBelowOne();
 #if defined(__linux__)
   if (*part != '\0') {
-    std::printf("SyncOnAddressTests: 1 of 2 ok (KYTY_WAIT_NO_TIMER %s)\n", std::getenv("KYTY_WAIT_NO_TIMER") != nullptr ? "0" : "not set");
+    std::printf("SyncOnAddressTests: passed with KYTY_WAIT_NO_TIMER %s\nSyncOnAddressTests: 1 of 2 ok\n", std::getenv("KYTY_WAIT_NO_TIMER") != nullptr ? "0" : "not set"); // (the build script reads the last line)
     return 0;
   }
   // Once more with the switch that changes the sleep off.
@@ -597,6 +661,7 @@ int main(int argc, char **argv) {
     std::printf("SyncOnAddressTests: passed, again with KYTY_WAIT_NO_TIMER=0\n");
     std::fflush(stdout);
     setenv("KYTY_WAIT_NO_TIMER", "0", 1);
+    alarm(0);
     execv("/proc/self/exe", argv);
     std::perror("SyncOnAddressTests: execv");
     return 1;
