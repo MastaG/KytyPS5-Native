@@ -1609,16 +1609,18 @@ bool IsFull(const App& app, bool full, bool hdr = false) { // (what a picture sa
 	return KytyLink::IsFullColour(app.facts.codec) == full && (hdr ? FourInPq(app) : FourColours(app)) && app.facts.flat_width == 960 && app.facts.flat_height == 540;
 }
 
-// The app's player asks for full colour, up to four times. That is a way round a fault of the library (G513) and goes when that is mended: it takes an app whose own thread is late, as here
-// beside others that want the processors, for a slow network, and does not try again for a minute; asked anew it tries at once. So that this hides nothing, each time that it calls the
-// network slow is printed with what it says of that second, and how often it was stands in the log in any case. (How many pictures waited, by which it judges, it does not say.)
+// What is to come in full colour, done over when it does not. That is a way round a fault of the library (G513) and goes when that is mended: it takes an app whose own thread is late, as
+// here beside others that want the processors, for a slow network, and does not try again for a minute; asked anew it tries at once. Only MOST times in a case: with a fault that keeps full
+// colour away each second time, or at one place always, the case fails. How often it was, and each time that the library calls the network slow, with what it says of that second, stands in
+// the log in any case. (How many pictures waited, by which it judges, it does not say.)
 class FullColour {
 public:
-	bool Asks(const std::function<void(bool again)>& ask, const std::function<bool()>& is) {
-		for (int i = 0; i < 4; i++) {
+	static constexpr int MOST = 2;
+
+	bool Comes(const std::function<bool(bool again)>& step) {
+		for (bool again = false;; again = true) {
 			std::atomic_bool over {false};
 			m_asks++;
-			ask(i != 0);
 			std::thread watch([&, from = NowUs()] {
 				bool slow = Link::GetFigures().value_or(Link::Figures {}).slow_for_full; // (still that of the ask before)
 				for (; !over; std::this_thread::sleep_for(std::chrono::milliseconds(20))) {
@@ -1633,21 +1635,23 @@ public:
 					slow = f.slow_for_full;
 				}
 			});
-			const bool comes = is();
+			const bool comes = step(again);
 			over             = true;
 			watch.join();
 			if (comes) {
 				return true;
 			}
 			std::printf("full colour: not there after ask %d\n", m_asks);
+			if (++m_not_there > MOST) {
+				Say();
+				return false;
+			}
 		}
-		Say();
-		return false;
 	}
-	void Say() const { std::printf("full colour: called slow %d times in %d asks\n", m_slow, m_asks); }
+	void Say() const { std::printf("full colour: called slow %d times in %d asks, and %d times not there (%d are allowed)\n", m_slow, m_asks, m_not_there, MOST); }
 
 private:
-	int m_asks = 0, m_slow = 0;
+	int m_asks = 0, m_slow = 0, m_not_there = 0;
 };
 
 // Colour at every pixel, for an app that asks for it: SDR and HDR, and at any time. Without memory for it 4:2:0, at the size that was asked for.
@@ -1662,31 +1666,47 @@ void InFullColour(Gpu& gpu) {
 	const auto is = [&](bool full, bool hdr = false) { return IsFull(app, full, hdr); };
 	CHECK(app.Until([&] { return is(false); }) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1);
 	FullColour colour;
-	const auto full = [&](KytyLink::PlayerCan wish, bool hdr) {
-		wish.full_colour = true;
-		return colour.Asks([&](bool again) {
-			if (again) {
-				app.session.Wish({.hdr = wish.hdr});
-				CHECK(app.Until([&] { return is(false, hdr); }));
-			}
-			app.session.Wish(wish);
-		}, [&] { return app.Until([&] { return is(true, hdr); }, 5000); });
+	const auto full = [&](bool again, bool hdr) {
+		if (again) {
+			app.session.Wish({.hdr = hdr});
+			CHECK(app.Until([&] { return is(false, hdr); }));
+		}
+		app.session.Wish({.hdr = hdr, .full_colour = true});
+		return app.Until([&] { return is(true, hdr); }, 5000);
 	};
 	for (int i = 0; i < 3; i++) {
-		CHECK(full({}, false) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full);
+		CHECK(colour.Comes([&](bool again) { return full(again, false); }) && app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full);
 		CHECK(app.session.Status().agreed.picture_bytes == 960 * 540 / 8 * 3 / 2);
 		app.session.Wish({});
 		CHECK(app.Until([&] { return is(false); }));
 	}
-	title.hdr = true;
-	CHECK(full({.hdr = true}, true) && app.session.Status().agreed.picture_bytes == 960 * 540 / 8 * 5 / 4 * 3 / 2);
-	for (int i = 0; i < 30; i++) {
-		CHECK(app.Next() && is(true, true));
-	}
-	title.hdr = false;
-	CHECK(app.Until([&] { return is(true) || is(false); }) && (is(true) || full({.hdr = true}, false)) && app.IsConnected()); // (it is SDR now, whatever the app could)
+	// In HDR, and when the title goes to SDR from there it stays in full colour without a picture in 4:2:0, and without being asked anew: else all of this is done over.
+	CHECK(colour.Comes([&](bool again) {
+		title.hdr = true;
+		if (!full(again, true)) {
+			return false;
+		}
+		CHECK(app.session.Status().agreed.picture_bytes == 960 * 540 / 8 * 5 / 4 * 3 / 2);
+		for (int i = 0; i < 30; i++) {
+			CHECK(app.Next());
+			if (!is(true, true)) {
+				return false;
+			}
+		}
+		title.hdr = false;
+		bool half = false;
+		return app.Until([&] {
+			half = half || !KytyLink::IsFullColour(app.facts.codec);
+			return half || is(true);
+		}, 5000) && !half;
+	}));
+	CHECK(app.IsConnected());
 	app.can.full_colour = true;
-	CHECK(colour.Asks([&](bool) { app.Connect(); }, [&] { return app.Until([&] { return is(true); }, 5000); }));
+	const auto anew = [&](bool) {
+		app.Connect();
+		return app.Until([&] { return is(true); }, 5000);
+	};
+	CHECK(colour.Comes(anew));
 	colour.Say();
 	app.session.Disconnect();
 	Link::Stop();
@@ -1717,14 +1737,20 @@ void NoFullColour(Gpu& gpu) {
 	*app.room = UINT64_MAX; // the next connection tries again; and there PyroWave cannot do it only when the first picture comes
 	*app.fails_full     = true;
 	app.can.full_colour = true;
-	CHECK(colour.Asks([&](bool) { app.Connect(); }, [&] { return Within(5000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full; }); }));
+	CHECK(colour.Comes([&](bool) {
+		app.Connect();
+		return Within(5000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1Full; });
+	}));
 	CHECK(Within(3000, [&] { return app.session.Status().agreed.codec == KytyLink::Codec::PyroWave1; }) && app.Until([&] { return is(false); }));
 	// It could again from here on, and stays as it is. Only when the coder for 4:4:4 is gone: pictures that were drawn for it before the two agreed anew still go to it, and may come
 	// (feed.h: what was right before stays so, for what is on its way). The one in 4:2:0 above may be from before all that.
 	CHECK(Within(3000, [&] { return *app.full_coders == 0; }));
 	*app.fails_full = false;
 	CHECK(app.Next() && is(false) && app.IsConnected());
-	CHECK(colour.Asks([&](bool) { app.Connect(); }, [&] { return app.Until([&] { return is(true); }, 5000); }));
+	CHECK(colour.Comes([&](bool) {
+		app.Connect();
+		return app.Until([&] { return is(true); }, 5000);
+	}));
 	colour.Say();
 	app.session.Disconnect();
 	Link::Stop();
