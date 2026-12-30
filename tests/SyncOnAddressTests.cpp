@@ -7,12 +7,33 @@
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
+#include <semaphore>
 #include <thread>
 #include <vector>
 
 #if defined(__linux__)
 #include <unistd.h>
 #endif
+
+// Stop each wait between registration and its second read, outside the queue lock.
+namespace Libs::LibKernel::SyncOnAddress::Interleaving {
+std::binary_semaphore queued{0};
+thread_local std::binary_semaphore *resume = nullptr;
+void Registered(const auto &slot) {
+  queued.release();
+  if (resume != nullptr) {
+    resume->acquire();
+    if (!slot.Released()) {
+      std::fprintf(stderr, "SyncOnAddressTests: original waiter did not receive the wake\n");
+      std::abort();
+    }
+  }
+}
+} // namespace Libs::LibKernel::SyncOnAddress::Interleaving
+
+#define KYTY_ADDRESS_INTERLEAVING
+#include "kernel/syncOnAddress.cpp"
+#undef KYTY_ADDRESS_INTERLEAVING
 
 namespace {
 
@@ -336,10 +357,34 @@ void TestNanosecondTimeout() {
         "a wait ends at a guest signal safe-point");
 }
 
+void TestForwardedWakeCutoff() {
+  namespace Race = Libs::LibKernel::SyncOnAddress::Interleaving;
+  uint32_t word = 0;
+  std::binary_semaphore a{0}, b{0};
+  auto mismatched = [&](std::binary_semaphore *resume) {
+    Race::resume = resume;
+    Check(Race::Wait32(&word, 0, nullptr, nullptr) == Libs::LibKernel::KERNEL_ERROR_EAGAIN,
+          "original waiter forwards on mismatch");
+  };
+  std::thread first(mismatched, &a);
+  Race::queued.acquire();
+  std::thread second(mismatched, &b);
+  Race::queued.acquire();
+  Store(&word, 1u);
+  Check(Race::Wake(&word, 1) == 1, "wake A while only A and B are registered");
+  std::thread late([&] { Check(Race::Wait32(&word, 1, nullptr, nullptr) == OK, "C receives a new wake"); });
+  Race::queued.acquire();
+  a.release();
+  first.join();
+  b.release();
+  second.join();
+  Check(Race::Wake(&word, 1) == 1, "C is still waiting after A and B forward the old wake");
+  late.join();
+}
+
 void TestWakeOneThenAll() {
   constexpr int WAITER_COUNT = 4;
   uint32_t word = 0;
-  uint32_t timeout = 1000000;
   std::atomic<int> ready{0};
   std::atomic<int> returned{0};
   int results[WAITER_COUNT] = {};
@@ -347,6 +392,7 @@ void TestWakeOneThenAll() {
 
   for (int i = 0; i < WAITER_COUNT; i++) {
     waiters.emplace_back([&, i] {
+      uint32_t timeout = 1000000;
       ready.fetch_add(1, std::memory_order_release);
       results[i] = Wait32(&word, 0, &timeout);
       returned.fetch_add(1, std::memory_order_release);
@@ -543,6 +589,7 @@ int main(int /*argc*/, char **argv) {
 #if defined(__linux__)
   alarm(60); // a lost wake ends the test, not the build's patience
 #endif
+  TestForwardedWakeCutoff();
   TestInvalidAddress();
   TestMismatchReturnsImmediately();
   TestTimeout();
