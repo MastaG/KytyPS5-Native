@@ -134,6 +134,17 @@ for status in 70 143 139; do
 	check "status $status: one start" '[ "$(runs)" = 1 ]'
 	rm -rf "$T"
 done
+echo "== told to end when the game has just ended and the script does not know it yet (it looks every two seconds)"
+for status in 139 0; do
+	setup "$status" 0
+	touch "$T/leaves"
+	start
+	for _ in $(seq 100); do grep -qs "^== exit=" "$L" && break; sleep 0.05; done
+	kill -TERM "$PID"
+	finish
+	check "status $status after the player left from the menu: a quit" '[ "$RC" = 143 ] && grep -qx why=quit "$S/data/.ended-TEST00001"'
+	rm -rf "$T"
+done
 echo "== ended from outside (137) and an odd status (3): the reason on screen"
 for status in 137 3; do
 	setup "$status" 0

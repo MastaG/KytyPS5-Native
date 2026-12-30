@@ -180,7 +180,7 @@ mkdir -p "$SHARE/data" "$SHARE/logs"
 LOG=$SHARE/logs/$TITLE.log
 RUNTIME=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
 NEXT=$RUNTIME/kytyps5-next-start
-RUN_SHELL= EMU_STATUS= LEFT=0
+RUN_SHELL= EMU_STATUS= WATCH= LEFT=0
 # Beside the lock: which game this is, by which process and unit, and whether it runs or has ended and is still being put away.
 running_is() { # <runs | ended>
 	local fields unit
@@ -194,14 +194,18 @@ ended_by() { # <status> <quit | stopped | crashed | memory | not-started> [a few
 	printf 'status=%s\nwhy=%s\ntext=%s\n' "$1" "$2" "${3:-}" > "$SHARE/data/.ended-$TITLE.new" && mv "$SHARE/data/.ended-$TITLE.new" "$SHARE/data/.ended-$TITLE" && HAS_SAID=1
 }
 HAS_SAID=
+# The player has left from the menu, now that the emulator is gone: the exit video's watcher has seen it, or it is still to be seen. (Without the mark no video plays, and the watcher
+# goes at once.)
+has_left() { [ -e "$MARKER" ] || { [ -n "$WATCH" ] && { wait "$WATCH"; [ $? = 10 ]; }; }; }
 # This script is told to end (its unit is stopped, or a test ends its run), mostly with the game. How that has ended before stays said, and is
 # said now when the game has crashed since this script looked last.
 stopped() {
 	[ -z "$HAS_SAID" ] || return
 	if [ -n "$RUN_SHELL" ] && ! kill -0 "$RUN_SHELL" 2>/dev/null; then
 		[ -n "$EMU_STATUS" ] || { wait "$RUN_SHELL"; EMU_STATUS=$?; }
-		case $EMU_STATUS in
-		0 | "$RESTART_STATUS" | 129 | 130 | 143) ;; # (it may have been told the same, a moment before)
+		has_left && LEFT=1
+		case $LEFT$EMU_STATUS in
+		?"$RESTART_STATUS" | 00 | 0129 | 0130 | 0143) ;; # (it may have been told the same, a moment before)
 		*)
 			end_reason "$EMU_STATUS" "$LEFT"
 			say_ended "$EMU_STATUS" "$LEFT"
