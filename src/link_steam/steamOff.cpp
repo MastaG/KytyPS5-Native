@@ -9,6 +9,10 @@ bool IsInThisBuild() {
 	return false;
 }
 
+bool IsSteamInFront() {
+	return false;
+}
+
 int Main() {
 	std::fprintf(stderr, "KytyLink: this build of Kyty was made without the entry \"Steam\"\n");
 	return 1;

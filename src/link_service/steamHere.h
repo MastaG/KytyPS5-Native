@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <optional>
 
 namespace Libs::LinkService {
@@ -19,6 +20,7 @@ public:
 		std::filesystem::path choice;  // the switch
 		std::filesystem::path program; // Kyty
 		std::filesystem::path busy;    // the machine's sign (link_steam/busySign.h)
+		std::function<bool()> in_front {}; // Steam shows its page (link_steam/steamProgram.h). Without it only Steam's age says that it is there
 	};
 	SteamHere(Settings settings, const TitleRun& run): m_settings(std::move(settings)), m_run(run) {}
 

@@ -8,6 +8,7 @@ int Main();
 
 inline constexpr char ENTRY_ID[] = "STEAM"; // KytyLink::TitleId of the entry
 [[nodiscard]] bool    IsInThisBuild();
+[[nodiscard]] bool    IsSteamInFront(); // its own page is what gamescope shows: Steam is there, however short a time ago it was started
 
 } // namespace Libs::LinkSteam
 

@@ -73,7 +73,11 @@ RunAnswer SteamHere::Start(KytyLink::LibraryText& text) const {
 		return now->ended ? RunAnswer::NotYet : no("Another game runs");
 	}
 	switch (m_run.SteamIs()) {
-		case TitleRun::Steam::Coming: return RunAnswer::NotYet;
+		case TitleRun::Steam::Coming:
+			if (m_settings.in_front && m_settings.in_front()) { // that is all that this entry needs. (A title needs Steam's age: its script stops Steam, and one that is still starting hangs then)
+				break;
+			}
+			return RunAnswer::NotYet;
 		case TitleRun::Steam::Down: return no("No Steam");
 		case TitleRun::Steam::Up: break;
 	}

@@ -1,5 +1,7 @@
 #include "link_steam/stillScreen.h"
 
+#include "link_steam/steamProgram.h"
+
 #include <algorithm>
 #include <array>
 #include <charconv>
@@ -195,6 +197,12 @@ private:
 };
 
 } // namespace
+
+bool IsSteamInFront() {
+	const auto first = FindFirst();
+	const auto front = first != nullptr ? InFront(*first) : std::nullopt;
+	return front && front->app == STEAM;
+}
 
 bool StillScreen::NeedsMenu(std::string_view gamescope) {
 	constexpr std::string_view BEFORE = "gamescope version ";

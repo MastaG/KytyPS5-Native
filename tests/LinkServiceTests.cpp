@@ -69,6 +69,9 @@ using KytyLink::RunStep;
 bool Libs::LinkSteam::IsInThisBuild() {
 	return true;
 }
+bool Libs::LinkSteam::IsSteamInFront() {
+	return false;
+}
 
 // What is said on the TV (systemOverlay.cpp): the service has none.
 namespace Libs::Graphics {
@@ -875,6 +878,22 @@ void TheEntrySteam() {
 	const int sign = open(busy.c_str(), O_RDONLY | O_CLOEXEC);
 	CHECK(flock(sign, LOCK_EX) == 0 && failed("System busy") && m.Said().find("systemd-run") == std::string::npos);
 	close(sign);
+
+	// Steam was started a moment ago, out of a title: not before it shows its page, and then at once, whatever its age.
+	{
+		auto places            = m.Where();
+		places.steam_settles_s = 3600;
+		const TitleRun  young(places);
+		bool            shows = false;
+		const SteamHere back({.choice = choice, .program = program, .busy = busy, .in_front = [&] { return shows; }}, young);
+		CHECK(back.Start(text) == RunAnswer::NotYet && m.Said().find("systemd-run") == std::string::npos);
+		shows = true;
+		CHECK(back.Start(text) == RunAnswer::Accepted);
+		std::this_thread::sleep_for(std::chrono::milliseconds(200));
+		back.EndFromOutside();
+		CHECK(Within(COMES, [&] { return back.HasEnded().has_value(); }));
+		fs::remove(ended);
+	}
 
 	setenv("KYTY_KYTYLINK_SOUND", "0", 1);
 	CHECK(steam.Start(text) == RunAnswer::Accepted);
