@@ -310,6 +310,7 @@ static int g_gave_way = NO_PAD;
 // by asking for it (PadPut), or when the app has gone (AppPlayer). Caller holds g_router_mutex, as for the next one.
 static bool g_first_is_apps = false;
 static std::atomic<bool> g_watches {false}; // whoever is at the app only looks on (Watches), until he chooses something else there. Read without the lock too
+static bool g_app_is_here   = false; // it has said what it chose since its connection began (AppPlayer)
 static bool g_taken_back    = false; // somebody at this machine has asked for player 1's place since the last choice at the app
 
 static bool PadIsChosen(int id) {
@@ -429,7 +430,7 @@ static int SeatPlayer(int seat) {
 	return keyboard || taken || left ? -1 : player;
 }
 
-// Whoever is at the app only watches from now on: no pad of his gets its place back later, and those of the pads that are away are free. Caller holds g_router_mutex.
+// Whoever is at the app has given up what his pads had: none gets its place back later, and those of the pads that are away are free. Caller holds g_router_mutex.
 static void ForgetSeats() {
 	for (const auto& [seat, player]: g_seat_players) {
 		if (player > 0 && std::none_of(g_pad_players.begin(), g_pad_players.end(), [player = player](const auto& p) { return p.second == player; })) {
@@ -881,6 +882,7 @@ void EmergencyShutdown() {
 	g_gave_way      = NO_PAD;
 	g_first_is_apps = g_taken_back = false;
 	g_watches                      = false;
+	g_app_is_here                  = false;
 	g_seats.clear();
 	g_seat_players.clear();
 	g_pushed_out     = {NO_PAD, 0};
@@ -1934,7 +1936,7 @@ static void TakeOut(int id) {
 	PadForget(id);
 }
 
-void AppPlayer(int player) {
+void AppPlayer(int player, uint32_t choice) {
 	Common::LockGuard lock(g_router_mutex);
 	if (player == 0) {
 		// Its pads have been pulled out, and the window's thread may hear of that only later, when another app has pads here already. So they end now, and that one inherits nothing
@@ -1944,6 +1946,7 @@ void AppPlayer(int player) {
 		for (const int id: gone) {
 			TakeOut(id);
 		}
+		g_app_is_here    = false;
 		g_first_is_apps  = false;
 		const auto first = PadOf(0);
 		if (g_gave_way != NO_PAD && first == g_pad_players.end() && !KeyboardOwnsPlayerOne()) {
@@ -1957,7 +1960,26 @@ void AppPlayer(int player) {
 		}
 		return;
 	}
-	if (player != 1 && g_pads_chosen.empty() && std::exchange(g_first_is_apps, false) && PadOf(0) == g_pad_players.end()) { // (with a pad there PadChosen does it)
+	const bool was_here = std::exchange(g_app_is_here, true);
+	if (!g_pads_chosen.empty()) {
+		return; // (PadChosen does it)
+	}
+	const bool places = g_first_is_apps || !g_seat_players.empty(); // that wait for its pads
+	if (player == FarPad::WATCHES) {
+		if (std::exchange(g_choice, choice) != choice) { // (the same: its connection was lost, and he keeps them)
+			g_taken_back = false;
+			g_watches    = true;
+			AppWatches();
+			if (places) {
+				RefreshPlayers(PadsJoin());
+			}
+		}
+	} else if (player == 1) {
+		if (was_here && places && !g_first_is_apps) { // he was another one until now. (At first it may be another app than the one whose places wait: those stay.)
+			ForgetSeats();
+			RefreshPlayers(PadsJoin());
+		}
+	} else if (std::exchange(g_first_is_apps, false) && PadOf(0) == g_pad_players.end()) {
 		GiveBackPlayerOne();
 		RefreshPlayers(PadsJoin());
 	}

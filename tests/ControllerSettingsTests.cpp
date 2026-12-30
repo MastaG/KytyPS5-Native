@@ -297,7 +297,7 @@ struct Plugged {
 // The app itself, around its pads: its connection has ended when this goes.
 struct App {
 	App() = default;
-	~App() { AppPlayer(0); }
+	~App() { AppPlayer(0, 0); }
 	App(const App&)            = delete;
 	App& operator=(const App&) = delete;
 };
@@ -3016,7 +3016,7 @@ static void WhileTheAppsPadIsAway() {
 	Check(IsOne(1), "the machine's pad did not get its place back from the app's last pad");
 	{ // The connection is given up before the window's thread hears that its pads were pulled out: they are nobody's at once.
 		Plugged first(3, {}, 1, Choice {1, 44}), second(4, {}, 2, Choice {1, 44});
-		AppPlayer(0);
+		AppPlayer(0, 0);
 		Check(IsOne(1) && PadPlayer(3) == -1 && PadPlayer(4) == -1 && !PlayerOneIsApps(), "the pads of an app that has gone keep the place");
 		SetButton(3, PAD_BUTTON_CROSS, true); // (what SDL had in its queue still)
 		Check(IsOne(1) && PadPlayer(3) == -1, "a pad of an app that has gone took the place");
@@ -3027,7 +3027,7 @@ static void WhileTheAppsPadIsAway() {
 		{
 			Plugged hands(5, {.headset = true}, -1, Choice {1, 45});
 		}
-		AppPlayer(2);
+		AppPlayer(2, 46);
 		Check(IsOne(1), "the machine's pad did not get its place back when the app chose player 2 without a pad");
 		Plugged hands(5, {.headset = true}, -1, Choice {2, 46});
 		Check(IsOne(1) && PadPlayer(5) == 1, "the headset's controllers are not player 2");
@@ -3049,7 +3049,7 @@ static void WhileTheAppsPadIsAway() {
 	}
 	{ // Both in a moment: the second one's pads come behind the end of the first one's.
 		auto first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 49});
-		AppPlayer(0);
+		AppPlayer(0, 0);
 		first.reset();
 		App     app;
 		Plugged second(4, {}, 1, Choice {1, 50});
@@ -3060,9 +3060,9 @@ static void WhileTheAppsPadIsAway() {
 		App app;
 		{
 			auto first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 51});
-			AppPlayer(0);
+			AppPlayer(0, 0);
 			auto second = pad_first ? std::make_unique<Plugged>(4, FarPad::Facts {}, 1, Choice {1, 52}) : nullptr;
-			AppPlayer(1);
+			AppPlayer(1, 52);
 			first.reset();
 			Check(IsOne(pad_first ? 4 : 1), "the end of the first app's pads changed something for the second one");
 			if (pad_first) {
@@ -3070,18 +3070,18 @@ static void WhileTheAppsPadIsAway() {
 				Check(!IsOne(1) && PlayerOneIsApps(), "the second app lost the place with the first one's end");
 			}
 		}
-		AppPlayer(0);
+		AppPlayer(0, 0);
 		Check(IsOne(1) && !PlayerOneIsApps(), "the machine's pad did not get its place back from the second app");
 		{ // And one that is player 2, without a pad.
 			auto first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {1, 53});
 			if (pad_first) {
-				AppPlayer(0);
-				AppPlayer(2);
+				AppPlayer(0, 0);
+				AppPlayer(2, 54);
 				first.reset();
 			} else {
 				first.reset();
-				AppPlayer(0);
-				AppPlayer(2);
+				AppPlayer(0, 0);
+				AppPlayer(2, 54);
 			}
 			Check(IsOne(1) && !PlayerOneIsApps(), "an app's end was lost with the next one's choice");
 		}
@@ -3167,7 +3167,7 @@ static void WhoeverOnlyWatches() {
 			Check(PadJoin(3, 1) && !PadWatches(3), "he could not join a second time");
 			const auto watch = [&](uint32_t number) {
 				first.pad->choice = second.pad->choice = {WATCHES, number};
-				AppPlayer(WATCHES);
+				AppPlayer(WATCHES, number);
 				PadChosen();
 				Check(IsOne(1) && PadPlayer(3) == -1 && PadPlayer(4) == -1 && Joined(false) && PadWatches(3), "a player who only watches from now on kept a place");
 				everything(3);
@@ -3265,6 +3265,68 @@ static void WhoeverOnlyWatches() {
 		Plugged first(3, {}, 1, Choice {WATCHES, 76}), second(4, {}, 2, Choice {WATCHES, 76});
 		Check(IsOne(1) && PadPlayer(2) == 1 && Joined(true) && PadPlayer(4) == -1, "who watches took player 2 from somebody at the machine");
 		Disconnect(2);
+	}
+	for (const bool back: {false, true}) { // He was player 2, and watches from now on with all his pads switched off, beside the app or while its connection was lost: he is that no more, at once.
+		::Controller controller;
+		Press(1);
+		auto app    = std::make_unique<App>();
+		auto first  = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {2, 77});
+		auto second = std::make_unique<Plugged>(4, FarPad::Facts {}, 2, Choice {2, 77});
+		Check(PadPlayer(3) == 1 && PadJoin(4, 2) && Joined(true, true), "the app's pads are not players 2 and 3");
+		first.reset();
+		second.reset();
+		if (back) {
+			app = nullptr;
+			app = std::make_unique<App>();
+			AppPlayer(2, 77);
+		}
+		Check(Joined(true, true), "the places do not wait for the pads");
+		AppPlayer(WATCHES, 78);
+		PadChosen();
+		Check(IsOne(1) && Joined(false, false), "who watches keeps the places of his pads that are off");
+		first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {WATCHES, 78});
+		everything(3);
+		Check(PadPlayer(3) == -1 && PadWatches(3) && Joined(false), "the pad of a watcher is a player when it is back");
+		// He joins, his connection is lost, and he is back without a pad: the same choice takes nothing from him.
+		Check(PadJoin(3, 1), "a watcher could not join");
+		app = nullptr;
+		app = std::make_unique<App>();
+		first.reset();
+		AppPlayer(WATCHES, 78);
+		PadChosen();
+		Check(Joined(true), "a lost connection took his place from who had joined");
+		first = std::make_unique<Plugged>(3, FarPad::Facts {}, 1, Choice {WATCHES, 78});
+		Check(PadPlayer(3) == 1, "he does not have it back");
+	}
+	for (const bool same: {true, false}) { // Player 2 chooses Play with his pad off: he is not both. When it is another app that comes, the place still waits.
+		::Controller controller;
+		Press(1);
+		auto app = std::make_unique<App>();
+		AppPlayer(2, 81);
+		{
+			Plugged first(3, {}, 1, Choice {2, 81});
+			Check(PadPlayer(3) == 1, "the app is not player 2");
+		}
+		if (!same) {
+			app = nullptr;
+			app = std::make_unique<App>();
+		}
+		AppPlayer(1, 82);
+		PadChosen();
+		Check(IsOne(1) && Joined(!same), same ? "who chose Play with his pad off is player 2 as well" : "another app took player 2's place from whoever is away");
+		Plugged first(3, {}, 1, Choice {1, 82});
+		Check(IsOne(3) && Joined(!same), "who chose Play with his pad off is not player 1 alone with it");
+	}
+	{ // Player 1 with his pad off: whoever gave way has the place.
+		::Controller controller;
+		Press(1);
+		App app;
+		{
+			Plugged first(3, {}, 1, Choice {1, 79});
+			Check(IsOne(3), "the app is not player 1");
+		}
+		AppPlayer(WATCHES, 80);
+		Check(IsOne(1) && !PlayerOneIsApps(), "the machine's pad did not get its place back from a watcher whose pad is off");
 	}
 	{ // His controllers in the headset, on a screen there: the same.
 		::Controller controller;

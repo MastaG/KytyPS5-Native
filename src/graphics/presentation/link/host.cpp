@@ -478,7 +478,7 @@ void Host::Choose(const KytyLink::HostStatus& status) {
 	const auto& app     = status.app;
 	const bool  another = status.connection != m_connection && (std::exchange(m_left, false) || app.instance == KytyLink::AppInstance {} || app.instance != m_instance);
 	m_instance          = app.instance;
-	m_chosen.Is(app.player != 0 ? app.player : Controller::FarPad::WATCHES, another);
+	m_chosen.Is(app.player != 0 ? app.player : Controller::FarPad::WATCHES, another, status.connection);
 }
 
 void Host::SendAway(const char* why) {
@@ -565,7 +565,7 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	m_pictures.Open(status.connection, app, status.agreed);
 	{
 		std::shared_ptr<Vr::HeadsetOverlay> overlay = m_settings.menu && (!app.head || Vr::HeadsetHasMenu()) ? std::make_shared<Vr::HeadsetOverlay>(m_graphics, std::make_unique<OverlayEnd>(m_session, app.head)) : nullptr;
-		std::unique_ptr<Pads>               pads = std::make_unique<Pads>(m_session.Pads(), app.head ? &m_headsets : nullptr, name, m_settings.pads, m_chosen, [this] { SendAway(TAKEN); });
+		std::unique_ptr<Pads>               pads = std::make_unique<Pads>(m_session.Pads(), app.head ? &m_headsets : nullptr, name, m_settings.pads, status.connection, m_chosen, [this] { SendAway(TAKEN); });
 		std::lock_guard                     lock(m_parts_mutex);
 		m_overlay = std::move(overlay);
 		m_pads    = std::move(pads);
@@ -630,7 +630,7 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 		overlay->Stop();
 	}
 	pads.reset();
-	Controller::AppPlayer(0);
+	Controller::AppPlayer(0, 0);
 	m_pictures.Close();
 	TellTitle();
 	Vr::g_link_revision++;
