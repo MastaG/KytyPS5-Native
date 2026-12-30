@@ -3529,13 +3529,14 @@ void ReadKept(App& app, Kept& kept, KytyLink::FkatFile& marks, const std::string
 	std::printf("strips: %d read of %d pictures, bars at the edge: %d, torn: %d, in %.1f s\n", read, count, edges, torn, static_cast<double>(NowUs() - from) * 1e-6);
 }
 
-// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [fine] [full] [hdr] [fkat] [still] [fingers] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
+// "link_host_tests watch SECONDS FOLDER [EVERY [eyes|eyes-without-gaze] [fine] [full] [hdr] [fkat] [still] [fingers] [pacing] [rate=N] [size=WxH] [kbit=N]]": an app for a title that runs on this machine with KYTY_KYTYLINK=1 and KYTY_KYTYLINK_AT=127.0.0.1. One line for every
 // second, and with EVERY every so many seconds a picture as FOLDER/<second>.ppm. "eyes": it is a headset that is worn and turns its head a little, and that sees the eyes look
 // straight ahead; "eyes-without-gaze": one without an eye tracker. "fine": it can show more than 8 bits a colour. "full": it asks for full colour, 4:4:4; "hdr": its screen shows HDR; "rate": which has so many
 // refreshes a second, 60 if it is not said; "still": the head does not turn; "fingers": its controllers are a Steam Frame's and say all that those of a newer app say of each hand; "kbit": the player wants no more a second. "fkat": for a title with KYTY_FKAT=1, FOLDER/fkat.txt as the app writes it with --fkat
 // (session/fkatFile.h): the pictures are kept in FOLDER until the time is over, and their marks read then. Each line says what came.
+// "pacing": it asks when pictures are due, and has Frame pacing at Off, Automatic and Even in turn, ten seconds each; FOLDER/pacing.txt says from when each counted, by the clock of fkat.txt. No pictures are kept then.
 struct WatchWish {
-	bool     eyes = false, gaze = false, fine = false, full = false, hdr = false, fkat = false, still = false, fingers = false;
+	bool     eyes = false, gaze = false, fine = false, full = false, hdr = false, fkat = false, still = false, fingers = false, pacing = false;
 	uint32_t rate = 60, width = 1920, height = 1080, kbit = 0;
 };
 // Both hands at one height and distance (the right one's place; the left one's is its mirror image) and turned alike.
@@ -3565,13 +3566,20 @@ struct WatchHands {
 int Watch(int seconds, const std::string& folder, int every, const WatchWish& wish) {
 	const bool eyes = wish.eyes, gaze = wish.gaze;
 	App        app;
-	app.can = {.width = eyes ? 0u : wish.width, .height = eyes ? 0u : wish.height, .rate = wish.rate * 1000, .hdr = wish.hdr, .full_colour = wish.full, .two_eyes = eyes, .fine = wish.fine, .ceiling_kbit = wish.kbit}; // (a headset takes the title's own size)
+	app.can = {.width = eyes ? 0u : wish.width, .height = eyes ? 0u : wish.height, .rate = wish.rate * 1000, .hdr = wish.hdr, .full_colour = wish.full, .two_eyes = eyes, .fine = wish.fine, .due_times = wish.pacing, .ceiling_kbit = wish.kbit}; // (a headset takes the title's own size)
 	const std::unique_ptr<std::FILE, int (*)(std::FILE*)> marks_to {wish.fkat ? std::fopen((folder + "/fkat.txt").c_str(), "wb") : nullptr, [](std::FILE* f) { return f != nullptr ? std::fclose(f) : 0; }};
 	KytyLink::FkatFile                                   marks(marks_to.get());
 	std::optional<Kept>                                   kept;
 	if (wish.fkat) {
 		CHECK(marks.Is());
-		kept.emplace(folder + "/pictures.bin");
+		if (!wish.pacing) {
+			kept.emplace(folder + "/pictures.bin");
+		}
+	}
+	std::ofstream turns;
+	if (wish.pacing) {
+		turns.open(folder + "/pacing.txt");
+		app.session.Player().Refreshes(1000000 / wish.rate);
 	}
 	if (eyes) {
 		app.session.HasHeadset(gaze);
@@ -3757,6 +3765,12 @@ int Watch(int seconds, const std::string& folder, int every, const WatchWish& wi
 		int      pictures = 0, holes = 0, sounds = 0;
 		size_t   bytes = 0;
 		uint64_t code_us = 0, code_most = 0, last = 0, gap = 0;
+		if (wish.pacing && second % 10 == 1) {
+			using enum KytyLink::Pacing;
+			const auto now = std::array {Off, Automatic, Even}[static_cast<size_t>(second / 10 % 3)];
+			app.session.Paces(now);
+			turns << NowUs() << (now == Off ? " off" : now == Automatic ? " automatic" : " even") << std::endl;
+		}
 		while (NowUs() < start + static_cast<uint64_t>(second) * 1000000) {
 			app.session.Player().Wait(NowUs() + 2000);
 			KytyLink::SoundToPlay piece;
@@ -4051,7 +4065,7 @@ int main(int argc, char** argv) {
 	}
 	if (argc > 3 && std::strcmp(argv[1], "watch") == 0) {
 		const auto has = [&](std::string_view word) { return argc > 5 && std::find(argv + 5, argv + argc, word) != argv + argc; };
-		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .fine = has("fine"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat"), .still = has("still"), .fingers = has("fingers")};
+		WatchWish  wish {.eyes = has("eyes") || has("eyes-without-gaze"), .gaze = has("eyes"), .fine = has("fine"), .full = has("full"), .hdr = has("hdr"), .fkat = has("fkat"), .still = has("still"), .fingers = has("fingers"), .pacing = has("pacing")};
 		for (int i = 5; i < argc; i++) {
 			(void)(std::sscanf(argv[i], "rate=%u", &wish.rate) + std::sscanf(argv[i], "kbit=%u", &wish.kbit) + std::sscanf(argv[i], "size=%ux%u", &wish.width, &wish.height));
 		}
