@@ -79,7 +79,7 @@ bool FixedFrameGen::Unpaired() {
 // then it gets a few more, with the game held (heldTry.h).
 bool FixedFrameGen::LeftBehind(Frame& real) {
 	const double now  = m_pace.LastFlip();
-	const bool   held = m_held_try.Flip(now, m_flips, WouldStand() > 0.98 * m_pace.Interval());
+	const bool   held = m_held_try.Flip(now, m_flips, WouldStand() > 0.98 * m_pace.Interval(), m_common.host.work());
 	if (held) {
 		m_hold.Made();
 	} else {

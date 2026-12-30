@@ -759,7 +759,7 @@ void ProgramThatIsFastEnoughForAHeldGame() {
 		(void)beside(100, program); // (the last pictures)
 		const auto seen = beside(2700, program); // a minute
 		std::printf("  too slow at %.0f ms: in 60 s held %d times, %d frames, at most %d in a row; %d pictures\n", program * 1e3, seen.times, seen.held, seen.longest, seen.shown);
-		CHECK(seen.shown <= 4 && seen.times <= 6 && seen.longest <= 9);
+		CHECK(seen.shown <= 4 && seen.times <= 6 && seen.longest <= 12);
 		(void)beside(8000, 0.012);
 		CHECK(beside(200, 0.012).shown > 150);
 	}
@@ -801,6 +801,26 @@ void ProgramThatIsFastEnoughForAHeldGame() {
 	(void)beside(200, 0.045);
 	CHECK(g.broke.empty() && g.hold == 0);
 	g.refuse = 0;
+	// The program is fast enough only while the GPU has time left, which a held game leaves it once its frames wait in line (the BC-250 with the helper on the graphics queue).
+	for (const int hz: {32, 39, 50}) {
+		int        pictures = 0, longest = 0;
+		row              = 0;
+		const auto full = [&](int frames) {
+			pictures = g.shown_generated;
+			PlayVrr(side, [&](int) {
+				g.program = g.hold > 0 && g.work < 0.0325 ? 0.012 : 0.040;
+				row       = g.hold > 0 ? row + 1 : 0;
+				longest   = std::max(longest, row);
+				return 1.0 / hz;
+			}, frames, 60);
+			pictures = g.shown_generated - pictures;
+		};
+		(void)beside(400, 0.200); // (a spell)
+		full(hz * 20);
+		full(hz * 5);
+		std::printf("  a full GPU, %d frames a second: %d pictures in the last %d frames; held for %d in a row\n", hz, pictures, hz * 5, longest);
+		CHECK(pictures > hz * 3); // (GameHold can look for a second whether the game reaches the display by itself)
+	}
 	g.Allow({});
 	side.Flip(side.NewFrame());
 	side.Clear();
