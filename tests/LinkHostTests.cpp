@@ -2077,7 +2077,7 @@ void ThePads(Gpu& gpu) {
 			return is();
 		}, ms);
 	};
-	CHECK(with([] { return Pad(1).connected && Controller::HeadsetPadId() > 0; }) && Controller::PadProfiles::PadKind(Controller::HeadsetPadId()) == "headset");
+	CHECK(with([] { return Pad(1).connected && Controller::HeadsetPadId() > 0; }) && Controller::PadProfiles::PadKind(Controller::HeadsetPadId()) == "headset-frame_controller_valve");
 	Common::DebugCounters::SetEnabled(true);
 	CHECK(!Link::GetFigures()->input);
 	hands.Set(PadButton::South, true);

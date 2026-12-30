@@ -78,6 +78,7 @@ void Headset::Look() {
 		m_first     = false;
 		g.input[0]  = hands[0];
 		g.input[1]  = hands[1];
+		g.hands_kind = controllers ? ProfileName(pad) : std::string {};
 		read        = g.read;
 		read_us     = g.read_us;
 		g.heard     = controllers ? pad.heard_us : 0;

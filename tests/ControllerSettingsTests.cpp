@@ -1581,9 +1581,11 @@ void TestSenseFingers() {
 		FarPadState Look() override { return {}; }
 		void        Motors(uint16_t, uint16_t) override {}
 		Facts       Now() const override { return {.headset = true}; }
+		std::string HandsKind() const override { return "frame_controller_valve"; }
 	};
 	FarPads::Add(5, std::make_shared<Hands>());
 	Connect(5);
+	Check(PadProfiles::PadKind(5) == "headset-frame_controller_valve", "the headset's controllers have not the kind they say");
 	Vr::headset_state = Vr::HeadsetState::Worn;
 	auto& [l, r]      = Vr::headset_hands;
 	struct Got {
@@ -1722,6 +1724,52 @@ void TestSenseFingers() {
 	l = r             = {};
 	Vr::headset_state = Vr::HeadsetState::Absent;
 	Config::Load(Config::ConfigOptions {});
+}
+
+// Each kind of a headset's controllers has settings of its own, which begin with those of all of them; and a game's defaults.
+void TestHeadsetProfiles() {
+	namespace Profiles = PadProfiles;
+	using S            = Profiles::Strength;
+	ProfileFolder folder("controller_settings_kinds");
+	const auto    read = [&](const char* name) {
+		std::ifstream in(folder.dir + "/" + name);
+		return std::string(std::istreambuf_iterator<char>(in), {});
+	};
+	setenv("KYTY_MENU_SETTINGS", "/nonexistent/menu/PPSA07631", 1);
+	std::ofstream(folder.dir + "/headset") << "vibration=30\nmap.South=Circle\nPPSA07631.hand_angle=-30\n";
+	Profiles::ResetForTests();
+	Profiles::NoteHeadset(7, "touch_controller");
+	Profiles::NoteHeadset(8, "frame_controller_valve");
+	Profiles::NoteHeadset(9, "../steam"); // (what another machine says does not become a path)
+	Profiles::NoteHeadset(10);
+	Check(Profiles::PadKind(7) == "headset-touch_controller" && Profiles::PadKind(9) == "headset" && Profiles::PadKind(10) == "headset" && Profiles::IsHeadset("headset") &&
+	          !Profiles::IsHeadset("headsets") && Profiles::KindLabel("headset-frame_controller_valve") == "Steam Frame controllers",
+	      "the kinds");
+	Check(Profiles::StrengthPercent(7, S::Vibration) == 30 && Profiles::Target(8, "South") == "Circle" && Profiles::HandAngle(7) == -30, "a kind does not begin with the lines of all");
+	Profiles::SetStrengthPercent(7, S::Vibration, 60);
+	Profiles::SetStrengthPercentIn(7, S::HandAngle, true, 35);
+	Profiles::SetStrengthPercentIn(7, S::HandAngle, false, 99);
+	Check(Profiles::HandAngle(7) == 5 && Profiles::HandAngle(8) == -30 && Profiles::StrengthPercent(8, S::Vibration) == 30 && read("headset").starts_with("vibration=30\n"), "a kind changed another one");
+	Check(read("headset-touch_controller").find("\nPPSA07631.hand_angle=5\n") != std::string::npos && read("headset-touch_controller").find("\nhand_angle=30\n") != std::string::npos,
+	      "the angle is not written in degrees, or not kept in its bounds");
+	Profiles::ResetForTests();
+	Profiles::NoteHeadset(7, "touch_controller");
+	Check(Profiles::HandAngle(7) == 5 && Profiles::StrengthPercent(7, S::Vibration) == 60, "a kind's own file was not read again");
+	// The game's defaults: under this game's line, over the line for every game. The kind's own block, else the one for all of them.
+	setenv("KYTY_TITLE_DEFAULTS_DIR", folder.dir.c_str(), 1);
+	std::ofstream(folder.dir + "/PPSA07631.json") << R"({"controllers": {"headset": {"grip": 1, "hand_angle": -5, "trigger_start": 99, "South": "Cross"},
+		"headset-frame_controller_valve": {"grip": 2, "hand_angle": "7"}}})";
+	std::ofstream(folder.dir + "/headset-touch_controller") << "grip=0\n";
+	std::ofstream(folder.dir + "/headset-frame_controller_valve") << "PPSA07631.grip=0\n";
+	Profiles::ResetForTests();
+	Profiles::NoteHeadset(7, "touch_controller");
+	Profiles::NoteHeadset(8, "frame_controller_valve");
+	Check(Profiles::StrengthPercent(7, S::Grip) == 1 && Profiles::ShippedStrength(7, S::Grip) == 1 && Profiles::HandAngle(7) == -5 && Profiles::StrengthPercent(7, S::TriggerStart) == -1 &&
+	          Profiles::ShippedTarget(7, "South") == "Cross",
+	      "the game's defaults for all kinds");
+	Check(Profiles::StrengthPercent(8, S::Grip) == 0 && Profiles::ShippedStrength(8, S::Grip) == 2 && Profiles::HandAngle(8) == 0 && Profiles::ShippedTarget(8, "South").empty(),
+	      "the game's defaults for one kind, or the player's line under them");
+	unsetenv("KYTY_TITLE_DEFAULTS_DIR");
 }
 
 // Both Sense controllers read at once, and shaken one by one, as PPSA01556 does.
@@ -3141,6 +3189,7 @@ int main() {
 	TestSenseControllersComeWithTheHeadset();
 	TestSenseControllersCombined();
 	TestSenseFingers();
+	TestHeadsetProfiles();
 	TestViewIsOptions();
 	Config::Shutdown();
 	return 0;

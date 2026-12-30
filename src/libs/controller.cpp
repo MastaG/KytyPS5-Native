@@ -1800,7 +1800,7 @@ void Connect(int id) {
 		g_pad_players.emplace_back(id, -1);
 		if (far != nullptr && far->Now().headset) {
 			g_headset_pad = id;
-			PadProfiles::NoteHeadset(id);
+			PadProfiles::NoteHeadset(id, far->HandsKind());
 		} else if (auto* pad = SDL_GetGamepadFromID(static_cast<SDL_JoystickID>(id)); pad != nullptr) {
 			PadProfiles::NotePad(id, SDL_GetGamepadVendor(pad), SDL_GetGamepadProduct(pad), SDL_GetGamepadType(pad));
 			if (far == nullptr) { // (Steam knows only those of this machine)

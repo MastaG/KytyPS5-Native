@@ -219,7 +219,7 @@ ENV_DEFAULT = os.path.join(CONFIG_DIR, "env-default")
 # other games, comments) and writes only while no game runs.
 PAD_DIR = os.path.join(CONFIG_DIR, "controllers")
 PAD_KINDS = ("steam", "dualsense", "xbox")
-PAD_KIND = re.compile(r"steam|dualsense|xbox|headset|usb-[0-9a-f]{4}-[0-9a-f]{4}")
+PAD_KIND = re.compile(r"steam|dualsense|xbox|headset(?:-[a-z0-9_]{1,40})?|usb-[0-9a-f]{4}-[0-9a-f]{4}")
 PAD_PERCENT = {"vibration": (0, 100), "trigger_effects": (0, 100), "speaker_volume": (0, 200), "trackpad_click": (0, 200),
                "light_brightness": (10, 100), "stick_dead_zone": (0, 30), "trigger_start": (0, 50),
                "trigger_end": (50, 100), "grip": (0, 2)}  # key: least, most

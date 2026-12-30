@@ -3007,10 +3007,11 @@ void V2PadRows(V2Page& p, const MenuState& state) {
 				const auto  strength = number->strength;
 				const int  own      = Profiles::StrengthPercentIn(state.pad, strength, title);
 				const int  every    = title ? Profiles::StrengthPercentIn(state.pad, strength, false) : -1;
-				const int  percent  = own >= 0 ? own : every;
+				const int  shipped  = title ? Profiles::ShippedStrength(state.pad, strength) : -1;
+				const int  percent  = own >= 0 ? own : shipped >= 0 ? shipped : every;
 				const int  stepped  = title ? Profiles::StrengthPercent(state.pad, strength) : Profiles::StrengthPercentIn(state.pad, strength, false);
 				r.label = pr == PadRow::Vibration && kind == "steam" ? "Haptics strength" : number->label;
-				r.value = (own < 0 && every >= 0 ? "All games: " : "") + PadNumberText(pr, kind, percent);
+				r.value = (own >= 0 ? "" : shipped >= 0 ? "Game default: " : every >= 0 ? "All games: " : "") + PadNumberText(pr, kind, percent);
 				if (pr == PadRow::StickZone) r.desc = "Ignored up to here.";
 				if (pr == PadRow::TriggerStart) r.desc = "Ignored up to here.";
 				if (pr == PadRow::TriggerEnd) r.desc = "Fully pulled from here.";

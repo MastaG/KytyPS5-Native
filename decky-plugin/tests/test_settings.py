@@ -2239,7 +2239,7 @@ class Controllers(unittest.TestCase):
         main._emulator = lambda: emu
         self.addCleanup(setattr, main, "_emulator", saved)
         p = main.Plugin()
-        kind = "headset"
+        kind = "headset-frame_controller_valve"
         self.assertFalse(asyncio.run(p.get_controllers())["hands"])
         self.assertFalse(asyncio.run(p.set_controller(kind, "grip", "1"))["ok"])  # old Kyty
         with open(emu, "ab") as f:
@@ -2251,12 +2251,15 @@ class Controllers(unittest.TestCase):
             self.assertTrue(asyncio.run(p.set_controller(kind, "grip", value))["ok"])
         for value in ("3", "-1", "", "firm"):
             self.assertFalse(asyncio.run(p.set_controller(kind, "grip", value))["ok"], value)
-        # What the Home menu wrote stays.
+        # What the Home menu wrote stays, and the kind is listed because its file is there.
         with open(os.path.join(main.PAD_DIR, kind), "a") as f:
             f.write("hand_angle=-5\n")
         self.assertTrue(asyncio.run(p.set_controller(kind, "grip", "1"))["ok"])
         with open(os.path.join(main.PAD_DIR, kind)) as f:
             self.assertEqual(sorted(f.read().split()), ["grip=1", "hand_angle=-5"])
+        self.assertIn(kind, main._pad_kinds())
+        for name in ("headset-", "headset-../x", "headset-Frame"):
+            self.assertFalse(asyncio.run(p.set_controller(name, "grip", "1"))["ok"], name)
 
     def test_shaping_agrees_with_kyty(self):
         """The keys and bounds here are the ones of padProfiles.cpp."""

@@ -89,7 +89,7 @@ const GRIP: Setting = {
     ["2", "Off"],
   ],
 };
-const isHeadset = (kind: string) => kind === "headset";
+const isHeadset = (kind: string) => kind === "headset" || kind.startsWith("headset-");
 // The rows of the Home menu's controller page, by kind, with its names.
 export const SETTINGS: Record<string, Setting[]> = {
   steam: [
@@ -156,7 +156,16 @@ export const optionsWith = (s: Setting, value: string): [string, string][] =>
 export const valueName = (s: Setting, value: string) => s.opts.find(([v]) => v === value)?.[1] ?? handName(s, value);
 
 export const kindName = (kind: string) =>
-  ({ steam: "Steam Controllers", dualsense: "DualSense controllers", xbox: "Xbox controllers", headset: "VR controllers" })[kind] ??
+  ({
+    steam: "Steam Controllers",
+    dualsense: "DualSense controllers",
+    xbox: "Xbox controllers",
+    headset: "VR controllers",
+    "headset-frame_controller_valve": "Steam Frame controllers",
+    "headset-touch_controller": "Touch controllers",
+    "headset-touch_controller_plus": "Touch Plus controllers",
+  })[kind] ??
+  (isHeadset(kind) ? `VR controllers (${kind.slice(8).replace(/_/g, " ")})` : undefined) ??
   `USB controller ${kind.slice(4).replace("-", ":")}`;
 
 export function ControllersPage() {

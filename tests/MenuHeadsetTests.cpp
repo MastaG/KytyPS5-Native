@@ -33,10 +33,11 @@ bool        HeadsetPadsUsedLast() { return g_used_last; }
 namespace PadProfiles {
 static std::string g_title;
 const std::string& Title() { return g_title; }
-std::string        PadKind(int id) { return id == 7 ? "headset" : "dualsense"; }
+std::string        PadKind(int id) { return id == 7 ? "headset-touch_controller" : "dualsense"; }
 bool               IsHeadset(std::string_view kind) { return kind.starts_with("headset"); }
-static int         g_grip = -1, g_angle = -1;
+static int         g_grip = -1, g_shipped_grip = -1, g_angle = -1;
 int                StrengthPercentIn(int, Strength s, bool title) { return !title && s == Strength::Grip ? g_grip : !title && s == Strength::HandAngle ? g_angle : -1; }
+int                ShippedStrength(int, Strength s) { return s == Strength::Grip ? g_shipped_grip : -1; }
 int                StrengthPercent(int id, Strength s) { return StrengthPercentIn(id, s, false); }
 bool               HasMapping(int) { return false; }
 std::string        KindLabel(std::string_view) { return "Touch controllers"; }
@@ -529,6 +530,8 @@ static void ControllerRows() {
 	CHECK(row("Grip").value == "All games: Off" && row("Grip").greyed && row("Grip").desc.starts_with("Light is used"));
 	Vr::g_right.has = Vr::VR_BUTTON_BUMPER;
 	CHECK(!row("Grip").greyed);
+	g_shipped_grip = 0;
+	CHECK(row("Grip").value == "Game default: Light");
 	g_angle = 29;
 	CHECK(row("Angle").value == "All games: -1 degree" && row("Angle").greyed && row("Angle").desc.find("KYTY_VR_HAND_POSE") != std::string::npos); // (the rule is off here)
 	g_angle = 35;

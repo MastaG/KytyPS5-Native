@@ -47,6 +47,11 @@ public:
 		// (of those that are known, only Valve's have View)
 		return {.headset = true, .steam_buttons = ((g.input[0].has | g.input[1].has) & VR_BUTTON_VIEW) != 0};
 	}
+	[[nodiscard]] std::string HandsKind() const override {
+		auto&           g = Shared();
+		std::lock_guard lock(g.input_mutex);
+		return g.hands_kind;
+	}
 	[[nodiscard]] bool   MayLeave() const override { return HeadsetMayLeave(); }
 	[[nodiscard]] Choice Chosen() const override { return HeadsetChosen(); }
 	void                 NoPlace() override { HeadsetNoPlace(); }
