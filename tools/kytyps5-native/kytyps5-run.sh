@@ -1543,7 +1543,8 @@ end_reason() { # <exit status> <1: the player left from the menu>
 	local title='Your game ran into a problem and had to close.' face=crash text where refused
 	local note="Anything you hadn't saved is lost." again='Start again'
 	KYTYS_REASON=0
-	if is_unwanted; then # by KytyLink's service: whoever wanted it knows
+	# By KytyLink's service: whoever wanted it knows. (The word may come at any moment. A restart leaves it alone: the next start sees it before there is an emulator.)
+	if [ "$1" != "$RESTART_STATUS" ] && is_unwanted; then
 		rm -f "$RUNTIME/kytyps5-stopped" "$END_NOTICE"
 		return 0
 	fi
