@@ -16,6 +16,7 @@
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/progressScreen.h"
 #include "kytyGitVersion.h"
+#include "link_service/gamePicture.h"
 #include "link_service/service.h"
 #include "link_steam/steamProgram.h"
 #include "loader/vrSupport.h"
@@ -47,6 +48,8 @@ static void PrintUsage() {
 	::printf("  --link-steam                         KytyLink's entry \"Steam\", begun by the service.\n");
 	::printf("  --qssr-check                         Load Kyty's copy of the QSSR library, say what it needs, and exit.\n");
 	::printf("  --zar-cat <zar> <file>               Write a file from a ZArchive to stdout and exit.\n");
+	// (The Decky plugin finds this line in the program, and so knows that it can ask for that: PICTURE_MARK in main.py.)
+	::printf("  --zar-cat <dir|zar> <file> <w>x<h>   Write a game's picture (PNG, DDS) as a PNG within that size and exit.\n");
 	::printf("  --addcont-dir <dir>                  Add-ons (DLC) folder (default: none).\n");
 	::printf(
 	    "  --addcont <label>[=<dir>]            Add-on (DLC) by entitlement label with its data in\n"
@@ -515,6 +518,9 @@ static int Main(int argc, char* argv[]) {
 	}
 	if (argc == 4 && std::string_view(argv[1]) == "--zar-cat") {
 		return ZarCat(argv[2], argv[3]);
+	}
+	if (argc == 5 && std::string_view(argv[1]) == "--zar-cat") {
+		return Libs::LinkService::WriteGamePicture(Common::PathFromUtf8(argv[2]), argv[3], argv[4], stdout);
 	}
 	if (argc == 3 && std::string_view(argv[1]) == "--supports-vr") {
 		return SupportsVr(argv[2]);

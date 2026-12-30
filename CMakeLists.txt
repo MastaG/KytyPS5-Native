@@ -239,6 +239,8 @@ else()
 	list(FILTER kyty_emulator_src EXCLUDE REGEX "/graphics/presentation/link/")
 	list(FILTER kyty_emulator_src EXCLUDE REGEX "/link_service/.*\\.cpp$")
 	list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/graphics/presentation/link/linkOff.cpp" "${KYTY_SOURCE_DIR}/link_service/serviceOff.cpp")
+	# These need nothing of the library's, and --zar-cat makes pictures with them for the Decky plugin.
+	list(APPEND kyty_emulator_src "${KYTY_SOURCE_DIR}/link_service/bc7.cpp" "${KYTY_SOURCE_DIR}/link_service/gamePicture.cpp" "${KYTY_SOURCE_DIR}/link_service/smallPicture.cpp")
 endif()
 
 # Gaming Mode for KytyLink's entry "Steam" (link_steam/). PipeWire's library is loaded when it is needed; its headers have to be here, and xcb (for stillScreen.h). Without them Kyty is built without the entry
