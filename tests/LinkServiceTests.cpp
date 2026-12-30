@@ -605,6 +605,16 @@ void WithoutSteam() {
 	CHECK(Within(10000, [&] { return m.ScriptIs("ended"); }) && stop() && Within(5000, [&] { return m.IsEmpty(); }));
 	how = EndedSoon(run, "MADE00001");
 	CHECK(how && how->why == RunEnd::Crashed);
+	// It has crashed, and the script, which looks every two seconds, does not know it yet: a crash as well.
+	const auto quick = TextIn(m.stub / "sleep");
+	Put(m.stub / "sleep", "#!/bin/sh\nexec /usr/bin/sleep 20\n", 0755);
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(5000, [&] { return Count(m.Said(), "\nemulator") == 8 && m.Runs(); }));
+	const auto shell = TextIn(m.share / ".running-title");
+	Put(m.at / "ends", "139");
+	CHECK(Within(5000, [&] { return BeganAt(std::atoi(shell.c_str() + shell.find("shell=") + 6)) == 0; }) && m.ScriptIs("runs") && stop());
+	how = EndedSoon(run, "MADE00001");
+	CHECK(how && how->why == RunEnd::Crashed && std::string_view(how->text.data()) == "It crashed (SIGSEGV)" && Within(5000, [&] { return m.IsEmpty(); }));
+	Put(m.stub / "sleep", quick, 0755);
 
 	// Its files are away, nobody is signed in, systemd does not want to.
 	CHECK(Start(run, {.id = Id("MADE00002"), .path = m.at / "games/away"}) == RunAnswer::NoFiles);
