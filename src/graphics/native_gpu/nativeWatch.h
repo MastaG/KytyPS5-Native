@@ -227,8 +227,10 @@ public:
 	}
 	// When a stop that begins now has to be done: by then, or, where that leaves no time for the wave kill (what was found so
 	// late: a chain or a standstill near the timer's end), 2 s from now, as after a reset. With amdgpu.gpu_recovery=0 the
-	// timer resets nothing, it only gives the job's fence an error (amdgpu_job_timedout), so waves that nobody kills keep the
-	// ring for good. A timeout of 4 s or less never had the time: there only a stop that begins too late gets it.
+	// timer resets nothing (amdgpu_job_timedout, Linux 7.3.9: no soft recovery, no reset of the ring or the block): it notes the
+	// GPU's state, sets an error on the job's fence without signalling it, and stops the ring's timer. So waves that nobody kills
+	// keep the ring for good, and no later job there is timed. A timeout of 4 s or less never had the time: there only a stop
+	// that begins too late gets it.
 	[[nodiscard]] double StopByMs(double now) const {
 		const double by = DeadlineMs();
 		return m_c.t_gfx_ms < 0 || by - now <= LeastMs() ? now + 2000.0 : by;
