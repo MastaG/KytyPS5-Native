@@ -82,6 +82,17 @@ struct PictureNeeds {
 }
 [[nodiscard]] inline bool ByComputePass(const PictureNeeds& n) { return NeedsDraws(n) == WhyDrawn::Not; }
 
+// The title's frames go to the app in their order, although some are recorded ahead, behind their copy, and others only when they are finished: none goes ahead of one that waits for that.
+class StreamOrder {
+public:
+	void               Waits(uint64_t serial) { m_waits = serial > m_waits ? serial : m_waits; }
+	void               Went(uint64_t serial) { m_went = serial > m_went ? serial : m_went; }
+	[[nodiscard]] bool MayGoAhead() const { return m_waits <= m_went; } // (one whose flip is gone never goes; the next that is finished ends the wait for it)
+
+private:
+	uint64_t m_waits = 0, m_went = 0;
+};
+
 // What the copy of the title's display buffer into a frame needs. A copy of the same bits goes by any queue.
 struct CopyNeeds {
 	bool headset    = false; // a headset's picture is put together by draws

@@ -951,6 +951,17 @@ public:
     Require(name, "marks by the pass", ByComputePass(format), "without a mark to draw a picture is drawn");
     format.marks = true;
     Require(name, "a format that no pass writes", NeedsDraws(format) == WhyDrawn::MarksFormat && CopyNeedsGraphics({.marks = true, .marks_format = true}, nullptr) == WhyCopyDrawn::MarksFormat, "it reads as if the switch were off");
+    StreamOrder order;
+    Require(name, "ahead", order.MayGoAhead(), "nothing waits, and yet none goes ahead");
+    order.Waits(7);
+    Require(name, "none before an older one", !order.MayGoAhead(), "a frame goes to the app before an older one that is not finished");
+    order.Waits(8);
+    order.Went(7);
+    Require(name, "still one", !order.MayGoAhead(), "the second one that waits is forgotten");
+    order.Went(8);
+    Require(name, "ahead again", order.MayGoAhead(), "nothing waits any more, and yet none goes ahead");
+    order.Waits(9), order.Went(10); // (the flip of 9 is gone)
+    Require(name, "one that is gone", order.MayGoAhead(), "a frame that never comes is waited for");
     SeenOnce<2> once;
     Require(name, "once for each", once.First(0) && once.First(64) && !once.First(0) && !once.First(64) && !once.First(65), "told twice, or not at all, or more than there is room for");
     // Why, and how often: each reason has words of its own, is told the first time, and stands in the line with its number.

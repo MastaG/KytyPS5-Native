@@ -301,6 +301,7 @@ struct Presenter::Impl {
 	void                  TellAtTheEnd() const;
 	void                  Gone() const; // the end
 	static inline std::atomic<const Impl*> to_tell {nullptr};
+	StreamOrder           stream_order;
 	bool                  app_there  = false; // when the ways were told last: they are told when that changes too, so that the times with and without an app can be told apart
 	void     NotePresented(const Frame* main); // (diagnostic, KYTY_PRESENT_SIG)
 
@@ -2798,7 +2799,11 @@ void Presenter::Stream(Frame& frame, bool ahead) {
 		why           = NeedsDraws(needs);
 		if (why == WhyDrawn::Not && m_impl->present_scheduler.AllGoesOverGraphics()) why = WhyDrawn::Follows; // (behind the display's last one: no wait from one queue to the other and back)
 		// The own queue takes its work in turn: what waits there for the title's GPU work holds up every picture for the display behind it. On the graphics queue it stands behind that work anyway.
-		if (why == WhyDrawn::Not && ahead) return;
+		if (ahead && (why == WhyDrawn::Not || !m_impl->stream_order.MayGoAhead())) {
+			m_impl->stream_order.Waits(frame.serial);
+			return;
+		}
+		m_impl->stream_order.Went(frame.serial);
 		if (m_impl->stream_ways.Count(why)) std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: a frame of the title's for KytyLink's app goes over the graphics queue: %s\n", Name(why));
 	}
 	frame.streamed = frame.serial;
