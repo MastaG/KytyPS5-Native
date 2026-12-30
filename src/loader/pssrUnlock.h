@@ -74,6 +74,8 @@ struct Title {
 		uint8_t  from[8] {}, to[8] {};
 	};
 	std::vector<Patch> patches;
+	// Another order of the title's jitters (KYTY_PSSR_JITTER_ORDER=1), written with the rest or not at all; may be empty.
+	std::vector<Patch> jitter_order;
 	// The title's own dynamic resolution sets the render size, frame by frame (no scale load, no renderer state read; the
 	// inputs may be larger images than the frame's size).
 	bool title_render_size = false;

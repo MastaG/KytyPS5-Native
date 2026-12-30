@@ -144,6 +144,13 @@ inline void MaxRenderNow(uint32_t* w, uint32_t* h) {
 	}
 }
 
+// KYTY_PSSR_JITTER_ORDER=1 (off by default, being tried): the title's jitters in the order of its file's "jitter_order". What stands in the
+// way leaves the title's own order, the route itself is not touched by it.
+inline bool JitterOrderWanted() {
+	const char* v = std::getenv("KYTY_PSSR_JITTER_ORDER");
+	return v != nullptr && std::strcmp(v, "1") == 0;
+}
+
 // Returns false only when the launch must stop (a write began and its flush failed).
 inline bool Install(Program* p) {
 	std::string  id, ver, problem;
@@ -245,16 +252,28 @@ inline bool Install(Program* p) {
 	if (!t->title_render_size && !ScaleLoad(reinterpret_cast<uint64_t>(&g_scale), t->scale_site, t->scale_resume, &load)) {
 		return refuse("the scale load cannot reach its resume point");
 	}
+	bool new_order = JitterOrderWanted();
+	if (new_order) {
+		const char* why = t->jitter_order.empty() ? "its file has none" : nullptr;
+		for (const auto& pt: t->jitter_order) {
+			if (!PatchMatches(text + pt.rva, pt) || !same_as_file(pt.rva, pt.len)) why = "the game's code is another one there";
+		}
+		new_order = why == nullptr;
+		std::fprintf(stderr, "[pssr-base] KYTY_PSSR_JITTER_ORDER=1: %s%s\n", new_order ? "the jitters come in the new order" : "the game's own order stays: ",
+		             new_order ? "" : why);
+	}
 	// Writes: none above this line.
 	g_scale = scale;
 	for (size_t i = 0; i < t->sites.size(); i++) {
 		text[t->sites[i] + 6] = 0;
 		if (!Common::VirtualMemory::FlushInstructionCache(base + t->sites[i], 7)) return false;
 	}
-	for (size_t i = 0; i < t->patches.size(); i++) {
-		const auto& pt = t->patches[i];
-		std::memcpy(text + pt.rva, pt.to, pt.len);
-		if (!Common::VirtualMemory::FlushInstructionCache(base + pt.rva, pt.len)) return false;
+	for (const auto* list: {&t->patches, new_order ? &t->jitter_order : nullptr}) {
+		if (list == nullptr) continue;
+		for (const auto& pt: *list) {
+			std::memcpy(text + pt.rva, pt.to, pt.len);
+			if (!Common::VirtualMemory::FlushInstructionCache(base + pt.rva, pt.len)) return false;
+		}
 	}
 	if (!t->title_render_size) {
 		std::memcpy(text + t->scale_site, load.data(), load.size());

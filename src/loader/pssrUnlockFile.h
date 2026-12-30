@@ -153,15 +153,18 @@ inline Entry ReadEntry(const std::filesystem::path& file) {
 		t.soc = f.Number(root, 0, image, "soc");
 		for (const Json& at: f.List(root, "compares", 1, 256)) t.sites.push_back(f.Number(at, "compares", 0, code));
 	}
-	if (root.contains("patches")) {
-		for (const Json& patch: f.List(root, "patches", 1, 64)) {
+	const auto patches = [&](const char* name, std::vector<Title::Patch>* to) {
+		if (!root.contains(name)) return;
+		for (const Json& patch: f.List(root, name, 1, 64)) {
 			Title::Patch p;
 			p.rva = f.Number(patch, 0, code, "at");
 			p.len = f.Bytes(patch, "from", p.from);
 			if (f.Bytes(patch, "to", p.to) != p.len) f.Bad("to");
-			t.patches.push_back(p);
+			to->push_back(p);
 		}
-	}
+	};
+	patches("patches", &t.patches);
+	patches("jitter_order", &t.jitter_order);
 	if (t.sites.empty() && t.patches.empty()) f.Bad("compares");
 	if (!f.problem.empty()) return {nullptr, f.problem};
 	return {std::make_unique<const Title>(std::move(t)), {}};

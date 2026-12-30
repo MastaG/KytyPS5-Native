@@ -24,6 +24,19 @@
   {"at": "0x63c75c0", "bytes": 18},
   {"at": "0x3c977b9", "bytes": 7}
  ],
+ "jitter_order_note": [
+  "Off unless KYTY_PSSR_JITTER_ORDER=1. Of the frame's step in the row of 32 jitters the lowest bit becomes the highest: 0, 16, 1, 17 ... in place of 0, 1, 2, 3.",
+  "The game's row (Halton 2, 3) is left of the pixel's middle in every second frame, and its half-width passes draw every second pixel, the other half in the next frame: some output columns see mostly one half, at every render size",
+  "(found by dmorazasanchez at 1080 lines, docs/pssr-edges-diagnosis-20261214.md). In the new order either half has 16 places all over the pixel. The 32 places are the same, and the game draws with the value that it reports."
+ ],
+ "jitter_order": [
+  {"at": "0x61f552f", "from": "8b8c870001000083", "to": "8b8c870001000083"},
+  {"at": "0x61f5537", "from": "e11fffc189ce89ca", "to": "e11f6bc921d1e983"},
+  {"at": "0x61f553f", "from": "4189f0c5f259cad1", "to": "e11fffc189ce89f2"},
+  {"at": "0x61f5547", "from": "ea4183e001c4c15a", "to": "c5f259ca83e201c5"},
+  {"at": "0x61f554f", "from": "2ad8c4e271b9c383", "to": "da2adac4e271b9c3"},
+  {"at": "0x61f5557", "from": "fe0189d677e2", "to": "d1ee75ea6690"}
+ ],
  "scale_load": {"at": "0x61f56e5", "resume": "0x61f5727"},
  "blocks": {"shared": 123, "context": 32, "apart": false},
  "output": [3840, 2160],
