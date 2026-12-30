@@ -282,6 +282,16 @@ bool SetByEnv(const Ask& a, RowKey k) {
 }
 
 // The rows whose options are all open whenever the row shows.
+// "Game" is of use where one of Kyty's upscalers takes the place of the game's own FSR 3, which was told how much to sharpen. Everywhere else it is what Off is, so
+// the menu and the plugin leave it out, and a choice of it (or none) shows as Off.
+void SharpenRow(const Ask& a, Plan& p) {
+	SetRow(p, RowKey::Sharpen, true, When::Live);
+	auto& game = Option(p, {RowKey::Sharpen, "game"});
+	if (!a.caps.own_fsr3 || a.on_pssr) Off(game, "no_hook");
+	if (!a.kyty) Off(game, NotWith(RowKey::Upscaler, "game"));
+	p.Row(RowKey::Sharpen).selected = 1 + std::clamp(a.want.sharpen, game.ok ? -1 : 0, 10);
+}
+
 void OpenRows(const Ask& a, Plan& p) {
 	const auto& caps     = a.caps;
 	const auto& s        = a.want;
@@ -292,7 +302,6 @@ void OpenRows(const Ask& a, Plan& p) {
 		When   when;
 		int    selected;
 	} rows[] = {
-	    {RowKey::Sharpen, true, When::Live, 1 + std::clamp(s.sharpen, -1, 10)},
 	    {RowKey::Despeckle, caps.profile && caps.despeckle_route && a.kyty, When::Live, std::clamp(s.despeckle, 0, 2)},
 	    {RowKey::FpsCap, true, When::Live, CapOption(s.fps_cap)},
 	    {RowKey::HlxBackend, caps.profile && caps.hlx_backend_row, When::NextStart, s.hlx_vulkan ? 1 : 0},
@@ -365,6 +374,7 @@ Plan Resolve(const TitleCaps& caps, const ImageSettings& want, const DisplayStat
 	SourceRow(a, p);
 	FrameGenRow(a, room, p);
 	OutputRow(a, room, p);
+	SharpenRow(a, p);
 	OpenRows(a, p);
 	MakoVariantRow(a, p);
 	MakoHudMaskRow(a, p);

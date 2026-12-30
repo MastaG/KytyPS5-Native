@@ -321,6 +321,7 @@ void SetSharpen(int step) { g_run.changes.SetSharpen(step); }
 int Despeckle() { return g_run.choices.Now().despeckle; }
 void SetDespeckle(int mode) { g_run.changes.SetDespeckle(mode); }
 bool DespeckleApplies(UpscalerKind u) { return u != UpscalerKind::Game && g_run.title.Profile().LastPassHasTable(); }
+bool GameSharpens() { return g_run.title.Profile().fsr3.has_value(); }
 void SetFrameGen(FrameGenMode m) { g_run.changes.SetFrameGen(m); }
 std::string FrameGenStatus() { return Control::FrameGenWaitsFor(g_run.guides.Stage().Now()); }
 int FrameGenCostMiB(FrameGenMode m) { return static_cast<int>(g_run.guides.Stage().CostMiB(g_run.guides.ChoiceOf(m))); }

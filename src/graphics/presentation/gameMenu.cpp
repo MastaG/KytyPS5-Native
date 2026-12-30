@@ -915,6 +915,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	c.profile_untested    = c.profile && std::getenv("KYTY_MENU_PROFILE_UNTESTED") != nullptr &&
 	                        std::string(std::getenv("KYTY_MENU_PROFILE_UNTESTED")) == "1"; // (run script: game.untested_title_ids)
 	c.despeckle_route     = DespeckleApplies(UpscalerKind::Hlx);
+	c.own_fsr3            = GameSharpens();
 	c.outputs_kyty        = EnvHeights("KYTY_MENU_OUTPUT_HLX");
 	c.outputs_game        = EnvHeights("KYTY_MENU_OUTPUT_GAME");
 	const auto drs        = Loader::RenderDrsBounds::State();
@@ -1716,7 +1717,11 @@ void V2StepImage(IP::RowKey k, int step) {
 		}
 		case IP::RowKey::FrameGen: V2SetFrameGen(im, cyc(static_cast<int>(im.want.framegen), IP::OptionCount(k))); break;
 		case IP::RowKey::MakoVariant: V2SetVariant(im, cyc(!im.want.mako_kyty ? 2 : im.want.mako_flow ? 0 : 1, 3)); break;
-		case IP::RowKey::Sharpen: SetSharpen(std::clamp(Sharpen() + (step < 0 ? -1 : 1), -1, 10)); break;
+		case IP::RowKey::Sharpen: {
+			const int lowest = V2Opt(im.plan, k, 0).ok ? -1 : 0; // (without "Game" the row begins at Off)
+			SetSharpen(std::clamp(std::max(Sharpen(), lowest) + (step < 0 ? -1 : 1), lowest, 10));
+			break;
+		}
 		case IP::RowKey::Despeckle: SetDespeckle(cyc(Despeckle(), 3)); break;
 		case IP::RowKey::FpsCap: {
 			const int to      = IP::StepCap(im.now.fps_cap, step, im.disp);
@@ -2939,7 +2944,9 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		push_next(RowKey::Source, im.plan.Row(RowKey::Source).selected, im.run.source == IP::Source::Pssr ? 1 : 0);
 	}
 	{
-		V2Row r  = cat_row(RowKey::Sharpen, im.now.sharpen < 0 ? 0 : 1 + std::min(im.now.sharpen, 10));
+		const auto& row = im.plan.Row(RowKey::Sharpen);
+		V2Row       r   = cat_row(RowKey::Sharpen, row.selected);
+		if (row.selected == 1 && !row.options[0].ok) r.can_left = false; // (Off comes first where "Game" is left out)
 		r.repeat = true;
 		r.reset  = [] {
             SetSharpen(-1);

@@ -83,6 +83,8 @@ void SetDespeckle(int mode);
 // Whether Despeckle does anything with upscaler `u`: an upscaler other than the title's own, on a title whose profile
 // names its final composite (PPSA38500).
 bool DespeckleApplies(UpscalerKind u);
+// The title has FSR 3 of its own, whose sharpening a Kyty upscaler does in its place (Sharpening: Game).
+bool GameSharpens();
 
 // ---- Frame generation (its choice: present.h, FrameGen) ----
 // FSR 3 needs the title's profile, and so does MAKO FG in Kyty's runtime; MAKO FG's own program needs none, but the device it was chosen for at the

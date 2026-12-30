@@ -126,6 +126,7 @@ void SetSharpen(int step) { Libs::Graphics::PostFx::SetSharpenStep(step, false);
 int Despeckle() { return 0; }
 void SetDespeckle(int) {}
 bool DespeckleApplies(UpscalerKind) { return false; }
+bool GameSharpens() { return false; }
 void SetFrameGen(FrameGenMode) {}
 std::string FrameGenStatus() { return {}; }
 int FrameGenCostMiB(FrameGenMode) { return -1; }

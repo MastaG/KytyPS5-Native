@@ -139,15 +139,19 @@ export function ImagePipelineSection(props: {
     // What the row holds: the env file's pinned value, else the menu file's, else "default" (no line). Upscale to's 4K is
     // a 2160 line (the option value ""): over a title default's size it must be written (G41).
     const raw = env ?? info.values[row.menu_key] ?? "default";
-    const selected = raw === "default" ? undefined : optionOf(row, raw);
+    // Sharpening's "Game" is Off but for a Kyty upscaler in place of the game's own FSR 3: left out elsewhere. (The plan is from the last start, the upscaler as chosen now.)
+    const noGame = row.key === "sharpen" && (!isKytyUpscaler(info.env_sets.KYTY_UPSCALER ?? info.values.KYTY_UPSCALER ?? info.defaults.KYTY_UPSCALER ?? "game")
+      || pr?.options.find((o) => o.value === "game")?.reason === "no_hook");
+    const asShown = (v: string) => (noGame && v === "game" ? "off" : v);
+    const selected = raw === "default" ? undefined : optionOf(row, asShown(raw));
     const value = selected?.value ?? raw;
     // Without a line: the backend's defaults, but PSSR where a Kyty upscaler runs on nothing else (the plan greys Standard).
     const def =
-      row.key === "source" && pr?.options.find((o) => o.value === "standard")?.ok === false ? "pssr" : info.defaults[row.menu_key] ?? "";
+      row.key === "source" && pr?.options.find((o) => o.value === "standard")?.ok === false ? "pssr" : asShown(info.defaults[row.menu_key] ?? "");
     const opts = [
       { data: "default", label: `Default: ${defaultLabel(row, def)}` },
       // (40 fps: only where Kyty said at the game's last start that the screen can show it, or where it is chosen)
-      ...row.options.filter((o) => row.key !== "fps_cap" || o.value !== "40" || value === "40" || !!pr?.options.find((x) => x.value === "40")?.ok).map((o) => {
+      ...row.options.filter((o) => !(noGame && o.value === "game")).filter((o) => row.key !== "fps_cap" || o.value !== "40" || value === "40" || !!pr?.options.find((x) => x.value === "40")?.ok).map((o) => {
         const po = pr?.options.find((x) => x.value === o.value);
         // The reason is in the toast when it is chosen. A usable option with a note (a profile not checked on this copy)
         // keeps the note in its label.

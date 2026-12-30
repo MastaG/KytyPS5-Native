@@ -454,6 +454,22 @@ void YoteiBlock() {
 	CHECK(!Shown(p, RowKey::Upscaler) && !Shown(p, RowKey::Source) && !Shown(p, RowKey::Despeckle) && !Shown(p, RowKey::FrameGen));
 	CHECK(!Shown(p, RowKey::HlxBackend));
 	CHECK(Shown(p, RowKey::Sharpen) && Shown(p, RowKey::FpsCap)); // every title
+	// Sharpening: "Game" only where a Kyty upscaler stands in for the game's own FSR 3; else it is Off, and shows as that.
+	{
+		TitleCaps     t = c;
+		ImageSettings w;
+		t.profile          = true;
+		const auto sharpen = [&] { return R(t, w).Row(RowKey::Sharpen); };
+		w.upscaler         = UpscalerKind::Fsr3;
+		CHECK(!sharpen().options[0].ok && sharpen().selected == 1);
+		t.own_fsr3 = true;
+		CHECK(sharpen().options[0].ok && sharpen().selected == 0);
+		w.sharpen = 4;
+		CHECK(sharpen().selected == 5);
+		w.sharpen  = -1;
+		w.upscaler = UpscalerKind::Game;
+		CHECK(!sharpen().options[0].ok && sharpen().selected == 1);
+	}
 	CHECK(!Shown(p, RowKey::Output));
 	s.render_h = 1440;
 	CHECK(StatusLine(p, c, s, DisplayState {false, 60}).rfind("Renders up to 1440p (67 %)", 0) == 0);

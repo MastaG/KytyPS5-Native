@@ -70,6 +70,7 @@ RenderResolutionInfo          RenderResolutionState() { return {}; }
 int                           Sharpen() { return -1; }
 int                           Despeckle() { return 1; }
 bool                          DespeckleApplies(UpscalerKind) { return false; }
+bool                          GameSharpens() { return false; }
 FrameGenMode                  FrameGen() { return g_run.framegen; }
 void                          SetFrameGen(FrameGenMode m) { g_run.framegen = m; }
 int                           FrameGenCostMiB(FrameGenMode) { return 0; }
