@@ -110,9 +110,11 @@ the same switch brings: a unit of the user's, `kytylink.service`, made and remov
 lets go of its door, and the app that is there notices nothing. When the service is gone the title goes on, and has its own door again after ten seconds. Without the service all is as in the rest of this page.
 The menu's row says "Not running" with "Service is gone" for these ten seconds, "Switched off", or "Service not ready" when another program has the port.
 
-**The titles** are those of `kytylink.d/titles.json`, which the plugin keeps up to date; without it `--kytylink on` is said again when there are others. **Their pictures** are `icon0.png`, `pic0.png` and `pic2.png` of `sce_sys`, from the folder, the archive or the app overlay. `pic2.png` counts as a logo
-when what is in it is one compact block, by the rule that the plugin has for Steam's pictures. They are made small by the processor, one at a time and never while a title runs; the copies are in `~/.cache/KytyPS5-Native/link-art`, 256 MB
-at most, and go when KytyLink is switched off. A PNG with more than 3840x2160 pixels, 32 MB or 8 bits for each colour counts as none.
+**The titles** are those of `kytylink.d/titles.json`, which the plugin keeps up to date; without it `--kytylink on` is said again when there are others. **Their pictures** are `icon0`, `pic0`, `pic1` (while the title starts) and
+`pic2` (the layer over both) of `sce_sys`, from the folder, the archive or the app overlay: the `.png`, and when there is none the `.dds` of that name, which is all that many titles have. The layer goes whole, and which part of it is a logo
+is for the app to say; there is none when nothing can be seen in it. They are made small by the processor, one at a time and never while a title runs; the copies are in `~/.cache/KytyPS5-Native/link-art`, 256 MB
+at most, and go when KytyLink is switched off. 100 titles take some 125 MB of that at 1920x1080 for an app that takes JPEG, and six times as much for one that does not: then those that were not asked for longest are made anew. A PNG with more than
+8 bits for each colour, a DDS that is not one flat picture in BC7, and any of more than 3840x2160 pixels or 32 MB count as none, and the service's log says why.
 
 **A start** is what the player would do at the TV: the title's Steam entry when Steam is up, else the run script, with the title shown as without Steam. Either runs in a systemd unit of its own. It waits until the title before
 is put away and Steam is back, a minute and a half at most, and the screen that tells of a crash gives way to it. "On the screen" and "In the headset" count for that one start, whatever the title's VR setting says.
