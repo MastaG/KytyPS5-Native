@@ -1247,8 +1247,13 @@ void TheEntrySteam() {
 	}
 
 	setenv("KYTY_KYTYLINK_SOUND", "0", 1);
+	setenv("KYTY_KYTYLINK_SECRET", "/the/secret", 1); // lets nobody in there, and is not handed on; nor is what it has no use for
+	setenv("KYTY_KYTYLINK_AT", "127.0.0.1", 1);
 	CHECK(steam.Start(text) == RunAnswer::Accepted);
 	unsetenv("KYTY_KYTYLINK_SOUND");
+	unsetenv("KYTY_KYTYLINK_SECRET");
+	unsetenv("KYTY_KYTYLINK_AT");
+	CHECK(m.Said().find("KYTY_KYTYLINK_SECRET") == std::string::npos && m.Said().find("KYTY_KYTYLINK_AT") == std::string::npos);
 	CHECK(m.Said().find("systemd-run [--user] [--collect] [--quiet] [--unit=kytylink-steam.service] [-p] [KillMode=mixed] [-p] [TimeoutStopSec=20] [-p] [MemoryHigh=768M] [-p] [MemoryMax=1G] ") != std::string::npos &&
 	      m.Said().find("[-E] [KYTY_KYTYLINK_SOUND=0]") != std::string::npos &&
 	      m.Said().find("[-E] [XDG_CONFIG_HOME=" + (m.at / "config").string() + "]") != std::string::npos && m.Said().find("[--] [" + program.string() + "] [--link-steam]\n") != std::string::npos);

@@ -7,6 +7,8 @@ namespace Libs::LinkSteam {
 int Main();
 
 inline constexpr char ENTRY_ID[] = "STEAM"; // KytyLink::TitleId of the entry
+// All that it reads of its surroundings, and so all that the service hands on to it. The secret for tests is not among them: nobody gets in here by that.
+inline constexpr const char* READS[] = {"KYTY_KYTYLINK_SOUND", "KYTY_KYTYLINK_PADS", "KYTY_KYTYLINK_HDR", "KYTY_KYTYLINK_COLOUR", "KYTY_KYTYLINK_BUSY", "XDG_CONFIG_HOME"};
 [[nodiscard]] bool    IsInThisBuild();
 [[nodiscard]] bool    IsSteamInFront(); // its own page is what gamescope shows: Steam is there, however short a time ago it was started
 

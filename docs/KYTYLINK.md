@@ -140,7 +140,7 @@ in its picture: by it its owner could let in a second device, which may. Unpaire
 With it the app's library has one entry more: Gaming Mode as a whole, with Steam's pages, its menu, and the games that are started there. **Off by default**, and a switch of its own, for **every paired device then has all of Steam**: it can start every game there, reach the plugin's
 page and with it the rights and the codes of other devices, buy in the shop, write in the chat, switch the machine off, and sees and hears whatever is typed and played. This switch is all that is between a paired device and that.
 The switch is **Steam** on the plugin's page **Linked devices**; without the plugin the file `~/.config/KytyPS5-Native/kytylink-steam` with the word `on`. It counts at once, also for whoever is in there: "Switched off". A device that may not start games does not get in
-either ("Not allowed"), and is sent out when that right is taken from it.
+either ("Not allowed"), and is sent out when that right is taken from it. Nor does an app that is not paired and came [by a secret](#without-pairing-for-tests).
 
 It is a program of its own, `kyty_emulator --link-steam` (`src/link_steam/`), which the service begins in the unit `kytylink-steam` when an app wants to see the entry. Its process is called `KytyLinkSteam`.
 
@@ -277,7 +277,7 @@ and nowhere else. It works beside a program that does the same for the system. A
 
 ### Without pairing, for tests
 
-Who has a copy of a secret gets in as well. Kyty makes none: it reads the file that `KYTY_KYTYLINK_SECRET` names, else `kytylink.d/secret` if somebody has put one there.
+Who has a copy of a secret gets in as well, but for the entry "Steam". Kyty makes none: it reads the file that `KYTY_KYTYLINK_SECRET` names, else `kytylink.d/secret` if somebody has put one there.
 "Linked devices" then says "Secret file in use", and one that came in by it is on the list while it is there and cannot be unpaired. It is as good as a key: remove the file when the test is
 over.
 
@@ -305,7 +305,7 @@ kytylink --secret FILE --connect ADDRESS      # on the other device
 | `KYTY_KYTYLINK_AT=<address>` | test: listens there and nowhere else, for instance at `127.0.0.1`, and is not to be found |
 | `KYTY_KYTYLINK_TELLS_AT=<address:port>` | test: answers there, and nowhere else, those who look for this machine |
 | `KYTY_KYTYLINK_BUSY=<file>` | test: another file for the sign that the machine is busy (the service and the entry "Steam") |
-| `KYTY_KYTYLINK_SECRET=<file>` | test: who has a copy of this file gets in without being paired |
+| `KYTY_KYTYLINK_SECRET=<file>` | test: who has a copy of this file gets in without being paired, but for the entry "Steam" |
 
 What became of each picture, on the TV and at the app, and which were torn: `KYTY_FKAT=1`, [FKAT.md](FKAT.md).
 
