@@ -83,9 +83,9 @@ RunAnswer SteamHere::Start(KytyLink::LibraryText& text) const {
 	if (RunProgram({"systemctl", "--user", "--quiet", "is-active", UNIT}, COMMAND_MS) == 0) { // the one before leaves gamescope just now: that takes some seconds
 		return RunAnswer::NotYet;
 	}
-	// A unit of its own. It is told to end long before it is killed, and nobody else in it is hit (link_steam/capture.h says what a killed one can do).
+	// A unit of its own. It is told to end long before it is killed, and is slowed down long before it is killed for its memory: a killed one can take gamescope with it (link_steam/capture.h).
 	std::vector<std::string> words {"systemd-run", "--user",         "--collect", "--quiet",          std::string("--unit=") + UNIT, "-p", "KillMode=mixed",
-	                                "-p",          "TimeoutStopSec=20", "-p",        "MemoryMax=1G", "-p",                          "TasksMax=64"};
+	                                "-p",          "TimeoutStopSec=20", "-p",        "MemoryHigh=768M", "-p", "MemoryMax=1G", "-p",                          "TasksMax=64"};
 	for (char** one = environ; *one != nullptr; one++) { // its switches (docs/KYTYLINK.md), and where the folder with the socket is
 		if (const std::string_view entry(*one); entry.starts_with("KYTY_KYTYLINK_") || entry.starts_with("XDG_CONFIG_HOME=")) {
 			words.insert(words.end(), {"-E", std::string(entry)});
