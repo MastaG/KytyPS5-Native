@@ -7,7 +7,7 @@
 import { DialogButton, DialogControlsSection, DialogControlsSectionHeader, DropdownItem, Field } from "@decky/ui";
 import { useEffect, useState } from "react";
 import { GameInfo, GamePad, GamePads, getGameControllers, setController, setGameMapping, setGameStrength, toast } from "./api";
-import { kindName, optionsWith, settingsOf, valueName } from "./controllers";
+import { kindName, optionsWith, settingsOf, valueName, withTheirOwn } from "./controllers";
 
 // padProfiles.cpp kSources, kTargets.
 const SOURCES: [string, string][] = [
@@ -89,6 +89,7 @@ export function ControllersTab({ game }: { game: GameInfo }) {
   const off = data.game_running;
   const layer = title ? p.game : p.every;
   const own = Object.keys(layer).length;
+  const others = withTheirOwn(p.kind, data.profiles.map((x) => x.kind));
 
   const mapping = async (source: string | null, target: string | null) => {
     const r = await setGameMapping(title ? game.title_id : "", p.kind, source, target);
@@ -132,6 +133,7 @@ export function ControllersTab({ game }: { game: GameInfo }) {
       </DialogControlsSection>
       <DialogControlsSection>
         <DialogControlsSectionHeader>{kindName(p.kind)}</DialogControlsSectionHeader>
+        {others && <Field label="These have their own settings" description={others} focusable />}
         {settingsOf(p.kind, data.shaping, data.hands, { ...p.values, ...p.game_values }).map((s) => {
           const every = p.values[s.key] ?? "";
           const mine = p.game_values[s.key] ?? "";

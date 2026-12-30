@@ -2273,6 +2273,17 @@ class Controllers(unittest.TestCase):
         for name in ("headset-", "headset-../x", "headset-Frame"):
             self.assertFalse(asyncio.run(p.set_controller(name, "grip", "1"))["ok"], name)
 
+    def test_the_headsets_controllers_have_kytys_names(self):
+        """kindName and padProfiles.cpp KindLabel: the same kinds, by the same words."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "..", "src", "libs", "padProfiles.cpp"), encoding="utf-8") as f:
+            kyty = re.findall(r'\{"(headset[a-z0-9_-]*)", "([^"]+)"\}', f.read())
+        with open(os.path.join(here, "..", "src", "controllers.tsx"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(kyty, re.findall(r'^ +"?(headset[a-z0-9_-]*)"?: "([^"]+)",$', text, re.M))
+        self.assertGreater(len(kyty), 1)
+        self.assertIn("VR controllers (${kind.slice(8).replace(/_/g, \" \")})", text)  # the others
+
     def test_shaping_agrees_with_kyty(self):
         """The keys and bounds here are the ones of padProfiles.cpp."""
         here = os.path.dirname(os.path.abspath(__file__))

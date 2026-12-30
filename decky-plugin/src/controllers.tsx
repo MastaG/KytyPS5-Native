@@ -155,6 +155,7 @@ export const optionsWith = (s: Setting, value: string): [string, string][] =>
   value && !s.opts.some(([v]) => v === value) ? [...s.opts, [value, `${handName(s, value)} (set by hand)`]] : s.opts;
 export const valueName = (s: Setting, value: string) => s.opts.find(([v]) => v === value)?.[1] ?? handName(s, value);
 
+// The names are Kyty's (padProfiles.cpp KindLabel).
 export const kindName = (kind: string) =>
   ({
     steam: "Steam Controllers",
@@ -167,6 +168,15 @@ export const kindName = (kind: string) =>
   })[kind] ??
   (isHeadset(kind) ? `VR controllers (${kind.slice(8).replace(/_/g, " ")})` : undefined) ??
   `USB controller ${kind.slice(4).replace("-", ":")}`;
+
+// Under "VR controllers", which are all kinds without a file of their own: those that have one, "" when none has.
+export const withTheirOwn = (kind: string, kinds: string[]) =>
+  kind === "headset"
+    ? kinds
+        .filter((k) => k !== kind && isHeadset(k))
+        .map(kindName)
+        .join(", ")
+    : "";
 
 export function ControllersPage() {
   const [data, setData] = useState<PadProfiles | null>(null);
@@ -183,6 +193,7 @@ export function ControllersPage() {
       </Screen>
     );
 
+  const kinds = data.profiles.map((p) => p.kind);
   const change = async (kind: string, key: string, value: string | null) => {
     setData((d) =>
       d && {
@@ -219,6 +230,9 @@ export function ControllersPage() {
         {data.profiles.map((p) => (
           <DialogControlsSection key={p.kind}>
             <DialogControlsSectionHeader>{kindName(p.kind)}</DialogControlsSectionHeader>
+            {withTheirOwn(p.kind, kinds) && (
+              <Field label="These have their own settings" description={withTheirOwn(p.kind, kinds)} focusable />
+            )}
             {settingsOf(p.kind, data.shaping, data.hands, p.values).map((s) => {
               const value = p.values[s.key] ?? "";
               const opts = optionsWith(s, value);

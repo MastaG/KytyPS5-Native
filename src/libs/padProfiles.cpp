@@ -13,6 +13,7 @@
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 namespace Libs::Controller::PadProfiles {
@@ -70,6 +71,13 @@ constexpr int FileOffset(size_t i) {
 constexpr std::array<const char*, static_cast<size_t>(Option::Count)> kOptionKeys = {"grip_speaker", "receiver_mono"};
 constexpr const char*      kHeadsetKind  = "headset";
 constexpr std::string_view kHeadsetKinds = "headset-";
+// The Decky plugin has the same words (controllers.tsx kindName).
+constexpr std::pair<std::string_view, const char*> kHeadsetLabels[] = {
+    {"headset", "VR controllers"},
+    {"headset-frame_controller_valve", "Steam Frame controllers"},
+    {"headset-touch_controller", "Touch controllers"},
+    {"headset-touch_controller_plus", "Touch Plus controllers"},
+};
 // Bounds: profiles kept (kinds seen in this run), mapping lines per layer, lines of other games kept per file.
 constexpr size_t kMaxProfiles   = 16;
 constexpr size_t kMaxMapLines   = 64;
@@ -394,8 +402,14 @@ std::string KindLabel(std::string_view kind) {
 		return "Xbox controllers";
 	}
 	if (IsHeadset(kind)) {
-		// (the others by the name they give themselves, which no list here can have in full)
-		return kind == "headset-frame_controller_valve" ? "Steam Frame controllers" : kind.starts_with("headset-touch_controller") ? "Touch controllers" : "VR controllers";
+		for (const auto& [of, label]: kHeadsetLabels) {
+			if (kind == of) {
+				return label;
+			}
+		}
+		std::string name(kind.substr(kHeadsetKinds.size())); // (by the name they give themselves, for no list here can have all)
+		std::replace(name.begin(), name.end(), '_', ' ');
+		return "VR controllers (" + name + ")";
 	}
 	return "controllers with USB id " + std::string(kind.size() > 4 ? kind.substr(4) : kind);
 }
