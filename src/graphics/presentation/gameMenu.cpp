@@ -221,7 +221,7 @@ struct NextStart {
 	std::string source;     // KYTY_IMAGE_SOURCE: standard | pssr
 	std::string framegen;   // KYTY_FRAMEGEN for the next start (MAKO FG chosen without it at start, or FSR 3 with it; or a line that this start left alone)
 	std::array<std::string, 4> framegen_rows; // kFrameGenKeys: MAKO FG's variant and HUD mask, the pacing's two
-	std::string upscaler;   // KYTY_UPSCALER where the row is a next-start one (a PSSR route alone); not read from the file
+	std::string upscaler;   // KYTY_UPSCALER where the choice is for the next start (a PSSR route alone; HLX DLSS that is not built yet). Read from the file for the latter only
 };
 using Picture::Control::kFrameGenFormerKeys;
 using Picture::Control::kFrameGenKeys;
@@ -231,6 +231,11 @@ const char* FrameGenStart(int i) {
 		if (const char* e = name[0] != '\0' ? std::getenv(name) : nullptr; e != nullptr && e[0] != '\0') return e;
 	}
 	return nullptr;
+}
+// What this start runs other than asked, as the run script says it (KYTY_FALLBACKS), read once.
+std::vector<Picture::Control::Fallback>& StartFallbacks() {
+	static std::vector<Picture::Control::Fallback> start = Picture::Control::ParseFallbacks(std::getenv("KYTY_FALLBACKS"));
+	return start;
 }
 std::mutex g_next_mutex;
 NextStart  g_next;
@@ -263,7 +268,7 @@ NextStart NextStartChoice() {
 		if (FILE* f = path != nullptr && path[0] != '\0' ? std::fopen(path, "r") : nullptr) {
 			char                       line[256];
 			std::array<std::string, 4> former;
-			std::string                framegen;
+			std::string                framegen, upscaler;
 			while (std::fgets(line, sizeof(line), f) != nullptr) {
 				std::string l(line);
 				while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
@@ -273,6 +278,7 @@ NextStart NextStartChoice() {
 				if (l.rfind("KYTY_RENDER_RESOLUTION=", 0) == 0) g_next.render = l.substr(23);
 				if (l.rfind("KYTY_IMAGE_SOURCE=", 0) == 0) g_next.source = l.substr(18);
 				if (l.rfind("KYTY_FRAMEGEN=", 0) == 0) framegen = l.substr(14);
+				if (l.rfind("KYTY_UPSCALER=", 0) == 0) upscaler = l.substr(14);
 				for (int i = 0; i < 4; i++) {
 					const std::string k = std::string(kFrameGenKeys[i]) + "=";
 					if (l.rfind(k, 0) == 0) g_next.framegen_rows[i] = l.substr(k.size());
@@ -290,6 +296,11 @@ NextStart NextStartChoice() {
 			// Another choice rules the line out, and this start runs without it (the run script): it stays the one for the next.
 			const char* started = std::getenv("KYTY_FRAMEGEN");
 			const bool  pinned  = (Picture::Control::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")) & (1u << static_cast<unsigned>(Picture::Control::RowKey::FrameGen))) != 0;
+			// HLX DLSS, whose set-up before this start did not come about: the run script starts another one in its place and says that it waits. The same.
+			if (upscaler == Picture::Control::UpscalerKey(Picture::Control::UpscalerKind::HlxDlss) &&
+			    std::any_of(StartFallbacks().begin(), StartFallbacks().end(), [](const auto& f) { return f.waits && f.row == "upscaler"; })) {
+				g_next.upscaler = upscaler;
+			}
 			if (!framegen.empty() && framegen != "off" && started != nullptr && std::strcmp(started, "off") == 0 && !pinned) g_next.framegen = framegen;
 		}
 		g_next.output_line = !g_next.output.empty();
@@ -845,10 +856,6 @@ std::string V2Strip(std::string v); // (below)
 bool OutputApplies() {
 	return (NativeUpscaler::TitleSupported() || (NativeUpscaler::PssrRoute() && NativeUpscaler::UpscalerCanChange())) && !ScreenOf1080() && !Loader::RenderDrsBounds::State().target;
 }
-const std::vector<IP::Fallback>& StartFallbacks() {
-	static const std::vector<IP::Fallback> start = IP::ParseFallbacks(std::getenv("KYTY_FALLBACKS"));
-	return start;
-}
 unsigned FallbackBit(IP::RowKey k) {
 	return k < IP::RowKey::Count ? 1u << static_cast<unsigned>(k) : 0u;
 }
@@ -1392,7 +1399,11 @@ void SaveMenuChoiceNow() {
 			if (const int i = IP::OptionIndex(IP::RowKey::Output, now); i >= 0 && V2Opt(im.plan, IP::RowKey::Output, i).ok) next.output = now;
 		}
 	}
-	if (blocked(IP::RowKey::Upscaler, next.upscaler)) next.upscaler.clear();
+	const bool waited = [&next] { // (one that this start began with stays: what is in its way now, a full drive for instance, may pass)
+		std::scoped_lock lock(g_next_mutex);
+		return next.upscaler == g_next0.upscaler;
+	}();
+	if (!waited && blocked(IP::RowKey::Upscaler, next.upscaler)) next.upscaler.clear();
 	if (blocked(IP::RowKey::Source, next.source)) next.source.clear();
 	if (blocked(IP::RowKey::FrameGen, next.framegen)) next.framegen.clear();
 	if (blocked(IP::RowKey::MakoVariant, next.framegen_rows[0])) next.framegen_rows[0].clear();

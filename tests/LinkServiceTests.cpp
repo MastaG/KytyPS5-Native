@@ -1,6 +1,7 @@
 // KytyLink's service (src/link_service): the list of titles, their pictures, starting and ending one by the real run script with a program in place of the emulator, of Steam and of systemd;
 // and all of it together as a program of its own, with an app of the library's at its door, over this machine's loopback.
 #include "common/archive.h"
+#include "graphics/presentation/link/setupThere.h"
 #include "link_service/machineTitles.h"
 #include "link_service/program.h"
 #include "link_service/service.h"
@@ -627,7 +628,7 @@ void WithSteam() {
 	TitleRun second(m.Where());
 	CHECK(RunProgram({"systemd-run", "--", "steam", "steam://rungameid/7"}, 2000) == 0 && Within(5000, [&] { return fs::exists(m.share / "data/.ended-MADE00002"); }));
 	CHECK(TextIn(m.share / "data/.ended-MADE00002").find("why=not-started\ntext=Another game runs\n") != std::string::npos && m.Runs());
-	CHECK(!fs::exists(m.runtime / "kytyps5-next-start")); // it was for this start, and not for the next one, which may be the player's at the TV
+	CHECK(Within(1000, [&] { return !fs::exists(m.runtime / "kytyps5-next-start"); })); // (the script's next line) it was for this start, and not for the next one, which may be the player's at the TV
 	const auto lost = EndedSoon(second, "MADE00002");
 	CHECK(lost && lost->why == RunEnd::NotStarted && std::string_view(lost->text.data()) == "Another game runs");
 	Put(m.at / "ends", "0");
@@ -857,6 +858,28 @@ void AsAProgram() {
 		KytyLink::LibraryText who;
 		CHECK(app.Close(app.now.run) && Within(2000, [&] { return title.Asked(who); }));
 		title.End({.why = RunEnd::Quit});
+		CHECK(app.Until(3000, [&] { return app.now.step == RunStep::Nothing && app.now.last->why == RunEnd::Asked; }));
+
+		// A one-time set-up before a title: it loads, for as long as that takes, and the title that comes then has the same run. (Its switch is read once.)
+		setenv("KYTY_KYTYLINK", "1", 1);
+		setenv("XDG_CONFIG_HOME", m.config.parent_path().c_str(), 1);
+		uint32_t set_up = 0;
+		{
+			Libs::Link::SetupThere setup("MADE00001");
+			CHECK(app.Until(3000, [&] { return app.now.step == RunStep::Loading; }) && !app.now.takes_app && std::string_view(app.now.name.data()) == "Game MADE00001" && !setup.Asked());
+			set_up = app.now.run;
+		}
+		CHECK(app.Until(3000, [&] { return app.now.step == RunStep::Starting; }) && app.now.run == set_up);
+		{
+			KytyLink::TitleAtService then;
+			CHECK(then.Begin(there, error) && app.Until(3000, [&] { return app.now.step == RunStep::Loading; }) && app.now.run == set_up);
+			then.End({.why = RunEnd::Quit});
+			CHECK(app.Until(3000, [&] { return app.now.step == RunStep::Nothing; }));
+		}
+		{ // closed from there: nothing comes any more
+			Libs::Link::SetupThere setup("MADE00001");
+			CHECK(app.Until(3000, [&] { return app.now.step == RunStep::Loading; }) && app.Close(app.now.run) && Within(2000, [&] { return setup.Asked(); }) && !setup.Asked());
+		}
 		CHECK(app.Until(3000, [&] { return app.now.step == RunStep::Nothing && app.now.last->why == RunEnd::Asked; }));
 	}
 	const long after = service.Kb("VmRSS:");

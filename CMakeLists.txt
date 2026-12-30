@@ -531,7 +531,8 @@ if(KYTY_KYTYLINK)
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/devices.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/homeAddress.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/pairing.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/presentation/link/secret.cpp")
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/secret.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/setupThere.cpp")
 	target_link_libraries(link_service_tests kytylink_host common fmt::fmt Vulkan::Headers nlohmann_json::nlohmann_json)
 	target_include_directories(link_service_tests PRIVATE ${inc_headers})
 	target_compile_definitions(link_service_tests PRIVATE LINK_SERVICE_RUN_SCRIPT="${PROJECT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-run.sh")

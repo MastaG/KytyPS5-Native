@@ -268,6 +268,8 @@ export interface HlxDlss {
   job: "" | "running" | "done" | "failed" | "cancelled" | "stopped";
   percent: number;
   text: string;
+  left: string; // "about 4 minutes left"; "": not known
+  takes: string; // "about 5 minutes", all of it; "": not known
   time: string;
   why: string;
 }

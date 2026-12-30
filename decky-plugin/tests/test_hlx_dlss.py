@@ -37,7 +37,7 @@ class HlxDlss(unittest.TestCase):
         main._ids, main._hlx_dlss_script, main._game_running = self.ids, self.script, self.game
         shutil.rmtree(self.tmp, ignore_errors=True)
         shutil.rmtree(os.path.join(main.SHARE, "hlx"), ignore_errors=True)
-        for p in (main.HLX_DLSS_STATUS, main.HLX_DLSS_STATUS + ".pid"):
+        for p in (main.HLX_DLSS_STATUS, main.HLX_DLSS_STATUS + ".pid", main.HLX_DLSS_START_STATUS, main.HLX_DLSS_START_STATUS + ".pid"):
             if os.path.exists(p):
                 os.remove(p)
 
@@ -48,12 +48,13 @@ class HlxDlss(unittest.TestCase):
 
     def test_parse(self):
         p = main._hlx_dlss_parse("title=x\nstate=running\npercent=28\ntext=shaders 6/389\nnote=y\n")
-        self.assertEqual(p, {"job": "running", "percent": 28, "text": "shaders 6/389"})
+        self.assertEqual(p, {"job": "running", "percent": 28, "text": "shaders 6/389", "left": ""})
+        self.assertEqual(main._hlx_dlss_parse("state=running\nleft=about 4 minutes left\n")["left"], "about 4 minutes left")
         self.assertEqual(main._hlx_dlss_parse("state=running\r\npercent=-1\r\n")["percent"], -1)
         self.assertEqual(main._hlx_dlss_parse("state=running\npercent=250\n")["percent"], -1)
         self.assertEqual(main._hlx_dlss_parse("state=what\n")["job"], "")
         self.assertEqual(main._hlx_dlss_parse("")["job"], "")
-        self.assertEqual(main._hlx_dlss_parse("text=a=b\nstate=failed\n"), {"job": "failed", "percent": -1, "text": "a=b"})
+        self.assertEqual(main._hlx_dlss_parse("text=a=b\nstate=failed\n"), {"job": "failed", "percent": -1, "text": "a=b", "left": ""})
 
     def test_running_without_a_live_set_up_is_stopped(self):
         self.write("state=running\npercent=40\ntext=shaders 9/389\n")
@@ -99,6 +100,15 @@ class HlxDlss(unittest.TestCase):
         self.assertFalse(r["ok"])
         self.assertIn("close it first", r["log"])
 
+    def test_how_long_it_takes_comes_from_the_set_ups_clock(self):
+        clock = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../tools/kytyps5-native/kytyps5-setup-progress.py")
+        self.assertEqual(main._hlx_dlss_status()["takes"], "")  # (none beside this script)
+        shutil.copy(clock, os.path.join(self.tmp, "kytyps5-setup-progress.py"))
+        self.assertEqual(main._hlx_dlss_status()["takes"], "about 5 minutes")
+        with open(os.path.join(main.SHARE, "hlx/dlss-setup-times"), "w") as f:
+            f.write("shaders 1100\n")
+        self.assertEqual(main._hlx_dlss_status()["takes"], "about 20 minutes")
+
     def test_start_runs_the_script_as_the_user(self):
         calls = []
         r = main._hlx_dlss_start(popen=lambda argv, **kw: calls.append((argv, kw)))
@@ -110,23 +120,66 @@ class HlxDlss(unittest.TestCase):
         self.assertNotIn("LD_PRELOAD", kw["env"])
         self.assertEqual(main._hlx_dlss_parse(main._read(main.HLX_DLSS_STATUS))["job"], "running")
 
-    def test_cancel_stops_the_session(self):
+    def cancel(self, code, patience):
+        """Cancel against a stand-in for the script that runs `code`; the job's words, and whether its helper is left."""
         self.assertFalse(main._hlx_dlss_cancel()["ok"])
-        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "kytyps5-setup-helix-dlss"], start_new_session=True)
+        code = "import os, signal, subprocess, sys, time\nh = subprocess.Popen(['sleep', '30'])\nprint(h.pid, flush=True)\n" + code
+        p = subprocess.Popen([sys.executable, "-c", code, "kytyps5-setup-helix-dlss", main.HLX_DLSS_STATUS], start_new_session=True,
+                             stdout=subprocess.PIPE, text=True)
         try:
+            helper = int(p.stdout.readline())
+            self.write("state=running\npercent=40\ntext=shaders 9/389\n")
             with open(main.HLX_DLSS_STATUS + ".pid", "w") as f:
                 f.write("%d\n" % p.pid)
-            sent = []
-            self.assertTrue(main._hlx_dlss_cancel(kill=lambda pid, sig: sent.append((pid, sig)))["ok"])
-            self.assertIn((p.pid, signal.SIGTERM), sent)
+            time.sleep(0.3)
+            self.assertTrue(main._hlx_dlss_cancel(patience=patience)["ok"])
+            p.wait(10)
         finally:
             p.kill()
             p.wait()
+            p.stdout.close()
         for _ in range(50):
             if main._hlx_dlss_parse(main._read(main.HLX_DLSS_STATUS))["job"] == "cancelled":
                 break
             time.sleep(0.1)
-        self.assertEqual(main._hlx_dlss_parse(main._read(main.HLX_DLSS_STATUS))["job"], "cancelled")
+        time.sleep(0.1)
+        try:
+            with open("/proc/%d/stat" % helper) as f:
+                left = f.read().rpartition(")")[2].split()[0] != "Z"
+        except OSError:
+            left = False
+        return main._hlx_dlss_parse(main._read(main.HLX_DLSS_STATUS)), left
+
+    def test_the_set_up_before_a_games_start_is_shown_and_stopped_here_too(self):
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)", "kytyps5-setup-helix-dlss"], start_new_session=True)
+        try:
+            with open(main.HLX_DLSS_START_STATUS, "w") as f:
+                f.write("state=running\npercent=12\ntext=shaders 40/389\nleft=about 4 minutes left\n")
+            with open(main.HLX_DLSS_START_STATUS + ".pid", "w") as f:
+                f.write("%d\n" % p.pid)
+            time.sleep(0.3)
+            s = main._hlx_dlss_status()
+            self.assertEqual((s["running"], s["percent"], s["left"]), (True, 12, "about 4 minutes left"))
+            self.assertFalse(main._hlx_dlss_start()["ok"])
+            sent, own = [], main._read(main.HLX_DLSS_STATUS)
+            self.assertTrue(main._hlx_dlss_cancel(kill=lambda pid, sig: sent.append((pid, sig)), patience=0)["ok"])
+            time.sleep(0.3)
+            self.assertEqual(sent, [(p.pid, signal.SIGTERM)])  # (its own words are the run script's matter)
+            self.assertEqual(main._read(main.HLX_DLSS_STATUS), own)
+        finally:
+            p.kill()
+            p.wait()
+        self.assertFalse(main._hlx_dlss_status()["running"])
+
+    def test_cancel_leaves_the_words_to_the_script(self):
+        said, left = self.cancel("def stop(*a):\n    h.kill(); h.wait()\n    open(sys.argv[2], 'w').write('state=cancelled\\ntext=its own\\n')\n"
+                                 "    sys.exit(3)\nsignal.signal(signal.SIGTERM, stop)\ntime.sleep(30)\n", 15)
+        self.assertEqual((said["job"], said["text"], left), ("cancelled", "its own", False))
+
+    def test_cancel_ends_a_script_that_dies_alone_or_does_not_answer(self):
+        for code in ("time.sleep(30)", "signal.signal(signal.SIGTERM, signal.SIG_IGN)\ntime.sleep(30)"):
+            said, left = self.cancel(code, 1)
+            self.assertEqual((said["job"], said["text"], left), ("cancelled", "Stopped. It is tried again at the next game start.", False))
 
 
 if __name__ == "__main__":

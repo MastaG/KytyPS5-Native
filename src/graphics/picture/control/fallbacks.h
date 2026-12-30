@@ -21,7 +21,8 @@ constexpr size_t kMaxFallbacks = 16;
 // `running` of a frame generation with nothing to do: the game's own frames fill the display. Nothing is wrong, unlike "paused".
 inline constexpr const char* kFrameGenIdle = "idle";
 
-// The run script's KYTY_FALLBACKS: entries "row|asked|running|why" separated by ';' (it keeps '|' and ';' out of the fields).
+// The run script's KYTY_FALLBACKS: entries "row|asked|running|why" separated by ';' (it keeps '|' and ';' out of the fields); with "|waits" behind it
+// Fallback::waits is true: the choice stays the player's.
 // Malformed entries are skipped; at most kMaxFallbacks; source "start".
 std::vector<Fallback> ParseFallbacks(const char* v);
 // The start's and Kyty's own (fallbackStore.h), Kyty's winning for a row both name; at most kMaxFallbacks.
