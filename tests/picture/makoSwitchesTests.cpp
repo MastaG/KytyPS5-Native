@@ -64,7 +64,9 @@ PICTURE_TEST(MakoProgramSwitches) {
 	CHECK(flow("25") == 25 && flow("100") == 100 && flow("24") == 0 && flow("101") == 0 && flow("x") == 0); // out of range: MAKO's default
 	g_env = {{"KYTY_MAKO_FG_HOST", ""}, {"KYTY_MAKO_FG_LATENCY", "1"}};
 	s     = Switches::ProgramSettingsFrom(Env);
-	CHECK(!s.host_named && s.latency_log); // an empty variable is an unset one
+	CHECK(!s.host_named && s.latency_log && !s.patient); // an empty variable is an unset one
+	g_env = {{"KYTY_MAKO_FG_PATIENCE", "1"}};
+	CHECK(Switches::ProgramSettingsFrom(Env).patient);
 }
 
 PICTURE_TEST(MakoHudSwitches) {

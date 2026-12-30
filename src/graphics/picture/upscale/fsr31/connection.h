@@ -22,6 +22,8 @@ public:
 	bool AnswerLayout(Wire::Status status, const ImageFiles& images);
 	bool Answer(const Wire::WireDone& done);
 
+	[[nodiscard]] bool Closed() const; // Kyty has closed its end. Does not wait, and takes no message
+
 private:
 	ptrdiff_t Receive(void* message, size_t bytes);
 

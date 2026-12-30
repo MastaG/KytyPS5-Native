@@ -5,8 +5,13 @@
 #include "graphics/host_gpu/renderer/commandScheduler.h"
 #include "graphics/host_gpu/renderer/commandBuffer.h"
 #include "graphics/picture/base/base.h"
+#include "common/childLauncher.h"
+#include "graphics/picture/control/fallbackStore.h"
+#include "graphics/picture/control/helixSwitches.h"
 #include "graphics/picture/framegen/errands.h"
 #include "graphics/picture/framegen/fsr3/generator.h"
+#include "graphics/picture/framegen/helix/generator.h"
+#include "graphics/picture/framegen/helix/moments.h"
 #include "graphics/picture/framegen/mako/generator.h"
 #include "graphics/picture/run/present.h"
 #include "graphics/presentation/earlyFrame.h"
@@ -86,6 +91,7 @@ struct World {
 	bool     ready = true;                  // MAKO FG's generator is there, not still starting
 	bool     no_first = false;              // MAKO FG's generator does not take the first frame of a pair that follows no other
 	int      losses = 0;                    // how often the stage was told
+	bool     only_late = false, lost_late = false; // it ended for that; the stage was told so
 	std::string broke;                      // why nothing comes, as the stage is told
 	int      spare_frames = 0;              // how often the pool was told that frame generation has begun, and not that it has ended
 	std::vector<Picture::Size> sizes;       // of the shown frames, as the stage is told
@@ -145,6 +151,11 @@ struct World {
 	int                 back      = 0;     // how often that went back
 	bool                no_output = false; // FSR 3 makes none
 	uint64_t            ahead   = 0; // the frame whose image is drawn already
+	bool                helix     = false; // HelixSR's generator is there: a program of its own makes the pictures
+	double              program   = 0.006; // seconds it needs for one
+	int                 asked = 0, copied = 0, waits = 0; // pictures asked of it, and put into a frame; how often the present thread stood still for it
+	int                 ends_at = 0; // the picture that it ends at; 0: none
+	bool                recording = false; // a command buffer is open
 
 	bool Chance(int percent) { return static_cast<int>(random() % 100) < percent; }
 	void Allow(const Choice& c) { grant = c.maker == Maker::None ? Grant {} : Grant {c, ++grants, &g_errands}; }
@@ -176,7 +187,7 @@ void Show() { // the layers reach the display
 	if (g.screen.On()) HandOver(*g.layers[0].frame);
 	for (auto& layer: g.layers) {
 		if (layer.frame == nullptr) continue;
-		CHECK(layer.frame->busy);
+		CHECK(layer.frame->busy && layer.frame->coming == 0); // (what is not made yet is not drawn)
 		layer.frame->present_tick = ++g.tick;
 		g.done[g.tick]            = g.now + 0.001;
 	}
@@ -231,12 +242,13 @@ void FgLetGo() {
 void     FgWorked() {}
 void     FgWorks() {}
 void     FgBroke(const char* why) { g.broke = why; }
-void     FgUnusable(const char* why) { g.broke = why; }
+void     FgUnusable(Picture::FrameGen::Unfit what) { g.broke = Words(what); }
 bool     FgHudMoves() { return false; }
-void     FgLost(const Grant& grant) {
+void     FgLost(const Grant& grant, bool only_late) {
 	CHECK(g.generators == 1);
 	if (grant != g.grant) return;
 	g.losses++;
+	g.lost_late = only_late;
 	g.grant = {};
 }
 void     FgFramesAre(Picture::Size size) {
@@ -269,7 +281,7 @@ Frame* FramePool::Acquire(vk::Extent2D, vk::Format) {
 	return f;
 }
 void FramePool::Release(Frame* f) {
-	CHECK(f->busy);
+	CHECK(f->busy && f->coming == 0); // (nobody will write into it)
 	CHECK(!g.used.contains(f) || f->present_tick >= g.used[f]); // (the pool hands it out again once that submission is done)
 	f->busy = false;
 	g.free.insert(g.free.begin() + static_cast<std::ptrdiff_t>(g.random() % (g.free.size() + 1)), f);
@@ -290,11 +302,13 @@ void Frame::WhenMade(CommandScheduler&) const { g.waited.insert(this); }
 
 // ---- The scheduler: a submission is done a while after it was made ----
 CommandBuffer&    CommandScheduler::BeginCommand(bool graphics) {
-	CHECK(graphics); // (these generators blit)
+	CHECK(graphics != g.helix); // (the others blit)
+	CHECK(!std::exchange(g.recording, true));
 	return reinterpret_cast<CommandBuffer&>(g_command);
 }
 vk::CommandBuffer CommandBuffer::Handle() const { return vk::CommandBuffer(reinterpret_cast<VkCommandBuffer>(0x77)); }
 uint64_t          CommandScheduler::Submit(SubmitInfo) {
+	CHECK(std::exchange(g.recording, false));
 	g.done[++g.tick] = g.now + (g.latency >= 0 ? g.latency + (++g.submissions % 2 == 0 ? g.swing : 0) : 0.001 + 1e-5 * (g.random() % 600));
 	for (const Frame* f: std::exchange(g.recorded, {})) {
 		CHECK(g.waited.contains(f)); // (its copy can still be under way on another queue)
@@ -367,6 +381,7 @@ struct Fake final: Generator {
 	Counted counted;
 	bool    reset = true;
 	[[nodiscard]] bool Failed() const override { return g.ended; }
+	[[nodiscard]] bool OnlyLate() const override { return g.only_late; }
 	[[nodiscard]] bool Ready() const override { return g.ready && !g.ended; }
 	bool               again = false;
 	void               Reset() override { reset = again = true; }
@@ -401,6 +416,91 @@ struct Fake final: Generator {
 std::unique_ptr<Generator> MakeProgram(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, ProgramSettings) { return std::make_unique<Fake>(); }
 std::unique_ptr<Generator> MakeRuntime(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, TellUnusable, RuntimeSettings) { return std::make_unique<Fake>(); }
 } // namespace Picture::FrameGen::Mako
+namespace Picture::FrameGen::Helix {
+struct Fake final: Generator { // it checks the order that helix/generator.h asks for
+	Fake() { g.helix = true; }
+	~Fake() override {
+		CHECK(!coming); // (its frame would never be made)
+		g.helix = false;
+	}
+	Counted  counted;
+	mutable bool reset = true;           // the next frame begins a history
+	bool     first = true;               // the last one did
+	bool     coming = false;               // a picture was asked for
+	Pair     pair;                         // the library's own rule for what may still be asked for
+	uint64_t input = 0;                    // the submission with the last frame
+	double   ready = 0;                    // when the program is through with what it was asked for
+	void     Asks(const Order& order) { ready = std::max({ready, g.done[input], g.now}) + (order.before != 0 ? 2 : 1) * g.program; }
+
+	[[nodiscard]] bool Failed() const override { return g.ended; }
+	[[nodiscard]] bool Ready() const override {
+		reset |= !g.ready; // (its program starts anew: what it had is gone)
+		return g.ready && !g.ended;
+	}
+	void               Reset() override { reset = true; }
+	void               SetHudMoves(bool) override {}
+	bool               TakeGuides(GuideFrame* out, uint64_t boundary) override { return Ready() && GuidesOf(out, boundary); }
+	bool               Give(vk::CommandBuffer, const FrameRef& real, const GuideFrame& guides, SubmitInfo*) override {
+		CHECK(!coming && g.recording);
+		Read(guides.set);
+		if (!Ready() || g.Chance(g.refuse)) {
+			reset = true;
+			return false;
+		}
+		EndPair(); // (if it was not)
+		if (ready > g.now) {
+			g.now = ready;
+			g.waits++;
+		}
+		first       = std::exchange(reset, false);
+		pair.Begin();
+		g.resets   += first ? 1 : 0;
+		g.pair_from = std::exchange(g.pair_to, static_cast<double>(real.guides));
+		return true;
+	}
+	bool Ask(float t) override {
+		CHECK(!coming && !g.recording);
+		const Order order = first || reset || Failed() ? Order {} : pair.For(t);
+		if (order == Order {}) return false;
+		g.Made(static_cast<double>(t));
+		g.asked++;
+		Asks(order);
+		g.ended |= g.asked == g.ends_at;
+		return coming = true;
+	}
+	bool There(bool wait) override {
+		if (g.ended) return true; // (a program that ends says so at once)
+		if (wait && ready > g.now) {
+			g.now = ready;
+			g.waits++;
+		}
+		return ready <= g.now;
+	}
+	void Copy(vk::CommandBuffer, const FrameRef&, SubmitInfo*) override {
+		CHECK(coming && ready <= g.now && g.recording && !g.ended); // (a program that has ended has made none)
+		coming = false;
+		g.copied++;
+	}
+	void Drop() override { CHECK(std::exchange(coming, false)); }
+	void EndPair() override {
+		CHECK(!coming);
+		if (reset) return;
+		if (const Order rest = pair.Rest(); rest != Order {}) Asks(rest);
+	}
+	void Submitted(uint64_t tick) override { input = tick; }
+};
+std::unique_ptr<Generator> MakeGenerator(GraphicContext&, Libs::Graphics::CommandScheduler&, Errands&, const GuideSource&, void (*)(), TellUnusable, Settings) { return std::make_unique<Fake>(); }
+} // namespace Picture::FrameGen::Helix
+namespace Picture::Control {
+bool                      HelixFullSize() { return false; }
+const char*               HelixMissing() { return ""; }
+FrameGen::Helix::Settings ReadHelixSettings(const std::vector<std::string>&) { return {}; }
+void                      ReportFallback(const std::string&, const std::string&, const std::string&, const std::string&, bool, bool) {}
+void                      ClearFallback(const std::string&) {}
+} // namespace Picture::Control
+namespace Common::ChildLauncher {
+std::vector<std::string> Environment() { return {}; }
+} // namespace Common::ChildLauncher
 
 namespace {
 // ---- The presenter round it, as in swapchain.cpp ----
@@ -416,7 +516,7 @@ struct Side {
 	                             .present    = [] { Show(); },
 	                             .draw_ahead =
 	                                 [](Frame& real) {
-		                                 CHECK(real.busy);
+		                                 CHECK(real.busy && real.coming == 0 && !g.recording);
 		                                 if (real.IsHdr() == g.hdr) g.ahead = real.serial; // (as DrawRealAhead)
 	                                 },
 	                             .pace = pace,
@@ -470,7 +570,7 @@ struct Side {
 	}
 };
 
-constexpr Choice kChoices[] = {{}, {Maker::Fsr3}, {Maker::Fsr3, true}, {Maker::Mako}, {Maker::Mako, true}};
+constexpr Choice kChoices[] = {{}, {Maker::Fsr3}, {Maker::Fsr3, true}, {Maker::Mako}, {Maker::Mako, true}, {Maker::Helix}, {Maker::Helix, true}};
 void             Begin(const char* name, int seed, const Choice& choice) {
 	g_case   = name;
 	g_seed   = seed;

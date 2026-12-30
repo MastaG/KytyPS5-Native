@@ -119,14 +119,15 @@ void MakoWorld::Begin(long fail_at) {
 MakoWorld::MakoWorld(Mako::RuntimeSettings settings, bool title_hudless, long fail_at): has_way(title_hudless) {
 	Begin(fail_at);
 	settings.model_dir = Folder();
-	m_generator        = Mako::MakeRuntime(m_graphics, Scheduler(), m_errands, Guides(), [](const char* why) { g_world->unusable.emplace_back(why); }, std::move(settings));
+	m_generator        = Mako::MakeRuntime(m_graphics, Scheduler(), m_errands, Guides(), [](Picture::FrameGen::Unfit what) { g_world->unusable.emplace_back(Words(what)); }, std::move(settings));
 }
 
-MakoWorld::MakoWorld(OwnProgram, long fail_at) {
+MakoWorld::MakoWorld(OwnProgram how, long fail_at) {
 	Begin(fail_at);
 	m_program = true;
 	Mako::ProgramSettings settings;
-	settings.host = "stand-in";
+	settings.host    = "stand-in";
+	settings.patient = how.patient;
 	m_generator   = Mako::MakeProgram(m_graphics, Scheduler(), m_errands, std::move(settings));
 }
 

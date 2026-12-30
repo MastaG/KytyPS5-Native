@@ -310,6 +310,11 @@ class Service(Case):
         self.run_it("on", "--no-look")
         self.assertEqual(vr(), {"MADE00001": False, "MADE00002": False, "MADE00003": True})
         self.assertEqual(self.asked(self.kyty), [])
+        self.put(os.path.join(self.proc, "7/comm"), "kyty_emulator\n")
+        self.put(os.path.join(self.proc, "7/cmdline"), "kyty_emulator\0/games/one\0")
+        self.run_it("list")
+        self.assertEqual((vr()["MADE00001"], self.asked(self.kyty)), (False, []))  # a game runs
+        shutil.rmtree(os.path.join(self.proc, "7"))
         self.run_it("list")
         self.assertEqual(vr(), {"MADE00001": True, "MADE00002": False, "MADE00003": True})
         self.assertEqual(len(self.asked(self.kyty)), 3)

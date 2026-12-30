@@ -70,8 +70,8 @@ title PPSA26344 02.002.000
   helper 2, stop asked 1, game's FSR 3 memory 0, new history next 1, level 10, output 3840x2160
   frames waiting:; in flight: 61; gates open for:
   guide sets (0 free, 1 queued, 2 complete): 0 0 0 0 0 0; newest frame with guides 61, without UI 0
-  log: {"event":"sharpen","step":-1,"to":"game","upscaler":"Game's own","cas":0}
-  log: {"event":"settings","upscaler":"Game's own","preset":"Quality","level":10,"output_h":0,"sharpness":-1}
+  log: {"event":"sharpen","step":-1,"to":"game","upscaler":"Game","cas":0}
+  log: {"event":"settings","upscaler":"Game","preset":"Quality","level":10,"output_h":0,"sharpness":-1}
 
 [no upscaler of Kyty's]
   frame generation is told: the upscaler is ahead no, a calibration runs no, frames cannot be used no

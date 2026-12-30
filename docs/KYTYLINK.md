@@ -12,8 +12,8 @@ title is in VR, with its sound and Kyty's menu. It is one of the ways a title ge
   8 minutes in a window started from Steam. In the first evening the title's own pace, the text and the angle of the controllers were not good; what was changed since has not been in a headset yet.
 - PPSA01317 in VR with the headset app before this one ([VR.md](VR.md#the-headset-app)).
 
-**Not tried**: a Quest, a Mac, a PS VR2 on a PC, HDR in a headset, and two players through the app. The sign "Weak network" came up often on the Steam Frame, though few pictures were lost there
-(0.1 to 0.8 of a hundred); why is not known yet. Everything else here was run with made-up frames and controllers by the tests, `link_host_tests` above all, on the BC-250's GPU as well.
+**Not tried**: a Quest, a Mac, a PS VR2 on a PC, HDR in a headset, and two players through the app. The sign "Weak network" compares
+the rate with the one that was asked for. On the Steam Frame that is close to what its Wi-Fi carries, so the sign can show while the picture runs well (0.1 to 0.8 of a hundred pictures were lost). Everything else here was run with made-up frames and controllers by the tests, `link_host_tests` above all, on the BC-250's GPU as well.
 
 ## Turning it on
 
@@ -112,6 +112,9 @@ at most, and go when KytyLink is switched off. A PNG with more than 3840x2160 pi
 
 **A start** is what the player would do at the TV: the title's Steam entry when Steam is up, else the run script, with the title shown as without Steam. Either runs in a systemd unit of its own. It waits until the title before
 is put away and Steam is back, a minute and a half at most, and the screen that tells of a crash gives way to it. "On the screen" and "In the headset" count for that one start, whatever the title's VR setting says.
+
+**HLX DLSS's one-time set-up**, which some starts do first for minutes: to the service it is the title, and loads (`src/graphics/presentation/link/setupThere.h`). So no app asks its player after two minutes whether to end it, and
+one that closes the title stops the set-up too. How far it is only the TV shows: the protocol has no words for it.
 
 **Closing** from another device: the TV says "Closing" with the device's name, and two seconds later the title ends as by the menu's Exit game. Nobody there has to agree. A title that does not
 answer can be ended from outside; then nothing is shown of it.

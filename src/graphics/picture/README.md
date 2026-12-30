@@ -64,6 +64,10 @@ the player is told) and `MenuRoom` (what memory there is for the menu's options,
 `native_gpu/nativeUpscaler.cpp` fills the one and answers the others with the one `GameRun` there is; `nativeUpscalerOff.cpp` answers in a build without the
 upscaler. `native_gpu/nativeUpscaler.h` is all five under their former name.
 
+Late is not failed (`KYTY_HLX_PATIENCE`). A server that lives and gives no answer in time catches up, or is given up and comes back by itself after a while, and the
+player's choice stays. What waits for one asks what the machine did meanwhile (`common/standstill.h`): where it stood still, for lack of memory or because Kyty itself did
+not run, the server is not to blame. Saved as a failure is only what says that it cannot work here: files that are missing, a wrong answer, a program that ends.
+
 Memory refuses the player nothing. An upscaler, a frame generation mode or a size for which there is too little can be chosen; the row says before that it will wait, and,
 where that is known, at which size on offer it would fit (`control/optionRoom`, a hint and no rule). What waits begins by itself. An upscaler that ran before is
 stopped for the one chosen, and does not come back for it. Frame generation that runs gives way to an upscaler's start only where that makes the room it needs
@@ -193,7 +197,7 @@ Rules, checked by `picture_rules_tests` (what still breaks them is listed in `te
 
 Threads. RECORD translates or scans the game's commands; MARK reports the GPU's end marks; PRESENT shows pictures; each stage has one thread of its own.
 A start of the upscaler has another, on which its server also builds its network, for a trial frame, and so has a network that is built again because it is for one
-size (`upscale/networkSize.h`): no frame of the game's is let in meanwhile, so none stands at its gate for it. A third, the watch (`run/upscaler`), looks every 250 ms while
+size (`upscale/networkSize.h`), and one that was late with a frame (`Session::FrameFailed`): no frame of the game's is let in meanwhile, so none stands at its gate for it. A third, the watch (`run/upscaler`), looks every 250 ms while
 an upscaler starts, runs, or waits for memory, and sleeps at any other time: whether the system has too little memory left for it, whether there is room again for one that
 was lost or refused for that (`memory/returnRule.h`; a frame then starts it as it does the first one), and which shader set HLX FSR 4 has taken.
 What RECORD asks at every pass (`run/record.h`) takes no lock and reads nothing of the game's for a pass that nobody wants, and nearly all of a frame's
@@ -207,7 +211,8 @@ thread (`framegen/errands.h`), and until it is over the game's frames are shown 
   submission (FSR 3: for its whole queue), for only that says when they are free. (It also waits for a GPU that is more than three frames behind it.)
   FidelityFX's contexts, whose making compiles all their shaders, and what goes with them are an errand (`framegen/madeAside.h`).
 - The answer of MAKO FG's program to each frame: 100 ms at most. After three late ones with no generated frame answered in time between them it asks no
-  more (`mako/program.cpp`), nor when the waits, less one refresh of 60 Hz each, came to more than 0.4 s of the last ten (`mako/answerWaits.h`). A frame that the program has promised and never makes holds
+  more (`mako/program.cpp`; with `KYTY_MAKO_FG_PATIENCE=1` another one is started after a while, `framegen/stage.cpp`, and PRESENT reads
+  `/proc/pressure/memory` before a question, 12 us, and after a late answer), nor when the waits, less one refresh of 60 Hz each, came to more than 0.4 s of the last ten (`mako/answerWaits.h`). A frame that the program has promised and never makes holds
   PRESENT's queue for 3.5 s (`mako/programLink.cpp`), and PRESENT with it, for it waits for a GPU that is more than three frames behind.
 - When it makes MAKO FG's generator it asks the file system whether the program, or the model, is there (`MakoModel::HostPath`, `ModelFolder`). It opens no file.
 - The diagnostics, dumps and the pacing log, write their files on it.

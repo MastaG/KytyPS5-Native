@@ -138,8 +138,8 @@ private:
 	// Kyty sends no more. It may be waiting for this end, or have closed its own.
 	void CloseContext() {
 		if (g_behaviour.slow_to_close) {
-			pollfd p {m_context, 0, 0}; // (POLLHUP alone: both ways are closed)
-			m_kyty_waited = poll(&p, 1, kPatienceMs) == 0;
+			std::array<pollfd, 2> p {pollfd {m_context, 0, 0}, pollfd {g_end_fd, POLLIN, 0}}; // (POLLHUP alone: both ways are closed)
+			m_kyty_waited = poll(p.data(), p.size(), kPatienceMs) == 0;
 		}
 		Close(m_context);
 	}

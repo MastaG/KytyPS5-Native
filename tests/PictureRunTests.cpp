@@ -48,6 +48,7 @@
 #include "graphics/picture/gpu/controlLayout.h"
 #include "graphics/picture/gpu/image.h"
 #include "graphics/picture/ledger/missingGuides.h"
+#include "graphics/picture/memory/pressure.h"
 #include "graphics/picture/memory/systemMemory.h"
 #include "graphics/picture/run/dump.h"
 #include "graphics/picture/run/emulator.h"
@@ -137,6 +138,7 @@ constexpr Run::Emulator kEmulator {
     .sharpen_step        = [] { return g_sharpen.load(); },
     .set_sharpen_step    = [](int step, bool upscaler) { g_sharpen = step, g_filter_sharpens = !upscaler, InTheMiddle(); },
     .mako_variant        = [] { return 0u; },
+    .helix_size          = [] { return 0u; },
     .hud_moves           = [] { return false; },
     .wake_held           = [] {},
     .graphics_waits_for  = [](int) { return false; },
@@ -359,13 +361,13 @@ PICTURE_TEST(RunTellsTheCadenceOfTheTitle) {
 	std::filesystem::remove(file);
 }
 
-// HLX DLSS is not built on this PC yet: the player reads that it comes at the next start, before any packet was tried.
+// HLX DLSS is not built on this PC yet: the player reads that, before any packet was tried.
 PICTURE_TEST(RunTellsWhatIsNotBuiltYet) {
 	const auto told = [](const char* upscaler) {
 		auto& run = NewRun({{"KYTY_NATIVE_PSSR", "hlx-hdr"}, {"KYTY_HLX_HOME", "/nonexistent"}, {"KYTY_HLX_PROTON", "/nonexistent"}, {"KYTY_UPSCALER", upscaler}});
 		run.notices.Tick();
 		for (const auto& f: Control::RunningFallbacks().All()) {
-			if (f.row == "upscaler" && f.why.find("at the next game start") != std::string::npos) return f.asked;
+			if (f.row == "upscaler" && f.why.find("it is not set up on this PC yet") != std::string::npos) return f.asked;
 		}
 		return std::string();
 	};
@@ -383,7 +385,7 @@ PICTURE_TEST(RunGeneratorsOnPackets) {
 			run.choices.Change([&](Control::Choices& c) { c.framegen = m.mode; });
 			CHECK(run.guides.Chosen().maker == m.maker && run.guides.Chosen().dynamic == m.dynamic);
 			CHECK(run.guides.ForPackets() == (pssr && m.maker != FrameGen::Maker::None));
-			CHECK(run.guides.WantsLiveFov() == (pssr && m.maker == FrameGen::Maker::Fsr3));
+			CHECK(run.guides.WantsLiveFov() == (pssr && (m.maker == FrameGen::Maker::Fsr3 || m.maker == FrameGen::Maker::Helix)));
 		}
 	}
 	g_pssr = false;
@@ -641,7 +643,7 @@ PICTURE_TEST(RunTellsThatNoFrameComes) {
 			run.frames.FlipPassed();
 		}
 	};
-	const std::string scene = std::string("Game's own: ") + Control::kNoSceneNow, unusable = std::string("Game's own: ") + Control::kUnusable;
+	const std::string scene = std::string("Game: ") + Control::kNoSceneNow, unusable = std::string("Game: ") + Control::kUnusable;
 	auto&             run   = NewRun({{"KYTY_RENDER_PRESET_PATCH", ""}, {"KYTY_UPSCALE_PRESET", ""}, {"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}}, "PPSA01341");
 	run.title.RunsCode(Run::Title::Code::Profiled);
 	Proves(run);
@@ -736,7 +738,7 @@ PICTURE_TEST(RunBuildsWhileTheGameGoesOn) {
 	CHECK(Soon([&] { return session.Running(); }) && FakeBoard::g_server.Frames().size() == 3);
 	for (uint32_t i = 0; i < 20; i++) CHECK(!run.upscaler.ReadyFor(of_size(1000 + 8 * i, 600)) && session.Running());
 	CHECK(run.upscaler.SizeMoves() && FakeBoard::g_server.Frames().size() == 3);
-	CHECK(RowOfUpscaler(run) == std::string("Game's own: ") + Control::kSizeMoves);
+	CHECK(RowOfUpscaler(run) == std::string("Game: ") + Control::kSizeMoves);
 	run.changes.Apply({.upscaler = UpscalerKind::Game});
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Off; }));
 }
@@ -823,7 +825,7 @@ PICTURE_TEST(RunGivesWay) {
 	CHECK(RowOfUpscaler(run) == std::string(Control::kPlainScaling) + ": " + kWaits);
 	MemoryIs({.available = 224 + 64});
 	CHECK(Soon([&] { run.upscaler.GiveGameMemoryBack(); return !own.Away(); }));
-	CHECK(RowOfUpscaler(run) == "Game's own: " + kWaits);
+	CHECK(RowOfUpscaler(run) == "Game: " + kWaits);
 	const int starts = FakeBoard::g_server.started;
 	for (int i = 0; i < 50; i++) {
 		CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()}) != Adapters::Admission::Starts);
@@ -1024,7 +1026,7 @@ PICTURE_TEST(RunStartsAgainWhereItRan) {
 	CHECK(RowOfUpscaler(run).empty()); // (plain scaling, for a moment)
 	run.upscaler.GiveGameMemoryBack();
 	CHECK(Soon([&] { return !own.Away(); }) && !own.Short() && Memory::ReadSystemMemory(true).available == 80);
-	CHECK(RowOfUpscaler(run) == "Game's own: " + kWaits);
+	CHECK(RowOfUpscaler(run) == "Game: " + kWaits);
 	Leaves(run);
 }
 
@@ -1064,7 +1066,7 @@ PICTURE_TEST(RunComesBackAfterALoad) {
 		return Control::Fallback {};
 	};
 	t_looks = 0;
-	CHECK(RowOfUpscaler(run) == "Game's own: " + kWaits && !Control::FallbackLasting(rows()) && rows().asked == Control::UpscalerName(UpscalerKind::Fsr3));
+	CHECK(RowOfUpscaler(run) == "Game: " + kWaits && !Control::FallbackLasting(rows()) && rows().asked == Control::UpscalerName(UpscalerKind::Fsr3));
 	CHECK(run.choices.Now().upscaler == UpscalerKind::Fsr3 && !run.frames.StageFacts().upscaler_ahead && !run.changes.Refused());
 	MemoryIs({.available = took + 127}); // one MiB too little
 	std::this_thread::sleep_for(std::chrono::milliseconds(700));
@@ -1110,6 +1112,7 @@ PICTURE_TEST(RunNothingComesSoonAfterAnotherChoice) {
 		(void)stage.GuidesFor({3840, 2160});
 		CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()}) == Adapters::Admission::Starts);
 		CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && !run.frames.StageFacts().upscaler_soon);
+		CHECK(Soon([&] { return stage.Now().why == FrameGen::Why::Memory; })); // (it too has found too little: with plenty at its first look it would start at once)
 		MemoryIs(kPlenty);
 		CHECK(Soon([&] { return run.frames.StageFacts().upscaler_soon && stage.Now().why == FrameGen::Why::Upscaler; }) && !run.frames.StageFacts().upscaler_ahead);
 		if (other == UpscalerKind::Game) {
@@ -1144,8 +1147,8 @@ PICTURE_TEST(RunServerDiesForLackOfMemory) {
 	Leaves(run);
 }
 
-// The server is late with memory to spare: that is a failure of its own, as before, and lasts.
-PICTURE_TEST(RunStopsForALateServer) {
+// The server is late with memory to spare. KYTY_HLX_PATIENCE off: that is a failure of its own, and lasts.
+PICTURE_TEST(RunEndsWithALateServer) {
 	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}}, "PPSA01341");
 	auto& session = run.upscaler.Session();
 	Proves(run);
@@ -1155,7 +1158,67 @@ PICTURE_TEST(RunStopsForALateServer) {
 	Owes(run, 1);
 	run.frames.InputsPassed(1, true);
 	CHECK(Opens(run, 1) && Soon([&] { return session.Now().phase == Upscale::Phase::Failed; }) && !session.Now().no_room);
-	CHECK(RowOfUpscaler(run) == "Game's own: it stopped by itself");
+	CHECK(RowOfUpscaler(run) == "Game: it stopped by itself");
+}
+
+// With it: the server lives, so once is no failure, and it goes on after a trial. The third time within a minute each it is stopped, and comes back by itself after a time,
+// whether or not anybody looks for memory, and whatever memory is waited for meanwhile (a stall of 1 % is seen in games that run well).
+PICTURE_TEST(RunStopsForALateServer) {
+	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""},
+	                        {"KYTY_HLX_MEMORY_GUARD", "0"}, {"KYTY_HLX_PATIENCE", "1"}}, "PPSA01341");
+	auto& session = run.upscaler.Session();
+	Proves(run);
+	Starts(run);
+	CHECK(Soon([&] { return session.Running(); }));
+	const uint32_t first = session.Now().generation;
+	for (const uint64_t id: {1, 2, 3}) {
+		FakeBoard::g_server.late = true;
+		Owes(run, id);
+		run.frames.InputsPassed(id, true);
+		CHECK(Opens(run, id));
+		FakeBoard::g_server.late = false;
+		if (id != 3) CHECK(Soon([&] { return session.Running(); }) && session.Now().generation == first && run.upscaler.TakeHistoryBegins());
+	}
+	MemoryIs({.available = 100, .stall = 2.0});
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && !session.Now().no_room);
+	CHECK(RowOfUpscaler(run) == "Game: no answer in time. It starts by itself" && run.choices.Now().upscaler == UpscalerKind::Fsr3);
+	for (const auto& f: Control::RunningFallbacks().All()) CHECK(f.row != "upscaler" || !Control::FallbackLasting(f));
+	CHECK(Soon([&] { return session.Off(); }, 14000)); // (10 s after the first run that did not last)
+	Leaves(run);
+}
+
+// The first late frame, and then no answer at all: the run is given up, the choice stays, and nothing is saved over it.
+PICTURE_TEST(RunGivesUpASilentServer) {
+	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""},
+	                        {"KYTY_HLX_PATIENCE", "1"}}, "PPSA01341");
+	auto& session = run.upscaler.Session();
+	Proves(run);
+	Starts(run);
+	CHECK(Soon([&] { return session.Running(); }));
+	FakeBoard::g_server.late = FakeBoard::g_server.holds_trial = true;
+	Owes(run, 1);
+	run.frames.InputsPassed(1, true);
+	CHECK(Opens(run, 1) && Soon([&] { return session.Builds(); }) && Soon([&] { return !session.Builds(); }) && !session.Running()); // (2 s)
+	FakeBoard::g_server.late = FakeBoard::g_server.holds_trial = false;
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && !session.Now().no_room);
+	CHECK(RowOfUpscaler(run) == "Game: no answer in time. It starts by itself" && run.choices.Now().upscaler == UpscalerKind::Fsr3);
+	for (const auto& f: Control::RunningFallbacks().All()) CHECK(f.row != "upscaler" || !Control::FallbackLasting(f));
+	Leaves(run);
+}
+
+// It stood still with the whole machine, for which memory was short though 244 MiB are left: the player reads that it waits, his choice stays, and it comes back.
+PICTURE_TEST(RunWaitsAfterAStandstill) {
+	auto& run     = NewRun({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""},
+	                        {"KYTY_HLX_PATIENCE", "1"}}, "PPSA01341");
+	auto& session = run.upscaler.Session();
+	Proves(run);
+	Starts(run);
+	CHECK(Soon([&] { return session.Running(); }));
+	session.FrameFailed({.end = Upscale::FrameEnd::Timeout, .waited_ms = 700, .limit_ms = 500, .stood_still = {.full_stall_ms = 600}});
+	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && RowOfUpscaler(run) == "Game: " + kWaits);
+	for (const auto& f: Control::RunningFallbacks().All()) CHECK(f.row != "upscaler" || !Control::FallbackLasting(f));
+	CHECK(run.choices.Now().upscaler == UpscalerKind::Fsr3); // (its way back is that of every lack of memory: RunComesBackAfterALoad)
+	Leaves(run);
 }
 
 // Without the guard nobody looks for room, so nothing waits: that memory was short is still what the player reads, for the frame worker has looked itself.
@@ -1171,7 +1234,7 @@ PICTURE_TEST(RunWithoutTheGuardWaitsForNothing) {
 	Owes(run, 1);
 	run.frames.InputsPassed(1, true);
 	CHECK(Opens(run, 1) && Soon([&] { return Upscale::StopAhead(session.Now()) || !Upscale::IsUp(session.Now()); }) && session.Now().no_room);
-	CHECK(Soon([&] { return !Upscale::IsUp(session.Now()); }) && RowOfUpscaler(run) == "Game's own: there was not enough memory for it");
+	CHECK(Soon([&] { return !Upscale::IsUp(session.Now()); }) && RowOfUpscaler(run) == "Game: there was not enough memory for it");
 	CHECK(session.Now().phase == Upscale::Phase::Failed);
 	for (const auto& f: Control::RunningFallbacks().All()) CHECK(f.row != "upscaler" || Control::FallbackLasting(f));
 	const int looks = g_looks;
@@ -1210,7 +1273,7 @@ PICTURE_TEST(RunAutomaticStartWaitsForRoom) {
 	const int started = FakeBoard::g_server.started;
 	CHECK(run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()}) == Adapters::Admission::Starts);
 	CHECK(Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }) && session.Now().failed == Upscale::FailedAt::Start && FakeBoard::g_server.started == started);
-	CHECK(RowOfUpscaler(run) == "Game's own: " + kWaits);
+	CHECK(RowOfUpscaler(run) == "Game: " + kWaits);
 	Leaves(run);
 }
 
@@ -1290,112 +1353,115 @@ Env WithPackets(const char* upscaler, const char* guard = "1") {
 // A game's packets, and too little memory for the upscaler that the player picks: it waits, as on every other way, and frame generation, which has given way for its
 // start, comes back beside it. So it does when both have waited from the start, and when the room is gone again before a packet could use it. With room for both the
 // upscaler starts by itself, then frame generation. The translator reads no file for any of it.
-PICTURE_TEST(RunPacketsWaitAsEveryFrame) {
+// (These cases wait seconds for what they wait for. So each kind is one of its own: a build host runs the parts of this program side by side.)
+template <bool picked>
+static void PacketsWait() {
 	using Upscale::Phase;
 	g_pssr = true;
-	for (const bool picked: {true, false}) {
-		auto&      run     = NewRun(For4K(WithPackets(picked ? "game" : "fsr3")), "PPSA38500", false);
-		auto&      session = run.upscaler.Session();
-		auto&      stage   = run.guides.Stage();
-		Packets    game {.run = run};
-		const long needs = run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1080, 2160), all = needs - 10;
-		const auto apart = [&] { return session.Now().phase == Phase::Waiting && stage.Runs(); };
-		FakeBoard::g_server.there = true;
-		g_shares                  = &run;
-		MemoryIs({.available = (picked ? all : 100) + Memory::kKeepMiB});
-		run.frames.Prepare();
-		run.frames.StartWorker();
-		t_looks = 0;
-		game.Send();
-		run.changes.SetFrameGen(FrameGenMode::Fsr3);
-		(void)stage.GuidesFor({3840, 2160});
-		CHECK(stage.CostMiB(run.guides.Chosen()) + 128 <= all); // (memory/returnRule.h)
-		if (picked) {
-			CHECK(game.Until([&] { return stage.Runs(); }) && game.Reason() == "own");
-			run.changes.Apply({.upscaler = UpscalerKind::Fsr3});
-		}
-		CHECK(game.Until([&] { return session.Now().phase == Phase::Waiting; }) && !run.frames.StageFacts().upscaler_ahead);
-		CHECK(game.Until([&] { return stage.Now().why == FrameGen::Why::Memory || apart(); }));
-		MemoryIs({.available = all + Memory::kKeepMiB});
-		CHECK(game.Until(apart) && run.choices.Now().upscaler == UpscalerKind::Fsr3);
-		game.Send();
-		CHECK(game.Reason() == "memory");
-		CHECK(RowOfUpscaler(run) == std::string(Control::kPlainScaling) + ": " + kWaits);
-
-		if (picked) { // there is room, and the game takes it before its next packet
-			MemoryIs(kPlenty);
-			CHECK(Soon([&] { return session.Off(); }, 14000) && run.frames.StageFacts().upscaler_ahead);
-			MemoryIs({.available = all + Memory::kKeepMiB});
-			CHECK(game.Until([&] { return session.Now().phase == Phase::Waiting; }) && game.Until(apart));
-		} else {
-			MemoryIs(kPlenty);
-			CHECK(game.Until([&] { return session.Running(); }, 14000) && game.Until([&] { return stage.Runs(); }));
-			CHECK(run.frames.Packets().Upscaled() > 0 && RowOfUpscaler(run).empty());
-		}
-		CHECK(t_looks == 0);
-		run.changes.SetFrameGen(FrameGenMode::Off);
-		run.changes.Apply({.upscaler = UpscalerKind::Game});
-		CHECK(Soon([&] { return !Upscale::IsUp(session.Now()); }));
+	auto&      run     = NewRun(For4K(WithPackets(picked ? "game" : "fsr3")), "PPSA38500", false);
+	auto&      session = run.upscaler.Session();
+	auto&      stage   = run.guides.Stage();
+	Packets    game {.run = run};
+	const long needs = run.upscaler.NeedMiB(UpscalerKind::Fsr3, 1080, 2160), all = needs - 10;
+	const auto apart = [&] { return session.Now().phase == Phase::Waiting && stage.Runs(); };
+	FakeBoard::g_server.there = true;
+	g_shares                  = &run;
+	MemoryIs({.available = (picked ? all : 100) + Memory::kKeepMiB});
+	run.frames.Prepare();
+	run.frames.StartWorker();
+	t_looks = 0;
+	game.Send();
+	run.changes.SetFrameGen(FrameGenMode::Fsr3);
+	(void)stage.GuidesFor({3840, 2160});
+	CHECK(stage.CostMiB(run.guides.Chosen()) + 128 <= all); // (memory/returnRule.h)
+	if (picked) {
+		CHECK(game.Until([&] { return stage.Runs(); }) && game.Reason() == "own");
+		run.changes.Apply({.upscaler = UpscalerKind::Fsr3});
 	}
+	CHECK(game.Until([&] { return session.Now().phase == Phase::Waiting; }) && !run.frames.StageFacts().upscaler_ahead);
+	CHECK(game.Until([&] { return stage.Now().why == FrameGen::Why::Memory || apart(); }));
+	MemoryIs({.available = all + Memory::kKeepMiB});
+	CHECK(game.Until(apart) && run.choices.Now().upscaler == UpscalerKind::Fsr3);
+	game.Send();
+	CHECK(game.Reason() == "memory");
+	CHECK(RowOfUpscaler(run) == std::string(Control::kPlainScaling) + ": " + kWaits);
+
+	if (picked) { // there is room, and the game takes it before its next packet
+		MemoryIs(kPlenty);
+		CHECK(Soon([&] { return session.Off(); }, 14000) && run.frames.StageFacts().upscaler_ahead);
+		MemoryIs({.available = all + Memory::kKeepMiB});
+		CHECK(game.Until([&] { return session.Now().phase == Phase::Waiting; }) && game.Until(apart));
+	} else {
+		MemoryIs(kPlenty);
+		CHECK(game.Until([&] { return session.Running(); }, 14000) && game.Until([&] { return stage.Runs(); }));
+		CHECK(run.frames.Packets().Upscaled() > 0 && RowOfUpscaler(run).empty());
+	}
+	CHECK(t_looks == 0);
+	run.changes.SetFrameGen(FrameGenMode::Off);
+	run.changes.Apply({.upscaler = UpscalerKind::Game});
+	CHECK(Soon([&] { return !Upscale::IsUp(session.Now()); }));
 	g_pssr = false;
 }
+PICTURE_TEST(RunPacketsWaitAsEveryFrame) { PacketsWait<true>(); }
+PICTURE_TEST(RunPacketsWaitFromTheStart) { PacketsWait<false>(); }
 
 // Frame generation runs, and the player picks an upscaler for which there would be too little even with all that it holds. It goes on meanwhile: once stopped it would
 // have to find more than it ran in. With a packet of the game's as with a frame of its TAA. Where that is enough it gives way, and the upscaler starts.
-PICTURE_TEST(RunFrameGenDoesNotGiveWayForNothing) {
+template <bool packets>
+static void DoesNotGiveWay() {
 	using Upscale::Phase;
-	for (const bool packets: {false, true}) {
-		g_pssr             = packets;
-		auto&      run     = packets ? NewRun(For4K(WithPackets("game")), "PPSA38500", false)
-		                             : NewRun(For4K({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}}), "PPSA01341");
-		auto&      session = run.upscaler.Session();
-		auto&      stage   = run.guides.Stage();
-		Packets    game {.run = run};
-		const auto frame = [&] {
-			if (packets) return game.Send();
-			stage.FlipPassed();
-			if (run.choices.Upscales()) (void)run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()});
-		};
-		const auto until = [&](const std::function<bool()>& done) {
-			for (int i = 0; i < 2400 && !done(); i++) {
-				frame();
-				std::this_thread::sleep_for(std::chrono::milliseconds(5));
-			}
-			return done();
-		};
-		if (packets) {
-			run.frames.Prepare();
-		} else {
-			Proves(run);
+	g_pssr             = packets;
+	auto&      run     = packets ? NewRun(For4K(WithPackets("game")), "PPSA38500", false)
+	                             : NewRun(For4K({{"KYTY_UPSCALER_PROFILE", std::string(KYTY_TITLE_PROFILES) + "/PPSA01341-01.007.000-d499226cdc4b.json"}, {"KYTY_RENDER_PRESET_PATCH", ""}}), "PPSA01341");
+	auto&      session = run.upscaler.Session();
+	auto&      stage   = run.guides.Stage();
+	Packets    game {.run = run};
+	const auto frame = [&] {
+		if (packets) return game.Send();
+		stage.FlipPassed();
+		if (run.choices.Upscales()) (void)run.upscaler.Ask(TaaFrame(), {.chosen = true, .checked = true, .run = session.Now()});
+	};
+	const auto until = [&](const std::function<bool()>& done) {
+		for (int i = 0; i < 2400 && !done(); i++) {
+			frame();
+			std::this_thread::sleep_for(std::chrono::milliseconds(5));
 		}
-		run.frames.StartWorker();
-		FakeBoard::g_server.there = true;
-		g_shares                  = &run;
-		const long needs = run.upscaler.NeedMiB(UpscalerKind::Fsr3, packets ? 1080 : 1440, 2160);
-		run.changes.SetFrameGen(FrameGenMode::Fsr3);
-		(void)stage.GuidesFor({3840, 2160});
-		const long frames = stage.CostMiB(run.guides.Chosen()), all = frames + 77;
-		CHECK(all < needs && all < frames + 128);
-		MemoryIs({.available = all + Memory::kKeepMiB});
-		CHECK(until([&] { return stage.Runs(); }));
-		const uint32_t grant = stage.Allowed(run.guides.Chosen()).number;
-
-		run.changes.Apply({.upscaler = UpscalerKind::Fsr3});
-		std::this_thread::sleep_for(std::chrono::milliseconds(600)); // (no frame asks for the start yet, and its stage has looked)
-		CHECK(run.frames.StageFacts().upscaler_ahead && stage.Runs());
-		CHECK(until([&] { return session.Now().phase == Phase::Waiting; }) && run.choices.Now().upscaler == UpscalerKind::Fsr3);
-		const auto began = std::chrono::steady_clock::now();
-		CHECK(until([&] { return std::chrono::steady_clock::now() - began > std::chrono::milliseconds(700); })); // (its stage has looked again)
-		CHECK(stage.Runs() && stage.Allowed(run.guides.Chosen()).number == grant && session.Now().phase == Phase::Waiting);
-
-		MemoryIs({.available = needs + Memory::kKeepMiB + 64}); // with what it holds there is just enough
-		CHECK(until([&] { return session.Running(); }) && !stage.Runs());
-		run.changes.SetFrameGen(FrameGenMode::Off);
-		Leaves(run);
-		CHECK(until([&] { return !Upscale::IsUp(session.Now()); }));
+		return done();
+	};
+	if (packets) {
+		run.frames.Prepare();
+	} else {
+		Proves(run);
 	}
+	run.frames.StartWorker();
+	FakeBoard::g_server.there = true;
+	g_shares                  = &run;
+	const long needs = run.upscaler.NeedMiB(UpscalerKind::Fsr3, packets ? 1080 : 1440, 2160);
+	run.changes.SetFrameGen(FrameGenMode::Fsr3);
+	(void)stage.GuidesFor({3840, 2160});
+	const long frames = stage.CostMiB(run.guides.Chosen()), all = frames + 77;
+	CHECK(all < needs && all < frames + 128);
+	MemoryIs({.available = all + Memory::kKeepMiB});
+	CHECK(until([&] { return stage.Runs(); }));
+	const uint32_t grant = stage.Allowed(run.guides.Chosen()).number;
+
+	run.changes.Apply({.upscaler = UpscalerKind::Fsr3});
+	std::this_thread::sleep_for(std::chrono::milliseconds(600)); // (no frame asks for the start yet, and its stage has looked)
+	CHECK(run.frames.StageFacts().upscaler_ahead && stage.Runs());
+	CHECK(until([&] { return session.Now().phase == Phase::Waiting; }) && run.choices.Now().upscaler == UpscalerKind::Fsr3);
+	const auto began = std::chrono::steady_clock::now();
+	CHECK(until([&] { return std::chrono::steady_clock::now() - began > std::chrono::milliseconds(700); })); // (its stage has looked again)
+	CHECK(stage.Runs() && stage.Allowed(run.guides.Chosen()).number == grant && session.Now().phase == Phase::Waiting);
+
+	MemoryIs({.available = needs + Memory::kKeepMiB + 64}); // with what it holds there is just enough
+	CHECK(until([&] { return session.Running(); }) && !stage.Runs());
+	run.changes.SetFrameGen(FrameGenMode::Off);
+	Leaves(run);
+	CHECK(until([&] { return !Upscale::IsUp(session.Now()); }));
 	g_pssr = false;
 }
+PICTURE_TEST(RunFrameGenDoesNotGiveWayForNothing) { DoesNotGiveWay<false>(); }
+PICTURE_TEST(RunFrameGenDoesNotGiveWayToPackets) { DoesNotGiveWay<true>(); }
 
 namespace {
 // A game that is upscaled on one of the three ways, a frame at a time, as RECORD, MARK and PRESENT go through it.
@@ -1493,40 +1559,45 @@ void      AnyRoute::QueueOf(Run::Frames& f, std::shared_ptr<Adapters::CapturedFr
 
 // An upscaler waits for memory, and there is enough for frame generation, which runs beside it: on each of the three ways every frame gives it depth and motion, one
 // following the other, as with the game's own upscaler chosen. So it does where the upscaler was lost in play, and where both have waited from the start.
-PICTURE_TEST(RunGuidesBesideAWaitingUpscaler) {
+template <AnyRoute::Way way, bool lost>
+static void GuidesBesideAWaitingUpscaler() {
 	using Upscale::Phase;
-	for (const auto way: {AnyRoute::Way::InPlace, AnyRoute::Way::LastPass, AnyRoute::Way::Packets}) {
-		for (const bool lost: {true, false}) {
-			auto&    run     = AnyRoute::New(way);
-			auto&    session = run.upscaler.Session();
-			auto&    stage   = run.guides.Stage();
-			AnyRoute game {.way = way, .run = run};
-			run.changes.SetFrameGen(FrameGenMode::Fsr3);
-			FakeBoard::g_server.there = true;
-			if (lost) {
-				CHECK(game.Until([&] { return session.Running(); }));
-				CHECK(session.GiveWay(session.Now().generation));
-			}
-			MemoryIs({.available = 100});
-			CHECK(game.Until([&] { return session.Now().phase == Phase::Waiting && !stage.Holds(); }));
-			CHECK(!run.frames.StageFacts().upscaler_ahead);
-			// Enough for frame generation, and too little for the upscaler.
-			const long need = run.upscaler.NeedMiB(UpscalerKind::Fsr3, way == AnyRoute::Way::Packets ? 1080 : 1440, 2160), cost = stage.CostMiB(run.guides.Chosen());
-			CHECK(need > cost + 128);
-			MemoryIs({.available = cost + 128 + Memory::kKeepMiB});
-			CHECK(game.Until([&] { return stage.Runs() && session.Now().phase == Phase::Waiting; }));
-			game.Frame();
-			game.guides = game.resets = game.follows = 0;
-			for (int i = 0; i < 50; i++) game.Frame();
-			CHECK(stage.Runs() && session.Now().phase == Phase::Waiting);
-			CHECK(game.guides == 50 && game.resets == 0 && game.follows == 50);
-			run.changes.SetFrameGen(FrameGenMode::Off);
-			Leaves(run);
-			CHECK(FakeBoard::g_images == 0);
-		}
+	auto&    run     = AnyRoute::New(way);
+	auto&    session = run.upscaler.Session();
+	auto&    stage   = run.guides.Stage();
+	AnyRoute game {.way = way, .run = run};
+	run.changes.SetFrameGen(FrameGenMode::Fsr3);
+	FakeBoard::g_server.there = true;
+	if (lost) {
+		CHECK(game.Until([&] { return session.Running(); }));
+		CHECK(session.GiveWay(session.Now().generation));
 	}
+	MemoryIs({.available = Memory::Pressure::kGoneMiB - 1}); // (frame generation may have started beside the upscaler by now: it goes too)
+	CHECK(game.Until([&] { return session.Now().phase == Phase::Waiting && !stage.Holds(); }));
+	CHECK(!run.frames.StageFacts().upscaler_ahead);
+	MemoryIs({.available = 100}); // not gone any more, and still too little for either
+	CHECK(!game.Until([&] { return session.Now().phase != Phase::Waiting || stage.Holds(); }, 700));
+	// Enough for frame generation, and too little for the upscaler.
+	const long need = run.upscaler.NeedMiB(UpscalerKind::Fsr3, way == AnyRoute::Way::Packets ? 1080 : 1440, 2160), cost = stage.CostMiB(run.guides.Chosen());
+	CHECK(need > cost + 128);
+	MemoryIs({.available = cost + 128 + Memory::kKeepMiB});
+	CHECK(game.Until([&] { return stage.Runs() && session.Now().phase == Phase::Waiting; }));
+	game.Frame();
+	game.guides = game.resets = game.follows = 0;
+	for (int i = 0; i < 50; i++) game.Frame();
+	CHECK(stage.Runs() && session.Now().phase == Phase::Waiting);
+	CHECK(game.guides == 50 && game.resets == 0 && game.follows == 50);
+	run.changes.SetFrameGen(FrameGenMode::Off);
+	Leaves(run);
+	CHECK(FakeBoard::g_images == 0);
 	g_pssr = false;
 }
+PICTURE_TEST(RunGuidesBesideAWaitingUpscaler) { GuidesBesideAWaitingUpscaler<AnyRoute::Way::InPlace, true>(); }
+PICTURE_TEST(RunGuidesBesideOneThatWaitsFromTheStart) { GuidesBesideAWaitingUpscaler<AnyRoute::Way::InPlace, false>(); }
+PICTURE_TEST(RunGuidesBesideAWaitingUpscalerAtTheLastPass) { GuidesBesideAWaitingUpscaler<AnyRoute::Way::LastPass, true>(); }
+PICTURE_TEST(RunGuidesBesideOneThatWaitsFromTheStartAtTheLastPass) { GuidesBesideAWaitingUpscaler<AnyRoute::Way::LastPass, false>(); }
+PICTURE_TEST(RunGuidesBesideAWaitingUpscalerWithPackets) { GuidesBesideAWaitingUpscaler<AnyRoute::Way::Packets, true>(); }
+PICTURE_TEST(RunGuidesBesideOneThatWaitsFromTheStartWithPackets) { GuidesBesideAWaitingUpscaler<AnyRoute::Way::Packets, false>(); }
 
 // A game whose motion image is of a kind that the programs do not take: no generator is ever made, so none says it. The player reads it all the same, and no word of it
 // for frames that have none, as in a menu.
@@ -1545,7 +1616,7 @@ PICTURE_TEST(RunGuidesOfAnotherKind) {
 	CHECK(game.guides == 0 && why().empty() && stage.Runs());
 	game.change = [](Adapters::CapturedFrame& s) { s.res[Adapters::kMotion].t = Gpu::LinearTexture(0x4300000000ull, 2560, 1440, 65); }; // 32_32_FLOAT
 	CHECK(game.Until([&] { return !why().empty(); }));
-	CHECK(game.guides == 0 && stage.Runs() && Control::FrameGenShortfalls(stage.Now(), "FG", stage.Trouble()).waits->why == FrameGen::kGuidesNotUsable);
+	CHECK(game.guides == 0 && stage.Runs() && Control::FrameGenShortfalls(stage.Now(), "FG", stage.Trouble()).waits->why == Words(FrameGen::Unfit::Guides));
 	game.change = {}; // and it is over with the first frames that can be read
 	CHECK(game.Until([&] { return stage.Now().why == Why::None; }) && game.guides > 0);
 	run.changes.SetFrameGen(FrameGenMode::Off);
@@ -1827,7 +1898,7 @@ PICTURE_TEST(RunSizesChangeInPlay) {
 	};
 	const auto lines = [&] { return static_cast<int>(Titles::LevelSize(run.choices.Now().level).h); };
 	Control::Apply({.up = true, .rr = true, .upscaler = UpscalerKind::Fsr3, .render = {Kind::Fixed, 1440}}, menu.Sets());
-	starts();
+	starts(); // (each start waits 5 s for the images of the game's own FSR 3, which nobody locates here)
 	CHECK(lines() == 1440);
 	Control::Apply({.rr = true, .render = {Kind::Fixed, 1080}}, menu.Sets());
 	CHECK(lines() == 1080 && Soon([&] { return session.Off(); }));
@@ -1929,7 +2000,7 @@ PICTURE_TEST(RunPickedWithoutRoomWaits) {
 		MemoryIs({.available = 500 + Memory::kKeepMiB}); // (what the former one had is back)
 		const int started = FakeBoard::g_server.started;
 		CHECK(asks() == Adapters::Admission::Starts && Soon([&] { return session.Now().phase == Upscale::Phase::Waiting; }));
-		CHECK(RowOfUpscaler(run) == "Game's own: " + kWaits && row().asked == Control::UpscalerName(UpscalerKind::HlxDlss) && !Control::FallbackLasting(row()));
+		CHECK(RowOfUpscaler(run) == "Game: " + kWaits && row().asked == Control::UpscalerName(UpscalerKind::HlxDlss) && !Control::FallbackLasting(row()));
 		CHECK(Soon([&] { return menu.Says(dlss) == std::vector<std::string> {"memory_waits:+45"}; }));
 		for (int i = 0; i < 20; i++) {
 			CHECK(asks() != Adapters::Admission::Starts);
@@ -1993,7 +2064,7 @@ PICTURE_TEST(RunMenuOfALargerSize) {
 	for (int i = 0; i < 100 && its.Running(); i++) engine.upscaler.TooSmallFor({.output = true, .need = {3840, 2160}, .have = {2560, 1440}});
 	CHECK(Soon([&] { return its.Off(); }));
 	CHECK(engine.upscaler.Ask(frame, {.chosen = true, .checked = true, .run = its.Now()}) == Adapters::Admission::Starts);
-	CHECK(Soon([&] { return its.Now().phase == Upscale::Phase::Waiting; }) && RowOfUpscaler(engine) == "Game's own: " + kWaits);
+	CHECK(Soon([&] { return its.Now().phase == Upscale::Phase::Waiting; }) && RowOfUpscaler(engine) == "Game: " + kWaits);
 	Leaves(engine);
 }
 
