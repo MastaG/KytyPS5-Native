@@ -11,6 +11,7 @@
 #include <cstdlib>
 #include <deque>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -26,6 +27,7 @@ using Libs::Graphics::NativeGpu::RingJudge;
 using Libs::Graphics::NativeGpu::RingLook;
 using Libs::Graphics::NativeGpu::RingVerdict;
 using Libs::Graphics::NativeGpu::StandsAt;
+using Libs::Graphics::NativeGpu::StandstillLine;
 using Libs::Graphics::NativeGpu::StreamContAction;
 using Libs::Graphics::NativeGpu::StreamContInputs;
 using Libs::Graphics::NativeGpu::StreamGate;
@@ -36,6 +38,7 @@ using Libs::Graphics::NativeGpu::WatchDecider;
 using Libs::Graphics::NativeGpu::WatchedTime;
 using Libs::Graphics::NativeGpu::WatchSample;
 using Libs::Graphics::NativeGpu::WatchTrigger;
+using Libs::Graphics::NativeGpu::WatchTriggerName;
 
 namespace {
 
@@ -390,6 +393,23 @@ void TestStandstill() {
 		s.planned_ms = now - 0.1;
 		Check(u.Feed(s) == WatchTrigger::None, "a job that moves every 400 ms");
 	}
+	// A hang while every look comes a little late: the stall is found a little later, and nothing is said of a standstill that was none.
+	for (const double late: {0.1, 0.25}) { // (7.5 and 19 ms in 75 looks: up to one look's time)
+		WatchDecider h(EndingConfig());
+		WatchTrigger t   = WatchTrigger::None;
+		double       now = 0;
+		for (; t == WatchTrigger::None && now < 3000; now += t == WatchTrigger::None ? 20 : 0) {
+			s            = job(0);
+			s.now_ms     = now;
+			s.planned_ms = now - late;
+			t            = h.Feed(s);
+		}
+		Check(t == WatchTrigger::GfxStall && now >= 1500 && now <= 1540, "found, and the first thing told");
+	}
+	// The line is read by what tells how a run ended.
+	const std::string line = StandstillLine(3880.4, 2, "oldest gfx job 4000 ms old");
+	Check(line == "native watch: Kyty itself did not run for 3880 ms while the GPU was waited for; they are not counted (2 so far; oldest gfx job 4000 ms old)\n", "its text");
+	Check(line.find(WatchTriggerName(WatchTrigger::GfxStall)) == std::string::npos && line.find("goes on") == std::string::npos, "it finds no hang, and promises nothing");
 	// The switch off: as before.
 	WatchConfig c = EndingConfig();
 	c.standstill  = false;

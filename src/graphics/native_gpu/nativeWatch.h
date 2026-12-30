@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <string>
@@ -60,6 +61,7 @@ struct WatchConfig {
 	double  gfx_ms    = 600.0;  // T1: no gfx progress for this long
 	double  stream_ms = 3000.0; // T1s: the CP parked on a streamed DCB's next chunk for this long
 	double  margin_ms = 1000.0; // the stop must be done this long before amdgpu's timer fires
+	double  poll_ms   = 20.0;   // from one look to the next
 	// The CP parked that long, or its job this old while it is parked (0: no such limit): the watchdog ends the chain and the
 	// title goes on (KYTY_NATIVE_GPU_WATCH_STREAM_END). false: T1s ends the title.
 	bool   stream_end = false;
@@ -102,7 +104,7 @@ struct WatchSample {
 enum class WatchTrigger {
 	None,
 	StreamParkLog, // the CP waits for a chunk the worker owes, or stands in the last one, for T1: logged once
-	StandstillLog, // T1 would have fired by the clock, and has not for the time in which nobody watched: logged once
+	StandstillLog, // the limit is over by the clock, and not without the time in which nobody watched, which is more than one look's: logged once
 	StreamEnd,     // ... for too long: the chain is to be ended, the worker starts a new one
 	GfxStall,      // T1
 	StreamStall,   // T1s
@@ -121,6 +123,15 @@ inline const char* WatchTriggerName(WatchTrigger t) {
 		case WatchTrigger::Reset: return "amdgpu reset";
 		default: return "none";
 	}
+}
+
+// StandstillLog's line. It is neither the find of a hang nor a word on how the title fares: the GPU may hang all the same, and what
+// tells how a run ended (tools/, run-ending) looks for the name of that trigger.
+inline std::string StandstillLine(double missed_ms, uint64_t so_far, const char* detail) {
+	char line[640];
+	std::snprintf(line, sizeof(line), "native watch: Kyty itself did not run for %.0f ms while the GPU was waited for; they are not counted (%llu so far; %s)\n", missed_ms,
+	              static_cast<unsigned long long>(so_far), detail);
+	return line;
 }
 
 class WatchDecider {
@@ -192,8 +203,7 @@ public:
 		if (stalled >= limit) {
 			return WatchTrigger::GfxStall;
 		}
-		if (whole >= limit && !m_told) {
-			m_told = true;
+		if (TellStandstill(whole, limit)) {
 			return WatchTrigger::StandstillLog;
 		}
 		return s.stream_last ? LogOnce(stalled) : WatchTrigger::None;
@@ -224,6 +234,14 @@ public:
 private:
 	static constexpr double kKillMs = 1000.0; // L1's time (KYTY_NATIVE_GPU_WATCH_L1_MS), and what Shadow::StopAndExit wants left for L2
 
+	// (Every look is a little late. That alone, summed up, is no standstill.)
+	bool TellStandstill(double whole, double limit) {
+		if (whole < limit || m_missed <= m_c.poll_ms || m_told) {
+			return false;
+		}
+		m_told = true;
+		return true;
+	}
 	WatchTrigger LogOnce(double stalled) {
 		if (stalled < m_c.gfx_ms || m_logged) {
 			return WatchTrigger::None;

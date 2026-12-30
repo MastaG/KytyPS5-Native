@@ -7775,8 +7775,7 @@ private:
 			if (trig == WatchTrigger::StandstillLog) {
 				standstills++;
 				if (standstills <= 8 || (standstills & (standstills - 1u)) == 0) {
-					std::fprintf(stderr, "native watch: Kyty itself did not run for %.0f ms: no gfx stall yet, the title goes on (%llu so far; %s)\n", d.MissedMs(),
-					             static_cast<unsigned long long>(standstills), detail);
+					std::fputs(StandstillLine(d.MissedMs(), standstills, detail).c_str(), stderr);
 				}
 				continue;
 			}
@@ -7927,6 +7926,7 @@ private:
 		m_watch_cfg.stream_ms = ms("KYTY_NATIVE_GPU_WATCH_STREAM_MS", 3000.0);
 		m_watch_cfg.margin_ms = ms("KYTY_NATIVE_GPU_WATCH_MARGIN_MS", 1000.0);
 		m_watch_poll_ms       = std::max(1.0, ms("KYTY_NATIVE_GPU_WATCH_POLL_MS", 20.0));
+		m_watch_cfg.poll_ms   = m_watch_poll_ms;
 		m_watch_l1_ms         = ms("KYTY_NATIVE_GPU_WATCH_L1_MS", 300.0);
 		m_watch_fault_exit    = !EnvIs("KYTY_NATIVE_GPU_WATCH_FAULT", "log");
 		m_watch_sqkill        = !EnvIs("KYTY_NATIVE_GPU_WATCH_SQKILL", "0");
