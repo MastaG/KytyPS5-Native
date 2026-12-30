@@ -3,6 +3,7 @@
 #pragma once
 #include "graphics/host_gpu/graphicContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
+#include "graphics/presentation/window/markPass.h"
 #include "graphics/presentation/window/overlayPanel.h"
 
 #include <cstdint>
@@ -17,9 +18,9 @@ public:
 	KYTY_CLASS_NO_COPY(PresentPass);
 
 	// `from`: SHADER_READ_ONLY_OPTIMAL; `image` (view `to`, storage usage): of any contents, PRESENT_SRC afterwards. `rect`: where the picture goes, black
-	// around it. `flags`: gpu_video_out_overlay.frag's. The image's acquisition is waited for at the transfer stage (Swapchain::Submit).
+	// around it. `marks`: KYTY_FKAT's, `fills`, once more over the panel. `flags`: gpu_video_out_overlay.frag's. The image's acquisition is waited for at the transfer stage (Swapchain::Submit).
 	void Record(vk::CommandBuffer command, vk::ImageView from, vk::Image image, vk::ImageView to, vk::Extent2D size, const vk::Rect2D& rect, uint32_t flags,
-	            const std::optional<OverlayPanel::Shown>& panel);
+	            const std::optional<OverlayPanel::Shown>& panel, const MarkPass* marks = nullptr, const Fkat::Fills& fills = {});
 
 private:
 	void Make();

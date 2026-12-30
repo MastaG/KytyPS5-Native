@@ -300,6 +300,7 @@ add_gpu_blit_shader(gpu_video_out_overlay gpu_video_out_overlay.frag)
 add_gpu_blit_shader(gpu_imgui_hdr gpu_video_out_overlay.frag -DIMGUI_HDR=1)
 add_gpu_blit_shader(gpu_link_picture gpu_video_out_overlay.frag -DLINK_PICTURE=1) # the same for KytyLink's app (presentation/link/picturePass.h)
 add_gpu_blit_shader(gpu_video_out_present gpu_video_out_overlay.frag -S comp -DPRESENT_PASS=1) # the same as a compute pass (presentation/window/presentPass.h)
+add_gpu_blit_shader(gpu_fkat_fill gpu_fkat_fill.comp) # KYTY_FKAT's marks (presentation/window/markPass.h)
 add_gpu_blit_shader(gpu_postfx gpu_postfx.frag) # post-processing of the final frame (presentation/postFx.h)
 # At SPIR-V 1.6 glslang declares a task shader's workgroup size with LocalSizeId, which needs maintenance4.
 list(APPEND kyty_emulator_src ${gpu_blit_shader_headers})

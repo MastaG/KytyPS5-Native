@@ -11,6 +11,7 @@
 #include "gpu_blit_shaders/gpu_video_out_overlay_spv.h"
 #include "graphics/presentation/window/copyRoute.h"
 #include "graphics/presentation/window/detours.h"
+#include "graphics/presentation/window/markPass.h"
 #include "graphics/presentation/window/ownQueueWatch.h"
 #include "graphics/presentation/window/passTimes.h"
 #include "graphics/presentation/window/presentQueue.h"
@@ -112,7 +113,7 @@ public:
 	void     RecordPresentCommands(CommandBuffer& command, Presenter::Frame* source,
 	                               const Presenter::Layer& overlay, bool draw_system_overlay);
 	// The picture alone, by a compute pass; for the presenter's own queue. TakesPass: whether the display's images can be written so.
-	void RecordPresentPass(CommandBuffer& command, Presenter::Frame& source, const std::optional<OverlayPanel::Shown>& panel);
+	void RecordPresentPass(CommandBuffer& command, Presenter::Frame& source, const std::optional<OverlayPanel::Shown>& panel, const MarkPass* marks);
 	[[nodiscard]] SystemOverlay* Overlay() noexcept { return m_system_overlay.get(); }
 	[[nodiscard]] vk::Extent2D   Extent() const noexcept { return m_extent; }
 	[[nodiscard]] bool TakesPass() const noexcept { return m_storage; }
@@ -284,6 +285,8 @@ struct Presenter::Impl {
 	uint64_t Draw(Frame* main, bool overlay_wanted, bool again, DrawnFor what = DrawnFor::Now);
 	// KYTY_FKAT: which picture it is, into the frame itself, when it is first drawn to be put up, for the display or KytyLink's app: they are drawn in the order in which they are shown.
 	void     PutMark(CommandBuffer& command, Frame& frame);
+	[[nodiscard]] bool DrawsMarks(vk::Format format) const { return Fkat::On() && (mark_pass == nullptr || !MarkPass::Takes(window.graphic_ctx, format)); }
+	void               PutInto(CommandBuffer& command, Frame& frame, Fkat::Part part) const;
 	uint64_t marks = 0; // so many were
 	std::unique_ptr<OverlayPanel> panel; // KYTY_PRESENT_QUEUE: the performance overlay
 	uint64_t pass_pictures = 0, drawn_pictures = 0; // pictures by the compute pass (KYTY_PRESENT_QUEUE), and drawn
@@ -297,6 +300,8 @@ struct Presenter::Impl {
 	RenderContext&        renderer;
 	WindowContext&        window;
 	PassTimes             pass_times {window.graphic_ctx}; // (goes after the scheduler)
+	// Null: KYTY_FKAT's marks are drawn, or there are none. The GPU's thread and those that present record it. (Goes after the scheduler and the frames.)
+	const std::unique_ptr<const MarkPass> mark_pass = MarkPass::Wanted() ? std::make_unique<const MarkPass>(window.graphic_ctx) : nullptr;
 	Swapchain             swapchain;
 	CommandScheduler      present_scheduler;
 	FramePool             frames;
@@ -1040,14 +1045,16 @@ void Swapchain::RecordPresentCommands(CommandBuffer& command, Presenter::Frame* 
 	}
 }
 
-void Swapchain::RecordPresentPass(CommandBuffer& command, Presenter::Frame& source, const std::optional<OverlayPanel::Shown>& panel) {
+void Swapchain::RecordPresentPass(CommandBuffer& command, Presenter::Frame& source, const std::optional<OverlayPanel::Shown>& panel, const MarkPass* marks) {
 	if (m_present_pass == nullptr) m_present_pass = std::make_unique<PresentPass>(m_window.graphic_ctx);
 	source.EnsureView(m_window.graphic_ctx);
 	source.Transit(command.Handle(), vk::ImageLayout::eShaderReadOnlyOptimal, vk::AccessFlagBits2::eShaderRead);
 	const auto rect = Config::StretchEnabled() ? vk::Rect2D {{0, 0}, m_extent} : FitAspect(source.image.extent, m_extent);
 	// As RecordPresentCommands and DrawLayer have it: a picture that needs no conversion is shown as it is.
 	const uint32_t flags = VideoOutSourceNeedsDraw(source.source_flags, m_hdr_active) ? (m_hdr_active ? 2u : 0u) | source.source_flags | 16u | HdrToSdrFlag() : 16u;
-	m_present_pass->Record(command.Handle(), source.view, m_images[m_image_index], m_image_views[m_image_index], m_extent, rect, flags, panel);
+	if (!panel || !source.mark.Is()) marks = nullptr; // (they are in the picture; over what is laid on it they come once more)
+	m_present_pass->Record(command.Handle(), source.view, m_images[m_image_index], m_image_views[m_image_index], m_extent, rect, flags, panel, marks,
+	                       marks != nullptr ? Fkat::FillsOf(rect, m_hdr_active ? 4u : 0u, source.mark, Fkat::Part::Blocks) : Fkat::Fills {});
 }
 
 uint64_t Swapchain::Submit(CommandScheduler& scheduler, bool again) {
@@ -2000,7 +2007,7 @@ Presenter::Frame& Presenter::PrepareFrame(CommandBuffer& buffer, const ImageInfo
 	const bool by_import = !headset && same_bits && PresentDccImport() != 0 && NativeGpu::ShadowShowsNativeFrames();
 	NativeGpu::NativeDisplayDcc title_dcc;
 	const bool has_dcc = (by_import || PresentDccCompareEvery() != 0) && NativeGpu::ShadowDisplayDccOf(info.data.address, &title_dcc);
-	if (const auto why = CopyNeedsGraphics({.headset = headset, .other_bits = !same_bits, .marks = Fkat::On(), .follows = with_draws}, has_dcc ? &title_dcc : nullptr);
+	if (const auto why = CopyNeedsGraphics({.headset = headset, .other_bits = !same_bits, .marks = m_impl->DrawsMarks(frame_format), .follows = with_draws}, has_dcc ? &title_dcc : nullptr);
 	    maker.OwnQueue()) {
 		if (m_impl->copy_ways.Count(why)) std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: a copy of the game's display buffer goes over the graphics queue: %s\n", Name(why));
 		if (why != WhyCopyDrawn::Not) maker.NeedGraphics();
@@ -2588,7 +2595,7 @@ PictureNeeds Presenter::Impl::NeedsOf(const Frame* main) const {
 	        .picture      = main != nullptr,
 	        .second_bus   = layers[1].frame != nullptr,
 	        .post_effects = PostFx::Active(),
-	        .marks        = Fkat::On(),
+	        .marks        = Fkat::On() && (main == nullptr || DrawsMarks(main->image.format)),
 	        .taken        = Link::TakesScreen()};
 }
 
@@ -2654,7 +2661,7 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 	}
 	if (pass) {
 		pass_times.Begin(command.Handle(), pass_pictures);
-		swapchain.RecordPresentPass(command, *main, shown);
+		swapchain.RecordPresentPass(command, *main, shown, mark_pass.get());
 		pass_times.End(command.Handle(), pass_pictures);
 	} else {
 		swapchain.RecordPresentCommands(command, main, layers[1], draw_system_overlay);
@@ -2849,8 +2856,13 @@ void Presenter::ReadStamp(CommandBuffer& command, Frame& frame, uint64_t request
 	Picture::StampCopied(request, StampCopy::Recorded);
 }
 
-static void DrawMark(GraphicContext& graphics, CommandBuffer& command, Presenter::Frame& frame, Fkat::Part part) {
-	frame.EnsureView(graphics);
+void Presenter::Impl::PutInto(CommandBuffer& command, Frame& frame, Fkat::Part part) const {
+	frame.EnsureView(window.graphic_ctx);
+	if (!DrawsMarks(frame.image.format)) {
+		frame.Transit(command.Handle(), vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite);
+		mark_pass->Record(command.Handle(), frame.view, Fkat::FillsOf({{0, 0}, {frame.image.extent.width, frame.image.extent.height}}, frame.source_flags, frame.mark, part));
+		return;
+	}
 	frame.Transit(command.Handle(), vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
 	Fkat::Draw(command.Handle(), frame.view, {{0, 0}, {frame.image.extent.width, frame.image.extent.height}}, frame.source_flags, frame.mark, part);
 }
@@ -2858,7 +2870,7 @@ static void DrawMark(GraphicContext& graphics, CommandBuffer& command, Presenter
 void Presenter::Mark(CommandBuffer& command, Frame& frame) {
 	if (!Fkat::On() || frame.blank) return;
 	frame.mark = Fkat::OfTitle({frame.image.extent.width, frame.image.extent.height});
-	DrawMark(m_impl->window.graphic_ctx, command, frame, Fkat::Part::Ground);
+	m_impl->PutInto(command, frame, Fkat::Part::Ground);
 }
 
 void Presenter::Impl::PutMark(CommandBuffer& command, Frame& frame) {
@@ -2866,7 +2878,7 @@ void Presenter::Impl::PutMark(CommandBuffer& command, Frame& frame) {
 	if (!mark.Is() || mark.shown != 0) return;
 	mark.shown = ++marks;
 	if (mark.IsGenerated()) mark.at_us = static_cast<uint64_t>(Picture::MonoSec() * 1e6);
-	DrawMark(window.graphic_ctx, command, frame, Fkat::Part::Blocks);
+	PutInto(command, frame, Fkat::Part::Blocks);
 	Picture::Control::ThePaceLog().Words('N', "%" PRIu64 " %s %u %u %.4f %" PRIu64 " %.6f", frame.serial, mark.IsGenerated() ? "made" : "real", mark.frame, mark.before,
 	                                     static_cast<double>(mark.phase), mark.shown, static_cast<double>(mark.at_us) * 1e-6);
 }

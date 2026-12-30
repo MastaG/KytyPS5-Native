@@ -12,6 +12,18 @@ it, so that a picture made of two, a torn one, shows as that. The bar is after t
 3. `3rdparty/kytylink/tools/fkat.py FILE --host TITLE.fkat.txt --page out.html` says what it found and writes a page with a time line. `--host` alone is enough for what goes to the TV;
    `--list` gives a line for each picture: when, how long, real or generated, which, and where it is torn.
 
+## Which way marked pictures take
+
+With `KYTY_PRESENT_QUEUE` (on by default) a picture alone goes to the display by a compute pass, on a queue of Kyty's own. The marks were put in by draws at first, which that queue cannot do: with
+`KYTY_FKAT=1` every picture then went over the graphics queue, and so did the copies of the title's display buffers. **A run with marks from before `KYTY_FKAT_PASS`, or without it, says nothing about the
+compute pass and that queue**: it tested the way of pictures with a menu over them. What was found about the order of pictures, generators and the stream holds for that way.
+
+`KYTY_FKAT_PASS=1` puts the same rectangles in the same colours into the picture by a compute pass (`src/graphics/presentation/window/markPass.h`), so that a marked picture goes the way that one without marks
+goes. `link_host_tests` compares both, bit by bit. It is off by default; without it, or with `=0`, the marks are drawn. For a picture's format that a compute shader cannot write on this GPU they are drawn as well.
+
+The log says which way the pictures of a run went: each reason to go over the graphics queue once, when it first comes ("a picture is drawn, on the graphics queue: ..."), and every 3600 pictures how many
+went by the pass, how many did not, and why.
+
 ## What it shows
 
 - **The strip**: real or generated; the title's frame, or for a generated picture both neighbours and the phase that was asked for; a count of the pictures as they are put up; the time

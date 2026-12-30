@@ -37,6 +37,7 @@
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window/hostInput.h"
+#include "graphics/presentation/window/markPass.h"
 #include "graphics/presentation/window/presenterFrames.h"
 #include "libs/controller.h"
 #include "libs/dualSenseHaptics.h"
@@ -142,6 +143,7 @@ void NothingToTest(const char* why) {
 struct Gpu {
 	GraphicContext                 graphics;
 	std::unique_ptr<RenderContext> renderer;
+	bool                           writes_without_format = false; // by a compute shader
 
 	Gpu() {
 		static vk::detail::DynamicLoader loader;
@@ -180,7 +182,12 @@ struct Gpu {
 		vk::DeviceQueueCreateInfo          queue {};
 		queue.queueCount       = 1;
 		queue.pQueuePriorities = &priority;
+		vk::PhysicalDeviceFeatures supported {}, features {};
+		graphics.physical_device.getFeatures(&supported);
+		features.shaderStorageImageWriteWithoutFormat = supported.shaderStorageImageWriteWithoutFormat;
+		writes_without_format                         = supported.shaderStorageImageWriteWithoutFormat == VK_TRUE;
 		vk::DeviceCreateInfo create {.pNext = &features12};
+		create.pEnabledFeatures = &features;
 		create.queueCreateInfoCount    = 1;
 		create.pQueueCreateInfos       = &queue;
 		create.enabledExtensionCount   = 2;
@@ -522,6 +529,136 @@ void Marks(Gpu& gpu) {
 	}
 	device.destroyBuffer(seen, nullptr);
 	device.freeMemory(memory, nullptr);
+}
+
+// Pictures as the processor reads them, a few beside each other: each in a place of its own of one buffer.
+class Pixels {
+public:
+	Pixels(Gpu& gpu, vk::DeviceSize each, uint32_t count): m_gpu(gpu), m_each(each) {
+		const auto             device = gpu.graphics.device;
+		vk::BufferCreateInfo   buffer {};
+		vk::MemoryAllocateInfo allocate {};
+		buffer.size  = each * count;
+		buffer.usage = vk::BufferUsageFlagBits::eTransferDst;
+		CHECK(device.createBuffer(&buffer, nullptr, &m_buffer) == vk::Result::eSuccess);
+		const auto     need = device.getBufferMemoryRequirements(m_buffer);
+		const auto&    has  = gpu.graphics.physical_device_memory_properties;
+		constexpr auto LIKE = vk::MemoryPropertyFlagBits::eHostVisible | vk::MemoryPropertyFlagBits::eHostCoherent;
+		uint32_t       best = has.memoryTypeCount;
+		for (uint32_t i = 0; i < has.memoryTypeCount; i++) { // (cached where there is such: the processor reads all of it)
+			const auto flags = has.memoryTypes[i].propertyFlags;
+			if ((need.memoryTypeBits >> i & 1u) != 0 && (flags & LIKE) == LIKE && (best == has.memoryTypeCount || (flags & vk::MemoryPropertyFlagBits::eHostCached))) {
+				best = i;
+			}
+		}
+		CHECK(best < has.memoryTypeCount);
+		allocate.memoryTypeIndex = best;
+		allocate.allocationSize  = need.size;
+		void* data               = nullptr;
+		CHECK(device.allocateMemory(&allocate, nullptr, &m_memory) == vk::Result::eSuccess && device.bindBufferMemory(m_buffer, m_memory, 0) == vk::Result::eSuccess);
+		CHECK(device.mapMemory(m_memory, 0, VK_WHOLE_SIZE, {}, &data) == vk::Result::eSuccess);
+		m_data = static_cast<const uint8_t*>(data);
+	}
+	~Pixels() {
+		m_gpu.graphics.device.destroyBuffer(m_buffer, nullptr);
+		m_gpu.graphics.device.freeMemory(m_memory, nullptr);
+	}
+	KYTY_CLASS_NO_COPY(Pixels);
+
+	// From an image in eTransferSrcOptimal, or in eGeneral.
+	void Take(vk::CommandBuffer command, vk::Image image, vk::ImageLayout layout, uint32_t width, uint32_t height, uint32_t place) const {
+		vk::BufferImageCopy all {};
+		all.bufferOffset     = place * m_each;
+		all.imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1};
+		all.imageExtent      = vk::Extent3D {width, height, 1};
+		command.copyImageToBuffer(image, layout, m_buffer, 1, &all);
+	}
+	[[nodiscard]] const uint8_t* Of(uint32_t place) const { return m_data + place * m_each; }
+
+private:
+	Gpu&             m_gpu;
+	vk::DeviceSize   m_each;
+	vk::Buffer       m_buffer;
+	vk::DeviceMemory m_memory;
+	const uint8_t*   m_data = nullptr;
+};
+
+// KYTY_FKAT's marks by the compute pass (KYTY_FKAT_PASS) against the draws: every bit of the picture is the same, in each format that a frame has, for each of the stripe's colours.
+void MarksByPass(Gpu& gpu) {
+	setenv("KYTY_FKAT_PASS", "1", 1); // (before it is asked for: this case is a process of its own)
+	CHECK(MarkPass::Wanted());
+	const MarkPass   pass(gpu.graphics);
+	CommandScheduler scheduler(*gpu.renderer, gpu.graphics);
+	const Pixels     pixels(gpu, vk::DeviceSize {3840} * 2160 * 8, 2);
+	using Format = vk::Format;
+	struct Kind {
+		Format   format;
+		uint32_t flags, bytes;
+	};
+	int pictures = 0;
+	for (const Kind& kind: {Kind {Format::eR8G8B8A8Unorm, 0, 4}, {Format::eB8G8R8A8Unorm, 0, 4}, {Format::eA2B10G10R10UnormPack32, 4, 4}, {Format::eA2B10G10R10UnormPack32, 0, 4},
+	                        {Format::eA2R10G10B10UnormPack32, 4, 4}, {Format::eR16G16B16A16Sfloat, 12, 8}, {Format::eR16G16B16A16Sfloat, 0, 8}}) {
+		if (!gpu.writes_without_format || !MarkPass::Takes(gpu.graphics, kind.format)) {
+			std::printf("format %d: no compute pass writes it here\n", static_cast<int>(kind.format));
+			continue;
+		}
+		const std::pair<uint32_t, uint32_t> sizes[] = {{1920, 1080}, {1366, 768}, {3840, 2160}, {490, 270}, {320, 180}};
+		for (size_t n = 0; n < (kind.format == Format::eR8G8B8A8Unorm ? std::size(sizes) : 2); n++) {
+			const auto [w, h] = sizes[n];
+			for (uint32_t colour = 0; colour < (n == 0 ? 16u : 1u); colour++) {
+				std::array<Presenter::Frame, 2> f;
+				FkatMark                        mark = Fkat::OfTitle({w, h});
+				mark.shown                           = 0x5a0 + colour;
+				if (colour % 2 != 0) {
+					mark.before = 1, mark.phase = 0.37f;
+				}
+				auto&      command = scheduler.BeginCommand();
+				const auto cmd     = command.Handle();
+				// (as in a letterbox too: some of the picture lies outside)
+				const vk::Rect2D where = colour % 4 == 3 ? vk::Rect2D {{0, 60}, {w, h - 120}} : vk::Rect2D {{0, 0}, {w, h}};
+				for (size_t i = 0; i < 2; i++) {
+					f[i].source_flags = kind.flags;
+					f[i].Configure(gpu.graphics, {w, h}, kind.format);
+					CHECK((f[i].image.usage & vk::ImageUsageFlagBits::eColorAttachment) && (f[i].image.usage & vk::ImageUsageFlagBits::eStorage));
+					f[i].Clear(command, vk::ClearColorValue {std::array {0.4f, 0.3f, 0.2f, 1.0f}});
+					f[i].EnsureView(gpu.graphics);
+					for (const auto part: {Fkat::Part::Ground, Fkat::Part::Blocks}) {
+						if (i == 0) {
+							f[i].Transit(cmd, vk::ImageLayout::eColorAttachmentOptimal, vk::AccessFlagBits2::eColorAttachmentRead | vk::AccessFlagBits2::eColorAttachmentWrite);
+							Fkat::Draw(cmd, f[i].view, where, kind.flags, mark, part);
+						} else {
+							f[i].Transit(cmd, vk::ImageLayout::eGeneral, vk::AccessFlagBits2::eShaderRead | vk::AccessFlagBits2::eShaderWrite);
+							pass.Record(cmd, f[i].view, Fkat::FillsOf(where, kind.flags, mark, part));
+						}
+					}
+					f[i].Transit(cmd, vk::ImageLayout::eTransferSrcOptimal, vk::AccessFlagBits2::eTransferRead);
+					pixels.Take(cmd, f[i].image.image, vk::ImageLayout::eTransferSrcOptimal, w, h, static_cast<uint32_t>(i));
+				}
+				scheduler.Wait(scheduler.Submit());
+				const size_t size = size_t {w} * h * kind.bytes;
+				if (std::memcmp(pixels.Of(0), pixels.Of(1), size) != 0) {
+					size_t at = 0, others = 0;
+					for (size_t i = size; i-- > 0;) {
+						if (pixels.Of(0)[i] != pixels.Of(1)[i]) {
+							at = i, others++;
+						}
+					}
+					std::printf("format %d, flags %u, %ux%u, stripe %u: %zu bytes differ, the first at %zu,%zu: drawn %u, by the pass %u\n", static_cast<int>(kind.format), kind.flags, w, h, colour, others,
+					            at / kind.bytes % w, at / kind.bytes / w, pixels.Of(0)[at], pixels.Of(1)[at]);
+					CHECK(!"the marks are the same");
+				}
+				// (and there are some, but in a picture too small for them)
+				const auto fills = Fkat::FillsOf(where, kind.flags, mark, Fkat::Part::Blocks);
+				CHECK((fills.step_count == 3) == (w >= 480));
+				pictures++;
+				for (auto& one: f) {
+					gpu.graphics.device.destroyImageView(one.view, nullptr);
+					gpu.graphics.DeleteImage(one.image);
+				}
+			}
+		}
+	}
+	std::printf("marks: %d pictures, drawn and by the pass: the same\n", pictures);
 }
 
 // The app: the library's own session, and PyroWave to unpack what comes.
@@ -3045,7 +3182,7 @@ void TheLines(const std::filesystem::path& folder) {
 constexpr SideBySide::Case<void (*)(Gpu&)> CASES[] = { // in three groups: QUIET. In each the longest first
 	CASE(NeverWorks), CASE(InFullColour), CASE(NoFullColour), CASE(ThePads), CASE(AtTheService), CASE(ClosedFromAfar), CASE(ByACode),
 	CASE(ThePortIsTaken), CASE(TheServiceStaysAway), CASE(Flat), CASE(AsItIsSeen), CASE(InTheHeadset), CASE(InHdr), CASE(MadeOnes),
-	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(TheChosenPlayer), CASE(AnotherPlays)};
+	CASE(ByThePlayersWish), CASE(EndWithoutTheGpu), CASE(Effects), CASE(NoRoom), CASE(TheAppsScreen), CASE(TakesNone), CASE(Marks), CASE(MarksByPass), CASE(TheChosenPlayer), CASE(AnotherPlays)};
 #undef CASE
 // NeverWorks takes the codec's library away for a while: nobody beside it. Then those who want full colour, for which the library measures the way of each picture, and a thread that waits
 // for a processor is a slow network to it: beside them only cases that mostly wait. Then those who paint much.

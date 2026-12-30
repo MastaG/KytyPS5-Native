@@ -21,6 +21,7 @@ bool On() {
 	return told;
 }
 FkatMark OfTitle(vk::Extent2D) { return {}; }
+Fills FillsOf(vk::Rect2D, uint32_t, const FkatMark&, Part) { return {}; }
 void Draw(vk::CommandBuffer, vk::ImageView, vk::Rect2D, uint32_t, const FkatMark&, Part) {}
 
 } // namespace Libs::Graphics::Fkat

@@ -5,6 +5,7 @@
 #include "graphics/host_gpu/renderer/renderContext.h"
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/presentation/window/frameGenSetting.h"
+#include "graphics/presentation/window/markPass.h"
 #include "graphics/presentation/window/windowInternal.h"
 
 #include <algorithm>
@@ -205,8 +206,8 @@ void Presenter::Frame::Configure(GraphicContext& graphics, vk::Extent2D extent, 
 	auto&      dst     = image;
 	const auto features = graphics.GetFormatProperties(format).optimalTilingFeatures;
 	// While frame generation is on every frame can be its output (a storage image); real frames keep the
-	// usage too, so the pool does not reallocate between the two.
-	const bool storage    = FrameGen::Enabled() && static_cast<bool>(features & vk::FormatFeatureFlagBits::eStorageImage);
+	// usage too, so the pool does not reallocate between the two. KYTY_FKAT's marks by the compute pass want it always.
+	const bool storage    = (FrameGen::Enabled() && static_cast<bool>(features & vk::FormatFeatureFlagBits::eStorageImage)) || (MarkPass::Wanted() && MarkPass::Takes(graphics, format));
 	const bool compatible = dst.image != nullptr && dst.extent.width == extent.width &&
 	                        dst.extent.height == extent.height && dst.format == format &&
 	                        (!storage || static_cast<bool>(dst.usage & vk::ImageUsageFlagBits::eStorage));

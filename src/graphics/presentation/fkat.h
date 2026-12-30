@@ -3,7 +3,9 @@
 
 #include "graphics/host_gpu/graphicContext.h"
 
+#include <array>
 #include <cstdint>
+#include <span>
 
 // KYTY_FKAT=1 (diagnostic, off by default): each picture that is put up says itself which one it is, in a strip of black and white blocks at its upper edge and in every piece of a bar over
 // the whole height at the left one, so that a picture made of two can be told. The pace log has a line for each. docs/FKAT.md. What the marks look like and how they are read is KytyLink's
@@ -36,6 +38,22 @@ enum class Part : uint8_t {
 	Ground, // all of the strip in black, and the bar in it that moves: into the title's frames, before a generator has them
 	Blocks  // which one it is: the blocks of the strip, and the bar at the edge
 };
+// What lies where, in rectangles of one colour: what the draws fill and what the compute pass fills (window/markPass.h). One step over the other, black, then white, then the
+// stripe beside the bar.
+struct Fills {
+	static constexpr size_t MOST = 256; // (link/fkat.cpp checks that they fit)
+	struct Step {
+		uint32_t             from = 0, count = 0; // of `rects`
+		std::array<float, 4> colour {};           // as the numbers in the image mean it
+	};
+	std::array<vk::Rect2D, MOST> rects;
+	std::array<Step, 3>          steps;
+	uint32_t                     step_count = 0; // 0: there is no room for marks
+
+	[[nodiscard]] std::span<const vk::Rect2D> Of(const Step& step) const { return std::span(rects).subspan(step.from, step.count); }
+};
+// `where`: of the image. `source_flags`: what the numbers in it mean (VideoOutSourceFlags).
+[[nodiscard]] Fills FillsOf(vk::Rect2D where, uint32_t source_flags, const FkatMark& mark, Part part);
 // Into `where` of an image that is a colour attachment in eColorAttachmentOptimal, all of whose writers are waited for. `source_flags`: what the numbers in it mean (VideoOutSourceFlags).
 void Draw(vk::CommandBuffer command, vk::ImageView image, vk::Rect2D where, uint32_t source_flags, const FkatMark& mark, Part part);
 
