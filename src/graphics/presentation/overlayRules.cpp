@@ -50,7 +50,9 @@ constexpr double CLOCKED_NEAR = 0.03, CLOCKED_PART = 500;
 constexpr size_t CLOCKED_PARTS = 4, PART_PICTURES = 5;
 constexpr double UNFAIR = 0.05; // more of the time than this in stops and rows: no mean tells anything
 constexpr double STALL  = 10;   // per cent of ten seconds: one second in which nothing could run
-constexpr double LINK_DELAY = 50; // three pictures at 60 a second
+// Two degrees before the governor's limit, held for two more: the sensor goes up and down by one.
+constexpr double HEAT_NEAR = 2, HEAT_HELD = 4;
+constexpr double HEAT_CLOCK = 10, HEAT_WORK = 65; // MHz under the most that is allowed, which it does not hold to the last one; per cent: with less work the clock is low by itself
 
 // The one at `share` of the way from the smallest to the largest. `v` is put out of order.
 double Quantile(std::vector<double>& v, double share) {
@@ -501,18 +503,11 @@ void Judge::JudgeLimit(const Machine& machine) {
 	m_limit.Step(want, m_now, LIMIT_AFTER, LIMIT_AFTER);
 }
 
-// Lost pictures first: a delay is told only when none are lost.
 void Judge::JudgeLink(const Machine& machine) {
-	m_link = {};
-	if (!machine.link) {
-		return;
+	m_link.reset();
+	if (const auto& link = machine.link) {
+		m_link.emplace(LinkWord {link->total_ms > 0 ? Text("%d ms", Rounded(link->total_ms)) : "on", link->dropped != 0 ? Text("%u lost/s", link->dropped) : "", link->dropped != 0 && link->headset && !m_trouble});
 	}
-	if (machine.link->dropped != 0) {
-		m_link.text = Text("Link drops %u/s", machine.link->dropped);
-	} else if (machine.link->total_ms > LINK_DELAY) {
-		m_link.text = Text("Link %d ms", Rounded(machine.link->total_ms));
-	}
-	m_link.warns = !m_link.text.empty() && machine.link->headset && !m_trouble;
 }
 
 void Judge::Tick(double now, const Machine& machine) {
@@ -564,6 +559,25 @@ Judge::Gaps Judge::UnevenGaps() const {
 	return {real.empty() ? 0.0 : Quantile(real, 0.5), generated.empty() ? 0.0 : Quantile(generated, 0.5)};
 }
 
+Warn Heat::Step(const std::optional<Limits>& limits, std::optional<double> celsius, std::optional<double> mhz, std::optional<double> busy_percent) {
+	if (!limits || limits->throttles <= 0 || !celsius) {
+		m_over = m_near = false;
+		return Warn::None;
+	}
+	if (*celsius > limits->throttles) {
+		m_over = true;
+	} else if (*celsius < limits->recovers) {
+		m_over = false;
+	}
+	m_near = *celsius >= limits->throttles - (m_near ? HEAT_HELD : HEAT_NEAR);
+	const bool lowered = m_over && limits->most_mhz > 0 && mhz && *mhz < limits->most_mhz - HEAT_CLOCK && busy_percent && *busy_percent >= HEAT_WORK;
+	return lowered ? Warn::Hot : m_near ? Warn::Near : Warn::None;
+}
+
+Warn MemoryWarn(const Machine& machine) {
+	return machine.stall_percent >= STALL ? Warn::Hot : machine.memory_rule || machine.memory_told ? Warn::Near : Warn::None;
+}
+
 std::vector<Part> TailParts(const Running& running) {
 	std::vector<Part> parts;
 	const auto        add = [&parts](const Feature& f, const std::string& own, const std::string& in_a_state) {
@@ -587,7 +601,7 @@ std::vector<Part> TailParts(const Running& running) {
 	return parts;
 }
 
-std::string LineText(const Judge& judge, const Running& running, int level) {
+std::string LineText(const Judge& judge, const Running& running, Level level) {
 	const auto  rate = judge.Rate();
 	std::string line = (rate ? std::to_string(*rate) : "–") + " fps";
 	if (judge.Generated() != 0) {
@@ -598,15 +612,15 @@ std::string LineText(const Judge& judge, const Running& running, int level) {
 	} else if (const auto limit = judge.Limit(level); limit != RateLimit::None) {
 		line += std::string("  ") + LimitText(limit);
 	}
-	if (level == 2) {
+	if (level == Level::Line) {
 		const char* before = "  ";
 		for (const auto& part: TailParts(running)) {
 			line += before + part.text;
 			before = " · ";
 		}
-		if (const auto& link = judge.LinkSays(); !link.text.empty()) {
-			line += (link.warns ? " ▲ " : "  ") + link.text;
-		}
+	}
+	if (const auto& link = judge.LinkSays(); link && (level == Level::Line || link->warns)) {
+		line += (link->warns ? " ▲ Link " : "  Link ") + link->delay + (link->lost.empty() ? "" : " " + link->lost);
 	}
 	return line;
 }

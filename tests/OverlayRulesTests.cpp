@@ -112,8 +112,8 @@ void Check(const Series& s, double end, const Words& must, const Words& never) {
 	bool                       had     = false;
 	Replay(s, end, [&](const Judge& judge, double now) {
 		g_moments++;
-		const std::string two = LineText(judge, s.running, 2), three = LineText(judge, s.running, 3);
-		said[TroubleText(judge.Now()) + LimitText(judge.Limit(3))]++;
+		const std::string two = LineText(judge, s.running, Level::Line), three = LineText(judge, s.running, Level::Panel);
+		said[TroubleText(judge.Now()) + LimitText(judge.Limit(Level::Panel))]++;
 		for (const auto& line: {two, three}) {
 			for (const char* word: never) {
 				if (Has(line, word)) wrong.insert(std::string("false: ") + word + " in \"" + line + "\"");
@@ -123,9 +123,9 @@ void Check(const Series& s, double end, const Words& must, const Words& never) {
 			all += line + "\n";
 		}
 		const auto& trouble = judge.Now();
-		if (Has(LineText(judge, s.running, 1), "limit") || Has(LineText(judge, s.running, 1), "·")) wrong.insert("more than rate and trouble on level 1");
-		if (trouble && judge.Limit(3) != RateLimit::None) wrong.insert("a limit beside a trouble: " + three);
-		if (!s.machine.gpu && judge.Limit(4) != RateLimit::None) wrong.insert("a limit that nobody measured");
+		if (Has(LineText(judge, s.running, Level::Fps), "limit") || Has(LineText(judge, s.running, Level::Fps), "·")) wrong.insert("more than rate and trouble on level 1");
+		if (trouble && judge.Limit(Level::Panel) != RateLimit::None) wrong.insert("a limit beside a trouble: " + three);
+		if (!s.machine.gpu && judge.Limit(Level::Full) != RateLimit::None) wrong.insert("a limit that nobody measured");
 		if ((trouble.word == Word::Stops || trouble.word == Word::Hitches) && trouble.count < 2) wrong.insert("several that are one");
 		if (trouble.word == Word::Hitch && trouble.ms < 100) wrong.insert("a word for one small hitch");
 		if (const auto rate = judge.Rate(); rate) {
@@ -438,10 +438,18 @@ void Recorded(const std::string& file) {
 
 void Ends(const char* name, const Series& s, const char* end) {
 	g_cases++;
-	const std::string line = LineText(Replay(s, Length(s)), s.running, 2), tail = end;
+	const std::string line = LineText(Replay(s, Length(s)), s.running, Level::Line), tail = end;
 	if (!line.ends_with(tail) || Count(line, ANY) > 1) {
 		g_failed++;
 		std::printf("FAILED %s: \"%s\", not \"...%s\"\n", name, line.c_str(), end);
+	}
+}
+
+void Expect(bool ok, const char* what) {
+	g_cases++;
+	if (!ok) {
+		g_failed++;
+		std::printf("FAILED %s\n", what);
 	}
 }
 
@@ -465,25 +473,67 @@ void States() {
 	ends("another one runs", {As("Full", State::Instead, "", "FSR 4 Lite"), {}}, "fps  FSR 4 Lite, not Full");
 	ends("another cadence", {As("FSR 4"), As("2x", State::Instead, "", "FG dynamic")}, "fps  FG dynamic, not 2x");
 	s.machine.link = Machine::Link {8, 61.4, false};
-	ends("lost pictures, KytyLink's own sign is up", {}, "fps  Link drops 8/s");
+	ends("lost pictures, KytyLink's own sign is up", {}, "fps  Link 61 ms 8 lost/s");
 	s.machine.link->headset = true;
-	ends("lost pictures, in a headset", {}, "fps ▲ Link drops 8/s");
+	ends("lost pictures, in a headset", {}, "fps ▲ Link 61 ms 8 lost/s");
+	Expect(LineText(Replay(s, Length(s)), {}, Level::Fps) == "60 fps ▲ Link 61 ms 8 lost/s", "a headset's lost pictures have no word beside the rate alone");
 	s.machine.link->dropped = 0;
-	ends("only late", {}, "fps ▲ Link 61 ms");
-	s.machine.link->total_ms = 50;
-	ends("in time", {}, "60 fps");
+	ends("only late: no sign", {}, "60 fps  Link 61 ms");
+	s.machine.link->total_ms = 16;
+	ends("in time: still there", {}, "60 fps  Link 16 ms");
+	Expect(LineText(Replay(s, Length(s)), {}, Level::Fps) == "60 fps", "the rate alone tells of a link that is well");
+	s.machine.link->total_ms = 0;
+	ends("the app does not tell its part", {}, "60 fps  Link on");
+	s.machine.link.reset();
+	ends("no app", {}, "60 fps");
 	auto uneven = With("uneven", Steady(33, 14, 1), {}, Mixed(850, 2, [](int k, int) { return k ? 12.0 : 21.0; }));
 	uneven.running      = {As("DLSS"), As("2x")};
 	uneven.machine.link = Machine::Link {8, 61.4, true};
-	Ends("one sign for both", uneven, "▲ FG uneven  DLSS · FG 2x  Link drops 8/s");
+	Ends("one sign for both", uneven, "▲ FG uneven  DLSS · FG 2x  Link 61 ms 8 lost/s");
 }
 
-void Expect(bool ok, const char* what) {
-	g_cases++;
-	if (!ok) {
-		g_failed++;
-		std::printf("FAILED %s\n", what);
+// The box's governor: 90, 85, 1963 MHz.
+void Warms() {
+	struct Look {
+		double celsius, mhz, busy = 100;
+	};
+	const std::optional<Heat::Limits> limits = Heat::Limits {90, 85, 1963};
+	const auto after = [&limits](const std::vector<Look>& looks, const std::optional<Heat::Limits>& by) {
+		Heat        heat;
+		std::string said;
+		for (const auto& look: looks) {
+			const Warn warn = heat.Step(by, look.celsius, look.mhz, look.busy);
+			said += warn == Warn::Hot ? 'H' : warn == Warn::Near ? 'n' : '-';
+		}
+		return said;
+	};
+	Expect(after({{84, 1963}, {87, 1963}}, limits) == "--", "warm, at the full clock");
+	Expect(after({{88, 1963}, {90, 1963}, {91, 1963}}, limits) == "nnn", "at the limit, the clock untouched");
+	Expect(after({{91, 1953}, {90, 1843}, {86, 1843}, {84, 1963}}, limits) == "nHH-", "over it, the clock lowered until it is given back");
+	Expect(after({{91, 1963}, {90, 900, 30}}, limits) == "nn", "a low clock for lack of work is not the heat's");
+	Expect(after({{80, 1200}, {85, 1500}}, limits) == "--", "a low clock that was never over the limit");
+	Expect(after({{88, 1963}, {87, 1963}, {86, 1963}, {85, 1963}}, limits) == "nnn-", "it flickers at the edge");
+	Expect(after({{95, 1000}}, {}) == "-", "a limit that nobody told");
+	Expect(Heat {}.Step(limits, {}, 1000, 100) == Warn::None, "a sensor that nobody can read");
+	// PPSA07631 on 2026-12-27, every ten seconds or so from its start until after its end: up to 88 degrees, and the clock was never lowered while it was above 80.
+	const std::vector<double> run {59, 58, 55, 54, 54, 54, 60, 57, 55, 61, 57, 55, 54, 53, 64, 67, 62, 60, 59, 76, 77, 78, 78, 80, 80, 82, 79, 82, 82, 81, 82, 82, 83, 82, 81, 82, 82, 83, 84, 84,
+	                               84, 84, 85, 85, 83, 85, 83, 83, 85, 84, 86, 85, 86, 86, 85, 86, 84, 85, 85, 85, 86, 87, 86, 85, 86, 86, 86, 86, 85, 86, 85, 86, 86, 87, 86, 85, 87, 86, 87, 87,
+	                               85, 87, 87, 84, 87, 86, 86, 87, 87, 87, 88, 87, 87, 87, 88, 87, 87, 87, 71, 66, 64, 61, 69, 65, 64, 71, 66, 65, 73, 70, 65, 73, 66, 64, 73, 69};
+	std::vector<Look> looks;
+	for (const double celsius: run) {
+		looks.push_back({celsius, celsius >= 80 ? 1963.0 : 1000.0});
 	}
+	const std::string said = after(looks, limits);
+	Expect(said.find('H') == std::string::npos && std::count(said.begin(), said.end(), 'n') == 8, "the recorded run");
+
+	Machine machine;
+	Expect(MemoryWarn(machine) == Warn::None, "memory that is well has a colour");
+	machine.memory_told = true;
+	Expect(MemoryWarn(machine) == Warn::Near, "a stage is off for memory");
+	machine.stall_percent = 9;
+	Expect(MemoryWarn(machine) == Warn::Near, "a small stall");
+	machine.stall_percent = 10;
+	Expect(MemoryWarn(machine) == Warn::Hot, "a tenth of the time stood");
 }
 
 void Marks() {
@@ -534,7 +584,7 @@ struct Live {
 	void Look(std::set<std::string>& said) {
 		for (; now - ticked >= Judge::TICK_MS; ticked += Judge::TICK_MS) {
 			judge.Tick(ticked + Judge::TICK_MS, machine);
-			said.insert(LineText(judge, running, 2));
+			said.insert(LineText(judge, running, Level::Line));
 		}
 	}
 };
@@ -561,7 +611,7 @@ void Changes() {
 		auto said = live.Wait(900); // (its first picture is not there at once)
 		live.judge.Shown(live.now, 60900, PictureKind::Real);
 		live.judge.Tick(live.now + 1, live.machine);
-		said.insert(LineText(live.judge, live.running, 2));
+		said.insert(LineText(live.judge, live.running, Level::Line));
 		said.merge(live.Give(Steady(16.7, 12)));
 		Expect(!Any(said, ANY) && live.judge.Fair() && live.judge.Rate() == 60, "nor when it goes on");
 		Expect(Any(live.Give(Frames {3000} + Steady(16.7, 1)), "froze 3.0 s"), "and after that a freeze is one again");
@@ -646,7 +696,7 @@ void Print(const std::string& file) {
 	for (const auto& s: Read(file)) {
 		std::printf("== %s\n", s.name.c_str());
 		const auto judge = Replay(s, Length(s), [&s](const Judge& j, double now) {
-			std::printf("%.0f|%s|%s|%.3f|%d", std::floor(now + 0.5), LineText(j, s.running, 1).c_str(), LimitText(j.Limit(3)), j.MeasuredRate(), j.Fair());
+			std::printf("%.0f|%s|%s|%.3f|%d", std::floor(now + 0.5), LineText(j, s.running, Level::Fps).c_str(), LimitText(j.Limit(Level::Panel)), j.MeasuredRate(), j.Fair());
 			for (const auto& told: j.List()) std::printf("|%s %.0f %d", TroubleText(told.trouble).c_str(), std::floor(told.at + 0.5), told.fresh);
 			std::puts("");
 		});
@@ -666,6 +716,7 @@ int main(int argc, char** argv) {
 	Recorded(KYTY_OVERLAY_RECORDINGS);
 	MadeUp();
 	States();
+	Warms();
 	Marks();
 	Changes();
 	Bounded();

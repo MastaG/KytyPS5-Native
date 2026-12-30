@@ -20,6 +20,9 @@ namespace Libs::Graphics::OverlayRules {
 
 enum class PictureKind : uint8_t { Real, Generated };
 
+// How much is shown: the rate, one line of what runs, one bar with the machine too, a panel, and a panel with the developer's figures.
+enum class Level : uint8_t { Off, Fps, Line, Bar, Panel, Full };
+
 // Of the machine and of what runs on it, once a second or so.
 struct Machine {
 	double refresh_hz    = 0; // of the display; 0: not known
@@ -28,7 +31,7 @@ struct Machine {
 	double busiest_thread = 0; // per cent of a core
 	double stall_percent = 0; // of the last 10 s, in which every task waited for memory (PSI "full")
 	bool   memory_rule   = false; // Kyty's own rule takes memory for short (picture/memory/pressure.h)
-	bool   memory_told   = false; // a state beside the word says so already
+	bool   memory_told   = false; // a stage is off or waits for memory, and its state beside the word says so
 	// From the GPU's clock stamps, in milliseconds a frame. Nothing: there are none, and no limit is named.
 	struct Gpu {
 		double                frame    = 0;
@@ -42,7 +45,7 @@ struct Machine {
 	// KytyLink's app, while one is connected.
 	struct Link {
 		uint32_t dropped  = 0; // pictures in the last second
-		double   total_ms = 0;
+		double   total_ms = 0; // 0: the app does not tell
 		bool     headset  = false;
 	};
 	std::optional<Link> link;
@@ -153,16 +156,18 @@ public:
 	[[nodiscard]] int                Generated() const { return m_stands > 0 ? 0 : m_generated; } // beside them
 	[[nodiscard]] double             MeasuredRate() const { return m_measured; }                    // before it is held still; 0: none
 	[[nodiscard]] const Trouble&     Now() const { return m_trouble; }
-	// From level 2 on; "CPU limit" from level 3 on for as long as nobody sees whether the title waits for a timer.
-	[[nodiscard]] RateLimit Limit(int level) const { return level < (m_limit.now == RateLimit::Cpu && !m_sees_timer ? 3 : 2) ? RateLimit::None : m_limit.now; }
+	// From the line on; "CPU limit" in the panels only, for as long as nobody sees whether the title waits for a timer.
+	[[nodiscard]] RateLimit Limit(Level level) const { return level < (m_limit.now == RateLimit::Cpu && !m_sees_timer ? Level::Panel : Level::Line) ? RateLimit::None : m_limit.now; }
 	[[nodiscard]] bool  Fair() const { return m_fair; } // means over the last seconds tell something: not across stops
 	[[nodiscard]] double Beat() const { return m_beat; } // the title's usual time between two pictures; 0: not known yet
 
+	// While an app is connected, always: how old its pictures are says something also when all is well.
 	struct LinkWord {
-		std::string text; // "Link drops 8/s", "Link 61 ms"; empty: nothing
-		bool        warns = false; // with a sign of its own: in a headset, where KytyLink shows none, and only beside no other
+		std::string delay; // "61 ms"; "on" when the app does not tell
+		std::string lost;  // "8 lost/s"; empty: none
+		bool        warns = false; // pictures are lost, with a sign of its own: in a headset, where KytyLink shows none, and only beside no other
 	};
-	[[nodiscard]] const LinkWord& LinkSays() const { return m_link; }
+	[[nodiscard]] const std::optional<LinkWord>& LinkSays() const { return m_link; }
 
 	[[nodiscard]] std::vector<Told> List() const; // the last three, the newest first
 	struct Gaps {
@@ -248,17 +253,37 @@ private:
 	Held<RateLimit> m_limit;
 	bool        m_fair       = false;
 	bool        m_sees_timer = false;
-	LinkWord    m_link;
+	std::optional<LinkWord> m_link;
 };
 
-// What runs, for level 2. As soon as one thing differs from what was asked, what runs as asked is left out.
+// The colour of a value: none, unless the machine itself is at a limit. Never a threshold of Kyty's own, so nothing that stays as it is gets one.
+enum class Warn : uint8_t { None, Near, Hot };
+
+// The GPU's heat, by the limits of the governor that sets its clock: above the first it takes clock away, and gives it back only below the second.
+// Hot: it has, while the GPU has work. Near: two degrees or less to go. No governor, no limit, no colour.
+class Heat {
+public:
+	struct Limits {
+		double throttles = 0, recovers = 0; // degrees
+		double most_mhz  = 0;               // the clock it allows a cool one
+	};
+	Warn Step(const std::optional<Limits>& limits, std::optional<double> celsius, std::optional<double> mhz, std::optional<double> busy_percent);
+
+private:
+	bool m_over = false, m_near = false;
+};
+
+// Red: every task waits for memory for a tenth of the time. Amber: Kyty's own rule, or a stage that is off for it. How many megabytes are free says neither.
+[[nodiscard]] Warn MemoryWarn(const Machine& machine);
+
+// What runs, from the line on. As soon as one thing differs from what was asked, what runs as asked is left out.
 struct Part {
 	std::string text;
 	bool        differs = false;
 };
 [[nodiscard]] std::vector<Part> TailParts(const Running& running);
 // The head line as a text: "33 fps +33 ▲ FG uneven  DLSS · FG 2x". Drawn it is the same words in the same order.
-[[nodiscard]] std::string LineText(const Judge& judge, const Running& running, int level);
+[[nodiscard]] std::string LineText(const Judge& judge, const Running& running, Level level);
 
 } // namespace Libs::Graphics::OverlayRules
 
