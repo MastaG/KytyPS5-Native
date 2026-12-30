@@ -189,6 +189,7 @@ jobs:
           file _Build/linux/install/kyty_emulator
           test -x _Build/linux/install/kyty_updater
           test -x _Build/linux/install/kyty-lodhw
+          test -x _Build/linux/install/kyty-gpu-right
           test -z "$(file _Build/linux/install/kyty_* | grep 'not stripped')"
           file _Build/linux/install/kyty_emulator | grep -q "ELF 64-bit LSB .*x86-64"
           ldd _Build/linux/install/kyty_emulator > /dev/null
@@ -440,6 +441,7 @@ jobs:
             "$linux_dir/kyty_emulator" \
             "$linux_dir/kyty_updater" \
             "$linux_dir/kyty-lodhw" \
+            "$linux_dir/kyty-gpu-right" \
             "$linux_dir/install-helper.sh" \
             "$linux_dir/kytyps5-run.sh" \
             "$linux_dir/kyl4conv"

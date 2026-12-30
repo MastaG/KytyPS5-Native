@@ -68,7 +68,14 @@ Controller::VirtualPadKind KindOf(const PadDescription& about) {
 	return kind;
 }
 
-AppPad::AppPad(HostPads& pads, uint8_t number, const HostPad& pad): m_pads(pads), m_number(number), m_plugged(pad.plugged), m_can(pad.about.can) {}
+AppPad::AppPad(HostPads& pads, uint8_t number, const HostPad& pad, const PlayerChoice* chosen, std::function<void()> no_place)
+    : m_pads(pads), m_number(number), m_plugged(pad.plugged), m_chosen(chosen), m_no_place(std::move(no_place)), m_can(pad.about.can) {}
+
+void AppPad::NoPlace() {
+	if (m_no_place) {
+		m_no_place();
+	}
+}
 
 void AppPad::Is(const PadDescription& about) {
 	m_can = about.can;

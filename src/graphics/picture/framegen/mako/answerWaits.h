@@ -19,11 +19,12 @@ public:
 	static constexpr int    kWindowSec = 10;
 	static constexpr double kMostSec   = 0.4; // beyond that, within the window: 4 % of the time
 
-	void Add(double now, double waited) { // in seconds, `now` never less than the last one
+	// In seconds, `now` never less than the last one. `counts`: it was the program that PRESENT waited for, not a machine that stood still.
+	void Add(double now, double waited, bool counts = true) {
 		const auto second = static_cast<int64_t>(now);
 		Slot&      s      = m_slots[static_cast<size_t>(second % kWindowSec)];
 		if (s.second != second) s = {second, 0};
-		s.held += std::max(waited - kFreeSec, 0.0);
+		if (counts) s.held += std::max(waited - kFreeSec, 0.0);
 		m_longest = std::max(m_longest, waited);
 		m_counts[static_cast<size_t>(std::clamp(waited / kStepSec, 0.0, static_cast<double>(kSteps - 1)))]++;
 		m_all++;

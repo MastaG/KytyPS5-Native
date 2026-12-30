@@ -299,6 +299,7 @@ add_gpu_blit_shader(gpu_blit_fs_triangle gpu_blit_fs_triangle.vert)
 add_gpu_blit_shader(gpu_video_out_overlay gpu_video_out_overlay.frag)
 add_gpu_blit_shader(gpu_imgui_hdr gpu_video_out_overlay.frag -DIMGUI_HDR=1)
 add_gpu_blit_shader(gpu_link_picture gpu_video_out_overlay.frag -DLINK_PICTURE=1) # the same for KytyLink's app (presentation/link/picturePass.h)
+add_gpu_blit_shader(gpu_video_out_present gpu_video_out_overlay.frag -S comp -DPRESENT_PASS=1) # the same as a compute pass (presentation/window/presentPass.h)
 add_gpu_blit_shader(gpu_postfx gpu_postfx.frag) # post-processing of the final frame (presentation/postFx.h)
 # At SPIR-V 1.6 glslang declares a task shader's workgroup size with LocalSizeId, which needs maintenance4.
 list(APPEND kyty_emulator_src ${gpu_blit_shader_headers})
@@ -509,8 +510,9 @@ if(KYTY_KYTYLINK)
 	set(kytylink_dir "${KYTY_THIRD_PARTY_DIR}/kytylink")
 	add_library(kytylink_test_app STATIC EXCLUDE_FROM_ALL "${kytylink_dir}/session/appPairing.cpp" "${kytylink_dir}/session/appSession.cpp"
 		"${kytylink_dir}/session/bell.cpp" "${kytylink_dir}/session/evenness.cpp" "${kytylink_dir}/session/feed.cpp" "${kytylink_dir}/session/finder.cpp"
-		"${kytylink_dir}/session/fkatFile.cpp" "${kytylink_dir}/session/padsEnd.cpp")
+		"${kytylink_dir}/session/fkatFile.cpp" "${kytylink_dir}/session/networkSign.cpp" "${kytylink_dir}/session/padsEnd.cpp")
 	target_link_libraries(kytylink_test_app PUBLIC kytylink_host PRIVATE sodium)
+	target_compile_definitions(kytylink_test_app PUBLIC KYTYLINK_USUAL_MBIT=0) # (what its own CMakeLists gives an app)
 	add_executable(link_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkTests.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/appPad.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/atService.cpp"
@@ -531,7 +533,8 @@ if(KYTY_KYTYLINK)
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/devices.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/homeAddress.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/link/pairing.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/presentation/link/secret.cpp")
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/secret.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/link/setupThere.cpp")
 	target_link_libraries(link_service_tests kytylink_host common fmt::fmt Vulkan::Headers nlohmann_json::nlohmann_json)
 	target_include_directories(link_service_tests PRIVATE ${inc_headers})
 	target_compile_definitions(link_service_tests PRIVATE LINK_SERVICE_RUN_SCRIPT="${PROJECT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-run.sh")
@@ -1262,6 +1265,7 @@ if(KYTY_NATIVE_UPSCALER AND LINUX)
 	add_executable(picture_generator_tests EXCLUDE_FROM_ALL
 		${picture_generator_tests_src}
 		"${KYTY_TESTS_DIR}/picture/main.cpp"
+		"${KYTY_SOURCE_DIR}/common/standstill.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/base/base.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/dumpNumber.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/framegen/fidelityFxBytes.cpp")

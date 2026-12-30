@@ -397,7 +397,10 @@ bool PictureSource::Rest() {
 		std::lock_guard lock(m_mutex);
 		m_made   = {};
 		m_held   = -1;
-		m_waiting.Clear();
+		m_waiting.Drop(-1, [this](int i) {
+			NotSent(m_slots[static_cast<size_t>(i)].facts.frame, "gone");
+			return true;
+		});
 		for (size_t i = 0; i < last.size(); i++) {
 			last[i] = {m_slots[i].semaphore, m_slots[i].tick};
 		}

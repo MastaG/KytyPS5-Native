@@ -25,7 +25,10 @@ public:
 	// Shortest frames that the game's own takes: it reaches the display's rate up to the first, and falls short of it from the second on. In between
 	// it stays what it was. (With a limit of 60: 54.5 and 50 frames a second.)
 	static constexpr double kReaches = 1.1, kFallsShort = 1.2;
-	static constexpr int    kFlips   = 30; // so many in a row decide; at first, or when it was let go to see, the first mean does
+	static constexpr int    kFlips   = 30; // so many in a row decide; at first, or when it was let go to see, the first count does
+	// Shortest frames that one of the game's counts for at most: the refresh it missed, and a little for one that comes late at a fixed rate. How far it falls
+	// short is how many it misses, not for how long it once stood still: a stutter of 0.1 or 2 s is one missed, and it takes six or seven of thirty to be too slow.
+	static constexpr double kMost = 2.1;
 	// How fast a held game could be is seen from how long the GPU is at each of its frames: up to a third more than while nothing is held (a slower clock, the
 	// pictures made beside it). Under so many shortest frames the game is let go to see, after kWait, and after twice as long each time that it still falls
 	// short, as one does that waits for its CPU. Over it, or where it is not known, it is far too slow, or has the GPU wait for the display: that is seen as
@@ -43,10 +46,10 @@ public:
 			*this     = {};
 			shortest_ = shortest;
 		}
-		const double before = std::exchange(at_[flips_ % at_.size()], now); // (the mean of the last thirty: at a fixed rate the flips come by whole vblanks)
+		took_[flips_ % took_.size()]     = std::min(now - std::exchange(at_, now), kMost * shortest);
 		works_[flips_++ % works_.size()] = work;
-		if (flips_ <= at_.size() || shortest <= 0) return looks_ ? Does::Looks : does_;
-		const double own = (now - before) / static_cast<double>(at_.size()) / shortest;
+		if (flips_ <= took_.size() || shortest <= 0) return looks_ ? Does::Looks : does_;
+		const double own = Mean(took_) / shortest; // (not how many are over a limit: at a fixed rate a game of 45 of 60 has two of three in time)
 		if (!known_) {
 			Now(own < kFallsShort ? Does::Idle : Does::Makes, now); // (as when it was let go to see)
 		} else if (does_ == Does::Idle) {
@@ -64,7 +67,7 @@ public:
 			}
 		} else {
 			const bool   held = Frame(shortest) > 0;
-			const double mean = std::accumulate(works_.begin(), works_.end(), 0.0) / static_cast<double>(works_.size()) / shortest;
+			const double mean = Mean(works_) / shortest;
 			const bool   far  = mean <= 0 || mean >= kMayReach;
 			row_              = !held && own < kReaches ? row_ + 1 : 0;
 			if (held ? now - since_ >= (far ? seldom_ : wait_) : row_ >= kFlips) {
@@ -81,6 +84,7 @@ public:
 		holds_ = true;
 		none_  = 0;
 	}
+	void LetGo() { holds_ = false; } // at once
 	void None() {
 		if (++none_ >= kLetGo) holds_ = false;
 	}
@@ -88,6 +92,8 @@ public:
 	[[nodiscard]] double Frame(double shortest) const { return known_ && does_ == Does::Makes && holds_ && shortest > 0 && Fits(shortest) ? 2 * shortest : 0; }
 
 private:
+	using Last = std::array<double, 30>;
+	static double Mean(const Last& of) { return std::accumulate(of.begin(), of.end(), 0.0) / static_cast<double>(of.size()); }
 	void Now(Does does, double now) {
 		does_  = does;
 		since_ = now;
@@ -105,8 +111,9 @@ private:
 	double seldom_   = kLongestWait;
 	bool   far_      = false; // it was let go although it seemed far too slow
 	double shortest_ = 0;
-	std::array<double, 30> at_ {}, works_ {}; // the last flips, and the GPU's work for each
-	size_t                 flips_ = 0;
+	double at_       = 0; // the last flip
+	Last   took_ {}, works_ {}; // the time to each of the last flips (kMost), and the GPU's work for it
+	size_t flips_    = 0;
 	bool   holds_    = false;
 	int    none_     = 0; // flips in a row
 };

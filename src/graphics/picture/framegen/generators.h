@@ -11,6 +11,7 @@ namespace Picture::FrameGen {
 enum class Maker : uint8_t {
 	None,
 	Fsr3, // FidelityFX FSR 3.1 (fsr3/)
+	Helix, // HelixSR's frame generation (helix/)
 	Mako, // MAKO FG by Eugenio Segala (mako/)
 };
 struct Description {
@@ -25,6 +26,7 @@ struct Description {
 inline constexpr Description kGenerators[] = {
     {.maker = Maker::None},
     {.maker = Maker::Fsr3, .own_motion = true, .live_fov = true},
+    {.maker = Maker::Helix, .own_files = true, .own_motion = true, .live_fov = true},
     {.maker = Maker::Mako, .needs_profile = false, .own_files = true},
 };
 
@@ -33,6 +35,8 @@ enum class Mode : uint8_t {
 	Off,
 	Fsr3,
 	Fsr3Dynamic,
+	Helix,
+	HelixDynamic,
 	Mako,
 	MakoDynamic,
 	Count
@@ -47,6 +51,8 @@ inline constexpr ModeDescription kModes[] = {
     {Mode::Off, "off"},
     {Mode::Fsr3, "fsr3", Maker::Fsr3},
     {Mode::Fsr3Dynamic, "fsr3_dynamic", Maker::Fsr3, true},
+    {Mode::Helix, "helixsr", Maker::Helix},
+    {Mode::HelixDynamic, "helixsr_dynamic", Maker::Helix, true},
     {Mode::Mako, "mako", Maker::Mako},
     {Mode::MakoDynamic, "mako_dynamic", Maker::Mako, true},
 };

@@ -45,6 +45,7 @@ Progress HostProcess::Spawn(std::string* why) {
 	const int result = Common::ChildLauncher::Spawn(start, &m_first); // (not by this process: childLauncher.h)
 	close(theirs);
 	if (result != 0) {
+		m_late = result == ETIMEDOUT;
 		*why = "cannot start " + m_settings.host + ": " + std::strerror(result);
 		return Progress::Failed;
 	}
@@ -58,7 +59,8 @@ Progress HostProcess::GoToBackground(std::string* why) {
 		return Progress::Done;
 	}
 	if (MonoSec() < m_until) return Progress::Later;
-	*why = m_settings.host + " did not go to the background within 10 s";
+	m_late = true;
+	*why   = m_settings.host + " did not go to the background within 10 s";
 	return Progress::Failed;
 }
 

@@ -19,7 +19,7 @@ if [ ! -f "$p/dist/index.js" ] || [ -n "$(find "$p/src" "$p/rollup.config.js" "$
 fi
 helper=$src/tools/bc250-lodhw/install-helper.sh
 firewall=$src/tools/kytyps5-native/kytylink-firewall.sh
-paths="decky-plugin tools/bc250-lodhw/install-helper.sh tools/kytyps5-native/kytylink-firewall.sh"
+paths="decky-plugin tools/bc250-lodhw/install-helper.sh tools/bc250-gpu-right tools/kytyps5-native/kytylink-firewall.sh"
 # shellcheck disable=SC2086 # (paths)
 commit=$(git -C "$src" log -1 --format=%h -- $paths 2>/dev/null || true)
 # shellcheck disable=SC2086
@@ -46,6 +46,9 @@ b=$tmp/KytyPS5-Native
 mkdir -p "$b/dist"
 cp "$p/plugin.json" "$p/package.json" "$p/main.py" "$p/kytyps5_mako.py" "$src/LICENSE" "$helper" "$firewall" "$b/"
 cp "$p/dist/index.js" "$b/dist/"
+# The starter with the right to a GPU queue of high priority: the plugin installs it as root, from its own folder alone (kyty-gpu-right.sh).
+cp "$src/tools/bc250-gpu-right/kyty-gpu-right.sh" "$b/"
+${CC:-cc} -Os -static -nostdlib -ffreestanding -fno-stack-protector -fno-pie -no-pie -o "$b/kyty-gpu-right" "$src/tools/bc250-gpu-right/kyty-gpu-right.c"
 # The plugin compares RELEASE with GitHub's releases to offer its own update (main.py, _plugin_release).
 printf '%s\n' "$release" > "$b/RELEASE"
 printf '{"release": "%s", "commit": "%s", "time": %s}\n' "$release" "${commit:-}" "${time:-0}" > "$b/kyty-bundle.json"

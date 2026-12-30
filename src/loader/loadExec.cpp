@@ -95,10 +95,17 @@ int LoadExec(const char* path, const char* const argv[]) {
 		environment.push_back(app_screen_entry.data());
 	}
 	environment.push_back(nullptr);
-	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, true); // (while the GPU still works: what it was given for an app is done first)
+	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, Libs::Link::Ends::GoesOn); // (while the GPU still works: what it was given for an app is done first)
 	// The title's native GPU work ends here, as at exit; the new program starts with idle rings.
 	Libs::Graphics::NativeGpu::ShadowStopGpu("exec");
 	if (close_range(3, ~0u, CLOSE_RANGE_UNSHARE | CLOSE_RANGE_CLOEXEC) == 0) {
+		// By the starter that the run script used (tools/bc250-gpu-right): this process has given its right to a GPU queue of high priority up.
+		if (const char* starter = std::getenv("KYTY_GPU_RIGHT"); starter != nullptr && starter[0] == '/' && host_argv[0][0] == '/' && access(host_argv[0], X_OK) == 0) {
+			std::string        name      = starter;
+			std::vector<char*> with_right = host_argv;
+			with_right.insert(with_right.begin(), name.data());
+			execve(name.c_str(), with_right.data(), environment.data()); // (comes back when it cannot be started)
+		}
 		execvpe(host_argv[0], host_argv.data(), environment.data());
 	}
 	const std::string error = std::strerror(errno);

@@ -53,6 +53,8 @@ public:
 	// shaders to read.
 	void Look(vk::CommandBuffer command, const Frame& frame, bool follows);
 	void Skip() { m_pair.Broken(); } // one that is not looked at
+	// Whether the frame looked at last is one to Put the HUD of. For a generator that has to know before there is a generated picture.
+	[[nodiscard]] bool Follows() const { return m_pair.Moves(); }
 
 	// Whether Put is to put the HUD of the frame looked at last (its two pictures again, as they are by now) on `out` (GENERAL). False: the generator does it, as
 	// without the switch.

@@ -22,7 +22,7 @@ bool Offers40(const DisplayState& disp);
 bool Lacks40(int cap, const DisplayState& disp);
 // The next choice up (`step` > 0) or down the row, past 40 where it is not offered.
 int StepCap(int cap, int step, const DisplayState& disp);
-// "30 fps", "Game's own (30 fps)"; the catalog's words where the rate is not known. `cap` as ImageSettings::fps_cap.
+// "30 fps", "Game (30 fps)"; the catalog's words where the rate is not known. `cap` as ImageSettings::fps_cap.
 std::string CapLabel(int cap, const DisplayState& disp);
 // The text under the row, for the settings that run.
 std::string CapDescription(const ImageSettings& s, const DisplayState& disp);

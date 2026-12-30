@@ -52,6 +52,8 @@ public:
 
 	// It could not start or was lost: no frame generation until the presenter makes a new one.
 	[[nodiscard]] virtual bool Failed() const = 0;
+	// It has Failed because it gave no answer in time. That says nothing against another one, after a while.
+	[[nodiscard]] virtual bool OnlyLate() const { return false; }
 	// False: it is not there yet, or has failed. It is given no frame then, and asked for none.
 	[[nodiscard]] virtual bool Ready() const = 0;
 	// The next frame starts a new history (a pause, an unusable frame): it is not interpolated with the one before.
@@ -70,6 +72,9 @@ public:
 	virtual void Submitted(uint64_t tick) = 0;
 	// Before each real frame: whether HUD elements go with the scene in the generated ones (hud/step.h).
 	virtual void SetHudMoves(bool on) = 0;
+
+	// Records what a compute queue does not run (a blit).
+	[[nodiscard]] virtual bool NeedsGraphicsQueue() const { return true; }
 
 	// The dynamic cadence, in place of steps 1 to 3, only of one that CanDynamic: guides are taken when a real frame is queued (TakeGuides,
 	// held until its pair is formed; GuideSource::release drops them), each real frame goes in once, in order (RecordInputDynamic consumes `guides`; null:

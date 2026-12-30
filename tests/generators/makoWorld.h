@@ -40,7 +40,9 @@ Picture::FrameGen::GuideSource    Guides(); // of the world's game
 // One world at a time.
 struct MakoWorld {
 	explicit MakoWorld(Mako::RuntimeSettings settings = {}, bool title_hudless = false, long fail_at = 0);
-	struct OwnProgram {};
+	struct OwnProgram {
+		bool patient = false; // KYTY_MAKO_FG_PATIENCE
+	};
 	explicit MakoWorld(OwnProgram, long fail_at = 0); // MAKO FG's own program in place of Kyty's runtime
 	~MakoWorld(); // the generator goes, and its program; every guide set has to be back
 
@@ -59,6 +61,7 @@ struct MakoWorld {
 	void Leave();         // the presenter lets go of the generator
 	void Turns(int n);    // so many looks of the stage's thread, a millisecond apart
 	bool Settled() const { return m_errands.Empty(); }
+	bool HasLeft() { return m_errands.HasLeft(); } // a program that has not gone
 	void Drop() { // Leave, and all that follows
 		Leave();
 		Settle();
