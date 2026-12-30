@@ -1350,21 +1350,29 @@ struct AlignedPos {
 	bool     valid = false;
 };
 
-static constexpr AlignedPos GetAlignedPos(uint64_t pos, size_t alignment) {
-	if (alignment == 0) {
-		return {pos, true};
+// Compile the request once for the whole free-range scan. Zero means no alignment.
+struct DirectAlignment {
+	explicit constexpr DirectAlignment(size_t alignment): value(alignment == 0 ? 1 : alignment) {}
+
+	const size_t value;
+	const size_t mask    = value - 1;
+	const bool   is_pow2 = (value & mask) == 0;
+
+	constexpr uint64_t Remainder(uint64_t pos) const {
+		return is_pow2 ? (pos & mask) : (pos % value);
 	}
 
-	const auto remainder = pos % alignment;
-	const auto increment = (remainder != 0 ? alignment - remainder : 0);
-	if (increment > UINT64_MAX - pos) {
-		return {};
+	constexpr AlignedPos GetAlignedPos(uint64_t pos) const {
+		const auto remainder = Remainder(pos);
+		const auto increment = (remainder != 0 ? value - remainder : 0);
+		if (increment > UINT64_MAX - pos) {
+			return {};
+		}
+		return {pos + increment, true};
 	}
+};
 
-	return {pos + increment, true};
-}
-
-static_assert(!GetAlignedPos(UINT64_MAX - 1, 4).valid);
+static_assert(!DirectAlignment(4).GetAlignedPos(UINT64_MAX - 1).valid);
 
 void RegisterCallbacks(callback_func_t alloc_func, callback_func_t free_func) {
 	EXIT_IF(g_alloc_callback != nullptr || g_free_callback != nullptr);
@@ -1405,6 +1413,7 @@ bool PhysicalMemory::Alloc(uint64_t search_start, uint64_t search_end, size_t le
 		return false;
 	}
 
+	const DirectAlignment align(alignment);
 	auto range = m_free.upper_bound(search_start);
 	if (range != m_free.begin()) {
 		range--;
@@ -1412,7 +1421,7 @@ bool PhysicalMemory::Alloc(uint64_t search_start, uint64_t search_end, size_t le
 	for (; range != m_free.end() && range->first < search_end; ++range) {
 		const auto range_end   = std::min<uint64_t>(range->first + range->second, search_end);
 		const auto lower_bound = std::max(range->first, search_start);
-		const auto aligned     = GetAlignedPos(lower_bound, alignment);
+		const auto aligned     = align.GetAlignedPos(lower_bound);
 		const auto free_pos    = aligned.value;
 		if (!aligned.valid || free_pos < lower_bound || free_pos > range_end ||
 		    len > range_end - free_pos) {
@@ -1454,6 +1463,7 @@ bool PhysicalMemory::Available(uint64_t search_start, uint64_t search_end, size_
 	uint64_t best_addr = 0;
 	uint64_t best_size = 0;
 
+	const DirectAlignment align(alignment);
 	auto range = m_free.upper_bound(search_start);
 	if (range != m_free.begin()) --range;
 	for (; range != m_free.end(); ++range) {
@@ -1463,7 +1473,7 @@ bool PhysicalMemory::Available(uint64_t search_start, uint64_t search_end, size_
 		}
 		const auto range_end   = std::min<uint64_t>(range_start + range_size, search_end);
 		const auto lower_bound = std::max(range_start, search_start);
-		const auto aligned     = GetAlignedPos(lower_bound, alignment);
+		const auto aligned     = align.GetAlignedPos(lower_bound);
 		const auto free_pos    = aligned.value;
 		if (aligned.valid && free_pos >= lower_bound && free_pos < range_end &&
 		    range_end - free_pos > best_size) {
@@ -2797,7 +2807,7 @@ static int MapDirectMemory(void** addr, size_t len, int prot, int flags,
 	};
 	if (fixed) {
 		if (in_addr == 0 || (in_addr & (PAGE_SIZE - 1u)) != 0 ||
-		    (alignment != 0 && in_addr % alignment != 0)) {
+		    DirectAlignment(alignment).Remainder(in_addr) != 0) {
 			return KERNEL_ERROR_EINVAL;
 		}
 		if (no_overwrite && g_virtual_ranges->HasOverlap(in_addr, len)) {

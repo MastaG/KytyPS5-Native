@@ -2961,6 +2961,48 @@ void TestDirectPhysicalFreeRangeReuseAndCoalescing() {
 	std::printf("[host]    %-48s ok\n", test);
 }
 
+void TestFragmentedDirectAlignment() {
+	using namespace Libs::LibKernel::Memory;
+	const char*       test = "FragmentedDirectAlignment";
+	constexpr int64_t page = SceKernelPageSize;
+	// Leave two candidates [5,7) and [13,24) in page units. Only the second fits four pages.
+	int64_t blocker = -1;
+	CheckOk(test, KernelAllocateDirectMemory(7 * page, 13 * page, 6 * page, page, SceKernelMtypeC, &blocker),
+	        "allocate blocker");
+	for (const int64_t alignment: {3 * page, 4 * page}) {
+		const auto expected = ((13 * page + alignment - 1) / alignment) * alignment;
+		int64_t    address  = -1;
+		size_t     size     = 0;
+		CheckOk(test, KernelAvailableDirectMemorySize(5 * page, 24 * page, alignment, &address, &size),
+		        "query aligned hole");
+		Check(test, address == expected && size == static_cast<size_t>(24 * page - expected), "wrong largest aligned hole");
+		if (alignment == 3 * page) {
+			CheckOk(test, KernelAllocateDirectMemory(5 * page, 24 * page, page, alignment, SceKernelMtypeC, &address),
+			        "allocate first aligned hole");
+			Check(test, address == 6 * page, "allocator chose the largest hole instead of the first fit");
+			CheckOk(test, KernelCheckedReleaseDirectMemory(address, page), "release first fit");
+		}
+		CheckOk(test, KernelAllocateDirectMemory(5 * page, 24 * page, 4 * page, alignment, SceKernelMtypeC, &address),
+		        "allocate aligned hole");
+		Check(test, address == expected, "allocation disagrees with aligned hole");
+
+		void* arena = nullptr;
+		CheckOk(test, KernelReserveVirtualRange(&arena, 8 * page, 0, page), "reserve alignment fixture");
+		const auto base   = reinterpret_cast<uint64_t>(arena);
+		const auto target = ((base + alignment - 1) / alignment) * alignment;
+		void*      view   = reinterpret_cast<void*>(target + page);
+		Check(test, KernelMapDirectMemory(&view, page, SceKernelProtCpuRw, SceKernelMapFixed, address, alignment) ==
+		                Libs::LibKernel::KERNEL_ERROR_EINVAL, "misaligned fixed map accepted");
+		view = reinterpret_cast<void*>(target);
+		CheckOk(test, KernelMapDirectMemory(&view, page, SceKernelProtCpuRw, SceKernelMapFixed, address, alignment),
+		        "aligned fixed map");
+		CheckOk(test, KernelMunmap(base, 8 * page), "release alignment fixture");
+		CheckOk(test, KernelCheckedReleaseDirectMemory(address, 4 * page), "release aligned allocation");
+	}
+	CheckOk(test, KernelCheckedReleaseDirectMemory(blocker, 6 * page), "release blocker");
+	std::printf("[host]    %-48s ok\n", test);
+}
+
 void TestDirectAlignmentStaysWithinSearchRange() {
 	const char*        test         = "DirectAlignmentStaysWithinSearchRange";
 	constexpr int64_t  search_start = SceKernelPageSize * 2;
@@ -5864,6 +5906,7 @@ int main(int argc, char** argv) {
 	RunTest(TestNonzeroDirectOffsetAliasesSharedBacking);
 	RunTest(TestDirectMapAcrossContiguousAllocations);
 	RunTest(TestDirectPhysicalFreeRangeReuseAndCoalescing);
+	RunTest(TestFragmentedDirectAlignment);
 	RunTest(TestDirectAlignmentStaysWithinSearchRange);
 	RunTest(TestDefaultDirectMapUsesSystemAddressRange);
 	RunTest(TestLargeDirectMapAliasesAcrossChunks);
