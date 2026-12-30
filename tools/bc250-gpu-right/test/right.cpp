@@ -48,9 +48,9 @@ int main(int argc, char** argv) {
 	if (what == "exit") std::exit(8);
 	std::string other, in_call, again;
 	std::thread([&] { other = Mine(); }).join();
-	Right::Run([&] { in_call = Mine(); });
+	const bool had = Right::Run([&] { in_call = Mine(); });
 	const std::string after = Mine();
-	Right::Run([&] { again = Mine(); });
-	std::printf("others %s, children %s, in the call %s, after it %s, again %s\n", other.c_str(), child == OfChild(argv[0]) ? child.c_str() : "?", in_call.c_str(), after.c_str(), again.c_str());
+	if (Right::Run([&] { again = Mine(); }) || had != (in_call == "sys_nice")) again = "?";
+	std::printf("others %s, children %s, in the call %s, after it %s, again %s, threads that keep it %d\n", other.c_str(), child == OfChild(argv[0]) ? child.c_str() : "?", in_call.c_str(), after.c_str(), again.c_str(), Right::ThreadsWithIt());
 	return 0;
 }

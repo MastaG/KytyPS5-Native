@@ -75,7 +75,10 @@ fi
 
 # The GPU helper: installed out of the AppImage as a system service (--install-helper).
 install -m755 "$install_dir/kyty-lodhw" "$app/helper/kyty-lodhw"
-install -m755 "$install_dir/kyty-gpu-right" "$app/helper/kyty-gpu-right"
+# (The one the plugin brings, where it is in here: of two built ones that differ each installer would replace the other's.)
+right=$install_dir/kyty-gpu-right
+[ -z "${DECKY_BUNDLE:-}" ] || right=$DECKY_BUNDLE/KytyPS5-Native/kyty-gpu-right
+install -m755 "$right" "$app/helper/kyty-gpu-right"
 install -m755 "$src/tools/bc250-gpu-right/kyty-gpu-right.sh" "$app/helper/kyty-gpu-right.sh"
 install -m755 "$here/install-helper.sh" "$app/helper/install-helper.sh"
 install -m644 "$here/kyty-lodhw.service" "$app/helper/kyty-lodhw.service"

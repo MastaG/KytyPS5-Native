@@ -2,8 +2,13 @@
 // starter, tools/bc250-gpu-right); without it everything here does nothing. The right is used for one call, the making of the Vulkan device, before the title's code runs: one
 // thread keeps it until then. The emulator's other threads and its child processes do not have it. A thread that the driver begins inside that call does, and keeps it.
 #pragma once
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <functional>
 #include <future>
+#include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 
@@ -62,21 +67,35 @@ inline void Keep() {
 	});
 	Detail::Set(false, false);
 }
-// Runs `work` with the right, if there is one, and gives it up for good.
-inline void Run(std::function<void()> work) {
+// Runs `work` with the right, if there is one, and gives it up for good. True: there was one.
+inline bool Run(std::function<void()> work) {
 	auto* const keeper = std::exchange(Detail::g_keeper, nullptr);
 	if (keeper == nullptr) {
 		work();
-		return;
+		return false;
 	}
 	keeper->work.set_value(std::move(work));
 	keeper->thread.join();
+	return true;
+}
+// How many threads of this process have it now; -1: not known.
+inline int ThreadsWithIt() {
+	std::error_code error;
+	int             count = 0;
+	for (std::filesystem::directory_iterator task("/proc/self/task", error), end; !error && task != end; task.increment(error)) {
+		std::ifstream status(task->path() / "status");
+		for (std::string line; std::getline(status, line);) {
+			if (line.rfind("CapPrm:", 0) == 0) count += (std::strtoull(line.c_str() + 7, nullptr, 16) & Detail::kBit) != 0 ? 1 : 0;
+		}
+	}
+	return error ? -1 : count;
 }
 #else
 inline void Hide() {}
 inline void Drop() {}
 inline void Keep() {}
-inline void Run(const std::function<void()>& work) { work(); }
+inline bool Run(const std::function<void()>& work) { return work(), false; }
+inline int  ThreadsWithIt() { return -1; }
 #endif
 
 } // namespace Common::GpuPriorityRight

@@ -11,14 +11,16 @@ import unittest
 
 REPO = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 SCRIPT = os.path.join(REPO, "tools", "bc250-gpu-right", "kyty-gpu-right.sh")
-TOOLS = ("sh", "install", "cat", "cmp", "cut", "dirname", "grep", "mkdir", "mktemp", "mv", "readlink", "rm", "chmod")
+TOOLS = ("sh", "install", "cat", "cmp", "cut", "dirname", "grep", "mkdir", "mktemp", "mv", "readlink", "rm", "chmod", "sed", "sort", "tr", "wc")
 # The facts of a file are kept by its inode, which a move keeps.
 FAKE = {
     "chown": 'echo "$1" > "$STATE/$(REAL_STAT -c %i "$2").own"',
     "stat": 'i=$(REAL_STAT -c %i "$3"); o=$(cat "$STATE/$i.own" 2>/dev/null || echo 1000:1000); echo "$o:$(REAL_STAT -c %a "$3")"',
     "setcap": '[ ! -e "$STATE/nocaps" ] || exit 1; echo "$1" > "$STATE/$(REAL_STAT -c %i "$2").cap"',
     "getcap": 'c=$(cat "$STATE/$(REAL_STAT -c %i "$1").cap" 2>/dev/null) && echo "$1 $c"',
-    "getent": '[ "$2" != nobody-has-it ] || exit 2; [ "$2" != 0 ] || { echo "root:x:0:"; exit; }; echo "player:x:1000:"',
+    "getent": '[ "$1" != passwd ] || { echo "root:x:0:0::/:"; echo "player:x:1000:1000::/:"; cat "$STATE/more" 2>/dev/null; exit 0; }; '
+              '[ "$2" != nobody-has-it ] || exit 2; [ "$2" != 0 ] || { echo "root:x:0:"; exit; }; echo "player:x:1000:$(cat "$STATE/listed" 2>/dev/null)"',
+    "setpriv": 'if [ -e "$STATE/withheld" ]; then echo "CapEff:	0000000000000000"; else echo "CapEff:	0000000000800000"; fi',
 }
 
 
@@ -67,6 +69,33 @@ class Installer(unittest.TestCase):
         before = os.stat(self.there).st_ino
         self.assertEqual(self.run_it("install", "1000"), (0, ""))
         self.assertEqual(os.stat(self.there).st_ino, before)
+
+    def test_said_after_a_look(self):
+        self.assertIn("kyty-gpu-right installed: ", self.run_it("install", "1000")[1])
+        self.run_it("remove")
+        with open(os.path.join(self.d, "state", "withheld"), "w"):
+            pass
+        code, said = self.run_it("install", "1000")
+        self.assertEqual(code, 0)
+        self.assertIn("normal GPU priority", said)
+
+    def test_not_checked(self):
+        os.remove(os.path.join(self.d, "tools", "setpriv"))
+        code, said = self.run_it("install", "1000")
+        self.assertEqual((code, os.path.exists(self.there)), (0, True))
+        self.assertIn("not checked", said)
+
+    def test_for_the_player_alone(self):
+        for file, text, others in (("more", "guest:x:1001:1000::/:", True), ("listed", "guest", True), ("listed", "player", False), ("more", "guest:x:1001:10001::/:", False)):
+            with self.subTest(file=file, text=text):
+                self.run_it("install", "1000")
+                path = os.path.join(self.d, "state", file)
+                with open(path, "w") as f:
+                    f.write(text + "\n")
+                code, said = self.run_it("install", "1000")
+                os.remove(path)
+                self.assertEqual((code, os.path.exists(self.there)), (0, not others))
+                self.assertEqual("others are in the group" in said, others)
 
     def test_put_right(self):
         def no_cap():
@@ -145,6 +174,9 @@ class Sources(unittest.TestCase):
         self.assertRegex(main, r'GPU_RIGHT = os\.path\.join\(decky\.DECKY_PLUGIN_DIR, "kyty-gpu-right\.sh"\)')
         self.assertEqual(len(re.findall(r"kyty-gpu-right\.sh", main)), 1)
         self.assertIn("await asyncio.to_thread(_gpu_right)", main)
+        places = re.search(r"GPU_RIGHT_AT = \(([^)]*)\)", main).group(1).replace('"', "").replace(",", "")
+        with open(os.path.join(REPO, "tools", "kytyps5-native", "kytyps5-run.sh"), encoding="utf-8") as f:
+            self.assertIn(f"for a in {places}; do", f.read())
         for script in ("tools/bc250-lodhw/install-helper.sh", "packaging/appimage/install-helper.sh"):
             with open(os.path.join(REPO, script), encoding="utf-8") as f:
                 self.assertNotIn("KYTY_HELPER_FILES/kyty-gpu-right", f.read())

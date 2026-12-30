@@ -352,6 +352,7 @@ LINK_ANSWER = re.compile(r"(-|[0-9a-f]{64}) ([01]) (-?\d{1,9}) (.*)")  # a devic
 LINK_CODE = re.compile(r"\d{6}")
 LINK_SCRIPT = "kytyps5-link.py"
 GPU_RIGHT = os.path.join(decky.DECKY_PLUGIN_DIR, "kyty-gpu-right.sh")  # the starter with the right to a GPU queue of high priority. As root: the plugin's own copy, not a Kyty's
+GPU_RIGHT_AT = ("/usr/local/bin", "/var/usrlocal/bin", "/var/lib/kyty-lodhw")  # where it is installed: kytyps5-run.sh looks there
 LINK_FIREWALL = os.path.join(decky.DECKY_PLUGIN_DIR, "kytylink-firewall.sh")  # its port in the firewall. Runs as root: the plugin's own copy, not a Kyty's
 LINK_UNIT = os.path.join(HOME, ".config/systemd/user/kytylink.service")
 LINK_TITLES = os.path.join(LINK_DIR, "titles.json")
@@ -1458,7 +1459,8 @@ def _pc_checks():
     helper = os.path.exists(HELPER_SOCKET)
     files = _helper_files()
     add("helper", "GPU helper (kyty-lodhw)", "ok" if helper else "warn",
-        "Running" if helper else
+        "Running" + (". Your programs may ask for a GPU queue of high priority (kyty-gpu-right); Kyty does when it starts"
+                     if any(os.path.isfile(os.path.join(d, "kyty-gpu-right")) for d in GPU_RIGHT_AT) else "") if helper else
         "Not running: LOD statistics, KFD TLB flushes, GFXOFF off while a game runs" +
         ("" if files else ". This Kyty has no copy: the AppImage's --install-helper installs it"),
         "auto" if files else "hand")

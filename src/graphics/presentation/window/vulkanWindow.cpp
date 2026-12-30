@@ -528,7 +528,11 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	if (high_priority) queue_create_info[1].pNext = &high;
 	vk::Device device = nullptr;
 	vk::Result made   = vk::Result::eErrorUnknown;
-	Common::GpuPriorityRight::Run([&] { made = physical_device.createDevice(&create.get(), nullptr, &device); });
+	if (Common::GpuPriorityRight::Run([&] { made = physical_device.createDevice(&create.get(), nullptr, &device); })) {
+		const int left = Common::GpuPriorityRight::ThreadsWithIt();
+		const auto has = left < 0 ? std::string("not known whether a thread still has") : fmt::format("{} of Kyty's threads still {}", left, left == 1 ? "has" : "have");
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: the right to a higher priority is given up: %s it\n", has.c_str());
+	}
 	if (high_priority) {
 		if (made == vk::Result::eSuccess) {
 			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: at high priority\n");
