@@ -7653,21 +7653,30 @@ private:
 			if (trig == WatchTrigger::None || (m_watch_mode == WatchMode::Reset && trig != WatchTrigger::Reset)) {
 				continue;
 			}
+			// Sample only after the decision. If publication raced the poll, leave the diagnosis unknown.
+			const WatchStreamSnapshot stream {
+			    .done    = done,
+			    .flag    = flag,
+			    .dry     = __atomic_load_n(reinterpret_cast<const volatile uint32_t*>(sc + kStreamDryOffset), __ATOMIC_RELAXED),
+			    .pending = m_stream_pending.load(std::memory_order_relaxed),
+			};
+			const bool continuing = s.stream_parked && m_stream.load(std::memory_order_relaxed) == StreamState::Cont &&
+			                        __atomic_load_n(reinterpret_cast<const volatile uint32_t*>(sc + kStreamFlagOffset), __ATOMIC_RELAXED) == flag;
 			const GpuvmFault& f = d.Fault();
-			char detail[384];
+			char detail[448];
 			std::snprintf(detail, sizeof(detail),
-			              "oldest gfx job %.0f ms old, no progress for %.0f ms, tracker %u/%u, stream %u/%u%s, fault 0x%llx status 0x%08x "
-			              "(VMID %u, CID 0x%x, %s), context 0x%x%s%s",
-			              s.gfx_pending ? now - s.gfx_start_ms : 0.0, now - d.LastProgressMs(), s.progress[0], s.progress[1], done, flag,
-			              s.stream_parked ? " (parked)" : "", static_cast<unsigned long long>(f.addr), f.status, FaultVmid(f.status),
-			              FaultCid(f.status), FaultWrite(f.status) ? "write" : "read", flags, err != 0 ? ", fence " : "",
+			              "oldest gfx job %.0f ms old, no progress for %.0f ms, tracker %u/%u, stream done=%u flag=%u dry=%u pending=%u "
+			              "class=%s, fault 0x%llx status 0x%08x (VMID %u, CID 0x%x, %s), context 0x%x%s%s",
+			              s.gfx_pending ? now - s.gfx_start_ms : 0.0, now - d.LastProgressMs(), s.progress[0], s.progress[1],
+			              stream.done, stream.flag, stream.dry, stream.pending, stream.Classify(continuing), static_cast<unsigned long long>(f.addr),
+			              f.status, FaultVmid(f.status), FaultCid(f.status), FaultWrite(f.status) ? "write" : "read", flags, err != 0 ? ", fence " : "",
 			              err != 0 ? std::strerror(-err) : "");
 			if (trig == WatchTrigger::VmFault) {
 				const std::string page = m_gem != nullptr ? m_gem->DescribeGpuPage(f.addr) : std::string();
 				VaJournal::DumpFault(f.addr, f.status, page.c_str(), stderr, !m_watch_fault_exit);
 			}
 			if (trig == WatchTrigger::StreamParkLog) {
-				std::fprintf(stderr, "native watch: CPU-side stall: the CP waits for stream chunk %u the worker owes (%s)\n", flag + 1u, detail);
+				std::fprintf(stderr, "native watch: stream stall (log only): %s\n", detail);
 				continue;
 			}
 			if (trig == WatchTrigger::VmFault && !m_watch_fault_exit) {

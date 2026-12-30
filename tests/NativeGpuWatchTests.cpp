@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <string_view>
 
 using Libs::Graphics::NativeGpu::FaultCid;
 using Libs::Graphics::NativeGpu::FaultVmid;
@@ -14,6 +15,7 @@ using Libs::Graphics::NativeGpu::ReservedGfxVmid;
 using Libs::Graphics::NativeGpu::WatchConfig;
 using Libs::Graphics::NativeGpu::WatchDecider;
 using Libs::Graphics::NativeGpu::WatchSample;
+using Libs::Graphics::NativeGpu::WatchStreamSnapshot;
 using Libs::Graphics::NativeGpu::WatchTrigger;
 
 namespace {
@@ -120,6 +122,19 @@ void TestStreamPark() {
 	Check(d.Feed(s) == WatchTrigger::None, "logged once");
 	s.now_ms = 3000;
 	Check(d.Feed(s) == WatchTrigger::StreamStall, "parked 3 s: T1s");
+}
+
+void TestStreamStallClass() {
+	// The same done/flag pair at chunk entry and at its outgoing wait must not give the same diagnosis.
+	WatchStreamSnapshot s {.done = 184050, .flag = 184050, .dry = 184050, .pending = 184051};
+	Check(std::string_view(s.Classify(true)) == "gpu_in_prev_chunk", "entry alone does not put the CP at the wait");
+	s.dry = 184051;
+	Check(std::string_view(s.Classify(true)) == "cp_waiting_next_chunk", "the CP reached the unpublished chunk's wait marker");
+	Check(std::string_view(s.Classify(false)) == "mixed_or_unknown", "stale counters outside an open continuation");
+	s.done = 184049;
+	Check(std::string_view(s.Classify(true)) == "mixed_or_unknown", "dry alone cannot override a stale entry marker");
+	s.done = s.flag = 184051;
+	Check(std::string_view(s.Classify(true)) == "mixed_or_unknown", "a published chunk is no longer owed");
 }
 
 void TestFaultAndReset() {
@@ -231,6 +246,7 @@ int main() {
 	TestFaultDecode();
 	TestStall();
 	TestStreamPark();
+	TestStreamStallClass();
 	TestFaultAndReset();
 	TestReservedVmid();
 	TestEmptyStreamClosePreservesWatchParkAndTrampolines();

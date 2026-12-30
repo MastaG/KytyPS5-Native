@@ -58,7 +58,7 @@ constexpr bool     FaultWrite(uint32_t status) { return ((status >> 18u) & 1u) !
 struct WatchConfig {
 	int64_t t_gfx_ms  = 2000;   // amdgpu's gfx timeout (ParseGfxLockupTimeoutMs); < 0: none
 	double  gfx_ms    = 600.0;  // T1: no gfx progress for this long
-	double  stream_ms = 3000.0; // T1s: the CP parked on a streamed DCB's next chunk for this long
+	double  stream_ms = 3000.0; // T1s: no progress on a possibly parked stream for this long
 	double  margin_ms = 1000.0; // the stop must be done this long before amdgpu's timer fires
 
 	// T1's default: 30% of amdgpu's timeout, between 0.5 and 1.5 s. The audit (PR-9) saw gfx waits up to 54 ms and
@@ -82,15 +82,36 @@ struct WatchSample {
 	bool                    gfx_pending   = false; // a gfx job of ours has not signalled
 	double                  gfx_start_ms  = 0.0;   // the oldest one's start estimate (submit, or the one before it signalling)
 	std::array<uint32_t, 3> progress {};           // the gfx rings' tracker words and the stream's chunk counter
-	bool                    stream_parked = false; // the CP has entered the last published chunk of an open stream
+	bool                    stream_parked = false; // open && done == flag; not proof of reaching the wait
 	bool                    fault_valid   = false; // AMDGPU_INFO_GPUVM_FAULT answered
 	GpuvmFault              fault;
 	bool                    reset = false; // our fence came back with an error, or the context is guilty / lost VRAM
 };
 
+// Diagnostic only: done is written on entry, dry just before the outgoing WAIT_REG_MEM.
+// Neither dry nor pending is a watchdog progress word or a measure of time spent at the wait.
+struct WatchStreamSnapshot {
+	uint32_t done;
+	uint32_t flag;
+	uint32_t dry;
+	uint32_t pending;
+
+	[[nodiscard]] constexpr const char* Classify(bool continuing) const {
+		if (continuing && done == flag && pending != 0 && pending == flag + 1u) {
+			if (dry == pending) {
+				return "cp_waiting_next_chunk";
+			}
+			if (dry == done && done != 0) {
+				return "gpu_in_prev_chunk";
+			}
+		}
+		return "mixed_or_unknown";
+	}
+};
+
 enum class WatchTrigger {
 	None,
-	StreamParkLog, // the CP waits for a chunk the worker owes: logged once, a CPU-side stall
+	StreamParkLog, // log once at T1; the stream snapshot diagnoses the stall
 	GfxStall,      // T1
 	StreamStall,   // T1s
 	VmFault,       // T2
