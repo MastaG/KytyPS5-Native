@@ -101,14 +101,14 @@ std::string Duration(double ms) {
 
 } // namespace
 
-std::string TroubleText(const Trouble& trouble) {
+std::string TroubleText(const Trouble& trouble, bool how_long) {
 	switch (trouble.word) {
 		case Word::Stands: return Text("froze %d s", static_cast<int>(trouble.ms / 1000));
-		case Word::Stops: return Text("%u stops ", trouble.count) + Duration(trouble.ms);
+		case Word::Stops: return Text("%u stops", trouble.count) + (how_long ? " " + Duration(trouble.ms) : "");
 		case Word::Froze: return "froze " + Duration(trouble.ms);
 		case Word::Slow: return Text("slow %.1f s", trouble.ms / 1000);
 		case Word::Hitches: return Text("%u hitches", trouble.count);
-		case Word::Hitch: return Text("hitch %d ms", Rounded(trouble.ms));
+		case Word::Hitch: return how_long ? Text("hitch %d ms", Rounded(trouble.ms)) : "hitch";
 		case Word::Uneven: return "uneven";
 		case Word::FgUneven: return "FG uneven";
 		case Word::MemoryShort: return "memory short";
@@ -580,49 +580,25 @@ Warn MemoryWarn(const Machine& machine) {
 
 std::vector<Part> TailParts(const Running& running) {
 	std::vector<Part> parts;
-	const auto        add = [&parts](const Feature& f, const std::string& own, const std::string& in_a_state) {
+	const auto        add = [&parts](const Feature& f, const std::string& own, const std::string& in_a_state, bool upscaler) {
         const std::string why = f.reason.empty() ? "" : ": " + f.reason;
         if (f.name.empty()) {
             return;
         }
         switch (f.state) {
-            case State::AsAsked: parts.push_back({own}); break;
-            case State::Paused: parts.push_back({in_a_state + " paused" + why, true}); break;
-            case State::Off: parts.push_back({in_a_state + " off" + why, true}); break;
-            case State::NotNeeded: parts.push_back({in_a_state + " not needed"}); break; // (nothing is wrong: the game fills the limit by itself)
-            case State::Instead: parts.push_back({f.instead + ", not " + f.name, true}); break;
+            case State::AsAsked: parts.push_back({own, false, upscaler}); break;
+            case State::Paused: parts.push_back({in_a_state + " paused" + why, true, upscaler}); break;
+            case State::Off: parts.push_back({in_a_state + " off" + why, true, upscaler}); break;
+            case State::NotNeeded: parts.push_back({in_a_state + " not needed", false, upscaler}); break; // (nothing is wrong: the game fills the limit by itself)
+            case State::Instead: parts.push_back({f.instead + ", not " + f.name, true, upscaler}); break;
         }
 	};
-	add(running.upscaler, running.upscaler.name, running.upscaler.name);
-	add(running.frame_generation, "FG " + running.frame_generation.name, "FG");
+	add(running.upscaler, running.upscaler.name, running.upscaler.name, true);
+	add(running.frame_generation, "FG " + running.frame_generation.name, "FG", false);
 	if (std::any_of(parts.begin(), parts.end(), [](const Part& p) { return p.differs; })) {
 		std::erase_if(parts, [](const Part& p) { return !p.differs; });
 	}
 	return parts;
-}
-
-std::string LineText(const Judge& judge, const Running& running, Level level) {
-	const auto  rate = judge.Rate();
-	std::string line = (rate ? std::to_string(*rate) : "–") + " fps";
-	if (judge.Generated() != 0) {
-		line += Text(" +%d", judge.Generated());
-	}
-	if (judge.Now()) {
-		line += " ▲ " + TroubleText(judge.Now());
-	} else if (const auto limit = judge.Limit(level); limit != RateLimit::None) {
-		line += std::string("  ") + LimitText(limit);
-	}
-	if (level == Level::Line) {
-		const char* before = "  ";
-		for (const auto& part: TailParts(running)) {
-			line += before + part.text;
-			before = " · ";
-		}
-	}
-	if (const auto& link = judge.LinkSays(); link && (level == Level::Line || link->warns)) {
-		line += (link->warns ? " ▲ Link " : "  Link ") + link->delay + (link->lost.empty() ? "" : " " + link->lost);
-	}
-	return line;
 }
 
 } // namespace Libs::Graphics::OverlayRules

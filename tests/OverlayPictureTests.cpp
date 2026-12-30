@@ -1,0 +1,198 @@
+// The performance overlay as it is painted (graphics/presentation/overlayPaint.h), by ImGui and the processor: that it stays within its panel, the display and an eighth of
+// it, in every mode and at every size, with real series and made-up figures of the machine.
+//   overlay_picture_tests            the tests
+//   overlay_picture_tests <folder>   also writes the pictures there (BMP)
+#include "graphics/presentation/overlayPaint.h"
+
+#include "MenuPicture.h"
+#include "OverlaySeries.h"
+
+#include <array>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <map>
+
+namespace {
+
+int     g_failed = 0, g_pictures = 0;
+ImFont* g_font = nullptr;
+
+#define CHECK(x, of)                                                                                                    \
+	do {                                                                                                                \
+		if (!(x)) g_failed++, std::printf("OverlayPictureTests.cpp:%d: failed: %s, %s\n", __LINE__, #x, (of).c_str()); \
+	} while (false)
+
+constexpr ImU32 GROUND = IM_COL32(70, 96, 120, 255);
+
+struct Case {
+	std::string name;
+	Series      series;
+	Figures     figures;
+};
+
+Feature As(std::string name, State state = State::AsAsked, std::string reason = {}, std::string instead = {}) {
+	return {std::move(name), state, std::move(reason), std::move(instead)};
+}
+
+// Made up, but for the frames; what a run of PPSA07631 had on the BC-250 is about this.
+Figures Usual(const Series& s) {
+	Figures f;
+	double  ms = 0;
+	for (const double frame: s.frames) {
+		ms += frame / static_cast<double>(s.frames.size());
+	}
+	f.frame_ms       = ms;
+	f.gpu_ms         = ms * 0.93;
+	f.picture        = Figures::Picture {1440, true, "FSR 4 Lite", 2160};
+	f.running        = {As("FSR 4"), {}};
+	f.generator      = "FSR 3.1";
+	f.gpu_celsius    = 78;
+	f.gpu_mhz        = 1963;
+	f.cpu_percent    = 58;
+	f.cpu_celsius    = 77;
+	f.busiest_thread = s.machine.busiest_thread;
+	f.free_bytes     = 2458ull << 20;
+	f.refresh_hz     = 120;
+	f.frame_limit    = 60;
+	f.vrr            = true;
+	f.clock          = "21:14";
+	f.second_of_day  = 21 * 3600 + 14 * 60 + 30;
+	f.title          = "PPSA00000 v01.000";
+	f.build          = "1a2b3c4d5";
+	return f;
+}
+
+Libs::Link::Figures App(bool weak, bool headset) {
+	using Libs::Link::Times;
+	Libs::Link::Figures f {.input = Times {8400, 17900}, .encode = Times {1900, 2600}, .network = Times {10800, 12100}, .display = Times {3300, 8100}, .total = Times {24200, 31000}, .kbit = 118000, .quality = 100, .dropped = {}, .dropped_in_all = {}};
+	if (weak) {
+		f.total        = Times {61400, 96000};
+		f.kbit         = 41000;
+		f.quality      = 60;
+		f.dropped.lost = 8;
+	}
+	if (headset) {
+		f.headset = {.per_second = 120, .pose = Times {19000, 31000}};
+	}
+	return f;
+}
+void Connect(Case& c, bool weak, bool headset) {
+	c.figures.link        = App(weak, headset);
+	c.figures.link_limit  = weak ? Libs::Link::Limit::Network : Libs::Link::Limit::None;
+	c.series.machine.link = Machine::Link {static_cast<uint32_t>(c.figures.link->dropped.All()), c.figures.link->total->middle_us / 1000.0, headset};
+}
+
+std::vector<Case> Cases() {
+	std::map<std::string, Series> runs;
+	for (auto& s: Read(KYTY_OVERLAY_RECORDINGS)) {
+		runs[s.name] = s;
+	}
+	std::vector<Case> cases;
+	const auto        add = [&](const char* name, const char* run) -> Case& {
+		const auto& s = runs.at(run);
+		return cases.emplace_back(name, s, Usual(s));
+	};
+	add("smooth", "smooth60");
+	add("gpu_limited", "gpu_limited").figures.running = {};
+	cases.back().figures.picture                       = Figures::Picture {1440, true, "", 2160};
+	const Running dlss {As("DLSS"), As("2x")};
+	add("fg_even", "fg_even").figures.running     = dlss;
+	add("fg_uneven", "fg_uneven").figures.running = dlss;
+	auto& hard                                    = add("hard", "hard_case");
+	hard.figures.running                          = {As("FSR 4"), As("2x", State::Paused, "memory")};
+	hard.figures.memory                           = Warn::Near;
+	hard.figures.free_bytes                       = 184ull << 20;
+	auto& loads                                   = add("loading", "freeze_loading");
+	loads.figures.stall_percent                   = 14;
+	loads.figures.memory                          = Warn::Hot;
+	auto& hot                                     = add("hot", "cpu_limited");
+	hot.figures.heat                              = Warn::Hot;
+	hot.figures.gpu_celsius                       = 90;
+	hot.figures.gpu_mhz                           = 1843;
+	hot.figures.running                           = {As("Full", State::Instead, "", "FSR 4 Lite"), As("2x", State::NotNeeded, "limit 60")};
+	Connect(add("link", "smooth60"), false, false);
+	Connect(add("link_weak", "fg_uneven"), true, false);
+	cases.back().figures.running = dlss;
+	Connect(add("headset", "smooth60"), false, true);
+	Connect(add("headset_weak", "smooth60"), true, true);
+	cases.back().figures.running = dlss;
+	// Nobody knows anything of the machine.
+	auto& bare   = add("nothing_known", "smooth60");
+	bare.figures = {};
+	// Before the first picture.
+	auto& none         = add("no_picture", "smooth60");
+	none.series.frames = {};
+	return cases;
+}
+
+constexpr std::array LEVELS {std::pair {Level::Fps, "1-fps"}, std::pair {Level::Line, "2-line"}, std::pair {Level::Bar, "3-bar"}, std::pair {Level::Panel, "4-panel"}, std::pair {Level::Full, "5-full"}};
+
+void Draw(const Case& c, Level level, const char* mode, int width, int height, const std::string& folder) {
+	const std::string of      = c.name + " " + mode + " " + std::to_string(height);
+	const float       scale   = static_cast<float>(height) / 1080;
+	const auto        measure = [scale](std::string_view text, float size) { return TextWidth(g_font, text, size * scale) / scale; };
+	const double      end     = c.series.frames.empty() ? 1000 : Length(c.series);
+	const auto        judge   = Replay(c.series, end);
+	const auto        picture = Compose(judge, c.figures, level, measure);
+	const auto&       a       = picture.arranged;
+
+	ImGui::GetIO().DisplaySize = {static_cast<float>(width), static_cast<float>(height)};
+	ImGui::NewFrame();
+	auto*        list   = ImGui::GetBackgroundDrawList();
+	const ImVec2 corner = Paint(list, picture, g_font, scale);
+	ImVec2       low {1e9f, 1e9f}, high {0, 0};
+	for (const auto& v: list->VtxBuffer) {
+		low  = {std::min(low.x, v.pos.x), std::min(low.y, v.pos.y)};
+		high = {std::max(high.x, v.pos.x), std::max(high.y, v.pos.y)};
+	}
+	ImGui::Render();
+	const MenuPicture drawn(width, height, GROUND);
+	g_pictures++;
+
+	const float w = high.x - std::max(0.0f, low.x), h = high.y - std::max(0.0f, low.y);
+	CHECK(corner.x <= static_cast<float>(width) && corner.y <= static_cast<float>(height), of);
+	CHECK(high.x <= corner.x + Arranged::SHADOW * scale + 1.5f && high.y <= corner.y + (Arranged::SHADOW + Arranged::SHADOW_DOWN) * scale + 1.5f, of);
+	CHECK(w * h * 8 <= static_cast<float>(width) * static_cast<float>(height), of);
+	CHECK(level != Level::Line || a.width <= 672, of);
+	CHECK(level != Level::Bar || a.width <= (c.figures.link && c.figures.link->headset ? 1440 : 1640), of);
+	// The panel's own right edge is free: nothing runs over it.
+	const auto ground = [&](float x, float y) { return drawn.At(x, y); };
+	for (float y = (a.y > 0 ? a.y + 8 : 1) * scale; y < corner.y - 8 * scale; y++) {
+		const auto at = ground(corner.x - 3, y);
+		CHECK((at & 255u) < 60 && (at >> 8u & 255u) < 60, of + " at the edge, line " + std::to_string(static_cast<int>(y)));
+		if (g_failed > 20) return;
+	}
+	if (height == 1080) std::printf("  %-14s %-8s %4.0f x %3.0f  %s\n", c.name.c_str(), mode, a.width, a.height, TextOf(a.head).c_str());
+	if (!folder.empty()) {
+		MenuPicture save = drawn;
+		CHECK(save.Save(folder + "/" + c.name + "-" + mode + "-" + std::to_string(height) + ".bmp"), of);
+	}
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+	const std::string folder = argc > 1 ? argv[1] : "";
+	if (!folder.empty()) std::filesystem::create_directories(folder);
+	IMGUI_CHECKVERSION();
+	ImGui::CreateContext();
+	auto& io        = ImGui::GetIO();
+	io.IniFilename  = nullptr;
+	io.LogFilename  = nullptr;
+	io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+	for (const char* path: {"/usr/share/fonts/TTF/DejaVuSansCondensed.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSansCondensed.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+	                        "/usr/share/fonts/TTF/DejaVuSans.ttf"}) {
+		if (g_font == nullptr && std::filesystem::exists(path)) g_font = io.Fonts->AddFontFromFileTTF(path);
+	}
+	if (g_font == nullptr) g_font = io.Fonts->AddFontDefault();
+	for (const auto& c: Cases()) {
+		for (const auto& [level, mode]: LEVELS) {
+			for (const auto& [width, height]: {std::pair {1920, 1080}, {3840, 2160}, {1280, 720}}) {
+				if (height == 1080 || c.name == "fg_uneven" || c.name == "headset_weak") Draw(c, level, mode, width, height, folder);
+			}
+		}
+	}
+	std::printf("OverlayPictureTests: %d pictures, %d failed\n", g_pictures, g_failed);
+	return g_failed != 0 ? 1 : 0;
+}

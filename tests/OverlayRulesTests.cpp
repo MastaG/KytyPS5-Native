@@ -3,7 +3,9 @@
 //   overlay_rules_tests           the tests
 //   overlay_rules_tests -v        also what was said, and for how much of the time
 //   overlay_rules_tests <file>    judges the series in a file (as tests/data/overlay-recordings.txt) and prints the lines
-#include "graphics/presentation/overlayRules.h"
+#include "graphics/presentation/overlayLayout.h"
+
+#include "OverlaySeries.h"
 
 #include <algorithm>
 #include <atomic>
@@ -30,61 +32,11 @@ void* operator new(size_t size) {
 void operator delete(void* p) noexcept { std::free(p); }
 void operator delete(void* p, size_t) noexcept { std::free(p); }
 
-using namespace Libs::Graphics::OverlayRules;
-
 namespace {
 
 int    g_failed = 0, g_cases = 0;
 size_t g_moments = 0;
 bool   g_tells   = false;
-
-struct Shown {
-	double ms;
-	PictureKind kind;
-};
-
-struct Series {
-	std::string         name;
-	std::vector<double> frames;
-	std::vector<Shown>  shown; // empty: no frame generation, the frames themselves
-	Machine             machine;
-	Running             running;
-};
-
-double Length(const Series& s) {
-	double ms = 0;
-	for (const double f: s.frames) {
-		ms += f;
-	}
-	return ms;
-}
-
-// Until `end`; `each` after every judgement.
-Judge Replay(const Series& s, double end, const std::function<void(const Judge&, double)>& each = {}) {
-	Judge judge;
-	judge.Generates(!s.shown.empty());
-	size_t      frame = 0, picture = 0;
-	double      frame_at = s.frames.empty() ? 0 : s.frames[0], picture_at = s.shown.empty() ? 0 : s.shown[0].ms;
-	const double first = std::fmod(end, Judge::TICK_MS);
-	for (double now = first > 0 ? first : Judge::TICK_MS; now <= end + 0.01; now += Judge::TICK_MS) {
-		while (frame < s.frames.size() && frame_at <= now + 0.01) {
-			judge.Frame(frame_at, s.frames[frame]);
-			if (s.shown.empty()) {
-				judge.Shown(frame_at, s.frames[frame], PictureKind::Real);
-			}
-			frame_at += ++frame < s.frames.size() ? s.frames[frame] : 0;
-		}
-		while (picture < s.shown.size() && picture_at <= now + 0.01) {
-			judge.Shown(picture_at, s.shown[picture].ms, s.shown[picture].kind);
-			picture_at += ++picture < s.shown.size() ? s.shown[picture].ms : 0;
-		}
-		judge.Tick(now, s.machine);
-		if (each) {
-			each(judge, now);
-		}
-	}
-	return judge;
-}
 
 bool Has(const std::string& text, const char* part) {
 	return text.find(part) != std::string::npos;
@@ -336,46 +288,7 @@ void MadeUp() {
 	Say(low, {"memory short"}, {});
 }
 
-// ---- Recordings: "series <name>", then "frames", "shown" (r and g), "machine" and "gpu" with their numbers
-
-std::vector<Series> Read(const std::string& file) {
-	std::ifstream       in(file);
-	std::vector<Series> all;
-	std::string         line;
-	while (std::getline(in, line)) {
-		std::istringstream words(line);
-		std::string        key;
-		if (!(words >> key) || key[0] == '#') continue;
-		if (key == "series") {
-			all.emplace_back();
-			std::getline(words >> std::ws, all.back().name);
-			continue;
-		}
-		if (all.empty()) continue;
-		auto& s = all.back();
-		if (key == "frames") {
-			for (double ms = 0; words >> ms;) s.frames.push_back(ms);
-		} else if (key == "shown") {
-			char kind = 0;
-			for (double ms = 0; words >> kind >> ms;) s.shown.push_back({ms, kind == 'g' ? PictureKind::Generated : PictureKind::Real});
-		} else if (key == "machine") { // refresh, limit, VRR, busiest thread, stall
-			words >> s.machine.refresh_hz >> s.machine.frame_limit >> s.machine.vrr >> s.machine.busiest_thread >> s.machine.stall_percent;
-		} else if (key == "gpu") { // frame, graphics, compute, either (-1: not known), waits (-1: not known)
-			Machine::Gpu gpu;
-			double       compute = -1, either = -1, waits = -1;
-			words >> gpu.frame >> gpu.graphics >> compute >> either >> waits;
-			if (compute >= 0) gpu.compute = compute;
-			if (either >= 0) gpu.either = either;
-			if (waits >= 0) gpu.waits = waits;
-			s.machine.gpu = gpu;
-		} else if (key == "timer") {
-			int timer = 0;
-			words >> timer;
-			s.machine.timer = timer != 0;
-		}
-	}
-	return all;
-}
+// ---- Recordings
 
 void Recorded(const std::string& file) {
 	struct Truth {
@@ -498,7 +411,7 @@ void Warms() {
 		double celsius, mhz, busy = 100;
 	};
 	const std::optional<Heat::Limits> limits = Heat::Limits {90, 85, 1963};
-	const auto after = [&limits](const std::vector<Look>& looks, const std::optional<Heat::Limits>& by) {
+	const auto after = [](const std::vector<Look>& looks, const std::optional<Heat::Limits>& by) {
 		Heat        heat;
 		std::string said;
 		for (const auto& look: looks) {

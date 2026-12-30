@@ -71,7 +71,7 @@ struct Trouble {
 
 	explicit operator bool() const { return word != Word::None; }
 };
-[[nodiscard]] std::string TroubleText(const Trouble& trouble); // "6 stops 4.4 s", "3 hitches", "FG uneven"; none: empty
+[[nodiscard]] std::string TroubleText(const Trouble& trouble, bool how_long = true); // "6 stops 4.4 s", "3 hitches", "FG uneven"; none: empty
 
 enum class RateLimit : uint8_t { None, Gpu, Cpu };
 [[nodiscard]] const char* LimitText(RateLimit limit);
@@ -159,6 +159,8 @@ public:
 	// From the line on; "CPU limit" in the panels only, for as long as nobody sees whether the title waits for a timer.
 	[[nodiscard]] RateLimit Limit(Level level) const { return level < (m_limit.now == RateLimit::Cpu && !m_sees_timer ? Level::Panel : Level::Line) ? RateLimit::None : m_limit.now; }
 	[[nodiscard]] bool  Fair() const { return m_fair; } // means over the last seconds tell something: not across stops
+	[[nodiscard]] double LongestUsual() const { return m_longer; } // of the ordinary ones: a title that goes 25, 42, 25 has two
+	[[nodiscard]] double Seen() const { return m_now; } // the last Tick
 	[[nodiscard]] double Beat() const { return m_beat; } // the title's usual time between two pictures; 0: not known yet
 
 	// While an app is connected, always: how old its pictures are says something also when all is well.
@@ -280,10 +282,9 @@ private:
 struct Part {
 	std::string text;
 	bool        differs = false;
+	bool        upscaler = false;
 };
 [[nodiscard]] std::vector<Part> TailParts(const Running& running);
-// The head line as a text: "33 fps +33 ▲ FG uneven  DLSS · FG 2x". Drawn it is the same words in the same order.
-[[nodiscard]] std::string LineText(const Judge& judge, const Running& running, Level level);
 
 } // namespace Libs::Graphics::OverlayRules
 

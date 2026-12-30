@@ -493,9 +493,17 @@ target_include_directories(eye_layers_tests PRIVATE ${inc_headers})
 add_executable(overlay_code_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayCodeTests.cpp")
 target_include_directories(overlay_code_tests PRIVATE ${inc_headers})
 
-add_executable(overlay_rules_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayRulesTests.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp")
+add_executable(overlay_rules_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayRulesTests.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/presentation/overlayLayout.cpp")
 target_compile_definitions(overlay_rules_tests PRIVATE KYTY_OVERLAY_RECORDINGS="${KYTY_TESTS_DIR}/data/overlay-recordings.txt")
 target_include_directories(overlay_rules_tests PRIVATE ${inc_headers})
+
+# The same overlay painted by the real ImGui, on the processor.
+add_executable(overlay_picture_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayPictureTests.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp"
+	"${KYTY_SOURCE_DIR}/graphics/presentation/overlayLayout.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayPaint.cpp")
+target_compile_definitions(overlay_picture_tests PRIVATE KYTY_OVERLAY_RECORDINGS="${KYTY_TESTS_DIR}/data/overlay-recordings.txt")
+target_include_directories(overlay_picture_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")
+target_link_libraries(overlay_picture_tests PRIVATE imgui SDL3::SDL3-static)
 
 add_executable(headset_overlay_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/HeadsetOverlayTests.cpp")
 target_link_libraries(headset_overlay_tests common fmt::fmt Vulkan::Headers Threads::Threads)
@@ -1016,6 +1024,7 @@ if(BUILD_TESTING)
 	add_test(NAME eye_layers COMMAND $<TARGET_FILE:eye_layers_tests>)
 	add_test(NAME overlay_code COMMAND $<TARGET_FILE:overlay_code_tests>)
 	add_test(NAME overlay_rules COMMAND $<TARGET_FILE:overlay_rules_tests>)
+	add_test(NAME overlay_picture COMMAND $<TARGET_FILE:overlay_picture_tests>)
 	add_test(NAME headset_overlay COMMAND $<TARGET_FILE:headset_overlay_tests>)
 	add_test(NAME headset_link COMMAND $<TARGET_FILE:headset_link_tests>)
 	add_test(NAME video_out_vrr COMMAND $<TARGET_FILE:video_out_vrr_tests>)
@@ -1131,6 +1140,7 @@ if(BUILD_TESTING)
 		eye_layers_tests
 		overlay_code_tests
 		overlay_rules_tests
+		overlay_picture_tests
 		headset_overlay_tests
 		headset_link_tests
 		video_out_vrr_tests

@@ -1,0 +1,143 @@
+#ifndef EMULATOR_SRC_GRAPHICS_PRESENTATION_OVERLAYLAYOUT_H_
+#define EMULATOR_SRC_GRAPHICS_PRESENTATION_OVERLAYLAYOUT_H_
+
+#include "graphics/presentation/linkFigures.h"
+#include "graphics/presentation/overlayRules.h"
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// What of the performance overlay stands where, from what is judged (overlayRules.h) and what is measured. No graphics types; performanceOverlay.cpp paints it.
+// All lengths are for a display of 1920 x 1080. What nobody measured is left out: no "n/a", no 0 in its place.
+namespace Libs::Graphics::OverlayRules {
+
+// Labels have a hue that says which figure it is, never whether it is good. Values are Text, or Near and Hot while the machine itself is at a limit (Warn).
+enum class Tint : uint8_t { Text, Dim, Fps, Upscaler, Gpu, Cpu, Free, Link, Real, Generated, Near, Hot };
+
+// What is measured, once a second or so.
+struct Figures {
+	Running running;
+	// How the picture is made.
+	struct Picture {
+		int         render_h = 0;     // 0: the game's size, which is not known
+		bool        up_to    = false; // it changes with the load, up to that
+		std::string upscaler;         // that runs; empty: the game's own
+		int         output_h = 0;
+	};
+	std::optional<Picture> picture;
+
+	std::string            generator; // of the generated pictures: "MAKO"; before the name in `running`
+
+	std::optional<double> gpu_ms, frame_ms; // of one frame: the GPU busy with it, its waits included, and all of it
+	std::optional<double> gpu_celsius, gpu_mhz, cpu_percent, cpu_celsius, busiest_thread;
+	Warn                  heat = Warn::None; // the GPU's
+	std::optional<uint64_t> free_bytes;
+	double                stall_percent = 0;
+	Warn                  memory = Warn::None;
+
+	std::optional<Libs::Link::Figures> link;
+	Libs::Link::Limit                  link_limit = Libs::Link::Limit::None;
+
+	double refresh_hz = 0, frame_limit = 0; // 0: not known, none
+	bool   vrr = false, hdr = false;
+
+	std::string clock;              // "21:14"
+	int         second_of_day = -1; // now; -1: not known
+	std::string title, build;       // "PPSA01234 v01.000"
+};
+
+struct Piece {
+	enum class Kind : uint8_t { Text, Sign, Rule, Graph };
+	Kind        kind = Kind::Text;
+	std::string text;
+	Tint        tint   = Tint::Text;
+	float       before = 0;
+};
+struct Group {
+	std::vector<Piece> pieces;
+	int                goes = 0; // 1 is the first to go when it gets too wide; 0: stays
+};
+
+struct Row {
+	enum class Kind : uint8_t { Fact, Trouble, Graph, Gap };
+	struct Value {
+		std::string text;
+		Tint        tint = Tint::Text;
+	};
+	Kind                     kind = Kind::Fact;
+	std::string              label; // Trouble: its words
+	Tint                     hue = Tint::Dim;
+	std::vector<Value>       values;
+	std::optional<double>    bar;           // 0 to 1, behind the value
+	std::optional<PictureKind> mark;        // before the label, as in the graph
+	std::string              at;            // Trouble: when
+	bool                     fresh = false; // Trouble: it counts for the word
+	bool                     legend = false, apart = false; // Graph; apart: a line each for real and generated pictures
+	float                    goes = 0;      // the largest goes first when it gets too large; 0: stays
+};
+
+// The width of a text in a size (its em).
+using Measure = std::function<float(std::string_view text, float size)>;
+
+struct Arranged {
+	static constexpr float HEAD_SIZE = 26, ROW_SIZE = 20, HEAD_HEIGHT = 34, PAD = 14, GROUP_GAP = 20;
+	static constexpr float SIGN = HEAD_SIZE * 0.7f, RULE = 14, GRAPH_WIDTH = 150, GRAPH_HEIGHT = 23; // in the head
+	static constexpr float SHADOW = 6, SHADOW_DOWN = 2; // around it, and so much further down
+	static constexpr float VALUE_GAP = 13; // between two values of a row
+
+	std::vector<Group> head;
+	std::vector<Row>   rows;
+	std::string        corner; // the time, at the right end of a panel's head
+	bool               still = false;
+	float              x = 0, y = 0, width = 0, height = 0;
+	float              pitch  = 33; // from one row to the next
+	float              values = 0;  // from the left of the text to the rows' values
+
+	[[nodiscard]] float HeightOf(const Row& row) const;
+	[[nodiscard]] float Area() const; // with its shadow, as far as that is on the display
+};
+[[nodiscard]] float WidthOf(const Piece& piece, const Measure& measure); // with what is before it
+[[nodiscard]] float WidthOf(const std::vector<Group>& head, const Measure& measure);
+
+// The head: the rate, a trouble or a limit, what runs, the link; in the bar the machine too. Without `measure` nothing is left out for its width.
+[[nodiscard]] std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level, const Measure& measure);
+// As a text: "33 fps +33 ▲ FG uneven  DLSS · FG 2x".
+[[nodiscard]] std::string TextOf(const std::vector<Group>& head);
+[[nodiscard]] std::string LineText(const Judge& judge, const Running& running, Level level);
+
+[[nodiscard]] Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const Measure& measure);
+
+// The last ten seconds, a mark for each picture: across when, up how long it stood. In a box of `width` and `height` from its upper left corner.
+struct GraphMark {
+	float x = 0, y = 0, width = 0, height = 0;
+	Tint  tint  = Tint::Real;
+	float alpha = 1;
+};
+struct Graph {
+	std::vector<GraphMark> marks;
+	std::vector<double>    lines_ms; // the usual time between two pictures; apart: before a real one, before a generated one
+	std::vector<float>     lines_y;
+};
+[[nodiscard]] Graph MakeGraph(const Judge& judge, float width, float height, bool apart);
+
+// Against burning in. The rate dims when nothing has changed for half a minute, and the text goes round a little inside its strip, a step in three minutes.
+class Rest {
+public:
+	[[nodiscard]] bool Still(const std::string& line, double now); // milliseconds
+	struct Off {
+		float x = 0, y = 0;
+	};
+	[[nodiscard]] static Off Wander(double now);
+
+private:
+	std::string m_line;
+	double      m_since = 0;
+};
+
+} // namespace Libs::Graphics::OverlayRules
+
+#endif // EMULATOR_SRC_GRAPHICS_PRESENTATION_OVERLAYLAYOUT_H_

@@ -1,0 +1,560 @@
+#include "graphics/presentation/overlayLayout.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <iterator>
+#include <utility>
+
+namespace Libs::Graphics::OverlayRules {
+
+namespace {
+
+constexpr float  DISPLAY_WIDTH = 1920, DISPLAY_HEIGHT = 1080;
+constexpr float  LINE_MOST = 672;                           // a third of the display: it stays left of what titles have in the middle
+constexpr float  BAR_MOST = 1640, BAR_MOST_HEADSET = 1440;  // KytyLink's sign begins at 1666. In a headset both sides stay free
+constexpr float  HEADSET_X = 240, HEADSET_Y = 200;          // the picture's edges are out of sight there
+constexpr float  PANEL_LEAST = 372, LABEL_LEAST = 84;
+constexpr float  LARGEST = DISPLAY_WIDTH * DISPLAY_HEIGHT / 8; // what can have an image of its own (SystemOverlay::PanelOf)
+constexpr double SHOWN_FOR = 10000;                            // the graph
+constexpr double STILL_AFTER = 30000, WANDERS = 180000;
+
+[[gnu::format(printf, 1, 2)]] std::string Text(const char* format, ...) {
+	char    buffer[96];
+	va_list args;
+	va_start(args, format);
+	std::vsnprintf(buffer, sizeof(buffer), format, args);
+	va_end(args);
+	return buffer;
+}
+
+int Rounded(double v) {
+	return static_cast<int>(std::floor(v + 0.5));
+}
+
+Tint TintOf(Warn warn) {
+	return warn == Warn::Hot ? Tint::Hot : warn == Warn::Near ? Tint::Near : Tint::Text;
+}
+
+std::string Degrees(const std::optional<double>& celsius) {
+	return celsius ? Text("%d °C", Rounded(*celsius)) : std::string();
+}
+
+std::string Percent(const std::optional<double>& percent) {
+	return percent ? Text("%d %%", Rounded(*percent)) : std::string();
+}
+
+std::string Free(const Figures& f) {
+	if (!f.free_bytes) {
+		return {};
+	}
+	const double mib = static_cast<double>(*f.free_bytes) / (1024.0 * 1024.0);
+	return mib >= 1000 ? Text("%.1f GB", mib / 1024) : Text("%d MB", Rounded(mib));
+}
+
+std::string Lines(int height) {
+	return height == 2160 ? "4K" : Text("%dp", height);
+}
+
+std::string Mbit(const Libs::Link::Figures& link) {
+	return link.kbit != 0 ? Text("%.0f Mbit/s", link.kbit / 1000.0) : std::string();
+}
+
+Tint StreamTint(const Libs::Link::Figures& link) {
+	return link.quality != 0 && link.quality < Libs::Link::LimitRule::FULL ? Tint::Near : Tint::Text;
+}
+
+// How much of a frame the GPU is busy with it. Nothing: not measured, or no mean is fair.
+std::optional<double> GpuShare(const Judge& judge, const Figures& f) {
+	if (!f.gpu_ms || !f.frame_ms || *f.frame_ms <= 0 || !judge.Fair()) {
+		return std::nullopt;
+	}
+	return std::clamp(*f.gpu_ms / *f.frame_ms, 0.0, 1.0);
+}
+
+Piece Words(std::string text, Tint tint, float before = 0) {
+	return {.kind = Piece::Kind::Text, .text = std::move(text), .tint = tint, .before = before};
+}
+
+Piece Mark(Piece::Kind kind) {
+	return {.kind = kind, .text = {}};
+}
+
+// A label and what is measured of it; nothing without a value.
+void AddFigure(std::vector<Group>& head, const char* label, Tint hue, std::vector<Row::Value> values, int goes = 0) {
+	std::erase_if(values, [](const Row::Value& v) { return v.text.empty(); });
+	if (values.empty()) {
+		return;
+	}
+	Group group;
+	group.goes = goes;
+	group.pieces.push_back(Mark(Piece::Kind::Rule));
+	group.pieces.push_back(Words(label, hue));
+	float before = 8;
+	for (auto& value: values) {
+		group.pieces.push_back(Words(std::move(value.text), value.tint, before));
+		before = 13;
+	}
+	head.push_back(std::move(group));
+}
+
+void AddLink(std::vector<Group>& head, const Judge& judge, const Figures& figures, Level level) {
+	const auto& says = judge.LinkSays();
+	if (!says || (level != Level::Line && level != Level::Bar && !says->warns)) {
+		return;
+	}
+	Group group;
+	if (level == Level::Bar) {
+		group.pieces.push_back(Mark(Piece::Kind::Rule));
+	}
+	if (says->warns) {
+		group.pieces.push_back(Mark(Piece::Kind::Sign));
+	}
+	group.pieces.push_back(Words("Link", Tint::Link, says->warns ? 8 : 0));
+	group.pieces.push_back(Words(says->delay, Tint::Text, 8));
+	if (level == Level::Bar && figures.link && figures.link->kbit != 0) {
+		group.pieces.push_back(Words(Mbit(*figures.link), StreamTint(*figures.link), 13));
+	}
+	if (!says->lost.empty()) {
+		group.pieces.push_back(Words(says->lost, Tint::Hot, 13));
+	}
+	head.push_back(std::move(group));
+}
+
+Group One(Piece piece, int goes = 0) {
+	Group group;
+	group.pieces.push_back(std::move(piece));
+	group.goes = goes;
+	return group;
+}
+
+Group TailGroup(const std::vector<Part>& parts) {
+	Group group;
+	for (const auto& part: parts) {
+		const bool first = group.pieces.empty();
+		if (!first) {
+			group.pieces.push_back(Words("·", Tint::Dim, 7));
+		}
+		group.pieces.push_back(Words(part.text, part.differs ? Tint::Text : Tint::Upscaler, first ? 0 : 7));
+	}
+	return group;
+}
+
+Group TroubleGroup(std::string words) {
+	Group group = One(Mark(Piece::Kind::Sign));
+	group.pieces.push_back(Words(std::move(words), Tint::Text, 8));
+	return group;
+}
+
+// "2x paused: memory", "FSR 4 Lite, not Full"
+std::string StateText(const Feature& feature) {
+	const std::string why = feature.reason.empty() ? "" : ": " + feature.reason;
+	switch (feature.state) {
+		case State::AsAsked: break;
+		case State::Paused: return feature.name + " paused" + why;
+		case State::Off: return feature.name + " off" + why;
+		case State::NotNeeded: return feature.name + " not needed" + why;
+		case State::Instead: return (feature.instead.starts_with("FG ") ? feature.instead.substr(3) : feature.instead) + ", not " + feature.name;
+	}
+	return feature.name;
+}
+
+// The rows, with a gap between two groups of them.
+class Rows {
+public:
+	void Next() { m_gap = !m_rows.empty(); }
+	Row& Add(Row::Kind kind, std::string label = {}, Tint hue = Tint::Dim) {
+		if (std::exchange(m_gap, false)) {
+			m_rows.emplace_back().kind = Row::Kind::Gap;
+		}
+		auto& row = m_rows.emplace_back();
+		row.kind  = kind;
+		row.label = std::move(label);
+		row.hue   = hue;
+		return row;
+	}
+	// Nothing when no value is known.
+	Row* Fact(const char* label, Tint hue, std::vector<Row::Value> values, float goes = 0) {
+		std::erase_if(values, [](const Row::Value& v) { return v.text.empty(); });
+		if (values.empty()) {
+			return nullptr;
+		}
+		auto& row  = Add(Row::Kind::Fact, label, hue);
+		row.values = std::move(values);
+		row.goes   = goes;
+		return &row;
+	}
+	Row* Fact(const char* label, Tint hue, std::string value, float goes = 0) {
+		std::vector<Row::Value> values;
+		values.push_back({std::move(value), Tint::Text});
+		return Fact(label, hue, std::move(values), goes);
+	}
+	[[nodiscard]] std::vector<Row> Take() { return std::move(m_rows); }
+
+private:
+	std::vector<Row> m_rows;
+	bool             m_gap = false;
+};
+
+void MachineRows(Rows& rows, const Judge& judge, const Figures& f, Level level) {
+	if (f.gpu_ms && f.frame_ms && *f.frame_ms > 0) {
+		const auto share = GpuShare(judge, f);
+		rows.Fact("GPU busy", Tint::Gpu, share ? Text("%.1f of %.1f ms", *f.gpu_ms, *f.frame_ms) : "–")->bar = share;
+	}
+	const bool hot = f.heat == Warn::Hot;
+	rows.Fact("GPU", Tint::Gpu, {{Degrees(f.gpu_celsius), TintOf(f.heat)}, {f.gpu_mhz && (hot || level == Level::Full) ? Text("%.0f MHz", *f.gpu_mhz) : "", hot ? Tint::Hot : Tint::Text}});
+	rows.Fact("CPU", Tint::Cpu, {{Percent(f.cpu_percent), Tint::Text}, {Degrees(f.cpu_celsius), Tint::Text}});
+	rows.Fact("Free", Tint::Free, {{Free(f), TintOf(f.memory)}});
+	rows.Fact("Stall", Tint::Free, {{f.stall_percent >= 1 ? Percent(f.stall_percent) : "", f.memory == Warn::Hot ? Tint::Hot : Tint::Text}}, 5.5f);
+}
+
+void PictureRows(Rows& rows, const Figures& f) {
+	const auto& upscaler = f.running.upscaler;
+	if (f.picture) {
+		const auto& p    = *f.picture;
+		std::string text = p.render_h != 0 ? (p.up_to ? "up to " : "") + Lines(p.render_h) : std::string();
+		for (const auto& part: {p.upscaler, p.output_h != 0 ? Lines(p.output_h) : std::string()}) {
+			if (!part.empty()) {
+				text += (text.empty() ? "" : " → ") + part;
+			}
+		}
+		rows.Fact("Picture", Tint::Upscaler, text);
+	}
+	if (upscaler.state != State::AsAsked) {
+		rows.Fact("Upscaler", Tint::Upscaler, StateText(upscaler));
+	} else if (f.picture && f.picture->upscaler.empty()) {
+		rows.Fact("Upscaler", Tint::Upscaler, "game's own");
+	}
+	rows.Fact("FG", Tint::Upscaler, f.running.frame_generation.name.empty() ? "off" : (f.generator.empty() ? "" : f.generator + " ") + StateText(f.running.frame_generation));
+}
+
+void LinkRows(Rows& rows, const Figures& figures, Level level) {
+	if (!figures.link) {
+		return;
+	}
+	const auto& f  = *figures.link;
+	const auto  ms = [](const std::optional<Libs::Link::Times>& t, int digits) { return t ? Text("%.*f ms", digits, t->middle_us / 1000.0) : std::string(); };
+	rows.Fact("Link", Tint::Link, {{ms(f.total, 0), Tint::Text}, {f.total && f.total->worst_us != 0 ? Text("worst %d", Rounded(f.total->worst_us / 1000.0)) : "", Tint::Dim}});
+	rows.Fact("Stream", Tint::Link, {{Mbit(f), StreamTint(f)}});
+	if (const auto lost = f.dropped.All(); lost != 0) {
+		rows.Fact("Lost", Tint::Link, {{Text("%llu a second", static_cast<unsigned long long>(lost)), Tint::Hot}});
+	}
+	switch (figures.link_limit) {
+		case Libs::Link::Limit::Network: rows.Fact("Slowed by", Tint::Link, "the network"); break;
+		case Libs::Link::Limit::Device: rows.Fact("Slowed by", Tint::Link, "the device"); break;
+		case Libs::Link::Limit::Game: rows.Fact("Slowed by", Tint::Link, "the game"); break;
+		case Libs::Link::Limit::None: break;
+	}
+	if (f.headset) {
+		rows.Fact("Headset", Tint::Link, Text("%u a second", f.headset->per_second));
+		rows.Fact("Pose age", Tint::Link, ms(f.headset->pose, 0), 0.5f);
+	}
+	if (level == Level::Full) {
+		rows.Fact("Encode", Tint::Link, ms(f.encode, 1), 1.3f);
+		rows.Fact("Network", Tint::Link, ms(f.network, 1), 1.3f);
+		rows.Fact("App", Tint::Link, ms(f.display, 1), 1.3f);
+		rows.Fact("Input", Tint::Link, ms(f.input, 1), 1.3f);
+	}
+}
+
+void DeveloperRows(Rows& rows, const Judge& judge, const Figures& f) {
+	const auto&        shown  = judge.All();
+	const auto&        titles = judge.Frames();
+	std::vector<float> frames;
+	uint32_t           late = 0, all = 0;
+	for (uint64_t i = titles.After(judge.Seen() - SHOWN_FOR); i < titles.End(); i++) {
+		frames.push_back(titles[i].ms);
+	}
+	for (uint64_t i = shown.After(judge.Seen() - SHOWN_FOR); i < shown.End(); i++) {
+		all++;
+		late += shown[i].late ? 1 : 0;
+	}
+	rows.Next();
+	if (!frames.empty()) {
+		const auto at = frames.begin() + static_cast<ptrdiff_t>(std::min(frames.size() - 1, frames.size() * 95 / 100));
+		std::nth_element(frames.begin(), at, frames.end());
+		rows.Fact("Frames", Tint::Fps, Text("95 %% under %.1f ms", static_cast<double>(*at)), 3);
+	}
+	rows.Fact("Long", Tint::Fps, late != 0 ? Text("%.1f %%", 100.0 * late / all) : "", 2);
+	rows.Next();
+	rows.Fact("Busiest", Tint::Cpu, f.busiest_thread ? Percent(f.busiest_thread) + " of a core" : "", 1.2f);
+	rows.Next();
+	rows.Fact("Display", Tint::Dim, f.refresh_hz > 0 ? Text("%.0f Hz", f.refresh_hz) + (f.vrr ? " VRR" : "") + (f.hdr ? " HDR" : " SDR") : "", 1.6f);
+	rows.Fact("Limit", Tint::Dim, f.frame_limit > 0 && (f.refresh_hz <= 0 || f.frame_limit < f.refresh_hz) ? Text("%.0f fps", f.frame_limit) : "", 1.8f);
+}
+
+std::string ClockOf(int second_of_day, double ago_ms) {
+	constexpr int DAY = 86400;
+	const int     s   = ((second_of_day - Rounded(ago_ms / 1000)) % DAY + DAY) % DAY;
+	return Text("%02d:%02d:%02d", s / 3600, s / 60 % 60, s % 60);
+}
+
+void TroubleRows(Rows& rows, const Judge& judge, const Figures& f, bool apart) {
+	const auto list = judge.List();
+	rows.Next();
+	for (size_t i = 0; i < list.size(); i++) {
+		auto& row = rows.Add(Row::Kind::Trouble, TroubleText(list[i].trouble));
+		row.at    = f.second_of_day >= 0 ? ClockOf(f.second_of_day, judge.Seen() - list[i].at) : "";
+		row.fresh = list[i].fresh;
+		row.goes  = i == 0 ? 2.5f : 8.0f + static_cast<float>(i); // (the oldest goes first)
+	}
+	if (apart) {
+		const auto gaps = judge.UnevenGaps();
+		rows.Fact("Real", Tint::Dim, Text("after %.1f ms", gaps.real))->mark    = PictureKind::Real;
+		rows.Fact("FG", Tint::Dim, Text("after %.1f ms", gaps.generated))->mark = PictureKind::Generated;
+	} else if (judge.Now().word == Word::Uneven || std::ranges::any_of(list, [](const Told& t) { return t.fresh; })) {
+		rows.Fact("Cause", Tint::Dim, "not known", 4);
+	}
+}
+
+} // namespace
+
+float WidthOf(const Piece& piece, const Measure& measure) {
+	switch (piece.kind) {
+		case Piece::Kind::Text: return piece.before + measure(piece.text, Arranged::HEAD_SIZE);
+		case Piece::Kind::Sign: return piece.before + Arranged::SIGN;
+		case Piece::Kind::Rule: return piece.before + Arranged::RULE;
+		case Piece::Kind::Graph: return piece.before + Arranged::GRAPH_WIDTH;
+	}
+	return 0;
+}
+
+float WidthOf(const std::vector<Group>& head, const Measure& measure) {
+	float width = head.empty() ? 0 : Arranged::GROUP_GAP * static_cast<float>(head.size() - 1);
+	for (const auto& group: head) {
+		for (const auto& piece: group.pieces) {
+			width += WidthOf(piece, measure);
+		}
+	}
+	return width;
+}
+
+std::vector<Group> Head(const Judge& judge, const Figures& figures, Level level, const Measure& measure) {
+	std::vector<Group> head;
+	const auto         rate = judge.Rate();
+	head.push_back(One(Words(rate ? std::to_string(*rate) : "–", Tint::Text)));
+	head[0].pieces.push_back(Words("fps", Tint::Fps, 6));
+	if (judge.Generated() != 0) {
+		head[0].pieces.push_back(Words(Text("+%d", judge.Generated()), Tint::Dim, 9));
+	}
+	if (judge.Now()) {
+		head.push_back(TroubleGroup(TroubleText(judge.Now())));
+	} else if (const auto limit = judge.Limit(level); limit != RateLimit::None) {
+		head.push_back(One(Words(LimitText(limit), Tint::Dim)));
+	}
+	if (level != Level::Line && level != Level::Bar) {
+		AddLink(head, judge, figures, level);
+		return head;
+	}
+
+	const auto wide  = [&](float most) { return measure && WidthOf(head, measure) + 2 * Arranged::PAD > most; };
+	auto       parts = TailParts(figures.running);
+	const auto tail  = static_cast<ptrdiff_t>(head.size());
+	if (!parts.empty()) {
+		head.push_back(TailGroup(parts));
+	}
+	if (level == Level::Line) {
+		AddLink(head, judge, figures, level);
+		if (figures.heat == Warn::Hot) {
+			head.push_back(One(Words("GPU hot", Tint::Hot)));
+		}
+		// Too wide: the upscaler's name goes, then how long the trouble was. What is not as asked, and why, stays.
+		if (wide(LINE_MOST) && std::erase_if(parts, [](const Part& p) { return p.upscaler && !p.differs; }) != 0) {
+			head.erase(head.begin() + tail);
+			if (!parts.empty()) {
+				head.insert(head.begin() + tail, TailGroup(parts));
+			}
+		}
+		if (wide(LINE_MOST) && judge.Now()) {
+			head[1] = TroubleGroup(TroubleText(judge.Now(), false));
+		}
+		return head;
+	}
+
+	const auto& f     = figures;
+	const auto  share = GpuShare(judge, f);
+	AddFigure(head, "GPU", Tint::Gpu,
+	          {{share ? Percent(*share * 100) : "", Tint::Text}, {Degrees(f.gpu_celsius), TintOf(f.heat)}, {f.heat == Warn::Hot && f.gpu_mhz ? Text("%.0f MHz", *f.gpu_mhz) : "", Tint::Hot}});
+	AddFigure(head, "CPU", Tint::Cpu, {{Percent(f.cpu_percent), Tint::Text}, {Degrees(f.cpu_celsius), Tint::Text}}, 3);
+	AddFigure(head, "Free", Tint::Free, {{Free(f), TintOf(f.memory)}});
+	AddLink(head, judge, figures, level);
+	if (judge.All().End() != 0) {
+		head.push_back(One(Mark(Piece::Kind::Rule), 2));
+		head.back().pieces.push_back(Mark(Piece::Kind::Graph));
+	}
+	if (!f.clock.empty()) {
+		head.push_back(One(Words(f.clock, Tint::Dim), 1));
+	}
+	for (int turn = 1; turn <= 3 && wide(f.link && f.link->headset ? BAR_MOST_HEADSET : BAR_MOST); turn++) {
+		std::erase_if(head, [turn](const Group& g) { return g.goes == turn; });
+	}
+	return head;
+}
+
+std::string TextOf(const std::vector<Group>& head) {
+	std::string text;
+	for (const auto& group: head) {
+		bool first = !text.empty();
+		for (const auto& piece: group.pieces) {
+			switch (piece.kind) {
+				case Piece::Kind::Text: text += (first ? "  " : text.empty() || text.ends_with(' ') ? "" : " ") + piece.text; break;
+				case Piece::Kind::Sign: text += " ▲"; break;
+				case Piece::Kind::Rule: text += " | "; break;
+				case Piece::Kind::Graph: text += "(graph)"; break;
+			}
+			first = false;
+		}
+	}
+	return text;
+}
+
+std::string LineText(const Judge& judge, const Running& running, Level level) {
+	Figures figures;
+	figures.running = running;
+	return TextOf(Head(judge, figures, level, {}));
+}
+
+float Arranged::HeightOf(const Row& row) const {
+	switch (row.kind) {
+		case Row::Kind::Graph: return (pitch < 33 ? 84.0f : 92.0f) + (row.legend ? 26.0f : 0.0f);
+		case Row::Kind::Gap: return 13;
+		case Row::Kind::Fact:
+		case Row::Kind::Trouble: break;
+	}
+	return pitch;
+}
+
+float Arranged::Area() const {
+	return (width + SHADOW + std::min(x, SHADOW)) * (height + SHADOW + SHADOW_DOWN + std::min(y, SHADOW - SHADOW_DOWN));
+}
+
+Arranged Arrange(const Judge& judge, const Figures& figures, Level level, const Measure& measure) {
+	Arranged a;
+	a.head           = Head(judge, figures, level, measure);
+	const float head = WidthOf(a.head, measure) + 2 * Arranged::PAD;
+	a.width          = std::ceil(head);
+	a.height         = Arranged::HEAD_HEIGHT;
+	if (figures.link && figures.link->headset) {
+		a.x = HEADSET_X;
+		a.y = HEADSET_Y;
+	}
+	if (level != Level::Panel && level != Level::Full) {
+		return a;
+	}
+
+	const bool apart = judge.Now().word == Word::FgUneven;
+	Rows       rows;
+	if (judge.All().End() != 0) {
+		auto& graph  = rows.Add(Row::Kind::Graph);
+		graph.legend = level == Level::Panel || (judge.Generated() != 0 && !apart);
+		graph.apart  = apart;
+	}
+	MachineRows(rows, judge, figures, level);
+	rows.Next();
+	PictureRows(rows, figures);
+	rows.Next();
+	LinkRows(rows, figures, level);
+	if (level == Level::Full) {
+		a.pitch = 29;
+		DeveloperRows(rows, judge, figures);
+	}
+	TroubleRows(rows, judge, figures, apart);
+	rows.Next();
+	rows.Fact("Game", Tint::Dim, {{figures.title, Tint::Dim}}, 0.3f);
+	rows.Fact("Build", Tint::Dim, {{figures.build, Tint::Dim}}, 0.4f);
+	a.rows   = rows.Take();
+	a.corner = figures.clock;
+
+	const auto wide = [&measure](std::string_view text) { return measure(text, Arranged::ROW_SIZE); };
+	const auto fit  = [&] {
+		float label = LABEL_LEAST, value = 0, trouble = 0;
+		a.height = Arranged::HEAD_HEIGHT + 10;
+		for (const auto& row: a.rows) {
+			a.height += a.HeightOf(row);
+			if (row.kind == Row::Kind::Trouble) {
+				trouble = std::max(trouble, 24 + wide(row.label) + Arranged::GROUP_GAP + wide("00:00:00") + 2 * Arranged::PAD);
+			} else if (row.kind == Row::Kind::Fact) {
+				label      = std::max(label, wide(row.label) + (row.mark ? 18 : 0));
+				float have = Arranged::VALUE_GAP * static_cast<float>(row.values.size() - 1);
+				for (const auto& v: row.values) {
+					have += wide(v.text);
+				}
+				value = std::max(value, have);
+			}
+		}
+		a.values = label + 20;
+		a.width  = std::ceil(std::max({PANEL_LEAST, head + (a.corner.empty() ? 0 : wide(a.corner) + Arranged::GROUP_GAP), trouble, a.values + value + 2 * Arranged::PAD}));
+	};
+	const auto tidy = [&a] { // no gap at an end, or beside another one
+		for (size_t i = a.rows.size(); i > 0; i--) {
+			if (a.rows[i - 1].kind == Row::Kind::Gap && (i == a.rows.size() || i == 1 || a.rows[i].kind == Row::Kind::Gap)) {
+				a.rows.erase(a.rows.begin() + static_cast<ptrdiff_t>(i - 1));
+			}
+		}
+	};
+	fit();
+	while (a.Area() >= LARGEST) {
+		const auto most = std::max_element(a.rows.rbegin(), a.rows.rend(), [](const Row& l, const Row& r) { return l.goes < r.goes; }); // of the same, the last
+		if (most == a.rows.rend() || most->goes <= 0) {
+			break;
+		}
+		a.rows.erase(std::next(most).base());
+		tidy();
+		fit();
+	}
+	return a;
+}
+
+Graph MakeGraph(const Judge& judge, float width, float height, bool apart) {
+	Graph        graph;
+	const auto&  all = judge.All();
+	const double now = judge.Seen(), top = std::max(2.3 * judge.Beat(), 1.5 * judge.LongestUsual());
+	if (top <= 0) {
+		return graph;
+	}
+	const auto across = [&](double at) { return width * static_cast<float>(std::clamp(1 - (now - at) / SHOWN_FOR, 0.0, 1.0)); };
+	const auto down   = [&](double ms) { return height - height * static_cast<float>(std::min(ms, top) / top); };
+	if (apart) {
+		const auto gaps = judge.UnevenGaps();
+		graph.lines_ms  = {gaps.real, gaps.generated};
+	} else {
+		graph.lines_ms = {judge.Beat()};
+	}
+	for (const double ms: graph.lines_ms) {
+		graph.lines_y.push_back(down(ms));
+	}
+	const auto     late  = [&all](uint64_t i) { return i >= all.Begin() && i < all.End() && all[i].late; };
+	const uint64_t first = all.After(now - SHOWN_FOR);
+	graph.marks.reserve(all.End() - first);
+	for (uint64_t i = first; i < all.End(); i++) {
+		const auto& p = all[i];
+		const float x = across(p.at), y = down(p.ms);
+		if (p.late) { // a block as wide and as high as it stood
+			const float wide = std::max(2.0f, x - across(p.at - p.ms));
+			const bool  row  = (i > 0 && late(i - 1)) || late(i + 1);
+			graph.marks.push_back({x - wide, y, wide, height - y, Tint::Near, row || wide > 5 ? 0.30f : 0.9f});
+			graph.marks.push_back({x - wide, y, wide, 2, Tint::Near, 1});
+		} else if (p.kind == PictureKind::Generated) {
+			graph.marks.push_back({x - 3, y - 0.75f, 5, 1.5f, Tint::Generated, 1});
+		} else {
+			graph.marks.push_back({x - 1.1f, y - 1.1f, 2.2f, 2.2f, Tint::Real, 1});
+		}
+	}
+	return graph;
+}
+
+bool Rest::Still(const std::string& line, double now) {
+	if (line != m_line) {
+		m_line  = line;
+		m_since = now;
+	}
+	return now - m_since >= STILL_AFTER;
+}
+
+Rest::Off Rest::Wander(double now) {
+	constexpr Off STEPS[] = {{0, 0}, {4, 0}, {4, 1.5f}, {0, 1.5f}};
+	return STEPS[static_cast<uint64_t>(std::max(0.0, now) / WANDERS) % std::size(STEPS)];
+}
+
+} // namespace Libs::Graphics::OverlayRules
