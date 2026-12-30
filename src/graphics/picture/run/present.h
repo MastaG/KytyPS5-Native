@@ -3,6 +3,7 @@
 // Each upscaling of a title's own, with any upscaler, also leaves the frame's depth and motion vectors in a buffer of Kyty's, which the presenter imports
 // as a DMA-BUF (framegen/roleImages.h, adapters/guideCopy.h). The presenter takes the set of the frame it shows and gives it back when it has read it.
 #pragma once
+#include <string>
 
 #include <cstdint>
 
@@ -22,7 +23,7 @@ FrameGenMode FrameGen(); // the player's choice, whether it runs or not. Any thr
 bool         FrameGenRuns(); // it makes pictures now. Any thread
 FrameGen::Machine FrameGenNow(); // or what it waits for. Any thread
 float             UpscalerMs();  // what the last picture of Kyty's upscaler took on the GPU, its own work alone; 0: none yet. It stays when the upscaler rests
-Titles::OwnUpscaler GameUpscalerNow(); // what the title's own is, as far as Kyty knows it
+std::string       GameUpscalerLabel(); // Titles::OwnUpscalerLabel of the running title
 
 // ---- What may run now, and what becomes of it: FrameGen::Stage's functions of these names. The player's choice is read here, once a call ----
 FrameGen::Grant FgAllowed();

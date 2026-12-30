@@ -79,7 +79,7 @@ FrameGenMode FrameGen() { return FrameGenMode::Off; }
 bool FrameGenRuns() { return false; }
 FrameGen::Machine FrameGenNow() { return {}; }
 float UpscalerMs() { return 0; }
-Titles::OwnUpscaler GameUpscalerNow() { return Titles::OwnUpscaler::NotKnown; }
+std::string GameUpscalerLabel() { return ""; }
 FrameGen::Grant FgAllowed() { return {}; }
 bool FgHold(const FrameGen::Grant&) { return false; }
 void FgLetGo() {}

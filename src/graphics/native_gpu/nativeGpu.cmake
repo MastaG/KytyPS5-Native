@@ -602,12 +602,12 @@ if(LINUX)
 	# The one of KYTY_OVERLAY_NEW=1, fed from threads as in Kyty.
 	add_executable(overlay_live_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/OverlayLiveTests.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/presentation/overlayRules.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayLayout.cpp" "${KYTY_SOURCE_DIR}/graphics/presentation/overlayPaint.cpp"
-		"${KYTY_SOURCE_DIR}/graphics/presentation/overlayStates.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/titles/ownUpscaler.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"
+		"${KYTY_SOURCE_DIR}/graphics/presentation/overlayStates.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/fallbacks.cpp"
 		"${KYTY_SOURCE_DIR}/graphics/picture/control/fallbackStore.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/optionRows.cpp" "${KYTY_SOURCE_DIR}/graphics/picture/control/optionValues.cpp")
 	target_include_directories(overlay_live_tests PRIVATE ${inc_headers} "${KYTY_THIRD_PARTY_DIR}/imgui")
 	target_compile_options(overlay_live_tests PRIVATE -fno-pie)
 	target_link_options(overlay_live_tests PRIVATE -no-pie LINKER:--unresolved-symbols=ignore-all)
-	target_link_libraries(overlay_live_tests PRIVATE imgui nlohmann_json::nlohmann_json fmt::fmt Vulkan::Headers Threads::Threads)
+	target_link_libraries(overlay_live_tests PRIVATE imgui fmt::fmt Vulkan::Headers Threads::Threads)
 	if(BUILD_TESTING)
 		add_test(NAME overlay_live COMMAND $<TARGET_FILE:overlay_live_tests>)
 		add_dependencies(kyty_tests overlay_live_tests)

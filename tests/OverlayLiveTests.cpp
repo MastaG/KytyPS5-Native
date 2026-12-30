@@ -71,7 +71,8 @@ namespace Picture::Run {
 Control::FrameGenMode FrameGen() { return Control::FrameGenMode::Fsr3; }
 FrameGen::Machine     FrameGenNow() { return {FrameGen::State::Running}; }
 float                 UpscalerMs() { return 2.4F; }
-Titles::OwnUpscaler   GameUpscalerNow() { return Titles::OwnUpscaler::Taa; }
+std::string           GameUpscalerLabel() { return "TAA (game)"; }
+bool                  PssrRoute() { return false; }
 } // namespace Picture::Run
 namespace Libs::Graphics {
 std::optional<OverlayRules::Heat::Limits> AskGovernor() { return OverlayRules::Heat::Limits {90, 85, 1963}; }

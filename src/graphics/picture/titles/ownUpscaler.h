@@ -22,4 +22,7 @@ enum class OwnUpscaler : uint8_t {
 // Empty without it; `problem` says why one that is there is not used.
 [[nodiscard]] std::string ReadOwnUpscaler(const std::filesystem::path& title_defaults, std::string* problem);
 
+// "TAA (game)", as the menu, the overlay and Decky name it. `said`: ReadOwnUpscaler, which wins. Empty: not known, or it has none.
+[[nodiscard]] std::string OwnUpscalerLabel(OwnUpscaler found, const std::string& said);
+
 } // namespace Picture::Titles

@@ -4,6 +4,7 @@
 #include "graphics/picture/control/frameGenStatus.h"
 #include "graphics/picture/control/optionValues.h"
 #include "graphics/picture/framegen/unusableFrames.h"
+#include "graphics/picture/titles/ownUpscaler.h"
 
 #include <cstdio>
 #include <filesystem>
@@ -96,7 +97,7 @@ int main() {
 	{ // The title's own, by its profile, by its title-defaults file, or not known.
 		namespace PT = Picture::Titles;
 		Picture::Facts::TitleProfile profile;
-		const auto                   text = [&profile](const char* said = "", bool pssr = false, const PC::Fallback* row = nullptr) { return GameUpscalerText(PT::FindOwnUpscaler(profile, pssr), said, row); };
+		const auto                   text = [&profile](const char* said = "", bool pssr = false, const PC::Fallback* row = nullptr) { return GameUpscalerText(PT::OwnUpscalerLabel(PT::FindOwnUpscaler(profile, pssr), said), pssr, row); };
 		Expect("no profile", text(), "Game");
 		Expect("no profile, but a word", text("TSR"), "TSR (game)");
 		profile.taa.emplace();

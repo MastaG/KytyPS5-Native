@@ -760,6 +760,7 @@ function SettingsTab(props: {
       <ImagePipelineSection
         titleId={game.title_id}
         name={game.name}
+        gameUpscaler={game.upscaler_game_kind}
         renderRows={renderRow()}
         toast={toast}
         written={async (key) => {

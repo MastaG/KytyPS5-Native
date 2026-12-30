@@ -906,6 +906,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	for (size_t i = 0; i < c.library_missing.size(); i++) c.library_missing[i] = UpscalerLibraryMissing(static_cast<UpscalerKind>(i));
 	if (const char* m = std::getenv("KYTY_HLX_MISSING")) c.hlx_missing = m; // (run script: HLX not set up; G47)
 	c.own_stretches       = GameStretches();
+	c.own_upscaler        = GameUpscalerLabel();
 	c.sdr_composite_only  = CompositeSdrOnly();
 	c.hlx_backend_row     = HlxBackendOffered();
 	c.preset_rows         = v.backend == RrBackend::None && RenderChoices().size() > 1; // (the preset patches: G15)
@@ -2485,7 +2486,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	const auto push = [&p](V2Row r) { p.rows.push_back(std::move(r)); };
 	// "Now: ..." names what runs, not only what is chosen; nothing while that waits or is not known ("").
 	const auto now_text = [](const std::string& now) { return now.empty() ? std::string() : "Now: " + now + ". "; };
-	const auto running  = [&im](RowKey k, int chosen) { return IP::RunningName(im.plan_run.fallbacks, k, IP::OptionLabel(k, chosen)); };
+	const auto running  = [&im](RowKey k, int chosen) { return IP::UpscalerNamed(IP::RunningName(im.plan_run.fallbacks, k, IP::OptionLabel(k, chosen)), im.caps); };
 	// A staged option: what runs now, and that Square applies it (a greyed one is not applied: its reason follows).
 	const auto staged_text = [&im, now_text](RowKey k, const std::string& now, int sel) {
 		return now_text(now) + (V2Opt(im.plan, k, sel).ok ? std::string(kIconSquare) + " applies. " : std::string());
@@ -2619,6 +2620,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 	}
 	if (shown(RowKey::Upscaler)) {
 		V2Row r  = cat_row(RowKey::Upscaler, static_cast<int>(im.want.upscaler));
+		r.value  = IP::UpscalerNamed(std::move(r.value), im.caps);
 		r.staged = st.up;
 		if (st.up) r.desc = staged_text(RowKey::Upscaler, running(RowKey::Upscaler, static_cast<int>(im.now.upscaler)), static_cast<int>(im.want.upscaler)) + r.desc;
 		state_of(r, RowKey::Upscaler);

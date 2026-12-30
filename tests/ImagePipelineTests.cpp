@@ -476,6 +476,14 @@ void YoteiBlock() {
 	CHECK(StatusLine(R(own, o), own, o, DisplayState {}).rfind("Renders 1440p (PS5), stretched to 2160p \xc2\xb7 FG off", 0) == 0);
 	o.upscaler = UpscalerKind::Hlx;
 	CHECK(StatusLine(R(own, o), own, o, DisplayState {}).rfind("Renders 1440p (PS5) \xe2\x86\x92 HLX FSR 4.1.2 Lite \xe2\x86\x92 2160p", 0) == 0);
+	// The game's own upscaler by its name, where that is known; Kyty's keep theirs
+	own.own_stretches = false;
+	own.own_upscaler  = "TAA (game)";
+	CHECK(StatusLine(R(own, o), own, o, DisplayState {}).rfind("Renders 1440p (PS5) \xe2\x86\x92 HLX FSR 4.1.2 Lite \xe2\x86\x92 2160p", 0) == 0);
+	o.upscaler = UpscalerKind::Game;
+	CHECK(StatusLine(R(own, o), own, o, DisplayState {}).rfind("Renders 1440p (PS5) \xe2\x86\x92 TAA (game) \xe2\x86\x92 2160p", 0) == 0);
+	CHECK(UpscalerNamed(UpscalerName(UpscalerKind::Game), own) == "TAA (game)" && UpscalerNamed("", own).empty());
+	CHECK(UpscalerNamed(UpscalerName(UpscalerKind::Game), Plain()) == UpscalerName(UpscalerKind::Game));
 	s.render = {};
 	s.render_h = 0;
 	p        = R(c, s);

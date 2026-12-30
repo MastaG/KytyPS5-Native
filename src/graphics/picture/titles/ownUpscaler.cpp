@@ -30,4 +30,10 @@ std::string ReadOwnUpscaler(const std::filesystem::path& title_defaults, std::st
 	return name;
 }
 
+std::string OwnUpscalerLabel(OwnUpscaler found, const std::string& said) {
+	if (found == OwnUpscaler::None) return "";
+	const std::string name = !said.empty() ? said : found == OwnUpscaler::Taa ? "TAA" : found == OwnUpscaler::Fsr3 ? "FSR 3" : "";
+	return name.empty() ? "" : name + " (game)";
+}
+
 } // namespace Picture::Titles

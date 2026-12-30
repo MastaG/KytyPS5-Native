@@ -318,15 +318,21 @@ class Launch(unittest.TestCase):
         k = main._upscaler_kind
         self.assertEqual((k("PPSA00001", "01.000.000"), k("PPSA00001", "01.001.000"), k("PPSA00002", "01.000.000"),
                           k("PPSA00003", "01.000.000"), k("PPSA00004", "01.000.000"),
-                          k("PPSA09999", "01.000.000")), ("TAA", "", "FSR3", "", "", ""))
-        self.assertEqual(main._launch_settings("PPSA00002", "01.000.000")["upscaler_game_kind"], "FSR3")
+                          k("PPSA09999", "01.000.000")), ("TAA", "", "FSR 3", "", "", ""))
+        self.assertEqual(main._launch_settings("PPSA00002", "01.000.000")["upscaler_game_kind"], "FSR 3")
         # The env file's profile in the config wins; one outside it is not read.
         os.makedirs(os.path.join(self.root, "upscaler-profiles"))
         self.put("upscaler-profiles/mine.json", {"runtime": {"adapter": "taa_paths_v1"}})
         self.put("env/PPSA00002", "KYTY_UPSCALER_PROFILE=" + os.path.join(self.root, "upscaler-profiles/mine.json") + "\n")
         self.assertEqual(k("PPSA00002", "01.000.000"), "TAA")
         self.put("env/PPSA00002", "KYTY_UPSCALER_PROFILE=/etc/passwd\n")
-        self.assertEqual(k("PPSA00002", "01.000.000"), "FSR3")
+        self.assertEqual(k("PPSA00002", "01.000.000"), "FSR 3")
+        # The title-defaults file's word wins, in every version; one that is no name is not used.
+        self.put("kyty/title-defaults/PPSA00002.json", {"own_upscaler": "TSR"})
+        self.assertEqual((k("PPSA00002", "01.000.000"), k("PPSA00002", "09.000.000")), ("TSR", "TSR"))
+        for bad in (3, "", "much too long a name", "a\nb"):
+            self.put("kyty/title-defaults/PPSA00002.json", {"own_upscaler": bad})
+            self.assertEqual(k("PPSA00002", "01.000.000"), "FSR 3")
 
     def test_resolution_pair(self):
         six = "fixed = ('dlaa', 'ultra_quality', 'quality', 'balanced', 'performance', 'ultra_performance')\n"
@@ -425,7 +431,7 @@ class Launch(unittest.TestCase):
         s = main._launch_settings("PPSA26344", "02.002.000")
         self.assertTrue(s["size_table"])
         self.assertEqual((s["presets"][:2], len(s["presets"]), s["outputs_hlx"]), (["dynamic", "dlaa"], 7, ["1800", "1440"]))
-        self.assertEqual((s["upscaler_supported"], s["upscaler_game_kind"]), (True, "FSR3"))
+        self.assertEqual((s["upscaler_supported"], s["upscaler_game_kind"]), (True, "FSR 3"))
         s = main._launch_settings("PPSA26344", "02.003.000")
         self.assertEqual((s["upscaler_supported"], s["upscaler_game_kind"], s["presets"], s["outputs_hlx"]), (False, "", [], []))
         ids, main._ids = main._ids, lambda: (os.getuid(), os.getgid())

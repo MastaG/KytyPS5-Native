@@ -5,8 +5,13 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <utility>
 
 namespace Picture::Control {
+
+std::string UpscalerNamed(std::string name, const TitleCaps& caps) {
+	return !caps.own_upscaler.empty() && name == UpscalerName(UpscalerKind::Game) ? caps.own_upscaler : std::move(name);
+}
 
 namespace {
 constexpr const char* kDot = " \xc2\xb7 ", *kArrow = " \xe2\x86\x92 ";
@@ -50,7 +55,7 @@ std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSet
 	if (offered && s.upscaler != UpscalerKind::Game && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && Find(plan, "source") == nullptr) {
 		text += std::string(kDot) + "PSSR";
 	}
-	if (runs != games || !caps.own_stretches) return text + kArrow + runs + kArrow + output;
+	if (runs != games || !caps.own_stretches) return text + kArrow + UpscalerNamed(runs, caps) + kArrow + output;
 	const int h = RenderHeight(caps, s);
 	return h <= 0 || h < plan.output_h ? text + ", stretched to " + output : text;
 }
