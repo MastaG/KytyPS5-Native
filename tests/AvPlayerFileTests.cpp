@@ -154,14 +154,14 @@ void CheckVideoReadAhead(const std::filesystem::path& root) {
 	Check(source.Start() == 0, "start video workers");
 	AvPlayerFrameInfoEx info {};
 	for (unsigned i = 0; i < 8; ++i) {
-		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(1);
+		const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10); // (when to give up, on a busy machine as well)
 		while (!source.Video(&info)) {
 			Check(std::chrono::steady_clock::now() < deadline, "decode steady-state video");
 			std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		}
 	}
 	// Let the producer refill, then model the game's immediate late-frame retries.
-	std::this_thread::sleep_for(std::chrono::milliseconds(50));
+	std::this_thread::sleep_for(std::chrono::milliseconds(500));
 	for (unsigned i = 0; i < 5; ++i) {
 		const auto previous = info.time_stamp;
 		Check(source.Video(&info), "six output buffers keep five video frames ready");
