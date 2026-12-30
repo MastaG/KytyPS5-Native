@@ -113,7 +113,7 @@ Coder::Made Coder::Make(uint32_t width, uint32_t height, bool hdr, bool full, co
 	m->hdr  = hdr; // (another colour takes another encoder as well: PyroWave keeps to the planes of its first picture)
 	const pyrowave_encoder_create_info create {m->device, static_cast<int>(width), static_cast<int>(height), full ? PYROWAVE_CHROMA_SUBSAMPLING_444 : PYROWAVE_CHROMA_SUBSAMPLING_420};
 	Made                               made = Made::Yes;
-	for (int i = 0; i < SLOTS && made == Made::Yes; i++) {
+	for (int i = 0; i < SLOTS && images[static_cast<size_t>(i)] != nullptr && made == Made::Yes; i++) {
 		made = MakeImage(i, width, height, *images[static_cast<size_t>(i)], why);
 	}
 	if (made == Made::Yes && m->library.encoder_create(&create, &m->encoder) != PYROWAVE_SUCCESS) {
@@ -247,7 +247,7 @@ void Coder::Free(const Images& images) {
 		m->library.encoder_destroy(m->encoder);
 		m->encoder = nullptr;
 	}
-	for (size_t i = 0; i < images.size(); i++) {
+	for (size_t i = 0; i < images.size() && images[i] != nullptr; i++) {
 		auto& s = m->slots[i];
 		if (s.shared != nullptr) {
 			m->library.image_destroy(s.shared);

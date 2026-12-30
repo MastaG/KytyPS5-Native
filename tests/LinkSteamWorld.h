@@ -1,0 +1,331 @@
+// What the tests of link_steam have around them: a made-up gamescope, a PipeWire of their own, and other programs. For one source file each.
+#ifndef EMULATOR_TESTS_LINKSTEAMWORLD_H_
+#define EMULATOR_TESTS_LINKSTEAMWORLD_H_
+
+#include <pipewire/pipewire.h>
+#include <spa/param/buffers.h>
+#include <spa/param/video/format-utils.h>
+
+#include <array>
+#include <chrono>
+#include <csignal>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fcntl.h>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <sstream>
+#include <string>
+#include <sys/file.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <thread>
+#include <unistd.h>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+#define CHECK(x)                                                                                                       \
+	do {                                                                                                               \
+		if (!(x)) {                                                                                                    \
+			std::printf("%s:%d: failed: %s\n", std::strrchr(__FILE__, '/') != nullptr ? std::strrchr(__FILE__, '/') + 1 : __FILE__, __LINE__, #x);                                          \
+			std::fflush(stdout);                                                                                       \
+			std::_Exit(1);                                                                                             \
+		}                                                                                                              \
+	} while (false)
+
+uint64_t NowUs() {
+	return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
+bool Within(int ms, const std::function<bool()>& is) {
+	for (const auto end = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < end;) {
+		if (is()) {
+			return true;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(5));
+	}
+	return is();
+}
+
+// ---- The made-up gamescope: `gamescope LOG [hdr]`. SIGUSR1: HDR is switched. Each picture has its number in its first four bytes.
+
+class MadeUp {
+public:
+	MadeUp(const char* log, bool hdr): m_log(std::fopen(log, "a")), m_hdr(hdr) { std::setvbuf(m_log, nullptr, _IOLBF, 0); }
+
+	int Run() {
+		pw_init(nullptr, nullptr);
+		m_loop                       = pw_main_loop_new(nullptr);
+		static pw_stream_events events {};
+		events.version       = PW_VERSION_STREAM_EVENTS;
+		events.state_changed = [](void* d, pw_stream_state, pw_stream_state now, const char*) { static_cast<MadeUp*>(d)->State(now); };
+		events.param_changed = [](void* d, uint32_t id, const spa_pod* p) { static_cast<MadeUp*>(d)->Param(id, p); };
+		events.add_buffer    = [](void* d, pw_buffer* b) { static_cast<MadeUp*>(d)->Add(b); };
+		events.remove_buffer = [](void* d, pw_buffer* b) { static_cast<MadeUp*>(d)->Remove(b); };
+		m_stream = pw_stream_new_simple(pw_main_loop_get_loop(m_loop), "gamescope", pw_properties_new(PW_KEY_MEDIA_CLASS, "Video/Source", PW_KEY_NODE_NAME, "gamescope", nullptr), &events, this);
+		std::array<uint8_t, 4096> room {};
+		auto                      formats = Formats(room);
+		if (pw_stream_connect(m_stream, PW_DIRECTION_OUTPUT, PW_ID_ANY, static_cast<pw_stream_flags>(PW_STREAM_FLAG_DRIVER | PW_STREAM_FLAG_ALLOC_BUFFERS), formats.data(), static_cast<uint32_t>(formats.size())) < 0) {
+			return 1;
+		}
+		auto*          timer = pw_loop_add_timer(pw_main_loop_get_loop(m_loop), [](void* d, uint64_t) { static_cast<MadeUp*>(d)->Draw(); }, this);
+		timespec every {0, 10000000};
+		pw_loop_update_timer(pw_main_loop_get_loop(m_loop), timer, &every, &every, false);
+		pw_loop_add_signal(pw_main_loop_get_loop(m_loop), SIGUSR1, [](void* d, int) { static_cast<MadeUp*>(d)->SwitchHdr(); }, this);
+		pw_main_loop_run(m_loop);
+		return 0;
+	}
+
+private:
+	static constexpr uint32_t WIDTH = 640, HEIGHT = 360;
+	static constexpr uint32_t FIELDS[4] = {0x00ff0000, 0x0000ff00, 0x000000ff, 0x00808080}; // red and green above, blue and grey below
+
+	std::vector<const spa_pod*> Formats(std::array<uint8_t, 4096>& room) const {
+		spa_pod_builder             b = SPA_POD_BUILDER_INIT(room.data(), static_cast<uint32_t>(room.size()));
+		std::vector<const spa_pod*> all;
+		for (const auto format: {SPA_VIDEO_FORMAT_BGRx, SPA_VIDEO_FORMAT_NV12, SPA_VIDEO_FORMAT_xBGR_210LE}) {
+			for (const bool card: {true, false}) {
+				if (format == SPA_VIDEO_FORMAT_xBGR_210LE && !m_hdr) {
+					continue;
+				}
+				spa_pod_frame       frame {}, choice {};
+				const spa_rectangle size {WIDTH, HEIGHT};
+				const spa_fraction  rate {0, 1};
+				spa_pod_builder_push_object(&b, &frame, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
+				spa_pod_builder_add(&b, SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_video), SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw), SPA_FORMAT_VIDEO_format, SPA_POD_Id(format),
+				                    SPA_FORMAT_VIDEO_size, SPA_POD_Rectangle(&size), SPA_FORMAT_VIDEO_framerate, SPA_POD_Fraction(&rate), 0);
+				if (format == SPA_VIDEO_FORMAT_xBGR_210LE) {
+					spa_pod_builder_add(&b, SPA_FORMAT_VIDEO_colorPrimaries, SPA_POD_Id(SPA_VIDEO_COLOR_PRIMARIES_BT2020), SPA_FORMAT_VIDEO_transferFunction, SPA_POD_Id(SPA_VIDEO_TRANSFER_SMPTE2084), 0);
+				}
+				if (card) {
+					spa_pod_builder_prop(&b, SPA_FORMAT_VIDEO_modifier, SPA_POD_PROP_FLAG_MANDATORY);
+					spa_pod_builder_push_choice(&b, &choice, SPA_CHOICE_Enum, 0);
+					spa_pod_builder_long(&b, 0);
+					spa_pod_builder_long(&b, 0);
+					spa_pod_builder_pop(&b, &choice);
+				}
+				all.push_back(static_cast<const spa_pod*>(spa_pod_builder_pop(&b, &frame)));
+			}
+		}
+		return all;
+	}
+	void State(pw_stream_state now) {
+		const bool flows = now == PW_STREAM_STATE_STREAMING;
+		if (m_flows && !flows) {
+			m_paused_at = NowUs();
+		}
+		if (flows != m_flows) {
+			std::fprintf(m_log, flows ? "flows\n" : "rests\n");
+		}
+		m_flows = flows;
+	}
+	void Param(uint32_t id, const spa_pod* p) {
+		if (id != SPA_PARAM_Format || p == nullptr) {
+			return;
+		}
+		spa_video_info_raw info {};
+		(void)spa_format_video_raw_parse(p, &info);
+		m_card = spa_pod_find_prop(p, nullptr, SPA_FORMAT_VIDEO_modifier) != nullptr;
+		std::fprintf(m_log, "agreed %s %s\n", info.format == SPA_VIDEO_FORMAT_xBGR_210LE ? "hdr" : info.format == SPA_VIDEO_FORMAT_BGRx ? "sdr" : "other", m_card ? "card" : "shared");
+		std::array<uint8_t, 512> room {};
+		spa_pod_builder          b = SPA_POD_BUILDER_INIT(room.data(), static_cast<uint32_t>(room.size()));
+		const auto* buffers = static_cast<const spa_pod*>(spa_pod_builder_add_object(&b, SPA_TYPE_OBJECT_ParamBuffers, SPA_PARAM_Buffers, SPA_PARAM_BUFFERS_buffers, SPA_POD_CHOICE_RANGE_Int(4, 1, 8),
+		                                                                             SPA_PARAM_BUFFERS_blocks, SPA_POD_Int(1), SPA_PARAM_BUFFERS_size, SPA_POD_Int(Bytes()), SPA_PARAM_BUFFERS_stride,
+		                                                                             SPA_POD_Int(WIDTH * 4), SPA_PARAM_BUFFERS_dataType,
+		                                                                             SPA_POD_CHOICE_FLAGS_Int(m_card ? 1 << SPA_DATA_DmaBuf : 1 << SPA_DATA_MemFd)));
+		(void)pw_stream_update_params(m_stream, &buffers, 1);
+	}
+	static constexpr int Bytes() { return static_cast<int>(WIDTH * HEIGHT * 4); }
+	void Add(pw_buffer* buffer) const {
+		auto& d     = buffer->buffer->datas[0];
+		d.type      = m_card ? SPA_DATA_DmaBuf : SPA_DATA_MemFd; // (a memfd that says it is one of the card's: it can be read in the same way)
+		d.fd        = memfd_create("picture", MFD_CLOEXEC);
+		d.mapoffset = 0;
+		d.maxsize   = static_cast<uint32_t>(Bytes());
+		d.flags     = SPA_DATA_FLAG_READABLE;
+		(void)!ftruncate(static_cast<int>(d.fd), Bytes());
+		buffer->user_data = mmap(nullptr, static_cast<size_t>(Bytes()), PROT_READ | PROT_WRITE, MAP_SHARED, static_cast<int>(d.fd), 0);
+	}
+	// What gamescope can crash by: its buffers are taken away while pictures flow, or right behind them.
+	void Remove(pw_buffer* buffer) {
+		const bool bad = m_flows || NowUs() < m_paused_at + 200000;
+		std::fprintf(m_log, bad ? "taken-while-it-flows\n" : "taken-at-rest\n");
+		munmap(buffer->user_data, static_cast<size_t>(Bytes()));
+		close(static_cast<int>(buffer->buffer->datas[0].fd));
+	}
+	void Draw() {
+		if (!m_flows) {
+			return;
+		}
+		if (pw_buffer* buffer = pw_stream_dequeue_buffer(m_stream)) {
+			auto& d = buffer->buffer->datas[0];
+			m_number++;
+			auto* const pixels = static_cast<uint32_t*>(buffer->user_data);
+			for (uint32_t y = 0; y < HEIGHT; y++) {
+				for (uint32_t x = 0; x < WIDTH; x++) {
+					pixels[y * WIDTH + x] = FIELDS[y / (HEIGHT / 2) * 2 + x / (WIDTH / 2)]; // (in HDR they are some colours or other)
+				}
+			}
+			pixels[0] = m_number;
+			*d.chunk = {.offset = 0, .size = static_cast<uint32_t>(Bytes()), .stride = static_cast<int32_t>(WIDTH * 4), .flags = 0};
+			(void)pw_stream_queue_buffer(m_stream, buffer);
+			(void)pw_stream_trigger_process(m_stream);
+		}
+	}
+	void SwitchHdr() {
+		m_hdr = !m_hdr;
+		std::array<uint8_t, 4096> room {};
+		auto                      formats = Formats(room);
+		(void)pw_stream_update_params(m_stream, formats.data(), static_cast<uint32_t>(formats.size()));
+	}
+
+	std::FILE*    m_log;
+	bool          m_hdr;
+	bool          m_card = false, m_flows = false;
+	uint64_t      m_paused_at = 0;
+	uint32_t      m_number    = 0;
+	pw_main_loop* m_loop      = nullptr;
+	pw_stream*    m_stream    = nullptr;
+};
+
+// ---- Programs around it
+
+pid_t Start(const std::vector<std::string>& words, const char* out = "/dev/null") {
+	const pid_t child = fork();
+	if (child == 0) {
+		prctl(PR_SET_PDEATHSIG, SIGKILL);
+		const int to = open(out, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+		dup2(to, 1);
+		dup2(open("/dev/null", O_WRONLY), 2);
+		std::vector<char*> list;
+		for (const auto& w: words) {
+			list.push_back(const_cast<char*>(w.c_str()));
+		}
+		list.push_back(nullptr);
+		execvp(list[0], list.data());
+		_exit(127);
+	}
+	return child;
+}
+int Wait(pid_t child) {
+	int status = 0;
+	waitpid(child, &status, 0);
+	return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+void End(pid_t child, int with = SIGKILL) {
+	kill(child, with);
+	(void)Wait(child);
+}
+std::string Read(const fs::path& file) {
+	std::ifstream     in(file);
+	std::stringstream all;
+	all << in.rdbuf();
+	return all.str();
+}
+int Count(const std::string& text, const std::string& word) {
+	int count = 0;
+	for (size_t at = text.find(word); at != std::string::npos; at = text.find(word, at + 1)) {
+		count++;
+	}
+	return count;
+}
+
+class World {
+public:
+	fs::path folder;
+	std::string self;
+
+	// A PipeWire of its own, in a folder of its own. False: its programs are not here.
+	bool Begin() {
+		char name[] = "/tmp/link-steam-XXXXXX";
+		CHECK(mkdtemp(name) != nullptr);
+		folder = name;
+		self   = fs::read_symlink("/proc/self/exe").string();
+		setenv("XDG_RUNTIME_DIR", name, 1);
+		unsetenv("PIPEWIRE_REMOTE");
+		unsetenv("PIPEWIRE_RUNTIME_DIR");
+		unsetenv("DBUS_SESSION_BUS_ADDRESS");
+		m_server = Start({"pipewire"});
+		return Within(5000, [&] { return fs::exists(folder / "pipewire-0"); }) && Wait(Start({"pw-link", "-o"})) == 0;
+	}
+	void End() {
+		::End(m_server);
+		fs::remove_all(folder);
+	}
+
+	pid_t Gamescope(const char* log, bool hdr = false) {
+		const auto before = Nodes();
+		std::vector<std::string> words {self, "gamescope", (folder / log).string()};
+		if (hdr) {
+			words.emplace_back("hdr");
+		}
+		const pid_t child = Start(words);
+		CHECK(Within(5000, [&] { return Nodes() == before + 1; }));
+		return child;
+	}
+	// What a session program does: it joins the consumer with the node that it has asked for. `nth`: of those that are there, from 1, by age.
+	void Join(int nth = 1) const {
+		std::string from, to;
+		CHECK(Within(5000, [&] { return Ports(from, to, nth); }));
+		CHECK(Wait(Start({"pw-link", from, to})) == 0);
+	}
+	// The same, when there is something to be joined: for whoever does it again and again.
+	bool JoinIfThere() const {
+		std::string from, to;
+		return Ports(from, to, 1) && Wait(Start({"pw-link", from, to})) == 0;
+	}
+	// gamescope's node is put to sleep: what is agreed on goes, and its buffers with it.
+	void Suspend() const {
+		const auto file = folder / "nodes";
+		(void)Wait(Start({"pw-cli", "ls", "Node"}, file.c_str()));
+		std::istringstream lines(Read(file));
+		std::string        id;
+		for (std::string line; std::getline(lines, line);) {
+			if (line.find("\tid ") != std::string::npos) {
+				id = line.substr(line.find("id ") + 3, line.find(',') - line.find("id ") - 3);
+			} else if (line.find("node.name = \"gamescope\"") != std::string::npos) {
+				(void)Wait(Start({"pw-cli", "send-command", id, "Suspend"}));
+				return;
+			}
+		}
+	}
+	[[nodiscard]] bool IsTaken() const { return !Line("-i", "KytyLink:input", 1).empty(); } // a consumer is there
+
+private:
+	[[nodiscard]] std::string Ask(const char* what) const {
+		const auto file = folder / "ports";
+		(void)Wait(Start({"pw-link", "-I", what}, file.c_str()));
+		return Read(file);
+	}
+	pid_t m_server = -1;
+	[[nodiscard]] int Nodes() const { return Count(Ask("-o"), "gamescope:"); }
+	bool Ports(std::string& from, std::string& to, int nth) const {
+		from = Line("-o", "gamescope:", nth);
+		to   = Line("-i", "KytyLink:input", 1);
+		return !from.empty() && !to.empty();
+	}
+	// The number of a port, for several have the same name.
+	[[nodiscard]] std::string Line(const char* what, const char* name, int nth) const {
+		std::istringstream lines(Ask(what));
+		for (std::string line; std::getline(lines, line);) {
+			if (line.find(name) != std::string::npos && --nth == 0) {
+				std::istringstream words(line);
+				std::string        number;
+				words >> number;
+				return number;
+			}
+		}
+		return {};
+	}
+};
+
+} // namespace
+
+#endif // EMULATOR_TESTS_LINKSTEAMWORLD_H_

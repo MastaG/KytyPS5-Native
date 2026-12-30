@@ -1,0 +1,414 @@
+// KytyLink's entry "Steam" from one end to the other (src/link_steam/steamEntry.h): the service, the entry as a program of its own, an app, and a made-up gamescope that says of each consumer that
+// goes whether it went in the order that gamescope survives. In PyroWave's place LinkStandInCodec.cpp, so any Vulkan device will do, also one of software. Without PipeWire's programs, or without a
+// Vulkan device that takes pictures of another program's, there is nothing to test (134).
+//
+// "PROGRAM 1/2" does the first, third ... of the tests.
+#include "LinkStandInCodec.h"
+#include "LinkSteamWorld.h"
+#include "link_steam/busySign.h"
+#include "link_steam/steamEntry.h"
+#include "session/appSession.h"
+#include "session/linkService.h"
+
+#include <atomic>
+#include <cmath>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <sys/signalfd.h>
+
+using namespace Libs::LinkSteam;
+using KytyLink::RunEnd;
+using KytyLink::RunStep;
+
+namespace {
+
+KytyLink::SessionSecret Secret() {
+	KytyLink::Error         error;
+	KytyLink::SessionSecret secret;
+	std::array<uint8_t, 32> bytes {};
+	bytes.fill(7);
+	CHECK(secret.Set(bytes, error));
+	return secret;
+}
+
+// ---- The entry's program: `entry SOCKET BUSY PADS`. What its pads are told goes into the file PADS, with the time.
+
+class PadInFile final: public PadOut {
+public:
+	explicit PadInFile(std::FILE* to): m_to(to) { Line("made"); }
+	~PadInFile() override { Line("gone"); }
+	void Send(const std::vector<PadSteps::Event>& events) override {
+		for (const auto& e: events) {
+			Line(("event " + std::to_string(e.type) + " " + std::to_string(e.code) + " " + std::to_string(e.value)).c_str());
+		}
+	}
+	PadRumble::Motors Hear(uint64_t) override { return {.low = 0x1234, .high = 0x5678}; }
+	[[nodiscard]] int Handle() const override { return -1; }
+
+private:
+	void Line(const char* what) const {
+		std::fprintf(m_to, "%llu %s\n", static_cast<unsigned long long>(NowUs()), what);
+		std::fflush(m_to);
+	}
+	std::FILE* m_to;
+};
+
+int Entry(char** words) {
+	sigset_t ends;
+	sigemptyset(&ends);
+	sigaddset(&ends, SIGTERM);
+	(void)pthread_sigmask(SIG_BLOCK, &ends, nullptr);
+	std::FILE* const     pads = std::fopen(words[2], "a");
+	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .secret = Secret(), .name = "Machine", .pads = [pads] { return std::make_unique<PadInFile>(pads); }};
+	return std::make_unique<SteamEntry>(std::move(settings))->Run(signalfd(-1, &ends, SFD_CLOEXEC)) ? 0 : 1;
+}
+
+// ---- The app: `viewer PORT` in a program of its own, where it can be killed
+
+class Viewer {
+public:
+	KytyLink::AppSession                 session {"App"};
+	std::array<std::array<float, 3>, 4>  fields {}; // as they came last: upper left and right, lower left and right
+	KytyLink::PictureFacts               facts;
+	int                                  pictures = 0;
+
+	explicit Viewer(uint16_t port, uint32_t width = 640, uint32_t height = 360) {
+		session.Connect(KytyLink::Address::Loopback(KytyLink::Family::V4, port), Secret(), {.width = width, .height = height, .most_packets = 4000});
+	}
+	bool Next(int ms = 5000) {
+		for (const auto until = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < until;) {
+			session.Player().Wait(NowUs() + 5000);
+			if (const auto* p = session.Player().TakePicture(NowUs(), NowUs() + 16000); p != nullptr) {
+				facts = p->facts;
+				Unpack(*p);
+				session.Player().Shown(p->number, NowUs());
+				pictures++;
+				return true;
+			}
+		}
+		return false;
+	}
+	[[nodiscard]] bool Is(int field, float r, float g, float b) const {
+		const auto near = [](float a, float c) { return std::fabs(a - c) < 0.02f; };
+		const auto& f    = fields[static_cast<size_t>(field)];
+		return near(f[0], r) && near(f[1], g) && near(f[2], b);
+	}
+	[[nodiscard]] bool ShowsTheScreen() const { return Is(0, 1, 0, 0) && Is(1, 0, 1, 0) && Is(2, 0, 0, 1) && Is(3, 0.502f, 0.502f, 0.502f); }
+	bool               IsConnected() { return session.Status().link == KytyLink::LinkStep::Connected; }
+
+private:
+	void Unpack(const KytyLink::PictureToShow& p) {
+		for (const auto& packet: p.packets) {
+			StandIn::Place place;
+			if (packet.size() < sizeof(place)) {
+				continue;
+			}
+			std::memcpy(&place, packet.data(), sizeof(place));
+			CHECK(place.magic == StandIn::MAGIC && packet.size() == sizeof(place) + size_t {place.count} * 4);
+			const uint32_t across = (facts.coded_width + place.step - 1) / place.step;
+			for (uint32_t i = 0; i < place.count; i++) {
+				const uint32_t at = place.first + i, x = at % across * place.step, y = at / across * place.step;
+				for (int field = 0; field < 4; field++) { // in its middle
+					const uint32_t fx = facts.flat_width * static_cast<uint32_t>(1 + field % 2 * 2) / 4, fy = facts.flat_height * static_cast<uint32_t>(1 + field / 2 * 2) / 4;
+					if (x <= fx && fx < x + place.step && y <= fy && fy < y + place.step) {
+						const auto* c = packet.data() + sizeof(place) + size_t {i} * 4;
+						fields[static_cast<size_t>(field)] = {static_cast<float>(c[0]) / 255.0f, static_cast<float>(c[1]) / 255.0f, static_cast<float>(c[2]) / 255.0f};
+					}
+				}
+			}
+		}
+	}
+};
+
+int LonelyViewer(uint16_t port, const char* sign) {
+	Viewer viewer(port);
+	while (viewer.Next(10000)) {
+		if (viewer.pictures == 20) {
+			std::ofstream(sign) << "sees";
+		}
+	}
+	return 1;
+}
+
+// ---- The machine
+
+class Machine final: public KytyLink::TitlesHere {
+public:
+	std::atomic<const char*> begins {nullptr};
+	std::mutex               mutex; // for this
+	std::vector<std::string> log;
+
+	uint64_t Revision() override { return 1; }
+	bool     Titles(std::vector<KytyLink::TitleFacts>& titles) override {
+		titles.resize(1);
+		KytyLink::SetText(titles[0].id, ENTRY_ID);
+		titles[0].screen = true;
+		return true;
+	}
+	KytyLink::ArtLack    Art(const KytyLink::TitleId&, KytyLink::ArtKind, KytyLink::ArtSize, bool, bool, ArtCopy&) override { return KytyLink::ArtLack::NoArt; }
+	KytyLink::RunAnswer  Start(const KytyLink::TitleId&, KytyLink::PlayOn, const KytyLink::TitleId&, KytyLink::LibraryText&) override { return KytyLink::RunAnswer::Failed; }
+	std::optional<Ended> HasEnded(const KytyLink::TitleId&) override { return std::nullopt; }
+	std::optional<Begun> Begins() override {
+		const char* const id = begins;
+		if (id == nullptr) {
+			return std::nullopt;
+		}
+		Begun begun;
+		KytyLink::SetText(begun.title, id);
+		return begun;
+	}
+	void EndFromOutside(const KytyLink::TitleId&, int) override {}
+	bool MayStart(const KytyLink::PublicKey&) override { return true; }
+	void Log(const char* line) override {
+		const std::lock_guard lock(mutex);
+		log.emplace_back(line);
+	}
+};
+
+// All of it together, new for each test: gamescope, the service, and the entry's program.
+class Scene {
+public:
+	World&                world;
+	Machine               machine;
+	KytyLink::LinkService service;
+	uint16_t              port = 0;
+	pid_t                 gamescope = -1, entry = -1;
+	const fs::path        screen, pads, busy;
+
+	Scene(World& w, const std::string& name, bool begins = true): world(w), screen(w.folder / (name + ".screen")), pads(w.folder / (name + ".pads")), busy(w.folder / (name + ".busy")) {
+		KytyLink::Error error;
+		gamescope = world.Gamescope((name + ".screen").c_str());
+		CHECK(service.Begin({.secret = Secret(), .titles = &machine, .socket = world.folder / "title"}, error));
+		CHECK(service.Listen({KytyLink::Address::Loopback(KytyLink::Family::V4, 0)}, nullptr, error));
+		port = service.Status().ports[0];
+		m_joins = std::thread([this] { // what a session program does (WirePlumber): it joins who asks with the node, and puts the node to sleep when nothing has flowed for a while
+			for (uint64_t rests = 0; !m_over; std::this_thread::sleep_for(std::chrono::milliseconds(50))) {
+				(void)world.JoinIfThere();
+				const auto log = Read(screen);
+				rests          = log.ends_with("rests\n") ? (rests != 0 ? rests : NowUs()) : 0;
+				if (rests != 0 && NowUs() - rests > 1000000) {
+					world.Suspend();
+					rests = NowUs() + 3600000000ull;
+				}
+			}
+		});
+		if (begins) {
+			Begin();
+		}
+	}
+	~Scene() {
+		m_over = true;
+		m_joins.join();
+		if (entry > 0) {
+			End(entry);
+		}
+		service.End(false);
+		End(gamescope);
+	}
+	void Begin() {
+		entry = Start({world.self, "entry", (world.folder / "title").string(), busy.string(), pads.string()}, (screen.string() + ".out").c_str());
+		CHECK(Within(5000, [&] { return service.Status().now.takes_app; }));
+	}
+	[[nodiscard]] int  Times(const char* word) const { return Count(Read(screen), word); }
+	[[nodiscard]] bool Rests() const { return Read(screen).ends_with("rests\n") || Read(screen).ends_with("taken-at-rest\n"); }
+	// It has ended by itself, and has left gamescope as it has to.
+	void HasEndedWell(int ms = 9000) {
+		int status = 0;
+		CHECK(Within(ms, [&] { return waitpid(entry, &status, WNOHANG) == entry; }));
+		entry = -1;
+		CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+		CHECK(!world.IsTaken() && Times("taken-while-it-flows") == 0);
+		const auto pads_said = Read(pads);
+		CHECK(Count(pads_said, "made") == Count(pads_said, "gone"));
+	}
+
+private:
+	std::atomic_bool m_over {false};
+	std::thread      m_joins;
+};
+
+KytyLink::PadDescription Pad(uint8_t number) {
+	return {.pad = number, .maker = 0x054c, .product = 0x0ce6, .can = KytyLink::PAD_MOTORS | KytyLink::PAD_HAPTICS};
+}
+
+// ---- The tests
+
+// The screen as it is, the pads both ways, and nothing of either once the player has gone; he is back, and then it is told to end while pictures flow.
+void ThereAndBack(World& world) {
+	Scene scene(world, "there");
+	CHECK(!world.IsTaken() && scene.Times("agreed") == 0); // nobody looks yet
+	{
+		Viewer viewer(scene.port);
+		CHECK(viewer.Next(8000) && Within(5000, [&] { return viewer.Next() && viewer.ShowsTheScreen(); }));
+		CHECK(viewer.facts.flat_width == 640 && viewer.facts.flat_height == 360 && viewer.facts.colour == KytyLink::Colour::Sdr709);
+		const int before = viewer.pictures;
+		CHECK(Within(3000, [&] { return viewer.Next() && viewer.pictures > before + 30; }) && viewer.ShowsTheScreen());
+
+		KytyLink::PadState state;
+		viewer.session.Pads().Describe(Pad(3));
+		viewer.session.Pads().State(3, state);
+		CHECK(Within(3000, [&] { return Read(scene.pads).find("made") != std::string::npos; }));
+		state.Set(KytyLink::PadButton::Guide, true);
+		viewer.session.Pads().State(3, state);
+		CHECK(Within(1000, [&] { return Read(scene.pads).find("event 1 316 1") != std::string::npos; }));
+		state.Set(KytyLink::PadButton::Guide, false);
+		viewer.session.Pads().State(3, state);
+		CHECK(Within(1000, [&] { return Read(scene.pads).find("event 1 316 0") != std::string::npos; }));
+		KytyLink::PadEffects effects;
+		CHECK(Within(3000, [&] { return viewer.session.Pads().TakeEffects(3, effects) && effects.low_motor == 0x1234 && effects.high_motor == 0x5678; }));
+		CHECK(Read(scene.pads).find("gone") == std::string::npos);
+	}
+	CHECK(Within(1500, [&] { return scene.Rests(); })); // paused at once, and closed soon after
+	CHECK(Within(500, [&] { return Read(scene.pads).find("gone") != std::string::npos; }));
+	CHECK(world.IsTaken() && Within(8000, [&] { return !world.IsTaken(); }) && scene.service.Status().now.step == RunStep::Running);
+	CHECK(scene.Times("taken-while-it-flows") == 0);
+
+	Viewer again(scene.port, 320, 180); // a smaller window
+	CHECK(again.Next(8000) && Within(5000, [&] { return again.Next() && again.ShowsTheScreen(); }) && again.facts.flat_width == 320 && again.facts.flat_height == 180);
+	kill(scene.entry, SIGTERM);
+	scene.HasEndedWell();
+	CHECK(Within(3000, [&] { return !again.IsConnected(); }));
+	CHECK(Within(2000, [&] { const auto now = scene.service.Status().now; return now.step == RunStep::Nothing && now.last && now.last->why == RunEnd::Quit && now.last->text[0] == '\0'; }));
+}
+
+// The app's program is killed: no word, no end of a connection that anybody has sent.
+void AppVanishes(World& world) {
+	Scene       scene(world, "vanishes");
+	const auto  sign   = world.folder / "vanishes.sign";
+	const pid_t viewer = Start({world.self, "viewer", std::to_string(scene.port), sign.string()});
+	CHECK(Within(12000, [&] { return fs::exists(sign); }));
+	kill(viewer, SIGSTOP); // as when its network goes: the connection stays, and nothing comes over it
+	CHECK(!Within(2000, [&] { return scene.Rests(); }));
+	CHECK(Within(6000, [&] { return scene.Rests(); }) && Within(8000, [&] { return !world.IsTaken(); }));
+	CHECK(scene.Times("taken-while-it-flows") == 0 && scene.service.Status().now.step == RunStep::Running);
+	End(viewer);
+	kill(scene.entry, SIGTERM);
+	scene.HasEndedWell();
+}
+
+void ServiceEnds(World& world) {
+	Scene  scene(world, "service");
+	Viewer viewer(scene.port);
+	CHECK(viewer.Next(8000) && Within(5000, [&] { return viewer.Next() && viewer.ShowsTheScreen(); }));
+	scene.service.End(false); // as when its program is ended, or put in another one's place
+	CHECK(Within(1500, [&] { return scene.Rests(); }));
+	scene.HasEndedWell();
+	CHECK(Within(3000, [&] { return !viewer.IsConnected(); }));
+}
+
+// A title begins at the machine: the pads are gone within a moment, long before a title's program is there, and gamescope is left as it has to be.
+void TitleComes(World& world) {
+	Scene  scene(world, "title");
+	Viewer viewer(scene.port);
+	CHECK(viewer.Next(8000));
+	viewer.session.Pads().Describe(Pad(0));
+	viewer.session.Pads().State(0, {});
+	CHECK(Within(3000, [&] { return Read(scene.pads).find("made") != std::string::npos; }));
+	const auto began     = NowUs();
+	scene.machine.begins = "MADE00001";
+	CHECK(Within(400, [&] { return Read(scene.pads).find("gone") != std::string::npos; })); // (the program itself is there for more than a second yet)
+	std::printf("  pads gone after %.0f ms\n", static_cast<double>(NowUs() - began) / 1000.0);
+	CHECK(Within(500, [&] { return scene.Rests(); }));
+	CHECK(Within(3000, [&] { return !viewer.IsConnected(); }));
+	const auto now = scene.service.Status().now;
+	CHECK(now.step == RunStep::Starting && std::strcmp(now.title.data(), "MADE00001") == 0 && !now.last);
+	scene.HasEndedWell();
+}
+
+// The machine is busy: one that runs ends and says why, and one that is begun then takes nothing at all.
+void Busy(World& world) {
+	Scene  scene(world, "busy");
+	Viewer viewer(scene.port);
+	CHECK(viewer.Next(8000));
+	std::ofstream(scene.busy) << "";
+	const pid_t holder = Start({world.self, "holder", scene.busy.string()});
+	CHECK(Within(1500, [&] { return scene.Rests(); }));
+	scene.HasEndedWell();
+	CHECK(Within(2000, [&] { const auto now = scene.service.Status().now; return now.last && std::strcmp(now.last->text.data(), "System is busy") == 0; }));
+
+	const int agreed = scene.Times("agreed"), flows = scene.Times("flows");
+	scene.entry      = Start({world.self, "entry", (world.folder / "title").string(), scene.busy.string(), scene.pads.string()});
+	Viewer other(scene.port);
+	CHECK(!other.Next(1500));
+	scene.HasEndedWell();
+	CHECK(scene.Times("agreed") == agreed && scene.Times("flows") == flows);
+	End(holder);
+
+	// The sign comes in the moment before an app does: it is looked at once more right before anything is taken.
+	CHECK(Within(1000, [&] { return !IsBusy(scene.busy); }));
+	scene.Begin();
+	std::this_thread::sleep_for(std::chrono::milliseconds(600));
+	const pid_t late = Start({world.self, "holder", scene.busy.string()});
+	CHECK(Within(1000, [&] { return IsBusy(scene.busy); }));
+	Viewer quick(scene.port);
+	CHECK(!quick.Next(1000));
+	scene.HasEndedWell();
+	CHECK(scene.Times("agreed") == agreed && scene.Times("flows") == flows);
+	End(late);
+}
+
+// gamescope goes: that is said, and nobody waits for anything. Without a service, or beside a title, there is no entry.
+void NothingThere(World& world) {
+	Scene  scene(world, "gone");
+	CHECK(Wait(Start({world.self, "entry", (world.folder / "none").string(), scene.busy.string(), scene.pads.string()})) == 1);
+	CHECK(Wait(Start({world.self, "entry", (world.folder / "title").string(), scene.busy.string(), scene.pads.string()})) == 1); // one is there already
+	Viewer viewer(scene.port);
+	CHECK(viewer.Next(8000));
+	kill(scene.gamescope, SIGKILL);
+	int status = 0;
+	CHECK(Within(3000, [&] { return waitpid(scene.entry, &status, WNOHANG) == scene.entry; }) && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	scene.entry = -1;
+	CHECK(Within(2000, [&] { const auto now = scene.service.Status().now; return now.last && std::strcmp(now.last->text.data(), "Not in Gaming Mode") == 0; }));
+}
+
+} // namespace
+
+int main(int count, char** words) {
+	if (count >= 3 && std::strcmp(words[1], "gamescope") == 0) {
+		return MadeUp(words[2], count > 3).Run();
+	}
+	if (count == 5 && std::strcmp(words[1], "entry") == 0) {
+		return Entry(words + 2);
+	}
+	if (count == 4 && std::strcmp(words[1], "viewer") == 0) {
+		return LonelyViewer(static_cast<uint16_t>(std::atoi(words[2])), words[3]);
+	}
+	if (count == 3 && std::strcmp(words[1], "holder") == 0) {
+		return flock(open(words[2], O_RDONLY | O_CLOEXEC), LOCK_EX) == 0 ? pause() : 1;
+	}
+	unsigned part = 1, parts = 1;
+	const char* const only = count == 2 && std::sscanf(words[1], "%u/%u", &part, &parts) != 2 ? words[1] : nullptr;
+	World world;
+	{
+		ScreenCoder coder;
+		std::string why;
+		const bool  can = coder.Begin(why);
+		coder.End();
+		if (!world.Begin() || !can) {
+			std::printf("LinkSteamEntryTests: skipped: %s: no Vulkan graphics+compute device meeting the test requirements\n", can ? "PipeWire's programs are not here" : why.c_str());
+			world.End();
+			return 134;
+		}
+	}
+	unsigned   turn = 0;
+	const auto run  = [&](const char* what, auto&& test) {
+		if (only != nullptr ? std::strcmp(only, what) != 0 : turn++ % parts != part - 1) {
+			return;
+		}
+		const auto began = NowUs();
+		test(world);
+		std::printf("%s: %.1f s\n", what, static_cast<double>(NowUs() - began) / 1e6);
+		std::fflush(stdout);
+	};
+	run("there and back", ThereAndBack);
+	run("vanishes", AppVanishes);
+	run("service", ServiceEnds);
+	run("title", TitleComes);
+	run("busy", Busy);
+	run("nothing there", NothingThere);
+	world.End();
+	std::printf("LinkSteamEntryTests: all passed\n");
+	return 0;
+}
