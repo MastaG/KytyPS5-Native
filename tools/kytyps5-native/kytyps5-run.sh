@@ -1877,6 +1877,7 @@ oom_adj() {
 	# KytyLink's service ends the game as this shell's child: it has to know the shell before there is one.
 	RUN_SHELL=$BASHPID
 	running_is runs
+	is_unwanted && exit 143
 	if [ "${KYTYPS5_LOG:-1}" = 0 ]; then
 		EXTRA_ARGS+=(--printf-direction Silent)
 		export KYTY_GEM_LOCK_STATS=${KYTY_GEM_LOCK_STATS:-0} KYTY_NATIVE_GPU_VA_JOURNAL=${KYTY_NATIVE_GPU_VA_JOURNAL:-0}

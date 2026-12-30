@@ -640,8 +640,15 @@ void EndedAsItComes() {
 	CHECK(!m.Runs());
 	auto how = EndedSoon(run, "MADE00001");
 	CHECK(how && how->why == RunEnd::Stopped && Within(10000, [&] { return m.IsEmpty(); }));
+}
+
+// The same a moment sooner, when there is no emulator yet.
+void EndedBeforeItComes() {
+	Machine           m("before");
+	TitleRun          run(m.Where());
+	const ListedTitle title {.id = Id("MADE00001"), .path = m.game};
 	// The shell is there and has not said so yet: no emulator comes after it.
-	const auto count = Count(m.Said(), "\nemulator");
+	Put(m.stub / "mv", "#!/bin/bash\n! grep -qs '^shell=[0-9]' \"$1\" || /usr/bin/sleep 1\nPATH=${PATH#*:} exec mv \"$@\"\n", 0755);
 	const auto says  = [&] {
         const auto text  = TextIn(m.share / ".running-title.new");
         const auto shell = text.find("\nshell=");
@@ -649,14 +656,23 @@ void EndedAsItComes() {
 	};
 	CHECK(Start(run, title) == RunAnswer::Accepted && Within(10000, says));
 	run.EndFromOutside(title.id, -1, NowUs());
+	auto how = EndedSoon(run, "MADE00001");
+	CHECK(how && how->why == RunEnd::Stopped && Within(10000, [&] { return m.IsEmpty(); }) && Count(m.Said(), "\nemulator") == 0);
+	// It has said so, and is about to start the emulator: none comes either.
+	Put(m.stub / "mv", "#!/bin/bash\ngrep -qs '^shell=[0-9]' \"$1\" && says=1\nPATH=${PATH#*:} mv \"$@\"\n[ -z \"$says\" ] || /usr/bin/sleep 1\n", 0755);
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(10000, [&] {
+		const auto text  = TextIn(m.share / ".running-title");
+		const auto shell = text.find("\nshell=");
+		return m.ScriptIs("runs") && shell != std::string::npos && text[shell + 7] != '\n';
+	}));
+	run.EndFromOutside(title.id, -1, NowUs());
 	how = EndedSoon(run, "MADE00001");
-	CHECK(how && how->why == RunEnd::Stopped && Within(10000, [&] { return m.IsEmpty(); }) && Count(m.Said(), "\nemulator") == count);
+	CHECK(how && how->why == RunEnd::Stopped && Within(10000, [&] { return m.IsEmpty(); }) && Count(m.Said(), "\nemulator") == 0);
 	// The player starts it at the TV after that, and it crashes: that is shown, though the script before had no time to take the service's word away.
 	fs::remove(m.stub / "mv");
-	fs::remove(m.at / "hangs");
 	Put(m.runtime / "kytyps5-stopped", "MADE00001\n");
 	CHECK(RunProgram({"systemd-run", "-E", "KYTYPS5_DETACHED=1", "-E", "KYTYPS5_SERIES_STEAM_DOWN=1", "--", (m.bin / "kytyps5-run.sh").string(), m.game.string()}, 2000) == 0);
-	CHECK(Within(10000, [&] { return Count(m.Said(), "\nemulator") == count + 1 && m.Runs(); }));
+	CHECK(Within(10000, [&] { return Count(m.Said(), "\nemulator") == 1 && m.Runs(); }));
 	Put(m.at / "ends", "139");
 	CHECK(Within(10000, [&] { return m.Said().find("screen [It crashed (SIGSEGV)]") != std::string::npos; }));
 }
@@ -984,7 +1000,7 @@ void AsAProgram() {
 
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)()> CASES[] = {
-	CASE(TheList), CASE(Pictures), CASE(Art), CASE(WithoutSteam), CASE(EndedAsItComes), CASE(EndedAtARestart), CASE(WithSteam), CASE(NeverThere), CASE(NoPlaces),
+	CASE(TheList), CASE(Pictures), CASE(Art), CASE(WithoutSteam), CASE(EndedAsItComes), CASE(EndedBeforeItComes), CASE(EndedAtARestart), CASE(WithSteam), CASE(NeverThere), CASE(NoPlaces),
 	CASE(AsAProgram)};
 #undef CASE
 

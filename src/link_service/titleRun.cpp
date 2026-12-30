@@ -35,6 +35,7 @@ constexpr uint64_t QUIET_US = 3000000; // nobody has asked for so long how a tit
 constexpr int COMMAND_MS   = 10000; // systemd answers at once, but for a machine that is short of memory
 constexpr int LISTENS_MS   = 3000;  // a title that is to end may still put things in order
 constexpr int GONE_MS      = 2000;
+constexpr int LOOK_MS      = 20;    // between two looks at what a shell has started
 constexpr int STEAM_BACK_S = 360;   // as long as the script gives it at most. A mark that is older is of one that was cut short
 
 std::map<std::string, std::string> ReadWords(const fs::path& file) {
@@ -120,6 +121,20 @@ bool EndChildren(int process, uint64_t began = 0) {
 		close(fd);
 	}
 	return !held.empty();
+}
+
+// Whatever this shell has for a child, until it goes itself: it may be about to start the emulator. False: there is no such shell.
+bool EndShell(int shell) {
+	const int held = Hold(shell, BeganAt(shell));
+	if (held < 0) {
+		return false;
+	}
+	const uint64_t until = KytyLink::NowUs() + (LISTENS_MS + GONE_MS) * 1000;
+	do {
+		(void)EndChildren(shell);
+	} while (!IsGone(held, LOOK_MS) && KytyLink::NowUs() < until);
+	close(held);
+	return true;
 }
 
 // systemd puts the environment's values in place of $NAME in a program's words, and $$ is a $.
@@ -321,7 +336,7 @@ void TitleRun::EndFromOutside(const KytyLink::TitleId& title, int process, uint6
 	}
 	if (its && now && !now->ended) {
 		// (the emulator. It may have replaced itself by the title's next program, and is the same process then)
-		if (EndChildren(now->shell) || process >= 0) { // The script puts things in order: it brings Steam back.
+		if (EndShell(now->shell) || process >= 0) { // The script puts things in order: it brings Steam back.
 			return;
 		}
 		// It has not come to the emulator yet. All of a unit hears it at once, and the script can still bring Steam back.
