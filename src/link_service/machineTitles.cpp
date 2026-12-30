@@ -47,7 +47,7 @@ bool MachineTitles::Look() {
 }
 
 uint64_t MachineTitles::Revision() {
-	uint64_t mark = MarkOfFile(m_settings.list);
+	uint64_t mark = Mixed(MarkOfFile(m_settings.list), m_steam.Mark());
 	for (const auto& folder: m_folders) {
 		mark = Mixed(mark, MarkOfFile(folder));
 	}
@@ -55,10 +55,14 @@ uint64_t MachineTitles::Revision() {
 }
 
 bool MachineTitles::Titles(std::vector<KytyLink::TitleFacts>& titles) {
-	if (!Look() && m_list.empty()) {
+	const auto steam = m_steam.Facts();
+	if (!Look() && m_list.empty() && !steam) {
 		return false;
 	}
 	titles.clear();
+	if (steam) {
+		titles.push_back(*steam);
+	}
 	for (const auto& title: m_list) {
 		KytyLink::TitleFacts facts {.id = title.id, .last_played_s = title.last_played_s, .vr = title.vr};
 		std::error_code      error;
@@ -91,17 +95,37 @@ ArtLack MachineTitles::Art(const KytyLink::TitleId& title, KytyLink::ArtKind kin
 }
 
 RunAnswer MachineTitles::Start(const KytyLink::TitleId& title, KytyLink::PlayOn on, const KytyLink::TitleId& before, KytyLink::LibraryText& text) {
+	if (SteamHere::Is(title)) {
+		return m_steam.Start(text);
+	}
 	(void)Look();
 	const auto* one = Find(title);
 	return one != nullptr ? m_run.Start(*one, on, before, text) : RunAnswer::NotListed;
 }
 
 std::optional<KytyLink::TitlesHere::Ended> MachineTitles::HasEnded(const KytyLink::TitleId& title) {
-	return m_run.HasEnded(title, KytyLink::NowUs());
+	return SteamHere::Is(title) ? m_steam.HasEnded() : m_run.HasEnded(title, KytyLink::NowUs());
+}
+
+std::optional<KytyLink::TitlesHere::Begun> MachineTitles::Begins() {
+	const auto now = m_run.Runs();
+	if (!now || now->ended) {
+		return std::nullopt;
+	}
+	Begun begun;
+	now->title.copy(begun.title.data(), begun.title.size() - 1);
+	if (const auto* one = Find(begun.title); one != nullptr) {
+		one->name.copy(begun.name.data(), begun.name.size() - 1);
+	}
+	return begun;
 }
 
 void MachineTitles::EndFromOutside(const KytyLink::TitleId& title, int process) {
-	m_run.EndFromOutside(title, process, KytyLink::NowUs());
+	if (SteamHere::Is(title)) {
+		m_steam.EndFromOutside();
+	} else {
+		m_run.EndFromOutside(title, process, KytyLink::NowUs());
+	}
 }
 
 void MachineTitles::Log(const char* line) {

@@ -5,9 +5,11 @@
 #include "link_service/program.h"
 #include "link_service/service.h"
 #include "link_service/smallPicture.h"
+#include "link_service/steamHere.h"
 #include "link_service/titleArt.h"
 #include "link_service/titleList.h"
 #include "link_service/titleRun.h"
+#include "link_steam/steamProgram.h"
 #include "protocol/library.h"
 #include "session/line.h"
 #include "session/secretFile.h"
@@ -21,6 +23,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <ctime>
+#include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -29,8 +32,10 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <thread>
 #include <unistd.h>
@@ -56,6 +61,11 @@ using KytyLink::PlayOn;
 using KytyLink::RunAnswer;
 using KytyLink::RunEnd;
 using KytyLink::RunStep;
+
+// The entry "Steam" is in this build (link_steam/steamProgram.cpp). Its program is a made-up one here.
+bool Libs::LinkSteam::IsInThisBuild() {
+	return true;
+}
 
 // What is said on the TV (systemOverlay.cpp): the service has none.
 namespace Libs::Graphics {
@@ -634,6 +644,65 @@ void WithSteam() {
 	CHECK(EndedSoon(run, "MADE00001"));
 }
 
+// The entry "Steam": offered when it is switched on, and begun in a unit of its own, whose words are these.
+void TheEntrySteam() {
+	Machine        m("entry");
+	const TitleRun run(m.Where());
+	const auto     program = m.bin / "kyty_for_steam", choice = m.config / "kytylink-steam", busy = m.runtime / "kytylink.busy", ended = m.at / "steam-ended";
+	Put(program, "#!/bin/bash\ntrap 'echo ended > \"" + ended.string() + "\"; exit 0' TERM\nwhile :; do sleep 0.05; done\n", 0755);
+	const SteamHere       steam({.choice = choice, .program = program, .busy = busy}, run);
+	KytyLink::LibraryText text;
+	const auto            failed = [&](const char* why) { return steam.Start(text) == RunAnswer::Failed && std::string_view(text.data()) == why; };
+	CHECK(!steam.Facts() && steam.Start(text) == RunAnswer::NotListed); // off by default
+	const auto off = steam.Mark();
+	for (const char* word: {"off", "", "only"}) {
+		Put(choice, word);
+		CHECK(!steam.Facts());
+	}
+	Put(choice, "on\n");
+	CHECK(steam.Mark() != off && steam.Facts() && steam.Facts()->screen && steam.Facts()->files == KytyLink::TitleFiles::Away && SteamHere::Is(steam.Facts()->id));
+
+	Put(m.at / "steam-is", "active\n");
+	CHECK(steam.Start(text) == RunAnswer::NotYet); // Steam is on its way
+	fs::remove(m.at / "steam-is");
+	CHECK(failed("Steam is not running"));
+	m.SteamUp();
+	CHECK(failed("Not in Gaming Mode"));
+	const auto  away = steam.Mark();
+	const int   door = socket(AF_UNIX, SOCK_STREAM, 0);
+	sockaddr_un at {.sun_family = AF_UNIX, .sun_path = {}};
+	(m.runtime / "gamescope-0").string().copy(at.sun_path, sizeof(at.sun_path) - 1);
+	CHECK(bind(door, reinterpret_cast<const sockaddr*>(&at), sizeof(at)) == 0);
+	CHECK(steam.Mark() != away && steam.Facts()->files == KytyLink::TitleFiles::Here);
+
+	Put(busy, "");
+	const int sign = open(busy.c_str(), O_RDONLY | O_CLOEXEC);
+	CHECK(flock(sign, LOCK_EX) == 0 && failed("System is busy") && m.Said().find("systemd-run") == std::string::npos);
+	close(sign);
+
+	setenv("KYTY_KYTYLINK_SOUND", "0", 1);
+	CHECK(steam.Start(text) == RunAnswer::Accepted);
+	unsetenv("KYTY_KYTYLINK_SOUND");
+	CHECK(m.Said().find("systemd-run [--user] [--collect] [--quiet] [--unit=kytylink-steam.service] [-p] [KillMode=mixed] [-p] [TimeoutStopSec=20] ") != std::string::npos &&
+	      m.Said().find("[-E] [KYTY_KYTYLINK_SOUND=0]") != std::string::npos && m.Said().find("[--] [" + program.string() + "] [--link-steam]\n") != std::string::npos);
+	CHECK(!steam.HasEnded() && steam.Start(text) == RunAnswer::NotYet); // the one before is still there
+	std::this_thread::sleep_for(std::chrono::milliseconds(200)); // (until it has its trap)
+	steam.EndFromOutside();
+	CHECK(Within(3000, [&] { return fs::exists(ended); }) && Within(3000, [&] { return steam.HasEnded().has_value(); })); // it was asked to, and not killed
+
+	// A title of Kyty's that somebody starts at the machine is known from the first moment of its script on, before there is an emulator.
+	MachineTitles machine({.list = m.at / "none.json", .art = m.at / "art", .places = m.Where(), .may_start = [](const auto&) { return true; }, .steam = {.choice = choice, .program = program, .busy = busy}});
+	std::vector<KytyLink::TitleFacts> titles;
+	CHECK(machine.Titles(titles) && titles.size() == 1 && titles[0].screen && !machine.Begins());
+	Put(m.at / "steam-7", m.game.string());
+	CHECK(RunProgram({"systemd-run", "--", "steam", "steam://rungameid/7"}, 2000) == 0 && Within(5000, [&] { return machine.Begins().has_value(); }));
+	CHECK(std::string_view(machine.Begins()->title.data()) == "MADE00001" && failed("Another game runs"));
+	CHECK(Within(5000, [&] { return m.Runs(); }));
+	Put(m.at / "ends", "0");
+	CHECK(Within(5000, [&] { return !machine.Begins(); }) && Within(5000, [&] { return m.IsPutAway(); }));
+	close(door);
+}
+
 // It never comes to the emulator, or the script never begins.
 void NeverThere() {
 	Machine           m("never");
@@ -897,6 +966,7 @@ int main() {
 	Art();
 	WithoutSteam();
 	WithSteam();
+	TheEntrySteam();
 	NeverThere();
 	NoPlaces();
 	AsAProgram();

@@ -123,6 +123,11 @@ std::optional<TitleRun::Running> TitleRun::Now() const {
 	return now;
 }
 
+std::optional<TitleRun::Seen> TitleRun::Runs() const {
+	const auto now = Now();
+	return now ? std::optional(Seen {.title = now->title, .ended = now->ended}) : std::nullopt;
+}
+
 TitleRun::Steam TitleRun::SteamIs() const {
 	if (const auto age = AgeOf(m_places.runtime / "kytyps5-steam-back"); age && *age < STEAM_BACK_S) {
 		return Steam::Coming;

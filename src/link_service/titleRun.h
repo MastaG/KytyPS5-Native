@@ -46,6 +46,16 @@ public:
 	std::optional<KytyLink::TitlesHere::Ended>         HasEnded(const KytyLink::TitleId& title, uint64_t now_us);
 	void                                               EndFromOutside(const KytyLink::TitleId& title, int process, uint64_t now_us);
 
+	// For the entry "Steam" (steamHere.h).
+	struct Seen {
+		std::string title;
+		bool        ended = false; // it is still being put away
+	};
+	[[nodiscard]] std::optional<Seen> Runs() const; // a title of Kyty's, from the first moment of its script on, whoever has started it
+	enum class Steam : uint8_t { Up, Coming, Down };
+	[[nodiscard]] Steam                        SteamIs() const;
+	[[nodiscard]] const std::filesystem::path& Runtime() const { return m_places.runtime; }
+
 private:
 	struct Running {
 		std::string title, unit;
@@ -55,8 +65,6 @@ private:
 		bool        ended   = false;
 	};
 	[[nodiscard]] std::optional<Running> Now() const; // the script that runs a title
-	enum class Steam : uint8_t { Up, Coming, Down };
-	[[nodiscard]] Steam SteamIs() const;
 	[[nodiscard]] bool  HasScreen() const;
 	void                SayNext(const std::string& title, const char* word) const;
 	void                NoNext(const std::string& title) const; // when it was about this one

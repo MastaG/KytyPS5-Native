@@ -1,0 +1,46 @@
+#ifndef EMULATOR_SRC_LINK_SERVICE_STEAMHERE_H_
+#define EMULATOR_SRC_LINK_SERVICE_STEAMHERE_H_
+
+#include "link_service/titleRun.h"
+#include "session/linkService.h"
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+
+namespace Libs::LinkService {
+
+// The entry "Steam" of the library as the service knows it: whether it is offered, its start and its end. What it shows is another program's (link_steam/steamEntry.h), which this begins.
+//
+// It is offered when the machine's switch is on, which the Decky plugin writes, off by default: who is paired has all of Steam by it, the shop included.
+class SteamHere {
+public:
+	struct Settings {
+		std::filesystem::path choice;  // the switch: a file with the word "on"
+		std::filesystem::path program; // Kyty
+		std::filesystem::path busy;    // the machine's sign (link_steam/busySign.h)
+	};
+	SteamHere(Settings settings, const TitleRun& run): m_settings(std::move(settings)), m_run(run) {}
+
+	[[nodiscard]] static bool Is(const KytyLink::TitleId& title);
+	// Another number when Facts are others. Some calls of the system.
+	[[nodiscard]] uint64_t Mark() const;
+	// Nothing: it is switched off, or not in this build.
+	[[nodiscard]] std::optional<KytyLink::TitleFacts> Facts() const;
+
+	// TitlesHere's
+	KytyLink::RunAnswer                        Start(KytyLink::LibraryText& text) const;
+	std::optional<KytyLink::TitlesHere::Ended> HasEnded() const;
+	void                                       EndFromOutside() const; // so that it can leave gamescope in the right order
+
+private:
+	[[nodiscard]] bool IsOn() const;
+	[[nodiscard]] bool IsInGamingMode() const;
+
+	const Settings  m_settings;
+	const TitleRun& m_run;
+};
+
+} // namespace Libs::LinkService
+
+#endif // EMULATOR_SRC_LINK_SERVICE_STEAMHERE_H_
