@@ -16,7 +16,7 @@ pictures over the home network to an app there, which showed them through OpenXR
 - Kyty's menu, messages, and a title's dialogs and keyboard in the headset, worked with its controllers. Menu and View
   together open the menu (without View: Menu and a press of the left stick). Each of them alone is Options in a title that has the Sense controllers.
 - Options held asks the title to reset the view. That a PS5 does so after a second, and for player 1's pad as well as for the right Sense controller, is taken
-  to be so from one title's code. Without View, Menu that was held for longer than that before the stick is pressed resets the view first and then opens Kyty's menu.
+  to be so from one title's code. When the title reads no controller for more than 250 ms meanwhile, the second starts again. Without View, Menu that was held for longer than that before the stick is pressed resets the view first and then opens Kyty's menu.
 
 ### What of it was seen, and where
 
