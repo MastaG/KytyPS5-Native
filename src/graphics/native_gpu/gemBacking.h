@@ -30,6 +30,8 @@
 #include <cstdio>
 #include <algorithm>
 #include <array>
+#include <limits>
+#include <list>
 #include <optional>
 #include <string>
 #include <cstdlib>
@@ -37,6 +39,7 @@
 #include <ctime>
 #include <thread>
 #include <memory>
+#include <chrono>
 #include <condition_variable>
 #include <map>
 #include <mutex>
@@ -99,7 +102,7 @@ namespace Libs::Graphics::NativeGpu {
 // (code), runtime and stack ranges are committed anonymous host pages at guest VA == host VA, not
 // slices of the chunks. BindExternal registers such a range's own host pages as a userptr GEM buffer
 // and maps it into the same GPU VM at its guest VA, so shader code and other non-direct guest memory
-// is resident on the GPU; UnbindExternal removes it. These buffers join CreatedHandles() so a
+// is resident on the GPU; UnbindExternal removes it. These buffers join the submissions' list (HeldHandles) so a
 // submission lists them resident; as userptr buffers they still cost a page-table walk per submit,
 // in proportion to their size.
 //
@@ -744,6 +747,7 @@ public:
 		}
 		self->m_dummy_cpu = static_cast<uint8_t*>(dummy_cpu);
 		VaJournal::NoteHandle(self->m_dummy.handle, VaJournal::cDummy);
+		self->PublishListedUnlocked(); // (no other thread knows the object yet)
 		return self;
 	}
 
@@ -855,7 +859,7 @@ public:
 		}
 		CloseBo(m_dummy);
 		for (auto& r: m_retired) {
-			CloseBo(r.second);
+			CloseBo(r.bo);
 		}
 		for (auto& g: m_retired_grace) {
 			CloseBo(g.bo);
@@ -2460,14 +2464,12 @@ public:
 		for (const auto& g: gpu) {
 			VaReplace(m_dummy.handle, g[0], g[1], start + g[1], g[2]);
 		}
-		const bool was_listed = !block.bo.always_valid;
-		RetireBoUnlocked(block.bo);
-		block.bo       = Bo {};
+		Bo old         = std::exchange(block.bo, Bo {});
 		block.resident = false;
-		m_handles_gen.fetch_add(1, std::memory_order_release);
-		if (was_listed) {
-			m_listed_handles_gen.fetch_add(1, std::memory_order_release);
+		if (!old.always_valid) {
+			PublishListedUnlocked();
 		}
+		RetireBoUnlocked(old);
 		if (index < m_block_resident_count) {
 			m_block_resident[index].store(0, std::memory_order_release); // (#61's AMM placement reads it lock-free)
 		}
@@ -2763,7 +2765,6 @@ public:
 		RetireBoUnlocked(block.bo);
 		block.bo       = Bo {};
 		block.resident = false;
-		m_handles_gen.fetch_add(1, std::memory_order_release);
 		if (index < m_block_resident_count) {
 			m_block_resident[index].store(0, std::memory_order_release);
 		}
@@ -3186,10 +3187,13 @@ public:
 	// into freed pages. The submitter calls ReleaseRetired after each flush
 	// with the VaChanges it covered; without KFD queues the buffer is freed at once.
 	// It never waits for m_lock (held across a GEM_VA, which can wait for the GPU work this submission is part of, see
-	// CreatedHandles): a later flush frees what this one could not.
+	// HeldHandles): a later flush frees what this one could not. Nor for another submission that still holds a list with
+	// the buffer on it: that buffer has had its flush and is held back (HasHeldBack) for the next KFD submission, which
+	// frees it with `held_back_only`, flush or not.
 	[[nodiscard]] bool HasRetired() const { return m_has_retired.load(std::memory_order_acquire); }
+	[[nodiscard]] bool HasHeldBack() const { return m_has_held_back.load(std::memory_order_acquire); }
 
-	void ReleaseRetired(uint64_t flushed_changes) {
+	void ReleaseRetired(uint64_t flushed_changes, bool held_back_only = false) {
 		VaJournal::Scope va_journal_scope(VaJournal::tRelease);
 		GemLockSite gem_lock_site(__func__);
 		std::unique_lock<TimedMutex> lock(m_lock, std::try_to_lock);
@@ -3207,15 +3211,22 @@ public:
 		timespec      now_ts {};
 		clock_gettime(CLOCK_MONOTONIC, &now_ts);
 		const int64_t now_ms = int64_t(now_ts.tv_sec) * 1000 + now_ts.tv_nsec / 1000000;
-		std::erase_if(m_retired, [&](auto& r) {
-			if (r.first > flushed_changes) {
+		const uint64_t oldest    = OldestHeldList(); // (a list taken from here on names none of the retired buffers)
+		bool           held_back = false;
+		std::erase_if(m_retired, [&](Retired& r) {
+			if (!r.flushed && (held_back_only || r.changes > flushed_changes)) {
+				return false;
+			}
+			if (r.off_since > oldest) {
+				r.flushed = true;
+				held_back = true;
 				return false;
 			}
 			if (grace_ms > 0) {
-				m_retired_grace.push_back({now_ms + grace_ms, r.second});
+				m_retired_grace.push_back({now_ms + grace_ms, r.bo});
 				return true;
 			}
-			CloseBo(r.second);
+			CloseBo(r.bo);
 			return true;
 		});
 		if (!m_retired_grace.empty()) {
@@ -3227,6 +3238,7 @@ public:
 				return false;
 			});
 		}
+		m_has_held_back.store(held_back, std::memory_order_release);
 		m_has_retired.store(!m_retired.empty() || !m_retired_grace.empty(), std::memory_order_release);
 	}
 
@@ -3282,73 +3294,68 @@ public:
 		CloseBo(bo);
 	}
 
-	// Every GEM buffer a submission must list as resident: the resident blocks (unless always valid),
-	// the dummy, the external ranges and the carves (never always valid: an always-valid buffer cannot be
-	// exported for the display, so each submission validates them). Grows as blocks are promoted.
-	// While another thread holds m_lock (a GEM_VA can wait in the kernel for the GPU work that maps
-	// the old range, and that work may be waiting for the very submission asking here: My First Gran
-	// Turismo deadlocked so), the last list is returned. A block promoted meanwhile is listed by the
-	// next submission; always-valid blocks are never listed.
-	// KYTY_NATIVE_GPU_HANDLES_CACHE=1 (superkeka#67, txjc; live on this branch, read once on etisare's dev): the last
-	// list is returned while m_handles_gen is unchanged (no block, carve or external buffer came or went), without a
-	// scan or m_lock, and the contended path may return an empty last list. Unset or 0 (erewego: opt-in until it has
-	// more game tests): every call scans as before #67 and the contended path returns only a non-empty list (the
-	// generation is still counted, nothing reads it).
-	static bool HandlesCacheOn() {
-		static const Common::Live::Int cache("KYTY_NATIVE_GPU_HANDLES_CACHE", 0);
-		return cache.Get() != 0;
-	}
-	// Lock-free generation counter bumped whenever the BO set returned by CreatedHandles() changes:
-	// non-always-valid blocks, carves, and DRM userptr external ranges. Always-valid blocks and KFD
-	// userptrs (handle == 0) are excluded because CreatedHandles() omits them.
+	// The number of the newest list of buffers, one more with each change of the set: non-always-valid blocks, carves, the
+	// dummy and DRM userptr external ranges. Always-valid blocks and KFD userptrs (handle == 0) are on no list.
 	[[nodiscard]] uint64_t ListedHandlesGen() const { return m_listed_handles_gen.load(std::memory_order_acquire); }
-	[[nodiscard]] std::vector<uint32_t> CreatedHandles() const {
-		const bool cache = HandlesCacheOn();
-		if (cache) {
-			const uint64_t gen = m_handles_gen.load(std::memory_order_acquire);
-			std::lock_guard<std::mutex> last(m_handles_mutex);
-			if (m_last_handles_gen == gen) {
-				return m_last_handles;
-			}
-		}
-		GemLockSite gem_lock_site(__func__);
-		std::unique_lock<TimedMutex> lock(m_lock, std::try_to_lock);
-		if (!lock.owns_lock()) {
-			// Release m_handles_mutex before waiting for m_lock: the holder of m_lock takes
-			// m_handles_mutex below to publish its list, so waiting with both would deadlock.
-			{
-				std::lock_guard<std::mutex> last(m_handles_mutex);
-				if (cache ? m_last_handles_gen != 0 : !m_last_handles.empty()) {
-					return m_last_handles;
-				}
-			}
-			lock.lock();
-		}
-		const uint64_t        cur_gen = m_handles_gen.load(std::memory_order_acquire);
+	// A submission's list. The set of listed buffers (ScanListedUnlocked) changes under m_lock, and each change publishes
+	// the set as a list of its own before a buffer that left it is retired or closed. A submission holds the newest list
+	// (HeldHandles) until its ioctl has returned, and a buffer that left the set is closed once no list from before that is
+	// held. So no submission lists a closed buffer or misses one that was there before it asked, and none waits for m_lock.
+	struct ListedHandles {
+		uint64_t              gen = 0;
 		std::vector<uint32_t> handles;
-		handles.reserve(m_blocks.size() + m_external.size() + m_carves.size() + 1);
-		for (const auto& block: m_blocks) {
-			if (block.resident && !block.bo.always_valid) {
-				handles.push_back(block.bo.handle);
+		uint32_t              held = 0; // submissions holding it, under m_handles_mutex
+	};
+	// Every GEM buffer a submission must list as resident: the resident blocks (unless always valid), the dummy, the
+	// external ranges and the carves (never always valid: an always-valid buffer cannot be exported for the display, so
+	// each submission validates them). Made right before the submission's ioctl and dropped right after it: while it is
+	// there none of its buffers is closed (ListedHandles), and a mapping call may wait for it, so the holder takes no lock.
+	// It never waits for m_lock (a GEM_VA under it can wait in the kernel for the GPU work that maps the old range, and
+	// that work may be waiting for the very submission asking here: a title deadlocked so).
+	class HeldHandles {
+	public:
+		explicit HeldHandles(const GemBacking& gem): m_gem(gem) {
+			std::lock_guard<std::mutex> lock(m_gem.m_handles_mutex);
+			m_list = &m_gem.m_listed.back();
+			m_list->held++;
+		}
+		~HeldHandles() {
+			bool waited_for = false;
+			{
+				std::lock_guard<std::mutex> lock(m_gem.m_handles_mutex);
+				waited_for = --m_list->held == 0 && m_list != &m_gem.m_listed.back();
+			}
+			if (waited_for) {
+				m_gem.m_listed_dropped.notify_all();
 			}
 		}
-		if (!m_dummy.always_valid) {
-			handles.push_back(m_dummy.handle);
+		HeldHandles(const HeldHandles&)            = delete;
+		HeldHandles& operator=(const HeldHandles&) = delete;
+		[[nodiscard]] const std::vector<uint32_t>& Handles() const { return m_list->handles; }
+
+	private:
+		const GemBacking& m_gem;
+		ListedHandles*    m_list = nullptr;
+	};
+	// A copy of the newest list, for tests and diagnostics: its buffers may be closed once this returns.
+	[[nodiscard]] std::vector<uint32_t> CreatedHandles() const { return HeldHandles(*this).Handles(); }
+	// Diagnostic, KYTY_NATIVE_GPU_HANDLES_CHECK=1 (off, read once): the newest list against a scan of the buffers, at each
+	// submission that finds m_lock free. A difference (counted, ListFaults) is a change of the set that did not publish.
+	[[nodiscard]] uint32_t ListFaults() const { return m_list_faults.load(std::memory_order_relaxed); }
+	void CheckListed() const {
+		static const bool on = [] {
+			const char* v = std::getenv("KYTY_NATIVE_GPU_HANDLES_CHECK");
+			return v != nullptr && v[0] == '1';
+		}();
+		if (!on) {
+			return;
 		}
-		for (const auto& [start, carve]: m_carves) {
-			handles.push_back(carve.bo.handle);
+		GemLockSite                  gem_lock_site(__func__);
+		std::unique_lock<TimedMutex> lock(m_lock, std::try_to_lock);
+		if (lock.owns_lock() && !ListedMatchesUnlocked() && m_list_faults.fetch_add(1, std::memory_order_relaxed) < 8) {
+			std::fprintf(stderr, "GemBacking: list %llu of the submissions' buffers is not what a scan finds (KYTY_NATIVE_GPU_HANDLES_CHECK)\n",
+			             static_cast<unsigned long long>(ListedHandlesGen()));
 		}
-		for (const auto& [vaddr, ext]: m_external) {
-			if (ext.handle != 0) {
-				handles.push_back(ext.handle);
-			}
-		}
-		{
-			std::lock_guard<std::mutex> last(m_handles_mutex);
-			m_last_handles     = handles;
-			m_last_handles_gen = cur_gen;
-		}
-		return handles;
 	}
 
 	// Looks up the GEM buffer backing `offset` and where `offset` lies in it: the carve holding it
@@ -3571,11 +3578,13 @@ public:
 		::munmap(job->bo_cpu, size);
 		// GPU mappings of every view of the range now map the carve. Plain page flags: the coherent MTYPE
 		// is for system memory the CPU shares, and the CPU does not share display buffers.
+		PublishListedUnlocked(bo.handle); // submissions list it before any of their addresses leads to it
 		for (size_t i = 0; i < gpu_pieces.size(); i++) {
 			VaOp(AMDGPU_VA_OP_REPLACE, bo.handle, gpu_pieces[i].first, gpu_pieces[i].second, gpu_lengths[i]);
 		}
 		MarkVaStale(); // KFD queues may hold translations to the block buffers: flushed before the next KFD submission
 		// Every CPU and GPU mapping of the replaced carves' bytes now maps the new carve (they lie inside it).
+		std::vector<Bo> old;
 		for (const uint64_t at: replaced) {
 			auto it = m_carves.find(at);
 			std::fprintf(stderr, "GemBacking: display buffer 0x%llx replaces the carve of a display buffer no longer registered "
@@ -3583,13 +3592,17 @@ public:
 			             static_cast<unsigned long long>(vaddr), static_cast<unsigned long long>(at),
 			             static_cast<unsigned long long>(it->second.size), it->second.gtt ? "GTT" : "VRAM", it->second.bo.handle);
 			(it->second.gtt ? m_carved_gtt_bytes : m_carved_bytes) -= it->second.size;
-			RetireBoUnlocked(it->second.bo);
+			old.push_back(it->second.bo);
 			m_carves.erase(it);
 		}
 		m_carves[b] = Carve {bo, size, true, gtt};
 		m_dmabuf_gen.fetch_add(1, std::memory_order_release); // KYTY_GEM_DMABUF_CACHE: the bytes now lie in the carve
-		m_handles_gen.fetch_add(1, std::memory_order_release);
-		m_listed_handles_gen.fetch_add(1, std::memory_order_release);
+		if (!old.empty()) {
+			PublishListedUnlocked();
+		}
+		for (Bo& o: old) {
+			RetireBoUnlocked(o);
+		}
 		(gtt ? m_carved_gtt_bytes : m_carved_bytes) += size;
 		uint64_t usable = 0;
 		uint64_t used   = 0;
@@ -4889,15 +4902,18 @@ private:
 		return p == MAP_FAILED ? nullptr : static_cast<uint8_t*>(p);
 	}
 
+	// `bo` is off the published list already (PublishListedUnlocked), when it was on it.
 	void RetireBoUnlocked(Bo& bo) {
 		WinFlushGpuUnlocked(); // queued ops may still name it
+		const uint64_t off_since = bo.always_valid ? 0 : ListedHandlesGen(); // (an always-valid buffer is on no list)
 		if (!m_kfd_queues_used.load(std::memory_order_acquire)) {
 			VaJournal::Retire(bo.handle, VaChanges());
+			WaitOlderLists(off_since);
 			CloseBo(bo);
 			return;
 		}
 		VaJournal::Retire(bo.handle, VaChanges());
-		m_retired.emplace_back(VaChanges(), bo);
+		m_retired.push_back({VaChanges(), off_since, bo});
 		m_has_retired.store(true, std::memory_order_release);
 		bo = Bo {};
 	}
@@ -5592,19 +5608,20 @@ private:
 		}
 		::munmap(bo_cpu, block.size);
 		// GPU mappings of the block's views now map the buffer instead of the dummy (or the old buffer).
+		if (!bo.always_valid) {
+			PublishListedUnlocked(bo.handle); // submissions list it before any of their addresses leads to it
+		}
 		for (size_t i = 0; i < gpu_pieces.size(); i++) {
 			VaReplace(bo.handle, gpu_pieces[i].first, gpu_pieces[i].second, start + gpu_pieces[i].second, gpu_lengths[i]);
 		}
 		if (from_cpu != nullptr) {
 			MarkVaStale(); // the GPU mappings moved from a buffer the GPU used
 			::munmap(from_cpu, block.size);
-			const bool old_listed = !block.bo.always_valid;
-			RetireBoUnlocked(block.bo);
-			block.bo = bo;
-			m_handles_gen.fetch_add(1, std::memory_order_release);
-			if (old_listed || !bo.always_valid) {
-				m_listed_handles_gen.fetch_add(1, std::memory_order_release);
+			Bo old = std::exchange(block.bo, bo);
+			if (!old.always_valid) {
+				PublishListedUnlocked();
 			}
+			RetireBoUnlocked(old);
 			std::fprintf(stderr, "GemBacking: block %llu moved to an exportable buffer\n", static_cast<unsigned long long>(index));
 			return true;
 		}
@@ -5612,10 +5629,6 @@ private:
 		            static_cast<off_t>(block.size));
 		block.bo       = bo;
 		block.resident = true;
-		m_handles_gen.fetch_add(1, std::memory_order_release);
-		if (!bo.always_valid) {
-			m_listed_handles_gen.fetch_add(1, std::memory_order_release);
-		}
 		if (index < m_block_resident_count) {
 			m_block_resident[index].store(1, std::memory_order_release);
 		}
@@ -5732,7 +5745,6 @@ private:
 				return false;
 			}
 			m_external.emplace(vaddr, External {vaddr + size, 0, gpu_write, a.handle});
-			m_handles_gen.fetch_add(1, std::memory_order_release);
 			m_va_issued.fetch_add(1, std::memory_order_release);
 			pending.push_back({vaddr, vaddr + size, gpu_write});
 			return true;
@@ -5764,8 +5776,7 @@ private:
 			MarkVaStale(); // a KFD queue may hold the PRT translations (zeros) of the hole
 		}
 		m_external.emplace(vaddr, External {vaddr + size, u.handle, gpu_write});
-		m_handles_gen.fetch_add(1, std::memory_order_release);
-		m_listed_handles_gen.fetch_add(1, std::memory_order_release);
+		PublishListedUnlocked();
 		pending.push_back({vaddr, vaddr + size, gpu_write, VmCompletionWanted() && m_va_syncobj ? m_va_point : 0});
 		return true;
 	}
@@ -6107,6 +6118,7 @@ private:
 		const uint64_t end = vaddr + size;
 
 		std::vector<std::pair<uint64_t, External>> overlapping;
+		bool                                       were_listed = false;
 		auto                                       it = m_external.lower_bound(vaddr);
 		if (it != m_external.begin()) {
 			auto previous = std::prev(it);
@@ -6119,16 +6131,15 @@ private:
 				// CloseExternal frees the entire old buffer, including any surviving tails.
 				// Invalidate it before that operation; publish re-registered tails with the caller.
 				EraseMappingIndexUnlocked(GpuMappingIndex::Kind::External, it->first, it->second.end);
-				const bool was_listed = it->second.handle != 0;
+				were_listed = were_listed || it->second.handle != 0;
 				overlapping.emplace_back(it->first, it->second);
 				it = m_external.erase(it);
-				m_handles_gen.fetch_add(1, std::memory_order_release);
-				if (was_listed) {
-					m_listed_handles_gen.fetch_add(1, std::memory_order_release);
-				}
 			} else {
 				++it;
 			}
+		}
+		if (were_listed) {
+			PublishListedUnlocked();
 		}
 
 		for (const auto& [start, ext]: overlapping) {
@@ -6192,7 +6203,104 @@ private:
 				}
 			}
 		}
+		// The caller has taken it off the list. Closed here and not later: the title unmaps the pages next, and a userptr
+		// buffer that is still open then makes that unmap wait, in the kernel, for every job that listed it.
+		WaitOlderLists(ListedHandlesGen());
 		GemClose(ext.handle);
+	}
+
+	// The set a submission must list (HeldHandles), read from the buffers themselves.
+	[[nodiscard]] std::vector<uint32_t> ScanListedUnlocked() const {
+		std::vector<uint32_t> handles;
+		handles.reserve(m_blocks.size() + m_external.size() + m_carves.size() + 2);
+		for (const auto& block: m_blocks) {
+			if (block.resident && !block.bo.always_valid) {
+				handles.push_back(block.bo.handle);
+			}
+		}
+		if (!m_dummy.always_valid) {
+			handles.push_back(m_dummy.handle);
+		}
+		for (const auto& [start, carve]: m_carves) {
+			handles.push_back(carve.bo.handle);
+		}
+		for (const auto& [vaddr, ext]: m_external) {
+			if (ext.handle != 0) {
+				handles.push_back(ext.handle);
+			}
+		}
+		return handles;
+	}
+	// `extra`: a buffer that is about to be mapped and joins the set after that (0: none).
+	void PublishListedUnlocked(uint32_t extra = 0) {
+		std::list<ListedHandles> next(1);
+		next.back().handles = ScanListedUnlocked();
+		if (extra != 0) {
+			next.back().handles.push_back(extra);
+		}
+		std::list<ListedHandles>    gone; // freed after the mutex: m_listed keeps the newest list and the held ones
+		std::lock_guard<std::mutex> lock(m_handles_mutex);
+		const uint64_t              gen = m_listed.back().gen + 1;
+		for (auto it = m_listed.begin(); it != m_listed.end();) {
+			const auto list = it++;
+			if (list->held == 0) {
+				gone.splice(gone.end(), m_listed, list);
+			}
+		}
+		next.back().gen = gen;
+		m_listed.splice(m_listed.end(), next);
+		m_listed_handles_gen.store(gen, std::memory_order_release); // after the list: who sees the number gets the list
+	}
+	[[nodiscard]] uint64_t OldestHeldListLocked() const { // m_handles_mutex held; the largest number when none is held
+		for (const auto& list: m_listed) {
+			if (list.held != 0) {
+				return list.gen;
+			}
+		}
+		return std::numeric_limits<uint64_t>::max();
+	}
+	[[nodiscard]] uint64_t OldestHeldList() const {
+		std::lock_guard<std::mutex> lock(m_handles_mutex);
+		return OldestHeldListLocked();
+	}
+	// Until no list older than `gen` is held. For mapping calls, with m_lock: a list is held across the submission's ioctl
+	// and its EFAULT retries alone, and its holder takes no lock meanwhile. The ioctl waits for GPU work only with the VM's
+	// reservation (amdgpu_cs_sync_rings: 32 jobs of a ring in flight), which GEM_VA and GEM_CLOSE take too, so there the
+	// call waited before as well. What it did not wait for before is the ioctl's earlier part, the userptr pages, and the
+	// pauses between retries. A wait over 100 ms is reported and goes on; the dip recorder has those over 0.5 ms.
+	void WaitOlderLists(uint64_t gen) const {
+		std::unique_lock<std::mutex> lock(m_handles_mutex);
+		const auto                   dropped = [&] { return OldestHeldListLocked() >= gen; };
+		if (dropped()) {
+			return;
+		}
+		const uint64_t t0 = Common::DipRecorder::Now();
+		if (!m_listed_dropped.wait_for(lock, std::chrono::milliseconds(100), dropped)) {
+			static std::atomic<uint32_t> said {0};
+			const bool                   say    = said.fetch_add(1, std::memory_order_relaxed) < 8;
+			const uint64_t               oldest = OldestHeldListLocked();
+			if (say) {
+				lock.unlock();
+				std::fprintf(stderr, "GemBacking: %s waits over 100 ms for the submission that holds buffer list %llu (it closes a buffer off since list %llu)\n",
+				             TimedMutex::t_site, static_cast<unsigned long long>(oldest), static_cast<unsigned long long>(gen));
+				lock.lock();
+			}
+			m_listed_dropped.wait(lock, dropped);
+			if (say) {
+				std::fprintf(stderr, "GemBacking: %s waited %.0f ms for that submission\n", TimedMutex::t_site,
+				             static_cast<double>(Common::DipRecorder::Now() - t0) / 1e6);
+			}
+		}
+		if (const uint64_t end = Common::DipRecorder::Now(); end - t0 >= 500000 && Common::DipRecorder::On()) [[unlikely]] {
+			Common::DipRecorder::AddEnd(Common::DipRecorder::Kind::ListWait, t0, end, Common::DipRecorder::Name(TimedMutex::t_site));
+		}
+	}
+	[[nodiscard]] bool ListedMatchesUnlocked() const {
+		std::vector<uint32_t> want = ScanListedUnlocked();
+		std::vector<uint32_t> have = CreatedHandles();
+		std::sort(want.begin(), want.end());
+		std::sort(have.begin(), have.end());
+		return want == have;
 	}
 
 	int                           m_drm_fd = -1;
@@ -6245,21 +6353,28 @@ private:
 	bool                          m_kfd_userptr = false; // KYTY_NATIVE_GPU_KFD_QUEUES: external ranges are KFD userptr buffers
 	bool                          m_kfd_memory  = false; // blocks are KFD buffers (InitKfd)
 	Bo                            m_tlb_bo;              // FlushKfdTlb's buffer
-	mutable std::mutex            m_handles_mutex;       // m_last_handles
-	mutable std::vector<uint32_t> m_last_handles;        // CreatedHandles' last list
+	mutable std::mutex            m_handles_mutex;       // m_listed; after m_lock, a few instructions long, nothing taken under it
+	mutable std::condition_variable m_listed_dropped;    // an older list is held no more (WaitOlderLists)
+	mutable std::list<ListedHandles> m_listed = std::list<ListedHandles>(1); // by age: the held ones, the newest last
+	mutable std::atomic<uint32_t> m_list_faults {0};     // CheckListed
 	mutable std::atomic<bool>     m_flush_owed {false};          // AfterMap left the flush to the next KFD submission
 	mutable std::atomic<uint64_t> m_kfd_flushed_changes {0};     // KfdFlushedChanges
-	mutable std::atomic<uint64_t> m_handles_gen {1};     // bumped on any resident/carve/external change (CreatedHandles)
-	mutable std::atomic<uint64_t> m_listed_handles_gen {0}; // bumped only when CreatedHandles() output set changes
-	mutable uint64_t              m_last_handles_gen = 0; // under m_handles_mutex: m_handles_gen of m_last_handles
+	std::atomic<uint64_t>         m_listed_handles_gen {0}; // the newest list's number (ListedHandlesGen)
 	mutable std::atomic<uint64_t> m_va_changes {0};      // VaOp calls (FlushKfdTlb)
-	std::vector<std::pair<uint64_t, Bo>> m_retired;         // (VaChanges when moved off, buffer): ReleaseRetired
+	struct Retired {
+		uint64_t changes;   // VaChanges when moved off
+		uint64_t off_since; // the first list without it, 0 when it was on none
+		Bo       bo;
+		bool     flushed = false; // a flush has covered `changes`: only an older list, still held, keeps it
+	};
+	std::vector<Retired>          m_retired;                // ReleaseRetired
 	struct RetiredGrace {
 		int64_t deadline_ms;
 		Bo      bo;
 	};
 	std::vector<RetiredGrace>     m_retired_grace;          // (GPU-VA lifetime guard) retired buffers held past their flush
 	std::atomic<bool>             m_has_retired {false};    // lock-free check for pending m_retired entries
+	std::atomic<bool>             m_has_held_back {false};  // HasHeldBack
 	std::atomic<bool>             m_kfd_queues_used {false}; // SetKfdQueuesUsed
 	mutable uint64_t              m_kfd_va_next = 0x600000000000ull; // private VAs of the KFD allocations
 	uint8_t*                      m_alias  = nullptr;

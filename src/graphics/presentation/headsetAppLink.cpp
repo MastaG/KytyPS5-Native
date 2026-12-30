@@ -590,10 +590,7 @@ void Stop() {
 	g.link->Hang();
 	g.queued.notify_all();
 	g.thread.join();
-	{
-		Common::LockGuard queue_lock(g.graphics->queue_mutex);
-		(void)g.graphics->device.waitIdle();
-	}
+	g.graphics->WaitIdle();
 	g.link->Close({&g.staging[0].image, &g.staging[1].image, &g.staging[2].image});
 	g.link.reset();
 	g.graphics = nullptr;

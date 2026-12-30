@@ -21,6 +21,7 @@
 #include "libs/systemService.h"
 #include "loader/symbolDatabase.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -75,8 +76,13 @@ struct SystemServiceEvent {
 static std::mutex          g_event_mutex;
 static std::deque<int32_t> g_events;
 
+// A title that never asks for its events leaves them here, so one of a kind waits at most. Nothing is lost: an event carries no more than its kind, and the
+// title looks after it what has changed. Only a game intent is fetched one for each event.
 void NotifyEvent(int32_t event_type) {
 	std::scoped_lock lock(g_event_mutex);
+	if (event_type != SYSTEM_SERVICE_EVENT_GAME_INTENT && std::find(g_events.begin(), g_events.end(), event_type) != g_events.end()) {
+		return;
+	}
 	g_events.push_back(event_type);
 }
 
