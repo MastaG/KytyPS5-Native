@@ -11,6 +11,7 @@
 #include "graphics/presentation/link/sound.h"
 #include "graphics/presentation/vrr.h"
 #include "libs/audioHeadphones.h"
+#include "libs/controller.h"
 #include "libs/hdrCalibrationStore.h"
 #include "loader/systemContent.h"
 #include "protocol/text.h"
@@ -140,6 +141,7 @@ bool Host::Listen(Lack& lack) {
 	}
 	KytyLink::HostSettings settings;
 	(void)gethostname(settings.name.data(), settings.name.size() - 1);
+	settings.players      = m_settings.pads ? 2 : 1;
 	settings.service      = &m_at.Library();
 	settings.tell         = Told;
 	settings.tell_context = this;
@@ -241,8 +243,9 @@ KytyLink::TitleNow Host::GoesOn() {
 		return on != nullptr && std::string_view(on) == "headset";
 	}();
 	const bool      headset = Config::VrEnabled() && (asked || !Vr::HeadsetName().empty());
+	const auto      second  = !m_settings.pads ? KytyLink::PlaceTwo::NotOffered : Config::VrEnabled() ? KytyLink::PlaceTwo::InVr : Controller::IsPlayerConnected(1) ? KytyLink::PlaceTwo::Taken : KytyLink::PlaceTwo::Free;
 	std::lock_guard lock(m_mutex);
-	return {.step = Vr::g_title_draws ? KytyLink::RunStep::Running : KytyLink::RunStep::Loading, .takes_app = m_listening && !m_over, .headset = headset};
+	return {.step = Vr::g_title_draws ? KytyLink::RunStep::Running : KytyLink::RunStep::Loading, .takes_app = m_listening && !m_over, .headset = headset, .second = second};
 }
 
 void Host::HomeNews() {
@@ -419,6 +422,7 @@ void Host::AppNews() {
 	const auto status = m_session.Status();
 	{
 		std::lock_guard lock(m_mutex);
+		Choose(status);
 		m_connection = status.connection;
 		m_app        = Vr::LinkAppName(status.app.name.data());
 		m_by_secret  = m_connection == 0 || status.device ? "" : m_app.empty() ? "No name" : m_app;
@@ -437,6 +441,27 @@ void Host::AppNews() {
 	m_wake.notify_all();
 	m_pictures.Refresh();
 	Vr::g_link_revision++;
+}
+
+// An app that comes back after a lost connection has not chosen again, and its pads have what they had (libs/controller.cpp). One that had left has.
+void Host::Choose(const KytyLink::HostStatus& status) {
+	using Reason = KytyLink::CloseReason;
+	if (status.connection == 0) {
+		const auto& last = status.last; // (after Broken it tries again by itself, as after no word at all)
+		m_left           = last.reason != Reason::Broken && (last.reason != Reason::Other || last.text[0] != '\0');
+		return;
+	}
+	const auto& app     = status.app;
+	const bool  another = status.connection != m_connection && (std::exchange(m_left, false) || app.instance == KytyLink::AppInstance {} || app.instance != m_instance);
+	m_instance          = app.instance;
+	m_chosen.Is(app.player, another);
+}
+
+void Host::SendAway(const char* why) {
+	KytyLink::Close word {.reason = KytyLink::CloseReason::Busy};
+	std::string_view(why).copy(word.text.data(), word.text.size() - 1);
+	Log::WriteToConsoleAndLog(fmt::format("KytyLink: the app is sent away: {}\n", why));
+	m_session.SendAway(word);
 }
 
 // The title is to keep to the app's screen while that shows it in HDR, in place of what was adjusted for the TV. Before the title's first picture nobody knows what it will
@@ -508,10 +533,13 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	Log::WriteToConsoleAndLog(fmt::format("KytyLink: '{}' connected: {}x{}{}, {} pictures a second{}{}\n", name, status.agreed.width, status.agreed.height,
 	                                      status.agreed.eyes ? " for both eyes" : "", status.agreed.rate / 1000, status.agreed.sound ? ", sound" : "", app.head ? ", a headset" : ""));
 	Vr::g_link_revision++;
+	if (app.player == 2 && Config::VrEnabled()) { // (it is not offered there)
+		SendAway("VR game");
+	}
 	m_pictures.Open(status.connection, app, status.agreed);
 	{
 		std::shared_ptr<Vr::HeadsetOverlay> overlay = m_settings.menu && (!app.head || Vr::HeadsetHasMenu()) ? std::make_shared<Vr::HeadsetOverlay>(m_graphics, std::make_unique<OverlayEnd>(m_session, app.head)) : nullptr;
-		std::unique_ptr<Pads>               pads = std::make_unique<Pads>(m_session.Pads(), app.head ? &m_headsets : nullptr, name, m_settings.pads);
+		std::unique_ptr<Pads>               pads = std::make_unique<Pads>(m_session.Pads(), app.head ? &m_headsets : nullptr, name, m_settings.pads, m_chosen, [this] { SendAway(TAKEN); });
 		std::lock_guard                     lock(m_parts_mutex);
 		m_overlay = std::move(overlay);
 		m_pads    = std::move(pads);

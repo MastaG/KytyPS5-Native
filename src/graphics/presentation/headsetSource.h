@@ -4,6 +4,7 @@
 #include "graphics/host_gpu/vulkanCommon.h"
 #include "graphics/presentation/headsetShared.h"
 #include "graphics/presentation/presenter.h"
+#include "libs/farPad.h"
 
 #include <memory>
 #include <string>
@@ -32,6 +33,9 @@ public:
 	virtual std::shared_ptr<HeadsetOverlay> Overlay() { return nullptr; }
 	// Window thread: FarPad::MayLeave of its controllers.
 	[[nodiscard]] virtual bool MayLeave() { return true; }
+	// FarPad's, of its controllers.
+	[[nodiscard]] virtual Controller::FarPad::Choice Chosen() { return {}; }
+	virtual void                                     NoPlace() {}
 };
 
 struct HeadsetFacts {
@@ -53,6 +57,8 @@ void HeadsetGone(HeadsetSource& source);
 [[nodiscard]] HeadsetShake::Hands ControllersShake(const HeadsetSource& source);
 // HeadsetSource::MayLeave of the one that has the place.
 [[nodiscard]] bool HeadsetMayLeave();
+[[nodiscard]] Controller::FarPad::Choice HeadsetChosen();
+void                                     HeadsetNoPlace();
 
 } // namespace Libs::Vr
 

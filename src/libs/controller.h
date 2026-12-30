@@ -150,6 +150,8 @@ int KeyboardPlayerSetting();
 uint64_t PadRouterRevision();
 // Something about a far pad (libs/farPad.h) is another now: what it can do, or whether the title takes a headset's controllers as Sense controllers.
 void PadPartsChanged();
+// Whoever plays with far pads has chosen another player (FarPad::Chosen): the one that had the place goes there.
+void PadChosen();
 // The pad that a headset's two controllers are together, -1 without one. It is player 1's by turns with the pad that had the place before: whichever was used last.
 [[nodiscard]] int HeadsetPadId();
 

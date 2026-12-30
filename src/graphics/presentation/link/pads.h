@@ -10,6 +10,7 @@
 #include <array>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -21,8 +22,8 @@ namespace Libs::Link {
 // headset: it plugs in and pulls out, and serves the headset. What is pressed is read by SDL itself, on the window's thread (AppPad::Look).
 class Pads {
 public:
-	// `headset`: the source of its headset, null for an app without one; `name`: the app's. `controllers`: false: only where the headset is.
-	Pads(KytyLink::HostPads& pads, Vr::HeadsetSource* headset, const std::string& name, bool controllers);
+	// `headset`: the source of its headset, null for an app without one; `name`: the app's. `controllers`: false: only where the headset is. `chosen` stays longer; `no_place`: any thread.
+	Pads(KytyLink::HostPads& pads, Vr::HeadsetSource* headset, const std::string& name, bool controllers, const PlayerChoice& chosen, std::function<void()> no_place);
 	~Pads(); // afterwards the title has none of them
 	KYTY_CLASS_NO_COPY(Pads);
 
@@ -42,6 +43,9 @@ private:
 
 	KytyLink::HostPads&                    m_pads;
 	const bool                             m_controllers;
+	const PlayerChoice&                    m_chosen;
+	const std::function<void()>            m_no_place;
+	uint32_t                               m_choice = 0; // the number of the last one that Kyty was told
 	std::optional<Headset>                 m_headset;
 	std::array<Seat, KytyLink::MAX_PADS> m_seats;
 	std::mutex                             m_mutex; // for these
