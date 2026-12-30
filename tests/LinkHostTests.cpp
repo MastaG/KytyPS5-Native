@@ -2365,8 +2365,8 @@ private:
 	std::vector<uint8_t>    m_seen;
 };
 
-// Whoever plays at the app is player 1, and somebody takes the pad of this machine: he is told how he gets to play, is asked, and does. Then the other one, with the same press on
-// the app's pad. Both see it in the app's picture too.
+// Whoever plays at the app is player 1, also while his pad is away, and somebody takes the pad of this machine: he is told how he gets to play, is asked, and does. Then the other one,
+// with the same press on the app's pad, which is back. Both see it in the app's picture too.
 void AnotherPlays(Gpu& gpu, const char* folder) {
 	using namespace KytyLink;
 	SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "0");
@@ -2414,8 +2414,10 @@ void AnotherPlays(Gpu& gpu, const char* folder) {
 	CHECK(until([&] { return Controller::PadPlayer(one) == -1; }));
 	Controller::PadEntry list[4];
 	CHECK(Controller::PadList(list, 4) == 2 && list[1].player == 0);
-	const int id = list[1].id;
+	int id = list[1].id;
 	CHECK(Controller::PadMenuButtons(id) == "View + Menu" && !GetSystemOverlayVisualState().active);
+	pads.Gone(1);
+	CHECK(until([] { return Controller::PadList(nullptr, 0) == 1; }) && Controller::PlayerOneIsApps());
 	const auto sees = [&](const std::function<bool()>& is) {
 		return until([&] {
 			drawn.Once(app);
@@ -2445,8 +2447,12 @@ void AnotherPlays(Gpu& gpu, const char* folder) {
 	here->Hold(SDL_GAMEPAD_BUTTON_START, false);
 	(void)until([] { return false; }, 60);
 	press(SDL_GAMEPAD_BUTTON_SOUTH);
-	CHECK(!GameMenuOpen() && Controller::PadPlayer(one) == 0 && Controller::PadPlayer(id) == -1);
+	CHECK(!GameMenuOpen() && Controller::PadPlayer(one) == 0 && !Controller::PlayerOneIsApps());
 	// The same from the app's room.
+	pads.Describe(steam);
+	pads.State(1, state);
+	CHECK(until([] { return Controller::PadList(nullptr, 0) == 2; }) && Controller::PadList(list, 4) == 2 && list[0].player == 0 && list[1].player == -1);
+	id = list[1].id;
 	const auto hold = [&](PadButton button, bool down) {
 		state.Set(button, down);
 		pads.State(1, state);

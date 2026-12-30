@@ -1147,7 +1147,7 @@ std::string PlayerOneNow(const PadRows& rows) {
 		const auto& e = rows.pads[static_cast<size_t>(i)];
 		if (e.player == 0 && !(e.way == Libs::Controller::PadEntry::Way::Headset && Libs::Controller::PadVrPortsOpen())) return PadLabel(e);
 	}
-	return {};
+	return Libs::Controller::PlayerOneIsApps() ? "KytyLink" : ""; // (the place waits for a pad of the app)
 }
 
 // The settings of any kind of controller that has the part.

@@ -1891,6 +1891,11 @@ void AppPlayer(int player) {
 	}
 }
 
+bool PlayerOneIsApps() {
+	Common::LockGuard lock(g_router_mutex);
+	return g_first_is_apps;
+}
+
 void Disconnect(int id) {
 	Common::LockGuard lock(g_router_mutex);
 	if (const auto seat = g_seats.find(id); seat != g_seats.end()) {

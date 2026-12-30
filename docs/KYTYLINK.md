@@ -70,7 +70,7 @@ Kyty asks who plays with it, there as on the TV. Pressing anything else on one t
   unless it was switched off or has joined as another player; then the place is free, and the first press takes it. One that was put on player 1 on the menu's Controllers page gives way too, and is there again afterwards. So does a keyboard that is player 1 (`--keyboard-player 1`):
   while the app is there it is shared with player 1.
   While one of the app's controllers is away, with an empty battery or because the hands in the headset are down, the place waits for it or for another one of the app; a press at the machine does not take it. When the connection is lost the app counts as gone as soon as that is noticed.
-  Whoever is at the machine gets the place at any time with his controller's PS button, or Share and Options together; then the app's has to join in the same way.
+  Whoever is at the machine gets the place at any time with Share and Options together on his controller, or its PS button; then the app's has to join in the same way.
 - **Play as Player 2**: player 1 notices nothing. When somebody is player 2 the app shows it ("Taken"), and one that comes too late is told and sent away. A player whose controller is off keeps his place on the console, but an app may have it. In VR there is no player 2 ("VR game").
 - He may change it while the game runs: the app's page Library, the game. After a lost connection it is as it was, also when somebody at the machine had taken the place back meanwhile.
 - With `KYTY_PAD_PLAYERS=all` it is the same, but whoever gives way gets the next free place.

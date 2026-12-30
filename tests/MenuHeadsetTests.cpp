@@ -47,7 +47,9 @@ int                       PadList(PadEntry* out, int) {
     out[2] = {.id = 7, .player = g_player[7], .pinned = false, .way = PadEntry::Way::Headset, .battery = -1, .name = "VR controllers"};
     return 3;
 }
-static int g_keyboard = 0;
+static int  g_keyboard = 0;
+static bool g_apps     = false;
+bool        PlayerOneIsApps() { return g_apps; }
 int  KeyboardPlayerSetting() { return g_keyboard; }
 bool HasPlayerJoined(int player) { return player < 2; }
 bool IsPlayerConnected(int) { return true; }
@@ -497,6 +499,10 @@ static void WhoPlays() {
 	Controller::g_sense = true;
 	CHECK(V2Build(GetState()).header == Lines {"There (KytyLink)"});
 	Controller::g_sense = false;
+	Controller::g_player[7] = -1; // the app has the place, and its pad is away
+	Controller::g_apps      = true;
+	CHECK(V2Build(GetState()).header.back() == "Player 1 now: KytyLink");
+	Controller::g_apps = false;
 	Press(THERE, SDL_GAMEPAD_BUTTON_EAST);
 	Controller::g_player = {{HERE, 0}, {THERE, -1}, {7, 1}};
 
