@@ -1025,6 +1025,13 @@ void TheAppsScreen(Gpu& gpu) {
 	slower.rate = 40000;
 	app.session.Wish(slower);
 	CHECK(Within(3000, [] { return VideoOut::Vrr::g_app_hz == 40; }));
+	// But for one who only watches: this machine's TV is the one that is played at.
+	slower.player = 0;
+	app.session.Wish(slower);
+	CHECK(is(From::Start, 1500) && Within(3000, [] { return VideoOut::Vrr::g_app_hz == 0; }));
+	slower.player = 1;
+	app.session.Wish(slower);
+	CHECK(is(From::App, 600) && Within(3000, [] { return VideoOut::Vrr::g_app_hz == 40; }));
 	app.session.Disconnect();
 	CHECK(is(From::Start, 1500) && VideoOut::Vrr::g_app_hz == 0);
 	// One that has HDR and says nothing of its screen, as on Linux.

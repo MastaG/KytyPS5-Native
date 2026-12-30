@@ -92,6 +92,8 @@ private:
 	void Serve(const KytyLink::HostStatus& status);
 	static constexpr const char* TAKEN = "Player 2 taken";
 	void SendAway(const char* why); // for the player there. It may come again
+	// The app's player only looks on: then all is for whoever plays here, the sound, the TV's HDR, as many pictures as the TV shows.
+	[[nodiscard]] bool Watches() const { return m_chosen.Now().player == Controller::FarPad::WATCHES; }
 	void Choose(const KytyLink::HostStatus& status); // with m_mutex: which player the app's is
 	void Say(const Lack& lack); // empty: there is one
 	void TellTitle(); // whether it is to keep to the app's screen

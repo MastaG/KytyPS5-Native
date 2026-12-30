@@ -434,7 +434,7 @@ void Host::AppNews() {
 		}
 	}
 	TellTitle();
-	const uint32_t hz = status.connection != 0 && !status.app.head && m_settings.rate ? (status.app.rate + 500) / 1000 : 0; // (59.94 is 60)
+	const uint32_t hz = status.connection != 0 && !status.app.head && m_settings.rate && !Watches() ? (status.app.rate + 500) / 1000 : 0; // (59.94 is 60)
 	if (hz != VideoOut::Vrr::g_app_hz.exchange(hz) && hz != 0) {
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the app wants {} pictures a second at most\n", hz));
 	}
@@ -470,7 +470,7 @@ void Host::TellTitle() {
 	std::lock_guard lock(m_title_mutex);
 	const auto      status = m_session.Status();
 	const auto&     light  = status.app.light;
-	const bool      counts = status.connection != 0 && status.app.hdr && m_settings.hdr && light && !m_pictures.TitleIsSdr();
+	const bool      counts = status.connection != 0 && !Watches() && status.app.hdr && m_settings.hdr && light && !m_pictures.TitleIsSdr();
 	HdrCal::Store::SetApp(counts ? std::optional(HdrCal::Luminance {.peak = light->Peak(), .frame = light->Frame(), .min = light->Least(), .set = true}) : std::nullopt);
 }
 
@@ -547,7 +547,7 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 	std::optional<Sound> sound;
 	const auto           heard = [this, head = app.head] { return !head || Vr::HeadsetWorn(m_headsets); };
 	if (status.agreed.sound) {
-		sound.emplace(heard, [this](std::span<const uint8_t> samples) { m_session.SendSound(samples); });
+		sound.emplace(heard, [this] { return Watches(); }, [this](std::span<const uint8_t> samples) { m_session.SendSound(samples); });
 	}
 	std::string why;
 	auto        served = PictureSource::Served::Nothing;
@@ -566,7 +566,7 @@ void Host::Serve(const KytyLink::HostStatus& status) {
 			m_pictures.Say();
 		}
 		if (sound && app.head) { // (a title that asks is told headphones)
-			if (const bool on = heard(); on != Audio::Headphones::g_headset) {
+			if (const bool on = heard() && !Watches(); on != Audio::Headphones::g_headset) {
 				Audio::Headphones::SetHeadset(on);
 			}
 		}
