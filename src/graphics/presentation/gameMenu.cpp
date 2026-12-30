@@ -311,7 +311,7 @@ NextStart NextStartChoice() {
 			const bool  pinned  = (Picture::Control::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")) & (1u << static_cast<unsigned>(Picture::Control::RowKey::FrameGen))) != 0;
 			// HLX DLSS, whose set-up before this start did not come about: the run script starts another one in its place and says that it waits. The same.
 			if (upscaler == Picture::Control::UpscalerKey(Picture::Control::UpscalerKind::HlxDlss) &&
-			    std::any_of(StartFallbacks().begin(), StartFallbacks().end(), [](const auto& f) { return f.waits && f.row == "upscaler"; })) {
+			    std::any_of(StartFallbacks().begin(), StartFallbacks().end(), [](const auto& f) { return f.state == Picture::Control::FallbackState::Paused && f.row == "upscaler"; })) {
 				g_next.upscaler = upscaler;
 			}
 			if (!framegen.empty() && framegen != "off" && started != nullptr && std::strcmp(started, "off") == 0 && !pinned) g_next.framegen = framegen;
@@ -1057,7 +1057,7 @@ V2Image V2ImageNow(bool staged = true, bool between = true) { // `between`: with
 	im.run.hlx_vulkan     = IP::HlxVulkanAsked() && std::none_of(instead.begin(), instead.end(), [](const auto& f) { return f.row == "hlx_backend"; });
 	bool stands_in = false;
 	for (const auto& f: im.plan_run.fallbacks) {
-		stands_in = stands_in || (f.row == "upscaler" && (f.running == UpscalerName(UpscalerKind::Game) || f.running == "Plain scaling (softer)" || f.running == "Off"));
+		stands_in = stands_in || (f.row == "upscaler" && (f.value == IP::UpscalerKey(UpscalerKind::Game) || f.value == IP::kPlain || f.value == IP::kSwitchedOff));
 	}
 	im.plan_run.output_h = IP::OutputNow(im.plan_run, im.run, {.screen_1080   = ScreenOf1080(),
 	                                                           .stands_in     = stands_in,
@@ -2642,9 +2642,9 @@ std::string V2SetupFirst() {
 void V2SetupRow(V2Row& r, int what) {
 	const auto& start = StartFallbacks(); // (not Kyty's own of this row: that is about the one that runs)
 	const auto  waits = std::find_if(start.begin(), start.end(), [what](const auto& f) {
-        return f.waits && IP::FallbackRow(f.row) == (what == 1 ? IP::RowKey::HlxBackend : IP::RowKey::Upscaler) && !StartFallbackOver(f);
+        return !IP::FallbackLasting(f) && IP::FallbackRow(f.row) == (what == 1 ? IP::RowKey::HlxBackend : IP::RowKey::Upscaler) && !StartFallbackOver(f);
     });
-	if (r.detail = waits != start.end() ? waits->why.substr(0, waits->why.find_first_of(".:")) : std::string(); !r.detail.empty()) {
+	if (r.detail = waits != start.end() ? IP::WhyText({waits->code}) : std::string(); !r.detail.empty()) {
 		r.detail[0] = static_cast<char>(std::toupper(static_cast<unsigned char>(r.detail[0])));
 	} else {
 		r.detail = IP::ReasonText("setup_at_start");
@@ -2798,7 +2798,7 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 			auto s   = IP::RowStateOf(*f);
 			r.state  = std::move(s.word);
 			r.detail = std::move(s.below);
-			r.trouble = f->running != IP::kFrameGenIdle;
+			r.trouble = f->state != IP::FallbackState::NotNeeded;
 		}
 	};
 	const auto heading = [&p](const char* group) {
@@ -5524,7 +5524,7 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	if (k == IP::RowKey::Upscaler) {
 		for (int i = 0; i < static_cast<int>(UpscalerKind::Count); i++) {
 			const auto u = static_cast<UpscalerKind>(i);
-			if (f.running != UpscalerName(u)) continue;
+			if (f.value != IP::UpscalerKey(u)) continue;
 			if (CurrentSettings().upscaler != u) { // (what runs already gets no line of its own: a title default stays one)
 				ApplySettings({.upscaler = u});
 				g_user_set.fetch_or(kUserUpscaler);

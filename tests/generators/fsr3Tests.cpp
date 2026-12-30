@@ -89,10 +89,10 @@ PICTURE_TEST(Fsr3FailedStart) {
 				(void)play(w);
 				const bool pictures = play(w);
 				if (pictures == w.off || (w.off && FakeVulkan::Living() != 0)) {
-					std::fprintf(stderr, "failing call %ld of %ld: pictures %d, off %d (%s), %s\n", at, calls, pictures, w.off, w.why.c_str(), FakeVulkan::Inventory().c_str());
+					std::fprintf(stderr, "failing call %ld of %ld: pictures %d, off %d (%d), %s\n", at, calls, pictures, w.off, static_cast<int>(w.why), FakeVulkan::Inventory().c_str());
 				}
 				CHECK(pictures != w.off);
-				CHECK(pictures || (w.why == "it could not start" && FakeVulkan::Living() == 0)); // (and holds nothing while it is kept)
+				CHECK(pictures || (w.why == Picture::FrameGen::Trouble::NoStart && FakeVulkan::Living() == 0)); // (and holds nothing while it is kept)
 			}
 			if (FakeVulkan::Living() != 0) std::fprintf(stderr, "failing call %ld of %ld leaves %s\n", at, calls, FakeVulkan::Inventory().c_str());
 			CHECK(FakeVulkan::Living() == 0);
@@ -117,7 +117,7 @@ PICTURE_TEST(Fsr3TellsOfAFormat) {
 		};
 		CHECK(!next(kUsual) && next(kUsual) && w.told_running == 1);
 		const long made = FakeVulkan::LastImage();
-		CHECK(!next(kOdd) && !next(kOdd) && w.why == "it can't use this game's picture format" && w.told_unusable == 2);
+		CHECK(!next(kOdd) && !next(kOdd) && w.why == Picture::FrameGen::Trouble::Format && w.told_unusable == 2);
 		CHECK(!next(kUsual) && next(kUsual) && next(kUsual) && w.told_unusable == 2);
 		for (int i = 1; i <= 100; i++) CHECK(!next(kOdd) && w.told_unusable == 2 + i); // (though it was told before, and few usual ones came since)
 		CHECK(!next(kUsual) && next(kUsual) && FakeVulkan::LastImage() == made && !w.off && w.told_running == 1);
@@ -174,7 +174,7 @@ PICTURE_TEST(Fsr3TellsOfUnusableGuides) {
 		CHECK(!next() && next());
 		w.fov_y = 0;
 		for (int i = 0; i < 119; i++) CHECK(!next() && w.told_unusable == 0);
-		CHECK(!next() && !next() && w.told_unusable == 2 && w.why == "this game's depth and motion can't be used");
+		CHECK(!next() && !next() && w.told_unusable == 2 && w.why == Picture::FrameGen::Trouble::Guides);
 		w.fov_y = 1;
 		CHECK(!next() && next() && !w.off);
 		w.fov_y = 0;
@@ -282,7 +282,7 @@ PICTURE_TEST(Fsr3ErrandOfAFormerSize) {
 		CHECK(!w.Fixed());
 		FakeVulkan::FailAt(50);
 		w.Turn();
-		CHECK(w.off && w.told_off == 1 && w.why == "it stopped by itself" && !w.Fixed() && !w.Fixed() && w.told_off == 1);
+		CHECK(w.off && w.told_off == 1 && w.why == Picture::FrameGen::Trouble::Stopped && !w.Fixed() && !w.Fixed() && w.told_off == 1);
 		CHECK(w.Settled() && FakeVulkan::Living() == 0);
 	}
 	CheckRules();

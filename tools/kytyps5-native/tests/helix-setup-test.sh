@@ -273,9 +273,9 @@ check "without a stop it goes on" '[ "$(key state)" = running ] && [ ! -e "$T/em
 check "the screen knows the title" '[ "$(cat "$T/screen-env")" = "TEST00001 " ]'
 press
 check "the screen saw the last word" '[ "$(key state)" = cancelled ]'
-check "the game started, and knows why there is no HLX DLSS" '[ $RC = 0 ] && [ "$(envv KYTY_UPSCALER)" = game ] && [ "$(envv KYTY_FALLBACKS)" = "upscaler|$DLSS|Game'"'"'s own|its set-up was stopped. Kyty tries again at the next game start|waits" ] && [ "$(envv KYTY_NOTICE_TITLE)" = Upscaler ]'
+check "the game started, and knows why there is no HLX DLSS" '[ $RC = 0 ] && [ "$(envv KYTY_UPSCALER)" = game ] && [ "$(envv KYTY_FALLBACKS)" = "upscaler|$DLSS|Game|its set-up was stopped. Kyty tries again at the next game start|paused|game|set_up_stopped" ] && [ "$(envv KYTY_NOTICE_TITLE)" = Upscaler ]'
 check "nothing is left of the set-up" '[ -z "$(left_over)" ] && [ -z "$(ls -A "$S" | grep helix-dlss-status)" ] && [ -z "$(envv KYTYPS5_DLSS_SETUP)" ]'
-check "log: stopped" 'L | grep -q "HLX DLSS: its set-up was stopped (exit 3), tried again at the next game start"'
+check "log: stopped" 'L | grep -q "HLX DLSS: set_up_stopped (exit 3), tried again at the next game start"'
 rm -rf "$T"
 game waits
 press
@@ -289,7 +289,7 @@ check "built: the game starts with it, no word of a stop" '[ $RC = 0 ] && [ -e "
 rm -rf "$T"
 game fails KYTY_UPSCALER=hlx_dlss_e
 ends
-check "failed: the game starts, and the reason is told" '[ $RC = 0 ] && envv KYTY_FALLBACKS | grep -qF "|its set-up failed: no connection to a download. Kyty tries again at the next game start|waits" && L | grep -q "HLX DLSS: its set-up failed: no connection to a download (exit 1)"'
+check "failed: the game starts, and the reason is told" '[ $RC = 0 ] && envv KYTY_FALLBACKS | grep -qF "|its set-up failed: no connection to a download. Kyty tries again at the next game start|paused|game|set_up_failed" && L | grep -q "HLX DLSS: set_up_failed: no connection to a download (exit 1)"'
 rm -rf "$T"
 for sig in TERM INT HUP; do
 	game waits
@@ -322,22 +322,24 @@ BUILT='mkdir -p "$S/hlx/dlls/hlx-dlss"; echo old > "$DLL"; echo "{\"vulkan\": fa
 
 VULKAN="$BUILT; $MENU; printf 'KYTY_HLX_BACKEND=vulkan\n' > \"\$M\""
 FAILED='printf "HelixSR stopped with an error\n" > "$S/hlx/.vulkan-build-failed"'
-on_d3d12() { [ "$(envv KYTY_HLX_BACKEND)" = d3d12 ] && [ "$(envv KYTY_FALLBACKS)" = "hlx_backend|Vulkan|D3D12|$1|waits" ] && grep -qx KYTY_HLX_BACKEND=vulkan "$M"; }
+on_d3d12() { # <code> <what is said>
+	 [ "$(envv KYTY_HLX_BACKEND)" = d3d12 ] && [ "$(envv KYTY_FALLBACKS)" = "hlx_backend|Vulkan|D3D12|$2|paused|d3d12|$1" ] && grep -qx KYTY_HLX_BACKEND=vulkan "$M"
+}
 echo "== the Vulkan kernels, built once more: a stop leaves the DLL and the choice, and does not wait a day"
 with "$VULKAN" game waits
 press
 check "asked for with --vulkan" 'grep -q -- "--rebuild --vulkan" "$T/runs"'
 check "the DLL is as before, no day of waiting" '[ "$(cat "$DLL")" = old ] && [ ! -e "$S/hlx/.vulkan-build-failed" ]'
-check "said" '[ "$(key title)" = "HLX DLSS for Vulkan is not set up" ] && on_d3d12 "its set-up was stopped. Kyty tries again at the next game start"'
+check "said" '[ "$(key title)" = "HLX DLSS for Vulkan is not set up" ] && on_d3d12 set_up_stopped "its set-up was stopped. Kyty tries again at the next game start"'
 rm -rf "$T"
 
 echo "== the Vulkan kernels: a failure keeps the choice; one by itself waits a day, but not when the menu asked"
 with "$VULKAN" game refuses
 ends
-check "failed" '[ "$(cat "$S/hlx/.vulkan-build-failed")" = "HelixSR stopped with an error" ] && on_d3d12 "its set-up failed: HelixSR stopped with an error. Kyty tries again in a day"'
+check "failed" '[ "$(cat "$S/hlx/.vulkan-build-failed")" = "HelixSR stopped with an error" ] && on_d3d12 set_up_failed "its set-up failed: HelixSR stopped with an error. Kyty tries again in a day"'
 again
 ends
-check "a day of waiting, and still said" '[ "$(wc -l < "$T/runs")" = 1 ] && on_d3d12 "its set-up failed: HelixSR stopped with an error. Kyty tries again a day after that"'
+check "a day of waiting, and still said" '[ "$(wc -l < "$T/runs")" = 1 ] && on_d3d12 set_up_failed "its set-up failed: HelixSR stopped with an error. Kyty tries again a day after that"'
 echo ok > "$T/how"
 printf 'KYTY_DLSS_SETUP_ASKED=1\nKYTY_SHARPEN=3\n' >> "$M"
 again
@@ -347,7 +349,7 @@ KYTY_SHARPEN=3" ] && [ "$(envv KYTY_HLX_BACKEND)" = vulkan ] && [ -z "$(envv KYT
 rm -rf "$T"
 with "$VULKAN" game fails
 ends
-check "without a network it does not wait a day" '[ ! -e "$S/hlx/.vulkan-build-failed" ] && on_d3d12 "its set-up failed: no connection to a download. Kyty tries again at the next game start"'
+check "without a network it does not wait a day" '[ ! -e "$S/hlx/.vulkan-build-failed" ] && on_d3d12 set_up_failed "its set-up failed: no connection to a download. Kyty tries again at the next game start"'
 rm -rf "$T"
 
 echo "== chosen in the menu"
@@ -364,19 +366,19 @@ check "(not chosen: not built)" '[ ! -e "$DLL" ] && [ ! -e "$T/runs" ] && [ -e "
 rm -rf "$T"
 with ':' game ok KYTYPS5_HLX_DLSS_AUTO=0 KYTY_UPSCALER=hlx_dlss_e
 ends
-check "(the env file's: not built, and no promise)" '[ ! -e "$T/runs" ] && envv KYTY_FALLBACKS | grep -qF "|it is not set up, and KYTYPS5_HLX_DLSS_AUTO=0 is set|waits"'
+check "(the env file's: not built, and no promise)" '[ ! -e "$T/runs" ] && envv KYTY_FALLBACKS | grep -qF "|it is not set up, and KYTYPS5_HLX_DLSS_AUTO=0 is set|paused|"'
 rm -rf "$T"
 with "$MENU; printf 'KYTY_UPSCALER=hlx_fsr4\nKYTY_DLSS_SETUP_ASKED=1\n' > \"\$M\"" game ok KYTYPS5_HLX_DLSS_AUTO=0
 ends
 check "asked for, and another one chosen since (Decky): not built" '[ ! -e "$T/runs" ] && [ "$(cat "$M")" = KYTY_UPSCALER=hlx_fsr4 ] && [ "$(envv KYTY_UPSCALER)" = hlx_fsr4 ]'
 rm -rf "$T"
 for how in fails waits; do
-	why='its set-up failed: no connection to a download'
-	[ $how = fails ] || why='its set-up was stopped'
+	why='its set-up failed: no connection to a download' code=set_up_failed
+	[ $how = fails ] || why='its set-up was stopped' code=set_up_stopped
 	with "$CHOSEN" game $how KYTYPS5_HLX_DLSS_AUTO=0
 	if [ $how = waits ]; then press; else ends; fi
 	check "$how: the upscaler of before runs, the choice stays" '[ $RC = 0 ] && [ "$(wc -l < "$T/runs")" = 1 ] && [ "$(envv KYTY_UPSCALER)" = fsr3 ] && [ "$(cat "$M")" = "$STAYS" ]'
-	check "$how: why" '[ "$(envv KYTY_FALLBACKS)" = "upscaler|$DLSS|FSR 3.1.6 (Kyty)|$why. Kyty tries again at the next game start|waits" ] && [ -z "$(left_over)" ]'
+	check "$how: why" '[ "$(envv KYTY_FALLBACKS)" = "upscaler|$DLSS|FSR 3.1.6 (Kyty)|$why. Kyty tries again at the next game start|paused|fsr3|$code" ] && [ -z "$(left_over)" ]'
 	again KYTYPS5_HLX_DLSS_AUTO=0
 	if [ $how = waits ]; then press; else ends; fi
 	check "$how: the next start tries again, for it is still the choice" '[ "$(wc -l < "$T/runs")" = 2 ] && [ "$(envv KYTY_UPSCALER)" = fsr3 ] && [ "$(cat "$M")" = "$STAYS" ]'

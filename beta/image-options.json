@@ -1,7 +1,7 @@
 {
   "schema": "kyty-image-options",
   "version": 1,
-  "comment": "The image pipeline's rows, options, labels, texts and measured costs (image-pipeline-design.md sections 3-5). One catalog for Kyty's Home menu (compiled in as src/graphics/picture/control/imageOptionsCatalog.h by tools/image-options/gen_image_options.py; image_pipeline_tests checks that header against this file) and the Decky plugin (bundled by rollup). Values are the menu-file values (KYTY_UPSCALER, ...); keys are the design's stage keys. missing: the reason of an option whose own files are not on this PC.",
+  "comment": "The image pipeline's rows, options, labels, texts and measured costs (image-pipeline-design.md sections 3-5). One catalog for Kyty's Home menu (compiled in as src/graphics/picture/control/imageOptionsCatalog.h by tools/image-options/gen_image_options.py; image_pipeline_tests checks that header against this file) and the Decky plugin (bundled by rollup). Values are the menu-file values (KYTY_UPSCALER, ...); keys are the design's stage keys. missing: the reason of an option whose own files are not on this PC. reasons: why an option cannot be chosen. fallback_reasons: why a choice does not run as asked ({x}: a number, a size or a name that the reporter fills in; start: the run script gives it too).",
   "groups": [
     {
       "key": "graphics",
@@ -630,6 +630,344 @@
     {
       "code": "pro_unchecked",
       "text": "PS5 Pro mode does not work yet"
+    }
+  ],
+  "fallback_reasons": [
+    {
+      "code": "memory",
+      "text": "too little memory. It starts by itself"
+    },
+    {
+      "code": "no_answer",
+      "text": "no answer in time. It starts by itself"
+    },
+    {
+      "code": "no_memory",
+      "text": "there was not enough memory for it"
+    },
+    {
+      "code": "not_set_up",
+      "text": "it is not set up on this PC yet"
+    },
+    {
+      "code": "upscaler_stuck",
+      "text": "an upscaler got stuck twice. Restart the game to use one again"
+    },
+    {
+      "code": "stopped",
+      "text": "it stopped by itself"
+    },
+    {
+      "code": "no_start",
+      "text": "it could not start"
+    },
+    {
+      "code": "files_missing",
+      "start": true,
+      "text": "its files are missing"
+    },
+    {
+      "code": "not_in_files",
+      "text": "it is not part of the upscaler files on this PC"
+    },
+    {
+      "code": "pssr_unusable",
+      "text": "it can't use this game's PSSR picture"
+    },
+    {
+      "code": "pssr_not_with_framegen",
+      "text": "the chosen Frame generation does not work with PSSR"
+    },
+    {
+      "code": "pssr_without_upscaler",
+      "text": "with PSSR the game has no upscaler of its own. Choose another Upscaler"
+    },
+    {
+      "code": "pssr_unknown",
+      "text": "Kyty hasn't learned this game's PSSR picture yet"
+    },
+    {
+      "code": "restarting",
+      "text": "it is restarting"
+    },
+    {
+      "code": "too_slow",
+      "text": "it can't keep up with the game right now"
+    },
+    {
+      "code": "game_unreadable",
+      "text": "Kyty's upscalers can't read this game's picture"
+    },
+    {
+      "code": "first_scene",
+      "text": "it starts with the game's first 3D scene"
+    },
+    {
+      "code": "no_scene",
+      "text": "it finds no 3D scene in the game's picture now"
+    },
+    {
+      "code": "scene_unusable",
+      "text": "it can't use the picture of this scene"
+    },
+    {
+      "code": "learning",
+      "text": "Kyty is learning this game's picture, about a minute of play"
+    },
+    {
+      "code": "old_profile",
+      "text": "its upscaler profile is from an older Kyty"
+    },
+    {
+      "code": "size_moves",
+      "text": "it is built for one render size, and the game keeps changing it"
+    },
+    {
+      "code": "new_size",
+      "text": "it is being built again for another render size"
+    },
+    {
+      "code": "size_refused",
+      "text": "this scene is {x}, a size it can't take"
+    },
+    {
+      "code": "only_sdr",
+      "start": true,
+      "text": "Kyty's upscalers work only without HDR in this game"
+    },
+    {
+      "code": "vulkan_no_start",
+      "text": "it did not start on this PC"
+    },
+    {
+      "code": "no_profile",
+      "text": "there is no upscaler profile for this version of the game"
+    },
+    {
+      "code": "profile_unusable",
+      "text": "Kyty can't use its upscaler profile"
+    },
+    {
+      "code": "profile_of_other",
+      "text": "its upscaler profile is for another version of the game"
+    },
+    {
+      "code": "upscaler_first",
+      "text": "the upscaler starts first"
+    },
+    {
+      "code": "last_run",
+      "text": "the images of its last run are still in use"
+    },
+    {
+      "code": "framegen_stuck",
+      "text": "frame generation got stuck twice. Restart the game to use it again"
+    },
+    {
+      "code": "limit",
+      "text": "Frame limit {x}"
+    },
+    {
+      "code": "screen",
+      "text": "{x} Hz screen"
+    },
+    {
+      "code": "limit_reached",
+      "text": "Frame limit {x} reached"
+    },
+    {
+      "code": "screen_reached",
+      "text": "Screen rate reached"
+    },
+    {
+      "code": "no_scene_yet",
+      "text": "the game hasn't drawn a scene it can use yet"
+    },
+    {
+      "code": "frame_unknown",
+      "text": "Kyty can't tell which frame the game is showing"
+    },
+    {
+      "code": "frame_unfinished",
+      "text": "Kyty can't tell when the game's frames are finished"
+    },
+    {
+      "code": "scene_guides",
+      "text": "this scene's depth and motion can't be used"
+    },
+    {
+      "code": "game_guides",
+      "text": "this game's depth and motion can't be used"
+    },
+    {
+      "code": "picture_format",
+      "text": "it can't use this game's picture format"
+    },
+    {
+      "code": "frames_late",
+      "text": "it can't keep up"
+    },
+    {
+      "code": "no_dynamic",
+      "text": "MAKO FG's own program has no dynamic mode. Choose another MAKO FG variant for it"
+    },
+    {
+      "code": "dynamic_only",
+      "text": "this game supports only the dynamic mode"
+    },
+    {
+      "code": "framegen_files",
+      "text": "files missing"
+    },
+    {
+      "code": "framegen_proton",
+      "text": "needs Proton 11.0"
+    },
+    {
+      "code": "hud_no_memory",
+      "text": "there was not enough memory to keep it apart"
+    },
+    {
+      "code": "hud_unknown",
+      "text": "this version of the game draws it in a way Kyty doesn't know"
+    },
+    {
+      "code": "size_unknown",
+      "text": "size unknown"
+    },
+    {
+      "code": "size_not_made",
+      "text": "not supported"
+    },
+    {
+      "code": "other_sizes",
+      "text": "in this version of the game only 1368p, 1872p and 2160p work"
+    },
+    {
+      "code": "nearest_size",
+      "text": "with a Kyty upscaler the game starts only at sizes Kyty has for it"
+    },
+    {
+      "code": "other_version",
+      "start": true,
+      "text": "it isn't available for this version of the game"
+    },
+    {
+      "code": "settings_file",
+      "text": "this game's settings file rules it out"
+    },
+    {
+      "code": "patch_on",
+      "text": "a patch that is on for this game is in the way"
+    },
+    {
+      "code": "pro_mode",
+      "text": "Pro console mode is on"
+    },
+    {
+      "code": "file_damaged",
+      "text": "Kyty's file for it is damaged"
+    },
+    {
+      "code": "needs_upscaler",
+      "text": "it needs one of Kyty's upscalers"
+    },
+    {
+      "code": "not_with_mako_program",
+      "text": "it does not work with the Original MAKO FG program"
+    },
+    {
+      "code": "hdr_unreached",
+      "start": true,
+      "text": "Kyty could not reach Steam's HDR output"
+    },
+    {
+      "code": "hdr_was_off",
+      "text": "HDR was off when the game started"
+    },
+    {
+      "code": "not_by_screen",
+      "text": "the screen does not support {x}"
+    },
+    {
+      "code": "game_queue",
+      "text": "KYTY_PRESENT_QUEUE=0 leaves the pictures on the game's queue"
+    },
+    {
+      "code": "no_queue",
+      "text": "this GPU has no queue for the pictures alone"
+    },
+    {
+      "code": "not_offered",
+      "text": "the driver does not offer it"
+    },
+    {
+      "code": "no_right",
+      "text": "Kyty has no right to it"
+    },
+    {
+      "code": "driver_refused",
+      "text": "the driver refused it"
+    },
+    {
+      "code": "set_up_stopped",
+      "start": true,
+      "text": "its set-up was stopped"
+    },
+    {
+      "code": "set_up_failed",
+      "start": true,
+      "text": "its set-up failed"
+    },
+    {
+      "code": "set_up_off",
+      "start": true,
+      "text": "it is not set up, and KYTYPS5_HLX_DLSS_AUTO=0 is set"
+    },
+    {
+      "code": "no_set_up",
+      "start": true,
+      "text": "it is not set up, and this Kyty has no set-up for it"
+    },
+    {
+      "code": "screen_not_hdr",
+      "start": true,
+      "text": "the screen is not in HDR. Turn HDR on in Steam, Settings, Display"
+    },
+    {
+      "code": "no_proton",
+      "start": true,
+      "text": "Proton 11.0 is not installed. Install it from Steam"
+    },
+    {
+      "code": "plan_failed",
+      "start": true,
+      "text": "the scaled plan was not generated"
+    },
+    {
+      "code": "needs_fixed",
+      "start": true,
+      "text": "{x} needs one fixed size"
+    },
+    {
+      "code": "own_size_only",
+      "start": true,
+      "text": "this version of the game renders at its own size only"
+    },
+    {
+      "code": "flag_off",
+      "start": true,
+      "text": "a flag switches it off (Decky, Flags)"
+    },
+    {
+      "code": "needs_game",
+      "start": true,
+      "text": "it works only with Upscaler: Game"
+    },
+    {
+      "code": "not_this_game",
+      "start": true,
+      "text": "it is not available for this game"
     }
   ],
   "when": [

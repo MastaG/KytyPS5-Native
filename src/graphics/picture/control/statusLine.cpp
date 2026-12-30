@@ -39,34 +39,37 @@ const Fallback* Find(const Plan& plan, const char* row) {
 std::string UpscalerText(const Plan& plan, const TitleCaps& caps, const ImageSettings& s) {
 	const bool        pssr_only = caps.PssrOnly();
 	const bool        offered   = caps.profile || pssr_only;
-	const std::string games     = OptionLabel(RowKey::Upscaler, static_cast<int>(UpscalerKind::Game));
 	const Fallback*   instead   = Find(plan, "upscaler");
-	const std::string runs      = instead != nullptr ? UpscalerRunning(*instead)
-	                              : offered          ? OptionLabel(RowKey::Upscaler, static_cast<int>(s.upscaler))
-	                                                 : games;
+	const auto        chosen    = static_cast<int>(offered ? s.upscaler : UpscalerKind::Game);
+	const std::string runs      = instead != nullptr ? UpscalerRunning(*instead) : OptionLabel(RowKey::Upscaler, chosen);
+	const bool        games     = (instead != nullptr ? instead->value : OptionValue(RowKey::Upscaler, chosen)) == OptionValue(RowKey::Upscaler, static_cast<int>(UpscalerKind::Game));
 	const std::string output    = std::to_string(plan.output_h) + "p";
 
 	std::string text;
 	if (offered && s.upscaler != UpscalerKind::Game && (s.source == Source::Pssr || pssr_only) && caps.pssr_path && Find(plan, "source") == nullptr) {
 		text += std::string(kDot) + "PSSR";
 	}
-	if (runs != games || !caps.own_stretches) return text + kArrow + (runs == games ? "game's upscaler" : runs) + kArrow + output;
+	if (!games || !caps.own_stretches) return text + kArrow + (games ? "game's upscaler" : runs) + kArrow + output;
 	const int h = RenderHeight(caps, s);
 	return h <= 0 || h < plan.output_h ? text + ", stretched to " + output : text;
 }
 
-std::string FrameGenText(const Plan& plan, const ImageSettings& s) {
-	if (const Fallback* f = Find(plan, "framegen"); f != nullptr && FallbackLasting(*f)) return f->running == "Off" ? "off" : f->running;
+// "off", "paused", "idle"; "": it runs.
+std::string FrameGenAway(const Plan& plan, const ImageSettings& s) {
+	if (const Fallback* f = Find(plan, "framegen"); f != nullptr && FallbackLasting(*f)) return "off";
 	for (const char* row: {"framegen_pause", "framegen_inputs", "framegen_room"}) {
-		if (const Fallback* f = Find(plan, row); f != nullptr) return f->running == kFrameGenIdle ? kFrameGenIdle : "paused";
+		if (const Fallback* f = Find(plan, row); f != nullptr) return f->state == FallbackState::NotNeeded ? "idle" : "paused";
 	}
-	return s.framegen == FrameGenMode::Off ? "off" : OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen));
+	return s.framegen == FrameGenMode::Off ? "off" : "";
+}
+std::string FrameGenText(const Plan& plan, const ImageSettings& s) {
+	const std::string away = FrameGenAway(plan, s);
+	return away.empty() ? OptionLabel(RowKey::FrameGen, static_cast<int>(s.framegen)) : away;
 }
 // The same without the generator's name: its row has it.
 std::string FrameGenBrief(const Plan& plan, const ImageSettings& s) {
-	const std::string text = FrameGenText(plan, s);
-	const auto        from = text.find('('), to = text.find_first_of(" )", from);
-	return from == std::string::npos || to == std::string::npos ? text : text.substr(from + 1, to - from - 1); // "FSR 3.1.6 FG (dynamic 60)": "dynamic"
+	const std::string away = FrameGenAway(plan, s);
+	return !away.empty() ? away : Picture::FrameGen::Of(s.framegen).dynamic ? "dynamic" : "2x";
 }
 
 std::string CapText(const ImageSettings& s, const DisplayState& disp) {

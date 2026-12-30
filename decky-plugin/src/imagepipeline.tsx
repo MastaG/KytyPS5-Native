@@ -48,9 +48,9 @@ const fallbackName = (row: string) =>
   catalog.rows.find((x) => x.key === row)?.label ?? (row.startsWith("framegen_") ? "Frame generation" : FALLBACK_NAMES[row] ?? row);
 // What a row of the running game does not do now, as the Home menu's row says it: "paused", and why.
 const pauseOf = (row: string, all: PlanFallback[] | undefined) =>
-  (all || []).find((f) => (f.waits === true || f.running === "paused") && f.why && (f.row === row || f.row.startsWith(`${row}_`)));
+  (all || []).find((f) => f.waits && f.why && (f.row === row || f.row.startsWith(`${row}_`)));
 const fallbackText = (f: PlanFallback) => {
-  if (!f.asked || !f.running) return f.text;
+  if (!f.asked || !f.running || f.value === undefined) return f.text; // (undefined: the plan file of an older Kyty)
   // (the option "Game" within a sentence)
   const games = catalog.rows.find((r) => r.key === "upscaler")?.options[0].label;
   const said = (name: string, as: string) => (f.row === "upscaler" && name === games ? as : name);
@@ -58,7 +58,7 @@ const fallbackText = (f: PlanFallback) => {
   const why = f.why ? `: ${f.why}.` : ".";
   // (a size does not "run")
   if (f.row === "render" || f.row === "output") return `${f.running[0].toUpperCase()}${f.running.slice(1)} was used instead of ${f.asked}${why}`;
-  return f.running === "Off" ? `${asked} wasn't running${why}` : `${asked} wasn't running. Kyty used ${said(f.running, "the game's upscaler")} instead${why}`;
+  return f.value === "off" ? `${asked} wasn't running${why}` : `${asked} wasn't running. Kyty used ${said(f.running, "the game's upscaler")} instead${why}`;
 };
 
 export function ImagePipelineSection(props: {
@@ -199,7 +199,7 @@ export function ImagePipelineSection(props: {
           <Field label={reasonText("start_once")} description="Until then every choice is shown, and some may not work." focusable />
         )}
         {/* What ran in place of what was asked the last time (G47: never a silent fallback). One that only waited is over. */}
-        {(plan?.fallbacks || []).filter((f) => f.waits !== true && f.running !== "paused").map((f, i) => (
+        {(plan?.fallbacks || []).filter((f) => !f.waits).map((f, i) => (
           <Field key={`fb${i}`} label={`${fallbackName(f.row)} changed last time`} description={fallbackText(f)} focusable />
         ))}
         {plan && info.stale ? (

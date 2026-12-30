@@ -62,7 +62,7 @@ public:
 
 	// ---- Any thread ----
 	[[nodiscard]] Machine     Now() const;
-	[[nodiscard]] std::string Trouble() const; // Failed, or Why::Frames or TooSlow: what the player is told
+	[[nodiscard]] Trouble     Told() const; // Failed, or Why::Frames or TooSlow: what the player is told of it
 	[[nodiscard]] bool        Runs() const { return grant_.load(std::memory_order_acquire) != 0; } // it has leave to; frames are copied for it
 	[[nodiscard]] bool        Holds() const;                                                    // it has memory, or is giving it back
 	// How much there is of it now, as it was asked for: what its end gives back. The generator counts from its first picture on: it is granted, and held, before it
@@ -83,7 +83,7 @@ public:
 	void Worked(); // a picture was made
 	void Works();                                                     // the generator is ready: what was in its way is over
 	// The generator makes nothing. When no picture comes for 2 s, it has failed, and gives everything back.
-	void Broke(const char* why);
+	void Broke(Trouble why);
 	// It works, but can make nothing from this frame; told of every such one. When no picture comes for 2 s the player reads that it waits, and why, until one
 	// comes or no such frame does. One that has never made a picture gives its memory back: at the first frame in a format that it does not take, until the frames change, and
 	// for depth and motion after 30 s, when this game's may all be like that. Never for TooSlow, which the game's next scene can end.
@@ -184,8 +184,8 @@ private:
 	uint32_t           lates_ = 0, late_asked_ = 0; // generators that were only late; what was asked_ of the last one
 	bool               uses_guides_ = false; // the present grant's
 	Size               asked_for_;           // the last start's Need::output
-	std::string        trouble_;             // Trouble()
-	std::string        own_;                 // the generator's own trouble, not told yet
+	Trouble            trouble_ = Trouble::None; // Told()
+	Trouble            own_     = Trouble::None; // the generator's own, not told yet
 	int                own_looks_ = 0;       // since it came
 	struct InTheWay { // of the frames there are
 		int  began = 0;     // the how-manieth; 0: it is not

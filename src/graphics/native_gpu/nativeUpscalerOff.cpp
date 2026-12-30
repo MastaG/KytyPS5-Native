@@ -82,7 +82,7 @@ bool FgHold(const FrameGen::Grant&) { return false; }
 void FgLetGo() {}
 void FgWorked() {}
 void FgWorks() {}
-void FgBroke(const char*) {}
+void FgBroke(FrameGen::Trouble) {}
 void FgUnusable(FrameGen::Unfit) {}
 bool FgHudMoves() { return false; }
 void FgLost(const FrameGen::Grant&, bool) {}

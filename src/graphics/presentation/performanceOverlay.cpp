@@ -756,7 +756,7 @@ void FpsText(const Snapshot& shown) {
 		ImGui::SameLine();
 		ImGui::TextColored(Color(NEUTRAL), "%.1f ms", shown.frame_ms);
 		const auto& marks = Marks();
-		if (FrameGen::Runs() && shown.output_fps > 0.0 && std::ranges::none_of(marks, [](const auto& m) { return m.text.starts_with("FG "); })) {
+		if (FrameGen::Runs() && shown.output_fps > 0.0 && std::ranges::none_of(marks, [](const auto& m) { return m.no_added; })) {
 			ImGui::SameLine();
 			ImGui::TextColored(Color(NEUTRAL), " %.1f shown (FG)", shown.output_fps);
 		}

@@ -11,61 +11,61 @@ enum class Lasts { Until, Waits, Starts, Between }; // until another choice; it 
 // Fills the answer that was asked of it.
 class Answer {
 public:
-	explicit Answer(const UpscalerFacts& f): f_(f), instead_(f.pssr || f.own_lent ? kPlainScaling : UpscalerName(UpscalerKind::Game)) {
+	explicit Answer(const UpscalerFacts& f): f_(f), instead_(f.pssr || f.own_lent ? Runs {kPlain, kPlainScaling} : RunsAs(UpscalerKind::Game)) {
 		a_.asked = UpscalerName(StandIn() ? f.stood_in_for : f.upscaler);
 	}
 	UpscalerAnswer AsAsked() const { return a_; }
-	UpscalerAnswer Instead(std::string why, Lasts lasts = Lasts::Until) const { return Runs(instead_, std::move(why), lasts); }
-	UpscalerAnswer Nothing(std::string why) const { return Runs("Off", std::move(why), Lasts::Until); }
-	UpscalerAnswer NotYet(std::string why) const { return Runs("no upscaler yet", std::move(why), Lasts::Starts); }
+	UpscalerAnswer Instead(Cause why, Lasts lasts = Lasts::Until) const { return With(instead_, std::move(why), lasts); }
+	UpscalerAnswer Instead(Because why, Lasts lasts = Lasts::Until) const { return Instead(Cause {why}, lasts); }
+	UpscalerAnswer Nothing(Because why) const { return With({kSwitchedOff, "Off"}, {why}, Lasts::Until); }
+	UpscalerAnswer NotYet(Because why) const { return With({kNothingYet, "no upscaler yet"}, {why}, Lasts::Starts); }
 	// Both routes: the upscaler's program is gone, or was never there. Nothing: it is there, or on its way.
 	std::optional<UpscalerAnswer> Gone() const;
 	// Both routes: it runs, and not at the size the game renders at now.
 	std::optional<UpscalerAnswer> OtherSize() const {
-		if (f_.size_moves) return Instead(kSizeMoves, Lasts::Waits);
-		return f_.build_seconds >= kLastsSeconds ? std::optional(Instead(kNewSize, Lasts::Waits)) : std::nullopt;
+		if (f_.size_moves) return Instead(Because::SizeMoves, Lasts::Waits);
+		return f_.build_seconds >= kLastsSeconds ? std::optional(Instead(Because::NewSize, Lasts::Waits)) : std::nullopt;
 	}
 	// It runs, but as another one.
 	UpscalerAnswer AsStandIn() const {
-		return StandIn() ? Runs(UpscalerName(Upscale::Of(f_.stood_in_for).stand_in), kNotInTheFiles, Lasts::Until) : a_;
+		return StandIn() ? With(RunsAs(Upscale::Of(f_.stood_in_for).stand_in), {Because::NotInFiles}, Lasts::Until) : a_;
 	}
 
 private:
 	[[nodiscard]] bool StandIn() const { return f_.stood_in_for != UpscalerKind::Game; }
-	UpscalerAnswer Runs(std::string running, std::string why, Lasts lasts) const {
+	UpscalerAnswer With(Runs runs, Cause why, Lasts lasts) const {
 		UpscalerAnswer a = a_;
-		a.running        = std::move(running);
+		a.state          = lasts == Lasts::Until ? FallbackState::Off : why.code == Because::None ? FallbackState::Starting : FallbackState::Paused;
+		a.runs           = std::move(runs);
 		a.why            = std::move(why);
-		a.waits          = lasts != Lasts::Until;
 		a.starting       = lasts == Lasts::Starts;
 		a.between        = lasts == Lasts::Between;
 		return a;
 	}
 
 	const UpscalerFacts& f_;
-	const std::string    instead_;
+	const Runs           instead_;
 	UpscalerAnswer       a_;
 };
 
 std::optional<UpscalerAnswer> Answer::Gone() const {
-	constexpr const char* kNoMemory = "there was not enough memory for it";
-	if (f_.not_built) return Instead("it is not set up on this PC yet", Lasts::Waits);
+	if (f_.not_built) return Instead(Because::NotSetUp, Lasts::Waits);
 	const bool waits = f_.waits_for_room && !(f_.start_failed && f_.files_missing); // (without them there is nothing to wait for)
-	if (f_.start_failed && f_.gpu_stuck) return Instead("an upscaler got stuck twice. Restart the game to use one again");
-	if ((f_.frame_failed || f_.start_failed) && waits) return Instead(f_.no_memory ? kWaitsForMemory : kNoAnswer, Lasts::Waits);
-	if (f_.frame_failed) return Instead(f_.no_memory ? kNoMemory : "it stopped by itself");
-	if (f_.start_failed) return Instead(f_.files_missing ? "its files are missing" : f_.no_memory ? kNoMemory : "it could not start");
+	if (f_.start_failed && f_.gpu_stuck) return Instead(Because::UpscalerStuck);
+	if ((f_.frame_failed || f_.start_failed) && waits) return Instead(f_.no_memory ? Because::Memory : Because::NoAnswer, Lasts::Waits);
+	if (f_.frame_failed) return Instead(f_.no_memory ? Because::NoMemory : Because::Stopped);
+	if (f_.start_failed) return Instead(f_.files_missing ? Because::FilesMissing : f_.no_memory ? Because::NoMemory : Because::NoStart);
 	return std::nullopt;
 }
 
 // Why plain scaling has written the packets for a while (the codes: nativeUpscaler.cpp, PssrPacket).
 UpscalerAnswer PlainScaling(const Answer& answer, const char* reason) {
 	const auto is = [reason](const char* code) { return std::strcmp(reason, code) == 0; };
-	if (is("memory")) return answer.Instead(kWaitsForMemory, Lasts::Waits);
-	if (is("contract")) return answer.Instead("it can't use this game's PSSR picture");
-	if (is("settings")) return answer.Instead("the chosen Frame generation does not work with PSSR");
-	if (is("layout") || is("unavailable")) return answer.Instead("it is restarting", Lasts::Waits);
-	return answer.Instead("it can't keep up with the game right now", Lasts::Waits); // busy, pack
+	if (is("memory")) return answer.Instead(Because::Memory, Lasts::Waits);
+	if (is("contract")) return answer.Instead(Because::PssrUnusable);
+	if (is("settings")) return answer.Instead(Because::PssrNotWithFramegen);
+	if (is("layout") || is("unavailable")) return answer.Instead(Because::Restarting, Lasts::Waits);
+	return answer.Instead(Because::TooSlow, Lasts::Waits); // busy, pack
 }
 
 UpscalerAnswer WithPssr(const UpscalerFacts& f) {
@@ -74,38 +74,37 @@ UpscalerAnswer WithPssr(const UpscalerFacts& f) {
 	if (!p.upscaled) return answer.AsAsked();
 	const bool plain = p.plain_seconds >= 0 && p.plain_reason != nullptr, lasts = plain && p.plain_seconds >= kLastsSeconds;
 	if (f.upscaler == UpscalerKind::Game) {
-		return lasts ? answer.Instead("with PSSR the game has no upscaler of its own. Choose another Upscaler") : answer.AsAsked();
+		return lasts ? answer.Instead(Because::PssrWithoutUpscaler) : answer.AsAsked();
 	}
 	if (const auto gone = answer.Gone()) return *gone;
-	if (p.unwritten_ms < 0) return answer.NotYet(kFirstScene);
-	if (static_cast<double>(p.unwritten_ms) >= kLastsSeconds * 1000) return answer.Nothing("it can't use this game's PSSR picture");
-	if (!plain && p.taken == 0) return answer.NotYet("");
+	if (p.unwritten_ms < 0) return answer.NotYet(Because::FirstScene);
+	if (static_cast<double>(p.unwritten_ms) >= kLastsSeconds * 1000) return answer.Nothing(Because::PssrUnusable);
+	if (!plain && p.taken == 0) return answer.NotYet(Because::None);
 	if (const auto other = answer.OtherSize()) return *other;
-	if (plain && std::strcmp(p.plain_reason, "starting") == 0) return answer.Instead("", Lasts::Starts);
+	if (plain && std::strcmp(p.plain_reason, "starting") == 0) return answer.Instead(Because::None, Lasts::Starts);
 	return lasts ? PlainScaling(answer, p.plain_reason) : answer.AsStandIn();
 }
 
 UpscalerAnswer WithoutPssr(const UpscalerFacts& f) {
 	const Answer answer(f);
-	if (f.upscaler == UpscalerKind::Game && f.title_supported && f.own_waits) return answer.Instead(kWaitsForMemory, Lasts::Waits);
+	if (f.upscaler == UpscalerKind::Game && f.title_supported && f.own_waits) return answer.Instead(Because::Memory, Lasts::Waits);
 	if (f.upscaler == UpscalerKind::Game || !f.title_supported) return answer.AsAsked();
 	if (!f.input_proven) {
-		if (f.packets_refused) return answer.Nothing(f.old_profile ? kOldProfile : kPacketsUnknown); // (PSSR is all the game has there)
-		return f.input_unreadable ? answer.Instead("Kyty's upscalers can't read this game's picture")
-		                          : answer.Instead(kFirstScene, Lasts::Starts);
+		if (f.packets_refused) return answer.Nothing(f.old_profile ? Because::OldProfile : Because::PssrUnknown); // (PSSR is all the game has there)
+		return f.input_unreadable ? answer.Instead(Because::GameUnreadable)
+		                          : answer.Instead(Because::FirstScene, Lasts::Starts);
 	}
 	if (const auto gone = answer.Gone()) return *gone;
 	// Before the state of the run: with these the upscaler is not even asked to start.
-	if (f.hdr_refused) return answer.Instead("Kyty's upscalers work only without HDR in this game");
+	if (f.hdr_refused) return answer.Instead(Because::OnlySdr);
 	if (f.refused_size != Size {}) {
-		return answer.Instead("this scene is " + std::to_string(f.refused_size.w) + "x" + std::to_string(f.refused_size.h) + ", a size it can't take",
-		                      Lasts::Waits);
+		return answer.Instead(Cause {Because::SizeRefused, std::to_string(f.refused_size.w) + "x" + std::to_string(f.refused_size.h)}, Lasts::Waits);
 	}
-	if (f.jitter_refused || f.images_refused) return answer.Instead(kUnusable, Lasts::Waits);
-	if (f.calibrating) return answer.Instead(f.calibration_waits ? kWaitsForMemory : kLearnsPicture, Lasts::Waits);
+	if (f.jitter_refused || f.images_refused) return answer.Instead(Because::SceneUnusable, Lasts::Waits);
+	if (f.calibrating) return answer.Instead(f.calibration_waits ? Because::Memory : Because::Learning, Lasts::Waits);
 	if (const auto other = answer.OtherSize()) return *other;
-	if (f.idle_seconds >= kLastsSeconds) return f.idle_refused ? answer.Instead(kUnusable, Lasts::Waits) : answer.Instead(kNoSceneNow, Lasts::Between);
-	return f.runs ? answer.AsStandIn() : answer.Instead("", Lasts::Starts);
+	if (f.idle_seconds >= kLastsSeconds) return f.idle_refused ? answer.Instead(Because::SceneUnusable, Lasts::Waits) : answer.Instead(Because::NoScene, Lasts::Between);
+	return f.runs ? answer.AsStandIn() : answer.Instead(Because::None, Lasts::Starts);
 }
 } // namespace
 
@@ -113,9 +112,9 @@ UpscalerAnswer UpscalerState(const UpscalerFacts& facts) {
 	return facts.pssr ? WithPssr(facts) : WithoutPssr(facts);
 }
 
-void Refusal::Set(UpscalerKind upscaler, const char* why) {
+void Refusal::Set(UpscalerKind upscaler, Because why) {
 	std::lock_guard lock(mutex_);
-	held_ = {.asked = UpscalerName(upscaler), .running = {}, .why = why};
+	held_ = {.asked = UpscalerName(upscaler), .why = {why}};
 }
 void Refusal::Forget() {
 	std::lock_guard lock(mutex_);
@@ -129,7 +128,7 @@ std::optional<Shortfall> Refusal::Get() const {
 std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::optional<Shortfall>& refused, const UpscalerFacts& facts) {
 	if (refused) {
 		Shortfall row = *refused;
-		row.running   = facts.upscaler == UpscalerKind::Game && facts.pssr ? kPlainScaling : UpscalerName(facts.upscaler);
+		row.runs      = facts.upscaler == UpscalerKind::Game && facts.pssr ? Runs {kPlain, kPlainScaling} : RunsAs(facts.upscaler);
 		return row;
 	}
 	return state.AsAsked() ? std::nullopt : std::optional<Shortfall>(state);
@@ -137,17 +136,17 @@ std::optional<Shortfall> UpscalerRow(const UpscalerAnswer& state, const std::opt
 
 std::optional<Shortfall> BackendRow(UpscalerKind upscaler, bool vulkan_asked, bool on_d3d12) {
 	if (!Upscale::Of(upscaler).on_vulkan || !vulkan_asked || !on_d3d12) return std::nullopt;
-	return Shortfall {.asked = "Vulkan", .running = "D3D12", .why = "it did not start on this PC"};
+	return Shortfall {.asked = "Vulkan", .runs = {"d3d12", "D3D12"}, .why = {Because::VulkanNoStart}};
 }
 
-NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, const char* why) {
+NotOffered WithoutProfile(const StartChoices& asked, FrameGenMode framegen, Because why) {
 	NotOffered         n;
 	const UpscalerKind upscaler = asked.hlx_by_mode ? UpscalerKind::Hlx : asked.automatic ? asked.automatic_upscaler : asked.upscaler.value_or(UpscalerKind::Game);
-	if (upscaler != UpscalerKind::Game) n.upscaler = {UpscalerName(upscaler), UpscalerName(UpscalerKind::Game), why};
+	if (upscaler != UpscalerKind::Game) n.upscaler = {.asked = UpscalerName(upscaler), .runs = RunsAs(UpscalerKind::Game), .why = {why}};
 	if (const auto wanted = asked.framegen.value_or(FrameGenMode::Off); wanted != FrameGenMode::Off && framegen == FrameGenMode::Off) {
-		n.framegen = {FrameGenName(wanted), "Off", why};
+		n.framegen = {.asked = FrameGenName(wanted), .runs = RunsAs(FrameGenMode::Off), .why = {why}};
 	}
-	n.status = std::string("Kyty's upscalers don't work here: ") + why + ".";
+	n.status = std::string("Kyty's upscalers don't work here: ") + WhyText({why}) + ".";
 	return n;
 }
 
@@ -173,18 +172,18 @@ std::string StatusText(const StatusFacts& facts) {
 	return text;
 }
 
-std::string WhyNoGuides(NoGuides why) {
+Because WhyNoGuides(NoGuides why) {
 	switch (why) {
-		case NoGuides::None: return "";
-		case NoGuides::NoCall: return "the game hasn't drawn a scene it can use yet";
+		case NoGuides::None: return Because::None;
+		case NoGuides::NoCall: return Because::NoSceneYet;
 		case NoGuides::UnseenWriter:
 		case NoGuides::FromCpu:
 		case NoGuides::FromCompute:
-		case NoGuides::Lost: return "Kyty can't tell which frame the game is showing";
-		case NoGuides::NotFinished: return "Kyty can't tell when the game's frames are finished";
-		case NoGuides::NoNumber: return "this scene's depth and motion can't be used";
+		case NoGuides::Lost: return Because::FrameUnknown;
+		case NoGuides::NotFinished: return Because::FrameUnfinished;
+		case NoGuides::NoNumber: return Because::SceneGuides;
 	}
-	return "";
+	return Because::None;
 }
 
 } // namespace Picture::Control

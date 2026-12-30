@@ -383,7 +383,7 @@ static void WhatStopped() {
 	for (const bool keeps: {true, false}) {
 		Write("KYTY_FRAMEGEN=fsr3\n");
 		Start({{"KYTY_FRAMEGEN", "fsr3"}});
-		const auto said = FallbackSetBack({"framegen", name, "Off", "why", "kyty", false, keeps});
+		const auto said = FallbackSetBack(IP::AsFallback("framegen", {.asked = name, .runs = IP::RunsAs(FrameGenMode::Off), .why = {IP::Because::GameGuides}, .keeps = keeps}));
 		CHECK(said.size() == 1 && said[0] == (keeps ? "Frame generation stays set to " + name + "." : std::string("Frame generation is now set to Off.")));
 		CHECK(g_run.framegen == (keeps ? FrameGenMode::Fsr3 : FrameGenMode::Off));
 		Open();
@@ -400,10 +400,13 @@ static void WhatPauses() {
 	const auto        play = [](double seconds) { // the menu's tick, twenty a second
 		for (int i = 0; i < static_cast<int>(seconds * 20); i++) g_ticks += 50000000, FallbackNoticeTick();
 	};
+	const auto pause = [&](Picture::FrameGen::Unfit what) {
+		IP::ReportFallback("framegen_pause", {.asked = name, .why = {IP::BecauseOf(TroubleOf(what))}, .state = IP::FallbackState::Paused});
+	};
 	const auto comes_and_goes = [&](int times, std::initializer_list<Picture::FrameGen::Unfit> causes) {
 		for (int i = 0; i < times; i++) {
 			for (const auto what: causes) {
-				IP::ReportFallback("framegen_pause", name, "paused", Words(what), true);
+				pause(what);
 				play(3);
 				IP::ClearFallback("framegen_pause");
 				play(1);
@@ -413,7 +416,7 @@ static void WhatPauses() {
 	using Picture::FrameGen::Unfit;
 	play(1);
 	g_messages = 0;
-	IP::ReportFallback("framegen_pause", name, "paused", Words(Unfit::TooSlow), true);
+	pause(Unfit::TooSlow);
 	play(1.5);
 	IP::ClearFallback("framegen_pause"); // (not for so short a time)
 	play(1);
@@ -547,15 +550,15 @@ static void NotSetUp() {
 
 	// Stopped or failed before this start: the one of before runs, HLX DLSS stays chosen for the next one, and the row says why it waits. No dialog sets it back, and
 	// leaving the menu asks for no restart. Whatever is saved now, the choice and what runs meanwhile are in the file.
-	const auto waits = [](const char* why) {
+	const auto waits = [](const char* why, const char* code) {
 		Write("KYTY_UPSCALER=hlx_dlss_e\nKYTY_UPSCALER_BEFORE=fsr3\n");
-		const std::string told = std::string("upscaler|HLX DLSS (Model E)|FSR 3.1.6 (Kyty)|") + why + ". Kyty tries again at the next game start|waits";
+		const std::string told = std::string("upscaler|HLX DLSS (Model E)|FSR 3.1.6 (Kyty)|") + why + ". Kyty tries again at the next game start|paused|fsr3|" + code;
 		Start({{"KYTY_UPSCALER", "fsr3"}, {"KYTY_MENU_DLSS_SETUP", kOffer}, {"KYTY_FALLBACKS", told.c_str()}});
 		g_run.restarted = 0;
 		OpenMenu();
 	};
-	for (const char* why: {"its set-up was stopped", "its set-up failed: no connection to a download"}) {
-		waits(why);
+	for (const auto& [why, code]: {std::pair {"its set-up was stopped", "set_up_stopped"}, {"its set-up failed: no connection to a download", "set_up_failed"}}) {
+		waits(why, code);
 		const auto told = FallbacksNow(); // (no dialog: FallbackNoticeTick)
 		CHECK(told.size() == 1 && !IP::FallbackLasting(told[0]) && !IP::PauseIsNews(told[0]));
 		r = Row(RowKey::Upscaler);
@@ -563,7 +566,7 @@ static void NotSetUp() {
 		CHECK(r.detail == (std::string(why).find("stopped") != std::string::npos ? "Its set-up was stopped" : "Its set-up failed") && IP::FallbackText(told[0]).find(why) != std::string::npos);
 		CHECK(r.desc.find("Cross: set it up now.") != std::string::npos && r.desc.find("FSR 3.1.6 (Kyty)") != std::string::npos);
 		// (what Kyty says of the one that runs is not the reason)
-		IP::ReportFallback("upscaler", "FSR 3.1.6 (Kyty)", "Game", "the game shows no scene yet", true);
+		IP::ReportFallback("upscaler", {.asked = "FSR 3.1.6 (Kyty)", .runs = IP::RunsAs(UpscalerKind::Game), .why = {IP::Because::NoScene}, .state = IP::FallbackState::Paused});
 		CHECK(Row(RowKey::Upscaler).detail == r.detail);
 		IP::ClearFallback("upscaler");
 		SaveMenuChoice();
@@ -574,12 +577,12 @@ static void NotSetUp() {
 	Row(RowKey::Upscaler).activate();
 	Cross();
 	CHECK(g_run.restarted == 1 && Has("KYTY_UPSCALER=hlx_dlss_e") && Has("KYTY_UPSCALER_BEFORE=fsr3") && Has("KYTY_DLSS_SETUP_ASKED=1"));
-	waits("its set-up was stopped"); // another choice ends it
+	waits("its set-up was stopped", "set_up_stopped"); // another choice ends it
 	Choose(RowKey::Upscaler, "hlx_fsr4");
 	Apply();
 	Close();
 	CHECK(Has("KYTY_UPSCALER=hlx_fsr4") && !HasKey("KYTY_UPSCALER_BEFORE") && g_run.settings.upscaler == UpscalerKind::Hlx);
-	waits("its set-up failed: the drive is full"); // nor does what is in its way now take it out of the file
+	waits("its set-up failed: the drive is full", "set_up_failed"); // nor does what is in its way now take it out of the file
 	setenv("KYTY_MENU_DLSS_SETUP", "missing:dlss_space", 1);
 	SaveMenuChoice();
 	CHECK(Row(RowKey::Upscaler).greyed);
@@ -647,7 +650,7 @@ static void SetUpAlready() {
 	// Its set-up failed before this start: D3D12 runs, Vulkan stays chosen.
 	Write("KYTY_UPSCALER=hlx_dlss_e\nKYTY_HLX_BACKEND=vulkan\n");
 	Start({{"KYTY_UPSCALER", "hlx_dlss_e"}, {"KYTY_HLX_BACKEND", "d3d12"}, {"KYTY_MENU_DLSS_SETUP", kOffer}, {"KYTY_MENU_HLX_VULKAN", "1"},
-	       {"KYTY_FALLBACKS", "hlx_backend|Vulkan|D3D12|its set-up failed: HelixSR stopped with an error. Kyty tries again in a day|waits"}});
+	       {"KYTY_FALLBACKS", "hlx_backend|Vulkan|D3D12|its set-up failed: HelixSR stopped with an error. Kyty tries again in a day|paused|d3d12|set_up_failed"}});
 	OpenMenu();
 	CHECK(NextStartChanges() == 0 && Row(RowKey::HlxBackend).value == "Vulkan" && Row(RowKey::HlxBackend).detail == "Its set-up failed");
 	SaveMenuChoice();
@@ -692,7 +695,7 @@ static void Pictures(const std::string& folder) {
 	SetState({});
 	for (const auto& [name, why]: {std::pair {"menu-row-stopped", "its set-up was stopped"}, {"menu-row-failed", "its set-up failed: no connection to a download"}}) {
 		Write("KYTY_UPSCALER=hlx_dlss_e\nKYTY_UPSCALER_BEFORE=hlx_fsr4\n");
-		const std::string told = std::string("upscaler|HLX DLSS (Model E)|HLX FSR 4.1.2 Lite|") + why + ". Kyty tries again at the next game start|waits";
+		const std::string told = std::string("upscaler|HLX DLSS (Model E)|HLX FSR 4.1.2 Lite|") + why + ". Kyty tries again at the next game start|paused|hlx_fsr4|" + (why[11] == 'w' ? "set_up_stopped" : "set_up_failed");
 		Start({{"KYTY_UPSCALER", "hlx_fsr4"}, {"KYTY_MENU_DLSS_SETUP", kOffer}, {"KYTY_MENU_HLX_VULKAN", "1"}, {"KYTY_FALLBACKS", told.c_str()}});
 		OpenMenu();
 		save(name);

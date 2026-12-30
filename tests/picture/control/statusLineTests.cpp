@@ -1,12 +1,16 @@
 #include "graphics/picture/control/statusLine.h"
 #include "graphics/picture/control/upscalerStatus.h"
 #include "picture/check.h"
+#include "picture/control/madeFallbacks.h"
 
 #include <algorithm>
 #include <cstdio>
 #include <string>
 
 using namespace Picture::Control;
+using PictureTests::kGame;
+using PictureTests::kPlainly;
+using PictureTests::Paused;
 
 PICTURE_TEST(StatusLineAHeightWithoutThePs5sHasNoShare) {
 	TitleCaps     c;
@@ -104,12 +108,12 @@ PICTURE_TEST(StatusLineHeaderIsOneLineWhileItWaits) {
 		for (int fg = 0; fg < static_cast<int>(FrameGenMode::Count); fg++) {
 			for (const Source from: {Source::Standard, Source::Pssr}) {
 				const ImageSettings s {.render_h = 1440, .upscaler = static_cast<UpscalerKind>(u), .source = from, .framegen = static_cast<FrameGenMode>(fg)};
-				for (const char* instead: {UpscalerName(UpscalerKind::Game), kPlainScaling}) {
+				for (const Runs& instead: {kGame, kPlainly}) {
 					Plan now      = Resolve(c, s, {}, {});
-					now.fallbacks = {{"upscaler", UpscalerName(s.upscaler), instead, kWaitsForMemory, "kyty", true}};
-					if (s.framegen != FrameGenMode::Off) now.fallbacks.push_back({"framegen_pause", FrameGenName(s.framegen), "paused", kWaitsForMemory, "kyty", true});
+					now.fallbacks = {Paused("upscaler", UpscalerName(s.upscaler), instead, {Because::Memory})};
+					if (s.framegen != FrameGenMode::Off) now.fallbacks.push_back(Paused("framegen_pause", FrameGenName(s.framegen), {}, {Because::Memory}));
 					const auto lines = FallbackLines(now.fallbacks);
-					CHECK(lines.size() == now.fallbacks.size() && HeaderLine(now, c, s).find(instead) != std::string::npos);
+					CHECK(lines.size() == now.fallbacks.size() && HeaderLine(now, c, s).find(instead.value == kGame.value ? "game's upscaler" : instead.name) != std::string::npos);
 					CHECK(width(HeaderLine(now, c, s)) <= kHeaderChars);
 					for (const auto& line: lines) CHECK(width(line) <= kHeaderChars);
 				}
@@ -142,7 +146,7 @@ PICTURE_TEST(StatusLinePictureOfTheOverlay) { // the sizes and what upscales, as
 	Plan                now = Resolve(c, s, {}, {});
 	const std::string   to  = " \xe2\x86\x92 ";
 	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + UpscalerName(UpscalerKind::Hlx) + to + std::to_string(now.output_h) + "p");
-	now.fallbacks = {{"upscaler", UpscalerName(UpscalerKind::Hlx), UpscalerName(UpscalerKind::Game), "why", "kyty", true}};
+	now.fallbacks = {Paused("upscaler", UpscalerName(UpscalerKind::Hlx), kGame, {Because::NoScene})};
 	now.output_h  = 2160;
 	CHECK(PictureLine(now, c, s) == "1080p (75 %)" + to + "game's upscaler" + to + "2160p");
 	c.backend = Backend::Step;

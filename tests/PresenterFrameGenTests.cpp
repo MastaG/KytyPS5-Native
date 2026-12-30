@@ -683,7 +683,7 @@ void ProgramThatIsTooSlow() {
 			g.program            = program;
 			const int    before  = g.shown_generated;
 			const size_t from    = g.handed.size();
-			g.broke.clear();
+			g.broke = Trouble::None;
 			PlayVrr(side, [&](int) { return c.interval; }, frames, c.hz);
 			double longest = 0, alone = 0;
 			for (size_t i = from; i < g.handed.size(); i++) {
@@ -695,22 +695,22 @@ void ProgramThatIsTooSlow() {
 			}
 			return std::array {longest, alone, static_cast<double>(g.shown_generated - before)};
 		};
-		CHECK(play(0.004, 200)[2] > 180 && g.broke.empty());
+		CHECK(play(0.004, 200)[2] > 180 && g.broke == Trouble::None);
 		const double first = play(c.program, 100)[1]; // (it learns how long they take)
 		if (!c.shown) CHECK(first < c.interval - 0.5 / c.hz + 0.0013); // one that is late costs its real frame no more than the time that this one would have had (and what looking and drawing take)
 		const int  waits = g.waits;
 		const auto [longest, alone, shown] = play(c.program, 400);
 		CHECK(g.waits == waits && std::max(longest, alone) < c.interval + 0.001);
 		if (c.shown) {
-			CHECK(shown > 380 && g.broke.empty());
+			CHECK(shown > 380 && g.broke == Trouble::None);
 		} else {
-			CHECK(shown <= 4 && g.broke == Words(Picture::FrameGen::Unfit::TooSlow));
+			CHECK(shown <= 4 && g.broke == Trouble::TooSlow);
 			int late = 0; // the game's frames go out at their flips, but for one picture a second that is made to see whether it is still so
 			for (size_t i = g.handed.size() - 300; i < g.handed.size(); i++) late += g.handed[i].at - g.taken[static_cast<uint64_t>(g.content[g.handed[i].serial])] > 0.002 ? 1 : 0;
 			CHECK(late <= 300 * c.interval + 2);
 		}
 		(void)play(0.004, static_cast<int>(8 / c.interval)); // it is fast again
-		CHECK(play(0.004, 200)[2] > 180 && g.broke.empty());
+		CHECK(play(0.004, 200)[2] > 180 && g.broke == Trouble::None);
 		g.Allow({});
 		side.Flip(side.NewFrame());
 		side.Clear();
@@ -797,9 +797,9 @@ void ProgramThatIsFastEnoughForAHeldGame() {
 	}, 400, 60);
 	CHECK(g.refuse == 100 && row <= 12);
 	std::printf("  a loading screen in a try: held for %d frames\n", row);
-	g.broke.clear();
+	g.broke = Trouble::None;
 	(void)beside(200, 0.045);
-	CHECK(g.broke.empty() && g.hold == 0);
+	CHECK(g.broke == Trouble::None && g.hold == 0);
 	g.refuse = 0;
 	g.Allow({});
 	side.Flip(side.NewFrame());
@@ -991,18 +991,18 @@ void ProgramThatIsNotDynamic() {
 		}
 	};
 	flips();
-	CHECK(g.made == 0 && !g.held && !g.broke.empty() && g.shown_generated == 0 && g.shown.size() >= 18 && g.sets.empty());
-	g.broke.clear();
+	CHECK(g.made == 0 && !g.held && g.broke == Trouble::OnlyDouble && g.shown_generated == 0 && g.shown.size() >= 18 && g.sets.empty());
+	g.broke = Trouble::None;
 	g.Allow({Maker::Mako});
 	flips();
-	CHECK(g.made == 1 && g.broke.empty());
+	CHECK(g.made == 1 && g.broke == Trouble::None);
 	g.Allow({Maker::Fsr3, true}); // (the variant is of no concern to it)
 	flips();
-	CHECK(g.made == 2 && g.broke.empty());
+	CHECK(g.made == 2 && g.broke == Trouble::None);
 	MakoVariant::SetCurrent(MakoVariant::Kind::Flow);
 	g.Allow({Maker::Mako, true, 1});
 	flips();
-	CHECK(g.made == 3 && g.broke.empty());
+	CHECK(g.made == 3 && g.broke == Trouble::None);
 	g.Allow({});
 	side.Clear();
 }

@@ -21,14 +21,17 @@ namespace Helix = Picture::FrameGen::Helix;
 // What became of the size asked for is said as long as it runs.
 void TellSize(bool full, uint32_t made, uint32_t frame) {
 	if (!full || made >= frame) return;
-	const char* const runs = made == 0 ? "a size that is not known" : "Half size";
-	Picture::Control::ReportFallback("helix_size", "Full size", runs, made == 0 ? "size unknown" : "not supported");
+	using namespace Picture::Control;
+	if (made == 0) return ReportFallback("helix_size", {.asked = "Full size", .runs = {"", "a size that is not known"}, .why = {Because::SizeUnknown}});
+	ReportFallback("helix_size", {.asked = "Full size", .runs = {"half", "Half size"}, .why = {Because::SizeNotMade}});
 }
 Helix::Settings ReadSettings() {
 	auto settings    = Picture::Control::ReadHelixSettings(Common::ChildLauncher::Environment());
 	settings.made_at = TellSize;
 	Picture::Control::ClearFallback("helix_size");
-	if (Picture::Control::HelixFullSize() && !settings.full) Picture::Control::ReportFallback("helix_size", "Full size", "Half size", "files missing");
+	if (Picture::Control::HelixFullSize() && !settings.full) {
+		Picture::Control::ReportFallback("helix_size", {.asked = "Full size", .runs = {"half", "Half size"}, .why = {Picture::Control::Because::FramegenFiles}});
+	}
 	return settings;
 }
 struct SizeNotice { // it ends after the generator, which can still report until then

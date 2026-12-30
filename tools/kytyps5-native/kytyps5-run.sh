@@ -641,10 +641,10 @@ case $(head -1 "$CONFIG/hdr/$TITLE" 2>/dev/null | tr -d '[:space:]') in
 on) hdr_want=1 ;;
 off) hdr_want=0 ;;
 esac
-HDR_FB= HDR_FB_DETAIL=  # (HDR asked for and not given: the python block below reports it, gaps.md G47)
+HDR_FB= HDR_FB_DETAIL=  # (HDR asked for and not given, as a code of FALLBACK_REASONS: the python block below reports it, gaps.md G47)
 hdr_display=$(DISPLAY=$ROOT_DISPLAY xprop -root GAMESCOPE_DISPLAY_HDR_ENABLED 2>/dev/null | awk '{print $NF}')
 [ "$(head -1 "$CONFIG/hdr/$TITLE" 2>/dev/null | tr -d '[:space:]')" = on ] && [ "$hdr_display" != 1 ] &&
-	HDR_FB="the screen is not in HDR. Turn HDR on in Steam, Settings, Display"
+	HDR_FB=screen_not_hdr
 if [ "$hdr_want" = 1 ] && [ "$hdr_display" = 1 ]; then
 	# Fall back to the session file if Steam did not supply the Wayland socket name.
 	: "${GAMESCOPE_WAYLAND_DISPLAY:=$(sed -n 's/^GAMESCOPE_WAYLAND_DISPLAY=//p' \
@@ -653,7 +653,7 @@ if [ "$hdr_want" = 1 ] && [ "$hdr_display" = 1 ]; then
 		HDR_ARGS=--hdr
 		export ENABLE_GAMESCOPE_WSI=1 GAMESCOPE_WAYLAND_DISPLAY
 	else
-		HDR_FB="Kyty could not reach Steam's HDR output" HDR_FB_DETAIL="no gamescope Wayland socket"
+		HDR_FB=hdr_unreached HDR_FB_DETAIL="no gamescope Wayland socket"
 	fi
 fi
 # The PS5 user name (--user-name): what a game shows as the player and may write into its saves' descriptions.
@@ -776,12 +776,34 @@ UPSCALER_LABEL = {
     'hlx_dlss_e': 'HLX DLSS (Model E)',
 }
 KYTY_OUTPUTS = ('1800', '1440', '1080')  # the outputs below 4K that Kyty's upscalers can fill
+FALLBACK_REASONS = {
+    'files_missing': "its files are missing",
+    'only_sdr': "Kyty's upscalers work only without HDR in this game",
+    'other_version': "it isn't available for this version of the game",
+    'hdr_unreached': "Kyty could not reach Steam's HDR output",
+    'set_up_stopped': "its set-up was stopped",
+    'set_up_failed': "its set-up failed",
+    'set_up_off': "it is not set up, and KYTYPS5_HLX_DLSS_AUTO=0 is set",
+    'no_set_up': "it is not set up, and this Kyty has no set-up for it",
+    'screen_not_hdr': "the screen is not in HDR. Turn HDR on in Steam, Settings, Display",
+    'no_proton': "Proton 11.0 is not installed. Install it from Steam",
+    'plan_failed': "the scaled plan was not generated",
+    'needs_fixed': "{x} needs one fixed size",
+    'own_size_only': "this version of the game renders at its own size only",
+    'flag_off': "a flag switches it off (Decky, Flags)",
+    'needs_game': "it works only with Upscaler: Game",
+    'not_this_game': "it is not available for this game",
+}
 # END image-options
 FALLBACKS = []
-def fallback(row, asked, running, why, detail='', waits=False):  # waits: it comes by itself at another start, so the choice stays the player's
-    print('kytyps5-run: %s: asked %s, running %s: %s%s' % (row, asked, running, why, ' (%s)' % detail if detail else ''), file=sys.stderr)
+# runs: (the menu file's value of what runs, its name). code: FALLBACK_REASONS; x is its {x}, more follows its text. waits: it comes by itself at
+# another start, so the choice stays the player's. The fields: picture/control/fallbacks.h, ParseFallbacks.
+def fallback(row, asked, runs, code, detail='', waits=False, x='', more=''):
+    why = FALLBACK_REASONS.get(code, code).replace('{x}', x) + more
+    print('kytyps5-run: %s: asked %s, running %s: %s%s' % (row, asked, runs[1], why, ' (%s)' % detail if detail else ''), file=sys.stderr)
     clean = lambda s: ' '.join(str(s).replace('|', '/').replace(';', ',').split())[:120]
-    if len(FALLBACKS) < 16: FALLBACKS.append('|'.join(clean(x) for x in (row, asked, running, why)) + ('|waits' if waits else ''))
+    if len(FALLBACKS) < 16: FALLBACKS.append('|'.join(clean(f) for f in (row, asked, runs[1], why, 'paused' if waits else 'off', runs[0], code)))
+def upscaler_runs(key): return key, UPSCALER_LABEL.get(key, key)
 def load(path):
     try:
         with open(path, encoding='utf-8') as f: return json.load(f)
@@ -876,7 +898,7 @@ if defaults is None: defaults = {}  # (a title with a profile or a PSSR route an
 # HLX DLSS is built on this PC before a start of the game (helix_dlss_first_start, after this). Here: what the shell needs for that,
 # DLSS_CHOSEN=1 when the player has chosen what is not built (then also where it does not come by itself), =now when it is
 # to be tried whatever became of the last try.
-# KYTYPS5_DLSS_SETUP: this is the second time (choose_settings_again), for it has not come about; the value says why. Then this start gets what ran
+# KYTYPS5_DLSS_SETUP: this is the second time (choose_settings_again), for it has not come about; the value says why (DLSS_WHY). Then this start gets what ran
 # before, the size and the output of that too, and the choice stays in the menu file for the next one.
 def start_of(key, default): return E.get(key) or (defaults.get(default) if isinstance(defaults, dict) else '') or ''
 dlss_built = os.path.isfile(os.path.join(share, 'hlx/dlls/hlx-dlss/helixsr.dll'))
@@ -891,14 +913,14 @@ if not (dlss_due or dlss_vk_due): dlss_chosen = ''
 elif dlss_asked: dlss_chosen = 'now'
 else: dlss_chosen = '1' if dlss_due and 'KYTY_UPSCALER' in menu_set or dlss_vk_due and 'KYTY_HLX_BACKEND' in menu_set else ''
 out.append('DLSS_CHOSEN=' + dlss_chosen)
-dlss_why = E.get('KYTYPS5_DLSS_SETUP')
+dlss_why, _, dlss_more = E.get('KYTYPS5_DLSS_SETUP', '').partition('|')
 if dlss_why and dlss_due:
     runs = next(u for u in (dlss_before, defaults.get('upscaler') if isinstance(defaults, dict) else '', 'game') if u in UPSCALER_LABEL and u != 'hlx_dlss_e')
-    fallback('upscaler', UPSCALER_LABEL['hlx_dlss_e'], UPSCALER_LABEL[runs], dlss_why, waits=True)
+    fallback('upscaler', UPSCALER_LABEL['hlx_dlss_e'], upscaler_runs(runs), dlss_why, waits=True, more=dlss_more)
     export('KYTY_UPSCALER', runs, force=True)
     user_upscaler = dlss_before
 if dlss_why and dlss_vk_due:
-    if not dlss_due: fallback('hlx_backend', 'Vulkan', 'D3D12', dlss_why, waits=True)
+    if not dlss_due: fallback('hlx_backend', 'Vulkan', ('d3d12', 'D3D12'), dlss_why, waits=True, more=dlss_more)
     for k in ('KYTYPS5_HLX_BACKEND', 'KYTY_HLX_BACKEND'):
         if E.get(k): export(k, 'd3d12', force=True)
 # A choice that another one of the player's is in the way of stays in the menu file and does nothing at this start (I109): the
@@ -918,7 +940,7 @@ if on_route:
 elif E.get('KYTY_IMAGE_SOURCE') == 'pssr' and _route is not None:
     unused('KYTY_IMAGE_SOURCE', None, "it goes with Kyty's upscalers")
 elif E.get('KYTY_IMAGE_SOURCE') == 'pssr':
-    fallback('source', 'PSSR (as on PS5 Pro)', 'Standard', "it isn't available for this version of the game",
+    fallback('source', 'PSSR (as on PS5 Pro)', ('standard', 'Standard'), 'other_version',
              'no PSSR route for %s %s' % (title, version or '?'))
 if E.get('KYTY_MAKO_FG_VARIANT') == 'program':
     fg = start_of('KYTY_FRAMEGEN', 'framegen')
@@ -1309,8 +1331,8 @@ if isinstance(defaults, dict):
         if E.get('KYTY_UPSCALER', up).startswith('hlx_') and not hlx_ok:
             asked = E.get('KYTY_UPSCALER', up)
             detail, code = (hlx_why or [('HLX is not set up', '')])[0]
-            fallback('upscaler', UPSCALER_LABEL.get(asked, asked), UPSCALER_LABEL['game'],
-                     'Proton 11.0 is not installed. Install it from Steam' if code == 'missing:proton' else 'its files are missing on this PC', detail)
+            fallback('upscaler', UPSCALER_LABEL.get(asked, asked), upscaler_runs('game'), *(('no_proton', detail) if code == 'missing:proton' else ('files_missing', detail)),
+                     more='' if code == 'missing:proton' else ' on this PC')
             up = 'game'; E['KYTY_UPSCALER'] = 'game'; out.append('export KYTY_UPSCALER=game')
         if up: export('KYTY_UPSCALER', up)
         # A tested title's preset and output are those of Kyty's upscalers (HLX or FSR 3.1; the menu's choice sticks, and
@@ -1356,7 +1378,7 @@ comp = taa.get('upscale_composite') or {}
 if E.get('HDR') == '--hdr' and comp and not comp.get('hdr') and not kyty_upscaler(user_upscaler) \
         and kyty_upscaler(E.get('KYTY_UPSCALER', 'game')):
     asked = E.get('KYTY_UPSCALER', 'game')
-    fallback('upscaler', UPSCALER_LABEL.get(asked, asked), UPSCALER_LABEL['game'], "Kyty's upscalers work only without HDR in this game",
+    fallback('upscaler', UPSCALER_LABEL.get(asked, asked), upscaler_runs('game'), 'only_sdr',
              "HDR output, and the game's profile has no HDR composite")
     export('KYTY_UPSCALER', 'game', force=True)
 # Render presets: the shipped profile's patch for the preset, applied once at boot. With an HLX upscaler: the preset in
@@ -1449,7 +1471,7 @@ if shipped and rp.get('patch') and not E.get('KYTY_RENDER_PRESET_PATCH') and (hl
                 print('kytyps5-run: %s at output %sp renders %dx%d, above the %dp the game plans its memory for: the shipped plan stays'
                       % (preset, out_req, rw, rh, own_h), file=sys.stderr)
         except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
-            fallback('render', '%s scaled for the %sp output' % (preset, out_req), '%s as shipped' % preset, 'the scaled plan was not generated (%s)' % e)
+            fallback('render', '%s scaled for the %sp output' % (preset, out_req), ('', '%s as shipped' % preset), 'plan_failed', more=' (%s)' % e)
     plan = load(patch) if patch else None
     if isinstance(plan, dict):
         exe = executable()
@@ -1462,12 +1484,12 @@ if shipped and rp.get('patch') and not E.get('KYTY_RENDER_PRESET_PATCH') and (hl
             print('kytyps5-run: render preset %s (%s, %s)' % (preset, 'the player\'s' if preset == user_preset else 'default',
                   E.get('KYTY_UPSCALER') if hlx_run else 'the game\'s TAA'), file=sys.stderr)
             if not has_preset and asked_size:
-                fallback('render', asked_size, '%dp' % PRESET_HEIGHTS[preset],
-                         '%s needs one fixed size' % UPSCALER_LABEL.get(E.get('KYTY_UPSCALER'), "Kyty's upscaler"))
+                fallback('render', asked_size, ('fixed:%d' % PRESET_HEIGHTS[preset], '%dp' % PRESET_HEIGHTS[preset]), 'needs_fixed',
+                         x=UPSCALER_LABEL.get(E.get('KYTY_UPSCALER'), "Kyty's upscaler"))
         elif asked_size == OWN_SIZE:  # (what was asked for is what runs)
             print('kytyps5-run: no render preset: %s does not match this executable' % os.path.basename(patch), file=sys.stderr)
         else:
-            fallback('render', asked_size or '%dp' % PRESET_HEIGHTS[preset], OWN_SIZE, 'this version of the game renders at its own size only',
+            fallback('render', asked_size or '%dp' % PRESET_HEIGHTS[preset], ('game', OWN_SIZE), 'own_size_only',
                      '%s does not match this executable' % os.path.basename(patch))
 # Render and output resolution per game: what this title offers, for the Upscaling page's two rows (choices for the next
 # start, written to the menu file) and the Decky plugin. title-defaults "resolution" lists what a check run showed to work:
@@ -1538,7 +1560,7 @@ export('KYTY_MENU_DLSS_SETUP', '' if dlss_built and (hlx_vk_built or not hlx_vk)
 # KYTY_VIDEO_OUT_RESOLUTION wins. With HLX the emulator reads KYTY_UPSCALE_OUTPUT itself (KYTY_OUTPUTS; 2160 = 4K).
 out_h = user_output.lower().removesuffix('p')
 if eng_prof and not eng_out and not hlx_out and _route is None and hlx_run and E.get('KYTY_UPSCALE_OUTPUT', '') in KYTY_OUTPUTS:
-    fallback('output', E['KYTY_UPSCALE_OUTPUT'] + 'p', '4K', 'a flag switches it off (Decky, Flags)',
+    fallback('output', E['KYTY_UPSCALE_OUTPUT'] + 'p', ('2160', '4K'), 'flag_off',
              'KYTY_RENDER_DRS_UPSAMPLING or KYTY_RENDER_DRS_BOUNDS is 0')
     export('KYTY_UPSCALE_OUTPUT', '', force=True)
 elif out_h == '1080' and '1080' in out_game and not hlx_run:
@@ -1549,20 +1571,20 @@ elif out_h == '1080' and out_h not in out_kyty:  # (else it is Kyty's upscaler's
     if '1080' in out_game and 'KYTY_UPSCALE_OUTPUT' in menu_set:
         unused('KYTY_UPSCALE_OUTPUT', '', "it goes with the game's own upscaler")
     else:
-        fallback('output', '1080p', '4K', "it works only with Upscaler: Game" if '1080' in out_game else 'it is not available for this game')
+        fallback('output', '1080p', ('2160', '4K'), 'needs_game' if '1080' in out_game else 'not_this_game')
         export('KYTY_UPSCALE_OUTPUT', '', force=True)
 # E1: HDR asked for and not given (the shell part above)
-if E.get('HDR_FB'): fallback('hdr', 'HDR', 'SDR', E['HDR_FB'], E.get('HDR_FB_DETAIL', ''))
+if E.get('HDR_FB'): fallback('hdr', 'HDR', ('sdr', 'SDR'), E['HDR_FB'], E.get('HDR_FB_DETAIL', ''))
 export('KYTY_FALLBACKS', ';'.join(FALLBACKS), force=True)  # (also empty: no stale list from the caller's environment)
 for f in FALLBACKS:  # a notice each, after the shell's (KYTY_NOTICE_TITLE / _TEXT: a line each)
-    row, asked, running, why, waits = (f + '|').split('|')[:5]
+    row, asked, running, why, state = f.split('|')[:5]
     label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Upscale to', 'source': 'Image source', 'hdr': 'HDR',
              'render': 'Render resolution'}.get(row, row.replace('_', ' ').capitalize())
     # (picture/control/fallbacks.cpp FallbackText: a size does not "run", and the option "Game" is the game's upscaler)
     if row == 'upscaler': asked, running = ({UPSCALER_LABEL['game']: s}.get(x, x) for x, s in ((asked, "The game's upscaler"), (running, "the game's upscaler")))
     text = "%s is used instead of %s: %s." % (running[:1].upper() + running[1:], asked, why) if row in ('render', 'output') else \
            "%s isn't running. Using %s instead: %s." % (asked, running, why)
-    for k, v in (('KYTY_NOTICE_TITLE', label if waits else label + ' changed'), ('KYTY_NOTICE_TEXT', text)):
+    for k, v in (('KYTY_NOTICE_TITLE', label if state == 'paused' else label + ' changed'), ('KYTY_NOTICE_TEXT', text)):
         export(k, (E[k] + '\n' if E.get(k) else '') + v, force=True)
 print('\n'.join(out))
 PY
@@ -1623,7 +1645,7 @@ watch_setup() { # <pid>
 	wait $screen 2>/dev/null
 	rm -f "$status.stop" "$VIDEO_FLAG"
 }
-# DLSS_WHY: why this start does not have what it was to run; empty: it has it, or was not to.
+# DLSS_WHY: why this start does not have what it was to run, as a code of FALLBACK_REASONS and, after a |, what follows its text; empty: it has it, or was not to.
 helix_dlss_first_start() {
 	local hlx=$SHARE/hlx script status pid rc=0 args=() due=1 again='at the next game start' reason
 	local dll=$hlx/dlls/hlx-dlss/helixsr.dll json=$hlx/dlls/hlx-dlss/helixsr_setup.json VULKAN_FAILED=$hlx/.vulkan-build-failed
@@ -1652,14 +1674,14 @@ helix_dlss_first_start() {
 	if [ -f "$dll" ] && [ "$DLSS_CHOSEN" != now ] && [ -n "$(find "$VULKAN_FAILED" -mmin -1440 2>/dev/null)" ]; then
 		due=0
 		reason=$(head -1 "$VULKAN_FAILED")
-		DLSS_WHY="its set-up failed${reason:+: $reason}. Kyty tries again a day after that"
+		DLSS_WHY="set_up_failed|${reason:+: $reason}. Kyty tries again a day after that"
 	elif [ "${KYTYPS5_HLX_DLSS_AUTO:-1}" = 0 ] && [ -z "$DLSS_CHOSEN" ]; then
-		due=0 DLSS_WHY='it is not set up, and KYTYPS5_HLX_DLSS_AUTO=0 is set'
+		due=0 DLSS_WHY=set_up_off
 	fi
 	for script in "$HERE/kytyps5-setup-helix-dlss.sh" /usr/lib/kytyps5-native/kytyps5-setup-helix-dlss.sh; do
 		[ -x "$script" ] && break
 	done
-	[ -x "$script" ] || due=0 DLSS_WHY='it is not set up, and this Kyty has no set-up for it'
+	[ -x "$script" ] || due=0 DLSS_WHY=no_set_up
 	if [ $rc = 0 ] && [ $due = 1 ]; then # (not again right after another one was stopped or failed)
 		status=$SHARE/.helix-dlss-status
 		printf 'title=%s\nstate=running\npercent=-1\ntext=Starting...\nnote=The game starts by itself when it is done.\n' "$title" > "$status"
@@ -1676,12 +1698,12 @@ helix_dlss_first_start() {
 	if [ $rc != 0 ]; then
 		reason=$(setup_says reason)
 		if [ $rc = 3 ]; then
-			DLSS_WHY='its set-up was stopped'
+			DLSS_WHY='set_up_stopped|'
 		else
-			DLSS_WHY="its set-up failed${reason:+: $reason}"
+			DLSS_WHY="set_up_failed|${reason:+: $reason}"
 			[ "$(setup_says retry)" = day ] && echo "$reason" > "$VULKAN_FAILED" && again='in a day'
 		fi
-		echo "== $(date) HLX DLSS: $DLSS_WHY (exit $rc), tried again $again" >> "$LOG"
+		echo "== $(date) HLX DLSS: ${DLSS_WHY/|/} (exit $rc), tried again $again" >> "$LOG"
 		DLSS_WHY="$DLSS_WHY. Kyty tries again $again"
 	elif [ $due = 1 ]; then
 		echo "== $(date) HLX DLSS setup: ready" >> "$LOG"
