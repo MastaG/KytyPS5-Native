@@ -77,6 +77,13 @@ constexpr std::pair<std::string_view, const char*> kHeadsetLabels[] = {
     {"headset-frame_controller_valve", "Steam Frame controllers"},
     {"headset-touch_controller", "Touch controllers"},
     {"headset-touch_controller_plus", "Touch Plus controllers"},
+    {"headset-vive_controller", "Vive wands"},
+    {"headset-index_controller", "Index controllers"},
+    {"headset-motion_controller", "Windows Mixed Reality controllers"},
+    {"headset-mixed_reality_controller", "HP Reverb G2 controllers"},
+    {"headset-pico_neo3_controller", "Pico Neo 3 controllers"},
+    {"headset-pico4_controller", "Pico 4 controllers"},
+    {"headset-pico_ultra_controller_bd", "Pico 4 Ultra controllers"},
 };
 // Bounds: profiles kept (kinds seen in this run), mapping lines per layer, lines of other games kept per file.
 constexpr size_t kMaxProfiles   = 16;

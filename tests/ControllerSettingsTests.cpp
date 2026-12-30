@@ -1786,7 +1786,7 @@ void TestHeadsetProfiles() {
 	          !Profiles::IsHeadset("headsets") && Profiles::KindLabel("headset-frame_controller_valve") == "Steam Frame controllers",
 	      "the kinds");
 	Check(Profiles::KindLabel("headset") == "VR controllers" && Profiles::KindLabel("headset-touch_controller_plus") == "Touch Plus controllers" &&
-	          Profiles::KindLabel("headset-touch_controller_quest_2") == "VR controllers (touch controller quest 2)",
+	          Profiles::KindLabel("headset-motion_controller") == "Windows Mixed Reality controllers" && Profiles::KindLabel("headset-touch_controller_quest_2") == "VR controllers (touch controller quest 2)",
 	      "the kinds' names");
 	Check(Profiles::StrengthPercent(7, S::Vibration) == 30 && Profiles::Target(8, "South") == "Circle" && Profiles::HandAngle(7) == -30, "a kind does not begin with the lines of all");
 	Profiles::SetStrengthPercent(7, S::Vibration, 60);

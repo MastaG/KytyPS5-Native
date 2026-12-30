@@ -165,6 +165,13 @@ export const kindName = (kind: string) =>
     "headset-frame_controller_valve": "Steam Frame controllers",
     "headset-touch_controller": "Touch controllers",
     "headset-touch_controller_plus": "Touch Plus controllers",
+    "headset-vive_controller": "Vive wands",
+    "headset-index_controller": "Index controllers",
+    "headset-motion_controller": "Windows Mixed Reality controllers",
+    "headset-mixed_reality_controller": "HP Reverb G2 controllers",
+    "headset-pico_neo3_controller": "Pico Neo 3 controllers",
+    "headset-pico4_controller": "Pico 4 controllers",
+    "headset-pico_ultra_controller_bd": "Pico 4 Ultra controllers",
   })[kind] ??
   (isHeadset(kind) ? `VR controllers (${kind.slice(8).replace(/_/g, " ")})` : undefined) ??
   `USB controller ${kind.slice(4).replace("-", ":")}`;
