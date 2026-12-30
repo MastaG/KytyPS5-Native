@@ -14,7 +14,7 @@ import {
 } from "@decky/ui";
 import { toaster } from "@decky/api";
 import { Fragment, useEffect, useRef, useState } from "react";
-import { Link, LinkedDevice, getLink, linkAllow, linkStarts, linkTurnAway, linkUnpair, linkWatch, toast } from "./api";
+import { Link, LinkedDevice, getLink, linkAllow, linkStarts, linkSteam, linkTurnAway, linkUnpair, linkWatch, toast } from "./api";
 import { Screen, Scroll } from "./page";
 import { openLink } from "./routes";
 import { Action, confirm } from "./setup";
@@ -101,6 +101,15 @@ export function LinkRows({ link, busy, act }: { link: Link; busy: boolean; act: 
         />
         {link.asks !== null && (
           <Action label={link.code ? `Code ${spaced(link.code)}` : "Code on the TV"} description={nameOf(link.asks)} button="Turn away" disabled={busy} onClick={() => act(linkTurnAway)} />
+        )}
+        {link.service && (
+          <ToggleField
+            label="Steam"
+            description={link.steam === null ? "Not in this Kyty" : "Full control of Steam"}
+            checked={link.steam === true}
+            disabled={busy || typeof link.steam !== "boolean"}
+            onChange={(on) => act(() => linkSteam(on))}
+          />
         )}
       </DialogControlsSection>
       <DialogControlsSection>

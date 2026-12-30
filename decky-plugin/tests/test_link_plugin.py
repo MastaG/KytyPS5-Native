@@ -10,6 +10,7 @@ import socket
 import threading
 import time
 import unittest
+from unittest import mock
 
 from test_link_service import Case, REPO
 from test_trophies import TMP, main
@@ -83,6 +84,7 @@ class Plugin(Case):
         main._kyty = lambda: {"source": "plugin", "dir": self.kyty, "emulator": os.path.join(self.kyty, "kyty_emulator")}
         main._user_env = lambda: self.env
         main.HOME, main.CONFIG_DIR, main.KYTYLINK = self.home, self.config, os.path.join(self.config, "kytylink")
+        main.LINK_STEAM = os.path.join(self.config, "kytylink-steam")
         main.LINK_DIR, main.LINK_UNIT, main.LINK_TITLES = self.folder, self.unit, self.titles_file
         main.LINK_WAITS_S, main.LINK_LEAVES_S, main.LINK_ANSWERS_S, main.LINK_LOOKS_S = 1, 0.3, 0.5, 0.1
         main.SETTINGS = os.path.join(self.dir, "settings.json")
@@ -310,6 +312,23 @@ class Plugin(Case):
                 self.assertIsNone((await self.plugin.link_watch(1))["code"])
         asyncio.run(go())
         self.assertEqual(kyty.asked, ["watch"])  # not again and again
+
+    def test_the_entry_steam(self):
+        emulator = os.path.join(self.home, "kyty_for_steam")
+        with mock.patch.object(main, "_emulator", lambda: emulator):
+            self.put(emulator, "a Kyty without it")
+            self.assertIsNone(asyncio.run(self.plugin.get_link())["steam"])
+            self.assertEqual(asyncio.run(self.plugin.link_steam(True)), {"ok": False, "log": "Not in this Kyty"})
+            self.assertFalse(os.path.lexists(main.LINK_STEAM))
+            self.put(emulator, "one with KytyLinkSteam in it")
+            os.utime(emulator, (1, 1))
+            self.assertIs(asyncio.run(self.plugin.get_link())["steam"], False)  # off by default
+            self.assertIs(asyncio.run(self.plugin.link_steam(True))["steam"], True)
+            with open(main.LINK_STEAM) as f:
+                self.assertEqual(f.read(), "on\n")
+            self.assertIs(asyncio.run(self.plugin.get_link())["steam"], True)
+            self.assertIs(asyncio.run(self.plugin.link_steam("yes"))["steam"], False)  # nothing but True switches it on
+            self.assertFalse(os.path.lexists(main.LINK_STEAM))
 
     def test_who_may_start_games(self):
         kyty = self.control()

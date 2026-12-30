@@ -354,6 +354,10 @@ LINK_SCRIPT = "kytyps5-link.py"
 LINK_FIREWALL = os.path.join(decky.DECKY_PLUGIN_DIR, "kytylink-firewall.sh")  # its port in the firewall. Runs as root: the plugin's own copy, not a Kyty's
 LINK_UNIT = os.path.join(HOME, ".config/systemd/user/kytylink.service")
 LINK_TITLES = os.path.join(LINK_DIR, "titles.json")
+# The entry "Steam" in the library of KytyLink's apps: Gaming Mode as a whole, for every paired device. "on", or no file for off; the service reads it (Kyty's
+# link_service/steamHere.h). A Kyty that was built without it does not have the name of its program (link_steam/steamProgram.cpp).
+LINK_STEAM = os.path.join(CONFIG_DIR, "kytylink-steam")
+LINK_STEAM_MARK = b"KytyLinkSteam"
 LINK_LOOKS_S = 10  # so often it is looked whether the list has to be written again
 LINK_LOOKS_MOST_S = 300  # and when that fails, ever later, so often at least
 LINK_ANSWERS_S = 5  # so soon a service that was just started answers
@@ -1527,7 +1531,7 @@ def _emulator():
 
 
 # What the same program does without a game: KytyLink's service, which is there all the time, and the questions of this plugin and kytyps5-link.py.
-KYTY_NO_GAME = (b"--link-service", b"--zar-cat", b"--supports-vr")
+KYTY_NO_GAME = (b"--link-service", b"--link-steam", b"--zar-cat", b"--supports-vr")
 
 
 def _game_pids():
@@ -2594,6 +2598,18 @@ def _link_allow(on):
         decky.logger.error("kytylink: new devices were to be %s: %s", word, e)
         raise _LinkError("Cannot be saved") from None
     return _link_state()
+
+
+def _link_steam():
+    """Whether the entry "Steam" is on; None: this Kyty has none."""
+    return _word_read(LINK_STEAM, ("on",)) is not None if _binary_has(_emulator(), LINK_STEAM_MARK) else None
+
+
+def _link_steam_turn(on):
+    if on and not _binary_has(_emulator(), LINK_STEAM_MARK):
+        raise _LinkError("Not in this Kyty")
+    _audio_write(LINK_STEAM, "on" if on else None)
+    return {**_link_state(), "steam": _link_steam()}
 
 
 def _link_starts(key, on):
@@ -4854,7 +4870,12 @@ class Plugin:
         if out["asks"] is not None:
             out["code"] = _link_watch.code  # (Kyty says it to one who watches alone)
         out["service"] = _link_script() is not None
+        out["steam"] = await asyncio.to_thread(_link_steam)
         return out
+
+    async def link_steam(self, on):
+        """The entry "Steam": Gaming Mode for every paired device."""
+        return await self._link(_link_steam_turn, on is True)
 
     async def link_watch(self, seen):
         """Who asks for a code, for Steam's side of the plugin, wherever Steam is (_LinkWatch)."""

@@ -103,13 +103,14 @@ in its picture: by it its owner could let in a second device, which may. Unpaire
 ## The entry "Steam"
 
 With it the app's library has one entry more: Gaming Mode as a whole, with Steam's pages, its menu, and the games that are started there. **Off by default**, and a switch of its own, for **every paired device then has all of Steam, the shop and the chat included**.
-The switch is the file `~/.config/KytyPS5-Native/kytylink-steam` with the word `on`. It counts at once.
+The switch is **Steam** on the plugin's page **Linked devices**, "Full control of Steam"; without the plugin the file `~/.config/KytyPS5-Native/kytylink-steam` with the word `on`. It counts at once. A device that may not start games does not get in there either.
 
 It is a program of its own, `kyty_emulator --link-steam` (`src/link_steam/`), which the service begins in the unit `kytylink-steam` when an app wants to see the entry. Its process is called `KytyLinkSteam`.
 
 - **The picture** is gamescope's, by its PipeWire node: in the size of the screen, made smaller for the app here. It is some 25 to 30 ms later than a title's own (measured with one title at 40 pictures a second). In SDR: gamescope offers no HDR there yet. When it does, by a
   format with 10 bits in PQ, it is taken by itself.
 - **The sound** is what the machine's output plays, in two channels. The machine goes on playing it.
+- **The PS button** is Steam's there: its menu, and Steam's own combinations. The app's panel opens as always by Share with both shoulder buttons held. In a title of Kyty the PS button is Kyty's menu.
 - **Controllers** become Xbox 360 controllers of this machine, made by uinput, four at most, with vibration. Steam uses the layout for that kind. Not carried: gyro, touchpad, trigger effects, and a headset's own controllers.
 - **A title of Kyty** that is started there takes over: its own stream is the better one. As soon as its run script begins, the controllers above are unplugged, for the title would take them for further players, and the entry ends. The app sees the title starting.
 - **Steam has to run**, in Gaming Mode. While a title of Kyty runs Steam is mostly unloaded, and the entry says "Another game runs".
