@@ -151,8 +151,7 @@ std::mutex            g_mutex;
 MenuState             g_state;
 std::atomic<bool>     g_open {false};
 std::atomic<uint64_t> g_revision {0};
-std::atomic<bool>     g_plan_dirty {false}; // request a plan refresh on the next tick
-std::string g_cheat_message;
+std::string           g_cheat_message;
 
 // Window thread only: Share and Options held, for the combination.
 bool g_back_down  = false;
@@ -161,6 +160,7 @@ bool g_start_down = false;
 std::atomic<int>  g_pad_sync {0};         // menu V2: 1 the menu opened, 2 it closed (TakeGameMenuPadSync)
 std::atomic<bool> g_save_pending {false}; // menu V2: a menu-file change waits for the menu to close
 void SaveMenuChoiceNow();
+void MarkPlanDirty();
 void HoldStop();
 
 MenuState GetState() {
@@ -228,6 +228,7 @@ const char* FrameGenStart(int i) {
 	return nullptr;
 }
 std::mutex g_next_mutex;
+unsigned   g_next_generation = 0; // migration invalidates in-flight reads too
 NextStart  g_next;
 NextStart  g_next0; // what this start began with: the menu file's choices, else the start's own values (menu V2's restart count)
 
@@ -244,11 +245,15 @@ bool ScreenOf1080() {
 	return StartOutputHeight() == 1080 && told != nullptr && told[0] != '\0';
 }
 
-// The menu file's player choices, read once; return a snapshot for the menu or the plan worker.
+// Concurrent first readers may race on disk. Only the first result for this generation
+// initializes the cache; a late reader must not overwrite a menu edit or undo migration.
 NextStart NextStartChoice() {
-	std::scoped_lock lock(g_next_mutex);
-	if (!g_next.loaded) {
-		g_next.loaded = true;
+	std::unique_lock lock(g_next_mutex);
+	while (!g_next.loaded) {
+		const auto generation = g_next_generation;
+		NextStart  next       = g_next;
+		lock.unlock();
+		next.loaded      = true;
 		const char* path = std::getenv("KYTY_MENU_SETTINGS");
 		if (FILE* f = path != nullptr && path[0] != '\0' ? std::fopen(path, "r") : nullptr) {
 			char                       line[256];
@@ -256,43 +261,48 @@ NextStart NextStartChoice() {
 			while (std::fgets(line, sizeof(line), f) != nullptr) {
 				std::string l(line);
 				while (!l.empty() && (l.back() == '\n' || l.back() == '\r')) l.pop_back();
-				if (l.rfind("KYTY_UPSCALE_PRESET=", 0) == 0) g_next.preset = l.substr(20);
-				if (l.rfind("KYTY_UPSCALE_OUTPUT=", 0) == 0) g_next.output = l.substr(20);
-				if (l.rfind("KYTY_HLX_BACKEND=", 0) == 0) g_next.hlx_backend = l.substr(17);
-				if (l.rfind("KYTY_RENDER_RESOLUTION=", 0) == 0) g_next.render = l.substr(23);
-				if (l.rfind("KYTY_IMAGE_SOURCE=", 0) == 0) g_next.source = l.substr(18);
+				if (l.rfind("KYTY_UPSCALE_PRESET=", 0) == 0) next.preset = l.substr(20);
+				if (l.rfind("KYTY_UPSCALE_OUTPUT=", 0) == 0) next.output = l.substr(20);
+				if (l.rfind("KYTY_HLX_BACKEND=", 0) == 0) next.hlx_backend = l.substr(17);
+				if (l.rfind("KYTY_RENDER_RESOLUTION=", 0) == 0) next.render = l.substr(23);
+				if (l.rfind("KYTY_IMAGE_SOURCE=", 0) == 0) next.source = l.substr(18);
 				for (int i = 0; i < 4; i++) {
 					const std::string k = std::string(kFrameGenKeys[i]) + "=";
-					if (l.rfind(k, 0) == 0) g_next.framegen_rows[i] = l.substr(k.size());
+					if (l.rfind(k, 0) == 0) next.framegen_rows[i] = l.substr(k.size());
 					const std::string f = std::string(kFrameGenFormerKeys[i]) + "=";
 					if (f.size() > 1 && l.rfind(f, 0) == 0) former[static_cast<size_t>(i)] = l.substr(f.size());
 				}
 				// (a menu file from before the variant row: its runtime line; the next save writes the variant instead)
-				if (l == "KYTY_MAKO_FG_MOTION=game" && g_next.framegen_rows[0].empty()) g_next.framegen_rows[0] = "game";
-				if (l == "KYTY_MAKO_FG_RUNTIME=host" && (g_next.framegen_rows[0].empty() || g_next.framegen_rows[0] == "game")) g_next.framegen_rows[0] = "program";
+				if (l == "KYTY_MAKO_FG_MOTION=game" && next.framegen_rows[0].empty()) next.framegen_rows[0] = "game";
+				if (l == "KYTY_MAKO_FG_RUNTIME=host" && (next.framegen_rows[0].empty() || next.framegen_rows[0] == "game")) next.framegen_rows[0] = "program";
 			}
 			std::fclose(f);
 			for (size_t i = 0; i < former.size(); i++) {
-				if (g_next.framegen_rows[i].empty()) g_next.framegen_rows[i] = former[i];
+				if (next.framegen_rows[i].empty()) next.framegen_rows[i] = former[i];
 			}
 		}
-		g_next.output_line = !g_next.output.empty();
-		if (g_next.output == "2160" || g_next.output == "2160p") g_next.output.clear();
+		next.output_line = !next.output.empty();
+		if (next.output == "2160" || next.output == "2160p") next.output.clear();
 		// No line: the output this start runs at (title-defaults' upscale_output with a Kyty upscaler, or the env file's)
 		// is what the Output row, the status line and the plan show, and what the next start keeps (gaps.md G41).
-		if (const int h = StartOutputHeight(); !g_next.output_line && h > 0) g_next.output = g_next.output_start = std::to_string(h);
-		g_next0 = g_next;
+		if (const int h = StartOutputHeight(); !next.output_line && h > 0) next.output = next.output_start = std::to_string(h);
+		NextStart initial = next;
 		// Without a line: what this start used, so a choice there and back is no change (NextStartChanges)
 		const auto start = [](std::string& v, const char* key, const char* unset) {
 			if (!v.empty()) return;
 			const char* e = std::getenv(key);
 			v             = e != nullptr && e[0] != '\0' ? e : unset;
 		};
-		start(g_next0.hlx_backend, "KYTY_HLX_BACKEND", "d3d12");
+		start(initial.hlx_backend, "KYTY_HLX_BACKEND", "d3d12");
 		for (int i = 1; i < 4; i++) {
 			const char* e = FrameGenStart(i);
-			if (g_next0.framegen_rows[i].empty()) g_next0.framegen_rows[i] = e != nullptr ? e : "1";
+			if (initial.framegen_rows[i].empty()) initial.framegen_rows[i] = e != nullptr ? e : "1";
 		}
+
+		lock.lock();
+		if (g_next.loaded || generation != g_next_generation) continue;
+		g_next  = std::move(next);
+		g_next0 = std::move(initial);
 	}
 	return g_next;
 }
@@ -1947,7 +1957,7 @@ void ApplyStaged(MenuState after) {
 	}
 	SaveMenuChoice(); // (written when the menu closes, the revert's values if it reverts)
 	if (k.before.Count() == 0) { // (a refused upscaler alone: FallbackNoticeTick's dialog says why)
-		g_plan_dirty.store(true);
+		MarkPlanDirty();
 		std::fprintf(stderr, "game menu: nothing applied, nothing to keep\n");
 		SetState(after);
 		return;
@@ -1964,7 +1974,7 @@ void ApplyStaged(MenuState after) {
 	if (g_repeat_event != 0) {
 		g_keep_timer = SDL_AddTimer(1000, KeepTick, nullptr);
 	}
-	g_plan_dirty.store(true); // request a plan refresh on the next tick
+	MarkPlanDirty(); // request a plan refresh on the next tick
 	std::fprintf(stderr, "game menu: applied%s%s%s%s%s; keep or revert within %llu s\n", k.before.up ? " upscaler" : "", st.fg ? " frame-generation" : "",
 	             st.rr ? " render-resolution" : "", st.mv ? " mako-variant" : "", k.before.out ? " output" : "",
 	             static_cast<unsigned long long>(kKeepSeconds));
@@ -4928,8 +4938,11 @@ void MigrateMenuFile() {
 	if (FILE* o = std::fopen(tmp.c_str(), "w")) {
 		for (const auto& [k, v]: lines) std::fprintf(o, "%s=%s\n", k.c_str(), v.c_str());
 		if (std::fclose(o) == 0 && std::rename(tmp.c_str(), path) == 0) {
-			std::scoped_lock lock(g_next_mutex);
-			g_next.loaded = false; // (read again)
+			{
+				std::scoped_lock lock(g_next_mutex);
+				++g_next_generation;
+				g_next.loaded = false; // (read again)
+			}
 			std::fprintf(stderr, "game menu: menu file moved to the image pipeline's keys (old file: %s)\n", bak.c_str());
 		}
 	}
@@ -5036,7 +5049,7 @@ void FallbackNoticeTick() {
 	static unsigned seen = 0;
 	if (const unsigned rev = IP::RunningFallbacks().Revision(); rev != seen) {
 		seen = rev;
-		g_plan_dirty.store(true);
+		MarkPlanDirty();
 	}
 	static std::vector<std::string>                      told;    // (bounded: 64)
 	static std::vector<std::pair<std::string, uint64_t>> waiting; // key, first seen
@@ -5105,14 +5118,15 @@ void PublishPlan(const std::string& to, std::string& written, PlanTimer& timer, 
 		timer.End(PlanTimer::Write);
 		const std::string dated = json(static_cast<long long>(std::time(nullptr)));
 		timer.End(PlanTimer::Serialize);
-		std::fputs(dated.c_str(), f);
-		if (std::fclose(f) == 0 && std::rename(tmp.c_str(), to.c_str()) == 0) written = content;
+		const bool wrote  = std::fputs(dated.c_str(), f) >= 0 && !std::ferror(f);
+		const bool closed = std::fclose(f) == 0;
+		if (wrote && closed && std::rename(tmp.c_str(), to.c_str()) == 0) written = content;
 	}
 	timer.End(PlanTimer::Write);
 }
 
-// The tick mutex serializes producers. Nothing on the background path waits for the reader,
-// even while it is probing files. Closing and Pending share a word so join drains every accepted post.
+// The tick mutex serializes ticks. MarkDirty can race both Tick and Stop; each hands
+// off Dirty in the same atomic operation that posts work or closes admission.
 template <typename Refresh>
 class PlanWorker {
 public:
@@ -5131,17 +5145,26 @@ public:
 		if (err != 0) std::fprintf(stderr, "game menu: plan thread creation failed (%d), using synchronous refresh\n", err);
 	}
 
-	bool Superseded() const { return m_background && (m_flags.load() & Pending); }
+	void MarkDirty() {
+		auto state = m_flags.load();
+		do {
+			if (state & Closing) return;
+		} while (!m_flags.compare_exchange_weak(state, state | Dirty));
+	}
+
+	// A timer poll requests another look, not a newer revision.
+	bool Superseded() const { return m_background && (m_flags.load() & Changed); }
 
 	bool Tick(Clock::time_point now) {
 		if (m_first == Clock::time_point {}) m_first = now;
-		const bool dirty = g_plan_dirty.exchange(false);
-		if (!dirty && (now - m_first < std::chrono::seconds(10) || now - m_last < std::chrono::seconds(5))) return false;
-		m_last     = now;
-		auto state = m_flags.load();
+		const bool due   = now - m_first >= std::chrono::seconds(10) && now - m_last >= std::chrono::seconds(5);
+		auto       state = m_flags.load();
+		unsigned   posted;
 		do {
-			if (state & Closing) return false;
-		} while (!m_flags.compare_exchange_weak(state, state | Pending)); // publish even a coalesced update
+			if ((state & Closing) || (!due && !(state & Dirty))) return false;
+			posted = (state & Dirty) ? (state & ~Dirty) | Changed : state | Poll;
+		} while (!m_flags.compare_exchange_weak(state, posted)); // publish even a coalesced update
+		m_last = now;
 		if (m_background) {
 			if (!(state & Pending)) m_flags.notify_one();
 		} else {
@@ -5154,12 +5177,18 @@ public:
 
 	void Stop() {
 		std::call_once(m_stop, [this] {
-			m_flags.fetch_or(Closing);
+			auto     state = m_flags.load();
+			unsigned closed;
+			do {
+				closed = (state & ~Dirty) | Closing;
+				if (m_background && (state & Dirty)) closed |= Changed;
+			} while (!m_flags.compare_exchange_weak(state, closed));
 			if (m_background) {
 				m_flags.notify_one();
 				pthread_join(m_thread, nullptr);
 			} else {
-				m_flags.wait(Closing | Pending); // an in-flight synchronous refresh
+				if (state & Pending) m_flags.wait(closed); // an in-flight synchronous refresh
+				if (state & Dirty) m_refresh(true); // stop caller, not the presenter: use the locked PSF
 			}
 		});
 	}
@@ -5171,11 +5200,11 @@ private:
 			const auto state = m_flags.fetch_and(~Pending);
 			if (state & Pending) m_refresh(true);
 			if (state & Closing) return;
-			if (!(state & Pending)) m_flags.wait(0);
+			if (!(state & Pending)) m_flags.wait(state); // Dirty alone awaits a tick or close
 		}
 	}
 
-	static constexpr unsigned Pending = 1, Closing = 2;
+	static constexpr unsigned Poll = 1, Changed = 2, Pending = Poll | Changed, Dirty = 4, Closing = 8;
 	Refresh                   m_refresh;
 	Clock::time_point         m_first {}, m_last {};
 	std::atomic<unsigned>     m_flags {0};
@@ -5186,6 +5215,8 @@ private:
 
 void RefreshPlan(bool background);
 PlanWorker g_plan_worker(RefreshPlan);
+
+void MarkPlanDirty() { g_plan_worker.MarkDirty(); }
 
 void RefreshPlan(bool background) {
 	static std::string written; // the last content (without its time)

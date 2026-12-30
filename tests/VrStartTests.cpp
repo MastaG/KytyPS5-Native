@@ -6,6 +6,7 @@
 #undef main
 
 #include "graphics/native_gpu/nativeOnly.h"
+#include "graphics/presentation/gameMenuPlan.h"
 #include "graphics/presentation/vrInput.h"
 #include "kernel/fileSystem.h"
 #include "kernel/memory.h"
@@ -59,9 +60,15 @@ namespace Libs::Vr {
 void OpenXrSwitch(bool on) { g_plugged = on; }
 bool OpenXrSwitchedOn() { return g_plugged; }
 } // namespace Libs::Vr
+namespace Libs::Graphics {
+static bool g_plan_stopped = false;
+void StopGameMenuPlan() noexcept { g_plan_stopped = true; }
+} // namespace Libs::Graphics
 namespace Libs::Graphics::NativeGpu {
 void ApplyNativeDefaults() {}
-void ShadowStopGpu(const char*) {}
+void ShadowStopGpu(const char*) {
+	if (!g_plan_stopped) _exit(1);
+}
 void EndWithReason(int, const std::string&, const std::string&, const std::string& note) {
 	std::printf("LoadExec failed: %s\n", note.c_str());
 	std::fflush(stdout);
