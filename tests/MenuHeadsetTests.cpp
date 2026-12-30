@@ -62,8 +62,8 @@ MenuButtons PadMenuButtons(int id) { return id == 7 ? MenuButtons {"Menu + View"
 bool PadVrPortsOpen() { return g_sense; }
 void PadUsed(int) {}
 int  PadPlayer(int id) { return g_player[id]; }
-static int g_watches = 0; // the pad of somebody who only watches
-bool       PadWatches(int id) { return id == g_watches; }
+static int g_watches = 0; // the pad of somebody who only watches, until it joins
+bool       PadWatches(int id) { return id == g_watches && g_player[id] < 0; }
 int  NextPlayer() { return 1; }
 bool PadJoin(int id, int player) {
 	for (auto& [other, has]: g_player) has = has == player ? -1 : has;
@@ -582,10 +582,16 @@ static void TheWatchersPad() {
 		(void)std::exchange(g_message, {});
 		Press(THERE, CROSS, 590000);
 		CHECK(std::exchange(g_message, {}) == "There (KytyLink) has no player|View + Menu: play with it");
+		Press(THERE, CIRCLE, 595000); // once a minute
+		CHECK(g_message.empty());
 		CHECK(asks());
 		lets();
 		Press(THERE, CROSS, 601000);
 		CHECK(!GameMenuOpen() && Controller::g_player[THERE] == 0);
+		// From now on the menu is his as anybody's.
+		SetState({Page::ConfirmLeave});
+		Press(THERE, CIRCLE, 603000);
+		CHECK(!GameMenuOpen());
 		Controller::g_player = was;
 	}
 	Controller::g_joins = true;
@@ -596,6 +602,14 @@ static void TheWatchersPad() {
 		CHECK(Button(THERE, button, true, 610000) && GetState().page == before.page && GetState().selected == before.selected);
 		(void)Button(THERE, button, false, 610040);
 	}
+	// His PS button asks who plays, and the menu is there again after it. Over a question that waits for an answer it does nothing.
+	CHECK(Button(THERE, SDL_GAMEPAD_BUTTON_GUIDE, true, 611000) && GetState().page == Page::PadJoin && GetState().pad == THERE);
+	(void)Button(THERE, SDL_GAMEPAD_BUTTON_GUIDE, false, 611040);
+	Press(THERE, CIRCLE, 612000);
+	CHECK(GetState().page == Page::Main);
+	SetState({Page::ConfirmLeave});
+	Press(THERE, SDL_GAMEPAD_BUTTON_GUIDE, 613000);
+	CHECK(GetState().page == Page::ConfirmLeave);
 	SetState({});
 	// Nor the question of another pad, which any player can take away.
 	Controller::g_player[HERE] = -1;

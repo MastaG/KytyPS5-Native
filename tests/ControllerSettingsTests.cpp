@@ -3133,6 +3133,12 @@ static void WhoeverOnlyWatches() {
 			Plugged first(3, {}, 1, Choice {WATCHES, 63}), second(4, {}, 2, Choice {WATCHES, 63});
 			SetAxis(3, Axis::LeftX, 0);
 			Check(PadJoin(3, 1) && IsOne(1) && PadPlayer(3) == 1 && Joined(true) && !PadWatches(3), "a watcher could not join as player 2");
+			everything(4); // his other pad still watches
+			Check(PadWatches(4) && PadPlayer(4) == -1, "all pads of the app play when one of them has joined");
+			PlayerLeave(1);
+			everything(3);
+			Check(IsOne(1) && PadPlayer(3) == -1 && Joined(false) && PadWatches(3), "a watcher who had joined and left does not watch again");
+			Check(PadJoin(3, 1) && !PadWatches(3), "he could not join a second time");
 			const auto watch = [&](uint32_t number) {
 				first.pad->choice = second.pad->choice = {WATCHES, number};
 				AppPlayer(WATCHES);
@@ -3140,10 +3146,20 @@ static void WhoeverOnlyWatches() {
 				Check(IsOne(1) && PadPlayer(3) == -1 && PadPlayer(4) == -1 && Joined(false) && PadWatches(3), "a player who only watches from now on kept a place");
 				everything(3);
 				Check(IsOne(1), "he took it back with a press");
+			Check(PadWatches(4), "one of his pads does not watch");
 			};
 			watch(64);
 			SetAxis(3, Axis::LeftX, 0);
 			Check(PadJoin(3, 0) && IsOne(3) && PadPlayer(1) == -1 && Held().left_stick_x == 0, "a watcher could not join as player 1, or not with what he holds");
+			Disconnect(3); // a battery is empty: his place waits for this one, and is not his other pad's, which watches
+			Disconnect(4);
+			Connect(4);
+			everything(4);
+			Check(PadPlayer(4) == -1 && PadWatches(4) && PlayerOneIsApps(), "a pad that watches took the place of the one that had joined");
+			Connect(3);
+			Check(IsOne(3) && !PadWatches(3), "the pad that had joined did not get its place back");
+			Disconnect(4); // (they came in this order)
+			Connect(4);
 			watch(71);
 			first.pad->choice = second.pad->choice = {1, 72};
 			PadChosen();

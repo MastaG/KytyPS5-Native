@@ -307,11 +307,16 @@ static int g_gave_way = NO_PAD;
 // Player 1's place is the app's, with a pad there now or without one: hands go down for a while, and batteries are empty at any time. Nobody at this machine gets it by a press then, only
 // by asking for it (PadPut), or when the app has gone (AppPlayer). Caller holds g_router_mutex, as for the next one.
 static bool g_first_is_apps = false;
-static bool g_watches       = false; // whoever is at the app only looks on: until he chooses something else there, or one of his pads joins
+static std::atomic<bool> g_watches {false}; // whoever is at the app only looks on (Watches), until he chooses something else there. Read without the lock too
 static bool g_taken_back    = false; // somebody at this machine has asked for player 1's place since the last choice at the app
 
 static bool PadIsChosen(int id) {
 	return std::find(g_pads_chosen.begin(), g_pads_chosen.end(), id) != g_pads_chosen.end();
+}
+
+// A pad whose player only looks on: each of his that has not joined. Caller holds g_router_mutex.
+static bool Watches(int id) {
+	return g_watches && PadIsChosen(id) && std::any_of(g_pad_players.begin(), g_pad_players.end(), [id](const auto& p) { return p.first == id && p.second < 0; });
 }
 
 // Pads that have been used (see ClaimPlayerOneIfSilent). Caller holds g_router_mutex.
@@ -872,7 +877,8 @@ void EmergencyShutdown() {
 	g_pads_pinned.clear();
 	g_pads_chosen.clear();
 	g_gave_way      = NO_PAD;
-	g_first_is_apps = g_watches = g_taken_back = false;
+	g_first_is_apps = g_taken_back = false;
+	g_watches                      = false;
 	g_seats.clear();
 	g_seat_players.clear();
 	g_pushed_out     = {NO_PAD, 0};
@@ -1644,7 +1650,7 @@ static void RefreshPlayers(bool carry_output, int switched_on) {
 		}
 	}
 	for (auto& [id, player]: g_pad_players) {
-		if (player >= 0 || (PadsJoin() && id != switched_on) || IsSense(id) || (g_watches && PadIsChosen(id))) {
+		if (player >= 0 || (PadsJoin() && id != switched_on) || IsSense(id) || Watches(id)) {
 			continue;
 		}
 		const auto free = std::find(taken.begin(), taken.end(), false);
@@ -1783,20 +1789,21 @@ static bool SeatFarPad(int id, int seat, const FarPad::Choice& choice) {
 			ForgetSeats();
 		}
 	}
-	// (who watches has asked for no place, but may have joined before his connection was lost)
-	const int player = choice.player == FarPad::WATCHES ? 0 : choice.player - 1;
+	// (who watches has asked for no place, but this pad may have joined before it went)
+	const bool watches = choice.player == FarPad::WATCHES;
+	const int  player  = watches ? 0 : choice.player - 1;
 	// The app's first one, or the one that had the place and is back: it may be somebody else's meanwhile. Or any of them, while the place is the app's and has no pad: it is the same player.
 	const auto before = g_seat_players.find(seat);
 	const auto holder = PadOf(player);
 	const bool ours   = holder != g_pad_players.end() && PadIsChosen(holder->first);
-	const bool waits  = player == 0 && g_first_is_apps && holder == g_pad_players.end();
-	const bool had    = (before != g_seat_players.end() ? before->second == player : alone && choice.player != FarPad::WATCHES) && !(player == 0 && g_taken_back);
+	const bool waits  = player == 0 && !watches && g_first_is_apps && holder == g_pad_players.end();
+	const bool had    = (before != g_seat_players.end() ? before->second == player : alone && !watches) && !(player == 0 && g_taken_back);
 	if (!ours && (waits || had)) {
 		g_seat_players.erase(seat);
 		return GiveChosen(id, player);
 	}
 	mine = SeatPlayer(seat);
-	if (mine < 0 && player == 0 && g_first_is_apps && holder != g_pad_players.end() && holder->first == g_headset_pad && g_beside_headset == NO_PAD) {
+	if (mine < 0 && player == 0 && !watches && g_first_is_apps && holder != g_pad_players.end() && holder->first == g_headset_pad && g_beside_headset == NO_PAD) {
 		g_beside_headset = id; // whoever wears it takes this one in his hands as well
 	}
 	return true;
@@ -1869,8 +1876,11 @@ static void AppWatches() {
 }
 
 bool PadWatches(int id) {
+	if (!g_watches) { // (asked with every event of every pad)
+		return false;
+	}
 	Common::LockGuard lock(g_router_mutex);
-	return g_watches && PadIsChosen(id);
+	return Watches(id);
 }
 
 void PadChosen() {
@@ -1995,7 +2005,7 @@ void CycleKeyboardPlayer() {
 // player 1: the first pad used while player 1's pad has stayed silent takes player 1 over. Caller holds g_router_mutex.
 // (g_pads_heard is declared with the router state; a pad leaves it when it disconnects.)
 static void ClaimPlayerOneIfSilent(int id) {
-	if (id == HOST_INPUT_CONTROLLER_ID || IsSense(id) || (g_watches && PadIsChosen(id))) {
+	if (id == HOST_INPUT_CONTROLLER_ID || IsSense(id) || Watches(id)) {
 		return;
 	}
 	const bool first_use = g_pads_heard.insert(id).second;
@@ -2090,7 +2100,7 @@ void SetAxis(int id, Axis axis, int value) {
 		held->axes[static_cast<size_t>(axis)] = value;
 	}
 	const bool headset = id == g_headset_pad;
-	const bool used    = (PadsJoin() || g_headset_pad != NO_PAD) && id != HOST_INPUT_CONTROLLER_ID && !(g_watches && PadIsChosen(id)) && AxisUsed(id, axis, value);
+	const bool used    = (PadsJoin() || g_headset_pad != NO_PAD) && id != HOST_INPUT_CONTROLLER_ID && !Watches(id) && AxisUsed(id, axis, value);
 	if (used) {
 		NoteLastPad(headset);
 		if (headset) {
@@ -2418,7 +2428,6 @@ static bool PadPut(int id, int player) {
 	if (player > 0) {
 		g_joined[player].store(true, std::memory_order_relaxed);
 	}
-	g_watches = g_watches && !PadIsChosen(id); // (he has joined)
 	return true;
 }
 
