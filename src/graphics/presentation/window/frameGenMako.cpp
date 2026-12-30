@@ -143,11 +143,13 @@ Picture::FrameGen::Helix::Settings HelixSettings() {
 	if (Picture::Control::HelixFullSize() && !settings.full) Picture::Control::ReportFallback("helix_size", "Full size", "Half size", "files missing");
 	return settings;
 }
-class HelixDriver final: public MakoDriver {
+struct SizeNotice { // it ends after the generator, which can still report until then
+	~SizeNotice() { Picture::Control::ClearFallback("helix_size"); }
+};
+class HelixDriver final: SizeNotice, public MakoDriver {
 public:
 	explicit HelixDriver(const DriverParts& parts)
 	    : MakoDriver(parts, Picture::FrameGen::Helix::MakeGenerator(parts.graphics, parts.scheduler, parts.errands, kGuides, NativeUpscaler::FgWorks, HelixSettings())) {}
-	~HelixDriver() override { Picture::Control::ClearFallback("helix_size"); }
 };
 
 } // namespace
