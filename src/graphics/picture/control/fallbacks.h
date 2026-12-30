@@ -16,6 +16,7 @@ struct Fallback {
 	std::string why;            // as text for the player, without a final full stop
 	std::string source;         // "start" (found by the run script) or "kyty" (reported while running)
 	bool        waits = false;  // it ends by itself or at the next start
+	bool        keeps = false;  // it lasts, but the choice is right: these frames of the game's (a film, a loading screen) were in its way. The menu does not set the row back
 };
 constexpr size_t kMaxFallbacks = 16;
 // `running` of a frame generation with nothing to do: the game's own frames fill the display. Nothing is wrong, unlike "paused".

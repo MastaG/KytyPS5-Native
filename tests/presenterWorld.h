@@ -489,7 +489,7 @@ namespace Picture::Control {
 bool                      HelixFullSize() { return false; }
 const char*               HelixMissing() { return ""; }
 FrameGen::Helix::Settings ReadHelixSettings(const std::vector<std::string>&) { return {}; }
-void                      ReportFallback(const std::string&, const std::string&, const std::string&, const std::string&, bool) {}
+void                      ReportFallback(const std::string&, const std::string&, const std::string&, const std::string&, bool, bool) {}
 void                      ClearFallback(const std::string&) {}
 } // namespace Picture::Control
 namespace Common::ChildLauncher {

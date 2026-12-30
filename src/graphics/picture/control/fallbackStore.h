@@ -12,7 +12,7 @@ class FallbackStore { // any thread
 public:
 	// One a row: a newer report replaces the older. At most kMaxFallbacks: the oldest goes. Source "kyty".
 	// A change writes one line to stderr and raises Revision; a repeated report does neither.
-	void Report(const std::string& row, const std::string& asked, const std::string& running, const std::string& why, bool waits = false);
+	void Report(const std::string& row, const std::string& asked, const std::string& running, const std::string& why, bool waits = false, bool keeps = false);
 	void Clear(const std::string& row); // the row runs as asked again
 
 	[[nodiscard]] std::vector<Fallback> All() const; // oldest first
@@ -27,7 +27,7 @@ private:
 // The one of this run of Kyty, read by the Home menu and the plan file, and the short way to it for the parts that report.
 FallbackStore& RunningFallbacks();
 void           ReportFallback(const std::string& row, const std::string& asked, const std::string& running, const std::string& why,
-                              bool waits = false);
+                              bool waits = false, bool keeps = false);
 void           ClearFallback(const std::string& row);
 
 } // namespace Picture::Control

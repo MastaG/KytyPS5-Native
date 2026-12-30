@@ -39,7 +39,7 @@ const char* FrameGenWaitsFor(const Picture::FrameGen::Machine& now) {
 
 FrameGenRows FrameGenShortfalls(const Picture::FrameGen::Machine& now, const std::string& asked, const std::string& trouble) {
 	FrameGenRows rows;
-	if (now.state == Picture::FrameGen::State::Failed) rows.failed = Shortfall {.asked = asked, .running = "Off", .why = trouble};
+	if (now.state == Picture::FrameGen::State::Failed) rows.failed = Shortfall {.asked = asked, .running = "Off", .why = trouble, .keeps = now.why == Picture::FrameGen::Why::Frames};
 	const bool frames = Picture::FrameGen::MayRun(now.state) && now.why == Picture::FrameGen::Why::Frames;
 	if (const std::string why = frames ? trouble : FrameGenWaitsFor(now); !why.empty()) rows.waits = Shortfall {.asked = asked, .running = "paused", .why = why, .waits = true};
 	return rows;

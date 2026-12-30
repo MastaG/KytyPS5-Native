@@ -509,7 +509,7 @@ PICTURE_TEST(StageFramesNeverOfUse) {
 	CHECK(w.Is(State::Starting, Why::Frames) && w.told == "waits: this game's depth and motion can't be used" && w.stage.Holds());
 	odd(2 * kLooksASecond);
 	w.Look(3);
-	CHECK(w.Is(State::Failed) && w.told == "off: this game's depth and motion can't be used" && w.HasNothing() && w.starts == 1);
+	CHECK(w.Is(State::Failed, Why::Frames) && w.told == "off: this game's depth and motion can't be used" && w.HasNothing() && w.starts == 1);
 	w.works = true;
 	w.stage.FramesAre({2560, 1440});
 	w.Look(2);

@@ -37,10 +37,10 @@ PICTURE_TEST(StageStates) {
 			const Machine before {kStates[i], Asks(kStates[i]) ? W::Pressure : W::None};
 			const Machine after = Step(before, row.event, W::Memory);
 			CHECK(after.state == row.to[i]);
-			// It has a reason only while it waits, or may run and has nothing to do: the event's, or the one it had when the event says nothing here.
+			// It has a reason only while it waits, or may run and has nothing to do, or failed for the game's frames: the event's, or the one it had when the event says nothing here.
 			const bool asked = row.event == Event::Hold || row.event == Event::Refuse;
 			if (!Asks(after.state)) {
-				CHECK(after.why == (row.event == Event::Idle && MayRun(before.state) ? W::Memory : W::None));
+				CHECK(after.why == ((row.event == Event::Idle || row.event == Event::Broke) && MayRun(before.state) ? W::Memory : W::None));
 			} else if (row.event == Event::Chosen) {
 				CHECK(after.why == W::None);
 			} else {
@@ -70,6 +70,8 @@ PICTURE_TEST(StageStatesAsThePlayerReadsThem) {
 	using Picture::Control::FrameGenWaitsFor;
 	const auto rows = [](Machine m) { return FrameGenShortfalls(m, "FSR 3.1.6 FG (2x)", "it stopped by itself"); };
 	for (const S s: {S::Off, S::Starting, S::Running, S::Waiting}) CHECK(!rows({s}).failed && !rows({s}).waits); // as asked, or not for long
+	CHECK(rows({S::Failed}).failed && !rows({S::Failed}).failed->keeps); // (the menu sets the row back to Off)
+	CHECK(rows({S::Failed, W::Frames}).failed && rows({S::Failed, W::Frames}).failed->keeps); // the game's frames were in its way: the player's choice stays
 	for (const S s: {S::Starting, S::Running}) {
 		const auto idle = rows({s, W::Frames});
 		CHECK(!idle.failed && idle.waits && idle.waits->running == "paused" && idle.waits->waits && idle.waits->why == "it stopped by itself"); // (the generator's words)

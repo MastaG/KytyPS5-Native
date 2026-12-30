@@ -5122,7 +5122,7 @@ std::string PlanPath(const std::string& id) {
 	return id.empty() ? "" : dir + "/KytyPS5-Native/plan/" + id + ".json";
 }
 // A lasting fallback (gaps.md G66): its row set back to what runs, so the menu and the next start show what runs.
-// Not a row the env file sets (it wins at every start: left as it is, the dialog says so). What runs is also what the
+// Not a row the env file sets (it wins at every start: left as it is, the dialog says so), nor one whose choice is right (Fallback::keeps). What runs is also what the
 // restart count starts from (g_next0).
 std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	using namespace NativeUpscaler;
@@ -5132,6 +5132,10 @@ std::vector<std::string> FallbackSetBack(const IP::Fallback& f) {
 	if (k == IP::RowKey::Count) return out;
 	if ((IP::EnvSetRows(std::getenv("KYTY_ENV_FILE_KEYS")) & (1u << static_cast<unsigned>(k))) != 0) {
 		out.push_back(name + " is fixed for this game in its settings file and stays as it is.");
+		return out;
+	}
+	if (f.keeps) {
+		out.push_back(name + " stays set to " + f.asked + ".");
 		return out;
 	}
 	bool       done = false;

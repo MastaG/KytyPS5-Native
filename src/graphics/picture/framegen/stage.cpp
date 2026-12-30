@@ -380,7 +380,7 @@ void Stage::Watch(const Facts& facts, const Seen& seen) {
 	{
 		std::lock_guard lock(mutex_);
 		event = WhatCameOfIt();
-		if (event == Event::Idle && !trouble_.empty()) why = Why::Frames;
+		if ((event == Event::Idle && !trouble_.empty()) || (event == Event::Broke && of_frames_)) why = Why::Frames;
 	}
 	if (event) (void)Tell(seen, *event, why, nullptr, 0);
 }
