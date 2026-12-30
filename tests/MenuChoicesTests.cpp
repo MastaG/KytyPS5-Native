@@ -34,6 +34,7 @@ static struct Run {
 	Loader::RenderDrsBounds::Info  bounds;
 	int                            sent_output = -1; // to an engine that takes it itself
 	std::string                    program;          // MAKO FG's own, on this PC
+	int                            flip = -1;        // VideoOutFlipRateOverride
 } g_run;
 
 namespace Picture::Run {
@@ -87,7 +88,8 @@ std::string        SaveLines() { return ""; }
 } // namespace PostFx
 } // namespace Libs::Graphics
 namespace Libs::VideoOut {
-int      VideoOutFlipRateOverride() { return -1; }
+int      VideoOutFlipRateOverride() { return g_run.flip; }
+void     VideoOutSetFlipRateOverride(int rate) { g_run.flip = rate; }
 uint32_t VideoOutVblankHz() { return 60; }
 int      VideoOutTitleFlipRate() { return -1; }
 namespace Vrr {
@@ -363,19 +365,74 @@ static void WithoutAProfile() {
 	g_run.profile = true;
 	g_run.program.clear();
 }
+
+// The Frame rate cap of a title that has neither a profile nor a PSSR route (I136): its line is written once the player changed the row, and before that the file
+// stays as it is, whatever rate runs (a title default, or an env file that is pinned over the line).
+static void CapWithoutAnUpscaler() {
+	g_run.profile = false;
+	CHECK(!NativeUpscaler::TitleSupported() && Loader::PssrUnlock::Find(IP::Catalog::CanonicalTitle(g_run.title.c_str()), g_run.version.c_str()) == nullptr);
+	const auto saved = [] {
+		Open();
+		SaveMenuChoice();
+		Close();
+	};
+	Start({});
+	g_run.flip = 1;
+	Write("KYTY_SHARPEN=3\n");
+	saved();
+	CHECK(!HasKey("KYTY_FLIP_RATE"));
+	Write("KYTY_FLIP_RATE=2\nKYTY_AUDIO_X=1\n");
+	saved();
+	CHECK(Has("KYTY_FLIP_RATE=2") && Has("KYTY_AUDIO_X=1"));
+	const auto lines = [] {
+		const std::string text = "\n" + ReadFile();
+		int               n    = 0;
+		for (size_t at = 0; (at = text.find("\nKYTY_FLIP_RATE=", at)) != std::string::npos; at++) n++;
+		return n;
+	};
+	Open();
+	V2StepImage(RowKey::FpsCap, 1);
+	SaveMenuChoice();
+	Close();
+	CHECK(g_run.flip == 2 && Has("KYTY_FLIP_RATE=2") && lines() == 1);
+	Open();
+	V2StepImage(RowKey::FpsCap, 1); // the game's own
+	SaveMenuChoice();
+	Close();
+	CHECK(g_run.flip == -1 && Has("KYTY_FLIP_RATE=title") && lines() == 1);
+	Open();
+	V2StepImage(RowKey::FpsCap, 1);
+	SaveMenuChoice();
+	Close();
+	CHECK(g_run.flip == 0 && Has("KYTY_FLIP_RATE=0") && Has("KYTY_AUDIO_X=1") && lines() == 1);
+	// A file without the line gets one; and the row's own way back.
+	Write("");
+	Open();
+	V2StepImage(RowKey::FpsCap, 1);
+	SaveMenuChoice();
+	Close();
+	CHECK(g_run.flip == 1 && Has("KYTY_FLIP_RATE=1"));
+	Open();
+	Row(RowKey::FpsCap).reset();
+	Close();
+	CHECK(g_run.flip == -1 && Has("KYTY_FLIP_RATE=title") && !HasKey("KYTY_UPSCALER") && !HasKey("KYTY_FRAMEGEN"));
+}
 } // namespace Libs::Graphics
 
 // (one title a process: RunningTitle keeps the first)
-int main(int argc, char**) {
+int main(int argc, char** argv) {
 	Config::Initialize();
 	const auto root = std::filesystem::temp_directory_path() / ("kyty-menuchoices-" + std::to_string(::getpid()));
 	std::filesystem::create_directories(root / "menu");
-	const bool other = argc > 1;
+	const bool other = argc > 1, plain = other && std::string_view(argv[1]) == "without-an-upscaler";
 	if (other) g_run.title = "PPSA07631", g_run.version = "01.005.002";
+	if (plain) g_run.title = "PPSA99999", g_run.version = "01.000.000";
 	g_file = root / "menu" / g_run.title;
 	setenv("KYTY_MENU_SETTINGS", g_file.c_str(), 1);
 	setenv("KYTY_TITLE_PROFILES_DIR", KYTY_TITLE_PROFILES, 1);
-	if (other) {
+	if (plain) {
+		Libs::Graphics::CapWithoutAnUpscaler();
+	} else if (other) {
 		Libs::Graphics::WithoutAProfile();
 	} else {
 		Libs::Graphics::AnotherUpscalerAndBack();
@@ -384,8 +441,10 @@ int main(int argc, char**) {
 		Libs::Graphics::ImageSource();
 		Libs::Graphics::MakoProgram();
 		Libs::Graphics::SizeOfTheEngine();
-		const int without = std::system(("exec '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' without-a-profile").c_str());
-		CHECK(without == 0);
+		for (const char* which: {"without-a-profile", "without-an-upscaler"}) {
+			const int without = std::system(("exec '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' " + which).c_str());
+			CHECK(without == 0);
+		}
 	}
 	std::filesystem::remove_all(root);
 	std::puts("menu choices tests passed");
