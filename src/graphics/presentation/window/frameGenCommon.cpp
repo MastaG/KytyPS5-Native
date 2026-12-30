@@ -33,7 +33,7 @@ void FrameGenCommon::TooLate(Presenter::Frame* frame) {
 }
 
 void FrameGenCommon::TellTooSlow() {
-	if (const auto* const driver = generators.Get(); driver != nullptr && !driver->Failed()) NativeUpscaler::FgUnusable(Picture::FrameGen::kTooSlow);
+	if (const auto* const driver = generators.Get(); driver != nullptr && !driver->Failed()) NativeUpscaler::FgUnusable(Picture::FrameGen::Unfit::TooSlow);
 }
 
 bool FrameGenCommon::Bring(bool wait) {

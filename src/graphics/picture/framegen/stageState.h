@@ -16,7 +16,7 @@ enum class State : uint8_t {
 	Failed,   // it could not start or was lost: no other try before the player chooses again, or the game shows another kind of frames
 };
 
-// What it waits for: Waiting, Refused, Paused; and Frames alone while it may run, or when it has Failed for them.
+// What it waits for: Waiting, Refused, Paused; and Frames and TooSlow alone while it may run, or Frames when it has Failed for them.
 enum class Why : uint8_t {
 	None,
 	Upscaler,  // which takes its memory first (memory/order.h)
@@ -30,6 +30,8 @@ enum class Why : uint8_t {
 	Frame,     // the game's first frame that could have guides
 	Unusable,  // Kyty cannot read the frames there are
 	Frames,    // the generator can make nothing from the frames there are: it keeps its memory, for others that come
+	Format,    // the same, and it has never made a picture and is sure: it gives everything back until the game shows another kind of frames
+	TooSlow,   // its pictures come too late: it goes on, for a time when the game leaves it more
 };
 constexpr bool OfMemory(Why w) {
 	return w == Why::Memory || w == Why::GpuWindow || w == Why::Pressure || w == Why::Settling;
@@ -44,7 +46,7 @@ enum class Event : uint8_t {
 	Worked,   // a picture was made
 	TakeBack, // it has to go for a while
 	Broke,    // with Why::Frames: for the frames there are, not by itself
-	Idle, // with Why::Frames; with None it is over
+	Idle, // with Why::Frames or TooSlow; with None it is over
 };
 
 struct Machine {
@@ -85,7 +87,7 @@ constexpr const char* Name(State s) { // for log lines, as the next
 	return kNames[static_cast<uint8_t>(s)];
 }
 constexpr const char* Name(Why w) {
-	constexpr const char* kNames[] = {"", "hlx_starting", "measuring", "memory", "gpu_limit", "memory_pressure", "stabilizing", "last_run", "stuck", "frame", "unusable", "frames"};
+	constexpr const char* kNames[] = {"", "hlx_starting", "measuring", "memory", "gpu_limit", "memory_pressure", "stabilizing", "last_run", "stuck", "frame", "unusable", "frames", "format", "too_slow"};
 	return kNames[static_cast<uint8_t>(w)];
 }
 

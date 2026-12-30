@@ -122,7 +122,7 @@ void Guides::Emit(Adapters::CapturedFrame& frame, uint32_t slot, unsigned& table
 	// (no generator is made without guides, so none could say it: the player would have a frame generation that is on, and nothing of it)
 	switch (copy_.Emit(frame, needs, slot, table, compute_ring, out)) {
 		case Adapters::GuideCopy::Took::Copied: not_taken_.Over(); break;
-		case Adapters::GuideCopy::Took::NotTaken: not_taken_.Another([this](const char* why) { stage_.Unusable(why); }); break;
+		case Adapters::GuideCopy::Took::NotTaken: not_taken_.Another([this](FrameGen::Unfit what) { stage_.Unusable(what); }); break;
 		case Adapters::GuideCopy::Took::NotThisOne: break;
 	}
 }

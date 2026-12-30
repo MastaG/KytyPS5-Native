@@ -25,6 +25,7 @@
 #include "graphics/picture/framegen/memoryNeed.h"
 #include "graphics/picture/framegen/roleImages.h"
 #include "graphics/picture/framegen/stageState.h"
+#include "graphics/picture/framegen/unusableFrames.h"
 #include "graphics/picture/memory/pauseRule.h"
 #include "graphics/picture/memory/systemMemory.h"
 
@@ -60,7 +61,7 @@ public:
 
 	// ---- Any thread ----
 	[[nodiscard]] Machine     Now() const;
-	[[nodiscard]] std::string Trouble() const; // Failed, or Why::Frames: what the player is told
+	[[nodiscard]] std::string Trouble() const; // Failed, or Why::Frames or TooSlow: what the player is told
 	[[nodiscard]] bool        Runs() const { return grant_.load(std::memory_order_acquire) != 0; } // it has leave to; frames are copied for it
 	[[nodiscard]] bool        Holds() const;                                                    // it has memory, or is giving it back
 	// How much there is of it now, as it was asked for: what its end gives back. The generator counts from its first picture on: it is granted, and held, before it
@@ -83,8 +84,9 @@ public:
 	// The generator makes nothing. When no picture comes for 2 s, it has failed, and gives everything back.
 	void Broke(const char* why);
 	// It works, but can make nothing from this frame; told of every such one. When no picture comes for 2 s the player reads that it waits, and why, until one
-	// comes or no such frame does. Only one that has never made a picture fails for it, after 30 s: this game's frames may all be like that.
-	void Unusable(const char* why);
+	// comes or no such frame does. One that has never made a picture gives its memory back: at the first frame in a format that it does not take, until the frames change, and
+	// for depth and motion after 30 s, when this game's may all be like that. Never for TooSlow, which the game's next scene can end.
+	void Unusable(Unfit what);
 	// This grant's generator has ended and makes no picture any more: it has failed now. The player reads whether it stopped or never started, the
 	// grant is over, and with it goes the generator, at the next Allowed; nobody makes it again before the player chooses.
 	void Lost(const Grant& grant);
@@ -118,6 +120,7 @@ private:
 		Choice   choice;
 		uint32_t asked       = 0;
 		bool     uses_guides = false;
+		bool     refused     = false;
 	};
 
 	[[nodiscard]] Seen Look() const;
@@ -135,7 +138,8 @@ private:
 	[[nodiscard]] Need NeedOf(const Plan& plan) const; // with nothing there yet
 	void               Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory& now, const Need& need);
 	void               Watch(const Facts& facts, const Seen& seen);
-	void               InTheWay(const char* why, bool of_frames);
+	void               InTheWay(const char* why, std::optional<Unfit> unfit);
+	void               NotThisFormat();
 	[[nodiscard]] std::optional<Event> WhatCameOfIt(); // under the lock: at a look
 	void               Measure(const Facts& facts);
 	void               MakeToMeasure(Size output);
@@ -171,8 +175,9 @@ private:
 	bool               uses_guides_ = false; // the present grant's
 	Size               asked_for_;           // the last start's Need::output
 	std::string        trouble_;
-	bool               of_frames_ = false;  // trouble_ is, not the generator's
-	bool               told_      = false;  // of such a frame, since the last look
+	std::optional<Unfit> unfit_;            // trouble_ is this; nothing: the generator's own
+	bool               told_      = false;  // of trouble_, since the last look
+	bool               refused_   = false;  // the frames there are, for their format, by the generator that is chosen
 	int                trouble_looks_ = 0, quiet_looks_ = 0; // since it came; since the last such frame
 
 	std::atomic<uint64_t> grant_ {0};              // packed; 0: none

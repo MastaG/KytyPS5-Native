@@ -704,7 +704,7 @@ void ProgramThatIsTooSlow() {
 		if (c.shown) {
 			CHECK(shown > 380 && g.broke.empty());
 		} else {
-			CHECK(shown <= 4 && g.broke == Picture::FrameGen::kTooSlow);
+			CHECK(shown <= 4 && g.broke == Words(Picture::FrameGen::Unfit::TooSlow));
 			int late = 0; // the game's frames go out at their flips, but for one picture a second that is made to see whether it is still so
 			for (size_t i = g.handed.size() - 300; i < g.handed.size(); i++) late += g.handed[i].at - g.taken[static_cast<uint64_t>(g.content[g.handed[i].serial])] > 0.002 ? 1 : 0;
 			CHECK(late <= 300 * c.interval + 2);

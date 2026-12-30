@@ -1,4 +1,5 @@
 // What frame generation is doing (stageState.h): every event in every state, and what the player is told of each.
+#include "graphics/picture/control/fallbacks.h"
 #include "graphics/picture/control/frameGenStatus.h"
 #include "graphics/picture/framegen/stageState.h"
 #include "picture/check.h"
@@ -76,6 +77,10 @@ PICTURE_TEST(StageStatesAsThePlayerReadsThem) {
 		const auto idle = rows({s, W::Frames});
 		CHECK(!idle.failed && idle.waits && idle.waits->running == "paused" && idle.waits->waits && idle.waits->why == "it stopped by itself"); // (the generator's words)
 	}
+	const auto news = [](const auto& row) { return row && row->waits && Picture::Control::PauseIsNews({"framegen_pause", row->asked, row->running, row->why, "kyty", true}); };
+	const auto format = rows({S::Paused, W::Format}); // no failure, which would open the dialog and set the row back: the row's word, the line below it and one message
+	CHECK(!format.failed && news(format.waits) && format.waits->running == "paused" && format.waits->why == "it can't use this game's picture format");
+	for (const S s: {S::Starting, S::Running}) CHECK(!rows({s, W::TooSlow}).failed && news(rows({s, W::TooSlow}).waits)); // (the generator's words)
 	CHECK(Step({S::Running, W::Frames}, Event::Worked) == Machine {S::Running} && Step({S::Running, W::Frames}, Event::Idle) == Machine {S::Running});
 	const auto failed = rows({S::Failed});
 	CHECK(failed.failed && failed.failed->running == "Off" && failed.failed->why == "it stopped by itself" && !failed.failed->waits && !failed.waits);

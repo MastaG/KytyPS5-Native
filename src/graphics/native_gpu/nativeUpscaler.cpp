@@ -264,7 +264,7 @@ void FgLetGo() { g_run.guides.Stage().LetGo(); }
 void FgWorked() { g_run.guides.Stage().Worked(); }
 void FgWorks() { g_run.guides.Stage().Works(); }
 void FgBroke(const char* why) { g_run.guides.Stage().Broke(why); }
-void FgUnusable(const char* why) { g_run.guides.Stage().Unusable(why); }
+void FgUnusable(FrameGen::Unfit what) { g_run.guides.Stage().Unusable(what); }
 bool FgHudMoves() { return HudMoves(); }
 void FgLost(const FrameGen::Grant& grant) { g_run.guides.Stage().Lost(grant); }
 void FgFramesAre(Size size) { g_run.guides.Stage().FramesAre(size); }

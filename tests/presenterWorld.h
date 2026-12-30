@@ -240,7 +240,7 @@ void FgLetGo() {
 void     FgWorked() {}
 void     FgWorks() {}
 void     FgBroke(const char* why) { g.broke = why; }
-void     FgUnusable(const char* why) { g.broke = why; }
+void     FgUnusable(Picture::FrameGen::Unfit what) { g.broke = Words(what); }
 bool     FgHudMoves() { return false; }
 void     FgLost(const Grant& grant) {
 	CHECK(g.generators == 1);

@@ -195,7 +195,7 @@ bool Helix::Takes(const FrameRef& real) {
 	if (std::exchange(m_told_format, real.format) != real.format) {
 		std::fprintf(stderr, "[HelixSR FG] HDR frames in Vulkan format %d are shown alone (it takes A2B10G10R10)\n", static_cast<int>(real.format));
 	}
-	m_unusable(kFormatNotTaken);
+	m_unusable(Unfit::Format);
 	return false;
 }
 

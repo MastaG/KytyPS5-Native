@@ -1546,7 +1546,7 @@ PICTURE_TEST(RunGuidesOfAnotherKind) {
 	CHECK(game.guides == 0 && why().empty() && stage.Runs());
 	game.change = [](Adapters::CapturedFrame& s) { s.res[Adapters::kMotion].t = Gpu::LinearTexture(0x4300000000ull, 2560, 1440, 65); }; // 32_32_FLOAT
 	CHECK(game.Until([&] { return !why().empty(); }));
-	CHECK(game.guides == 0 && stage.Runs() && Control::FrameGenShortfalls(stage.Now(), "FG", stage.Trouble()).waits->why == FrameGen::kGuidesNotUsable);
+	CHECK(game.guides == 0 && stage.Runs() && Control::FrameGenShortfalls(stage.Now(), "FG", stage.Trouble()).waits->why == Words(FrameGen::Unfit::Guides));
 	game.change = {}; // and it is over with the first frames that can be read
 	CHECK(game.Until([&] { return stage.Now().why == Why::None; }) && game.guides > 0);
 	run.changes.SetFrameGen(FrameGenMode::Off);

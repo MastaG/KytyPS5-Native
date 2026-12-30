@@ -463,7 +463,7 @@ PICTURE_TEST(StageFramesOfNoUse) {
 	constexpr const char* kFormat = "it can't use this game's picture format";
 	World                 w;
 	const auto odd = [&](int looks) {
-		for (int i = 0; i < looks; i++) w.stage.Unusable(kFormat), w.Look();
+		for (int i = 0; i < looks; i++) w.stage.Unusable(Unfit::Format), w.Look();
 	};
 	w.Choose(kFsr3);
 	w.Look(2);
@@ -501,7 +501,7 @@ PICTURE_TEST(StageFramesNeverOfUse) {
 	World w;
 	w.works        = false;
 	const auto odd = [&](int looks) {
-		for (int i = 0; i < looks; i++) w.stage.Unusable("this game's depth and motion can't be used"), w.Look();
+		for (int i = 0; i < looks; i++) w.stage.Unusable(Unfit::Guides), w.Look();
 	};
 	w.Choose(kRuntime);
 	w.Look(2);
@@ -514,6 +514,66 @@ PICTURE_TEST(StageFramesNeverOfUse) {
 	w.stage.FramesAre({2560, 1440});
 	w.Look(2);
 	CHECK(w.Is(State::Running) && w.told.empty() && w.starts == 2);
+}
+
+// A format that the generator does not take, from the first frame on: everything goes at once, nothing is tried again for such frames, and it comes back by itself for others.
+// No failure: the menu would open its dialog, and set the row to Off.
+PICTURE_TEST(StageFormatNotTaken) {
+	World w;
+	w.works = false;
+	w.Choose(kRuntime);
+	w.Look(2);
+	CHECK(w.Is(State::Starting) && w.stage.Holds());
+	w.stage.Unusable(Unfit::Format);
+	CHECK(w.Is(State::Paused, Why::Format) && w.told == "waits: it can't use this game's picture format" && !w.stage.Runs());
+	w.Look(3);
+	CHECK(w.HasNothing());
+	w.Look(400);
+	CHECK(w.Is(State::Paused, Why::Format) && w.HasNothing() && w.starts == 1 && w.notices == 1);
+	w.stage.FramesAre({2560, 1440}); // the film is over
+	w.works = true;
+	w.Look(2);
+	CHECK(w.Is(State::Running) && w.told.empty() && w.starts == 2);
+	w.stage.Unusable(Unfit::Format); // and one that has made pictures stays for the frames after it
+	w.Look();
+	CHECK(w.Is(State::Running) && w.starts == 2);
+
+	w.works = false;
+	w.Choose(kFsr3);
+	w.Look(2);
+	w.stage.Unusable(Unfit::Format);
+	w.Look(3);
+	CHECK(w.Is(State::Paused, Why::Format) && w.HasNothing() && w.starts == 3);
+	w.works = true;
+	w.Choose(kRuntime); // another one may take them
+	w.Look(2);
+	CHECK(w.Is(State::Running) && w.told.empty() && w.starts == 4);
+}
+
+// Pictures that come too late: the player reads that after 2 s, and it goes on for as long as that lasts, for the game's next scene can leave them more time.
+PICTURE_TEST(StageTooSlow) {
+	for (const bool by_turns: {false, true}) { // with another thing in the way of some frames: the message comes as soon, and once
+		World w;
+		w.works         = false;
+		const auto late = [&](int looks) {
+			for (int i = 0; i < looks; i++) {
+				w.stage.Unusable(Unfit::TooSlow);
+				if (by_turns) w.stage.Unusable(Unfit::Guides);
+				w.Look();
+			}
+		};
+		w.Choose(kRuntime);
+		w.Look(2);
+		late(6);
+		CHECK(w.Is(State::Starting) && w.told.empty());
+		late(3);
+		CHECK(w.Is(State::Starting, Why::TooSlow) && w.told == "waits: it can't keep up" && w.notices == 1 && w.stage.Runs());
+		late(60 * kLooksASecond);
+		CHECK(w.Is(State::Starting, Why::TooSlow) && w.told == "waits: it can't keep up" && w.notices == 1 && w.starts == 1 && w.kfd.freed == 0);
+		w.works = true;
+		w.Look();
+		CHECK(w.Is(State::Running) && w.told.empty() && w.starts == 1);
+	}
 }
 
 PICTURE_TEST(StageOtherChoices) {

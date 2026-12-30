@@ -354,6 +354,21 @@ static void OneLineAKey() {
 	CHECK(sizes == 1 && masks == 1);
 }
 
+// What stopped for good is set back to Off, and that is saved (G66). What was in the way of the frames so far is no fault of the choice: it stays, in the file too.
+static void WhatStopped() {
+	const std::string name = IP::FrameGenName(FrameGenMode::Fsr3);
+	for (const bool keeps: {true, false}) {
+		Write("KYTY_FRAMEGEN=fsr3\n");
+		Start({{"KYTY_FRAMEGEN", "fsr3"}});
+		const auto said = FallbackSetBack({"framegen", name, "Off", "why", "kyty", false, keeps});
+		CHECK(said.size() == 1 && said[0] == (keeps ? "Frame generation stays set to " + name + "." : std::string("Frame generation is now set to Off.")));
+		CHECK(g_run.framegen == (keeps ? FrameGenMode::Fsr3 : FrameGenMode::Off));
+		Open();
+		Close();
+		CHECK(Has("KYTY_FRAMEGEN=fsr3") == keeps && Has("KYTY_FRAMEGEN=off") == !keeps);
+	}
+}
+
 static void WithoutAProfile() {
 	g_run.profile = false;
 	g_run.program = "/mako-fg-host";
@@ -399,6 +414,7 @@ int main(int argc, char**) {
 		Libs::Graphics::MakoProgram();
 		Libs::Graphics::SizeOfTheEngine();
 		Libs::Graphics::OneLineAKey();
+		Libs::Graphics::WhatStopped();
 		const int without = std::system(("exec '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' without-a-profile").c_str());
 		CHECK(without == 0);
 	}

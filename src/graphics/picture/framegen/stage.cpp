@@ -83,6 +83,7 @@ void Stage::StartAnew() {
 	asked_++;
 	machine_ = Step(machine_, Event::Chosen);
 	trouble_.clear();
+	refused_ = false;
 	Revoke();
 }
 bool Stage::TooSmallNow() const {
@@ -99,6 +100,7 @@ void Stage::Choose(const Choice& choice) {
 		asked_++;
 		machine_ = Step(machine_, on ? Event::Chosen : Event::Off);
 		trouble_.clear();
+		refused_ = false;
 		Revoke();
 	}
 	hooks_.changed();
@@ -141,17 +143,30 @@ void Stage::Works() {
 	if (MayRun(machine_.state)) trouble_.clear();
 }
 void Stage::Broke(const char* why) {
-	InTheWay(why, false);
+	InTheWay(why, std::nullopt);
 }
-void Stage::Unusable(const char* why) {
-	InTheWay(why, true);
+void Stage::Unusable(Unfit what) {
+	if (what == Unfit::Format && !made_.load()) return NotThisFormat();
+	InTheWay(Words(what), what);
 }
-void Stage::InTheWay(const char* why, bool of_frames) {
+void Stage::NotThisFormat() {
+	Seen seen;
+	{
+		std::lock_guard lock(mutex_);
+		if (!MayRun(machine_.state)) return;
+		refused_   = true;
+		seen.asked = asked_;
+	}
+	(void)Tell(seen, Event::TakeBack, Why::Format, nullptr, 0);
+}
+void Stage::InTheWay(const char* why, std::optional<Unfit> unfit) {
 	std::lock_guard lock(mutex_);
+	// (Two things by turns are in the frames' way: the first is told until it has been over for a while, and does not begin anew each time.)
+	if (unfit && unfit_ && !trouble_.empty() && trouble_ != why) return;
 	told_ = true;
 	if (!MayRun(machine_.state) || trouble_ == why) return; // (some say it at every frame)
 	trouble_       = why;
-	of_frames_     = of_frames;
+	unfit_         = unfit;
 	trouble_looks_ = quiet_looks_ = 0;
 	worked_.store(false);
 }
@@ -169,7 +184,7 @@ void Stage::FramesAre(Size size) {
 	shown_.store(PackSize(size));
 	{
 		std::lock_guard lock(mutex_);
-		if (machine_.state != State::Failed && !(MayRun(machine_.state) && TooSmallNow())) return;
+		if (machine_.state != State::Failed && !refused_ && !(MayRun(machine_.state) && TooSmallNow())) return;
 		StartAnew();
 	}
 	hooks_.changed();
@@ -231,7 +246,7 @@ void Stage::Turn() {
 
 Stage::Seen Stage::Look() const {
 	std::lock_guard lock(mutex_);
-	return {machine_, choice_, asked_, uses_guides_};
+	return {machine_, choice_, asked_, uses_guides_, refused_};
 }
 bool Stage::RuleIsDue() {
 	const double now = MonoSec();
@@ -272,6 +287,7 @@ void Stage::Ask(const Facts& facts, const Seen& seen) {
 		other_until_ = MonoSec();
 		(void)Tell(seen, Event::Hold, why, nullptr, 0);
 	};
+	if (seen.refused) return hold(Why::Format);
 	const Size output = UnpackSize(output_.load());
 	const Plan plan   = hooks_.plan(seen.choice, output);
 	if (plan.guides && facts.unusable) return hold(Why::Unusable);
@@ -380,7 +396,7 @@ void Stage::Watch(const Facts& facts, const Seen& seen) {
 	{
 		std::lock_guard lock(mutex_);
 		event = WhatCameOfIt();
-		if ((event == Event::Idle && !trouble_.empty()) || (event == Event::Broke && of_frames_)) why = Why::Frames;
+		if (event != Event::Worked && unfit_ && !trouble_.empty()) why = unfit_ == Unfit::TooSlow ? Why::TooSlow : Why::Frames;
 	}
 	if (event) (void)Tell(seen, *event, why, nullptr, 0);
 }
@@ -391,12 +407,13 @@ std::optional<Event> Stage::WhatCameOfIt() {
 	}
 	if (trouble_.empty()) return machine_.why != Why::None ? std::optional(Event::Idle) : std::nullopt;
 	quiet_looks_ = std::exchange(told_, false) ? 0 : quiet_looks_ + 1;
-	if (of_frames_ && quiet_looks_ >= kTroubleLooks) { // (a menu, or a load: what is missing there is not said by the generator)
+	if (unfit_ && quiet_looks_ >= kTroubleLooks) { // (a menu, or a load: what is missing there is not said by the generator)
 		trouble_.clear();
 		return Event::Idle;
 	}
 	if (++trouble_looks_ < kTroubleLooks) return std::nullopt;
-	return of_frames_ && (made_.load() || trouble_looks_ < kNoPictureLooks) ? Event::Idle : Event::Broke;
+	if (!unfit_) return Event::Broke;
+	return made_.load() || unfit_ == Unfit::TooSlow || trouble_looks_ < kNoPictureLooks ? Event::Idle : Event::Broke;
 }
 
 // The guides of a calibration, which reads them itself: without them it never ends, and no upscaler starts before it has.
