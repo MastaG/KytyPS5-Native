@@ -29,7 +29,7 @@ namespace Libs::Link {
 // Once the device is there; and before it goes, with the threads that draw at an end.
 void Start(Graphics::GraphicContext& graphics);
 void Stop();
-// How the title ends, as far as Kyty knows it. An app says nothing about Quit, so that is only for what the player did: in Kyty's menu, or the title has ended itself without an error.
+// How the title ends, as far as Kyty knows it. An app says nothing about Quit, so that is only for what the player did: in Kyty's menu, or in the title's own: it has ended itself without an error, after its first picture.
 enum class Ends : uint8_t {
 	NotKnown,
 	GoesOn, // with its next program, or once more

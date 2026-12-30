@@ -16,6 +16,7 @@
 #include "graphics/native_gpu/nativeUpscaler.h"
 #include "graphics/presentation/exitVideo.h"
 #include "graphics/presentation/link/link.h"
+#include "graphics/presentation/linkStatus.h"
 #include "graphics/presentation/systemOverlay.h"
 #include "graphics/presentation/vrInput.h"
 #include "graphics/presentation/window.h"
@@ -76,9 +77,10 @@ static void KytyClose() {
 	Common::Subsystems::EmergencyShutdownActive();
 }
 
-// The title has called exit: on the thread that did, before KytyClose.
+// The title has called exit: on the thread that did, before KytyClose. Without an error that is its own menu's way out, unless it has not shown anything yet: then it has given up.
 static void TitleExits(int status, void* /*context*/) {
-	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, status == 0 ? Libs::Link::Ends::Quit : Libs::Link::Ends::Failed);
+	using Libs::Link::Ends;
+	(void)Libs::Link::StopWithin(Libs::Link::LEAVE_MS, status != 0 ? Ends::Failed : Libs::Vr::g_title_draws ? Ends::Quit : Ends::NotKnown);
 }
 
 static void MountOrCreateDir(const std::filesystem::path& dir, const std::string& point) {

@@ -111,8 +111,11 @@ namespace Libs::Graphics {
 void Initialize() {}
 void EmergencyShutdown() { NativeGpu::ShadowStopGpu("exit"); }
 void WindowRun() {
-	if (const char* status = std::getenv("TEST_EXIT"); status != nullptr) { // the title calls exit
-		std::exit(std::atoi(status));
+	for (const char* const name: {"TEST_EXIT", "TEST_EXIT_LATER"}) { // the title calls exit, before its first picture or after it
+		if (const char* status = std::getenv(name); status != nullptr) {
+			Vr::g_title_draws = std::strcmp(name, "TEST_EXIT_LATER") == 0;
+			std::exit(std::atoi(status));
+		}
 	}
 	std::puts("[the window closes]");
 }
@@ -274,7 +277,9 @@ int main(int argc, char** argv) {
 	};
 	for (const auto& [steps, variable, value, words]: {Way {"e", "TEST_LEFT", "1", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title was left]", "[the GPU stops]"}},
 	                                                   Way {"e", "TEST_NONE", "1", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title was ended from outside]", "[the GPU stops]"}},
-	                                                   Way {"e", "TEST_EXIT", "0", {"[vr=", "[the app is told within 1500 ms: the title was left]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_EXIT", "0", {"[vr=", "[the app is told within 1500 ms: the title is over]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_EXIT_LATER", "0", {"[vr=", "[the app is told within 1500 ms: the title was left]", "[the GPU stops]"}},
+	                                                   Way {"e", "TEST_EXIT_LATER", "3", {"[vr=", "[the app is told within 1500 ms: the title failed]", "[the GPU stops]"}},
 	                                                   Way {"e", "TEST_EXIT", "3", {"[vr=", "[the app is told within 1500 ms: the title failed]", "[the GPU stops]"}},
 	                                                   Way {"r", "TEST_RESTART", "1", {"[vr=", "[the window closes]", "[the app is told within 1500 ms: the title goes on]", "[the GPU stops]"}},
 	                                                   Way {"-e", "TEST_LEFT", "1", {"[vr=", "[the app is told within 1500 ms: the title goes on]", "[the GPU stops]", "[vr=", "[the window closes]", "[the app is told within 1500 ms: the title was left]", "[the GPU stops]"}}}) {
