@@ -468,25 +468,43 @@ bool Pairing::Tell(std::string& why) {
 
 // ---- Who may start titles
 
-void Pairing::ReadWatchOnly() {
-	std::vector<uint8_t> room(size_t {64} * 1024);
-	size_t               size = 0;
-	KytyLink::Error      error;
-	const auto           is = KytyLink::ReadOwnFile(std::filesystem::path(m_settings.folder) / WATCH_ONLY, room, size, error);
-	m_watch_only.clear();
-	m_nobody_starts = is == KytyLink::FileIs::Unusable;
-	for (std::string_view text(reinterpret_cast<const char*>(room.data()), is == KytyLink::FileIs::Read ? size : 0); !text.empty() && !m_nobody_starts;) {
+// Those that may not. Nothing: the file is of no use, and `why` says it; then nobody may.
+static std::optional<std::vector<std::string>> WatchOnlyIn(const std::string& folder, std::string& why) {
+	std::vector<std::string> all;
+	std::vector<uint8_t>     room(size_t {64} * 1024);
+	size_t                   size = 0;
+	KytyLink::Error          error;
+	const auto               is = KytyLink::ReadOwnFile(std::filesystem::path(folder) / WATCH_ONLY, room, size, error);
+	if (is == KytyLink::FileIs::Unusable) {
+		why = error.Any() ? error.Text() : "damaged";
+		return std::nullopt;
+	}
+	for (std::string_view text(reinterpret_cast<const char*>(room.data()), is == KytyLink::FileIs::Read ? size : 0); !text.empty();) {
 		const auto          end = text.find('\n');
 		KytyLink::PublicKey key;
-		m_nobody_starts = end == text.npos || !KytyLink::ReadKey(text.substr(0, end), key);
-		if (!m_nobody_starts) {
-			m_watch_only.emplace_back(text.substr(0, end));
-			text.remove_prefix(end + 1);
+		if (end == text.npos || !KytyLink::ReadKey(text.substr(0, end), key)) {
+			why = "damaged";
+			return std::nullopt;
 		}
+		all.emplace_back(text.substr(0, end));
+		text.remove_prefix(end + 1);
 	}
+	return all;
+}
+
+bool MayStart(const std::string& folder, const KytyLink::PublicKey& device) {
+	std::string why;
+	const auto  all = WatchOnlyIn(folder, why);
+	return all && std::find(all->begin(), all->end(), KytyLink::TextOf(device).data()) == all->end();
+}
+
+void Pairing::ReadWatchOnly() {
+	std::string why;
+	auto        all = WatchOnlyIn(m_settings.folder, why);
+	m_nobody_starts = !all;
+	m_watch_only    = all ? std::move(*all) : std::vector<std::string> {};
 	if (m_nobody_starts) {
-		m_watch_only.clear();
-		Log::WriteToConsoleAndLog(fmt::format("KytyLink: no device may start titles: {}/{}: {}\n", m_settings.folder, WATCH_ONLY, error.Any() ? error.Text() : "damaged"));
+		Log::WriteToConsoleAndLog(fmt::format("KytyLink: no device may start titles: {}/{}: {}\n", m_settings.folder, WATCH_ONLY, why));
 	}
 }
 

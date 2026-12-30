@@ -15,6 +15,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -25,10 +26,11 @@ namespace Libs::LinkSteam {
 // The entry "Steam" of KytyLink's library while it runs: Gaming Mode's screen for one app at a time, with the machine's sound and the app's pads. To the service it is a title that yields
 // (docs/SERVICE.md of the library, "The system's own screen").
 //
-// Three rules:
+// Four rules:
 //   - Nothing of the screen is taken while nobody looks. Whatever ends the looking - the player leaves, the app vanishes, the network goes, the service ends, a title comes, somebody ends this
 //     program - goes the same way: the pads are unplugged at once, the capture pauses, and closes only when gamescope has its pictures back (capture.h).
 //   - It is there only while the machine's switch is on (entrySwitch.h), also for an app that is there already.
+//   - Only a device that may start titles gets in: here it can start anything.
 //   - It does not run beside a measurement: while the machine gives the sign that it is busy (busySign.h) it takes nothing, and ends.
 class SteamEntry {
 public:
@@ -39,6 +41,7 @@ public:
 		std::filesystem::path   socket;      // where titles attach at the service
 		std::filesystem::path   busy;        // the machine's sign
 		std::filesystem::path   choice;      // the machine's switch (entrySwitch.h)
+		std::function<bool(const KytyLink::PublicKey&)> may_start; // whether a device may start titles: only such a one may see this
 		KytyLink::SessionSecret secret = {}; // for tests
 		std::string             name;        // this machine's
 		AppPads::Maker          pads;
@@ -88,6 +91,7 @@ private:
 	SeenSign                        m_seen;
 	bool                            m_open = false, m_looks = false;
 	uint32_t                        m_connection = 0;
+	uint32_t                        m_refused    = 0; // the connection that is being sent away
 	uint64_t                        m_away_at = 0, m_checked_at = 0;
 	std::optional<Capture::Picture> m_last;         // the newest one, kept until the next: a screen that stands still goes out again
 	bool                            m_owed = false; // it has not gone out yet

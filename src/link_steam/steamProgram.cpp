@@ -1,5 +1,6 @@
 #include "link_steam/steamProgram.h"
 
+#include "graphics/presentation/link/pairing.h"
 #include "graphics/presentation/link/secret.h"
 #include "graphics/presentation/link/settings.h"
 #include "link_service/program.h"
@@ -38,6 +39,7 @@ int Main() {
 	SteamEntry::Settings settings {.socket = std::filesystem::path(asked.folder) / "title",
 	                               .busy   = word("KYTY_KYTYLINK_BUSY").empty() ? BusyFile(runtime) : std::filesystem::path(word("KYTY_KYTYLINK_BUSY")),
 	                               .choice = SwitchIn(std::filesystem::path(asked.folder).parent_path()),
+	                               .may_start = [folder = asked.folder](const KytyLink::PublicKey& device) { return Link::MayStart(folder, device); },
 	                               .name   = name,
 	                               .seen   = SeenSign::FileIn(runtime),
 	                               .pads   = asked.pads ? AppPads::Maker(SteamPad::Make) : AppPads::Maker([] { return nullptr; }),

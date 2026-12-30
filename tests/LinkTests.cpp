@@ -1315,7 +1315,9 @@ void WhoMayStart() {
 	const auto next = [&](const KytyLink::DeviceKey& device) {
 		Pairing p(settings);
 		CHECK(p.Begin("Kyty", why));
-		return p.MayStart(device.Shown());
+		const bool may = p.MayStart(device.Shown());
+		CHECK(Libs::Graphics::Link::MayStart(settings.folder, device.Shown()) == may); // who has not got the files reads the same out of them
+		return may;
 	};
 	CHECK(!next(one) && next(two));
 	for (const std::string& wrong: {a, a + "\nx\n", std::string("x\n"), a + "\n\n"}) { // of no use: nobody may

@@ -8,6 +8,7 @@
 #include "link_steam/busySign.h"
 #include "link_steam/steamEntry.h"
 #include "session/appSession.h"
+#include "session/hostPairing.h"
 #include "session/linkService.h"
 
 #include <atomic>
@@ -61,7 +62,8 @@ int Entry(char** words) {
 	sigaddset(&ends, SIGTERM);
 	(void)pthread_sigmask(SIG_BLOCK, &ends, nullptr);
 	std::FILE* const     pads = std::fopen(words[2], "a");
-	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .choice = std::string(words[1]) + ".choice", .secret = Secret(), .name = "Machine", .pads = [pads] { return std::make_unique<PadInFile>(pads); }, .seen = std::string(words[1]) + ".seen"};
+	const fs::path       may_not = std::string(words[1]) + ".may-not";
+	SteamEntry::Settings settings {.socket = words[0], .busy = words[1], .choice = std::string(words[1]) + ".choice", .may_start = [may_not](const KytyLink::PublicKey&) { return !fs::exists(may_not); }, .secret = Secret(), .name = "Machine", .pads = [pads] { return std::make_unique<PadInFile>(pads); }, .seen = std::string(words[1]) + ".seen"};
 	return std::make_unique<SteamEntry>(std::move(settings))->Run(signalfd(-1, &ends, SFD_CLOEXEC)) ? 0 : 1;
 }
 
@@ -74,8 +76,8 @@ public:
 	KytyLink::PictureFacts               facts;
 	int                                  pictures = 0;
 
-	explicit Viewer(uint16_t port, uint32_t width = 640, uint32_t height = 360) {
-		session.Connect(KytyLink::Address::Loopback(KytyLink::Family::V4, port), Secret(), {.width = width, .height = height, .most_packets = 4000});
+	explicit Viewer(uint16_t port, uint32_t width = 640, uint32_t height = 360, const KytyLink::Introduction& by = Secret()) {
+		session.Connect(KytyLink::Address::Loopback(KytyLink::Family::V4, port), by, {.width = width, .height = height, .most_packets = 4000});
 	}
 	bool Next(int ms = 5000) {
 		for (const auto until = NowUs() + static_cast<uint64_t>(ms) * 1000; NowUs() < until;) {
@@ -137,6 +139,7 @@ int LonelyViewer(uint16_t port, const char* sign) {
 class Machine final: public KytyLink::TitlesHere {
 public:
 	std::atomic<const char*> begins {nullptr};
+	std::atomic_bool         may {true}; // the paired device may start titles
 	std::mutex               mutex; // for this
 	std::vector<std::string> log;
 
@@ -160,11 +163,18 @@ public:
 		return begun;
 	}
 	void EndFromOutside(const KytyLink::TitleId&, int) override {}
-	bool MayStart(const KytyLink::PublicKey&) override { return true; }
+	bool MayStart(const KytyLink::PublicKey&) override { return may; }
 	void Log(const char* line) override {
 		const std::lock_guard lock(mutex);
 		log.emplace_back(line);
 	}
+};
+
+struct NoScreen final: public KytyLink::PairingScreen {
+	void ShowCode(const char*, const char*, uint32_t) override {}
+	void TakeAway(KytyLink::CodeGone) override {}
+	void Paired(const KytyLink::KnownDevice&) override {}
+	void Unpaired(const KytyLink::KnownDevice&) override {}
 };
 
 // All of it together, new for each test: gamescope, the service, and the entry's program.
@@ -172,17 +182,25 @@ class Scene {
 public:
 	World&                world;
 	Machine               machine;
+	NoScreen              no_screen;
+	KytyLink::DeviceKey   device; // one is paired; most tests come by the secret
+	KytyLink::HostPairing pairing;
 	KytyLink::LinkService service;
 	uint16_t              port = 0;
 	pid_t                 gamescope = -1, entry = -1;
-	const fs::path        screen, pads, busy, choice;
+	const fs::path        screen, pads, busy, choice, may_not;
 
-	Scene(World& w, const std::string& name, bool begins = true): world(w), screen(w.folder / (name + ".screen")), pads(w.folder / (name + ".pads")), busy(w.folder / (name + ".busy")), choice(busy.string() + ".choice") {
+	Scene(World& w, const std::string& name, bool begins = true): world(w), screen(w.folder / (name + ".screen")), pads(w.folder / (name + ".pads")), busy(w.folder / (name + ".busy")), choice(busy.string() + ".choice"), may_not(busy.string() + ".may-not") {
 		std::ofstream(choice) << "on\n";
 		KytyLink::Error error;
 		gamescope = world.Gamescope((name + ".screen").c_str());
 		CHECK(service.Begin({.secret = Secret(), .titles = &machine, .socket = world.folder / "title"}, error));
-		CHECK(service.Listen({KytyLink::Address::Loopback(KytyLink::Family::V4, 0)}, nullptr, error));
+		const fs::path         keys = w.folder / (name + ".keys");
+		KytyLink::KnownDevices known;
+		fs::create_directory(keys);
+		CHECK(device.Make(error) && known.Add(device.Shown(), std::string("Device"), 1, error) && known.Store(keys / "devices", error));
+		CHECK(pairing.Begin({.key = keys / "host-key", .devices = keys / "devices"}, "Machine", no_screen, error));
+		CHECK(service.Listen({KytyLink::Address::Loopback(KytyLink::Family::V4, 0)}, &pairing, error));
 		port = service.Status().ports[0];
 		m_joins = std::thread([this] { // what a session program does (WirePlumber): it joins who asks with the node, and puts the node to sleep when nothing has flowed for a while
 			for (uint64_t rests = 0; !m_over; std::this_thread::sleep_for(std::chrono::milliseconds(50))) {
@@ -213,6 +231,7 @@ public:
 		entry = Start({world.self, "entry", (world.folder / "title").string(), busy.string(), pads.string()}, (screen.string() + ".out").c_str());
 		CHECK(Within(5000, [&] { return service.Status().now.takes_app; }));
 	}
+	[[nodiscard]] KytyLink::Introduction Paired() const { return {device, pairing.Shown()}; }
 	[[nodiscard]] int  Times(const char* word) const { return Count(Read(screen), word); }
 	[[nodiscard]] bool IsSeen() const { return IsBusy(busy.string() + ".seen") && Read(busy.string() + ".seen") == "-\n"; } // (the viewer comes by the secret)
 	[[nodiscard]] bool Rests() const { return Read(screen).ends_with("rests\n") || Read(screen).ends_with("taken-at-rest\n"); }
@@ -423,6 +442,32 @@ void Busy(World& world) {
 	End(late);
 }
 
+// Who is in there can start everything: a device that may not start titles is not let in, by the service nor, should that be mistaken, by the entry. And it does not stay when that right is taken from it.
+void WhoMay(World& world) {
+	Scene      scene(world, "may");
+	const auto refused = [&](KytyLink::Problem how) {
+		Viewer     viewer(scene.port, 640, 360, scene.Paired());
+		const auto is = [&] { return viewer.session.Status().problem == how && std::strcmp(viewer.session.Status().note.data(), "Not allowed") == 0; };
+		return Within(3000, is) && !viewer.Next(500);
+	};
+	scene.machine.may = false;
+	CHECK(refused(KytyLink::Problem::NotStarted));
+	scene.machine.may = true;
+	std::ofstream(scene.may_not) << ""; // the service has not heard of it yet
+	CHECK(refused(KytyLink::Problem::Ended)); // (it was in there for a moment, without a picture)
+	CHECK(scene.Times("agreed") == 0 && Read(scene.pads).empty() && !IsBusy(scene.busy.string() + ".seen") && scene.service.Status().now.step == RunStep::Running); // nothing was taken, and it waits for one that may
+	fs::remove(scene.may_not);
+
+	Viewer viewer(scene.port, 640, 360, scene.Paired());
+	CHECK(viewer.Next(8000) && Read(scene.busy.string() + ".seen") == std::string(KytyLink::TextOf(scene.device.Shown()).data()) + "\n");
+	std::this_thread::sleep_for(std::chrono::milliseconds(600));
+	CHECK(viewer.Next());
+	scene.machine.may = false;
+	CHECK(Within(1500, [&] { return scene.Rests(); }) && Within(1000, [&] { return !viewer.IsConnected(); }));
+	scene.HasEndedWell();
+	CHECK(Within(2000, [&] { const auto now = scene.service.Status().now; return now.last && now.last->why == RunEnd::Stopped && std::strcmp(now.last->text.data(), "Not allowed") == 0; }));
+}
+
 // The machine's switch is turned off while somebody looks: he is out at once, and hears why. The same when nobody looks, and who comes then sees nothing.
 void SwitchedOff(World& world) {
 	Scene      scene(world, "off");
@@ -514,6 +559,7 @@ int main(int count, char** words) {
 	run("busy", Busy);
 	run("nothing there", NothingThere);
 	run("switched off", SwitchedOff);
+	run("who may", WhoMay);
 	world.End();
 	std::printf("LinkSteamEntryTests: all passed\n");
 	return 0;

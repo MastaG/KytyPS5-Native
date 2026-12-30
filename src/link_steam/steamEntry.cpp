@@ -86,7 +86,7 @@ bool SteamEntry::Run(int end) {
 		}
 		if (news) {
 			const uint32_t connection = m_session.Status().connection;
-			if (connection != std::exchange(m_connection, connection) || m_looks != (connection != 0)) {
+			if (connection != std::exchange(m_connection, connection) || (m_looks != (connection != 0) && connection != m_refused)) {
 				LookAway(now); // also when another app has come in this moment: it begins anew
 				if (connection != 0) {
 					Look(now);
@@ -158,6 +158,14 @@ void SteamEntry::Look(uint64_t now_us) {
 	}
 	if (IsBusy(m_settings.busy)) {
 		m_over = Over {KytyLink::RunEnd::Stopped, "System is busy"};
+		return;
+	}
+	if (const auto device = m_session.Status().device; device && !m_settings.may_start(*device)) { // the service has asked that as well, before it handed the device on
+		Say("a device came that may not start titles");
+		m_refused = m_connection;
+		KytyLink::Close word {.reason = KytyLink::CloseReason::Other};
+		KytyLink::SetText(word.text, "Not allowed");
+		m_session.SendAway(word);
 		return;
 	}
 	if (!m_open && !Open()) {
