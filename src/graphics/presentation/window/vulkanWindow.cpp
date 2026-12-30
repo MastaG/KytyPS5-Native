@@ -530,9 +530,11 @@ static vk::Device VulkanCreateDevice(GraphicContext&          graphics,
 	vk::Result made   = vk::Result::eErrorUnknown;
 	Common::GpuPriorityRight::Run([&] { made = physical_device.createDevice(&create.get(), nullptr, &device); });
 	if (high_priority) {
-		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %s\n", made == vk::Result::eSuccess ? "at high priority"
-		             : "at normal priority: Kyty has no right to a higher one (CAP_SYS_NICE)");
-		if (made != vk::Result::eSuccess) {
+		if (made == vk::Result::eSuccess) {
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: at high priority\n");
+		} else {
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: at normal priority: %s (%s)\n",
+			             made == vk::Result::eErrorNotPermitted ? "Kyty has no right to a higher one, CAP_SYS_NICE" : "the driver makes no device with a higher one", vk::to_string(made).c_str());
 			queue_create_info[1].pNext = nullptr;
 			made                       = physical_device.createDevice(&create.get(), nullptr, &device);
 		}
@@ -824,7 +826,6 @@ void WindowContext::CreateVulkan() {
 		if (FlipQueueToo(graphic_ctx)) graphic_ctx.device.getQueue(graphic_ctx.present_queue_family, 1, &graphic_ctx.flip_queue);
 	}
 	if (PresentQueueAsked()) {
-		if (graphic_ctx.present_queue == nullptr) SayOwnQueue(false, "not supported by the driver");
 		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %s\n", graphic_ctx.present_queue != nullptr
 		             ? "pictures for the display go to a compute queue of their own; what needs draws makes a detour over the graphics queue"
 		             : "asked for, not there: the device has no compute queue that can present; everything stays on the graphics queue");

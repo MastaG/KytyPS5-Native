@@ -67,6 +67,8 @@
 #include <utility>
 #include <vector>
 
+#include <fmt/format.h>
+
 // IWYU pragma: no_include <intrin.h>
 
 namespace Libs::Graphics {
@@ -305,7 +307,8 @@ struct Presenter::Impl {
 	}()};
 	void                       WatchOwnQueue();
 	[[nodiscard]] PictureNeeds NeedsOf(const Frame* main) const;
-	const char*                own_queue_word = nullptr; // why pictures do not go to the own queue, as the player was told
+	const char*                queue_told = nullptr; // what the player was told of it: null while pictures go to the own queue
+	bool                       display_takes_pass = true;
 	std::atomic<uint64_t> presented_overlay_revision {0};
 	std::atomic_bool      overlay_behind {false}; // the last picture had an older panel than the overlay's newest
 	std::atomic<double>   new_frame_time {0};     // Picture::MonoSec, of the last picture of the title's
@@ -2543,28 +2546,31 @@ void Presenter::Impl::NotePresented(const Frame* main) {
 	PresentSig::Get().Handed(window.graphic_ctx, present_scheduler, main);
 }
 
-void SayOwnQueue(bool runs, const char* why) {
-	if (runs) {
-		Picture::Control::ClearFallback("present_queue");
-	} else {
-		Picture::Control::ReportFallback("present_queue", "Own GPU queue", "the game's", why);
-	}
-}
-
 void Presenter::Impl::WatchOwnQueue() {
 	if (!present_scheduler.OwnQueue()) return;
 	switch (own_queue.Look(Picture::MonoSec(), [&](uint64_t number) { return pass_times.Of(number); })) {
 		case OwnQueueWatch::Change::None: break;
 		case OwnQueueWatch::Change::Leaves:
-			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures take too long on the own queue (the title leaves the compute units no room): they go over the graphics "
+			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures take too long on the own queue (the GPU is full): they go over the graphics "
 			                     "queue %s\n", own_queue.ForGood() ? "from now on" : "for a while");
 			break;
 		case OwnQueueWatch::Change::Returns:
 			std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: pictures go to the own queue again\n");
 			break;
 	}
-	const char* const why = !swapchain.TakesPass() ? "not supported by the display" : own_queue.Away() ? Picture::Control::kNoRoomBeside : nullptr;
-	if (std::exchange(own_queue_word, why) != why) SayOwnQueue(why == nullptr, why);
+	// (That the display or the driver cannot do it is in the log alone: the picture is the same, and nobody chose this queue.)
+	const char* const told = !own_queue.Away() ? nullptr : own_queue.ForGood() ? Picture::Control::kQueueSharedForGood : Picture::Control::kQueueShared;
+	if (std::exchange(queue_told, told) != told) {
+		if (told != nullptr) {
+			Picture::Control::ReportFallback("present_queue", "", told, "");
+		} else {
+			Picture::Control::ClearFallback("present_queue");
+		}
+	}
+	if (const bool takes = swapchain.TakesPass(); std::exchange(display_takes_pass, takes) != takes) {
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %s\n", takes ? "the display's images take the compute pass again"
+		                                                               : "the display's images cannot be written by a compute pass: pictures are drawn on the graphics queue");
+	}
 }
 
 PictureNeeds Presenter::Impl::NeedsOf(const Frame* main) const {
@@ -2607,8 +2613,10 @@ uint64_t Presenter::Impl::Draw(Frame* main, bool overlay_wanted, bool again, Dra
 	auto&      command = present_scheduler.BeginCommand(!pass);
 	(pass ? pass_pictures : drawn_pictures)++;
 	if (present_scheduler.OwnQueue() && (pass_pictures + drawn_pictures) % 3600 == 0) {
-		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %" PRIu64 " pictures by the compute pass (%" PRIu64 " slow), %" PRIu64 " drawn on the graphics queue\n", pass_pictures, own_queue.Slow(),
-		             drawn_pictures);
+		const auto took  = own_queue.TakeTimes();
+		const auto times = took.passes == 0 ? std::string() : fmt::format("; the last {} took {:.2f} ms of the GPU in the middle, {:.2f} at most", took.passes, took.middle * 1e3, took.longest * 1e3);
+		std::fprintf(stderr, "presenter: KYTY_PRESENT_QUEUE: %" PRIu64 " pictures by the compute pass (%" PRIu64 " slow%s), %" PRIu64 " drawn on the graphics queue\n", pass_pictures,
+		             own_queue.Slow(), times.c_str(), drawn_pictures);
 	}
 	const uint32_t ts = PresentGpuTimes::On() ? PresentGpuTimes::Get().Begin(window.graphic_ctx, command.Handle(), 1)
 	                                          : PresentGpuTimes::kNone;

@@ -20,8 +20,10 @@ struct Fallback {
 constexpr size_t kMaxFallbacks = 16;
 // `running` of a frame generation with nothing to do: the game's own frames fill the display. Nothing is wrong, unlike "paused".
 inline constexpr const char* kFrameGenIdle = "idle";
-// `why` of the row "present_queue" when Kyty's own GPU queue had to be left while the title runs (the player has just seen it stutter: there is a notice).
-inline constexpr const char* kNoRoomBeside = "game fills the GPU";
+// The row "present_queue", as a sentence (`running`): Kyty's own GPU queue had to be left while the title runs. There is a notice, the player has just seen it stutter. It says
+// what was measured, that the GPU had no room: whether the title, a generator or an upscaler takes it is not known.
+inline constexpr const char* kQueueShared        = "The GPU is full. Kyty's pictures share the game's GPU queue for now";
+inline constexpr const char* kQueueSharedForGood = "The GPU is full. Kyty's pictures share the game's GPU queue until the game is closed";
 
 // The run script's KYTY_FALLBACKS: entries "row|asked|running|why" separated by ';' (it keeps '|' and ';' out of the fields).
 // Malformed entries are skipped; at most kMaxFallbacks; source "start".

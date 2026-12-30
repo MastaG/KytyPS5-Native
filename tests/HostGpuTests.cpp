@@ -1043,10 +1043,21 @@ public:
     left = 0, free = now;
     run(stuck, 0.1, 0.03, 0, 1e9);
     Require(name, "one stuck pass", left == 0 && stuck.Slow() == 1, "one pass was counted more than once");
-    OwnQueueWatch at_once(0); // KYTY_PRESENT_QUEUE_LATE_MS=0
+    OwnQueueWatch at_once(0); // KYTY_PRESENT_QUEUE_SLOW_MS=0
     left = 0, free = now;
     run(at_once, 3, 0.03, 0, 0.005);
     Require(name, "for a test", left == 1, "it cannot be made to leave");
+    // What the log says of the passes: those of the time since it was last asked.
+    OwnQueueWatch times(0.025);
+    left = 0, free = now;
+    run(times, 3, 0.03, 0, 0.002);
+    run(times, 0.03, 0.03, 0, 0.02);
+    run(times, 1, 0.03, 0, 0.002);
+    const auto took = times.TakeTimes();
+    Require(name, "their times", took.passes > 100 && std::abs(took.middle - 0.002) < 1e-6 && std::abs(took.longest - 0.02) < 1e-6, "the middle or the longest pass is wrong");
+    Require(name, "their times, once", times.TakeTimes().passes == 0, "passes are told of twice");
+    run(times, 400, 0.03, 0, 0.002);
+    Require(name, "so many at most", times.TakeTimes().passes == OwnQueueWatch::kTimes, "the times are kept without end");
     std::printf("[host]    %-32s ok\n", name);
   }
 

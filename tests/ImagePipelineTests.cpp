@@ -941,6 +941,11 @@ void FallbackTextBlock() {
 	const Fallback hud {"framegen_hud", "", "The HUD moves", "why", "kyty"};
 	CHECK(FallbackText(hud) == "The HUD moves: why." && FallbackLasting(hud) && FallbackRow(hud.row) == RowKey::Count);
 	CHECK(RunningName({hud}, RowKey::FrameGen, "MAKO FG (2x)") == "MAKO FG (2x)");
+	for (const auto& [running, text]: {std::pair {kQueueShared, "The GPU is full. Kyty's pictures share the game's GPU queue for now."},
+	                                   std::pair {kQueueSharedForGood, "The GPU is full. Kyty's pictures share the game's GPU queue until the game is closed."}}) {
+		const Fallback queue {"present_queue", "", running, "", "kyty"};
+		CHECK(FallbackText(queue) == text && FallbackLasting(queue) && FallbackRow(queue.row) == RowKey::Count && OverlayMarks({queue}).empty());
+	}
 	// A frame generation that failed is not also listed as waiting.
 	const Fallback failed {"framegen", "MAKO FG (2x)", "Off", "it could not start", "kyty"};
 	const Fallback pause {"framegen_pause", "MAKO FG (2x)", "paused", "the upscaler starts first", "kyty", true};
