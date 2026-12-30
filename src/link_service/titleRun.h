@@ -20,7 +20,8 @@
 //                                  three minutes. `waits`: a title waits, and the end screen gives way; said again each second, and good for ten. The script of that title
 //                                  takes it away, also when another one runs already
 //   <runtime>/kytyps5-steam-back   Steam is being brought back
-//   <runtime>/kytyps5-stopped      from here: the id of the title that is being ended from outside, about which the script says nothing on the screen
+//   <runtime>/kytyps5-stopped      from here: the id of the title that is being ended from outside, about which the script says nothing on the screen. It starts no emulator for
+//                                  it any more, also in the midst of a restart
 namespace Libs::LinkService {
 
 struct Places {

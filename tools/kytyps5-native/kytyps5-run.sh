@@ -216,6 +216,8 @@ next_says() { # <seconds>
 	next_id='' next_word=''
 	[ -f "$NEXT" ] && read -r next_id next_word at < "$NEXT" && [[ $at =~ ^[0-9]+$ ]] && [ $((EPOCHSECONDS - at)) -lt "$1" ]
 }
+# KytyLink's service has ended this game from outside: no emulator is to come any more.
+is_unwanted() { [ "$(cat "$RUNTIME/kytyps5-stopped" 2>/dev/null)" = "$TITLE" ]; }
 # It was for one start of this game.
 next_is_over() {
 	[ "$next_id" != "$TITLE" ] || rm -f "$NEXT"
@@ -421,7 +423,8 @@ if [ "$KEEP_STEAM" = 0 ] && [ -z "${KYTYPS5_DETACHED:-}" ] && can_unload; then
 	exec systemd-run --user --collect --quiet --unit="$unit" -p "$swap" -p OOMPolicy=continue -E KYTYPS5_DETACHED=1 -E DISPLAY="$DISPLAY" \
 		-E KYTYPS5_ROOT_DISPLAY="$KYTYPS5_ROOT_DISPLAY" -E HOME="$HOME" "${session_args[@]}" "$0" "$@"
 fi
-rm -f "$SHARE/data/.ended-$TITLE" "$RUNTIME/kytyps5-stopped" # (the second: of a run whose script was ended before it could take it away)
+rm -f "$SHARE/data/.ended-$TITLE"
+[ -n "${KYTYPS5_RESTARTS:-}" ] || rm -f "$RUNTIME/kytyps5-stopped" # (of a run whose script was ended before it could take it away)
 running_is runs
 trap 'stopped; exit 143' TERM INT HUP
 # On the screen or in a headset, for this one start, whatever is set for the game. It stays through a restart from the Home menu.
@@ -540,6 +543,12 @@ if [ -n "${KYTYPS5_DETACHED:-}" ] && [ -z "${KYTYPS5_SERIES_STEAM_DOWN:-}" ]; th
 		timeout 90 python3 "$HERE/kytyps5-decky.py" disable >> "$LOG" 2>&1
 		steam_frame_limit
 	fi
+fi
+# (between the two emulators of a restart there was none that the service could end)
+if is_unwanted; then
+	rm -f "$RUNTIME/kytyps5-stopped"
+	stopped
+	exit 143
 fi
 
 # The window is fullscreen at the connected display's native mode, so the swapchain matches the screen.
@@ -1530,7 +1539,7 @@ end_reason() { # <exit status> <1: the player left from the menu>
 	local title='Your game ran into a problem and had to close.' face=crash text where refused
 	local note="Anything you hadn't saved is lost." again='Start again'
 	KYTYS_REASON=0
-	if [ "$(cat "$RUNTIME/kytyps5-stopped" 2>/dev/null)" = "$TITLE" ]; then # by KytyLink's service: whoever wanted it knows
+	if is_unwanted; then # by KytyLink's service: whoever wanted it knows
 		rm -f "$RUNTIME/kytyps5-stopped" "$END_NOTICE"
 		return 0
 	fi
@@ -1900,6 +1909,7 @@ wait $EMUPID
 EMU_STATUS=$?
 wait $WATCH
 [ $? = 10 ] || [ -e "$MARKER" ] && LEFT=1 || LEFT=0 # (the exit video's watcher saw the player leave)
+[ "$EMU_STATUS" = "$RESTART_STATUS" ] && is_unwanted && EMU_STATUS=143 # (both in one moment: it does not go on)
 end_reason "$EMU_STATUS" "$LEFT"
 say_ended "$EMU_STATUS" "$LEFT"
 running_is ended

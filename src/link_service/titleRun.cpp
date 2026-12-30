@@ -310,15 +310,16 @@ void TitleRun::EndFromOutside(const KytyLink::TitleId& title, int process, uint6
 	m_ended              = id;
 	m_ended_us           = now_us;
 	NoNext(id);
-	const auto now = Now();
+	auto       now = Now();
 	const bool its = now && now->title == id;
-	if (its) { // (its script takes it away)
+	if (its) { // Its script takes it away, and starts no emulator behind it. Looked at once more after that: either the script sees this, or here is seen what the script does
 		std::ofstream(m_places.runtime / "kytyps5-stopped", std::ios::trunc) << id << '\n';
+		now = Now();
 	}
 	if (process >= 0) {
 		EndProcesses({process});
 	}
-	if (its && !now->ended) {
+	if (its && now && !now->ended) {
 		// (the emulator. It may have replaced itself by the title's next program, and is the same process then)
 		if (EndChildren(now->shell) || process >= 0) { // The script puts things in order: it brings Steam back.
 			return;

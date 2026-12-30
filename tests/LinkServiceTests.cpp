@@ -424,6 +424,7 @@ say emulator "$@"
 echo "play_on=$KYTYPS5_PLAY_ON vr=$KYTY_VR_SETTING detached=$KYTYPS5_DETACHED series=$KYTYPS5_SERIES_STEAM_DOWN goes_on=$KYTY_KYTYLINK_GOES_ON" >> "$T/said"
 echo $$ >> "$T/emulators"
 [ -f "$T/hangs" ] && trap '' TERM
+[ -f "$T/restarts" ] && trap 'exit 75' TERM && echo restarts >> "$T/said"
 while [ ! -f "$T/ends" ]; do /usr/bin/sleep 0.05; done
 status=$(cat "$T/ends")
 rm -f "$T/ends"
@@ -658,6 +659,31 @@ void EndedAsItComes() {
 	CHECK(Within(10000, [&] { return Count(m.Said(), "\nemulator") == count + 1 && m.Runs(); }));
 	Put(m.at / "ends", "139");
 	CHECK(Within(10000, [&] { return m.Said().find("screen [It crashed (SIGSEGV)]") != std::string::npos; }));
+}
+
+// Ended from outside while it is restarted from the menu: there is no emulator then, and none comes.
+void EndedAtARestart() {
+	Machine           m("restart");
+	TitleRun          run(m.Where());
+	const ListedTitle title {.id = Id("MADE00001"), .path = m.game};
+	const auto        ends = [&](size_t emulators) {
+        const auto how = EndedSoon(run, "MADE00001");
+        return how && how->why == RunEnd::Stopped && Within(10000, [&] { return m.IsEmpty(); }) && Count(m.Said(), "\nemulator") == emulators;
+	};
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(10000, [&] { return m.Runs() && m.ScriptIs("runs"); }));
+	// Between the two: the script takes a second until it says that it runs again.
+	Put(m.stub / "mv", "#!/bin/bash\n! grep -qs '^state=runs' \"$1\" || /usr/bin/sleep 1\nPATH=${PATH#*:} exec mv \"$@\"\n", 0755);
+	Put(m.at / "ends", "75");
+	CHECK(Within(10000, [&] { return m.ScriptIs("ended"); }));
+	run.EndFromOutside(title.id, -1, NowUs());
+	CHECK(ends(1));
+	fs::remove(m.stub / "mv");
+	// In the same moment: it is told to end, and what it ends with is a restart.
+	Put(m.at / "restarts", "");
+	CHECK(Start(run, title) == RunAnswer::Accepted && Within(10000, [&] { return Count(m.Said(), "\nemulator") == 2 && m.Runs() && m.ScriptIs("runs"); }));
+	CHECK(Within(5000, [&] { return m.Said().ends_with("restarts\n"); }));
+	run.EndFromOutside(title.id, -1, NowUs());
+	CHECK(ends(2));
 }
 
 void WithSteam() {
@@ -958,7 +984,7 @@ void AsAProgram() {
 
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)()> CASES[] = {
-	CASE(TheList), CASE(Pictures), CASE(Art), CASE(WithoutSteam), CASE(EndedAsItComes), CASE(WithSteam), CASE(NeverThere), CASE(NoPlaces),
+	CASE(TheList), CASE(Pictures), CASE(Art), CASE(WithoutSteam), CASE(EndedAsItComes), CASE(EndedAtARestart), CASE(WithSteam), CASE(NeverThere), CASE(NoPlaces),
 	CASE(AsAProgram)};
 #undef CASE
 
