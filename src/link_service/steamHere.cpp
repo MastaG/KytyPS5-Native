@@ -88,8 +88,8 @@ RunAnswer SteamHere::Start(KytyLink::LibraryText& text) const {
 	// A unit of its own. It is told to end long before it is killed, and nobody else in it is hit (link_steam/capture.h says what a killed one can do).
 	std::vector<std::string> words {"systemd-run", "--user",         "--collect", "--quiet",          std::string("--unit=") + UNIT, "-p", "KillMode=mixed",
 	                                "-p",          "TimeoutStopSec=20", "-p",        "MemoryMax=1G", "-p",                          "TasksMax=64"};
-	for (char** one = environ; *one != nullptr; one++) { // its switches (docs/KYTYLINK.md)
-		if (const std::string_view entry(*one); entry.starts_with("KYTY_KYTYLINK_")) {
+	for (char** one = environ; *one != nullptr; one++) { // its switches (docs/KYTYLINK.md), and where the folder with the socket is
+		if (const std::string_view entry(*one); entry.starts_with("KYTY_KYTYLINK_") || entry.starts_with("XDG_CONFIG_HOME=")) {
 			words.insert(words.end(), {"-E", std::string(entry)});
 		}
 	}
