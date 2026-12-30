@@ -6,6 +6,10 @@
 
 namespace Picture::Adapters::Taa {
 
+namespace {
+bool Same(const Jitter& a, const Jitter& b) { return a.x == b.x && a.y == b.y; }
+} // namespace
+
 const JitterSequence::Sample* JitterSequence::At(uint64_t call) const {
 	const Sample& s = seen_[call % seen_.size()];
 	return s.call == call ? &s : nullptr;
@@ -14,25 +18,34 @@ const JitterSequence::Sample* JitterSequence::At(uint64_t call) const {
 bool JitterSequence::Repeats(uint64_t call, uint64_t period) const {
 	for (uint64_t k = 1; k <= period; k++) {
 		const Sample *a = At(call - k), *b = At(call - k - period);
-		if (a == nullptr || b == nullptr || a->value.x != b->value.x || a->value.y != b->value.y) return false;
+		if (a == nullptr || b == nullptr || !Same(a->value, b->value)) return false;
 	}
 	return true;
+}
+uint64_t JitterSequence::RoundBefore(uint64_t call) const {
+	for (uint64_t period = 2; period <= kLongest && call >= first_ + 2 * period && call > 2 * period; period++) {
+		if (Repeats(call, period)) return period;
+	}
+	return 0;
 }
 
 void JitterSequence::Add(uint64_t call, Jitter value) {
 	std::lock_guard lock(mutex_);
+	if (round_ != 0) {
+		const Sample* before = At(call - round_);
+		if (before != nullptr && !Same(before->value, value)) first_ = call, round_ = 0;
+	}
 	seen_[call % seen_.size()] = {call, value};
+	if (round_ == 0) round_ = RoundBefore(call + 1);
 }
 
 std::optional<Jitter> JitterSequence::Predict(uint64_t call) {
 	std::lock_guard lock(mutex_);
-	for (uint64_t period = 2; period <= kLongest && call >= 2 * period + 1; period++) {
-		if (!Repeats(call, period)) continue;
-		const Jitter value         = At(call - period)->value;
-		seen_[call % seen_.size()] = {call, value};
-		return value;
-	}
-	return std::nullopt;
+	const uint64_t round = RoundBefore(call);
+	if (round == 0) return std::nullopt;
+	const Jitter value         = At(call - round)->value;
+	seen_[call % seen_.size()] = {call, value};
+	return value;
 }
 
 std::optional<std::string> JitterGuard::Refuses(Jitter pixels) {

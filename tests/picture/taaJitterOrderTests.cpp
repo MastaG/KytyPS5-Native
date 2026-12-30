@@ -290,3 +290,22 @@ PICTURE_TEST(JitterOfTheShippedOrder) {
 		CHECK(known && Same(*known, Place(f, 19)));
 	}
 }
+
+// The round changes in play, in every frame of both, both ways. A jitter that could not be read is then the title's or not known, and never one of the former round
+// once a frame has shown the new one; two rounds later it is known again.
+PICTURE_TEST(JitterOverAChangeOfTheOrder) {
+	for (const auto& [from, to]: {std::pair {8u, 19u}, {19u, 8u}}) {
+		for (uint64_t change = 100; change < 100 + 8 * 19; change++) {
+			const auto place = [&](uint64_t f) { return Place(f, f < change ? from : to); };
+			uint64_t   shown = change; // the first frame whose place is not the one it would have had
+			while (Same(Place(shown, from), Place(shown, to))) shown++;
+			for (uint64_t missing = shown + 1; missing < shown + 60; missing++) {
+				Picture::Adapters::Taa::JitterSequence s;
+				for (uint64_t f = change - 90; f < missing; f++) s.Add(f, place(f));
+				const auto known = s.Predict(missing);
+				CHECK(!known || Same(*known, place(missing)));
+				CHECK(known.has_value() == (missing >= shown + 2 * to));
+			}
+		}
+	}
+}
