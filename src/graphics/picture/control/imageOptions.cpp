@@ -321,6 +321,10 @@ void OpenRows(const Ask& a, Plan& p) {
 	if (!caps.helix_full_there) Off(Option(p, {RowKey::HelixSize, "full"}), OptionMissing(RowKey::HelixSize, OptionIndex(RowKey::HelixSize, "full")));
 	// (the menu and the plugin leave this one out where it is off, unless it is the chosen one)
 	if (!Offers40(a.disp) && !(a.disp.refresh_hz >= 119 && s.fps_cap == kCap40)) Off(Option(p, {RowKey::FpsCap, "40"}), "no_40");
+	// Unlocked likewise. Where the screen can do it, what holds it at 60 now is said with it: a change of the player's frees it at once.
+	auto& unlocked = Option(p, {RowKey::FpsCap, "unlocked"});
+	if (OffersUnlocked(a.disp)) unlocked.note = UnlockedHeldBy(a.disp);
+	else if (!(a.disp.unlocked == Unlocked::OwnRate && s.fps_cap == kCapUnlocked)) Off(unlocked, UnlockedHeldBy(a.disp));
 }
 
 // Kyty's runtime on FSR 3 optical flow or on the title's motion vectors, or MAKO FG's own program.

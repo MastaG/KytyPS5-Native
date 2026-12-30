@@ -862,6 +862,20 @@ bool FrameGenRowOn(const NextStart& n, int i) {
 	const char* e = FrameGenStart(i);
 	return e == nullptr || e[0] == '\0' || e[0] == '1';
 }
+IP::Unlocked UnlockedNow() {
+	using enum VideoOut::Vrr::Unlocked;
+	switch (VideoOut::VideoOutUnlocked()) {
+		case Acts: return IP::Unlocked::Acts;
+		case OwnHighRate: return IP::Unlocked::OwnRate;
+		case OutputRate: return IP::Unlocked::Output;
+		case FrameLimit: return IP::Unlocked::FrameLimit;
+		case FlipGroup: return IP::Unlocked::FlipGroup;
+		case FrameGeneration: return IP::Unlocked::FrameGen;
+		case Screen:
+		case NotChosen: break;
+	}
+	return IP::Unlocked::Screen;
+}
 // The Frame rate cap is said in frames a second of the rate the title has now, so this is read for every picture of the menu.
 IP::DisplayState DisplayNow() {
 	return {.hdr        = PresentationHdr(), // (the presenter's swapchain: HDR10 or SDR; G38)
@@ -869,7 +883,9 @@ IP::DisplayState DisplayNow() {
 	        .own_cap    = VideoOut::VideoOutTitleFlipRate(),
 	        .game_waits = !VideoOut::Vrr::Active() && !Picture::Control::ReadPaceSettings().On(),
 	        .keeps_speed = Loader::TimeStep::Active(),
-	        .takes_40 = VideoOut::Vrr::Takes40(VideoOut::Vrr::Active(), VideoOut::Vrr::DisplayHz())};
+	        .takes_40 = VideoOut::Vrr::Takes40(VideoOut::Vrr::Active(), VideoOut::Vrr::DisplayHz()),
+	        .unlocked    = UnlockedNow(),
+	        .pictures_hz = static_cast<int>(std::lround(VideoOut::Vrr::PictureHz()))};
 }
 struct V2Image {
 	IP::TitleCaps     caps;
@@ -2814,10 +2830,11 @@ void V2GraphicsRows(V2Page& p, const MenuState& /*state*/) {
 		}
 		std::string       text = k == RowKey::FpsCap ? IP::CapDescription(im.now, im.disp) : IP::OptionDescription(k, sel);
 		const std::string cost = IP::CostText(k, IP::OptionValue(k, sel), im.caps.title_id, im.plan.output_h, cost_mib(k, sel), im.run.hlx_vulkan);
-		if (text.empty()) text = IP::RowDescription(k); // (Sharpening's steps have none of their own)
+		if (text.empty() && k != RowKey::FpsCap) text = IP::RowDescription(k); // (Sharpening's steps have none of their own)
 		// (frame generation's texts end with a licence line, the only part that may be cut off)
 		if (!cost.empty()) text = k == RowKey::FrameGen ? cost + " " + text : text + " " + cost;
 		r.desc += text;
+		if (r.desc.ends_with(' ')) r.desc.pop_back(); // (a reason alone)
 		return r;
 	};
 	const auto push = [&p](V2Row r) { p.rows.push_back(std::move(r)); };

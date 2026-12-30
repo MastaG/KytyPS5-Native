@@ -45,6 +45,9 @@ static struct Run {
 	int                            restarted = 0;
 	bool                           afar      = false; // a device of KytyLink's sees the title
 	int                            flip = -1;        // VideoOutFlipRateOverride
+	Libs::VideoOut::Vrr::Unlocked  unlocked = Libs::VideoOut::Vrr::Unlocked::Screen;
+	uint32_t                       vblanks = 60, pictures = 60, screen = 60;
+	bool                           keeps_speed = false;
 } g_run;
 
 namespace Picture::Run {
@@ -119,11 +122,13 @@ std::string        SaveLines() { return ""; }
 namespace Libs::VideoOut {
 int      VideoOutFlipRateOverride() { return g_run.flip; }
 void     VideoOutSetFlipRateOverride(int rate) { g_run.flip = rate; }
-uint32_t VideoOutVblankHz() { return 60; }
+uint32_t VideoOutVblankHz() { return g_run.vblanks; }
 int      VideoOutTitleFlipRate() { return -1; }
+Vrr::Unlocked VideoOutUnlocked() { return g_run.unlocked; }
 namespace Vrr {
-bool     Active() { return false; }
-uint32_t DisplayHz() { return 60; }
+bool     Active() { return g_run.screen >= 119; }
+uint32_t DisplayHz() { return g_run.screen; }
+double   PictureHz() { return g_run.pictures; }
 } // namespace Vrr
 } // namespace Libs::VideoOut
 namespace Libs::Controller {
@@ -142,7 +147,7 @@ bool SystemContentParamSfoGetString(const char* name, std::string* value) {
 bool TitleSupportsVr() { return false; }
 bool TitleUsesHeadset() { return false; }
 namespace TimeStep {
-bool Active() { return false; }
+bool Active() { return g_run.keeps_speed; }
 } // namespace TimeStep
 namespace PadGlyphs {
 bool NeedsRestart() { return false; }
@@ -783,7 +788,8 @@ static void Pictures(const std::string& folder) {
 		OpenMenu();
 		save(name);
 		SetState({});
-	}	// What does not run as chosen, in play: the rows' words and the page's head.
+	}
+	// What does not run as chosen, in play: the rows' words and the page's head.
 	Write("KYTY_UPSCALER=hlx_fsr4\nKYTY_FRAMEGEN=fsr3\n");
 	Start({{"KYTY_UPSCALER", "hlx_fsr4"}, {"KYTY_FRAMEGEN", "fsr3"}});
 	IP::ReportFallback("upscaler", {.asked = IP::UpscalerName(UpscalerKind::Hlx), .runs = IP::RunsAs(UpscalerKind::Game), .why = {IP::Because::NoScene}, .state = IP::FallbackState::Paused});
@@ -793,7 +799,40 @@ static void Pictures(const std::string& folder) {
 	SetState({});
 	IP::ClearFallback("upscaler");
 	IP::ClearFallback("framegen_room");
-
+	// The Frame rate cap "Unlocked", with what holds it.
+	g_run.no_dlss = false;
+	g_run.restart = 0;
+	using Is      = VideoOut::Vrr::Unlocked;
+	const struct {
+		const char* name;
+		Is          is;
+		uint32_t    vblanks = 60, pictures = 120, screen = 120;
+		bool        keeps_speed = false;
+	} caps[] = {{"cap-unlocked", Is::Acts},
+	            {"cap-unlocked-keeps-speed", Is::Acts, 60, 120, 120, true},
+	            {"cap-unlocked-60hz-screen", Is::Screen, 60, 60, 60},
+	            {"cap-unlocked-decky-60", Is::OutputRate},
+	            {"cap-unlocked-limit-60", Is::FrameLimit, 60, 60},
+	            {"cap-unlocked-limit-40", Is::FrameLimit, 60, 40},
+	            {"cap-unlocked-second-picture", Is::FlipGroup},
+	            {"cap-unlocked-framegen", Is::FrameGeneration},
+	            {"cap-unlocked-own-120", Is::OwnHighRate, 120}};
+	for (const auto& c: caps) {
+		Write("KYTY_FLIP_RATE=unlocked\n");
+		Start({{"KYTY_FRAMEGEN", c.is == Is::FrameGeneration ? "fsr3" : "off"}});
+		g_run.flip        = IP::kCapUnlocked;
+		g_run.unlocked    = c.is;
+		g_run.vblanks     = c.vblanks;
+		g_run.pictures    = c.pictures;
+		g_run.screen      = c.screen;
+		g_run.keeps_speed = c.keeps_speed;
+		MenuState at {Page::Settings};
+		const auto rows = V2Build(at).rows;
+		at.selected     = static_cast<int>(std::find_if(rows.begin(), rows.end(), [](const V2Row& r) { return r.label == IP::RowLabel(RowKey::FpsCap); }) - rows.begin());
+		SetState(at);
+		save(c.name);
+		SetState({});
+	}
 }
 
 // The Frame rate cap of a title that has neither a profile nor a PSSR route (I136): its line is written once the player changed the row, and before that the file
@@ -847,6 +886,57 @@ static void CapWithoutAnUpscaler() {
 	Close();
 	CHECK(g_run.flip == -1 && Has("KYTY_FLIP_RATE=title") && !HasKey("KYTY_UPSCALER") && !HasKey("KYTY_FRAMEGEN"));
 }
+
+// Unlocked chosen in play, saved, and there again at the next start; one that is kept from another screen stays in the file, with the reason.
+static void UnlockedInTheMenu() {
+	using Is = VideoOut::Vrr::Unlocked;
+	Write("KYTY_UPSCALER=game\n");
+	Start({{"KYTY_UPSCALER", "game"}});
+	g_run.flip     = -1;
+	g_run.unlocked = Is::Acts;
+	g_run.pictures = g_run.screen = 120;
+	Open();
+	V2StepImage(RowKey::FpsCap, 1);
+	CHECK(g_run.flip == IP::kCapUnlocked);
+	const V2Row acts = Row(RowKey::FpsCap);
+	CHECK(acts.value == "Unlocked" && !acts.greyed && acts.desc == "Up to 120 fps. Some games stay at 60, some run too fast.");
+	SaveMenuChoice();
+	Close();
+	CHECK(Has("KYTY_FLIP_RATE=unlocked"));
+	// What holds it now stands in place of its text; nothing is greyed that a change of the player's frees.
+	g_run.unlocked    = Is::FrameLimit;
+	g_run.pictures    = 60;
+	g_run.keeps_speed = true;
+	Open();
+	const V2Row held = Row(RowKey::FpsCap);
+	CHECK(held.value == "Unlocked (now 60 fps)" && !held.greyed && held.desc == "60 fps with a frame limit.");
+	g_run.keeps_speed = false;
+	g_run.unlocked    = Is::OwnHighRate;
+	g_run.vblanks = g_run.pictures = 120;
+	CHECK(Row(RowKey::FpsCap).value == "120 fps" && !Row(RowKey::FpsCap).greyed && Row(RowKey::FpsCap).desc.find("Up to 120") == std::string::npos);
+	g_run.vblanks = g_run.pictures = g_run.screen = 60;
+	g_run.unlocked = Is::Screen;
+	Close();
+	Write("KYTY_UPSCALER=game\nKYTY_FLIP_RATE=unlocked\n");
+	Start({{"KYTY_UPSCALER", "game"}});
+	g_run.flip = IP::kCapUnlocked;
+	Open();
+	const V2Row kept = Row(RowKey::FpsCap);
+	CHECK(kept.value == "Unlocked (now 60 fps)" && kept.greyed && kept.desc == "Needs a 120 Hz screen.");
+	SaveMenuChoice();
+	Close();
+	CHECK(Has("KYTY_FLIP_RATE=unlocked") && g_message.empty());
+	Open();
+	V2StepImage(RowKey::FpsCap, 1);
+	CHECK(g_run.flip == 0);
+	V2StepImage(RowKey::FpsCap, -1); // (not offered here)
+	CHECK(g_run.flip == -1);
+	V2StepImage(RowKey::FpsCap, 1);
+	SaveMenuChoice();
+	Close();
+	CHECK(Has("KYTY_FLIP_RATE=0"));
+	g_run.flip = -1;
+}
 } // namespace Libs::Graphics
 
 // (one title a process: RunningTitle keeps the first)
@@ -887,6 +977,7 @@ int main(int argc, char** argv) {
 			const int without = std::system(("exec '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' " + which).c_str());
 			CHECK(without == 0);
 		}
+		Libs::Graphics::UnlockedInTheMenu();
 	}
 	std::filesystem::remove_all(root);
 	std::puts("menu choices tests passed");

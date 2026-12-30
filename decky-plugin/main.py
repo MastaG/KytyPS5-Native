@@ -534,7 +534,7 @@ IMAGE_ROWS = {
     "KYTY_HLX_DESPECKLE": ("0", "1", "2"),
     "KYTY_FRAMEGEN": ("off", "fsr3", "fsr3_dynamic", "helixsr", "helixsr_dynamic", "mako", "mako_dynamic"),
     "KYTY_UPSCALE_OUTPUT": ("1080", "1440", "1800", ""),
-    "KYTY_FLIP_RATE": ("title", "0", "40", "1", "2"),
+    "KYTY_FLIP_RATE": ("title", "unlocked", "0", "40", "1", "2"),
     "KYTY_HLX_BACKEND": ("d3d12", "vulkan"),
     "KYTY_HELIXSR_FG_SIZE": ("half", "full"),
     "KYTY_MAKO_FG_VARIANT": ("flow", "game", "program"),
@@ -584,8 +584,9 @@ SHARPNESS_WRAPPER_MARK = "'KYTY_UPSCALER_SHARPNESS'"
 # despeckle row (2026-12-17); Kyty's menu changes it live.
 DESPECKLE = ("0", "1", "2")
 DESPECKLE_WRAPPER_MARK = "'KYTY_HLX_DESPECKLE'"
-# KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third, 40 forty frames a second (VRR on a 120 Hz screen).
-FLIP_RATES = ("title", "0", "40", "1", "2")
+# KYTY_FLIP_RATE: "title" the game's own rate, 0 a flip every vblank, 1 every second, 2 every third, 40 forty frames a second (VRR on a 120 Hz screen),
+# "unlocked" up to 120 on a 120 Hz screen beside the game's 60 vblanks.
+FLIP_RATES = IMAGE_ROWS["KYTY_FLIP_RATE"]
 # Render presets that fix the render size (a profile's runtime.taa.startup_render_presets): quality is the game's own
 # size (2560x1440 for PPSA38500, as on a base PS5), balanced and performance render below it.
 RENDER_PRESETS_BASE = ("quality", "balanced", "performance")

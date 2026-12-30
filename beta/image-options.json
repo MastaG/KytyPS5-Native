@@ -333,6 +333,13 @@
           "description": "The limit the game sets itself."
         },
         {
+          "key": "unlocked",
+          "value": "unlocked",
+          "label": "Unlocked",
+          "description": "Up to 120 fps. Some games stay at 60, some run too fast.",
+          "description_keeps_speed": "Up to 120 fps. The game keeps its normal speed."
+        },
+        {
           "key": "1x",
           "value": "0",
           "label": "60 fps (120 in 120 Hz mode)",
@@ -518,6 +525,30 @@
     {
       "code": "no_40",
       "text": "Needs a 120 Hz VRR screen"
+    },
+    {
+      "code": "unlocked_screen",
+      "text": "Needs a 120 Hz screen"
+    },
+    {
+      "code": "unlocked_output",
+      "text": "Needs 120 Hz: Decky, Settings"
+    },
+    {
+      "code": "unlocked_own",
+      "text": "The game already runs at up to 120 fps"
+    },
+    {
+      "code": "unlocked_limit",
+      "text": "{fps} fps with a frame limit"
+    },
+    {
+      "code": "unlocked_group",
+      "text": "60 fps with a second picture"
+    },
+    {
+      "code": "unlocked_framegen",
+      "text": "60 fps with frame generation"
     },
     {
       "code": "no_hook",

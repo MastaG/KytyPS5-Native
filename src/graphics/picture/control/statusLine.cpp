@@ -81,7 +81,8 @@ std::string FrameGenBrief(const Plan& plan, const ImageSettings& s) {
 }
 
 std::string CapText(const ImageSettings& s, const DisplayState& disp) {
-	return (s.fps_cap >= 0 && disp.refresh_hz > 0 ? "cap " : "cap: ") + CapLabel(s.fps_cap, disp);
+	const std::string label = CapLabel(s.fps_cap, disp);
+	return (disp.refresh_hz > 0 && label[0] >= '0' && label[0] <= '9' ? "cap " : "cap: ") + label;
 }
 } // namespace
 

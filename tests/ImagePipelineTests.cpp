@@ -169,6 +169,7 @@ void CatalogMatchesJson() {
 			CHECK(Str(h.options[o].label, jo["label"]));
 			CHECK(Str(h.options[o].description, jo["description"]));
 			CHECK(Str(h.options[o].missing, jo.value("missing", "")));
+			CHECK(Str(h.options[o].keeps_speed, jo.value("description_keeps_speed", "")));
 			CHECK(*h.options[o].missing == '\0' || ReasonText(h.options[o].missing) != h.options[o].missing); // (a code that has a text)
 		}
 	}
