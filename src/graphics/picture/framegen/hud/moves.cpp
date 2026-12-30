@@ -18,6 +18,7 @@ struct IndirectGroups {
 	uint32_t x = 0, y = 1, z = 1, n = 0, unused[4] {};
 };
 constexpr vk::DeviceSize kOfHud = 0, kOfCells = 32, kOfElements = 64, kOfClaims = 96, kOfBlocks = 128, kGroupBytes = 160;
+static_assert(sizeof(IndirectGroups) == kOfCells && kGroupBytes == 5 * sizeof(IndirectGroups));
 constexpr uint32_t       kBlockRow = 64; // kRow of hudPut.comp
 // ... what is set to 0 before a frame, and the counts, which are never.
 constexpr vk::DeviceSize kCountAt = kGroupBytes, kBrokenAt = kGroupBytes + 8, kMovingAt = kGroupBytes + 24, kCountsAt = kGroupBytes + 32;

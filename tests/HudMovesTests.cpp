@@ -296,7 +296,7 @@ private:
 		OneWay(Size size, bool ten): out(size, ten) {}
 	};
 	[[nodiscard]] uint64_t Bytes() const { return uint64_t {m_size.w} * m_size.h * 4; }
-	[[nodiscard]] bool     Skips(size_t way) { return static_cast<How>(way) == How::InTurns ? m_calls++ % 3 != 0 : static_cast<How>(way) == How::Skip; }
+	[[nodiscard]] bool     Skips(size_t way) { return static_cast<How>(way) == How::InTurns ? m_calls++ % 4 >= 2 : static_cast<How>(way) == How::Skip; }
 
 	static constexpr Size     kGuides {480, 270};
 	static constexpr uint64_t kOffset = 4096, kGuideBytes = kOffset + uint64_t {480} * 270 * 4;
@@ -327,7 +327,7 @@ private:
 	HostBuffer        m_transfer, m_guides;
 	Image             m_real, m_bare;
 	std::vector<std::unique_ptr<OneWay>> m_ways;
-	unsigned          m_calls = 0; // of the way in turns
+	unsigned          m_calls = 0; // of the way in turns: two so, two so. A frame has three calls: each of them comes both ways, and after each
 	Hud::Constants    m_constants;
 	Hud::Pair         m_pair;
 	Hud::Counts       m_before;

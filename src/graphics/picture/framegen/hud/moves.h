@@ -30,7 +30,8 @@ public:
 	// `skip`: each pass runs only where there is something for it, which the GPU finds out; what comes out is the same to the bit.
 	// The elements of a real frame, and if it `follows` the one looked at before, what each of them has gone. What it reads is there for compute shaders to read.
 	void Look(vk::CommandBuffer command, Constants constants, bool follows, bool skip, const Seen& real, const Seen& without_hud, vk::Buffer guides);
-	// That frame's HUD on a picture between the two, at constants.t. `out`: GENERAL, written by compute shaders before.
+	// That frame's HUD on a picture between the two, at constants.t. The GPU runs it after that Look and before the next one, whichever queue it goes to: with
+	// `skip` its list lies where the older frame's shapes were. `out`: GENERAL, written by compute shaders before.
 	void Put(vk::CommandBuffer command, Constants constants, bool ten_bit, bool skip, const Seen& real, const Seen& without_hud, vk::ImageView out);
 
 	// What the shaders have counted up to some submission that is through; none waits for it.
