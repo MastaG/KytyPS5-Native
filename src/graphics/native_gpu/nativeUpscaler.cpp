@@ -97,12 +97,9 @@ std::optional<Emulator::ModeSizes> ModeSizes(bool last_pass, bool start_plan) {
 // ---- The presenter ----
 // KYTY_FRAMEGEN_HUD_MOVES (live; on, 0 turns it off): in generated pictures the HUD elements that are tied to a place in the scene go with it, for a title whose
 // frames come without their HUD too.
-// KYTY_FRAMEGEN_HUD_SKIP (live; off, 1 turns it on): the GPU does that work only where there is HUD. The pictures are the same.
+// KYTY_FRAMEGEN_HUD_SKIP (live; on, 0 turns it off): the GPU does that work only where there is HUD. The pictures are the same.
 FrameGen::Hud::Wish HudMoves() {
-	static const Common::Live::Int on("KYTY_FRAMEGEN_HUD_MOVES", 1), skip("KYTY_FRAMEGEN_HUD_SKIP", 0);
-	static std::atomic<bool>       said = false;
-	const bool                     idle = on.Get() == 0 && skip.Get() != 0;
-	if (said.exchange(idle, std::memory_order_relaxed) != idle && idle) std::fprintf(stderr, "[frame generation] KYTY_FRAMEGEN_HUD_SKIP: nothing to do with KYTY_FRAMEGEN_HUD_MOVES=0\n");
+	static const Common::Live::Int on("KYTY_FRAMEGEN_HUD_MOVES", 1), skip("KYTY_FRAMEGEN_HUD_SKIP", 1);
 	return FrameGen::Hud::WishFor(on.Get() != 0, skip.Get() != 0);
 }
 } // namespace

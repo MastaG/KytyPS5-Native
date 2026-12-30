@@ -36,7 +36,7 @@ void Step::Free() {
 
 void Step::Want(Wish wish) {
 	const bool on = wish != Wish::Off, skip = wish == Wish::OnSkip;
-	if (std::exchange(m_skip, skip) != skip && on) Say(skip ? "looked for and put on only where there is any (KYTY_FRAMEGEN_HUD_SKIP=1)" : "looked for and put on over the whole picture (KYTY_FRAMEGEN_HUD_SKIP=0)");
+	if (std::exchange(m_skip, skip) != skip && on) Say(skip ? "looked for and put on only where there is any (KYTY_FRAMEGEN_HUD_SKIP)" : "looked for and put on over the whole picture (KYTY_FRAMEGEN_HUD_SKIP=0)");
 	if (std::exchange(m_on, on) != on && !on) {
 		if (m_moves.Now() != nullptr && m_generated != 0) Tell();
 		m_failed = false; // (on again tries again)
