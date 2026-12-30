@@ -7,8 +7,8 @@
 namespace Picture::FrameGen::Fsr3 {
 
 Works::Works(GraphicContext& graphics, const Settings& settings, std::shared_ptr<Health> health)
-    : settings_(settings), health_(std::move(health)), ffx(graphics, *health_, Fallbacks(settings_), settings_.half_precision, settings_.filtered_reads, settings_.fill_image), inputs(graphics, settings_),
-      check(graphics, settings_.check_from_flow_copy) {}
+    : settings_(settings), health_(std::move(health)), ffx(graphics, *health_, Fallbacks(settings_), settings_.half_precision, settings_.filtered_reads, settings_.fill_image, settings_.own_queue ? Queues::Any : Queues::Graphics), inputs(graphics, settings_),
+      check(graphics, settings_.check_from_flow_copy, settings_.own_queue ? Queues::Any : Queues::Graphics) {}
 
 Works::~Works() {
 	ffx.Free();

@@ -48,6 +48,9 @@ struct Settings {
 
 	bool hud_moves = false; // HUD elements go with the scene, for the memory it takes (Generator::SetHudMoves turns it on)
 
+	// Its commands can go to the presenter's own compute queue: pictures are scaled by a compute pass, and what it makes belongs to both queues.
+	bool own_queue = false;
+
 	DumpSettings dump;
 };
 

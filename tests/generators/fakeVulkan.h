@@ -25,6 +25,7 @@ const std::vector<std::string>& Broken();
 
 // An image of the presenter's in `layout`; it is not counted as living.
 vk::Image PresenterImage(vk::Extent2D extent, vk::Format format, vk::ImageLayout layout);
+vk::ImageView PresenterView(vk::Image image);
 void      MoveTo(vk::Image image, vk::ImageLayout layout); // the presenter's own barrier
 
 struct Push { // a dispatch, with the constants pushed for it
@@ -37,6 +38,9 @@ int               Fills();      // vkCmdFillBuffer so far
 
 // ---- 16-bit floats in shaders: a device has none until this, after Restart. A shader that uses them without is written down as broken.
 void HasHalf(Libs::Graphics::GraphicContext& graphics);
+// ---- The presenter has a compute queue of its own, after Restart: what such a queue cannot do, and what is made for one queue alone, is written down as broken.
+void HasOwnQueue(Libs::Graphics::GraphicContext& graphics);
+int  OwnQueueWaits(); // how often it was waited for until idle
 int  HalfShaders(); // shaders made so far that use them
 
 // ---- The shared timeline, one at a time

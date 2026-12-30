@@ -20,6 +20,10 @@ struct Target {
 	vk::Rect2D          marked;         // a real frame: what lies there belongs to its scene, though the game's picture without HUD does not have it (KYTY_FKAT); empty: nothing
 };
 
+// On which of the presenter's queues the generator's commands run: on the graphics queue alone, or on any, now on this one and now on that one, and with nothing
+// that a compute queue cannot do.
+enum class Queues : uint8_t { Graphics, Any };
+
 // An image of Kyty's own, with the layout it was last left in.
 struct OwnedImage {
 	Libs::Graphics::VulkanImage image;
@@ -38,12 +42,12 @@ inline vk::Extent2D ExtentOf(Size s) { return {s.w, s.h}; }
 
 VkImageCreateInfo InfoOf(vk::Format format, vk::Extent2D extent, vk::ImageUsageFlags usage);
 
-[[nodiscard]] bool MakeImage(GraphicContext& g, OwnedImage& i, vk::Format format, vk::Extent2D extent, vk::ImageUsageFlags usage);
+[[nodiscard]] bool MakeImage(GraphicContext& g, OwnedImage& i, vk::Format format, vk::Extent2D extent, vk::ImageUsageFlags usage, Queues queues);
 void               FreeImage(GraphicContext& g, OwnedImage& i); // one that was never made: nothing
 // One the frames are scaled through: made anew when it has another size or format than asked, once the GPU is idle.
-[[nodiscard]] bool FitImage(GraphicContext& g, OwnedImage& i, vk::Format format, vk::Extent2D extent, bool storage = false);
+[[nodiscard]] bool FitImage(GraphicContext& g, OwnedImage& i, vk::Format format, vk::Extent2D extent, Queues queues, bool storage = false);
 vk::ImageView      MakeView(GraphicContext& g, const OwnedImage& i); // null: failed
-void               WaitIdle(GraphicContext& g);
+void               WaitIdle(GraphicContext& g, Queues queues); // those the generator uses
 
 // Who touches an image, on one side of a barrier.
 struct Use {
@@ -62,7 +66,7 @@ inline constexpr Use kAny {vk::PipelineStageFlagBits2::eAllCommands, vk::AccessF
 void Barrier(vk::CommandBuffer command, vk::Image image, vk::ImageLayout from, vk::ImageLayout to, Use before, Use after);
 void Barrier(vk::CommandBuffer command, vk::Buffer buffer, Use before, Use after); // the whole buffer
 
-// The whole of `from` (TRANSFER_SRC_OPTIMAL) scaled to the whole of `to` (TRANSFER_DST_OPTIMAL), linear filter.
+// The whole of `from` (TRANSFER_SRC_OPTIMAL) scaled to the whole of `to` (TRANSFER_DST_OPTIMAL), linear filter. On the graphics queue only: Scaler knows the other way.
 void Blit(vk::CommandBuffer command, vk::Image from, vk::Extent2D from_size, vk::Image to, vk::Extent2D to_size);
 void CopyPlane(vk::CommandBuffer command, vk::Buffer from, const GuidePlane& plane, const OwnedImage& to); // TRANSFER_DST_OPTIMAL
 

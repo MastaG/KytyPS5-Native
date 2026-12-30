@@ -61,8 +61,8 @@ void WriteFiles(const std::string& dir, int n, const std::vector<uint8_t>& pictu
 
 } // namespace
 
-FrameDump::FrameDump(GraphicContext& graphics, const DumpSettings& settings, std::chrono::steady_clock::time_point started)
-    : g(graphics), dir(settings.dir), started(started), schedule(settings.at_seconds, settings.frames), on(!settings.dir.empty()) {}
+FrameDump::FrameDump(GraphicContext& graphics, const DumpSettings& settings, std::chrono::steady_clock::time_point started, Queues queues)
+    : queues(queues), g(graphics), dir(settings.dir), started(started), schedule(settings.at_seconds, settings.frames), on(!settings.dir.empty()) {}
 
 double FrameDump::SinceStart() const {
 	return std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
@@ -82,6 +82,7 @@ bool FrameDump::MakeMemory(uint64_t bytes) {
 	info.size             = bytes;
 	info.usage            = vk::BufferUsageFlagBits::eTransferDst;
 	info.sharingMode      = vk::SharingMode::eExclusive;
+	if (queues == Queues::Any) g.ShareWithPresentQueue(info);
 	const auto new_buffer = g.device.createBuffer(info);
 	if (new_buffer.result != vk::Result::eSuccess) return false;
 	const auto needs = g.device.getBufferMemoryRequirements(new_buffer.value);
@@ -149,7 +150,7 @@ void FrameDump::Copy(vk::CommandBuffer command, const Pictures& p) const {
 		copy(p.without_hud, L::eTransferSrcOptimal, numbers.frame, DumpLayout::WithoutHud);
 		back(p.without_hud, kShaderRead);
 	}
-	back(p.real.image, {vk::PipelineStageFlagBits2::eComputeShader | vk::PipelineStageFlagBits2::eFragmentShader, vk::AccessFlagBits2::eShaderRead});
+	back(p.real.image, kAnyRead);
 	back(p.depth.Get(), kShaderRead);
 	back(p.motion.Get(), kShaderRead);
 	Barrier(command, buffer, kCopyWrite, {vk::PipelineStageFlagBits2::eHost, vk::AccessFlagBits2::eHostRead});
