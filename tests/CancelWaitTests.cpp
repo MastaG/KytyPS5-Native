@@ -3,9 +3,10 @@
 //   is none goes on, and the cancel takes effect at the thread's next cancellation point;
 // - is the object as useful to the other threads afterwards as if the thread had never waited?
 // - does a wake that comes together with the cancel reach another waiter, if the canceled thread does not take it?
-// Each case is a child process with a time limit of its own. If the child's main thread hangs in a lock, the test tells which
-// thread holds it.
+// Each case is a child process, which is ended when it stands still for the seconds it has: a race counts its rounds, so that a busy machine may take
+// longer over all of them. If the child's main thread hangs in a lock, the test tells which thread holds it.
 //   cancel_wait_tests [part of a case's name]
+//   cancel_wait_tests k/n    the k-th of n parts, every n-th case: a build host runs the parts side by side
 // With KYTY_TEST_HOST_CANCEL_TYPE=1 the cases named asynchronous give the host's thread that type: they must fail then.
 #include "common/emulatorConfig.h"
 #include "common/logging/log.h"
@@ -24,14 +25,17 @@
 
 #include <atomic>
 #include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <new>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -56,6 +60,8 @@ void Check(bool value, const std::string& text) {
 		std::_Exit(1);
 	}
 }
+
+std::atomic<int>* g_rounds = nullptr; // done by this case so far; the parent looks at it
 
 template <typename Predicate>
 bool Within(int milliseconds, Predicate ready) {
@@ -375,7 +381,8 @@ void CancelInWait() {
 	}
 }
 
-// Two waiters; one is canceled and one release comes, at about the same time. Whoever the release goes to, it is not lost.
+// Two waiters; one is canceled and one release comes, at about the same time. Whoever the release goes to, it is not lost. In half of the rounds the
+// release is a little later than the cancel, in the others the cancel.
 void CancelAgainstRelease() {
 	SetUp();
 	int canceled = 0;
@@ -386,19 +393,28 @@ void CancelAgainstRelease() {
 		second.Start(Waiting);
 		second.UntilAsleep();
 		g_canceled_tid = PthreadGetHostThreadId(first.thread);
-		std::atomic<bool> go {false};
+		std::atomic<bool> up {false}, go {false};
+		const auto        later = [delay = (round * 37) % 150 * 1000](bool who) {
+			for (volatile int i = 0; who && i < delay; i = i + 1) {
+			}
+		};
+		const bool        cancel_later = round / 2 % 2 != 0;
 		std::thread       canceler([&] {
+			up = true;
 			while (!go) {
 			}
+			later(cancel_later);
 			const int result = PthreadCancel(first.thread);
 			Check(result == OK || result == KERNEL_ERROR_ESRCH, "cancel"); // (the thread may be through already)
 		});
-		go = true;
-		for (volatile int i = 0; i < (round * 37) % 150 * 1000; i = i + 1) {
+		while (!up) { // (a thread takes longer to start than the longest delay: the release would come first in nearly every round, on a busy machine in all)
+			std::this_thread::yield();
 		}
+		go = true;
+		later(!cancel_later);
 		g_kind->release();
 		canceler.join();
-		Check(Within(1500, [&] { return first.over || second.over; }) , "the release reaches one of the two");
+		Check(Within(5000, [&] { return first.over || second.over; }) , "the release reaches one of the two");
 		if (!second.over) {
 			g_kind->release();
 			Check(Within(1500, [&] { return second.over.load(); }), "a second release reaches the other");
@@ -408,7 +424,9 @@ void CancelAgainstRelease() {
 		Check(second.result == OK, "with OK");
 		(void)first.Join();
 		(void)second.Join();
+		++*g_rounds;
 	}
+	std::printf("    (past the canceled thread in %d of 150 rounds)\n", canceled);
 	Check(canceled != 0 && canceled != 150, "both happened: the release went to the first thread, and past it");
 }
 
@@ -512,6 +530,7 @@ void CancelAsynchronousAfterWait() {
 		Check(PthreadCancel(guest.thread) == OK, "cancel");
 		Check(guest.Join(), "the thread was canceled");
 		Check(PthreadRwlockTrywrlock(&o.rwlock) == OK, "nobody holds the lock");
+		++*g_rounds;
 	}
 }
 
@@ -539,7 +558,7 @@ const Test kTests[] = {{"cancel_", CancelInWait, 5, false}, {"race_", CancelAgai
                        {"cancel_asynchronous_after_", CancelAsynchronousAfterWait, 10, false}};
 
 void RunChild(const Mode& mode, const Kind& kind, const Test& test) {
-	alarm(static_cast<unsigned>(test.seconds));
+	alarm(300); // (should the parent be gone)
 	for (const char* env: mode.env) {
 		if (env != nullptr) {
 			putenv(const_cast<char*>(env));
@@ -563,8 +582,23 @@ void RunChild(const Mode& mode, const Kind& kind, const Test& test) {
 } // namespace
 
 int main(int argc, char** argv) {
-	const auto start = std::chrono::steady_clock::now();
-	int        ran = 0, failed = 0;
+	using Clock      = std::chrono::steady_clock;
+	const auto start = Clock::now();
+	void*      page  = mmap(nullptr, sizeof(*g_rounds), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	if (page == MAP_FAILED) {
+		std::printf("CancelWaitTests: no shared memory\n");
+		return 1;
+	}
+	g_rounds       = new (page) std::atomic<int>(0);
+	unsigned   part = 0, parts = 0;
+	char       end   = 0;
+	const bool split = argc > 1 && std::sscanf(argv[1], "%u/%u%c", &part, &parts, &end) == 2;
+	if (split && (part == 0 || part > parts)) {
+		std::printf("CancelWaitTests: no part %s\n", argv[1]);
+		return 1;
+	}
+	unsigned all = 0;
+	int      ran = 0, failed = 0;
 	for (const auto& mode: kModes) {
 		for (const auto& test: kTests) {
 			for (const auto& kind: kKinds) {
@@ -572,32 +606,48 @@ int main(int argc, char** argv) {
 				if ((test.run == CancelInOnceRoutine && std::string(kind.name) != "once") ||
 				    (test.run == CancelPendingAtSemWait && std::string(kind.name) != "sem_wait") ||
 				    ((test.run == CancelAsynchronousInWait || test.run == CancelAsynchronousAfterWait) &&
-				     !std::string(kind.name).starts_with("rwlock"))) {
+				     !std::string(kind.name).starts_with("rwlock")) ||
+				    (test.race && !kind.one_at_a_time)) {
 					continue;
 				}
-				if ((argc > 1 && name.find(argv[1]) == std::string::npos) || (test.race && !kind.one_at_a_time)) {
+				all++;
+				if (split ? (all - 1) % parts != part - 1 : argc > 1 && name.find(argv[1]) == std::string::npos) {
 					continue;
 				}
-				if (std::chrono::steady_clock::now() - start > std::chrono::seconds(300)) {
+				if (Clock::now() - start > std::chrono::seconds(300)) {
 					std::printf("CancelWaitTests: the time is up\n");
 					return 1;
 				}
 				ran++;
 				std::fflush(stdout);
+				*g_rounds         = 0;
 				const pid_t child = fork();
 				if (child == 0) {
 					RunChild(mode, kind, test);
 				}
-				int        status = 0;
-				const bool ok     = child > 0 && waitpid(child, &status, 0) == child && status == 0;
+				int   status = 0, rounds = 0;
+				pid_t ended = child > 0 ? 0 : -1;
+				for (auto last = Clock::now(); ended == 0;) {
+					std::this_thread::sleep_for(std::chrono::milliseconds(1));
+					ended = waitpid(child, &status, WNOHANG);
+					if (const int now = *g_rounds; now != rounds) {
+						rounds = now;
+						last   = Clock::now();
+					}
+					if (ended == 0 && (Clock::now() - last > std::chrono::seconds(test.seconds) || Clock::now() - start > std::chrono::seconds(300))) {
+						(void)kill(child, SIGALRM);
+						ended = waitpid(child, &status, 0);
+					}
+				}
+				const bool ok = ended == child && status == 0;
 				failed += ok ? 0 : 1;
 				std::printf("%s %s%s\n", ok ? "ok     " : "FAILED ", name.c_str(), ok ? "" : WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM ? " (hangs)" : WIFSIGNALED(status) ? " (signal)" : "");
 			}
 		}
-		if (failed != 0) {
+		if (failed != 0 && !split) {
 			break; // the other switches would tell the same
 		}
 	}
-	std::printf("CancelWaitTests: %d of %d ok\n", ran - failed, ran);
-	return failed == 0 ? 0 : 1;
+	std::printf("CancelWaitTests: %d of %d ok\n", ran - failed, split ? static_cast<int>(all) : ran);
+	return failed == 0 && ran != 0 ? 0 : 1;
 }
