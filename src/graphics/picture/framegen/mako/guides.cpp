@@ -85,6 +85,7 @@ vk::Buffer Guides::Import(int fd, uint64_t size, std::string* why) {
 	info.size         = size;
 	info.usage        = vk::BufferUsageFlagBits::eStorageBuffer | vk::BufferUsageFlagBits::eTransferSrc; // (helix/ copies out of it)
 	info.sharingMode  = vk::SharingMode::eExclusive;
+	m_graphics.ShareWithPresentQueue(info);
 	const auto buffer = m_graphics.device.createBuffer(info);
 	if (buffer.result != vk::Result::eSuccess) {
 		::close(fd);
