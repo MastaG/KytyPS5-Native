@@ -53,9 +53,11 @@ void Headset::Look() {
 		Log::WriteToConsoleAndLog(fmt::format("KytyLink: the headset's controllers: {} ({}), buttons {:#x} and {:#x}, feel fingers at {:#x} and {:#x}, grips: {}, {}\n", about.name.data(), ProfileName(pad),
 		                                      about.hand_buttons[0], about.hand_buttons[1], about.hand_feels[0], about.hand_feels[1], grips(0), grips(1)));
 	}
-	auto&    g       = Vr::Shared();
-	uint32_t read    = 0;
-	uint64_t read_us = 0;
+	auto&             g       = Vr::Shared();
+	const std::string kind    = controllers ? ProfileName(pad) : std::string {};
+	bool              others  = false;
+	uint32_t          read    = 0;
+	uint64_t          read_us = 0;
 	{
 		const auto&     s = headset.state;
 		std::lock_guard lock(g.input_mutex);
@@ -78,7 +80,8 @@ void Headset::Look() {
 		m_first     = false;
 		g.input[0]  = hands[0];
 		g.input[1]  = hands[1];
-		g.hands_kind = controllers ? ProfileName(pad) : std::string {};
+		others      = controllers && kind != g.hands_kind;
+		g.hands_kind = kind;
 		read        = g.read;
 		read_us     = g.read_us;
 		g.heard     = controllers ? pad.heard_us : 0;
@@ -86,6 +89,9 @@ void Headset::Look() {
 		Vr::SenseButtons(g.input);
 		g.input[0].at_ms = g.input[1].at_ms = g.clock.Step(g.state_ms);
 		Controller::g_headset_vibration_port.store(hands[0].connected || hands[1].connected, std::memory_order_relaxed);
+	}
+	if (others) { // (the pad may be there already, with the settings of those before)
+		Controller::HeadsetHandsChanged();
 	}
 	if (controllers && read != m_read) { // (it changes here alone what there is to read: none is missed)
 		m_read = read;

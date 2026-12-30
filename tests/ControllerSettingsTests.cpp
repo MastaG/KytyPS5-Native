@@ -1607,9 +1607,12 @@ void TestSenseFingers() {
 		FarPadState Look() override { return {}; }
 		void        Motors(uint16_t, uint16_t) override {}
 		Facts       Now() const override { return {.headset = true}; }
-		std::string HandsKind() const override { return "frame_controller_valve"; }
+		std::string HandsKind() const override { return kind; }
+		std::string kind = "frame_controller_valve";
 	};
-	FarPads::Add(5, std::make_shared<Hands>());
+	const auto far = std::make_shared<Hands>();
+	HeadsetHandsChanged(); // (none is there yet)
+	FarPads::Add(5, far);
 	Connect(5);
 	Check(PadProfiles::PadKind(5) == "headset-frame_controller_valve", "the headset's controllers have not the kind they say");
 	Vr::headset_state = Vr::HeadsetState::Worn;
@@ -1744,6 +1747,17 @@ void TestSenseFingers() {
 	r.primary = true;
 	(void)read();
 	Check(Vr::first_press == "Sense controllers", "the first press was not noted");
+	// The player takes others in his hands: the same pad, with the settings of their kind.
+	rest();
+	PadProfiles::SetStrengthPercent(5, Profiles::Grip, 2);
+	Check(!r1(1.0f), "off for the first kind");
+	far->kind = "touch_controller";
+	HeadsetHandsChanged();
+	Check(HeadsetPadId() == 5 && PadProfiles::PadKind(5) == "headset-touch_controller" && r1(1.0f), "other controllers have the settings of those before");
+	far->kind = "frame_controller_valve";
+	HeadsetHandsChanged();
+	(void)r1(0.0f);
+	Check(!r1(1.0f), "the first ones have lost theirs");
 	Disconnect(5);
 	FarPads::Remove(5);
 	Check(PadClose(left) == OK && PadClose(right) == OK, "the ports did not close");
@@ -1796,6 +1810,13 @@ void TestHeadsetProfiles() {
 	Check(Profiles::StrengthPercent(8, S::Grip) == 0 && Profiles::ShippedStrength(8, S::Grip) == 2 && Profiles::HandAngle(8) == 0 && Profiles::ShippedTarget(8, "South").empty(),
 	      "the game's defaults for one kind, or the player's line under them");
 	unsetenv("KYTY_TITLE_DEFAULTS_DIR");
+	// The same again is nothing new; another kind is, for whoever keeps a pad's mapping.
+	const auto revision = Profiles::Revision();
+	Profiles::NoteHeadset(8, "frame_controller_valve");
+	Profiles::NoteHeadset(11, "touch_controller");
+	Check(Profiles::Revision() == revision, "a pad that is as it was changed something");
+	Profiles::NoteHeadset(8, "touch_controller");
+	Check(Profiles::Revision() != revision && Profiles::ShippedTarget(8, "South") == "Cross", "a pad of another kind keeps its mapping");
 }
 
 // Both Sense controllers read at once, and shaken one by one, as PPSA01556 does.

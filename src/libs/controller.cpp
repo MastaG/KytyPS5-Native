@@ -1834,6 +1834,13 @@ void Connect(int id) {
 	}
 }
 
+void HeadsetHandsChanged() {
+	Common::LockGuard lock(g_router_mutex); // (as in Connect: whichever of the two is later asks for the kind later)
+	if (const auto far = FarPads::Find(g_headset_pad); far != nullptr) {
+		PadProfiles::NoteHeadset(g_headset_pad, far->HandsKind());
+	}
+}
+
 void PadChosen() {
 	std::shared_ptr<FarPad> far;
 	{

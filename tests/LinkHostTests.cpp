@@ -2145,6 +2145,20 @@ void ThePads(Gpu& gpu) {
 	hands.grips = {};
 	hands.second_stages = {};
 	CHECK(with([&] { return senses().fingers[0].touch == 0 && Vr::ReadController(0).felt == 0; }));
+	// Others in the middle of it, on the same pad, and the first ones again: each kind has its own settings.
+	{
+		using namespace Controller::PadProfiles;
+		const int  id    = Controller::HeadsetPadId();
+		const auto other = [&](const char* profile, const char* kind) {
+			touch.profile = {};
+			std::strcpy(touch.profile.data(), profile);
+			pads.Describe(touch);
+			return with([&] { return PadKind(id) == kind; }) && Controller::HeadsetPadId() == id;
+		};
+		SetStrengthPercent(id, Strength::Grip, 2);
+		CHECK(other("/interaction_profiles/oculus/touch_controller", "headset-touch_controller") && StrengthPercent(id, Strength::Grip) == -1);
+		CHECK(other("/interaction_profiles/valve/frame_controller_valve", "headset-frame_controller_valve") && StrengthPercent(id, Strength::Grip) == 2);
+	}
 	CHECK(!with([] { return Pad(1).connected || Pad(1).buttons != 0; }, 100));
 	CHECK(Controller::PadPlayer(Controller::HeadsetPadId()) == 0);
 	app.session.Disconnect();

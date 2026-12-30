@@ -89,7 +89,7 @@ std::string KindLabel(std::string_view kind);
 // A pad connects (its kind is known from then on, and its profile is read) or disconnects.
 void NotePad(int id, uint16_t vendor, uint16_t product, SDL_GamepadType type);
 void ForgetPad(int id);
-// The pad that a headset's controllers are together: kind "headset-<which>", or "headset" when that is not known.
+// The pad that a headset's controllers are together: kind "headset-<which>", or "headset" when that is not known. Again with others, when they change.
 void NoteHeadset(int id, std::string_view which = {});
 [[nodiscard]] bool IsHeadset(std::string_view kind);
 // "" when the pad has not been noted.

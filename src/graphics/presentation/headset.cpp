@@ -141,6 +141,7 @@ void HeadsetGone(HeadsetSource& source) {
 		g.worn      = false;
 		g.come_back = {};
 		g.input[0] = g.input[1] = {};
+		g.hands_kind.clear();
 		g.head                  = {};
 		g.gaze                  = {};
 		g.shake                 = {}; // (one that comes back must not shake with what the title set before)

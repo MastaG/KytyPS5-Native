@@ -82,6 +82,7 @@ void Say(bool worn, float x, bool left = true) {
 	g.worn               = worn;
 	g.head               = {.valid = true, .position = {x, 0, 0}};
 	g.input[0].connected = left;
+	g.hands_kind         = "touch_controller";
 }
 
 void SideBySide() {
@@ -143,6 +144,7 @@ void SideBySide() {
 	const int steps = g_pad_steps;
 	Vr::HeadsetGone(app);
 	CHECK(Vr::HeadsetNow() == Absent && Vr::HeadsetName().empty() && !Vr::ReadHead().pose.valid && !Vr::ReadController(0).connected && g_pad_steps == steps + 1);
+	CHECK(Vr::Shared().hands_kind.empty()); // (the next one's controllers are not these)
 	CHECK(Vr::HeadsetSpreadsOut()); // the title's pictures under way are still made as they were
 	CHECK(Vr::HeadsetCame(here, here_facts) && !Vr::HeadsetCame(app, app_facts));
 	CHECK(Vr::HeadsetNow() == Worn && Vr::HeadsetWorn(here) && Vr::HeadsetName() == "Headset" && !Vr::HeadsetSpreadsOut() && !Vr::HeadsetVibrates() && Vr::HeadsetEyeSize().height == 1100);

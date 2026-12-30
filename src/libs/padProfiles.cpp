@@ -417,8 +417,12 @@ static void NoteKind(int id, std::string kind) {
 		LoadShipped(kind, profile);
 		g_profiles.emplace(kind, std::move(profile));
 	}
-	// No revision change: noting a pad changes no other pad's mapping.
-	g_pad_kinds[id] = std::move(kind);
+	// No revision change for a new pad: noting it changes no other pad's mapping. One that becomes another kind has another mapping.
+	auto& now = g_pad_kinds[id];
+	if (!now.empty() && now != kind) {
+		g_revision.fetch_add(1, std::memory_order_acq_rel);
+	}
+	now = std::move(kind);
 }
 
 void NotePad(int id, uint16_t vendor, uint16_t product, SDL_GamepadType type) {
