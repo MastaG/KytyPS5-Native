@@ -1375,9 +1375,9 @@ class RunScriptPresetTest(unittest.TestCase):
         del presets["game_lines"]
         with open(path, "w") as f:
             json.dump(prof, f)
-        self.assertEqual(told(KYTY_RENDER_RESOLUTION="game"), ["render", "the game's own size", "1440p"])
+        self.assertEqual(told(KYTY_RENDER_RESOLUTION="game"), ["render", "the game's size", "1440p"])
         self.assertEqual(told(KYTY_RENDER_RESOLUTION="scale:75"), ["render", "Scale 75 %", "1440p"])
-        self.assertEqual(told(KYTY_UPSCALE_PRESET="dynamic"), ["render", "the game's own size", "1440p"])
+        self.assertEqual(told(KYTY_UPSCALE_PRESET="dynamic"), ["render", "the game's size", "1440p"])
         self.assertEqual(told(KYTY_RENDER_RESOLUTION="fixed:1080"), [""])
         self.assertEqual(told(KYTY_RENDER_RESOLUTION="game", KYTY_UPSCALER="game"), [""])  # its own upscaler takes any size
         # Without presets the game keeps its own size, which is what was asked for.
@@ -1394,7 +1394,7 @@ class RunScriptPresetTest(unittest.TestCase):
         path = os.path.join(here, "PPSA00009-01.000.000-x.json")
         with open(path) as f:
             prof = json.load(f)
-        own, why = "the game's own size", "This version of the game renders at its own size only"
+        own, why = "the game's size", "This version of the game renders at its own size only"
         for lines in (1080, None):  # with its own height known, and not
             if lines is None:
                 del prof["runtime"]["taa"]["startup_render_presets"]["game_lines"]

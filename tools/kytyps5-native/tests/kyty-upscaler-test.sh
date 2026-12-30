@@ -76,7 +76,7 @@ run
 check "upscaler game" '[ "$(envv KYTY_UPSCALER)" = game ]'
 check "no preset, no output, no patch" '[ -z "$(envv KYTY_UPSCALE_PRESET)$(envv KYTY_UPSCALE_OUTPUT)$(envv KYTY_RENDER_PRESET_PATCH)" ]'
 check "fallback reported (G47)" '[ "$(envv KYTY_FALLBACKS)" = "upscaler|HLX FSR 4.1.2 Lite|Game|Its files are missing on this PC|off|game|files_missing" ]'
-check "fallback notice" 'grep -q "^KYTY_NOTICE_TEXT=.*HLX FSR 4.1.2 Lite isn.t running. Using the game.s upscaler instead: its files are missing on this PC\.$" "$T/emu-env"'
+check "fallback notice" 'grep -q "^KYTY_NOTICE_TITLE=.*Upscaler: Game$" "$T/emu-env" && grep -q "^KYTY_NOTICE_TEXT=.*Not HLX FSR 4.1.2 Lite: files missing$" "$T/emu-env"'
 check "fallback logged, with the cause" 'grep -rq "upscaler: asked HLX FSR 4.1.2 Lite, running Game: Its files are missing on this PC (no HLX helper (hlx/hlx_server.exe.so))" "$T/out" "$T/share" 2> /dev/null'
 check "the menu greys HLX: KYTY_HLX_MISSING" '[ "$(envv KYTY_HLX_MISSING)" = missing:hlx_helper ]'
 rm -rf "$T"
@@ -139,7 +139,7 @@ check "two fallbacks" '[ "$(envv KYTY_FALLBACKS | tr ";" "\n" | cut -d"|" -f1 | 
 check "PSSR to Standard" 'envv KYTY_FALLBACKS | grep -q "source|PSSR (as on PS5 Pro)|Standard|It isn.t available for this version of the game|off|standard|other_version;"'
 check "the title and version in the log" 'grep -q "for this version of the game (no PSSR route for $ID 01.000.000)" "$T/share/KytyPS5-Native/logs/$ID.log"'
 check "1080 to 4K" 'envv KYTY_FALLBACKS | grep -q "output|1080p|4K|It is not available for this game|off|2160|not_this_game$" && [ -z "$(envv KYTY_UPSCALE_OUTPUT)" ]'
-check "notices named as the rows" 'grep -q "Image source changed$" "$T/emu-env" && grep -q "^Upscale to changed$" "$T/emu-env"'
+check "notices named as the rows" 'grep -q "Image source: Standard$" "$T/emu-env" && grep -q "^Upscale to: 4K$" "$T/emu-env"'
 rm -rf "$T"
 
 echo "== output 1080 on a game that takes it: with FSR 3.1, and kept beside the game's own upscaler"
@@ -156,8 +156,8 @@ setup fsr3 0 KYTY_UPSCALE_PRESET=dynamic
 run
 check "quality patch" 'patch_is quality'
 check "no height for the menu: the profile has none" '[ -z "$(envv KYTY_MENU_GAME_LINES)" ]'
-check "said" 'envv KYTY_FALLBACKS | grep -q "^render|the game.s own size|1440p|FSR 3.1.6 (Kyty) needs one fixed size|off|fixed:1440|needs_fixed$"'
-check "notice, in words for a size" 'grep -q "1440p is used instead of the game.s own size: FSR 3.1.6 (Kyty) needs one fixed size\.$" "$T/emu-env"'
+check "said" 'envv KYTY_FALLBACKS | grep -q "^render|the game.s size|1440p|FSR 3.1.6 (Kyty) needs one fixed size|off|fixed:1440|needs_fixed$"'
+check "notice, in words for a size" 'grep -q "Render resolution: 1440p$" "$T/emu-env" && grep -q "Not the game.s size: needs Fixed$" "$T/emu-env"'
 rm -rf "$T"
 
 echo "== title-defaults game (unchanged)"
@@ -410,8 +410,8 @@ if [ -f "$REPO/beta/title-defaults/PPSA21567.json" ]; then
 	check "marked untested" '[ "$(envv KYTY_MENU_PROFILE_UNTESTED)" = 1 ]'
 	check "title-defaults preset" '[ "$(envv KYTY_UPSCALE_PRESET)" = performance ]'
 	check "patch left out: its original bytes are not in this executable" '[ -z "$(envv KYTY_RENDER_PRESET_PATCH)" ]'
-	check "said" 'envv KYTY_FALLBACKS | grep -q "render|1080p|the game.s own size|This version of the game renders at its own size only|off|game|own_size_only"'
-	check "notice starts as a sentence" 'grep -q "The game.s own size is used instead of 1080p: this version of the game renders at its own size only\.$" "$T/emu-env"'
+	check "said" 'envv KYTY_FALLBACKS | grep -q "render|1080p|the game.s size|This version of the game renders at its own size only|off|game|own_size_only"'
+	check "notice, what runs in words" 'grep -q "Render resolution: The game.s size$" "$T/emu-env" && grep -q "Not 1080p: only its own size$" "$T/emu-env"'
 	check "the patch in the log" 'grep -q "its own size only (.*\.json does not match this executable)" "$T/share/KytyPS5-Native/logs/$ID.log"'
 	check "every preset offered" '[ "$(envv KYTY_MENU_RENDER_PRESETS)" = dlaa,ultra_quality,quality,balanced,performance,ultra_performance ]'
 	rm -rf "$T"

@@ -795,14 +795,21 @@ FALLBACK_REASONS = {
     'not_this_game': ("not in this game", "It is not available for this game"),
 }
 # END image-options
-FALLBACKS = []
+FALLBACKS, NOTICES = [], []
 # runs: (the menu file's value of what runs, its name). code: FALLBACK_REASONS; x is its {x}, more follows its text. waits: it comes by itself at
 # another start, so the choice stays the player's. The fields: picture/control/fallbacks.h, ParseFallbacks.
 def fallback(row, asked, runs, code, detail='', waits=False, x='', more=''):
-    why = FALLBACK_REASONS.get(code, ('', code))[1].replace('{x}', x) + more
+    brief, why = (t.replace('{x}', x) for t in FALLBACK_REASONS.get(code, (code, code)))
+    why += more
     print('kytyps5-run: %s: asked %s, running %s: %s%s' % (row, asked, runs[1], why, ' (%s)' % detail if detail else ''), file=sys.stderr)
     clean = lambda s: ' '.join(str(s).replace('|', '/').replace(';', ',').split())[:120]
-    if len(FALLBACKS) < 16: FALLBACKS.append('|'.join(clean(f) for f in (row, asked, runs[1], why, 'paused' if waits else 'off', runs[0], code)))
+    if len(FALLBACKS) == 16: return
+    FALLBACKS.append('|'.join(clean(f) for f in (row, asked, runs[1], why, 'paused' if waits else 'off', runs[0], code)))
+    # "Upscaler: Game" / "Not HLX FSR 4.1.2 Lite: files missing"; one that comes by itself: "Upscaler" / "HLX DLSS (Model E) paused: set-up stopped"
+    label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Upscale to', 'source': 'Image source', 'hdr': 'HDR',
+             'render': 'Render resolution', 'hlx_backend': 'HLX DLSS backend'}.get(row, row.replace('_', ' ').capitalize())
+    # (HDR's title is its row; and without a set-up nothing comes by itself, though the choice stays)
+    NOTICES.append((label, 'SDR, not HDR: ' + brief) if row == 'hdr' else (label, '%s paused: %s' % (asked, brief)) if waits and code not in ('set_up_off', 'no_set_up') else ('%s: %s' % (label, runs[1][:1].upper() + runs[1][1:]), 'Not %s: %s' % (asked, brief)))
 def upscaler_runs(key): return key, UPSCALER_LABEL.get(key, key)
 def load(path):
     try:
@@ -1426,7 +1433,7 @@ def rr_preset(value, own_h, offered):
 
 
 offered = [p for p in fixed if rp.get('patch') and os.path.isfile(os.path.join(os.path.dirname(shipped), rp['patch'].replace('<preset>', p)))]
-OWN_SIZE = "the game's own size"
+OWN_SIZE = "the game's size"
 asked_size = ''  # the choice in the player's words, where it is no fixed size
 has_preset = True  # ... and a preset stands for it
 if shipped and hlx_run and not env_preset and not E.get('KYTY_RENDER_PRESET_PATCH') and E.get('KYTY_RENDER_RESOLUTION'):
@@ -1470,7 +1477,7 @@ if shipped and rp.get('patch') and not E.get('KYTY_RENDER_PRESET_PATCH') and (hl
                 print('kytyps5-run: %s at output %sp renders %dx%d, above the %dp the game plans its memory for: the shipped plan stays'
                       % (preset, out_req, rw, rh, own_h), file=sys.stderr)
         except (OSError, ValueError, IndexError, subprocess.SubprocessError) as e:
-            fallback('render', '%s scaled for the %sp output' % (preset, out_req), ('', '%s as shipped' % preset), 'plan_failed', more=' (%s)' % e)
+            fallback('render', 'the size for %sp output' % out_req, ('', '%dp' % PRESET_HEIGHTS[preset]), 'plan_failed', str(e))
     plan = load(patch) if patch else None
     if isinstance(plan, dict):
         exe = executable()
@@ -1575,15 +1582,8 @@ elif out_h == '1080' and out_h not in out_kyty:  # (else it is Kyty's upscaler's
 # E1: HDR asked for and not given (the shell part above)
 if E.get('HDR_FB'): fallback('hdr', 'HDR', ('sdr', 'SDR'), E['HDR_FB'], E.get('HDR_FB_DETAIL', ''))
 export('KYTY_FALLBACKS', ';'.join(FALLBACKS), force=True)  # (also empty: no stale list from the caller's environment)
-for f in FALLBACKS:  # a notice each, after the shell's (KYTY_NOTICE_TITLE / _TEXT: a line each)
-    row, asked, running, why, state = f.split('|')[:5]
-    label = {'upscaler': 'Upscaler', 'framegen': 'Frame generation', 'output': 'Upscale to', 'source': 'Image source', 'hdr': 'HDR',
-             'render': 'Render resolution'}.get(row, row.replace('_', ' ').capitalize())
-    # (picture/control/fallbacks.cpp FallbackText: a size does not "run", and the option "Game" is the game's upscaler)
-    if row == 'upscaler': asked, running = ({UPSCALER_LABEL['game']: s}.get(x, x) for x, s in ((asked, "The game's upscaler"), (running, "the game's upscaler")))
-    text = "%s is used instead of %s: %s." % (running[:1].upper() + running[1:], asked, why) if row in ('render', 'output') else \
-           "%s isn't running. Using %s instead: %s." % (asked, running, why)
-    for k, v in (('KYTY_NOTICE_TITLE', label if state == 'paused' else label + ' changed'), ('KYTY_NOTICE_TEXT', text)):
+for notice in NOTICES:  # after the shell's (KYTY_NOTICE_TITLE / _TEXT: a line each)
+    for k, v in zip(('KYTY_NOTICE_TITLE', 'KYTY_NOTICE_TEXT'), notice):
         export(k, (E[k] + '\n' if E.get(k) else '') + v, force=True)
 print('\n'.join(out))
 PY

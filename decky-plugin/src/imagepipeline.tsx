@@ -43,22 +43,22 @@ const inFps = (row: CatRow, rates: number[]): CatRow =>
   row.key !== "fps_cap" || rates.length !== 1 ? row
     : ({ ...row, options: row.options.map((o) => (o.value === "title" || o.value === "40" ? o : { ...o, label: `${Math.round(rates[0] / (Number(o.value) + 1))} fps` })) } as CatRow);
 // What the plan's fallbacks call a row that is not in the catalog.
-const FALLBACK_NAMES: Record<string, string> = { hdr: "HDR", present_mode: "Present mode" };
+const FALLBACK_NAMES: Record<string, string> = { hdr: "HDR", present_mode: "Present mode", present_priority: "Frame pacing", present_queue: "Frame pacing" };
 const fallbackName = (row: string) =>
   catalog.rows.find((x) => x.key === row)?.label ?? (row.startsWith("framegen_") ? "Frame generation" : FALLBACK_NAMES[row] ?? row);
-// What a row of the running game does not do now, as the Home menu's row says it: "paused", and why.
+// What a row of the running game does not do now, as the Home menu's row says it: "paused" or "not needed", and why.
 const pauseOf = (row: string, all: PlanFallback[] | undefined) =>
   (all || []).find((f) => f.waits && f.why && (f.row === row || f.row.startsWith(`${row}_`)));
+const STATE_WORDS: Record<string, string> = { paused: "paused", not_needed: "not needed", starting: "starting" };
+const sentence = (s: string) => (s ? `${s[0].toUpperCase()}${s.slice(1)}` : s); // (the reasons of an older Kyty begin small)
+// "4K, not 1440p. <why, with what the player can do>." / "MAKO FG (2x) off. <why>."
 const fallbackText = (f: PlanFallback) => {
   if (!f.asked || !f.running || f.value === undefined) return f.text; // (undefined: the plan file of an older Kyty)
   // (the option "Game" within a sentence)
   const games = catalog.rows.find((r) => r.key === "upscaler")?.options[0].label;
   const said = (name: string, as: string) => (f.row === "upscaler" && name === games ? as : name);
-  const asked = said(f.asked, "The game's upscaler");
-  const why = f.why ? `: ${f.why}.` : ".";
-  // (a size does not "run")
-  if (f.row === "render" || f.row === "output") return `${f.running[0].toUpperCase()}${f.running.slice(1)} was used instead of ${f.asked}${why}`;
-  return f.value === "off" ? `${asked} wasn't running${why}` : `${asked} wasn't running. Kyty used ${said(f.running, "the game's upscaler")} instead${why}`;
+  const what = f.value === "off" ? `${said(f.asked, "The game's upscaler")} off` : `${sentence(said(f.running, "the game's upscaler"))}, not ${said(f.asked, "the game's upscaler")}`;
+  return [what, sentence(f.why)].filter(Boolean).map((s) => `${s}.`).join(" ");
 };
 
 export function ImagePipelineSection(props: {
@@ -161,19 +161,20 @@ export function ImagePipelineSection(props: {
     // (the pin is said from the env file as it is now, not from the plan's set_by_env)
     const reason = pr && pr.reason !== "set_by_env" ? pr.reason : "";
     const pause = info.running && raw !== "off" ? pauseOf(row.key, plan?.fallbacks) : undefined;
+    const state = pause && (STATE_WORDS[pause.state] ?? "paused");
     const description = [
-      pause ? `Paused: ${pause.why}.` : "",
+      pause && state ? `${sentence(state)}. ${sentence(pause.why)}.` : "",
       reason ? `${reasonText(reason)}.` : po && greyed(po) ? `${po.hint || reasonText(po.reason)}.` : "",
       po?.note ? `${po.note_text || reasonText(po.note)}.` : "",
       row.description,
       selected?.description,
-      env !== undefined ? `Fixed for this game in its settings file: ${optionLabel(row, env)}.`
-        : start !== undefined ? `Until you choose here, the game starts with ${optionLabel(row, start)}.` : "",
+      env !== undefined ? `Fixed in this game's settings file: ${optionLabel(row, env)}.`
+        : start !== undefined ? `Starts with ${optionLabel(row, start)} until you choose.` : "",
     ].filter(Boolean).join(" ");
     return (
       <DropdownItem
         key={row.key}
-        label={pause ? `${row.label} \u00b7 paused` : row.label}
+        label={pause ? `${row.label} \u00b7 ${state}` : row.label}
         description={description}
         rgOptions={opts}
         selectedOption={value}
@@ -192,18 +193,18 @@ export function ImagePipelineSection(props: {
     <>
       <DialogControlsSection>
         <DialogControlsSectionHeader>{catalog.groups.find((g) => g.key === "graphics")?.label}</DialogControlsSectionHeader>
-        <Field label="Changes take effect the next time you start the game." focusable />
+        <Field label="Applies at the next start" focusable />
         {plan ? (
-          <Field label={`Last time: ${plan.status}`} description={(plan.memory.budget_mib ?? 0) > 0 ? plan.memory.line : undefined} focusable />
+          <Field label={`Last run: ${plan.status}`} description={(plan.memory.budget_mib ?? 0) > 0 ? plan.memory.line : undefined} focusable />
         ) : (
-          <Field label={reasonText("start_once")} description="Until then every choice is shown, and some may not work." focusable />
+          <Field label={reasonText("start_once")} description="Until then some choices may not work." focusable />
         )}
         {/* What ran in place of what was asked the last time (G47: never a silent fallback). One that only waited is over. */}
         {(plan?.fallbacks || []).filter((f) => !f.waits).map((f, i) => (
-          <Field key={`fb${i}`} label={`${fallbackName(f.row)} changed last time`} description={fallbackText(f)} focusable />
+          <Field key={`fb${i}`} label={`${fallbackName(f.row)}, last run`} description={fallbackText(f)} focusable />
         ))}
         {plan && info.stale ? (
-          <Field label="Changed since last time" description="What is greyed here is from the last time the game ran. Start it once to bring this up to date." focusable />
+          <Field label="Changed since the last run" description="Greyed choices are from the last run. Start the game once to update." focusable />
         ) : null}
         {shown("render") ? props.renderRows : null}
         {rows("graphics")}
