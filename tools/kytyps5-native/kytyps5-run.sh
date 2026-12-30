@@ -190,7 +190,7 @@ running_is() { # <runs | ended>
 	printf 'title=%s\npid=%s\nbegan=%s\nunit=%s\nshell=%s\nstate=%s\n' "$TITLE" "$$" "${fields[19]:-0}" "$unit" "$RUN_SHELL" "$1" > "$SHARE/.running-title.new" &&
 		mv "$SHARE/.running-title.new" "$SHARE/.running-title"
 }
-ended_by() { # <status> <quit | stopped | crashed | memory | not-started> [a few words for the player]
+ended_by() { # <status> <quit | stopped | crashed | memory | not-started | unknown> [a few words for the player]
 	printf 'status=%s\nwhy=%s\ntext=%s\n' "$1" "$2" "${3:-}" > "$SHARE/data/.ended-$TITLE.new" && mv "$SHARE/data/.ended-$TITLE.new" "$SHARE/data/.ended-$TITLE"
 }
 # What KytyLink's service says of the next start: next_id and next_word. Whether that was not longer ago than so many seconds.
@@ -1507,6 +1507,9 @@ rm -f "$MARKER" "$VIDEO_FLAG" "$END_NOTICE"
 # A game that crashed or ended by an error (G377): the reason from its exit status, in the same file. Nothing for Exit game
 # (0), Restart game, a stop from outside (HUP, INT, TERM), a player who had already left from the Home menu, and exit 70
 # without a reason of Kyty's: that is a GPU that did not come free, and the screen needs the GPU.
+status_words() { # <exit status>
+	if [ "$1" -gt 128 ] && [ "$1" -lt 193 ]; then echo "It crashed (SIG$(kill -l $(($1 - 128)) 2>/dev/null))"; else echo "It ended with the error status $1"; fi
+}
 end_reason() { # <exit status> <1: the player left from the menu>
 	local title='Your game ran into a problem and had to close.' face=crash text where refused
 	local note="Anything you hadn't saved is lost." again='Start again'
@@ -1541,7 +1544,7 @@ end_reason() { # <exit status> <1: the player left from the menu>
 			title='Something outside the game closed it.'
 		fi ;;
 	65*) text=${where:-Kyty found an error it cannot go on from} ;; # (its assert's _Exit(321))
-	*) if [ "$1" -gt 128 ] && [ "$1" -lt 193 ]; then text="It crashed (SIG$(kill -l $(($1 - 128)) 2>/dev/null))"; else text="It ended with the error status $1"; fi ;;
+	*) text=$(status_words "$1") ;;
 	esac
 	# The same end as the last one of this game: starting it again is not the whole advice any more.
 	# Only for a place that is known, with the same Kyty and the same version of the game.
@@ -1550,14 +1553,19 @@ end_reason() { # <exit status> <1: the player left from the menu>
 	printf '%s\n' "$where" > "$LAST_END"
 	printf 'title=%s\nstate=ended\ntext=%s\nnote=%s\nagain=%s\nface=%s\n' "$title" "$text" "$note" "$again" "$face" > "$END_NOTICE"
 }
-# The same for KytyLink's service. Nothing for Restart game: the game goes on.
+# The same for KytyLink's service. Nothing for Restart game: the game goes on. "quit" is only for a player who left from the menu, for an app says nothing about it then; when it crashed after
+# that, the words are for the service's log. The status 0 alone does not tell who ended it (Kyty itself says so to the service when it was the game).
 say_ended() { # <exit status> <1: the player left from the menu>
-	local why=crashed
-	case $1 in "$RESTART_STATUS") return 0 ;; 0) why=quit ;; 129 | 130 | 137 | 143) why=stopped ;; esac
-	[ "$2" = 1 ] && why=quit
+	local why=crashed text
+	text=$(sed -n 's/^text=//p' "$END_NOTICE" 2>/dev/null | head -1)
+	case $1 in "$RESTART_STATUS") return 0 ;; 0) why=unknown ;; 129 | 130 | 137 | 143) why=stopped ;; esac
+	if [ "$2" = 1 ]; then
+		[ "$why" = crashed ] && text=${text:-$(status_words "$1")}
+		why=quit
+	fi
 	grep -qx 'face=memory' "$END_NOTICE" 2>/dev/null && why=memory
 	grep -qx 'face=missing\|title=The game did not start\.' "$END_NOTICE" 2>/dev/null && why=not-started
-	ended_by "$1" "$why" "$(sed -n 's/^text=//p' "$END_NOTICE" 2>/dev/null | head -1)"
+	ended_by "$1" "$why" "$text"
 }
 LAST_END=$SHARE/data/.last-end-$TITLE
 # How often the kernel's out-of-memory killer took a process of this unit.

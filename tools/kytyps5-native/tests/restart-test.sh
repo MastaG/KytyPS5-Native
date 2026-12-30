@@ -122,6 +122,13 @@ setup 0
 start
 finish
 check "Exit game: no notice" '! grep -q "^notice" "$T/calls"'
+check "KytyLink: status 0 without the menu is nobody's quit" 'grep -qx "why=unknown" "$S/data/.ended-TEST00001"'
+rm -rf "$T"
+setup 0
+touch "$T/leaves"
+start
+finish
+check "KytyLink: left from the menu is a quit, without a word" 'grep -qx "why=quit" "$S/data/.ended-TEST00001" && grep -qx "text=" "$S/data/.ended-TEST00001"'
 rm -rf "$T"
 
 echo "== no reason on screen: a hung GPU (70), a stop (143), a crash after the player left from the menu"
@@ -132,6 +139,7 @@ for status in 70 143 139; do
 	finish
 	check "status $status: no notice" '! grep -q "^notice" "$T/calls"'
 	check "status $status: one start" '[ "$(runs)" = 1 ]'
+	[ "$status" = 139 ] && check "KytyLink: a crash after the menu is a quit, and is told" 'grep -qx "why=quit" "$S/data/.ended-TEST00001" && grep -qx "text=It crashed (SIGSEGV)" "$S/data/.ended-TEST00001"'
 	rm -rf "$T"
 done
 echo "== ended from outside (137) and an odd status (3): the reason on screen"

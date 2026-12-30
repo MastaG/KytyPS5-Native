@@ -425,6 +425,7 @@ echo $$ >> "$T/emulators"
 while [ ! -f "$T/ends" ]; do sleep 0.05; done
 status=$(cat "$T/ends")
 rm -f "$T/ends"
+[ -f "$T/leaves" ] && rm -f "$T/leaves" && touch "$KYTY_EXIT_MARKER" && sleep 0.3
 cat "$T/last-words" 2>/dev/null
 exit "$status"
 )SH",
@@ -529,6 +530,7 @@ void WithoutSteam() {
 	fs::remove(m.runtime / "kytyps5-next-start");
 
 	// The player leaves it.
+	Put(m.at / "leaves", "");
 	Put(m.at / "ends", "0");
 	auto how = EndedSoon(run, "MADE00001");
 	CHECK(how && how->why == RunEnd::Quit && Within(5000, [&] { return m.IsPutAway(); }));
