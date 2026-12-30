@@ -537,6 +537,20 @@ if(KYTY_KYTYLINK)
 	target_compile_definitions(link_service_tests PRIVATE LINK_SERVICE_RUN_SCRIPT="${PROJECT_SOURCE_DIR}/tools/kytyps5-native/kytyps5-run.sh")
 endif()
 
+# Gaming Mode for KytyLink's entry "Steam" (link_steam/). PipeWire's library is loaded when it is needed; the headers have to be here. Without them Kyty is built without the entry.
+find_path(KYTY_PIPEWIRE_HEADERS pipewire/pipewire.h PATH_SUFFIXES pipewire-0.3)
+find_path(KYTY_SPA_HEADERS spa/param/video/format-utils.h PATH_SUFFIXES spa-0.2)
+if(KYTY_KYTYLINK AND KYTY_PIPEWIRE_HEADERS AND KYTY_SPA_HEADERS)
+	find_library(KYTY_PIPEWIRE_LIBRARY pipewire-0.3) # for the made-up gamescope of the test
+	if(KYTY_PIPEWIRE_LIBRARY)
+		set(link_steam_src "${KYTY_SOURCE_DIR}/link_steam/busySign.cpp" "${KYTY_SOURCE_DIR}/link_steam/capture.cpp" "${KYTY_SOURCE_DIR}/link_steam/pipewireLibrary.cpp")
+		add_executable(link_steam_tests EXCLUDE_FROM_ALL "${KYTY_TESTS_DIR}/LinkSteamTests.cpp" ${link_steam_src})
+		target_link_libraries(link_steam_tests ${KYTY_PIPEWIRE_LIBRARY} ${CMAKE_DL_LIBS} Threads::Threads)
+		target_include_directories(link_steam_tests PRIVATE ${inc_headers})
+		target_include_directories(link_steam_tests SYSTEM PRIVATE "${KYTY_PIPEWIRE_HEADERS}" "${KYTY_SPA_HEADERS}")
+	endif()
+endif()
+
 add_executable(video_out_vrr_tests EXCLUDE_FROM_ALL
 	"${KYTY_TESTS_DIR}/VideoOutVrrTests.cpp"
 	"${KYTY_SOURCE_DIR}/graphics/presentation/displayVblank.cpp"
@@ -1197,6 +1211,11 @@ if(BUILD_TESTING)
 	if(TARGET link_tests)
 		add_test(NAME link COMMAND $<TARGET_FILE:link_tests>)
 		add_test(NAME link_host COMMAND $<TARGET_FILE:link_host_tests>)
+		if(TARGET link_steam_tests)
+			add_test(NAME link_steam COMMAND $<TARGET_FILE:link_steam_tests>)
+			set_tests_properties(link_steam PROPERTIES SKIP_RETURN_CODE 134)
+			add_dependencies(kyty_tests link_steam_tests)
+		endif()
 		set_tests_properties(link_host PROPERTIES SKIP_RETURN_CODE 134)
 		add_dependencies(kyty_tests link_tests link_host_tests)
 	endif()

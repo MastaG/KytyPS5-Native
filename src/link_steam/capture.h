@@ -1,0 +1,67 @@
+#ifndef EMULATOR_SRC_LINK_STEAM_CAPTURE_H_
+#define EMULATOR_SRC_LINK_STEAM_CAPTURE_H_
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace Libs::LinkSteam {
+
+// The whole screen of Gaming Mode as gamescope has finished it, with Steam's menu, by gamescope's PipeWire node: pictures on the graphics card (DMA-BUF), in the size of the screen.
+//
+// **How it goes.** gamescope up to 3.17.4 can crash, and take the running game with it, when a consumer goes or agrees on another size while pictures flow: its thread that draws and
+// PipeWire's then free the same buffer (its issue 2641). So this never asks for a size of its own, and End pauses first, waits until gamescope has taken its buffers back or CLOSES_US are over,
+// and only then goes. Whoever ends the program has to come by End, too. Against being killed there is no help here.
+//
+// Two threads: PipeWire's, and whoever calls. All calls but Begin and End may come from any thread.
+class Capture {
+public:
+	static constexpr uint64_t CLOSES_US = 6000000; // a session program (WirePlumber) puts a node to sleep after 5 seconds without a consumer: then the buffers go
+	static constexpr uint64_t RESTS_US  = 250000;  // at least so long after the pause, also when there are no buffers any more
+
+	struct Picture {
+		uint32_t buffer = 0;  // whose number it is until GiveBack, and in Gone. Never used twice
+		int      fd     = -1; // DMA-BUF, linear. This object's: to be duplicated by who keeps it
+		uint32_t width = 0, height = 0, stride = 0, offset = 0;
+		uint32_t bytes  = 0;     // of the whole buffer
+		bool     hdr    = false; // red, green, blue with 10 bits each, the lowest first, in PQ and BT.2020; else blue, green, red, nothing with 8, as an SDR screen has them
+		uint64_t at_us  = 0;     // when it came, by CLOCK_MONOTONIC
+	};
+	enum class State : uint8_t {
+		Off,    // before Begin and after End
+		There,  // pictures come when they are wanted and something on the screen changes
+		Changed, // gamescope offers other pictures than those agreed on (HDR was switched): End, and Begin anew
+		Lost    // gamescope is gone, or PipeWire
+	};
+
+	Capture();
+	~Capture(); // as End
+	Capture(const Capture&)            = delete;
+	Capture& operator=(const Capture&) = delete;
+
+	// Finds gamescope and agrees on nothing yet: no picture comes before Want(true). False: `why` in a word or two, for the player.
+	bool Begin(std::string& why);
+	void End();
+
+	void Want(bool pictures);
+	// The newest one that nobody has seen; older ones go back by themselves. Waits for one for so long. At most two may be out at once.
+	bool Take(Picture& picture, int wait_ms);
+	void GiveBack(uint32_t buffer);
+	// Buffers that gamescope has taken back since the last call: what was made of them can go.
+	std::vector<uint32_t> Gone();
+
+	[[nodiscard]] State Now() const;
+	// What gamescope offers, from Begin on.
+	[[nodiscard]] bool     IsHdr() const;
+	[[nodiscard]] uint32_t Width() const;
+	[[nodiscard]] uint32_t Height() const;
+
+private:
+	struct Inside;
+	std::unique_ptr<Inside> m_inside;
+};
+
+} // namespace Libs::LinkSteam
+
+#endif // EMULATOR_SRC_LINK_STEAM_CAPTURE_H_
