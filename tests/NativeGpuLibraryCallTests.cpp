@@ -71,6 +71,7 @@ Words    Dispatch(uint32_t x = 8) { return {Pkt(0x15, 4), x, 4, 1, 0x8041u}; }
 Words    Release(uint64_t at, uint64_t value) { return {Pkt(0x49, 7), 0x0620'0514u, (2u << 29u) | (1u << 16u), Lo(at), Hi(at), Lo(value), Hi(value), 0}; }
 Words    Wait(uint64_t at, uint64_t ref) { return {Pkt(0x93, 8), 0x0600'0013u, Lo(at), Hi(at), Lo(ref), Hi(ref), ~0u, ~0u, 0x19}; }
 Words    Tag(uint32_t v) { return {Pkt(0x79, 2) | 4u, 0x342, v}; }
+Words    Marker() { return {Pkt(0x79, 3) | 4u, 0x342, 0xC1000000u, 0x74786574u, Pkt(0x37, 5) | 4u, 0x6010000u, 0xc343u, 0, 0x726f6d20u, 0x65u}; } // a tag, and the rest of its text
 Words    BeginTag() { return {Pkt(0x79, 3) | 4u, 0x342, 0xC5000000u, 1}; }
 Words    Write(uint64_t at, const Words& v) { return Cat({{Pkt(0x37, 3u + static_cast<uint32_t>(v.size())), (2u << 8u) | (1u << 20u), Lo(at), Hi(at)}, v}); }
 Words    Fill(uint64_t at, uint32_t bytes) { return {Pkt(0x50, 6), (1u << 31u) | (2u << 29u) | (3u << 20u), 0, 0, Lo(at), Hi(at), bytes}; }
@@ -87,7 +88,7 @@ uint64_t Label() { return Va(g_buffer) + 8u; } // in the first NOP
 // As the real ones: every allowed kind, a label in the buffer itself that is set back first, work and waits in turn, one NOP to the end.
 constexpr uint32_t kDispatches = 126, kWaits = 114;
 Words Whole() {
-	Words w = Cat({Nop(4), Write(Label(), {0, 0}), Fill(Va(g_context), 4096), Event(0x407), Event(0x410), Event(0x2c), Event(0x2e), Acquire()});
+	Words w = Cat({Nop(4), Marker(), Write(Label(), {0, 0}), Fill(Va(g_context), 4096), Event(0x407), Event(0x410), Event(0x2c), Event(0x2e), Acquire()});
 	for (uint32_t i = 0; i < kDispatches; i++) {
 		if (i % 6 == 0) Add(w, Program0());
 		Add(w, Cat({Sh(0x240, {i, 2, 3, 4, 5}), Dispatch(i + 1)}));
@@ -123,6 +124,7 @@ void TestAllowed() {
 	    {"a label in a longer write", Cat({ready, Write(Label(), {1, 2, 3, 4}), Wait(Label() + 8, 3 | (4ull << 32u))})},
 	    {"an end mark without a number", Cat({ready, {Pkt(0x49, 7), 0x528u, 0, 0, 0, 0, 0, 0}})},
 	    {"tags", Cat({ready, BeginTag(), Tag(1)})},
+	    {"a debug marker with a text", Cat({ready, Marker()})},
 	    {"events and a cache command", Cat({ready, Event(0x407), Event(0x410), Event(0x2c), Event(0x2e), Acquire()})},
 	    {"a fill", Cat({ready, Fill(Va(g_context), 4096)})},
 	    {"all of it", Whole()},
@@ -187,6 +189,11 @@ void TestRefused() {
 	    {"a write elsewhere", Write(outside, {1}), "it writes outside of its memory"},
 	    {"a write over the end", Write(outside - 4, {1, 2}), "it writes outside of its memory"},
 	    {"a write into a register", with(Write(Label(), {1}), 1, 0), "a write in a form"},
+	    {"a marker's text into another register", {Pkt(0x37, 4), 0x6010000u, 0xc342u, 0, 1}, "a write in a form"},
+	    {"a marker's text into one register after the other", {Pkt(0x37, 5), 0x6000000u, 0xc343u, 0, 1, 2}, "a write in a form"},
+	    {"a marker's text without a word", {Pkt(0x37, 3), 0x6010000u, 0xc343u, 0}, "a write in a form"},
+	    {"a write into memory with a tag's header", with(Write(Label(), {1}), 0, Pkt(0x37, 4) | 4u), "a command under a condition"},
+	    {"a marker's text under a condition", {Pkt(0x37, 4) | 5u, 0x6010000u, 0xc343u, 0, 1}, "a command under a condition"},
 	    {"a write by another engine", with(Write(Label(), {1}), 1, (2u << 8u) | (1u << 30u)), "a write in a form"},
 	    {"a fill elsewhere", Fill(outside - 64, 128), "it writes outside of its memory"},
 	    {"a fill of a register", with(Fill(Va(g_context), 4), 6, 4u | (1u << 27u)), "a copy in a form"},

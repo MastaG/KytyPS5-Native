@@ -61,9 +61,11 @@ inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::
 		const uint32_t* const b   = words.data() + dw + 1;
 		const uint32_t        n   = size - 1u;
 		const auto            va  = [b](uint32_t i) { return b[i] | (static_cast<uint64_t>(b[i + 1]) << 32u); };
-		// Of the header's low bits (a condition, the compute bit, Kyty's marker numbers) libSceAgc sets the third, in a tag; the second does no harm in the two
-		// packets that Kyty itself writes with it.
-		const uint32_t allowed = op == 0x79u ? 4u : (op == 0x76u || op == 0x15u ? 2u : 0u);
+		// A debug marker's text behind its tag, as libSceAgc writes it (agc.cpp, agc_write_marker): word after word into SQ_THREAD_TRACE_USERDATA_3, which nothing reads.
+		const bool marker_text = op == 0x37u && n >= 4u && b[0] == 0x6010000u && b[1] == 0xc343u && b[2] == 0;
+		// Of the header's low bits (a condition, the compute bit, Kyty's marker numbers) libSceAgc sets the third, in a tag and a marker's text; the second does no
+		// harm in the two packets that Kyty itself writes with it.
+		const uint32_t allowed = op == 0x79u || marker_text ? 4u : (op == 0x76u || op == 0x15u ? 2u : 0u);
 		if ((header & 0xffu & ~allowed) != 0) return refuse("a command under a condition, for another engine, or a marker of Kyty's");
 		switch (op) {
 			case 0x10u: break; // NOP
@@ -128,6 +130,7 @@ inline CallCheck CheckCall(std::span<const uint32_t> words, const Picture::Gpu::
 				if (n != 1u || (b[0] != 0x407u && b[0] != 0x410u && b[0] != 0x2cu && b[0] != 0x2eu)) return refuse("an event that is not known");
 				break;
 			case 0x37u: { // WRITE_DATA
+				if (marker_text) break;
 				const uint32_t to = (n != 0 ? b[0] >> 8u : 0u) & 0xfu;
 				if (n < 4u || (to != 1u && to != 2u && to != 5u) || (b[0] & ~0x6100f00u) != 0) return refuse("a write in a form that is not known");
 				const uint32_t count = n - 3u;
