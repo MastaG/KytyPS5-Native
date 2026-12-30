@@ -930,9 +930,11 @@ void GeneratorThatEnds() {
 					CHECK(g.generators == 1 && g.made == 1);
 				}
 				g.ended     = true;
-				g.only_late = flips;
+				using Picture::FrameGen::Ended;
+				const Ended how = !flips ? Ended::ForGood : at_start ? Ended::Refused : Ended::Late;
+				g.ends          = how;
 				step(flips || at_start);
-				CHECK(g.lost_late == flips);
+				CHECK(g.lost == (choice.maker == Maker::Mako ? how : Ended::ForGood));
 				CHECK(g.losses == 1 && g.generators == 0 && !g.held && g.spare_frames == 0 && g.sets.empty());
 				for (int i = 0; i < 8; i++) step(true);
 				CHECK(g.losses == 1 && g.made == 1);

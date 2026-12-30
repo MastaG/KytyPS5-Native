@@ -89,10 +89,10 @@ public:
 	// for depth and motion after 30 s, when this game's may all be like that. Never for TooSlow, which the game's next scene can end.
 	void Unusable(Unfit what);
 	// This grant's generator has ended and makes no picture any more: it has failed now. The player reads whether it stopped or never started, the
-	// grant is over, and with it goes the generator, at the next Allowed; nobody makes it again before the player chooses. One that was `only_late` is
+	// grant is over, and with it goes the generator, at the next Allowed; nobody makes it again before the player chooses. One that was Late is
 	// paused instead, and started again after a while: 5 s, which each run shorter than a minute doubles, up to 80 s. One of a minute leaves it as it is, and
-	// each further minute halves it again (memory/returnRule.h).
-	void Lost(const Grant& grant, bool only_late = false);
+	// each further minute halves it again (memory/returnRule.h). One that Refused has failed for the frames there are: others get another try (FramesAre).
+	void Lost(const Grant& grant, Ended how = Ended::ForGood);
 	// The game's frames have another look, and this size: a generator's images are as large, so for larger ones it asks again, and what failed
 	// with the last ones may work with these.
 	void FramesAre(Size size);

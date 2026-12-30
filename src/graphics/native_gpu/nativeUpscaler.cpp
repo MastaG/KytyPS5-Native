@@ -266,7 +266,7 @@ void FgWorks() { g_run.guides.Stage().Works(); }
 void FgBroke(const char* why) { g_run.guides.Stage().Broke(why); }
 void FgUnusable(FrameGen::Unfit what) { g_run.guides.Stage().Unusable(what); }
 bool FgHudMoves() { return HudMoves(); }
-void FgLost(const FrameGen::Grant& grant, bool only_late) { g_run.guides.Stage().Lost(grant, only_late); }
+void FgLost(const FrameGen::Grant& grant, FrameGen::Ended how) { g_run.guides.Stage().Lost(grant, how); }
 void FgFramesAre(Size size) { g_run.guides.Stage().FramesAre(size); }
 bool FgHasHudless() { return Adapters::Hud::HasWay(g_run.title.Profile()); }
 uint32_t FgDepthFlags() { return g_run.guides.DepthFlags(); }

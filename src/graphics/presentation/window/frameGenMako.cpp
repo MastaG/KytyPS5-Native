@@ -31,7 +31,7 @@ public:
 	explicit MakoDriver(const DriverParts& parts): parts_(parts), generator_(NewGenerator(parts)) {}
 
 	[[nodiscard]] bool Failed() const override { return generator_->Failed(); } // (it logs the cause itself)
-	[[nodiscard]] bool OnlyLate() const override { return generator_->OnlyLate(); }
+	[[nodiscard]] Picture::FrameGen::Ended HowEnded() const override { return generator_->HowEnded(); }
 	[[nodiscard]] bool Ready() const override { return generator_->Ready(); }
 	[[nodiscard]] bool CanDynamic() const override { return generator_->CanDynamic(); }
 	void               Reset() override { generator_->Reset(); }

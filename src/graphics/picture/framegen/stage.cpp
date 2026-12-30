@@ -34,6 +34,7 @@ bool IsThere(Phase p) {
 	return p != Phase::None && p != Phase::Failed;
 }
 constexpr const char* kNoStart = "it could not start"; // the player's words, as the FSR 3 generator's own (fsr3/report.cpp)
+constexpr const char* kNotThisSize = "it could not be started for this picture size"; // (why it did not is not known here: the program's own words are in the log)
 
 long MiB(uint64_t bytes) {
 	return static_cast<long>((bytes + kMiB - 1) / kMiB);
@@ -175,22 +176,23 @@ void Stage::NoTrouble() {
 	in_the_way_ = {};
 	telling_.reset();
 }
-void Stage::Lost(const Grant& grant, bool only_late) {
-	Seen seen;
+void Stage::Lost(const Grant& grant, Ended how) {
+	const bool late = how == Ended::Late, refused = how == Ended::Refused;
+	Seen       seen;
 	{
 		std::lock_guard lock(mutex_);
 		if (grant_.load() != Pack(grant)) return; // (that one is over already, by another choice or a pause)
 		seen.asked = asked_;
 		NoTrouble(); // (a look before Tell would put its words there, or, for a picture since the last one, take these away)
 		worked_.store(false);
-		if (only_late) {
+		if (late) {
 			lates_++;
 			late_asked_ = asked_;
 		} else {
-			trouble_ = made_.load() ? "it stopped by itself" : kNoStart;
+			trouble_ = refused ? kNotThisSize : made_.load() ? "it stopped by itself" : kNoStart;
 		}
 	}
-	(void)Tell(seen, only_late ? Event::TakeBack : Event::Broke, only_late ? Why::Late : Why::None, nullptr, 0);
+	(void)Tell(seen, late ? Event::TakeBack : Event::Broke, late ? Why::Late : refused ? Why::Frames : Why::None, nullptr, 0);
 }
 void Stage::FramesAre(Size size) {
 	shown_.store(PackSize(size));

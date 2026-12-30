@@ -20,6 +20,13 @@ enum class Unfit : uint8_t {
 }
 using TellUnusable = void (*)(Unfit what);
 
+// What the end of a generator that ended by itself says about another one (Stage::Lost).
+enum class Ended : uint8_t {
+	ForGood, // nothing speaks for another try
+	Late,    // it gave no answer in time: one after a while may
+	Refused, // it did not take frames of this size: one for others may
+};
+
 // Guides that cannot be used are usual at a loading screen: told only from so many in a row on.
 class UnusableGuides {
 public:
