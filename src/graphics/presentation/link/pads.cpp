@@ -61,7 +61,8 @@ void Pads::Main() {
 void Pads::Look() {
 	const auto        now = KytyLink::NowUs();
 	KytyLink::HostPad pad;
-	if (const uint32_t choice = m_chosen.Now().number; choice != std::exchange(m_choice, choice)) {
+	if (const auto choice = m_chosen.Now(); choice.number != std::exchange(m_choice, choice.number)) {
+		Controller::AppPlayer(choice.player);
 		Controller::PadChosen(); // (those that come from now on ask by themselves)
 	}
 	for (uint8_t number = 0; m_controllers && number < KytyLink::MAX_PADS; number++) {
