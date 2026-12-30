@@ -239,6 +239,7 @@ start
 finish
 check "four starts, the fourth restart refused" '[ "$(runs)" = 4 ]'
 check "log: guard line" 'grep -q "restart not done: 3 restarts in the last 60 s already" "$L"'
+check "KytyLink hears that it did not start again" 'grep -qx "why=not-started" "$S/data/.ended-TEST00001" && grep -qx "text=Not restarted" "$S/data/.ended-TEST00001"'
 check "the fourth start carries the three restart times" '[ "$(field 4 restarts | tr "," " " | wc -w)" = 3 ]'
 check "script status 0" '[ "$RC" = 0 ]'
 rm -rf "$T"

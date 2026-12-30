@@ -1915,7 +1915,7 @@ if [ "$EMU_STATUS" = "$RESTART_STATUS" ]; then
 		fi
 		echo "== $(date) restart failed: $0 could not be started again" >> "$LOG"
 	fi
-	ended_by "$RESTART_STATUS" quit
+	ended_by "$RESTART_STATUS" not-started 'Not restarted' # (the player wanted it to go on)
 fi
 # The Home menu's "After the game" for the Decky plugin (Settings > System) with Steam kept running (--keep-steam,
 # --launcher): done here, the game has ended. With Steam unloaded the EXIT trap does it (restore_steam).
