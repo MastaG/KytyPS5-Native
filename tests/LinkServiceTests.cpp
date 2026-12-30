@@ -3,6 +3,7 @@
 #include "common/archive.h"
 #include "graphics/presentation/link/setupThere.h"
 #include "link_service/bc7.h"
+#include "link_service/gamePicture.h"
 #include "link_service/machineTitles.h"
 #include "link_service/program.h"
 #include "link_service/service.h"
@@ -672,6 +673,46 @@ void DdsArt() {
 	Put(sys / "pic1.dds", Dds(3840, 2160, [](uint32_t, uint32_t) { return Plain({0, 0, 255, 255}); }));
 	CHECK(art.Get(title, ArtKind::Start, ArtSize::Large, true, false, copy, why) == ArtLack::Comes && copy.coding == KytyLink::ArtCoding::Jpeg && copy.width == 1920 && copy.height == 1080 && is_dds(copy));
 	CHECK(art.Get(title, ArtKind::Start, ArtSize::Small, true, false, copy, why) == ArtLack::Comes && copy.width == 1280 && copy.height == 720);
+}
+
+// kyty_emulator --zar-cat <dir|zar> <file> <w>x<h>
+void OneForThePlugin() {
+	const Folder   folder("plugin");
+	const fs::path game = folder.at / "games/one", packed = folder.at / "games/one.zar", over = folder.at / "games/MADE00001.overlay/sce_sys/pic2.dds";
+	const auto     dds = [](uint8_t blue, uint8_t alpha) { return Dds(640, 360, [=](uint32_t x, uint32_t) { return Plain({0, 0, blue, x < 80 ? alpha : uint8_t {255}}); }); };
+	std::string    text; // what came out
+	const auto     cat = [&](const fs::path& of, const char* file, const char* size) {
+		char*       at    = nullptr;
+		size_t      bytes = 0;
+		std::FILE*  out   = open_memstream(&at, &bytes);
+		const int   ended = WriteGamePicture(of, file, size, out);
+		std::fclose(out);
+		text.assign(at, bytes);
+		std::free(at);
+		return ended;
+	};
+	const auto seen = [&] { return Look({reinterpret_cast<const uint8_t*>(text.data()), text.size()}); };
+	Put(game / "sce_sys/param.json", R"({"titleId": "MADE00001"})");
+	Put(game / "sce_sys/pic2.dds", dds(255, 0));
+	Put(game / "eboot.bin", std::string(100000, 'e'));
+	CHECK(Common::PackArchive(game, packed, [](uint64_t, uint64_t) { return true; }));
+	for (const auto& of: {game, packed}) {
+		CHECK(cat(of, "sce_sys/pic2.dds", "320x320") == 0);
+		CHECK(seen().width == 320 && seen().height == 180 && seen().channels == 4 && seen().At(5, 5)[3] == 0 && (seen().At(300, 5) == Pixel {0, 0, 255, 255})); // whole, in its own shape
+		CHECK(cat(of, "sce_sys/pic2.dds", "3840x2160") == 0 && seen().width == 640); // never larger
+		CHECK(cat(of, "sce_sys/pic0.dds", "320x320") == 1 && text.empty());
+		for (const char* size: {"", "x", "320", "320x", "x320", "0x320", "320x0", "-1x5", "320x320x", "320x320 ", "99999999999x5"}) {
+			CHECK(cat(of, "sce_sys/pic2.dds", size) == 2 && text.empty());
+		}
+		Put(over, dds(0, 255)); // the game would get that one
+		CHECK(cat(of, "sce_sys/pic2.dds", "320x320") == 0 && (seen().At(5, 5) == Pixel {0, 0, 0, 255}));
+		Put(over, dds(0, 255).substr(0, 1000));
+		CHECK(cat(of, "sce_sys/pic2.dds", "320x320") == 1 && text.empty());
+		fs::remove(over);
+	}
+	Put(game / "sce_sys/pic2.png", Png(64, 64, 3, [](int, int) { return std::array<uint8_t, 4> {255, 0, 0, 255}; }));
+	CHECK(cat(game, "sce_sys/pic2.png", "32x32") == 0 && seen().width == 32 && (seen().At(3, 3) == Pixel {255, 0, 0, 255}));
+	CHECK(cat(folder.at / "nowhere", "sce_sys/pic2.dds", "32x32") == 1 && text.empty());
 }
 
 // ---- Starting and ending
@@ -1460,7 +1501,7 @@ void LeftAndCrashed() {
 #define CASE(name) {#name, name}
 constexpr SideBySide::Case<void (*)()> CASES[] = {
 	CASE(WithoutSteam), CASE(EndedAsItComes), CASE(AsAProgram), CASE(LeftAndCrashed), CASE(EndedAtARestart), CASE(EndedBeforeItComes), CASE(NoPlaces), CASE(WithSteam), CASE(AShellThatStays),
-	CASE(ThoseThatGo), CASE(Pictures), CASE(NeverThere), CASE(DdsPictures), CASE(DdsArt), CASE(Art), CASE(Blocks), CASE(TheList)};
+	CASE(ThoseThatGo), CASE(Pictures), CASE(NeverThere), CASE(DdsPictures), CASE(DdsArt), CASE(OneForThePlugin), CASE(Art), CASE(Blocks), CASE(TheList)};
 #undef CASE
 
 } // namespace

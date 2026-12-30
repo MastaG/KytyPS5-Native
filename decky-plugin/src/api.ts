@@ -3,7 +3,7 @@
 import { callable, toaster } from "@decky/api";
 import { useEffect, useState } from "react";
 import { setMenuGames } from "./menu";
-import { ART_VERSION, Game, languageChanged, needsSync, syncAll, syncGame } from "./shortcuts";
+import { artVersion, Game, languageChanged, needsSync, syncAll, syncGame } from "./shortcuts";
 import { kytyShortcuts } from "./steamapps";
 
 export interface KernelItem {
@@ -41,6 +41,8 @@ export interface State {
   games_dir: string;
   games_dir_state: "ok" | "empty" | "missing";
   art_version: number;
+  // The Kyty in use makes PNGs of the games' DDS pictures.
+  makes_pictures: boolean;
   ps5_apu: boolean;
   games: Game[];
   gone: Record<string, { appid: number; own?: boolean }>;
@@ -529,24 +531,27 @@ export async function updatePlugin(release: Release) {
   toast(r.ok ? "Updated, Decky restarts" : r.log || "failed");
 }
 
-// One game's Steam shortcut, made (or updated, its artwork made again) now: the games list's "Add to Steam".
+// One game's Steam shortcut, made (or updated, with the artwork it has none of) now: the games list's "Add to Steam".
 // Returns the shortcut's app id.
 export async function addToSteam(titleId: string): Promise<number> {
   const s = await getState();
   if (!s.kyty_installed) throw new Error("Kyty is not installed");
   const g = s.games.find((x) => x.title_id === titleId);
   if (!g) throw new Error("The game is not in the games folder any more");
-  return syncGame(g, s.runner, s.kyty_dir, true);
+  return syncGame(g, s.runner, s.kyty_dir, artVersion(s.makes_pictures), true);
 }
+
+// Artwork for all of them takes memory and time: not beside a game.
+const wantsArt = (s: State) => s.art_version < artVersion(s.makes_pictures) && !s.game_running;
 
 let syncRunning = false;
 async function sync(s: State) {
   if (syncRunning) return;
   syncRunning = true;
   try {
-    const redoArt = s.art_version !== ART_VERSION;
-    await syncAll(s.games, s.gone, s.runner, s.kyty_dir, redoArt);
-    if (redoArt) await setArtVersion(ART_VERSION);
+    const redoArt = wantsArt(s);
+    await syncAll(s.games, s.gone, s.runner, s.kyty_dir, artVersion(s.makes_pictures), redoArt);
+    if (redoArt) await setArtVersion(artVersion(s.makes_pictures));
   } catch (e) {
     console.error("KytyPS5-Native sync", e);
   }
@@ -554,7 +559,7 @@ async function sync(s: State) {
 }
 
 const wantsSync = async (s: State) =>
-  s.kyty_installed && (needsSync(s.games, s.gone) || s.art_version !== ART_VERSION || (await languageChanged()));
+  s.kyty_installed && (needsSync(s.games, s.gone) || wantsArt(s) || (await languageChanged()));
 
 export const getShortcuts = callable<[], { title_id: string; appid: number }[]>("get_shortcuts");
 

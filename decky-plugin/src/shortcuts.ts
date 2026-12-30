@@ -1,6 +1,7 @@
 // Steam shortcuts for the games: made through SteamClient (only the frontend has it), with artwork
-// composed from the game's own sce_sys/icon0.png and pic0.png (from the folder or the .zar).
+// composed from the game's own icon0, pic0 and pic2 in sce_sys (from the folder or the .zar).
 import { callable } from "@decky/api";
+import { cutLogo } from "./logo";
 import { kytyShortcuts } from "./steamapps";
 
 export interface Game {
@@ -24,6 +25,14 @@ export interface Game {
 const getArt = callable<[path: string], { icon: string; pic: string; over: string }>("get_art");
 // logo: "" for a game without one.
 type Art = { capsule: string; hero: string; wide: string; logo: string };
+// `steams`: Steam's number of each kind: a capsule of 600x900, a hero of 1920x620, a wide capsule of 920x430, a logo.
+const ART = [
+  { kind: "capsule", steams: 0 },
+  { kind: "hero", steams: 1 },
+  { kind: "wide", steams: 3 },
+  { kind: "logo", steams: 2 },
+] as const;
+const artInSteam = callable<[appid: number], string[]>("art_in_steam");
 const getCachedArt = callable<[titleId: string], Partial<Art>>("get_cached_art");
 const saveArt = callable<[titleId: string, kind: string, data: string], void>("save_art");
 const setGame = callable<[titleId: string, appid: number, keepSteam: boolean, path?: string, own?: boolean], void>("set_game");
@@ -128,38 +137,26 @@ function canvas(w: number, h: number, draw: (ctx: CanvasRenderingContext2D) => v
   return c.toDataURL("image/png").split(",")[1];
 }
 
-// The title logo in pic2, the transparent layer the PS5 draws over the key art: there when what is not transparent
-// is a compact block (GT7's logo), not when it fills much of the frame (Wolverine's figure) or is empty (PPSA38500).
-// Returned cropped to it with a margin, at most 1280x720.
+// The logo in pic2 (logo.ts), at most 1280x720.
 function logoOf(over: HTMLImageElement | null): HTMLCanvasElement | null {
   if (!over) return null;
-  const W = 384, H = 216;
-  const probe = document.createElement("canvas");
-  probe.width = W;
-  probe.height = H;
-  const pctx = probe.getContext("2d", { willReadFrequently: true })!;
-  pctx.drawImage(over, 0, 0, W, H);
-  const a = pctx.getImageData(0, 0, W, H).data;
-  let x0 = W, y0 = H, x1 = -1, y1 = -1;
-  for (let y = 0; y < H; y++)
-    for (let x = 0; x < W; x++)
-      if (a[(y * W + x) * 4 + 3] > 16) {
-        if (x < x0) x0 = x;
-        if (x > x1) x1 = x;
-        if (y < y0) y0 = y;
-        if (y > y1) y1 = y;
-      }
-  if (x1 < 0) return null;
-  const w = (x1 - x0 + 1) / W, h = (y1 - y0 + 1) / H;
-  if (w * h > 0.25 || w > 0.7 || h > 0.5 || w < 0.05) return null;
-  const sx = over.width / W, sy = over.height / H, m = 4;
-  const cx = Math.max(0, (x0 - m) * sx), cy = Math.max(0, (y0 - m) * sy);
-  const cw = Math.min(over.width - cx, (x1 - x0 + 1 + 2 * m) * sx), ch = Math.min(over.height - cy, (y1 - y0 + 1 + 2 * m) * sy);
-  const s = Math.min(1, 1280 / cw, 720 / ch);
+  const layer = document.createElement("canvas");
+  layer.width = over.width;
+  layer.height = over.height;
+  const lctx = layer.getContext("2d", { willReadFrequently: true })!;
+  lctx.drawImage(over, 0, 0);
+  const cut = cutLogo(lctx.getImageData(0, 0, layer.width, layer.height));
+  if (!cut) return null;
+  layer.width = cut.width;
+  layer.height = cut.height;
+  lctx.putImageData(new ImageData(cut.data as Uint8ClampedArray<ArrayBuffer>, cut.width, cut.height), 0, 0);
+  const s = Math.min(1, 1280 / cut.width, 720 / cut.height);
   const out = document.createElement("canvas");
-  out.width = Math.round(cw * s);
-  out.height = Math.round(ch * s);
-  out.getContext("2d")!.drawImage(over, cx, cy, cw, ch, 0, 0, out.width, out.height);
+  out.width = Math.max(1, Math.round(cut.width * s));
+  out.height = Math.max(1, Math.round(cut.height * s));
+  const octx = out.getContext("2d")!;
+  octx.imageSmoothingQuality = "high";
+  octx.drawImage(layer, 0, 0, out.width, out.height);
   return out;
 }
 
@@ -174,8 +171,7 @@ function placeLogo(ctx: CanvasRenderingContext2D, logo: HTMLCanvasElement, x: nu
   ctx.restore();
 }
 
-// Steam's custom artwork kinds: 0 capsule (600x900), 1 hero (1920x620), 2 logo, 3 wide capsule (920x430). A game
-// with a logo gets its key art with the logo on the capsules; one without, its icon on the blurred key art.
+// A game with a logo gets its key art with the logo on the capsules; one without, its icon on the blurred key art.
 async function composeArt(g: Game): Promise<Art | null> {
   const art = await getArt(g.path);
   const icon = await image(art.icon);
@@ -220,23 +216,25 @@ async function composeArt(g: Game): Promise<Art | null> {
   };
 }
 
-// Raised when the artwork's look changes: shortcuts get it again, the cache keeps one per version.
-export const ART_VERSION = 3;
+// Raised when there is more artwork than before: a shortcut then gets what it has none of, the cache keeps one per version.
+// 4: a logo also for the games that have pic2 only as a DDS, and in PNGs the ones that lie in haze. That needs a Kyty that
+// makes pictures of them: with one from before all stays at 3, until there is a newer one.
+export const artVersion = (makesPictures: boolean) => (makesPictures ? 4 : 3);
 
-async function setArtwork(appid: number, g: Game) {
-  const key = `${g.title_id}-v${ART_VERSION}`;
+async function setArtwork(appid: number, g: Game, version: number) {
+  const there = await artInSteam(appid);
+  const missing = ART.filter(({ kind }) => !there.includes(kind));
+  if (!missing.length) return;
+  const key = `${g.title_id}-v${version}`;
   let art = (await getCachedArt(key)) as Art;
   if (!art.capsule) {
     const made = await composeArt(g);
     if (!made) return;
     art = made;
-    for (const kind of ["capsule", "hero", "wide", "logo"] as const) await saveArt(key, kind, art[kind]);
+    for (const { kind } of ART) await saveArt(key, kind, art[kind]);
   }
-  await steam().Apps.SetCustomArtworkForApp(appid, art.capsule, "png", 0);
-  await steam().Apps.SetCustomArtworkForApp(appid, art.hero, "png", 1);
-  await steam().Apps.SetCustomArtworkForApp(appid, art.wide, "png", 3);
-  // A logo set by an earlier version (or by hand) stays when this one has none.
-  if (art.logo) await steam().Apps.SetCustomArtworkForApp(appid, art.logo, "png", 2);
+  // What is there already stays, whoever set it: the user, SteamGridDB, or this plugin before.
+  for (const { kind, steams } of missing) if (art[kind]) await steam().Apps.SetCustomArtworkForApp(appid, art[kind], "png", steams);
 }
 
 // A shortcut already in Steam with this name (one the settings lost, or made by hand): taken over
@@ -253,6 +251,7 @@ export async function syncGame(
   g: Game,
   runner: string,
   kytyDir: string,
+  art: number, // artVersion
   redoArt = false,
   others?: Map<string, number>,
 ): Promise<number> {
@@ -281,7 +280,7 @@ export async function syncGame(
     `"${g.path}"${g.keep_steam ? " --keep-steam" : ""}${await languageOption()}`,
   );
   steam().Apps.SetShortcutIcon(appid, g.icon);
-  if (fresh || redoArt) await setArtwork(appid, g);
+  if (fresh || redoArt) await setArtwork(appid, g, art);
   await setGame(g.title_id, appid, g.keep_steam, g.path);
   return appid;
 }
@@ -299,11 +298,12 @@ export async function syncAll(
   gone: Record<string, { appid: number }>,
   runner: string,
   kytyDir: string,
+  art: number,
   redoArt = false,
 ) {
   // Read once for all games: Steam answers per shortcut.
   const others = games.some((g) => !exists(g.appid)) ? await kytyShortcuts() : new Map<string, number>();
-  for (const g of games) await syncGame(g, runner, kytyDir, redoArt, others);
+  for (const g of games) await syncGame(g, runner, kytyDir, art, redoArt, others);
   await removeGone(gone);
   const language = await steamLanguage();
   if (language) localStorage.setItem(LANGUAGE_KEY, language);

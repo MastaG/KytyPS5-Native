@@ -2128,6 +2128,34 @@ def _sce_sys(path, name):
     return p.stdout
 
 
+# A line of the program's own help: it makes a PNG of a game's picture. A Kyty from before does not.
+PICTURE_MARK = b"--zar-cat <dir|zar> <file> <w>x<h>"
+
+
+def _makes_pictures():
+    return _binary_has(_emulator(), PICTURE_MARK)
+
+
+def _picture(path, name, size):
+    """sce_sys/<name>.png of the game as it is. When there is none, its <name>.dds (BC7: all that many dumps have), which
+    Kyty makes a PNG within `size` ("1920x1080") of: nothing else here reads one. None: neither, or a Kyty from before."""
+    data = _sce_sys(path, name + ".png")
+    if data or not _makes_pictures():
+        return data
+    dds = "sce_sys/" + name + ".dds"
+    if not path.endswith(".zar") and not os.path.isfile(_overlaid(path, dds)):
+        return None
+    try:
+        p = subprocess.run([_emulator(), "--zar-cat", path, dds, size], capture_output=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        decky.logger.error("%s %s: %s", path, dds, e)
+        return None
+    if p.returncode != 0:
+        decky.logger.info("%s %s: %s", path, dds, p.stderr.decode(errors="replace").strip()[-300:])
+        return None
+    return p.stdout
+
+
 # The game paths of Kyty shortcuts, as the frontend last read them from Steam (set_shortcut_games): games
 # kept outside the games folder, on another drive or where the AppImage's --add-shortcuts found them.
 SHORTCUT_GAMES_MAX = 256
@@ -3836,12 +3864,14 @@ def _patch_read(tid, version, again=False):
 
 
 def _icon(path, tid):
-    """The shortcut's icon file: the folder's own, or one taken out of the archive."""
+    """The shortcut's icon file: the folder's own, or one taken out of the archive or made of the icon0.dds."""
     if not path.endswith(".zar"):
-        return _overlaid(path, os.path.join("sce_sys", "icon0.png"))
+        own = _overlaid(path, os.path.join("sce_sys", "icon0.png"))
+        if os.path.isfile(own) or not os.path.isfile(_overlaid(path, os.path.join("sce_sys", "icon0.dds"))):
+            return own
     icon = os.path.join(ART_CACHE, f"{tid}-icon0.png")
     if not os.path.exists(icon):
-        data = _sce_sys(path, "icon0.png")
+        data = _picture(path, "icon0", "512x512")
         if data:
             os.makedirs(ART_CACHE, exist_ok=True)
             with open(icon, "wb") as f:
@@ -4279,6 +4309,7 @@ class Plugin:
             "games_dir": folder,
             "games_dir_state": folder_state,
             "art_version": s.get("art_version", 1),
+            "makes_pictures": await asyncio.to_thread(_makes_pictures),
             "games": games,
             "gone": {k: v for k, v in known.items() if k not in {g["title_id"] for g in games} and v.get("appid")},
             "hdr": not os.path.exists(SDR_FLAG),
@@ -5393,11 +5424,28 @@ class Plugin:
         await asyncio.to_thread(work)
 
     async def get_art(self, path):
-        """The game's icon0, pic0 and pic2 (the layer the PS5 draws over the key art: a title logo in some
-        games, a figure or nothing in others)."""
-        def b64(name):
-            return base64.b64encode(_sce_sys(path, name) or b"").decode()
-        return await asyncio.to_thread(lambda: {"icon": b64("icon0.png"), "pic": b64("pic0.png"), "over": b64("pic2.png")})
+        """The game's icon0, pic0 and pic2 (the layer the PS5 draws over the key art: a title logo in most
+        games, a figure or nothing in others), each a PNG. The sizes are for those that are made of a DDS: pic0 as wide as
+        Steam's widest picture, pic2 larger, because the logo is a part of it."""
+        def b64(name, size):
+            return base64.b64encode(_picture(path, name, size) or b"").decode()
+        return await asyncio.to_thread(lambda: {"icon": b64("icon0", "512x512"), "pic": b64("pic0", "1920x1080"), "over": b64("pic2", "2560x1440")})
+
+    # Steam's own names for a shortcut's artwork, in userdata/<account>/config/grid. SteamGridDB and Steam's "Set custom
+    # artwork" put theirs there too.
+    STEAM_ART = {"capsule": "%dp", "hero": "%d_hero", "wide": "%d", "logo": "%d_logo"}
+
+    async def art_in_steam(self, appid):
+        """The kinds that this shortcut has already, whoever set them: those stay."""
+        def work():
+            number = int(appid) & 0xffffffff
+            found = set()
+            for base in (".local/share/Steam", ".steam/steam"):
+                for grid in glob.glob(os.path.join(glob.escape(os.path.join(HOME, base)), "userdata/*/config/grid")):
+                    names = {os.path.splitext(n)[0] for n in os.listdir(grid) if not n.endswith(".json")}  # (.json: where the logo is)
+                    found |= {kind for kind, name in self.STEAM_ART.items() if name % number in names}
+            return sorted(found)
+        return await asyncio.to_thread(work)
 
     # --- display ----------------------------------------------------------------------------------
 
