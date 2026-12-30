@@ -9,6 +9,7 @@
 // a file or allocates here; the stage's own thread does. It also does the errands of the generator (errands.h), whose memory counts as held until
 // they are over.
 #pragma once
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -138,10 +139,13 @@ private:
 	[[nodiscard]] Need NeedOf(const Plan& plan) const; // with nothing there yet
 	void               Start(const Seen& seen, const Plan& plan, const Memory::SystemMemory& now, const Need& need);
 	void               Watch(const Facts& facts, const Seen& seen);
-	void               InTheWay(const char* why, std::optional<Unfit> unfit);
 	void               NotThisFormat();
-	void               Blame(const char* why, std::optional<Unfit> unfit); // both at once: a look between this and Tell reads them. With mutex_
-	[[nodiscard]] std::optional<Event> WhatCameOfIt(); // under the lock: at a look
+	void               NoTrouble(); // with mutex_
+	struct Came {
+		Event event;
+		Why   why = Why::None;
+	};
+	[[nodiscard]] std::optional<Came> WhatCameOfIt(); // under the lock: at a look
 	void               Measure(const Facts& facts);
 	void               MakeToMeasure(Size output);
 	[[nodiscard]] bool Suits(const Plan& plan) const;
@@ -175,11 +179,18 @@ private:
 	uint32_t           asked_ = 0, grants_ = 0; // choices and grants so far
 	bool               uses_guides_ = false; // the present grant's
 	Size               asked_for_;           // the last start's Need::output
-	std::string        trouble_;
-	std::optional<Unfit> unfit_;            // trouble_ is this; nothing: the generator's own
-	bool               told_      = false;  // of trouble_, since the last look
+	std::string        trouble_;             // Trouble()
+	std::string        own_;                 // the generator's own trouble, not told yet
+	int                own_looks_ = 0;       // since it came
+	struct InTheWay { // of the frames there are
+		int  began = 0;     // the how-manieth; 0: it is not
+		bool told  = false; // since the last look
+		int  looks = 0, quiet = 0; // since it came; since it was told last
+	};
+	std::array<InTheWay, 3> in_the_way_;     // for each Unfit
+	int                ways_      = 0;
+	std::optional<Unfit> telling_;           // what the player reads of them
 	bool               refused_   = false;  // the frames there are, for their format, by the generator that is chosen
-	int                trouble_looks_ = 0, quiet_looks_ = 0; // since it came; since the last such frame
 
 	std::atomic<uint64_t> grant_ {0};              // packed; 0: none
 	std::atomic<uint64_t> output_ {0};             // of the newest frame that could have guides

@@ -552,28 +552,74 @@ PICTURE_TEST(StageFormatNotTaken) {
 
 // Pictures that come too late: the player reads that after 2 s, and it goes on for as long as that lasts, for the game's next scene can leave them more time.
 PICTURE_TEST(StageTooSlow) {
-	for (const bool by_turns: {false, true}) { // with another thing in the way of some frames: the message comes as soon, and once
-		World w;
-		w.works         = false;
-		const auto late = [&](int looks) {
+	World w;
+	w.works         = false;
+	const auto late = [&](int looks) {
+		for (int i = 0; i < looks; i++) w.stage.Unusable(Unfit::TooSlow), w.Look();
+	};
+	w.Choose(kRuntime);
+	w.Look(2);
+	late(6);
+	CHECK(w.Is(State::Starting) && w.told.empty());
+	late(3);
+	CHECK(w.Is(State::Starting, Why::TooSlow) && w.told == "waits: it can't keep up" && w.notices == 1 && w.stage.Runs());
+	late(60 * kLooksASecond);
+	CHECK(w.Is(State::Starting, Why::TooSlow) && w.told == "waits: it can't keep up" && w.notices == 1 && w.starts == 1 && w.kfd.freed == 0);
+	w.works = true;
+	w.Look();
+	CHECK(w.Is(State::Running) && w.told.empty() && w.starts == 1);
+}
+
+// Two things are in the way at once: each counts for itself, and the player reads the one that began first until it is over, and then the other.
+PICTURE_TEST(StageTwoInTheWay) {
+	const auto words = [](Unfit what) { return std::string("waits: ") + Words(what); };
+	for (const auto& [first, second]: {std::pair {Unfit::TooSlow, Unfit::Guides}, std::pair {Unfit::Guides, Unfit::TooSlow}, std::pair {Unfit::Guides, Unfit::Format}}) {
+		World      w;
+		const auto both = [&](int looks, bool one, bool other) {
 			for (int i = 0; i < looks; i++) {
-				w.stage.Unusable(Unfit::TooSlow);
-				if (by_turns) w.stage.Unusable(Unfit::Guides);
+				for (int k = 0; k < 3; k++) { // by turns, many a look
+					if (one) w.stage.Unusable(first);
+					if (other) w.stage.Unusable(second);
+				}
 				w.Look();
 			}
 		};
 		w.Choose(kRuntime);
 		w.Look(2);
-		late(6);
-		CHECK(w.Is(State::Starting) && w.told.empty());
-		late(3);
-		CHECK(w.Is(State::Starting, Why::TooSlow) && w.told == "waits: it can't keep up" && w.notices == 1 && w.stage.Runs());
-		late(60 * kLooksASecond);
-		CHECK(w.Is(State::Starting, Why::TooSlow) && w.told == "waits: it can't keep up" && w.notices == 1 && w.starts == 1 && w.kfd.freed == 0);
+		w.works = false;
+		both(9, true, true);
+		CHECK(w.told == words(first) && w.notices == 1);
+		both(60 * kLooksASecond, true, true); // (it has made pictures: nothing ends)
+		CHECK(w.Is(State::Running, first == Unfit::TooSlow ? Why::TooSlow : Why::Frames) && w.told == words(first) && w.notices == 1);
+		both(9, false, true);
+		CHECK(w.Is(State::Running, second == Unfit::TooSlow ? Why::TooSlow : Why::Frames) && w.told == words(second) && w.notices == 2);
+		both(9, true, true); // the first is back: now it is the second of the two
+		CHECK(w.told == words(second) && w.notices == 2);
 		w.works = true;
 		w.Look();
 		CHECK(w.Is(State::Running) && w.told.empty() && w.starts == 1);
 	}
+	for (const bool slow_first: {true, false}) { // never a picture: depth and motion end it after their 30 s, whatever is told meanwhile
+		World w;
+		w.works = false;
+		w.Choose(kRuntime);
+		w.Look(2);
+		for (int i = 0; i < 29 * kLooksASecond; i++) {
+			w.stage.Unusable(slow_first ? Unfit::TooSlow : Unfit::Guides);
+			w.stage.Unusable(slow_first ? Unfit::Guides : Unfit::TooSlow);
+			w.Look();
+		}
+		CHECK(w.stage.Holds() && w.notices == 1 && w.told == words(slow_first ? Unfit::TooSlow : Unfit::Guides));
+		for (int i = 0; i < 2 * kLooksASecond; i++) w.stage.Unusable(Unfit::TooSlow), w.stage.Unusable(Unfit::Guides), w.Look();
+		w.Look(3);
+		CHECK(w.Is(State::Failed, Why::Frames) && w.told == "off: this game's depth and motion can't be used" && w.HasNothing() && w.starts == 1);
+	}
+	World w; // the generator's own end is told as that, whatever else is in the way
+	w.works = false;
+	w.Choose(kRuntime);
+	w.Look(2);
+	for (int i = 0; i < 20; i++) w.stage.Unusable(Unfit::TooSlow), w.stage.Broke("it stopped by itself"), w.Look();
+	CHECK(w.Is(State::Failed) && w.told == "off: it stopped by itself");
 }
 
 PICTURE_TEST(StageOtherChoices) {
