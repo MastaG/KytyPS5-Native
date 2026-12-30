@@ -30,6 +30,7 @@ static struct Run {
 	bool                           profile  = true;
 	bool                           on_pssr  = false;
 	bool                           hudless  = true;
+	std::string                    own_upscaler; // "TAA (game)"; empty: not known
 	std::string                    title = "PPSA38500", version = "01.002.001";
 	Loader::RenderDrsBounds::Info  bounds;
 	int                            sent_output = -1; // to an engine that takes it itself
@@ -40,6 +41,7 @@ namespace Picture::Run {
 bool         TitleSupported() { return g_run.profile; }
 bool         CompositeSdrOnly() { return false; }
 bool         GameStretches() { return false; }
+std::string  GameUpscalerLabel() { return g_run.own_upscaler; }
 bool         FgDynamicOnly() { return false; }
 bool         FgHasHudless() { return g_run.hudless; }
 bool         PssrRoute() { return g_run.on_pssr; }
@@ -245,6 +247,37 @@ static void AnotherUpscalerAndBack() {
 	CHECK(g_run.settings.output_h == 1800 && Has("KYTY_UPSCALE_OUTPUT=1800"));
 }
 
+// The title's own upscaler is said by what it is, where that is known, and what the file gets stays the same.
+static void NameOfTheGamesOwn() {
+	const std::string general = IP::OptionLabel(RowKey::Upscaler, 0);
+	const auto        header  = [] {
+        V2Page p;
+        V2GraphicsRows(p, {Page::Settings});
+        std::string all;
+        for (const auto& l: p.header) all += l + "\n";
+        return all;
+	};
+	for (const std::string own: {"", "TAA (game)"}) {
+		const std::string name = own.empty() ? general : own;
+		g_run.own_upscaler     = own;
+		Write("KYTY_UPSCALER=game\n");
+		Start({{"KYTY_UPSCALER", "game"}});
+		Open();
+		CHECK(Row(RowKey::Upscaler).value == name && header().find(" " + name + " ") != std::string::npos);
+		Choose(RowKey::Upscaler, "fsr3"); // (chosen and not applied: what runs is named beside it)
+		CHECK(Row(RowKey::Upscaler).value == IP::OptionLabel(RowKey::Upscaler, Shown(RowKey::Upscaler)));
+		CHECK(Row(RowKey::Upscaler).desc.find("Now: " + name + ". ") != std::string::npos);
+		Apply();
+		CHECK(header().find(name) == std::string::npos);
+		Choose(RowKey::Upscaler, "game");
+		CHECK(Row(RowKey::Upscaler).value == name);
+		Apply();
+		Close();
+		CHECK(Has("KYTY_UPSCALER=game") && g_message.empty());
+	}
+	g_run.own_upscaler.clear();
+}
+
 static void NoLineStaysNone() {
 	Write("KYTY_UPSCALER=hlx_dlss_e\n");
 	Start({{"KYTY_UPSCALER", "hlx_dlss_e"}, {"KYTY_UPSCALE_OUTPUT", "1440"}}); // (the title's default)
@@ -379,6 +412,7 @@ int main(int argc, char**) {
 		Libs::Graphics::WithoutAProfile();
 	} else {
 		Libs::Graphics::AnotherUpscalerAndBack();
+		Libs::Graphics::NameOfTheGamesOwn();
 		Libs::Graphics::NoLineStaysNone();
 		Libs::Graphics::WhatCannotBeUsed();
 		Libs::Graphics::ImageSource();
