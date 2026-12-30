@@ -186,6 +186,26 @@ impl<const DEST: u8> std::ops::Sub<i32> for Pointer<DEST> {
 }
 
 impl Core<'_> {
+    #[inline(always)]
+    pub(crate) fn raw_const_buf<const DEST: u8>(&self, p: Pointer<DEST>) -> (*const u8, usize) {
+        match p.dest() {
+            PointerDest::Null => (std::ptr::null(), 0),
+            PointerDest::Input => (self.input.as_ptr(), self.input.len()),
+            PointerDest::Output => (self.output.as_ptr(), self.output.len()),
+            PointerDest::Scratch => (self.scratch.as_ptr(), self.scratch.len()),
+            PointerDest::Temp => (self.tmp.as_ptr(), self.tmp.len()),
+        }
+    }
+    #[inline(always)]
+    pub(crate) fn raw_mut_buf<const DEST: u8>(&mut self, p: Pointer<DEST>) -> (*mut u8, usize) {
+        match p.dest() {
+            PointerDest::Null => (std::ptr::null_mut(), 0),
+            PointerDest::Input => (std::ptr::null_mut(), 0),
+            PointerDest::Output => (self.output.as_mut_ptr(), self.output.len()),
+            PointerDest::Scratch => (self.scratch.as_mut_ptr(), self.scratch.len()),
+            PointerDest::Temp => (self.tmp.as_mut_ptr(), self.tmp.len()),
+        }
+    }
     pub fn get_byte<const DEST: u8>(&self, p: Pointer<DEST>) -> Res<u8> {
         Ok(match p.dest() {
             PointerDest::Null => panic!(),
