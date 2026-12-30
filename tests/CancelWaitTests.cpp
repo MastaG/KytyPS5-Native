@@ -382,11 +382,12 @@ void CancelInWait() {
 }
 
 // Two waiters; one is canceled and one release comes, at about the same time. Whoever the release goes to, it is not lost. In half of the rounds the
-// release is a little later than the cancel, in the others the cancel.
+// release is a little later than the cancel, in the others the cancel. 150 rounds, and more until both have come first: on a busy machine one of them may seldom do.
 void CancelAgainstRelease() {
 	SetUp();
-	int canceled = 0;
-	for (int round = 0; round < 150; round++) {
+	int canceled = 0, rounds = 0;
+	for (; rounds < 150 || ((canceled == 0 || canceled == rounds) && rounds < 6000); rounds++) {
+		const int   round = rounds;
 		GuestThread first, second;
 		first.Start(Waiting);
 		first.UntilAsleep();
@@ -426,8 +427,8 @@ void CancelAgainstRelease() {
 		(void)second.Join();
 		++*g_rounds;
 	}
-	std::printf("    (past the canceled thread in %d of 150 rounds)\n", canceled);
-	Check(canceled != 0 && canceled != 150, "both happened: the release went to the first thread, and past it");
+	std::printf("    (past the canceled thread in %d of %d rounds)\n", canceled, rounds);
+	Check(canceled != 0 && canceled != rounds, "both happened: the release went to the first thread, and past it");
 }
 
 // The thread that runs pthread_once's routine is canceled in it: the routine counts as not run and another thread runs it.
