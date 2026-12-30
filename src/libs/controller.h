@@ -172,6 +172,8 @@ void AppPlayer(int player);
 [[nodiscard]] bool PlayerOneIsApps();
 // The pad that a headset's two controllers are together, -1 without one. It is player 1's by turns with the pad that had the place before: whichever was used last.
 [[nodiscard]] int HeadsetPadId();
+// Its controllers are others now, on the same pad (FarPad::HandsKind): they get the profile of their own kind. Not under the headset's input_mutex.
+void HeadsetHandsChanged();
 
 enum class Setting { SpeakerVolume, VibrationIntensity, TriggerEffectIntensity };
 

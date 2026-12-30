@@ -2483,6 +2483,47 @@ class Controllers(unittest.TestCase):
         with open(os.path.join(main.PAD_DIR, "dualsense")) as f:
             self.assertEqual(f.read(), "vibration=40\nPPSA07631.stick_dead_zone=0\n")
 
+    def test_grip_of_a_headsets_controllers(self):
+        emu = os.path.join(main.PAD_DIR, "kyty_emulator")
+        with open(emu, "wb") as f:
+            f.write(b"old build\0" + main.PAD_GAME_STRENGTHS + b"\0stick_dead_zone\0")
+        saved = main._emulator
+        main._emulator = lambda: emu
+        self.addCleanup(setattr, main, "_emulator", saved)
+        p = main.Plugin()
+        kind = "headset-frame_controller_valve"
+        self.assertFalse(asyncio.run(p.get_controllers())["hands"])
+        self.assertFalse(asyncio.run(p.set_controller(kind, "grip", "1"))["ok"])  # old Kyty
+        with open(emu, "ab") as f:
+            f.write(b"hand_angle\0")
+        os.utime(emu, ns=(1, 2))  # another size and time: read again
+        self.assertTrue(asyncio.run(p.get_controllers())["hands"])
+        self.assertTrue(asyncio.run(p.get_game_controllers("PPSA07631"))["hands"])
+        for value in ("0", "1", "2"):
+            self.assertTrue(asyncio.run(p.set_controller(kind, "grip", value))["ok"])
+        for value in ("3", "-1", "", "firm"):
+            self.assertFalse(asyncio.run(p.set_controller(kind, "grip", value))["ok"], value)
+        # What the Home menu wrote stays, and the kind is listed because its file is there.
+        with open(os.path.join(main.PAD_DIR, kind), "a") as f:
+            f.write("hand_angle=-5\n")
+        self.assertTrue(asyncio.run(p.set_controller(kind, "grip", "1"))["ok"])
+        with open(os.path.join(main.PAD_DIR, kind)) as f:
+            self.assertEqual(sorted(f.read().split()), ["grip=1", "hand_angle=-5"])
+        self.assertIn(kind, main._pad_kinds())
+        for name in ("headset-", "headset-../x", "headset-Frame"):
+            self.assertFalse(asyncio.run(p.set_controller(name, "grip", "1"))["ok"], name)
+
+    def test_the_headsets_controllers_have_kytys_names(self):
+        """kindName and padProfiles.cpp KindLabel: the same kinds, by the same words."""
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "..", "src", "libs", "padProfiles.cpp"), encoding="utf-8") as f:
+            kyty = re.findall(r'\{"(headset[a-z0-9_-]*)", "([^"]+)"\}', f.read())
+        with open(os.path.join(here, "..", "src", "controllers.tsx"), encoding="utf-8") as f:
+            text = f.read()
+        self.assertEqual(kyty, re.findall(r'^ +"?(headset[a-z0-9_-]*)"?: "([^"]+)",$', text, re.M))
+        self.assertGreater(len(kyty), 1)
+        self.assertIn("VR controllers (${kind.slice(8).replace(/_/g, \" \")})", text)  # the others
+
     def test_shaping_agrees_with_kyty(self):
         """The keys and bounds here are the ones of padProfiles.cpp."""
         here = os.path.dirname(os.path.abspath(__file__))
@@ -2493,7 +2534,9 @@ class Controllers(unittest.TestCase):
             return re.search(name + r" = \{(.*?)\};", text, re.S).group(1).split(",")
         keys = [k.strip().strip('"') for k in values("kStrengthKeys")]
         bounds = zip(map(int, values("kStrengthMin")), map(int, values("kStrengthMax")))
-        self.assertEqual(dict(zip(keys, bounds)), main.PAD_PERCENT)
+        kyty = dict(zip(keys, bounds))
+        self.assertEqual(kyty.pop("hand_angle"), (0, 60))  # (the Home menu's alone)
+        self.assertEqual(kyty, main.PAD_PERCENT)
 
     def test_game_mappings(self):
         path = os.path.join(main.PAD_DIR, "steam")

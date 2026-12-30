@@ -17,6 +17,7 @@ PPSA01556 crashes at some of its starts in VR, in its own code; start it again t
 - Sound in the headset, the TV silent meanwhile (a row in the menu keeps both).
 - Kyty's menu, messages, and a title's dialogs and keyboard in the headset, worked with its controllers. Menu and View
   together open the menu (without View: Menu and a press of the left stick). Each of them alone is Options in a title that has the Sense controllers.
+- A title with Sense controllers learns where fingers rest: on the controllers of a headset that feel them by their own sensors, on others by what is pressed or pulled.
 - Options held asks the title to reset the view. That a PS5 does so after a second, and for player 1's pad as well as for the right Sense controller, is taken
   to be so from one title's code. When the title reads no controller for more than 250 ms meanwhile, the second starts again. Without View, Menu that was held for longer than that before the stick is pressed resets the view first and then opens Kyty's menu.
 
@@ -95,6 +96,8 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 | `KYTY_VR_LINK=<port>` | with KytyLink off: waits for the headset app before KytyLink; `1`: port 5290 |
 | `KYTY_OPENXR=1`, `0` | looks for a headset at this machine, or never does. Without it only `--vr` by hand does |
 | `KYTY_VR_OVERLAY=0` | Kyty's menu and dialogs on the TV only, for the controllers of the BC-250 |
+| `KYTY_VR_FINGERS=0` | a title with Sense controllers does not learn where fingers rest on them |
+| `KYTY_VR_HAND_POSE=1` | such a title gets the hands turned to where the controllers point, and the setting Angle on top. Without it: as they are held. `<up>,<left>,<over>,<x>,<y>,<z>` (test): turned and moved by that |
 | `KYTY_VR_RESET_HOLD=0` | Options held for a second does not ask the title to reset the view |
 | `KYTY_VR_LAYERS=0` | of a title's picture only the lowest layer: no panels, no second 3D picture. `room` (test): the panels are fixed to the room and not to the head |
 | `KYTY_VR_VIRTUAL=1` | test: `--vr` without any headset counts as one that is worn; player 1's pad is its controllers |
@@ -106,6 +109,6 @@ A cable or fast Wi-Fi: a race of PPSA01317 takes about 590 Mbit/s. The options a
 
 - Finding and pairing without SSH, starting a game from the headset: the KytyLink service.
 - 10 bits and HDR; the 90 Hz mode of a title; poses for the time a picture is shown.
-- The Sense controllers' trigger effects and finger touch; the microphone.
+- The Sense controllers' trigger effects; the microphone.
 - A picture for the TV: it shows the title's squeezed eyes meanwhile.
 - A headset at the machine itself was never tried here, and gets no vibration and no menu.

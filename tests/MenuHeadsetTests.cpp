@@ -7,7 +7,10 @@
 #include "MenuPicture.h"
 #include "libs/farPad.h"
 
+#include <cstdlib>
+#include <cstring>
 #include <ctime>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <unistd.h>
@@ -34,7 +37,14 @@ bool        HeadsetPadsUsedLast() { return g_used_last; }
 namespace PadProfiles {
 static std::string g_title;
 const std::string& Title() { return g_title; }
-std::string        PadKind(int id) { return id == 7 ? "headset" : "dualsense"; }
+std::string        PadKind(int id) { return id == 7 ? "headset-touch_controller" : "dualsense"; }
+bool               IsHeadset(std::string_view kind) { return kind.starts_with("headset"); }
+static int         g_grip = -1, g_shipped_grip = -1, g_angle = -1;
+int                StrengthPercentIn(int, Strength s, bool title) { return !title && s == Strength::Grip ? g_grip : !title && s == Strength::HandAngle ? g_angle : -1; }
+int                ShippedStrength(int, Strength s) { return s == Strength::Grip ? g_shipped_grip : -1; }
+int                StrengthPercent(int id, Strength s) { return StrengthPercentIn(id, s, false); }
+bool               HasMapping(int) { return false; }
+std::string        KindLabel(std::string_view) { return "Touch controllers"; }
 } // namespace PadProfiles
 // One of this machine, one of an app's, and a headset's controllers.
 static bool               g_sense = false;
@@ -68,6 +78,7 @@ bool PadJoin(int id, int player) {
 	g_player[id] = player;
 	return true;
 }
+float GetSettingScale(Setting) { return 1.0f; }
 } // namespace Libs::Controller
 
 static std::vector<Libs::Link::LinkedDevice> g_devices;
@@ -116,9 +127,10 @@ void       SwitchHeadset(bool on) { g_plugged = on; }
 bool       HeadsetSwitchedOn() { return g_plugged; }
 bool       HeadsetMayCome() { return g_may_come; }
 std::string HeadsetName() { return g_headset; }
+static VrControllerInput g_right;
 VrControllerInput ReadController(int hand) {
-	VrControllerInput in;
-	in.connected = hand == 1;
+	VrControllerInput in = hand == 1 ? g_right : VrControllerInput {};
+	in.connected         = hand == 1;
 	return in;
 }
 } // namespace Libs::Vr
@@ -875,6 +887,17 @@ static void PadWithoutTheRight() {
 }
 
 // A pad that is not plugged in here is a row like others.
+static V2Row PadRowOf(const char* label) {
+	V2Page page;
+	V2PadRows(page, {.page = Page::Pad, .pad = 7, .all_games = false});
+	for (auto& r: page.rows) {
+		if (r.label == label) {
+			return std::move(r);
+		}
+	}
+	return {};
+}
+
 static void ControllerRows() {
 	V2Page p;
 	V2ControllerRows(p, {});
@@ -887,9 +910,39 @@ static void ControllerRows() {
 	V2ControllerRows(p, {});
 	CHECK(p.rows[2].desc == "As Sense controllers." && p.rows[1].desc != "As Sense controllers.");
 	using R = std::vector<PadRow>;
-	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Vibration, PadRow::Mapping, PadRow::Back}) && (PadPageRows(99) == R {PadRow::Back}));
+	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Vibration, PadRow::Grip, PadRow::Mapping, PadRow::Back}) && (PadPageRows(99) == R {PadRow::Back}));
+	CHECK((PadPageRows(5) == R {PadRow::Player, PadRow::Vibration, PadRow::Triggers, PadRow::Speaker, PadRow::Mapping, PadRow::Back})); // no pad of this machine has them
 	Controller::PadProfiles::g_title = "PPSA00001";
-	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Scope, PadRow::Vibration, PadRow::Mapping, PadRow::Back}));
+	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Scope, PadRow::Vibration, PadRow::Grip, PadRow::Mapping, PadRow::Back}));
+	// How the grip gives L1 and R1: a row that does nothing with these controllers is grey and says why.
+	using namespace Controller::PadProfiles;
+	const auto row = PadRowOf;
+	CHECK(row("Grip").value == "Default (Light)" && !row("Grip").greyed);
+	g_grip = 1;
+	CHECK(row("Grip").value == "All games: Firm" && row("Grip").greyed && row("Grip").desc.starts_with("Light is used"));
+	Vr::g_right.stages = true;
+	CHECK(!row("Grip").greyed);
+	g_grip = 2;
+	CHECK(row("Grip").value == "All games: Off" && row("Grip").greyed && row("Grip").desc.starts_with("Light is used"));
+	Vr::g_right.has = Vr::VR_BUTTON_BUMPER;
+	CHECK(!row("Grip").greyed);
+	g_shipped_grip = 0;
+	CHECK(row("Grip").value == "Game default: Light");
+	CHECK(row("Angle").label.empty()); // (it is there only where it does something: Pointing)
+}
+
+// A start of its own with KYTY_VR_HAND_POSE=1, which is read once: the row Angle.
+static void Pointing() {
+	using namespace Controller::PadProfiles;
+	using R = std::vector<PadRow>;
+	CHECK((PadPageRows(7) == R {PadRow::Player, PadRow::Vibration, PadRow::Grip, PadRow::HandAngle, PadRow::Mapping, PadRow::Back}));
+	CHECK((PadPageRows(5) == R {PadRow::Player, PadRow::Vibration, PadRow::Triggers, PadRow::Speaker, PadRow::Mapping, PadRow::Back}));
+	CHECK(PadRowOf("Angle").value == "Default (0)" && PadRowOf("Angle").greyed && PadRowOf("Angle").desc == "No effect: the headset does not tell where they point.");
+	Vr::g_right.points = true;
+	g_angle            = 29;
+	CHECK(PadRowOf("Angle").value == "-1 degree" && !PadRowOf("Angle").greyed);
+	g_angle = 35;
+	CHECK(PadRowOf("Angle").value == "+5 degrees");
 }
 
 // The headset's controllers have A, B, X and Y: the hints name those as soon as they were used last, and only then.
@@ -1061,6 +1114,10 @@ static void Pictures(const char* folder) {
 
 int main(int argc, char** argv) {
 	Config::Initialize();
+	if (argc > 1 && std::strcmp(argv[1], "pointing") == 0) {
+		Libs::Graphics::Pointing();
+		_exit(0);
+	}
 	Libs::Graphics::Menu();
 	Libs::Graphics::VrHeadsetRow();
 	Libs::Graphics::ConsoleTab();
@@ -1076,6 +1133,8 @@ int main(int argc, char** argv) {
 	Libs::Graphics::ButtonNames();
 	Libs::Graphics::ForTheTvOnly();
 	Libs::Graphics::Pictures(argc > 1 ? argv[1] : nullptr);
+	std::fflush(stdout);
+	CHECK(std::system(("KYTY_VR_HAND_POSE=1 '" + std::filesystem::read_symlink("/proc/self/exe").string() + "' pointing").c_str()) == 0);
 	std::puts("menu headset tests passed");
 	std::fflush(stdout);
 	_exit(0);

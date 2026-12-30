@@ -183,6 +183,12 @@ void VibrateHand(int hand, float strength) {
 	headset_shake[hand] = strength;
 }
 bool headset_vibrates = false;
+std::string first_press; // as which kind of controller the title got one
+void        TitleGotPresses(const char* as, uint32_t buttons) {
+	if (buttons != 0) {
+		first_press = as;
+	}
+}
 bool HeadsetVibrates() {
 	return headset_vibrates;
 }
@@ -1593,6 +1599,243 @@ void TestSenseControllersComeWithTheHeadset() {
 	Config::Load(Config::ConfigOptions {});
 }
 
+// Where fingers are on a Sense controller, and how its L1 and R1 come from the grip, for a title that reads them.
+void TestSenseFingers() {
+	using Profiles = PadProfiles::Strength;
+	constexpr int left = PAD_HANDLE_VR_LEFT, right = PAD_HANDLE_VR_LEFT + 1;
+	ProfileFolder         folder("controller_settings_fingers");
+	Config::ConfigOptions options;
+	options.vr_enabled = true;
+	Config::Load(options);
+	Controller controller;
+	Check(PadOpen(Config::GetUserId(), 3, 0, nullptr) == left && PadOpen(Config::GetUserId(), 4, 0, nullptr) == right, "the ports did not open");
+	struct Hands final: FarPad {
+		FarPadState Look() override { return {}; }
+		void        Motors(uint16_t, uint16_t) override {}
+		Facts       Now() const override { return {.headset = true}; }
+		std::string HandsKind() const override { return kind; }
+		std::string kind = "frame_controller_valve";
+	};
+	const auto far = std::make_shared<Hands>();
+	HeadsetHandsChanged(); // (none is there yet)
+	FarPads::Add(5, far);
+	Connect(5);
+	Check(PadProfiles::PadKind(5) == "headset-frame_controller_valve", "the headset's controllers have not the kind they say");
+	Vr::headset_state = Vr::HeadsetState::Worn;
+	auto& [l, r]      = Vr::headset_hands;
+	struct Got {
+		uint32_t               buttons, touch;
+		std::array<uint8_t, 4> near_by;
+		bool                   operator==(const Got&) const = default;
+	};
+	// Both ways of reading have to say the same.
+	const auto read = [&] {
+		std::array<uint8_t, 128> pair;
+		pair.fill(0xff);
+		Got got {}, one[2];
+		for (int hand = 0; hand < 2; hand++) {
+			std::array<uint8_t, 104> bytes;
+			bytes.fill(0xff);
+			Check(PadVrControllerReadState(left + hand, reinterpret_cast<PadVrControllerData*>(bytes.data())) == OK, "one controller could not be read");
+			std::memcpy(&one[hand].buttons, bytes.data(), 4);
+			std::memcpy(&one[hand].touch, bytes.data() + 12, 4);
+			std::memcpy(one[hand].near_by.data(), bytes.data() + 16, 4);
+		}
+		Check(PadVrControllerReadCombinedState(left, right, reinterpret_cast<PadVrControllerCombinedState*>(pair.data())) == OK, "the pair could not be read");
+		std::memcpy(&got.buttons, pair.data(), 4);
+		std::memcpy(&got.touch, pair.data() + 16, 4);
+		std::memcpy(got.near_by.data(), pair.data() + 20, 4);
+		Check((one[0].touch & one[1].touch) == 0 && (one[0].touch | one[1].touch) == got.touch && one[0].near_by == std::array<uint8_t, 4> {got.near_by[0], 0, got.near_by[2], 0} &&
+		          one[1].near_by == std::array<uint8_t, 4> {0, got.near_by[1], 0, got.near_by[3]},
+		      "one controller says something else than the pair");
+		return got;
+	};
+	const auto rest = [&] {
+		l = r       = {};
+		l.connected = r.connected = true;
+		l.has = r.has = Vr::VR_BUTTON_BUMPER;
+		l.stages = r.stages = true;
+		l.feels = r.feels = 0xffffu;
+		(void)read();
+	};
+	// Each part alone. On the right hand X and Y are the right thumb; the bumper, Menu and View are nothing that a Sense controller feels.
+	struct Part {
+		uint32_t part, on_left, on_right;
+	};
+	for (const Part& p: {Part {Vr::VR_PART_TRIGGER, 0x100, 0x200}, Part {Vr::VR_PART_GRIP, 0x400, 0x800}, Part {Vr::VR_PART_BUMPER, 0, 0}, Part {Vr::VR_PART_STICK, 0x2, 0x4},
+	                     Part {Vr::VR_PART_A, 0x8000, 0x4000}, Part {Vr::VR_PART_B, 0x1000, 0x2000}, Part {Vr::VR_PART_X, 0x8000, 0x4000}, Part {Vr::VR_PART_Y, 0x1000, 0x2000},
+	                     Part {Vr::VR_PART_UP, 0x1000, 0x2000}, Part {Vr::VR_PART_DOWN, 0x8000, 0x4000}, Part {Vr::VR_PART_LEFT, 0x8000, 0x4000}, Part {Vr::VR_PART_RIGHT, 0x1000, 0x2000},
+	                     Part {Vr::VR_PART_MENU, 0, 0}, Part {Vr::VR_PART_VIEW, 0, 0}, Part {Vr::VR_PART_THUMB_REST, 0x8000, 0x4000}, Part {Vr::VR_PART_TRACKPAD, 0x8000, 0x4000}}) {
+		const auto near_by = [&p](size_t hand) {
+			std::array<uint8_t, 4> bytes {};
+			bytes[hand]     = p.part == Vr::VR_PART_GRIP ? 255 : 0;
+			bytes[2 + hand] = p.part == Vr::VR_PART_TRIGGER ? 255 : 0;
+			return bytes;
+		};
+		rest();
+		l.felt = p.part;
+		Check(read() == Got {0, p.on_left, near_by(0)}, "a finger on the left controller is somewhere else, or presses");
+		l.felt = 0;
+		r.felt = p.part;
+		Check(read() == Got {0, p.on_right, near_by(1)}, "a finger on the right controller is somewhere else, or presses");
+	}
+	// What is pressed is touched, also by controllers that feel nothing.
+	rest();
+	l.feels = r.feels = 0;
+	l.primary = r.secondary = r.stick_click = true;
+	l.trigger                               = 0.04f;
+	Check(read() == Got {0x8000 | 0x2000 | 0x4, 0x8000 | 0x2000 | 0x4, {}}, "a press is no touch");
+	l.primary = r.secondary = r.stick_click = false;
+	l.trigger                               = 0.05f;
+	r.squeeze                               = 0.06f;
+	Check(read() == Got {0, 0x100 | 0x800, {0, 255, 255, 0}}, "a pull is no touch");
+	l.trigger = r.squeeze = 0.03f;
+	Check(read().touch == (0x100 | 0x800), "a pull that is not over yet ended");
+	l.trigger = r.squeeze = 0.01f;
+	Check(read().touch == 0, "a pull that is over goes on");
+	l.stick_x = 0.5f;
+	Check(read().touch == 0x2, "a stick that is pushed has no thumb on it");
+	l.feels = 0xffffu;
+	Check(read().touch == 0, "the stick's own sensor does not decide");
+	// How near a finger is, where they tell it.
+	rest();
+	l.near_grip = 10, l.near_trigger = 20, r.near_grip = 30, r.near_trigger = 40;
+	Check(read() == Got {0, 0, {10, 30, 20, 40}}, "how near a finger is went to another place");
+	r.felt = Vr::VR_PART_TRIGGER;
+	Check(read().near_by == std::array<uint8_t, 4> {10, 30, 20, 255}, "a finger that is on it is only near");
+	// The grip, light: from the half on, until 0.4. The bumper beside it.
+	rest();
+	const auto r1 = [&](float pull, float second = 0.0f) {
+		r.squeeze = pull;
+		r.second  = second;
+		return (read().buttons & 0x800) != 0;
+	};
+	Check(!r1(0.5f) && r1(0.51f) && r1(0.41f) && !r1(0.4f) && !r1(0.45f), "a light grip has other marks");
+	r.buttons = Vr::VR_BUTTON_BUMPER;
+	Check(r1(0.0f) && read().touch == 0x800, "the bumper is no R1");
+	r.has = 0;
+	Check(!r1(0.3f) && r1(0.6f), "a grip that stands in for the bumper counts by its press and not by its pull");
+	// Firm: by the second stage alone; without one it is light.
+	PadProfiles::SetStrengthPercent(5, Profiles::Grip, 1);
+	rest();
+	Check(!r1(1.0f) && r1(1.0f, 1.0f) && !r1(1.0f, 0.0f) && read().touch == 0x800, "a firm grip");
+	r.stages = false;
+	Check(r1(1.0f) && !r1(0.0f), "a firm grip without a second stage is not light");
+	// Off: the bumper alone; without one it is light.
+	PadProfiles::SetStrengthPercent(5, Profiles::Grip, 2);
+	rest();
+	Check(!r1(1.0f, 1.0f), "a grip that is off");
+	r.buttons = Vr::VR_BUTTON_BUMPER;
+	Check(r1(0.0f), "the bumper went with the grip");
+	r.buttons = r.has = 0;
+	Check(r1(1.0f) && !r1(0.0f), "off without a bumper is not light");
+	PadProfiles::SetStrengthPercent(5, Profiles::Grip, -1);
+	// Under the menu nothing is touched; after it a finger is there at once, and a grip that was held waits.
+	rest();
+	r.felt    = Vr::VR_PART_A | Vr::VR_PART_GRIP;
+	r.squeeze = 0.8f;
+	Check(read().touch == (0x4000 | 0x800) && read().buttons == 0x800, "before the menu");
+	HoldHeadsetPads(1, true);
+	Check(read() == Got {}, "a finger was felt under the menu");
+	HoldHeadsetPads(1, false);
+	Check(read() == Got {0, 0x4000 | 0x800, {0, 255, 0, 0}}, "after the menu");
+	Check(!r1(0.35f) && r1(0.6f), "a hand that rests on the grip kept it from the title after the menu");
+	// One that goes away takes its fingers with it, and leaves the other its own.
+	l.felt = Vr::VR_PART_STICK;
+	r      = {};
+	Check(read() == Got {0, 0x2, {}}, "a controller that is gone is still touched");
+	rest();
+	r.felt       = 0xffffu;
+	g_vr_fingers = false;
+	Check(read() == Got {}, "KYTY_VR_FINGERS=0 tells fingers");
+	g_vr_fingers = true;
+	Vr::first_press.clear();
+	r.primary = true;
+	(void)read();
+	Check(Vr::first_press == "Sense controllers", "the first press was not noted");
+	// The player takes others in his hands: the same pad, with the settings of their kind.
+	rest();
+	PadProfiles::SetStrengthPercent(5, Profiles::Grip, 2);
+	Check(!r1(1.0f), "off for the first kind");
+	far->kind = "touch_controller";
+	HeadsetHandsChanged();
+	Check(HeadsetPadId() == 5 && PadProfiles::PadKind(5) == "headset-touch_controller" && r1(1.0f), "other controllers have the settings of those before");
+	far->kind = "frame_controller_valve";
+	HeadsetHandsChanged();
+	(void)r1(0.0f);
+	Check(!r1(1.0f), "the first ones have lost theirs");
+	Disconnect(5);
+	FarPads::Remove(5);
+	Check(PadClose(left) == OK && PadClose(right) == OK, "the ports did not close");
+	l = r             = {};
+	Vr::headset_state = Vr::HeadsetState::Absent;
+	Config::Load(Config::ConfigOptions {});
+}
+
+// Each kind of a headset's controllers has settings of its own, which begin with those of all of them; and a game's defaults.
+void TestHeadsetProfiles() {
+	namespace Profiles = PadProfiles;
+	using S            = Profiles::Strength;
+	ProfileFolder folder("controller_settings_kinds");
+	const auto    read = [&](const char* name) {
+		std::ifstream in(folder.dir + "/" + name);
+		return std::string(std::istreambuf_iterator<char>(in), {});
+	};
+	setenv("KYTY_MENU_SETTINGS", "/nonexistent/menu/PPSA07631", 1);
+	std::ofstream(folder.dir + "/headset") << "vibration=30\nmap.South=Circle\nPPSA07631.hand_angle=-30\n";
+	Profiles::ResetForTests();
+	Profiles::NoteHeadset(7, "touch_controller");
+	Profiles::NoteHeadset(8, "frame_controller_valve");
+	Profiles::NoteHeadset(9, "../steam"); // (what another machine says does not become a path)
+	Profiles::NoteHeadset(10);
+	Check(Profiles::PadKind(7) == "headset-touch_controller" && Profiles::PadKind(9) == "headset" && Profiles::PadKind(10) == "headset" && Profiles::IsHeadset("headset") &&
+	          !Profiles::IsHeadset("headsets") && Profiles::KindLabel("headset-frame_controller_valve") == "Steam Frame controllers",
+	      "the kinds");
+	Check(Profiles::KindLabel("headset") == "VR controllers" && Profiles::KindLabel("headset-touch_controller_plus") == "Touch Plus controllers" &&
+	          Profiles::KindLabel("headset-touch_controller_quest_2") == "VR controllers (touch controller quest 2)",
+	      "the kinds' names");
+	Check(Profiles::StrengthPercent(7, S::Vibration) == 30 && Profiles::Target(8, "South") == "Circle" && Profiles::HandAngle(7) == -30, "a kind does not begin with the lines of all");
+	Profiles::SetStrengthPercent(7, S::Vibration, 60);
+	Profiles::SetStrengthPercentIn(7, S::HandAngle, true, 35);
+	Profiles::SetStrengthPercentIn(7, S::HandAngle, false, 99);
+	Check(Profiles::HandAngle(7) == 5 && Profiles::HandAngle(8) == -30 && Profiles::StrengthPercent(8, S::Vibration) == 30 && read("headset").starts_with("vibration=30\n"), "a kind changed another one");
+	Check(read("headset-touch_controller").find("\nPPSA07631.hand_angle=5\n") != std::string::npos && read("headset-touch_controller").find("\nhand_angle=30\n") != std::string::npos,
+	      "the angle is not written in degrees, or not kept in its bounds");
+	Profiles::ResetForTests();
+	Profiles::NoteHeadset(7, "touch_controller");
+	Check(Profiles::HandAngle(7) == 5 && Profiles::StrengthPercent(7, S::Vibration) == 60, "a kind's own file was not read again");
+	// The game's defaults: under this game's line, over the line for every game. The kind's own block, else the one for all of them.
+	setenv("KYTY_TITLE_DEFAULTS_DIR", folder.dir.c_str(), 1);
+	std::ofstream(folder.dir + "/PPSA07631.json") << R"({"controllers": {"headset": {"grip": 1, "hand_angle": -5, "trigger_start": 20, "South": "Cross"}, "dualsense": {"vibration": 10, "South": "Cross"},
+		"headset-frame_controller_valve": {"grip": 2, "hand_angle": "7"}}})";
+	std::ofstream(folder.dir + "/headset-touch_controller") << "grip=0\n";
+	std::ofstream(folder.dir + "/headset-frame_controller_valve") << "PPSA07631.grip=0\n";
+	Profiles::ResetForTests();
+	Profiles::NoteHeadset(7, "touch_controller");
+	Profiles::NoteHeadset(8, "frame_controller_valve");
+	Check(Profiles::StrengthPercent(7, S::Grip) == 1 && Profiles::ShippedStrength(7, S::Grip) == 1 && Profiles::HandAngle(7) == -5 && Profiles::StrengthPercent(7, S::TriggerStart) == -1 &&
+	          Profiles::ShippedTarget(7, "South") == "Cross",
+	      "the game's defaults for all kinds");
+	Check(Profiles::StrengthPercent(8, S::Grip) == 0 && Profiles::ShippedStrength(8, S::Grip) == 2 && Profiles::HandAngle(8) == 0 && Profiles::ShippedTarget(8, "South").empty(),
+	      "the game's defaults for one kind, or the player's line under them");
+	unsetenv("KYTY_TITLE_DEFAULTS_DIR");
+	// (a pad's strengths are the player's: the game's defaults have no say in them)
+	Check(Profiles::ShippedStrength(7, S::TriggerStart) == -1, "the game's defaults set another strength");
+	setenv("KYTY_TITLE_DEFAULTS_DIR", folder.dir.c_str(), 1);
+	std::ofstream(folder.dir + "/dualsense") << "vibration=70\n";
+	Profiles::NotePad(12, 0x054c, 0x0ce6, SDL_GAMEPAD_TYPE_PS5);
+	Check(Profiles::StrengthPercent(12, S::Vibration) == 70 && Profiles::ShippedStrength(12, S::Vibration) == -1 && Profiles::ShippedTarget(12, "South") == "Cross",
+	      "a DualSense has not the strength its player set");
+	unsetenv("KYTY_TITLE_DEFAULTS_DIR");
+	// The same again is nothing new; another kind is, for whoever keeps a pad's mapping.
+	const auto revision = Profiles::Revision();
+	Profiles::NoteHeadset(8, "frame_controller_valve");
+	Profiles::NoteHeadset(11, "touch_controller");
+	Check(Profiles::Revision() == revision, "a pad that is as it was changed something");
+	Profiles::NoteHeadset(8, "touch_controller");
+	Check(Profiles::Revision() != revision && Profiles::ShippedTarget(8, "South") == "Cross", "a pad of another kind keeps its mapping");
+}
+
 // Both Sense controllers read at once, and shaken one by one, as PPSA01556 does.
 void TestSenseControllersCombined() {
 	constexpr int left = PAD_HANDLE_VR_LEFT, right = PAD_HANDLE_VR_LEFT + 1;
@@ -1648,7 +1891,8 @@ void TestSenseControllersCombined() {
 			Check(bytes[4] == 0 && bytes[5] == 128 && bytes[8] == 128 && bytes[9] == 0 && bytes[12] == 255 && bytes[13] == 0, "the sticks and triggers of the pair");
 			Check(at(72, 0.0f) == 0.5f && at(88, 0.0f) == 0.25f && at(84, 0.0f) == 1.0f, "the directions of the pair");
 			Check(bytes[112] == 1 && bytes[113] == 1 && bytes[114] != 0 && bytes[115] != 0 && at(120, uint64_t {}) == now * 1000, "the pair is not connected");
-			Check(at(16, uint64_t {}) == 0 && at(104, uint64_t {}) == 0 && at(116, uint32_t {}) == 0, "bytes that say nothing are not 0");
+			Check(at(16, uint32_t {}) == (0x1000 | 0x100 | 0x2 | 0x4000 | 0x800 | 0x4) && at(20, uint32_t {}) == 0x00ffff00, "what is pressed has no finger on it");
+			Check(at(104, uint64_t {}) == 0 && at(116, uint32_t {}) == 0, "bytes that say nothing are not 0");
 			r.connected = false;
 			Check(PadVrControllerReadCombinedState(left, right, state) == OK && bytes[112] == 1, "one controller alone");
 			r.connected = true;
@@ -3340,6 +3584,8 @@ int main() {
 	TestVrControllerInformation();
 	TestSenseControllersComeWithTheHeadset();
 	TestSenseControllersCombined();
+	TestSenseFingers();
+	TestHeadsetProfiles();
 	TestViewIsOptions();
 	TestOptionsHeldAsksForReset();
 	TestOptionsReadByTwoThreads();

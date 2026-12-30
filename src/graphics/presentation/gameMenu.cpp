@@ -33,6 +33,7 @@
 #include "loader/gamePatch.h"
 #include "loader/graphicsSettings.h"
 #include "graphics/presentation/menuEveryGame.h"
+#include "graphics/presentation/handPose.h"
 #include "graphics/presentation/vrInput.h"
 #include "libs/audioHeadphones.h"
 #include "libs/audioTap.h"
@@ -60,6 +61,7 @@
 #include "common/emulatorConfig.h"
 #include "libs/controller.h"
 #include "libs/farPad.h"
+#include "libs/headsetPad.h"
 #include "libs/padProfiles.h"
 #include "libs/padShaping.h"
 #include "libs/steamGripHaptics.h"
@@ -1166,7 +1168,7 @@ void ActivateControllers(int selected, int step) {
 namespace Profiles   = Libs::Controller::PadProfiles;
 namespace PadShaping = Libs::Controller::PadShaping;
 enum class PadRow : uint8_t {
-	Player, Scope, Vibration, Triggers, GripSpeaker, Speaker, Receiver, Click, Light, StickZone, TriggerStart, TriggerEnd,
+	Player, Scope, Vibration, Triggers, GripSpeaker, Speaker, Receiver, Click, Light, Grip, HandAngle, StickZone, TriggerStart, TriggerEnd,
 	Mapping, Back
 };
 constexpr int kVibrationSteps[] = {-1, 0, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100};
@@ -1177,6 +1179,14 @@ constexpr int kLightSteps[]     = {-1, PadShaping::kLightBright, PadShaping::kLi
 constexpr int kStickZoneSteps[] = {-1, 0, 5, 10, 15, 20, 25, 30};
 constexpr int kStartSteps[]     = {-1, 0, 5, 10, 15, 20, 30, 40, 50};
 constexpr int kEndSteps[]       = {-1, 100, 95, 90, 85, 80, 70, 60, 50};
+constexpr int kGripSteps[]      = {-1, 0, 1, 2}; // GripUse
+constexpr auto kAngleSteps      = [] { // default, then a degree each
+	std::array<int, 2 - 2 * Profiles::kHandAngleLeast> steps {};
+	for (size_t i = 0; i < steps.size(); i++) {
+		steps[i] = static_cast<int>(i) - 1;
+	}
+	return steps;
+}();
 
 const Libs::Controller::PadEntry* FindPad(const PadRows& rows, int id) {
 	for (int i = 0; i < rows.n; i++) {
@@ -1255,6 +1265,12 @@ std::vector<PadRow> PadPageRows(int id) {
 		}
 		rows.push_back(PadRow::Click);
 	}
+	if (Profiles::IsHeadset(Profiles::PadKind(id))) {
+		rows.push_back(PadRow::Grip);
+		if (Vr::TheHandPoseRule().what == Vr::HandPoseRule::What::Aim) { // (else it turns nothing)
+			rows.push_back(PadRow::HandAngle);
+		}
+	}
 	PadPartRows(id, &rows);
 	rows.push_back(PadRow::Mapping);
 	rows.push_back(PadRow::Back);
@@ -1300,6 +1316,8 @@ constexpr PadNumber kPadNumbers[] = {
     {PadRow::Speaker, Profiles::Strength::SpeakerVolume, kSpeakerSteps, "Speaker volume"},
     {PadRow::Click, Profiles::Strength::TrackpadClick, kClickSteps, "Trackpad click feedback"},
     {PadRow::Light, Profiles::Strength::LightBrightness, kLightSteps, "Light brightness"},
+    {PadRow::Grip, Profiles::Strength::Grip, kGripSteps, "Grip"},
+    {PadRow::HandAngle, Profiles::Strength::HandAngle, kAngleSteps, "Angle"},
     {PadRow::StickZone, Profiles::Strength::StickDeadZone, kStickZoneSteps, "Stick dead zone"},
     {PadRow::TriggerStart, Profiles::Strength::TriggerStart, kStartSteps, "Trigger start"},
     {PadRow::TriggerEnd, Profiles::Strength::TriggerEnd, kEndSteps, "Trigger end"},
@@ -3287,8 +3305,43 @@ void V2ControllerRows(V2Page& p, const MenuState& state) {
 	V2PadPromptsRow(p);
 }
 
+// Whether one of the headset's controllers that are there can do this.
+template <typename Can>
+bool AnyHand(Can can) {
+	const auto left = Vr::ReadController(0), right = Vr::ReadController(1);
+	return (left.connected && can(left)) || (right.connected && can(right));
+}
+
+// The two rows that only a headset's controllers have: greyed, with the reason, where they do nothing.
+void V2HandRow(V2Row& r, PadRow row, int value) {
+	using Libs::Controller::GripUse;
+	if (row == PadRow::Grip) {
+		const auto can = [](GripUse how) { return AnyHand([how](const Vr::VrControllerInput& in) { return Libs::Controller::GripCan(in, how); }); };
+		r.desc         = "L1 and R1 in VR games. Light: pulled. Firm: pressed on. Off: only the bumpers.";
+		if (const bool firm = value == static_cast<int>(GripUse::Firm); (firm || value == static_cast<int>(GripUse::Off)) && !can(static_cast<GripUse>(value))) {
+			r.greyed = true;
+			r.desc   = firm ? "Light is used: this grip has no second stage." : "Light is used: these controllers have no bumpers.";
+		}
+		return;
+	}
+	r.desc = "Point higher or lower in VR games.";
+	if (!AnyHand([](const Vr::VrControllerInput& in) { return in.points; })) {
+		r.greyed = true;
+		r.desc   = "No effect: the headset does not tell where they point.";
+	}
+}
+
 // A number row's value in words: `percent` as the profile has it, -1 without a line.
 std::string PadNumberText(PadRow row, const std::string& kind, int percent) {
+	if (row == PadRow::Grip) {
+		constexpr const char* kUses[] = {"Default (Light)", "Light", "Firm", "Off"};
+		return kUses[std::clamp(percent + 1, 0, 3)];
+	}
+	if (row == PadRow::HandAngle) {
+		if (percent < 0) return "Default (0)";
+		const int degrees = percent + Profiles::kHandAngleLeast;
+		return (degrees > 0 ? "+" : "") + std::to_string(degrees) + (std::abs(degrees) == 1 ? " degree" : " degrees");
+	}
 	if (percent < 0) {
 		switch (row) {
 			case PadRow::Click:
@@ -3348,6 +3401,8 @@ void V2PadRows(V2Page& p, const MenuState& state) {
 			case PadRow::Speaker:
 			case PadRow::Click:
 			case PadRow::Light:
+			case PadRow::Grip:
+			case PadRow::HandAngle:
 			case PadRow::StickZone:
 			case PadRow::TriggerStart:
 			case PadRow::TriggerEnd: {
@@ -3355,13 +3410,15 @@ void V2PadRows(V2Page& p, const MenuState& state) {
 				const auto  strength = number->strength;
 				const int  own      = Profiles::StrengthPercentIn(state.pad, strength, title);
 				const int  every    = title ? Profiles::StrengthPercentIn(state.pad, strength, false) : -1;
-				const int  percent  = own >= 0 ? own : every;
+				const int  shipped  = title ? Profiles::ShippedStrength(state.pad, strength) : -1;
+				const int  percent  = own >= 0 ? own : shipped >= 0 ? shipped : every;
 				const int  stepped  = title ? Profiles::StrengthPercent(state.pad, strength) : Profiles::StrengthPercentIn(state.pad, strength, false);
 				r.label = pr == PadRow::Vibration && kind == "steam" ? "Haptics strength" : number->label;
-				r.value = (own < 0 && every >= 0 ? "All games: " : "") + PadNumberText(pr, kind, percent);
+				r.value = (own >= 0 ? "" : shipped >= 0 ? "Game default: " : every >= 0 ? "All games: " : "") + PadNumberText(pr, kind, percent);
 				if (pr == PadRow::StickZone) r.desc = "Ignored up to here.";
 				if (pr == PadRow::TriggerStart) r.desc = "Ignored up to here.";
 				if (pr == PadRow::TriggerEnd) r.desc = "Fully pulled from here.";
+				if (pr == PadRow::Grip || pr == PadRow::HandAngle) V2HandRow(r, pr, percent);
 				V2Sides(r, V2IndexIn(number->steps, stepped), static_cast<int>(number->steps.size()));
 				r.repeat = true;
 				break;

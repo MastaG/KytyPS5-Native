@@ -82,6 +82,7 @@ void Say(bool worn, float x, bool left = true) {
 	g.worn               = worn;
 	g.head               = {.valid = true, .position = {x, 0, 0}};
 	g.input[0].connected = left;
+	g.hands_kind         = "touch_controller";
 }
 
 void SideBySide() {
@@ -143,6 +144,7 @@ void SideBySide() {
 	const int steps = g_pad_steps;
 	Vr::HeadsetGone(app);
 	CHECK(Vr::HeadsetNow() == Absent && Vr::HeadsetName().empty() && !Vr::ReadHead().pose.valid && !Vr::ReadController(0).connected && g_pad_steps == steps + 1);
+	CHECK(Vr::Shared().hands_kind.empty()); // (the next one's controllers are not these)
 	CHECK(Vr::HeadsetSpreadsOut()); // the title's pictures under way are still made as they were
 	CHECK(Vr::HeadsetCame(here, here_facts) && !Vr::HeadsetCame(app, app_facts));
 	CHECK(Vr::HeadsetNow() == Worn && Vr::HeadsetWorn(here) && Vr::HeadsetName() == "Headset" && !Vr::HeadsetSpreadsOut() && !Vr::HeadsetVibrates() && Vr::HeadsetEyeSize().height == 1100);
@@ -169,6 +171,34 @@ void SideBySide() {
 	g_app_link = true;
 	CHECK(Vr::GetLinkStatus().text == "the old one");
 	g_app_link = Libs::Link::g_link_missing = false;
+}
+
+// The log's line for a player: the first press that the title gets, once for each time that a headset is there.
+void FirstPress() {
+	const auto lines = [](const auto& what) { // so many it writes; the log goes to stdout here
+		std::fflush(stdout);
+		FILE*     file = std::tmpfile();
+		const int out  = ::dup(1);
+		CHECK(file != nullptr && ::dup2(::fileno(file), 1) == 1);
+		what();
+		std::fflush(stdout);
+		CHECK(::dup2(out, 1) == 1 && ::close(out) == 0);
+		std::rewind(file);
+		int  count = 0;
+		char line[256];
+		while (std::fgets(line, sizeof(line), file) != nullptr) {
+			count += std::strstr(line, "as a pad (0x4)") != nullptr ? 1 : 0;
+		}
+		std::fclose(file);
+		return count;
+	};
+	const auto press = [](uint32_t buttons) { return [buttons] { Vr::TitleGotPresses("a pad", buttons); }; };
+	Made       app;
+	for (int i = 0; i < 2; i++) { // it comes, and comes back
+		CHECK(Vr::HeadsetCame(app, {.name = "one", .eye = {}}));
+		CHECK(lines(press(0)) == 0 && lines(press(4)) == 1 && lines(press(4)) == 0 && lines(press(8)) == 0);
+		Vr::HeadsetGone(app);
+	}
 }
 
 int Threads() {
@@ -238,6 +268,7 @@ int main(int argc, char** argv) {
 		return Start(argv[1]);
 	}
 	SideBySide();
+	FirstPress();
 	ARuntimeHere(std::filesystem::read_symlink("/proc/self/exe"));
 	std::puts("headset tests passed");
 	std::fflush(stdout);
