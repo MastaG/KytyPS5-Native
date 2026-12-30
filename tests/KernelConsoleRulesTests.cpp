@@ -13,12 +13,14 @@
 #include "kernel/pthread.h"
 #include "kernel/semaphore.h"
 #include "kernel/syncOnAddress.h"
+#include "kernel/titleClock.h"
 #include "libs/errno.h"
 #include "loader/runtimeLinker.h"
 #include "loader/symbolDatabase.h"
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -571,6 +573,26 @@ void ClockReads() {
 	const double want    = static_cast<double>(KernelGetTscFrequency());
 	Check(rate > want * 0.97 && rate < want * 1.03, "at the frequency the title is told");
 	Check(!scaled || want == 1.6e9, "1.6 GHz with --guest-tsc");
+}
+
+// How the title's clock stands against the host's: measured here once more, by the same two clocks. (It shows that the rate is the one of the number the
+// title is told, with --guest-tsc too; not that the kernel's raw clock is the right one to measure by.)
+void TitleClockAgainstTheHosts() {
+	const auto read = [] {
+		return ReadClocks([] { return KernelReadTsc(); },
+		                  [] {
+			                  timespec t {};
+			                  ::clock_gettime(CLOCK_MONOTONIC_RAW, &t);
+			                  return static_cast<uint64_t>(t.tv_sec) * 1000000000 + static_cast<uint64_t>(t.tv_nsec);
+		                  });
+	};
+	(void)KernelTitleClockRate(); // (measures at its first call)
+	const auto a = read();
+	std::this_thread::sleep_for(std::chrono::milliseconds(200));
+	const auto   measured = MeasureTsc(a, read());
+	const double rate     = measured.hz / static_cast<double>(KernelGetTscFrequency());
+	std::printf("title clock %.7f, measured again %.7f (good to %.2f ppm)\n", KernelTitleClockRate(), rate, measured.error * 1e6);
+	Check(std::fabs(rate - KernelTitleClockRate()) < 2e-6 + measured.error, "the title clock's rate");
 }
 
 // ---- Calls on unused, destroyed or bad pthread objects ----
@@ -1175,6 +1197,8 @@ const Case kCases[] = {
     {"umtx_wake_counts", UmtxWakeCounts, nullptr},
     {"clock_reads", ClockReads, nullptr},
     {"clock_reads_guest_tsc", ClockReads, "KYTY_TEST_GUEST_TSC=1"},
+    {"title_clock", TitleClockAgainstTheHosts, nullptr},
+    {"title_clock_guest_tsc", TitleClockAgainstTheHosts, "KYTY_TEST_GUEST_TSC=1"},
     {"cond_unused_destroy", CondUnusedDestroy, nullptr},
     {"rwlock_first_use_trywrlock", RwlockFirstUseTrywrlock, nullptr},
     {"mutexattr_bad", MutexattrBad, nullptr},

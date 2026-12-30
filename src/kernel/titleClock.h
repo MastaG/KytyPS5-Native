@@ -1,9 +1,12 @@
 #ifndef EMULATOR_SRC_KERNEL_TITLECLOCK_H_
 #define EMULATOR_SRC_KERNEL_TITLECLOCK_H_
 
+#include <cmath>
 #include <cstdint>
 
-// The TSC's rate, measured against a clock of the host. Pure: the readings come from the caller.
+// How fast the clock a title lives by runs against the host's. A title counts time by the TSC and by the rate it is told for it. Where that rate is not
+// the TSC's true one (KYTY_TSC_GPU_LOCK tells the GPU's, 0.19 % above the true one on a BC-250), a second of the title is not a second of the host, and
+// what goes from the title to a device on the host's clock has to be converted. Pure: the readings come from the caller.
 namespace Libs::LibKernel {
 
 // The TSC and the host's clock at one moment.
@@ -41,6 +44,25 @@ inline TscRate MeasureTsc(const ClockReading& a, const ClockReading& b) {
 	}
 	const auto ticks = static_cast<double>(b.tsc - a.tsc);
 	return {ticks * 1e9 / static_cast<double>(b.ns - a.ns), static_cast<double>(a.window + b.window) / 2 / ticks};
+}
+
+// Seconds of the title in one second of the host, for a TSC that makes true_hz ticks a second and is counted as told_hz.
+inline double TitleClockRate(double true_hz, uint64_t told_hz) {
+	return true_hz > 0 && told_hz != 0 ? true_hz / static_cast<double>(told_hz) : 1.0;
+}
+
+// The two clocks are never this far apart: the rate that is told is within a percent of a measured one. A reading beyond it is wrong and nothing is
+// converted by it.
+constexpr double kMostOff = 0.02;
+
+inline bool MakesSense(const TscRate& measured, uint64_t told_hz) {
+	return measured.hz > 0 && std::fabs(TitleClockRate(measured.hz, told_hz) - 1.0) <= kMostOff;
+}
+
+// The same for a measured rate: a difference that the measurement cannot tell from none is none.
+inline double TitleClockRate(const TscRate& measured, uint64_t told_hz) {
+	const double rate = TitleClockRate(measured.hz, told_hz);
+	return MakesSense(measured, told_hz) && std::fabs(rate - 1.0) > measured.error ? rate : 1.0;
 }
 
 } // namespace Libs::LibKernel

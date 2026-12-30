@@ -281,9 +281,38 @@ uint64_t TscFrequencyFromGpuClock(uint64_t wall_frequency) {
 } // namespace
 #endif
 
-static uint64_t KernelHostTscFrequency() {
-	static const uint64_t frequency = [] {
+// The kernel's fixed conversion of its counter, which NTP does not move: a constant of the boot. How true that constant is does not show here, it is a few
+// ppm off real time (what an NTP client's frequency says); neither does the crystal of a device.
+static uint64_t HostRawNs() {
+#ifdef CLOCK_MONOTONIC_RAW
+	timespec now {};
+	if (::clock_gettime(CLOCK_MONOTONIC_RAW, &now) == 0) {
+		return static_cast<uint64_t>(now.tv_sec) * NANOS_PER_SEC + static_cast<uint64_t>(now.tv_nsec);
+	}
+#endif
+	return Common::SteadyNs();
+}
+
+// The rate the title is told for the host's TSC, and what that makes of its clock (KernelTitleClockRate).
+struct HostTscRates {
+	uint64_t told       = NANOS_PER_SEC;
+	double   title_rate = 1.0;
+};
+
+static const HostTscRates& KernelHostTscRates() {
+	static const HostTscRates rates = [] {
 #if defined(_M_X64) || defined(__x86_64__)
+		// The true rate is measured over all the waits below, apart from the number that is told: that one is rounded, or the GPU's.
+		const auto raw_start = ReadClocks(KernelHostTsc, HostRawNs);
+		const auto with_rate = [&raw_start](uint64_t told) {
+			const auto   measured = MeasureTsc(raw_start, ReadClocks(KernelHostTsc, HostRawNs));
+			const double rate     = TitleClockRate(measured, told);
+			std::fprintf(stderr, "kernel: title clock runs at %.6f of the host clock (TSC counted as %llu Hz, %.0f Hz by the kernel's raw clock, read to %.2f ppm)%s\n",
+			             rate, static_cast<unsigned long long>(told), measured.hz, measured.error * 1e6,
+			             MakesSense(measured, told) ? "" : ": that reading makes no sense and is not used");
+			return HostTscRates {told, rate};
+		};
+
 		KernelHostTsc();
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 		KernelHostTsc();
@@ -298,16 +327,25 @@ static uint64_t KernelHostTscFrequency() {
 		const uint64_t            wall     = std::max<uint64_t>((freq + ROUND_TO / 2) / ROUND_TO, 1) * ROUND_TO;
 #if KYTY_TSC_GPU_LOCK_SUPPORTED
 		if (const uint64_t locked = TscFrequencyFromGpuClock(wall); locked != 0) {
-			return locked;
+			return with_rate(locked);
 		}
 #endif
-		return wall;
+		return with_rate(wall);
 #else
-		return NANOS_PER_SEC;
+		return HostTscRates {};
 #endif
 	}();
 
-	return frequency;
+	return rates;
+}
+
+static uint64_t KernelHostTscFrequency() {
+	return KernelHostTscRates().told;
+}
+
+// (the same with --guest-tsc: its multiplier is made from the rate that is told)
+double KernelTitleClockRate() {
+	return KernelHostTscRates().title_rate;
 }
 
 // The console counter runs at 1.6 GHz and some games hardcode that rate instead of calling
