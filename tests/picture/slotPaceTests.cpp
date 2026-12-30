@@ -1,6 +1,7 @@
 // Fixed 2x at a fixed refresh rate: which refresh each picture gets (slotPace.h).
 #include "graphics/picture/framegen/gameHold.h"
 #include "graphics/picture/framegen/heldTry.h"
+#include "graphics/picture/framegen/realFramePace.h"
 #include "graphics/picture/framegen/slotPace.h"
 #include "graphics/presentation/heldFlips.h"
 #include "picture/check.h"
@@ -431,4 +432,40 @@ PICTURE_TEST(HeldTryOfASlowerGame) {
 		CHECK(!flip(false) && !flip(true));
 		now += HeldTry::kWait;
 	}
+}
+
+// A hiccup of a few late pictures says nothing of the program; most of the last nine do.
+PICTURE_TEST(FewLatePicturesAreNotTooSlow) {
+	Picture::FrameGen::RealFramePace p;
+	(void)p.SetShortestFrame(1.0 / 60);
+	double now = 100;
+	for (int i = 0; i < 60; i++) p.Flip(now += 1.0 / 30, 0);
+	const auto seen = [&](int pictures) { // in time, so they were shown
+		for (int i = 0; i < pictures; i++) {
+			p.Flip(now += 1.0 / 30, 0);
+			p.Done(now + 0.016, false);
+		}
+	};
+	for (int i = 0; i < 9; i++) p.Took(0.020);
+	for (int late = 1; late <= 4; late++) {
+		for (int times = 0; times < 5; times++) {
+			for (int i = 0; i < late; i++) {
+				p.Took(0.1);
+				CHECK(!p.TooSlow(0) && p.Latency() < 0.021);
+			}
+			seen(9 - late);
+			CHECK(!p.TooSlow(0));
+		}
+	}
+	for (int i = 0; i < 5; i++) p.Took(0.1);
+	CHECK(p.TooSlow(0));
+	p.Learned(0.012); // (from a held try: whatever was before)
+	for (int i = 0; i < 4; i++) p.Took(0.1);
+	CHECK(!p.TooSlow(0));
+	p.Another();
+	p.Took(0.040); // (the first one is all that is known)
+	CHECK(p.TooSlow(0));
+	p.Another();
+	p.Took(0.012), p.Took(0.012), p.Took(0.1);
+	CHECK(!p.TooSlow(0));
 }

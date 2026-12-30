@@ -821,6 +821,15 @@ void ProgramThatIsFastEnoughForAHeldGame() {
 		std::printf("  a full GPU, %d frames a second: %d pictures in the last %d frames; held for %d in a row\n", hz, pictures, hz * 5, longest);
 		CHECK(pictures > hz * 3); // (GameHold can look for a second whether the game reaches the display by itself)
 	}
+	// A hiccup among sixty frames, one late picture or three in a row: the others go on.
+	for (const auto& [late, frames]: {std::pair {0.030, 1}, std::pair {0.045, 1}, std::pair {0.090, 1}, std::pair {0.045, 3}, std::pair {0.100, 3}}) {
+		(void)beside(1200, 0.012);
+		const int before = g.shown_generated;
+		int       n      = 0;
+		PlayVrr(side, [&](int) { return g.program = ++n % 60 < frames ? late : 0.012, 1.0 / 45; }, 1200, 60);
+		std::printf("  hiccup, %d of 60 frames, %.0f ms: %d pictures beside 1200 frames\n", frames, late * 1e3, g.shown_generated - before);
+		CHECK(g.shown_generated - before > 1200 - 20 * (frames + 6));
+	}
 	g.Allow({});
 	side.Flip(side.NewFrame());
 	side.Clear();

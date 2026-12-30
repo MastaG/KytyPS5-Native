@@ -4,6 +4,8 @@
 #include "graphics/picture/framegen/lateFrame.h"
 
 #include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 
 namespace Picture::FrameGen {
@@ -77,10 +79,23 @@ public:
 	void Took(double seconds) {
 		if (interval_ == 0) return;
 		const double took = std::clamp(seconds, 0.001, kLongest);
-		latency_          = latency_ == 0 ? took : 0.5 * (latency_ + took);
+		Note(took);
+		// A few late pictures among others in time are a hiccup: the middle one of the last nine counts. (PPSA38500: three in a row, 0.1 s, at 29 a second before and after.)
+		double middle = took;
+		if (known_ >= 3) {
+			auto       last = took_;
+			const auto from = last.end() - static_cast<std::ptrdiff_t>(known_), at = from + static_cast<std::ptrdiff_t>((known_ - 1) / 2);
+			std::nth_element(from, at, last.end());
+			middle = *at;
+		}
+		latency_ = latency_ == 0 ? middle : 0.5 * (latency_ + middle);
 	}
 	// ... and it is known by now, whatever was before.
-	void Learned(double seconds) { latency_ = std::clamp(seconds, 0.001, kLongest); }
+	void Learned(double seconds) {
+		latency_ = std::clamp(seconds, 0.001, kLongest);
+		took_.fill(latency_);
+		known_ = took_.size();
+	}
 	// One that takes so long is there in time, and not by a hair. `held`: as below.
 	[[nodiscard]] bool Fits(double seconds, double held) const { return seconds <= 0.9 * LatestOf(std::max(interval_, held)); }
 	// They take longer than the game leaves them. (Over when they are a tenth below that.) `held`: how long each of its frames would stand if there were pictures (gameHold.h; 0: as
@@ -92,6 +107,7 @@ public:
 	// The frames have another look from here on (HDR, a size): what was learned of the time they take is not theirs.
 	void Another() {
 		latency_ = lead_ = 0;
+		known_           = 0;
 		first_           = true;
 	}
 
@@ -107,6 +123,11 @@ public:
 	double Lead() const { return lead_; }
 
 private:
+	void Note(double took) { // a picture, seen or not
+		std::rotate(took_.begin(), took_.begin() + 1, took_.end());
+		took_.back() = took;
+		known_       = std::min(known_ + 1, took_.size());
+	}
 	[[nodiscard]] double Bounded(double wait) const;
 	// After a flip. The real frame has to be out when the next flip comes, and the display shows the picture before it for a while: half its shortest frame at least.
 	[[nodiscard]] double LatestOf(double interval) const { return std::max(interval - 0.5 * shortest_, 0.5 * interval); }
@@ -117,6 +138,8 @@ private:
 	bool      late_ = false;
 	double interval_ = 0; // between flips, smoothed; 0: not known
 	double latency_  = 0; // of a generated picture, from its flip to done, smoothed; 0: not known
+	std::array<double, 9> took_ {}; // the last pictures, the newest last
+	size_t                known_ = 0; // so many of them
 	double done_     = 0; // when the waiting frame's generated one was done; 0: it is not
 	double wait_     = 0; // from then; 0: not paced
 	double due_      = 0; // the time the frame taken last was to be shown at
